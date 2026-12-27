@@ -4,6 +4,7 @@
  */
 #include "lnv_test.h"
 #include "../unit/test_synth_font.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_workbench.h"
 #include "ui_internal.h"
 #include "ui_menu_model_internal.h"
@@ -1981,6 +1982,97 @@ static void test_mb_oom_create(void)
     LNV_CHECK(failed >= 8u);
 }
 
+typedef struct MbRoHook_ {
+    MbEnv_ *e;
+    bool armed;
+    bool destroy_model;
+    bool fired;
+} MbRoHook_;
+
+static MbRoHook_ g_mb_ro_;
+
+static LnvMeasureResult mb_ro_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(self);
+    LNV_UNUSED(c);
+    if (g_mb_ro_.armed) {
+        g_mb_ro_.armed = false;
+        g_mb_ro_.fired = true;
+        if (g_mb_ro_.destroy_model) {
+            LnvMenuModel *m = g_mb_ro_.e->m;
+            g_mb_ro_.e->m = NULL;
+            lnv_menu_model_destroy(m);
+        } else {
+            LnvMenuModelItem item = mb_cmd_("app.save");
+            LnvMenuModelItem top = mb_sub_("&Only", &item, 1u);
+            LNV_CHECK_OK(lnv_menu_model_set_items(g_mb_ro_.e->m, &top, 1u));
+        }
+    }
+    r.size = lnv_vec2(10.0f, 10.0f);
+    r.baseline = NAN;
+    return r;
+}
+
+/* Changing or destroying the LnvMenuModel while the UI is read-only must defer dropdown teardown cleanly (KI-1281). */
+static void test_mb_read_only_model_change(void)
+{
+    static LnvWidgetCallbacks cb;
+    int action, destroy_bar;
+    for (action = 0; action < 2; ++action) {
+        for (destroy_bar = 0; destroy_bar < 2; ++destroy_bar) {
+            MbEnv_ e;
+            LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+            LnvWidgetClassId cid = 0u;
+            LnvNode hook = {0u}, item = {0u};
+            mb_init_(&e, 0.0f);
+            mb_std_model_(&e);
+            cb = lnv_widget_callbacks_init();
+            cb.measure = mb_ro_measure_;
+            d.name = "MbRoHook";
+            d.callbacks = &cb;
+            LNV_CHECK_OK(lnv_ui_register_widget(e.ui, &d, &cid));
+            LNV_CHECK_OK(lnv_node_create(e.ui, cid, &hook));
+            LNV_CHECK_OK(lnv_node_append(e.ui, e.col, hook));
+            mb_pump_(&e);
+
+            mb_set_focus_(&e, e.tf);
+            mb_alt_letter_(&e, 'f');
+            LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+            item = mb_item_(&e, 0u);
+            LNV_CHECK(item.id != 0u);
+
+            memset(&g_mb_ro_, 0, sizeof(g_mb_ro_));
+            g_mb_ro_.e = &e;
+            g_mb_ro_.armed = true;
+            g_mb_ro_.destroy_model = (action == 1);
+            lnv_node_invalidate_layout(e.ui, hook);
+            mb_pump_(&e);
+            LNV_CHECK(g_mb_ro_.fired);
+
+            if (destroy_bar) {
+                lnv_node_destroy(e.ui, e.bar);
+                LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+                mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+                mb_pump_(&e);
+            } else {
+                /* Before the next update closes the stale dropdown, clicks and keys on it must do nothing. */
+                LnvClickEventArgs ca;
+                memset(&ca, 0, sizeof(ca));
+                ca.button = LNV_BUTTON_LEFT;
+                ca.clicks = 1u;
+                (void)lnv_ui_dispatch(e.ui, item, LNV_UI_EVENT_CLICK, &ca);
+                LNV_CHECK_EQ_U64(e.save.n, 0u);
+                mb_pump_(&e);
+                LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+                LNV_CHECK_EQ_U64(e.save.n, 0u);
+                LNV_CHECK_EQ_U64(mb_button_count_(&e), action == 1 ? 0u : 1u);
+            }
+            mb_fini_(&e);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.mouse", test_mb_mouse},
     {"ui.workbench.menubar.offset", test_mb_offset},
@@ -2010,5 +2102,6 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.two_bars", test_mb_two_bars},
     {"ui.workbench.menubar.oom_open", test_mb_oom_open},
     {"ui.workbench.menubar.oom_create", test_mb_oom_create},
+    {"ui.workbench.menubar.read_only_model_change", test_mb_read_only_model_change},
 };
 LNV_TEST_SUITE_COUNT(ui_menu_bar);

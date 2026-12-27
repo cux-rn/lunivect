@@ -32,12 +32,18 @@ typedef struct LnvWmbTopItem_ {
 /* One command item of the open dropdown. It copies the name: the model may change while a click is on its way. */
 typedef struct LnvWmbDropItem_ {
     LnvNode item;
+    LnvSubscription click_sub;
     uint32_t role;
     LnvCommand cmd;               /* what the item shows now, {0} if the name does not resolve */
     bool fixed_label;             /* the model gives the label, not the command */
     size_t command_name_len;
     char command_name[LNV_UI_MAX_COMMAND_STR_BYTES + 1u];
 } LnvWmbDropItem_;
+
+typedef struct LnvWmbDropMenu_ {
+    LnvNode menu;
+    LnvSubscription key_subs[2];
+} LnvWmbDropMenu_;
 
 typedef struct LnvUiMenuBarState_ {
     LnvNode self_handle;
@@ -59,16 +65,19 @@ typedef struct LnvUiMenuBarState_ {
     bool alt_held;
     bool hidden_for_native_menu;
     bool relayout_pending;        /* the buttons moved under an open dropdown */
+    bool model_pending;           /* model changed or destroyed while UI was read-only (KI-1281) */
+    LnvUiLate_ model_late;
     LnvNode previous_focus;
     LnvNode scope;                /* previous_focus of the last dropdown; its click runs after menu mode has ended */
     LnvNode open_menu;
     LnvNode sub_root;
     LnvSubscription root_subs[4];
+    LnvSubscription popup_closed_sub;
     uint64_t cmd_listener;
     LnvWmbDropItem_ *drop_items;
     uint32_t drop_item_count;
     uint32_t drop_item_cap;
-    LnvNode *drop_menus;          /* the dropdown and its submenus */
+    LnvWmbDropMenu_ *drop_menus;  /* the dropdown and its submenus */
     uint32_t drop_menu_count;
     uint32_t drop_menu_cap;
 } LnvUiMenuBarState_;
@@ -431,7 +440,7 @@ static void lnv_wmb_command_changed_(LnvUi *ui, LnvCommand cmd, uint32_t changed
     LnvCommand gone = {0u};
     const char *name = NULL;
     uint32_t i;
-    if (cmd.id == 0u || lnv_wmb_state_(ui, bar) == NULL || st->open_menu.id == 0u) return;
+    if (cmd.id == 0u || lnv_wmb_state_(ui, bar) == NULL || st->model_pending || st->open_menu.id == 0u) return;
     if (lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK) name = info.name;
     if (changed == LNV_COMMAND_CHANGE_DESTROYED) gone = cmd;
     for (i = 0u; i < st->drop_item_count; ++i) {
@@ -461,23 +470,28 @@ static void lnv_wmb_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user);
 static LnvResult lnv_wmb_new_menu_(LnvUi *ui, LnvUiMenuBarState_ *st, LnvNode *out_menu)
 {
     LnvNode menu = {0u};
+    LnvWmbDropMenu_ *dm;
     LnvResult r;
     if (st->drop_menu_count == st->drop_menu_cap) {
         uint32_t cap = st->drop_menu_cap == 0u ? 4u : st->drop_menu_cap * 2u;
-        LnvNode *nb = (LnvNode *)lnv_alloc_array(ui->alloc, cap, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+        LnvWmbDropMenu_ *nb = (LnvWmbDropMenu_ *)lnv_alloc_array(ui->alloc, cap, sizeof(LnvWmbDropMenu_),
+                                                                 LNV_ALIGNOF(LnvWmbDropMenu_));
         if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
         if (st->drop_menus != NULL) {
-            memcpy(nb, st->drop_menus, (size_t)st->drop_menu_count * sizeof(LnvNode));
-            lnv_free(ui->alloc, st->drop_menus, (size_t)st->drop_menu_cap * sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+            memcpy(nb, st->drop_menus, (size_t)st->drop_menu_count * sizeof(LnvWmbDropMenu_));
+            lnv_free(ui->alloc, st->drop_menus, (size_t)st->drop_menu_cap * sizeof(LnvWmbDropMenu_),
+                     LNV_ALIGNOF(LnvWmbDropMenu_));
         }
         st->drop_menus = nb;
         st->drop_menu_cap = cap;
     }
     r = lnv_node_create(ui, LNV_WIDGET_MENU, &menu);
     if (r != LNV_OK) return r;
-    st->drop_menus[st->drop_menu_count++] = menu;
-    r = lnv_node_on(ui, menu, LNV_UI_EVENT_KEY_DOWN, 0u, lnv_wmb_key_cb_, st, NULL);
-    if (r == LNV_OK) r = lnv_node_on(ui, menu, LNV_UI_EVENT_KEY_UP, 0u, lnv_wmb_key_cb_, st, NULL);
+    dm = &st->drop_menus[st->drop_menu_count++];
+    memset(dm, 0, sizeof(*dm));
+    dm->menu = menu;
+    r = lnv_node_on(ui, menu, LNV_UI_EVENT_KEY_DOWN, 0u, lnv_wmb_key_cb_, st, &dm->key_subs[0]);
+    if (r == LNV_OK) r = lnv_node_on(ui, menu, LNV_UI_EVENT_KEY_UP, 0u, lnv_wmb_key_cb_, st, &dm->key_subs[1]);
     *out_menu = menu;
     return r;
 }
@@ -541,7 +555,7 @@ static LnvResult lnv_wmb_add_command_(LnvUi *ui, LnvUiMenuBarState_ *st, LnvNode
         r = lnv_node_set_string(ui, item, LNV_PROP_TEXT, label);
     }
     if (r == LNV_OK) r = lnv_wmb_sync_item_(ui, st, it, none);
-    if (r == LNV_OK) r = lnv_node_on(ui, item, LNV_UI_EVENT_CLICK, 0u, lnv_wmb_item_click_cb_, st, NULL);
+    if (r == LNV_OK) r = lnv_node_on(ui, item, LNV_UI_EVENT_CLICK, 0u, lnv_wmb_item_click_cb_, st, &it->click_sub);
     return r;
 }
 
@@ -581,6 +595,10 @@ static void lnv_wmb_drop_close_(LnvUi *ui, LnvUiMenuBarState_ *st)
     LnvNode menu = st->open_menu;
     st->open_menu.id = 0u;   /* first: the POPUP_CLOSED handler is for the ways of closing that are not ours */
     st->open_top = LNV_WMB_NONE;
+    if (st->popup_closed_sub.id != 0u) {
+        lnv_ui_unsubscribe(ui, st->popup_closed_sub);
+        st->popup_closed_sub.id = 0u;
+    }
     if (st->cmd_listener != 0u) {
         lnv_uiev_remove_internal_cmd_listener_(ui, st->cmd_listener);
         st->cmd_listener = 0u;
@@ -590,9 +608,16 @@ static void lnv_wmb_drop_close_(LnvUi *ui, LnvUiMenuBarState_ *st)
 
 static void lnv_wmb_drop_free_(LnvUi *ui, LnvUiMenuBarState_ *st)
 {
-    LnvNode *menus = st->drop_menus;
+    LnvWmbDropMenu_ *menus = st->drop_menus;
     uint32_t i, count = st->drop_menu_count, cap = st->drop_menu_cap;
+    if (st->popup_closed_sub.id != 0u) {
+        lnv_ui_unsubscribe(ui, st->popup_closed_sub);
+        st->popup_closed_sub.id = 0u;
+    }
     if (st->drop_items != NULL) {
+        for (i = 0u; i < st->drop_item_count; ++i) {
+            if (st->drop_items[i].click_sub.id != 0u) lnv_ui_unsubscribe(ui, st->drop_items[i].click_sub);
+        }
         lnv_free(ui->alloc, st->drop_items, (size_t)st->drop_item_cap * sizeof(LnvWmbDropItem_),
                  LNV_ALIGNOF(LnvWmbDropItem_));
     }
@@ -604,9 +629,11 @@ static void lnv_wmb_drop_free_(LnvUi *ui, LnvUiMenuBarState_ *st)
     st->drop_menu_cap = 0u;
     if (menus == NULL) return;
     for (i = 0u; i < count; ++i) {
-        if (lnv_ui_get_node_(ui, menus[i]) != NULL) lnv_node_destroy(ui, menus[i]);
+        if (menus[i].key_subs[0].id != 0u) lnv_ui_unsubscribe(ui, menus[i].key_subs[0]);
+        if (menus[i].key_subs[1].id != 0u) lnv_ui_unsubscribe(ui, menus[i].key_subs[1]);
+        if (lnv_ui_get_node_(ui, menus[i].menu) != NULL) lnv_node_destroy(ui, menus[i].menu);
     }
-    lnv_free(ui->alloc, menus, (size_t)cap * sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+    lnv_free(ui->alloc, menus, (size_t)cap * sizeof(LnvWmbDropMenu_), LNV_ALIGNOF(LnvWmbDropMenu_));
 }
 
 /* Ends menu mode. The focus goes back unless the user has already taken it to another control. */
@@ -655,6 +682,10 @@ static void lnv_wmb_popup_closed_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     int32_t button;
     if (lnv_wmb_state_(ui, st->self_handle) == NULL) return;
     if (st->open_menu.id == 0u || ev->target.id != st->open_menu.id) return;
+    if (st->model_pending) {
+        st->open_menu.id = 0u;
+        return;
+    }
     button = lnv_wmb_button_of_(st, st->open_top);
     st->open_menu.id = 0u;
     lnv_wmb_drop_close_(ui, st);
@@ -679,6 +710,10 @@ static void lnv_wmb_item_click_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     LnvCommand cmd = {0u};
     uint32_t i, role;
     if (lnv_wmb_state_(ui, st->self_handle) == NULL) return;   /* the item runs its own command */
+    if (st->model_pending) {
+        ev->handled = true;   /* swallow stale click before deferred model teardown runs (KI-1281) */
+        return;
+    }
     for (i = 0u; i < st->drop_item_count && st->drop_items[i].item.id != ev->current.id; ++i) {
     }
     if (i == st->drop_item_count) return;
@@ -760,7 +795,9 @@ static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top)
     }
     st->scope = st->previous_focus;
     r = lnv_wmb_build_drop_(ui, st, top, &menu);
-    if (r == LNV_OK) r = lnv_node_on(ui, menu, LNV_UI_EVENT_POPUP_CLOSED, 0u, lnv_wmb_popup_closed_cb_, st, NULL);
+    if (r == LNV_OK) {
+        r = lnv_node_on(ui, menu, LNV_UI_EVENT_POPUP_CLOSED, 0u, lnv_wmb_popup_closed_cb_, st, &st->popup_closed_sub);
+    }
     if (r == LNV_OK) r = lnv_uiev_add_internal_cmd_listener_(ui, lnv_wmb_command_changed_, st, &st->cmd_listener);
     if (r == LNV_OK) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, bar);
@@ -866,6 +903,10 @@ static void lnv_wmb_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     LnvKeyMods mods;
     bool tapped, on_bar;
     if (n == NULL || ev->input == NULL) return;
+    if (st->model_pending) {
+        if (ev->current.id != st->sub_root.id) ev->handled = true;
+        return;
+    }
     tapped = lnv_wmb_track_alt_(ui, st, ev);
     if (ev->handled || !lnv_wmb_takes_keys_(ui, n, st)) return;
     key = ev->input->u.key.key;
@@ -918,7 +959,7 @@ static void lnv_wmb_root_pointer_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvUiMenuBarState_ *st = (LnvUiMenuBarState_ *)user;
     LnvNode bar = st->self_handle;
-    if (lnv_wmb_state_(ui, bar) == NULL) return;
+    if (lnv_wmb_state_(ui, bar) == NULL || st->model_pending) return;
     st->left_alt_armed = false;
     /* Presses that leave the focus alone, as on a ToolBar, also end menu mode: their command is for the editor. */
     if (ev->type == LNV_UI_EVENT_POINTER_DOWN && ev->target.id != bar.id && st->open_menu.id == 0u) {
@@ -936,10 +977,32 @@ void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport)
 
 /* ==== Model ================================================================================== */
 
+static void lnv_wmb_model_changed_(LnvUi *ui, LnvNode bar);
+
+static void lnv_wmb_model_late_(void *user)
+{
+    LnvUiMenuBarState_ *st = (LnvUiMenuBarState_ *)user;
+    LnvUi *ui = st->ui;
+    LnvNode bar = st->self_handle;
+    if (!st->model_pending) return;
+    st->model_pending = false;
+    lnv_wmb_model_changed_(ui, bar);
+    st = lnv_wmb_state_(ui, bar);
+    if (st != NULL && st->open_menu.id == 0u && st->drop_menu_count > 0u) {
+        lnv_wmb_drop_free_(ui, st);
+    }
+}
+
 static void lnv_wmb_model_changed_(LnvUi *ui, LnvNode bar)
 {
     LnvUiMenuBarState_ *st = lnv_wmb_state_(ui, bar);
     if (st == NULL) return;
+    if (lnv_ui_late_if_read_only_(ui, &st->model_late)) {
+        st->model_pending = true;
+        return;
+    }
+    st->model_pending = false;
+    lnv_ui_late_forget_(ui, &st->model_late);
     ui->callback_depth++;
     lnv_wmb_close_(ui, bar, true);
     if (lnv_wmb_state_(ui, bar) != NULL) {
@@ -982,6 +1045,8 @@ static LnvResult lnv_wmb_init_(const LnvWidgetSelf *self)
     memset(st, 0, sizeof(*st));
     st->self_handle = self->node;
     st->ui = ui;
+    st->model_late.run = lnv_wmb_model_late_;
+    st->model_late.user = st;
     st->hovered_idx = LNV_WMB_NONE;
     st->active_idx = LNV_WMB_NONE;
     st->open_top = LNV_WMB_NONE;
@@ -1005,6 +1070,7 @@ static void lnv_wmb_fini_(const LnvWidgetSelf *self)
     LnvUi *ui = self->ui;
     LnvUiMenuBarState_ *st = (LnvUiMenuBarState_ *)self->state;
     uint32_t i;
+    lnv_ui_late_forget_(ui, &st->model_late);
     for (i = 0u; i < 4u; ++i) lnv_ui_unsubscribe(ui, st->root_subs[i]);
     if (st->model != NULL && st->model_obs_id != 0u) {
         lnv_menu_model_unsubscribe_(st->model, st->model_obs_id);
@@ -1184,7 +1250,7 @@ static bool lnv_wmb_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         }
         return false;
     }
-    if (lnv_wmb_is_hidden_(ui, n, st)) return false;
+    if (lnv_wmb_is_hidden_(ui, n, st) || st->model_pending) return false;
 
     if (ev->type == LNV_UI_EVENT_POINTER_LEAVE) {
         if (st->hovered_idx != LNV_WMB_NONE) {
@@ -1276,7 +1342,7 @@ static LnvResult lnv_wmb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     int32_t button;
     bool open;
     LNV_UNUSED(arg);
-    if (sub_id == 0u) return LNV_OK;
+    if (sub_id == 0u || st->model_pending) return LNV_OK;
     button = lnv_wmb_sub_button_(st, sub_id);
     if (button == LNV_WMB_NONE) return LNV_ERR_NOT_FOUND;
     open = st->open_menu.id != 0u && button == lnv_wmb_button_of_(st, st->open_top);
