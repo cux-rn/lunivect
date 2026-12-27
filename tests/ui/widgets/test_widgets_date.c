@@ -1194,10 +1194,10 @@ static void test_calendar_midnight(void)
             LNV_CHECK_EQ_INT(due - f.t, 120 * LNV_NS_PER_SEC);
             f.t = due - LNV_NS_PER_MS;
             dw_set_clock(2027, 1u, 1u, 0u, 0u);
-        } else if (round == 2) {   /* the timer has come: another day, and the next midnight */
+        } else if (round == 2) {   /* the timer has come: another day, and an hour before the next midnight */
             DW_CHECK_STR(dw_cursor(&f, f.node), "2027-01-01");
             LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 1u, 1u)).base.name, "Today") != NULL);
-            LNV_CHECK_EQ_INT(due - f.t, 24 * 3600 * LNV_NS_PER_SEC);
+            LNV_CHECK_EQ_INT(due - f.t, 23 * 3600 * LNV_NS_PER_SEC);
             f.t = due - LNV_NS_PER_MS;
             dw_set_clock(2027, 1u, 2u, 0u, 0u);
         } else if (round == 3) {   /* the same month: the names have been made already */
@@ -2098,7 +2098,7 @@ typedef struct DwAnswer {
     LnvModel model;
     DwUi *f;
     char at[32];
-    bool open, keep_open, correct;
+    bool open, keep_open, deny_open, correct;
     int leave;   /* 1: close the popup, 2: take the focus, 3: destroy the control */
 } DwAnswer;
 
@@ -2117,6 +2117,9 @@ static LnvResult dw_answer_set(LnvModel *model, const char *path, const LnvValue
         if (a->keep_open && !a->open) {
             a->keep_open = false;
             LNV_CHECK_OK(lnv_node_set_bool(a->f->ui, a->f->node, LNV_PROP_OPEN, true));
+        } else if (a->deny_open && a->open) {
+            a->deny_open = false;
+            LNV_CHECK_OK(lnv_node_set_bool(a->f->ui, a->f->node, LNV_PROP_OPEN, false));
         }
         return LNV_OK;
     }
@@ -2196,6 +2199,47 @@ static void test_picker_model_answers_at_once(void)
     DW_CHECK_BOX("2026-12-31T09:00", true, 3u, 1u);
     dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
     DW_CHECK_BOX("2026-12-31T09:00", false, 3u, 2u);
+    dw_close(&f);
+}
+
+/* When a two-way `open` model refuses close by writing open=true back, do not commit and keep the undo baseline (KI-1295). */
+static void test_picker_open_kept_by_model(void)
+{
+    DwUi f;
+    DwAnswer a;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    memset(&a, 0, sizeof(a));
+    a.model.vtbl = &dw_answer_vtbl;
+    a.f = &f;
+    (void)snprintf(a.at, sizeof(a.at), "2026-12-25T14:30");
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    bd.model = &a.model;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "at";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_DATE_TIME, &bd, NULL));
+    bd.path = "open";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_OPEN, &bd, NULL));
+
+    /* 1. Edit in popup, Escape refused by model -> stays open, no commit, then Escape allowed -> reverts to original base. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_do(&f, ">\n");
+    DW_CHECK_BOX("2026-12-26T14:30", true, 1u, 0u);
+    a.keep_open = true;
+    dw_do(&f, "\033");
+    DW_CHECK_BOX("2026-12-26T14:30", true, 1u, 0u);
+    dw_do(&f, "\033");
+    DW_CHECK_BOX("2026-12-25T14:30", false, 2u, 0u);
+
+    /* 2. Edit in popup, Enter refused by model -> stays open, no commit yet, then Enter allowed -> commits once. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_do(&f, ">\n");
+    DW_CHECK_BOX("2026-12-26T14:30", true, 3u, 0u);
+    a.keep_open = true;
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-26T14:30", true, 3u, 0u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-26T14:30", false, 3u, 1u);
+
     dw_close(&f);
 }
 
@@ -3114,6 +3158,192 @@ static void test_picker_destroyed_while_typing(void)
     }
 }
 
+/* KI-1298: two-digit year expansion across century boundary and "00". */
+static void test_picker_two_digit_year(void)
+{
+    static const struct {
+        const char *today;
+        const char *init;
+        const char *keys;
+        const char *want;
+        uint32_t changes;
+        uint32_t commits;
+    } cases[] = {
+        /* Century wrap forward: 2090 + "05" -> 2105, "10" -> 2110, "11" -> 2011, "00" -> 2100. */
+        {"2090-06-15", "2090-06-15", ">>05\n", "2105-06-15", 1u, 1u},
+        {"2090-06-15", "2090-06-15", ">>10\n", "2110-06-15", 1u, 1u},
+        {"2090-06-15", "2090-06-15", ">>11\n", "2011-06-15", 1u, 1u},
+        {"2090-06-15", "2090-06-15", ">>00\n", "2100-06-15", 1u, 1u},
+        /* Year 2000 via "00" in 2026. */
+        {"2026-06-15", "2026-06-15", ">>00\n", "2000-06-15", 1u, 1u},
+        /* Near LNV_DATE_MAX_YEAR (9999): cannot wrap past 9999. */
+        {"9990-06-15", "9990-06-15", ">>05\n", "9905-06-15", 1u, 1u},
+        /* Four zeros remain invalid. */
+        {"2026-06-15", "2026-06-15", ">>0000\n", "2026-06-15", 0u, 0u},
+        /* Year 0000 via "00" when today is 0050 is invalid (below LNV_DATE_MIN_YEAR). */
+        {"0050-06-15", "0050-06-15", ">>00\n", "0050-06-15", 0u, 0u},
+    };
+    size_t i;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        DwUi f;
+        if (!dw_open_picker(&f, &dw_german, DW_D, cases[i].init)) return;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_TODAY, cases[i].today));
+        dw_step(&f, LNV_NS_PER_MS);
+        f.changes = f.commits = 0u;
+        dw_do(&f, cases[i].keys);
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), cases[i].want);
+        LNV_CHECK_EQ_INT(f.changes, cases[i].changes);
+        LNV_CHECK_EQ_INT(f.commits, cases[i].commits);
+        dw_close(&f);
+    }
+}
+
+typedef struct DwExpSpy_ {
+    uint32_t expanded_added;
+    bool last_expanded;
+} DwExpSpy_;
+
+static void dw_watch_expanded_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    DwExpSpy_ *s = (DwExpSpy_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind != LNV_SEM_EVENT_STATE_CHANGED) continue;
+        if ((events[i].new_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->expanded_added++;
+            s->last_expanded = true;
+        } else if ((events[i].old_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->last_expanded = false;
+        }
+    }
+}
+
+/* KI-1299: model denying open=true must not notify EXPANDED or try to focus closed popup. */
+static void test_picker_open_denied_by_model(void)
+{
+    DwUi f;
+    DwAnswer a;
+    DwExpSpy_ spy;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    memset(&a, 0, sizeof(a));
+    memset(&spy, 0, sizeof(spy));
+    a.model.vtbl = &dw_answer_vtbl;
+    a.f = &f;
+    (void)snprintf(a.at, sizeof(a.at), "2026-12-25");
+    if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+    bd.model = &a.model;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "open";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_OPEN, &bd, NULL));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, dw_watch_expanded_, &spy));
+
+    lnv_context_clear_error(f.ctx);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, false));
+    dw_step(&f, LNV_NS_PER_MS);
+    memset(&spy, 0, sizeof(spy));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    a.deny_open = true;
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-25", false, 0u, 0u);
+    LNV_CHECK_EQ_INT(f.ui->popups.count, 0u);
+    LNV_CHECK_EQ_U64(f.ui->focused_node.id, f.node.id);
+    LNV_CHECK_EQ_INT(spy.expanded_added, 0u);
+    LNV_CHECK(!spy.last_expanded);
+    LNV_CHECK_EQ_INT(lnv_context_last_error(f.ctx)[0], '\0');
+
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
+    dw_close(&f);
+}
+
+/* KI-1302: Calendar midnight timer wakes 1h before midnight when >1h remains so DST spring-forward rolls over on time. */
+static void test_calendar_midnight_dst_spring(void)
+{
+    DwUi f;
+    int64_t due = 0;
+    if (!dw_open_calendar_ex(&f, false, true)) return;
+    f.ui->date_now_for_test = dw_now;
+
+    /* 1. DST spring-forward (23-hour) day: draw at 00:30 -> timer set for 22.5h (23:00 - 00:30),
+     *    which after the +1h spring jump lands right at next-day 00:00. */
+    dw_set_clock(2027, 3u, 14u, 0u, 30u);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_TODAY, ""));
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &due));
+    LNV_CHECK_EQ_INT(due - f.t, (22 * 3600 + 30 * 60) * LNV_NS_PER_SEC);
+    /* Advance monotonic clock by 22h30m across the 23h spring-forward day -> local time is 2027-03-15 00:00. */
+    f.t += (22 * 3600 + 30 * 60) * LNV_NS_PER_SEC - LNV_NS_PER_MS;
+    dw_set_clock(2027, 3u, 15u, 0u, 0u);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 14u)).base.name, "Today") == NULL);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 15u)).base.name, "Today") != NULL);
+
+    /* 2. Normal 24-hour day: at 00:00 timer waits 23h -> wakes at 23:00 -> re-arms for 1h -> rolls over at 00:00. */
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &due));
+    LNV_CHECK_EQ_INT(due - f.t, 23 * 3600 * LNV_NS_PER_SEC);
+    f.t = due - LNV_NS_PER_MS;
+    dw_set_clock(2027, 3u, 15u, 23u, 0u);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 15u)).base.name, "Today") != NULL);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &due));
+    LNV_CHECK_EQ_INT(due - f.t, 3600 * LNV_NS_PER_SEC);
+    f.t = due - LNV_NS_PER_MS;
+    dw_set_clock(2027, 3u, 16u, 0u, 0u);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 15u)).base.name, "Today") == NULL);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 16u)).base.name, "Today") != NULL);
+
+    dw_close(&f);
+}
+
+/* KI-1303: lnv_date_time_picker_set_value ignores unshown parts (seconds, date, time) before validation. */
+static void test_picker_set_value_ignores_unshown(void)
+{
+    /* 1. parts=time, showSeconds=false: garbage date and garbage second ignored. */
+    {
+        DwUi f;
+        LnvDateTime in = {{99999, 99u, 99u}, {10u, 30u, 99u}};
+        LnvDateTime got;
+        bool has = false;
+        if (!dw_open_picker(&f, &dw_german, DW_T, "")) return;
+        LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &in));
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "10:30");
+        LNV_CHECK_OK(lnv_date_time_picker_get_value(f.ui, f.node, &got, &has));
+        LNV_CHECK(has && got.time.hour == 10u && got.time.minute == 30u && got.time.second == 0u);
+        /* With showSeconds=true, invalid second=99 is still rejected. */
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, true));
+        LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, f.node, &in), LNV_ERR_INVALID_ARGUMENT);
+        dw_close(&f);
+    }
+
+    /* 2. parts=dateTime, showSeconds=false: garbage second ignored, invalid date still rejected. */
+    {
+        DwUi f;
+        LnvDateTime in = {{2026, 6u, 15u}, {14u, 45u, 99u}};
+        LnvDateTime bad = {{2026, 2u, 30u}, {14u, 45u, 0u}};
+        if (!dw_open_picker(&f, &dw_german, DW_B, "")) return;
+        LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &in));
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2026-06-15T14:45");
+        LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, f.node, &bad), LNV_ERR_INVALID_ARGUMENT);
+        dw_close(&f);
+    }
+
+    /* 3. parts=date: garbage time ignored. */
+    {
+        DwUi f;
+        LnvDateTime in = {{2026, 12u, 25u}, {99u, 99u, 99u}};
+        if (!dw_open_picker(&f, &dw_german, DW_D, "")) return;
+        LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &in));
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2026-12-25");
+        dw_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3142,6 +3372,7 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_popup_date_time", test_picker_popup_date_time},
     {"ui.widgets.date.picker_open_property", test_picker_open_property},
     {"ui.widgets.date.picker_model_answers_at_once", test_picker_model_answers_at_once},
+    {"ui.widgets.date.picker_open_kept_by_model", test_picker_open_kept_by_model},
     {"ui.widgets.date.picker_model_ends_the_editing", test_picker_model_ends_the_editing},
     {"ui.widgets.date.picker_failed_write", test_picker_failed_write},
     {"ui.widgets.date.picker_open_refused", test_picker_open_refused},
@@ -3166,5 +3397,9 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_unicode_typing", test_picker_unicode_typing},
     {"ui.widgets.date.picker_popup_time_name", test_picker_popup_time_name},
     {"ui.widgets.date.picker_destroyed_while_typing", test_picker_destroyed_while_typing},
+    {"ui.widgets.date.picker_two_digit_year", test_picker_two_digit_year},
+    {"ui.widgets.date.picker_open_denied_by_model", test_picker_open_denied_by_model},
+    {"ui.widgets.date.calendar_midnight_dst_spring", test_calendar_midnight_dst_spring},
+    {"ui.widgets.date.picker_set_value_ignores_unshown", test_picker_set_value_ignores_unshown},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);

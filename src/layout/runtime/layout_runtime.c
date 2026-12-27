@@ -1576,6 +1576,7 @@ typedef struct LnvLayoutPrepProp_ {
     uint32_t            val_or_bcod;
     uint32_t            text_hash;
     bool                skip;
+    bool                skip_kept;       /* skipped, but the node has a value from the document before */
     bool                is_binding;
     bool                is_onetime;
     bool                unchanged;
@@ -2053,6 +2054,21 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         }
     }
 
+    if (is_patch) {
+        /* A skipped property keeps the value that the node has, and that is remembered, so that a later document without
+         * the property clears it (KI-1314). */
+        for (i = 0u; i < sn->prop_count; ++i) {
+            if (!prep[i].skip || prep[i].prop_id == 0u) continue;
+            for (j = 0u; j < in->applied_prop_count; ++j) {
+                if (in->applied_props[j].prop_id == prep[i].prop_id) {
+                    prep[i].skip_kept = true;
+                    kept_prop_count++;
+                    break;
+                }
+            }
+        }
+    }
+
     for (i = 0u; i < sn->event_count; ++i) {
         const LnvlSemaEventAssign *ea = &doc->sema->event_assigns[sn->event_start + i];
         const char *ev_name = rt_doc_str_(doc, doc->sema->syms[ea->sym_event].name_str);
@@ -2315,6 +2331,11 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
         }
         for (i = 0u; i < sn->prop_count; ++i) {
             LnvPropId pid = prep[i].prop_id;
+            if (prep[i].skip_kept) {   /* like after a failure: something is set, with no document to compare it with */
+                new_props[np_idx].prop_id = pid;
+                new_props[np_idx].is_binding = true;
+                np_idx++;
+            }
             if (prep[i].skip || prep[i].is_binding) continue;
             if (prep[i].unchanged) { /* not a tr() or a parameter: those are always set again */
                 new_props[np_idx].prop_id = pid;
@@ -2684,6 +2705,7 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
     LnvNode end_before_ui = inst_find_before_ui_node_(rep);
     bool parent_is_single = (parent_ui.id != 0u &&
                              inst_widget_is_single_child_(inst, lnv_node_widget(inst->ui, parent_ui)));
+    bool old_detached = false;
     LnvLayoutInstNode_ **desired = NULL;
     LnvLayoutInstNode_ **old_order = NULL;
     uint32_t old_cnt = 0u;
@@ -2788,25 +2810,28 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             is_reused[i] = 1u;
         } else {
             InstScope_ sc;
-            LnvNode build_parent = parent_is_single ? rt_null_node_() : parent_ui;
-            LnvNode build_before = parent_is_single ? rt_null_node_() : end_before_ui;
+            if (parent_is_single && !old_detached) {
+                /* Only one child fits. The new one is made in its place, where it finds the theme of the subtree; the old
+                 * one waits outside and comes back if that fails. */
+                uint32_t j;
+                for (j = 0u; j < old_cnt; ++j) inst_detach_ui_nodes_(inst->ui, old_order[j], parent_ui);
+                old_detached = true;
+            }
             inst_scope_from_node_(&sc, rep, 1u);
             sc.repeat_prefix = item_prefix;
             sc.repeat_index = (int32_t)i;
             sc.id_override = NULL;
-            r = inst_build_node_(inst, rep->source_doc, sn->first_child_idx, build_parent, build_before,
+            r = inst_build_node_(inst, rep->source_doc, sn->first_child_idx, parent_ui, end_before_ui,
                                  &sc, key_buf, false, &desired[i], NULL);
             if (r != LNV_OK) goto undo;
         }
     }
 
-    if (parent_is_single) {
-        uint32_t live_ui = 0u, old_ui = 0u, j;
-        bool has_other_child;
+    if (old_detached) {
+        /* A row that stays and a new one do not both fit. */
+        uint32_t live_ui = 0u, j;
         for (j = 0u; j < count; ++j) live_ui += inst_count_live_ui_nodes_(desired[j]);
-        for (j = 0u; j < old_cnt; ++j) old_ui += inst_count_live_ui_nodes_(old_order[j]);
-        has_other_child = (lnv_node_first_child(inst->ui, parent_ui).id != 0u && old_ui == 0u);
-        if (live_ui > 1u || (has_other_child && live_ui > 0u)) {
+        if (live_ui > 1u) {
             r = LNV_ERR_INVALID_ARGUMENT;
             goto undo;
         }
@@ -2837,7 +2862,10 @@ undo:
         if (desired[i] != NULL && !is_reused[i]) inst_node_destroy_(inst, desired[i], true);
     }
     while (rep->first_child != NULL) inst_unlink_child_(rep->first_child);
-    for (i = 0u; i < old_cnt; ++i) inst_link_child_(rep, old_order[i], NULL);
+    for (i = 0u; i < old_cnt; ++i) {
+        inst_link_child_(rep, old_order[i], NULL);
+        if (old_detached) inst_move_all_live_ui_nodes_(inst->ui, old_order[i], parent_ui, end_before_ui);
+    }
     if (old_order != NULL) {
         lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order), LNV_ALIGNOF(LnvLayoutInstNode_ *));
     }

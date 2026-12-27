@@ -2674,6 +2674,88 @@ static void test_macos_mounted_volumes(void)
     if (lnv_test_current_failed() && e.r[1].log != NULL) printf("--\n%s", e.r[1].log);
     tfsw_close_(&e);
 }
+
+/* A file with another name outside the root. Asked for the path of the file, the system may answer with that one: the
+ * file is still there. */
+static void test_macos_hard_link(void)
+{
+    TfswEnv_ e;
+    char in[TFSW_PATH_], out[TFSW_PATH_];
+    struct stat sb;
+    int i;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a", ""));
+    LNV_CHECK(tfsw_full_(&e.r[0], "a", in) && tfsw_join_(out, sizeof(out), e.base, "other name"));
+    LNV_CHECK_EQ_INT(link(in, out), 0);
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_clear_(&e.r[0]);
+    for (i = 0; i < 5; ++i) {
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a", ""));
+        LNV_CHECK_EQ_INT(stat(out, &sb), 0);
+        LNV_CHECK(tfsw_sync_(&e, 0));
+    }
+    LNV_CHECK(!tfsw_saw_(&e.r[0], "D a"));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    if (lnv_test_current_failed() && e.r[0].log != NULL) printf("%s", e.r[0].log);
+    tfsw_close_(&e);
+}
+
+/* Case-only rename of an ancestor must report ROOT_GONE, and case-only rename of a subdirectory after
+ * modifying a file inside it must not leave a ghost entry under the old spelling (KI-1283). */
+static void test_macos_case_rename(void)
+{
+    /* 1. Ancestor directory case-only rename -> ROOT_GONE. */
+    {
+        TfswEnv_ e;
+        char parent_old[TFSW_PATH_], parent_new[TFSW_PATH_], sub[TFSW_PATH_], probe[TFSW_PATH_];
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_join_(parent_old, sizeof(parent_old), e.base, "parent"));
+        LNV_CHECK(tfsw_join_(parent_new, sizeof(parent_new), e.base, "PARENT"));
+        LNV_CHECK(tfsw_join_(sub, sizeof(sub), parent_old, "root"));
+        LNV_CHECK(tfsw_mkdir_(parent_old));
+        LNV_CHECK(tfsw_mkdir_(sub));
+        (void)snprintf(e.r[0].root, sizeof(e.r[0].root), "%s", sub);
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        tfsw_clear_(&e.r[0]);
+
+        LNV_CHECK(tfsw_rename_(parent_old, parent_new));
+        LNV_CHECK(tfsw_join_(probe, sizeof(probe), parent_new, "root/after.txt") && tfsw_write_(probe, "1"));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
+        if (lnv_test_current_failed() && e.r[0].log != NULL) printf("%s", e.r[0].log);
+        tfsw_close_(&e);
+    }
+
+    /* 2. Subdirectory case-only rename right after modifying a file inside it -> no ghost old path. */
+    {
+        TfswEnv_ e;
+        int i;
+        if (!tfsw_open_(&e, 20u, 1)) return;
+        for (i = 0; i < 5; ++i) {
+            char dir_l[32], file_l[48];
+            (void)snprintf(dir_l, sizeof(dir_l), "dir%d", i);
+            (void)snprintf(file_l, sizeof(file_l), "dir%d/a.txt", i);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", dir_l, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", file_l, ""));
+        }
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+
+        for (i = 0; i < 5; ++i) {
+            char dir_l[32], dir_u[32], file_l[48];
+            (void)snprintf(dir_l, sizeof(dir_l), "dir%d", i);
+            (void)snprintf(dir_u, sizeof(dir_u), "DIR%d", i);
+            (void)snprintf(file_l, sizeof(file_l), "dir%d/a.txt", i);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", file_l, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", dir_l, dir_u));
+        }
+        LNV_CHECK(tfsw_sync_(&e, 0));
+        LNV_CHECK(tfsw_alive_(&e, 0));
+        if (lnv_test_current_failed() && e.r[0].log != NULL) printf("%s", e.r[0].log);
+        tfsw_close_(&e);
+    }
+}
 #endif
 
 #if defined(LNV_PLATFORM_LINUX)
@@ -2953,6 +3035,97 @@ static void test_linux_deep_directories(void)
     LNV_CHECK(tfsw_alive_(&e, 0));
     tfsw_close_(&e);
 }
+
+/* Creates `levels` nested subdirectories below `base_fd` using `seg` as each component name.
+ * Returns an open fd for the deepest directory (and optionally its parent in `*out_parent_fd`). */
+static int tfsw_lin_mkchain_(int base_fd, const char *first_name, const char *seg, int levels, int *out_parent_fd)
+{
+    int cur = dup(base_fd), prev = -1, i;
+    if (out_parent_fd != NULL) *out_parent_fd = -1;
+    if (cur < 0) return -1;
+    for (i = 0; i < levels; ++i) {
+        const char *name = (i == 0 && first_name != NULL) ? first_name : seg;
+        int next;
+        if (mkdirat(cur, name, 0755) != 0) {
+            close(cur);
+            if (prev >= 0) close(prev);
+            return -1;
+        }
+        next = openat(cur, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (next < 0) {
+            close(cur);
+            if (prev >= 0) close(prev);
+            return -1;
+        }
+        if (prev >= 0) close(prev);
+        prev = cur;
+        cur = next;
+    }
+    if (out_parent_fd != NULL) *out_parent_fd = prev;
+    else if (prev >= 0) close(prev);
+    return cur;
+}
+
+/* Deleting a watched directory whose relative path grew past 4096 bytes after a subtree move must
+ * still drop its node and inotify wd and emit OVERFLOW (KI-1294). */
+static void test_linux_deep_move_delete_unwatches(void)
+{
+    TfswEnv_ e;
+    char seg_a[201], seg_b[201];
+    int root_fd = -1, leaf_fd = -1, leaf_parent_fd = -1, dest_fd = -1;
+    uint32_t watched_before, watched_after;
+    int64_t end;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    memset(seg_a, 'a', 200u);
+    seg_a[200] = '\0';
+    memset(seg_b, 'b', 200u);
+    seg_b[200] = '\0';
+
+    root_fd = open(e.r[0].root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    LNV_CHECK(root_fd >= 0);
+    if (root_fd >= 0) {
+        /* Subtree "a/.../leaf" (~2500 B relative path) and "b/.../dest" (~2000 B relative path). */
+        leaf_fd = tfsw_lin_mkchain_(root_fd, "a", seg_a, 13, &leaf_parent_fd);
+        dest_fd = tfsw_lin_mkchain_(root_fd, "b", seg_b, 11, NULL);
+        LNV_CHECK(leaf_fd >= 0 && leaf_parent_fd >= 0 && dest_fd >= 0);
+    }
+    if (root_fd >= 0 && leaf_fd >= 0 && leaf_parent_fd >= 0 && dest_fd >= 0) {
+        LNV_CHECK_OK(lnv_fs_watch_add(e.w, e.r[0].root, LNV_FS_WATCH_RECURSIVE, &e.r[0].id));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s1", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C s1"));
+        /* While the application still lists the folder, a move is reported as a removal and a new directory. */
+        LNV_CHECK(tfsw_settle_(&e));
+        watched_before = lnv_fsw_lin_watched_count_for_test_(e.w, e.r[0].id);
+        LNV_CHECK_EQ_U64(watched_before, 25u); /* root + 13 in a + 11 in b */
+
+        /* Move a into b/.../dest/a so leaf's relative path exceeds LNV_FSW_MAX_PATH_BYTES_ (4096 B). */
+        LNV_CHECK_EQ_INT(renameat(root_fd, "a", dest_fd, "a"), 0);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s2", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C s2"));
+        tfsw_clear_(&e.r[0]);
+
+        /* Delete leaf via its open parent dirfd; kernel delivers IN_DELETE_SELF + IN_IGNORED. */
+        close(leaf_fd);
+        leaf_fd = -1;
+        LNV_CHECK_EQ_INT(unlinkat(leaf_parent_fd, seg_a, AT_REMOVEDIR), 0);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s3", ""));
+        end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+        while (!tfsw_saw_(&e.r[0], "O") && !tfsw_saw_(&e.r[0], "C s3") && lnv_time_now_ns() < end) {
+            if (tfsw_pump_(&e, 256u)) lnv_sleep_ns(LNV_NS_PER_MS);
+        }
+
+        watched_after = lnv_fsw_lin_watched_count_for_test_(e.w, e.r[0].id);
+        LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+        LNV_CHECK_EQ_U64(watched_after, watched_before - 1u);
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "s4", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C s4"));
+    }
+    if (leaf_fd >= 0) close(leaf_fd);
+    if (leaf_parent_fd >= 0) close(leaf_parent_fd);
+    if (dest_fd >= 0) close(dest_fd);
+    if (root_fd >= 0) close(root_fd);
+    tfsw_close_(&e);
+}
 #endif
 
 #if defined(_WIN32)
@@ -2985,16 +3158,19 @@ static void test_win32_post_fails(void)
     int with_root;
     for (with_root = 0; with_root < 3; ++with_root) {
         TfswEnv_ e;
+        LnvAtomicU32 iocp_errors = {0u};
         if (!tfsw_open_(&e, 0u, 1)) return;
+        e.w->test.iocp_errors = &iocp_errors;
         LNV_CHECK(tfsw_start_(&e, 0));
         LNV_CHECK(tfsw_flush_(&e, 0));
-        e.w->test.fail_post = true;
+        lnv_atomic_store_u32(&e.w->test.fail_post, 5u, LNV_ORDER_RELEASE);
         if (with_root == 0) lnv_fs_watch_remove(e.w, e.r[0].id);
         if (with_root == 1) {
             LNV_CHECK(tfsw_remove_(e.r[0].root));
             LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
         }
         tfsw_close_(&e);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&iocp_errors, LNV_ORDER_RELAXED), 0u);
     }
 }
 
@@ -3017,7 +3193,7 @@ static void test_win32_post_fails_while_busy(void)
     LNV_CHECK(tfsw_hold_(&e));
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "f", ""));
     lnv_sleep_ns(50 * LNV_NS_PER_MS);                    /* the read ends */
-    e.w->test.fail_post = true;
+    lnv_atomic_store_u32(&e.w->test.fail_post, 5u, LNV_ORDER_RELEASE);
     LNV_CHECK_OK(lnv_thread_create(NULL, tfsw_destroy_, &e, "fsw-destroy", &th));
     lnv_sleep_ns(100 * LNV_NS_PER_MS);                   /* destroy() waits for the worker */
     tfsw_release_(&e);
@@ -3029,6 +3205,51 @@ static void test_win32_post_fails_while_busy(void)
         lnv_sleep_ns(LNV_NS_PER_MS);
     }
     lnv_thread_join(th);
+    e.w = NULL;
+    tfsw_close_(&e);
+}
+
+/* Destroying while the worker is in wake_fn with no in-flight I/O and PostQueuedCompletionStatus failing
+ * must never close st->iocp before the worker joins (KI-1285). */
+static void test_win32_post_fails_in_wake(void)
+{
+    static TfswEnv_ e;
+    LnvAtomicU32 iocp_errors = {0u};
+    LnvThread *th = NULL;
+    const int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    e.w->test.iocp_errors = &iocp_errors;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    while (!tfsw_pump_(&e, 256u)) lnv_sleep_ns(LNV_NS_PER_MS);
+    /* Deleting the root ends in-flight I/O and triggers wake_fn right before GetQueuedCompletionStatus. */
+    lnv_atomic_store_u32(&e.hold, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK(tfsw_remove_(e.r[0].root));
+    while (lnv_atomic_load_u32(&e.held, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_test_fail(__FILE__, __LINE__, "worker never entered wake_fn");
+            tfsw_release_(&e);
+            tfsw_close_(&e);
+            return;
+        }
+        lnv_sleep_ns(LNV_NS_PER_MS / 2);
+    }
+    lnv_atomic_store_u32(&e.w->test.fail_post, 5u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_thread_create(NULL, tfsw_destroy_, &e, "fsw-destroy", &th));
+    while (lnv_atomic_load_u32(&e.w->test.fail_post, LNV_ORDER_ACQUIRE) > 0u && lnv_time_now_ns() < end) {
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    lnv_sleep_ns(20 * LNV_NS_PER_MS);
+    tfsw_release_(&e);
+    while (lnv_atomic_load_u32(&e.list_go, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_test_fail(__FILE__, __LINE__, "destroy() does not come to an end");
+            return;
+        }
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&iocp_errors, LNV_ORDER_RELAXED), 0u);
     e.w = NULL;
     tfsw_close_(&e);
 }
@@ -3150,6 +3371,81 @@ static void tfsw_ext_record_(TfswRecords_ *t, DWORD action, bool dir, const WCHA
     t->used = at + offsetof(TfswExtRecord_, name) + bytes;
 }
 
+/* Malformed record offsets (inside-header, misaligned) or odd FileNameLength must trigger OVERFLOW (KI-1288). */
+static void test_win32_records_malformed(void)
+{
+    TfswEnv_ e;
+    TfswRecords_ t;
+    FILE_NOTIFY_INFORMATION *legacy;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+
+    /* 1. NextEntryOffset smaller than header + FileNameLength pointing at an interior zero word (Action == 0). */
+    memset(&t, 0, sizeof(t));
+    legacy = (FILE_NOTIFY_INFORMATION *)(void *)t.u.bytes;
+    legacy->NextEntryOffset = 4u;
+    legacy->Action = 0u;
+    legacy->FileNameLength = 2u;
+    legacy->FileName[0] = L'a';
+    tfsw_clear_(&e.r[0]);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, false);
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+
+    /* 2. Legacy record with NextEntryOffset not 4-byte aligned, landing on a zero-terminated tail. */
+    memset(&t, 0, sizeof(t));
+    legacy = (FILE_NOTIFY_INFORMATION *)(void *)t.u.bytes;
+    legacy->NextEntryOffset = 18u;
+    legacy->Action = FILE_ACTION_REMOVED;
+    legacy->FileNameLength = 2u;
+    legacy->FileName[0] = L'b';
+    tfsw_clear_(&e.r[0]);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 64u, false);
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+
+    /* 3. Extended records have fields of 64 bits, but Windows promises multiples of 4 only: 92 is one, 90 is none. */
+    {
+        const DWORD next[2] = {92u, 90u};
+        int i;
+        for (i = 0; i < 2; ++i) {
+            TfswExtRecord_ ext;
+            memset(&t, 0, sizeof(t));
+            memset(&ext, 0, sizeof(ext));
+            ext.next = next[i];
+            ext.action = FILE_ACTION_REMOVED;
+            ext.attributes = FILE_ATTRIBUTE_NORMAL;
+            ext.name_bytes = 2u;
+            ext.name[0] = L'c';
+            memcpy(t.u.bytes, &ext, sizeof(ext));
+            ext.next = 0u;
+            ext.name[0] = L'e';
+            memcpy(t.u.bytes + next[i], &ext, sizeof(ext));
+            tfsw_clear_(&e.r[0]);
+            lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, true);
+            LNV_CHECK(tfsw_flush_(&e, 0));
+            LNV_CHECK_EQ_INT(tfsw_saw_(&e.r[0], "O"), i == 1);
+            if (i == 0) LNV_CHECK(tfsw_saw_all_(&e.r[0], "D c, D e"));
+        }
+    }
+
+    /* 4. Odd FileNameLength (invalid UTF-16 byte count). */
+    memset(&t, 0, sizeof(t));
+    legacy = (FILE_NOTIFY_INFORMATION *)(void *)t.u.bytes;
+    legacy->NextEntryOffset = 0u;
+    legacy->Action = FILE_ACTION_REMOVED;
+    legacy->FileNameLength = 3u;
+    legacy->FileName[0] = L'd';
+    tfsw_clear_(&e.r[0]);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, false);
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
 /* A new directory is listed when the worker sees no more events. What happened there just before arrives later: by
  * then the listing is the newer truth, and an old event about a file of that name must not undo it. */
 static void test_win32_events_older_than_listing(void)
@@ -3268,6 +3564,119 @@ static void test_win32_old_api_random_ops(void)
     tfsw_random_case_(0u, 1, true);
     tfsw_random_case_(10u, 0, true);
 }
+
+typedef struct TfswLinkOom_ {
+    TfswEnv_ *e;
+    LnvAtomicU32 phase;
+    LnvAtomicU32 attempts;
+    uint32_t fail_attempts;
+} TfswLinkOom_;
+
+static void tfsw_link_oom_on_list_(void *user)
+{
+    TfswLinkOom_ *o = (TfswLinkOom_ *)user;
+    uint32_t p = lnv_atomic_fetch_add_u32(&o->phase, 1u, LNV_ORDER_RELAXED) % 3u;
+    if (p == 0u) {
+        uint32_t a = lnv_atomic_fetch_add_u32(&o->attempts, 1u, LNV_ORDER_RELAXED);
+        if (a < o->fail_attempts) {
+            /* Allow 1 alloc for lnv_fsw_win_attributes_, then fail lnv_fsw_win_is_link_'s path alloc. */
+            lnv_tracking_allocator_fail_after(&o->e->tr, 1);
+        }
+    } else if (p == 1u) {
+        lnv_tracking_allocator_fail_after(&o->e->tr, -1);
+    }
+}
+
+/* When lnv_fsw_win_is_link_ cannot determine whether a reparse-point directory is a link (OOM / FindFirstFileW
+ * failure), it must retry and report OVERFLOW if retries exhaust instead of silently marking it listed (KI-1293). */
+static void test_win32_is_link_unknown(void)
+{
+    /* Sub-test 1: transient failure -> retries until resolved, no OVERFLOW, junction target never traversed. */
+    {
+        TfswEnv_ e;
+        TfswLinkOom_ o;
+        char link[TFSW_PATH_], target[TFSW_PATH_];
+        int64_t end;
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:target", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:target/secret", ""));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:target", target));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:j", link));
+        LNV_CHECK(tfsw_link_(link, target, 1));
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        tfsw_clear_(&e.r[0]);
+
+        memset(&o, 0, sizeof(o));
+        o.e = &e;
+        o.fail_attempts = 1u;
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = tfsw_link_oom_on_list_;
+        e.w->test.on_list_user = &o;
+        lnv_mutex_unlock(&e.w->mu);
+
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:j", "j"));
+        end = lnv_time_now_ns() + 2 * LNV_NS_PER_SEC;
+        while (lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) < 2u && lnv_time_now_ns() < end) {
+            lnv_sleep_ns(10 * LNV_NS_PER_MS);
+        }
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = NULL;
+        e.w->test.on_list_user = NULL;
+        lnv_mutex_unlock(&e.w->mu);
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "sentinel", ""));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "C sentinel"));
+        LNV_CHECK(lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) >= 2u);
+        LNV_CHECK_EQ_INT(e.r[0].app.overflows, 0);
+        LNV_CHECK(!tfsw_saw_(&e.r[0], "C j/secret"));
+        tfsw_close_(&e);
+    }
+
+    /* Sub-test 2: persistent failure -> retries exhaust and report LNV_FS_WATCH_OVERFLOW. */
+    {
+        TfswEnv_ e;
+        TfswLinkOom_ o;
+        char link[TFSW_PATH_], target[TFSW_PATH_];
+        int64_t end;
+        if (!tfsw_open_(&e, 0u, 1)) return;
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:target", ""));
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:target/secret", ""));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:target", target));
+        LNV_CHECK(tfsw_full_(&e.r[0], "out:j", link));
+        LNV_CHECK(tfsw_link_(link, target, 1));
+        LNV_CHECK(tfsw_start_(&e, 0));
+        LNV_CHECK(tfsw_flush_(&e, 0));
+        tfsw_clear_(&e.r[0]);
+
+        memset(&o, 0, sizeof(o));
+        o.e = &e;
+        o.fail_attempts = UINT32_MAX;
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = tfsw_link_oom_on_list_;
+        e.w->test.on_list_user = &o;
+        lnv_mutex_unlock(&e.w->mu);
+
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:j", "j"));
+        end = lnv_time_now_ns() + 3 * LNV_NS_PER_SEC;
+        while (lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) < 20u && lnv_time_now_ns() < end) {
+            lnv_sleep_ns(20 * LNV_NS_PER_MS);
+        }
+        /* Wait briefly for the 20th attempt to finish marking overflow before flushing. */
+        lnv_sleep_ns(100 * LNV_NS_PER_MS);
+        lnv_mutex_lock(&e.w->mu);
+        e.w->test.on_list = NULL;
+        e.w->test.on_list_user = NULL;
+        lnv_mutex_unlock(&e.w->mu);
+        lnv_tracking_allocator_fail_after(&e.tr, -1);
+
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+        LNV_CHECK(lnv_atomic_load_u32(&o.attempts, LNV_ORDER_RELAXED) >= 20u);
+        LNV_CHECK(!tfsw_saw_(&e.r[0], "C j/secret"));
+        tfsw_close_(&e);
+    }
+}
 #endif
 
 LNV_TEST_SUITE(platform_fswatch) = {
@@ -3292,6 +3701,8 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.many_files_d500", test_many_files_d500},
 #if defined(LNV_PLATFORM_MACOS)
     {"platform.fswatch.macos_mounted_volumes", test_macos_mounted_volumes},
+    {"platform.fswatch.macos_case_rename", test_macos_case_rename},
+    {"platform.fswatch.macos_hard_link", test_macos_hard_link},
 #endif
     {"platform.fswatch.random_ops", test_random_ops},
     {"platform.fswatch.random_ops_while_listing", test_random_ops_while_listing},
@@ -3317,6 +3728,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.linux_changes_while_rebuilding", test_linux_changes_while_rebuilding},
     {"platform.fswatch.linux_handles_returned", test_linux_handles_returned},
     {"platform.fswatch.linux_deep_directories", test_linux_deep_directories},
+    {"platform.fswatch.linux_deep_move_delete_unwatches", test_linux_deep_move_delete_unwatches},
     {"platform.fswatch.linux_exchange", test_linux_exchange},
     {"platform.fswatch.linux_permissions", test_linux_permissions},
     {"platform.fswatch.linux_broken_directory", test_linux_broken_directory},
@@ -3326,12 +3738,15 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_lost_events", test_win32_lost_events},
     {"platform.fswatch.win32_post_fails", test_win32_post_fails},
     {"platform.fswatch.win32_post_fails_while_busy", test_win32_post_fails_while_busy},
+    {"platform.fswatch.win32_post_fails_in_wake", test_win32_post_fails_in_wake},
     {"platform.fswatch.win32_records", test_win32_records},
+    {"platform.fswatch.win32_records_malformed", test_win32_records_malformed},
     {"platform.fswatch.win32_events_older_than_listing", test_win32_events_older_than_listing},
     {"platform.fswatch.win32_directory_in_use", test_win32_directory_in_use},
     {"platform.fswatch.win32_long_path", test_win32_long_path},
     {"platform.fswatch.win32_old_api", test_win32_old_api},
     {"platform.fswatch.win32_old_api_random_ops", test_win32_old_api_random_ops},
+    {"platform.fswatch.win32_is_link_unknown", test_win32_is_link_unknown},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_fswatch);

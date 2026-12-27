@@ -3436,7 +3436,8 @@ static void test_ki1065_unknown_enum_and_type_mismatch_skipped(void)
     const LnvAllocator *al = lnv_default_allocator();
     LnvContext *ctx = NULL;
     LnvUi *ui = NULL;
-    LnvLayoutDoc *d_old = NULL, *d_bad = NULL;
+    static const char k_none[] = "--! lnvl 1\n{ Column; id = \"root\"; { Text; id = \"t\"; text = \"v3\"; } }\n";
+    LnvLayoutDoc *d_old = NULL, *d_bad = NULL, *d_none = NULL;
     LnvLayoutInstance *inst = NULL;
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
     Ki1065DiagRec_ diag = { 0u, 0u, LNV_OK };
@@ -3496,7 +3497,23 @@ static void test_ki1065_unknown_enum_and_type_mismatch_skipped(void)
     LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_MAX_LINES, &v));
     LNV_CHECK_EQ_INT(v.u.i, 2);
 
+    /* What was skipped is not forgotten (KI-1314): a later document without the properties clears them. */
+    LNV_CHECK_EQ_INT(lnv_layout_apply_patch(inst, d_bad, NULL), LNV_OK);
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_MAX_LINES, &v));
+    LNV_CHECK_EQ_INT(v.u.i, 2);
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_CENTER);
+    d_none = ki299_load_doc_(ctx, k_none, NULL, "ki1065_none");
+    LNV_REQUIRE(d_none != NULL);
+    LNV_CHECK_OK(lnv_layout_apply_patch(inst, d_none, NULL));
+    LNV_CHECK_EQ_U64(lnv_ui_find(ui, (LnvNode){0}, "root/t").id, t.id);
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_MAX_LINES, &v));
+    LNV_CHECK_EQ_INT(v.u.i, 0);
+    LNV_CHECK_OK(lnv_node_get(ui, t, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_START);
+
     lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(d_none);
     lnv_layout_doc_release(d_bad);
     lnv_layout_doc_release(d_old);
     lnv_ui_destroy(ui);
@@ -7101,6 +7118,80 @@ static void test_rfc0044_const_param_alloc_count(void)
     lnv_context_destroy(ctx);
 }
 
+/* A row that takes the place of another in a container for one child is made there, not outside of the tree: its colors come
+ * from the theme of the subtree, and so does what a style of its own is made of. */
+static void test_ki1317_single_child_row_theme(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\";\n"
+        "  { Panel; id = \"p\";\n"
+        "    { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "      { Panel; background = theme \"color.accent\"; { Text; text = bind \"item.id\"; }; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_theme[] =
+        "--! lnvl 1\n{ Theme; name = \"T\"; base = \"dark\"; tokens = { [\"color.accent\"] = \"#12ab34\"; }; }\n";
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *store = NULL;
+    LnvLayoutDoc *doc = NULL, *tdoc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvTheme *th = NULL;
+    LnvNode p, row, old;
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    v = mk_i32_(1); LNV_REQUIRE(lnv_store_set(store, "items.count", &v) == LNV_OK);
+    v = mk_str_("a"); LNV_REQUIRE(lnv_store_set(store, "items[0].id", &v) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_theme, strlen(k_theme), NULL, &tdoc, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_doc_create_theme(tdoc, NULL, &th) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc, NULL) == LNV_OK);
+    idesc.model = lnv_store_model(store);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    p = lnv_ui_find(ui, (LnvNode){0}, "root/p");
+    LNV_REQUIRE(p.id != 0u);
+    LNV_CHECK_OK(lnv_node_set_theme(ui, p, th));
+
+    old = lnv_node_first_child(ui, p);
+    v = mk_str_("b"); LNV_REQUIRE(lnv_store_set(store, "items[0].id", &v) == LNV_OK);
+    step_ui_(ui, 200.0f, 100.0f, 16 * LNV_NS_PER_MS);
+    row = lnv_node_first_child(ui, p);
+    LNV_REQUIRE(row.id != 0u);
+    LNV_CHECK(row.id != old.id);
+    LNV_CHECK(lnv_node_next_sibling(ui, row).id == 0u);
+    LNV_CHECK_OK(lnv_node_get(ui, row, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK(v.type == LNV_VALUE_BRUSH && v.u.brush.color.r == 0x12u && v.u.brush.color.g == 0xABu && v.u.brush.color.b == 0x34u);
+
+    /* Two rows do not fit: the one that is there stays. */
+    v = mk_str_("c"); LNV_REQUIRE(lnv_store_set(store, "items[1].id", &v) == LNV_OK);
+    v = mk_i32_(2); LNV_REQUIRE(lnv_store_set(store, "items.count", &v) == LNV_OK);
+    step_ui_(ui, 200.0f, 100.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(lnv_node_first_child(ui, p).id, row.id);
+    LNV_CHECK(lnv_node_next_sibling(ui, row).id == 0u);
+    v = mk_str_("d"); LNV_REQUIRE(lnv_store_set(store, "items[0].id", &v) == LNV_OK);
+    step_ui_(ui, 200.0f, 100.0f, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(lnv_node_first_child(ui, p).id, row.id);
+    v = mk_i32_(1); LNV_REQUIRE(lnv_store_set(store, "items.count", &v) == LNV_OK);
+    step_ui_(ui, 200.0f, 100.0f, 64 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_node_first_child(ui, p).id != 0u && lnv_node_first_child(ui, p).id != row.id);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_layout_doc_release(tdoc);
+    lnv_ui_destroy(ui);
+    lnv_theme_release(th);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -7165,6 +7256,7 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1311_apply_patch_failure_hygiene_and_retry", test_ki1311_apply_patch_failure_hygiene_and_retry },
     { "layout.runtime.ki1312_set_model_full_traversal_and_null_twoway_fallback", test_ki1312_set_model_full_traversal_and_null_twoway_fallback },
     { "layout.runtime.ki1317_repeat_key_destroy_null_and_single_child", test_ki1317_repeat_key_destroy_null_and_single_child },
+    { "layout.runtime.ki1317_single_child_row_theme", test_ki1317_single_child_row_theme },
     { "layout.runtime.ki1324_when_param_truthiness", test_ki1324_when_param_truthiness },
     { "layout.runtime.rfc0044_const_param_alloc_count", test_rfc0044_const_param_alloc_count },
 };

@@ -1175,6 +1175,258 @@ static void test_amw_ki1284_shortcut_focus_and_keymap_refresh(void)
     amw_fini_(&f);
 }
 
+/* Swapping a menu item's command_name while keeping label/state identical must bump menu_epoch (KI-1286). */
+static void test_amw_native_command_swap_bumps_epoch(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    AmwRuns_ safe, danger;
+    LnvMenuModelItem item, top;
+    AmwItem_ queued;
+    uint64_t old_epoch;
+    memset(&safe, 0, sizeof(safe));
+    memset(&danger, 0, sizeof(danger));
+    if (!amw_init_(&f, true)) return;
+    amw_two_windows_(&f);
+    (void)amw_command_(f.u1, "cmd.safe", "Apply", &safe, none, '\0');
+    (void)amw_command_(f.u1, "cmd.danger", "Apply", &danger, none, '\0');
+    item = amw_cmd_("cmd.safe", 0u, "Apply");
+    top = amw_sub_("&File", &item, 1u);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &f.m));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    queued = *amw_item_("Apply");
+    old_epoch = g_amw_menu.epoch;
+    LNV_CHECK(queued.id != 0u);
+
+    /* Queue an activation from the old menu, then swap command_name before polling it. */
+    amw_choose_(&f, &queued, f.id1);
+    item = amw_cmd_("cmd.danger", 0u, "Apply");
+    top = amw_sub_("&File", &item, 1u);
+    LNV_CHECK_OK(lnv_menu_model_set_items(f.m, &top, 1u));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK(g_amw_menu.epoch != old_epoch);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(safe.n, 0u);
+    LNV_CHECK_EQ_U64(danger.n, 0u);
+    amw_fini_(&f);
+}
+
+static void amw_choose_checked_(AmwFx_ *f, const char *label, uint32_t target, bool new_checked)
+{
+    uint32_t i;
+    LnvEvent ev;
+    AmwItem_ *item = NULL;
+    for (i = 0u; i < g_amw_menu.count; ++i) {
+        if (strcmp(g_amw_menu.items[i].label, label) == 0) {
+            item = &g_amw_menu.items[i];
+            break;
+        }
+    }
+    LNV_CHECK(item != NULL && item->id != 0u);
+    if (item == NULL) return;
+    /* Match macOS Cocoa: NSMenuItem flips its checkmark before queuing APP_MENU_ACTIVATED. */
+    item->checked = new_checked;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_APP_MENU_ACTIVATED;
+    ev.u.app_menu.menu_epoch = g_amw_menu.epoch;
+    ev.u.app_menu.item_id = item->id;
+    ev.u.app_menu.role = item->role;
+    ev.u.app_menu.target_window_id = target;
+    ev.u.app_menu.checked = new_checked;
+    LNV_CHECK_OK(lnv_platform_push_event(f->plat, &ev));
+}
+
+static void amw_toggle_checked_cb_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LnvCommandInfo info = lnv_command_info_default();
+    LNV_UNUSED(user);
+    if (lnv_ui_command_get_info(ui, cmd, &info) == LNV_OK) {
+        LNV_CHECK_OK(lnv_ui_command_set_checked(ui, cmd, !info.checked));
+    }
+}
+
+/* Native checkbox/radio auto-toggle must be reconciled when the command keeps its old checked state (KI-1287). */
+static void test_amw_native_checked_revert(void)
+{
+    AmwFx_ f;
+    AmwRuns_ radio, locked, toggle;
+    LnvCommandDesc d;
+    LnvCommand c_radio = {0u}, c_locked = {0u}, c_toggle = {0u};
+    LnvMenuModelItem items[3], top;
+    uint32_t states_before;
+    memset(&radio, 0, sizeof(radio));
+    memset(&locked, 0, sizeof(locked));
+    memset(&toggle, 0, sizeof(toggle));
+    toggle.then = amw_toggle_checked_cb_;
+    if (!amw_init_(&f, true)) return;
+    amw_two_windows_(&f);
+
+    d = lnv_command_desc_default();
+    d.name = "view.mode_a";
+    d.label = "Mode A";
+    d.checkable = true;
+    d.checked = true;
+    d.radio_group = "view.mode";
+    d.execute = amw_run_;
+    d.user = &radio;
+    LNV_CHECK_OK(lnv_ui_command_create(f.u1, &d, &c_radio));
+
+    d = lnv_command_desc_default();
+    d.name = "view.locked";
+    d.label = "Locked";
+    d.checkable = true;
+    d.checked = true;
+    d.execute = amw_run_;
+    d.user = &locked;
+    LNV_CHECK_OK(lnv_ui_command_create(f.u1, &d, &c_locked));
+
+    d = lnv_command_desc_default();
+    d.name = "view.toggle";
+    d.label = "Toggle";
+    d.checkable = true;
+    d.checked = true;
+    d.execute = amw_run_;
+    d.user = &toggle;
+    LNV_CHECK_OK(lnv_ui_command_create(f.u1, &d, &c_toggle));
+
+    items[0] = amw_cmd_("view.mode_a", 0u, "Mode A");
+    items[1] = amw_cmd_("view.locked", 0u, "Locked");
+    items[2] = amw_cmd_("view.toggle", 0u, "Toggle");
+    top = amw_sub_("&View", items, 3u);
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &f.m));
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    LNV_CHECK_EQ_U64(amw_item_("Mode A")->kind, LNV_APP_MENU_ITEM_CHECKBOX);
+    LNV_CHECK(amw_item_("Mode A")->checked);
+    LNV_CHECK(amw_item_("Locked")->checked);
+    LNV_CHECK(amw_item_("Toggle")->checked);
+
+    /* Clicking an already-checked radio item: OS flips it off, command leaves it checked -> bridge restores it. */
+    states_before = g_amw_menu.states;
+    amw_choose_checked_(&f, "Mode A", f.id1, false);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(radio.n, 1u);
+    LNV_CHECK(g_amw_menu.states > states_before);
+    LNV_CHECK(amw_item_("Mode A")->checked);
+
+    /* Clicking a checkbox that refuses to uncheck -> bridge restores checkmark. */
+    states_before = g_amw_menu.states;
+    amw_choose_checked_(&f, "Locked", f.id1, false);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(locked.n, 1u);
+    LNV_CHECK(g_amw_menu.states > states_before);
+    LNV_CHECK(amw_item_("Locked")->checked);
+
+    /* Clicking a checkbox that actually toggles off -> bridge notes OS already flipped it, no redundant push. */
+    states_before = g_amw_menu.states;
+    amw_choose_checked_(&f, "Toggle", f.id1, false);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(toggle.n, 1u);
+    LNV_CHECK(!amw_item_("Toggle")->checked);
+    LNV_CHECK_EQ_U64(g_amw_menu.states, states_before);
+
+    /* Disabled right before delivery: OS flipped it, command does not run -> bridge still restores checked=true. */
+    lnv_ui_command_set_enabled(f.u1, c_locked, false);
+    amw_choose_checked_(&f, "Locked", f.id1, false);
+    amw_poll_(&f, 2);
+    LNV_CHECK_EQ_U64(locked.n, 1u);
+    LNV_CHECK(!amw_item_("Locked")->enabled);
+    LNV_CHECK(amw_item_("Locked")->checked);
+
+    LNV_UNUSED(c_radio);
+    LNV_UNUSED(c_toggle);
+    amw_fini_(&f);
+}
+
+static void amw_noop_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags changed, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cmd);
+    LNV_UNUSED(changed);
+    LNV_UNUSED(user);
+}
+
+/* Native menu bridge uses an internal command listener so it never consumes the 64 public
+ * listener slots, and an attach failure retries on the next sync instead of rebuilding every frame (KI-1291). */
+static void test_amw_native_internal_listener_quota(void)
+{
+    AmwFx_ f;
+    LnvNode none = {0u};
+    LnvWindow *w3 = NULL;
+    LnvUi *u3;
+    AmwRuns_ save;
+    LnvCommand c_save, c_save3;
+    LnvCommandListenerId ids[LNV_UI_MAX_COMMAND_LISTENERS];
+    LnvCommandListenerId extra = 0u;
+    LnvAllocStats st0, st1;
+    uint32_t i;
+    memset(&save, 0, sizeof(save));
+    memset(ids, 0, sizeof(ids));
+    if (!amw_init_(&f, true)) return;
+    amw_model_(&f);
+    amw_two_windows_(&f);
+    c_save = amw_command_(f.u1, "file.save", "Save", &save, none, 's');
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+
+    /* All 64 public listener slots remain available to the application. */
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        LNV_CHECK_OK(lnv_ui_command_add_listener(f.u1, amw_noop_cmd_listener_, NULL, &ids[i]));
+        LNV_CHECK(ids[i] != 0u);
+    }
+    LNV_CHECK_EQ_INT(lnv_ui_command_add_listener(f.u1, amw_noop_cmd_listener_, NULL, &extra),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_ui_command_set_label(f.u1, c_save, "Save All"));
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save All")->enabled);
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        lnv_ui_command_remove_listener(f.u1, ids[i]);
+    }
+
+    /* Pre-filling all 64 public slots on another window before focusing it must still observe
+     * command changes without per-frame menu rebuilds or limit errors. */
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        LNV_CHECK_OK(lnv_ui_command_add_listener(f.u2, amw_noop_cmd_listener_, NULL, &ids[i]));
+    }
+    amw_focus_window_(&f, f.id2);
+    amw_poll_(&f, 1);
+    lnv_tracking_allocator_stats(&f.tr, &st0);
+    amw_poll_(&f, 4);
+    lnv_tracking_allocator_stats(&f.tr, &st1);
+    LNV_CHECK_EQ_U64(st1.total_count - st0.total_count, 0u);
+    for (i = 0u; i < LNV_UI_MAX_COMMAND_LISTENERS; ++i) {
+        lnv_ui_command_remove_listener(f.u2, ids[i]);
+    }
+
+    /* Without memory for the listener there is no menu. It comes by itself as soon as there is memory again, and
+     * after that a poll without news costs nothing. */
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, NULL));
+    w3 = amw_window_(&f, "w3", 0u, NULL);
+    u3 = lnv_window_ui(w3);
+    c_save3 = amw_command_(u3, "file.save", "Save 3", &save, none, 's');
+    amw_settle_(&f);
+    amw_focus_window_(&f, f.id1);
+    LNV_CHECK_OK(lnv_app_set_menu_model(f.app, f.m));
+    amw_poll_(&f, 1);
+    /* Queue focus switch to w3 (never observed before), then fail allocations during the flush. */
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_LOST, f.id1);
+    amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_GAINED, lnv_window_id(w3));
+    lnv_tracking_allocator_fail_after(&f.tr, 0);
+    amw_poll_(&f, 1);
+    LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
+    lnv_tracking_allocator_fail_after(&f.tr, -1);
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save 3")->enabled);
+    lnv_tracking_allocator_stats(&f.tr, &st0);
+    amw_poll_(&f, 3);
+    lnv_tracking_allocator_stats(&f.tr, &st1);
+    LNV_CHECK_EQ_U64(st1.total_count - st0.total_count, 0u);
+    LNV_CHECK_OK(lnv_ui_command_set_label(u3, c_save3, "Save 3 Now"));
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save 3 Now")->enabled);
+
+    lnv_window_destroy(w3);
+    amw_fini_(&f);
+}
+
 LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.late_bars", test_amw_late_bars},
     {"conformance.app.menu.own_model", test_amw_own_model},
@@ -1188,6 +1440,9 @@ LNV_TEST_SUITE(app_menu_windows) = {
     {"conformance.app.menu.native_refused", test_amw_native_refused},
     {"conformance.app.menu.native_command_roles", test_amw_native_command_roles},
     {"conformance.app.menu.native_edit_roles", test_amw_native_edit_roles},
+    {"conformance.app.menu.native_command_swap_bumps_epoch", test_amw_native_command_swap_bumps_epoch},
+    {"conformance.app.menu.native_checked_revert", test_amw_native_checked_revert},
+    {"conformance.app.menu.native_internal_listener_quota", test_amw_native_internal_listener_quota},
     {"conformance.app.menu.ki1284_shortcut_focus_and_keymap_refresh", test_amw_ki1284_shortcut_focus_and_keymap_refresh},
 };
 LNV_TEST_SUITE_COUNT(app_menu_windows);

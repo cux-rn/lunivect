@@ -13,7 +13,7 @@
 | **KI-1311** | fixed | `inst_apply_widget_attrs_` 中途失败不再把 `ui_bind_sub == 0` 的半初始化槽位挂进链表，节点名在 `add_class`/`set_theme` 成功后设置且失败时回滚，部分事件订阅清理，保证失败后 `retranslate` 不出错且重试同一补丁成功；同步更新 `RFC-0015` §6.3 #7 与 `include/lunivect/layout.h`；用例 `layout.runtime.ki1311_apply_patch_failure_hygiene_and_retry`。 |
 | **KI-1312** | fixed | `lnv_layout_instance_set_model` 遇错继续遍历整棵树、返回第一个错误、排空延迟队列，失败的槽位用 `fallback`，传 `NULL` 时双向绑定回到 `fallback` 并更新 `fallback_hash`；同步更新 `include/lunivect/layout.h`；用例 `layout.runtime.ki1312_set_model_full_traversal_and_null_twoway_fallback`。 |
 | **KI-1313** | fixed | `src/core/json_read.c` 解析时直接由十进制文本判定是否为精确整数及 `|v| <= 2^53` 并记入 `LnvJsonValue.len` 标志位（零内存增量）；`tests/unit/test_json.c` 新增 16 项边界检查并将 `"1e-400"` 断言由 `LNV_OK/0` 改为 `LNV_ERR_INVALID_DATA`；`tests/fuzz/fuzz_json_read.c` 增加精确大整数对照检查。 |
-| **KI-1314** | open（第 1 部分已修，第 2 部分暂停待定） | 第 1 部分：`sema_val_eq_` 不再将 `LNVL_VALP_THEME_TOKEN` 当作静态相等，热重载一律重新求值（用例 `layout.runtime.ki1314_hot_reload_theme_token`）。第 2 部分：`kept` 改查 `!prep[j].skip` 会破坏既有 `layout.runtime.ki1065_unknown_enum_and_type_mismatch_skipped`，已暂停并在 `KI-1314.md` 中保留方案 A/B 待架构师定夺。 |
+| **KI-1314** | fixed | 第 1 部分：`sema_val_eq_` 不再将 `LNVL_VALP_THEME_TOKEN` 当作静态相等，热重载一律重新求值（用例 `layout.runtime.ki1314_hot_reload_theme_token`）。第 2 部分：`kept` 改查 `!prep[j].skip` 会破坏既有 `layout.runtime.ki1065_unknown_enum_and_type_mismatch_skipped`，见下面“审查后的修改”。 |
 | **KI-1315** | fixed | `comp_eval_params_` 在 `eval_depth` 保护下传播错误并在回调后检查 `destroying || destroy_pending`，失败时释放参数数组（`title = bind "..."` 按规划留给 `RFC-0044`）；用例 `layout.runtime.ki1315_comp_eval_params_error_and_destroy`。 |
 | **KI-1316** | fixed | `lnv_layout_instantiate` 入口调用 `lnv_ui_mutable_`，只读阶段返回 `LNV_ERR_PRECONDITION` 且不留任何登记；同步更新 `include/lunivect/layout.h`；用例 `layout.runtime.ki1316_instantiate_read_only_precondition`。 |
 | **KI-1317** | fixed | 抽出共用 `repeat_fetch_item_key_`：`get(kpath)` 后检查实例销毁，NULL 字符串指针按 `""` 处理；单子容器先离树构建新子项再替换，失败保留旧子项；用例 `layout.runtime.ki1317_repeat_key_destroy_null_and_single_child`。 |
@@ -34,6 +34,9 @@
 - 静态与仓库检查：`gccsyn.sh`、`clangcl-tests.sh`、`gccamal.sh`、`clangamal.sh`、`check_repo.py`、`check_abi.py --check`、`known_issues.py check --no-table`、`check_registered_tests.py` 全部通过。
 - 未测平台：macOS、Android、iOS；未运行 `ui.drag`。
 
-## 待架构师决定
+## 审查后的修改（Claude，2026-12-28）
 
-- **KI-1314 第 2 部分**：`kept` 改为检查 `!prep[j].skip` 会导致现有用例 `layout.runtime.ki1065_unknown_enum_and_type_mismatch_skipped` 失败；建议采用方案 B（保留旧值并向 `new_props` 写入未知占位记录，使后续删属性补丁仍能清空）或确认方案 A（按规则重置并更新 `ki1065` 用例）。
+- **KI-1314 第 2 部分**：采用方案 B。跳过的属性保持现有的值，并记住它，以后的文档不再写它时清除。
+- **KI-1317**：单子容器里的新行改为在原位做。原来的做法是先离开树做好再挂上去，这时取不到所在子树的主题，颜色按默认主题算（规格是 Claude 给的，写错了）。
+- **KI-1310**：子节点找不到插槽时编译报错；`Repeat` 上也能写 `slot`；`Slot` 自己写 `slot` 时提示怎么改。
+- **KI-1284**：命令的快捷键在 macOS 菜单里显示不了时（两次按键的组合），“退出”“设置”“隐藏”仍给系统习惯的那个键，除非那个键现在会做别的事。

@@ -2952,10 +2952,13 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
         st->primary_index = indices[0];
         lnv_wlv_ask_primary_key_(st);
     } else if (count > 1u) {
-        uint32_t *sorted = (uint32_t *)lnv_alloc(ui->alloc, (size_t)count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        size_t bytes = 0u;
+        uint32_t *sorted;
         uint32_t rs, re;
+        if (lnv_mul_overflow_size((size_t)count, sizeof(uint32_t), &bytes)) return LNV_ERR_LIMIT_EXCEEDED;
+        sorted = (uint32_t *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(uint32_t));
         if (sorted == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        memcpy(sorted, indices, (size_t)count * sizeof(uint32_t));
+        memcpy(sorted, indices, bytes);
         qsort(sorted, count, sizeof(uint32_t), lnv_wlv_u32_cmp_);
         rs = sorted[0];
         re = sorted[0];
@@ -2965,7 +2968,7 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
             } else {
                 r = lnv_wlv_sel_insert_range_(st, rs, re);
                 if (r != LNV_OK) {
-                    lnv_free(ui->alloc, sorted, (size_t)count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+                    lnv_free(ui->alloc, sorted, bytes, LNV_ALIGNOF(uint32_t));
                     return r;
                 }
                 rs = sorted[i];
@@ -2973,7 +2976,7 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
             }
         }
         r = lnv_wlv_sel_insert_range_(st, rs, re);
-        lnv_free(ui->alloc, sorted, (size_t)count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        lnv_free(ui->alloc, sorted, bytes, LNV_ALIGNOF(uint32_t));
         if (r != LNV_OK) return r;
         st->primary_index = indices[count - 1u];
         lnv_wlv_ask_primary_key_(st);

@@ -32,6 +32,14 @@ typedef struct SemaScope_ {
     uint32_t           seen_id_cap;
 } SemaScope_;
 
+typedef struct SemaCompInfo_ {
+    bool     visiting;       /* its template is being read */
+    uint32_t slot_start;     /* in SemaCtx_.slot_names */
+    uint32_t slot_count;     /* <= LNVL_SEMA_MAX_SLOT_NAMES */
+} SemaCompInfo_;
+
+#define LNVL_SEMA_MAX_SLOT_NAMES 64u   /* of one component */
+
 typedef struct SemaCtx_ {
     const LnvAllocator    *alloc;
     const LnvlSchemaTable *schema;
@@ -52,9 +60,12 @@ typedef struct SemaCtx_ {
     uint32_t               loaded_uses_cnt;
     uint32_t               loaded_uses_cap;
 
-    /* Custom component definitions collected so far (for lookup & cycle detection) */
-    bool                  *comp_visiting;
-    uint32_t               comp_visit_cap;
+    /* Custom component definitions collected so far (for lookup, cycle detection and the Slots of their templates) */
+    SemaCompInfo_         *comp_info;
+    uint32_t               comp_info_cap;
+    uint32_t              *slot_names;      /* those of one component are together, each once; 0 is the default Slot */
+    uint32_t               slot_name_count;
+    uint32_t               slot_name_cap;
 
     /* Optional incremental diagnostics cache state (non-NULL only inside lnvl_sema_analyze_incremental). */
     struct SemaIncTable_  *inc_old;

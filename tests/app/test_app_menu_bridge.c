@@ -541,6 +541,55 @@ static void test_app_menu_ki1284_shortcut_chord_prefix_blocks_single(void)
     lnv_context_destroy(ctx);
 }
 
+/* A menu of macOS cannot show a shortcut of two strokes. Quit then keeps the one that everybody expects, unless that key does
+ * something else. */
+static void test_app_menu_quit_with_two_strokes(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvCommand quit = {0u}, other = {0u};
+    LnvCommandDesc cd;
+    LnvMenuModel *model = NULL;
+    LnvMenuModelItem item, top;
+    LnvAppMenuPlan_ plan;
+    const LnvAppMenuItem *it;
+
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_CHECK_OK(lnv_ui_create(ctx, NULL, &ui));
+    cd = lnv_command_desc_default(); cd.execute = amb_noop_;
+    cd.name = "app.quit"; cd.label = "Leave";
+    cd.shortcut.key = (LnvKey)'k'; cd.shortcut.mods = LNV_MOD_PRIMARY;
+    cd.shortcut_second.key = (LnvKey)'q'; cd.shortcut_second.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &quit));
+
+    memset(&item, 0, sizeof(item));
+    item.kind = LNV_MENU_MODEL_COMMAND; item.command_name = "app.quit"; item.role = LNV_APP_MENU_ROLE_QUIT;
+    memset(&top, 0, sizeof(top));
+    top.kind = LNV_MENU_MODEL_SUBMENU; top.label_utf8 = "File"; top.children = &item; top.child_count = 1u;
+    LNV_CHECK_OK(lnv_menu_model_create(ctx, &top, 1u, &model));
+
+    LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+    it = amb_find_in_level_(plan.top_menus, plan.top_count, "Leave");
+    LNV_REQUIRE(it != NULL);
+    LNV_CHECK_EQ_U64(it->shortcut.key, (uint64_t)'q');
+    LNV_CHECK_EQ_U64(it->shortcut.mods, (uint64_t)LNV_MOD_SUPER);
+    lnv_app_menu_plan_destroy_(&plan);
+
+    cd = lnv_command_desc_default(); cd.execute = amb_noop_;
+    cd.name = "edit.quote"; cd.label = "Quote";
+    cd.shortcut.key = (LnvKey)'q'; cd.shortcut.mods = LNV_MOD_SUPER;
+    LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &other));
+    LNV_CHECK_OK(lnv_app_menu_translate_model_(lnv_context_allocator(ctx), model, ui, "App", &plan));
+    it = amb_find_in_level_(plan.top_menus, plan.top_count, "Leave");
+    LNV_REQUIRE(it != NULL);
+    LNV_CHECK_EQ_U64(it->shortcut.key, (uint64_t)LNV_KEY_UNKNOWN);
+    lnv_app_menu_plan_destroy_(&plan);
+
+    lnv_menu_model_destroy(model);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(app_menu) = {
     {"app.menu.role_alignment", test_app_menu_role_alignment},
     {"app.menu.macos_auto_relocation_and_shortcuts", test_app_menu_macos_auto_relocation_and_shortcuts},
@@ -550,5 +599,6 @@ LNV_TEST_SUITE(app_menu) = {
     {"app.menu.ki1284_shortcut_inner_scope_wins", test_app_menu_ki1284_shortcut_inner_scope_wins},
     {"app.menu.ki1284_shortcut_disabled_does_not_steal", test_app_menu_ki1284_shortcut_disabled_does_not_steal},
     {"app.menu.ki1284_shortcut_chord_prefix_blocks_single", test_app_menu_ki1284_shortcut_chord_prefix_blocks_single},
+    {"app.menu.quit_with_two_strokes", test_app_menu_quit_with_two_strokes},
 };
 LNV_TEST_SUITE_COUNT(app_menu);

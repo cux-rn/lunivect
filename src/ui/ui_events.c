@@ -2065,6 +2065,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         /* While awaiting a second chord stroke, intercept before widgets/popups (RFC-0028 §4.1). */
         if (ui->chord_pending) {
             if (lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text)) {
+                lnv_w_menu_bar_key_consumed_(ui, ev->u.key.mods);
                 break;
             }
             target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
@@ -3316,6 +3317,7 @@ void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputC
         memcpy(&fwd, cfg, copy_sz);
         fwd.size = (uint32_t)sizeof(fwd);
     }
+    if (self->ui->ui_destroying && fwd.enabled) return;
 
     vp = lnv_ui_node_viewport_(self->ui, self->node);
     if (vp == LNV_VIEWPORT_MAIN) {
@@ -3381,6 +3383,7 @@ void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect 
     bool vp_focused = true;
     if (self == NULL || self->ui == NULL) return;
     if (lnv_context_check_thread(self->ui->ctx) != LNV_OK) return;
+    if (self->ui->ui_destroying && enabled) return;
     vp = lnv_ui_node_viewport_(self->ui, self->node);
     if (vp == LNV_VIEWPORT_MAIN) {
         vp_focused = self->ui->main_window_focused;
@@ -3523,6 +3526,10 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_node_focus");
     if (r != LNV_OK) return r;
+    if (ui->ui_destroying) {
+        if (node.id == 0u) ui->focused_node.id = 0u;
+        return LNV_OK;
+    }
     if (reason > LNV_FOCUS_ARROW) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_focus: invalid focus reason %u", (unsigned)reason);
     }
@@ -4268,7 +4275,7 @@ LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, 
         void *payload = NULL;
         while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
             const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
-            if (ce->scope.id == want_scope && ce->name != NULL && strcmp(ce->name, name) == 0) {
+            if (!ce->destroying && ce->scope.id == want_scope && ce->name != NULL && strcmp(ce->name, name) == 0) {
                 out_command->id = lnv_uiev_encode_cmd_(ui, raw);
                 return LNV_OK;
             }

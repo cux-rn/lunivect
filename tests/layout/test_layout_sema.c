@@ -10,6 +10,7 @@
 #include "lnvl_sema.h"
 #include "lnvl_sema_internal.h"
 #include "lnvl_syntax.h"
+#include "lunivect/core/text.h"
 
 #include <locale.h>
 #include <math.h>
@@ -2385,6 +2386,73 @@ static void test_slot_placement_and_named_target(void)
     }
 }
 
+/* A child of a component call that fits no Slot would be missing without a word. */
+static void test_slot_targets(void)
+{
+#define LIB_ "--! lnvl 1\n{ Library;\n" \
+    "  { Component; name = \"Both\"; { Column; { Slot; name = \"head\"; }; { Slot; }; }; };\n" \
+    "  { Component; name = \"Named\"; { Column; { Slot; name = \"head\"; }; { Slot; name = \"foot\"; }; }; };\n" \
+    "  { Component; name = \"None\"; { Column; { Text; text = \"x\"; }; }; };\n"
+    static const struct { const char *src; const char *code; const char *message; const char *hint; } cases[] = {
+        {LIB_ "  { Component; name = \"C\"; { Both; { Text; slot = \"heda\"; text = \"H\"; }; }; };\n}\n",
+         "LNVL3007", "'Both' has no Slot named 'heda'", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Text; text = \"H\"; }; }; };\n}\n",
+         "LNVL3007", "'Named' has no default Slot", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { None; { Text; text = \"H\"; }; }; };\n}\n",
+         "LNVL3007", "'None' does not accept child nodes: its template has no Slot", "add { Slot; } inside the template of 'None'"},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Slot; }; }; };\n}\n",
+         "LNVL3007", "'Named' has no default Slot", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Slot; name = \"other\"; }; }; };\n}\n",
+         "LNVL3007", "'Named' has no Slot named 'other'", "set slot = \"head\""},
+        {LIB_ "  { Component; name = \"C\"; { Both; { Slot; slot = \"head\"; }; }; };\n}\n",
+         "LNVL3002", "unknown field on Slot (expected name)",
+         "a Slot goes into the Slot of the same name; for another one, put it in a container: "
+         "{ Column; slot = \"other\"; { Slot; name = \"mine\"; }; }"},
+        {LIB_ "  { Component; name = \"C\"; { Both; { Text; slot = 3; text = \"H\"; }; }; };\n}\n",
+         "LNVL3003", "slot target expects a non-empty String", NULL},
+        /* right ones */
+        {LIB_ "  { Component; name = \"C\"; { Both; { Repeat; slot = \"head\"; items = bind \"xs\"; { Text; text = \"r\"; }; }; "
+              "{ Slot; name = \"goesToTheDefault\"; }; }; };\n"
+              "  { Component; name = \"D\"; { C; { Text; slot = \"goesToTheDefault\"; text = \"t\"; }; }; };\n}\n",
+         NULL, NULL, NULL},
+        {LIB_ "  { Component; name = \"C\"; { Named; { Column; slot = \"foot\"; { Slot; }; }; "
+              "{ Text; slot = \"head\"; when = bind \"on\"; text = \"t\"; }; }; };\n}\n",
+         NULL, NULL, NULL},
+    };
+#undef LIB_
+    LnvStrBuf sb;
+    uint32_t i, n;
+    for (i = 0u; i < (uint32_t)LNV_ARRAY_COUNT(cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(cases[i].src, NULL, &doc, &diags);
+        const LnvlSemaDiag *d = cases[i].code != NULL ? find_diag_code_(diags, cases[i].code) : NULL;
+        if (cases[i].code == NULL) {
+            if (r != LNV_OK || diags->count != 0u) lnv_test_failf(__FILE__, __LINE__, "case %u: r=%d", (unsigned)i, (int)r);
+        } else if (r != LNV_ERR_PARSE || d == NULL || diags->count != 1u || strcmp(d->message, cases[i].message) != 0 ||
+                   (cases[i].hint != NULL && strcmp(d->hint, cases[i].hint) != 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u: r=%d count=%u '%s' '%s'", (unsigned)i, (int)r,
+                           (unsigned)(diags != NULL ? diags->count : 0u), d != NULL ? d->message : "-", d != NULL ? d->hint : "-");
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    /* At most 64 names in one component. */
+    for (n = 64u; n <= 65u; n++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        lnv_strbuf_init(&sb, lnv_default_allocator());
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "--! lnvl 1\n{ Library; { Component; name = \"Many\"; { Column; "));
+        for (i = 0u; i < n * 2u; i++) LNV_CHECK_OK(lnv_strbuf_appendf(&sb, "{ Slot; name = \"s%u\"; }; ", (unsigned)(i % n)));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "}; }; }\n"));
+        LNV_CHECK_EQ_INT(run_sema_(lnv_strbuf_cstr(&sb), NULL, &doc, &diags), n == 64u ? LNV_OK : LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3007") == (n == 65u));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        lnv_strbuf_destroy(&sb);
+    }
+}
+
 /* RFC-0044 §2.4 & §4: LNVL6007 warning for read-only twoway component params, LNVL4003, and .lnvlb twoway validation. */
 static void test_rfc0044_param_binding_and_binary(void)
 {
@@ -2536,6 +2604,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },
     { "layout.sema.tr_and_inline_style_rules", test_tr_and_inline_style_rules },
     { "layout.sema.slot_placement_and_named_target", test_slot_placement_and_named_target },
+    { "layout.sema.slot_targets", test_slot_targets },
     { "layout.sema.rfc0044_param_binding_and_binary", test_rfc0044_param_binding_and_binary },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
