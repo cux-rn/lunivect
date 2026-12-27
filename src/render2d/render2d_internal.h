@@ -95,6 +95,7 @@ typedef struct LnvR2dShaderRec_ {
     LnvGpuShader ps;
     LnvGpuShader vs;           /* 0 = the common one for the kind of the item */
     uint32_t uniform_size;
+    uint32_t attr_count;       /* FLOAT4 attributes of an instance; 0 = as many as the kind of the item has */
     LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dShaderRec_;
@@ -500,7 +501,13 @@ struct LnvCanvas {
     float content_scale;
     int64_t time_ns;
 
-    LnvResult error;
+    LnvResult error;           /* nothing is drawn, and later calls are ignored: no memory, no device, a stack that does not fit */
+    LnvResult first_error;     /* also those that only cost one command */
+    uint32_t failed;           /* errors so far */
+    uint32_t lost_depth;       /* pushes that failed, and all pushes since: until their pops nothing is drawn */
+    const char *who;           /* lnv_canvas_guard_begin */
+    bool guarded;
+    uint32_t floor, extra_pops;   /* of the guard: pops do not go below it */
 
     /* Active pass state (pass 0 = main target; >0 = offscreen layer / clip-mask pass) */
     uint32_t current_pass;
@@ -530,6 +537,13 @@ struct LnvCanvas {
     LnvR2dStackEntry_ stack[LNV_CANVAS_MAX_STACK_DEPTH];
 };
 
+/* An error or warning that has been in the log. */
+typedef struct LnvR2dSeen_ {
+    uint32_t hash;
+    uint64_t frame;
+} LnvR2dSeen_;
+#define LNV_R2D_SEEN_COUNT 32u
+
 struct LnvRender2D {
     LnvGpuDevice *device;
     LnvContext *ctx;
@@ -543,6 +557,8 @@ struct LnvRender2D {
     uint32_t atlas_layers_rgba;
     uint32_t atlas_max_arrays;
     uint32_t grad_capacity;
+    LnvR2dSeen_ seen[LNV_R2D_SEEN_COUNT];
+    uint32_t pass_mean_gradients;
 
     /* GPU resources owned by Render2D */
     LnvGpuShader vs;
@@ -660,6 +676,16 @@ typedef struct LnvR2dTessMesh_ {
 void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);
 bool lnv_r2d_target_is_linear_(LnvGpuFormat fmt);
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
+/* The same without a text: that of the first error is there already. */
+void lnv_r2d_canvas_note_(LnvCanvas *c, LnvResult err);
+/* Every push begins and ends with these, so that one that fails still has its pop. False: nothing to do. */
+typedef struct LnvR2dPushMark_ {
+    uint32_t depth, failed;
+} LnvR2dPushMark_;
+bool lnv_r2d_push_begin_(LnvCanvas *c, LnvR2dPushMark_ *out);
+void lnv_r2d_push_end_(LnvCanvas *c, LnvR2dPushMark_ mark);
+/* Whether this has not been in the log for the last 600 frames. Numbers in it do not count. */
+bool lnv_r2d_is_news_(LnvRender2D *r, const char *text);
 void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
@@ -712,7 +738,7 @@ void lnv_r2d_filter_destroy_(LnvRender2D *r);
 LnvR2dShaderRec_ *lnv_r2d_shader_get_(LnvRender2D *r, LnvRender2DShader shader);
 void lnv_r2d_shader_release_gpu_(LnvRender2D *r, LnvR2dShaderRec_ *rec);
 
-/* ---- Shapes with styles (fx.c, stroke.c, fill.c, mesh.c, blend.c, border.c; RFC-0029 §5.1 to §5.3) --------------------------------- */
+/* ---- Shapes with styles (fx.c, stroke.c, fill.c, mesh.c, blend.c, border.c, curves.c; RFC-0029 §5.1 to §5.3, §5.6) ---------------- */
 /* A program that calls none of the functions that need this must not contain it: render2d.c and canvas.c reach it only through
  * LnvRender2D::fx, which those functions create. */
 
@@ -741,7 +767,8 @@ typedef uint32_t LnvR2dFxShader_;
 #define LNV_R2D_FX_MESH 3u
 #define LNV_R2D_FX_BLEND 4u
 #define LNV_R2D_FX_BORDER 5u
-#define LNV_R2D_FX_SHADER_COUNT 6u
+#define LNV_R2D_FX_CURVES 6u
+#define LNV_R2D_FX_SHADER_COUNT 7u
 
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
@@ -768,6 +795,8 @@ LnvR2dFx_ *lnv_r2d_fx_(LnvCanvas *c, const char *fn);
 /* `found` and `sd` are what the function of the generated header returned and wrote. */
 LnvR2dShaderRec_ *lnv_r2d_fx_shader_(LnvCanvas *c, LnvR2dFxShader_ which, bool found, const LnvGpuShaderDesc *sd,
                                      const char *debug_name, const char *fn);
+/* The vertex shader of `rec`, if it has one of its own. */
+bool lnv_r2d_fx_vertex_shader_(LnvCanvas *c, LnvR2dShaderRec_ *rec, bool found, const LnvGpuShaderDesc *sd, const char *fn);
 /* Also false without an error if there is nothing to draw. */
 bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn, LnvR2dFxStyle_ *out);
 /* The paint as an LnvPaint, if the shaders that every program has can draw it, or NULL. */
@@ -788,6 +817,7 @@ LnvCornerRadii lnv_r2d_clamp_radii_(LnvCornerRadii radii, float w, float h);
 void lnv_r2d_aa_margin_(const float xform_m[4], float pad_px, float *out_mx, float *out_my);
 
 /* Path tessellation (src/render2d/path.c) */
+#define LNV_R2D_MAX_PATH_TRIS 2097152u   /* of one path */
 LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
                                         const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                         LnvR2dTessMesh_ *out_mesh);

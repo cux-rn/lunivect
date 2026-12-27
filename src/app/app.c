@@ -2382,6 +2382,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
                 LnvResult dr;
                 app->depth++;
                 dr = lnv_ui_draw_viewport(draw_ui, draw_vp, canvas);
+                if (dr == lnv_canvas_error(canvas)) dr = LNV_OK;   /* it is in the log; the rest of the window is drawn */
                 app->depth--;
                 r = lnv_render2d_end(app->render2d, canvas, cmd);
                 if (r == LNV_OK) r = dr;

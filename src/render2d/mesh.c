@@ -115,14 +115,8 @@ void lnv_canvas_draw_mesh_gradient(LnvCanvas *c, const LnvCanvasMeshGradient *g)
     ok = lnv_shader_render2d_mesh_ps_mesh(r->caps.shader_format, &pd);
     shader = lnv_r2d_fx_shader_(c, LNV_R2D_FX_MESH, ok, &pd, "render2d.mesh", r2d_mesh_fn);
     if (shader == NULL) return;
-    if (shader->vs.id == 0u) {
-        ok = lnv_shader_render2d_mesh_vs_mesh(r->caps.shader_format, &vd);
-        res = ok ? lnv_gpu_shader_create(r->device, &vd, &shader->vs) : LNV_ERR_UNSUPPORTED;
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_fail_(c, res, "%s: no shader for this device", r2d_mesh_fn);
-            return;
-        }
-    }
+    ok = lnv_shader_render2d_mesh_vs_mesh(r->caps.shader_format, &vd);
+    if (!lnv_r2d_fx_vertex_shader_(c, shader, ok, &vd, r2d_mesh_fn)) return;
 
     memset(&item, 0, sizeof(item));
     steps = r2d_mesh_measure(points, g->columns, g->rows, item.inst.quad);

@@ -5,6 +5,7 @@
 #include "lunivect/core/context.h"
 #include "lunivect/core/diag.h"
 #include "lunivect/core/thread.h"
+#include "context_internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -198,6 +199,12 @@ LnvResult lnv_context_fail(const LnvContext *ctx, LnvResult result, const char *
     r = lnv_context_failv(ctx, result, fmt, args);
     va_end(args);
     return r;
+}
+
+void lnv_context_note_error_(const LnvContext *ctx, const char *text)
+{
+    (void)snprintf(lnv_context_error_.message, sizeof(lnv_context_error_.message), "%s", text);
+    lnv_context_error_.ctx = ctx;
 }
 
 const char *lnv_context_last_error(const LnvContext *ctx)

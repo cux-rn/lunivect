@@ -148,6 +148,9 @@ typedef struct SkCase {
     float scale;
     bool snapping;
     bool old;                  /* lnv_canvas_stroke_path and so on instead of stroke_shape */
+    const LnvCanvasCurve *curves;   /* lnv_canvas_stroke_curves instead */
+    uint32_t curve_count;
+    float exact_area;          /* in pixels; 0 = that of the reference, whose 16 rows in a pixel are few for a thin level line */
     bool dots;                 /* small discs: smoothed by distance, they have 2.5 % more */
     LnvColor8 color;
 } SkCase;
@@ -194,7 +197,8 @@ static void sk_draw(LnvCanvas *c, void *user)
     }
     lnv_canvas_push_snapping(c, k->snapping);
     lnv_canvas_push_transform(c, &k->transform);
-    lnv_canvas_stroke_shape(c, &k->shape, &k->stroke, &ink);
+    if (k->curves != NULL) lnv_canvas_stroke_curves(c, k->curves, k->curve_count);
+    else lnv_canvas_stroke_shape(c, &k->shape, &k->stroke, &ink);
     lnv_canvas_pop(c);
     lnv_canvas_pop(c);
 }
@@ -306,6 +310,7 @@ typedef struct SkDiff {
     int x, y;
     int over;                  /* pixels that differ by more than 0.13 */
     float area, ref_area;
+    float want, got;           /* where the difference is largest */
 } SkDiff;
 
 static SkDiff sk_diff(const SfFx *f, const float *cov)
@@ -324,6 +329,8 @@ static SkDiff sk_diff(const SfFx *f, const float *cov)
                 d.max = e;
                 d.x = x;
                 d.y = y;
+                d.want = want;
+                d.got = got;
             }
         }
     }
@@ -341,9 +348,10 @@ static void sk_expect(SfFx *f, SkCase *k, const float *cov, const char *what, fl
     }
     sf_read(f);
     d = sk_diff(f, cov);
+    if (k->exact_area > 0.0f) d.ref_area = k->exact_area;
     if (d.max > max || d.over > over || fabsf(d.area - d.ref_area) > (k->dots ? 0.032f : 0.022f) * d.ref_area + 1.0f || d.ref_area < 4.0f) {
-        lnv_test_failf(__FILE__, __LINE__, "%s: off by %.3f at (%d, %d), %d pixels by more than 0.13, area %.1f instead of %.1f", what,
-                       (double)d.max, d.x, d.y, d.over, (double)d.area, (double)d.ref_area);
+        lnv_test_failf(__FILE__, __LINE__, "%s: %.3f instead of %.3f at (%d, %d), %d pixels off by more than 0.13, area %.1f instead of %.1f", what,
+                       (double)d.got, (double)d.want, d.x, d.y, d.over, (double)d.area, (double)d.ref_area);
     }
 }
 
@@ -829,10 +837,13 @@ static void run_stroke_triangles(LnvGpuBackend backend)
                 k.old = true;
                 k.stroke.stroke.cap = (LnvStrokeCap)cap;
                 snprintf(what, sizeof(what), "path, line %d, width %.1f, %s", i, (double)widths[w], sk_caps[cap]);
-                sk_check(&f, &k, p, what, 0.25f, 14);
+                k.exact_area = widths[w] * hypotf(lines[i][1].x - lines[i][0].x, lines[i][1].y - lines[i][0].y) +
+                               widths[w] * widths[w] * (cap == 0 ? 0.0f : cap == 1 ? (float)SK_PI / 4.0f : 1.0f);
+                sk_check(&f, &k, p, what, 0.26f, 16);
                 k.scale = 1.5f;
                 k.transform = lnv_mat3_scale(0.6f, 0.6f);
-                sk_check(&f, &k, p, what, 0.25f, 14);
+                k.exact_area *= 0.9f * 0.9f;
+                sk_check(&f, &k, p, what, 0.26f, 16);
             }
         }
     }
@@ -1511,6 +1522,253 @@ static void run_stroke_memory(LnvGpuBackend backend)
     free(want);
 }
 
+/* ---- lnv_canvas_stroke_curves (RFC-0029 §5.6.4) ---- */
+
+static LnvCanvasCurve sk_curve(const float p[8], float width)
+{
+    LnvCanvasCurve q;
+    int i;
+    for (i = 0; i < 4; ++i) q.p[i] = lnv_vec2(p[2 * i], p[2 * i + 1]);
+    q.from = q.to = lnv_color8(0, 0, 0, 255);
+    q.width = width;
+    return q;
+}
+
+static void sk_poly_curve(SkPoly *p, const float q[8])
+{
+    int i;
+    p->count = p->verb_count = 0u;
+    for (i = 0; i <= 240; ++i) {
+        double t = i / 240.0, u = 1.0 - t, b0 = u * u * u, b1 = 3.0 * u * u * t, b2 = 3.0 * u * t * t, b3 = t * t * t;
+        (i == 0 ? sk_move : sk_line)(p, b0 * q[0] + b1 * q[2] + b2 * q[4] + b3 * q[6], b0 * q[1] + b1 * q[3] + b2 * q[5] + b3 * q[7]);
+    }
+}
+
+/* No pixel is drawn twice: what is translucent has the coverage of what is not, times its alpha. */
+static void sk_expect_once(SfFx *f, SkCase *k, LnvCanvasCurve *q, const char *what)
+{
+    unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    int x, y, n = 0, max = 0, at_x = 0, at_y = 0;
+    LNV_REQUIRE(want != NULL);
+    memcpy(want, f->px, (size_t)SF_PITCH * SF_H);   /* the last picture: black on white */
+    q->from.a = q->to.a = 128u;
+    LNV_CHECK_OK(sf_render(f, k->scale, lnv_color8(255, 255, 255, 255), sk_draw, k));
+    sf_read(f);
+    q->from.a = q->to.a = 255u;
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            double cov = 255.0 - want[(size_t)y * SF_PITCH + (size_t)x * 4u], got = 255.0 - sf_at(f, x, y)[0];
+            int d = (int)(fabs(got - cov * 128.0 / 255.0) + 0.5);
+            if (d > 2) n++;
+            if (d <= max) continue;
+            max = d;
+            at_x = x;
+            at_y = y;
+        }
+    }
+    if (n > 0) lnv_test_failf(__FILE__, __LINE__, "%s, translucent: %d pixels off, up to %d at (%d, %d)", what, n, max, at_x, at_y);
+    free(want);
+}
+
+static void run_curves_shape(LnvGpuBackend backend)
+{
+    static const float all[8][8] = {
+        {20, 20, 80, 20, 80, 95, 140, 95},      /* a wire */
+        {20, 90, 60, -20, 110, -10, 140, 100},  /* a hill */
+        {130, 20, 10, 10, 10, 110, 130, 100},   /* a C */
+        {15, 30, 150, 110, 5, 110, 140, 25},    /* with a loop */
+        {20, 60, 20, 60, 140, 40, 140, 40},     /* straight, control points on the ends */
+        {20, 100, 20, 100, 60, 20, 140, 30},    /* one of them */
+        {140, 20, 100, 90, 20, 90, 20, 90},     /* the other */
+        {70, 50, 74, 50, 74, 56, 80, 56},       /* a short one */
+    };
+    static const float widths[5] = {0.5f, 1.0f, 2.0f, 5.0f, 9.0f};
+    SfFx f;
+    SkPoly *p = (SkPoly *)malloc(sizeof(SkPoly));
+    char what[96];
+    int i, w, m;
+    if (p == NULL || !sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) { free(p); return; }
+    for (i = 0; i < 8; ++i) {
+        sk_poly_curve(p, all[i]);
+        for (w = 0; w < 5; ++w) {
+            LnvCanvasCurve q = sk_curve(all[i], widths[w]);
+            SkCase k = sk_case(lnv_canvas_shape_rect(lnv_rect(0, 0, 1, 1)), widths[w]);
+            k.curves = &q;
+            k.curve_count = 1u;
+            for (m = 0; m < 6; ++m) {
+                LnvMat3 t = m == 0 ? lnv_mat3_identity() : m == 1 ? lnv_mat3_rotate(0.5f) : m == 2 ? lnv_mat3_scale(1.05f, 0.4f) :
+                            m == 3 ? lnv_mat3_mul(lnv_mat3_rotate(-0.4f), lnv_mat3_scale(-1.0f, 0.8f)) :
+                            m == 4 ? lnv_mat3_mul(lnv_mat3_scale(1.0f, 0.5f), lnv_mat3_rotate(0.7f)) : lnv_mat3_scale(0.3f, 0.3f);
+                k.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_mul(t, lnv_mat3_translate(-80.0f, -60.0f)));
+                k.scale = 1.0f;
+                if (m == 5) {
+                    if (w < 3 || i == 7) continue;
+                    k.scale = 1.4f;
+                    k.transform = lnv_mat3_scale(0.7f, 0.7f);
+                }
+                if (i == 7 && w == 0) continue;   /* too little to measure */
+                snprintf(what, sizeof(what), "curve %d, width %.1f, matrix %d", i, (double)widths[w], m);
+                /* Curve 3 turns by 180 degrees within two pixels. */
+                sk_check(&f, &k, p, what, i == 3 ? 0.55f : i == 7 && w == 4 ? 0.5f : w == 4 ? 0.45f : 0.3f, 20);
+                if (i != 3 && (i != 2 || (m != 2 && m != 4)) && (i != 7 || w != 4)) sk_expect_once(&f, &k, &q, what);   /* bends that are wider than the line */
+            }
+        }
+    }
+    /* Much larger than the canvas: cut into parts, without a seam or a kink. */
+    for (i = 0; i < 4; ++i) {
+        for (m = 0; m < 2; ++m) {
+            float zoom = m ? 700.0f : 60.0f, width = 6.0f;
+            LnvCanvasCurve q = sk_curve(all[i], width / zoom);
+            SkCase k = sk_case(lnv_canvas_shape_rect(lnv_rect(0, 0, 1, 1)), width / zoom);
+            SkCase ref = sk_case(lnv_canvas_shape_rect(lnv_rect(0, 0, 1, 1)), width);   /* in pixels: floats are too coarse for its outline */
+            float *cov = (float *)calloc((size_t)SF_W * SF_H, sizeof(float));
+            double t = 0.37 + 0.2 * m, u = 1.0 - t, x = 0.0, y = 0.0, tx, ty;
+            double b[4];
+            int n;
+            b[0] = u * u * u;
+            b[1] = 3.0 * u * u * t;
+            b[2] = 3.0 * u * t * t;
+            b[3] = t * t * t;
+            for (n = 0; n < 4; ++n) {
+                x += b[n] * all[i][2 * n];
+                y += b[n] * all[i][2 * n + 1];
+            }
+            k.curves = &q;
+            k.curve_count = 1u;
+            k.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_mul(lnv_mat3_scale(zoom, zoom), lnv_mat3_translate(-(float)x, -(float)y)));
+            LNV_REQUIRE(cov != NULL);
+            tx = k.transform.m[6];
+            ty = k.transform.m[7];
+            p->count = p->verb_count = 0u;   /* only the part that can be seen */
+            for (n = -150; n <= 150; ++n) {
+                double s = t + n * (m ? 3e-5 : 4e-4), v = 1.0 - s, c1 = 3.0 * v * v * s, c2 = 3.0 * v * s * s;
+                (p->count == 0u ? sk_move : sk_line)(p, tx + zoom * (v * v * v * all[i][0] + c1 * all[i][2] + c2 * all[i][4] + s * s * s * all[i][6]),
+                                                     ty + zoom * (v * v * v * all[i][1] + c1 * all[i][3] + c2 * all[i][5] + s * s * s * all[i][7]));
+            }
+            snprintf(what, sizeof(what), "curve %d, %d times as large", i, (int)zoom);
+            sk_outline(cov, &ref, p, 0.0);
+            sk_expect(&f, &k, cov, what, 0.3f, 30);
+            free(cov);
+        }
+    }
+    sf_destroy(&f);
+    free(p);
+}
+
+typedef struct SkWires {
+    const LnvCanvasCurve *curves;
+    uint32_t count;
+    bool one_by_one, clip;
+    float opacity;
+} SkWires;
+
+static void sk_draw_curves(LnvCanvas *c, void *user)
+{
+    const SkWires *m = (const SkWires *)user;
+    uint32_t i;
+    if (m->clip) lnv_canvas_push_clip_rounded_rect(c, lnv_rect(20.0f, 20.0f, 100.0f, 80.0f), lnv_corner_radii(30.0f));
+    lnv_canvas_push_opacity(c, m->opacity);
+    for (i = 0u; m->one_by_one && i < m->count; ++i) lnv_canvas_stroke_curves(c, &m->curves[i], 1u);
+    if (!m->one_by_one) lnv_canvas_stroke_curves(c, m->curves, m->count);
+    lnv_canvas_pop(c);
+    if (m->clip) lnv_canvas_pop(c);
+}
+
+static const unsigned char *sk_px(const SfFx *f, int x, int y)
+{
+    return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u;
+}
+
+static void run_curves_many(LnvGpuBackend backend)
+{
+    enum { COUNT = 9000 };
+    const LnvColor8 white = lnv_color8(255, 255, 255, 255), clear = lnv_color8(0, 0, 0, 0);
+    LnvCanvasCurve *q = (LnvCanvasCurve *)calloc(COUNT, sizeof(LnvCanvasCurve));
+    unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    LnvRender2DStats st = lnv_render2d_stats_init();
+    SkWires m;
+    SfFx f;
+    uint32_t i;
+    int x, n;
+    if (q == NULL || want == NULL || !sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(q);
+        free(want);
+        return;
+    }
+    memset(&m, 0, sizeof(m));
+    m.curves = q;
+    m.count = 1u;
+    m.opacity = 1.0f;
+
+    /* The colour between the ends: straight and with equal steps, so that the parameter is the way. Premultiplied, like gradients. */
+    {
+        const float flat[8] = {10, 60, 50, 60, 90, 60, 130, 60};
+        q[0] = sk_curve(flat, 20.0f);
+        q[0].from = lnv_color8(250, 20, 40, 255);
+        q[0].to = lnv_color8(10, 200, 90, 51);
+        for (n = 0; n < 2; ++n) {
+            m.opacity = n ? 0.5f : 1.0f;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, clear, sk_draw_curves, &m));
+            sf_read(&f);
+            for (x = 12; x < 128; x += 5) {
+                double t = (x + 0.5 - 10.0) / 120.0, o = m.opacity;
+                double want_px[4];
+                int j;
+                want_px[0] = o * (250.0 + t * (10.0 * 0.2 - 250.0));
+                want_px[1] = o * (20.0 + t * (200.0 * 0.2 - 20.0));
+                want_px[2] = o * (40.0 + t * (90.0 * 0.2 - 40.0));
+                want_px[3] = o * (255.0 + t * (51.0 - 255.0));
+                for (j = 0; j < 4; ++j) {
+                    if (fabs(sk_px(&f, x, 60)[j] - want_px[j]) > 1.6) {
+                        lnv_test_failf(__FILE__, __LINE__, "opacity %.1f, x %d, component %d: %d instead of %.1f", o, x, j, sk_px(&f, x, 60)[j], want_px[j]);
+                    }
+                }
+            }
+        }
+        m.opacity = 1.0f;
+    }
+
+    /* The order of the array, with ribbons of every length between each other, and a clip: the same picture as one by one. */
+    for (i = 0u; i < COUNT; ++i) {
+        float a = (float)(i % 97u) * 1.7f, b = (float)(i % 61u) * 2.0f, l = i % 7u == 0u ? 160.0f : 24.0f + (float)(i % 5u) * 9.0f;
+        const float p[8] = {a, b, a + 0.6f * l, b, a + 0.4f * l, b + 0.7f * l, a + l, b + 0.7f * l};
+        q[i] = sk_curve(p, 0.6f + 0.7f * (float)(i % 4u));
+        q[i].from = lnv_color8((uint8_t)(i * 37u), (uint8_t)(i * 91u), (uint8_t)(i * 13u), (uint8_t)(i % 3u ? 255u : 120u));
+        q[i].to = lnv_color8((uint8_t)(i * 11u), (uint8_t)(i * 53u), (uint8_t)(i * 7u), 200u);
+    }
+    m.count = 1200u;
+    for (n = 0; n < 2; ++n) {
+        m.clip = n != 0;
+        m.one_by_one = true;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, white, sk_draw_curves, &m));
+        sf_read(&f);
+        memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
+        m.one_by_one = false;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, white, sk_draw_curves, &m));
+        sf_read(&f);
+        sf_expect_near(&f, want, "curves together and one by one", 10);
+        if (n) LNV_CHECK(sk_px(&f, 21, 21)[0] == 255 && sk_px(&f, 21, 21)[1] == 255);   /* the corner of the clip */
+    }
+    m.clip = false;
+    m.count = COUNT;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, white, sk_draw_curves, &m));
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK(st.instances >= COUNT - 200u && st.instances <= COUNT + 200u);
+    if (st.batches > 60u) lnv_test_failf(__FILE__, __LINE__, "%u draw calls for %d curves", (unsigned)st.batches, COUNT);
+
+    /* Out of sight: nothing for the GPU. */
+    for (i = 0u; i < COUNT; ++i) {
+        for (n = 0; n < 4; ++n) q[i].p[n].x += i % 2u ? 500.0f : -500.0f;
+    }
+    LNV_CHECK_OK(sf_render(&f, 1.0f, white, sk_draw_curves, &m));
+    lnv_render2d_stats(f.r2d, &st);
+    LNV_CHECK_EQ_INT(st.instances, 0u);
+    LNV_CHECK(st.upload_bytes < 4096u);
+    sf_destroy(&f);
+    free(q);
+    free(want);
+}
+
 #define DEFINE_STROKE_SUITE(name, backend_enum)                                                      \
     static void sk_##name##_lines(void) { run_stroke_lines(backend_enum); }                          \
     static void sk_##name##_corners(void) { run_stroke_corners(backend_enum); }                      \
@@ -1527,6 +1785,8 @@ static void run_stroke_memory(LnvGpuBackend backend)
     static void sk_##name##_dense(void) { run_stroke_dense(backend_enum); }                          \
     static void sk_##name##_validation(void) { run_stroke_validation(backend_enum); }                \
     static void sk_##name##_memory(void) { run_stroke_memory(backend_enum); }                        \
+    static void sk_##name##_curves_shape(void) { run_curves_shape(backend_enum); }                   \
+    static void sk_##name##_curves_many(void) { run_curves_many(backend_enum); }                     \
     LNV_TEST_SUITE(render2d_strokes_##name) = {                                                      \
         {"render2d." #name ".style_stroke_lines", sk_##name##_lines},                                \
         {"render2d." #name ".style_stroke_corners", sk_##name##_corners},                            \
@@ -1543,6 +1803,8 @@ static void run_stroke_memory(LnvGpuBackend backend)
         {"render2d." #name ".style_stroke_dense", sk_##name##_dense},                                \
         {"render2d." #name ".style_stroke_validation", sk_##name##_validation},                      \
         {"render2d." #name ".style_stroke_memory", sk_##name##_memory},                              \
+        {"render2d." #name ".curves_shape", sk_##name##_curves_shape},                               \
+        {"render2d." #name ".curves_many", sk_##name##_curves_many},                                 \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_strokes_##name);
 

@@ -13,9 +13,10 @@
 #define R2D_FLAT_TOL_PX 0.25
 #define R2D_MAX_CURVE_SEGS 256u
 #define R2D_MAX_FLAT_POINTS 262144u
-#define R2D_MAX_SUBPATHS 4096u
+#define R2D_MAX_SUBPATHS LNV_CANVAS_MAX_PATH_POINTS
 #define R2D_MAX_CONTOUR_VERTS 65536u
-#define R2D_MAX_OUTPUT_TRIS 524288u
+#define R2D_MAX_OUTPUT_TRIS LNV_R2D_MAX_PATH_TRIS
+#define R2D_COARSER 5   /* a path that needs too many points or triangles is tried again, each time with a quarter of the precision */
 #define R2D_COORD_LIMIT 1e7
 
 /* ---- Internal geometry types ----------------------------------------------------------------- */
@@ -415,7 +416,8 @@ LnvResult lnv_r2d_path_flatten_(LnvArena *arena, const LnvPathData *path, const 
     R2dPtBuf_ pb;
     R2dSubBuf_ sb;
     uint32_t i;
-    LnvResult res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
+    LnvResult res;
+    for (i = 0u; (res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) tol_px *= 4.0;
     memset(out, 0, sizeof(*out));
     if (res != LNV_OK || sb.count == 0u) return res;
     out->points = (double (*)[2])lnv_arena_alloc(arena, (size_t)pb.count * sizeof(*out->points), LNV_R2D_ALIGNOF(double));
@@ -1190,8 +1192,8 @@ static bool r2d_emit_aa_fringe_contour(R2dTriBuf_ *tb, const R2dPt_ *pts, uint32
 
 /* ---- Public internal API: Fill tessellation -------------------------------------------------- */
 
-LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
-                                        const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
+static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
+                                        const LnvMat3 *phys_from_dip, bool emit_aa_fringe, double tol_px,
                                         LnvR2dTessMesh_ *out_mesh)
 {
     R2dPtBuf_ pb;
@@ -1213,7 +1215,7 @@ LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path
         return LNV_OK;
     }
 
-    res = r2d_flatten_path(arena, path, phys_from_dip, R2D_FLAT_TOL_PX, &pb, &sb);
+    res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
     if (res != LNV_OK) return res;
     if (sb.count == 0u) return LNV_OK;
 
@@ -1432,6 +1434,19 @@ LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path
     out_mesh->max_px = tb.max_px;
     out_mesh->max_py = tb.max_py;
     return LNV_OK;
+}
+
+LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
+                                        const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
+                                        LnvR2dTessMesh_ *out_mesh)
+{
+    double tol_px = R2D_FLAT_TOL_PX;
+    uint32_t i;
+    LnvResult res;
+    for (i = 0u; (res = r2d_tessellate_fill(arena, path, rule, phys_from_dip, emit_aa_fringe, tol_px, out_mesh)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) {
+        tol_px *= 4.0;
+    }
+    return res;
 }
 
 /* ---- Stage 5: Path stroke expansion (caps, joins, miter_limit, non-overlapping bends) -------- */
@@ -1733,8 +1748,8 @@ static bool r2d_stroke_run(R2dStroke_ *k, R2dSeg_ *segs, uint32_t count, bool cl
     return true;
 }
 
-LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
-                                          const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
+static LnvResult r2d_tessellate_stroke(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
+                                          const LnvMat3 *phys_from_dip, bool emit_aa_fringe, double tol_px,
                                           LnvR2dTessMesh_ *out_mesh)
 {
     R2dPtBuf_ pb;
@@ -1768,7 +1783,7 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
     k.miter_limit = (stroke->miter_limit == 0.0f) ? 4.0 : (double)stroke->miter_limit;
     k.join = stroke->join;
 
-    res = r2d_flatten_path(arena, path, phys_from_dip, R2D_FLAT_TOL_PX, &pb, &sb);
+    res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
     if (res != LNV_OK) return res;
 
     for (si = 0u; si < sb.count; ++si) {
@@ -1805,4 +1820,17 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
     out_mesh->max_px = k.tb.max_px;
     out_mesh->max_py = k.tb.max_py;
     return LNV_OK;
+}
+
+LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
+                                          const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
+                                          LnvR2dTessMesh_ *out_mesh)
+{
+    double tol_px = R2D_FLAT_TOL_PX;
+    uint32_t i;
+    LnvResult res;
+    for (i = 0u; (res = r2d_tessellate_stroke(arena, path, stroke, phys_from_dip, emit_aa_fringe, tol_px, out_mesh)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) {
+        tol_px *= 4.0;
+    }
+    return res;
 }

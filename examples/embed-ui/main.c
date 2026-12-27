@@ -200,8 +200,10 @@ int main(int argc, char **argv)
             r = lnv_render2d_begin(r2d, &rt, &canvas);
             if (r == LNV_OK) {
                 LnvResult dr = lnv_ui_draw(ui, canvas);
+                if (dr != LNV_OK) {   /* a command that could not be drawn: the rest of the picture is there */
+                    fprintf(stderr, "embed-ui: lnv_ui_draw: %s: %s\n", lnv_result_name(dr), lnv_context_last_error(ctx));
+                }
                 r = lnv_render2d_end(r2d, canvas, NULL);
-                if (r == LNV_OK) r = dr;
             }
             {
                 LnvResult er = lnv_gpu_end_frame(dev);

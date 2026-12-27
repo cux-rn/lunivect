@@ -25,8 +25,9 @@
 #define BH 1080u
 #define MAX_FRAMES 2000u
 #define PATH_PIECES 6000u
+#define MAX_WIRES 10000u
 
-enum { LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE };
+enum { LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE, WIRES };
 
 typedef struct Scene {
     const char *name;
@@ -70,6 +71,15 @@ static const Scene g_scenes[] = {
     {"borders_four", BORDERS, 1, 0u, "borders_stroke"},
     {"fade_clip", FADE, 0, 0u, "fade_clip"},
     {"fade_two_edges", FADE, 1, 0u, "fade_clip"},
+    /* `mode` cubic curves, 60 x 30: 0 = lnv_canvas_stroke_path, 1 = the same with a gradient, 2 = cut into 16 lines by hand,
+     * 3 = lnv_canvas_stroke_curves, 4 = the same outside of the canvas. */
+    {"wires_path", WIRES, 0, 1000u, "wires_path"},
+    {"wires_gradient", WIRES, 1, 1000u, "wires_path"},
+    {"wires_polyline", WIRES, 2, 1000u, "wires_path"},
+    {"wires_curves", WIRES, 3, 1000u, "wires_path"},
+    {"wires_path_10000", WIRES, 0, 10000u, "wires_path_10000"},
+    {"wires_curves_10000", WIRES, 3, 10000u, "wires_path_10000"},
+    {"wires_hidden_10000", WIRES, 4, 10000u, "wires_path_10000"},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -124,14 +134,67 @@ static void draw_page(LnvCanvas *c)
     }
 }
 
+static void draw_wires(LnvCanvas *c, const Scene *s)
+{
+    static const LnvPathVerb verbs[2] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO};
+    static LnvCanvasCurve all[MAX_WIRES];
+    LnvGradientStop stops[2] = {{0.0f, {30u, 40u, 60u, 255u}}, {1.0f, {200u, 120u, 40u, 255u}}};
+    LnvStroke st;
+    uint32_t i, k, rows = (s->mode + 124u) / 125u;
+    memset(&st, 0, sizeof(st));
+    st.width = 2.0f;
+    for (i = 0u; i < s->mode; ++i) {
+        float x = (float)(i % 125u) * 14.8f + (s->variant == 4 ? 4000.0f : 0.0f), y = (float)(i / 125u) * 1040.0f / (float)rows;
+        LnvVec2 p[4], line[17];
+        LnvPaint paint = lnv_paint_solid(stops[0].color);
+        LnvPathData path;
+        p[0] = lnv_vec2(x, y);
+        p[1] = lnv_vec2(x + 30.0f, y);
+        p[2] = lnv_vec2(x + 30.0f, y + 30.0f);
+        p[3] = lnv_vec2(x + 60.0f, y + 30.0f);
+        if (s->variant >= 3) {
+            memcpy(all[i].p, p, sizeof(p));
+            all[i].from = stops[0].color;
+            all[i].to = stops[1].color;
+            all[i].width = 2.0f;
+            continue;
+        }
+        if (s->variant == 2) {
+            for (k = 0u; k <= 16u; ++k) {
+                float t = (float)k / 16.0f, u = 1.0f - t, a = 3.0f * u * u * t, d = 3.0f * u * t * t, e = t * t * t;
+                line[k] = lnv_vec2(x + 30.0f * (a + d) + 60.0f * e, y + 30.0f * (d + e));
+            }
+            lnv_canvas_stroke_polyline(c, line, 17u, &st, &paint);
+            continue;
+        }
+        if (s->variant == 1) {
+            paint.kind = LNV_PAINT_LINEAR_GRADIENT;
+            paint.p0 = p[0];
+            paint.p1 = p[3];
+            paint.stops = stops;
+            paint.stop_count = 2u;
+        }
+        path.verbs = verbs;
+        path.verb_count = 2u;
+        path.points = p;
+        path.point_count = 4u;
+        lnv_canvas_stroke_path(c, &path, &st, &paint);
+    }
+    if (s->variant >= 3) lnv_canvas_stroke_curves(c, all, s->mode);
+}
+
 static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
 {
     LnvPaint ink = lnv_paint_solid(lnv_color8(30u, 40u, 60u, 255u));
-    LnvCanvasPaint paint = make_paint(b, s->kind == LAYER ? LNV_PAINT_SOLID : s->mode, ink.color);
+    LnvCanvasPaint paint = make_paint(b, s->kind == LAYER || s->kind == WIRES ? LNV_PAINT_SOLID : s->mode, ink.color);
     LnvRect full = lnv_rect(0.0f, 0.0f, (float)BW, (float)BH);
     LnvCanvasShape shape = lnv_canvas_shape_rect(full);
     LnvCanvasStroke k = make_stroke(b, s, s->kind == LINES ? 1.5f : 2.0f);
     int i;
+    if (s->kind == WIRES) {
+        draw_wires(c, s);
+        return;
+    }
     switch (s->kind) {
     case LINES:
         for (i = 0; i < 1000; ++i) {

@@ -232,8 +232,8 @@ void host_frame(Host *h, uint32_t ms)
     CHECK(h, lnv_ui_update(h->ui));
     CHECK(h, lnv_render2d_begin(h->render, &target, &canvas));
     drawn = lnv_ui_draw(h->ui, canvas);
-    CHECK(h, lnv_render2d_end(h->render, canvas, NULL)); /* also reports what went wrong on the canvas */
-    host_check(h, drawn, "lnv_ui_draw");
+    host_check(h, drawn, "lnv_ui_draw");                 /* also the first thing that went wrong on the canvas: an application would go on */
+    CHECK(h, lnv_render2d_end(h->render, canvas, NULL));
     h->cpu_ms = (double)(lnv_time_now_ns() - start) / (double)LNV_NS_PER_MS;
     CHECK(h, lnv_gpu_end_frame(h->gpu));
 }
