@@ -1495,6 +1495,7 @@ static void test_recycled_callback_reentry_no_leak(void)
         LNV_REQUIRE(uat_open(&f));
         LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
         uat_step(&f, 16);
+        memset(&warm, 0, sizeof(warm));
         memset(&ctx, 0, sizeof(ctx));
         ctx.driver = f.driver;
         ctx.mode = mode;
