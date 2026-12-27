@@ -2061,9 +2061,69 @@ static void test_tabs_ki2131_destroy_viewed_same_index(void)
     }
 }
 
+/* KI-2136: pressing a close button tracks the page handle, not its index across insert/remove. */
+static void test_tabs_ki2136_close_button_across_insert_remove(void)
+{
+    /* 1. Press B's close button, insert D before A so A slides under pointer -> release requests nothing. */
+    {
+        TbUi f;
+        LnvRect cr;
+        if (!tb_open(&f, "aBC", false)) return;
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[0], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[1], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[2], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.tabs, LNV_UI_EVENT_TAB_CLOSE_REQUESTED, 0u, tb_close_asked, &f, NULL));
+        tb_step(&f, 16);
+        LNV_REQUIRE(lnv_wtab_tab_rects_for_test_(f.ui, f.tabs, 1u, NULL, &cr) && cr.w > 0.0f);
+        tb_pointer(&f, LNV_EVENT_POINTER_DOWN, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f);
+        LNV_CHECK_OK(lnv_node_insert_before(f.ui, f.tabs, tb_make_page(&f, 'D'), f.page[0]));
+        tb_step(&f, 16);
+        f.len = 0u;
+        tb_pointer(&f, LNV_EVENT_POINTER_UP, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f);
+        TB_EXPECT(&f, "");
+        tb_close(&f);
+    }
+    /* 2. Press B's close button, destroy B so C slides into index 1 -> release requests nothing. */
+    {
+        TbUi f;
+        LnvRect cr;
+        if (!tb_open(&f, "aBC", false)) return;
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[1], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[2], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.tabs, LNV_UI_EVENT_TAB_CLOSE_REQUESTED, 0u, tb_close_asked, &f, NULL));
+        tb_step(&f, 16);
+        LNV_REQUIRE(lnv_wtab_tab_rects_for_test_(f.ui, f.tabs, 1u, NULL, &cr) && cr.w > 0.0f);
+        tb_pointer(&f, LNV_EVENT_POINTER_DOWN, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f);
+        lnv_node_destroy(f.ui, f.page[1]);
+        tb_step(&f, 16);
+        f.len = 0u;
+        tb_pointer(&f, LNV_EVENT_POINTER_UP, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f);
+        TB_EXPECT(&f, "");
+        tb_close(&f);
+    }
+    /* 3. Press B's close button, append E after C (B stays under pointer) -> release still closes B. */
+    {
+        TbUi f;
+        LnvRect cr;
+        if (!tb_open(&f, "aBC", false)) return;
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.page[1], LNV_PROP_TAB_VIEW_CLOSABLE, true));
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.tabs, LNV_UI_EVENT_TAB_CLOSE_REQUESTED, 0u, tb_close_asked, &f, NULL));
+        tb_step(&f, 16);
+        LNV_REQUIRE(lnv_wtab_tab_rects_for_test_(f.ui, f.tabs, 1u, NULL, &cr) && cr.w > 0.0f);
+        tb_pointer(&f, LNV_EVENT_POINTER_DOWN, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.tabs, tb_make_page(&f, 'E')));
+        tb_step(&f, 16);
+        f.len = 0u;
+        tb_pointer(&f, LNV_EVENT_POINTER_UP, cr.x + cr.w * 0.5f, cr.y + cr.h * 0.5f);
+        TB_EXPECT(&f, "close B");
+        tb_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder_tabs) = {
     { "ui.tabs.ki2130_insert_before_viewed", test_tabs_ki2130_insert_before_viewed },
     { "ui.tabs.ki2131_destroy_viewed_same_index", test_tabs_ki2131_destroy_viewed_same_index },
+    { "ui.tabs.ki2136_close_button_across_insert_remove", test_tabs_ki2136_close_button_across_insert_remove },
     { "ui.tabs.page_in_view_stays", test_tabs_page_in_view_stays },
     { "ui.tabs.page_in_view_is_another_one", test_tabs_page_in_view_is_another_one },
     { "ui.tabs.move_before_the_first_layout", test_tabs_move_before_the_first_layout },

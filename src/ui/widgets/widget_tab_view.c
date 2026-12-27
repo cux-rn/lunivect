@@ -33,8 +33,7 @@ typedef struct LnvUiTabViewState_ {
     LnvNode in_view;      /* the page that is not hidden; id 0: none */
     int32_t hovered_tab;
     int32_t hovered_close;
-    int32_t pressed_tab;
-    int32_t pressed_close;
+    LnvNode pressed_close_page; /* id 0: none */
     float bar_scroll;
     float bar_content_extent;
     float bar_viewport_extent;
@@ -359,6 +358,7 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
     if (tab_node == NULL || tab_node->widget_state == NULL) return;
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, tab_node->self_handle);
     st = (LnvUiTabViewState_ *)tab_node->widget_state;
+    if (st->pressed_close_page.id == removed_page.id) st->pressed_close_page.id = 0u;
     cur_sel = st->last_selected;
     removed_was_viewed = (st->in_view.id != 0u && st->in_view.id == removed_page.id);
     if (tab_node->child_count == 0u) {
@@ -397,7 +397,7 @@ LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, L
     st = (LnvUiTabViewState_ *)n->widget_state;
     lnv_uitree_move_child_before_(ui, tab_view, page, before);
     st->hovered_tab = st->hovered_close = -1; /* they are other tabs now */
-    st->pressed_tab = st->pressed_close = -1;
+    st->pressed_close_page.id = 0u;
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     ui->callback_depth++;
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, tab_view);
@@ -444,8 +444,6 @@ static LnvResult lnv_wtab_init_(const LnvWidgetSelf *self)
     st->last_selected = 0;
     st->hovered_tab = -1;
     st->hovered_close = -1;
-    st->pressed_tab = -1;
-    st->pressed_close = -1;
     return LNV_OK;
 }
 
@@ -915,12 +913,19 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     return true;
                 }
                 if (pe->button == LNV_BUTTON_LEFT) {
+                    const LnvUiNode_ *hit_cn = lnv_wtab_child_at_(ui, n, (uint32_t)ht);
+                    LnvNode hit_page = { 0u };
+                    if (hit_cn != NULL) hit_page = hit_cn->self_handle;
                     (void)lnv_uiev_can_reorder_(ui, n); /* tells the application if it has forgotten something */
                     (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
-                    st->pressed_tab = ht;
-                    st->pressed_close = on_close ? ht : -1;
+                    n = lnv_ui_get_node_(ui, self->node);
+                    if (n == NULL) return true;
+                    st = (LnvUiTabViewState_ *)n->widget_state;
+                    if (st == NULL) return true;
+                    st->pressed_close_page.id = on_close ? hit_page.id : 0u;
                     if (!on_close) {
-                        lnv_wtab_select_index_(ui, self->node, ht, true);
+                        int32_t cur_idx = lnv_wtab_index_of_(ui, n, hit_page);
+                        if (cur_idx >= 0) lnv_wtab_select_index_(ui, self->node, cur_idx, true);
                     }
                     return true;
                 }
@@ -931,25 +936,23 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_UP && event->input != NULL && event->target.id == self->node.id) {
         const LnvPointerEventData *pe = &event->input->u.pointer;
-        if (pe->button == LNV_BUTTON_LEFT && st->pressed_close >= 0) {
+        if (pe->button == LNV_BUTTON_LEFT && st->pressed_close_page.id != 0u) {
+            LnvNode pc_page = st->pressed_close_page;
             bool on_close = false;
             int32_t ht = lnv_wtab_hit_tab_(n, st, event->position, &on_close);
-            int32_t pc = st->pressed_close;
-            st->pressed_tab = -1;
-            st->pressed_close = -1;
-            if (on_close && ht == pc) {
-                lnv_wtab_request_close_(ui, self->node, pc);
+            const LnvUiNode_ *hit_cn = (on_close && ht >= 0) ? lnv_wtab_child_at_(ui, n, (uint32_t)ht) : NULL;
+            st->pressed_close_page.id = 0u;
+            if (hit_cn != NULL && hit_cn->self_handle.id == pc_page.id) {
+                lnv_wtab_request_close_(ui, self->node, ht);
             }
             return true;
         }
-        st->pressed_tab = -1;
-        st->pressed_close = -1;
+        st->pressed_close_page.id = 0u;
         return false;
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_CANCEL) {
-        st->pressed_tab = -1;
-        st->pressed_close = -1;
+        st->pressed_close_page.id = 0u;
         return false;
     }
 
