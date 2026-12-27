@@ -48,6 +48,8 @@
 
 ## 没有做的
 
+- **Metal 的参考图 `tests/golden/ref/metal/r2d_v2_*.png` 还是旧的**，描边变细以后对不上，要从 macOS CI 的制品里取新的。在那之前 macOS 的 `golden.metal.r2d_v2_*` 会失败。
+- 未在 macOS、Android 手机和平板上测试。`render2d.*` 和 `ui.*` 只在 Windows（WARP、本机显卡、本机 GLES3）和 Linux（软件 Vulkan、GLES3，只有 `render2d.*`）上跑过；`ui.drag` 没有跑，它会用到真的拖放。
 - RFC 里的三个性能目标没有达到，实测数字写在 §5.6.3、§5.6.4。
 - 填充路径的渐变偏半个像素，以前就这样：`KI-2192`。
 - `ROUND` 接头的 `lnv_canvas_stroke_polyline` 仍然每段单独画，半透明时接头处叠两次（RFC-0007 §4 写明的画法）。
