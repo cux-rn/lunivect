@@ -1394,10 +1394,7 @@ LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCa
 
 ### 5.5 文字效果、装饰与逐字形动画（#16, #59, #60）
 
-- **`include/lunivect/text.h` 扩展**（RFC-0021 尾扩展或新版本枚举常量）：
-  - `LNV_TEXT_OVERLINE = 0x4u`；
-  - `LNV_TEXT_DECORATION_WAVY = 3u`（代码诊断/拼写波浪线）、`DASHED = 4u`、`DOUBLE = 5u`；
-  - 独立装饰线粗细与偏移尾字段（`decoration_thickness`, `decoration_offset`；0 表示字体度量默认）。
+- **装饰线**（上划线，波浪、虚线、双线，粗细与偏移）：精确接口在 `RFC-0045` §4（2026-12-28）。
 - **文字效果**：通过字形轮廓 + §3.2 滤镜/填充实现多层文字阴影、外发光、内外描边字、渐变/图片填充文字以及可变字体轴动画（`LnvFontVariation` 插值）。
 - **独立装饰线、跑马灯与逐字形排版（#60，Rev 2 补充）**：`LnvTextLayout` 新增只读查询接口返回字形/字簇/词/行边界矩形，支持逐字形绘制回调（局部 `LnvMat3`、`opacity`、`blur_sigma`、`color_override` 或裁剪进度）与卡拉 OK 扫色。`Text` 控件溢出模式新增**无缝跑马灯**（文字超长时复制一份循环平移 + 裁切，供音乐播放器超长标题使用，遵守 WCAG 2.2.2 暂停开关）。
 
