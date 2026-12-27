@@ -9347,6 +9347,83 @@ static void test_leaving_other_stream_not_replayed(void)
     free(wa);
 }
 
+/* Without an audio output, queuing a next item with overlap_ns after duration - overlap_ns
+ * (or seeking past that point) must start the next item from 0, not mid-track (KI-1251). */
+static void test_late_queue_overlap_without_output_starts_at_zero(void)
+{
+    int k;
+    for (k = 0; k < 2; ++k) {
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+        LnvMediaPlayerItemDesc id = lnv_media_player_item_desc_default();
+        LnvMediaReader ra, rb;
+        TpSynthWav_ wa, wb;
+        LnvContext *ctx = NULL;
+        LnvMediaSource *sa = NULL, *sb = NULL;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPlayerEvent ev;
+        LnvMediaPosition pos;
+        bool started = false;
+        int64_t started_pos = -1;
+        int i;
+
+        tp_synth_wav_init_(&wa, 48000u, 48000u * 10u); /* 10 s */
+        tp_synth_wav_init_(&wb, 48000u, 48000u * 10u); /* 10 s */
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        memset(&ra, 0, sizeof(ra));
+        ra.size = (uint32_t)sizeof(ra);
+        ra.read = tp_synth_wav_read_;
+        ra.seek = tp_synth_wav_seek_;
+        ra.total_size = tp_synth_wav_size_;
+        ra.user = &wa;
+        rb = ra;
+        rb.user = &wb;
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &ra, NULL, &sa) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &rb, NULL, &sb) == LNV_OK);
+
+        pd.audio_output = NULL;
+        pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_player_open(player, sa));
+
+        id.item_id = 1u;
+        id.overlap_ns = TP_MS(3000);
+        id.curve = LNV_AUDIO_FADE_LINEAR;
+        if (k == 0) {
+            LNV_CHECK_OK(lnv_media_player_seek(player, TP_MS(9000), LNV_MEDIA_SEEK_EXACT));
+            LNV_CHECK_OK(lnv_media_player_step_manual(player, 0u, UINT32_MAX));
+            LNV_CHECK_OK(lnv_media_player_play(player));
+            LNV_CHECK_OK(lnv_media_player_queue_next(player, sb, &id));
+        } else {
+            LNV_CHECK_OK(lnv_media_player_queue_next(player, sb, &id));
+            LNV_CHECK_OK(lnv_media_player_play(player));
+            LNV_CHECK_OK(lnv_media_player_seek(player, TP_MS(9000), LNV_MEDIA_SEEK_EXACT));
+            LNV_CHECK_OK(lnv_media_player_step_manual(player, 0u, UINT32_MAX));
+        }
+
+        for (i = 0; i < 100 && !started; ++i) {
+            LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+            while (lnv_media_player_poll_event(player, &ev)) {
+                if (ev.type == LNV_MEDIA_EVENT_ITEM_STARTED && ev.item_id == 1u) {
+                    started = true;
+                    started_pos = ev.position_ns;
+                }
+            }
+            if (!started) lnv_sleep_ns(1000000ULL);
+        }
+        LNV_CHECK(started);
+        LNV_CHECK(started_pos >= 0 && started_pos < TP_MS(500));
+        LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+        LNV_CHECK_EQ_U64(pos.item_id, 1u);
+        LNV_CHECK(pos.content_ns >= 0 && pos.content_ns < TP_MS(500));
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(sb);
+        lnv_media_source_destroy(sa);
+        lnv_context_destroy(ctx);
+    }
+}
+
 #endif
 
 LNV_TEST_SUITE(media_player_transport) = {
@@ -9526,6 +9603,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_next_error_with_dsp_flushes", test_queue_next_error_with_dsp_flushes},
     {"media.player.queue_max_overlap_at_fractional_rate", test_queue_max_overlap_at_fractional_rate},
     {"media.player.leaving_other_stream_not_replayed", test_leaving_other_stream_not_replayed},
+    {"media.player.late_queue_overlap_without_output_starts_at_zero", test_late_queue_overlap_without_output_starts_at_zero},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},

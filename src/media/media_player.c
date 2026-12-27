@@ -941,6 +941,13 @@ static void mp_check_end_locked_(LnvMediaPlayer *p, int64_t content_ns, int64_t 
         int64_t over_ns = (int64_t)((double)p->next->overlap_ns * (double)p->playback_rate);
         if (p->next->duration_ns > 0 && over_ns > p->next->duration_ns / 2) over_ns = p->next->duration_ns / 2;
         end_ns = p->duration_ns > over_ns ? p->duration_ns - over_ns : 0;
+        if (p->cur->d.dec == NULL) {
+            /* A next item queued after duration - overlap starts from 0, never earlier than now (KI-1251). */
+            int64_t ready_at = p->next->ready_ns > p->anchor_host_ns ? p->next->ready_ns : p->anchor_host_ns;
+            int64_t soonest_ns = mp_silent_line_locked_(p, ready_at) - p->line->lap_ns;
+            if (soonest_ns > content_ns) soonest_ns = content_ns;
+            if (end_ns < soonest_ns) end_ns = soonest_ns;
+        }
     }
     if (p->video_dec == NULL && p->cur->d.dec == NULL && (p->duration_ns <= 0 || content_ns < end_ns)) return;
     if (p->next != NULL) { /* what is decoded goes on to the next item by itself: this is not */
@@ -3042,6 +3049,7 @@ LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSource *so
         if (n->shared && p->cur->d.dec != NULL) mp_item_set_frames_(n, p->line->spec.sample_rate);
 #endif
         n->ready = n->shared || p->cur->d.dec == NULL; /* what is not decoded needs no decoder: see mp_check_end_locked_ */
+        if (n->ready) n->ready_ns = lnv_time_now_ns();
         if (heard_ns >= p->range_end_ns) { /* else it waits for the end of that loop */
             p->range_in = false;
             mp_end_rounds_locked_(p, heard_ns);
