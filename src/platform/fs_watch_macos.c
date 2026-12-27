@@ -36,6 +36,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/attr.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -345,15 +346,17 @@ static int lnv_fsw_mac_get_fullpath_(const char *path, char *out_buf, size_t out
 }
 
 /* Most volumes find "a" when asked for "A". After a rename from one to the other only the new spelling exists.
- * Compare the whole ATTR_CMN_FULLPATH so ancestor and intermediate directory case renames are caught too. */
-static bool lnv_fsw_mac_is_spelled_(const char *path, const char *expected_full, size_t expected_len)
+ * Compare the whole ATTR_CMN_FULLPATH so ancestor and intermediate directory case renames are caught too.
+ * A file with several hard links may answer with the path of another one: then only a change of case is certain. */
+static bool lnv_fsw_mac_is_spelled_(const char *path, const char *expected_full, size_t expected_len, bool hard_links)
 {
     char actual[LNV_FSW_MAX_PATH_BYTES_ + 1u];
     size_t actual_len = 0u;
     int got = lnv_fsw_mac_get_fullpath_(path, actual, sizeof(actual), &actual_len);
     if (got < 0) return true; /* cannot tell */
     if (got == 0) return false;
-    return actual_len == expected_len && memcmp(actual, expected_full, actual_len) == 0;
+    if (actual_len == expected_len && memcmp(actual, expected_full, actual_len) == 0) return true;
+    return hard_links && strcasecmp(actual, expected_full) != 0;
 }
 
 static void lnv_fsw_mac_look_(LnvFswMacRoot_ *mr, const char *path, FSEventStreamEventFlags fl)
@@ -397,10 +400,14 @@ static void lnv_fsw_mac_look_(LnvFswMacRoot_ *mr, const char *path, FSEventStrea
             memcpy(expected + mr->full_len + sep_len, rel, len + 1u);
             expected_ptr = expected;
             expected_len = mr->full_len + sep_len + len;
+        } else {
+            expected_ptr = NULL; /* too long to compare */
         }
     }
 
-    if (lstat(full, &sb) != 0 || !lnv_fsw_mac_is_spelled_(full, expected_ptr, expected_len)) {
+    if (lstat(full, &sb) != 0 ||
+        (expected_ptr != NULL && !lnv_fsw_mac_is_spelled_(full, expected_ptr, expected_len,
+                                                          !S_ISDIR(sb.st_mode) && sb.st_nlink > 1))) {
         const uint32_t is_dir = was_dir == was_file ? LNV_FSW_DIR_UNKNOWN_ : was_dir ? 1u : 0u;
         (void)lnv_fsw_mac_push_(mr, LNV_FS_WATCH_REMOVED, is_dir, rel, len);
         return;
@@ -453,7 +460,7 @@ static void lnv_fsw_mac_fsevents_cb_(ConstFSEventStreamRef stream_ref,
             /* Something on the way to the root, or below it, changed: is it still there? */
             struct stat sb;
             if (lstat(mr->root_path, &sb) != 0 || sb.st_dev != mr->dev || sb.st_ino != mr->ino ||
-                !lnv_fsw_mac_is_spelled_(mr->root_path, mr->full_path, mr->full_len)) {
+                !lnv_fsw_mac_is_spelled_(mr->root_path, mr->full_path, mr->full_len, false)) {
                 mr->gone = true;
                 lnv_mutex_lock(&w->mu);
                 lnv_fsw_mark_root_gone_locked_(w, mr->id);

@@ -1274,7 +1274,7 @@ static void amw_noop_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFl
 static void test_amw_native_internal_listener_quota(void)
 {
     AmwFx_ f;
-    LnvNode none = {0u}, btn3;
+    LnvNode none = {0u};
     LnvWindow *w3 = NULL;
     LnvUi *u3;
     AmwRuns_ save;
@@ -1320,13 +1320,11 @@ static void test_amw_native_internal_listener_quota(void)
         lnv_ui_command_remove_listener(f.u2, ids[i]);
     }
 
-    /* OOM when attaching the internal listener must not leave dirty=true to spin on idle polls;
-     * the next sync retries attaching the listener. */
+    /* Without memory for the listener there is no menu. It comes by itself as soon as there is memory again, and
+     * after that a poll without news costs nothing. */
     LNV_CHECK_OK(lnv_app_set_menu_model(f.app, NULL));
     w3 = amw_window_(&f, "w3", 0u, NULL);
     u3 = lnv_window_ui(w3);
-    btn3 = amw_add_(u3, lnv_node_first_child(u3, lnv_ui_root(u3)), LNV_WIDGET_BUTTON);
-    LNV_CHECK_OK(lnv_node_set_bool(u3, btn3, LNV_PROP_FOCUSABLE, true));
     c_save3 = amw_command_(u3, "file.save", "Save 3", &save, none, 's');
     amw_settle_(&f);
     amw_focus_window_(&f, f.id1);
@@ -1337,18 +1335,14 @@ static void test_amw_native_internal_listener_quota(void)
     amw_push_(&f, LNV_EVENT_WINDOW_FOCUS_GAINED, lnv_window_id(w3));
     lnv_tracking_allocator_fail_after(&f.tr, 0);
     amw_poll_(&f, 1);
-    lnv_tracking_allocator_fail_after(&f.tr, -1);
-    amw_poll_(&f, 1); /* settle w3's focus repaint; bridge must still not rebuild the menu */
     LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
+    lnv_tracking_allocator_fail_after(&f.tr, -1);
+    amw_poll_(&f, 2);
+    LNV_CHECK(amw_item_("Save 3")->enabled);
     lnv_tracking_allocator_stats(&f.tr, &st0);
     amw_poll_(&f, 3);
     lnv_tracking_allocator_stats(&f.tr, &st1);
-    LNV_CHECK_EQ_U64(g_amw_menu.count, 0u);
     LNV_CHECK_EQ_U64(st1.total_count - st0.total_count, 0u);
-    /* Focus change triggers the next sync: menu builds and internal listener attaches. */
-    LNV_CHECK_OK(lnv_node_focus(u3, btn3, LNV_FOCUS_PROGRAM));
-    amw_poll_(&f, 2);
-    LNV_CHECK(amw_item_("Save 3")->enabled);
     LNV_CHECK_OK(lnv_ui_command_set_label(u3, c_save3, "Save 3 Now"));
     amw_poll_(&f, 2);
     LNV_CHECK(amw_item_("Save 3 Now")->enabled);

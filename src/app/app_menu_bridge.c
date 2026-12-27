@@ -908,8 +908,7 @@ static bool lnv_amb_model_uses_(const LnvMenuModelNode_ *items, uint32_t count, 
     return false;
 }
 
-/* Only takes note. A command that is being destroyed can still be found here, and a new menu for every change
- * would drop the choices that wait behind this event. */
+/* Only takes note: a new menu for every change would drop the choices that wait behind this event. */
 static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user)
 {
     LnvAppMenuBridge_ *b = (LnvAppMenuBridge_ *)user;
@@ -934,9 +933,7 @@ static void lnv_amb_observe_ui_(LnvAppMenuBridge_ *b, LnvUi *ui)
     }
     if (ui != NULL && b->cmd_listener == 0u &&
         lnv_uiev_add_internal_cmd_listener_(ui, lnv_amb_cmd_listener_, b, &b->cmd_listener) != LNV_OK) {
-        /* Leave dirty untouched so idle polls do not rebuild the whole menu every frame under OOM;
-         * the next sync will retry attaching the internal listener. */
-        b->cmd_listener = 0u;
+        b->cmd_listener = 0u;   /* lnv_app_menu_bridge_flush_ tries again */
     }
 }
 
@@ -1132,6 +1129,12 @@ void lnv_app_menu_bridge_flush_(LnvApp *app)
     }
     if (!b->is_macos_native || (b->model == NULL && !b->has_plan)) return;
     ui = lnv_amb_active_ui_(b);
+    if (ui != NULL && ui == b->observed_ui && b->cmd_listener == 0u) {
+        /* There was no memory for the listener. Making the whole menu again every frame would not help; once the
+         * listener is there, the menu is made again for what was missed. */
+        lnv_amb_observe_ui_(b, ui);
+        if (b->cmd_listener != 0u) b->dirty = true;
+    }
     if (!b->dirty && ui == b->observed_ui && (ui == NULL || lnv_ui_focused(ui).id == b->scope.id)) return;
     shown = b->has_plan;
     (void)lnv_amb_update_native_(b);

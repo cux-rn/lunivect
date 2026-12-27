@@ -1,7 +1,7 @@
 # 2026-12-27 · Neon — 第 8 批审查问题修复（文件监视与菜单，`KI-1280`–`KI-1294`）
 
 - 分支：`neon/scan-fixes-5`（基于 `origin/main` `8cb58242a`）
-- 状态：13 项 `done (CI)`（Windows Debug + WSL Clang ASan/UBSan/LSan + WSL GCC Release），1 项 `implemented (untested on macOS)`（`KI-1283`），1 项 `blocked`（`KI-1284`，与既有测试 `conformance.app.menu.native_scope` 冲突，待 Claude 拍板）。
+- 状态：13 项 `done (CI)`（Windows Debug + WSL Clang ASan/UBSan/LSan + WSL GCC Release），1 项 `implemented (untested on macOS)`（`KI-1283`），1 项 `blocked`（`KI-1284`，与既有测试 `conformance.app.menu.native_scope` 冲突，决定见下，下一批修）。
 
 ## 修复明细
 
@@ -23,9 +23,21 @@
 | KI-1293 | `lnv_fsw_win_is_link_` 改为三态（`NO`/`YES`/`UNKNOWN`）；`UNKNOWN` 时不遍历目录并进入重试，重试耗尽后报 `OVERFLOW` | `src/platform/fs_watch_win32.c` | `platform.fswatch.win32_is_link_unknown` | done (CI) |
 | KI-1294 | Linux `IN_DELETE_SELF`/`IN_UNMOUNT`/`IN_IGNORED` 下 `lnv_fsw_lin_rel_path_` 失败时仍调用 `lnv_fsw_lin_drop_(w, lr, dir, true)` 释放节点与 `wd` 并报一次 `OVERFLOW` | `src/platform/fs_watch_linux.c`, `src/platform/fs_watch_internal.h` | `platform.fswatch.linux_deep_move_delete_unwatches` | done (CI) |
 
-## 待架构决定（`KI-1284`）
+## `KI-1284` 的决定（Claude，2026-12-27）：下一批修
 
-规格要求“停用的、不在作用域里的都不给快捷键”，与既有测试 `conformance.app.menu.native_scope`（`tests/app/test_app_menu_windows.c:633-642`）直接冲突：该测试断言焦点移出作用域后原生菜单**不重建**（`g_amw_menu.pushes == pushes`、`g_amw_menu.states == 1u`），而去掉不在作用域项的快捷键会触发 `LNV_AMB_OTHER_MENU` 导致每次切焦点都重建整份 `NSMenu`。依规未改动既有测试，`KI-1284` 保持 `open` 等待拍板（方案 A：严格按规格并更新 `native_scope` 允许重建；方案 B：活跃项走共享按键解析，禁用/域外项仅在无活跃冲突且非双键前缀时保留灰显快捷键提示）。
+规格原文“停用的、不在作用域里的都不给快捷键”和既有测试 `conformance.app.menu.native_scope` 冲突：离开作用域就要重做整份 `NSMenu`，灰色的项也不再显示快捷键。采用方案 B：
+
+- 能用的项先问快捷键表“现在按这个键会执行哪个命令”，是它才给；有双键组合以这个键开头时谁都不给。
+- 停用的、不在作用域里的项，只有在这个键现在没有别的命令要、也不是双键组合的开头时，才留着快捷键（灰色）。
+
+`native_scope` 不改。
+
+## 审查时改的（Claude）
+
+- `KI-1291`：没有内存登记监听器时，原来要等焦点换了才会再试，这之前菜单是空的或者不更新。现在每次轮询只补登记，登记上以后重做一次菜单。
+- `KI-1288`：扩展记录也只要求 4 字节对齐（Windows 只保证这么多），先拷出固定部分再读，不会把正常的记录当成坏的。
+- `KI-1283`：有多个硬链接的文件，系统可能答另一个名字的路径，不能因此报“删除了”；路径太长、没法比的时候也不报。用例 `platform.fswatch.macos_hard_link`。
+- `lnv_ui_destroy` 的注释写明：还开着的弹出层不发 `LNV_UI_EVENT_POPUP_CLOSED`。
 
 ## 验证记录
 

@@ -2675,6 +2675,32 @@ static void test_macos_mounted_volumes(void)
     tfsw_close_(&e);
 }
 
+/* A file with another name outside the root. Asked for the path of the file, the system may answer with that one: the
+ * file is still there. */
+static void test_macos_hard_link(void)
+{
+    TfswEnv_ e;
+    char in[TFSW_PATH_], out[TFSW_PATH_];
+    struct stat sb;
+    int i;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a", ""));
+    LNV_CHECK(tfsw_full_(&e.r[0], "a", in) && tfsw_join_(out, sizeof(out), e.base, "other name"));
+    LNV_CHECK_EQ_INT(link(in, out), 0);
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_clear_(&e.r[0]);
+    for (i = 0; i < 5; ++i) {
+        LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a", ""));
+        LNV_CHECK_EQ_INT(stat(out, &sb), 0);
+        LNV_CHECK(tfsw_sync_(&e, 0));
+    }
+    LNV_CHECK(!tfsw_saw_(&e.r[0], "D a"));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    if (lnv_test_current_failed() && e.r[0].log != NULL) printf("%s", e.r[0].log);
+    tfsw_close_(&e);
+}
+
 /* Case-only rename of an ancestor must report ROOT_GONE, and case-only rename of a subdirectory after
  * modifying a file inside it must not leave a ghost entry under the old spelling (KI-1283). */
 static void test_macos_case_rename(void)
@@ -3349,7 +3375,6 @@ static void test_win32_records_malformed(void)
     TfswEnv_ e;
     TfswRecords_ t;
     FILE_NOTIFY_INFORMATION *legacy;
-    TfswExtRecord_ *ext;
     if (!tfsw_open_(&e, 0u, 1)) return;
     LNV_CHECK(tfsw_start_(&e, 0));
     LNV_CHECK(tfsw_flush_(&e, 0));
@@ -3378,18 +3403,30 @@ static void test_win32_records_malformed(void)
     LNV_CHECK(tfsw_flush_(&e, 0));
     LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
 
-    /* 3. Extended record with NextEntryOffset divisible by 4 but not 8-byte aligned. */
-    memset(&t, 0, sizeof(t));
-    ext = (TfswExtRecord_ *)(void *)t.u.bytes;
-    ext->next = (DWORD)(offsetof(TfswExtRecord_, name) + 8u); /* 92: % 4 == 0, % 8 == 4 */
-    ext->action = FILE_ACTION_REMOVED;
-    ext->attributes = FILE_ATTRIBUTE_NORMAL;
-    ext->name_bytes = 2u;
-    ext->name[0] = L'c';
-    tfsw_clear_(&e.r[0]);
-    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, true);
-    LNV_CHECK(tfsw_flush_(&e, 0));
-    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+    /* 3. Extended records have fields of 64 bits, but Windows promises multiples of 4 only: 92 is one, 90 is none. */
+    {
+        const DWORD next[2] = {92u, 90u};
+        int i;
+        for (i = 0; i < 2; ++i) {
+            TfswExtRecord_ ext;
+            memset(&t, 0, sizeof(t));
+            memset(&ext, 0, sizeof(ext));
+            ext.next = next[i];
+            ext.action = FILE_ACTION_REMOVED;
+            ext.attributes = FILE_ATTRIBUTE_NORMAL;
+            ext.name_bytes = 2u;
+            ext.name[0] = L'c';
+            memcpy(t.u.bytes, &ext, sizeof(ext));
+            ext.next = 0u;
+            ext.name[0] = L'e';
+            memcpy(t.u.bytes + next[i], &ext, sizeof(ext));
+            tfsw_clear_(&e.r[0]);
+            lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, true);
+            LNV_CHECK(tfsw_flush_(&e, 0));
+            LNV_CHECK_EQ_INT(tfsw_saw_(&e.r[0], "O"), i == 1);
+            if (i == 0) LNV_CHECK(tfsw_saw_all_(&e.r[0], "D c, D e"));
+        }
+    }
 
     /* 4. Odd FileNameLength (invalid UTF-16 byte count). */
     memset(&t, 0, sizeof(t));
@@ -3663,6 +3700,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
 #if defined(LNV_PLATFORM_MACOS)
     {"platform.fswatch.macos_mounted_volumes", test_macos_mounted_volumes},
     {"platform.fswatch.macos_case_rename", test_macos_case_rename},
+    {"platform.fswatch.macos_hard_link", test_macos_hard_link},
 #endif
     {"platform.fswatch.random_ops", test_random_ops},
     {"platform.fswatch.random_ops_while_listing", test_random_ops_while_listing},

@@ -1586,7 +1586,8 @@ LNV_API void lnv_ui_destroy(LnvUi *ui);
 ```
 
 Destroy a UI instance, all live nodes, and its internal animation driver (accepts NULL).
-Must not be called re-entrantly from inside a widget or task callback.
+Must not be called re-entrantly from inside a widget or task callback. Open popups go with it: they send no
+LNV_UI_EVENT_POPUP_CLOSED, and the focus does not go back to where it was.
 @return none.
 @ownership Releases `ui`.
 @thread owner-thread
