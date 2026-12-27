@@ -1826,9 +1826,11 @@ LnvResult lnv_ui_keymap_init_(LnvUi *ui);
 void lnv_ui_keymap_destroy_(LnvUi *ui);
 void lnv_ui_keymap_mark_dirty_(LnvUi *ui);
 bool lnv_ui_keymap_is_dirty_(const LnvUi *ui);
+LNV_EXTERN_C_BEGIN
 uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
 uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
                                              LnvCommand *out_command);
+LNV_EXTERN_C_END
 bool lnv_ui_keymap_on_key_down_(LnvUi *ui, const LnvEvent *ev, bool altgr_produces_text);
 void lnv_ui_keymap_on_key_up_(LnvUi *ui, LnvKey key);
 void lnv_ui_keymap_cancel_pending_(LnvUi *ui, uint32_t reason);
