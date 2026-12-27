@@ -511,7 +511,6 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui->render2d = d.render2d;
     ui->text = d.text;
     ui->fonts_version = 1u;
-    ui->update_seq = 1u;
     if (d.host != NULL) {
         bool has_cfw = LNV_DESC_HAS(d.host, LnvUiHostServices, create_floating_window) &&
                        d.host->create_floating_window != NULL;
@@ -1070,7 +1069,6 @@ LnvResult lnv_ui_update(LnvUi *ui)
     }
 
     ui->in_update = false;
-    ui->update_seq++;
     lnv_ui_flush_deferred_destroys_(ui);
     if (ui->drag != NULL) ui->drag->hooks->updated(ui);
     return r != LNV_OK ? r : bound;

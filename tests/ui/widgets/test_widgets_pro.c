@@ -1792,6 +1792,8 @@ static void test_pro_combo_box_editable_while_typing(void)
                 LnvResult r;
                 LNV_REQUIRE(cb_bound_open_(&b, 0, ""));
                 LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_FILTERABLE, true));
+                /* Keep LNV_PROP_EDITABLE's own_props slot allocated so kind==NOTHING tests ComboBox taking over nothing. */
+                LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, false));
                 LNV_CHECK_OK(lnv_combo_box_set_items(b.f.ui, b.cb, k_items, 3u));
                 if (kind == ITEM) LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1));
                 else if (kind != NOTHING) LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, had));
@@ -1919,7 +1921,8 @@ static void test_pro_combo_box_editable_oom(void)
                         cb_bound_step_(&b);
                         field = lnv_node_first_child(b.f.ui, b.cb);
                         if (lnv_node_get_bool(b.f.ui, b.cb, prop) || (field.id != 0u) != was_filterable ||
-                            lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_TAB_INDEX) != (was_filterable ? -1 : tab) ||
+                            lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_TAB_INDEX) != tab ||
+                            (field.id != 0u && lnv_node_get_int(b.f.ui, field, LNV_PROP_TAB_INDEX) != tab) ||
                             lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX) != index ||
                             lnv_ui_focused(b.f.ui).id != (!focused ? 0u : field.id != 0u ? field.id : b.cb.id)) {
                             lnv_test_failf(__FILE__, __LINE__, "the box is not as it was");
@@ -1939,7 +1942,8 @@ static void test_pro_combo_box_editable_oom(void)
                     if (field.id == 0u || strcmp(lnv_node_get_string(b.f.ui, field, LNV_PROP_TEXT, NULL), want) != 0 ||
                         !cb_shows_(b.f.ui, b.cb, want) ||
                         strcmp(lnv_node_get_string(b.f.ui, field, LNV_PROP_PLACEHOLDER, NULL), k_long) != 0 ||
-                        lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_TAB_INDEX) != -1 ||
+                        lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_TAB_INDEX) != tab ||
+                        lnv_node_get_int(b.f.ui, field, LNV_PROP_TAB_INDEX) != tab ||
                         lnv_node_get_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX) != (!items && !model ? -1 : want[0] == 'b' ? 2 : 1)) {
                         lnv_test_failf(__FILE__, __LINE__, "%d: the field has \"%.12s\"", (int)r,
                                        field.id != 0u ? lnv_node_get_string(b.f.ui, field, LNV_PROP_TEXT, NULL) : "no field");
@@ -19670,8 +19674,22 @@ static void test_pro_combo_box_tab_index(void)
 
     for (i = 0u; i < 4u; ++i) {
         static const int32_t indices[] = {-1, 4, -1, 0};
+        LnvSemanticInfo si = lnv_semantic_info_init();
         LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_TAB_INDEX, indices[i]));
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_TAB_INDEX), indices[i]);
         LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, tf, LNV_PROP_TAB_INDEX), indices[i]);
+
+        /* Screen reader still sees the ComboBox (LNV_UI_NODE_FLAG_NO_TAB does not hide semantics). */
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &si));
+        LNV_CHECK_EQ_INT(si.base.role, LNV_ROLE_COMBO_BOX);
+        LNV_CHECK((si.base.states & LNV_SEM_STATE_FOCUSABLE) != 0u);
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(cb), LNV_SEM_ACTION_FOCUS, NULL));
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, tf.id);
+
+        /* Direct programmatic focus on ComboBox still forwards to internal TextField. */
+        LNV_CHECK_OK(lnv_node_focus(f.ui, before, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, tf.id);
 
         LNV_CHECK_OK(lnv_node_focus(f.ui, before, LNV_FOCUS_TAB));
         kev.u.key.mods = 0u;
@@ -19940,16 +19958,21 @@ static void test_pro_combo_box_readonly_to_editable_text(void)
         cb_bound_close_(&b);
     }
 
-    /* 2. Exception (direct API): application sets another text in the same update as editable=true. */
+    /* 2. Last write wins (direct API): changing text while read-only after selectedIndex wins over selection
+     *    (even across updates); writing the same local string is not a change, so selection wins. */
     {
         static const struct {
             const char *txt;
+            const char *want_txt;
             int32_t want_idx;
+            bool step_before_editable;
+            bool same_local_text;
         } k_cases[] = {
-            {"custom", -1},
-            {"old", -1},   /* same string as stale prior LNV_PROP_TEXT, explicitly rewritten this update */
-            {"blue", 2},   /* matches an item */
-            {"", -1},      /* explicitly cleared to empty */
+            {"custom", "custom", -1, false, false},
+            {"custom", "custom", -1, true, false},  /* last write wins even across updates */
+            {"old", "green", 1, false, true},       /* rewriting identical local text is not a change */
+            {"blue", "blue", 2, false, false},      /* matches an item */
+            {"", "", -1, false, false},             /* explicitly cleared to empty */
         };
         size_t ci;
         for (ci = 0u; ci < sizeof(k_cases) / sizeof(k_cases[0]); ++ci) {
@@ -19958,10 +19981,15 @@ static void test_pro_combo_box_readonly_to_editable_text(void)
             cb_bound_bind_(&b, LNV_PROP_TEXT, "t");
             cb_bound_bind_(&b, LNV_PROP_SELECTED_INDEX, "i");
             cb_bound_step_(&b);
+            if (k_cases[ci].same_local_text) {
+                LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, "old"));
+                LNV_CHECK_OK(lnv_node_set_int(b.f.ui, b.cb, LNV_PROP_SELECTED_INDEX, 1));
+            }
             LNV_CHECK_OK(lnv_node_set_string(b.f.ui, b.cb, LNV_PROP_TEXT, k_cases[ci].txt));
+            if (k_cases[ci].step_before_editable) cb_bound_step_(&b);
             LNV_CHECK_OK(lnv_node_set_bool(b.f.ui, b.cb, LNV_PROP_EDITABLE, true));
             cb_bound_step_(&b);
-            CB_IS(k_cases[ci].txt, k_cases[ci].want_idx, k_cases[ci].want_idx, k_cases[ci].txt);
+            CB_IS(k_cases[ci].want_txt, k_cases[ci].want_idx, k_cases[ci].want_idx, k_cases[ci].want_txt);
             cb_bound_close_(&b);
         }
     }

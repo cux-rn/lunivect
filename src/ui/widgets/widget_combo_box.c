@@ -81,9 +81,6 @@ struct LnvUiComboBoxState_ {
     LnvWcbCtx_ tf_ctx;
     bool internal_tf_write;
     bool tunnel_installed;
-    bool forced_neg_tab_index;
-    bool has_saved_tab_index;
-    int32_t saved_tab_index;
 
     /* What the user has begun and not confirmed is only in the input field, the highlight and the filter. So Escape has
      * nothing to restore: selected_index and editable_text are what has been confirmed or what the application has set. */
@@ -94,7 +91,7 @@ struct LnvUiComboBoxState_ {
     char *editable_text;
     size_t editable_text_len;
     size_t editable_text_cap;
-    uint64_t readonly_text_update; /* ui->update_seq when LNV_PROP_TEXT was set while !editable (KI-2003) */
+    bool readonly_text_set; /* true if LNV_PROP_TEXT changed after selectedIndex while !editable (KI-2003) */
 
     /* Read-only KEY_DOWN prefix-jump buffer (never requests system text input). */
     char ro_prefix[64];
@@ -663,11 +660,10 @@ static LnvResult lnv_wcb_sync_tf_padding_(LnvUi *ui, const LnvUiNode_ *cn, const
     return lnv_node_set(ui, st->tf_node, LNV_PROP_PADDING, &pv);
 }
 
-static LnvResult lnv_wcb_sync_tf_tab_index_(LnvUi *ui, const LnvUiComboBoxState_ *st)
+static LnvResult lnv_wcb_sync_tf_tab_index_(LnvUi *ui, const LnvUiNode_ *cn, const LnvUiComboBoxState_ *st)
 {
-    if (st->tf_node.id == 0u || lnv_ui_get_node_(ui, st->tf_node) == NULL) return LNV_OK;
-    return lnv_node_set_int(ui, st->tf_node, LNV_PROP_TAB_INDEX,
-                            st->has_saved_tab_index ? st->saved_tab_index : 0);
+    if (st->tf_node.id == 0u || cn == NULL || lnv_ui_get_node_(ui, st->tf_node) == NULL) return LNV_OK;
+    return lnv_node_set_int(ui, st->tf_node, LNV_PROP_TAB_INDEX, lnv_wcb_int_(ui, cn, LNV_PROP_TAB_INDEX, 0));
 }
 
 static LnvResult lnv_wcb_own_set_int_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, LnvPropId prop, int32_t v)
@@ -704,11 +700,6 @@ static LnvResult lnv_wcb_own_set_string_(LnvUi *ui, LnvNode node, LnvUiComboBoxS
         st->own_write_prop = prev;
     }
     return r;
-}
-
-static LnvResult lnv_wcb_set_tab_index_internal_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st, int32_t ti)
-{
-    return lnv_wcb_own_set_int_(ui, node, st, LNV_PROP_TAB_INDEX, ti);
 }
 
 static LNV_WCB_ONCE_ void lnv_wcb_commit_from_open_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_ *st, bool close_popup)
@@ -1233,15 +1224,12 @@ static void lnv_wcb_forget_text_(LnvUiComboBoxState_ *st)
 /* No input field: the box has the focus itself again, and its place in the order of the Tab key. */
 static LnvResult lnv_wcb_drop_input_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *st)
 {
+    LnvUiNode_ *cn;
     lnv_wcb_clear_filter_(ui, st);
     lnv_wcb_destroy_tf_(ui, node, st);
     if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return LNV_ERR_STALE_HANDLE;
-    if (st->forced_neg_tab_index) {
-        int32_t restore = st->has_saved_tab_index ? st->saved_tab_index : 0;
-        st->forced_neg_tab_index = false;
-        st->has_saved_tab_index = false;
-        (void)lnv_wcb_set_tab_index_internal_(ui, node, st, restore); /* the node has the property */
-    }
+    cn = lnv_ui_get_node_(ui, node);
+    if (cn != NULL) cn->flags = (uint16_t)(cn->flags & ~LNV_UI_NODE_FLAG_NO_TAB);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
@@ -1273,7 +1261,7 @@ static LnvResult lnv_wcb_create_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     if (r == LNV_OK) r = lnv_node_set(ui, st->tf_node, LNV_PROP_BORDER_THICKNESS, &v);
     if (r == LNV_OK) r = lnv_wcb_sync_tf_padding_(ui, cn, st);
     if (r == LNV_OK) r = lnv_wcb_sync_tf_placeholder_(ui, cn, st);
-    if (r == LNV_OK) r = lnv_wcb_sync_tf_tab_index_(ui, st);
+    if (r == LNV_OK) r = lnv_wcb_sync_tf_tab_index_(ui, cn, st);
     st->tf_ctx.ui = ui;
     st->tf_ctx.combo_node = node;
     for (i = 0u; r == LNV_OK && i < sizeof(on) / sizeof(on[0]); ++i) {
@@ -1289,21 +1277,21 @@ static LnvResult lnv_wcb_fill_tf_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_ *
 {
     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
     const bool editable = lnv_wcb_is_editable_(ui, cn);
-    const bool app_set_text_now = editable && st->readonly_text_update == ui->update_seq;
+    const bool app_set_text = editable && st->readonly_text_set;
     const bool text_bind_pending = editable && lnv_uibind_is_dirty_(ui, node, LNV_PROP_TEXT);
     size_t len = 0u;
     const char *txt = "";
     LnvResult r = LNV_OK;
     if (typing && (!editable || st->editable_text_len > 0u)) return LNV_OK;
-    if (editable && app_set_text_now) {
-        /* Application set text in the same update as editable=true: honour it over the read-only selection (KI-2003). */
+    if (editable && app_set_text) {
+        /* Read-only text was written after selectedIndex: honour it over the selection (KI-2003). */
         txt = lnv_wcb_str_(ui, cn, LNV_PROP_TEXT, &len);
         if (!typing) r = lnv_wcb_sync_tf_text_(ui, node, st, txt, len);
         if (r != LNV_OK) return r;
         r = lnv_wcb_take_text_(ui, node, &st);
         if (r == LNV_ERR_STALE_HANDLE) return r;
         if (r == LNV_OK) {
-            st->readonly_text_update = 0u;
+            st->readonly_text_set = false;
             if (typing) st->user_edited_text = true;
         } else if (!typing) {
             lnv_wcb_sync_tf_current_(ui, node, st);
@@ -1369,22 +1357,12 @@ static LnvResult lnv_wcb_make_input_(LnvUi *ui, LnvNode node, LnvUiComboBoxState
         if (r != LNV_OK) return r;
         st->tunnel_installed = true;
     }
-    if (!st->forced_neg_tab_index) {
-        st->saved_tab_index = lnv_wcb_int_(ui, lnv_ui_get_node_(ui, node), LNV_PROP_TAB_INDEX, 0);
-        st->has_saved_tab_index = true;
-        st->forced_neg_tab_index = true;
-        r = lnv_wcb_set_tab_index_internal_(ui, node, st, -1);
-        if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return LNV_ERR_STALE_HANDLE;
-        if (r != LNV_OK) {
-            st->forced_neg_tab_index = false;
-            st->has_saved_tab_index = false;
-            return r;
-        }
-    }
     if (created) r = lnv_wcb_create_tf_(ui, node, st);
     if (r == LNV_OK) {
         r = lnv_wcb_fill_tf_(ui, node, st, !created && st->user_edited_text);
         if (r == LNV_OK) {
+            LnvUiNode_ *cn = lnv_ui_get_node_(ui, node);
+            if (cn != NULL) cn->flags |= LNV_UI_NODE_FLAG_NO_TAB;
             lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
         }
     }
@@ -1412,7 +1390,6 @@ static LnvResult lnv_wcb_sync_mode_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     }
     if (!lnv_wcb_is_editable_(ui, cn)) {
         lnv_wcb_forget_text_(st); /* it would be an old one the next time */
-        st->readonly_text_update = 0u;
     }
     return LNV_OK;
 }
@@ -2593,24 +2570,13 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
             (void)lnv_node_focus(self->ui, st->tf_node, LNV_FOCUS_PROGRAM);
             if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return;
         }
-        if (!on) lnv_wcb_refresh_selected_(self->ui, self->node, st, false); /* an editable box did not follow its item */
-    } else if (prop == LNV_PROP_TAB_INDEX && st->forced_neg_tab_index) {
-        int32_t old_saved = st->saved_tab_index;
-        bool old_has = st->has_saved_tab_index;
-        LnvResult r;
-        st->saved_tab_index = lnv_wcb_int_(self->ui, n, LNV_PROP_TAB_INDEX, 0);
-        st->has_saved_tab_index = true;
-        r = lnv_wcb_sync_tf_tab_index_(self->ui, st);
-        if (lnv_wcb_resolve_(self->ui, self->node, &st, NULL) != LNV_OK) return;
-        if (r != LNV_OK) {
-            st->saved_tab_index = old_saved;
-            st->has_saved_tab_index = old_has;
-            self->ui->prop_refused = r;
-            return;
+        if (!on) {
+            if (prop == LNV_PROP_EDITABLE) st->readonly_text_set = false;
+            lnv_wcb_refresh_selected_(self->ui, self->node, st, false); /* an editable box did not follow its item */
         }
-        if (st->saved_tab_index != -1) {
-            (void)lnv_wcb_set_tab_index_internal_(self->ui, self->node, st, -1);
-        }
+    } else if (prop == LNV_PROP_TAB_INDEX && st->tf_node.id != 0u) {
+        LnvResult r = lnv_wcb_sync_tf_tab_index_(self->ui, n, st);
+        if (r != LNV_OK && r != LNV_ERR_STALE_HANDLE) self->ui->prop_refused = r;
     } else if (prop == LNV_PROP_PLACEHOLDER) {
         (void)lnv_wcb_sync_tf_placeholder_(self->ui, n, st);
     } else if (prop == LNV_PROP_DIRECTION) {
@@ -2619,6 +2585,7 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         if (lnv_wcb_is_editable_(self->ui, n)) {
             LnvResult r;
             st->value_epoch++;
+            st->readonly_text_set = false;
             r = lnv_wcb_take_text_(self->ui, self->node, &st);
             if (r == LNV_ERR_STALE_HANDLE) return;
             if (r != LNV_OK) {
@@ -2630,14 +2597,14 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
             }
             lnv_wcb_value_set_(self->ui, self->node);
         } else {
-            st->readonly_text_update = self->ui->update_seq;
+            st->readonly_text_set = true;
         }
     } else if (prop == LNV_PROP_SELECTED_INDEX) {
         const uint32_t total = lnv_wcb_total_count_(st);
         int32_t idx = lnv_wcb_int_(self->ui, n, LNV_PROP_SELECTED_INDEX, -1);
         LnvResult r;
         st->value_epoch++;
-        st->readonly_text_update = 0u; /* a later selection supersedes an earlier read-only text write */
+        st->readonly_text_set = false; /* a later selection supersedes an earlier read-only text write */
         if (idx >= 0 && total == 0u) { /* lnv_wcb_items_changed_ looks at it again */
             st->selected_index = -1;
             st->highlighted_index = -1;

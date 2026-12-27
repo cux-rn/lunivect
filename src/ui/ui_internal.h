@@ -37,6 +37,7 @@
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
 #define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
 #define LNV_UI_NODE_FLAG_PART 0x2000u         /* of the widget that is its parent, and no content of it: lnv_widget_append_internal */
+#define LNV_UI_NODE_FLAG_NO_TAB 0x4000u       /* Tab does not stop on this node; unlike FRAME, a screen reader still sees it */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -868,7 +869,6 @@ struct LnvUi {
     uint32_t registry_version;   /* bumped on widget/property registration; invalidates compiled themes */
     uint32_t default_rules;      /* of all classes together (LnvUiClassEntry_.default_rules) */
     uint32_t write_seq;          /* monotonic sequence for local vs binding precedence */
-    uint64_t update_seq;         /* starts at 1; bumped at the end of each lnv_ui_update */
 
     /* Pointer-stable compiled themes, resolved style-set cache & reusable scratch */
     LnvVec compiled_themes;      /* LnvUiCompiledTheme_ * (pointer-stable) */
