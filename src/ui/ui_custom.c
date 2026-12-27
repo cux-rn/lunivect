@@ -68,6 +68,31 @@ float lnv_node_content_scale(const LnvUi *ui, LnvNode node)
     return n != NULL ? lnv_uicus_scale_(ui, n) : 1.0f;
 }
 
+LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height,
+                               LnvTextLayout **out_layout)
+{
+    LnvTextLayoutDesc d = lnv_text_layout_desc_default();
+    LnvTextStyle style;
+    LnvResult r;
+    if (out_layout != NULL) *out_layout = NULL;
+    LNV_VERIFY_ARG(self != NULL && self->ui != NULL && out_layout != NULL && (utf8 != NULL || len == 0u));
+    LNV_VERIFY_ARG(max_width >= 0.0f && line_height >= 0.0f);
+    r = lnv_node_text_style(self->ui, self->node, &style, NULL);
+    if (r != LNV_OK) return r;
+    if (self->ui->text == NULL) {
+        return lnv_ui_fail_(self->ui, LNV_ERR_UNSUPPORTED, "lnv_widget_make_text: the UI has no text engine (LnvUiDesc.text)");
+    }
+    d.fonts = lnv_ui_fonts(self->ui);
+    d.text = utf8 != NULL ? utf8 : "";
+    d.text_len = len;
+    d.styles = &style;
+    d.style_count = 1u;
+    d.max_width = isfinite(max_width) ? max_width : 0.0f;
+    d.wrap = d.max_width > 0.0f ? LNV_TEXT_WRAP_WORD : LNV_TEXT_WRAP_NONE;
+    d.line_height = line_height / style.size;
+    return lnv_text_layout_create(self->ui->text, &d, out_layout);
+}
+
 LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key)
 {
     const LnvUiNode_ *n;

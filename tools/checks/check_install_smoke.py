@@ -4,7 +4,8 @@
 Installs a built Lunivect tree to a fresh temporary prefix, verifies the installed layout
 (headers, CMake config, CLI tools, notices), and configures/builds/runs tests/install/ in
 both static (module targets + private lunivect-deps closure) and shared (Lunivect::Lunivect)
-modes outside the source and build trees.
+modes outside the source and build trees. Also builds and runs examples/custom-widget as an application developer
+would: from the files of the SDK archive, with the CMakeLists.txt that comes with it.
 
 Usage:
   python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release [--require-shared]
@@ -90,6 +91,38 @@ def run_consumer(mode, prefix, work_dir, cache, build_type):
     run(["cmake", "--build", str(bdir)])
     exe = bdir / ("lnv_install_smoke.exe" if os.name == "nt" else "lnv_install_smoke")
     run([exe])
+
+
+def run_example(sdk_dir, work_dir, cache, build_type):
+    """examples/custom-widget of an unpacked SDK: nothing but what is in the archive."""
+    bdir = work_dir / "example-custom-widget"
+    cmd = [
+        "cmake",
+        "-S", str(sdk_dir / "examples" / "custom-widget"),
+        "-B", str(bdir),
+        "-G", "Ninja",
+        f"-DCMAKE_BUILD_TYPE={build_type}",
+        f"-DCMAKE_PREFIX_PATH={sdk_dir}",
+    ]
+    for name in ("CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"):
+        if cache.get(name):
+            cmd.append(f"-D{name}={cache[name]}")
+    run(cmd)
+    run(["cmake", "--build", str(bdir)])
+    run(["ctest", "--test-dir", str(bdir), "--output-on-failure", "--timeout", "120"])
+
+
+def unpack_sdk(out_dir, work_dir):
+    archives = [p for p in out_dir.iterdir() if p.name.endswith((".zip", ".tar.gz"))]
+    if len(archives) != 1:
+        raise RuntimeError(f"expected one SDK archive in {out_dir}, found {[p.name for p in archives]}")
+    dest = work_dir / "sdk"
+    dest.mkdir()
+    shutil.unpack_archive(str(archives[0]), str(dest))
+    roots = [p for p in dest.iterdir() if p.is_dir()]
+    if len(roots) != 1:
+        raise RuntimeError(f"expected one folder in the SDK archive, found {[p.name for p in roots]}")
+    return roots[0]
 
 
 def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
@@ -244,6 +277,7 @@ def main(argv=None):
             "--out", str(sdk_out),
             "--check-reproducible",
         ])
+        run_example(unpack_sdk(sdk_out, work_dir), work_dir, cache, build_type)
     except RuntimeError as e:
         print(f"install smoke: ERROR: {e}", file=sys.stderr)
         return 1

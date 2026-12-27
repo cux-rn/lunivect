@@ -3,7 +3,7 @@
 Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.
 
 - **ID**: `LNV_WIDGET_TAB_VIEW` (`31`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `container` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties

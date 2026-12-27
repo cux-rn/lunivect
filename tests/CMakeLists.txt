@@ -1082,6 +1082,8 @@ if(TARGET Lunivect::UI)
         ui/test_ui_events.c
         ui/test_ui_custom.c
         ui/test_ui_area.c
+        ui/test_ui_rows.c
+        ui/test_ui_grid.c
         ui/test_ui_kit.c
         ui/test_ui_rules.c
         ui/test_ui_a11y.c
@@ -1165,6 +1167,10 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.custom PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.area COMMAND lnv_ui_tests ui.area.)
     set_tests_properties(ui.area PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.rows COMMAND lnv_ui_tests ui.rows.)
+    set_tests_properties(ui.rows PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.grid COMMAND lnv_ui_tests ui.grid.)
+    set_tests_properties(ui.grid PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.kit COMMAND lnv_ui_tests ui.kit.)
     set_tests_properties(ui.kit PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.rules COMMAND lnv_ui_tests ui.rules.)
@@ -1829,6 +1835,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         add_library(lnv_guide_examples_cpp OBJECT "${_lnv_guides_dir}/guide_examples.cpp")
         foreach(_gt lnv_guide_examples_c lnv_guide_examples_cpp)
             target_link_libraries(${_gt} PRIVATE Lunivect::App Lunivect::Layout Lunivect::Audio)
+            target_include_directories(${_gt} PRIVATE "${PROJECT_SOURCE_DIR}/examples/widget-test-host") # host.h, in 07
             if(WIN32)
                 target_compile_definitions(${_gt} PRIVATE _CRT_SECURE_NO_WARNINGS)
             endif()

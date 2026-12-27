@@ -1,6 +1,6 @@
 # 3. UI 控件、主题与无障碍
 
-`Lunivect::UI` 是基于 C17 的保留模式 UI 引擎：节点树使用生成式句柄（`LnvNode`），属性按 8 层来源求值，布局采用两遍 `measure` / `arrange`，并内置三套主题与 29 种内置控件（布局、基础、扩展三组）。
+`Lunivect::UI` 是基于 C17 的保留模式 UI 引擎：节点树使用生成式句柄（`LnvNode`），属性按 8 层来源求值，布局采用两遍 `measure` / `arrange`，并内置三套主题和分成四组登记的内置控件。
 
 完整接口见 [UI API 参考](../api/reference/ui.md) 与 [控件参考目录](../api/widgets/README.md)；完整示例见 [`examples/hello-ui/main.c`](../../examples/hello-ui/main.c) 与 [`apps/gallery/`](../../apps/gallery/)。
 
@@ -15,10 +15,13 @@ LnvResult r = lnv_ui_register_builtin_widgets(
 if (r != LNV_OK) { /* handle error */ }
 ```
 
-三个位掩码覆盖 29 种内置控件（以 `lnv_ui_register_builtin_widgets` 的实现为准）：
-- **布局类（`LNV_WIDGETS_LAYOUT`，7 种）**：`Row`、`Column`、`Grid`、`Stack`、`Absolute`、`Dock`、`ScrollView`
-- **基础类（`LNV_WIDGETS_BASIC`，14 种）**：`Panel`、`Window`、`Text`、`Icon`、`Button`、`Image`、`Canvas`、`CheckBox`、`RadioButton`、`Switch`、`ProgressBar`、`Slider`、`Tooltip`、`TextField`
-- **扩展类（`LNV_WIDGETS_EXTENDED`，8 种）**：`ListView`、`SplitView`、`Menu`、`MenuItem`、`MenuSeparator`、`Dialog`、`TabView`、`VideoView`
+四个位掩码，按需要写，没有登记的控件不会链接进程序：
+- `LNV_WIDGETS_LAYOUT`：布局，如 `Row`、`Grid`、`ScrollView`
+- `LNV_WIDGETS_BASIC`：基础，如 `Text`、`Button`、`TextField`
+- `LNV_WIDGETS_EXTENDED`：`ListView`、`SplitView`、`Menu`、`Dialog`、`TabView` 等
+- `LNV_WIDGETS_PRO`：`TextArea`、`ComboBox`、`TreeView`、`TableView`、`DockSpace`、`ToolBar`、`MenuBar` 等，头文件是 `lunivect/ui_pro.h` 和 `lunivect/ui_workbench.h`
+
+每一组有哪些，以及不属于任何一组、要单独登记的（`Calendar`、`ColorPicker`、`FontPicker`……），见 [控件参考目录](../api/widgets/README.md) 开头的表和 “Registered by” 一列。
 
 ## 3.2 主题、密度与样式类
 
@@ -158,24 +161,14 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 - 列表上面浮着半透明的工具栏或播放栏时，用 `contentInsets` 留出它们的高度：内容仍从它们后面滚过，滚到两端时第一行和最后一行不被挡住，键盘和滚动条也避开它们。`ScrollView`、`TreeView`、`TableView`、`PropertyGrid`、`TextArea` 同样有这个属性；
 - 详见 [`docs/api/widgets/ListView.md`](../api/widgets/ListView.md)。
 
-## 3.5 注册自定义控件与 Canvas 回调
+## 3.5 自己画：Canvas 和自己的控件
 
-1. **自绘区域（`Canvas`）**：通过 `lnv_ui_canvas_set_draw` 绑定绘制回调；回调内**严格只读**，不得调用会修改节点树/属性的 UI API（否则返回 `LNV_ERR_PRECONDITION`）。
-2. **自定义控件类（`lnv_ui_register_widget`）**：
-   **请务必使用 C99 指定初始化器构造 `LnvWidgetCallbacks`**（C++17 可先零初始化再逐字段赋值），避免位置初始化器在 1.x 新增可选尾部回调时错位：
-
-   ```c
-   LnvWidgetCallbacks cbs = {
-       .size = (uint32_t)sizeof(LnvWidgetCallbacks),
-       .measure = my_widget_measure,
-       .draw = my_widget_draw,
-   };
-   (void)cbs; /* 传给 LnvWidgetClassDesc::callbacks */
-   ```
+- **只要画一个图**：`Canvas` 控件加 `lnv_ui_canvas_set_draw`。绘制函数里只画，不能调用会改界面的函数（返回 `LNV_ERR_PRECONDITION`）。
+- **自己的控件**（十六进制查看器、终端、时间轴、节点图）：见 [怎么自己做控件](07-custom-widgets.md)。从最小的 60 行开始，一直到滚动、选择、读屏、主题、布局语言和测试。
 
 ## 3.6 无障碍（Windows UI Automation）
 
-在 Windows 上，`Lunivect::App` 自动将 UI 语义树桥接到 UI Automation（支持 11 项控件模式、`SplitView`/`TabView` 虚拟子节点、`ListView` 集合位置、`TextField` 文本范围与密码保护、150% DPI 屏幕坐标换算），应用只需为自定义/图标控件设置清晰的 `LNV_PROP_ACCESSIBLE_NAME`（及自定义控件类回调中的 `LnvSemanticInfo` / `LnvSemanticRole`）即可。
+在 Windows 上，`Lunivect::App` 自动将 UI 语义树桥接到 UI Automation（支持 11 项控件模式、`SplitView`/`TabView` 虚拟子节点、`ListView` 集合位置、`TextField` 文本范围与密码保护、150% DPI 屏幕坐标换算），应用只需为自定义/图标控件设置清晰的 `LNV_PROP_ACCESSIBLE_NAME`。内置控件的内容变化会自己通知读屏软件；自己写的控件要说出里面有什么，并在变化时调用 `lnv_node_semantics_changed`，见 [怎么自己做控件](07-custom-widgets.md) 的 7.11。
 
 ## 3.7 拖放
 

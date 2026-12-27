@@ -1716,6 +1716,60 @@ static void test_custom_each_callback_has_its_state(void)
     LNV_CHECK_EQ_U64(count, 18u);
 }
 
+/* A value that a property does not take: which property, what the value is, and what it can be. */
+static void test_custom_wrong_value(void)
+{
+    static const char *const names[] = {"one", "two"};
+    static LnvPropertyDesc props[3];
+    CuUi_ f;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    LnvPropId count = 0u, kind = 0u;
+    LnvNode n = {0u};
+    LnvValue v;
+    if (!cu_open(&f, 0u)) return;
+    memset(props, 0, sizeof(props));
+    props[0].name = "bytesPerRow";
+    props[0].type = LNV_VALUE_INT32;
+    props[0].default_value = lnv_value_int(16);
+    props[0].min_value = 4.0f;
+    props[0].max_value = 64.0f;
+    props[1].name = "kindOfRow";
+    props[1].type = LNV_VALUE_ENUM;
+    props[1].value_names = names;
+    props[1].value_name_count = 2u;
+    d.name = "CuWrong";
+    d.properties = props;
+    d.property_count = 2u;
+    LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &id) == LNV_OK && lnv_node_create(f.ui, id, &n) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_find_property(f.ui, "bytesPerRow", &count));
+    LNV_CHECK_OK(lnv_ui_find_property(f.ui, "kindOfRow", &kind));
+    LNV_CHECK_EQ_INT(lnv_node_set_int(f.ui, n, count, 300), LNV_ERR_INVALID_ARGUMENT);
+#define CU_SAYS(part) LNV_CHECK(strstr(lnv_context_last_error(f.ctx), part) != NULL)
+    CU_SAYS("bytesPerRow");
+    CU_SAYS("300");
+    CU_SAYS("4 to 64");
+    LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, n, count), 16);
+    LNV_CHECK_EQ_INT(lnv_node_set_float(f.ui, n, count, 8.0f), LNV_ERR_INVALID_ARGUMENT);
+    CU_SAYS("bytesPerRow");
+    CU_SAYS("type");
+    LNV_CHECK_EQ_INT(lnv_node_set_enum(f.ui, n, kind, 2u), LNV_ERR_INVALID_ARGUMENT);
+    CU_SAYS("kindOfRow");
+    CU_SAYS("2 value_names");
+    LNV_CHECK_EQ_INT(lnv_node_set_float(f.ui, n, LNV_PROP_OPACITY, 1.5f), LNV_ERR_INVALID_ARGUMENT); /* and the built-in ones */
+    CU_SAYS("opacity");
+    CU_SAYS("0 to 1");
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_FLOAT;
+    v.u.f = 7.0f;
+    LNV_CHECK_EQ_INT(lnv_node_animate_to(f.ui, n, LNV_PROP_OPACITY, &v, 1000, lnv_easing_preset(LNV_EASE_LINEAR), NULL), LNV_ERR_INVALID_ARGUMENT);
+    CU_SAYS("opacity");
+    CU_SAYS("0 to 1");
+#undef CU_SAYS
+    lnv_node_destroy(f.ui, n);
+    cu_close(&f);
+}
+
 LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.zeroed_property", test_custom_zeroed_property},
     {"ui.custom.known_property", test_custom_known_property},
@@ -1738,5 +1792,6 @@ LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.state_is_not_that_of_the_base", test_custom_state_is_not_that_of_the_base},
     {"ui.custom.own_events", test_custom_own_events},
     {"ui.custom.each_callback_has_its_state", test_custom_each_callback_has_its_state},
+    {"ui.custom.wrong_value", test_custom_wrong_value},
 };
 LNV_TEST_SUITE_COUNT(ui_custom);

@@ -14,6 +14,7 @@
 
 #include "lunivect/ui.h"
 
+#include <math.h>
 #include <string.h>
 
 LNV_EXTERN_C_BEGIN
@@ -26,7 +27,19 @@ LNV_EXTERN_C_BEGIN
  * scrollBarStyle, scrollBarVisibility and contentInsets, and the event onScroll. Like with every class, `semantic_role`,
  * `focusable` and `content` are not those of the base: say them.
  *
- * The wheel scrolls when `event` returns false. A finger scrolls at once; only after a tap, or when it has rested for half a
+ * Many rows of one height, as in a list, a log or a table of bytes: give row_height and row_count, and the UI does the rest of
+ * what is about rows: whole pixels, the first row stays when the font changes, which rows are in view, and with
+ * LnvWidgetCallbacks.semantic_row the rows of a screen reader. Draw all of them like this:
+ *
+ *     LnvScrollState st = lnv_scroll_state_init();
+ *     uint32_t i;
+ *     if (lnv_scroll_area_state(self->ui, self->node, &st) != LNV_OK) return;
+ *     lnv_canvas_push_clip_rect(canvas, st.view);
+ *     for (i = 0u; i < st.rows_in_view; ++i) draw_row(self, canvas, st.first_row + i, lnv_scroll_row_rect(&st, st.first_row + i));
+ *     lnv_canvas_pop(canvas);
+ *
+ * The wheel scrolls when `event` returns false. A press on a scrollbar never comes to `event`: ScrollArea takes it first, also
+ * where the bar floats over the content. A finger scrolls at once; only after a tap, or when it has rested for half a
  * second, does the class hear of it as of a mouse, so that code which selects with the mouse selects with a finger as well. What
  * a finger can drag without waiting is said with the callback `touch_drag`. No key scrolls: move the caret and call
  * lnv_scroll_area_reveal.
@@ -42,24 +55,38 @@ LNV_EXTERN_C_BEGIN
 
 /**
  * What a widget based on ScrollArea has to scroll. All of it is in DIP. The content has coordinates of its own, which
- * begin at x, y: they may be negative, and may change while it is scrolled.
+ * begin at x, y: they may be negative, and may change while it is scrolled. Begin with lnv_scroll_content_default: with 0 in all
+ * of it, at_x and at_y say that the content is at 0.
  * @stability experimental
  */
 typedef struct LnvScrollContent {
     uint32_t size;
     uint32_t flags;                   /* LNV_SCROLL_* */
     LnvRect area;                     /* local to the node: the part of it that scrolls, with room for the bars. What is
-                                       * beside it, such as headers and row numbers, stays where it is */
-    double x, y;                      /* where the content begins; usually 0 */
+                                       * beside it, such as headers and row numbers, stays where it is. Its edges go to whole
+                                       * pixels, inwards from the middle of one; content that has room in it before that does
+                                       * not scroll */
+    double x, y;                      /* where the content begins; usually 0. With rows, `y` goes to a whole pixel */
     double width, height;             /* >= 0. Exact to a pixel up to 1e13; no number of the content is beyond 1e30 */
+    /* What is at the top left corner of the view, inside of contentInsets, after this call; limited to what there is, so INFINITY
+     * is the end. NAN: the position stays. It raises no onScroll and ends an animation on that axis. For the first layout, and for
+     * when the widget lays out its content anew and knows where the reader was. */
+    double at_x, at_y;
+    double at_row;                    /* in place of at_y, where the content is rows: the row at the top; 12.5 is the middle of
+                                       * row 12. NAN: see at_y */
+    double row_height;                /* > 0: the content is row_count rows, one below the other from `y` on, and `height` is not
+                                       * read. Rounded to whole pixels, at least one: LnvScrollState.row_height. When it changes,
+                                       * the row at the top of the view stays there */
+    uint64_t row_count;
 } LnvScrollContent;
 
-/** @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
+/** @return `size` set, `at_*` NAN, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
 LNV_INLINE LnvScrollContent lnv_scroll_content_default(void)
 {
     LnvScrollContent c;
     memset(&c, 0, sizeof(c));
     c.size = (uint32_t)sizeof(LnvScrollContent);
+    c.at_x = c.at_y = c.at_row = (double)NAN;
     return c;
 }
 
@@ -75,8 +102,15 @@ typedef struct LnvScrollState {
     double x, y;                      /* the content at the top left corner of `view`; on a whole pixel. Before the
                                        * beginning or beyond the end while a finger pulls it there, or below contentInsets */
     double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
-    double min_x, min_y;
+    double min_x, min_y;              /* where the content begins: LnvScrollContent.x and y */
     double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
+    /* 0 if the content is not rows: */
+    double row_height;                /* whole pixels. Row `r` begins at min_y + (double)r * row_height; a float, such as
+                                       * LnvGlyphCell.height, is not exact enough for that */
+    uint64_t row_count;
+    uint64_t first_row;               /* the first one in view */
+    float first_row_y;                /* its top, local to the node: above view.y if a part of the row is cut off */
+    uint32_t rows_in_view;            /* with those that are cut off */
 } LnvScrollState;
 
 /** @return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental */
@@ -88,6 +122,52 @@ LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
     return s;
 }
 
+#define LNV_SCROLL_PART_ID 0x80000000u /* parts for screen readers that the class makes itself, besides rows, begin here */
+
+/** Where a row is, local to the node, as wide as the view; it may be out of view. @return The rectangle. @ownership Pure function.
+ * @thread any-thread @stability experimental */
+LNV_INLINE LnvRect lnv_scroll_row_rect(const LnvScrollState *state, uint64_t row)
+{
+    const double rows = row >= state->first_row ? (double)(row - state->first_row) : -(double)(state->first_row - row);
+    LnvRect r;
+    r.x = state->view.x;
+    r.y = (float)((double)state->first_row_y + rows * state->row_height);
+    r.w = state->view.w;
+    r.h = (float)state->row_height;
+    return r;
+}
+
+/** Whether something of a row is in view. @return true if it is. @ownership Pure function. @thread any-thread
+ * @stability experimental */
+LNV_INLINE bool lnv_scroll_row_in_view(const LnvScrollState *state, uint64_t row)
+{
+    return row >= state->first_row && row - state->first_row < state->rows_in_view;
+}
+
+/**
+ * The row at `y` (local to the node), or beside the rows in view the nearest one of them, which is what selecting with the
+ * pointer wants.
+ * @return false if `y` is on no row in view; `*out_row` is the nearest one then, and 0 if there is none.
+ * @ownership Pure function.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_INLINE bool lnv_scroll_row_at(const LnvScrollState *state, float y, uint64_t *out_row)
+{
+    /* The top of a row, as a float, can be a little above it. */
+    const double at = state->row_height > 0.0 ? floor(((double)y - (double)state->first_row_y + 0.001) / state->row_height) : -1.0;
+    const uint32_t last = state->rows_in_view > 0u ? state->rows_in_view - 1u : 0u;
+    *out_row = state->first_row + (at >= (double)last ? last : (at > 0.0 ? (uint32_t)at : 0u));
+    return state->rows_in_view > 0u && at >= 0.0 && at <= (double)last && y >= state->view.y && y < state->view.y + state->view.h;
+}
+
+/** The number of a row as a part for screen readers, for lnv_node_semantics_changed. @return 1 to 0x7FFFFFFF. @ownership Pure
+ * function. @thread any-thread @stability experimental */
+LNV_INLINE uint32_t lnv_scroll_row_id(uint64_t row)
+{
+    return (uint32_t)(row % 0x7FFFFFFFu) + 1u;
+}
+
 /**
  * Say what `node`, whose class is based on ScrollArea, has to scroll. Only for the class itself: call it in `arrange`,
  * each time, and in `event` when the content changes together with the position, as with zooming.
@@ -97,8 +177,8 @@ LNV_INLINE LnvScrollState lnv_scroll_state_init(void)
  * the width in `*out_view`, and if that changes the height, call this again. In the same `arrange` a bar that has appeared
  * stays, so the second answer is final.
  * @param out_view  receives LnvScrollState.view; may be NULL.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite or beyond 1e30, a negative size,
- *         unknown flags),
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite or beyond 1e30, but for `at_*`;
+ *         a negative size; unknown flags),
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
  *         then, and nothing has changed.
  * @ownership Copies `content`.
@@ -142,6 +222,23 @@ LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, doub
                                          LnvListScrollAlign align, bool animate);
 
 /**
+ * lnv_scroll_area_reveal for a row, where the content is rows: "go to line n", and after each move of a caret. Nobody has to know
+ * where the row is. While there are no rows yet, because there has been no layout, no font or nothing to show, this is kept, and
+ * done without a motion and without onScroll as soon as there are some, whatever `at_*` say in lnv_scroll_area_set_content. The last
+ * call counts, and so does a later one of lnv_scroll_area_scroll_to or lnv_scroll_area_reveal.
+ * @param row    beyond the last one: the last one, so UINT64_MAX is the end. As with lnv_scroll_area_reveal, when there are more rows
+ *               now, call lnv_scroll_area_set_content first.
+ * @param x      with `width`: what of the row has to be seen, such as the column of the caret. NaN: do not scroll sideways.
+ * @param align  LNV_LIST_SCROLL_NEAREST: no more than needed; or _START, _CENTER, _END.
+ * @return As lnv_scroll_area_scroll_to; LNV_ERR_INVALID_ARGUMENT also if the content is not rows.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t row, double x, double width, LnvListScrollAlign align,
+                                             bool animate);
+
+/**
  * For selecting with the pointer: while it is outside of the view, or over contentInsets, the content moves after it, the faster
  * the further out.
  * Call this in `event` for each POINTER_MOVE of the selection, with the pointer captured. After each step the class gets
@@ -155,6 +252,16 @@ LNV_API LnvResult lnv_scroll_area_reveal(LnvUi *ui, LnvNode node, double x, doub
  * @stability experimental
  */
 LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const LnvUiEvent *event);
+
+/**
+ * How much of LnvScrollContent.area a classic scrollbar takes when there is one. For `measure`, where nobody knows yet whether
+ * there will be one: a widget that wants all of its columns to be seen asks for this much more.
+ * @return DIP; 0 if the bars float over the content, are never shown, or `node` is not based on ScrollArea.
+ * @ownership Pure query.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API float lnv_scroll_area_bar_width(const LnvUi *ui, LnvNode node);
 
 /* ==== What a widget can ask for (RFC-0043 §6) ================================================ */
 /* All of these can be called everywhere, also in `measure`, `arrange`, `draw` and the callbacks of a screen reader; only the two
@@ -192,6 +299,21 @@ LNV_API LnvFontCollection *lnv_ui_fonts(const LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_node_text_style(const LnvUi *ui, LnvNode node, LnvTextStyle *out_style, uint64_t *out_key);
+
+/**
+ * Lay out text in the style that is in effect on the widget, as in lnv_node_text_style, with the fonts of the UI. Draw it with
+ * lnv_canvas_draw_text_layout (render2d_text.h). Several styles, other alignment or "..." at the end: lnv_text_layout_create.
+ * @param len         bytes, or SIZE_MAX: `utf8` ends with a NUL.
+ * @param max_width   DIP: lines are broken between words; 0 = only where the text has a line break.
+ * @param line_height DIP from line to line; 0 = as the font wants it.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (the UI has no text engine), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY. `*out_layout` is NULL then.
+ * @ownership The caller owns `*out_layout`, and destroys it with lnv_text_layout_destroy, at the latest in `fini`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_widget_make_text(const LnvWidgetSelf *self, const char *utf8, size_t len, float max_width, float line_height,
+                                       LnvTextLayout **out_layout);
 
 /**
  * Pixels per DIP where `node` is shown; windows on different monitors can differ. A change measures everything again.
@@ -252,6 +374,64 @@ LNV_API LnvResult lnv_ui_get_clipboard_text(LnvUi *ui, LnvStrBuf *io_text);
  */
 LNV_API void *lnv_ui_widget_user(const LnvUi *ui, LnvWidgetClassId widget);
 
+/* ==== Text in cells (RFC-0043 §17.6) ========================================================= */
+/*
+ * For terminals, bytes and code: every character takes one cell or two, all cells have the same size, and that is whole pixels.
+ * Each character is laid out by itself, so there are no ligatures; characters that the font does not have come from other fonts, as
+ * in all text; bold and italic do not change the cells.
+ *
+ *     measure:  (void)lnv_glyph_grid_update(self, &s->grid);                 each time; it is NULL at first
+ *               cell = lnv_glyph_grid_cell(s->grid);                         zero while there is no font
+ *     draw:     lnv_glyph_grid_draw(s->grid, canvas, lnv_vec2(x + column * cell.width, row_top), text, len, color, 0u);
+ *     fini:     lnv_glyph_grid_destroy(s->grid);
+ *
+ * Draw what is behind the text, underlines and the caret with lnv_canvas_fill_rect.
+ */
+
+typedef struct LnvGlyphGrid LnvGlyphGrid;
+
+/** The size of a cell in DIP; all of it is whole pixels. @stability experimental */
+typedef struct LnvGlyphCell {
+    float width, height;
+    float baseline;                   /* below the top of the cell */
+    float underline, underline_height;/* the top of an underline, below that of the cell, and how high it is */
+} LnvGlyphCell;
+
+#define LNV_GLYPH_BOLD   0x1u
+#define LNV_GLYPH_ITALIC 0x2u
+
+/**
+ * Make the grid for the font that is in effect on the widget, or make it anew if the font, its size or the pixels per DIP are
+ * others than before; else it does next to nothing. Call it in `measure`, each time.
+ * @param io_grid  points to NULL at first. After an error it is as before.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (the UI has no text engine), LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership `*io_grid` belongs to the caller: destroy it in `fini`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_glyph_grid_update(const LnvWidgetSelf *self, LnvGlyphGrid **io_grid);
+
+/** Destroy a grid; NULL is ignored. @return none. @ownership Consumes `grid`. @thread owner-thread @stability experimental */
+LNV_API void lnv_glyph_grid_destroy(LnvGlyphGrid *grid);
+
+/** @return The size of a cell; zero if `grid` is NULL. @ownership Pure query. @thread owner-thread @stability experimental */
+LNV_API LnvGlyphCell lnv_glyph_grid_cell(const LnvGlyphGrid *grid);
+
+/**
+ * Draw a piece of one line in one color. Each character begins a cell, from left to right, also in scripts that go the other way;
+ * those without a width and control characters are not drawn.
+ * @param at     the top left corner of the first cell.
+ * @param len    bytes, or SIZE_MAX: `utf8` ends with a NUL.
+ * @param style  LNV_GLYPH_*.
+ * @return The columns that the text takes: those of lnv_text_cell_width. 0 if `grid`, `canvas` or `utf8` is NULL.
+ * @ownership Borrows `utf8`. Keeps the glyphs of up to 4096 characters.
+ * @thread owner-thread, in `draw`
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_glyph_grid_draw(LnvGlyphGrid *grid, LnvCanvas *canvas, LnvVec2 at, const char *utf8, size_t len, LnvColor8 color,
+                                     uint32_t style);
+
 /* ==== Layout, timers, parts and keys (RFC-0043 §10) ========================================== */
 
 /**
@@ -277,7 +457,8 @@ typedef struct LnvTimerEventArgs {
  * requested from the host. A timer of the same id that waits already is moved to `time_ns`, sooner or later. Timers with
  * other ids and that of lnv_widget_request_timer are not touched. Gone with the node.
  * In `event` return true only for ids of your own: a base class can have timers as well. The ids are those of the node, so a class
- * that extends another one needs ids that the other does not use.
+ * that extends another one needs ids that the other does not use. None of the classes of Lunivect uses one, ScrollArea and the
+ * other built-in widgets included: all ids up to LNV_WIDGET_TIMER_ID_MAX are for the classes of applications.
  * @param id  1 to LNV_WIDGET_TIMER_ID_MAX.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `self`.

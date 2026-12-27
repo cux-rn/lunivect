@@ -3,7 +3,7 @@
 Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.
 
 - **ID**: `LNV_WIDGET_SPIN_BOX` (`36`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_PRO`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_PRO`
 - **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.5`)
 
 ## Properties

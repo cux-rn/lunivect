@@ -3,7 +3,7 @@
 Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.
 
 - **ID**: `LNV_WIDGET_DIALOG` (`27`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `container` · **Content**: `single` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties

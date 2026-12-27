@@ -97,8 +97,10 @@ def make_minimal_workspace(tmp):
             }
         ],
     }
+    purposes = {"color.bg": "Behind | everything.", "size.opacity": "How opaque a sample is."}
     for obj in (node, control, sample):
         (meta / "widgets" / f"{obj['name']}.json").write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    (meta / "theme_tokens.json").write_text(json.dumps(purposes, indent=2) + "\n", encoding="utf-8")
     (meta / "themes" / "light.json").write_text(json.dumps(theme, indent=2) + "\n", encoding="utf-8")
 
     # Seed valid ids.json
@@ -445,6 +447,93 @@ def test_negative_rules():
     print("PASS: all negative validation & append-only ID tests")
 
 
+def test_theme_token_purposes():
+    """Each token says what it is for, in metadata/theme_tokens.json, and each theme has all of them."""
+    def purposes(fn):
+        return lambda t: edit_json(t / "metadata" / "theme_tokens.json", fn)
+
+    expect_reject("token without a purpose", purposes(lambda o: {k: v for k, v in o.items() if k != "size.opacity"}))
+    expect_reject("empty purpose", purposes(lambda o: {**o, "color.bg": "  "}))
+    expect_reject("purpose that is not a string", purposes(lambda o: {**o, "color.bg": 1}))
+    expect_reject("purpose of a token that no theme has", purposes(lambda o: {**o, "color.gone": "Nothing."}))
+    expect_reject("no purposes at all", lambda t: (t / "metadata" / "theme_tokens.json").unlink())
+
+    def second_theme(change):
+        def fn(t):
+            themes = t / "metadata" / "themes"
+            obj = json.loads((themes / "light.json").read_text(encoding="utf-8"))
+            obj["name"], obj["builtin"] = "Test Dark", "dark"
+            change(obj)
+            (themes / "dark.json").write_text(json.dumps(obj), encoding="utf-8")
+        return fn
+
+    expect_reject("theme without a token of another", second_theme(lambda o: o["tokens"].append(
+        {"name": "size.other", "type": "Float", "value": 1.0})))
+    expect_reject("token with another type in another theme", second_theme(lambda o: o["tokens"][1].update(
+        {"type": "Int32", "value": 1})))
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = make_minimal_workspace(pathlib.Path(d))
+        second_theme(lambda o: o["tokens"][0].update({"value": "#11223380"}))(tmp)
+        metagen.run_generate(tmp, tmp, update_ids=False)
+        row = "| `color.bg` | Color | Behind \\| everything. | `#FFFFFF` | `#11223380` |"
+        for name in ("docs/api/theme-tokens.md", "SKILL.md"):
+            text = (tmp / name).read_text(encoding="utf-8")
+            assert row in text, f"{name}: no row {row!r}"
+        assert "| Token | Type | Use it for | Test Light | Test Dark |" in text
+
+    table = (ROOT / "docs" / "api" / "theme-tokens.md").read_text(encoding="utf-8")
+    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    model = metagen.load_and_validate(ROOT, update_ids=False)
+    for tok in model["themes"][0]["tokens"]:
+        assert f"\n| `{tok['name']}` | " in table and f"\n| `{tok['name']}` | " in skill, f"{tok['name']} is not in the tables"
+    print("PASS: every theme token says what it is for, and the tables have it")
+
+
+def test_registration_groups():
+    """The groups come from lnv_ui_register_builtin_widgets, and the comments in ui.h have to say the same."""
+    groups = metagen.registration_groups(ROOT)
+    assert [len(groups[g]) for g in metagen.REG_GROUP_NAMES] == [7, 14, 8, 13], groups
+    assert groups["LNV_WIDGETS_PRO"][-4:] == ["ToolBar", "StatusBar", "CommandPalette", "MenuBar"]
+    index = (ROOT / "docs" / "api" / "widgets" / "README.md").read_text(encoding="utf-8")
+    assert "| `LNV_WIDGETS_PRO` | 13 | " in index
+    skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    for w in ("ToolBar", "MenuBar"):
+        assert f"| `{w}` | `LNV_WIDGET_" in skill and "`LNV_WIDGETS_PRO`" in skill.split(f"| `{w}` | ")[1].split("\n")[0]
+    assert "`lnv_ui_register_widget_calendar`" in skill.split("| `Calendar` | ")[1].split("\n")[0]
+
+    def copy_sources(change_c=lambda s: s, change_h=lambda s: s):
+        def fn(t):
+            for rel, change in (("src/ui/ui_layout.c", change_c), ("include/lunivect/ui.h", change_h)):
+                p = t / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                old = (ROOT / rel).read_text(encoding="utf-8")
+                new = change(old)
+                p.write_text(new, encoding="utf-8")
+        return fn
+
+    def swap(a, b):
+        def fn(s):
+            assert a in s, a
+            return s.replace(a, b, 1)
+        return fn
+
+    with tempfile.TemporaryDirectory() as d:
+        tmp = make_minimal_workspace(pathlib.Path(d))
+        copy_sources()(tmp)
+        metagen.load_and_validate(tmp, update_ids=False)
+    expect_reject("ui.h names a widget that the group does not have", copy_sources(change_h=swap("MenuBar (13", "MenuBa (13")))
+    expect_reject("ui.h has the wrong number", copy_sources(change_h=swap("MenuBar (13", "MenuBar (12")))
+    expect_reject("a widget more in the code", copy_sources(change_c=swap(
+        "            lnv_ui_register_widget_menu_bar,\n",
+        "            lnv_ui_register_widget_menu_bar,\n            lnv_ui_register_widget_calendar,\n")))
+    expect_reject("a widget less in the code", copy_sources(change_c=swap(
+        "            lnv_ui_register_widget_status_bar,\n", "")))
+    expect_reject("a group that cannot be read", copy_sources(change_c=swap(
+        "if ((groups & LNV_WIDGETS_EXTENDED) != 0u)", "if (groups & LNV_WIDGETS_EXTENDED)")))
+    print("PASS: registration groups are those of the code, and ui.h says the same")
+
+
 def test_real_repo_and_determinism():
     model = metagen.load_and_validate(ROOT, update_ids=False)
     expected_widgets = len(list((ROOT / "metadata" / "widgets").glob("*.json")))
@@ -463,6 +552,9 @@ def test_real_repo_and_determinism():
         rel1 = sorted(p.relative_to(p1).as_posix() for p in w1)
         rel2 = sorted(p.relative_to(p2).as_posix() for p in w2)
         assert rel1 == rel2, "non-deterministic file list"
+        checked = json.loads((ROOT / "tools" / "checks" / "generated.json").read_text(encoding="utf-8"))
+        checked = {o for g in checked["generators"] for o in g["outputs"]}
+        assert not set(rel1) - checked, f"not in tools/checks/generated.json: {sorted(set(rel1) - checked)}"
         for rel in rel1:
             b1 = (p1 / rel).read_bytes()
             b2 = (p2 / rel).read_bytes()
@@ -653,6 +745,8 @@ def test_multiline_comment_constant_stripping():
 
 def main():
     test_negative_rules()
+    test_theme_token_purposes()
+    test_registration_groups()
     test_real_repo_and_determinism()
     test_mutation_parser_smoke()
     test_ai_docs_generation()

@@ -3,7 +3,7 @@
 Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.
 
 - **ID**: `LNV_WIDGET_SPLIT_VIEW` (`26`)
-- **Base**: `Control` · **Registration group**: `LNV_WIDGETS_EXTENDED`
+- **Base**: `Control` · **Registered by**: `LNV_WIDGETS_EXTENDED`
 - **Category**: `layout` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties

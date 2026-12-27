@@ -8,7 +8,9 @@ matching the ADR-0018 §4.2 desktop SDK layout:
       include/lunivect/...
       lib/... (or lib64/...)        # static module libs, lunivect-deps/, CMake config
       bin/...                       # layoutc, lnvl-ls, lunivect.dll (Windows)
-      docs/...                      # API reference, guides, migration guide, SKILL.md, llms.txt
+      docs/...                      # API reference, widgets, layout language, guides, migration guide, SKILL.md, llms.txt
+      schemas/..., specs/...        # what those point to
+      examples/..., apps/...        # those that the guides and SKILL.md point to
       LICENSE
       TRADEMARK.md
       THIRD_PARTY_NOTICES.txt
@@ -289,6 +291,86 @@ def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
     return legal_map
 
 
+CITED_EXAMPLE_RE = re.compile(r"\b(examples|apps)/([A-Za-z0-9][A-Za-z0-9_-]*)")
+# Only sources: there may be pictures and objects of a run in these folders.
+EXAMPLE_SUFFIXES = {".c", ".cpp", ".h", ".hlsl", ".json", ".lnvl", ".lua", ".md", ".txt"}
+
+
+def cited_example_files(repo_root: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    """The files of each example and application that docs/guides or SKILL.md point to, as (path in the SDK, source)."""
+    texts = sorted((repo_root / "docs" / "guides").glob("*.md"))
+    if (repo_root / "SKILL.md").is_file():
+        texts.append(repo_root / "SKILL.md")
+    cited: dict[str, str] = {}
+    for p in texts:
+        for folder, name in CITED_EXAMPLE_RE.findall(p.read_text(encoding="utf-8")):
+            cited.setdefault(f"{folder}/{name}", p.relative_to(repo_root).as_posix())
+    out = []
+    for name in sorted(cited):
+        src = repo_root / name
+        files = [p for p in sorted(src.rglob("*"))
+                 if p.is_file() and not p.is_symlink() and p.suffix.lower() in EXAMPLE_SUFFIXES]
+        if not files:
+            raise SdkPackageError(f"{cited[name]} points to {name}, which has no files")
+        out += [(f"{name}/{p.relative_to(src).as_posix()}", p) for p in files]
+    return out
+
+
+# What only the repository has: how Lunivect is made, not how it is used. A link to it from a document in the SDK becomes a link to
+# the repository on the web. All other links have to lead to something in the SDK.
+REPOSITORY_URL = "https://github.com/cux-rn/lunivect"
+REPOSITORY_ONLY = (
+    "KNOWN_ISSUES.md", "assets/branding", "docs/adr", "docs/architecture", "docs/decisions", "docs/handoff", "docs/known-issues",
+    "docs/perf", "docs/rfc", "docs/status", "src", "tests", "third_party", "tools",
+)
+LINK_RE = re.compile(r"(\]\()([^)\s]+)(\))")
+
+
+def link_docs(entries: dict[str, dict], sources: dict[str, str], repo_root: pathlib.Path) -> None:
+    """Make the relative links of the documents right for the SDK. `sources`: path in the SDK -> path in the repository.
+
+    Raises SdkPackageError with all links that lead nowhere, neither in the SDK nor to something of REPOSITORY_ONLY.
+    """
+    folders: set[str] = set()
+    for rel in entries:
+        while rel := posixpath.dirname(rel):
+            folders.add(rel)
+    placed: dict[str, str] = {}
+    for rel in sorted(sources):
+        placed.setdefault(sources[rel], rel)
+    broken = []
+
+    for rel, source in sorted(sources.items()):
+        if not rel.endswith((".md", ".txt")):
+            continue
+
+        def fix(match: re.Match) -> str:
+            target, _, part = match.group(2).partition("#")
+            if not target or re.match(r"[a-z][a-z0-9+.-]*:", target):
+                return match.group(0)
+            wanted = posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
+            here = placed.get(wanted, wanted)
+            if here in entries or here in folders:
+                to = posixpath.relpath(here, posixpath.dirname(rel) or ".") + ("/" if target.endswith("/") else "")
+            elif (repo_root / wanted).exists() and any(wanted == r or wanted.startswith(r + "/") for r in REPOSITORY_ONLY):
+                to = f"{REPOSITORY_URL}/{'tree' if (repo_root / wanted).is_dir() else 'blob'}/main/{wanted}"
+            else:
+                broken.append(f"{source}: {match.group(2)}")
+                return match.group(0)
+            return f"{match.group(1)}{to}{'#' + part if part else ''}{match.group(3)}"
+
+        lines = entries[rel]["data"].decode("utf-8").split("\n")
+        code = False
+        for i, line in enumerate(lines):
+            if line.lstrip().startswith("```"):
+                code = not code
+            elif not code:
+                lines[i] = LINK_RE.sub(fix, line)
+        entries[rel]["data"] = "\n".join(lines).encode("utf-8")
+    if broken:
+        raise SdkPackageError("links that lead to nothing in the SDK (add the file, or change the link): " + "; ".join(broken))
+
+
 def collect_entries(
     prefix: pathlib.Path,
     repo_root: pathlib.Path,
@@ -300,6 +382,7 @@ def collect_entries(
     """Collect a sorted list of deterministic archive entries relative to the SDK root."""
     legal_map = validate_prefix(prefix, plat)
     entries: dict[str, dict] = {}
+    sources: dict[str, str] = {}  # the documents, and where they are in the repository
 
     # 1. Everything from the installed prefix.
     for dirpath, dirnames, filenames in os.walk(prefix, topdown=True, followlinks=False):
@@ -334,10 +417,13 @@ def collect_entries(
         if fname not in entries:
             entries[fname] = {"kind": "file", "rel": fname, "data": src.read_bytes(), "mode": 0o644}
 
-    # 3. Optional docs tree (ADR-0018 §4.2: docs/api/reference, docs/guides, docs/migration, SKILL.md, llms.txt).
+    # 3. Optional docs tree (ADR-0018 §4.2: docs/api/reference, docs/guides, docs/migration, SKILL.md, llms.txt; RFC-0043 §12.4:
+    # what they point to).
     if include_docs:
         doc_dirs = (
             (repo_root / "docs" / "api" / "reference", "docs/api/reference"),
+            (repo_root / "docs" / "api" / "widgets", "docs/api/widgets"),
+            (repo_root / "docs" / "layout", "docs/layout"),
             (repo_root / "docs" / "guides", "docs/guides"),
         )
         for src_dir, dst_prefix in doc_dirs:
@@ -348,15 +434,34 @@ def collect_entries(
                     rel = f"{dst_prefix}/{p.relative_to(src_dir).as_posix()}"
                     if rel not in entries:
                         entries[rel] = {"kind": "file", "rel": rel, "data": p.read_bytes(), "mode": 0o644}
+                        sources[rel] = p.relative_to(repo_root).as_posix()
 
         doc_files = (
             (repo_root / "docs" / "migration" / "0.x-to-1.0.md", "docs/migration/0.x-to-1.0.md"),
             (repo_root / "SKILL.md", "docs/SKILL.md"),
             (repo_root / "llms.txt", "docs/llms.txt"),
+            (repo_root / "llms-full.txt", "docs/llms-full.txt"),
+            (repo_root / "docs" / "api" / "theme-tokens.md", "docs/api/theme-tokens.md"),
+            (repo_root / "docs" / "api" / "01-c-api-conventions.md", "docs/api/01-c-api-conventions.md"),
+            (repo_root / "specs" / "1.0-stable-scope.md", "specs/1.0-stable-scope.md"),
+            (repo_root / "specs" / "layout.ebnf", "specs/layout.ebnf"),
+            (repo_root / "specs" / "lnvlb-format.md", "specs/lnvlb-format.md"),
+        ) + tuple(
+            (repo_root / "schemas" / f"{name}.schema.json", f"schemas/{name}.schema.json")
+            for name in ("api", "events", "layout", "properties", "widgets")
         )
         for src_file, dst_rel in doc_files:
             if src_file.is_file() and dst_rel not in entries:
                 entries[dst_rel] = {"kind": "file", "rel": dst_rel, "data": src_file.read_bytes(), "mode": 0o644}
+                sources[dst_rel] = src_file.relative_to(repo_root).as_posix()
+        for rel, src_file in cited_example_files(repo_root):
+            if rel not in entries:
+                entries[rel] = {"kind": "file", "rel": rel, "data": src_file.read_bytes(), "mode": 0o644}
+                sources[rel] = src_file.relative_to(repo_root).as_posix()
+        for rel in ("TRADEMARK.md", "share/doc/lunivect/TRADEMARK.md"):
+            if rel in entries:
+                sources[rel] = "TRADEMARK.md"
+        link_docs(entries, sources, repo_root)
 
     # 4. Deterministic SPDX 2.3 SBOM (ADR-0018 §4.3).
     eff_modules = modules if modules else infer_installed_modules(prefix)

@@ -416,7 +416,8 @@ typedef struct LnvUiEvent {
     uint32_t phase;
     LnvNode target;                   /* original target */
     LnvNode current;                  /* node whose handler runs */
-    int64_t timestamp_ns;             /* from the input event (H clock); 0 if synthesized */
+    int64_t timestamp_ns;             /* that of `input`; without one that of the frame, as in SCROLL, TIMER, LONG_PRESS and the changes of
+                                       * a value; 0 for FOCUS_GAINED, FOCUS_LOST and lnv_ui_dispatch (lnv_ui_time_ns has the time) */
     LnvVec2 position;                 /* pointer events: in `current`'s local space, DIP; else 0 */
     const LnvEvent *input;            /* the input event, NULL if synthesized */
     const void *args;                 /* per type; NULL if none */
@@ -956,6 +957,24 @@ typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
  * goes for functions that only format or count something, such as `format_item` of a ComboBox. The functions of a list, tree
  * or table that create and bind its rows may change them, although they run during layout.
  *
+ * `measure` and `arrange` are about the content box: padding and border of the node are outside of it, and the UI adds them to what
+ * `measure` returns. `draw` gets the border box in `bounds`, always at 0, 0; background, border and shadow are drawn already, the
+ * children come after it. Everything local to a node counts from the corner of its border box: `content_rect`, `bounds`,
+ * LnvUiEvent.position.
+ *
+ * `event` is asked in the target and in the bubble phase, before the handlers of the application on the same node, and not in the
+ * tunnel phase. After `true` no further node and no handler gets the event, except for those with LNV_HANDLER_HANDLED_TOO.
+ *
+ * The callbacks whose names begin with `semantic` answer a screen reader. The UI asks between frames, at any time, and at the end of
+ * lnv_ui_update for what has been reported as changed. All but `semantic_action` only read. First
+ * comes `semantics`, with everything filled in that the UI knows by itself, then `semantic_info` with sub_id 0, which begins with that
+ * result. The strings that they return belong to the widget: keep them until the same callback is called again or the UI changes; one
+ * buffer is enough. For a sub_id other than 0 nothing is filled in, so `bounds_dip` is needed as well: in window coordinates, that is
+ * from the corner of lnv_node_window_bounds. All virtual children are children of the node itself, also the cells of a table: they are
+ * not inside of their rows, but say `row_index` and `col_index`. `semantic_action` gets one of the actions that the info has, never for
+ * something disabled; for sub_id 0 it can leave an action to the UI with LNV_ERR_UNSUPPORTED. `semantic_focused_sub_id` is the part
+ * with the caret, and 0 for the widget itself: also when the caret is out of view, as it is not one of the virtual children then.
+ *
  * What the class does not fill in is that of its base class. With LNV_WIDGET_CLASS_EXTENDS_BASE both have their say: `init` and
  * `property_changed` of the base run before those of the class, `fini` after it, and `event` of the base gets what that of the
  * class has not handled.
@@ -972,6 +991,7 @@ typedef struct LnvWidgetCallbacks {
     void (*property_changed)(const LnvWidgetSelf *self, LnvPropId prop);
     bool (*hit_test)(const LnvWidgetSelf *self, LnvVec2 local_point);              /* NULL = border box */
     /* Optional virtual-child & extended semantics callbacks (RFC-0017 §2.4; checked via LNV_DESC_HAS): */
+    /* Return how many there are, and write as many of their ids as `max` allows; first asked with NULL and 0. */
     uint32_t (*semantic_virtual_children)(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max);
     LnvResult (*semantic_info)(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info);
     LnvResult (*semantic_action)(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg);
@@ -998,6 +1018,18 @@ typedef struct LnvWidgetCallbacks {
      * scrolled or is inside of one. Return the directions in which a drag from there is for the widget itself, such as a
      * handle or an item that can be moved; the others scroll. It only reads. NULL = every drag scrolls. */
     uint32_t (*touch_drag)(const LnvWidgetSelf *self, LnvVec2 local_point);        /* LNV_TOUCH_DRAG_X | _Y */
+    /* Optional (RFC-0043 §17.1; checked via LNV_DESC_HAS), only for a class based on ScrollArea whose content is rows
+     * (LnvScrollContent.row_count, ui_custom.h). With `semantic_row` the UI makes a part for each row in view: its number, place,
+     * order, and the way to it from a point; the class says what is in the row.
+     * `io_info` has the role LNV_ROLE_LIST_ITEM, bounds_dip, the place among all rows (pos_in_set, set_size, row_index) and
+     * LNV_SEM_ACTION_SCROLL_INTO_VIEW, which the UI does itself. Fill in the name, and what is different or more: states,
+     * actions, another role. Strings have to stay valid as those of `semantic_info` do. */
+    LnvResult (*semantic_row)(const LnvWidgetSelf *self, uint64_t row, LnvSemanticInfo *io_info);
+    /* Do one of the actions that `semantic_row` has said. */
+    LnvResult (*semantic_row_action)(const LnvWidgetSelf *self, uint64_t row, uint32_t action, const LnvValue *arg);
+    /* The row that a screen reader is at while the widget has the focus, such as that of the caret; UINT64_MAX = none. It may be
+     * out of view: then the reader is at the widget itself. */
+    uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
 } LnvWidgetCallbacks;
 
 /* What `touch_drag` returns. @stability experimental */
@@ -1442,9 +1474,9 @@ LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEven
 LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);
 
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
-#define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
+#define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, Tooltip, TextField (14) */
 #define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
-#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace, ToolBar, StatusBar (11; include lunivect/ui_pro.h / ui_workbench.h) */
+#define LNV_WIDGETS_PRO 0x8u          /* TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace, ToolBar, StatusBar, CommandPalette, MenuBar (13; include lunivect/ui_pro.h / ui_workbench.h) */
 
 /**
  * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC,
