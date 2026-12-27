@@ -332,7 +332,6 @@ static void lnv_uisb_hover_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHook
         if (f != NULL) f->settled = false;
         ui->bar_hover.id = a >= 0 ? node.id : 0u;
         ui->bar_hover_axis = a;
-        lnv_uiev_refresh_cursor_(ui);
     }
 }
 

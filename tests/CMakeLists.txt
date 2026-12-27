@@ -1080,6 +1080,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_read_only.c
         ui/test_ui_layout.c
         ui/test_ui_events.c
+        ui/test_ui_cursor.c
         ui/test_ui_custom.c
         ui/test_ui_area.c
         ui/test_ui_rows.c
@@ -1166,6 +1167,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.custom PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.area COMMAND lnv_ui_tests ui.area.)
     set_tests_properties(ui.area PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.cursor COMMAND lnv_ui_tests ui.cursor.)
+    set_tests_properties(ui.cursor PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.rows COMMAND lnv_ui_tests ui.rows.)
     set_tests_properties(ui.rows PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.grid COMMAND lnv_ui_tests ui.grid.)

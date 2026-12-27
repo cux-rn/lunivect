@@ -93,6 +93,7 @@ typedef struct LnvUiTableViewState_ {
 
     int32_t hovered_row;
     int32_t hovered_col;
+    bool over_edge;        /* of a column that can be resized */
     float last_body_h;
     LnvVec2 content_size;  /* the bounds without the padding, valid once laid_out */
     bool laid_out;
@@ -1664,6 +1665,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         LnvVec2 scroll = lnv_wtb_scroll_offset_(self->ui, n);
         bool is_rtl = (n->layout_cache.direction == 2u);
         int32_t next_row = -1, next_col = -1;
+        st->over_edge = false;
         if (isfinite(ptx) && isfinite(pty) && ptx >= 0.0f && ptx < n->layout.bounds.w && pty >= 0.0f &&
             pty < n->layout.bounds.h) {
             if (hdr_h > 0.0f && pty < hdr_h) {
@@ -1674,10 +1676,10 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                     if (st->columns[c].desc.hidden) continue;
                     cw = st->columns[c].desc.width_dip;
                     cx = is_rtl ? (col_x - cw) : col_x;
-                    if (ptx >= cx && ptx < cx + cw) {
-                        next_col = (int32_t)c;
-                        break;
+                    if (st->columns[c].desc.resizable && fabsf(ptx - (is_rtl ? cx : cx + cw)) <= LNV_WTB_RESIZE_HIT_HALF_DIP) {
+                        st->over_edge = true;
                     }
+                    if (next_col < 0 && ptx >= cx && ptx < cx + cw) next_col = (int32_t)c;
                     col_x = is_rtl ? (col_x - cw) : (col_x + cw);
                 }
             } else if (pty >= hdr_h && st->row_count > 0u) {
@@ -3056,7 +3058,14 @@ static const LnvUiCallbacksSem_ lnv_cb_table_view_ = {
     lnv_wtb_sem_focused_sub_, lnv_wtb_sem_hit_test_sub_
 };
 
-static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, NULL,
+static LnvSystemCursor lnv_wtb_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)n->widget_state;
+    LNV_UNUSED(ui);
+    return st->resizing || (st->over_edge && !st->hdr_dragging) ? LNV_CURSOR_RESIZE_EW : LNV_CURSOR_DEFAULT;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, lnv_wtb_cursor_,
                                                         lnv_wtb_scroll_range_, lnv_wtb_scroll_by_,
                                                         NULL, lnv_wtb_scroll_bars_, NULL, NULL, NULL, NULL, NULL};
 

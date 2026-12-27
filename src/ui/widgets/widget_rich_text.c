@@ -35,6 +35,7 @@ typedef struct LnvUiRichTextState_ {
     uint32_t sel_anchor;
     uint32_t sel_caret;
     bool dragging;
+    bool over_link;
     uint64_t drag_pointer_id;
 
     LnvRichTextLinkFn link_fn;
@@ -654,6 +655,11 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         return false;
     }
 
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE && !st->dragging) {
+        st->over_link = lnv_wrt_hit_test_link_sub_(self->ui, n, st, event->position) != 0u;
+        return false;
+    }
+
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging && event->input != NULL &&
         event->input->u.pointer.pointer_id == st->drag_pointer_id) {
         uint32_t off = lnv_wrt_pos_at_point_(self->ui, n, st, event->position);
@@ -1094,9 +1100,21 @@ static const LnvWidgetCallbacks lnv_cb_rich_text_ = {
     lnv_wrt_sem_unit_range_, lnv_wrt_sem_rects_, lnv_wrt_sem_hit_test_, NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
+static LnvSystemCursor lnv_wrt_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiRichTextState_ *st = (const LnvUiRichTextState_ *)n->widget_state;
+    if (st->over_link && st->link_count > 0u && !st->dragging) return LNV_CURSOR_POINTER;
+    return lnv_wrt_selectable_(ui, n) ? LNV_CURSOR_TEXT : LNV_CURSOR_DEFAULT;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_rich_text_ = {false, NULL, NULL, lnv_wrt_cursor_, NULL, NULL, NULL, NULL, NULL,
+                                                      NULL, NULL, NULL, NULL};
+
 LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_rich_text_, &lnv_cb_rich_text_,
-                                             sizeof(LnvUiRichTextState_),
-                                             LNV_ALIGNOF(LnvUiRichTextState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_rich_text_, &lnv_cb_rich_text_,
+                                                    sizeof(LnvUiRichTextState_),
+                                                    LNV_ALIGNOF(LnvUiRichTextState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_RICH_TEXT, &lnv_hooks_rich_text_);
+    return r;
 }

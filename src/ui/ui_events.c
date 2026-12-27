@@ -696,21 +696,23 @@ void lnv_uiev_set_cursor_(LnvUi *ui, LnvSystemCursor cursor)
     }
 }
 
-static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h)
+/* `held`: a button went down in it, so the parts of what is around it have no say. */
+static void lnv_uiev_sync_cursor_(LnvUi *ui, LnvNode hit_h, bool held)
 {
     LnvSystemCursor desired = LNV_CURSOR_DEFAULT;
     const LnvUiPropEntry_ *pc = lnv_uireg_prop_by_id_(ui, LNV_PROP_CURSOR);
     LnvNode cur_h = hit_h;
     uint32_t guard = 0u;
-    if (!ui->has_host || ui->host.set_cursor == NULL) return;
-    if (lnv_uisb_hovers_(ui, hit_h)) cur_h.id = 0u; /* not the cursor for the text below the bar */
+    if (lnv_uisb_hovers_(ui, hit_h) || (hit_h.id != 0u && ui->bar_drag.node.id == hit_h.id)) {
+        cur_h.id = 0u; /* not the cursor for the text below the bar */
+    }
     while (pc != NULL && cur_h.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
         const LnvUiClassEntry_ *cls;
         LnvValue v;
         if (cn == NULL) break;
         cls = lnv_uireg_class_by_slot_(ui, cn->class_slot);
-        if (cls != NULL && cls->hooks != NULL && cls->hooks->cursor != NULL) {
+        if (cls != NULL && cls->hooks != NULL && cls->hooks->cursor != NULL && (!held || cur_h.id == hit_h.id)) {
             desired = cls->hooks->cursor(ui, cn);
             if (desired != LNV_CURSOR_DEFAULT) break;
         }
@@ -890,7 +892,21 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
 
 void lnv_uiev_refresh_cursor_(LnvUi *ui)
 {
-    lnv_uiev_sync_cursor_(ui, ui->hovered_node);
+    LnvNode at = ui->hovered_node;
+    uint32_t i;
+    if (!ui->has_host || ui->host.set_cursor == NULL || (ui->drag != NULL && ui->drag->has_pointer)) return;
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        const LnvUiPointerTrack_ *tr = &ui->pointers[i];
+        if (tr->active && tr->capture_node.id != 0u && tr->pointer_type != LNV_POINTER_TOUCH) {
+            lnv_uiev_sync_cursor_(ui, tr->capture_node, true);
+            return;
+        }
+    }
+    /* The content may have moved below a pointer that rests. */
+    if (at.id != 0u && ui->has_last_pointer_pos) {
+        at = lnv_uiev_hit_test_viewport_(ui, lnv_ui_node_viewport_(ui, at), ui->last_pointer_pos);
+    }
+    if (at.id != 0u || ui->has_active_cursor) lnv_uiev_sync_cursor_(ui, at, false);
 }
 
 void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev)
@@ -903,7 +919,6 @@ void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 v
     lnv_uisb_pointer_over_(ui, new_hit);
     if (old_h.id == new_hit.id) {
         const LnvUiNode_ *nh = lnv_ui_get_node_(ui, new_hit);
-        lnv_uiev_sync_cursor_(ui, new_hit);
         if (nh != NULL && (nh->widget_id == LNV_WIDGET_TOOL_BAR || nh->widget_id == LNV_WIDGET_STATUS_BAR)) {
             lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns, vp_pt);
         }
@@ -938,7 +953,6 @@ void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 v
                                               vp_pt, in_ev, NULL);
         }
     }
-    lnv_uiev_sync_cursor_(ui, new_hit);
     lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns, vp_pt);
 }
 
@@ -2283,7 +2297,6 @@ void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
     if (ui->hovered_node.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, ui->hovered_node)) {
         lnv_uiev_clear_chain_until_(ui, ui->hovered_node, n->self_handle, LNV_STATE_HOVER);
         ui->hovered_node = old_parent_attached ? old_parent : lnv_uiev_null_node_();
-        lnv_uiev_sync_cursor_(ui, ui->hovered_node);
     }
 
     /* Fix capture and pressed chains for all active pointers referencing n's detached subtree. */

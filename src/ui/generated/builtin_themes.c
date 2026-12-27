@@ -400,6 +400,7 @@ static const LnvStyleSetter lnv_theme_dark_r33_setters_[] = {
 };
 static const LnvStyleSetter lnv_theme_dark_r34_setters_[] = {
     { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+    { "cursor", LNV_VAL_ENUM_(1u), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_dark_r35_setters_[] = {
     { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -490,7 +491,7 @@ static const LnvStyleRule lnv_theme_dark_rules_[] = {
     { "ScrollView", NULL, 0u, lnv_theme_dark_r31_setters_, 1u },
     { "ScrollArea", NULL, 0u, lnv_theme_dark_r32_setters_, 1u },
     { "PropertyGrid", NULL, 0u, lnv_theme_dark_r33_setters_, 1u },
-    { "TextArea", NULL, 0u, lnv_theme_dark_r34_setters_, 1u },
+    { "TextArea", NULL, 0u, lnv_theme_dark_r34_setters_, 2u },
     { "SplitView", NULL, 0u, lnv_theme_dark_r35_setters_, 1u },
     { "Menu", NULL, 0u, lnv_theme_dark_r36_setters_, 9u },
     { "MenuItem", NULL, 0u, lnv_theme_dark_r37_setters_, 4u },
@@ -730,6 +731,7 @@ static const LnvStyleSetter lnv_theme_high_contrast_r32_setters_[] = {
 };
 static const LnvStyleSetter lnv_theme_high_contrast_r33_setters_[] = {
     { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+    { "cursor", LNV_VAL_ENUM_(1u), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_high_contrast_r34_setters_[] = {
     { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -820,7 +822,7 @@ static const LnvStyleRule lnv_theme_high_contrast_rules_[] = {
     { "ScrollView", NULL, 0u, lnv_theme_high_contrast_r30_setters_, 1u },
     { "ScrollArea", NULL, 0u, lnv_theme_high_contrast_r31_setters_, 1u },
     { "PropertyGrid", NULL, 0u, lnv_theme_high_contrast_r32_setters_, 1u },
-    { "TextArea", NULL, 0u, lnv_theme_high_contrast_r33_setters_, 1u },
+    { "TextArea", NULL, 0u, lnv_theme_high_contrast_r33_setters_, 2u },
     { "SplitView", NULL, 0u, lnv_theme_high_contrast_r34_setters_, 1u },
     { "Menu", NULL, 0u, lnv_theme_high_contrast_r35_setters_, 9u },
     { "MenuItem", NULL, 0u, lnv_theme_high_contrast_r36_setters_, 4u },
@@ -1088,6 +1090,7 @@ static const LnvStyleSetter lnv_theme_light_r33_setters_[] = {
 };
 static const LnvStyleSetter lnv_theme_light_r34_setters_[] = {
     { "smoothScroll", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
+    { "cursor", LNV_VAL_ENUM_(1u), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
 };
 static const LnvStyleSetter lnv_theme_light_r35_setters_[] = {
     { "clip", LNV_VAL_BOOL_(true), NULL, 0LL, { LNV_EASE_STANDARD, 0.0f, 0.0f, 0.0f, 0.0f, 0u, LNV_STEP_JUMP_END } },
@@ -1178,7 +1181,7 @@ static const LnvStyleRule lnv_theme_light_rules_[] = {
     { "ScrollView", NULL, 0u, lnv_theme_light_r31_setters_, 1u },
     { "ScrollArea", NULL, 0u, lnv_theme_light_r32_setters_, 1u },
     { "PropertyGrid", NULL, 0u, lnv_theme_light_r33_setters_, 1u },
-    { "TextArea", NULL, 0u, lnv_theme_light_r34_setters_, 1u },
+    { "TextArea", NULL, 0u, lnv_theme_light_r34_setters_, 2u },
     { "SplitView", NULL, 0u, lnv_theme_light_r35_setters_, 1u },
     { "Menu", NULL, 0u, lnv_theme_light_r36_setters_, 9u },
     { "MenuItem", NULL, 0u, lnv_theme_light_r37_setters_, 4u },

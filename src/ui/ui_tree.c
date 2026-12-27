@@ -1066,6 +1066,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
         lnv_ui_icons_prepare_render_(ui);
     }
 
+    /* 9. The cursor, once everything is where and what it is now: events come only from step 2. */
+    lnv_uiev_refresh_cursor_(ui);
+
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
     if (ui->drag != NULL) ui->drag->hooks->updated(ui);

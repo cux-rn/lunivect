@@ -365,7 +365,8 @@
     {
       "widget": "TextArea",
       "setters": [
-        { "property": "smoothScroll", "value": true }
+        { "property": "smoothScroll", "value": true },
+        { "property": "cursor", "value": "text" }
       ]
     },
     {
