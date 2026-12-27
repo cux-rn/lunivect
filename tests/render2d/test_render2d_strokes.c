@@ -598,7 +598,7 @@ static void run_stroke_dots(LnvGpuBackend backend)
 static void run_stroke_tips(LnvGpuBackend backend)
 {
     static const float nothing[2] = {0.0f, 10.0f}, one[2] = {131.0f, 19.0f};   /* the corner is in a dash */
-    static const LnvVec2 two[2] = {{40.0f, 50.0f}, {110.0f, 70.0f}};
+    static const LnvVec2 two[2][2] = {{{40.0f, 50.0f}, {110.0f, 70.0f}}, {{40.0f, 50.5f}, {110.0f, 50.5f}}};
     static const LnvPathVerb closed[3] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
     static const double sharp[4] = {0.0, 0.0, 0.0, 0.0};
     SkPoly *p = (SkPoly *)malloc(sizeof(SkPoly));
@@ -629,20 +629,20 @@ static void run_stroke_tips(LnvGpuBackend backend)
         for (y = 0; y < SF_H; ++y) for (x = 0; x < SF_W; ++x) drawn += sf_at(&f, x, y)[0] != 255;
         LNV_CHECK_EQ_INT(drawn, 0);
     }
-    {   /* there and back again: both ends are corners */
+    for (n = 0; n < 2; ++n) {   /* there and back again: both ends are corners. Once exactly through the middle of pixels */
         SkCase k;
         memset(&path, 0, sizeof(path));
         path.verbs = closed;
         path.verb_count = 3u;
-        path.points = two;
+        path.points = two[n];
         path.point_count = 2u;
         k = sk_case(lnv_canvas_shape_path(&path), 24.0f);
         k.stroke.stroke.join = LNV_STROKE_JOIN_ROUND;
         p->count = p->verb_count = 0u;
-        sk_move(p, two[0].x, two[0].y);
-        sk_line(p, two[1].x, two[1].y);
+        sk_move(p, two[n][0].x, two[n][0].y);
+        sk_line(p, two[n][1].x, two[n][1].y);
         sk_close(p);
-        sk_check(&f, &k, p, "there and back", 0.35f, 30);
+        sk_check(&f, &k, p, n == 0 ? "there and back" : "there and back, level", 0.35f, 30);
     }
     for (n = 0; n < 2; ++n) {   /* an arc that is nearly a circle: its round ends reach over the middle of the gap */
         SkCase k = sk_case(lnv_canvas_shape_arc(lnv_vec2(80.0f, 60.0f), 40.0f, 0.3f, 6.2f), 14.0f);
@@ -1078,16 +1078,23 @@ static void run_stroke_translucent(LnvGpuBackend backend)
 {
     static const LnvVec2 pts[5] = {{20.0f, 20.0f}, {100.0f, 20.0f}, {100.0f, 100.0f}, {40.0f, 40.0f}, {20.0f, 100.0f}};
     static const float dash[2] = {1000.0f, 1.0f};
+    LnvVec2 chart[35];
+    uint32_t seed = 7u;
     SfFx f;
     int i, x, y;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
-    for (i = 0; i < 9; ++i) {
-        SkCase k = sk_case(i < 7 ? sk_shape(i) : lnv_canvas_shape_polyline(pts, 5u, i == 8), 9.0f);
+    for (i = 0; i < 35; ++i) {   /* pieces that are shorter than the line is wide */
+        seed = seed * 1664525u + 1013904223u;
+        chart[i] = lnv_vec2(10.0f + 4.0f * (float)i, 60.0f + 25.0f * sinf(0.09f * (float)i) + (float)(seed >> 24) / 256.0f * 24.0f - 12.0f);
+    }
+    for (i = 0; i < 10; ++i) {
+        SkCase k = sk_case(i < 7 ? sk_shape(i) : i == 9 ? lnv_canvas_shape_polyline(chart, 35u, false) : lnv_canvas_shape_polyline(pts, 5u, i == 8), 9.0f);
         unsigned char *once;
         int darker = 0, holes = 0, lo = 255;
         k.stroke.dashes = dash;
         k.stroke.dash_count = 2u;
         if (i == 6) k.shape.path = sk_shape(6).path;
+        if (i == 9) k.stroke.stroke.join = LNV_STROKE_JOIN_ROUND;
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
         sf_read(&f);
         once = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
@@ -1104,8 +1111,8 @@ static void run_stroke_translucent(LnvGpuBackend backend)
                 if (w == 0 && v > 130) holes++;
             }
         }
-        /* The path has two contours that cross. */
-        if ((i != 6 && darker != 0) || darker > 90 || holes != 0 || lo > 130) {
+        /* The path has two contours that cross, and the chart lies on itself where it goes up and down within its width. */
+        if ((i != 6 && i != 9 && darker != 0) || darker > (i == 9 ? 95 : 90) || holes != 0 || lo > 130) {
             lnv_test_failf(__FILE__, __LINE__, "shape %d: %d pixels darker, down to %d, %d holes", i, darker, lo, holes);
         }
         free(once);
@@ -1678,6 +1685,7 @@ static void sk_expect_no_buffer(SfFx *f)
     for (i = 0; i < 400; ++i) pts[i] = lnv_vec2(8.0f + 0.36f * (float)i, 60.0f + 45.0f * sinf(0.05f * (float)i));
     k = sk_case(lnv_canvas_shape_polyline(pts, 400u, false), 3.0f);
     for (i = 0; i < 12; ++i) {
+        SkCase other = k;
         LnvResult r;
         bool kept;
         lnv_render2d_destroy(f->r2d);
@@ -1686,6 +1694,10 @@ static void sk_expect_no_buffer(SfFx *f)
         LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
         sf_read(f);
         memcpy(want, f->px, (size_t)SF_PITCH * SF_H);
+        for (n = 1; n <= 4; ++n) {   /* so that the memory of the frame does not hold the same line already */
+            other.transform = lnv_mat3_translate(2.0f * (float)n, -3.0f);
+            LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &other));
+        }
         lnv_tracking_allocator_fail_after(&f->tracker, i);
         r = sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k);
         lnv_tracking_allocator_fail_after(&f->tracker, -1);
