@@ -13,6 +13,13 @@
 #include <stdint.h>
 #include <string.h>
 
+/* For the size: a function that is called from several places, and that takes no time worth counting. */
+#if defined(_MSC_VER)
+#define LNV_UI_NOINLINE_ __declspec(noinline)
+#else
+#define LNV_UI_NOINLINE_ __attribute__((noinline))
+#endif
+
 /* ==== Dirty Flags & Node Internal Flags ====================================================== */
 
 #define LNV_UI_DIRTY_STYLE 0x01u
@@ -37,6 +44,7 @@
 #define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
 #define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
 #define LNV_UI_NODE_FLAG_PART 0x2000u         /* of the widget that is its parent, and no content of it: lnv_widget_append_internal */
+#define LNV_UI_NODE_FLAG_NO_TAB 0x4000u       /* Tab does not stop on this node; unlike FRAME, a screen reader still sees it */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -202,6 +210,7 @@ typedef struct LnvUiScrollBars_ {
     double  view[2];            /* how much of the content is visible, DIP */
     bool    shown[2];
     bool    from_end[2];        /* the thumb is at the far end while nothing is scrolled (right to left) */
+    double  beyond[2];          /* the position is so far before the first one that the bar shows (< 0), or after the last one */
     bool    overlay;            /* over the content, only while it is used; else in room that the widget leaves */
     bool    always[2];          /* an overlay bar that does not go away */
     LnvCornerRadii outline;     /* of the widget: a track that reaches a corner is as round as that */
@@ -225,6 +234,7 @@ typedef struct LnvUiScrollRange_ {
     double start[2];            /* the start; a motion stops where start + back is a whole pixel. 0 but for a ScrollArea */
     bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
+    bool   slants;              /* out: a finger moves it along both axes at the same time */
     double goal[2];
 } LnvUiScrollRange_;
 
@@ -631,7 +641,7 @@ typedef struct LnvUiTouchSample_ {
 
 typedef struct LnvUiTouchTrack_ {
     uint8_t mode;               /* LNV_UITOUCH_* */
-    uint8_t axis;               /* PANS: 0 x, 1 y */
+    uint8_t axis;               /* PANS: 0 x, 1 y, 2 both */
     uint8_t claimed;            /* a drag that nothing scrolls with: LNV_UITOUCH_BY_*, 0: nobody follows it */
     uint8_t count;              /* of `samples` */
     bool alone;                 /* no other finger has been down with it */
@@ -714,6 +724,40 @@ typedef struct LnvUiDragHooks_ {
      * press, as if it came only now. */
     bool (*text_event)(const LnvWidgetSelf *self, LnvUiEventCb_ event, LnvUiEvent *ev);
 } LnvUiDragHooks_;
+
+/* What the rest of the UI asks of widget_zoom_area.c. LnvUi has it only after lnv_scroll_area_set_zoom_content, as with
+ * LnvUiDragHooks_: a program without content that can be zoomed is linked without all of that (RFC-0043 §18.1). */
+struct LnvUiAreaState_;
+struct LnvUiAreaSpan_;
+typedef struct LnvUiZoomHooks_ {
+    /* true: the event is one of those that move the content; the controls do not get it. */
+    bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
+    /* A button has been pressed over `hit`. true: to move the content, and nobody else hears of it. */
+    bool (*press)(LnvUi *ui, LnvViewportId viewport, LnvNode hit, const LnvEvent *ev);
+    /* What moves with `tr` if nobody up to there wants to drag something (LNV_ZOOM_LEFT_DRAG); id 0: nothing. */
+    LnvNode (*waits)(const LnvUi *ui, const struct LnvUiPointerTrack_ *tr);
+    /* `tr` has gone too far for a click. 0: nothing waits for that here. Else those below the pointer, up to what moves with it
+     * (LNV_ZOOM_LEFT_DRAG), have been asked with LNV_UI_EVENT_DRAG_START and `da`; 1: one of them wants it, 2: the content moves now. */
+    uint32_t (*drag)(LnvUi *ui, struct LnvUiPointerTrack_ *tr, const LnvEvent *ev, const LnvDragEventArgs *da);
+    void (*step)(LnvUi *ui);                             /* after the motions of ui_scroll.c; runs handlers */
+    void (*check)(LnvUi *ui);                            /* the styles are done: what is moved may be disabled by now */
+    bool (*needs_frame)(const LnvUi *ui);
+    LnvSystemCursor (*cursor)(const LnvUi *ui, LnvNode at, bool held); /* LNV_CURSOR_DEFAULT: that of `at` */
+    bool (*pinches)(const LnvUi *ui, const struct LnvUiNode_ *n);      /* two fingers zoom it */
+    /* For widget_scroll_area.c, of a node that has LnvUiAreaState_.zoom: */
+    /* What the class has not handled. true: this is all that is done about it here, and event->handled says if others get it. */
+    bool (*area_event)(LnvUi *ui, LnvNode node, LnvUiEvent *event);
+    /* `io` is how far the content could go along axis `a` if it had the ends of a text: this makes other ones of them. `all`, `view`:
+     * how large the content and the view are. */
+    void (*ends)(const struct LnvUiAreaState_ *st, int a, double all, double view, struct LnvUiAreaSpan_ *io);
+    void (*stop)(LnvUi *ui, LnvNode node);               /* a command scrolls: it stays as large as it is now */
+    void (*fini)(LnvUi *ui, struct LnvUiAreaState_ *st);
+    void (*destroy)(LnvUi *ui);
+} LnvUiZoomHooks_;
+
+typedef struct LnvUiZoomHead_ {
+    const LnvUiZoomHooks_ *hooks;
+} LnvUiZoomHead_;
 
 typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDrag_ that others may look at */
     const LnvUiDragHooks_ *hooks;
@@ -1011,11 +1055,18 @@ struct LnvUi {
     LnvNode hovered_node;
     LnvSystemCursor active_cursor;
     bool has_active_cursor;
+    /* What was under the pointer when the cursor was decided last, and what that is good for: this place of the pointer. */
+    bool cursor_stale;           /* something can have moved since: to be looked for again */
+    LnvNode cursor_at;           /* what was found */
     LnvVec2 last_pointer_pos;
     bool has_last_pointer_pos;
+    LnvViewportId last_pointer_viewport;
+    bool pointer_inside;         /* a mouse or a pen is in that window, even if hovered_node is none: a popup that was there has been closed,
+                                  * or there was nothing. Not after the window has lost the focus, or a drag was cancelled */
     LnvUiPointerTrack_ pointers[LNV_UI_MAX_ACTIVE_POINTERS];
     LnvUiPinch_ pinch[2];        /* of the touch screen, of a touchpad */
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
+    LnvUiZoomHead_ *zoom;        /* NULL: lnv_scroll_area_set_zoom_content has not been called */
 
     /* Data bindings (RFC-0011 §9) */
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
@@ -1071,7 +1122,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 20u
+#define LNV_UI_BUILTIN_STR_COUNT_ 21u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1661,6 +1712,7 @@ void lnv_uiev_destroy_(LnvUi *ui);
 void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent);
 void lnv_uiev_fire_timers_(LnvUi *ui);
+void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEventData *pe); /* it has moved there, or gone down */
 void lnv_uiev_refresh_cursor_(LnvUi *ui);
 bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id);
 void lnv_uiev_process_queue_(LnvUi *ui);
@@ -1674,6 +1726,8 @@ void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, co
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
 bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
 bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
+/* Its command cannot be used, so neither can the control. */
+bool lnv_uistyle_command_disabled_(const LnvUi *ui, const LnvUiNode_ *n);
 bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, bool *out_enabled);
 const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
@@ -1685,6 +1739,7 @@ const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *paren
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
+bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n); /* in the tree, visible, not disabled */
 /* The class of `node` and those that it extends hear of an event, up to the one that handles it. */
 bool lnv_uiev_ask_class_(LnvUi *ui, LnvNode node, LnvUiEvent *ev);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
@@ -1774,6 +1829,7 @@ LnvResult lnv_uibind_init_(LnvUi *ui);
 void lnv_uibind_destroy_(LnvUi *ui);
 /* LNV_ERR_OUT_OF_MEMORY: some properties have their old value until the next. The caller sets `bind_flushing` meanwhile. */
 LnvResult lnv_uibind_flush_(LnvUi *ui);
+bool lnv_uibind_is_dirty_(const LnvUi *ui, LnvNode node, LnvPropId prop_id);
 bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);

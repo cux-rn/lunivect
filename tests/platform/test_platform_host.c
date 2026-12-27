@@ -223,6 +223,8 @@ static void test_host_basics(void)
     }
     LNV_CHECK_OK(lnv_platform_window_set_cursor(w, LNV_CURSOR_TEXT));
     LNV_CHECK(f.host.cursor == LNV_CURSOR_TEXT && f.host.cursor_window == lnv_platform_window_id(w));
+    LNV_CHECK_OK(lnv_platform_window_set_cursor(w, LNV_CURSOR_GRABBING)); /* the host is told of it as it is */
+    LNV_CHECK_EQ_INT(f.host.cursor, LNV_CURSOR_GRABBING);
     LNV_CHECK_EQ_INT(lnv_platform_window_set_cursor(w, LNV_CURSOR_COUNT), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10, 20, 2, 16)));
     LNV_CHECK(f.host.text_input && f.host.caret.x == 10.0f && f.host.caret.h == 16.0f);

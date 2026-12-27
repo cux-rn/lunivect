@@ -5100,6 +5100,10 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         LNV_REQUIRE(lnv_ui_register_widget_calendar(ui) == LNV_OK);
         if (mode == 14u) LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, 2u));
         ui_g_calendar_content_(ui, page, calendars);
+        /* Cover ISO week numbers when the week begins on Sunday (KI-2119). */
+        if (mode == 12u) {
+            LNV_CHECK_OK(lnv_node_set_enum(ui, calendars[0], LNV_PROP_FIRST_DAY_OF_WEEK, LNV_PROP_FIRST_DAY_OF_WEEK_SUNDAY));
+        }
     } else {
         LNV_CHECK_OK(lnv_ui_enable_drag_drop(ui, NULL));
         if (mode < 8u) ui_g_drag_content_(ui, page, theme, mode - 5u, &drag);

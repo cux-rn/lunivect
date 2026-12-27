@@ -91,25 +91,32 @@ endif()
 if(NOT ANDROID AND NOT IOS)
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
-        foreach(_part_test unused used)
-            set(_map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_${_part_test}.map")
-            add_executable(lnv_parts_${_part_test} unit/unused_parts_main.c)
-            target_link_libraries(lnv_parts_${_part_test} PRIVATE Lunivect::Core)
-            lnv_apply_defaults(lnv_parts_${_part_test})
-            if(MSVC)
-                target_link_options(lnv_parts_${_part_test} PRIVATE "/MAP:${_map}" /INCREMENTAL:NO /OPT:REF)
-            elseif(APPLE)
-                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-map,${_map}" -Wl,-dead_strip)
-            else()
-                target_link_options(lnv_parts_${_part_test} PRIVATE "-Wl,-Map=${_map}" -Wl,--gc-sections)
-            endif()
-        endforeach()
-        target_compile_definitions(lnv_parts_used PRIVATE LNV_TEST_USE_ALL_PARTS)
-        add_test(NAME core.unused_parts
-            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py"
-                    --unused-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_unused.map"
-                    --used-map "${CMAKE_CURRENT_BINARY_DIR}/lnv_parts_used.map")
-        set_tests_properties(core.unused_parts PROPERTIES TIMEOUT 60 LABELS "unit")
+        # Two programs from one source: `prefix`_unused, and `prefix`_used with LNV_TEST_USE_ALL_PARTS.
+        function(lnv_add_parts_test name prefix source library parts)
+            foreach(_part_test unused used)
+                set(_map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_${_part_test}.map")
+                add_executable(${prefix}_${_part_test} ${source})
+                target_link_libraries(${prefix}_${_part_test} PRIVATE ${library})
+                lnv_apply_defaults(${prefix}_${_part_test})
+                if(MSVC)
+                    target_link_options(${prefix}_${_part_test} PRIVATE "/MAP:${_map}" /INCREMENTAL:NO /OPT:REF)
+                elseif(APPLE)
+                    target_link_options(${prefix}_${_part_test} PRIVATE "-Wl,-map,${_map}" -Wl,-dead_strip)
+                else()
+                    target_link_options(${prefix}_${_part_test} PRIVATE "-Wl,-Map=${_map}" -Wl,--gc-sections)
+                endif()
+            endforeach()
+            target_compile_definitions(${prefix}_used PRIVATE LNV_TEST_USE_ALL_PARTS)
+            add_test(NAME ${name}
+                COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py" --of ${parts}
+                        --unused-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_unused.map"
+                        --used-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_used.map")
+            set_tests_properties(${name} PROPERTIES TIMEOUT 60 LABELS "unit")
+        endfunction()
+        lnv_add_parts_test(core.unused_parts lnv_parts unit/unused_parts_main.c Lunivect::Core core)
+        if(TARGET Lunivect::Render2D)
+            lnv_add_parts_test(render2d.unused_styles lnv_styles render2d/unused_styles_main.c Lunivect::Render2D render2d)
+        endif()
     endif()
 endif()
 
@@ -315,7 +322,7 @@ if(TARGET Lunivect::GPU)
         target_include_directories(${target} PRIVATE unit)
         target_link_libraries(${target} PRIVATE ${library})
         if(TARGET Lunivect::Render2D)
-            target_sources(${target} PRIVATE golden/golden_render2d.c)
+            target_sources(${target} PRIVATE golden/golden_render2d.c golden/golden_render2d_styles.c)
             target_compile_definitions(${target} PRIVATE LNV_GOLDEN_RENDER2D=1)
             if(TARGET Lunivect::Image)
                 target_compile_definitions(${target} PRIVATE LNV_HAS_IMAGE=1)
@@ -447,15 +454,24 @@ if(TARGET Lunivect::GPU)
 endif()
 
 # ---- Render2D (T2-R2D-01, RFC-0007) --------------------------------------------------------
-# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes up to 240 s on
-# the CI machines.
+# One backend's tests as separate CTest entries. With MSVC, ASan and a software Vulkan, the slowest of them takes about 200 s on the
+# CI machines.
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
-    set(_entries ${name}_filters.${suite})
+    set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
+        ${name}_together.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
+    # RFC-0029 section 5
+    add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke)
+    add_test(NAME ${name}_fills.${suite} COMMAND ${target} ${_prefix}.style_fill ${_prefix}.style_mesh)
+    add_test(NAME ${name}_blends.${suite} COMMAND ${target} ${_prefix}.style_blend ${_prefix}.style_edge)
+    add_test(NAME ${name}_random.${suite} COMMAND ${target} ${_prefix}.style_random)
+    add_test(NAME ${name}_together.${suite} COMMAND ${target} ${_prefix}.style_together)
     # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
     if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
-        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass)
+        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
+                 --skip=${_prefix}.style_stroke --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh --skip=${_prefix}.style_blend
+                 --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together)
         list(APPEND _entries ${name}.${suite})
     endif()
     if(LNV_RENDER2D_FILTERS)
@@ -472,6 +488,12 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_cube_lut.c
         render2d/test_render2d.c
         render2d/test_render2d_filters.c
+        render2d/test_render2d_blend.c
+        render2d/test_render2d_edges.c
+        render2d/test_render2d_fills.c
+        render2d/test_render2d_mesh.c
+        render2d/test_render2d_random.c
+        render2d/test_render2d_strokes.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -1093,8 +1115,10 @@ if(TARGET Lunivect::UI)
         ui/test_ui_read_only.c
         ui/test_ui_layout.c
         ui/test_ui_events.c
+        ui/test_ui_cursor.c
         ui/test_ui_custom.c
         ui/test_ui_area.c
+        ui/test_ui_zoom.c
         ui/test_ui_rows.c
         ui/test_ui_grid.c
         ui/test_ui_kit.c
@@ -1180,6 +1204,10 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.custom PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.area COMMAND lnv_ui_tests ui.area.)
     set_tests_properties(ui.area PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.zoom COMMAND lnv_ui_tests ui.zoom.)
+    set_tests_properties(ui.zoom PROPERTIES TIMEOUT 180 LABELS "unit")
+    add_test(NAME ui.cursor COMMAND lnv_ui_tests ui.cursor.)
+    set_tests_properties(ui.cursor PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.rows COMMAND lnv_ui_tests ui.rows.)
     set_tests_properties(ui.rows PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.grid COMMAND lnv_ui_tests ui.grid.)

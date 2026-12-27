@@ -108,48 +108,55 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b);
 ### Built-in Core UI Event Types (RFC-0011 §7; 1..255 reserved, aligned with ui_widgets.h)
 
 ```c
-#define LNV_UI_EVENT_POINTER_DOWN 1u
-#define LNV_UI_EVENT_POINTER_UP 2u
-#define LNV_UI_EVENT_POINTER_MOVE 3u
-#define LNV_UI_EVENT_POINTER_WHEEL 4u
-#define LNV_UI_EVENT_POINTER_CANCEL 5u
-#define LNV_UI_EVENT_POINTER_ENTER 6u
-#define LNV_UI_EVENT_POINTER_LEAVE 7u
-#define LNV_UI_EVENT_KEY_DOWN 8u
-#define LNV_UI_EVENT_KEY_UP 9u
-#define LNV_UI_EVENT_TEXT_INPUT 10u
-#define LNV_UI_EVENT_TEXT_EDITING 11u
-#define LNV_UI_EVENT_FOCUS_GAINED 12u
-#define LNV_UI_EVENT_FOCUS_LOST 13u
-#define LNV_UI_EVENT_CLICK 14u
-#define LNV_UI_EVENT_DOUBLE_CLICK 15u
-#define LNV_UI_EVENT_LONG_PRESS 16u
-#define LNV_UI_EVENT_DRAG_START 17u
-#define LNV_UI_EVENT_DRAG_MOVE 18u
-#define LNV_UI_EVENT_DRAG_END 19u
-#define LNV_UI_EVENT_SCROLL 20u
-#define LNV_UI_EVENT_VALUE_CHANGED 21u
-#define LNV_UI_EVENT_PROPERTY_CHANGED 22u
-#define LNV_UI_EVENT_TIMER 23u               /* args: const LnvTimerEventArgs * (ui_custom.h) */
-#define LNV_UI_EVENT_POPUP_CLOSED 24u
-#define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
-#define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
+#define LNV_UI_EVENT_POINTER_DOWN 1u       /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_UP 2u         /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_MOVE 3u       /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_WHEEL 4u      /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_CANCEL 5u     /* preview, bubbles */
+#define LNV_UI_EVENT_POINTER_ENTER 6u      /* only the node itself */
+#define LNV_UI_EVENT_POINTER_LEAVE 7u      /* only the node itself */
+#define LNV_UI_EVENT_KEY_DOWN 8u           /* preview, bubbles; event->input->u.key */
+#define LNV_UI_EVENT_KEY_UP 9u             /* preview, bubbles; event->input->u.key */
+#define LNV_UI_EVENT_TEXT_INPUT 10u        /* preview, bubbles; event->input->u.text */
+#define LNV_UI_EVENT_TEXT_EDITING 11u      /* preview, bubbles; event->input->u.editing */
+#define LNV_UI_EVENT_FOCUS_GAINED 12u      /* only the node itself; args: LnvFocusEventArgs */
+#define LNV_UI_EVENT_FOCUS_LOST 13u        /* only the node itself; args: LnvFocusEventArgs */
+#define LNV_UI_EVENT_CLICK 14u             /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_DOUBLE_CLICK 15u      /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_LONG_PRESS 16u        /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_DRAG_START 17u        /* bubbles; args: LnvDragEventArgs */
+#define LNV_UI_EVENT_DRAG_MOVE 18u         /* bubbles; args: LnvDragEventArgs */
+#define LNV_UI_EVENT_DRAG_END 19u          /* bubbles; args: LnvDragEventArgs */
+#define LNV_UI_EVENT_SCROLL 20u            /* bubbles; args: LnvScrollEventArgs */
+#define LNV_UI_EVENT_VALUE_CHANGED 21u     /* bubbles; args: LnvValueChangedEventArgs */
+#define LNV_UI_EVENT_PROPERTY_CHANGED 22u  /* only the node itself; args: LnvValueChangedEventArgs */
+#define LNV_UI_EVENT_TIMER 23u             /* only the node itself; args: LnvTimerEventArgs (ui_custom.h) */
+#define LNV_UI_EVENT_POPUP_CLOSED 24u      /* only the node itself; args: LnvPopupClosedEventArgs, to the content */
+#define LNV_UI_EVENT_KEY_CHORD_PENDING 25u /* only the node itself; args: LnvKeyChordEventArgs (ui_workbench.h), to the root */
+#define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* only the node itself; args: LnvKeyChordEventArgs (ui_workbench.h), to the root */
 ```
 
+Behind each one: who hears of it, and what LnvUiEvent.args points to, or where else its details are.
+  only the node itself   its class and its handlers; nobody around it
+  bubbles                the same, and then those of what is around it, up to the root, until one of them has handled it
+  preview, bubbles       before that the handlers with LNV_HANDLER_PREVIEW, from the root down to the node
+It is the same in ui_widgets.h for the events of the built-in widgets. tools/checks/check_repo.py compares this with what is
+registered, and a debug build that with what happens.
+
 ```c
-#define LNV_UI_EVENT_PINCH 27u               /* args: const LnvPinchEventArgs * */
-#define LNV_UI_EVENT_ROTATE 28u              /* args: const LnvRotateEventArgs * */
-#define LNV_UI_EVENT_SWIPE 29u               /* args: const LnvSwipeEventArgs * */
+#define LNV_UI_EVENT_PINCH 27u             /* preview, bubbles; args: LnvPinchEventArgs */
+#define LNV_UI_EVENT_ROTATE 28u            /* preview, bubbles; args: LnvRotateEventArgs */
+#define LNV_UI_EVENT_SWIPE 29u             /* preview, bubbles; args: LnvSwipeEventArgs */
 ```
 
 Gestures of two fingers, and a quick stroke of one (RFC-0025 §8.3); 30 and 31 are not used.
 
 ```c
-#define LNV_UI_EVENT_DRAG_PREPARE 32u        /* args: const LnvDragPrepareEventArgs * */
-#define LNV_UI_EVENT_DRAG_OVER 33u           /* args: const LnvDragOverEventArgs * */
-#define LNV_UI_EVENT_DRAG_LEAVE 34u          /* no args */
-#define LNV_UI_EVENT_DROP 35u                /* args: const LnvDropEventArgs * */
-#define LNV_UI_EVENT_DRAG_FINISH 36u         /* args: const LnvDragFinishEventArgs * */
+#define LNV_UI_EVENT_DRAG_PREPARE 32u      /* bubbles; args: LnvDragPrepareEventArgs */
+#define LNV_UI_EVENT_DRAG_OVER 33u         /* only the node itself; args: LnvDragOverEventArgs */
+#define LNV_UI_EVENT_DRAG_LEAVE 34u        /* only the node itself */
+#define LNV_UI_EVENT_DROP 35u              /* only the node itself; args: LnvDropEventArgs */
+#define LNV_UI_EVENT_DRAG_FINISH 36u       /* only the node itself; args: LnvDragFinishEventArgs */
 ```
 
 Drag and drop (RFC-0040 §4.1); the types of `args` are in ui_drag.h.
@@ -1757,7 +1764,8 @@ LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);
 ```
 
 Append `child` as the last child of `parent` (detaching it from any prior parent; RFC-0011 §3).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also: `child` is being destroyed), LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_WRONG_THREAD.
 @ownership `ui` retains ownership of both nodes.
 @thread owner-thread
 @stability stable
@@ -1772,7 +1780,8 @@ Insert `child` into `parent` before `before` (if `before` is {0}, appends at the
 A page that is in the same TabView already moves: the page in view stays in view with its focus, scroll positions and
 animations, nobody hears FOCUS_LOST, `selectedIndex` follows it, and onTabChange comes once, at the end, if that is another
 number now.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also: `child` is being destroyed), LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_WRONG_THREAD.
 @ownership `ui` retains ownership of nodes.
 @thread owner-thread
 @stability stable
@@ -1784,7 +1793,8 @@ LNV_API LnvResult lnv_node_detach(LnvUi *ui, LnvNode node);
 ```
 
 Detach `node` from its parent while keeping it and its properties alive (RFC-0011 §3).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_PRECONDITION (root of an active secondary viewport), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_PRECONDITION (root of an active secondary viewport), LNV_ERR_STALE_HANDLE (also: `node` is being
+        destroyed), LNV_ERR_WRONG_THREAD.
 @ownership `ui` retains ownership of `node`.
 @thread owner-thread
 @stability stable
@@ -2729,7 +2739,10 @@ LNV_API LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
 
 Move keyboard focus to `node` (or clear focus when `node` is `{0}`) with `reason` (RFC-0011 §7.3).
 Sets LNV_STATE_FOCUSED (and LNV_STATE_FOCUS_VISIBLE for TAB/ARROW) and dispatches FOCUS_LOST / FOCUS_GAINED.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+`enabled` and `visibility` count as they are set now, also if that was a moment ago.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (the node, or something around it, is disabled, not visible or
+        not in a window, or the node is not `focusable`; or this is called from measure, arrange or draw),
+        LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @ownership Updates UI focus state in place.
 @thread owner-thread
 @stability stable
@@ -3355,6 +3368,12 @@ Calendar (RFC-0041): only for screen readers
 ```
 
 ColorPicker (RFC-0041): only for screen readers
+
+```c
+#define LNV_UI_STR_TIME          20u /* "Time"       — the time field in the popup */
+```
+
+DateTimePicker (RFC-0041): only for screen readers
 
 ```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
@@ -3988,11 +4007,12 @@ typedef struct LnvScrollState {
     uint32_t reserved;                /* 0 */
     LnvRect view;                     /* local to the node: where the content is seen. Clip to it, and draw what is at
                                        * (cx, cy) of the content at (view.x + (float)(cx - x), view.y + (float)(cy - y)) */
-    double x, y;                      /* the content at the top left corner of `view`; on a whole pixel. Before the
-                                       * beginning or beyond the end while a finger pulls it there, or below contentInsets */
+    double x, y;                      /* the content at the top left corner of `view`; on a whole pixel, unless a zoom is under way.
+                                       * Before the beginning or beyond the end while a finger pulls it there, or below contentInsets */
     double pos_x, pos_y;              /* the scroll position, as in lnv_scroll_area_scroll_to */
     double min_x, min_y;              /* where the content begins: LnvScrollContent.x and y */
-    double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll */
+    double max_x, max_y;              /* the position goes from min to max; equal: nothing to scroll. Infinite with
+                                       * LNV_ZOOM_ENDS_NONE */
     /* 0 if the content is not rows: */
     double row_height;                /* whole pixels. Row `r` begins at min_y + (double)r * row_height; a float, such as
                                        * LnvGlyphCell.height, is not exact enough for that */
@@ -4137,8 +4157,9 @@ LNV_API LnvResult lnv_scroll_area_reveal_row(LnvUi *ui, LnvNode node, uint64_t r
 
 lnv_scroll_area_reveal for a row, where the content is rows: "go to line n", and after each move of a caret. Nobody has to know
 where the row is. While there are no rows yet, because there has been no layout, no font or nothing to show, this is kept, and
-done without a motion and without onScroll as soon as there are some, whatever `at_*` say in lnv_scroll_area_set_content. The last
-call counts, and so does a later one of lnv_scroll_area_scroll_to or lnv_scroll_area_reveal.
+done without a motion and without onScroll as soon as there are some, whatever `at_*` say in lnv_scroll_area_set_content that one
+time; after that they count again. The last call counts, and so does a later one of lnv_scroll_area_scroll_to or
+lnv_scroll_area_reveal.
 @param row    beyond the last one: the last one, so UINT64_MAX is the end. As with lnv_scroll_area_reveal, when there are more rows
               now, call lnv_scroll_area_set_content first.
 @param x      with `width`: what of the row has to be seen, such as the column of the caret. NaN: do not scroll sideways.
@@ -4176,6 +4197,227 @@ How much of LnvScrollContent.area a classic scrollbar takes when there is one. F
 there will be one: a widget that wants all of its columns to be seen asks for this much more.
 @return DIP; 0 if the bars float over the content, are never shown, or `node` is not based on ScrollArea.
 @ownership Pure query.
+@thread owner-thread
+@stability experimental
+
+#### `LnvZoomEnds`
+
+```c
+typedef uint32_t LnvZoomEnds;
+```
+
+How far the content can be moved along one axis. @stability experimental
+
+```c
+#define LNV_ZOOM_ENDS_HARD   0u /* as with a text: nothing is seen beyond the ends. Content that is smaller than the view is at its beginning */
+#define LNV_ZOOM_ENDS_CENTER 1u /* the same, but content that is smaller is in the middle: a picture */
+#define LNV_ZOOM_ENDS_FREE   2u /* until only a little of it is in view, 48 DIP: a graph, a canvas */
+#define LNV_ZOOM_ENDS_NONE   3u /* there are none, and no scroll bar: a map */
+```
+
+```c
+#define LNV_ZOOM_X           0x00000100u /* what the user zooms: both, or for a timeline only X */
+#define LNV_ZOOM_Y           0x00000200u
+#define LNV_ZOOM_STICK_FIT   0x00000400u /* begins with all of the content in view, and keeps it so when the size or the content changes,
+```
+
+LnvZoomContent.flags, together with LNV_SCROLL_STICK_* and LNV_SCROLL_WHEEL_SIDEWAYS.
+
+```c
+#define LNV_ZOOM_WHEEL       0x00001000u /* the wheel zooms; with Shift it scrolls sideways. Without this, and always on a touchpad, it
+```
+
+```c
+#define LNV_ZOOM_CTRL_WHEEL  0x00002000u /* the wheel with Ctrl, or Command, zooms, over such a list as well. So does a pinch on a touchpad
+```
+
+```c
+#define LNV_ZOOM_PINCH       0x00004000u /* two fingers zoom and move, on the screen and on a touchpad */
+#define LNV_ZOOM_MIDDLE_DRAG 0x00008000u /* the middle button moves the content */
+#define LNV_ZOOM_SPACE_DRAG  0x00010000u /* so does the left one while Space is held, if the widget itself has the focus */
+#define LNV_ZOOM_LEFT_DRAG   0x00020000u /* and the left one alone, where the class does not want the press: a map, a picture. It is still a
+```
+
+#### `LnvZoomContent`
+
+```c
+typedef struct LnvZoomContent {
+    uint32_t size;
+    uint32_t flags;                     /* LNV_ZOOM_*, LNV_SCROLL_* */
+    LnvRect area;                       /* as in LnvScrollContent: local to the node. A ruler or a header is outside of it */
+    double x, y, width, height;         /* all of the content in its own units, which are DIP at zoom 1. It may begin below 0. With
+                                         * LNV_ZOOM_ENDS_NONE only lnv_scroll_area_zoom_to_show wants to know it */
+    LnvZoomEnds ends_x, ends_y;
+    double min_zoom, max_zoom;          /* 1e-30 to 1e30 */
+    double min_zoom_y, max_zoom_y;      /* if they are others for Y; 0: the same */
+    double fit_zoom;                    /* the same: showing all of something does not make it larger than that */
+    float fit_room;                     /* and leaves so much around it, DIP */
+} LnvZoomContent;
+```
+
+What a widget based on ScrollArea has to show at any size. Begin with lnv_zoom_content_default.
+@stability experimental
+
+#### `lnv_zoom_content_default`
+
+```c
+LNV_INLINE LnvZoomContent lnv_zoom_content_default(void)
+;
+```
+
+@return flags X, Y, CTRL_WHEEL, PINCH, MIDDLE_DRAG and SPACE_DRAG, ends HARD, zoom 0.1 to 10, fit_zoom 1, fit_room 24, the rest 0.
+@ownership Value return. @thread any-thread @stability experimental
+
+#### `LnvZoomState`
+
+```c
+typedef struct LnvZoomState {
+    uint32_t size;
+    bool moving;                        /* a zoom is under way: an animation, or two fingers */
+    bool panning;                       /* the user moves the content with a button; none of that comes to the class */
+    LnvRect view;                       /* LnvScrollState.view: clip to it */
+    double x, y;                        /* what is at the top left corner of `view`, in the units of the content */
+    double zoom_x, zoom_y;              /* DIP for one unit */
+    /* For drawing: subtract the origin from everything, as doubles, and draw the rest as floats with `to_view`. That is exact however
+     * far away it is. The origin is near the view and stays the same for a while: what has been worked out with it is good until it is
+     * another one. */
+    double origin_x, origin_y;
+    LnvMat3 to_view;
+} LnvZoomState;
+```
+
+Where the content is now, and how large.
+@stability experimental
+
+#### `lnv_zoom_state_init`
+
+```c
+LNV_INLINE LnvZoomState lnv_zoom_state_init(void)
+;
+```
+
+@return `size` set, the rest 0. @ownership Value return. @thread any-thread @stability experimental
+
+#### `lnv_zoom_to_view`
+
+```c
+LNV_INLINE LnvVec2 lnv_zoom_to_view(const LnvZoomState *state, double x, double y)
+;
+```
+
+Where a point of the content is. @return Local to the node. @ownership Pure function. @thread any-thread @stability experimental
+
+#### `lnv_zoom_from_view`
+
+```c
+LNV_INLINE void lnv_zoom_from_view(const LnvZoomState *state, LnvVec2 local, double *out_x, double *out_y)
+;
+```
+
+What of the content is at a point that is local to the node, such as LnvUiEvent.position. `state` is one that
+lnv_scroll_area_zoom_state has filled in. @ownership Writes `*out_x` and `*out_y`. @thread any-thread @stability experimental
+
+#### `lnv_zoom_rect`
+
+```c
+LNV_INLINE LnvRect lnv_zoom_rect(const LnvZoomState *state, double x, double y, double width, double height)
+;
+```
+
+Where a part of the content is: for lnv_widget_arrange_child, for `bounds_dip`. @return Local to the node. @ownership Pure
+function. @thread any-thread @stability experimental
+
+#### `lnv_zoom_in_view`
+
+```c
+LNV_INLINE bool lnv_zoom_in_view(const LnvZoomState *state, double x, double y, double width, double height)
+;
+```
+
+Whether something of a part of the content is in view, or touches it. @return true if it is. @ownership Pure function.
+@thread any-thread @stability experimental
+
+#### `lnv_scroll_area_set_zoom_content`
+
+```c
+LNV_API LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoomContent *content, LnvRect *out_view);
+```
+
+Say what `node`, whose class is based on ScrollArea, has to show at any size: in place of lnv_scroll_area_set_content, in
+`arrange`, each time. The place and the zoom stay as they are if that is still possible.
+@param out_view  receives LnvZoomState.view; may be NULL.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite, or beyond 1e30 DIP at the largest
+        zoom; a negative size; a zoom that is not between 1e-30 and 1e30, or a `min_zoom` above `max_zoom`; unknown flags or ends),
+        LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+        `*out_view` is zero then, and nothing has changed.
+@ownership Copies `content`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_state`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_state(const LnvUi *ui, LnvNode node, LnvZoomState *io_state);
+```
+
+Where the content is now, and how large. Can be called everywhere, also in `draw`. For a node that has never called
+lnv_scroll_area_set_zoom_content the zoom is 1.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Writes to `*io_state`, as much as its `size` says.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_by`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_by(LnvUi *ui, LnvNode node, LnvVec2 at, double factor_x, double factor_y, bool animate);
+```
+
+Zoom around a point, which stays where it is unless an end of the content is in the way (LNV_ZOOM_ENDS_HARD, _CENTER). While a zoom
+is under way this is about where that one goes. Before the first layout it changes the zoom that the content begins with.
+
+This and the next two are for content of lnv_scroll_area_set_zoom_content. As long as `arrange` calls lnv_scroll_area_set_content
+they return LNV_OK, too, and nothing is seen of them: they are kept until it calls the other one.
+@param at        local to the node; NAN: the middle of the view.
+@param factor_x  1.2 is a step closer, 1.0 leaves that axis alone. If both are the same, both axes stop when one is at its limit.
+@param animate   go there smoothly; at once with reduced motion.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: a factor or a zoom that is not between 1e-30 and 1e30, another number beyond 1e30),
+        LNV_ERR_STALE_HANDLE (also if an onScroll handler has destroyed `node`), LNV_ERR_PRECONDITION (layout, draw, semantics),
+        LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_to`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_to(LnvUi *ui, LnvNode node, double x, double y, double zoom_x, double zoom_y, bool animate);
+```
+
+Bring a point of the content to the middle of the view. Before the first layout this is kept, and done with it. So it is while
+a layout is due, because lnv_node_invalidate_layout has said that there is other content: that layout says what there is.
+@param x, y            in the units of the content; NAN: what is there now.
+@param zoom_x, zoom_y  limited to what LnvZoomContent says; NAN: as it is.
+@return As lnv_scroll_area_zoom_by.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_scroll_area_zoom_to_show`
+
+```c
+LNV_API LnvResult lnv_scroll_area_zoom_to_show(LnvUi *ui, LnvNode node, double x, double y, double width, double height, bool animate);
+```
+
+Show a part of the content in the middle of the view, as large as there is room for: LnvZoomContent.fit_zoom, fit_room. Only
+what the user can zoom is zoomed (LNV_ZOOM_X, _Y): a timeline shows these seconds, and scrolls to these tracks. The room is that
+beside the scroll bars that there are at that zoom. Before the
+first layout, and while one is due, this is kept, as with lnv_scroll_area_zoom_to: to show another document, say
+lnv_node_invalidate_layout and then this.
+@param x, width   in the units of the content; NAN, one of them: all of it from left to right.
+@param y, height  the same from top to bottom; where Y is not zoomed, NAN leaves it where it is.
+@return As lnv_scroll_area_zoom_by; LNV_ERR_INVALID_ARGUMENT also for a negative size.
+@ownership Borrows `ui`.
 @thread owner-thread
 @stability experimental
 
@@ -5217,11 +5459,40 @@ Get the current selection/caret UTF-8 byte range.
 LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
 ```
 
-Set the current selection/caret UTF-8 byte range (must lie on valid code-point boundaries).
+Set the current selection/caret UTF-8 byte range (must lie on valid code-point boundaries). The caret is at `end_byte`.
+UINT32_MAX is the end of the text, so {0, UINT32_MAX} selects all of it.
 @thread ui-thread
 @ownership Borrows `ui`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
         LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_text_field_get_selection`
+
+```c
+LNV_API LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
+```
+
+What is selected in a TextField, in bytes of its `text`, also if that is a password; start_byte == end_byte: only the caret.
+@thread ui-thread
+@ownership Borrows `ui`; writes `*out_range`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also for a node that is no TextField), LNV_ERR_STALE_HANDLE, or
+        LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_text_field_set_selection`
+
+```c
+LNV_API LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
+```
+
+Select text in a TextField, as lnv_text_area_set_selection does in a TextArea. Whether it has the focus makes no difference:
+for a field that is about to be edited call lnv_node_focus as well, before this or after it. What an input method has not
+finished yet is dropped.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (beyond the text, within a character, start after end, no TextField),
+        LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_text_area_replace_range`
@@ -6857,32 +7128,32 @@ typedef struct LnvUi LnvUi;
 ### Built-in widget event IDs
 
 ```c
-#define LNV_UI_EVENT_CLICK 14u
-#define LNV_UI_EVENT_SCROLL 20u
-#define LNV_UI_EVENT_PINCH 27u
-#define LNV_UI_EVENT_ROTATE 28u
-#define LNV_UI_EVENT_SWIPE 29u
-#define LNV_UI_EVENT_DRAG_PREPARE 32u
-#define LNV_UI_EVENT_DRAG_OVER 33u
-#define LNV_UI_EVENT_DRAG_LEAVE 34u
-#define LNV_UI_EVENT_DROP 35u
-#define LNV_UI_EVENT_DRAG_FINISH 36u
-#define LNV_UI_EVENT_CHANGE 256u
-#define LNV_UI_EVENT_SUBMIT 257u
-#define LNV_UI_EVENT_VALUE_COMMITTED 258u
-#define LNV_UI_EVENT_ITEM_ACTIVATE 259u
-#define LNV_UI_EVENT_RESIZE 260u
-#define LNV_UI_EVENT_SELECTION_CHANGE 261u
-#define LNV_UI_EVENT_CLOSE 262u
-#define LNV_UI_EVENT_TAB_CHANGE 263u
-#define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u
-#define LNV_UI_EVENT_SORT_REQUEST 265u
-#define LNV_UI_EVENT_PROPERTY_CHANGE 266u
-#define LNV_UI_EVENT_ACTIVE_PANEL_CHANGE 267u
-#define LNV_UI_EVENT_LAYOUT_CHANGE 268u
-#define LNV_UI_EVENT_PANEL_CLOSE 269u
-#define LNV_UI_EVENT_TOAST_ACTION 270u
-#define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u
+#define LNV_UI_EVENT_CLICK 14u /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_SCROLL 20u /* bubbles; args: LnvScrollEventArgs */
+#define LNV_UI_EVENT_PINCH 27u /* preview, bubbles; args: LnvPinchEventArgs */
+#define LNV_UI_EVENT_ROTATE 28u /* preview, bubbles; args: LnvRotateEventArgs */
+#define LNV_UI_EVENT_SWIPE 29u /* preview, bubbles; args: LnvSwipeEventArgs */
+#define LNV_UI_EVENT_DRAG_PREPARE 32u /* bubbles; args: LnvDragPrepareEventArgs */
+#define LNV_UI_EVENT_DRAG_OVER 33u /* only the node itself; args: LnvDragOverEventArgs */
+#define LNV_UI_EVENT_DRAG_LEAVE 34u /* only the node itself */
+#define LNV_UI_EVENT_DROP 35u /* only the node itself; args: LnvDropEventArgs */
+#define LNV_UI_EVENT_DRAG_FINISH 36u /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_CHANGE 256u /* bubbles */
+#define LNV_UI_EVENT_SUBMIT 257u /* bubbles */
+#define LNV_UI_EVENT_VALUE_COMMITTED 258u /* bubbles */
+#define LNV_UI_EVENT_ITEM_ACTIVATE 259u /* bubbles; args: LnvListItemEventArgs */
+#define LNV_UI_EVENT_RESIZE 260u /* bubbles; args: LnvSplitResizeEventArgs */
+#define LNV_UI_EVENT_SELECTION_CHANGE 261u /* bubbles; args: LnvListSelectionEventArgs */
+#define LNV_UI_EVENT_CLOSE 262u /* only the node itself; args: LnvDialogCloseEventArgs or LnvToastEventArgs */
+#define LNV_UI_EVENT_TAB_CHANGE 263u /* bubbles; args: LnvTabChangeEventArgs */
+#define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u /* bubbles; args: LnvTabCloseEventArgs */
+#define LNV_UI_EVENT_SORT_REQUEST 265u /* bubbles; args: LnvTableSortRequestArgs */
+#define LNV_UI_EVENT_PROPERTY_CHANGE 266u /* bubbles */
+#define LNV_UI_EVENT_ACTIVE_PANEL_CHANGE 267u /* bubbles; args: LnvDockEventArgs */
+#define LNV_UI_EVENT_LAYOUT_CHANGE 268u /* bubbles; args: LnvDockEventArgs */
+#define LNV_UI_EVENT_PANEL_CLOSE 269u /* bubbles; args: LnvDockEventArgs */
+#define LNV_UI_EVENT_TOAST_ACTION 270u /* bubbles; args: LnvToastEventArgs */
+#define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u /* bubbles */
 ```
 
 ### Per-widget registration (linker strips unused widgets)

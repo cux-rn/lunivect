@@ -35,7 +35,9 @@ typedef uint32_t LnvFillRule;
 #define LNV_FILL_NONZERO 0u
 #define LNV_FILL_EVEN_ODD 1u
 
-/** Stroke alignment for closed shapes (rects, rounded rects, ellipses, paths). @stability stable */
+/** Stroke alignment for closed shapes. The functions of Render2D have it for rects, rounded rects and ellipses: lnv_canvas_stroke_path
+ * always draws CENTER, whatever is asked for, and lnv_canvas_stroke_shape says LNV_ERR_UNSUPPORTED. For a path use
+ * lnv_path_stroke_to_outline (path_ops.h) and fill the result. @stability stable */
 typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
 #define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
 #define LNV_STROKE_INSIDE 1u         /* CSS borders */

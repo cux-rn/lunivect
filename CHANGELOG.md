@@ -45,6 +45,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `lnv_list_view_*`, `lnv_video_view_*` and the other functions for one kind of control return `LNV_ERR_INVALID_ARGUMENT` for a node of a derived class that has only its own state; they wrote into that (KI-2139).
 - `lnv_ui_register_widget`: `min_value` and `max_value` that are both 0 mean "no limits", `default_value.type` 0 is the zero of the type, and `state_align` 0 is enough for every type; a property with the limits 0 and 0 could only be 0, and the other two were errors. Each error has a text now. A class or property whose name a layout cannot use is registered as before, with a warning in the log.
 - `metadata`: `ScrollArea` is the name of a class of the framework now, once `lnv_ui_register_widget_scroll_area` is called. It is in no group, so a class of an application with this name still works.
+- The cursor is that of what is under the pointer when an update ends, or of what holds the pointer: a `cursor` that a widget sets when it hears of a move counts at once, also while a button is held and when the pointer does not move (KI-2203). While text is selected in a `TextArea` or a `RichText`, or the edge of a column, a splitter or a divider is dragged, their cursor stays wherever the pointer goes.
+- `LNV_CURSOR_GRAB` and `LNV_CURSOR_GRABBING`, `LNV_CURSOR_COUNT` is 15: a host of its own can be asked for them, and treats a number that it does not know as `LNV_CURSOR_DEFAULT`.
+- `lnv_node_focus` works at once on a control that has just been enabled or made visible; it needed a frame in between.
 - `metadata`: every node has the property `accessibleHidden` now. A custom widget class that registers this name itself with another type fails to register: rename it.
 - A menu item with a role from `UNDO` to `SELECT_ALL` asks a widget of the application first when that has the focus and an `event` callback of its own: it gets `KEY_DOWN` with `LNV_MOD_PRIMARY` and the letter, and the command runs only if it returns false (RFC-0043 §10.3). Only text controls were asked; on macOS, where the menu takes Command+C, such a widget could not copy at all (KI-2150). The item is still disabled while its command is; if there is no command of that name, it can be chosen now while such a widget has the focus.
 - A property of a custom widget class with `LNV_PROP_AFFECTS_SEMANTICS` tells a screen reader that the value of the widget has changed, as documented; the flag did nothing.
@@ -92,6 +95,15 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - `gpu_gles3.h` embedded context and FBO import API per RFC-0027 (#369).
 - Fixes: X11 GLES3 fallback when `WAYLAND_DISPLAY` is set (#364, KI-1000); prefer `IDENTITY` pre-transform on rotated Android Vulkan surfaces (#368, KI-1001).
 
+### Render2D (RFC-0029 §5, `T6-FX-06`: `in progress`)
+
+- `lnv_canvas_stroke_shape`: rectangles, rounded rectangles, ellipses, arcs, lines, polylines and paths with dashes, a dash offset that can change in every frame at no cost for the geometry, trimming, and any paint. Lines along a path have their exact width; `lnv_canvas_stroke_path` still draws them about one pixel wider (KI-2190). Flat ellipses are right, too; `lnv_canvas_stroke_ellipse` still leaves holes in them (KI-2221).
+- `lnv_canvas_fill_shape`: patterns (an image that repeats), diamond gradients, and a transform of its own for every paint. Gradients of the new functions are dithered. `lnv_canvas_draw_mesh_gradient`: a mesh of 2 x 2 to 8 x 8 colours.
+- `lnv_canvas_draw_border`: a width and a colour for each side.
+- `lnv_canvas_push_blend_layer`: 36 blend modes, with the same result on every backend. `lnv_canvas_push_layer` still has four.
+- `lnv_canvas_push_edge_fade`: content that goes on beyond an edge fades out there.
+- A program that calls none of these does not contain their shaders.
+
 ### Desktop platform integration (`T5-PLAT-01`: `done (CI)`)
 
 - Multi-window metadata and mixed-DPI coordinates (#314); cross-window IME coordination (#316).
@@ -132,12 +144,29 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - A `ScrollArea` has the look of a `ListView` unless a style says something else, its content does not cover the border at a scale of 1.5, and `lnv_scroll_area_bar_width` says how much room a classic scroll bar takes.
   - `lnv_widget_make_text` lays out text in the style of the widget. `lnv_glyph_grid_*` draws lines of a font in which all characters are as wide, for terminals, hex viewers and code: a window of 200 by 60 characters, each in a color of its own, takes about 1.2 ms of CPU time (Core i7-14650HX, Direct3D 11). `lnv_text_cell_width` says how many cells a text takes. Programs that do not call them do not contain them.
   - A value that a property refuses is named in the error, with what is allowed.
+- Content that can be moved and zoomed: canvases, graphs, maps, pictures, timelines (`T5-UI-15`, RFC-0043 §18, `@stability experimental`).
+  - A widget based on `ScrollArea` calls `lnv_scroll_area_set_zoom_content` where it called `lnv_scroll_area_set_content`, and has the wheel, two fingers, the middle button and Space with the left one, scroll bars, animation and four kinds of ends, without code for events. What is under the pointer stays there. With `LNV_ZOOM_LEFT_DRAG` the left button moves it as well, unless `onDragPrepare` or `onDragStart` of something inside wants the drag: a pin on a map. `lnv_scroll_area_zoom_state` says how to draw, exact also at 1e9 at 64 times; `lnv_scroll_area_zoom_by`, `_zoom_to` and `_zoom_to_show` are for keys and buttons.
+  - It takes 24 KB, only in programs that call it. Every program with a UI has become 3.0 to 3.3 KB larger by all of `T5-UI-15`, one with a `ScrollArea` 5.3 KB.
+  - `lnv_text_field_set_selection` and `lnv_text_field_get_selection`; `UINT32_MAX` is the end of the text, in a `TextArea` too.
+  - The token `theme.highContrast` says whether the theme is one of high contrast.
+  - `ui.h` says of every event which way it goes.
+  - `examples/widget-test-host`: any button, keys that are held, moves with Shift, a pinch on a touchpad, and the graphics card for measuring.
+  - The guide has a graph with links, dragging and a selection box, a timeline with a ruler, and what drawing costs.
 - Fixed: content that sticks to its end took back an animation that goes less than a line away from it.
+- Fixed: a node that was being destroyed could be put into another parent by an `onFocusLost` handler, and was gone from there afterwards, while the UI asked for frames for ever. `lnv_node_append`, `lnv_node_insert_before` and `lnv_node_detach` return `LNV_ERR_STALE_HANDLE` for it now (KI-2204).
 
 - Controls to choose dates, colours and fonts (RFC-0041, `lunivect/ui_pickers.h`, `@stability experimental`). They are in none of the `LNV_WIDGETS_*` groups: a program registers those that it uses, and the others are not linked.
   - `Calendar` and `DateTimePicker` for a day, a time or both, written and typed as in the user's region if the program calls `lnv_app_set_date_language`; a program can mark days of a `Calendar` or switch them off (`lnv_calendar_set_day_flags`) (#494).
   - `ColorPicker`, a panel with saturation and brightness, hue, opacity, the hexadecimal text and a row of colours of the program (`lnv_color_picker_set_swatches`); `ColorWell`, a button that opens it (#495).
   - `FontPicker`, the fonts of the computer and of the application, each in its own letters, found by typing a part of the name (#495).
+- Fixed (`ComboBox`, `SpinBox`, `Slider`, `PropertyGrid`, `DateTimePicker`, `ColorPicker`, `FontPicker`):
+  - `SpinBox` requests `LNV_TEXT_INPUT_DECIMAL` text input when focused and turns it off on blur, disable, or destroy so typed digits reach the control on hosts that gate text input (KI-2114).
+  - Destroying `SpinBox`, an editable/filterable `ComboBox`, `DateTimePicker`, or `PropertyGrid` mid-edit no longer commits pending values or emits `onChange`/`onValueCommitted`; a second pointer pressing a dragging `Slider` or `ColorPicker` commits the first drag without dropping the first finger from two-finger gestures (KI-2125 items 1–2, KI-1200, KI-1201).
+  - Editable/filterable `ComboBox` keeps the application's `tabIndex` intact, skips the outer node during Tab traversal (`LNV_UI_NODE_FLAG_NO_TAB`), and forwards `tabIndex` (including `-1`) to its internal text field; `FontPicker` forwards `tabIndex` through its `ComboBox` (KI-2122).
+  - `ComboBox` dropdown width now tracks the box width when opened before first layout or resized while open (KI-2123).
+  - Changing `editable` or `text` inside a `ComboBox` `selectedIndex` change callback (or two-way model `set`) is no longer ignored or clobbered (KI-2001); switching a read-only `ComboBox` with a selected item to `editable = true` syncs that item's text to `text` and any bound model unless `text` was changed after `selectedIndex` (or a `text` binding is pending), in which case `text` wins and `selectedIndex` becomes `-1` if unmatched (KI-2003).
+  - `DateTimePicker` accepts Unicode decimal digits (`Nd`) and case-folded AM/PM initials (KI-2117), and names its popup time field via the new built-in string `LNV_UI_STR_TIME` (`"Time"`, KI-2119 item 1).
+  - `FontPicker` retries failed row `accessibleName` writes and failed language/font relists after out-of-memory, backing off by 0.5 s on persistent OOM so an idle main loop can sleep (KI-2124 item 1).
 
 ### Core
 

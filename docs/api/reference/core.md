@@ -2679,8 +2679,16 @@ Platform so UI does not depend on Platform).
 #define LNV_CURSOR_NOT_ALLOWED 10u
 #define LNV_CURSOR_POINTER 11u   /* the hand over links */
 #define LNV_CURSOR_HIDDEN 12u
-#define LNV_CURSOR_COUNT 13u
 ```
+
+```c
+#define LNV_CURSOR_GRAB 13u      /* an open hand: this can be moved around */
+#define LNV_CURSOR_GRABBING 14u  /* a closed one: it is being moved */
+#define LNV_CURSOR_COUNT 15u     /* a host treats what it does not know as LNV_CURSOR_DEFAULT: there may be more one day */
+```
+
+The system's own on macOS. Windows has none, and SDL does not have those of Linux: there it is the hand over links, and the
+arrows of LNV_CURSOR_MOVE.
 
 #### `LnvWindowHit`
 
@@ -5653,7 +5661,9 @@ Winding fill rule for vector paths and clip masks. @stability stable
 typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
 ```
 
-Stroke alignment for closed shapes (rects, rounded rects, ellipses, paths). @stability stable
+Stroke alignment for closed shapes. The functions of Render2D have it for rects, rounded rects and ellipses: lnv_canvas_stroke_path
+always draws CENTER, whatever is asked for, and lnv_canvas_stroke_shape says LNV_ERR_UNSUPPORTED. For a path use
+lnv_path_stroke_to_outline (path_ops.h) and fill the result. @stability stable
 
 ```c
 #define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
@@ -5713,7 +5723,7 @@ SPDX-License-Identifier: MIT
 #define LNV_PATH_OPS_MAX_VERBS          65536u
 #define LNV_PATH_OPS_MAX_POINTS         262144u
 #define LNV_PATH_OPS_MAX_OUTPUT_POINTS  524288u /* limits output point_count */
-#define LNV_PATH_OPS_MAX_DASHES         64u     /* shared with Render2D §5.2 LnvStrokeExt */
+#define LNV_PATH_OPS_MAX_DASHES         64u     /* shared with Render2D §5.2 LnvCanvasStroke */
 #define LNV_PATH_OPS_MAX_POLY_SIDES     1024u
 #define LNV_PATH_OPS_COORD_LIMIT        1048576.0f /* |x|, |y| <= 2^20; quantized at 1/1024 */
 #define LNV_PATH_OPS_DEFAULT_TOLERANCE  0.25f

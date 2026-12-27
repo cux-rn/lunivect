@@ -1,0 +1,54 @@
+/*
+ * A program that draws with Render2D, but with nothing of RFC-0029 section 5. render2d.unused_styles looks into its link map: the
+ * functions for dashes, patterns, blend modes ... and their shaders must not be in it. With LNV_TEST_USE_ALL_PARTS it uses them,
+ * which proves that the check can see them. Nobody runs these programs.
+ * SPDX-License-Identifier: MIT
+ */
+#include "lunivect/core.h"
+#include "lunivect/gpu.h"
+#include "lunivect/render2d.h"
+
+int main(int argc, char **argv)
+{
+    int r = lnv_version() == 0u;
+    LnvRender2D *r2d = NULL;
+    LnvCanvas *c = NULL;
+    LnvPaint paint = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u));
+    LnvStroke stroke = {0};
+    LnvCanvasLayer layer = lnv_canvas_layer_default();
+    LnvRect rect = lnv_rect(0.0f, 0.0f, 10.0f, 10.0f);
+    LNV_UNUSED(argv);
+    stroke.width = (float)argc;
+    r += (int)lnv_render2d_create(NULL, NULL, &r2d);
+    r += (int)lnv_render2d_begin(r2d, NULL, &c);
+    lnv_canvas_push_layer(c, &layer);
+    lnv_canvas_fill_rect(c, rect, &paint);
+    lnv_canvas_stroke_rounded_rect(c, rect, lnv_corner_radii(2.0f), &stroke, &paint);
+    lnv_canvas_stroke_line(c, lnv_vec2(0.0f, 0.0f), lnv_vec2(10.0f, 10.0f), &stroke, &paint);
+    lnv_canvas_fill_path(c, NULL, LNV_FILL_NONZERO, &paint);
+    lnv_canvas_stroke_path(c, NULL, &stroke, &paint);
+    lnv_canvas_pop(c);
+#if defined(LNV_TEST_USE_ALL_PARTS)
+    {
+        LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
+        LnvCanvasStroke dashed = lnv_canvas_stroke_default(2.0f);
+        LnvCanvasPaint ink = lnv_canvas_paint_from(paint);
+        const LnvColor8 colors[4] = {{0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}, {0u, 0u, 0u, 255u}};
+        const LnvInsets widths = {1.0f, 1.0f, 2.0f, 2.0f};
+        LnvCanvasBorder border = lnv_canvas_border_default(rect, widths, colors[0]);
+        LnvCanvasMeshGradient mesh = lnv_canvas_mesh_gradient_default(rect, 2u, 2u, colors);
+        lnv_canvas_stroke_shape(c, &shape, &dashed, &ink);
+        lnv_canvas_fill_shape(c, &shape, &ink);
+        lnv_canvas_draw_mesh_gradient(c, &mesh);
+        layer.blend = LNV_CANVAS_BLEND_OVERLAY;
+        lnv_canvas_push_blend_layer(c, &layer);
+        lnv_canvas_push_edge_fade(c, rect, border.widths);
+        lnv_canvas_draw_border(c, &border);
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+    }
+#endif
+    r += (int)lnv_render2d_end(r2d, c, NULL);
+    lnv_render2d_destroy(r2d);
+    return r;
+}

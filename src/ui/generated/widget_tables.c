@@ -172,7 +172,7 @@ static const char *const lnv_meta_node_h_align_vals_[] = { "stretch", "start", "
 static const char *const lnv_meta_node_v_align_vals_[] = { "stretch", "start", "center", "end" };
 static const char *const lnv_meta_node_visibility_vals_[] = { "visible", "hidden", "collapsed" };
 static const char *const lnv_meta_node_direction_vals_[] = { "inherit", "ltr", "rtl" };
-static const char *const lnv_meta_node_cursor_vals_[] = { "default", "text", "wait", "crosshair", "progress", "resizeNwse", "resizeNesw", "resizeEw", "resizeNs", "move", "notAllowed", "pointer", "hidden" };
+static const char *const lnv_meta_node_cursor_vals_[] = { "default", "text", "wait", "crosshair", "progress", "resizeNwse", "resizeNesw", "resizeEw", "resizeNs", "move", "notAllowed", "pointer", "hidden", "grab", "grabbing" };
 static const char *const lnv_meta_node_window_chrome_vals_[] = { "none", "caption", "minimize", "maximize", "close" };
 static const char *const lnv_meta_node_accessible_hidden_vals_[] = { "none", "self", "subtree" };
 static const LnvPropertyDesc lnv_meta_node_props_[] = {
@@ -199,7 +199,7 @@ static const LnvPropertyDesc lnv_meta_node_props_[] = {
     { "focusable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "tabIndex", LNV_VALUE_INT32, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, -INFINITY, INFINITY },
     { "focusScope", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
-    { "cursor", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_node_cursor_vals_, 13u, -INFINITY, INFINITY },
+    { "cursor", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_node_cursor_vals_, 15u, -INFINITY, INFINITY },
     { "toolTip", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "windowChrome", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_node_window_chrome_vals_, 5u, -INFINITY, INFINITY },
     { "accessibleName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },

@@ -30,6 +30,7 @@ struct Host {
     double cpu_ms;
     float wheel_unit;
     uint32_t mouse_buttons, mouse_clicks;
+    LnvKey held[8];      /* 0: none */
     char *clipboard;
     LnvSystemCursor cursor;
     bool text_input;
@@ -106,7 +107,7 @@ static LnvTheme *new_theme(Host *h, LnvBuiltinTheme which)
     return theme;
 }
 
-Host *host_open(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme which)
+static Host *open_host(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme which, bool card)
 {
     Host *h = (Host *)allocate(sizeof(Host));
     LnvContextDesc context = lnv_context_desc_default();
@@ -127,7 +128,9 @@ Host *host_open(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme wh
     context.allocator = &h->memory.iface;
     CHECK(h, lnv_context_create(&context, &h->ctx));
 #if !defined(__APPLE__)
-    gpu_desc.flags = LNV_GPU_DEVICE_SOFTWARE;
+    if (!card) gpu_desc.flags = LNV_GPU_DEVICE_SOFTWARE;
+#else
+    LNV_UNUSED(card);
 #endif
     CHECK(h, lnv_gpu_device_create(h->ctx, &gpu_desc, &h->gpu));
     CHECK(h, lnv_text_engine_create(h->ctx, NULL, &h->text));
@@ -165,6 +168,16 @@ Host *host_open(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme wh
     CHECK(h, lnv_ui_register_builtin_widgets(h->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
                                                         LNV_WIDGETS_PRO));
     return h;
+}
+
+Host *host_open(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme)
+{
+    return open_host(width, height, scale, theme, false);
+}
+
+Host *host_open_gpu(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme)
+{
+    return open_host(width, height, scale, theme, true);
 }
 
 void host_close(Host *h)
@@ -291,11 +304,11 @@ static void mouse(Host *h, LnvEventType type, LnvPointerButton button, float x, 
     LnvEvent event;
     memset(&event, 0, sizeof(event));
     if (type == LNV_EVENT_POINTER_DOWN) {
-        h->mouse_buttons = LNV_BUTTON_MASK(button);
+        h->mouse_buttons |= LNV_BUTTON_MASK(button);
         h->mouse_clicks = clicks;
     }
     if (type == LNV_EVENT_POINTER_UP) {
-        h->mouse_buttons = 0u;
+        h->mouse_buttons &= ~LNV_BUTTON_MASK(button);
         clicks = h->mouse_clicks; /* as the systems do it: DOUBLE_CLICK comes when the button goes up */
     }
     event.u.pointer.pointer_type = LNV_POINTER_MOUSE;
@@ -309,7 +322,17 @@ static void mouse(Host *h, LnvEventType type, LnvPointerButton button, float x, 
     push(h, &event, type);
 }
 
-void host_mouse_move(Host *h, float x, float y) { mouse(h, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_NONE, x, y, 0u, 0u); }
+void host_mouse_move(Host *h, float x, float y) { host_mouse_move_with(h, x, y, 0u); }
+
+void host_mouse_move_with(Host *h, float x, float y, LnvKeyMods mods)
+{
+    mouse(h, LNV_EVENT_POINTER_MOVE, LNV_BUTTON_NONE, x, y, 0u, mods);
+}
+
+void host_button(Host *h, LnvPointerButton button, bool down, float x, float y, uint32_t clicks, LnvKeyMods mods)
+{
+    mouse(h, down ? LNV_EVENT_POINTER_DOWN : LNV_EVENT_POINTER_UP, button, x, y, clicks, mods);
+}
 
 void host_mouse_down(Host *h, float x, float y, uint32_t clicks, LnvKeyMods mods)
 {
@@ -358,6 +381,18 @@ void host_wheel(Host *h, float x, float y, float notches, LnvKeyMods mods)
 /* Positive wheel_x scrolls to the right, that is, the content goes to the left. */
 void host_touchpad(Host *h, float x, float y, float dx, float dy) { wheel(h, x, y, -dx, dy, 1.0f, LNV_WHEEL_PRECISE, 0u); }
 
+void host_pinch(Host *h, LnvGesturePhase phase, float x, float y, float scale)
+{
+    LnvEvent event;
+    memset(&event, 0, sizeof(event));
+    event.u.gesture.phase = phase;
+    event.u.gesture.finger_count = 2u;
+    event.u.gesture.center_x = x;
+    event.u.gesture.center_y = y;
+    event.u.gesture.scale = scale;
+    push(h, &event, LNV_EVENT_GESTURE_PINCH);
+}
+
 static void touch(Host *h, LnvEventType type, uint32_t finger, float x, float y)
 {
     LnvEvent event;
@@ -379,17 +414,50 @@ void host_touch_move(Host *h, uint32_t finger, float x, float y) { touch(h, LNV_
 void host_touch_up(Host *h, uint32_t finger, float x, float y) { touch(h, LNV_EVENT_POINTER_UP, finger, x, y); }
 void host_touch_cancel(Host *h, uint32_t finger, float x, float y) { touch(h, LNV_EVENT_POINTER_CANCEL, finger, x, y); }
 
-void host_key(Host *h, LnvKey key, LnvKeyMods mods) { host_key_at(h, key, 0u, mods); }
-
-void host_key_at(Host *h, LnvKey key, uint32_t scancode, LnvKeyMods mods)
+static void press_key(Host *h, LnvEventType type, LnvKey key, uint32_t scancode, bool repeat, LnvKeyMods mods)
 {
     LnvEvent event;
     memset(&event, 0, sizeof(event));
     event.u.key.key = key;
     event.u.key.scancode = scancode;
+    event.u.key.repeat = repeat;
     event.u.key.mods = as_pressed(mods);
-    push(h, &event, LNV_EVENT_KEY_DOWN);
-    push(h, &event, LNV_EVENT_KEY_UP);
+    push(h, &event, type);
+}
+
+void host_key(Host *h, LnvKey key, LnvKeyMods mods) { host_key_at(h, key, 0u, mods); }
+
+void host_key_at(Host *h, LnvKey key, uint32_t scancode, LnvKeyMods mods)
+{
+    press_key(h, LNV_EVENT_KEY_DOWN, key, scancode, false, mods);
+    press_key(h, LNV_EVENT_KEY_UP, key, scancode, false, mods);
+}
+
+/* Where `key` is among those that are held, or where 0 is: the first free place. */
+static uint32_t find_held(const Host *h, LnvKey key)
+{
+    uint32_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(h->held) && h->held[i] != key; ++i) {
+    }
+    return i;
+}
+
+void host_key_down(Host *h, LnvKey key, LnvKeyMods mods)
+{
+    const bool repeat = find_held(h, key) < LNV_ARRAY_COUNT(h->held);
+    if (!repeat) {
+        const uint32_t place = find_held(h, 0u);
+        if (place == LNV_ARRAY_COUNT(h->held)) fail("host_key_down", "more than 8 keys are held", NULL);
+        h->held[place] = key;
+    }
+    press_key(h, LNV_EVENT_KEY_DOWN, key, 0u, repeat, mods);
+}
+
+void host_key_up(Host *h, LnvKey key, LnvKeyMods mods)
+{
+    const uint32_t place = find_held(h, key);
+    if (place < LNV_ARRAY_COUNT(h->held)) h->held[place] = 0u;
+    press_key(h, LNV_EVENT_KEY_UP, key, 0u, false, mods);
 }
 
 void host_type(Host *h, const char *utf8)
@@ -404,7 +472,10 @@ void host_window_focus(Host *h, bool has_focus)
 {
     LnvEvent event;
     memset(&event, 0, sizeof(event));
-    if (!has_focus) h->mouse_buttons = 0u;
+    if (!has_focus) { /* that they are let go is heard by the other window */
+        h->mouse_buttons = 0u;
+        memset(h->held, 0, sizeof(h->held));
+    }
     push(h, &event, has_focus ? LNV_EVENT_WINDOW_FOCUS_GAINED : LNV_EVENT_WINDOW_FOCUS_LOST);
 }
 

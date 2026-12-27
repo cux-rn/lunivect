@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Parts of Core that a program does not use must not be in it (RFC-0039 section 10, T5-PAR-03).
+"""Parts of the library that a program does not use must not be in it (RFC-0039 section 10, T5-PAR-03; RFC-0029 section 5.0).
 
-Reads the link maps of two small programs (tests/unit/unused_parts_main.c): one that uses nothing of these parts, and one
-that uses all of them. The second one proves that the names are found if they are there.
+Reads the link maps of two small programs (tests/unit/unused_parts_main.c for Core, tests/render2d/unused_styles_main.c for
+Render2D): one that uses nothing of these parts, and one that uses all of them. The second one proves that the names are
+found if they are there.
 
-    check_unused_parts.py --unused-map MAP --used-map MAP
+    check_unused_parts.py [--of core|render2d] --unused-map MAP --used-map MAP
 
 SPDX-License-Identifier: MIT
 """
@@ -29,19 +30,33 @@ PARTS = {
     "deleting a folder with all in it": r"\b_?lnv_fs_remove_tree\b",
 }
 
+RENDER2D_PARTS = {
+    "styles of RFC-0029 section 5": r"\b_?lnv_r2d_fx_\w*",
+    "strokes with dashes": r"\b_?lnv_canvas_stroke_shape\b",
+    "fills with patterns": r"\b_?lnv_canvas_fill_shape\b",
+    "mesh gradients": r"\b_?lnv_canvas_draw_mesh_gradient\b",
+    "blend modes with a shader": r"\b_?lnv_canvas_push_blend_layer\b",
+    "borders with four sides": r"\b_?lnv_canvas_draw_border\b",
+    "edges that fade": r"\b_?lnv_canvas_push_edge_fade\b",
+}
+ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS}
+
 
 def in_program(map_text):
-    """The map without the lists of why files were opened and what was thrown away (GNU ld), or of what was stripped (ld64)."""
+    """The map without the lists of why files were opened and what was thrown away (GNU ld), or of what was stripped (ld64), and
+    without the text of strings, which ld64 lists as well: a message may name a function that is not there."""
     text = re.sub(r"\A.*^Memory Configuration$", "", map_text, flags=re.M | re.S)
-    return re.sub(r"^# Dead Stripped Symbols:.*", "", text, flags=re.M | re.S)
+    text = re.sub(r"^# Dead Stripped Symbols:.*", "", text, flags=re.M | re.S)
+    return re.sub(r"^.*\] literal string: .*$", "", text, flags=re.M)
 
 
-def check(unused, used):
+def check(unused, used, parts=None):
+    parts = PARTS if parts is None else parts
     errors = []
     for name, text in (("the program without them", unused), ("the program with them", used)):
         if not re.search(r"\b_?lnv_version\b", text):
             errors.append(f"{name}: lnv_version is not in the map; is this the right file?")
-    for part, pattern in PARTS.items():
+    for part, pattern in parts.items():
         found = re.search(pattern, in_program(unused))
         if found:
             errors.append(f"{part}: '{found.group(0)}' is linked into a program that does not use it")
@@ -52,14 +67,16 @@ def check(unused, used):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--of", choices=sorted(ALL_PARTS), default="core")
     ap.add_argument("--unused-map", type=pathlib.Path, required=True)
     ap.add_argument("--used-map", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
-    errors = check(a.unused_map.read_text(encoding="utf-8", errors="replace"), a.used_map.read_text(encoding="utf-8", errors="replace"))
+    parts = ALL_PARTS[a.of]
+    errors = check(a.unused_map.read_text(encoding="utf-8", errors="replace"), a.used_map.read_text(encoding="utf-8", errors="replace"), parts)
     for e in errors:
         print(f"check_unused_parts: {e}", file=sys.stderr)
     if not errors:
-        print(f"check_unused_parts: {len(PARTS)} parts stay out of a program that does not use them")
+        print(f"check_unused_parts: {len(parts)} parts stay out of a program that does not use them")
     return 1 if errors else 0
 
 

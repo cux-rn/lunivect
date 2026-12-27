@@ -4,10 +4,17 @@
 set(LNV_RENDER2D_SOURCES
     render2d.c
     atlas.c
+    blend.c
+    border.c
     canvas.c
     cube_lut.c
+    edge_fade.c
+    fill.c
     filter.c
-    path.c)
+    fx.c
+    mesh.c
+    path.c
+    stroke.c)
 if(LNV_ENABLE_TEXT)
     list(APPEND LNV_RENDER2D_SOURCES glyph.c)
 endif()

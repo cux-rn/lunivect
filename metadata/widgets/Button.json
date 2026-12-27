@@ -14,7 +14,7 @@
     { "name": "variant", "type": "Enum", "default": "secondary", "values": ["primary", "secondary", "ghost", "danger"], "affects": ["render"], "bindable": true, "doc": "Visual style variant. Mapped by Button to a matching style class (default 'secondary' adds no class); applications should not manually remove variant classes." }
   ],
   "events": [
-    { "name": "onClick", "args": null, "routing": "bubble", "doc": "Raised when the button is activated by pointer or keyboard." }
+    { "name": "onClick", "args": "LnvClickEventArgs", "routing": "bubble", "doc": "Raised when the button is activated by pointer or keyboard." }
   ],
   "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
 }

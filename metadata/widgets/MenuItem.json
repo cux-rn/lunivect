@@ -18,7 +18,7 @@
     { "name": "submenu", "type": "NodeRef", "default": null, "affects": ["measure", "render", "semantics"], "bindable": false, "doc": "Non-owning NodeRef to a detached child Menu opened on hover or activation; destroying the parent Menu or MenuItem does not destroy the submenu node." }
   ],
   "events": [
-    { "name": "onClick", "args": null, "routing": "bubble", "doc": "Raised when a non-submenu MenuItem is activated by pointer or keyboard." }
+    { "name": "onClick", "args": "LnvClickEventArgs", "routing": "bubble", "doc": "Raised when a non-submenu MenuItem is activated by pointer or keyboard." }
   ],
   "states": ["hover", "pressed", "focused", "focusVisible", "selected", "checked", "disabled"]
 }

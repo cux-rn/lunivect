@@ -34,6 +34,10 @@ static struct {
     uint32_t scancode;
     LnvKey key;
     int cancelled;
+    int repeats, ups;           /* of a key */
+    uint32_t buttons;           /* in the last move */
+    LnvKeyMods mods;
+    float pinched;
 } g_seen;
 
 static void on_input(LnvUi *ui, LnvUiEvent *event, void *user)
@@ -45,7 +49,14 @@ static void on_input(LnvUi *ui, LnvUiEvent *event, void *user)
     if (event->type == LNV_UI_EVENT_KEY_DOWN) {
         g_seen.key = event->input->u.key.key;
         g_seen.scancode = event->input->u.key.scancode;
+        if (event->input->u.key.repeat) ++g_seen.repeats;
     }
+    if (event->type == LNV_UI_EVENT_KEY_UP) ++g_seen.ups;
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
+        g_seen.buttons = event->input->u.pointer.buttons;
+        g_seen.mods = event->input->u.pointer.mods;
+    }
+    if (event->type == LNV_UI_EVENT_PINCH) g_seen.pinched = ((const LnvPinchEventArgs *)event->args)->total_scale;
 }
 
 static float scrolled(Host *h, LnvNode view)
@@ -150,6 +161,40 @@ int main(void)
     host_key_at(h, (LnvKey)'&', 30u, 0u);
     host_frame(h, 16u);
     check(g_seen.key == (LnvKey)'&' && g_seen.scancode == 30u, "a key of another keyboard");
+    host_check(h, lnv_node_on(ui, column, LNV_UI_EVENT_KEY_UP, 0u, on_input, NULL, NULL), "onKeyUp");
+    host_check(h, lnv_node_on(ui, column, LNV_UI_EVENT_POINTER_MOVE, LNV_HANDLER_HANDLED_TOO, on_input, NULL, NULL), "onPointerMove");
+    host_check(h, lnv_node_on(ui, column, LNV_UI_EVENT_PINCH, LNV_HANDLER_HANDLED_TOO, on_input, NULL, NULL), "onPinch");
+    g_seen.ups = 0;
+    host_key_down(h, (LnvKey)'q', 0u);
+    host_frame(h, 16u);
+    check(g_seen.key == (LnvKey)'q' && g_seen.repeats == 0 && g_seen.ups == 0, "a key goes down");
+    host_key_down(h, (LnvKey)'q', 0u);
+    host_frame(h, 16u);
+    check(g_seen.repeats == 1 && g_seen.ups == 0, "it is held, and the keyboard repeats it");
+    host_key_up(h, (LnvKey)'q', 0u);
+    host_key_down(h, (LnvKey)'q', 0u);
+    host_key_up(h, (LnvKey)'q', 0u);
+    host_frame(h, 16u);
+    check(g_seen.repeats == 1 && g_seen.ups == 2, "it goes up, and down again");
+    host_button(h, LNV_BUTTON_MIDDLE, true, box.x + 5.0f, box.y + 5.0f, 1u, 0u);
+    host_button(h, LNV_BUTTON_LEFT, true, box.x + 5.0f, box.y + 5.0f, 1u, 0u);
+    host_mouse_move_with(h, box.x + 6.0f, box.y + 5.0f, LNV_MOD_SHIFT);
+    host_frame(h, 16u);
+    check(g_seen.buttons == (LNV_BUTTON_MASK(LNV_BUTTON_MIDDLE) | LNV_BUTTON_MASK(LNV_BUTTON_LEFT)) && g_seen.mods == LNV_MOD_SHIFT,
+          "two buttons are down, and Shift");
+    host_button(h, LNV_BUTTON_LEFT, false, box.x + 6.0f, box.y + 5.0f, 1u, 0u);
+    host_mouse_move(h, box.x + 7.0f, box.y + 5.0f);
+    host_frame(h, 16u);
+    check(g_seen.buttons == LNV_BUTTON_MASK(LNV_BUTTON_MIDDLE) && g_seen.mods == 0u, "and then only one of them");
+    host_button(h, LNV_BUTTON_MIDDLE, false, box.x + 7.0f, box.y + 5.0f, 1u, 0u);
+    host_pinch(h, LNV_GESTURE_BEGIN, box.x + 5.0f, box.y + 5.0f, 1.0f);
+    host_pinch(h, LNV_GESTURE_UPDATE, box.x + 5.0f, box.y + 5.0f, 1.25f);
+    host_pinch(h, LNV_GESTURE_UPDATE, box.x + 5.0f, box.y + 5.0f, 2.0f);
+    host_frame(h, 16u);
+    check(is_about(g_seen.pinched, 2.5f), "two fingers on a touchpad");
+    host_pinch(h, LNV_GESTURE_END, box.x + 5.0f, box.y + 5.0f, 1.0f);
+    host_frame(h, 16u);
+    clicks = 1;
     host_mouse_down(h, box.x + 5.0f, box.y + 5.0f, 1u, 0u);
     host_frame(h, 16u);
     host_window_focus(h, false);

@@ -6961,9 +6961,21 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_CURSOR_COUNT",
+          "name": "LNV_CURSOR_GRAB",
           "header": "lunivect/core/event.h",
           "value": "13u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CURSOR_GRABBING",
+          "header": "lunivect/core/event.h",
+          "value": "14u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CURSOR_COUNT",
+          "header": "lunivect/core/event.h",
+          "value": "15u",
           "stability": "stable"
         },
         {
@@ -15888,6 +15900,42 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_canvas_stroke_shape",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_stroke_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke, const LnvCanvasPaint *paint);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_fill_shape",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shape, const LnvCanvasPaint *paint);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_push_blend_layer",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_border",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *border);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_push_edge_fade",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_mesh_gradient",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_render2d_stats",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);",
@@ -16086,6 +16134,36 @@
           "name": "LnvCanvasSampling",
           "header": "lunivect/render2d.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvCanvasShapeKind",
+          "header": "lunivect/render2d.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvCanvasShape",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasPaint",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasStroke",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasBorder",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasMeshGradient",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvRender2DStats",
@@ -16422,6 +16500,294 @@
           "name": "LNV_CANVAS_SAMPLING_NEAREST",
           "header": "lunivect/render2d.h",
           "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_RECT",
+          "header": "lunivect/render2d.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_ROUNDED_RECT",
+          "header": "lunivect/render2d.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_ELLIPSE",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_ARC",
+          "header": "lunivect/render2d.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_LINE",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_POLYLINE",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_SHAPE_PATH",
+          "header": "lunivect/render2d.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PAINT_DIAMOND_GRADIENT",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PAINT_PATTERN",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_PAINT_NO_DITHER",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_DASHES",
+          "header": "lunivect/render2d.h",
+          "value": "64u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_STROKE_SEGMENTS",
+          "header": "lunivect/render2d.h",
+          "value": "65536u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_STROKE_FIT_DASHES",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_OVERLAY",
+          "header": "lunivect/render2d.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DARKEN",
+          "header": "lunivect/render2d.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LIGHTEN",
+          "header": "lunivect/render2d.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_COLOR_DODGE",
+          "header": "lunivect/render2d.h",
+          "value": "7u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_COLOR_BURN",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_HARD_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "9u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SOFT_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "10u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DIFFERENCE",
+          "header": "lunivect/render2d.h",
+          "value": "11u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_EXCLUSION",
+          "header": "lunivect/render2d.h",
+          "value": "12u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_HUE",
+          "header": "lunivect/render2d.h",
+          "value": "13u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SATURATION",
+          "header": "lunivect/render2d.h",
+          "value": "14u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "15u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LUMINOSITY",
+          "header": "lunivect/render2d.h",
+          "value": "16u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SUBTRACT",
+          "header": "lunivect/render2d.h",
+          "value": "17u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DIVIDE",
+          "header": "lunivect/render2d.h",
+          "value": "18u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LINEAR_BURN",
+          "header": "lunivect/render2d.h",
+          "value": "19u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LINEAR_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "20u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_VIVID_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "21u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_PIN_LIGHT",
+          "header": "lunivect/render2d.h",
+          "value": "22u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_HARD_MIX",
+          "header": "lunivect/render2d.h",
+          "value": "23u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DARKER_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "24u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_LIGHTER_COLOR",
+          "header": "lunivect/render2d.h",
+          "value": "25u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC",
+          "header": "lunivect/render2d.h",
+          "value": "26u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST",
+          "header": "lunivect/render2d.h",
+          "value": "27u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_OVER",
+          "header": "lunivect/render2d.h",
+          "value": "28u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_IN",
+          "header": "lunivect/render2d.h",
+          "value": "29u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_IN",
+          "header": "lunivect/render2d.h",
+          "value": "30u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_OUT",
+          "header": "lunivect/render2d.h",
+          "value": "31u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_OUT",
+          "header": "lunivect/render2d.h",
+          "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_ATOP",
+          "header": "lunivect/render2d.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_DST_ATOP",
+          "header": "lunivect/render2d.h",
+          "value": "34u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_XOR",
+          "header": "lunivect/render2d.h",
+          "value": "35u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_SRC_OVER",
+          "header": "lunivect/render2d.h",
+          "value": "LNV_CANVAS_BLEND_NORMAL",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_BLEND_PLUS",
+          "header": "lunivect/render2d.h",
+          "value": "LNV_CANVAS_BLEND_ADD",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_MESH_SIZE",
+          "header": "lunivect/render2d.h",
+          "value": "8u",
           "stability": "stable"
         },
         {
@@ -19183,6 +19549,36 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_scroll_area_set_zoom_content",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoomContent *content, LnvRect *out_view);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_state",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_state(const LnvUi *ui, LnvNode node, LnvZoomState *io_state);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_by",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_by(LnvUi *ui, LnvNode node, LnvVec2 at, double factor_x, double factor_y, bool animate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_to",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_to(LnvUi *ui, LnvNode node, double x, double y, double zoom_x, double zoom_y, bool animate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_to_show",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_to_show(LnvUi *ui, LnvNode node, double x, double y, double width, double height, bool animate);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_text_engine",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);",
@@ -19438,6 +19834,18 @@
           "name": "lnv_text_area_set_selection",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_field_get_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_field_set_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);",
           "stability": "experimental"
         },
         {
@@ -20795,6 +21203,21 @@
         },
         {
           "name": "LnvScrollState",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvZoomEnds",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvZoomContent",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvZoomState",
           "header": "lunivect/ui_custom.h",
           "stability": "experimental"
         },
@@ -22752,6 +23175,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_TIME",
+          "header": "lunivect/ui.h",
+          "value": "20u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
@@ -22929,6 +23358,84 @@
           "name": "LNV_SCROLL_PART_ID",
           "header": "lunivect/ui_custom.h",
           "value": "0x80000000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_HARD",
+          "header": "lunivect/ui_custom.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_CENTER",
+          "header": "lunivect/ui_custom.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_FREE",
+          "header": "lunivect/ui_custom.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_NONE",
+          "header": "lunivect/ui_custom.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_X",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00000100u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_Y",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00000200u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_STICK_FIT",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00000400u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_WHEEL",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00001000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_CTRL_WHEEL",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00002000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_PINCH",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00004000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_MIDDLE_DRAG",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00008000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_SPACE_DRAG",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00010000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_LEFT_DRAG",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00020000u",
           "stability": "experimental"
         },
         {

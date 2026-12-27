@@ -70,7 +70,8 @@ LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t b
 LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
 
 /**
- * Set the current selection/caret UTF-8 byte range (must lie on valid code-point boundaries).
+ * Set the current selection/caret UTF-8 byte range (must lie on valid code-point boundaries). The caret is at `end_byte`.
+ * UINT32_MAX is the end of the text, so {0, UINT32_MAX} selects all of it.
  * @thread ui-thread
  * @ownership Borrows `ui`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or
@@ -78,6 +79,28 @@ LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, Lnv
  * @stability experimental
  */
 LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
+
+/**
+ * What is selected in a TextField, in bytes of its `text`, also if that is a password; start_byte == end_byte: only the caret.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_range`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also for a node that is no TextField), LNV_ERR_STALE_HANDLE, or
+ *         LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
+
+/**
+ * Select text in a TextField, as lnv_text_area_set_selection does in a TextArea. Whether it has the focus makes no difference:
+ * for a field that is about to be edited call lnv_node_focus as well, before this or after it. What an input method has not
+ * finished yet is dropped.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (beyond the text, within a character, start after end, no TextField),
+ *         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
 
 /**
  * Replace the UTF-8 byte range `range` with `utf8[0..len-1]` as a single undoable edit.

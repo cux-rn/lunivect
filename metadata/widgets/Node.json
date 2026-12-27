@@ -33,7 +33,7 @@
     { "name": "focusable", "type": "Bool", "default": false, "affects": ["semantics"], "bindable": true, "doc": "Whether this node can receive keyboard focus." },
     { "name": "tabIndex", "type": "Int32", "default": 0, "affects": ["semantics"], "bindable": true, "doc": "Tab navigation order within the enclosing focus scope." },
     { "name": "focusScope", "type": "Bool", "default": false, "affects": ["semantics"], "bindable": true, "doc": "Whether this node traps or scopes keyboard focus navigation." },
-    { "name": "cursor", "type": "Enum", "default": "default", "values": ["default", "text", "wait", "crosshair", "progress", "resizeNwse", "resizeNesw", "resizeEw", "resizeNs", "move", "notAllowed", "pointer", "hidden"], "affects": ["render"], "bindable": true, "doc": "System cursor shown while the pointer hovers this node." },
+    { "name": "cursor", "type": "Enum", "default": "default", "values": ["default", "text", "wait", "crosshair", "progress", "resizeNwse", "resizeNesw", "resizeEw", "resizeNs", "move", "notAllowed", "pointer", "hidden", "grab", "grabbing"], "affects": ["render"], "bindable": true, "doc": "System cursor shown while the pointer hovers this node." },
     { "name": "toolTip", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Tooltip text shown on hover when non-empty." },
     { "name": "windowChrome", "type": "Enum", "default": "none", "values": ["none", "caption", "minimize", "maximize", "close"], "affects": ["render"], "bindable": true, "doc": "Custom title-bar hit-test role (RFC-0011 §15.2)." },
     { "name": "accessibleName", "type": "String", "default": "", "affects": ["semantics"], "bindable": true, "doc": "Explicit accessible name overriding the widget's nameFrom property." },

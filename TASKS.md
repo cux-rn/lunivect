@@ -256,6 +256,7 @@
 | T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | done (CI)（Claude，PR #513，2026-12-27，见 `docs/handoff/2026-12-26-T5-UI-12-lnvl-widgets.md`）（1.0 · `Layout`） |
 | T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | done (CI)（Claude，PR #515，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-13-widget-guide.md`；§14.3 的盲测做了：十条要求都做到，查出的缺口在 `T5-UI-14`；换成节点图再测一次，正在做）（1.0 · 文档） |
 | T5-UI-14 | 第二次盲测查出的缺口（`RFC-0043` §17）：`ScrollArea` 认识等高的行，读屏的行由核心做；说停在哪里、转到第 n 行；整像素的内容框；默认样子；滚动条占多宽；排一段文字；等宽字体的格子；SDK 里的链接 | T5-UI-13 | done (CI)（Claude，PR #515，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-14-rows-and-cells.md`；没有在 Android、iOS 和真的读屏软件上测过）（1.0 · 核心 `UI`） |
+| T5-UI-15 | 第三次盲测（节点图）查出的缺口，界面那一半（`RFC-0043` §18）：`ScrollArea` 的内容能平移和缩放；光标马上换（`KI-2203`），抓手；用代码选中 `TextField` 的文字；启用以后马上能得到焦点；事件的路由写在头文件里；高对比度的令牌；测试宿主；指南 | T5-UI-14 | in progress (Claude, 2026-12-27；写完，等审查，见 `docs/handoff/2026-12-27-T5-UI-15-pan-zoom.md`)（1.0 · `UI`） |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（不进 1.0，由软件自己写；合入过的构建骨架和 `CodeEditor` 存储核 2026-12-26 删掉，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`；API 见 `RFC-0023` Revision 6） |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started（不进 1.0，由软件自己写） |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started（不做） |
@@ -303,7 +304,7 @@
 | T6-FX-04a | Render2D 辉光 `LNV_FILTER_BLOOM`，接到控件的 `filter`、布局文件与动画（`RFC-0029` §3.4） | T6-FX-03, T6-FX-10a | done (CI)（Claude，PR #466，2026-12-24；Metal 参考图 PR #472；没有在手机、平板上测速度） |
 | T6-FX-04b | Render2D 帧反馈、网格扭曲、自定义滤镜模式、内置效果与光效预设、UI 子树离屏纹理源（`RFC-0029` §3.5–3.7） | T6-FX-04a, T7-GPU-01 | not started |
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress（Claude；背景滤镜 PR #418 与液态玻璃 PR #425 已合入；自适应着色、背景放大镜、静态背景复用 not started） |
-| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | not started |
+| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | in progress（Claude，2026-12-27；Render2D 部分写完，等审查：`docs/handoff/2026-12-27-T6-FX-06-strokes-fills.md`；控件的 `edgeFade` 属性与 `lnv_scroll_area_push_view` 是随后的 PR） |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
 | T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质（`RFC-0029` §7；`LnvSystemPrefs.reduced_transparency` 移到 `T6-FX-10a`） | T6-RFC-03, T6-FX-05 | not started |
@@ -357,7 +358,7 @@
 | T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
 | T5-PAR-10 | 按语言排序字符串（中文按拼音等），用系统的排序函数：曲库、文件列表、联系人共用；`RFC-0039` 的自然排序只按码位 | — | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042` §7；写完，审查过，macOS CI 和 Android 真机上通过，未在 iOS 上测试；`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`） |
 | T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` 已 Accepted 范围与架构） | T6-R3D-02 | not started（1.0 · `Core` · 精确 API 随 `T6-FX-01`/`02` 文档 PR 定稿） |
-| T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D` · 精确 API 随 `T6-FX-06` 文档 PR 定稿） |
+| T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029`） | T6-PAR-01 | in progress（1.0 · `Render2D` · 就是 `T6-FX-06`，写完，等审查） |
 | T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D`/`Text` · 精确 API 随 `T6-FX-03`/`04`/`07` 文档 PR 定稿） |
 | T6-PAR-04 | 背景滤镜、液态玻璃、透明交换链、平台窗口材质与减少透明偏好（`RFC-0029` + `RFC-0030`） | T6-PAR-03, T7-GPU-01 | not started（1.0 · `Render2D`/`Platform`/`GPU` · 精确 API 随 `T6-FX-05`/`09` 文档 PR 定稿） |
 | T6-PAR-05 | 2D 粒子、3D 图层透视、吸顶、FLIP/退场保留/共享元素/路径运动与减少动画修订（`RFC-0029`） | T6-PAR-03, T6-PAR-04 | not started（1.0 · `Render2D`/`UI`/`Animation` · 精确 API 随 `T6-FX-08`/`10` 文档 PR 定稿） |

@@ -184,6 +184,12 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
         ${_amal_tests}/render2d/test_cube_lut.c
         ${_amal_tests}/render2d/test_render2d.c
         ${_amal_tests}/render2d/test_render2d_filters.c
+        ${_amal_tests}/render2d/test_render2d_blend.c
+        ${_amal_tests}/render2d/test_render2d_edges.c
+        ${_amal_tests}/render2d/test_render2d_fills.c
+        ${_amal_tests}/render2d/test_render2d_mesh.c
+        ${_amal_tests}/render2d/test_render2d_random.c
+        ${_amal_tests}/render2d/test_render2d_strokes.c
         ${_amal_tests}/unit/lnv_test_runner.c)
     target_include_directories(lnv_amal_render2d_tests PRIVATE "${PROJECT_SOURCE_DIR}/include" "${_amal_tests}/unit")
     target_link_libraries(lnv_amal_render2d_tests PRIVATE lnv_amal)
@@ -266,6 +272,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         if(APPLE)
             list(APPEND _amal_full_backends
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_cursor_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_app_menu_cocoa.m"

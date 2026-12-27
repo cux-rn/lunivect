@@ -5198,7 +5198,7 @@ static void test_source_ends_in_another_handler(void)
         b.f.len = 0u;
         LNV_CHECK(!lnv_ui_needs_frame(b.f.ui, &deadline));
         memset(&click, 0, sizeof(click));
-        (void)lnv_uiev_dispatch_internal_(b.f.ui, b.card->node, LNV_UI_EVENT_CLICK, LNV_ROUTING_DIRECT, b.f.now, true,
+        (void)lnv_uiev_dispatch_internal_(b.f.ui, b.card->node, LNV_UI_EVENT_CLICK, LNV_ROUTING_BUBBLE, b.f.now, true,
                                           lnv_vec2(20.0f, 20.0f), NULL, &click);
         DR_EXPECT(&b.f, "click(card) through");
         LNV_CHECK_EQ_U64(o.released, 0u);

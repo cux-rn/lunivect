@@ -711,6 +711,7 @@ void lnv_ui_destroy(LnvUi *ui)
         lnv_uitree_reclaim_rec_(ui, n->self_handle);
     }
 
+    if (ui->zoom != NULL) ui->zoom->hooks->destroy(ui); /* its nodes are gone */
     lnv_uisem_destroy_(ui);
     lnv_uipop_destroy_(ui);
     lnv_uibind_destroy_(ui);
@@ -840,12 +841,21 @@ static LnvResult lnv_ui_update_styles_(LnvUi *ui)
     return LNV_OK;
 }
 
-void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
+void lnv_ui_late_at_(LnvUi *ui, LnvUiLate_ *late, int64_t at_ns)
 {
-    if (late->waits) return;
+    if (late->waits) {
+        if (at_ns <= 0 || (late->at_ns > 0 && at_ns < late->at_ns)) late->at_ns = at_ns;
+        return;
+    }
     late->waits = true;
+    late->at_ns = at_ns;
     late->next = ui->late;
     ui->late = late;
+}
+
+void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
+{
+    lnv_ui_late_at_(ui, late, 0);
 }
 
 bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late)
@@ -866,19 +876,22 @@ void lnv_ui_late_forget_(LnvUi *ui, LnvUiLate_ *late)
     }
     if (*at == late) *at = late->next;
     late->waits = false;
+    late->at_ns = 0;
 }
 
 /* What comes while this runs is for the next time: a model can tell of a change whenever it is asked for a text. */
 static void lnv_ui_run_late_(LnvUi *ui, bool after_bindings)
 {
     LnvUiLate_ **at = &ui->late;
+    const int64_t now = ui->has_frame ? ui->frame.time_ns : 0;
     while (*at != NULL) {
         LnvUiLate_ *l = *at;
-        if (l->after_bindings != after_bindings) {
+        if (l->after_bindings != after_bindings || (l->at_ns > 0 && (!ui->has_frame || l->at_ns > now))) {
             at = &l->next;
             continue;
         }
         *at = l->next;
+        l->at_ns = 0;
         l->next = ui->late_now;
         ui->late_now = l;
     }
@@ -984,7 +997,10 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if (r == LNV_OK) {
         lnv_uisb_step_(ui); /* may start a motion */
         lnv_uiscroll_step_(ui);
+        if (ui->zoom != NULL) ui->zoom->hooks->step(ui);
     }
+
+    if ((ui->tree_dirty & ~(LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS)) != 0u) ui->cursor_stale = true;
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
     if (r == LNV_OK) r = lnv_ui_update_styles_(ui);
@@ -1009,6 +1025,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             }
         }
         if (need_layout) {
+            ui->cursor_stale = true;
             r = lnv_uilay_run_(ui);
             if (r == LNV_OK) {
                 lnv_ui_apply_ime_avoidance_(ui);
@@ -1018,6 +1035,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             float prev_pan_y = ui->ime_pan_y;
             lnv_ui_apply_ime_avoidance_(ui);
             if (ui->ime_pan_y != prev_pan_y) {
+                ui->cursor_stale = true;
                 lnv_uiev_resync_active_ime_rect_(ui);
             }
         }
@@ -1068,6 +1086,9 @@ LnvResult lnv_ui_update(LnvUi *ui)
         lnv_ui_icons_prepare_render_(ui);
     }
 
+    /* 9. The cursor, once everything is where and what it is now: events come only from step 2. */
+    lnv_uiev_refresh_cursor_(ui);
+
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
     if (ui->drag != NULL) ui->drag->hooks->updated(ui);
@@ -1084,9 +1105,16 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || ui->late != NULL || lnv_uibind_needs_frame_(ui) ||
+    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) ||
         lnv_w_list_view_needs_frame_(ui) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
+    }
+    {
+        const LnvUiLate_ *l;
+        for (l = ui->late; l != NULL; l = l->next) {
+            if (l->at_ns <= 0 || (ui->has_frame && l->at_ns <= ui->frame.time_ns)) return true;
+            if (l->at_ns < deadline) deadline = l->at_ns;
+        }
     }
     if (ui->viewport_count > 0u) {
         uint32_t vi;
@@ -1095,6 +1123,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
         }
     }
     if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
+    if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -1125,11 +1154,14 @@ void lnv_ui_invalidate(LnvUi *ui)
 
 void lnv_node_invalidate_render(LnvUi *ui, LnvNode node)
 {
+    const LnvUiClassEntry_ *cls;
     LnvUiNode_ *n;
     if (ui == NULL || node.id == 0u) return;
     if (lnv_ui_enter_(ui, "lnv_node_invalidate_render") != LNV_OK) return;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (cls != NULL && cls->resolved_cb.hit_test != NULL) ui->cursor_stale = true; /* it can have another shape now */
     n->dirty |= (uint16_t)LNV_UI_DIRTY_RENDER;
     ui->tree_dirty |= LNV_UI_DIRTY_RENDER;
 }
@@ -1342,6 +1374,14 @@ static bool lnv_uitree_node_in_secondary_viewport_(const LnvUi *ui, LnvNode node
     return false;
 }
 
+/* A node that can still go somewhere. One that is being destroyed, or is in such a one, still answers while the handlers hear of
+ * that; but it is gone after them, so nobody may keep it, and it stays where it is (KI-2204). */
+static LnvUiNode_ *lnv_uitree_movable_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    return n != NULL && (n->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u ? n : NULL;
+}
+
 /* Validates moving `child` under `parent` before `before` (RFC-0011 §3). Sets `*out_noop` when `before` is
    `child` itself. Used before the move and again after the callbacks that unlinking `child` can run. */
 static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn,
@@ -1354,7 +1394,7 @@ static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode chi
 
     *out_noop = false;
     pn = lnv_ui_get_node_(ui, parent);
-    cn = lnv_ui_get_node_(ui, child);
+    cn = lnv_uitree_movable_(ui, child);
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if ((cn->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: root node cannot be moved", fn);
@@ -1488,7 +1528,7 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
 {
     LnvUiNode_ *pn = lnv_ui_get_node_(ui, parent);
-    LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+    LnvUiNode_ *cn = lnv_uitree_movable_(ui, child);
     uint32_t pdepth, cheight;
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if (cn->parent.id == parent.id) return LNV_OK;
@@ -1519,7 +1559,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
         lnv_uisem_notify_structure_(ui, old_parent);
         ui->callback_depth--;
         pn = lnv_ui_get_node_(ui, parent);
-        cn = lnv_ui_get_node_(ui, child);
+        cn = lnv_uitree_movable_(ui, child);
         if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
         if (cn->parent.id != 0u) return LNV_ERR_PRECONDITION;
         if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) return LNV_ERR_PRECONDITION;
@@ -1635,7 +1675,7 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_node_detach");
     if (r != LNV_OK) return r;
-    n = lnv_ui_get_node_(ui, node);
+    n = lnv_uitree_movable_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_detach: root node cannot be detached");
@@ -1872,6 +1912,7 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Hue",                 /* LNV_UI_STR_HUE */
     "Opacity",             /* LNV_UI_STR_OPACITY */
     "Hex color",           /* LNV_UI_STR_HEX_COLOR */
+    "Time",                /* LNV_UI_STR_TIME */
 };
 
 typedef char lnv_builtin_str_count_check_[

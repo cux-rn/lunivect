@@ -648,6 +648,7 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
     e->u.layer.composite_opacity = composite_opacity;
     e->u.layer.composite_blend = composite_blend;
     e->u.layer.filters = filters;
+    e->u.layer.composite = NULL;
 
     if (!has_box || lx1 <= lx0 || ly1 <= ly0 || composite_opacity <= 0.0f) {
         c->scissor_empty = true;
@@ -873,13 +874,18 @@ void lnv_canvas_push_opacity(LnvCanvas *c, float opacity)
     c->opacity *= opacity;
 }
 
+static void r2d_fail_blend(LnvCanvas *c, const char *fn, LnvCanvasBlend blend)
+{
+    lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: blend mode %u is only for lnv_canvas_push_blend_layer, or unknown", fn,
+                         (unsigned)blend);
+}
+
 void lnv_canvas_push_blend(LnvCanvas *c, LnvCanvasBlend blend)
 {
     LnvR2dStackEntry_ *e;
     if (!r2d_usable(c)) return;
     if (blend >= LNV_R2D_BLEND_COUNT) {
-        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_blend: unknown blend mode %u",
-                             (unsigned)blend);
+        r2d_fail_blend(c, "lnv_canvas_push_blend", blend);
         return;
     }
     e = r2d_push_slot(c, LNV_R2D_STACK_BLEND, "lnv_canvas_push_blend");
@@ -1140,8 +1146,7 @@ void lnv_canvas_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
         return;
     }
     if (layer->blend >= LNV_R2D_BLEND_COUNT) {
-        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_layer: unknown blend mode %u",
-                             (unsigned)layer->blend);
+        r2d_fail_blend(c, "lnv_canvas_push_layer", layer->blend);
         return;
     }
 
@@ -1239,6 +1244,12 @@ void lnv_canvas_pop(LnvCanvas *c)
         float comp_opacity = e->u.layer.composite_opacity;
         LnvCanvasBlend comp_blend = e->u.layer.composite_blend;
 
+        if (e->u.layer.pop != NULL) {
+            c->stack_depth++;   /* it is not over yet */
+            e->u.layer.pop(c);
+            return;
+        }
+
         c->current_pass = e->u.layer.prev_pass;
         c->pass_origin_x = e->u.layer.prev_origin_x;
         c->pass_origin_y = e->u.layer.prev_origin_y;
@@ -1290,6 +1301,10 @@ void lnv_canvas_pop(LnvCanvas *c)
                 enlarge = out.enlarge;
             }
 #endif
+            if (e->u.layer.composite != NULL) {   /* blend.c; nothing drawn in the layer: NULL */
+                if (!c->scissor_empty) e->u.layer.composite(c, e, draw ? cp : NULL, &box, uv);
+                draw = false;
+            }
             if (draw) {
                 float lx0 = (float)(box.x0 - c->pass_origin_x);
                 float ly0 = (float)(box.y0 - c->pass_origin_y);
@@ -2945,7 +2960,7 @@ void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
 
 /* The passes that, one over the other, show what is on the canvas at this point, innermost first: from the
  * current pass outwards to one that is changed as a whole when it is composited, or to the main target. */
-static uint32_t r2d_backdrop_passes(const LnvCanvas *c, uint32_t passes[LNV_CANVAS_MAX_LAYER_DEPTH + 1u])
+uint32_t lnv_r2d_backdrop_passes_(const LnvCanvas *c, uint32_t passes[LNV_CANVAS_MAX_LAYER_DEPTH + 1u])
 {
     uint32_t n = 1u, d = c->stack_depth;
     passes[0] = c->current_pass;
@@ -3045,7 +3060,7 @@ static void r2d_glass_record(LnvCanvas *c, const char *fn, LnvR2dDrawItem_ *item
     LnvResult res;
 
     memset(&out, 0, sizeof(out));
-    pass_count = r2d_backdrop_passes(c, passes);
+    pass_count = lnv_r2d_backdrop_passes_(c, passes);
     main_root = passes[pass_count - 1u] == 0u;
     p = &r->passes[passes[pass_count - 1u]];
     root.x0 = p->origin_x;
@@ -3355,4 +3370,19 @@ void lnv_canvas_draw_glass(LnvCanvas *c, const LnvCanvasGlass *glass)
 #else
     lnv_r2d_canvas_fail_(c, LNV_ERR_UNSUPPORTED, "%s: built without layer filters (LNV_RENDER2D_FILTERS=OFF)", fn);
 #endif
+}
+
+/* ---- For fx.c, stroke.c ---------------------------------------------------------------------- */
+
+bool lnv_r2d_check_paint_(LnvCanvas *c, const LnvPaint *paint, const char *fn) { return r2d_validate_paint(c, paint, fn); }
+
+bool lnv_r2d_check_stroke_(LnvCanvas *c, const LnvStroke *stroke, const char *fn) { return r2d_validate_stroke(c, stroke, fn); }
+
+bool lnv_r2d_check_path_(LnvCanvas *c, const LnvPathData *path, const char *fn) { return r2d_validate_path_arg(c, path, fn); }
+
+LnvCornerRadii lnv_r2d_clamp_radii_(LnvCornerRadii radii, float w, float h) { return r2d_clamp_radii(radii, w, h); }
+
+void lnv_r2d_aa_margin_(const float xform_m[4], float pad_px, float *out_mx, float *out_my)
+{
+    r2d_aa_margin(xform_m, pad_px, out_mx, out_my);
 }
