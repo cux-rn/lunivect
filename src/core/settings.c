@@ -1715,7 +1715,12 @@ LnvResult lnv_settings_set_string_array(LnvSettings *s, LnvSettingsLayer layer, 
     uint32_t i;
     LnvResult r;
 
-    if (s == NULL || layer >= ST_LAYER_COUNT_) return LNV_ERR_INVALID_ARGUMENT;
+    if (s == NULL || layer >= ST_LAYER_COUNT_ || !st_validate_key_(key, NULL)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
     if (count > LNV_SETTINGS_MAX_ARRAY_ITEMS) return LNV_ERR_LIMIT_EXCEEDED;
     if (count > 0u && items == NULL) return LNV_ERR_INVALID_ARGUMENT;
     /* Capture allocator before st_set_entry_ because a listener may destroy s. */

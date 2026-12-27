@@ -3125,6 +3125,102 @@ static void test_settings_migrate_reentrant_load(void)
     files_folder_end(&f);
 }
 
+/* [KI-1211] lnv_settings_set_string_array must check key, owner thread, and destroy_pending
+ * before allocating its temporary array, matching all other lnv_settings_set_* entry points. */
+typedef struct StArrThreadCtx_ {
+    LnvSettings *s;
+    LnvResult res;
+} StArrThreadCtx_;
+
+static void st_arr_wrong_thread_fn_(void *user)
+{
+    static const char *const k_items[] = {"one", "two"};
+    StArrThreadCtx_ *c = (StArrThreadCtx_ *)user;
+    c->res = lnv_settings_set_string_array(c->s, LNV_SETTINGS_LAYER_USER, "k", k_items, 2u);
+}
+
+typedef struct StArrDestroyCtx_ {
+    LnvTrackingAllocator *tr;
+    LnvResult arr_res;
+    LnvResult i64_res;
+    uint64_t alloc_before;
+    uint64_t alloc_after;
+} StArrDestroyCtx_;
+
+static void st_arr_destroy_lis_(LnvSettings *s, const char *key, LnvSettingsLayer eff, void *user)
+{
+    static const char *const k_items[] = {"a"};
+    StArrDestroyCtx_ *c = (StArrDestroyCtx_ *)user;
+    LnvAllocStats st;
+    LNV_UNUSED(key);
+    LNV_UNUSED(eff);
+    lnv_settings_destroy(s);
+    lnv_tracking_allocator_stats(c->tr, &st);
+    c->alloc_before = st.total_count + st.failed_count;
+    lnv_tracking_allocator_fail_after(c->tr, 0);
+    c->arr_res = lnv_settings_set_string_array(s, LNV_SETTINGS_LAYER_USER, "k2", k_items, 1u);
+    c->i64_res = lnv_settings_set_i64(s, LNV_SETTINGS_LAYER_USER, "k2", 1);
+    lnv_tracking_allocator_fail_after(c->tr, -1);
+    lnv_tracking_allocator_stats(c->tr, &st);
+    c->alloc_after = st.total_count + st.failed_count;
+}
+
+static void test_settings_set_string_array_preconditions(void)
+{
+    static const char *const k_items[] = {"alpha", "beta"};
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    LnvTrackingAllocator tr;
+    LnvAllocStats before, after;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvThread *th = NULL;
+    StArrThreadCtx_ tc;
+    StArrDestroyCtx_ dc;
+    LnvSettingsListenerId lid = 0u;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+
+    /* 1. Invalid keys (NULL, empty, invalid UTF-8) fail before any allocation. */
+    lnv_tracking_allocator_stats(&tr, &before);
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    LNV_CHECK_EQ_INT(lnv_settings_set_string_array(s, U, NULL, k_items, 2u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_settings_set_string_array(s, U, "", k_items, 2u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_settings_set_string_array(s, U, "\xFF", k_items, 2u), LNV_ERR_INVALID_ARGUMENT);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK_EQ_U64(after.total_count + after.failed_count, before.total_count + before.failed_count);
+
+    /* 2. Wrong thread fails with LNV_ERR_WRONG_THREAD without touching s->alloc. */
+    lnv_tracking_allocator_stats(&tr, &before);
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    tc.s = s;
+    tc.res = LNV_OK;
+    LNV_REQUIRE(lnv_thread_create(NULL, st_arr_wrong_thread_fn_, &tc, NULL, &th) == LNV_OK);
+    lnv_thread_join(th);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK_EQ_INT(tc.res, LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_U64(after.total_count + after.failed_count, before.total_count + before.failed_count);
+
+    /* 3. destroy_pending fails with LNV_ERR_STALE_HANDLE (same as set_i64) without allocating. */
+    memset(&dc, 0, sizeof(dc));
+    dc.tr = &tr;
+    LNV_CHECK_OK(lnv_settings_add_listener(s, NULL, st_arr_destroy_lis_, &dc, &lid));
+    LNV_CHECK_OK(lnv_settings_set_i64(s, U, "trigger", 1));
+    LNV_CHECK_EQ_INT(dc.i64_res, LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(dc.arr_res, dc.i64_res);
+    LNV_CHECK_EQ_U64(dc.alloc_after, dc.alloc_before);
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK_EQ_U64(after.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
@@ -3141,6 +3237,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.path_too_long", test_settings_path_too_long},
     {"settings.probe_bounded_and_depth_guard", test_settings_probe_bounded_and_depth_guard},
     {"settings.migrate_reentrant_load", test_settings_migrate_reentrant_load},
+    {"settings.set_string_array_preconditions", test_settings_set_string_array_preconditions},
     {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},
     {"settings.corrupt_file_comes_back", test_settings_corrupt_file_comes_back},
 #if defined(_WIN32)
