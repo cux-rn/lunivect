@@ -24,7 +24,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (36 functions, 38 types)
-  - [Module ui](#module-ui) (346 functions, 173 types)
+  - [Module ui](#module-ui) (348 functions, 173 types)
 
 ## Error Codes
 
@@ -2272,6 +2272,8 @@ LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_
 LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset, char *out_buf, size_t buf_cap, size_t *out_written);;
 LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);;
 LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);;
+LNV_API LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);;
+LNV_API LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);;
 LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange range, const char *utf8, size_t len);;
 LNV_API LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line_index);;
 LNV_API LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node);;

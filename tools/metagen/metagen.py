@@ -110,6 +110,13 @@ ROUTING_C = {
     "tunnelBubble": "LNV_ROUTING_TUNNEL_BUBBLE",
 }
 
+# As in the comments of include/lunivect/ui.h (tools/checks/check_repo.py, check 21).
+ROUTING_TEXT = {
+    "direct": "only the node itself",
+    "bubble": "bubbles",
+    "tunnelBubble": "preview, bubbles",
+}
+
 ROLE_C = {
     "generic": "LNV_ROLE_GENERIC",
     "group": "LNV_ROLE_GROUP",
@@ -1454,7 +1461,12 @@ def gen_ui_widgets_h(model):
         "",
     ]
     for name in sorted(ids["events"], key=lambda k: ids["events"][k]):
-        lines.append(f"#define {event_macro_name(name)} {ids['events'][name]}u")
+        ev = model["events"][name]
+        note = ROUTING_TEXT[ev["routing"]]
+        args = sorted({a for a in ev["_args_by_widget"].values() if a})
+        if args:
+            note += "; args: " + " or ".join(args)
+        lines.append(f"#define {event_macro_name(name)} {ids['events'][name]}u /* {note} */")
     if ids["custom_states"]:
         lines += [
             "",

@@ -603,6 +603,12 @@ bool lnv_uiev_dispatch_up_to_(LnvUi *ui, LnvNode target, LnvNode last, LnvUiEven
     LnvNode cur_h = target;
     LnvUiEvent ev;
 
+#if defined(LNV_DEBUG)
+    { /* it goes the way that ui.h and the registry say */
+        const LnvUiEventEntry_ *said = lnv_uireg_event_by_id_(ui, type);
+        LNV_ASSERT(said != NULL && said->routing == routing);
+    }
+#endif
     if (lnv_ui_get_node_(ui, target) == NULL) return false;
     /* Collect target -> ... -> root, then reverse so chain[0] = root, chain[len-1] = target. */
     while (cur_h.id != 0u && len < LNV_UI_MAX_DEPTH + 2u) {

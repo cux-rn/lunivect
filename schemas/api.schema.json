@@ -19453,6 +19453,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_text_field_get_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_field_set_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_text_area_replace_range",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange range, const char *utf8, size_t len);",
