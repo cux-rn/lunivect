@@ -2494,6 +2494,9 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_HEX_COLOR     19u /* "Hex color"  — the text field */
 /* DateTimePicker (RFC-0041): only for screen readers */
 #define LNV_UI_STR_TIME          20u /* "Time"       — the time field in the popup */
+/* Document tabs (RFC-0028 §8.1): appended to accessible description */
+#define LNV_UI_STR_TAB_MODIFIED  21u /* "modified"   — dirty / unsaved tab state */
+#define LNV_UI_STR_TAB_PINNED    22u /* "pinned"     — pinned tab state */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

@@ -232,6 +232,29 @@ void lnv_w_draw_row_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas 
     lnv_canvas_stroke_rounded_rect(canvas, row_rect, radii, &st, &paint);
 }
 
+const char *lnv_w_tab_sem_desc_(const LnvUi *ui, LnvStrBuf *buf, const char *base_desc, bool pinned, bool dirty)
+{
+    const char *parts[3];
+    uint32_t count = 0u, i;
+    if (base_desc != NULL && base_desc[0] != '\0') parts[count++] = base_desc;
+    if (pinned) {
+        const char *s = lnv_ui_get_builtin_str_(ui, LNV_UI_STR_TAB_PINNED);
+        if (s != NULL && s[0] != '\0') parts[count++] = s;
+    }
+    if (dirty) {
+        const char *s = lnv_ui_get_builtin_str_(ui, LNV_UI_STR_TAB_MODIFIED);
+        if (s != NULL && s[0] != '\0') parts[count++] = s;
+    }
+    if (count == 0u) return NULL;
+    if (count == 1u || buf == NULL) return parts[0];
+    lnv_strbuf_clear(buf);
+    for (i = 0u; i < count; ++i) {
+        if (i > 0u && lnv_strbuf_append(buf, LNV_STR(", ")) != LNV_OK) return parts[0];
+        if (lnv_strbuf_append(buf, lnv_str_from_cstr(parts[i])) != LNV_OK) return parts[0];
+    }
+    return lnv_strbuf_cstr(buf);
+}
+
 /* Whether the child gets as large as the room it is given; `align`: its hAlign or vAlign, 0 = stretch. */
 static bool lnv_w_child_fills_(LnvLength size, LnvLength max, uint32_t align, bool center_if_smaller)
 {
@@ -707,6 +730,17 @@ void lnv_w_draw_icon_(LnvCanvas *canvas, const char *name, LnvRect box, LnvColor
         lnv_canvas_fill_ellipse(canvas, lnv_rect(x + s * 0.20f - d * 0.5f, cy - d * 0.5f, d, d), &paint);
         lnv_canvas_fill_ellipse(canvas, lnv_rect(x + s * 0.50f - d * 0.5f, cy - d * 0.5f, d, d), &paint);
         lnv_canvas_fill_ellipse(canvas, lnv_rect(x + s * 0.80f - d * 0.5f, cy - d * 0.5f, d, d), &paint);
+    } else if (strcmp(name, "pin") == 0) {
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + s * 0.30f, y + s * 0.16f),
+                               lnv_vec2(x + s * 0.70f, y + s * 0.16f), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + s * 0.38f, y + s * 0.16f),
+                               lnv_vec2(x + s * 0.34f, y + s * 0.50f), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + s * 0.62f, y + s * 0.16f),
+                               lnv_vec2(x + s * 0.66f, y + s * 0.50f), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + s * 0.22f, y + s * 0.50f),
+                               lnv_vec2(x + s * 0.78f, y + s * 0.50f), &st, &paint);
+        lnv_canvas_stroke_line(canvas, lnv_vec2(x + s * 0.50f, y + s * 0.50f),
+                               lnv_vec2(x + s * 0.50f, y + s * 0.88f), &st, &paint);
     } else if (strcmp(name, "search") == 0) {
         float r = s * 0.28f;
         float cx = x + s * 0.44f;

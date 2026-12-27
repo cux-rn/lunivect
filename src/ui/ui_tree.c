@@ -1948,6 +1948,8 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Opacity",             /* LNV_UI_STR_OPACITY */
     "Hex color",           /* LNV_UI_STR_HEX_COLOR */
     "Time",                /* LNV_UI_STR_TIME */
+    "modified",            /* LNV_UI_STR_TAB_MODIFIED */
+    "pinned",              /* LNV_UI_STR_TAB_PINNED */
 };
 
 typedef char lnv_builtin_str_count_check_[

@@ -31,6 +31,7 @@
 #define LNV_WDS_JSON_WRAPPER_FLOATING_ 4u
 #define LNV_WDS_JSON_MAX_DOM_DEPTH_    (LNV_DOCK_MAX_DEPTH + LNV_WDS_JSON_WRAPPER_FLOATING_)
 #define LNV_WDS_CLOSE_SZ          14.0f
+#define LNV_WDS_DOT_SZ            6.0f
 #define LNV_WDS_TAB_PAD_X         10.0f
 #define LNV_WDS_MIN_TAB_W         56.0f
 #define LNV_WDS_MAX_TAB_W         220.0f
@@ -114,6 +115,7 @@ typedef struct LnvUiDockSpaceState_ {
     int32_t dragging_splitter_node;
     int32_t focused_splitter_node;
     bool drag_ratio_changed;
+    LnvStrBuf sem_desc; /* scratch for composed accessible descriptions ("pinned, modified") */
 } LnvUiDockSpaceState_;
 
 /* ==== Basic Helpers & Property Readers ======================================================= */
@@ -947,6 +949,10 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
             bool is_group_active = (tab_idx == tn->active_tab);
             bool is_dock_active = ((int32_t)p_slot == st->active_panel_slot);
             bool is_hovered = ((int32_t)p_slot == st->hovered_panel_slot);
+            bool is_tab_focused = is_dock_active && st->focused_splitter_node < 0 && (n->states & LNV_STATE_FOCUSED) != 0u;
+            bool show_trail = p->pinned ? (p->tab_rect.w >= LNV_WDS_CLOSE_SZ + 14.0f)
+                                        : (allow_close && p->closable && p->close_rect.w > 0.0f);
+            bool inline_dot = p->dirty && (p->pinned || !allow_close || !p->closable);
             LnvRect tr = lnv_rect(bounds.x + p->tab_rect.x, bounds.y + p->tab_rect.y,
                                   p->tab_rect.w, p->tab_rect.h);
             const char *label = (p->title_len > 0u) ? p->title_utf8 : p->panel_id;
@@ -954,7 +960,10 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
             LnvUiTextParams_ tp;
             LnvMeasureResult tm;
             float text_x, text_w, text_y;
+            float trail_res = show_trail ? (LNV_WDS_CLOSE_SZ + 6.0f) : 0.0f;
+            float dot_res = inline_dot ? (LNV_WDS_DOT_SZ + 5.0f) : 0.0f;
             LnvColor8 tcol = is_group_active ? fg : muted;
+            LnvColor8 dcol = accent;
 
             if (is_group_active) {
                 LnvPaint ap = lnv_paint_solid(bg_active);
@@ -966,6 +975,8 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
             } else if (is_hovered) {
                 LnvPaint hp = lnv_paint_solid(bg_hover);
                 lnv_canvas_fill_rect(canvas, tr, &hp);
+                tcol = lnv_w_on_fill_(ui, n, tcol, bg_hover);
+                dcol = lnv_w_on_fill_(ui, n, dcol, bg_hover);
             }
 
             lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(tr.x + tr.w - 1.0f, tr.y + 4.0f, 1.0f,
@@ -975,24 +986,44 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
             memset(&tp, 0, sizeof(tp));
             tp.text = label;
             tp.text_len = label_len;
-            tp.max_width = fmaxf(8.0f, tr.w - LNV_WDS_TAB_PAD_X * 2.0f - (p->close_rect.w > 0.0f ? (LNV_WDS_CLOSE_SZ + 6.0f) : 0.0f));
+            tp.max_width = fmaxf(8.0f, tr.w - LNV_WDS_TAB_PAD_X * 2.0f - trail_res - dot_res);
             tp.wrap = 0u;
             tp.overflow = 1u;
             tp.max_lines = 1u;
             tm = lnv_w_text_cache_measure_(ui, n, &p->title_tc, &tp);
 
             text_w = tp.max_width;
-            text_x = is_rtl ? (tr.x + (p->close_rect.w > 0.0f ? (LNV_WDS_CLOSE_SZ + 10.0f) : LNV_WDS_TAB_PAD_X))
+            text_x = is_rtl ? (tr.x + (show_trail ? (LNV_WDS_CLOSE_SZ + 10.0f) : LNV_WDS_TAB_PAD_X) + dot_res)
                             : (tr.x + LNV_WDS_TAB_PAD_X);
             text_y = tr.y + (tr.h - tm.size.y) * 0.5f;
             lnv_w_text_cache_draw_(ui, canvas, &p->title_tc, lnv_vec2(text_x, text_y),
                                    lnv_rect(text_x, tr.y, text_w, tr.h), true, tcol);
 
-            if (allow_close && p->closable && !p->pinned && p->close_rect.w > 0.0f) {
+            if (inline_dot) {
+                float drawn_w = fminf(tm.size.x, text_w);
+                float dx = is_rtl ? (text_x - 4.0f - LNV_WDS_DOT_SZ) : (text_x + drawn_w + 4.0f);
+                float dy = tr.y + (tr.h - LNV_WDS_DOT_SZ) * 0.5f;
+                LnvPaint pdot = lnv_paint_solid(dcol);
+                lnv_canvas_fill_ellipse(canvas, lnv_rect(dx, dy, LNV_WDS_DOT_SZ, LNV_WDS_DOT_SZ), &pdot);
+            }
+
+            if (p->pinned && show_trail) {
+                float px = is_rtl ? (tr.x + 5.0f) : (tr.x + tr.w - LNV_WDS_CLOSE_SZ - 5.0f);
+                float py = tr.y + (tr.h - LNV_WDS_CLOSE_SZ) * 0.5f;
+                lnv_ui_icon_draw_(ui, canvas, "pin", lnv_rect(px, py, LNV_WDS_CLOSE_SZ, LNV_WDS_CLOSE_SZ), tcol);
+            } else if (allow_close && p->closable && !p->pinned && p->close_rect.w > 0.0f) {
                 LnvRect cr = lnv_rect(bounds.x + p->close_rect.x, bounds.y + p->close_rect.y,
                                       p->close_rect.w, p->close_rect.h);
-                LnvColor8 ccol = ((int32_t)p_slot == st->hovered_close_slot) ? fg : muted;
-                lnv_ui_icon_draw_(ui, canvas, "close", cr, ccol);
+                if (!p->dirty || is_hovered || is_tab_focused) {
+                    LnvColor8 ccol = ((int32_t)p_slot == st->hovered_close_slot) ? fg : muted;
+                    if (!is_group_active && is_hovered) ccol = lnv_w_on_fill_(ui, n, ccol, bg_hover);
+                    lnv_ui_icon_draw_(ui, canvas, "close", cr, ccol);
+                } else {
+                    float dx = cr.x + (cr.w - LNV_WDS_DOT_SZ) * 0.5f;
+                    float dy = cr.y + (cr.h - LNV_WDS_DOT_SZ) * 0.5f;
+                    LnvPaint pdot = lnv_paint_solid(dcol);
+                    lnv_canvas_fill_ellipse(canvas, lnv_rect(dx, dy, LNV_WDS_DOT_SZ, LNV_WDS_DOT_SZ), &pdot);
+                }
             }
         }
         lnv_canvas_pop(canvas);
@@ -1071,6 +1102,7 @@ static LnvResult lnv_wds_init_(const LnvWidgetSelf *self)
     st->hovered_splitter_node = -1;
     st->dragging_splitter_node = -1;
     st->focused_splitter_node = -1;
+    lnv_strbuf_init(&st->sem_desc, self->ui->alloc);
     return LNV_OK;
 }
 
@@ -1079,6 +1111,7 @@ static void lnv_wds_fini_(const LnvWidgetSelf *self)
     LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
     uint32_t i;
     if (st == NULL) return;
+    lnv_strbuf_destroy(&st->sem_desc);
     /* Note: attached panel content subtrees are reclaimed automatically by lnv_uitree_reclaim_rec_. */
     if (st->panels != NULL) {
         for (i = 0u; i < st->panels_cap; ++i) {
@@ -1114,6 +1147,8 @@ static LnvMeasureResult lnv_wds_measure_(const LnvWidgetSelf *self, LnvConstrain
     float tab_bar_h = 28.0f, splitter_t = 4.0f;
     LnvMeasureResult mr;
     if (n != NULL && st != NULL) {
+        lnv_ui_icon_mark_needed_(self->ui, "close");
+        lnv_ui_icon_mark_needed_(self->ui, "pin");
         tab_bar_h = lnv_wds_float_prop_(self->ui, n, LNV_PROP_TAB_BAR_HEIGHT, 28.0f, 18.0f);
         splitter_t = lnv_wds_float_prop_(self->ui, n, LNV_PROP_SPLITTER_THICKNESS, 4.0f, 2.0f);
         if (st->root_node >= 0) {
@@ -1566,6 +1601,10 @@ static LnvResult lnv_wds_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         }
         io_info->base.role = LNV_ROLE_TAB;
         io_info->base.name = (p->title_len > 0u) ? p->title_utf8 : p->panel_id;
+        {
+            LnvUiDockSpaceState_ *mst = (LnvUiDockSpaceState_ *)self->state;
+            io_info->base.description = lnv_w_tab_sem_desc_(ui, &mst->sem_desc, NULL, p->pinned, p->dirty);
+        }
         io_info->controls = lnv_semantic_id_node(p->content);
         io_info->pos_in_set = pos;
         io_info->set_size = (g != NULL) ? g->panel_count : 1u;

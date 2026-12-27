@@ -3377,6 +3377,13 @@ ColorPicker (RFC-0041): only for screen readers
 DateTimePicker (RFC-0041): only for screen readers
 
 ```c
+#define LNV_UI_STR_TAB_MODIFIED  21u /* "modified"   — dirty / unsaved tab state */
+#define LNV_UI_STR_TAB_PINNED    22u /* "pinned"     — pinned tab state */
+```
+
+Document tabs (RFC-0028 §8.1): appended to accessible description
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
