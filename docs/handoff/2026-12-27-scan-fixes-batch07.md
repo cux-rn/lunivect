@@ -3,14 +3,14 @@
 - 日期：2026-12-27
 - 作者：Neon
 - 分支：`neon/scan-fixes-4`（基线 `origin/main` `a74299161`）
-- 状态：implemented (untested on macOS for Apple `lnv_date_cf_has_`; `KI-1298` 12 小时制 `0:` 项待确认)
+- 状态：implemented (untested on macOS for Apple `lnv_date_cf_has_`)
 
 ## 修复汇总
 
 - **KI-1295**（`8b9d0d0e2`）：`DateTimePicker` 关闭弹出层写入 `open = false` 时若双向绑定模型同步写回 `open = true`，通过 `closing_open` 守卫跳过重入 `lnv_wdtp_open_` 中的 `lnv_wdtp_finish_`，并在写回返回后保留原 `base_has`/`base`/`user_changed`/`replaced` 基线而不提前派发 `onValueCommitted`。用例：`ui.widgets.date.picker_open_kept_by_model`。
 - **KI-1296**（`1b3426e43`）：在 `ui_popup.c` 集中新增 `lnv_uipop_close_disabled_anchors_`（从 `ui_props.c` 的 `LNV_PROP_ENABLED` 修改/清除与 `lnv_uipop_close_hidden_anchors_` 调用），锚点自身或祖先被禁用时立即以 `LNV_POPUP_CLOSE_PROGRAM` 关闭轻退弹出层；关闭时不把焦点恢复到不可交互节点；`ComboBox` 在 `LNV_STATE_DISABLED` 拦截前处理 `FOCUS_LOST`。用例：`ui.popup.disable_closes_open_popups`（覆盖 `DateTimePicker`、`ColorWell`、只读 `ComboBox`、`FontPicker`、`Menu` 按钮的自禁用与祖先禁用）。
 - **KI-1297**（`d7ee36c28`）：`ComboBox` 新增 `source_epoch` 跨 `subscribe`/`unsubscribe` 检测数据源重入切换，`set_items` 退订旧模型外包 `callback_depth` 与延迟销毁冲洗，重入后外层释放临时缓冲或退订新模型并直接返回。用例：`ui.pro.combo_box_unsubscribe_reentry_source_swap`。
-- **KI-1298**（`be57c5711`，部分修复）：`DateTimePicker` 两位年份展开改为不超过今年往后 20 年且不超 `[LNV_DATE_MIN_YEAR, LNV_DATE_MAX_YEAR]` 的最近年份，允许两位 `"00"`，继续拒绝 `"0000"` 与越界年份。用例：`ui.widgets.date.picker_two_digit_year`。**未改部分**：12 小时制 `"0"`/`"00"` 与既有测试 `tests/ui/widgets/test_widgets_date.c:1506`（`{&dw_english, DW_T, "14:30", "0:", "12:[30] PM", "12:30", 1u, 0u}`）直接冲突，保持未动并在交接/报告中待架构确认。
+- **KI-1298**（`be57c5711`）：`DateTimePicker` 两位年份展开改为不超过今年往后 20 年且不超 `[LNV_DATE_MIN_YEAR, LNV_DATE_MAX_YEAR]` 的最近年份，允许两位 `"00"`，继续拒绝 `"0000"` 与越界年份。用例：`ui.widgets.date.picker_two_digit_year`。12 小时制里打 `0` 当作 12 点，是原来就定好的，不改（Claude 定）。
 - **KI-1299**（`83d0fac6e`）：`DateTimePicker`、`ColorWell`、`ComboBox`（含 `FontPicker`）在写完 `LNV_PROP_OPEN` / `open_changed` 后复核 `st->is_open`，若已被模型同步关闭则直接返回，不再发送多余的 `LNV_SEM_STATE_EXPANDED` 或聚焦已脱离弹出层子控件。用例：`ui.widgets.date.picker_open_denied_by_model`、`ui.widgets.color.well_open_denied_by_model`、`ui.widgets.font.open_denied_by_model`、`ui.pro.combo_box_open_denied_by_model`。
 - **KI-1300**（`57c949f26`）：`lnv_platform_date_style` 改用共享 `lnv_locale_tag_ok_` 校验语言标签，非法标签直接返回 `LNV_ERR_INVALID_ARGUMENT` 且不改动输出；Apple `lnv_date_cf_has_` 对 `NULL`/空语言码返回 `false`（未在 macOS 上测试）。用例：`platform.date_style.errors`、`platform.date_style.system`（含 `#if defined(LNV_PLATFORM_APPLE)` 的 `"und"` 检查）。注：`lnv_locale_tag_ok_` 要求首段为 2–8 个字母，故 `"x-private"` 在各平台均直接返回 `LNV_ERR_INVALID_ARGUMENT`。
 - **KI-1301**（`bf1afba21`）：`ComboBox` 在 `LNV_PROP_OPEN = true` 打开失败时把非 stale 错误写入 `self->ui->prop_refused` 令属性回滚。用例：`ui.pro.combo_box_open_prop_refused_on_failure`。
@@ -29,3 +29,7 @@
 - **Linux GCC Release**：33 个非 `ui.drag.` 的 `ui.*` 组 `1357 tests, 0 failed`；`LNV_TEST_DERIVED=1` `435 tests, 0 failed`；`platform.date_style.` `8 tests, 0 failed`；`platform.collate.` `17 tests, 0 failed`；`text.` `51 tests, 0 failed`。
 - **静态 / 单文件合并 / 仓库检查**：全部 18 个改动 `.c` 文件 GCC `-Werror` 语法检查通过；`clangcl-tests.sh` 通过（13 个非 `hb.h`/Android 宏 `.c` 文件）；`gccamal.sh` `rc=0`；`clangamal.sh` 4/4（C/C++17 render2d & full）`rc=0`；`check_abi.py --check` 通过；`known_issues.py check --no-table` 通过（670 条）；`check_registered_tests.py` 通过；`check_repo.py` 通过。
 - **未测项**：macOS / iOS（`KI-1300` 的 Apple `lnv_date_cf_has_` 改动与 `"und"` 用例）、Android 真机、`ui.drag.`。
+
+## 审查时改的（Claude，2026-12-28）
+
+- `KI-1297`：换数据时的计数原来在函数一开始就加一。回调里再换一次、而那次失败时，外层以为已经被换掉，丢下自己的数据就返回，下拉框里什么都没有。现在真正换上的那一刻才加一。用例的 Case E。

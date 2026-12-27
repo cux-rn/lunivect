@@ -117,7 +117,7 @@ struct LnvUiComboBoxState_ {
     bool is_open;
     LnvPropId own_write_prop; /* property this widget is writing right now; consumed before callbacks (KI-2001) */
     uint32_t value_epoch;     /* bumped when external prop_changed alters mode/text/selection */
-    uint32_t source_epoch;    /* bumped on every set_model/set_items entry to detect reentrant swaps */
+    uint32_t source_epoch;    /* counts the lists and models that were put in: a callback may put in another one meanwhile */
 
     /* Cached semantic strings for model-backed values / active descendant items. */
     char *sem_value_buf;
@@ -2728,7 +2728,7 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
-    epoch = ++st->source_epoch;
+    epoch = st->source_epoch;
 
     /* Subscribe to the new model first so failure keeps the old model and selection intact (39#12). */
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
@@ -2759,6 +2759,7 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
             return LNV_OK;
         }
     }
+    epoch = ++st->source_epoch;   /* not before: a call that fails is no reason for another one to give way */
     old_model = st->model;
     old_tok = st->model_sub_token;
     st->model = model;

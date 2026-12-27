@@ -20050,6 +20050,7 @@ typedef struct CbSwapModel_ {
     int32_t reenter_select;
     bool reenter_destroy;
     bool on_subscribe;
+    bool refuse;                  /* the next subscription fails */
 } CbSwapModel_;
 
 static uint32_t cb_swap_count_(const LnvListModel *m)
@@ -20092,6 +20093,10 @@ static LnvResult cb_swap_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *u
     CbSwapModel_ *sm = (CbSwapModel_ *)m;
     LNV_UNUSED(fn);
     LNV_UNUSED(user);
+    if (sm->refuse) {
+        sm->refuse = false;
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
     sm->sub_calls++;
     sm->live_subs++;
     *out_token = (uint64_t)sm->sub_calls;
@@ -20250,6 +20255,45 @@ static void test_pro_combo_box_unsubscribe_reentry_source_swap(void)
         LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "beta") == 0);
         pro_fx_destroy_(&f);
         LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Case E: set_items(3), or set_model(m3), where m1->unsubscribe tries m2, which fails: the outer call goes on. */
+    {
+        int with_model;
+        for (with_model = 0; with_model < 2; ++with_model) {
+            ProFx_ f;
+            LnvNode cb = {0u};
+            CbSwapModel_ m1, m2, m3;
+            LnvSemanticInfo si = lnv_semantic_info_init();
+            LNV_REQUIRE(pro_fx_init_(&f));
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+            pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+            memset(&m1, 0, sizeof(m1));
+            memset(&m2, 0, sizeof(m2));
+            memset(&m3, 0, sizeof(m3));
+            m1.base.vtbl = m2.base.vtbl = m3.base.vtbl = &k_cb_swap_vtbl_;
+            m1.count = m2.count = m3.count = 4u;
+            m1.ui = f.ui;
+            m1.cb = cb;
+            LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m1.base, cb_swap_fmt_, NULL));
+            m1.reenter_model = &m2.base;
+            m1.reenter_fmt = cb_swap_fmt_;
+            m1.reenter_select = -1;
+            m2.refuse = true;
+            if (with_model) LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m3.base, cb_swap_fmt_, NULL));
+            else LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_three, 3u));
+            LNV_CHECK(!m2.refuse);
+            LNV_CHECK_EQ_INT(m1.live_subs, 0);
+            LNV_CHECK_EQ_INT(m2.live_subs, 0);
+            LNV_CHECK_EQ_INT(m3.live_subs, with_model);
+            LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_SELECTED_INDEX, 2));
+            LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &si));
+            LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, with_model ? "M2" : "gamma") == 0);
+            pro_fx_destroy_(&f);
+            LNV_CHECK_EQ_INT(m3.live_subs, 0);
+            LNV_CHECK(f.stats.live_allocs == 0);
+        }
     }
 }
 
