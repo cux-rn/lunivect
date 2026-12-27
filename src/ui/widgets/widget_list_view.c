@@ -2081,15 +2081,16 @@ static void lnv_wlv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     out->overlay = st->sb_overlay;
 }
 
-static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+static void lnv_wlv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over)
 {
-    LnvUi *ui = self->ui;
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)self->state;
+    const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
     LnvColor8 c_sel;
     size_t i;
 
-    if (n == NULL) return;
+    if (over) {
+        if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) lnv_w_draw_focus_ring_(ui, n, canvas, bounds, lnv_w_node_radii_(ui, n));
+        return;
+    }
 
     /* Draw subtle selection highlight behind selected realized rows. */
     c_sel = lnv_w_theme_color_(ui, n, "color.list.selected", lnv_color8(219u, 234u, 254u, 255u));
@@ -2104,27 +2105,24 @@ static void lnv_wlv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         }
     }
 
-    if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {
+    if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u && st->focused_index != LNV_LIST_NO_INDEX) {
         /* Draw per-row focus indicator on the focused realized row (crucial in multiple-selection mode). */
-        if (st->focused_index != LNV_LIST_NO_INDEX) {
-            for (i = 0u; i < st->active.count; ++i) {
-                const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-                if (!a->pending_recycle && a->index == st->focused_index) {
-                    const LnvUiNode_ *in = lnv_ui_get_node_(ui, a->node);
-                    if (in != NULL && in->layout.has_arranged) {
-                        LnvColor8 fc = lnv_w_theme_color_(ui, n, "color.focusRing", lnv_color8(37u, 99u, 235u, 255u));
-                        LnvPaint fp = lnv_paint_solid(fc);
-                        LnvStroke fs;
-                        memset(&fs, 0, sizeof(fs));
-                        fs.width = 1.5f;
-                        fs.align = LNV_STROKE_INSIDE;
-                        lnv_canvas_stroke_rect(canvas, in->layout.bounds, &fs, &fp);
-                    }
-                    break;
+        for (i = 0u; i < st->active.count; ++i) {
+            const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+            if (!a->pending_recycle && a->index == st->focused_index) {
+                const LnvUiNode_ *in = lnv_ui_get_node_(ui, a->node);
+                if (in != NULL && in->layout.has_arranged) {
+                    LnvColor8 fc = lnv_w_theme_color_(ui, n, "color.focusRing", lnv_color8(37u, 99u, 235u, 255u));
+                    LnvPaint fp = lnv_paint_solid(fc);
+                    LnvStroke fs;
+                    memset(&fs, 0, sizeof(fs));
+                    fs.width = 1.5f;
+                    fs.align = LNV_STROKE_INSIDE;
+                    lnv_canvas_stroke_rect(canvas, in->layout.bounds, &fs, &fp);
                 }
+                break;
             }
         }
-        lnv_w_draw_focus_ring_(ui, n, canvas, bounds, lnv_w_node_radii_(ui, n));
     }
 }
 
@@ -2722,7 +2720,7 @@ static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {
     lnv_wlv_fini_,
     lnv_wlv_measure_,
     lnv_wlv_arrange_,
-    lnv_wlv_draw_,
+    NULL,
     lnv_wlv_event_,
     NULL,
     lnv_wlv_prop_changed_,
@@ -2735,7 +2733,8 @@ static const LnvUiCallbacksSem_ lnv_cb_list_view_ = {
 };
 
 static const LnvUiClassHooks_ lnv_hooks_list_view_ = {true, NULL, NULL, NULL, lnv_wlv_scroll_range_, lnv_wlv_scroll_by_,
-                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                       lnv_wlv_scroll_arrived_, lnv_wlv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
+                                                       lnv_wlv_draw_more_};
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)
 {

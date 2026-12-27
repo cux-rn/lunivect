@@ -252,6 +252,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FAMILY 180u /* String · FontPicker */
 #define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
 #define LNV_PROP_TEXT_DRAG 182u /* Bool · TextArea, TextField */
+#define LNV_PROP_EDGE_FADE 183u /* Float · ListView, ScrollArea, ScrollView, TableView, TextArea, TreeView */
 #define LNV_PROP_TAB_VIEW_DIRTY 184u /* Bool · TabView */
 #define LNV_PROP_TAB_VIEW_PINNED 185u /* Bool · TabView */
 #define LNV_PROP_TAB_SWITCH_MODE 186u /* Enum · DockSpace, TabView */

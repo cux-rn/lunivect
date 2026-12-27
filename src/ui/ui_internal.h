@@ -237,6 +237,7 @@ typedef struct LnvUiScrollRange_ {
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
     bool   slants;              /* out: a finger moves it along both axes at the same time */
     bool   no_bounce;           /* out: stop at the ends with no overscroll rubber-banding */
+    bool   from_right;          /* out: x begins at the right edge, `back[0]` is there: a table from right to left */
     double goal[2];
 } LnvUiScrollRange_;
 
@@ -300,6 +301,10 @@ typedef struct LnvUiClassHooks_ {
     /* What text_pending asks about is final now, as if the user had left the widget. `over`: a drag has taken something out of it or put
      * it back; else one starts there. Runs handlers. */
     void (*text_commit)(LnvUi *ui, LnvNode node, bool over);
+    /* What belongs to `draw` but has another place in the order: first with `over` false, below the children and in their clip, so that
+     * the rows fade with what is on them; then with `over` true, above the children and outside of it, for the border. Not called for
+     * a class with a `draw` of its own, which replaces all of it. */
+    void (*draw_more)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -1431,6 +1436,10 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
  * these, or a deep tree would lose the whole frame (KI-2012). */
 void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
+/* borderThickness, and 0 for what is negative. */
+LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n);
+/* Clip the content of `n` to `rect`, with the fade that its edgeFade asks for. Ends with lnv_canvas_pop. */
+void lnv_uidraw_push_view_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect);
 /* `n` with everything in it, at the place that its parent gives it. */
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n);
 
@@ -1646,6 +1655,8 @@ double lnv_uiscroll_max_(double content, double insets, double view);
 double lnv_uiscroll_nearest_(double pos, double top, double bottom, double avail);
 /* The size that a notch of the wheel must not go beyond. */
 LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n);
+/* How far the content fades at each edge now (edgeFade, RFC-0029 §5.4); all 0: not at all. */
+LnvInsets lnv_uiscroll_edge_fade_(const LnvUi *ui, const LnvUiNode_ *n);
 
 /* ui_text_ext.c (RFC-0038 §2.1, §2.2) */
 /* `out` has room for LNV_UI_MAX_FONT_FEATURES. False: not a valid value, and `out` is undefined. */

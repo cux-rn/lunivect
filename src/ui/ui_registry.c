@@ -236,6 +236,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"canReorder", LNV_PROP_CAN_REORDER},
     {"dropPlaces", LNV_PROP_DROP_PLACES},
     {"textDrag", LNV_PROP_TEXT_DRAG},
+    {"edgeFade", LNV_PROP_EDGE_FADE},
     {"date", LNV_PROP_DATE},
     {"firstDayOfWeek", LNV_PROP_FIRST_DAY_OF_WEEK},
     {"maxDate", LNV_PROP_MAX_DATE},

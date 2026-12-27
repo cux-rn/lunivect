@@ -93,6 +93,9 @@ const char *lnv_w_tab_sem_desc_(const LnvUi *ui, LnvStrBuf *buf, const char *bas
 /* Focus ring (drawn on LNV_STATE_FOCUS_VISIBLE; crisp 1.5px single ring, 2.5px in High Contrast). */
 void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
                             LnvCornerRadii radii);
+/* 1px inner border (`color.border`, `radius.sm`) + outer focus ring when `*io_focus_ring_mode != 1u`. */
+void lnv_w_draw_border_and_focus_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
+                                  uint8_t *io_focus_ring_mode);
 
 /* Row-level single focus ring (inside row rect; avoids circling entire data containers). */
 void lnv_w_draw_row_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect row_rect,
