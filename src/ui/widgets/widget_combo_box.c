@@ -1794,35 +1794,57 @@ static LnvResult lnv_wcb_delegate_create_(LnvUi *ui, uint32_t view_type, void *u
         return r;
     }
 
-    rctx = (LnvWcbRowCtx_ *)lnv_alloc(ui->alloc, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
-    if (rctx == NULL) {
-        (void)lnv_node_destroy(ui, panel);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    rctx->ui = ui;
-    rctx->combo_node = ctx->combo_node;
-    rctx->panel_node = panel;
-    rctx->text_node = txt;
-    rctx->src_idx = UINT32_MAX;
-    rctx->vis_row = UINT32_MAX;
+    {
+        size_t i;
+        bool reused = false;
+        rctx = NULL;
+        for (i = 0u; i < st->row_ctxs.count; ++i) { /* reuse slots of rows ListView has destroyed */
+            LnvWcbRowCtx_ *it = *LNV_VEC_AT(&st->row_ctxs, LnvWcbRowCtx_ *, i);
+            if (it != NULL && lnv_ui_get_node_(ui, it->panel_node) == NULL) {
+                rctx = it;
+                reused = true;
+                break;
+            }
+        }
+        if (rctx == NULL) {
+            rctx = (LnvWcbRowCtx_ *)lnv_alloc(ui->alloc, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
+            if (rctx == NULL) {
+                (void)lnv_node_destroy(ui, panel);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            if (lnv_vec_push(&st->row_ctxs, &rctx) != LNV_OK) {
+                lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
+                (void)lnv_node_destroy(ui, panel);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+        }
+        rctx->ui = ui;
+        rctx->combo_node = ctx->combo_node;
+        rctx->panel_node = panel;
+        rctx->text_node = txt;
+        rctx->src_idx = UINT32_MAX;
+        rctx->vis_row = UINT32_MAX;
 
-    if (lnv_vec_push(&st->row_ctxs, &rctx) != LNV_OK) {
-        lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
-        (void)lnv_node_destroy(ui, panel);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_DIRECT,
-                    lnv_wcb_on_row_pointer_down_, rctx, &pressed);
-    if (r == LNV_OK) {
-        lnv_uiev_may_wait_(ui, pressed);
-        r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT,
-                        lnv_wcb_on_row_pointer_enter_, rctx, NULL);
-    }
-    if (r != LNV_OK) {
-        st->row_ctxs.count--;
-        lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
-        (void)lnv_node_destroy(ui, panel);
-        return r;
+        r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_DIRECT,
+                        lnv_wcb_on_row_pointer_down_, rctx, &pressed);
+        if (r == LNV_OK) {
+            lnv_uiev_may_wait_(ui, pressed);
+            r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT,
+                            lnv_wcb_on_row_pointer_enter_, rctx, NULL);
+        }
+        if (r != LNV_OK) {
+            if (reused) {
+                rctx->panel_node.id = 0u;
+                rctx->text_node.id = 0u;
+                rctx->src_idx = UINT32_MAX;
+                rctx->vis_row = UINT32_MAX;
+            } else {
+                st->row_ctxs.count--;
+                lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
+            }
+            (void)lnv_node_destroy(ui, panel);
+            return r;
+        }
     }
     *out_node = panel;
     return LNV_OK;

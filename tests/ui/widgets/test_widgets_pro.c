@@ -20443,6 +20443,49 @@ static void test_pro_combo_box_open_prop_refused_on_failure(void)
     }
 }
 
+/* KI-1306: ComboBox row_ctxs must reuse slots of rows destroyed by ListView instead of growing linearly. */
+static void test_pro_combo_box_row_ctxs_reuse_dead_slots(void)
+{
+    enum { N_ITEMS = 100 };
+    char bufs[N_ITEMS][16];
+    const char *items[N_ITEMS];
+    ProFx_ f;
+    LnvNode cb = {0u};
+    uint32_t i, round;
+    int64_t ts = 1000000LL;
+    uint64_t allocs_after_warmup = 0u;
+
+    for (i = 0u; i < N_ITEMS; ++i) {
+        (void)snprintf(bufs[i], sizeof(bufs[i]), "Item %03u", (unsigned)i);
+        items[i] = bufs[i];
+    }
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, N_ITEMS));
+    /* > 64 visible rows so shrinking to 1 overflows ListView's 64-item recycle pool and destroys surplus rows. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(3200.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    pro_step_frame_(f.ui, 400.0f, 3600.0f, ts);
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    pro_step_frame_(f.ui, 400.0f, 3600.0f, ts += LNV_NS_PER_MS);
+
+    for (round = 0u; round < 10u; ++round) {
+        /* Shrinking maxDropdownHeight (without model reset) hits ListView's 64-item recycle cap and destroys surplus rows. */
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(40.0f)));
+        pro_step_frame_(f.ui, 400.0f, 3600.0f, ts += LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(3200.0f)));
+        pro_step_frame_(f.ui, 400.0f, 3600.0f, ts += LNV_NS_PER_MS);
+        if (round == 1u) {
+            allocs_after_warmup = (uint64_t)f.stats.live_allocs;
+        }
+    }
+
+    LNV_CHECK_EQ_U64((uint64_t)f.stats.live_allocs, allocs_after_warmup);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -20610,5 +20653,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_unsubscribe_reentry_source_swap", test_pro_combo_box_unsubscribe_reentry_source_swap},
     {"ui.pro.combo_box_open_denied_by_model", test_pro_combo_box_open_denied_by_model},
     {"ui.pro.combo_box_open_prop_refused_on_failure", test_pro_combo_box_open_prop_refused_on_failure},
+    {"ui.pro.combo_box_row_ctxs_reuse_dead_slots", test_pro_combo_box_row_ctxs_reuse_dead_slots},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
