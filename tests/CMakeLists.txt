@@ -478,9 +478,10 @@ function(lnv_add_render2d_tests target name suite labels)
         list(APPEND _entries ${name}_backdrop.${suite} ${name}_glass.${suite})
     endif()
     set_tests_properties(${_entries} PROPERTIES TIMEOUT 600 LABELS "${labels}")
-    # A software device never ends with a corner at infinity, if one gets through to it. Usually this takes a second.
+    # A software device never ends with a corner at infinity, if one gets through to it. Usually this takes a second, with ASan and a
+    # software Vulkan ten.
     add_test(NAME ${name}_far_corners.${suite} COMMAND ${target} ${_prefix}.far_corners)
-    set_tests_properties(${name}_far_corners.${suite} PROPERTIES TIMEOUT 20 LABELS "${labels}")
+    set_tests_properties(${name}_far_corners.${suite} PROPERTIES TIMEOUT 60 LABELS "${labels}")
 endfunction()
 
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))

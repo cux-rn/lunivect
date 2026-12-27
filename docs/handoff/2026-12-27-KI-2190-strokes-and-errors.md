@@ -31,13 +31,15 @@
 
 ## 测试
 
-- `render2d.*.errors_*`：21 种画不了的命令、13 种失败的 push、日志、guard 的 10 种情形、300 种渐变、65 536 个点的路径、分块上传。
-- `render2d.*.far_corners`：坐标大到溢出。单独一条 ctest，20 秒超时：以后若放过一个，只有它停住，原因也清楚。
-- `render2d.*.style_curves_*`：对照展开的轮廓，形状、变换、粗细、两端、次序、裁剪。
-- `render2d.*.style_stroke_triangles`：直线的面积、折线和曲线的宽度。
+- `render2d.*.errors_*`：21 种画不了的命令、13 种失败的 push、日志、guard 的 11 种情形、300 种渐变、65 536 个点的路径、分块上传；内存不够时整张画布不画，下一帧恢复。
+- `render2d.*.far_corners`：坐标大到溢出。单独一条 ctest，60 秒超时（本机 ASan 加软件 Vulkan 用 10 秒）：以后若放过一个，只有它停住，原因也清楚。
+- `render2d.*.style_curves_*`：对照展开的轮廓，形状、变换、粗细、两端、次序、裁剪；300 条比画布长得多的随机曲线对照 `lnv_canvas_stroke_path`。这一项找出过一个错误：很急的弯正好落在两个取样点之间时，外侧缺一块，已经改正（`r2d_curves_turn`）。
+- `render2d.*.style_stroke_triangles`：直线的面积、折线和曲线的宽度、过长的尖角。
 - `render2d.*.style_random`、`style_together`：随机画布里加了曲线、旧的路径描边和带错误 pop 的 guard。
 - `ui.effects.draw_errors`：一个控件犯 5 种错，窗口其余部分每个像素不变。
 - 参考图只有 `r2d_v2_*` 变了，都是描边的边缘。
+
+故意改坏 50 处，49 处有测试发现。剩下的一处是分界线偏开的那 0.0137 像素：在试过的显卡和软件设备上，去掉它画面不变，它只是防备别的设备。
 
 ## 没有做的
 
