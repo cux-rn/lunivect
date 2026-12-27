@@ -1160,7 +1160,7 @@ static void run_stroke_many(LnvGpuBackend backend)
     for (i = 0; i <= 6000; ++i) {   /* a spiral */
         double a = i * 0.01, r = 3.0 + i * 0.009;
         m.pts[i] = lnv_vec2((float)(80.0 + r * cos(a)), (float)(60.0 + r * sin(a)));
-        m.verbs[i] = i == 0 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+        m.verbs[i] = (LnvPathVerb)(i == 0 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
     }
     if (sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
         m.count = 1000;
