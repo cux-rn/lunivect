@@ -108,6 +108,7 @@ static LnvResult lnv_mm_clone_level_(LnvContext *ctx, const LnvAllocator *alloc,
                                      uint32_t depth, LnvMenuModelNode_ **out_nodes)
 {
     LnvMenuModelNode_ *dst;
+    size_t bytes = 0u;
     uint32_t i;
     *out_nodes = NULL;
 
@@ -125,11 +126,16 @@ static LnvResult lnv_mm_clone_level_(LnvContext *ctx, const LnvAllocator *alloc,
     if (items == NULL) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_menu_model: NULL items array");
     }
+    if (count > LNV_MENU_MODEL_MAX_ITEMS - vc->total_items ||
+        lnv_mul_overflow_size((size_t)count, sizeof(LnvMenuModelNode_), &bytes)) {
+        return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                "lnv_menu_model: total item count exceeds %u",
+                                (unsigned)LNV_MENU_MODEL_MAX_ITEMS);
+    }
 
-    dst = (LnvMenuModelNode_ *)lnv_alloc(alloc, (size_t)count * sizeof(LnvMenuModelNode_),
-                                         LNV_ALIGNOF(LnvMenuModelNode_));
+    dst = (LnvMenuModelNode_ *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvMenuModelNode_));
     if (dst == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    memset(dst, 0, (size_t)count * sizeof(LnvMenuModelNode_));
+    memset(dst, 0, bytes);
 
     for (i = 0u; i < count; ++i) {
         const LnvMenuModelItem *src = &items[i];

@@ -1673,6 +1673,24 @@ static void test_mb_model_limits(void)
     LNV_CHECK_OK(lnv_menu_model_create(e.ctx, &top, 1u, &m));
     top.child_count = LNV_MENU_MODEL_MAX_ITEMS;
     LNV_CHECK_EQ_INT(lnv_menu_model_set_items(m, &top, 1u), LNV_ERR_LIMIT_EXCEEDED);
+    /* Huge submenu child_count must be rejected before allocating (KI-1280). */
+    {
+        LnvMenuModel *bad = NULL;
+        LnvMenuModelItem huge = mb_sub_("Huge", items, 100000000u);
+        LnvAllocStats st_before, st_after;
+        lnv_tracking_allocator_stats(&e.tr, &st_before);
+        LNV_CHECK_EQ_INT(lnv_menu_model_create(e.ctx, &huge, 1u, &bad), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(bad == NULL);
+        lnv_tracking_allocator_stats(&e.tr, &st_after);
+        LNV_CHECK_EQ_U64(st_after.failed_count, st_before.failed_count);
+        LNV_CHECK(st_after.peak_bytes <= st_before.peak_bytes + 4096u);
+        huge.child_count = UINT32_MAX;
+        LNV_CHECK_EQ_INT(lnv_menu_model_create(e.ctx, &huge, 1u, &bad), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(bad == NULL);
+        lnv_tracking_allocator_stats(&e.tr, &st_after);
+        LNV_CHECK_EQ_U64(st_after.failed_count, st_before.failed_count);
+        LNV_CHECK(st_after.peak_bytes <= st_before.peak_bytes + 4096u);
+    }
     two[0] = mb_sub_("H", NULL, 0u);
     two[0].role = LNV_APP_MENU_ROLE_HELP_MENU;
     two[1] = two[0];
