@@ -857,6 +857,11 @@ static void test_x11_other_library(void)
         LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, NULL, 0u));
         LNV_REQUIRE(g_other_found != NULL);
         (void)u.on_error(g_other_found);                   /* the other library puts back what it found: ours */
+        /* With our trap left chained after hotkeys_set returned, errors on SDL's own display must still forward. */
+        g_x_error = 0;
+        (void)u.map(dpy, 0x1FFFFFFFul);
+        (void)u.sync(dpy, 0);
+        LNV_CHECK_EQ_INT(g_x_error, 3);
     }
     (void)u.on_error(before);
     lnv_platform_window_destroy(window);

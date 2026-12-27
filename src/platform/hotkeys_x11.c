@@ -9,6 +9,8 @@
 #include "hotkeys_internal.h"
 #include "x11_internal.h"
 
+#include "lunivect/core/atomic.h"
+
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
 
 #include <SDL3/SDL.h>
@@ -70,16 +72,37 @@ typedef struct LnvX11Hotkeys_ {
     } grabs[LNV_HOTKEYS_MAX];
 } LnvX11Hotkeys_;
 
-static int lnv_x11_hotkeys_error_;   /* the first error code since it was set to 0 */
-static void *lnv_x11_hotkeys_trap_dpy_;
-static LnvX11ErrorHandlerFn_ lnv_x11_hotkeys_before_;
+static LnvAtomicU32 lnv_x11_hotkeys_error_;     /* the first error code since it was set to 0 */
+static LnvAtomicPtr lnv_x11_hotkeys_trap_dpy_;
+static LnvAtomicU64 lnv_x11_hotkeys_before_;    /* LnvX11ErrorHandlerFn_ encoded via memcpy for strict ISO C */
+
+static LnvX11ErrorHandlerFn_ lnv_x11_hotkeys_load_before_(void)
+{
+    uint64_t raw = lnv_atomic_load_u64(&lnv_x11_hotkeys_before_, LNV_ORDER_ACQUIRE);
+    LnvX11ErrorHandlerFn_ fn = NULL;
+    LNV_STATIC_ASSERT(sizeof(fn) <= sizeof(raw), "X11 error handler pointer fits in uint64_t");
+    memcpy(&fn, &raw, sizeof(fn));
+    return fn;
+}
+
+static void lnv_x11_hotkeys_store_before_(LnvX11ErrorHandlerFn_ fn)
+{
+    uint64_t raw = 0u;
+    memcpy(&raw, &fn, sizeof(fn));
+    lnv_atomic_store_u64(&lnv_x11_hotkeys_before_, raw, LNV_ORDER_RELEASE);
+}
 
 static int lnv_x11_hotkeys_trap_(void *dpy, LnvX11ErrorEvent_ *ev)
 {
     /* There is one handler in a process: this can be the error of another library on its own connection, in another thread. */
-    const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_before_;
-    if (dpy != lnv_x11_hotkeys_trap_dpy_) return before != NULL ? before(dpy, ev) : 0;
-    if (lnv_x11_hotkeys_error_ == 0) lnv_x11_hotkeys_error_ = ev->error_code;
+    const LnvX11ErrorHandlerFn_ before = lnv_x11_hotkeys_load_before_();
+    if (dpy == NULL || dpy != lnv_atomic_load_ptr(&lnv_x11_hotkeys_trap_dpy_, LNV_ORDER_ACQUIRE)) {
+        return before != NULL ? before(dpy, ev) : 0;
+    }
+    {
+        uint32_t zero = 0u;
+        (void)lnv_atomic_cas_u32(&lnv_x11_hotkeys_error_, &zero, (uint32_t)(unsigned char)ev->error_code, LNV_ORDER_ACQ_REL);
+    }
     return 0;
 }
 
@@ -172,17 +195,22 @@ static LnvResult lnv_x11_hotkeys_add_(void *state, uint32_t serial, uint32_t cod
     LnvX11ErrorHandlerFn_ before;
     int error;
     (void)h->api.sync(h->dpy, 0);                          /* errors of others are not ours */
-    lnv_x11_hotkeys_error_ = 0;
-    lnv_x11_hotkeys_trap_dpy_ = h->dpy;
+    lnv_atomic_store_u32(&lnv_x11_hotkeys_error_, 0u, LNV_ORDER_RELAXED);
     before = h->api.set_error_handler(lnv_x11_hotkeys_trap_);
     /* It is there already if another thread has put back what it found while we were here: never call ourselves. */
-    if (before != lnv_x11_hotkeys_trap_) lnv_x11_hotkeys_before_ = before;
+    if (before != lnv_x11_hotkeys_trap_) lnv_x11_hotkeys_store_before_(before);
+    lnv_atomic_store_ptr(&lnv_x11_hotkeys_trap_dpy_, h->dpy, LNV_ORDER_RELEASE);
     lnv_x11_hotkeys_each_(h, code, m, h->num_mask, true);
     (void)h->api.sync(h->dpy, 0);
-    error = lnv_x11_hotkeys_error_;
+    error = (int)lnv_atomic_load_u32(&lnv_x11_hotkeys_error_, LNV_ORDER_ACQUIRE);
     if (error != 0) lnv_x11_hotkeys_each_(h, code, m, h->num_mask, false);   /* all or nothing: with Caps Lock it would work, without it not */
     (void)h->api.sync(h->dpy, 0);
-    (void)h->api.set_error_handler(lnv_x11_hotkeys_before_ != NULL ? lnv_x11_hotkeys_before_ : before);
+    /* Clear trap_dpy before restoring so that if our trap stays chained, every future error forwards to `before`. */
+    lnv_atomic_store_ptr(&lnv_x11_hotkeys_trap_dpy_, NULL, LNV_ORDER_RELEASE);
+    {
+        const LnvX11ErrorHandlerFn_ prev = lnv_x11_hotkeys_load_before_();
+        (void)h->api.set_error_handler(prev != NULL ? prev : before);
+    }
     if (error == LNV_X11_BAD_ACCESS_) return LNV_ERR_ALREADY_EXISTS;
     if (error != 0) {
         LNV_LOG_WARNF(h->p->ctx, "platform", "XGrabKey failed with X11 error %d", error);
