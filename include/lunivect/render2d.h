@@ -1638,7 +1638,7 @@ typedef struct LnvCanvasCurve {
  * lnv_canvas_stroke_path. They are drawn in the order of the array, their ends are cut straight, and those outside of the clip
  * cost next to nothing. The number of colours is not limited.
  * A translucent curve is drawn twice where it crosses itself, and at the inner side of a bend with a radius of less than half
- * its width.
+ * its width. Where a curve turns back by exactly 180 degrees (a cusp), the line ends flat there.
  * A curve with a number that is not finite, or more than 1e9 pixels away, is left out, and the canvas records
  * LNV_ERR_INVALID_ARGUMENT; the others are drawn.
  * @param curves Borrowed for the call; `count` at most LNV_CANVAS_MAX_CURVES (else LNV_ERR_LIMIT_EXCEEDED, and nothing is drawn).

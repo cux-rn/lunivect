@@ -462,7 +462,7 @@ static void er_draw_guard(LnvCanvas *c, int which)
     if (which == 8) er_bad_push(c, 0);
     if (which == 9) for (n = (int)LNV_CANVAS_MAX_STACK_DEPTH - 1, i = 0; i < n; ++i) lnv_canvas_push_opacity(c, 1.0f);
     lnv_canvas_push_guard(c, "Knob");
-    if (which != 8) er_rect(c, -20.0f, er_green);   /* at 10 */
+    if (which < 7 || which > 8) er_rect(c, -20.0f, er_green);   /* at 10 */
     if (which == 0) { lnv_canvas_push_opacity(c, 0.2f); lnv_canvas_push_clip_rect(c, lnv_rect(0.0f, 0.0f, 1.0f, 1.0f)); }
     if (which == 1 || which == 8) { lnv_canvas_pop(c); lnv_canvas_pop(c); lnv_canvas_pop(c); }
     if (which == 2) { lnv_canvas_push_opacity(c, 1.0f); lnv_canvas_pop(c); }
@@ -483,7 +483,10 @@ static void er_draw_guard(LnvCanvas *c, int which)
         for (i = 0; i < 5; ++i) lnv_canvas_pop(c);
         lnv_canvas_push_opacity(c, 1.0f);
         er_rect(c, 0.0f, er_red);
-        for (i = 0; i < 40; ++i) lnv_canvas_pop_guard(c);
+        for (i = 0; i < 40; ++i) {
+            if (i == 25) er_rect(c, -20.0f, er_green);   /* 15 of them had a place, as Knob has: there, it is seen again */
+            lnv_canvas_pop_guard(c);
+        }
     }
     if (which == 10) {   /* the guard has taken none of the places */
         for (i = 0; i < (int)LNV_CANVAS_MAX_STACK_DEPTH - 1; ++i) lnv_canvas_push_opacity(c, 1.0f);

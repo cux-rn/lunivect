@@ -17,7 +17,7 @@ struct CurveVSIn
     float4 p01   : TEXCOORD0;           // pixels of the pass
     float4 p23   : TEXCOORD1;
     float4 ink   : TEXCOORD2;           // colours at the start and at the end (unpack_color), alphas (a0 + 256 a1), width in DIP
-    float4 range : TEXCOORD3;           // the part of the curve
+    float4 range : TEXCOORD3;           // the part of the curve; how far apart the rows are at both ends of it, in the coarser part
 };
 
 struct CurveVSOut
@@ -25,7 +25,7 @@ struct CurveVSOut
     float4 pos      : SV_Position;
     float2 phys_pos : TEXCOORD0;
     nointerpolation float4 from : TEXCOORD1;   // colours at t = 0 and t = 1, premultiplied
-    float3 at       : TEXCOORD2;        // parameter; half of the width in DIP; pieces of the whole curve
+    float4 at       : TEXCOORD2;        // row; half of the width in DIP; rows per parameter; parameter of row 0
     nointerpolation float4 ab : TEXCOORD3;   // the curve is ((a t + b) t + c) t + d; a, b, c in DIP, d in pixels
     nointerpolation float4 cd : TEXCOORD4;
     nointerpolation float4 to : TEXCOORD5;
@@ -81,7 +81,7 @@ CurveVSOut vs_curve(CurveVSIn c, uint vid : SV_VertexID)
     CurveFrame f = curve_at(c, t, m, inv);
     float side = ((vid & 1u) != 0u) ? 1.0 : -1.0;
     // The outer edge of a bend is longer than the curve, and its pieces are further away from it.
-    float dt = (c.range.y - c.range.x) / (float)rows;
+    float dt = (row == 0) ? c.range.z : ((row >= rows) ? c.range.w : (c.range.y - c.range.x) / (float)rows);
     float2 e0 = c.p01.xy - 2.0 * c.p01.zw + c.p23.xy;
     float2 e1 = c.p01.zw - 2.0 * c.p23.xy + c.p23.zw;
     float2 bend = lerp(e0, e1, t);
@@ -95,7 +95,7 @@ CurveVSOut vs_curve(CurveVSIn c, uint vid : SV_VertexID)
     o.phys_pos = p;
     o.from = unpack_color(c.ink.x, alphas & 255) * fx_style[FX_COLOR].a;
     o.to = unpack_color(c.ink.y, alphas >> 8) * fx_style[FX_COLOR].a;
-    o.at = float3(t, 0.5 * c.ink.w, (float)rows / (c.range.y - c.range.x));
+    o.at = float4((float)row, 0.5 * c.ink.w, (float)rows / (c.range.y - c.range.x), c.range.x);
     float2 k = 3.0 * (c.p01.zw - c.p01.xy);
     float2 b = 3.0 * (c.p23.xy - c.p01.zw) - k;
     o.ab = float4(linear_map(inv, c.p23.zw - c.p01.xy - k - b), linear_map(inv, b));
@@ -111,18 +111,25 @@ float4 ps_curve(CurveVSOut i) : SV_Target
     float2 b = i.ab.zw;
     float2 c = i.cd.xy;
     float2 p = linear_map(inv, i.phys_pos - i.cd.zw);
-    float t = i.at.x;
+    float t = i.at.w + i.at.x / i.at.z;
     // From the piece to the place of the curve that is next to the pixel, by Newton's method.
     float far = 1.0 / i.at.z;
-    float first = floor(t * i.at.z);     // the piece that this triangle belongs to
+    float first = floor(i.at.x);        // the piece that this triangle belongs to
+    float rows = fx_style[FX_CURVES_ROWS].x;
+    bool begins = first < 0.5 && i.at.w <= 0.0;
+    bool ends = first > rows - 1.5 && i.at.w + (rows + 0.5) * far > 1.0;
+    // If the place is not in that piece or close to it, another one draws the pixel, see below.
+    float low = begins ? -1.0 : i.at.w + (first - 0.5) * far;
+    float high = ends ? 2.0 : i.at.w + (first + 1.5) * far;
     float2 d;
     float2 q;
-    d = (3.0 * a * t + 2.0 * b) * t + c;
-    q = p - ((a * t + b) * t + c) * t;
-    t += clamp(dot(q, d) / (max(dot(d, d) - dot(q, 6.0 * a * t + 2.0 * b), 0.5 * dot(d, d)) + 1e-12), -far, far);
-    d = (3.0 * a * t + 2.0 * b) * t + c;
-    q = p - ((a * t + b) * t + c) * t;
-    t += clamp(dot(q, d) / (max(dot(d, d) - dot(q, 6.0 * a * t + 2.0 * b), 0.5 * dot(d, d)) + 1e-12), -far, far);
+    [unroll] for (int step = 0; step < 3; ++step)
+    {
+        d = (3.0 * a * t + 2.0 * b) * t + c;
+        q = p - ((a * t + b) * t + c) * t;
+        t += clamp(dot(q, d) / (max(dot(d, d) - dot(q, 6.0 * a * t + 2.0 * b), 0.5 * dot(d, d)) + 1e-12), -far, far);
+        t = clamp(t, low, high);
+    }
     d = (3.0 * a * t + 2.0 * b) * t + c;
     q = p - ((a * t + b) * t + c) * t;
     // A pixel in DIP, measured across the line and along it.
@@ -132,15 +139,24 @@ float4 ps_curve(CurveVSOut i) : SV_Target
     // Thinner than a pixel: a pixel wide, and fainter.
     float cov = saturate(0.5 + max(hw, 0.5) - length(q) / px) * saturate(2.0 * hw);
     // What is next to another piece belongs to that one. Otherwise the inner side of a bend would be drawn twice.
-    float own = t * i.at.z - first;
-    if ((own < -0.25 && first > 0.5) || (own > 1.25 && first < i.at.z - 1.5)) cov = 0.0;
-    // The end that is nearer. At the very end there may be no direction: a control point can lie on it.
-    float2 e = (t < 0.5) ? float2(0.0, 0.0) : (a + b + c);
-    float te = clamp(t, 0.01, 0.99);
-    d = (3.0 * a * te + 2.0 * b) * te + c;
-    d /= max(length(d), 1e-6);
-    px = length(float2(dot(inv.xy, d), dot(inv.zw, d)));
-    float inside = dot(p - e, d) * ((t < 0.5) ? 1.0 : -1.0) / px;
-    if (t < 0.0 || t > 1.0 || length(p - q - e) < 3.0 * px) cov *= saturate(0.5 + inside);
+    float own = (t - i.at.w) * i.at.z - first;
+    if ((own < -0.25 && !begins) || (own > 1.25 && !ends)) cov = 0.0;
+    if (begins || ends)
+    {
+        // The line across the end. At the very end there may be no direction: a control point can lie on it.
+        float2 e = begins ? float2(0.0, 0.0) : (a + b + c);
+        float2 d0 = begins ? c : (3.0 * a + 2.0 * b + c);
+        float te = begins ? 0.001 : 0.999;
+        float2 d1 = (3.0 * a * te + 2.0 * b) * te + c;
+        if (dot(d0, d0) < 1e-4 * dot(d1, d1)) d0 = d1;
+        d0 /= max(length(d0), 1e-6);
+        px = length(float2(dot(inv.xy, d0), dot(inv.zw, d0)));
+        // What is next to a place before the end is not cut: if it is behind that line, the curve has a hook there, or comes back to it.
+        float left = begins ? t : 1.0 - t;
+        if (left < 0.0 || (left * length(d) < 0.5 * px && length(p - q - e) < 0.5 * px))
+        {
+            cov *= saturate(0.5 + dot(p - e, d0) * (begins ? 1.0 : -1.0) / px);
+        }
+    }
     return fx_output(lerp(i.from, i.to, saturate(t)), cov, i.phys_pos, (int)(fx_style[FX_ORIGIN].w + 0.5));
 }

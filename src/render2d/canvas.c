@@ -1938,11 +1938,12 @@ static bool r2d_join_pieces(const LnvMat3 *mp, const LnvStroke *stroke, double p
 {
     double hw = 0.5 * (double)stroke->width, limit = stroke->miter_limit == 0.0f ? 4.0 : (double)stroke->miter_limit;
     double sine = fabs(a->dir[0] * b->dir[1] - a->dir[1] * b->dir[0]), cosine = a->dir[0] * b->dir[0] + a->dir[1] * b->dir[1];
-    double half = sine / (1.0 + cosine), tip = sqrt(1.0 + half * half);   /* tangent, and 1 / cosine, of half of the angle */
+    double back = 1.0 + cosine;   /* 0 for a line that goes back on itself, but for rounding, which can make anything of the next one then */
+    double half = sine / back, tip = sqrt(1.0 + half * half);   /* tangent, and 1 / cosine, of half of the angle */
     double fx = a->dir[0] + b->dir[0], fy = a->dir[1] + b->dir[1];
     double lx, ly, len, x, y;
     R2dCut_ cut;
-    if (!((hw + px) * half <= 0.5 * (a->len < b->len ? a->len : b->len))) return false;
+    if (!(back > 1e-9) || !((hw + px) * half <= 0.5 * (a->len < b->len ? a->len : b->len))) return false;
     if (hw * (tip - 1.0) > 0.05 * px) {   /* a corner, not a bend: the kinds of joins can be told apart */
         if (stroke->join == LNV_STROKE_JOIN_ROUND) {
             a->cap[1] = b->cap[0] = (uint32_t)LNV_STROKE_CAP_ROUND;

@@ -48,8 +48,7 @@
 
 ## 没有做的
 
-- **Metal 的参考图 `tests/golden/ref/metal/r2d_v2_*.png` 还是旧的**，描边变细以后对不上，要从 macOS CI 的制品里取新的。在那之前 macOS 的 `golden.metal.r2d_v2_*` 会失败。
-- 未在 macOS、Android 手机和平板上测试。`render2d.*` 和 `ui.*` 只在 Windows（WARP、本机显卡、本机 GLES3）和 Linux（软件 Vulkan、GLES3，只有 `render2d.*`）上跑过；`ui.drag` 没有跑，它会用到真的拖放。
+- 未在 Android 手机和平板上测试。`render2d.*` 和 `ui.*` 只在 Windows（WARP、本机显卡、本机 GLES3）和 Linux（软件 Vulkan、GLES3，只有 `render2d.*`）上跑过；`ui.drag` 没有跑，它会用到真的拖放。
 - RFC 里的三个性能目标没有达到，实测数字写在 §5.6.3、§5.6.4。
 - 填充路径的渐变偏半个像素，以前就这样：`KI-2192`。
 - `ROUND` 接头的 `lnv_canvas_stroke_polyline` 仍然每段单独画，半透明时接头处叠两次（RFC-0007 §4 写明的画法）。
@@ -59,3 +58,13 @@
 一条线原路折回时，拐角处两条边平行，交点的分母只剩舍入误差，交点落在 1e16 像素以外，画出横穿整个画面的尖刺。x86 上约 6% 的整数坐标会碰到，ARM 少一次舍入，几乎都会；`fuzz.r2d_path.replay` 在 macOS 上因此中断。现在分母不到 1e-9 就当作没有交点（`r2d_stroke_cross`，用例在 `path_tessellation_properties` 第 7 段，改前 6000 条里 385 条不对）。
 
 4 张 Metal 参考图 `r2d_v2_*` 取自 macOS CI，和 D3D11、Vulkan、GLES3 的参考图最多差 2 级。
+
+## 独立审查查出来的三处（2026-12-27）
+
+审查者没有参与编写，补丁和测试是审查者写的，Claude 读过：
+
+- **原路折回的线会丢掉一截**（`r2d_join_pieces`）：和上面是同一类错误。`1 + cosine` 不到 1e-9 就退回三角形。用例 `style_stroke_back`。
+- **`stroke_curves` 的急弯处有洞**（`curves.c`）：以前在 33 个等距的点上找最急的弯，越尖的越容易漏。现在直接求曲线最慢的地方（三次方程的根，最多两处），在那里单独切一段。弯在 DIP 里量。用例 `style_curves_bends`。
+- **变换几近压平时 WARP 卡死**：行列式不到缩放平方的 1e-6 就不画。
+
+不挡合并的登记为 `KI-2232`–`KI-2236`。

@@ -7,6 +7,7 @@
  */
 #include "render2d_internal.h"
 #include "shaders/generated/render2d_curves.h"
+#include <float.h>
 
 /* Rows of the record behind the paint; the same numbers are in the shader. */
 #define R2D_CURVES_M LNV_R2D_FX_PAINT_ROWS
@@ -16,7 +17,10 @@
 #define R2D_CURVES_TOL_PX 2.0f         /* how far the pieces of a ribbon may be from the curve; the shader knows the distance */
 #define R2D_CURVES_TURN 0.75f           /* and how far a piece may turn, in radians */
 #define R2D_CURVES_LONG 64u            /* pieces of the longest ribbon; what needs more is cut into parts */
-#define R2D_CURVES_PARTS 64u           /* of one curve */
+#define R2D_CURVES_PARTS 64u           /* of one curve, or of what is between two of its sharp bends */
+#define R2D_CURVES_CUTS 5u             /* two sharp bends, and what is around them */
+#define R2D_CURVES_CUSP 4e4f           /* what turns faster, in radians for the whole curve, turns at one point: `t` is a float */
+#define R2D_CURVES_FLAT 1e-6f          /* a transform that squeezes one direction so much more than the other leaves nothing to see */
 #define R2D_CURVES_CHUNK 4096u         /* instances in one allocation, at most */
 #define R2D_CURVES_WASTE 4096u         /* vertices that another draw call may cost */
 
@@ -28,7 +32,7 @@ static const uint8_t r2d_curves_steps[10] = {3u, 4u, 6u, 8u, 12u, 16u, 24u, 32u,
 typedef struct R2dCurveInst_ {
     LnvVec2 p[4];
     float ink[4];                      /* the colours, both alphas, width in DIP */
-    float range[4];                    /* parameters at both ends */
+    float range[4];                    /* parameters at both ends; how far apart the rows are there */
 } R2dCurveInst_;
 
 typedef struct R2dCurves_ {
@@ -37,7 +41,7 @@ typedef struct R2dCurves_ {
     LnvR2dShaderRec_ *shader;
     LnvGpuTransient mem;
     uint32_t used, room;               /* of `mem`, in instances */
-    uint32_t left;                     /* curves that are still to come */
+    uint32_t left;                     /* curves that are still to come, and parts of this one */
     /* The draw call that is being put together: the last `count` of `used`. */
     uint32_t count, steps, waste;
     float box[4];
@@ -142,33 +146,97 @@ static float r2d_curves_angle(LnvVec2 a, LnvVec2 b)
     return cosine < 1.0f ? sqrtf(2.0f - 2.0f * cosine) : 0.0f;
 }
 
-/* How fast the curve turns at `t`, in radians for the whole of it; `a`, `b`, `d`: the sides of its control polygon. */
+/* How fast the curve turns at `t`, in radians for the whole of it; `a`, `b`, `d`: the sides of its control polygon. At a cusp: 0. */
 static float r2d_curves_rate(LnvVec2 a, LnvVec2 b, LnvVec2 d, float t)
 {
     float u = 1.0f - t;
     LnvVec2 v = lnv_vec2(u * u * a.x + 2.0f * u * t * b.x + t * t * d.x, u * u * a.y + 2.0f * u * t * b.y + t * t * d.y);
     LnvVec2 e = lnv_vec2(2.0f * (u * (b.x - a.x) + t * (d.x - b.x)), 2.0f * (u * (b.y - a.y) + t * (d.y - b.y)));
-    return fabsf(v.x * e.y - v.y * e.x) / fmaxf(r2d_curves_dot(v, v), 1e-9f);
+    return fabsf(v.x * e.y - v.y * e.x) / fmaxf(r2d_curves_dot(v, v), 1e-10f * r2d_curves_dot(e, e) + FLT_MIN);
 }
 
-/* How far the curve turns, in radians: if all of it turned as fast as its sharpest bend does. */
-static float r2d_curves_turn(const LnvVec2 p[4])
+/* Where the curve is slowest, in order. Its sharp bends are there, and nowhere else. The sharper a bend is, the shorter is the part
+ * of the curve that shows it: it cannot be found by looking at how fast the curve turns in some places. */
+static uint32_t r2d_curves_slowest(LnvVec2 a, LnvVec2 b, LnvVec2 d, float at[2])
 {
+    LnvVec2 e = lnv_vec2(b.x - a.x, b.y - a.y), g = lnv_vec2(d.x - b.x - e.x, d.y - b.y - e.y);   /* v = a + 2 e t + g t t */
+    float k0 = r2d_curves_dot(a, e), k1 = r2d_curves_dot(a, g) + 2.0f * r2d_curves_dot(e, e), k2 = 3.0f * r2d_curves_dot(e, g), k3 = r2d_curves_dot(g, g);
+    float stop[4], root = k2 * k2 - 3.0f * k1 * k3;
+    uint32_t i, n = 0u, stops = 1u;
+    stop[0] = 0.0f;
+    if (root > 0.0f && k3 > 0.0f) {   /* between these places, v * v' / 2 only grows or only falls */
+        float low = (-k2 - sqrtf(root)) / (3.0f * k3), high = (-k2 + sqrtf(root)) / (3.0f * k3);
+        if (low > 0.0f && low < 1.0f) stop[stops++] = low;
+        if (high > 0.0f && high < 1.0f) stop[stops++] = high;
+    }
+    stop[stops] = 1.0f;
+    if (k0 > 0.0f) at[n++] = 0.0f;
+    for (i = 0u; i < stops && n < 2u; ++i) {
+        float lo = stop[i], hi = stop[i + 1u];
+        uint32_t step;
+        if (((k3 * lo + k2) * lo + k1) * lo + k0 > 0.0f || ((k3 * hi + k2) * hi + k1) * hi + k0 <= 0.0f) continue;
+        for (step = 0u; step < 22u; ++step) {
+            float mid = 0.5f * (lo + hi);
+            if (((k3 * mid + k2) * mid + k1) * mid + k0 > 0.0f) hi = mid; else lo = mid;
+        }
+        at[n++] = 0.5f * (lo + hi);
+    }
+    if (n < 2u && k3 + k2 + k1 + k0 <= 0.0f) at[n++] = 1.0f;
+    return n;
+}
+
+/* Cuts the curve so that each bend that needs a ribbon of its own gets one. `p`: in DIP, where the line has the same width everywhere,
+ * also if the transform is skew; `cut`: the parameters, from 0 to 1; `pieces`: how many straight ones each of the parts needs, at
+ * least `length` for the whole curve. Returns the number of parts. */
+static uint32_t r2d_curves_cut(const LnvVec2 p[4], float length, float cut[R2D_CURVES_CUTS + 1u], float pieces[R2D_CURVES_CUTS])
+{
+    const float sharp = R2D_CURVES_TURN * (float)R2D_CURVES_LONG;
     LnvVec2 a = lnv_vec2(p[1].x - p[0].x, p[1].y - p[0].y), b = lnv_vec2(p[2].x - p[1].x, p[2].y - p[1].y), d = lnv_vec2(p[3].x - p[2].x, p[3].y - p[2].y);
-    float corners = r2d_curves_angle(a, b) + r2d_curves_angle(b, d), most = 0.0f, at = 0.0f, step;
-    uint32_t i;
-    if (r2d_curves_dot(a, b) >= 0.0f && r2d_curves_dot(b, d) >= 0.0f && r2d_curves_dot(a, d) >= 0.0f) return corners;
-    for (i = 0u; i <= 32u; ++i) {   /* it goes back at some place, and there is a bend */
-        float t = (float)i / 32.0f, rate = r2d_curves_rate(a, b, d, t);
-        if (rate > most) { most = rate; at = t; }
+    float corners = r2d_curves_angle(a, b) + r2d_curves_angle(b, d), at[2], rate[2];
+    uint32_t i, j, n, count = 0u;
+    cut[0] = 0.0f;
+    cut[1] = 1.0f;
+    pieces[0] = fmaxf(length, corners / R2D_CURVES_TURN);
+    if (r2d_curves_dot(a, b) >= 0.0f && r2d_curves_dot(b, d) >= 0.0f && r2d_curves_dot(a, d) >= 0.0f) return 1u;
+    /* It goes back at some place, and there is a bend. */
+    n = r2d_curves_slowest(a, b, d, at);
+    for (i = 0u; i < n; ++i) {
+        float t = at[i], lo = i > 0u ? 0.5f * (at[i - 1u] + t) : 0.0f, hi = i + 1u < n ? 0.5f * (t + at[i + 1u]) : 1.0f, half;
+        rate[i] = r2d_curves_rate(a, b, d, t);
+        if (t > 0.0f && t < 1.0f) {   /* v and v' are at a right angle there, and v can be 0 */
+            LnvVec2 v = r2d_curves_mix(r2d_curves_mix(a, b, t), r2d_curves_mix(b, d, t), t), e = r2d_curves_mix(lnv_vec2(b.x - a.x, b.y - a.y), lnv_vec2(d.x - b.x, d.y - b.y), t);
+            rate[i] = 2.0f * sqrtf(r2d_curves_dot(e, e) / fmaxf(r2d_curves_dot(v, v), 1e-10f * r2d_curves_dot(e, e) + FLT_MIN));
+        }
+        if (!(rate[i] > sharp)) continue;
+        half = 0.5f * sharp / fminf(rate[i], R2D_CURVES_CUSP);   /* all but a few degrees of the bend */
+        lo = fmaxf(lo, t - half);
+        hi = fminf(hi, t + half);
+        rate[i] = 0.0f;
+        if (lo > cut[count]) {
+            pieces[count++] = 0.0f;
+            cut[count] = lo;
+        }
+        pieces[count++] = (hi - lo) / half * 0.5f * (float)R2D_CURVES_LONG;
+        cut[count] = hi;
     }
-    for (step = 1.0f / 64.0f; step > 1e-3f; step *= 0.5f) {   /* a sharp one can lie between two of these places */
-        float before = r2d_curves_rate(a, b, d, fmaxf(at - step, 0.0f)), after = r2d_curves_rate(a, b, d, fminf(at + step, 1.0f));
-        if (fmaxf(before, after) <= most) continue;
-        most = fmaxf(before, after);
-        at = before > after ? fmaxf(at - step, 0.0f) : fminf(at + step, 1.0f);
+    if (count == 0u || cut[count] < 1.0f) {
+        pieces[count++] = 0.0f;
+        cut[count] = 1.0f;
     }
-    return fmaxf(corners, most);
+    for (i = 0u; i < count; ++i) {
+        float size = cut[i + 1u] - cut[i], most = count > 1u ? 0.0f : corners;
+        if (pieces[i] <= 0.0f) {
+            most = fmaxf(most, fmaxf(r2d_curves_rate(a, b, d, cut[i]), r2d_curves_rate(a, b, d, cut[i + 1u])));
+            for (j = 0u; j < n; ++j) if (at[j] >= cut[i] && at[j] <= cut[i + 1u]) most = fmaxf(most, rate[j]);
+            for (j = 1u; j < 8u; ++j) {   /* what turns slower than that does not need more */
+                float t = (float)j / 8.0f;
+                if (t > cut[i] && t < cut[i + 1u]) most = fmaxf(most, r2d_curves_rate(a, b, d, t));
+            }
+            pieces[i] = fminf(most * size / R2D_CURVES_TURN, 4.0f * (float)R2D_CURVES_LONG);
+        }
+        pieces[i] = fmaxf(pieces[i], length * size);
+    }
+    return count;
 }
 
 static float r2d_curves_rgb(LnvColor8 c)
@@ -210,7 +278,9 @@ void lnv_canvas_stroke_curves(LnvCanvas *c, const LnvCanvasCurve *curves, uint32
     m = lnv_r2d_canvas_phys_transform_(c);
     det = m.m[0] * m.m[4] - m.m[1] * m.m[3];
     scale = hypotf(hypotf(m.m[0], m.m[1]), hypotf(m.m[3], m.m[4]));
-    if (!isfinite(det) || !isfinite(1.0f / det)) return;   /* flat: nothing to see */
+    /* Rounding can leave a little of a determinant that is 0: a picture that is turned by exactly 90 degrees about the y axis. The
+     * ribbons would have corners at infinity. */
+    if (!isfinite(det) || !isfinite(1.0f / det) || !(fabsf(det) > R2D_CURVES_FLAT * scale * scale)) return;
     k.c = c;
     k.used = k.room = k.count = k.waste = k.steps = 0u;
     k.style.rows = R2D_CURVES_ROWS + 1u;
@@ -226,8 +296,8 @@ void lnv_canvas_stroke_curves(LnvCanvas *c, const LnvCanvasCurve *curves, uint32
     for (i = 0u; i < count; ++i) {
         const LnvCanvasCurve *in = &curves[i];
         R2dCurveInst_ out;
-        float box[4], pad, reach, bend, steps;
-        uint32_t parts;
+        float box[4], pad, reach, bend, cut[R2D_CURVES_CUTS + 1u], pieces[R2D_CURVES_CUTS], apart[R2D_CURVES_CUTS];
+        uint32_t cuts, part, parts = 0u, of[R2D_CURVES_CUTS], steps[R2D_CURVES_CUTS];
         k.left = count - i;
         for (n = 0u; n < 4u; ++n) out.p[n] = lnv_mat3_transform_point(m, in->p[n]);
         pad = in->width * scale + 2.0f;
@@ -243,32 +313,41 @@ void lnv_canvas_stroke_curves(LnvCanvas *c, const LnvCanvasCurve *curves, uint32
         out.ink[1] = r2d_curves_rgb(in->to);
         out.ink[2] = (float)((uint32_t)in->from.a | (uint32_t)in->to.a << 8);
         out.ink[3] = in->width;
-        out.range[0] = out.range[2] = out.range[3] = 0.0f;
-        out.range[1] = 1.0f;
         bend = fmaxf(hypotf(out.p[0].x - 2.0f * out.p[1].x + out.p[2].x, out.p[0].y - 2.0f * out.p[1].y + out.p[2].y),
                      hypotf(out.p[1].x - 2.0f * out.p[2].x + out.p[3].x, out.p[1].y - 2.0f * out.p[2].y + out.p[3].y));
-        steps = fmaxf(sqrtf(0.75f * bend / R2D_CURVES_TOL_PX), fminf(r2d_curves_turn(out.p) / R2D_CURVES_TURN, 4.0f * (float)R2D_CURVES_LONG));
-        parts = 1u;
-        if (steps > (float)R2D_CURVES_LONG) {
-            steps = fminf(ceilf(steps / (float)R2D_CURVES_LONG), (float)R2D_CURVES_PARTS);
-            parts = (uint32_t)steps <= spare ? (uint32_t)steps : 1u;
-            steps = (float)R2D_CURVES_LONG;
-            spare -= parts > 1u ? parts : 0u;
+        cuts = r2d_curves_cut(in->p, sqrtf(0.75f * bend / R2D_CURVES_TOL_PX), cut, pieces);
+        for (n = 0u; n < cuts; ++n) {
+            of[n] = (uint32_t)fminf(ceilf(fmaxf(pieces[n] / (float)R2D_CURVES_LONG, 1.0f)), (float)R2D_CURVES_PARTS);
+            parts += of[n];
         }
-        steps = (float)r2d_curves_class(steps);
-        for (n = 0u; n < parts; ++n) {
-            if (parts > 1u) {
-                LnvVec2 q[4];
-                float a = (float)n / (float)parts, b = (float)(n + 1u) / (float)parts;
-                q[0] = r2d_curves_blossom(out.p, a, a, a);
-                q[1] = r2d_curves_blossom(out.p, a, a, b);
-                q[2] = r2d_curves_blossom(out.p, a, b, b);
-                q[3] = r2d_curves_blossom(out.p, b, b, b);
-                if (!r2d_curves_box(c, q, pad, box)) continue;
-                out.range[0] = a;
-                out.range[1] = b;
+        if (parts - 1u > spare) {
+            pieces[0] = (float)R2D_CURVES_LONG;
+            cut[1] = 1.0f;
+            cuts = parts = of[0] = 1u;
+        }
+        spare -= parts - 1u;
+        k.left += parts - 1u;
+        for (n = 0u; n < cuts; ++n) {
+            steps[n] = r2d_curves_class(pieces[n] / (float)of[n]);
+            apart[n] = (cut[n + 1u] - cut[n]) / (float)(of[n] * steps[n]);
+        }
+        for (n = 0u; n < cuts; ++n) {
+            float last = cut[n];
+            for (part = 1u; part <= of[n]; ++part) {
+                out.range[0] = last;
+                out.range[1] = last = part == of[n] ? cut[n + 1u] : cut[n] + (cut[n + 1u] - cut[n]) * (float)part / (float)of[n];
+                out.range[2] = part == 1u && n > 0u ? fmaxf(apart[n - 1u], apart[n]) : apart[n];   /* the same on both sides of a cut */
+                out.range[3] = part == of[n] && n + 1u < cuts ? fmaxf(apart[n], apart[n + 1u]) : apart[n];
+                if (parts > 1u) {
+                    LnvVec2 q[4];
+                    q[0] = r2d_curves_blossom(out.p, out.range[0], out.range[0], out.range[0]);
+                    q[1] = r2d_curves_blossom(out.p, out.range[0], out.range[0], last);
+                    q[2] = r2d_curves_blossom(out.p, out.range[0], last, last);
+                    q[3] = r2d_curves_blossom(out.p, last, last, last);
+                    if (!r2d_curves_box(c, q, pad, box)) continue;
+                }
+                if (!r2d_curves_emit(&k, &out, steps[n], box)) return;
             }
-            if (!r2d_curves_emit(&k, &out, (uint32_t)steps, box)) return;
         }
     }
     r2d_curves_flush(&k);
