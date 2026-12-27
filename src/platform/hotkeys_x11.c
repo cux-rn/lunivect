@@ -283,6 +283,10 @@ static bool lnv_x11_hotkeys_event_(void *user, const void *xevent)
             }
             h->grabs[i].down = true;
             h->grabs[i].pressed_ms = now_ms;
+        } else {
+            /* A new press of this key with non-matching modifiers proves any earlier hotkey release was lost. */
+            h->grabs[i].down = false;
+            h->grabs[i].unsure = false;
         }
     }
     return !ours;

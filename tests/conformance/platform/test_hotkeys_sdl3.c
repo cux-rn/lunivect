@@ -711,6 +711,38 @@ static void test_x11_focus(void)
         user_key(&u, XK_F9, false);
         LNV_CHECK_EQ_INT(wait_hotkey(&f, 50), 0);
     }
+    /* Lost release after focus leaves: a later plain press of the same key in our window must get its release too. */
+    {
+        const LnvHotkey chord = hk(2u, 'k', CA, "chord");
+        bool saw_down = false, saw_up = false;
+        int64_t end;
+        LnvEvent ev;
+        LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, &chord, 1u));
+        (void)u.focus(u.dpy, ours, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
+        user_key(&u, XK_CTRL, true);
+        user_key(&u, XK_ALT, true);
+        user_key(&u, 'k', true);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 1000), 2);
+        (void)u.focus(u.dpy, other, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, 100), 0);
+        user_key(&u, 'k', false);
+        user_key(&u, XK_ALT, false);
+        user_key(&u, XK_CTRL, false);
+        (void)u.focus(u.dpy, ours, 1, 0ul);
+        (void)u.sync(u.dpy, 0);
+        while (lnv_platform_wait_event(f.p, 100 * LNV_NS_PER_MS, &ev)) {}
+        user_tap(&u, 'k');
+        end = lnv_time_now_ns() + 1000 * LNV_NS_PER_MS;
+        while (lnv_time_now_ns() < end && (!saw_down || !saw_up)) {
+            if (!lnv_platform_wait_event(f.p, 20 * LNV_NS_PER_MS, &ev)) continue;
+            if (ev.type == LNV_EVENT_KEY_DOWN && ev.u.key.key == 'k') saw_down = true;
+            if (ev.type == LNV_EVENT_KEY_UP && ev.u.key.key == 'k') saw_up = true;
+        }
+        LNV_CHECK(saw_down && saw_up);
+    }
     lnv_platform_window_destroy(window);
     x11_close(&f, &u);
 }
