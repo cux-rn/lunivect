@@ -6014,6 +6014,124 @@ static void test_ki1309_deferred_params_in_repeat_slot_fallback(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-1310: multi-level forwarded default & named Slots preserve caller scope (including across when). */
+static void test_ki1310_forwarded_slots_and_named_slots(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvLayoutInstantiateDesc id = lnv_layout_instantiate_desc_default();
+    LnvNode hdr_box, body_box, ftr_box, hdr_t, body_t, ftr_t;
+    LnvValue v;
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Inner\";\n"
+        "    params = { tag = { type = \"String\", default = \"WRONG_INNER\" } };\n"
+        "    { Column;\n"
+        "      { Panel; id = \"hdrBox\"; { Slot; name = \"header\"; }; };\n"
+        "      { Column; id = \"bodyBox\"; { Slot; }; };\n"
+        "      { Column; id = \"ftrBox\"; when = bind \"showFooter\"; { Slot; name = \"footer\"; }; };\n"
+        "    };\n"
+        "  };\n"
+        "  { Component; name = \"Mid\";\n"
+        "    params = { tag = { type = \"String\", default = \"WRONG_MID\" } };\n"
+        "    { Inner; tag = \"WRONG_MID\";\n"
+        "      { Slot; name = \"header\"; };\n"
+        "      { Slot; };\n"
+        "      { Slot; name = \"footer\"; };\n"
+        "    };\n"
+        "  };\n"
+        "  { Component; name = \"Outer\";\n"
+        "    params = { tag = { type = \"String\", default = \"WRONG_OUTER\" } };\n"
+        "    { Mid; tag = \"WRONG_OUTER\";\n"
+        "      { Slot; name = \"header\"; };\n"
+        "      { Slot; };\n"
+        "      { Slot; name = \"footer\"; };\n"
+        "    };\n"
+        "  };\n"
+        "  { Component; name = \"Host\";\n"
+        "    params = { tag = { type = \"String\", default = \"OK\" }, align = { type = \"Enum\", default = \"end\" } };\n"
+        "    { Outer; tag = \"WRONG_CALL\";\n"
+        "      { Text; slot = \"header\"; id = \"hdrT\"; text = param \"tag\"; textAlign = param \"align\"; };\n"
+        "      { Text; id = \"bodyT\"; text = bind \"fmt('B:{0}', param.tag)\"; };\n"
+        "      { Text; slot = \"footer\"; id = \"ftrT\"; text = bind \"fmt('F:{0}', param.tag)\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; uses = { \"res://slots.lnvl\" };\n"
+        "  { Host; tag = \"CALLER\"; align = \"center\"; };\n"
+        "}\n";
+    files[0].path = "slots.lnvl";
+    files[0].data = k_lib;
+    files[0].len = strlen(k_lib);
+    mctx.files = files;
+    mctx.count = 1u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    v = mk_bool_(false); LNV_CHECK_OK(lnv_store_set(store, "showFooter", &v));
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), &ld, &doc, NULL) == LNV_OK);
+    id.model = lnv_store_model(store);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &id, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 0u);
+
+    hdr_box = lnv_ui_find(ui, (LnvNode){0}, "root/hdrBox");
+    body_box = lnv_ui_find(ui, (LnvNode){0}, "root/bodyBox");
+    LNV_REQUIRE(hdr_box.id != 0u && body_box.id != 0u);
+
+    hdr_t = lnv_node_first_child(ui, hdr_box);
+    body_t = lnv_node_first_child(ui, body_box);
+    LNV_REQUIRE(hdr_t.id != 0u && body_t.id != 0u);
+    LNV_CHECK(lnv_node_next_sibling(ui, hdr_t).id == 0u);
+    LNV_CHECK(lnv_node_next_sibling(ui, body_t).id == 0u);
+
+    LNV_CHECK_OK(lnv_node_get(ui, hdr_t, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 6u && memcmp(v.u.str.ptr, "CALLER", 6u) == 0);
+    LNV_CHECK_OK(lnv_node_get(ui, hdr_t, LNV_PROP_TEXT_ALIGN, &v));
+    LNV_CHECK_EQ_U64(v.u.bits, (uint64_t)LNV_TEXT_ALIGN_CENTER);
+
+    LNV_CHECK_OK(lnv_node_get(ui, body_t, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 8u && memcmp(v.u.str.ptr, "B:CALLER", 8u) == 0);
+
+    /* Activate the gated named slot lazily and verify caller scope survived 3 levels. */
+    LNV_CHECK(lnv_ui_find(ui, (LnvNode){0}, "root/ftrBox").id == 0u);
+    v = mk_bool_(true); LNV_CHECK_OK(lnv_store_set(store, "showFooter", &v));
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    ftr_box = lnv_ui_find(ui, (LnvNode){0}, "root/ftrBox");
+    LNV_REQUIRE(ftr_box.id != 0u);
+    ftr_t = lnv_node_first_child(ui, ftr_box);
+    LNV_REQUIRE(ftr_t.id != 0u);
+    LNV_CHECK_OK(lnv_node_get(ui, ftr_t, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 8u && memcmp(v.u.str.ptr, "F:CALLER", 8u) == 0);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -6071,5 +6189,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1320_theme_tokens_earlier_ref", test_ki1320_theme_tokens_earlier_ref },
     { "layout.runtime.ki1321_inline_style_param", test_ki1321_inline_style_param },
     { "layout.runtime.ki1309_deferred_params_in_repeat_slot_fallback", test_ki1309_deferred_params_in_repeat_slot_fallback },
+    { "layout.runtime.ki1310_forwarded_slots_and_named_slots", test_ki1310_forwarded_slots_and_named_slots },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

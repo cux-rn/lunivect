@@ -2346,6 +2346,45 @@ static void test_tr_and_inline_style_rules(void)
     }
 }
 
+/* KI-1310: Slot as template root or direct Repeat child fails at compile time; forwarded & named slots pass. */
+static void test_slot_placement_and_named_target(void)
+{
+    static const char *const bad_cases[] = {
+        "--! lnvl 1\n{ Library; { Component; name = \"BadRoot\"; { Slot; }; }; }\n",
+        "--! lnvl 1\n{ Library; { Component; name = \"BadRootNamed\"; { Slot; name = \"body\"; }; }; }\n",
+        "--! lnvl 1\n{ Library; { Component; name = \"BadRep\"; { Column; { Repeat; items = bind \"xs\"; { Slot; }; }; }; }; }\n",
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Library; { Component; name = \"GoodRep\"; { Column; { Repeat; items = bind \"xs\"; { Column; { Slot; }; }; }; }; }; }\n",
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"Inner\"; { Column; { Slot; name = \"header\"; }; { Slot; }; }; };\n"
+        "  { Component; name = \"Outer\"; { Inner; { Slot; name = \"header\"; }; { Slot; }; }; };\n"
+        "  { Component; name = \"Caller\"; { Outer; { Text; slot = \"header\"; text = \"H\"; }; { Text; text = \"B\"; }; }; };\n"
+        "}\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(bad_cases[i], NULL, &doc, &diags);
+        if (r != LNV_ERR_PARSE || !has_diag_code_(diags, "LNVL3007")) {
+            lnv_test_failf(__FILE__, __LINE__, "bad case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(ok_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK) {
+            lnv_test_failf(__FILE__, __LINE__, "ok case %u failed: r=%d", (unsigned)i, (int)r);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2363,6 +2402,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.brush_and_tracks_validation", test_brush_and_tracks_validation },
     { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },
     { "layout.sema.tr_and_inline_style_rules", test_tr_and_inline_style_rules },
+    { "layout.sema.slot_placement_and_named_target", test_slot_placement_and_named_target },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },
