@@ -9113,6 +9113,144 @@ static void test_queue_next_error_with_dsp_flushes(void)
     }
 }
 
+typedef struct TpSynthWav_ {
+    uint8_t  hdr[44];
+    uint64_t total_size;
+    uint64_t pos;
+} TpSynthWav_;
+
+static void tp_synth_wav_init_(TpSynthWav_ *w, uint32_t rate, uint32_t frames)
+{
+    uint32_t data = frames * 4u;
+    memset(w, 0, sizeof(*w));
+    memcpy(w->hdr, "RIFF", 4);
+    tp_put32_(w->hdr + 4, 36u + data);
+    memcpy(w->hdr + 8, "WAVEfmt ", 8);
+    w->hdr[16] = 16u;
+    w->hdr[20] = 1u;
+    w->hdr[22] = 2u;
+    tp_put32_(w->hdr + 24, rate);
+    tp_put32_(w->hdr + 28, rate * 4u);
+    w->hdr[32] = 4u;
+    w->hdr[34] = 16u;
+    memcpy(w->hdr + 36, "data", 4);
+    tp_put32_(w->hdr + 40, data);
+    w->total_size = 44u + (uint64_t)data;
+}
+
+static int64_t tp_synth_wav_read_(void *user, void *buf, size_t bytes)
+{
+    TpSynthWav_ *w = (TpSynthWav_ *)user;
+    uint8_t *out = (uint8_t *)buf;
+    size_t done = 0u;
+    if (w->pos >= w->total_size) return 0;
+    if ((uint64_t)bytes > w->total_size - w->pos) bytes = (size_t)(w->total_size - w->pos);
+    if (w->pos < 44u) {
+        size_t h = (size_t)(44u - w->pos);
+        if (h > bytes) h = bytes;
+        memcpy(out, w->hdr + w->pos, h);
+        w->pos += h;
+        out += h;
+        done += h;
+        bytes -= h;
+    }
+    if (bytes > 0u) {
+        memset(out, 0, bytes);
+        w->pos += bytes;
+        done += bytes;
+    }
+    return (int64_t)done;
+}
+
+static int64_t tp_synth_wav_seek_(void *user, int64_t offset, LnvMediaSeekOrigin origin)
+{
+    TpSynthWav_ *w = (TpSynthWav_ *)user;
+    int64_t base = origin == LNV_MEDIA_SEEK_CUR ? (int64_t)w->pos
+                 : origin == LNV_MEDIA_SEEK_END ? (int64_t)w->total_size : 0;
+    int64_t to = base + offset;
+    if (to < 0 || (uint64_t)to > w->total_size) return -1;
+    w->pos = (uint64_t)to;
+    return to;
+}
+
+static int64_t tp_synth_wav_size_(void *user) { return (int64_t)((TpSynthWav_ *)user)->total_size; }
+
+/* Maximum 30 s crossfade overlap at non-dyadic playback rates (e.g. 0.7x, 1.3x) must clamp the
+ * round-tripped overlap_ns back to LNV_AUDIO_MAX_OVERLAP_NS instead of failing with ITEM_FAILED (KI-1248). */
+static void test_queue_max_overlap_at_fractional_rate(void)
+{
+    static const float rates[2] = { 0.7f, 1.3f };
+    int k;
+    for (k = 0; k < 2; ++k) {
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+        LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+        LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+        LnvMediaPlayerItemDesc id = lnv_media_player_item_desc_default();
+        LnvMediaReader ra, rb;
+        TpSynthWav_ wa, wb;
+        LnvContext *ctx = NULL;
+        LnvAudioEngine *eng = NULL;
+        LnvAudioOutput *out = NULL;
+        LnvMediaSource *sa = NULL, *sb = NULL;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPlayerEvent ev;
+        uint32_t failed_ev = 0u, err_ev = 0u;
+        float block[480u * 2u];
+        int i;
+
+        tp_synth_wav_init_(&wa, 48000u, 48000u * 60u); /* 60 s */
+        tp_synth_wav_init_(&wb, 48000u, 48000u * 90u); /* 90 s */
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        ed.flags |= LNV_AUDIO_ENGINE_OFFLINE;
+        LNV_REQUIRE(lnv_audio_engine_create(ctx, &ed, &eng) == LNV_OK);
+        od.mode = LNV_AUDIO_MODE_STANDARD;
+        od.spec.format = LNV_AUDIO_FMT_F32;
+        od.spec.channels = 2u;
+        od.spec.sample_rate = 48000u;
+        LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+
+        memset(&ra, 0, sizeof(ra));
+        ra.size = (uint32_t)sizeof(ra);
+        ra.read = tp_synth_wav_read_;
+        ra.seek = tp_synth_wav_seek_;
+        ra.total_size = tp_synth_wav_size_;
+        ra.user = &wa;
+        rb = ra;
+        rb.user = &wb;
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &ra, NULL, &sa) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &rb, NULL, &sb) == LNV_OK);
+
+        pd.audio_output = out;
+        pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_player_open(player, sa));
+        LNV_CHECK_OK(lnv_media_player_set_rate(player, rates[k]));
+        id.item_id = 1u;
+        id.overlap_ns = 30000000000LL;
+        id.curve = LNV_AUDIO_FADE_LINEAR;
+        LNV_CHECK_OK(lnv_media_player_queue_next(player, sb, &id));
+        LNV_CHECK_OK(lnv_media_player_play(player));
+        for (i = 0; i < 10; ++i) {
+            LNV_CHECK_OK(lnv_media_player_step_manual(player, 0u, UINT32_MAX));
+            LNV_CHECK_OK(lnv_audio_output_render_offline(out, block, 480u));
+            while (lnv_media_player_poll_event(player, &ev)) {
+                if (ev.type == LNV_MEDIA_EVENT_ITEM_FAILED) failed_ev++;
+                if (ev.type == LNV_MEDIA_EVENT_ERROR) err_ev++;
+            }
+        }
+        LNV_CHECK_EQ_INT(failed_ev, 0u);
+        LNV_CHECK_EQ_INT(err_ev, 0u);
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(sb);
+        lnv_media_source_destroy(sa);
+        lnv_audio_output_close(out);
+        lnv_audio_engine_destroy(eng);
+        lnv_context_destroy(ctx);
+    }
+}
+
 #endif
 
 LNV_TEST_SUITE(media_player_transport) = {
@@ -9290,6 +9428,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_a_stream_and_bitperfect_and_back", test_queue_a_stream_and_bitperfect_and_back},
     {"media.player.short_item_that_cannot_loop", test_short_item_that_cannot_loop},
     {"media.player.queue_next_error_with_dsp_flushes", test_queue_next_error_with_dsp_flushes},
+    {"media.player.queue_max_overlap_at_fractional_rate", test_queue_max_overlap_at_fractional_rate},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},

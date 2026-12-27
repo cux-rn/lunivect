@@ -1631,6 +1631,7 @@ static LnvResult mp_place_next_locked_(LnvMediaPlayer *p)
         if (seam < end) {
             fd.prev_frame = seam;
             fd.overlap_ns = (int64_t)((double)(end - seam) * 1e9 / ((double)p->playback_rate * (double)l->spec.sample_rate) + 0.5);
+            if (fd.overlap_ns > LNV_MP_MAX_OVERLAP_NS) fd.overlap_ns = LNV_MP_MAX_OVERLAP_NS;
             fd.curve = p->next->curve;
         }
     }
