@@ -210,7 +210,7 @@
 > 只做各种软件都需要的基础资源、控件和效果；不移植、不重写任何现有软件。
 
 1. 合并已开的 PR，修完第 5 批全仓扫描核实过的问题。
-2. 让应用自己写控件：`RFC-0043`（`T5-UI-11`–`14`）已写完并合入；第三次盲测（节点图）正在做，查出的缺口接着补。
+2. 让应用自己写控件：`RFC-0043`（`T5-UI-11`–`14`）已写完并合入；第三次盲测（节点图）查出的缺口也补上了（`T5-UI-15`，`KI-2190`）。
 3. 拖放的其余部分（`T5-REF-01`）、文档标签（`T5-WB-06`）、文字和绘图的零散项（`T5-REF-12` 等），然后是最大的一块：Android 和 iOS（`T7-AND-01`、`T7-IOS-01`）。
 4. 统一 1.0 发布（Phase R）。
 
@@ -256,7 +256,7 @@
 | T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | done (CI)（Claude，PR #513，2026-12-27，见 `docs/handoff/2026-12-26-T5-UI-12-lnvl-widgets.md`）（1.0 · `Layout`） |
 | T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | done (CI)（Claude，PR #515，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-13-widget-guide.md`；§14.3 的盲测做了：十条要求都做到，查出的缺口在 `T5-UI-14`；换成节点图再测一次，正在做）（1.0 · 文档） |
 | T5-UI-14 | 第二次盲测查出的缺口（`RFC-0043` §17）：`ScrollArea` 认识等高的行，读屏的行由核心做；说停在哪里、转到第 n 行；整像素的内容框；默认样子；滚动条占多宽；排一段文字；等宽字体的格子；SDK 里的链接 | T5-UI-13 | done (CI)（Claude，PR #515，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-14-rows-and-cells.md`；没有在 Android、iOS 和真的读屏软件上测过）（1.0 · 核心 `UI`） |
-| T5-UI-15 | 第三次盲测（节点图）查出的缺口，界面那一半（`RFC-0043` §18）：`ScrollArea` 的内容能平移和缩放；光标马上换（`KI-2203`），抓手；用代码选中 `TextField` 的文字；启用以后马上能得到焦点；事件的路由写在头文件里；高对比度的令牌；测试宿主；指南 | T5-UI-14 | in progress (Claude, 2026-12-27；写完，等审查，见 `docs/handoff/2026-12-27-T5-UI-15-pan-zoom.md`)（1.0 · `UI`） |
+| T5-UI-15 | 第三次盲测（节点图）查出的缺口，界面那一半（`RFC-0043` §18）：`ScrollArea` 的内容能平移和缩放；光标马上换（`KI-2203`），抓手；用代码选中 `TextField` 的文字；启用以后马上能得到焦点；事件的路由写在头文件里；高对比度的令牌；测试宿主；指南 | T5-UI-14 | done (CI)（Claude，PR #520，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-15-pan-zoom.md`）（1.0 · `UI`） |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（不进 1.0，由软件自己写；合入过的构建骨架和 `CodeEditor` 存储核 2026-12-26 删掉，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`；API 见 `RFC-0023` Revision 6） |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started（不进 1.0，由软件自己写） |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started（不做） |
@@ -304,7 +304,7 @@
 | T6-FX-04a | Render2D 辉光 `LNV_FILTER_BLOOM`，接到控件的 `filter`、布局文件与动画（`RFC-0029` §3.4） | T6-FX-03, T6-FX-10a | done (CI)（Claude，PR #466，2026-12-24；Metal 参考图 PR #472；没有在手机、平板上测速度） |
 | T6-FX-04b | Render2D 帧反馈、网格扭曲、自定义滤镜模式、内置效果与光效预设、UI 子树离屏纹理源（`RFC-0029` §3.5–3.7） | T6-FX-04a, T7-GPU-01 | not started |
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress（Claude；背景滤镜 PR #418 与液态玻璃 PR #425 已合入；自适应着色、背景放大镜、静态背景复用 not started） |
-| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | in progress（Render2D 部分已合入；UI 控件 `edgeFade` 属性与 `lnv_scroll_area_push_view` 由 Neon 于 2026-12-28 实现待审：`docs/handoff/2026-12-28-T6-FX-06-edge-fade.md`；untested on macOS、iOS 和 Android，Metal 参考图待取） |
+| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | implemented（untested on iOS 和 Android；Render2D 部分 PR #517，2026-12-27，`docs/handoff/2026-12-27-T6-FX-06-strokes-fills.md`；控件的 `edgeFade` 与 `lnv_scroll_area_push_view` PR #531，2026-12-28，`docs/handoff/2026-12-28-T6-FX-06-edge-fade.md`） |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
 | T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质（`RFC-0029` §7；`LnvSystemPrefs.reduced_transparency` 移到 `T6-FX-10a`） | T6-RFC-03, T6-FX-05 | not started |
@@ -358,7 +358,7 @@
 | T5-PAR-09 | `Ext::PdfView` PDF 文档解析与页面渲染（ADR 对比 PDFium 与系统渲染器，说明 Linux） | — | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::PdfView` 默认关 · 需要 ADR/RFC） |
 | T5-PAR-10 | 按语言排序字符串（中文按拼音等），用系统的排序函数：曲库、文件列表、联系人共用；`RFC-0039` 的自然排序只按码位 | — | in progress (Claude, 2026-12-26)（1.0 · 核心 `Platform` · `RFC-0042` §7；写完，审查过，macOS CI 和 Android 真机上通过，未在 iOS 上测试；`docs/handoff/2026-12-26-T5-REF-07-hotkeys-collate.md`） |
 | T6-PAR-01 | 路径运算（布尔/偏移/描边转路径/弧长）与 Oklab/OKLCH 色彩空间（`RFC-0029` 已 Accepted 范围与架构） | T6-R3D-02 | not started（1.0 · `Core` · 精确 API 随 `T6-FX-01`/`02` 文档 PR 定稿） |
-| T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029`） | T6-PAR-01 | in progress（1.0 · `Render2D` · 就是 `T6-FX-06`，写完，等审查） |
+| T6-PAR-02 | 完整 Porter-Duff/扩展混合模式、虚线/修剪/渐变描边与网格/菱形/图案填充（`RFC-0029`） | T6-PAR-01 | in progress（1.0 · `Render2D` · 就是 `T6-FX-06`，PR #517 已合入，控件的 `edgeFade` 在做） |
 | T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D`/`Text` · 精确 API 随 `T6-FX-03`/`04`/`07` 文档 PR 定稿） |
 | T6-PAR-04 | 背景滤镜、液态玻璃、透明交换链、平台窗口材质与减少透明偏好（`RFC-0029` + `RFC-0030`） | T6-PAR-03, T7-GPU-01 | not started（1.0 · `Render2D`/`Platform`/`GPU` · 精确 API 随 `T6-FX-05`/`09` 文档 PR 定稿） |
 | T6-PAR-05 | 2D 粒子、3D 图层透视、吸顶、FLIP/退场保留/共享元素/路径运动与减少动画修订（`RFC-0029`） | T6-PAR-03, T6-PAR-04 | not started（1.0 · `Render2D`/`UI`/`Animation` · 精确 API 随 `T6-FX-08`/`10` 文档 PR 定稿） |
@@ -376,7 +376,7 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半（#502，`docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`）已合并；第 5 个 PR 的后一半（Windows 上交给系统，#509，`docs/handoff/2026-12-26-T5-REF-01-drag-to-system.md`）已合并；第 9 个 PR（文字框）等审查和 CI，见 `docs/handoff/2026-12-26-T5-REF-01-text-drag.md`。余下第 6、7、8 个：X11、Wayland、macOS) |
+| T5-REF-01 | （8/8）跨平台控件级拖放目标与延迟渲染剪贴板（补充 `T5-PAR-01` 文件监听） | T5-PLAT-01 | in progress (Claude, 2026-12-24；`RFC-0040` Accepted，按 2 → 3 → 4 → 1 → 5 → 6 → 7 → 8 → 9 做：2 窗口内拖动，3 `ListView`/`TableView` 重排，4 `TreeView`/`TabView`，1 Windows 延迟剪贴板，5 Windows 拖入与系统拖动，6 X11，7 Wayland，8 macOS，9 文字框。第 2 个 PR（#473）和第 3 个 PR（#492，`docs/handoff/2026-12-25-T5-REF-01-list-reorder.md`）已合并；第 4 个 PR（#498，`docs/handoff/2026-12-25-T5-REF-01-tree-tabs.md`）已合并；第 1 个 PR 加上第 5 个 PR 里 Windows 接收的一半（#502，`docs/handoff/2026-12-26-T5-REF-01-lazy-clipboard.md`）已合并；第 5 个 PR 的后一半（Windows 上交给系统，#509，`docs/handoff/2026-12-26-T5-REF-01-drag-to-system.md`）已合并；第 9 个 PR（文字框，#514，`docs/handoff/2026-12-26-T5-REF-01-text-drag.md`）已合并。余下第 6、7、8 个：X11、Wayland、macOS) |
 | T5-REF-02 | （8/8）优先级分层作业系统（抢占调度）与可取消异步文件 I/O 封装 | — | not started（不进 1.0，有项目需要时再做 · 核心 `Core` · 需要 RFC） |
 | T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 `Core`/`Platform` · 需要 RFC） |
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
