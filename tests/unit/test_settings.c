@@ -3221,6 +3221,102 @@ static void test_settings_set_string_array_preconditions(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* KI-1213: streaming version probe only accepts JSON integer + optional decimal fraction;
+ * exponents and malformed syntax mark unclear (LNV_ERR_IO on >1 MiB, JSON parser decides on <=1 MiB). */
+static void test_settings_version_probe_exponents_and_malformed(void)
+{
+    char dir[512], path[576], readback[256];
+    LnvContext *ctx = NULL;
+    LnvSettings *s = NULL;
+    LnvSettingsLoadReport rep;
+    const LnvSettingsLayer U = LNV_SETTINGS_LAYER_USER;
+    size_t i;
+    st_make_temp_dir_(dir, sizeof(dir), "vprobe");
+    (void)snprintf(path, sizeof(path), "%s/settings.json", dir);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
+
+    /* Small corrupt cases: negative exponents, <= 1.0 floats/exponents, malformed syntax. */
+    {
+        static const char *const k_corrupt[] = {
+            "{\"version\":1e-5,\"schema_version\":1,\"values\":{}}",
+            "{\"version\":2e-1,\"schema_version\":1,\"values\":{}}",
+            "{\"version\":2..--,\"schema_version\":1,\"values\":{}}",
+            "{\"version\":2.,\"schema_version\":1,\"values\":{}}",
+            "{\"version\":01,\"schema_version\":1,\"values\":{}}",
+            "{\"version\":1.0,\"schema_version\":1,\"values\":{}}",
+            "{\"version\":1e0,\"schema_version\":1,\"values\":{}}",
+            "{\"version\":0.5,\"schema_version\":1,\"values\":{}}",
+        };
+        for (i = 0u; i < sizeof(k_corrupt) / sizeof(k_corrupt[0]); ++i) {
+            st_write_raw_(path, k_corrupt[i], strlen(k_corrupt[i]));
+            rep = lnv_settings_load_report_default();
+            LNV_CHECK_EQ_INT(lnv_settings_load_file(s, U, path, &rep), LNV_ERR_INVALID_DATA);
+            LNV_CHECK(rep.corrupt && !rep.newer_version && !rep.read_only);
+            if (rep.backup_path[0] != '\0') st_rm_file_(rep.backup_path);
+            LNV_CHECK_OK(lnv_settings_clear_layer(s, U));
+        }
+    }
+
+    /* Small newer-version cases: decimal > 1 (2.5) and exponent > 1 (0.5e1 == 5, 1e2 == 100). */
+    {
+        static const struct {
+            const char *json;
+            uint32_t want_ver;
+        } k_newer[] = {
+            {"{\"version\":2.5,\"schema_version\":1,\"values\":{}}", 2u},
+            {"{\"version\":0.5e1,\"schema_version\":1,\"values\":{}}", 5u},
+            {"{\"version\":1e2,\"schema_version\":1,\"values\":{}}", 100u},
+        };
+        for (i = 0u; i < sizeof(k_newer) / sizeof(k_newer[0]); ++i) {
+            st_write_raw_(path, k_newer[i].json, strlen(k_newer[i].json));
+            rep = lnv_settings_load_report_default();
+            LNV_CHECK_EQ_INT(lnv_settings_load_file(s, U, path, &rep), LNV_ERR_UNSUPPORTED);
+            LNV_CHECK(rep.newer_version && rep.read_only && !rep.corrupt && rep.backup_path[0] == '\0');
+            LNV_CHECK_EQ_U64(rep.loaded_format_version, k_newer[i].want_ver);
+            LNV_CHECK(st_file_exists_(path));
+            LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, path), LNV_ERR_PRECONDITION);
+            LNV_CHECK_OK(lnv_settings_clear_layer(s, U));
+            LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, path), LNV_ERR_PRECONDITION);
+            LNV_CHECK(st_read_raw_(path, readback, sizeof(readback)) == strlen(k_newer[i].json));
+        }
+    }
+
+    /* Oversized (>1 MiB) files with exponent or malformed version: probe is unclear -> LNV_ERR_IO, untouched. */
+    {
+        static const char *const k_unclear_hdr[] = {
+            "{\"version\":1e-5,\"pad\":\"",
+            "{\"version\":0.5e1,\"pad\":\"",
+            "{\"version\":2..--,\"pad\":\"",
+            "{\"version\":2.,\"pad\":\"",
+        };
+        const size_t big_len = LNV_SETTINGS_MAX_JSON_BYTES + 128u;
+        char *big = (char *)malloc(big_len + 1u);
+        LNV_REQUIRE(big != NULL);
+        for (i = 0u; i < sizeof(k_unclear_hdr) / sizeof(k_unclear_hdr[0]); ++i) {
+            const size_t hlen = strlen(k_unclear_hdr[i]);
+            memcpy(big, k_unclear_hdr[i], hlen);
+            memset(big + hlen, 'a', big_len - hlen - 2u);
+            memcpy(big + big_len - 2u, "\"}", 2u);
+            big[big_len] = '\0';
+            st_write_raw_(path, big, big_len);
+            rep = lnv_settings_load_report_default();
+            LNV_CHECK_EQ_INT(lnv_settings_load_file(s, U, path, &rep), LNV_ERR_IO);
+            LNV_CHECK(!rep.corrupt && !rep.newer_version && rep.backup_path[0] == '\0');
+            LNV_CHECK(st_file_exists_(path));
+            LNV_CHECK_OK(lnv_settings_clear_layer(s, U));
+            LNV_CHECK_EQ_INT(lnv_settings_save_file(s, U, path), LNV_ERR_IO);
+            LNV_CHECK(st_file_exists_(path));
+        }
+        free(big);
+    }
+
+    lnv_settings_destroy(s);
+    lnv_context_destroy(ctx);
+    st_rm_file_(path);
+    st_rm_dir_(dir);
+}
+
 LNV_TEST_SUITE(settings) = {
     {"settings.layers_types_and_roundtrip", test_settings_layers_types_and_roundtrip},
     {"settings.newer_version_and_corrupt_files", test_settings_newer_version_and_corrupt_files},
@@ -3236,6 +3332,7 @@ LNV_TEST_SUITE(settings) = {
     {"settings.corrupt_file_stays_until_written", test_settings_corrupt_file_stays_until_written},
     {"settings.path_too_long", test_settings_path_too_long},
     {"settings.probe_bounded_and_depth_guard", test_settings_probe_bounded_and_depth_guard},
+    {"settings.version_probe_exponents_and_malformed", test_settings_version_probe_exponents_and_malformed},
     {"settings.migrate_reentrant_load", test_settings_migrate_reentrant_load},
     {"settings.set_string_array_preconditions", test_settings_set_string_array_preconditions},
     {"settings.corrupt_file_keeps_all", test_settings_corrupt_file_keeps_all},

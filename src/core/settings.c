@@ -753,6 +753,8 @@ typedef struct StVerProbe_ {
     bool ver_neg;
     bool ver_overflow;
     bool ver_has_digit;
+    bool ver_lead_zero;
+    bool ver_frac_digits;
     bool ver_frac_nonzero;
     uint64_t ver_int;
     bool is_future;
@@ -864,6 +866,8 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 vp->ver_neg = false;
                 vp->ver_overflow = false;
                 vp->ver_has_digit = false;
+                vp->ver_lead_zero = false;
+                vp->ver_frac_digits = false;
                 vp->ver_frac_nonzero = false;
                 vp->ver_int = 0u;
                 if (c == '-') {
@@ -873,6 +877,7 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 }
                 if (c >= '0' && c <= '9') {
                     vp->ver_has_digit = true;
+                    vp->ver_lead_zero = (c == '0');
                     vp->ver_int = (uint64_t)(c - '0');
                     vp->st = ST_VP_VER_NUM_;
                     break;
@@ -900,6 +905,13 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
         case ST_VP_VER_NUM_:
             if (c >= '0' && c <= '9') {
                 uint64_t d = (uint64_t)(c - '0');
+                if (vp->ver_has_digit && vp->ver_lead_zero) {
+                    /* Leading zero before another digit is invalid JSON; let the parser decide or mark unclear. */
+                    vp->unclear = true;
+                    vp->st = ST_VP_STOP_;
+                    break;
+                }
+                if (!vp->ver_has_digit) vp->ver_lead_zero = (c == '0');
                 vp->ver_has_digit = true;
                 if (!vp->ver_overflow) {
                     if (vp->ver_int > (UINT64_MAX - d) / 10u) {
@@ -908,25 +920,28 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                         vp->ver_int = vp->ver_int * 10u + d;
                     }
                 }
-            } else if (c == '.' || c == 'e' || c == 'E') {
+            } else if (c == '.' && vp->ver_has_digit) {
+                vp->ver_frac_digits = false;
                 vp->st = ST_VP_VER_FRAC_;
-            } else if (st_vp_ws_(c) || c == ',' || c == '}') {
+            } else if (vp->ver_has_digit && (st_vp_ws_(c) || c == ',' || c == '}')) {
                 st_vp_finish_ver_(vp);
                 if (vp->st == ST_VP_OBJ_EXPECT_KEY_ && c == '}') vp->st = ST_VP_DONE_;
             } else {
-                vp->ver_has_digit = false;
+                /* Exponents (e/E) or malformed syntax are not decided by the streaming probe. */
+                vp->unclear = true;
                 vp->st = ST_VP_STOP_;
             }
             break;
         case ST_VP_VER_FRAC_:
-            if (c >= '1' && c <= '9') {
-                vp->ver_frac_nonzero = true;
-            } else if (c == '0' || c == '+' || c == '-' || c == 'e' || c == 'E' || c == '.') {
-                /* continue scanning exponent/fraction digits */
-            } else if (st_vp_ws_(c) || c == ',' || c == '}') {
+            if (c >= '0' && c <= '9') {
+                vp->ver_frac_digits = true;
+                if (c != '0') vp->ver_frac_nonzero = true;
+            } else if (vp->ver_frac_digits && (st_vp_ws_(c) || c == ',' || c == '}')) {
                 st_vp_finish_ver_(vp);
                 if (vp->st == ST_VP_OBJ_EXPECT_KEY_ && c == '}') vp->st = ST_VP_DONE_;
             } else {
+                /* Exponents, extra dots/signs, or missing fraction digits mark the probe unclear. */
+                vp->unclear = true;
                 vp->st = ST_VP_STOP_;
             }
             break;
@@ -973,24 +988,33 @@ static bool st_probe_future_version_(const char *json, size_t len, uint32_t *out
     if (json == NULL || len == 0u) return false;
     st_vp_init_(&vp);
     st_vp_feed_(&vp, json, len);
-    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
+    if (vp.st == ST_VP_VER_NUM_ && vp.ver_has_digit) {
+        st_vp_finish_ver_(&vp);
+    } else if (vp.st == ST_VP_VER_FRAC_ && vp.ver_frac_digits) {
         st_vp_finish_ver_(&vp);
     }
-    if (vp.is_future) {
+    if (!vp.unclear && vp.is_future) {
         if (out_ver != NULL) *out_ver = vp.future_ver;
         return true;
     }
     return false;
 }
 
-/* Finalizes a bounded streaming file probe. Reaching the scan cap or depth limit without deciding
- * returns LNV_ERR_IO ("version unclear") so the caller neither renames nor overwrites the file. */
+/* Finalizes a bounded streaming file probe. Reaching the scan cap, depth limit, or unclear version
+ * syntax without deciding returns LNV_ERR_IO so the caller neither renames nor overwrites the file. */
 static LnvResult st_vp_finish_file_(StVerProbe_ *vp, bool eof, bool *out_future, uint32_t *out_ver)
 {
     if (vp->unclear) return LNV_ERR_IO;
-    if (eof && (vp->st == ST_VP_VER_NUM_ || vp->st == ST_VP_VER_FRAC_)) {
-        st_vp_finish_ver_(vp);
+    if (eof) {
+        if (vp->st == ST_VP_VER_NUM_) {
+            if (!vp->ver_has_digit) return LNV_ERR_IO;
+            st_vp_finish_ver_(vp);
+        } else if (vp->st == ST_VP_VER_FRAC_) {
+            if (!vp->ver_frac_digits) return LNV_ERR_IO;
+            st_vp_finish_ver_(vp);
+        }
     }
+    if (vp->unclear) return LNV_ERR_IO;
     if (!eof && vp->st != ST_VP_DONE_ && vp->st != ST_VP_STOP_) {
         return LNV_ERR_IO;
     }
@@ -1091,11 +1115,33 @@ static LnvResult st_read_root_(const LnvAllocator *alloc, const LnvJsonValue *ro
     uint32_t i;
     LnvResult r = LNV_OK;
     if (lnv_json_type(root) != LNV_JSON_OBJECT) return st_corrupt_(report, "root must be an object");
-    if (!st_get_version_(lnv_json_find(root, "version"), &n)) {
-        return st_corrupt_(report, "missing or invalid format version");
+    {
+        const LnvJsonValue *ver_val = lnv_json_find(root, "version");
+        const LnvJsonType vt = lnv_json_type(ver_val);
+        if (vt == LNV_JSON_INTEGER) {
+            if (lnv_json_get_i64(ver_val, &n) == LNV_OK) {
+                if (n < 1) return st_corrupt_(report, "missing or invalid format version");
+                report->loaded_format_version = n > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)n;
+                if (n > (int64_t)ST_FORMAT_VERSION_) return st_newer_(report, report->loaded_format_version);
+            } else {
+                double d = 0.0;
+                if (lnv_json_get_f64(ver_val, &d) == LNV_OK && isfinite(d) && d > (double)ST_FORMAT_VERSION_) {
+                    return st_newer_(report, UINT32_MAX);
+                }
+                return st_corrupt_(report, "missing or invalid format version");
+            }
+        } else if (vt == LNV_JSON_DOUBLE) {
+            /* Numeric versions > 1 (e.g. 0.5e1) are newer format versions; all other non-integers are corrupt. */
+            double d = 0.0;
+            if (lnv_json_get_f64(ver_val, &d) == LNV_OK && isfinite(d) && d > (double)ST_FORMAT_VERSION_) {
+                uint32_t fv = (d >= (double)UINT32_MAX) ? UINT32_MAX : (uint32_t)d;
+                return st_newer_(report, fv);
+            }
+            return st_corrupt_(report, "missing or invalid format version");
+        } else {
+            return st_corrupt_(report, "missing or invalid format version");
+        }
     }
-    report->loaded_format_version = n > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)n;
-    if (n > (int64_t)ST_FORMAT_VERSION_) return st_newer_(report, report->loaded_format_version);
     if (!st_get_version_(lnv_json_find(root, "schema_version"), &n) || n > (int64_t)UINT32_MAX) {
         return st_corrupt_(report, "missing or invalid schema_version");
     }

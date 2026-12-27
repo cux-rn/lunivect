@@ -7,7 +7,7 @@
 
 本批处理文件与设置模块代码审查报告（`60-files.md`）中的 12 条问题与 3 条待确认项。因第 1 批分支 `neon/KI-batch-combo-date` 尚未合并且已占用 `KI-1200`、`KI-1201`，本批新登记编号自 **`KI-1202`** 起（`KI-1202`–`KI-1213`），避免合并时编号冲突。
 
-## 已修复（10 项）
+## 已修复（11 项）
 
 | KI | 模块 / 摘要 | 新增用例 | 改前失败 / 变异检出 |
 |---|---|---|---|
@@ -21,14 +21,11 @@
 | `KI-1210` | `src/core/settings.c`：重入加载另一层时保存/恢复 `in_load_migrate` 并用栈链表 `StMigrateFrame_` 串接外层迁移键规则，确保内层期间与之后外层规则持续生效且内层销毁 `LnvSettings` 无 UAF/泄漏 | `settings.migrate_reentrant_load` | 改前失败 2 项；WSL 非 root 变异检出 2 / 1 / 1 项 |
 | `KI-1211` | `src/core/settings.c`：`lnv_settings_set_string_array` 在分配前先检查 `key`、归属线程与 `destroy_pending`；已通查其余 21 个 `lnv_settings_*` 公开入口无同类问题 | `settings.set_string_array_preconditions` | 改前失败 8 项；WSL 非 root 变异检出 4 / 2 / 2 项 |
 | `KI-1212` | `src/core/files_ops.c`：Windows `lnv_fs_disk_space` 在 `GetFinalPathNameByHandleW` 返回 `n >= LNV_OS_PATH_CHARS_` 时直接返回 `LNV_ERR_LIMIT_EXCEEDED` 且不改写输出 | `files_ops.disk_space_long_final` | 改前失败 8 项 |
+| `KI-1213` | `src/core/settings.c`：流式版本探测仅认 JSON 整数加可选小数（保留 `2.5` 为未来高版本）；指数、前导零与畸形写法标记 `unclear`（超限大文件返 `LNV_ERR_IO` 不改名不覆盖；完整小文件交 JSON 解析器并在 `st_read_root_` 按数值判断：`> 1` 为 `LNV_ERR_UNSUPPORTED`，其余非正整数与解析失败均为 `LNV_ERR_INVALID_DATA`） | `settings.version_probe_exponents_and_malformed` | 改前失败 29 项 |
 
-## 未修复 / 待架构决定（2 项）
+## 未修复（1 项）
 
 - **`KI-1207`**（`open`）：Windows `lnv_fs_copy_file` 对符号链接源的 TOCTOU，按第 2 批任务书仅登记、本批不修。
-- **`KI-1213`**（`open`，**待架构师决定**）：流式版本探测对指数与畸形数字的处理。任务书要求“版本号只认不带小数点和指数的整数；完整读进来的小文件里，那样的写法是 `LNV_ERR_INVALID_DATA`”，但与以下两处直接冲突：
-  1. `docs/rfc/0028-desktop-workbench-infrastructure.md` §7.1（第 1014 行）明确把小数（如 `2.5`）纳入未来高版本探测，要求返回 `LNV_ERR_UNSUPPORTED` / `newer_version = true`；
-  2. `tests/unit/test_settings.c:791-810`（`settings.r74_blockers_and_limits`）直接用小文件 `{"version":2.5,"values":{}}` 断言返回 `LNV_ERR_UNSUPPORTED`、`newer_version && read_only && !corrupt` 及随后 `save_file` 返回 `LNV_ERR_PRECONDITION`。
-  按约定已停下未改，待确认是修订 RFC-0028 与既有测试，还是保留小数高版本仅拒绝指数/畸形写法。
 
 ## 待确认项核查结果
 
@@ -39,7 +36,7 @@
 ## 验证记录
 
 - **Windows Debug（默认临时目录）**：`lnv_unit_tests` 全部 28 个套件 **277/277 PASS**；`lnv_fuzz_settings_json_replay` 回放 `tests/fuzz/corpus/settings_json` 4 个语料退出码 0。
-- **Windows Debug（系统盘用户临时目录下的独立新建子目录，跑完已完整删除）**：`files_copy.` 16/16、`files_tree.` 22/22 及本批全部新增/修改用例均 PASS；另有 5 个既有非本批用例在系统盘用户临时目录下因 Windows 11 Build 26300 系统盘/长前缀行为失败（`files.windows_special`、`files_ops.write_links`、`files_ops.make_dir`、`files_ops.link_forms`、`settings.through_links`），已用原生 Win32 探针确认均非本批回归。
+- **Windows Debug（系统盘非 `AppData` 独立临时目录，跑完已完整删除）**：先前的 5 项失败（`files.windows_special`、`files_ops.write_links`、`files_ops.make_dir`、`files_ops.link_forms`、`settings.through_links`）系宿主打包应用对 `AppData` 的文件系统虚拟化所致；改用系统盘用户主目录下非 `AppData` 的独立临时目录重跑后，全部 `settings.`（含 `KI-1213` 新增用例）及上述 5 项 **28/28 PASS**。
 - **Linux Clang ASan+UBSan+LSan（WSL 非 root 用户 `nobody`）**：27/28 套件 **275/275 PASS** + `lnv_fuzz_settings_json_replay` 4/4 PASS + 仅读样本目录的 `mime.` 套件 **5/5 PASS**（合计 **280/280 PASS**，0 泄漏、0 ASan/UBSan 报错）。
 - **静态检查与合并单文件**：`clangcl-tests.sh` 9 个改过的 `.c` 全清；`gccsyn.sh`（5 个单测 `.c`）与严格 GCC `-std=c17 -D_GNU_SOURCE -Werror`（4 个 `src/core/*.c`）均退出码 0；`gccamal.sh` 退出码 0；`clangamal.sh`（C/C++ render2d 与 full 4 项）均退出码 0。
 - **仓库检查**：`check_repo.py`、`check_abi.py --check`、`check_registered_tests.py`、`known_issues.py check --no-table` 均通过。
