@@ -334,11 +334,11 @@ static void rp_draw_cells(LnvCanvas *c, void *user)
 }
 
 /* Together and apart are not the same: with which drawing does it begin, and what are the numbers there? Only for the log. */
-static void rp_find_first(SfFx *f, RpCells *k)
+static void rp_find_first(SfFx *f, RpCells *k, int tolerance)
 {
     static unsigned char apart[(size_t)SF_PITCH * SF_H], before[(size_t)SF_PITCH * SF_H];
     const LnvColor8 white = lnv_color8(255, 255, 255, 255);
-    int x, y;
+    int x, y, n;
     memset(before, 255, sizeof(before));
     for (k->count = 1; k->count <= 40; ++k->count) {
         for (k->only = 0; k->only < k->count; ++k->only) {
@@ -354,7 +354,8 @@ static void rp_find_first(SfFx *f, RpCells *k)
         for (y = 0; y < SF_H; ++y) {
             for (x = 0; x < SF_W; ++x) {
                 const unsigned char *a = apart + (size_t)y * SF_PITCH + (size_t)x * 4u, *b = before + (size_t)y * SF_PITCH + (size_t)x * 4u, *t = sf_at(f, x, y);
-                if (memcmp(a, t, 4u) == 0) continue;
+                for (n = 0; n < 4 && abs((int)a[n] - (int)t[n]) <= tolerance; ++n) { }
+                if (n == 4) continue;
                 printf("  first with drawing %d (kind %u of rp_draw_what, seed %u), at (%d, %d): apart %d %d %d %d, together %d %d %d %d, before it %d %d %d %d\n",
                        k->count - 1, (unsigned)rp_kind(k->count - 1), (unsigned)(k->k.seed * 40u + (uint32_t)k->count - 1u), x, y, a[0], a[1], a[2], a[3], t[0],
                        t[1], t[2], t[3], b[0], b[1], b[2], b[3]);
@@ -375,7 +376,9 @@ static void run_cells(LnvGpuBackend backend)
     uint32_t pixels[7 * 5], i;
     RpCells k;
     SfFx f;
-    int round, b;
+    /* A GPU of Apple can round once more or less when it blends into what the same pass has drawn: seen in 1 component of 12 rounds,
+     * and never above, where nothing is covered. */
+    int rounds = backend == LNV_GPU_BACKEND_METAL ? 1 : 0, round, b;
     memset(&k, 0, sizeof(k));
     k.count = 40;
     for (i = 0u; i < 35u; ++i) pixels[i] = 0x80408020u * (i + 1u) | (i % 3u == 0u ? 0xFF000000u : 0u);
@@ -414,12 +417,7 @@ static void run_cells(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), rp_draw_stack, &k));
         sf_read(&f);
         snprintf(what, sizeof(what), "round %d, one over the other", round);
-        sf_expect_same(&f, apart, what);
-        for (b = 0; b < SF_H; ++b) {
-            if (memcmp(sf_at(&f, 0, b), apart + (size_t)b * SF_PITCH, (size_t)SF_W * 4u) == 0) continue;
-            rp_find_first(&f, &k);
-            break;
-        }
+        if (!sf_expect_near(&f, apart, what, rounds)) rp_find_first(&f, &k, rounds);
     }
     sf_destroy(&f);
 }

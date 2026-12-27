@@ -180,8 +180,9 @@ static void sf_read(SfFx *f)
     LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, f->rb, 0u, f->px, (uint64_t)SF_PITCH * SF_H));
 }
 
-/* The last read-back is the same picture as `want`, up to `tolerance` in each component. The bytes between the rows do not count. */
-static inline void sf_expect_near(const SfFx *f, const unsigned char *want, const char *what, int tolerance)
+/* The last read-back is the same picture as `want`, up to `tolerance` in each component. The bytes between the rows do not count.
+ * True if it is. */
+static inline bool sf_expect_near(const SfFx *f, const unsigned char *want, const char *what, int tolerance)
 {
     int x, y, n = 0, max = 0, at_x = 0, at_y = 0, shown = 0;
     for (y = 0; y < SF_H; ++y) {
@@ -215,9 +216,10 @@ static inline void sf_expect_near(const SfFx *f, const unsigned char *want, cons
     }
 #endif
     if (n != 0) lnv_test_failf(__FILE__, __LINE__, "%s: %d components differ, up to %d at (%d, %d)", what, n, max, at_x, at_y);
+    return n == 0;
 }
 
-static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { sf_expect_near(f, want, what, 0); }
+static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { (void)sf_expect_near(f, want, what, 0); }
 
 static inline const unsigned char *sf_at(const SfFx *f, int x, int y) { return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u; }
 
