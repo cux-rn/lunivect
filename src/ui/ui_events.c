@@ -2059,6 +2059,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         /* While awaiting a second chord stroke, intercept before widgets/popups (RFC-0028 §4.1). */
         if (ui->chord_pending) {
             if (lnv_ui_keymap_on_key_down_(ui, ev, ui->cur_altgr_produces_text)) {
+                lnv_w_menu_bar_key_consumed_(ui, ev->u.key.mods);
                 break;
             }
             target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);

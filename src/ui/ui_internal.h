@@ -1786,6 +1786,7 @@ bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_p
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
+void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods);
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);

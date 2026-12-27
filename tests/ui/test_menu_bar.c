@@ -2106,6 +2106,56 @@ static void test_mb_alt_shift_not_mnemonic(void)
     mb_fini_(&e);
 }
 
+/* Window blur must clear Alt state on every MenuBar in the viewport, and keymap-consumed chord strokes
+ * must disarm a pending left-Alt tap (KI-1290). */
+static void test_mb_alt_state_blur_and_chord(void)
+{
+    /* 1. RAlt held when window loses focus (while editor is focused) must not break Alt+F after refocus. */
+    {
+        MbEnv_ e;
+        mb_init_(&e, 0.0f);
+        mb_std_model_(&e);
+        mb_set_focus_(&e, e.btn);
+        mb_alt_(&e, true, LNV_SCANCODE_RALT);
+        mb_event_(&e, LNV_EVENT_WINDOW_FOCUS_LOST);
+        mb_pump_(&e);
+        mb_event_(&e, LNV_EVENT_WINDOW_FOCUS_GAINED);
+        mb_pump_(&e);
+        mb_alt_letter_(&e, 'f');
+        LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+        mb_fini_(&e);
+    }
+
+    /* 2. Two-chord command whose second stroke uses Alt (Ctrl+K, Alt+F) must not leave left_alt_armed. */
+    {
+        MbEnv_ e;
+        LnvCommandDesc cd = lnv_command_desc_default();
+        LnvCommand ch = {0u};
+        MbCount_ hit;
+        memset(&hit, 0, sizeof(hit));
+        mb_init_(&e, 0.0f);
+        mb_std_model_(&e);
+        cd.name = "edit.chord_alt";
+        cd.label = "Chord Alt";
+        cd.shortcut.key = (LnvKey)'k';
+        cd.shortcut.mods = LNV_MOD_CTRL;
+        cd.shortcut_second.key = (LnvKey)'f';
+        cd.shortcut_second.mods = LNV_MOD_ALT;
+        cd.execute = mb_run_;
+        cd.user = &hit;
+        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &ch));
+        mb_set_focus_(&e, e.btn);
+        mb_key_(&e, (LnvKey)'k', LNV_MOD_CTRL);
+        mb_alt_(&e, true, LNV_SCANCODE_LALT);
+        mb_key_(&e, (LnvKey)'f', LNV_MOD_ALT);
+        mb_alt_(&e, false, LNV_SCANCODE_LALT);
+        LNV_CHECK_EQ_U64(hit.n, 1u);
+        LNV_CHECK_EQ_U64(mb_focus_(&e), e.btn.id);
+        LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+        mb_fini_(&e);
+    }
+}
+
 LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.mouse", test_mb_mouse},
     {"ui.workbench.menubar.offset", test_mb_offset},
@@ -2137,5 +2187,6 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.oom_create", test_mb_oom_create},
     {"ui.workbench.menubar.read_only_model_change", test_mb_read_only_model_change},
     {"ui.workbench.menubar.alt_shift_not_mnemonic", test_mb_alt_shift_not_mnemonic},
+    {"ui.workbench.menubar.alt_state_blur_and_chord", test_mb_alt_state_blur_and_chord},
 };
 LNV_TEST_SUITE_COUNT(ui_menu_bar);

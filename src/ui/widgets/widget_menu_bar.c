@@ -969,11 +969,42 @@ static void lnv_wmb_root_pointer_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
 }
 
 /* Called by ui_events.c. Some systems release Alt just before the window loses the focus (Alt+Tab), which looks like a
- * tap: the bar gives the focus back. */
+ * tap: clear Alt tracking on every bar in the viewport, and if a bar has the focus give it back (KI-1290). */
 void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport)
 {
-    LnvNode bar = ui->focused_node;
+    uint32_t cursor = 0u;
+    LnvNode bar = {0u};
+    while (lnv_menu_bar_next_(ui, &cursor, &bar)) {
+        LnvUiMenuBarState_ *st = lnv_wmb_state_(ui, bar);
+        if (st == NULL || lnv_ui_node_viewport_(ui, bar) != viewport) continue;
+        st->left_alt_armed = false;
+        st->right_alt_down = false;
+        if (st->alt_held) {
+            st->alt_held = false;
+            lnv_ui_mark_node_dirty_handle_(ui, bar, LNV_UI_DIRTY_RENDER);
+        }
+    }
+    bar = ui->focused_node;
     if (lnv_wmb_state_(ui, bar) != NULL && lnv_ui_node_viewport_(ui, bar) == viewport) lnv_wmb_close_(ui, bar, true);
+}
+
+/* Called by ui_events.c when the keymap consumes a key before widget preview handlers see it (KI-1290). */
+void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods)
+{
+    uint32_t cursor = 0u;
+    LnvNode bar = {0u};
+    while (lnv_menu_bar_next_(ui, &cursor, &bar)) {
+        LnvUiMenuBarState_ *st = lnv_wmb_state_(ui, bar);
+        if (st == NULL) continue;
+        st->left_alt_armed = false;
+        if ((mods & LNV_MOD_ALT) == 0u) {
+            st->right_alt_down = false;
+            if (st->alt_held) {
+                st->alt_held = false;
+                lnv_ui_mark_node_dirty_handle_(ui, bar, LNV_UI_DIRTY_RENDER);
+            }
+        }
+    }
 }
 
 /* ==== Model ================================================================================== */
