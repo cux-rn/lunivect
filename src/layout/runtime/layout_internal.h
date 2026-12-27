@@ -76,41 +76,17 @@ typedef struct LnvLayoutVmScratch_ {
     char                err_msg[192];
 } LnvLayoutVmScratch_;
 
-/* Shared execution budget for nested VM evaluation of bound component parameters (RFC-0044 §3). */
-typedef struct LnvLayoutVmExecState_ {
-    uint32_t sp;
-    uint32_t steps;
-} LnvLayoutVmExecState_;
-
-typedef LnvResult (*LnvLayoutVmResolveParamFn_)(void *user,
-                                                LnvLayoutVmScratch_ *vm,
-                                                uint16_t slot,
-                                                LnvLayoutVmExecState_ *exec,
-                                                LnvLayoutBVal_ *out_bval);
-
 typedef struct LnvLayoutVmEvalEnv_ {
-    const LnvlSemaDoc         *doc;
-    LnvModel                  *model;
-    const char                *repeat_prefix; /* e.g. "tracks[3]" or NULL */
-    int32_t                    repeat_index;  /* -1 if not in Repeat */
-    const LnvValue            *param_vals;    /* component param values (or NULL) */
-    uint32_t                   param_count;
-    LnvLayoutVmResolveParamFn_ resolve_param; /* non-NULL only when frame has bound params */
-    void                      *resolve_param_user;
+    const LnvlSemaDoc *doc;
+    LnvModel          *model;
+    const char        *repeat_prefix; /* e.g. "tracks[3]" or NULL */
+    int32_t            repeat_index;  /* -1 if not in Repeat */
+    const LnvValue    *param_vals;    /* component param values (or NULL) */
+    uint32_t           param_count;
 } LnvLayoutVmEvalEnv_;
 
 LnvResult lnv_layout_vm_init_(LnvLayoutVmScratch_ *vm, const LnvAllocator *alloc);
 void lnv_layout_vm_destroy_(LnvLayoutVmScratch_ *vm);
-
-/* Convert a UI LnvValue to a VM BVal (appending strings/colors into vm->str_scratch). */
-LnvResult lnv_layout_vm_ui_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, LnvLayoutBVal_ *out);
-
-/* Evaluate compiled bytecode `bcod` sharing stack/step budget in `*exec` (nested param eval). */
-LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
-                                 const LnvLayoutVmEvalEnv_ *env,
-                                 const LnvlSemaBcod *bcod,
-                                 LnvLayoutVmExecState_ *exec,
-                                 LnvLayoutBVal_ *out_bval);
 
 /* Evaluate compiled bytecode `bcod` into `*out_bval`.
  * String payload in `*out_bval` (if LNV_BVAL_STRING_) is borrowed from `doc` or `vm->str_scratch`

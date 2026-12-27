@@ -1088,6 +1088,7 @@ typedef struct LnvModelVtbl {
     /* Afterwards `get` has the new value, or what the model has made of it. `fn` can be called later, but a model that also stores it later
      * loses text that is dragged from one control to another one with the same value. */
     LnvResult (*set)(LnvModel *model, const char *path, const LnvValue *value);
+    /* `path` is valid only for the duration of this call; a model that needs it later must copy it. */
     LnvResult (*subscribe)(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token);
     void (*unsubscribe)(LnvModel *model, uint64_t token);
 } LnvModelVtbl;

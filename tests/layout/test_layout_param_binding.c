@@ -2565,6 +2565,72 @@ static void test_ki1325_repeat_keyed_reorder(void)
     }
 }
 
+static void test_pb_tr_param_in_concat(void)
+{
+    /* RFC-0044 §7 #17: param backed by tr(...) with dynamic args used in the middle of string concat
+     * (including a dynamically constructed prefix in the VM scratch buffer) must not clobber prefix/suffix. */
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Wrap\"; params = { t = \"String\" };\n"
+        "    { Column;\n"
+        "      { Text; id = \"lit\"; text = bind \"'A' .. param.t .. 'B'\"; };\n"
+        "      { Text; id = \"dyn\"; text = bind \"('L-' .. 'PRE:') .. param.t .. (':POST-' .. 'R')\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_ui[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://lib.lnvl\" };\n"
+        "  { Wrap; id = \"w\"; t = tr(\"k\", bind \"x\"); };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *store = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    const char *lang = "en";
+    LnvValue v;
+    LnvNode root;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    v = pb_str_("hi"); LNV_REQUIRE(lnv_store_set(store, "x", &v) == LNV_OK);
+    LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui, &doc) == LNV_OK);
+    hooks.resolve_tr = pb_tr_cb_;
+    hooks.user = &lang;
+    idesc.model = lnv_store_model(store);
+    idesc.hooks = &hooks;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    pb_step_(ui, 16 * LNV_NS_PER_MS);
+
+    root = lnv_layout_instance_root(inst);
+    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "w/lit"), "Aen:k(hi)B"));
+    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "w/dyn"), "L-PRE:en:k(hi):POST-R"));
+
+    v = pb_str_("world"); LNV_REQUIRE(lnv_store_set(store, "x", &v) == LNV_OK);
+    pb_step_(ui, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "w/lit"), "Aen:k(world)B"));
+    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "w/dyn"), "L-PRE:en:k(world):POST-R"));
+
+    lang = "zh";
+    LNV_CHECK_OK(lnv_layout_instance_retranslate(inst));
+    pb_step_(ui, 48 * LNV_NS_PER_MS);
+    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "w/lit"), "Azh:k(world)B"));
+    LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, root, "w/dyn"), "L-PRE:zh:k(world):POST-R"));
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_store_destroy(store);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.param_bind.sources_and_errors", test_pb_sources_and_errors },
     { "layout.runtime.param_bind.all_usages_three_levels", test_pb_all_usages_three_levels },
@@ -2581,5 +2647,6 @@ LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.param_bind.inline_style_reactive", test_pb_inline_style_reactive },
     { "layout.runtime.param_bind.destroy_reentry_and_owner_node", test_pb_destroy_reentry_and_owner_node },
     { "layout.runtime.ki1325_repeat_keyed_reorder", test_ki1325_repeat_keyed_reorder },
+    { "layout.runtime.param_bind.tr_param_in_concat", test_pb_tr_param_in_concat },
 };
 LNV_TEST_SUITE_COUNT(layout_param_binding);

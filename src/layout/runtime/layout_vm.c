@@ -159,7 +159,7 @@ static bool i64_mul_checked_(int64_t a, int64_t b, int64_t *out)
     return true;
 }
 
-LnvResult lnv_layout_vm_ui_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, LnvLayoutBVal_ *out)
+static LnvResult ui_val_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, LnvLayoutBVal_ *out)
 {
     memset(out, 0, sizeof(*out));
     switch (v->type) {
@@ -184,23 +184,6 @@ LnvResult lnv_layout_vm_ui_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, 
         return LNV_OK;
     case LNV_VALUE_STRING:
         return vm_push_scratch_str_(vm, v->u.str.ptr, v->u.str.len, out);
-    case LNV_VALUE_COLOR: {
-        char hex[10];
-        (void)snprintf(hex, sizeof(hex), "#%02x%02x%02x%02x",
-                       (unsigned)v->u.color.r, (unsigned)v->u.color.g,
-                       (unsigned)v->u.color.b, (unsigned)v->u.color.a);
-        return vm_push_scratch_str_(vm, hex, 9u, out);
-    }
-    case LNV_VALUE_BRUSH:
-        if (v->u.brush.kind == LNV_PAINT_SOLID) {
-            char hex[10];
-            (void)snprintf(hex, sizeof(hex), "#%02x%02x%02x%02x",
-                           (unsigned)v->u.brush.color.r, (unsigned)v->u.brush.color.g,
-                           (unsigned)v->u.brush.color.b, (unsigned)v->u.brush.color.a);
-            return vm_push_scratch_str_(vm, hex, 9u, out);
-        }
-        out->kind = LNV_BVAL_NULL_;
-        return LNV_OK;
     case LNV_VALUE_ENUM:
     case LNV_VALUE_FLAGS:
         out->kind = LNV_BVAL_INT64_;
@@ -687,21 +670,20 @@ static LnvResult vm_call_builtin_(LnvLayoutVmScratch_ *vm, uint8_t fn_id,
 
 /* ==== Bytecode Interpreter (RFC-0015 §3.3) =================================================== */
 
-LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
-                                 const LnvLayoutVmEvalEnv_ *env,
-                                 const LnvlSemaBcod *bcod,
-                                 LnvLayoutVmExecState_ *exec,
-                                 LnvLayoutBVal_ *out_bval)
+LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
+                              const LnvLayoutVmEvalEnv_ *env,
+                              const LnvlSemaBcod *bcod,
+                              LnvLayoutBVal_ *out_bval)
 {
     const LnvlSemaDoc *doc;
     const uint8_t *code;
     uint32_t code_len;
     uint32_t pc = 0u;
-    uint32_t sp_base;
-    uint32_t sp;
+    uint32_t sp = 0u;
+    uint32_t steps = 0u;
     LnvResult r;
 
-    if (vm == NULL || env == NULL || env->doc == NULL || bcod == NULL || exec == NULL || out_bval == NULL) {
+    if (vm == NULL || env == NULL || env->doc == NULL || bcod == NULL || out_bval == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     doc = env->doc;
@@ -710,16 +692,12 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
     }
     code = doc->bcod_bytes + bcod->code_start;
     code_len = bcod->code_len;
-    sp_base = exec->sp;
-    sp = sp_base;
-    if (sp_base == 0u && exec->steps == 0u) {
-        lnv_strbuf_clear(&vm->str_scratch);
-        vm->err_msg[0] = '\0';
-    }
+    lnv_strbuf_clear(&vm->str_scratch);
+    vm->err_msg[0] = '\0';
 
     while (pc < code_len) {
         uint8_t op;
-        if (++exec->steps > LNV_LAYOUT_MAX_VM_STEPS) {
+        if (++steps > LNV_LAYOUT_MAX_VM_STEPS) {
             snprintf(vm->err_msg, sizeof(vm->err_msg), "binding VM exceeded max steps (%u)",
                      (unsigned)LNV_LAYOUT_MAX_VM_STEPS);
             return LNV_ERR_LIMIT_EXCEEDED;
@@ -782,13 +760,13 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
         }
 
         case LNVL_OP_DUP:
-            if (sp <= sp_base || sp >= LNV_LAYOUT_MAX_VM_STACK) return LNV_ERR_LIMIT_EXCEEDED;
+            if (sp == 0u || sp >= LNV_LAYOUT_MAX_VM_STACK) return LNV_ERR_LIMIT_EXCEEDED;
             vm->stack[sp] = vm->stack[sp - 1u];
             sp++;
             break;
 
         case LNVL_OP_POP:
-            if (sp <= sp_base) return LNV_ERR_INVALID_DATA;
+            if (sp == 0u) return LNV_ERR_INVALID_DATA;
             sp--;
             break;
 
@@ -822,7 +800,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "model get('%.80s') failed (%d)", rpath, (int)r);
                 return r;
             }
-            r = lnv_layout_vm_ui_to_bval_(vm, &mv, &vm->stack[sp]);
+            r = ui_val_to_bval_(vm, &mv, &vm->stack[sp]);
             if (r != LNV_OK) return r;
             sp++;
             break;
@@ -844,13 +822,8 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
             if (pc + 2u > code_len || sp >= LNV_LAYOUT_MAX_VM_STACK) return LNV_ERR_LIMIT_EXCEEDED;
             slot = rd_u16_(code + pc);
             pc += 2u;
-            if (env->resolve_param != NULL) {
-                exec->sp = sp;
-                r = env->resolve_param(env->resolve_param_user, vm, slot, exec, &vm->stack[sp]);
-                exec->sp = sp_base;
-                if (r != LNV_OK) return r;
-            } else if (env->param_vals != NULL && slot < env->param_count) {
-                r = lnv_layout_vm_ui_to_bval_(vm, &env->param_vals[slot], &vm->stack[sp]);
+            if (env->param_vals != NULL && slot < env->param_count) {
+                r = ui_val_to_bval_(vm, &env->param_vals[slot], &vm->stack[sp]);
                 if (r != LNV_OK) return r;
             } else {
                 vm->stack[sp].kind = LNV_BVAL_NULL_;
@@ -877,7 +850,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
             suf_idx = rd_u16_(code + pc);
             pc += 2u;
             if (suf_idx >= bcod->str_count) return LNV_ERR_INVALID_DATA;
-            if (sp - sp_base < 2u) return LNV_ERR_INVALID_DATA;
+            if (sp < 2u) return LNV_ERR_INVALID_DATA;
             suf_sidx = doc->u32_pool[bcod->str_start + suf_idx];
             suf_s = doc->strings[suf_sidx];
             suf_len = doc->string_lens[suf_sidx];
@@ -942,7 +915,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
                 break;
             }
             if (r != LNV_OK) return r;
-            r = lnv_layout_vm_ui_to_bval_(vm, &mv, &vm->stack[sp]);
+            r = ui_val_to_bval_(vm, &mv, &vm->stack[sp]);
             if (r != LNV_OK) return r;
             sp++;
             break;
@@ -955,7 +928,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
         case LNVL_OP_MOD: {
             double a, b;
             bool ai, bi;
-            if (sp - sp_base < 2u) return LNV_ERR_INVALID_DATA;
+            if (sp < 2u) return LNV_ERR_INVALID_DATA;
             if (!bval_as_num_(&vm->stack[sp - 2u], &a, &ai) || !bval_as_num_(&vm->stack[sp - 1u], &b, &bi)) {
                 snprintf(vm->err_msg, sizeof(vm->err_msg), "arithmetic operand is not numeric");
                 return LNV_ERR_INVALID_ARGUMENT;
@@ -1023,7 +996,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
         }
 
         case LNVL_OP_NEG: {
-            if (sp <= sp_base) return LNV_ERR_INVALID_DATA;
+            if (sp == 0u) return LNV_ERR_INVALID_DATA;
             if (vm->stack[sp - 1u].kind == LNV_BVAL_INT64_) {
                 if (vm->stack[sp - 1u].u.i64 == INT64_MIN) {
                     snprintf(vm->err_msg, sizeof(vm->err_msg), "int64 unary negation overflow");
@@ -1043,7 +1016,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
             uint32_t out_off;
             size_t a_add = 0u, b_add = 0u;
             LnvLayoutBVal_ lhs, rhs;
-            if (sp - sp_base < 2u) return LNV_ERR_INVALID_DATA;
+            if (sp < 2u) return LNV_ERR_INVALID_DATA;
             lhs = vm->stack[sp - 2u];
             rhs = vm->stack[sp - 1u];
             /* KI-1104: reuse tail-resident operands in vm->str_scratch so chained concats
@@ -1088,7 +1061,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
             bool eq = false;
             double da, db;
             bool ia, ib;
-            if (sp - sp_base < 2u) return LNV_ERR_INVALID_DATA;
+            if (sp < 2u) return LNV_ERR_INVALID_DATA;
             lv = &vm->stack[sp - 2u];
             rv = &vm->stack[sp - 1u];
             if (lv->kind == LNV_BVAL_NULL_ && rv->kind == LNV_BVAL_NULL_) {
@@ -1118,7 +1091,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
             int cmp = 0;
             double da, db;
             bool ia, ib;
-            if (sp - sp_base < 2u) return LNV_ERR_INVALID_DATA;
+            if (sp < 2u) return LNV_ERR_INVALID_DATA;
             lv = &vm->stack[sp - 2u];
             rv = &vm->stack[sp - 1u];
             if (bval_as_num_(lv, &da, &ia) && bval_as_num_(rv, &db, &ib)) {
@@ -1149,7 +1122,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
         }
 
         case LNVL_OP_NOT:
-            if (sp <= sp_base) return LNV_ERR_INVALID_DATA;
+            if (sp == 0u) return LNV_ERR_INVALID_DATA;
             vm->stack[sp - 1u].u.b = !lnv_layout_bval_truthy_(&vm->stack[sp - 1u]);
             vm->stack[sp - 1u].kind = LNV_BVAL_BOOL_;
             break;
@@ -1166,7 +1139,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
         case LNVL_OP_JMP_IF_TRUE: {
             uint16_t tgt;
             bool truthy;
-            if (pc + 2u > code_len || sp <= sp_base) return LNV_ERR_INVALID_DATA;
+            if (pc + 2u > code_len || sp == 0u) return LNV_ERR_INVALID_DATA;
             tgt = rd_u16_(code + pc);
             pc += 2u;
             truthy = lnv_layout_bval_truthy_(&vm->stack[--sp]);
@@ -1182,7 +1155,7 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
             if (pc + 2u > code_len) return LNV_ERR_INVALID_DATA;
             fn_id = code[pc++];
             argc = code[pc++];
-            if (sp - sp_base < argc) return LNV_ERR_INVALID_DATA;
+            if (sp < argc) return LNV_ERR_INVALID_DATA;
             r = vm_call_builtin_(vm, fn_id, &vm->stack[sp - argc], argc, &res);
             if (r != LNV_OK) return r;
             sp -= argc;
@@ -1192,9 +1165,8 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
         }
 
         case LNVL_OP_RET:
-            if (sp != sp_base + 1u) return LNV_ERR_INVALID_DATA;
-            *out_bval = vm->stack[sp_base];
-            exec->sp = sp_base;
+            if (sp != 1u) return LNV_ERR_INVALID_DATA;
+            *out_bval = vm->stack[0];
             return LNV_OK;
 
         default:
@@ -1205,50 +1177,6 @@ LnvResult lnv_layout_vm_eval_ex_(LnvLayoutVmScratch_ *vm,
 
     snprintf(vm->err_msg, sizeof(vm->err_msg), "bytecode terminated without OP_RET");
     return LNV_ERR_INVALID_DATA;
-}
-
-LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
-                              const LnvLayoutVmEvalEnv_ *env,
-                              const LnvlSemaBcod *bcod,
-                              LnvLayoutBVal_ *out_bval)
-{
-    LnvLayoutVmExecState_ exec;
-    exec.sp = 0u;
-    exec.steps = 0u;
-    return lnv_layout_vm_eval_ex_(vm, env, bcod, &exec, out_bval);
-}
-
-static int vm_hex_nibble_(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static bool vm_parse_hex_color_(const char *s, size_t len, LnvColor8 *out)
-{
-    uint8_t c[4] = { 0u, 0u, 0u, 255u };
-    size_t i;
-    if (s == NULL || len < 4u || s[0] != '#') return false;
-    if (len == 4u || len == 5u) {
-        for (i = 0u; i < len - 1u; ++i) {
-            int n = vm_hex_nibble_(s[1u + i]);
-            if (n < 0) return false;
-            c[i] = (uint8_t)((n << 4) | n);
-        }
-    } else if (len == 7u || len == 9u) {
-        for (i = 0u; i < (len - 1u) / 2u; ++i) {
-            int hi = vm_hex_nibble_(s[1u + i * 2u]);
-            int lo = vm_hex_nibble_(s[2u + i * 2u]);
-            if (hi < 0 || lo < 0) return false;
-            c[i] = (uint8_t)((hi << 4) | lo);
-        }
-    } else {
-        return false;
-    }
-    *out = lnv_color8(c[0], c[1], c[2], c[3]);
-    return true;
 }
 
 LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
@@ -1364,23 +1292,6 @@ LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
             return LNV_ERR_INVALID_ARGUMENT;
         }
         break;
-    case LNV_VALUE_COLOR:
-    case LNV_VALUE_BRUSH: {
-        size_t slen = 0u;
-        const char *s;
-        LnvColor8 col;
-        if (bv->kind != LNV_BVAL_STRING_) return LNV_ERR_INVALID_ARGUMENT;
-        s = bval_str_ptr_(vm, bv, &slen);
-        if (!vm_parse_hex_color_(s, slen, &col)) return LNV_ERR_INVALID_ARGUMENT;
-        if (target_type == LNV_VALUE_BRUSH) {
-            v.type = LNV_VALUE_BRUSH;
-            v.u.brush = lnv_paint_solid(col);
-        } else {
-            v.type = LNV_VALUE_COLOR;
-            v.u.color = col;
-        }
-        break;
-    }
     case LNV_VALUE_DURATION:
         if (bv->kind == LNV_BVAL_INT64_ && bv->u.i64 >= 0) {
             v.type = LNV_VALUE_DURATION;

@@ -1616,24 +1616,30 @@ static bool sema_inc_try_hit_(SemaCtx_ *S, const LnvlRedNode *rnode, LnvlRange n
     return true;
 }
 
-static bool sema_comp_param_is_twoway_writable_(const SemaCtx_ *S, uint32_t comp_idx, uint32_t param_slot, uint32_t depth);
+static uint64_t sema_comp_twoway_writable_mask_(SemaCtx_ *S, uint32_t comp_idx, uint32_t depth, bool *out_trunc);
 
-static bool sema_comp_param_writable_walk_(const SemaCtx_ *S, uint32_t node_idx, uint32_t param_slot, uint32_t depth)
+static uint64_t sema_comp_writable_walk_(SemaCtx_ *S, uint32_t node_idx, uint32_t depth, bool *out_trunc)
 {
     const LnvlSemaDoc *doc = S->doc;
     const LnvlSemaNode *n;
+    uint64_t mask = 0ull;
     uint32_t i, ch;
-    if (node_idx >= doc->node_count || depth >= LNVL_MAX_NESTING_DEPTH) return false;
+    if (node_idx >= doc->node_count) return 0ull;
+    if (depth >= LNVL_MAX_NESTING_DEPTH) {
+        if (out_trunc != NULL) *out_trunc = true;
+        return 0ull;
+    }
     n = &doc->nodes[node_idx];
     if (n->kind == LNVL_SNODE_WIDGET && n->sym_widget < doc->sym_count) {
         uint32_t ws = doc->syms[n->sym_widget].name_str;
         int32_t widx = sema_find_widget_(S->schema, doc->strings[ws], doc->string_lens[ws]);
         for (i = 0u; i < n->prop_count; ++i) {
             const LnvlSemaPropAssign *pa = &doc->prop_assigns[n->prop_start + i];
+            uint32_t slot;
             if (pa->is_bind != 0u || pa->val_or_bcod >= doc->val_count) continue;
-            if (doc->vals[pa->val_or_bcod].kind == LNVL_VALP_PARAM &&
-                doc->vals[pa->val_or_bcod].u.param_slot == param_slot &&
-                pa->sym_prop < doc->sym_count) {
+            if (doc->vals[pa->val_or_bcod].kind != LNVL_VALP_PARAM) continue;
+            slot = doc->vals[pa->val_or_bcod].u.param_slot;
+            if (slot < 64u && pa->sym_prop < doc->sym_count) {
                 const LnvlSemaSym *psym = &doc->syms[pa->sym_prop];
                 const char *pn = doc->strings[psym->name_str];
                 size_t pl = doc->string_lens[psym->name_str];
@@ -1645,42 +1651,72 @@ static bool sema_comp_param_writable_walk_(const SemaCtx_ *S, uint32_t node_idx,
                         pm->value_type != LNVL_VTYPE_NODE &&
                         pm->value_type != LNVL_VTYPE_SHADOWS &&
                         pm->value_type != LNVL_VTYPE_FILTERS) {
-                        return true;
+                        mask |= (1ull << slot);
                     }
                 }
             }
         }
     } else if (n->kind == LNVL_SNODE_COMPONENT_REF && n->sym_widget < doc->comp_count) {
+        uint64_t imask = sema_comp_twoway_writable_mask_(S, n->sym_widget, depth + 1u, out_trunc);
         const LnvlSemaComp *icomp = &doc->comps[n->sym_widget];
-        for (i = 0u; i < n->prop_count; ++i) {
-            const LnvlSemaPropAssign *pa = &doc->prop_assigns[n->prop_start + i];
-            if (pa->is_bind != 0u || pa->val_or_bcod >= doc->val_count) continue;
-            if (doc->vals[pa->val_or_bcod].kind == LNVL_VALP_PARAM &&
-                doc->vals[pa->val_or_bcod].u.param_slot == param_slot &&
-                pa->sym_prop < doc->sym_count) {
-                uint32_t pname_s = doc->syms[pa->sym_prop].name_str;
-                uint32_t ip;
-                for (ip = 0u; ip < icomp->param_count; ++ip) {
-                    const LnvlSemaCompParam *icp = &doc->comp_params[icomp->param_start + ip];
-                    if (doc->string_lens[icp->name_str] == doc->string_lens[pname_s] &&
-                        memcmp(doc->strings[icp->name_str], doc->strings[pname_s], doc->string_lens[pname_s]) == 0) {
-                        if (sema_comp_param_is_twoway_writable_(S, n->sym_widget, ip, depth + 1u)) return true;
-                        break;
+        if (imask != 0ull) {
+            for (i = 0u; i < n->prop_count; ++i) {
+                const LnvlSemaPropAssign *pa = &doc->prop_assigns[n->prop_start + i];
+                uint32_t slot;
+                if (pa->is_bind != 0u || pa->val_or_bcod >= doc->val_count) continue;
+                if (doc->vals[pa->val_or_bcod].kind != LNVL_VALP_PARAM) continue;
+                slot = doc->vals[pa->val_or_bcod].u.param_slot;
+                if (slot < 64u && pa->sym_prop < doc->sym_count) {
+                    uint32_t pname_s = doc->syms[pa->sym_prop].name_str;
+                    uint32_t ip;
+                    for (ip = 0u; ip < icomp->param_count && ip < 64u; ++ip) {
+                        const LnvlSemaCompParam *icp = &doc->comp_params[icomp->param_start + ip];
+                        if (doc->string_lens[icp->name_str] == doc->string_lens[pname_s] &&
+                            memcmp(doc->strings[icp->name_str], doc->strings[pname_s], doc->string_lens[pname_s]) == 0) {
+                            if ((imask & (1ull << ip)) != 0ull) mask |= (1ull << slot);
+                            break;
+                        }
                     }
                 }
             }
         }
     }
     for (ch = n->first_child_idx; ch != UINT32_MAX; ch = doc->nodes[ch].next_sibling_idx) {
-        if (sema_comp_param_writable_walk_(S, ch, param_slot, depth + 1u)) return true;
+        mask |= sema_comp_writable_walk_(S, ch, depth + 1u, out_trunc);
     }
-    return false;
+    return mask;
 }
 
-static bool sema_comp_param_is_twoway_writable_(const SemaCtx_ *S, uint32_t comp_idx, uint32_t param_slot, uint32_t depth)
+static uint64_t sema_comp_twoway_writable_mask_(SemaCtx_ *S, uint32_t comp_idx, uint32_t depth, bool *out_trunc)
 {
-    if (comp_idx >= S->doc->comp_count || depth >= LNVL_MAX_NESTING_DEPTH) return false;
-    return sema_comp_param_writable_walk_(S, S->doc->comps[comp_idx].template_root_node, param_slot, depth);
+    LnvlSemaComp *c;
+    uint64_t mask;
+    bool trunc = false;
+    if (comp_idx >= S->doc->comp_count) return 0ull;
+    if (depth >= LNVL_MAX_NESTING_DEPTH) {
+        if (out_trunc != NULL) *out_trunc = true;
+        return 0ull;
+    }
+    c = &S->doc->comps[comp_idx];
+    if (c->template_root_node == UINT32_MAX) return 0ull;
+    if (c->twoway_writable_state == 2u) return c->twoway_writable_mask;
+    if (c->twoway_writable_state == 1u) return 0ull;
+    c->twoway_writable_state = 1u;
+    mask = sema_comp_writable_walk_(S, c->template_root_node, depth, &trunc);
+    if (trunc) {
+        S->doc->comps[comp_idx].twoway_writable_state = 0u;
+        if (out_trunc != NULL) *out_trunc = true;
+    } else {
+        S->doc->comps[comp_idx].twoway_writable_mask = mask;
+        S->doc->comps[comp_idx].twoway_writable_state = 2u;
+    }
+    return mask;
+}
+
+static bool sema_comp_param_is_twoway_writable_(SemaCtx_ *S, uint32_t comp_idx, uint32_t param_slot)
+{
+    if (param_slot >= 64u) return false;
+    return (sema_comp_twoway_writable_mask_(S, comp_idx, 0u, NULL) & (1ull << param_slot)) != 0ull;
 }
 
 bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
@@ -2119,7 +2155,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                         if (is_b && vidx < S->doc->bcod_count
                             && S->doc->bcods[vidx].mode == LNVL_BIND_MODE_TWOWAY
                             && (S->opts == NULL || !S->opts->disable_lint)
-                            && !sema_comp_param_is_twoway_writable_(S, (uint32_t)cidx, p, 0u)) {
+                            && !sema_comp_param_is_twoway_writable_(S, (uint32_t)cidx, p)) {
                             char msg[224], hint[224];
                             snprintf(msg, sizeof(msg),
                                      "twoway parameter '%.*s' of '%.*s' is read-only (never assigned directly to a writable property)",

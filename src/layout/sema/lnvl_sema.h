@@ -294,6 +294,8 @@ typedef struct LnvlSemaComp {
     uint32_t param_start;
     uint32_t param_count;
     uint32_t template_root_node; /* index into doc->nodes */
+    uint64_t twoway_writable_mask;  /* memoized per-param writability bitmask (LNVL6007) */
+    uint8_t  twoway_writable_state; /* 0 = uncomputed, 1 = visiting, 2 = computed */
 } LnvlSemaComp;
 
 typedef struct LnvlSemaThemeToken {

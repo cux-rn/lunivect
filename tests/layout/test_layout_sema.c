@@ -2620,6 +2620,63 @@ static void test_rfc0044_param_binding_and_binary(void)
         lnvl_sema_doc_destroy(doc);
         lnvl_sema_diag_list_destroy(diags);
     }
+    /* RFC-0044 §7 #16: 40-level diamond of twoway param forwarding must complete in linear time. */
+    {
+        static const int k_levels = 40;
+        int mode;
+        for (mode = 0; mode < 2; ++mode) {
+            size_t cap = 65536u;
+            char *src = (char *)malloc(cap);
+            size_t pos = 0u;
+            int lv;
+            LnvlSemaDoc *doc = NULL;
+            LnvlSemaDiagList *diags = NULL;
+            int64_t t0, t1;
+            double elapsed_ms;
+            LNV_REQUIRE(src != NULL);
+            pos += (size_t)snprintf(src + pos, cap - pos, "--! lnvl 1\n{ Library;\n");
+            if (mode == 0) {
+                pos += (size_t)snprintf(src + pos, cap - pos,
+                    "  { Component; name = \"C0\"; params = { a = \"String\", b = \"String\" };\n"
+                    "    { Column; { Text; text = bind \"param.a\"; }; { TextField; text = param \"b\"; }; }; };\n");
+            } else {
+                pos += (size_t)snprintf(src + pos, cap - pos,
+                    "  { Component; name = \"C0\"; params = { a = \"String\", b = \"String\" };\n"
+                    "    { Column; { Text; text = bind \"param.a\"; }; { Text; text = bind \"param.b\"; }; }; };\n");
+            }
+            for (lv = 1; lv <= k_levels; ++lv) {
+                pos += (size_t)snprintf(src + pos, cap - pos,
+                    "  { Component; name = \"C%d\"; params = { a = \"String\", b = \"String\" };\n"
+                    "    { Column;\n"
+                    "      { C%d; a = param \"a\"; b = param \"b\"; };\n"
+                    "      { C%d; a = param \"a\"; b = param \"b\"; };\n"
+                    "    };\n"
+                    "  };\n", lv, lv - 1, lv - 1);
+            }
+            pos += (size_t)snprintf(src + pos, cap - pos,
+                "  { Component; name = \"U\";\n"
+                "    { C%d; a = bind { \"form.a\", mode = \"twoway\" }; b = bind { \"form.b\", mode = \"twoway\" }; };\n"
+                "  };\n}\n", k_levels);
+            t0 = lnv_time_now_ns();
+            LNV_CHECK_EQ_INT(run_sema_(src, NULL, &doc, &diags), LNV_OK);
+            t1 = lnv_time_now_ns();
+            elapsed_ms = (double)(t1 - t0) / 1e6;
+            /* Must be linear (not 2^40): even under Debug + ASan this finishes in milliseconds. */
+            LNV_CHECK(elapsed_ms < 5000.0);
+            /* Mode 0: 'a' is read-only (1 LNVL6007), 'b' is writable (0 LNVL6007).
+             * Mode 1: both 'a' and 'b' are read-only (2 LNVL6007). */
+            {
+                uint32_t di, cnt = 0u;
+                for (di = 0u; di < diags->count; ++di) {
+                    if (strcmp(diags->items[di].code, "LNVL6007") == 0) cnt++;
+                }
+                LNV_CHECK_EQ_U64(cnt, mode == 0 ? 1u : 2u);
+            }
+            lnvl_sema_doc_destroy(doc);
+            lnvl_sema_diag_list_destroy(diags);
+            free(src);
+        }
+    }
 }
 
 LNV_TEST_SUITE(layout_sema) = {
