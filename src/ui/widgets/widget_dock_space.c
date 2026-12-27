@@ -1937,6 +1937,7 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
 
     /* Commit infallible state mutations BEFORE any focus or event callbacks. */
     {
+        LnvDockPanelDesc def_desc = lnv_dock_panel_desc_default();
         bool need_refocus = false;
         uint64_t expected_gen = 0ull;
         char id_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
@@ -1953,8 +1954,8 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
         p->min_height_dip = desc->min_height_dip;
         p->closable = desc->closable;
         p->floatable = desc->floatable;
-        p->pinned = LNV_DESC_HAS(desc, LnvDockPanelDesc, pinned) ? desc->pinned : false;
-        p->dirty = LNV_DESC_HAS(desc, LnvDockPanelDesc, dirty) ? desc->dirty : false;
+        p->pinned = LNV_DESC_HAS(desc, LnvDockPanelDesc, pinned) ? desc->pinned : def_desc.pinned;
+        p->dirty = LNV_DESC_HAS(desc, LnvDockPanelDesc, dirty) ? desc->dirty : def_desc.dirty;
         p->tab_group_idx = -1;
         st->panel_count++;
 
