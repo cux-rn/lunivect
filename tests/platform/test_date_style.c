@@ -370,6 +370,11 @@ static void test_date_style_system(void)
         LNV_CHECK(strcmp(style.date, "yyyy-MM-dd") == 0 && strcmp(style.months[0], "January") == 0);
     }
 #endif
+#if defined(LNV_PLATFORM_APPLE)
+    r = lnv_platform_date_style(f.p, "und", &style, &text);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+    LNV_CHECK(strcmp(style.date, "yyyy-MM-dd") == 0 && strcmp(style.months[0], "January") == 0);
+#endif
 #if defined(LNV_PLATFORM_WINDOWS)
     LNV_CHECK_OK(lnv_platform_date_style(f.p, "de-JP", &style, &text));   /* a known language where it is not at home */
     LNV_CHECK(strcmp(style.months[4], "Mai") == 0);
@@ -436,7 +441,10 @@ static void ds_other_thread(void *arg)
 
 static void test_date_style_errors(void)
 {
-    static const char *const bad[] = {"", "-", "-de", "de DE", "de/DE", "de.UTF-8", "d\xC3\xA9"};
+    static const char *const bad[] = {
+        "", "-", "-de", "de-", "en--US", "123", "a", "de_DE", "de DE", "de/DE", "de.UTF-8", "d\xC3\xA9",
+        "1234567890", "en-123456789", "x-private",
+    };
     DsPlatform f;
     LnvStrBuf text;
     LnvDateStyle style = *lnv_date_style_default(), before;
