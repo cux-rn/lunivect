@@ -3595,7 +3595,7 @@ static void test_out_of_a_combo_box_with_items(void)
     static const char *const items[] = { "one", "one three", "one two three" };
     size_t i;
     for (i = 0u; i < 6u; ++i) {
-        const bool edits = i < 4u, typed = (i & 1u) != 0u && edits, down = i >= 2u && edits;
+        const bool edits = i < 4u, typed = (i & 1u) != 0u, down = i >= 2u && edits;
         const char *stays = !edits ? "one two three" : typed ? "one threeN" : "one three";
         TdUi f;
         TdDoc d;

@@ -24,6 +24,15 @@
 
 typedef struct LnvUiComboBoxState_ LnvUiComboBoxState_;
 
+/* What takes a text or an item for good is called from many places, and is not worth a copy in each of them. */
+#if defined(_MSC_VER)
+#  define LNV_WCB_ONCE_ __declspec(noinline)
+#elif defined(__GNUC__)
+#  define LNV_WCB_ONCE_ __attribute__((noinline))
+#else
+#  define LNV_WCB_ONCE_
+#endif
+
 typedef struct LnvWcbCtx_ {
     LnvUi *ui;
     LnvNode combo_node;
@@ -660,7 +669,7 @@ static LnvResult lnv_wcb_set_tab_index_internal_(LnvUi *ui, LnvNode node, LnvUiC
     return r;
 }
 
-static void lnv_wcb_commit_from_open_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_ *st, bool close_popup)
+static LNV_WCB_ONCE_ void lnv_wcb_commit_from_open_(LnvUi *ui, LnvNode cnode, LnvUiComboBoxState_ *st, bool close_popup)
 {
     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cnode);
     bool editable, filterable;
@@ -2764,13 +2773,13 @@ static void lnv_wcb_text_commit_(LnvUi *ui, LnvNode node, bool over)
     LnvUiComboBoxState_ *st = NULL;
     const LnvUiNode_ *cn = NULL;
     if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK || !st->user_edited_text) return;
-    if (lnv_wcb_is_editable_(ui, cn)) {
-        st->user_navigated_highlight = false; /* the text counts, and not the item that is like it */
-        lnv_wcb_commit_from_open_(ui, node, st, true);
-    } else if (over) { /* the field shows the selected item, and that is still the same */
-        lnv_wcb_revert_escape_(ui, node, st);
-        if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK && st->is_open) lnv_wcb_close_popup_internal_(ui, node, st);
+    if (!lnv_wcb_is_editable_(ui, cn)) {
+        if (!over) return;
+        st->user_edited_text = false; /* the field shows the selected item, and that is still the same */
+        st->highlighted_index = st->selected_index;
     }
+    st->user_navigated_highlight = false; /* the text counts, and not the item that is like it */
+    lnv_wcb_commit_from_open_(ui, node, st, true);
 }
 
 static const LnvUiClassHooks_ lnv_hooks_combo_box_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
