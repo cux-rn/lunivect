@@ -11,12 +11,19 @@
 
 /* ---- Built with LNV_RENDER2D_FILTERS=OFF ------------------------------------------------------------ */
 
+typedef struct BmDisabled {
+    LnvContext *ctx;
+    uint32_t mode;
+} BmDisabled;
+
 static void bm_draw_disabled(LnvCanvas *c, void *user)
 {
+    const BmDisabled *d = (const BmDisabled *)user;
     LnvPaint ink = lnv_paint_solid(lnv_color8(200u, 40u, 30u, 255u));
     LnvCanvasLayer l = lnv_canvas_layer_default();
-    l.blend = (LnvCanvasBlend)*(const uint32_t *)user;
+    l.blend = (LnvCanvasBlend)d->mode;
     lnv_canvas_push_blend_layer(c, &l);
+    if (lnv_canvas_error(c) == LNV_ERR_UNSUPPORTED) LNV_CHECK(strstr(lnv_context_last_error(d->ctx), "LNV_RENDER2D_FILTERS") != NULL);
     lnv_canvas_fill_rect(c, lnv_rect(20.0f, 20.0f, 40.0f, 40.0f), &ink);
     lnv_canvas_pop(c);
 }
@@ -24,17 +31,19 @@ static void bm_draw_disabled(LnvCanvas *c, void *user)
 /* The modes that need what is behind a layer are refused, and the message says which option to turn on. The others work. */
 static void run_blend_disabled(LnvGpuBackend backend)
 {
-    uint32_t mode;
+    BmDisabled d;
     SfFx f;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
-    for (mode = 0u; mode <= (uint32_t)LNV_CANVAS_BLEND_XOR + 1u; ++mode) {
-        LnvResult want = mode <= (uint32_t)LNV_CANVAS_BLEND_MULTIPLY ? LNV_OK : mode <= (uint32_t)LNV_CANVAS_BLEND_XOR ? LNV_ERR_UNSUPPORTED : LNV_ERR_INVALID_ARGUMENT;
-        LNV_CHECK_EQ_INT(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), bm_draw_disabled, &mode), want);
-        if (want == LNV_ERR_UNSUPPORTED) LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "LNV_RENDER2D_FILTERS") != NULL);
+    d.ctx = f.ctx;
+    for (d.mode = 0u; d.mode <= (uint32_t)LNV_CANVAS_BLEND_XOR + 1u; ++d.mode) {
+        /* What does not change the layer: black for ADD and SCREEN, white for NORMAL and MULTIPLY. */
+        uint8_t under = d.mode == LNV_CANVAS_BLEND_ADD || d.mode == LNV_CANVAS_BLEND_SCREEN ? 0u : 255u;
+        LnvResult want = d.mode <= LNV_CANVAS_BLEND_MULTIPLY ? LNV_OK : d.mode <= LNV_CANVAS_BLEND_XOR ? LNV_ERR_UNSUPPORTED : LNV_ERR_INVALID_ARGUMENT;
+        LNV_CHECK_EQ_INT(sf_render(&f, 1.0f, lnv_color8(under, under, under, 255u), bm_draw_disabled, &d), want);
         if (want != LNV_OK) continue;
         sf_read(&f);
-        LNV_CHECK(sf_at(&f, 40, 40)[2] < 60);
-        LNV_CHECK(sf_at(&f, 80, 40)[2] == 255);
+        LNV_CHECK(abs(sf_at(&f, 40, 40)[0] - 200) <= 2 && abs(sf_at(&f, 40, 40)[1] - 40) <= 2 && abs(sf_at(&f, 40, 40)[2] - 30) <= 2);
+        LNV_CHECK_EQ_INT(sf_at(&f, 80, 40)[2], under);
     }
     sf_destroy(&f);
 }
