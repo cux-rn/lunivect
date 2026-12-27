@@ -1244,15 +1244,17 @@ static LnvResult lnv_uisem_push_live_ev_(LnvUi *ui, LnvSemanticId id, LnvLiveReg
     return LNV_OK;
 }
 
-/* Is there nothing to tell any more: a state that is as it was, or something of a node that has been hidden meanwhile? Where the
- * focus is, what the application announces and that a node has gone is told in any case. */
+/* Is there nothing to tell any more: a state that is as it was, or something of a node that has been destroyed or hidden
+ * meanwhile? Where the focus is, what the application announces on a live node, and that a node has gone are told in any case. */
 static bool lnv_uisem_is_idle_(const LnvUi *ui, const LnvUiSemEv_ *ev)
 {
     const LnvUiNode_ *n;
     if (ev->kind == LNV_SEM_EVENT_STATE_CHANGED && ev->old_states == ev->new_states) return true;
-    if (ev->kind < LNV_SEM_EVENT_VALUE_CHANGED || ev->kind > LNV_SEM_EVENT_TEXT_SEL_CHANGED) return false;
+    if (ev->kind < LNV_SEM_EVENT_VALUE_CHANGED || ev->kind > LNV_SEM_EVENT_LIVE_REGION) return false;
     n = lnv_ui_get_node_(ui, ev->id.node);
-    return n != NULL && !lnv_uisem_is_there_(ui, n);
+    if (n == NULL) return true;
+    if (ev->kind == LNV_SEM_EVENT_LIVE_REGION) return false;
+    return !lnv_uisem_is_there_(ui, n);
 }
 
 static LnvResult lnv_uisem_push_ev_(LnvUi *ui, const LnvUiSemEv_ *ev)

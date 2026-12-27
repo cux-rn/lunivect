@@ -1098,6 +1098,58 @@ static void test_a11y_row_numbers(void)
     }
 }
 
+/* KI-1258: A node mutated and destroyed in the same frame must not emit any pending
+ * change or live-region events after NODE_DESTROYED (neither v1 nor v2 observer). */
+static void test_a11y_destroyed_drops_pending_events(void)
+{
+    int v2;
+    for (v2 = 0; v2 < 2; ++v2) {
+        PkUi f;
+        LnvNode cb, tf, live, box, child;
+        if (!ay_open_(&f, v2 != 0)) return;
+        cb = ay_add_(&f, LNV_WIDGET_CHECK_BOX, lnv_ui_root(f.ui), "cb");       /* #1 */
+        tf = ay_add_(&f, LNV_WIDGET_TEXT_FIELD, lnv_ui_root(f.ui), "tf");      /* #2 */
+        live = ay_add_(&f, LNV_WIDGET_TEXT, lnv_ui_root(f.ui), "live");        /* #3 */
+        box = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "box");             /* #4 */
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, live, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+        pk_step(&f);
+        g_ay_log.text[0] = '\0';
+
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_CHECKED, true));
+        lnv_node_destroy(f.ui, cb);
+
+        {
+            LnvTextRange sel = {0u, 2u};
+            LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "abc"));
+            LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+            lnv_node_destroy(f.ui, tf);
+        }
+
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, live, LNV_PROP_TEXT, "hi"));
+        LNV_CHECK_OK(lnv_ui_semantic_announce(f.ui, lnv_semantic_id_node(live), LNV_LIVE_ASSERTIVE, "bang"));
+        lnv_node_destroy(f.ui, live);
+
+        child = ay_add_(&f, LNV_WIDGET_BUTTON, box, "kid");                    /* #5 */
+        LNV_UNUSED(child);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, box, LNV_PROP_ACCESSIBLE_NAME, "box2"));
+        lnv_node_destroy(f.ui, box);
+
+        pk_step(&f);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#1 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#2 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#3 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#4 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "state#1") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "value#2") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "sel#2") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "name#3") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "live#3") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "structure#4") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "name#4") == NULL);
+        pk_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.changes", test_a11y_changes},
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
@@ -1117,5 +1169,6 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.hidden_popup_with_the_focus", test_a11y_hidden_popup_with_the_focus},
     {"ui.a11y.fewer_parts", test_a11y_fewer_parts},
     {"ui.a11y.row_numbers", test_a11y_row_numbers},
+    {"ui.a11y.destroyed_drops_pending_events", test_a11y_destroyed_drops_pending_events},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);
