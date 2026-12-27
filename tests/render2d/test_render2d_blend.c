@@ -220,6 +220,8 @@ static void bm_cells(LnvCanvas *c, bool source, int step)
     }
 }
 
+static const LnvColor8 bm_group_color = {200, 120, 40, 150};
+
 static void bm_draw(LnvCanvas *c, void *user)
 {
     const BmCase *k = (const BmCase *)user;
@@ -229,7 +231,7 @@ static void bm_draw(LnvCanvas *c, void *user)
     if ((k->parts & BM_BACK) != 0) bm_cells(c, false, 1);
     if (k->group) lnv_canvas_push_layer(c, &g);
     if ((k->parts & BM_GROUP) != 0) {
-        LnvPaint p = lnv_paint_solid(lnv_color8(200, 120, 40, 150));
+        LnvPaint p = lnv_paint_solid(bm_group_color);
         lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 80.0f, 120.0f), &p);
     }
     if ((k->parts & BM_LAYER) != 0) {
@@ -318,8 +320,27 @@ static void bm_free(BmInputs *in)
     free(in->cover);
 }
 
+/* What is behind the layer in a group: it is drawn once more, over what is below the group, into a target with 8 bits. Most GPUs round
+ * the colour of the group to 8 bits before they blend it. Those of Apple blend the exact one, which can give a step more or less. */
+static BmColor bm_behind_exact(BmColor under, int x)
+{
+    BmColor o = {{0.0, 0.0, 0.0, 0.0}};
+    int i;
+    if (x < 80) {   /* as in bm_draw */
+        LnvColor8 g = bm_group_color;
+        double a = g.a / 255.0;
+        o.c[0] = g.r / 255.0 * a;
+        o.c[1] = g.g / 255.0 * a;
+        o.c[2] = g.b / 255.0 * a;
+        o.c[3] = a;
+    }
+    o = bm_over(o, under);
+    for (i = 0; i < 4; ++i) o.c[i] = floor(o.c[i] * 255.0 + 0.5) / 255.0;
+    return o;
+}
+
 /* What the target holds at a pixel, 0..255 as it is stored. `nudge` moves the components of what is read by a part of a step. */
-static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, const double nudge_back[3], const double nudge_layer[3])
+static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, const double nudge_back[3], const double nudge_layer[3], bool exact_group)
 {
     BmColor under = bm_load(in->back, x, y, in->srgb, 1.0), src = bm_load(in->layer, x, y, in->srgb, (double)k->opacity), dst = under, res;
     double cover = 1.0;
@@ -336,7 +357,7 @@ static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, cons
         for (i = 0; i < 4; ++i) src.c[i] *= cover;
         cover = 1.0;
     }
-    res = bm_composite(k->mode, dst, k->group ? bm_over(dst, under) : dst, src);
+    res = bm_composite(k->mode, dst, !k->group ? dst : exact_group ? bm_behind_exact(under, x) : bm_over(dst, under), src);
     for (i = 0; i < 4; ++i) res.c[i] = dst.c[i] + (res.c[i] - dst.c[i]) * cover;
     if (k->group) res = bm_over(res, under);
     for (i = 0; i < 4; ++i) res.c[i] = 255.0 * bm_encode(bm_min(res.c[i], 1.0), in->srgb && i < 3);
@@ -344,28 +365,29 @@ static BmColor bm_result(const BmInputs *in, const BmCase *k, int x, int y, cons
 }
 
 /* The picture that has just been read against the formulas. Some of them jump or divide by next to nothing: on an sRGB target, where
- * reading is not exact, a result counts that belongs to values half a percent away: of the backdrop, the layer, or one component. */
+ * reading is not exact, a result counts that belongs to values half a percent away: of the backdrop, the layer, or one component. In
+ * a group there are two ways to round what is behind the layer, and one of the two results has to be there. */
 static void bm_expect(const SfFx *f, const BmInputs *in, const BmCase *k, const char *what, int tolerance)
 {
     int x, y, i, v, n = 0, max = 0, at_x = 0, at_y = 0;
     for (y = 0; y < SF_H; ++y) {
         for (x = 0; x < SF_W; ++x) {
             double a[3] = {0.0, 0.0, 0.0}, b[3] = {0.0, 0.0, 0.0};
-            BmColor lo = bm_result(in, k, x, y, a, b), hi = lo;
-            for (v = 0; in->srgb && v < 21; ++v) {
+            BmColor lo = bm_result(in, k, x, y, a, b, false), hi = lo;
+            for (v = 0; v < (in->srgb ? 21 : k->group ? 1 : 0); ++v) {
                 BmColor o;
-                for (i = 0; i < 3; ++i) {
+                for (i = 0; in->srgb && i < 3; ++i) {
                     a[i] = v < 9 ? (v / 3 == 0 ? 0.0 : v / 3 == 1 ? 0.005 : -0.005) : v < 15 && (v - 9) / 2 == i ? (v % 2 == 0 ? 0.005 : -0.005) : 0.0;
                     b[i] = v < 9 ? (v % 3 == 0 ? 0.0 : v % 3 == 1 ? 0.005 : -0.005) : v >= 15 && (v - 15) / 2 == i ? (v % 2 == 0 ? 0.005 : -0.005) : 0.0;
                 }
-                o = bm_result(in, k, x, y, a, b);
+                o = bm_result(in, k, x, y, a, b, !in->srgb);
                 for (i = 0; i < 4; ++i) {
                     lo.c[i] = bm_min(lo.c[i], o.c[i]);
                     hi.c[i] = bm_max(hi.c[i], o.c[i]);
                 }
             }
             for (i = 0; i < 4; ++i) {
-                double g = sf_at(f, x, y)[i], d = bm_max(bm_max(lo.c[i] - g, g - hi.c[i]), 0.0);
+                double g = sf_at(f, x, y)[i], d = in->srgb ? bm_max(bm_max(lo.c[i] - g, g - hi.c[i]), 0.0) : bm_min(fabs(g - lo.c[i]), fabs(g - hi.c[i]));
                 if (d > tolerance + 0.5) n++;
                 if (d <= max) continue;
                 max = (int)ceil(d);

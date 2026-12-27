@@ -78,7 +78,7 @@ static double r2d_stk_dash(const LnvCanvasStroke *s, uint32_t i)
 static void r2d_stk_pattern(R2dStk_ *k)
 {
     const LnvCanvasStroke *s = k->stroke;
-    float (*row)[4] = k->style.row + LNV_R2D_FX_PAINT_ROWS;
+    float (*row)[4] = &k->style.row[LNV_R2D_FX_PAINT_ROWS];
     uint32_t i, n = 0u, count = s->dash_count + (s->dash_count & 1u) * s->dash_count;
     double at = 0.0, on = 0.0, phase, grow = 1.0;
 
@@ -114,7 +114,7 @@ static void r2d_stk_pattern(R2dStk_ *k)
  * pieces with a buffer of their own, which may be kept for later frames. */
 static bool r2d_stk_style(R2dStk_ *k, double half_w, double total, LnvR2dDrawItem_ *item, uint32_t *out_index)
 {
-    float (*row)[4] = k->style.row + LNV_R2D_FX_PAINT_ROWS;
+    float (*row)[4] = &k->style.row[LNV_R2D_FX_PAINT_ROWS];
     row[0][0] = (float)half_w;
     row[2][0] = -R2D_STK_FAR;
     row[2][1] = R2D_STK_FAR;

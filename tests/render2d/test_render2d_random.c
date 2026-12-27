@@ -316,6 +316,7 @@ static void rp_draw(LnvCanvas *c, void *user)
 typedef struct RpCells {
     RpCase k;
     int only;                  /* -1 = all of them */
+    int count;                 /* of rp_draw_stack */
 } RpCells;
 
 /* What the i-th drawing of a frame is: strokes, fills, meshes, borders and old functions take turns, so that each frame has several
@@ -329,7 +330,7 @@ static void rp_draw_stack(LnvCanvas *c, void *user)
     RpState *s = (RpState *)calloc(1u, sizeof(RpState));
     int i;
     if (s == NULL) return;
-    for (i = 0; i < 40; ++i) {
+    for (i = 0; i < k->count; ++i) {
         if (k->only >= 0 && k->only != i) continue;
         s->seed = k->k.seed * 40u + (uint32_t)i;
         rp_draw_what(c, s, &k->k, rp_kind(i));
@@ -368,6 +369,41 @@ static void rp_draw_cells(LnvCanvas *c, void *user)
     free(s);
 }
 
+/* Together and apart are not the same: with which drawing does it begin, and what are the numbers there? Only for the log. */
+static void rp_find_first(SfFx *f, RpCells *k)
+{
+    static unsigned char apart[(size_t)SF_PITCH * SF_H], before[(size_t)SF_PITCH * SF_H];
+    const LnvColor8 white = lnv_color8(255, 255, 255, 255);
+    int x, y;
+    memset(before, 255, sizeof(before));
+    for (k->count = 1; k->count <= 40; ++k->count) {
+        for (k->only = 0; k->only < k->count; ++k->only) {
+            f->load = k->only == 0 ? LNV_GPU_LOAD_CLEAR : LNV_GPU_LOAD_LOAD;
+            LNV_CHECK_OK(sf_render(f, 1.0f, white, rp_draw_stack, k));
+        }
+        f->load = LNV_GPU_LOAD_CLEAR;
+        sf_read(f);
+        memcpy(apart, f->px, sizeof(apart));
+        k->only = -1;
+        LNV_CHECK_OK(sf_render(f, 1.0f, white, rp_draw_stack, k));
+        sf_read(f);
+        for (y = 0; y < SF_H; ++y) {
+            for (x = 0; x < SF_W; ++x) {
+                const unsigned char *a = apart + (size_t)y * SF_PITCH + (size_t)x * 4u, *b = before + (size_t)y * SF_PITCH + (size_t)x * 4u, *t = sf_at(f, x, y);
+                if (memcmp(a, t, 4u) == 0) continue;
+                printf("  first with drawing %d (kind %u of rp_draw_what, seed %u), at (%d, %d): apart %d %d %d %d, together %d %d %d %d, before it %d %d %d %d\n",
+                       k->count - 1, (unsigned)rp_kind(k->count - 1), (unsigned)(k->k.seed * 40u + (uint32_t)k->count - 1u), x, y, a[0], a[1], a[2], a[3], t[0],
+                       t[1], t[2], t[3], b[0], b[1], b[2], b[3]);
+                k->count = 40;
+                return;
+            }
+        }
+        memcpy(before, apart, sizeof(before));
+    }
+    printf("  not again\n");
+    k->count = 40;
+}
+
 /* What is drawn does not depend on what else is drawn in the frame. */
 static void run_cells(LnvGpuBackend backend)
 {
@@ -377,6 +413,7 @@ static void run_cells(LnvGpuBackend backend)
     SfFx f;
     int round, b;
     memset(&k, 0, sizeof(k));
+    k.count = 40;
     for (i = 0u; i < 35u; ++i) pixels[i] = 0x80408020u * (i + 1u) | (i % 3u == 0u ? 0xFF000000u : 0u);
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
     for (i = 0u; i < 2u; ++i) {
@@ -414,6 +451,11 @@ static void run_cells(LnvGpuBackend backend)
         sf_read(&f);
         snprintf(what, sizeof(what), "round %d, one over the other", round);
         sf_expect_same(&f, apart, what);
+        for (b = 0; b < SF_H; ++b) {
+            if (memcmp(sf_at(&f, 0, b), apart + (size_t)b * SF_PITCH, (size_t)SF_W * 4u) == 0) continue;
+            rp_find_first(&f, &k);
+            break;
+        }
     }
     sf_destroy(&f);
 }

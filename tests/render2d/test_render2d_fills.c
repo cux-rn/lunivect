@@ -40,6 +40,7 @@ typedef struct PfCase {
     bool snapping;
     bool clip;
     bool old;                  /* with the functions for LnvPaint */
+    double off_x, off_y;       /* pixels of the image, added to where pf_pattern looks */
 } PfCase;
 
 static PfCase pf_case(LnvCanvasShape shape, LnvCanvasPaint paint)
@@ -85,10 +86,39 @@ static LnvVec2 pf_point(const PfCase *k, int x, int y)
 
 typedef PfColor (*PfRef)(const PfCase *k, LnvVec2 p);
 
+/* The components of a pixel that are not as `ref` has them. */
+static int pf_count_off(const SfFx *f, const PfCase *k, PfRef ref, int x, int y, int tolerance, int *out_max)
+{
+    PfColor want = ref(k, pf_point(k, x, y));
+    int i, n = 0;
+    *out_max = 0;
+    for (i = 0; i < 4; ++i) {
+        int d = abs((int)sf_at(f, x, y)[i] - (int)floor(want.c[i] * (double)k->opacity + 0.5));
+        if (d > tolerance) n++;
+        if (d > *out_max) *out_max = d;
+    }
+    return n;
+}
+
+/* Whether the pixel is that of the image right beside: the point is so near to the edge between the two that the rounding of a float
+ * decides. */
+static bool pf_on_the_edge(const SfFx *f, const PfCase *k, PfRef ref, int x, int y, int tolerance)
+{
+    PfCase beside = *k;
+    int i, max;
+    if (k->paint.paint.kind != LNV_PAINT_PATTERN || k->paint.sampling != LNV_CANVAS_SAMPLING_NEAREST) return false;
+    for (i = 0; i < 9; ++i) {
+        beside.off_x = 1e-4 * (double)(i % 3 - 1);
+        beside.off_y = 1e-4 * (double)(i / 3 - 1);
+        if (pf_count_off(f, &beside, ref, x, y, tolerance, &max) == 0) return true;
+    }
+    return false;
+}
+
 /* Every pixel against `ref`, over black without alpha. `jumps`: so many components may lie on the other side of a jump. */
 static void pf_expect(SfFx *f, PfCase *k, PfRef ref, const char *what, int tolerance, int jumps)
 {
-    int x, y, i, n = 0, max = 0, at_x = 0, at_y = 0;
+    int x, y, n = 0, max = 0, at_x = 0, at_y = 0;
     LnvResult r = sf_render(f, k->scale, lnv_color8(0, 0, 0, 0), pf_draw, k);
     if (r != LNV_OK) {
         lnv_test_failf(__FILE__, __LINE__, "%s: %d %s", what, (int)r, lnv_context_last_error(f->ctx));
@@ -97,15 +127,13 @@ static void pf_expect(SfFx *f, PfCase *k, PfRef ref, const char *what, int toler
     sf_read(f);
     for (y = 0; y < SF_H; ++y) {
         for (x = 0; x < SF_W; ++x) {
-            PfColor want = ref(k, pf_point(k, x, y));
-            for (i = 0; i < 4; ++i) {
-                int d = abs((int)sf_at(f, x, y)[i] - (int)floor(want.c[i] * (double)k->opacity + 0.5));
-                if (d > tolerance) n++;
-                if (d <= max) continue;
-                max = d;
-                at_x = x;
-                at_y = y;
-            }
+            int d, off = pf_count_off(f, k, ref, x, y, tolerance, &d);
+            if (off != 0 && pf_on_the_edge(f, k, ref, x, y, tolerance)) continue;
+            n += off;
+            if (d <= max) continue;
+            max = d;
+            at_x = x;
+            at_y = y;
         }
     }
     if (n > jumps) {
@@ -356,7 +384,7 @@ static PfColor pf_pattern(const PfCase *k, LnvVec2 p)
 {
     LnvRect t = k->paint.tile;
     double w = t.w > 0.0f && t.h > 0.0f ? t.w : PF_IW, h = t.w > 0.0f && t.h > 0.0f ? t.h : PF_IH;
-    double x = ((double)p.x - t.x) * PF_IW / w, y = ((double)p.y - t.y) * PF_IH / h;
+    double x = ((double)p.x - t.x) * PF_IW / w + k->off_x, y = ((double)p.y - t.y) * PF_IH / h + k->off_y;
     PfColor o, tint = pf_premul(k->paint.paint.color);
     int i;
     if (k->paint.sampling == LNV_CANVAS_SAMPLING_NEAREST) {
