@@ -832,6 +832,7 @@ LnvR2dImageRec_ *lnv_r2d_image_get_(LnvRender2D *r, LnvRender2DImage image);
 /* Canvas internal emitters shared with glyph.c (T2-R2D-03, T2-TEXT-02) */
 bool lnv_r2d_canvas_usable_(LnvCanvas *c);
 bool lnv_r2d_canvas_is_axis_aligned_positive_(const LnvMat3 *m);
+bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 LnvMat3 lnv_r2d_canvas_phys_transform_(const LnvCanvas *c);
 void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, float pw, float ph,
                                           float u0, float v0, float u1, float v1,

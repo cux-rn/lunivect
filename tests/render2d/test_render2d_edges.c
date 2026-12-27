@@ -323,6 +323,14 @@ static void run_edge_border(LnvGpuBackend backend)
     eb_expect(&f, &k, "turned", 50.0, 14);
     k = eb_case(1.0f, 1.0f, 1.0f, 1.0f, 40.0f, 40.0f, 40.0f, 40.0f);
     eb_expect(&f, &k, "thin and round", 62.0, 200);
+    /* A round corner that reaches over the inner edge of the other side. */
+    k = eb_case(30.0f, 12.0f, 60.0f, 9.0f, 0.0f, 8.0f, 0.0f, 70.0f);
+    eb_expect(&f, &k, "a corner over the side opposite", 60.0, 30);
+    k = eb_case(0.0f, 6.0f, 50.0f, 0.0f, 3.0f, 3.0f, 3.0f, 75.0f);
+    eb_expect(&f, &k, "a corner over the side opposite, two sides", 60.0, 30);
+    k = eb_case(7.0f, 7.0f, 7.0f, 7.0f, 72.0f, 3.0f, 75.0f, 3.0f);
+    k.transform = lnv_mat3_mul(lnv_mat3_translate(50.0f, -15.0f), lnv_mat3_mul(lnv_mat3_rotate(0.4f), lnv_mat3_scale(0.9f, 0.8f)));
+    eb_expect(&f, &k, "a leaf, turned", 60.0, 60);
     /* However thin: with snapping it is one pixel. */
     k = eb_case(1.0f, 1.0f, 1.0f, 1.0f, 6.0f, 6.0f, 6.0f, 6.0f);
     k.snap = true;

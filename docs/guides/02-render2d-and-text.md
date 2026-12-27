@@ -36,13 +36,13 @@ if (r != LNV_OK) { /* handle error */ }
 
 ```c
 static const float ants[2] = {4.0f, 3.0f};
-static double started = 0.0;                    /* 动画开始的时刻，秒 */
 LnvCanvasShape frame = lnv_canvas_shape_rounded_rect(lnv_rect(20.0f, 20.0f, 200.0f, 120.0f), lnv_corner_radii(6.0f));
 LnvCanvasPaint blue = lnv_canvas_paint_solid(lnv_color8(88, 101, 242, 255));
 LnvCanvasStroke line = lnv_canvas_stroke_default(1.5f);
 line.dashes = ants;
 line.dash_count = 2u;
-line.dash_offset = -20.0f * (float)((double)lnv_time_now_ns() * 1e-9 - started);   /* 每秒走 20 DIP */
+/* 每秒走 20 DIP。对一个周期（4 + 3）取余数：不取的话，程序开久了 float 不够精确，线会一跳一跳的。 */
+line.dash_offset = -(float)fmod(20.0 * (double)lnv_time_now_ns() * 1e-9, 7.0);
 line.flags = LNV_CANVAS_STROKE_FIT_DASHES;      /* 起点处没有接缝 */
 lnv_canvas_stroke_shape(canvas, &frame, &line, &blue);
 
@@ -58,18 +58,26 @@ lnv_canvas_stroke_shape(canvas, &ring, &part, &blue);
 
 **填充**：`LnvCanvasPaint` 包着一个 `LnvPaint`，另有图案、菱形渐变、画笔自己的变换；渐变默认加抖动，深色的大面积渐变看不出色阶。
 
-```c
-static const uint32_t pixels[4] = {0xFFF2E8E4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFF2E8E4u};   /* 只需创建一次 */
-LnvRender2DImage image = {0};
-LnvRender2DImageDesc desc = lnv_render2d_image_desc_default();
-desc.width = desc.height = 2u;
-desc.pixels = pixels;
-LnvResult r = lnv_render2d_image_create(r2d, &desc, &image);
-if (r != LNV_OK) { /* handle error */ }
+图案要一张图片。在启动时创建一次，不要写在绘制的代码里：图片到下一次 `lnv_render2d_begin` 才能用，每帧创建一张，图案就一直不出现。
 
+```c
+static LnvResult board_create(LnvRender2D *engine, LnvRender2DImage *out)   /* 退出前调用 lnv_render2d_image_destroy */
+{
+    static const uint32_t pixels[4] = {0xFFF2E8E4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFF2E8E4u};
+    LnvRender2DImageDesc desc = lnv_render2d_image_desc_default();
+    desc.width = desc.height = 2u;
+    desc.pixels = pixels;
+    return lnv_render2d_image_create(engine, &desc, out);
+}
+```
+
+然后在每帧里：
+
+```c
+static LnvRender2DImage board;                             /* 启动时 board_create(r2d, &board) */
 LnvCanvasPaint tiles = lnv_canvas_paint_solid(lnv_color8(255, 255, 255, 255));   /* 图案的着色，白色 = 原样 */
 tiles.paint.kind = LNV_PAINT_PATTERN;
-tiles.image = image;
+tiles.image = board;
 tiles.tile = lnv_rect(0.0f, 0.0f, 16.0f, 16.0f);          /* 一格图案的位置和大小 */
 tiles.sampling = LNV_CANVAS_SAMPLING_NEAREST;             /* 棋盘格要清楚的边 */
 tiles.transform = lnv_mat3_rotate(0.7853982f);
@@ -112,6 +120,8 @@ lnv_canvas_pop(canvas);
 ```
 
 **渐隐边缘**：内容还没完的那一边逐渐变透明。宽度取“渐隐宽度”和“朝那一边还能滚动的距离”中较小的一个，滚到头时就自然没有了。
+
+宽度全是 0 时它只是裁剪，不是图层，所以没有渐隐时不花时间。如果外面有 `lnv_canvas_push_opacity`、里面又有互相重叠的半透明内容，或者里面用 `DST_IN` 这类会清掉背景的混合模式，两种情况看起来不同；这时自己在外面加一个 `lnv_canvas_push_layer`。
 
 ```c
 float scroll_y = 120.0f, content_height = 900.0f, view_height = 300.0f;   /* 应用自己的滚动状态 */

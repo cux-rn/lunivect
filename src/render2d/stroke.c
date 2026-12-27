@@ -26,6 +26,8 @@
 #define R2D_STK_JOIN_MITER 0u
 #define R2D_STK_JOIN_ROUND 1u
 #define R2D_STK_JOIN_BEVEL 2u
+#define R2D_STK_FAR_ROUND 1u
+#define R2D_STK_FAR_SQUARE 2u
 
 /* Geometry that is kept: from 256 pieces on, as soon as it comes again in a later frame. */
 #define R2D_STK_CACHE_ENTRIES 32u
@@ -40,6 +42,7 @@ typedef struct R2dStkEntry_ {
     uint64_t key[2];
     uint64_t frame;                            /* that it was used in last; 0 = the entry is free */
     LnvGpuBuffer buffer;                       /* 0 = seen once, not kept yet */
+    bool failed;                               /* there was no memory for the buffer: it is not tried again as long as this is in use */
     uint32_t count;
     double total;
     float box[4];
@@ -372,6 +375,7 @@ static void r2d_stk_line(R2dStk_ *k, LnvVec2 from, LnvVec2 to)
 typedef struct R2dStkCorner_ {
     uint32_t type;                             /* R2D_STK_OPEN .. */
     uint32_t join;
+    uint32_t beyond;                           /* what the piece behind it needs to know: is there something round or square? */
     double reach;                              /* how far the line sticks out over the corner */
     float divide[3];                           /* pixels with xy . pixel > z belong to the second piece */
 } R2dStkCorner_;
@@ -420,6 +424,7 @@ static void r2d_stk_corner(const R2dStk_ *k, const double at[2], const double d0
             if (t > out->reach) out->reach = t;
         }
     }
+    out->beyond = out->type == R2D_STK_CORNER && out->join == R2D_STK_JOIN_ROUND ? R2D_STK_FAR_ROUND : 0u;
 }
 
 /* A contour without points that are the same as the one before. */
@@ -445,25 +450,44 @@ static double r2d_stk_dir(const R2dStkContour_ *q, uint32_t i, double out[2])
     return len;
 }
 
+/* The corner at point `j`; `j` may be over the end of a closed contour. */
+static void r2d_stk_vertex(const R2dStk_ *k, const R2dStkContour_ *q, uint32_t j, double half_w, R2dStkCorner_ *out)
+{
+    double d0[2], d1[2];
+    memset(out, 0, sizeof(*out));
+    if (!q->closed && (j == 0u || j >= q->pieces)) {
+        out->beyond = k->stroke->stroke.cap == LNV_STROKE_CAP_ROUND ? R2D_STK_FAR_ROUND
+                    : k->stroke->stroke.cap == LNV_STROKE_CAP_SQUARE ? R2D_STK_FAR_SQUARE : 0u;
+        return;
+    }
+    j %= q->pieces;
+    (void)r2d_stk_dir(q, j == 0u ? q->pieces - 1u : j - 1u, d0);
+    (void)r2d_stk_dir(q, j, d1);
+    r2d_stk_corner(k, q->pts[j], d0, d1, half_w, out);
+    if (q->closed && q->pieces == 2u && j == 1u) {   /* there and back: both corners divide along one line, with the same numbers */
+        r2d_stk_corner(k, q->pts[0], d1, d0, half_w, out);
+        out->divide[0] = -out->divide[0];
+        out->divide[1] = -out->divide[1];
+        out->divide[2] = -out->divide[2] - 1.0f / 1024.0f;   /* the step of owns() in the shader: one of the two gets a pixel on the line */
+    }
+}
+
 /* Write the instances of a contour. `before`: length of the contours before it. */
 static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q, double half_w, double before,
                                       LnvR2dInstance_ *dst, float box[4])
 {
     const float *m = k->phys.m;
-    R2dStkCorner_ at0, at1, first;
+    R2dStkCorner_ before0, at0, at1, after1;   /* at the point before the piece, at its two, and at the one after it */
     double dir[2], prev[2] = {0.0, 0.0}, next[2], len, len_prev = 0.0, len_next = 0.0, s = 0.0;
     float fit = (float)r2d_stk_fit(k, 1.0, q->length, q->closed);
     bool square = k->stroke->stroke.cap == LNV_STROKE_CAP_SQUARE;
     uint32_t i;
 
-    memset(&at0, 0, sizeof(at0));
-    memset(&first, 0, sizeof(first));
     len = r2d_stk_dir(q, 0u, dir);
-    if (q->closed && q->pieces > 0u) {
-        len_prev = r2d_stk_dir(q, q->pieces - 1u, prev);
-        r2d_stk_corner(k, q->pts[0], prev, dir, half_w, &at0);
-        first = at0;
-    }
+    if (q->closed) len_prev = r2d_stk_dir(q, q->pieces - 1u, prev);
+    r2d_stk_vertex(k, q, q->closed ? q->pieces - 1u : 0u, half_w, &before0);
+    r2d_stk_vertex(k, q, 0u, half_w, &at0);
+    r2d_stk_vertex(k, q, 1u, half_w, &at1);
     for (i = 0u; i < q->pieces; ++i) {
         LnvR2dInstance_ inst;
         bool last = i + 1u == q->pieces;
@@ -471,14 +495,9 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         double ext0, ext1, wide = half_w, turned[2], flags;
         float mx, my, cx, cy, ax, ay;
 
-        memset(&at1, 0, sizeof(at1));
         next[0] = next[1] = 0.0;
-        if (!last || q->closed) {
-            uint32_t j = last ? 0u : i + 1u;
-            len_next = r2d_stk_dir(q, j, next);
-            if (last) at1 = first;
-            else r2d_stk_corner(k, q->pts[j], dir, next, half_w, &at1);
-        }
+        if (!last || q->closed) len_next = r2d_stk_dir(q, last ? 0u : i + 1u, next);
+        r2d_stk_vertex(k, q, i + 2u, half_w, &after1);
         memset(&inst, 0, sizeof(inst));
         inst.xform_m[0] = (float)(m[0] * dir[0] + m[3] * dir[1]);
         inst.xform_m[1] = (float)(m[1] * dir[0] + m[4] * dir[1]);
@@ -518,7 +537,7 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         inst.paint1[3] = at1.divide[1];
         inst.paint1[0] = at1.divide[2];
         flags = (double)(at0.type | at1.type << 2 | at0.join << 4 | at1.join << 6 | (q->closed && i == 0u ? 0x100u : 0u) |
-                         (q->closed && last ? 0x200u : 0u));
+                         (q->closed && last ? 0x200u : 0u) | (q->closed ? 0x400u : 0u) | before0.beyond << 11 | after1.beyond << 13);
         inst.meta[0] = R2D_STK_PIECE;
         inst.meta[1] = fit;
         inst.meta[2] = (float)flags;
@@ -540,7 +559,9 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         dir[1] = next[1];
         len_prev = len;
         len = len_next;
+        before0 = at0;
         at0 = at1;
+        at1 = after1;
     }
     return dst;
 }
@@ -631,6 +652,19 @@ static void r2d_stk_push_run(R2dStk_ *k, double half_w, uint64_t buffer, uint64_
     lnv_r2d_fx_push_(k->c, &item, r2d_stk_fn);
 }
 
+/* Memory for the instances of this frame. */
+static bool r2d_stk_frame_mem(R2dStk_ *k, uint64_t pieces, LnvGpuTransient *out)
+{
+    LnvRender2D *r = k->c->r2d;
+    LnvResult res = lnv_gpu_frame_alloc(r->device, pieces * sizeof(LnvR2dInstance_), 16u, out);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(k->c, res, "%s: no memory for %u straight pieces", r2d_stk_fn, (unsigned)pieces);
+        return false;
+    }
+    r->pending_upload_bytes_for_pass += pieces * sizeof(LnvR2dInstance_);
+    return true;
+}
+
 /* `key`: NULL if it is not worth keeping. */
 static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dStkHash_ *key)
 {
@@ -644,7 +678,6 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
     LnvGpuTransient mem;
     LnvR2dInstance_ *dst, *own = NULL;
     float box[4] = {FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX};   /* left, top, right, bottom */
-    LnvResult res;
 
     if (flat->contour_count == 0u) return;
     list = (R2dStkContour_ *)lnv_arena_alloc(&r->frame_arena, (size_t)flat->contour_count * sizeof(*list), LNV_R2D_ALIGNOF(R2dStkContour_));
@@ -694,19 +727,13 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
             }
         }
         if (r->fx->cache != NULL) entry = r2d_stk_find(r->fx->cache, r, key, frame);
-        if (entry != NULL && entry->frame != 0u && entry->frame != frame && r->fx->cache->bytes + bytes <= R2D_STK_CACHE_BYTES) {
+        if (entry != NULL && entry->frame != 0u && entry->frame != frame && !entry->failed &&
+            r->fx->cache->bytes + bytes <= R2D_STK_CACHE_BYTES) {
             own = (LnvR2dInstance_ *)lnv_arena_alloc(&r->frame_arena, (size_t)bytes, 16u);   /* the second time: keep it */
         }
     }
     memset(&mem, 0, sizeof(mem));
-    if (own == NULL) {
-        res = lnv_gpu_frame_alloc(r->device, bytes, 16u, &mem);
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_fail_(c, res, "%s: no memory for %u straight pieces", r2d_stk_fn, (unsigned)pieces);
-            return;
-        }
-        r->pending_upload_bytes_for_pass += bytes;
-    }
+    if (own == NULL && !r2d_stk_frame_mem(k, pieces, &mem)) return;
     dst = own != NULL ? own : (LnvR2dInstance_ *)mem.data;
     for (i = 0u; i < n; ++i) {
         dst = r2d_stk_write(k, &list[i], half_w, before, dst, box);
@@ -720,14 +747,16 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
         bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
         bd.memory = LNV_GPU_MEMORY_GPU;
         bd.debug_name = "render2d.stroke";
-        res = lnv_gpu_buffer_create(r->device, &bd, own, &entry->buffer);
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_fail_(c, res, "%s: no memory for %u straight pieces", r2d_stk_fn, (unsigned)pieces);
-            return;
+        if (lnv_gpu_buffer_create(r->device, &bd, own, &entry->buffer) == LNV_OK) {
+            r->fx->cache->bytes += bytes;
+            r->pending_upload_bytes_for_pass += bytes;
+            mem.buffer = entry->buffer;
+        } else {   /* it can be drawn without */
+            entry->buffer.id = 0u;
+            entry->failed = true;
+            if (!r2d_stk_frame_mem(k, pieces, &mem)) return;
+            memcpy(mem.data, own, (size_t)bytes);
         }
-        r->fx->cache->bytes += bytes;
-        r->pending_upload_bytes_for_pass += bytes;
-        mem.buffer = entry->buffer;
     }
     if (entry != NULL) {
         entry->frame = frame;
@@ -814,6 +843,11 @@ static void r2d_stk_points(R2dStk_ *k, const LnvCanvasShape *shape)
     r2d_stk_contours(k, &flat, &key);
 }
 
+static bool r2d_stk_is_circle(LnvRect b)
+{
+    return fabs((double)b.w - (double)b.h) <= 1e-5 * (double)(b.w > b.h ? b.w : b.h);
+}
+
 static void r2d_stk_ellipse(R2dStk_ *k, LnvRect b)
 {
     LnvArena *arena = &k->c->r2d->frame_arena;
@@ -826,7 +860,7 @@ static void r2d_stk_ellipse(R2dStk_ *k, LnvRect b)
     uint32_t i;
 
     if (b.w <= 0.0f || b.h <= 0.0f) return;
-    if (fabs(rx - ry) <= 1e-5 * big) {
+    if (r2d_stk_is_circle(b)) {
         r2d_stk_arc(k, lnv_vec2((float)cx, (float)cy), rx + off > 1e-3 * rx ? rx + off : 1e-3 * rx, 0.0, (double)LNV_R2D_TWO_PI);
         return;
     }
@@ -855,8 +889,13 @@ static void r2d_stk_ellipse(R2dStk_ *k, LnvRect b)
 
 /* ---- The function ----------------------------------------------------------------------------- */
 
-/* What the functions with LnvPaint can draw, they draw; but not polylines and paths: they are one pixel too wide there (KI-2190), and
- * a line that draws itself would jump at its end. */
+/* What the functions with LnvPaint can draw, they draw, if they draw the same: a line that draws itself must not jump at its end.
+ * Polylines and paths are one pixel too wide there (KI-2190), and flat ellipses have another shape (KI-2221). */
+static bool r2d_stk_is_plain(const LnvCanvasShape *shape)
+{
+    return shape->kind <= LNV_CANVAS_SHAPE_LINE && (shape->kind != LNV_CANVAS_SHAPE_ELLIPSE || r2d_stk_is_circle(shape->rect));
+}
+
 static void r2d_stk_plain(LnvCanvas *c, const LnvCanvasShape *shape, const LnvStroke *s, const LnvPaint *paint)
 {
     switch (shape->kind) {
@@ -913,7 +952,16 @@ static bool r2d_stk_check(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCa
     return true;
 }
 
-void lnv_canvas_stroke_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke, const LnvCanvasPaint *paint)
+/* A line INSIDE of an ellipse that is wider than the ellipse is round at its ends, or wider than all of it: its middle would turn over
+ * there, and the line would come out on the other side. */
+static bool r2d_stk_comes_out(const LnvCanvasShape *shape, const LnvStroke *s)
+{
+    double a = 0.5 * (double)shape->rect.w, b = 0.5 * (double)shape->rect.h;
+    return shape->kind == LNV_CANVAS_SHAPE_ELLIPSE && s->align == LNV_STROKE_INSIDE && a > 0.0 && b > 0.0 &&
+           0.5 * (double)s->width * (a > b ? a : b) > (a < b ? a * a : b * b);
+}
+
+static void r2d_stk_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke, const LnvCanvasPaint *paint)
 {
     R2dStk_ k;
     const LnvPaint *plain;
@@ -922,8 +970,6 @@ void lnv_canvas_stroke_shape(LnvCanvas *c, const LnvCanvasShape *shape, const Ln
     bool draw;
     uint32_t i;
 
-    if (!lnv_r2d_canvas_usable_(c)) return;
-    if (!lnv_r2d_check_shape_(c, shape, r2d_stk_fn) || !r2d_stk_check(c, shape, stroke)) return;
     memset(&k, 0, sizeof(k));
     draw = lnv_r2d_fx_paint_(c, paint, r2d_stk_fn, &k.style);
     if (!draw || stroke->stroke.width == 0.0f) return;
@@ -943,9 +989,26 @@ void lnv_canvas_stroke_shape(LnvCanvas *c, const LnvCanvasShape *shape, const Ln
     }
 
     r2d_stk_pattern(&k);
+    /* Only dashes without a length, and nothing at their ends: the shader takes no dashes at all for a solid line. */
+    if (k.period > 0.0 && k.style.row[LNV_R2D_FX_PAINT_ROWS][2] <= 0.0f) return;
     plain = lnv_r2d_fx_plain_paint_(paint);
-    if (k.period <= 0.0 && k.whole && plain != NULL && shape->kind <= LNV_CANVAS_SHAPE_LINE) {
+    if (k.period <= 0.0 && k.whole && plain != NULL && r2d_stk_is_plain(shape)) {
         r2d_stk_plain(c, shape, &stroke->stroke, plain);
+        return;
+    }
+    if (r2d_stk_comes_out(shape, &stroke->stroke)) {   /* twice as wide along the edge, in a clip to the ellipse: a circle that is squeezed */
+        const LnvMat3 now = c->transform;
+        const LnvRect b = shape->rect;
+        LnvCanvasStroke wide = *stroke;
+        wide.stroke.align = LNV_STROKE_CENTER;
+        wide.stroke.width = 2.0f * lnv_minf(wide.stroke.width, lnv_maxf(b.w, b.h));
+        c->transform = lnv_mat3_mul(now, lnv_mat3_mul(lnv_mat3_translate(b.x + 0.5f * b.w, b.y + 0.5f * b.h),
+                                                      lnv_mat3_scale(0.5f * b.w, 0.5f * b.h)));
+        (void)lnv_r2d_canvas_push_clip_or_box_(c, lnv_rect(-1.0f, -1.0f, 2.0f, 2.0f), lnv_corner_radii(1.0f));
+        c->transform = now;
+        if (c->error != LNV_OK) return;
+        r2d_stk_shape(c, shape, &wide, paint);
+        lnv_canvas_pop(c);
         return;
     }
 
@@ -989,4 +1052,11 @@ void lnv_canvas_stroke_shape(LnvCanvas *c, const LnvCanvasShape *shape, const Ln
         r2d_stk_points(&k, shape);
         break;
     }
+}
+
+void lnv_canvas_stroke_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCanvasStroke *stroke, const LnvCanvasPaint *paint)
+{
+    if (!lnv_r2d_canvas_usable_(c)) return;
+    if (!lnv_r2d_check_shape_(c, shape, r2d_stk_fn) || !r2d_stk_check(c, shape, stroke)) return;
+    r2d_stk_shape(c, shape, stroke, paint);
 }

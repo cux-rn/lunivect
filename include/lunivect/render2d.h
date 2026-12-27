@@ -1410,8 +1410,10 @@ LNV_INLINE LnvCanvasPaint lnv_canvas_paint_diamond(LnvVec2 center, float radius,
  * beginning, that is one dash with a join and not two ends as in lnv_path_stroke_to_outline.
  *
  * On curves of a path dashes are not exact. Where the radius of the curve is at least twice the width of the line, the pixels at the
- * ends of BUTT and ROUND dashes are off by up to about a third of their coverage; SQUARE caps follow the curve. Where a line
- * crosses itself, and in turns with a radius below half its width, a translucent paint is drawn twice.
+ * ends of BUTT and ROUND dashes are off by up to about a third of their coverage; SQUARE caps follow the curve. A polyline that
+ * turns by less than 20 degrees is taken for a curve there. Where a line crosses itself, and in turns with a radius below half its
+ * width, a translucent paint is drawn twice. Beside corners sharper than about 30 degrees, and where the pieces are shorter than
+ * twice the width, a dashed or trimmed polyline can miss a few pixels (KI-2220).
  * @stability experimental
  */
 typedef struct LnvCanvasStroke {
@@ -1419,7 +1421,9 @@ typedef struct LnvCanvasStroke {
     uint32_t flags;                  /* LNV_CANVAS_STROKE_* */
     LnvStroke stroke;                /* width (0 = nothing), align, cap, join, miter_limit. INSIDE and OUTSIDE only for RECT,
                                       * ROUNDED_RECT and ELLIPSE, LNV_ERR_UNSUPPORTED for the others: for them fill what
-                                      * lnv_path_stroke_to_outline (path_ops.h) makes. The corners of a RECT stay sharp */
+                                      * lnv_path_stroke_to_outline (path_ops.h) makes. The corners of a RECT stay sharp.
+                                      * INSIDE never comes out of the shape: of an ellipse that is flatter than the line is wide
+                                      * the edge is drawn twice as wide and clipped, and dashes are measured along the edge */
     const float *dashes;             /* DIP, >= 0, more than 1e7 counts as that: on, off, on, ...; an odd count is used twice;
                                       * all 0 = solid. Borrowed for the call */
     uint32_t dash_count;             /* 0..LNV_CANVAS_MAX_DASHES; 0 = solid */
@@ -1446,9 +1450,9 @@ LNV_INLINE LnvCanvasStroke lnv_canvas_stroke_default(float width)
 
 /**
  * Stroke a shape: dashed, trimmed, and with every LnvCanvasPaint. A solid stroke in one colour, or with a gradient that is not
- * dithered or transformed, draws the same pixels as the lnv_canvas_stroke_* functions, except for polylines and paths. Those
- * functions draw a path, and a polyline with MITER or BEVEL joins, one physical pixel too wide, and a polyline with ROUND joins
- * always with round ends.
+ * dithered or transformed, draws the same pixels as the lnv_canvas_stroke_* functions, except for polylines, paths and ellipses
+ * that are no circles. Those functions draw a path, and a polyline with MITER or BEVEL joins, one physical pixel too wide, a
+ * polyline with ROUND joins always with round ends, and flat ellipses with holes (KI-2221).
  * The number of dashes costs nothing, and lines with the same stroke and paint are drawn together.
  * @return void (errors recorded on canvas).
  * @ownership Borrows its arguments for the call.
@@ -1564,9 +1568,13 @@ LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *bo
 
 /**
  * Begin a layer whose edges fade out, for content that goes on beyond them. Nothing is drawn outside `rect`. `widths` says how far
- * from each edge the content reaches its full opacity, in DIP; 0 = that edge does not fade, and if all are 0 this is only a clip.
- * The fade is linear; in the corners both directions are multiplied. Two opposite widths that are more than the rectangle are made
- * smaller in proportion. Ends with lnv_canvas_pop.
+ * from each edge the content reaches its full opacity, in DIP; 0 = that edge does not fade. The fade is linear; in the corners both
+ * directions are multiplied. Two opposite widths that are more than the rectangle are made smaller in proportion. Ends with
+ * lnv_canvas_pop.
+ *
+ * If all widths are 0 this is only a clip and not a layer, which costs nothing. That can be seen if the content has translucent
+ * parts that cover each other under lnv_canvas_push_opacity, or a blend mode that clears what is behind (DST_IN, SRC and so on):
+ * put lnv_canvas_push_layer around it, so that nothing jumps when the fade ends.
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
