@@ -692,10 +692,24 @@ LNV_ABI_SIZE_ALIGN(LnvImage, 40u, 8u);
 
 /* render2d.h */
 LNV_ABI_SIZE_ALIGN(LnvPaint, 48u, 8u);
-LNV_ABI_SIZE_ALIGN(LnvRender2DStats, 64u, 8u);
+/* An output structure with `size`, which may grow at its end (RFC-0021 4.2, kind 2). */
+LNV_ABI_MIN_SIZE_ALIGN(LnvRender2DStats, 64u, 8u);
+LNV_STATIC_ASSERT(LNV_RENDER2D_STATS_SIZE_1_0 == 60u, "LnvRender2DStats 1.0 frozen baseline size");
 LNV_ABI_FIELD(LnvRender2DStats, size, 0u);
+LNV_ABI_FIELD(LnvRender2DStats, batches, 4u);
+LNV_ABI_FIELD(LnvRender2DStats, instances, 8u);
+LNV_ABI_FIELD(LnvRender2DStats, texture_binds, 12u);
+LNV_ABI_FIELD(LnvRender2DStats, layers, 16u);
+LNV_ABI_FIELD(LnvRender2DStats, path_triangles, 20u);
+LNV_ABI_FIELD(LnvRender2DStats, gradients, 24u);
 LNV_ABI_FIELD(LnvRender2DStats, upload_bytes, 32u);
+LNV_ABI_FIELD(LnvRender2DStats, atlas_layers_used, 40u);
+LNV_ABI_FIELD(LnvRender2DStats, glyph_cache_hits, 48u);
+LNV_ABI_FIELD(LnvRender2DStats, glyph_cache_misses, 52u);
 LNV_ABI_FIELD(LnvRender2DStats, glyph_paths, 56u);
+LNV_ABI_FIELD(LnvRender2DStats, filter_passes, 60u);
+LNV_ABI_FIELD(LnvRender2DStats, dropped_commands, 64u);
+LNV_ABI_FIELD(LnvRender2DStats, approximated_gradients, 68u);
 
 /* platform.h */
 LNV_ABI_SIZE_ALIGN(LnvFileDialogFilter, 16u, 8u);

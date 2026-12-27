@@ -1252,7 +1252,7 @@ static void test_font_drawn_without_memory(void)
         LNV_REQUIRE(lnv_gpu_begin_frame(f.ui.dev, NULL) == LNV_OK);
         LNV_REQUIRE(lnv_render2d_begin(f.ui.r2d, &rt, &canvas) == LNV_OK);
         lnv_tracking_allocator_fail_after(&f.ui.tr, n);
-        (void)lnv_ui_draw(f.ui.ui, canvas);
+        LNV_CHECK_EQ_INT(lnv_ui_draw(f.ui.ui, canvas), LNV_OK);
         lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
         r = lnv_render2d_end(f.ui.r2d, canvas, NULL);
         LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);

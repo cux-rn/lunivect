@@ -546,6 +546,7 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         cy = inst.xform_t_size[1] + inst.xform_m[1] * inst.quad[0];
         ax = fabsf(inst.xform_m[0] * inst.quad[2]) + fabsf(inst.xform_m[2] * inst.quad[3]);
         ay = fabsf(inst.xform_m[1] * inst.quad[2]) + fabsf(inst.xform_m[3] * inst.quad[3]);
+        if (!isfinite(fabsf(cx) + fabsf(cy) + ax + ay)) box[0] = -INFINITY;   /* it is refused; NaN alone would not be seen here */
         if (cx - ax < box[0]) box[0] = cx - ax;
         if (cy - ay < box[1]) box[1] = cy - ay;
         if (cx + ax > box[2]) box[2] = cx + ax;
@@ -890,7 +891,7 @@ static void r2d_stk_ellipse(R2dStk_ *k, LnvRect b)
 /* ---- The function ----------------------------------------------------------------------------- */
 
 /* What the functions with LnvPaint can draw, they draw, if they draw the same: a line that draws itself must not jump at its end.
- * Polylines and paths are one pixel too wide there (KI-2190), and flat ellipses have another shape (KI-2221). */
+ * Polylines and paths have other pixels at their edges there, and flat ellipses have another shape (KI-2221). */
 static bool r2d_stk_is_plain(const LnvCanvasShape *shape)
 {
     return shape->kind <= LNV_CANVAS_SHAPE_LINE && (shape->kind != LNV_CANVAS_SHAPE_ELLIPSE || r2d_stk_is_circle(shape->rect));
@@ -1018,7 +1019,10 @@ static void r2d_stk_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvCa
         exact = lnv_r2d_canvas_push_clip_or_box_(c, lnv_rect(-1.0f, -1.0f, 2.0f, 2.0f), lnv_corner_radii(1.0f));
         c->snapping = snapping;
         c->transform = now;
-        if (c->error != LNV_OK) return;
+        if (!lnv_r2d_canvas_usable_(c)) {   /* there is no place for the clip */
+            lnv_canvas_pop(c);
+            return;
+        }
         if (exact && covers) {
             const LnvCanvasShape bar = lnv_canvas_shape_line(lnv_vec2(b.x - b.w, b.y + 0.5f * b.h), lnv_vec2(b.x + 2.0f * b.w, b.y + 0.5f * b.h));
             wide.stroke.width = 2.0f * b.h;

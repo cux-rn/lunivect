@@ -69,7 +69,7 @@ static bool r2d_mesh_points(const LnvCanvas *c, const LnvCanvasMeshGradient *g, 
             if (snap) p = lnv_vec2(x0 + at.x * (x1 - x0), y0 + at.y * (y1 - y0));
             else if (g->points == NULL) p = lnv_mat3_transform_point(m, lnv_vec2(g->rect.x + at.x * g->rect.w, g->rect.y + at.y * g->rect.h));
             else p = lnv_mat3_transform_point(m, g->points[y * g->columns + x]);
-            if (!(fabsf(p.x) < 1e9f) || !(fabsf(p.y) < 1e9f)) return false;   /* nobody sees such a mesh as it is meant */
+            if (!(fabsf(p.x) < LNV_R2D_FAR_PX) || !(fabsf(p.y) < LNV_R2D_FAR_PX)) return false;   /* nobody sees such a mesh as it is meant */
             out[y * g->columns + x] = p;
         }
     }
@@ -115,14 +115,8 @@ void lnv_canvas_draw_mesh_gradient(LnvCanvas *c, const LnvCanvasMeshGradient *g)
     ok = lnv_shader_render2d_mesh_ps_mesh(r->caps.shader_format, &pd);
     shader = lnv_r2d_fx_shader_(c, LNV_R2D_FX_MESH, ok, &pd, "render2d.mesh", r2d_mesh_fn);
     if (shader == NULL) return;
-    if (shader->vs.id == 0u) {
-        ok = lnv_shader_render2d_mesh_vs_mesh(r->caps.shader_format, &vd);
-        res = ok ? lnv_gpu_shader_create(r->device, &vd, &shader->vs) : LNV_ERR_UNSUPPORTED;
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_fail_(c, res, "%s: no shader for this device", r2d_mesh_fn);
-            return;
-        }
-    }
+    ok = lnv_shader_render2d_mesh_vs_mesh(r->caps.shader_format, &vd);
+    if (!lnv_r2d_fx_vertex_shader_(c, shader, ok, &vd, r2d_mesh_fn)) return;
 
     memset(&item, 0, sizeof(item));
     steps = r2d_mesh_measure(points, g->columns, g->rows, item.inst.quad);

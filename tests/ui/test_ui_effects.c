@@ -1259,7 +1259,8 @@ typedef struct FxDraw {
     int64_t now;
     float scale;
     LnvRender2DStats st;
-    LnvResult draw_result;
+    LnvResult draw_result, draw_expected;
+    int knob_errors;                /* messages with the name of a class of test_draw_errors */
     void (*before)(LnvCanvas *c);   /* what the application draws around the UI */
     uint32_t before_pops;
     unsigned char px[FXD_W * FXD_H * 4u];
@@ -1269,6 +1270,7 @@ static void fxd_log(void *user, const LnvLogRecord *rec)
 {
     FxDraw *f = (FxDraw *)user;
     if (rec->message != NULL && rec->level == LNV_LOG_WARN && strstr(rec->message, "clip") != NULL) f->clip_warnings++;
+    if (rec->message != NULL && rec->level == LNV_LOG_ERROR && strstr(rec->message, "Knob: ") != NULL) f->knob_errors++;
     if (rec->message == NULL || strncmp(rec->message, "LNV_ERR_", 8) == 0 || strstr(rec->message, "ilter") == NULL) return;   /* also backdropFilter */
     if (rec->level == LNV_LOG_WARN) f->warnings++;
     if (rec->level == LNV_LOG_INFO) f->infos++;
@@ -1412,8 +1414,8 @@ static void fxd_frame(FxDraw *f)
     LNV_CHECK_OK(lnv_render2d_begin(f->r2d, &rt, &c));
     if (f->before != NULL) f->before(c);
     f->draw_result = lnv_ui_draw(f->ui, c);
-    LNV_CHECK_OK(f->draw_result);
-    if (f->draw_result != LNV_OK) printf("    %s\n", lnv_context_last_error(f->ctx));
+    LNV_CHECK_EQ_INT(f->draw_result, f->draw_expected);
+    if (f->draw_result != f->draw_expected) printf("    %s\n", lnv_context_last_error(f->ctx));
     for (i = 0u; i < f->before_pops; ++i) lnv_canvas_pop(c);
     LNV_CHECK_OK(lnv_render2d_end(f->r2d, c, NULL));
     f->st = lnv_render2d_stats_init();
@@ -1704,7 +1706,8 @@ static void test_draw_filter(void)
     FXD_PX(&f, 22, 85, 54, 54, 54, 1);
     LNV_CHECK_EQ_INT(f.st.layers, 2u);
 
-    /* A filter that changes nothing changes nothing. Values that no screen has room for lose no frame. */
+    /* A filter that changes nothing changes nothing. Values that no screen has room for lose no frame: what has a corner at infinity
+     * is not drawn, and the canvas says so. */
     LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_FILTER));
     LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &same, 1u));
     fxd_frame(&f);
@@ -1714,6 +1717,7 @@ static void test_draw_filter(void)
     LNV_CHECK_OK(fxt_set_shadows(f.ui, b, &s, 1u));
     glow = lnv_filter_blur(3.0e38f);
     LNV_CHECK_OK(fxt_set_filters(f.ui, c, LNV_PROP_FILTER, &glow, 1u));
+    f.draw_expected = LNV_ERR_LIMIT_EXCEEDED;
     fxd_frame(&f);
     FXD_PX(&f, 30, 30, 255, 0, 0, 0);
     /* The child covers the whole plane now. Vulkan draws it, Direct3D drops a box of that size, with or without effects:
@@ -1724,6 +1728,7 @@ static void test_draw_filter(void)
     s = fxt_hard(3.0e38f, 1.0f, 1.0f, K_RED, 0u);
     LNV_CHECK_OK(fxt_set_shadows(f.ui, b, &s, 1u));
     fxd_frame(&f);
+    f.draw_expected = LNV_OK;
     LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_TRANSFORM));
     LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_BOX_SHADOW));
     LNV_CHECK_OK(lnv_node_clear(f.ui, c, LNV_PROP_FILTER));
@@ -1937,6 +1942,88 @@ static void test_draw_card(void)
     fxd_frame(&f);
     FXD_PX(&f, 40, 25, 0, 0, 200, 0);
     FXD_PX(&f, 40, 43, 255, 255, 255, 0);
+    fxd_close(&f);
+}
+
+static int fxd_knob_mistake;
+
+/* A widget of an application, green, that does not know its pushes and pops. */
+static void fxd_knob_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LnvPaint p = lnv_paint_solid(K_GREEN);
+    int i;
+    LNV_UNUSED(self);
+    lnv_canvas_fill_rect(canvas, bounds, &p);
+    if (fxd_knob_mistake == 1) {
+        lnv_canvas_push_clip_rect(canvas, lnv_rect(0.0f, 0.0f, 1.0f, 1.0f));
+        lnv_canvas_push_opacity(canvas, 0.1f);
+    }
+    if (fxd_knob_mistake == 2) for (i = 0; i < 5; ++i) lnv_canvas_pop(canvas);
+    if (fxd_knob_mistake == 3) lnv_canvas_fill_rect(canvas, lnv_rect((float)NAN, 0.0f, 9.0f, 9.0f), &p);
+    if (fxd_knob_mistake == 4) lnv_canvas_push_transform(canvas, NULL);
+}
+
+static void fxd_knob_canvas(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(node);
+    LNV_UNUSED(bounds);
+    LNV_UNUSED(user);
+    if (fxd_knob_mistake == 5) lnv_canvas_push_opacity(canvas, 0.1f);
+}
+
+/* A mistake in the drawing of one widget costs neither the window nor the widgets beside, in or after it (RFC-0029 §5.6). */
+static void test_draw_errors(void)
+{
+    static const LnvResult want[6] = {LNV_OK, LNV_ERR_PRECONDITION, LNV_ERR_PRECONDITION, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION};
+    static FxDraw f;
+    static LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId cls = 0u;
+    LnvNode turned, knob = {0u}, canvas = {0u};
+    LnvValue v = lnv_value_float(0.5f);
+    int frame;
+    if (!fxd_open(&f)) return;
+    cb = lnv_widget_callbacks_init();
+    cb.draw = fxd_knob_draw;
+    d.name = "Knob";
+    d.base = "Absolute";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.callbacks = &cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cls));
+    turned = fxd_box(&f, f.page, 10.0f, 10.0f, 100.0f, 80.0f, K_BLUE);
+    LNV_CHECK_OK(lnv_node_set(f.ui, turned, LNV_PROP_OPACITY, &v));      /* it is on the stack while the widget draws */
+    LNV_CHECK_OK(lnv_node_create(f.ui, cls, &knob));
+    LNV_CHECK_OK(lnv_node_append(f.ui, turned, knob));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, knob, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, knob, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, knob, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, knob, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    (void)fxd_box(&f, knob, 20.0f, 20.0f, 10.0f, 10.0f, K_RED);
+    (void)fxd_box(&f, turned, 60.0f, 10.0f, 20.0f, 20.0f, K_WHITE);
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_CANVAS, &canvas));
+    LNV_CHECK_OK(lnv_node_append(f.ui, turned, canvas));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, canvas, LNV_PROP_WIDTH, lnv_length_dp(5.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, canvas, LNV_PROP_HEIGHT, lnv_length_dp(5.0f)));
+    LNV_CHECK_OK(lnv_ui_canvas_set_draw(f.ui, canvas, fxd_knob_canvas, NULL));
+    (void)fxd_box(&f, turned, 60.0f, 50.0f, 20.0f, 20.0f, K_RED);
+    (void)fxd_box(&f, f.page, 112.0f, 10.0f, 10.0f, 10.0f, K_WHITE);
+    for (fxd_knob_mistake = 0; fxd_knob_mistake < 6; ++fxd_knob_mistake) {
+        const bool named = fxd_knob_mistake >= 1 && fxd_knob_mistake <= 4;
+        f.draw_expected = want[fxd_knob_mistake];
+        f.knob_errors = 0;
+        for (frame = 0; frame < 3; ++frame) {
+            fxd_frame(&f);
+            FXD_PX(&f, 5, 5, 0, 0, 0, 0);
+            FXD_PX(&f, 14, 50, 0, 0, 128, 1);          /* every box with half of its own colour, whatever the widget does */
+            FXD_PX(&f, 25, 25, 0, 128, 64, 1);
+            FXD_PX(&f, 45, 45, 128, 64, 32, 1);        /* in it */
+            FXD_PX(&f, 75, 25, 128, 128, 192, 1);      /* after it */
+            FXD_PX(&f, 75, 65, 128, 0, 64, 1);
+            FXD_PX(&f, 116, 15, 255, 255, 255, 0);
+        }
+        LNV_CHECK_EQ_INT(f.knob_errors, named ? 1 : 0);   /* with its name, once */
+    }
     fxd_close(&f);
 }
 
@@ -2756,6 +2843,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.draw_depth", test_draw_depth},
     {"ui.effects.draw_backdrop", test_draw_backdrop},
     {"ui.effects.draw_card", test_draw_card},
+    {"ui.effects.draw_errors", test_draw_errors},
     {"ui.effects.draw_own_cards", test_draw_own_cards},
     {"ui.effects.draw_palette_corners", test_draw_palette_corners},
     {"ui.effects.draw_depth_of_widgets", test_draw_depth_of_widgets},

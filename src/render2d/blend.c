@@ -150,10 +150,9 @@ static void r2d_blend_composite(LnvCanvas *c, const LnvR2dStackEntry_ *e, const 
 }
 #endif
 
-void lnv_canvas_push_blend_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
+static void r2d_push_blend_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
 {
     LnvCanvasLayer copy = lnv_canvas_layer_default();
-    if (!lnv_r2d_canvas_usable_(c)) return;
     if (layer == NULL || !LNV_DESC_HAS(layer, LnvCanvasLayer, blend) || layer->blend > LNV_CANVAS_BLEND_XOR) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: layer is NULL, its size is too small, or its blend mode is unknown",
                              r2d_blend_fn);
@@ -192,4 +191,12 @@ void lnv_canvas_push_blend_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
 #endif
     LNV_UNUSED(copy);
     lnv_canvas_push_layer(c, layer);
+}
+
+void lnv_canvas_push_blend_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
+{
+    LnvR2dPushMark_ mark;
+    if (!lnv_r2d_push_begin_(c, &mark)) return;
+    r2d_push_blend_layer(c, layer);
+    lnv_r2d_push_end_(c, mark);
 }

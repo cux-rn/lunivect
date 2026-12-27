@@ -97,7 +97,7 @@ LNV_API float lnv_canvas_content_scale(const LnvCanvas *canvas);
 LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
 ```
 
-**错误模型**（与 GPU 命令缓冲一致）：
+**错误模型**（2026-12-27 起由 RFC-0029 §5.6.1 代替：只与一个命令有关的错误只少那一个命令，其余照画；下面是原来的约定）：
 - 绘制和状态函数返回 `void`。参数错误（NaN、无穷大、越界、计数不符、未知枚举值）会被记成画布的第一个错误，信息写进 Context 的 last error；之后的调用全部忽略；`lnv_render2d_end` 返回这个错误，什么也不画。
 - 宽或高 ≤ 0 的图形不画，也不算错误（与 CSS 一致）。
 
@@ -247,7 +247,7 @@ LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCorn
   - 默认 `ROUND` 接头和 `BUTT` 线帽，这样零初始化的结构就能直接用。
 - **渐变**：
   - 坐标与图形在同一个空间（当前变换下的 DIP）。在 sRGB 编码空间插值。
-  - 色带缓存在一张 RGBA8 纹理里（每行 256 个纹素，按停止点和扩展方式的哈希复用）。一帧里不同的渐变超过 `gradient_cache_size` 时，记录错误 `LNV_ERR_LIMIT_EXCEEDED`。
+  - 色带缓存在一张 RGBA8 纹理里（每行 256 个纹素，按停止点和扩展方式的哈希复用）。一帧里不同的渐变超过 `gradient_cache_size` 时，记录错误 `LNV_ERR_LIMIT_EXCEEDED`（2026-12-27 起改为只用首尾两个颜色，双色渐变不占名额：RFC-0029 §5.6.2）。
   - 椭圆形的径向渐变用变换实现。
 - **阴影**：用误差函数近似的解析模糊，`blur` 大时实例矩形按 3σ 外扩。内阴影（inset）不在 Phase 2。
 

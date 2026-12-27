@@ -3561,7 +3561,7 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
                 tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.load = LNV_GPU_LOAD_CLEAR;
                 tgt.content_scale = 1.0f; tgt.time_ns = t_ns;
                 if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
-                    (void)lnv_ui_draw(ui, cv);
+                    LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
                     (void)lnv_render2d_end(r2d, cv, NULL);
                 }
                 (void)lnv_gpu_end_frame(dev);
@@ -3589,7 +3589,7 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
             tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.load = LNV_GPU_LOAD_CLEAR;
             tgt.content_scale = 1.0f; tgt.time_ns = t_ns;
             if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
-                (void)lnv_ui_draw(ui, cv);
+                LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
                 (void)lnv_render2d_end(r2d, cv, NULL);
             }
             (void)lnv_gpu_end_frame(dev);

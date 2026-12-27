@@ -34,6 +34,7 @@ typedef struct RpState {
     LnvVec2 points[80];
     LnvPathVerb verbs[80];
     float dashes[64];
+    LnvCanvasCurve curves[40];
     LnvGradientStop stops[6];
     LnvColor8 colors[64];
     LnvPathData path;
@@ -165,7 +166,8 @@ static LnvCanvasStroke rp_stroke(RpState *s, const LnvCanvasShape *shape)
     return k;
 }
 
-/* `what`: 0..4 = a stroke, 5..7 = a fill, 8 = a mesh, 9 = a border, 10, 11 = what there was before. */
+/* `what`: 0..4 = a stroke, 5..7 = a fill, 8 = a mesh, 9 = a border, 10, 11 = what there was before, 12 = many curves, 13 = a path with
+ * the function for an LnvPaint. */
 static void rp_draw_what(LnvCanvas *c, RpState *s, const RpCase *k, uint32_t what)
 {
     LnvCanvasPaint paint = rp_paint(s, k);
@@ -204,12 +206,46 @@ static void rp_draw_what(LnvCanvas *c, RpState *s, const RpCase *k, uint32_t wha
     } else if (what == 10u) {
         LnvPaint plain = lnv_paint_solid(rp_color(s));
         lnv_canvas_fill_rounded_rect(c, rp_rect(s), rp_radii(s), &plain);
-    } else {
+    } else if (what == 11u) {
         lnv_canvas_draw_image(c, k->image[rp_next(s, 2u)], NULL, rp_rect(s), rp_color(s), rp_next(s, 2u));
+    } else if (what == 12u) {
+        uint32_t count = rp_next(s, 40u), n;
+        for (i = 0u; i < count; ++i) {
+            float wide = rp_next(s, 8u) == 0u ? 2000.0f : 60.0f;
+            LnvVec2 at = lnv_vec2(rp_float(s, -30.0f, 180.0f), rp_float(s, -30.0f, 140.0f));
+            for (n = 0u; n < 4u; ++n) s->curves[i].p[n] = lnv_vec2(at.x + rp_float(s, -wide, wide), at.y + rp_float(s, -wide, wide));
+            if (rp_next(s, 5u) == 0u) s->curves[i].p[1 + rp_next(s, 3u)] = s->curves[i].p[0];
+            s->curves[i].from = rp_color(s);
+            s->curves[i].to = rp_next(s, 2u) == 0u ? s->curves[i].from : rp_color(s);
+            s->curves[i].width = rp_float(s, 0.0f, 9.0f);
+        }
+        lnv_canvas_stroke_curves(c, s->curves, count);
+    } else {
+        LnvCanvasShape shape = rp_shape(s);
+        LnvCanvasStroke stroke = rp_stroke(s, &shape);
+        stroke.stroke.align = LNV_STROKE_CENTER;
+        paint.paint.kind %= 4u;   /* the others are not for this function */
+        if (shape.kind == LNV_CANVAS_SHAPE_PATH && stroke.stroke.width > 0.0f) lnv_canvas_stroke_path(c, shape.path, &stroke.stroke, &paint.paint);
+        else if (stroke.stroke.width > 0.0f) lnv_canvas_stroke_line(c, paint.paint.p0, paint.paint.p1, &stroke.stroke, &paint.paint);
     }
 }
 
-static void rp_draw_one(LnvCanvas *c, RpState *s, const RpCase *k) { rp_draw_what(c, s, k, rp_next(s, 12u)); }
+static void rp_draw_one(LnvCanvas *c, RpState *s, const RpCase *k)
+{
+    uint32_t i, pops;
+    if (!s->wild || rp_next(s, 6u) != 0u) {
+        rp_draw_what(c, s, k, rp_next(s, 14u));
+        return;
+    }
+    /* A widget whose pushes and pops do not fit. */
+    lnv_canvas_push_guard(c, "Wild");
+    if (rp_next(s, 2u) == 0u) lnv_canvas_push_opacity(c, rp_float(s, 0.0f, 1.0f));
+    if (rp_next(s, 2u) == 0u) lnv_canvas_push_clip_rect(c, rp_rect(s));
+    rp_draw_what(c, s, k, rp_next(s, 14u));
+    for (i = 0u, pops = rp_next(s, 5u); i < pops; ++i) lnv_canvas_pop(c);
+    rp_draw_what(c, s, k, rp_next(s, 14u));
+    lnv_canvas_pop_guard(c);
+}
 
 static void rp_draw(LnvCanvas *c, void *user)
 {
@@ -296,7 +332,7 @@ typedef struct RpCells {
 
 /* What the i-th drawing of a frame is: strokes, fills, meshes, borders and old functions take turns, so that each frame has several
  * styles of each. The strokes are of all shapes, and those of paths and polylines keep their pieces in a buffer of their own. */
-static uint32_t rp_kind(int i) { static const uint32_t kinds[8] = {0u, 5u, 1u, 8u, 9u, 2u, 6u, 10u}; return kinds[i % 8]; }
+static uint32_t rp_kind(int i) { static const uint32_t kinds[10] = {0u, 5u, 12u, 1u, 8u, 9u, 13u, 2u, 6u, 10u}; return kinds[i % 10]; }
 
 /* Forty drawings, one over the other. */
 static void rp_draw_stack(LnvCanvas *c, void *user)
@@ -438,7 +474,7 @@ static void run_cells(LnvGpuBackend backend)
         if (!sf_expect_near(&f, apart, what, rounds)) rp_find_first(&f, &k, rounds);
     }
     LNV_CHECK_EQ_U64(seen.blends, (1ull << RP_BLENDS) - 1ull);
-    LNV_CHECK_EQ_U64(seen.kinds, 0x767ull);   /* those of rp_kind */
+    LNV_CHECK_EQ_U64(seen.kinds, 0x3767ull);   /* those of rp_kind */
     sf_destroy(&f);
 }
 
@@ -474,20 +510,19 @@ static void run_random(LnvGpuBackend backend)
             k.wild = i % 4u == 3u;
             k.blend += seen.turns;
             r = sf_render(&f, scale, clear, rp_draw, &k);
-            if (r != LNV_OK && !(k.wild && r == LNV_ERR_INVALID_ARGUMENT) && r != LNV_ERR_LIMIT_EXCEEDED) {
+            if (r != LNV_OK && !(k.wild && (r == LNV_ERR_INVALID_ARGUMENT || r == LNV_ERR_PRECONDITION)) && r != LNV_ERR_LIMIT_EXCEEDED) {
                 lnv_test_failf(__FILE__, __LINE__, "program %u/%u: %d %s", (unsigned)fmt, (unsigned)i, (int)r, lnv_context_last_error(f.ctx));
             }
-            if (r != LNV_OK) continue;
-            fine++;
-            if (i % 8u != 0u) continue;
+            if (r == LNV_OK) fine++;
+            if (i % 8u != 0u && i % 8u != 3u) continue;   /* also some with errors: the rest is drawn */
             sf_read(&f);
             memcpy(first, f.px, (size_t)SF_PITCH * SF_H);
-            LNV_CHECK_OK(sf_render(&f, scale, clear, rp_draw, &k));
+            LNV_CHECK_EQ_INT(sf_render(&f, scale, clear, rp_draw, &k), r);
             sf_read(&f);
             sf_expect_same(&f, first, "the same program again");
         }
         LNV_CHECK_EQ_U64(seen.blends, (1ull << RP_BLENDS) - 1ull);
-        LNV_CHECK_EQ_U64(seen.kinds, 0xFFFull);
+        LNV_CHECK_EQ_U64(seen.kinds, 0x3FFFull);
         sf_destroy(&f);
     }
     if (fmt == 2u) LNV_CHECK(fine * 320u > 220u * 2u * programs);

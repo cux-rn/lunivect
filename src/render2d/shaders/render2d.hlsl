@@ -53,11 +53,11 @@ struct VSIn
     float4 quad         : TEXCOORD0; // (quad_cx, quad_cy, quad_hx, quad_hy) in local space
     float4 xform_m      : TEXCOORD1; // (m00, m10, m01, m11) local -> physical pixels
     float4 xform_t_size : TEXCOORD2; // (tx, ty) phys px, (hx, hy) shape core half-size in local space
-    float4 params       : TEXCOORD3; // radii (tl,tr,br,bl) | arc (cos_ap,sin_ap,cap,full) | line (cap,0,0,0) | uv (u0,v0,u1,v1)
-    float4 extra        : TEXCOORD4; // (stroke_w, align_off | shadow_sigma | tex_layer, off_x | 0, off_y | 0)
+    float4 params       : TEXCOORD3; // radii (tl,tr,br,bl) | arc (cos_ap,sin_ap,cap,full) | line (caps, cut at the start) | uv (u0,v0,u1,v1)
+    float4 extra        : TEXCOORD4; // (stroke_w, align_off | shadow_sigma | tex_layer, off_x | 0, off_y | 0); line: (cut at the end, 0)
     float4 paint0       : TEXCOORD5; // solid rgba premul | linear (p0.xy, d.xy) | radial (c.xy, inv_r, 0) | conic (c.xy, ang, 0) | image tint premul
-    float4 paint1       : TEXCOORD6; // (ramp_v, opacity, is_axis_aligned_phys, shadow_spread)
-    float4 meta         : TEXCOORD7; // (kind, paint_mode_spread, tex_source, clip_index)
+    float4 paint1       : TEXCOORD6; // (ramp_v | first colour, opacity, is_axis_aligned_phys, shadow_spread)
+    float4 meta         : TEXCOORD7; // (kind, paint_mode_spread, tex_source | second colour, clip_index)
 };
 
 struct VSOut
@@ -332,13 +332,21 @@ float eval_analytical_clip(float2 phys_pos, int clip_index)
     return cov;
 }
 
-float4 eval_paint(float2 p, float4 paint0, float ramp_v, float opacity, int mode_spread)
+// r + 256 g + 65536 b, premultiplied with an alpha of 0..255.
+float4 unpack_color(float rgb, int alpha)
+{
+    int c = (int)rgb;
+    return float4(float3((float)(c & 255), (float)((c >> 8) & 255), (float)(c >> 16)) * (float)alpha / 65025.0, (float)alpha / 255.0);
+}
+
+// mode_spread: mode | spread << 2 | two colours << 4 | their alphas << 5 and << 13. `ends`: the two colours, or (ramp_v, unused).
+float4 eval_paint(float2 p, float4 paint0, float2 ends, float opacity, int mode_spread)
 {
     int mode = mode_spread & 3;
     float4 res = paint0;
     if (mode != 0)
     {
-        int spread = mode_spread >> 2;
+        int spread = (mode_spread >> 2) & 3;
         float t = 0.0;
         if (mode == 1)
         {
@@ -373,8 +381,15 @@ float4 eval_paint(float2 p, float4 paint0, float ramp_v, float opacity, int mode
                 t = (f > 1.0) ? (2.0 - f) : f;
             }
         }
-        float u = (t * 255.0 + 0.5) / 256.0;
-        res = ramp_tex.SampleLevel(smp_linear, float2(u, ramp_v), 0.0) * opacity;
+        if ((mode_spread & 16) != 0)
+        {
+            res = lerp(unpack_color(ends.x, (mode_spread >> 5) & 255), unpack_color(ends.y, mode_spread >> 13), t);
+        }
+        else
+        {
+            res = ramp_tex.SampleLevel(smp_linear, float2((t * 255.0 + 0.5) / 256.0, ends.x), 0.0);
+        }
+        res *= opacity;
     }
     return res;
 }
@@ -447,7 +462,6 @@ float4 ps_main(VSOut i) : SV_Target
             }
             cov = saturate(cov_out - cov_in);
         }
-        color = eval_paint(p, i.paint0, i.paint1_meta.x, i.paint1_meta.y, mode_spread);
     }
     else if (kind == KIND_ELLIPSE)
     {
@@ -469,14 +483,14 @@ float4 ps_main(VSOut i) : SV_Target
             float d_stroke = abs(d + align_or_sigma) - stroke_w * 0.5;
             cov = saturate(0.5 - d_stroke / fw);
         }
-        color = eval_paint(p, i.paint0, i.paint1_meta.x, i.paint1_meta.y, mode_spread);
     }
     else if (kind == KIND_LINE)
     {
         // Segment along local X axis [-hl, +hl], half-width hw = hs.y.
         float hl = hs.x;
         float hw = hs.y;
-        int cap = (int)(i.params.x + 0.5);
+        int caps = (int)(i.params.x + 0.5);
+        int cap = ((p.x < 0.0) ? caps : (caps >> 2)) & 3;
         if (cap == 1) // ROUND
         {
             float qx = max(abs(p.x) - hl, 0.0);
@@ -490,7 +504,7 @@ float4 ps_main(VSOut i) : SV_Target
         }
         else
         {
-            float ext = (cap == 2) ? hw : 0.0; // SQUARE extends by hw; BUTT by 0
+            float ext = (cap == 0) ? 0.0 : ((cap == 2) ? hw : 1e6); // SQUARE extends by hw; 3 goes on to the cut
             float2 box_hs = float2(hl + ext, hw);
             if (axis_aligned > 0.5)
             {
@@ -504,7 +518,13 @@ float4 ps_main(VSOut i) : SV_Target
                 cov = saturate(0.5 - d / fw);
             }
         }
-        color = eval_paint(p, i.paint0, i.paint1_meta.x, i.paint1_meta.y, mode_spread);
+        if (caps >= 16)
+        {
+            // A piece of a path. Where it meets another one, each pixel belongs to one of the two: by its centre, exactly, and by
+            // the same numbers in both.
+            float2 c = floor(i.phys_pos) + 0.5;
+            if (dot(i.params.yz, c) < i.params.w || dot(i.shape_size.zw, c) >= i.extra_zw.x) cov = 0.0;
+        }
     }
     else if (kind == KIND_ARC)
     {
@@ -588,7 +608,6 @@ float4 ps_main(VSOut i) : SV_Target
         }
         float fw = local_px_width(g, Jx, Jy);
         cov = saturate(0.5 - d / fw);
-        color = eval_paint(p, i.paint0, i.paint1_meta.x, i.paint1_meta.y, mode_spread);
     }
     else if (kind == KIND_BOX_SHADOW)
     {
@@ -669,6 +688,7 @@ float4 ps_main(VSOut i) : SV_Target
         color = i.paint0 * alpha;
     }
 
+    if (kind <= KIND_ARC) color = eval_paint(p, i.paint0, float2(i.paint1_meta.x, i.meta_tex.z), i.paint1_meta.y, mode_spread);
     if (clip_idx > 0)
     {
         cov *= eval_analytical_clip(i.phys_pos, clip_idx);
@@ -693,8 +713,8 @@ struct PathVSIn
 {
     float4 pos    : TEXCOORD0; // (phys_x, phys_y, dip_x, dip_y)
     float4 paint0 : TEXCOORD1; // solid rgba premul | linear/radial/conic gradient params in DIP
-    float4 paint1 : TEXCOORD2; // (ramp_v, opacity, aa_coverage, clip_index)
-    float4 meta   : TEXCOORD3; // (paint_mode_spread, 0, 0, 0)
+    float4 paint1 : TEXCOORD2; // (0, opacity, aa_coverage, clip_index)
+    float4 meta   : TEXCOORD3; // (paint_mode_spread, ramp_v | first colour, second colour, 0)
 };
 
 struct PathVSOut
@@ -725,7 +745,7 @@ float4 ps_path(PathVSOut i) : SV_Target
 {
     int mode_spread = (int)(i.meta.x + 0.5);
     int clip_idx = (int)(i.paint1.w + 0.5);
-    float4 color = eval_paint(i.dip_pos, i.paint0, i.paint1.x, i.paint1.y, mode_spread);
+    float4 color = eval_paint(i.dip_pos, i.paint0, i.meta.yz, i.paint1.y, mode_spread);
     float cov = saturate(i.paint1.z);
     if (clip_idx > 0)
     {

@@ -71,13 +71,18 @@ void lnv_canvas_fill_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvC
     at = r->item_count;
     any = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
     r2d_fill_plain(c, shape, &any);
-    if (c->error != LNV_OK || r->item_count == at) return;   /* the second: nothing of it is visible */
+    if (r->item_count == at) return;   /* nothing of it is visible, or it has failed */
     item = &r->items[at];
     if (!lnv_r2d_fx_style_(c, &style, r2d_fill_fn, item, &index)) return;
-    item->custom_shader = shader;
-    if (path) {
-        for (i = 0u; i < item->path_vtx_count; ++i) r->path_verts[item->path_vtx_first + i].meta[1] = (float)index;
-    } else {
-        item->inst.meta[1] = (float)index;
+    for (; at < r->item_count; ++at) {   /* a path of very many triangles is more than one item */
+        LnvR2dDrawItem_ *part = &r->items[at];
+        part->fx = item->fx;
+        part->extra_tex_id = item->extra_tex_id;
+        part->custom_shader = shader;
+        if (path) {
+            for (i = 0u; i < part->path_vtx_count; ++i) r->path_verts[part->path_vtx_first + i].meta[1] = (float)index;
+        } else {
+            part->inst.meta[1] = (float)index;
+        }
     }
 }

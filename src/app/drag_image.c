@@ -79,6 +79,7 @@ void lnv_app_drag_image_draw_(LnvAppDragImage_ *im, LnvRender2D *render2d, LnvGp
         if (r == LNV_OK) r = lnv_render2d_begin(render2d, &rt, &canvas);
         if (r == LNV_OK) {
             drawn = lnv_ui_draw_drag_image(im->ui, canvas, NULL, NULL);
+            if (drawn == lnv_canvas_error(canvas)) drawn = LNV_OK;   /* it is in the log; the rest is drawn */
             r = lnv_render2d_end(render2d, canvas, cmd);
             if (r == LNV_OK) r = drawn;
         }

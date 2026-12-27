@@ -38,6 +38,7 @@ RENDER2D_PARTS = {
     "blend modes with a shader": r"\b_?lnv_canvas_push_blend_layer\b",
     "borders with four sides": r"\b_?lnv_canvas_draw_border\b",
     "edges that fade": r"\b_?lnv_canvas_push_edge_fade\b",
+    "many curves at once": r"\b_?lnv_canvas_stroke_curves\b",
 }
 ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS}
 

@@ -8,6 +8,7 @@ set(LNV_RENDER2D_SOURCES
     border.c
     canvas.c
     cube_lut.c
+    curves.c
     edge_fade.c
     fill.c
     filter.c

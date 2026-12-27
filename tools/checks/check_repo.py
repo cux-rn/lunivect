@@ -99,6 +99,9 @@ MIGRATION_OLD_COL = re.compile(r"(0\.x|旧|old|before|removed|deprecated)", re.I
 # Explicitly approved cross-module internal headers (must cite an Accepted RFC/ADR).
 # All other cross-module internal includes remain forbidden (check #2).
 ALLOWED_INTERNAL_INCLUDES = {
+    # Accepted RFC-0029 §5.6.1: an error that comes again in every frame of a canvas is in the log once, and still the last error of
+    # the context. Render2D depends on Core already; the header has nothing but the function that sets it without a line in the log.
+    ("render2d", "src/core/context_internal.h"),
     # Accepted RFC-0030 (PR #395): internal Win32 overlay opacity bridge shared by Platform and GPU
     # with SRWLOCK synchronization and zero Platform <-> GPU dependency edge.
     ("gpu", "src/core/win32_overlay_bridge.h"),

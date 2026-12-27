@@ -462,24 +462,26 @@ function(lnv_add_render2d_tests target name suite labels)
         ${name}_together.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
     # RFC-0029 section 5
-    add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke)
+    add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke ${_prefix}.style_curves)
     add_test(NAME ${name}_fills.${suite} COMMAND ${target} ${_prefix}.style_fill ${_prefix}.style_mesh)
     add_test(NAME ${name}_blends.${suite} COMMAND ${target} ${_prefix}.style_blend ${_prefix}.style_edge)
     add_test(NAME ${name}_random.${suite} COMMAND ${target} ${_prefix}.style_random)
     add_test(NAME ${name}_together.${suite} COMMAND ${target} ${_prefix}.style_together)
-    # For gles3 there are only cases with layer filters; the rest of Render2D is covered by golden.gles3.
-    if(LNV_RENDER2D_FILTERS OR NOT suite STREQUAL "gles3")
-        add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
-                 --skip=${_prefix}.style_stroke --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh --skip=${_prefix}.style_blend
-                 --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together)
-        list(APPEND _entries ${name}.${suite})
-    endif()
+    add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
+             --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
+             --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
+             --skip=${_prefix}.far_corners)
+    list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
         add_test(NAME ${name}_glass.${suite} COMMAND ${target} ${_prefix}.glass)
         list(APPEND _entries ${name}_backdrop.${suite} ${name}_glass.${suite})
     endif()
     set_tests_properties(${_entries} PROPERTIES TIMEOUT 600 LABELS "${labels}")
+    # A software device never ends with a corner at infinity, if one gets through to it. Usually this takes a second, with ASan and a
+    # software Vulkan ten.
+    add_test(NAME ${name}_far_corners.${suite} COMMAND ${target} ${_prefix}.far_corners)
+    set_tests_properties(${name}_far_corners.${suite} PROPERTIES TIMEOUT 60 LABELS "${labels}")
 endfunction()
 
 if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
@@ -492,6 +494,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_edges.c
         render2d/test_render2d_fills.c
         render2d/test_render2d_mesh.c
+        render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
         render2d/test_render2d_strokes.c
         unit/lnv_test_runner.c)

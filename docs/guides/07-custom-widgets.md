@@ -224,7 +224,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 - **整像素**：节点的左上角总在整像素上，`ScrollArea` 的视口（`LnvScrollState.view`）的左上角和它的每一行也是。别的不是：1 DIP 的边框在 1.25、1.5、1.75 倍时不是整数个像素，所以 `arrange` 拿到的内容框会带小数。细线和格子要清楚，自己把位置取整：`roundf(x * scale) / scale`，`scale` 来自 `lnv_node_content_scale`。窗口移到另一个显示器时它会变，那时会重新 `measure`。
 - `float` 到 16 777 216 以后就分不清相邻的整数了。大的位置用 `double` 算，减掉滚动位置以后再变成 `float`（7.9）。
 
-画图的函数在 `lunivect/render2d.h`：`lnv_canvas_fill_rect`、`_fill_rounded_rect`、`_stroke_rect`、`_stroke_line`、`_stroke_polyline`（很多点的折线，一次画完）、`_fill_path`、`_stroke_path`（贝塞尔曲线，贵；几百条以上见 7.16）、`_draw_image`；`_push_clip_rect`、`_push_transform` 和 `_pop` 成对用。描边的 `LnvStroke` 清零再填 `width`，框线画在里面写 `align = LNV_STROKE_INSIDE`。更多见 [Render2D 与 Text 绘制](02-render2d-and-text.md)。
+画图的函数在 `lunivect/render2d.h`：`lnv_canvas_fill_rect`、`_fill_rounded_rect`、`_stroke_rect`、`_stroke_line`、`_stroke_polyline`（很多点的折线，一次画完）、`_fill_path`、`_stroke_path`（贝塞尔曲线；几百条以上用 `_stroke_curves`，见 7.16）、`_draw_image`；`_push_clip_rect`、`_push_transform` 和 `_pop` 成对用。描边的 `LnvStroke` 清零再填 `width`，框线画在里面写 `align = LNV_STROKE_INSIDE`。参数错了（例如 NaN）只少那一笔，少写或多写了 `_pop` 也不影响别的控件；日志里有一条，前面是这个类的名字。更多见 [Render2D 与 Text 绘制](02-render2d-and-text.md)。
 
 ## 7.5 属性和事件
 
@@ -1534,7 +1534,7 @@ static float curve_distance(const LnvVec2 c[4], LnvVec2 p)
 ```
 
 - **打开、换一份图时看全部**：换了数据，先调 `lnv_node_invalidate_layout`，再调 `lnv_scroll_area_zoom_to_show(ui, node, NAN, NAN, NAN, NAN, false)`，第一次布局之前也行。
-- **连线用折线画**，不用 `_stroke_path`：代价差十倍（7.16）。渐变色每个窗口每帧只有 256 种，一条连线一种颜色组合，够几十种用；超过了整个窗口这一帧都不画。
+- **连线用 `lnv_canvas_stroke_curves`**，画在节点之前：一次给出全部，看不见的不用自己筛，每条两头可以各有一种颜色，颜色不限多少种。例子在 [Render2D 指南](02-render2d-and-text.md) 2.2 节，代价见 7.16。
 - **找看得见的、点中的**：从头到尾查一遍就行，一万个约 10 微秒（和 7.6 同一台机器）。几十万个才值得用 `lunivect/game2d.h` 的 `LnvG2dSpatialGrid`（模块 `Lunivect::Game2D`，还在试验阶段）。
 - 点连线的容差按屏幕算：`curve_distance(…) * (float)z.zoom_x < 6.0f`。先用四个控制点的外框筛掉离得远的。
 - 端口的半径也按屏幕算，手指再大一倍多：`(手指 ? 22 : 9) / z.zoom_x`。
@@ -1725,22 +1725,25 @@ static bool timeline_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 | `push_opacity`，画一个矩形，`pop` | 0.2 | 0.4 | 128 字节 | 不多花 |
 | `push_clip_rect`，画一个矩形，`pop` | 0.6 | 7～8 | 128 字节 | 每换一次裁剪，就不能和前面的合在一起画。先排好次序，同一个裁剪里的一起画 |
 | 9 个点的折线 | 1.5 | 2.5 | 1 KB | |
-| 17 个点的折线，够画一条连线 | 2.7 | 5.2 | 2 KB | 渐变色的多 0.3 |
-| `lnv_canvas_stroke_path` 画一条贝塞尔曲线 | 22 | 53 | 30 KB | 每帧都重新切成三角形。几十条可以，几百条用折线 |
+| 17 个点的折线 | 2.7 | 5.2 | 2 KB | 渐变色的多 0.3 |
+| `lnv_canvas_stroke_path` 画一条贝塞尔曲线 | 2.4 | 3.7 | 1.5 KB | 每帧重新切成直线段，长的、弯的切得多 |
+| `lnv_canvas_stroke_curves`，每条曲线 | 0.2 | 0.3 | 约 70～100 字节 | 连线用它。没有显卡时像素也由处理器算：一万条 60 × 30 的要 30 毫秒才画完 |
 | 排好的一段字，6 个字母 | 0.9 | 1.7 | 每个字 128 字节 | 排好的留着用 |
 | 现排现画，6 个字母 | 14 | 15 | 同上 | 所以内容没变就不要重新排（7.6） |
 | 第一次出现的汉字，每个 | 90 | 90 | 约 7 KB | 只有第一次。滚动到没见过的内容时，一屏新字要几毫秒；换字号也算新字 |
 | `push_layer`，100 × 60，两个矩形 | 5.5 | 38 | — | 另有一块一样大的显存。只在真的要整组半透明、混合或滤镜时用 |
 
-上限，超过了**整个窗口这一帧都不画**，不只是你的控件（`lnv_render2d_end` 返回错误，日志里有原因）：
+上限。超过了只少那一笔，窗口的其余部分照画；日志里有一条，说明是哪个函数、超过了哪个上限：
 
-| 什么 | 上限 | 怎么避开 |
-|---|---|---|
-| 不同的渐变 | 整个窗口每帧 256 种 | 颜色少分几级；两头颜色一样的用纯色 |
-| 每帧的临时内存 | 256 MiB | 一万条 `_stroke_path` 就满了 |
-| 一条路径的点 | 65 536；描边到两万个点左右就失败 | 分成几条，或者用折线 |
-| 一条折线的点 | 1024 | 分成几条，接头处重复一个点 |
-| 裁剪、变换、图层叠几层 | 64；图层 8 | — |
+| 什么 | 上限 | 超过了 | 怎么避开 |
+|---|---|---|---|
+| 三种颜色以上的渐变 | 整个窗口每帧 256 种 | 后面的只用头尾两种颜色 | 只有两种颜色、位置是 0 和 1 的不占名额 |
+| 一条路径的点 | 65 536 | 这条不画 | 分成几条 |
+| 一条折线的点 | 1024 | 这条不画 | 分成几条，接头处重复一个点；或者用 `_stroke_path` |
+| 一次 `_stroke_curves` 的曲线 | 65 536 | 这一次的都不画 | 分几次调用 |
+| 裁剪、变换、图层叠几层 | 64；图层 8 | 多出来的那几层里面都不画 | — |
+
+只有内存不够、显卡丢失，才整个窗口这一帧都不画。
 
 还有不是画画的：
 

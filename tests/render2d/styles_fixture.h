@@ -174,7 +174,9 @@ static LnvResult sf_render(SfFx *f, float scale, LnvColor8 clear, SfDraw draw, v
     r = lnv_render2d_begin(f->r2d, &t, &c);
     if (r == LNV_OK) {
         draw(c, user);
+        LnvResult err = lnv_canvas_error(c);   /* also of a single command, although the rest is drawn */
         r = lnv_render2d_end(f->r2d, c, NULL);
+        if (err != LNV_OK) r = err;
     }
     LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
     return r;
