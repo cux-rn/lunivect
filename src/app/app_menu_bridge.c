@@ -1156,13 +1156,31 @@ bool lnv_app_menu_bridge_find_command_(LnvApp *app, const LnvEvent *ev, LnvUi **
     return false;
 }
 
+static void lnv_amb_note_native_checked_(LnvAppMenuBridge_ *b, const LnvEvent *ev)
+{
+    uint32_t i;
+    if (b == NULL || !b->has_plan || ev->u.app_menu.menu_epoch != b->menu_epoch) return;
+    for (i = 0u; i < b->plan.item_count; ++i) {
+        if (b->plan.items[i].item_id == ev->u.app_menu.item_id) {
+            if (b->plan.items[i].kind == LNV_APP_MENU_ITEM_CHECKBOX) {
+                b->plan.items[i].checked = ev->u.app_menu.checked;
+                b->dirty = true;
+            }
+            break;
+        }
+    }
+}
+
 bool lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev)
 {
     LnvUi *ui = NULL;
     LnvCommand cmd = {0u};
-    if (!lnv_app_menu_bridge_find_command_(app, ev, &ui, &cmd)) return false;
-    if (lnv_ui_command_is_enabled(ui, cmd)) (void)lnv_ui_command_execute(ui, cmd);
-    return true;
+    bool found = lnv_app_menu_bridge_find_command_(app, ev, &ui, &cmd);
+    if (found && lnv_ui_command_is_enabled(ui, cmd)) (void)lnv_ui_command_execute(ui, cmd);
+    /* The OS already flipped a checkbox item before sending the event; record that state and mark
+     * dirty so the next flush restores it if the command kept its previous checked value. */
+    lnv_amb_note_native_checked_(lnv_amb_of_(app), ev);
+    return found;
 }
 
 LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)
