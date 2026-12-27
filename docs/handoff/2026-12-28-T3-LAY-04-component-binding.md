@@ -1,43 +1,38 @@
-# 2026-12-28 · T3-LAY-04 组件参数绑定（RFC-0044）与 KI-1324 / KI-1325 交接
+# 2026-12-28 · T3-LAY-04 组件参数绑定运行时重写（RFC-0044 §3 v2）与 KI-1324 / KI-1325 交接
 
-- 分支：`neon/T3-LAY-04-component-binding`（基于 `origin/claude/T3-LAY-04-rfc`，已合并 `origin/neon/scan-fixes-6` `936c9e6f5`）
+- 分支：`neon/T3-LAY-04-v2`（基于 `origin/neon/T3-LAY-04-component-binding` `11127cab2` 并合并 `origin/main` `1c31c0da9`）
 - 状态：`implemented (untested on macOS, Android, iOS)`（待 Claude 审查）
 - 涉及提交（按序）：
-  1. `89cea8ef9` — `KI-1324`: `when = param "x"` 按参数真假求值 + 全常量参数组件分配基线用例（`alloc=40, realloc=0`）
-  2. `b01f19435` / `688e23e68` — `T3-LAY-04`: `LNVL6007` 只读 `twoway` 参数警告与 `.lnvlb` `COMPONENT_REF` `twoway` 静态路径解码校验
-  3. `d54114837` — `T3-LAY-04`: RFC-0044 本体（按需嵌套 VM 求值、四级回退、256 路径去重依赖收集、`twoway` 透传、`onetime`、内联 `style` 状态子规则与绑定参数联动、原地 `COMPONENT_REF` 热重载、嵌套销毁重入保护）
-  4. `c909554fd` — `KI-1325`: 带 `key` 的 `Repeat` 行下标变化时原地复用（两阶段零分配回滚 `RetargetPlan_` + 单行重建回退 + 7 类绑定同步重绑）
-  5. `178a6e2a9` / `6fae9972b` — RFC-0044 §8 文档、`SKILL.md` 重生成、5 类 fuzz 种子及测试可移植性修正
-
-## 实现要点
-
-- **参数帧与零额外分配**：`LnvLayoutParamFrame_` 仅在存在动态绑定/转发参数时分配 `binds` 数组；全常量组件 `binds == NULL`，建实例分配次数前后一致（实测 `alloc=40, realloc=0`）。
-- **嵌套 VM 与共享上限**：`lnv_layout_vm_eval_ex_` 共享调用栈（上限 64）、10,000 步计数器和只追加不清空的 `str_scratch`，并在每层 `model->get` / `resolve_param` 返回后检查 `destroying`/`destroy_pending`。
-- **四级取值与依赖收集**：`eval_param_slot_` 按 模型绑定（参数边界类型转换）→ 调用处 `fallback` → 参数 `default` → 缺失 求值；`LnvLayoutDepCollector_` 去重并限制 256 条路径及 256 跳转发（超限时报错并写出组件名）。
-- **内联 `style` 联动**：`lnvl_sema_values.c` 支持内联 `style = style { ...; [":hover"] = { ... }; }` 状态子规则；仅对含动态参数的样式块登记 `LNV_LAYOUT_BIND_KIND_STYLE`，经 `sync_queue` 合并延迟重建，OOM 或求值出错时保留旧主题并只报一次 `on_eval_error`。
-- **原地组件热重载**：`inst_patch_node_` 仅在模板根为同类 `WIDGET`、无 `when` 且组件链深度 `comp_chain_depth` 不变时原地修补并更新 `owner_node`，保留 `TextField`/`ScrollView`/焦点；失败时双帧保活零 UAF；其余情况照旧整棵替换。
-- **`KI-1325` 带 `key` `Repeat` 原地复用**：更新全部 7 类用法（单向订阅、`TWOWAY` 直接/参数直转、`when`、内层 `Repeat` `items` 与子行前缀、内联 `style`、`tr` 实参、`Slot` 的 `owned_repeat_prefix`）；准备阶段 OOM 零分配恢复该行并回退单行重建，重建也失败时整列表原子回滚；无 `key`（`idx:`）行为不变。
+  1. `c5167a3ad` — `T3-LAY-04`: 合并 `origin/main`（含 PR #529）
+  2. `0342717ef` — `T3-LAY-04`: 还原 `src/layout/runtime` 至基线 `936c9e6f5`；记忆化 `LNVL6007`（消除 40 层菱形指数复杂度，补 `layout.sema.rfc0044_twoway_param_40_level_diamond`）；审计全部 `LnvModelVtbl::subscribe` 实现并在 `include/lunivect/ui.h` 与 `docs/api/reference/ui.md` 写明 `path` 仅在调用期间有效；补 `layout.runtime.param_bind.tr_param_in_concat`（先在第一版上复现 6/6 失败）
+  3. `54cdc86db` — `T3-LAY-04`（Stage 1）: 将 `LnvLayoutParamFrame_` 与 `LnvLayoutCallerFrame_` 合并为单块分配帧（挂在组件根 `param_frames`，后代与 `Slot` 借用 `scope_frame`/`outer`）；`repeat_prefix` 仅由行根持有（`owned_repeat_prefix`），其余节点与帧借用
+  4. `c804a8fc0` — `T3-LAY-04`（Stage 2）: 单一 `frame_eval_param_` + 按需合并外层掩码的 `frame_refresh_`；无栈大数组按需遍历依赖（16 槽栈数组仅超 16 条才堆扩、上限 256 并报组件名）；`path_join_` 栈上拼接（不存 `dep_paths`/`twoway_path`/`repeat_items_path`）；`LnvLayoutVmEvalEnv_.steps` 跨帧共享 10,000 步上限与颜色/文字互换；统一 `eval_tr_val_`、`eval_when_cond_` 与 `style_sync_`；全常量组件分配计数由 `40` 降至 `35`
+  5. `e00a31f3f` — `T3-LAY-04`（Stage 3）: `KI-1325` 带 `key` `Repeat` 移位改为预分配新前缀（失败全列表回滚进 `wait` 队列）→ `inst_unsub_model_rec_` → `inst_rewrite_row_prefix_` → 释放旧前缀 → `inst_rebind_model_rec_`；订阅失败行标记 `needs_rebind` 并在下次 `lnv_ui_update` 重试（补 `layout.runtime.param_bind.keyed_row_subscribe_retry`）；合并 `inst_build_repeat_node_` 与 `repeat_sync_at_`
+  6. `c65e25152` — `T3-LAY-04`（Stage 4）: 迭代堆分配展开嵌套 `COMPONENT_REF`（`inst_unwind_comp_refs_`）；建实例与热重载共用回调式 `inst_walk_slot_children_` / `inst_walk_widget_children_`（`lnv_layout_instantiate` 不引用任何热重载函数，链接时可裁剪）；`inst_patch_node_` 原地保留组件并在 Phase 0 完成全部预检与快照、`attrs_committed` 前失败零改动，部分子节点失败时各节点按自身 `scope_frame` 保持 `retranslate`/`set_model`/重试一致；补 20 层单次查询、240 层直套 + 100 层控件嵌套深层栈安全（#18）与热重载失败帧一致性（Bug #5）用例
 
 ## 体积与分配测量
 
-- **全常量参数组件实例分配次数**（`layout.runtime.rfc0044_const_param_alloc_count`）：改造前 `alloc=40, realloc=0`，改造后 `alloc=40, realloc=0`（无变化）。
-- **Release 目标文件 `.text` 体积（分开报告）**：
-  - **Linux GCC 13.3.0 (`-O3`)**：
-    - 基线（`de3228501`）：`layout_runtime.c.o` `79,177 B`，`layout_vm.c.o` `20,537 B`，`layout_doc.c.o` `21,660 B`
-    - 提交 1（`d54114837`，RFC-0044 本体 + 内联 `style` + 原地热重载）：`layout_runtime.c.o` `109,735 B`（`+30,558 B`），`layout_vm.c.o` `23,088 B`（`+2,551 B`），`layout_doc.c.o` `21,768 B`（`+108 B`）
-    - 提交 2（`c909554fd`，`KI-1325` `Repeat` 复用）：`layout_runtime.c.o` `120,473 B`（较提交 1 `+10,738 B`）
-  - **Windows MSVC Release (`/O2`)**：
-    - 基线（`de3228501`）：`layout_runtime.c.obj` `65,419 B`，`layout_vm.c.obj` `14,433 B`，`lunivect_layout.lib` `319,618 B`
-    - 提交 1（`d54114837`）：`layout_runtime.c.obj` `93,456 B`（`+28,037 B`），`layout_vm.c.obj` `16,042 B`（`+1,609 B`），`layout_doc.c.obj` `21,622 B`，`lunivect_layout.lib` `381,318 B`（`+61,700 B`）
-    - 提交 2（`c909554fd`）：`layout_runtime.c.obj` `103,225 B`（较提交 1 `+9,769 B`），`lunivect_layout.lib` `399,598 B`（较提交 1 `+18,280 B`）
-  - 不加载布局的程序不链接 `lunivect_layout`，增量为 `0 B`。两项增量均高于 3 KB / 1 KB 预算（详见 `done-11.md` 拆解），未为凑体积牺牲可读性。
+- **全常量参数组件实例分配次数**（`layout.runtime.rfc0044_const_param_alloc_count`）：基线 `alloc=40, realloc=0`，重写后 **`alloc=35, realloc=0`**（单块帧减少 5 次分配）。
+- **Windows MSVC Release (`/O2`) `.text` 体积（对比基线 `936c9e6f5`）**：
+  - 基线：`layout_runtime.c.obj` `65,728 B` + `layout_vm.c.obj` `14,433 B` = `80,161 B`
+  - Stage 1（帧合并）：`58,834 + 14,433 = 73,267 B`（**`-6,894 B`**）
+  - Stage 2（算值 + 依赖 + VM）：`70,299 + 14,903 = 85,202 B`（`+5,041 B`）
+  - Stage 3（带 `key` `Repeat` 移位）：`70,060 + 14,903 = 84,963 B`（**`+4,802 B` / `+4.69 KB`**，预算 ≤ `+6 KB`）
+  - Stage 4（热重载 + 共用 `Slot` 遍历）：`71,575 + 14,903 = 86,478 B`（**第 6 步增量 `+1,515 B` / `+1.48 KB`**，预算 ≤ `+3 KB`；**全量合计 `+6,317 B` / `+6.17 KB`**，预算 ≤ `+9 KB`；较第一版 `+40 KB` 减少约 `34 KB`）
+- **Linux GCC 13.3.0 (`-O3`) `.text` 体积**：`layout_runtime.c.o` `89,574 B`（较第一版 `120,473 B` 减少 `30,899 B`），`layout_vm.c.o` `20,856 B`（较第一版 `23,088 B` 减少 `2,232 B`），`layout_doc.c.o` `21,916 B`。
+
+## 故意改坏验证（RFC-0044 §7，全部检出并已还原）
+
+1. 跳过 `bind_slot_sub_model_` 外层参数依赖遍历 → `layout.runtime.param_bind.all_usages_three_levels` 失败（5 处检查）。
+2. `bind_slot_sub_model_` 误用模板消费方 `repeat_prefix` 替代 `pf->repeat_prefix` → `layout.runtime.param_bind.repeat_scoping_and_reorder` 失败（3 处检查）。
+3. `frame_refresh_` 跳过外层帧刷新 → `layout.runtime.param_bind.all_usages_three_levels` 失败（9 处检查）。
+4. `inst_rewrite_row_prefix_` 跳过改写帧的 `repeat_prefix` → `layout.runtime.ki1325_repeat_keyed_reorder` 失败（321 处检查）。
 
 ## 验证摘要
 
-- **Windows Debug**：`lnv_layout_runtime_tests` 135/135、`lnv_layout_sema_tests` 33/33、`lnv_layout_syntax_tests` 13/13、`lnv_layout_lsp_tests` 15/15；全量 33 组非 drag `ui.*`（1,361 项）+ `LNV_TEST_DERIVED=1` `ui.widgets.`（173 项）全部 0 失败；`lnv_guide_examples_c` / `lnv_guide_examples_cpp` 编译通过；5 个 `lnv_fuzz_*_replay` 全部 0 失败。
-- **Windows Release**：`lnv_layout_runtime_tests` 135/135、`lnv_layout_sema_tests` 33/33、`lnv_layout_syntax_tests` 13/13、`lnv_layout_lsp_tests` 15/15；5 个 `lnv_fuzz_*_replay`（`layout_syntax` 1,619 / `layout_bind` 1,869 / `layout_sema_inc` 2,084 / `layout_binary` 962 / `lnvl_lsp` 3,131）全部 0 失败。
-- **Linux Clang ASan+UBSan+LSan**：`lnv_layout_runtime_tests` 135/135（含 `destroy_reentry_and_owner_node` 与 250 轮 `ki1325_repeat_keyed_reorder`）、`sema` 33/33、`syntax` 13/13、`lsp` 15/15、`ui.core./binding./style./layout./widgets.` 全部 0 失败、0 泄漏。
-- **Linux GCC 13.3.0 Release**：`lnv_layout_runtime_tests` 135/135、`sema` 33/33、`syntax` 13/13、`lsp` 15/15 全部 0 失败。
-- **Linux Clang libFuzzer（各 120s）**：`layout_syntax` 178,165、`layout_bind` 4,173,018、`layout_sema_inc` 18,607、`layout_binary` 715,382、`lnvl_lsp` 46,910，均 `rc=0` 零崩溃零泄漏。
-- **静态与合并版检查**：`clang-cl`（10/10 `.c`）、`gccsyn`（10/10 `.c`）、`clangamal`（`render2d`/`full` C17+C++17 四项 `rc=0`）、`gccamal`（`rc=0`）、`test_metagen.py`、`check_repo.py`、`check_abi.py --check`、`known_issues.py check --no-table`、`check_registered_tests.py` 全部通过。
-- **未测平台**：未在 macOS、Android、iOS 上测试。
+- **Windows MSVC Debug**：`lnv_layout_runtime_tests` 139/139、`lnv_layout_sema_tests` 33/33、`lnv_layout_syntax_tests` 13/13、`lnv_layout_lsp_tests` 15/15；`lnv_ui_tests ui.binding.` 10/10、`ui.layout.` 38/38；4 项 fuzz 回放（`layout_syntax` 1,619 / `layout_bind` 1,869 / `layout_sema_inc` 2,084 / `layout_binary` 962）全部 0 失败。
+- **Windows MSVC Release**：`lnv_layout_runtime_tests` 139/139、`lnv_layout_sema_tests` 33/33、`lnv_layout_syntax_tests` 13/13、`lnv_layout_lsp_tests` 15/15；4 项 fuzz 回放全部 0 失败；`lnv_header_cpp`、`lnv_abi_layout_c`、`lnv_abi_layout_cpp` 全部通过。
+- **Linux Clang ASan+UBSan+LSan**：`deep_nesting_stack` 在 `ulimit -s 1024`（1 MB 栈限）下 `LSan=1` 通过；`layout.runtime.param_bind.` 18/18、`ki1325_repeat_keyed_reorder` 1/1、`rfc0044_const_param_alloc_count` 1/1、`sema` 33/33、`syntax` 13/13、`lsp` 15/15、`ui.binding.` 10/10、`ui.layout.` 38/38 及 4 项 fuzz 回放均在 `LSan=1` 下 0 失败、0 泄漏；全量 `lnv_layout_runtime_tests` 139/139（含 GPU 测试）在 ASan+UBSan 下 0 失败（Mesa lavapipe 驱动线程的 112 B 泄漏与本改动无关）。
+- **Linux GCC 13.3.0 Release**：`lnv_layout_runtime_tests` 139/139、`sema` 33/33、`syntax` 13/13、`lsp` 15/15 及 4 项 fuzz 回放全部 0 失败。
+- **静态与合并版检查**：`clang-cl`（全部 7 个改动 `.c` 清洁）、`gccsyn.sh`（`rc=0`）、`gccamal.sh`（`rc=0`）、`clangamal.sh`（`render2d`/`full` C17+C++17 四项 `rc=0`）、`check_repo.py`、`check_abi.py --check`、`known_issues.py check --no-table`、`check_registered_tests.py` 全部通过。
+- **未测项**：未在 macOS、Android、iOS 上测试；未另跑 libFuzzer 长时压测（仅跑种子回放）。
