@@ -3483,6 +3483,119 @@ static void test_media_mf_wakes_at_once(void)
     film_close_(&m);
 }
 
+/* [KI-1247] Odd-width/height video on Windows D3D11 DXVA zero-copy must round the NV12 transit
+   texture and CopySubresourceRegion box up to even dimensions, keep true odd fi->width/height,
+   and draw only the visible odd rectangle without leaking padding row/column. */
+static void test_media_mf_odd_dimensions_d3d11_zero_copy(void)
+{
+#if !defined(LNV_HAS_GPU)
+    printf("  [skip] no GPU module\n");
+#else
+    static const uint32_t dims[3][2] = { { 127u, 71u }, { 128u, 71u }, { 127u, 72u } };
+    static Film_ m;
+    static LnvMediaVideoFrame *want[FK_PICTURES];
+    LnvGpuDevice *gpu;
+    Screen_ sc;
+    uint8_t *ref_px = NULL, *got_px = NULL;
+    size_t bytes;
+    uint32_t c, n;
+
+    LNV_REQUIRE(film_open_sized_(&m, 72u) && film_software_(&m, want));
+    gpu = fk_gpu_(m.ctx);
+    LNV_REQUIRE(gpu != NULL && screen_open_(&sc, gpu, 128u, 72u));
+    bytes = (size_t)sc.pitch * sc.h;
+    ref_px = (uint8_t *)malloc(bytes);
+    got_px = (uint8_t *)malloc(bytes);
+    LNV_REQUIRE(ref_px != NULL && got_px != NULL);
+    screen_draw_cpu_(&sc, want[0], ref_px);
+
+    for (c = 0u; c < 3u; ++c) {
+        const uint32_t w = dims[c][0], h = dims[c][1];
+        LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+        LnvMediaPlayer *p = NULL;
+        LnvMediaPresentedFrame pf;
+        LnvGpuTextureDesc td;
+        LnvRender2DTarget rt;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        LnvCanvas *cv = NULL;
+        uint32_t y, x, bad_vis = 0u, bad_pad = 0u;
+
+        m.src->video_tracks[0].width = w;
+        m.src->video_tracks[0].height = h;
+        m.src->video_tracks[0].display_width = w;
+        m.src->video_tracks[0].display_height = h;
+
+        pd.gpu = gpu;
+        pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_CHECK_OK(lnv_media_player_create(m.ctx, &pd, &p));
+        LNV_REQUIRE(p != NULL);
+        LNV_CHECK_OK(lnv_media_player_open(p, m.src));
+        LNV_CHECK_OK(lnv_media_player_step_manual(p, 1u, 0u));
+
+        memset(&pf, 0, sizeof(pf));
+        LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_acquire_frame(p, 0, &pf), LNV_OK);
+        if (pf.has_frame) {
+            LNV_CHECK(pf.zero_copy);
+            LNV_CHECK_EQ_INT(pf.yuv.width, w);
+            LNV_CHECK_EQ_INT(pf.yuv.height, h);
+            LNV_CHECK_EQ_INT(pf.display_width, w);
+            LNV_CHECK_EQ_INT(pf.display_height, h);
+            LNV_CHECK_OK(lnv_gpu_texture_desc(gpu, pf.yuv.planes[0], &td));
+            LNV_CHECK_EQ_INT(td.width, (w + 1u) & ~1u);
+            LNV_CHECK_EQ_INT(td.height, (h + 1u) & ~1u);
+
+            /* Draw visible [0, w) x [0, h) onto 128x72 red-cleared target and verify pixel match. */
+            memset(&rt, 0, sizeof(rt));
+            rt.size = (uint32_t)sizeof(rt);
+            rt.texture = sc.target;
+            rt.load = LNV_GPU_LOAD_CLEAR;
+            rt.clear_color = lnv_color8(200u, 0u, 0u, 255u);
+            rt.content_scale = 1.0f;
+            LNV_REQUIRE(lnv_render2d_begin(sc.r2d, &rt, &cv) == LNV_OK);
+            lnv_canvas_draw_yuv(cv, &pf.yuv, lnv_rect(0.0f, 0.0f, (float)w, (float)h),
+                                lnv_color8(255u, 255u, 255u, 255u), LNV_CANVAS_SAMPLING_NEAREST);
+            LNV_CHECK_OK(lnv_render2d_end(sc.r2d, cv, NULL));
+            memset(&reg, 0, sizeof(reg));
+            reg.width = sc.w;
+            reg.height = sc.h;
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(gpu, &cmd) == LNV_OK);
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, sc.target, &reg, sc.back, 0u, sc.pitch);
+            LNV_CHECK_OK(lnv_gpu_submit(gpu, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(gpu));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(gpu));
+            LNV_CHECK_OK(lnv_gpu_buffer_read(gpu, sc.back, 0u, got_px, (uint64_t)sc.pitch * sc.h));
+
+            for (y = 0u; y < sc.h; ++y) {
+                for (x = 0u; x < sc.w; ++x) {
+                    const uint8_t *g = got_px + (size_t)y * sc.pitch + (size_t)x * 4u;
+                    const uint8_t *r = ref_px + (size_t)y * sc.pitch + (size_t)x * 4u;
+                    if (x < w && y < h) {
+                        if (memcmp(g, r, 4u) != 0) bad_vis++;
+                    } else {
+                        if (g[0] != 200u || g[1] != 0u || g[2] != 0u || g[3] != 255u) bad_pad++;
+                    }
+                }
+            }
+            LNV_CHECK_EQ_INT(bad_vis, 0u);
+            LNV_CHECK_EQ_INT(bad_pad, 0u);
+        } else {
+            LNV_CHECK_OK(lnv_gpu_end_frame(gpu));
+            LNV_CHECK(pf.has_frame);
+        }
+        lnv_media_player_destroy(p);
+    }
+
+    for (n = 0u; n < FK_PICTURES; ++n) lnv_media_video_frame_release(want[n]);
+    free(got_px);
+    free(ref_px);
+    screen_close_(&sc);
+    lnv_gpu_device_destroy(gpu);
+    film_close_(&m);
+#endif
+}
+
 LNV_TEST_SUITE(media_mf) = {
     {"media.mf.lost_request", test_media_mf_lost_request},
     {"media.mf.no_answer_at_all", test_media_mf_no_answer_at_all},
@@ -3529,5 +3642,6 @@ LNV_TEST_SUITE(media_mf) = {
     {"media.mf.fallback", test_media_mf_fallback},
     {"media.mf.apartments", test_media_mf_apartments},
     {"media.mf.wakes_at_once", test_media_mf_wakes_at_once},
+    {"media.mf.odd_dimensions_d3d11_zero_copy", test_media_mf_odd_dimensions_d3d11_zero_copy},
 };
 LNV_TEST_SUITE_COUNT(media_mf);
