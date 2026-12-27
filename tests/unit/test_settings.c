@@ -3181,6 +3181,7 @@ static void test_settings_set_string_array_preconditions(void)
 
     LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
     cd.allocator = &tr.iface;
+    cd.flags |= LNV_CONTEXT_CHECK_THREAD;   /* a release build does not check it by itself */
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_settings_create(ctx, NULL, &s) == LNV_OK);
 
