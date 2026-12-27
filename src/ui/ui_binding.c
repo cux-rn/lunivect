@@ -1120,6 +1120,7 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
             /* The converter and model->set are user code and may cancel this binding (freeing `be`): look it
                up again by handle after each call (ui_internal.h, re-entrancy rules). */
             if (be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->set != NULL) {
+                char path[LNV_UI_MAX_BINDING_PATH + 1u]; /* the model may still need it when `be` is gone */
                 LnvValue conv_val;
                 const LnvValue *out_v = val;
                 if (be->convert != NULL) {
@@ -1138,8 +1139,9 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
                     out_v = &conv_val;
                 }
                 be->suppress_echo = true;
+                memcpy(path, be->path, strlen(be->path) + 1u);
                 ui->callback_depth++;
-                (void)be->model->vtbl->set(be->model, be->path, out_v);
+                (void)be->model->vtbl->set(be->model, path, out_v);
                 ui->callback_depth--;
                 be = lnv_uibind_get_(ui, cur);
                 if (be != NULL) be->suppress_echo = false;

@@ -7019,6 +7019,154 @@ static void test_ki1317_repeat_key_destroy_null_and_single_child(void)
     }
 }
 
+/* KI-1324 (RFC-0044 §2.5): when = param "x" must inspect the parameter value; missing/false is falsy. */
+static void test_ki1324_when_param_truthiness(void)
+{
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Gate\";\n"
+        "    params = {\n"
+        "      show = \"Bool\",\n"
+        "      defFalse = { type = \"Bool\", default = false },\n"
+        "      defTrue = { type = \"Bool\", default = true }\n"
+        "    };\n"
+        "    { Column;\n"
+        "      { Text; id = \"t_show\"; when = param \"show\"; text = \"S\"; };\n"
+        "      { Text; id = \"t_def\"; when = param \"defFalse\"; text = \"D\"; };\n"
+        "      { Text; id = \"t_def_t\"; when = param \"defTrue\"; text = \"T\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_ui[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://g.lnvl\" };\n"
+        "  { Gate; id = \"g_false\"; show = false; defTrue = false; };\n"
+        "  { Gate; id = \"g_missing\"; };\n"
+        "  { Gate; id = \"g_true\"; show = true; defFalse = true; };\n"
+        "}\n";
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvNode root;
+
+    files[0].path = "g.lnvl";
+    files[0].data = k_lib;
+    files[0].len = strlen(k_lib);
+    mctx.files = files;
+    mctx.count = 1u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui, strlen(k_ui), &ld, &doc, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, NULL, &inst) == LNV_OK);
+    root = lnv_layout_instance_root(inst);
+
+    /* g_false: show=false, defFalse=default(false), defTrue=false -> all three hidden */
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, root, "g_false/t_show")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, root, "g_false/t_def")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, root, "g_false/t_def_t")));
+
+    /* g_missing: show=missing, defFalse=default(false), defTrue=default(true) -> only t_def_t mounted */
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, root, "g_missing/t_show")));
+    LNV_CHECK(lnv_node_is_null(lnv_ui_find(ui, root, "g_missing/t_def")));
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, root, "g_missing/t_def_t")));
+
+    /* g_true: show=true, defFalse=true, defTrue=default(true) -> all three mounted */
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, root, "g_true/t_show")));
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, root, "g_true/t_def")));
+    LNV_CHECK(!lnv_node_is_null(lnv_ui_find(ui, root, "g_true/t_def_t")));
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* RFC-0044 §3 #3 & §7 #14: all-constant component instantiation must not add allocations. */
+static void test_rfc0044_const_param_alloc_count(void)
+{
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"ConstCard\";\n"
+        "    params = { title = \"String\", count = { type = \"Int32\", default = 1 } };\n"
+        "    { Row;\n"
+        "      { Text; id = \"t\"; text = param \"title\"; };\n"
+        "      { Text; id = \"c\"; text = bind \"fmt('{0}', param.count)\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_ui[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://cc.lnvl\" };\n"
+        "  { ConstCard; id = \"card\"; title = \"Hello\"; count = 7; };\n"
+        "}\n";
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    TestAllocCtx_ ta;
+    LnvAllocator al;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    uint64_t a0, r0, a_diff, r_diff;
+
+    files[0].path = "cc.lnvl";
+    files[0].data = k_lib;
+    files[0].len = strlen(k_lib);
+    mctx.files = files;
+    mctx.count = 1u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    ta_init_(&ta, &al);
+    cd.allocator = &al;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui, strlen(k_ui), &ld, &doc, NULL) == LNV_OK);
+
+    a0 = ta.alloc_calls;
+    r0 = ta.realloc_calls;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, NULL, &inst) == LNV_OK);
+    a_diff = ta.alloc_calls - a0;
+    r_diff = ta.realloc_calls - r0;
+    printf("  [alloc] const-param component instantiate: alloc=%llu realloc=%llu\n",
+           (unsigned long long)a_diff, (unsigned long long)r_diff);
+    /* Single-block param frame allocation saves 5 allocations vs the 40-alloc pre-RFC-0044 baseline. */
+    LNV_CHECK_EQ_U64(a_diff, 35u);
+    LNV_CHECK_EQ_U64(r_diff, 0u);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 /* A row that takes the place of another in a container for one child is made there, not outside of the tree: its colors come
  * from the theme of the subtree, and so does what a style of its own is made of. */
 static void test_ki1317_single_child_row_theme(void)
@@ -7253,5 +7401,7 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1317_repeat_key_destroy_null_and_single_child", test_ki1317_repeat_key_destroy_null_and_single_child },
     { "layout.runtime.ki1317_single_child_row_theme", test_ki1317_single_child_row_theme },
     { "layout.runtime.doc_tabs_lnvl_and_hot_reload", test_doc_tabs_lnvl_and_hot_reload },
+    { "layout.runtime.ki1324_when_param_truthiness", test_ki1324_when_param_truthiness },
+    { "layout.runtime.rfc0044_const_param_alloc_count", test_rfc0044_const_param_alloc_count },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

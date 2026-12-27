@@ -427,6 +427,7 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
 
 ```lnvl
 --! lnvl 1
+-- components.lnvl
 { Library;
     { StyleSheet;
         rules = {
@@ -457,8 +458,43 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
             };
         };
     };
+
+    { Component;
+        name = "FormField";
+        params = {
+            label = "String";
+            value = "String";
+            error = { type = "String", default = "" };
+        };
+        { Column;
+            width = "100%";
+            gap = 4;
+            { Text; id = "fieldLabel"; text = param "label"; };
+            { TextField; id = "fieldInput"; text = param "value"; };
+            { Text; id = "fieldError"; when = bind "param.error ~= ''"; text = param "error"; };
+        };
+    };
 }
 ```
+
+Component parameters accept constants, `bind` (`oneway` / `twoway` / `onetime`), forwarded outer `param`, and dynamic `tr(...)` (RFC-0044), including inside `when = param "x"`, `tr(...)`, inline `style = style { ...; [":hover"] = { ... }; }`, and nested component calls:
+
+```lnvl
+--! lnvl 1
+{ Column;
+    uses = { "res://components.lnvl" };
+    gap = 8;
+    { FormField;
+        id = "emailField";
+        label = "Email";
+        value = bind { "form.email", mode = "twoway" };
+        error = bind "form.emailError";
+    };
+}
+```
+
+- **Priority order (RFC-0044 §2.2)**: model value (coerced to declared param type) → caller binding `fallback` → param `default` → missing (keeps old property value, `false` for `when`, `null` in expressions).
+- **`twoway` rules**: caller `mode = "twoway"` requires a static model path (no expressions). Write-back works only when the template forwards the param directly (`text = param "value"`, optionally across multiple component layers); using `bind "param.value"` or a read-only destination stays one-way, and passing `twoway` to a param with no write-back target emits warning `LNVL6007`.
 
 ### `.lnvl` Pattern 9: Dynamic `Repeat` List with `when` Empty State & Expressions
 

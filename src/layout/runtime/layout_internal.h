@@ -83,6 +83,7 @@ typedef struct LnvLayoutVmEvalEnv_ {
     int32_t            repeat_index;  /* -1 if not in Repeat */
     const LnvValue    *param_vals;    /* component param values (or NULL) */
     uint32_t           param_count;
+    uint32_t          *steps;         /* optional shared step counter across nested frame refreshes */
 } LnvLayoutVmEvalEnv_;
 
 LnvResult lnv_layout_vm_init_(LnvLayoutVmScratch_ *vm, const LnvAllocator *alloc);
@@ -165,6 +166,9 @@ LnvEasing lnv_layout_make_easing_(uint8_t ease_kind, uint8_t step_jump, uint32_t
 
 /* Convert a float to int32_t without undefined behavior on NaN/Inf/out-of-range values. */
 LnvResult lnv_layout_f32_to_i32_checked_(float f, int32_t *out);
+
+/* Internal bridge into LayoutSyntax (defined in src/layout/sema/lnvl_sema_values.c). */
+extern bool sema_parse_color_str_(const char *s, size_t len, uint8_t out_rgba[4]);
 
 /* Internal bridges into Lunivect::UI (defined in src/ui/, no LNV_API; static & unified shared link). */
 extern bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);

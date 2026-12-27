@@ -201,6 +201,23 @@ static LnvResult ui_val_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, Lnv
         out->kind = LNV_BVAL_DOUBLE_;
         out->u.f64 = (double)v->u.length.value;
         return LNV_OK;
+    case LNV_VALUE_COLOR:
+    case LNV_VALUE_BRUSH: {
+        LnvColor8 c;
+        char hex[10];
+        if (v->type == LNV_VALUE_BRUSH) {
+            if (v->u.brush.kind != LNV_PAINT_SOLID) {
+                out->kind = LNV_BVAL_NULL_;
+                return LNV_OK;
+            }
+            c = v->u.brush.color;
+        } else {
+            c = v->u.color;
+        }
+        snprintf(hex, sizeof(hex), "#%02x%02x%02x%02x",
+                 (unsigned)c.r, (unsigned)c.g, (unsigned)c.b, (unsigned)c.a);
+        return vm_push_scratch_str_(vm, hex, 9u, out);
+    }
     default:
         out->kind = LNV_BVAL_NULL_;
         return LNV_OK;
@@ -680,7 +697,8 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
     uint32_t code_len;
     uint32_t pc = 0u;
     uint32_t sp = 0u;
-    uint32_t steps = 0u;
+    uint32_t local_steps = 0u;
+    uint32_t *steps = (env != NULL && env->steps != NULL) ? env->steps : &local_steps;
     LnvResult r;
 
     if (vm == NULL || env == NULL || env->doc == NULL || bcod == NULL || out_bval == NULL) {
@@ -697,7 +715,7 @@ LnvResult lnv_layout_vm_eval_(LnvLayoutVmScratch_ *vm,
 
     while (pc < code_len) {
         uint8_t op;
-        if (++steps > LNV_LAYOUT_MAX_VM_STEPS) {
+        if (++(*steps) > LNV_LAYOUT_MAX_VM_STEPS) {
             snprintf(vm->err_msg, sizeof(vm->err_msg), "binding VM exceeded max steps (%u)",
                      (unsigned)LNV_LAYOUT_MAX_VM_STEPS);
             return LNV_ERR_LIMIT_EXCEEDED;
@@ -1300,6 +1318,23 @@ LnvResult lnv_layout_bval_to_ui_(LnvLayoutVmScratch_ *vm,
             return LNV_ERR_INVALID_ARGUMENT;
         }
         break;
+    case LNV_VALUE_COLOR:
+    case LNV_VALUE_BRUSH: {
+        size_t slen = 0u;
+        const char *s;
+        uint8_t rgba[4];
+        if (bv->kind != LNV_BVAL_STRING_) return LNV_ERR_INVALID_ARGUMENT;
+        s = bval_str_ptr_(vm, bv, &slen);
+        if (!sema_parse_color_str_(s, slen, rgba)) return LNV_ERR_INVALID_ARGUMENT;
+        if (target_type == LNV_VALUE_BRUSH) {
+            v.type = LNV_VALUE_BRUSH;
+            v.u.brush = lnv_paint_solid(lnv_color8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        } else {
+            v.type = LNV_VALUE_COLOR;
+            v.u.color = lnv_color8(rgba[0], rgba[1], rgba[2], rgba[3]);
+        }
+        break;
+    }
     default:
         return LNV_ERR_INVALID_ARGUMENT;
     }

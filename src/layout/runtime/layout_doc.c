@@ -830,9 +830,27 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
                                                      track_scratch, track_cap, str_scratch, out_val);
             }
             v = param_vals[ps];
-            if (expected_type == LNV_VALUE_BRUSH && v.type == LNV_VALUE_COLOR) {
+            if (expected_type == LNV_VALUE_ENUM && v.type == LNV_VALUE_STRING) {
+                uint32_t idx = 0u;
+                if (prop_info == NULL || v.u.str.ptr == NULL || !lookup_enum_name_(prop_info, v.u.str.ptr, &idx)) {
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+                v.type = LNV_VALUE_ENUM;
+                v.u.bits = idx;
+            } else if (expected_type == LNV_VALUE_ENUM && v.type == LNV_VALUE_ENUM) {
+                if (prop_info != NULL && v.u.bits >= prop_info->value_name_count) {
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+            } else if (expected_type == LNV_VALUE_BRUSH && v.type == LNV_VALUE_COLOR) {
                 v.type = LNV_VALUE_BRUSH;
                 v.u.brush = lnv_paint_solid(v.u.color);
+            } else if (expected_type == LNV_VALUE_FLOAT && v.type == LNV_VALUE_INT32) {
+                v.type = LNV_VALUE_FLOAT;
+                v.u.f = (float)v.u.i;
+            } else if (expected_type == LNV_VALUE_LENGTH && (v.type == LNV_VALUE_INT32 || v.type == LNV_VALUE_FLOAT)) {
+                float fv = (v.type == LNV_VALUE_INT32) ? (float)v.u.i : v.u.f;
+                v.type = LNV_VALUE_LENGTH;
+                v.u.length = lnv_length_dp(fv);
             }
         } else {
             v.type = LNV_VALUE_NONE;
@@ -1183,6 +1201,14 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                 if (!ok_flags) continue;
                 ds->value.type = LNV_VALUE_FLAGS;
                 ds->value.u.bits = bits;
+            } else if (sv->kind == LNVL_VALP_PARAM && (LnvValueType)psym->vtype == LNV_VALUE_ENUM &&
+                       param_vals != NULL && sv->u.param_slot < param_count &&
+                       param_vals[sv->u.param_slot].type == LNV_VALUE_STRING) {
+                uint32_t eidx = 0u;
+                const char *ename = param_vals[sv->u.param_slot].u.str.ptr;
+                if (!style_value_name_(vdoc, ui, pname, LNV_VALUE_ENUM, ename, &eidx)) continue;
+                ds->value.type = LNV_VALUE_ENUM;
+                ds->value.u.bits = eidx;
             } else {
                 r = lnv_layout_sema_val_to_ui_ex_(vdoc, sv, (LnvValueType)psym->vtype, NULL, NULL, doc_null_node_(),
                                                   eff_base, NULL,
