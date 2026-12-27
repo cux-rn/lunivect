@@ -140,6 +140,7 @@ static uint32_t lnv_x11_hotkeys_code_(void *state, LnvKey key)
         const uint32_t scancode = lnv_hotkeys_sdl_scancode_(key);
         if (scancode >= LNV_SCANCODE_A && scancode < LNV_SCANCODE_A + LNV_ARRAY_COUNT(main_block)) return main_block[scancode - LNV_SCANCODE_A];
         if (scancode == 100u) return 94u;                  /* next to the left Shift */
+        if (scancode == 0u) return 0u;                     /* absent from the active layout; do not fall back to other XKB groups */
     }
     return keysym != 0ul ? h->api.keysym_to_keycode(h->dpy, keysym) : 0u;
 }

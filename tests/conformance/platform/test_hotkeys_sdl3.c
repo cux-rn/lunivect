@@ -751,16 +751,16 @@ static void test_x11_focus(void)
  * layouts write with a number from before Unicode. */
 static void test_x11_second_layout(void)
 {
-    static const unsigned char codes[3] = {29, 52, 34};
-    static const unsigned long two[3][4] = {{'y', 'Y', 'z', 'Z'}, {'z', 'Z', 'y', 'Y'}, {'[', '{', 0x2BBul, 0x2ABul}};   /* gbreve */
-    unsigned long *old[3];
-    int per[3], i;
-    LnvHotkey list[2];
+    static const unsigned char codes[4] = {29, 52, 34, 47};
+    static const unsigned long two[4][4] = {{'y', 'Y', 'z', 'Z'}, {'z', 'Z', 'y', 'Y'}, {'[', '{', 0x2BBul, 0x2ABul}, {';', ':', 0xF6ul, 0xD6ul}};   /* gbreve, odiaeresis */
+    unsigned long *old[4];
+    int per[4], i;
+    LnvHotkey list[3];
     User u;
     Hx f;
     if (!x11_open(&f, &u)) return;
     user_tap(&u, XK_SHIFT);
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 4; ++i) {
         old[i] = u.mapping(u.dpy, codes[i], 1, &per[i]);
         LNV_REQUIRE(old[i] != NULL && per[i] >= 4);
         (void)u.change(u.dpy, codes[i], 4, (unsigned long *)(uintptr_t)two[i], 1);
@@ -769,13 +769,15 @@ static void test_x11_second_layout(void)
     LNV_CHECK_EQ_INT(wait_hotkey(&f, 300), 0);
     list[0] = hk(1u, 'z', CA, "z");
     list[1] = hk(2u, 0x11Fu, CA, "g");
-    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 2u));
+    list[2] = hk(3u, 0xF6u, CA, "oe");
+    LNV_CHECK_OK(lnv_platform_hotkeys_set(f.p, list, 3u));
     for (i = 0; i < 2; ++i) {
         (void)u.lock_group(u.dpy, 0x100u, (unsigned int)i);
         (void)u.sync(u.dpy, 0);
         LNV_CHECK_EQ_INT(wait_hotkey(&f, 300), i == 0 ? 0 : 1000);
         LNV_CHECK_EQ_INT(state_of(&f, 1u), LNV_OK);
         LNV_CHECK_EQ_INT(state_of(&f, 2u), i == 0 ? LNV_ERR_UNSUPPORTED : LNV_OK);
+        LNV_CHECK_EQ_INT(state_of(&f, 3u), i == 0 ? LNV_ERR_UNSUPPORTED : LNV_OK);
         user_key(&u, XK_CTRL, true);
         user_key(&u, XK_ALT, true);
         (void)u.fake(u.dpy, codes[i == 0 ? 1 : 0], 1, 0ul);
@@ -786,11 +788,15 @@ static void test_x11_second_layout(void)
         (void)u.fake(u.dpy, codes[2], 0, 0ul);
         (void)u.sync(u.dpy, 0);
         LNV_CHECK_EQ_INT(wait_hotkey(&f, i == 0 ? 200 : 1000), i == 0 ? 0 : 2);
+        (void)u.fake(u.dpy, codes[3], 1, 0ul);
+        (void)u.fake(u.dpy, codes[3], 0, 0ul);
+        (void)u.sync(u.dpy, 0);
+        LNV_CHECK_EQ_INT(wait_hotkey(&f, i == 0 ? 200 : 1000), i == 0 ? 0 : 3);
         user_key(&u, XK_ALT, false);
         user_key(&u, XK_CTRL, false);
     }
     (void)u.lock_group(u.dpy, 0x100u, 0u);
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 4; ++i) {
         (void)u.change(u.dpy, codes[i], per[i], old[i], 1);
         (void)u.free_(old[i]);
     }
