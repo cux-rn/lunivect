@@ -431,7 +431,12 @@ LnvResult lnv_w32_decode_(const LnvClipConv_ *conv, LnvW32Kind_ kind, const LnvA
     memset(out, 0, sizeof(*out));
     if (files != NULL) memset(files, 0, sizeof(*files));
     if (out_why != NULL) *out_why = "";
-    if (size == 0u) return LNV_OK;
+    if (size == 0u) {
+        if (kind == LNV_W32_DIB_ || kind == LNV_W32_DIBV5_ || kind == LNV_W32_HTML_ || kind == LNV_W32_FILES_) {
+            return lnv_w32_no_(LNV_ERR_INVALID_DATA, "the content is damaged", out_why);
+        }
+        return LNV_OK;
+    }
     mem = (const uint8_t *)GlobalLock(block);
     if (mem == NULL) return lnv_w32_no_(LNV_ERR_IO, "GlobalLock has failed", out_why);
     switch (kind) {

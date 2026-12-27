@@ -754,6 +754,34 @@ static void test_clip_bitmaps(void)
         bmp[1] = 'm';
         LNV_CHECK_EQ_INT(lnv_clip_bmp_inspect_(bmp, sizeof(bmp), NULL, NULL, NULL, NULL), LNV_ERR_INVALID_DATA);
     }
+#if defined(_WIN32)
+    /* KI-1237: 0-byte or NULL HGLOBAL must return LNV_ERR_INVALID_DATA for structured formats, while text/bytes stay empty LNV_OK. */
+    {
+        static const LnvW32Kind_ structured[4] = { LNV_W32_DIB_, LNV_W32_DIBV5_, LNV_W32_HTML_, LNV_W32_FILES_ };
+        static const LnvW32Kind_ plain[4] = { LNV_W32_TEXT_, LNV_W32_ANSI_, LNV_W32_UTF8_, LNV_W32_BYTES_ };
+        HGLOBAL empty = GlobalAlloc(GMEM_MOVEABLE, 0u);
+        size_t k, src;
+        LNV_REQUIRE(empty != NULL);
+        for (src = 0u; src < 2u; ++src) {
+            HGLOBAL hg = src == 0u ? empty : NULL;
+            for (k = 0u; k < 4u; ++k) {
+                LnvW32Bytes_ out;
+                LnvTransferFiles_ files;
+                const char *why = NULL;
+                LNV_CHECK_EQ_INT(lnv_w32_decode_(lnv_clip_conv_(), structured[k], lnv_default_allocator(), hg, SIZE_MAX,
+                                                 &out, &files, &why),
+                                 LNV_ERR_INVALID_DATA);
+                LNV_CHECK(out.data == NULL && out.size == 0u && files.count == 0u && why != NULL && why[0] != '\0');
+            }
+            for (k = 0u; k < 4u; ++k) {
+                LnvW32Bytes_ out;
+                LNV_CHECK_OK(lnv_w32_decode_(lnv_clip_conv_(), plain[k], lnv_default_allocator(), hg, SIZE_MAX, &out, NULL, NULL));
+                LNV_CHECK(out.data == NULL && out.size == 0u);
+            }
+        }
+        GlobalFree(empty);
+    }
+#endif
 }
 
 LNV_TEST_SUITE(clip_formats) = {
