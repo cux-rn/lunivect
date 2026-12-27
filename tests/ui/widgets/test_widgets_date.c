@@ -3301,6 +3301,49 @@ static void test_calendar_midnight_dst_spring(void)
     dw_close(&f);
 }
 
+/* KI-1303: lnv_date_time_picker_set_value ignores unshown parts (seconds, date, time) before validation. */
+static void test_picker_set_value_ignores_unshown(void)
+{
+    /* 1. parts=time, showSeconds=false: garbage date and garbage second ignored. */
+    {
+        DwUi f;
+        LnvDateTime in = {{99999, 99u, 99u}, {10u, 30u, 99u}};
+        LnvDateTime got;
+        bool has = false;
+        if (!dw_open_picker(&f, &dw_german, DW_T, "")) return;
+        LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &in));
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "10:30");
+        LNV_CHECK_OK(lnv_date_time_picker_get_value(f.ui, f.node, &got, &has));
+        LNV_CHECK(has && got.time.hour == 10u && got.time.minute == 30u && got.time.second == 0u);
+        /* With showSeconds=true, invalid second=99 is still rejected. */
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_SHOW_SECONDS, true));
+        LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, f.node, &in), LNV_ERR_INVALID_ARGUMENT);
+        dw_close(&f);
+    }
+
+    /* 2. parts=dateTime, showSeconds=false: garbage second ignored, invalid date still rejected. */
+    {
+        DwUi f;
+        LnvDateTime in = {{2026, 6u, 15u}, {14u, 45u, 99u}};
+        LnvDateTime bad = {{2026, 2u, 30u}, {14u, 45u, 0u}};
+        if (!dw_open_picker(&f, &dw_german, DW_B, "")) return;
+        LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &in));
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2026-06-15T14:45");
+        LNV_CHECK_EQ_INT(lnv_date_time_picker_set_value(f.ui, f.node, &bad), LNV_ERR_INVALID_ARGUMENT);
+        dw_close(&f);
+    }
+
+    /* 3. parts=date: garbage time ignored. */
+    {
+        DwUi f;
+        LnvDateTime in = {{2026, 12u, 25u}, {99u, 99u, 99u}};
+        if (!dw_open_picker(&f, &dw_german, DW_D, "")) return;
+        LNV_CHECK_OK(lnv_date_time_picker_set_value(f.ui, f.node, &in));
+        DW_CHECK_STR(dw_text(&f, f.node, LNV_PROP_DATE_TIME), "2026-12-25");
+        dw_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3357,5 +3400,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_two_digit_year", test_picker_two_digit_year},
     {"ui.widgets.date.picker_open_denied_by_model", test_picker_open_denied_by_model},
     {"ui.widgets.date.calendar_midnight_dst_spring", test_calendar_midnight_dst_spring},
+    {"ui.widgets.date.picker_set_value_ignores_unshown", test_picker_set_value_ignores_unshown},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);

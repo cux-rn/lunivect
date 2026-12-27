@@ -1554,7 +1554,7 @@ LnvResult lnv_date_time_picker_set_value(LnvUi *ui, LnvNode node, const LnvDateT
     if (value != NULL) {
         parts = (st->parts != LNV_PROP_PARTS_TIME ? LNV_DATE_PARTS_DATE : 0u) | (st->parts != LNV_PROP_PARTS_DATE ? LNV_DATE_PARTS_TIME : 0u);
         if (st->seconds && (parts & LNV_DATE_PARTS_TIME) != 0u) parts |= LNV_DATE_PARTS_SECONDS;
-        v = *value;
+        v = lnv_wdtp_only_shown_(st, *value);
         r = lnv_date_time_to_iso(v, parts, buf, sizeof(buf), &len);
         if (r != LNV_OK) return lnv_ui_fail_(ui, r, "lnv_date_time_picker_set_value: not a valid date or time");
     }
