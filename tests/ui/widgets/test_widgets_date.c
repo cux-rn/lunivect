@@ -2980,6 +2980,48 @@ static void test_picker_cost(void)
     dw_close(&f);
 }
 
+/* Unicode decimal digits (Arabic-Indic, Extended Arabic-Indic/Persian, Fullwidth, 4-byte) and case-folded AM/PM initials. */
+static void test_picker_unicode_typing(void)
+{
+    static const DwStyle dw_vi_upper = {"dd/MM/yyyy", "h:mm tt", "h:mm:ss tt", "SA", "CH"};
+    static const DwStyle dw_vi_lower = {"dd/MM/yyyy", "h:mm tt", "h:mm:ss tt", "sa", "ch"};
+    static const DwStyle dw_empty_ap = {"dd/MM/yyyy", "h:mm tt", "h:mm:ss tt", "", ""};
+    static const DwCase cases[] = {
+        /* Arabic-Indic digits: "03" + "12" + "2027" */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xD9\xA0\xD9\xA3\xD9\xA1\xD9\xA2\xD9\xA2\xD9\xA0\xD9\xA2\xD9\xA7",
+         "03.12.[2027]", "2027-12-03", 2u, 0u},
+        /* Extended Arabic-Indic (Persian) digits: "15" + "07" + "2030" */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xDB\xB1\xDB\xB5\xDB\xB0\xDB\xB7\xDB\xB2\xDB\xB0\xDB\xB3\xDB\xB0",
+         "15.07.[2030]", "2030-07-15", 3u, 0u},
+        /* Fullwidth digits: "04" + "09" + "2028" */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xEF\xBC\x90\xEF\xBC\x94\xEF\xBC\x90\xEF\xBC\x99\xEF\xBC\x92\xEF\xBC\x90\xEF\xBC\x92\xEF\xBC\x98",
+         "04.09.[2028]", "2028-09-04", 3u, 0u},
+        /* Non-BMP 4-byte Mathematical Bold digits: "05" (U+1D7CE + 0,5) */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xF0\x9D\x9F\x8E\xF0\x9D\x9F\x93",
+         "05.[12].2026", "2026-12-05", 1u, 0u},
+        /* Adjacent non-digits (U+065F, U+066A, U+FF1A) must be ignored */
+        {&dw_german, DW_D, "2026-12-25",
+         "\xD9\x9F\xD9\xAA\xEF\xBC\x9A",
+         "[25].12.2026", "2026-12-25", 0u, 0u},
+        /* Vietnamese SA/CH: lowercase "s" and "c" match uppercase style */
+        {&dw_vi_upper, DW_T, "14:30", "s", "[2]:30 SA", "02:30", 1u, 0u},
+        {&dw_vi_upper, DW_T, "02:30", "c", "[2]:30 CH", "14:30", 1u, 0u},
+        {&dw_vi_upper, DW_T, "14:30", "S", "[2]:30 SA", "02:30", 1u, 0u},
+        {&dw_vi_upper, DW_T, "02:30", "C", "[2]:30 CH", "14:30", 1u, 0u},
+        /* Lowercase style matched by uppercase "S" and "C" */
+        {&dw_vi_lower, DW_T, "14:30", "S", "[2]:30 sa", "02:30", 1u, 0u},
+        {&dw_vi_lower, DW_T, "02:30", "C", "[2]:30 ch", "14:30", 1u, 0u},
+        /* Empty am/pm strings do not falsely match arbitrary letters, while a/p fallback still works */
+        {&dw_empty_ap, DW_T, "14:30", "x", "[2]:30 ", "14:30", 0u, 0u},
+        {&dw_empty_ap, DW_T, "14:30", "a", "[2]:30 ", "02:30", 1u, 0u},
+    };
+    dw_run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3029,5 +3071,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_is_heard", test_picker_is_heard},
     {"ui.widgets.date.picker_last_second", test_picker_last_second},
     {"ui.widgets.date.calendar_names_and_limits", test_calendar_names_and_limits},
+    {"ui.widgets.date.picker_unicode_typing", test_picker_unicode_typing},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);
