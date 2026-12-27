@@ -1143,6 +1143,8 @@ LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
  * Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`,
  * including `"active"`, optional `"default_center"`, `"root"`, and `"floating"`) into `out_json`
  * (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
+ * Each `TABS` group optionally writes `"pinned": [...]` for its pinned panel IDs (omitted when none
+ * are pinned); `"panels"` stays in index order and `dirty` state is not persisted (RFC-0028 §8.2, §8.4).
  * For floating panels, `x`/`y` serialize the current effective viewport position in RFC-0026
  * virtual desktop coordinates (normalized to `[-32768, 32768]`; reported solely by `LnvApp` on
  * platforms with global window positioning, or preserving the last placement hint on Wayland/host)
@@ -1166,7 +1168,10 @@ LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvS
  * JSON, unknown versions, NaN/Inf or out-of-range split ratios (`[0.05, 0.95]`), duplicate object
  * keys (including Unicode-escaped keys), and duplicate `panel_id` entries.
  * On any validation, precondition, limit, or allocation failure, existing workspace state is left
- * completely unchanged. Unknown panel IDs in JSON are ignored; registered panels absent from JSON
+ * completely unchanged. Unknown panel IDs in JSON are ignored; optional `"pinned"` arrays on `TABS`
+ * groups ignore IDs not listed in that group's `"panels"`, reject duplicates or malformed entries
+ * with atomic rollback, and leave `dirty` flags untouched; older layouts without `"pinned"` unpin
+ * panels cleanly. Registered panels absent from JSON
  * fall back into the preserved `"default_center"` group (or deterministically the first leaf when
  * omitted/missing, never losing or leaking content nodes). Existing floating viewports are torn
  * down cleanly when panels return to the docked tree.

@@ -23234,6 +23234,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_TAB_MODIFIED",
+          "header": "lunivect/ui.h",
+          "value": "21u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_TAB_PINNED",
+          "header": "lunivect/ui.h",
+          "value": "22u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
