@@ -1106,20 +1106,38 @@ static LnvResult mp_pres_slot_upload_or_copy_(LnvMediaPlayer *p, PresSlot_ *slot
                 DXGI_FORMAT dxgi_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
                 LnvGpuFormat y_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_R16_UNORM : LNV_GPU_FORMAT_R8_UNORM;
                 LnvGpuFormat uv_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_RG16_UNORM : LNV_GPU_FORMAT_RG8_UNORM;
+                uint32_t tex_w, tex_h;
+                HRESULT hr;
                 LnvResult r;
+
+                if (fi->width == 0u || fi->height == 0u ||
+                    fi->width > UINT32_MAX - 1u || fi->height > UINT32_MAX - 1u) {
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+                /* D3D11 requires 4:2:0 NV12/P010 textures to have even dimensions (KI-1247); pf.yuv retains fi->width/height. */
+                tex_w = (fi->width + 1u) & ~1u;
+                tex_h = (fi->height + 1u) & ~1u;
 
                 mp_pres_slot_release_(p, slot);
                 memset(&td, 0, sizeof(td));
-                td.Width = fi->width;
-                td.Height = fi->height;
+                td.Width = tex_w;
+                td.Height = tex_h;
                 td.MipLevels = 1u;
                 td.ArraySize = 1u; /* ADR-0008: single-slice transit texture for cross-API / Render2D SRV safety */
                 td.Format = dxgi_fmt;
                 td.SampleDesc.Count = 1u;
                 td.Usage = D3D11_USAGE_DEFAULT;
                 td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                if (FAILED(ID3D11Device_CreateTexture2D(lnv_gpu_d3d11_device(p->gpu), &td, NULL, &slot->d3d11_transit))) {
-                    return LNV_ERR_OUT_OF_MEMORY;
+                hr = ID3D11Device_CreateTexture2D(lnv_gpu_d3d11_device(p->gpu), &td, NULL, &slot->d3d11_transit);
+                if (FAILED(hr)) {
+                    if (hr == E_OUTOFMEMORY) return LNV_ERR_OUT_OF_MEMORY;
+                    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+                        hr == DXGI_ERROR_DEVICE_HUNG) {
+                        return LNV_ERR_DEVICE_LOST;
+                    }
+                    if (hr == E_INVALIDARG) return LNV_ERR_INVALID_ARGUMENT;
+                    if (hr == E_NOTIMPL || hr == DXGI_ERROR_UNSUPPORTED) return LNV_ERR_UNSUPPORTED;
+                    return LNV_ERR_IO;
                 }
                 memset(&pi, 0, sizeof(pi));
                 pi.size = (uint32_t)sizeof(pi);

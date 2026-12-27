@@ -1124,14 +1124,17 @@ LnvResult lnv_media_mf_frame_copy_d3d11_(const LnvMediaVideoFrame *frame, LnvGpu
     }
     lnv_mutex_unlock(&surf->home->mtx);
     /* The decoder stores whole blocks, 1088 lines for 1080. What does not fit would be written behind the texture: the software
-     * device of the system is lost then (KI-2173). */
+     * device of the system is lost then (KI-2173). 4:2:0 subresource copy boxes also require even bounds (KI-1247). */
     ID3D11Texture2D_GetDesc(dst_nv12, &to);
     ID3D11Texture2D_GetDesc(tex, &from);
     memset(&box, 0, sizeof(box));
-    box.right = to.Width < from.Width ? to.Width : from.Width;
-    box.bottom = to.Height < from.Height ? to.Height : from.Height;
+    box.right = (to.Width < from.Width ? to.Width : from.Width) & ~1u;
+    box.bottom = (to.Height < from.Height ? to.Height : from.Height) & ~1u;
     box.back = 1u;
-    ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u, (ID3D11Resource *)tex, sub, &box);
+    if (box.right > 0u && box.bottom > 0u) {
+        ID3D11DeviceContext_CopySubresourceRegion(dctx, (ID3D11Resource *)dst_nv12, 0u, 0u, 0u, 0u,
+                                                  (ID3D11Resource *)tex, sub, &box);
+    }
     ID3D11Texture2D_Release(tex);
     if (sample != NULL) mfv_places_left_(surf->home, sample);
     return LNV_OK;
