@@ -147,13 +147,16 @@ static bool lnv_uiarea_follow_move_(const LnvUi *ui, const LnvUiNode_ *n, const 
     for (a = 0; a < 2; ++a) {
         const double away = at[a] < from[a] ? (double)(at[a] - from[a]) : (double)fmaxf(0.0f, at[a] - (from[a] + size[a]));
         const double room = away < 0.0 ? s->pos[a] - s->min[a] : s->max[a] - s->pos[a];
-        double speed, rest, whole;
+        double speed, rest, whole, move;
         if (away == 0.0 || room * scale < LNV_UIAREA_SNAP_) continue;
         speed = copysign(fmin(LNV_UIAREA_FOLLOW_MIN_ + LNV_UIAREA_FOLLOW_MORE_ * fabs(away), LNV_UIAREA_FOLLOW_MAX_), away);
         rest = (st->follow_rest[a] * speed > 0.0 ? st->follow_rest[a] : 0.0) + speed * (double)dt * 1e-9;
         whole = trunc(rest * scale) / scale;
+        move = copysign(fmin(fabs(whole), room), away);
+        /* Beyond 2^53 double precision a pixel step may round back to pos; treat as reached end. */
+        if (move != 0.0 && s->pos[a] + move == s->pos[a]) continue;
         out_rest[a] = rest - whole;
-        out_move[a] = copysign(fmin(fabs(whole), room), away);
+        out_move[a] = move;
         goes = true;
     }
     return goes;
@@ -264,7 +267,14 @@ static void lnv_uiarea_by_(LnvUi *ui, LnvNode node, const double *delta)
     s = lnv_uiarea_span_(ui, n, st);
     to[0] = s.pos[0] + delta[0];
     to[1] = s.pos[1] + delta[1];
-    if (st->following && ui->scroll_mover.id == node.id) (void)lnv_uiarea_followed_(ui, n, st, false); /* handlers may scroll, too */
+    if (st->following && ui->scroll_mover.id == node.id) {
+        const bool had_delta = delta[0] != 0.0 || delta[1] != 0.0;
+        (void)lnv_uiarea_followed_(ui, n, st, false); /* handlers may scroll, too */
+        lnv_uiarea_place_(ui, node, to);
+        st = lnv_uiarea_state_(ui, lnv_ui_get_node_(ui, node));
+        if (st != NULL && had_delta && st->pos[0] == s.pos[0] && st->pos[1] == s.pos[1]) st->following = false;
+        return;
+    }
     lnv_uiarea_place_(ui, node, to);
 }
 

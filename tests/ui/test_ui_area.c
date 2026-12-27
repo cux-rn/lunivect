@@ -3059,6 +3059,38 @@ static void test_area_area_and_empty_row_limits(void)
     ar_close_(&g);
 }
 
+/* KI-1274: When follow_pointer cannot advance pos (e.g. beyond 2^53 double precision where pos + step == pos),
+ * treat the axis as having reached its end and stop requesting further frames instead of spinning forever. */
+static void test_area_follow_stops_when_pos_stalls(void)
+{
+    static const struct {
+        double extent;
+        double pos;
+        float move_y;
+    } cases[] = {
+        {2e16, 9007199254740992.0, 201.0f},   /* 2^53, ULP = 2.0, small step 1 DIP */
+        {1e18, 576460752303423488.0, 590.0f}, /* 2^59, ULP = 128.0, max-speed step ~38 DIP */
+    };
+    size_t k;
+    for (k = 0u; k < LNV_ARRAY_COUNT(cases); ++k) {
+        static ArRig_ g;
+        int i;
+        LNV_REQUIRE(ar_open_(&g, 600.0f, 600.0f));
+        ar_area_(&g, g.area, 200.0f, 200.0f, 1000.0, cases[k].extent);
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER));
+        g.says.follow = true;
+        ar_frame_(&g, AR_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, cases[k].pos, false));
+        ar_frame_(&g, AR_FRAME);
+        ar_mouse_(&g, AR_DOWN, 100.0f, 100.0f, AR_FRAME);
+        ar_mouse_(&g, AR_MOVE, 100.0f, cases[k].move_y, AR_FRAME);
+        for (i = 0; i < 30; ++i) ar_frame_(&g, AR_FRAME);
+        LNV_CHECK(!lnv_ui_needs_frame(g.ui, NULL));
+        ar_mouse_(&g, AR_UP, 100.0f, cases[k].move_y, AR_FRAME);
+        ar_close_(&g);
+    }
+}
+
 LNV_TEST_SUITE(ui_area) = {
     {"ui.area.wheel_like_a_list", test_area_wheel_like_a_list},
     {"ui.area.bar_like_a_list", test_area_bar_like_a_list},
@@ -3100,5 +3132,6 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.said_out_of_layout", test_area_said_out_of_layout},
     {"ui.area.anything", test_area_anything},
     {"ui.area.area_and_empty_row_limits", test_area_area_and_empty_row_limits},
+    {"ui.area.follow_stops_when_pos_stalls", test_area_follow_stops_when_pos_stalls},
 };
 LNV_TEST_SUITE_COUNT(ui_area);
