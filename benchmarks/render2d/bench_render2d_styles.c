@@ -306,7 +306,7 @@ static LnvResult setup(LnvRender2D *r2d, Bench *b)
     for (i = 0u; i <= PATH_PIECES; ++i) {   /* a spiral */
         double a = i * 0.012, r = 10.0 + i * 0.085;
         b->points[i] = lnv_vec2((float)(960.0 + r * cos(a)), (float)(540.0 + r * sin(a)));
-        b->verbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+        b->verbs[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
     }
     b->path.verbs = b->verbs;
     b->path.verb_count = PATH_PIECES + 1u;
