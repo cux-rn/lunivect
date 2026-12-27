@@ -3021,6 +3021,93 @@ static void test_area_anything(void)
     }
 }
 
+/* KI-1273: area components beyond 1e30 (and oversized row_height even when row_count == 0) must
+ * be rejected with LNV_ERR_INVALID_ARGUMENT rather than flowing into float overflow / NaN. */
+static void test_area_area_and_empty_row_limits(void)
+{
+    static ArRig_ g;
+    LnvScrollContent c;
+    LnvRect view;
+    int i;
+
+    LNV_REQUIRE(ar_open_(&g, 300.0f, 300.0f));
+    ar_area_(&g, g.area, 200.0f, 200.0f, 100.0, 1000.0);
+    ar_frame_(&g, AR_FRAME);
+    LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, 40.0, false));
+
+    for (i = 0; i < 6; ++i) {
+        view = lnv_rect(1.0f, 1.0f, 1.0f, 1.0f);
+        c = lnv_scroll_content_default();
+        c.area = lnv_rect(0.0f, 0.0f, 100.0f, 100.0f);
+        c.width = c.height = 100.0;
+        switch (i) {
+        case 0: c.area.x = 2e38f; break;
+        case 1: c.area.y = -1.01e30f; break;
+        case 2: c.area.w = 2e38f; break;
+        case 3: c.area.h = 2e38f; break;
+        case 4: c.area = lnv_rect(0.0f, 2e38f, 100.0f, 2e38f); break;
+        default:
+            c.row_height = 1e40;
+            c.row_count = 0u;
+            break;
+        }
+        LNV_CHECK_EQ_INT(lnv_scroll_area_set_content(g.ui, g.node, &c, &view), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(view.x == 0.0f && view.y == 0.0f && view.w == 0.0f && view.h == 0.0f);
+        LNV_CHECK(ar_state_(&g).pos_y == 40.0);
+    }
+
+    ar_close_(&g);
+}
+
+/* KI-1274: When follow_pointer cannot advance pos (e.g. beyond 2^53 double precision where pos + step == pos),
+ * treat the axis as having reached its end and stop requesting further frames instead of spinning forever. */
+static void test_area_follow_stops_when_pos_stalls(void)
+{
+    static const struct {
+        double extent;
+        double pos;
+        float move_y;
+    } cases[] = {
+        {2e16, 9007199254740992.0, 201.0f},   /* 2^53, ULP = 2.0, small step 1 DIP */
+        {1e18, 576460752303423488.0, 590.0f}, /* 2^59, ULP = 128.0, max-speed step ~38 DIP */
+    };
+    size_t k;
+    for (k = 0u; k < LNV_ARRAY_COUNT(cases); ++k) {
+        static ArRig_ g;
+        int i;
+        LNV_REQUIRE(ar_open_(&g, 600.0f, 600.0f));
+        ar_area_(&g, g.area, 200.0f, 200.0f, 1000.0, cases[k].extent);
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_NEVER));
+        g.says.follow = true;
+        ar_frame_(&g, AR_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, cases[k].pos, false));
+        ar_frame_(&g, AR_FRAME);
+        ar_mouse_(&g, AR_DOWN, 100.0f, 100.0f, AR_FRAME);
+        ar_mouse_(&g, AR_MOVE, 100.0f, cases[k].move_y, AR_FRAME);
+        for (i = 0; i < 30; ++i) ar_frame_(&g, AR_FRAME);
+        LNV_CHECK(!lnv_ui_needs_frame(g.ui, NULL));
+        ar_mouse_(&g, AR_UP, 100.0f, cases[k].move_y, AR_FRAME);
+        ar_close_(&g);
+    }
+}
+
+/* KI-1279: Re-registering ScrollArea under OOM must check thread and already-registered before
+ * allocating its default theme rules, returning LNV_ERR_ALREADY_EXISTS with zero allocations. */
+static void test_area_register_already_exists_under_oom(void)
+{
+    static ArRig_ g;
+    LnvAllocStats before, after;
+    LNV_REQUIRE(ar_open_(&g, 200.0f, 200.0f));
+    lnv_tracking_allocator_stats(&g.ta, &before);
+    lnv_tracking_allocator_fail_after(&g.ta, 0);
+    LNV_CHECK_EQ_INT(lnv_ui_register_widget_scroll_area(g.ui), LNV_ERR_ALREADY_EXISTS);
+    lnv_tracking_allocator_fail_after(&g.ta, -1);
+    lnv_tracking_allocator_stats(&g.ta, &after);
+    LNV_CHECK_EQ_U64(after.total_count, before.total_count);
+    LNV_CHECK_EQ_U64(after.failed_count, before.failed_count);
+    ar_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_area) = {
     {"ui.area.wheel_like_a_list", test_area_wheel_like_a_list},
     {"ui.area.bar_like_a_list", test_area_bar_like_a_list},
@@ -3061,5 +3148,8 @@ LNV_TEST_SUITE(ui_area) = {
     {"ui.area.out_of_memory", test_area_out_of_memory},
     {"ui.area.said_out_of_layout", test_area_said_out_of_layout},
     {"ui.area.anything", test_area_anything},
+    {"ui.area.area_and_empty_row_limits", test_area_area_and_empty_row_limits},
+    {"ui.area.follow_stops_when_pos_stalls", test_area_follow_stops_when_pos_stalls},
+    {"ui.area.register_already_exists_under_oom", test_area_register_already_exists_under_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_area);

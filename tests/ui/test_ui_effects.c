@@ -2683,8 +2683,145 @@ static void test_drag_picture_of_transformed(void)
     }
 }
 
+static bool g_fxd_drop_vertical_;
+
+static bool fxd_custom_drop_place(const LnvWidgetSelf *self, LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(at);
+    out->where = LNV_DROP_BEFORE;
+    out->index = 1u;
+    /* Non-degenerate rectangle with positive width and height, per ui.h drop_place contract. */
+    *out_mark = g_fxd_drop_vertical_ ? lnv_rect(38.0f, 4.0f, 4.0f, 64.0f) : lnv_rect(4.0f, 34.0f, 72.0f, 4.0f);
+    return true;
+}
+
+static void fxd_drag_start_no_preview(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvUiDragDesc d = lnv_ui_drag_desc_default();
+    LNV_UNUSED(user);
+    d.local_type = "app/card";
+    d.flags = LNV_UI_DRAG_NO_PREVIEW;
+    LNV_CHECK_OK(lnv_ui_start_drag(ui, ev->current, &d));
+}
+
+/* KI-1221: a custom widget returning LNV_DROP_BEFORE with a non-degenerate mark rectangle must still
+ * get its insertion line drawn, while TabView's own lifted-tab mark must not draw an extra line. */
+static void test_drag_custom_drop_place_line(void)
+{
+    static FxDraw f;
+    static const LnvColor8 K_MAGENTA = { 255u, 0u, 255u, 255u };
+    int pass;
+    for (pass = 0; pass < 2; ++pass) {
+        LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+        LnvWidgetClassDesc cd;
+        LnvWidgetClassId cid = 0u;
+        LnvThemeDesc td = lnv_theme_desc_default();
+        LnvThemeToken tok;
+        LnvTheme *theme = NULL;
+        LnvNode card, target;
+        g_fxd_drop_vertical_ = pass == 1;
+        if (!fxd_open(&f)) return;
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(f.ui, NULL));
+        memset(&tok, 0, sizeof(tok));
+        tok.name = "drag.lineColor";
+        tok.value.type = LNV_VALUE_COLOR;
+        tok.value.u.color = K_MAGENTA;
+        td.tokens = &tok;
+        td.token_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &theme) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, theme));
+        lnv_theme_release(theme);
+        cb.drop_place = fxd_custom_drop_place;
+        memset(&cd, 0, sizeof(cd));
+        cd.size = (uint32_t)sizeof(cd);
+        cd.name = "TestCustomDropLine";
+        cd.base = "Panel";
+        cd.callbacks = &cb;
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &cd, &cid));
+        card = fxd_box(&f, f.page, 8.0f, 8.0f, 20.0f, 20.0f, K_GREEN);
+        LNV_CHECK_OK(lnv_node_on(f.ui, card, LNV_UI_EVENT_DRAG_PREPARE, 0u, fxd_drag_start_no_preview, NULL, NULL));
+        LNV_CHECK_OK(lnv_node_create(f.ui, cid, &target));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, target, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(40.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, target, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(12.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, target, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, target, LNV_PROP_HEIGHT, lnv_length_dp(72.0f)));
+        {
+            LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
+            LNV_CHECK_OK(lnv_node_set(f.ui, target, LNV_PROP_BACKGROUND, &bg));
+        }
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, target, LNV_PROP_DROP_TYPES, "app/card"));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.page, target));
+        fxd_frame(&f);
+        fxd_pointer(&f, LNV_EVENT_POINTER_DOWN, 18.0f, 18.0f);
+        fxd_pointer(&f, LNV_EVENT_POINTER_MOVE, 80.0f, 48.0f);
+        /* Horizontal line at (44..116, 47..49); vertical line at (79..81, 16..80), inside 128x96. */
+        FXD_PX(&f, 80, 48, 255, 0, 255, 4);
+        if (pass == 0) {
+            FXD_PX(&f, 60, 48, 255, 0, 255, 4);
+            FXD_PX(&f, 80, 30, 0, 0, 0, 4);
+        } else {
+            FXD_PX(&f, 80, 30, 255, 0, 255, 4);
+            FXD_PX(&f, 60, 48, 0, 0, 0, 4);
+        }
+        fxd_pointer(&f, LNV_EVENT_POINTER_UP, 80.0f, 48.0f);
+        fxd_close(&f);
+    }
+    /* TabView reordering draws the lifted tab itself (own_mark == true), so no magenta insertion line is drawn. */
+    {
+        LnvThemeDesc td = lnv_theme_desc_default();
+        LnvThemeToken tok;
+        LnvTheme *theme = NULL;
+        LnvNode tv, p0, p1;
+        LnvRect b;
+        int x, y, x0, y0, x1, y1, magenta = 0;
+        if (!fxd_open(&f)) return;
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(f.ui, NULL));
+        memset(&tok, 0, sizeof(tok));
+        tok.name = "drag.lineColor";
+        tok.value.type = LNV_VALUE_COLOR;
+        tok.value.u.color = K_MAGENTA;
+        td.tokens = &tok;
+        td.token_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &theme) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, theme));
+        lnv_theme_release(theme);
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TAB_VIEW, &tv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(4.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(4.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(84.0f)));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, tv, LNV_PROP_CAN_REORDER, true));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.page, tv));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p0));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, p0, LNV_PROP_TAB_VIEW_TITLE, "A"));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, p1, LNV_PROP_TAB_VIEW_TITLE, "B"));
+        LNV_CHECK_OK(lnv_node_append(f.ui, tv, p0));
+        LNV_CHECK_OK(lnv_node_append(f.ui, tv, p1));
+        fxd_frame(&f);
+        b = lnv_node_window_bounds(f.ui, tv);
+        fxd_pointer(&f, LNV_EVENT_POINTER_DOWN, b.x + 12.0f, b.y + 16.0f);
+        fxd_pointer(&f, LNV_EVENT_POINTER_MOVE, b.x + 60.0f, b.y + 16.0f);
+        x0 = (int)b.x < 0 ? 0 : (int)b.x;
+        y0 = (int)b.y < 0 ? 0 : (int)b.y;
+        x1 = (int)(b.x + b.w) > (int)FXD_W ? (int)FXD_W : (int)(b.x + b.w);
+        y1 = (int)(b.y + b.h) > (int)FXD_H ? (int)FXD_H : (int)(b.y + b.h);
+        for (y = y0; y < y1; ++y) {
+            for (x = x0; x < x1; ++x) {
+                const uint8_t *px = &f.px[((size_t)y * (size_t)FXD_W + (size_t)x) * 4u];
+                if (px[0] > 240u && px[1] < 20u && px[2] > 240u) magenta++;
+            }
+        }
+        LNV_CHECK_EQ_U64((uint64_t)magenta, 0u);
+        fxd_pointer(&f, LNV_EVENT_POINTER_UP, b.x + 60.0f, b.y + 16.0f);
+        fxd_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_effects) = {
     {"ui.drag.picture_of_transformed", test_drag_picture_of_transformed},
+    {"ui.drag.custom_drop_place_line", test_drag_custom_drop_place_line},
     {"ui.effects.values", test_values},
     {"ui.effects.value_errors", test_value_errors},
     {"ui.effects.oom", test_oom},

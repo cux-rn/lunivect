@@ -2098,6 +2098,52 @@ static void test_tree_at_random(void)
     LNV_CHECK(dropped > 500u && on > 200u && outer > 20u); /* the numbers above reach all of it */
 }
 
+typedef struct TrStuckCtx {
+    TrUi *f;
+    bool armed;
+    uint32_t enters;
+} TrStuckCtx;
+
+static void tr_stuck_enter(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TrStuckCtx *c = (TrStuckCtx *)user;
+    LNV_UNUSED(ev);
+    if (!c->armed) return;
+    c->armed = false;
+    c->enters++;
+    LNV_CHECK_OK(lnv_tree_view_expand(ui, c->f->tree, 'a'));
+}
+
+/* KI-1216 (TreeView): collapsing parent 'a' during POINTER_UP's onDragOver sets rows_lost=true, then re-expanding it in
+ * onPointerEnter clears rows_lost=false before lnv_uidrag_step_. The drag must still cancel cleanly. */
+static void test_tree_stuck_on_release(void)
+{
+    TrUi f;
+    TrStuckCtx c;
+    if (!tr_open(&f, "a(b c d) e", "a")) return;
+    memset(&c, 0, sizeof(c));
+    c.f = &f;
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.tree, LNV_UI_EVENT_POINTER_ENTER, 0u, tr_stuck_enter, &c, NULL));
+    tr_lift(&f, 'b');
+    tr_to(&f, TR_X, 65.0f);
+    LNV_REQUIRE(tr_dragging(&f));
+    f.hook[TR_IN_OVER] = tr_do_collapse_a;
+    c.armed = true;
+    tr_up(&f, TR_X, 70.0f);
+    tr_step(&f, 16);
+    LNV_CHECK_EQ_U64(c.enters, 1u);
+    LNV_CHECK(!tr_dragging(&f));
+    LNV_CHECK_EQ_U64(f.finishes, 1u);
+    /* Must be able to start and finish another drag. */
+    tr_lift(&f, 'c');
+    LNV_CHECK(tr_dragging(&f));
+    tr_up(&f, TR_X, 85.0f);
+    tr_step(&f, 16);
+    LNV_CHECK(!tr_dragging(&f));
+    LNV_CHECK_EQ_U64(f.finishes, 2u);
+    tr_close(&f);
+}
+
 LNV_TEST_SUITE(ui_reorder_tree) = {
     { "ui.reorder.tree_every_way", test_tree_every_way },
     { "ui.reorder.tree_places", test_tree_places },
@@ -2131,5 +2177,6 @@ LNV_TEST_SUITE(ui_reorder_tree) = {
     { "ui.reorder.tree_from_another_ui", test_tree_from_another_ui },
     { "ui.reorder.tree_out_of_memory", test_tree_out_of_memory },
     { "ui.reorder.tree_at_random", test_tree_at_random },
+    { "ui.reorder.tree_stuck_on_release", test_tree_stuck_on_release },
 };
 LNV_TEST_SUITE_COUNT(ui_reorder_tree);

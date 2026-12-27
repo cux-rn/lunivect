@@ -5,7 +5,8 @@
  * Input: one byte that selects the home, then the text of the file. Invariants checked (abort on violation):
  *   - nothing behind the text is read (it is a block of its own; the sanitizer watches);
  *   - an answer is an absolute path without a line end; it is empty if the line says the home, and if there is none;
- *   - it is what a second reader finds, which goes through each line character by character, as xdg-user-dir-lookup.c does.
+ *   - it is what a second reader finds, which goes through each line character by character. "$HOME" alone is the home, and a line
+ *     without the closing quote does not count (KI-1234).
  */
 #include "folders_internal.h"
 
@@ -37,8 +38,8 @@ static void second_blanks(Second *s)
     while (second_is(s, ' ') || second_is(s, '\t')) ++s->at;
 }
 
-/* Length of what the last good line says, in `out`; 0 if there is none. */
-static size_t second_reader(const char *text, size_t size, const char *home, char *out)
+/* Length of what the last good line says, in `out`; 0 if there is none. `line`: room for as much again. */
+static size_t second_reader(const char *text, size_t size, const char *home, char *out, char *line)
 {
     const char *const last = text + size;
     const char *next = text;
@@ -57,17 +58,18 @@ static size_t second_reader(const char *text, size_t size, const char *home, cha
         second_blanks(&s);
         if (!second_word(&s, "\"")) continue;
         if (second_is(&s, '$')) {
-            if (!second_word(&s, "$HOME/")) continue;
+            if (!second_word(&s, "$HOME") || (!second_is(&s, '/') && !second_is(&s, '"'))) continue;
             n = strlen(home);
-            memcpy(out, home, n);
-            out[n++] = '/';
+            memcpy(line, home, n);
         } else if (!second_is(&s, '/')) {
             continue;
         }
         while (s.at < s.end && *s.at != '"') {
             if (*s.at == '\\' && s.at + 1 < s.end) ++s.at;
-            out[n++] = *s.at++;
+            line[n++] = *s.at++;
         }
+        if (!second_is(&s, '"')) continue;
+        memcpy(out, line, n);
         found = n;
     }
     return found;
@@ -86,13 +88,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     ++data;
     --size;
     text = (char *)malloc(size > 0u ? size : 1u);
-    expected = (char *)malloc(size + 20u);
+    expected = (char *)malloc(2u * (size + 20u));
     ENSURE(text != NULL && expected != NULL);
     if (size > 0u) memcpy(text, data, size);
     lnv_strbuf_init(&out, NULL);
     ENSURE(lnv_strbuf_append_cstr(&out, "before") == LNV_OK);
     r = lnv_user_dir_(lnv_str_make(text, size), "MUSIC", lnv_str_from_cstr(home), &out);
-    n = second_reader(text, size, home, expected);
+    n = second_reader(text, size, home, expected, expected + size + 20u);
     for (len = n; len > 0u && expected[len - 1u] == '/'; --len) {}
     for (home_len = strlen(home); home_len > 0u && home[home_len - 1u] == '/'; --home_len) {}
     if (n == 0u || (len == home_len && memcmp(expected, home, len) == 0)) {

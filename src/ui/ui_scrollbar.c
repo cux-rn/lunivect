@@ -196,7 +196,7 @@ void lnv_uisb_use_(LnvUi *ui, LnvNode node)
         if (lnv_vec_push(&ui->bar_fades, &fresh) != LNV_OK) return; /* no bar, then */
         f = LNV_VEC_AT(&ui->bar_fades, LnvUiBarFade_, ui->bar_fades.count - 1u);
     }
-    if (ui->in_update && ui->has_frame) f->until_ns = ui->frame.time_ns + LNV_UISB_LINGER_NS_;
+    if (ui->in_update && ui->has_frame) f->until_ns = lnv_ui_deadline_add_(ui->frame.time_ns, LNV_UISB_LINGER_NS_);
     else f->wanted = true; /* the last frame may have been long ago */
 }
 
@@ -464,9 +464,9 @@ void lnv_uisb_step_(LnvUi *ui)
             lnv_uisb_end_drag_(ui);
         } else if (d->page != 0) {
             if (d->page_at_ns == INT64_MIN) {
-                d->page_at_ns = now + LNV_UISB_HOLD_NS_;
+                d->page_at_ns = lnv_ui_deadline_add_(now, LNV_UISB_HOLD_NS_);
             } else if (now >= d->page_at_ns) {
-                d->page_at_ns = now + LNV_UISB_REPEAT_NS_;
+                d->page_at_ns = lnv_ui_deadline_add_(now, LNV_UISB_REPEAT_NS_);
                 lnv_uisb_page_(ui); /* may run handlers */
             }
         }
@@ -477,11 +477,13 @@ void lnv_uisb_step_(LnvUi *ui)
         float dt;
         int a;
         if (lnv_ui_get_node_(ui, f->node) == NULL) continue;
-        if (f->wanted || held || over) f->until_ns = now + LNV_UISB_LINGER_NS_;
+        if (f->wanted || held || over) f->until_ns = lnv_ui_deadline_add_(now, LNV_UISB_LINGER_NS_);
         f->wanted = false;
         stay = now < f->until_ns;
-        /* After a rest the change begins now, not when the last frame was. */
-        dt = f->settled || f->time_ns == INT64_MIN ? 0.016f : (float)((double)(now - f->time_ns) * 1e-9);
+        /* After a rest the change begins now, not when the last frame was; clamp backward clock jumps to 0. */
+        dt = f->settled || f->time_ns == INT64_MIN
+                 ? 0.016f
+                 : (now <= f->time_ns ? 0.0f : (float)(((double)now - (double)f->time_ns) * 1e-9));
         f->time_ns = now;
         changed = lnv_uisb_approach_(&f->shown, stay ? 1.0f : 0.0f, dt, stay ? LNV_UISB_FADE_IN_S_ : LNV_UISB_FADE_OUT_S_,
                                      at_once);

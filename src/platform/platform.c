@@ -5,6 +5,7 @@
  */
 #include "platform_internal.h"
 #include "clip_formats.h"
+#include "../core/transfer_internal.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -2386,77 +2387,17 @@ LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out)
     return platform->be->clipboard_get_text(platform, out);
 }
 
-static bool lnv_mime_is_tchar_(unsigned char c)
-{
-    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
-    switch (c) {
-    case '!': case '#': case '$': case '%': case '&': case '\'': case '*':
-    case '+': case '-': case '.': case '^': case '_': case '`': case '|': case '~':
-        return true;
-    default:
-        return false;
-    }
-}
-
 static char lnv_mime_ascii_lower_(unsigned char c)
 {
     return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
 }
 
+LNV_STATIC_ASSERT(LNV_CLIPBOARD_MAX_MIME_LEN == LNV_TRANSFER_MAX_TYPE_LEN,
+                  "clipboard and transfer MIME length limits must match");
+
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len)
 {
-    size_t len = 0u, i = 0u, w = 0u, start;
-    if (mime == NULL || out == NULL) return false;
-    while (len <= LNV_CLIPBOARD_MAX_MIME_LEN && mime[len] != '\0') ++len;
-    if (len == 0u || len > LNV_CLIPBOARD_MAX_MIME_LEN) return false;
-
-    /* <type> */
-    start = i;
-    while (i < len && lnv_mime_is_tchar_((unsigned char)mime[i])) {
-        out[w++] = lnv_mime_ascii_lower_((unsigned char)mime[i++]);
-    }
-    if (i == start || i >= len || mime[i] != '/') return false;
-    out[w++] = '/';
-    ++i;
-
-    /* <subtype> */
-    start = i;
-    while (i < len && lnv_mime_is_tchar_((unsigned char)mime[i])) {
-        out[w++] = lnv_mime_ascii_lower_((unsigned char)mime[i++]);
-    }
-    if (i == start) return false;
-
-    /* Zero or more ";[ ]<key>=<value>" parameters (RFC-0026 §3.1) */
-    while (i < len) {
-        if (mime[i] != ';') return false;
-        out[w++] = ';';
-        ++i;
-        if (i < len && mime[i] == ' ') ++i; /* optional single space 0x20 stripped in canonical form */
-
-        /* <key>: non-empty tchar, lowercased */
-        start = i;
-        while (i < len && lnv_mime_is_tchar_((unsigned char)mime[i])) {
-            out[w++] = lnv_mime_ascii_lower_((unsigned char)mime[i++]);
-        }
-        if (i == start || i >= len || mime[i] != '=') return false;
-        out[w++] = '=';
-        ++i;
-
-        /* <value>: non-empty visible ASCII 0x21..0x7E excluding ';', case preserved */
-        start = i;
-        while (i < len) {
-            unsigned char c = (unsigned char)mime[i];
-            if (c == ';') break;
-            if (c < 0x21u || c > 0x7Eu) return false;
-            out[w++] = (char)c;
-            ++i;
-        }
-        if (i == start) return false;
-    }
-
-    out[w] = '\0';
-    if (out_len != NULL) *out_len = w;
-    return true;
+    return lnv_transfer_mime_canonicalize_(mime, out, out_len);
 }
 
 static bool lnv_mime_ascii_ieq_(const char *s, size_t len, const char *lower_lit)

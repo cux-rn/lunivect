@@ -969,7 +969,8 @@ LNV_API LnvResult lnv_media_audio_feeder_take_finished(LnvMediaAudioFeeder *feed
 LNV_API LnvResult lnv_media_audio_feeder_pump(LnvMediaAudioFeeder *feeder, uint32_t max_frames, uint32_t *out_pushed);
 
 /**
- * Read a non-blocking atomic statistics snapshot of `feeder`.
+ * Read a statistics snapshot of `feeder`. Briefly acquires the feeder thread's mutex to sync heard
+ * progress; do not call from a real-time audio thread.
  *
  * @thread owner-thread
  * @ownership Writes stats into caller-owned `*out_stats`.

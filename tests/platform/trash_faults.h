@@ -26,9 +26,15 @@ typedef struct TrashFaults {
     bool flatpak;           /* /.flatpak-info is there */
     unsigned short_names;   /* 0, or how many bytes a name can have */
     bool others;            /* the folders of the trash belong to somebody else */
+    bool shared_other;      /* only the shared /.Trash folder belongs to another non-root user */
+    bool shared_root;       /* the shared /.Trash folder belongs to root (uid 0) */
+    bool no_modes;          /* everybody can write everywhere on `volume`, as on NTFS that is mounted without permissions */
+    bool rename_moved;      /* rename moves the file anyway, then returns EIO (NFS-style failure) */
     bool in_jail;           /* the root is the folder of the test */
     /* Windows */
     int off;                /* 1: the user has turned the recycle bin off, 2: a policy for the user, 3: for the computer; -1: whatever is set, it is not looked at */
+    bool removable;         /* GetDriveTypeW reports DRIVE_REMOVABLE */
+    wchar_t drive_root[64]; /* last root path passed to GetDriveTypeW */
 } TrashFaults;
 extern TrashFaults trash_faults;
 

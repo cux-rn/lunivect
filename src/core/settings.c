@@ -94,6 +94,13 @@ typedef struct StListener_ {
     void *user;
 } StListener_;
 
+typedef struct StMigrateFrame_ {
+    char *const *keys;
+    const size_t *lens;
+    uint32_t count;
+    struct StMigrateFrame_ *prev;
+} StMigrateFrame_;
+
 struct LnvSettings {
     LnvContext *ctx;
     const LnvAllocator *alloc;
@@ -106,9 +113,7 @@ struct LnvSettings {
     uint32_t dispatch_depth;
     bool destroy_pending;
     bool in_load_migrate;
-    char *const *migrate_keys;
-    const size_t *migrate_lens;
-    uint32_t migrate_key_count;
+    StMigrateFrame_ *migrate_frame;
 };
 
 /* ==== Small helpers ================================================================= */
@@ -560,11 +565,14 @@ static void st_settings_free_now_(LnvSettings *settings)
 
 static bool st_key_in_migrate_list_(const LnvSettings *s, const char *key, size_t key_len)
 {
-    uint32_t i;
-    for (i = 0u; i < s->migrate_key_count; ++i) {
-        if (s->migrate_lens[i] == key_len &&
-            memcmp(s->migrate_keys[i], key, key_len) == 0) {
-            return true;
+    const StMigrateFrame_ *f;
+    for (f = s->migrate_frame; f != NULL; f = f->prev) {
+        uint32_t i;
+        for (i = 0u; i < f->count; ++i) {
+            if (f->lens[i] == key_len &&
+                memcmp(f->keys[i], key, key_len) == 0) {
+                return true;
+            }
         }
     }
     return false;
@@ -745,9 +753,12 @@ typedef struct StVerProbe_ {
     bool ver_neg;
     bool ver_overflow;
     bool ver_has_digit;
+    bool ver_lead_zero;
+    bool ver_frac_digits;
     bool ver_frac_nonzero;
     uint64_t ver_int;
     bool is_future;
+    bool unclear;
     uint32_t future_ver;
 } StVerProbe_;
 
@@ -772,11 +783,10 @@ static void st_vp_finish_ver_(StVerProbe_ *vp)
             vp->future_ver = (vp->ver_overflow || vp->ver_int > (uint64_t)UINT32_MAX)
                                  ? UINT32_MAX
                                  : (uint32_t)vp->ver_int;
-            vp->st = ST_VP_DONE_;
-            return;
         }
     }
-    vp->st = (vp->depth == 1u) ? ST_VP_OBJ_EXPECT_KEY_ : ST_VP_SKIP_VAL_;
+    /* Top-level "version" has been read; valid settings JSON only carries one. */
+    vp->st = ST_VP_DONE_;
 }
 
 static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
@@ -856,6 +866,8 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 vp->ver_neg = false;
                 vp->ver_overflow = false;
                 vp->ver_has_digit = false;
+                vp->ver_lead_zero = false;
+                vp->ver_frac_digits = false;
                 vp->ver_frac_nonzero = false;
                 vp->ver_int = 0u;
                 if (c == '-') {
@@ -865,6 +877,7 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 }
                 if (c >= '0' && c <= '9') {
                     vp->ver_has_digit = true;
+                    vp->ver_lead_zero = (c == '0');
                     vp->ver_int = (uint64_t)(c - '0');
                     vp->st = ST_VP_VER_NUM_;
                     break;
@@ -875,6 +888,11 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 vp->esc = false;
                 vp->st = ST_VP_SKIP_STR_;
             } else if (c == '{' || c == '[') {
+                if (vp->depth == UINT32_MAX) {
+                    vp->unclear = true;
+                    vp->st = ST_VP_STOP_;
+                    return;
+                }
                 vp->depth++;
                 vp->st = ST_VP_SKIP_VAL_;
             } else if (c == ',' || c == '}') {
@@ -887,6 +905,13 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
         case ST_VP_VER_NUM_:
             if (c >= '0' && c <= '9') {
                 uint64_t d = (uint64_t)(c - '0');
+                if (vp->ver_has_digit && vp->ver_lead_zero) {
+                    /* Leading zero before another digit is invalid JSON; let the parser decide or mark unclear. */
+                    vp->unclear = true;
+                    vp->st = ST_VP_STOP_;
+                    break;
+                }
+                if (!vp->ver_has_digit) vp->ver_lead_zero = (c == '0');
                 vp->ver_has_digit = true;
                 if (!vp->ver_overflow) {
                     if (vp->ver_int > (UINT64_MAX - d) / 10u) {
@@ -895,25 +920,28 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                         vp->ver_int = vp->ver_int * 10u + d;
                     }
                 }
-            } else if (c == '.' || c == 'e' || c == 'E') {
+            } else if (c == '.' && vp->ver_has_digit) {
+                vp->ver_frac_digits = false;
                 vp->st = ST_VP_VER_FRAC_;
-            } else if (st_vp_ws_(c) || c == ',' || c == '}') {
+            } else if (vp->ver_has_digit && (st_vp_ws_(c) || c == ',' || c == '}')) {
                 st_vp_finish_ver_(vp);
                 if (vp->st == ST_VP_OBJ_EXPECT_KEY_ && c == '}') vp->st = ST_VP_DONE_;
             } else {
-                vp->ver_has_digit = false;
+                /* Exponents (e/E) or malformed syntax are not decided by the streaming probe. */
+                vp->unclear = true;
                 vp->st = ST_VP_STOP_;
             }
             break;
         case ST_VP_VER_FRAC_:
-            if (c >= '1' && c <= '9') {
-                vp->ver_frac_nonzero = true;
-            } else if (c == '0' || c == '+' || c == '-' || c == 'e' || c == 'E' || c == '.') {
-                /* continue scanning exponent/fraction digits */
-            } else if (st_vp_ws_(c) || c == ',' || c == '}') {
+            if (c >= '0' && c <= '9') {
+                vp->ver_frac_digits = true;
+                if (c != '0') vp->ver_frac_nonzero = true;
+            } else if (vp->ver_frac_digits && (st_vp_ws_(c) || c == ',' || c == '}')) {
                 st_vp_finish_ver_(vp);
                 if (vp->st == ST_VP_OBJ_EXPECT_KEY_ && c == '}') vp->st = ST_VP_DONE_;
             } else {
+                /* Exponents, extra dots/signs, or missing fraction digits mark the probe unclear. */
+                vp->unclear = true;
                 vp->st = ST_VP_STOP_;
             }
             break;
@@ -931,6 +959,11 @@ static void st_vp_feed_(StVerProbe_ *vp, const char *data, size_t len)
                 vp->esc = false;
                 vp->st = ST_VP_SKIP_STR_;
             } else if (c == '{' || c == '[') {
+                if (vp->depth == UINT32_MAX) {
+                    vp->unclear = true;
+                    vp->st = ST_VP_STOP_;
+                    return;
+                }
                 vp->depth++;
             } else if (c == '}' || c == ']') {
                 if (vp->depth <= 1u) {
@@ -955,14 +988,41 @@ static bool st_probe_future_version_(const char *json, size_t len, uint32_t *out
     if (json == NULL || len == 0u) return false;
     st_vp_init_(&vp);
     st_vp_feed_(&vp, json, len);
-    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
+    if (vp.st == ST_VP_VER_NUM_ && vp.ver_has_digit) {
+        st_vp_finish_ver_(&vp);
+    } else if (vp.st == ST_VP_VER_FRAC_ && vp.ver_frac_digits) {
         st_vp_finish_ver_(&vp);
     }
-    if (vp.is_future) {
+    if (!vp.unclear && vp.is_future) {
         if (out_ver != NULL) *out_ver = vp.future_ver;
         return true;
     }
     return false;
+}
+
+/* Finalizes a bounded streaming file probe. Reaching the scan cap, depth limit, or unclear version
+ * syntax without deciding returns LNV_ERR_IO so the caller neither renames nor overwrites the file. */
+static LnvResult st_vp_finish_file_(StVerProbe_ *vp, bool eof, bool *out_future, uint32_t *out_ver)
+{
+    if (vp->unclear) return LNV_ERR_IO;
+    if (eof) {
+        if (vp->st == ST_VP_VER_NUM_) {
+            if (!vp->ver_has_digit) return LNV_ERR_IO;
+            st_vp_finish_ver_(vp);
+        } else if (vp->st == ST_VP_VER_FRAC_) {
+            if (!vp->ver_frac_digits) return LNV_ERR_IO;
+            st_vp_finish_ver_(vp);
+        }
+    }
+    if (vp->unclear) return LNV_ERR_IO;
+    if (!eof && vp->st != ST_VP_DONE_ && vp->st != ST_VP_STOP_) {
+        return LNV_ERR_IO;
+    }
+    if (vp->is_future) {
+        if (out_ver != NULL) *out_ver = vp->future_ver;
+        *out_future = true;
+    }
+    return LNV_OK;
 }
 
 /* The text cannot be used; `why` goes into the report. */
@@ -1055,11 +1115,33 @@ static LnvResult st_read_root_(const LnvAllocator *alloc, const LnvJsonValue *ro
     uint32_t i;
     LnvResult r = LNV_OK;
     if (lnv_json_type(root) != LNV_JSON_OBJECT) return st_corrupt_(report, "root must be an object");
-    if (!st_get_version_(lnv_json_find(root, "version"), &n)) {
-        return st_corrupt_(report, "missing or invalid format version");
+    {
+        const LnvJsonValue *ver_val = lnv_json_find(root, "version");
+        const LnvJsonType vt = lnv_json_type(ver_val);
+        if (vt == LNV_JSON_INTEGER) {
+            if (lnv_json_get_i64(ver_val, &n) == LNV_OK) {
+                if (n < 1) return st_corrupt_(report, "missing or invalid format version");
+                report->loaded_format_version = n > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)n;
+                if (n > (int64_t)ST_FORMAT_VERSION_) return st_newer_(report, report->loaded_format_version);
+            } else {
+                double d = 0.0;
+                if (lnv_json_get_f64(ver_val, &d) == LNV_OK && isfinite(d) && d > (double)ST_FORMAT_VERSION_) {
+                    return st_newer_(report, UINT32_MAX);
+                }
+                return st_corrupt_(report, "missing or invalid format version");
+            }
+        } else if (vt == LNV_JSON_DOUBLE) {
+            /* Numeric versions > 1 (e.g. 0.5e1) are newer format versions; all other non-integers are corrupt. */
+            double d = 0.0;
+            if (lnv_json_get_f64(ver_val, &d) == LNV_OK && isfinite(d) && d > (double)ST_FORMAT_VERSION_) {
+                uint32_t fv = (d >= (double)UINT32_MAX) ? UINT32_MAX : (uint32_t)d;
+                return st_newer_(report, fv);
+            }
+            return st_corrupt_(report, "missing or invalid format version");
+        } else {
+            return st_corrupt_(report, "missing or invalid format version");
+        }
     }
-    report->loaded_format_version = n > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)n;
-    if (n > (int64_t)ST_FORMAT_VERSION_) return st_newer_(report, report->loaded_format_version);
     if (!st_get_version_(lnv_json_find(root, "schema_version"), &n) || n > (int64_t)UINT32_MAX) {
         return st_corrupt_(report, "missing or invalid schema_version");
     }
@@ -1174,17 +1256,19 @@ static LnvResult st_collect_and_swap_layer_(LnvSettings *s, LnvSettingsLayer lay
     if (s->migrate != NULL &&
         s->layers[layer].loaded_schema_version > 0u &&
         s->layers[layer].loaded_schema_version < s->schema_version) {
+        const bool prev_in_migrate = s->in_load_migrate;
+        StMigrateFrame_ frame;
+        frame.keys = notify_keys;
+        frame.lens = notify_lens;
+        frame.count = notify_count;
+        frame.prev = s->migrate_frame;
         s->in_load_migrate = true;
-        s->migrate_keys = notify_keys;
-        s->migrate_lens = notify_lens;
-        s->migrate_key_count = notify_count;
+        s->migrate_frame = &frame;
         s->dispatch_depth++;
         mig_res = s->migrate(s->layers[layer].loaded_schema_version, layer, s, s->migrate_user);
         s->dispatch_depth--;
-        s->in_load_migrate = false;
-        s->migrate_keys = NULL;
-        s->migrate_lens = NULL;
-        s->migrate_key_count = 0u;
+        s->in_load_migrate = prev_in_migrate;
+        s->migrate_frame = frame.prev;
         if (s->dispatch_depth == 0u && s->destroy_pending) {
             st_settings_free_now_(s);
             goto done;
@@ -1281,6 +1365,12 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDL
         if (i > 0u) lnv_sleep_ns(i + 1u < ST_WIN_OPEN_TRIES_ ? 0 : LNV_NS_PER_MS);      /* Sleep(1) can take 16 ms */
         *out = CreateFileW(os.text, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
+        if (*out != INVALID_HANDLE_VALUE && GetFileType(*out) != FILE_TYPE_DISK) {
+            CloseHandle(*out);
+            *out = INVALID_HANDLE_VALUE;
+            error = ERROR_INVALID_FUNCTION;
+            break;
+        }
         error = *out == INVALID_HANDLE_VALUE ? GetLastError() : 0u;
         if (error != ERROR_FILE_NOT_FOUND && error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) break;
     }
@@ -1290,7 +1380,8 @@ static LnvResult st_win_open_(const LnvAllocator *alloc, const char *path, HANDL
     return r;
 }
 
-/* Whether a file that is too large to be read is of a newer version. After an error nobody knows, so it must not be touched. */
+/* Whether a file that is too large to be read is of a newer version. Scans at most
+ * LNV_SETTINGS_MAX_JSON_BYTES; after an error or unclear cap nobody knows, so it must not be touched. */
 static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
                                                bool *out_future, uint32_t *out_ver)
 {
@@ -1298,26 +1389,30 @@ static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const 
     DWORD err;
     char buf[4096];
     StVerProbe_ vp;
+    size_t scanned = 0u;
+    bool eof = false;
     LnvResult r = st_win_open_(alloc, path_utf8, &h, &err);
     *out_future = false;
     if (r != LNV_OK) return r;
     st_vp_init_(&vp);
-    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
+    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_ && scanned < LNV_SETTINGS_MAX_JSON_BYTES) {
+        size_t want = (size_t)LNV_SETTINGS_MAX_JSON_BYTES - scanned;
         DWORD rd = 0u;
-        if (!ReadFile(h, buf, (DWORD)sizeof(buf), &rd, NULL)) r = LNV_ERR_IO;
-        if (r != LNV_OK || rd == 0u) break;
+        if (want > sizeof(buf)) want = sizeof(buf);
+        if (!ReadFile(h, buf, (DWORD)want, &rd, NULL)) {
+            r = LNV_ERR_IO;
+            break;
+        }
+        if (rd == 0u) {
+            eof = true;
+            break;
+        }
+        scanned += (size_t)rd;
         st_vp_feed_(&vp, buf, (size_t)rd);
     }
     CloseHandle(h);
     if (r != LNV_OK) return r;
-    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
-        st_vp_finish_ver_(&vp);
-    }
-    if (vp.is_future) {
-        if (out_ver != NULL) *out_ver = vp.future_ver;
-        *out_future = true;
-    }
-    return LNV_OK;
+    return st_vp_finish_file_(&vp, eof, out_future, out_ver);
 }
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
@@ -1379,67 +1474,88 @@ static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *pa
 
 #else /* POSIX */
 
-/* Whether a file that is too large to be read is of a newer version. After an error nobody knows, so it must not be touched. */
+/* Opens a regular file without blocking on FIFOs or acquiring a controlling terminal. */
+static LnvResult st_posix_open_reg_(const char *path_utf8, int *out_fd, struct stat *out_st,
+                                    bool *out_missing)
+{
+    int fd;
+    struct stat st;
+    *out_fd = -1;
+    if (out_missing != NULL) *out_missing = false;
+    do {
+        fd = open(path_utf8, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        if (out_missing != NULL && errno == ENOENT) {
+            *out_missing = true;
+            return LNV_OK;
+        }
+        return LNV_ERR_IO;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        close(fd);
+        return LNV_ERR_IO;
+    }
+    *out_fd = fd;
+    if (out_st != NULL) *out_st = st;
+    return LNV_OK;
+}
+
+/* Whether a file that is too large to be read is of a newer version. Scans at most
+ * LNV_SETTINGS_MAX_JSON_BYTES; after an error or unclear cap nobody knows, so it must not be touched. */
 static LnvResult st_probe_future_version_file_(const LnvAllocator *alloc, const char *path_utf8,
                                                bool *out_future, uint32_t *out_ver)
 {
     LnvResult r = LNV_OK;
-    int fd;
+    int fd = -1;
     char buf[4096];
     StVerProbe_ vp;
+    size_t scanned = 0u;
+    bool eof = false;
     LNV_UNUSED(alloc);
     *out_future = false;
-    fd = open(path_utf8, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return LNV_ERR_IO;
+    r = st_posix_open_reg_(path_utf8, &fd, NULL, NULL);
+    if (r != LNV_OK) return r;
     st_vp_init_(&vp);
-    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_) {
-        ssize_t rd = read(fd, buf, sizeof(buf));
+    while (vp.st != ST_VP_DONE_ && vp.st != ST_VP_STOP_ && scanned < LNV_SETTINGS_MAX_JSON_BYTES) {
+        size_t want = (size_t)LNV_SETTINGS_MAX_JSON_BYTES - scanned;
+        ssize_t rd;
+        if (want > sizeof(buf)) want = sizeof(buf);
+        rd = read(fd, buf, want);
         if (rd < 0) {
             if (errno == EINTR) continue;
             r = LNV_ERR_IO;
             break;
         }
-        if (rd == 0) break;
+        if (rd == 0) {
+            eof = true;
+            break;
+        }
+        scanned += (size_t)rd;
         st_vp_feed_(&vp, buf, (size_t)rd);
     }
     close(fd);
     if (r != LNV_OK) return r;
-    if (vp.st == ST_VP_VER_NUM_ || vp.st == ST_VP_VER_FRAC_) {
-        st_vp_finish_ver_(&vp);
-    }
-    if (vp.is_future) {
-        if (out_ver != NULL) *out_ver = vp.future_ver;
-        *out_future = true;
-    }
-    return LNV_OK;
+    return st_vp_finish_file_(&vp, eof, out_future, out_ver);
 }
 
 static LnvResult st_read_file_bounded_(const LnvAllocator *alloc, const char *path_utf8,
                                        char **out_data, size_t *out_len, size_t *out_alloc_len,
                                        bool *out_missing)
 {
-    int fd;
+    int fd = -1;
     struct stat st;
     char *buf;
     size_t got = 0u;
     size_t alloc_sz;
+    LnvResult r;
 
     *out_data = NULL;
     *out_len = 0u;
     *out_alloc_len = 0u;
     *out_missing = false;
-    fd = open(path_utf8, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno == ENOENT) {
-            *out_missing = true;
-            return LNV_OK;
-        }
-        return LNV_ERR_IO;
-    }
-    if (fstat(fd, &st) != 0 || S_ISDIR(st.st_mode) || st.st_size < 0) {
-        close(fd);
-        return LNV_ERR_IO;
-    }
+    r = st_posix_open_reg_(path_utf8, &fd, &st, out_missing);
+    if (r != LNV_OK || *out_missing) return r;
     if ((uint64_t)st.st_size > (uint64_t)LNV_SETTINGS_MAX_JSON_BYTES) {
         close(fd);
         return LNV_ERR_LIMIT_EXCEEDED;
@@ -1645,7 +1761,12 @@ LnvResult lnv_settings_set_string_array(LnvSettings *s, LnvSettingsLayer layer, 
     uint32_t i;
     LnvResult r;
 
-    if (s == NULL || layer >= ST_LAYER_COUNT_) return LNV_ERR_INVALID_ARGUMENT;
+    if (s == NULL || layer >= ST_LAYER_COUNT_ || !st_validate_key_(key, NULL)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_context_check_thread(s->ctx);
+    if (r != LNV_OK) return r;
+    if (s->destroy_pending) return LNV_ERR_STALE_HANDLE;
     if (count > LNV_SETTINGS_MAX_ARRAY_ITEMS) return LNV_ERR_LIMIT_EXCEEDED;
     if (count > 0u && items == NULL) return LNV_ERR_INVALID_ARGUMENT;
     /* Capture allocator before st_set_entry_ because a listener may destroy s. */
@@ -2091,7 +2212,9 @@ read_again:
             }
             need_corrupt_backup = true;
         } else if (pr == LNV_OK) {
-            if (s->layers[layer].save_mode != ST_SAVE_REPLACE_) {
+            /* Whole-layer replacement applies only to the bound path (or first save when unbound);
+             * exports to another file always merge so existing keys there are preserved. */
+            if (s->layers[layer].save_mode != ST_SAVE_REPLACE_ || keeps_state) {
                 merged_active = true;
             } else {
                 st_layer_destroy_(alloc, &merged);

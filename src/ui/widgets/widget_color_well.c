@@ -407,6 +407,9 @@ LnvResult lnv_ui_register_widget_color_well(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
     LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_color_well");
+    if (r != LNV_OK) return r;
+    if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_COLOR_WELL) != NULL) return LNV_ERR_ALREADY_EXISTS;
     /* What the popup consists of. */
     if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_PANEL) == NULL) r = lnv_ui_register_widget_panel(ui);
     if (r == LNV_OK && lnv_uireg_class_by_id_(ui, LNV_WIDGET_COLOR_PICKER) == NULL) r = lnv_ui_register_widget_color_picker(ui);

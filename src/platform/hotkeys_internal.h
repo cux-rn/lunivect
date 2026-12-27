@@ -38,6 +38,9 @@ LnvResult lnv_macos_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_s
 #elif defined(LNV_PLATFORM_LINUX)
 LnvResult lnv_x11_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state);
 #endif
+#if defined(LNV_PLATFORM_HAS_SDL3) && (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_MACOS))
+uint32_t lnv_hotkeys_sdl_scancode_(LnvKey key);
+#endif
 
 /* From now on lnv_platform_hotkeys_set opens this one, whatever the backend is; NULL: the real one again. `system` must outlive the platform. */
 void lnv_hotkeys_use_for_test_(const LnvHotkeySystem_ *system, void *state);

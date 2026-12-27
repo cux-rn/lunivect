@@ -83,7 +83,7 @@ struct LnvMediaAudioFeeder {
     int64_t               flush_since_ns; /* for lnv_media_wait_for_flush_ (protected by mutex) */
     uint32_t              end_margin_frames;
 
-    /* Written under mutex; atomic for the non-blocking lnv_media_audio_feeder_stats (RFC-0013 §3.7). */
+    /* Written under mutex; stats briefly locks mutex to update heard progress before reading these. */
     LnvAtomicU64          total_frames_pushed;
     LnvAtomicU64          current_track_frame;
     LnvAtomicU32          queued_next_count;
@@ -385,8 +385,14 @@ LnvResult lnv_media_audio_feeder_create(LnvContext *ctx, LnvAudioOutput *output,
     f->tracks[0].decoder = decoder;
     f->tracks[0].seek_to = LNV_FEEDER_NO_SEEK;
     f->track_count = 1u;
-    f->content_frame = (uint64_t)(pos.content_ns / 1000000000) * dec_spec.sample_rate
-                     + (uint64_t)(pos.content_ns % 1000000000) * dec_spec.sample_rate / 1000000000u;
+    {
+        uint64_t cf = 0u;
+        if (pos.content_ns > 0 && lnv_media_mul_div_u64_((uint64_t)pos.content_ns, dec_spec.sample_rate, 1000000000ULL, &cf)) {
+            f->content_frame = cf;
+        } else {
+            f->content_frame = pos.content_ns > 0 ? UINT64_MAX : 0u;
+        }
+    }
     f->ring_cap_seen = lnv_audio_stream_writable_frames(output, stream); /* the thread does not run yet */
     /* The longest wait of the feeder thread, and two device periods because at double speed one period takes
      * the frames of two. */

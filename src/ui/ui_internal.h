@@ -662,6 +662,7 @@ typedef struct LnvUiPinch_ {
     uint64_t ids[2];            /* the fingers */
     bool sure;                  /* somebody has asked for it: the fingers do nothing else */
     bool begun[2];              /* PINCH, ROTATE */
+    bool refused[2];            /* PINCH, ROTATE already declined at BEGIN */
     uint32_t fingers;
     LnvVec2 center;
     float dist, angle;          /* between the fingers, when they were looked at last */
@@ -954,6 +955,7 @@ struct LnvUi {
           functions of the same widget: arrays are taken out of the state before they are given up, and looked up
           again after such a call. */
     uint32_t callback_depth;     /* LNV_UI_ASKING_ and more: also in a callback that a screen reader asks something */
+    uint32_t no_destroy_depth;   /* host callbacks that may update/draw the UI (e.g. LnvUiDragHost.start) but not destroy it */
     uint32_t tree_dirty;         /* union of dirty flags across tree */
 
     /* Layout pass state & reusable scratch buffers (zero steady-state allocs) */

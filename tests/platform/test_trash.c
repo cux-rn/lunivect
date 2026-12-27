@@ -274,6 +274,17 @@ static void test_half(void)
     LNV_CHECK(files_has(tr_at(TR_HOME, "files", "a.2", ""), "1") && tr_was_here(TR_HOME, "a.2", "work/a"));
     LNV_CHECK(files_has(tr_at(TR_HOME, "info", "b", ".trashinfo"), "x") && !files_exists(tr_at(TR_HOME, "files", "b", "")));
     LNV_CHECK(files_has(tr_at(TR_HOME, "files", "b.2", ""), "2") && tr_was_here(TR_HOME, "b.2", "work/b"));
+    /* Hard link to an orphaned entry in files/ with the same basename (KI-2106 #2): source must actually move to h.2. */
+    LNV_CHECK(files_put(tr_in("work/h"), "hard") && files_hard_link(tr_in("work/h"), tr_at(TR_HOME, "files", "h", "")));
+    LNV_CHECK_OK(faulty_trash(tr_in("work/h")));
+    LNV_CHECK(!files_exists(tr_in("work/h")) && files_has(tr_at(TR_HOME, "files", "h", ""), "hard") && !files_exists(tr_at(TR_HOME, "info", "h", ".trashinfo")));
+    LNV_CHECK(files_has(tr_at(TR_HOME, "files", "h.2", ""), "hard") && tr_was_here(TR_HOME, "h.2", "work/h"));
+    /* Rename succeeded on the server before returning EIO (KI-2106 #1): keep .trashinfo and report LNV_OK. */
+    LNV_CHECK(files_put(tr_in("work/nfs"), "net"));
+    trash_faults.rename_moved = true;
+    LNV_CHECK_OK(faulty_trash(tr_in("work/nfs")));
+    trash_faults.rename_moved = false;
+    LNV_CHECK(!files_exists(tr_in("work/nfs")) && files_has(tr_at(TR_HOME, "files", "nfs", ""), "net") && tr_was_here(TR_HOME, "nfs", "work/nfs"));
     tr_leave();
 }
 
@@ -396,11 +407,57 @@ static void test_other_volume(void)
     LNV_CHECK(tr_holds(tr_own[0], 4));
     LNV_CHECK(files_rename(tr_in(TR_VOLUME "/.Trash"), tr_in(TR_VOLUME "/elsewhere")) && files_symlink("elsewhere", tr_in(TR_VOLUME "/.Trash"), true));
     tr_check_volume(tr_own[0], 4);
-    /* With the sticky bit, but what is in there with our number is no folder of ours. */
+    /* With the sticky bit, but owned by another non-root user (KI-1233): ignored in favor of .Trash-<uid>. */
     LNV_CHECK(files_remove(tr_in(TR_VOLUME "/.Trash")) && files_make_dir(tr_in(TR_VOLUME "/.Trash")) && files_set_mode(tr_in(TR_VOLUME "/.Trash"), 01777u));
-    LNV_CHECK(files_make_dir(tr_in(TR_VOLUME "/trap")) && files_symlink("../trap", tr_in(tr_own[1]), true));
+    trash_faults.shared_other = true;
     tr_check_volume(tr_own[0], 6);
+    trash_faults.shared_other = false;
+    LNV_CHECK_EQ_INT(files_count(tr_in(TR_VOLUME "/.Trash")), 0);
+    /* Owned by root (uid 0) with the sticky bit: accepted even for non-root callers. */
+    trash_faults.shared_root = true;
+    tr_check_volume(tr_own[1], 0);
+    trash_faults.shared_root = false;
+    LNV_CHECK(files_remove(tr_in(tr_own[1])));
+    /* With the sticky bit, but what is in there with our number is no folder of ours, or group/other writable (KI-2106 #3), or has symlinked info/files (KI-1233). */
+    LNV_CHECK(files_make_dir(tr_in(TR_VOLUME "/trap")) && files_symlink("../trap", tr_in(tr_own[1]), true));
+    tr_check_volume(tr_own[0], 8);
     LNV_CHECK_EQ_INT(files_count(tr_in(TR_VOLUME "/trap")), 0);
+    LNV_CHECK(files_remove(tr_in(tr_own[1])) && files_make_dir(tr_in(tr_own[1])) && files_set_mode(tr_in(tr_own[1]), 0770u));
+    tr_check_volume(tr_own[0], 10);
+    LNV_CHECK_EQ_INT(files_count(tr_in(tr_own[1])), 0);
+    LNV_CHECK(files_set_mode(tr_in(tr_own[1]), 0700u));
+    {
+        char sub[128];
+        (void)snprintf(sub, sizeof(sub), "%s/files", tr_own[1]);
+        LNV_CHECK(files_symlink("../../trap", tr_in(sub), true));
+        tr_check_volume(tr_own[0], 12);
+        LNV_CHECK_EQ_INT(files_count(tr_in(TR_VOLUME "/trap")), 0);
+        LNV_CHECK(files_remove(tr_in(tr_own[1])) && files_make_dir(tr_in(tr_own[1])) && files_set_mode(tr_in(tr_own[1]), 0700u));
+        (void)snprintf(sub, sizeof(sub), "%s/info", tr_own[1]);
+        LNV_CHECK(files_symlink("../../trap", tr_in(sub), true));
+        tr_check_volume(tr_own[0], 14);
+        LNV_CHECK_EQ_INT(files_count(tr_in(TR_VOLUME "/trap")), 0);
+    }
+    tr_leave();
+}
+
+/* All is open to everybody, also the top of the volume, so the trash protects nothing less than the files did where they were. */
+static void test_volume_without_modes(void)
+{
+    LNV_REQUIRE(tr_enter("modes"));
+    LNV_CHECK(files_make_dir(tr_in(TR_VOLUME)));
+    tr_volume();
+    trash_faults.no_modes = true;
+    tr_check_volume(tr_own[0], 0);
+    tr_check_volume(tr_own[0], 2);
+    trash_faults.no_modes = false;
+    /* Open to everybody in a folder that is not: refused. */
+    LNV_CHECK(files_set_mode(tr_in(tr_own[0]), 0777u) && files_put(tr_in(TR_VOLUME "/a"), "a"));
+    LNV_CHECK_EQ_INT(faulty_trash(tr_in(TR_VOLUME "/a")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(files_set_mode(tr_in(TR_VOLUME), 01777u));       /* the sticky bit: nobody else can put another one there */
+    LNV_CHECK_EQ_INT(faulty_trash(tr_in(TR_VOLUME "/a")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(files_set_mode(tr_in(TR_VOLUME), 0777u));
+    LNV_CHECK_OK(faulty_trash(tr_in(TR_VOLUME "/a")));
     tr_leave();
 }
 
@@ -424,6 +481,17 @@ static void test_home_unusable(void)
     }
     LNV_CHECK_OK(faulty_trash(tr_in("work/a")));
     LNV_CHECK(tr_holds(TR_HOME, 1));
+    /* User's own home trash allows symlinked info/files on the same volume, but refuses files pointing to another volume (KI-1233). */
+    LNV_CHECK(files_remove(tr_in(TR_HOME "/files")) && files_make_dir(tr_in("work/real_files")) && files_symlink(tr_in("work/real_files"), tr_in(TR_HOME "/files"), true));
+    LNV_CHECK(files_put(tr_in("work/b"), "b"));
+    LNV_CHECK_OK(faulty_trash(tr_in("work/b")));
+    LNV_CHECK(!files_exists(tr_in("work/b")) && files_has(tr_in("work/real_files/b"), "b") && tr_was_here(TR_HOME, "b", "work/b"));
+    LNV_CHECK(files_make_dir(tr_in(TR_VOLUME)) && files_make_dir(tr_in(TR_VOLUME "/ext_files")));
+    LNV_CHECK(files_remove(tr_in(TR_HOME "/files")) && files_symlink(tr_in(TR_VOLUME "/ext_files"), tr_in(TR_HOME "/files"), true));
+    tr_volume();
+    LNV_CHECK(files_put(tr_in("work/c"), "c"));
+    LNV_CHECK_EQ_INT(faulty_trash(tr_in("work/c")), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(files_has(tr_in("work/c"), "c") && !files_exists(tr_at(TR_HOME, "info", "c", ".trashinfo")) && files_count(tr_in(TR_VOLUME "/ext_files")) == 0);
     tr_leave();
 }
 
@@ -434,20 +502,35 @@ static void test_no_trash(void)
     LNV_REQUIRE(tr_enter("none"));
     LNV_CHECK(files_make_dir(tr_in(TR_VOLUME)) && files_make_dir(tr_in(TR_VOLUME "/trap")) && files_put(tr_in(TR_VOLUME "/a"), "a"));
     tr_volume();
-    for (what = 0; what < 4; ++what) {
+    for (what = 0; what < 8; ++what) {
         const char *const own = tr_in(tr_own[0]);
+        char sub[128];
         if (what == 0) LNV_CHECK(files_put(own, "x"));
         if (what == 1) LNV_CHECK(files_symlink("trap", own, true));
         if (what == 2) trash_faults.others = true;
         if (what == 3) {
             LNV_CHECK(files_make_dir(own));
-            if (files_is_root() || !files_set_mode(own, 0500u)) break;
+            if (files_is_root() || !files_set_mode(own, 0500u)) {
+                LNV_CHECK(files_remove(own));
+                continue;
+            }
+        }
+        if (what == 4) LNV_CHECK(files_make_dir(own) && files_set_mode(own, 0770u));
+        if (what == 5) LNV_CHECK(files_make_dir(own) && files_set_mode(own, 0702u));
+        if (what == 6) {
+            (void)snprintf(sub, sizeof(sub), "%s/files", tr_own[0]);
+            LNV_CHECK(files_make_dir(own) && files_symlink("../trap", tr_in(sub), true));
+        }
+        if (what == 7) {
+            (void)snprintf(sub, sizeof(sub), "%s/info", tr_own[0]);
+            LNV_CHECK(files_make_dir(own) && files_symlink("../trap", tr_in(sub), true));
         }
         LNV_CHECK_EQ_INT(faulty_trash(tr_in(TR_VOLUME "/a")), LNV_ERR_UNSUPPORTED);
         LNV_CHECK(files_has(tr_in(TR_VOLUME "/a"), "a") && files_count(tr_in(TR_VOLUME "/trap")) == 0 && files_count(tr_in(TR_VOLUME)) == 3);
         LNV_CHECK(tr_count(TR_HOME, "files") <= 0);
         trash_faults.others = false;
-        LNV_CHECK(files_remove(own));
+        if (what == 3) (void)files_set_mode(own, 0700u);
+        if (files_exists(own)) LNV_CHECK(files_remove(own));
     }
     LNV_CHECK(!files_exists(tr_in(tr_own[0])) || files_remove(tr_in(tr_own[0])));
     LNV_CHECK_OK(faulty_trash(tr_in(TR_VOLUME "/a")));
@@ -1027,10 +1110,11 @@ static void test_too_large(void)
     tw_leave();
 }
 
-/* The user wants no recycle bin: Explorer would delete for good. */
+/* The user wants no recycle bin, or the volume is removable: Explorer would delete for good. */
 static void test_off(void)
 {
     int off;
+    LnvResult r;
     LNV_REQUIRE(tw_enter("off"));
     LNV_CHECK(files_put(tw_in("a"), "doc"));
     for (off = 1; off <= 3; ++off) {
@@ -1039,6 +1123,24 @@ static void test_off(void)
         LNV_CHECK_EQ_INT(faulty_trash(tw_in("a")), LNV_ERR_UNSUPPORTED);
         LNV_CHECK(files_has(tw_in("a"), "doc") && tw_find(NULL, NULL) == 0);
     }
+    trash_faults_reset(0, 0u);
+    trash_faults.removable = true;
+    r = faulty_trash(tw_in("a"));
+    LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+    if (r == LNV_OK) LNV_CHECK(tw_take(L"a") && files_put(tw_in("a"), "doc"));
+    LNV_CHECK(files_has(tw_in("a"), "doc") && tw_find(NULL, NULL) == 0);
+    LNV_CHECK(wcsncmp(trash_faults.drive_root, L"\\\\?\\Volume{", 11u) == 0 && wcslen(trash_faults.drive_root) == 49u &&
+              trash_faults.drive_root[47] == L'}' && trash_faults.drive_root[48] == L'\\');
+    /* Through a junction/mount point: the check still inspects the target volume GUID, not the path's drive letter. */
+    LNV_CHECK(files_make_dir(tw_in("target")) && files_put(tw_in("target/b"), "doc") && files_junction(tw_in("target"), tw_in("mnt")));
+    trash_faults_reset(0, 0u);
+    trash_faults.removable = true;
+    r = faulty_trash(tw_in("mnt/b"));
+    LNV_CHECK_EQ_INT(r, LNV_ERR_UNSUPPORTED);
+    if (r == LNV_OK) LNV_CHECK(tw_take(L"mnt\\b") && files_put(tw_in("target/b"), "doc"));
+    LNV_CHECK(files_has(tw_in("target/b"), "doc") && tw_find(NULL, NULL) == 0);
+    LNV_CHECK(wcsncmp(trash_faults.drive_root, L"\\\\?\\Volume{", 11u) == 0 && wcslen(trash_faults.drive_root) == 49u &&
+              trash_faults.drive_root[47] == L'}' && trash_faults.drive_root[48] == L'\\');
     tw_leave();
 }
 
@@ -1206,6 +1308,7 @@ LNV_TEST_SUITE(platform_trash) = {
     {"platform.trash.refused", test_refused},
     {"platform.trash.boxed", test_boxed},
     {"platform.trash.other_volume", test_other_volume},
+    {"platform.trash.volume_without_modes", test_volume_without_modes},
     {"platform.trash.home_unusable", test_home_unusable},
     {"platform.trash.no_trash", test_no_trash},
     {"platform.trash.faults", test_faults},
