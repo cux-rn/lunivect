@@ -2088,7 +2088,7 @@ LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
 
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+    cls = lnv_uisem_class_(ui, n);
 
     if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) == 0u &&
         cls != NULL && cls->resolved_cb.semantic_text_unit_range != NULL) {
@@ -2171,7 +2171,7 @@ LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
 
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+    cls = lnv_uisem_class_(ui, n);
 
     if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) == 0u &&
         cls != NULL && cls->resolved_cb.semantic_text_rects != NULL) {
@@ -2255,7 +2255,7 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
 
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+    cls = lnv_uisem_class_(ui, n);
 
     if (cls != NULL && cls->resolved_cb.semantic_text_hit_test != NULL) {
         LnvWidgetSelf self;

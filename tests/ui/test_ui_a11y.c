@@ -1216,6 +1216,109 @@ static void test_a11y_hidden_subtree_focused_container(void)
     }
 }
 
+static LnvResult ay_text_unit_cb_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t unit, uint32_t off,
+                                  uint32_t *out_s, uint32_t *out_e)
+{
+    LNV_UNUSED(sub_id);
+    LNV_UNUSED(unit);
+    LNV_UNUSED(off);
+    ay_doc_ask_(self);
+    *out_s = 0u;
+    *out_e = 0u;
+    return LNV_OK;
+}
+
+static LnvResult ay_text_rects_cb_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t s, uint32_t e,
+                                   LnvRect *out_rects, uint32_t max_rects, uint32_t *out_total)
+{
+    LNV_UNUSED(sub_id);
+    LNV_UNUSED(s);
+    LNV_UNUSED(e);
+    LNV_UNUSED(out_rects);
+    LNV_UNUSED(max_rects);
+    ay_doc_ask_(self);
+    *out_total = 0u;
+    return LNV_OK;
+}
+
+static LnvResult ay_text_hit_cb_(const LnvWidgetSelf *self, uint32_t sub_id, LnvVec2 pt, uint32_t *out_off)
+{
+    LNV_UNUSED(sub_id);
+    LNV_UNUSED(pt);
+    ay_doc_ask_(self);
+    *out_off = 0u;
+    return LNV_OK;
+}
+
+static LnvResult ay_text_base_init_(const LnvWidgetSelf *self)
+{
+    LnvSemanticId sid = lnv_semantic_id_node(self->node);
+    LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t s = 0u, e = 0u, total = 0u, off = 0u;
+    LnvRect r = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(self->ui, sid, 0u, 0u, &s, &e));
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(self->ui, sid, 0u, 0u, &r, 1u, &total));
+    if (n != NULL) {
+        n->layout.has_arranged = true;
+        n->layout.bounds = lnv_rect(0.0f, 0.0f, 100.0f, 20.0f);
+        LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(self->ui, sid, lnv_vec2(10.0f, 10.0f), &off));
+        n->layout.has_arranged = false;
+        n->layout.bounds = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return LNV_OK;
+}
+
+/* KI-1267: lnv_ui_semantic_text_{unit_range,rects,hit_test} must use lnv_uisem_class_ so a derived
+ * class's callbacks are never invoked before its init has completed. */
+static void test_a11y_text_semantics_not_before_init(void)
+{
+    static LnvWidgetCallbacks base_cb, der_cb;
+    PkUi f;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    LnvNode n = {0u};
+    LnvSemanticId sid;
+    uint32_t s = 0u, e = 0u, total = 0u, off = 0u;
+    LnvRect r = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    if (!ay_open_(&f, false)) return;
+    memset(&g_ay_doc, 0, sizeof(g_ay_doc));
+    base_cb = lnv_widget_callbacks_init();
+    der_cb = lnv_widget_callbacks_init();
+    base_cb.init = ay_text_base_init_;
+    der_cb.init = ay_doc_init_;
+    der_cb.semantic_text_unit_range = ay_text_unit_cb_;
+    der_cb.semantic_text_rects = ay_text_rects_cb_;
+    der_cb.semantic_text_hit_test = ay_text_hit_cb_;
+
+    d.name = "AyTextBase";
+    d.callbacks = &base_cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+
+    d.name = "AyTextDer";
+    d.base = "AyTextBase";
+    d.callbacks = &der_cb;
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    d.state_size = sizeof(AyDoc_);
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, id, &n));
+    LNV_CHECK_EQ_U64(g_ay_doc.asked, 0u);
+    LNV_CHECK_EQ_U64(g_ay_doc.early, 0u);
+
+    /* After init completes, all three text semantic callbacks are invoked normally. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+    pk_step(&f);
+    sid = lnv_semantic_id_node(n);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(f.ui, sid, 0u, 0u, &s, &e));
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, sid, 0u, 0u, &r, 1u, &total));
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, sid, lnv_vec2(10.0f, 10.0f), &off));
+    LNV_CHECK_EQ_U64(g_ay_doc.asked, 3u);
+    LNV_CHECK_EQ_U64(g_ay_doc.early, 0u);
+    pk_close(&f);
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.changes", test_a11y_changes},
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
@@ -1237,5 +1340,6 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.row_numbers", test_a11y_row_numbers},
     {"ui.a11y.destroyed_drops_pending_events", test_a11y_destroyed_drops_pending_events},
     {"ui.a11y.hidden_subtree_focused_container", test_a11y_hidden_subtree_focused_container},
+    {"ui.a11y.text_semantics_not_before_init", test_a11y_text_semantics_not_before_init},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);
