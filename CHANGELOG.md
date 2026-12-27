@@ -181,6 +181,12 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - `lnv_platform_date_style` validates language tags with `lnv_locale_tag_ok_` (leaving outputs untouched on invalid tags) and rejects empty/missing language codes on Apple (KI-1300); POSIX `LnvCollator` returns `LNV_ERR_IO` on `strxfrm_l == (size_t)-1` without unsigned wraparound and falls back to natural order in `lnv_collator_compare` (KI-1308).
   - `fl_local_name_` skips empty OpenType `name` records so an empty `name_id = 16` does not shadow `name_id = 1` (KI-1304); `fl_region_` and Android `and_parse_bcp47_` stop scanning BCP-47 tags at singleton extension/private-use subtags (`-u-`, `-t-`, `-x-`) (KI-1305).
 
+### Layout (`T3-LAY-04`, `RFC-0044`)
+
+- Component parameters now accept dynamic `bind` (`oneway`, `twoway`, `onetime`), forwarded outer `param`, and dynamic `tr(...)` across arbitrary component layers, updating properties, expressions, `when`, `tr` arguments, and inline `style` blocks (including bracketed state sub-rules such as `[":hover"]`) reactively while preserving zero extra allocations when all parameters are constant.
+- Hot reload patches `COMPONENT_REF` chains in place when widget class, `when` absence, and component chain depth match, preserving widget state (`TextField`, `ScrollView`, focus); `sema` emits warning `LNVL6007` when a `twoway` argument has no write-back target and `.lnvlb` decoding rejects non-static `twoway` component parameter bindings.
+- Fixed `when = param "x"` always evaluating truthy regardless of the parameter value (`KI-1324`), and reused keyed `Repeat` rows in place when their index changes while retargeting all 7 binding kinds with atomic OOM rollback / per-row rebuild fallback (`KI-1325`).
+
 ### Core
 
 - Settings store: exporting a layer to a path other than its bound path always merges into the destination file even when `LNV_SETTINGS_SAVE_REPLACE` is set (KI-1202); non-regular files (pipes, FIFOs, devices) are opened non-blocking and rejected with `LNV_ERR_IO` without renaming or modifying them (KI-1204); streaming version probing stops at `LNV_SETTINGS_MAX_JSON_BYTES`, guards nesting depth against overflow (KI-1205), and accepts only JSON integers with optional decimals while treating exponents and malformed version tokens as unclear (KI-1213); re-entrant layer loads inside migration callbacks preserve outer migration rules across nested loads (KI-1210); `lnv_settings_set_string_array` validates the key, owner thread, and `destroy_pending` before allocating (KI-1211).

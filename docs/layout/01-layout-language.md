@@ -147,10 +147,39 @@ Lua 关键字（`and break do else elseif end false for function goto if in loca
 | 节点 | 作用 |
 |---|---|
 | `Repeat` | `items = bind …`、`key = "字段名"`（稳定键，热重载与 diff 用）、唯一子节点为模板。适合 < 1000 项；更大列表 Layout 编译器提示改用 `ListView` |
-| `Component` | 定义可复用组件：`name`、`params = { title = "String", count = "Int" }`、唯一子节点为模板 |
+| `Component` | 定义可复用组件：`name`、`params = { title = "String", count = "Int32" }`、唯一子节点为模板；调用处传参支持常量、单向/双向/一次性 `bind`、外层 `param` 与 `tr(...)`（RFC-0044） |
 | `StyleSheet` | `rules = { ["Button.primary:hover"] = { background = theme "color.accentHover" } }` |
 | `Theme` | `name`、`base`、`tokens = { ["color.accent"] = "#7C3AED", ["radius.sm"] = 6 }` |
-| `when = …` | 任意节点的结构性条件：为假时节点及其子树不实例化（区别于 `visibility = "hidden"`，它只是看不见，还占着位置） |
+| `when = …` | 任意节点的结构性条件：支持布尔常量、`bind "..."` 或 `param "x"`（按参数真假判断，缺省/无值时为假）；为假时节点及其子树不实例化（区别于 `visibility = "hidden"`，它只是看不见，还占着位置） |
+
+#### 组件参数绑定（RFC-0044）
+
+调用组件时，参数不仅能传常量，也能传 `bind`（单向、`twoway`、`onetime`）、外层 `param "x"` 或带绑定的 `tr(...)`，模板里所有可写 `param "x"` 或 `bind "... param.x ..."` 的位置（控件属性、表达式、条件 `when`、`tr` 实参、内联 `style = style { ...; [":hover"] = { ... }; }`、再传给子组件）都会随模型自动更新：
+
+```lua
+--! lnvl 1
+{ Library;
+  { Component; name = "FormField";
+    params = { label = "String", value = "String", error = { type = "String", default = "" } };
+    { Column;
+      { Text; text = param "label"; };
+      { TextField; text = param "value"; };
+      { Text; when = bind "param.error ~= ''"; text = param "error"; };
+    };
+  };
+}
+
+-- 调用处：
+{ FormField;
+  label = "Email";
+  value = bind { "form.email", mode = "twoway" };
+  error = bind "form.emailError";
+}
+```
+
+- **取值顺序（RFC-0044 §2.2）**：依次尝试 ① 模型绑定求值（在参数边界按声明类型转换）→ ② 调用处绑定的 `fallback`（在调用处作用域求值）→ ③ 参数声明的 `default` → ④ 仍无值时按缺失处理（属性保持旧值、`when` 为假、表达式里为 `null`）；求值或类型转换失败时通过 `on_eval_error` 报告参数名后再走回退。
+- **双向绑定规则（`twoway`）**：调用处传 `mode = "twoway"` 时必须是静态模型路径（不允许表达式，`.lnvlb` 加载也会校验）。模板里**直接写 `text = param "value"`**（或沿多层组件同样直接转交 `val = param "value"`）时，输入框修改会写回原模型路径；若写成 `bind "param.value"` 或传给非双向表达式/只读属性，则只单向读取不写回。组件模板内完全没有写回点却用 `twoway` 传参时，语义分析发出 `LNVL6007` 警告。
+- **`onetime` 与 `Repeat`**：`mode = "onetime"` 仅在建组件时求值一次，后续模型变化不更新，`when` 隐藏后重建时会重算，换语言时仅当当初走了 `fallback` 的 `tr(...)` 会重取；在 `Repeat` 里传 `bind "item.name"` 时始终绑定调用处那一行的 `item`/`index`，与模板内部自己的 `Repeat` 互不混淆，带 `key` 的行换序时原地复用并同步更新前缀。
 
 文件的根节点类型决定文件种类：`Window`/控件 → 界面；`Component` → 组件库（可多个，根为 `Library`）；`StyleSheet`；`Theme`。
 
