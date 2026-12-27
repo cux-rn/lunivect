@@ -427,6 +427,7 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
 
 ```lnvl
 --! lnvl 1
+-- components.lnvl
 { Library;
     { StyleSheet;
         rules = {
