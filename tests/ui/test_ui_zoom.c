@@ -2968,6 +2968,44 @@ static void test_zoom_left_drag_asks(void)
     }
 }
 
+/* A pen is held still on the map while the mouse drags something else: that is not about the map. */
+static void test_zoom_other_pointer_drags(void)
+{
+    static ZmRig_ g;
+    LnvEvent ev;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_NONE));
+    g.says.c.flags |= LNV_ZOOM_LEFT_DRAG;
+    zm_frame_(&g, ZM_FRAME);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = g.t;
+    ev.u.pointer.pointer_type = LNV_POINTER_PEN;
+    ev.u.pointer.pointer_id = 5u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+    ev.u.pointer.clicks = 1u;
+    ev.u.pointer.x = ev.u.pointer.y = 100.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    zm_down_(&g, LNV_BUTTON_LEFT, 500.0f, 350.0f); /* beside it */
+    zm_move_(&g, 450.0f, 350.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning && g.says.heard[LNV_UI_EVENT_DRAG_START] == 0u);
+    zm_up_(&g, LNV_BUTTON_LEFT, 450.0f, 350.0f);
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.button = LNV_BUTTON_NONE;
+    ev.u.pointer.x = 60.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(zm_state_(&g).panning && zm_state_(&g).x == 40.0); /* and the pen still can */
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.buttons = 0u;
+    LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning);
+    zm_close_(&g);
+}
+
 /* A finger that comes down on it does not wait for anything: that would keep the mouse from moving it from then on. */
 static void test_zoom_finger_then_mouse(void)
 {
@@ -3454,6 +3492,7 @@ static void test_zoom_moved_in_a_pinch(void)
 
 LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.left_drag_asks", test_zoom_left_drag_asks},
+    {"ui.zoom.other_pointer_drags", test_zoom_other_pointer_drags},
     {"ui.zoom.finger_then_mouse", test_zoom_finger_then_mouse},
     {"ui.zoom.other_window_blurs", test_zoom_other_window_blurs},
     {"ui.zoom.list_at_its_end", test_zoom_list_at_its_end},

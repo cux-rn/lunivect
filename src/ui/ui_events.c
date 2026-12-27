@@ -18,6 +18,13 @@
 
 #define LNV_UI_LONG_PRESS_NS 500000000LL /* 500 ms (RFC-0011 §7.5) */
 
+/* For the size: these are small, and called from several places. */
+#if defined(_MSC_VER)
+#  define LNV_UIEV_NOINLINE_ __declspec(noinline)
+#else
+#  define LNV_UIEV_NOINLINE_ __attribute__((noinline))
+#endif
+
 typedef struct LnvUiSubEntry_ {
     LnvSubscription self_handle;
     LnvNode node;
@@ -905,12 +912,17 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
     }
 }
 
-void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEventData *pe)
+LNV_UIEV_NOINLINE_ void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEventData *pe)
 {
     ui->last_pointer_pos = lnv_vec2(pe->x, pe->y);
     ui->last_pointer_viewport = viewport;
     ui->pointer_inside = pe->pointer_type != LNV_POINTER_TOUCH;
     ui->has_last_pointer_pos = ui->cursor_stale = true;
+}
+
+static LNV_UIEV_NOINLINE_ void lnv_uiev_pointer_left_(LnvUi *ui, LnvViewportId viewport)
+{
+    if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
 }
 
 void lnv_uiev_refresh_cursor_(LnvUi *ui)
@@ -1618,7 +1630,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         bool vp_ime_active = false;
-        if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
+        lnv_uiev_pointer_left_(ui, viewport);
         lnv_w_menu_bar_window_blurred_(ui, viewport);   /* first: the focus may go back to a text control */
         ui->ime_session_gen++;
         ui->focus_edit_version++;
@@ -1690,7 +1702,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         break;
     }
     case LNV_EVENT_WINDOW_POINTER_LEAVE:
-        if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
+        lnv_uiev_pointer_left_(ui, viewport);
         ui->tooltip_suppressed_node.id = 0u;
         ui->tooltip_suppressed_sub = 0u;
         if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
@@ -1722,13 +1734,11 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                 float thresh = lnv_uiev_drag_threshold_(ui, tr->pointer_type);
                 if (!tr->dragging && dist > thresh) {
                     LnvDragEventArgs da;
-                    LnvNode last = {0u};
-                    bool kept;
+                    uint32_t zoom = 0u;
                     if (ui->drag != NULL && tr->pointer_type != LNV_POINTER_TOUCH) { /* a finger rests first (RFC-0040 §8.1) */
                         if (ui->drag->hooks->prepare(ui, tr, ev->timestamp_ns)) break;
                         target = tr->capture_node;
                     }
-                    if (ui->zoom != NULL) last = ui->zoom->hooks->waits(ui, tr);
                     tr->dragging = true;
                     tr->long_press_deadline_ns = INT64_MAX;
                     da.start = tr->down_pos;
@@ -1736,9 +1746,12 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                     da.delta = lnv_vec2(dx, dy);
                     da.pointer_type = tr->pointer_type;
                     da.pointer_id = tr->pointer_id;
-                    kept = lnv_uiev_dispatch_up_to_(ui, target, last, LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE,
-                                                    ev->timestamp_ns, true, pt, ev, &da);
-                    if (last.id != 0u && ui->zoom->hooks->take_over(ui, kept, ev, &da)) break;
+                    if (ui->zoom != NULL) zoom = ui->zoom->hooks->drag(ui, tr, ev, &da);
+                    if (zoom == 2u) break;
+                    if (zoom == 0u) {
+                        (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE,
+                                                          ev->timestamp_ns, true, pt, ev, &da);
+                    }
                 } else if (tr->dragging) {
                     LnvDragEventArgs da;
                     da.start = tr->down_pos;

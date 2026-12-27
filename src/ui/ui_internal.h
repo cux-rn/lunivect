@@ -726,10 +726,9 @@ typedef struct LnvUiZoomHooks_ {
     bool (*event)(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
     /* A button has been pressed over `hit`. true: to move the content, and nobody else hears of it. */
     bool (*press)(LnvUi *ui, LnvViewportId viewport, LnvNode hit, const LnvEvent *ev);
-    /* `tr` has gone too far for a click. What moves with it if nobody up to there wants to drag something (LNV_ZOOM_LEFT_DRAG); id 0:
-     * nothing. They have been asked with LNV_UI_EVENT_DRAG_START and `da`, `kept`: one of them does. true: it moves now. */
-    LnvNode (*waits)(const LnvUi *ui, const struct LnvUiPointerTrack_ *tr);
-    bool (*take_over)(LnvUi *ui, bool kept, const LnvEvent *ev, const LnvDragEventArgs *da);
+    /* `tr` has gone too far for a click. 0: nothing waits for that here. Else those below the pointer, up to what moves with it
+     * (LNV_ZOOM_LEFT_DRAG), have been asked with LNV_UI_EVENT_DRAG_START and `da`; 1: one of them wants it, 2: the content moves now. */
+    uint32_t (*drag)(LnvUi *ui, struct LnvUiPointerTrack_ *tr, const LnvEvent *ev, const LnvDragEventArgs *da);
     void (*step)(LnvUi *ui);                             /* after the motions of ui_scroll.c; runs handlers */
     void (*check)(LnvUi *ui);                            /* the styles are done: what is moved may be disabled by now */
     bool (*needs_frame)(const LnvUi *ui);
