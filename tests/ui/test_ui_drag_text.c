@@ -3626,10 +3626,15 @@ static void test_out_of_a_combo_box_with_items(void)
             td_type(&f, "N");
         }
         if (typed && down) td_key(&f, LNV_KEY_DOWN, 0u);
-        td_select(&field, 4u, 8u);
-        td_drag(&field, 5u, &f.b, 0u);
+        if (typed && !edits) { /* what has been typed can be dragged as well, and is only then taken back */
+            td_select(&field, 13u, 14u);
+            td_drag(&field, 13u, &f.b, 0u);
+        } else {
+            td_select(&field, 4u, 8u);
+            td_drag(&field, 5u, &f.b, 0u);
+        }
         td_step(&f, 16);
-        td_text_is(&f.b, "two ", __LINE__);
+        td_text_is(&f.b, typed && !edits ? "N" : "two ", __LINE__);
         td_text_is(&field, stays, __LINE__);
         LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(combo), &info));
         LNV_CHECK((info.base.states & LNV_SEM_STATE_EXPANDED) == 0u);
