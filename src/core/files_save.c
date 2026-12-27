@@ -298,6 +298,28 @@ static void files_discard_(HANDLE h)
     (void)CloseHandle(h);
 }
 
+/* Directory symlinks and junctions also carry FILE_ATTRIBUTE_DIRECTORY; distinguish them from real folders. */
+static bool files_is_real_folder_(const wchar_t *target, DWORD attributes)
+{
+    HANDLE h;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    bool link = false;
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) return false;
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u) return true;
+    h = CreateFileW(target, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        return err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND;
+    }
+    tag.ReparseTag = 0u;
+    if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, (DWORD)sizeof(tag))) {
+        link = (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && IsReparseTagNameSurrogate(tag.ReparseTag);
+    }
+    (void)CloseHandle(h);
+    return !link;
+}
+
 LnvResult lnv_file_save_open_(LnvFileSave_ *save, const wchar_t *target, unsigned mode)
 {
     const wchar_t *name = wcsrchr(target, L'\\');
@@ -309,7 +331,7 @@ LnvResult lnv_file_save_open_(LnvFileSave_ *save, const wchar_t *target, unsigne
     LNV_UNUSED(mode);
     /* A stream of a file ("name:stream"). A new one next to it would make the file, and could not get this name. */
     if (name != NULL && wcschr(name, L':') != NULL) return LNV_ERR_INVALID_ARGUMENT;
-    if (old != INVALID_FILE_ATTRIBUTES && (old & FILE_ATTRIBUTE_DIRECTORY) != 0u) return LNV_ERR_ALREADY_EXISTS;
+    if (files_is_real_folder_(target, old)) return LNV_ERR_ALREADY_EXISTS;
     save->flush = true;
     save->error = 0u;
     for (i = 0u; i < FILES_TRIES_ && h == INVALID_HANDLE_VALUE; ++i) {
@@ -355,7 +377,7 @@ LnvResult lnv_file_save_end_(LnvFileSave_ *save, const wchar_t *target, bool rep
         if (!replace || i == 15u || (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED)) break;
         /* Another program has it open and does not let it be deleted. Most are done soon. */
         there = GetFileAttributesW(target);
-        if (there != INVALID_FILE_ATTRIBUTES && (there & FILE_ATTRIBUTE_DIRECTORY) != 0u) error = ERROR_ALREADY_EXISTS;
+        if (files_is_real_folder_(target, there)) error = ERROR_ALREADY_EXISTS;
         if (error == ERROR_ALREADY_EXISTS || there == INVALID_FILE_ATTRIBUTES || (there & FILE_ATTRIBUTE_READONLY) != 0u) break;
         Sleep(5u);
     }

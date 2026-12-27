@@ -2160,6 +2160,89 @@ static void test_write_links(void)
     LNV_CHECK(files_folder_leave(&f));
 }
 
+/* [KI-1208] Replacing directory symlinks and junctions with LNV_FS_REPLACE (without FOLLOW_LINKS)
+ * replaces only the link itself, leaving the target folder and its contents untouched; real folders
+ * (including non-link reparse folders on Windows) still return LNV_ERR_ALREADY_EXISTS. */
+static void test_write_replace_dir_links(void)
+{
+    static const char k_doc[] = "keep every byte intact!";
+    static const char k_inner[] = "nested bytes";
+    FilesFolder f;
+    char buf[64];
+
+    LNV_REQUIRE(files_folder_enter(&f, "repdirl"));
+    LNV_REQUIRE(files_make_dir(files_in(&f, "dir")) &&
+                files_make_dir(files_in(&f, "dir/sub")) &&
+                files_write(files_in(&f, "dir/doc"), k_doc, sizeof(k_doc) - 1u) &&
+                files_write(files_in(&f, "dir/sub/inner"), k_inner, sizeof(k_inner) - 1u));
+
+    /* 1. Junction (POSIX: symlink) to dir. */
+    LNV_REQUIRE(files_junction(files_in(&f, "dir"), files_in(&f, "jun")));
+    LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "jun"), "no", 2u, 0u), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "jun"), "no", 2u, T_REPLACE | T_FOLLOW), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK(files_is_link(files_in(&f, "jun")));
+    LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "jun"), "replaced_j", 10u, T_REPLACE));
+    LNV_CHECK(!files_is_link(files_in(&f, "jun")) && files_has(files_in(&f, "jun"), "replaced_j"));
+    LNV_CHECK_EQ_INT(files_count(files_in(&f, "dir")), 2);
+    LNV_CHECK_EQ_INT((int)files_read(files_in(&f, "dir/doc"), buf, sizeof(buf)), (int)(sizeof(k_doc) - 1u));
+    LNV_CHECK(memcmp(buf, k_doc, sizeof(k_doc) - 1u) == 0);
+    LNV_CHECK_EQ_INT((int)files_read(files_in(&f, "dir/sub/inner"), buf, sizeof(buf)), (int)(sizeof(k_inner) - 1u));
+    LNV_CHECK(memcmp(buf, k_inner, sizeof(k_inner) - 1u) == 0);
+
+    /* 2. Directory symbolic link to dir. */
+    if (files_symlink("dir", files_in(&f, "sym_dir"), true)) {
+        LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "sym_dir"), "no", 2u, 0u), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "sym_dir"), "no", 2u, T_REPLACE | T_FOLLOW), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_is_link(files_in(&f, "sym_dir")));
+        LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "sym_dir"), "replaced_s", 10u, T_REPLACE));
+        LNV_CHECK(!files_is_link(files_in(&f, "sym_dir")) && files_has(files_in(&f, "sym_dir"), "replaced_s"));
+        LNV_CHECK_EQ_INT(files_count(files_in(&f, "dir")), 2);
+        LNV_CHECK_EQ_INT((int)files_read(files_in(&f, "dir/doc"), buf, sizeof(buf)), (int)(sizeof(k_doc) - 1u));
+        LNV_CHECK(memcmp(buf, k_doc, sizeof(k_doc) - 1u) == 0);
+        LNV_CHECK_EQ_INT((int)files_read(files_in(&f, "dir/sub/inner"), buf, sizeof(buf)), (int)(sizeof(k_inner) - 1u));
+        LNV_CHECK(memcmp(buf, k_inner, sizeof(k_inner) - 1u) == 0);
+    }
+
+    /* 3. Dangling junction. */
+    LNV_REQUIRE(files_make_dir(files_in(&f, "gone")) &&
+                files_junction(files_in(&f, "gone"), files_in(&f, "jun_gone")) &&
+                files_remove(files_in(&f, "gone")));
+    LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "jun_gone"), "replaced_d", 10u, T_REPLACE));
+    LNV_CHECK(!files_is_link(files_in(&f, "jun_gone")) && files_has(files_in(&f, "jun_gone"), "replaced_d"));
+    LNV_CHECK(!files_exists(files_in(&f, "gone")));
+
+    /* 4. Real folder still fails with LNV_ERR_ALREADY_EXISTS. */
+    LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "dir"), "nope", 4u, T_REPLACE), LNV_ERR_ALREADY_EXISTS);
+    LNV_CHECK_EQ_INT(files_count(files_in(&f, "dir")), 2);
+    LNV_CHECK_EQ_INT((int)files_read(files_in(&f, "dir/doc"), buf, sizeof(buf)), (int)(sizeof(k_doc) - 1u));
+    LNV_CHECK(memcmp(buf, k_doc, sizeof(k_doc) - 1u) == 0);
+
+#if defined(_WIN32)
+    /* 5. Real folder with a non-link reparse tag (e.g. cloud folder) is still a real folder. */
+    LNV_REQUIRE(files_make_dir(files_in(&f, "marked")) && files_put(files_in(&f, "marked/keep"), "k"));
+    if (files_mark(files_in(&f, "marked"), true)) {
+        LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "marked"), "nope", 4u, T_REPLACE), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_mark(files_in(&f, "marked"), false) && files_has(files_in(&f, "marked/keep"), "k"));
+    }
+
+    /* 6. Retry branch in lnv_file_save_end_: transient sharing violation on junction retries and succeeds. */
+    LNV_REQUIRE(files_junction(files_in(&f, "dir"), files_in(&f, "jun_retry")));
+    files_faults_reset(0, 0u);
+    files_faults.fail_name = "rename";
+    files_faults.fail_nth = 1;
+    files_faults.fail_error = ERROR_SHARING_VIOLATION;
+    LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "jun_retry"), "retried", 7u, T_REPLACE));
+    LNV_CHECK_EQ_INT(files_faults.slept, 1);
+    LNV_CHECK_EQ_INT(files_faults.open, 0);
+    LNV_CHECK(!files_is_link(files_in(&f, "jun_retry")) && files_has(files_in(&f, "jun_retry"), "retried"));
+    LNV_CHECK_EQ_INT((int)files_read(files_in(&f, "dir/doc"), buf, sizeof(buf)), (int)(sizeof(k_doc) - 1u));
+    LNV_CHECK(memcmp(buf, k_doc, sizeof(k_doc) - 1u) == 0);
+    files_faults_reset(0, 0u);
+#endif
+
+    LNV_CHECK(files_folder_leave(&f));
+}
+
 #if defined(_WIN32)
 static LnvResult fo_resolve(const char *link, char *out)
 {
@@ -2962,6 +3045,7 @@ LNV_TEST_SUITE(files_ops) = {
 #endif
     {"files_ops.write_race", test_write_race},
     {"files_ops.write_links", test_write_links},
+    {"files_ops.write_replace_dir_links", test_write_replace_dir_links},
 #if defined(_WIN32)
     {"files_ops.link_forms", test_link_forms},
 #endif
