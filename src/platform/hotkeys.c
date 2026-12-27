@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_MACOS)) && defined(LNV_PLATFORM_HAS_SDL3)
+#  include <SDL3/SDL.h>
+#endif
+
 typedef struct LnvHotkeyEntry_ {
     uint32_t id;
     LnvKey key;
@@ -186,7 +190,7 @@ static void lnv_hotkeys_replace_(LnvPlatform *p, LnvHotkeyEntry_ *next, uint32_t
         for (k = 0u; k < count; ++k) {
             if (next[k].key != old->key || next[k].mods != old->mods) continue;
             same_id = next[k].id == old->id;
-            if (old->serial != 0u) {                     /* goes on without a gap */
+            if (same_id && old->serial != 0u) {          /* goes on without a gap; a changed id gets a fresh serial */
                 next[k].serial = old->serial;
                 next[k].code = old->code;
                 next[k].result = LNV_OK;
@@ -258,6 +262,20 @@ static void lnv_hotkeys_close_(LnvPlatform *p)
     p->hotkeys = NULL;
 }
 
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_MACOS)) && defined(LNV_PLATFORM_HAS_SDL3)
+/* The scancode of the key that LnvKeyEventData calls `key` with the layout of now, else of one that types it with Shift; 0: none. */
+uint32_t lnv_hotkeys_sdl_scancode_(LnvKey key)
+{
+    SDL_Keymod mods = SDL_KMOD_NONE;
+    uint32_t sc;
+    for (sc = LNV_SCANCODE_A; sc <= 100u; ++sc) {
+        if (SDL_GetKeyFromScancode((SDL_Scancode)sc, SDL_KMOD_NONE, true) == (SDL_Keycode)key) return sc;
+    }
+    sc = (uint32_t)SDL_GetScancodeFromKey((SDL_Keycode)key, &mods);   /* for a character that is not there, its place on a US keyboard */
+    return SDL_GetKeyFromScancode((SDL_Scancode)sc, mods, false) == (SDL_Keycode)key ? sc : 0u;
+}
+#endif
+
 /* In a Wayland session the desktop would have to be asked, through its portal. SDL may run on XWayland there, but keys that
  * are grabbed there never come while a Wayland window has the focus, so that is no way out. */
 #if defined(LNV_PLATFORM_LINUX) && defined(LNV_PLATFORM_HAS_SDL3)
@@ -284,6 +302,12 @@ static LnvResult lnv_hotkeys_open_system_(LnvPlatform *p, const char *fn, const 
 #  elif defined(LNV_PLATFORM_MACOS)
         return lnv_macos_hotkeys_open_(p, out_system, out_state);
 #  elif defined(LNV_PLATFORM_LINUX)
+        {
+            const char *const driver = SDL_GetCurrentVideoDriver();
+            if (driver == NULL || (strcmp(driver, "x11") != 0 && strcmp(driver, "wayland") != 0)) {
+                return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "%s: SDL has no desktop display (driver \"%s\")", fn, driver != NULL ? driver : "");
+            }
+        }
         if (lnv_hotkeys_wayland_session_()) {
             static const LnvHotkeySystem_ none = {NULL, NULL, NULL, NULL, lnv_hotkeys_none_close_};
             LNV_LOG_WARNF(p->ctx, "platform", "%s: global hotkeys are not supported in a Wayland session yet", fn);

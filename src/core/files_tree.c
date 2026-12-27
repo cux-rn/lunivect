@@ -157,6 +157,18 @@ static uint32_t files_tree_delete_in_(FilesTree_ *t, const FILE_FULL_DIR_INFO *e
                                       DELETE | (folder ? FILE_LIST_DIRECTORY : 0u), &h);
     if (error != 0u) return error;
     error = files_tree_delete_open_(t, h);
+    if (error == ERROR_DIR_NOT_EMPTY && !folder) {
+        /* Enumerated as a file, but replaced by a non-empty folder; reopen with list access and
+         * re-try deletion so we never enter a file or link that took the name meanwhile. */
+        HANDLE list_h = NULL;
+        error = files_tree_open_(t, t->levels[t->depth - 1u]->handle, e->FileName, e->FileNameLength / sizeof(wchar_t),
+                                 DELETE | FILE_LIST_DIRECTORY, &list_h);
+        if (error == 0u) {
+            (void)CloseHandle(h);
+            h = list_h;
+            error = files_tree_delete_open_(t, h);
+        }
+    }
     if (error == ERROR_DIR_NOT_EMPTY) error = t->depth < LNV_FS_MAX_TREE_DEPTH ? files_tree_enter_(t, h) : ERROR_FILENAME_EXCED_RANGE;
     if (error != FILES_ENTERED_) (void)CloseHandle(h);
     return error;

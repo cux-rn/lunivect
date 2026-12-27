@@ -441,7 +441,7 @@ static uint32_t lnv_rt_peek_stream_f32_(LnvAudioStreamRt_ *s, float *dst_f32, ui
 {
     uint64_t rp = lnv_atomic_load_u64(&s->read_pos, LNV_ORDER_RELAXED);
     uint64_t wp = lnv_atomic_load_u64(&s->write_pos, LNV_ORDER_ACQUIRE);
-    uint64_t eos_pos = lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE);
+    uint64_t eos_pos = s->rt_eos_pos;
     uint64_t limit = wp;
     uint64_t avail;
     uint32_t take;
@@ -577,6 +577,7 @@ static void lnv_rt_render_bitperfect_chunk_(LnvAudioOutput *output,
         uint64_t rp = lnv_atomic_load_u64(&s->read_pos, LNV_ORDER_RELAXED);
         uint64_t wp = lnv_atomic_load_u64(&s->write_pos, LNV_ORDER_ACQUIRE);
         uint64_t eos_pos = lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE);
+        s->rt_eos_pos = eos_pos;
         uint64_t limit = (eos_pos != UINT64_MAX && eos_pos < wp) ? eos_pos : wp;
         uint64_t avail = (limit > rp) ? (limit - rp) : 0u;
         uint32_t take = avail < (uint64_t)chunk_frames ? (uint32_t)avail : chunk_frames;
@@ -881,7 +882,7 @@ static uint32_t lnv_rt_frames_until_(const LnvAudioStreamRt_ *s, uint64_t need, 
 static uint32_t lnv_rt_follow_at_(const LnvAudioStreamRt_ *s, uint64_t frame, uint32_t device_rate, double held,
                                   float tempo, uint64_t *out_need)
 {
-    uint64_t eos = lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE);
+    uint64_t eos = s->rt_eos_pos;
     if (eos < frame) frame = eos;
     *out_need = UINT64_MAX;
     if (frame == UINT64_MAX) return UINT32_MAX;
@@ -941,6 +942,9 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
     float pan_l = 1.0f;
     float pan_r = 1.0f;
 
+    /* Snapshot eos_write_pos once per block so follow_at and pull share one consistent EOS view (KI-1246). */
+    s->rt_eos_pos = lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE);
+
     if (active || s->rt_follow_prev != 0u) held_frames = lnv_rt_stream_held_(snap, index, &stretch_dsp, &tempo);
 
     if (s->rt_follow_prev != 0u) {
@@ -998,8 +1002,7 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
     }
     full = frames;
 
-    if (lnv_atomic_load_u64(&s->eos_write_pos, LNV_ORDER_ACQUIRE) != UINT64_MAX
-        && s->rt_state == LNV_AUDIO_STREAM_PLAYING) {
+    if (s->rt_eos_pos != UINT64_MAX && s->rt_state == LNV_AUDIO_STREAM_PLAYING) {
         s->rt_state = LNV_AUDIO_STREAM_DRAINING;
     }
 
@@ -1016,6 +1019,10 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         }
     }
     if (fade_end < frames) frames = fade_end;
+
+    if (output->offline_after_follow_at_hook != NULL) {
+        output->offline_after_follow_at_hook(output, s->handle_id, output->offline_hook_user);
+    }
 
     /* `next_at` supposes that the ring has the content up to there. If it runs dry before, `next` has to wait, at most
      * until this stream has faded out, and this one goes on to the end of the block: its ramps, its fade in and its DSPs

@@ -128,10 +128,21 @@ static int faulty_unlink_(const char *path)
 /* As if everything below `volume` were on another one, and as if the folders of a trash belonged to somebody else. */
 static int faulty_look_(const char *path, struct stat *st, bool follows)
 {
+    const size_t n = strlen(path);
+    const bool is_shared = n >= 7u && strcmp(path + n - 7u, "/.Trash") == 0;
     if (faulty_now_(follows ? "stat" : "lstat")) return -1;
     if ((follows ? stat(path, st) : lstat(path, st)) != 0) return -1;
-    if (trash_faults.volume != NULL && faulty_is_below_(path, trash_faults.volume)) st->st_dev += 1000u;
+    if (trash_faults.volume != NULL) {
+        char resolved[4400];
+        const char *const target = follows && realpath(path, resolved) != NULL ? resolved : path;
+        if (faulty_is_below_(target, trash_faults.volume)) {
+            st->st_dev += 1000u;
+            if (trash_faults.no_modes) st->st_mode |= 0777u;
+        }
+    }
     if (trash_faults.others && strstr(path, "/.Trash") != NULL) st->st_uid += 1u;
+    if (trash_faults.shared_other && is_shared) st->st_uid = getuid() == 0u ? 1u : getuid() + 1u;
+    if (trash_faults.shared_root && is_shared) st->st_uid = 0u;
     return 0;
 }
 
@@ -159,6 +170,10 @@ static int faulty_rename_new_(const char *from, const char *to)
     guard_(to, "rename, to");
     if (faulty_now_("rename")) return errno;
     if (trash_faults.volume != NULL && faulty_is_below_(from, trash_faults.volume) != faulty_is_below_(to, trash_faults.volume)) return EXDEV;
+    if (trash_faults.rename_moved) {
+        const int r = lnv_os_rename_new_(from, to);
+        return r == 0 ? EIO : r;
+    }
     return lnv_os_rename_new_(from, to);
 }
 
@@ -254,6 +269,13 @@ static LSTATUS faulty_setting_(HKEY root, const wchar_t *key, const wchar_t *nam
     return RegGetValueW(root, key, name, flags, type, data, size);
 }
 
+static UINT faulty_drive_type_(const wchar_t *root)
+{
+    if (root != NULL) (void)wcsncpy_s(trash_faults.drive_root, LNV_ARRAY_COUNT(trash_faults.drive_root), root, _TRUNCATE);
+    if (trash_faults.removable) return DRIVE_REMOVABLE;
+    return GetDriveTypeW(root);
+}
+
 static LnvResult faulty_stat_(const char *path, LnvFsFlags flags, LnvFileInfo *info)
 {
     return faulty_now_("lnv_fs_stat") ? LNV_ERR_IO : lnv_fs_stat(path, flags, info);
@@ -270,6 +292,7 @@ static LnvResult faulty_thread_(const LnvAllocator *allocator, LnvThreadFn fn, v
 #define CoInitializeEx(reserved, flags) faulty_init_(reserved, flags)
 #define CreateFileW(path, access, share, security, how, flags, like) faulty_open_folder_(path, access, share, security, how, flags, like)
 #define GetFinalPathNameByHandleW(file, path, cap, flags) faulty_final_(file, path, cap, flags)
+#define GetDriveTypeW(root) faulty_drive_type_(root)
 #define RegGetValueW(root, key, name, flags, type, data, size) faulty_setting_(root, key, name, flags, type, data, size)
 #define lnv_fs_stat(path, flags, info) faulty_stat_(path, flags, info)
 #define lnv_thread_create(allocator, fn, user, name, out) faulty_thread_(allocator, fn, user, name, out)

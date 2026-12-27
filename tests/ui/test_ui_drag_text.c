@@ -4871,6 +4871,89 @@ static void test_over_while_a_list_takes_in(void)
     td_close(&g);
 }
 
+typedef struct TdMismatchCtx {
+    LnvStore *a_store;
+    bool armed;
+} TdMismatchCtx;
+
+static void td_mismatch_on_b_change(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TdMismatchCtx *m = (TdMismatchCtx *)user;
+    LnvValue v;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (!m->armed) return;
+    m->armed = false;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "XabYZZ"; /* length 4 + 2 == put_size + put_len with "ab" at offset 1, but not the original doc */
+    v.u.str.len = 6u;
+    LNV_CHECK_OK(lnv_store_set(m->a_store, "doc", &v));
+}
+
+/* KI-1217: two TextFields bound to the same multiline model dragging a selection containing '\n' into itself must delete
+ * put_len (not text_len) so '\n' is preserved, and report copy if the text after deletion does not match the original. */
+static void test_same_document_multiline_inside(void)
+{
+    static const struct {
+        const char *text;
+        uint32_t lo, hi, at;
+    } cases[] = {
+        { "a\nbx", 0u, 3u, 1u },
+        { "ab\ncdx", 0u, 5u, 1u },
+        { "ab\ncdx", 0u, 5u, 2u },
+        { "a\n\nbx", 0u, 4u, 1u },
+        { "a\r\nbx", 0u, 4u, 1u },
+    };
+    size_t k;
+    for (k = 0u; k < sizeof(cases) / sizeof(cases[0]); ++k) {
+        TdUi f;
+        TdDoc d;
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&d, cases[k].text, NULL);
+        td_doc_bind(&d, &f, f.a.node);
+        td_doc_bind(&d, &f, f.b.node);
+        td_step(&f, 16);
+        td_select(&f.a, cases[k].lo, cases[k].hi);
+        f.len = 0u;
+        td_drag(&f.a, cases[k].lo, &f.b, cases[k].at);
+        td_step(&f, 16);
+        td_text_is(&f.a, cases[k].text, __LINE__);
+        td_text_is(&f.b, cases[k].text, __LINE__);
+        td_doc_is(&d, cases[k].text, __LINE__);
+        LNV_CHECK(td_told(&f, &f.a, "move"));
+        td_close(&f);
+        td_doc_close(&d);
+    }
+    /* When after deleting put_len the text does not match the original, treat as not moved (copy) and restore source. */
+    {
+        TdUi f;
+        TdDoc da, db;
+        TdMismatchCtx m;
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&da, "a\nbx", NULL);
+        td_doc_open(&db, "a\nbx", NULL);
+        td_doc_bind(&da, &f, f.a.node);
+        td_doc_bind(&db, &f, f.b.node);
+        td_step(&f, 16);
+        memset(&m, 0, sizeof(m));
+        m.a_store = da.store;
+        m.armed = true;
+        LNV_CHECK_OK(lnv_node_on(f.ui, f.b.node, LNV_UI_EVENT_CHANGE, 0u, td_mismatch_on_b_change, &m, NULL));
+        td_select(&f.a, 0u, 3u);
+        f.len = 0u;
+        td_drag(&f.a, 0u, &f.b, 1u);
+        td_step(&f, 16);
+        LNV_CHECK(!m.armed);
+        td_text_is(&f.a, "XabYZZ", __LINE__);
+        td_doc_is(&da, "XabYZZ", __LINE__);
+        LNV_CHECK(td_told(&f, &f.a, "copy"));
+        td_close(&f);
+        td_doc_close(&da);
+        td_doc_close(&db);
+    }
+}
+
 /* ==== Suite =================================================================================== */
 
 LNV_TEST_SUITE(ui_drag_text) = {
@@ -4881,6 +4964,7 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.into_a_row_of_the_same_document", test_into_a_row_of_the_same_document},
     {"ui.text_drag.over_while_a_list_takes_in", test_over_while_a_list_takes_in},
     {"ui.text_drag.same_document", test_same_document},
+    {"ui.text_drag.same_document_multiline_inside", test_same_document_multiline_inside},
     {"ui.text_drag.same_document_random", test_same_document_random},
     {"ui.text_drag.same_document_in_windows", test_same_document_in_windows},
     {"ui.text_drag.same_document_in_combo_box", test_same_document_in_combo_box},

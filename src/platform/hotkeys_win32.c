@@ -15,6 +15,10 @@
 #endif
 #include <windows.h>
 
+#include <SDL3/SDL.h>
+
+#include <string.h>
+
 /* The virtual key: for a character the one that types it with the layout of now, with Shift or not. */
 uint32_t lnv_win32_hotkey_code_(LnvKey key)
 {
@@ -101,7 +105,12 @@ static void lnv_win32_hotkeys_close_(void *state)
 LnvResult lnv_win32_hotkeys_open_(LnvPlatform *p, const LnvHotkeySystem_ **out_system, void **out_state)
 {
     static const LnvHotkeySystem_ system = {lnv_win32_hotkeys_code_, lnv_win32_hotkeys_add_, lnv_win32_hotkeys_remove_, NULL, lnv_win32_hotkeys_close_};
-    LnvWin32Hotkeys_ *const h = (LnvWin32Hotkeys_ *)lnv_alloc(p->allocator, sizeof(*h), sizeof(void *));
+    const char *const driver = SDL_GetCurrentVideoDriver();
+    LnvWin32Hotkeys_ *h;
+    if (driver == NULL || strcmp(driver, "windows") != 0) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_hotkeys_set: SDL has no Windows display (driver \"%s\")", driver != NULL ? driver : "");
+    }
+    h = (LnvWin32Hotkeys_ *)lnv_alloc(p->allocator, sizeof(*h), sizeof(void *));
     if (h == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_hotkeys_set: out of memory");
     h->p = p;
     /* A class that Windows has already; SDL takes the messages of every window of this thread. */

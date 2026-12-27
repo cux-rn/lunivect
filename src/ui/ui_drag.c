@@ -18,15 +18,13 @@ int64_t lnv_uidrag_now_(const LnvUi *ui) { return ui->has_frame ? ui->frame.time
 
 /* ==== The content ============================================================================ */
 
-bool lnv_uidrag_type_ok_(const char *type, bool mime)
+static bool lnv_uidrag_type_ok_(const char *type)
 {
     uint32_t i;
-    bool slash = false;
     for (i = 0u; type[i] != '\0'; ++i) {
         if (i >= LNV_TRANSFER_MAX_TYPE_LEN || type[i] < 0x20 || type[i] > 0x7E || type[i] == ',') return false;
-        if (type[i] == '/') slash = true;
     }
-    return i > 0u && type[0] != ' ' && type[i - 1u] != ' ' && (slash || !mime);
+    return i > 0u && type[0] != ' ' && type[i - 1u] != ' ';
 }
 
 static bool lnv_uidrag_add_(size_t *total, size_t count, size_t size)
@@ -50,17 +48,19 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
     const char *fn = "lnv_ui_start_drag";
     const LnvDataOffer *offer = desc->offer;
     const LnvTreeModel *tree = lnv_uidrag_tree_of_(ui, items->list);
-    const char *types[LNV_TRANSFER_MAX_TYPES + 2u];
+    const char *raw_types[LNV_TRANSFER_MAX_TYPES + 2u];
+    const char *canon_ptrs[LNV_TRANSFER_MAX_TYPES + 2u];
+    char canons[LNV_TRANSFER_MAX_TYPES + 2u][LNV_TRANSFER_MAX_TYPE_LEN + 1u];
     uint32_t type_count = 0u, i, k;
     size_t bytes = sizeof(LnvUiDragPayload_), text_len = 0u, local_len = 0u, list_len = 0u;
-    bool has_text = false;
+    bool has_text = false, need_offer_types = false;
     LnvUiDragPayload_ *p;
     LnvUiDragRanges_ *ranges = NULL;
     char *at;
     LnvResult r;
 
     if (desc->local_type != NULL && desc->local_type[0] != '\0') {
-        if (!lnv_uidrag_type_ok_(desc->local_type, false)) {
+        if (!lnv_uidrag_type_ok_(desc->local_type)) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: local_type is not a name of up to %u ASCII characters", fn,
                                 (unsigned)LNV_TRANSFER_MAX_TYPE_LEN);
         }
@@ -72,7 +72,9 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
         }
         r = lnv_transfer_encode_uri_list_(desc->files, desc->file_count, LNV_TRANSFER_MAX_BYTES, NULL, 0u, &list_len);
         if (r != LNV_OK) return lnv_ui_fail_(ui, r, "%s: files have to be absolute UTF-8 paths", fn);
-        types[type_count++] = lnv_uidrag_files_type_;
+        memcpy(canons[type_count], lnv_uidrag_files_type_, sizeof(lnv_uidrag_files_type_));
+        canon_ptrs[type_count] = canons[type_count];
+        raw_types[type_count++] = lnv_uidrag_files_type_;
     }
     if (offer != NULL) {
         if (!LNV_DESC_HAS(offer, LnvDataOffer, user) || offer->provide == NULL || offer->types == NULL || offer->type_count == 0u) {
@@ -82,11 +84,19 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
             return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "%s: more than %u types", fn, (unsigned)LNV_TRANSFER_MAX_TYPES);
         }
         for (i = 0u; i < offer->type_count; ++i) {
-            if (offer->types[i] == NULL || !lnv_uidrag_type_ok_(offer->types[i], true)) {
+            /* Share platform's canonical MIME rules so types accepted here cannot later be rejected on drag-out. */
+            if (!lnv_transfer_mime_canonicalize_(offer->types[i], canons[type_count], NULL)) {
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: types[%u] of the offer is not a MIME type", fn, (unsigned)i);
             }
-            for (k = 0u; k < type_count && strcmp(types[k], offer->types[i]) != 0; ++k) {}
-            if (k == type_count) types[type_count++] = offer->types[i];
+            for (k = 0u; k < type_count; ++k) {
+                if (strcmp(canons[k], canons[type_count]) == 0) {
+                    return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: types[%u] of the offer is a duplicate MIME type", fn,
+                                        (unsigned)i);
+                }
+            }
+            if (strcmp(offer->types[i], canons[type_count]) != 0) need_offer_types = true;
+            canon_ptrs[type_count] = canons[type_count];
+            raw_types[type_count++] = offer->types[i];
         }
     }
     if (desc->text != NULL) {
@@ -96,11 +106,13 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
         if (!lnv_utf8_validate(desc->text, text_len, NULL)) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: the text is not valid UTF-8", fn);
         }
-        if (lnv_uidrag_match_(lnv_uidrag_text_type_, sizeof(lnv_uidrag_text_type_) - 1u, types, type_count, UINT32_MAX, NULL,
+        if (lnv_uidrag_match_(lnv_uidrag_text_type_, sizeof(lnv_uidrag_text_type_) - 1u, canon_ptrs, type_count, UINT32_MAX, NULL,
                               &found)) {
             text_len = 0u; /* the offer has a text of its own */
         } else {
-            types[type_count++] = lnv_uidrag_text_type_;
+            memcpy(canons[type_count], lnv_uidrag_text_type_, sizeof(lnv_uidrag_text_type_));
+            canon_ptrs[type_count] = canons[type_count];
+            raw_types[type_count++] = lnv_uidrag_text_type_;
             has_text = true;
         }
     }
@@ -110,11 +122,14 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
 
     /* One block: the structure, then what needs the largest alignment first, and the characters at the end. */
     if (!lnv_uidrag_add_(&bytes, items->ids != NULL && tree == NULL ? items->count : 0u, sizeof(uint64_t)) ||
-        !lnv_uidrag_add_(&bytes, (size_t)type_count + desc->file_count, sizeof(char *)) ||
+        !lnv_uidrag_add_(&bytes, (size_t)type_count * (need_offer_types ? 2u : 1u) + desc->file_count, sizeof(char *)) ||
         !lnv_uidrag_add_(&bytes, text_len, 1u) || !lnv_uidrag_add_(&bytes, local_len + 1u, 1u)) {
         return lnv_ui_fail_(ui, LNV_ERR_OVERFLOW, "%s: too much content", fn);
     }
-    for (i = 0u; i < type_count; ++i) bytes += strlen(types[i]) + 1u; /* no more than 64 * 129 */
+    for (i = 0u; i < type_count; ++i) {
+        bytes += strlen(canon_ptrs[i]) + 1u; /* no more than 64 * 129 */
+        if (strcmp(raw_types[i], canon_ptrs[i]) != 0) bytes += strlen(raw_types[i]) + 1u;
+    }
     for (i = 0u; i < desc->file_count; ++i) {
         if (!lnv_uidrag_add_(&bytes, strlen(desc->files[i]) + 1u, 1u)) return LNV_ERR_OVERFLOW;
     }
@@ -152,11 +167,20 @@ LnvResult lnv_uidrag_payload_create_(LnvUi *ui, LnvNode source, const LnvDragIte
     lnv_uidrag_set_ranges_(p, ranges);
     {
         const char **names = (const char **)(void *)at;
-        const char **paths = names + type_count;
-        at += ((size_t)type_count + desc->file_count) * sizeof(char *);
-        for (i = 0u; i < type_count; ++i) names[i] = lnv_uidrag_copy_(&at, types[i], strlen(types[i]));
+        const char **offer_names = need_offer_types ? names + type_count : NULL;
+        const char **paths = (offer_names != NULL ? offer_names : names) + type_count;
+        at += ((size_t)type_count * (need_offer_types ? 2u : 1u) + desc->file_count) * sizeof(char *);
+        for (i = 0u; i < type_count; ++i) {
+            names[i] = lnv_uidrag_copy_(&at, canon_ptrs[i], strlen(canon_ptrs[i]));
+            if (offer_names != NULL) {
+                offer_names[i] = strcmp(raw_types[i], canon_ptrs[i]) == 0
+                                     ? names[i]
+                                     : lnv_uidrag_copy_(&at, raw_types[i], strlen(raw_types[i]));
+            }
+        }
         for (i = 0u; i < desc->file_count; ++i) paths[i] = lnv_uidrag_copy_(&at, desc->files[i], strlen(desc->files[i]));
         p->types = names;
+        p->offer_types = offer_names;
         p->files = p->has_files ? paths : NULL;
     }
     if (p->has_text) p->text = lnv_uidrag_copy_(&at, desc->text, text_len);
@@ -198,7 +222,7 @@ LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, Lnv
     if (type + 1u == p->type_count && p->has_text) return lnv_strbuf_append(out, lnv_str_make(p->text, p->text_len));
     LNV_ASSERT(p->offer.provide != NULL); /* every other type comes from the offer */
     if (p->ui != NULL) lnv_ui_begin_read_only_(p->ui);
-    r = p->offer.provide(p->offer.user, p->types[type], out);
+    r = p->offer.provide(p->offer.user, p->offer_types != NULL ? p->offer_types[type] : p->types[type], out);
     if (p->ui != NULL) lnv_ui_end_read_only_(p->ui);
     return r;
 }
@@ -383,11 +407,7 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
     target = d->target;
     memset(&done, 0, sizeof(done));
     e = lnv_uidrag_ask_of_(d, target);
-    if (e != NULL && lnv_uidrag_is_reorder_(ui, p, lnv_ui_get_node_(ui, target))) {
-        stays = lnv_uidrag_stays_(ui, lnv_ui_get_node_(ui, target), p, &e->place);
-    } else if (e != NULL) {
-        stays = lnv_uidrag_text_stays_(ui, p, e);
-    }
+    stays = lnv_uidrag_drop_stays_(ui, lnv_ui_get_node_(ui, target), p, e);
     if (stays) {
         /* Nothing changes: the control gets onDragLeave. */
     } else if (target.id != 0u) {
@@ -456,7 +476,8 @@ static bool lnv_uidrag_moved_(LnvUi *ui, LnvUiDrag_ *d)
     }
     d->pos = d->at;
     d->mods = d->keys;
-    if (d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u && lnv_uidrag_now_(ui) >= d->out_again_ns) {
+    if (d->head.has_pointer && d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u &&
+        lnv_uidrag_now_(ui) >= d->out_again_ns) {
         d->stage = d->inside && !d->under ? LNV_UIDRAG_INSIDE_ : LNV_UIDRAG_WANT_OUT_;
     }
     return true;
@@ -623,7 +644,10 @@ static void lnv_uidrag_step_(LnvUi *ui)
     if (d->head.has_pointer && !lnv_ui_viewport_exists_(ui, d->viewport)) lnv_uidrag_cancel_(ui, d, false);
     /* They may be there again, or a tree, which looks only when it is asked, does not know yet that they have gone. */
     if (d->rows_lost || (d->own != NULL && d->own->tree != NULL)) lnv_uidrag_take_in_(ui, NULL);
-    if (d->rows_lost) lnv_uidrag_cancel_(ui, d, true);
+    if (d->rows_lost || (d->own != NULL && !d->head.has_pointer && d->stage != LNV_UIDRAG_OUTSIDE_ &&
+                         d->stage != LNV_UIDRAG_WANT_OUT_ && d->stage != LNV_UIDRAG_DROPPING_)) {
+        lnv_uidrag_cancel_(ui, d, true);
+    }
     if (d->out_again_ns != 0 && lnv_uidrag_now_(ui) >= d->out_again_ns) {
         d->out_again_ns = 0;
         (void)lnv_uidrag_moved_(ui, d); /* if the pointer is still outside */
@@ -666,7 +690,19 @@ static void lnv_uidrag_hand_over_(LnvUi *ui, LnvUiDrag_ *d)
     if (shows && p->offer.make_files != NULL) offer.make_files = lnv_uidrag_offer_make_files_;
     offer.user = p;
     p->refs += 2u; /* one for the host, one for this function */
+    /* host.start may update, draw and call lnv_ui_drop_input before returning (Windows modal drag loop), but must not destroy ui. */
+    (void)lnv_ui_end_call_(ui, LNV_OK);
+    if (d->serial != serial) {
+        /* Reclaiming deferred destroys inside end_call_ ended this drag (e.g. a fini destroyed the source); do not start a host drag. */
+        (void)lnv_ui_begin_call_(ui);
+        p->refs--;
+        lnv_uidrag_payload_release_(p);
+        return;
+    }
+    ui->no_destroy_depth++;
     r = d->host.start(d->host.user, d->viewport, &offer, others != LNV_DRAG_ACTION_NONE ? others : LNV_DRAG_ACTION_COPY, p, &p->out_id);
+    ui->no_destroy_depth--;
+    (void)lnv_ui_begin_call_(ui);
     if (r != LNV_OK) p->refs--;
     if (d->serial != serial) { /* over already: the source is gone, or the program has cancelled it */
         if (r == LNV_OK && !p->out_cancelled && p->dropped == LNV_DRAG_ACTION_NONE && d->host.cancel != NULL) {
@@ -704,16 +740,21 @@ static void lnv_uidrag_updated_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     if (d->own == NULL && !d->over && d->owed == NULL) return;
+    if (lnv_ui_begin_call_(ui) != LNV_OK) return;
     if (d->owed != NULL) lnv_uidrag_text_back_(ui, d);
     lnv_uidrag_after_update_(ui, d);
-    lnv_ui_flush_deferred_destroys_(ui); /* what delegates and handlers have destroyed in there */
+    (void)lnv_ui_end_call_(ui, LNV_OK); /* flushes what delegates and handlers have destroyed in there */
 }
 
 static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     size_t i;
-    if ((d->own != NULL && d->rows_lost) || d->owed != NULL) return true;
+    if ((d->own != NULL && (d->rows_lost || (!d->head.has_pointer && d->stage != LNV_UIDRAG_OUTSIDE_ &&
+                                             d->stage != LNV_UIDRAG_WANT_OUT_ && d->stage != LNV_UIDRAG_DROPPING_))) ||
+        d->owed != NULL) {
+        return true;
+    }
     if (d->out_again_ns != 0 && d->out_again_ns < *io_deadline_ns) *io_deadline_ns = d->out_again_ns;
     if (!d->over) return false;
     if (d->look_again || d->scrolling || lnv_uidrag_is_gone_(ui, d)) return true;
@@ -732,7 +773,8 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 static void lnv_uidrag_node_leaving_(LnvUi *ui, LnvNode node)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
-    if (node.id == ui->root.id) return; /* the root cannot be destroyed */
+    if (node.id == ui->root.id || d->own == NULL) return; /* the root cannot be destroyed */
+    if (lnv_ui_begin_call_(ui) != LNV_OK) return;
     /* Its onDragFinish can begin again, with another pointer that is down. */
     while (d->own != NULL && lnv_uiev_is_ancestor_ext_(ui, node, d->own->source)) {
         if (d->stage >= LNV_UIDRAG_DROPPING_) {
@@ -741,16 +783,19 @@ static void lnv_uidrag_node_leaving_(LnvUi *ui, LnvNode node)
             lnv_uidrag_cancel_(ui, d, true);
         }
     }
+    (void)lnv_ui_end_call_(ui, LNV_OK);
 }
 
 static void lnv_uidrag_destroy_(LnvUi *ui)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     d->closing = true;
+    (void)lnv_ui_begin_call_(ui);
     lnv_uidrag_cancel_(ui, d, false);
     lnv_uidrag_leave_(ui, d);
     lnv_uidrag_untake_(d);
     if (d->owed != NULL) lnv_uidrag_payload_release_(d->owed);
+    (void)lnv_ui_end_call_(ui, LNV_OK);
     lnv_vec_destroy(&d->parts);
     lnv_w_text_cache_fini_(ui, &d->count_text);
     lnv_vec_destroy(&d->asks);
@@ -980,7 +1025,8 @@ LnvResult lnv_ui_start_drag(LnvUi *ui, LnvNode source, const LnvUiDragDesc *desc
     LNV_VERIFY_ARG(ui != NULL && desc != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_start_drag");
     if (r != LNV_OK) return r;
-    ui->callback_depth++;
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     return lnv_ui_end_call_(ui, lnv_uidrag_start_(ui, source, desc));
 }
 
@@ -990,12 +1036,13 @@ LnvResult lnv_ui_cancel_drag(LnvUi *ui)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_cancel_drag");
     if (r != LNV_OK) return r;
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     if (ui->drag != NULL) {
         LnvUiDrag_ *d = lnv_uidrag_get_(ui);
         if (d->own == NULL || d->own->dropped == LNV_DRAG_ACTION_NONE) lnv_uidrag_cancel_(ui, d, true);
     }
-    lnv_ui_flush_deferred_destroys_(ui);
-    return LNV_OK;
+    return lnv_ui_end_call_(ui, LNV_OK);
 }
 
 LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
@@ -1015,6 +1062,12 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         lnv_ui_flush_deferred_destroys_(ui);
         return LNV_ERR_NOT_FOUND;
     }
+    /* Reclaim lists destroyed during take_in_ (their unsubscribe callbacks run with callback_depth > 0 inside reclaim)
+     * before reading final row numbers and dispatching onDragFinish. */
+    lnv_ui_flush_deferred_destroys_(ui);
+    if (d->serial != serial) return LNV_OK;
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     a = lnv_uidrag_end_args_(d);
     a.position = end->dropped ? lnv_vec2(end->x, end->y) : lnv_vec2(NAN, NAN);
     a.result = end->result;
@@ -1030,8 +1083,7 @@ LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end)
         a.cancelled = !end->dropped && end->result == LNV_OK; /* or the system does not tell that nobody wanted it */
     }
     lnv_uidrag_finish_(ui, d, &a);
-    lnv_ui_flush_deferred_destroys_(ui);
-    return LNV_OK;
+    return lnv_ui_end_call_(ui, LNV_OK);
 }
 
 /* Which of `in->types` can be types, in `d->foreign_index`. false: a drag of another program is over the UI, and it had
@@ -1041,7 +1093,7 @@ static bool lnv_uidrag_index_types_(LnvUiDrag_ *d, const LnvDropInput *in, uint3
     bool known = d->over && d->content == NULL, same = true;
     uint32_t i, count = 0u;
     for (i = 0u; i < in->type_count && i < LNV_TRANSFER_MAX_TYPES; ++i) {
-        if (!lnv_uidrag_type_ok_(in->types[i], false)) continue;
+        if (!lnv_uidrag_type_ok_(in->types[i])) continue;
         if (known) same = same && count < d->type_count && strcmp(d->foreign[count], in->types[i]) == 0;
         d->foreign_index[count++] = (uint8_t)i;
     }
@@ -1165,9 +1217,11 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
     LnvUiDrag_ *d;
     LnvUiDragPayload_ *p;
     LnvResult r;
+    if (out != NULL) {
+        out->action = LNV_DRAG_ACTION_NONE;
+        out->type = 0u;
+    }
     LNV_VERIFY_ARG(ui != NULL && in != NULL && out != NULL);
-    out->action = LNV_DRAG_ACTION_NONE;
-    out->type = 0u;
     r = lnv_ui_check_mutable_(ui, "lnv_ui_drop_input");
     if (r != LNV_OK) return r;
     d = lnv_uidrag_get_(ui);
@@ -1179,6 +1233,8 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_drop_input: invalid input");
     }
     if (d->over && !d->system) return LNV_OK; /* the pointer drags something of our own: there cannot be two */
+    r = lnv_ui_begin_call_(ui);
+    if (r != LNV_OK) return r;
     p = (LnvUiDragPayload_ *)in->session;
     if (p != NULL && p->thread_id != lnv_thread_current_id()) p = NULL; /* only its types can be used here */
     r = in->phase == LNV_DROP_PHASE_LEAVE ? LNV_OK : lnv_uidrag_check_input_(ui, p, in);
@@ -1190,6 +1246,5 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
         r = lnv_uidrag_input_(ui, d, p, viewport, in, out);
         if (p != NULL) lnv_uidrag_payload_release_(p);
     }
-    lnv_ui_flush_deferred_destroys_(ui);
-    return r;
+    return lnv_ui_end_call_(ui, r);
 }

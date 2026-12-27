@@ -212,16 +212,17 @@ void lnv_uidrag_leave_(LnvUi *ui, LnvUiDrag_ *d)
 
 /* false: it would go into itself. */
 static bool lnv_uidrag_place_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiNode_ *n, LnvVec2 at, LnvDropPlace *out,
-                              LnvRect *out_mark)
+                              LnvRect *out_mark, bool *out_own_mark)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     const LnvUiRowsHooks_ *rows = lnv_uidrag_rows_(ui, n);
     memset(out, 0, sizeof(*out));
     *out_mark = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+    *out_own_mark = false;
     if (rows != NULL) {
         bool fits;
         lnv_ui_begin_read_only_(ui->self_mut);
-        fits = lnv_uidrag_rows_place_(ui, n, rows, d->content, at, out, out_mark);
+        fits = lnv_uidrag_rows_place_(ui, n, rows, d->content, at, out, out_mark, out_own_mark);
         lnv_ui_end_read_only_(ui->self_mut);
         return fits;
     }
@@ -454,7 +455,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         now_at.at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
         if ((i < itself && chain[i].id != d->content->source.id) ||
             !lnv_uidrag_wants_(ui, d, n, e, &now_at) ||
-            !lnv_uidrag_place_(ui, d, n, now_at.at, &now_at.place, &now_at.mark)) {
+            !lnv_uidrag_place_(ui, d, n, now_at.at, &now_at.place, &now_at.mark, &now_at.own_mark)) {
             if (e == NULL) continue;
             if (!ask) return true;
             lnv_uidrag_leave_one_(ui, d, (size_t)(e - LNV_VEC_AT(&d->asks, LnvUiDropAsk_, 0u)));
@@ -545,9 +546,19 @@ LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type)
         } else if (type[0] == '\0' && d->offered == LNV_UIDRAG_NO_TYPE_) {
             d->answer_type = d->offered;
         } else {
+            char canon[LNV_TRANSFER_MAX_TYPE_LEN + 1u];
+            const bool is_mime = lnv_transfer_mime_canonicalize_(type, canon, NULL);
+            const char *want = is_mime ? canon : type;
             uint32_t i;
             for (i = 0u; i < d->type_count && found == UINT32_MAX; ++i) {
-                if (strcmp(d->types[i], type) == 0) found = i;
+                if (strcmp(d->types[i], want) == 0) {
+                    found = i;
+                } else if (is_mime) {
+                    char offered[LNV_TRANSFER_MAX_TYPE_LEN + 1u];
+                    if (lnv_transfer_mime_canonicalize_(d->types[i], offered, NULL) && strcmp(offered, canon) == 0) {
+                        found = i;
+                    }
+                }
             }
             if (found == UINT32_MAX || (d->only != UINT32_MAX && d->only != found)) {
                 return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_drop_accept: '%s' is not on offer", type);
@@ -561,6 +572,13 @@ LnvResult lnv_ui_drop_accept(LnvUi *ui, LnvDragAction action, const char *type)
 
 /* ==== The drop =============================================================================== */
 
+bool lnv_uidrag_drop_stays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *ask)
+{
+    if (n == NULL || p == NULL || ask == NULL) return false;
+    if (lnv_uidrag_is_reorder_(ui, p, n)) return lnv_uidrag_stays_(ui, n, p, &ask->place);
+    return lnv_uidrag_text_stays_(ui, p, ask);
+}
+
 /* Code of the application has run: `ask` can still be dropped. Otherwise the target or the source has gone, another drag has begun, or
  * nobody knows the numbers of the rows. */
 static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *ask)
@@ -569,7 +587,7 @@ static bool lnv_uidrag_lands_(const LnvUi *ui, const LnvUiDrag_ *d, const LnvUiD
     if (n == NULL || d->over || ask->action == LNV_DRAG_ACTION_NONE || lnv_uidrag_is_behind_(ui, ask->node)) return false;
     if (p == NULL) return true;
     if (p->ui == NULL || (p->follows && (p->items.count == 0u || lnv_uidrag_is_behind_(p->ui, p->items.list)))) return false;
-    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place) || lnv_uidrag_text_stays_(ui, p, ask)) return false;
+    if (lnv_uidrag_is_into_itself_(ui, n, p, &ask->place) || lnv_uidrag_drop_stays_(ui, n, p, ask)) return false;
     return ask->type != LNV_UIDRAG_NO_TYPE_ || lnv_uidrag_is_reorder_(ui, p, n);
 }
 

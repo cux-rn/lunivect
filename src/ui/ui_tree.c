@@ -653,8 +653,8 @@ void lnv_ui_destroy(LnvUi *ui)
     size_t i;
     if (ui == NULL) return;
     if (lnv_ui_enter_(ui, "lnv_ui_destroy") != LNV_OK) return;
-    if (ui->callback_depth > 0u || ui->in_update || ui->in_draw || ui->in_layout_depth > 0u) {
-        LNV_ASSERT(ui->callback_depth == 0u && !ui->in_update && !ui->in_draw && ui->in_layout_depth == 0u);
+    if (ui->callback_depth > 0u || ui->in_update || ui->in_draw || ui->in_layout_depth > 0u || ui->no_destroy_depth > 0u) {
+        LNV_ASSERT(ui->callback_depth == 0u && !ui->in_update && !ui->in_draw && ui->in_layout_depth == 0u && ui->no_destroy_depth == 0u);
         (void)lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_destroy: called re-entrantly");
         return;
     }

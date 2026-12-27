@@ -366,9 +366,11 @@ static LnvResult lnv_w32_decode_utf8_(const LnvClipConv_ *conv, bool page, const
     if (page) {
         r = conv->html_decode(data, size, &sb);
     } else {
-        const uint8_t *nul = (const uint8_t *)memchr(data, 0, size);
-        const size_t len = nul != NULL ? (size_t)(nul - data) : size;
-        r = len > LNV_TRANSFER_MAX_BYTES ? LNV_ERR_LIMIT_EXCEEDED : len == 0u ? LNV_OK : lnv_utf8_sanitize((const char *)data, len, &sb);
+        const size_t scan = size > LNV_TRANSFER_MAX_BYTES ? LNV_TRANSFER_MAX_BYTES + 1u : size;
+        const uint8_t *nul = (const uint8_t *)memchr(data, 0, scan);
+        const size_t len = nul != NULL ? (size_t)(nul - data) : scan;
+        if (!lnv_transfer_utf8_sanitized_fits_(data, len, LNV_TRANSFER_MAX_BYTES, NULL)) r = LNV_ERR_LIMIT_EXCEEDED;
+        else r = len == 0u ? LNV_OK : lnv_utf8_sanitize((const char *)data, len, &sb);
         if (r == LNV_OK && sb.len > LNV_TRANSFER_MAX_BYTES) r = LNV_ERR_LIMIT_EXCEEDED;
     }
     if (r == LNV_OK) r = lnv_w32_bytes_(alloc, out, sb.len);
@@ -429,7 +431,12 @@ LnvResult lnv_w32_decode_(const LnvClipConv_ *conv, LnvW32Kind_ kind, const LnvA
     memset(out, 0, sizeof(*out));
     if (files != NULL) memset(files, 0, sizeof(*files));
     if (out_why != NULL) *out_why = "";
-    if (size == 0u) return LNV_OK;
+    if (size == 0u) {
+        if (kind == LNV_W32_DIB_ || kind == LNV_W32_DIBV5_ || kind == LNV_W32_HTML_ || kind == LNV_W32_FILES_) {
+            return lnv_w32_no_(LNV_ERR_INVALID_DATA, "the content is damaged", out_why);
+        }
+        return LNV_OK;
+    }
     mem = (const uint8_t *)GlobalLock(block);
     if (mem == NULL) return lnv_w32_no_(LNV_ERR_IO, "GlobalLock has failed", out_why);
     switch (kind) {

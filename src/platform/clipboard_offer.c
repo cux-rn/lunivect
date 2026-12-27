@@ -19,6 +19,30 @@ static bool lnv_clip_is_native_win32_(const LnvPlatform *p)
 #endif
 }
 
+typedef enum LnvClipCap_ {
+    LNV_CLIP_CAP_SET_DATA_,
+    LNV_CLIP_CAP_SET_TEXT_,
+    LNV_CLIP_CAP_GET_DATA_,
+    LNV_CLIP_CAP_GET_TEXT_,
+    LNV_CLIP_CAP_HAS_FORMAT_,
+    LNV_CLIP_CAP_LIST_FORMATS_
+} LnvClipCap_;
+
+/* The host backend fills every vtable slot with a wrapper; real support depends on p->host.*. */
+static bool lnv_clip_has_cap_(const LnvPlatform *p, LnvClipCap_ cap)
+{
+    const bool host = p->kind == LNV_PLATFORM_BACKEND_HOST;
+    switch (cap) {
+    case LNV_CLIP_CAP_SET_DATA_: return p->be->clipboard_set_data != NULL && (!host || p->host.set_clipboard_data != NULL);
+    case LNV_CLIP_CAP_SET_TEXT_: return p->be->clipboard_set_text != NULL && (!host || p->host.set_clipboard_text != NULL);
+    case LNV_CLIP_CAP_GET_DATA_: return p->be->clipboard_get_data != NULL && (!host || p->host.get_clipboard_data != NULL);
+    case LNV_CLIP_CAP_GET_TEXT_: return p->be->clipboard_get_text != NULL && (!host || p->host.get_clipboard_text != NULL);
+    case LNV_CLIP_CAP_HAS_FORMAT_: return p->be->clipboard_has_format != NULL && (!host || p->host.has_clipboard_format != NULL);
+    case LNV_CLIP_CAP_LIST_FORMATS_: return p->be->clipboard_list_formats != NULL && (!host || p->host.list_clipboard_formats != NULL);
+    }
+    return false;
+}
+
 /* ==== Offers ====================================================================================================== */
 
 LnvResult lnv_clip_offer_provide_(LnvPlatform *p, LnvClipOffer_ *o, uint32_t type, LnvStrBuf *out)
@@ -99,6 +123,7 @@ void lnv_clip_offer_end_(LnvPlatform *p, LnvClipOffer_ *o)
 
 LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, const char *what, LnvResult *out_r, const char *fn)
 {
+    char seen[LNV_TRANSFER_MAX_TYPES][LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     uint32_t n;
     char (*canon)[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     const char **types, **names;
@@ -117,10 +142,16 @@ LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, c
         return NULL;
     }
     for (i = 0u; i < n; ++i) {
-        char c[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-        if (!lnv_platform_mime_canonicalize_(offer->types[i], c, NULL)) {   /* NULL is none either */
+        if (!lnv_platform_mime_canonicalize_(offer->types[i], seen[i], NULL)) {   /* NULL is none either */
             *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: types[%u] is no MIME type", fn, (unsigned)i);
             return NULL;
+        }
+        /* Compare against every prior input entry, not only kept ones, so skipped plain-text aliases still catch duplicates. */
+        for (k = 0u; k < i; ++k) {
+            if (strcmp(seen[k], seen[i]) == 0) {
+                *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: '%s' is there twice", fn, seen[i]);
+                return NULL;
+            }
         }
         text += strlen(offer->types[i]) + 1u;             /* at most 129 each: it is a MIME type */
     }
@@ -142,18 +173,11 @@ LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, c
     at += n * sizeof(*canon);
     for (i = 0u; i < n; ++i) {
         const size_t len = strlen(offer->types[i]) + 1u;
-        (void)lnv_platform_mime_canonicalize_(offer->types[i], canon[count], NULL);
-        for (k = 0u; k < count; ++k) {
-            if (strcmp(canon[k], canon[count]) == 0) {
-                *out_r = lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: '%s' is there twice", fn, canon[count]);
-                lnv_clip_offer_free_(p, o);
-                return NULL;
-            }
-        }
-        if (lnv_platform_mime_is_plain_utf8_(canon[count])) {
+        if (lnv_platform_mime_is_plain_utf8_(seen[i])) {
             if (plain) continue;
             plain = true;
         }
+        memcpy(canon[count], seen[i], strlen(seen[i]) + 1u);
         memcpy(at, offer->types[i], len);
         types[count] = at;
         names[count] = canon[count];
@@ -176,7 +200,7 @@ LnvClipOffer_ *lnv_clip_offer_copy_(LnvPlatform *p, const LnvDataOffer *offer, c
 static LnvResult lnv_clip_put_now_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count, const char *fn)
 {
     uint32_t i;
-    if (p->be->clipboard_set_data != NULL && (p->kind != LNV_PLATFORM_BACKEND_HOST || p->host.set_clipboard_data != NULL)) {
+    if (lnv_clip_has_cap_(p, LNV_CLIP_CAP_SET_DATA_)) {
         return lnv_platform_clipboard_set_data(p, items, count);
     }
     for (i = 0u; i < count; ++i) {
@@ -247,7 +271,7 @@ LnvResult lnv_platform_clipboard_set_offer(LnvPlatform *platform, const LnvDataO
     if (r != LNV_OK) return r;
     o = lnv_clip_offer_copy_(platform, offer, "clipboard", &r, fn);
     if (o == NULL) return r;
-    if (platform->be->clipboard_set_data == NULL && platform->be->clipboard_set_text == NULL) {
+    if (!lnv_clip_has_cap_(platform, LNV_CLIP_CAP_SET_DATA_) && !lnv_clip_has_cap_(platform, LNV_CLIP_CAP_SET_TEXT_)) {
         lnv_clip_offer_free_(platform, o);
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);
     }
@@ -317,7 +341,7 @@ static bool lnv_clip_first_of_(LnvPlatform *p, const char *want, char type[LNV_C
     const size_t len = want[0] == '*' ? 0u : strlen(want) - 1u;
     bool found = false;
     lnv_strbuf_init(&list, p->allocator);
-    if (p->be->clipboard_list_formats != NULL && p->be->clipboard_list_formats(p, &list, &n) == LNV_OK) {
+    if (lnv_clip_has_cap_(p, LNV_CLIP_CAP_LIST_FORMATS_) && p->be->clipboard_list_formats(p, &list, &n) == LNV_OK) {
         while (at < list.len && !found) {
             const size_t left = list.len - at;
             const char *name = list.data + at;
@@ -341,8 +365,7 @@ static void lnv_clip_read_now_(LnvPlatform *p, LnvClipRead_ *read)
     char type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     const size_t len = strlen(read->want);
     const bool any = read->want[len - 1u] == '*' && read->want[len - 2u] == '/';
-    const bool only_text = p->be->clipboard_get_data == NULL ||
-                           (p->kind == LNV_PLATFORM_BACKEND_HOST && p->host.get_clipboard_data == NULL);
+    const bool only_text = !lnv_clip_has_cap_(p, LNV_CLIP_CAP_GET_DATA_);
     uint8_t *data = NULL;
     size_t size = 0u;
     LnvStrBuf text;
@@ -364,7 +387,7 @@ static void lnv_clip_read_now_(LnvPlatform *p, LnvClipRead_ *read)
         return;
     }
     if (any ? lnv_clip_first_of_(p, read->want, type)
-            : p->be->clipboard_has_format == NULL || p->be->clipboard_has_format(p, type)) {
+            : !lnv_clip_has_cap_(p, LNV_CLIP_CAP_HAS_FORMAT_) || p->be->clipboard_has_format(p, type)) {
         r = p->be->clipboard_get_data(p, type, &data, &size);
     }
     /* The same name for plain text everywhere. */
@@ -416,7 +439,7 @@ LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *t
     if (!lnv_platform_mime_canonicalize_(type, want, NULL)) {   /* '*' is a letter for it */
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: no MIME type", name);
     }
-    if (platform->be->clipboard_get_data == NULL && platform->be->clipboard_get_text == NULL) {
+    if (!lnv_clip_has_cap_(platform, LNV_CLIP_CAP_GET_DATA_) && !lnv_clip_has_cap_(platform, LNV_CLIP_CAP_GET_TEXT_)) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", name, platform->be->name);
     }
     reads = platform->clip_reads;

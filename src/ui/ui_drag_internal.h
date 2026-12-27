@@ -33,7 +33,8 @@ typedef struct LnvUiDragPayload_ {
     LnvUi *over;                 /* the UI that it is over, which has a reference as well; NULL: none */
     LnvNode source;
     LnvDataOffer offer;          /* the application's; its `types` are not used */
-    const char *const *types;    /* of the files, the offer and the text, in this order and each only once */
+    const char *const *types;    /* canonical names of the files, the offer and the text, in this order and each only once */
+    const char *const *offer_types; /* original spelling for offer.provide when any differs from canonical; NULL otherwise */
     uint32_t type_count;
     bool has_files;              /* types[0] is for `files` */
     bool has_text;               /* the last one is for `text` */
@@ -95,6 +96,7 @@ typedef struct LnvUiDropAsk_ {
     uint32_t type;
     bool text;                   /* the text control inserts it itself, unless the application does something with it */
     size_t text_at;              /* text: where; `mark` is the caret there */
+    bool own_mark;               /* the control draws the drag mark itself (e.g. TabView lifted tab); ui_drag_draw skips line */
     bool stops;                  /* refused for the parents as well */
     bool dwelt;
     int64_t since_ns;            /* the pointer has been at this place */
@@ -233,7 +235,6 @@ void lnv_uidrag_payload_release_(LnvUiDragPayload_ *p);
 LnvResult lnv_uidrag_payload_get_(const LnvUiDragPayload_ *p, uint32_t type, LnvStrBuf *out);
 /* The files that the offer has named are about to be opened. LNV_OK: they are there. */
 LnvResult lnv_uidrag_make_files_(LnvUiDragPayload_ *p);
-bool lnv_uidrag_type_ok_(const char *type, bool mime);
 /* The arguments of an event about `p` have to live until its last handler is through, whatever that does. */
 LnvDragItems lnv_uidrag_lend_(LnvUiDragPayload_ *p);
 void lnv_uidrag_give_back_(LnvUiDragPayload_ *p, const LnvDragItems *lent);
@@ -274,6 +275,8 @@ void lnv_uidrag_leave_(LnvUi *ui, LnvUiDrag_ *d);
 void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags flags);
 /* onDrop at the target. `in`: where the content is if it comes from another program. Runs handlers. */
 LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *in);
+/* Whether dropping `p` at `ask` would leave rows or text in the place they already occupy. */
+bool lnv_uidrag_drop_stays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvUiDropAsk_ *ask);
 /* Scrolls what is below the pointer if that is near an edge. Runs handlers. */
 void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d);
 
@@ -308,7 +311,7 @@ bool lnv_uidrag_has_row_(const LnvUi *ui, const LnvUiDragPayload_ *p, const LnvU
 uint32_t lnv_uidrag_row_at_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, LnvNode hit, LnvVec2 at);
 /* The place for a drop at `at`. false: not between these rows, or on them. */
 bool lnv_uidrag_rows_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiRowsHooks_ *hooks, const LnvUiDragPayload_ *p,
-                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark);
+                            LnvVec2 at, LnvDropPlace *out, LnvRect *out_mark, bool *out_own_mark);
 /* Whether all rows, which are some of `n`, would be where they are. */
 bool lnv_uidrag_stays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDragPayload_ *p, const LnvDropPlace *place);
 void lnv_uidrag_set_ranges_(LnvUiDragPayload_ *p, LnvUiDragRanges_ *ranges);

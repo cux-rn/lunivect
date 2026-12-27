@@ -118,7 +118,16 @@ bool lnv_transfer_is_windows_name_(const char *path, size_t n)
 static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char out[LNV_TRANSFER_MAX_PATH_BYTES_ + 1u])
 {
     size_t i, len = 0u;
-    bool host = false; /* `out` begins with the name of a computer */
+    bool host = false; /* `raw` begins with the name of a computer */
+#if defined(_WIN32)
+    /* Room for up to "localhost\\" before prefix stripping, so 4096-byte drive paths are not truncated early. */
+    char raw[LNV_TRANSFER_MAX_PATH_BYTES_ + 10u];
+    char *const dst = raw;
+    const size_t cap = sizeof(raw);
+#else
+    char *const dst = out;
+    const size_t cap = LNV_TRANSFER_MAX_PATH_BYTES_;
+#endif
     if (!lnv_transfer_starts_(s, n, "file:")) return 0u;
     s += 5;
     n -= 5u;
@@ -145,25 +154,26 @@ static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char 
             c = (uint8_t)byte;
             i += 2u;
         }
-        if (c == 0u || len >= LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;
-        out[len++] = (char)c;
+        if (c == 0u || len >= cap) return 0u;
+        dst[len++] = (char)c;
     }
 #if defined(_WIN32)
     for (i = 0u; i < len; ++i) {
-        if (out[i] == '/') out[i] = '\\';
+        if (raw[i] == '/') raw[i] = '\\';
     }
-    if (host && !(lnv_transfer_starts_((const uint8_t *)out, len, "localhost\\") && lnv_transfer_uri_is_drive_(out + 10, len - 10u))) {
-        const char *share = (const char *)memchr(out, '\\', len);
-        if (share == NULL || share == out || share + 1 == out + len || share[1] == '\\') return 0u;
+    if (host && !(lnv_transfer_starts_((const uint8_t *)raw, len, "localhost\\") && lnv_transfer_uri_is_drive_(raw + 10, len - 10u))) {
+        const char *share = (const char *)memchr(raw, '\\', len);
+        if (share == NULL || share == raw || share + 1 == raw + len || share[1] == '\\') return 0u;
         if (len + 2u > LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;
-        memmove(out + 2, out, len);
         out[0] = out[1] = '\\';
+        memcpy(out + 2, raw, len);
         len += 2u;
     } else {
         size_t skip = host ? 10u : 1u;
-        if (!lnv_transfer_uri_is_drive_(out + skip, len - skip)) return 0u;
+        if (len < skip || !lnv_transfer_uri_is_drive_(raw + skip, len - skip)) return 0u;
         len -= skip;
-        memmove(out, out + skip, len);
+        if (len > LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;
+        memcpy(out, raw + skip, len);
     }
     if (!own && !lnv_transfer_is_windows_name_(out, len)) return 0u;
 #endif
@@ -223,4 +233,103 @@ void lnv_transfer_files_free_(const LnvAllocator *alloc, LnvTransferFiles_ *file
 {
     if (files->block != NULL) lnv_free(alloc, files->block, files->block_size, LNV_ALIGNOF(char *));
     memset(files, 0, sizeof(*files));
+}
+
+static bool lnv_transfer_mime_is_tchar_(unsigned char c)
+{
+    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+    switch (c) {
+    case '!': case '#': case '$': case '%': case '&': case '\'': case '*':
+    case '+': case '-': case '.': case '^': case '_': case '`': case '|': case '~':
+        return true;
+    default:
+        return false;
+    }
+}
+
+static char lnv_transfer_mime_lower_(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+}
+
+bool lnv_transfer_mime_canonicalize_(const char *mime, char out[LNV_TRANSFER_MAX_TYPE_LEN + 1u], size_t *out_len)
+{
+    size_t len = 0u, i = 0u, w = 0u, start;
+    if (mime == NULL || out == NULL) return false;
+    while (len <= LNV_TRANSFER_MAX_TYPE_LEN && mime[len] != '\0') ++len;
+    if (len == 0u || len > LNV_TRANSFER_MAX_TYPE_LEN) return false;
+
+    /* <type> */
+    start = i;
+    while (i < len && lnv_transfer_mime_is_tchar_((unsigned char)mime[i])) {
+        out[w++] = lnv_transfer_mime_lower_((unsigned char)mime[i++]);
+    }
+    if (i == start || i >= len || mime[i] != '/') return false;
+    out[w++] = '/';
+    ++i;
+
+    /* <subtype> */
+    start = i;
+    while (i < len && lnv_transfer_mime_is_tchar_((unsigned char)mime[i])) {
+        out[w++] = lnv_transfer_mime_lower_((unsigned char)mime[i++]);
+    }
+    if (i == start) return false;
+
+    /* Zero or more ";[ ]<key>=<value>" parameters (RFC-0026 §3.1) */
+    while (i < len) {
+        if (mime[i] != ';') return false;
+        out[w++] = ';';
+        ++i;
+        if (i < len && mime[i] == ' ') ++i; /* optional single space 0x20 stripped in canonical form */
+
+        /* <key>: non-empty tchar, lowercased */
+        start = i;
+        while (i < len && lnv_transfer_mime_is_tchar_((unsigned char)mime[i])) {
+            out[w++] = lnv_transfer_mime_lower_((unsigned char)mime[i++]);
+        }
+        if (i == start || i >= len || mime[i] != '=') return false;
+        out[w++] = '=';
+        ++i;
+
+        /* <value>: non-empty visible ASCII 0x21..0x7E excluding ';', case preserved */
+        start = i;
+        while (i < len) {
+            unsigned char c = (unsigned char)mime[i];
+            if (c == ';') break;
+            if (c < 0x21u || c > 0x7Eu) return false;
+            out[w++] = (char)c;
+            ++i;
+        }
+        if (i == start) return false;
+    }
+
+    out[w] = '\0';
+    if (out_len != NULL) *out_len = w;
+    return true;
+}
+
+bool lnv_transfer_utf8_sanitized_fits_(const uint8_t *s, size_t len, size_t max_bytes, size_t *out_len)
+{
+    size_t i = 0u, out = 0u;
+    if (len > max_bytes) return false;
+    while (i < len) {
+        size_t start = i, add;
+        uint32_t cp;
+        if (s[i] < 0x80u) {
+            ++i;
+            add = 1u;
+        } else {
+            cp = lnv_utf8_decode((const char *)s, len, &i);
+            if (cp == LNV_REPLACEMENT_CHAR &&
+                !(i - start == 3u && s[start] == 0xEFu && s[start + 1u] == 0xBFu && s[start + 2u] == 0xBDu)) {
+                add = 3u;
+            } else {
+                add = i - start;
+            }
+        }
+        if (add > max_bytes - out) return false;
+        out += add;
+    }
+    if (out_len != NULL) *out_len = out;
+    return true;
 }

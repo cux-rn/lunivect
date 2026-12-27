@@ -407,10 +407,7 @@ static uint64_t mp_frames_in_(const LnvMediaPlayer *p, int64_t ns)
 
 static int64_t mp_frame_to_ns_(uint64_t frame, uint32_t rate)
 {
-    uint64_t ns = 0u;
-    if (frame == 0u) return 0;
-    if (!lnv_media_mul_div_u64_(frame, 1000000000ULL, rate, &ns)) return INT64_MAX;
-    return ns > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)ns;
+    return lnv_media_frames_to_ns_(frame, rate);
 }
 
 static int64_t mp_line_frame_to_ns_(const MpLine_ *l, uint64_t frame)
@@ -944,6 +941,13 @@ static void mp_check_end_locked_(LnvMediaPlayer *p, int64_t content_ns, int64_t 
         int64_t over_ns = (int64_t)((double)p->next->overlap_ns * (double)p->playback_rate);
         if (p->next->duration_ns > 0 && over_ns > p->next->duration_ns / 2) over_ns = p->next->duration_ns / 2;
         end_ns = p->duration_ns > over_ns ? p->duration_ns - over_ns : 0;
+        if (p->cur->d.dec == NULL) {
+            /* A next item queued after duration - overlap starts from 0, never earlier than now (KI-1251). */
+            int64_t ready_at = p->next->ready_ns > p->anchor_host_ns ? p->next->ready_ns : p->anchor_host_ns;
+            int64_t soonest_ns = mp_silent_line_locked_(p, ready_at) - p->line->lap_ns;
+            if (soonest_ns > content_ns) soonest_ns = content_ns;
+            if (end_ns < soonest_ns) end_ns = soonest_ns;
+        }
     }
     if (p->video_dec == NULL && p->cur->d.dec == NULL && (p->duration_ns <= 0 || content_ns < end_ns)) return;
     if (p->next != NULL) { /* what is decoded goes on to the next item by itself: this is not */
@@ -1102,20 +1106,38 @@ static LnvResult mp_pres_slot_upload_or_copy_(LnvMediaPlayer *p, PresSlot_ *slot
                 DXGI_FORMAT dxgi_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
                 LnvGpuFormat y_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_R16_UNORM : LNV_GPU_FORMAT_R8_UNORM;
                 LnvGpuFormat uv_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_RG16_UNORM : LNV_GPU_FORMAT_RG8_UNORM;
+                uint32_t tex_w, tex_h;
+                HRESULT hr;
                 LnvResult r;
+
+                if (fi->width == 0u || fi->height == 0u ||
+                    fi->width > UINT32_MAX - 1u || fi->height > UINT32_MAX - 1u) {
+                    return LNV_ERR_INVALID_ARGUMENT;
+                }
+                /* D3D11 requires 4:2:0 NV12/P010 textures to have even dimensions (KI-1247); pf.yuv retains fi->width/height. */
+                tex_w = (fi->width + 1u) & ~1u;
+                tex_h = (fi->height + 1u) & ~1u;
 
                 mp_pres_slot_release_(p, slot);
                 memset(&td, 0, sizeof(td));
-                td.Width = fi->width;
-                td.Height = fi->height;
+                td.Width = tex_w;
+                td.Height = tex_h;
                 td.MipLevels = 1u;
                 td.ArraySize = 1u; /* ADR-0008: single-slice transit texture for cross-API / Render2D SRV safety */
                 td.Format = dxgi_fmt;
                 td.SampleDesc.Count = 1u;
                 td.Usage = D3D11_USAGE_DEFAULT;
                 td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                if (FAILED(ID3D11Device_CreateTexture2D(lnv_gpu_d3d11_device(p->gpu), &td, NULL, &slot->d3d11_transit))) {
-                    return LNV_ERR_OUT_OF_MEMORY;
+                hr = ID3D11Device_CreateTexture2D(lnv_gpu_d3d11_device(p->gpu), &td, NULL, &slot->d3d11_transit);
+                if (FAILED(hr)) {
+                    if (hr == E_OUTOFMEMORY) return LNV_ERR_OUT_OF_MEMORY;
+                    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+                        hr == DXGI_ERROR_DEVICE_HUNG) {
+                        return LNV_ERR_DEVICE_LOST;
+                    }
+                    if (hr == E_INVALIDARG) return LNV_ERR_INVALID_ARGUMENT;
+                    if (hr == E_NOTIMPL || hr == DXGI_ERROR_UNSUPPORTED) return LNV_ERR_UNSUPPORTED;
+                    return LNV_ERR_IO;
                 }
                 memset(&pi, 0, sizeof(pi));
                 pi.size = (uint32_t)sizeof(pi);
@@ -1634,6 +1656,7 @@ static LnvResult mp_place_next_locked_(LnvMediaPlayer *p)
         if (seam < end) {
             fd.prev_frame = seam;
             fd.overlap_ns = (int64_t)((double)(end - seam) * 1e9 / ((double)p->playback_rate * (double)l->spec.sample_rate) + 0.5);
+            if (fd.overlap_ns > LNV_MP_MAX_OVERLAP_NS) fd.overlap_ns = LNV_MP_MAX_OVERLAP_NS;
             fd.curve = p->next->curve;
         }
     }
@@ -1678,10 +1701,12 @@ static void mp_other_service_owner_(LnvMediaPlayer *p)
         }
     }
     if (o->feed == NULL && o->stream.id != 0u) {
+        o->placed = false; /* abandoned stream must not be re-played by mp_audio_service_owner_ (KI-1250) */
         if (!o->leaving && (a.state == LNV_AUDIO_STREAM_PLAYING || a.state == LNV_AUDIO_STREAM_DRAINING)) {
             if (lnv_audio_stream_stop(p->audio_output, o->stream) == LNV_OK) {
                 o->leaving = true;
                 o->leaving_ns = a.host_time_ns;
+                o->cmd = LNV_AUDIO_STREAM_STOPPED;
             }
         } else if (!o->leaving || a.host_time_ns - o->leaving_ns >= LNV_MP_LEAVE_NS) {
             mp_other_destroy_locked_(p);
@@ -2174,6 +2199,13 @@ static bool mp_feed_error_locked_(LnvMediaPlayer *p, MpLine_ *l, MpItem_ *it, Ln
     } else {
         it->error = r; /* when it is heard */
         it->eof = true;
+        /* Nothing more will enter this stream; mark EOS now so DSP/resampler tails flush past the seam (KI-1243). */
+        if (l->stream.id != 0u && !l->eos && !mp_audio_is_silent_locked_(p)) {
+            (void)lnv_audio_stream_mark_eos(p->audio_output, l->stream);
+            l->eos = true;
+        }
+        l->end_ns = mp_line_frame_to_ns_(l, it->frame_pos - it->start_frame);
+        l->phase = MP_AUDIO_DRAINING;
     }
     return true;
 }
@@ -3035,6 +3067,7 @@ LnvResult lnv_media_player_queue_next(LnvMediaPlayer *player, LnvMediaSource *so
         if (n->shared && p->cur->d.dec != NULL) mp_item_set_frames_(n, p->line->spec.sample_rate);
 #endif
         n->ready = n->shared || p->cur->d.dec == NULL; /* what is not decoded needs no decoder: see mp_check_end_locked_ */
+        if (n->ready) n->ready_ns = lnv_time_now_ns();
         if (heard_ns >= p->range_end_ns) { /* else it waits for the end of that loop */
             p->range_in = false;
             mp_end_rounds_locked_(p, heard_ns);
@@ -3402,8 +3435,24 @@ LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t t
     if (track_index != UINT32_MAX && (mp_has_next_(player, false) || mp_item_is_part_(player->cur))) return LNV_ERR_UNSUPPORTED;
 
     if (mp_track_change_refused_(player, track_index,
-                                 track_index == player->video_track_index && player->video_dec != NULL, &r)) {
+                                 track_index == player->video_track_index &&
+                                     (player->video_dec != NULL || player->state == LNV_MEDIA_PLAYER_DEVICE_LOST),
+                                 &r)) {
         return r;
+    }
+
+    if (player->state == LNV_MEDIA_PLAYER_DEVICE_LOST) {
+        /* Keep DEVICE_LOST and defer opening the GPU video decoder until on_device_restored (KI-1249). */
+        lnv_mutex_lock(&player->mtx);
+        player->video_track_index = track_index;
+        player->video_off = (track_index == UINT32_MAX);
+        player->video_eof = (track_index == UINT32_MAX);
+        player->generation++;
+#if defined(LNV_HAS_AUDIO)
+        if (player->video_off && player->range_end_ns > 0 && player->cur->d.dec != NULL) player->audio_restart = true;
+#endif
+        lnv_mutex_unlock(&player->mtx);
+        return LNV_OK;
     }
 
     was_running = mp_begin_track_change_(player);
@@ -3702,6 +3751,17 @@ bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerEvent *ou
     return has;
 }
 
+#if defined(LNV_HAS_GPU)
+static void mp_pres_touch_current_slot_(LnvMediaPlayer *p)
+{
+    /* Refresh last_used_frame whenever the presented slot is handed out again (KI-1244). */
+    if (p->gpu != NULL && p->current_presented.has_frame && p->current_slot >= 0 &&
+        (uint32_t)p->current_slot < LNV_MP_PRES_RING_MAX && p->pres_ring[p->current_slot].allocated) {
+        p->pres_ring[p->current_slot].last_used_frame = lnv_gpu_current_frame(p->gpu);
+    }
+}
+#endif
+
 LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_present_ns,
                                          LnvMediaPresentedFrame *out_frame)
 {
@@ -3784,6 +3844,9 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
 
     if (chosen == NULL) {
         /* Steady-state reuse across high-refresh display vblanks: zero upload/copy, zero allocation. */
+#if defined(LNV_HAS_GPU)
+        mp_pres_touch_current_slot_(player);
+#endif
         *out_frame = player->current_presented;
         out_frame->changed = false;
         return LNV_OK;
@@ -3829,6 +3892,7 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
                 /* All ring slots are still referenced by submitted GPU frames: drop this frame
                  * and retain current_presented without touching any in-flight GPU texture. */
                 lnv_media_video_frame_release(chosen);
+                mp_pres_touch_current_slot_(player);
                 *out_frame = player->current_presented;
                 out_frame->changed = false;
                 return LNV_OK;
@@ -3930,6 +3994,25 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
     return LNV_OK;
 }
 
+static void mp_restore_rollback_owner_(LnvMediaPlayer *player)
+{
+    mp_pres_ring_destroy_all_(player);
+    if (player->video_dec != NULL) {
+        lnv_media_video_decoder_destroy(player->video_dec);
+        player->video_dec = NULL;
+    }
+    lnv_mutex_lock(&player->mtx);
+    mp_video_q_clear_locked_(player);
+    player->seek_pending = false;
+    player->video_eof = true;
+    player->video_end_ns = 0;
+    mp_video_forget_locked_(player);
+    mp_set_anchor_locked_(player, player->resume_pts_ns);
+    player->state = LNV_MEDIA_PLAYER_DEVICE_LOST;
+    lnv_mutex_unlock(&player->mtx);
+    mp_audio_service_owner_(player);
+}
+
 LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
 {
     LnvResult r;
@@ -3951,7 +4034,10 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
     }
 
     r = mp_open_video_decoder_owner_(player);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) {
+        mp_restore_rollback_owner_(player);
+        return r;
+    }
 
     /* Seek exact to resume_pts_ns and restore playback state (RFC-0019 §5.3.3). A change of the track or the rate in the
      * meantime has asked for a jump to the same place. */
@@ -3960,17 +4046,29 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
     lnv_mutex_unlock(&player->mtx);
     r = mp_worker_exec_seek_(player, player->resume_pts_ns, LNV_MEDIA_SEEK_EXACT, player->seek_announce,
                              player->seek_seq);
-    if (r != LNV_OK) return r;
+    if (r != LNV_OK) {
+        mp_restore_rollback_owner_(player);
+        return r;
+    }
 
+    /* Start the worker while holding mtx so a thread-creation failure rolls back cleanly without
+     * leaving DEVICE_LOST or emitting DEVICE_RESTORED (KI-1249). */
     lnv_mutex_lock(&player->mtx);
-    player->seek_announce = false;
-    mp_set_state_locked_(player, player->resume_state, player->anchor_content_ns);
-    mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, player->anchor_content_ns, LNV_OK, false,
-                           LNV_MEDIA_HW_FALLBACK_NONE, "GPU device restored");
+    r = mp_worker_start_(player);
+    if (r == LNV_OK) {
+        player->seek_announce = false;
+        mp_set_state_locked_(player, player->resume_state, player->anchor_content_ns);
+        mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_DEVICE_RESTORED, player->anchor_content_ns, LNV_OK, false,
+                               LNV_MEDIA_HW_FALLBACK_NONE, "GPU device restored");
+    }
     lnv_mutex_unlock(&player->mtx);
+    if (r != LNV_OK) {
+        mp_restore_rollback_owner_(player);
+        return r;
+    }
 
     mp_audio_service_owner_(player);
-    return mp_worker_start_(player);
+    return LNV_OK;
 }
 
 LnvResult lnv_media_player_trim_memory(LnvMediaPlayer *player)

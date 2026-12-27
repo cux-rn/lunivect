@@ -849,6 +849,10 @@ static LnvResult mp4_parse_stsd_(const LnvAllocator *alloc, LnvMediaReader_ *r,
 static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, int64_t start, int64_t end,
                                  Mp4TrackBuild_ *tb, uint32_t *box_count)
 {
+    const bool is_video = tb->handler_fourcc == MP4_FCC('v','i','d','e');
+    const bool is_sub = tb->handler_fourcc == MP4_FCC('s','b','t','l') ||
+                        tb->handler_fourcc == MP4_FCC('t','e','x','t') ||
+                        tb->handler_fourcc == MP4_FCC('s','u','b','t');
     int64_t pos = start;
     while (pos + 8 <= end && *box_count < LNV_MEDIA_MAX_BOX_SCAN) {
         uint32_t fcc = 0u;
@@ -857,8 +861,10 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
         if (!mp4_read_box_hdr_(r, pos, end, &fcc, &pay, &next)) break;
 
         if (fcc == MP4_FCC('s','t','s','d')) {
-            LnvResult sr = mp4_parse_stsd_(alloc, r, pay, next, tb);
-            if (sr != LNV_OK) return sr;
+            if (is_video || is_sub) {
+                LnvResult sr = mp4_parse_stsd_(alloc, r, pay, next, tb);
+                if (sr != LNV_OK) return sr;
+            }
         } else if (fcc == MP4_FCC('s','t','t','s') && next - pay >= 8 && tb->stts == NULL) {
             uint8_t h[8];
             uint32_t n, i;
@@ -876,6 +882,8 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
                     }
                 }
             }
+        } else if (!is_video) {
+            /* Non-video tracks only need stts (and stsd for subtitle codecs), not video sample tables. */
         } else if (fcc == MP4_FCC('c','t','t','s') && next - pay >= 8 && tb->ctts == NULL) {
             uint8_t h[8];
             uint32_t n, i;
@@ -1385,10 +1393,9 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                         int64_t dur_ticks = (tb.duration_ticks > (uint64_t)INT64_MAX)
                                                                 ? INT64_MAX
                                                                 : (int64_t)tb.duration_ticks;
-                                        vi->duration_ns = lnv_muldiv_i64_(dur_ticks, 1000000000LL, (int64_t)tb.timescale);
+                                        vi->duration_ns = lnv_vid_time_(lnv_muldiv_i64_(dur_ticks, 1000000000LL, (int64_t)tb.timescale));
                                     } else if (stbl.count > 0u) {
-                                        vi->duration_ns = lnv_add_sat_i64_(stbl.samples[stbl.count - 1u].pts_ns,
-                                                                           stbl.samples[stbl.count - 1u].duration_ns);
+                                        vi->duration_ns = lnv_vid_time_(stbl.shown_end_ns);
                                     }
                                     if (vi->duration_ns > 0 && stbl.count > 0u) {
                                         double fps_d = ((double)stbl.count * 1e9) / (double)vi->duration_ns + 0.5;
@@ -1404,7 +1411,7 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                     } else {
                                         vi->fps_den = 1u;
                                     }
-                                    if (tb.edit.valid) vi->duration_ns = stbl.shown_end_ns;
+                                    if (tb.edit.valid) vi->duration_ns = lnv_vid_time_(stbl.shown_end_ns);
                                     if (vi->duration_ns < 0) vi->duration_ns = 0;
                                     vi->is_seekable = true;
                                     snprintf(vi->container_name, sizeof(vi->container_name), "%s", "mp4");

@@ -113,7 +113,6 @@ struct LnvDropIn_ {
     bool busy;                          /* one of the functions below runs */
     LnvDragAction allowed;
     void *session;                      /* of lnv_platform_start_drag: it is a drag of our own */
-    bool files;                         /* there are files among the types */
     uint32_t type_count;
     LnvW32DropType_ types[LNV_TRANSFER_MAX_TYPES];
     const char *names[LNV_TRANSFER_MAX_TYPES];
@@ -248,7 +247,7 @@ static LnvDropReply lnv_w32i_tell_(LnvPlatform *p, const LnvDropInput *in)
 static LnvPlatform *lnv_w32i_begin_(LnvW32DropTarget_ *t)
 {
     LnvPlatform *p = t->w != NULL ? t->w->platform : NULL;
-    if (p == NULL || p->drop_in == NULL || p->drop_in->busy || t->w->deferred_destroy) return NULL;
+    if (p == NULL || p->drop_in == NULL || p->drop_in->fn == NULL || p->drop_in->busy || t->w->deferred_destroy) return NULL;
     (void)InterlockedIncrement(&t->refs);
     p->drop_in->busy = true;
     lnv_platform_call_out_(p, true);
@@ -308,7 +307,8 @@ static LnvResult lnv_w32i_fetch_(LnvPlatform *p, IDataObject *data, const LnvW32
     return r;
 }
 
-static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, IDataObject *data, DWORD keys, POINTL pt)
+static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, IDataObject *data, DWORD keys, POINTL pt,
+                                    bool *out_files)
 {
     struct LnvDropIn_ *d = p->drop_in;
     LnvDropReply reply = lnv_w32i_over_(p, t, keys, pt);
@@ -316,6 +316,7 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
     LnvW32Bytes_ bytes;
     LnvTransferFiles_ files;
     const char *why = "";
+    *out_files = false;
     if (reply.action == LNV_DRAG_ACTION_NONE || t->w->deferred_destroy || !lnv_w32i_place_(t, keys, pt, &in)) {
         lnv_w32i_leave_(p, t);
         return LNV_DRAG_ACTION_NONE;
@@ -336,6 +337,7 @@ static LnvDragAction lnv_w32i_drop_(LnvPlatform *p, const LnvW32DropTarget_ *t, 
     d->over = NULL;
     if (t->w->deferred_destroy) reply.action = LNV_DRAG_ACTION_NONE;       /* closed while that program made the content */
     else reply = lnv_w32i_tell_(p, &in);
+    if (reply.action != LNV_DRAG_ACTION_NONE) *out_files = strcmp(in.type, "text/uri-list") == 0;
     lnv_transfer_files_free_(p->allocator, &files);
     lnv_w32_bytes_free_(p->allocator, &bytes);
     return reply.action;
@@ -365,7 +367,6 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
     LnvPlatform *p;
     const DWORD offered = effect != NULL ? *effect : 0u;
     LnvDragAction action;
-    uint32_t i;
     if (data == NULL || effect == NULL) return E_INVALIDARG;
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
@@ -377,11 +378,7 @@ static HRESULT lnv_w32i_do_enter_(LnvW32DropTarget_ *t, IDataObject *data, DWORD
     p->drop_in->over = t;
     p->drop_in->allowed = lnv_w32_actions_of_(offered);
     p->drop_in->session = lnv_w32i_session_(p, data);
-    p->drop_in->files = false;
     lnv_w32i_look_into_(p->drop_in, data);
-    for (i = 0u; i < p->drop_in->type_count; ++i) {
-        if (strcmp(p->drop_in->names[i], "text/uri-list") == 0) p->drop_in->files = true;
-    }
     action = lnv_w32i_over_(p, t, keys, pt).action;
     *effect = p->drop_in->effect = lnv_w32i_effect_(p, action);
     if (p->drop_in->picture != NULL) {
@@ -425,7 +422,7 @@ static HRESULT lnv_w32i_do_drop_(LnvW32DropTarget_ *t, IDataObject *data, DWORD 
 {
     LnvPlatform *p;
     LnvDragAction action;
-    bool ours_to_move;
+    bool dropped_files = false, ours_to_move;
     if (data == NULL || effect == NULL) return E_INVALIDARG;
     *effect = DROPEFFECT_NONE;
     p = lnv_w32i_begin_(t);
@@ -434,10 +431,10 @@ static HRESULT lnv_w32i_do_drop_(LnvW32DropTarget_ *t, IDataObject *data, DWORD 
         POINT at = lnv_w32i_point_(pt);
         LNV_W32I_PIC_DROP_(p->drop_in->picture, data, &at, p->drop_in->effect);
     }
-    action = lnv_w32i_drop_(p, t, data, keys, pt);
+    action = lnv_w32i_drop_(p, t, data, keys, pt, &dropped_files);
     /* The application only has the names of the files. "Moved" would make the other program delete them, before they are copied or although
      * the application has moved them itself: say that it has nothing to do (an optimized move, see lnv_w32d_outcome_). */
-    ours_to_move = action == LNV_DRAG_ACTION_MOVE && p->drop_in->files && p->drop_in->session == NULL;
+    ours_to_move = action == LNV_DRAG_ACTION_MOVE && dropped_files && p->drop_in->session == NULL;
     if (ours_to_move) {
         lnv_w32i_say_(data, L"Performed DropEffect", DROPEFFECT_NONE);
         lnv_w32i_say_(data, L"Logical Performed DropEffect", DROPEFFECT_MOVE);
@@ -591,6 +588,9 @@ LnvResult lnv_win32_set_drop_handler_(LnvPlatform *p, LnvDropFn fn, void *user, 
         p->drop_in = (struct LnvDropIn_ *)lnv_alloc(p->allocator, sizeof(struct LnvDropIn_), LNV_ALIGNOF(struct LnvDropIn_));
         if (p->drop_in == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", name);
         memset(p->drop_in, 0, sizeof(struct LnvDropIn_));
+        /* Install fn/user before RegisterDragDrop and CoCreateInstance in case the STA pumps callbacks re-entrantly. */
+        p->drop_in->fn = fn;
+        p->drop_in->user = user;
         p->clip_conv = lnv_clip_conv_();
         p->drop_window = lnv_w32i_drop_window_;
         lnv_sdl_win32_accept_drops_(false);                /* before ours: a window has room for one */
@@ -618,6 +618,11 @@ void lnv_win32_drop_picture_for_test_(LnvPlatform *p, void *helper)
 void *lnv_win32_drop_target_for_test_(const LnvPlatformWindow *w)
 {
     return w->drop_target != NULL ? &w->drop_target->iface : NULL;
+}
+
+void lnv_win32_drop_clear_fn_for_test_(LnvPlatform *p)
+{
+    if (p != NULL && p->drop_in != NULL) p->drop_in->fn = NULL;
 }
 
 #endif /* _WIN32 && LNV_PLATFORM_HAS_SDL3 */

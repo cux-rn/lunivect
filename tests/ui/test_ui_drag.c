@@ -2102,7 +2102,7 @@ static void dr_type_count_hook(DrNode *self, LnvUiEvent *ev)
 
 static void test_offer(void)
 {
-    static const char *const types[] = { "image/png", "text/html", "image/png", "text/uri-list", "text/plain" };
+    static const char *const types[] = { "image/png", "text/html", "text/uri-list", "text/plain" };
     DrScene s;
     DrOffer o;
     LnvDataOffer offer = lnv_data_offer_default();
@@ -2117,7 +2117,7 @@ static void test_offer(void)
     o.list = "# comment\r\nfile:///%C3%A4%20b.txt\r\nhttp://example.com/x\r\nfile://localhost/c";
 #endif
     offer.types = types;
-    offer.type_count = 4u;
+    offer.type_count = 3u;
     offer.provide = dr_provide;
     offer.release = dr_release;
     offer.user = &o;
@@ -2154,7 +2154,7 @@ static void test_offer(void)
 #endif
     /* An offer with a text of its own is asked for it, also when the description has another one. */
     dr_types(s.box, "text/plain");
-    offer.types = &types[4];
+    offer.types = &types[3];
     offer.type_count = 1u;
     for (i = 0; i < 2; ++i) {
         o.provided = 0u;
@@ -2169,7 +2169,7 @@ static void test_offer(void)
     LNV_CHECK_EQ_U64(o.released, 5u);
     dr_types(s.box, "text/uri-list");
     offer.types = types;
-    offer.type_count = 4u;
+    offer.type_count = 3u;
     o.released = 3u;
     /* It cannot be made: the target is told, and the original stays. */
     o.result = LNV_ERR_IO;
@@ -2248,7 +2248,7 @@ static void test_files_made_late(void)
         LNV_CHECK_EQ_U64(o.made, k[i].made);
         LNV_CHECK_EQ_U64(o.released, 1u);
     }
-    /* Files of the description are there already. */
+    /* Files of the description are there already (offer carries another type, plus make_files). */
     {
 #if defined(_WIN32)
         static const char *const files[] = { "C:\\a" };
@@ -2258,6 +2258,8 @@ static void test_files_made_late(void)
         memset(&o, 0, sizeof(o));
         o.ui = s.f.ui;
         o.node = s.box->node;
+        offer.types = &types[1];
+        offer.type_count = 1u;
         s.card->desc.files = files;
         s.card->desc.file_count = 1u;
         dr_types(s.box, "text/uri-list");
@@ -2272,6 +2274,8 @@ static void test_files_made_late(void)
         LNV_CHECK(o.provided == 0u && o.made == 0u && o.released == 1u);
         s.card->desc.files = NULL;
         s.card->desc.file_count = 0u;
+        offer.types = types;
+        offer.type_count = 2u;
     }
     /* A program from before that: what is behind its structure is something else. */
     memset(&o, 0, sizeof(o));
@@ -4298,7 +4302,15 @@ static void test_foreign_errors(void)
     LnvDropReply reply;
     if (!dr_scene(&s)) return;
     in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    /* KI-1223: out must be reset to NONE even when ui or in is NULL. */
+    reply.action = LNV_DRAG_ACTION_MOVE;
+    reply.type = 7u;
+    LNV_CHECK_EQ_INT(lnv_ui_drop_input(NULL, LNV_VIEWPORT_MAIN, &in, &reply), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(reply.action == LNV_DRAG_ACTION_NONE && reply.type == 0u);
+    reply.action = LNV_DRAG_ACTION_COPY;
+    reply.type = 5u;
     LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, NULL, &reply), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(reply.action == LNV_DRAG_ACTION_NONE && reply.type == 0u);
     LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, 99u, &in, &reply), LNV_ERR_NOT_FOUND);
     in.phase = 3u;
@@ -5574,6 +5586,358 @@ static void test_class_takes_the_drop(void)
     dr_close(&s.f);
 }
 
+typedef struct DrReentryProbe {
+    LnvUi *watch_ui;
+    uint32_t calls;
+    uint32_t seen_depth;
+    LnvResult update_r;
+} DrReentryProbe;
+
+static void dr_reentry_check(DrReentryProbe *p)
+{
+    p->calls++;
+    p->seen_depth = p->watch_ui->callback_depth;
+    p->update_r = lnv_ui_update(p->watch_ui);
+#if !defined(LNV_DEBUG)
+    lnv_ui_destroy(p->watch_ui); /* refused re-entrantly; debug build asserts */
+#endif
+}
+
+static void dr_reentry_release(void *user) { dr_reentry_check((DrReentryProbe *)user); }
+
+static void dr_reentry_prepare(void *user, LnvViewportId viewport)
+{
+    LNV_UNUSED(viewport);
+    dr_reentry_check((DrReentryProbe *)user);
+}
+
+static void dr_reentry_in_host_start(DrHost *h)
+{
+    LnvUi *ui = h->from->ui;
+    LNV_CHECK_EQ_U64(ui->callback_depth, 0u);
+    LNV_CHECK(ui->no_destroy_depth > 0u);
+    LNV_CHECK_OK(lnv_ui_update(ui)); /* host.start may still update the UI */
+#if !defined(LNV_DEBUG)
+    lnv_ui_destroy(ui); /* refused re-entrantly; debug build asserts */
+#endif
+}
+
+static LnvResult dr_reentry_provide(void *user, const char *type, LnvStrBuf *out)
+{
+    LNV_UNUSED(user);
+    return lnv_strbuf_append_cstr(out, type);
+}
+
+static LnvUi *g_dr_destroy_ui_;
+static LnvNode g_dr_destroy_node_;
+static LnvNode g_dr_deferred_node_;
+
+static void dr_fini_destroys_source(const LnvWidgetSelf *self)
+{
+    lnv_node_destroy(self->ui, g_dr_destroy_node_);
+}
+
+static void dr_destroy_deferred_on_prepare(void *user, LnvViewportId viewport)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(viewport);
+    lnv_node_destroy(g_dr_destroy_ui_, g_dr_deferred_node_);
+}
+
+/* KI-1215: drag entry points that invoke offer.release or host.prepare must hold callback_depth so a callback cannot
+ * destroy LnvUi mid-call (and lnv_uidrag_destroy_ / host.start must reject re-entrant lnv_ui_destroy too). */
+static void test_destroy_in_callbacks(void)
+{
+    int way;
+    for (way = 0; way < 8; ++way) {
+        DrScene a, b;
+        DrHost h;
+        DrReentryProbe probe;
+        LnvUiDragHost host = dr_host(&h);
+        LnvDataOffer offer = lnv_data_offer_default();
+        memset(&probe, 0, sizeof(probe));
+        offer.types = g_dr_html;
+        offer.type_count = 1u;
+        offer.provide = dr_reentry_provide;
+        offer.release = dr_reentry_release;
+        offer.user = &probe;
+
+        if (way == 7) {
+            /* KI-1215 review: a deferred destroy flushed by lnv_ui_end_call_ inside lnv_uidrag_hand_over_ destroys
+             * the drag source; host.start must not be called and the payload must be released exactly once. */
+            LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+            LnvWidgetClassDesc cd;
+            LnvWidgetClassId cid = 0u;
+            host.prepare = dr_destroy_deferred_on_prepare;
+            if (!dr_scene_with(&a, &host)) return;
+            cb.fini = dr_fini_destroys_source;
+            memset(&cd, 0, sizeof(cd));
+            cd.size = (uint32_t)sizeof(cd);
+            cd.name = "TestFiniDestroysDragSource";
+            cd.base = "Panel";
+            cd.callbacks = &cb;
+            LNV_CHECK_OK(lnv_ui_register_widget(a.f.ui, &cd, &cid));
+            LNV_CHECK_OK(lnv_node_create(a.f.ui, cid, &g_dr_deferred_node_));
+            LNV_CHECK_OK(lnv_node_append(a.f.ui, a.board, g_dr_deferred_node_));
+            dr_step(&a.f, 16);
+            a.card->desc.offer = &offer;
+            g_dr_destroy_ui_ = a.f.ui;
+            g_dr_destroy_node_ = a.card->node;
+            probe.watch_ui = a.f.ui;
+            dr_down(&a.f, 20.0f, 20.0f);
+            dr_move(&a.f, 500.0f, 20.0f);
+            LNV_CHECK_EQ_U64(h.started, 0u);
+            LNV_CHECK_EQ_U64(probe.calls, 1u);
+            if (h.started > 0u) dr_host_release(&h);
+            dr_close(&a.f);
+            continue;
+        }
+
+        if (way == 6) {
+            /* lnv_uidrag_updated_ -> host.start: update still allowed, destroy refused. */
+            if (!dr_scene_with(&a, &host)) return;
+            h.from = &a.f;
+            h.run = dr_reentry_in_host_start;
+            dr_lift(&a);
+            dr_move(&a.f, 500.0f, 20.0f);
+            LNV_CHECK_EQ_U64(h.started, 1u);
+            LNV_CHECK_EQ_U64(a.f.ui->no_destroy_depth, 0u);
+            dr_host_release(&h);
+            dr_close(&a.f);
+            continue;
+        }
+
+        if (way == 3) {
+            /* lnv_uidrag_updated_ -> host.prepare */
+            host.prepare = dr_reentry_prepare;
+            host.user = &probe;
+            if (!dr_scene_with(&a, &host)) return;
+            probe.watch_ui = a.f.ui;
+            dr_lift(&a); /* triggers update -> lnv_uidrag_updated_ -> host.prepare */
+            LNV_CHECK_EQ_U64(probe.calls, 1u);
+            LNV_CHECK(probe.seen_depth > 0u);
+            LNV_CHECK_EQ_INT(probe.update_r, LNV_ERR_PRECONDITION);
+            dr_close(&a.f);
+            continue;
+        }
+
+        if (way == 2) {
+            /* lnv_ui_drop_input releasing the last payload ref after onDrop cancelled the source UI. */
+            host.cancel = dr_host_cancel_and_release;
+            if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+            a.card->desc.offer = &offer;
+            g_dr_source_ui = a.f.ui;
+            b.box->hook = dr_cancel_source_hook;
+            b.box->hook_in = LNV_UI_EVENT_DROP;
+            probe.watch_ui = b.f.ui;
+            dr_lift(&a);
+            dr_move(&a.f, 500.0f, 20.0f);
+            (void)dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+            (void)dr_over(&b.f, &h, LNV_DROP_PHASE_DROP, 110.0f, 20.0f);
+            LNV_CHECK_EQ_U64(probe.calls, 1u);
+            LNV_CHECK(probe.seen_depth > 0u);
+            LNV_CHECK_EQ_INT(probe.update_r, LNV_ERR_PRECONDITION);
+            dr_close(&a.f);
+            dr_close(&b.f);
+            continue;
+        }
+
+        if (!dr_scene_with(&a, way == 1 ? &host : NULL)) return;
+        a.card->desc.offer = &offer;
+        probe.watch_ui = a.f.ui;
+        dr_lift(&a);
+        if (way == 0) {
+            /* lnv_ui_cancel_drag -> offer.release */
+            LNV_CHECK_OK(lnv_ui_cancel_drag(a.f.ui));
+        } else if (way == 1) {
+            /* lnv_ui_drag_out_finished -> offer.release (host already released its ref) */
+            LnvDragOutEventData end;
+            dr_move(&a.f, 500.0f, 20.0f);
+            LNV_REQUIRE(h.started == 1u);
+            dr_host_release(&h);
+            end = dr_ended(&h, LNV_DRAG_ACTION_NONE, false);
+            LNV_CHECK_OK(lnv_ui_drag_out_finished(a.f.ui, &end));
+        } else if (way == 4) {
+            /* lnv_node_destroy -> lnv_uidrag_node_leaving_ -> offer.release */
+            lnv_node_destroy(a.f.ui, a.card->node);
+        } else {
+            /* lnv_ui_destroy -> lnv_uidrag_destroy_ -> offer.release */
+            lnv_ui_destroy(a.f.ui);
+            a.f.ui = NULL;
+        }
+        LNV_CHECK_EQ_U64(probe.calls, 1u);
+        LNV_CHECK(probe.seen_depth > 0u);
+        LNV_CHECK_EQ_INT(probe.update_r, LNV_ERR_PRECONDITION);
+        dr_close(&a.f);
+    }
+}
+
+/* KI-1219: lnv_ui_start_drag uses the same MIME canonicalization as platform and rejects malformed or
+ * canonically duplicate offer types (including text/uri-list when files are also given), while leaving local_type alone. */
+static void test_offer_mime_validation(void)
+{
+    static const char *const bad_mimes[] = {
+        "/", "text/", "/plain", "a/b/c", "text/plain;bad", "text/plain; k=", "text/plain;  k=v", "text /plain",
+    };
+    static const char *const dup_exact[] = { "image/png", "image/png" };
+    static const char *const dup_case[] = { "text/html", "TEXT/HTML" };
+    static const char *const dup_param[] = { "text/plain; charset=utf-8", "TEXT/PLAIN;CHARSET=utf-8" };
+    static const char *const uri_lower[] = { "text/uri-list" };
+    static const char *const uri_upper[] = { "TEXT/URI-LIST" };
+    static const char *const ok_distinct[] = { "text/plain", "text/plain; charset=utf-8", "text/plain; k=A", "text/plain; k=a" };
+#if defined(_WIN32)
+    static const char *const abs_files[] = { "C:\\a.txt" };
+#else
+    static const char *const abs_files[] = { "/a.txt" };
+#endif
+    DrScene s;
+    DrOffer o;
+    LnvDataOffer offer = lnv_data_offer_default();
+    LnvUiDragDesc d;
+    size_t i;
+    if (!dr_scene(&s)) return;
+    memset(&o, 0, sizeof(o));
+    offer.provide = dr_provide;
+    offer.release = dr_release;
+    offer.user = &o;
+    dr_down(&s.f, 20.0f, 20.0f);
+    for (i = 0u; i < sizeof(bad_mimes) / sizeof(bad_mimes[0]); ++i) {
+        d = lnv_ui_drag_desc_default();
+        offer.types = &bad_mimes[i];
+        offer.type_count = 1u;
+        d.offer = &offer;
+        LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    }
+    d = lnv_ui_drag_desc_default();
+    d.offer = &offer;
+    offer.type_count = 2u;
+    offer.types = dup_exact;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = dup_case;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = dup_param;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    d.files = abs_files;
+    d.file_count = 1u;
+    offer.type_count = 1u;
+    offer.types = uri_lower;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    offer.types = uri_upper;
+    LNV_CHECK_EQ_INT(lnv_ui_start_drag(s.f.ui, s.card->node, &d), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(o.released, 0u);
+    /* Valid distinct canonical types and a non-MIME local_type still start cleanly. */
+    d = lnv_ui_drag_desc_default();
+    d.local_type = "custom item (v1)";
+    offer.types = ok_distinct;
+    offer.type_count = 4u;
+    d.offer = &offer;
+    LNV_CHECK_OK(lnv_ui_start_drag(s.f.ui, s.card->node, &d));
+    LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui));
+    LNV_CHECK_EQ_U64(o.released, 1u);
+    dr_close(&s.f);
+
+    /* KI-1219 review: mixed-case / spaced MIME offer names are stored & compared canonically while offer.provide
+     * still receives the application's original string, and lnv_ui_drop_accept canonicalizes MIME arguments. */
+    {
+        static const char *const mixed[] = { "Text/HTML", "text/html; Charset=x" };
+        int pass;
+        for (pass = 0; pass < 2; ++pass) {
+            DrScene a, b;
+            DrHost h;
+            LnvUiDragHost host = dr_host(&h);
+            DrOffer mo;
+            LnvDataOffer moffer = lnv_data_offer_default();
+            LnvDropReply reply;
+            if (!dr_scene_with(&a, &host) || !dr_scene(&b)) return;
+            memset(&mo, 0, sizeof(mo));
+            mo.ui = a.f.ui;
+            mo.node = a.box->node;
+            moffer.types = mixed;
+            moffer.type_count = 2u;
+            moffer.provide = dr_provide;
+            moffer.release = dr_release;
+            moffer.user = &mo;
+            a.card->desc.local_type = NULL;
+            a.card->desc.offer = &moffer;
+            dr_types(a.box, "text/html, text/html;charset=x");
+            a.box->answers = true;
+            a.box->answer = LNV_DRAG_ACTION_MOVE;
+            a.box->answer_type = pass == 0 ? "text/html" : "TEXT/HTML; CHARSET=x";
+            dr_lift(&a);
+            dr_move(&a.f, 110.0f, 20.0f);
+            LNV_CHECK_OK(a.box->answered);
+            dr_up(&a.f, 110.0f, 20.0f);
+            if (pass == 0) {
+                DR_EXPECT(&a.f, "over(box new move text/html) drop(box move text/html 'Text/HTML') finish(card move remove)");
+            } else {
+                DR_EXPECT(&a.f, "over(box new move text/html) drop(box move text/html;charset=x 'text/html; Charset=x') finish(card move remove)");
+            }
+            LNV_CHECK_EQ_U64(mo.provided, 1u);
+            LNV_CHECK_EQ_U64(mo.released, 1u);
+
+            /* System round-trip: host gets canonical names, lnv_ui_drop_input matches out.type == 1 for second type,
+             * and host offer.provide forwards original spelling back to the app. */
+            mo.provided = 0u;
+            mo.released = 0u;
+            dr_types(b.box, "text/html;charset=x");
+            b.box->answers = true;
+            b.box->answer = LNV_DRAG_ACTION_COPY;
+            b.box->answer_type = pass == 0 ? "text/html;charset=x" : "Text/HTML; Charset=x";
+            dr_lift(&a);
+            dr_move(&a.f, 500.0f, 20.0f);
+            LNV_REQUIRE(h.started == 1u && h.offer.type_count == 2u);
+            LNV_CHECK(strcmp(h.offer.types[0], "text/html") == 0);
+            LNV_CHECK(strcmp(h.offer.types[1], "text/html;charset=x") == 0);
+            reply = dr_over(&b.f, &h, LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+            LNV_CHECK_OK(b.box->answered);
+            LNV_CHECK_EQ_INT(reply.action, LNV_DRAG_ACTION_COPY);
+            LNV_CHECK_EQ_U64(reply.type, 1u);
+            {
+                LnvStrBuf sb;
+                lnv_strbuf_init(&sb, NULL);
+                LNV_CHECK_OK(h.offer.provide(h.offer.user, "text/html;charset=x", &sb));
+                LNV_CHECK(strcmp(lnv_strbuf_cstr(&sb), "text/html; Charset=x") == 0);
+                lnv_strbuf_destroy(&sb);
+            }
+            (void)dr_over(&b.f, &h, LNV_DROP_PHASE_LEAVE, 110.0f, 20.0f);
+            dr_host_release(&h);
+            LNV_CHECK_OK(lnv_ui_cancel_drag(a.f.ui));
+            LNV_CHECK_EQ_U64(mo.released, 1u);
+            dr_close(&a.f);
+            dr_close(&b.f);
+        }
+        /* Parameter value case stays significant; non-MIME foreign format names still match verbatim. */
+        {
+            static const char *const foreign_types[] = { "CustomFormat", "text/html;charset=x" };
+            DrScene b;
+            LnvDropInput in;
+            LnvDropReply reply;
+            if (!dr_scene(&b)) return;
+            dr_types(b.box, "CustomFormat, text/html;charset=x");
+            b.box->answers = true;
+            b.box->answer = LNV_DRAG_ACTION_COPY;
+            b.box->answer_type = "text/html;charset=X";
+            in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+            in.types = foreign_types;
+            in.type_count = 2u;
+            LNV_CHECK_OK(lnv_ui_drop_input(b.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+            LNV_CHECK_EQ_INT(b.box->answered, LNV_ERR_INVALID_ARGUMENT);
+            b.box->answer_type = "customformat";
+            in.position.x = 112.0f;
+            LNV_CHECK_OK(lnv_ui_drop_input(b.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+            LNV_CHECK_EQ_INT(b.box->answered, LNV_ERR_INVALID_ARGUMENT);
+            b.box->answer_type = "CustomFormat";
+            in.position.x = 114.0f;
+            LNV_CHECK_OK(lnv_ui_drop_input(b.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+            LNV_CHECK_OK(b.box->answered);
+            LNV_CHECK_EQ_U64(reply.type, 0u);
+            in = dr_foreign(LNV_DROP_PHASE_LEAVE, 114.0f, 20.0f);
+            LNV_CHECK_OK(lnv_ui_drop_input(b.f.ui, LNV_VIEWPORT_MAIN, &in, &reply));
+            dr_close(&b.f);
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.source_ends_in_another_handler", test_source_ends_in_another_handler},
     {"ui.drag.back_on_its_source", test_back_on_its_source},
@@ -5642,6 +6006,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.pen", test_pen},
     {"ui.drag.controls_in_a_card", test_controls_in_a_card},
     {"ui.drag.offer", test_offer},
+    {"ui.drag.offer_mime_validation", test_offer_mime_validation},
     {"ui.drag.start_errors", test_start_errors},
     {"ui.drag.out_of_memory", test_out_of_memory},
     {"ui.drag.matching", test_matching},
@@ -5672,6 +6037,7 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.started_in_what_is_destroyed", test_started_in_what_is_destroyed},
     {"ui.drag.source_in_a_target", test_source_in_a_target},
     {"ui.drag.class_takes_the_drop", test_class_takes_the_drop},
+    {"ui.drag.destroy_in_callbacks", test_destroy_in_callbacks},
     {"ui.drag.content_is_released", test_content_is_released},
     {"ui.drag.source_gone_before_the_drop", test_source_gone_before_the_drop},
     {"ui.drag.source_gone_while_over_another_ui", test_source_gone_while_over_another_ui},
