@@ -1935,6 +1935,9 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
 void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page);
 void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child);
+uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx);
+uint32_t lnv_w_tab_view_page_to_visual_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t page_idx);
+uint32_t lnv_w_tab_view_pinned_count_(const LnvUi *ui, const LnvUiNode_ *n);
 /* `page`, a child of the TabView, goes in front of the child `before`, or to the end. The page in view stays in view, and nothing in
  * it hears of this. Only when all pages are in their places does selectedIndex follow, once. */
 LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before);

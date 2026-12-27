@@ -422,15 +422,58 @@ static int32_t lnv_wds_first_tabs_rec_(const LnvUiDockSpaceState_ *st, int32_t i
     return -1;
 }
 
+static bool lnv_wds_panel_is_pinned_(const LnvUiDockSpaceState_ *st, uint32_t slot)
+{
+    (void)st;
+    (void)slot;
+    return false;
+}
+
+/* Single source of truth for visual tab order in a TABS group: pinned first, then unpinned, each by panel_slots index. */
+static uint32_t lnv_wds_vis_to_tab_(const LnvUiDockSpaceState_ *st, const LnvDockTreeNode_ *tn, uint32_t vis_idx)
+{
+    uint32_t pass, i, seen = 0u;
+    if (tn == NULL || vis_idx >= tn->panel_count) return tn != NULL ? tn->panel_count : 0u;
+    for (pass = 0u; pass < 2u; ++pass) {
+        bool want_pin = (pass == 0u);
+        for (i = 0u; i < tn->panel_count; ++i) {
+            if (lnv_wds_panel_is_pinned_(st, tn->panel_slots[i]) == want_pin) {
+                if (seen == vis_idx) return i;
+                seen++;
+            }
+        }
+    }
+    return tn->panel_count;
+}
+
+static uint32_t lnv_wds_tab_to_vis_(const LnvUiDockSpaceState_ *st, const LnvDockTreeNode_ *tn, uint32_t tab_idx)
+{
+    uint32_t total_pinned = 0u, pin_before = 0u, unpin_before = 0u, i;
+    bool target_pinned = false;
+    if (tn == NULL || tab_idx >= tn->panel_count) return tn != NULL ? tn->panel_count : 0u;
+    for (i = 0u; i < tn->panel_count; ++i) {
+        bool pin = lnv_wds_panel_is_pinned_(st, tn->panel_slots[i]);
+        if (pin) total_pinned++;
+        if (i < tab_idx) {
+            if (pin) pin_before++;
+            else unpin_before++;
+        } else if (i == tab_idx) {
+            target_pinned = pin;
+        }
+    }
+    return target_pinned ? pin_before : (total_pinned + unpin_before);
+}
+
 static void lnv_wds_collect_panels_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth,
                                         uint32_t *out_slots, uint32_t *io_count, uint32_t max_count)
 {
     const LnvDockTreeNode_ *tn;
-    uint32_t i;
+    uint32_t v;
     if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return;
     tn = &st->nodes[idx];
     if (tn->kind == LNV_DOCK_NODE_TABS_) {
-        for (i = 0u; i < tn->panel_count && *io_count < max_count; ++i) {
+        for (v = 0u; v < tn->panel_count && *io_count < max_count; ++v) {
+            uint32_t i = lnv_wds_vis_to_tab_(st, tn, v);
             out_slots[(*io_count)++] = tn->panel_slots[i];
         }
     } else if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
@@ -822,7 +865,8 @@ static void lnv_wds_arrange_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
             }
             x_cur = is_rtl ? (area.x + area.w) : area.x;
             for (i = 0u; i < tn->panel_count; ++i) {
-                LnvDockPanel_ *p = &st->panels[tn->panel_slots[i]];
+                uint32_t tab_idx = lnv_wds_vis_to_tab_(st, tn, i);
+                LnvDockPanel_ *p = &st->panels[tn->panel_slots[tab_idx]];
                 float tx = is_rtl ? (x_cur - tab_w) : x_cur;
                 bool show_close = allow_close && p->closable && tab_w >= LNV_WDS_CLOSE_SZ + 14.0f;
                 p->tab_rect = lnv_rect(tx, area.y, tab_w, bh);
@@ -835,7 +879,7 @@ static void lnv_wds_arrange_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
                 }
                 x_cur = is_rtl ? (x_cur - tab_w) : (x_cur + tab_w);
 
-                if (i == tn->active_tab) {
+                if (tab_idx == tn->active_tab) {
                     LnvUiNode_ *cn = lnv_ui_get_node_(self->ui, p->content);
                     if (cn != NULL && cn->layout_cache.visibility == 0u) {
                         LnvConstraints cc;
@@ -897,9 +941,10 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
 
         lnv_uidraw_push_clip_rect_(ui, canvas, bar_abs);
         for (i = 0u; i < tn->panel_count; ++i) {
-            uint32_t p_slot = tn->panel_slots[i];
+            uint32_t tab_idx = lnv_wds_vis_to_tab_(st, tn, i);
+            uint32_t p_slot = tn->panel_slots[tab_idx];
             LnvDockPanel_ *p = &st->panels[p_slot];
-            bool is_group_active = (i == tn->active_tab);
+            bool is_group_active = (tab_idx == tn->active_tab);
             bool is_dock_active = ((int32_t)p_slot == st->active_panel_slot);
             bool is_hovered = ((int32_t)p_slot == st->hovered_panel_slot);
             LnvRect tr = lnv_rect(bounds.x + p->tab_rect.x, bounds.y + p->tab_rect.y,
@@ -1423,7 +1468,7 @@ static void lnv_wds_sem_collect_rec_(const LnvUiDockSpaceState_ *st, int32_t idx
         }
         (*io_total)++;
         for (i = 0u; i < tn->panel_count; ++i) {
-            uint32_t p_slot = tn->panel_slots[i];
+            uint32_t p_slot = tn->panel_slots[lnv_wds_vis_to_tab_(st, tn, i)];
             if (out_sub_ids != NULL && *io_total < max) {
                 out_sub_ids[*io_total] = LNV_WDS_SUB_TAB_BASE | p_slot;
             }
@@ -1497,7 +1542,7 @@ static LnvResult lnv_wds_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
             g = &st->nodes[p->tab_group_idx];
             for (i = 0u; i < g->panel_count; ++i) {
                 if (g->panel_slots[i] == idx) {
-                    pos = i + 1u;
+                    pos = lnv_wds_tab_to_vis_(st, g, i) + 1u;
                     break;
                 }
             }

@@ -116,24 +116,97 @@ static bool lnv_wtab_is_page_disabled_(const LnvUi *ui, const LnvUiNode_ *cn)
     return cn == NULL || lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_DISABLED, false);
 }
 
-static int32_t lnv_wtab_find_nearest_enabled_(const LnvUi *ui, const LnvUiNode_ *n, int32_t start_idx, int dir)
+static bool lnv_wtab_is_page_pinned_(const LnvUi *ui, const LnvUiNode_ *cn)
+{
+    (void)ui;
+    (void)cn;
+    return false;
+}
+
+/* Single source of truth for visual tab bar order: pinned tabs first, then unpinned, each in child-index order. */
+uint32_t lnv_w_tab_view_pinned_count_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    uint32_t count = 0u;
+    LnvNode ch;
+    if (n == NULL) return 0u;
+    for (ch = n->first_child; ch.id != 0u;) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        if (cn == NULL) break;
+        if (lnv_wtab_is_page_pinned_(ui, cn)) count++;
+        ch = cn->next_sibling;
+    }
+    return count;
+}
+
+uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx)
+{
+    uint32_t pass, seen = 0u;
+    if (n == NULL || vis_idx >= n->child_count) return n != NULL ? n->child_count : 0u;
+    for (pass = 0u; pass < 2u; ++pass) {
+        bool want_pin = (pass == 0u);
+        uint32_t idx = 0u;
+        LnvNode ch = n->first_child;
+        while (ch.id != 0u) {
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+            if (cn == NULL) break;
+            if (lnv_wtab_is_page_pinned_(ui, cn) == want_pin) {
+                if (seen == vis_idx) return idx;
+                seen++;
+            }
+            idx++;
+            ch = cn->next_sibling;
+        }
+    }
+    return n->child_count;
+}
+
+uint32_t lnv_w_tab_view_page_to_visual_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t page_idx)
+{
+    uint32_t total_pinned = 0u, pin_before = 0u, unpin_before = 0u, idx = 0u;
+    bool target_pinned = false;
+    LnvNode ch;
+    if (n == NULL || page_idx >= n->child_count) return n != NULL ? n->child_count : 0u;
+    for (ch = n->first_child; ch.id != 0u;) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        bool pin;
+        if (cn == NULL) break;
+        pin = lnv_wtab_is_page_pinned_(ui, cn);
+        if (pin) total_pinned++;
+        if (idx < page_idx) {
+            if (pin) pin_before++;
+            else unpin_before++;
+        } else if (idx == page_idx) {
+            target_pinned = pin;
+        }
+        idx++;
+        ch = cn->next_sibling;
+    }
+    return target_pinned ? pin_before : (total_pinned + unpin_before);
+}
+
+/* Search enabled pages starting at visual index `start_vis` in direction `dir`, returning a child page index. */
+static int32_t lnv_wtab_find_nearest_enabled_(const LnvUi *ui, const LnvUiNode_ *n, int32_t start_vis, int dir)
 {
     int32_t cnt = (int32_t)n->child_count;
-    int32_t i;
+    int32_t v;
     if (cnt <= 0) return -1;
     if (dir >= 0) {
-        for (i = start_idx < 0 ? 0 : start_idx; i < cnt; ++i) {
-            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        for (v = start_vis < 0 ? 0 : start_vis; v < cnt; ++v) {
+            uint32_t pg = lnv_w_tab_view_visual_to_page_(ui, n, (uint32_t)v);
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, pg))) return (int32_t)pg;
         }
-        for (i = (start_idx >= cnt ? cnt - 1 : start_idx - 1); i >= 0; --i) {
-            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        for (v = (start_vis >= cnt ? cnt - 1 : start_vis - 1); v >= 0; --v) {
+            uint32_t pg = lnv_w_tab_view_visual_to_page_(ui, n, (uint32_t)v);
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, pg))) return (int32_t)pg;
         }
     } else {
-        for (i = (start_idx >= cnt ? cnt - 1 : start_idx); i >= 0; --i) {
-            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        for (v = (start_vis >= cnt ? cnt - 1 : start_vis); v >= 0; --v) {
+            uint32_t pg = lnv_w_tab_view_visual_to_page_(ui, n, (uint32_t)v);
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, pg))) return (int32_t)pg;
         }
-        for (i = start_idx < 0 ? 0 : start_idx + 1; i < cnt; ++i) {
-            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)i))) return i;
+        for (v = start_vis < 0 ? 0 : start_vis + 1; v < cnt; ++v) {
+            uint32_t pg = lnv_w_tab_view_visual_to_page_(ui, n, (uint32_t)v);
+            if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, pg))) return (int32_t)pg;
         }
     }
     return -1;
@@ -142,20 +215,23 @@ static int32_t lnv_wtab_find_nearest_enabled_(const LnvUi *ui, const LnvUiNode_ 
 static int32_t lnv_wtab_step_enabled_(const LnvUi *ui, const LnvUiNode_ *n, int32_t cur, int step, bool wrap)
 {
     int32_t cnt = (int32_t)n->child_count;
-    int32_t k, idx;
+    int32_t k, vis;
     if (cnt <= 0) return -1;
-    idx = cur;
+    vis = (cur >= 0 && cur < cnt) ? (int32_t)lnv_w_tab_view_page_to_visual_(ui, n, (uint32_t)cur)
+                                  : (step >= 0 ? -1 : cnt);
     for (k = 0; k < cnt; ++k) {
-        idx += step;
-        if (idx >= cnt) {
+        uint32_t pg;
+        vis += step;
+        if (vis >= cnt) {
             if (!wrap) return cur;
-            idx = 0;
-        } else if (idx < 0) {
+            vis = 0;
+        } else if (vis < 0) {
             if (!wrap) return cur;
-            idx = cnt - 1;
+            vis = cnt - 1;
         }
-        if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)idx))) {
-            return idx;
+        pg = lnv_w_tab_view_visual_to_page_(ui, n, (uint32_t)vis);
+        if (!lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, pg))) {
+            return (int32_t)pg;
         }
     }
     return cur;
@@ -168,7 +244,7 @@ static int32_t lnv_wtab_effective_selected_(const LnvUi *ui, const LnvUiNode_ *n
     if (cnt <= 0 || raw < 0) return -1;
     if (raw >= cnt) raw = cnt - 1;
     if (lnv_wtab_is_page_disabled_(ui, lnv_wtab_child_at_(ui, n, (uint32_t)raw))) {
-        return lnv_wtab_find_nearest_enabled_(ui, n, raw, +1);
+        return lnv_wtab_find_nearest_enabled_(ui, n, (int32_t)lnv_w_tab_view_page_to_visual_(ui, n, (uint32_t)raw), +1);
     }
     return raw;
 }
@@ -221,7 +297,7 @@ static bool lnv_wtab_bring_into_view_(LnvUi *ui, LnvNode tab_h, int32_t index)
     return n != NULL && ((const LnvUiTabViewState_ *)n->widget_state)->last_selected == index;
 }
 
-static float lnv_wtab_target_scroll_for_row_(const LnvUiNode_ *n, uint32_t row);
+static float lnv_wtab_target_scroll_for_row_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row);
 static bool lnv_wtab_drag_scroll_to_(LnvUi *ui, LnvUiNode_ *n, float to);
 
 static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bool emit_event)
@@ -370,15 +446,30 @@ void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t 
     removed_was_viewed = (st->in_view.id != 0u && st->in_view.id == removed_page.id);
     if (tab_node->child_count == 0u) {
         next_sel = -1;
-    } else if (removed_was_viewed) {
-        next_sel = lnv_wtab_find_nearest_enabled_(ui, tab_node, (int32_t)removed_index, +1);
+    } else if (removed_was_viewed || (st->in_view.id == 0u && (int32_t)removed_index == cur_sel)) {
+        const LnvUiNode_ *rcn = lnv_ui_get_node_(ui, removed_page);
+        bool rem_pin = lnv_wtab_is_page_pinned_(ui, rcn);
+        uint32_t tp = 0u, pb = 0u, ub = 0u, idx = 0u;
+        LnvNode ch;
+        for (ch = tab_node->first_child; ch.id != 0u;) {
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+            bool pin;
+            if (cn == NULL) break;
+            pin = lnv_wtab_is_page_pinned_(ui, cn);
+            if (pin) tp++;
+            if (idx < removed_index) {
+                if (pin) pb++;
+                else ub++;
+            }
+            idx++;
+            ch = cn->next_sibling;
+        }
+        next_sel = lnv_wtab_find_nearest_enabled_(ui, tab_node, (int32_t)(rem_pin ? pb : (tp + ub)), +1);
     } else if (st->in_view.id != 0u) {
         next_sel = lnv_wtab_index_of_(ui, tab_node, st->in_view);
         if (next_sel < 0) next_sel = lnv_wtab_find_nearest_enabled_(ui, tab_node, (int32_t)removed_index, +1);
     } else if ((int32_t)removed_index < cur_sel) {
         next_sel = cur_sel - 1;
-    } else if ((int32_t)removed_index == cur_sel) {
-        next_sel = lnv_wtab_find_nearest_enabled_(ui, tab_node, (int32_t)removed_index, +1);
     } else {
         next_sel = cur_sel;
     }
@@ -645,7 +736,7 @@ static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     if (st->scroll_to_selected && cnt > 0u) {
         st->scroll_to_selected = false;
         if (overflow == 0u && active_idx >= 0 && (uint32_t)active_idx < cnt) {
-            float target = lnv_wtab_target_scroll_for_row_(n, (uint32_t)active_idx);
+            float target = lnv_wtab_target_scroll_for_row_(ui, n, (uint32_t)active_idx);
             if (target != st->bar_scroll) {
                 st->bar_scroll = target;
                 lnv_uiscroll_stop_(ui, self->node);
@@ -672,7 +763,8 @@ static void lnv_wtab_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         pos = origin + start_off - st->bar_scroll;
 
         for (i = 0u; i < cnt; ++i) {
-            uint32_t draw_idx = (!vert && is_rtl) ? (cnt - 1u - i) : i;
+            uint32_t vis = (!vert && is_rtl) ? (cnt - 1u - i) : i;
+            uint32_t draw_idx = lnv_w_tab_view_visual_to_page_(ui, n, vis);
             LnvUiTabSlot_ *sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, draw_idx);
             float ext = (align == 3u && cnt > 0u && total_nat <= vp_ext) ? (vp_ext / (float)cnt) : (sl->natural_extent * scale);
             if (overflow == 1u && ext < LNV_WTAB_MIN_SHRINK_W && !vert) ext = LNV_WTAB_MIN_SHRINK_W;
@@ -788,7 +880,7 @@ static void lnv_wtab_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
         const LnvUiNode_ *cn;
         LnvVec2 o = lnv_vec2(bounds.x, bounds.y);
         LnvRect tr;
-        i = lifted ? up : k;
+        i = lifted ? up : lnv_w_tab_view_visual_to_page_(ui, n, k);
         if (i >= cnt || (!lifted && i == up)) continue;
         sl = LNV_VEC_AT(&st->slots, LnvUiTabSlot_, i);
         cn = lnv_wtab_child_at_(ui, n, i);
@@ -1099,7 +1191,7 @@ static uint32_t lnv_wtab_sem_virtual_children_(const LnvWidgetSelf *self, uint32
     if (n == NULL) return 0u;
     if (out_sub_ids != NULL && max > 0u) {
         wn = n->child_count < max ? n->child_count : max;
-        for (i = 0u; i < wn; ++i) out_sub_ids[i] = i + 1u;
+        for (i = 0u; i < wn; ++i) out_sub_ids[i] = lnv_w_tab_view_visual_to_page_(self->ui, n, i) + 1u;
     }
     return n->child_count;
 }
@@ -1132,7 +1224,7 @@ static LnvResult lnv_wtab_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, 
     io_info->base.role = LNV_ROLE_TAB;
     io_info->base.name = (tlen > 0u) ? title : "Tab";
     io_info->set_size = n->child_count;
-    io_info->pos_in_set = idx + 1u;
+    io_info->pos_in_set = lnv_w_tab_view_page_to_visual_(ui, n, idx) + 1u;
     io_info->controls = lnv_semantic_id_node(cn->self_handle);
     io_info->flags |= st->vertical_bar ? LNV_SEM_FLAG_VERTICAL : LNV_SEM_FLAG_HORIZONTAL;
     io_info->base.states |= LNV_SEM_STATE_FOCUSABLE;
@@ -1277,14 +1369,16 @@ static bool lnv_wtab_drag_scroll_to_(LnvUi *ui, LnvUiNode_ *n, float to)
     return true;
 }
 
-static float lnv_wtab_target_scroll_for_row_(const LnvUiNode_ *n, uint32_t row)
+static float lnv_wtab_target_scroll_for_row_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
 {
     const LnvUiTabViewState_ *st = (const LnvUiTabViewState_ *)n->widget_state;
     const LnvUiTabSlot_ *slot = lnv_wtab_slot_(n, row);
+    uint32_t vis, v;
     float from = 0.0f, to;
     if (slot == NULL) return st->bar_scroll;
-    while (row-- > 0u) {
-        const LnvUiTabSlot_ *ahead = lnv_wtab_slot_(n, row);
+    vis = lnv_w_tab_view_page_to_visual_(ui, n, row);
+    for (v = 0u; v < vis; ++v) {
+        const LnvUiTabSlot_ *ahead = lnv_wtab_slot_(n, lnv_w_tab_view_visual_to_page_(ui, n, v));
         if (ahead != NULL) from += ahead->natural_extent;
     }
     if (!st->vertical_bar && n->layout_cache.direction == 2u) {
@@ -1299,7 +1393,7 @@ static void lnv_wtab_drag_show_(LnvUi *ui, LnvNode tab_view, uint32_t row)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_view);
     if (n == NULL) return;
-    lnv_wtab_drag_scroll_to_(ui, n, lnv_wtab_target_scroll_for_row_(n, row));
+    (void)lnv_wtab_drag_scroll_to_(ui, n, lnv_wtab_target_scroll_for_row_(ui, n, row));
 }
 
 /* For a drag that the application starts, with content: what is seen away from the bar. */
