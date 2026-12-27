@@ -3440,6 +3440,25 @@ void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns)
     (void)lnv_vec_push(&ui->timers, &te);
 }
 
+/* LNV_STATE_DISABLED is as the last update has left it: takes it from the node and from what is around it where that is enabled
+ * again. False: it is still disabled. */
+static bool lnv_uiev_enable_now_(LnvUi *ui, LnvNode node, uint32_t depth)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || depth > LNV_UI_MAX_DEPTH) return false;
+    if ((n->states & LNV_STATE_DISABLED) == 0u) return true;
+    if (node.id != ui->root.id &&
+        !lnv_uiev_enable_now_(ui, n->parent.id != 0u ? n->parent : lnv_uipop_inherit_parent_(ui, node), depth + 1u)) {
+        return false;
+    }
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL || (n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u || lnv_uistyle_command_disabled_(ui, n)) return false;
+    lnv_uiev_set_managed_state_(ui, n, LNV_STATE_DISABLED, false);
+    n = lnv_ui_get_node_(ui, node);
+    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_INHERIT); /* the others in it hear of it in the next update */
+    return n != NULL;
+}
+
 LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
 {
     LnvNode old_h;
@@ -3457,6 +3476,8 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     if (node.id != 0u) {
         new_n = lnv_ui_get_node_(ui, node);
         if (new_n == NULL) return LNV_ERR_STALE_HANDLE;
+        (void)lnv_uiev_enable_now_(ui, node, 0u);
+        new_n = lnv_ui_get_node_(ui, node);
         if (!lnv_uiev_node_is_focusable_(ui, new_n)) {
             return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_node_focus: node is not focusable or interactable");
         }

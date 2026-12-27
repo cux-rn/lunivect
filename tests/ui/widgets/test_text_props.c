@@ -28,13 +28,14 @@ typedef struct TpEnv_ {
     LnvRender2D *r2d;
     LnvUiHostServices host;
     LnvRect ime;
+    bool ime_on;
     float scale;
     int64_t t;
 } TpEnv_;
 
 static LnvResult tp_ime_(void *user, bool enabled, LnvRect caret)
 {
-    LNV_UNUSED(enabled);
+    ((TpEnv_ *)user)->ime_on = enabled;
     ((TpEnv_ *)user)->ime = caret;
     return LNV_OK;
 }
@@ -2358,6 +2359,115 @@ static void test_tp_select_from_code(void)
     tp_done_(&e);
 }
 
+/* ==== The focus right after something can be used again (RFC-0043 §18.4) ====================== */
+
+static void tp_command_(LnvUi *ui, LnvCommand command, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(command);
+    LNV_UNUSED(user);
+}
+
+static void tp_enable_(TpEnv_ *e, LnvNode n, bool on) { LNV_CHECK_OK(lnv_node_set_bool(e->ui, n, LNV_PROP_ENABLED, on)); }
+
+static bool tp_disabled_(const TpEnv_ *e, LnvNode n) { return (lnv_node_states(e->ui, n) & LNV_STATE_DISABLED) != 0u; }
+
+static void test_tp_focus_after_enabling(void)
+{
+    TpEnv_ e;
+    LnvNode field, away, outer, inner, deep, beside, button, popup;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvCommandDesc cd;
+    LnvCommand command = {0u};
+    LnvValue v;
+    LNV_REQUIRE(tp_init_(&e, true));
+    away = tp_add_(&e, LNV_WIDGET_BUTTON, LNV_PROP_TEXT, "away");
+    field = tp_add_(&e, LNV_WIDGET_TEXT_FIELD, LNV_PROP_TEXT, "");
+    outer = tp_add_(&e, LNV_WIDGET_COLUMN, LNV_PROP_TEXT, NULL);
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &inner));
+    LNV_CHECK_OK(lnv_node_append(e.ui, outer, inner));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &deep));
+    LNV_CHECK_OK(lnv_node_append(e.ui, inner, deep));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &beside));
+    LNV_CHECK_OK(lnv_node_append(e.ui, inner, beside));
+
+    /* The control itself: it has all that comes with the focus, at once. */
+    tp_enable_(&e, field, false);
+    tp_pump_(&e);
+    LNV_CHECK(tp_disabled_(&e, field));
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_enable_(&e, field, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB));
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(e.ui), field) && e.ime_on && !tp_disabled_(&e, field));
+    tp_types_(&e, LNV_EVENT_TEXT_INPUT, "a");
+    LNV_CHECK(strcmp(tp_text_(&e, field), "a") == 0);
+    /* The other way round: it is refused at once. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, away, LNV_FOCUS_TAB));
+    tp_enable_(&e, field, false);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+
+    /* What is around it; both have to be enabled. What is beside it follows with the next update. */
+    tp_enable_(&e, outer, false);
+    tp_enable_(&e, inner, false);
+    tp_pump_(&e);
+    LNV_CHECK(tp_disabled_(&e, deep) && tp_disabled_(&e, beside));
+    tp_enable_(&e, inner, true);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, deep, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_enable_(&e, inner, false);
+    tp_enable_(&e, outer, true);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, deep, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_enable_(&e, inner, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, deep, LNV_FOCUS_TAB));
+    LNV_CHECK(e.ime_on);
+    tp_pump_(&e);
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(e.ui), deep));
+    LNV_CHECK(!tp_disabled_(&e, outer) && !tp_disabled_(&e, inner) && !tp_disabled_(&e, deep) && !tp_disabled_(&e, beside));
+
+    /* Hidden, and shown again. */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, outer, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_COLLAPSED));
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, beside, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_pump_(&e);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, beside, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, outer, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_VISIBLE));
+    LNV_CHECK_OK(lnv_node_focus(e.ui, beside, LNV_FOCUS_TAB));
+
+    /* A command that cannot be used disables its button whatever `enabled` says. */
+    cd = lnv_command_desc_default();
+    cd.name = "app.test";
+    cd.label = "Test";
+    cd.execute = tp_command_;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &command));
+    button = tp_add_(&e, LNV_WIDGET_BUTTON, LNV_PROP_TEXT, "command");
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_COMMAND;
+    v.u.command = command;
+    LNV_CHECK_OK(lnv_node_set(e.ui, button, LNV_PROP_COMMAND, &v));
+    lnv_ui_command_set_enabled(e.ui, command, false);
+    tp_enable_(&e, button, false);
+    tp_pump_(&e);
+    tp_enable_(&e, button, true);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, button, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    lnv_ui_command_set_enabled(e.ui, command, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, button, LNV_FOCUS_TAB));
+
+    /* A popup is disabled with what it belongs to. */
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &popup));
+    pd.content = popup;
+    pd.anchor = away;
+    pd.flags = LNV_POPUP_NO_FOCUS;
+    LNV_CHECK_OK(lnv_ui_open_popup(e.ui, &pd));
+    tp_enable_(&e, away, false);
+    tp_pump_(&e);
+    LNV_CHECK(tp_disabled_(&e, popup));
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, popup, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    LNV_CHECK(tp_disabled_(&e, popup));
+    tp_enable_(&e, away, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, popup, LNV_FOCUS_TAB));
+    lnv_ui_close_popup(e.ui, popup);
+    tp_pump_(&e);
+    tp_done_(&e);
+}
+
 LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.letter_spacing_clusters", test_tp_letter_spacing_clusters},
     {"ui.text.letter_spacing_every_widget", test_tp_letter_spacing_every_widget},
@@ -2396,5 +2506,6 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.fit_semantics", test_tp_fit_semantics},
     {"ui.text.fit_out_of_memory", test_tp_fit_out_of_memory},
     {"ui.text.select_from_code", test_tp_select_from_code},
+    {"ui.text.focus_after_enabling", test_tp_focus_after_enabling},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);

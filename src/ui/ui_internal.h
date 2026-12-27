@@ -1632,6 +1632,8 @@ void lnv_uiev_record_prop_change_(LnvUi *ui, LnvNode node, LnvPropId prop_id, co
 void lnv_uiev_flush_prop_changes_(LnvUi *ui);
 bool lnv_uiev_needs_frame_(const LnvUi *ui, int64_t *out_deadline_ns);
 bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
+/* Its command cannot be used, so neither can the control. */
+bool lnv_uistyle_command_disabled_(const LnvUi *ui, const LnvUiNode_ *n);
 bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, bool *out_enabled);
 const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);

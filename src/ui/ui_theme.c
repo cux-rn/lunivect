@@ -1552,6 +1552,15 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode pare
     return LNV_OK;
 }
 
+bool lnv_uistyle_command_disabled_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_COMMAND);
+    LnvValue v;
+    if (p == NULL || !lnv_uiprop_is_applicable_(ui, n, p)) return false;
+    (void)lnv_uiprop_eval_(ui, n, p, &v);
+    return v.type == LNV_VALUE_COMMAND && v.u.command.id != 0u && lnv_uiev_is_command_disabled_(ui, v.u.command);
+}
+
 static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode parent_h,
                                             const LnvTheme *inherited_theme, bool parent_disabled,
                                             bool cascade_inherit)
@@ -1611,18 +1620,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         (void)lnv_uiprop_eval_(ui, n, p_enabled, &ev);
         if (ev.type == LNV_VALUE_BOOL && !ev.u.b) self_disabled = true;
     }
-    if (!self_disabled) {
-        const LnvUiPropEntry_ *p_cmd = lnv_uireg_prop_by_id_(ui, LNV_PROP_COMMAND);
-        if (p_cmd != NULL && lnv_uiprop_is_applicable_(ui, n, p_cmd)) {
-            LnvValue cv;
-            (void)lnv_uiprop_eval_(ui, n, p_cmd, &cv);
-            if (cv.type == LNV_VALUE_COMMAND && cv.u.command.id != 0u &&
-                lnv_uiev_is_command_disabled_(ui, cv.u.command)) {
-                cmd_disabled = true;
-                self_disabled = true;
-            }
-        }
-    }
+    if (!self_disabled) self_disabled = cmd_disabled = lnv_uistyle_command_disabled_(ui, n);
     eff_disabled = parent_disabled || self_disabled;
     desired_disabled_bit = eff_disabled ? LNV_STATE_DISABLED : 0u;
     if ((n->states & LNV_STATE_DISABLED) != desired_disabled_bit) {

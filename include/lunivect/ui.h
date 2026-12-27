@@ -1992,7 +1992,10 @@ LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns
 /**
  * Move keyboard focus to `node` (or clear focus when `node` is `{0}`) with `reason` (RFC-0011 §7.3).
  * Sets LNV_STATE_FOCUSED (and LNV_STATE_FOCUS_VISIBLE for TAB/ARROW) and dispatches FOCUS_LOST / FOCUS_GAINED.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * `enabled` and `visibility` count as they are set now, also if that was a moment ago.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (the node, or something around it, is disabled, not visible or
+ *         not in a window, or the node is not `focusable`; or this is called from measure, arrange or draw),
+ *         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @ownership Updates UI focus state in place.
  * @thread owner-thread
  * @stability stable
