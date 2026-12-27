@@ -6758,9 +6758,9 @@ static void test_ki1312_set_model_full_traversal_and_null_twoway_fallback(void)
         step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
         LNV_CHECK_OK(lnv_node_get(ui, t3, LNV_PROP_TEXT, &v));
         LNV_CHECK(v.type == LNV_VALUE_STRING && v.u.str.len == 2u && memcmp(v.u.str.ptr, "c3", 2u) == 0);
+        lnv_layout_instance_destroy(inst);
     }
 
-    lnv_layout_instance_destroy(inst);
     lnv_layout_doc_release(d_multi);
     lnv_layout_doc_release(d_tw);
     lnv_store_destroy(s2);
