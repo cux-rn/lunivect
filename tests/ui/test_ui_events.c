@@ -6,6 +6,7 @@
 #include "lnv_test.h"
 
 #include <lunivect/ui.h>
+#include <lunivect/ui_custom.h>
 #include <lunivect/ui_pro.h>
 
 #include <math.h>
@@ -2948,6 +2949,245 @@ static void test_property_changed_without_memory(void)
     }
 }
 
+typedef struct HoverMutCtx_ {
+    LnvNode target;
+    LnvNode new_parent;
+    int mode;
+    int target_enters;
+    int panel_leaves;
+} HoverMutCtx_;
+
+static void hover_mut_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HoverMutCtx_ *c = (HoverMutCtx_ *)user;
+    LNV_UNUSED(ev);
+    if (c->mode == 1) {
+        LNV_CHECK_OK(lnv_node_append(ui, c->new_parent, c->target));
+    } else {
+        LNV_CHECK_OK(lnv_node_detach(ui, c->target));
+    }
+}
+
+static void hover_count_enter_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HoverMutCtx_ *c = (HoverMutCtx_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    c->target_enters++;
+}
+
+static void hover_count_leave_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HoverMutCtx_ *c = (HoverMutCtx_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    c->panel_leaves++;
+}
+
+/* KI-1263: When POINTER_LEAVE or an ancestor's POINTER_ENTER detaches or moves the new hover target,
+ * lnv_uiev_update_hover_ must stop entering the stale chain, leave no stuck LNV_STATE_HOVER on detached
+ * or old-chain nodes, and sync tooltip/cursor against the current hovered_node. */
+static void test_hover_callback_detaches_or_moves_target(void)
+{
+    int mode;
+    for (mode = 0; mode < 3; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode root, row, p0, a, p1, b, p2;
+        HoverMutCtx_ hc;
+        LnvEvent ev;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+        root = lnv_ui_root(ui);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &a) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &b) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_append(ui, root, row) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, row, p0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, p0, a) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, row, p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, p1, b) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, row, p2) == LNV_OK);
+
+        LNV_CHECK_OK(lnv_node_set_length(ui, a, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, a, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, b, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, b, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, p2, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, p2, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_string(ui, b, LNV_PROP_TOOL_TIP, "b tip"));
+
+        memset(&hc, 0, sizeof(hc));
+        hc.target = b;
+        hc.new_parent = p2;
+        hc.mode = mode;
+        LNV_CHECK_OK(lnv_node_on(ui, b, LNV_UI_EVENT_POINTER_ENTER, 0u, hover_count_enter_cb_, &hc, NULL));
+        LNV_CHECK_OK(lnv_node_on(ui, p0, LNV_UI_EVENT_POINTER_LEAVE, 0u, hover_count_leave_cb_, &hc, NULL));
+        if (mode == 2) {
+            LNV_CHECK_OK(lnv_node_on(ui, p1, LNV_UI_EVENT_POINTER_ENTER, 0u, hover_mut_cb_, &hc, NULL));
+        } else {
+            LNV_CHECK_OK(lnv_node_on(ui, a, LNV_UI_EVENT_POINTER_LEAVE, 0u, hover_mut_cb_, &hc, NULL));
+        }
+
+        step_frame(ui, 600.0f, 300.0f, 10 * LNV_NS_PER_MS);
+
+        /* Hover onto A (50, 50). */
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 50.0f, 50.0f, 20 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 600.0f, 300.0f, 20 * LNV_NS_PER_MS);
+        LNV_CHECK((lnv_node_states(ui, a) & LNV_STATE_HOVER) != 0u);
+        LNV_CHECK((lnv_node_states(ui, p0) & LNV_STATE_HOVER) != 0u);
+
+        /* Move onto B (150, 50): callback detaches or reparents B. */
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 150.0f, 50.0f, 30 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 600.0f, 300.0f, 30 * LNV_NS_PER_MS);
+
+        LNV_CHECK_EQ_INT(hc.target_enters, 0);
+        LNV_CHECK_EQ_INT(hc.panel_leaves, 1); /* what the pointer had entered hears that it has left, whatever A does */
+        LNV_CHECK((lnv_node_states(ui, b) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, p0) & LNV_STATE_HOVER) == 0u);
+        {
+            int64_t deadline = 0;
+            (void)lnv_ui_needs_frame(ui, &deadline);
+            LNV_CHECK(deadline == INT64_MAX);
+        }
+
+        /* Move pointer to empty space (500, 250): nothing remains hovered. */
+        ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 500.0f, 250.0f, 40 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 600.0f, 300.0f, 40 * LNV_NS_PER_MS);
+        LNV_CHECK((lnv_node_states(ui, b) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, p0) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, p1) & LNV_STATE_HOVER) == 0u);
+        LNV_CHECK((lnv_node_states(ui, a) & LNV_STATE_HOVER) == 0u);
+
+        if (mode != 1) lnv_node_destroy(ui, b);
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+    }
+}
+
+typedef struct TimerSwapCtx_ {
+    int mode;
+    LnvNode victim;
+    int fires_id1;
+    int fires_id2;
+} TimerSwapCtx_;
+
+static TimerSwapCtx_ g_timer_swap_;
+
+static LnvResult timer_swap_a_init_(const LnvWidgetSelf *self)
+{
+    LNV_CHECK_OK(lnv_widget_set_timer(self, 1u, 1100 * LNV_NS_PER_MS));
+    if (g_timer_swap_.mode != 1) {
+        LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+    }
+    return LNV_OK;
+}
+
+static LnvResult timer_swap_b_init_(const LnvWidgetSelf *self)
+{
+    LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+    return LNV_OK;
+}
+
+static bool timer_swap_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    const LnvTimerEventArgs *ta;
+    if (ev->type != LNV_UI_EVENT_TIMER || ev->args == NULL) return false;
+    ta = (const LnvTimerEventArgs *)ev->args;
+    if (ta->id == 1u) {
+        g_timer_swap_.fires_id1++;
+        return true;
+    }
+    if (ta->id == 2u) {
+        g_timer_swap_.fires_id2++;
+        if (g_timer_swap_.fires_id2 == 1) {
+            if (g_timer_swap_.mode == 0) {
+                LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+                lnv_widget_cancel_timer(self, 1u);
+            } else if (g_timer_swap_.mode == 1) {
+                LNV_CHECK_OK(lnv_widget_set_timer(self, 2u, 100 * LNV_NS_PER_MS));
+                lnv_node_destroy(self->ui, g_timer_swap_.victim);
+            } else {
+                LNV_CHECK_OK(lnv_widget_set_timer(self, 1u, 100 * LNV_NS_PER_MS));
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+/* KI-1264: A timer re-set or updated to a due deadline during a timer handler must wait until the next frame
+ * even if another timer is cancelled or its owner node is destroyed in the same handler. */
+static void test_timer_reset_and_cancel_waits_for_next_frame(void)
+{
+    int mode;
+    for (mode = 0; mode < 3; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvWidgetClassDesc wd;
+        LnvWidgetCallbacks cb_a, cb_b;
+        LnvWidgetClassId cls_a = 0u, cls_b = 0u;
+        LnvNode na = {0u}, nb = {0u};
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+        memset(&g_timer_swap_, 0, sizeof(g_timer_swap_));
+        g_timer_swap_.mode = mode;
+
+        cb_a = lnv_widget_callbacks_init();
+        cb_a.init = timer_swap_a_init_;
+        cb_a.event = timer_swap_event_;
+        wd = lnv_widget_class_desc_default();
+        wd.name = "TimerSwapA";
+        wd.callbacks = &cb_a;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &cls_a) == LNV_OK);
+
+        cb_b = lnv_widget_callbacks_init();
+        cb_b.init = timer_swap_b_init_;
+        cb_b.event = timer_swap_event_;
+        wd = lnv_widget_class_desc_default();
+        wd.name = "TimerSwapB";
+        wd.callbacks = &cb_b;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &cls_b) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, cls_a, &na) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), na) == LNV_OK);
+        if (mode == 1) {
+            g_timer_swap_.victim = na;
+            LNV_REQUIRE(lnv_node_create(ui, cls_b, &nb) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), nb) == LNV_OK);
+        }
+
+        /* Frame 1 at 100ms: only the pre-existing due timer (id 2) fires once. */
+        step_frame(ui, 200.0f, 100.0f, 100 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(g_timer_swap_.fires_id2, 1);
+        LNV_CHECK_EQ_INT(g_timer_swap_.fires_id1, 0);
+
+        /* Frame 2 at 116ms: the re-set/updated timer fires now. */
+        step_frame(ui, 200.0f, 100.0f, 116 * LNV_NS_PER_MS);
+        if (mode == 2) {
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id1, 1);
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id2, 1);
+        } else {
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id2, 2);
+            LNV_CHECK_EQ_INT(g_timer_swap_.fires_id1, 0);
+        }
+
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.property_changed_values_stay", test_property_changed_values_stay},
@@ -2972,5 +3212,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.captured_control_disabled_or_hidden_cancels", test_captured_control_disabled_or_hidden_cancels},
     {"ui.events.hit_test_zorder_oom_fallback", test_hit_test_zorder_oom_fallback},
     {"ui.events.window_focus_lost_closes_light_dismiss_only", test_window_focus_lost_closes_light_dismiss_only},
+    {"ui.events.hover_callback_detaches_or_moves_target", test_hover_callback_detaches_or_moves_target},
+    {"ui.events.timer_reset_and_cancel_waits_for_next_frame", test_timer_reset_and_cancel_waits_for_next_frame},
 };
 LNV_TEST_SUITE_COUNT(ui_events);

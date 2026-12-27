@@ -1836,6 +1836,9 @@ LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node)
     const uint32_t layout_depth = ui->in_layout_depth;
     LnvResult r = LNV_OK;
     uint32_t round;
+    /* Keep callback_depth raised across style recursion so borrowed `eff_theme` pointers cannot be released
+     * early when a callback swaps the theme and a subsequent semantic query flushes deferred destroys (KI-1257). */
+    ui->callback_depth++;
     ui->in_layout_depth = 0u;
     for (round = 0u; r == LNV_OK && round < LNV_UI_STYLE_ROUNDS_; ++round) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
@@ -1850,6 +1853,8 @@ LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node)
         if (r == LNV_OK) r = ui->style_refused;
     }
     ui->in_layout_depth = layout_depth;
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
     if (r != LNV_OK) { /* the update says so, and the next one goes on here */
         LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
         if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_SUBTREE_STYLE);
@@ -1862,7 +1867,12 @@ LnvResult lnv_uistyle_reconcile_root_(LnvUi *ui, LnvNode node, LnvNode from)
 {
     const LnvUiNode_ *fn = from.id != 0u ? lnv_ui_get_node_(ui, from) : NULL;
     bool disabled = fn != NULL && (fn->states & LNV_STATE_DISABLED) != 0u;
-    return lnv_uistyle_reconcile_rec_(ui, node, from, lnv_uistyle_effective_theme_(ui, fn), disabled, false);
+    LnvResult r;
+    ui->callback_depth++;
+    r = lnv_uistyle_reconcile_rec_(ui, node, from, lnv_uistyle_effective_theme_(ui, fn), disabled, false);
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
+    return r;
 }
 
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
@@ -1870,6 +1880,8 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
     LnvNode no_parent = {0u};
     LnvResult r = LNV_OK;
     size_t i;
+    /* Defer node/theme reclamation until the whole reconcile walk drops its borrowed `eff_theme` pointers (KI-1257). */
+    ui->callback_depth++;
     if (lnv_ui_get_node_(ui, ui->root) != NULL) {
         r = lnv_uistyle_reconcile_rec_(ui, ui->root, no_parent, ui->theme, false, false);
     }
@@ -1888,6 +1900,8 @@ LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
             if (vn != NULL && vn->parent.id == 0u) r = lnv_uistyle_reconcile_root_(ui, vr, ui->root);
         }
     }
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
     return r;
 }
 

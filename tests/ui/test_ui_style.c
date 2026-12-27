@@ -2379,6 +2379,144 @@ static void test_high_contrast_token(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct StyleSwapSemCtx_ {
+    LnvTheme *next_theme;
+    LnvNode scope_node;
+    LnvPropId trigger_prop;
+    int calls;
+} StyleSwapSemCtx_;
+
+static StyleSwapSemCtx_ style_swap_sem_;
+
+static void style_swap_sem_observer_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(events);
+    LNV_UNUSED(count);
+    LNV_UNUSED(user);
+}
+
+static void style_swap_sem_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop != style_swap_sem_.trigger_prop || style_swap_sem_.next_theme == NULL) return;
+    style_swap_sem_.calls++;
+    if (style_swap_sem_.scope_node.id != 0u) {
+        LNV_CHECK_OK(lnv_node_set_theme(self->ui, style_swap_sem_.scope_node, style_swap_sem_.next_theme));
+    } else {
+        LNV_CHECK_OK(lnv_ui_set_theme(self->ui, style_swap_sem_.next_theme));
+    }
+    style_swap_sem_.next_theme = NULL;
+}
+
+/* KI-1257: Swapping the sole-referenced theme from property_changed during style reconcile must not release the
+ * borrowed theme before reconcile unwinds, even when a semantic observer triggers a property notification. */
+static void test_theme_swap_during_reconcile_with_semantics(void)
+{
+    int mode;
+    for (mode = 0; mode < 3; ++mode) {
+        LnvTrackingAllocator tr;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvThemeDesc td1 = lnv_theme_desc_default();
+        LnvThemeDesc td2 = lnv_theme_desc_default();
+        LnvStyleSetter s1, s2;
+        LnvStyleRule r1, r2;
+        LnvWidgetClassDesc wd;
+        LnvWidgetCallbacks cb;
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvTheme *t1 = NULL, *t2 = NULL;
+        LnvWidgetClassId wid = 0u;
+        LnvNode box = {0u}, w = {0u}, child = {0u}, after = {0u}, none = {0u};
+        LnvValue v = tv_none();
+        LnvAllocStats st;
+
+        lnv_tracking_allocator_init(&tr, NULL);
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+        memset(&s1, 0, sizeof(s1));
+        memset(&r1, 0, sizeof(r1));
+        if (mode == 1) {
+            s1.property = "accessibleHidden";
+            s1.value.type = LNV_VALUE_ENUM;
+            s1.value.u.bits = LNV_PROP_ACCESSIBLE_HIDDEN_SELF;
+        } else {
+            s1.property = "visibility";
+            s1.value.type = LNV_VALUE_ENUM;
+            s1.value.u.bits = LNV_PROP_VISIBILITY_HIDDEN;
+        }
+        r1.widget = "Swapper";
+        r1.setters = &s1;
+        r1.setter_count = 1u;
+        td1.rules = &r1;
+        td1.rule_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td1, &t1) == LNV_OK);
+
+        memset(&s2, 0, sizeof(s2));
+        memset(&r2, 0, sizeof(r2));
+        s2.property = "opacity";
+        s2.value = tv_float(0.5f);
+        r2.widget = "Panel";
+        r2.setters = &s2;
+        r2.setter_count = 1u;
+        td2.rules = &r2;
+        td2.rule_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td2, &t2) == LNV_OK);
+
+        if (mode != 2) ud.theme = t1;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_set_semantic_observer(ui, style_swap_sem_observer_, NULL) == LNV_OK);
+
+        memset(&wd, 0, sizeof(wd));
+        wd.size = (uint32_t)sizeof(wd);
+        wd.name = "Swapper";
+        wd.base = "Control";
+        wd.content = LNV_CONTENT_MULTIPLE;
+        memset(&cb, 0, sizeof(cb));
+        cb.size = (uint32_t)sizeof(cb);
+        cb.property_changed = style_swap_sem_prop_changed_;
+        wd.callbacks = &cb;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &wid) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &box) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, wid, &w) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &child) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &after) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), box) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, box, w) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, w, child) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, box, after) == LNV_OK);
+
+        if (mode == 2) LNV_REQUIRE(lnv_node_set_theme(ui, box, t1) == LNV_OK);
+        /* Drop the caller's ref so ui (or box) holds the sole ref to t1. */
+        lnv_theme_release(t1);
+        t1 = NULL;
+
+        memset(&style_swap_sem_, 0, sizeof(style_swap_sem_));
+        style_swap_sem_.next_theme = t2;
+        style_swap_sem_.scope_node = mode == 2 ? box : none;
+        style_swap_sem_.trigger_prop = mode == 1 ? LNV_PROP_ACCESSIBLE_HIDDEN : LNV_PROP_VISIBILITY;
+
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_EQ_INT(style_swap_sem_.calls, 1);
+
+        LNV_CHECK_OK(lnv_node_get(ui, child, LNV_PROP_OPACITY, &v));
+        LNV_CHECK_NEAR(v.u.f, 0.5f, 1e-6f);
+        LNV_CHECK_OK(lnv_node_get(ui, after, LNV_PROP_OPACITY, &v));
+        LNV_CHECK_NEAR(v.u.f, 0.5f, 1e-6f);
+
+        lnv_ui_destroy(ui);
+        lnv_theme_release(t2);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.text_clip", test_text_clip},
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
@@ -2404,5 +2542,6 @@ LNV_TEST_SUITE(ui_style) = {
     {"ui.style.variant_of_class_oom", test_variant_of_class_oom},
     {"ui.style.variant_in_theme_oom", test_variant_in_theme_oom},
     {"ui.style.high_contrast_token", test_high_contrast_token},
+    {"ui.style.theme_swap_during_reconcile_with_semantics", test_theme_swap_during_reconcile_with_semantics},
 };
 LNV_TEST_SUITE_COUNT(ui_style);

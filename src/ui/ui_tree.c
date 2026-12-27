@@ -161,6 +161,31 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
     }
 }
 
+/* Notify NODE_DESTROYED for a subtree in pre-order while parents and secondary viewports are still
+   intact so descendant events capture their pre-destroy parent_id and viewport. */
+static void lnv_uitree_notify_destroyed_rec_(LnvUi *ui, LnvNode handle, LnvNode old_parent)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, handle);
+    LnvNode child;
+    if (n == NULL) return;
+    if ((n->flags & LNV_UI_NODE_FLAG_SEM_DESTROYED) == 0u) {
+        n->flags |= (uint16_t)LNV_UI_NODE_FLAG_SEM_DESTROYED;
+        lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
+        n = lnv_ui_get_node_(ui, handle);
+        if (n == NULL) return;
+    }
+    child = n->first_child;
+    while (child.id != 0u) {
+        LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+        LnvNode saved_next = {0u};
+        if (cn == NULL) break;
+        saved_next = cn->next_sibling;
+        lnv_uitree_notify_destroyed_rec_(ui, child, handle);
+        cn = lnv_ui_get_node_(ui, child);
+        child = (cn != NULL && cn->parent.id == handle.id) ? cn->next_sibling : saved_next;
+    }
+}
+
 static void lnv_uitree_mark_destroying_rec_(LnvUi *ui, LnvUiNode_ *n)
 {
     LnvNode child = n->first_child;
@@ -172,7 +197,10 @@ static void lnv_uitree_mark_destroying_rec_(LnvUi *ui, LnvUiNode_ *n)
         LnvNode next = {0u};
         if (cn != NULL) {
             next = cn->next_sibling;
-            lnv_uisem_notify_node_destroyed_(ui, cn, n->self_handle);
+            if ((cn->flags & LNV_UI_NODE_FLAG_SEM_DESTROYED) == 0u) {
+                cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_SEM_DESTROYED;
+                lnv_uisem_notify_node_destroyed_(ui, cn, n->self_handle);
+            }
             lnv_uitree_mark_destroying_rec_(ui, cn);
         }
         child = next;
@@ -1298,7 +1326,9 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
                 }
             }
         }
-        lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
+        if (ui->sem_observer != NULL || ui->sem_observer_v2 != NULL) {
+            lnv_uitree_notify_destroyed_rec_(ui, node, old_parent);
+        }
         if (ui->viewport_count > 0u) {
             bool removed_any;
             do {

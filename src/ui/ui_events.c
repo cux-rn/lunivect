@@ -968,7 +968,9 @@ void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 v
     for (i = old_len; i > common; --i) {
         LnvNode h = old_chain[i - 1u];
         LnvUiNode_ *on = lnv_ui_get_node_(ui, h);
-        if (on != NULL) {
+        /* Each of them hears that the pointer has left, whatever a callback does to the new target (KI-1263), unless the target
+         * has been moved into it. */
+        if (on != NULL && !lnv_uiev_is_ancestor_(ui, h, ui->hovered_node)) {
             lnv_uiev_set_managed_state_(ui, on, LNV_STATE_HOVER, false);
             (void)lnv_uiev_dispatch_internal_(ui, h, LNV_UI_EVENT_POINTER_LEAVE, LNV_ROUTING_DIRECT, ts_ns, true,
                                               vp_pt, in_ev, NULL);
@@ -976,16 +978,20 @@ void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 v
     }
 
     /* 2. Enter new non-overlapping suffix from shallow to deep (RFC-0011 §7.2). */
-    for (i = common; i < new_len; ++i) {
+    for (i = common; i < new_len && ui->hovered_node.id == new_hit.id; ++i) {
         LnvNode h = new_chain[i];
         LnvUiNode_ *nn = lnv_ui_get_node_(ui, h);
-        if (nn != NULL) {
+        if (nn != NULL && lnv_uiev_is_ancestor_(ui, h, ui->hovered_node)) {
             lnv_uiev_set_managed_state_(ui, nn, LNV_STATE_HOVER, true);
             (void)lnv_uiev_dispatch_internal_(ui, h, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT, ts_ns, true,
                                               vp_pt, in_ev, NULL);
         }
     }
-    lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns, vp_pt);
+    if (ui->hovered_node.id != new_hit.id) {
+        ui->cursor_stale = true;
+        lnv_uisb_pointer_over_(ui, ui->hovered_node);
+    }
+    lnv_uiev_update_tooltip_for_hover_(ui, ui->hovered_node, ts_ns, vp_pt);
 }
 
 LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, LnvViewportId viewport, uint64_t pointer_id, bool create)
@@ -2470,26 +2476,29 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
     if (!ui->has_frame) return;
     now_ns = ui->frame.time_ns;
 
-    /* 1. Fire widget timers whose deadline <= now_ns. Walk down from the entries present now: `i` only decreases,
-       so the pass ends after at most that many steps. A timer requested by a handler is appended past `i` and, even
-       if already due, waits for the next frame instead of firing again and again in this one. */
-    i = ui->timers.count;
-    while (i > 0u) {
-        LnvUiTimerEntry_ te;
-        i--;
-        if (i >= ui->timers.count) continue; /* handlers removed timers (destroyed nodes) */
-        te = *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
-        if (te.deadline_ns <= now_ns) {
-            *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i) =
-                *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, ui->timers.count - 1u);
-            ui->timers.count--;
-            if (lnv_ui_get_node_(ui, te.node) != NULL) {
-                LnvTimerEventArgs args;
-                args.id = te.id;
-                (void)lnv_uiev_dispatch_internal_(ui, te.node, LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT, now_ns, false,
-                                                  lnv_vec2(0.0f, 0.0f), NULL, &args);
-            }
+    /* 1. Fire pre-existing widget timers whose deadline <= now_ns. Any timer added or updated by a handler
+       during this pass is marked `defer` so it waits for the next frame even if another timer is cancelled
+       or its owner node is destroyed via swap-remove (KI-1264). Restart from index 0 after each dispatch so
+       swap-removes by handlers can never skip a pre-existing due timer. */
+    ui->firing_timers = true;
+    for (i = 0u; i < ui->timers.count;) {
+        LnvUiTimerEntry_ te = *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
+        if (te.defer || te.deadline_ns > now_ns) {
+            i++;
+            continue;
         }
+        lnv_vec_swap_remove(&ui->timers, i);
+        if (lnv_ui_get_node_(ui, te.node) != NULL) {
+            LnvTimerEventArgs args;
+            args.id = te.id;
+            (void)lnv_uiev_dispatch_internal_(ui, te.node, LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT, now_ns, false,
+                                              lnv_vec2(0.0f, 0.0f), NULL, &args);
+        }
+        i = 0u;
+    }
+    ui->firing_timers = false;
+    for (i = 0u; i < ui->timers.count; ++i) {
+        LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i)->defer = false;
     }
 
     /* 2. Fire pen long-press gestures whose 500ms deadline <= now_ns (RFC-0011 §7.5). A finger may have gone on before that,
@@ -3470,13 +3479,18 @@ void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns)
     for (i = 0u; i < ui->timers.count; ++i) {
         LnvUiTimerEntry_ *cur = LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
         if (cur->node.id == self->node.id && cur->id == 0u) {
-            if (time_ns < cur->deadline_ns) cur->deadline_ns = time_ns;
+            if (time_ns < cur->deadline_ns) {
+                if (ui->firing_timers && cur->deadline_ns > ui->frame.time_ns) cur->defer = true;
+                cur->deadline_ns = time_ns;
+            }
             return;
         }
     }
+    memset(&te, 0, sizeof(te));
     te.node = self->node;
     te.deadline_ns = time_ns;
     te.id = 0u;
+    te.defer = ui->firing_timers;
     (void)lnv_vec_push(&ui->timers, &te);
 }
 
