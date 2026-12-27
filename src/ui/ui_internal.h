@@ -388,8 +388,9 @@ typedef struct LnvUiEditHooks_ {
     size_t (*place)(LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvRect *out_caret);
     /* Copies up to `len` bytes from `lo` on; how many there were. `out` NULL: only that. */
     size_t (*read)(const LnvUi *ui, const struct LnvUiNode_ *n, size_t lo, char *out, size_t len);
-    /* As pasting does. false: nothing has changed. Runs handlers. */
-    bool (*put)(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in);
+    /* As pasting does. Not LNV_OK: nothing has changed; with LnvUiEditPut_.back, only LNV_ERR_OUT_OF_MEMORY can be another one the next
+     * time. Runs handlers. */
+    LnvResult (*put)(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in);
     const LnvUiClassHooks_ *scroll; /* what scrolls at its edges while text is over it; NULL: as at any other time */
     bool single_line;            /* line breaks are left out */
 } LnvUiEditHooks_;

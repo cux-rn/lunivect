@@ -3521,12 +3521,12 @@ static size_t lnv_wta_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
     return len;
 }
 
-static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
+static LnvResult lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiTextAreaState_ *st = n != NULL ? (LnvUiTextAreaState_ *)n->widget_state : NULL;
     LnvWidgetSelf self;
-    if (st == NULL) return false;
+    if (st == NULL) return LNV_ERR_STALE_HANDLE;
     if (st->preedit.len > 0u) {
         lnv_te_preedit_clear_(&st->preedit);
         st->doc_ver++;
@@ -3534,13 +3534,12 @@ static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
         lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     }
     if (!in->moves && !in->back) {
-        if (!lnv_wta_put_(ui, n, st, in->lo, in->hi, in->text, in->len, true)) return false;
+        if (!lnv_wta_put_(ui, n, st, in->lo, in->hi, in->text, in->len, true)) return LNV_ERR_PRECONDITION; /* or no memory: it is all the same */
     } else { /* it has or had all of it already: neither maxLength nor the encoding has to be looked at */
         const uint32_t sel = (uint32_t)(in->lo + in->sel);
-        if (lnv_wta_apply_splice_(ui, st, in->lo, in->hi, in->text, in->len, sel + (uint32_t)(in->back ? in->len : in->sel_len), sel,
-                                  !in->back, LNV_TE_EDIT_OTHER) != LNV_OK) {
-            return false;
-        }
+        const LnvResult r = lnv_wta_apply_splice_(ui, st, in->lo, in->hi, in->text, in->len,
+                                                  sel + (uint32_t)(in->back ? in->len : in->sel_len), sel, !in->back, LNV_TE_EDIT_OTHER);
+        if (r != LNV_OK) return r;
         if (in->back) { /* the step that has taken it out goes; if something else has come since, the older ones do not fit any more */
             const LnvWtaUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
             const bool last = e != NULL && e->pos == in->lo && e->old_len == in->len && e->new_len == 0u && st->undo_pos == st->undo_count;
@@ -3556,12 +3555,12 @@ static bool lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
         lnv_wta_sync_events_(ui, node, true, true);
     }
     n = lnv_ui_get_node_(ui, node);
-    if (n == NULL || n->widget_state == NULL) return true;
+    if (n == NULL || n->widget_state == NULL) return LNV_OK;
     self.ui = ui;
     self.node = node;
     self.state = n->widget_state;
     lnv_wta_update_ime_rect_(&self);
-    return true;
+    return LNV_OK;
 }
 
 const LnvUiEditHooks_ lnv_uidrag_edit_area_ = {

@@ -510,7 +510,7 @@ static bool td_char(TdNode *n, uint32_t byte, LnvRect *out)
         const float w = 14.0f * 0.55f;
         const bool field = n != &n->f->area;
         LnvRect cr = lnv_w_content_rect_(u, box);
-        LNV_CHECK(field || strchr(text, '\n') == NULL);
+        LNV_CHECK(field || memchr(text, '\n', byte) == NULL); /* only in the first line */
         *out = lnv_rect(cr.x + (field ? 0.0f : 8.0f) + (float)lnv_te_count_cps_(text, byte) * w, field ? cr.y : cr.y + 6.0f, w,
                         field ? cr.h : 18.0f);
         return true;
@@ -3646,6 +3646,48 @@ static void test_out_of_a_combo_box_with_items(void)
     }
 }
 
+/* What has been typed there is stored when the drag starts, as if the user had left the box, and not when the text is only pressed. A finger
+ * that rests lifts the text: that is a drag, also if it does not go anywhere. */
+static void test_combo_box_only_pressed(void)
+{
+    size_t i;
+    for (i = 0u; i < 4u; ++i) { /* the mouse goes up again, or it rests before; a finger rests; the drag is cancelled */
+        TdUi f;
+        TdDoc d;
+        TdNode field;
+        LnvVec2 p;
+        const LnvPointerType kind = i == 2u ? LNV_POINTER_TOUCH : LNV_POINTER_MOUSE;
+        if (!td_open(&f, TD_FONT)) return;
+        td_doc_open(&d, "one two three", NULL);
+        td_doc_bind(&d, &f, td_combo(&f, &field));
+        td_step(&f, 16);
+        td_focus(&field);
+        td_key(&f, LNV_KEY_END, 0u);
+        td_type(&f, "NEW");
+        td_select(&field, 4u, 8u);
+        td_doc_is(&d, "one two three", __LINE__);
+        p = td_on(&field, 5u);
+        td_event(&f, LNV_EVENT_POINTER_DOWN, kind, LNV_BUTTON_LEFT, 1u, p);
+        td_step(&f, 16);
+        if (i == 1u || i == 2u) td_step(&f, 1000);
+        if (i == 3u) {
+            td_move(&f, lnv_vec2(p.x + 30.0f, p.y));
+            LNV_CHECK(td_dragging(&f));
+            td_key(&f, LNV_KEY_ESCAPE, 0u);
+        }
+        LNV_CHECK(td_dragging(&f) == (i == 2u));
+        td_event(&f, LNV_EVENT_POINTER_UP, kind, LNV_BUTTON_LEFT, 1u, p);
+        td_step(&f, 16);
+        td_doc_is(&d, i < 2u ? "one two three" : "one two threeNEW", __LINE__);
+        td_text_is(&field, "one two threeNEW", __LINE__);
+        td_focus(&f.a);
+        td_step(&f, 16);
+        td_doc_is(&d, "one two threeNEW", __LINE__); /* which is what happens then in any case */
+        td_close(&f);
+        td_doc_close(&d);
+    }
+}
+
 static TdDoc *td_kept_in;
 
 static void td_keep(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -4390,6 +4432,59 @@ static void test_two_go_back(void)
     td_doc_close(&d);
 }
 
+static LnvValue td_big;
+
+static void td_big_hook(TdNode *self, LnvUiEvent *ev)
+{
+    LNV_UNUSED(ev);
+    self->hook = NULL;
+    LNV_CHECK_OK(lnv_node_set(self->f->ui, self->node, LNV_PROP_TEXT, &td_big));
+    LNV_CHECK_OK(lnv_node_set_string(self->f->ui, td_convert_node[1]->node, LNV_PROP_TEXT, "else"));
+}
+
+/* The text cannot go back because the application has made the source as long as it can be: that is not going to change, so nobody waits for
+ * it, no frame is asked for, and it does not turn up in whatever the source shows later. */
+static void test_no_room_to_go_back(void)
+{
+    size_t i;
+    memset(&td_big, 0, sizeof(td_big));
+    for (i = 0u; i < 2u; ++i) { /* a field with too many bytes, an area with too many lines */
+        const size_t len = i == 0u ? 10u << 20 : LNV_TEXT_AREA_MAX_LINES - 1u;
+        char *text = (char *)malloc(len);
+        int64_t deadline = INT64_MAX;
+        TdNode *from;
+        TdUi f;
+        if (text == NULL || !td_open(&f, 0u)) {
+            free(text);
+            LNV_CHECK(false);
+            return;
+        }
+        memset(text, i == 0u ? 'a' : '\n', len);
+        td_big.type = LNV_VALUE_STRING;
+        td_big.u.str.ptr = text;
+        td_big.u.str.len = len;
+        from = i == 0u ? &f.a : &f.area;
+        td_set(from, i == 0u ? "one [two ]three" : "one [two\n]three");
+        td_set(&f.b, "xy|");
+        from->hook = td_big_hook;
+        from->hook_in = LNV_UI_EVENT_CHANGE;
+        td_convert_node[1] = &f.b;
+        td_drag(from, 5u, &f.b, 0u);
+        LNV_CHECK(from->hook == NULL && td_told(&f, from, "copy"));
+        LNV_CHECK(lnv_uidrag_get_(f.ui)->owed == NULL);
+        td_step(&f, 16);
+        td_step(&f, 16);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, from->node, LNV_PROP_TEXT, "uno due tre"));
+        td_step(&f, 16);
+        td_step(&f, 16);
+        td_text_is(from, "uno due tre", __LINE__);
+        td_text_is(&f.b, "else", __LINE__);
+        td_close(&f);
+        free(text);
+    }
+}
+
 /* ==== What the review found missing ============================================================ */
 
 static void td_other_finger(TdUi *f, LnvEventType type, LnvVec2 at)
@@ -4776,6 +4871,7 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.source_is_behind", test_source_is_behind},
     {"ui.text_drag.out_of_a_combo_box", test_out_of_a_combo_box},
     {"ui.text_drag.out_of_a_combo_box_with_items", test_out_of_a_combo_box_with_items},
+    {"ui.text_drag.combo_box_only_pressed", test_combo_box_only_pressed},
     {"ui.text_drag.target_is_behind", test_target_is_behind},
     {"ui.text_drag.other_documents", test_other_documents},
     {"ui.text_drag.converters_that_destroy", test_converters_that_destroy},
@@ -4788,6 +4884,7 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.as_long_as_before", test_as_long_as_before},
     {"ui.text_drag.over_while_the_target_goes", test_over_while_the_target_goes},
     {"ui.text_drag.two_go_back", test_two_go_back},
+    {"ui.text_drag.no_room_to_go_back", test_no_room_to_go_back},
     {"ui.text_drag.goes_back_without_memory", test_goes_back_without_memory},
     {"ui.text_drag.windows_that_go", test_windows_that_go},
     {"ui.text_drag.source_goes_while_it_is_put_in", test_source_goes_while_it_is_put_in},
