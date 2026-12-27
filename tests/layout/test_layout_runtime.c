@@ -6132,6 +6132,62 @@ static void test_ki1310_forwarded_slots_and_named_slots(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-1314 (part 1): hot reload always re-evaluates theme "..." properties even when token spelling is unchanged. */
+static void test_ki1314_hot_reload_theme_token(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *th1 = NULL, *th2 = NULL;
+    LnvLayoutDoc *doc1 = NULL, *doc2 = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvNode root;
+    LnvValue v;
+    static const char k_th1[] =
+        "--! lnvl 1\n{ Theme; name = \"T1\"; base = \"dark\"; tokens = { [\"color.accent\"] = \"#aa0000\"; }; }\n";
+    static const char k_th2[] =
+        "--! lnvl 1\n{ Theme; name = \"T2\"; base = \"dark\"; tokens = { [\"color.accent\"] = \"#00bb00\"; }; }\n";
+    static const char k_ui1[] =
+        "--! lnvl 1\n{ Panel; id = \"p\"; background = theme \"color.accent\"; opacity = 0.5; }\n";
+    static const char k_ui2[] =
+        "--! lnvl 1\n{ Panel; id = \"p\"; background = theme \"color.accent\"; opacity = 0.5; }\n";
+    LnvLayoutDoc *tdoc1 = NULL, *tdoc2 = NULL;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_th1, strlen(k_th1), NULL, &tdoc1, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_doc_create_theme(tdoc1, NULL, &th1) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_th2, strlen(k_th2), NULL, &tdoc2, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_doc_create_theme(tdoc2, NULL, &th2) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, th1));
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui1, strlen(k_ui1), NULL, &doc1, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc1, NULL, &inst) == LNV_OK);
+    root = lnv_layout_instance_root(inst);
+    LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK(v.type == LNV_VALUE_BRUSH && v.u.brush.color.r == 0xAAu && v.u.brush.color.g == 0u);
+
+    /* Change theme and hot-reload with same token name: background MUST update to #00bb00. */
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, th2));
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_ui2, strlen(k_ui2), NULL, &doc2, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_layout_apply_patch(inst, doc2, NULL));
+    LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK(v.type == LNV_VALUE_BRUSH && v.u.brush.color.r == 0u && v.u.brush.color.g == 0xBBu);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc2);
+    lnv_layout_doc_release(doc1);
+    lnv_layout_doc_release(tdoc2);
+    lnv_layout_doc_release(tdoc1);
+    lnv_theme_release(th2);
+    lnv_theme_release(th1);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -6190,5 +6246,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1321_inline_style_param", test_ki1321_inline_style_param },
     { "layout.runtime.ki1309_deferred_params_in_repeat_slot_fallback", test_ki1309_deferred_params_in_repeat_slot_fallback },
     { "layout.runtime.ki1310_forwarded_slots_and_named_slots", test_ki1310_forwarded_slots_and_named_slots },
+    { "layout.runtime.ki1314_hot_reload_theme_token", test_ki1314_hot_reload_theme_token },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

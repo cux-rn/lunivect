@@ -1505,7 +1505,6 @@ static bool sema_val_eq_(const LnvlSemaDoc *da, const LnvlSemaVal *a, const Lnvl
     case LNVL_VALP_ENUM:
     case LNVL_VALP_IMAGE:
     case LNVL_VALP_COMMAND:
-    case LNVL_VALP_THEME_TOKEN:
         return da->string_lens[a->u.str_idx] == db->string_lens[b->u.str_idx] &&
                memcmp(da->strings[a->u.str_idx], db->strings[b->u.str_idx], da->string_lens[a->u.str_idx]) == 0;
     case LNVL_VALP_FLAGS:
@@ -1535,7 +1534,9 @@ static bool sema_val_eq_(const LnvlSemaDoc *da, const LnvlSemaVal *a, const Lnvl
                 memcmp(&da->effects[a->u.list.start], &db->effects[b->u.list.start],
                        (size_t)a->u.list.count * sizeof(LnvlSemaEffect)) == 0);   /* padding is zero */
     default:
-        return false; /* BRUSH, TRACKS, TR, PARAM always re-apply cleanly */
+        /* THEME_TOKEN, BRUSH, TRACKS, TR, and PARAM values can depend on an updated theme,
+         * locale, or component argument even when the token/source spelling is unchanged. */
+        return false;
     }
 }
 
