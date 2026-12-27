@@ -4053,6 +4053,47 @@ static void test_touch_pinch_rotate_refuse_one_keeps_other(void)
     tt_close_();
 }
 
+/* KI-1275: When a child under an active touch pointer is removed (destroyed or detached) while an
+ * ancestor holds capture (TOLD_ mode), tr->touch.hit must move to old_parent so two-finger gestures
+ * and ancestor scrolling still work. */
+static void tt_cap_on_down_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvNode *owner = (LnvNode *)user;
+    if (ev->type == LNV_UI_EVENT_POINTER_DOWN && ev->input != NULL) {
+        (void)lnv_node_capture_pointer(ui, *owner, ev->input->u.pointer.pointer_id);
+    }
+}
+
+static void test_touch_child_removed_moves_touch_hit_to_parent(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) {
+        LnvNode p, c;
+        LNV_REQUIRE(tt_open_(500.0f, 500.0f));
+        p = tt_node_(LNV_WIDGET_STACK, lnv_ui_root(tt_.ui), 400.0f, 400.0f);
+        c = tt_node_(LNV_WIDGET_PANEL, p, 400.0f, 400.0f);
+        tt_listen_(p, LNV_UI_EVENT_PINCH);
+        LNV_CHECK_OK(lnv_node_on(tt_.ui, p, LNV_UI_EVENT_POINTER_DOWN, 0u, tt_cap_on_down_, &p, NULL));
+        tt_frame_(0);
+
+        tt_.heard = 0u;
+        tt_do_(TT_DOWN, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        if (mode == 0) {
+            lnv_node_destroy(tt_.ui, c);
+        } else {
+            LNV_CHECK_OK(lnv_node_detach(tt_.ui, c));
+        }
+        tt_do_(TT_DOWN, 2u, 250.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 2u, 320.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 2u, 320.0f, 200.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 1u, 150.0f, 200.0f, 10 * TT_MS);
+        LNV_CHECK(tt_count_(LNV_UI_EVENT_PINCH) >= 2u);
+
+        if (mode == 1) lnv_node_destroy(tt_.ui, c);
+        tt_close_();
+    }
+}
+
 LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.drag_scrolls", test_touch_drag_scrolls},
     {"ui.touch.tap_is_a_click", test_touch_tap_is_a_click},
@@ -4114,5 +4155,6 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.event_names", test_touch_event_names},
     {"ui.touch.touch_drag_read_only", test_touch_drag_read_only},
     {"ui.touch.pinch_rotate_refuse_one_keeps_other", test_touch_pinch_rotate_refuse_one_keeps_other},
+    {"ui.touch.child_removed_moves_touch_hit_to_parent", test_touch_child_removed_moves_touch_hit_to_parent},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);
