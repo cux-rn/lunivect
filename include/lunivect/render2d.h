@@ -49,7 +49,7 @@ typedef struct LnvRender2DDesc {
                                     * (total_pages - 1) layers per format so >= 1 layer stays reserved for glyphs. */
     uint32_t atlas_max_arrays;     /* texture arrays per atlas format (A8, RGBA8); 0 = 2; 1..2 */
     uint32_t gradient_cache_size;  /* distinct gradients per frame, without those of two colours at 0 and 1; 0 = 256.
-                                    * What does not fit gets the mean colour of its gradient */
+                                    * What does not fit keeps only the first and the last colour of its gradient */
     uint32_t flags;                /* none yet; must be 0 */
 } LnvRender2DDesc;
 
