@@ -3219,6 +3219,103 @@ static void test_zoom_large_unit(void)
     }
 }
 
+/* ==== A map in something that can be dragged itself ========================================== */
+
+static ZmRig_ *g_zm_row_of;
+
+static uint32_t zm_one_(const LnvListModel *m)
+{
+    LNV_UNUSED(m);
+    return 1u;
+}
+
+static LnvResult zm_map_create_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_item)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    g_zm_says = &g_zm_row_of->says;
+    LNV_CHECK_OK(lnv_node_create(ui, g_zm_row_of->cls, out_item));
+    g_zm_row_of->node = *out_item;
+    return lnv_node_set_length(ui, *out_item, LNV_PROP_HEIGHT, lnv_length_dp(300.0f));
+}
+
+/* Only what is in the map is asked first: a card that it is on, or a list whose rows can be moved, is dragged beside it. */
+static void test_zoom_left_drag_in_a_card(void)
+{
+    static LnvListModelVtbl vtbl;
+    static LnvListModel model;
+    static ZmRig_ g;
+    int how; /* 0: on a card; 1: a row of a list. Then the same without LNV_ZOOM_LEFT_DRAG */
+    for (how = 0; how < 4; ++how) {
+        const bool drags = how >= 2;
+        ZmAsks_ a;
+        LnvNode card;
+        memset(&a, 0, sizeof(a));
+        if ((how & 1) == 0) {
+            LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_NONE));
+            card = zm_make_(&g, lnv_ui_root(g.ui), LNV_WIDGET_STACK, 500.0f, 350.0f);
+            LNV_CHECK_OK(lnv_node_append(g.ui, card, g.node));
+            LNV_CHECK_OK(lnv_node_on(g.ui, card, LNV_UI_EVENT_DRAG_PREPARE, 0u, zm_asks_, &a, NULL)); /* a.how 0: it starts one */
+        } else {
+            LnvListViewDelegate del = lnv_list_view_delegate_default();
+            LNV_REQUIRE(zm_open_(&g));
+            g.says.c.width = 1000.0;
+            g.says.c.height = 600.0;
+            g.says.c.ends_x = g.says.c.ends_y = LNV_ZOOM_ENDS_NONE;
+            g_zm_row_of = &g;
+            vtbl.size = (uint32_t)sizeof(vtbl);
+            vtbl.count = zm_one_;
+            vtbl.item_key = zm_two_key_;
+            vtbl.subscribe = zm_two_subscribe_;
+            vtbl.unsubscribe = zm_two_unsubscribe_;
+            model.vtbl = &vtbl;
+            del.create_item = zm_map_create_;
+            del.bind_item = zm_two_bind_;
+            card = zm_make_(&g, lnv_ui_root(g.ui), LNV_WIDGET_LIST_VIEW, 500.0f, 350.0f);
+            LNV_CHECK_OK(lnv_node_set_float(g.ui, card, LNV_PROP_ESTIMATED_ITEM_EXTENT, 300.0f));
+            LNV_CHECK_OK(lnv_node_set_bool(g.ui, card, LNV_PROP_CAN_REORDER, true));
+            LNV_CHECK_OK(lnv_list_view_set_delegate(g.ui, card, &del));
+            LNV_CHECK_OK(lnv_list_view_set_model(g.ui, card, &model));
+        }
+        if (!drags) g.says.c.flags |= LNV_ZOOM_LEFT_DRAG;
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(g.ui, NULL));
+        zm_frame_(&g, ZM_FRAME);
+        zm_frame_(&g, ZM_FRAME);
+        zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
+        zm_move_(&g, 80.0f, 130.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_EQ_INT(zm_state_(&g).panning, !drags);
+        LNV_CHECK_EQ_INT(g.ui->drag->has_pointer, drags);
+        LNV_CHECK(drags ? zm_state_(&g).x == 0.0 : zm_state_(&g).x == 20.0 && zm_state_(&g).y == -30.0);
+        zm_up_(&g, LNV_BUTTON_LEFT, 80.0f, 130.0f);
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        zm_close_(&g);
+    }
+}
+
+/* And the other way round: a list in the map whose rows can be moved. */
+static void test_zoom_left_drag_a_row(void)
+{
+    static ZmRig_ g;
+    LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_NONE));
+    g.says.c.flags |= LNV_ZOOM_LEFT_DRAG;
+    LNV_CHECK_OK(lnv_ui_enable_drag_drop(g.ui, NULL));
+    g.says.child = zm_side_list_(&g);
+    g.says.child_rect = lnv_rect(100.0f, 100.0f, 130.0f, 100.0f);
+    LNV_CHECK_OK(lnv_node_set_bool(g.ui, g.says.child, LNV_PROP_CAN_REORDER, true));
+    zm_frame_(&g, ZM_FRAME);
+    zm_frame_(&g, ZM_FRAME);
+    zm_down_(&g, LNV_BUTTON_LEFT, 120.0f, 150.0f);
+    zm_move_(&g, 150.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    LNV_CHECK(!zm_state_(&g).panning && zm_state_(&g).x == 0.0 && g.ui->drag->has_pointer);
+    zm_up_(&g, LNV_BUTTON_LEFT, 150.0f, 150.0f);
+    zm_frame_(&g, ZM_FRAME);
+    (void)zm_settle_(&g);
+    zm_close_(&g);
+}
+
 /* ==== Numbers ================================================================================ */
 
 /* Both axes by the same: they stop together, whichever is at its limit first. */
@@ -3493,6 +3590,8 @@ static void test_zoom_moved_in_a_pinch(void)
 LNV_TEST_SUITE(ui_zoom) = {
     {"ui.zoom.left_drag_asks", test_zoom_left_drag_asks},
     {"ui.zoom.other_pointer_drags", test_zoom_other_pointer_drags},
+    {"ui.zoom.left_drag_in_a_card", test_zoom_left_drag_in_a_card},
+    {"ui.zoom.left_drag_a_row", test_zoom_left_drag_a_row},
     {"ui.zoom.finger_then_mouse", test_zoom_finger_then_mouse},
     {"ui.zoom.other_window_blurs", test_zoom_other_window_blurs},
     {"ui.zoom.list_at_its_end", test_zoom_list_at_its_end},

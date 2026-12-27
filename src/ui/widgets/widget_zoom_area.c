@@ -685,12 +685,19 @@ static bool lnv_uizoom_take_over_(LnvUi *ui, bool kept, const LnvEvent *ev, cons
     return true;
 }
 
+static LnvNode lnv_uizoom_waits_(const LnvUi *ui, const LnvUiPointerTrack_ *tr)
+{
+    static const LnvNode none = {0u};
+    const LnvUiZoom_ *m = lnv_uizoom_get_(ui);
+    return m->mode == LNV_UIZOOM_WAITS_ && tr->pointer_id == m->pointer && tr->viewport == m->viewport && !tr->held && !tr->long_handled ? m->node : none;
+}
+
 static uint32_t lnv_uizoom_drag_(LnvUi *ui, LnvUiPointerTrack_ *tr, const LnvEvent *ev, const LnvDragEventArgs *da)
 {
-    const LnvUiZoom_ *m = lnv_uizoom_get_(ui);
+    const LnvNode last = lnv_uizoom_waits_(ui, tr);
     bool kept;
-    if (m->mode != LNV_UIZOOM_WAITS_ || tr->pointer_id != m->pointer || tr->viewport != m->viewport || tr->held || tr->long_handled) return 0u;
-    kept = lnv_uiev_dispatch_up_to_(ui, tr->capture_node, m->node, LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE, ev->timestamp_ns, true,
+    if (last.id == 0u) return 0u;
+    kept = lnv_uiev_dispatch_up_to_(ui, tr->capture_node, last, LNV_UI_EVENT_DRAG_START, LNV_ROUTING_BUBBLE, ev->timestamp_ns, true,
                                     da->current, ev, da);
     return lnv_uizoom_take_over_(ui, kept, ev, da) ? 2u : 1u;
 }
@@ -927,7 +934,7 @@ static void lnv_uizoom_destroy_(LnvUi *ui)
 }
 
 static const LnvUiZoomHooks_ lnv_uizoom_hooks_ = {
-    lnv_uizoom_event_,  lnv_uizoom_press_,   lnv_uizoom_drag_, lnv_uizoom_step_, lnv_uizoom_check_, lnv_uizoom_needs_frame_,
+    lnv_uizoom_event_,  lnv_uizoom_press_,   lnv_uizoom_waits_, lnv_uizoom_drag_, lnv_uizoom_step_, lnv_uizoom_check_, lnv_uizoom_needs_frame_,
     lnv_uizoom_cursor_, lnv_uizoom_pinches_, lnv_uizoom_area_event_, lnv_uizoom_ends_,  lnv_uizoom_stop_,
     lnv_uizoom_fini_,   lnv_uizoom_destroy_,
 };

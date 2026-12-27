@@ -588,6 +588,10 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     (void)lnv_uidrag_find_items_(ui, node, node, tr->down_pos, text.id == 0u, &buf, &items, NULL);
     /* It takes the drag if nobody inside of it does; so does selected text, whatever is around it. */
     list = text.id != 0u ? text : lnv_uidrag_reorder_list_(ui, node, tr->down_pos);
+    if (ui->zoom != NULL && text.id == 0u) { /* a map in a card, or in a row: that is moved, and not what is around it */
+        const LnvNode map = ui->zoom->hooks->waits(ui, tr);
+        if (map.id != 0u) list = map; /* (a list in the map has taken the press, and nothing waits) */
+    }
     memset(&a, 0, sizeof(a));
     a.size = (uint32_t)sizeof(a);
     a.pointer = tr->pointer_type;
