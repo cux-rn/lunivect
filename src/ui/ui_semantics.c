@@ -1249,16 +1249,23 @@ static LnvResult lnv_uisem_push_live_ev_(LnvUi *ui, LnvSemanticId id, LnvLiveReg
 }
 
 /* Is there nothing to tell any more: a state that is as it was, or something of a node that has been destroyed or hidden
- * meanwhile? Where the focus is, what the application announces on a live node, and that a node has gone are told in any case. */
+ * meanwhile? Where the focus is, what the application announces, and that a node has gone are told in any case. */
 static bool lnv_uisem_is_idle_(const LnvUi *ui, const LnvUiSemEv_ *ev)
 {
     const LnvUiNode_ *n;
     if (ev->kind == LNV_SEM_EVENT_STATE_CHANGED && ev->old_states == ev->new_states) return true;
     if (ev->kind < LNV_SEM_EVENT_VALUE_CHANGED || ev->kind > LNV_SEM_EVENT_LIVE_REGION) return false;
     n = lnv_ui_get_node_(ui, ev->id.node);
-    if (n == NULL) return true;
-    if (ev->kind == LNV_SEM_EVENT_LIVE_REGION) return false;
-    return !lnv_uisem_is_there_(ui, n);
+    if (ev->kind == LNV_SEM_EVENT_LIVE_REGION) return n == NULL && lnv_ui_viewport_root_(ui, ev->viewport).id == 0u;
+    return n == NULL || !lnv_uisem_is_there_(ui, n);
+}
+
+/* Whose event it is. What was announced for a node that has gone meanwhile, such as "Row deleted", is told by its window: nothing
+ * may name the node after its NODE_DESTROYED. */
+static LnvSemanticId lnv_uisem_told_by_(const LnvUi *ui, const LnvUiSemEv_ *ev)
+{
+    if (ev->kind != LNV_SEM_EVENT_LIVE_REGION || lnv_ui_get_node_(ui, ev->id.node) != NULL) return ev->id;
+    return lnv_semantic_id_node(lnv_ui_viewport_root_(ui, ev->viewport));
 }
 
 static LnvResult lnv_uisem_push_ev_(LnvUi *ui, const LnvUiSemEv_ *ev)
@@ -1443,7 +1450,7 @@ void lnv_uisem_flush_(LnvUi *ui)
             pub2.size = (uint32_t)sizeof(LnvSemanticEventV2);
             pub2.viewport = src->viewport;
             pub2.base.kind = src->kind;
-            pub2.base.id = src->id;
+            pub2.base.id = lnv_uisem_told_by_(ui, src);
             pub2.base.parent_id = src->parent_id;
             pub2.base.old_states = src->old_states;
             pub2.base.new_states = src->new_states;
@@ -1523,7 +1530,7 @@ void lnv_uisem_flush_(LnvUi *ui)
         if (lnv_uisem_is_idle_(ui, src)) continue;
         memset(&pub, 0, sizeof(pub));
         pub.kind = src->kind;
-        pub.id = src->id;
+        pub.id = lnv_uisem_told_by_(ui, src);
         pub.parent_id = src->parent_id;
         pub.old_states = src->old_states;
         pub.new_states = src->new_states;

@@ -1118,7 +1118,8 @@ static void test_a11y_row_numbers(void)
 }
 
 /* KI-1258: A node mutated and destroyed in the same frame must not emit any pending
- * change or live-region events after NODE_DESTROYED (neither v1 nor v2 observer). */
+ * change or live-region events after NODE_DESTROYED (neither v1 nor v2 observer). An
+ * announcement such as "Row deleted" comes from the window instead. */
 static void test_a11y_destroyed_drops_pending_events(void)
 {
     int v2;
@@ -1163,6 +1164,7 @@ static void test_a11y_destroyed_drops_pending_events(void)
         LNV_CHECK(strstr(g_ay_log.text, "sel#2") == NULL);
         LNV_CHECK(strstr(g_ay_log.text, "name#3") == NULL);
         LNV_CHECK(strstr(g_ay_log.text, "live#3") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "live#0 ") != NULL); /* what was announced is not lost: the window says it */
         LNV_CHECK(strstr(g_ay_log.text, "structure#4") == NULL);
         LNV_CHECK(strstr(g_ay_log.text, "name#4") == NULL);
         pk_close(&f);

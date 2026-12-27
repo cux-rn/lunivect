@@ -2440,7 +2440,7 @@ static void test_area_extends_without_a_flag(void)
         }
         c = lnv_uireg_class_by_id_(g.ui, id);
         LNV_CHECK(c->extends && c->kind == LNV_WIDGET_SCROLL_AREA);
-        LNV_CHECK_EQ_U64(c->levels, (which == 0 ? 1u : (which == 1 ? 2u : 3u)));
+        LNV_CHECK_EQ_U64(c->levels, (which == 0 ? 4u : (which == 1 ? 5u : 6u))); /* Node, Control and ScrollArea count, too */
         ar_area_(&g, id, 200.0f, 200.0f, 0.0, 1000.0);
         ar_frame_(&g, AR_FRAME);
         ar_wheel_(&g, 20.0f, 20.0f, 0.0f, -1.0f, 0u, 0u);

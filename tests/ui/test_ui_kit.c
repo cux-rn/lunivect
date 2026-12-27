@@ -817,7 +817,9 @@ static void test_kit_timers(void)
     LNV_CHECK_EQ_U64(f.ui->timers.count, 3u);
     lnv_node_destroy(f.ui, other);
     LNV_CHECK_EQ_U64(f.ui->timers.count, 2u); /* gone with the node */
-    KT_TM_LOGGED(1, "B0 A0 B2 A2 ");
+    pk_step(&f); /* both are due: nobody promises which one is first */
+    LNV_CHECK(strcmp(g_kt_tm.log, "B0 A0 B2 A2 ") == 0 || strcmp(g_kt_tm.log, "B2 A2 B0 A0 ") == 0);
+    g_kt_tm.log[0] = '\0';
 
     LNV_CHECK_EQ_INT(lnv_widget_set_timer(NULL, 1u, 0), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_widget_set_timer(&self, 0u, 0), LNV_ERR_INVALID_ARGUMENT);

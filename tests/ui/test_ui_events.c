@@ -2954,6 +2954,7 @@ typedef struct HoverMutCtx_ {
     LnvNode new_parent;
     int mode;
     int target_enters;
+    int panel_leaves;
 } HoverMutCtx_;
 
 static void hover_mut_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -2973,6 +2974,14 @@ static void hover_count_enter_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     LNV_UNUSED(ui);
     LNV_UNUSED(ev);
     c->target_enters++;
+}
+
+static void hover_count_leave_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    HoverMutCtx_ *c = (HoverMutCtx_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    c->panel_leaves++;
 }
 
 /* KI-1263: When POINTER_LEAVE or an ancestor's POINTER_ENTER detaches or moves the new hover target,
@@ -3019,6 +3028,7 @@ static void test_hover_callback_detaches_or_moves_target(void)
         hc.new_parent = p2;
         hc.mode = mode;
         LNV_CHECK_OK(lnv_node_on(ui, b, LNV_UI_EVENT_POINTER_ENTER, 0u, hover_count_enter_cb_, &hc, NULL));
+        LNV_CHECK_OK(lnv_node_on(ui, p0, LNV_UI_EVENT_POINTER_LEAVE, 0u, hover_count_leave_cb_, &hc, NULL));
         if (mode == 2) {
             LNV_CHECK_OK(lnv_node_on(ui, p1, LNV_UI_EVENT_POINTER_ENTER, 0u, hover_mut_cb_, &hc, NULL));
         } else {
@@ -3040,6 +3050,7 @@ static void test_hover_callback_detaches_or_moves_target(void)
         step_frame(ui, 600.0f, 300.0f, 30 * LNV_NS_PER_MS);
 
         LNV_CHECK_EQ_INT(hc.target_enters, 0);
+        LNV_CHECK_EQ_INT(hc.panel_leaves, 1); /* what the pointer had entered hears that it has left, whatever A does */
         LNV_CHECK((lnv_node_states(ui, b) & LNV_STATE_HOVER) == 0u);
         LNV_CHECK((lnv_node_states(ui, p0) & LNV_STATE_HOVER) == 0u);
         {
