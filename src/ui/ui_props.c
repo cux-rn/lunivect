@@ -870,6 +870,9 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         lnv_uibind_on_prop_set_(ui, node_h, prop_id, val);
     }
     lnv_uival_free_(ui, &replaced.value);
+    if (prop_id == LNV_PROP_ENABLED && notify_widget && ui->popups.count > 0u) {
+        lnv_uipop_close_disabled_anchors_(ui);
+    }
     return LNV_OK;
 }
 
@@ -944,6 +947,9 @@ LnvResult lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ 
             }
             lnv_uival_free_(ui, &removed.value);
             lnv_uisem_on_prop_changed_(ui, node_h, prop_id, had_old_sem, old_sem_states);
+            if (prop_id == LNV_PROP_ENABLED && notify_widget && ui->popups.count > 0u) {
+                lnv_uipop_close_disabled_anchors_(ui);
+            }
             return LNV_OK;
         }
         if (mid_id < prop_id) lo = mid + 1u;

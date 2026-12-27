@@ -1861,6 +1861,7 @@ bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_close_hidden_anchors_(LnvUi *ui);
+void lnv_uipop_close_disabled_anchors_(LnvUi *ui);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);

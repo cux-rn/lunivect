@@ -2297,8 +2297,16 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     bool input_mode;
     uint32_t vis_count;
-    if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st == NULL || n == NULL || event == NULL) return false;
     input_mode = lnv_wcb_is_input_mode_(self->ui, n);
+
+    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        if (!input_mode && st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        st->ro_prefix_len = 0u;
+        return false;
+    }
+
+    if ((n->states & LNV_STATE_DISABLED) != 0u) return false;
 
     if (event->type == LNV_UI_EVENT_FOCUS_GAINED) {
         if (input_mode) {
@@ -2308,12 +2316,6 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             }
             return true;
         }
-        return false;
-    }
-
-    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
-        if (!input_mode && st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
-        st->ro_prefix_len = 0u;
         return false;
     }
 
