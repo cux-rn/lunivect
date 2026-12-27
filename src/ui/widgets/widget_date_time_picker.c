@@ -76,6 +76,7 @@ typedef struct LnvUiDateTimePickerState_ {
     bool writing;            /* onChange for it is still to come ... */
     bool commit_waits;       /* ... and onValueCommitted, which something in between has asked for, after it */
     bool is_open;
+    bool closing_open;       /* writing LNV_PROP_OPEN=false in on_closed_: re-opening keeps the editing session */
     bool finger_on_button;   /* the last press: the on-screen keyboard need not come for it, nor when the popup closes */
     bool focused_by_press;   /* it has just come for the focus, before the press itself */
     uint8_t hovered;
@@ -800,13 +801,33 @@ static void lnv_wdtp_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
     const LnvNode node = *(const LnvNode *)user;
     const LnvPopupClosedEventArgs *args = (const LnvPopupClosedEventArgs *)ev->args;
     LnvUiDateTimePickerState_ *st = lnv_wdtp_state_(ui, node);
+    bool base_has, had, changed, replaced;
+    LnvDateTime base, value;
     if (st == NULL || !st->is_open) return;
+    base_has = st->base_has;
+    base = st->base;
+    had = st->has;
+    value = st->value;
+    changed = st->user_changed;
+    replaced = st->replaced;
     st->is_open = false;
+    st->closing_open = true;
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), LNV_SEM_STATE_EXPANDED, 0u);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     (void)lnv_wdtp_write_open_(ui, node, st, false);
     st = lnv_wdtp_state_(ui, node);
     if (st == NULL) return;
+    st->closing_open = false;
+    if (st->is_open) {   /* the program has opened it again at once: the choosing goes on, and is not committed yet */
+        const bool same = lnv_wdtp_is_(st->has, st->value, had, value);
+        if (same) {
+            st->base_has = base_has;
+            st->base = base;
+        }
+        st->replaced = replaced || (changed && !same);
+        st->user_changed = changed;
+        return;
+    }
     if (args != NULL && args->reason == LNV_POPUP_CLOSE_ESCAPE) {
         lnv_wdtp_put_(ui, node, st, st->base_has, st->base, false);   /* as it was, also beyond the limits */
         st = lnv_wdtp_state_(ui, node);
@@ -953,7 +974,7 @@ static LnvResult lnv_wdtp_open_(LnvUi *ui, LnvNode node, LnvFocusReason reason)
     LnvResult r;
     if (st == NULL) return LNV_ERR_STALE_HANDLE;
     if (st->is_open || st->parts == LNV_PROP_PARTS_TIME) return LNV_OK;
-    if (lnv_wdtp_is_pending_(st) || lnv_wdtp_owes_commit_(st)) {   /* Escape in the popup does not take back what came before it */
+    if (!st->closing_open && (lnv_wdtp_is_pending_(st) || lnv_wdtp_owes_commit_(st))) {   /* Escape in the popup does not take back what came before it */
         lnv_wdtp_finish_(ui, node, st, true);
         st = lnv_wdtp_state_(ui, node);
         if (st == NULL) return LNV_ERR_STALE_HANDLE;

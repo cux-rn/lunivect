@@ -2199,6 +2199,47 @@ static void test_picker_model_answers_at_once(void)
     dw_close(&f);
 }
 
+/* When a two-way `open` model refuses close by writing open=true back, do not commit and keep the undo baseline (KI-1295). */
+static void test_picker_open_kept_by_model(void)
+{
+    DwUi f;
+    DwAnswer a;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    memset(&a, 0, sizeof(a));
+    a.model.vtbl = &dw_answer_vtbl;
+    a.f = &f;
+    (void)snprintf(a.at, sizeof(a.at), "2026-12-25T14:30");
+    if (!dw_open_picker(&f, &dw_german, DW_B, "2026-12-25T14:30")) return;
+    bd.model = &a.model;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "at";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_DATE_TIME, &bd, NULL));
+    bd.path = "open";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_OPEN, &bd, NULL));
+
+    /* 1. Edit in popup, Escape refused by model -> stays open, no commit, then Escape allowed -> reverts to original base. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_do(&f, ">\n");
+    DW_CHECK_BOX("2026-12-26T14:30", true, 1u, 0u);
+    a.keep_open = true;
+    dw_do(&f, "\033");
+    DW_CHECK_BOX("2026-12-26T14:30", true, 1u, 0u);
+    dw_do(&f, "\033");
+    DW_CHECK_BOX("2026-12-25T14:30", false, 2u, 0u);
+
+    /* 2. Edit in popup, Enter refused by model -> stays open, no commit yet, then Enter allowed -> commits once. */
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    dw_do(&f, ">\n");
+    DW_CHECK_BOX("2026-12-26T14:30", true, 3u, 0u);
+    a.keep_open = true;
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-26T14:30", true, 3u, 0u);
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-26T14:30", false, 3u, 1u);
+
+    dw_close(&f);
+}
+
 static char dw_order[8];
 
 static void dw_note_order(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -3142,6 +3183,7 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_popup_date_time", test_picker_popup_date_time},
     {"ui.widgets.date.picker_open_property", test_picker_open_property},
     {"ui.widgets.date.picker_model_answers_at_once", test_picker_model_answers_at_once},
+    {"ui.widgets.date.picker_open_kept_by_model", test_picker_open_kept_by_model},
     {"ui.widgets.date.picker_model_ends_the_editing", test_picker_model_ends_the_editing},
     {"ui.widgets.date.picker_failed_write", test_picker_failed_write},
     {"ui.widgets.date.picker_open_refused", test_picker_open_refused},
