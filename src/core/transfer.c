@@ -118,7 +118,16 @@ bool lnv_transfer_is_windows_name_(const char *path, size_t n)
 static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char out[LNV_TRANSFER_MAX_PATH_BYTES_ + 1u])
 {
     size_t i, len = 0u;
-    bool host = false; /* `out` begins with the name of a computer */
+    bool host = false; /* `raw` begins with the name of a computer */
+#if defined(_WIN32)
+    /* Room for up to "localhost\\" before prefix stripping, so 4096-byte drive paths are not truncated early. */
+    char raw[LNV_TRANSFER_MAX_PATH_BYTES_ + 10u];
+    char *const dst = raw;
+    const size_t cap = sizeof(raw);
+#else
+    char *const dst = out;
+    const size_t cap = LNV_TRANSFER_MAX_PATH_BYTES_;
+#endif
     if (!lnv_transfer_starts_(s, n, "file:")) return 0u;
     s += 5;
     n -= 5u;
@@ -145,25 +154,26 @@ static size_t lnv_transfer_uri_path_(const uint8_t *s, size_t n, bool own, char 
             c = (uint8_t)byte;
             i += 2u;
         }
-        if (c == 0u || len >= LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;
-        out[len++] = (char)c;
+        if (c == 0u || len >= cap) return 0u;
+        dst[len++] = (char)c;
     }
 #if defined(_WIN32)
     for (i = 0u; i < len; ++i) {
-        if (out[i] == '/') out[i] = '\\';
+        if (raw[i] == '/') raw[i] = '\\';
     }
-    if (host && !(lnv_transfer_starts_((const uint8_t *)out, len, "localhost\\") && lnv_transfer_uri_is_drive_(out + 10, len - 10u))) {
-        const char *share = (const char *)memchr(out, '\\', len);
-        if (share == NULL || share == out || share + 1 == out + len || share[1] == '\\') return 0u;
+    if (host && !(lnv_transfer_starts_((const uint8_t *)raw, len, "localhost\\") && lnv_transfer_uri_is_drive_(raw + 10, len - 10u))) {
+        const char *share = (const char *)memchr(raw, '\\', len);
+        if (share == NULL || share == raw || share + 1 == raw + len || share[1] == '\\') return 0u;
         if (len + 2u > LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;
-        memmove(out + 2, out, len);
         out[0] = out[1] = '\\';
+        memcpy(out + 2, raw, len);
         len += 2u;
     } else {
         size_t skip = host ? 10u : 1u;
-        if (!lnv_transfer_uri_is_drive_(out + skip, len - skip)) return 0u;
+        if (len < skip || !lnv_transfer_uri_is_drive_(raw + skip, len - skip)) return 0u;
         len -= skip;
-        memmove(out, out + skip, len);
+        if (len > LNV_TRANSFER_MAX_PATH_BYTES_) return 0u;
+        memcpy(out, raw + skip, len);
     }
     if (!own && !lnv_transfer_is_windows_name_(out, len)) return 0u;
 #endif

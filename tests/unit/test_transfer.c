@@ -100,15 +100,51 @@ static void test_transfer_limits(void)
     memset(text, 'x', LNV_TRANSFER_MAX_PATH_BYTES_ + 32u);
     memcpy(text, "file:///C:/", 11u);
     n = 11u + LNV_TRANSFER_MAX_PATH_BYTES_ - path;
-#if defined(_WIN32)
-    n--; /* the slash before the drive counts while it is read */
-#endif
     LNV_CHECK_OK(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)text, n, false, &f));
     LNV_CHECK_EQ_U64(f.count, 1u);
+    if (f.count == 1u) LNV_CHECK_EQ_U64(strlen(f.paths[0]), LNV_TRANSFER_MAX_PATH_BYTES_);
     lnv_transfer_files_free_(alloc, &f);
     LNV_CHECK_OK(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)text, n + 1u, false, &f));
     LNV_CHECK_EQ_U64(f.count, 0u);
     LNV_CHECK_EQ_U64(f.skipped, 1u);
+#if defined(_WIN32)
+    /* KI-1238: 4096-byte drive paths must round-trip encode -> decode and work with file://localhost/ (own = true/false). */
+    {
+        char *win_path = (char *)malloc(LNV_TRANSFER_MAX_PATH_BYTES_ + 2u);
+        char *enc = (char *)malloc(LNV_TRANSFER_MAX_PATH_BYTES_ + 64u);
+        const char *one[1];
+        size_t enc_len = 0u;
+        int own_pass;
+        LNV_REQUIRE(win_path != NULL && enc != NULL);
+        memset(win_path, 'x', LNV_TRANSFER_MAX_PATH_BYTES_);
+        memcpy(win_path, "C:\\", 3u);
+        win_path[LNV_TRANSFER_MAX_PATH_BYTES_] = '\0';
+        one[0] = win_path;
+        LNV_CHECK_OK(lnv_transfer_encode_uri_list_(one, 1u, LNV_TRANSFER_MAX_BYTES, enc, LNV_TRANSFER_MAX_PATH_BYTES_ + 64u, &enc_len));
+        for (own_pass = 0; own_pass < 2; ++own_pass) {
+            LNV_CHECK_OK(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)enc, enc_len, own_pass != 0, &f));
+            LNV_CHECK_EQ_U64(f.count, 1u);
+            LNV_CHECK_EQ_U64(f.skipped, 0u);
+            if (f.count == 1u) LNV_CHECK(strcmp(f.paths[0], win_path) == 0);
+            lnv_transfer_files_free_(alloc, &f);
+        }
+        memset(enc, 'y', LNV_TRANSFER_MAX_PATH_BYTES_ + 32u);
+        memcpy(enc, "file://localhost/C:/", 20u);
+        for (own_pass = 0; own_pass < 2; ++own_pass) {
+            const size_t exact = 20u + LNV_TRANSFER_MAX_PATH_BYTES_ - 3u;
+            LNV_CHECK_OK(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)enc, exact, own_pass != 0, &f));
+            LNV_CHECK_EQ_U64(f.count, 1u);
+            LNV_CHECK_EQ_U64(f.skipped, 0u);
+            if (f.count == 1u) LNV_CHECK_EQ_U64(strlen(f.paths[0]), LNV_TRANSFER_MAX_PATH_BYTES_);
+            lnv_transfer_files_free_(alloc, &f);
+            LNV_CHECK_OK(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)enc, exact + 1u, own_pass != 0, &f));
+            LNV_CHECK_EQ_U64(f.count, 0u);
+            LNV_CHECK_EQ_U64(f.skipped, 1u);
+        }
+        free(enc);
+        free(win_path);
+    }
+#endif
     LNV_CHECK_EQ_INT(lnv_transfer_decode_uri_list_(alloc, (const uint8_t *)text, (size_t)LNV_TRANSFER_MAX_BYTES + 1u, false, &f),
                      LNV_ERR_LIMIT_EXCEEDED);
     free(text);
