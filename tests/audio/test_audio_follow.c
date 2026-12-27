@@ -2229,6 +2229,76 @@ static void test_follow_eos_snapshot_consistent(void)
     fw_close_(&w);
 }
 
+/* Measure resampled EOS + follow seam accuracy across N = 1..500 frames in both 44100->48000 and 48000->44100. */
+static void test_follow_resampler_eos_short_lengths(void)
+{
+    static const struct { uint32_t prev_rate, dev_rate; } pairs[2] = {
+        { 44100u, 48000u },
+        { 48000u, 44100u },
+    };
+    float prev_pcm[500u * 2u];
+    float next_pcm[1024u * 2u];
+    uint32_t i, p, n;
+
+    for (i = 0u; i < 500u; ++i) {
+        prev_pcm[i * 2u] = 0.5f;
+        prev_pcm[i * 2u + 1u] = -0.5f;
+    }
+    for (i = 0u; i < 1024u; ++i) {
+        next_pcm[i * 2u] = -0.5f;
+        next_pcm[i * 2u + 1u] = 0.75f;
+    }
+
+    for (p = 0u; p < 2u; ++p) {
+        uint32_t bad = 0u, max_err = 0u, first_bad_n = 0u, first_got = 0u, first_exp = 0u;
+        Fw_ w;
+        LNV_REQUIRE(fw_open_(&w, pairs[p].dev_rate, LNV_AUDIO_MODE_STANDARD));
+        for (n = 1u; n <= 500u; ++n) {
+            LnvAudioStream sp = fw_stream_(&w, pairs[p].prev_rate, 2u);
+            LnvAudioStream sn = fw_stream_(&w, pairs[p].dev_rate, 2u);
+            uint32_t written = 0u, seam_got = UINT32_MAX, f;
+            uint32_t expected = (uint32_t)(((uint64_t)n * pairs[p].dev_rate + pairs[p].prev_rate - 1u) / pairs[p].prev_rate);
+            uint32_t err;
+            w.n = 0u;
+            w.ended_n = 0u;
+            w.underruns = 0u;
+            LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(w.out, sp, prev_pcm, n, &written), LNV_OK);
+            LNV_CHECK_EQ_INT(written, n);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, sp), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(w.out, sn, next_pcm, 1024u, &written), LNV_OK);
+            LNV_CHECK_EQ_INT(written, 1024u);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(w.out, sn), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_follow(w.out, sn, sp, NULL), LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_audio_stream_play(w.out, sp), LNV_OK);
+            fw_render_(&w, 512u, 4u);
+            for (f = 0u; f < w.n; ++f) {
+                if (w.heard[f * 2u + 1u] > 0.5f) {
+                    seam_got = f;
+                    break;
+                }
+            }
+            err = (seam_got == UINT32_MAX) ? 999999u
+                : (seam_got >= expected ? seam_got - expected : expected - seam_got);
+            if (err > max_err) max_err = err;
+            if (err > 1u || w.underruns != 0u) {
+                if (bad == 0u) {
+                    first_bad_n = n;
+                    first_got = seam_got;
+                    first_exp = expected;
+                }
+                bad++;
+            }
+            lnv_audio_stream_destroy(w.out, sn);
+            lnv_audio_stream_destroy(w.out, sp);
+            (void)lnv_audio_output_poll(w.out);
+        }
+        printf("  %u -> %u (N=1..500): bad=%u max_err=%u (first bad N=%u got=%u exp=%u)\n",
+               pairs[p].prev_rate, pairs[p].dev_rate, bad, max_err, first_bad_n, first_got, first_exp);
+        LNV_CHECK_EQ_INT(bad, 0u);
+        fw_close_(&w);
+    }
+}
+
 LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.seam_every_frame", test_follow_seam_every_frame },
     { "audio.follow.other_formats", test_follow_other_formats },
@@ -2265,5 +2335,6 @@ LNV_TEST_SUITE(audio_follow) = {
     { "audio.follow.random_dsps", test_follow_random_dsps },
     { "audio.follow.while_rendering", test_follow_while_rendering },
     { "audio.follow.eos_snapshot_consistent", test_follow_eos_snapshot_consistent },
+    { "audio.follow.resampler_eos_short_lengths", test_follow_resampler_eos_short_lengths },
 };
 LNV_TEST_SUITE_COUNT(audio_follow);
