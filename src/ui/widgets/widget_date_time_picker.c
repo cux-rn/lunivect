@@ -703,26 +703,63 @@ static void lnv_wdtp_type_digit_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerSta
     st->moved_on = st->part != part;
 }
 
+/* ASCII '0'..'9' for any Unicode decimal digit (General_Category=Nd, Unicode 17.0), or '\0'. */
+static char lnv_wdtp_digit_(uint32_t cp)
+{
+    static const uint32_t k_zero[] = {
+        0x0660u, 0x06F0u, 0x07C0u, 0x0966u, 0x09E6u, 0x0A66u, 0x0AE6u, 0x0B66u,
+        0x0BE6u, 0x0C66u, 0x0CE6u, 0x0D66u, 0x0DE6u, 0x0E50u, 0x0ED0u, 0x0F20u,
+        0x1040u, 0x1090u, 0x17E0u, 0x1810u, 0x1946u, 0x19D0u, 0x1A80u, 0x1A90u,
+        0x1B50u, 0x1BB0u, 0x1C40u, 0x1C50u, 0xA620u, 0xA8D0u, 0xA900u, 0xA9D0u,
+        0xA9F0u, 0xAA50u, 0xABF0u, 0xFF10u, 0x104A0u, 0x10D30u, 0x10D40u, 0x11066u,
+        0x110F0u, 0x11136u, 0x111D0u, 0x112F0u, 0x11450u, 0x114D0u, 0x11650u, 0x116C0u,
+        0x116D0u, 0x116DAu, 0x11730u, 0x118E0u, 0x11950u, 0x11BF0u, 0x11C50u, 0x11D50u,
+        0x11DA0u, 0x11DE0u, 0x11F50u, 0x16130u, 0x16A60u, 0x16AC0u, 0x16B50u, 0x16D70u,
+        0x1CCF0u, 0x1D7CEu, 0x1D7D8u, 0x1D7E2u, 0x1D7ECu, 0x1D7F6u, 0x1E140u, 0x1E2F0u,
+        0x1E4F0u, 0x1E5F1u, 0x1E950u, 0x1FBF0u,
+    };
+    size_t lo = 0u, hi = sizeof(k_zero) / sizeof(k_zero[0]);
+    if (cp >= '0' && cp <= '9') return (char)cp;
+    if (cp < k_zero[0]) return '\0';
+    while (lo + 1u < hi) {
+        const size_t mid = lo + (hi - lo) / 2u;
+        if (k_zero[mid] <= cp) lo = mid;
+        else hi = mid;
+    }
+    return cp - k_zero[lo] < 10u ? (char)('0' + (cp - k_zero[lo])) : '\0';
+}
+
+static uint32_t lnv_wdtp_first_cp_(const char *s)
+{
+    size_t off = 0u;
+    if (s == NULL || *s == '\0') return 0u;
+    return lnv_utf8_decode(s, strlen(s), &off);
+}
+
 /* "a" or "p", or how the word in the style begins if that says which one it is. -1: neither. */
-static int lnv_wdtp_am_pm_(const LnvUi *ui, const char *at, size_t len)
+static int lnv_wdtp_am_pm_(const LnvUi *ui, uint32_t cp)
 {
     const LnvDateStyle *style = lnv_ui_date_style_(ui);
-    const char low = (char)(at[0] | 0x20);
-    const bool am = strncmp(style->am, at, len) == 0, pm = strncmp(style->pm, at, len) == 0;
+    const uint32_t f = lnv_w_fold_cp_(cp);
+    const uint32_t am0 = lnv_wdtp_first_cp_(style->am), pm0 = lnv_wdtp_first_cp_(style->pm);
+    const bool am = am0 != 0u && lnv_w_fold_cp_(am0) == f;
+    const bool pm = pm0 != 0u && lnv_w_fold_cp_(pm0) == f;
     if (am != pm) return pm ? 1 : 0;
-    if (len == 1u && (low == 'a' || low == 'p')) return low == 'p' ? 1 : 0;
+    if (f == 'a' || f == 'p') return f == 'p' ? 1 : 0;
     return -1;
 }
 
 static void lnv_wdtp_type_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *st, const char *text)
 {
-    while (st != NULL && *text != '\0') {
-        size_t len = 1u;
-        while (((unsigned char)text[len] & 0xC0u) == 0x80u) ++len;
-        if (*text >= '0' && *text <= '9') {
+    const size_t total = strlen(text);
+    size_t off = 0u;
+    while (st != NULL && off < total) {
+        const uint32_t cp = lnv_utf8_decode(text, total, &off);
+        const char digit = lnv_wdtp_digit_(cp);
+        if (digit != '\0') {
             st->moved_on = false;
-            lnv_wdtp_type_digit_(ui, node, st, *text);
-        } else if (len == 1u && strchr("/.:- ", *text) != NULL) {
+            lnv_wdtp_type_digit_(ui, node, st, digit);
+        } else if (cp == '/' || cp == '.' || cp == ':' || cp == '-' || cp == ' ') {
             if (!st->moved_on) {
                 lnv_wdtp_typed_(ui, node, st);
                 st = lnv_wdtp_state_(ui, node);
@@ -731,7 +768,7 @@ static void lnv_wdtp_type_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *s
             }
             st->moved_on = false;
         } else if ((st->shown & LNV_DATE_HAS_(AM_PM)) != 0u) {
-            const int pm = lnv_wdtp_am_pm_(ui, text, len);
+            const int pm = lnv_wdtp_am_pm_(ui, cp);
             if (pm >= 0) {
                 (void)lnv_wdtp_take_typed_(ui, st);
                 st->draft.time.hour = (uint8_t)(st->draft.time.hour % 12u + (pm != 0 ? 12u : 0u));
@@ -739,7 +776,6 @@ static void lnv_wdtp_type_(LnvUi *ui, LnvNode node, LnvUiDateTimePickerState_ *s
                 lnv_wdtp_typed_(ui, node, st);
             }
         }
-        text += len;
         st = lnv_wdtp_state_(ui, node);
     }
 }
@@ -1212,7 +1248,7 @@ static bool lnv_wdtp_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         lnv_widget_set_text_input(self, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
         st->wheel_rest = 0.0f;
         st->repeating = 0u;
-        lnv_wdtp_finish_(ui, node, st, true);
+        if ((n->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u) lnv_wdtp_finish_(ui, node, st, true);
         return false;
     }
     if ((n->states & LNV_STATE_DISABLED) != 0u) {
@@ -1385,6 +1421,7 @@ static void lnv_wdtp_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
     LnvUiDateTimePickerState_ *st = (LnvUiDateTimePickerState_ *)self->state;
     out->role = LNV_ROLE_TEXT_FIELD;
     if (st == NULL) return;
+    if (st->told != NULL) out->name = lnv_ui_get_builtin_str_(self->ui, LNV_UI_STR_TIME);
     lnv_wdtp_build_(self->ui, st);
     out->value_text = st->text;
     if (st->parts == LNV_PROP_PARTS_TIME) return;

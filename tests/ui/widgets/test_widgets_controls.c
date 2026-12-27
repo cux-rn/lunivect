@@ -495,6 +495,99 @@ static void test_slider_drag_keys_step_rtl_and_zero_alloc(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_slider_second_finger_commits(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, sl;
+    WcEventSpy spy;
+    LnvRect b;
+    LnvEvent ev;
+
+    memset(&spy, 0, sizeof(spy));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_slider(ui) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SLIDER, &sl) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, sl, LNV_PROP_WIDTH, lnv_length_dp(216.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, sl, LNV_PROP_STEP, 10.0f));
+    LNV_CHECK_OK(lnv_node_on(ui, sl, LNV_UI_EVENT_CHANGE, 0u, wc_on_change, &spy, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, sl, LNV_UI_EVENT_VALUE_COMMITTED, 0u, wc_on_commit, &spy, NULL));
+    LNV_CHECK_OK(lnv_node_append(ui, root, sl));
+    wc_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    b = lnv_node_window_bounds(ui, sl);
+
+    /* Finger 1 presses at 50% (value 0 -> 50), then finger 2 presses at the same spot and lifts:
+     * finger 1's change must still be committed once. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = 32 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = b.x + 8.0f + 100.0f;
+    ev.u.pointer.y = b.y + b.h * 0.5f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wc_step(ui, 400.0f, 300.0f, 40 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, sl, LNV_PROP_VALUE), 50.0f, 1e-3f);
+    LNV_CHECK_EQ_U64(spy.changes, 1u);
+    LNV_CHECK_EQ_U64(spy.commits, 0u);
+
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = 48 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 2u;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wc_step(ui, 400.0f, 300.0f, 56 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.changes, 1u);
+    LNV_CHECK_EQ_U64(spy.commits, 1u);
+
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = 64 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 2u;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.timestamp_ns = 72 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wc_step(ui, 400.0f, 300.0f, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.changes, 1u);
+    LNV_CHECK_EQ_U64(spy.commits, 1u);
+
+    /* Finger 1 presses at 20% (50 -> 20), finger 2 takes over at 80% (commits 20, changes to 80), then lifts (commits 80). */
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = 96 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = b.x + 8.0f + 40.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wc_step(ui, 400.0f, 300.0f, 104 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, sl, LNV_PROP_VALUE), 20.0f, 1e-3f);
+    LNV_CHECK_EQ_U64(spy.changes, 2u);
+    LNV_CHECK_EQ_U64(spy.commits, 1u);
+
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = 112 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 2u;
+    ev.u.pointer.x = b.x + 8.0f + 160.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wc_step(ui, 400.0f, 300.0f, 120 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, sl, LNV_PROP_VALUE), 80.0f, 1e-3f);
+    LNV_CHECK_EQ_U64(spy.changes, 3u);
+    LNV_CHECK_EQ_U64(spy.commits, 2u);
+
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = 128 * LNV_NS_PER_MS;
+    ev.u.pointer.pointer_id = 2u;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wc_step(ui, 400.0f, 300.0f, 136 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(spy.changes, 3u);
+    LNV_CHECK_EQ_U64(spy.commits, 3u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void test_tooltip_widget_and_hover_popup(void)
 {
     LnvContext *ctx = NULL;
@@ -768,6 +861,7 @@ LNV_TEST_SUITE(ui_widgets_controls) = {
     {"ui.widgets.controls.radiobutton_groups_and_keyboard", test_radiobutton_groups_and_keyboard},
     {"ui.widgets.controls.switch_and_progressbar_and_idle", test_switch_and_progressbar_and_idle},
     {"ui.widgets.controls.slider_drag_keys_step_rtl_and_zero_alloc", test_slider_drag_keys_step_rtl_and_zero_alloc},
+    {"ui.widgets.controls.slider_second_finger_commits", test_slider_second_finger_commits},
     {"ui.widgets.controls.tooltip_widget_and_hover_popup", test_tooltip_widget_and_hover_popup},
     {"ui.widgets.controls.radiobutton_large_group_and_text_hover_zero_alloc", test_radiobutton_large_group_and_text_hover_zero_alloc},
 };

@@ -3370,6 +3370,12 @@ Calendar (RFC-0041): only for screen readers
 ColorPicker (RFC-0041): only for screen readers
 
 ```c
+#define LNV_UI_STR_TIME          20u /* "Time"       — the time field in the popup */
+```
+
+DateTimePicker (RFC-0041): only for screen readers
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
