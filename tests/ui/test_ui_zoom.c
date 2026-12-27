@@ -3587,7 +3587,104 @@ static void test_zoom_moved_in_a_pinch(void)
     }
 }
 
+static void zm_begins_(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    const LnvUiDragDesc d = lnv_ui_drag_desc_default();
+    LNV_CHECK_OK(lnv_ui_start_drag(ui, event->current, &d));
+    ++*(uint32_t *)user;
+}
+
+/* A pin that begins a drag when it is asked: the drag hears of the button from then on. The map of another window can be moved after it. */
+static void test_zoom_drag_elsewhere(void)
+{
+    static ZmRig_ g;
+    int how;
+    for (how = 0; how < 4; ++how) { /* 1, 3: it is cancelled; 2, 3: in onDragStart */
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        LnvViewportId other = 0u;
+        LnvNode panel, away, first, pin;
+        LnvEvent ev;
+        uint32_t begun = 0u, i;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0, 600.0, LNV_ZOOM_ENDS_NONE));
+        g.says.c.flags |= LNV_ZOOM_LEFT_DRAG;
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(g.ui, NULL));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &pin));
+        LNV_CHECK_OK(lnv_node_append(g.ui, g.node, pin));
+        g.says.child = pin;
+        g.says.child_rect = lnv_rect(50.0f, 50.0f, 100.0f, 100.0f);
+        LNV_CHECK_OK(lnv_node_on(g.ui, pin, how < 2 ? LNV_UI_EVENT_DRAG_PREPARE : LNV_UI_EVENT_DRAG_START, 0u, zm_begins_, &begun, NULL));
+        LNV_CHECK_OK(lnv_node_create(g.ui, LNV_WIDGET_PANEL, &panel));
+        m.width = 400.0f;
+        m.height = 300.0f;
+        LNV_REQUIRE(lnv_ui_viewport_create_(g.ui, panel, "Two", lnv_rect(0.0f, 0.0f, 400.0f, 300.0f), &m, &other) == LNV_OK);
+        zm_frame_(&g, ZM_FRAME);
+        zm_down_(&g, LNV_BUTTON_LEFT, 100.0f, 100.0f);
+        zm_move_(&g, 130.0f, 130.0f);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_EQ_U64(begun, 1u);
+        if ((how & 1) != 0) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.timestamp_ns = g.t;
+            ev.u.key.key = LNV_KEY_ESCAPE;
+            LNV_CHECK_OK(lnv_ui_push_event(g.ui, &ev));
+        }
+        zm_up_(&g, LNV_BUTTON_LEFT, 130.0f, 130.0f);
+        zm_frame_(&g, ZM_FRAME);
+        (void)zm_settle_(&g);
+        first = g.node;
+        away = zm_make_(&g, panel, g.cls, 400.0f, 300.0f);
+        zm_frame_(&g, ZM_FRAME);
+        zm_frame_(&g, ZM_FRAME);
+        g.node = away;
+        for (i = 0u; i < 3u; ++i) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = i == 0u ? LNV_EVENT_POINTER_DOWN : i == 1u ? LNV_EVENT_POINTER_MOVE : LNV_EVENT_POINTER_UP;
+            ev.timestamp_ns = g.t;
+            ev.u.pointer.button = i == 1u ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+            ev.u.pointer.buttons = i == 2u ? 0u : LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+            ev.u.pointer.clicks = i == 0u ? 1u : 0u;
+            ev.u.pointer.x = i == 0u ? 300.0f : 250.0f;
+            ev.u.pointer.y = 200.0f;
+            LNV_CHECK_OK(lnv_ui_push_event_viewport(g.ui, other, &ev));
+            zm_frame_(&g, ZM_FRAME);
+        }
+        LNV_CHECK(zm_state_(&g).x == 50.0);
+        g.node = first;
+        LNV_CHECK_OK(lnv_ui_viewport_destroy_(g.ui, other, false));
+        lnv_node_destroy(g.ui, panel);
+        zm_close_(&g);
+    }
+}
+
+/* From far in: the bars go and come with the zoom, and none of them covers what was asked for. */
+static void test_zoom_show_beside_the_bars(void)
+{
+    static ZmRig_ g;
+    int more;
+    for (more = 0; more <= 40; more += 5) {
+        LnvZoomState z;
+        LNV_REQUIRE(zm_begin_(&g, 0.0, 0.0, 1000.0 + more, 750.0 + more, LNV_ZOOM_ENDS_HARD));
+        g.says.c.fit_room = 0.0f;
+        g.says.c.fit_zoom = 50.0;
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_VISIBILITY, LNV_PROP_SCROLL_BAR_VISIBILITY_AUTO));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.node, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to(g.ui, g.node, 500.0, 375.0, 3.0, 3.0, false));
+        zm_frame_(&g, ZM_FRAME);
+        zm_frame_(&g, ZM_FRAME);
+        LNV_CHECK_OK(lnv_scroll_area_zoom_to_show(g.ui, g.node, 0.0, 0.0, 1000.0, 750.0, false));
+        zm_frame_(&g, ZM_FRAME);
+        zm_frame_(&g, ZM_FRAME);
+        z = zm_state_(&g);
+        LNV_CHECK((1000.0 - z.x) * z.zoom_x <= (double)z.view.w + 1.0 && (750.0 - z.y) * z.zoom_y <= (double)z.view.h + 1.0);
+        zm_close_(&g);
+    }
+}
+
 LNV_TEST_SUITE(ui_zoom) = {
+    {"ui.zoom.drag_elsewhere", test_zoom_drag_elsewhere},
+    {"ui.zoom.show_beside_the_bars", test_zoom_show_beside_the_bars},
     {"ui.zoom.left_drag_asks", test_zoom_left_drag_asks},
     {"ui.zoom.other_pointer_drags", test_zoom_other_pointer_drags},
     {"ui.zoom.left_drag_in_a_card", test_zoom_left_drag_in_a_card},

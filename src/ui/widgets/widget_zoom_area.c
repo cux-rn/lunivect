@@ -225,6 +225,9 @@ static LNV_UI_NOINLINE_ void lnv_uizoom_goal_(const LnvUi *ui, const LnvUiNode_ 
     for (a = 0; a < 2 && kind == LNV_UIZOOM_TO_; ++a) {
         if (isnan(to[a])) to[a] = (from.pos[a] + half[a]) / from.zoom[a]; /* what is in the middle now, beside the bars of now */
     }
+    memcpy(io->zoom, st->zoom->least, sizeof(io->zoom)); /* first as if there were no bars: then what is worked out with those that come fits */
+    lnv_uizoom_set_(st->zoom, io, &then);
+    lnv_uiarea_lay_(ui, n, &then, false);
     for (i = 0; i < 2; ++i) {
         *io = from;
         if (kind == LNV_UIZOOM_TO_) lnv_uizoom_center_(&then, to, io);
@@ -779,6 +782,10 @@ static void lnv_uizoom_check_(LnvUi *ui)
         lnv_uizoom_let_go_(ui, LNV_UIZOOM_NOTHING_); /* the window has been closed: nobody tells us when the button is let go */
         return;
     }
+    if (m->mode == LNV_UIZOOM_WAITS_) { /* a drag has begun with it (lnv_ui_start_drag), and hears of the button from now on */
+        const LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, m->viewport, m->pointer, false);
+        if (tr == NULL || !tr->pressed) m->mode = LNV_UIZOOM_NOTHING_;
+    }
     if (m->mode != LNV_UIZOOM_PANS_) return;
     n = lnv_ui_get_node_(ui, m->node);
     if (n == NULL || !lnv_uiev_node_is_interactable_(ui, n) || lnv_uizoom_state_(ui, n) == NULL) lnv_uizoom_let_go_(ui, LNV_UIZOOM_SPENT_);
@@ -867,7 +874,7 @@ static bool lnv_uizoom_pinch_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st, cons
         lnv_uizoom_mode_(st, LNV_UIZOOM_FINGERS_);
         z->fits_then = false;
         z->center = args->center;
-        z->watched = lnv_uizoom_has_fingers_(ui, node);
+        z->watched = ui->pinch[0].begun[0] || ui->pinch[1].begun[0]; /* wherever: a handler of the same event can have moved the node */
     }
     if (args->phase == LNV_GESTURE_BEGIN) return true;
     by[0] = (z->flags & LNV_ZOOM_X) != 0u ? (double)args->scale : 1.0;

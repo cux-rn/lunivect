@@ -1374,8 +1374,6 @@ static bool lnv_uitree_node_in_secondary_viewport_(const LnvUi *ui, LnvNode node
     return false;
 }
 
-/* Validates moving `child` under `parent` before `before` (RFC-0011 §3). Sets `*out_noop` when `before` is
-   `child` itself. Used before the move and again after the callbacks that unlinking `child` can run. */
 /* A node that can still go somewhere. One that is being destroyed, or is in such a one, still answers while the handlers hear of
  * that; but it is gone after them, so nobody may keep it, and it stays where it is (KI-2204). */
 static LnvUiNode_ *lnv_uitree_movable_(const LnvUi *ui, LnvNode node)
@@ -1384,6 +1382,8 @@ static LnvUiNode_ *lnv_uitree_movable_(const LnvUi *ui, LnvNode node)
     return n != NULL && (n->flags & LNV_UI_NODE_FLAG_TEARDOWN) == 0u ? n : NULL;
 }
 
+/* Validates moving `child` under `parent` before `before` (RFC-0011 §3). Sets `*out_noop` when `before` is
+   `child` itself. Used before the move and again after the callbacks that unlinking `child` can run. */
 static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, bool part, const char *fn,
                                           LnvUiNode_ **out_pn, LnvUiNode_ **out_cn, LnvUiNode_ **out_bn, bool *out_noop)
 {
