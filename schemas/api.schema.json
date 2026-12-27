@@ -20178,6 +20178,30 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_dock_space_set_panel_pinned",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_set_panel_pinned(LnvUi *ui, LnvNode dock, const char *panel_id, bool pinned);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_is_panel_pinned",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_is_panel_pinned(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_pinned);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_set_panel_dirty",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_set_panel_dirty(LnvUi *ui, LnvNode dock, const char *panel_id, bool dirty);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_is_panel_dirty",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_is_panel_dirty(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_dirty);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_dock_space_panel_count",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);",
@@ -25226,6 +25250,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_TAB_VIEW_DIRTY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "184u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_VIEW_PINNED",
+          "header": "lunivect/ui_widgets.h",
+          "value": "185u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_SWITCH_MODE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "186u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -25721,6 +25763,18 @@
           "name": "LNV_PROP_TAB_PLACEMENT_END",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_SWITCH_MODE_LINEAR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_SWITCH_MODE_MRU",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
           "stability": "stable"
         },
         {

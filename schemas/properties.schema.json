@@ -20,8 +20,10 @@
     "SplitView.minSize",
     "SplitView.size",
     "TabView.closable",
+    "TabView.dirty",
     "TabView.disabled",
     "TabView.iconName",
+    "TabView.pinned",
     "TabView.title",
     "acceptTab",
     "accessibleDescription",
@@ -164,6 +166,7 @@
     "tabOverflow",
     "tabPlacement",
     "tabSize",
+    "tabSwitchMode",
     "text",
     "textAlign",
     "textDrag",
@@ -409,6 +412,22 @@
         "render"
       ]
     },
+    "TabView.dirty": {
+      "id": 184,
+      "owner": "TabView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
+      ]
+    },
     "TabView.disabled": {
       "id": 101,
       "owner": "TabView",
@@ -437,6 +456,22 @@
       "affects": [
         "measure",
         "render"
+      ]
+    },
+    "TabView.pinned": {
+      "id": 185,
+      "owner": "TabView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
       ]
     },
     "TabView.title": {
@@ -2608,6 +2643,21 @@
       ],
       "min": 1,
       "max": 16
+    },
+    "tabSwitchMode": {
+      "id": 186,
+      "owner": "DockSpace",
+      "type": "Enum",
+      "default": "mru",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "linear",
+        "mru"
+      ]
     },
     "text": {
       "id": 70,

@@ -61,6 +61,8 @@ typedef struct LnvDockPanel_ {
     float min_height_dip;
     bool closable;
     bool floatable;
+    bool pinned;
+    bool dirty;
     bool floating;
     LnvViewportId viewport_id;
     LnvRect float_rect;
@@ -424,9 +426,7 @@ static int32_t lnv_wds_first_tabs_rec_(const LnvUiDockSpaceState_ *st, int32_t i
 
 static bool lnv_wds_panel_is_pinned_(const LnvUiDockSpaceState_ *st, uint32_t slot)
 {
-    (void)st;
-    (void)slot;
-    return false;
+    return st != NULL && slot < st->panels_cap && st->panels[slot].occupied && st->panels[slot].pinned;
 }
 
 /* Single source of truth for visual tab order in a TABS group: pinned first, then unpinned, each by panel_slots index. */
@@ -868,7 +868,7 @@ static void lnv_wds_arrange_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
                 uint32_t tab_idx = lnv_wds_vis_to_tab_(st, tn, i);
                 LnvDockPanel_ *p = &st->panels[tn->panel_slots[tab_idx]];
                 float tx = is_rtl ? (x_cur - tab_w) : x_cur;
-                bool show_close = allow_close && p->closable && tab_w >= LNV_WDS_CLOSE_SZ + 14.0f;
+                bool show_close = allow_close && p->closable && !p->pinned && tab_w >= LNV_WDS_CLOSE_SZ + 14.0f;
                 p->tab_rect = lnv_rect(tx, area.y, tab_w, bh);
                 if (show_close) {
                     float cx = is_rtl ? (tx + 5.0f) : (tx + tab_w - LNV_WDS_CLOSE_SZ - 5.0f);
@@ -988,7 +988,7 @@ static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, Ln
             lnv_w_text_cache_draw_(ui, canvas, &p->title_tc, lnv_vec2(text_x, text_y),
                                    lnv_rect(text_x, tr.y, text_w, tr.h), true, tcol);
 
-            if (allow_close && p->closable && p->close_rect.w > 0.0f) {
+            if (allow_close && p->closable && !p->pinned && p->close_rect.w > 0.0f) {
                 LnvRect cr = lnv_rect(bounds.x + p->close_rect.x, bounds.y + p->close_rect.y,
                                       p->close_rect.w, p->close_rect.h);
                 LnvColor8 ccol = ((int32_t)p_slot == st->hovered_close_slot) ? fg : muted;
@@ -1042,7 +1042,7 @@ static bool lnv_wds_hit_tab_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, ui
             const LnvDockPanel_ *p = &st->panels[p_slot];
             if (lnv_wds_pt_in_(pt, p->tab_rect)) {
                 *out_panel_slot = (int32_t)p_slot;
-                *out_on_close = (allow_close && p->closable && lnv_wds_pt_in_(pt, p->close_rect));
+                *out_on_close = (allow_close && p->closable && !p->pinned && lnv_wds_pt_in_(pt, p->close_rect));
                 return true;
             }
         }
@@ -1238,7 +1238,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
              (ke->key == LNV_KEY_DELETE && event->target.id == self->node.id)) &&
             target_slot >= 0) {
             const LnvDockPanel_ *ap = &st->panels[target_slot];
-            if (allow_close && ap->closable) {
+            if (allow_close && ap->closable && !ap->pinned) {
                 lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_PANEL_CLOSE, ap->panel_id, ap->panel_id_len);
                 return true;
             }
@@ -1337,6 +1337,23 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         LnvVec2 pt = event->position;
         if (!isfinite(pt.x) || !isfinite(pt.y)) return false;
 
+        if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input->u.pointer.button == LNV_BUTTON_MIDDLE) {
+            int32_t hit_slot = -1;
+            bool on_close = false;
+            if (lnv_wds_hit_tab_rec_(st, st->root_node, 0u, pt, allow_close, &hit_slot, &on_close) &&
+                hit_slot >= 0 && (uint32_t)hit_slot < st->panels_cap && st->panels[hit_slot].occupied) {
+                const LnvDockPanel_ *hp = &st->panels[hit_slot];
+                if (allow_close && hp->closable && !hp->pinned) {
+                    char id_copy[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+                    size_t id_len = hp->panel_id_len;
+                    memcpy(id_copy, hp->panel_id, id_len + 1u);
+                    lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_PANEL_CLOSE, id_copy, id_len);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input->u.pointer.button == LNV_BUTTON_LEFT) {
             int32_t sp_idx = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, pt);
             if (sp_idx >= 0) {
@@ -1372,7 +1389,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                         if (on_close) {
                             bool allow_now = lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_CLOSE, true);
                             /* Close button dispatches onPanelClose ONLY; never auto-removes panel. */
-                            if (allow_now && st->panels[cur_slot].closable) {
+                            if (allow_now && st->panels[cur_slot].closable && !st->panels[cur_slot].pinned) {
                                 lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_PANEL_CLOSE, id_copy, id_len);
                             }
                         } else {
@@ -1474,7 +1491,7 @@ static void lnv_wds_sem_collect_rec_(const LnvUiDockSpaceState_ *st, int32_t idx
             }
             (*io_total)++;
             if (allow_close && p_slot < st->panels_cap && st->panels[p_slot].occupied &&
-                st->panels[p_slot].closable) {
+                st->panels[p_slot].closable && !st->panels[p_slot].pinned) {
                 if (out_sub_ids != NULL && *io_total < max) {
                     out_sub_ids[*io_total] = LNV_WDS_SUB_CLOSE_BASE | p_slot;
                 }
@@ -1570,7 +1587,8 @@ static LnvResult lnv_wds_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     if (kind == LNV_WDS_SUB_CLOSE_BASE) {
         const LnvDockPanel_ *p;
         bool allow_close = lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_CLOSE, true);
-        if (!allow_close || idx >= st->panels_cap || !st->panels[idx].occupied || !st->panels[idx].closable) {
+        if (!allow_close || idx >= st->panels_cap || !st->panels[idx].occupied ||
+            !st->panels[idx].closable || st->panels[idx].pinned) {
             return LNV_ERR_NOT_FOUND;
         }
         p = &st->panels[idx];
@@ -1641,7 +1659,8 @@ static LnvResult lnv_wds_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
 
     if (kind == LNV_WDS_SUB_CLOSE_BASE) {
         bool allow_close = lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_CLOSE, true);
-        if (!allow_close || idx >= st->panels_cap || !st->panels[idx].occupied || !st->panels[idx].closable) {
+        if (!allow_close || idx >= st->panels_cap || !st->panels[idx].occupied ||
+            !st->panels[idx].closable || st->panels[idx].pinned) {
             return LNV_ERR_NOT_FOUND;
         }
         if (action == LNV_SEM_ACTION_CLICK) {
@@ -1743,7 +1762,6 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    LnvDockPanelDesc def_desc = lnv_dock_panel_desc_default();
     LnvUiNode_ *content_n;
     LnvResult r;
     size_t id_len = 0u, title_len = 0u, anchor_len = 0u;
@@ -1758,7 +1776,7 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
 
     r = lnv_wds_resolve_mutable_(ui, dock, "lnv_dock_space_add_panel", &st, &n);
     if (r != LNV_OK || st == NULL || n == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
-    if (desc == NULL || desc->size < def_desc.size) return LNV_ERR_INVALID_ARGUMENT;
+    if (desc == NULL || !LNV_DESC_HAS(desc, LnvDockPanelDesc, floatable)) return LNV_ERR_INVALID_ARGUMENT;
 
     r = lnv_wds_validate_panel_id_(desc->panel_id, &id_len);
     if (r != LNV_OK) return r;
@@ -1858,6 +1876,8 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
         p->min_height_dip = desc->min_height_dip;
         p->closable = desc->closable;
         p->floatable = desc->floatable;
+        p->pinned = LNV_DESC_HAS(desc, LnvDockPanelDesc, pinned) ? desc->pinned : false;
+        p->dirty = LNV_DESC_HAS(desc, LnvDockPanelDesc, dirty) ? desc->dirty : false;
         p->tab_group_idx = -1;
         st->panel_count++;
 
@@ -2502,6 +2522,70 @@ LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_i
 {
     LnvResult r = lnv_ui_begin_call_(ui);
     return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_dock_panel_(ui, dock, panel_id, anchor_panel_id, zone, split_ratio)) : r;
+}
+
+static LnvResult lnv_wds_set_panel_flag_(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                         bool value, bool is_pinned, const char *fn)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    LnvResult r = lnv_wds_resolve_mutable_(ui, dock, fn, &st, NULL);
+    int32_t p_slot;
+    bool *field;
+    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (panel_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    p_slot = lnv_wds_find_panel_(st, panel_id, strlen(panel_id));
+    if (p_slot < 0) return LNV_ERR_NOT_FOUND;
+    field = is_pinned ? &st->panels[p_slot].pinned : &st->panels[p_slot].dirty;
+    if (*field == value) return LNV_OK;
+    *field = value;
+    st->state_gen++;
+    lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                       LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    if (is_pinned) lnv_uisem_notify_structure_(ui, dock);
+    lnv_uisem_notify_name_(ui, lnv_semantic_id_virtual(dock, LNV_WDS_SUB_TAB_BASE | (uint32_t)p_slot));
+    return LNV_OK;
+}
+
+static LnvResult lnv_wds_get_panel_flag_(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                         bool *out_val, bool is_pinned)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    LnvResult r;
+    int32_t p_slot;
+    if (panel_id == NULL || out_val == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_wds_resolve_(ui, dock, &st, NULL);
+    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    p_slot = lnv_wds_find_panel_(st, panel_id, strlen(panel_id));
+    if (p_slot < 0) return LNV_ERR_NOT_FOUND;
+    *out_val = is_pinned ? st->panels[p_slot].pinned : st->panels[p_slot].dirty;
+    return LNV_OK;
+}
+
+LnvResult lnv_dock_space_set_panel_pinned(LnvUi *ui, LnvNode dock, const char *panel_id, bool pinned)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_set_panel_flag_(ui, dock, panel_id, pinned, true,
+                                                                       "lnv_dock_space_set_panel_pinned"))
+                       : r;
+}
+
+LnvResult lnv_dock_space_is_panel_pinned(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_pinned)
+{
+    return lnv_wds_get_panel_flag_(ui, dock, panel_id, out_pinned, true);
+}
+
+LnvResult lnv_dock_space_set_panel_dirty(LnvUi *ui, LnvNode dock, const char *panel_id, bool dirty)
+{
+    LnvResult r = lnv_ui_begin_call_(ui);
+    return r == LNV_OK ? lnv_ui_end_call_(ui, lnv_wds_set_panel_flag_(ui, dock, panel_id, dirty, false,
+                                                                       "lnv_dock_space_set_panel_dirty"))
+                       : r;
+}
+
+LnvResult lnv_dock_space_is_panel_dirty(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_dirty)
+{
+    return lnv_wds_get_panel_flag_(ui, dock, panel_id, out_dirty, false);
 }
 
 LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count)

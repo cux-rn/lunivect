@@ -25,6 +25,8 @@ typedef struct LnvUiTabSlot_ {
     bool has_icon;
     bool closable;
     bool disabled;
+    bool pinned;
+    bool dirty;
 } LnvUiTabSlot_;
 
 typedef struct LnvUiTabViewState_ {
@@ -118,9 +120,7 @@ static bool lnv_wtab_is_page_disabled_(const LnvUi *ui, const LnvUiNode_ *cn)
 
 static bool lnv_wtab_is_page_pinned_(const LnvUi *ui, const LnvUiNode_ *cn)
 {
-    (void)ui;
-    (void)cn;
-    return false;
+    return cn != NULL && lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_PINNED, false);
 }
 
 /* Single source of truth for visual tab bar order: pinned tabs first, then unpinned, each in child-index order. */
@@ -360,17 +360,21 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
     }
 }
 
-static void lnv_wtab_request_close_(LnvUi *ui, LnvNode tab_h, int32_t idx)
+static bool lnv_wtab_request_close_(LnvUi *ui, LnvNode tab_h, int32_t idx)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, tab_h);
     const LnvUiNode_ *cn;
     LnvTabCloseEventArgs args;
-    if (n == NULL || idx < 0 || (uint32_t)idx >= n->child_count) return;
+    if (n == NULL || idx < 0 || (uint32_t)idx >= n->child_count) return false;
     cn = lnv_wtab_child_at_(ui, n, (uint32_t)idx);
-    if (cn == NULL || !lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_CLOSABLE, false)) return;
+    if (cn == NULL || lnv_wtab_is_page_pinned_(ui, cn) ||
+        !lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_CLOSABLE, false)) {
+        return false;
+    }
     args.index = idx;
     args.page = cn->self_handle;
     (void)lnv_uiev_dispatch_ext_(ui, tab_h, LNV_UI_EVENT_TAB_CLOSE_REQUESTED, LNV_ROUTING_BUBBLE, &args);
+    return true;
 }
 
 static LnvResult lnv_wtab_ensure_slots_(LnvUi *ui, LnvUiTabViewState_ *st, uint32_t count)
@@ -618,7 +622,9 @@ static LnvMeasureResult lnv_wtab_measure_(const LnvWidgetSelf *self, LnvConstrai
         if (ilen > 0u) {
             lnv_ui_icon_mark_needed_(ui, iname);
         }
-        sl->closable = lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_CLOSABLE, false);
+        sl->pinned = lnv_wtab_is_page_pinned_(ui, cn);
+        sl->dirty = lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_DIRTY, false);
+        sl->closable = !sl->pinned && lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_CLOSABLE, false);
         sl->disabled = lnv_wtab_child_bool_(ui, cn, LNV_PROP_TAB_VIEW_DISABLED, false);
 
         memset(&tp, 0, sizeof(tp));
@@ -1025,8 +1031,7 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             int32_t ht = lnv_wtab_hit_tab_(n, st, pt, &on_close);
             if (ht >= 0) {
                 if (pe->button == LNV_BUTTON_MIDDLE) {
-                    lnv_wtab_request_close_(ui, self->node, ht);
-                    return true;
+                    return lnv_wtab_request_close_(ui, self->node, ht);
                 }
                 if (pe->button == LNV_BUTTON_LEFT) {
                     const LnvUiNode_ *hit_cn = lnv_wtab_child_at_(ui, n, (uint32_t)ht);
@@ -1059,7 +1064,7 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             const LnvUiNode_ *hit_cn = (on_close && ht >= 0) ? lnv_wtab_child_at_(ui, n, (uint32_t)ht) : NULL;
             st->pressed_close_page.id = 0u;
             if (hit_cn != NULL && hit_cn->self_handle.id == pc_page.id) {
-                lnv_wtab_request_close_(ui, self->node, ht);
+                (void)lnv_wtab_request_close_(ui, self->node, ht);
             }
             return true;
         }
@@ -1121,8 +1126,7 @@ static bool lnv_wtab_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             }
             if (ke->key == LNV_KEY_DELETE ||
                 ((ke->key == (LnvKey)'w' || ke->key == (LnvKey)'W') && (ke->mods & LNV_MOD_CTRL) != 0u)) {
-                lnv_wtab_request_close_(ui, self->node, st->last_selected);
-                return true;
+                return lnv_wtab_request_close_(ui, self->node, st->last_selected);
             }
         }
     }

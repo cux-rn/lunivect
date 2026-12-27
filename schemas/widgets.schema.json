@@ -464,7 +464,8 @@
         "tabBarHeight",
         "splitterThickness",
         "allowFloating",
-        "allowClose"
+        "allowClose",
+        "tabSwitchMode"
       ],
       "events": [
         "onLayoutChange",
@@ -986,11 +987,14 @@
         "tabPlacement",
         "tabBarAlignment",
         "tabOverflow",
+        "tabSwitchMode",
         "canReorder",
         "TabView.title",
         "TabView.iconName",
         "TabView.closable",
-        "TabView.disabled"
+        "TabView.disabled",
+        "TabView.dirty",
+        "TabView.pinned"
       ],
       "events": [
         "onTabChange",
