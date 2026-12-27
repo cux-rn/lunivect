@@ -212,7 +212,7 @@ static void eb_draw(LnvCanvas *c, void *user)
 }
 
 /* Is the point inside of a rectangle whose corners are quarters of ellipses? r: x and y for the corners, clockwise from top left. */
-static bool eb_inside(double x, double y, double w, double h, const double r[4][2])
+static bool eb_inside(double x, double y, double w, double h, double r[4][2])
 {
     int i;
     if (x < 0.0 || y < 0.0 || x > w || y > h) return false;
