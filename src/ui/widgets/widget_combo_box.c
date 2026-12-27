@@ -117,6 +117,7 @@ struct LnvUiComboBoxState_ {
     bool is_open;
     LnvPropId own_write_prop; /* property this widget is writing right now; consumed before callbacks (KI-2001) */
     uint32_t value_epoch;     /* bumped when external prop_changed alters mode/text/selection */
+    uint32_t source_epoch;    /* bumped on every set_model/set_items entry to detect reentrant swaps */
 
     /* Cached semantic strings for model-backed values / active descendant items. */
     char *sem_value_buf;
@@ -2629,6 +2630,21 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 
 /* ==== Public C API (ui_pro.h) ================================================================ */
 
+static void lnv_wcb_free_items_buf_(const LnvAllocator *alloc, char **items, size_t *lens,
+                                    uint32_t filled, uint32_t cap)
+{
+    uint32_t i;
+    if (items != NULL) {
+        for (i = 0u; i < filled; ++i) {
+            if (items[i] != NULL) lnv_free(alloc, items[i], lens[i] + 1u, 1u);
+        }
+        lnv_free(alloc, items, (size_t)cap * sizeof(char *), LNV_ALIGNOF(char *));
+    }
+    if (lens != NULL) {
+        lnv_free(alloc, lens, (size_t)cap * sizeof(size_t), LNV_ALIGNOF(size_t));
+    }
+}
+
 static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model,
                                     LnvResult (*format_item)(void *user, const LnvListModel *model,
                                                              uint32_t index, LnvStrBuf *out),
@@ -2638,11 +2654,14 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
     LnvListModel *old_model = NULL;
     uint64_t old_tok = 0ull;
     uint64_t new_tok = 0ull;
+    uint32_t epoch;
     LnvResult r = lnv_wcb_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl))) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+
+    epoch = ++st->source_epoch;
 
     /* Subscribe to the new model first so failure keeps the old model and selection intact (39#12). */
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
@@ -2660,6 +2679,18 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
             return LNV_ERR_STALE_HANDLE;
         }
         if (sr != LNV_OK) return sr;
+        if (st->source_epoch != epoch) {
+            /* A reentrant call inside subscribe already installed a newer data source. */
+            if (model->vtbl->unsubscribe != NULL && new_tok != 0ull) {
+                ui->callback_depth++;
+                model->vtbl->unsubscribe(model, new_tok);
+                ui->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui);
+                r = lnv_wcb_resolve_(ui, node, NULL, NULL);
+                if (r != LNV_OK) return r;
+            }
+            return LNV_OK;
+        }
     }
     old_model = st->model;
     old_tok = st->model_sub_token;
@@ -2675,6 +2706,7 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
         lnv_ui_flush_deferred_destroys_(ui);
         r = lnv_wcb_resolve_(ui, node, &st, NULL);
         if (r != LNV_OK) return r;
+        if (st->source_epoch != epoch) return LNV_OK;
     }
     lnv_wcb_clear_items_(ui->alloc, st);
     lnv_wcb_rebuild_filter_(ui, st);
@@ -2701,6 +2733,9 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
 static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *utf8_items, uint32_t count)
 {
     LnvUiComboBoxState_ *st = NULL;
+    LnvListModel *old_model = NULL;
+    uint64_t old_tok = 0ull;
+    uint32_t epoch;
     char **new_items = NULL;
     size_t *new_lens = NULL;
     uint32_t i;
@@ -2717,8 +2752,7 @@ static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *
         new_items = (char **)lnv_alloc(ui->alloc, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
         new_lens = (size_t *)lnv_alloc(ui->alloc, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
         if (new_items == NULL || new_lens == NULL) {
-            if (new_items != NULL) lnv_free(ui->alloc, new_items, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
-            if (new_lens != NULL) lnv_free(ui->alloc, new_lens, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
+            lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, 0u, count);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         memset(new_items, 0, (size_t)count * sizeof(char *));
@@ -2728,18 +2762,12 @@ static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *
             if (s == NULL) s = "";
             len = strlen(s);
             if (len > LNV_WCB_MAX_ITEM_BYTES || !lnv_utf8_validate(s, len, NULL)) {
-                uint32_t j;
-                for (j = 0u; j < i; ++j) lnv_free(ui->alloc, new_items[j], new_lens[j] + 1u, 1u);
-                lnv_free(ui->alloc, new_items, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
-                lnv_free(ui->alloc, new_lens, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
+                lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, i, count);
                 return len > LNV_WCB_MAX_ITEM_BYTES ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_INVALID_DATA;
             }
             new_items[i] = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
             if (new_items[i] == NULL) {
-                uint32_t j;
-                for (j = 0u; j < i; ++j) lnv_free(ui->alloc, new_items[j], new_lens[j] + 1u, 1u);
-                lnv_free(ui->alloc, new_items, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
-                lnv_free(ui->alloc, new_lens, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
+                lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, i, count);
                 return LNV_ERR_OUT_OF_MEMORY;
             }
             memcpy(new_items[i], s, len + 1u);
@@ -2751,7 +2779,24 @@ static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *
     sel = st->selected_index;
     same = st->model == NULL && sel >= 0 && (uint32_t)sel < st->item_count && (uint32_t)sel < count &&
            lnv_wcb_str_eq_(st->items[sel], st->item_lens[sel], new_items[sel], new_lens[sel]);
-    lnv_wcb_clear_model_(st);
+    epoch = ++st->source_epoch;
+    old_model = st->model;
+    old_tok = st->model_sub_token;
+    st->model = NULL;
+    st->format_item = NULL;
+    st->format_user = NULL;
+    st->model_sub_token = 0u;
+    if (old_model != NULL && old_tok != 0ull && old_model->vtbl != NULL && old_model->vtbl->unsubscribe != NULL) {
+        ui->callback_depth++;
+        old_model->vtbl->unsubscribe(old_model, old_tok);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+        r = lnv_wcb_resolve_(ui, node, &st, NULL);
+        if (r != LNV_OK || st->source_epoch != epoch) {
+            lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, count, count);
+            return r;
+        }
+    }
     lnv_wcb_clear_items_(ui->alloc, st);
     st->items = new_items;
     st->item_lens = new_lens;
