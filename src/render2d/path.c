@@ -1505,10 +1505,12 @@ static void r2d_stroke_lines(const R2dStroke_ *k, double h, double dist[2])
     dist[R2D_LINE_OUT] = dist[R2D_LINE_IN] + 2.0 * k->half_px;
 }
 
-/* Where the lines with the unit normals a and b, at the distances da and db, cross. */
+/* Where the lines with the unit normals a and b, at the distances da and db, cross. False if they are parallel but for rounding, as
+ * where a line goes back on itself: they would cross 1e16 pixels away, on either side. */
 static bool r2d_stroke_cross(const double a[2], double da, const double b[2], double db, double out[2])
 {
     double det = a[0] * b[1] - a[1] * b[0];
+    if (!(fabs(det) > 1e-9)) return false;
     out[0] = (da * b[1] - db * a[1]) / det;
     out[1] = (db * a[0] - da * b[0]) / det;
     return isfinite(out[0]) && isfinite(out[1]);

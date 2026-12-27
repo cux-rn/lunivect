@@ -2077,6 +2077,40 @@ static void run_path_tessellation_properties(void)
         LNV_CHECK(fabsf(m_miter.max_px - m_bevel.max_px) < 1e-3f);
     }
 
+    /* 7. A line that goes back on itself: its two edges are parallel but for the last bit, and cross nowhere, or 1e16 pixels away. ARM
+     * computes a * b - c * d with one rounding less, so there it is never quite 0 (fuzz.r2d_path.replay on macOS). */
+    {
+        static const LnvStrokeJoin joins[3] = {LNV_STROKE_JOIN_MITER, LNV_STROKE_JOIN_ROUND, LNV_STROKE_JOIN_BEVEL};
+        LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+        LnvMat3 maps[3];
+        uint32_t seed = 1u, far_away = 0u, i;
+        maps[0] = id;
+        maps[1] = lnv_mat3_scale(2.5f, 1.75f);
+        maps[2] = lnv_mat3_rotate(0.73f);
+        for (i = 0u; i < 6000u; ++i) {
+            LnvVec2 pts[3];
+            LnvPathData p = {verbs, 3u + i % 2u, pts, 3u};
+            LnvStroke st;
+            float n[4];
+            uint32_t k;
+            for (k = 0u; k < 4u; ++k) {
+                seed = seed * 1664525u + 1013904223u;
+                n[k] = (float)((seed >> 16) % 23u) + 1.0f;
+            }
+            pts[0] = lnv_vec2(0.0f, 0.0f);
+            pts[1] = lnv_vec2(n[0] * n[2], n[1] * n[2]);
+            pts[2] = lnv_vec2(n[0] * n[3], n[1] * n[3]);    /* back, or on beyond it */
+            memset(&st, 0, sizeof(st));
+            st.width = 5.0f;
+            st.join = joins[i / 2u % 3u];
+            st.miter_limit = 4.0f;
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_stroke_(&arena, &p, &st, &maps[i / 6u % 3u], true, &m), LNV_OK);
+            if (!(fabsf(m.min_px) < 2500.0f && fabsf(m.max_px) < 2500.0f && fabsf(m.min_py) < 2500.0f && fabsf(m.max_py) < 2500.0f)) ++far_away;
+        }
+        LNV_CHECK_EQ_INT(far_away, 0u);
+    }
+
     lnv_arena_destroy(&arena2);
     lnv_arena_destroy(&arena);
 }
