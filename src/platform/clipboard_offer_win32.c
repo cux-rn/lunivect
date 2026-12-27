@@ -166,11 +166,17 @@ LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char
 {
     LnvClipOffer_ *o = p->clip_offer;
     const size_t bytes = (size_t)o->slot_count * sizeof(HGLOBAL);
-    HGLOBAL *blocks = (HGLOBAL *)lnv_alloc(p->allocator, bytes, LNV_ALIGNOF(HGLOBAL));
+    HGLOBAL *blocks;
     LnvStrBuf content;
     size_t total = 0u;
     uint32_t t, i;
     LnvResult r;
+    /* Another process may have taken the clipboard while WM_DESTROYCLIPBOARD is still queued. */
+    if (o->lost || GetClipboardOwner() != (HWND)p->win32_clip_hwnd) {
+        lnv_clip_offer_end_(p, o);
+        return LNV_OK;
+    }
+    blocks = (HGLOBAL *)lnv_alloc(p->allocator, bytes, LNV_ALIGNOF(HGLOBAL));
     if (blocks == NULL) return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(blocks, 0, bytes);
     o->busy++;
@@ -178,8 +184,23 @@ LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char
     lnv_strbuf_init(&content, p->allocator);
     for (t = 0u; t < o->offer.type_count && !o->lost; ++t) {
         bool needed = false;
+        LnvResult pr;
         for (i = 0u; i < o->slot_count; ++i) needed = needed || (o->slots[i].type == t && !o->slots[i].made);
-        if (!needed || lnv_clip_offer_paste_(p, o, t, &content) != LNV_OK) continue;
+        if (!needed) continue;
+        pr = lnv_clip_offer_provide_(p, o, t, &content);
+        if (o->lost || GetClipboardOwner() != (HWND)p->win32_clip_hwnd) {
+            o->lost = true;
+            break;
+        }
+        if (pr == LNV_OK && content.len > 0u && lnv_clip_offer_is_files_(o, t)) {
+            pr = lnv_clip_offer_files_(p, o);
+            if (pr != LNV_OK) lnv_strbuf_clear(&content);
+        }
+        if (o->lost || GetClipboardOwner() != (HWND)p->win32_clip_hwnd) {
+            o->lost = true;
+            break;
+        }
+        if (pr != LNV_OK) continue;
         if (content.len > LNV_TRANSFER_MAX_BYTES - total) {
             LNV_LOG_WARNF(p->ctx, "platform", "clipboard: '%s' is left out, there is more than 64 MiB", o->canon[t]);
             continue;
@@ -190,17 +211,24 @@ LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char
         }
     }
     lnv_strbuf_destroy(&content);
-    r = lnv_win32_clip_open_(p, tries, fn);
-    if (r == LNV_OK) {
-        if (!o->lost && GetClipboardOwner() == (HWND)p->win32_clip_hwnd) {
-            for (i = 0u; i < o->slot_count; ++i) {
-                if (blocks[i] == NULL || o->slots[i].made) continue;   /* somebody has asked meanwhile */
-                o->slots[i].made = SetClipboardData((UINT)o->slots[i].format, blocks[i]) != NULL;
-                if (o->slots[i].made) blocks[i] = NULL;
+    if (o->lost || GetClipboardOwner() != (HWND)p->win32_clip_hwnd) {
+        o->lost = true;
+        r = LNV_OK;
+    } else {
+        r = lnv_win32_clip_open_(p, tries, fn);
+        if (r == LNV_OK) {
+            if (!o->lost && GetClipboardOwner() == (HWND)p->win32_clip_hwnd) {
+                for (i = 0u; i < o->slot_count; ++i) {
+                    if (blocks[i] == NULL || o->slots[i].made) continue;   /* somebody has asked meanwhile */
+                    o->slots[i].made = SetClipboardData((UINT)o->slots[i].format, blocks[i]) != NULL;
+                    if (o->slots[i].made) blocks[i] = NULL;
+                }
+                lnv_win32_clip_note_empty_(o);
+            } else {
+                o->lost = true;
             }
-            lnv_win32_clip_note_empty_(o);
+            CloseClipboard();
         }
-        CloseClipboard();
     }
     for (i = 0u; i < o->slot_count; ++i) {
         if (blocks[i] != NULL) GlobalFree(blocks[i]);
