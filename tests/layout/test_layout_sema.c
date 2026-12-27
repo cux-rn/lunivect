@@ -2206,6 +2206,56 @@ static void test_float_overflow(void)
     }
 }
 
+/* KI-1319: reversed gradient stops, track max < min, and oversized track group must fail at compile time. */
+static void test_brush_and_tracks_validation(void)
+{
+    LnvlSemaDoc *doc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    static const char *const bad_cases[] = {
+        "--! lnvl 1\n{ Panel; background = { type = \"linear\", stops = { { 1, \"#fff\" }, { 0, \"#000\" } } }; }\n",
+        "--! lnvl 1\n{ Panel; style = style { background = { type = \"linear\", stops = { { 0.5, \"#fff\" }, { 0.2, \"#000\" } } }; }; }\n",
+        "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", min = 200, max = 100 } }; }\n",
+        "--! lnvl 1\n{ Grid; style = style { columns = { { size = \"1*\", min = 50, max = 10 } }; }; }\n",
+    };
+    static const char *const ok_cases[] = {
+        "--! lnvl 1\n{ Panel; background = { type = \"linear\", stops = { { 0, \"#fff\" }, { 0.5, \"#888\" }, { 0.5, \"#444\" }, { 1, \"#000\" } } }; }\n",
+        "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", min = 100, max = 100, group = \"g\" }, { size = \"1*\", min = 50 } }; }\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(bad_cases); i++) {
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(bad_cases[i], NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3004"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(ok_cases); i++) {
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(ok_cases[i], NULL, &doc, &diags), LNV_OK);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    /* Track group longer than LNVL_BIND_MAX_STRING_BYTES (65536). */
+    {
+        const size_t gl = LNVL_BIND_MAX_STRING_BYTES + 1u;
+        const size_t total = gl + 128u;
+        char *buf = (char *)malloc(total);
+        size_t pos;
+        LNV_REQUIRE(buf != NULL);
+        pos = (size_t)snprintf(buf, total, "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", group = \"");
+        memset(buf + pos, 'a', gl);
+        pos += gl;
+        pos += (size_t)snprintf(buf + pos, total - pos, "\" } }; }\n");
+        (void)pos;
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(buf, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3004"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        free(buf);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2220,6 +2270,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.effects_literals", test_effects_literals },
     { "layout.sema.effects_oom", test_effects_oom },
     { "layout.sema.float_overflow", test_float_overflow },
+    { "layout.sema.brush_and_tracks_validation", test_brush_and_tracks_validation },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },

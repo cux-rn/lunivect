@@ -655,9 +655,10 @@ static bool sema_parse_transform_(LnvlValueView v, float out_m[6])
     }
 }
 
-static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val)
+static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val, bool *out_diagnosed)
 {
     uint8_t rgba[4];
+    *out_diagnosed = false;
     memset(out_val, 0, sizeof(*out_val));
     out_val->kind = LNVL_VALP_BRUSH;
     if (sema_parse_color_val_(S, v, rgba)) {
@@ -735,6 +736,13 @@ static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val
                     if (lnvl_table_item_count(ptb) != 2u
                         || lnvl_table_item_is_field(ptb, 0u) || lnvl_table_item_is_field(ptb, 1u)) return false;
                     if (!sema_read_number_f32_(lnvl_table_item_as_value(ptb, 0u), &off) || off < 0.0f || off > 1.0f) return false;
+                    if (stop_n > 0u && off < tmp_stops[stop_n - 1u].offset) {
+                        sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(item),
+                                   "gradient stop offsets must be in ascending order (0.0 to 1.0)",
+                                   "order stops from smallest offset to largest, e.g. { { 0, \"#000\" }, { 1, \"#fff\" } }");
+                        *out_diagnosed = true;
+                        return false;
+                    }
                     if (!sema_parse_color_val_(S, lnvl_table_item_as_value(ptb, 1u), tmp_stops[stop_n].rgba)) return false;
                     tmp_stops[stop_n].offset = off;
                     stop_n++;
@@ -755,11 +763,12 @@ static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val
     return false;
 }
 
-static bool sema_parse_tracks_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val)
+static bool sema_parse_tracks_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val, bool *out_diagnosed)
 {
     LnvlTableView tb;
     uint32_t cnt, i;
     LnvlSemaTrack tmp[LNVL_SEMA_MAX_TRACKS];
+    *out_diagnosed = false;
     if (lnvl_value_kind(v) != LNVL_VAL_TABLE) return false;
     tb = lnvl_value_as_table(v);
     cnt = lnvl_table_item_count(tb);
@@ -802,6 +811,14 @@ static bool sema_parse_tracks_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_va
                     char *gs = NULL;
                     size_t gl = 0u;
                     if (!sema_decode_str_view_(S, lnvl_field_value(fv), &gs, &gl)) return false;
+                    if (gl > LNVL_BIND_MAX_STRING_BYTES) {
+                        lnv_free(S->alloc, gs, gl + 1u, 1u);
+                        sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
+                                   "track 'group' name exceeds 64 KiB limit",
+                                   "use a shared group name of at most 65536 bytes");
+                        *out_diagnosed = true;
+                        return false;
+                    }
                     if (!sema_intern_(S, gs, gl, &tr.group_str)) {
                         lnv_free(S->alloc, gs, gl + 1u, 1u);
                         return false;
@@ -812,6 +829,13 @@ static bool sema_parse_tracks_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_va
                 }
             }
             if (!has_sz) return false;
+            if (tr.max_size >= 0.0f && tr.max_size < tr.min_size) {
+                sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(iv),
+                           "track 'max' must be greater than or equal to 'min'",
+                           "increase 'max' or decrease 'min' so min <= max");
+                *out_diagnosed = true;
+                return false;
+            }
             tmp[i] = tr;
             continue;
         }
@@ -1910,13 +1934,17 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "ImageRef property expects res \"res://...\" or nil", NULL);
         return false;
 
-    case LNVL_VTYPE_BRUSH:
-        if (!sema_parse_brush_(S, v, &sv)) {
-            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
-                       "invalid Brush literal (expected Color or linear/radial gradient table with 2..64 stops)", NULL);
+    case LNVL_VTYPE_BRUSH: {
+        bool diagnosed = false;
+        if (!sema_parse_brush_(S, v, &sv, &diagnosed)) {
+            if (!diagnosed) {
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
+                           "invalid Brush literal (expected Color or linear/radial gradient table with 2..64 stops)", NULL);
+            }
             return false;
         }
         return sema_ctx_push_val_(S, &sv, out_idx);
+    }
 
     case LNVL_VTYPE_DURATION:
         if (!sema_parse_duration_val_(S, v, &sv.u.duration_ns)) {
@@ -1972,13 +2000,17 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "CommandRef property expects cmd \"...\" or nil", NULL);
         return false;
 
-    case LNVL_VTYPE_TRACKS:
-        if (!sema_parse_tracks_(S, v, &sv)) {
-            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
-                       "invalid Tracks literal (expected list of <= 256 lengths or { size=..., min=..., max=..., group=... })", NULL);
+    case LNVL_VTYPE_TRACKS: {
+        bool diagnosed = false;
+        if (!sema_parse_tracks_(S, v, &sv, &diagnosed)) {
+            if (!diagnosed) {
+                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
+                           "invalid Tracks literal (expected list of <= 256 lengths or { size=..., min=..., max=..., group=... })", NULL);
+            }
             return false;
         }
         return sema_ctx_push_val_(S, &sv, out_idx);
+    }
 
     case LNVL_VTYPE_SHADOWS:
     case LNVL_VTYPE_FILTERS:
