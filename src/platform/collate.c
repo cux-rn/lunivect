@@ -209,6 +209,13 @@ static void coll_close_(LnvCollator *c)
 static bool coll_enter_(const LnvCollator *c, void **out_env, bool *out_attached) { LNV_UNUSED(c); LNV_UNUSED(out_env); LNV_UNUSED(out_attached); return true; }
 static void coll_leave_(const LnvCollator *c, bool attached) { LNV_UNUSED(c); LNV_UNUSED(attached); }
 
+static LnvCollateStrxfrmFn_ g_coll_strxfrm_for_test_ = NULL;
+
+void lnv_collate_set_strxfrm_for_test_(LnvCollateStrxfrmFn_ fn)
+{
+    g_coll_strxfrm_for_test_ = fn;
+}
+
 static LnvResult coll_key_(const LnvCollator *c, void *env, LnvStr s, char *out, size_t cap, size_t *out_len)
 {
     size_t i, n = 0u;
@@ -216,7 +223,13 @@ static LnvResult coll_key_(const LnvCollator *c, void *env, LnvStr s, char *out,
     if (c->locale != NULL) {
         char text[LNV_COLLATE_SPELLED_MAX_];
         (void)lnv_collate_spell_numbers_(s, c->flags, text);
-        n = strxfrm_l(cap > 0u ? out : NULL, text, cap, (locale_t)c->locale);
+        n = g_coll_strxfrm_for_test_ != NULL
+                ? g_coll_strxfrm_for_test_(cap > 0u ? out : NULL, text, cap, c->locale)
+                : strxfrm_l(cap > 0u ? out : NULL, text, cap, (locale_t)c->locale);
+        if (n == (size_t)-1) {
+            *out_len = 0u;
+            return LNV_ERR_IO;
+        }
         *out_len = n;
         return n < cap ? LNV_OK : LNV_ERR_LIMIT_EXCEEDED;
     }
@@ -255,8 +268,10 @@ static bool coll_key_make_(const LnvCollator *c, void *env, LnvStr s, CollKey_ *
 {
     LnvResult r = coll_key_(c, env, s, k->room, sizeof(k->room), &k->len);
     if (r == LNV_ERR_LIMIT_EXCEEDED) {
-        const size_t cap = k->len + 1u;
-        char *const block = (char *)lnv_alloc(c->allocator, cap, 1u);
+        size_t cap;
+        char *block;
+        if (lnv_add_overflow_size(k->len, 1u, &cap)) return false;
+        block = (char *)lnv_alloc(c->allocator, cap, 1u);
         if (block == NULL) return false;
         k->data = block;
         k->cap = cap;
@@ -409,7 +424,9 @@ static LnvResult coll_list_keys_(CollList_ *l, void *env, CollEntry_ *entries, u
         size_t len;
         LnvResult r = coll_key_(l->c, env, s, l->keys + l->used, l->cap - l->used, &len);
         if (r == LNV_ERR_LIMIT_EXCEEDED) {
-            r = coll_list_grow_(l, len + 1u);
+            size_t need;
+            if (lnv_add_overflow_size(len, 1u, &need)) return LNV_ERR_OVERFLOW;
+            r = coll_list_grow_(l, need);
             if (r == LNV_OK) r = coll_key_(l->c, env, s, l->keys + l->used, l->cap - l->used, &len);
         }
         if (r != LNV_OK) return r;

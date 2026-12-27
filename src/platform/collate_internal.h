@@ -58,6 +58,9 @@ void lnv_collate_android_close_(LnvCollator *c);
 void *lnv_collate_android_enter_(const LnvCollator *c, bool *out_attached);
 void lnv_collate_android_leave_(const LnvCollator *c, bool attached);
 LnvResult lnv_collate_android_key_(const LnvCollator *c, void *jni_env, LnvStr s, char *out, size_t cap, size_t *out_len);
+#elif !defined(LNV_PLATFORM_WINDOWS) && !defined(LNV_PLATFORM_APPLE)
+typedef size_t (*LnvCollateStrxfrmFn_)(char *dst, const char *src, size_t n, void *locale);
+void lnv_collate_set_strxfrm_for_test_(LnvCollateStrxfrmFn_ fn);
 #endif
 
 LNV_EXTERN_C_END

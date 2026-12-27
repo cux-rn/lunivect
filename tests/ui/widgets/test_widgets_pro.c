@@ -20035,6 +20035,582 @@ static void test_pro_combo_box_readonly_to_editable_text(void)
     }
 }
 
+typedef struct CbSwapModel_ {
+    LnvListModel base;
+    uint32_t count;
+    int32_t live_subs;
+    int32_t sub_calls;
+    int32_t unsub_calls;
+    LnvUi *ui;
+    LnvNode cb;
+    LnvListModel *reenter_model;
+    LnvResult (*reenter_fmt)(void *, const LnvListModel *, uint32_t, LnvStrBuf *);
+    const char *const *reenter_items;
+    uint32_t reenter_item_count;
+    int32_t reenter_select;
+    bool reenter_destroy;
+    bool on_subscribe;
+    bool refuse;                  /* the next subscription fails */
+} CbSwapModel_;
+
+static uint32_t cb_swap_count_(const LnvListModel *m)
+{
+    return ((const CbSwapModel_ *)m)->count;
+}
+
+static LnvResult cb_swap_fmt_(void *user, const LnvListModel *m, uint32_t index, LnvStrBuf *out)
+{
+    char buf[32];
+    LNV_UNUSED(user);
+    LNV_UNUSED(m);
+    (void)snprintf(buf, sizeof(buf), "M%u", (unsigned)index);
+    return lnv_strbuf_append_cstr(out, buf);
+}
+
+static void cb_swap_fire_reentry_(CbSwapModel_ *sm)
+{
+    if (sm->reenter_destroy) {
+        sm->reenter_destroy = false;
+        (void)lnv_node_destroy(sm->ui, sm->cb);
+    } else if (sm->reenter_items != NULL) {
+        const char *const *items = sm->reenter_items;
+        uint32_t count = sm->reenter_item_count;
+        int32_t sel = sm->reenter_select;
+        sm->reenter_items = NULL;
+        (void)lnv_combo_box_set_items(sm->ui, sm->cb, items, count);
+        if (sel >= 0) (void)lnv_node_set_int(sm->ui, sm->cb, LNV_PROP_SELECTED_INDEX, sel);
+    } else if (sm->reenter_model != NULL) {
+        LnvListModel *next = sm->reenter_model;
+        int32_t sel = sm->reenter_select;
+        sm->reenter_model = NULL;
+        (void)lnv_combo_box_set_model(sm->ui, sm->cb, next, sm->reenter_fmt, NULL);
+        if (sel >= 0) (void)lnv_node_set_int(sm->ui, sm->cb, LNV_PROP_SELECTED_INDEX, sel);
+    }
+}
+
+static LnvResult cb_swap_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    CbSwapModel_ *sm = (CbSwapModel_ *)m;
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    if (sm->refuse) {
+        sm->refuse = false;
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    sm->sub_calls++;
+    sm->live_subs++;
+    *out_token = (uint64_t)sm->sub_calls;
+    if (sm->on_subscribe) cb_swap_fire_reentry_(sm);
+    return LNV_OK;
+}
+
+static void cb_swap_unsub_(LnvListModel *m, uint64_t token)
+{
+    CbSwapModel_ *sm = (CbSwapModel_ *)m;
+    LNV_UNUSED(token);
+    sm->unsub_calls++;
+    sm->live_subs--;
+    if (!sm->on_subscribe) cb_swap_fire_reentry_(sm);
+}
+
+static const LnvListModelVtbl k_cb_swap_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    cb_swap_count_,
+    NULL, NULL, NULL,
+    cb_swap_sub_,
+    cb_swap_unsub_
+};
+
+static void test_pro_combo_box_unsubscribe_reentry_source_swap(void)
+{
+    static const char *const k_three[] = {"alpha", "beta", "gamma"};
+    static const char *const k_one[] = {"only"};
+
+    /* Case A: set_model(m2) where m1->unsubscribe switches to static items (3 items). */
+    {
+        ProFx_ f;
+        LnvNode cb = {0u};
+        CbSwapModel_ m1, m2;
+        LnvSemanticInfo si = lnv_semantic_info_init();
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+        memset(&m1, 0, sizeof(m1));
+        memset(&m2, 0, sizeof(m2));
+        m1.base.vtbl = &k_cb_swap_vtbl_;
+        m2.base.vtbl = &k_cb_swap_vtbl_;
+        m1.count = 4u;
+        m2.count = 5u;
+        m1.ui = f.ui;
+        m1.cb = cb;
+
+        LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m1.base, cb_swap_fmt_, NULL));
+        m1.reenter_items = k_three;
+        m1.reenter_item_count = 3u;
+        m1.reenter_select = 2;
+        LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m2.base, cb_swap_fmt_, NULL));
+        LNV_CHECK_EQ_INT(m1.live_subs, 0);
+        LNV_CHECK_EQ_INT(m2.live_subs, 0);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), 2);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &si));
+        LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "gamma") == 0);
+        LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, 2000000LL);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), 2);
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Case B: set_items(1) where m1->unsubscribe switches to m2 (5 items, sel=3). */
+    {
+        ProFx_ f;
+        LnvNode cb = {0u};
+        CbSwapModel_ m1, m2;
+        LnvSemanticInfo si = lnv_semantic_info_init();
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+        memset(&m1, 0, sizeof(m1));
+        memset(&m2, 0, sizeof(m2));
+        m1.base.vtbl = &k_cb_swap_vtbl_;
+        m2.base.vtbl = &k_cb_swap_vtbl_;
+        m1.count = 4u;
+        m2.count = 5u;
+        m1.ui = f.ui;
+        m1.cb = cb;
+
+        LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m1.base, cb_swap_fmt_, NULL));
+        m1.reenter_model = &m2.base;
+        m1.reenter_fmt = cb_swap_fmt_;
+        m1.reenter_select = 3;
+        LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_one, 1u));
+        LNV_CHECK_EQ_INT(m1.live_subs, 0);
+        LNV_CHECK_EQ_INT(m2.live_subs, 1);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), 3);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &si));
+        LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "M3") == 0);
+        pro_fx_destroy_(&f);
+        LNV_CHECK_EQ_INT(m2.live_subs, 0);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Case C: set_items where m1->unsubscribe destroys the ComboBox. */
+    {
+        ProFx_ f;
+        LnvNode cb = {0u};
+        CbSwapModel_ m1;
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+        memset(&m1, 0, sizeof(m1));
+        m1.base.vtbl = &k_cb_swap_vtbl_;
+        m1.count = 2u;
+        m1.ui = f.ui;
+        m1.cb = cb;
+
+        LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m1.base, cb_swap_fmt_, NULL));
+        m1.reenter_destroy = true;
+        LNV_CHECK_EQ_INT(lnv_combo_box_set_items(f.ui, cb, k_one, 1u), LNV_ERR_STALE_HANDLE);
+        LNV_CHECK_EQ_INT(m1.live_subs, 0);
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Case D: set_model(m2) where m2->subscribe switches to static items (3 items). */
+    {
+        ProFx_ f;
+        LnvNode cb = {0u};
+        CbSwapModel_ m1, m2;
+        LnvSemanticInfo si = lnv_semantic_info_init();
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+        memset(&m1, 0, sizeof(m1));
+        memset(&m2, 0, sizeof(m2));
+        m1.base.vtbl = &k_cb_swap_vtbl_;
+        m2.base.vtbl = &k_cb_swap_vtbl_;
+        m1.count = 4u;
+        m2.count = 5u;
+        m2.ui = f.ui;
+        m2.cb = cb;
+        m2.on_subscribe = true;
+        m2.reenter_items = k_three;
+        m2.reenter_item_count = 3u;
+        m2.reenter_select = 1;
+
+        LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m1.base, cb_swap_fmt_, NULL));
+        LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m2.base, cb_swap_fmt_, NULL));
+        LNV_CHECK_EQ_INT(m1.live_subs, 0);
+        LNV_CHECK_EQ_INT(m2.live_subs, 0);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX), 1);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &si));
+        LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "beta") == 0);
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Case E: set_items(3), or set_model(m3), where m1->unsubscribe tries m2, which fails: the outer call goes on. */
+    {
+        int with_model;
+        for (with_model = 0; with_model < 2; ++with_model) {
+            ProFx_ f;
+            LnvNode cb = {0u};
+            CbSwapModel_ m1, m2, m3;
+            LnvSemanticInfo si = lnv_semantic_info_init();
+            LNV_REQUIRE(pro_fx_init_(&f));
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+            pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+            memset(&m1, 0, sizeof(m1));
+            memset(&m2, 0, sizeof(m2));
+            memset(&m3, 0, sizeof(m3));
+            m1.base.vtbl = m2.base.vtbl = m3.base.vtbl = &k_cb_swap_vtbl_;
+            m1.count = m2.count = m3.count = 4u;
+            m1.ui = f.ui;
+            m1.cb = cb;
+            LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m1.base, cb_swap_fmt_, NULL));
+            m1.reenter_model = &m2.base;
+            m1.reenter_fmt = cb_swap_fmt_;
+            m1.reenter_select = -1;
+            m2.refuse = true;
+            if (with_model) LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &m3.base, cb_swap_fmt_, NULL));
+            else LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_three, 3u));
+            LNV_CHECK(!m2.refuse);
+            LNV_CHECK_EQ_INT(m1.live_subs, 0);
+            LNV_CHECK_EQ_INT(m2.live_subs, 0);
+            LNV_CHECK_EQ_INT(m3.live_subs, with_model);
+            LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_SELECTED_INDEX, 2));
+            LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &si));
+            LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, with_model ? "M2" : "gamma") == 0);
+            pro_fx_destroy_(&f);
+            LNV_CHECK_EQ_INT(m3.live_subs, 0);
+            LNV_CHECK(f.stats.live_allocs == 0);
+        }
+    }
+}
+
+typedef struct CbDenyOpenModel_ {
+    LnvModel base;
+    LnvUi *ui;
+    LnvNode cb;
+    bool open;
+    bool deny;
+} CbDenyOpenModel_;
+
+static LnvResult cb_deny_open_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    const CbDenyOpenModel_ *dm = (const CbDenyOpenModel_ *)m;
+    LNV_UNUSED(path);
+    *out = lnv_value_bool(dm->open);
+    return LNV_OK;
+}
+
+static LnvResult cb_deny_open_set_(LnvModel *m, const char *path, const LnvValue *val)
+{
+    CbDenyOpenModel_ *dm = (CbDenyOpenModel_ *)m;
+    LNV_UNUSED(path);
+    dm->open = val->u.b;
+    if (dm->deny && dm->open) {
+        dm->deny = false;
+        LNV_CHECK_OK(lnv_node_set_bool(dm->ui, dm->cb, LNV_PROP_OPEN, false));
+    }
+    return LNV_OK;
+}
+
+static LnvResult cb_deny_open_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(path);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *tok = 1u;
+    return LNV_OK;
+}
+
+static void cb_deny_open_unsub_(LnvModel *m, uint64_t tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(tok);
+}
+
+static const LnvModelVtbl k_cb_deny_open_vtbl_ = {
+    (uint32_t)sizeof(LnvModelVtbl),
+    cb_deny_open_get_, cb_deny_open_set_, cb_deny_open_sub_, cb_deny_open_unsub_
+};
+
+typedef struct CbExpSpy_ {
+    uint32_t expanded_added;
+    bool last_expanded;
+} CbExpSpy_;
+
+static void cb_watch_expanded_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    CbExpSpy_ *s = (CbExpSpy_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind != LNV_SEM_EVENT_STATE_CHANGED) continue;
+        if ((events[i].new_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->expanded_added++;
+            s->last_expanded = true;
+        } else if ((events[i].old_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->last_expanded = false;
+        }
+    }
+}
+
+/* KI-1299: standalone ComboBox with two-way open binding denying open=true must not emit EXPANDED. */
+static void test_pro_combo_box_open_denied_by_model(void)
+{
+    static const char *const k_items[] = {"One", "Two"};
+    ProFx_ f;
+    LnvNode cb = {0u};
+    CbDenyOpenModel_ dm;
+    CbExpSpy_ spy;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvValue v;
+    memset(&dm, 0, sizeof(dm));
+    memset(&spy, 0, sizeof(spy));
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_items, 2u));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+    dm.base.vtbl = &k_cb_deny_open_vtbl_;
+    dm.ui = f.ui;
+    dm.cb = cb;
+    bd.model = &dm.base;
+    bd.path = "open";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(f.ui, cb, LNV_PROP_OPEN, &bd, NULL));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_ENABLED, false));
+    pro_step_frame_(f.ui, 300.0f, 200.0f, 1500000LL);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, cb_watch_expanded_, &spy));
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_TAB));
+    dm.deny = true;
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    pro_step_frame_(f.ui, 300.0f, 200.0f, 2000000LL);
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_OPEN, &v));
+    LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+    LNV_CHECK_EQ_INT(f.ui->popups.count, 0u);
+    LNV_CHECK_EQ_INT(spy.expanded_added, 0u);
+    LNV_CHECK(!spy.last_expanded);
+
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+/* KI-1301: LNV_PROP_OPEN=true failure must set ui->prop_refused so property rolls back to false. */
+static void test_pro_combo_box_open_prop_refused_on_failure(void)
+{
+    static const char *const k_items[] = {"One", "Two"};
+
+    /* 1. Missing Panel/Text registration -> LNV_ERR_UNSUPPORTED, then succeeds after registration. */
+    {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode cb = {0u};
+        LnvValue v;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_combo_box(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_combo_box_set_items(ui, cb, k_items, 2u));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), cb));
+        pro_step_frame_(ui, 300.0f, 200.0f, 1000000LL);
+
+        LNV_CHECK_EQ_INT(lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, true), LNV_ERR_UNSUPPORTED);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_node_get(ui, cb, LNV_PROP_OPEN, &v));
+        LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+        LNV_CHECK_EQ_INT(ui->popups.count, 0u);
+
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, true));
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_node_get(ui, cb, LNV_PROP_OPEN, &v));
+        LNV_CHECK(v.type == LNV_VALUE_BOOL && v.u.b);
+        LNV_CHECK_EQ_INT(ui->popups.count, 1u);
+
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+    }
+
+    /* 2. OOM while opening via LNV_PROP_OPEN -> error + rollback, then succeeds once memory returns. */
+    {
+        int64_t step;
+        uint32_t oom_hits = 0u;
+        for (step = 0; step < 32; ++step) {
+            ProFx_ f;
+            LnvNode cb = {0u};
+            LnvResult r;
+            LnvValue v;
+            LNV_REQUIRE(pro_fx_init_(&f));
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+            LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_items, 2u));
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+            pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+            f.stats.fail_after = step;
+            r = lnv_node_set_bool(f.ui, cb, LNV_PROP_OPEN, true);
+            f.stats.fail_after = -1;
+            if (r == LNV_ERR_OUT_OF_MEMORY) {
+                oom_hits++;
+                memset(&v, 0, sizeof(v));
+                LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_OPEN, &v));
+                LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+                LNV_CHECK_EQ_INT(f.ui->popups.count, 0u);
+                /* Retry without clearing first: must now succeed. */
+                LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_OPEN, true));
+                LNV_CHECK_EQ_INT(f.ui->popups.count, 1u);
+            } else {
+                LNV_CHECK_OK(r);
+                LNV_CHECK_EQ_INT(f.ui->popups.count, 1u);
+            }
+            pro_fx_destroy_(&f);
+            LNV_CHECK(f.stats.live_allocs == 0);
+        }
+        LNV_CHECK(oom_hits > 0u);
+    }
+}
+
+/* KI-1306: ComboBox row_ctxs must reuse slots of rows destroyed by ListView instead of growing linearly. */
+static void test_pro_combo_box_row_ctxs_reuse_dead_slots(void)
+{
+    enum { N_ITEMS = 100 };
+    char bufs[N_ITEMS][16];
+    const char *items[N_ITEMS];
+    ProFx_ f;
+    LnvNode cb = {0u};
+    uint32_t i, round;
+    int64_t ts = 1000000LL;
+    uint64_t allocs_after_warmup = 0u;
+
+    for (i = 0u; i < N_ITEMS; ++i) {
+        (void)snprintf(bufs[i], sizeof(bufs[i]), "Item %03u", (unsigned)i);
+        items[i] = bufs[i];
+    }
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, N_ITEMS));
+    /* > 64 visible rows so shrinking to 1 overflows ListView's 64-item recycle pool and destroys surplus rows. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(3200.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    pro_step_frame_(f.ui, 400.0f, 3600.0f, ts);
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    pro_step_frame_(f.ui, 400.0f, 3600.0f, ts += LNV_NS_PER_MS);
+
+    for (round = 0u; round < 10u; ++round) {
+        /* Shrinking maxDropdownHeight (without model reset) hits ListView's 64-item recycle cap and destroys surplus rows. */
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(40.0f)));
+        pro_step_frame_(f.ui, 400.0f, 3600.0f, ts += LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, cb, LNV_PROP_MAX_DROPDOWN_HEIGHT, lnv_length_dp(3200.0f)));
+        pro_step_frame_(f.ui, 400.0f, 3600.0f, ts += LNV_NS_PER_MS);
+        if (round == 1u) {
+            allocs_after_warmup = (uint64_t)f.stats.live_allocs;
+        }
+    }
+
+    LNV_CHECK_EQ_U64((uint64_t)f.stats.live_allocs, allocs_after_warmup);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+/* KI-1307: OOM while selecting an item in an editable ComboBox must keep selectedIndex and text atomic. */
+static void test_pro_combo_box_editable_select_oom_atomic(void)
+{
+    char long_item[257];
+    const char *items[2];
+    int64_t step;
+    uint32_t saw_rollback = 0u, saw_success = 0u;
+
+    memset(long_item, 'B', 256u);
+    long_item[256] = '\0';
+    items[0] = "a";
+    items[1] = long_item;
+
+    for (step = 0; step < 20; ++step) {
+        ProFx_ f;
+        LnvNode cb = {0u}, tf;
+        LnvEvent ev;
+        LnvValue tv;
+        int32_t idx;
+        const char *txt;
+        int64_t ts = 1000000LL;
+
+        LNV_REQUIRE(pro_fx_init_(&f));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, 2u));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_EDITABLE, true));
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_SELECTED_INDEX, 0));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, ts);
+        tf = lnv_node_first_child(f.ui, cb);
+        LNV_REQUIRE(tf.id != 0u);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, ts += LNV_NS_PER_MS);
+
+        /* Highlight item 1 before injecting OOM so Return triggers lnv_wcb_commit_selection_and_text_. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.u.key.key = LNV_KEY_DOWN;
+        ev.timestamp_ns = ts += LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 300.0f, 200.0f, ts += LNV_NS_PER_MS);
+
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.u.key.key = LNV_KEY_RETURN;
+        ev.timestamp_ns = ts += LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+
+        f.stats.fail_after = step;
+        {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            fi.width = 300.0f;
+            fi.height = 200.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = ts += LNV_NS_PER_MS;
+            (void)lnv_ui_begin_frame(f.ui, &fi);
+            (void)lnv_ui_update(f.ui);
+        }
+        f.stats.fail_after = -1;
+
+        idx = lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX);
+        memset(&tv, 0, sizeof(tv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_TEXT, &tv));
+        txt = (tv.type == LNV_VALUE_STRING && tv.u.str.ptr != NULL) ? tv.u.str.ptr : "";
+        if (idx == 0) {
+            LNV_CHECK(strcmp(txt, "a") == 0);
+            saw_rollback++;
+        } else {
+            LNV_CHECK_EQ_INT(idx, 1);
+            LNV_CHECK(strcmp(txt, long_item) == 0);
+            saw_success++;
+        }
+
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+    LNV_CHECK(saw_rollback > 0u);
+    LNV_CHECK(saw_success > 0u);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -20199,5 +20775,10 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_popup_width_follows", test_pro_combo_box_popup_width_follows},
     {"ui.pro.combo_box_selected_index_cb_mutates", test_pro_combo_box_selected_index_cb_mutates},
     {"ui.pro.combo_box_readonly_to_editable_text", test_pro_combo_box_readonly_to_editable_text},
+    {"ui.pro.combo_box_unsubscribe_reentry_source_swap", test_pro_combo_box_unsubscribe_reentry_source_swap},
+    {"ui.pro.combo_box_open_denied_by_model", test_pro_combo_box_open_denied_by_model},
+    {"ui.pro.combo_box_open_prop_refused_on_failure", test_pro_combo_box_open_prop_refused_on_failure},
+    {"ui.pro.combo_box_row_ctxs_reuse_dead_slots", test_pro_combo_box_row_ctxs_reuse_dead_slots},
+    {"ui.pro.combo_box_editable_select_oom_atomic", test_pro_combo_box_editable_select_oom_atomic},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

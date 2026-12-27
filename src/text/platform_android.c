@@ -138,11 +138,17 @@ static void and_parse_bcp47_(const char *tag, size_t len, AndBcp47_ *out)
         if (sub_idx == 0u) {
             and_copy_str_(out->lang, sizeof(out->lang), sub, slen);
             out->is_und = (strcmp(sub, "und") == 0);
+        } else if (slen == 1u) {
+            /* BCP-47 singleton extension/private-use introducer (-u-, -t-, -x-): stop before its subtags. */
+            break;
         } else if (slen == 4u && out->script[0] == '\0' &&
                    sub[0] >= 'a' && sub[0] <= 'z' && sub[1] >= 'a' && sub[1] <= 'z' &&
                    sub[2] >= 'a' && sub[2] <= 'z' && sub[3] >= 'a' && sub[3] <= 'z') {
             and_copy_str_(out->script, sizeof(out->script), sub, slen);
-        } else if ((slen == 2u || slen == 3u) && out->region[0] == '\0') {
+        } else if (((slen == 2u && sub[0] >= 'a' && sub[0] <= 'z' && sub[1] >= 'a' && sub[1] <= 'z') ||
+                    (slen == 3u && sub[0] >= '0' && sub[0] <= '9' && sub[1] >= '0' && sub[1] <= '9' &&
+                     sub[2] >= '0' && sub[2] <= '9')) &&
+                   out->region[0] == '\0') {
             and_copy_str_(out->region, sizeof(out->region), sub, slen);
         }
         sub_idx++;

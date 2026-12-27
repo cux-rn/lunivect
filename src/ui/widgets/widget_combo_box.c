@@ -117,6 +117,7 @@ struct LnvUiComboBoxState_ {
     bool is_open;
     LnvPropId own_write_prop; /* property this widget is writing right now; consumed before callbacks (KI-2001) */
     uint32_t value_epoch;     /* bumped when external prop_changed alters mode/text/selection */
+    uint32_t source_epoch;    /* counts the lists and models that were put in: a callback may put in another one meanwhile */
 
     /* Cached semantic strings for model-backed values / active descendant items. */
     char *sem_value_buf;
@@ -1572,53 +1573,91 @@ static void lnv_wcb_commit_selection_and_text_(LnvUi *ui, LnvNode node, LnvUiCom
     LnvStrBuf sb;
     size_t item_len = 0u;
     const char *item_txt = "";
+    LnvWcbValue_ next_val = {NULL, 0u, 0u, 0, 0, false};
+    LnvResult ir = LNV_OK;
 
     if (next_idx < -1) next_idx = -1;
     if (next_idx >= (int32_t)total) next_idx = (total > 0u) ? (int32_t)(total - 1u) : -1;
     sel_changed = (next_idx != st->selected_index);
-    st->selected_index = next_idx;
-    st->highlighted_index = next_idx;
 
     lnv_strbuf_init(&sb, ui->alloc);
     if (next_idx >= 0) {
-        item_txt = lnv_wcb_item_text_(st, (uint32_t)next_idx, &sb, &item_len);
-        if (st->model != NULL) {
-            (void)lnv_wcb_store_buf_(ui->alloc, &st->sem_value_buf, NULL, &st->sem_value_cap,
-                                     item_txt, item_len);
+        item_txt = lnv_wcb_item_text_or_(st, (uint32_t)next_idx, &sb, &item_len, &ir);
+        if (ir == LNV_ERR_OUT_OF_MEMORY) {
+            lnv_strbuf_destroy(&sb);
+            return;
         }
-    } else if (st->sem_value_buf != NULL) {
-        st->sem_value_buf[0] = '\0';
     }
 
     if (editable) {
         text_changed = !lnv_wcb_str_eq_(st->editable_text != NULL ? st->editable_text : "",
                                         st->editable_text_len, item_txt, item_len);
-        (void)lnv_wcb_store_buf_(ui->alloc, &st->editable_text, &st->editable_text_len,
-                                 &st->editable_text_cap, item_txt, item_len);
-    }
-
-    if (clear_filter) {
-        lnv_wcb_clear_filter_(ui, st);
-    }
-
-    {
-        uint32_t epoch = st->value_epoch;
-        (void)lnv_wcb_own_set_int_(ui, node, st, LNV_PROP_SELECTED_INDEX, next_idx);
-        if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK) {
-            lnv_strbuf_destroy(&sb);
-            return;
-        }
-        if (editable && st->value_epoch == epoch && lnv_wcb_is_editable_(ui, cn)) {
-            lnv_strbuf_clear(&sb); /* a copy: see lnv_wcb_take_index_ */
-            if (lnv_strbuf_append(&sb, lnv_str_make(st->editable_text, st->editable_text_len)) == LNV_OK) {
-                (void)lnv_wcb_own_set_string_(ui, node, st, LNV_PROP_TEXT,
-                                              st->editable_text_len > 0u ? lnv_strbuf_cstr(&sb) : "");
+        /* Prepare both the stable copy and the editable_text buffer before mutating selected_index (KI-1307). */
+        if (item_len > 0u) {
+            if (st->model == NULL) {
+                if (lnv_strbuf_append(&sb, lnv_str_make(item_txt, item_len)) != LNV_OK) {
+                    lnv_strbuf_destroy(&sb);
+                    return;
+                }
+                item_txt = lnv_strbuf_cstr(&sb);
             }
-            if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
+            if (!lnv_wcb_store_buf_(ui->alloc, &next_val.text, &next_val.len, &next_val.cap,
+                                    item_txt, item_len)) {
                 lnv_strbuf_destroy(&sb);
                 return;
             }
         }
+        next_val.index = next_idx;
+        next_val.highlight = next_idx;
+        next_val.edited = false;
+        lnv_wcb_swap_value_(st, &next_val);
+    } else {
+        st->selected_index = next_idx;
+        st->highlighted_index = next_idx;
+    }
+
+    if (next_idx >= 0 && st->model != NULL) {
+        (void)lnv_wcb_store_buf_(ui->alloc, &st->sem_value_buf, NULL, &st->sem_value_cap,
+                                 item_txt, item_len);
+    } else if (next_idx < 0 && st->sem_value_buf != NULL) {
+        st->sem_value_buf[0] = '\0';
+    }
+
+    {
+        uint32_t epoch = st->value_epoch;
+        LnvResult pr = lnv_wcb_own_set_int_(ui, node, st, LNV_PROP_SELECTED_INDEX, next_idx);
+        if (lnv_wcb_resolve_(ui, node, &st, &cn) != LNV_OK) {
+            if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+            lnv_strbuf_destroy(&sb);
+            return;
+        }
+        if (editable && pr == LNV_ERR_OUT_OF_MEMORY && st->value_epoch == epoch && next_idx >= 0) {
+            lnv_wcb_swap_value_(st, &next_val);
+            if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+            lnv_strbuf_destroy(&sb);
+            return;
+        }
+        if (editable && st->value_epoch == epoch && lnv_wcb_is_editable_(ui, cn)) {
+            LnvResult tr = lnv_wcb_own_set_string_(ui, node, st, LNV_PROP_TEXT,
+                                                   item_len > 0u ? item_txt : "");
+            if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) {
+                if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+                lnv_strbuf_destroy(&sb);
+                return;
+            }
+            if (tr == LNV_ERR_OUT_OF_MEMORY && st->value_epoch == epoch && next_idx >= 0) {
+                lnv_wcb_swap_value_(st, &next_val);
+                (void)lnv_wcb_own_set_int_(ui, node, st, LNV_PROP_SELECTED_INDEX, st->selected_index);
+                if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+                lnv_strbuf_destroy(&sb);
+                return;
+            }
+        }
+        if (next_val.text != NULL) lnv_free(ui->alloc, next_val.text, next_val.cap, 1u);
+    }
+
+    if (clear_filter) {
+        lnv_wcb_clear_filter_(ui, st);
     }
 
     lnv_strbuf_destroy(&sb);
@@ -1644,8 +1683,11 @@ static void lnv_wcb_sync_open_prop_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     st->is_open = open;
     if (!open) lnv_ui_late_forget_(ui, &st->popup_width_late);
     (void)lnv_wcb_own_set_bool_(ui, node, st, LNV_PROP_OPEN, open);
-    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
-    if (st->extra != NULL) st->extra->open_changed(st->extra->user, ui, open);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK || st->is_open != open) return;
+    if (st->extra != NULL) {
+        st->extra->open_changed(st->extra->user, ui, open);
+        if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK || st->is_open != open) return;
+    }
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node),
                             open ? 0u : LNV_SEM_STATE_EXPANDED,
                             open ? LNV_SEM_STATE_EXPANDED : 0u);
@@ -1790,35 +1832,57 @@ static LnvResult lnv_wcb_delegate_create_(LnvUi *ui, uint32_t view_type, void *u
         return r;
     }
 
-    rctx = (LnvWcbRowCtx_ *)lnv_alloc(ui->alloc, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
-    if (rctx == NULL) {
-        (void)lnv_node_destroy(ui, panel);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    rctx->ui = ui;
-    rctx->combo_node = ctx->combo_node;
-    rctx->panel_node = panel;
-    rctx->text_node = txt;
-    rctx->src_idx = UINT32_MAX;
-    rctx->vis_row = UINT32_MAX;
+    {
+        size_t i;
+        bool reused = false;
+        rctx = NULL;
+        for (i = 0u; i < st->row_ctxs.count; ++i) { /* reuse slots of rows ListView has destroyed */
+            LnvWcbRowCtx_ *it = *LNV_VEC_AT(&st->row_ctxs, LnvWcbRowCtx_ *, i);
+            if (it != NULL && lnv_ui_get_node_(ui, it->panel_node) == NULL) {
+                rctx = it;
+                reused = true;
+                break;
+            }
+        }
+        if (rctx == NULL) {
+            rctx = (LnvWcbRowCtx_ *)lnv_alloc(ui->alloc, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
+            if (rctx == NULL) {
+                (void)lnv_node_destroy(ui, panel);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            if (lnv_vec_push(&st->row_ctxs, &rctx) != LNV_OK) {
+                lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
+                (void)lnv_node_destroy(ui, panel);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+        }
+        rctx->ui = ui;
+        rctx->combo_node = ctx->combo_node;
+        rctx->panel_node = panel;
+        rctx->text_node = txt;
+        rctx->src_idx = UINT32_MAX;
+        rctx->vis_row = UINT32_MAX;
 
-    if (lnv_vec_push(&st->row_ctxs, &rctx) != LNV_OK) {
-        lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
-        (void)lnv_node_destroy(ui, panel);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-    r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_DIRECT,
-                    lnv_wcb_on_row_pointer_down_, rctx, &pressed);
-    if (r == LNV_OK) {
-        lnv_uiev_may_wait_(ui, pressed);
-        r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT,
-                        lnv_wcb_on_row_pointer_enter_, rctx, NULL);
-    }
-    if (r != LNV_OK) {
-        st->row_ctxs.count--;
-        lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
-        (void)lnv_node_destroy(ui, panel);
-        return r;
+        r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_DOWN, LNV_ROUTING_DIRECT,
+                        lnv_wcb_on_row_pointer_down_, rctx, &pressed);
+        if (r == LNV_OK) {
+            lnv_uiev_may_wait_(ui, pressed);
+            r = lnv_node_on(ui, panel, LNV_UI_EVENT_POINTER_ENTER, LNV_ROUTING_DIRECT,
+                            lnv_wcb_on_row_pointer_enter_, rctx, NULL);
+        }
+        if (r != LNV_OK) {
+            if (reused) {
+                rctx->panel_node.id = 0u;
+                rctx->text_node.id = 0u;
+                rctx->src_idx = UINT32_MAX;
+                rctx->vis_row = UINT32_MAX;
+            } else {
+                st->row_ctxs.count--;
+                lnv_free(ui->alloc, rctx, sizeof(*rctx), LNV_ALIGNOF(LnvWcbRowCtx_));
+            }
+            (void)lnv_node_destroy(ui, panel);
+            return r;
+        }
     }
     *out_node = panel;
     return LNV_OK;
@@ -2046,7 +2110,7 @@ static LnvResult lnv_wcb_open_popup_internal_(LnvUi *ui, LnvNode node, LnvUiComb
     r = lnv_ui_open_popup(ui, &pd);
     if (r != LNV_OK) return r;
     lnv_wcb_sync_open_prop_(ui, node, st, true);
-    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK) {
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK && st->is_open) {
         lnv_wcb_refresh_row_styles_(ui, node, st);
     }
     return LNV_OK;
@@ -2297,8 +2361,16 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     bool input_mode;
     uint32_t vis_count;
-    if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+    if (st == NULL || n == NULL || event == NULL) return false;
     input_mode = lnv_wcb_is_input_mode_(self->ui, n);
+
+    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        if (!input_mode && st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        st->ro_prefix_len = 0u;
+        return false;
+    }
+
+    if ((n->states & LNV_STATE_DISABLED) != 0u) return false;
 
     if (event->type == LNV_UI_EVENT_FOCUS_GAINED) {
         if (input_mode) {
@@ -2308,12 +2380,6 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             }
             return true;
         }
-        return false;
-    }
-
-    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
-        if (!input_mode && st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
-        st->ro_prefix_len = 0u;
         return false;
     }
 
@@ -2618,14 +2684,33 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         else if (r != LNV_ERR_STALE_HANDLE) self->ui->prop_refused = r;
     } else if (prop == LNV_PROP_OPEN) {
         bool want = lnv_wcb_bool_(self->ui, n, LNV_PROP_OPEN);
-        if (want && !st->is_open) (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
-        else if (!want && st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        if (want && !st->is_open) {
+            LnvResult r = lnv_wcb_open_popup_internal_(self->ui, self->node, st);
+            if (r != LNV_OK && r != LNV_ERR_STALE_HANDLE) self->ui->prop_refused = r;
+        } else if (!want && st->is_open) {
+            lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        }
     } else if (prop == LNV_PROP_MAX_DROPDOWN_HEIGHT && st->is_open) {
         lnv_wcb_sync_popup_content_(self->ui, self->node, st);
     }
 }
 
 /* ==== Public C API (ui_pro.h) ================================================================ */
+
+static void lnv_wcb_free_items_buf_(const LnvAllocator *alloc, char **items, size_t *lens,
+                                    uint32_t filled, uint32_t cap)
+{
+    uint32_t i;
+    if (items != NULL) {
+        for (i = 0u; i < filled; ++i) {
+            if (items[i] != NULL) lnv_free(alloc, items[i], lens[i] + 1u, 1u);
+        }
+        lnv_free(alloc, items, (size_t)cap * sizeof(char *), LNV_ALIGNOF(char *));
+    }
+    if (lens != NULL) {
+        lnv_free(alloc, lens, (size_t)cap * sizeof(size_t), LNV_ALIGNOF(size_t));
+    }
+}
 
 static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model,
                                     LnvResult (*format_item)(void *user, const LnvListModel *model,
@@ -2636,11 +2721,14 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
     LnvListModel *old_model = NULL;
     uint64_t old_tok = 0ull;
     uint64_t new_tok = 0ull;
+    uint32_t epoch;
     LnvResult r = lnv_wcb_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl))) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+
+    epoch = st->source_epoch;
 
     /* Subscribe to the new model first so failure keeps the old model and selection intact (39#12). */
     if (model != NULL && model->vtbl != NULL && model->vtbl->subscribe != NULL) {
@@ -2658,7 +2746,20 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
             return LNV_ERR_STALE_HANDLE;
         }
         if (sr != LNV_OK) return sr;
+        if (st->source_epoch != epoch) {
+            /* A reentrant call inside subscribe already installed a newer data source. */
+            if (model->vtbl->unsubscribe != NULL && new_tok != 0ull) {
+                ui->callback_depth++;
+                model->vtbl->unsubscribe(model, new_tok);
+                ui->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui);
+                r = lnv_wcb_resolve_(ui, node, NULL, NULL);
+                if (r != LNV_OK) return r;
+            }
+            return LNV_OK;
+        }
     }
+    epoch = ++st->source_epoch;   /* not before: a call that fails is no reason for another one to give way */
     old_model = st->model;
     old_tok = st->model_sub_token;
     st->model = model;
@@ -2673,6 +2774,7 @@ static LnvResult lnv_wcb_set_model_(LnvUi *ui, LnvNode node, LnvListModel *model
         lnv_ui_flush_deferred_destroys_(ui);
         r = lnv_wcb_resolve_(ui, node, &st, NULL);
         if (r != LNV_OK) return r;
+        if (st->source_epoch != epoch) return LNV_OK;
     }
     lnv_wcb_clear_items_(ui->alloc, st);
     lnv_wcb_rebuild_filter_(ui, st);
@@ -2699,6 +2801,9 @@ LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
 static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *utf8_items, uint32_t count)
 {
     LnvUiComboBoxState_ *st = NULL;
+    LnvListModel *old_model = NULL;
+    uint64_t old_tok = 0ull;
+    uint32_t epoch;
     char **new_items = NULL;
     size_t *new_lens = NULL;
     uint32_t i;
@@ -2715,8 +2820,7 @@ static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *
         new_items = (char **)lnv_alloc(ui->alloc, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
         new_lens = (size_t *)lnv_alloc(ui->alloc, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
         if (new_items == NULL || new_lens == NULL) {
-            if (new_items != NULL) lnv_free(ui->alloc, new_items, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
-            if (new_lens != NULL) lnv_free(ui->alloc, new_lens, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
+            lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, 0u, count);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         memset(new_items, 0, (size_t)count * sizeof(char *));
@@ -2726,18 +2830,12 @@ static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *
             if (s == NULL) s = "";
             len = strlen(s);
             if (len > LNV_WCB_MAX_ITEM_BYTES || !lnv_utf8_validate(s, len, NULL)) {
-                uint32_t j;
-                for (j = 0u; j < i; ++j) lnv_free(ui->alloc, new_items[j], new_lens[j] + 1u, 1u);
-                lnv_free(ui->alloc, new_items, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
-                lnv_free(ui->alloc, new_lens, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
+                lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, i, count);
                 return len > LNV_WCB_MAX_ITEM_BYTES ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_INVALID_DATA;
             }
             new_items[i] = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
             if (new_items[i] == NULL) {
-                uint32_t j;
-                for (j = 0u; j < i; ++j) lnv_free(ui->alloc, new_items[j], new_lens[j] + 1u, 1u);
-                lnv_free(ui->alloc, new_items, (size_t)count * sizeof(char *), LNV_ALIGNOF(char *));
-                lnv_free(ui->alloc, new_lens, (size_t)count * sizeof(size_t), LNV_ALIGNOF(size_t));
+                lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, i, count);
                 return LNV_ERR_OUT_OF_MEMORY;
             }
             memcpy(new_items[i], s, len + 1u);
@@ -2749,7 +2847,24 @@ static LnvResult lnv_wcb_set_items_(LnvUi *ui, LnvNode node, const char *const *
     sel = st->selected_index;
     same = st->model == NULL && sel >= 0 && (uint32_t)sel < st->item_count && (uint32_t)sel < count &&
            lnv_wcb_str_eq_(st->items[sel], st->item_lens[sel], new_items[sel], new_lens[sel]);
-    lnv_wcb_clear_model_(st);
+    epoch = ++st->source_epoch;
+    old_model = st->model;
+    old_tok = st->model_sub_token;
+    st->model = NULL;
+    st->format_item = NULL;
+    st->format_user = NULL;
+    st->model_sub_token = 0u;
+    if (old_model != NULL && old_tok != 0ull && old_model->vtbl != NULL && old_model->vtbl->unsubscribe != NULL) {
+        ui->callback_depth++;
+        old_model->vtbl->unsubscribe(old_model, old_tok);
+        ui->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui);
+        r = lnv_wcb_resolve_(ui, node, &st, NULL);
+        if (r != LNV_OK || st->source_epoch != epoch) {
+            lnv_wcb_free_items_buf_(ui->alloc, new_items, new_lens, count, count);
+            return r;
+        }
+    }
     lnv_wcb_clear_items_(ui->alloc, st);
     st->items = new_items;
     st->item_lens = new_lens;

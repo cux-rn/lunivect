@@ -15,7 +15,7 @@ struct LnvAppMenuBridge_ {
     const LnvMenuModel *model;
     LnvMenuModelObsId_ model_obs_id;
     LnvUi *observed_ui;          /* whose commands the native menu shows */
-    LnvCommandListenerId cmd_listener;
+    uint64_t cmd_listener;
     LnvNode scope;               /* the focused node of observed_ui when the native menu was made */
     uint64_t keymap_gen;         /* keymap generation when the native menu was made */
     LnvAppMenuPlan_ plan;        /* the native menu, as the platform has it */
@@ -936,15 +936,14 @@ static bool lnv_amb_model_uses_(const LnvMenuModelNode_ *items, uint32_t count, 
     return false;
 }
 
-/* Only takes note. A command that is being destroyed can still be found here, and a new menu for every change
- * would drop the choices that wait behind this event. */
-static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFlags changed, void *user)
+/* Only takes note: a new menu for every change would drop the choices that wait behind this event. */
+static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user)
 {
     LnvAppMenuBridge_ *b = (LnvAppMenuBridge_ *)user;
     LnvCommandInfo info = lnv_command_info_default();
     const LnvMenuModelNode_ *tops;
     uint32_t count = 0u;
-    if (b->dirty || b->model == NULL || changed == LNV_COMMAND_CHANGE_ICON) return;
+    if (b->dirty || b->model == NULL || cmd.id == 0u || changed == LNV_COMMAND_CHANGE_ICON) return;
     /* Changes to existence, enabled state, or shortcuts on ANY command (even outside the menu)
      * can shadow, un-shadow, or turn a menu item's key into a chord prefix. */
     if ((changed & (LNV_COMMAND_CHANGE_CREATED | LNV_COMMAND_CHANGE_DESTROYED |
@@ -961,14 +960,13 @@ static void lnv_amb_cmd_listener_(LnvUi *ui, LnvCommand cmd, LnvCommandChangeFla
 static void lnv_amb_observe_ui_(LnvAppMenuBridge_ *b, LnvUi *ui)
 {
     if (b->observed_ui != ui) {
-        if (b->cmd_listener != 0u) lnv_ui_command_remove_listener(b->observed_ui, b->cmd_listener);
+        if (b->cmd_listener != 0u) lnv_uiev_remove_internal_cmd_listener_(b->observed_ui, b->cmd_listener);
         b->cmd_listener = 0u;
         b->observed_ui = ui;
     }
     if (ui != NULL && b->cmd_listener == 0u &&
-        lnv_ui_command_add_listener(ui, lnv_amb_cmd_listener_, b, &b->cmd_listener) != LNV_OK) {
-        b->cmd_listener = 0u;
-        b->dirty = true;   /* try again: without it the menu would miss changes */
+        lnv_uiev_add_internal_cmd_listener_(ui, lnv_amb_cmd_listener_, b, &b->cmd_listener) != LNV_OK) {
+        b->cmd_listener = 0u;   /* lnv_app_menu_bridge_flush_ tries again */
     }
 }
 
@@ -1000,6 +998,25 @@ static LnvAmbDiff_ lnv_amb_compare_level_(const LnvAppMenuItem *a, uint32_t an, 
         if (d == LNV_AMB_STATES) diff = d;
     }
     return diff;
+}
+
+static LnvAmbDiff_ lnv_amb_compare_plans_(const LnvAppMenuPlan_ *a, const LnvAppMenuPlan_ *n)
+{
+    uint32_t i;
+    /* A changed command_name under the same label and item_id must still bump menu_epoch
+     * so activations queued from the previous menu cannot run the replacement command. */
+    if (a->id_count != n->id_count) return LNV_AMB_OTHER_MENU;
+    for (i = 0u; i < a->id_count; ++i) {
+        const LnvAppMenuIdEntry_ *ai = &a->id_map[i];
+        const LnvAppMenuIdEntry_ *ni = &n->id_map[i];
+        if (ai->item_id != ni->item_id || ai->role != ni->role ||
+            ai->command_name_len != ni->command_name_len ||
+            (ai->command_name == NULL) != (ni->command_name == NULL) ||
+            (ai->command_name != NULL && memcmp(ai->command_name, ni->command_name, ai->command_name_len) != 0)) {
+            return LNV_AMB_OTHER_MENU;
+        }
+    }
+    return lnv_amb_compare_level_(a->top_menus, a->top_count, n->top_menus, n->top_count);
 }
 
 static LnvResult lnv_amb_push_states_(LnvPlatform *plat, const LnvAppMenuItem *a, const LnvAppMenuItem *n, uint32_t count)
@@ -1036,8 +1053,7 @@ static LnvResult lnv_amb_update_native_(LnvAppMenuBridge_ *b)
         r = lnv_app_menu_translate_model_(lnv_app_get_alloc_internal_(b->app), b->model, ui,
                                           lnv_app_get_name_internal_(b->app), &next);
         if (r == LNV_OK) {
-            LnvAmbDiff_ diff = b->has_plan ? lnv_amb_compare_level_(b->plan.top_menus, b->plan.top_count,
-                                                                    next.top_menus, next.top_count)
+            LnvAmbDiff_ diff = b->has_plan ? lnv_amb_compare_plans_(&b->plan, &next)
                                            : LNV_AMB_OTHER_MENU;
             if (diff == LNV_AMB_STATES &&
                 lnv_amb_push_states_(plat, b->plan.top_menus, next.top_menus, next.top_count) != LNV_OK) {
@@ -1154,6 +1170,12 @@ void lnv_app_menu_bridge_flush_(LnvApp *app)
     }
     if (!b->is_macos_native || (b->model == NULL && !b->has_plan)) return;
     ui = lnv_amb_active_ui_(b);
+    if (ui != NULL && ui == b->observed_ui && b->cmd_listener == 0u) {
+        /* There was no memory for the listener. Making the whole menu again every frame would not help; once the
+         * listener is there, the menu is made again for what was missed. */
+        lnv_amb_observe_ui_(b, ui);
+        if (b->cmd_listener != 0u) b->dirty = true;
+    }
     if (!b->dirty && ui == b->observed_ui &&
         (ui == NULL || (lnv_ui_focused(ui).id == b->scope.id && lnv_ui_keymap_gen_(ui) == b->keymap_gen))) {
         return;
@@ -1182,13 +1204,31 @@ bool lnv_app_menu_bridge_find_command_(LnvApp *app, const LnvEvent *ev, LnvUi **
     return false;
 }
 
+static void lnv_amb_note_native_checked_(LnvAppMenuBridge_ *b, const LnvEvent *ev)
+{
+    uint32_t i;
+    if (b == NULL || !b->has_plan || ev->u.app_menu.menu_epoch != b->menu_epoch) return;
+    for (i = 0u; i < b->plan.item_count; ++i) {
+        if (b->plan.items[i].item_id == ev->u.app_menu.item_id) {
+            if (b->plan.items[i].kind == LNV_APP_MENU_ITEM_CHECKBOX) {
+                b->plan.items[i].checked = ev->u.app_menu.checked;
+                b->dirty = true;
+            }
+            break;
+        }
+    }
+}
+
 bool lnv_app_menu_bridge_on_activated_(LnvApp *app, const LnvEvent *ev)
 {
     LnvUi *ui = NULL;
     LnvCommand cmd = {0u};
-    if (!lnv_app_menu_bridge_find_command_(app, ev, &ui, &cmd)) return false;
-    if (lnv_ui_command_is_enabled(ui, cmd)) (void)lnv_ui_command_execute(ui, cmd);
-    return true;
+    bool found = lnv_app_menu_bridge_find_command_(app, ev, &ui, &cmd);
+    if (found && lnv_ui_command_is_enabled(ui, cmd)) (void)lnv_ui_command_execute(ui, cmd);
+    /* The OS already flipped a checkbox item before sending the event; record that state and mark
+     * dirty so the next flush restores it if the command kept its previous checked value. */
+    lnv_amb_note_native_checked_(lnv_amb_of_(app), ev);
+    return found;
 }
 
 LnvResult lnv_app_set_menu_model(LnvApp *app, const LnvMenuModel *model)

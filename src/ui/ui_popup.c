@@ -308,21 +308,21 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
         cn = lnv_ui_get_node_(ui, pe.content);
         if (cn != NULL) {
             cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
-            lnv_uiev_on_node_detach_(ui, cn, none);
+            if (!ui->ui_destroying) lnv_uiev_on_node_detach_(ui, cn, none);
         }
         ui->callback_depth--;
         lnv_ui_flush_deferred_destroys_(ui);
     }
 
-    if (focus_was_inside && (pe.flags & LNV_POPUP_NO_FOCUS) == 0u && pe.prev_focus.id != 0u &&
-        lnv_ui_get_node_(ui, pe.prev_focus) != NULL) {
+    if (!ui->ui_destroying && focus_was_inside && (pe.flags & LNV_POPUP_NO_FOCUS) == 0u && pe.prev_focus.id != 0u &&
+        lnv_uiev_node_is_interactable_(ui, lnv_ui_get_node_(ui, pe.prev_focus))) {
         (void)lnv_node_focus(ui, pe.prev_focus, LNV_FOCUS_PROGRAM);
     }
 
     ui->tree_dirty |= LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS;
     ui->cursor_stale = true;
     args.reason = reason;
-    if (lnv_ui_get_node_(ui, pe.content) != NULL) {
+    if (!ui->ui_destroying && lnv_ui_get_node_(ui, pe.content) != NULL) {
         (void)lnv_uiev_dispatch_ext_(ui, pe.content, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT, &args);
     }
 }
@@ -389,6 +389,53 @@ bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt)
     return consumed;
 }
 
+static bool lnv_uipop_anchor_disabled_(const LnvUi *ui, LnvNode anchor)
+{
+    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, anchor);
+    uint32_t guard = 0u;
+    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        if ((cur->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u ||
+            (cur->states & LNV_STATE_DISABLED) != 0u) {
+            return true;
+        }
+        if (cur->self_handle.id == ui->root.id ||
+            (cur->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) {
+            return false;
+        }
+        if (cur->parent.id != 0u) {
+            cur = lnv_ui_get_node_(ui, cur->parent);
+        } else if ((cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            LnvNode ih = lnv_uipop_inherit_parent_(ui, cur->self_handle);
+            if (ih.id == cur->self_handle.id || ih.id == 0u) return false;
+            cur = lnv_ui_get_node_(ui, ih);
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+void lnv_uipop_close_disabled_anchors_(LnvUi *ui)
+{
+    LnvNode to_close[64];
+    size_t n_close = 0u, i;
+    if (ui == NULL || ui->ui_destroying || ui->popups.count == 0u) return;
+    /* Snapshot top-down once so a hostile on_closed handler re-opening a popup cannot loop forever. */
+    for (i = ui->popups.count; i > 0u && n_close < 64u; --i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
+        if (pe->anchor.id == 0u || (pe->flags & LNV_POPUP_LIGHT_DISMISS) == 0u) continue;
+        if (lnv_uipop_anchor_disabled_(ui, pe->anchor)) {
+            to_close[n_close++] = pe->content;
+        }
+    }
+    for (i = 0u; i < n_close; ++i) {
+        size_t idx = lnv_uipop_find_idx_(ui, to_close[i]);
+        if (idx != SIZE_MAX) {
+            lnv_uipop_close_idx_(ui, idx, LNV_POPUP_CLOSE_PROGRAM);
+        }
+    }
+}
+
 void lnv_uipop_close_hidden_anchors_(LnvUi *ui)
 {
     uint32_t guard = 0u;
@@ -427,6 +474,7 @@ void lnv_uipop_close_hidden_anchors_(LnvUi *ui)
         if (found == SIZE_MAX) break;
         lnv_uipop_close_idx_(ui, found, LNV_POPUP_CLOSE_PROGRAM);
     }
+    lnv_uipop_close_disabled_anchors_(ui);
 }
 
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport)

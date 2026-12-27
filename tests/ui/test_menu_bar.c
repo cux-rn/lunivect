@@ -4,6 +4,7 @@
  */
 #include "lnv_test.h"
 #include "../unit/test_synth_font.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_workbench.h"
 #include "ui_internal.h"
 #include "ui_menu_model_internal.h"
@@ -1673,6 +1674,24 @@ static void test_mb_model_limits(void)
     LNV_CHECK_OK(lnv_menu_model_create(e.ctx, &top, 1u, &m));
     top.child_count = LNV_MENU_MODEL_MAX_ITEMS;
     LNV_CHECK_EQ_INT(lnv_menu_model_set_items(m, &top, 1u), LNV_ERR_LIMIT_EXCEEDED);
+    /* Huge submenu child_count must be rejected before allocating (KI-1280). */
+    {
+        LnvMenuModel *bad = NULL;
+        LnvMenuModelItem huge = mb_sub_("Huge", items, 100000000u);
+        LnvAllocStats st_before, st_after;
+        lnv_tracking_allocator_stats(&e.tr, &st_before);
+        LNV_CHECK_EQ_INT(lnv_menu_model_create(e.ctx, &huge, 1u, &bad), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(bad == NULL);
+        lnv_tracking_allocator_stats(&e.tr, &st_after);
+        LNV_CHECK_EQ_U64(st_after.failed_count, st_before.failed_count);
+        LNV_CHECK(st_after.peak_bytes <= st_before.peak_bytes + 4096u);
+        huge.child_count = UINT32_MAX;
+        LNV_CHECK_EQ_INT(lnv_menu_model_create(e.ctx, &huge, 1u, &bad), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(bad == NULL);
+        lnv_tracking_allocator_stats(&e.tr, &st_after);
+        LNV_CHECK_EQ_U64(st_after.failed_count, st_before.failed_count);
+        LNV_CHECK(st_after.peak_bytes <= st_before.peak_bytes + 4096u);
+    }
     two[0] = mb_sub_("H", NULL, 0u);
     two[0].role = LNV_APP_MENU_ROLE_HELP_MENU;
     two[1] = two[0];
@@ -1963,6 +1982,223 @@ static void test_mb_oom_create(void)
     LNV_CHECK(failed >= 8u);
 }
 
+typedef struct MbRoHook_ {
+    MbEnv_ *e;
+    bool armed;
+    bool destroy_model;
+    bool fired;
+} MbRoHook_;
+
+static MbRoHook_ g_mb_ro_;
+
+static LnvMeasureResult mb_ro_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    LNV_UNUSED(self);
+    LNV_UNUSED(c);
+    if (g_mb_ro_.armed) {
+        g_mb_ro_.armed = false;
+        g_mb_ro_.fired = true;
+        if (g_mb_ro_.destroy_model) {
+            LnvMenuModel *m = g_mb_ro_.e->m;
+            g_mb_ro_.e->m = NULL;
+            lnv_menu_model_destroy(m);
+        } else {
+            LnvMenuModelItem item = mb_cmd_("app.save");
+            LnvMenuModelItem top = mb_sub_("&Only", &item, 1u);
+            LNV_CHECK_OK(lnv_menu_model_set_items(g_mb_ro_.e->m, &top, 1u));
+        }
+    }
+    r.size = lnv_vec2(10.0f, 10.0f);
+    r.baseline = NAN;
+    return r;
+}
+
+/* Changing or destroying the LnvMenuModel while the UI is read-only must defer dropdown teardown cleanly (KI-1281). */
+static void test_mb_read_only_model_change(void)
+{
+    static LnvWidgetCallbacks cb;
+    int action, destroy_bar;
+    for (action = 0; action < 2; ++action) {
+        for (destroy_bar = 0; destroy_bar < 2; ++destroy_bar) {
+            MbEnv_ e;
+            LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+            LnvWidgetClassId cid = 0u;
+            LnvNode hook = {0u}, item = {0u};
+            mb_init_(&e, 0.0f);
+            mb_std_model_(&e);
+            cb = lnv_widget_callbacks_init();
+            cb.measure = mb_ro_measure_;
+            d.name = "MbRoHook";
+            d.callbacks = &cb;
+            LNV_CHECK_OK(lnv_ui_register_widget(e.ui, &d, &cid));
+            LNV_CHECK_OK(lnv_node_create(e.ui, cid, &hook));
+            LNV_CHECK_OK(lnv_node_append(e.ui, e.col, hook));
+            mb_pump_(&e);
+
+            mb_set_focus_(&e, e.tf);
+            mb_alt_letter_(&e, 'f');
+            LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+            item = mb_item_(&e, 0u);
+            LNV_CHECK(item.id != 0u);
+
+            memset(&g_mb_ro_, 0, sizeof(g_mb_ro_));
+            g_mb_ro_.e = &e;
+            g_mb_ro_.armed = true;
+            g_mb_ro_.destroy_model = (action == 1);
+            lnv_node_invalidate_layout(e.ui, hook);
+            mb_pump_(&e);
+            LNV_CHECK(g_mb_ro_.fired);
+
+            if (destroy_bar) {
+                lnv_node_destroy(e.ui, e.bar);
+                LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+                mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+                mb_pump_(&e);
+            } else {
+                /* Before the next update closes the stale dropdown, clicks and keys on it must do nothing. */
+                LnvClickEventArgs ca;
+                memset(&ca, 0, sizeof(ca));
+                ca.button = LNV_BUTTON_LEFT;
+                ca.clicks = 1u;
+                (void)lnv_ui_dispatch(e.ui, item, LNV_UI_EVENT_CLICK, &ca);
+                LNV_CHECK_EQ_U64(e.save.n, 0u);
+                mb_pump_(&e);
+                LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+                LNV_CHECK_EQ_U64(e.save.n, 0u);
+                LNV_CHECK_EQ_U64(mb_button_count_(&e), action == 1 ? 0u : 1u);
+            }
+            mb_fini_(&e);
+        }
+    }
+}
+
+/* Alt+Shift+<letter> must not be hijacked as a MenuBar mnemonic when not on the bar (KI-1289). */
+static void test_mb_alt_shift_not_mnemonic(void)
+{
+    MbEnv_ e;
+    LnvCommandDesc cd = lnv_command_desc_default();
+    LnvCommand fmt = {0u};
+    MbCount_ hit;
+    memset(&hit, 0, sizeof(hit));
+    mb_init_(&e, 0.0f);
+    mb_std_model_(&e);
+    cd.name = "edit.format";
+    cd.label = "Format";
+    cd.shortcut.key = (LnvKey)'f';
+    cd.shortcut.mods = LNV_MOD_ALT | LNV_MOD_SHIFT;
+    cd.execute = mb_run_;
+    cd.user = &hit;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &fmt));
+    mb_set_focus_(&e, e.tf);
+    mb_key_(&e, (LnvKey)'f', LNV_MOD_ALT | LNV_MOD_SHIFT);
+    LNV_CHECK_EQ_U64(hit.n, 1u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+    /* Plain Alt+F still opens &File, and on the bar Shift+F still opens &File. */
+    mb_alt_letter_(&e, 'f');
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+    mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+    mb_key_(&e, MB_F10, 0u);
+    mb_key_(&e, (LnvKey)'f', LNV_MOD_SHIFT);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    mb_fini_(&e);
+}
+
+/* Window blur must clear Alt state on every MenuBar in the viewport, and keymap-consumed chord strokes
+ * must disarm a pending left-Alt tap (KI-1290). */
+static void test_mb_alt_state_blur_and_chord(void)
+{
+    /* 1. RAlt held when window loses focus (while editor is focused) must not break Alt+F after refocus. */
+    {
+        MbEnv_ e;
+        mb_init_(&e, 0.0f);
+        mb_std_model_(&e);
+        mb_set_focus_(&e, e.btn);
+        mb_alt_(&e, true, LNV_SCANCODE_RALT);
+        mb_event_(&e, LNV_EVENT_WINDOW_FOCUS_LOST);
+        mb_pump_(&e);
+        mb_event_(&e, LNV_EVENT_WINDOW_FOCUS_GAINED);
+        mb_pump_(&e);
+        mb_alt_letter_(&e, 'f');
+        LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+        mb_fini_(&e);
+    }
+
+    /* 2. Two-chord command whose second stroke uses Alt (Ctrl+K, Alt+F) must not leave left_alt_armed. */
+    {
+        MbEnv_ e;
+        LnvCommandDesc cd = lnv_command_desc_default();
+        LnvCommand ch = {0u};
+        MbCount_ hit;
+        memset(&hit, 0, sizeof(hit));
+        mb_init_(&e, 0.0f);
+        mb_std_model_(&e);
+        cd.name = "edit.chord_alt";
+        cd.label = "Chord Alt";
+        cd.shortcut.key = (LnvKey)'k';
+        cd.shortcut.mods = LNV_MOD_CTRL;
+        cd.shortcut_second.key = (LnvKey)'f';
+        cd.shortcut_second.mods = LNV_MOD_ALT;
+        cd.execute = mb_run_;
+        cd.user = &hit;
+        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &ch));
+        mb_set_focus_(&e, e.btn);
+        mb_key_(&e, (LnvKey)'k', LNV_MOD_CTRL);
+        mb_alt_(&e, true, LNV_SCANCODE_LALT);
+        mb_key_(&e, (LnvKey)'f', LNV_MOD_ALT);
+        mb_alt_(&e, false, LNV_SCANCODE_LALT);
+        LNV_CHECK_EQ_U64(hit.n, 1u);
+        LNV_CHECK_EQ_U64(mb_focus_(&e), e.btn.id);
+        LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+        mb_fini_(&e);
+    }
+}
+
+/* Destroying an inner scoped command while a dropdown is open must fall back to the outer/global command (KI-1292). */
+static void test_mb_destroy_scoped_command_falls_back(void)
+{
+    MbEnv_ e;
+    LnvCommandDesc cd = lnv_command_desc_default();
+    LnvCommand gcmd = {0u}, lcmd = {0u};
+    MbCount_ ghit, lhit;
+    LnvMenuModelItem mi, top;
+    LnvNode item = {0u};
+    memset(&ghit, 0, sizeof(ghit));
+    memset(&lhit, 0, sizeof(lhit));
+    mb_init_(&e, 0.0f);
+    cd.name = "doc.save";
+    cd.label = "Global Save";
+    cd.execute = mb_run_;
+    cd.user = &ghit;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &gcmd));
+    cd.label = "Local Save";
+    cd.scope = e.scope;
+    cd.user = &lhit;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &lcmd));
+    mi = mb_cmd_("doc.save");
+    top = mb_sub_("&File", &mi, 1u);
+    LNV_CHECK_OK(lnv_menu_model_create(e.ctx, &top, 1u, &e.m));
+    LNV_CHECK_OK(lnv_menu_bar_set_model(e.ui, e.bar, e.m));
+    mb_pump_(&e);
+
+    mb_set_focus_(&e, e.stf);
+    mb_alt_letter_(&e, 'f');
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    item = mb_item_(&e, 0u);
+    LNV_CHECK(lnv_node_get_bool(e.ui, item, LNV_PROP_ENABLED));
+    LNV_CHECK(strcmp(lnv_node_get_string(e.ui, item, LNV_PROP_TEXT, NULL), "Local Save") == 0);
+
+    lnv_ui_command_destroy(e.ui, lcmd);
+    LNV_CHECK(lnv_node_get_bool(e.ui, item, LNV_PROP_ENABLED));
+    LNV_CHECK(strcmp(lnv_node_get_string(e.ui, item, LNV_PROP_TEXT, NULL), "Global Save") == 0);
+    mb_key_(&e, LNV_KEY_RETURN, 0u);
+    LNV_CHECK_EQ_U64(ghit.n, 1u);
+    LNV_CHECK_EQ_U64(lhit.n, 0u);
+    mb_fini_(&e);
+}
+
 LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.mouse", test_mb_mouse},
     {"ui.workbench.menubar.offset", test_mb_offset},
@@ -1992,5 +2228,9 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.two_bars", test_mb_two_bars},
     {"ui.workbench.menubar.oom_open", test_mb_oom_open},
     {"ui.workbench.menubar.oom_create", test_mb_oom_create},
+    {"ui.workbench.menubar.read_only_model_change", test_mb_read_only_model_change},
+    {"ui.workbench.menubar.alt_shift_not_mnemonic", test_mb_alt_shift_not_mnemonic},
+    {"ui.workbench.menubar.alt_state_blur_and_chord", test_mb_alt_state_blur_and_chord},
+    {"ui.workbench.menubar.destroy_scoped_command_falls_back", test_mb_destroy_scoped_command_falls_back},
 };
 LNV_TEST_SUITE_COUNT(ui_menu_bar);

@@ -32,6 +32,8 @@ static size_t fl_subtag_len_(const char *s)
 
 static int fl_lower_(unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; }
 
+static bool fl_alpha_(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
 static bool fl_subtag_is_(const char *s, size_t len, const char *lower)
 {
     size_t i;
@@ -50,10 +52,11 @@ static uint32_t fl_region_(const char *tag, bool *out_traditional)
     *out_traditional = false;
     while (*s != '\0') {
         size_t n = fl_subtag_len_(++s);
+        if (n == 1u) break; /* BCP-47 singleton extension/private-use introducer (-u-, -t-, -x-) */
         if (n == 4u && (fl_subtag_is_(s, n, "hant") || fl_subtag_is_(s, n, "hans"))) {
             *out_traditional = fl_subtag_is_(s, n, "hant");
             has_script = true;
-        } else if (n == 2u && region == 0u) {
+        } else if (n == 2u && region == 0u && fl_alpha_((unsigned char)s[0]) && fl_alpha_((unsigned char)s[1])) {
             region = ((uint32_t)fl_lower_((unsigned char)s[0]) << 8) | (uint32_t)fl_lower_((unsigned char)s[1]);
             if (!has_script) {
                 *out_traditional = fl_subtag_is_(s, n, "tw") || fl_subtag_is_(s, n, "hk") || fl_subtag_is_(s, n, "mo");
@@ -130,10 +133,10 @@ static void fl_local_name_(const LnvFontFace *face, const char *lang, char *out,
             char name[LNV_TEXT_FAMILY_NAME_CAP];
             int score;
             if (fl_u16_(rec) != 3u || (encoding != 1u && encoding != 10u) || (name_id != 1u && name_id != 16u)) continue;
-            if (at + bytes > len) continue;
+            if (bytes == 0u || at + bytes > len) continue;
             score = lnv_text_lang_score_(fl_language_of_(fl_u16_(rec + 4u)), lang);
             if (score > 0 && name_id == 16u) score += 4;
-            if (score <= best || !lnv_text_utf16be_to_utf8_(tbl + at, bytes, name, sizeof(name))) continue;
+            if (score <= best || !lnv_text_utf16be_to_utf8_(tbl + at, bytes, name, sizeof(name)) || name[0] == '\0') continue;
             best = score;
             memcpy(out, name, cap < sizeof(name) ? cap : sizeof(name));
         }

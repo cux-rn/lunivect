@@ -80,7 +80,8 @@ typedef struct LnvFswReads_ {
 /* Switches for the tests, set between create and the first add. All zero in normal use. */
 typedef struct LnvFswTestHooks_ {
     bool no_read_dir_ex;        /* Windows: behave as if ReadDirectoryChangesExW were missing */
-    bool fail_post;             /* Windows: PostQueuedCompletionStatus fails (not for add) */
+    LnvAtomicU32 fail_post;     /* Windows: PostQueuedCompletionStatus fails this many times (not for add) */
+    LnvAtomicU32 *iocp_errors;  /* Windows: incremented if GetQueuedCompletionStatus fails (not timeout) */
     LnvAtomicU32 next_completion;  /* Windows: pretend this error for the next completion; UINT32_MAX = no bytes */
     LnvAtomicU32 watch_quota;   /* Linux: number of directories that can still be watched + 1; 0 = no limit */
     LnvAtomicU32 watch_errno;   /* Linux: watching the next directory fails with this */
@@ -188,6 +189,10 @@ uint64_t lnv_fsw_worker_wake_count_for_test_(const LnvFsWatch *w);
 #if defined(LNV_PLATFORM_WINDOWS)
 /* Hands records of ReadDirectoryChanges(Ex)W to the parser as if the system had delivered them for the root `id`. */
 void lnv_fsw_win_parse_for_test_(LnvFsWatch *w, LnvFsWatchId id, const void *records, size_t bytes, bool extended);
+#endif
+#if defined(LNV_PLATFORM_LINUX)
+/* Returns the number of active inotify watches currently tracked for root `id`. */
+uint32_t lnv_fsw_lin_watched_count_for_test_(LnvFsWatch *w, LnvFsWatchId id);
 #endif
 
 /* Platform backend hooks implemented by fs_watch_win32.c / fs_watch_linux.c / fs_watch_macos.c / fs_watch_stub.c. */

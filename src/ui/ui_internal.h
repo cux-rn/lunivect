@@ -1780,10 +1780,12 @@ bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *eve
 LnvKeyMods lnv_uiev_normalize_mods_(LnvKeyMods mods);
 const char *lnv_uiev_key_name_(LnvKey key, char tmp[16]);
 void lnv_uiev_notify_cmd_change_(LnvUi *ui, LnvCommand cmd, uint32_t flags);
+LNV_EXTERN_C_BEGIN
 typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user);
 LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
                                               uint64_t *out_id);
 void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
+LNV_EXTERN_C_END
 
 /* widgets/widget_tool_bar.c & widget_status_bar.c (RFC-0028 §3 internal hooks) */
 bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
@@ -1791,6 +1793,7 @@ bool lnv_w_tool_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_p
 bool lnv_w_tool_bar_has_focus_stop_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvNode lnv_w_tool_bar_effective_scope_(const LnvUi *ui, LnvNode start_focus);
 void lnv_w_menu_bar_window_blurred_(LnvUi *ui, LnvViewportId viewport);
+void lnv_w_menu_bar_key_consumed_(LnvUi *ui, LnvKeyMods mods);
 void lnv_w_menu_bar_edit_role_(LnvUi *ui, uint32_t role, LnvCommand command);
 bool lnv_w_status_bar_tooltip_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 win_pt,
                                uint64_t *out_sub_key, const char **out_text, LnvRect *out_anchor_rect);
@@ -1874,6 +1877,7 @@ bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_close_hidden_anchors_(LnvUi *ui);
+void lnv_uipop_close_disabled_anchors_(LnvUi *ui);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);

@@ -42,6 +42,11 @@ bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *o
 uint32_t lnv_ui_keymap_resolve_first_stroke_(LnvUi *ui, LnvNode focus, LnvKey key, LnvKeyMods mods,
                                              LnvCommand *out_command);
 uint64_t lnv_ui_keymap_gen_(const LnvUi *ui);
+/* Uncapped internal command listeners (src/ui/ui_events.c) so the bridge does not consume user quota. */
+typedef void (*LnvUiInternalCmdListenerFn_)(LnvUi *ui, LnvCommand cmd, uint32_t changed, void *user);
+LnvResult lnv_uiev_add_internal_cmd_listener_(LnvUi *ui, LnvUiInternalCmdListenerFn_ fn, void *user,
+                                              uint64_t *out_id);
+void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id);
 /* Who gets Copy, Paste and the like while `node` has the focus (src/ui/widgets/widget_menu_bar.c). */
 #define LNV_UI_EDIT_COMMAND 0u /* only the command of the item */
 #define LNV_UI_EDIT_TEXT    1u /* a text control: it, whatever state the command is in */
