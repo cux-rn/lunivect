@@ -381,8 +381,9 @@ static LnvResult lnv_amb_build_command_(LnvAmbCtx_ *c, const LnvMenuModelNode_ *
         }
     }
 
-    /* Apply standard macOS shortcut for relocated Quit/Settings/Hide if none bound yet and unclaimed. */
-    if (sc.key == LNV_KEY_UNKNOWN && !has_chords) {
+    /* Without a shortcut of its own that the menu can show, Quit, Settings and Hide have the standard one of macOS, unless
+     * that key does something else now. */
+    if (sc.key == LNV_KEY_UNKNOWN) {
         LnvKey dk = LNV_KEY_UNKNOWN;
         LnvKeyMods dm = 0u;
         if (role == LNV_APP_MENU_ROLE_QUIT) { dk = (LnvKey)'q'; dm = LNV_MOD_SUPER; }
