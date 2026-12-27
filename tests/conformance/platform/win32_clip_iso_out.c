@@ -1501,6 +1501,73 @@ static int iso_out_kept_(IsoOut *o)
     return 0;
 }
 
+/* ==== KI-1224: COM-only STA thread without prior OleInitialize ======================================================= */
+
+static void iso_script_ole_ready_(IsoOut *o)
+{
+    HRESULT probe = OleInitialize(NULL);
+    LNV_UNUSED(o);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    /* S_FALSE proves lnv_win32_start_drag_ called OleInitialize on this COM-only STA thread. */
+    ISO_NOTE(probe == S_FALSE);
+}
+
+static int iso_out_ole_sta_(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvDragDesc desc = lnv_drag_desc_default();
+    LnvDragOutEventData end;
+    IsoOut local;
+    APTTYPE apt = APTTYPE_CURRENT;
+    APTTYPEQUALIFIER qual = APTTYPEQUALIFIER_NONE;
+    HRESULT probe;
+    uint32_t sdl_ole = 0u;
+    memset(&local, 0, sizeof(local));
+    g_iso_out_ = &local;
+    /* Start with COM STA initialized, OLE uninitialized (cOleInits == 0). */
+    ISO_CHECK(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED) == S_OK);
+    ISO_CHECK(CoGetApartmentType(&apt, &qual) == S_OK && (apt == APTTYPE_STA || apt == APTTYPE_MAINSTA));
+    probe = OleInitialize(NULL);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    ISO_CHECK(probe == S_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    ISO_CHECK(lnv_context_create(&cd, &ctx) == LNV_OK && lnv_platform_create(ctx, &pd, &local.p) == LNV_OK);
+    /* Unwind SDL3's own OleInitialize (simulating WIN_VideoInit's OleInitialize failing or external STA host). */
+    while (sdl_ole < 8u) {
+        probe = OleInitialize(NULL);
+        if (SUCCEEDED(probe)) OleUninitialize();
+        if (probe == S_OK) break;
+        OleUninitialize();
+        sdl_ole++;
+    }
+    ISO_CHECK(CoGetApartmentType(&apt, &qual) == S_OK && (apt == APTTYPE_STA || apt == APTTYPE_MAINSTA));
+    probe = OleInitialize(NULL);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    ISO_CHECK(probe == S_OK);
+    local.p->win32_drag_for_test = &iso_out_windows_;
+    wd.flags |= LNV_PLATFORM_WINDOW_HIDDEN;
+    wd.width = 64;
+    wd.height = 64;
+    ISO_CHECK(lnv_platform_window_create(local.p, &wd, &local.w[0]) == LNV_OK);
+    desc.text_utf8 = "ole-sta";
+    local.script = iso_script_ole_ready_;
+    ISO_CHECK(iso_out_start_(&local, &desc, LNV_OK) == 0 && iso_out_ended_(&local, &end));
+    /* OleUninitialize must restore this thread's OLE refcount back to 0 on exit. */
+    probe = OleInitialize(NULL);
+    if (SUCCEEDED(probe)) OleUninitialize();
+    ISO_CHECK(probe == S_OK);
+    while (sdl_ole-- > 0u) ISO_CHECK(SUCCEEDED(OleInitialize(NULL)));
+    lnv_platform_window_destroy(local.w[0]);
+    lnv_platform_destroy(local.p);
+    lnv_context_destroy(ctx);
+    CoUninitialize();
+    g_iso_out_ = NULL;
+    return 0;
+}
+
 /* ==== The suite ===================================================================================================== */
 
 static int iso_out_suite_(void)
@@ -1557,6 +1624,7 @@ static int iso_out_suite_(void)
     ISO_CHECK(left.live_bytes == 0u);
     lnv_tracking_allocator_destroy(&tr);
     OleUninitialize();
+    ISO_CHECK(iso_out_ole_sta_() == 0);
     return 0;
 }
 

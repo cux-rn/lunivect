@@ -1330,18 +1330,19 @@ LnvResult lnv_win32_start_drag_(LnvPlatform *p, LnvPlatformWindow *src, uint64_t
     if (is_new && src->last_pointer_type != LNV_POINTER_MOUSE) return LNV_ERR_UNSUPPORTED;
 
     apt_hr = CoGetApartmentType(&apt_type, &apt_qual);
-    if (apt_hr == CO_E_NOTINITIALIZED) {
+    if (SUCCEEDED(apt_hr) && apt_type != APTTYPE_STA && apt_type != APTTYPE_MAINSTA) {
+        return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
+                                  "lnv_platform_start_drag: COM apartment must be STA (not MTA)");
+    }
+    /* Always pair OleInitialize/OleUninitialize (ref-counted): COM-only STA via CoInitializeEx does not
+     * initialize OLE drag-and-drop, and SDL3's WIN_VideoInit ignores OleInitialize failures. */
+    {
         HRESULT ihr = OleInitialize(NULL);
         if (FAILED(ihr)) {
             return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
                                       "lnv_platform_start_drag: OleInitialize failed (0x%08lx)", (unsigned long)ihr);
         }
         did_ole_init = true;
-    } else if (SUCCEEDED(apt_hr)) {
-        if (apt_type != APTTYPE_STA && apt_type != APTTYPE_MAINSTA) {
-            return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
-                                      "lnv_platform_start_drag: COM apartment must be STA (not MTA)");
-        }
     }
 
     {
