@@ -724,33 +724,39 @@ static void lnv_fsw_win_parse_locked_(LnvFswWinRoot_ *r, const uint8_t *buf, siz
 {
     const size_t header = extended ? offsetof(LnvFswWinExtInfo_, FileName)
                                    : offsetof(FILE_NOTIFY_INFORMATION, FileName);
+    const size_t align = extended ? LNV_ALIGNOF(LnvFswWinExtInfo_)
+                                  : LNV_ALIGNOF(FILE_NOTIFY_INFORMATION);
     size_t at = 0u;
-    for (;;) {
-        DWORD next, action, name_bytes, attrs = 0u;
-        const WCHAR *name;
-        if (header > bytes - at) break;
-        if (extended) {
-            const LnvFswWinExtInfo_ *info = (const LnvFswWinExtInfo_ *)(const void *)(buf + at);
-            next = info->NextEntryOffset;
-            action = info->Action;
-            name_bytes = info->FileNameLength;
-            attrs = info->FileAttributes;
-            name = info->FileName;
-        } else {
-            const FILE_NOTIFY_INFORMATION *info = (const FILE_NOTIFY_INFORMATION *)(const void *)(buf + at);
-            next = info->NextEntryOffset;
-            action = info->Action;
-            name_bytes = info->FileNameLength;
-            name = info->FileName;
+    if (((uintptr_t)buf % align) == 0u) {
+        for (;;) {
+            DWORD next, action, name_bytes, attrs = 0u;
+            const WCHAR *name;
+            if (header > bytes - at) break;
+            if (extended) {
+                const LnvFswWinExtInfo_ *info = (const LnvFswWinExtInfo_ *)(const void *)(buf + at);
+                next = info->NextEntryOffset;
+                action = info->Action;
+                name_bytes = info->FileNameLength;
+                attrs = info->FileAttributes;
+                name = info->FileName;
+            } else {
+                const FILE_NOTIFY_INFORMATION *info = (const FILE_NOTIFY_INFORMATION *)(const void *)(buf + at);
+                next = info->NextEntryOffset;
+                action = info->Action;
+                name_bytes = info->FileNameLength;
+                name = info->FileName;
+            }
+            if (name_bytes > bytes - at - header || (name_bytes & 1u) != 0u) break;
+            lnv_fsw_win_action_locked_(r, action, name, name_bytes / sizeof(WCHAR), extended, attrs, now_ns);
+            if (next == 0u) {
+                lnv_fsw_win_flush_rename_locked_(r, now_ns);
+                return;
+            }
+            /* Require a forward aligned step past this record so malformed entries cannot alias header bytes or
+             * trigger misaligned struct reads. */
+            if (next > bytes - at || (size_t)next < header + (size_t)name_bytes || (next % align) != 0u) break;
+            at += next;
         }
-        if (name_bytes > bytes - at - header) break;
-        lnv_fsw_win_action_locked_(r, action, name, name_bytes / sizeof(WCHAR), extended, attrs, now_ns);
-        if (next == 0u) {
-            lnv_fsw_win_flush_rename_locked_(r, now_ns);
-            return;
-        }
-        if (next > bytes - at) break;
-        at += next;
     }
     lnv_fsw_mark_overflow_locked_(r->w, r->id); /* cannot be read any further */
     r->has_pending_rename = false;

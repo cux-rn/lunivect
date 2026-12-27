@@ -3198,6 +3198,70 @@ static void tfsw_ext_record_(TfswRecords_ *t, DWORD action, bool dir, const WCHA
     t->used = at + offsetof(TfswExtRecord_, name) + bytes;
 }
 
+/* Malformed record offsets (inside-header, misaligned) or odd FileNameLength must trigger OVERFLOW (KI-1288). */
+static void test_win32_records_malformed(void)
+{
+    TfswEnv_ e;
+    TfswRecords_ t;
+    FILE_NOTIFY_INFORMATION *legacy;
+    TfswExtRecord_ *ext;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+
+    /* 1. NextEntryOffset smaller than header + FileNameLength pointing at an interior zero word (Action == 0). */
+    memset(&t, 0, sizeof(t));
+    legacy = (FILE_NOTIFY_INFORMATION *)(void *)t.u.bytes;
+    legacy->NextEntryOffset = 4u;
+    legacy->Action = 0u;
+    legacy->FileNameLength = 2u;
+    legacy->FileName[0] = L'a';
+    tfsw_clear_(&e.r[0]);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, false);
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+
+    /* 2. Legacy record with NextEntryOffset not 4-byte aligned, landing on a zero-terminated tail. */
+    memset(&t, 0, sizeof(t));
+    legacy = (FILE_NOTIFY_INFORMATION *)(void *)t.u.bytes;
+    legacy->NextEntryOffset = 18u;
+    legacy->Action = FILE_ACTION_REMOVED;
+    legacy->FileNameLength = 2u;
+    legacy->FileName[0] = L'b';
+    tfsw_clear_(&e.r[0]);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 64u, false);
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+
+    /* 3. Extended record with NextEntryOffset divisible by 4 but not 8-byte aligned. */
+    memset(&t, 0, sizeof(t));
+    ext = (TfswExtRecord_ *)(void *)t.u.bytes;
+    ext->next = (DWORD)(offsetof(TfswExtRecord_, name) + 8u); /* 92: % 4 == 0, % 8 == 4 */
+    ext->action = FILE_ACTION_REMOVED;
+    ext->attributes = FILE_ATTRIBUTE_NORMAL;
+    ext->name_bytes = 2u;
+    ext->name[0] = L'c';
+    tfsw_clear_(&e.r[0]);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, true);
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+
+    /* 4. Odd FileNameLength (invalid UTF-16 byte count). */
+    memset(&t, 0, sizeof(t));
+    legacy = (FILE_NOTIFY_INFORMATION *)(void *)t.u.bytes;
+    legacy->NextEntryOffset = 0u;
+    legacy->Action = FILE_ACTION_REMOVED;
+    legacy->FileNameLength = 3u;
+    legacy->FileName[0] = L'd';
+    tfsw_clear_(&e.r[0]);
+    lnv_fsw_win_parse_for_test_(e.w, e.r[0].id, t.u.bytes, 256u, false);
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    LNV_CHECK(tfsw_saw_(&e.r[0], "O"));
+
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
 /* A new directory is listed when the worker sees no more events. What happened there just before arrives later: by
  * then the listing is the newer truth, and an old event about a file of that name must not undo it. */
 static void test_win32_events_older_than_listing(void)
@@ -3376,6 +3440,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_post_fails_while_busy", test_win32_post_fails_while_busy},
     {"platform.fswatch.win32_post_fails_in_wake", test_win32_post_fails_in_wake},
     {"platform.fswatch.win32_records", test_win32_records},
+    {"platform.fswatch.win32_records_malformed", test_win32_records_malformed},
     {"platform.fswatch.win32_events_older_than_listing", test_win32_events_older_than_listing},
     {"platform.fswatch.win32_directory_in_use", test_win32_directory_in_use},
     {"platform.fswatch.win32_long_path", test_win32_long_path},
