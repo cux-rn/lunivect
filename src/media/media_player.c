@@ -3717,6 +3717,17 @@ bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerEvent *ou
     return has;
 }
 
+#if defined(LNV_HAS_GPU)
+static void mp_pres_touch_current_slot_(LnvMediaPlayer *p)
+{
+    /* Refresh last_used_frame whenever the presented slot is handed out again (KI-1244). */
+    if (p->gpu != NULL && p->current_presented.has_frame && p->current_slot >= 0 &&
+        (uint32_t)p->current_slot < LNV_MP_PRES_RING_MAX && p->pres_ring[p->current_slot].allocated) {
+        p->pres_ring[p->current_slot].last_used_frame = lnv_gpu_current_frame(p->gpu);
+    }
+}
+#endif
+
 LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_present_ns,
                                          LnvMediaPresentedFrame *out_frame)
 {
@@ -3799,6 +3810,9 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
 
     if (chosen == NULL) {
         /* Steady-state reuse across high-refresh display vblanks: zero upload/copy, zero allocation. */
+#if defined(LNV_HAS_GPU)
+        mp_pres_touch_current_slot_(player);
+#endif
         *out_frame = player->current_presented;
         out_frame->changed = false;
         return LNV_OK;
@@ -3844,6 +3858,7 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
                 /* All ring slots are still referenced by submitted GPU frames: drop this frame
                  * and retain current_presented without touching any in-flight GPU texture. */
                 lnv_media_video_frame_release(chosen);
+                mp_pres_touch_current_slot_(player);
                 *out_frame = player->current_presented;
                 out_frame->changed = false;
                 return LNV_OK;

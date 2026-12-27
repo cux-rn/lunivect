@@ -1245,6 +1245,105 @@ static void test_media_player_qa_video_timeout_retries_without_error_or_eof(void
 #endif
 }
 
+/* [KI-1244] Reusing current_slot across GPU frames (changed == false) must refresh last_used_frame
+   so the slot is neither overwritten in-place nor prematurely destroyed by trim_memory while in-flight. */
+static void test_media_player_pres_ring_reuse_updates_last_used_frame(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D) || !defined(LNV_HAS_GPU)
+    printf("  SKIP media.player.pres_ring_reuse_updates_last_used_frame: requires AV1 + GPU\n");
+    return;
+#else
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *gpu = NULL;
+    char path[512];
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPosition pos;
+    LnvMediaPresentedFrame pf0, pf1, pf_reuse, pf2;
+    LnvGpuTextureDesc td;
+    int64_t t0;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    {
+        LnvResult gr = LNV_OK;
+        bool opt = false;
+        gpu = mp_create_test_gpu_(ctx, &gr, &opt);
+        if (gpu == NULL) {
+            if (opt && gr == LNV_ERR_UNSUPPORTED) {
+                printf("  SKIP media.player.pres_ring_reuse_updates_last_used_frame: optional Vulkan unavailable (%s)\n",
+                       lnv_result_name(gr));
+                lnv_context_destroy(ctx);
+                return;
+            }
+            LNV_REQUIRE(gr == LNV_OK);
+        }
+    }
+
+    mp_fixture_path_(path, sizeof(path), "av1_bt709_8bit_gop15.ivf");
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.gpu = gpu;
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    pd.video_frame_queue_count = 8u;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_play(player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_position(player, &pos) == LNV_OK);
+    t0 = pos.host_time_ns;
+
+    /* GPU frame 1: upload video frame 0 into slot 0, then wait until frame 1 completes. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_step_manual(player, 1u, 0u) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t0 + 10000000LL, &pf0) == LNV_OK);
+    LNV_CHECK(pf0.has_frame && pf0.changed);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(gpu), LNV_OK);
+
+    /* GPU frame 2 (in-flight): reuse slot 0 (changed=false), then advance to video frame 1.
+     * Slot 0 was just acquired in GPU frame 2 so it must NOT be overwritten in-place. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t0 + 10000000LL, &pf_reuse) == LNV_OK);
+    LNV_CHECK(pf_reuse.has_frame && !pf_reuse.changed);
+    LNV_CHECK_EQ_U64(pf_reuse.yuv.planes[0].id, pf0.yuv.planes[0].id);
+    /* Second acquire in the same GPU frame must also keep slot 0 alive. */
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t0 + 10000000LL, &pf_reuse) == LNV_OK);
+    LNV_CHECK(pf_reuse.has_frame && !pf_reuse.changed);
+    LNV_REQUIRE(lnv_media_player_step_manual(player, 1u, 0u) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t0 + 50000000LL, &pf1) == LNV_OK);
+    LNV_CHECK(pf1.has_frame && pf1.changed);
+    LNV_CHECK(pf1.yuv.planes[0].id != pf0.yuv.planes[0].id);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(gpu), LNV_OK);
+
+    /* GPU frame 3 (in-flight): reuse slot 1 (changed=false), switch to video frame 2 (slot 0),
+     * then call trim_memory while GPU frame 3 is still open -> slot 1 must stay alive! */
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t0 + 50000000LL, &pf_reuse) == LNV_OK);
+    LNV_CHECK(pf_reuse.has_frame && !pf_reuse.changed);
+    LNV_CHECK_EQ_U64(pf_reuse.yuv.planes[0].id, pf1.yuv.planes[0].id);
+    LNV_REQUIRE(lnv_media_player_step_manual(player, 1u, 0u) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_acquire_frame(player, t0 + 90000000LL, &pf2) == LNV_OK);
+    LNV_CHECK(pf2.has_frame && pf2.changed);
+    LNV_CHECK(pf2.yuv.planes[0].id != pf1.yuv.planes[0].id);
+    LNV_CHECK_EQ_INT(lnv_media_player_trim_memory(player), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_desc(gpu, pf1.yuv.planes[0], &td), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+
+    /* After GPU frame 3 completes, trim_memory must now reclaim idle slot 1. */
+    LNV_CHECK_EQ_INT(lnv_gpu_wait_idle(gpu), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_player_trim_memory(player), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_desc(gpu, pf1.yuv.planes[0], &td), LNV_ERR_STALE_HANDLE);
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_gpu_device_destroy(gpu);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
@@ -1258,5 +1357,6 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.qa_threaded_state_and_select_track_failure", test_media_player_qa_threaded_state_and_select_track_failure},
     {"media.player.qa_pres_ring_in_flight_no_overwrite", test_media_player_qa_pres_ring_in_flight_no_overwrite},
     {"media.player.qa_video_timeout_retries_without_error_or_eof", test_media_player_qa_video_timeout_retries_without_error_or_eof},
+    {"media.player.pres_ring_reuse_updates_last_used_frame", test_media_player_pres_ring_reuse_updates_last_used_frame},
 };
 LNV_TEST_SUITE_COUNT(media_player);
