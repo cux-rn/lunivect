@@ -1903,6 +1903,7 @@ void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
+void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node);
 void lnv_uisem_notify_states_(LnvUi *ui, LnvSemanticId id, uint32_t changed);
 /* After the focus has moved: a hidden node (accessibleHidden) is there for a screen reader while it has it. */
 void lnv_uisem_focus_moved_(LnvUi *ui, LnvNode from, LnvNode to);

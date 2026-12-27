@@ -894,6 +894,25 @@ static void test_a11y_hidden_any(void)
                 LNV_CHECK(false);
                 break;
             }
+            /* Parent and children must agree for every node (KI-1259): every exposed node has its expected parent
+             * and appears in that parent's children, while a hidden named node has no semantic parent. */
+            for (i = 1; i < AY_NODES; ++i) {
+                const LnvSemanticId sid = lnv_semantic_id_node(g_ay_log.ids[i]);
+                const LnvSemanticId up = lnv_ui_semantic_parent(f.ui, sid);
+                if (ay_expected_there_(i)) {
+                    LnvSemanticId kids[AY_NODES];
+                    uint32_t k, cnt;
+                    bool found = false;
+                    LNV_CHECK_EQ_U64(up.node.id, g_ay_log.ids[ay_expected_parent_(i)].id);
+                    cnt = lnv_ui_semantic_children_ex(f.ui, up, kids, AY_NODES);
+                    for (k = 0u; k < cnt && k < AY_NODES; ++k) {
+                        if (lnv_semantic_id_equal(kids[k], sid)) found = true;
+                    }
+                    LNV_CHECK(found);
+                } else if (g_ay_any.named[i]) {
+                    LNV_CHECK_EQ_U64(up.node.id, 0u);
+                }
+            }
             /* Events are only about what is there: a tree that is built from them has nothing else. */
             for (i = 1; i < AY_NODES; ++i) {
                 const size_t had = f.ui->sem_events.count;
@@ -1150,6 +1169,53 @@ static void test_a11y_destroyed_drops_pending_events(void)
     }
 }
 
+/* KI-1259: A focused container inside an accessibleHidden=subtree exposes only itself with no real
+ * children; semantic_parent of its descendants returns {0} and mutating its real children emits no STRUCTURE_CHANGED. */
+static void test_a11y_hidden_subtree_focused_container(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) {
+        PkUi f;
+        LnvNode h, c, g, extra;
+        LnvSemanticId parent_id;
+        if (!ay_open_(&f, false)) return;
+        h = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "h");      /* #1 */
+        c = ay_add_(&f, g_ay_log.box, h, "c");                      /* #2 */
+        g = ay_add_(&f, LNV_WIDGET_BUTTON, c, "g");                 /* #3 */
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, h, LNV_PROP_FOCUSABLE, true));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, c, LNV_PROP_FOCUSABLE, true));
+        ay_hide_(&f, h, AY_ALL);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, mode == 0 ? c : h, LNV_FOCUS_PROGRAM));
+        pk_step(&f);
+        g_ay_log.text[0] = '\0';
+
+        if (mode == 0) {
+            AY_TREE("0(2)");
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(c), NULL, 0u), 0u);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(c)).node.id, lnv_ui_root(f.ui).id);
+            parent_id = lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(g));
+            LNV_CHECK_EQ_U64(parent_id.node.id, 0u);
+            extra = ay_add_(&f, LNV_WIDGET_BUTTON, c, "extra");
+            AY_LOGGED("");
+            lnv_node_destroy(f.ui, extra);
+            pk_step(&f);
+            LNV_CHECK(strstr(g_ay_log.text, "structure#2") == NULL);
+        } else {
+            AY_TREE("0(1)");
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(h), NULL, 0u), 0u);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(h)).node.id, lnv_ui_root(f.ui).id);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(c)).node.id, 0u);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(g)).node.id, 0u);
+            extra = ay_add_(&f, LNV_WIDGET_BUTTON, h, "extra");
+            AY_LOGGED("");
+            lnv_node_destroy(f.ui, extra);
+            pk_step(&f);
+            LNV_CHECK(strstr(g_ay_log.text, "structure#1") == NULL);
+        }
+        pk_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.changes", test_a11y_changes},
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
@@ -1170,5 +1236,6 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.fewer_parts", test_a11y_fewer_parts},
     {"ui.a11y.row_numbers", test_a11y_row_numbers},
     {"ui.a11y.destroyed_drops_pending_events", test_a11y_destroyed_drops_pending_events},
+    {"ui.a11y.hidden_subtree_focused_container", test_a11y_hidden_subtree_focused_container},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);

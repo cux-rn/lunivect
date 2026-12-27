@@ -293,7 +293,7 @@ void lnv_node_semantics_changed(LnvUi *ui, LnvNode node, uint32_t sub_id, uint32
 {
     const LnvSemanticId id = lnv_semantic_id_virtual(node, sub_id);
     if (!lnv_uicus_can_tell_(ui, node, "lnv_node_semantics_changed")) return;
-    if ((changes & LNV_SEM_CHANGE_STRUCTURE) != 0u) lnv_uisem_notify_structure_(ui, node); /* first: a name can be that of a new part */
+    if ((changes & LNV_SEM_CHANGE_STRUCTURE) != 0u) lnv_uisem_notify_parts_structure_(ui, node); /* first: a name can be that of a new part */
     if ((changes & LNV_SEM_CHANGE_NAME) != 0u) lnv_uisem_notify_name_(ui, id);
     if ((changes & LNV_SEM_CHANGE_VALUE) != 0u) lnv_uisem_notify_value_(ui, id);
     if ((changes & LNV_SEM_CHANGE_TEXT_SEL) != 0u && sub_id == 0u) lnv_uisem_notify_text_sel_(ui, node);

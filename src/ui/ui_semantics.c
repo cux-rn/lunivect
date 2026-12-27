@@ -315,7 +315,8 @@ static LnvSemanticId lnv_uisem_nearest_nontransparent_(const LnvUi *ui, LnvNode 
     LnvNode cur = h, focused = {0u};
     uint32_t guard = 0u;
     const LnvUiNode_ *by = lnv_uisem_hidden_by_(ui, lnv_ui_get_node_(ui, h), &focused);
-    if (focused.id != 0u) return lnv_semantic_id_node(focused);
+    /* A focused node inside an accessibleHidden=subtree exposes only itself, never its real descendants (KI-1259). */
+    if (focused.id != 0u && focused.id == h.id) return lnv_semantic_id_node(focused);
     if (by != NULL) cur = by->self_handle; /* transparent, or the root of the window */
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
@@ -638,11 +639,14 @@ LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id)
     if (id.sub_id != 0u) {
         /* Validate virtual sub_id exists before returning owner. */
         LnvSemanticInfo probe = lnv_semantic_info_init();
+        if (!lnv_uisem_is_there_(ui, n)) return none;
         if (lnv_ui_semantic_info(ui, id, &probe) != LNV_OK) return none;
         return lnv_uisem_nearest_nontransparent_(ui, id.node);
     }
 
     if ((n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return none;
+    /* A node hidden by accessibleHidden is absent from every parent's semantic children, so it has no semantic parent (KI-1259). */
+    if (!lnv_uisem_is_there_(ui, n)) return none;
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         LnvNode vp_root = lnv_ui_viewport_root_(ui, lnv_ui_node_viewport_(ui, id.node));
         return vp_root.id != 0u ? lnv_semantic_id_node(vp_root) : none;
@@ -1742,12 +1746,18 @@ static void lnv_uisem_push_structure_(LnvUi *ui, LnvNode around)
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent)
 {
     const LnvUiNode_ *n = lnv_uisem_has_observer_(ui) ? lnv_ui_get_node_(ui, parent) : NULL;
-    LnvNode focused = {0u};
     if (n == NULL) return;
-    /* Where everything is hidden, a screen reader notices nothing of it but for what the focused node has in itself. The root of a
-     * window has popups as well. */
-    if ((n->flags & LNV_UISEM_WINDOW_ROOT_) == 0u && lnv_uisem_hidden_by_(ui, n, &focused) != NULL && focused.id != parent.id) return;
+    /* Inside accessibleHidden=subtree even the focused node exposes only itself and no real children, so real-tree
+     * child changes under it do not change the semantic tree (KI-1259). Window roots still expose popups. */
+    if ((n->flags & LNV_UISEM_WINDOW_ROOT_) == 0u && lnv_uisem_hidden_by_(ui, n, NULL) != NULL) return;
     lnv_uisem_push_structure_(ui, parent);
+}
+
+void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_uisem_has_observer_(ui) ? lnv_ui_get_node_(ui, node) : NULL;
+    if (n == NULL || !lnv_uisem_is_there_(ui, n)) return;
+    lnv_uisem_push_structure_(ui, node);
 }
 
 /* Whose child `n` is for a screen reader; the content of a popup is that of the window. Id 0: `n` is NULL or has none. */
@@ -1834,7 +1844,7 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && old_parent.id != 0u) {
         vp = lnv_ui_node_viewport_(ui, old_parent);
     }
-    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u && lnv_uisem_is_there_(ui, n)) {
         if (old_parent.id != 0u) {
             sem_parent = lnv_uisem_nearest_nontransparent_(ui, old_parent);
         } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
