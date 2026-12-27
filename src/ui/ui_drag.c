@@ -455,7 +455,8 @@ static bool lnv_uidrag_moved_(LnvUi *ui, LnvUiDrag_ *d)
     }
     d->pos = d->at;
     d->mods = d->keys;
-    if (d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u && lnv_uidrag_now_(ui) >= d->out_again_ns) {
+    if (d->head.has_pointer && d->has_host && !d->no_out && (d->flags & LNV_UI_DRAG_STAY_INSIDE) == 0u &&
+        lnv_uidrag_now_(ui) >= d->out_again_ns) {
         d->stage = d->inside && !d->under ? LNV_UIDRAG_INSIDE_ : LNV_UIDRAG_WANT_OUT_;
     }
     return true;
@@ -618,7 +619,10 @@ static void lnv_uidrag_step_(LnvUi *ui)
     if (d->head.has_pointer && !lnv_ui_viewport_exists_(ui, d->viewport)) lnv_uidrag_cancel_(ui, d, false);
     /* They may be there again, or a tree, which looks only when it is asked, does not know yet that they have gone. */
     if (d->rows_lost || (d->own != NULL && d->own->tree != NULL)) lnv_uidrag_take_in_(ui, NULL);
-    if (d->rows_lost) lnv_uidrag_cancel_(ui, d, true);
+    if (d->rows_lost || (d->own != NULL && !d->head.has_pointer && d->stage != LNV_UIDRAG_OUTSIDE_ &&
+                         d->stage != LNV_UIDRAG_WANT_OUT_ && d->stage != LNV_UIDRAG_DROPPING_)) {
+        lnv_uidrag_cancel_(ui, d, true);
+    }
     if (d->out_again_ns != 0 && lnv_uidrag_now_(ui) >= d->out_again_ns) {
         d->out_again_ns = 0;
         (void)lnv_uidrag_moved_(ui, d); /* if the pointer is still outside */
@@ -714,7 +718,11 @@ static bool lnv_uidrag_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
 {
     const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     size_t i;
-    if ((d->own != NULL && d->rows_lost) || d->owed != NULL) return true;
+    if ((d->own != NULL && (d->rows_lost || (!d->head.has_pointer && d->stage != LNV_UIDRAG_OUTSIDE_ &&
+                                             d->stage != LNV_UIDRAG_WANT_OUT_ && d->stage != LNV_UIDRAG_DROPPING_))) ||
+        d->owed != NULL) {
+        return true;
+    }
     if (d->out_again_ns != 0 && d->out_again_ns < *io_deadline_ns) *io_deadline_ns = d->out_again_ns;
     if (!d->over) return false;
     if (d->look_again || d->scrolling || lnv_uidrag_is_gone_(ui, d)) return true;
