@@ -115,9 +115,9 @@ static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_part_(const LnvUi *ui, const LnvUi
     if (cls != NULL && cls->resolved_cb.touch_drag != NULL) {
         LnvWidgetSelf self;
         lnv_ui_self_(ui, n, cls, LNV_UI_CB_(touch_drag), &self);
-        ui->self_mut->callback_depth += LNV_UI_ASKING_; /* `n` and those around it stay */
+        lnv_ui_begin_read_only_(ui->self_mut);
         out->axes = cls->resolved_cb.touch_drag(&self, at) & (LNV_UITOUCH_X_ | LNV_UITOUCH_Y_);
-        ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+        lnv_ui_end_read_only_(ui->self_mut);
         if (out->axes != 0u) return true;
     }
     if (cls != NULL && cls->touch_part != NULL) {
@@ -217,6 +217,7 @@ static void lnv_uitouch_take_aim_(LnvUi *ui, const LnvUiNode_ *n, LnvRect rect, 
 /* In the order in which nodes are drawn, so that of two at the same distance the upper one stays. */
 static void lnv_uitouch_look_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, LnvUiTouchAim_ *aim)
 {
+    const LnvNode nh = n->self_handle;
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
     LnvUiTouchPart_ part;
@@ -238,8 +239,14 @@ static void lnv_uitouch_look_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt,
     }
     if (((n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || (hooks != NULL && hooks->clips_children)) && !in_box) return;
     if (lnv_uitouch_part_(ui, n, at, &part) && part.rect.w > 0.0f && part.rect.h > 0.0f) {
+        n = lnv_ui_get_node_(ui, nh);
+        if (n == NULL) return;
         lnv_uitouch_take_aim_(ui, n, part.rect, at, aim);
     }
+    n = lnv_ui_get_node_(ui, nh);
+    if (n == NULL) return;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    hooks = cls != NULL ? cls->hooks : NULL;
     if (hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, n, &area) &&
         !(at.x >= area.x && at.y >= area.y && at.x < area.x + area.w && at.y < area.y + area.h)) {
         return;
@@ -275,10 +282,12 @@ static LnvNode lnv_uitouch_aim_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, 
     if (top->self_handle.id == ui->root.id) aim.pan = ui->ime_pan_y;
     pt.y -= aim.pan;
     for (guard = 0u; n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u; n = lnv_ui_get_node_(ui, n->parent)) {
+        const LnvNode nh = n->self_handle;
         local = lnv_uiev_vp_to_local_(ui, n, pt);
-        if (n->self_handle.id == hit.id && lnv_uisb_hit_(ui, n, local)) return hit;
+        if (nh.id == hit.id && lnv_uisb_hit_(ui, n, local)) return hit;
         if (lnv_uitouch_part_(ui, n, local, &part) && lnv_uitouch_dist_(part.rect, local) == 0.0f) return hit;
-        if (n == top) break;
+        n = lnv_ui_get_node_(ui, nh);
+        if (n == NULL || n == top) break;
     }
     aim.viewport = viewport;
     aim.from = *io_pt;
@@ -286,6 +295,7 @@ static LnvNode lnv_uitouch_aim_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, 
     ui->callback_depth++; /* hit_test of a widget is code of the application: the nodes stay */
     lnv_uitouch_look_(ui, top, pt, &aim);
     ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
     if (aim.hit.id == 0u || aim.blocked) return hit;
     *io_pt = aim.at;
     return aim.hit;
@@ -542,6 +552,7 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
     if (lnv_uiev_is_ancestor_ext_(ui, ui->root, tr->touch.hit)) down.y -= ui->ime_pan_y; /* the keyboard has moved the tree */
     n = lnv_ui_get_node_(ui, tr->touch.hit);
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvNode nh = n->self_handle;
         const LnvUiClassHooks_ *hooks = lnv_uitouch_scrolls_(ui, n);
         const LnvVec2 local = lnv_uiev_vp_to_local_(ui, n, down);
         LnvUiTouchPart_ part;
@@ -551,6 +562,9 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
             none.by = LNV_UITOUCH_BY_WIDGET_; /* it follows the finger, if nothing else does */
             if ((part.axes & (1u << axis)) != 0u) return none;
         }
+        n = lnv_ui_get_node_(ui, nh);
+        if (n == NULL) break;
+        hooks = lnv_uitouch_scrolls_(ui, n);
         if (hooks != NULL) {
             LnvUiScrollRange_ range;
             const LnvVec2 over = lnv_uiscroll_over_(ui, n->self_handle);
@@ -603,6 +617,9 @@ static void lnv_uitouch_decide_(LnvUi *ui, LnvUiPointerTrack_ *tr, const LnvEven
     LnvVec2 from;
     bool kept;
     uint32_t i;
+
+    tr = lnv_uitouch_find_(ui, viewport, id);
+    if (tr == NULL || !tr->pressed) return;
 
     if (to.pan.id == 0u && to.by == LNV_UITOUCH_BY_WIDGET_) {
         if (!lnv_uitouch_tell_(ui, tr)) return;

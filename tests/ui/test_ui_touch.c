@@ -3858,6 +3858,70 @@ static void test_touch_event_names(void)
     tt_close_();
 }
 
+/* KI-1269: touch_drag is read-only; mutations inside it must be refused with LNV_ERR_PRECONDITION
+ * and must not destroy the widget or corrupt inactive pointer slots. */
+static struct {
+    uint32_t calls;
+    uint32_t fini_calls;
+    LnvResult set_res;
+    LnvResult detach_res;
+    bool destroy_on_second;
+} g_tt_ro_drag_;
+
+static uint32_t tt_ro_touch_drag_(const LnvWidgetSelf *self, LnvVec2 at)
+{
+    LNV_UNUSED(at);
+    g_tt_ro_drag_.calls++;
+    g_tt_ro_drag_.set_res = lnv_node_set_float(self->ui, self->node, LNV_PROP_OPACITY, 0.5f);
+    if (g_tt_ro_drag_.destroy_on_second && g_tt_ro_drag_.calls >= 2u) {
+        g_tt_ro_drag_.detach_res = lnv_node_detach(self->ui, self->node);
+        lnv_node_destroy(self->ui, self->node);
+    }
+    return 0u;
+}
+
+static void tt_ro_touch_fini_(const LnvWidgetSelf *self)
+{
+    LNV_UNUSED(self);
+    g_tt_ro_drag_.fini_calls++;
+}
+
+static void test_touch_drag_read_only(void)
+{
+    LnvWidgetClassDesc desc = lnv_widget_class_desc_default();
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassId id = 0u;
+    LnvNode box;
+    uint32_t i;
+
+    LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+    memset(&g_tt_ro_drag_, 0, sizeof(g_tt_ro_drag_));
+    g_tt_ro_drag_.destroy_on_second = true;
+    cb.touch_drag = tt_ro_touch_drag_;
+    cb.fini = tt_ro_touch_fini_;
+    desc.name = "RoTouchDrag";
+    desc.callbacks = &cb;
+    LNV_REQUIRE(lnv_ui_register_widget(tt_.ui, &desc, &id) == LNV_OK);
+    box = tt_node_(id, lnv_ui_root(tt_.ui), 200.0f, 200.0f);
+    tt_frame_(0);
+
+    tt_do_(TT_DOWN, 1u, 100.0f, 100.0f, 10 * TT_MS);
+    tt_do_(TT_MOVE, 1u, 100.0f, 130.0f, 10 * TT_MS);
+    tt_do_(TT_UP, 1u, 100.0f, 130.0f, 10 * TT_MS);
+
+    LNV_CHECK(g_tt_ro_drag_.calls >= 2u);
+    LNV_CHECK_EQ_INT(g_tt_ro_drag_.set_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(g_tt_ro_drag_.detach_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(g_tt_ro_drag_.fini_calls, 0u);
+    LNV_CHECK(lnv_ui_get_node_(tt_.ui, box) != NULL);
+    LNV_CHECK_NEAR(lnv_node_get_float(tt_.ui, box, LNV_PROP_OPACITY), 1.0f, 1e-4f);
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        LNV_CHECK(tt_.ui->pointers[i].active || !tt_.ui->pointers[i].dragging);
+    }
+
+    tt_close_();
+}
+
 LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.drag_scrolls", test_touch_drag_scrolls},
     {"ui.touch.tap_is_a_click", test_touch_tap_is_a_click},
@@ -3917,5 +3981,6 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.more_axes", test_touch_more_axes},
     {"ui.touch.no_swipe_no_click", test_touch_no_swipe_no_click},
     {"ui.touch.event_names", test_touch_event_names},
+    {"ui.touch.touch_drag_read_only", test_touch_drag_read_only},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);
