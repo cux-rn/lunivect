@@ -2171,6 +2171,13 @@ static bool mp_feed_error_locked_(LnvMediaPlayer *p, MpLine_ *l, MpItem_ *it, Ln
     } else {
         it->error = r; /* when it is heard */
         it->eof = true;
+        /* Nothing more will enter this stream; mark EOS now so DSP/resampler tails flush past the seam (KI-1243). */
+        if (l->stream.id != 0u && !l->eos && !mp_audio_is_silent_locked_(p)) {
+            (void)lnv_audio_stream_mark_eos(p->audio_output, l->stream);
+            l->eos = true;
+        }
+        l->end_ns = mp_line_frame_to_ns_(l, it->frame_pos - it->start_frame);
+        l->phase = MP_AUDIO_DRAINING;
     }
     return true;
 }

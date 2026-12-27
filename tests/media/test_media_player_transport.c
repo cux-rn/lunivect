@@ -9044,6 +9044,75 @@ static void test_random_operations(void)
     LNV_CHECK(seams >= 6u && fades >= 4u && checked > 48000u * 10u); /* else it tests little */
 }
 
+/* A queued item that fails after writing partial frames must mark its stream EOS so Stretch/resampler
+ * tails flush and the error is reported on time, and replacing it before the seam must still work (KI-1243). */
+static void test_queue_next_error_with_dsp_flushes(void)
+{
+    static TqRig_ q;
+    int k;
+    for (k = 0; k < 4; ++k) {
+        const int failed = lnv_test_current_failed();
+        const bool other_line = (k == 1 || k == 2);
+        const bool replace = (k == 2 || k == 3);
+        TpDesc_ d = {0};
+        LnvMediaPlayerItemDesc id;
+        int t;
+
+        d.frames = k == 2 ? 96000u : 48000u;
+        d.flags = LNV_MEDIA_PLAYER_MANUAL;
+        LNV_REQUIRE(tq_open_(&q, &d));
+        tq_add_(&q, 1u, 48000u, 48000u, false);
+        if (replace) tq_add_(&q, 2u, 48000u, 24000u, false);
+        LNV_CHECK_OK(lnv_media_player_set_rate(q.g.player, 1.5f));
+        id = tq_desc_(1u, 0, 0);
+        if (other_line) {
+            id.overlap_ns = TP_MS(k == 2 ? 200 : 300);
+            id.curve = LNV_AUDIO_FADE_LINEAR;
+        }
+        LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.src[1], &id));
+        LNV_CHECK_OK(lnv_media_player_step_manual(q.g.player, 0u, UINT32_MAX));
+        LNV_CHECK(lnv_atomic_load_u32(&q.mem[1].reached, LNV_ORDER_ACQUIRE) >= 44u + 2048u * 4u);
+
+        /* Pre-decoded 2048 frames succeed; the very next read fails so partial frames sit in the stream. */
+        q.mem[1].fail_in = 1u;
+        q.mem[1].breaks = true;
+        LNV_CHECK_OK(lnv_media_player_play(q.g.player));
+
+        if (!replace) {
+            for (t = 0; t < 2000 && tp_pos_(&q.g).state == LNV_MEDIA_PLAYER_PLAYING; t += 10) tq_render_(&q, 480u);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ERROR);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 1);
+            LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 1u) != NULL);
+        } else {
+            for (t = 0; t < 2000 && lnv_atomic_load_u32(&q.mem[1].failed, LNV_ORDER_ACQUIRE) == 0u; t += 10) {
+                tq_render_(&q, 480u);
+            }
+            LNV_CHECK(lnv_atomic_load_u32(&q.mem[1].failed, LNV_ORDER_ACQUIRE) != 0u);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_PLAYING);
+            LNV_CHECK_EQ_U64(tp_pos_(&q.g).item_id, 0u);
+            if (k == 3) {
+                /* On the same line, trigger audio_restart so the errored EOS line is discarded and replaced. */
+                LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, TP_MS(100), TP_MS(950)));
+            }
+            LNV_CHECK_OK(lnv_media_player_clear_next(q.g.player));
+            id = tq_desc_(2u, 0, 0);
+            if (other_line) {
+                id.overlap_ns = TP_MS(200);
+                id.curve = LNV_AUDIO_FADE_LINEAR;
+            }
+            LNV_CHECK_OK(lnv_media_player_queue_next(q.g.player, q.src[2], &id));
+            if (k == 3) LNV_CHECK_OK(lnv_media_player_set_loop_range(q.g.player, 0, 0));
+            for (t = 0; t < 2500 && q.g.ev[LNV_MEDIA_EVENT_ENDED] == 0u; t += 10) tq_render_(&q, 480u);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ERROR], 0);
+            LNV_CHECK_EQ_INT(q.g.ev[LNV_MEDIA_EVENT_ENDED], 1);
+            LNV_CHECK(tq_event_(&q, LNV_MEDIA_EVENT_ITEM_STARTED, 2u) != NULL);
+            LNV_CHECK_EQ_INT(tp_pos_(&q.g).state, LNV_MEDIA_PLAYER_ENDED);
+        }
+        tq_close_(&q);
+        if (lnv_test_current_failed() != failed) printf("  in case %d\n", k);
+    }
+}
+
 #endif
 
 LNV_TEST_SUITE(media_player_transport) = {
@@ -9220,6 +9289,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.track_selected_again_without_output", test_track_selected_again_without_output},
     {"media.player.queue_a_stream_and_bitperfect_and_back", test_queue_a_stream_and_bitperfect_and_back},
     {"media.player.short_item_that_cannot_loop", test_short_item_that_cannot_loop},
+    {"media.player.queue_next_error_with_dsp_flushes", test_queue_next_error_with_dsp_flushes},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},
