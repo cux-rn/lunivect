@@ -210,7 +210,7 @@
 > 只做各种软件都需要的基础资源、控件和效果；不移植、不重写任何现有软件。
 
 1. 合并已开的 PR，修完第 5 批全仓扫描核实过的问题。
-2. 让应用自己写控件：`RFC-0043`（`T5-UI-11`–`13`），最后再做一次盲测。
+2. 让应用自己写控件：`RFC-0043`（`T5-UI-11`–`14`）已写完并合入；第三次盲测（节点图）正在做，查出的缺口接着补。
 3. 拖放的其余部分（`T5-REF-01`）、文档标签（`T5-WB-06`）、文字和绘图的零散项（`T5-REF-12` 等），然后是最大的一块：Android 和 iOS（`T7-AND-01`、`T7-IOS-01`）。
 4. 统一 1.0 发布（Phase R）。
 
@@ -252,10 +252,10 @@
 | T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | done (CI)（Neon，PR #430，2026-12-23；列表刷新时的操作见 `KI-330`；未在 macOS 与读屏软件上测试） |
 | T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | done (CI)（Neon、Claude，`LnvUndoStack` PR #372；`LnvSettings` PR #422，经 #435 合入，2026-12-23）；`TextField`/`TextArea` 空栈防穿透专项测试 not started |
 | T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
-| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | in progress (Claude, 2026-12-26；第 1 部分 §4、§5、§10.2 写完，审查过，macOS CI 通过，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`；第 2 部分 §6–§8、§10 写完，审查过，没有用真的读屏软件试过，见 `docs/handoff/2026-12-26-T5-UI-11-part-2.md`)（1.0 · 核心 `UI`） |
-| T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | in progress (Claude, 2026-12-26；写完，等审查，见 `docs/handoff/2026-12-26-T5-UI-12-lnvl-widgets.md`)（1.0 · `Layout`） |
-| T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | in progress (Claude, 2026-12-27；指南、例子、宿主、令牌表写完，等审查，见 `docs/handoff/2026-12-27-T5-UI-13-widget-guide.md`；§14.3 的盲测做了：十条要求都做到，查出的缺口在 `T5-UI-14`)（1.0 · 文档） |
-| T5-UI-14 | 第二次盲测查出的缺口（`RFC-0043` §17）：`ScrollArea` 认识等高的行，读屏的行由核心做；说停在哪里、转到第 n 行；整像素的内容框；默认样子；滚动条占多宽；排一段文字；等宽字体的格子；SDK 里的链接 | T5-UI-13 | in progress (Claude, 2026-12-27；写完，等审查，和 `T5-UI-13` 一起审，见 `docs/handoff/2026-12-27-T5-UI-14-rows-and-cells.md`；没有在 macOS、Android、iOS 和真的读屏软件上测过)（1.0 · 核心 `UI`） |
+| T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | done (CI)（Claude，PR #505、#510，2026-12-26；没有用真的读屏软件试过，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`、`docs/handoff/2026-12-26-T5-UI-11-part-2.md`）（1.0 · 核心 `UI`） |
+| T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | done (CI)（Claude，PR #513，2026-12-27，见 `docs/handoff/2026-12-26-T5-UI-12-lnvl-widgets.md`）（1.0 · `Layout`） |
+| T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | done (CI)（Claude，PR #515，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-13-widget-guide.md`；§14.3 的盲测做了：十条要求都做到，查出的缺口在 `T5-UI-14`；换成节点图再测一次，正在做）（1.0 · 文档） |
+| T5-UI-14 | 第二次盲测查出的缺口（`RFC-0043` §17）：`ScrollArea` 认识等高的行，读屏的行由核心做；说停在哪里、转到第 n 行；整像素的内容框；默认样子；滚动条占多宽；排一段文字；等宽字体的格子；SDK 里的链接 | T5-UI-13 | done (CI)（Claude，PR #515，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-14-rows-and-cells.md`；没有在 Android、iOS 和真的读屏软件上测过）（1.0 · 核心 `UI`） |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`TimelineView`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started（不进 1.0，由软件自己写；合入过的构建骨架和 `CodeEditor` 存储核 2026-12-26 删掉，见 `docs/decisions/2026-12-26-remove-bpm-and-code-buffer.md`；API 见 `RFC-0023` Revision 6） |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started（不进 1.0，由软件自己写） |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started（不做） |
