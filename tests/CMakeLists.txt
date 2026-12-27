@@ -1020,6 +1020,7 @@ if(TARGET Lunivect::Layout)
     add_executable(lnv_layout_runtime_tests
         layout/layout_runtime_main.c
         layout/test_layout_runtime.c
+        layout/test_layout_param_binding.c
         layout/test_layout_text.c
         layout/test_layout_widgets.c
         unit/lnv_test_runner.c)

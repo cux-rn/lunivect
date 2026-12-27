@@ -2596,6 +2596,30 @@ static void test_rfc0044_param_binding_and_binary(void)
         lnv_free(al, buf, len, 1u);
         lnvl_sema_doc_destroy(doc);
     }
+    /* Inline style state sub-rules with component params: valid [":hover"] and invalid selector diagnostic. */
+    {
+        static const char k_ok_st[] =
+            "--! lnvl 1\n{ Library;\n"
+            "  { Component; name = \"Sw\"; params = { bg = \"Color\", hbg = \"Color\" };\n"
+            "    { Panel; style = style { background = param \"bg\"; [\":hover\"] = { background = param \"hbg\"; }; }; };\n"
+            "  };\n"
+            "}\n";
+        static const char k_bad_st[] =
+            "--! lnvl 1\n{ Panel; style = style { [\":bogus\"] = { background = \"#112233\"; }; }; }\n";
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(k_ok_st, NULL, &doc, &diags), LNV_OK);
+        LNV_REQUIRE(doc != NULL && doc->style_count >= 1u);
+        LNV_CHECK_EQ_U64(doc->styles[0].rule_count, 2u);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(k_bad_st, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3003"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
 }
 
 LNV_TEST_SUITE(layout_sema) = {

@@ -833,6 +833,13 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
             if (expected_type == LNV_VALUE_BRUSH && v.type == LNV_VALUE_COLOR) {
                 v.type = LNV_VALUE_BRUSH;
                 v.u.brush = lnv_paint_solid(v.u.color);
+            } else if (expected_type == LNV_VALUE_ENUM && v.type == LNV_VALUE_STRING && prop_info != NULL) {
+                uint32_t eidx = 0u;
+                if (v.u.str.ptr == NULL || !lookup_enum_name_(prop_info, v.u.str.ptr, &eidx)) {
+                    return LNV_ERR_NOT_FOUND;
+                }
+                v.type = LNV_VALUE_ENUM;
+                v.u.bits = eidx;
             }
         } else {
             v.type = LNV_VALUE_NONE;
@@ -1184,25 +1191,35 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                 ds->value.type = LNV_VALUE_FLAGS;
                 ds->value.u.bits = bits;
             } else {
-                r = lnv_layout_sema_val_to_ui_ex_(vdoc, sv, (LnvValueType)psym->vtype, NULL, NULL, doc_null_node_(),
-                                                  eff_base, NULL,
-                                                  param_vals, param_raw_doc, param_raw_val_idxs, param_count,
-                                                  stops_pool != NULL ? stops_pool + stop_cursor : NULL,
-                                                  total_stops - stop_cursor,
-                                                  tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
-                                                  total_tracks - track_cursor,
-                                                  NULL, &ds->value);
-                if (r == LNV_ERR_NOT_FOUND || r == LNV_ERR_OVERFLOW) {
-                    lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
-                                  "invalid style value for property '%s' (%d); skipped (RFC-0015 §4.3)",
-                                  pname, (int)r);
-                    r = LNV_OK;
-                    continue;
+                if (sv->kind == LNVL_VALP_PARAM && param_vals != NULL && sv->u.param_slot < param_count &&
+                    param_vals[sv->u.param_slot].type == LNV_VALUE_STRING &&
+                    (LnvValueType)psym->vtype == LNV_VALUE_ENUM) {
+                    uint32_t eidx = 0u;
+                    const char *ename = param_vals[sv->u.param_slot].u.str.ptr;
+                    if (!style_value_name_(vdoc, ui, pname, LNV_VALUE_ENUM, ename, &eidx)) continue;
+                    ds->value.type = LNV_VALUE_ENUM;
+                    ds->value.u.bits = eidx;
+                } else {
+                    r = lnv_layout_sema_val_to_ui_ex_(vdoc, sv, (LnvValueType)psym->vtype, NULL, NULL, doc_null_node_(),
+                                                      eff_base, NULL,
+                                                      param_vals, param_raw_doc, param_raw_val_idxs, param_count,
+                                                      stops_pool != NULL ? stops_pool + stop_cursor : NULL,
+                                                      total_stops - stop_cursor,
+                                                      tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
+                                                      total_tracks - track_cursor,
+                                                      NULL, &ds->value);
+                    if (r == LNV_ERR_NOT_FOUND || r == LNV_ERR_OVERFLOW) {
+                        lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                      "invalid style value for property '%s' (%d); skipped (RFC-0015 §4.3)",
+                                      pname, (int)r);
+                        r = LNV_OK;
+                        continue;
+                    }
+                    if (r != LNV_OK) goto cleanup;
+                    if (ds->value.type == LNV_VALUE_NONE) continue;
+                    if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
+                    if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
                 }
-                if (r != LNV_OK) goto cleanup;
-                if (ds->value.type == LNV_VALUE_NONE) continue;
-                if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
-                if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
             }
 
             /* Apply matching transition (property-specific overrides rule-wide UINT32_MAX). */
