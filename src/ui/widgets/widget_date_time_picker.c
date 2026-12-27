@@ -1004,6 +1004,7 @@ static LnvResult lnv_wdtp_open_(LnvUi *ui, LnvNode node, LnvFocusReason reason)
         lnv_ui_close_popup(ui, st->popup);
         return r;
     }
+    if (!st->is_open) return LNV_OK; /* a bound model closed the popup immediately */
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), 0u, LNV_SEM_STATE_EXPANDED);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     (void)lnv_node_focus(ui, st->calendar, reason);

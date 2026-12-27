@@ -1477,6 +1477,56 @@ static void test_font_oom_retry(void)
     }
 }
 
+typedef struct FpExpSpy_ {
+    uint32_t expanded_added;
+    bool last_expanded;
+} FpExpSpy_;
+
+static void fp_watch_expanded_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    FpExpSpy_ *s = (FpExpSpy_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind != LNV_SEM_EVENT_STATE_CHANGED) continue;
+        if ((events[i].new_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->expanded_added++;
+            s->last_expanded = true;
+        } else if ((events[i].old_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->last_expanded = false;
+        }
+    }
+}
+
+/* KI-1299: model denying open=true on FontPicker must not notify EXPANDED on its ComboBox. */
+static void test_font_open_denied_by_model(void)
+{
+    FpUi f;
+    PkAnswer open;
+    FpExpSpy_ spy;
+    LnvValue no = lnv_value_bool(false);
+    memset(&spy, 0, sizeof(spy));
+    if (!fp_open(&f, false)) return;
+    pk_bind_answer(&f.ui, &open, LNV_PROP_OPEN);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_ENABLED, false));
+    pk_step(&f.ui);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui.ui, fp_watch_expanded_, &spy));
+
+    lnv_context_clear_error(f.ui.ctx);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui.ui, f.ui.node, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_node_focus(f.ui.ui, f.ui.node, LNV_FOCUS_TAB));
+    open.answer = &no;
+    pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
+    LNV_CHECK(!fp_is_open(&f));
+    LNV_CHECK_EQ_INT(f.ui.ui->popups.count, 0u);
+    LNV_CHECK_EQ_INT(spy.expanded_added, 0u);
+    LNV_CHECK(!spy.last_expanded);
+    LNV_CHECK_EQ_INT(lnv_context_last_error(f.ui.ctx)[0], '\0');
+
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui.ui, NULL, NULL));
+    fp_close(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.list_and_filter", test_font_list_and_filter},
     {"ui.widgets.font.language", test_font_language},
@@ -1501,5 +1551,6 @@ LNV_TEST_SUITE(ui_widgets_font) = {
     {"ui.widgets.font.drawn_without_memory", test_font_drawn_without_memory},
     {"ui.widgets.font.destroyed_in_a_handler", test_font_destroyed_in_a_handler},
     {"ui.widgets.font.oom_retry", test_font_oom_retry},
+    {"ui.widgets.font.open_denied_by_model", test_font_open_denied_by_model},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_font);

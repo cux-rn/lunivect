@@ -20253,6 +20253,122 @@ static void test_pro_combo_box_unsubscribe_reentry_source_swap(void)
     }
 }
 
+typedef struct CbDenyOpenModel_ {
+    LnvModel base;
+    LnvUi *ui;
+    LnvNode cb;
+    bool open;
+    bool deny;
+} CbDenyOpenModel_;
+
+static LnvResult cb_deny_open_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    const CbDenyOpenModel_ *dm = (const CbDenyOpenModel_ *)m;
+    LNV_UNUSED(path);
+    *out = lnv_value_bool(dm->open);
+    return LNV_OK;
+}
+
+static LnvResult cb_deny_open_set_(LnvModel *m, const char *path, const LnvValue *val)
+{
+    CbDenyOpenModel_ *dm = (CbDenyOpenModel_ *)m;
+    LNV_UNUSED(path);
+    dm->open = val->u.b;
+    if (dm->deny && dm->open) {
+        dm->deny = false;
+        LNV_CHECK_OK(lnv_node_set_bool(dm->ui, dm->cb, LNV_PROP_OPEN, false));
+    }
+    return LNV_OK;
+}
+
+static LnvResult cb_deny_open_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(path);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *tok = 1u;
+    return LNV_OK;
+}
+
+static void cb_deny_open_unsub_(LnvModel *m, uint64_t tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(tok);
+}
+
+static const LnvModelVtbl k_cb_deny_open_vtbl_ = {
+    (uint32_t)sizeof(LnvModelVtbl),
+    cb_deny_open_get_, cb_deny_open_set_, cb_deny_open_sub_, cb_deny_open_unsub_
+};
+
+typedef struct CbExpSpy_ {
+    uint32_t expanded_added;
+    bool last_expanded;
+} CbExpSpy_;
+
+static void cb_watch_expanded_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    CbExpSpy_ *s = (CbExpSpy_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind != LNV_SEM_EVENT_STATE_CHANGED) continue;
+        if ((events[i].new_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->expanded_added++;
+            s->last_expanded = true;
+        } else if ((events[i].old_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->last_expanded = false;
+        }
+    }
+}
+
+/* KI-1299: standalone ComboBox with two-way open binding denying open=true must not emit EXPANDED. */
+static void test_pro_combo_box_open_denied_by_model(void)
+{
+    static const char *const k_items[] = {"One", "Two"};
+    ProFx_ f;
+    LnvNode cb = {0u};
+    CbDenyOpenModel_ dm;
+    CbExpSpy_ spy;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvValue v;
+    memset(&dm, 0, sizeof(dm));
+    memset(&spy, 0, sizeof(spy));
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_items, 2u));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+    pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+    dm.base.vtbl = &k_cb_deny_open_vtbl_;
+    dm.ui = f.ui;
+    dm.cb = cb;
+    bd.model = &dm.base;
+    bd.path = "open";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(f.ui, cb, LNV_PROP_OPEN, &bd, NULL));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_ENABLED, false));
+    pro_step_frame_(f.ui, 300.0f, 200.0f, 1500000LL);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, cb_watch_expanded_, &spy));
+
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_TAB));
+    dm.deny = true;
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    pro_step_frame_(f.ui, 300.0f, 200.0f, 2000000LL);
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_OPEN, &v));
+    LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+    LNV_CHECK_EQ_INT(f.ui->popups.count, 0u);
+    LNV_CHECK_EQ_INT(spy.expanded_added, 0u);
+    LNV_CHECK(!spy.last_expanded);
+
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -20418,5 +20534,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_selected_index_cb_mutates", test_pro_combo_box_selected_index_cb_mutates},
     {"ui.pro.combo_box_readonly_to_editable_text", test_pro_combo_box_readonly_to_editable_text},
     {"ui.pro.combo_box_unsubscribe_reentry_source_swap", test_pro_combo_box_unsubscribe_reentry_source_swap},
+    {"ui.pro.combo_box_open_denied_by_model", test_pro_combo_box_open_denied_by_model},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

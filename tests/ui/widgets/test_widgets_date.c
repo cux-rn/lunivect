@@ -2098,7 +2098,7 @@ typedef struct DwAnswer {
     LnvModel model;
     DwUi *f;
     char at[32];
-    bool open, keep_open, correct;
+    bool open, keep_open, deny_open, correct;
     int leave;   /* 1: close the popup, 2: take the focus, 3: destroy the control */
 } DwAnswer;
 
@@ -2117,6 +2117,9 @@ static LnvResult dw_answer_set(LnvModel *model, const char *path, const LnvValue
         if (a->keep_open && !a->open) {
             a->keep_open = false;
             LNV_CHECK_OK(lnv_node_set_bool(a->f->ui, a->f->node, LNV_PROP_OPEN, true));
+        } else if (a->deny_open && a->open) {
+            a->deny_open = false;
+            LNV_CHECK_OK(lnv_node_set_bool(a->f->ui, a->f->node, LNV_PROP_OPEN, false));
         }
         return LNV_OK;
     }
@@ -3195,6 +3198,65 @@ static void test_picker_two_digit_year(void)
     }
 }
 
+typedef struct DwExpSpy_ {
+    uint32_t expanded_added;
+    bool last_expanded;
+} DwExpSpy_;
+
+static void dw_watch_expanded_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    DwExpSpy_ *s = (DwExpSpy_ *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind != LNV_SEM_EVENT_STATE_CHANGED) continue;
+        if ((events[i].new_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->expanded_added++;
+            s->last_expanded = true;
+        } else if ((events[i].old_states & LNV_SEM_STATE_EXPANDED) != 0u) {
+            s->last_expanded = false;
+        }
+    }
+}
+
+/* KI-1299: model denying open=true must not notify EXPANDED or try to focus closed popup. */
+static void test_picker_open_denied_by_model(void)
+{
+    DwUi f;
+    DwAnswer a;
+    DwExpSpy_ spy;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    memset(&a, 0, sizeof(a));
+    memset(&spy, 0, sizeof(spy));
+    a.model.vtbl = &dw_answer_vtbl;
+    a.f = &f;
+    (void)snprintf(a.at, sizeof(a.at), "2026-12-25");
+    if (!dw_open_picker(&f, &dw_german, DW_D, "2026-12-25")) return;
+    bd.model = &a.model;
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "open";
+    LNV_CHECK_OK(lnv_node_bind(f.ui, f.node, LNV_PROP_OPEN, &bd, NULL));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, dw_watch_expanded_, &spy));
+
+    lnv_context_clear_error(f.ctx);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, false));
+    dw_step(&f, LNV_NS_PER_MS);
+    memset(&spy, 0, sizeof(spy));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.node, LNV_PROP_ENABLED, true));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.node, LNV_FOCUS_TAB));
+    a.deny_open = true;
+    dw_key(&f, LNV_KEY_DOWN, LNV_MOD_ALT);
+    DW_CHECK_BOX("2026-12-25", false, 0u, 0u);
+    LNV_CHECK_EQ_INT(f.ui->popups.count, 0u);
+    LNV_CHECK_EQ_U64(f.ui->focused_node.id, f.node.id);
+    LNV_CHECK_EQ_INT(spy.expanded_added, 0u);
+    LNV_CHECK(!spy.last_expanded);
+    LNV_CHECK_EQ_INT(lnv_context_last_error(f.ctx)[0], '\0');
+
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
+    dw_close(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3249,5 +3311,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_popup_time_name", test_picker_popup_time_name},
     {"ui.widgets.date.picker_destroyed_while_typing", test_picker_destroyed_while_typing},
     {"ui.widgets.date.picker_two_digit_year", test_picker_two_digit_year},
+    {"ui.widgets.date.picker_open_denied_by_model", test_picker_open_denied_by_model},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);

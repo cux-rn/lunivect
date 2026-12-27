@@ -1645,8 +1645,11 @@ static void lnv_wcb_sync_open_prop_(LnvUi *ui, LnvNode node, LnvUiComboBoxState_
     st->is_open = open;
     if (!open) lnv_ui_late_forget_(ui, &st->popup_width_late);
     (void)lnv_wcb_own_set_bool_(ui, node, st, LNV_PROP_OPEN, open);
-    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
-    if (st->extra != NULL) st->extra->open_changed(st->extra->user, ui, open);
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK || st->is_open != open) return;
+    if (st->extra != NULL) {
+        st->extra->open_changed(st->extra->user, ui, open);
+        if (lnv_wcb_resolve_(ui, node, &st, NULL) != LNV_OK || st->is_open != open) return;
+    }
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node),
                             open ? 0u : LNV_SEM_STATE_EXPANDED,
                             open ? LNV_SEM_STATE_EXPANDED : 0u);
@@ -2047,7 +2050,7 @@ static LnvResult lnv_wcb_open_popup_internal_(LnvUi *ui, LnvNode node, LnvUiComb
     r = lnv_ui_open_popup(ui, &pd);
     if (r != LNV_OK) return r;
     lnv_wcb_sync_open_prop_(ui, node, st, true);
-    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK) {
+    if (lnv_wcb_resolve_(ui, node, &st, NULL) == LNV_OK && st->is_open) {
         lnv_wcb_refresh_row_styles_(ui, node, st);
     }
     return LNV_OK;
