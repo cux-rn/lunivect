@@ -80,7 +80,8 @@ typedef struct LnvFswReads_ {
 /* Switches for the tests, set between create and the first add. All zero in normal use. */
 typedef struct LnvFswTestHooks_ {
     bool no_read_dir_ex;        /* Windows: behave as if ReadDirectoryChangesExW were missing */
-    bool fail_post;             /* Windows: PostQueuedCompletionStatus fails (not for add) */
+    LnvAtomicU32 fail_post;     /* Windows: PostQueuedCompletionStatus fails this many times (not for add) */
+    LnvAtomicU32 *iocp_errors;  /* Windows: incremented if GetQueuedCompletionStatus fails (not timeout) */
     LnvAtomicU32 next_completion;  /* Windows: pretend this error for the next completion; UINT32_MAX = no bytes */
     LnvAtomicU32 watch_quota;   /* Linux: number of directories that can still be watched + 1; 0 = no limit */
     LnvAtomicU32 watch_errno;   /* Linux: watching the next directory fails with this */

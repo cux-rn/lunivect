@@ -2985,16 +2985,19 @@ static void test_win32_post_fails(void)
     int with_root;
     for (with_root = 0; with_root < 3; ++with_root) {
         TfswEnv_ e;
+        LnvAtomicU32 iocp_errors = {0u};
         if (!tfsw_open_(&e, 0u, 1)) return;
+        e.w->test.iocp_errors = &iocp_errors;
         LNV_CHECK(tfsw_start_(&e, 0));
         LNV_CHECK(tfsw_flush_(&e, 0));
-        e.w->test.fail_post = true;
+        lnv_atomic_store_u32(&e.w->test.fail_post, 5u, LNV_ORDER_RELEASE);
         if (with_root == 0) lnv_fs_watch_remove(e.w, e.r[0].id);
         if (with_root == 1) {
             LNV_CHECK(tfsw_remove_(e.r[0].root));
             LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
         }
         tfsw_close_(&e);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&iocp_errors, LNV_ORDER_RELAXED), 0u);
     }
 }
 
@@ -3017,7 +3020,7 @@ static void test_win32_post_fails_while_busy(void)
     LNV_CHECK(tfsw_hold_(&e));
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "f", ""));
     lnv_sleep_ns(50 * LNV_NS_PER_MS);                    /* the read ends */
-    e.w->test.fail_post = true;
+    lnv_atomic_store_u32(&e.w->test.fail_post, 5u, LNV_ORDER_RELEASE);
     LNV_CHECK_OK(lnv_thread_create(NULL, tfsw_destroy_, &e, "fsw-destroy", &th));
     lnv_sleep_ns(100 * LNV_NS_PER_MS);                   /* destroy() waits for the worker */
     tfsw_release_(&e);
@@ -3029,6 +3032,51 @@ static void test_win32_post_fails_while_busy(void)
         lnv_sleep_ns(LNV_NS_PER_MS);
     }
     lnv_thread_join(th);
+    e.w = NULL;
+    tfsw_close_(&e);
+}
+
+/* Destroying while the worker is in wake_fn with no in-flight I/O and PostQueuedCompletionStatus failing
+ * must never close st->iocp before the worker joins (KI-1285). */
+static void test_win32_post_fails_in_wake(void)
+{
+    static TfswEnv_ e;
+    LnvAtomicU32 iocp_errors = {0u};
+    LnvThread *th = NULL;
+    const int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    e.w->test.iocp_errors = &iocp_errors;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    while (!tfsw_pump_(&e, 256u)) lnv_sleep_ns(LNV_NS_PER_MS);
+    /* Deleting the root ends in-flight I/O and triggers wake_fn right before GetQueuedCompletionStatus. */
+    lnv_atomic_store_u32(&e.hold, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK(tfsw_remove_(e.r[0].root));
+    while (lnv_atomic_load_u32(&e.held, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_test_fail(__FILE__, __LINE__, "worker never entered wake_fn");
+            tfsw_release_(&e);
+            tfsw_close_(&e);
+            return;
+        }
+        lnv_sleep_ns(LNV_NS_PER_MS / 2);
+    }
+    lnv_atomic_store_u32(&e.w->test.fail_post, 5u, LNV_ORDER_RELEASE);
+    LNV_CHECK_OK(lnv_thread_create(NULL, tfsw_destroy_, &e, "fsw-destroy", &th));
+    while (lnv_atomic_load_u32(&e.w->test.fail_post, LNV_ORDER_ACQUIRE) > 0u && lnv_time_now_ns() < end) {
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    lnv_sleep_ns(20 * LNV_NS_PER_MS);
+    tfsw_release_(&e);
+    while (lnv_atomic_load_u32(&e.list_go, LNV_ORDER_ACQUIRE) == 0u) {
+        if (lnv_time_now_ns() >= end) {
+            lnv_test_fail(__FILE__, __LINE__, "destroy() does not come to an end");
+            return;
+        }
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&iocp_errors, LNV_ORDER_RELAXED), 0u);
     e.w = NULL;
     tfsw_close_(&e);
 }
@@ -3326,6 +3374,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_lost_events", test_win32_lost_events},
     {"platform.fswatch.win32_post_fails", test_win32_post_fails},
     {"platform.fswatch.win32_post_fails_while_busy", test_win32_post_fails_while_busy},
+    {"platform.fswatch.win32_post_fails_in_wake", test_win32_post_fails_in_wake},
     {"platform.fswatch.win32_records", test_win32_records},
     {"platform.fswatch.win32_events_older_than_listing", test_win32_events_older_than_listing},
     {"platform.fswatch.win32_directory_in_use", test_win32_directory_in_use},

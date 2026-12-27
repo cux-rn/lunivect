@@ -921,10 +921,13 @@ static void lnv_fsw_win_worker_(void *user)
         if (!ok) err = GetLastError();
         (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
         if (!ok && ov == NULL) {
-            /* Nothing there; or destroy() closed the port because it could not post to it. */
+            /* Nothing there, or a transient completion port wait error. */
             if (err == WAIT_TIMEOUT) {
                 if (quiet < LNV_FSW_WIN_QUIET_) quiet++;
             } else {
+                if (w->test.iocp_errors != NULL) {
+                    (void)lnv_atomic_fetch_add_u32(w->test.iocp_errors, 1u, LNV_ORDER_RELAXED);
+                }
                 lnv_sleep_ns(LNV_NS_PER_MS);
             }
             continue;
@@ -958,7 +961,13 @@ static void lnv_fsw_win_free_root_(LnvFsWatch *w, LnvFswWinRoot_ *r)
 
 static bool lnv_fsw_win_post_wake_(LnvFsWatch *w, const LnvFswWinState_ *st)
 {
-    return !w->test.fail_post && PostQueuedCompletionStatus(st->iocp, 0u, LNV_FSW_WIN_KEY_WAKE_, NULL) != FALSE;
+    uint32_t rem = lnv_atomic_load_u32(&w->test.fail_post, LNV_ORDER_RELAXED);
+    while (rem > 0u) {
+        if (lnv_atomic_cas_u32(&w->test.fail_post, &rem, rem - 1u, LNV_ORDER_RELAXED)) {
+            return false;
+        }
+    }
+    return PostQueuedCompletionStatus(st->iocp, 0u, LNV_FSW_WIN_KEY_WAKE_, NULL) != FALSE;
 }
 
 bool lnv_fsw_be_supported_(void)
@@ -994,23 +1003,20 @@ void lnv_fsw_be_destroy_(LnvFsWatch *w)
     if (st == NULL) return;
 
     if (st->thread_started) {
-        if (!lnv_fsw_win_post_wake_(w, st)) {
-            /* No memory for a message. A read that ends wakes the worker as well, and so does the end of the port. */
-            const LnvFswWinRoot_ *r;
-            bool in_flight = false;
-            lnv_mutex_lock(&w->mu);
-            for (r = st->roots; r != NULL; r = r->next) {
-                if (!r->io_in_flight) continue;
-                /* CancelIoEx fails if the read has ended: then its message waits in the port, and closing that would
-                 * lose it. The worker waits for the end of every read. */
-                in_flight = true;
-                (void)CancelIoEx(r->dir, NULL);
+        bool cancelled = false;
+        /* Never close st->iocp while the worker can still read it or pass it to
+         * GetQueuedCompletionStatus: cancel any in-flight reads and retry posting every 1 ms. */
+        while (!lnv_fsw_win_post_wake_(w, st)) {
+            if (!cancelled) {
+                const LnvFswWinRoot_ *r;
+                cancelled = true;
+                lnv_mutex_lock(&w->mu);
+                for (r = st->roots; r != NULL; r = r->next) {
+                    if (r->io_in_flight) (void)CancelIoEx(r->dir, NULL);
+                }
+                lnv_mutex_unlock(&w->mu);
             }
-            lnv_mutex_unlock(&w->mu);
-            if (!in_flight) {
-                CloseHandle(st->iocp);
-                st->iocp = NULL;
-            }
+            lnv_sleep_ns(LNV_NS_PER_MS);
         }
         lnv_thread_join(st->thread);
     }
