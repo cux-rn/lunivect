@@ -147,7 +147,7 @@ Lua 关键字（`and break do else elseif end false for function goto if in loca
 | 节点 | 作用 |
 |---|---|
 | `Repeat` | `items = bind …`、`key = "字段名"`（稳定键，热重载与 diff 用）、唯一子节点为模板。适合 < 1000 项；更大列表 Layout 编译器提示改用 `ListView` |
-| `Component` | 定义可复用组件：`name`、`params = { title = "String", count = "Int32" }`、唯一子节点为模板；调用处传参支持常量、单向/双向/一次性 `bind`、外层 `param` 与 `tr(...)`（RFC-0044） |
+| `Component` | 定义可复用组件：`name`、`params = { title = "String", count = "Int32" }`、唯一子节点为模板；参数最多 64 个；调用处传参支持常量、单向/双向/一次性 `bind`、外层 `param` 与 `tr(...)`（RFC-0044） |
 | `StyleSheet` | `rules = { ["Button.primary:hover"] = { background = theme "color.accentHover" } }` |
 | `Theme` | `name`、`base`、`tokens = { ["color.accent"] = "#7C3AED", ["radius.sm"] = 6 }` |
 | `when = …` | 任意节点的结构性条件：支持布尔常量、`bind "..."` 或 `param "x"`（按参数真假判断，缺省/无值时为假）；为假时节点及其子树不实例化（区别于 `visibility = "hidden"`，它只是看不见，还占着位置） |

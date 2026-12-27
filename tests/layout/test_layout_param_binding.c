@@ -2746,7 +2746,8 @@ static void test_pb_keyed_row_subscribe_retry(void)
     LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
     Ki1325Model_ km;
     LnvNode root, r0_saved, r1, hdr, note;
-    int phase;
+    PbErrLog_ elog;
+    int phase, step;
 
     for (phase = 0; phase < 2; ++phase) {
         memset(&km, 0, sizeof(km));
@@ -2759,7 +2760,10 @@ static void test_pb_keyed_row_subscribe_retry(void)
         LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
         LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
         LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui, &doc) == LNV_OK);
+        memset(&elog, 0, sizeof(elog));
         idesc.model = &km.base;
+        idesc.on_eval_error = pb_err_cb_;
+        idesc.user = &elog;
         LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
         pb_step_(ui, 16 * LNV_NS_PER_MS);
         root = lnv_layout_instance_root(inst);
@@ -2777,6 +2781,15 @@ static void test_pb_keyed_row_subscribe_retry(void)
         }
         ki1325_notify_(&km, "rows");
         LNV_CHECK_EQ_U64(km.fail_sub_hits, 1u);
+        LNV_CHECK_EQ_U64(elog.count, 1u);
+
+        /* As long as it goes on failing, it is tried again in each update, but that is told only once. */
+        for (step = 0; step < 4; ++step) {
+            km.fail_sub_once_path = (phase == 0) ? "rows[1].name" : "rows[1].note";
+            pb_step_(ui, (20 + step) * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_U64(km.fail_sub_hits, 2u + (uint32_t)step);
+        }
+        LNV_CHECK_EQ_U64(elog.count, 1u);
 
         /* Next update retries subscription via the wait queue without destroying the moved row. */
         pb_step_(ui, 32 * LNV_NS_PER_MS);
@@ -2801,6 +2814,101 @@ static void test_pb_keyed_row_subscribe_retry(void)
         LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
         lnv_context_destroy(ctx);
         inst = NULL; doc = NULL; ui = NULL; ctx = NULL;
+    }
+}
+
+/* A property bound itself, and through one, two and three components: always the same, for each type and for values of the wrong type
+ * as well. (The name of an Enum used to get lost on the way to the second component.) */
+static void test_pb_same_as_direct(void)
+{
+    static const struct {
+        const char *prop;
+        const char *type;
+    } k_props[] = {
+        {"text", "String"},       {"opacity", "Float"},     {"width", "Length"}, {"background", "Brush"},
+        {"foreground", "Color"},  {"enabled", "Bool"},      {"maxLines", "Int32"}, {"textAlign", "Enum"},
+        {"visibility", "Enum"},   {"dropActions", "Flags"},
+    };
+    LnvValue vals[14];
+    size_t nv = 0u, i, j, k;
+    vals[nv++] = pb_str_("center");
+    vals[nv++] = pb_str_("end");
+    vals[nv++] = pb_str_("collapsed");
+    vals[nv++] = pb_str_("hidden");
+    vals[nv++] = pb_str_("#ff000080");
+    vals[nv++] = pb_str_("copy");
+    vals[nv++] = pb_str_("12");
+    vals[nv++] = pb_str_("");
+    vals[nv++] = pb_i32_(2);
+    vals[nv++] = pb_i32_(-1);
+    vals[nv++] = pb_i32_(99);
+    vals[nv++] = pb_bool_(true);
+    vals[nv++] = pb_bool_(false);
+    vals[nv++] = pb_color_(1u, 2u, 3u, 200u);
+    for (i = 0u; i < sizeof(k_props) / sizeof(k_props[0]); ++i) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *st = NULL;
+        LnvLayoutDoc *doc = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvPropId pid = 0u;
+        char lib[900], src[500];
+        const char *t = k_props[i].type;
+        snprintf(lib, sizeof(lib),
+                 "--! lnvl 1\n{ Library;\n"
+                 "  { Component; name = \"A\"; params = { x = \"%s\" }; { Text; %s = param \"x\"; }; };\n"
+                 "  { Component; name = \"B\"; params = { y = \"%s\" }; { A; x = param \"y\"; }; };\n"
+                 "  { Component; name = \"C\"; params = { z = \"%s\" }; { B; y = param \"z\"; }; };\n"
+                 "}\n", t, k_props[i].prop, t, t);
+        snprintf(src, sizeof(src),
+                 "--! lnvl 1\n{ Column; uses = { \"res://lib.lnvl\" };\n"
+                 "  { Text; %s = bind \"v\"; };\n  { A; x = bind \"v\"; };\n  { B; y = bind \"v\"; };\n  { C; z = bind \"v\"; };\n"
+                 "}\n", k_props[i].prop);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_find_property(ui, k_props[i].prop, &pid) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", lib, src, &doc) == LNV_OK);
+        idesc.model = lnv_store_model(st);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        for (j = 0u; j < 2u * nv; ++j) {
+            LnvNode n = lnv_node_first_child(ui, lnv_layout_instance_root(inst));
+            LnvValue want, got;
+            LNV_CHECK_OK(lnv_store_set(st, "v", &vals[(j * 5u + j / nv) % nv]));
+            pb_step_(ui, (int64_t)(j + 1u) * 16 * LNV_NS_PER_MS);
+            LNV_CHECK_OK(lnv_node_get(ui, n, pid, &want));
+            for (k = 1u; k < 4u; ++k) {
+                bool same;
+                n = lnv_node_next_sibling(ui, n);
+                LNV_CHECK_OK(lnv_node_get(ui, n, pid, &got));
+                same = got.type == want.type;
+                if (same && want.type == LNV_VALUE_STRING) {
+                    same = got.u.str.len == want.u.str.len && memcmp(got.u.str.ptr, want.u.str.ptr, want.u.str.len) == 0;
+                } else if (same && want.type == LNV_VALUE_BRUSH) {
+                    same = got.u.brush.kind == want.u.brush.kind && memcmp(&got.u.brush.color, &want.u.brush.color, 4u) == 0;
+                } else if (same && want.type == LNV_VALUE_COLOR) {
+                    same = memcmp(&got.u.color, &want.u.color, 4u) == 0;
+                } else if (same && want.type == LNV_VALUE_BOOL) {
+                    same = got.u.b == want.u.b;
+                } else if (same && want.type == LNV_VALUE_LENGTH) {
+                    same = got.u.length.unit == want.u.length.unit && got.u.length.value == want.u.length.value;
+                } else if (same) {
+                    same = got.u.bits == want.u.bits;   /* Int32, Enum, Flags, Float */
+                }
+                if (!same) {
+                    lnv_test_failf(__FILE__, __LINE__, "%s, value %u, through %u components: not the same as without",
+                                   k_props[i].prop, (unsigned)((j * 5u + j / nv) % nv), (unsigned)k);
+                }
+            }
+        }
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_store_destroy(st);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
     }
 }
 
@@ -3205,6 +3313,7 @@ LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.ki1325_repeat_keyed_reorder", test_ki1325_repeat_keyed_reorder },
     { "layout.runtime.param_bind.tr_param_in_concat", test_pb_tr_param_in_concat },
     { "layout.runtime.param_bind.keyed_row_subscribe_retry", test_pb_keyed_row_subscribe_retry },
+    { "layout.runtime.param_bind.same_as_direct", test_pb_same_as_direct },
     { "layout.runtime.param_bind.deep_nesting_stack", test_pb_deep_nesting_stack },
     { "layout.runtime.param_bind.patch_fail_frame_consistency", test_pb_patch_fail_frame_consistency },
 };

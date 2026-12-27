@@ -117,7 +117,7 @@
 | T3-LAY-01 | Layout v1 词法/语法/绿红 CST/增量解析/格式化 | RFC-0015 | done（PR #116，CI） |
 | T3-LAY-02 | Layout v1 语义、绑定字节码、`.lnvlb` 与 `layoutc` | LAY-01 | done（PR #118、#121，CI；KI-053 10k 行解析已降至 16.87 ms 并结项） |
 | T3-LAY-03 | Layout v1 运行时加载器、绑定 VM 与差量热重载 | LAY-02, UI-04 | done（PR #119，CI） |
-| T3-LAY-04 | 组件的参数可以绑定数据（`RFC-0044`）：`{ Card; title = bind "user.name"; }`，也能双向；`when = param "x"` 按值判断 | LAY-03 | implemented（untested on macOS, Android, iOS；分支 `neon/T3-LAY-04-component-binding`，待 Claude 审） |
+| T3-LAY-04 | 组件的参数可以绑定数据（`RFC-0044`）：`{ Card; title = bind "user.name"; }`，也能双向；`when = param "x"` 按值判断 | LAY-03 | implemented（untested on macOS, Android, iOS；`docs/handoff/2026-12-28-T3-LAY-04-component-binding.md`） |
 | T3-VAL-01 | `apps/player-demo` 与 Phase 3 基准套件（`T3-BENCH-03`） | AUD-02, MED-01, UI-04, LAY-03 | done（PR #120，CI）；`player-demo` 体验验收 `blocked (待负责人验收)` |
 | T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | done（PR #122、#129、#176，CI；agy、Claude Code 29/30 及 Gemini 网页版 3 轮 30/30（附隔离与相似度说明）已入库；外部付费多模型额度待负责人决定） |
 

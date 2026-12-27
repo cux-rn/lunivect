@@ -1,7 +1,7 @@
 # 2026-12-28 · T3-LAY-04 组件参数绑定运行时重写（RFC-0044 §3 v2）与 KI-1324 / KI-1325 交接
 
 - 分支：`neon/T3-LAY-04-v2`（基于 `origin/neon/T3-LAY-04-component-binding` `11127cab2` 并合并 `origin/main` `1c31c0da9`）
-- 状态：`implemented (untested on macOS, Android, iOS)`（待 Claude 审查）
+- 状态：`implemented (untested on macOS, Android, iOS)`（Neon 写，Claude 审查并改了四处）
 - 涉及提交（按序）：
   1. `c5167a3ad` — `T3-LAY-04`: 合并 `origin/main`（含 PR #529）
   2. `0342717ef` — `T3-LAY-04`: 还原 `src/layout/runtime` 至基线 `936c9e6f5`；记忆化 `LNVL6007`（消除 40 层菱形指数复杂度，补 `layout.sema.rfc0044_twoway_param_40_level_diamond`）；审计全部 `LnvModelVtbl::subscribe` 实现并在 `include/lunivect/ui.h` 与 `docs/api/reference/ui.md` 写明 `path` 仅在调用期间有效；补 `layout.runtime.param_bind.tr_param_in_concat`（先在第一版上复现 6/6 失败）
@@ -36,3 +36,16 @@
 - **Linux GCC 13.3.0 Release**：`lnv_layout_runtime_tests` 139/139、`sema` 33/33、`syntax` 13/13、`lsp` 15/15 及 4 项 fuzz 回放全部 0 失败。
 - **静态与合并版检查**：`clang-cl`（全部 7 个改动 `.c` 清洁）、`gccsyn.sh`（`rc=0`）、`gccamal.sh`（`rc=0`）、`clangamal.sh`（`render2d`/`full` C17+C++17 四项 `rc=0`）、`check_repo.py`、`check_abi.py --check`、`known_issues.py check --no-table`、`check_registered_tests.py` 全部通过。
 - **未测项**：未在 macOS、Android、iOS 上测试；未另跑 libFuzzer 长时压测（仅跑种子回放）。
+
+## 审查（Claude）
+
+通读 RFC 与全部源码，另写了一个临时的随机对比程序（没有提交）：随机生成带 1–4 层组件、插槽、嵌套 `Repeat`、`when`、`tr`、后备值和双向绑定的界面文件，用一个几百行的简单模型算出应有的文字，再随机改数据、插入、删除、交换行、换语言、换数据源、热重载、在输入框里打字，每步比较。Windows 上前后共约 26 万次比对（改正以后的代码 7.2 万次），其中 1.9 万次带有失败的订阅；Linux Clang ASan 上用改正以后的代码跑了 1.2 万次，一半带随机的内存不足。结果全部一致。
+
+另用 13 种属性、各 120 个随机取值（含类型不对的），比较直接绑定和隔着一层、两层组件绑定。
+
+查出并改正：
+
+1. `Enum` 参数的名字（例如 `"center"`）传到第二层组件时丢失，属性变回默认值。`eval_static_for_param_`；用例 `layout.runtime.param_bind.same_as_direct`，旧代码 50 处失败。
+2. 移动过的行订阅一直失败时，每次更新都写日志并调用 `on_eval_error`，现在只说一次。用例 `layout.runtime.param_bind.keyed_row_subscribe_retry` 加了这一段。
+3. `KI-2238`（以前就有）：双向绑定写回时，路径在数据源还在用的时候被释放。
+4. 第 65 个组件参数以前被悄悄忽略，现在在声明处报 `LNVL3003`。用例 `layout.sema.component_param_limit`。

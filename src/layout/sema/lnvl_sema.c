@@ -1069,7 +1069,7 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
             } else {
                 LnvlTableView ptb = lnvl_value_as_table(pv);
                 uint32_t tcnt = lnvl_table_item_count(ptb), j;
-                for (j = 0u; j < tcnt && pcnt < 64u; j++) {
+                for (j = 0u; j < tcnt; j++) {
                     LnvlFieldView pfv;
                     bool pbrk = false;
                     LnvlStr pk;
@@ -1080,6 +1080,11 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
                     pfv = lnvl_table_item_as_field(ptb, j);
                     pk = lnvl_field_key(pfv, &pbrk);
                     if (pbrk || pk.len == 0u) continue;
+                    if (pcnt >= 64u) {
+                        sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(lnvl_field_value(pfv)),
+                                   "a Component can have at most 64 parameters", NULL);
+                        break;
+                    }
                     if (!sema_intern_(S, pk.data, pk.len, &cp.name_str)) return false;
                     pval = lnvl_field_value(pfv);
                     if (lnvl_value_kind(pval) == LNVL_VAL_STRING) {

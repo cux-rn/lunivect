@@ -188,10 +188,15 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - `lnv_platform_date_style` validates language tags with `lnv_locale_tag_ok_` (leaving outputs untouched on invalid tags) and rejects empty/missing language codes on Apple (KI-1300); POSIX `LnvCollator` returns `LNV_ERR_IO` on `strxfrm_l == (size_t)-1` without unsigned wraparound and falls back to natural order in `lnv_collator_compare` (KI-1308).
   - `fl_local_name_` skips empty OpenType `name` records so an empty `name_id = 16` does not shadow `name_id = 1` (KI-1304); `fl_region_` and Android `and_parse_bcp47_` stop scanning BCP-47 tags at singleton extension/private-use subtags (`-u-`, `-t-`, `-x-`) (KI-1305).
 
+### Bindings
+
+- The path given to `LnvModelVtbl.set` stays good until `set` returns, also when the binding is removed meanwhile (KI-2238).
+
 ### Layout (`T3-LAY-04`, `RFC-0044`)
 
 - Component parameters now accept dynamic `bind` (`oneway`, `twoway`, `onetime`), forwarded outer `param`, and dynamic `tr(...)` across arbitrary component layers, updating properties, expressions, `when`, `tr` arguments, and inline `style` blocks (including bracketed state sub-rules such as `[":hover"]`) reactively while preserving zero extra allocations when all parameters are constant.
 - Hot reload patches `COMPONENT_REF` chains in place when widget class, `when` absence, and component chain depth match, preserving widget state (`TextField`, `ScrollView`, focus); `sema` emits warning `LNVL6007` when a `twoway` argument has no write-back target and `.lnvlb` decoding rejects non-static `twoway` component parameter bindings.
+- A component can have at most 64 parameters; the 65th is now reported where it is declared (before, it was ignored, and using it was reported as unknown).
 - Fixed `when = param "x"` always evaluating truthy regardless of the parameter value (`KI-1324`), and reused keyed `Repeat` rows in place when their index changes while retargeting all 7 binding kinds with atomic OOM rollback / per-row rebuild fallback (`KI-1325`).
 
 ### Core

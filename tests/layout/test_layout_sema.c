@@ -2347,6 +2347,42 @@ static void test_tr_and_inline_style_rules(void)
     }
 }
 
+/* The 65th parameter of a component is refused where it is declared, not where it is used. */
+static void test_component_param_limit(void)
+{
+    uint32_t count;
+    for (count = 64u; count <= 66u; ++count) {
+        char text[2400];
+        size_t n = 0u;
+        uint32_t i;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r;
+        static const char head[] = "--! lnvl 1\n{ Library; { Component; name = \"Many\"; params = {";
+        static const char tail[] = " }; { Text; text = param \"p63\"; }; }; }\n";
+        memcpy(text, head, sizeof(head) - 1u);
+        n = sizeof(head) - 1u;
+        for (i = 0u; i < count; ++i) {
+            char one[32];
+            const int w = snprintf(one, sizeof(one), " p%u = \"String\";", (unsigned)i);
+            LNV_REQUIRE(w > 0 && (size_t)w < sizeof(one) && n + (size_t)w + sizeof(tail) <= sizeof(text));
+            memcpy(text + n, one, (size_t)w);
+            n += (size_t)w;
+        }
+        memcpy(text + n, tail, sizeof(tail));
+        r = run_sema_(text, NULL, &doc, &diags);
+        if (count == 64u) {
+            LNV_CHECK_OK(r);
+        } else {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_PARSE);
+            LNV_CHECK_EQ_U64(diags->count, 1u);
+            LNV_CHECK(has_diag_code_(diags, "LNVL3003"));
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
 /* KI-1310: Slot as template root or direct Repeat child fails at compile time; forwarded & named slots pass. */
 static void test_slot_placement_and_named_target(void)
 {
@@ -2697,6 +2733,7 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },
     { "layout.sema.tr_and_inline_style_rules", test_tr_and_inline_style_rules },
     { "layout.sema.slot_placement_and_named_target", test_slot_placement_and_named_target },
+    { "layout.sema.component_param_limit", test_component_param_limit },
     { "layout.sema.slot_targets", test_slot_targets },
     { "layout.sema.rfc0044_param_binding_and_binary", test_rfc0044_param_binding_and_binary },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },

@@ -1007,6 +1007,11 @@ static LnvResult eval_static_for_param_(LnvLayoutInstance *inst, const LnvlSemaD
         *out_raw_idx = outer->raw_val_idxs[sv->u.param_slot];
         return LNV_OK;
     }
+    if (sv->kind == LNVL_VALP_PARAM && (vtype == LNVL_VTYPE_ENUM || vtype == LNVL_VTYPE_FLAGS) && outer != NULL &&
+        sv->u.param_slot < outer->count) {
+        *out_val = outer->vals[sv->u.param_slot];   /* perhaps still a name: only the property at the end knows its names */
+        return LNV_OK;
+    }
     if (sv->kind == LNVL_VALP_TR) {
         return eval_tr_val_(inst, sd, sv, outer, repeat_prefix, repeat_index, ui_at, err_prop,
                             err_slot, steps, model_allowed, out_val);
@@ -1627,7 +1632,7 @@ static void sync_queue_drain_n_(LnvLayoutInstance *inst, uint32_t known)
                 }
                 if (inst->destroying || inst->destroy_pending) break;
                 told = node->sync_told;
-                node->sync_told = (sr == LNV_ERR_OUT_OF_MEMORY);
+                node->sync_told = sr == LNV_ERR_OUT_OF_MEMORY || (sr != LNV_OK && node->rebind_pending);
                 if (node->sync_told || node->rebind_pending) { /* what is there stays until memory / subscribe succeeds */
                     sync_queue_remove_(inst, node); /* it has changed again meanwhile */
                     sync_wait_push_(inst, node);
