@@ -3068,14 +3068,25 @@ static LnvResult comp_eval_params_(LnvLayoutInstance *inst, const LnvLayoutDoc *
                 pvals[i].type = LNV_VALUE_NONE;
                 praw_idxs[i] = scope->param_raw_val_idxs[sv->u.param_slot];
             } else {
-                (void)lnv_layout_sema_val_to_ui_ex_(doc->sema, sv, (LnvValueType)cp->vtype,
-                                                    NULL, inst->ui, parent_ui,
-                                                    lnv_ui_effective_theme_(inst->ui, parent_ui),
-                                                    &inst->hooks, scope->param_vals, scope->param_raw_doc,
-                                                    scope->param_raw_val_idxs, scope->param_count,
-                                                    inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
-                                                    inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
-                                                    &inst->tr_scratch, &pvals[i]);
+                LnvResult er;
+                inst->eval_depth++;
+                er = lnv_layout_sema_val_to_ui_ex_(doc->sema, sv, (LnvValueType)cp->vtype,
+                                                   NULL, inst->ui, parent_ui,
+                                                   lnv_ui_effective_theme_(inst->ui, parent_ui),
+                                                   &inst->hooks, scope->param_vals, scope->param_raw_doc,
+                                                   scope->param_raw_val_idxs, scope->param_count,
+                                                   inst->stop_scratch, LNVL_SEMA_MAX_GRAD_STOPS,
+                                                   inst->track_scratch, LNVL_SEMA_MAX_TRACKS,
+                                                   &inst->tr_scratch, &pvals[i]);
+                inst->eval_depth--;
+                if (inst->destroying || inst->destroy_pending) {
+                    inst_free_param_arrays_(inst->alloc, pvals, praw_idxs, pstrs, pstops, ptracks, comp->param_count);
+                    return LNV_ERR_PRECONDITION;
+                }
+                if (er != LNV_OK && er != LNV_ERR_NOT_FOUND) {
+                    inst_free_param_arrays_(inst->alloc, pvals, praw_idxs, pstrs, pstops, ptracks, comp->param_count);
+                    return er;
+                }
             }
             if (pvals[i].type == LNV_VALUE_STRING) {
                 if (pvals[i].u.str.ptr != NULL &&

@@ -6188,6 +6188,113 @@ static void test_ki1314_hot_reload_theme_token(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct Ki1315TrCtx_ {
+    LnvLayoutInstance *inst;
+    LnvResult          ret_on_first;
+    bool               destroy_on_first;
+    uint32_t           calls;
+} Ki1315TrCtx_;
+
+static LnvResult ki1315_resolve_tr_(void *user, const char *key, const LnvValue *args, uint32_t arg_count,
+                                    LnvStrBuf *out_utf8)
+{
+    Ki1315TrCtx_ *tc = (Ki1315TrCtx_ *)user;
+    (void)args;
+    (void)arg_count;
+    tc->calls++;
+    if (tc->destroy_on_first && tc->inst != NULL && strcmp(key, "boom") == 0) {
+        lnv_layout_instance_destroy(tc->inst);
+    }
+    if (tc->ret_on_first != LNV_OK) {
+        return tc->ret_on_first;
+    }
+    return lnv_strbuf_append_cstr(out_utf8, key);
+}
+
+/* KI-1315: comp_eval_params_ propagates OOM/errors and checks instance destruction after callbacks. */
+static void test_ki1315_comp_eval_params_error_and_destroy(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *store = NULL;
+    LnvLayoutDoc *doc_oom = NULL, *doc_des = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    Ki1315TrCtx_ tc;
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Card\";\n"
+        "    params = { a = { type = \"String\", default = \"da\" }, b = { type = \"String\", default = \"db\" } };\n"
+        "    { Column; { Text; id = \"ta\"; text = param \"a\"; }; { Text; id = \"tb\"; text = param \"b\"; }; }; };\n"
+        "}\n";
+    static const char k_oom_ui[] =
+        "--! lnvl 1\n"
+        "{ Panel; uses = { \"res://ki1315_lib.lnvl\" }; { Card; a = tr(\"first\"); b = tr(\"second\"); }; }\n";
+    static const char k_des_ui[] =
+        "--! lnvl 1\n"
+        "{ Panel; uses = { \"res://ki1315_lib.lnvl\" };\n"
+        "  { Card; when = bind \"show\"; a = tr(\"boom\"); b = tr(\"after\"); }; }\n";
+    MemFsFile_ files[1];
+    MemFsCtx_ fs_ctx;
+    LnvFileSystem fs;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    v = lnv_value_bool(false);
+    LNV_REQUIRE(lnv_store_set(store, "show", &v) == LNV_OK);
+
+    files[0].path = "ki1315_lib.lnvl";
+    files[0].data = k_lib;
+    files[0].len = strlen(k_lib);
+    fs_ctx.files = files;
+    fs_ctx.count = 1u;
+    fs = lnv_file_system_init();
+    fs.open_read = memfs_open_;
+    fs.read = memfs_read_;
+    fs.file_size = memfs_size_;
+    fs.close = memfs_close_;
+    fs.user = &fs_ctx;
+    ld.fs = &fs;
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_oom_ui, strlen(k_oom_ui), &ld, &doc_oom, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_des_ui, strlen(k_des_ui), &ld, &doc_des, NULL) == LNV_OK);
+
+    /* Case 1: resolve_tr returns LNV_ERR_OUT_OF_MEMORY during comp_eval_params_ -> instantiate must fail with OOM. */
+    memset(&tc, 0, sizeof(tc));
+    tc.ret_on_first = LNV_ERR_OUT_OF_MEMORY;
+    hooks.user = &tc;
+    hooks.resolve_tr = ki1315_resolve_tr_;
+    idesc.hooks = &hooks;
+    LNV_CHECK_EQ_INT(lnv_layout_instantiate(ui, doc_oom, &idesc, &inst), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK(inst == NULL);
+    LNV_CHECK_EQ_U64(tc.calls, 1u);
+
+    /* Case 2: resolve_tr destroys inst during comp_eval_params_ -> must stop before evaluating param b. */
+    memset(&tc, 0, sizeof(tc));
+    tc.ret_on_first = LNV_OK;
+    tc.destroy_on_first = true;
+    idesc.model = lnv_store_model(store);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc_des, &idesc, &inst) == LNV_OK);
+    tc.inst = inst;
+    v = lnv_value_bool(true);
+    LNV_CHECK_OK(lnv_store_set(store, "show", &v));
+    /* Must NOT have evaluated the second param ("after") after instance was destroyed in param a ("boom"). */
+    LNV_CHECK_EQ_U64(tc.calls, 1u);
+
+    lnv_layout_doc_release(doc_des);
+    lnv_layout_doc_release(doc_oom);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -6247,5 +6354,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1309_deferred_params_in_repeat_slot_fallback", test_ki1309_deferred_params_in_repeat_slot_fallback },
     { "layout.runtime.ki1310_forwarded_slots_and_named_slots", test_ki1310_forwarded_slots_and_named_slots },
     { "layout.runtime.ki1314_hot_reload_theme_token", test_ki1314_hot_reload_theme_token },
+    { "layout.runtime.ki1315_comp_eval_params_error_and_destroy", test_ki1315_comp_eval_params_error_and_destroy },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
