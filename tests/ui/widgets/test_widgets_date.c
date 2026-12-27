@@ -1194,10 +1194,10 @@ static void test_calendar_midnight(void)
             LNV_CHECK_EQ_INT(due - f.t, 120 * LNV_NS_PER_SEC);
             f.t = due - LNV_NS_PER_MS;
             dw_set_clock(2027, 1u, 1u, 0u, 0u);
-        } else if (round == 2) {   /* the timer has come: another day, and the next midnight */
+        } else if (round == 2) {   /* the timer has come: another day, and an hour before the next midnight */
             DW_CHECK_STR(dw_cursor(&f, f.node), "2027-01-01");
             LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 1u, 1u)).base.name, "Today") != NULL);
-            LNV_CHECK_EQ_INT(due - f.t, 24 * 3600 * LNV_NS_PER_SEC);
+            LNV_CHECK_EQ_INT(due - f.t, 23 * 3600 * LNV_NS_PER_SEC);
             f.t = due - LNV_NS_PER_MS;
             dw_set_clock(2027, 1u, 2u, 0u, 0u);
         } else if (round == 3) {   /* the same month: the names have been made already */
@@ -3257,6 +3257,50 @@ static void test_picker_open_denied_by_model(void)
     dw_close(&f);
 }
 
+/* KI-1302: Calendar midnight timer wakes 1h before midnight when >1h remains so DST spring-forward rolls over on time. */
+static void test_calendar_midnight_dst_spring(void)
+{
+    DwUi f;
+    int64_t due = 0;
+    if (!dw_open_calendar_ex(&f, false, true)) return;
+    f.ui->date_now_for_test = dw_now;
+
+    /* 1. DST spring-forward (23-hour) day: draw at 00:30 -> timer set for 22.5h (23:00 - 00:30),
+     *    which after the +1h spring jump lands right at next-day 00:00. */
+    dw_set_clock(2027, 3u, 14u, 0u, 30u);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.node, LNV_PROP_TODAY, ""));
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &due));
+    LNV_CHECK_EQ_INT(due - f.t, (22 * 3600 + 30 * 60) * LNV_NS_PER_SEC);
+    /* Advance monotonic clock by 22h30m across the 23h spring-forward day -> local time is 2027-03-15 00:00. */
+    f.t += (22 * 3600 + 30 * 60) * LNV_NS_PER_SEC - LNV_NS_PER_MS;
+    dw_set_clock(2027, 3u, 15u, 0u, 0u);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 14u)).base.name, "Today") == NULL);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 15u)).base.name, "Today") != NULL);
+
+    /* 2. Normal 24-hour day: at 00:00 timer waits 23h -> wakes at 23:00 -> re-arms for 1h -> rolls over at 00:00. */
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &due));
+    LNV_CHECK_EQ_INT(due - f.t, 23 * 3600 * LNV_NS_PER_SEC);
+    f.t = due - LNV_NS_PER_MS;
+    dw_set_clock(2027, 3u, 15u, 23u, 0u);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 15u)).base.name, "Today") != NULL);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &due));
+    LNV_CHECK_EQ_INT(due - f.t, 3600 * LNV_NS_PER_SEC);
+    f.t = due - LNV_NS_PER_MS;
+    dw_set_clock(2027, 3u, 16u, 0u, 0u);
+    dw_step(&f, LNV_NS_PER_MS);
+    dw_draw(&f);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 15u)).base.name, "Today") == NULL);
+    LNV_CHECK(strstr(dw_info(&f, f.node, dw_day(2027, 3u, 16u)).base.name, "Today") != NULL);
+
+    dw_close(&f);
+}
+
 LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.style_checks", test_date_style_checks},
     {"ui.widgets.date.style_copy", test_date_style_copy},
@@ -3312,5 +3356,6 @@ LNV_TEST_SUITE(ui_widgets_date) = {
     {"ui.widgets.date.picker_destroyed_while_typing", test_picker_destroyed_while_typing},
     {"ui.widgets.date.picker_two_digit_year", test_picker_two_digit_year},
     {"ui.widgets.date.picker_open_denied_by_model", test_picker_open_denied_by_model},
+    {"ui.widgets.date.calendar_midnight_dst_spring", test_calendar_midnight_dst_spring},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_date);

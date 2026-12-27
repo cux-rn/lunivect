@@ -633,7 +633,8 @@ static void lnv_wcal_draw_cell_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiCalen
     }
 }
 
-/* The day goes on while the control is seen, and then only: the timer is set when it is drawn. */
+/* The day goes on while the control is seen, and then only: the timer is set when it is drawn.
+ * Wake an hour before midnight when more than an hour remains so a 23-hour DST spring-forward day still rolls over on time. */
 static void lnv_wcal_watch_midnight_(const LnvWidgetSelf *self, LnvUiCalendarState_ *st)
 {
     LnvDateTime now;
@@ -641,7 +642,9 @@ static void lnv_wcal_watch_midnight_(const LnvWidgetSelf *self, LnvUiCalendarSta
     if (st->today_given || st->timer_set) return;
     now = lnv_ui_date_now_(self->ui);
     if (lnv_wcal_day_(now.date) == st->today) {
-        wait = (24 * 3600 - (now.time.hour * 3600 + now.time.minute * 60 + now.time.second)) * LNV_NS_PER_SEC;
+        const int64_t left = (24 * 3600 - (now.time.hour * 3600 + now.time.minute * 60 + now.time.second)) * LNV_NS_PER_SEC;
+        const int64_t hour = 3600 * LNV_NS_PER_SEC;
+        wait = left > hour ? left - hour : left;
     }
     st->timer_set = true;
     lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, wait));
