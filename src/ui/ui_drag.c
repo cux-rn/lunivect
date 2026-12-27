@@ -1186,9 +1186,11 @@ LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInpu
     LnvUiDrag_ *d;
     LnvUiDragPayload_ *p;
     LnvResult r;
+    if (out != NULL) {
+        out->action = LNV_DRAG_ACTION_NONE;
+        out->type = 0u;
+    }
     LNV_VERIFY_ARG(ui != NULL && in != NULL && out != NULL);
-    out->action = LNV_DRAG_ACTION_NONE;
-    out->type = 0u;
     r = lnv_ui_check_mutable_(ui, "lnv_ui_drop_input");
     if (r != LNV_OK) return r;
     d = lnv_uidrag_get_(ui);

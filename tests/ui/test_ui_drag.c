@@ -4302,7 +4302,15 @@ static void test_foreign_errors(void)
     LnvDropReply reply;
     if (!dr_scene(&s)) return;
     in = dr_foreign(LNV_DROP_PHASE_OVER, 110.0f, 20.0f);
+    /* KI-1223: out must be reset to NONE even when ui or in is NULL. */
+    reply.action = LNV_DRAG_ACTION_MOVE;
+    reply.type = 7u;
+    LNV_CHECK_EQ_INT(lnv_ui_drop_input(NULL, LNV_VIEWPORT_MAIN, &in, &reply), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(reply.action == LNV_DRAG_ACTION_NONE && reply.type == 0u);
+    reply.action = LNV_DRAG_ACTION_COPY;
+    reply.type = 5u;
     LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, NULL, &reply), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(reply.action == LNV_DRAG_ACTION_NONE && reply.type == 0u);
     LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, LNV_VIEWPORT_MAIN, &in, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_ui_drop_input(s.f.ui, 99u, &in, &reply), LNV_ERR_NOT_FOUND);
     in.phase = 3u;
