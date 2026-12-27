@@ -1944,11 +1944,13 @@ typedef struct Ki1325Row_ {
 } Ki1325Row_;
 
 typedef struct Ki1325Model_ {
-    LnvModel   base;
-    Ki1325Row_ rows[8];
-    int32_t    count;
-    PbRowSub_  subs[256];
-    uint64_t   next_tok;
+    LnvModel    base;
+    Ki1325Row_  rows[8];
+    int32_t     count;
+    PbRowSub_   subs[256];
+    uint64_t    next_tok;
+    const char *fail_sub_once_path;
+    uint32_t    fail_sub_hits;
 } Ki1325Model_;
 
 static LnvResult ki1325_get_(LnvModel *m, const char *path, LnvValue *out)
@@ -2010,6 +2012,11 @@ static LnvResult ki1325_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn
 {
     Ki1325Model_ *km = (Ki1325Model_ *)m;
     size_t i;
+    if (km->fail_sub_once_path != NULL && strcmp(km->fail_sub_once_path, path) == 0) {
+        km->fail_sub_once_path = NULL;
+        km->fail_sub_hits++;
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
     for (i = 0u; i < LNV_ARRAY_COUNT(km->subs); ++i) {
         if (!km->subs[i].active) {
             km->subs[i].active = true;
@@ -2469,12 +2476,13 @@ static void test_ki1325_repeat_keyed_reorder(void)
                 if (!ta.failed) break;
             }
             LNV_CHECK(at > 5 && at < 400);
-            LNV_CHECK(saw_outer_rollback > 10u);
+            /* Single-prefix-per-row allocation has ~5 pre-commit OOM points (old_order, plan, 3 row prefixes). */
+            LNV_CHECK(saw_outer_rollback >= 4u);
         }
 
-        /* C2: Single-alloc transient OOM during retarget -> per-row rebuild fallback completes reorder immediately! */
+        /* C2: Single-alloc transient OOM during keyed reorder rolls back cleanly and retries on next update,
+         * preserving every surviving row's LnvNode identity (RFC-0044 §3). */
         {
-            uint32_t saw_fallback_rebuild = 0u;
             for (at = 0; at < 400; ++at) {
                 LnvNode old0 = lnv_node_first_child(ui, root);
                 LnvNode old1 = lnv_node_next_sibling(ui, old0);
@@ -2499,16 +2507,15 @@ static void test_ki1325_repeat_keyed_reorder(void)
                     LnvNode r1 = lnv_node_next_sibling(ui, r0);
                     LnvNode r2 = lnv_node_next_sibling(ui, r1);
                     char expect[64];
-                    if (r0.id != old_ids[1] || r1.id != old_ids[2] || r2.id != old_ids[0]) {
-                        saw_fallback_rebuild++;
-                    }
+                    LNV_CHECK_EQ_U64(r0.id, old_ids[1]);
+                    LNV_CHECK_EQ_U64(r1.id, old_ids[2]);
+                    LNV_CHECK_EQ_U64(r2.id, old_ids[0]);
                     snprintf(expect, sizeof(expect), "0:%s", km.rows[0].name);
                     LNV_CHECK(pb_text_eq_(ui, lnv_ui_find(ui, r0, "hdr"), expect));
                 }
                 if (!ta.failed) break;
             }
             LNV_CHECK(at > 5 && at < 400);
-            LNV_CHECK(saw_fallback_rebuild >= 1u);
         }
 
         lnv_layout_instance_destroy(inst);
@@ -2631,6 +2638,92 @@ static void test_pb_tr_param_in_concat(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_pb_keyed_row_subscribe_retry(void)
+{
+    /* RFC-0044 §7 #15: when model->subscribe fails once during a keyed Repeat row move,
+     * the row is queued for retry on the next update and keeps tracking data changes afterward. */
+    static const char k_lib[] =
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"SubRow\"; params = { name = \"String\", idx = \"Int32\" };\n"
+        "    { Column;\n"
+        "      { Text; id = \"hdr\"; text = bind \"fmt('{0}:{1}', param.idx, param.name)\"; };\n"
+        "      { Slot; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_ui[] =
+        "--! lnvl 1\n{ Column; id = \"root\"; uses = { \"res://lib.lnvl\" };\n"
+        "  { Repeat; items = bind \"rows\"; key = \"id\";\n"
+        "    { SubRow; name = bind \"item.name\"; idx = bind \"index\";\n"
+        "      { TextField; id = \"note\"; text = bind { \"item.note\", mode = \"twoway\" }; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    Ki1325Model_ km;
+    LnvNode root, r0_saved, r1, hdr, note;
+    int phase;
+
+    for (phase = 0; phase < 2; ++phase) {
+        memset(&km, 0, sizeof(km));
+        km.base.vtbl = &k_ki1325_vtbl_;
+        km.count = 2;
+        ki1325_init_row_(&km.rows[0], 1u, 11u);
+        ki1325_init_row_(&km.rows[1], 2u, 22u);
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(pb_load_doc_(ctx, "lib.lnvl", k_lib, k_ui, &doc) == LNV_OK);
+        idesc.model = &km.base;
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        pb_step_(ui, 16 * LNV_NS_PER_MS);
+        root = lnv_layout_instance_root(inst);
+        r0_saved = lnv_node_first_child(ui, root);
+
+        /* Phase 0 fails subscribe on param-backed rows[1].name once; Phase 1 fails direct TWOWAY rows[1].note once. */
+        km.fail_sub_once_path = (phase == 0) ? "rows[1].name" : "rows[1].note";
+        km.fail_sub_hits = 0u;
+
+        /* Swap rows[0] and rows[1] so k1 moves 0 -> 1 and hits the injected subscribe failure once. */
+        {
+            Ki1325Row_ tmp = km.rows[0];
+            km.rows[0] = km.rows[1];
+            km.rows[1] = tmp;
+        }
+        ki1325_notify_(&km, "rows");
+        LNV_CHECK_EQ_U64(km.fail_sub_hits, 1u);
+
+        /* Next update retries subscription via the wait queue without destroying the moved row. */
+        pb_step_(ui, 32 * LNV_NS_PER_MS);
+        pb_step_(ui, 48 * LNV_NS_PER_MS);
+        r1 = lnv_node_next_sibling(ui, lnv_node_first_child(ui, root));
+        LNV_CHECK_EQ_U64(r1.id, r0_saved.id);
+        hdr = lnv_ui_find(ui, r1, "hdr");
+        note = lnv_ui_find(ui, r1, "note");
+
+        /* Mutate BOTH rows[1].name and rows[1].note -> moved row must still track both! */
+        snprintf(km.rows[1].name, sizeof(km.rows[1].name), "RETRY_OK_%d", phase);
+        snprintf(km.rows[1].note, sizeof(km.rows[1].note), "NOTE_OK_%d", phase);
+        ki1325_notify_(&km, "rows[1].name");
+        ki1325_notify_(&km, "rows[1].note");
+        pb_step_(ui, 64 * LNV_NS_PER_MS);
+        LNV_CHECK(pb_text_eq_(ui, hdr, phase == 0 ? "1:RETRY_OK_0" : "1:RETRY_OK_1"));
+        LNV_CHECK(pb_text_eq_(ui, note, phase == 0 ? "NOTE_OK_0" : "NOTE_OK_1"));
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(doc);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        inst = NULL; doc = NULL; ui = NULL; ctx = NULL;
+    }
+}
+
 LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.param_bind.sources_and_errors", test_pb_sources_and_errors },
     { "layout.runtime.param_bind.all_usages_three_levels", test_pb_all_usages_three_levels },
@@ -2648,5 +2741,6 @@ LNV_TEST_SUITE(layout_param_binding) = {
     { "layout.runtime.param_bind.destroy_reentry_and_owner_node", test_pb_destroy_reentry_and_owner_node },
     { "layout.runtime.ki1325_repeat_keyed_reorder", test_ki1325_repeat_keyed_reorder },
     { "layout.runtime.param_bind.tr_param_in_concat", test_pb_tr_param_in_concat },
+    { "layout.runtime.param_bind.keyed_row_subscribe_retry", test_pb_keyed_row_subscribe_retry },
 };
 LNV_TEST_SUITE_COUNT(layout_param_binding);

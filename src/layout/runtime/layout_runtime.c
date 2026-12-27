@@ -112,6 +112,8 @@ struct LnvLayoutInstNode_ {
     bool                 sync_queued;    /* in inst->sync_head..sync_tail deferred queue (KI-299) */
     bool                 sync_waits;     /* in inst->wait_head..wait_tail, for the next update: there was no memory (KI-397) */
     bool                 sync_told;      /* ... and on_eval_error has said so */
+    bool                 needs_rebind;   /* keyed Repeat row whose subscribe failed during move; retried on next update */
+    bool                 rebind_pending; /* Repeat host with >= 1 child waiting on needs_rebind */
     LnvNode              ui_node;        /* valid for WIDGET */
     LnvWidgetClassId     widget_class;   /* valid for WIDGET */
     char                *stable_key;
@@ -211,6 +213,8 @@ static LnvResult inst_build_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *d
 static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep_node);
 static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh_node);
 static LnvResult style_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *w_node);
+static LnvResult inst_rebind_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in);
+static void inst_unsub_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in);
 static void layout_emit_prop_diag_(LnvLayoutInstance *inst, LnvNode ui_node, LnvPropId pid, LnvResult err, const char *msg);
 static void inst_tr_failed_(LnvLayoutInstance *inst, LnvNode ui_node, LnvPropId prop, LnvResult err);
 
@@ -1623,8 +1627,8 @@ static void sync_queue_drain_n_(LnvLayoutInstance *inst, uint32_t known)
                 }
                 if (inst->destroying || inst->destroy_pending) break;
                 told = node->sync_told;
-                node->sync_told = sr == LNV_ERR_OUT_OF_MEMORY;
-                if (node->sync_told) { /* what is there stays until there is memory */
+                node->sync_told = (sr == LNV_ERR_OUT_OF_MEMORY);
+                if (node->sync_told || node->rebind_pending) { /* what is there stays until memory / subscribe succeeds */
                     sync_queue_remove_(inst, node); /* it has changed again meanwhile */
                     sync_wait_push_(inst, node);
                 }
@@ -3376,7 +3380,37 @@ static LnvResult repeat_resolve_items_path_(const LnvLayoutDoc *doc, const LnvlS
                       repeat_prefix, NULL, NULL);
 }
 
-static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
+/* Rewrite all borrowed pointers to `old_pref` inside a moved keyed Repeat row (nodes & component frames). */
+static void inst_rewrite_row_prefix_(LnvLayoutInstNode_ *in, const char *old_pref,
+                                     const char *new_pref, int32_t new_index)
+{
+    LnvLayoutParamFrame_ *pf;
+    LnvLayoutInstNode_ *c;
+    if (in == NULL) return;
+    if (in->repeat_prefix == old_pref) {
+        in->repeat_prefix = new_pref;
+        in->repeat_index = new_index;
+    }
+    for (pf = in->param_frames; pf != NULL; pf = pf->next) {
+        if (pf->repeat_prefix == old_pref) {
+            pf->repeat_prefix = new_pref;
+            pf->repeat_index = new_index;
+        }
+    }
+    for (c = in->first_child; c != NULL; c = c->next_sibling) {
+        inst_rewrite_row_prefix_(c, old_pref, new_pref, new_index);
+    }
+}
+
+typedef struct RepeatRowPlan_ {
+    LnvLayoutInstNode_ *node;
+    char               *new_pref;
+    bool                reused;
+} RepeatRowPlan_;
+
+static LnvResult repeat_sync_at_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep,
+                                 LnvNode parent_ui, LnvNode end_before_ui, uint32_t base_depth,
+                                 LnvLayoutPatchStats *stats)
 {
     const LnvlSemaNode *sn = &rep->source_doc->sema->nodes[rep->sema_node_idx];
     char items_path[LNVL_BIND_MAX_PATH_BYTES + 16u];
@@ -3384,16 +3418,13 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
     char count_path[LNVL_BIND_MAX_PATH_BYTES + 8u];
     uint32_t count = 0u;
     uint32_t i;
-    LnvNode parent_ui = inst_enclosing_ui_parent_(inst, rep);
-    LnvNode end_before_ui = inst_find_before_ui_node_(rep);
     bool parent_is_single = (parent_ui.id != 0u &&
                              inst_widget_is_single_child_(inst, lnv_node_widget(inst->ui, parent_ui)));
     bool old_detached = false;
-    LnvLayoutInstNode_ **desired = NULL;
+    RepeatRowPlan_ *plan = NULL;
     LnvLayoutInstNode_ **old_order = NULL;
     uint32_t old_cnt = 0u;
     LnvLayoutInstNode_ *oc_it = NULL;
-    uint8_t *is_reused = NULL;
     LnvResult r = LNV_OK;
 
     if (sn->first_child_idx == UINT32_MAX) return LNV_OK;
@@ -3439,7 +3470,8 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
             inst_unlink_child_(c);
             inst_node_destroy_(inst, c, true);
         }
-        goto out;
+        rep->rebind_pending = false;
+        return LNV_OK;
     }
 
     for (oc_it = rep->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) old_cnt++;
@@ -3447,27 +3479,16 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
         uint32_t oi = 0u;
         old_order = (LnvLayoutInstNode_ **)lnv_alloc_array(inst->alloc, old_cnt, sizeof(*old_order),
                                                            LNV_ALIGNOF(LnvLayoutInstNode_ *));
-        if (old_order == NULL) {
-            r = LNV_ERR_OUT_OF_MEMORY;
-            goto out;
-        }
+        if (old_order == NULL) return LNV_ERR_OUT_OF_MEMORY;
         for (oc_it = rep->first_child; oc_it != NULL; oc_it = oc_it->next_sibling) old_order[oi++] = oc_it;
     }
 
-    desired = (LnvLayoutInstNode_ **)lnv_alloc_array(inst->alloc, count, sizeof(*desired),
-                                                     LNV_ALIGNOF(LnvLayoutInstNode_ *));
-    is_reused = (uint8_t *)lnv_alloc(inst->alloc, (size_t)count, 1u);
-    if (desired == NULL || is_reused == NULL) {
-        if (old_order != NULL) lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order),
-                                        LNV_ALIGNOF(LnvLayoutInstNode_ *));
-        if (desired != NULL) lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired),
-                                      LNV_ALIGNOF(LnvLayoutInstNode_ *));
-        if (is_reused != NULL) lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
+    plan = (RepeatRowPlan_ *)lnv_alloc_array(inst->alloc, count, sizeof(*plan), LNV_ALIGNOF(RepeatRowPlan_));
+    if (plan == NULL) {
         r = LNV_ERR_OUT_OF_MEMORY;
-        goto out;
+        goto done;
     }
-    memset(desired, 0, (size_t)count * sizeof(*desired));
-    memset(is_reused, 0, (size_t)count);
+    memset(plan, 0, (size_t)count * sizeof(*plan));
 
     for (i = 0u; i < count; ++i) {
         char item_prefix[LNVL_BIND_MAX_PATH_BYTES + 16u];
@@ -3482,21 +3503,31 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
         r = repeat_fetch_item_key_(inst, item_prefix, key_field, i, key_buf);
         if (r != LNV_OK) goto undo;
 
-        /* Try to reuse an existing item with matching stable key and same index. */
+        /* Keyed Repeat reuses surviving rows across index changes (KI-1325); unkeyed matches index. */
         for (c = rep->first_child; c != NULL; c = c->next_sibling) {
-            if (c->stable_key != NULL && strcmp(c->stable_key, key_buf) == 0 && c->repeat_index == (int32_t)i) {
+            if (c->stable_key != NULL && strcmp(c->stable_key, key_buf) == 0 &&
+                (key_field != NULL || c->repeat_index == (int32_t)i)) {
                 found = c;
                 break;
             }
         }
         if (found != NULL) {
+            if (found->repeat_index != (int32_t)i || found->owned_repeat_prefix == NULL ||
+                strcmp(found->owned_repeat_prefix, item_prefix) != 0) {
+                /* Pre-allocate every moved row's new prefix BEFORE mutating any row (RFC-0044 §3). */
+                plan[i].new_pref = rt_strdup_(inst->alloc, item_prefix, (size_t)sn_pref);
+                if (plan[i].new_pref == NULL) {
+                    r = LNV_ERR_OUT_OF_MEMORY;
+                    goto undo;
+                }
+            }
             inst_unlink_child_(found);
-            desired[i] = found;
-            is_reused[i] = 1u;
+            plan[i].node = found;
+            plan[i].reused = true;
         } else {
             InstScope_ sc;
             char *row_pref;
-            if (parent_is_single && !old_detached) {
+            if (parent_is_single && !old_detached && old_cnt > 0u) {
                 /* Only one child fits. The new one is made in its place, where it finds the theme of the subtree; the old
                  * one waits outside and comes back if that fails. */
                 uint32_t j;
@@ -3508,24 +3539,25 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
                 r = LNV_ERR_OUT_OF_MEMORY;
                 goto undo;
             }
-            inst_scope_from_node_(&sc, rep, 1u);
+            inst_scope_from_node_(&sc, rep, 0u);
+            sc.depth = base_depth + 1u;
             sc.repeat_prefix = row_pref;
             sc.repeat_index = (int32_t)i;
             sc.id_override = NULL;
             r = inst_build_node_(inst, rep->source_doc, sn->first_child_idx, parent_ui, end_before_ui,
-                                 &sc, key_buf, false, &desired[i], NULL);
+                                 &sc, key_buf, false, &plan[i].node, stats);
             if (r != LNV_OK) {
                 rt_strfree_(inst->alloc, row_pref);
                 goto undo;
             }
-            desired[i]->owned_repeat_prefix = row_pref;
+            plan[i].node->owned_repeat_prefix = row_pref;
         }
     }
 
     if (old_detached) {
         /* A row that stays and a new one do not both fit. */
         uint32_t live_ui = 0u, j;
-        for (j = 0u; j < count; ++j) live_ui += inst_count_live_ui_nodes_(desired[j]);
+        for (j = 0u; j < count; ++j) live_ui += inst_count_live_ui_nodes_(plan[j].node);
         if (live_ui > 1u) {
             r = LNV_ERR_INVALID_ARGUMENT;
             goto undo;
@@ -3541,33 +3573,68 @@ static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
 
     /* Re-link desired items in exact order and ensure ALL UI child nodes match (44-D). */
     for (i = 0u; i < count; ++i) {
-        inst_link_child_(rep, desired[i], NULL);
-        inst_move_all_live_ui_nodes_(inst->ui, desired[i], parent_ui, end_before_ui);
+        inst_link_child_(rep, plan[i].node, NULL);
+        if (old_cnt > 0u) inst_move_all_live_ui_nodes_(inst->ui, plan[i].node, parent_ui, end_before_ui);
     }
 
-    if (old_order != NULL) {
-        lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order), LNV_ALIGNOF(LnvLayoutInstNode_ *));
+    /* Retarget moved rows (unsub -> rewrite prefix/index -> free old -> rebind) and retry any
+     * row whose subscribe previously failed (KI-1325, RFC-0044 §3 & §7 #15). */
+    rep->rebind_pending = false;
+    for (i = 0u; i < count; ++i) {
+        LnvLayoutInstNode_ *row = plan[i].node;
+        if (!plan[i].reused) continue;
+        if (plan[i].new_pref != NULL) {
+            char *old_pref = row->owned_repeat_prefix;
+            char *new_pref = plan[i].new_pref;
+            plan[i].new_pref = NULL;
+            inst_unsub_model_rec_(inst, row);
+            inst_rewrite_row_prefix_(row, old_pref, new_pref, (int32_t)i);
+            rt_strfree_(inst->alloc, old_pref);
+            row->owned_repeat_prefix = new_pref;
+            row->needs_rebind = true;
+        }
+        if (row->needs_rebind) {
+            LnvResult rr = inst_rebind_model_rec_(inst, row);
+            if (inst->destroying || inst->destroy_pending) {
+                r = LNV_ERR_PRECONDITION;
+                break;
+            }
+            if (rr != LNV_OK) {
+                row->needs_rebind = true;
+                rep->rebind_pending = true;
+                if (r == LNV_OK) r = rr;
+            } else {
+                row->needs_rebind = false;
+            }
+        }
     }
-    lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
-    lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
-    return LNV_OK;
+    goto done;
+
 undo:
     /* Restore exact original instance child order; destroy only newly built items (44-L). */
     while (i-- > 0u) {
-        if (desired[i] != NULL && !is_reused[i]) inst_node_destroy_(inst, desired[i], true);
+        if (plan[i].node != NULL && !plan[i].reused) inst_node_destroy_(inst, plan[i].node, true);
     }
     while (rep->first_child != NULL) inst_unlink_child_(rep->first_child);
     for (i = 0u; i < old_cnt; ++i) {
         inst_link_child_(rep, old_order[i], NULL);
         if (old_detached) inst_move_all_live_ui_nodes_(inst->ui, old_order[i], parent_ui, end_before_ui);
     }
+done:
+    if (plan != NULL) {
+        for (i = 0u; i < count; ++i) rt_strfree_(inst->alloc, plan[i].new_pref);
+        lnv_free(inst->alloc, plan, (size_t)count * sizeof(*plan), LNV_ALIGNOF(RepeatRowPlan_));
+    }
     if (old_order != NULL) {
         lnv_free(inst->alloc, old_order, (size_t)old_cnt * sizeof(*old_order), LNV_ALIGNOF(LnvLayoutInstNode_ *));
     }
-    lnv_free(inst->alloc, is_reused, (size_t)count, 1u);
-    lnv_free(inst->alloc, desired, (size_t)count * sizeof(*desired), LNV_ALIGNOF(LnvLayoutInstNode_ *));
-out:
     return r;
+}
+
+static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep)
+{
+    return repeat_sync_at_(inst, rep, inst_enclosing_ui_parent_(inst, rep),
+                           inst_find_before_ui_node_(rep), inst_node_depth_(rep), NULL);
 }
 
 /* ==== Stable Key Derivation (RFC-0015 §6.3 Priority) ========================================= */
@@ -3674,8 +3741,6 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
                                          LnvLayoutInstNode_ **out_node, LnvLayoutPatchStats *stats)
 {
     const LnvlSemaNode *sn = &doc->sema->nodes[sema_idx];
-    char items_path[LNVL_BIND_MAX_PATH_BYTES + 16u];
-    char count_path[LNVL_BIND_MAX_PATH_BYTES + 16u];
     LnvLayoutInstNode_ *in = NULL;
     LnvLayoutBindSlot_ *slot = NULL;
     LnvResult r;
@@ -3689,7 +3754,8 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
     in->source_doc = doc;
     in->sema_node_idx = sema_idx;
     inst_node_save_scope_(in, scope);
-    if (sn->first_child_idx == UINT32_MAX || sn->first_child_idx >= doc->sema->node_count) {
+    if (sn->first_child_idx == UINT32_MAX || sn->first_child_idx >= doc->sema->node_count ||
+        sn->repeat_items_bcod >= doc->sema->bcod_count) {
         inst_node_destroy_(inst, in, false);
         return LNV_ERR_INVALID_DATA;
     }
@@ -3697,8 +3763,6 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
         in->stable_key = rt_strdup_(inst->alloc, stable_key_override, strlen(stable_key_override));
         if (in->stable_key == NULL) { inst_node_destroy_(inst, in, false); return LNV_ERR_OUT_OF_MEMORY; }
     }
-    r = repeat_resolve_items_path_(doc, sn, scope->repeat_prefix, items_path, sizeof(items_path));
-    if (r != LNV_OK) { inst_node_destroy_(inst, in, false); return r; }
 
     /* Subscribe to both `<items_path>` and `<items_path>.count` (RFC-0015 §2.6). */
     r = bind_slot_alloc_(inst, in, &slot);
@@ -3709,62 +3773,8 @@ static LnvResult inst_build_repeat_node_(LnvLayoutInstance *inst, const LnvLayou
     r = bind_slot_sub_model_(inst, slot, scope->repeat_prefix, scope->frame);
     if (r != LNV_OK) { inst_node_destroy_(inst, in, false); return r; }
 
-    {
-        const char *key_field = (sn->repeat_key_str != 0u) ? rt_doc_str_(doc, sn->repeat_key_str) : NULL;
-        uint32_t count = 0u, i;
-        int sn_cp = snprintf(count_path, sizeof(count_path), "%s.count", items_path);
-        if (sn_cp < 0 || (size_t)sn_cp > LNVL_BIND_MAX_PATH_BYTES || (size_t)sn_cp >= sizeof(count_path)) {
-            inst_node_destroy_(inst, in, false);
-            return LNV_ERR_LIMIT_EXCEEDED;
-        }
-        if (inst->model != NULL && inst->model->vtbl != NULL && inst->model->vtbl->get != NULL) {
-            LnvValue cv;
-            memset(&cv, 0, sizeof(cv));
-            r = inst->model->vtbl->get(inst->model, count_path, &cv);
-            if (inst->destroying || inst->destroy_pending || r == LNV_ERR_OUT_OF_MEMORY) {
-                inst_node_destroy_(inst, in, false);
-                return r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_ERR_PRECONDITION;
-            }
-            if (r == LNV_OK) {
-                if (cv.type == LNV_VALUE_INT32) {
-                    if (cv.u.i > (int32_t)LNV_LAYOUT_MAX_REPEAT_ITEMS) count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
-                    else if (cv.u.i > 0) count = (uint32_t)cv.u.i;
-                } else if (cv.type == LNV_VALUE_FLOAT && isfinite(cv.u.f)) {
-                    if (cv.u.f > (float)LNV_LAYOUT_MAX_REPEAT_ITEMS) count = LNV_LAYOUT_MAX_REPEAT_ITEMS;
-                    else if (cv.u.f >= 1.0f) count = (uint32_t)cv.u.f;
-                }
-            }
-        }
-        for (i = 0u; i < count; ++i) {
-            char item_prefix[LNVL_BIND_MAX_PATH_BYTES + 16u];
-            char key_buf[160];
-            char *row_pref;
-            InstScope_ isc;
-            LnvLayoutInstNode_ *item_node = NULL;
-            int sn_pref = snprintf(item_prefix, sizeof(item_prefix), "%s[%u]", items_path, (unsigned)i);
-            if (sn_pref < 0 || (size_t)sn_pref > LNVL_BIND_MAX_PATH_BYTES ||
-                (size_t)sn_pref >= sizeof(item_prefix)) {
-                inst_node_destroy_(inst, in, true);
-                return LNV_ERR_LIMIT_EXCEEDED;
-            }
-            r = repeat_fetch_item_key_(inst, item_prefix, key_field, i, key_buf);
-            if (r != LNV_OK) { inst_node_destroy_(inst, in, true); return r; }
-            row_pref = rt_strdup_(inst->alloc, item_prefix, (size_t)sn_pref);
-            if (row_pref == NULL) { inst_node_destroy_(inst, in, true); return LNV_ERR_OUT_OF_MEMORY; }
-            inst_scope_from_outer_(&isc, scope, 1u);
-            isc.repeat_prefix = row_pref;
-            isc.repeat_index = (int32_t)i;
-            r = inst_build_node_(inst, doc, sn->first_child_idx, parent_ui, before_ui, &isc,
-                                 key_buf, false, &item_node, stats);
-            if (r != LNV_OK) {
-                rt_strfree_(inst->alloc, row_pref);
-                inst_node_destroy_(inst, in, true);
-                return r;
-            }
-            item_node->owned_repeat_prefix = row_pref;
-            inst_link_child_(in, item_node, NULL);
-        }
-    }
+    r = repeat_sync_at_(inst, in, parent_ui, before_ui, scope->depth, stats);
+    if (r != LNV_OK) { inst_node_destroy_(inst, in, true); return r; }
     *out_node = in;
     return LNV_OK;
 }
@@ -4317,12 +4327,14 @@ static LnvResult inst_rebind_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNo
                 if (r != LNV_OK) {
                     if (first_err == LNV_OK) first_err = r;
                     (void)apply_twoway_fallback_(inst, in, s, NULL, NULL, NULL);
+                } else {
+                    s->bound_model_gen = inst->model_gen;
                 }
             } else {
                 LnvResult fr = apply_twoway_fallback_(inst, in, s, NULL, NULL, NULL);
                 if (fr != LNV_OK && first_err == LNV_OK) first_err = fr;
+                s->bound_model_gen = inst->model_gen;
             }
-            s->bound_model_gen = inst->model_gen;
         } else {
             r = bind_slot_sub_model_(inst, s, in->repeat_prefix, in->scope_frame);
             if (r != LNV_OK && first_err == LNV_OK) first_err = r;
