@@ -2624,8 +2624,12 @@ static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         else if (r != LNV_ERR_STALE_HANDLE) self->ui->prop_refused = r;
     } else if (prop == LNV_PROP_OPEN) {
         bool want = lnv_wcb_bool_(self->ui, n, LNV_PROP_OPEN);
-        if (want && !st->is_open) (void)lnv_wcb_open_popup_internal_(self->ui, self->node, st);
-        else if (!want && st->is_open) lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        if (want && !st->is_open) {
+            LnvResult r = lnv_wcb_open_popup_internal_(self->ui, self->node, st);
+            if (r != LNV_OK && r != LNV_ERR_STALE_HANDLE) self->ui->prop_refused = r;
+        } else if (!want && st->is_open) {
+            lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        }
     } else if (prop == LNV_PROP_MAX_DROPDOWN_HEIGHT && st->is_open) {
         lnv_wcb_sync_popup_content_(self->ui, self->node, st);
     }

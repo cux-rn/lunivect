@@ -20369,6 +20369,80 @@ static void test_pro_combo_box_open_denied_by_model(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-1301: LNV_PROP_OPEN=true failure must set ui->prop_refused so property rolls back to false. */
+static void test_pro_combo_box_open_prop_refused_on_failure(void)
+{
+    static const char *const k_items[] = {"One", "Two"};
+
+    /* 1. Missing Panel/Text registration -> LNV_ERR_UNSUPPORTED, then succeeds after registration. */
+    {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode cb = {0u};
+        LnvValue v;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_combo_box(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        LNV_CHECK_OK(lnv_combo_box_set_items(ui, cb, k_items, 2u));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), cb));
+        pro_step_frame_(ui, 300.0f, 200.0f, 1000000LL);
+
+        LNV_CHECK_EQ_INT(lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, true), LNV_ERR_UNSUPPORTED);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_node_get(ui, cb, LNV_PROP_OPEN, &v));
+        LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+        LNV_CHECK_EQ_INT(ui->popups.count, 0u);
+
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, true));
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_node_get(ui, cb, LNV_PROP_OPEN, &v));
+        LNV_CHECK(v.type == LNV_VALUE_BOOL && v.u.b);
+        LNV_CHECK_EQ_INT(ui->popups.count, 1u);
+
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+    }
+
+    /* 2. OOM while opening via LNV_PROP_OPEN -> error + rollback, then succeeds once memory returns. */
+    {
+        int64_t step;
+        uint32_t oom_hits = 0u;
+        for (step = 0; step < 32; ++step) {
+            ProFx_ f;
+            LnvNode cb = {0u};
+            LnvResult r;
+            LnvValue v;
+            LNV_REQUIRE(pro_fx_init_(&f));
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+            LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_items, 2u));
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+            pro_step_frame_(f.ui, 300.0f, 200.0f, 1000000LL);
+
+            f.stats.fail_after = step;
+            r = lnv_node_set_bool(f.ui, cb, LNV_PROP_OPEN, true);
+            f.stats.fail_after = -1;
+            if (r == LNV_ERR_OUT_OF_MEMORY) {
+                oom_hits++;
+                memset(&v, 0, sizeof(v));
+                LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_OPEN, &v));
+                LNV_CHECK(v.type == LNV_VALUE_BOOL && !v.u.b);
+                LNV_CHECK_EQ_INT(f.ui->popups.count, 0u);
+                /* Retry without clearing first: must now succeed. */
+                LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_OPEN, true));
+                LNV_CHECK_EQ_INT(f.ui->popups.count, 1u);
+            } else {
+                LNV_CHECK_OK(r);
+                LNV_CHECK_EQ_INT(f.ui->popups.count, 1u);
+            }
+            pro_fx_destroy_(&f);
+            LNV_CHECK(f.stats.live_allocs == 0);
+        }
+        LNV_CHECK(oom_hits > 0u);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -20535,5 +20609,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_readonly_to_editable_text", test_pro_combo_box_readonly_to_editable_text},
     {"ui.pro.combo_box_unsubscribe_reentry_source_swap", test_pro_combo_box_unsubscribe_reentry_source_swap},
     {"ui.pro.combo_box_open_denied_by_model", test_pro_combo_box_open_denied_by_model},
+    {"ui.pro.combo_box_open_prop_refused_on_failure", test_pro_combo_box_open_prop_refused_on_failure},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
