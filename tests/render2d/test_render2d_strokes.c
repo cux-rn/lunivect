@@ -1129,10 +1129,21 @@ static void sk_expect_pieces(SfFx *f, SkPoly *p)
         (i == 0 ? sk_move : sk_line)(p, 10.0 + 4.0 * i, 60.0 + 25.0 * sin(0.09 * i) + (double)(seed >> 24) / 256.0 * 24.0 - 12.0);
     }
     sk_path_of(&path, p);
-    {
+    for (i = 0; i < 2; ++i) {
         SkCase k = sk_case(lnv_canvas_shape_path(&path), 9.0f);
         k.old = true;
-        sk_check(f, &k, p, "a chart, with triangles", 0.55f, 220);
+        k.stroke.stroke.join = i ? LNV_STROKE_JOIN_ROUND : LNV_STROKE_JOIN_MITER;
+        sk_check(f, &k, p, i ? "a chart with round joins, with triangles" : "a chart, with triangles", 0.55f, 220);
+    }
+
+    p->count = p->verb_count = 0u;   /* a tip that is 4.6 times as long as the line is wide: cut off, or not */
+    for (i = 0; i < 3; ++i) (i == 0 ? sk_move : sk_line)(p, 60.0 + 20.0 * i, i == 1 ? 27.0 : 112.0);
+    sk_path_of(&path, p);
+    for (i = 0; i < 2; ++i) {
+        SkCase k = sk_case(lnv_canvas_shape_path(&path), 10.0f);
+        k.old = true;
+        k.stroke.stroke.miter_limit = i ? 6.0f : 0.0f;
+        sk_check(f, &k, p, i ? "a long tip" : "a tip that is too long", 0.45f, 22);
     }
     free(before);
 }
@@ -2006,7 +2017,7 @@ static void sk_poly_curve(SkPoly *p, const float q[8])
 }
 
 /* No pixel is drawn twice: what is translucent has the coverage of what is not, times its alpha. */
-static void sk_expect_once(SfFx *f, SkCase *k, LnvCanvasCurve *q, const char *what)
+static void sk_expect_once(SfFx *f, SkCase *k, LnvCanvasCurve *q, const char *what, int bends)
 {
     unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
     int x, y, n = 0, max = 0, at_x = 0, at_y = 0;
@@ -2027,7 +2038,7 @@ static void sk_expect_once(SfFx *f, SkCase *k, LnvCanvasCurve *q, const char *wh
             at_y = y;
         }
     }
-    if (n > 0) lnv_test_failf(__FILE__, __LINE__, "%s, translucent: %d pixels off, up to %d at (%d, %d)", what, n, max, at_x, at_y);
+    if (n > bends) lnv_test_failf(__FILE__, __LINE__, "%s, translucent: %d pixels off, up to %d at (%d, %d)", what, n, max, at_x, at_y);
     free(want);
 }
 
@@ -2073,7 +2084,8 @@ static void run_curves_shape(LnvGpuBackend backend)
                 snprintf(what, sizeof(what), "curve %d, width %.1f, matrix %d", i, (double)widths[w], m);
                 /* Curve 3 turns by 180 degrees within two pixels. */
                 sk_check(&f, &k, p, what, i == 3 ? 0.55f : i == 7 && w == 4 ? 0.5f : w == 4 ? 0.45f : 0.3f, 20);
-                if (i != 3 && (i != 2 || (m != 2 && m != 4)) && (i != 7 || w != 4)) sk_expect_once(&f, &k, &q, what);   /* bends that are wider than the line */
+                /* On the inner side of bends that are sharper than the line is wide, a few pixels are drawn twice. */
+                sk_expect_once(&f, &k, &q, what, i != 3 && (i != 2 || (m != 2 && m != 4)) && (i != 7 || w != 4) ? 0 : (int)(15.0f * widths[w]));
             }
         }
     }
@@ -2140,6 +2152,70 @@ static void sk_draw_curves(LnvCanvas *c, void *user)
 static const unsigned char *sk_px(const SfFx *f, int x, int y)
 {
     return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u;
+}
+
+/* One curve with a number that is not finite is left out, and those behind it are drawn. */
+static void sk_expect_bad_curve(SfFx *f)
+{
+    const float flat[8] = {10, 30, 50, 30, 90, 30, 130, 30};
+    LnvCanvasCurve q[3];
+    SkWires m;
+    int i, n;
+    memset(&m, 0, sizeof(m));
+    m.curves = q;
+    m.count = 3u;
+    m.opacity = 1.0f;
+    for (i = 0; i < 3; ++i) {
+        q[i] = sk_curve(flat, 10.0f);
+        for (n = 0; n < 4; ++n) q[i].p[n].y += 30.0f * (float)i;
+    }
+    q[1].p[2].x = NAN;
+    LNV_CHECK_EQ_INT(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw_curves, &m), LNV_ERR_INVALID_ARGUMENT);
+    sf_read(f);
+    LNV_CHECK(sk_px(f, 70, 30)[0] == 0 && sk_px(f, 70, 60)[0] == 255 && sk_px(f, 70, 90)[0] == 0);
+}
+
+/* Curves that are much longer than the canvas: no part of them is taken for one that cannot be seen. */
+static void sk_expect_long_curves(SfFx *f, unsigned char *before)
+{
+    static const LnvPathVerb verbs[2] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO};
+    uint32_t seed = 11u;
+    int i, n, x, y, seen = 0, wrong = 0;
+    for (i = 0; i < 120; ++i) {
+        float p[8];
+        LnvCanvasCurve q;
+        LnvPathData path;
+        SkCase k;
+        for (n = 0; n < 8; ++n) {
+            seed = seed * 1664525u + 1013904223u;
+            p[n] = ((float)(seed >> 16) / 65536.0f - 0.5f) * (i % 2 ? 4000.0f : 900.0f) + 70.0f;
+        }
+        q = sk_curve(p, 7.0f);
+        memset(&path, 0, sizeof(path));
+        path.verbs = verbs;
+        path.verb_count = 2u;
+        path.points = q.p;
+        path.point_count = 4u;
+        k = sk_case(lnv_canvas_shape_path(&path), 7.0f);
+        k.old = true;
+        LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+        sf_read(f);
+        memcpy(before, f->px, (size_t)SF_PITCH * SF_H);
+        k.curves = &q;
+        k.curve_count = 1u;
+        k.old = false;
+        LNV_CHECK_OK(sf_render(f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+        sf_read(f);
+        for (y = 0; y < SF_H; ++y) {
+            for (x = 0; x < SF_W; ++x) {
+                int a = before[(size_t)y * SF_PITCH + (size_t)x * 4u], b = sk_px(f, x, y)[0];
+                seen += a == 0;
+                if (abs(a - b) < 230) continue;
+                if (wrong++ == 0) lnv_test_failf(__FILE__, __LINE__, "long curve %d: %d instead of %d at (%d, %d)", i, b, a, x, y);
+            }
+        }
+    }
+    LNV_CHECK(seen > 20000);
 }
 
 static void run_curves_many(LnvGpuBackend backend)
@@ -2227,6 +2303,8 @@ static void run_curves_many(LnvGpuBackend backend)
     lnv_render2d_stats(f.r2d, &st);
     LNV_CHECK_EQ_INT(st.instances, 0u);
     LNV_CHECK(st.upload_bytes < 4096u);
+    sk_expect_bad_curve(&f);
+    sk_expect_long_curves(&f, want);
     sf_destroy(&f);
     free(q);
     free(want);

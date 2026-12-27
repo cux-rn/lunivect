@@ -1784,8 +1784,9 @@ static LnvResult r2d_alloc_parts(LnvRender2D *r, uint32_t total, uint32_t part, 
     LnvResult res = LNV_OK;
     *out = (LnvGpuTransient *)lnv_arena_alloc(&r->frame_arena, (size_t)n * sizeof(LnvGpuTransient), LNV_R2D_ALIGNOF(LnvGpuTransient));
     if (*out == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    for (i = 0u; i < n && res == LNV_OK; ++i) {
-        res = lnv_gpu_frame_alloc(r->device, (uint64_t)(i + 1u < n ? part : total - i * part) * size, 16u, &(*out)[i]);
+    /* From the last to the first: a draw that went on into the next part would find something else there, and tests would see it. */
+    for (i = n; i > 0u && res == LNV_OK; --i) {
+        res = lnv_gpu_frame_alloc(r->device, (uint64_t)(i < n ? part : total - (i - 1u) * part) * size, 16u, &(*out)[i - 1u]);
     }
     return res;
 }
