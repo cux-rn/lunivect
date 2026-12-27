@@ -2388,7 +2388,7 @@ static void run_stroke_back(LnvGpuBackend backend)
     static const LnvPathVerb verbs[3] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
     SfFx f;
     uint32_t seed = 1u;
-    char what[64];
+    char what[128];
     int i, n;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
     for (i = 0; i < 400; ++i) {   /* 1 of 170 was wrong */
