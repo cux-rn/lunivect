@@ -406,6 +406,36 @@ static void test_make_dir(void)
     LNV_CHECK(files_folder_leave(&f));
 }
 
+#if defined(_WIN32)
+/* [KI-1209] Windows: lnv_fs_make_dir(..., LNV_FS_PARENTS) collapses b/.. lexically before walking
+ * up so eliminated segments (including reserved/trailing-dot names) are never created or rejected. */
+static void test_make_dir_dotdot(void)
+{
+    FilesFolder f;
+    LNV_REQUIRE(files_folder_enter(&f, "mkdd"));
+
+    LNV_CHECK_OK(lnv_fs_make_dir(files_in(&f, "x/y/b/../c"), LNV_FS_PARENTS));
+    LNV_CHECK(fo_is_folder(files_in(&f, "x/y/c")) && !files_exists(files_in(&f, "x/y/b")));
+
+    LNV_CHECK_OK(lnv_fs_make_dir("rx/ry/rb/../rc", LNV_FS_PARENTS));
+    LNV_CHECK(fo_is_folder(files_in(&f, "rx/ry/rc")) && !files_exists(files_in(&f, "rx/ry/rb")));
+
+    LNV_CHECK_OK(lnv_fs_make_dir(files_in(&f, "p/q/NUL/../c"), LNV_FS_PARENTS));
+    LNV_CHECK(fo_is_folder(files_in(&f, "p/q/c")) && !files_exists(files_in(&f, "p/q/NUL")));
+
+    LNV_CHECK_OK(lnv_fs_make_dir(files_in(&f, "r/s/bad./../c"), LNV_FS_PARENTS));
+    LNV_CHECK(fo_is_folder(files_in(&f, "r/s/c")) && !files_exists(files_in(&f, "r/s/bad.")));
+
+    LNV_CHECK_OK(lnv_fs_make_dir(files_in(&f, "u/v/gone/.."), LNV_FS_PARENTS));
+    LNV_CHECK(fo_is_folder(files_in(&f, "u/v")) && !files_exists(files_in(&f, "u/v/gone")));
+
+    LNV_CHECK_OK(lnv_fs_make_dir("none/..", LNV_FS_PARENTS));
+    LNV_CHECK(!files_exists(files_in(&f, "none")));
+
+    LNV_CHECK(files_folder_leave(&f));
+}
+#endif
+
 /* ==== Renaming ======================================================================= */
 
 #if defined(_WIN32)
@@ -3027,6 +3057,9 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.crash_child", test_crash_child},
     {"files_ops.save_crash", test_save_crash},
     {"files_ops.make_dir", test_make_dir},
+#if defined(_WIN32)
+    {"files_ops.make_dir_dotdot", test_make_dir_dotdot},
+#endif
     {"files_ops.rename", test_rename},
     {"files_ops.rename_same_name", test_rename_same_name},
     {"files_ops.rename_old_ways", test_rename_old_ways},

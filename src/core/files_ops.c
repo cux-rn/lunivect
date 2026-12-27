@@ -52,13 +52,27 @@ static LnvResult files_make_one_(const char *path, LnvFsFlags flags)
 LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags)
 {
     char text[LNV_FS_MAX_PATH_BYTES + 1u];
+#if defined(LNV_PLATFORM_WINDOWS)
+    char norm[LNV_FS_MAX_PATH_BYTES + 1u];
+    size_t root = 0u;
+#endif
+    const char *base = path;
     size_t len, at;
     LnvResult r;
     LNV_VERIFY_ARG(path != NULL && (flags & ~(LNV_FS_PARENTS | LNV_FS_PRIVATE)) == 0u);
     r = files_make_one_(path, flags);
     if ((flags & LNV_FS_PARENTS) == 0u || (r != LNV_ERR_NOT_FOUND && r != LNV_ERR_ALREADY_EXISTS)) return r;
-    at = len = strlen(path);
-    memcpy(text, path, len + 1u);
+#if defined(LNV_PLATFORM_WINDOWS)
+    /* Collapse "b/.." lexically before walking up so missing ancestors do not materialize eliminated segments. */
+    if (lnv_file_path_write_(lnv_str_from_cstr(path), true, norm, &root, &len) != LNV_OK) return r;
+    if (len == 0u) norm[len++] = '.';
+    norm[len] = '\0';
+    base = norm;
+#else
+    len = strlen(path);
+#endif
+    at = len;
+    memcpy(text, base, len + 1u);
     /* Up, to a folder that is there or can be made; */
     while (r == LNV_ERR_NOT_FOUND) {
         at = lnv_file_path_parent(lnv_str_make(text, at)).len;
@@ -70,7 +84,7 @@ LnvResult lnv_fs_make_dir(const char *path, LnvFsFlags flags)
     for (;;) {
         if (r == LNV_ERR_ALREADY_EXISTS && files_is_folder_(text)) r = LNV_OK;
         if (r != LNV_OK || at == len) return r;
-        text[at] = path[at];
+        text[at] = base[at];
         at += strlen(text + at);
         r = files_make_one_(text, flags);
     }
