@@ -30,20 +30,27 @@ static void check(bool ok, const char *what)
 /* ---- the application: a log that is computed, and handlers for the events ---- */
 
 typedef struct App {
-    uint64_t reads, opened;
+    uint64_t reads, opened, limit;
     const char *odd; /* line 1 */
     uint32_t changes;
+    bool out_of_bounds;
     LogViewRange last;
 } App;
 
 static size_t read_line(void *user, uint64_t line, char *buf, size_t cap)
 {
-    const int n = snprintf(buf, cap, "%08llu  %s", (unsigned long long)line,
-                           line % 7u == 3u ? "GET /caf\xC3\xA9 200" : "worker: nothing to do");
-    ++((App *)user)->reads;
-    if (line == 1u && ((App *)user)->odd != NULL) {
-        memcpy(buf, ((App *)user)->odd, strlen(((App *)user)->odd));
-        return strlen(((App *)user)->odd);
+    App *app = (App *)user;
+    int n;
+    if (app->limit > 0u && line >= app->limit) {
+        app->out_of_bounds = true;
+        return 0u;
+    }
+    n = snprintf(buf, cap, "%08llu  %s", (unsigned long long)line,
+                 line % 7u == 3u ? "GET /caf\xC3\xA9 200" : "worker: nothing to do");
+    ++app->reads;
+    if (line == 1u && app->odd != NULL) {
+        memcpy(buf, app->odd, strlen(app->odd));
+        return strlen(app->odd);
     }
     return n > 0 && (size_t)n < cap ? (size_t)n : 0u;
 }
@@ -413,6 +420,36 @@ int main(int argc, char **argv)
     host_check(h, lnv_ui_semantic_info(ui, lnv_ui_semantic_hit_test(ui, lnv_vec2(x, y + 1.5f * row)), &info), "a line");
     check(strcmp(info.base.name, "one            two") == 0, "also for a screen reader");
     host_picture_free(&picture);
+
+    printf("== shorter source before the next frame\n");
+    {
+        LnvSemanticId kids[32];
+        LnvSemanticId old_last;
+        uint32_t count, k;
+        bool all_in_range = true;
+        press(h, LNV_KEY_END, 0u);
+        old_last = lnv_semantic_id_virtual(log, lnv_scroll_row_id(LINES - 1u));
+        app.odd = NULL;
+        app.limit = 5u;
+        app.out_of_bounds = false;
+        source.count = 5u;
+        host_check(h, log_view_set_source(ui, log, &source), "log_view_set_source shorter");
+        /* Query semantics immediately, before the next frame runs arrange (KI-1276). */
+        count = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(log), kids, LNV_ARRAY_COUNT(kids));
+        check(count == 5u && scroll_of(h, log).row_count == 5u, "ScrollArea row count shrinks at once");
+        for (k = 0u; k < count && k < LNV_ARRAY_COUNT(kids); ++k) {
+            if (lnv_ui_semantic_info(ui, kids[k], &info) != LNV_OK || info.pos_in_set == 0u || info.pos_in_set > 5u) {
+                all_in_range = false;
+            }
+        }
+        check(all_in_range && !app.out_of_bounds, "between-frame semantic query stays within the shorter source");
+        check(lnv_ui_semantic_info(ui, old_last, &info) == LNV_ERR_NOT_FOUND && !app.out_of_bounds,
+              "old row id returns NOT_FOUND without reading past end");
+        app.limit = 0u;
+        source.count = LINES;
+        host_check(h, log_view_set_source(ui, log, &source), "log_view_set_source restore");
+        press(h, LNV_KEY_HOME, 0u);
+    }
 
     printf("== the application destroys it in its own event\n");
     host_check(h, lnv_node_on(ui, log, LNV_UI_EVENT_SELECTION_CHANGE, 0u, on_destroy, NULL, NULL), "lnv_node_on");

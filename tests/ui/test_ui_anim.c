@@ -1461,6 +1461,154 @@ static void test_animate_to_without_motion(void)
     }
 }
 
+typedef struct UatReentryLeak_ {
+    LnvAnimDriver *driver;
+    int mode;
+    LnvAnim last_anim;
+} UatReentryLeak_;
+
+static void uat_reentry_leak_complete_(const LnvAnimCallbackInfo *info, void *user)
+{
+    UatReentryLeak_ *ctx = (UatReentryLeak_ *)user;
+    ctx->last_anim = info->anim;
+    if (ctx->mode == 0) {
+        LNV_CHECK_OK(lnv_anim_cancel(ctx->driver, info->anim));
+    } else if (ctx->mode == 1 || ctx->mode == 3) {
+        LNV_CHECK_OK(lnv_anim_seek(ctx->driver, info->anim, 100 * LNV_NS_PER_MS));
+    } else {
+        LNV_CHECK_OK(lnv_anim_finish(ctx->driver, info->anim));
+    }
+}
+
+/* KI-1260: Cancelling, seeking to end, or finishing an AUTO_DESTROY animation inside on_complete
+ * must neither leak the UI slot nor leave an unowned AnimRec_ alive in LnvAnimDriver. */
+static void test_recycled_callback_reentry_no_leak(void)
+{
+    int mode;
+    for (mode = 0; mode < 4; ++mode) {
+        AnimUi f;
+        UatReentryLeak_ ctx;
+        LnvAnimDesc d;
+        LnvAllocStats warm, end_st;
+        size_t warm_slots = 0u;
+        int i;
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        memset(&warm, 0, sizeof(warm));
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.driver = f.driver;
+        ctx.mode = mode;
+
+        for (i = 0; i < 80; ++i) {
+            d = lnv_anim_desc_default();
+            d.from = lnv_anim_value_f32(0.8f);
+            d.to = lnv_anim_value_f32(0.2f);
+            d.duration_ns = 100 * LNV_NS_PER_MS;
+            d.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+            d.fill_mode = mode == 3 ? LNV_ANIM_FILL_FORWARDS : LNV_ANIM_FILL_NONE;
+            d.flags = LNV_ANIM_AUTO_DESTROY;
+            d.on_complete = uat_reentry_leak_complete_;
+            d.user = &ctx;
+            ctx.last_anim.id = 0u;
+            LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+            uat_step(&f, 0);
+            uat_step(&f, 100);
+            LNV_CHECK(ctx.last_anim.id != 0u);
+            LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, ctx.last_anim), LNV_ANIM_STATE_INVALID);
+            if (mode == 3) {
+                LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.2f, 1e-4f);
+            } else {
+                LNV_CHECK_EQ_U64(lnv_ui_get_node_(f.ui, f.node)->first_anim_slot, LNV_UI_ANIM_SLOT_NONE);
+            }
+            if (i == 4) {
+                warm_slots = f.ui->anim_slots.count;
+                lnv_tracking_allocator_stats(&f.tracker, &warm);
+            }
+        }
+        lnv_tracking_allocator_stats(&f.tracker, &end_st);
+        LNV_CHECK_EQ_U64(f.ui->anim_slots.count, warm_slots);
+        LNV_CHECK_EQ_U64(end_st.live_bytes, warm.live_bytes);
+        uat_close(&f);
+    }
+}
+
+/* KI-1261: (1) Replacing a completed FILL_FORWARDS animation keeps the caller's handle valid and
+ * decrements active_anim_count on completion; (2) a completed handleless FILL_FORWARDS animation still
+ * counts as an explicit animation so style transitions cannot overwrite its held end value. */
+static void test_fill_forwards_replace_and_transitions(void)
+{
+    /* 1. Completed FILL_FORWARDS with handle: replacing it keeps handle valid in FINISHED state. */
+    {
+        AnimUi f;
+        LnvAnimDesc d;
+        LnvAnim a1 = {0u}, a2 = {0u};
+        LNV_REQUIRE(uat_open(&f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, f.node, LNV_PROP_OPACITY, 1.0f));
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        d.from = lnv_anim_value_f32(0.8f);
+        d.to = lnv_anim_value_f32(0.3f);
+        d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &a1));
+        uat_step(&f, 0);
+        uat_step(&f, 100);
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, a1), LNV_ANIM_STATE_FINISHED);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+
+        d.from = lnv_anim_value_f32(0.9f);
+        d.to = lnv_anim_value_f32(0.4f);
+        d.fill_mode = LNV_ANIM_FILL_NONE;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, &a2));
+        LNV_CHECK_EQ_INT(lnv_anim_state(f.driver, a1), LNV_ANIM_STATE_FINISHED);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 1u);
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.65f, 1e-4f);
+        lnv_anim_destroy(f.driver, a1);
+        lnv_anim_destroy(f.driver, a2);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        uat_close(&f);
+    }
+
+    /* 2. Completed handleless FILL_FORWARDS: style transitions must not clobber the held value. */
+    {
+        AnimUi f;
+        LnvAnimDesc d;
+        LNV_REQUIRE(uat_open(&f));
+        uat_theme(&f);
+        uat_step(&f, 16);
+        d = uat_desc(&f);
+        d.from = lnv_anim_value_f32(0.8f);
+        d.to = lnv_anim_value_f32(0.3f);
+        d.fill_mode = LNV_ANIM_FILL_FORWARDS;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+        uat_step(&f, 0);
+        uat_step(&f, 100);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, f.node, LNV_STATE_CHECKED, true));
+        uat_step(&f, 0);
+        uat_step(&f, 50);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+        uat_step(&f, 50);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.3f, 1e-4f);
+
+        /* Explicit animation still replaces the held value. */
+        d.from = lnv_anim_value_f32(0.9f);
+        d.to = lnv_anim_value_f32(0.7f);
+        d.fill_mode = LNV_ANIM_FILL_NONE;
+        LNV_CHECK_OK(lnv_node_animate(f.ui, f.node, LNV_PROP_OPACITY, &d, NULL));
+        uat_step(&f, 0);
+        uat_step(&f, 100);
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, f.node, LNV_PROP_OPACITY), 0.5f, 1e-4f);
+        LNV_CHECK_EQ_U64(f.ui->active_anim_count, 0u);
+        uat_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.destroy", test_destroy},
     {"ui.anim.destroy_other_values", test_destroy_other_values},
@@ -1486,5 +1634,7 @@ LNV_TEST_SUITE(ui_anim) = {
     {"ui.anim.told_of_the_start", test_told_of_the_start},
     {"ui.anim.told_of_the_start_of_lists", test_told_of_the_start_of_lists},
     {"ui.anim.events_of_values_in_between", test_events_of_values_in_between},
+    {"ui.anim.recycled_callback_reentry_no_leak", test_recycled_callback_reentry_no_leak},
+    {"ui.anim.fill_forwards_replace_and_transitions", test_fill_forwards_replace_and_transitions},
 };
 LNV_TEST_SUITE_COUNT(ui_anim);

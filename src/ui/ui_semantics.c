@@ -315,7 +315,8 @@ static LnvSemanticId lnv_uisem_nearest_nontransparent_(const LnvUi *ui, LnvNode 
     LnvNode cur = h, focused = {0u};
     uint32_t guard = 0u;
     const LnvUiNode_ *by = lnv_uisem_hidden_by_(ui, lnv_ui_get_node_(ui, h), &focused);
-    if (focused.id != 0u) return lnv_semantic_id_node(focused);
+    /* A focused node inside an accessibleHidden=subtree exposes only itself, never its real descendants (KI-1259). */
+    if (focused.id != 0u && focused.id == h.id) return lnv_semantic_id_node(focused);
     if (by != NULL) cur = by->self_handle; /* transparent, or the root of the window */
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
@@ -638,11 +639,14 @@ LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id)
     if (id.sub_id != 0u) {
         /* Validate virtual sub_id exists before returning owner. */
         LnvSemanticInfo probe = lnv_semantic_info_init();
+        if (!lnv_uisem_is_there_(ui, n)) return none;
         if (lnv_ui_semantic_info(ui, id, &probe) != LNV_OK) return none;
         return lnv_uisem_nearest_nontransparent_(ui, id.node);
     }
 
     if ((n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return none;
+    /* A node hidden by accessibleHidden is absent from every parent's semantic children, so it has no semantic parent (KI-1259). */
+    if (!lnv_uisem_is_there_(ui, n)) return none;
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
         LnvNode vp_root = lnv_ui_viewport_root_(ui, lnv_ui_node_viewport_(ui, id.node));
         return vp_root.id != 0u ? lnv_semantic_id_node(vp_root) : none;
@@ -747,8 +751,11 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
     lnv_ui_flush_deferred_destroys_(ui->self_mut);
     if (hit.id == 0u) return none;
 
-    /* Check hit node and ancestors for virtual child hit-test (e.g. TabView header, SplitView splitter). */
+    /* Check hit node and ancestors for virtual child hit-test (e.g. TabView header, SplitView splitter).
+     * Keep callback_depth raised across the walk so callbacks invoked by hit-test or transparency queries
+     * cannot reclaim nodes mid-loop, and re-lookup `cn`/`cls` after each callback (KI-1257). */
     cur = hit;
+    ui->self_mut->callback_depth++;
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
         const LnvUiClassEntry_ *cls;
@@ -765,18 +772,32 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
                 ui->self_mut->callback_depth += LNV_UI_ASKING_;
                 sid = cls->resolved_cb.semantic_hit_test_sub_id(&self, local_pt);
                 ui->self_mut->callback_depth -= LNV_UI_ASKING_;
-                lnv_ui_flush_deferred_destroys_(ui->self_mut);
                 cn = lnv_ui_get_node_(ui, cur);
                 if (cn == NULL) break;
+                cls = lnv_uisem_class_(ui, cn);
             }
             /* Not where a child is, such as an editor in the row. */
-            if (sid == 0u && cls->resolved_cb.semantic_row != NULL && lnv_uisem_nearest_nontransparent_(ui, hit).node.id == cur.id) {
-                sid = cls->hooks->area->row_at(ui, cn, local_pt);
+            if (sid == 0u && cls != NULL && cls->resolved_cb.semantic_row != NULL &&
+                lnv_uisem_nearest_nontransparent_(ui, hit).node.id == cur.id) {
+                cn = lnv_ui_get_node_(ui, cur);
+                cls = cn != NULL ? lnv_uisem_class_(ui, cn) : NULL;
+                if (cn == NULL) break;
+                if (cls != NULL && cls->hooks != NULL && cls->hooks->area != NULL) {
+                    sid = cls->hooks->area->row_at(ui, cn, local_pt);
+                }
             }
-            if (sid != 0u) return lnv_semantic_id_virtual(cur, sid);
+            if (sid != 0u) {
+                ui->self_mut->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                return lnv_semantic_id_virtual(cur, sid);
+            }
+            cn = lnv_ui_get_node_(ui, cur);
+            if (cn == NULL) break;
         }
         cur = cn->parent;
     }
+    ui->self_mut->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
 
     return lnv_uisem_nearest_nontransparent_(ui, hit);
 }
@@ -1227,15 +1248,24 @@ static LnvResult lnv_uisem_push_live_ev_(LnvUi *ui, LnvSemanticId id, LnvLiveReg
     return LNV_OK;
 }
 
-/* Is there nothing to tell any more: a state that is as it was, or something of a node that has been hidden meanwhile? Where the
- * focus is, what the application announces and that a node has gone is told in any case. */
+/* Is there nothing to tell any more: a state that is as it was, or something of a node that has been destroyed or hidden
+ * meanwhile? Where the focus is, what the application announces, and that a node has gone are told in any case. */
 static bool lnv_uisem_is_idle_(const LnvUi *ui, const LnvUiSemEv_ *ev)
 {
     const LnvUiNode_ *n;
     if (ev->kind == LNV_SEM_EVENT_STATE_CHANGED && ev->old_states == ev->new_states) return true;
-    if (ev->kind < LNV_SEM_EVENT_VALUE_CHANGED || ev->kind > LNV_SEM_EVENT_TEXT_SEL_CHANGED) return false;
+    if (ev->kind < LNV_SEM_EVENT_VALUE_CHANGED || ev->kind > LNV_SEM_EVENT_LIVE_REGION) return false;
     n = lnv_ui_get_node_(ui, ev->id.node);
-    return n != NULL && !lnv_uisem_is_there_(ui, n);
+    if (ev->kind == LNV_SEM_EVENT_LIVE_REGION) return n == NULL && lnv_ui_viewport_root_(ui, ev->viewport).id == 0u;
+    return n == NULL || !lnv_uisem_is_there_(ui, n);
+}
+
+/* Whose event it is. What was announced for a node that has gone meanwhile, such as "Row deleted", is told by its window: nothing
+ * may name the node after its NODE_DESTROYED. */
+static LnvSemanticId lnv_uisem_told_by_(const LnvUi *ui, const LnvUiSemEv_ *ev)
+{
+    if (ev->kind != LNV_SEM_EVENT_LIVE_REGION || lnv_ui_get_node_(ui, ev->id.node) != NULL) return ev->id;
+    return lnv_semantic_id_node(lnv_ui_viewport_root_(ui, ev->viewport));
 }
 
 static LnvResult lnv_uisem_push_ev_(LnvUi *ui, const LnvUiSemEv_ *ev)
@@ -1420,7 +1450,7 @@ void lnv_uisem_flush_(LnvUi *ui)
             pub2.size = (uint32_t)sizeof(LnvSemanticEventV2);
             pub2.viewport = src->viewport;
             pub2.base.kind = src->kind;
-            pub2.base.id = src->id;
+            pub2.base.id = lnv_uisem_told_by_(ui, src);
             pub2.base.parent_id = src->parent_id;
             pub2.base.old_states = src->old_states;
             pub2.base.new_states = src->new_states;
@@ -1500,7 +1530,7 @@ void lnv_uisem_flush_(LnvUi *ui)
         if (lnv_uisem_is_idle_(ui, src)) continue;
         memset(&pub, 0, sizeof(pub));
         pub.kind = src->kind;
-        pub.id = src->id;
+        pub.id = lnv_uisem_told_by_(ui, src);
         pub.parent_id = src->parent_id;
         pub.old_states = src->old_states;
         pub.new_states = src->new_states;
@@ -1723,12 +1753,18 @@ static void lnv_uisem_push_structure_(LnvUi *ui, LnvNode around)
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent)
 {
     const LnvUiNode_ *n = lnv_uisem_has_observer_(ui) ? lnv_ui_get_node_(ui, parent) : NULL;
-    LnvNode focused = {0u};
     if (n == NULL) return;
-    /* Where everything is hidden, a screen reader notices nothing of it but for what the focused node has in itself. The root of a
-     * window has popups as well. */
-    if ((n->flags & LNV_UISEM_WINDOW_ROOT_) == 0u && lnv_uisem_hidden_by_(ui, n, &focused) != NULL && focused.id != parent.id) return;
+    /* Inside accessibleHidden=subtree even the focused node exposes only itself and no real children, so real-tree
+     * child changes under it do not change the semantic tree (KI-1259). Window roots still expose popups. */
+    if ((n->flags & LNV_UISEM_WINDOW_ROOT_) == 0u && lnv_uisem_hidden_by_(ui, n, NULL) != NULL) return;
     lnv_uisem_push_structure_(ui, parent);
+}
+
+void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_uisem_has_observer_(ui) ? lnv_ui_get_node_(ui, node) : NULL;
+    if (n == NULL || !lnv_uisem_is_there_(ui, n)) return;
+    lnv_uisem_push_structure_(ui, node);
 }
 
 /* Whose child `n` is for a screen reader; the content of a popup is that of the window. Id 0: `n` is NULL or has none. */
@@ -1815,7 +1851,7 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && old_parent.id != 0u) {
         vp = lnv_ui_node_viewport_(ui, old_parent);
     }
-    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
+    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u && lnv_uisem_is_there_(ui, n)) {
         if (old_parent.id != 0u) {
             sem_parent = lnv_uisem_nearest_nontransparent_(ui, old_parent);
         } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
@@ -2059,7 +2095,7 @@ LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
 
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+    cls = lnv_uisem_class_(ui, n);
 
     if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) == 0u &&
         cls != NULL && cls->resolved_cb.semantic_text_unit_range != NULL) {
@@ -2142,7 +2178,7 @@ LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
 
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+    cls = lnv_uisem_class_(ui, n);
 
     if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) == 0u &&
         cls != NULL && cls->resolved_cb.semantic_text_rects != NULL) {
@@ -2226,7 +2262,7 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
 
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+    cls = lnv_uisem_class_(ui, n);
 
     if (cls != NULL && cls->resolved_cb.semantic_text_hit_test != NULL) {
         LnvWidgetSelf self;

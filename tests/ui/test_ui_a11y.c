@@ -894,6 +894,25 @@ static void test_a11y_hidden_any(void)
                 LNV_CHECK(false);
                 break;
             }
+            /* Parent and children must agree for every node (KI-1259): every exposed node has its expected parent
+             * and appears in that parent's children, while a hidden named node has no semantic parent. */
+            for (i = 1; i < AY_NODES; ++i) {
+                const LnvSemanticId sid = lnv_semantic_id_node(g_ay_log.ids[i]);
+                const LnvSemanticId up = lnv_ui_semantic_parent(f.ui, sid);
+                if (ay_expected_there_(i)) {
+                    LnvSemanticId kids[AY_NODES];
+                    uint32_t k, cnt;
+                    bool found = false;
+                    LNV_CHECK_EQ_U64(up.node.id, g_ay_log.ids[ay_expected_parent_(i)].id);
+                    cnt = lnv_ui_semantic_children_ex(f.ui, up, kids, AY_NODES);
+                    for (k = 0u; k < cnt && k < AY_NODES; ++k) {
+                        if (lnv_semantic_id_equal(kids[k], sid)) found = true;
+                    }
+                    LNV_CHECK(found);
+                } else if (g_ay_any.named[i]) {
+                    LNV_CHECK_EQ_U64(up.node.id, 0u);
+                }
+            }
             /* Events are only about what is there: a tree that is built from them has nothing else. */
             for (i = 1; i < AY_NODES; ++i) {
                 const size_t had = f.ui->sem_events.count;
@@ -1098,6 +1117,210 @@ static void test_a11y_row_numbers(void)
     }
 }
 
+/* KI-1258: A node mutated and destroyed in the same frame must not emit any pending
+ * change or live-region events after NODE_DESTROYED (neither v1 nor v2 observer). An
+ * announcement such as "Row deleted" comes from the window instead. */
+static void test_a11y_destroyed_drops_pending_events(void)
+{
+    int v2;
+    for (v2 = 0; v2 < 2; ++v2) {
+        PkUi f;
+        LnvNode cb, tf, live, box, child;
+        if (!ay_open_(&f, v2 != 0)) return;
+        cb = ay_add_(&f, LNV_WIDGET_CHECK_BOX, lnv_ui_root(f.ui), "cb");       /* #1 */
+        tf = ay_add_(&f, LNV_WIDGET_TEXT_FIELD, lnv_ui_root(f.ui), "tf");      /* #2 */
+        live = ay_add_(&f, LNV_WIDGET_TEXT, lnv_ui_root(f.ui), "live");        /* #3 */
+        box = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "box");             /* #4 */
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, live, LNV_PROP_ACCESSIBLE_LIVE_REGION, LNV_LIVE_POLITE));
+        pk_step(&f);
+        g_ay_log.text[0] = '\0';
+
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, cb, LNV_PROP_CHECKED, true));
+        lnv_node_destroy(f.ui, cb);
+
+        {
+            LnvTextRange sel = {0u, 2u};
+            LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "abc"));
+            LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+            lnv_node_destroy(f.ui, tf);
+        }
+
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, live, LNV_PROP_TEXT, "hi"));
+        LNV_CHECK_OK(lnv_ui_semantic_announce(f.ui, lnv_semantic_id_node(live), LNV_LIVE_ASSERTIVE, "bang"));
+        lnv_node_destroy(f.ui, live);
+
+        child = ay_add_(&f, LNV_WIDGET_BUTTON, box, "kid");                    /* #5 */
+        LNV_UNUSED(child);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, box, LNV_PROP_ACCESSIBLE_NAME, "box2"));
+        lnv_node_destroy(f.ui, box);
+
+        pk_step(&f);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#1 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#2 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#3 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "destroyed#4 ") != NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "state#1") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "value#2") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "sel#2") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "name#3") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "live#3") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "live#0 ") != NULL); /* what was announced is not lost: the window says it */
+        LNV_CHECK(strstr(g_ay_log.text, "structure#4") == NULL);
+        LNV_CHECK(strstr(g_ay_log.text, "name#4") == NULL);
+        pk_close(&f);
+    }
+}
+
+/* KI-1259: A focused container inside an accessibleHidden=subtree exposes only itself with no real
+ * children; semantic_parent of its descendants returns {0} and mutating its real children emits no STRUCTURE_CHANGED. */
+static void test_a11y_hidden_subtree_focused_container(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) {
+        PkUi f;
+        LnvNode h, c, g, extra;
+        LnvSemanticId parent_id;
+        if (!ay_open_(&f, false)) return;
+        h = ay_add_(&f, g_ay_log.box, lnv_ui_root(f.ui), "h");      /* #1 */
+        c = ay_add_(&f, g_ay_log.box, h, "c");                      /* #2 */
+        g = ay_add_(&f, LNV_WIDGET_BUTTON, c, "g");                 /* #3 */
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, h, LNV_PROP_FOCUSABLE, true));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, c, LNV_PROP_FOCUSABLE, true));
+        ay_hide_(&f, h, AY_ALL);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, mode == 0 ? c : h, LNV_FOCUS_PROGRAM));
+        pk_step(&f);
+        g_ay_log.text[0] = '\0';
+
+        if (mode == 0) {
+            AY_TREE("0(2)");
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(c), NULL, 0u), 0u);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(c)).node.id, lnv_ui_root(f.ui).id);
+            parent_id = lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(g));
+            LNV_CHECK_EQ_U64(parent_id.node.id, 0u);
+            extra = ay_add_(&f, LNV_WIDGET_BUTTON, c, "extra");
+            AY_LOGGED("");
+            lnv_node_destroy(f.ui, extra);
+            pk_step(&f);
+            LNV_CHECK(strstr(g_ay_log.text, "structure#2") == NULL);
+        } else {
+            AY_TREE("0(1)");
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(h), NULL, 0u), 0u);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(h)).node.id, lnv_ui_root(f.ui).id);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(c)).node.id, 0u);
+            LNV_CHECK_EQ_U64(lnv_ui_semantic_parent(f.ui, lnv_semantic_id_node(g)).node.id, 0u);
+            extra = ay_add_(&f, LNV_WIDGET_BUTTON, h, "extra");
+            AY_LOGGED("");
+            lnv_node_destroy(f.ui, extra);
+            pk_step(&f);
+            LNV_CHECK(strstr(g_ay_log.text, "structure#1") == NULL);
+        }
+        pk_close(&f);
+    }
+}
+
+static LnvResult ay_text_unit_cb_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t unit, uint32_t off,
+                                  uint32_t *out_s, uint32_t *out_e)
+{
+    LNV_UNUSED(sub_id);
+    LNV_UNUSED(unit);
+    LNV_UNUSED(off);
+    ay_doc_ask_(self);
+    *out_s = 0u;
+    *out_e = 0u;
+    return LNV_OK;
+}
+
+static LnvResult ay_text_rects_cb_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t s, uint32_t e,
+                                   LnvRect *out_rects, uint32_t max_rects, uint32_t *out_total)
+{
+    LNV_UNUSED(sub_id);
+    LNV_UNUSED(s);
+    LNV_UNUSED(e);
+    LNV_UNUSED(out_rects);
+    LNV_UNUSED(max_rects);
+    ay_doc_ask_(self);
+    *out_total = 0u;
+    return LNV_OK;
+}
+
+static LnvResult ay_text_hit_cb_(const LnvWidgetSelf *self, uint32_t sub_id, LnvVec2 pt, uint32_t *out_off)
+{
+    LNV_UNUSED(sub_id);
+    LNV_UNUSED(pt);
+    ay_doc_ask_(self);
+    *out_off = 0u;
+    return LNV_OK;
+}
+
+static LnvResult ay_text_base_init_(const LnvWidgetSelf *self)
+{
+    LnvSemanticId sid = lnv_semantic_id_node(self->node);
+    LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    uint32_t s = 0u, e = 0u, total = 0u, off = 0u;
+    LnvRect r = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(self->ui, sid, 0u, 0u, &s, &e));
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(self->ui, sid, 0u, 0u, &r, 1u, &total));
+    if (n != NULL) {
+        n->layout.has_arranged = true;
+        n->layout.bounds = lnv_rect(0.0f, 0.0f, 100.0f, 20.0f);
+        LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(self->ui, sid, lnv_vec2(10.0f, 10.0f), &off));
+        n->layout.has_arranged = false;
+        n->layout.bounds = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return LNV_OK;
+}
+
+/* KI-1267: lnv_ui_semantic_text_{unit_range,rects,hit_test} must use lnv_uisem_class_ so a derived
+ * class's callbacks are never invoked before its init has completed. */
+static void test_a11y_text_semantics_not_before_init(void)
+{
+    static LnvWidgetCallbacks base_cb, der_cb;
+    PkUi f;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId id = 0u;
+    LnvNode n = {0u};
+    LnvSemanticId sid;
+    uint32_t s = 0u, e = 0u, total = 0u, off = 0u;
+    LnvRect r = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    if (!ay_open_(&f, false)) return;
+    memset(&g_ay_doc, 0, sizeof(g_ay_doc));
+    base_cb = lnv_widget_callbacks_init();
+    der_cb = lnv_widget_callbacks_init();
+    base_cb.init = ay_text_base_init_;
+    der_cb.init = ay_doc_init_;
+    der_cb.semantic_text_unit_range = ay_text_unit_cb_;
+    der_cb.semantic_text_rects = ay_text_rects_cb_;
+    der_cb.semantic_text_hit_test = ay_text_hit_cb_;
+
+    d.name = "AyTextBase";
+    d.callbacks = &base_cb;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+
+    d.name = "AyTextDer";
+    d.base = "AyTextBase";
+    d.callbacks = &der_cb;
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    d.state_size = sizeof(AyDoc_);
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &id));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, id, &n));
+    LNV_CHECK_EQ_U64(g_ay_doc.asked, 0u);
+    LNV_CHECK_EQ_U64(g_ay_doc.early, 0u);
+
+    /* After init completes, all three text semantic callbacks are invoked normally. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, n, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n));
+    pk_step(&f);
+    sid = lnv_semantic_id_node(n);
+    LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(f.ui, sid, 0u, 0u, &s, &e));
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, sid, 0u, 0u, &r, 1u, &total));
+    LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, sid, lnv_vec2(10.0f, 10.0f), &off));
+    LNV_CHECK_EQ_U64(g_ay_doc.asked, 3u);
+    LNV_CHECK_EQ_U64(g_ay_doc.early, 0u);
+    pk_close(&f);
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.changes", test_a11y_changes},
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
@@ -1117,5 +1340,8 @@ LNV_TEST_SUITE(ui_a11y) = {
     {"ui.a11y.hidden_popup_with_the_focus", test_a11y_hidden_popup_with_the_focus},
     {"ui.a11y.fewer_parts", test_a11y_fewer_parts},
     {"ui.a11y.row_numbers", test_a11y_row_numbers},
+    {"ui.a11y.destroyed_drops_pending_events", test_a11y_destroyed_drops_pending_events},
+    {"ui.a11y.hidden_subtree_focused_container", test_a11y_hidden_subtree_focused_container},
+    {"ui.a11y.text_semantics_not_before_init", test_a11y_text_semantics_not_before_init},
 };
 LNV_TEST_SUITE_COUNT(ui_a11y);

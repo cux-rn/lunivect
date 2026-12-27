@@ -1597,6 +1597,31 @@ static void test_date_language(void)
     wd_end_();
 }
 
+/* KI-1262: lnv_app_destroy must release app->date_language when not cleared to NULL beforehand. */
+static void test_date_language_destroy_no_leak(void)
+{
+    AppFx f;
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    bool skipped = false;
+    wd_begin_("conformance.app.date_language_destroy_no_leak");
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    if (!fx_init_alloc(&f, &skipped, &tr.iface)) {
+        LNV_CHECK(skipped);
+        lnv_tracking_allocator_destroy(&tr);
+        wd_end_();
+        return;
+    }
+    wd_set_app_(f.app);
+    LNV_CHECK_OK(lnv_app_set_date_language(f.app, "de-DE"));
+    fx_destroy(&f);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    wd_end_();
+}
+
 static LnvColor8 platform_bg_(const LnvWindow *w)
 {
     return lnv_window_platform(w)->background;
@@ -6993,6 +7018,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.enable_drag_drop", test_enable_drag_drop},
     {"conformance.app.drop_from_other_programs", test_drop_from_other_programs},
     {"conformance.app.date_language", test_date_language},
+    {"conformance.app.date_language_destroy_no_leak", test_date_language_destroy_no_leak},
 #endif
     {"conformance.app.device_loss", test_device_loss},
     {"conformance.app.ui_input_layout_and_chrome", test_ui_input_layout_and_chrome},

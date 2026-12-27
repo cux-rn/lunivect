@@ -3978,9 +3978,9 @@ typedef struct LnvScrollContent {
     double at_x, at_y;
     double at_row;                    /* in place of at_y, where the content is rows: the row at the top; 12.5 is the middle of
                                        * row 12. NAN: see at_y */
-    double row_height;                /* > 0: the content is row_count rows, one below the other from `y` on, and `height` is not
-                                       * read. Rounded to whole pixels, at least one: LnvScrollState.row_height. When it changes,
-                                       * the row at the top of the view stays there */
+    double row_height;                /* > 0 (at most 1e6 DIP): the content is row_count rows, one below the other from `y` on,
+                                       * and `height` is not read. Rounded to whole pixels, at least one: LnvScrollState.row_height.
+                                       * When it changes, the row at the top of the view stays there */
     uint64_t row_count;
 } LnvScrollContent;
 ```
@@ -4098,7 +4098,7 @@ the width in `*out_view`, and if that changes the height, call this again. In th
 stays, so the second answer is final.
 @param out_view  receives LnvScrollState.view; may be NULL.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not based on ScrollArea; a number that is not finite or beyond 1e30, but for `at_*`;
-        a negative size; unknown flags),
+        `row_height` > 1e6 DIP; a negative size; unknown flags),
         LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (measure, draw, semantics), LNV_ERR_WRONG_THREAD. `*out_view` is zero
         then, and nothing has changed.
 @ownership Copies `content`.

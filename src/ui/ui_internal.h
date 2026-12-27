@@ -45,6 +45,7 @@
 #define LNV_UI_NODE_FLAG_FRAME 0x1000u        /* only a frame around its child: a screen reader and Tab find that, and never this node */
 #define LNV_UI_NODE_FLAG_PART 0x2000u         /* of the widget that is its parent, and no content of it: lnv_widget_append_internal */
 #define LNV_UI_NODE_FLAG_NO_TAB 0x4000u       /* Tab does not stop on this node; unlike FRAME, a screen reader still sees it */
+#define LNV_UI_NODE_FLAG_SEM_DESTROYED 0x8000u /* NODE_DESTROYED already emitted before subtree unlink/teardown */
 #define LNV_UI_NODE_FLAG_TELL_STYLE 0x800u    /* its widget had no memory for a value of the styles: tell it all of them again */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
@@ -430,7 +431,7 @@ typedef struct LnvUiClassEntry_ {
     LnvWidgetClassId kind;       /* the built-in class that it is for the code of built-in ones: its own id, or that of the base that it
                                   * extends, directly or not, whose state is the first one in the node. See lnv_ui_kind_ */
     bool extends;                /* goes on where its base ends: LNV_WIDGET_CLASS_EXTENDS_BASE */
-    uint8_t levels;              /* it and what it extends */
+    uint8_t levels;              /* total inheritance depth including this class and Node */
     uint32_t own_cb;             /* LNV_UI_CB_(...) of the callbacks that it has filled in itself */
     LnvWidgetContent content;
     bool abstract_class;
@@ -662,6 +663,7 @@ typedef struct LnvUiPinch_ {
     uint64_t ids[2];            /* the fingers */
     bool sure;                  /* somebody has asked for it: the fingers do nothing else */
     bool begun[2];              /* PINCH, ROTATE */
+    bool refused[2];            /* PINCH, ROTATE already declined at BEGIN */
     uint32_t fingers;
     LnvVec2 center;
     float dist, angle;          /* between the fingers, when they were looked at last */
@@ -787,6 +789,7 @@ typedef struct LnvUiTimerEntry_ {
     LnvNode node;
     int64_t deadline_ns;
     uint32_t id;                 /* of lnv_widget_set_timer; 0: lnv_widget_request_timer */
+    bool defer;                  /* added or updated while firing timers: waits for the next frame (KI-1264) */
 } LnvUiTimerEntry_;
 
 typedef struct LnvUiPropChange_ {
@@ -1051,6 +1054,7 @@ struct LnvUi {
     bool ev_prop_lost;           /* no memory for a PROPERTY_CHANGED: the next update says so */
     LnvResult ev_dispatch_error; /* sticky OOM error during handler snapshot */
     LnvVec timers;               /* LnvUiTimerEntry_ */
+    bool firing_timers;          /* true inside lnv_uiev_fire_timers_ timer pass (KI-1264) */
     LnvNode focused_node;
     LnvNode hovered_node;
     LnvSystemCursor active_cursor;
@@ -1464,7 +1468,7 @@ typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are 
     uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_point);
 } LnvUiCallbacksSem_;
 
-#define LNV_UI_MAX_CLASS_LEVELS 64u /* classes that extend each other */
+#define LNV_UI_MAX_CLASS_LEVELS 64u /* max inheritance depth including Node; matches base-class walk guards */
 
 /* What a callback counts in LnvUi.callback_depth if it may only say how things are. */
 #define LNV_UI_ASKING_ 0x10000u
@@ -1905,6 +1909,7 @@ void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
+void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node);
 void lnv_uisem_notify_states_(LnvUi *ui, LnvSemanticId id, uint32_t changed);
 /* After the focus has moved: a hidden node (accessibleHidden) is there for a screen reader while it has it. */
 void lnv_uisem_focus_moved_(LnvUi *ui, LnvNode from, LnvNode to);

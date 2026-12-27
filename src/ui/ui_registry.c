@@ -373,7 +373,7 @@ bool lnv_uireg_class_is_a_(const LnvUi *ui, uint32_t derived_slot, uint32_t base
 {
     uint32_t cur = derived_slot;
     uint32_t guard = 0u;
-    while (cur != UINT32_MAX && cur < ui->classes.count && guard++ < 64u) {
+    while (cur != UINT32_MAX && cur < ui->classes.count && guard++ < LNV_UI_MAX_CLASS_LEVELS) {
         const LnvUiClassEntry_ *c;
         if (cur == base_slot) return true;
         c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cur);
@@ -472,7 +472,7 @@ bool lnv_uireg_class_has_prop_(const LnvUi *ui, uint32_t class_slot, LnvPropId p
 {
     uint32_t cur = class_slot;
     uint32_t guard = 0u;
-    while (cur != UINT32_MAX && cur < ui->classes.count && guard < 64u) {
+    while (cur != UINT32_MAX && cur < ui->classes.count && guard < LNV_UI_MAX_CLASS_LEVELS) {
         const LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cur);
         uint32_t i;
         for (i = 0u; i < c->own_prop_count; ++i) {
@@ -488,7 +488,7 @@ bool lnv_uireg_class_has_attached_(const LnvUi *ui, uint32_t class_slot, LnvProp
 {
     uint32_t cur = class_slot;
     uint32_t guard = 0u;
-    while (cur != UINT32_MAX && cur < ui->classes.count && guard < 64u) {
+    while (cur != UINT32_MAX && cur < ui->classes.count && guard < LNV_UI_MAX_CLASS_LEVELS) {
         const LnvUiClassEntry_ *c = *LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, cur);
         uint32_t i;
         for (i = 0u; i < c->attached_prop_count; ++i) {
@@ -742,6 +742,7 @@ static LnvResult lnv_uireg_add_class_(LnvUi *ui, const LnvMetaClassDesc_ *desc, 
     cls->name = lnv_uival_strdup_(ui->alloc, desc->name, strlen(desc->name));
     if (cls->name == NULL) goto fail;
     cls->base_slot = base_cls != NULL ? base_cls->slot : UINT32_MAX;
+    cls->levels = base_cls != NULL ? (uint8_t)(base_cls->levels + 1u) : 1u;
     cls->content = desc->content;
     cls->states = desc->states | (base_cls != NULL ? base_cls->states : 0u);
     cls->semantic_role = desc->semantic_role;
@@ -1078,7 +1079,11 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
     const bool wanted = LNV_DESC_HAS(desc, LnvWidgetClassDesc, flags) &&
                         (desc->flags & LNV_WIDGET_CLASS_EXTENDS_BASE) != 0u;
     cls->own_cb = lnv_uireg_cb_mask_(desc->callbacks);
-    cls->levels = 1u;
+    if (base->levels >= LNV_UI_MAX_CLASS_LEVELS) {
+        return lnv_uireg_refuse_(ui, LNV_ERR_LIMIT_EXCEEDED, desc->name, "more than %u classes in the inheritance chain",
+                                 (unsigned)LNV_UI_MAX_CLASS_LEVELS);
+    }
+    cls->levels = (uint8_t)(base->levels + 1u);
     cls->state_size = cls->own_state_size = desc->state_size;
     cls->state_align = align;
     /* A class that only adds properties and defaults cannot mean anything else, and a ScrollArea is of no use without its state. */
@@ -1090,11 +1095,6 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
                                      "ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
                                      "of the widget instead", base->name, base->name);
         }
-        if (base->levels >= LNV_UI_MAX_CLASS_LEVELS) {
-            return lnv_uireg_refuse_(ui, LNV_ERR_LIMIT_EXCEEDED, desc->name, "more than %u classes that extend each other",
-                                     (unsigned)LNV_UI_MAX_CLASS_LEVELS);
-        }
-        cls->levels = (uint8_t)(base->levels + 1u);
         if (base->state_size > 0u) cls->kind = base->kind;
         cls->hooks = base->hooks;
         cls->fonts_changed = base->fonts_changed;

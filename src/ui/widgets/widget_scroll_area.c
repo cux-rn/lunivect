@@ -121,7 +121,7 @@ static void lnv_uiarea_rows_(const LnvUiAreaState_ *st, LnvScrollState *io_state
     io_state->row_height = st->row;
     io_state->row_count = st->rows;
     io_state->first_row = first < (double)last ? (uint64_t)first : last; /* (double)last can be 2^64 */
-    io_state->first_row_y = io_state->view.y + (float)(below / scale);
+    io_state->first_row_y = (float)((double)io_state->view.y + below / scale);
     if (!(high > 0.0) || !(below + px > 0.0) || !(below < high) || st->rows == 0u) return;
     seen = fmin(ceil((high - below) / px), 2147483647.0); /* not more than there are numbers for parts */
     left = st->rows - io_state->first_row;
@@ -147,13 +147,16 @@ static bool lnv_uiarea_follow_move_(const LnvUi *ui, const LnvUiNode_ *n, const 
     for (a = 0; a < 2; ++a) {
         const double away = at[a] < from[a] ? (double)(at[a] - from[a]) : (double)fmaxf(0.0f, at[a] - (from[a] + size[a]));
         const double room = away < 0.0 ? s->pos[a] - s->min[a] : s->max[a] - s->pos[a];
-        double speed, rest, whole;
+        double speed, rest, whole, move;
         if (away == 0.0 || room * scale < LNV_UIAREA_SNAP_) continue;
         speed = copysign(fmin(LNV_UIAREA_FOLLOW_MIN_ + LNV_UIAREA_FOLLOW_MORE_ * fabs(away), LNV_UIAREA_FOLLOW_MAX_), away);
         rest = (st->follow_rest[a] * speed > 0.0 ? st->follow_rest[a] : 0.0) + speed * (double)dt * 1e-9;
         whole = trunc(rest * scale) / scale;
+        move = copysign(fmin(fabs(whole), room), away);
+        /* Beyond 2^53 double precision a pixel step may round back to pos; treat as reached end. */
+        if (move != 0.0 && s->pos[a] + move == s->pos[a]) continue;
         out_rest[a] = rest - whole;
-        out_move[a] = copysign(fmin(fabs(whole), room), away);
+        out_move[a] = move;
         goes = true;
     }
     return goes;
@@ -264,7 +267,14 @@ static void lnv_uiarea_by_(LnvUi *ui, LnvNode node, const double *delta)
     s = lnv_uiarea_span_(ui, n, st);
     to[0] = s.pos[0] + delta[0];
     to[1] = s.pos[1] + delta[1];
-    if (st->following && ui->scroll_mover.id == node.id) (void)lnv_uiarea_followed_(ui, n, st, false); /* handlers may scroll, too */
+    if (st->following && ui->scroll_mover.id == node.id) {
+        const bool had_delta = delta[0] != 0.0 || delta[1] != 0.0;
+        (void)lnv_uiarea_followed_(ui, n, st, false); /* handlers may scroll, too */
+        lnv_uiarea_place_(ui, node, to);
+        st = lnv_uiarea_state_(ui, lnv_ui_get_node_(ui, node));
+        if (st != NULL && had_delta && st->pos[0] == s.pos[0] && st->pos[1] == s.pos[1]) st->following = false;
+        return;
+    }
     lnv_uiarea_place_(ui, node, to);
 }
 
@@ -645,7 +655,8 @@ bool lnv_uiarea_extent_ok_(double from, double size)
 
 bool lnv_uiarea_area_ok_(LnvRect area)
 {
-    return isfinite(area.x) && isfinite(area.y) && lnv_uiarea_size_ok_((double)area.w) && lnv_uiarea_size_ok_((double)area.h);
+    return lnv_uiarea_extent_ok_((double)area.x, (double)area.w) &&
+           lnv_uiarea_extent_ok_((double)area.y, (double)area.h);
 }
 
 /* To the next whole pixel; from the middle of one inwards. A border of 1.5 pixels is drawn with 2, which would be painted over (KI-2178). */
@@ -774,6 +785,10 @@ LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollCo
     scale = lnv_uiarea_scale_(ui, node);
     said_y = c.y;
     if (c.row_height > 0.0) {
+        if (!(c.row_height <= LNV_UIAREA_ROW_MOST_)) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_scroll_area_set_content: row_height must be finite and at most 1e6 DIP");
+        }
         c.row_height = fmax(1.0, floor(c.row_height * scale + 0.5)) / scale;
         if (fabs(c.y) <= LNV_UIAREA_MOST_) c.y = floor(c.y * scale + 0.5) / scale; /* or no row would begin on a whole pixel */
         c.height = (double)c.row_count * c.row_height;
@@ -1011,6 +1026,9 @@ LnvResult lnv_ui_register_widget_scroll_area(LnvUi *ui)
     LnvResult r;
     uint32_t i;
     LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_register_widget_scroll_area");
+    if (r != LNV_OK) return r;
+    if (lnv_uireg_class_by_id_(ui, LNV_WIDGET_SCROLL_AREA) != NULL) return LNV_ERR_ALREADY_EXISTS;
     memset(setters, 0, sizeof(setters));
     memset(rules, 0, sizeof(rules));
     for (i = 0u; i < LNV_UIAREA_LOOKS_; ++i) {
