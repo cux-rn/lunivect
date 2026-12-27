@@ -65,6 +65,7 @@ static void pb_alloc_init_(PbAllocCtx_ *c, LnvAllocator *out)
     memset(c, 0, sizeof(*c));
     c->inner = lnv_default_allocator();
     c->fail_after = -1;
+    *out = lnv_allocator_init();
     out->alloc = pb_alloc_;
     out->realloc = pb_realloc_;
     out->free = pb_free_;
@@ -2288,7 +2289,9 @@ static void test_ki1325_repeat_keyed_reorder(void)
             int32_t i;
             LnvNode n = lnv_node_first_child(ui_live, lnv_layout_instance_root(inst));
             uint32_t op = ki1325_rng_(&rng) % 6u;
-            for (i = 0; i < prev_cnt; ++i) {
+            memset(prev_ids, 0, sizeof(prev_ids));
+            memset(prev_nodes, 0, sizeof(prev_nodes));
+            for (i = 0; i < prev_cnt && i < 8; ++i) {
                 snprintf(prev_ids[i], sizeof(prev_ids[i]), "%s", km.rows[i].id);
                 prev_nodes[i] = n.id;
                 n = lnv_node_next_sibling(ui_live, n);
@@ -2362,9 +2365,9 @@ static void test_ki1325_repeat_keyed_reorder(void)
 
             /* Verify surviving keys kept exact same root LnvNode handle! */
             n = lnv_node_first_child(ui_live, lnv_layout_instance_root(inst));
-            for (i = 0; i < km.count; ++i) {
+            for (i = 0; i < km.count && i < 8; ++i) {
                 int32_t j;
-                for (j = 0; j < prev_cnt; ++j) {
+                for (j = 0; j < prev_cnt && j < 8; ++j) {
                     if (strcmp(km.rows[i].id, prev_ids[j]) == 0) {
                         LNV_CHECK_EQ_U64(n.id, prev_nodes[j]);
                         break;
