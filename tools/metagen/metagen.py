@@ -1393,6 +1393,7 @@ ENUM_PROP_REUSED_C_TYPES = {
     "sampling": "LnvCanvasSampling",
     "severity": "LnvToastSeverity (ui_pro.h)",
     "textAlign": "LnvTextAlign",
+    "textDecorationStyle": "LnvTextDecorationStyle",
     "textOverflow": "LnvTextOverflow",
     "textWrap": "LnvTextWrap",
     "windowChrome": "LnvWindowHit",

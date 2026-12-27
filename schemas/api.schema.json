@@ -15970,6 +15970,12 @@
           "header": "lunivect/render2d_text.h",
           "signature": "LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_canvas_draw_text_decorations",
+          "header": "lunivect/render2d_text.h",
+          "signature": "LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -18323,6 +18329,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_TEXT_OVERLINE",
+          "header": "lunivect/text.h",
+          "value": "0x4u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_TEXT_DECORATION_SOLID",
           "header": "lunivect/text.h",
           "value": "0u",
@@ -18338,6 +18350,24 @@
           "name": "LNV_TEXT_DECORATION_THICK",
           "header": "lunivect/text.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_DECORATION_WAVY",
+          "header": "lunivect/text.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_DECORATION_DASHED",
+          "header": "lunivect/text.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_TEXT_DECORATION_DOUBLE",
+          "header": "lunivect/text.h",
+          "value": "5u",
           "stability": "stable"
         },
         {
@@ -25223,6 +25253,24 @@
           "name": "LNV_PROP_TEXT_DRAG",
           "header": "lunivect/ui_widgets.h",
           "value": "182u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_DECORATION",
+          "header": "lunivect/ui_widgets.h",
+          "value": "183u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_DECORATION_COLOR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "184u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_DECORATION_STYLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "185u",
           "stability": "stable"
         },
         {

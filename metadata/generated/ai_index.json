@@ -805,6 +805,9 @@
         "lineHeight",
         "fitMode",
         "minFontSize",
+        "textDecoration",
+        "textDecorationStyle",
+        "textDecorationColor",
         "selectable"
       ],
       "events": []

@@ -54,6 +54,8 @@ static const char *const lnvl_enum_text_text_align_[] = { "start", "end", "left"
 static const char *const lnvl_enum_text_text_wrap_[] = { "word", "character", "none" };
 static const char *const lnvl_enum_text_text_overflow_[] = { "clip", "ellipsis" };
 static const char *const lnvl_enum_text_fit_mode_[] = { "none", "width", "both" };
+static const char *const lnvl_enum_text_text_decoration_[] = { "underline", "strikethrough", "overline" };
+static const char *const lnvl_enum_text_text_decoration_style_[] = { "solid", "dotted", "thick", "wavy", "dashed", "double" };
 static const char *const lnvl_enum_text_area_scroll_bar_visibility_[] = { "auto", "always", "never" };
 static const char *const lnvl_enum_text_area_scroll_bar_style_[] = { "auto", "classic", "overlay" };
 static const char *const lnvl_enum_toast_placement_[] = { "topRight", "topCenter", "bottomRight", "bottomCenter" };
@@ -291,6 +293,9 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "lineHeight", 43u, 42u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
     { "fitMode", 155u, 42u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_fit_mode_, 3u },
     { "minFontSize", 158u, 42u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 1, 0.0, NULL, 0u },
+    { "textDecoration", 183u, 42u, LNVL_VTYPE_FLAGS, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_decoration_, 3u },
+    { "textDecorationStyle", 185u, 42u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_text_decoration_style_, 6u },
+    { "textDecorationColor", 184u, 42u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "selectable", 66u, 42u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "text", 70u, 43u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "placeholder", 59u, 43u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
@@ -596,15 +601,15 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "Switch", 20u, 1, LNVL_CONTENT_NONE, false, true, 194u, 2u, 40u, 1u, 112u, 6u },
     { "TabView", 31u, 1, LNVL_CONTENT_MULTIPLE, false, true, 196u, 9u, 41u, 2u, 118u, 4u },
     { "TableView", 38u, 1, LNVL_CONTENT_NONE, false, true, 205u, 11u, 43u, 5u, 122u, 4u },
-    { "Text", 21u, 1, LNVL_CONTENT_NONE, false, false, 216u, 9u, 48u, 0u, 126u, 0u },
-    { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 225u, 15u, 48u, 3u, 126u, 5u },
-    { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 240u, 6u, 51u, 2u, 131u, 5u },
-    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 246u, 2u, 53u, 3u, 136u, 2u },
-    { "ToolBar", 43u, 1, LNVL_CONTENT_MULTIPLE, false, true, 248u, 4u, 56u, 0u, 138u, 5u },
-    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 252u, 1u, 56u, 0u, 143u, 0u },
-    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 253u, 10u, 56u, 3u, 143u, 4u },
-    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 263u, 8u, 59u, 0u, 147u, 0u },
-    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 271u, 1u, 59u, 0u, 147u, 0u },
+    { "Text", 21u, 1, LNVL_CONTENT_NONE, false, false, 216u, 12u, 48u, 0u, 126u, 0u },
+    { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 228u, 15u, 48u, 3u, 126u, 5u },
+    { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 243u, 6u, 51u, 2u, 131u, 5u },
+    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 249u, 2u, 53u, 3u, 136u, 2u },
+    { "ToolBar", 43u, 1, LNVL_CONTENT_MULTIPLE, false, true, 251u, 4u, 56u, 0u, 138u, 5u },
+    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 255u, 1u, 56u, 0u, 143u, 0u },
+    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 256u, 10u, 56u, 3u, 143u, 4u },
+    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 266u, 8u, 59u, 0u, 147u, 0u },
+    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 274u, 1u, 59u, 0u, 147u, 0u },
 };
 
 static const LnvlSchemaToken lnvl_schema_tokens_[] = {
@@ -657,11 +662,11 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0xAA7BF651D4E7EB2EULL,
+    0x5D84B521519EF398ULL,
     lnvl_schema_widgets_,
     51u,
     lnvl_schema_props_,
-    272u,
+    275u,
     lnvl_schema_events_,
     59u,
     lnvl_schema_states_,

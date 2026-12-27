@@ -166,6 +166,9 @@
     "tabSize",
     "text",
     "textAlign",
+    "textDecoration",
+    "textDecorationColor",
+    "textDecorationStyle",
     "textDrag",
     "textOverflow",
     "textWrap",
@@ -2642,6 +2645,60 @@
         "right",
         "center",
         "justify"
+      ]
+    },
+    "textDecoration": {
+      "id": 183,
+      "owner": "Text",
+      "type": "Flags",
+      "default": [],
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ],
+      "values": [
+        "underline",
+        "strikethrough",
+        "overline"
+      ]
+    },
+    "textDecorationColor": {
+      "id": 184,
+      "owner": "Text",
+      "type": "Color",
+      "default": "#00000000",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
+    "textDecorationStyle": {
+      "id": 185,
+      "owner": "Text",
+      "type": "Enum",
+      "default": "solid",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ],
+      "values": [
+        "solid",
+        "dotted",
+        "thick",
+        "wavy",
+        "dashed",
+        "double"
       ]
     },
     "textDrag": {

@@ -20,7 +20,7 @@
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (56 functions, 44 types)
+  - [Module render2d](#module-render2d) (57 functions, 44 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (36 functions, 38 types)
@@ -584,6 +584,9 @@ Source: `include/lunivect/core/base.h`
   - `lineHeight` (`LNV_PROP_LINE_HEIGHT`): `Float` default=`0.0` [min=0.0; flags=bindable] — Line height multiplier (0 = font metrics default).
   - `fitMode` (`LNV_PROP_FIT_MODE`): `Enum` default=`"none"` [values=none/width/both; flags=bindable] — Makes the text smaller when it does not fit its box, in steps of 0.5 DIP down to minFontSize; never larger than fontSize. width: lines break only where the text says so, and each must fit the width. both: the text wraps as textWrap says, and must fit the width, the height and maxLines. What still does not fit is cut off as textOverflow says. The size the text asks for in a layout is always the one at fontSize. Experimental.
   - `minFontSize` (`LNV_PROP_MIN_FONT_SIZE`): `Float` default=`8.0` [min=1.0; flags=bindable] — The smallest font size fitMode may use, in DIP. Above fontSize, the text does not become smaller. Experimental.
+  - `textDecoration` (`LNV_PROP_TEXT_DECORATION`): `Flags` default=`[]` [values=underline/strikethrough/overline; flags=bindable] — Decoration lines drawn with the text (LnvTextDecorationLine flags). Experimental.
+  - `textDecorationStyle` (`LNV_PROP_TEXT_DECORATION_STYLE`): `Enum` default=`"solid"` [values=solid/dotted/thick/wavy/dashed/double; flags=bindable] — Visual style of text decorations (matches LnvTextDecorationStyle). Experimental.
+  - `textDecorationColor` (`LNV_PROP_TEXT_DECORATION_COLOR`): `Color` default=`"#00000000"` [flags=bindable] — Decoration color (alpha 0 uses the text foreground color; changing color only repaints). Experimental.
   - `selectable` (`LNV_PROP_SELECTABLE`): `Bool` default=`false` [flags=bindable] — Whether the user can select and copy text.
 
 ### TextArea (`LNV_WIDGET_TEXT_AREA` = 33)
@@ -1947,6 +1950,7 @@ LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMes
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);;
 LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);;
 LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin);;
+LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color);;
 ```
 
 ### Module render3d

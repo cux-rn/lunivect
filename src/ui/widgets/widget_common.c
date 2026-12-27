@@ -378,7 +378,8 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
           tc->lang_str_id == n->inherit_cache.lang_str && tc->font_size == fs &&
           tc->font_weight == n->inherit_cache.font_weight && tc->font_style == n->inherit_cache.font_style &&
           tc->direction == direction && tc->align == p->align && tc->wrap == p->wrap &&
-          tc->overflow == p->overflow && tc->fonts_version == ui->fonts_version &&
+          tc->overflow == p->overflow && tc->decoration == p->decoration &&
+          tc->decoration_style == p->decoration_style && tc->fonts_version == ui->fonts_version &&
           tc->max_lines == p->max_lines && tc->line_height == p->line_height &&
           lnv_uitext_key_hit_(tc->text_key, text_key) &&
           fabsf(tc->max_width - norm_max_w) < 0.01f;
@@ -412,6 +413,8 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->align = p->align;
     tc->wrap = p->wrap;
     tc->overflow = p->overflow;
+    tc->decoration = p->decoration;
+    tc->decoration_style = p->decoration_style;
     tc->fonts_version = ui->fonts_version;
     tc->max_lines = p->max_lines;
     tc->line_height = p->line_height;
@@ -439,6 +442,10 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
 
         lnv_w_text_style_(ui, n, fs, &ext, &style);
         style.font.family = (flen > 0u) ? fam : NULL; /* with font_family_override */
+        style.decoration = p->decoration & (LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH | LNV_TEXT_OVERLINE);
+        style.decoration_style = p->decoration_style <= LNV_TEXT_DECORATION_DOUBLE
+                                     ? p->decoration_style
+                                     : LNV_TEXT_DECORATION_SOLID;
 
         memset(&ld, 0, sizeof(ld));
         ld.size = (uint32_t)sizeof(ld);
@@ -544,7 +551,7 @@ float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float wid
 
 /* `width`: as in lnv_w_text_line_shift_, or less than 0 to leave the lines where the layout has them. */
 static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin, LnvRect clip_rect,
-                             bool should_clip, LnvColor8 color, float width)
+                             bool should_clip, LnvColor8 color, LnvColor8 dec_color, float width)
 {
     LnvTextEngine *engine;
     uint32_t run_count, i;
@@ -568,7 +575,9 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
     }
 
     if (lnv_text_layout_decoration_count(tc->layout) > 0u) {
-        lnv_canvas_draw_text_decorations(canvas, tc->layout, origin, color);
+        LnvColor8 dcol = (dec_color.a != 0u) ? dec_color : color;
+        float sh = width >= 0.0f ? lnv_w_text_line_shift_(tc, 0u, width) : 0.0f;
+        lnv_canvas_draw_text_decorations(canvas, tc->layout, lnv_vec2(origin.x + sh, origin.y), dcol);
     }
 
     if (should_clip) {
@@ -579,12 +588,25 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
 void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color)
 {
-    lnv_w_text_draw_(ui, canvas, tc, origin, clip_rect, should_clip, color, -1.0f);
+    lnv_w_text_cache_draw_dec_(ui, canvas, tc, origin, clip_rect, should_clip, color, color);
+}
+
+void lnv_w_text_cache_draw_dec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                                LnvRect clip_rect, bool should_clip, LnvColor8 color, LnvColor8 dec_color)
+{
+    lnv_w_text_draw_(ui, canvas, tc, origin, clip_rect, should_clip, color, dec_color, -1.0f);
 }
 
 void lnv_w_text_cache_draw_in_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color)
 {
-    lnv_w_text_draw_(ui, canvas, tc, lnv_vec2(box.x, box.y), box, lnv_w_text_too_large_(ui, tc, box), color, box.w);
+    lnv_w_text_cache_draw_in_dec_(ui, canvas, tc, box, color, color);
+}
+
+void lnv_w_text_cache_draw_in_dec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color,
+                                   LnvColor8 dec_color)
+{
+    lnv_w_text_draw_(ui, canvas, tc, lnv_vec2(box.x, box.y), box, lnv_w_text_too_large_(ui, tc, box), color, dec_color,
+                     box.w);
 }
 
 /* ==== Crisp Vector Icon Renderer ============================================================= */

@@ -80,7 +80,7 @@ static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConst
 {
     LnvUiTextState_ *st = (LnvUiTextState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    const LnvUiPropEntry_ *p_text, *p_align, *p_wrap, *p_over, *p_ml, *p_lh;
+    const LnvUiPropEntry_ *p_text, *p_align, *p_wrap, *p_over, *p_ml, *p_lh, *p_dec, *p_dstyle;
     LnvValue v;
     LnvUiTextParams_ tp;
     LnvUiTextFit_ *fit;
@@ -144,6 +144,20 @@ static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConst
     if (p_lh != NULL) {
         (void)lnv_uiprop_eval_(self->ui, n, p_lh, &v);
         if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f) && v.u.f > 0.0f) tp.line_height = v.u.f;
+    }
+    p_dec = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_DECORATION);
+    if (p_dec != NULL) {
+        (void)lnv_uiprop_eval_(self->ui, n, p_dec, &v);
+        if (v.type == LNV_VALUE_FLAGS) {
+            tp.decoration = (uint8_t)(v.u.bits & (LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH | LNV_TEXT_OVERLINE));
+        }
+    }
+    p_dstyle = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_DECORATION_STYLE);
+    if (p_dstyle != NULL) {
+        (void)lnv_uiprop_eval_(self->ui, n, p_dstyle, &v);
+        if (v.type == LNV_VALUE_ENUM && v.u.bits <= LNV_TEXT_DECORATION_DOUBLE) {
+            tp.decoration_style = (uint8_t)v.u.bits;
+        }
     }
     tp.max_width = constraints.max_width;
 
@@ -251,18 +265,27 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     const LnvUiTextState_ *st = (const LnvUiTextState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     const LnvUiTextCache_ *tc;
+    const LnvUiPropEntry_ *p_dcol;
+    LnvColor8 fg, dcol = lnv_color8(0u, 0u, 0u, 0u);
     LnvRect cr;
     if (st == NULL || n == NULL) return;
     tc = lnv_wb_text_shown_cache_(st);
     if (tc->layout == NULL) return;
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
+    fg = lnv_w_effective_fg_(self->ui, n);
+    p_dcol = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_DECORATION_COLOR);
+    if (p_dcol != NULL) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(self->ui, n, p_dcol, &v);
+        if (v.type == LNV_VALUE_COLOR) dcol = v.u.color;
+    }
     if (st->cache.fitted) { /* laid out in this box: the lines are in their places, where lnv_uisem_drawn_rects_ says */
-        lnv_w_text_cache_draw_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, lnv_w_text_too_large_(self->ui, tc, cr),
-                               lnv_w_effective_fg_(self->ui, n));
+        lnv_w_text_cache_draw_dec_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, lnv_w_text_too_large_(self->ui, tc, cr),
+                                   fg, dcol);
         return;
     }
-    lnv_w_text_cache_draw_in_(self->ui, canvas, tc, cr, lnv_w_effective_fg_(self->ui, n));
+    lnv_w_text_cache_draw_in_dec_(self->ui, canvas, tc, cr, fg, dcol);
 }
 
 static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wb_text_layout_,

@@ -656,6 +656,7 @@ static LnvResult ly_builder_push_dec(LyBuilder_ *b, uint32_t line_idx, const Lnv
         if (prev->style == dec->style && prev->color.r == dec->color.r && prev->color.g == dec->color.g &&
             prev->color.b == dec->color.b && prev->color.a == dec->color.a &&
             fabsf(prev->rect.y - dec->rect.y) < 0.05f && fabsf(prev->rect.h - dec->rect.h) < 0.05f &&
+            fabsf(prev->thickness - dec->thickness) < 0.05f &&
             fabsf((prev->rect.x + prev->rect.w) - dec->rect.x) < 0.25f) {
             prev->rect.w = (dec->rect.x + dec->rect.w) - prev->rect.x;
             return LNV_OK;
@@ -938,15 +939,23 @@ static LnvResult ly_validate_desc(LnvTextEngine *engine, const LnvTextLayoutDesc
             return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_text_layout_create: styles[%u].features is NULL", (unsigned)i);
         }
-        if ((st->decoration & ~(uint32_t)(LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH)) != 0u) {
+        if ((st->decoration & ~(uint32_t)(LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH | LNV_TEXT_OVERLINE)) != 0u) {
             return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_text_layout_create: styles[%u].decoration 0x%x is invalid", (unsigned)i,
                                   (unsigned)st->decoration);
         }
-        if (st->decoration_style > LNV_TEXT_DECORATION_THICK) {
+        if (st->decoration_style > LNV_TEXT_DECORATION_DOUBLE) {
             return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_text_layout_create: styles[%u].decoration_style %u is invalid", (unsigned)i,
                                   (unsigned)st->decoration_style);
+        }
+        if (ly_is_bad_float(st->decoration_thickness) || st->decoration_thickness < 0.0f) {
+            return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                                  "lnv_text_layout_create: styles[%u].decoration_thickness is invalid", (unsigned)i);
+        }
+        if (ly_is_bad_float(st->decoration_offset)) {
+            return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                                  "lnv_text_layout_create: styles[%u].decoration_offset is NaN/Inf", (unsigned)i);
         }
     }
 
@@ -1071,18 +1080,19 @@ static void ly_finalize_line_metrics(LnvFontCollection *fonts, const LnvTextStyl
 static LnvResult ly_emit_line_decorations(const LnvTextStyle *styles, LyBuilder_ *b, uint32_t line_idx,
                                           uint32_t run_begin, uint32_t run_end)
 {
+    static const uint32_t k_flags[3] = {LNV_TEXT_UNDERLINE, LNV_TEXT_STRIKETHROUGH, LNV_TEXT_OVERLINE};
     const LnvTextLine *ln = &b->lines[line_idx];
-    uint32_t pass; /* 0 = underline, 1 = strikethrough */
+    uint32_t pass; /* 0 = underline, 1 = strikethrough, 2 = overline */
 
-    for (pass = 0u; pass < 2u; ++pass) {
-        uint32_t flag = (pass == 0u) ? LNV_TEXT_UNDERLINE : LNV_TEXT_STRIKETHROUGH;
+    for (pass = 0u; pass < 3u; ++pass) {
+        uint32_t flag = k_flags[pass];
         uint32_t ri;
         for (ri = run_begin; ri < run_end; ++ri) {
             const LnvTextRunInternal_ *run = &b->runs[ri];
             const LnvTextStyle *st = &styles[run->pub.style];
             LnvFontMetrics fm;
             LnvColor8 col;
-            float mult, thick, y_top;
+            float base_t, mult, thick, box_h, y_top;
             LnvTextDecorationRect dec;
             LnvResult r;
 
@@ -1091,19 +1101,34 @@ static LnvResult ly_emit_line_decorations(const LnvTextStyle *styles, LyBuilder_
             col = (st->decoration_color.a != 0u) ? st->decoration_color : st->color;
             mult = (st->decoration_style == LNV_TEXT_DECORATION_THICK) ? 2.0f : 1.0f;
 
-            if (pass == 0u) {
-                thick = (fm.underline_thickness > 0.0f ? fm.underline_thickness : run->pub.size * 0.06f) * mult;
-                /* OpenType post.underlinePosition is y-up (typically negative); convert to y-down DIP. */
-                y_top = ln->baseline - fm.underline_position;
+            if (st->decoration_thickness > 0.0f) {
+                base_t = st->decoration_thickness;
+            } else if (pass == 1u) {
+                base_t = fm.strikeout_thickness > 0.0f ? fm.strikeout_thickness : run->pub.size * 0.06f;
             } else {
-                thick = (fm.strikeout_thickness > 0.0f ? fm.strikeout_thickness : run->pub.size * 0.06f) * mult;
-                /* OpenType OS/2.yStrikeoutPosition is y-up (positive above baseline); convert to y-down DIP. */
-                y_top = ln->baseline - fm.strikeout_position;
+                base_t = fm.underline_thickness > 0.0f ? fm.underline_thickness : run->pub.size * 0.06f;
+            }
+            thick = base_t * mult;
+            box_h = (st->decoration_style == LNV_TEXT_DECORATION_DOUBLE ||
+                     st->decoration_style == LNV_TEXT_DECORATION_WAVY)
+                        ? (3.0f * thick)
+                        : thick;
+
+            if (pass == 0u) {
+                /* OpenType post.underlinePosition is y-up (typically negative); underline grows downward. */
+                y_top = (ln->baseline - fm.underline_position) + st->decoration_offset;
+            } else if (pass == 1u) {
+                /* Strikethrough stays centered on the font's strikeout band; decoration_offset does not apply. */
+                y_top = (ln->baseline - fm.strikeout_position) + 0.5f * (thick - box_h);
+            } else {
+                /* Overline grows upward from the font's ascent; positive offset moves further up. */
+                y_top = (ln->baseline - fm.ascent) - box_h - st->decoration_offset;
             }
 
-            dec.rect = lnv_rect(run->x_min, y_top, run->x_max - run->x_min, thick);
+            dec.rect = lnv_rect(run->x_min, y_top, run->x_max - run->x_min, box_h);
             dec.style = st->decoration_style;
             dec.color = col;
+            dec.thickness = thick;
             r = ly_builder_push_dec(b, line_idx, &dec);
             if (r != LNV_OK) return r;
         }
@@ -2051,14 +2076,17 @@ assemble:
         }
         if (b.dec_count > 0u) {
             size_t sd = (size_t)b.dec_count * sizeof(LnvTextDecorationRect);
+            size_t sl = (size_t)b.dec_count * sizeof(uint32_t);
+            layout->decoration_count = b.dec_count;
             layout->decorations =
                 (LnvTextDecorationRect *)lnv_alloc(alloc, sd, LNV_TEXT_ALIGNOF(LnvTextDecorationRect));
-            if (layout->decorations == NULL) {
+            layout->dec_lines = (uint32_t *)lnv_alloc(alloc, sl, LNV_TEXT_ALIGNOF(uint32_t));
+            if (layout->decorations == NULL || layout->dec_lines == NULL) {
                 res = LNV_ERR_OUT_OF_MEMORY;
                 goto fail;
             }
             memcpy(layout->decorations, b.decs, sd);
-            layout->decoration_count = b.dec_count;
+            memcpy(layout->dec_lines, b.dec_lines, sl);
         }
     }
 
@@ -2090,6 +2118,10 @@ void lnv_text_layout_destroy(LnvTextLayout *layout)
     if (layout == NULL) return;
     alloc = layout->alloc;
 
+    if (layout->dec_lines != NULL && layout->decoration_count > 0u) {
+        lnv_free(alloc, layout->dec_lines, (size_t)layout->decoration_count * sizeof(uint32_t),
+                 LNV_TEXT_ALIGNOF(uint32_t));
+    }
     if (layout->decorations != NULL && layout->decoration_count > 0u) {
         lnv_free(alloc, layout->decorations, (size_t)layout->decoration_count * sizeof(LnvTextDecorationRect),
                  LNV_TEXT_ALIGNOF(LnvTextDecorationRect));
@@ -2170,4 +2202,10 @@ bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index, Lnv
     if (layout == NULL || out_rect == NULL || index >= layout->decoration_count) return false;
     *out_rect = layout->decorations[index];
     return true;
+}
+
+uint32_t lnv_text_layout_decoration_line_(const LnvTextLayout *layout, uint32_t index)
+{
+    if (layout == NULL || layout->dec_lines == NULL || index >= layout->decoration_count) return 0u;
+    return layout->dec_lines[index];
 }

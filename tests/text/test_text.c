@@ -5223,6 +5223,135 @@ static void test_letter_spacing_and_ligatures(void)
     free(ttf);
 }
 
+static void test_decorations_rfc0045(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    size_t sz = 0u;
+    TestFontSpec sp = {"Deco45", 400u, 5u, false, false, false, 800, -200, 0, 700, -150, 0, 0x20u, 0x7Eu};
+    uint8_t *ttf = build_test_ttf(&sp, &sz);
+    LnvTextStyle styles[2];
+    LnvTextStyleRun runs[2];
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *ly = NULL;
+    LnvTextDecorationRect d0, d1, d2;
+    LnvTextLine ln0;
+    LnvGlyphRun gr;
+    LnvFontMetrics fm;
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(styles, 0, sizeof(styles));
+    styles[0].font.family = "Deco45";
+    styles[0].size = 20.0f;
+    styles[0].color = lnv_color8(20u, 30u, 40u, 255u);
+    ld.fonts = col;
+    ld.text = "abcd";
+    ld.text_len = 4u;
+    ld.styles = styles;
+    ld.style_count = 1u;
+
+    /* 1. Validation: unknown bit, unknown style, negative/non-finite thickness, non-finite offset. */
+    styles[0].decoration = 0x8u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration = LNV_TEXT_UNDERLINE;
+    styles[0].decoration_style = 6u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_style = LNV_TEXT_DECORATION_WAVY;
+    styles[0].decoration_thickness = -0.5f;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_thickness = NAN;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_thickness = INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_thickness = 2.0f;
+    styles[0].decoration_offset = NAN;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_offset = -INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+
+    /* 2. All 3 positions (UNDERLINE, STRIKETHROUGH, OVERLINE) with DOUBLE, explicit thickness & offset. */
+    styles[0].decoration = LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH | LNV_TEXT_OVERLINE;
+    styles[0].decoration_style = LNV_TEXT_DECORATION_DOUBLE;
+    styles[0].decoration_thickness = 2.0f;
+    styles[0].decoration_offset = 3.0f;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(ly), 3u);
+    LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &ln0));
+    LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &gr));
+    lnv_font_face_metrics(gr.face, gr.size, &fm);
+
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 0u, &d0)); /* underline */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 1u, &d1)); /* strikethrough */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 2u, &d2)); /* overline */
+    LNV_CHECK_EQ_INT(d0.style, LNV_TEXT_DECORATION_DOUBLE);
+    LNV_CHECK_NEAR(d0.thickness, 2.0f, 0.01f);
+    LNV_CHECK_NEAR(d0.rect.h, 6.0f, 0.01f); /* 3 * thickness */
+    LNV_CHECK_NEAR(d0.rect.y, (ln0.baseline - fm.underline_position) + 3.0f, 0.01f);
+
+    LNV_CHECK_NEAR(d1.thickness, 2.0f, 0.01f);
+    LNV_CHECK_NEAR(d1.rect.h, 6.0f, 0.01f);
+    /* Strikethrough centered on baseline - strikeout_position + 0.5*t, unaffected by offset. */
+    LNV_CHECK_NEAR(d1.rect.y + 0.5f * d1.rect.h, (ln0.baseline - fm.strikeout_position) + 0.5f * 2.0f, 0.01f);
+
+    LNV_CHECK_NEAR(d2.thickness, 2.0f, 0.01f);
+    LNV_CHECK_NEAR(d2.rect.h, 6.0f, 0.01f);
+    /* Overline bottom sits at baseline - ascent - offset, growing upward by 3t. */
+    LNV_CHECK_NEAR(d2.rect.y + d2.rect.h, (ln0.baseline - fm.ascent) - 3.0f, 0.01f);
+    lnv_text_layout_destroy(ly);
+
+    /* 3. WAVY & DASHED dimensions + merging honors thickness equality. */
+    styles[0].decoration = LNV_TEXT_UNDERLINE;
+    styles[0].decoration_style = LNV_TEXT_DECORATION_WAVY;
+    styles[0].decoration_thickness = 1.5f;
+    styles[0].decoration_offset = 0.0f;
+    styles[1] = styles[0];
+    styles[1].decoration_thickness = 2.5f;
+    runs[0].start = 0u; runs[0].end = 2u; runs[0].style = 0u;
+    runs[1].start = 2u; runs[1].end = 4u; runs[1].style = 1u;
+    ld.style_count = 2u;
+    ld.runs = runs;
+    ld.run_count = 2u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(ly), 2u); /* different thickness -> not merged */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 0u, &d0));
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 1u, &d1));
+    LNV_CHECK_NEAR(d0.thickness, 1.5f, 0.01f);
+    LNV_CHECK_NEAR(d0.rect.h, 4.5f, 0.01f);
+    LNV_CHECK_NEAR(d1.thickness, 2.5f, 0.01f);
+    LNV_CHECK_NEAR(d1.rect.h, 7.5f, 0.01f);
+    lnv_text_layout_destroy(ly);
+
+    styles[1].decoration_thickness = 1.5f;
+    styles[0].decoration_style = LNV_TEXT_DECORATION_DASHED;
+    styles[1].decoration_style = LNV_TEXT_DECORATION_DASHED;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(ly), 1u); /* identical -> merged */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 0u, &d0));
+    LNV_CHECK_NEAR(d0.thickness, 1.5f, 0.01f);
+    LNV_CHECK_NEAR(d0.rect.h, 1.5f, 0.01f);
+    lnv_text_layout_destroy(ly);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -5231,6 +5360,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.boundaries_uax29", test_boundaries_uax29},
     {"text.layout_validate", test_layout_validate},
     {"text.layout_line_height_align_tabs_decorations", test_layout_line_height_align_tabs_decorations},
+    {"text.decorations_rfc0045", test_decorations_rfc0045},
     {"text.layout_wrap_ellipsis_notdef", test_layout_wrap_ellipsis_notdef},
     {"text.letter_spacing_and_ligatures", test_letter_spacing_and_ligatures},
     {"text.layout_bidi_and_linebreak_modes", test_layout_bidi_and_linebreak_modes},

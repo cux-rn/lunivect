@@ -228,11 +228,15 @@ typedef struct LnvFontQuery {
 typedef uint32_t LnvTextDecorationLine;
 #define LNV_TEXT_UNDERLINE 0x1u
 #define LNV_TEXT_STRIKETHROUGH 0x2u
+#define LNV_TEXT_OVERLINE 0x4u
 
 typedef uint32_t LnvTextDecorationStyle;
 #define LNV_TEXT_DECORATION_SOLID 0u
 #define LNV_TEXT_DECORATION_DOTTED 1u    /* input method composition */
 #define LNV_TEXT_DECORATION_THICK 2u     /* input method target clause */
+#define LNV_TEXT_DECORATION_WAVY 3u      /* what a spelling checker or a compiler marks */
+#define LNV_TEXT_DECORATION_DASHED 4u
+#define LNV_TEXT_DECORATION_DOUBLE 5u
 
 typedef struct LnvTextStyle {
     LnvFontQuery font;
@@ -245,6 +249,8 @@ typedef struct LnvTextStyle {
     LnvTextDecorationLine decoration;
     LnvTextDecorationStyle decoration_style;
     LnvColor8 decoration_color;      /* alpha 0 = the text color */
+    float decoration_thickness;      /* DIP; 0 = that of the font */
+    float decoration_offset;         /* DIP further away from the text: underline down, overline up; ignored for strikethrough */
 } LnvTextStyle;
 
 #define LNV_FONT_SYNTHETIC_BOLD 0x1u
@@ -409,9 +415,10 @@ typedef struct LnvGlyphRun {
 } LnvGlyphRun;
 
 typedef struct LnvTextDecorationRect {
-    LnvRect rect;                    /* DIP, relative to the layout origin */
+    LnvRect rect;                    /* DIP, relative to the layout origin; holds all ink (DOUBLE lines, whole WAVY wave) */
     LnvTextDecorationStyle style;
     LnvColor8 color;
+    float thickness;                 /* DIP, of one line */
 } LnvTextDecorationRect;
 
 /**

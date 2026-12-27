@@ -24,6 +24,8 @@ typedef struct LnvUiTextCache_ {
     uint8_t align;
     uint8_t wrap;
     uint8_t overflow;
+    uint8_t decoration;
+    uint8_t decoration_style;
     bool valid : 1;
     bool truncated : 1;
     bool out_of_memory : 1;      /* that is why there is no layout */
@@ -47,6 +49,8 @@ typedef struct LnvUiTextParams_ {
     uint8_t align;     /* 0=start, 1=center, 2=end, 3=justify */
     uint8_t wrap;      /* 0=none, 1=word, 2=character */
     uint8_t overflow;  /* 0=clip, 1=ellipsis */
+    uint8_t decoration;       /* LnvTextDecorationLine flags */
+    uint8_t decoration_style; /* LnvTextDecorationStyle */
     bool keep_width;   /* align in max_width also if the text neither wraps nor gets an ellipsis */
     uint8_t direction; /* 0: that of the node, 1: left to right, 2: right to left */
     float font_size;   /* 0: that of the node */
@@ -108,9 +112,13 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
 bool lnv_w_text_too_large_(const LnvUi *ui, const LnvUiTextCache_ *tc, LnvRect room);
 void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color);
+void lnv_w_text_cache_draw_dec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                                LnvRect clip_rect, bool should_clip, LnvColor8 color, LnvColor8 dec_color);
 /* The text of a node that was measured with it, in the content box of the node. The box can be smaller than the room that the
  * text was measured with, or larger: lines at the right and in the middle are there in the box (KI-2101). */
 void lnv_w_text_cache_draw_in_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color);
+void lnv_w_text_cache_draw_in_dec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color,
+                                   LnvColor8 dec_color);
 /* How far that moves a line to the right of where the layout has it, in a box of `width`. */
 float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float width);
 

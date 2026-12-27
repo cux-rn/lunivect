@@ -2512,6 +2512,70 @@ static void test_tp_focus_after_enabling(void)
     tp_done_(&e);
 }
 
+static void test_tp_decorations_props(void)
+{
+    TpEnv_ e;
+    LnvNode txt;
+    LnvUiTextShown_ s;
+    LnvTextDecorationRect dec;
+    uint32_t layouts_before;
+    const size_t bytes = (size_t)TP_SHOT_PITCH_ * TP_SHOT_H_;
+    uint8_t *px_plain = NULL, *px_deco = NULL, *px_recolor = NULL;
+    LnvValue vf;
+    bool has_gpu;
+
+    has_gpu = tp_init_ex_(&e, true, true);
+    if (!has_gpu) {
+        LNV_REQUIRE(tp_init_(&e, true));
+    }
+    txt = tp_add_(&e, LNV_WIDGET_TEXT, LNV_PROP_TEXT, "Decorated 0000");
+    LNV_CHECK_OK(lnv_node_set_float(e.ui, txt, LNV_PROP_FONT_SIZE, 20.0f));
+    LNV_CHECK_OK(lnv_node_set_color(e.ui, txt, LNV_PROP_FOREGROUND, lnv_color8(20u, 20u, 20u, 255u)));
+    tp_pump_(&e);
+    (void)lnv_wb_text_shown_(e.ui, txt, &s);
+    LNV_REQUIRE(s.layout != NULL);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(s.layout), 0u);
+
+    if (has_gpu) {
+        px_plain = (uint8_t *)malloc(bytes);
+        px_deco = (uint8_t *)malloc(bytes);
+        px_recolor = (uint8_t *)malloc(bytes);
+        LNV_REQUIRE(px_plain != NULL && px_deco != NULL && px_recolor != NULL);
+        LNV_CHECK(tp_shot_(&e, px_plain));
+    }
+
+    /* Set textDecoration = underline | overline, textDecorationStyle = wavy. */
+    vf = lnv_value_flags(LNV_TEXT_UNDERLINE | LNV_TEXT_OVERLINE);
+    LNV_CHECK_OK(lnv_node_set(e.ui, txt, LNV_PROP_TEXT_DECORATION, &vf));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, txt, LNV_PROP_TEXT_DECORATION_STYLE, LNV_TEXT_DECORATION_WAVY));
+    tp_pump_(&e);
+    (void)lnv_wb_text_shown_(e.ui, txt, &s);
+    LNV_REQUIRE(s.layout != NULL);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(s.layout), 2u);
+    LNV_CHECK(lnv_text_layout_decoration(s.layout, 0u, &dec));
+    LNV_CHECK_EQ_INT(dec.style, LNV_TEXT_DECORATION_WAVY);
+
+    if (has_gpu) {
+        LNV_CHECK(tp_shot_(&e, px_deco));
+        LNV_CHECK(memcmp(px_plain, px_deco, bytes) != 0);
+    }
+
+    /* Changing textDecorationColor only repaints (no relayout!). */
+    layouts_before = e.ui->text_layouts_for_test;
+    LNV_CHECK_OK(lnv_node_set_color(e.ui, txt, LNV_PROP_TEXT_DECORATION_COLOR, lnv_color8(220u, 20u, 20u, 255u)));
+    tp_pump_(&e);
+    LNV_CHECK_EQ_INT(e.ui->text_layouts_for_test, layouts_before);
+
+    if (has_gpu) {
+        LNV_CHECK(tp_shot_(&e, px_recolor));
+        LNV_CHECK(memcmp(px_deco, px_recolor, bytes) != 0);
+        free(px_plain);
+        free(px_deco);
+        free(px_recolor);
+    }
+    tp_done_(&e);
+}
+
 LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.letter_spacing_clusters", test_tp_letter_spacing_clusters},
     {"ui.text.letter_spacing_every_widget", test_tp_letter_spacing_every_widget},
@@ -2552,5 +2616,6 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.select_from_code", test_tp_select_from_code},
     {"ui.text.selection_is_told", test_tp_selection_is_told},
     {"ui.text.focus_after_enabling", test_tp_focus_after_enabling},
+    {"ui.text.decorations_props", test_tp_decorations_props},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);

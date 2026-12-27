@@ -1050,6 +1050,8 @@ static const char *const lnv_meta_text_text_align_vals_[] = { "start", "end", "l
 static const char *const lnv_meta_text_text_wrap_vals_[] = { "word", "character", "none" };
 static const char *const lnv_meta_text_text_overflow_vals_[] = { "clip", "ellipsis" };
 static const char *const lnv_meta_text_fit_mode_vals_[] = { "none", "width", "both" };
+static const char *const lnv_meta_text_text_decoration_vals_[] = { "underline", "strikethrough", "overline" };
+static const char *const lnv_meta_text_text_decoration_style_vals_[] = { "solid", "dotted", "thick", "wavy", "dashed", "double" };
 static const LnvPropertyDesc lnv_meta_text_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "textAlign", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_text_align_vals_, 6u, -INFINITY, INFINITY },
@@ -1059,6 +1061,9 @@ static const LnvPropertyDesc lnv_meta_text_props_[] = {
     { "lineHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
     { "fitMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_fit_mode_vals_, 3u, -INFINITY, INFINITY },
     { "minFontSize", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(8.0f), NULL, 0u, 1.0f, INFINITY },
+    { "textDecoration", LNV_VALUE_FLAGS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLAGS_(0u), lnv_meta_text_text_decoration_vals_, 3u, -INFINITY, INFINITY },
+    { "textDecorationStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_text_text_decoration_style_vals_, 6u, -INFINITY, INFINITY },
+    { "textDecorationColor", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 0u), NULL, 0u, -INFINITY, INFINITY },
     { "selectable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_text_ = {
@@ -1066,7 +1071,7 @@ const LnvMetaClassDesc_ lnv_meta_widget_text_ = {
     "Text",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_text_props_, 9u,
+    lnv_meta_text_props_, 12u,
     NULL, 0u,
     0u,
     LNV_ROLE_TEXT,
