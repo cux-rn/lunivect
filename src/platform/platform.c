@@ -2392,9 +2392,11 @@ static char lnv_mime_ascii_lower_(unsigned char c)
     return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
 }
 
+LNV_STATIC_ASSERT(LNV_CLIPBOARD_MAX_MIME_LEN == LNV_TRANSFER_MAX_TYPE_LEN,
+                  "clipboard and transfer MIME length limits must match");
+
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len)
 {
-    (void)sizeof(char[(LNV_CLIPBOARD_MAX_MIME_LEN == LNV_TRANSFER_MAX_TYPE_LEN) ? 1 : -1]);
     return lnv_transfer_mime_canonicalize_(mime, out, out_len);
 }
 
