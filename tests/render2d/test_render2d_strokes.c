@@ -1416,7 +1416,7 @@ static void sk_expect_kept_path(SfFx *f)
     for (i = 0; i < 402; ++i) {   /* two contours */
         double a = i * 0.031;
         pts[i] = lnv_vec2((float)(80.0 + (i < 250 ? 60.0 : 25.0) * cos(a)), (float)(60.0 + (i < 250 ? 45.0 : 20.0) * sin(1.3 * a)));
-        verbs[i] = i == 0 || i == 250 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+        verbs[i] = (LnvPathVerb)(i == 0 || i == 250 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
     }
     memset(&path, 0, sizeof(path));
     path.verbs = verbs;
