@@ -28,13 +28,14 @@ typedef struct TpEnv_ {
     LnvRender2D *r2d;
     LnvUiHostServices host;
     LnvRect ime;
+    bool ime_on;
     float scale;
     int64_t t;
 } TpEnv_;
 
 static LnvResult tp_ime_(void *user, bool enabled, LnvRect caret)
 {
-    LNV_UNUSED(enabled);
+    ((TpEnv_ *)user)->ime_on = enabled;
     ((TpEnv_ *)user)->ime = caret;
     return LNV_OK;
 }
@@ -2228,6 +2229,289 @@ static void test_tp_fit_out_of_memory(void)
     tp_done_(&e);
 }
 
+/* ==== Selecting in a TextField from code (RFC-0043 §18.3) ===================================== */
+
+static LnvTextRange tp_range_(uint32_t start, uint32_t end)
+{
+    LnvTextRange r;
+    r.start_byte = start;
+    r.end_byte = end;
+    return r;
+}
+
+static bool tp_selected_(const TpEnv_ *e, LnvNode n, uint32_t start, uint32_t end)
+{
+    LnvTextRange r = tp_range_(77u, 77u);
+    LNV_CHECK_OK(lnv_text_field_get_selection(e->ui, n, &r));
+    return r.start_byte == start && r.end_byte == end;
+}
+
+static void tp_types_(TpEnv_ *e, LnvEventType type, const char *text)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    e->t += 1000000LL;
+    ev.timestamp_ns = e->t;
+    ev.type = type;
+    if (type == LNV_EVENT_TEXT_EDITING) ev.u.editing.text = text;
+    else ev.u.text.text = text;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    tp_pump_(e);
+}
+
+static const char *tp_text_(const TpEnv_ *e, LnvNode n) { return lnv_node_get_string(e->ui, n, LNV_PROP_TEXT, NULL); }
+
+static uint32_t g_tp_selections; /* that a screen reader has heard of */
+
+static void tp_reader_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_TEXT_SEL_CHANGED && events[i].id.node.id == ((const LnvNode *)user)->id) g_tp_selections++;
+    }
+}
+
+/* What is around a TextField has to know of a selection from code: a screen reader, and the input method, which shows what it has beside
+ * the caret. An unfinished composition is gone from the text at once, and so is the room that it had there. */
+static void test_tp_selection_is_told(void)
+{
+    TpEnv_ e;
+    LnvNode field;
+    float at;
+    LNV_REQUIRE(tp_init_(&e, true));
+    field = tp_add_(&e, LNV_WIDGET_TEXT_FIELD, LNV_PROP_TEXT, "abcdef");
+    tp_size_(&e, field, 300.0f, 30.0f);
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(e.ui, tp_reader_, &field));
+    g_tp_selections = 0u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(6u, 6u)));
+    tp_pump_(&e);
+    LNV_CHECK_EQ_U64(g_tp_selections, 1u);
+    at = e.ime.x;
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(2u, 2u)));
+    tp_pump_(&e);
+    LNV_CHECK(e.ime.x < at - 5.0f);
+    LNV_CHECK_EQ_U64(g_tp_selections, 2u);
+    tp_types_(&e, LNV_EVENT_TEXT_EDITING, "\xC3\xA9\xC3\xA9"); /* two letters, four bytes, before the caret that comes */
+    LNV_CHECK(lnv_uitf_is_composing_(e.ui, field));
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(6u, 6u)));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(6u, 6u))); /* the text has been measured again in between */
+    LNV_CHECK(fabsf(e.ime.x - at) < 0.01f);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(e.ui, NULL, NULL));
+    tp_done_(&e);
+}
+
+static void test_tp_select_from_code(void)
+{
+    static const char text[] = "h\xC3\xA9llo world";     /* 12 bytes */
+    TpEnv_ e;
+    LnvNode field, other, area;
+    LnvTextRange r = {0u, 0u};
+    int order;
+    for (order = 0; order < 3; ++order) { /* before it has the focus, after that, and before there was a layout */
+        LNV_REQUIRE(tp_init_(&e, true));
+        other = tp_add_(&e, LNV_WIDGET_BUTTON, LNV_PROP_TEXT, "other");
+        field = tp_add_(&e, LNV_WIDGET_TEXT_FIELD, LNV_PROP_TEXT, text);
+        LNV_UNUSED(other);
+        if (order != 2) tp_pump_(&e);
+        LNV_CHECK(tp_selected_(&e, field, 0u, 0u));
+        if (order == 1) LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB));
+        LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(0u, UINT32_MAX)));
+        if (order == 2) tp_pump_(&e);
+        if (order != 1) LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB));
+        LNV_CHECK(tp_selected_(&e, field, 0u, 12u));
+        tp_pump_(&e);
+        LNV_CHECK(tp_selected_(&e, field, 0u, 12u));
+        tp_types_(&e, LNV_EVENT_TEXT_INPUT, "new");
+        LNV_CHECK(strcmp(tp_text_(&e, field), "new") == 0);
+        LNV_CHECK(tp_selected_(&e, field, 3u, 3u));
+        tp_done_(&e);
+    }
+
+    LNV_REQUIRE(tp_init_(&e, true));
+    field = tp_add_(&e, LNV_WIDGET_TEXT_FIELD, LNV_PROP_TEXT, text);
+    area = tp_add_(&e, LNV_WIDGET_TEXT_AREA, LNV_PROP_TEXT, text);
+    tp_size_(&e, field, 60.0f, 30.0f);
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB));
+    /* What cannot be: nothing changes. */
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(1u, 3u)));
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, field, tp_range_(2u, 3u)), LNV_ERR_INVALID_ARGUMENT); /* within the accent */
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, field, tp_range_(1u, 2u)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, field, tp_range_(4u, 3u)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, field, tp_range_(0u, 13u)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, field, tp_range_(UINT32_MAX, 0u)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, area, tp_range_(0u, 0u)), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_get_selection(e.ui, area, &r), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_get_selection(e.ui, field, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_get_selection(NULL, field, &r), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(NULL, field, r), LNV_ERR_INVALID_ARGUMENT);
+    lnv_ui_begin_read_only_(e.ui);
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, field, tp_range_(0u, 0u)), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_text_field_get_selection(e.ui, field, &r));
+    lnv_ui_end_read_only_(e.ui);
+    LNV_CHECK(tp_selected_(&e, field, 1u, 3u));
+    /* The caret is at the end, so that is what is brought into view, and where an input method shows what it has. */
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(0u, 0u)));
+    tp_pump_(&e);
+    {
+        const float before = e.ime.x;
+        const LnvRect box = lnv_node_window_bounds(e.ui, field);
+        LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(UINT32_MAX, UINT32_MAX)));
+        tp_pump_(&e);
+        LNV_CHECK(tp_selected_(&e, field, 12u, 12u));
+        LNV_CHECK(e.ime.x > before + 20.0f && e.ime.x <= box.x + box.w);
+    }
+    /* An unfinished composition goes; what is typed then is one step of its own to take back. */
+    tp_types_(&e, LNV_EVENT_TEXT_INPUT, "a");
+    tp_types_(&e, LNV_EVENT_TEXT_EDITING, "ni");
+    LNV_CHECK(lnv_uitf_is_composing_(e.ui, field));
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(UINT32_MAX, UINT32_MAX)));
+    LNV_CHECK(!lnv_uitf_is_composing_(e.ui, field));
+    tp_types_(&e, LNV_EVENT_TEXT_INPUT, "b");
+    LNV_CHECK(strcmp(tp_text_(&e, field), "h\xC3\xA9llo worldab") == 0);
+    {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.u.key.key = (LnvKey)'z';
+        ev.u.key.mods = LNV_MOD_PRIMARY;
+        LNV_CHECK_OK(lnv_ui_push_event(e.ui, &ev));
+        tp_pump_(&e);
+        LNV_CHECK(strcmp(tp_text_(&e, field), "h\xC3\xA9llo worlda") == 0);
+    }
+    /* Bytes of the text, not of the dots that are shown. */
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, field, LNV_PROP_TEXT, text));
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, field, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_text_field_set_selection(e.ui, field, tp_range_(1u, 3u)));
+    tp_types_(&e, LNV_EVENT_TEXT_INPUT, "e");
+    LNV_CHECK(strcmp(tp_text_(&e, field), "hello world") == 0);
+    /* A TextArea knows the end as well. */
+    LNV_CHECK_OK(lnv_text_area_set_selection(e.ui, area, tp_range_(3u, UINT32_MAX)));
+    LNV_CHECK_OK(lnv_text_area_get_selection(e.ui, area, &r));
+    LNV_CHECK(r.start_byte == 3u && r.end_byte == 12u);
+    LNV_CHECK_OK(lnv_text_area_set_selection(e.ui, area, tp_range_(UINT32_MAX, UINT32_MAX)));
+    LNV_CHECK_OK(lnv_text_area_get_selection(e.ui, area, &r));
+    LNV_CHECK(r.start_byte == 12u && r.end_byte == 12u);
+    lnv_node_destroy(e.ui, field);
+    LNV_CHECK_EQ_INT(lnv_text_field_get_selection(e.ui, field, &r), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_text_field_set_selection(e.ui, field, r), LNV_ERR_STALE_HANDLE);
+    tp_done_(&e);
+}
+
+/* ==== The focus right after something can be used again (RFC-0043 §18.4) ====================== */
+
+static void tp_command_(LnvUi *ui, LnvCommand command, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(command);
+    LNV_UNUSED(user);
+}
+
+static void tp_enable_(TpEnv_ *e, LnvNode n, bool on) { LNV_CHECK_OK(lnv_node_set_bool(e->ui, n, LNV_PROP_ENABLED, on)); }
+
+static bool tp_disabled_(const TpEnv_ *e, LnvNode n) { return (lnv_node_states(e->ui, n) & LNV_STATE_DISABLED) != 0u; }
+
+static void test_tp_focus_after_enabling(void)
+{
+    TpEnv_ e;
+    LnvNode field, away, outer, inner, deep, beside, button, popup;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvCommandDesc cd;
+    LnvCommand command = {0u};
+    LnvValue v;
+    LNV_REQUIRE(tp_init_(&e, true));
+    away = tp_add_(&e, LNV_WIDGET_BUTTON, LNV_PROP_TEXT, "away");
+    field = tp_add_(&e, LNV_WIDGET_TEXT_FIELD, LNV_PROP_TEXT, "");
+    outer = tp_add_(&e, LNV_WIDGET_COLUMN, LNV_PROP_TEXT, NULL);
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &inner));
+    LNV_CHECK_OK(lnv_node_append(e.ui, outer, inner));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &deep));
+    LNV_CHECK_OK(lnv_node_append(e.ui, inner, deep));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &beside));
+    LNV_CHECK_OK(lnv_node_append(e.ui, inner, beside));
+
+    /* The control itself: it has all that comes with the focus, at once. */
+    tp_enable_(&e, field, false);
+    tp_pump_(&e);
+    LNV_CHECK(tp_disabled_(&e, field));
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_enable_(&e, field, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB));
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(e.ui), field) && e.ime_on && !tp_disabled_(&e, field));
+    tp_types_(&e, LNV_EVENT_TEXT_INPUT, "a");
+    LNV_CHECK(strcmp(tp_text_(&e, field), "a") == 0);
+    /* The other way round: it is refused at once. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, away, LNV_FOCUS_TAB));
+    tp_enable_(&e, field, false);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, field, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+
+    /* What is around it; both have to be enabled. What is beside it follows with the next update. */
+    tp_enable_(&e, outer, false);
+    tp_enable_(&e, inner, false);
+    tp_pump_(&e);
+    LNV_CHECK(tp_disabled_(&e, deep) && tp_disabled_(&e, beside));
+    tp_enable_(&e, inner, true);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, deep, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_enable_(&e, inner, false);
+    tp_enable_(&e, outer, true);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, deep, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_enable_(&e, inner, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, deep, LNV_FOCUS_TAB));
+    LNV_CHECK(e.ime_on);
+    tp_pump_(&e);
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(e.ui), deep));
+    LNV_CHECK(!tp_disabled_(&e, outer) && !tp_disabled_(&e, inner) && !tp_disabled_(&e, deep) && !tp_disabled_(&e, beside));
+
+    /* Hidden, and shown again. */
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, outer, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_COLLAPSED));
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, beside, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    tp_pump_(&e);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, beside, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, outer, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_VISIBLE));
+    LNV_CHECK_OK(lnv_node_focus(e.ui, beside, LNV_FOCUS_TAB));
+
+    /* A command that cannot be used disables its button whatever `enabled` says. */
+    cd = lnv_command_desc_default();
+    cd.name = "app.test";
+    cd.label = "Test";
+    cd.execute = tp_command_;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &command));
+    button = tp_add_(&e, LNV_WIDGET_BUTTON, LNV_PROP_TEXT, "command");
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_COMMAND;
+    v.u.command = command;
+    LNV_CHECK_OK(lnv_node_set(e.ui, button, LNV_PROP_COMMAND, &v));
+    lnv_ui_command_set_enabled(e.ui, command, false);
+    tp_enable_(&e, button, false);
+    tp_pump_(&e);
+    tp_enable_(&e, button, true);
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, button, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    lnv_ui_command_set_enabled(e.ui, command, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, button, LNV_FOCUS_TAB));
+
+    /* A popup is disabled with what it belongs to. */
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &popup));
+    pd.content = popup;
+    pd.anchor = away;
+    pd.flags = LNV_POPUP_NO_FOCUS;
+    LNV_CHECK_OK(lnv_ui_open_popup(e.ui, &pd));
+    tp_enable_(&e, away, false);
+    tp_pump_(&e);
+    LNV_CHECK(tp_disabled_(&e, popup));
+    LNV_CHECK_EQ_INT(lnv_node_focus(e.ui, popup, LNV_FOCUS_TAB), LNV_ERR_PRECONDITION);
+    LNV_CHECK(tp_disabled_(&e, popup));
+    tp_enable_(&e, away, true);
+    LNV_CHECK_OK(lnv_node_focus(e.ui, popup, LNV_FOCUS_TAB));
+    lnv_ui_close_popup(e.ui, popup);
+    tp_pump_(&e);
+    tp_done_(&e);
+}
+
 LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.letter_spacing_clusters", test_tp_letter_spacing_clusters},
     {"ui.text.letter_spacing_every_widget", test_tp_letter_spacing_every_widget},
@@ -2265,5 +2549,8 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.fit_animated_box", test_tp_fit_animated_box},
     {"ui.text.fit_semantics", test_tp_fit_semantics},
     {"ui.text.fit_out_of_memory", test_tp_fit_out_of_memory},
+    {"ui.text.select_from_code", test_tp_select_from_code},
+    {"ui.text.selection_is_told", test_tp_selection_is_told},
+    {"ui.text.focus_after_enabling", test_tp_focus_after_enabling},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);

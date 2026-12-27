@@ -60,42 +60,50 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 
 /* ==== Built-in Core UI Event Types (RFC-0011 §7; 1..255 reserved, aligned with ui_widgets.h) == */
 
-#define LNV_UI_EVENT_POINTER_DOWN 1u
-#define LNV_UI_EVENT_POINTER_UP 2u
-#define LNV_UI_EVENT_POINTER_MOVE 3u
-#define LNV_UI_EVENT_POINTER_WHEEL 4u
-#define LNV_UI_EVENT_POINTER_CANCEL 5u
-#define LNV_UI_EVENT_POINTER_ENTER 6u
-#define LNV_UI_EVENT_POINTER_LEAVE 7u
-#define LNV_UI_EVENT_KEY_DOWN 8u
-#define LNV_UI_EVENT_KEY_UP 9u
-#define LNV_UI_EVENT_TEXT_INPUT 10u
-#define LNV_UI_EVENT_TEXT_EDITING 11u
-#define LNV_UI_EVENT_FOCUS_GAINED 12u
-#define LNV_UI_EVENT_FOCUS_LOST 13u
-#define LNV_UI_EVENT_CLICK 14u
-#define LNV_UI_EVENT_DOUBLE_CLICK 15u
-#define LNV_UI_EVENT_LONG_PRESS 16u
-#define LNV_UI_EVENT_DRAG_START 17u
-#define LNV_UI_EVENT_DRAG_MOVE 18u
-#define LNV_UI_EVENT_DRAG_END 19u
-#define LNV_UI_EVENT_SCROLL 20u
-#define LNV_UI_EVENT_VALUE_CHANGED 21u
-#define LNV_UI_EVENT_PROPERTY_CHANGED 22u
-#define LNV_UI_EVENT_TIMER 23u               /* args: const LnvTimerEventArgs * (ui_custom.h) */
-#define LNV_UI_EVENT_POPUP_CLOSED 24u
-#define LNV_UI_EVENT_KEY_CHORD_PENDING 25u   /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
-#define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* args: const LnvKeyChordEventArgs * (RFC-0028 §4.2) */
+/*
+ * Behind each one: who hears of it, and what LnvUiEvent.args points to, or where else its details are.
+ *   only the node itself   its class and its handlers; nobody around it
+ *   bubbles                the same, and then those of what is around it, up to the root, until one of them has handled it
+ *   preview, bubbles       before that the handlers with LNV_HANDLER_PREVIEW, from the root down to the node
+ * It is the same in ui_widgets.h for the events of the built-in widgets. tools/checks/check_repo.py compares this with what is
+ * registered, and a debug build that with what happens.
+ */
+#define LNV_UI_EVENT_POINTER_DOWN 1u       /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_UP 2u         /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_MOVE 3u       /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_WHEEL 4u      /* preview, bubbles; event->input->u.pointer */
+#define LNV_UI_EVENT_POINTER_CANCEL 5u     /* preview, bubbles */
+#define LNV_UI_EVENT_POINTER_ENTER 6u      /* only the node itself */
+#define LNV_UI_EVENT_POINTER_LEAVE 7u      /* only the node itself */
+#define LNV_UI_EVENT_KEY_DOWN 8u           /* preview, bubbles; event->input->u.key */
+#define LNV_UI_EVENT_KEY_UP 9u             /* preview, bubbles; event->input->u.key */
+#define LNV_UI_EVENT_TEXT_INPUT 10u        /* preview, bubbles; event->input->u.text */
+#define LNV_UI_EVENT_TEXT_EDITING 11u      /* preview, bubbles; event->input->u.editing */
+#define LNV_UI_EVENT_FOCUS_GAINED 12u      /* only the node itself; args: LnvFocusEventArgs */
+#define LNV_UI_EVENT_FOCUS_LOST 13u        /* only the node itself; args: LnvFocusEventArgs */
+#define LNV_UI_EVENT_CLICK 14u             /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_DOUBLE_CLICK 15u      /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_LONG_PRESS 16u        /* bubbles; args: LnvClickEventArgs */
+#define LNV_UI_EVENT_DRAG_START 17u        /* bubbles; args: LnvDragEventArgs */
+#define LNV_UI_EVENT_DRAG_MOVE 18u         /* bubbles; args: LnvDragEventArgs */
+#define LNV_UI_EVENT_DRAG_END 19u          /* bubbles; args: LnvDragEventArgs */
+#define LNV_UI_EVENT_SCROLL 20u            /* bubbles; args: LnvScrollEventArgs */
+#define LNV_UI_EVENT_VALUE_CHANGED 21u     /* bubbles; args: LnvValueChangedEventArgs */
+#define LNV_UI_EVENT_PROPERTY_CHANGED 22u  /* only the node itself; args: LnvValueChangedEventArgs */
+#define LNV_UI_EVENT_TIMER 23u             /* only the node itself; args: LnvTimerEventArgs (ui_custom.h) */
+#define LNV_UI_EVENT_POPUP_CLOSED 24u      /* only the node itself; args: LnvPopupClosedEventArgs, to the content */
+#define LNV_UI_EVENT_KEY_CHORD_PENDING 25u /* only the node itself; args: LnvKeyChordEventArgs (ui_workbench.h), to the root */
+#define LNV_UI_EVENT_KEY_CHORD_CANCELLED 26u /* only the node itself; args: LnvKeyChordEventArgs (ui_workbench.h), to the root */
 /* Gestures of two fingers, and a quick stroke of one (RFC-0025 §8.3); 30 and 31 are not used. */
-#define LNV_UI_EVENT_PINCH 27u               /* args: const LnvPinchEventArgs * */
-#define LNV_UI_EVENT_ROTATE 28u              /* args: const LnvRotateEventArgs * */
-#define LNV_UI_EVENT_SWIPE 29u               /* args: const LnvSwipeEventArgs * */
+#define LNV_UI_EVENT_PINCH 27u             /* preview, bubbles; args: LnvPinchEventArgs */
+#define LNV_UI_EVENT_ROTATE 28u            /* preview, bubbles; args: LnvRotateEventArgs */
+#define LNV_UI_EVENT_SWIPE 29u             /* preview, bubbles; args: LnvSwipeEventArgs */
 /* Drag and drop (RFC-0040 §4.1); the types of `args` are in ui_drag.h. */
-#define LNV_UI_EVENT_DRAG_PREPARE 32u        /* args: const LnvDragPrepareEventArgs * */
-#define LNV_UI_EVENT_DRAG_OVER 33u           /* args: const LnvDragOverEventArgs * */
-#define LNV_UI_EVENT_DRAG_LEAVE 34u          /* no args */
-#define LNV_UI_EVENT_DROP 35u                /* args: const LnvDropEventArgs * */
-#define LNV_UI_EVENT_DRAG_FINISH 36u         /* args: const LnvDragFinishEventArgs * */
+#define LNV_UI_EVENT_DRAG_PREPARE 32u      /* bubbles; args: LnvDragPrepareEventArgs */
+#define LNV_UI_EVENT_DRAG_OVER 33u         /* only the node itself; args: LnvDragOverEventArgs */
+#define LNV_UI_EVENT_DRAG_LEAVE 34u        /* only the node itself */
+#define LNV_UI_EVENT_DROP 35u              /* only the node itself; args: LnvDropEventArgs */
+#define LNV_UI_EVENT_DRAG_FINISH 36u       /* only the node itself; args: LnvDragFinishEventArgs */
 
 /* ==== Secondary Viewports & Host Services (RFC-0011 §12, RFC-0023 §2.7.1) ==================== */
 
@@ -1315,7 +1323,8 @@ LNV_API LnvNode lnv_ui_root(const LnvUi *ui);
 
 /**
  * Append `child` as the last child of `parent` (detaching it from any prior parent; RFC-0011 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also: `child` is being destroyed), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of both nodes.
  * @thread owner-thread
  * @stability stable
@@ -1327,7 +1336,8 @@ LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);
  * A page that is in the same TabView already moves: the page in view stays in view with its focus, scroll positions and
  * animations, nobody hears FOCUS_LOST, `selectedIndex` follows it, and onTabChange comes once, at the end, if that is another
  * number now.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also: `child` is being destroyed), LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of nodes.
  * @thread owner-thread
  * @stability stable
@@ -1336,7 +1346,8 @@ LNV_API LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode chil
 
 /**
  * Detach `node` from its parent while keeping it and its properties alive (RFC-0011 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_PRECONDITION (root of an active secondary viewport), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_PRECONDITION (root of an active secondary viewport), LNV_ERR_STALE_HANDLE (also: `node` is being
+ *         destroyed), LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of `node`.
  * @thread owner-thread
  * @stability stable
@@ -1994,7 +2005,10 @@ LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns
 /**
  * Move keyboard focus to `node` (or clear focus when `node` is `{0}`) with `reason` (RFC-0011 §7.3).
  * Sets LNV_STATE_FOCUSED (and LNV_STATE_FOCUS_VISIBLE for TAB/ARROW) and dispatches FOCUS_LOST / FOCUS_GAINED.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * `enabled` and `visibility` count as they are set now, also if that was a moment ago.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (the node, or something around it, is disabled, not visible or
+ *         not in a window, or the node is not `focusable`; or this is called from measure, arrange or draw),
+ *         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @ownership Updates UI focus state in place.
  * @thread owner-thread
  * @stability stable

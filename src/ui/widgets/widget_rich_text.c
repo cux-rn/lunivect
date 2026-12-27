@@ -35,6 +35,7 @@ typedef struct LnvUiRichTextState_ {
     uint32_t sel_anchor;
     uint32_t sel_caret;
     bool dragging;
+    bool over_link;
     uint64_t drag_pointer_id;
 
     LnvRichTextLinkFn link_fn;
@@ -400,18 +401,21 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     return st->layout;
 }
 
+static uint32_t lnv_wrt_pos_at_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st, LnvVec2 local_pt);
+
 static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
                                            LnvVec2 local_pt)
 {
     LnvRect cr;
     LnvTextLayout *layout;
     LnvVec2 rel;
-    uint32_t i;
+    uint32_t i, at;
     if (st->link_count == 0u || st->plain_len == 0u) return 0u;
     cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
     if (layout == NULL) return 0u;
     rel = lnv_vec2(local_pt.x - cr.x, local_pt.y - cr.y);
+    at = lnv_wrt_pos_at_point_(ui, n, st, local_pt); /* beside the character that is there: only a link that has it can be it */
 
     for (i = 0u; i < st->span_count; ++i) {
         const LnvWrtSpan_ *sp = &st->spans[i];
@@ -419,7 +423,7 @@ static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n,
         LnvRect *rects;
         bool is_heap = false;
         uint32_t rc = 0u, ri;
-        if (sp->link_id == 0u || sp->text_len == 0u) continue;
+        if (sp->link_id == 0u || sp->text_len == 0u || at < sp->byte_start || at > sp->byte_end) continue;
         rects = lnv_wrt_query_sel_rects_(ui->alloc, layout, sp->byte_start, sp->byte_end,
                                          srects, 16u, &rc, &is_heap);
         for (ri = 0u; ri < rc; ++ri) {
@@ -651,6 +655,11 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_LONG_PRESS && st->dragging) {
         lnv_uitouch_keep_(self->ui, st->drag_pointer_id); /* a finger selects from here on, it does not scroll */
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE && !st->dragging) {
+        st->over_link = lnv_wrt_hit_test_link_sub_(self->ui, n, st, event->position) != 0u;
         return false;
     }
 
@@ -1094,9 +1103,21 @@ static const LnvWidgetCallbacks lnv_cb_rich_text_ = {
     lnv_wrt_sem_unit_range_, lnv_wrt_sem_rects_, lnv_wrt_sem_hit_test_, NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
+static LnvSystemCursor lnv_wrt_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiRichTextState_ *st = (const LnvUiRichTextState_ *)n->widget_state;
+    if (st->over_link && st->link_count > 0u && !st->dragging) return LNV_CURSOR_POINTER;
+    return lnv_wrt_selectable_(ui, n) ? LNV_CURSOR_TEXT : LNV_CURSOR_DEFAULT;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_rich_text_ = {false, NULL, NULL, lnv_wrt_cursor_, NULL, NULL, NULL, NULL, NULL,
+                                                      NULL, NULL, NULL, NULL, NULL};
+
 LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_rich_text_, &lnv_cb_rich_text_,
-                                             sizeof(LnvUiRichTextState_),
-                                             LNV_ALIGNOF(LnvUiRichTextState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_rich_text_, &lnv_cb_rich_text_,
+                                                    sizeof(LnvUiRichTextState_),
+                                                    LNV_ALIGNOF(LnvUiRichTextState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_RICH_TEXT, &lnv_hooks_rich_text_);
+    return r;
 }

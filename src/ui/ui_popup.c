@@ -320,6 +320,7 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     }
 
     ui->tree_dirty |= LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS;
+    ui->cursor_stale = true;
     args.reason = reason;
     if (lnv_ui_get_node_(ui, pe.content) != NULL) {
         (void)lnv_uiev_dispatch_ext_(ui, pe.content, LNV_UI_EVENT_POPUP_CLOSED, LNV_ROUTING_DIRECT, &args);

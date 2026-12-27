@@ -415,6 +415,7 @@ static void lnv_uidrag_hover_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
 {
     LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
     if (!lnv_ui_viewport_exists_(ui, viewport)) return;
+    lnv_uiev_pointer_at_(ui, viewport, &ev->u.pointer);
     lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, viewport, pt), ev->timestamp_ns, pt, ev);
 }
 
@@ -495,8 +496,8 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
             return ev->type == LNV_EVENT_POINTER_CANCEL;
         }
         d->at = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        ui->last_pointer_pos = d->at;
-        ui->has_last_pointer_pos = true;
+        lnv_uiev_pointer_at_(ui, viewport, &ev->u.pointer);
+        ui->pointer_inside = false; /* until the button is up, below */
         if (ev->type == LNV_EVENT_POINTER_UP) d->head.has_pointer = false; /* whoever cancels it now: no button is down */
         if (lnv_uidrag_moved_(ui, d) && ev->type == LNV_EVENT_POINTER_UP) {
             if (d->stage == LNV_UIDRAG_HELD_) { /* lifted and put back: that was a long press after all */
@@ -587,6 +588,10 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     (void)lnv_uidrag_find_items_(ui, node, node, tr->down_pos, text.id == 0u, &buf, &items, NULL);
     /* It takes the drag if nobody inside of it does; so does selected text, whatever is around it. */
     list = text.id != 0u ? text : lnv_uidrag_reorder_list_(ui, node, tr->down_pos);
+    if (ui->zoom != NULL && text.id == 0u) { /* a map in a card, or in a row: that is moved, and not what is around it */
+        const LnvNode map = ui->zoom->hooks->waits(ui, tr);
+        if (map.id != 0u) list = map; /* (a list in the map has taken the press, and nothing waits) */
+    }
     memset(&a, 0, sizeof(a));
     a.size = (uint32_t)sizeof(a);
     a.pointer = tr->pointer_type;
@@ -956,6 +961,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
         da.pointer_type = was.pointer_type;
         da.pointer_id = was.pointer_id;
         lnv_uiev_update_hover_(ui, none, ev.timestamp_ns, was.last_pos, &ev);
+        ui->pointer_inside = false;
         if (lnv_ui_get_node_(ui, was.capture_node) != NULL && was.touch.mode == LNV_UITOUCH_TOLD_) {
             (void)lnv_uiev_dispatch_internal_(ui, was.capture_node, LNV_UI_EVENT_POINTER_CANCEL, LNV_ROUTING_TUNNEL_BUBBLE,
                                               ev.timestamp_ns, true, was.last_pos, &ev, NULL);

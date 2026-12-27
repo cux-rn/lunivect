@@ -69,11 +69,11 @@
       "id": 14,
       "macro": "LNV_UI_EVENT_CLICK",
       "routing": "bubble",
-      "args": null,
+      "args": "LnvClickEventArgs",
       "argsByWidget": {
-        "Button": null,
-        "MenuItem": null,
-        "Toast": null
+        "Button": "LnvClickEventArgs",
+        "MenuItem": "LnvClickEventArgs",
+        "Toast": "LnvClickEventArgs"
       },
       "doc": "Raised when the button is activated by pointer or keyboard."
     },

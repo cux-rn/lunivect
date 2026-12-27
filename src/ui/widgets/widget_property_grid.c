@@ -2645,7 +2645,14 @@ static bool lnv_wpg_child_area_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *o
     return true;
 }
 
-static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, NULL,
+static LnvSystemCursor lnv_wpg_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiPropertyGridState_ *st = (const LnvUiPropertyGridState_ *)n->widget_state;
+    LNV_UNUSED(ui);
+    return st->dragging_split || st->hovered_split ? LNV_CURSOR_RESIZE_EW : LNV_CURSOR_DEFAULT;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_property_grid_ = {true, lnv_wpg_child_area_, NULL, lnv_wpg_cursor_,
                                                            lnv_wpg_scroll_range_, lnv_wpg_scroll_by_,
                                                            NULL, lnv_wpg_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
 

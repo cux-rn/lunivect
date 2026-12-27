@@ -12,7 +12,7 @@ static const char *const lnvl_enum_node_h_align_[] = { "stretch", "start", "cent
 static const char *const lnvl_enum_node_v_align_[] = { "stretch", "start", "center", "end" };
 static const char *const lnvl_enum_node_visibility_[] = { "visible", "hidden", "collapsed" };
 static const char *const lnvl_enum_node_direction_[] = { "inherit", "ltr", "rtl" };
-static const char *const lnvl_enum_node_cursor_[] = { "default", "text", "wait", "crosshair", "progress", "resizeNwse", "resizeNesw", "resizeEw", "resizeNs", "move", "notAllowed", "pointer", "hidden" };
+static const char *const lnvl_enum_node_cursor_[] = { "default", "text", "wait", "crosshair", "progress", "resizeNwse", "resizeNesw", "resizeEw", "resizeNs", "move", "notAllowed", "pointer", "hidden", "grab", "grabbing" };
 static const char *const lnvl_enum_node_window_chrome_[] = { "none", "caption", "minimize", "maximize", "close" };
 static const char *const lnvl_enum_node_accessible_hidden_[] = { "none", "self", "subtree" };
 static const char *const lnvl_enum_control_font_style_[] = { "normal", "italic", "oblique" };
@@ -90,7 +90,7 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "focusable", 27u, 0u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "tabIndex", 69u, 0u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "focusScope", 26u, 0u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "cursor", 22u, 0u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_node_cursor_, 13u },
+    { "cursor", 22u, 0u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_node_cursor_, 15u },
     { "toolTip", 76u, 0u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "windowChrome", 84u, 0u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_node_window_chrome_, 5u },
     { "accessibleName", 11u, 0u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
@@ -652,11 +652,12 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
     { "shadow.3", LNVL_VTYPE_SHADOWS },
     { "shadow.4", LNVL_VTYPE_SHADOWS },
     { "shadow.5", LNVL_VTYPE_SHADOWS },
+    { "theme.highContrast", LNVL_VTYPE_BOOL },
     { "window.background", LNVL_VTYPE_COLOR },
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x382A384D0D7F6B6AULL,
+    0xAA7BF651D4E7EB2EULL,
     lnvl_schema_widgets_,
     51u,
     lnvl_schema_props_,
@@ -666,7 +667,7 @@ static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
     lnvl_schema_states_,
     147u,
     lnvl_schema_tokens_,
-    45u,
+    46u,
 };
 
 const LnvlSchemaTable *lnvl_builtin_schema(void)

@@ -49,7 +49,7 @@ static size_t read_line(const LogView *s, uint64_t line, char *buf)
     const size_t n = s->source.read(s->source.user, line, buf, LOG_VIEW_MAX_LINE);
     size_t i;
     for (i = 0u; i < n; ++i) {
-        if (buf[i] >= '\n' && buf[i] <= '\r') buf[i] = ' ';
+        if ((buf[i] >= '\n' && buf[i] <= '\r') || (buf[i] >= '\x1C' && buf[i] <= '\x1E')) buf[i] = ' ';
         else if (n - i >= 2u && memcmp(buf + i, "\xC2\x85", 2u) == 0) memset(buf + i, ' ', 2u);
         else if (n - i >= 3u && memcmp(buf + i, "\xE2\x80\xA8", 3u) == 0) memset(buf + i, ' ', 3u); /* U+2028 */
         else if (n - i >= 3u && memcmp(buf + i, "\xE2\x80\xA9", 3u) == 0) memset(buf + i, ' ', 3u);

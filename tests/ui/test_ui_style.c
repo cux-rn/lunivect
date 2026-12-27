@@ -7,6 +7,7 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_custom.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
 #include "ui_internal.h"
@@ -2312,6 +2313,72 @@ static void test_text_clip(void)
     lnv_context_destroy(ctx);
 }
 
+/* A widget can ask whether it is drawn with a theme of high contrast, wherever in the UI that is (RFC-0043 §18.7). */
+static bool style_is_loud_(const LnvUi *ui, LnvNode node)
+{
+    LnvValue v;
+    return lnv_node_theme_token(ui, node, "theme.highContrast", &v) == LNV_OK && v.type == LNV_VALUE_BOOL && v.u.b;
+}
+
+static void test_high_contrast_token(void)
+{
+    static const LnvBuiltinTheme which[3] = {LNV_BUILTIN_THEME_LIGHT, LNV_BUILTIN_THEME_DARK, LNV_BUILTIN_THEME_HIGH_CONTRAST};
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *th[3] = {NULL, NULL, NULL}, *own = NULL, *loud = NULL;
+    LnvThemeDesc td = lnv_theme_desc_default();
+    LnvThemeToken token;
+    LnvNode outer = {0u}, inner = {0u};
+    LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+    uint32_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_create(ui, panel_id, &outer));
+    LNV_CHECK_OK(lnv_node_create(ui, btn_id, &inner));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), outer));
+    LNV_CHECK_OK(lnv_node_append(ui, outer, inner));
+    for (i = 0u; i < 3u; ++i) {
+        LnvValue v;
+        LNV_REQUIRE(lnv_theme_create_builtin(ctx, which[i], NULL, &th[i]) == LNV_OK);
+        LNV_CHECK_OK(lnv_theme_token(th[i], "theme.highContrast", &v));
+        LNV_CHECK(v.type == LNV_VALUE_BOOL && v.u.b == (i == 2u));
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, th[i]));
+        LNV_CHECK(style_is_loud_(ui, inner) == (i == 2u));
+    }
+    /* Only a part of the UI has it. */
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, th[0]));
+    LNV_CHECK_OK(lnv_node_set_theme(ui, outer, th[2]));
+    LNV_CHECK(style_is_loud_(ui, inner) && !style_is_loud_(ui, lnv_ui_root(ui)));
+    LNV_CHECK_OK(lnv_node_set_theme(ui, outer, NULL));
+    LNV_CHECK(!style_is_loud_(ui, inner));
+    /* Themes of the application: one that says nothing of it, one that builds on ours, one that says so itself. */
+    LNV_REQUIRE(lnv_theme_create(ctx, &td, &own) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, own));
+    LNV_CHECK(!style_is_loud_(ui, inner));
+    td.base = th[2];
+    LNV_REQUIRE(lnv_theme_create(ctx, &td, &loud) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, loud));
+    LNV_CHECK(style_is_loud_(ui, inner));
+    lnv_theme_release(loud);
+    memset(&token, 0, sizeof(token));
+    token.name = "theme.highContrast";
+    token.value.type = LNV_VALUE_BOOL;
+    token.value.u.b = true;
+    td.base = th[1];
+    td.tokens = &token;
+    td.token_count = 1u;
+    LNV_REQUIRE(lnv_theme_create(ctx, &td, &loud) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, loud));
+    LNV_CHECK(style_is_loud_(ui, inner));
+    lnv_ui_destroy(ui);
+    lnv_theme_release(loud);
+    lnv_theme_release(own);
+    for (i = 0u; i < 3u; ++i) lnv_theme_release(th[i]);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.text_clip", test_text_clip},
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
@@ -2336,5 +2403,6 @@ LNV_TEST_SUITE(ui_style) = {
     {"ui.style.variant_clear_bound_oom", test_variant_clear_bound_oom},
     {"ui.style.variant_of_class_oom", test_variant_of_class_oom},
     {"ui.style.variant_in_theme_oom", test_variant_in_theme_oom},
+    {"ui.style.high_contrast_token", test_high_contrast_token},
 };
 LNV_TEST_SUITE_COUNT(ui_style);

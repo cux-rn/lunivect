@@ -6961,9 +6961,21 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_CURSOR_COUNT",
+          "name": "LNV_CURSOR_GRAB",
           "header": "lunivect/core/event.h",
           "value": "13u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CURSOR_GRABBING",
+          "header": "lunivect/core/event.h",
+          "value": "14u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CURSOR_COUNT",
+          "header": "lunivect/core/event.h",
+          "value": "15u",
           "stability": "stable"
         },
         {
@@ -19537,6 +19549,36 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_scroll_area_set_zoom_content",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_set_zoom_content(LnvUi *ui, LnvNode node, const LnvZoomContent *content, LnvRect *out_view);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_state",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_state(const LnvUi *ui, LnvNode node, LnvZoomState *io_state);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_by",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_by(LnvUi *ui, LnvNode node, LnvVec2 at, double factor_x, double factor_y, bool animate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_to",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_to(LnvUi *ui, LnvNode node, double x, double y, double zoom_x, double zoom_y, bool animate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_scroll_area_zoom_to_show",
+          "header": "lunivect/ui_custom.h",
+          "signature": "LNV_API LnvResult lnv_scroll_area_zoom_to_show(LnvUi *ui, LnvNode node, double x, double y, double width, double height, bool animate);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_text_engine",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvTextEngine *lnv_ui_text_engine(const LnvUi *ui);",
@@ -19792,6 +19834,18 @@
           "name": "lnv_text_area_set_selection",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_field_get_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_field_set_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);",
           "stability": "experimental"
         },
         {
@@ -21149,6 +21203,21 @@
         },
         {
           "name": "LnvScrollState",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvZoomEnds",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvZoomContent",
+          "header": "lunivect/ui_custom.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvZoomState",
           "header": "lunivect/ui_custom.h",
           "stability": "experimental"
         },
@@ -23289,6 +23358,84 @@
           "name": "LNV_SCROLL_PART_ID",
           "header": "lunivect/ui_custom.h",
           "value": "0x80000000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_HARD",
+          "header": "lunivect/ui_custom.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_CENTER",
+          "header": "lunivect/ui_custom.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_FREE",
+          "header": "lunivect/ui_custom.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_ENDS_NONE",
+          "header": "lunivect/ui_custom.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_X",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00000100u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_Y",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00000200u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_STICK_FIT",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00000400u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_WHEEL",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00001000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_CTRL_WHEEL",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00002000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_PINCH",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00004000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_MIDDLE_DRAG",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00008000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_SPACE_DRAG",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00010000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ZOOM_LEFT_DRAG",
+          "header": "lunivect/ui_custom.h",
+          "value": "0x00020000u",
           "stability": "experimental"
         },
         {

@@ -101,8 +101,8 @@ static bool lnv_uisb_place_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiCla
     if (!bars->shown[a] || !(area.w > LNV_W_SCROLLBAR_THICKNESS) || !(area.h > LNV_W_SCROLLBAR_THICKNESS)) return false;
     memset(&range, 0, sizeof(range));
     hooks->scroll_range(ui, n, &range);
-    out->max = range.back[a] + range.forward[a];
-    out->pos = bars->from_end[a] ? range.forward[a] : range.back[a];
+    out->max = range.back[a] + range.forward[a] - fabs(bars->beyond[a]);
+    out->pos = bars->from_end[a] ? range.forward[a] : fmin(range.back[a], out->max);
     out->view = bars->view[a];
     total = out->max + out->view;
 
@@ -231,6 +231,7 @@ static void lnv_uisb_move_(LnvUi *ui, LnvNode node, const LnvUiClassHooks_ *hook
 {
     double d[2] = {0.0, 0.0};
     d[a] = bars->from_end[a] ? -thumb_delta : thumb_delta;
+    d[a] -= bars->beyond[a]; /* back to where the thumb is */
     if (thumb_delta != 0.0) hooks->scroll_by(ui, node, d);
 }
 
@@ -332,7 +333,6 @@ static void lnv_uisb_hover_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassHook
         if (f != NULL) f->settled = false;
         ui->bar_hover.id = a >= 0 ? node.id : 0u;
         ui->bar_hover_axis = a;
-        lnv_uiev_refresh_cursor_(ui);
     }
 }
 
@@ -491,7 +491,10 @@ void lnv_uisb_step_(LnvUi *ui)
             if (lnv_uisb_approach_(&f->wide[a], to, dt, LNV_UISB_FADE_IN_S_, at_once)) changed = true;
             if (f->wide[a] != to) f->settled = false;
         }
-        if (changed) lnv_ui_mark_node_dirty_handle_(ui, f->node, LNV_UI_DIRTY_RENDER);
+        if (changed) {
+            lnv_ui_mark_node_dirty_handle_(ui, f->node, LNV_UI_DIRTY_RENDER);
+            ui->cursor_stale = true; /* a bar that is seen is in the way of what is below it */
+        }
         if (!stay && f->settled) continue; /* gone */
         if (kept != i) *LNV_VEC_AT(&ui->bar_fades, LnvUiBarFade_, kept) = *f;
         kept++;

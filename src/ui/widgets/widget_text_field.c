@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_text_edit_common.h"
+#include "lunivect/ui_pro.h"
 
 #include <math.h>
 #include <string.h>
@@ -1618,6 +1619,66 @@ LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
                                                     sizeof(LnvUiTextFieldState_), LNV_ALIGNOF(LnvUiTextFieldState_));
     if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TEXT_FIELD, lnv_uitouch_part_x_); /* it selects */
     return r;
+}
+
+static LnvResult lnv_wtf_of_(const LnvUi *ui, LnvNode node, LnvUiNode_ **out)
+{
+    LnvResult r;
+    if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+    *out = lnv_ui_get_node_(ui, node);
+    if (*out == NULL) return LNV_ERR_STALE_HANDLE;
+    return (*out)->widget_id == LNV_WIDGET_TEXT_FIELD && (*out)->widget_state != NULL ? LNV_OK : LNV_ERR_INVALID_ARGUMENT;
+}
+
+LnvResult lnv_text_field_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range)
+{
+    LnvUiNode_ *n;
+    const LnvUiTextFieldState_ *st;
+    size_t lo, hi;
+    const LnvResult r = lnv_wtf_of_(ui, node, &n);
+    if (r != LNV_OK) return r;
+    if (out_range == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    st = (const LnvUiTextFieldState_ *)n->widget_state;
+    lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
+    out_range->start_byte = (uint32_t)lo;
+    out_range->end_byte = (uint32_t)hi;
+    return LNV_OK;
+}
+
+LnvResult lnv_text_field_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range)
+{
+    LnvUiNode_ *n;
+    LnvUiTextFieldState_ *st;
+    LnvWidgetSelf self;
+    const char *txt;
+    size_t tlen = 0u, start, end;
+    LnvResult r = lnv_wtf_of_(ui, node, &n);
+    if (r == LNV_OK) r = lnv_ui_check_mutable_(ui, "lnv_text_field_set_selection");
+    if (r != LNV_OK) return r;
+    txt = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &tlen);
+    start = range.start_byte == UINT32_MAX ? tlen : range.start_byte;
+    end = range.end_byte == UINT32_MAX ? tlen : range.end_byte;
+    if (start > end || lnv_te_clamp_utf8_boundary_(txt, tlen, start) != start || lnv_te_clamp_utf8_boundary_(txt, tlen, end) != end) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    st = (LnvUiTextFieldState_ *)n->widget_state;
+    self.ui = ui;
+    self.node = node;
+    self.state = st;
+    if (st->preedit.len > 0u) lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE);
+    lnv_te_preedit_clear_(&st->preedit);
+    st->anchor = start;
+    st->caret = end;
+    st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+    st->undo_break = true;
+    st->caret_visible = (n->states & LNV_STATE_FOCUSED) != 0u;
+    lnv_te_arm_blink_(&self, lnv_te_prop_bool_(ui, n, LNV_PROP_READ_ONLY));
+    lnv_wtf_update_ime_rect_(&self);
+    lnv_uisem_notify_text_sel_(ui, node);
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
+    return LNV_OK;
 }
 
 void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)

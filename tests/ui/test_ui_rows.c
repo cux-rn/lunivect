@@ -714,6 +714,36 @@ static void test_rows_far(void)
     rw_close_(&g);
 }
 
+/* So many rows that a double knows no single pixel any more: those in view are still counted by what is seen of them. */
+static void test_rows_beyond_pixels(void)
+{
+    static const double heights[] = {7.0, 17.0, 20.0, 23.0};
+    static RwRig_ g;
+    uint32_t wrong = 0u, tried = 0u;
+    size_t i, k;
+    LNV_REQUIRE(rw_open_(&g));
+    rw_make_(&g, g.plain, 200.0f, 200.0f, 20.0, 1ull << 53);
+    for (k = 0u; k < LNV_ARRAY_COUNT(heights); ++k) {
+        for (i = 0u; i < 60u; ++i) {
+            LnvScrollState s;
+            uint32_t seen = 0u;
+            float y;
+            g.scale = 1.0f + 0.25f * (float)(i % 5u);
+            g.says.c.row_height = heights[k];
+            rw_again_(&g);
+            LNV_CHECK_OK(lnv_scroll_area_scroll_to(g.ui, g.node, NAN, (double)((1ull << 53) / 64u * (i + 2u)) * heights[k] + (double)i, false));
+            rw_frame_(&g);
+            s = rw_at_(&g);
+            for (y = s.first_row_y; y < s.view.y + s.view.h - 0.01f; y += (float)s.row_height) seen++;
+            tried++;
+            if (s.rows_in_view != seen || !(s.first_row_y + (float)s.row_height > s.view.y)) wrong++;
+        }
+    }
+    LNV_CHECK_EQ_U64(tried, 240u);
+    LNV_CHECK_EQ_U64(wrong, 0u);
+    rw_close_(&g);
+}
+
 /* A motion that has a goal goes to the same row, whatever height the rows get on the way. */
 static void test_rows_motion(void)
 {
@@ -2008,6 +2038,7 @@ LNV_TEST_SUITE(ui_rows) = {
     {"ui.rows.other_pixels", test_rows_other_pixels},
     {"ui.rows.leave_the_end", test_rows_leave_the_end},
     {"ui.rows.far", test_rows_far},
+    {"ui.rows.beyond_pixels", test_rows_beyond_pixels},
     {"ui.rows.motion", test_rows_motion},
     {"ui.rows.insets_and_pull", test_rows_insets_and_pull},
     {"ui.rows.row_at", test_rows_row_at},

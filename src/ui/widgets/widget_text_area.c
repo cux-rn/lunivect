@@ -3204,6 +3204,8 @@ LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange rang
     LnvUiTextAreaState_ *st = NULL;
     LnvResult r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_set_selection", &st, NULL);
     if (r != LNV_OK) return r;
+    if (range.start_byte == UINT32_MAX) range.start_byte = (uint32_t)st->len;
+    if (range.end_byte == UINT32_MAX) range.end_byte = (uint32_t)st->len;
     if (range.start_byte > range.end_byte ||
         !lnv_wta_is_cp_boundary_(st, range.start_byte) ||
         !lnv_wta_is_cp_boundary_(st, range.end_byte)) {

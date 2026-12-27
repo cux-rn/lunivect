@@ -532,6 +532,7 @@ static LnvWheelUnits_ lnv_sdl_wheel_units_(const LnvPlatformWindow *w)
 
 /* Translate one SDL event into zero or more queued events. */
 static bool lnv_sdl_tray_supported_(void);
+static LnvResult lnv_sdl_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSystemCursor cursor);
 static bool lnv_sdl_is_headless_(void);
 static LnvSystemTheme lnv_sdl_system_theme(LnvPlatform *p);
 static LnvResult lnv_sdl_system_prefs(LnvPlatform *p, LnvSystemPrefs *out_prefs);
@@ -596,13 +597,7 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
         case SDL_EVENT_WINDOW_RESTORED: ev.type = LNV_EVENT_WINDOW_RESTORED; break;
         case SDL_EVENT_WINDOW_MOUSE_ENTER:
             ev.type = LNV_EVENT_WINDOW_POINTER_ENTER;
-            if (w->cursor < LNV_CURSOR_COUNT) {   /* SDL's cursor is global: re-apply this window's */
-                if (w->cursor == LNV_CURSOR_HIDDEN) (void)SDL_HideCursor();
-                else if (s->cursors[w->cursor] != NULL) {
-                    (void)SDL_SetCursor(s->cursors[w->cursor]);
-                    (void)SDL_ShowCursor();
-                }
-            }
+            (void)lnv_sdl_set_cursor(p, w, w->cursor); /* SDL's cursor is global: this window's again */
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE: ev.type = LNV_EVENT_WINDOW_POINTER_LEAVE; break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED: ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED; break;
@@ -1879,15 +1874,21 @@ static LnvResult lnv_sdl_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, bo
 
 static LnvResult lnv_sdl_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSystemCursor cursor)
 {
-    static const SDL_SystemCursor map[LNV_CURSOR_HIDDEN] = {
+    static const SDL_SystemCursor map[LNV_CURSOR_COUNT] = {
         SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_TEXT, SDL_SYSTEM_CURSOR_WAIT, SDL_SYSTEM_CURSOR_CROSSHAIR,
         SDL_SYSTEM_CURSOR_PROGRESS, SDL_SYSTEM_CURSOR_NWSE_RESIZE, SDL_SYSTEM_CURSOR_NESW_RESIZE, SDL_SYSTEM_CURSOR_EW_RESIZE,
-        SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_NOT_ALLOWED, SDL_SYSTEM_CURSOR_POINTER};
+        SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_MOVE, SDL_SYSTEM_CURSOR_NOT_ALLOWED, SDL_SYSTEM_CURSOR_POINTER,
+        SDL_SYSTEM_CURSOR_DEFAULT /* hidden: never used */,
+        SDL_SYSTEM_CURSOR_POINTER /* grab */, SDL_SYSTEM_CURSOR_MOVE /* grabbing: the nearest that there is */};
     LnvSdl_ *s = lnv_sdl_(p);
     w->cursor = cursor;
     if (SDL_GetMouseFocus() != lnv_sdl_win_(w)->win) return LNV_OK;   /* applied when the pointer enters */
     if (cursor == LNV_CURSOR_HIDDEN) return SDL_HideCursor() ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_HideCursor");
     if (s->cursors[cursor] == NULL) {
+#if defined(__APPLE__)
+        if (cursor >= LNV_CURSOR_GRAB) s->cursors[cursor] = lnv_cocoa_hand_cursor_(cursor == LNV_CURSOR_GRABBING);
+        if (s->cursors[cursor] == NULL)
+#endif
         s->cursors[cursor] = SDL_CreateSystemCursor(map[cursor]);
         if (s->cursors[cursor] == NULL) return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateSystemCursor");
     }

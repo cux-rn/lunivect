@@ -48,6 +48,8 @@ Checks:
      not see the type: a property that is not named in the call, `{.type = ...}`, an element of an array, a compound
      literal, a macro around the call, and lnv_node_animate_to. A variable counts with what was written to it last
      before the call in the text of the function, whichever branch that was in.
+ 21. every LNV_UI_EVENT_* of ui.h says in the comment behind it who hears of it, and that is what is registered: in
+     lnv_uireg_core_events_ (src/ui/ui_registry.c) or in metadata/widgets (RFC-0043 §18.5).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -826,6 +828,40 @@ def check_property_types(root, errors):
                               f"and is never set to a {given} (KI-2044)")
 
 
+# ---- check 21: who hears of an event -------------------------------------------------------------
+
+_EVENT_DEFINE_RE = re.compile(r"^#define (LNV_UI_EVENT_\w+) \d+u[ \t]*(?:/\*[ \t]*(.*?)[ \t]*\*/)?[ \t]*$", re.M)
+_EVENT_CORE_RE = re.compile(r'\{"on\w+", (LNV_UI_EVENT_\w+), (LNV_ROUTING_\w+)\}')
+_EVENT_ROUTES = {
+    "LNV_ROUTING_DIRECT": "only the node itself",
+    "LNV_ROUTING_BUBBLE": "bubbles",
+    "LNV_ROUTING_TUNNEL_BUBBLE": "preview, bubbles",
+}
+_EVENT_METADATA_ROUTES = {"direct": "only the node itself", "bubble": "bubbles", "tunnelBubble": "preview, bubbles"}
+
+
+def check_event_routes(root, errors):
+    """Rule 21: see the list at the top."""
+    header = root / "include" / "lunivect" / "ui.h"
+    registry = root / "src" / "ui" / "ui_registry.c"
+    if not header.is_file() or not registry.is_file():
+        return
+    routes = {m.group(1): _EVENT_ROUTES.get(m.group(2)) for m in _EVENT_CORE_RE.finditer(registry.read_text(encoding="utf-8"))}
+    for path in sorted((root / "metadata" / "widgets").glob("*.json")):
+        for ev in json.loads(path.read_text(encoding="utf-8")).get("events", []):
+            stem = re.sub(r"(?<!^)(?=[A-Z])", "_", ev["name"][2:]).upper()
+            routes["LNV_UI_EVENT_" + stem] = _EVENT_METADATA_ROUTES.get(ev["routing"])
+    text = header.read_text(encoding="utf-8")
+    for m in _EVENT_DEFINE_RE.finditer(text):
+        where = f"include/lunivect/ui.h:{text.count(chr(10), 0, m.start()) + 1}: {m.group(1)}"
+        said = (m.group(2) or "").split(";")[0].strip()
+        route = routes.get(m.group(1))
+        if route is None:
+            errors.append(f"{where} is registered neither in src/ui/ui_registry.c nor in metadata/widgets")
+        elif said != route:
+            errors.append(f"{where}: the comment behind it says {said!r}, but it is registered as {route!r}")
+
+
 # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
 DECISIONS_SPLIT_DATE = "2026-12-23"
@@ -1022,6 +1058,7 @@ def run_checks(root, allow_missing_configs=False):
     check_stable_doc_tags(root, errors)
     check_desc_defaults(root, errors)
     check_decisions(root, errors)
+    check_event_routes(root, errors)
     check_property_types(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))

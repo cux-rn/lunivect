@@ -22,7 +22,7 @@ Interactive menu entry supporting icon, command sync, shortcut text, checkable t
 
 | Name | Macro | Routing | Args | Description |
 |---|---|---|---|---|
-| `onClick` | `LNV_UI_EVENT_CLICK` | `bubble` | — | Raised when a non-submenu MenuItem is activated by pointer or keyboard. |
+| `onClick` | `LNV_UI_EVENT_CLICK` | `bubble` | `LnvClickEventArgs` | Raised when a non-submenu MenuItem is activated by pointer or keyboard. |
 
 ## States
 
