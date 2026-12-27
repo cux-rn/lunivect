@@ -485,18 +485,24 @@ static bool lnv_fsw_win_find_some_(LnvFsWatch *w, HANDLE h, WIN32_FIND_DATAW *fd
     }
 }
 
-static bool lnv_fsw_win_is_link_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len)
+typedef enum LnvFswWinLinkState_ {
+    LNV_FSW_WIN_LINK_NO_ = 0,
+    LNV_FSW_WIN_LINK_YES_,
+    LNV_FSW_WIN_LINK_UNKNOWN_
+} LnvFswWinLinkState_;
+
+static LnvFswWinLinkState_ lnv_fsw_win_is_link_(const LnvFswWinRoot_ *r, const char *rel, size_t rel_len)
 {
     WIN32_FIND_DATAW fd;
     size_t alloc = 0u;
     HANDLE h;
     WCHAR *full = lnv_fsw_win_full_path_(r, rel, rel_len, false, &alloc);
-    if (full == NULL) return true;
+    if (full == NULL) return LNV_FSW_WIN_LINK_UNKNOWN_;
     h = FindFirstFileW(full, &fd);
     lnv_free(r->w->alloc, full, alloc, LNV_ALIGNOF(WCHAR));
-    if (h == INVALID_HANDLE_VALUE) return true;
+    if (h == INVALID_HANDLE_VALUE) return LNV_FSW_WIN_LINK_UNKNOWN_;
     FindClose(h);
-    return lnv_fsw_win_is_link_entry_(&fd);
+    return lnv_fsw_win_is_link_entry_(&fd) ? LNV_FSW_WIN_LINK_YES_ : LNV_FSW_WIN_LINK_NO_;
 }
 
 /* Lists the first directory that was not listed yet. Gives up the lock while it waits for the disk (or the network);
@@ -511,7 +517,8 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     HANDLE h = INVALID_HANDLE_VALUE;
     LnvFswWinFound_ found;
     DWORD attrs;
-    bool more = false, opened = false, is_dir, list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
+    bool more = false, opened = false, is_dir, link_unknown = false;
+    bool list = (r->flags & LNV_FS_WATCH_RECURSIVE) != 0u && !t.changed;
 
     memmove(&r->todo[index + 1u], &r->todo[index], (size_t)(next - index) * sizeof(t));
     r->todo[index] = t;
@@ -525,9 +532,13 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
     attrs = lnv_fsw_win_attributes_(r, path, t.len);
     is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
     if (!is_dir) list = false;
-    if (list && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && lnv_fsw_win_is_link_(r, path, t.len)) list = false;
+    if (list && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+        const LnvFswWinLinkState_ ls = lnv_fsw_win_is_link_(r, path, t.len);
+        if (ls == LNV_FSW_WIN_LINK_YES_) list = false;
+        else if (ls == LNV_FSW_WIN_LINK_UNKNOWN_) link_unknown = true;
+    }
     if (w->test.on_list != NULL) w->test.on_list(w->test.on_list_user);
-    if (list) {
+    if (list && !link_unknown) {
         size_t alloc = 0u;
         WCHAR *full = lnv_fsw_win_full_path_(r, path, t.len, true, &alloc);
         if (full != NULL) {
@@ -550,21 +561,28 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
         r->todo[index].tries++;
         r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_RETRY_NS_;
         t = r->todo[index];
-        if (is_dir && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
-            const uint32_t slower = t.tries - LNV_FSW_WIN_MAX_TRIES_;
-            r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_SLOW_RETRY_NS_ * (1ll << slower);
-            if (slower == LNV_FSW_WIN_MAX_SLOWER_) r->todo[index].tries--;
-            t = r->todo[index];
-        }
-        if (!is_dir && t.tries > LNV_FSW_WIN_MAX_TRIES_) { /* it was there last time */
-            r->todo[index].tries = 1u;
-            t.tries = 1u;
-        }
-        if (!is_dir && t.tries == LNV_FSW_WIN_MAX_TRIES_) {
-            lnv_fsw_win_todo_drop_(r, index);
+        if (link_unknown && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
+            /* Cannot tell whether this reparse-point directory is a link after retries: report OVERFLOW instead of
+             * either following a link or silently skipping a real directory's contents. */
+            lnv_fsw_mark_overflow_locked_(w, r->id);
+            lnv_fsw_win_todo_clear_(r, r->todo_count);
         } else {
-            memmove(&r->todo[index], &r->todo[index + 1u], (size_t)(r->todo_count - index - 1u) * sizeof(t));
-            r->todo[r->todo_count - 1u] = t;
+            if (is_dir && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
+                const uint32_t slower = t.tries - LNV_FSW_WIN_MAX_TRIES_;
+                r->todo[index].retry_ns = lnv_time_now_ns() + LNV_FSW_WIN_SLOW_RETRY_NS_ * (1ll << slower);
+                if (slower == LNV_FSW_WIN_MAX_SLOWER_) r->todo[index].tries--;
+                t = r->todo[index];
+            }
+            if (!is_dir && t.tries > LNV_FSW_WIN_MAX_TRIES_) { /* it was there last time */
+                r->todo[index].tries = 1u;
+                t.tries = 1u;
+            }
+            if (!is_dir && t.tries == LNV_FSW_WIN_MAX_TRIES_) {
+                lnv_fsw_win_todo_drop_(r, index);
+            } else {
+                memmove(&r->todo[index], &r->todo[index + 1u], (size_t)(r->todo_count - index - 1u) * sizeof(t));
+                r->todo[r->todo_count - 1u] = t;
+            }
         }
     } else if (!is_dir || t.changed) {
         lnv_fsw_win_todo_drop_(r, index);
@@ -727,29 +745,30 @@ static void lnv_fsw_win_parse_locked_(LnvFswWinRoot_ *r, const uint8_t *buf, siz
     size_t at = 0u;
     for (;;) {
         DWORD next, action, name_bytes, attrs = 0u;
-        const WCHAR *name;
-        if (header > bytes - at) break;
+        /* Windows promises multiples of 4 only, also for the extended records with their 64-bit fields: copy. */
+        if (header > bytes - at || ((uintptr_t)(buf + at) % sizeof(DWORD)) != 0u) break;
         if (extended) {
-            const LnvFswWinExtInfo_ *info = (const LnvFswWinExtInfo_ *)(const void *)(buf + at);
-            next = info->NextEntryOffset;
-            action = info->Action;
-            name_bytes = info->FileNameLength;
-            attrs = info->FileAttributes;
-            name = info->FileName;
+            LnvFswWinExtInfo_ info;
+            memcpy(&info, buf + at, header);
+            next = info.NextEntryOffset;
+            action = info.Action;
+            name_bytes = info.FileNameLength;
+            attrs = info.FileAttributes;
         } else {
-            const FILE_NOTIFY_INFORMATION *info = (const FILE_NOTIFY_INFORMATION *)(const void *)(buf + at);
-            next = info->NextEntryOffset;
-            action = info->Action;
-            name_bytes = info->FileNameLength;
-            name = info->FileName;
+            FILE_NOTIFY_INFORMATION info;
+            memcpy(&info, buf + at, header);
+            next = info.NextEntryOffset;
+            action = info.Action;
+            name_bytes = info.FileNameLength;
         }
-        if (name_bytes > bytes - at - header) break;
-        lnv_fsw_win_action_locked_(r, action, name, name_bytes / sizeof(WCHAR), extended, attrs, now_ns);
+        if (name_bytes > bytes - at - header || (name_bytes & 1u) != 0u) break;
+        lnv_fsw_win_action_locked_(r, action, (const WCHAR *)(const void *)(buf + at + header),
+                                   name_bytes / sizeof(WCHAR), extended, attrs, now_ns);
         if (next == 0u) {
             lnv_fsw_win_flush_rename_locked_(r, now_ns);
             return;
         }
-        if (next > bytes - at) break;
+        if (next > bytes - at || (size_t)next < header + (size_t)name_bytes) break; /* it would overlap this one */
         at += next;
     }
     lnv_fsw_mark_overflow_locked_(r->w, r->id); /* cannot be read any further */
@@ -921,10 +940,13 @@ static void lnv_fsw_win_worker_(void *user)
         if (!ok) err = GetLastError();
         (void)lnv_atomic_fetch_add_u64(&w->worker_wake_count, 1u, LNV_ORDER_RELAXED);
         if (!ok && ov == NULL) {
-            /* Nothing there; or destroy() closed the port because it could not post to it. */
+            /* Nothing there, or a transient completion port wait error. */
             if (err == WAIT_TIMEOUT) {
                 if (quiet < LNV_FSW_WIN_QUIET_) quiet++;
             } else {
+                if (w->test.iocp_errors != NULL) {
+                    (void)lnv_atomic_fetch_add_u32(w->test.iocp_errors, 1u, LNV_ORDER_RELAXED);
+                }
                 lnv_sleep_ns(LNV_NS_PER_MS);
             }
             continue;
@@ -958,7 +980,13 @@ static void lnv_fsw_win_free_root_(LnvFsWatch *w, LnvFswWinRoot_ *r)
 
 static bool lnv_fsw_win_post_wake_(LnvFsWatch *w, const LnvFswWinState_ *st)
 {
-    return !w->test.fail_post && PostQueuedCompletionStatus(st->iocp, 0u, LNV_FSW_WIN_KEY_WAKE_, NULL) != FALSE;
+    uint32_t rem = lnv_atomic_load_u32(&w->test.fail_post, LNV_ORDER_RELAXED);
+    while (rem > 0u) {
+        if (lnv_atomic_cas_u32(&w->test.fail_post, &rem, rem - 1u, LNV_ORDER_RELAXED)) {
+            return false;
+        }
+    }
+    return PostQueuedCompletionStatus(st->iocp, 0u, LNV_FSW_WIN_KEY_WAKE_, NULL) != FALSE;
 }
 
 bool lnv_fsw_be_supported_(void)
@@ -994,23 +1022,20 @@ void lnv_fsw_be_destroy_(LnvFsWatch *w)
     if (st == NULL) return;
 
     if (st->thread_started) {
-        if (!lnv_fsw_win_post_wake_(w, st)) {
-            /* No memory for a message. A read that ends wakes the worker as well, and so does the end of the port. */
-            const LnvFswWinRoot_ *r;
-            bool in_flight = false;
-            lnv_mutex_lock(&w->mu);
-            for (r = st->roots; r != NULL; r = r->next) {
-                if (!r->io_in_flight) continue;
-                /* CancelIoEx fails if the read has ended: then its message waits in the port, and closing that would
-                 * lose it. The worker waits for the end of every read. */
-                in_flight = true;
-                (void)CancelIoEx(r->dir, NULL);
+        bool cancelled = false;
+        /* Never close st->iocp while the worker can still read it or pass it to
+         * GetQueuedCompletionStatus: cancel any in-flight reads and retry posting every 1 ms. */
+        while (!lnv_fsw_win_post_wake_(w, st)) {
+            if (!cancelled) {
+                const LnvFswWinRoot_ *r;
+                cancelled = true;
+                lnv_mutex_lock(&w->mu);
+                for (r = st->roots; r != NULL; r = r->next) {
+                    if (r->io_in_flight) (void)CancelIoEx(r->dir, NULL);
+                }
+                lnv_mutex_unlock(&w->mu);
             }
-            lnv_mutex_unlock(&w->mu);
-            if (!in_flight) {
-                CloseHandle(st->iocp);
-                st->iocp = NULL;
-            }
+            lnv_sleep_ns(LNV_NS_PER_MS);
         }
         lnv_thread_join(st->thread);
     }
