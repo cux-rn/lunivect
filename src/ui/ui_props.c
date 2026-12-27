@@ -28,7 +28,7 @@ static uint32_t lnv_uiprop_dirty_from_flags_(LnvPropFlags flags)
 }
 
 /* What has to be done again when this property is another one. */
-static uint32_t lnv_uiprop_marks_(LnvUi *ui, const LnvUiPropEntry_ *prop)
+static LNV_UI_NOINLINE_ uint32_t lnv_uiprop_marks_(LnvUi *ui, const LnvUiPropEntry_ *prop)
 {
     const LnvPropId id = prop->id;
     /* These change what is under the pointer, and nothing is laid out for them. */
@@ -704,7 +704,7 @@ void lnv_uiprop_mark_changed_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     lnv_ui_mark_node_dirty_(ui, n, lnv_uiprop_marks_(ui, prop));
 }
 
-static bool lnv_uiprop_notify_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, uint32_t done, LnvResult *out_refused)
+static LNV_UI_NOINLINE_ bool lnv_uiprop_notify_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, uint32_t done, LnvResult *out_refused)
 {
     LnvNode node_h = n->self_handle;
     LnvPropId prop_id = prop->id;

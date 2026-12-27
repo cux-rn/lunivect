@@ -13,6 +13,13 @@
 #include <stdint.h>
 #include <string.h>
 
+/* For the size: a function that is called from several places, and that takes no time worth counting. */
+#if defined(_MSC_VER)
+#define LNV_UI_NOINLINE_ __declspec(noinline)
+#else
+#define LNV_UI_NOINLINE_ __attribute__((noinline))
+#endif
+
 /* ==== Dirty Flags & Node Internal Flags ====================================================== */
 
 #define LNV_UI_DIRTY_STYLE 0x01u

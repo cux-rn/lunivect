@@ -18,13 +18,6 @@
 
 #define LNV_UI_LONG_PRESS_NS 500000000LL /* 500 ms (RFC-0011 §7.5) */
 
-/* For the size: these are small, and called from several places. */
-#if defined(_MSC_VER)
-#  define LNV_UIEV_NOINLINE_ __declspec(noinline)
-#else
-#  define LNV_UIEV_NOINLINE_ __attribute__((noinline))
-#endif
-
 typedef struct LnvUiSubEntry_ {
     LnvSubscription self_handle;
     LnvNode node;
@@ -912,7 +905,7 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
     }
 }
 
-LNV_UIEV_NOINLINE_ void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEventData *pe)
+LNV_UI_NOINLINE_ void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEventData *pe)
 {
     ui->last_pointer_pos = lnv_vec2(pe->x, pe->y);
     ui->last_pointer_viewport = viewport;
@@ -920,7 +913,7 @@ LNV_UIEV_NOINLINE_ void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, 
     ui->has_last_pointer_pos = ui->cursor_stale = true;
 }
 
-static LNV_UIEV_NOINLINE_ void lnv_uiev_pointer_left_(LnvUi *ui, LnvViewportId viewport)
+static LNV_UI_NOINLINE_ void lnv_uiev_pointer_left_(LnvUi *ui, LnvViewportId viewport)
 {
     if (ui->last_pointer_viewport == viewport) ui->pointer_inside = false;
 }

@@ -84,12 +84,6 @@ typedef struct LnvUiZoomArea_ {
 #define LNV_UIZOOM_PANS_ 2u
 #define LNV_UIZOOM_SPENT_ 3u    /* that is over, but the button is still down: nobody hears of it until it is up */
 
-#if defined(_MSC_VER)
-#define LNV_UIZOOM_NOINLINE_ __declspec(noinline)
-#else
-#define LNV_UIZOOM_NOINLINE_ __attribute__((noinline))
-#endif
-
 typedef struct LnvUiZoom_ {
     LnvUiZoomHead_ head;       /* first: LnvUi has a pointer to it */
     LnvUiZoomArea_ *areas;
@@ -132,7 +126,7 @@ static bool lnv_uizoom_differs_(const double *a, const double *b)
 }
 
 /* How far `local` is from the corner that positions are about: that of the view, inside of contentInsets. NaN: the middle. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_in_view_(const LnvUiAreaState_ *st, LnvVec2 local, double *out)
+static LNV_UI_NOINLINE_ void lnv_uizoom_in_view_(const LnvUiAreaState_ *st, LnvVec2 local, double *out)
 {
     const LnvRect in = lnv_uiarea_inner_(st);
     out[0] = isnan(local.x) ? (double)in.w * 0.5 : (double)local.x - (double)in.x;
@@ -149,14 +143,14 @@ static void lnv_uizoom_times_(const LnvUiZoomArea_ *z, const double *zoom, const
 }
 
 /* The position at the zoom io->zoom that leaves `at` (from lnv_uizoom_in_view_) where it is. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_keep_(const LnvUiAreaState_ *st, const double *at, LnvUiZoomPlace_ *io)
+static LNV_UI_NOINLINE_ void lnv_uizoom_keep_(const LnvUiAreaState_ *st, const double *at, LnvUiZoomPlace_ *io)
 {
     int a;
     for (a = 0; a < 2; ++a) io->pos[a] = (st->pos[a] + at[a]) / st->zoom->zoom[a] * io->zoom[a] - at[a];
 }
 
 /* The ScrollArea of `out` has the content at `p`. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_set_(const LnvUiZoomArea_ *z, const LnvUiZoomPlace_ *p, LnvUiAreaState_ *out)
+static LNV_UI_NOINLINE_ void lnv_uizoom_set_(const LnvUiZoomArea_ *z, const LnvUiZoomPlace_ *p, LnvUiAreaState_ *out)
 {
     int a;
     for (a = 0; a < 2; ++a) {
@@ -167,7 +161,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_set_(const LnvUiZoomArea_ *z, const 
 }
 
 /* The position `io->pos` at the zoom `io->zoom`, limited to the ends that have to stay out of view. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_limit_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st, LnvUiZoomPlace_ *io)
+static LNV_UI_NOINLINE_ void lnv_uizoom_limit_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st, LnvUiZoomPlace_ *io)
 {
     LnvUiAreaState_ then = *st;
     LnvUiAreaSpan_ s;
@@ -177,7 +171,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_limit_(const LnvUi *ui, const LnvUiN
 }
 
 /* Where `part` (x, y, width, height) is shown as large as there is room for. `io`: where the content is now. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_fit_(const LnvUiAreaState_ *st, const double *part, LnvUiZoomPlace_ *io)
+static LNV_UI_NOINLINE_ void lnv_uizoom_fit_(const LnvUiAreaState_ *st, const double *part, LnvUiZoomPlace_ *io)
 {
     const LnvUiZoomArea_ *z = st->zoom;
     const LnvRect in = lnv_uiarea_inner_(st);
@@ -206,7 +200,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_fit_(const LnvUiAreaState_ *st, cons
 }
 
 /* From `io` on, so that `x`, `y` is in the middle, with this zoom; what is NaN stays. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_center_(const LnvUiAreaState_ *st, const double *to, LnvUiZoomPlace_ *io)
+static LNV_UI_NOINLINE_ void lnv_uizoom_center_(const LnvUiAreaState_ *st, const double *to, LnvUiZoomPlace_ *io)
 {
     double half[2];
     int a;
@@ -219,7 +213,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_center_(const LnvUiAreaState_ *st, c
 
 /* Where a command leads to, `kind` LNV_UIZOOM_TO_ or _SHOW_. How much room there is depends on the bars, and these on how large the
  * content is: so once more with those that there are at that zoom. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_goal_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st, uint8_t kind, const double *what,
+static LNV_UI_NOINLINE_ void lnv_uizoom_goal_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiAreaState_ *st, uint8_t kind, const double *what,
                                                   LnvUiZoomPlace_ *io)
 {
     const LnvUiZoomPlace_ from = *io;
@@ -251,7 +245,7 @@ static LnvUiZoomPlace_ lnv_uizoom_now_(const LnvUiAreaState_ *st)
 /* ==== Changing it ============================================================================ */
 
 /* How far from its position the content is drawn: now, or when it rests at `pos`, on whole pixels. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_shift_(const LnvUiAreaState_ *st, const double *pos, double *out)
+static LNV_UI_NOINLINE_ void lnv_uizoom_shift_(const LnvUiAreaState_ *st, const double *pos, double *out)
 {
     const double inset[2] = {(double)st->insets.left, (double)st->insets.top};
     int a;
@@ -267,7 +261,7 @@ static void lnv_uizoom_mode_(LnvUiAreaState_ *st, uint8_t mode)
 }
 
 /* Runs handlers. False: the node is gone. */
-static LNV_UIZOOM_NOINLINE_ bool lnv_uizoom_tell_(LnvUi *ui, LnvNode node)
+static LNV_UI_NOINLINE_ bool lnv_uizoom_tell_(LnvUi *ui, LnvNode node)
 {
     LnvUiAreaState_ *st = lnv_uizoom_state_(ui, lnv_ui_get_node_(ui, node));
     LnvUiZoomArea_ *z;
@@ -284,7 +278,7 @@ static LNV_UIZOOM_NOINLINE_ bool lnv_uizoom_tell_(LnvUi *ui, LnvNode node)
 }
 
 /* The button holds what is under it now. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_grab_(const LnvUi *ui, const LnvUiAreaState_ *st)
+static LNV_UI_NOINLINE_ void lnv_uizoom_grab_(const LnvUi *ui, const LnvUiAreaState_ *st)
 {
     LnvUiZoom_ *m = lnv_uizoom_get_(ui);
     double at[2];
@@ -297,7 +291,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_grab_(const LnvUi *ui, const LnvUiAr
 }
 
 /* The content is there from now on. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState_ *st, LnvUiZoomPlace_ to)
+static LNV_UI_NOINLINE_ void lnv_uizoom_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiAreaState_ *st, LnvUiZoomPlace_ to)
 {
     LnvUiZoomArea_ *z = st->zoom;
     const LnvUiZoom_ *m = lnv_uizoom_get_(ui);
@@ -312,7 +306,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_put_(LnvUi *ui, const LnvUiNode_ *n,
 }
 
 /* What moves the content is over, and may have been the last that did. Runs an observer of the semantics later, but no handlers. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_rests_(LnvUi *ui, LnvNode node)
+static LNV_UI_NOINLINE_ void lnv_uizoom_rests_(LnvUi *ui, LnvNode node)
 {
     const LnvUiZoom_ *m = lnv_uizoom_get_(ui);
     LnvUiAreaState_ *st = lnv_uizoom_state_(ui, lnv_ui_get_node_(ui, node));
@@ -332,14 +326,14 @@ static void lnv_uizoom_stop_(LnvUi *ui, LnvNode node)
 }
 
 /* What scrolls the content by itself stops. What a finger has pulled over an end comes back, though. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_stop_scrolling_(LnvUi *ui, LnvNode node)
+static LNV_UI_NOINLINE_ void lnv_uizoom_stop_scrolling_(LnvUi *ui, LnvNode node)
 {
     lnv_uiscroll_let_go_(ui, node, lnv_vec2(0.0f, 0.0f));
     if (!lnv_uiscroll_glides_(ui, node)) lnv_uiscroll_stop_(ui, node);
 }
 
 /* A motion begins at where the content is, drawn with `shift`. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_spring_(LnvUiAreaState_ *st, const LnvUiZoomPlace_ *to, const double *shift)
+static LNV_UI_NOINLINE_ void lnv_uizoom_spring_(LnvUiAreaState_ *st, const LnvUiZoomPlace_ *to, const double *shift)
 {
     LnvUiZoomArea_ *z = st->zoom;
     const double was = z->mode == LNV_UIZOOM_SPRING_ ? z->apart * z->speed : 0.0; /* how fast the zoom went, ln / s */
@@ -360,7 +354,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_spring_(LnvUiAreaState_ *st, const L
 }
 
 /* The fingers have gone: what is between the pixels goes to its place. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_let_fingers_go_(LnvUiAreaState_ *st)
+static LNV_UI_NOINLINE_ void lnv_uizoom_let_fingers_go_(LnvUiAreaState_ *st)
 {
     const LnvUiZoomPlace_ p = lnv_uizoom_now_(st);
     double shift[2];
@@ -369,7 +363,7 @@ static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_let_fingers_go_(LnvUiAreaState_ *st)
 }
 
 /* Do two fingers zoom something in `node`, as ui_touch.c sees it? */
-static LNV_UIZOOM_NOINLINE_ bool lnv_uizoom_has_fingers_(const LnvUi *ui, LnvNode node)
+static LNV_UI_NOINLINE_ bool lnv_uizoom_has_fingers_(const LnvUi *ui, LnvNode node)
 {
     int i;
     for (i = 0; i < 2; ++i) {
@@ -388,7 +382,7 @@ static bool lnv_uizoom_is_smooth_(const LnvUi *ui, const LnvUiNode_ *n)
 }
 
 /* Go there. Runs handlers: the node may be gone afterwards. */
-static LNV_UIZOOM_NOINLINE_ void lnv_uizoom_go_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st, LnvUiZoomPlace_ to, bool animate)
+static LNV_UI_NOINLINE_ void lnv_uizoom_go_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st, LnvUiZoomPlace_ to, bool animate)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiZoomArea_ *z = st->zoom;
@@ -801,7 +795,7 @@ static bool lnv_uizoom_pinches_(const LnvUi *ui, const LnvUiNode_ *n)
 
 /* Does a notch of the wheel scroll something between `from` and `node`, be it at its end now? Nobody who scrolls a list to its end wants
  * the next notch to zoom what is around it. */
-static LNV_UIZOOM_NOINLINE_ bool lnv_uizoom_scrolls_inside_(const LnvUi *ui, LnvNode from, LnvNode node)
+static LNV_UI_NOINLINE_ bool lnv_uizoom_scrolls_inside_(const LnvUi *ui, LnvNode from, LnvNode node)
 {
     const LnvUiNode_ *n;
     for (; from.id != node.id && (n = lnv_ui_get_node_(ui, from)) != NULL; from = n->parent) {
@@ -962,12 +956,12 @@ static LnvResult lnv_uizoom_make_(LnvUi *ui, LnvNode node, LnvUiAreaState_ *st, 
     return LNV_OK;
 }
 
-static LNV_UIZOOM_NOINLINE_ bool lnv_uizoom_is_zoom_(double v)
+static LNV_UI_NOINLINE_ bool lnv_uizoom_is_zoom_(double v)
 {
     return v >= 1e-30 && v <= LNV_UIAREA_MOST_;
 }
 
-static LNV_UIZOOM_NOINLINE_ bool lnv_uizoom_is_place_(double v) { return isnan(v) || fabs(v) <= LNV_UIAREA_MOST_; }
+static LNV_UI_NOINLINE_ bool lnv_uizoom_is_place_(double v) { return isnan(v) || fabs(v) <= LNV_UIAREA_MOST_; }
 
 /* `c`: the defaults, for what an older caller does not know of. */
 static LnvResult lnv_uizoom_read_(const LnvUi *ui, const LnvZoomContent *content, LnvZoomContent *c)
