@@ -1191,9 +1191,11 @@ static void test_particles_extremes(void)
         LNV_CHECK_EQ_INT(lnv_particle_homes_from_path(&line, LNV_FILL_NONZERO, 0.0f, lnv_color8(1u, 2u, 3u, 255u), out, 100u, &n), LNV_ERR_LIMIT_EXCEEDED);
         LNV_CHECK_EQ_U64(n, 0u);
         memset(px, 0, sizeof(px));
-        LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(-1e30f, 0.0f, 1e38f, 1e38f), 1.0f, out, 100u, &n));
+        LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(-1e7f, 0.0f, 1e7f, 1e7f), 1.0f, out, 100u, &n));
         LNV_CHECK_EQ_U64(n, 0u);
-        LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(0.0f, 0.0f, 0.001f, 1e9f), 1.0f, out, 100u, &n));
+        LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(0.0f, 0.0f, 0.001f, 1e7f), 1.0f, out, 100u, &n));
+        LNV_CHECK_EQ_INT(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(0.0f, 0.0f, 2e7f, 8.0f), 1.0f, out, 100u, &n), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(3e38f, 0.0f, 8.0f, 8.0f), 1.0f, out, 100u, &n), LNV_ERR_LIMIT_EXCEEDED);
         px[(3u * 8u + 5u) * 4u + 3u] = 255u;
         LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(0.0f, 0.0f, 80.0f, 80.0f), 0.25f, out, 100u, &n));
         LNV_CHECK(n > 40u && n <= 100u);

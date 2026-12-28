@@ -354,7 +354,7 @@ LNV_API LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillR
  * Sample grid-aligned particle homes from non-premultiplied RGBA8 pixels whose alpha >= 128, laid over `dst`.
  * Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, or if there were more than 16,777,216 to look at.
  * A row that the wider grid would miss is treated as in lnv_particle_homes_from_path.
- * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT (also for a `dst` that is more than 10 million DIP away or wide).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_LIMIT_EXCEEDED (`dst` is more than 10 million DIP away or wide).
  * @ownership Borrows `rgba` and writes into caller-owned `out`.
  * @thread any-thread
  * @stability experimental

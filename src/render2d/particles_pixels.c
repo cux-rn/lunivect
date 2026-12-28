@@ -15,11 +15,11 @@ LnvResult lnv_particle_homes_from_pixels(const uint8_t *rgba, uint32_t width, ui
     double s, before;
     if (out_count != NULL) *out_count = 0u;
     if (rgba == NULL || out_count == NULL || (max > 0u && out == NULL) || !isfinite(dst.x) || !isfinite(dst.y) || !isfinite(dst.w) ||
-        !isfinite(dst.h) || dst.w < 0.0f || dst.h < 0.0f || !isfinite(spacing) || spacing < 0.0f || fabsf(dst.x) > 1.0e7f ||
-        fabsf(dst.y) > 1.0e7f || dst.w > 1.0e7f || dst.h > 1.0e7f ||
+        !isfinite(dst.h) || dst.w < 0.0f || dst.h < 0.0f || !isfinite(spacing) || spacing < 0.0f ||
         lnv_mul_overflow_size((size_t)width, 4u, &row_bytes) || (stride != 0u && stride < row_bytes)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    if (fabsf(dst.x) > 1.0e7f || fabsf(dst.y) > 1.0e7f || dst.w > 1.0e7f || dst.h > 1.0e7f) return LNV_ERR_LIMIT_EXCEEDED;
     if (stride != 0u) row_bytes = stride;
     if (width == 0u || height == 0u || dst.w == 0.0f || dst.h == 0.0f || max == 0u) return LNV_OK;
     s = fmax(fmax(spacing, 0.25), fmax(dst.w, dst.h) / LNV_R2D_SCAN_MAX_LINES_);
