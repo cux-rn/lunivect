@@ -16,7 +16,15 @@
 #  define WUFFS_CONFIG__MODULE__BASE__INTERFACES
 #  define WUFFS_CONFIG__MODULE__VP8
 #  define WUFFS_CONFIG__MODULE__WEBP
+/* What is static and in BASE__CORE is declared and never defined here. GCC says so at the end, also for system headers. */
+#  if defined(__GNUC__) && !defined(__clang__)
+#    pragma GCC diagnostic push
+#    pragma GCC diagnostic ignored "-Wunused-function"
+#  endif
 #  include <wuffs-v0.4.c>
+#  if defined(__GNUC__) && !defined(__clang__)
+#    pragma GCC diagnostic pop
+#  endif
 #endif
 
 static uint16_t lnv_webp_le16_(const uint8_t *p)
