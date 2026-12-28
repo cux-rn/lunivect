@@ -19,10 +19,16 @@ int main(int argc, char **argv)
 #if defined(LNV_TEST_USE_ALL_PARTS)
     {
         const LnvImageCodec *codecs[2];
+        LnvImageAnimation *anim = NULL;
+        LnvImageAnimationDesc ad = lnv_image_animation_desc_default();
         codecs[0] = lnv_image_codec_gif();
         codecs[1] = lnv_image_codec_webp();
         dd.codecs = codecs;
         dd.codec_count = 2u;
+        ad.codecs = codecs;
+        ad.codec_count = 2u;
+        r += (int)lnv_image_animation_create(NULL, NULL, 0u, &ad, &anim);
+        lnv_image_animation_destroy(anim);
     }
 #endif
     r += (int)lnv_image_decode(NULL, NULL, 0u, &dd, &img);

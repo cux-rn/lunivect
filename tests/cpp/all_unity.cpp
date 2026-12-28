@@ -75,6 +75,7 @@
 #endif
 #if defined(LNV_UNITY_IMAGE)
 #  include "../../src/image/image.c"
+#  include "../../src/image/image_anim.c"
 #  include "../../src/image/codec_gif.c"
 #  include "../../src/image/codec_webp.c"
 #  include "../../src/image/image_provider.c"

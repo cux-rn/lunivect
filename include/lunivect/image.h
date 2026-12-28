@@ -138,6 +138,85 @@ LNV_API void lnv_image_free(LnvImage *image);
  */
 LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);
 
+/* ---- Animated image decoding (RFC-0049 §3, experimental) ------------------------------------ */
+
+typedef struct LnvImageAnimation LnvImageAnimation;
+
+#define LNV_IMAGE_ANIMATION_DEFAULT_MAX_DIMENSION 4096u
+#define LNV_IMAGE_ANIMATION_DEFAULT_MAX_PIXELS (4096ull * 4096ull)
+
+typedef struct LnvImageAnimationDesc {
+    uint32_t size;                    /* = sizeof(LnvImageAnimationDesc) */
+    LnvImageAlpha alpha;              /* of the frames */
+    LnvImageLimits limits;            /* 0: 4096 x 4096 */
+    const LnvImageCodec *const *codecs; /* optional extra codecs (up to 8); borrowed */
+    uint32_t codec_count;
+} LnvImageAnimationDesc;
+
+LNV_INLINE LnvImageAnimationDesc lnv_image_animation_desc_default(void)
+{
+    LnvImageAnimationDesc d;
+    d.size = (uint32_t)sizeof(LnvImageAnimationDesc);
+    d.alpha = LNV_IMAGE_ALPHA_STRAIGHT;
+    d.limits.max_width = 0u;
+    d.limits.max_height = 0u;
+    d.limits.max_pixels = 0u;
+    d.codecs = NULL;
+    d.codec_count = 0u;
+    return d;
+}
+
+typedef struct LnvImageAnimationInfo {
+    LnvImageFormat format;
+    uint32_t width, height;
+    uint32_t frame_count;             /* 0: not known before the end (GIF) */
+    uint32_t loop_count;              /* how often it is shown; 0: for ever */
+    bool has_alpha;
+} LnvImageAnimationInfo;
+
+typedef struct LnvImageFrame {
+    const uint8_t *pixels;            /* RGBA8, the whole picture; until the next call */
+    uint32_t stride;
+    uint32_t index;                   /* from 0 */
+    int64_t duration_ns;              /* how long it is shown */
+    uint32_t dirty_x, dirty_y, dirty_width, dirty_height; /* what differs from the frame before */
+} LnvImageFrame;
+
+/**
+ * Open an image in memory for frame-by-frame composited decoding (APNG, GIF, animated WebP, or a
+ * single-frame still image). `data` must stay alive until `lnv_image_animation_destroy`.
+ * Fails if the header is invalid, dimensions exceed limits, a required codec was not passed, or
+ * frame 0 is corrupt.
+ * @thread any-thread (one thread per animation instance at a time)
+ * @ownership Borrows `ctx` and `data`; caller owns `*out_animation` (destroy with `lnv_image_animation_destroy`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA,
+ *         LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size,
+                                             const LnvImageAnimationDesc *desc,
+                                             LnvImageAnimation **out_animation);
+
+/** Destroy an animation and release its buffers. Accepts NULL. @thread any-thread (exclusive) @ownership Consumes `animation`. @return None. @stability experimental */
+LNV_API void lnv_image_animation_destroy(LnvImageAnimation *animation);
+
+/** Query format, dimensions, frame count (0 when unknown as in GIF), loop count, and alpha. @thread any-thread (exclusive) @ownership Borrows `animation`; writes `*out_info`. @return LNV_OK or LNV_ERR_INVALID_ARGUMENT. @stability experimental */
+LNV_API LnvResult lnv_image_animation_info(const LnvImageAnimation *animation, LnvImageAnimationInfo *out_info);
+
+/**
+ * Decode and composite the next frame. Returns `LNV_ERR_NOT_FOUND` after the last frame (call
+ * `lnv_image_animation_rewind` to start again). If a frame after frame 0 is corrupt, returns
+ * `LNV_ERR_INVALID_DATA` and ends playback (rewind still works).
+ * @thread any-thread (exclusive)
+ * @ownership Borrows `animation`; `out_frame->pixels` stays valid until the next `next`, `rewind`, or `destroy`.
+ * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_animation_next(LnvImageAnimation *animation, LnvImageFrame *out_frame);
+
+/** Reset playback to before frame 0 (also recovers after an end-of-stream, corrupt frame, or OOM on restore-previous). @thread any-thread (exclusive) @ownership Mutates `animation`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_INVALID_DATA. @stability experimental */
+LNV_API LnvResult lnv_image_animation_rewind(LnvImageAnimation *animation);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_IMAGE_H */

@@ -47,6 +47,7 @@ UI_PARTS["EffectText"] = r"\b_?lnv_ui_register_widget_effect_text\b"
 IMAGE_PARTS = {
     "GIF codec": r"\b_?lnv_image_codec_gif\b",
     "WebP codec": r"\b_?lnv_image_codec_webp\b",
+    "animation": r"\b_?lnv_image_animation_create\b",
 }
 ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 

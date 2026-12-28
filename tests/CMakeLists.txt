@@ -659,7 +659,8 @@ endif()
 # ---- Image (T1-IMG-01) ----------------------------------------------------------------------
 # Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
 if(TARGET Lunivect::Image)
-    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_codecs.c image/test_image_provider.c unit/lnv_test_runner.c)
+    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_codecs.c image/test_image_anim.c
+                   image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
     if(WIN32)
@@ -673,6 +674,9 @@ if(TARGET Lunivect::Image)
         ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
     add_test(NAME image.codecs COMMAND lnv_image_tests image_codecs.)
     set_tests_properties(image.codecs PROPERTIES TIMEOUT 120 LABELS "unit"
+        ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    add_test(NAME image.anim COMMAND lnv_image_tests image_anim.)
+    set_tests_properties(image.anim PROPERTIES TIMEOUT 120 LABELS "unit"
         ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
     add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
     set_tests_properties(image.provider PROPERTIES TIMEOUT 120 LABELS "unit")
@@ -1671,9 +1675,12 @@ set(LNV_FUZZ_LIB_json_write Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 set(LNV_FUZZ_LIB_drop_uri_list Lunivect::Core)   # T5-REF-01 (RFC-0040)
 if(TARGET Lunivect::Image)
-    list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
+    list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg image_gif image_webp image_apng)   # T1-IMG-01, T6-FX-11
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)
     set(LNV_FUZZ_LIB_image_jpeg Lunivect::Image)
+    set(LNV_FUZZ_LIB_image_gif Lunivect::Image)
+    set(LNV_FUZZ_LIB_image_webp Lunivect::Image)
+    set(LNV_FUZZ_LIB_image_apng Lunivect::Image)
 endif()
 if(TARGET Lunivect::Platform)
     list(APPEND LNV_FUZZ_TARGETS clipboard_bmp locale_tag single_instance_ipc fs_watch_queue user_dirs collate)  # T5-PLAT-01 / RFC-0032 / RFC-0035 / RFC-0039 / RFC-0042
