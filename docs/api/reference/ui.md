@@ -2593,6 +2593,33 @@ Whether lnv_ui_set_reduced_transparency has turned that on.
 @thread owner-thread
 @stability experimental
 
+#### `lnv_ui_set_window_ground`
+
+```c
+LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);
+```
+
+Tell the UI that its window has a ground of its own, like a material of the system (RFC-0054 §4). Then the background that the
+theme gives to the root is not drawn; one that the application has set on the root itself is. Only the main viewport:
+a floating window of the dock is an ordinary window. lnv_app does this by itself for LnvWindowDesc::material.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or
+        LNV_ERR_WRONG_THREAD.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_window_ground`
+
+```c
+LNV_API bool lnv_ui_window_ground(const LnvUi *ui);
+```
+
+Whether lnv_ui_set_window_ground has turned that on.
+@return The state; false for NULL.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
 ### Events, Hit-Testing, Capture, Focus, Gestures & Commands (RFC-0011 §2, §6.2, §7)
 
 #### `lnv_ui_push_event`

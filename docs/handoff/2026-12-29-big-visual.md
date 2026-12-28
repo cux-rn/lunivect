@@ -41,3 +41,13 @@
 | 一组 20 块，散在整个窗口 | 0.70 | 0.61 | 0.21 |
 
 纯软件绘制（WARP）时，一条工具条多 4.9 毫秒，20 块多 27 毫秒。没有集成显卡可量。
+
+## 3. 窗口材质（RFC-0054 §4），Windows
+
+`LnvWindowDesc.material`、`lnv_window_set_material`、`lnv_window_material`、`lnv_platform_window_set_material`、`LnvPlatformCapsEx.window_materials`、`lnv_ui_set_window_ground`。指南在 `03` 的 §3.19。和草稿不同的地方写在 RFC-0054 §4 末尾。
+
+- 系统调用在 `src/platform/window_material_win32.c`，走一张函数表，测试换成自己的；深浅、高对比度和被拒绝时怎么办在 `src/app/window_material.c`。
+- 跑过的：`material.window`、`material.win32`、`material.theme`、`ui.glass.window_ground`，故意改坏 7 处都能发现；都不开窗口。
+- **没有跑过的**：`conformance.app.material`（隐藏的真窗口）；`backend_sdl3.c` 里换边框样式（`lnv_sdl_win32_give_frame_`）和系统切换深浅后改回来的两段，只编译过；拖动大小时的闪烁没有量。
+- **没有人看过样子**。`examples/material-demo` 的界面离屏画出来检查过（用透明的底代替材质），程序本身没有启动过。要看的东西写在每个窗口里。
+- 两个新文件 2.4 KB，超过 RFC 的 1.5 KB。

@@ -138,6 +138,13 @@ if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
     lnv_apply_defaults(drag-out-demo)
 endif()
 
+# material-demo: the materials that the system draws under a window (RFC-0054). For looking at; not a test.
+if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
+    add_executable(material-demo material-demo/main.c)
+    target_link_libraries(material-demo PRIVATE Lunivect::App)
+    lnv_apply_defaults(material-demo)
+endif()
+
 # layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
 if(TARGET Lunivect::Layout)
     add_executable(layout-demo layout-demo/main.c)

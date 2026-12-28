@@ -69,11 +69,19 @@ typedef uint32_t LnvWindowMaterial;
 #define LNV_WINDOW_MATERIAL_TABBED    2u   /* one with tabs in its title bar: Mica Alt */
 #define LNV_WINDOW_MATERIAL_TRANSIENT 3u   /* a panel that comes and goes: Acrylic */
 
-LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowMaterial material);
+LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowMaterial material, bool dark);
+
+/* lnv_app */
+LNV_API LnvResult lnv_window_set_material(LnvWindow *window, LnvWindowMaterial material);
+LNV_API LnvWindowMaterial lnv_window_material(const LnvWindow *window);
+
+/* The background that the theme gives to the root is not drawn: the window has a ground of its own. */
+LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);
+LNV_API bool lnv_ui_window_ground(const LnvUi *ui);
 ```
 
 - `LnvPlatformCapsEx` 末尾加 `uint32_t window_materials`：能用的几种，按位（`1u << LNV_WINDOW_MATERIAL_…`）。
-- `LnvAppWindowDesc` 末尾加 `LnvWindowMaterial material`。`lnv_app` 看能力位：能用就建透明的窗口、设材质、不画主题的窗口底色；不能用就是普通窗口，**不算错误**。应用在半透明的面板上画自己的颜色就行。
+- `LnvWindowDesc` 末尾加 `LnvWindowMaterial material`。`lnv_app` 看能力位：能用就建透明的窗口、设材质、不画主题的窗口底色；不能用就是普通窗口，**不算错误**。应用在半透明的面板上画自己的颜色就行。
 - 用原来的 `MICA`、`ACRYLIC` 命名的草稿不用了：同一个名字在别的系统上没有意义。
 
 | 系统 | 怎么做 | 这一批 |
@@ -90,6 +98,15 @@ LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPla
 4. 自己画标题栏（`custom chrome`）的窗口也行；圆角和阴影仍然由系统画。
 5. 拖动大小时不能闪黑、不能露出桌面：用 `tests/manual/win32_drag_resize.cpp` 量。
 
+**定案时不同的地方**（2026-12-29）
+
+- `lnv_platform_window_set_material` 多一个参数 `dark`。材质和标题栏的深浅是一回事，平台层不知道应用用的是深色还是浅色主题；跟着系统会在“系统浅色、应用深色”时让白字压在浅色材质上。系统切换深浅时，平台层会把它改回应用说的那一种。
+- 加了 `lnv_window_set_material`（`lnv_app` 每次换主题都会重设材质，应用绕过它去换会被改回来）和 `lnv_window_material`（自己写 `callbacks.frame` 的应用要知道该不该用透明清屏）。
+- 加了 `lnv_ui_set_window_ground`：底色是主题给根控件的，不画它要在界面里做。只管主题给的；应用自己写在根控件上的照画。
+- 窗口描述的名字是 `LnvWindowDesc`，草稿写错了。
+- 自己画标题栏的窗口只把边框往里扩 1 个像素（底边），不是整个窗口：整个窗口扩进去时，系统会把它自己的三个按钮画在应用的按钮下面，隔着透明的地方看得见。材质本来就铺满整个窗口（`DWM_SYSTEMBACKDROP_TYPE` 的说明，<https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type>），Windows 终端也是这样做的（`NonClientIslandWindow::_UpdateFrameMargins`）。
+- 自己画标题栏的透明窗口原来是没有边框的 `WS_POPUP`，没有阴影和圆角。第一次设材质时换成普通窗口的样式，以后不换回去。
+
 ## 5. 体积和速度
 
 | 量什么 | 目标 |
@@ -99,7 +116,7 @@ LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPla
 | 窗口材质 | 1.5 KB 以内 |
 | `legible` 在一块 400 × 60 的工具栏上 | 0.01 毫秒以内（RTX 4070 Laptop） |
 
-`GlassView` 做完以后（MSVC x64，Release）：目标文件里 10.0 KB 代码，加上表和异常信息一共 11.8 KB，是目标的两倍多。多出来的是分组（两边都要问同一套“画在原处吗”）和光的转动。`legible` 单独没有量；整条 800 × 72 的工具条，连模糊、`legible` 和玻璃一共 0.028 毫秒（`bench-ui-glass`，D3D11）。
+`GlassView` 做完以后（MSVC x64，Release）：目标文件里 10.0 KB 代码，加上表和异常信息一共 11.8 KB，是目标的两倍多。多出来的是分组（两边都要问同一套“画在原处吗”）和光的转动。窗口材质的两个新文件一共 2.4 KB（代码和常量 1.6 KB，其余是异常信息），比目标多，多在错误文字和给测试换掉系统调用的那一层。`legible` 单独没有量；整条 800 × 72 的工具条，连模糊、`legible` 和玻璃一共 0.028 毫秒（`bench-ui-glass`，D3D11）。
 
 ## 6. 测试
 

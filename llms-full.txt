@@ -10,7 +10,7 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (35 functions, 17 types)
+  - [Module app](#module-app) (37 functions, 17 types)
   - [Module audio](#module-audio) (46 functions, 37 types)
   - [Module core](#module-core) (377 functions, 177 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
@@ -20,12 +20,12 @@
   - [Module inspect](#module-inspect) (1 functions, 2 types)
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
-  - [Module platform](#module-platform) (124 functions, 65 types)
+  - [Module platform](#module-platform) (125 functions, 66 types)
   - [Module render2d](#module-render2d) (101 functions, 56 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (378 functions, 178 types)
+  - [Module ui](#module-ui) (380 functions, 178 types)
 
 ## Error Codes
 
@@ -1027,6 +1027,8 @@ LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);;
 LNV_API void *lnv_window_user(const LnvWindow *window);;
 LNV_API void lnv_window_request_frame(LnvWindow *window);;
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);;
+LNV_API LnvResult lnv_window_set_material(LnvWindow *window, LnvWindowMaterial material);;
+LNV_API LnvWindowMaterial lnv_window_material(const LnvWindow *window);;
 LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps);;
 LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode *out_mode, float *out_fps);;
 LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback callback, void *user);;
@@ -1861,7 +1863,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`
 
-Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
+Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvWindowMaterial`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
 
 ```c
 LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);;
@@ -1932,6 +1934,7 @@ LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool 
 LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);;
 LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform, LnvPlatformWindow *window, bool enabled);;
 LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform, LnvPlatformWindow *window, float opacity);;
+LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowMaterial material, bool dark);;
 LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);;
 LNV_API LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window, float local_x_dip, float local_y_dip, int32_t *out_desktop_x, int32_t *out_desktop_y);;
 LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window, int32_t desktop_x, int32_t desktop_y, float *out_local_x_dip, float *out_local_y_dip);;
@@ -2315,6 +2318,8 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);;
 LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);;
 LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);;
 LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);;
+LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);;
+LNV_API bool lnv_ui_window_ground(const LnvUi *ui);;
 LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);;
 LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags, LnvUiHandlerFn fn, void *user, LnvSubscription *out_sub);;
 LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);;

@@ -238,6 +238,16 @@ LNV_API void lnv_platform_destroy(LnvPlatform *platform);
 LNV_API void lnv_platform_caps(const LnvPlatform *platform, LnvPlatformCaps *out_caps);
 
 /**
+ * What the ground of a window is made of, named after what the window is for: the system decides how it looks (RFC-0054 §4).
+ * @stability experimental
+ */
+typedef uint32_t LnvWindowMaterial;
+#define LNV_WINDOW_MATERIAL_NONE      0u   /* what the application draws, and nothing under it */
+#define LNV_WINDOW_MATERIAL_MAIN      1u   /* a main window (Windows 11: Mica) */
+#define LNV_WINDOW_MATERIAL_TABBED    2u   /* a window with tabs in its title bar (Windows 11: Mica Alt) */
+#define LNV_WINDOW_MATERIAL_TRANSIENT 3u   /* a panel that comes and goes (Windows 11: Acrylic) */
+
+/**
  * Extended desktop platform capabilities (RFC-0026 §2.1).
  * @stability experimental
  */
@@ -267,6 +277,8 @@ typedef struct LnvPlatformCapsEx {
     /* Tail additions (RFC-0003 Rev 2; @stability experimental). */
     bool window_background;           /* lnv_platform_window_set_background and the descriptor field work */
     bool resize_ahead;                /* lnv_platform_set_resize_ahead supported */
+    /* Tail addition (RFC-0054 §4; @stability experimental). */
+    uint32_t window_materials;        /* bit (1u << LNV_WINDOW_MATERIAL_...) of each that this system has; 0: none */
 } LnvPlatformCapsEx;
 
 /**
@@ -298,6 +310,7 @@ LNV_INLINE LnvPlatformCapsEx lnv_platform_caps_ex_default(void)
     c.window_no_activate = false;
     c.window_background = false;
     c.resize_ahead = false;
+    c.window_materials = 0u;
     return c;
 }
 
@@ -851,6 +864,31 @@ LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform,
 LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
                                                   LnvPlatformWindow *window,
                                                   float opacity);
+
+/**
+ * Let the system draw the ground of `window` (RFC-0054 §4): it shows wherever the application draws nothing or something half
+ * transparent, and under the title bar. The window must have been created with LNV_PLATFORM_WINDOW_TRANSPARENT, and its swapchain
+ * with LNV_GPU_ALPHA_PREMULTIPLIED. One material can take the place of another at any time; with LNV_WINDOW_MATERIAL_NONE the
+ * window is what it was, so an application that wants an opaque ground must draw one.
+ *
+ * `dark` is whether the application draws light text on it: the material and the title bar of the system follow it and no longer the
+ * setting of the system. The system shows a plain colour instead of the material by itself, for instance when the user has turned
+ * transparency off, on battery, or while another window is active.
+ *
+ * A window with LNV_PLATFORM_WINDOW_CUSTOM_CHROME gets the shadow and the round corners of an ordinary window with its first
+ * material and keeps them. lnv_app does all this for LnvWindowDesc::material.
+ * @thread owner thread
+ * @ownership Borrows `platform` and `window`.
+ * @return LNV_OK; LNV_ERR_INVALID_ARGUMENT (also an unknown material); LNV_ERR_UNSUPPORTED: this system does not have it (see
+ *         LnvPlatformCapsEx::window_materials); LNV_ERR_PRECONDITION: the window is not transparent; LNV_ERR_IO: the system has
+ *         refused; LNV_ERR_WRONG_THREAD. After an error the window has the material that it had. LNV_WINDOW_MATERIAL_NONE for a
+ *         window without one is LNV_OK everywhere and does nothing.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform,
+                                                   LnvPlatformWindow *window,
+                                                   LnvWindowMaterial material,
+                                                   bool dark);
 
 /**
  * Return the current display ID containing `window`'s center (matches LnvDisplayInfoEx::id; RFC-0026 §2.1).

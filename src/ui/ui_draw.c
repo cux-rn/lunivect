@@ -235,7 +235,12 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         if (pbg != NULL && !has_ground && lnv_uiprop_is_applicable_(ui, n, pbg)) {
             LnvValue bv;
             LnvPaint paint;
-            (void)lnv_uiprop_eval_(ui, n, pbg, &bv);
+            if (ui->window_ground && (n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u &&
+                lnv_uiprop_eval_base_(ui, n, pbg, &bv) < LNV_SOURCE_LOCAL) {
+                bv.type = LNV_VALUE_NONE;   /* only what the theme says; the window shows through */
+            } else {
+                (void)lnv_uiprop_eval_(ui, n, pbg, &bv);
+            }
             if (lnv_uidraw_value_to_paint_(&bv, &paint)) {
                 if (lnv_uidraw_radii_nonzero_(radii)) {
                     lnv_canvas_fill_rounded_rect(canvas, local_r, radii, &paint);

@@ -1080,6 +1080,7 @@ struct LnvUi {
     struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
+    bool window_ground;          /* lnv_ui_set_window_ground */
     uint8_t mirror_depth;        /* this many MirrorViews are drawing what they show */
     struct LnvUiMirrorViewState_ *mirrors; /* all of them (widget_mirror_view.c) */
     void (*mirrors_check)(LnvUi *ui);      /* after a layout, if there has been one */

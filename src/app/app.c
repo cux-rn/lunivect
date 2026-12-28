@@ -16,6 +16,7 @@
 #include "lunivect/ui_pickers.h"
 #include "app_internal.h"
 #include "drag_image.h"
+#include "window_material.h"
 #include "../core/os_path.h"
 
 #include <limits.h>
@@ -102,6 +103,7 @@ struct LnvWindow {
     LnvAppPresentQueue_ present_q; /* only touched when present_cb != NULL */
     bool present_feedback_active;  /* true while swapchain feedback is enabled on w->sc */
     LnvColor8 platform_bg;       /* last colour given to the platform window (RFC-0003 Rev 2) */
+    LnvAppMaterial_ material;    /* RFC-0054 §4; all zero without one */
     void *user;
     uint64_t frame_number;
     LnvAtomicU32 ui_frame_requested; /* set from any thread by LnvUiHostServices::request_frame */
@@ -385,6 +387,13 @@ static void lnv_app_sync_platform_bg_(LnvApp *app, LnvWindow *w)
     if (bg.r == w->platform_bg.r && bg.g == w->platform_bg.g && bg.b == w->platform_bg.b && bg.a == w->platform_bg.a) return;
     w->platform_bg = bg;
     (void)lnv_platform_window_set_background(w->pw, bg);   /* cosmetic: a failure is logged, the frame goes on */
+}
+
+static void lnv_app_sync_material_(LnvApp *app, LnvWindow *w)
+{
+    if (!w->material.can) return;
+    lnv_app_material_sync_(&w->material, app->platform, w->pw, w->ui, lnv_app_active_theme_(app),
+                           lnv_platform_system_theme(app->platform) == LNV_THEME_DARK);
 }
 
 static void lnv_app_refresh_sys_prefs_(LnvApp *app)
@@ -784,6 +793,7 @@ static LnvResult lnv_app_ensure_swapchain_(LnvApp *app, LnvWindow *w, int32_t pw
     sd.height = (uint32_t)ph;
     sd.format = w->format;
     sd.present_mode = w->present_mode;
+    if (w->material.can) sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
     sd.debug_name = w->is_floating_aux ? "Floating" : "Window";
     r = lnv_gpu_swapchain_create(app->device, &sd, &w->sc);
     if (r == LNV_OK) {
@@ -2323,6 +2333,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         draw_vp = LNV_VIEWPORT_MAIN;
     }
     if (draw_ui != NULL) lnv_app_sync_platform_bg_(app, w);
+    lnv_app_sync_material_(app, w);
 
     if (w->sc == NULL) {
         r = lnv_app_ensure_swapchain_(app, w, pw, ph);
@@ -2384,7 +2395,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             rt.size = (uint32_t)sizeof(rt);
             rt.texture = target;
             rt.load = (!w->is_floating_aux && app->cb.frame != NULL) ? LNV_GPU_LOAD_LOAD : LNV_GPU_LOAD_CLEAR;
-            rt.clear_color = lnv_app_window_bg_(app);
+            rt.clear_color = w->material.now != LNV_WINDOW_MATERIAL_NONE ? lnv_color8(0u, 0u, 0u, 0u) : lnv_app_window_bg_(app);
             rt.content_scale = scale;
             rt.time_ns = present_time_ns;
             r = lnv_render2d_begin(app->render2d, &rt, &canvas);
@@ -3198,6 +3209,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     int32_t pw = 0, ph = 0;
     LnvFrameRateCapMode cap_mode = LNV_FRAME_RATE_CAP_NONE;
     float cap_fps = 0.0f;
+    LnvWindowMaterial material = LNV_WINDOW_MATERIAL_NONE;
     bool want_ui;
     LnvResult r;
     memset(&sd, 0, sizeof(sd));
@@ -3221,6 +3233,10 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     if (!lnv_app_frame_cap_validate_(cap_mode, cap_fps)) {
         return lnv_context_fail(app->ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "%s: invalid frame rate cap (mode=%u, fps=%g)", fn, (unsigned)cap_mode, (double)cap_fps);
+    }
+    if (LNV_DESC_HAS(desc, LnvWindowDesc, material)) material = desc->material;
+    if (material > LNV_WINDOW_MATERIAL_TRANSIENT) {
+        return lnv_context_fail(app->ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown material %u", fn, (unsigned)material);
     }
     want_ui = LNV_DESC_HAS(desc, LnvWindowDesc, ui) && desc->ui;
     if (!want_ui && app->cb.frame == NULL) {
@@ -3252,9 +3268,15 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
         pd.background = lnv_app_window_bg_(app);
         w->platform_bg = pd.background;
     }
+    if (lnv_app_material_can_(app->platform, app->device, material)) {
+        pd.flags |= LNV_PLATFORM_WINDOW_TRANSPARENT;
+        w->material.can = true;
+        w->material.want = material;
+    }
     r = lnv_platform_window_create(app->platform, &pd, &w->pw);
     if (r == LNV_OK) {
         w->id = lnv_platform_window_id(w->pw);
+        lnv_app_sync_material_(app, w);   /* the window may be on the screen already */
         lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "window_created");
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
@@ -3270,6 +3292,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             sd.height = ph > 0 ? (uint32_t)ph : 1u;
             sd.format = desc->format;
             sd.present_mode = desc->present_mode;
+            if (w->material.can) sd.alpha_mode = LNV_GPU_ALPHA_PREMULTIPLIED;
             sd.debug_name = desc->title;
             r = lnv_gpu_swapchain_create(app->device, &sd, &w->sc);
             if (r == LNV_OK) {
@@ -3317,6 +3340,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             if (!app->has_sys_prefs) lnv_app_refresh_sys_prefs_(app);
             lnv_app_apply_reduced_motion_to_window_(app, w);
             lnv_app_apply_reduced_transparency_to_window_(app, w);
+            lnv_app_sync_material_(app, w);
         }
         if (r == LNV_OK && (app->prefs_flags & LNV_APP_PREFS_FOLLOW_SYSTEM_RTL) != 0u) {
             lnv_app_apply_direction_to_window_(w, lnv_platform_default_text_direction(app->platform));
@@ -3488,6 +3512,31 @@ void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode)
     if (window->dead) return;
     window->mode = mode;
     window->dirty = true;
+}
+
+LnvResult lnv_window_set_material(LnvWindow *window, LnvWindowMaterial material)
+{
+    static const char fn[] = "lnv_window_set_material";
+    LnvResult r;
+    if (window == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_app_enter_(window->app, fn);
+    if (r != LNV_OK) return r;
+    if (window->dead) return lnv_context_fail(window->app->ctx, LNV_ERR_PRECONDITION, "%s: window already destroyed", fn);
+    if (material > LNV_WINDOW_MATERIAL_TRANSIENT) {
+        return lnv_context_fail(window->app->ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown material %u", fn, (unsigned)material);
+    }
+    if (!window->material.can) {
+        if (material == LNV_WINDOW_MATERIAL_NONE) return LNV_OK;
+        return lnv_context_fail(window->app->ctx, LNV_ERR_PRECONDITION, "%s: the window was created without a material", fn);
+    }
+    window->material.want = material;
+    window->dirty = true;
+    return LNV_OK;
+}
+
+LnvWindowMaterial lnv_window_material(const LnvWindow *window)
+{
+    return window != NULL ? window->material.now : LNV_WINDOW_MATERIAL_NONE;
 }
 
 LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps)

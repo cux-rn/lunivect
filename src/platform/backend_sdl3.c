@@ -24,6 +24,7 @@
 #  include <windowsx.h>
 #  include <commctrl.h>
 #  include <dwmapi.h>
+#  include "window_material_win32.h"
 #endif
 
 #include <SDL3/SDL.h>
@@ -1182,6 +1183,11 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
             (void)FillRect(dc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
             return 1;
         }
+    }
+    if (sw != NULL && msg == WM_SETTINGCHANGE && w->material != LNV_WINDOW_MATERIAL_NONE) {
+        LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+        lnv_win32_material_shade_(hwnd, w->material_dark);   /* SDL has just made it like the system is now (RFC-0054 §4) */
+        return lr;
     }
     if (sw != NULL && msg == WM_SIZING) {
         LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);   /* SDL may adjust the rectangle */
@@ -2672,6 +2678,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_no_activate = win_drv;
         out->window_background = win_drv;
         out->resize_ahead = win_drv;
+        out->window_materials = win_drv ? lnv_win32_materials_() : 0u;
     }
 #endif
 }
@@ -2735,6 +2742,45 @@ static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow
     LNV_UNUSED(color);
     return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                               "lnv_platform_window_set_background: not implemented on this platform yet (KI-301)");
+#endif
+}
+
+#if defined(_WIN32)
+/* A transparent window with CUSTOM_CHROME was made without a frame, and a window without one has no shadow, no round corners and
+ * no Snap Layouts. The size stays: WM_NCCALCSIZE gives the frame no room. */
+static void lnv_sdl_win32_give_frame_(LnvSdlWindow_ *sw)
+{
+    RECT r;
+    if (!sw->custom_chrome || (SDL_GetWindowFlags(sw->win) & SDL_WINDOW_BORDERLESS) == 0u) return;
+    if (!GetWindowRect(sw->hwnd, &r) || !SDL_SetWindowBordered(sw->win, true)) return;   /* it does without */
+    (void)SetWindowPos(sw->hwnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                       SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+#endif
+
+static LnvResult lnv_sdl_window_set_material(LnvPlatform *p, LnvPlatformWindow *w, LnvWindowMaterial material, bool dark)
+{
+#if defined(_WIN32)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    LnvWin32MaterialFrame_ frame = LNV_WIN32_MATERIAL_FRAME_SYSTEM_;
+    int32_t hr;
+    if (sw == NULL || sw->hwnd == NULL || !IsWindow(sw->hwnd)) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_material: the window has no HWND");
+    }
+    if (sw->custom_chrome) {
+        frame = LNV_WIN32_MATERIAL_FRAME_OWN_;
+        lnv_sdl_win32_give_frame_(sw);
+    } else if ((w->flags & LNV_PLATFORM_WINDOW_BORDERLESS) != 0u) {
+        frame = LNV_WIN32_MATERIAL_FRAME_BARE_;
+    }
+    hr = lnv_win32_material_set_(sw->hwnd, frame, w->material, material, dark);
+    if (hr >= 0) return LNV_OK;
+    return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_set_material: the system has refused (0x%08lx)", (unsigned long)hr);
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(material);
+    LNV_UNUSED(dark);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_material: not on this system");
 #endif
 }
 
@@ -3725,6 +3771,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_set_click_through,
     lnv_sdl_window_set_opacity,
     lnv_sdl_window_set_background,
+    lnv_sdl_window_set_material,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

@@ -20,6 +20,10 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Liquid glass as a control (`T6-FX-05`, `T6-FX-10`, RFC-0054, experimental):
   - Added the widget `GlassView` (ID 57) with `glassGroup` (226), `glassMerge` (227), `glassStyle` (228) and `glassPointerLight` (229), and `lnv_glass_view_set_glass`: a piece of glass on which text of any theme stays legible, and groups of pieces that flow together. Register it with `lnv_ui_register_widget_glass_view`.
   - The theme tokens `color.glass.regular`, `color.glass.clear` and `material.glass` change it for a whole program; no built-in theme has them.
+- Materials of the system under a window (`T6-FX-09`, RFC-0054, experimental), on Windows 11 22H2 and later with Direct3D:
+  - Added `LnvWindowDesc.material`, `lnv_window_set_material` and `lnv_window_material`: Mica, Mica Alt or Acrylic as the ground of a window, light or dark like the theme. Elsewhere the window is an ordinary one.
+  - Added `lnv_platform_window_set_material`, `LnvPlatformCapsEx.window_materials` and `lnv_ui_set_window_ground` for applications without `lnv_app`.
+  - Added `examples/material-demo`.
 - Popups, the window of the input method and screen readers now also follow the `transform` of a control and of what it is in; until now they used the place without it.
 - Particles (`T6-FX-08`, RFC-0051, experimental), in the new header `lunivect/render2d_particles.h`:
   - Added `LnvParticles`: up to 16,384 discs, soft discs, rectangles, streaks or images that are born, fly, turn, fade and die, with wind, swirls and forces, and ready-made styles for confetti, snow, sparks and dust.

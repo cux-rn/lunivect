@@ -613,7 +613,7 @@ endif()
 if(TARGET Lunivect::Platform)
     add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
         platform/test_clip_formats.c platform/test_clip_offer.c
-        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c unit/files_fixture.c
+        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c unit/files_fixture.c
         unit/lnv_test_runner.c unit/no_drag_win32.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
@@ -653,6 +653,8 @@ if(TARGET Lunivect::Platform)
     set_tests_properties(platform.folders PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.trash COMMAND lnv_platform_tests platform.trash.)
     set_tests_properties(platform.trash PROPERTIES TIMEOUT 300 LABELS "unit")
+    add_test(NAME platform.window_material COMMAND lnv_platform_tests material.)
+    set_tests_properties(platform.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME platform.collate COMMAND lnv_platform_tests platform.collate.)
     set_tests_properties(platform.collate PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.hotkeys COMMAND lnv_platform_tests platform.hotkeys.)
@@ -1108,7 +1110,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
+        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)
@@ -1127,6 +1129,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.oom PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.menu COMMAND lnv_app_tests app.menu.)
     set_tests_properties(app.menu PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.window_material COMMAND lnv_app_tests material.)   # no window
+    set_tests_properties(app.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
     set_tests_properties(app.single_instance PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)

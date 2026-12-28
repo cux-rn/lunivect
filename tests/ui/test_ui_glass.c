@@ -918,7 +918,57 @@ static void test_glass_light_back(void)
     }
 }
 
+/* The window has a ground of its own (§4): what the theme gives the root is not drawn, what the application gives it is. */
+static void test_glass_window_ground(void)
+{
+    static const uint8_t none[4] = {0u, 0u, 0u, 255u};   /* what the picture is cleared with */
+    LnvTheme *dark = NULL;
+    LnvNode root;
+    GvFx_ f;
+    LNV_CHECK_EQ_INT(lnv_ui_set_window_ground(NULL, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(!lnv_ui_window_ground(NULL));
+    if (!gv_open(&f, true)) {
+        gv_close(&f);
+        return;
+    }
+    root = lnv_ui_root(f.ui);
+    lnv_node_destroy(f.ui, f.page);
+    gv_step(&f, 16);
+    gv_draw(&f, NULL);
+    LNV_CHECK(gv_at(&f, 160, 100)[0] > 200u && !lnv_ui_window_ground(f.ui));
+    gv_step(&f, 1000);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    LNV_CHECK_OK(lnv_ui_set_window_ground(f.ui, true));
+    LNV_CHECK(lnv_ui_window_ground(f.ui) && lnv_ui_needs_frame(f.ui, NULL));
+    gv_step(&f, 16);
+    gv_draw(&f, NULL);
+    LNV_CHECK(memcmp(gv_at(&f, 160, 100), none, 4u) == 0);
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, dark));
+    lnv_theme_release(dark);
+    gv_step(&f, 16);
+    gv_draw(&f, NULL);
+    LNV_CHECK(memcmp(gv_at(&f, 160, 100), none, 4u) == 0);
+
+    gv_ground(&f, root, lnv_color8(200u, 40u, 20u, 255u));
+    gv_step(&f, 16);
+    gv_draw(&f, NULL);
+    LNV_CHECK(gv_at(&f, 160, 100)[0] > 195u && gv_at(&f, 160, 100)[2] < 25u);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, root, LNV_PROP_BACKGROUND));
+    gv_step(&f, 16);
+    gv_draw(&f, NULL);
+    LNV_CHECK(memcmp(gv_at(&f, 160, 100), none, 4u) == 0);
+
+    LNV_CHECK_OK(lnv_ui_set_window_ground(f.ui, false));
+    gv_step(&f, 16);
+    gv_draw(&f, NULL);
+    LNV_CHECK(memcmp(gv_at(&f, 160, 100), none, 4u) != 0);
+    gv_close(&f);
+}
+
 LNV_TEST_SUITE(ui_glass) = {
+    {"ui.glass.window_ground", test_glass_window_ground},
     {"ui.glass.one", test_glass_one},
     {"ui.glass.group", test_glass_group},
     {"ui.glass.pointer", test_glass_pointer},

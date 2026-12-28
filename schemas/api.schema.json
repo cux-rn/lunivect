@@ -1176,6 +1176,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_window_set_material",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_set_material(LnvWindow *window, LnvWindowMaterial material);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_material",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvWindowMaterial lnv_window_material(const LnvWindow *window);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_window_set_frame_rate_cap",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps);",
@@ -14319,6 +14331,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_window_set_material",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowMaterial material, bool dark);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_window_display_id",
           "header": "lunivect/platform.h",
           "signature": "LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);",
@@ -14810,6 +14828,11 @@
           "name": "LnvPlatformCaps",
           "header": "lunivect/platform.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvWindowMaterial",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvPlatformCapsEx",
@@ -15378,6 +15401,30 @@
           "header": "lunivect/platform.h",
           "value": "2u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_WINDOW_MATERIAL_NONE",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WINDOW_MATERIAL_MAIN",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WINDOW_MATERIAL_TABBED",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_WINDOW_MATERIAL_TRANSIENT",
+          "header": "lunivect/platform.h",
+          "value": "3u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_PLATFORM_WINDOW_RESIZABLE",
@@ -19748,6 +19795,18 @@
           "name": "lnv_ui_reduced_transparency",
           "header": "lunivect/ui.h",
           "signature": "LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_window_ground",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_window_ground",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API bool lnv_ui_window_ground(const LnvUi *ui);",
           "stability": "experimental"
         },
         {

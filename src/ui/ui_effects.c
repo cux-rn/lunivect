@@ -644,3 +644,22 @@ bool lnv_ui_reduced_transparency(const LnvUi *ui)
     if (ui == NULL || lnv_ui_enter_(ui, "lnv_ui_reduced_transparency") != LNV_OK) return false;
     return ui->reduced_transparency;
 }
+
+/* ==== A window with a ground of its own ======================================================= */
+
+LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_window_ground");
+    if (r != LNV_OK || ui->window_ground == has_ground) return r;
+    ui->window_ground = has_ground;
+    lnv_ui_mark_node_dirty_handle_(ui, ui->root, LNV_UI_DIRTY_RENDER);
+    return LNV_OK;
+}
+
+bool lnv_ui_window_ground(const LnvUi *ui)
+{
+    if (ui == NULL || lnv_ui_enter_(ui, "lnv_ui_window_ground") != LNV_OK) return false;
+    return ui->window_ground;
+}

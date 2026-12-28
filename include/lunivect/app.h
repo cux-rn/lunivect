@@ -273,6 +273,11 @@ typedef struct LnvWindowDesc {
     /* Tail extensions (RFC-0033 §2.1, read via LNV_DESC_HAS; @stability experimental). */
     LnvFrameRateCapMode frame_rate_cap_mode; /* default LNV_FRAME_RATE_CAP_NONE */
     float frame_rate_cap_fps;           /* default 0.0f; used only when FIXED ([1.0f, 1000.0f]) */
+    /* Tail extension (RFC-0054 §4, read via LNV_DESC_HAS; @stability experimental): what the system draws under the window. Where
+     * the system or the GPU backend cannot do it the window is an ordinary one, which is not an error: lnv_window_material tells.
+     * App does not draw the window background of the theme on it, except with a high-contrast theme, and gives it a light or a
+     * dark look like the theme. A `callbacks.frame` clears the window with a transparent colour while it has a material. */
+    LnvWindowMaterial material;         /* default LNV_WINDOW_MATERIAL_NONE */
 } LnvWindowDesc;
 
 LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
@@ -295,6 +300,7 @@ LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
     d.max_height = 0;
     d.frame_rate_cap_mode = LNV_FRAME_RATE_CAP_NONE;
     d.frame_rate_cap_fps = 0.0f;
+    d.material = LNV_WINDOW_MATERIAL_NONE;
     return d;
 }
 
@@ -336,6 +342,27 @@ LNV_API void *lnv_window_user(const LnvWindow *window);
 LNV_API void lnv_window_request_frame(LnvWindow *window);
 /** Set window frame scheduling mode. @thread app thread @ownership Borrows `window`. @return None. */
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
+
+/**
+ * Give the window another material, or none, from its next frame on (RFC-0054 §4).
+ * @return LNV_OK; LNV_ERR_INVALID_ARGUMENT (NULL, or an unknown material); LNV_ERR_PRECONDITION: the window was created without
+ *         LnvWindowDesc::material, or where there are no materials, or is already destroyed; LNV_ERR_WRONG_THREAD.
+ *         LNV_WINDOW_MATERIAL_NONE is LNV_OK for every live window.
+ * @ownership Borrows `window`.
+ * @thread app thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_window_set_material(LnvWindow *window, LnvWindowMaterial material);
+/**
+ * The material that the window has now: LNV_WINDOW_MATERIAL_NONE where the system or the GPU backend has none, and in a window with
+ * LnvWindowDesc::ui while the theme is one with high contrast. A `callbacks.frame` that clears the window asks for this: with a
+ * material it clears with a transparent colour, without one with an opaque colour.
+ * @return The material; LNV_WINDOW_MATERIAL_NONE for NULL.
+ * @ownership Borrows `window`.
+ * @thread app thread
+ * @stability experimental
+ */
+LNV_API LnvWindowMaterial lnv_window_material(const LnvWindow *window);
 
 /**
  * Set per-window frame rate cap (overrides default LNV_FRAME_RATE_CAP_NONE; RFC-0033 §2.1).

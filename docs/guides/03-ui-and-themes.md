@@ -1262,6 +1262,35 @@ if (lnv_node_create(ui, LNV_WIDGET_GLASS_VIEW, &card) == LNV_OK) {
 
 ### 减少透明
 
-用户在系统里打开“减少透明效果”、主题是高对比度，或者程序编译时关掉了滤镜（`LNV_RENDER2D_FILTERS=OFF`）时，每一块变成不透明的 `color.surface`，加 1 DIP 的边框，不连，不用另外处理。
+用户在系统里打开“减少透明效果”、主题是高对比度，或者程序编译时关掉了滤镜时，每一块变成不透明的 `color.surface`，加 1 DIP 的边框，不连，不用另外处理。
+
+## 3.19 窗口材质（Windows 11 的云母和亚克力）
+
+窗口的底可以交给系统画：主窗口带一点桌面壁纸的颜色，临时的面板能看到后面模糊的东西。用 `LnvApp` 时写一行：
+
+```c
+LnvWindowDesc wd = lnv_window_desc_default();
+wd.ui = true;
+wd.material = LNV_WINDOW_MATERIAL_MAIN;
+```
+
+| 写什么 | 给什么窗口 | Windows 11 上是 |
+|---|---|---|
+| `LNV_WINDOW_MATERIAL_MAIN` | 主窗口 | 云母（Mica） |
+| `LNV_WINDOW_MATERIAL_TABBED` | 标题栏里有标签页的 | 颜色重一点的云母（Mica Alt） |
+| `LNV_WINDOW_MATERIAL_TRANSIENT` | 打开一会儿就关的面板 | 亚克力（Acrylic） |
+
+- 要 Windows 11 22H2（22621）以后，用 D3D11 或 D3D12。别的系统和 Vulkan 上是普通窗口，**不算错误**；`lnv_window_material(window)` 说真正在用哪一种。
+- 界面照常写，只是根控件不画主题的底色。你给根控件写了 `background`，就照画。上面放面板时用半透明的颜色，材质能透出来：深色主题用白色、不透明度 6% 左右，浅色主题用白色、60% 左右。
+- 深浅跟着主题的 `window.background`，不跟着系统；标题栏一起跟着变。换成高对比度主题时，窗口变成不透明的底，换回来又有。
+- 换一种：`lnv_window_set_material`，下一帧生效。创建时没有写材质的窗口以后不能加，返回 `LNV_ERR_PRECONDITION`。
+- 自己画标题栏（`LNV_PLATFORM_WINDOW_CUSTOM_CHROME`）也行，圆角和阴影由系统画。
+- 用户关掉透明效果、省电、窗口不在前面时，系统自己换成纯色，不用处理。
+- 自己写 `callbacks.frame` 时，有材质就用全透明清屏，没有就用不透明的颜色：先问 `lnv_window_material`。
+- 停靠布局里拖出去的浮动窗口是普通窗口。
+
+不用 `LnvApp` 时有三件事：窗口带 `LNV_PLATFORM_WINDOW_TRANSPARENT`，交换链写 `LNV_GPU_ALPHA_PREMULTIPLIED`，再调用 `lnv_platform_window_set_material`；有 `LnvUi` 的话还要 `lnv_ui_set_window_ground(ui, true)`。能用哪几种看 `LnvPlatformCapsEx.window_materials`。
+
+例子：[`examples/material-demo/main.c`](../../examples/material-demo/main.c)，四个窗口放在一起比。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。
