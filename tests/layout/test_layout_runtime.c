@@ -7458,6 +7458,84 @@ static void test_motion_when_repeat_comp_hot_reload(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2177: two-way binding initial conversion mismatch and empty Tracks in style must not fail document
+ * instantiation; non-finite style values from binary docs are skipped per RFC-0015 §4.3. */
+static void test_ki2177_twoway_mismatch_and_style_edge_cases(void)
+{
+    static const char k_twoway[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Switch; id = \"sw\"; checked = bind { \"x\", mode = \"twoway\" }; };\n"
+        "  { Slider; id = \"sl\"; value = bind { \"x\", mode = \"twoway\" }; };\n"
+        "  { Text; id = \"ok\"; text = \"alive\"; };\n"
+        "}\n";
+    static const char k_empty_tracks[] =
+        "--! lnvl 1\n"
+        "{ Grid; id = \"g\"; style = { columns = {}; }; }\n";
+    static const char k_overflow_style[] =
+        "--! lnvl 1\n"
+        "{ Column; style = { width = 1e39; }; }\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc;
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    /* Case 1: two-way binding where model holds incompatible type ("hello" for Switch.checked & Slider.value)
+     * skips those bindings and still instantiates the document. */
+    v = mk_str_("hello");
+    LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_twoway, sizeof(k_twoway) - 1u, NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+    idesc = lnv_layout_instantiate_desc_default();
+    idesc.model = lnv_store_model(st);
+    LNV_CHECK_OK(lnv_layout_instantiate(ui, doc, &idesc, &inst));
+    if (inst != NULL) {
+        LnvNode ok_n = lnv_ui_find(ui, lnv_ui_root(ui), "ok");
+        LNV_CHECK(ok_n.id != 0u);
+        lnv_layout_instance_destroy(inst);
+        inst = NULL;
+    }
+    lnv_layout_doc_release(doc);
+    doc = NULL;
+
+    /* Case 2: float overflow in style is rejected at check/load time (already caught by sema). */
+    LNV_CHECK(lnv_layout_load_text(ctx, k_overflow_style, sizeof(k_overflow_style) - 1u, NULL, &doc, &diags) != LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+    if (doc != NULL) {
+        lnv_layout_doc_release(doc);
+        doc = NULL;
+    }
+
+    /* Case 3: empty Tracks `{}` inside style succeeds just like on a node. */
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_empty_tracks, sizeof(k_empty_tracks) - 1u, NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+    idesc = lnv_layout_instantiate_desc_default();
+    LNV_CHECK_OK(lnv_layout_instantiate(ui, doc, &idesc, &inst));
+    if (inst != NULL) {
+        LNV_CHECK(lnv_ui_find(ui, lnv_ui_root(ui), "g").id != 0u);
+        lnv_layout_instance_destroy(inst);
+        inst = NULL;
+    }
+    lnv_layout_doc_release(doc);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -7528,5 +7606,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1324_when_param_truthiness", test_ki1324_when_param_truthiness },
     { "layout.runtime.rfc0044_const_param_alloc_count", test_rfc0044_const_param_alloc_count },
     { "layout.runtime.motion_when_repeat_comp_hot_reload", test_motion_when_repeat_comp_hot_reload },
+    { "layout.runtime.ki2177_twoway_mismatch_and_style_edge_cases", test_ki2177_twoway_mismatch_and_style_edge_cases },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
