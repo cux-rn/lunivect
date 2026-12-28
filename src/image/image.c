@@ -186,7 +186,7 @@ LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned ch
             off = lnv_image_gif_skip_(p, size, off);
         } else {
             uint32_t x1, y1;
-            if (left < 10u) break;
+            if (left < 9u) break;   /* the last byte is not needed */
             x1 = (uint32_t)lnv_image_le16_(b + 1) + lnv_image_le16_(b + 5);
             y1 = (uint32_t)lnv_image_le16_(b + 3) + lnv_image_le16_(b + 7);
             if (first) {   /* as browsers do, and Wuffs */
