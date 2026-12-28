@@ -609,6 +609,7 @@ LnvR2dFilterImage_ lnv_r2d_flt_pass_(LnvR2dFilterBuilder_ *b, LnvR2dFilterShader
     d->tex1_id = s != NULL ? s->tex_id : a->tex_id;
     d->params.size[0] = (float)(box.x1 - box.x0);
     d->params.size[1] = (float)(box.y1 - box.y0);
+    d->params.size[3] = r->canvas.extended ? 1.0f : 0.0f;
     r2d_flt_source(a, box, nx, ny, 0.0f, 0.0f, d->params.uv0, d->params.lim0);
     if (s != NULL) r2d_flt_source(s, box, nx, ny, sx, sy, d->params.uv1, d->params.lim1);
     d->params.rows = *rows;
@@ -1138,7 +1139,7 @@ static LnvResult r2d_replay_composite(LnvRender2D *r, uint32_t inner, uint32_t p
     item.inst.paint1[1] = 1.0f;
     item.inst.paint1[2] = 1.0f;
     item.inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
-    item.inst.meta[1] = lnv_r2d_is_linear_(&r->canvas, p->format) ? 1.0f : 0.0f;
+    item.inst.meta[1] = lnv_r2d_is_stored_(&r->canvas, p->format, p->format) ? 1.0f : 0.0f;
     item.inst.meta[2] = (float)LNV_R2D_TEX_EXTRA_NEAREST;
     item.blend = LNV_CANVAS_BLEND_NORMAL;
     item.scissor[2] = p->width;

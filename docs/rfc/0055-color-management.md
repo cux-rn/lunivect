@@ -87,14 +87,14 @@ LNV_API LnvColor lnv_oklch_to_linear(LnvOklch lch);
 /** `c` with `times` as much light; alpha stays. 1 = as it is, 2 = twice as bright as it (one photographic stop). */
 LNV_INLINE LnvColor lnv_color_light(LnvColor c, float times);
 
-/** The nearest colour that sRGB has: lightness and hue in OKLCH stay, chroma shrinks until it fits. Brighter than white: scaled to
- *  the brightest that fits. A colour that fits is only rounded, as lnv_color_to_srgb8 does. */
+/** The nearest colour that sRGB has: lightness and hue in OKLCH stay, chroma shrinks until what is cut off cannot be seen. Brighter than
+ *  white: first as bright as white. A colour that fits is only rounded, as lnv_color_to_srgb8 does. */
 LNV_API LnvColor8 lnv_color_fit_srgb8(LnvColor c);
 ```
 
 - 不是有限数的分量当 0，`a` 夹到 0..1。`times` 小于 0 当 0。
-- `lnv_color_fit_srgb8`：线性分量都在 [−0.0005, 1.0005] 里时直接取整。最大分量大于 1 时先整体除以它。还有负数时，在 OKLCH 里对彩度二分 12 次，取放得下的最大值。截断（`lnv_color_to_srgb8`）会让 P3 的橙偏黄，这个不会；代价约 1 微秒，只在设颜色时算一次。
-- 矩阵写成常数，由 `tools/` 里的脚本从原色坐标算出，测试再算一遍对照（P3 → sRGB 第一行 1.22494018、−0.22494018、0；BT.2020 → sRGB 第一行 1.66049100、−0.58764114、−0.07284986）。
+- `lnv_color_fit_srgb8`：线性分量都在 [−0.0005, 1.0005] 里时直接取整。在 P3 里的最大分量大于 1（比白还亮）时先整体除以它；在 sRGB 里大于 1 不算：P3 的红在 sRGB 里是 1.22，却不比白亮。然后照 CSS Color 4 §13.2.2：OKLCH 里明度和色相不动，对彩度二分，截断后的颜色和它相差不到一个能看出来的差别（Oklab 里 0.02）就用截断后的。P3 的红变成 (255, 11, 11)，绿 (0, 251, 41)，蓝 (0, 0, 255)，橙 `P3(1, .45, .1)` 变成 (255, 113, 13)。只截断（`lnv_color_to_srgb8`）会让 P3 的橙偏黄；代价约 1 微秒，只在设颜色时算一次。
+- 矩阵写成常数，测试从原色坐标再算一遍对照（P3 → sRGB 第一行 1.22494018、−0.22494018、0；BT.2020 → sRGB 第一行 1.66049100、−0.58764114、−0.07284986）。
 
 ### 4.2 Gpu：交换链的颜色空间（`gpu.h`）
 
@@ -247,11 +247,12 @@ LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer
 
 - `kind = LNV_PAINT_SOLID | LNV_PAINT_WIDE` 时，线性的 r、g、b、a 在 `p0.x`、`p0.y`、`p1.x`、`p1.y`，`color` 是 `lnv_color_fit_srgb8` 的结果。只看 `color` 的旧代码画出最接近的普通颜色。
 - 渐变带 `LNV_PAINT_WIDE` 时，`stops` 指向 `LnvWideStop` 数组的第一个成员（C 允许指向第一个成员的指针转回整个结构）。旧代码认不得这个 `kind`，走原有的“未知种类”错误，不会按错误的步长读。
-- 渐变的颜色在编码后的扩展 sRGB 里插值，和现在一样；色带用第二张 256 宽的 `RGBA16_FLOAT` 纹理，第一次画宽渐变时才建。目标不是 `EXTENDED_SRGB` 时用 `stop.color` 走原来的 8 位色带。
-- `lnv_paint_wide` 对每一个收 `LnvPaint`、`LnvCanvasPaint` 的函数有效，包括 `LnvTextDrawDesc.fill`（宽颜色的文字）。只收 `LnvColor8` 的参数（图片的 `tint`、阴影、滤镜的颜色）不变，见 §14。
+- 渐变的颜色在编码后的扩展 sRGB 里插值，和现在一样；`EXTENDED_SRGB` 目标的色带用第二张 256 宽的 `RGBA16_FLOAT` 纹理，第一次用到时才建。目标不是 `EXTENDED_SRGB` 时用 `stop.color` 走原来的 8 位色带。
+- 比 `headroom` 还亮的颜色在画的时候整体乘小（按 P3 里的最大分量），色相不变；`Render2D` 另外记下乘小以前的亮度，`auto` 靠它知道要不要开余量（§5）。
+- `lnv_paint_wide` 对每一个收 `LnvPaint`、`LnvCanvasPaint` 的函数有效，菱形渐变和 `LnvTextDrawDesc.fill`（宽颜色的文字）也行；图案不行，返回 `LNV_ERR_INVALID_ARGUMENT`。只收 `LnvColor8` 的参数（图片的 `tint`、阴影、滤镜的颜色）不变，见 §14。
 - `encoding = EXTENDED_SRGB` 而纹理不是 `RGBA16_FLOAT`：`lnv_render2d_begin` 返回 `LNV_ERR_INVALID_ARGUMENT`。`headroom` 不是有限数或小于 1 当 1，大于 50 当 50。
 
-3D 渲染：`LnvR3dTarget` 末尾加同名的 `LnvGpuEncoding encoding`。`EXTENDED_SRGB` 时色调映射的结果编码成扩展 sRGB 写出；结果仍在 0..1（色调映射的目标不变，见 §14）。
+3D 渲染：`LnvR3dTarget` 末尾加同名的 `LnvGpuEncoding encoding`。`EXTENDED_SRGB` 时色调映射的结果编码成扩展 sRGB 写出；结果仍在 0..1（色调映射的目标不变，见 §14）。纹理不是 `RGBA16_FLOAT` 时 `lnv_r3d_begin` 返回 `LNV_ERR_INVALID_ARGUMENT`。
 
 ### 4.6 UI（`ui.h`）
 
@@ -373,29 +374,33 @@ LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, Lnv
 | 普通混合、抗锯齿、不透明度 | 编码后的 sRGB，8 位取整 | 编码后的扩展 sRGB，浮点。普通颜色得到同样的值，只差取整（1/255 以内） |
 | 渐变 | 编码后的 sRGB；`LnvCanvasPaint` 有抖动 | 同样；目标不是 8 位，不抖动，抖动移到输出那一遍（8 位 P3 时） |
 | 高斯模糊、背景模糊、阴影 | 预乘的编码值，中间纹理 8 位 | 同样的公式，中间纹理 `RGBA16_FLOAT`；大半径不再有色阶 |
-| 辉光 | 线性空间，浮点 | 同样，结果不截断 |
-| 颜色矩阵、`exposure` 之类逐像素的滤镜 | 结果截到 0..1 | 不截颜色，只截透明度 |
-| 3D LUT（`.cube`）、HSL、曲线、色键 | 输入截到 0..1 | 输入截到 0..1 去查，再把截掉的差加回结果，所以滤镜什么都不改时颜色也不变 |
-| 混合模式 `MULTIPLY`、`SCREEN` 等 | 两边截到 0..1 | `f(sat(b), sat(s)) + (b − sat(b))`：公式只对 0..1 有定义，截掉的背景加回去，盖一层正片叠底不会把下面的 P3 照片变灰 |
-| `ADD` | 不截 | 不截 |
+| 辉光 | 目标存的值里，中间纹理浮点 | 同样，结果不截断：比白还亮的光可以叠加 |
+| 颜色矩阵、噪点、卷积 | 结果截到 0..1 | 截到 0..1 和原来的值之间：原来在里面的不会被推出去，在外面的不会被推得更远 |
+| 3D LUT（`.cube`）、HSL | 输入截到 0..1 | 先整体除以最大分量（大于 1 时），截到 0..1 去算，乘回；截掉的那一点负数按“结果的彩度 ÷ 输入的彩度”（最多 1）加回。什么都不改的滤镜不改 P3 和 HDR 的颜色，黑白的表也不会剩下颜色 |
+| 混合模式 `MULTIPLY`、`OVERLAY` 等 | 两边截到 0..1 | 背景同上，盖上去的颜色截到 0..1。盖一层正片叠底不会把下面的 P3 照片变灰，盖黑色得到纯黑 |
+| `ADD` | 靠格式截到 1 | 颜色不截；透明度在图层合成时截到 1，不然叠了两层的光会从底色里倒扣 |
+| 滤镜读到的透明度 | 格式保证不超过 1 | 每次取样都截到 1（同上） |
+| 描边滤镜认边缘 | 透明度 8 位取整后和阈值比 | 比之前按 8 位取整，两边认到同一条边 |
 | 图片缩放、mipmap | 编码值里双线性 | 同样 |
 | `legible` 的亮度 | 线性，sRGB | 线性；负的亮度当 0 |
-| 自己写的滤镜（`RFC-0052`） | 收到、交回 0..1 的编码值 | 可能收到小于 0、大于 1 的值，指南里写明；不截断，应用自己决定 |
+| 自己写的滤镜（`RFC-0052`） | 收到、交回 0..1 的编码值 | 颜色可能小于 0、大于 1，透明度还是 0..1；指南和着色器前导里写明，不截断，应用自己决定 |
 
-着色器里要改的地方只有这几处：`render2d_blend.hlsl:115、190–191`、`render2d_filter.hlsl:156`、`effects/fx_convolve.hlsl:15`、`effects/fx_hsl.hlsl:7`，以及 `filter.c:833、921` 的中间纹理格式。滤镜和混合的着色器把 `saturate(x)` 改成 `clamp(x, lo, hi)`，上下限放在常量里现在写 0 的位置（`f_size.zw`、`b_mode.zw`），普通目标给 0 和 1，结果逐位相同；两种效果用“加回截掉的差”的写法，不需要上下限，普通目标里那个差就是 0。画布的主要着色器 `render2d.hlsl` 一个字不改：它写 `UNORM` 目标时本来就不截断。
+着色器用一个标志区分两种目标（`f_size.w`、`b_mode.z`，自己写的滤镜在前导里处理），1 是 `EXTENDED_SRGB`；普通目标是 0，走原来的算式，参考图一张不变。中间纹理的格式跟着目标。画布的主要着色器 `render2d.hlsl` 没有改：它写 `UNORM` 目标时本来就不截断。
 
 ## 7. 输出的一遍
 
-一个全屏三角形，着色器 `render2d_output.hlsl`，两种颜色空间各一个变体：
+一个全屏三角形，着色器 `render2d_output.hlsl`，浮点和 8 位各一个变体：
 
-1. 取中间纹理，透明度大于 0 时除开预乘；
-2. `decode` 到线性；
-3. 截住过亮的：`m = max(r, g, b)`，`m > headroom` 时三个分量一起乘 `headroom / m`（色相不变）。只截不压：压缩会动到普通的白，而视频和 HDR 图片在画的时候已经按 `headroom` 映射过（§9）；
-4. `SCRGB_LINEAR`：乘 `white`，写出。负数保留；
-5. `DISPLAY_P3`：乘 sRGB → P3 的矩阵，截到 0..1，编码，加 ±0.5 级的抖动，写出；
-6. 乘回透明度。
+1. 取中间纹理；NaN 当 0（自己写的滤镜可能算出来）；
+2. 除开预乘：除以 `k = clamp(max(r, g, b) / (1.1 · encode(headroom)), a, 1)`。平常 `k` 就是透明度；没有东西的地方有光（辉光、`ADD`）时比透明度大，不然一点点光除以很小的透明度会变成最亮的白。1.1 是因为 P3 的红编码后是 1.093；
+3. `decode` 到线性；
+4. `SCRGB_LINEAR`：在 BT.2020 里每个分量截到 `headroom`，乘 `white`，写出。负数保留；
+5. `DISPLAY_P3`：乘 sRGB → P3 的矩阵，截到 0..1，编码，加 ±0.45 级的抖动，写出。`SRGB`：同样，没有矩阵也没有抖动，给自己管交换链、想在普通屏上也走这条路的程序；
+6. 乘回 `k`，透明度照写。
 
-已经是普通颜色、`white` 是 1 的像素，经过 2 和 5（或系统的反变换）回来，误差在 8 位的 1 级以内。
+过亮的画笔、视频、HDR 图片在画的时候已经按 `headroom` 整体缩小过（§4.5、§9），这里截的只是叠加出来的，和普通窗口在 1 处截断一样。不在 sRGB 里按 `max(r, g, b)` 整体缩：P3 的红会因此变暗。
+
+已经是普通颜色、`white` 是 1 的像素，经过 3 和 5（或系统的反变换）回来，误差在 8 位的 1 级以内。
 
 ## 8. 图片的颜色
 
@@ -559,10 +564,10 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 不开窗口、不碰系统设置；换屏幕靠替身。
 
-- **换算**：每个矩阵由原色坐标重算，差 1e-6 以内；`encode`、`decode` 往返；`lnv_color_fit_srgb8` 对随机颜色：结果在 sRGB 里、色相差 1° 以内、放得下的颜色不变。
-- **画布**：同一组界面场景画到 `BGRA8` 和 `EXTENDED_SRGB`，后者经 `lnv_render2d_output` 换算回 8 位，逐像素差 1 以内（这条证明“普通颜色不变”，跑全部已有的参考图场景）；宽纯色、宽渐变、宽文字读回浮点和公式对照；§6 表里每一行一个用例；下面是 P3 照片时每种混合模式盖一层透明的，画面不变。
+- **换算**：每个矩阵由原色坐标重算，差 1e-6 以内；`encode`、`decode` 往返；`lnv_color_fit_srgb8` 对随机颜色：明度的差和偏离原来色相的距离在 Oklab 里都不到 0.025，放得下的颜色不变。
+- **画布**：同一组界面场景画到 `BGRA8` 和 `EXTENDED_SRGB`，后者经 `lnv_render2d_output` 换算回 8 位，和参考图比，用参考图自己的规则：差 2 级以上的像素不超过 0.1%（这条证明“普通颜色不变”，跑全部已有的参考图场景；两个场景放宽，见 §17）；宽纯色、宽渐变、宽文字读回浮点和公式对照；§6 表里每一行一个用例；下面是 P3 照片时每种混合模式盖一层透明的，画面不变。
 - **输出**：两种颜色空间和 C 里照公式写的对照；`white` 3、`headroom` 1.5；半透明；NaN 不出现。
-- **参考图**：`wide_canvas`（浮点，读回后存成两倍宽的 8 位图）五个后端；原有的参考图一张都不许变。
+- **参考图**：`r2d_wide_100`（浮点，读回后存成两倍宽的 8 位图：左边 0..1，右边 −0.5..2）五个后端；原有的参考图一张都不许变。
 - **窗口**：假的平台层和假的 GPU：§3.3 的表逐格；普通 → 广色域 → HDR → 普通来回，每次换了几次交换链；只有亮度变时不换；换失败时退回并且不反复试；`auto` 开和关的时机，`ON_DEMAND` 时 2 秒后关上并且之后没有帧；设备丢失；一帧里不变。
 - **Windows 查屏幕**：替身给出类型 15、只有类型 9、都没有、`SDRWhiteLevel` 是 0、`MaxLuminance` 是 0、两块屏幕、镜像。
 - **图片**：自己生成的小文件，每种说明一个：Display P3、Adobe RGB、灰度、`gAMA` 2.2 / 1.8、`cICP` 的 PQ 和 HLG、v2 和 v4、`curv` 的三种、`para` 的五种；期望值由 Python 里另写的一份算出来，差 1 级以内（浮点 1/1024）。只有 `mft1`、`mft2`、`mAB ` 的被忽略，不崩，像素不变。优先级：同一个 PNG 里放四种互相矛盾的说明。sRGB 的配置文件：像素逐字节不变。坏的：截断在每一个字节、偏移溢出、标签重叠、JPEG 缺段和重号、解压炸弹（4 MiB 停）。
@@ -586,3 +591,9 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 - **编码只有一个名字**：`LnvGpuEncoding` 放在 `gpu.h`，画布、3D、App 都用它，不另起 `LnvRender2DEncoding`。两套同值的常数只会让人问“用哪个”。
 - **电影院的 P3**（H.273 的原色 11，白点不是 D65）当 `P3_D65`：白显示成屏幕的白，只有很小的色差；另加一种原色不值。
+- **`lnv_color_fit_srgb8` 不先除以 sRGB 里的最大分量**：那样 P3 的红、橙会明显变暗变灰。改成 CSS Color 4 的做法（§4.1），“比白亮”按 P3 量。
+- **过亮的颜色在画的时候缩小**，不等到输出那一遍；输出那一遍只截断，而且在 BT.2020 里截（§7）。
+- **滤镜和混合不“加回截掉的差”**（§6）：黑色正片叠底会剩下比白亮的部分，黑白的查找表会剩下颜色。
+- **透明度截到 1**：在浮点目标里 `ADD` 会让图层的透明度大于 1，合成时把底色倒扣成负的；8 位目标里是格式挡住的。
+- **“差 1 级以内”改成参考图自己的规则**（2 级，0.1%）：普通窗口每经过一层就取整一次，几层阴影叠着时两边能差 2–3 级，宽的那边更准。`r2d_effects_100` 放宽到 1.6%（浮雕卷积把 8 位取整的误差放大到 9 倍，锐化、斜面也放大），`ui_effects_light_100` 放宽到 0.15%（描边用阈值认边缘，个别像素落在另一边）。
+- **3D 视口外面的清除色**：写进 8 位目标时原来没有编码（0.2 写成 51，应该是 124），一起改了（KI-2244）。

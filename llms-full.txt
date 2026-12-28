@@ -12,16 +12,16 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (37 functions, 17 types)
   - [Module audio](#module-audio) (46 functions, 37 types)
-  - [Module core](#module-core) (377 functions, 177 types)
+  - [Module core](#module-core) (380 functions, 177 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
-  - [Module gpu](#module-gpu) (109 functions, 103 types)
+  - [Module gpu](#module-gpu) (109 functions, 104 types)
   - [Module image](#module-image) (26 functions, 24 types)
   - [Module inspect](#module-inspect) (1 functions, 2 types)
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (72 functions, 58 types)
   - [Module platform](#module-platform) (125 functions, 66 types)
-  - [Module render2d](#module-render2d) (101 functions, 56 types)
+  - [Module render2d](#module-render2d) (104 functions, 58 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
@@ -1123,6 +1123,9 @@ LNV_API LnvColor8 lnv_oklab_to_color(LnvOklab lab);;
 LNV_API LnvColor lnv_oklab_to_linear(LnvOklab lab);;
 LNV_API LnvOklch lnv_color_to_oklch(LnvColor8 c);;
 LNV_API LnvColor8 lnv_oklch_to_color(LnvOklch lch);;
+LNV_API LnvColor lnv_oklch_to_linear(LnvOklch lch);;
+LNV_API LnvColor lnv_color_p3(float r, float g, float b, float a);;
+LNV_API LnvColor8 lnv_color_fit_srgb8(LnvColor c);;
 LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);;
 LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool shorter_hue);;
 LNV_API LnvColor8 lnv_color_adjust_lightness(LnvColor8 c, float delta_l);;
@@ -1591,7 +1594,7 @@ LNV_API LnvResult lnv_g2d_sfx_play(LnvG2dSfxPool *pool, LnvG2dSfx sfx, float gai
 
 Headers: `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h`
 
-Types: `LnvGpuNative`, `LnvGpuObjectType`, `LnvGpuCmdType`, `LnvGpuPassAttachment`, `LnvGpuPassDepthAttachment`, `LnvGpuCopyTexture`, `LnvGpuResolvedBinding`, `LnvGpuCmd`, `LnvGpuBackendInterface`, `LnvGpuDevice`, `LnvGpuSwapchain`, `LnvGpuCommandBuffer`, `LnvGpuBuffer`, `LnvGpuTexture`, `LnvGpuSampler`, `LnvGpuShader`, `LnvGpuPipeline`, `LnvGpuComputePipeline`, `LnvGpuBackend`, `LnvGpuFormat`, `LnvGpuFormatInfo`, `LnvGpuFormatFeatures`, `LnvGpuShaderFormat`, `LnvGpuPresentMode`, `LnvGpuDeviceDesc`, `LnvGpuFeatureFlags`, `LnvGpuCaps`, `LnvGpuFrameInfo`, `LnvGpuTransient`, `LnvGpuBufferUsage`, `LnvGpuMemory`, `LnvGpuBufferDesc`, `LnvGpuTextureUsage`, `LnvGpuTextureDimension`, `LnvGpuTextureDesc`, `LnvGpuTextureData`, `LnvGpuTextureRegion`, `LnvGpuEncoding`, `LnvYuvPixelLayout`, `LnvColorMatrix`, `LnvColorRange`, `LnvColorTransfer`, `LnvYuvColorSpace`, `LnvColorPrimaries`, `LnvHdrMetadata`, `LnvGpuYuvFrame`, `LnvGpuFilter`, `LnvGpuAddressMode`, `LnvGpuCompareOp`, `LnvGpuSamplerDesc`, `LnvGpuShaderStage`, `LnvGpuBindingKind`, `LnvGpuShaderFlags`, `LnvGpuBindingDecl`, `LnvGpuShaderDesc`, `LnvGpuVertexFormat`, `LnvGpuVertexStep`, `LnvGpuVertexBufferLayout`, `LnvGpuVertexAttribute`, `LnvGpuTopology`, `LnvGpuCullMode`, `LnvGpuFrontFace`, `LnvGpuBlendFactor`, `LnvGpuBlendOp`, `LnvGpuBlendState`, `LnvGpuColorTarget`, `LnvGpuStencilOp`, `LnvGpuStencilFaceState`, `LnvGpuDepthStencilState`, `LnvGpuPipelineDesc`, `LnvGpuComputePipelineDesc`, `LnvGpuAlphaMode`, `LnvGpuSwapchainDesc`, `LnvGpuPresentFeedback`, `LnvGpuLoadOp`, `LnvGpuStoreOp`, `LnvGpuColorAttachment`, `LnvGpuDepthStencilAttachment`, `LnvGpuRenderPassDesc`, `LnvGpuIndexFormat`, `LnvGpuBindGroupEntry`, `LnvGpuBindGroupDesc`, `LnvGpuDrawIndirectArgs`, `LnvGpuDrawIndexedIndirectArgs`, `LnvGpuDispatchIndirectArgs`, `LnvGpuTimingScope`, `LnvGpuFrameTiming`, `LnvGpuD3D11Import`, `LnvGpuD3D11TextureImport`, `LnvGpuD3D11TexturePlaneImport`, `LnvGpuD3D12Import`, `LnvGpuD3D12TextureImport`, `LnvGpuD3D12TexturePlaneImport`, `LnvGpuGles3ImportFlags`, `LnvGpuGles3GetProcAddress`, `LnvGpuGles3Import`, `LnvGpuGles3TextureImport`, `LnvGpuGles3FboImport`, `LnvGpuMetalImport`, `LnvGpuMetalTextureImport`, `LnvGpuVulkanImport`, `LnvGpuVulkanImageImport`, `LnvGpuVulkanAhbPlaneImport`
+Types: `LnvGpuNative`, `LnvGpuObjectType`, `LnvGpuCmdType`, `LnvGpuPassAttachment`, `LnvGpuPassDepthAttachment`, `LnvGpuCopyTexture`, `LnvGpuResolvedBinding`, `LnvGpuCmd`, `LnvGpuBackendInterface`, `LnvGpuDevice`, `LnvGpuSwapchain`, `LnvGpuCommandBuffer`, `LnvGpuBuffer`, `LnvGpuTexture`, `LnvGpuSampler`, `LnvGpuShader`, `LnvGpuPipeline`, `LnvGpuComputePipeline`, `LnvGpuBackend`, `LnvGpuFormat`, `LnvGpuFormatInfo`, `LnvGpuFormatFeatures`, `LnvGpuShaderFormat`, `LnvGpuPresentMode`, `LnvGpuDeviceDesc`, `LnvGpuFeatureFlags`, `LnvGpuCaps`, `LnvGpuFrameInfo`, `LnvGpuTransient`, `LnvGpuBufferUsage`, `LnvGpuMemory`, `LnvGpuBufferDesc`, `LnvGpuTextureUsage`, `LnvGpuTextureDimension`, `LnvGpuTextureDesc`, `LnvGpuTextureData`, `LnvGpuTextureRegion`, `LnvGpuEncoding`, `LnvGpuColorSpace`, `LnvYuvPixelLayout`, `LnvColorMatrix`, `LnvColorRange`, `LnvColorTransfer`, `LnvYuvColorSpace`, `LnvColorPrimaries`, `LnvHdrMetadata`, `LnvGpuYuvFrame`, `LnvGpuFilter`, `LnvGpuAddressMode`, `LnvGpuCompareOp`, `LnvGpuSamplerDesc`, `LnvGpuShaderStage`, `LnvGpuBindingKind`, `LnvGpuShaderFlags`, `LnvGpuBindingDecl`, `LnvGpuShaderDesc`, `LnvGpuVertexFormat`, `LnvGpuVertexStep`, `LnvGpuVertexBufferLayout`, `LnvGpuVertexAttribute`, `LnvGpuTopology`, `LnvGpuCullMode`, `LnvGpuFrontFace`, `LnvGpuBlendFactor`, `LnvGpuBlendOp`, `LnvGpuBlendState`, `LnvGpuColorTarget`, `LnvGpuStencilOp`, `LnvGpuStencilFaceState`, `LnvGpuDepthStencilState`, `LnvGpuPipelineDesc`, `LnvGpuComputePipelineDesc`, `LnvGpuAlphaMode`, `LnvGpuSwapchainDesc`, `LnvGpuPresentFeedback`, `LnvGpuLoadOp`, `LnvGpuStoreOp`, `LnvGpuColorAttachment`, `LnvGpuDepthStencilAttachment`, `LnvGpuRenderPassDesc`, `LnvGpuIndexFormat`, `LnvGpuBindGroupEntry`, `LnvGpuBindGroupDesc`, `LnvGpuDrawIndirectArgs`, `LnvGpuDrawIndexedIndirectArgs`, `LnvGpuDispatchIndirectArgs`, `LnvGpuTimingScope`, `LnvGpuFrameTiming`, `LnvGpuD3D11Import`, `LnvGpuD3D11TextureImport`, `LnvGpuD3D11TexturePlaneImport`, `LnvGpuD3D12Import`, `LnvGpuD3D12TextureImport`, `LnvGpuD3D12TexturePlaneImport`, `LnvGpuGles3ImportFlags`, `LnvGpuGles3GetProcAddress`, `LnvGpuGles3Import`, `LnvGpuGles3TextureImport`, `LnvGpuGles3FboImport`, `LnvGpuMetalImport`, `LnvGpuMetalTextureImport`, `LnvGpuVulkanImport`, `LnvGpuVulkanImageImport`, `LnvGpuVulkanAhbPlaneImport`
 
 ```c
 LNV_API LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const LnvGpuBackendInterface *backend, void *backend_self, LnvGpuDevice **out_device);;
@@ -1998,7 +2001,7 @@ LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const vo
 
 Headers: `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h`
 
-Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterEffect`, `LnvFilterCustom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasWarp`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
+Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterEffect`, `LnvFilterCustom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvWideStop`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasWarp`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DOutputDesc`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
 
 ```c
 LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);;
@@ -2024,6 +2027,8 @@ LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *laye
 LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);;
 LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);;
 LNV_API void lnv_canvas_pop(LnvCanvas *canvas);;
+LNV_API LnvPaint lnv_paint_wide(LnvColor color);;
+LNV_API LnvWideStop lnv_wide_stop(float offset, LnvColor color);;
 LNV_API void lnv_canvas_fill_rect(LnvCanvas *canvas, LnvRect rect, const LnvPaint *paint);;
 LNV_API void lnv_canvas_fill_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii, const LnvPaint *paint);;
 LNV_API void lnv_canvas_fill_ellipse(LnvCanvas *canvas, LnvRect bounds, const LnvPaint *paint);;
@@ -2058,6 +2063,7 @@ LNV_API LnvMat4 lnv_mat4_tilt(LnvVec2 center, float x, float y, float distance);
 LNV_API bool lnv_mat4_from_corners(LnvRect rect, const LnvVec2 corners[4], LnvMat4 *out);;
 LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *curves, uint32_t count);;
 LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);;
+LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer *cmd, const LnvRender2DOutputDesc *desc);;
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);;
 LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);;
 LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);;

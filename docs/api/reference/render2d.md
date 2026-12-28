@@ -1048,6 +1048,13 @@ typedef uint32_t LnvPaintKind;
 #define LNV_PAINT_CONIC_GRADIENT 3u
 ```
 
+```c
+#define LNV_PAINT_WIDE 0x100u
+```
+
+Added to one of the kinds: the colours are LnvColor and may lie outside of sRGB (RFC-0055). lnv_paint_wide and lnv_paint_wide_stops
+set it.
+
 #### `LnvGradientSpread`
 
 ```c
@@ -1095,6 +1102,59 @@ typedef struct LnvPaint {
 LNV_INLINE LnvPaint lnv_paint_solid(LnvColor8 color)
 ;
 ```
+
+#### `lnv_paint_wide`
+
+```c
+LNV_API LnvPaint lnv_paint_wide(LnvColor color);
+```
+
+One colour that may be more saturated than sRGB has them or brighter than white (RFC-0055): lnv_color_p3, lnv_oklch_to_linear and
+lnv_color_light make them. Shown as it is on targets with LNV_GPU_ENCODING_EXTENDED_SRGB, which are the windows that have
+LnvWindowDesc::color on a screen that can show more than sRGB; on others lnv_color_fit_srgb8 of it is drawn. Works wherever a paint
+does, the letters of LnvTextDrawDesc too.
+@thread any-thread
+@ownership Pure value.
+@return The paint; components that are not finite count as 0.
+@stability experimental
+
+#### `LnvWideStop`
+
+```c
+typedef struct LnvWideStop {
+    LnvGradientStop stop;
+    LnvColor color;                  /* linear, straight alpha */
+} LnvWideStop;
+```
+
+A stop with a wide colour. `stop.color` is what targets draw that are not LNV_GPU_ENCODING_EXTENDED_SRGB. @stability experimental
+
+#### `lnv_wide_stop`
+
+```c
+LNV_API LnvWideStop lnv_wide_stop(float offset, LnvColor color);
+```
+
+A stop for lnv_paint_wide_stops; `stop.color` becomes lnv_color_fit_srgb8 of `color`.
+@thread any-thread
+@ownership Pure value.
+@return The stop.
+@stability experimental
+
+#### `lnv_paint_wide_stops`
+
+```c
+LNV_INLINE LnvPaint lnv_paint_wide_stops(LnvPaint gradient, const LnvWideStop *stops, uint32_t stop_count)
+;
+```
+
+`gradient` (LINEAR, RADIAL, CONIC, and DIAMOND of an LnvCanvasPaint) with wide colours: `stops` take the place of its own. The colours
+between two stops are mixed as in every gradient, in premultiplied sRGB-encoded values.
+@param stops 2..LNV_CANVAS_MAX_GRADIENT_STOPS, ascending; copied when the paint is drawn, so they have to live until then.
+@thread any-thread
+@ownership Pure value; it points to `stops`.
+@return The paint.
+@stability experimental
 
 #### `LnvStroke`
 
@@ -2085,6 +2145,52 @@ do. The colour at a point is exactly that of the point, and between two points t
 Where the mesh is folded, the later cell lies above. For another outline push a clip.
 @return void (errors recorded on canvas).
 @ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
+### From a wide target to the screen (RFC-0055)
+
+#### `LnvRender2DOutputDesc`
+
+```c
+typedef struct LnvRender2DOutputDesc {
+    uint32_t size;                   /* = sizeof(LnvRender2DOutputDesc) */
+    LnvGpuTexture source;            /* RGBA16_FLOAT, SAMPLED; drawn with LNV_GPU_ENCODING_EXTENDED_SRGB */
+    LnvGpuTexture target;            /* RENDER_TARGET, as large as `source`; all of it is replaced */
+    LnvGpuColorSpace color_space;    /* of `target`. SRGB and DISPLAY_P3: RGBA8_UNORM or BGRA8_UNORM; SCRGB_LINEAR: RGBA16_FLOAT */
+    float white;                     /* SCRGB_LINEAR: what 1.0 becomes, LnvWindowDisplayColor::white; 0 = 1 */
+    float headroom;                  /* SCRGB_LINEAR: more light than this is cut off, in times white; 0 = 1 */
+} LnvRender2DOutputDesc;
+```
+
+What lnv_render2d_output converts, and into what. @stability experimental
+
+#### `lnv_render2d_output_desc_default`
+
+```c
+LNV_INLINE LnvRender2DOutputDesc lnv_render2d_output_desc_default(void)
+;
+```
+
+An LnvRender2DOutputDesc for SRGB, without textures.
+@thread any-thread
+@ownership Pure value.
+@return The descriptor with its size set.
+@stability experimental
+
+#### `lnv_render2d_output`
+
+```c
+LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer *cmd, const LnvRender2DOutputDesc *desc);
+```
+
+Convert what was drawn with LNV_GPU_ENCODING_EXTENDED_SRGB to the values that a screen wants: the last step of a frame with wide
+colours. Windows of App do it by themselves; this is for programs that have a swapchain of their own. Colours that the target does not
+have are cut off component by component, as when they are drawn into an ordinary target. Needs an open GPU frame.
+@param cmd Records into it, outside of a render pass, and the caller submits. NULL: into one of its own, and submits it.
+@return LNV_OK; LNV_ERR_INVALID_ARGUMENT (NULL, a format or size that does not fit, an unknown colour space);
+        LNV_ERR_STALE_HANDLE; LNV_ERR_UNSUPPORTED (no shaders for this device); LNV_ERR_OUT_OF_MEMORY; LNV_ERR_DEVICE_LOST.
+@ownership Borrows the textures until the GPU is done with the frame.
 @thread owner thread
 @stability experimental
 

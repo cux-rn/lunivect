@@ -14,6 +14,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "golden_wide.h"
 #include "lunivect/render2d_text.h"
 #include "lunivect/text.h"
 #include "lunivect/render2d_effects.h"

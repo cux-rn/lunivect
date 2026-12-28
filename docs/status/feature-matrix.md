@@ -54,6 +54,7 @@
 | Image | 异步图片提供器（`include/lunivect/image_provider.h`，`@stability experimental`，`T5-OPUS-I`，RFC-0034）：自定义 URL scheme、可选 `lnv_image_fetch_file` 独立 TU、默认惰性私有 `LnvJobPool`、在飞去重与取消、有界失败缓存（1024 条，不含 `ACCESS_DENIED`）、字节预算 LRU 与预乘 sRGB 面积平均缩放 | in progress（PR #410；Windows/WSL ASan+UBSan+TSan 验证中） | 5 |
 | Image | 按需链接的 GIF、WebP 解码器（`lnv_image_codec_gif`、`lnv_image_codec_webp`），逐帧合成的 `LnvImageAnimation`（GIF、APNG、WebP），主要颜色和强调色（`lnv_image_main_colors`、`lnv_image_accent_color`）（`T6-FX-11`、`T6-PAR-06`，RFC-0049） | implemented (untested on macOS, Android, iOS)（本机 Windows Debug、Release、ASan（D3D11、D3D12、软件 Vulkan）和 Linux GCC Release、Clang ASan+UBSan（软件 Vulkan、GLES3），三种格式的模糊测试各 2 到 4 分钟） | 6 |
 | Image | 颜色管理（ICC、cICP、gAMA、cHRM；设计 `RFC-0055` §8）、AVIF、编码 | not started | 2+ |
+| Render2D / Render3D | 广色域和 HDR 的画布（`RFC-0055` §4.5、§6、§7，`T6-REF-01`）：`LNV_GPU_ENCODING_EXTENDED_SRGB` 目标、`lnv_paint_wide`、宽渐变、宽颜色的文字、`lnv_render2d_output` | in progress：在 D3D11、D3D12 和软件 Vulkan 上测过，已有的参考图场景在宽目标上也对过；untested on Metal、GLES3、GL33 | 6 |
 | Media / Render2D | HDR 和广色域视频（`RFC-0055` §9，`T6-REF-01`）：PQ、HLG、BT.2020、P3 转成 sRGB 并按屏幕亮度压缩高光（BT.2390 的曲线），原色和两个亮度从 MP4、AV1、Media Foundation 读；Windows 上 10 位的 HEVC 解码成 `P010` | in progress：在 D3D11、D3D12 和软件 Vulkan 上对着双精度的参考算法测过；HEVC 只在一台 Windows 机器上用本机生成的片子试过（夹具只收免版税的编码）；untested on Metal、GLES3、GL33、macOS、Android | 6 |
 | Platform | 公共层（RFC-0002）：事件队列与字符串生命周期、窗口表、`lnv_platform_wake`（任意线程）、参数校验 | done（PR #15，CI：`platform.host`；本机另在 Android 真机上通过） | 1 |
 | Platform | host 后端（嵌入）：包装宿主窗口，宿主推送事件，剪贴板/光标/输入法位置经回调交给宿主 | done（同上） | 1 |

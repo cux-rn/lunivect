@@ -600,6 +600,12 @@ typedef uint32_t LnvGpuEncoding;
 #define LNV_GPU_ENCODING_EXTENDED_SRGB 1u /* RGBA16_FLOAT only: with the curve of sRGB; less than 0 (colours that sRGB does not have) and
                                            * more than 1 (brighter than white) allowed */
 
+/** How the values that a screen is given are to be understood (RFC-0055). @stability experimental */
+typedef uint32_t LnvGpuColorSpace;
+#define LNV_GPU_COLOR_SPACE_SRGB         0u /* default */
+#define LNV_GPU_COLOR_SPACE_DISPLAY_P3   1u /* the primaries of P3, the curve of sRGB; BGRA8_UNORM or RGBA8_UNORM */
+#define LNV_GPU_COLOR_SPACE_SCRGB_LINEAR 2u /* the primaries of sRGB, linear, less than 0 and more than 1 allowed; RGBA16_FLOAT */
+
 /* ==== YUV video frames (RFC-0019, @stability experimental) ==================================== */
 
 typedef uint32_t LnvYuvPixelLayout;

@@ -1127,7 +1127,7 @@ void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect
                                   LnvRect r, double line_left, LnvColor8 c8, float min_h)
 {
     const LnvTextDecorationRect dec = *dec_in;
-    const LnvPaint paint = lnv_paint_solid(c8);
+    const LnvPaint paint = lnv_r2d_ink_(canvas, c8);
     float t_raw, t_draw;
 
     if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h) ||

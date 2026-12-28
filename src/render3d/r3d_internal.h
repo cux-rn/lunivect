@@ -384,8 +384,8 @@ struct LnvR3dFrame {
     uint32_t target_w;
     uint32_t target_h;
     LnvGpuFormat target_format;
-    bool target_is_srgb;
-    bool target_is_float;
+    bool target_encode;       /* the shader applies the curve of sRGB: not an _SRGB format, nor half floats that hold linear light */
+    LnvColor clear_stored;    /* the clear colour as the target holds it */
     uint32_t vp_x;
     uint32_t vp_y;
     uint32_t vp_w;
@@ -561,7 +561,7 @@ LnvResult lnv_r3d_pp_ensure_bloom_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_
 LnvResult lnv_r3d_pp_ensure_aa_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_h);
 void lnv_r3d_pp_record_bloom_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, float threshold, float radius);
 LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvGpuTexture dst_tex,
-                                LnvGpuFormat dst_format, bool dst_is_srgb, bool dst_is_float,
+                                LnvGpuFormat dst_format, bool dst_encode,
                                 LnvGpuLoadOp load_op, LnvColor clear_color,
                                 uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh,
                                 LnvR3dAntiAlias mode);

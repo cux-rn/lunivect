@@ -3031,6 +3031,121 @@ static void test_r3d_b4_particles_emit_inf_and_cpu_gpu_cap_parity(void)
     LNV_CHECK(ran > 0u);
 }
 
+/* RFC-0055 section 4.5: in half floats with the curve of sRGB the picture is that of eight bits, for every tone map and with FXAA, and so
+ * is what the clear colour fills beside the viewport. */
+static float r3d_from_half_(uint16_t h)
+{
+    int e = (h >> 10) & 31, m = h & 1023;
+    float v = e == 0 ? ldexpf((float)m, -24) : ldexpf((float)(m + 1024), e - 25);
+    return (h & 0x8000u) != 0u ? -v : v;
+}
+
+static void r3d_readback_rgba16f_(LnvGpuDevice *dev, LnvGpuTexture rt, float *out, uint32_t w, uint32_t h)
+{
+    uint32_t pitch = ((w * 8u) + 255u) & ~255u, x, y;
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint16_t *tmp = (uint16_t *)malloc((size_t)pitch * h);
+    LNV_REQUIRE(tmp != NULL);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = w;
+    reg.height = h;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0u, tmp, (uint64_t)pitch * h));
+    for (y = 0u; y < h; ++y) {
+        for (x = 0u; x < w * 4u; ++x) out[(size_t)y * w * 4u + x] = r3d_from_half_(tmp[(size_t)y * (pitch / 2u) + x]);
+    }
+    lnv_gpu_buffer_destroy(dev, rb);
+    free(tmp);
+}
+
+static void test_r3d_extended_target(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends), b;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dMesh quad;
+        LnvR3dMaterial mat = {0};
+        LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+        LnvGpuTexture rt[2];
+        LnvR3dCamera cam = r3d_front_camera_(3.0f);
+        LnvR3dTarget target = lnv_r3d_target_init();
+        LnvR3dFrame *frame = NULL;
+        LnvMat4 id = lnv_mat4_identity();
+        static uint8_t px[32u * 32u * 4u];
+        static float wide[32u * 32u * 4u];
+        uint32_t tm, i;
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        quad = r3d_make_quad_mesh_(f.r3d, 0.7f, 0u);
+        md.kind = LNV_R3D_MATERIAL_UNLIT;
+        md.base_color_factor.r = 0.8f;
+        md.base_color_factor.g = 0.3f;
+        md.base_color_factor.b = 0.02f;
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat) == LNV_OK);
+        rt[0] = r3d_make_rt_(f.dev, 32u, 32u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        rt[1] = r3d_make_rt_(f.dev, 32u, 32u, LNV_GPU_FORMAT_RGBA16_FLOAT);
+        target.viewport_px = lnv_rect(0.0f, 0.0f, 32.0f, 24.0f);
+        target.clear_color.r = target.clear_color.g = 0.2f;
+        target.clear_color.b = 0.6f;
+        target.msaa_samples = 1u;
+        for (tm = 0u; tm < 5u; ++tm) {
+            float worst = 0.0f;
+            uint32_t k;
+            target.post.tone_map = tm < 4u ? tm : LNV_R3D_TONEMAP_NEUTRAL;
+            target.post.anti_alias = tm < 4u ? LNV_R3D_AA_NONE : LNV_R3D_AA_FXAA;
+            for (k = 0u; k < 2u; ++k) {
+                target.color_texture = rt[k];
+                target.encoding = k == 1u ? LNV_GPU_ENCODING_EXTENDED_SRGB : LNV_GPU_ENCODING_FROM_FORMAT;
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                lnv_r3d_frame_draw_mesh(frame, quad, 0u, mat, &id);
+                LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            }
+            r3d_readback_rgba8_(f.dev, rt[0], 32u, 32u, px);
+            r3d_readback_rgba16f_(f.dev, rt[1], wide, 32u, 32u);
+            for (i = 0u; i < 32u * 32u * 4u; ++i) worst = lnv_maxf(worst, fabsf(wide[i] * 255.0f - (float)px[i]));
+            if (!(worst < 1.0f)) {
+                lnv_test_failf(__FILE__, __LINE__, "%s, tone map %u: %.2f steps apart", lnv_gpu_backend_name(backends[b]), (unsigned)tm,
+                               (double)worst);
+            }
+            if (tm == LNV_R3D_TONEMAP_NONE) {
+                const uint8_t *beside = px + (28u * 32u + 16u) * 4u;
+                if (abs((int)beside[0] - 124) > 1 || abs((int)beside[2] - 203) > 1) {
+                    lnv_test_failf(__FILE__, __LINE__, "0.2, 0.2, 0.6 beside the viewport became %u %u %u", (unsigned)beside[0],
+                                   (unsigned)beside[1], (unsigned)beside[2]);
+                }
+            }
+        }
+        target.color_texture = rt[0];
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_CHECK(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_ERR_INVALID_ARGUMENT);   /* of eight bits */
+        target.color_texture = rt[1];
+        target.encoding = 2u;
+        LNV_CHECK(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        lnv_gpu_texture_destroy(f.dev, rt[0]);
+        lnv_gpu_texture_destroy(f.dev, rt[1]);
+        lnv_r3d_material_destroy(f.r3d, mat);
+        lnv_r3d_mesh_destroy(f.r3d, quad);
+        r3d_fx_destroy_(&f);
+    }
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -3039,6 +3154,7 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.alpha_and_sorting", test_r3d_alpha_and_sorting},
     {"render3d.instancing_and_culling", test_r3d_instancing_and_culling},
     {"render3d.msaa_and_tonemapping", test_r3d_msaa_and_tonemapping},
+    {"render3d.extended_target", test_r3d_extended_target},
     {"render3d.device_loss_recovery", test_r3d_device_loss_recovery},
     {"render3d.steady_state_zero_alloc", test_r3d_steady_state_zero_alloc},
     {"render3d.ibl_procedural_sky_and_skybox", test_r3d_ibl_procedural_sky_and_skybox},

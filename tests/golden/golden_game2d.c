@@ -16,6 +16,7 @@
 #include "lunivect/game2d.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "golden_wide.h"
 
 #include <stdio.h>
 #include <stdlib.h>

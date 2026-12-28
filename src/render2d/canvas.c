@@ -34,16 +34,18 @@ static bool r2d_finite_radii(LnvCornerRadii r)
 
 static bool r2d_validate_paint(LnvCanvas *c, const LnvPaint *paint, const char *fn)
 {
+    LnvPaintKind kind;
     uint32_t i;
     if (paint == NULL) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: paint is NULL", fn);
         return false;
     }
-    if (paint->kind > LNV_PAINT_CONIC_GRADIENT) {
+    kind = LNV_R2D_PAINT_KIND_(paint);
+    if (kind > LNV_PAINT_CONIC_GRADIENT) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: unknown paint kind %u", fn, (unsigned)paint->kind);
         return false;
     }
-    if (paint->kind == LNV_PAINT_SOLID) {
+    if (kind == LNV_PAINT_SOLID) {
         return true;
     }
     if (paint->stops == NULL || paint->stop_count < 2u || paint->stop_count > LNV_CANVAS_MAX_GRADIENT_STOPS) {
@@ -57,29 +59,29 @@ static bool r2d_validate_paint(LnvCanvas *c, const LnvPaint *paint, const char *
         return false;
     }
     for (i = 0u; i < paint->stop_count; ++i) {
-        float off = paint->stops[i].offset;
+        float off = lnv_r2d_stop_(paint, i)->offset;
         if (!r2d_finite_f(off) || off < 0.0f || off > 1.0f) {
             lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: gradient stop %u offset out of [0,1]", fn,
                                  (unsigned)i);
             return false;
         }
-        if (i > 0u && off < paint->stops[i - 1u].offset) {
+        if (i > 0u && off < lnv_r2d_stop_(paint, i - 1u)->offset) {
             lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: gradient stop offsets must be ascending", fn);
             return false;
         }
     }
-    if (paint->kind == LNV_PAINT_LINEAR_GRADIENT) {
+    if (kind == LNV_PAINT_LINEAR_GRADIENT) {
         if (!r2d_finite_vec2(paint->p0) || !r2d_finite_vec2(paint->p1)) {
             lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: linear gradient endpoints must be finite", fn);
             return false;
         }
-    } else if (paint->kind == LNV_PAINT_RADIAL_GRADIENT) {
+    } else if (kind == LNV_PAINT_RADIAL_GRADIENT) {
         if (!r2d_finite_vec2(paint->p0) || !r2d_finite_f(paint->radius) || paint->radius <= 0.0f) {
             lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: radial gradient needs finite center and radius > 0",
                                  fn);
             return false;
         }
-    } else if (paint->kind == LNV_PAINT_CONIC_GRADIENT) {
+    } else if (kind == LNV_PAINT_CONIC_GRADIENT) {
         if (!r2d_finite_vec2(paint->p0) || !r2d_finite_f(paint->angle)) {
             lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: conic gradient needs finite center and angle", fn);
             return false;
@@ -191,6 +193,62 @@ static void r2d_premul_color(LnvColor8 col, float opacity, float out[4])
     out[3] = a;
 }
 
+/* The curve of sRGB, for light that is less than 0 and more than 1 too. */
+static float r2d_encode(float x)
+{
+    const float e = lnv_linear_to_srgb(lnv_minf(fabsf(x), 4096.0f));
+    return x < 0.0f ? -e : e;
+}
+
+/* How bright, in times white. In Display P3: a saturated colour has more than 1 of red in sRGB without being brighter than white. */
+static float r2d_light(LnvColor w)
+{
+    const float r = 0.82246197f * w.r + 0.17753803f * w.g, g = 0.03319420f * w.r + 0.96680580f * w.g;
+    const float b = 0.01708263f * w.r + 0.07239744f * w.g + 0.91051993f * w.b;
+    return lnv_maxf(r, lnv_maxf(g, b));
+}
+
+void lnv_r2d_paint_color_(LnvCanvas *c, const LnvPaint *paint, uint32_t stop, float opacity, float out[4])
+{
+    const LnvGradientStop *s = stop != LNV_R2D_PAINT_ITSELF_ ? lnv_r2d_stop_(paint, stop) : NULL;
+    LnvColor w;
+    float a, light, k = 1.0f;
+    if ((paint->kind & LNV_PAINT_WIDE) == 0u || !c->extended) {
+        r2d_premul_color(s != NULL ? s->color : paint->color, opacity, out);
+        return;
+    }
+    if (s != NULL) {
+        w = ((const LnvWideStop *)(const void *)s)->color;
+    } else {
+        w.r = paint->p0.x;
+        w.g = paint->p0.y;
+        w.b = paint->p1.x;
+        w.a = paint->p1.y;
+    }
+    if (!isfinite(w.r)) w.r = 0.0f;
+    if (!isfinite(w.g)) w.g = 0.0f;
+    if (!isfinite(w.b)) w.b = 0.0f;
+    a = isfinite(w.a) ? lnv_clampf(w.a, 0.0f, 1.0f) * opacity : 0.0f;
+    light = lnv_minf(r2d_light(w), 1e6f);
+    if (a > 0.0f && light > c->r2d->light) c->r2d->light = light;
+    if (light > c->headroom) k = c->headroom / light;   /* the same colour, as bright as the screen can show it */
+    out[0] = r2d_encode(w.r * k) * a;
+    out[1] = r2d_encode(w.g * k) * a;
+    out[2] = r2d_encode(w.b * k) * a;
+    out[3] = a;
+}
+
+LnvPaint lnv_r2d_ink_(const LnvCanvas *c, LnvColor8 color)
+{
+    return c->ink != NULL ? *c->ink : lnv_paint_solid(color);
+}
+
+static void r2d_ink_color(LnvCanvas *c, LnvColor8 color, float out[4])
+{
+    const LnvPaint ink = lnv_r2d_ink_(c, color);
+    lnv_r2d_paint_color_(c, &ink, LNV_R2D_PAINT_ITSELF_, c->opacity, out);
+}
+
 static float r2d_pack_rgb(LnvColor8 c)
 {
     return (float)((uint32_t)c.r | (uint32_t)c.g << 8 | (uint32_t)c.b << 16);   /* 24 bits: exact in a float */
@@ -209,8 +267,9 @@ static void r2d_approximated_gradient(LnvRender2D *r)
 static bool r2d_fill_paint(LnvCanvas *c, const LnvPaint *paint, const LnvMat3 *local_from_dip,
                            float extra_conic_rot, LnvR2dInstance_ *inst)
 {
-    if (paint->kind == LNV_PAINT_SOLID) {
-        r2d_premul_color(paint->color, c->opacity, inst->paint0);
+    const LnvPaintKind kind = LNV_R2D_PAINT_KIND_(paint);
+    if (kind == LNV_PAINT_SOLID) {
+        lnv_r2d_paint_color_(c, paint, LNV_R2D_PAINT_ITSELF_, c->opacity, inst->paint0);
         inst->paint1[0] = 0.0f;
         inst->paint1[1] = 1.0f;
         inst->meta[1] = 0.0f;
@@ -218,8 +277,9 @@ static bool r2d_fill_paint(LnvCanvas *c, const LnvPaint *paint, const LnvMat3 *l
     }
 
     {
-        const LnvGradientStop *first = &paint->stops[0], *last = &paint->stops[paint->stop_count - 1u];
-        bool two = paint->stop_count == 2u && first->offset <= 0.0f && last->offset >= 1.0f;
+        const LnvGradientStop *first = lnv_r2d_stop_(paint, 0u), *last = lnv_r2d_stop_(paint, paint->stop_count - 1u);
+        bool two = paint->stop_count == 2u && first->offset <= 0.0f && last->offset >= 1.0f &&
+                   ((paint->kind & LNV_PAINT_WIDE) == 0u || !c->extended);
         uint32_t row = 0u;
         if (!two && lnv_r2d_grad_acquire_(c->r2d, paint, &row) != LNV_OK) {
             r2d_approximated_gradient(c->r2d);
@@ -228,14 +288,14 @@ static bool r2d_fill_paint(LnvCanvas *c, const LnvPaint *paint, const LnvMat3 *l
         if (two) {   /* nearly every gradient: the instance has room for two colours. The others share a table. */
             inst->paint1[0] = r2d_pack_rgb(first->color);
             inst->meta[2] = r2d_pack_rgb(last->color);
-            inst->meta[1] = (float)(paint->kind | paint->spread << 2 | 16u | (uint32_t)first->color.a << 5 | (uint32_t)last->color.a << 13);
+            inst->meta[1] = (float)(kind | paint->spread << 2 | 16u | (uint32_t)first->color.a << 5 | (uint32_t)last->color.a << 13);
         } else {
             inst->paint1[0] = ((float)row + 0.5f) / (float)c->r2d->grad_capacity;
-            inst->meta[1] = (float)(paint->kind | (paint->spread << 2));
+            inst->meta[1] = (float)(kind | (paint->spread << 2));
         }
         inst->paint1[1] = c->opacity;
 
-        if (paint->kind == LNV_PAINT_LINEAR_GRADIENT) {
+        if (kind == LNV_PAINT_LINEAR_GRADIENT) {
             LnvVec2 p0 = lnv_mat3_transform_point(*local_from_dip, paint->p0);
             LnvVec2 p1 = lnv_mat3_transform_point(*local_from_dip, paint->p1);
             float dx = p1.x - p0.x;
@@ -248,12 +308,12 @@ static bool r2d_fill_paint(LnvCanvas *c, const LnvPaint *paint, const LnvMat3 *l
                 inst->paint0[3] = dy / len2;
             } else {
                 /* Degenerate zero-length linear gradient: fill with last stop color. */
-                r2d_premul_color(paint->stops[paint->stop_count - 1u].color, c->opacity, inst->paint0);
+                lnv_r2d_paint_color_(c, paint, paint->stop_count - 1u, c->opacity, inst->paint0);
                 inst->paint1[0] = 0.0f;
                 inst->paint1[1] = 1.0f;
                 inst->meta[1] = 0.0f;
             }
-        } else if (paint->kind == LNV_PAINT_RADIAL_GRADIENT) {
+        } else if (kind == LNV_PAINT_RADIAL_GRADIENT) {
             LnvVec2 ctr = lnv_mat3_transform_point(*local_from_dip, paint->p0);
             /* Scale radius along local_from_dip (uniform for snapped/similarity; average for general). */
             float sx = sqrtf(local_from_dip->m[0] * local_from_dip->m[0] +
@@ -1470,7 +1530,7 @@ void lnv_canvas_pop(LnvCanvas *c)
                 inst.paint1[1] = 1.0f;
                 inst.paint1[2] = 1.0f; /* axis-aligned 1:1 physical pixel alignment */
                 inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
-                inst.meta[1] = lnv_r2d_is_linear_(c, cp->format) ? 1.0f : 0.0f;
+                inst.meta[1] = lnv_r2d_is_stored_(c, cp->format, cp->format) ? 1.0f : 0.0f;
                 inst.meta[2] = (float)(enlarge ? LNV_R2D_TEX_EXTRA_LIN : LNV_R2D_TEX_EXTRA_NEAREST);
                 inst.meta[3] = (float)c->clip_index;
 
@@ -2716,10 +2776,7 @@ void lnv_canvas_draw_texture(LnvCanvas *c, LnvGpuTexture texture, const LnvRect 
     inv_h = 1.0f / (float)td.height;
     tex_src = (sampling == LNV_CANVAS_SAMPLING_NEAREST) ? LNV_R2D_TEX_EXTRA_NEAREST : LNV_R2D_TEX_EXTRA_LIN;
     /* Hardware sampling of _SRGB or float textures already produces linear values when target is linear. */
-    already_linear = lnv_r2d_is_linear_(c, c->target_format) &&
-                     (td.format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
-                      td.format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
-                      td.format == LNV_GPU_FORMAT_RGBA16_FLOAT);
+    already_linear = lnv_r2d_is_stored_(c, c->target_format, td.format);
 
     r2d_emit_textured_quad(c, dst, sr.x * inv_w, sr.y * inv_h, (sr.x + sr.w) * inv_w, (sr.y + sr.h) * inv_h,
                            LNV_R2D_KIND_IMAGE_RGBA, tex_src, 0.0f, texture.id, tint, already_linear);
@@ -2965,10 +3022,7 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
     }
     if (frame->layout == LNV_YUV_LAYOUT_RGBA8) {
         primaries = LNV_COLOR_PRIMARIES_BT709;
-        already_linear = lnv_r2d_is_linear_(c, c->target_format) &&
-                         (td[0].format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
-                          td[0].format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
-                          td[0].format == LNV_GPU_FORMAT_RGBA16_FLOAT);
+        already_linear = lnv_r2d_is_stored_(c, c->target_format, td[0].format);
     } else if (frame->color_space.transfer >= LNV_COLOR_TRANSFER_PQ) {
         transfer = frame->color_space.transfer - LNV_COLOR_TRANSFER_PQ + 1u;
         if (primaries == LNV_COLOR_PRIMARIES_UNKNOWN) primaries = LNV_COLOR_PRIMARIES_BT2020;
@@ -3071,7 +3125,9 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
     yinst.meta[3] = (float)c->clip_index;   /* at most LNV_R2D_CLIPS_PER_CHUNK, so less than 256 */
     if (transfer != 0u) {
         const LnvHdrMetadata *hdr = LNV_DESC_HAS(frame, LnvGpuYuvFrame, hdr) ? &frame->hdr : NULL;
-        yinst.meta[3] += 256.0f * (float)r2d_yuv_peak_(frame->color_space.transfer, hdr);   /* exact: below 2^24 */
+        const uint32_t peak = r2d_yuv_peak_(frame->color_space.transfer, hdr);
+        yinst.meta[3] += 256.0f * (float)peak;   /* exact: below 2^24 */
+        if (c->extended && yinst.tint[1] > 0.0f) c->r2d->light = lnv_maxf(c->r2d->light, (float)peak / c->white_nits);
     }
 
     memset(&item, 0, sizeof(item));
@@ -3152,7 +3208,7 @@ void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, floa
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
         inst.meta[1] = 0.0f;
     } else {
-        r2d_premul_color(color, c->opacity, inst.paint0);
+        r2d_ink_color(c, color, inst.paint0);
         tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
         inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
@@ -3207,7 +3263,7 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
         inst.meta[1] = 0.0f;
     } else {
-        r2d_premul_color(color, c->opacity, inst.paint0);
+        r2d_ink_color(c, color, inst.paint0);
         tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
         inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
@@ -3227,7 +3283,7 @@ void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
 
     if (mesh == NULL || mesh->tri_count == 0u || c->scissor_empty) return;
     vcount = mesh->tri_count * 3u;
-    r2d_premul_color(color, c->opacity, p0);
+    r2d_ink_color(c, color, p0);
 
     /* Ensure capacity and append shifted solid-color path vertices directly (zero extra copy). */
     if (c->r2d->path_vert_count + vcount > c->r2d->path_vert_capacity) {

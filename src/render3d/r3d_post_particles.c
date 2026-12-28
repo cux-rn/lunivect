@@ -369,7 +369,7 @@ static LnvResult r3d_get_aa_pipeline_(LnvRender3D *r3d, const LnvR3dAaPipeKey_ *
 }
 
 LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvGpuTexture dst_tex,
-                                LnvGpuFormat dst_format, bool dst_is_srgb, bool dst_is_float,
+                                LnvGpuFormat dst_format, bool dst_encode,
                                 LnvGpuLoadOp load_op, LnvColor clear_color,
                                 uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh,
                                 LnvR3dAntiAlias mode)
@@ -390,7 +390,7 @@ LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvG
     ubo.pp_p0[0] = 1.0f / (float)vw;
     ubo.pp_p0[1] = 1.0f / (float)vh;
     ubo.pp_p0[2] = 1.0f;
-    ubo.pp_p0[3] = (dst_is_srgb || dst_is_float) ? 1.0f : 0.0f;
+    ubo.pp_p0[3] = dst_encode ? 0.0f : 1.0f;
     ubo.pp_uv[2] = 1.0f;
     ubo.pp_uv[3] = 1.0f;
 

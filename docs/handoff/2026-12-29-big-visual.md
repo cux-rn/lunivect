@@ -68,3 +68,13 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - Windows 上 10 位的 HEVC 以前被截成 8 位，现在解码成 `P010`。
 - `LnvRender2DTarget` 已经有 `encoding`、`white_nits`、`headroom`，视频在宽目标里直出；画布其余部分是第 1 批。
 - **只在一台 Windows 机器上试过的**：HEVC 的 HDR（本机生成的片子，不进仓库，因为夹具只收免版税的编码）。**没有测过**：Metal、GLES3、GL33 的着色器，macOS 和 Android 的硬件解码（`hvcC` 认出 10 位以后，macOS 会改要 10 位输出）。
+
+## 6. 画布里的宽颜色（RFC-0055 第 1 批）
+
+画布能画 sRGB 没有的颜色和比白还亮的颜色：目标是 `RGBA16_FLOAT` 加 `LNV_GPU_ENCODING_EXTENDED_SRGB`，画笔用 `lnv_paint_wide`，最后 `lnv_render2d_output` 换算成屏幕要的值。普通目标上画的是最接近的普通颜色。窗口自己做这些是第 2 批，现在要自己管目标。
+
+- **普通目标逐位不变**：三个后端的参考图一张没动。同样的场景画到宽目标再换算回 8 位，和参考图比，规则和参考图一样；两个场景放宽，原因在 RFC §17。用 `LNV_GOLDEN_WIDE=1` 跑，CTest 里叫 `golden.wide`，输出在 `golden-out/<后端>-wide/`。
+- 滤镜和混合模式不改 P3 和比白亮的颜色，除非公式本来就要改（RFC §6）。自己写的滤镜会收到小于 0、大于 1 的颜色，指南 02 里写了。
+- `lnv_r2d_take_light_` 是给 App 用的内部函数：上次问过以后画过的最大亮度，`auto` 靠它。
+- 3D：`LnvR3dTarget.encoding`。顺手修了 KI-2244（视口外的清除色没有编码）。
+- 新参考图 `r2d_wide_100`：D3D11、D3D12、软件 Vulkan 已画；**GLES3、GL33、Metal 的要架构师画**。这三个后端的着色器生成了，没有在上面跑过。

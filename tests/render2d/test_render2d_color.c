@@ -10,8 +10,13 @@
 #define SF_H 120
 #define SF_PITCH 1280u     /* 160 half-float pixels, and a multiple of LNV_GPU_COPY_PITCH_ALIGNMENT */
 #include "styles_fixture.h"
+#include "lunivect/render2d_effects.h"
 
 #define CO_COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+float lnv_r2d_take_light_(LnvRender2D *r);   /* render2d.c; App asks with it what the frame needs */
+#endif
 
 /* ---- The reference ---------------------------------------------------------------------------- */
 
@@ -496,6 +501,9 @@ static void run_color_video_wide(LnvGpuBackend backend)
             screen.headroom = headrooms[i];
             LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 203.0f, headrooms[i], lnv_color8(0, 0, 0, 255), co_film_draw, &s));
             co_film_check(&f, &s, true, &screen, 1000.0, 1.0, what);
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+            LNV_CHECK(fabsf(lnv_r2d_take_light_(f.r2d) - 1000.0f / 203.0f) < 0.01f);
+#endif
         }
     }
     s.frame.color_space.transfer = LNV_COLOR_TRANSFER_SDR_SRGB;
@@ -521,12 +529,617 @@ static void run_color_video_wide(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+/* ---- Wide colours (sections 4 and 5) ----------------------------------------------------------- */
+
+typedef struct CoPixel {
+    double c[4];
+} CoPixel;
+
+static CoPixel co_at(const SfFx *f, int x, int y)
+{
+    CoPixel p;
+    int i;
+    for (i = 0; i < 4; ++i) p.c[i] = co_half(f->px + (size_t)y * SF_PITCH + (size_t)x * 8u + (size_t)i * 2u);
+    return p;
+}
+
+/* What an extended target holds for `w`: with the curve of sRGB, premultiplied; too bright a colour is scaled down, all of it. */
+static CoPixel co_stored(LnvColor w, double headroom)
+{
+    static const double to_p3[3][3] = {{0.8224619688, 0.1775380312, 0.0}, {0.0331941989, 0.9668058011, 0.0}, {0.0170826307, 0.0723974407, 0.9105199286}};
+    double in[3], light = 0.0, k = 1.0;
+    CoPixel p;
+    int i;
+    in[0] = w.r;
+    in[1] = w.g;
+    in[2] = w.b;
+    for (i = 0; i < 3; ++i) {
+        double v = to_p3[i][0] * in[0] + to_p3[i][1] * in[1] + to_p3[i][2] * in[2];
+        if (v > light) light = v;
+    }
+    if (light > headroom) k = headroom / light;
+    for (i = 0; i < 3; ++i) p.c[i] = co_encode(in[i] * k) * w.a;
+    p.c[3] = w.a;
+    return p;
+}
+
+static CoPixel co_mix(CoPixel a, CoPixel b, double t)
+{
+    int i;
+    for (i = 0; i < 4; ++i) a.c[i] += (b.c[i] - a.c[i]) * t;
+    return a;
+}
+
+/* `p` over opaque black. */
+static void co_expect(const SfFx *f, int x, int y, CoPixel p, double tolerance, const char *what)
+{
+    CoPixel got = co_at(f, x, y);
+    if (!(fabs(got.c[0] - p.c[0]) <= tolerance && fabs(got.c[1] - p.c[1]) <= tolerance && fabs(got.c[2] - p.c[2]) <= tolerance)) {
+        lnv_test_failf(__FILE__, __LINE__, "%s at %d, %d: %.4f %.4f %.4f, not %.4f %.4f %.4f", what, x, y, got.c[0], got.c[1], got.c[2],
+                       p.c[0], p.c[1], p.c[2]);
+    }
+}
+
+typedef struct CoPaints {
+    LnvColor red, glare, dim;      /* the red of Display P3; three times white, half transparent; an ordinary colour */
+    LnvWideStop three[3], two[2];
+    bool plain;                    /* with what lnv_color_fit_srgb8 makes of them */
+} CoPaints;
+
+static LnvPaint co_paint(const CoPaints *s, LnvColor w)
+{
+    return s->plain ? lnv_paint_solid(lnv_color_fit_srgb8(w)) : lnv_paint_wide(w);
+}
+
+static LnvPaint co_gradient(const CoPaints *s, LnvPaintKind kind, LnvVec2 p0, LnvVec2 p1, const LnvWideStop *stops, uint32_t count,
+                            LnvGradientStop *plain)
+{
+    LnvPaint p = lnv_paint_solid(lnv_color8(255, 255, 255, 255));
+    uint32_t i;
+    p.kind = kind;
+    p.p0 = p0;
+    p.p1 = p1;
+    p.radius = 20.0f;
+    if (!s->plain) return lnv_paint_wide_stops(p, stops, count);
+    for (i = 0u; i < count; ++i) {
+        plain[i].offset = stops[i].stop.offset;
+        plain[i].color = lnv_color_fit_srgb8(stops[i].color);
+    }
+    p.stops = plain;
+    p.stop_count = count;
+    return p;
+}
+
+static void co_paints_init(CoPaints *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->red = lnv_color_p3(1.0f, 0.0f, 0.0f, 1.0f);
+    s->glare.r = s->glare.g = 3.0f;
+    s->glare.b = 1.5f;
+    s->glare.a = 0.5f;
+    s->dim.g = 0.25f;
+    s->dim.b = 0.5f;
+    s->dim.a = 1.0f;
+    s->three[0] = lnv_wide_stop(0.0f, s->red);
+    s->three[1] = lnv_wide_stop(0.25f, lnv_color_light(s->dim, 5.0f));
+    s->three[2] = lnv_wide_stop(1.0f, s->dim);
+    s->two[0] = lnv_wide_stop(0.0f, s->dim);
+    s->two[1] = lnv_wide_stop(1.0f, s->red);
+}
+
+static void co_draw_paints(LnvCanvas *c, void *user)
+{
+    const CoPaints *s = (const CoPaints *)user;
+    LnvGradientStop plain[3][3];
+    LnvPaint red = co_paint(s, s->red), glare = co_paint(s, s->glare), g;
+    LnvCanvasPaint cp;
+    LnvCanvasShape shape;
+    LnvStroke line;
+    memset(&line, 0, sizeof(line));
+    line.width = 6.0f;
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 20.0f, 20.0f), &red);
+    lnv_canvas_fill_rounded_rect(c, lnv_rect(20.0f, 0.0f, 20.0f, 20.0f), lnv_corner_radii(4.0f), &glare);
+    lnv_canvas_stroke_line(c, lnv_vec2(44.0f, 10.0f), lnv_vec2(76.0f, 10.0f), &line, &red);
+    lnv_canvas_fill_ellipse(c, lnv_rect(80.0f, 0.0f, 20.0f, 20.0f), &glare);
+    g = co_gradient(s, LNV_PAINT_LINEAR_GRADIENT, lnv_vec2(0.0f, 0.0f), lnv_vec2(160.0f, 0.0f), s->three, 3u, plain[0]);
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 24.0f, 160.0f, 20.0f), &g);
+    g = co_gradient(s, LNV_PAINT_LINEAR_GRADIENT, lnv_vec2(0.0f, 0.0f), lnv_vec2(160.0f, 0.0f), s->two, 2u, plain[1]);
+    lnv_canvas_push_opacity(c, 0.5f);
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 48.0f, 160.0f, 20.0f), &g);
+    lnv_canvas_pop(c);
+    g = co_gradient(s, LNV_PAINT_RADIAL_GRADIENT, lnv_vec2(24.0f, 96.0f), lnv_vec2(24.0f, 96.0f), s->three, 3u, plain[2]);
+    lnv_canvas_fill_rect(c, lnv_rect(4.0f, 76.0f, 40.0f, 40.0f), &g);
+    g.kind = (g.kind & ~3u) | LNV_PAINT_DIAMOND_GRADIENT;
+    g.p0 = lnv_vec2(74.0f, 96.0f);
+    cp = lnv_canvas_paint_from(g);
+    shape = lnv_canvas_shape_rect(lnv_rect(54.0f, 76.0f, 40.0f, 40.0f));
+    lnv_canvas_fill_shape(c, &shape, &cp);
+}
+
+static void co_check_paints(const SfFx *f, const CoPaints *s, double headroom)
+{
+    CoPixel three[3], two[2], half;
+    int x, i;
+    for (i = 0; i < 3; ++i) three[i] = co_stored(s->three[i].color, headroom);
+    for (i = 0; i < 2; ++i) two[i] = co_stored(s->two[i].color, headroom);
+    co_expect(f, 10, 10, co_stored(s->red, headroom), 1e-3, "a rectangle");
+    co_expect(f, 30, 10, co_stored(s->glare, headroom), 1e-3, "a rounded rectangle");
+    co_expect(f, 60, 10, co_stored(s->red, headroom), 1e-3, "a line");
+    co_expect(f, 90, 10, co_stored(s->glare, headroom), 1e-3, "an ellipse");
+    for (x = 3; x < 160; x += 11) {
+        double t = (x + 0.5) / 160.0;
+        co_expect(f, x, 34, t < 0.25 ? co_mix(three[0], three[1], t / 0.25) : co_mix(three[1], three[2], (t - 0.25) / 0.75), 0.012,
+                  "a gradient of three colours");
+        half = co_mix(two[0], two[1], t);
+        for (i = 0; i < 4; ++i) half.c[i] *= 0.5;
+        co_expect(f, x, 58, half, 0.004, "a gradient of two");
+    }
+    for (x = 26; x < 42; x += 5) {
+        double t = (x + 0.5 - 24.0) / 20.0;   /* on the lines through the centre both are |x| / 20; half a pixel beside them, nearly */
+        CoPixel p = t < 0.25 ? co_mix(three[0], three[1], t / 0.25) : co_mix(three[1], three[2], (t - 0.25) / 0.75);
+        co_expect(f, x, 96, p, 0.05, "a radial gradient");
+        t = (x + 0.5 - 24.0 + 0.5) / 20.0;
+        p = t < 0.25 ? co_mix(three[0], three[1], t / 0.25) : co_mix(three[1], three[2], (t - 0.25) / 0.75);
+        co_expect(f, x + 50, 96, p, 0.05, "a diamond gradient");
+    }
+}
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+static void co_draw_one_gradient(LnvCanvas *c, void *user)
+{
+    const CoPaints *s = (const CoPaints *)user;
+    const LnvPaint g = co_gradient(s, LNV_PAINT_LINEAR_GRADIENT, lnv_vec2(0.0f, 0.0f), lnv_vec2(160.0f, 0.0f), s->three, 3u, NULL);
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 24.0f, 160.0f, 20.0f), &g);
+}
+
+static void co_draw_ordinary(LnvCanvas *c, void *user)
+{
+    LnvPaint p = lnv_paint_solid(lnv_color8(255, 255, 255, 255));
+    LNV_UNUSED(user);
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 20.0f, 20.0f), &p);
+}
+#endif
+
+static void co_draw_wrong(LnvCanvas *c, void *user)
+{
+    LnvCanvasPaint p = lnv_canvas_paint_from(lnv_paint_wide(lnv_color_p3(1.0f, 0.0f, 0.0f, 1.0f)));
+    LnvCanvasShape shape = lnv_canvas_shape_rect(lnv_rect(0.0f, 0.0f, 20.0f, 20.0f));
+    p.paint.kind = *(const LnvPaintKind *)user;
+    lnv_canvas_fill_shape(c, &shape, &p);
+}
+
+static void run_color_paint(LnvGpuBackend backend)
+{
+    static const float headrooms[] = {4.0f, 8.0f, 1.0f, 4.0f};   /* the table of gradients has to notice */
+    static const LnvPaintKind wrong[] = {LNV_PAINT_PATTERN | LNV_PAINT_WIDE, 0x200u, LNV_PAINT_WIDE | 7u};
+    const LnvColor8 black = lnv_color8(0, 0, 0, 255);
+    CoPaints s;
+    SfFx f;
+    size_t i;
+    co_paints_init(&s);
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA16_FLOAT)) return;
+    for (i = 0u; i < CO_COUNT(headrooms); ++i) {
+        LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, headrooms[i], black, co_draw_paints, &s));
+        co_check_paints(&f, &s, headrooms[i]);
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+        {
+            const float light = lnv_r2d_take_light_(f.r2d);   /* what was asked for, not what the headroom left; from the table, too */
+            if (fabsf(light - 3.0f) > 1e-3f) lnv_test_failf(__FILE__, __LINE__, "headroom %g: light %g, not 3", (double)headrooms[i], (double)light);
+            LNV_CHECK(lnv_r2d_take_light_(f.r2d) == 0.0f);
+        }
+#endif
+    }
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    for (i = 0u; i < 3u; ++i) {   /* of a table that is there already, too */
+        LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 4.0f, black, co_draw_one_gradient, &s));
+        LNV_CHECK(fabsf(lnv_r2d_take_light_(f.r2d) - 2.3668f) < 0.01f);   /* 5 times (0, 0.25, 0.5), in Display P3 */
+    }
+    LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 4.0f, black, co_draw_ordinary, NULL));
+    LNV_CHECK(lnv_r2d_take_light_(f.r2d) <= 1.0f);
+#endif
+    for (i = 0u; i < CO_COUNT(wrong); ++i) {
+        LnvPaintKind kind = wrong[i];
+        LNV_CHECK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 4.0f, black, co_draw_wrong, &kind) == LNV_ERR_INVALID_ARGUMENT);
+    }
+    s.red.r = NAN;             /* counts as 0 */
+    s.glare.a = NAN;           /* not to be seen */
+    LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 4.0f, black, co_draw_paints, &s));
+    {
+        const CoPixel red = co_at(&f, 10, 10), glare = co_at(&f, 30, 10);
+        LNV_CHECK(red.c[0] == 0.0 && glare.c[0] == 0.0 && glare.c[3] == 1.0);
+    }
+    sf_destroy(&f);
+    /* A target that cannot show them: what lnv_color_fit_srgb8 of them looks like, to the bit. */
+    co_paints_init(&s);
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    {
+        unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+        LNV_REQUIRE(want != NULL);
+        s.plain = true;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, black, co_draw_paints, &s));
+        sf_read(&f);
+        memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
+        LNV_CHECK(want[10u * SF_PITCH + 40u] == 255u && want[10u * SF_PITCH + 41u] == 11u);
+        s.plain = false;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, black, co_draw_paints, &s));
+        sf_read(&f);
+        LNV_CHECK(memcmp(want, f.px, (size_t)SF_PITCH * SF_H) == 0);
+        free(want);
+    }
+    sf_destroy(&f);
+}
+
+/* ---- Filters and blend modes (section 6) ------------------------------------------------------- */
+
+/* Four patches that sRGB does not have, and an ordinary one. A filter lies on them, or a layer of one colour with a blend mode. */
+#define CO_PATCHES 5
+
+typedef struct CoSteps {
+    LnvColor patch[CO_PATCHES];
+    const LnvFilterOp *filter;
+    LnvCanvasBlend blend;
+    const LnvColor8 *over;         /* of the layer with `blend`; NULL: none */
+    bool beside;                   /* the layer has something in it, but not where the patches are */
+} CoSteps;
+
+static void co_draw_steps(LnvCanvas *c, void *user)
+{
+    const CoSteps *s = (const CoSteps *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    int i;
+    l.bounds = lnv_rect(0.0f, 0.0f, 160.0f, 40.0f);
+    if (s->filter != NULL) {
+        l.filters = s->filter;
+        l.filter_count = 1u;
+        lnv_canvas_push_layer(c, &l);
+    }
+    for (i = 0; i < CO_PATCHES; ++i) {
+        const LnvPaint p = lnv_paint_wide(s->patch[i]);
+        lnv_canvas_fill_rect(c, lnv_rect(32.0f * (float)i, 0.0f, 32.0f, 32.0f), &p);
+    }
+    if (s->filter != NULL) lnv_canvas_pop(c);
+    if (s->over != NULL) {
+        const LnvPaint p = lnv_paint_solid(*s->over);
+        l = lnv_canvas_layer_default();
+        l.bounds = lnv_rect(0.0f, 0.0f, 160.0f, 40.0f);
+        l.blend = s->blend;
+        lnv_canvas_push_blend_layer(c, &l);
+        lnv_canvas_fill_rect(c, lnv_rect(0.0f, s->beside ? 34.0f : 0.0f, 160.0f, s->beside ? 6.0f : 32.0f), &p);
+        lnv_canvas_pop(c);
+    }
+}
+
+typedef enum CoWant { CO_SAME, CO_BLACK, CO_GREY, CO_FINITE } CoWant;
+
+static void co_check_steps(SfFx *f, const CoSteps *s, CoWant want, double tolerance, const char *what)
+{
+    int i, k;
+    LNV_CHECK_OK(co_render(f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 8.0f, lnv_color8(0, 0, 0, 255), co_draw_steps, (void *)s));
+    for (i = 0; i < CO_PATCHES; ++i) {
+        const CoPixel in = co_stored(s->patch[i], 8.0), got = co_at(f, 32 * i + 16, 16);
+        bool good = true;
+        for (k = 0; k < 3; ++k) {
+            const double w = want == CO_BLACK ? 0.0 : want == CO_GREY ? got.c[0] : in.c[k];
+            if (!(fabs(got.c[k]) < 100.0)) good = false;   /* and not NaN */
+            if (want != CO_FINITE && !(fabs(got.c[k] - w) <= tolerance)) good = false;
+        }
+        if (!good) {
+            lnv_test_failf(__FILE__, __LINE__, "%s, patch %d: %.4f %.4f %.4f became %.4f %.4f %.4f", what, i, in.c[0], in.c[1], in.c[2],
+                           got.c[0], got.c[1], got.c[2]);
+        }
+    }
+}
+
+static void co_draw_added(LnvCanvas *c, void *user)
+{
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint grey = lnv_paint_solid(lnv_color8(102, 102, 102, 255)), light = lnv_paint_solid(lnv_color8(204, 51, 0, 255));
+    LnvFilterOp still = lnv_filter_saturate(1.0f);
+    int i;
+    LNV_UNUSED(user);
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 160.0f, 120.0f), &grey);
+    l.bounds = lnv_rect(0.0f, 0.0f, 160.0f, 120.0f);
+    for (i = 0; i < 2; ++i) {   /* a plain group, and one with a filter */
+        if (i == 1) {
+            l.filters = &still;
+            l.filter_count = 1u;
+        }
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_ADD);
+        lnv_canvas_fill_rect(c, lnv_rect(20.0f + 60.0f * (float)i, 20.0f, 40.0f, 40.0f), &light);
+        lnv_canvas_fill_rect(c, lnv_rect(20.0f + 60.0f * (float)i, 20.0f, 40.0f, 40.0f), &light);
+        lnv_canvas_pop(c);
+        lnv_canvas_pop(c);
+    }
+}
+
+static void run_color_filters(LnvGpuBackend backend)
+{
+    static const float identity[20] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0};
+    static const float middle[9] = {0, 0, 0, 0, 1, 0, 0, 0, 0};
+    static const struct {
+        LnvCanvasBlend blend;
+        bool white;                /* the colour that such a layer has to have to change nothing; else black */
+    } neutral[] = {
+        {LNV_CANVAS_BLEND_MULTIPLY, true}, {LNV_CANVAS_BLEND_DARKEN, true}, {LNV_CANVAS_BLEND_COLOR_BURN, true},
+        {LNV_CANVAS_BLEND_DIVIDE, true}, {LNV_CANVAS_BLEND_LINEAR_BURN, true}, {LNV_CANVAS_BLEND_SCREEN, false},
+        {LNV_CANVAS_BLEND_LIGHTEN, false}, {LNV_CANVAS_BLEND_COLOR_DODGE, false}, {LNV_CANVAS_BLEND_DIFFERENCE, false},
+        {LNV_CANVAS_BLEND_EXCLUSION, false}, {LNV_CANVAS_BLEND_SUBTRACT, false}, {LNV_CANVAS_BLEND_ADD, false},
+    };
+    const LnvColor8 black = lnv_color8(0, 0, 0, 255), white = lnv_color8(255, 255, 255, 255), blue = lnv_color8(40, 90, 220, 200);
+    unsigned char curve[256 * 4], ramp[256 * 4], cube[16 * 16 * 16 * 4];
+    LnvGpuTexture tex[3];
+    LnvFilterOp op;
+    CoSteps s;
+    SfFx f;
+    uint32_t i;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA16_FLOAT)) return;
+    memset(&s, 0, sizeof(s));
+    s.patch[0] = lnv_color_p3(1.0f, 0.0f, 0.0f, 1.0f);
+    s.patch[1] = lnv_color_p3(0.0f, 1.0f, 0.0f, 1.0f);
+    s.patch[2] = lnv_color_light(lnv_color_p3(1.0f, 1.0f, 1.0f, 1.0f), 4.0f);
+    s.patch[3] = lnv_color_light(lnv_color_p3(1.0f, 0.4f, 0.1f, 1.0f), 3.0f);
+    s.patch[4].g = 0.2f;
+    s.patch[4].b = 0.6f;
+    s.patch[4].a = 1.0f;
+    for (i = 0u; i < 256u; ++i) {
+        memset(curve + i * 4u, (int)i, 4u);
+        memset(ramp + i * 4u, (int)i, 3u);
+        ramp[i * 4u + 3u] = 255u;
+    }
+    for (i = 0u; i < 4096u; ++i) {   /* N * N x N: red fastest, then blue in the same row */
+        const uint32_t x = i % 256u, y = i / 256u;
+        cube[i * 4u] = (unsigned char)(x % 16u * 17u);
+        cube[i * 4u + 1u] = (unsigned char)(y * 17u);
+        cube[i * 4u + 2u] = (unsigned char)(x / 16u * 17u);
+        cube[i * 4u + 3u] = 255u;
+    }
+    tex[0] = co_texture(&f, LNV_GPU_FORMAT_RGBA8_UNORM, 256u, 1u, curve, 1024u);
+    tex[1] = co_texture(&f, LNV_GPU_FORMAT_RGBA8_UNORM, 256u, 1u, ramp, 1024u);
+    tex[2] = co_texture(&f, LNV_GPU_FORMAT_RGBA8_UNORM, 256u, 16u, cube, 1024u);
+
+    /* What changes nothing changes nothing here, too. */
+    s.filter = &op;
+    op = lnv_filter_color_matrix(identity);
+    co_check_steps(&f, &s, CO_SAME, 2e-3, "a matrix that changes nothing");
+    op = lnv_filter_color_lut(tex[0], LNV_FILTER_LUT_CURVES);
+    co_check_steps(&f, &s, CO_SAME, 0.02, "curves that change nothing");
+    op = lnv_filter_color_lut(tex[2], LNV_FILTER_LUT_CUBE);
+    co_check_steps(&f, &s, CO_SAME, 0.02, "a cube that changes nothing");
+    op = lnv_effect_hsl(0.0f, 0.0f, 0.0f);
+    co_check_steps(&f, &s, CO_SAME, 0.01, "hue, saturation and lightness by 0");
+    op = lnv_effect_convolve(middle, 1.0f, 0.0f);
+    co_check_steps(&f, &s, CO_SAME, 2e-3, "a kernel that changes nothing");
+    /* No colour is left where there should be none. */
+    op = lnv_filter_color_lut(tex[1], LNV_FILTER_LUT_GRADIENT);
+    co_check_steps(&f, &s, CO_GREY, 2e-3, "a black and white table");
+    op = lnv_effect_hsl(0.0f, -1.0f, 0.0f);
+    co_check_steps(&f, &s, CO_GREY, 2e-3, "no saturation");
+    op = lnv_effect_hsl(0.0f, 0.0f, -1.0f);
+    co_check_steps(&f, &s, CO_BLACK, 2e-3, "no lightness");
+    s.filter = NULL;
+
+    for (i = 0u; i < CO_COUNT(neutral); ++i) {
+        char what[48];
+        snprintf(what, sizeof(what), "mode %u with its neutral colour", (unsigned)neutral[i].blend);
+        s.blend = neutral[i].blend;
+        s.over = neutral[i].white ? &white : &black;
+        co_check_steps(&f, &s, CO_SAME, 2e-3, what);
+    }
+    s.blend = LNV_CANVAS_BLEND_MULTIPLY;
+    s.over = &black;
+    co_check_steps(&f, &s, CO_BLACK, 1e-3, "black multiplied with");
+    s.blend = LNV_CANVAS_BLEND_SATURATION;
+    co_check_steps(&f, &s, CO_GREY, 2e-3, "the saturation of black");
+    for (i = 0u; i <= LNV_CANVAS_BLEND_LIGHTER_COLOR; ++i) {
+        char what[48];
+        s.blend = (LnvCanvasBlend)i;
+        s.over = &blue;
+        s.beside = true;
+        snprintf(what, sizeof(what), "beside a layer with mode %u", (unsigned)i);
+        co_check_steps(&f, &s, CO_SAME, 1e-3, what);
+        s.beside = false;
+        snprintf(what, sizeof(what), "mode %u", (unsigned)i);
+        co_check_steps(&f, &s, CO_FINITE, 0.0, what);
+    }
+
+    /* In half floats two opaque things that are added have an alpha of 2. The layer must not take that from what is behind it. */
+    LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 4.0f, black, co_draw_added, NULL));
+    for (i = 0u; i < 2u; ++i) {
+        const CoPixel got = co_at(&f, 40 + 60 * (int)i, 40);
+        CoPixel sum;
+        sum.c[0] = 1.6;
+        sum.c[1] = 0.4;
+        sum.c[2] = 0.0;
+        sum.c[3] = 1.0;
+        co_expect(&f, 40 + 60 * (int)i, 40, sum, 2e-3, i == 0u ? "a layer of added light" : "added light with a filter");
+        LNV_CHECK(fabs(got.c[3] - 1.0) < 1e-3);
+    }
+    for (i = 0u; i < 3u; ++i) lnv_gpu_texture_destroy(f.dev, tex[i]);
+    sf_destroy(&f);
+}
+
+/* ---- From half floats to the screen (section 7) ------------------------------------------------ */
+
+static uint16_t co_to_half(double v)
+{
+    const uint16_t sign = v < 0.0 ? 0x8000u : 0u;
+    int e;
+    double m;
+    if (isnan(v)) return 0x7E00u;
+    v = fabs(v);
+    if (v >= 65520.0) return (uint16_t)(sign | 0x7C00u);
+    m = frexp(v, &e);                      /* 0.5 .. 1 */
+    if (v == 0.0 || e < -13) return (uint16_t)(sign | (uint16_t)floor(ldexp(v, 24) + 0.5));
+    return (uint16_t)(sign + (((uint32_t)(e + 14)) << 10) + (uint32_t)floor((m * 2.0 - 1.0) * 1024.0 + 0.5));
+}
+
+/* One pixel, by the words of the RFC. */
+static CoPixel co_output(CoPixel p, LnvGpuColorSpace space, double white, double headroom)
+{
+    CoMat to_xyz = co_to_xyz(CO_SRGB), to_2020, from_2020, to_p3;
+    const double a = isnan(p.c[3]) ? 0.0 : co_sat(p.c[3]);
+    double light[3], out[3], k = 0.0;
+    CoMat wide = co_to_xyz(CO_BT2020), p3 = co_to_xyz(CO_P3), inv;
+    int i, j;
+    inv = co_inverse(&wide);
+    to_2020 = co_mul(&inv, &to_xyz);
+    from_2020 = co_inverse(&to_2020);
+    inv = co_inverse(&p3);
+    to_p3 = co_mul(&inv, &to_xyz);
+    for (i = 0; i < 3; ++i) {
+        if (isnan(p.c[i])) p.c[i] = 0.0;
+        if (p.c[i] > k) k = p.c[i];
+    }
+    k /= 1.1 * co_encode(headroom);        /* light on a transparent place: not divided by its alpha */
+    if (k < a) k = a;
+    if (k > 1.0) k = 1.0;
+    for (i = 0; i < 3; ++i) light[i] = k > 0.0 ? co_decode(p.c[i] / k) : 0.0;
+    if (space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR) {
+        for (i = 0; i < 3; ++i) {
+            out[i] = 0.0;
+            for (j = 0; j < 3; ++j) out[i] += to_2020.m[i][j] * light[j];
+            if (out[i] > headroom) out[i] = headroom;
+        }
+        for (i = 0; i < 3; ++i) {
+            p.c[i] = 0.0;
+            for (j = 0; j < 3; ++j) p.c[i] += from_2020.m[i][j] * out[j];
+            p.c[i] *= k * white;
+        }
+    } else {
+        for (i = 0; i < 3; ++i) {
+            out[i] = light[i];
+            if (space == LNV_GPU_COLOR_SPACE_DISPLAY_P3) {
+                out[i] = 0.0;
+                for (j = 0; j < 3; ++j) out[i] += to_p3.m[i][j] * light[j];
+            }
+            p.c[i] = co_sat(co_encode(co_sat(out[i])) * k);
+        }
+    }
+    p.c[3] = a;
+    return p;
+}
+
+static LnvResult co_output_run(SfFx *f, const LnvRender2DOutputDesc *desc, bool own)
+{
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvResult r;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    if (own) LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(f->dev, &cmd));
+    r = lnv_render2d_output(f->r2d, cmd, desc);
+    if (own) LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    return r;
+}
+
+static void run_color_output(LnvGpuBackend backend)
+{
+    static const struct {
+        LnvGpuColorSpace space;
+        float white, headroom;
+        double tolerance;          /* of eight bits: of 1/255; the dither moves by up to 0.45 */
+    } cases[] = {
+        {LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, 1.0f, 1.0f, 0.003}, {LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, 3.0f, 1.5f, 0.003},
+        {LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, 2.5f, 8.0f, 0.003}, {LNV_GPU_COLOR_SPACE_DISPLAY_P3, 1.0f, 1.0f, 1.05},
+        {LNV_GPU_COLOR_SPACE_SRGB, 1.0f, 1.0f, 0.6},
+    };
+    static uint16_t half[SF_W * SF_H * 4];
+    static CoPixel in[SF_W * SF_H];
+    static const double odd[8][4] = {
+        {1.0, 1.0, 1.0, 1.0}, {0.0, 0.0, 0.0, 0.0}, {0.6, 0.3, 0.1, 0.0}, {0.9, 0.5, 0.0, 0.2},
+        {1.0931, -0.2268, -0.1501, 1.0}, {(double)NAN, 0.5, 0.25, 1.0}, {0.5, 0.25, 0.125, 0.5}, {3.0, 3.0, 3.0, 1.0},
+    };
+    uint32_t seed = 11u, i;
+    size_t n;
+    for (i = 0u; i < SF_W * SF_H; ++i) {
+        const double a = co_random(&seed) % 4u == 0u ? co_random(&seed) % 1000u / 1000.0 : 1.0;
+        const double top = i % 3u == 0u ? 2.4 : 1.0;
+        int k;
+        for (k = 0; k < 4; ++k) {
+            double v = k == 3 ? a : (co_random(&seed) % 1100u / 1000.0 - 0.1) * top * a;
+            if (i < 8u * 40u) v = odd[i % 8u][k];
+            half[i * 4u + (uint32_t)k] = co_to_half(v);
+            in[i].c[k] = co_half((const unsigned char *)&half[i * 4u + (uint32_t)k]);
+        }
+    }
+    for (n = 0u; n < CO_COUNT(cases); ++n) {
+        const bool linear = cases[n].space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+        LnvRender2DOutputDesc d = lnv_render2d_output_desc_default();
+        LnvGpuTexture source, other;
+        double worst = 0.0;
+        uint32_t at = 0u;
+        int channel = 0;
+        SfFx f;
+        if (!sf_init(&f, backend, linear ? LNV_GPU_FORMAT_RGBA16_FLOAT : LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+        source = co_texture(&f, LNV_GPU_FORMAT_RGBA16_FLOAT, SF_W, SF_H, half, SF_W * 8u);
+        other = co_texture(&f, LNV_GPU_FORMAT_RGBA16_FLOAT, SF_W - 1u, SF_H, half, SF_W * 8u);
+        d.source = source;
+        d.target = f.rt;
+        d.color_space = cases[n].space;
+        d.white = cases[n].white;
+        d.headroom = cases[n].headroom;
+        LNV_CHECK_OK(co_output_run(&f, &d, n % 2u == 0u));
+        sf_read(&f);
+        for (i = 0u; i < SF_W * SF_H; ++i) {
+            const CoPixel want = co_output(in[i], cases[n].space, cases[n].white, linear ? cases[n].headroom : 1.0);
+            const unsigned char *p = f.px + (size_t)(i / SF_W) * SF_PITCH;
+            int k;
+            for (k = 0; k < 4; ++k) {
+                const double got = linear ? co_half(p + (size_t)(i % SF_W) * 8u + (size_t)k * 2u) : p[(size_t)(i % SF_W) * 4u + (size_t)k];
+                double off = linear ? fabs(got - want.c[k]) / (1.0 + fabs(want.c[k])) : fabs(got - want.c[k] * 255.0);
+                if (isnan(got)) off = 1e9;
+                if (off > worst) {
+                    worst = off;
+                    at = i;
+                    channel = k;
+                }
+            }
+        }
+        if (worst > cases[n].tolerance) {
+            const CoPixel want = co_output(in[at], cases[n].space, cases[n].white, linear ? cases[n].headroom : 1.0);
+            lnv_test_failf(__FILE__, __LINE__, "case %u: %.4f %.4f %.4f %.4f should be %.4f %.4f %.4f %.4f, component %d is %.4f away",
+                           (unsigned)n, in[at].c[0], in[at].c[1], in[at].c[2], in[at].c[3], want.c[0], want.c[1], want.c[2], want.c[3],
+                           channel, worst);
+        }
+
+        /* Mistakes. */
+        LNV_CHECK(co_output_run(&f, NULL, false) == LNV_ERR_INVALID_ARGUMENT);
+        d.size = 8u;
+        LNV_CHECK(co_output_run(&f, &d, false) == LNV_ERR_INVALID_ARGUMENT);
+        d.size = (uint32_t)sizeof(d);
+        d.color_space = linear ? LNV_GPU_COLOR_SPACE_DISPLAY_P3 : LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;   /* of the other format */
+        LNV_CHECK(co_output_run(&f, &d, false) == LNV_ERR_INVALID_ARGUMENT);
+        d.color_space = 3u;
+        LNV_CHECK(co_output_run(&f, &d, false) == LNV_ERR_INVALID_ARGUMENT);
+        d.color_space = cases[n].space;
+        d.source = other;          /* a column less */
+        LNV_CHECK(co_output_run(&f, &d, false) == LNV_ERR_INVALID_ARGUMENT);
+        d.source = f.rt;
+        LNV_CHECK(co_output_run(&f, &d, false) == LNV_ERR_INVALID_ARGUMENT);
+        d.source = source;
+        d.target = source;
+        LNV_CHECK(co_output_run(&f, &d, false) == LNV_ERR_INVALID_ARGUMENT);
+        lnv_gpu_texture_destroy(f.dev, other);
+        lnv_gpu_texture_destroy(f.dev, source);
+        d.source = other;
+        d.target = f.rt;
+        LNV_CHECK(co_output_run(&f, &d, false) == LNV_ERR_STALE_HANDLE);
+        sf_destroy(&f);
+    }
+}
+
 #define DEFINE_COLOR_SUITE(name, backend_enum)                                                       \
+    static void co_##name##_output(void) { run_color_output(backend_enum); }                         \
+    static void co_##name##_filters(void) { run_color_filters(backend_enum); }                       \
+    static void co_##name##_paint(void) { run_color_paint(backend_enum); }                           \
     static void co_##name##_video(void) { run_color_video(backend_enum); }                           \
     static void co_##name##_video_wide(void) { run_color_video_wide(backend_enum); }                 \
     LNV_TEST_SUITE(render2d_color_##name) = {                                                        \
         {"render2d." #name ".color_video", co_##name##_video},                                       \
         {"render2d." #name ".color_video_wide", co_##name##_video_wide},                             \
+        {"render2d." #name ".color_paint", co_##name##_paint},                                       \
+        {"render2d." #name ".color_filters", co_##name##_filters},                                   \
+        {"render2d." #name ".color_output", co_##name##_output},                                     \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_color_##name);
 

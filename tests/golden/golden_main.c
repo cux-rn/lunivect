@@ -14,6 +14,7 @@ LNV_DECLARE_SUITE(golden_d3d11)
 LNV_DECLARE_SUITE(golden_render2d_d3d11)
 LNV_DECLARE_SUITE(golden_styles_d3d11)
 LNV_DECLARE_SUITE(golden_effects_d3d11)
+LNV_DECLARE_SUITE(golden_wide_d3d11)
 #  endif
 #  if defined(LNV_GOLDEN_UI)
 LNV_DECLARE_SUITE(golden_ui_d3d11)
@@ -34,6 +35,7 @@ LNV_DECLARE_SUITE(golden_d3d12)
 LNV_DECLARE_SUITE(golden_render2d_d3d12)
 LNV_DECLARE_SUITE(golden_styles_d3d12)
 LNV_DECLARE_SUITE(golden_effects_d3d12)
+LNV_DECLARE_SUITE(golden_wide_d3d12)
 #  endif
 #  if defined(LNV_GOLDEN_UI)
 LNV_DECLARE_SUITE(golden_ui_d3d12)
@@ -54,6 +56,7 @@ LNV_DECLARE_SUITE(golden_vulkan)
 LNV_DECLARE_SUITE(golden_render2d_vulkan)
 LNV_DECLARE_SUITE(golden_styles_vulkan)
 LNV_DECLARE_SUITE(golden_effects_vulkan)
+LNV_DECLARE_SUITE(golden_wide_vulkan)
 #  endif
 #  if defined(LNV_GOLDEN_UI)
 LNV_DECLARE_SUITE(golden_ui_vulkan)
@@ -74,6 +77,7 @@ LNV_DECLARE_SUITE(golden_metal)
 LNV_DECLARE_SUITE(golden_render2d_metal)
 LNV_DECLARE_SUITE(golden_styles_metal)
 LNV_DECLARE_SUITE(golden_effects_metal)
+LNV_DECLARE_SUITE(golden_wide_metal)
 #  endif
 #  if defined(LNV_GOLDEN_UI)
 LNV_DECLARE_SUITE(golden_ui_metal)
@@ -94,6 +98,7 @@ LNV_DECLARE_SUITE(golden_gles3)
 LNV_DECLARE_SUITE(golden_render2d_gles3)
 LNV_DECLARE_SUITE(golden_styles_gles3)
 LNV_DECLARE_SUITE(golden_effects_gles3)
+LNV_DECLARE_SUITE(golden_wide_gles3)
 #  endif
 #  if defined(LNV_GOLDEN_UI)
 LNV_DECLARE_SUITE(golden_ui_gles3)
@@ -114,6 +119,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(golden_render2d_d3d11),
     LNV_SUITE_REF(golden_styles_d3d11),
     LNV_SUITE_REF(golden_effects_d3d11),
+    LNV_SUITE_REF(golden_wide_d3d11),
 #  endif
 #  if defined(LNV_GOLDEN_UI)
     LNV_SUITE_REF(golden_ui_d3d11),
@@ -134,6 +140,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(golden_render2d_d3d12),
     LNV_SUITE_REF(golden_styles_d3d12),
     LNV_SUITE_REF(golden_effects_d3d12),
+    LNV_SUITE_REF(golden_wide_d3d12),
 #  endif
 #  if defined(LNV_GOLDEN_UI)
     LNV_SUITE_REF(golden_ui_d3d12),
@@ -154,6 +161,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(golden_render2d_vulkan),
     LNV_SUITE_REF(golden_styles_vulkan),
     LNV_SUITE_REF(golden_effects_vulkan),
+    LNV_SUITE_REF(golden_wide_vulkan),
 #  endif
 #  if defined(LNV_GOLDEN_UI)
     LNV_SUITE_REF(golden_ui_vulkan),
@@ -174,6 +182,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(golden_render2d_metal),
     LNV_SUITE_REF(golden_styles_metal),
     LNV_SUITE_REF(golden_effects_metal),
+    LNV_SUITE_REF(golden_wide_metal),
 #  endif
 #  if defined(LNV_GOLDEN_UI)
     LNV_SUITE_REF(golden_ui_metal),
@@ -194,6 +203,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(golden_render2d_gles3),
     LNV_SUITE_REF(golden_styles_gles3),
     LNV_SUITE_REF(golden_effects_gles3),
+    LNV_SUITE_REF(golden_wide_gles3),
 #  endif
 #  if defined(LNV_GOLDEN_UI)
     LNV_SUITE_REF(golden_ui_gles3),

@@ -12,5 +12,7 @@ float4 lnv_filter(LnvFilterInput i)
         float4 n = lnv_source(i.pos + at);
         sum += lnv_param[(uint)k / 4u][(uint)k % 4u] * (n.rgb + here * (1.0 - n.a));
     }
-    return float4(saturate(sum) * c.a, c.a);
+    here *= lnv_f_size_.w;   // 1: colours may lie outside of 0..1 (RFC-0055 §6). They do not get further outside than they were
+    sum = clamp(sum, min(here.r, min(here.g, min(here.b, 0.0))), max(here.r, max(here.g, max(here.b, 1.0))));
+    return float4(sum * c.a, c.a);
 }

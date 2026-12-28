@@ -2316,6 +2316,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_oklch_to_linear",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor lnv_oklch_to_linear(LnvOklch lch);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_p3",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor lnv_color_p3(float r, float g, float b, float a);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_color_fit_srgb8",
+          "header": "lunivect/core/color_ops.h",
+          "signature": "LNV_API LnvColor8 lnv_color_fit_srgb8(LnvColor c);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_color_mix_oklab",
           "header": "lunivect/core/color_ops.h",
           "signature": "LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);",
@@ -9753,6 +9771,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvGpuColorSpace",
+          "header": "lunivect/gpu.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvYuvPixelLayout",
           "header": "lunivect/gpu.h",
           "stability": "experimental"
@@ -10899,6 +10922,24 @@
           "name": "LNV_GPU_ENCODING_EXTENDED_SRGB",
           "header": "lunivect/gpu.h",
           "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_COLOR_SPACE_SRGB",
+          "header": "lunivect/gpu.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_COLOR_SPACE_DISPLAY_P3",
+          "header": "lunivect/gpu.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_COLOR_SPACE_SCRGB_LINEAR",
+          "header": "lunivect/gpu.h",
+          "value": "2u",
           "stability": "experimental"
         },
         {
@@ -16064,6 +16105,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_paint_wide",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvPaint lnv_paint_wide(LnvColor color);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_wide_stop",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvWideStop lnv_wide_stop(float offset, LnvColor color);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_fill_rect",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_fill_rect(LnvCanvas *canvas, LnvRect rect, const LnvPaint *paint);",
@@ -16265,6 +16318,12 @@
           "name": "lnv_canvas_draw_mesh_gradient",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_render2d_output",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer *cmd, const LnvRender2DOutputDesc *desc);",
           "stability": "experimental"
         },
         {
@@ -16684,6 +16743,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvWideStop",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvStroke",
           "header": "lunivect/render2d.h",
           "stability": "stable"
@@ -16760,6 +16824,11 @@
         },
         {
           "name": "LnvCanvasMeshGradient",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvRender2DOutputDesc",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },
@@ -17101,6 +17170,12 @@
           "name": "LNV_PAINT_CONIC_GRADIENT",
           "header": "lunivect/render2d.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PAINT_WIDE",
+          "header": "lunivect/render2d.h",
+          "value": "0x100u",
           "stability": "stable"
         },
         {

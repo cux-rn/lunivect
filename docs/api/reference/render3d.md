@@ -809,6 +809,8 @@ typedef struct LnvR3dTarget {
     bool               draw_skybox;
     LnvR3dShadowConfig shadows;       /* zeroed -> defaults */
     LnvR3dPostProcess  post;          /* zeroed -> defaults */
+    LnvGpuEncoding     encoding;      /* how colours are written (RFC-0055); LNV_GPU_ENCODING_EXTENDED_SRGB for a texture that 2D is
+                                         drawn into with the same value; the result of tone mapping stays between 0 and 1 */
 } LnvR3dTarget;
 ```
 

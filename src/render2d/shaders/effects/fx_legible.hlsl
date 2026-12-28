@@ -3,7 +3,7 @@
 // lnv_param[0]: strength; 1 = darker than the limit, -1 = lighter; the limit, a relative luminance; [1]: the ground, sRGB
 float lnv_missing_(float3 v, float at)
 {
-    v = saturate(lerp(v, lnv_param[1].rgb, at));
+    v = max(lerp(v, lnv_param[1].rgb, at), 0.0);
     float3 low = v / 12.92, high = pow((v + 0.055) / 1.055, 2.4);
     float l = dot(float3(v.r <= 0.04045 ? low.r : high.r, v.g <= 0.04045 ? low.g : high.g, v.b <= 0.04045 ? low.b : high.b),
                   float3(0.2126, 0.7152, 0.0722));

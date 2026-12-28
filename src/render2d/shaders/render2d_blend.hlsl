@@ -187,9 +187,20 @@ float4 ps_blend(LnvCustomVSOut_ i) : SV_Target
     float4 res;
     if (mode < BLEND_SRC)
     {
-        float3 cs = (src.a > 0.0) ? saturate(src.rgb / src.a) : float3(0.0, 0.0, 0.0);
-        float3 cb = (dst.a > 0.0) ? saturate(dst.rgb / dst.a) : float3(0.0, 0.0, 0.0);
-        res = float4(lerp(cs, blend_colors(mode, cb, cs), dst.a) * src.a, src.a);
+        float3 s = (src.a > 0.0) ? (src.rgb / src.a) : float3(0.0, 0.0, 0.0);
+        float3 b = (dst.a > 0.0) ? (dst.rgb / dst.a) : float3(0.0, 0.0, 0.0);
+        if (b_mode.z < 0.5)
+        {
+            s = saturate(s);
+            b = saturate(b);
+        }
+        // The formulas know 0..1. A backdrop that is brighter is blended as bright as white and multiplied again; one that is more
+        // saturated than sRGB keeps the rest as far as the formula keeps the saturation (RFC-0055 §6).
+        float over = max(1.0, max(b.r, max(b.g, b.b)));
+        float3 cb = saturate(b / over);
+        float3 mixed = blend_colors(mode, cb, saturate(s));
+        mixed = (mixed + (b / over - cb) * min(1.0, blend_sat(mixed) / max(blend_sat(cb), 1e-4))) * over;
+        res = float4(lerp(s, mixed, dst.a) * src.a, src.a);
     }
     else
     {

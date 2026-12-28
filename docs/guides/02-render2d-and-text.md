@@ -409,6 +409,7 @@ static LnvFilterOp my_haze(const LnvFilterEffect *effect, float strength, float 
 - **`outset` 要说实话**：着色器往旁边看多远就写多远（最多 256 DIP）。看得更远会读到空的；哪里都可能看的，加 `LNV_FILTER_CUSTOM_WHOLE`。
 - 界面不动时不重画，所以没有“时间”：会动的效果用一个参数当相位，由应用或动画去改它。
 - 想用在过渡里，就让 `params` 全是 0 时原样输出。
+- 窗口用了广色域或 HDR（`LnvWindowDesc.color`）时，读到的颜色可能小于 0（sRGB 没有的颜色）或大于 1（比白还亮），透明度还是 0..1。只在公式需要时才 `saturate`，不然这些颜色会丢。
 
 ### 蒙版
 

@@ -4,5 +4,5 @@
 float4 lnv_filter(LnvFilterInput i)
 {
     float4 c = lnv_source(i.pos);
-    return lerp(c, dot(c.rgb, float3(0.2126, 0.7152, 0.0722)), lnv_param[0].x);
+    return lerp(c, saturate(dot(c.rgb, float3(0.2126, 0.7152, 0.0722))), lnv_param[0].x);
 }

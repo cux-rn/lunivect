@@ -30,6 +30,9 @@ bool golden_png_write(const char *path, const unsigned char *rgba, uint32_t w, u
 /* On success *out_rgba is malloc'ed (free it). `err` receives a reason on failure. */
 bool golden_png_read(const char *path, unsigned char **out_rgba, uint32_t *out_w, uint32_t *out_h, char *err, size_t err_cap);
 
+/* LNV_GOLDEN_WIDE=1, see golden_wide.h. Output goes to <backend>-wide then. */
+bool golden_wide_on(void);
+
 GoldenStats golden_compare(const unsigned char *a, const unsigned char *b, uint32_t w, uint32_t h);
 /* Differing pixels red, others the reference dimmed to a third (opaque). */
 void golden_diff_image(const unsigned char *actual, const unsigned char *ref, uint32_t w, uint32_t h, unsigned char *out);

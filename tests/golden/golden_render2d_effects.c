@@ -7,6 +7,7 @@
 #define SF_W 480
 #define SF_H 304
 #define SF_PITCH 2048u
+#include "golden_wide.h"
 #include "../render2d/styles_fixture.h"
 #include "lunivect/render2d_effects.h"
 #include "golden.h"

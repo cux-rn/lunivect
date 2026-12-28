@@ -22,6 +22,9 @@
 //     float4 lnv_param[4];             // LnvFilterCustom::params: 0..3, 4..7, 8..11, 12..15
 //     uint   lnv_pass;                 // 0 .. LnvFilterEffect::passes - 1; from 1 on lnv_source() is what the pass before returned
 //
+// Colours are 0..1. In a window with LnvWindowDesc::color on a screen that shows more than sRGB, those that are more saturated or brighter
+// than sRGB has them lie outside of it, less than 0 or more than 1, and what lnv_filter() returns may, too.
+//
 // `pos` is in DIP, in the coordinates in which the layer was opened: for the `filter` of a control its own box, with (0, 0) at the top left.
 // Only what is within LnvFilterCustom::outset of the pixel may be read, by all passes together, unless LNV_FILTER_CUSTOM_WHOLE is set.
 //
@@ -37,7 +40,7 @@
 // 256 bytes, filled in by the renderer.
 cbuffer LnvFilterParams_ : register(b0)
 {
-    float4 lnv_f_size_;     // (region width, region height) in output pixels; z = 1: the edges of the images repeat
+    float4 lnv_f_size_;     // (region width, region height) in output pixels; z = 1: the edges of the images repeat; w = 1: colours may lie outside of 0..1
     float4 lnv_f_uv0_;      // texture coordinate = output pixel * xy + zw
     float4 lnv_f_lim0_;     // (region width, region height, 1 / texture width, 1 / texture height); region in texture coordinates
     float4 lnv_f_uv1_;
@@ -86,7 +89,9 @@ float4 lnv_f_sample_(Texture2D t, float2 uv, float4 lim)
 {
     float2 texel = lim.zw;
     float2 cov = saturate(uv / texel + 0.5) * saturate((lim.xy - uv) / texel + 0.5);
-    return t.SampleLevel(lnv_f_smp_, clamp(uv, texel * 0.5, lim.xy - texel * 0.5), 0.0) * max(cov.x * cov.y, lnv_f_size_.z);
+    float4 c = t.SampleLevel(lnv_f_smp_, clamp(uv, texel * 0.5, lim.xy - texel * 0.5), 0.0);
+    c.a = min(c.a, 1.0);   // LNV_CANVAS_BLEND_ADD goes past 1 in a float target
+    return c * max(cov.x * cov.y, lnv_f_size_.z);
 }
 
 float4 lnv_f_from_target_(float4 c)

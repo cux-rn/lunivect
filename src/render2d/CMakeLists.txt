@@ -37,12 +37,14 @@ set(LNV_RENDER2D_SOURCES
     filter_custom.c
     fx.c
     mesh.c
+    output.c
     particles.c
     particles_path.c
     particles_pixels.c
     path.c
     stroke.c
-    warp.c)
+    warp.c
+    wide.c)
 if(LNV_ENABLE_TEXT)
     list(APPEND LNV_RENDER2D_SOURCES glyph.c text_draw_ex.c particles_text.c)
 endif()

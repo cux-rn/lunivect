@@ -7,6 +7,9 @@
 
 #if defined(LNV_HAS_TEXT)
 
+#define SF_W 160
+#define SF_H 120
+#define SF_PITCH 1280u     /* 160 pixels of half floats */
 #include "styles_fixture.h"
 
 #include "lunivect/render2d_text.h"
@@ -23,14 +26,14 @@ typedef struct TexFx {
 
 static void tex_destroy(TexFx *t);
 
-static bool tex_init(TexFx *t, LnvGpuBackend backend)
+static bool tex_init_as(TexFx *t, LnvGpuBackend backend, LnvGpuFormat fmt)
 {
     LnvFontSource src[2];
     LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
     size_t sz0 = 0u, sz1 = 0u;
 
     memset(t, 0, sizeof(*t));
-    if (!sf_init(&t->sf, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return false;
+    if (!sf_init(&t->sf, backend, fmt)) return false;
     if (lnv_text_engine_create(t->sf.ctx, NULL, &t->eng) != LNV_OK) {
         lnv_test_failf(__FILE__, __LINE__, "lnv_text_engine_create failed");
         tex_destroy(t);
@@ -58,6 +61,8 @@ static bool tex_init(TexFx *t, LnvGpuBackend backend)
     }
     return true;
 }
+
+static bool tex_init(TexFx *t, LnvGpuBackend backend) { return tex_init_as(t, backend, LNV_GPU_FORMAT_RGBA8_UNORM); }
 
 static void tex_destroy(TexFx *t)
 {
@@ -1158,7 +1163,95 @@ static void run_text_ex_turns_and_dashes(LnvGpuBackend backend)
     tex_destroy(&t);
 }
 
+/* RFC-0055: letters in a wide colour. On a transparent target in extended sRGB each pixel has as much of that colour as it has alpha; on an
+ * ordinary one the text looks like one in lnv_color_fit_srgb8 of the colour. */
+static double tex_half(const unsigned char *p)
+{
+    const uint32_t h = (uint32_t)p[0] | (uint32_t)p[1] << 8, e = (h >> 10) & 31u, m = h & 1023u;
+    const double v = e == 0u ? ldexp((double)m, -24) : ldexp((double)(m + 1024u), (int)e - 25);
+    return (h & 0x8000u) != 0u ? -v : v;
+}
+
+static void tex_render_wide(TexFx *t, TexDrawCtx *d)
+{
+    LnvRender2DTarget target;
+    LnvCanvas *c = NULL;
+    memset(&target, 0, sizeof(target));
+    target.size = (uint32_t)sizeof(target);
+    target.texture = t->sf.rt;
+    target.load = LNV_GPU_LOAD_CLEAR;
+    target.content_scale = 1.0f;
+    target.encoding = LNV_GPU_ENCODING_EXTENDED_SRGB;
+    target.headroom = 8.0f;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(t->sf.dev, NULL));
+    LNV_REQUIRE(lnv_render2d_begin(t->sf.r2d, &target, &c) == LNV_OK);
+    tex_draw_cb(c, d);
+    LNV_CHECK_OK(lnv_canvas_error(c));
+    LNV_CHECK_OK(lnv_render2d_end(t->sf.r2d, c, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(t->sf.dev));
+    sf_read(&t->sf);
+}
+
+static void run_text_ex_wide(LnvGpuBackend backend)
+{
+    const LnvColor p3 = lnv_color_light(lnv_color_p3(1.0f, 0.3f, 0.0f, 1.0f), 4.0f);
+    const double want[3] = {lnv_linear_to_srgb(p3.r), lnv_linear_to_srgb(p3.g), -(double)lnv_linear_to_srgb(-p3.b)};
+    LnvPaint wide = lnv_paint_wide(p3), fit;
+    LnvTextDrawDesc desc = lnv_text_draw_desc_default();
+    LnvTextLayout *ly;
+    TexDrawCtx d;
+    unsigned char *ref;
+    double worst = 0.0, most = 0.0;
+    int x, y, k;
+    TexFx t;
+
+    if (!tex_init_as(&t, backend, LNV_GPU_FORMAT_RGBA16_FLOAT)) return;
+    ref = (unsigned char *)calloc(SF_PITCH, SF_H);
+    LNV_REQUIRE(ref != NULL);
+    ly = tex_layout(&t, "Hi ok", "TexFont", 24.0f, lnv_color8(255u, 255u, 255u, 255u), LNV_TEXT_UNDERLINE, lnv_color8(0u, 0u, 0u, 0u));
+    d.ly = ly;
+    d.origin = lnv_vec2(12.0f, 16.0f);
+    d.desc = &desc;
+    d.use_plain = false;
+    desc.fill = &wide;
+    desc.outline = &wide;
+    desc.outline_width = 2.0f;
+    tex_render_wide(&t, &d);
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            const unsigned char *p = t.sf.px + (size_t)y * SF_PITCH + (size_t)x * 8u;
+            const double much = tex_half(p + 6);
+            if (much > most) most = much;
+            for (k = 0; k < 3; ++k) {
+                const double off = fabs(tex_half(p + (size_t)k * 2u) - much * want[k]);
+                if (!(off <= worst)) worst = off;
+            }
+        }
+    }
+    if (worst > 0.01 || most < 0.9) lnv_test_failf(__FILE__, __LINE__, "wide letters are %.4f away (the largest alpha: %.3f)", worst, most);
+    lnv_text_layout_destroy(ly);
+    tex_destroy(&t);
+
+    if (tex_init(&t, backend)) {
+        ly = tex_layout(&t, "Hi ok", "TexFont", 24.0f, lnv_color8(255u, 255u, 255u, 255u), LNV_TEXT_UNDERLINE, lnv_color8(0u, 0u, 0u, 0u));
+        d.ly = ly;
+        fit = lnv_paint_solid(lnv_color_fit_srgb8(p3));
+        desc.fill = &fit;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, lnv_color8(16u, 20u, 28u, 255u), tex_draw_cb, &d));
+        sf_read(&t.sf);
+        memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
+        desc.fill = &wide;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, lnv_color8(16u, 20u, 28u, 255u), tex_draw_cb, &d));
+        sf_read(&t.sf);
+        sf_expect_same(&t.sf, ref, "wide letters on an ordinary target");
+        lnv_text_layout_destroy(ly);
+        tex_destroy(&t);
+    }
+    free(ref);
+}
+
 #define DEFINE_TEXT_EX_SUITE(name, backend_enum)                                                       \
+    static void tex_##name##_wide(void) { run_text_ex_wide(backend_enum); }                            \
     static void tex_##name##_aligned(void) { run_text_ex_aligned_and_marks(backend_enum); }            \
     static void tex_##name##_turns(void) { run_text_ex_turns_and_dashes(backend_enum); }               \
     static void tex_##name##_paints(void) { run_text_ex_paints_and_lines(backend_enum); }              \
@@ -1167,6 +1260,7 @@ static void run_text_ex_turns_and_dashes(LnvGpuBackend backend)
     static void tex_##name##_grad_outline(void) { run_text_ex_gradient_outline_change(backend_enum); } \
     LNV_TEST_SUITE(render2d_text_ex_##name) = {                                                        \
         {"render2d." #name ".text_ex_core", tex_##name##_core},                                        \
+        {"render2d." #name ".text_ex_wide", tex_##name##_wide},                                        \
         {"render2d." #name ".text_ex_gradient_outline_change", tex_##name##_grad_outline},             \
         {"render2d." #name ".text_ex_paints_and_lines", tex_##name##_paints},                          \
         {"render2d." #name ".text_ex_outline_pictures", tex_##name##_pictures},                        \

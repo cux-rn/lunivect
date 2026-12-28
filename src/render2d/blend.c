@@ -121,6 +121,7 @@ static void r2d_blend_composite(LnvCanvas *c, const LnvR2dStackEntry_ *e, const 
         item.custom_tex1_id = b->tex.id;
     }
     p->mode[0] = (float)mode;
+    p->mode[2] = c->extended ? 1.0f : 0.0f;
     p[1] = p[0];
     p[1].mode[1] = 1.0f;
 

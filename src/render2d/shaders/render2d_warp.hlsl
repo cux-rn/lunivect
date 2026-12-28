@@ -147,6 +147,7 @@ float4 ps_warp(WarpVSOut i) : SV_Target
         res += extra_tex.SampleLevel(smp_linear, clamp(uv, lim.xy, lim.zw), 0.0);
     }
 
+    res.a = min(res.a, (float)n);   // LNV_CANVAS_BLEND_ADD goes past 1 in a float target
     // The layer has what the target stores: nothing to decode or to encode.
     int clip_idx = (int)(fx_style[st + FX_ORIGIN].w + 0.5);
     if (clip_idx > 0) cov *= eval_analytical_clip(i.place.xy / i.place.z, clip_idx);

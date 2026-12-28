@@ -105,6 +105,12 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
         return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_begin: unknown target texture format");
     }
 
+    if (target->encoding > LNV_GPU_ENCODING_EXTENDED_SRGB ||
+        (target->encoding == LNV_GPU_ENCODING_EXTENDED_SRGB && td.format != LNV_GPU_FORMAT_RGBA16_FLOAT)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_r3d_begin: encoding %u does not exist or needs an RGBA16_FLOAT target", (unsigned)target->encoding);
+    }
+
     if (target->viewport_px.w > 0.0f && target->viewport_px.h > 0.0f) {
         float x0 = lnv_clampf(target->viewport_px.x, 0.0f, (float)td.width);
         float y0 = lnv_clampf(target->viewport_px.y, 0.0f, (float)td.height);
@@ -132,8 +138,14 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
     f->target_w = td.width;
     f->target_h = td.height;
     f->target_format = td.format;
-    f->target_is_srgb = finfo->srgb;
-    f->target_is_float = (td.format == LNV_GPU_FORMAT_RGBA16_FLOAT || td.format == LNV_GPU_FORMAT_RGBA32_FLOAT);
+    f->target_encode = target->encoding == LNV_GPU_ENCODING_EXTENDED_SRGB ||
+                       (!finfo->srgb && td.format != LNV_GPU_FORMAT_RGBA16_FLOAT && td.format != LNV_GPU_FORMAT_RGBA32_FLOAT);
+    f->clear_stored = target->clear_color;
+    if (f->target_encode) {
+        f->clear_stored.r = lnv_linear_to_srgb(lnv_clampf(target->clear_color.r, 0.0f, 1.0f));
+        f->clear_stored.g = lnv_linear_to_srgb(lnv_clampf(target->clear_color.g, 0.0f, 1.0f));
+        f->clear_stored.b = lnv_linear_to_srgb(lnv_clampf(target->clear_color.b, 0.0f, 1.0f));
+    }
     f->vp_x = vx;
     f->vp_y = vy;
     f->vp_w = vw;
@@ -1424,7 +1436,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
         bool bloom_on = (!use_defaults && pp->bloom_enabled && pp->bloom_intensity > 0.0f);
         LnvR3dAntiAlias aa_mode = use_defaults ? LNV_R3D_AA_NONE : pp->anti_alias;
         bool aa_on = (aa_mode == LNV_R3D_AA_FXAA);
-        bool encode_srgb = aa_on ? true : (!frame->target_is_srgb && !frame->target_is_float);
+        bool encode_srgb = aa_on || frame->target_encode;
 
         if (bloom_on) {
             r = lnv_r3d_pp_ensure_bloom_(r3d, frame->vp_w, frame->vp_h);
@@ -1471,10 +1483,10 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
             ca.texture = frame->target.color_texture;
             ca.load = frame->target.load;
             ca.store = LNV_GPU_STORE_STORE;
-            ca.clear[0] = frame->target.clear_color.r;
-            ca.clear[1] = frame->target.clear_color.g;
-            ca.clear[2] = frame->target.clear_color.b;
-            ca.clear[3] = frame->target.clear_color.a;
+            ca.clear[0] = frame->clear_stored.r;
+            ca.clear[1] = frame->clear_stored.g;
+            ca.clear[2] = frame->clear_stored.b;
+            ca.clear[3] = frame->clear_stored.a;
         }
 
         rp.color = &ca;
@@ -1516,8 +1528,8 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
 
         if (aa_on) {
             r = lnv_r3d_pp_record_aa_(r3d, use_cmd, frame->target.color_texture, frame->target_format,
-                                      frame->target_is_srgb, frame->target_is_float,
-                                      frame->target.load, frame->target.clear_color,
+                                      frame->target_encode,
+                                      frame->target.load, frame->clear_stored,
                                       frame->vp_x, frame->vp_y, frame->vp_w, frame->vp_h, aa_mode);
             if (r != LNV_OK) goto fail;
         }

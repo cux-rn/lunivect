@@ -377,10 +377,23 @@ typedef struct LnvR2dGradEntry_ {
     uint64_t hash;
     uint64_t last_pass_seq;
     uint32_t spread;
-    uint32_t stop_count;
-    LnvGradientStop stops[LNV_CANVAS_MAX_GRADIENT_STOPS];
-    bool occupied;
+    uint32_t key_size;         /* bytes of the stops in LnvR2dRamps_::keys; 0 = the row is empty */
+    uint32_t stride;           /* sizeof(LnvGradientStop) or sizeof(LnvWideStop) */
+    float headroom;            /* wide stops: that of the canvas; what is brighter is stored as bright as this */
+    float light;               /* the brightest stop, for LnvRender2D::light */
 } LnvR2dGradEntry_;
+
+/* The colours of gradients, one row each: 256 texels, 8 bits each, or half floats for LNV_GPU_ENCODING_EXTENDED_SRGB. */
+typedef struct LnvR2dRamps_ {
+    uint8_t *pixels;           /* the one allocation; the others point into it */
+    LnvR2dGradEntry_ *entries;
+    uint8_t *keys;             /* the stops as they were given */
+    uint32_t *slots;           /* power-of-two open-addressing index (>= 2 * grad_capacity) */
+    size_t bytes;
+    LnvGpuTexture tex;
+    uint32_t used, dirty_lo, dirty_hi;
+    uint32_t pitch;            /* of a row of `pixels`; 0 = not created yet */
+} LnvR2dRamps_;
 
 /* ---- Atlas & Image management (T2-R2D-01 PR 2, RFC-0007 §5) ---------------------------------- */
 
@@ -548,6 +561,7 @@ struct LnvCanvas {
     bool extended;             /* LNV_GPU_ENCODING_EXTENDED_SRGB: RGBA16_FLOAT is not linear */
     float white_nits;          /* > 0 */
     float headroom;            /* >= 1 */
+    const LnvPaint *ink;       /* while text with a wide colour is drawn: LNV_PAINT_SOLID | LNV_PAINT_WIDE; NULL = the colour of the run */
 
     LnvResult error;           /* nothing is drawn, and later calls are ignored: no memory, no device, a stack that does not fit */
     LnvResult first_error;     /* also those that only cost one command */
@@ -620,7 +634,6 @@ struct LnvRender2D {
     LnvGpuShader yuv_ps;
     LnvGpuSampler smp_linear;
     LnvGpuSampler smp_nearest;
-    LnvGpuTexture ramp_tex;
     LnvGpuTexture dummy_a8_arr;
     LnvGpuTexture dummy_rgba_arr;
     LnvGpuTexture dummy_rgba_2d;
@@ -633,6 +646,8 @@ struct LnvRender2D {
     LnvR2dShaderRec_ backdrop_shader;   /* created on first use */
     LnvR2dShaderRec_ glass_shader;      /* created on first use */
     struct LnvR2dFx_ *fx;               /* fx.c: created on first use */
+    struct LnvR2dOutput_ *output;       /* output.c: created on first use */
+    void (*output_destroy)(LnvRender2D *r);
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
@@ -645,13 +660,8 @@ struct LnvRender2D {
     bool shaders_init;
 
     /* Gradient cache */
-    LnvR2dGradEntry_ *grad_entries;
-    uint32_t *grad_hash_slots; /* power-of-two open-addressing index (>= 2 * grad_capacity) */
+    LnvR2dRamps_ ramps[2];     /* [1]: canvases with LNV_GPU_ENCODING_EXTENDED_SRGB, created with their first gradient that needs a row */
     uint32_t grad_hash_cap;
-    uint32_t grad_used_slots;
-    uint8_t *ramp_pixels;      /* grad_capacity * 256 * 4 bytes */
-    uint32_t grad_dirty_lo;
-    uint32_t grad_dirty_hi;
     uint64_t pass_seq;         /* increments every lnv_render2d_begin */
     uint32_t pass_grad_used;
     bool dummy_dirty;
@@ -698,6 +708,8 @@ struct LnvRender2D {
     /* Active canvas state */
     bool canvas_open;
     struct LnvCanvas canvas;
+    float light;               /* the brightest drawn into targets with LNV_GPU_ENCODING_EXTENDED_SRGB, in times white;
+                                  lnv_r2d_take_light_ */
 
     /* Per-pass glyph statistics (RFC-0007 §9, T2-R2D-03) */
     uint32_t pass_glyph_hits;
@@ -728,6 +740,8 @@ typedef struct LnvR2dTessMesh_ {
 void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);
 /* Are colours in passes of this format stored without the curve of sRGB? */
 bool lnv_r2d_is_linear_(const LnvCanvas *c, LnvGpuFormat fmt);
+/* Is a texture of this format, drawn on this canvas, already in what the target stores, and not to be converted? */
+bool lnv_r2d_is_stored_(const LnvCanvas *c, LnvGpuFormat target, LnvGpuFormat texture);
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 /* The same without a text: that of the first error is there already. */
 void lnv_r2d_canvas_note_(LnvCanvas *c, LnvResult err);
@@ -743,6 +757,19 @@ void lnv_r2d_push_end_(LnvCanvas *c, LnvR2dPushMark_ mark);
 bool lnv_r2d_is_news_(LnvRender2D *r, const char *text);
 void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row);
+#define LNV_R2D_PAINT_KIND_(paint) ((paint)->kind & ~LNV_PAINT_WIDE)
+LNV_INLINE const LnvGradientStop *lnv_r2d_stop_(const LnvPaint *paint, uint32_t i)
+{
+    /* The first member of an LnvWideStop is an LnvGradientStop. */
+    return (paint->kind & LNV_PAINT_WIDE) != 0u ? &((const LnvWideStop *)(const void *)paint->stops)[i].stop : &paint->stops[i];
+}
+#define LNV_R2D_PAINT_ITSELF_ UINT32_MAX
+/* The colour of a paint, or of one of its stops, as the canvas stores it: sRGB-encoded, times alpha and `opacity`. LNV_PAINT_WIDE
+ * counts where the target can show it. */
+void lnv_r2d_paint_color_(LnvCanvas *c, const LnvPaint *paint, uint32_t stop, float opacity, float out[4]);
+/* What fills a letter or a line of text that has the colour `color`. */
+LnvPaint lnv_r2d_ink_(const LnvCanvas *c, LnvColor8 color);
+uint16_t lnv_r2d_half_(float v);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
 LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *verts, uint32_t count, uint32_t *out_first);
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index);
