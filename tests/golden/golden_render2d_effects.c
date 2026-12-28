@@ -1,6 +1,7 @@
 /*
  * Lunivect tests - Golden page of the effects of lunivect/render2d_effects.h (T6-FX-04b, RFC-0052): one little picture, changed in twenty
- * ways. The picture in docs/guides/02-render2d-and-text.md is this page, too.
+ * ways. The picture in docs/guides/02-render2d-and-text.md is this page, too. The second page has the same picture on sheets that are
+ * tilted and bent (T6-FX-08, RFC-0053).
  * SPDX-License-Identifier: MIT
  */
 #define SF_W 480
@@ -102,13 +103,105 @@ static void ge_draw(LnvCanvas *c, void *user)
     }
 }
 
+/* Twelve sheets: turned about each line and both, hung on a wall, a flag, a lens, from behind, stacked, small, nearly from the side, on
+ * a canvas that is turned, and one on another. */
+static void ge_draw_warps(LnvCanvas *c, void *user)
+{
+    LnvVec2 mid = lnv_vec2(0.5f * GE_W, 0.5f * GE_H), flag[9 * 5], lens[13 * 13];
+    LnvVec2 wall[4] = {{8.0f, 14.0f}, {84.0f, -4.0f}, {90.0f, 74.0f}, {2.0f, 56.0f}};
+    LnvFilterOp shadow = lnv_filter_drop_shadow(lnv_vec2(0.0f, 5.0f), 4.0f, lnv_color8(20u, 24u, 60u, 170u));
+    uint32_t i, k, x, y;
+    LNV_UNUSED(user);
+    for (y = 0u; y < 5u; ++y) {
+        for (x = 0u; x < 9u; ++x) {
+            float u = (float)x / 8.0f;
+            flag[y * 9u + x] = lnv_vec2(GE_W * u, GE_H * (float)y / 4.0f + 9.0f * u * sinf(7.0f * u));
+        }
+    }
+    for (y = 0u; y < 13u; ++y) {
+        for (x = 0u; x < 13u; ++x) {
+            float px = GE_W * (float)x / 12.0f - mid.x, py = GE_H * (float)y / 12.0f - mid.y, r = sqrtf(px * px + py * py) / 34.0f;
+            float grow = r < 1.0f ? 1.0f + 0.5f * (1.0f - r) * (1.0f - r) * (1.0f + 2.0f * r) : 1.0f;
+            lens[y * 13u + x] = lnv_vec2(mid.x + px * grow, mid.y + py * grow);
+        }
+    }
+    for (i = 0u; i < 12u; ++i) {
+        LnvCanvasLayer l = lnv_canvas_layer_default();
+        LnvCanvasWarp w = lnv_canvas_warp_default();
+        LnvMat4 m = lnv_mat4_identity();
+        LnvMat3 at = lnv_mat3_translate(16.0f + 120.0f * (float)(i % 4u), 17.0f + 101.0f * (float)(i / 4u));
+        const uint32_t times = i == 7u ? 3u : i == 11u ? 2u : 1u;
+        l.bounds = lnv_rect(0.0f, 0.0f, GE_W, GE_H);
+        w.matrix = &m;
+        if (i == 0u) m = lnv_mat4_tilt(mid, 0.0f, 0.75f, 220.0f);
+        if (i == 1u) m = lnv_mat4_tilt(mid, 0.8f, 0.0f, 220.0f);
+        if (i == 2u) {
+            m = lnv_mat4_tilt(mid, -0.35f, -0.5f, 260.0f);
+            l.filters = &shadow;
+            l.filter_count = 1u;
+        }
+        if (i == 3u) LNV_CHECK(lnv_mat4_from_corners(l.bounds, wall, &m));
+        if (i == 4u || i == 5u) {
+            w.points = i == 4u ? flag : lens;
+            w.columns = i == 4u ? 9u : 13u;
+            w.rows = i == 4u ? 5u : 13u;
+        }
+        if (i == 6u) m = lnv_mat4_tilt(mid, 0.2f, 2.6f, 260.0f);
+        if (i == 8u) m = lnv_mat4_tilt(mid, 1.2f, 0.0f, 90.0f);
+        if (i == 9u) m = lnv_mat4_tilt(mid, 0.0f, 1.5f, 200.0f);
+        if (i == 10u) {
+            LnvMat3 turn = lnv_mat3_mul(lnv_mat3_translate(mid.x, mid.y), lnv_mat3_mul(lnv_mat3_rotate(0.5f), lnv_mat3_translate(-mid.x, -mid.y)));
+            at = lnv_mat3_mul(at, turn);
+            m = lnv_mat4_tilt(mid, 0.0f, 0.8f, 200.0f);
+        }
+        lnv_canvas_push_transform(c, &at);
+        for (k = 0u; k < times; ++k) {
+            if (i == 7u) {
+                m = lnv_mat4_tilt(lnv_vec2(mid.x + 16.0f * ((float)k - 1.0f), mid.y), 0.0f, 0.9f, 220.0f);
+                m.m[12] += 16.0f * ((float)k - 1.0f);
+                l.opacity = 0.7f;
+            }
+            if (i == 11u) m = k == 0u ? lnv_mat4_tilt(mid, 0.0f, 0.6f, 200.0f) : lnv_mat4_tilt(mid, 0.7f, 0.0f, 200.0f);
+            lnv_canvas_push_warp_layer(c, &l, &w);
+            ge_picture(c);
+            if (i != 11u) lnv_canvas_pop(c);
+        }
+        if (i == 11u) {
+            lnv_canvas_pop(c);
+            lnv_canvas_pop(c);
+        }
+        lnv_canvas_pop(c);
+    }
+}
+
+static void ge_check(SfFx *f, const char *backend_name, const char *page)
+{
+    char msg[512];
+    unsigned char *packed;
+    uint32_t i;
+    sf_read(f);
+    packed = (unsigned char *)malloc((size_t)SF_W * SF_H * 4u);
+    LNV_REQUIRE(packed != NULL);
+    for (i = 0u; i < SF_H; ++i) memcpy(packed + (size_t)i * SF_W * 4u, f->px + (size_t)i * SF_PITCH, (size_t)SF_W * 4u);
+    if (!golden_check(backend_name, page, packed, SF_W, SF_H, msg, sizeof(msg))) lnv_test_failf(__FILE__, __LINE__, "%s", msg);
+    free(packed);
+}
+
+static void ge_run_warps(LnvGpuBackend backend, const char *backend_name)
+{
+    SfFx f;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(245, 247, 251, 255), ge_draw_warps, NULL));
+    ge_check(&f, backend_name, "r2d_warp_100");
+    sf_destroy(&f);
+}
+
 static void ge_run(LnvGpuBackend backend, const char *backend_name)
 {
-    unsigned char bumps[32 * 32 * 4], *packed;
+    unsigned char bumps[32 * 32 * 4];
     LnvGpuTexture map = {0u};
     LnvGpuTextureDesc td;
     LnvGpuTextureData init;
-    char msg[512];
     SfFx f;
     uint32_t i;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
@@ -131,22 +224,17 @@ static void ge_run(LnvGpuBackend backend, const char *backend_name)
     init.row_pitch = 32u * 4u;
     LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &init, &map));
     LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(245, 247, 251, 255), ge_draw, &map));
-    sf_read(&f);
-    packed = (unsigned char *)malloc((size_t)SF_W * SF_H * 4u);
-    if (packed != NULL) {
-        for (i = 0u; i < SF_H; ++i) memcpy(packed + (size_t)i * SF_W * 4u, f.px + (size_t)i * SF_PITCH, (size_t)SF_W * 4u);
-        if (!golden_check(backend_name, "r2d_effects_100", packed, SF_W, SF_H, msg, sizeof(msg))) lnv_test_failf(__FILE__, __LINE__, "%s", msg);
-    }
-    LNV_CHECK(packed != NULL);
-    free(packed);
+    ge_check(&f, backend_name, "r2d_effects_100");
     if (map.id != 0u) lnv_gpu_texture_destroy(f.dev, map);
     sf_destroy(&f);
 }
 
 #define DEFINE_EFFECTS_GOLDEN(name, backend_enum)                                                   \
     static void ge_##name##_100(void) { ge_run(backend_enum, #name); }                              \
+    static void ge_##name##_warp(void) { ge_run_warps(backend_enum, #name); }                       \
     LNV_TEST_SUITE(golden_effects_##name) = {                                                       \
         {"golden." #name ".r2d_effects_100", ge_##name##_100},                                      \
+        {"golden." #name ".r2d_warp_100", ge_##name##_warp},                                        \
     };                                                                                              \
     LNV_TEST_SUITE_COUNT(golden_effects_##name);
 
