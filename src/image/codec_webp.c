@@ -118,7 +118,9 @@ static LnvResult lnv_webp_decode_single_into_(LnvContext *ctx, const char *fn, c
         *io_work_cap = (size_t)work_len;
     }
 
+    /* A damaged file can leave parts of either unwritten: nothing that was in this memory before may show in the picture. */
     memset(dst, 0, dst_bytes);
+    if (expect_alpha) memset(*io_work, 0, (size_t)work_len);
     wuffs_base__pixel_config__set(&ic.pixcfg, WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL,
                                   WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, w, h);
     st = wuffs_base__pixel_buffer__set_from_slice(&pb, &ic.pixcfg, wuffs_base__make_slice_u8(dst, dst_bytes));
