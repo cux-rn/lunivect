@@ -740,6 +740,7 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
         pen_dip.x = origin.x + pos.x;
         pen_dip.y = origin.y + pos.y;
 
+        if (outlines && how->spread * eff_scale < 0.0625f) return;   /* less than half of the thinnest one there is */
         if (outlines && (size_px > LNV_R2D_OUTLINE_LARGE_PX || how->spread * eff_scale > LNV_R2D_OUTLINE_WIDE_PX)) {
             res = how->path(c, engine, run, i, origin, how->spread);
             if (res != LNV_OK) lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: outline of a large glyph failed");
@@ -835,7 +836,7 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
             base_key.mode = (uint8_t)(face_has_color ? LNV_GLYPH_RASTER_COLOR : LNV_GLYPH_RASTER_GRAY);
             base_key.hinting = (uint8_t)hinting;
             base_key.synthesis = (uint8_t)run->synthesis;
-            if (outlines) base_key.spread_q8 = (uint16_t)fmaxf(1.0f, floorf(how->spread * eff_scale * 8.0f + 0.5f));
+            if (outlines) base_key.spread_q8 = (uint16_t)floorf(how->spread * eff_scale * 8.0f + 0.5f);
             base_hash = r2d_glyph_hash_key(&base_key);
 
             active_key = base_key;
@@ -990,7 +991,9 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
                          * A8 falls back to direct outline path; RGBA8 (or bitmap-only A8) skips the glyph and
                          * logs at most one warning per frame without failing the canvas. */
                         if (fmt_idx == LNV_R2D_ATLAS_FMT_A8) {
-                            LnvResult ores = outlines ? how->path(c, engine, run, i, origin, how->spread)
+                            LnvResult ores;
+                            if (outlines) lnv_arena_rewind(&r->frame_arena, before);   /* the picture is of no use */
+                            ores = outlines ? how->path(c, engine, run, i, origin, how->spread)
                                                       : r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
                             if (ores == LNV_OK) {
                                 r->pass_glyph_paths++;
@@ -1121,7 +1124,7 @@ bool lnv_r2d_check_text_layout_(LnvCanvas *canvas, const LnvTextLayout *layout, 
 }
 
 void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect *dec_in,
-                                  LnvRect r, float line_left, LnvColor8 c8, float min_h)
+                                  LnvRect r, double line_left, LnvColor8 c8, float min_h)
 {
     const LnvTextDecorationRect dec = *dec_in;
     const LnvPaint paint = lnv_paint_solid(c8);
@@ -1151,7 +1154,7 @@ void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect
         bool is_dashed = (dec.style == LNV_TEXT_DECORATION_DASHED);
         double step = (double)t_draw * (is_wavy ? 3.0 : (is_dashed ? 5.0 : 2.0));
         double rx0 = (double)r.x, rx1 = (double)r.x + (double)r.w;
-        double phase0 = (double)line_left;
+        double phase0 = line_left;
         double count_d = ceil((double)r.w / step);
         double on_len;
         int64_t k;
@@ -1255,7 +1258,7 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
         LnvColor8 c8;
         LnvRect r;
         float left = origin.x;
-        float line_left;
+        double line_left;
         LnvTextLine ln;
         const uint32_t line = lnv_text_layout_decoration_line_(layout, i);
 
@@ -1265,7 +1268,7 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
         r = dec.rect;
         r.x += left;
         r.y += origin.y;
-        line_left = lnv_text_layout_line(layout, line, &ln) ? (left + ln.x) : r.x;
+        line_left = lnv_text_layout_line(layout, line, &ln) ? (double)left + (double)ln.x : (double)r.x;
         lnv_r2d_draw_decoration_one_(canvas, &dec, r, line_left, c8, min_h);
         if (canvas->error != LNV_OK) return;
     }

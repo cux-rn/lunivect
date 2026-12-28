@@ -309,7 +309,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 if (!lnv_text_layout_piece(ly, pi, &piece)) abort();
                 if (piece.index != pi || piece.count != pc) abort();
                 if (tm.line_count > 0u && piece.line >= tm.line_count) abort();
-                if (piece.text_start >= piece.text_end || piece.text_end > text_len) abort();
+                if (piece.text_start > piece.text_end || piece.text_end > text_len) abort();
                 if (piece.text_start < prev_end) abort();
                 if (!(piece.box.w >= 0.0f) || !(piece.box.h >= 0.0f)) abort();
                 prev_end = piece.text_end;

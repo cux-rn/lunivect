@@ -226,7 +226,7 @@ static void lnv_piece_flush_(LnvPieceBuilder_ *pb)
         return;
     }
     pb->has_cur = false;
-    if (pb->cur_end <= pb->cur_start) return;
+    if (pb->cur_end <= pb->cur_start && !pb->cur_ellipsis) return;
     w = pb->cur_x1 - pb->cur_x0;
     if (w < 0.0f || !isfinite(w)) w = 0.0f;
     p.index = pb->count;
@@ -248,7 +248,7 @@ static void lnv_piece_push_chunk_(LnvPieceBuilder_ *pb, uint32_t run, uint32_t f
     LnvPieceSpanInfo_ span;
     bool merge = false;
 
-    if (pb->stop || b_end <= b_start || b_end > pb->text_len) return;
+    if (pb->stop || (b_end <= b_start && !is_ellipsis) || b_end > pb->text_len) return;   /* "…" stands for no text at the end */
 
     if (!is_ellipsis) {
         span = lnv_piece_classify_span_(pb->text, b_start, b_end);
@@ -263,7 +263,7 @@ static void lnv_piece_push_chunk_(LnvPieceBuilder_ *pb, uint32_t run, uint32_t f
         span.join_script = SBScriptNil;
     }
 
-    if (pb->has_cur) {
+    if (pb->has_cur && !is_ellipsis) {
         if (b_start < pb->cur_end) {
             /* Overlapping or reordered cluster bytes always stay in one piece. */
             merge = true;
@@ -408,6 +408,12 @@ static void lnv_piece_visit_run_(LnvPieceBuilder_ *pb, const LnvTextLayout *layo
     }
 }
 
+/* Where a run is in reading order: a "…" that stands for nothing is before the text that begins there. */
+static size_t lnv_piece_run_at_(const LnvTextRunInternal_ *run)
+{
+    return run->pub.text_start * 2u + (run->is_ellipsis ? 0u : 1u);
+}
+
 uint32_t lnv_text_layout_visit_pieces_(const LnvTextLayout *layout, LnvTextPieceVisitor_ fn, void *user)
 {
     LnvPieceBuilder_ pb;
@@ -428,7 +434,7 @@ uint32_t lnv_text_layout_visit_pieces_(const LnvTextLayout *layout, LnvTextPiece
         float line_top = ln->baseline - ln->ascent - ln->gap * 0.5f;
         bool has_prev = false, up, down;
         size_t prev_start = 0u;
-        uint32_t prev_ri = 0u;
+        uint32_t prev_ri = 0u, next[64], next_n = 0u, next_at = 0u;
 
         if (line_h <= 0.0f) {
             line_h = ln->ascent + ln->descent;
@@ -456,32 +462,35 @@ uint32_t lnv_text_layout_visit_pieces_(const LnvTextLayout *layout, LnvTextPiece
         /* The runs of this line in reading order. Nearly always they lie that way, or just the other way round. */
         up = down = true;
         for (step = r_begin + 1u; step < r_end; ++step) {
-            const size_t before = layout->runs[step - 1u].pub.text_start, here = layout->runs[step].pub.text_start;
+            const size_t before = lnv_piece_run_at_(&layout->runs[step - 1u]), here = lnv_piece_run_at_(&layout->runs[step]);
             up = up && here >= before;
             down = down && here < before;
         }
         for (step = 0u; step < r_count && !pb.stop; ++step) {
-            uint32_t best = UINT32_MAX, ri;
-            size_t best_start = 0u;
+            uint32_t ri;
             if (up || down) {
                 lnv_piece_visit_run_(&pb, layout, up ? r_begin + step : r_end - 1u - step);
                 continue;
             }
-            for (ri = r_begin; ri < r_end; ++ri) {
-                size_t ts = layout->runs[ri].pub.text_start;
-                if (has_prev && (ts < prev_start || (ts == prev_start && ri <= prev_ri))) {
-                    continue;
+            if (next_at == next_n) {   /* the next of them, as many as there is room for */
+                next_n = next_at = 0u;
+                for (ri = r_begin; ri < r_end; ++ri) {
+                    const size_t ts = lnv_piece_run_at_(&layout->runs[ri]);
+                    uint32_t k = next_n;
+                    if (has_prev && (ts < prev_start || (ts == prev_start && ri <= prev_ri))) continue;
+                    while (k > 0u && lnv_piece_run_at_(&layout->runs[next[k - 1u]]) > ts) --k;
+                    if (k == sizeof(next) / sizeof(next[0])) continue;
+                    if (next_n == sizeof(next) / sizeof(next[0])) next_n--;
+                    memmove(&next[k + 1u], &next[k], (size_t)(next_n - k) * sizeof(next[0]));
+                    next[k] = ri;
+                    next_n++;
                 }
-                if (best == UINT32_MAX || ts < best_start) {
-                    best = ri;
-                    best_start = ts;
-                }
+                if (next_n == 0u) break;
+                has_prev = true;
+                prev_ri = next[next_n - 1u];
+                prev_start = lnv_piece_run_at_(&layout->runs[prev_ri]);
             }
-            if (best == UINT32_MAX) break;
-            has_prev = true;
-            prev_start = best_start;
-            prev_ri = best;
-            lnv_piece_visit_run_(&pb, layout, best);
+            lnv_piece_visit_run_(&pb, layout, next[next_at++]);
         }
         lnv_piece_flush_(&pb);
     }
@@ -547,15 +556,13 @@ void lnv_text_layout_piece_glyphs_(const LnvTextLayout *layout, const LnvGlyphPi
         const LnvTextRunInternal_ *run = &layout->runs[ri];
         uint32_t g0, ng, gi;
         if (run->pub.line > piece->line) break;
-        if (run->pub.text_end <= piece->text_start || run->pub.text_start >= piece->text_end) continue;
         ng = run->pub.glyph_count;
         if (ng == 0u) continue;
-        if (run->is_ellipsis) {
-            if (run->pub.text_start >= piece->text_start && run->pub.text_end <= piece->text_end) {
-                fn(user, ri, 0u, ng);
-            }
+        if (run->is_ellipsis) {   /* always a piece of its own */
+            if (run->pub.text_start == piece->text_start && run->pub.text_end == piece->text_end) fn(user, ri, 0u, ng);
             continue;
         }
+        if (run->pub.text_end <= piece->text_start || run->pub.text_start >= piece->text_end) continue;
         g0 = run->glyph_offset;
         gi = 0u;
         while (gi < ng) {

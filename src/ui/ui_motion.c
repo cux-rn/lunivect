@@ -1715,7 +1715,7 @@ static LNV_UI_NOINLINE_ void mot_apply_one_row_list_(LnvUi *ui, LnvUiMotion_ *m,
         LnvUiNode_ *an;
         if (aft[i].list_id != rl->list.id) continue;
         if (aft[i].match >= 0) {
-            prev = i;
+            if ((aft[i].flags & LNV_MOT_ROW_MOVED) == 0u) prev = i;   /* one that is moved goes its own way */
             continue;
         }
         an = lnv_ui_get_node_(ui, aft[i].node);
@@ -1733,7 +1733,8 @@ static LNV_UI_NOINLINE_ void mot_apply_one_row_list_(LnvUi *ui, LnvUiMotion_ *m,
         } else if (can_slide && mot_can_row_move_(ui, an)) {
             size_t best = prev; /* the nearest one that was here before: the last one, or the next one */
             if (next <= i) {
-                for (next = i + 1u; next < acnt && (aft[next].list_id != rl->list.id || aft[next].match < 0); ++next) {}
+                for (next = i + 1u; next < acnt && (aft[next].list_id != rl->list.id || aft[next].match < 0 ||
+                                                    (aft[next].flags & LNV_MOT_ROW_MOVED) != 0u); ++next) {}
             }
             if (next < acnt && (prev == SIZE_MAX || aft[next].index - aft[i].index < aft[i].index - aft[prev].index)) best = next;
             if (best != SIZE_MAX) {

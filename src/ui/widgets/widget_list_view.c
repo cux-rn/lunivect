@@ -919,7 +919,7 @@ static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ 
 {
     bool horiz = lnv_wlv_is_horizontal_(ui, n);
     double max_s = lnv_wlv_max_scroll_(ui, n, st);
-    double prev = st->scroll_pos_d;
+    const double prev = st->scroll_pos_d, seen = prev > max_s ? fmin(prev, fmax(st->mot_last_scroll, max_s)) : prev;
     LnvVec2 offset;
 
     if (emit_event) {
@@ -930,7 +930,7 @@ static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ 
     if (!isfinite(pos) || pos < 0.0) pos = 0.0;
     if (pos > max_s) pos = max_s;
     st->scroll_pos_d = pos;
-    if (!emit_event) st->mot_last_scroll += (pos - prev);
+    if (!emit_event) st->mot_last_scroll += (pos - seen);   /* nobody has seen it beyond the end, where the application may have put it */
 
     /* Update LNV_PROP_SCROLL_OFFSET without re-triggering property_changed loop (0 allocs when slot exists). */
     offset = horiz ? lnv_vec2((float)pos, 0.0f) : lnv_vec2(0.0f, (float)pos);

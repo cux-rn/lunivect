@@ -785,7 +785,382 @@ static void run_text_ex_outline_pictures(LnvGpuBackend backend)
     tex_destroy(&t);
 }
 
+/* ---- Lines that are not at the left, layers that have no room, marks, thin outlines, "…" ------- */
+
+typedef struct TexLayers {
+    TexDrawCtx d;
+    uint32_t layers;
+} TexLayers;
+
+static void tex_draw_in_layers(LnvCanvas *c, void *user)
+{
+    TexLayers *l = (TexLayers *)user;
+    const LnvCanvasLayer layer = lnv_canvas_layer_default();
+    const LnvPaint blue = lnv_paint_solid(lnv_color8(0u, 0u, 255u, 255u));
+    uint32_t i;
+    for (i = 0u; i < l->layers; ++i) lnv_canvas_push_layer(c, &layer);
+    tex_draw_cb(c, &l->d);
+    for (i = 0u; i < l->layers; ++i) lnv_canvas_pop(c);
+    lnv_canvas_fill_rect(c, lnv_rect((float)SF_W - 4.0f, (float)SF_H - 4.0f, 4.0f, 4.0f), &blue);
+}
+
+static void tex_paint_pops(void *user, LnvCanvas *c, LnvRect area)
+{
+    const LnvPaint red = lnv_paint_solid(lnv_color8(255u, 0u, 0u, 255u));
+    LNV_UNUSED(user);
+    lnv_canvas_fill_rect(c, area, &red);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+/* How much of the first colour there is, in pixels; how many have any of it, and the greatest difference to `ref`. */
+static double tex_ink(const TexFx *t, const unsigned char *ref, int *out_lit, int *out_most)
+{
+    double sum = 0.0;
+    int x, y;
+    if (out_lit != NULL) *out_lit = 0;
+    if (out_most != NULL) *out_most = 0;
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            const int a = (int)sf_at(&t->sf, x, y)[0], b = ref != NULL ? (int)ref[(size_t)y * SF_PITCH + (size_t)x * 4u] : 0;
+            sum += a / 255.0;
+            if (out_lit != NULL && a > 0) (*out_lit)++;
+            if (out_most != NULL && abs(a - b) > *out_most) *out_most = abs(a - b);
+        }
+    }
+    return sum;
+}
+
+/* 'A' of the synthetic font, whose last contour becomes one point at its left, far from the rest of it. */
+static bool tex_mark_in_letter(uint8_t *ttf)
+{
+    const uint32_t gid = 3u + 0x41u - 0x21u;
+    uint32_t i, glyf = 0u, loca = 0u, at;
+    for (i = 0u; i < (uint32_t)ttf[4] * 256u + ttf[5]; ++i) {
+        const uint8_t *e = ttf + 12u + 16u * i;
+        const uint32_t off = ((uint32_t)e[8] << 24) | ((uint32_t)e[9] << 16) | ((uint32_t)e[10] << 8) | e[11];
+        if (memcmp(e, "glyf", 4u) == 0) glyf = off;
+        if (memcmp(e, "loca", 4u) == 0) loca = off + 4u * gid;
+    }
+    if (glyf == 0u || loca == 0u) return false;
+    at = glyf + (((uint32_t)ttf[loca] << 24) | ((uint32_t)ttf[loca + 1u] << 16) | ((uint32_t)ttf[loca + 2u] << 8) | ttf[loca + 3u]);
+    /* 10 bytes, the last point of each contour (3 and 7), no program, 8 flags, then 8 steps to the right and 8 up. */
+    if (ttf[at + 1u] != 2u || ttf[at + 11u] != 3u || ttf[at + 13u] != 7u || ttf[at + 14u] != 0u || ttf[at + 15u] != 0u) return false;
+    memset(ttf + at + 24u + 2u * 5u, 0, 6u);
+    memset(ttf + at + 40u + 2u * 5u, 0, 6u);
+    return true;
+}
+
+static void run_text_ex_aligned_and_marks(LnvGpuBackend backend)
+{
+    static const LnvTextAlign aligns[3] = {LNV_TEXT_ALIGN_CENTER, LNV_TEXT_ALIGN_RIGHT, LNV_TEXT_ALIGN_LEFT};
+    static const float widths[4] = {0.01f, 0.125f, 0.25f, 0.5f};
+    const LnvColor8 white = {255u, 255u, 255u, 255u}, black = {0u, 0u, 0u, 255u}, none = {0u, 0u, 0u, 0u};
+    const LnvPaint solid = lnv_paint_solid(white), nothing = lnv_paint_solid(none);
+    static const LnvGradientStop same[2] = {{0.0f, {255u, 255u, 255u, 255u}}, {1.0f, {255u, 255u, 255u, 255u}}};
+    LnvTextDrawDesc desc = lnv_text_draw_desc_default();
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextStyle style;
+    LnvPaint grad = lnv_paint_solid(white);
+    LnvTextLayout *ly = NULL;
+    TexFx t;
+    TexLayers l;
+    TexByHand h;
+    unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    uint32_t i, calls = 0u;
+    int lit, most, plain;
+    double ink;
+
+    if (!tex_init(&t, backend)) {
+        free(ref);
+        return;
+    }
+    LNV_REQUIRE(ref != NULL);
+    memset(&l, 0, sizeof(l));
+    memset(&style, 0, sizeof(style));
+    style.font.family = "TexFont";
+    style.size = 20.0f;
+    style.color = white;
+    ld.fonts = t.col;
+    ld.styles = &style;
+    ld.style_count = 1u;
+    grad.kind = LNV_PAINT_LINEAR_GRADIENT;
+    grad.p1 = lnv_vec2(100.0f, 0.0f);
+    grad.stops = same;
+    grad.stop_count = 2u;
+    l.d.desc = &desc;
+    l.d.origin = lnv_vec2(4.0f, 8.0f);
+
+    /* A gradient of one colour is that colour, wherever the lines lie. */
+    ld.text = "MA\nM";
+    ld.text_len = 4u;
+    ld.max_width = 150.0f;
+    for (i = 0u; i < 3u; ++i) {
+        ld.align = aligns[i];
+        LNV_REQUIRE(lnv_text_layout_create(t.eng, &ld, &ly) == LNV_OK);
+        l.d.ly = ly;
+        desc.fill = &solid;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &l.d));
+        sf_read(&t.sf);
+        memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
+        LNV_CHECK(tex_ink(&t, NULL, NULL, NULL) > 100.0);
+        desc.fill = &grad;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &l.d));
+        sf_read(&t.sf);
+        (void)tex_ink(&t, ref, NULL, &most);
+        if (most > 2) lnv_test_failf(__FILE__, __LINE__, "align %u: a gradient of one colour differs by %d from it", (unsigned)aligns[i], most);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* Where there is no room for its layers nothing of the text is drawn, and all the rest is. */
+    ld.max_width = 0.0f;
+    ld.align = LNV_TEXT_ALIGN_START;
+    LNV_REQUIRE(lnv_text_layout_create(t.eng, &ld, &ly) == LNV_OK);
+    l.d.ly = ly;
+    LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &l.d));
+    sf_read(&t.sf);
+    (void)tex_ink(&t, NULL, &plain, NULL);
+    for (l.layers = 5u; l.layers <= LNV_CANVAS_MAX_LAYER_DEPTH; ++l.layers) {
+        const LnvResult res = sf_render(&t.sf, 1.0f, black, tex_draw_in_layers, &l);
+        sf_read(&t.sf);
+        (void)tex_ink(&t, NULL, &lit, NULL);
+        if (lit != (l.layers + 2u <= LNV_CANVAS_MAX_LAYER_DEPTH ? plain : 0) || (res == LNV_OK) != (lit > 0)) {
+            lnv_test_failf(__FILE__, __LINE__, "in %u layers: %s, %d pixels, %d without any", (unsigned)l.layers, lnv_result_name(res), lit, plain);
+        }
+        LNV_CHECK(sf_at(&t.sf, SF_W - 2, SF_H - 2)[2] == 255u);
+    }
+    /* Who takes away more than it has put there is told so, and the rest is drawn as well. */
+    l.layers = 1u;
+    desc.fill = NULL;
+    desc.paint = tex_paint_pops;
+    LNV_CHECK_EQ_INT(sf_render(&t.sf, 1.0f, black, tex_draw_in_layers, &l), LNV_ERR_PRECONDITION);
+    sf_read(&t.sf);
+    LNV_CHECK(sf_at(&t.sf, SF_W - 2, SF_H - 2)[2] == 255u);
+    desc.paint = NULL;
+    lnv_text_layout_destroy(ly);
+
+    /* The "…" is a piece as well: at the end, in the middle, at the start. */
+    ld.text = "MAMAMAMAMAMAMA";
+    ld.text_len = 14u;
+    ld.max_width = 100.0f;
+    ld.max_lines = 1u;
+    ld.wrap = LNV_TEXT_WRAP_NONE;
+    desc.user = &calls;
+    for (i = LNV_TEXT_OVERFLOW_ELLIPSIS; i <= LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE; ++i) {
+        ld.overflow = i;
+        LNV_REQUIRE(lnv_text_layout_create(t.eng, &ld, &ly) == LNV_OK);
+        l.d.ly = ly;
+        desc.change = NULL;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &l.d));
+        sf_read(&t.sf);
+        memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
+        desc.change = tex_noop_change;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &l.d));
+        sf_read(&t.sf);
+        (void)tex_ink(&t, ref, NULL, &most);
+        if (most > 2) lnv_test_failf(__FILE__, __LINE__, "overflow %u: something is missing if the letters may be changed", (unsigned)i);
+        lnv_text_layout_destroy(ly);
+    }
+    desc.change = NULL;
+
+    /* An outline that is thinner than a pixel is paler, and one that is hardly there is not drawn. */
+    ly = tex_layout(&t, "MA", "TexFont", 40.0f, white, 0u, none);
+    LNV_REQUIRE(ly != NULL);
+    memset(&h, 0, sizeof(h));
+    h.t = &t;
+    h.d = l.d;
+    h.d.ly = ly;
+    desc.fill = &nothing;
+    desc.outline = &solid;
+    for (i = 0u; i < 4u; ++i) {
+        double path;
+        desc.outline_width = widths[i];
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_by_hand, &h));
+        sf_read(&t.sf);
+        path = tex_ink(&t, NULL, NULL, NULL);
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &h.d));
+        sf_read(&t.sf);
+        ink = tex_ink(&t, NULL, NULL, NULL);
+        /* Pictures of letters are stronger at their edges (RFC-0008 §8), by about half where all of it is an edge. */
+        if (ink > 1.65 * path + 2.0 || (widths[i] > 0.1f && ink < 0.8 * path)) {
+            lnv_test_failf(__FILE__, __LINE__, "outline %.3f: %.1f pixels, as a path %.1f", (double)widths[i], ink, path);
+        }
+    }
+    lnv_text_layout_destroy(ly);
+
+    /* Fonts have marks for programs that are one point. They are not seen, neither in a picture nor in a path. */
+    {
+        size_t size = 0u;
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+        LnvFontCollection *col = NULL, *was = t.col;
+        uint8_t *ttf = lnv_build_synth_multiscript_ttf("TexMarks", &size);
+        int x, y, k;
+        LNV_REQUIRE(ttf != NULL && tex_mark_in_letter(ttf));
+        memset(&src, 0, sizeof(src));
+        src.data = ttf;
+        src.data_size = size;
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(t.eng, &fcd, &col) == LNV_OK);
+        desc.outline_width = 2.0f;
+        for (k = 0; k < 2; ++k) {
+            const float em = k == 0 ? 60.0f : 300.0f;   /* a picture, a path */
+            int left = 0, right = 0;
+            t.col = col;
+            ly = tex_layout(&t, "A", "TexMarks", em, white, 0u, none);
+            t.col = was;
+            LNV_REQUIRE(ly != NULL);
+            l.d.ly = ly;
+            l.d.origin = lnv_vec2(8.0f, k == 0 ? 8.0f : -60.0f);
+            LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &l.d));
+            sf_read(&t.sf);
+            for (y = 0; y < SF_H; ++y) {
+                for (x = 0; x < SF_W; ++x) {
+                    if (sf_at(&t.sf, x, y)[0] == 0u) continue;
+                    if ((float)x < 8.0f + 0.12f * em) left++;   /* the mark is at 0.04, the letter begins at 0.216 */
+                    else right++;
+                }
+            }
+            LNV_CHECK_EQ_INT(left, 0);
+            LNV_CHECK(right > 60);
+            lnv_text_layout_destroy(ly);
+        }
+        lnv_font_collection_release(col);
+        free(ttf);
+    }
+    free(ref);
+    tex_destroy(&t);
+}
+
+/* ---- Which way a letter turns, and what lines do ------------------------------------------------ */
+
+typedef struct TexTurned {
+    TexDrawCtx d;
+    LnvRect box;             /* of the only piece */
+    float angle;
+} TexTurned;
+
+static void tex_turn(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io)
+{
+    (void)piece;
+    io->rotation = *(const float *)user;
+}
+
+static void tex_draw_turned(LnvCanvas *c, void *user)
+{
+    const TexTurned *t = (const TexTurned *)user;
+    const float x = t->d.origin.x + t->box.x + 0.5f * t->box.w, y = t->d.origin.y + t->box.y + 0.5f * t->box.h;
+    const LnvMat3 m = lnv_mat3_mul(lnv_mat3_translate(x, y), lnv_mat3_mul(lnv_mat3_rotate(t->angle), lnv_mat3_translate(-x, -y)));
+    lnv_canvas_push_transform(c, &m);
+    lnv_canvas_draw_text_layout(c, t->d.ly, t->d.origin);
+    lnv_canvas_pop(c);
+}
+
+static void run_text_ex_turns_and_dashes(LnvGpuBackend backend)
+{
+    static const LnvTextDecorationStyle styles[4] = {LNV_TEXT_DECORATION_DOTTED, LNV_TEXT_DECORATION_DASHED, LNV_TEXT_DECORATION_WAVY,
+                                                     LNV_TEXT_DECORATION_SOLID};
+    const LnvColor8 white = {255u, 255u, 255u, 255u}, black = {0u, 0u, 0u, 255u}, none = {0u, 0u, 0u, 0u};
+    LnvTextDrawDesc desc = lnv_text_draw_desc_default();
+    LnvTextStyle style;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *ly;
+    LnvGlyphPiece p;
+    LnvTextDecorationRect dec;
+    TexTurned u;
+    TexSpread s;
+    TexFx t;
+    unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    int i, most, x, y;
+    if (!tex_init(&t, backend)) {
+        free(ref);
+        return;
+    }
+    LNV_REQUIRE(ref != NULL);
+
+    /* A letter turns about the middle of its box, the way a canvas does. */
+    ly = tex_layout(&t, "A", "TexFont", 48.0f, white, 0u, none);
+    LNV_REQUIRE(ly != NULL && lnv_text_layout_piece(ly, 0u, &p));
+    memset(&u, 0, sizeof(u));
+    u.d.ly = ly;
+    u.d.origin = lnv_vec2(40.0f, 20.0f);
+    u.d.desc = &desc;
+    u.box = p.box;
+    desc.change = tex_turn;
+    desc.user = &u.angle;
+    for (i = -1; i <= 1; i += 2) {
+        double off = 0.0, ink;
+        u.angle = 0.4f * (float)i;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_turned, &u));
+        sf_read(&t.sf);
+        memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
+        ink = tex_ink(&t, NULL, NULL, NULL);
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &u.d));
+        sf_read(&t.sf);
+        for (y = 0; y < SF_H; ++y) {
+            for (x = 0; x < SF_W; ++x) off += abs((int)sf_at(&t.sf, x, y)[0] - (int)ref[(size_t)y * SF_PITCH + (size_t)x * 4u]) / 255.0;
+        }
+        if (ink < 100.0 || off > 0.15 * ink) {
+            lnv_test_failf(__FILE__, __LINE__, "turned by %.1f: %.0f of %.0f pixels are elsewhere", (double)u.angle, off, ink);
+        }
+    }
+    lnv_text_layout_destroy(ly);
+
+    /* The dashes go with the letters. If one letter is paler, so is the line below it, and only there. */
+    memset(&style, 0, sizeof(style));
+    style.font.family = "TexFont";
+    style.size = 32.0f;
+    style.color = white;
+    style.decoration = LNV_TEXT_UNDERLINE;
+    ld.fonts = t.col;
+    ld.text = "MMMM";
+    ld.text_len = 4u;
+    ld.styles = &style;
+    ld.style_count = 1u;
+    desc.change = tex_spread;
+    desc.user = &s;
+    for (i = 0; i < 4; ++i) {
+        style.decoration_style = styles[i];
+        LNV_REQUIRE(lnv_text_layout_create(t.eng, &ld, &ly) == LNV_OK);
+        u.d.ly = ly;
+        u.d.origin = lnv_vec2(11.0f, 20.0f);
+        u.d.use_plain = true;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &u.d));
+        sf_read(&t.sf);
+        memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
+        u.d.use_plain = false;
+        u.d.origin.x = 4.0f;
+        s.dx = 7.0f;
+        s.dy = 0.0f;
+        s.opacity = 1.0f;
+        s.only = UINT32_MAX;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &u.d));
+        sf_read(&t.sf);
+        (void)tex_ink(&t, ref, NULL, &most);
+        if (most > 8) lnv_test_failf(__FILE__, __LINE__, "style %d: moved by 7 DIP it is another line (%d)", i, most);
+        if (styles[i] == LNV_TEXT_DECORATION_SOLID) {
+            LNV_REQUIRE(lnv_text_layout_piece(ly, 1u, &p) && lnv_text_layout_decoration(ly, 0u, &dec));
+            s.dx = 0.0f;
+            s.opacity = 0.5f;
+            s.only = 1u;
+            LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &u.d));
+            sf_read(&t.sf);
+            y = (int)(u.d.origin.y + dec.rect.y + 0.5f * dec.rect.h);
+            LNV_CHECK(sf_at(&t.sf, (int)(4.0f + p.box.x - 0.5f * p.box.w), y)[0] > 240u);
+            LNV_CHECK(abs((int)sf_at(&t.sf, (int)(4.0f + p.box.x + 0.5f * p.box.w), y)[0] - 128) < 12);
+            LNV_CHECK(sf_at(&t.sf, (int)(4.0f + p.box.x + 1.5f * p.box.w), y)[0] > 240u);
+        }
+        lnv_text_layout_destroy(ly);
+    }
+    free(ref);
+    tex_destroy(&t);
+}
+
 #define DEFINE_TEXT_EX_SUITE(name, backend_enum)                                                       \
+    static void tex_##name##_aligned(void) { run_text_ex_aligned_and_marks(backend_enum); }            \
+    static void tex_##name##_turns(void) { run_text_ex_turns_and_dashes(backend_enum); }               \
     static void tex_##name##_paints(void) { run_text_ex_paints_and_lines(backend_enum); }              \
     static void tex_##name##_pictures(void) { run_text_ex_outline_pictures(backend_enum); }            \
     static void tex_##name##_core(void) { run_text_ex_core(backend_enum); }                            \
@@ -795,6 +1170,8 @@ static void run_text_ex_outline_pictures(LnvGpuBackend backend)
         {"render2d." #name ".text_ex_gradient_outline_change", tex_##name##_grad_outline},             \
         {"render2d." #name ".text_ex_paints_and_lines", tex_##name##_paints},                          \
         {"render2d." #name ".text_ex_outline_pictures", tex_##name##_pictures},                        \
+        {"render2d." #name ".text_ex_aligned_and_marks", tex_##name##_aligned},                        \
+        {"render2d." #name ".text_ex_turns_and_dashes", tex_##name##_turns},                           \
     };                                                                                                 \
     LNV_TEST_SUITE_COUNT(render2d_text_ex_##name);
 

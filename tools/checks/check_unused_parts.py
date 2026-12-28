@@ -39,7 +39,9 @@ RENDER2D_PARTS = {
     "borders with four sides": r"\b_?lnv_canvas_draw_border\b",
     "edges that fade": r"\b_?lnv_canvas_push_edge_fade\b",
     "many curves at once": r"\b_?lnv_canvas_stroke_curves\b",
-    "text with paints and outlines": r"\b_?lnv_canvas_draw_text_layout_ex\b",
+    # The one that EffectText calls as well: a program may have it without the public function.
+    "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
+    "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
 }
 # With all built-in widgets registered. They fade the edges of what scrolls.
 UI_PARTS = {name: pattern for name, pattern in RENDER2D_PARTS.items() if name != "edges that fade"}

@@ -2496,6 +2496,105 @@ static void test_row_motion_scrolled_while_it_moves(void)
     }
 }
 
+/* The application scrolls to the end with a position beyond it, as after a line has been added to a log. The rows that are there go
+ * on from where they are seen; how far beyond the end that position was does not matter. */
+static void test_row_motion_scrolled_beyond_the_end(void)
+{
+    static const RmotListItem_ item = {500u, {0u, 0u, 0u, 0u}, 0.0f, 0u};
+    int tree, moving;
+    for (tree = 0; tree < 2; ++tree) {
+        for (moving = 0; moving < 2; ++moving) {
+            LnvValue v = rmot_pt_(0.0f, 400.0f);
+            LnvNode list;
+            RmotTreeModel_ tm;
+            LnvTreeViewDelegate td;
+            float far_, alpha;
+            uint32_t k;
+            LNV_REQUIRE(rmot_rig_open_(true, 30u));
+            list = g_rig_.list;
+            rmot_tm_init_(&tm);
+            if (tree != 0) {
+                lnv_node_destroy(g_rig_.ui, list);
+                for (k = 0u; k < 30u; ++k) rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 1u + k);
+                memset(&td, 0, sizeof(td));
+                td.size = (uint32_t)sizeof(td);
+                td.create_item = rmot_tree_create_;
+                td.bind_item = rmot_tree_bind_;
+                td.unbind_item = rmot_tree_unbind_;
+                td.user = &g_rig_.log;
+                LNV_REQUIRE(lnv_node_create(g_rig_.ui, LNV_WIDGET_TREE_VIEW, &list) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_set_length(g_rig_.ui, list, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+                LNV_CHECK_OK(lnv_node_set_length(g_rig_.ui, list, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+                LNV_CHECK_OK(lnv_node_set_float(g_rig_.ui, list, LNV_PROP_ITEM_EXTENT, 20.0f));
+                LNV_CHECK_OK(lnv_node_append(g_rig_.ui, lnv_ui_root(g_rig_.ui), list));
+                LNV_CHECK_OK(lnv_tree_view_set_delegate(g_rig_.ui, list, &td));
+                LNV_CHECK_OK(lnv_tree_view_set_model(g_rig_.ui, list, &tm.base));
+            }
+            rmot_rig_step_(16);
+            LNV_CHECK_OK(lnv_node_set(g_rig_.ui, list, LNV_PROP_SCROLL_OFFSET, &v));
+            rmot_rig_step_(16);
+            rmot_rig_step_(16);
+            if (moving != 0) { /* a row that is seen goes */
+                if (tree != 0) {
+                    memmove(&tm.nodes[22], &tm.nodes[23], (size_t)(tm.count - 23u) * sizeof(tm.nodes[0]));
+                    tm.count--;
+                    rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_REMOVE, LNV_TREE_ROOT_ID, 22u, 1u);
+                } else {
+                    rmot_lm_remove_(&g_rig_.lm, 22u, 1u);
+                }
+                rmot_rig_step_(16);
+                LNV_CHECK(rmot_rig_busy_(list, &far_, &alpha) > 0u);
+            } else if (tree != 0) {
+                rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 500u);
+                rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_INSERT, LNV_TREE_ROOT_ID, tm.count - 1u, 1u);
+            } else {
+                rmot_lm_insert_(&g_rig_.lm, g_rig_.lm.count, &item, 1u);
+            }
+            v = rmot_pt_(0.0f, 1.0e6f);
+            LNV_CHECK_OK(lnv_node_set(g_rig_.ui, list, LNV_PROP_SCROLL_OFFSET, &v));
+            for (k = 0u; k < 3u; ++k) {
+                rmot_rig_step_(16);
+                (void)rmot_rig_busy_(list, &far_, &alpha);
+                if (far_ > 21.0f) {
+                    lnv_test_failf(__FILE__, __LINE__, "%s, %s: a row is drawn %.0f DIP from its place", tree != 0 ? "tree" : "list",
+                                   moving != 0 ? "rows move already" : "one has been added", (double)far_);
+                    break;
+                }
+            }
+            if (tree != 0) LNV_CHECK_OK(lnv_tree_view_set_model(g_rig_.ui, list, NULL));
+            rmot_rig_close_();
+        }
+    }
+}
+
+/* A row is moved down and others go in the same update: those that come in from below come up with the rest, not down with the moved one. */
+static void test_row_motion_come_in_beside_a_moved_one(void)
+{
+    uint32_t to, gone, k;
+    for (gone = 1u; gone <= 14u; ++gone) {   /* 16 rows have nodes */
+        for (to = gone + 1u; to <= gone + 7u; ++to) {
+            LnvNode ch;
+            LNV_REQUIRE(rmot_rig_open_(true, 30u));
+            rmot_rig_step_(16);
+            rmot_lm_move_(&g_rig_.lm, 0u, 1u, to);
+            for (k = 0u; k < gone; ++k) rmot_lm_remove_(&g_rig_.lm, 1u, 1u);
+            rmot_rig_step_(16);
+            for (ch = lnv_node_first_child(g_rig_.ui, g_rig_.list); ch.id != 0u; ch = lnv_node_next_sibling(g_rig_.ui, ch)) {
+                const LnvUiNode_ *n = lnv_ui_get_node_(g_rig_.ui, ch);
+                const uint32_t at = (uint32_t)(n->layout.bounds.y / 20.0f + 0.5f), was = at - (at >= to - gone ? 1u : 0u) + gone + 1u;
+                float alpha;
+                const LnvRect r = lnv_uimotion_drawn_rect_(g_rig_.ui, n, &alpha);
+                if (at >= 8u || at == to - gone || at == 0u) continue;
+                /* `was` is where it was before: rows of 20 DIP, 8 of them were seen. */
+                if (was >= 8u && r.y < n->layout.bounds.y - 0.5f) {
+                    lnv_test_failf(__FILE__, __LINE__, "to %u, %u gone: row %u comes in from %.0f DIP", (unsigned)to, (unsigned)gone, (unsigned)at, (double)r.y);
+                }
+            }
+            rmot_rig_close_();
+        }
+    }
+}
+
 /* Another content, whatever else has been said about it: without keys, or without one that was there before, nothing moves. */
 static void test_row_motion_reset_with_other_changes(void)
 {
@@ -2678,6 +2777,8 @@ static void test_row_motion_others_change_while_a_row_goes(void)
 
 LNV_TEST_SUITE(ui_row_motion) = {
     {"ui.motion.row.scrolled_while_it_moves", test_row_motion_scrolled_while_it_moves},
+    {"ui.motion.row.scrolled_beyond_the_end", test_row_motion_scrolled_beyond_the_end},
+    {"ui.motion.row.come_in_beside_a_moved_one", test_row_motion_come_in_beside_a_moved_one},
     {"ui.motion.row.reset_with_other_changes", test_row_motion_reset_with_other_changes},
     {"ui.motion.row.put_in_one_by_one", test_row_motion_put_in_one_by_one},
     {"ui.motion.row.tree_comes_in", test_row_motion_tree_comes_in},
