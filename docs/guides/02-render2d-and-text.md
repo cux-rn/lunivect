@@ -203,4 +203,67 @@ if (lnv_text_layout_create(te, &ld, &layout) == LNV_OK) {
 - 超过 `96` 物理像素的大字形会自动切换矢量轮廓路径绘制，避免高 DPI 模糊；彩色 Emoji 自动路由到 `RGBA8` 图集（COLRv1 / COLRv0 / CBDT / sbix）。
 - 如需自定义片元特效，可基于 `include/lunivect/shaders/render2d_custom.hlsli` 编写 HLSL 并由 `tools/shaderc` 编译为跨后端着色器头文件；调用生成的 `lnv_r2d_custom_shader_<name>(frags, &desc)` 时请用生成的 `LNV_SHADERC_MAX_FORMATS` 声明 `LnvGpuShaderDesc frags[LNV_SHADERC_MAX_FORMATS]`（当前为 6 种格式：DXBC/DXIL/SPIR-V/MSL/GLSL ES 300/GLSL 330，请勿写死旧长度 4）。
 
+## 2.5 文字效果：渐变填充、描边、逐字动画与 `EffectText`
+
+实验性接口（`RFC-0048`）提供两层能力，且完全独立于普通 `Text` 与 `lnv_canvas_draw_text_layout`，未调用时不增加体积：
+
+1. **画布层（`lunivect/render2d_text.h`、`lunivect/text.h`）**：
+   - `lnv_text_layout_piece_count` / `lnv_text_layout_piece` 按阅读顺序把排版拆成不可分割的块（字素簇、连字、阿拉伯等连写词与印度系词保持整块，空白不计入）。
+   - `lnv_canvas_draw_text_layout_ex` 支持整段画刷填充（`fill`，坐标相对于排版原点；彩色字形保持原色）、外描边（`outline`、`outline_width`，画在所有字下方、圆角连接与 `miter_limit = 2`），以及逐块回调 `LnvGlyphChangeFn`。
+
+在 `change` 回调中可以无分配地实现波浪和抖动效果：
+
+```c
+#include <math.h>
+
+static void wave_piece(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io_change)
+{
+    float phase = *(const float *)user;
+    io_change->offset.y += sinf(phase + (float)piece->index * 0.6f) * 6.0f;
+}
+
+static void jitter_piece(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io_change)
+{
+    uint32_t seed = *(const uint32_t *)user ^ (piece->index * 2654435761u);
+    seed ^= seed >> 16;
+    io_change->offset.x += ((float)(seed & 0xFFu) / 255.0f - 0.5f) * 4.0f;
+    io_change->offset.y += ((float)((seed >> 8) & 0xFFu) / 255.0f - 0.5f) * 4.0f;
+}
+```
+
+然后把它连同渐变填充与外描边传给 `lnv_canvas_draw_text_layout_ex`：
+
+```c
+LnvGradientStop stops[2] = {
+    {0.0f, lnv_color8(37, 99, 235, 255)},
+    {1.0f, lnv_color8(236, 72, 153, 255)},
+};
+LnvPaint grad;
+memset(&grad, 0, sizeof(grad));
+grad.kind = LNV_PAINT_LINEAR_GRADIENT;
+grad.p0 = lnv_vec2(0.0f, 0.0f);
+grad.p1 = lnv_vec2(240.0f, 0.0f);
+grad.stops = stops;
+grad.stop_count = 2u;
+grad.spread = LNV_GRADIENT_PAD;
+
+LnvPaint outline = lnv_paint_solid(lnv_color8(15, 23, 42, 255));
+float phase = 1.2f;
+LnvTextDrawDesc desc = lnv_text_draw_desc_default();
+desc.fill = &grad;
+desc.outline = &outline;
+desc.outline_width = 2.0f;
+desc.change = wave_piece;
+desc.user = &phase;
+
+LnvTextLayout *layout = NULL; /* 由 lnv_text_layout_create 创建 */
+if (layout != NULL) {
+    lnv_canvas_draw_text_layout_ex(canvas, layout, lnv_vec2(24.0f, 24.0f), &desc);
+}
+```
+
+2. **控件层（`EffectText`）**：
+   - 继承自 `Text`，保留其排版、选中复制和无障碍行为；通过 `lnv_ui_register_widget_effect_text` 单独登记（也包含在 `LNV_WIDGETS_PRO` 中）。
+   - 新增 `textPaint`、`textOutlineWidth` / `textOutlineColor`（可动画）、`textReveal`（可动画，不改变布局尺寸和读屏文字）、`textRevealMode`（`type` / `fade` / `rise` / `wipe`）、`textRestColor`（配合 `wipe` 实现卡拉 OK），以及单行溢出跑马灯 `marquee` / `marqueeSpeed` / `marqueeGap`（两端 16 DIP 渐隐，减少动画时自动退回 `textOverflow` 省略）。
+
 下一步：[3. UI 控件、主题与无障碍](03-ui-and-themes.md)。

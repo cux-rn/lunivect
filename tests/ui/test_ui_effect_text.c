@@ -489,9 +489,123 @@ static void test_et_reveal_modes(void)
     et_gpu_close(&f);
 }
 
+static void test_et_marquee_clock_and_conditions(void)
+{
+    EtGpuFx f;
+    LnvNode et = {0u};
+    int64_t deadline = INT64_MAX;
+    uint8_t *snap_start, *snap_mid;
+    int diff_px = 0;
+    uint32_t x, y;
+
+    if (!et_gpu_open(&f)) return;
+    snap_start = (uint8_t *)calloc(ET_PITCH, ET_H);
+    snap_mid = (uint8_t *)calloc(ET_PITCH, ET_H);
+    LNV_REQUIRE(snap_start != NULL && snap_mid != NULL);
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_EFFECT_TEXT, &et) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), et));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, et, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_FONT_FAMILY, "EtFont"));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_FONT_SIZE, 20.0f));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_FOREGROUND, lnv_color8(255u, 255u, 255u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_MARQUEE, true));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_MARQUEE_SPEED, 40.0f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_MARQUEE_GAP, 48.0f));
+
+    /* 1. Short text that fits: marquee does nothing, needs_frame is false with INT64_MAX deadline. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, "Hi"));
+    et_gpu_draw(&f, 16);
+    et_gpu_draw(&f, 16);
+    deadline = 0;
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK(deadline == INT64_MAX);
+
+    /* 2. Overflowing single-line text: 1.5 s pause (needs_frame false + exact deadline), then scrolls (needs_frame true). */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    et_gpu_draw(&f, 16); /* initializes marquee at t = now */
+    et_gpu_draw(&f, 16); /* still inside 1.5 s pause */
+    memcpy(snap_start, f.px, (size_t)ET_PITCH * ET_H);
+    deadline = INT64_MAX;
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK(deadline > f.now_ns && deadline <= f.now_ns + 1500000000LL);
+
+    /* Step past the 1.5 s initial pause -> scrolling begins and needs_frame becomes true. */
+    et_gpu_draw(&f, 1600);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, &deadline));
+
+    /* Advance 500 ms while scrolling: pixels shift visibly (and both left/right edge fades are active). */
+    et_gpu_draw(&f, 500);
+    memcpy(snap_mid, f.px, (size_t)ET_PITCH * ET_H);
+    for (y = 0u; y < ET_H; ++y) {
+        for (x = 0u; x < 100u; ++x) {
+            if (abs((int)snap_mid[(size_t)y * ET_PITCH + (size_t)x * 4u] -
+                    (int)snap_start[(size_t)y * ET_PITCH + (size_t)x * 4u]) > 20) {
+                diff_px++;
+            }
+        }
+    }
+    LNV_CHECK(diff_px > 40);
+
+    /* 3. Disabled pauses marquee and stops requesting frames. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_ENABLED, false));
+    et_gpu_draw(&f, 16);
+    et_gpu_draw(&f, 16);
+    deadline = 0;
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK(deadline == INT64_MAX);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_ENABLED, true));
+    et_gpu_draw(&f, 16);
+    et_gpu_draw(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, &deadline));
+
+    /* 4. Window not drawn (update without draw) pauses marquee after one frame. */
+    {
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        f.now_ns += 16000000LL;
+        fi.width = (float)ET_W; fi.height = (float)ET_H; fi.time_ns = f.now_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        /* One more update without draw sees !marquee_drawn and stops. */
+        f.now_ns += 16000000LL;
+        fi.time_ns = f.now_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        deadline = 0;
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+        LNV_CHECK(deadline == INT64_MAX);
+    }
+
+    /* 5. Reduced motion disables marquee completely. */
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, true);
+    et_gpu_draw(&f, 16);
+    et_gpu_draw(&f, 16);
+    deadline = 0;
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK(deadline == INT64_MAX);
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, false);
+
+    /* 6. Multi-line text disables marquee. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, "Line One Overflowing\nLine Two"));
+    et_gpu_draw(&f, 16);
+    et_gpu_draw(&f, 16);
+    deadline = 0;
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK(deadline == INT64_MAX);
+
+    free(snap_start);
+    free(snap_mid);
+    et_gpu_close(&f);
+}
+
 LNV_TEST_SUITE(ui_effect_text) = {
     {"ui.effect_text.register_defaults_and_inherit", test_et_register_defaults_and_inherit},
     {"ui.effect_text.gradient_and_outline_pixels", test_et_gradient_and_outline_pixels},
     {"ui.effect_text.reveal_modes", test_et_reveal_modes},
+    {"ui.effect_text.marquee_clock_and_conditions", test_et_marquee_clock_and_conditions},
 };
 LNV_TEST_SUITE_COUNT(ui_effect_text);
