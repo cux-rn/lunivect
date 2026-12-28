@@ -1150,8 +1150,13 @@ struct LnvUi {
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
     bool bind_flushing;          /* lnv_uibind_flush_ runs, which must not begin again in a handler */
+    uint32_t bind_retry_count;   /* two-way bindings waiting to retry an OOM write-back (KI-2165) */
+    uint32_t bind_retry_gen;     /* monotonic flush generation so a retry runs at most once per update */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
+    LnvNode bind_init_node;      /* property whose new binding is doing its initial pull before replacing the old one */
+    LnvPropId bind_init_prop;
+    bool bind_init_cancelled;    /* lnv_node_clear ran for bind_init_(node,prop) during initial pull */
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
@@ -1683,6 +1688,8 @@ void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, Ln
 /* lnv_widget_arrange_child. `percent_of`: the room that percentages in the size of the child are of, where `rect` has been made
  * as large as the child already. `stretch_is_center`: hAlign and vAlign = stretch put the child in the middle, at its own size. */
 void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, LnvVec2 percent_of, bool stretch_is_center);
+float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h,
+                                float child_measured_h, float child_baseline, bool center_if_smaller);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 /* ui_custom.c: the same, and refuses in a callback that a screen reader asks something as well. `arranged` may do it nevertheless
@@ -1847,7 +1854,7 @@ bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type,
 /* The same, but it bubbles no further up than to `last`; id 0: to the root. */
 bool lnv_uiev_dispatch_up_to_(LnvUi *ui, LnvNode target, LnvNode last, LnvUiEventType type, uint32_t routing,
                               int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args);
-/* From the viewport to `node`, without the shift for the on-screen keyboard (ime_pan_y). */
+/* From the viewport to `node`, including the shift for the on-screen keyboard (ime_pan_y) on the main tree. */
 LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt);
 void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on);
 void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev);
@@ -1944,6 +1951,7 @@ bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
+void lnv_uibind_mark_write_retry_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
 /* Asks the model of the binding of LNV_PROP_TEXT of `n`, or else of the ComboBox that `n` is the field of, how long its text is now, whether it
  * has told the UI of a change or not. If that is not `*io_len`, what it was the last time (SIZE_MAX: there was none), the property gets

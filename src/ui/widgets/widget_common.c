@@ -290,7 +290,6 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
         const uint32_t v_align = cn->layout_cache.v_align;
         LnvConstraints cc = constraints;
         LnvMeasureResult cm;
-        float spare;
         /* A child that does not fill the room must say how large it is: it is placed by that. */
         if (!lnv_w_child_fills_(cn->layout_cache.width, cn->layout_cache.max_width, cn->layout_cache.h_align, center_if_smaller)) {
             cc.min_width = 0.0f;
@@ -301,14 +300,8 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
         cm = lnv_widget_measure_child(self, n->first_child, cc);
         res.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
         res.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
-        res.baseline = cm.baseline;
-        /* Where the child will be, if the widget gets the size that it asks for. */
-        spare = fmaxf(0.0f, res.size.y - cm.size.y);
-        if (v_align == 3u) {
-            res.baseline += spare;
-        } else if (v_align == 2u || (v_align == 0u && center_if_smaller && cn->layout_cache.height.unit != LNV_UNIT_FILL)) {
-            res.baseline += spare * 0.5f;
-        }
+        /* Where the child will be, if the widget gets the size that it asks for (KI-2092). */
+        res.baseline = lnv_uilay_child_baseline_(self->ui, cn, res.size.y, cm.size.y, cm.baseline, center_if_smaller);
     }
     return res;
 }

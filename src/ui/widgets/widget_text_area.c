@@ -1679,16 +1679,24 @@ static void lnv_wta_sync_events_(LnvUi *ui, LnvNode node, bool text_changed, boo
                                   "TextArea: document exceeds %u-byte LNV_PROP_TEXT limit; skipping property write-back",
                                   (unsigned)LNV_UI_MAX_STRING_BYTES);
                 }
-            } else if (lnv_wta_ensure_snapshot_(ui, st) == LNV_OK && st->snapshot != NULL) {
-                LnvUiNode_ *n2;
-                st->internal_text_write = true;
-                (void)lnv_node_set_string_n(ui, node, LNV_PROP_TEXT, st->snapshot, st->len);
-                n2 = lnv_ui_get_node_(ui, node);
-                if (n2 == NULL || n2->widget_state == NULL) return;
-                st = (LnvUiTextAreaState_ *)n2->widget_state;
-                st->internal_text_write = false;
-                st->prop_text_stale = false;
-                st->prop_sync_over_limit_warned = false;
+            } else {
+                LnvResult sr = lnv_wta_ensure_snapshot_(ui, st);
+                if (sr == LNV_OK && st->snapshot != NULL) {
+                    LnvUiNode_ *n2;
+                    st->internal_text_write = true;
+                    sr = lnv_node_set_string_n(ui, node, LNV_PROP_TEXT, st->snapshot, st->len);
+                    n2 = lnv_ui_get_node_(ui, node);
+                    if (n2 == NULL || n2->widget_state == NULL) return;
+                    st = (LnvUiTextAreaState_ *)n2->widget_state;
+                    st->internal_text_write = false;
+                    if (sr == LNV_OK) {
+                        st->prop_text_stale = false;
+                        st->prop_sync_over_limit_warned = false;
+                    }
+                }
+                if (sr == LNV_ERR_OUT_OF_MEMORY) {
+                    lnv_uibind_mark_write_retry_(ui, node, LNV_PROP_TEXT);
+                }
             }
         }
 

@@ -353,6 +353,7 @@ static LNV_UI_NOINLINE_ bool lnv_uiprop_has_motion_(LnvUi *ui, const LnvUiNode_ 
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)
 {
     const LnvUiStoredVal_ *sv;
+    uint8_t old_dir = n->layout_cache.direction;
     uint8_t flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
     bool has_any_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
     bool has_cls_def = lnv_uiprop_class_has_any_default_(ui, n);
@@ -453,6 +454,11 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
             LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
             if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
         }
+    }
+
+    if (n->layout_cache.direction != old_dir) {
+        /* Inherited direction changed on a descendant whose own slot may not resize: force re-arrange/render. */
+        lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     }
 
     /* Hot inherited typography & foreground fields (inherited from parent cache in O(1), zero copy!). */
@@ -916,7 +922,22 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     if (n != NULL && !(ui->binding_apply_node.id == node_h.id && ui->binding_apply_prop == prop_id) &&
         layer == LNV_SOURCE_LOCAL &&
         (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
-        lnv_uibind_on_prop_set_(ui, node_h, prop_id, val);
+        /* RFC-0011 §9 Rule 1 (KI-363): write back the current property value, not the raw incoming
+         * argument; if property_changed overwrote this property, that inner write already pushed it.
+         * Retain an interned string across model->set so mutating the widget cannot free it early. */
+        const LnvUiOwnPropSlot_ *cur_slot = lnv_uiprop_find_own_(n, prop_id);
+        if (cur_slot != NULL && cur_slot->write_seq == write_seq) {
+            uint32_t hold_str = (cur_slot->value.type == LNV_VALUE_STRING) ? cur_slot->value.u.str_id : 0u;
+            LnvValue cur_val;
+            const LnvValue *wb_val = val;
+            if (hold_str != 0u) {
+                lnv_uival_str_retain_(&ui->strings, hold_str);
+                lnv_uival_materialize_(ui, &cur_slot->value, &cur_val);
+                wb_val = &cur_val;
+            }
+            lnv_uibind_on_prop_set_(ui, node_h, prop_id, wb_val);
+            if (hold_str != 0u) lnv_uival_str_release_(&ui->strings, hold_str);
+        }
     }
     lnv_uival_free_(ui, &replaced.value);
     if (prop_id == LNV_PROP_ENABLED && notify_widget && ui->popups.count > 0u) {
@@ -1080,6 +1101,9 @@ LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
     pe = lnv_uireg_prop_by_id_(ui, prop);
     if (pe == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_clear: unknown property %u", (unsigned)prop);
+    }
+    if (ui->bind_init_node.id == node.id && ui->bind_init_prop == prop) {
+        ui->bind_init_cancelled = true;
     }
     if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
         /* Cancelling the binding calls the model's unsubscribe (user code): look `n` and `pe` up again. */

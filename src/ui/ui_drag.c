@@ -306,7 +306,7 @@ void lnv_uidrag_tell_source_(LnvUi *ui, LnvUiDrag_ *d)
     if (n != NULL && !p->by_key) {
         lnv_uiev_set_managed_state_(ui, lnv_ui_get_node_(ui, p->source), LNV_STATE_DRAGGED, false);
         (void)lnv_uiev_dispatch_internal_(ui, p->source, LNV_UI_EVENT_DRAG_FINISH, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
-                                          known, known ? lnv_uidrag_point_(ui, n, a.position) : a.position, NULL, &a);
+                                          known, a.position, NULL, &a);
     }
     lnv_uidrag_unmake_parts_(ui, d);
     if (p->over != NULL) {
@@ -619,7 +619,7 @@ static bool lnv_uidrag_prepare_(LnvUi *ui, LnvUiPointerTrack_ *tr, int64_t now_n
     a.items = &items;
     d->preparing = tr;
     handled = lnv_uiev_dispatch_up_to_(ui, node, list, LNV_UI_EVENT_DRAG_PREPARE, LNV_ROUTING_BUBBLE, now_ns, true,
-                                       lnv_uidrag_point_(ui, n, tr->down_pos), NULL, &a);
+                                       tr->down_pos, NULL, &a);
     lnv_vec_destroy(&buf);
     pressed = lnv_uidrag_is_pressed_(ui, tr, &was); /* a handler may have destroyed it */
     if (text.id != 0u) {
@@ -951,7 +951,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     d->preview = desc->preview;
     d->hotspot = desc->hotspot;
     if (isnan(d->hotspot.x) || isnan(d->hotspot.y)) {
-        d->hotspot = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, was.down_pos));
+        d->hotspot = lnv_uiev_vp_to_local_(ui, n, was.down_pos);
     }
     d->parts_made = false;
     lnv_uidrag_begin_rows_(ui, d, row);

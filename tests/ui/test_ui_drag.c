@@ -1720,11 +1720,11 @@ static void test_keyboard_pan(void)
     dr_step(&s.f, 16);
     dr_lift(&s);
     s.f.ui->ime_pan_y = -50.0f;
-    at = lnv_uidrag_point_(s.f.ui, lnv_ui_get_node_(s.f.ui, rows->node), lnv_vec2(210.0f, 60.0f));
-    LNV_CHECK(at.x == 210.0f && at.y == 110.0f);
+    at = lnv_uiev_vp_to_local_(s.f.ui, lnv_ui_get_node_(s.f.ui, rows->node), lnv_vec2(210.0f, 60.0f));
+    LNV_CHECK(at.x == 10.0f && at.y == 10.0f);
     pd.content = menu;
     LNV_CHECK_OK(lnv_ui_open_popup(s.f.ui, &pd));
-    at = lnv_uidrag_point_(s.f.ui, lnv_ui_get_node_(s.f.ui, item->node), lnv_vec2(210.0f, 60.0f));
+    at = lnv_uiev_vp_to_local_(s.f.ui, lnv_ui_get_node_(s.f.ui, item->node), lnv_vec2(210.0f, 60.0f));
     LNV_CHECK_NEAR(at.y, 60.0f, 0.0f);
     s.f.ui->ime_pan_y = 0.0f;
     LNV_CHECK_OK(lnv_ui_cancel_drag(s.f.ui));
