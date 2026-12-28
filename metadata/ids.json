@@ -52,7 +52,8 @@
     "FontPicker": 50,
     "ScrollArea": 51,
     "EffectText": 52,
-    "AnimatedImage": 53
+    "AnimatedImage": 53,
+    "ParticleView": 54
   },
   "properties": {
     "Absolute.bottom": 1,

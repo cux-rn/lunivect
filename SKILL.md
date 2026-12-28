@@ -1015,6 +1015,7 @@ python tools/checks/check_repo.py
 | `Node` | `LNV_WIDGET_NODE` | — | — | `layout` | `none` | no | Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties. |
 | `Control` | `LNV_WIDGET_CONTROL` | `Node` | — | `basic` | `none` | no | Abstract base class for styled controls, adding box model, brush, and inherited typography properties. |
 | `MenuSeparator` | `LNV_WIDGET_MENU_SEPARATOR` | `Node` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Non-focusable horizontal rule separating groups of items inside a Menu. |
+| `ParticleView` | `LNV_WIDGET_PARTICLE_VIEW` | `Node` | `lnv_ui_register_widget_particle_view` | `display` | `none` | no | Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests. |
 | `Absolute` | `LNV_WIDGET_ABSOLUTE` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Coordinate layout container positioning children by attached left, top, right, and bottom offsets. |
 | `Button` | `LNV_WIDGET_BUTTON` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | yes | Clickable push button supporting text, optional centered child content, and command binding. |
 | `Calendar` | `LNV_WIDGET_CALENDAR` | `Control` | `lnv_ui_register_widget_calendar` | `input` | `none` | yes | The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h. |
@@ -1143,8 +1144,8 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `layout` | `lunivect/layout.h` | 20 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 124 | 65 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 58 | 48 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 71 | 52 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 369 | 178 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 373 | 178 |

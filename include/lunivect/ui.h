@@ -12,6 +12,7 @@
 #include "lunivect/animation.h"
 #include "lunivect/core.h"
 #include "lunivect/render2d.h"
+#include "lunivect/render2d_particles.h"
 #include "lunivect/text.h"
 #include "lunivect/ui_widgets.h"
 
@@ -2932,6 +2933,38 @@ typedef struct LnvUiFrames {
  * @stability experimental
  */
 LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFrames *frames);
+
+/* ==== ParticleView (T6-FX-08, RFC-0051 §3) =================================================== */
+
+/**
+ * Attach `p` to a `ParticleView` node so the view draws it and advances its time while visible (NULL detaches).
+ * When `take` is true, the view owns `p` and destroys it when replaced or when the node is destroyed; on error
+ * `p` remains owned by the caller. When `take` is false, `p` must outlive the attachment.
+ * @thread ui-thread
+ * @ownership Transfers ownership of `p` on LNV_OK when `take` is true; otherwise borrows `p`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool take);
+
+/**
+ * Return the `LnvParticles` pool currently attached to a `ParticleView` node (or NULL if none or invalid).
+ * @thread ui-thread
+ * @ownership Borrowed from the view (or the caller if attached with `take = false`).
+ * @return Attached `LnvParticles *` or NULL.
+ * @stability experimental
+ */
+LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node);
+
+/**
+ * Trigger `lnv_particles_burst` at `at` (view-local DIP) on the attached pool and wake the view to draw it.
+ * Under reduced motion (without homes), schedules `onFinish` on the next update without drawing.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);
 
 /* ==== Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3) ======================= */
 

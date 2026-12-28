@@ -15816,6 +15816,7 @@
     "render2d": {
       "headers": [
         "lunivect/render2d.h",
+        "lunivect/render2d_particles.h",
         "lunivect/render2d_text.h"
       ],
       "functions": [
@@ -16144,6 +16145,84 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_particles_create",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API LnvResult lnv_particles_create(LnvContext *ctx, uint32_t capacity, uint64_t seed, const LnvParticleStyle *style, LnvParticles **out);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_destroy",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API void lnv_particles_destroy(LnvParticles *p);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_set_style",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API LnvResult lnv_particles_set_style(LnvParticles *p, const LnvParticleStyle *style);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_style",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API const LnvParticleStyle *lnv_particles_style(const LnvParticles *p);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_set_emitting",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API void lnv_particles_set_emitting(LnvParticles *p, bool emitting);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_burst",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API uint32_t lnv_particles_burst(LnvParticles *p, LnvVec2 at, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_kick",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API void lnv_particles_kick(LnvParticles *p, LnvVec2 from, float speed);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_clear",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API void lnv_particles_clear(LnvParticles *p);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_set_forces",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API LnvResult lnv_particles_set_forces(LnvParticles *p, const LnvParticleForce *forces, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_advance",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API void lnv_particles_advance(LnvParticles *p, int64_t dt_ns);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_draw",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API void lnv_particles_draw(const LnvParticles *p, LnvCanvas *canvas, LnvVec2 origin);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_count",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API uint32_t lnv_particles_count(const LnvParticles *p);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particles_at_rest",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API bool lnv_particles_at_rest(const LnvParticles *p);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_draw_text_layout",
           "header": "lunivect/render2d_text.h",
           "signature": "LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);",
@@ -16388,6 +16467,26 @@
           "name": "LnvRender2DStats",
           "header": "lunivect/render2d.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvParticles",
+          "header": "lunivect/render2d_particles.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvParticleLook",
+          "header": "lunivect/render2d_particles.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvParticleStyle",
+          "header": "lunivect/render2d_particles.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvParticleForce",
+          "header": "lunivect/render2d_particles.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvGlyphChange",
@@ -17040,6 +17139,54 @@
           "header": "lunivect/render2d.h",
           "value": "((uint32_t)LNV_SIZE_THROUGH(LnvRender2DStats, glyph_paths))",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_PARTICLES_MAX",
+          "header": "lunivect/render2d_particles.h",
+          "value": "16384u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PARTICLE_MAX_COLORS",
+          "header": "lunivect/render2d_particles.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PARTICLE_MAX_FORCES",
+          "header": "lunivect/render2d_particles.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PARTICLE_DISC",
+          "header": "lunivect/render2d_particles.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PARTICLE_SOFT",
+          "header": "lunivect/render2d_particles.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PARTICLE_RECT",
+          "header": "lunivect/render2d_particles.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PARTICLE_STREAK",
+          "header": "lunivect/render2d_particles.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PARTICLE_IMAGE",
+          "header": "lunivect/render2d_particles.h",
+          "value": "4u",
+          "stability": "experimental"
         }
       ]
     },
@@ -19811,6 +19958,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_particle_view_set",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool take);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particle_view_particles",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particle_view_burst",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_set_safe_insets",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);",
@@ -20565,6 +20730,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_particle_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_particle_view(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_absolute",
@@ -24542,6 +24713,12 @@
           "name": "LNV_WIDGET_ANIMATED_IMAGE",
           "header": "lunivect/ui_widgets.h",
           "value": "53u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_PARTICLE_VIEW",
+          "header": "lunivect/ui_widgets.h",
+          "value": "54u",
           "stability": "stable"
         },
         {

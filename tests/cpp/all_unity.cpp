@@ -140,6 +140,7 @@
 #  include "../../src/ui/widgets/widget_scroll_area.c"
 #  include "../../src/ui/widgets/widget_effect_text.c"
 #  include "../../src/ui/widgets/widget_animated_image.c"
+#  include "../../src/ui/widgets/widget_particle_view.c"
 #endif
 #if defined(LNV_UNITY_INSPECT)
 #  include "../../src/inspect/inspect.c"

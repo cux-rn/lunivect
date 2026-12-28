@@ -69,6 +69,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_SCROLL_AREA 51u
 #define LNV_WIDGET_EFFECT_TEXT 52u
 #define LNV_WIDGET_ANIMATED_IMAGE 53u
+#define LNV_WIDGET_PARTICLE_VIEW 54u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -108,7 +109,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_GROUP_NAME 34u /* String · RadioButton */
 #define LNV_PROP_H_ALIGN 35u /* Enum · Node */
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
-#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node */
+#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node, ParticleView */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
 #define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
@@ -279,8 +280,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MARQUEE 215u /* Bool · EffectText */
 #define LNV_PROP_MARQUEE_SPEED 216u /* Float · EffectText */
 #define LNV_PROP_MARQUEE_GAP 217u /* Float · EffectText */
-#define LNV_PROP_PLAYING 218u /* Bool · AnimatedImage */
-#define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage */
+#define LNV_PROP_PLAYING 218u /* Bool · AnimatedImage, ParticleView */
+#define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage, ParticleView */
 #define LNV_PROP_STICKY 220u /* Enum · Node */
 #define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
 
@@ -431,6 +432,14 @@ typedef struct LnvUi LnvUi;
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);
+/**
+ * Register the built-in `ParticleView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_particle_view(LnvUi *ui);
 /**
  * Register the built-in `Absolute` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
