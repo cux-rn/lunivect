@@ -117,6 +117,15 @@ LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);
 LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);
 
 /**
+ * The picture fades out on the way from `from`, where it is unchanged, to `to`: a reflection, or a text of which only the beginning is to be
+ * seen.
+ * @param amount 0..1: how transparent it is at `to` and beyond.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvFilterOp lnv_effect_fade(LnvVec2 from, LnvVec2 to, float amount);
+
+/**
  * Red and blue edges towards the corners, as a cheap lens makes them.
  * @param amount How far red and blue are moved in the corners, 0..64.
  * @thread any-thread

@@ -246,6 +246,14 @@ static void ef_vignette(const EfRef *r, double x, double y, double out[4])
     for (k = 0; k < 3; ++k) out[k] = ef_mix(out[k], r->p[4 + k] * out[3], t * t * (3.0 - 2.0 * t) * r->p[0] * r->p[7]);
 }
 
+static void ef_fade(const EfRef *r, double x, double y, double out[4])
+{
+    double wx = r->p[6] - r->p[4], wy = r->p[7] - r->p[5], t = ef_unit(((x - r->p[4]) * wx + (y - r->p[5]) * wy) / (wx * wx + wy * wy));
+    int k;
+    ef_pick(r, &r->src, x, y, out);
+    for (k = 0; k < 4; ++k) out[k] *= 1.0 - t * r->p[0];
+}
+
 /* Red from one place, green from the next, blue from the third. */
 static void ef_apart(const EfRef *r, double rx, double ry, double gx, double gy, double bx, double by, double out[4])
 {
@@ -402,7 +410,7 @@ typedef struct EfCase {
     int tolerance;
 } EfCase;
 
-#define EF_CASES 20
+#define EF_CASES 21
 #define EF_CASE_MAP 4          /* the one that needs a texture */
 
 static uint32_t ef_cases(EfCase *k, LnvRect b)
@@ -430,6 +438,7 @@ static uint32_t ef_cases(EfCase *k, LnvRect b)
     EF_ADD("sharpen", ef_sharpen, lnv_effect_sharpen(1.5f, 1.5f), 1, 0, 5);
     EF_ADD("bevel", ef_bevel, lnv_effect_bevel(6.0f, -2.2f, 0.7f, 0.6f), 1, 0, 6);
     EF_ADD("vignette", ef_vignette, lnv_effect_vignette(0.8f, 0.3f, 0.6f, lnv_color8(60u, 0u, 20u, 230u)), 0, 0, 2);
+    EF_ADD("fade", ef_fade, lnv_effect_fade(lnv_vec2(b.x + 10.0f, b.y + 4.0f), lnv_vec2(b.x + 40.0f, b.y + b.h - 8.0f), 0.9f), 0, 0, 2);
     EF_ADD("chromatic_aberration", ef_aberration, lnv_effect_chromatic_aberration(5.0f), 0, 0, 3);
     EF_ADD("pixelate", ef_pixelate, lnv_effect_pixelate(7.0f), 1, 40, 3);
     EF_ADD("dots", ef_dots, lnv_effect_dots(8.0f, 1.0f), 1, 40, 4);
@@ -675,6 +684,7 @@ static void run_effects_any_number(LnvGpuBackend backend)
         ops[17] = lnv_effect_hsl(v[0], v[1], v[2]);
         ops[18] = lnv_effect_chroma_key(lnv_color8(1u, 200u, 3u, 4u), v[0], v[1], v[2]);
         ops[19] = lnv_effect_luminance_to_alpha();
+        ops[20] = lnv_effect_fade(lnv_vec2(v[0], v[1]), lnv_vec2(v[2], v[3]), v[4]);
         for (k = 0u; k < EF_CASES; ++k) {
             s.ops = &ops[k];
             s.count = 1u;
