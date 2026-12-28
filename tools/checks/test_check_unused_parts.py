@@ -129,6 +129,12 @@ class TestCheckUnusedParts(unittest.TestCase):
                 errors = guard.check(MSVC_UNUSED + f" 0001:00000999  {name}  0000000140001000 f  x.obj\n", MSVC_UNUSED, guard.ALL_PARTS[of])
                 self.assertTrue(any(f"'{name}' is linked" in e for e in errors), errors)
 
+    def test_names_of_strings(self) -> None:
+        """clang-cl keeps the messages of a whole object file in a Debug build; the name of a string has the beginning of its text."""
+        text = " 0002:00000999  ??_C@_0DM@LNOGAKPD@lnv_date_time_format?3?5out?5of?5memory@  0000000140001000  x.obj\n"
+        self.assertEqual(guard.check(MSVC_UNUSED + text, MSVC_USED), [])
+        self.assertTrue(guard.check(MSVC_UNUSED + text.replace("??_C@_0DM@LNOGAKPD@", "").replace("?3?5out?5of?5memory@", ""), MSVC_USED))
+
     def test_wrong_file(self) -> None:
         self.assertTrue(any("right file" in e for e in guard.check("", MSVC_USED)))
         self.assertTrue(any("right file" in e for e in guard.check(MSVC_UNUSED, "")))

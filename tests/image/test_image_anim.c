@@ -2,6 +2,7 @@
  * Lunivect Image tests - LnvImageAnimation for APNG, GIF, and WebP (RFC-0049 §3, §8).
  * SPDX-License-Identifier: MIT
  */
+#include "image_data.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/image.h"
@@ -60,33 +61,6 @@ static void ia_sha256_hex_(const unsigned char *data, size_t len, char out[65])
     for (i = 0u; i < 8u; ++i) (void)snprintf(out + i * 8u, 9u, "%08x", (unsigned)h[i]);
 }
 
-static unsigned char *ia_read_data_(const char *name, size_t *len)
-{
-    const char *dir = getenv("LNV_IMAGE_TEST_DATA");
-    char path[1024];
-    FILE *f;
-    unsigned char *d;
-    long n;
-    *len = 0u;
-    (void)snprintf(path, sizeof(path), "%s/%s", dir != NULL ? dir : "tests/image/data", name);
-    f = fopen(path, "rb");
-    if (f == NULL) {
-        lnv_test_failf(__FILE__, __LINE__, "cannot open %s", path);
-        return NULL;
-    }
-    (void)fseek(f, 0, SEEK_END);
-    n = ftell(f);
-    (void)fseek(f, 0, SEEK_SET);
-    d = (unsigned char *)malloc(n > 0 ? (size_t)n : 1u);
-    if (d != NULL && n > 0 && fread(d, 1u, (size_t)n, f) != (size_t)n) {
-        free(d);
-        d = NULL;
-    }
-    fclose(f);
-    *len = n > 0 ? (size_t)n : 0u;
-    return d;
-}
-
 typedef struct IaRefRow_ {
     char file[64];
     char fmt[16];
@@ -97,7 +71,7 @@ typedef struct IaRefRow_ {
 static int ia_load_refs_(IaRefRow_ *rows, int max)
 {
     size_t len = 0u, start = 0u, i;
-    unsigned char *txt = ia_read_data_("refs_anim.txt", &len);
+    unsigned char *txt = lnv_image_test_data_("refs_anim.txt", &len);
     int n = 0;
     if (txt == NULL) return 0;
     for (i = 0u; i <= len && n < max; ++i) {
@@ -170,7 +144,7 @@ static void ia_check_frame_ref_(const IaRefRow_ *row, const LnvImageFrame *fr, s
         }
     } else {
         size_t rlen = 0u, b;
-        unsigned char *rpx = ia_read_data_(row->ref, &rlen);
+        unsigned char *rpx = lnv_image_test_data_(row->ref, &rlen);
         unsigned max_d = 0u;
         LNV_REQUIRE(rpx != NULL && rlen == bytes);
         for (b = 0u; b < bytes; ++b) {
@@ -216,7 +190,7 @@ static void test_reference_frames(void)
         int pass;
 
         while (j < n && strcmp(rows[j].file, rows[i].file) == 0) ++j;
-        data = ia_read_data_(rows[i].file, &len);
+        data = lnv_image_test_data_(rows[i].file, &len);
         LNV_REQUIRE(data != NULL);
         if (lnv_image_animation_create(ctx, data, len, &ad, &anim) != LNV_OK) {
             lnv_test_failf(__FILE__, __LINE__, "%s: create failed: %s", rows[i].file, lnv_context_last_error(ctx));
@@ -311,7 +285,7 @@ static void test_dirty_rects(void)
     ad.codec_count = 2u;
 
     /* GIF: f0 (0,0,16,16) NONE -> f1 (4,4,8,8) BG -> f2 (6,6,8,8) PREV -> f3 (10,10,6,6) NONE. */
-    data = ia_read_data_("anim_gif_disposals.gif", &len);
+    data = lnv_image_test_data_("anim_gif_disposals.gif", &len);
     LNV_REQUIRE(data != NULL);
     LNV_REQUIRE(lnv_image_animation_create(ctx, data, len, &ad, &anim) == LNV_OK);
 
@@ -333,7 +307,7 @@ static void test_dirty_rects(void)
     free(data);
 
     /* WebP: f0 (0,0,16,16) NONE -> f1 (2,2,10,10) BG -> f2 (4,4,10,10) NONE -> f3 (6,6,8,8) NONE. */
-    data = ia_read_data_("anim_webp_ops.webp", &len);
+    data = lnv_image_test_data_("anim_webp_ops.webp", &len);
     LNV_REQUIRE(data != NULL);
     LNV_REQUIRE(lnv_image_animation_create(ctx, data, len, &ad, &anim) == LNV_OK);
 
@@ -368,7 +342,7 @@ static void test_still_and_missing_codec(void)
 
     for (i = 0u; i < 4u; ++i) {
         size_t len = 0u;
-        unsigned char *data = ia_read_data_(k_stills[i], &len);
+        unsigned char *data = lnv_image_test_data_(k_stills[i], &len);
         LnvImageAnimation *anim = NULL;
         LnvImageAnimationInfo info;
         LnvImageFrame fr;
@@ -420,7 +394,7 @@ static void test_corrupt_limits_and_4billion(void)
     /* Corrupt frame 0 or OOB frame -> create fails cleanly. */
     for (i = 0u; i < 4u; ++i) {
         size_t len = 0u;
-        unsigned char *data = ia_read_data_(k_corrupt_f0[i], &len);
+        unsigned char *data = lnv_image_test_data_(k_corrupt_f0[i], &len);
         LnvImageAnimation *anim = NULL;
         LNV_REQUIRE(data != NULL);
         LNV_CHECK_EQ_INT(lnv_image_animation_create(ctx, data, len, &ad, &anim), LNV_ERR_INVALID_DATA);
@@ -431,7 +405,7 @@ static void test_corrupt_limits_and_4billion(void)
     /* Oversized headers exceed default 4096x4096 animation limit before allocating pixels. */
     for (i = 0u; i < 3u; ++i) {
         size_t len = 0u;
-        unsigned char *data = ia_read_data_(k_huge[i], &len);
+        unsigned char *data = lnv_image_test_data_(k_huge[i], &len);
         LnvImageAnimation *anim = NULL;
         LNV_REQUIRE(data != NULL);
         lnv_tracking_allocator_stats(&track, &st0);
@@ -447,7 +421,7 @@ static void test_corrupt_limits_and_4billion(void)
      * next call returns NOT_FOUND, and rewind recovers frame 0 identically. */
     for (i = 0u; i < 3u; ++i) {
         size_t len = 0u;
-        unsigned char *data = ia_read_data_(k_corrupt_mid[i], &len);
+        unsigned char *data = lnv_image_test_data_(k_corrupt_mid[i], &len);
         LnvImageAnimation *anim = NULL;
         LnvImageFrame fr;
         LnvResult r = LNV_OK;
@@ -479,7 +453,7 @@ static void test_corrupt_limits_and_4billion(void)
     /* APNG claiming 4 billion frames must not preallocate per-frame tables. */
     {
         size_t len = 0u;
-        unsigned char *data = ia_read_data_("anim_apng_4billion.png", &len);
+        unsigned char *data = lnv_image_test_data_("anim_apng_4billion.png", &len);
         LnvImageAnimation *anim = NULL;
         LnvImageFrame fr;
         LnvResult r;
@@ -521,7 +495,7 @@ static void test_every_length(void)
     for (i = 0u; i < 8u; ++i) {
         size_t full = 0u;
         LnvImageInfo want, info;
-        unsigned char *data = ia_read_data_(k_files[i], &full);
+        unsigned char *data = lnv_image_test_data_(k_files[i], &full);
         LNV_REQUIRE(data != NULL);
         LNV_REQUIRE(lnv_image_info(ctx, data, full, &want) == LNV_OK);
         for (len = 1u; len < full; ++len) {
@@ -563,7 +537,7 @@ static void test_oom_and_lazy_prev(void)
     /* Fail every allocation step during create + full frame decode, and verify rewind recovery on OOM. */
     for (i = 0u; i < 3u; ++i) {
         size_t len = 0u, step;
-        unsigned char *data = ia_read_data_(k_files[i], &len);
+        unsigned char *data = lnv_image_test_data_(k_files[i], &len);
         bool full_ok = false;
         LNV_REQUIRE(data != NULL);
         for (step = 1u; step <= 40u; ++step) {
@@ -625,7 +599,7 @@ static void test_oom_and_lazy_prev(void)
         LnvImageFrame fr;
         LnvAllocStats s1, s2;
         size_t len = 0u;
-        unsigned char *data = ia_read_data_("anim_gif_disposals.gif", &len);
+        unsigned char *data = lnv_image_test_data_("anim_gif_disposals.gif", &len);
         LNV_REQUIRE(data != NULL);
         LNV_REQUIRE(lnv_tracking_allocator_init(&track, NULL) == LNV_OK);
         cd.allocator = &track.iface;
