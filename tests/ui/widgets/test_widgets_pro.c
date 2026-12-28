@@ -21708,6 +21708,68 @@ static void test_pro_list_view_padding_visible_with_small_overscan(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-2083: selecting many disjoint indices in ListView must scale near-linearly (O(n log n)), not O(n^2). */
+static void test_pro_list_view_set_selection_many_disjoint(void)
+{
+    enum { N_SEL = 25000u };
+    ProFx_ f;
+    LnvNode lv = {0u};
+    ScanListModel_ lm;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    uint32_t *idx;
+    uint32_t i;
+    int64_t t0, elapsed_ms;
+    int64_t ts = 1000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_scan_list_vtbl_;
+    lm.count = 100000u;
+    del.create_item = scan_create_text_item_;
+    del.bind_item = scan_bind_list_item_;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_ITEM_EXTENT, 20.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, lv, LNV_PROP_SELECTION_MODE, 2u)); /* multiple */
+    LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, &lm.base));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, lv));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    idx = (uint32_t *)malloc((size_t)N_SEL * sizeof(uint32_t));
+    LNV_REQUIRE(idx != NULL);
+    for (i = 0u; i < N_SEL; ++i) idx[i] = (N_SEL - 1u - i) * 2u; /* reverse-ordered disjoint even rows */
+
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_list_view_set_selection(f.ui, lv, idx, N_SEL));
+    elapsed_ms = (lnv_time_now_ns() - t0) / LNV_NS_PER_MS;
+    free(idx);
+
+    LNV_CHECK(elapsed_ms < 500);
+    LNV_CHECK_EQ_U64(lnv_list_view_selected_count(f.ui, lv), (uint64_t)N_SEL);
+    LNV_CHECK(lnv_list_view_is_selected(f.ui, lv, 0u));
+    LNV_CHECK(!lnv_list_view_is_selected(f.ui, lv, 1u));
+    LNV_CHECK(lnv_list_view_is_selected(f.ui, lv, (N_SEL - 1u) * 2u));
+    LNV_CHECK(!lnv_list_view_is_selected(f.ui, lv, (N_SEL - 1u) * 2u + 1u));
+
+    /* Contiguous + duplicate input still merges cleanly. */
+    {
+        static const uint32_t dup_idx[] = {5u, 3u, 4u, 1u, 1u, 2u, 10u};
+        LNV_CHECK_OK(lnv_list_view_set_selection(f.ui, lv, dup_idx, 7u));
+        LNV_CHECK_EQ_U64(lnv_list_view_selected_count(f.ui, lv), 6u);
+        LNV_CHECK(lnv_list_view_is_selected(f.ui, lv, 1u));
+        LNV_CHECK(lnv_list_view_is_selected(f.ui, lv, 5u));
+        LNV_CHECK(!lnv_list_view_is_selected(f.ui, lv, 6u));
+        LNV_CHECK(lnv_list_view_is_selected(f.ui, lv, 10u));
+    }
+
+    LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21885,5 +21947,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.model_answers_at_once_widgets", test_pro_model_answers_at_once_widgets},
     {"ui.pro.table_tree_first_key_from_unselected", test_pro_table_tree_first_key_from_unselected},
     {"ui.pro.list_view_padding_visible_with_small_overscan", test_pro_list_view_padding_visible_with_small_overscan},
+    {"ui.pro.list_view_set_selection_many_disjoint", test_pro_list_view_set_selection_many_disjoint},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

@@ -3265,11 +3265,15 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
         qsort(sorted, count, sizeof(uint32_t), lnv_wlv_u32_cmp_);
         rs = sorted[0];
         re = sorted[0];
+        /* `st->sel_ranges` was just cleared and merged runs are strictly ascending and disjoint: append in O(1) (KI-2083). */
         for (i = 1u; i < count; ++i) {
-            if (sorted[i] <= re + 1u) {
+            if (sorted[i] == re || sorted[i] - re == 1u) {
                 re = sorted[i];
             } else {
-                r = lnv_wlv_sel_insert_range_(st, rs, re);
+                LnvUiListRange_ nr;
+                nr.start = rs;
+                nr.end = re;
+                r = lnv_vec_push(&st->sel_ranges, &nr);
                 if (r != LNV_OK) {
                     lnv_free(ui->alloc, sorted, bytes, LNV_ALIGNOF(uint32_t));
                     return r;
@@ -3278,7 +3282,12 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
                 re = sorted[i];
             }
         }
-        r = lnv_wlv_sel_insert_range_(st, rs, re);
+        {
+            LnvUiListRange_ nr;
+            nr.start = rs;
+            nr.end = re;
+            r = lnv_vec_push(&st->sel_ranges, &nr);
+        }
         lnv_free(ui->alloc, sorted, bytes, LNV_ALIGNOF(uint32_t));
         if (r != LNV_OK) return r;
         st->primary_index = indices[count - 1u];
