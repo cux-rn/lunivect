@@ -1146,7 +1146,8 @@ static LnvResult ly_emit_line_decorations(const LnvTextStyle *styles, LyBuilder_
             dec.style = st->decoration_style;
             dec.color = col;
             dec.thickness = thick;
-            r = ly_builder_push_dec(b, line_idx, &dec);
+            r = ly_builder_push_dec(b, line_idx | (st->decoration_color.a != 0u ? LNV_TEXT_DEC_EXPLICIT_COLOR_ : 0u),
+                                    &dec);
             if (r != LNV_OK) return r;
         }
     }
@@ -2413,7 +2414,7 @@ assemble:
         }
         /* Shift each decoration by its exact owning line's alignment offset. */
         for (di = 0u; di < b.dec_count; ++di) {
-            b.decs[di].rect.x += b.lines[b.dec_lines[di]].x;
+            b.decs[di].rect.x += b.lines[b.dec_lines[di] & ~LNV_TEXT_DEC_EXPLICIT_COLOR_].x;
         }
 
         /* Build final immutable LnvTextLayout object. */
@@ -2618,5 +2619,5 @@ bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index, Lnv
 uint32_t lnv_text_layout_decoration_line_(const LnvTextLayout *layout, uint32_t index)
 {
     if (layout == NULL || layout->dec_lines == NULL || index >= layout->decoration_count) return 0u;
-    return layout->dec_lines[index];
+    return layout->dec_lines[index] & ~LNV_TEXT_DEC_EXPLICIT_COLOR_;
 }

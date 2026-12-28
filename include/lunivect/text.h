@@ -424,6 +424,15 @@ typedef struct LnvTextDecorationRect {
     float thickness;                 /* DIP, of one line */
 } LnvTextDecorationRect;
 
+/** One piece of text that moves as a whole (RFC-0048 §2.1). @stability experimental */
+typedef struct LnvGlyphPiece {
+    uint32_t index;                  /* 0, 1, 2 ... in reading order, over the whole layout */
+    uint32_t count;                  /* of all pieces */
+    uint32_t line;
+    size_t text_start, text_end;     /* bytes */
+    LnvRect box;                     /* DIP, relative to the layout origin: advance by line height */
+} LnvGlyphPiece;
+
 /**
  * Lay out UTF-8 text: paragraphs, bidi (UAX #9), script itemization, font selection and fallback,
  * OpenType shaping (HarfBuzz hb-ot), line breaking (UAX #14 + platform SA breaks), truncation and
@@ -513,6 +522,26 @@ LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);
  */
 LNV_API bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index,
                                         LnvTextDecorationRect *out_rect);
+
+/**
+ * Return the number of animation pieces in `layout` (RFC-0048 §2.1). Whitespace is not a piece;
+ * ligatures stay together; cursive joining (Joining_Type D/L/R) and Indic scripts stay whole
+ * between whitespace boundaries.
+ * @return Number of pieces, or 0 for NULL.
+ * @ownership Value return.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_text_layout_piece_count(const LnvTextLayout *layout);
+
+/**
+ * Query piece `index` in reading order (RFC-0048 §2).
+ * @return true if `index` is in range and `out_piece` was written; false otherwise.
+ * @ownership Writes to caller-provided `out_piece`.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API bool lnv_text_layout_piece(const LnvTextLayout *layout, uint32_t index, LnvGlyphPiece *out_piece);
 
 /* ==== Hit testing, carets, selection and navigation (RFC-0008 §6) ============================= */
 

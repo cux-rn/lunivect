@@ -503,6 +503,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
         render2d/test_render2d_strokes.c
+        render2d/test_render2d_text_ex.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -553,6 +554,7 @@ if(TARGET Lunivect::Text)
         text/text_main.c
         text/test_text.c
         text/test_font_list.c
+        text/test_pieces.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_text_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/text)
     target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz)

@@ -286,8 +286,20 @@ struct LnvTextLayout {
     uint32_t decoration_count;
 };
 
+/* Bit 31 of LnvTextLayout::dec_lines[i] marks decorations that carry an explicit decoration_color. */
+#define LNV_TEXT_DEC_EXPLICIT_COLOR_ 0x80000000u
+
 /* Owning line index of decoration `index` (used by Render2D for line-left phase alignment). */
 uint32_t lnv_text_layout_decoration_line_(const LnvTextLayout *layout, uint32_t index);
+/* True if decoration `index` had an explicit non-transparent decoration_color (pieces.c / text_draw_ex.c). */
+bool lnv_text_layout_decoration_has_color_(const LnvTextLayout *layout, uint32_t index);
+
+typedef bool (*LnvTextPieceVisitor_)(void *user, const LnvGlyphPiece *piece);
+uint32_t lnv_text_layout_visit_pieces_(const LnvTextLayout *layout, LnvTextPieceVisitor_ fn, void *user);
+
+typedef void (*LnvTextGlyphSliceVisitor_)(void *user, uint32_t run_index, uint32_t glyph_start, uint32_t glyph_count);
+void lnv_text_layout_piece_glyphs_(const LnvTextLayout *layout, const LnvGlyphPiece *piece,
+                                   LnvTextGlyphSliceVisitor_ fn, void *user);
 
 /* ---- Common allocator & error helpers -------------------------------------------------------- */
 void *lnv_text_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);

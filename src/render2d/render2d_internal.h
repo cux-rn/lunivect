@@ -893,11 +893,14 @@ void lnv_r2d_canvas_emit_glyph_mesh_(LnvCanvas *c, const LnvR2dTessMesh_ *mesh,
                                      float offset_px_x, float offset_px_y, LnvColor8 color);
 
 #if defined(LNV_HAS_TEXT)
+struct LnvTextDecorationRect;
 void lnv_r2d_glyph_destroy_(LnvRender2D *r);
 void lnv_r2d_glyph_on_recovery_(LnvRender2D *r);
 void lnv_r2d_glyph_cache_evict_page_(LnvRender2D *r, uint32_t fmt_idx, uint8_t ev_arr, uint16_t ev_layer);
 size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r);
 uint32_t lnv_r2d_glyph_mesh_bad_count_(const LnvRender2D *r);
+void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const struct LnvTextDecorationRect *dec,
+                                  LnvRect r, float line_left, LnvColor8 c8, float min_h);
 #endif
 
 #endif /* LUNIVECT_RENDER2D_INTERNAL_H */

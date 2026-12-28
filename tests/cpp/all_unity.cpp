@@ -17,6 +17,7 @@
 #  include "../../src/render2d/path.c"
 #  if defined(LNV_UNITY_TEXT)
 #    include "../../src/render2d/glyph.c"
+#    include "../../src/render2d/text_draw_ex.c"
 #  endif
 #endif
 #if defined(LNV_UNITY_RENDER3D)
@@ -87,6 +88,7 @@
 #  include "../../src/text/boundaries.c"
 #  include "../../src/text/layout.c"
 #  include "../../src/text/caret.c"
+#  include "../../src/text/pieces.c"
 #  include "../../src/text/raster.c"
 #  include "../../src/text/color_glyph.c"
 #endif

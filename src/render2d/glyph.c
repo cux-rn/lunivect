@@ -1096,45 +1096,22 @@ static bool r2d_validate_text_layout(LnvCanvas *canvas, const LnvTextLayout *lay
     return true;
 }
 
-static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
-                                          float (*line_dx)(const void *user, uint32_t line), const void *user)
+void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const LnvTextDecorationRect *dec_in,
+                                  LnvRect r, float line_left_in, LnvColor8 c8, float min_h)
 {
-    uint32_t dec_count = lnv_text_layout_decoration_count(layout);
-    uint32_t i;
-    LnvMat3 mp;
-    float scale_y, min_h;
+    LnvTextDecorationRect dec = *dec_in;
+    LnvPaint paint = lnv_paint_solid(c8);
+    float t_raw, t_draw;
+    double line_left = (double)line_left_in;
     LnvCanvasCurve wavy_buf[256];
     uint32_t wavy_n = 0u;
 
-    if (dec_count == 0u) return;
-    mp = lnv_r2d_canvas_phys_transform_(canvas);
-    scale_y = sqrtf(mp.m[3] * mp.m[3] + mp.m[4] * mp.m[4]);
-    if (scale_y <= 1e-6f) return;
-    min_h = 1.0f / scale_y;
+    if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h) ||
+        r.w <= 0.0f || r.h <= 0.0f) return;
 
-    for (i = 0u; i < dec_count; ++i) {
-        LnvTextDecorationRect dec;
-        LnvColor8 c8;
-        LnvPaint paint;
-        LnvRect r;
-        float t_raw, t_draw, left = origin.x;
-        double line_left;
-        LnvTextLine ln;
-        const uint32_t line = lnv_text_layout_decoration_line_(layout, i);
-
-        if (!lnv_text_layout_decoration(layout, i, &dec)) continue;
-        if (line_dx != NULL) left += line_dx(user, line);
-        c8 = (color.a != 0u) ? color : dec.color;
-        paint = lnv_paint_solid(c8);
-        r = dec.rect;
-        r.x += left;
-        r.y += origin.y;
-        if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h) ||
-            r.w <= 0.0f || r.h <= 0.0f) continue;
-
-        t_raw = (dec.thickness > 0.0f && isfinite(dec.thickness)) ? dec.thickness : r.h;
-        t_draw = (t_raw < min_h) ? min_h : t_raw;
-        line_left = lnv_text_layout_line(layout, line, &ln) ? ((double)left + (double)ln.x) : (double)r.x;
+    t_raw = (dec.thickness > 0.0f && isfinite(dec.thickness)) ? dec.thickness : r.h;
+    t_draw = (t_raw < min_h) ? min_h : t_raw;
+    if (true) {
 
         if (dec.style == LNV_TEXT_DECORATION_DOUBLE) {
             float y_top = r.y, y_bot;
@@ -1160,7 +1137,7 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
             double on_len;
             int64_t k;
             uint32_t emitted = 0u;
-            if (!isfinite(count_d) || count_d <= 0.0) continue;
+            if (!isfinite(count_d) || count_d <= 0.0) return;
             if (count_d > (double)LNV_R2D_MAX_DOTTED_DOTS) {
                 step = (double)r.w / (double)LNV_R2D_MAX_DOTTED_DOTS;
                 phase0 = rx0;
@@ -1218,6 +1195,41 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
 
     if (wavy_n > 0u) {
         lnv_canvas_stroke_curves(canvas, wavy_buf, wavy_n);
+    }
+}
+
+static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
+                                          float (*line_dx)(const void *user, uint32_t line), const void *user)
+{
+    uint32_t dec_count = lnv_text_layout_decoration_count(layout);
+    uint32_t i;
+    LnvMat3 mp;
+    float scale_y, min_h;
+
+    if (dec_count == 0u) return;
+    mp = lnv_r2d_canvas_phys_transform_(canvas);
+    scale_y = sqrtf(mp.m[3] * mp.m[3] + mp.m[4] * mp.m[4]);
+    if (scale_y <= 1e-6f) return;
+    min_h = 1.0f / scale_y;
+
+    for (i = 0u; i < dec_count; ++i) {
+        LnvTextDecorationRect dec;
+        LnvColor8 c8;
+        LnvRect r;
+        float left = origin.x;
+        float line_left;
+        LnvTextLine ln;
+        const uint32_t line = lnv_text_layout_decoration_line_(layout, i);
+
+        if (!lnv_text_layout_decoration(layout, i, &dec)) continue;
+        if (line_dx != NULL) left += line_dx(user, line);
+        c8 = (color.a != 0u) ? color : dec.color;
+        r = dec.rect;
+        r.x += left;
+        r.y += origin.y;
+        line_left = lnv_text_layout_line(layout, line, &ln) ? (left + ln.x) : r.x;
+        lnv_r2d_draw_decoration_one_(canvas, &dec, r, line_left, c8, min_h);
+        if (canvas->error != LNV_OK) return;
     }
 }
 
