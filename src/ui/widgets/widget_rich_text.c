@@ -46,6 +46,12 @@ typedef struct LnvUiRichTextState_ {
     float layout_base_fs;
     uint32_t layout_fonts_version;
     uint32_t layout_text_key;
+    uint32_t layout_family_str;
+    uint64_t layout_family_hash;
+    uint32_t layout_lang_str;
+    uint64_t layout_lang_hash;
+    int16_t layout_font_weight;
+    uint8_t layout_font_style;
     uint8_t layout_direction;
     uint8_t layout_align;
     LnvColor8 layout_fg;
@@ -254,7 +260,9 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     uint8_t dir, align = (uint8_t)LNV_TEXT_ALIGN_START;
     const LnvUiPropEntry_ *p_align;
     LnvTextLayoutDesc ld;
+    LnvTextStyle base_st;
     LnvUiTextExtView_ ext;
+    uint64_t fam_hash, lang_hash;
 
     if (ui == NULL || ui->text == NULL || n == NULL || st == NULL || st->plain_len == 0u) return NULL;
     fg = lnv_w_effective_fg_(ui, n);
@@ -267,10 +275,19 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
         (void)lnv_uiprop_eval_(ui, n, p_align, &av);
         if (av.type == LNV_VALUE_ENUM && av.u.bits <= LNV_TEXT_ALIGN_JUSTIFY) align = (uint8_t)av.u.bits;
     }
+    lnv_w_text_style_(ui, n, base_fs, &ext, &base_st);
+    fam_hash = base_st.font.family != NULL ? lnv_hash_bytes(base_st.font.family, strlen(base_st.font.family), 1u) : 0u;
+    lang_hash = base_st.lang != NULL ? lnv_hash_bytes(base_st.lang, strlen(base_st.lang), 1u) : 0u;
 
     if (st->layout != NULL && !st->layout_dirty &&
         fabsf(st->layout_max_w - max_width) <= 0.01f &&
         fabsf(st->layout_base_fs - base_fs) <= 0.01f &&
+        st->layout_family_str == n->inherit_cache.font_family_str &&
+        st->layout_family_hash == fam_hash &&
+        st->layout_lang_str == n->inherit_cache.lang_str &&
+        st->layout_lang_hash == lang_hash &&
+        st->layout_font_weight == n->inherit_cache.font_weight &&
+        st->layout_font_style == n->inherit_cache.font_style &&
         st->layout_direction == dir &&
         st->layout_align == align &&
         st->layout_fonts_version == ui->fonts_version &&
@@ -313,11 +330,13 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
             bool bucket_hit = false;
             bool found = false;
             if (sp->text_len == 0u) continue;
-            memset(&cand, 0, sizeof(cand));
-            cand.font.weight = (sp->style & LNV_RICH_TEXT_BOLD) != 0u ? 700u : 400u;
-            cand.font.style = (sp->style & LNV_RICH_TEXT_ITALIC) != 0u
-                                  ? LNV_FONT_STYLE_ITALIC
-                                  : LNV_FONT_STYLE_NORMAL;
+            cand = base_st;
+            if ((sp->style & LNV_RICH_TEXT_BOLD) != 0u && cand.font.weight < 700u) {
+                cand.font.weight = 700u;
+            }
+            if ((sp->style & LNV_RICH_TEXT_ITALIC) != 0u) {
+                cand.font.style = LNV_FONT_STYLE_ITALIC;
+            }
             cand.size = base_fs * sp->font_scale;
             cand.color = (sp->style & LNV_RICH_TEXT_CUSTOM_COLOR) != 0u
                              ? sp->color
@@ -372,14 +391,6 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     }
     lnv_hashmap_u64_destroy(&style_map);
 
-    /* The same for all spans, so the comparison of styles above need not know them. */
-    lnv_uitext_ext_view_(ui, n, &ext);
-    for (i = 0u; i < unique_styles; ++i) {
-        styles[i].letter_spacing = ext.letter_spacing;
-        styles[i].features = ext.features;
-        styles[i].feature_count = ext.feature_count;
-    }
-
     memset(&ld, 0, sizeof(ld));
     ld.size = (uint32_t)sizeof(ld);
     ld.fonts = ui->fonts;
@@ -401,6 +412,12 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     if (st->layout != NULL) {
         st->layout_max_w = max_width;
         st->layout_base_fs = base_fs;
+        st->layout_family_str = n->inherit_cache.font_family_str;
+        st->layout_family_hash = fam_hash;
+        st->layout_lang_str = n->inherit_cache.lang_str;
+        st->layout_lang_hash = lang_hash;
+        st->layout_font_weight = n->inherit_cache.font_weight;
+        st->layout_font_style = n->inherit_cache.font_style;
         st->layout_direction = dir;
         st->layout_align = align;
         st->layout_fonts_version = ui->fonts_version;

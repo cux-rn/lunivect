@@ -2869,6 +2869,195 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void rt_patch_synth_ttf_(uint8_t *ttf, size_t sz, uint16_t weight, bool italic, uint16_t adv_all)
+{
+    uint16_t ntbl = (uint16_t)(((uint16_t)ttf[4] << 8) | ttf[5]);
+    uint16_t i;
+    uint32_t head_off = 0u, head_len = 0u;
+    uint32_t total_cs, adj;
+    for (i = 0u; i < ntbl; ++i) {
+        uint8_t *rec = ttf + 12u + (size_t)i * 16u;
+        uint32_t off = ((uint32_t)rec[8] << 24) | ((uint32_t)rec[9] << 16) | ((uint32_t)rec[10] << 8) | rec[11];
+        uint32_t len = ((uint32_t)rec[12] << 24) | ((uint32_t)rec[13] << 16) | ((uint32_t)rec[14] << 8) | rec[15];
+        if (memcmp(rec, "OS/2", 4u) == 0 && len >= 64u) {
+            uint16_t fsel = italic ? 0x0001u : (weight >= 700u ? 0x0020u : 0x0040u);
+            ttf[off + 4u] = (uint8_t)(weight >> 8);
+            ttf[off + 5u] = (uint8_t)(weight & 0xFFu);
+            ttf[off + 62u] = (uint8_t)(fsel >> 8);
+            ttf[off + 63u] = (uint8_t)(fsel & 0xFFu);
+        } else if (memcmp(rec, "head", 4u) == 0 && len >= 54u) {
+            uint16_t mac = (uint16_t)((weight >= 700u ? 1u : 0u) | (italic ? 2u : 0u));
+            head_off = off;
+            head_len = len;
+            ttf[off + 8u] = ttf[off + 9u] = ttf[off + 10u] = ttf[off + 11u] = 0u;
+            ttf[off + 44u] = (uint8_t)(mac >> 8);
+            ttf[off + 45u] = (uint8_t)(mac & 0xFFu);
+        } else if (memcmp(rec, "hmtx", 4u) == 0) {
+            uint32_t k;
+            for (k = 0u; k + 3u < len; k += 4u) {
+                ttf[off + k] = (uint8_t)(adv_all >> 8);
+                ttf[off + k + 1u] = (uint8_t)(adv_all & 0xFFu);
+            }
+        }
+        {
+            uint32_t cs = lnv_synth_checksum(ttf + off, len);
+            rec[4] = (uint8_t)((cs >> 24) & 0xFFu);
+            rec[5] = (uint8_t)((cs >> 16) & 0xFFu);
+            rec[6] = (uint8_t)((cs >> 8) & 0xFFu);
+            rec[7] = (uint8_t)(cs & 0xFFu);
+        }
+    }
+    if (head_len >= 54u) {
+        total_cs = lnv_synth_checksum(ttf, sz);
+        adj = 0xB1B0AFBAu - total_cs;
+        ttf[head_off + 8u] = (uint8_t)((adj >> 24) & 0xFFu);
+        ttf[head_off + 9u] = (uint8_t)((adj >> 16) & 0xFFu);
+        ttf[head_off + 10u] = (uint8_t)((adj >> 8) & 0xFFu);
+        ttf[head_off + 11u] = (uint8_t)(adj & 0xFFu);
+    }
+}
+
+/* KI-393: RichText inherits fontFamily, fontWeight, fontStyle, and lang from itself and ancestors. */
+static void test_pro_rich_text_inherits_font_and_lang(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvFontSource srcs[5];
+    LnvFontCollectionDesc fcd;
+    uint8_t *ttfs[5] = {NULL};
+    size_t sizes[5] = {0};
+    LnvNode root, col, txt, rt;
+    LnvRichTextSpan sp[2];
+    int64_t ts = 16 * LNV_NS_PER_MS;
+    float w_rt, w_tx;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ttfs[0] = lnv_build_synth_multiscript_ttf("FamA", &sizes[0]);
+    ttfs[1] = lnv_build_synth_multiscript_ttf("FamA", &sizes[1]);
+    ttfs[2] = lnv_build_synth_multiscript_ttf("FamA", &sizes[2]);
+    ttfs[3] = lnv_build_synth_multiscript_ttf("FamA", &sizes[3]);
+    ttfs[4] = lnv_build_synth_multiscript_ttf("FamB", &sizes[4]);
+    for (i = 0u; i < 5u; ++i) LNV_REQUIRE(ttfs[i] != NULL);
+    rt_patch_synth_ttf_(ttfs[0], sizes[0], 400u, false, 500u); /* FamA Regular: 500 */
+    rt_patch_synth_ttf_(ttfs[1], sizes[1], 600u, false, 700u); /* FamA SemiBold: 700 */
+    rt_patch_synth_ttf_(ttfs[2], sizes[2], 700u, false, 850u); /* FamA Bold: 850 */
+    rt_patch_synth_ttf_(ttfs[3], sizes[3], 400u, true,  620u); /* FamA Italic: 620 */
+    rt_patch_synth_ttf_(ttfs[4], sizes[4], 400u, false, 960u); /* FamB Regular: 960 */
+
+    memset(srcs, 0, sizeof(srcs));
+    for (i = 0u; i < 5u; ++i) {
+        srcs[i].data = ttfs[i];
+        srcs[i].data_size = sizes[i];
+    }
+    fcd = lnv_font_collection_desc_default();
+    fcd.sources = srcs;
+    fcd.source_count = 5u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+
+    ud.text = te;
+    ud.fonts = fc;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, col, LNV_PROP_CROSS_ALIGN, LNV_PROP_CROSS_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_float(ui, col, LNV_PROP_FONT_SIZE, 20.0f));
+    LNV_CHECK_OK(lnv_node_set_string(ui, col, LNV_PROP_FONT_FAMILY, "FamA"));
+    LNV_REQUIRE(lnv_node_append(ui, root, col) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &txt) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, txt, LNV_PROP_TEXT, "AAAA"));
+    LNV_REQUIRE(lnv_node_append(ui, col, txt) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+    memset(sp, 0, sizeof(sp));
+    sp[0].text_utf8 = "AAAA";
+    sp[0].text_len = 4u;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(ui, rt, sp, 1u));
+    LNV_REQUIRE(lnv_node_append(ui, col, rt) == LNV_OK);
+
+    /* 1. Default FamA Regular (500/1000 * 20 * 4 = 40 DIP). */
+    rt_step_(ui, ts); ts += 16 * LNV_NS_PER_MS;
+    w_tx = lnv_node_bounds(ui, txt).w;
+    w_rt = lnv_node_bounds(ui, rt).w;
+    LNV_CHECK_NEAR(w_tx, 40.0f, 0.5f);
+    LNV_CHECK_NEAR(w_rt, w_tx, 0.5f);
+
+    /* 2. Inherit fontFamily = "FamB" from parent -> 960/1000 * 20 * 4 = 76.8 DIP. */
+    LNV_CHECK_OK(lnv_node_set_string(ui, col, LNV_PROP_FONT_FAMILY, "FamB"));
+    rt_step_(ui, ts); ts += 16 * LNV_NS_PER_MS;
+    w_tx = lnv_node_bounds(ui, txt).w;
+    w_rt = lnv_node_bounds(ui, rt).w;
+    LNV_CHECK_NEAR(w_tx, 76.8f, 0.5f);
+    LNV_CHECK_NEAR(w_rt, w_tx, 0.5f);
+
+    /* 3. Inherit fontWeight = 600 on FamA -> 700/1000 * 20 * 4 = 56 DIP. */
+    LNV_CHECK_OK(lnv_node_set_string(ui, col, LNV_PROP_FONT_FAMILY, "FamA"));
+    LNV_CHECK_OK(lnv_node_set_int(ui, col, LNV_PROP_FONT_WEIGHT, 600));
+    rt_step_(ui, ts); ts += 16 * LNV_NS_PER_MS;
+    w_tx = lnv_node_bounds(ui, txt).w;
+    w_rt = lnv_node_bounds(ui, rt).w;
+    LNV_CHECK_NEAR(w_tx, 56.0f, 0.5f);
+    LNV_CHECK_NEAR(w_rt, w_tx, 0.5f);
+
+    /* 4. BOLD span boosts weight to 700 (850/1000) while plain span keeps inherited 600 (700/1000). */
+    sp[0].text_utf8 = "AA";
+    sp[0].text_len = 2u;
+    sp[0].style = 0u;
+    sp[1].text_utf8 = "AA";
+    sp[1].text_len = 2u;
+    sp[1].style = LNV_RICH_TEXT_BOLD;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(ui, rt, sp, 2u));
+    rt_step_(ui, ts); ts += 16 * LNV_NS_PER_MS;
+    /* 2 * 14.0 + 2 * 17.0 = 62.0 DIP. */
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, rt).w, 62.0f, 0.5f);
+
+    /* 5. Inherit fontStyle = ITALIC on RichText -> 620/1000 * 20 * 4 = 49.6 DIP. */
+    sp[0].text_utf8 = "AAAA";
+    sp[0].text_len = 4u;
+    sp[0].style = 0u;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(ui, rt, sp, 1u));
+    LNV_CHECK_OK(lnv_node_set_int(ui, col, LNV_PROP_FONT_WEIGHT, 400));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, rt, LNV_PROP_FONT_STYLE, LNV_FONT_STYLE_ITALIC));
+    rt_step_(ui, ts); ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_NEAR(lnv_node_bounds(ui, rt).w, 49.6f, 0.5f);
+    LNV_CHECK_OK(lnv_node_clear(ui, rt, LNV_PROP_FONT_STYLE));
+
+    /* 6. Inherit lang: U+00BB is closing in "fr" (CL ÷ AL -> "AA »" | "BBBB") vs
+     *    opening in "de" (OP × AL -> "AA " | "»BBBB"). */
+    {
+        const char *qtxt = "AA \xC2\xBB" "BBBB";
+        uint32_t ls = 0u, le_fr = 0u, le_de = 0u;
+        LnvSemanticId sid = lnv_semantic_id_node(rt);
+        sp[0].text_utf8 = qtxt;
+        sp[0].text_len = (uint32_t)strlen(qtxt);
+        LNV_CHECK_OK(lnv_rich_text_set_spans(ui, rt, sp, 1u));
+        LNV_CHECK_OK(lnv_node_set_length(ui, rt, LNV_PROP_WIDTH, lnv_length_dp(55.0f)));
+        LNV_CHECK_OK(lnv_node_set_string(ui, col, LNV_PROP_LANG, "fr"));
+        rt_step_(ui, ts); ts += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(ui, sid, 0u, 0u, &ls, &le_fr));
+        LNV_CHECK_EQ_INT(le_fr, 5u); /* "AA »" */
+
+        LNV_CHECK_OK(lnv_node_set_string(ui, col, LNV_PROP_LANG, "de"));
+        rt_step_(ui, ts); ts += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(ui, sid, 0u, 0u, &ls, &le_de));
+        LNV_CHECK_EQ_INT(le_de, 3u); /* "AA " */
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    lnv_text_engine_destroy(te);
+    lnv_context_destroy(ctx);
+    for (i = 0u; i < 5u; ++i) free(ttfs[i]);
+}
+
 /* ==== T5-UI-06 Part 1: TreeView 100k + Cycle Guard & TableView 1M + TSan Async Sort ========= */
 
 typedef struct TestTree100k_ {
@@ -20642,6 +20831,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.spin_box_double_precision_and_validation", test_pro_spin_box_double_precision_and_validation},
     {"ui.pro.string_overrides_validation_and_lookup", test_pro_string_overrides_validation_and_lookup},
     {"ui.pro.rich_text_spans_links_selection_and_a11y", test_pro_rich_text_spans_links_selection_and_a11y},
+    {"ui.pro.rich_text_inherits_font_and_lang", test_pro_rich_text_inherits_font_and_lang},
     {"ui.pro.tree_view_100k_expand_collapse_and_cycle_guard", test_pro_tree_view_100k_expand_collapse_and_cycle_guard},
     {"ui.pro.table_view_1m_rows_and_tsan_async_sort", test_pro_table_view_1m_rows_and_tsan_async_sort},
     {"ui.pro.property_grid_reflection_filter_and_edit", test_pro_property_grid_reflection_filter_and_edit},
