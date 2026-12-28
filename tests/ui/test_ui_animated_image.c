@@ -510,7 +510,7 @@ static void test_gpu_visibility_reduced_motion_and_device_lost(void)
     lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, false);
 
     /* Device lost + recovery: pause on current frame (green center), lose & recover GPU device.
-     * Draw 1 detects generation change, stages full CPU backup upload, and marks UI dirty so the
+     * Draw 1 detects generation change, gives the texture all of the last frame, and marks UI dirty so the
      * next frame flushes and renders the preserved green center + red border. */
     LNV_CHECK_OK(lnv_node_set_bool(f.ui, node, LNV_PROP_PLAYING, false));
     ai_gpu_draw_(&f, 16);
@@ -628,18 +628,21 @@ static void test_reentrancy_release_and_bridge(void)
         const LnvImageCodec *c_gif = lnv_image_codec_gif();
         LnvImageAnimationDesc ad = lnv_image_animation_desc_default();
         LnvImageAnimation *anim = NULL;
-        LnvMeasureResult m;
 
         ad.codecs = &c_gif;
         ad.codec_count = 1u;
         LNV_REQUIRE(lnv_image_animation_create(ctx, k_tiny_gif, sizeof(k_tiny_gif), &ad, &anim) == LNV_OK);
         LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ANIMATED_IMAGE, &node) == LNV_OK);
         LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), node));
+        lnv_node_destroy(ui, node);
+        LNV_CHECK_EQ_INT(lnv_animated_image_set(ui, node, anim), LNV_ERR_STALE_HANDLE); /* it still belongs to the caller */
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ANIMATED_IMAGE, &node) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), node));
         LNV_REQUIRE(lnv_animated_image_set(ui, node, anim) == LNV_OK);
+        LNV_CHECK_OK(lnv_animated_image_set(ui, node, anim)); /* the same again */
         fi.time_ns = t_ns;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
-        (void)m;
         lnv_node_destroy(ui, node); /* must destroy `anim` cleanly */
     }
 #endif
@@ -651,7 +654,286 @@ static void test_reentrancy_release_and_bridge(void)
     lnv_tracking_allocator_destroy(&track);
 }
 
+/* ---- Clock, errors, the same source again ------------------------------------------------------ */
+
+typedef struct AiClock_ {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode node;
+    int64_t now_ms;
+    int finished;
+} AiClock_;
+
+static void ai_clock_open_(AiClock_ *c)
+{
+    memset(c, 0, sizeof(*c));
+    LNV_REQUIRE(lnv_context_create(NULL, &c->ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(c->ctx, NULL, &c->ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_animated_image(c->ui) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(c->ui, LNV_WIDGET_ANIMATED_IMAGE, &c->node) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(c->ui, lnv_ui_root(c->ui), c->node));
+    LNV_CHECK_OK(lnv_node_on(c->ui, c->node, LNV_UI_EVENT_FINISH, 0u, ai_on_finish_count_, &c->finished, NULL));
+    c->now_ms = 5000;
+}
+
+/* What the UI waits for afterwards, in ms from then on; -1: nothing. */
+static int ai_clock_step_(AiClock_ *c, int ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    int64_t deadline = 0;
+    c->now_ms += ms;
+    fi.width = fi.height = 64.0f;
+    fi.time_ns = c->now_ms * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(c->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(c->ui));
+    LNV_CHECK(!lnv_ui_needs_frame(c->ui, &deadline));
+    return deadline == INT64_MAX ? -1 : (int)(deadline / LNV_NS_PER_MS - c->now_ms);
+}
+
+static LnvResult ai_bad_next_(void *user, bool restart, LnvUiFrame *out)   /* the third frame cannot be read */
+{
+    AiFakeSource_ *s = (AiFakeSource_ *)user;
+    if (!restart && s->cursor == 2u) {
+        s->next_calls++;
+        return LNV_ERR_INVALID_DATA;
+    }
+    return ai_fake_next_(user, restart, out);
+}
+
+static LnvResult ai_no_pixels_next_(void *user, bool restart, LnvUiFrame *out)
+{
+    const LnvResult r = ai_fake_next_(user, restart, out);
+    out->pixels = NULL;
+    return r;
+}
+
+static void test_clock_errors_and_the_same_again(void)
+{
+    AiClock_ c;
+    AiFakeSource_ a, b;
+    LnvUiFrames f, g;
+    int i;
+    ai_clock_open_(&c);
+
+    /* The time of a frame begins when it is shown first, however long ago the last update was. */
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 16), -1);
+    ai_fake_init_(&a);
+    f = ai_make_frames_(&a, 0u);
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 60000), 100);
+    LNV_CHECK_EQ_U64(a.next_calls, 1u);
+
+    /* The speed counts for the frame that is shown as well, slower and faster. */
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 50), 50);
+    LNV_CHECK_OK(lnv_node_set_float(c.ui, c.node, LNV_PROP_PLAYBACK_SPEED, 0.25f));
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 50), 300);
+    LNV_CHECK_EQ_U64(a.next_calls, 1u);
+    LNV_CHECK_OK(lnv_node_set_float(c.ui, c.node, LNV_PROP_PLAYBACK_SPEED, 0.5f));
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 50), 50);
+    LNV_CHECK_OK(lnv_node_set_float(c.ui, c.node, LNV_PROP_PLAYBACK_SPEED, 1.0f));
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 40), 10);        /* 190 ms: the second one since 90 ms */
+    LNV_CHECK_EQ_U64(a.next_calls, 2u);
+
+    /* Off, it stands; on again, the frame has all of its time. */
+    LNV_CHECK_OK(lnv_node_set_bool(c.ui, c.node, LNV_PROP_PLAYING, false));
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 1000), -1);
+    LNV_CHECK_OK(lnv_node_set_bool(c.ui, c.node, LNV_PROP_PLAYING, true));
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 1000), 100);
+    LNV_CHECK_EQ_U64(a.next_calls, 2u);
+
+    /* The same source again: it starts again, and is still needed. */
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+    LNV_CHECK_EQ_U64(a.release_calls, 0u);
+    LNV_CHECK_EQ_U64(a.cursor, 1u);
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 16), 100);
+
+    /* What has no first frame changes nothing. */
+    ai_fake_init_(&b);
+    g = ai_make_frames_(&b, 0u);
+    b.frame_count = 0u;
+    LNV_CHECK_EQ_INT(lnv_animated_image_set_frames(c.ui, c.node, &g), LNV_ERR_INVALID_DATA);
+    b.frame_count = 3u;
+    g.next = ai_no_pixels_next_;
+    LNV_CHECK_EQ_INT(lnv_animated_image_set_frames(c.ui, c.node, &g), LNV_ERR_INVALID_DATA);
+    g.size = 4u;
+    LNV_CHECK_EQ_INT(lnv_animated_image_set_frames(c.ui, c.node, &g), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(a.release_calls + b.release_calls, 0u);
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 100), 100);
+    LNV_CHECK_EQ_U64(a.cursor, 2u);
+
+    /* A frame that cannot be read ends the round, as the last one does. */
+    ai_fake_init_(&b);
+    g = ai_make_frames_(&b, 2u);
+    g.next = ai_bad_next_;
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &g));
+    LNV_CHECK_EQ_U64(a.release_calls, 1u);
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 16), 100);
+    for (i = 0; i < 3; ++i) {
+        LNV_CHECK_EQ_INT(c.finished, 0);
+        LNV_CHECK_EQ_INT(ai_clock_step_(&c, 100), 100);
+        LNV_CHECK_EQ_U64(b.cursor, i == 1 ? 1u : 2u);
+    }
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 100), -1);
+    LNV_CHECK_EQ_INT(c.finished, 1);
+
+    /* One picture for ever: nobody asks for it again and again, and nothing has finished. */
+    ai_fake_init_(&a);
+    a.frame_count = 1u;
+    f = ai_make_frames_(&a, 0u);
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+    (void)ai_clock_step_(&c, 16);
+    for (i = 0; i < 5; ++i) (void)ai_clock_step_(&c, 200);
+    LNV_CHECK(a.next_calls <= 2u);
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 200), -1);
+    LNV_CHECK_EQ_INT(c.finished, 1);
+
+    /* All speeds and times, also those that make no sense. */
+    {
+        static const float speeds[2] = {0.1f, 10.0f};
+        static const int64_t times[3] = {0, INT64_MIN, INT64_MAX};
+        static const int waits[2][3] = {{1000, 1000, 6000000}, {10, 10, 60000}};
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        int k;
+        for (i = 0; i < 2; ++i) {
+            for (k = 0; k < 3; ++k) {
+                ai_fake_init_(&a);
+                a.durations[0] = times[k];
+                f = ai_make_frames_(&a, 0u);
+                LNV_CHECK_OK(lnv_node_set_float(c.ui, c.node, LNV_PROP_PLAYBACK_SPEED, speeds[i]));
+                LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+                LNV_CHECK(abs(ai_clock_step_(&c, 16) - waits[i][k]) <= 1);
+            }
+        }
+        a.durations[0] = 1;     /* as fast as there are updates, and never more than four at once */
+        LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+        a.durations[1] = a.durations[2] = 1;
+        a.next_calls = 0u;
+        for (i = 0; i < 9; ++i) {
+            fi.time_ns = (++c.now_ms) * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(c.ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(c.ui));
+        }
+        LNV_CHECK(a.next_calls >= 8u && a.next_calls <= 9u * 6u);
+    }
+    lnv_ui_destroy(c.ui);
+    lnv_context_destroy(c.ctx);
+}
+
+/* ---- What is on the screen --------------------------------------------------------------------- */
+
+typedef struct AiPatches_ {                  /* one buffer with wide rows; each frame changes a rectangle in it */
+    uint8_t px[AI_H][AI_W * 4u + 12u];
+    uint32_t seed, frames, count;
+} AiPatches_;
+
+static uint32_t ai_rnd_(uint32_t *seed, uint32_t n)
+{
+    *seed = *seed * 1664525u + 1013904223u;
+    return (*seed >> 8) % n;
+}
+
+static LnvResult ai_patches_next_(void *user, bool restart, LnvUiFrame *out)
+{
+    AiPatches_ *s = (AiPatches_ *)user;
+    uint32_t x, y, x0 = 0u, y0 = 0u, w = AI_W, h = AI_H, c;
+    if (restart) s->count = 0u;
+    if (s->count == s->frames) return LNV_ERR_NOT_FOUND;
+    if (s->count++ > 0u) {
+        x0 = ai_rnd_(&s->seed, AI_W);
+        y0 = ai_rnd_(&s->seed, AI_H);
+        w = ai_rnd_(&s->seed, AI_W + 1u - x0);
+        h = ai_rnd_(&s->seed, AI_H + 1u - y0);
+    }
+    c = ai_rnd_(&s->seed, 1u << 24);
+    for (y = y0; y < y0 + h; ++y) {
+        for (x = x0; x < x0 + w; ++x) {
+            uint8_t *p = &s->px[y][x * 4u];
+            p[0] = (uint8_t)c;
+            p[1] = (uint8_t)(c >> 8);
+            p[2] = (uint8_t)(c >> 16);
+            p[3] = 255u;
+        }
+    }
+    out->pixels = s->px;
+    out->row_pitch = (uint32_t)sizeof(s->px[0]);
+    out->duration_ns = 10LL * LNV_NS_PER_MS;
+    out->dirty_x = x0;
+    out->dirty_y = y0;
+    out->dirty_width = w == 0u ? 0u : w + (ai_rnd_(&s->seed, 4u) == 0u ? 1000u : 0u);   /* more than there is */
+    out->dirty_height = h;
+    return LNV_OK;
+}
+
+/* Whatever frames are left out and however often the device goes, the last one that was given is seen, all of it. */
+static void test_what_is_seen(void)
+{
+    AiGpuFixture_ f;
+    AiPatches_ *s = (AiPatches_ *)calloc(1u, sizeof(*s));
+    LnvNode node = {0u};
+    LnvUiFrames fr;
+    int64_t deadline = 0;
+    uint32_t i, x, y, bad = 0u, seed = 7u, count;
+    LNV_REQUIRE(s != NULL);
+    ai_gpu_open_(&f);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ANIMATED_IMAGE, &node) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, node, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, node, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), node));
+    s->seed = 3u;
+    s->frames = 23u;
+    memset(&fr, 0, sizeof(fr));
+    fr.size = (uint32_t)sizeof(fr);
+    fr.user = s;
+    fr.width = AI_W;
+    fr.height = AI_H;
+    fr.next = ai_patches_next_;
+    LNV_REQUIRE(lnv_animated_image_set_frames(f.ui, node, &fr) == LNV_OK);
+    for (i = 0u; i < 300u && bad == 0u; ++i) {
+        const bool lost = i % 37u == 36u;
+        if (lost) {
+            (void)lnv_gpu_device_simulate_loss(f.dev);
+            LNV_REQUIRE(lnv_gpu_device_recover(f.dev) == LNV_OK);
+        }
+        ai_gpu_draw_(&f, (int64_t)ai_rnd_(&seed, 60u));
+        if (lost) ai_gpu_draw_(&f, 0);       /* it is there from the second one on */
+        for (y = 0u; y < AI_H; ++y) for (x = 0u; x < AI_W; ++x) bad += memcmp(&s->px[y][x * 4u], f.px + (size_t)y * AI_RT_PITCH + (size_t)x * 4u, 4u) != 0;
+        if (bad != 0u) lnv_test_failf(__FILE__, __LINE__, "picture %u: %u pixels are of another frame", (unsigned)i, (unsigned)bad);
+    }
+
+    /* A window that is updated and not drawn: one more frame, and then nothing. */
+    count = s->count;
+    for (i = 0u; i < 6u; ++i) {
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        f.now_ns += 10LL * LNV_NS_PER_MS;
+        fi.width = (float)AI_RT_W;
+        fi.height = (float)AI_RT_H;
+        fi.time_ns = f.now_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+    }
+    LNV_CHECK((s->count + s->frames - count) % s->frames <= 1u);
+    (void)lnv_ui_needs_frame(f.ui, &deadline);
+    LNV_CHECK(deadline == INT64_MAX);
+    ai_gpu_draw_(&f, 5000);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline) && deadline == f.now_ns + 10LL * LNV_NS_PER_MS);
+
+    /* Beyond the edge of the window nobody sees it; one pixel of it is enough. */
+    for (i = 0u; i < 4u; ++i) {
+        LnvValue m = lnv_value_thickness(lnv_thickness(i == 0u ? 64.0f : i == 1u ? 63.0f : 0.0f, i == 2u ? 64.0f : i == 3u ? 63.0f : 0.0f, 0.0f, 0.0f));
+        LNV_CHECK_OK(lnv_node_set(f.ui, node, LNV_PROP_MARGIN, &m));
+        ai_gpu_draw_(&f, 5);
+        ai_gpu_draw_(&f, 20);
+        ai_gpu_draw_(&f, 20);
+        (void)lnv_ui_needs_frame(f.ui, &deadline);
+        LNV_CHECK((deadline == INT64_MAX) == (i % 2u == 0u));
+    }
+    ai_gpu_close_(&f);
+    free(s);
+}
+
 LNV_TEST_SUITE(ui_animated_image) = {
+    {"ui.animated_image.clock_errors_and_the_same_again", test_clock_errors_and_the_same_again},
+    {"ui.animated_image.what_is_seen", test_what_is_seen},
     {"ui.animated_image.register_defaults_and_limits", test_register_defaults_and_limits},
     {"ui.animated_image.clock_skip_loops_and_finish", test_clock_skip_loops_and_finish},
     {"ui.animated_image.gpu_visibility_reduced_motion_and_device_lost", test_gpu_visibility_reduced_motion_and_device_lost},

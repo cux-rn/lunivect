@@ -43,12 +43,12 @@ LNV_INLINE void lnv_img_ui_anim_release_(void *user)
 }
 
 /**
- * Hand ownership of `animation` to an `AnimatedImage` node (or pass NULL to clear).
- * The widget destroys `animation` when replaced or destroyed; if attaching fails, `animation` is
- * destroyed immediately before returning the error so callers never leak it.
+ * Give `animation` to an `AnimatedImage` node, which plays it; NULL: the node has no picture. The one that the node had before is
+ * destroyed. An animation that the node has already starts again.
  *
  * @thread ui-thread
- * @ownership Consumes `animation` (destroyed by the widget on release, or immediately on error).
+ * @ownership On `LNV_OK` the node owns `animation` and destroys it when it is replaced or the node goes. After an error it still
+ *            belongs to the caller, and the node keeps what it had.
  * @return LNV_OK or the error from `lnv_image_animation_info` / `lnv_animated_image_set_frames`.
  * @stability experimental
  */
@@ -57,15 +57,9 @@ LNV_INLINE LnvResult lnv_animated_image_set(LnvUi *ui, LnvNode node, LnvImageAni
     LnvImageAnimationInfo info;
     LnvUiFrames f;
     LnvResult r;
-
-    if (animation == NULL) {
-        return lnv_animated_image_set_frames(ui, node, NULL);
-    }
+    if (animation == NULL) return lnv_animated_image_set_frames(ui, node, NULL);
     r = lnv_image_animation_info(animation, &info);
-    if (r != LNV_OK) {
-        lnv_image_animation_destroy(animation);
-        return r;
-    }
+    if (r != LNV_OK) return r;
     f.size = (uint32_t)sizeof(LnvUiFrames);
     f.user = animation;
     f.width = info.width;
@@ -73,12 +67,7 @@ LNV_INLINE LnvResult lnv_animated_image_set(LnvUi *ui, LnvNode node, LnvImageAni
     f.loop_count = info.loop_count;
     f.next = lnv_img_ui_anim_next_;
     f.release = lnv_img_ui_anim_release_;
-    r = lnv_animated_image_set_frames(ui, node, &f);
-    if (r != LNV_OK) {
-        lnv_image_animation_destroy(animation);
-        return r;
-    }
-    return LNV_OK;
+    return lnv_animated_image_set_frames(ui, node, &f);
 }
 
 LNV_EXTERN_C_END

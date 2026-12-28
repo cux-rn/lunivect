@@ -88,12 +88,12 @@ LNV_API LnvResult lnv_image_animation_rewind(LnvImageAnimation *animation);
 从 `Image` 派生，`fit`、`tint` 一样。`lnv_ui_register_widget_animated_image(ui)` 单独登记，不在 `LNV_WIDGETS_PRO` 里。控件编号 53，属性 `playing` 218、`playbackSpeed` 219。`UI` 不依赖 `Image`，所以控件只认一个小接口，图片从哪里来都行（精灵图、自己画的帧）：
 
 ```c
-/* ui_widgets.h */
+/* ui.h */
 typedef struct LnvUiFrame {
-    const void *pixels;                    /* RGBA8, straight alpha, the whole picture; until the next call */
-    uint32_t row_pitch;
+    const void *pixels;                    /* RGBA8, straight alpha, the whole picture; stays as it is until `next` gives another one */
+    uint32_t row_pitch;                    /* bytes per row; 0 = width * 4 */
     int64_t duration_ns;
-    uint32_t dirty_x, dirty_y, dirty_width, dirty_height;
+    uint32_t dirty_x, dirty_y, dirty_width, dirty_height;   /* what differs from the frame before */
 } LnvUiFrame;
 
 typedef struct LnvUiFrames {
@@ -101,14 +101,14 @@ typedef struct LnvUiFrames {
     void *user;
     uint32_t width, height;
     uint32_t loop_count;                   /* 0: for ever */
-    /* LNV_ERR_NOT_FOUND after the last one. `restart`: the first one again. */
+    /* The next frame; `restart`: the first one again. LNV_ERR_NOT_FOUND after the last one; any other error ends this time through as well. */
     LnvResult (*next)(void *user, bool restart, LnvUiFrame *out_frame);
     void (*release)(void *user);           /* optional; once, when the widget needs it no more */
 } LnvUiFrames;
 LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFrames *frames);   /* NULL: none */
 ```
 
-`lunivect/image_ui.h` 是只有头文件的桥，和 `media_ui.h` 一样：`lnv_animated_image_set(ui, node, animation)` 把 `LnvImageAnimation` 交给控件，控件负责销毁它。
+`lunivect/image_ui.h` 是只有头文件的桥，和 `media_ui.h` 一样：`lnv_animated_image_set(ui, node, animation)` 把 `LnvImageAnimation` 交给控件，控件负责销毁它。返回错误时它还是调用者的，控件里原来的也不变；给的是控件已经有的那一个，就从头再放。
 
 | 属性 | 类型，默认 | 意思 |
 |---|---|---|
@@ -116,12 +116,14 @@ LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const L
 | `playbackSpeed` | `Float`，1 | 0.1–10 |
 | 事件 `onFinish` | | 有限次的播完了 |
 
-- 播完停在最后一帧。看不见（隐藏、滚出去、窗口没有画）时停住，再看见时接着放。
+- 播完停在最后一帧。看不见（隐藏、滚出去、窗口没有画）时停住，再看见时接着放。做法是：每次画的时候约好下一帧的时间，没有画就没有下一帧。
+- 一帧的时间从第一次被看见算起，不是从 `lnv_animated_image_set_frames` 算起。改速度对正在显示的这一帧也有效。
+- 坏了的帧当作这一遍到头了。只有一帧、又要一直放的，问过一次就不再问。
 - 减少动画时停在第一帧；`playing` 由应用从 `false` 改成 `true` 时照常放：那是用户点了播放。
 - 落后时跳帧，不加速追：下一帧的时间从现在算。中间的帧仍然要解，因为后一帧靠前一帧。一次更新最多解 4 帧。
 - 图放在一张单独的纹理里（`LNV_RENDER2D_IMAGE_DEDICATED`），每帧只传变了的那一块。比 `LNV_GPU_TEXTURE_SIZE_LIMIT` 大的，`lnv_animated_image_set_frames` 返回 `LNV_ERR_LIMIT_EXCEEDED`。
 - `lnv_ui_needs_frame`：没有到下一帧的时间时为假，给出那个时间。
-- 设备丢失以后，用留着的最后一帧重建。
+- 设备丢失以后，用最后一帧重建。控件不另存一份像素，用的是来源给的那一份，所以来源要把它留到给出下一帧为止（`LnvImageAnimation` 本来就是这样）。
 
 ## 5. 取颜色
 

@@ -175,7 +175,7 @@ typedef struct LnvImageAnimationInfo {
 } LnvImageAnimationInfo;
 
 typedef struct LnvImageFrame {
-    const uint8_t *pixels;            /* RGBA8, the whole picture; until the next call */
+    const uint8_t *pixels;            /* RGBA8, the whole picture; until there is another frame, or an error */
     uint32_t stride;
     uint32_t index;                   /* from 0 */
     int64_t duration_ns;              /* how long it is shown */
@@ -208,7 +208,8 @@ LNV_API LnvResult lnv_image_animation_info(const LnvImageAnimation *animation, L
  * `lnv_image_animation_rewind` to start again). If a frame after frame 0 is corrupt, returns
  * `LNV_ERR_INVALID_DATA` and ends playback (rewind still works).
  * @thread any-thread (exclusive)
- * @ownership Borrows `animation`; `out_frame->pixels` stays valid until the next `next`, `rewind`, or `destroy`.
+ * @ownership Borrows `animation`; `out_frame->pixels` stays as it is until `next` gives another frame or an error other than
+ *            LNV_ERR_NOT_FOUND, or until `destroy`.
  * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */

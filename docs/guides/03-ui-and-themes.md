@@ -879,11 +879,17 @@ ad.codec_count = 2u;
 (void)lnv_ui_register_widget_animated_image(ui);
 if (file_bytes != NULL &&
     lnv_image_animation_create(ctx, file_bytes, file_size, &ad, &anim) == LNV_OK &&
-    lnv_node_create(ui, LNV_WIDGET_ANIMATED_IMAGE, &img) == LNV_OK) {
-    (void)lnv_node_set_float(ui, img, LNV_PROP_PLAYBACK_SPEED, 1.0f);
-    (void)lnv_animated_image_set(ui, img, anim); /* 控件接管并在替换或销毁时释放 anim */
+    lnv_node_create(ui, LNV_WIDGET_ANIMATED_IMAGE, &img) == LNV_OK &&
+    lnv_animated_image_set(ui, img, anim) == LNV_OK) {
+    anim = NULL; /* 现在归控件，换图片或节点销毁时由它销毁 */
 }
+lnv_image_animation_destroy(anim); /* 没交出去的自己销毁；NULL 也可以 */
 ```
+
+- 时间从第一次画出来时开始算。隐藏、滚出去、窗口不画的时候停住，再看见时接着放。
+- `playing` 关掉就停在这一帧，`playbackSpeed` 是 0.1–10。只播有限次的图放完后发 `onFinish`，停在最后一帧。
+- 系统设了减少动画时停在第一帧；应用把 `playing` 从 `false` 改成 `true`（用户点了播放）就照常放。
+- 帧也可以自己给（精灵图、自己画的）：填 `LnvUiFrames` 交给 `lnv_animated_image_set_frames`。`next` 给出的像素在它给下一帧之前要一直留着，控件不另存一份。
 
 ### 按封面给界面配色
 
