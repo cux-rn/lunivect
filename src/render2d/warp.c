@@ -317,6 +317,11 @@ static void r2d_push_warp_layer(LnvCanvas *c, const LnvCanvasLayer *layer, const
         limit = (float)r->caps.max_texture_2d;
         room = w->bounds.w > w->bounds.h ? w->bounds.w : w->bounds.h;
         if (scale * room > limit - 2.0f) scale = (limit - 2.0f) / room;
+        /* Nor more than 64 MB, or four canvases: a picture that is shown at 16 times its size would take a gigabyte in every frame. */
+        limit = 2.0f * sqrtf((float)c->pass_w * (float)c->pass_h);
+        if (limit < 4096.0f) limit = 4096.0f;
+        limit /= sqrtf(w->bounds.w) * sqrtf(w->bounds.h);
+        if (scale > limit) scale = limit;
         w->width = fmaxf(ceilf(w->bounds.w * scale - 0.01f), 1.0f);
         w->height = fmaxf(ceilf(w->bounds.h * scale - 0.01f), 1.0f);
         flat.m[0] = w->width / w->bounds.w / c->content_scale;

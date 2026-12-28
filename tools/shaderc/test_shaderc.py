@@ -700,6 +700,15 @@ class Render2dFilterTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertRegex(err, r"wrong\.hlsl\(3,")
 
+    def test_early_return(self):
+        src = self.d / "early.hlsl"
+        src.write_text("float4 lnv_filter(LnvFilterInput i)\n"
+                       "{\n"
+                       "    if (lnv_pass == 0u) return lnv_source(i.pos + float2(1.0, 0.0));\n"
+                       "    return lnv_source(i.pos + float2(0.0, 1.0));\n"
+                       "}\n", encoding="utf-8")
+        self.assertEqual(self.run_main("--render2d-filter", src, "--passes", "2"), (0, ""))
+
     def test_passes(self):
         src = self.d / "a.hlsl"
         src.write_text("float4 lnv_filter(LnvFilterInput i) { return lnv_source(i.pos); }\n", encoding="utf-8")

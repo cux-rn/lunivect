@@ -679,6 +679,80 @@ static void run_effects_nothing(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+/* What the header says of single numbers: a width of 0 is no edge; turns may grow for ever. */
+static void run_effects_single(LnvGpuBackend backend)
+{
+    SfFx f;
+    const char *name;
+    EfScene s = ef_scene(0, &name);
+    EfImage plain;
+    LnvFilterOp op;
+    int i;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    if (ef_shoot(&f, &s, &plain)) {
+        s.ops = &op;
+        s.count = 1u;
+        op = lnv_effect_bevel(0.0f, -2.2f, 1.0f, 1.0f);
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw, &s));
+        sf_read(&f);
+        sf_expect_near(&f, plain.px, "an edge without a width", 1);
+        free(plain.px);
+    }
+    for (i = 0; i < 6; ++i) {
+        const float far_ = i < 3 ? 628319.5f : -40.0f, near_ = (float)remainder((double)far_, EF_TURN);   /* the same angle */
+        EfImage once = {NULL};
+        int k;
+        for (k = 0; k < 2; ++k) {
+            float at = k == 0 ? near_ : far_;
+            op = i % 3 == 0 ? lnv_effect_hsl(at, 0.2f, 0.0f)
+                            : (i % 3 == 1 ? lnv_effect_wave(0.4f, 5.0f, 23.0f, at) : lnv_effect_ripple(lnv_vec2(70.0f, 60.0f), 6.0f, 15.0f, at, 45.0f));
+            if (k == 0 && !ef_shoot(&f, &s, &once)) break;
+            if (k == 0) continue;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw, &s));
+            sf_read(&f);
+            if (!sf_expect_near(&f, once.px, "many turns", 2)) printf("  round %d\n", i);
+            free(once.px);
+        }
+    }
+    sf_destroy(&f);
+}
+
+static void ef_draw_wide(LnvCanvas *c, void *user)
+{
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvPaint p = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
+    LnvMat3 up = lnv_mat3_translate(-240.0f, 40.0f);   /* the right end of a bar that is 700 wide; its middle lies at (0, 0) */
+    l.bounds = lnv_rect(-350.0f, -25.0f, 700.0f, 50.0f);
+    l.filters = (const LnvFilterOp *)user;
+    l.filter_count = 1u;
+    lnv_canvas_push_transform(c, &up);
+    lnv_canvas_push_layer(c, &l);
+    lnv_canvas_fill_rect(c, l.bounds, &p);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+/* Trails run out beside the layer, they are not cut off. */
+static void run_effects_trails(LnvGpuBackend backend)
+{
+    SfFx f;
+    int i, x, y;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0; i < 2; ++i) {
+        LnvFilterOp op = i == 0 ? lnv_effect_zoom_blur(lnv_vec2(0.0f, 0.0f), 0.2f) : lnv_effect_spin_blur(lnv_vec2(0.0f, 0.0f), 0.3f);
+        int most = 0;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_wide, &op));
+        sf_read(&f);
+        if (i == 0) {
+            for (x = 111; x < SF_W; ++x) most = abs((int)sf_at(&f, x, 40)[3] - (int)sf_at(&f, x - 1, 40)[3]) > most && x > 112 ? abs((int)sf_at(&f, x, 40)[3] - (int)sf_at(&f, x - 1, 40)[3]) : most;
+        } else {
+            for (y = 68; y < SF_H; ++y) most = abs((int)sf_at(&f, 60, y)[3] - (int)sf_at(&f, 60, y - 1)[3]) > most ? abs((int)sf_at(&f, 60, y)[3] - (int)sf_at(&f, 60, y - 1)[3]) : most;
+        }
+        if (most > 25) lnv_test_failf(__FILE__, __LINE__, "%s blur: a step of %d", i == 0 ? "zoom" : "spin", most);
+    }
+    sf_destroy(&f);
+}
+
 /* Any number may come in: what comes out can be drawn. */
 static void run_effects_any_number(LnvGpuBackend backend)
 {
@@ -1340,6 +1414,8 @@ static void run_effects_oom(LnvGpuBackend backend)
     static void ef_##name##_nothing(void) { run_effects_nothing(backend_enum); }                     \
     static void ef_##name##_any_number(void) { run_effects_any_number(backend_enum); }               \
     static void ef_##name##_masks(void) { run_effects_masks(backend_enum); }                         \
+    static void ef_##name##_single(void) { run_effects_single(backend_enum); }                       \
+    static void ef_##name##_trails(void) { run_effects_trails(backend_enum); }                       \
     static void ef_##name##_outset(void) { run_custom_outset(backend_enum); }                        \
     static void ef_##name##_clamp(void) { run_custom_clamp(backend_enum); }                          \
     static void ef_##name##_chain(void) { run_custom_chain(backend_enum); }                          \
@@ -1357,6 +1433,8 @@ static void run_effects_oom(LnvGpuBackend backend)
         {"render2d." #name ".effects_nothing", ef_##name##_nothing},                                 \
         {"render2d." #name ".effects_any_number", ef_##name##_any_number},                           \
         {"render2d." #name ".effects_masks", ef_##name##_masks},                                     \
+        {"render2d." #name ".effects_single_numbers", ef_##name##_single},                           \
+        {"render2d." #name ".effects_trails", ef_##name##_trails},                                   \
         {"render2d." #name ".effects_own_outset", ef_##name##_outset},                               \
         {"render2d." #name ".effects_own_clamp", ef_##name##_clamp},                                 \
         {"render2d." #name ".effects_own_chain", ef_##name##_chain},                                 \

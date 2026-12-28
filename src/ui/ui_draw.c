@@ -138,12 +138,14 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     float opacity = 1.0f;
     LnvRect local_r;
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
-    bool has_override, is_exit_root, exit_stripped;
+    bool has_override, is_exit_root, exit_stripped, plain;
     uint8_t fx;
     const LnvUiClassEntry_ *cls;
     const LnvUiClassHooks_ *hooks;
 
     if (n == NULL) return;
+    plain = ui->draw_plain.id == n->self_handle.id;
+    if (plain) ui->draw_plain.id = 0u;      /* what is in it is drawn as always */
     is_exit_root = (ui->motion != NULL && ui->motion->draw_override_node.id == n->self_handle.id);
     if (!is_exit_root) {
         if (!n->layout.has_arranged) return;
@@ -153,7 +155,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     exit_stripped = (n->layout.motion_flags & (LNV_UI_MOT_EXITING | LNV_UI_MOT_EXIT_KEEP_STATE)) == LNV_UI_MOT_EXITING;
 
     has_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
-    if (has_override) {
+    if (has_override && !plain) {
         const LnvUiPropEntry_ *po = lnv_uireg_prop_by_id_(ui, LNV_PROP_OPACITY);
         if (po != NULL) {
             LnvValue ov;
@@ -161,10 +163,11 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
             if (ov.type == LNV_VALUE_FLOAT) opacity = ov.u.f;
         }
     }
-    if ((n->states & LNV_STATE_DRAGGED) != 0u && ui->drag != NULL) opacity *= ui->drag->source_opacity;
+    if ((n->states & LNV_STATE_DRAGGED) != 0u && ui->drag != NULL && !plain) opacity *= ui->drag->source_opacity;
     {
         LnvRect draw_box = is_exit_root ? ui->motion->draw_override_box : n->layout.bounds;
-        if (!is_exit_root && (n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u &&
+        if (plain) draw_box = lnv_rect(0.0f, 0.0f, draw_box.w, draw_box.h);
+        if (!is_exit_root && !plain && (n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u &&
             ui->motion != NULL) {
             if (!ui->motion->hooks->draw_node(ui, canvas, n, &draw_box, &opacity, &pushes)) {
                 while (pushes > 0u) {
@@ -184,7 +187,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         fx = n->layout_cache.flags;
 
         /* 1. Push position & optional node transform around transformOrigin. */
-        {
+        if (!plain) {
             LnvMat3 xf;
             if (lnv_uidraw_node_xform_at_(ui, n, draw_box, &xf) || draw_box.x != 0.0f || draw_box.y != 0.0f) {
                 lnv_canvas_push_transform(canvas, &xf);

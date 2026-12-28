@@ -48,7 +48,7 @@ LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);
 LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);
 
 /**
- * Blur along arcs around `center`, as if the picture turned.
+ * Blur along arcs around `center`, as if the picture turned. They end at most 256 DIP beside the layer.
  * @param angle From one end of the arc to the other, 0..2 pi.
  * @thread any-thread
  * @stability experimental
@@ -228,7 +228,7 @@ LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float r
 
 /**
  * Raised edges with light and shadow, along the shape of the picture's alpha.
- * @param size Width of the edge, 0..64.
+ * @param size Width of the edge, 0..64; 0 = none.
  * @param angle Where the light comes from: -3 pi / 4 is the top left.
  * @param highlight 0..1.
  * @param shadow 0..1.

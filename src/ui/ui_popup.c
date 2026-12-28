@@ -73,6 +73,26 @@ static float lnv_uipop_clamp_(float v, float lo, float hi)
     return v;
 }
 
+/* False: it is not placed at an anchor, or that is gone. */
+static bool lnv_uipop_anchor_seen_(const LnvUi *ui, const LnvUiPopupEntry_ *pe, LnvRect *out)
+{
+    const LnvUiNode_ *an = pe->anchor.id != 0u ? lnv_ui_get_node_(ui, pe->anchor) : NULL;
+    if (pe->placement == LNV_POPUP_POINTER || pe->center_in_viewport || an == NULL) return false;
+    *out = lnv_uiev_seen_box_(ui, an, lnv_node_window_bounds(ui, pe->anchor));
+    return true;
+}
+
+bool lnv_uipop_anchors_moved_(const LnvUi *ui)
+{
+    size_t i;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        LnvRect at;
+        if (lnv_uipop_anchor_seen_(ui, pe, &at) && memcmp(&at, &pe->anchor_at, sizeof(at)) != 0) return true;
+    }
+    return false;
+}
+
 void lnv_uipop_layout_all_(LnvUi *ui)
 {
     size_t i;
@@ -159,8 +179,8 @@ void lnv_uipop_layout_all_(LnvUi *ui)
             anchor_r = lnv_rect(pt.x, pt.y, 0.0f, 0.0f);
         } else if (pe->center_in_viewport) {
             anchor_r = lnv_rect(min_x, min_y, c.max_width, c.max_height);
-        } else if (pe->anchor.id != 0u && lnv_ui_get_node_(ui, pe->anchor) != NULL) {
-            anchor_r = lnv_uiev_seen_box_(ui, lnv_ui_get_node_(ui, pe->anchor), lnv_node_window_bounds(ui, pe->anchor));
+        } else if (lnv_uipop_anchor_seen_(ui, pe, &anchor_r)) {
+            pe->anchor_at = anchor_r;
             if (pe->viewport == LNV_VIEWPORT_MAIN) anchor_r.y += ui->ime_pan_y;
         } else {
             anchor_r = lnv_rect(min_x, min_y, c.max_width, c.max_height);
@@ -615,6 +635,16 @@ void lnv_uipop_close_with_reason_(LnvUi *ui, LnvNode content, LnvPopupCloseReaso
     if (idx != SIZE_MAX) {
         lnv_uipop_close_idx_(ui, idx, reason);
     }
+}
+
+void lnv_uipop_layout_alone_(LnvUi *ui)
+{
+    ui->in_layout_depth++;
+    ui->callback_depth++; /* as in lnv_uilay_run_ */
+    lnv_uipop_layout_all_(ui);
+    ui->in_layout_depth--;
+    ui->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui);
 }
 
 LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc)

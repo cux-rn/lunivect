@@ -20,7 +20,8 @@
 
 ## 2. 和以前不一样的地方
 
-- **弹出层、输入法的窗口和读屏的位置，现在跟着 `transform` 走。** 以前控件有 `transform` 时，它们还在没有变换的位置上。`lnv_node_window_bounds` 没有改：它说好了是布局的位置。
+- **弹出层、输入法的窗口、文字的右键菜单和读屏的位置，现在跟着 `transform` 走。** 以前控件有 `transform` 时，它们还在没有变换的位置上。每次 `lnv_ui_update` 都核对，动画不排版时也跟着。`lnv_node_window_bounds` 没有改：它说好了是布局的位置。
+- 单文件形式（amalgamation）里，`tools/shaderc` 给滤镜生成的头文件不再带用不到的函数：clang 会当成错误。
 
 ## 3. 代价
 

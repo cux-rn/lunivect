@@ -70,7 +70,10 @@ WarpVSOut vs_warp(WarpVSIn v, uint vid : SV_VertexID)
     float2 d = v.bottom.zw - v.bottom.xy - b;
     float2 du = b + d * t.y;
     float2 dv = c + d * t.x;
-    float3 q = warp_project(st, a + b * t.x + c * t.y + d * (t.x * t.y), 1.0);
+    // An edge that two cells share comes out with the same bits from both, or pixels on it would be left out or drawn twice.
+    float2 left = (t.y == 1.0) ? v.bottom.xy : (a + c * t.y);
+    float2 right = (t.y == 1.0) ? v.bottom.zw : (v.top.zw + (v.bottom.zw - v.top.zw) * t.y);
+    float3 q = warp_project(st, (t.x == 1.0) ? right : (left + (right - left) * t.x), 1.0);
     float w = max(q.z, WARP_NEAR);
     float3 qu = warp_project(st, du, 0.0);
     float3 qv = warp_project(st, dv, 0.0);

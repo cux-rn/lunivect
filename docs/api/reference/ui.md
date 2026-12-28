@@ -4027,9 +4027,10 @@ LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode so
 ```
 
 What `node`, a `MirrorView`, shows: `source` with everything in it, as it looks at the moment, drawn once more in every frame. Without
-a size of its own the view gets that of the source. The `transform` of the source does not count, what is in it does. Nothing is
-shown while the source is not visible, is in another window or has never been laid out, and after it has been destroyed. A MirrorView
-that is in its own source is left out of the picture.
+a size of its own the view gets that of the source. Where the source lies, its `transform`, `opacity` and motion do not count; what is
+in it is as it is there. Nothing is shown while the source is not visible, is in another window or has never been laid out, and after
+it has been taken out of the UI or destroyed. A MirrorView in its own source is left out of the picture and needs a size: without
+one it has none, also if it gets back to itself by way of others. In what a MirrorView shows others are drawn, but none in theirs.
 @param source {0}: nothing.
 @thread ui-thread
 @ownership Borrows `ui`; both nodes stay with the UI.

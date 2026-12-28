@@ -87,7 +87,11 @@ static bool lnv_wtilt_push_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     LnvMat4 m = lnv_mat4_identity();
     LnvMat3 h;
     uint32_t i;
-    if (!lnv_wtilt_matrix_(ui, n, &h) || !lnv_uifx_children_box_(ui, n, &layer.bounds)) return false;
+    /* Deeper than layers can be inside of each other it is drawn flat, and the rest of the window as always. */
+    if (lnv_r2d_canvas_layer_depth_(canvas) >= LNV_CANVAS_MAX_LAYER_DEPTH || !lnv_wtilt_matrix_(ui, n, &h) ||
+        !lnv_uifx_children_box_(ui, n, &layer.bounds)) {
+        return false;
+    }
     for (i = 0u; i < 3u; ++i) {
         const uint32_t col = i == 2u ? 12u : i * 4u;
         m.m[col] = h.m[i * 3u];
@@ -166,6 +170,7 @@ static void lnv_wtilt_late_(void *user)
     }
     st->since_ns = moving ? now : 0;
     if (moving) lnv_ui_late_(ui, &st->late);
+    ui->cursor_stale = true;
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
     lnv_wtilt_sides_(ui, node);   /* the last thing */
 }
@@ -209,7 +214,10 @@ static void lnv_wtilt_fini_(const LnvWidgetSelf *self)
 
 static void lnv_wtilt_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 {
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     lnv_stack_arrange_(self, content_rect);
+    /* It has been somewhere else, and the pointer did not leave it there. */
+    if (n != NULL && (n->states & LNV_STATE_HOVER) == 0u) lnv_wtilt_go_(self->ui, (LnvUiTiltViewState_ *)self->state, 0.0f, 0.0f);
     lnv_wtilt_sides_(self->ui, self->node);   /* there may be other children now */
 }
 
@@ -241,6 +249,7 @@ LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui)
     if (r == LNV_OK) {
         lnv_uireg_set_hooks_(ui, LNV_WIDGET_TILT_VIEW, &lnv_hooks_leave_);
         lnv_uireg_set_project_(ui, LNV_WIDGET_TILT_VIEW, &lnv_wtilt_project_);
+        lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TILT_VIEW, lnv_uitouch_no_part_);   /* `event` is for the mouse over it */
     }
     return r;
 }

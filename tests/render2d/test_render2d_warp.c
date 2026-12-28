@@ -6,6 +6,14 @@
  * it are taken back to that picture.
  */
 #include "styles_fixture.h"
+#include "lunivect/render2d_effects.h"
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+#include "render2d_internal.h"
+#  define WP_IF_INTERNAL(...) __VA_ARGS__
+#else
+#  define WP_IF_INTERNAL(...)
+#endif
 
 typedef struct WpScene {
     LnvRect box;
@@ -380,6 +388,89 @@ static void run_warp_random(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+/* A sheet that is bent, but nowhere folded, has no holes, and no pixel of it is drawn twice: cells that share an edge share it exactly. */
+static void run_warp_seams(LnvGpuBackend backend)
+{
+    static LnvVec2 grid[LNV_CANVAS_MAX_WARP_POINTS * LNV_CANVAS_MAX_WARP_POINTS];
+    SfFx f;
+    uint32_t rng = 11u;
+    int i, k, wrong = 0;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (i = 0; i < SF_ROUNDS(240, 80); ++i) {
+        WpScene s = wp_scene(lnv_rect(0.0f, 0.0f, 150.0f, 110.0f));
+        const uint32_t cols = 9u + (uint32_t)(wp_rand(&rng) * 24.9f), rows = 9u + (uint32_t)(wp_rand(&rng) * 24.9f);
+        const float a = 0.1f * wp_rand(&rng), b = 0.1f * wp_rand(&rng), at = 6.0f * wp_rand(&rng);
+        int x, y, full;
+        for (k = 0; k < (int)(cols * rows); ++k) {
+            float u = (float)((uint32_t)k % cols) / (float)(cols - 1u), v = (float)((uint32_t)k / cols) / (float)(rows - 1u);
+            grid[k] = lnv_vec2(150.0f * (u + a * sinf(4.0f * v + at)), 110.0f * (v + b * sinf(5.0f * u + at)));
+        }
+        s.warp.points = grid;
+        s.warp.columns = cols;
+        s.warp.rows = rows;
+        s.matrix = lnv_mat4_tilt(lnv_vec2(75.0f, 55.0f), 0.8f * wp_rand(&rng) - 0.4f, 0.8f * wp_rand(&rng) - 0.4f, 400.0f);
+        s.around = lnv_mat3_translate(5.3f, 5.7f);
+        s.opacity = i % 2 == 0 ? 0.5f : 1.0f;
+        s.content = 1;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), wp_draw, &s));
+        sf_read(&f);
+        full = i % 2 == 0 ? 128 : 255;
+        for (y = 2; y < SF_H - 2; ++y) {
+            for (x = 2; x < SF_W - 2; ++x) {
+                int dx, dy, whole = 0;
+                if (abs((int)sf_at(&f, x, y)[3] - full) <= 2) continue;
+                for (dy = -2; dy <= 2; ++dy) {
+                    for (dx = -2; dx <= 2; ++dx) whole += abs((int)sf_at(&f, x + dx, y + dy)[3] - full) <= 2;
+                }
+                wrong += whole >= 20;   /* the pixels around it are whole */
+            }
+        }
+    }
+    if (wrong != 0) lnv_test_failf(__FILE__, __LINE__, "%d pixels in the middle of a sheet are missing or drawn twice", wrong);
+    sf_destroy(&f);
+}
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+static void wp_draw_huge(LnvCanvas *c, void *user)
+{
+    const int which = *(const int *)user;
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvCanvasWarp w = lnv_canvas_warp_default();
+    LnvMat4 m = lnv_mat4_tilt(lnv_vec2(80.0f, 60.0f), 0.0f, 0.02f, 90000.0f);
+    LnvFilterOp op = lnv_effect_swirl(lnv_vec2(80.0f, 60.0f), 60.0f, 0.5f);
+    LnvPaint p = lnv_paint_solid(lnv_color8(20u, 200u, 90u, 255u));
+    l.bounds = lnv_rect(-3900.0f, -3900.0f, 8000.0f, 8000.0f);
+    w.matrix = &m;
+    if (which == 0) {
+        lnv_canvas_push_warp_layer(c, &l, &w);
+    } else {
+        l.filters = &op;
+        l.filter_count = 1u;
+        lnv_canvas_push_layer(c, &l);
+    }
+    lnv_canvas_fill_rect(c, lnv_rect(-3900.0f, -3900.0f, 8000.0f, 8000.0f), &p);
+    lnv_canvas_pop(c);
+}
+
+/* A picture that is shown much larger than the canvas does not take memory for all of it. */
+static void run_warp_memory(LnvGpuBackend backend)
+{
+    int which;
+    for (which = 0; which < 2; ++which) {
+        SfFx f;
+        uint64_t bytes = 0u;
+        uint32_t i;
+        if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), wp_draw_huge, &which));
+        for (i = 0u; i < f.r2d->layer_pool_count; ++i) bytes += (uint64_t)f.r2d->layer_pool[i].width * f.r2d->layer_pool[i].height * 4u;
+        if (bytes > 100u * 1024u * 1024u) lnv_test_failf(__FILE__, __LINE__, "%s: %u MB", which == 0 ? "bent" : "whole", (unsigned)(bytes >> 20));
+        sf_read(&f);
+        LNV_CHECK(sf_at(&f, 80, 60)[1] == 200u && sf_at(&f, 2, 2)[1] == 200u && sf_at(&f, 157, 117)[1] == 200u);
+        sf_destroy(&f);
+    }
+}
+#endif
+
 /* What is wrong costs the layer, its pop is still needed, and the rest is drawn. */
 static void wp_draw_bad(LnvCanvas *c, void *user)
 {
@@ -561,12 +652,16 @@ static void test_warp_matrices(void)
     static void wp_##name##_slow(void) { run_warp_slow(backend_enum); }                              \
     static void wp_##name##_random(void) { run_warp_random(backend_enum); }                          \
     static void wp_##name##_errors(void) { run_warp_errors(backend_enum); }                          \
+    static void wp_##name##_seams(void) { run_warp_seams(backend_enum); }                            \
+    WP_IF_INTERNAL(static void wp_##name##_memory(void) { run_warp_memory(backend_enum); })          \
     LNV_TEST_SUITE(render2d_warp_##name) = {                                                         \
         {"render2d." #name ".warp_flat", wp_##name##_flat},                                          \
         {"render2d." #name ".warp_turned", wp_##name##_turned},                                      \
         {"render2d." #name ".warp_slow_way", wp_##name##_slow},                                      \
         {"render2d." #name ".warp_random", wp_##name##_random},                                      \
         {"render2d." #name ".warp_errors", wp_##name##_errors},                                      \
+        {"render2d." #name ".warp_seams", wp_##name##_seams},                                        \
+        WP_IF_INTERNAL({"render2d." #name ".warp_memory", wp_##name##_memory},)                      \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_warp_##name);
 

@@ -31,6 +31,9 @@
 #ifndef LUNIVECT_RENDER2D_FILTER_HLSLI
 #define LUNIVECT_RENDER2D_FILTER_HLSLI
 
+// FXC takes the result of a function that returns early, as in `if (lnv_pass == 0u) return ...;`, for a variable without a value.
+#pragma warning(disable : 4000)
+
 // 256 bytes, filled in by the renderer.
 cbuffer LnvFilterParams_ : register(b0)
 {

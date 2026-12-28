@@ -948,6 +948,7 @@ typedef struct LnvUiPopupEntry_ {
     bool has_open_pointer_pos;
     bool center_in_viewport;
     float last_layout_scale;
+    LnvRect anchor_at;                  /* where the anchor was seen in the last layout */
 } LnvUiPopupEntry_;
 
 typedef struct LnvUiCanvasDrawEntry_ {
@@ -1069,6 +1070,9 @@ struct LnvUi {
     struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
+    uint8_t mirror_depth;        /* this many MirrorViews are drawing what they show */
+    struct LnvUiMirrorViewState_ *mirrors; /* all of them (widget_mirror_view.c) */
+    LnvNode draw_plain;          /* lnv_uidraw_node_rec_ draws this one at (0, 0), without its transform, opacity and motion */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     bool clip_logged;            /* said once per UI: no layer is left for a clip (lnv_uidraw_push_clip_) */
     bool style_cycle_logged;     /* said once per UI: the styles do not settle (lnv_ui_update_styles_) */
@@ -1132,6 +1136,7 @@ struct LnvUi {
     bool main_window_focused;
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
+    LnvRect ime_caret_told;      /* the last one that a window was told */
     uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
     uint64_t focus_edit_version; /* bumped on focus/text-edit-target changes (RFC-0026 §7.1) */
     uint32_t menu_bar_seq;       /* bumped when a MenuBar is created or rebound: LnvApp looks at it then */
@@ -1548,7 +1553,7 @@ float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
 void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
 void lnv_ui_viewport_set_ime_state_ex_(LnvUi *ui, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 void lnv_ui_viewport_record_focus_(LnvUi *ui, LnvNode focused_node);
-void lnv_uiev_resync_active_ime_rect_(LnvUi *ui);
+void lnv_uiev_resync_active_ime_rect_(LnvUi *ui, bool if_moved);   /* tells the window where the caret is seen */
 
 /* ui_value.c */
 LnvResult lnv_uival_pool_init_(LnvUiStrPool_ *pool, const LnvAllocator *alloc);
@@ -2076,6 +2081,8 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
+void lnv_uipop_layout_alone_(LnvUi *ui);         /* with everything else in its place, outside of lnv_uilay_run_ */
+bool lnv_uipop_anchors_moved_(const LnvUi *ui);   /* one of them is seen somewhere else than in the last layout */
 /* The x of LnvPopupDesc::offset that puts a popup below or above `part` of the anchor `n`: both begin at the same leading edge. */
 static inline float lnv_uipop_leading_(const LnvUiNode_ *n, LnvRect part)
 {

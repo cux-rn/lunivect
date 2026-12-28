@@ -1178,14 +1178,21 @@ LnvResult lnv_ui_update(LnvUi *ui)
             r = lnv_uilay_run_(ui);
             if (r == LNV_OK) {
                 lnv_ui_apply_ime_avoidance_(ui);
-                lnv_uiev_resync_active_ime_rect_(ui);
+                lnv_uiev_resync_active_ime_rect_(ui, false);
             }
         } else {
             float prev_pan_y = ui->ime_pan_y;
             lnv_ui_apply_ime_avoidance_(ui);
             if (ui->ime_pan_y != prev_pan_y) {
                 ui->cursor_stale = true;
-                lnv_uiev_resync_active_ime_rect_(ui);
+                lnv_uiev_resync_active_ime_rect_(ui, false);
+            } else {
+                /* A transform or a card that turns moves what is seen without a layout. */
+                if (ui->popups.count > 0u && lnv_uipop_anchors_moved_(ui)) {
+                    ui->cursor_stale = true;
+                    lnv_uipop_layout_alone_(ui);
+                }
+                lnv_uiev_resync_active_ime_rect_(ui, true);
             }
         }
     }
@@ -2320,6 +2327,7 @@ void lnv_ui_viewport_set_ime_state_ex_(LnvUi *ui, LnvViewportId viewport, const 
     enabled = cfg->enabled;
     if (ui->ui_destroying && enabled) return;
     if (!enabled) ui->ime_session_gen++;
+    else ui->ime_caret_told = cfg->caret_dip;
     if (viewport == LNV_VIEWPORT_MAIN) {
         ui->main_ime_active = enabled;
     } else {

@@ -412,12 +412,38 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
     case LNV_FILTER_BLOOM:
         return r2d_flt_box_grow(out, s->p.bloom.reach, s->p.bloom.reach);
     case LNV_FILTER_CUSTOM:
-        if (s->p.custom->whole) return extent;
+        if (s->p.custom->whole) return extent;   /* r2d_flt_whole_extent */
         out = r2d_flt_box_grow(out, mx, my);
         return s->sigma_x > 0.0f || s->sigma_y > 0.0f ? lnv_r2d_flt_blur_input_(s, out) : out;
     default:
         return out;
     }
+}
+
+/* What a shader that looks at all of `extent` gets for `out` of its result. The layer of a picture that is shown at 16 times its size would
+ * take gigabytes, on a canvas of any size: beyond what always fits only what lies around `out` is there. */
+static LnvR2dBox_ r2d_flt_whole_extent(LnvR2dBox_ out, LnvR2dBox_ extent)
+{
+    LnvR2dBox_ b = extent;
+    int64_t most = 4 * r2d_flt_box_area(out);
+    float w, h, m;
+    if (most < 4096LL * 2160LL) most = 4096LL * 2160LL;
+    if (r2d_flt_box_area(extent) <= most || r2d_flt_box_empty(out)) return extent;
+    w = (float)(out.x1 - out.x0);
+    h = (float)(out.y1 - out.y0);
+    m = 0.25f * (sqrtf((w - h) * (w - h) + 4.0f * (float)most) - (w + h));   /* (w + 2 m) (h + 2 m) = most */
+    b = r2d_flt_box_intersect(r2d_flt_box_grow(out, (int32_t)m, (int32_t)m), extent);
+    /* A side that ends early leaves room for the other. */
+    if (b.x1 - b.x0 < (int32_t)(w + 2.0f * m) - 1) {
+        m = 0.5f * ((float)most / (float)(b.x1 - b.x0) - h);
+        b.y0 = out.y0 - (int32_t)lnv_minf(m, (float)LNV_R2D_BOX_LIMIT);
+        b.y1 = out.y1 + (int32_t)lnv_minf(m, (float)LNV_R2D_BOX_LIMIT);
+    } else if (b.y1 - b.y0 < (int32_t)(h + 2.0f * m) - 1) {
+        m = 0.5f * ((float)most / (float)(b.y1 - b.y0) - w);
+        b.x0 = out.x0 - (int32_t)lnv_minf(m, (float)LNV_R2D_BOX_LIMIT);
+        b.x1 = out.x1 + (int32_t)lnv_minf(m, (float)LNV_R2D_BOX_LIMIT);
+    }
+    return r2d_flt_box_intersect(b, extent);
 }
 
 static bool r2d_flt_keeps_opaque(const LnvR2dFilterChain_ *ch)
@@ -516,6 +542,7 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
         need = r2d_flt_box_intersect(need, s->need);
         s->need = need;
         if (r2d_flt_box_empty(need)) break;
+        if (s->kind == LNV_FILTER_CUSTOM && s->p.custom->whole) s->extent = r2d_flt_whole_extent(need, s->extent);
         need = r2d_flt_box_intersect(r2d_flt_step_need(s, need, s->extent), s->extent);
     }
     *out_layer = r2d_flt_box_empty(need) ? need : r2d_flt_box_fit(need, clip, r->caps.max_texture_2d);
