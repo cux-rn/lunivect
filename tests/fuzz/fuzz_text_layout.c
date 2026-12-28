@@ -245,7 +245,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     styles[0].size = 10.0f + (float)(cfg0 & 0x1Fu);
     styles[0].color = lnv_color8(255u, 255u, 255u, 255u);
     styles[0].letter_spacing = (cfg0 & 0x20u) ? 1.5f : 0.0f;
-    styles[0].decoration = (cfg0 >> 6) & 3u;
+    styles[0].decoration = (cfg0 >> 5) & 7u;
+    styles[0].decoration_style = (uint32_t)(cfg1 % 6u);
+    styles[0].decoration_thickness = (cfg3 & 0x20u) ? (0.5f + (float)(cfg0 & 3u)) : 0.0f;
+    styles[0].decoration_offset = (cfg3 & 0x40u) ? ((float)((int)(cfg1 & 7u) - 3)) : 0.0f;
     styles[1] = styles[0];
     styles[1].size = 14.0f;
     styles[1].lang = "ja";
@@ -263,12 +266,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     ld.max_width = (cfg1 & 0x0Fu) == 0u ? 0.0f : (float)(cfg1 & 0x0Fu) * 18.0f;
     ld.max_lines = (cfg1 >> 4) & 0x07u;
     ld.direction = cfg2 % 3u;
-    ld.align = (cfg2 >> 2) % 5u;
+    ld.align = (cfg2 >> 2) % 6u;
     ld.wrap = (cfg2 >> 5) % 3u;
     ld.line_break = cfg3 & 1u;
-    ld.overflow = (cfg3 >> 1) & 1u;
-    ld.line_height = (cfg3 & 4u) ? 1.4f : 0.0f;
-    ld.tab_size = (cfg3 >> 3) & 7u;
+    ld.overflow = (cfg3 >> 1) & 3u;
+    ld.line_height = (cfg3 & 8u) ? 1.4f : 0.0f;
+    ld.tab_size = (cfg3 >> 4) & 3u;
 
     if (text_len >= 3u && (cfg3 & 0x80u) != 0u) {
         size_t s1 = text_len / 3u;
@@ -288,10 +291,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     if (lnv_text_layout_create(g_fuzz_ly_eng, &ld, &ly) == LNV_OK && ly != NULL) {
         lnv_text_layout_metrics(ly, &tm);
+        if (tm.width < -0.01f || tm.height < -0.01f) abort();
         (void)lnv_text_layout_hit_test(ly, lnv_vec2((float)cfg1, (float)cfg2), &pos);
+        if (pos.offset > text_len) abort();
         lnv_text_layout_caret(ly, pos, &caret);
+        if (tm.line_count > 0u && caret.line >= tm.line_count) abort();
         (void)lnv_text_layout_selection_rects(ly, text_len / 4u, (text_len * 3u) / 4u, sel, 8u);
-        (void)lnv_text_layout_move(ly, pos, (LnvTextMovement)(cfg3 & 7u));
+        {
+            LnvTextPosition mv = lnv_text_layout_move(ly, pos, (LnvTextMovement)(cfg3 & 7u));
+            if (mv.offset > text_len) abort();
+        }
         lnv_text_layout_destroy(ly);
     }
     return 0;

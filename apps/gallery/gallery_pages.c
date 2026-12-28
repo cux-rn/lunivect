@@ -792,6 +792,61 @@ static void gal_build_text_page(LnvGalleryState *st, LnvNode page)
             (void)lnv_node_append(ui, c_body, r);
         }
     }
+
+    /* RFC-0045: Ellipsis placement, justified paragraph, decorations, and selectable Text. */
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "Overflow, Justify, Decorations & Selectable Text", &c_body));
+    {
+        static const struct { const char *lbl; LnvTextOverflow ov; } ovs[3] = {
+            {"End", LNV_TEXT_OVERFLOW_ELLIPSIS},
+            {"Start", LNV_TEXT_OVERFLOW_ELLIPSIS_START},
+            {"Middle", LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE},
+        };
+        LnvNode t, row;
+        LnvValue vf;
+        for (i = 0u; i < 3u; ++i) {
+            if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+                LnvNode lbl = gal_make_text(ui, ovs[i].lbl, 11.0f);
+                (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f);
+                (void)lnv_node_set_length(ui, lbl, LNV_PROP_WIDTH, lnv_length_dp(60.0f));
+                t = gal_make_text(ui, "/projects/lunivect/docs/rfc/0045-text-overflow-justify-decorations.md", 12.0f);
+                (void)lnv_node_set_length(ui, t, LNV_PROP_WIDTH, lnv_length_dp(240.0f));
+                (void)lnv_node_set_enum(ui, t, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE);
+                (void)lnv_node_set_enum(ui, t, LNV_PROP_TEXT_OVERFLOW, ovs[i].ov);
+                (void)lnv_node_append(ui, row, lbl);
+                (void)lnv_node_append(ui, row, t);
+                (void)lnv_node_append(ui, c_body, row);
+            }
+        }
+        t = gal_make_text(ui,
+            "Justified paragraphs distribute extra space evenly across word gaps and CJK boundaries, leaving the last line aligned to start.",
+            12.0f);
+        (void)lnv_node_set_length(ui, t, LNV_PROP_WIDTH, lnv_length_dp(310.0f));
+        (void)lnv_node_set_enum(ui, t, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_JUSTIFY);
+        (void)lnv_node_append(ui, c_body, t);
+
+        if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+            static const struct { const char *txt; uint32_t dec; LnvTextDecorationStyle st; LnvColor8 col; } decs[4] = {
+                {"Wavy spell", LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_WAVY, {220u, 38u, 38u, 255u}},
+                {"Dashed note", LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_DASHED, {37u, 99u, 235u, 255u}},
+                {"Double total", LNV_TEXT_UNDERLINE, LNV_TEXT_DECORATION_DOUBLE, {22u, 163u, 74u, 255u}},
+                {"Overline", LNV_TEXT_OVERLINE, LNV_TEXT_DECORATION_SOLID, {147u, 51u, 234u, 255u}},
+            };
+            (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 14.0f);
+            for (i = 0u; i < 4u; ++i) {
+                t = gal_make_text(ui, decs[i].txt, 13.0f);
+                vf = lnv_value_flags(decs[i].dec);
+                (void)lnv_node_set(ui, t, LNV_PROP_TEXT_DECORATION, &vf);
+                (void)lnv_node_set_enum(ui, t, LNV_PROP_TEXT_DECORATION_STYLE, decs[i].st);
+                (void)lnv_node_set_color(ui, t, LNV_PROP_TEXT_DECORATION_COLOR, decs[i].col);
+                (void)lnv_node_append(ui, row, t);
+            }
+            (void)lnv_node_append(ui, c_body, row);
+        }
+
+        t = gal_make_text(ui, "Selectable Text: drag, double-click, or press Ctrl+C to copy.", 12.0f);
+        (void)lnv_node_set_bool(ui, t, LNV_PROP_SELECTABLE, true);
+        (void)lnv_node_append(ui, c_body, t);
+    }
 }
 
 static void gal_build_dpi_theme_page(LnvGalleryState *st, LnvNode page)
