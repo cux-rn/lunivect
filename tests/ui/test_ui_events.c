@@ -7,6 +7,7 @@
 
 #include <lunivect/ui.h>
 #include <lunivect/ui_custom.h>
+#include <lunivect/ui_drag.h>
 #include <lunivect/ui_pro.h>
 
 #include <math.h>
@@ -3479,6 +3480,76 @@ static void test_detached_or_reparented_control_cancels(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct UpDragState_ {
+    uint32_t up_count;
+    uint32_t click_count;
+    LnvResult start_res;
+} UpDragState_;
+
+static void up_drag_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    UpDragState_ *st = (UpDragState_ *)user;
+    if (ev->type == LNV_UI_EVENT_POINTER_UP) {
+        LnvUiDragDesc desc = lnv_ui_drag_desc_default();
+        desc.allowed = LNV_DRAG_ACTION_COPY;
+        desc.flags = LNV_UI_DRAG_STAY_INSIDE;
+        st->up_count++;
+        st->start_res = lnv_ui_start_drag(ui, ev->target, &desc);
+    } else if (ev->type == LNV_UI_EVENT_CLICK) {
+        st->click_count++;
+    }
+}
+
+/* KI-2132: Calling lnv_ui_start_drag during POINTER_UP must fail with LNV_ERR_PRECONDITION
+ * instead of leaving a hanging drag until the next click. */
+static void test_start_drag_during_pointer_up_fails(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvNode root, box;
+    UpDragState_ st;
+    LnvRect rb;
+    LnvEvent ev;
+
+    memset(&st, 0, sizeof(st));
+    st.start_res = LNV_OK;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_enable_drag_drop(ui, NULL) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, box, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, box, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(ui, root, box));
+    LNV_CHECK_OK(lnv_node_on(ui, box, LNV_UI_EVENT_POINTER_UP, 0u, up_drag_cb_, &st, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, box, LNV_UI_EVENT_CLICK, 0u, up_drag_cb_, &st, NULL));
+
+    step_frame(ui, 300.0f, 200.0f, 10 * LNV_NS_PER_MS);
+    rb = lnv_node_window_bounds(ui, box);
+
+    ev = make_ptr_ev(LNV_EVENT_POINTER_DOWN, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_LEFT, 1u, rb.x + 20.0f, rb.y + 20.0f,
+                     20 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev = make_ptr_ev(LNV_EVENT_POINTER_UP, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_LEFT, 0u, rb.x + 20.0f, rb.y + 20.0f,
+                     30 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    step_frame(ui, 300.0f, 200.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_U64(st.up_count, 1u);
+    LNV_CHECK_EQ_INT(st.start_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(st.click_count, 1u);
+    LNV_CHECK((lnv_node_states(ui, box) & LNV_STATE_PRESSED) == 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.property_changed_values_stay", test_property_changed_values_stay},
@@ -3507,5 +3578,6 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.timer_reset_and_cancel_waits_for_next_frame", test_timer_reset_and_cancel_waits_for_next_frame},
     {"ui.events.ime_pan_pointer_position", test_ime_pan_pointer_position},
     {"ui.events.detached_or_reparented_control_cancels", test_detached_or_reparented_control_cancels},
+    {"ui.events.start_drag_during_pointer_up_fails", test_start_drag_during_pointer_up_fails},
 };
 LNV_TEST_SUITE_COUNT(ui_events);

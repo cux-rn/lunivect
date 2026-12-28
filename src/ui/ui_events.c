@@ -1923,7 +1923,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             tr = lnv_uiev_find_pointer_(ui, viewport, pointer_id, false);
         }
         pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        target = (tr != NULL && tr->capture_node.id != 0u) ? tr->capture_node : lnv_uiev_hit_test_viewport_(ui, viewport, pt);
+        target = (tr != NULL && tr->capture_node.id != 0u) ? tr->capture_node : lnv_uiev_null_node_();
         was_pressed = tr != NULL && tr->pressed;
         was_drag = tr != NULL && tr->dragging;
         was_long = tr != NULL && tr->long_pressed;
@@ -1939,18 +1939,19 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
             ca.button = ev->u.pointer.button != LNV_BUTTON_NONE ? ev->u.pointer.button : tr->button;
             ca.clicks = ev->u.pointer.clicks > 0u ? ev->u.pointer.clicks : tr->clicks;
             ca.mods = ev->u.pointer.mods;
+            /* Mark pointer released before hit-test / POINTER_UP so lnv_ui_start_drag fails (KI-2132). */
+            lnv_uiev_clear_pointer_(ui, tr);
         } else {
             ca.button = ev->u.pointer.button;
             ca.clicks = ev->u.pointer.clicks > 0u ? ev->u.pointer.clicks : 1u;
             ca.mods = ev->u.pointer.mods;
         }
+        if (target.id == 0u) target = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
 
         if (target.id != 0u && told) {
             (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_POINTER_UP, LNV_ROUTING_TUNNEL_BUBBLE,
                                               ev->timestamp_ns, true, pt, ev, NULL);
         }
-        tr = lnv_uiev_find_pointer_(ui, viewport, pointer_id, false);
-        if (tr != NULL) lnv_uiev_clear_pointer_(ui, tr);
 
         if (target.id != 0u && lnv_ui_get_node_(ui, target) != NULL) {
             if (was_drag) {
