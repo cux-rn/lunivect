@@ -3850,13 +3850,16 @@ static bool rl_is_in(const RlTree *t, int node, int box)
 
 static void rl_open(RlUi *u, RlTree *t)
 {
-    static const LnvWidgetCallbacks cb = {(uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, rl_measure, NULL, NULL, NULL, NULL, NULL, NULL};
+    LnvWidgetCallbacks cb;
     LnvWidgetClassDesc d = lnv_widget_class_desc_default();
     LnvWidgetClassId leaf;
     uint32_t order;
     size_t p;
     int i;
     memset(u, 0, sizeof(*u));
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.measure = rl_measure;
     d.name = "RandomLeaf";
     d.content = LNV_CONTENT_NONE;
     d.callbacks = &cb;

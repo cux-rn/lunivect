@@ -2765,8 +2765,7 @@ static uint32_t rm_next_(uint32_t *s)
 
 static bool rm_open_(RmSide_ *s, bool motions)
 {
-    static const LnvWidgetCallbacks cb = {(uint32_t)sizeof(LnvWidgetCallbacks), rm_own_init_, rm_own_fini_, NULL, NULL,
-                                          rm_own_draw_, NULL, NULL, NULL, NULL};
+    LnvWidgetCallbacks cb;
     LnvUiDesc ud = lnv_ui_desc_default();
     LnvWidgetClassDesc cd = lnv_widget_class_desc_default();
     const LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
@@ -2779,6 +2778,11 @@ static bool rm_open_(RmSide_ *s, bool motions)
     s->d.ui = ui;
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
     if (motions) LNV_CHECK_OK(lnv_ui_enable_motion(ui));
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.init = rm_own_init_;
+    cb.fini = rm_own_fini_;
+    cb.draw = rm_own_draw_;
     cd.name = "RandomOwn";
     cd.callbacks = &cb;
     cd.state_size = sizeof(RmOwn_);
