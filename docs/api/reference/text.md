@@ -607,7 +607,7 @@ typedef struct LnvGlyphPiece {
     uint32_t index;                  /* 0, 1, 2 ... in reading order, over the whole layout */
     uint32_t count;                  /* of all pieces */
     uint32_t line;
-    size_t text_start, text_end;     /* bytes */
+    size_t text_start, text_end;     /* bytes; the same for a "…" at the end of a line */
     LnvRect box;                     /* DIP, relative to the layout origin: advance by line height */
 } LnvGlyphPiece;
 ```

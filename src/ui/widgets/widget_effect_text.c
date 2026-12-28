@@ -13,6 +13,7 @@
 
 #define LNV_WET_AT_ONCE 6.0f             /* as many pieces are on their way at the same time (fade, rise) */
 #define LNV_WET_REST_NS 1500000000LL     /* the running line stands still for so long before each round */
+#define LNV_WET_MISSED_NS 100000000LL    /* it was not drawn: of the time since then it makes up for so much at most */
 #define LNV_WET_FADE 16.0f               /* DIP, at the ends of the running line */
 
 typedef struct LnvUiEffectTextState_ {
@@ -27,6 +28,7 @@ typedef struct LnvUiEffectTextState_ {
     bool begun;
     bool held;                /* time does not pass for it */
     bool drawn;               /* since it moved last */
+    bool missed;              /* there has been an update that found it not drawn */
 } LnvUiEffectTextState_;
 
 static LnvValue lnv_wet_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId id)
@@ -136,12 +138,14 @@ static void lnv_wet_side_(LnvWetText_ *t, LnvWetReveal_ *r, uint32_t parts, bool
     const float far_ = 1e6f, dx = t->d.line_dx != NULL ? t->d.line_dx(t->d.line_user, r->line) : 0.0f;
     LnvGlyphRun run;
     const bool rtl = lnv_text_layout_run(t->tc->layout, r->run, &run) && (run.bidi_level & 1u) != 0u;
-    const float x = t->origin.x + dx + r->box.x + (rtl ? r->box.w - r->cut : r->cut);
-    lnv_uidraw_push_clip_rect_(t->ui, t->canvas, lnv_rect(rtl != rest ? x : x - far_, t->origin.y - far_, far_, 2.0f * far_));
+    /* At a whole pixel, or both sides would be in the one that is cut. */
+    const float x = lnv_w_snap_px_(t->origin.x + dx + r->box.x + (rtl ? r->box.w - r->cut : r->cut), t->ui->draw_active_scale);
+    const bool all = r->cut <= 0.0f;   /* also what is before its box: a slanted letter, the line under a space */
+    if (!all) lnv_uidraw_push_clip_rect_(t->ui, t->canvas, lnv_rect(rtl != rest ? x : x - far_, t->origin.y - far_, far_, 2.0f * far_));
     r->only = true;
     lnv_wet_pass_(t, r, parts, rest);
     r->only = false;
-    lnv_canvas_pop(t->canvas);
+    if (!all) lnv_canvas_pop(t->canvas);
 }
 
 /* The outlines first, so that none is over a letter of another part. */
@@ -188,7 +192,7 @@ static void lnv_wet_stop_(LnvUiEffectTextState_ *st)
 {
     st->offset = 0.0;
     st->rest_ns = LNV_WET_REST_NS;
-    st->begun = st->held = false;
+    st->begun = st->held = st->missed = false;
 }
 
 /* Whether the text runs: one line, which is wider than `room`. Lays the whole line out. */
@@ -267,13 +271,18 @@ static void lnv_wet_late_(void *user)
         lnv_wet_stop_(st);
         return;
     }
-    if (lnv_wet_waits_(n) || (st->begun && !st->drawn)) {   /* the next time it is drawn it goes on */
+    if (lnv_wet_waits_(n)) {   /* the next time it is drawn it goes on */
         st->held = true;
         return;
     }
+    if (st->begun && !st->drawn) {   /* as well; if this was only the second update for one picture, no time is lost */
+        st->missed = true;
+        return;
+    }
     passed = st->begun && !st->held ? ui->frame.time_ns - st->last_ns : 0;
+    if (st->missed && passed > LNV_WET_MISSED_NS) passed = LNV_WET_MISSED_NS;
     st->begun = true;
-    st->held = false;
+    st->held = st->missed = false;
     st->last_ns = ui->frame.time_ns;
     if (lnv_wet_move_(ui, n, st, passed)) {
         st->drawn = false;

@@ -114,10 +114,18 @@ class TestCheckUnusedParts(unittest.TestCase):
         parts = guard.ALL_PARTS["render2d"]
         used = MSVC_UNUSED + "".join(f" 0001:0000{i:04x}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(
             ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fill_shape", "lnv_canvas_draw_mesh_gradient",
-             "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves")))
+             "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves",
+             "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count")))
         self.assertEqual(guard.check(MSVC_UNUSED, used, parts), [])
         self.assertEqual(len(guard.check(used, used, parts)), len(parts))
         self.assertEqual(len(guard.check(MSVC_UNUSED, MSVC_UNUSED, parts)), len(parts))
+
+    def test_text_effects_without_the_public_function(self) -> None:
+        """EffectText calls what is behind lnv_canvas_draw_text_layout_ex: if Text did so as well, every program would have it."""
+        for of in ("render2d", "ui"):
+            for name in ("lnv_r2d_draw_text_ex_", "lnv_text_layout_visit_pieces_"):
+                errors = guard.check(MSVC_UNUSED + f" 0001:00000999  {name}  0000000140001000 f  x.obj\n", MSVC_UNUSED, guard.ALL_PARTS[of])
+                self.assertTrue(any(f"'{name}' is linked" in e for e in errors), errors)
 
     def test_wrong_file(self) -> None:
         self.assertTrue(any("right file" in e for e in guard.check("", MSVC_USED)))

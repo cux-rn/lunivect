@@ -400,7 +400,62 @@ static void test_pieces_mixed_bidi_reading_order(void)
     piece_fx_close(&f);
 }
 
+/* The "…" is a piece, also at the end, where it stands for no bytes: letters that are drawn one by one do not lose it. There are no
+ * spaces in these texts, so all of the line is in pieces. */
+static void test_pieces_ellipsis(void)
+{
+    static const char *const texts[3] = {
+        "abcdefghijklmnop",
+        "\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97\xD7\x98\xD7\x99""abc\xD7\x90\xD7\x91",
+        "ab\xD7\x90\xD7\x91\xD7\x92""cde\xD7\x93\xD7\x94\xD7\x95""fgh",
+    };
+    PieceFx f;
+    uint32_t o, k, j, n, w;
+    piece_fx_open(&f);
+    for (k = 0u; k < 3u; ++k) {
+        for (o = LNV_TEXT_OVERFLOW_ELLIPSIS; o <= LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE; ++o) {
+            for (w = 20u; w < 160u; w += 10u) {
+                LnvTextStyle st;
+                LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+                LnvTextLayout *ly = NULL;
+                LnvTextMetrics tm;
+                size_t last = 0u;
+                float sum = 0.0f;
+                memset(&st, 0, sizeof(st));
+                st.font.family = "PiecesFont";
+                st.size = 20.0f;
+                ld.fonts = f.col;
+                ld.text = texts[k];
+                ld.text_len = strlen(texts[k]);
+                ld.styles = &st;
+                ld.style_count = 1u;
+                ld.max_width = (float)w;
+                ld.max_lines = 1u;
+                ld.wrap = LNV_TEXT_WRAP_NONE;
+                ld.overflow = o;
+                LNV_REQUIRE(lnv_text_layout_create(f.engine, &ld, &ly) == LNV_OK);
+                lnv_text_layout_metrics(ly, &tm);
+                n = lnv_text_layout_piece_count(ly);
+                for (j = 0u; j < n; ++j) {
+                    LnvGlyphPiece p;
+                    LNV_REQUIRE(lnv_text_layout_piece(ly, j, &p));
+                    LNV_CHECK(p.text_start >= last && p.text_end >= p.text_start);
+                    last = p.text_end;
+                    sum += p.box.w;
+                }
+                if (fabsf(sum - tm.width) > 0.1f) {
+                    lnv_test_failf(__FILE__, __LINE__, "text %u, overflow %u, %u DIP: the pieces are %.1f wide, the line %.1f", (unsigned)k,
+                                   (unsigned)o, (unsigned)w, (double)sum, (double)tm.width);
+                }
+                lnv_text_layout_destroy(ly);
+            }
+        }
+    }
+    piece_fx_close(&f);
+}
+
 LNV_TEST_SUITE(text_pieces) = {
+    {"text.pieces.ellipsis", test_pieces_ellipsis},
     {"text.pieces.ascii_and_whitespace", test_pieces_ascii_and_whitespace},
     {"text.pieces.ffi_ligature", test_pieces_ffi_ligature},
     {"text.pieces.arabic_and_devanagari", test_pieces_arabic_and_devanagari},

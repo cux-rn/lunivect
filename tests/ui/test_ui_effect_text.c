@@ -7,6 +7,7 @@
 #include "test_synth_font.h"
 #include "lunivect/ui_pro.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -781,7 +782,265 @@ static void test_et_wipe_spaces_and_opacity(void)
     et_gpu_close(&f);
 }
 
+/* ---- Lines that are not at the left, two updates for a picture, letters that have not come yet ---- */
+
+static int et_lit(const EtGpuFx *f)
+{
+    uint32_t x, y;
+    int n = 0;
+    for (y = 0u; y < ET_H; ++y) for (x = 0u; x < ET_W; ++x) n += et_px(f, x, y)[0] > 8u;
+    return n;
+}
+
+/* A gradient of one colour is that colour: nothing of the text is cut off, wherever its lines are. */
+static void test_et_gradient_where_lines_lie(void)
+{
+    static const uint32_t aligns[3] = {LNV_TEXT_ALIGN_CENTER, LNV_TEXT_ALIGN_END, LNV_TEXT_ALIGN_START};
+    static const LnvGradientStop same[2] = {{0.0f, {255u, 255u, 255u, 255u}}, {1.0f, {255u, 255u, 255u, 255u}}};
+    LnvPaint grad = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
+    EtGpuFx f;
+    LnvValue v;
+    uint8_t *ref;
+    int i, fit;
+    if (!et_gpu_open(&f)) return;
+    ref = (uint8_t *)calloc(ET_PITCH, ET_H);
+    LNV_REQUIRE(ref != NULL);
+    grad.kind = LNV_PAINT_LINEAR_GRADIENT;
+    grad.p1 = lnv_vec2(100.0f, 0.0f);
+    grad.stops = same;
+    grad.stop_count = 2u;
+    v = lnv_value_brush(grad);
+    for (fit = 0; fit < 2; ++fit) {
+        for (i = 0; i < 3; ++i) {
+            LnvNode et = et_node(&f, "MM", 16.0f);
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, et, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_WORD));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_ALIGN, aligns[i]));
+            if (fit != 0) LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_FIT_MODE, LNV_PROP_FIT_MODE_WIDTH));
+            et_gpu_draw(&f, 16);
+            LNV_CHECK(et_lit(&f) > 60);
+            (void)et_differs(&f, ref, true);
+            LNV_CHECK_OK(lnv_node_set(f.ui, et, LNV_PROP_TEXT_PAINT, &v));
+            et_gpu_draw(&f, 16);
+            LNV_CHECK(et_differs(&f, ref, false) <= 2);
+            lnv_node_destroy(f.ui, et);
+        }
+    }
+    free(ref);
+    et_gpu_close(&f);
+}
+
+static void et_update(EtGpuFx *f, int64_t dt_ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    f->now_ns += dt_ms * 1000000LL;
+    fi.width = (float)ET_W;
+    fi.height = (float)ET_H;
+    fi.time_ns = f->now_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f->ui));
+}
+
+/* Some programs update after each event and once more before they draw: the line runs as fast as in others. */
+static void test_et_marquee_two_updates(void)
+{
+    uint8_t *ref[2];
+    int k, i;
+    ref[0] = (uint8_t *)calloc(ET_PITCH, ET_H);
+    ref[1] = (uint8_t *)calloc(ET_PITCH, ET_H);
+    LNV_REQUIRE(ref[0] != NULL && ref[1] != NULL);
+    for (k = 0; k < 3; ++k) {
+        EtGpuFx f;
+        LnvNode et;
+        if (!et_gpu_open(&f)) break;
+        et = et_node(&f, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", 20.0f);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, et, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_MARQUEE, true));
+        et_gpu_draw(&f, 16);
+        et_gpu_draw(&f, 16);     /* it stands still for 1.5 s from here */
+        et_gpu_draw(&f, 1500);
+        if (k == 0) (void)et_differs(&f, ref[1], true);
+        for (i = 0; i < 40; ++i) {
+            if (k > 0) et_update(&f, k == 1 ? 25 : 12);
+            et_gpu_draw(&f, k == 0 ? 25 : k == 1 ? 0 : 13);
+        }
+        et_gpu_draw(&f, 0);
+        if (k == 0) {
+            (void)et_differs(&f, ref[0], true);
+            LNV_CHECK(et_differs(&f, ref[1], false) > 100);
+        } else if (et_differs(&f, ref[0], false) > 60) {   /* 40 DIP further, give or take a part of one */
+            lnv_test_failf(__FILE__, __LINE__, "two updates for each picture, %s: the line is not where it is with one",
+                           k == 1 ? "at the same time" : "one after the other");
+        }
+        /* After a long time in which nobody has drawn it, it goes on from there. */
+        (void)et_differs(&f, ref[1], true);
+        et_update(&f, 16);
+        et_update(&f, 16);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        et_gpu_draw(&f, 60000);
+        et_gpu_draw(&f, 0);
+        (void)et_differs(&f, ref[1], true);
+        et_gpu_draw(&f, 16);
+        LNV_CHECK(et_differs(&f, ref[1], false) > 0);
+        LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+        et_gpu_close(&f);
+    }
+    free(ref[0]);
+    free(ref[1]);
+}
+
+/* By how many pixels this picture lies further to the right than `ref`, between the columns `x0` and `x1`. */
+static int et_shift(const EtGpuFx *f, const uint8_t *ref, int x0, int x1)
+{
+    long least = LONG_MAX;
+    int d, best = 0, x, y;
+    for (d = -90; d <= 90; ++d) {
+        long sum = 0;
+        for (y = 0; y < (int)ET_H; ++y) {
+            for (x = x0; x < x1; ++x) {
+                const int from = x - d;
+                sum += abs((int)et_px(f, (uint32_t)x, (uint32_t)y)[0] - (from >= 0 && from < (int)ET_W ? (int)ref[(size_t)y * ET_PITCH + (size_t)from * 4u] : 0));
+            }
+        }
+        if (sum < least) {
+            least = sum;
+            best = d;
+        }
+    }
+    return best;
+}
+
+/* Where the running line goes, what is behind it, and what it looks like while it stands. */
+static void test_et_marquee_directions(void)
+{
+    static const char *const texts[2] = {"ABCDEFGHIJKLMN", "\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97\xD7\x98\xD7\x99\xD7\x9C\xD7\x9E"};
+    uint8_t *rest = (uint8_t *)calloc(ET_PITCH, ET_H), *ref = (uint8_t *)calloc(ET_PITCH, ET_H);
+    int k, i;
+    LNV_REQUIRE(rest != NULL && ref != NULL);
+    for (k = 0; k < 2; ++k) {
+        const int way = k == 0 ? -1 : 1;
+        EtGpuFx f;
+        LnvNode et;
+        LnvValue v;
+        float whole;
+        uint32_t x, y;
+        int red = 0;
+        if (!et_gpu_open(&f)) break;
+        et = et_node(&f, texts[k], 20.0f);
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_DIRECTION, k == 0 ? LNV_TEXT_DIRECTION_LTR : LNV_TEXT_DIRECTION_RTL));
+        et_gpu_draw(&f, 16);
+        whole = lnv_node_bounds(f.ui, et).w;
+        LNV_CHECK(whole > 120.0f && whole < (float)ET_W - 16.5f);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, et, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_MARQUEE_GAP, 20.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_MARQUEE, true));
+        et_gpu_draw(&f, 16);
+        et_gpu_draw(&f, 16);          /* it stands from here on for 1.5 s */
+        (void)et_differs(&f, rest, true);
+
+        /* While it stands, the end that it starts from is not faded, and the other one is. */
+        for (i = 0; i < 2; ++i) {
+            int most = 0;
+            for (y = 0u; y < ET_H; ++y) for (x = i == 0 ? 16u : 111u; x < (i == 0 ? 21u : 116u); ++x) if (et_px(&f, x, y)[0] > most) most = et_px(&f, x, y)[0];
+            LNV_CHECK((most > 200) == (i == k));
+        }
+
+        /* 40 DIP a second, towards the start of the text. Under the pointer it stands, and goes on from there. */
+        for (i = 0; i < 9; ++i) et_gpu_draw(&f, i == 0 ? 1500 : 25);
+        LNV_CHECK(abs(et_shift(&f, rest, 45, 87) - way * 8) <= 1);
+        (void)et_differs(&f, ref, true);
+        et_mouse(&f, 60.0f, 26.0f);
+        et_gpu_draw(&f, 1);
+        et_gpu_draw(&f, 3000);
+        et_mouse(&f, 190.0f, 78.0f);
+        for (i = 0; i < 5; ++i) et_gpu_draw(&f, 25);
+        LNV_CHECK(abs(et_shift(&f, ref, 45, 87) - way * 4) <= 2);
+
+        /* The start of the text follows after the gap. */
+        i = (int)((whole + 20.0f - 40.0f) * 25.0f);   /* ms until it is 40 DIP from its place */
+        (void)et_differs(&f, ref, true);
+        for (i -= 200 + 100; i > 0; i -= 50) et_gpu_draw(&f, i < 50 ? i : 50);
+        LNV_CHECK(abs(et_shift(&f, rest, k == 0 ? 60 : 36, k == 0 ? 96 : 72) + way * 40) <= 4);
+
+        /* Another text starts at its beginning, and stands there. */
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, "short"));
+        et_gpu_draw(&f, 25);
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, texts[k]));
+        et_gpu_draw(&f, 25);
+        et_gpu_draw(&f, 25);
+        LNV_CHECK_EQ_INT(et_shift(&f, rest, 45, 87), 0);
+
+        /* The line below it has its own colour. */
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_FLAGS;
+        v.u.bits = LNV_TEXT_UNDERLINE;
+        LNV_CHECK_OK(lnv_node_set(f.ui, et, LNV_PROP_TEXT_DECORATION, &v));
+        LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_TEXT_DECORATION_COLOR, lnv_color8(255u, 0u, 0u, 255u)));
+        et_gpu_draw(&f, 16);
+        for (y = 0u; y < ET_H; ++y) for (x = 40u; x < 90u; ++x) red += et_px(&f, x, y)[0] > 100u && et_px(&f, x, y)[1] < 10u;
+        LNV_CHECK(red >= 40);
+        et_gpu_close(&f);
+    }
+    free(rest);
+    free(ref);
+}
+
+/* If what has not come yet has the colour of the text, all of it is there: the "…", and the line below a space at the start. */
+static void test_et_reveal_loses_nothing(void)
+{
+    const LnvColor8 white = {255u, 255u, 255u, 255u};
+    EtGpuFx f;
+    LnvNode et;
+    LnvValue v;
+    uint8_t *ref;
+    uint32_t mode;
+    int all, now;
+    if (!et_gpu_open(&f)) return;
+    ref = (uint8_t *)calloc(ET_PITCH, ET_H);
+    LNV_REQUIRE(ref != NULL);
+    et = et_node(&f, "MAMAMAMAMAMAMA", 20.0f);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, et, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
+    et_gpu_draw(&f, 16);
+    all = et_lit(&f);
+    (void)et_differs(&f, ref, true);
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_TEXT_REST_COLOR, white));
+    for (mode = LNV_PROP_TEXT_REVEAL_MODE_TYPE; mode <= LNV_PROP_TEXT_REVEAL_MODE_WIPE; ++mode) {
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, mode));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.5f));
+        et_gpu_draw(&f, 16);
+        now = et_lit(&f);
+        if (now < all - all / 20) lnv_test_failf(__FILE__, __LINE__, "mode %u: %d pixels of %d", (unsigned)mode, now, all);
+    }
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.0f));
+    et_gpu_draw(&f, 16);
+    LNV_CHECK(et_differs(&f, ref, false) <= 2);
+    lnv_node_destroy(f.ui, et);
+
+    et = et_node(&f, "\xD7\x90\xD7\x91\xD7\x92 \xD7\x93 abc", 17.0f);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_FLAGS;
+    v.u.bits = LNV_TEXT_UNDERLINE;
+    LNV_CHECK_OK(lnv_node_set(f.ui, et, LNV_PROP_TEXT_DECORATION, &v));
+    et_gpu_draw(&f, 16);
+    (void)et_differs(&f, ref, true);
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_TEXT_REST_COLOR, white));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_WIPE));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.0f));
+    et_gpu_draw(&f, 16);
+    LNV_CHECK(et_differs(&f, ref, false) <= 2);
+    free(ref);
+    et_gpu_close(&f);
+}
+
 LNV_TEST_SUITE(ui_effect_text) = {
+    {"ui.effect_text.gradient_where_lines_lie", test_et_gradient_where_lines_lie},
+    {"ui.effect_text.marquee_two_updates", test_et_marquee_two_updates},
+    {"ui.effect_text.reveal_loses_nothing", test_et_reveal_loses_nothing},
+    {"ui.effect_text.marquee_directions", test_et_marquee_directions},
     {"ui.effect_text.register_defaults_and_inherit", test_et_register_defaults_and_inherit},
     {"ui.effect_text.gradient_and_outline_pixels", test_et_gradient_and_outline_pixels},
     {"ui.effect_text.reveal_modes", test_et_reveal_modes},

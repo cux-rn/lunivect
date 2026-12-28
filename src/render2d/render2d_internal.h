@@ -903,7 +903,7 @@ size_t lnv_r2d_glyph_mesh_cache_bytes_(const LnvRender2D *r);
 uint32_t lnv_r2d_glyph_mesh_bad_count_(const LnvRender2D *r);
 /* One line, whole or a part, in `r`. `line_left`: where the line of text begins, from there dashes and waves are counted. `min_h`: of a
  * pixel, in DIP. */
-void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const struct LnvTextDecorationRect *dec, LnvRect r, float line_left, LnvColor8 color,
+void lnv_r2d_draw_decoration_one_(LnvCanvas *canvas, const struct LnvTextDecorationRect *dec, LnvRect r, double line_left, LnvColor8 color,
                                   float min_h);
 struct LnvTextEngine;
 /* False, with the error recorded, if this canvas cannot draw `layout` there. */

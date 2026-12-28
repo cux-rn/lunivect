@@ -905,9 +905,10 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     st->last_viewport_h = content_rect.h;
     scroll_y = lnv_wtv_scroll_y_(self->ui, n);
     if ((double)scroll_y > lnv_wtv_max_scroll_(self->ui, n)) { /* there is less to show than before */
-        float prev_sy = scroll_y;
+        const float prev_sy = scroll_y;
         scroll_y = (float)lnv_wtv_max_scroll_(self->ui, n);
-        st->mot_last_scroll += (scroll_y - prev_sy);
+        /* Nobody has seen it beyond the end, where the application may have put it. */
+        st->mot_last_scroll += scroll_y - fminf(prev_sy, fmaxf(st->mot_last_scroll, scroll_y));
         (void)lnv_uiscroll_write_(self->ui, self->node, lnv_vec2(0.0f, scroll_y));
         n = lnv_ui_get_node_(self->ui, self->node);
         if (n == NULL) return;
