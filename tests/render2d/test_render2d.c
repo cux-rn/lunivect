@@ -3945,7 +3945,8 @@ static void run_text_decorations(LnvGpuBackend backend)
             LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(ly_split), 6u);
 
             for (si = 0u; si < 3u; ++si) {
-                uint32_t pi, diff_px = 0u;
+                uint32_t pi, diff_px = 0u, ch;
+                int most = 0;   /* of one channel */
                 t.content_scale = scales[si];
                 LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_OK);
                 LNV_CHECK_EQ_INT(lnv_render2d_begin(f.r2d, &t, &c), LNV_OK);
@@ -3968,12 +3969,18 @@ static void run_text_decorations(LnvGpuBackend backend)
                         abs((int)px_a[pi * 4u + 2u] - (int)px_b[pi * 4u + 2u]) > 2) {
                         diff_px++;
                     }
+                    for (ch = 0u; ch < 3u; ++ch) {
+                        const int d = abs((int)px_a[pi * 4u + ch] - (int)px_b[pi * 4u + ch]);
+                        if (d > most) most = d;
+                    }
                 }
-                /* Split-run phase matches whole-run phase continuously: exact 0 for rect styles, seam AA only for WAVY. */
+                /* Split-run phase matches whole-run phase continuously: exact 0 for rect styles, only for WAVY the soft
+                 * ends of the two halves, where the colour changes anyway: at most two columns of pixels, and no gap. */
                 {
                     uint32_t max_seam = (new_styles[st_i] == LNV_TEXT_DECORATION_WAVY)
-                                            ? (uint32_t)(6.0f * scales[si] + 0.5f)
+                                            ? (uint32_t)(12.5f * scales[si] + 0.5f)
                                             : 0u;
+                    LNV_CHECK(most <= 90);
                     if (diff_px > max_seam) {
                         lnv_test_failf(__FILE__, __LINE__, "style=%u scale=%.2f diff_px=%u (max %u)",
                                        (unsigned)new_styles[st_i], (double)scales[si], (unsigned)diff_px,

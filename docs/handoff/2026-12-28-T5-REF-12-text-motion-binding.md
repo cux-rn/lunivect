@@ -54,6 +54,7 @@
 |---|---|---:|---:|---|
 | 第 15 批 | `src/text` | `+3,427 B` (`+3.35 KB`) | `≤ 5 KB` | PASS |
 | 第 15 批 | 装饰线 3 文件合一（`glyph`+`widget_common`+`widget_rich_text`） | `-2,209 B` (`-2.16 KB`) | `≤ 2 KB` | PASS |
+| 审查之后 | 整个 `hello-quad`（链接映射表，不算 GLES3） | `+15,858 B` | — | 波浪线原来用 `lnv_canvas_stroke_curves`，把它的着色器带进每个有文字的程序，实际是 `+76,706 B`；改成描边路径（KI-2241 记着它慢） |
 | 第 15 批 | 选中 3 文件（扣 `widget_basic` 装饰/对齐 `+707 B` 后净增） | `+4,151 B` (`+4.05 KB`) | `≤ 4 KB` | PASS（+1.3%） |
 | 第 16 批 | 非动效路径总增（`ui_motion.c` 之外） | `+776 B` (`+0.76 KB`) | `≤ 1 KB` | PASS |
 | 第 16 批 | `ui_motion.c.obj`（不调用 `lnv_ui_enable_motion` 不链接） | `16,246 B` (`15.87 KB`) | `≤ 16.5 KB`（方案 A） | PASS |

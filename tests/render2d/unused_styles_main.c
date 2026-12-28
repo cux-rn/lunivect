@@ -1,12 +1,15 @@
 /*
- * A program that draws with Render2D, but with nothing of RFC-0029 section 5. render2d.unused_styles looks into its link map: the
- * functions for dashes, patterns, blend modes ... and their shaders must not be in it. With LNV_TEST_USE_ALL_PARTS it uses them,
- * which proves that the check can see them. Nobody runs these programs.
+ * A program that draws with Render2D, text as well, but with nothing of RFC-0029 section 5. render2d.unused_styles looks into its
+ * link map: the functions for dashes, patterns, blend modes ... and their shaders must not be in it. With LNV_TEST_USE_ALL_PARTS
+ * it uses them, which proves that the check can see them. Nobody runs these programs.
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#if defined(LNV_TEST_WITH_TEXT)
+#include "lunivect/render2d_text.h"
+#endif
 
 int main(int argc, char **argv)
 {
@@ -28,6 +31,11 @@ int main(int argc, char **argv)
     lnv_canvas_fill_path(c, NULL, LNV_FILL_NONZERO, &paint);
     lnv_canvas_stroke_path(c, NULL, &stroke, &paint);
     lnv_canvas_pop(c);
+#if defined(LNV_TEST_WITH_TEXT)
+    /* Every program with text has these. */
+    lnv_canvas_draw_text_layout(c, NULL, lnv_vec2(0.0f, 0.0f));
+    lnv_canvas_draw_text_decorations(c, NULL, lnv_vec2(0.0f, 0.0f), paint.color);
+#endif
 #if defined(LNV_TEST_USE_ALL_PARTS)
     {
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
