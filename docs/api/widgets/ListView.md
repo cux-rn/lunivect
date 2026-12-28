@@ -26,6 +26,7 @@ Virtualized scrollable list supporting fixed and variable item extents, view-typ
 | `smoothScroll` | `LNV_PROP_SMOOTH_SCROLL` | `Bool` | `false` | bindable | Whether the notches of a mouse wheel move the content smoothly instead of in steps. The built-in themes turn it on. Has no effect while the system asks for reduced motion. |
 | `canReorder` | `LNV_PROP_CAN_REORDER` | `Bool` | `false` | bindable | Whether the user can move rows to another place in this list: by dragging, with Alt and the arrow keys, and with a screen reader. The list only asks: it gets onDrop with its own rows in `items`, and the application moves them in its model, for example with lnv_list_move_items. Needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop. dropTypes and dropActions do not matter for this. Experimental. |
 | `dropPlaces` | `LNV_PROP_DROP_PLACES` | `Enum` | `"before"` | bindable | Where something can be dropped: between rows (before), on them (on), or both; then the first and the last quarter of a row are between. LnvDropEventArgs.place tells. Experimental. |
+| `edgeFade` | `LNV_PROP_EDGE_FADE` | `Float` | `0.0` | bindable, animatable | Width in DIP of the linear opacity fade at each edge where more content can be scrolled into view. 0 disables the fade; at a scroll end or while overscrolled on that side the width is 0. Only content fades; backgrounds, borders, focus rings, scrollbars, and TableView headers do not. |
 
 ## Events
 

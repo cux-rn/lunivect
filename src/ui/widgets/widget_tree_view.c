@@ -972,54 +972,58 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 
 static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
-    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvColor8 bg, border_c, accent_c, sel_bg, hover_bg, guide_c, focus_c;
-    LnvCornerRadii rad;
-    LnvPaint bp, sp, hp, ap, gp, border_p;
-    LnvStroke border_s;
+    LnvColor8 bg;
+    LnvPaint bp;
+    if (n == NULL) return;
+    bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFAu, 0xFBu, 0xFCu, 0xFFu));
+    bp = lnv_paint_solid(bg);
+    lnv_canvas_fill_rounded_rect(canvas, bounds, lnv_w_theme_radii_(self->ui, n, "radius.sm", 5.0f), &bp);
+}
+
+static void lnv_wtv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over)
+{
+    LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)n->widget_state;
+    LnvColor8 border_c, accent_c, sel_bg, hover_bg, guide_c;
+    LnvPaint sp, hp, ap, gp;
     float item_ext, scroll_y = 0.0f;
     uint32_t first_row, last_row, i;
     bool focused;
-    if (st == NULL || n == NULL) return;
-    bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFAu, 0xFBu, 0xFCu, 0xFFu));
-    border_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xD8u, 0xDEu, 0xE8u, 0xFFu));
-    accent_c = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
-    sel_bg = lnv_w_theme_color_(self->ui, n, "color.list.selected",
+    if (st == NULL) return;
+    if (over) {
+        lnv_w_draw_border_and_focus_(ui, n, canvas, bounds, &st->last_focus_ring_mode);
+        return;
+    }
+    border_c = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(0xD8u, 0xDEu, 0xE8u, 0xFFu));
+    accent_c = lnv_w_theme_color_(ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
+    sel_bg = lnv_w_theme_color_(ui, n, "color.list.selected",
                                 lnv_color8(accent_c.r, accent_c.g, accent_c.b, 48u));
-    hover_bg = lnv_w_theme_color_(self->ui, n, "color.list.hover",
+    hover_bg = lnv_w_theme_color_(ui, n, "color.list.hover",
                                   lnv_color8(accent_c.r, accent_c.g, accent_c.b, 20u));
-    focus_c = lnv_w_theme_color_(self->ui, n, "color.focusRing", accent_c);
     guide_c = lnv_w_color_with_alpha_(border_c, 0.65f);
-    rad = lnv_w_theme_radii_(self->ui, n, "radius.sm", 5.0f);
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
 
-    bp = lnv_paint_solid(bg);
-    border_p = lnv_paint_solid(border_c);
     sp = lnv_paint_solid(sel_bg);
     hp = lnv_paint_solid(hover_bg);
     ap = lnv_paint_solid(accent_c);
     gp = lnv_paint_solid(guide_c);
-    lnv_canvas_fill_rounded_rect(canvas, bounds, rad, &bp);
 
-    item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
-    scroll_y = lnv_wtv_scroll_y_(self->ui, n);
+    item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+    scroll_y = lnv_wtv_scroll_y_(ui, n);
 
     {
         LnvRect view = lnv_w_content_rect_(n, bounds);
-        LnvRect cr = lnv_wtv_rows_rect_(self->ui, n, bounds);
+        LnvRect cr = lnv_wtv_rows_rect_(ui, n, bounds);
         bool is_rtl = (n->layout_cache.direction == 2u);
         bool focus_visible = (n->states & LNV_STATE_FOCUS_VISIBLE) != 0u;
         bool drew_row_focus = false;
-        float indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
-        LnvColor8 icon_col = lnv_w_color_with_alpha_(lnv_w_effective_fg_(self->ui, n), 0.72f);
+        float indent = lnv_wtv_float_prop_(ui, n, LNV_PROP_INDENT, 18.0f);
+        LnvColor8 icon_col = lnv_w_color_with_alpha_(lnv_w_effective_fg_(ui, n), 0.72f);
         /* Rows that begin at the right begin beside the scrollbar. */
         float bar_w = is_rtl ? lnv_wtv_bar_space_(st) : 0.0f;
         float right = cr.x + cr.w - bar_w;
-        (void)focus_c;
         lnv_wtv_row_range_(scroll_y - (cr.y - view.y), bounds.h, item_ext, st->row_count, &first_row, &last_row);
-        scroll_y += lnv_uiscroll_over_(self->ui, self->node).y;
-        lnv_uidraw_push_clip_rect_(self->ui, canvas, view);
+        scroll_y += lnv_uiscroll_over_(ui, n->self_handle).y;
         for (i = first_row; i < last_row; ++i) {
             const LnvWtvRow_ *rw = &st->rows[i];
             float ry = cr.y + (float)i * item_ext - scroll_y;
@@ -1035,7 +1039,7 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bar_x, rr.y + 3.0f, 2.5f, fmaxf(0.0f, rr.h - 6.0f)),
                                                  lnv_corner_radii(1.25f), &ap);
                     if (focused && focus_visible) {
-                        lnv_w_draw_row_focus_ring_(self->ui, n, canvas, rr, lnv_corner_radii(4.0f));
+                        lnv_w_draw_row_focus_ring_(ui, n, canvas, rr, lnv_corner_radii(4.0f));
                         drew_row_focus = true;
                     }
                 }
@@ -1047,7 +1051,7 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             for (d = 0u; d < rw->depth && d < 16u; ++d) {
                 float gx = is_rtl ? (right - 12.0f - (float)d * indent) : (cr.x + 12.0f + (float)d * indent);
                 lnv_canvas_fill_rect(canvas, lnv_w_snap_vrule_(gx, ry, 1.0f, item_ext,
-                                                               lnv_ui_effective_content_scale_(self->ui, n->self_handle)), &gp);
+                                                               lnv_ui_effective_content_scale_(ui, n->self_handle)), &gp);
             }
 
             if (rw->has_children) {
@@ -1056,21 +1060,11 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                                   : (cr.x + 8.0f + (float)rw->depth * indent);
                 LnvRect ibox = lnv_rect(ix, ry + (item_ext - 12.0f) * 0.5f, 12.0f, 12.0f);
                 LnvColor8 ink = is_sel ? accent_c : icon_col;
-                if (lnv_uiev_row_dragged_(self->ui, self->node, i)) ink = lnv_w_color_with_alpha_(ink, self->ui->drag->source_opacity);
-                lnv_ui_icon_draw_(self->ui, canvas, iname, ibox, ink);
+                if (lnv_uiev_row_dragged_(ui, n->self_handle, i)) ink = lnv_w_color_with_alpha_(ink, ui->drag->source_opacity);
+                lnv_ui_icon_draw_(ui->self_mut, canvas, iname, ibox, ink);
             }
         }
-        lnv_canvas_pop(canvas);
-        memset(&border_s, 0, sizeof(border_s));
-        border_s.width = 1.0f;
-        border_s.align = LNV_STROKE_INSIDE;
-        lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &border_s, &border_p);
-        if (focus_visible && !drew_row_focus) {
-            lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
-            st->last_focus_ring_mode = 2u;
-        } else {
-            st->last_focus_ring_mode = drew_row_focus ? 1u : 0u;
-        }
+        st->last_focus_ring_mode = drew_row_focus ? 1u : 0u;
     }
 }
 
@@ -2092,7 +2086,8 @@ static const LnvUiCallbacksSem_ lnv_cb_tree_view_ = {
 
 static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, NULL, NULL,
                                                        lnv_wtv_scroll_range_, lnv_wtv_scroll_by_,
-                                                       NULL, lnv_wtv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                       NULL, lnv_wtv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
+                                                       lnv_wtv_draw_more_};
 
 LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui)
 {

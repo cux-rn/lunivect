@@ -5815,6 +5815,54 @@ static void test_drop_without_a_handler(void)
     }
 }
 
+static void test_edge_fade_prop(void)
+{
+    static const char k_ok[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { ScrollView; id = \"sv\"; edgeFade = 24; { Panel; }; };\n"
+        "  { ListView; id = \"lv\"; edgeFade = 16.5; };\n"
+        "  { TreeView; id = \"tv\"; edgeFade = 12; };\n"
+        "  { TableView; id = \"tb\"; edgeFade = 20; };\n"
+        "  { TextArea; id = \"ta\"; edgeFade = 8; };\n"
+        "}\n";
+    static const char k_bad[] =
+        "--! lnvl 1\n"
+        "{ ScrollView; edgeFade = -4; { Panel; }; }\n";
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL, *bad_doc = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutDiagList *diags = NULL;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_ok, strlen(k_ok), NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    {
+        static const float k_want[5] = {24.0f, 16.5f, 12.0f, 20.0f, 8.0f};
+        LnvNode ch = lnv_node_first_child(ui, lnv_layout_instance_root(inst));
+        int idx = 0;
+        while (!lnv_node_is_null(ch)) {
+            LNV_REQUIRE(idx < 5);
+            LNV_CHECK_NEAR(lnv_node_get_float(ui, ch, LNV_PROP_EDGE_FADE), k_want[idx], 1e-4f);
+            ch = lnv_node_next_sibling(ui, ch);
+            idx++;
+        }
+        LNV_CHECK_EQ_INT(idx, 5);
+    }
+    LNV_CHECK(lnv_layout_load_text(ctx, k_bad, strlen(k_bad), NULL, &bad_doc, &diags) != LNV_OK);
+    LNV_CHECK(bad_doc == NULL);
+    lnv_layout_diag_list_destroy(diags);
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 /* KI-1320: Theme.tokens referencing earlier tokens in the same Theme resolves at runtime. */
 static void test_ki1320_theme_tokens_earlier_ref(void)
 {
@@ -7099,6 +7147,7 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.effects_amplification", test_effects_amplification },
     { "layout.runtime.effects_oom", test_effects_oom },
     { "layout.runtime.ki1104_concat_scratch_and_single_tr_call", test_ki1104_concat_scratch_and_single_tr_call },
+    { "layout.runtime.edge_fade_prop", test_edge_fade_prop },
     { "layout.runtime.ki1320_theme_tokens_earlier_ref", test_ki1320_theme_tokens_earlier_ref },
     { "layout.runtime.ki1321_inline_style_param", test_ki1321_inline_style_param },
     { "layout.runtime.ki1309_deferred_params_in_repeat_slot_fallback", test_ki1309_deferred_params_in_repeat_slot_fallback },

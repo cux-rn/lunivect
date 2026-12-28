@@ -304,7 +304,7 @@
 | T6-FX-04a | Render2D 辉光 `LNV_FILTER_BLOOM`，接到控件的 `filter`、布局文件与动画（`RFC-0029` §3.4） | T6-FX-03, T6-FX-10a | done (CI)（Claude，PR #466，2026-12-24；Metal 参考图 PR #472；没有在手机、平板上测速度） |
 | T6-FX-04b | Render2D 帧反馈、网格扭曲、自定义滤镜模式、内置效果与光效预设、UI 子树离屏纹理源（`RFC-0029` §3.5–3.7） | T6-FX-04a, T7-GPU-01 | not started |
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress（Claude；背景滤镜 PR #418 与液态玻璃 PR #425 已合入；自适应着色、背景放大镜、静态背景复用 not started） |
-| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | in progress（Render2D 部分 PR #517 已合入，2026-12-27，`docs/handoff/2026-12-27-T6-FX-06-strokes-fills.md`；控件的 `edgeFade` 属性与 `lnv_scroll_area_push_view`：Neon，2026-12-28） |
+| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | implemented（untested on iOS 和 Android；Render2D 部分 PR #517，2026-12-27，`docs/handoff/2026-12-27-T6-FX-06-strokes-fills.md`；控件的 `edgeFade` 与 `lnv_scroll_area_push_view` PR #531，2026-12-28，`docs/handoff/2026-12-28-T6-FX-06-edge-fade.md`） |
 | T6-FX-07 | Text 装饰扩展、文字效果与逐字形动画（`RFC-0029` §5.5） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
 | T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质（`RFC-0029` §7；`LnvSystemPrefs.reduced_transparency` 移到 `T6-FX-10a`） | T6-RFC-03, T6-FX-05 | not started |

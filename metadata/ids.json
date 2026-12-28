@@ -234,7 +234,8 @@
     "showAlpha": 179,
     "family": 180,
     "accessibleHidden": 181,
-    "textDrag": 182
+    "textDrag": 182,
+    "edgeFade": 183
   },
   "events": {
     "onChange": 256,

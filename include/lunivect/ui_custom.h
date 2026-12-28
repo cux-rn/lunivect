@@ -24,7 +24,7 @@ LNV_EXTERN_C_BEGIN
  * LnvWidgetClassDesc.base is "ScrollArea", which lnv_ui_register_widget_scroll_area (ui_widgets.h) registers; calling that again
  * returns LNV_ERR_ALREADY_EXISTS, which is fine. The class has its own state and goes on where ScrollArea ends: it can have
  * `event` for itself, and what that does not handle the ScrollArea sees. In a layout the class has the properties smoothScroll,
- * scrollBarStyle, scrollBarVisibility and contentInsets, and the event onScroll. Like with every class, `semantic_role`,
+ * scrollBarStyle, scrollBarVisibility, contentInsets and edgeFade, and the event onScroll. Like with every class, `semantic_role`,
  * `focusable` and `content` are not those of the base: say them.
  *
  * Many rows of one height, as in a list, a log or a table of bytes: give row_height and row_count, and the UI does the rest of
@@ -34,7 +34,7 @@ LNV_EXTERN_C_BEGIN
  *     LnvScrollState st = lnv_scroll_state_init();
  *     uint32_t i;
  *     if (lnv_scroll_area_state(self->ui, self->node, &st) != LNV_OK) return;
- *     lnv_canvas_push_clip_rect(canvas, st.view);
+ *     if (lnv_scroll_area_push_view(self->ui, self->node, canvas) != LNV_OK) return;
  *     for (i = 0u; i < st.rows_in_view; ++i) draw_row(self, canvas, st.first_row + i, lnv_scroll_row_rect(&st, st.first_row + i));
  *     lnv_canvas_pop(canvas);
  *
@@ -196,6 +196,16 @@ LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const Lnv
  * @stability experimental
  */
 LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);
+
+/**
+ * For the `draw` of a class that is based on ScrollArea: clip to LnvScrollState.view, with the fade that `edgeFade` asks for.
+ * Draw the content, then call lnv_canvas_pop.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD; nothing is pushed then.
+ * @ownership Borrows its arguments.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCanvas *canvas);
 
 /**
  * Scroll to a position, limited to what there is: INFINITY is the end. A NaN leaves that axis alone. Raises onScroll if something

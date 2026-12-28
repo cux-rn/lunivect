@@ -1635,7 +1635,7 @@ static LnvMeasureResult lnv_scroll_measure_(const LnvWidgetSelf *self, LnvConstr
     return out;
 }
 
-static LnvThickness lnv_scroll_border_(const LnvUi *ui, const LnvUiNode_ *n)
+LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_THICKNESS);
     LnvThickness out = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
@@ -1671,7 +1671,7 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     sv->inner = r;
     sv->overlay = lnv_uisb_overlay_(ui, n, true);
     if (sv->overlay) {
-        LnvThickness border = lnv_scroll_border_(ui, n);
+        LnvThickness border = lnv_uilay_border_(ui, n);
         sv->inner = lnv_rect(border.left, border.top, fmaxf(0.0f, n->layout.bounds.w - border.left - border.right),
                              fmaxf(0.0f, n->layout.bounds.h - border.top - border.bottom));
     }
@@ -1950,7 +1950,7 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
 static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, lnv_scroll_child_area_, NULL, NULL,
-                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {

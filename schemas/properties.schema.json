@@ -59,6 +59,7 @@
     "dropActions",
     "dropPlaces",
     "dropTypes",
+    "edgeFade",
     "editable",
     "enabled",
     "estimatedItemExtent",
@@ -999,6 +1000,20 @@
       "bindable": true,
       "animatable": false,
       "affects": []
+    },
+    "edgeFade": {
+      "id": 183,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ],
+      "min": 0.0
     },
     "editable": {
       "id": 127,

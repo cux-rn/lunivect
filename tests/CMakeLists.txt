@@ -1130,6 +1130,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
         ui/test_ui_effects.c
+        ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
         ui/test_ui_reorder_tabs.c
@@ -1223,7 +1224,7 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.a11y PROPERTIES TIMEOUT 120 LABELS "unit")
     # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
     add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.widgets.basic. ui.widgets.controls.
-             ui.widgets.extended.)
+             ui.widgets.extended. ui.edge_fade.)
     set_tests_properties(ui.derived PROPERTIES TIMEOUT 300 LABELS "unit" ENVIRONMENT "LNV_TEST_DERIVED=1")
     add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)
     set_tests_properties(ui.invariants PROPERTIES TIMEOUT 120 LABELS "unit")
@@ -1242,6 +1243,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.effects COMMAND lnv_ui_tests ui.effects.)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
+    set_tests_properties(ui.edge_fade PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
     add_test(NAME ui.reorder COMMAND lnv_ui_tests ui.reorder.)
     add_test(NAME ui.tabs COMMAND lnv_ui_tests ui.tabs.)

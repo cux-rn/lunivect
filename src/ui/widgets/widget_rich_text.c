@@ -1111,7 +1111,7 @@ static LnvSystemCursor lnv_wrt_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
 }
 
 static const LnvUiClassHooks_ lnv_hooks_rich_text_ = {false, NULL, NULL, lnv_wrt_cursor_, NULL, NULL, NULL, NULL, NULL,
-                                                      NULL, NULL, NULL, NULL, NULL};
+                                                      NULL, NULL, NULL, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui)
 {
