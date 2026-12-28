@@ -3665,6 +3665,198 @@ static uint32_t rb_rng_(uint32_t *s)
     return x;
 }
 
+/* What a converter makes for the model is not for a property: it can be a string that the UI could not keep. */
+typedef struct RawStrModel_ {
+    LnvModel base;
+    char text[8];
+    size_t len;
+    uint32_t sets;
+} RawStrModel_;
+
+static LnvResult rs_get_(LnvModel *model, const char *path, LnvValue *out_value)
+{
+    (void)model;
+    (void)path;
+    *out_value = lnv_value_string("a", 1u);
+    return LNV_OK;
+}
+
+static LnvResult rs_set_(LnvModel *model, const char *path, const LnvValue *value)
+{
+    RawStrModel_ *m = (RawStrModel_ *)model;
+    (void)path;
+    if (value->type != LNV_VALUE_STRING || value->u.str.len > sizeof(m->text)) return LNV_ERR_INVALID_ARGUMENT;
+    memcpy(m->text, value->u.str.ptr, value->u.str.len);
+    m->len = value->u.str.len;
+    m->sets++;
+    return LNV_OK;
+}
+
+static LnvResult rs_sub_(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    (void)model;
+    (void)path;
+    (void)fn;
+    (void)user;
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void rs_unsub_(LnvModel *model, uint64_t token)
+{
+    (void)model;
+    (void)token;
+}
+
+static const LnvModelVtbl rs_vtbl_ = {(uint32_t)sizeof(LnvModelVtbl), rs_get_, rs_set_, rs_sub_, rs_unsub_};
+
+static LnvResult rs_convert_(void *user, const LnvValue *in, LnvValue *out, bool to_model)
+{
+    static const unsigned char latin1[3] = {0x63u, 0x61u, 0xE9u};
+    (void)user;
+    *out = *in;
+    if (to_model) {
+        out->u.str.ptr = (const char *)latin1;
+        out->u.str.len = sizeof(latin1);
+    }
+    return LNV_OK;
+}
+
+static void test_binding_write_back_of_what_no_property_holds(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode box = {0u};
+    RawStrModel_ m;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &rs_vtbl_;
+    bd.model = &m.base;
+    bd.path = "p";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.convert = rs_convert_;
+    LNV_CHECK_OK(lnv_node_bind(ui, box, LNV_PROP_TEXT, &bd, NULL));
+    p5_step(ui, 100.0f, 100.0f, 16000000LL);
+    LNV_CHECK_OK(lnv_node_set_string(ui, box, LNV_PROP_TEXT, "b"));
+    LNV_CHECK_EQ_U64(m.sets, 1u);
+    LNV_CHECK(m.len == 3u && (unsigned char)m.text[2] == 0xE9u);
+    p5_step(ui, 100.0f, 100.0f, 32000000LL);
+    LNV_CHECK_EQ_U64(m.sets, 1u);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+static uint32_t rg_left_ = 0u; /* the allocation that fails; 0: none */
+
+static void *rg_alloc_(void *user, size_t size, size_t align)
+{
+    const LnvAllocator *d = (const LnvAllocator *)user;
+    return rg_left_ != 0u && --rg_left_ == 0u ? NULL : d->alloc(d->user, size, align);
+}
+
+static void *rg_realloc_(void *user, void *p, size_t o, size_t n, size_t align)
+{
+    const LnvAllocator *d = (const LnvAllocator *)user;
+    return n > o && rg_left_ != 0u && --rg_left_ == 0u ? NULL : d->realloc(d->user, p, o, n, align);
+}
+
+/* Whichever allocation fails while a binding is replaced: the one from before goes on, and nothing has changed. */
+static LnvResult rg_get_(LnvModel *model, const char *path, LnvValue *out_value)
+{
+    static const LnvGradientStop two[2] = {{0.0f, {255u, 0u, 0u, 255u}}, {1.0f, {0u, 0u, 255u, 255u}}};
+    RandBindModel_ *m = (RandBindModel_ *)model;
+    (void)path;
+    *out_value = lnv_value_brush(lnv_paint_solid(lnv_color8((uint8_t)m->vals[0], 0u, 0u, 255u)));
+    if (m->vals[1] != 0) {
+        out_value->u.brush.kind = LNV_PAINT_LINEAR_GRADIENT;
+        out_value->u.brush.p1 = lnv_vec2(1.0f, 0.0f);
+        out_value->u.brush.stops = two;
+        out_value->u.brush.stop_count = 2u;
+    }
+    return LNV_OK;
+}
+
+static LnvResult rg_set_(LnvModel *model, const char *path, const LnvValue *value)
+{
+    (void)path;
+    (void)value;
+    ((RandBindModel_ *)model)->set_calls[0]++;
+    return LNV_OK;
+}
+
+static const LnvModelVtbl rg_vtbl_ = {(uint32_t)sizeof(LnvModelVtbl), rg_get_, rg_set_, rb_sub_, rb_unsub_};
+
+static void test_binding_rebind_out_of_memory(void)
+{
+    uint32_t mode, at;
+    for (mode = 0u; mode < 2u; ++mode) {
+        bool done = false;
+        for (at = 1u; at < 60u && !done; ++at) {
+            LnvAllocator a;
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvContext *ctx = NULL;
+            LnvUi *ui = NULL;
+            LnvNode box = {0u};
+            RandBindModel_ was, now;
+            LnvBindingDesc bd = lnv_binding_desc_default();
+            LnvValue v;
+            LnvResult r;
+
+            memset(&a, 0, sizeof(a));
+            a.size = (uint32_t)sizeof(a);
+            a.alloc = rg_alloc_;
+            a.realloc = rg_realloc_;
+            a.free = dz_oom_free_;
+            a.user = (void *)(uintptr_t)lnv_default_allocator();
+            cd.allocator = &a;
+            LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &box) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+            memset(&was, 0, sizeof(was));
+            memset(&now, 0, sizeof(now));
+            was.base.vtbl = now.base.vtbl = &rg_vtbl_;
+            was.vals[0] = 10;
+            now.vals[1] = 1;
+            bd.model = &was.base;
+            bd.path = "p0";
+            bd.mode = LNV_BINDING_TWO_WAY;
+            LNV_CHECK_OK(lnv_node_bind(ui, box, LNV_PROP_BACKGROUND, &bd, NULL));
+            p5_step(ui, 100.0f, 100.0f, 16000000LL);
+            bd.model = &now.base;
+            bd.mode = mode == 0u ? LNV_BINDING_TWO_WAY : LNV_BINDING_ONE_TIME;
+            rg_left_ = at;
+            r = lnv_node_bind(ui, box, LNV_PROP_BACKGROUND, &bd, NULL);
+            rg_left_ = 0u;
+            LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_OK(lnv_node_get(ui, box, LNV_PROP_BACKGROUND, &v));
+            if (r == LNV_OK) {
+                done = true;
+                LNV_CHECK_EQ_U64(v.u.brush.stop_count, 2u);
+            } else {
+                LNV_CHECK(v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.r == 10u);
+                was.vals[0] = 20;
+                rb_notify_(&was, 0, "p0");
+                p5_step(ui, 100.0f, 100.0f, 32000000LL);
+                LNV_CHECK_OK(lnv_node_get(ui, box, LNV_PROP_BACKGROUND, &v));
+                LNV_CHECK(v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.r == 20u);
+            }
+            LNV_CHECK_EQ_U64(was.set_calls[0], 0u);
+            lnv_ui_destroy(ui);
+            lnv_context_destroy(ctx);
+        }
+        LNV_CHECK(done && at > 3u);
+    }
+}
+
 static void test_binding_random_diff_two_way_rules(void)
 {
     static const char *const k_paths[4] = {"p0", "p1", "p2", "p3"};
@@ -3860,6 +4052,8 @@ LNV_TEST_SUITE(ui_binding) = {
      test_binding_pending_model_value_not_overwritten_during_flush},
     {"ui.binding.model_reject_or_modify_restores_widget", test_binding_model_reject_or_modify_restores_widget},
     {"ui.binding.write_back_oom_retries_on_update", test_binding_write_back_oom_retries_on_update},
+    {"ui.binding.write_back_of_what_no_property_holds", test_binding_write_back_of_what_no_property_holds},
+    {"ui.binding.rebind_out_of_memory", test_binding_rebind_out_of_memory},
     {"ui.binding.random_diff_two_way_rules", test_binding_random_diff_two_way_rules},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);

@@ -1205,15 +1205,16 @@ static LnvResult lnv_uibind_push_entry_(LnvUi *ui, LnvSubscription bh, const Lnv
     }
 
     memset(&saved_sv, 0, sizeof(saved_sv));
-    if (lnv_uival_copy_in_(ui, out_v, &saved_sv) == LNV_OK) {
+    sr = lnv_uival_copy_in_(ui, out_v, &saved_sv);
+    if (sr == LNV_OK) {
         has_saved = true;
         lnv_uival_materialize_(ui, &saved_sv, &written_v);
         out_v = &written_v;
-    } else {
+    } else if (sr == LNV_ERR_OUT_OF_MEMORY) {
         /* RFC-0011 §9 Rule 3 (KI-2165): OOM while preparing the value to write retries on next update. */
         if (!be->dirty) lnv_uibind_set_retry_(ui, be, true);
         return LNV_ERR_OUT_OF_MEMORY;
-    }
+    } /* else the converter has made something that no property can hold: the model gets it as it is */
 
     lnv_uibind_set_retry_(ui, be, false);
     be->dirty = false;
@@ -1390,23 +1391,32 @@ restore:
     return r;
 }
 
-static LnvResult lnv_uibind_apply_stored_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvUiStoredVal_ *sv)
+/* The binding that the property has had until now is still there, for the case that this fails. It hears nothing of the value. */
+static LnvResult lnv_uibind_apply_stored_(LnvUi *ui, LnvNode node, LnvPropId prop_id, LnvUiStoredVal_ *sv, bool *out_cancelled)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
-    LnvNode saved_node;
-    LnvPropId saved_prop;
+    LnvNode saved_node = ui->binding_apply_node, saved_init_node = ui->bind_init_node;
+    LnvPropId saved_prop = ui->binding_apply_prop, saved_init_prop = ui->bind_init_prop;
+    const bool saved_cancelled = ui->bind_init_cancelled;
     LnvValue mat;
     LnvResult r;
-    if (n == NULL || pe == NULL) return LNV_OK;
+    if (n == NULL || pe == NULL) {
+        lnv_uival_free_(ui, sv);
+        return LNV_OK;
+    }
     lnv_uival_materialize_(ui, sv, &mat);
-    saved_node = ui->binding_apply_node;
-    saved_prop = ui->binding_apply_prop;
-    ui->binding_apply_node = node;
-    ui->binding_apply_prop = prop_id;
+    ui->binding_apply_node = ui->bind_init_node = node;
+    ui->binding_apply_prop = ui->bind_init_prop = prop_id;
+    ui->bind_init_cancelled = false;
     r = lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_BINDING, &mat, true);
+    *out_cancelled = ui->bind_init_cancelled;
     ui->binding_apply_node = saved_node;
     ui->binding_apply_prop = saved_prop;
+    ui->bind_init_node = saved_init_node;
+    ui->bind_init_prop = saved_init_prop;
+    ui->bind_init_cancelled = saved_cancelled;
+    lnv_uival_free_(ui, sv);
     return r;
 }
 
@@ -1453,13 +1463,10 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
             lnv_ui_flush_deferred_destroys_(ui);
             return r;
         }
+        if (has_val) r = lnv_uibind_apply_stored_(ui, node, prop, &init_val, &cancelled);
         n = lnv_ui_get_node_(ui, node);
-        if (n != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
+        if (r == LNV_OK && n != NULL && (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
             lnv_uibind_on_prop_cleared_(ui, node, prop);
-        }
-        if (has_val) {
-            r = lnv_uibind_apply_stored_(ui, node, prop, &init_val);
-            lnv_uival_free_(ui, &init_val);
         }
         lnv_ui_flush_deferred_destroys_(ui);
         return r;
@@ -1518,13 +1525,20 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
             lnv_ui_flush_deferred_destroys_(ui);
             return r;
         }
-        /* Detach the old binding BEFORE writing the new value so it never echoes into the old model. */
+        if (has_val) {
+            r = lnv_uibind_apply_stored_(ui, node, prop, &init_val, &cancelled);
+            n = lnv_ui_get_node_(ui, node);
+            if (r != LNV_OK || cancelled || n == NULL) {
+                lnv_uibind_release_raw_(ui, raw);
+                lnv_ui_flush_deferred_destroys_(ui);
+                return r;
+            }
+        }
         if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
             lnv_uibind_on_prop_cleared_(ui, node, prop);
             n = lnv_ui_get_node_(ui, node);
             be = lnv_uibind_get_(ui, bh);
             if (n == NULL || be == NULL) {
-                if (has_val) lnv_uival_free_(ui, &init_val);
                 lnv_uibind_release_raw_(ui, raw);
                 lnv_ui_flush_deferred_destroys_(ui);
                 return n == NULL ? LNV_ERR_STALE_HANDLE : LNV_OK;
@@ -1533,16 +1547,6 @@ LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindin
         be->next_node_bind = n->first_bind;
         n->first_bind = bh;
         n->flags |= (uint16_t)LNV_UI_NODE_FLAG_HAS_BINDING;
-
-        if (has_val) {
-            r = lnv_uibind_apply_stored_(ui, node, prop, &init_val);
-            lnv_uival_free_(ui, &init_val);
-            if (r != LNV_OK) {
-                lnv_uibind_release_raw_(ui, raw);
-                lnv_ui_flush_deferred_destroys_(ui);
-                return r;
-            }
-        }
         if (out_sub != NULL) *out_sub = bh;
     }
     lnv_ui_flush_deferred_destroys_(ui);
