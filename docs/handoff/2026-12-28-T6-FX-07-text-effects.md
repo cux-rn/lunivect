@@ -2,7 +2,7 @@
 
 - 日期：2026-12-28
 - 分支：`claude/rv-batch18`（Neon 写的 `neon/T6-FX-18-rows-text-inspect`，加上 Claude 审查后的修改）
-- 状态：`implemented (untested on macOS, Android, iOS)`
+- 状态：`implemented (untested on Android, iOS)`
 
 ## 1. 做了什么
 
@@ -39,4 +39,14 @@
 
 ## 4. 检查
 
-@@CHECKS@@
+在 `58601e360`（审查意见改完）上跑的：
+
+| 平台 | 结果 |
+|---|---|
+| Windows Release | 界面 1617、绘制 D3D11 / D3D12 / Vulkan 各 132、参考图各 120、文字 60、基础 277、动画 21、快照 10、布局 207、Gallery 10，全部通过 |
+| Windows ASan | 界面 1617、文字 60、绘制里文字的部分、D3D11 参考图 120，全部通过 |
+| Linux GCC Release、Clang ASan+UBSan | 界面 1504（另有派生类 327）、文字 61、日期和排序 25、绘制和参考图（Vulkan、GLES3），全部通过；全部目标能编译 |
+| 模糊测试 | `text_layout` 240 秒，没有发现 |
+| macOS Debug、Release | 除了还没有 Metal 参考图的 `ui_text_effects_dark_125` 和 `render2d.metal.text_ex_paints_and_lines`，全部通过 |
+
+macOS 上那一处是真的：有一个字被移到一千万 DIP 以外时，渐变铺的矩形也跟着那么宽，苹果的显卡在这么宽的矩形里分不清相邻的像素，别的字颜色差一点。现在只铺画布上看得见的部分（`r2d_tex_shown`）。改完以后三个后端的文字用例和参考图重跑过；macOS 重跑的结果见 PR。Metal 参考图里跑马灯那一行比别的后端高一个像素：基线正好落在两个像素中间，ARM 上往另一边取整。

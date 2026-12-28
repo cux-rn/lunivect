@@ -469,6 +469,28 @@ static LnvColor8 r2d_tex_mean(const LnvPaint *paint)
     return lnv_color8((uint8_t)(r / n), (uint8_t)(g / n), (uint8_t)(b / n), 255u);
 }
 
+/* The part of `area` that the canvas shows, and a little more. One letter that is a million DIP away would make the area so large that
+ * the places of a gradient could not be told from each other in it. */
+static LnvRect r2d_tex_shown(const LnvCanvas *c, LnvRect area)
+{
+    LnvMat3 back;
+    float box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+    uint32_t i;
+    if (!lnv_mat3_invert(lnv_r2d_canvas_phys_transform_(c), &back)) return area;
+    for (i = 0u; i < 4u; ++i) {
+        const LnvVec2 q = lnv_mat3_transform_point(back, lnv_vec2(
+            (float)c->scissor[0] + ((i & 1u) != 0u ? (float)c->scissor[2] + 2.0f : -2.0f),
+            (float)c->scissor[1] + ((i & 2u) != 0u ? (float)c->scissor[3] + 2.0f : -2.0f)));
+        box[0] = fminf(box[0], q.x);
+        box[1] = fminf(box[1], q.y);
+        box[2] = fmaxf(box[2], q.x);
+        box[3] = fmaxf(box[3], q.y);
+    }
+    box[0] = fmaxf(box[0], area.x);
+    box[1] = fmaxf(box[1], area.y);
+    return lnv_rect(box[0], box[1], fminf(box[2], area.x + area.w) - box[0], fminf(box[3], area.y + area.h) - box[1]);
+}
+
 /* Between these two, draw letters that say where `paint` is to be seen, in any colour. Only what every program has: the paint is laid
  * down everywhere, the letters are cut out of a full layer above it, and what is left of that is taken away from the paint. False:
  * there is nothing to draw. `paint` NULL: the application paints. */
@@ -489,7 +511,7 @@ static bool r2d_tex_begin_paint(const R2dTex_ *t, const LnvPaint *paint, float m
     }
     lnv_canvas_push_transform(c, &m);
     if (paint != NULL) {
-        lnv_canvas_fill_rect(c, area, paint);
+        lnv_canvas_fill_rect(c, r2d_tex_shown(c, area), paint);
     } else {
         lnv_canvas_push_guard(c, "LnvTextPaintFn");
         t->d->paint(t->d->user, c, area);

@@ -570,7 +570,7 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
                 if (abs((int)p[1] - (int)q[1]) > most) most = abs((int)p[1] - (int)q[1]);
             }
         }
-        LNV_CHECK(most <= 1);
+        if (most > 1) lnv_test_failf(__FILE__, __LINE__, "a letter that is far away changes the colour of the others by %d", most);
         free(ref);
 
         /* The blend mode around it is that of the text as a whole. */
