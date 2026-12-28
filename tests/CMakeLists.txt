@@ -516,6 +516,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_random.c
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
+        render2d/test_render2d_particles.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -555,6 +556,8 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     lnv_apply_defaults(lnv_render2d_tests)
     add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
     set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles.)
+    set_tests_properties(render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(suite ${_lnv_r2d_suites})
         lnv_add_render2d_tests(lnv_render2d_tests render2d ${suite} "unit")
     endforeach()
@@ -1585,7 +1588,8 @@ if(LNV_BUILD_SHARED)
         endif()
     endif()
     if(LNV_ENABLE_RENDER2D)
-        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_particles.h")
     endif()
     if(LNV_ENABLE_PLATFORM)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h"

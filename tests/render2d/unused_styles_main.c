@@ -8,6 +8,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "lunivect/render2d_particles.h"
 #if defined(LNV_TEST_WITH_TEXT)
 #include "lunivect/render2d_text.h"
 #endif
@@ -73,6 +74,13 @@ int main(int argc, char **argv)
         lnv_canvas_draw_border(c, &border);
         lnv_canvas_pop(c);
         lnv_canvas_pop(c);
+        {
+            LnvParticles *pt = NULL;
+            LnvParticleStyle ps = lnv_particle_style_default();
+            r += (int)lnv_particles_create(NULL, 8u, 1u, &ps, &pt);
+            lnv_particles_draw(pt, c, lnv_vec2(0.0f, 0.0f));
+            lnv_particles_destroy(pt);
+        }
     }
 #endif
     r += (int)lnv_render2d_end(r2d, c, NULL);

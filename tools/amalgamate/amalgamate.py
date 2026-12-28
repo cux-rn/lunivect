@@ -51,7 +51,7 @@ PUBLIC = {
     "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h", "include/lunivect/media_controls.h", "include/lunivect/fs_watch.h",
                  "include/lunivect/folders.h", "include/lunivect/collate.h", "include/lunivect/hotkeys.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
-    "render2d": ["include/lunivect/render2d.h"],
+    "render2d": ["include/lunivect/render2d.h", "include/lunivect/render2d_particles.h"],
     "text": ["include/lunivect/text.h"],
     "animation": ["include/lunivect/animation.h"],
     "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h", "include/lunivect/ui_workbench.h",
