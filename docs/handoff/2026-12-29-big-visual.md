@@ -110,3 +110,13 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - 用了 sRGB 放不下的颜色的 `.lnvlb` 是版本 2，别的仍是版本 1、逐字节不变（`specs/lnvlb-format.md`）。
 - 参考图 `ui_wide_accent` 画了 D3D11、D3D12、软件 Vulkan；**Metal、GLES3 的要架构师画**。
 - PropertyGrid、`ColorPicker` 仍然只编辑 sRGB。
+
+## 10. 指南、画廊、体积（RFC-0055 收尾）
+
+- 指南 §3.20“颜色：广色域和 HDR”，从“我只想让照片颜色对”到自己画高光；每个例子都单独按 C17 和 C++17 编过。
+- 画廊的“颜色”一页（参考图 `gallery_color_100`，D3D11 和 Vulkan）；画廊的窗口现在用 `lnv_window_color_auto()`。
+- 体积、速度的实际数在 RFC §13。三项超过目标：开窗口颜色的程序 24 KB、图片颜色 19.5 到 22 KB、视频着色器每种格式 4 到 8 KB，都压过一次，原因写在表里。
+- 压的时候改了结构：视频的录制、管线、着色器搬到 `src/render2d/yuv.c`，用到才链接，第一次画才建；输出的两个着色器变体合成一个。
+- 要架构师画的参考图：GLES3、GL33、Metal 的 `r2d_wide_100`、`ui_wide_accent`，Metal 的 `gallery_color_100`。
+- 要架构师跑的用例：`gpu.{d3d11,d3d12,vulkan}.swapchain_color_space`（隐藏窗口）、`conformance.app.color`（小窗口）。
+- `examples/color-demo`、`apps/gallery` 没有启动过；真的广色域屏、HDR 屏上未测试。Metal、GLES3、GL33、macOS、Android、iOS 上未测试。

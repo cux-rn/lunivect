@@ -1314,9 +1314,9 @@ iPhone 和很多相机的照片是 Display P3 或者 Adobe RGB 的，文件里�
 ```c
 #include "lunivect/image.h"
 
-/* `file`：整个文件的内容。用完 lnv_image_free。 */
 static LnvResult load_photo(LnvContext *ctx, const void *file, size_t size, LnvImage *out)
 {
+    /* `file`：整个文件的内容。用完 lnv_image_free。 */
     LnvImageDecodeDesc d = lnv_image_decode_desc_default();
     d.color = lnv_image_color_srgb();
     return lnv_image_decode(ctx, file, size, &d, out);
@@ -1350,9 +1350,9 @@ static LnvResult open_window(LnvApp *app, LnvWindow **out)
 #include "lunivect/image.h"
 #include "lunivect/render2d.h"
 
-/* 给 Image 控件或者 lnv_canvas_draw_image。用完 lnv_render2d_image_destroy。 */
 static LnvResult make_photo(LnvContext *ctx, LnvRender2D *r2d, const void *file, size_t size, LnvRender2DImage *out)
 {
+    /* 给 Image 控件或者 lnv_canvas_draw_image。用完 lnv_render2d_image_destroy。 */
     LnvImageDecodeDesc d = lnv_image_decode_desc_default();
     LnvRender2DImageDesc id;
     LnvWideImage im = lnv_wide_image_init();
@@ -1384,9 +1384,9 @@ static LnvResult make_photo(LnvContext *ctx, LnvRender2D *r2d, const void *file,
 #include "lunivect/core/color_ops.h"
 #include "lunivect/ui.h"
 
-/* 在浅色主题上换一个橙色的强调色。用完 lnv_theme_release。 */
 static LnvResult orange_theme(LnvContext *ctx, LnvTheme *light, LnvTheme **out)
 {
+    /* 在浅色主题上换一个橙色的强调色。用完 lnv_theme_release。 */
     LnvThemeToken accent;
     LnvThemeDesc td;
     accent.name = "color.accent";
@@ -1424,8 +1424,7 @@ static LnvResult orange_theme(LnvContext *ctx, LnvTheme *light, LnvTheme **out)
 #include "lunivect/core/color_ops.h"
 #include "lunivect/render2d.h"
 
-/* 一个亮点：中间是白的 4 倍亮，往外变成透明的橙色。 */
-static void draw_spark(LnvCanvas *canvas, LnvVec2 at, float radius)
+static void draw_spark(LnvCanvas *canvas, LnvVec2 at, float radius) /* 中间是白的 4 倍亮，往外变成透明的橙色 */
 {
     LnvColor white = lnv_color8_to_linear(lnv_color8(255u, 255u, 255u, 255u));
     LnvWideStop stops[2];
