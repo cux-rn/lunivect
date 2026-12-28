@@ -224,8 +224,10 @@ LNV_INLINE LnvPaint lnv_paint_wide_stops(LnvPaint gradient, const LnvWideStop *s
 
 /* 图片 */
 #define LNV_RENDER2D_IMAGE_RGBA16F 2u      /* four half floats, EXTENDED_SRGB, straight alpha; always a texture of its own */
-/* 接在 LnvRender2DImageDesc 末尾 */
-    float max_light;               /* RGBA16F: brightest pixel, in times white, linear; 0 or 1 = none is brighter than white */
+/** lnv_render2d_image_create for a RGBA16F picture that is brighter than white in places: `max_light` is its brightest pixel, in times
+ *  white, linear, more than 1. lnv_canvas_draw_image maps it to the headroom of the target. */
+LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light,
+                                                LnvRender2DImage *out_image);
 
 /* 输出的一遍。App 自己会做；嵌入画布、自己管交换链的程序用它 */
 typedef struct LnvRender2DOutputDesc {
@@ -304,7 +306,7 @@ typedef struct LnvWideImage {
     uint32_t width, height, stride;   /* stride = width * 4 or width * 8 */
     LnvImageAlpha alpha;
     LnvImagePixels format;            /* RGBA16F only if the file has colours that need it, or 16 bits per channel */
-    float max_light;                  /* for LnvRender2DImageDesc::max_light */
+    float max_light;                  /* more than 1: make the image with lnv_render2d_image_create_hdr */
     uint8_t *pixels;
     size_t pixels_size;
     const LnvAllocator *allocator;
@@ -432,7 +434,7 @@ PNG 里同时有几种时，按标准的优先级：`cICP`、`iCCP`、`sRGB`、`
 - `lnv_image_color_wide()`：文件的空间不超出 sRGB、又是 8 位时，结果和 `srgb` 一样是 RGBA8；否则是半精度浮点。16 位 PNG 从 Wuffs 取 16 位的行，不再丢低字节。
 - 透明度不变；先转颜色再预乘。图片提供者先按原来的编码值缩小、再转颜色，所以花的时间只和显示的大小有关。
 - **HDR 图片**（PQ、HLG 的 PNG）：线性值除以 203 尼特，白就是普通窗口的白（出处 8）。`srgb` 时按 §9 映射到余量 1；`wide` 时原样留着，`max_light = max_nits / 203`，画的时候再映射。
-- 画 `max_light` 大于目标余量的图片时，`lnv_canvas_draw_image` 走视频的管线（它本来就能画单张 RGBA），在那里做同一个色调映射。九宫格、图案、网格、粒子里的 HDR 图片不映射，只截，指南写明。
+- 画比目标余量更亮的图片时，`lnv_canvas_draw_image` 走视频的管线（它本来就能画单张 RGBA），在那里做同一个色调映射。这条路由 `lnv_render2d_image_create_hdr` 填在图片的表里，没有叫它的程序不链接视频的着色器。九宫格、图案、网格、粒子里的 HDR 图片不映射，只截，指南写明。
 
 ## 9. HDR 视频
 
@@ -545,6 +547,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 - **只收 `LnvColor8` 的参数不扩**：图片的 `tint`、阴影和滤镜的颜色、网格、富文本里每段字的颜色。要宽颜色的阴影，画一个 `lnv_paint_wide` 的形状再加模糊。
 - **3D 的结果不超过白**：材质和灯光的亮度怎么对应屏幕余量要另外设计。
 - **导出图片**时写 ICC 或 `cICP`：现在没有图片编码器的公共接口。
+- **同一个窗口里切换成线性光混合**：要线性混合的内容，先画到现有的线性目标（`_SRGB` 或 `RGBA16_FLOAT`）再当纹理画上来，和现在一样。
 - `LnvColor8` 不变，也不加“16 位颜色”。
 
 ## 15. 测试

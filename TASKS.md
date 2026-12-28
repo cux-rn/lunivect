@@ -296,7 +296,7 @@
 | T6-S3D-01 | Scene3D 与 `Lunivect::Ext::ModelImport`（`cgltf`/OBJ + `fuzz_gltf`/`fuzz_obj`） | T6-DEP-01, T6-R3D-02 | done (CI)（PR #285、#286、#287、#288；`s3d_hierarchy_blend.png` Metal 参考图已随 #288 替换为 macOS CI 真实输出；GLES 3.0 / GL 3.3 Golden 随 PR #353 接入） |
 | T6-VAL-01 | `Viewport3D`、`apps/model-viewer` 与 3D 性能基准（`B-R3D-MODEL`、`B-R3D-VOXEL`） | T6-S3D-01, T5-UI-07 | not started |
 | T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | done (CI)（`RFC-0029` Accepted，PR #378、#382、#392） |
-| T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | not started |
+| T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | `docs/rfc/0055-color-management.md`（Accepted，2026-12-29，分支 `claude/big-visual`，还没有 PR） |
 | T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
 | T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | done (CI)（Neon，PR #386，2026-12-22） |
 | T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | done (CI)（Neon，PR #392、#397，2026-12-22；扫描后的修正在待审分支） |
@@ -368,7 +368,7 @@
 | T6-PAR-08 | `Ext::Charts` 2D 图表（折线/柱状/面积/散点/实时滚动曲线；3D 图表 1.x） | T6-R3D-01 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Charts` 默认关 · 需要 RFC） |
 | T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放、离线编译与 `fuzz_lottie`（`RFC-0029` §9.4） | T6-PAR-02, T6-PAR-03 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Lottie` 默认关 · 精确 API 随 `T6-FX-12` 文档 PR 定稿） |
 | T6-PAR-10 | 通用动画状态机（Qt State Machine / QML States，`RFC-0029` OQ-5 #70） | T6-PAR-05 | not started（1.0 · `Animation`/`UI` · 排在 §8 过渡之后，精确 API 届时另定稿） |
-| T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（XML 不用 `libxml2`，自研或 Expat） | T6-PAR-01 | not started（1.0 · 可选 `Ext::Svg` 默认关 · 需要独立 RFC + XML 解析 ADR） |
+| T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（XML 不用 `libxml2`，自研或 Expat） | T6-PAR-01 | not started（1.0 · 可选 `Ext::Svg` 默认关 · 设计：`docs/rfc/0056-svg-import.md`、`docs/adr/0023-xml-for-svg.md`，2026-12-29） |
 | T7-PAR-01 | `Ext::Net` HTTP(S)/WebSocket 客户端、TCP/UDP 与代理（走系统协议栈/动态 libcurl，不内置 TLS） | — | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Net` 默认关 · 需要 RFC + ADR） |
 | T7-PAR-02 | `Ext::Capture` 摄像头/麦克风采集与屏幕录制（WGC/ScreenCaptureKit/PipeWire portal；HDR FP16 scRGB + BT.2390，Wayland 遮罩依赖 `wlr-layer-shell`） | T7-AND-01, T7-IOS-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Capture` 默认关 · 需要 RFC） |
 | T7-PAR-03 | 移动端传感器（加速度计、陀螺仪，供视差与全息效果） | T7-AND-01, T7-IOS-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 需要 RFC） |
@@ -382,7 +382,7 @@
 | T5-REF-03 | （8/8）加载动态库的小接口（原 `T5-REF-04` 里通用的部分）、辅助进程与 IPC（启动工作进程、管道 + 共享内存、崩溃检测；各系统沙箱 AppContainer/seccomp/sandbox-exec 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 `Core`/`Platform` · 需要 RFC） |
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
 | T5-REF-05 | （6/8）文档级 CoW 增量状态树与 WAL 自动崩溃恢复（归领域/应用层） | — | not started（不进 1.0 · 应用层按需） |
-| T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | not started（1.0 · 核心 · 需要 `T6-RFC-04`） |
+| T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | not started（1.0 · 核心 · 设计：`docs/rfc/0055-color-management.md`，分六批，见它的 §12） |
 | T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | not started（1.0 · `Render2D`/`Render3D` 内部实现） |
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |

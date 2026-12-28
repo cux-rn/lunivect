@@ -51,3 +51,10 @@
 - **没有跑过的**：`conformance.app.material`（隐藏的真窗口）；`backend_sdl3.c` 里换边框样式（`lnv_sdl_win32_give_frame_`）和系统切换深浅后改回来的两段，只编译过；拖动大小时的闪烁没有量。
 - **没有人看过样子**。`examples/material-demo` 的界面离屏画出来检查过（用透明的底代替材质），程序本身没有启动过。要看的东西写在每个窗口里。
 - 两个新文件 2.4 KB，超过 RFC 的 1.5 KB。
+
+## 4. 两份设计：色彩管理、SVG 导入（只有文档，没有代码）
+
+- `docs/rfc/0055-color-management.md`（`T6-RFC-04`）：工作空间是 sRGB 编码、允许小于 0 和大于 1 的浮点，所以只含普通颜色的界面在宽窗口里和现在一样；窗口上一个开关 `LnvWindowDesc.color`；默认的窗口不变。分六批做，见 §12；HDR 视频的色调映射（第 4 批）不依赖别的批，普通窗口里就看得出差别。
+- `docs/rfc/0056-svg-import.md`（`T6-PAR-11`）和 `docs/adr/0023-xml-for-svg.md`：`.svg` 编成一段只读的绘制数据，离线工具 `svgc` 编进程序时不带解析器；XML 自己写最小子集，Expat 量出来 142–165 KB。
+- 写之前核对过的官方文档列在两份 RFC 的“出处”。没有核对成的：`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` 没有网页，以 SDK 头文件为准；除 Windows 以外的平台都没有真机。
+- 写的时候查出的一处现状：画布填充和自己相交的路径时画得不对（切耳朵的退路，`src/render2d/path.c:1006`），描边在不等比缩放下粗细按平均算。SVG 的解析负责绕开，见 RFC-0056 §3.3 第 6、8 条。
