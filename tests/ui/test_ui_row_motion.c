@@ -2611,7 +2611,8 @@ static void test_row_motion_tree_comes_in(void)
     rmot_rig_step_(1000);
     for (k = 0u; k < 9u; ++k) rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 301u + k);
     rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_INSERT, LNV_TREE_ROOT_ID, 1u, 9u);
-    rmot_rig_step_(1000);
+    rmot_rig_step_(16); /* they begin to come in */
+    rmot_rig_step_(2000);
     for (ch = lnv_node_first_child(g_rig_.ui, tv); ch.id != 0u; ch = lnv_node_next_sibling(g_rig_.ui, ch)) {
         const LnvValue to_left = lnv_value_flags(RMOT_FADE | RMOT_LEFT);
         LNV_CHECK_OK(lnv_node_set(g_rig_.ui, ch, LNV_PROP_EXIT_MOTION, &to_left));
