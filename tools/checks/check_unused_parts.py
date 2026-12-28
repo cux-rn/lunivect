@@ -43,6 +43,7 @@ RENDER2D_PARTS = {
     "particle homes from path": r"\b_?lnv_particle_homes_from_path\b",
     "particle homes from pixels": r"\b_?lnv_particle_homes_from_pixels\b",
     "particle homes from text": r"\b_?lnv_particle_homes_from_text\b",
+    "ready-made effects": r"\b_?lnv_(?:effect_[a-z_]+|filter_effect_fx_[a-z_]+)\b",
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
     "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",

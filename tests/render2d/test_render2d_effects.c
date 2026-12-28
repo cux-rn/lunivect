@@ -1228,6 +1228,63 @@ static void run_custom_many(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+/* Without memory in every place, and after the device was lost: the next picture is right again. */
+static void run_effects_oom(LnvGpuBackend backend)
+{
+    unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    unsigned char map[EF_MAP * EF_MAP * 4];
+    SfFx f;
+    const char *name;
+    EfScene s = ef_scene(0, &name);
+    LnvFilterOp ops[4];
+    LnvGpuTexture tex;
+    int i;
+    if (want == NULL || !sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(want);
+        return;
+    }
+    tex = ef_texture(&f, map);
+    ops[0] = lnv_effect_progressive_blur(lnv_vec2(35.0f, 27.0f), lnv_vec2(123.0f, 91.0f), 0.0f, 6.0f);
+    ops[1] = lnv_effect_zoom_blur(lnv_vec2(70.0f, 60.0f), 0.1f);
+    ops[2] = lnv_effect_displace(tex, 6.0f, 5.0f);
+    ops[3] = ef_own(lnv_filter_effect_r2d_test_filter(), 1.0f, 8.0f, 3.0f, 0.0f);
+    s.ops = ops;
+    s.count = 4u;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s));
+    sf_read(&f);
+    memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
+    for (i = 0; i < 400; i += sf_failure_step(backend, 23)) {
+        LnvResult r;
+        lnv_render2d_destroy(f.r2d);
+        f.r2d = NULL;
+        LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
+        lnv_tracking_allocator_fail_after(&f.tracker, i);
+        r = sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s);
+        lnv_tracking_allocator_fail_after(&f.tracker, -1);
+        if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d", i, (int)r);
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s));
+        sf_read(&f);
+        sf_expect_same(&f, want, "after allocation");
+        if (r == LNV_OK) break;
+    }
+    LNV_CHECK(i > 10 && i < 400);
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    s.count = 2u;   /* what was in the texture is the application's */
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s));
+    sf_read(&f);
+    memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
+    lnv_render2d_destroy(f.r2d);
+    f.r2d = NULL;
+    LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s));
+    sf_read(&f);
+    sf_expect_same(&f, want, "after the loss of the device");
+    lnv_gpu_texture_destroy(f.dev, tex);
+    sf_destroy(&f);
+    free(want);
+}
+
 #define DEFINE_EFFECT_SUITE(name, backend_enum)                                                      \
     static void ef_##name##_match(void) { run_effects_match(backend_enum, 0); }                      \
     static void ef_##name##_match_scaled(void) { run_effects_match(backend_enum, 1); }               \
@@ -1244,6 +1301,7 @@ static void run_custom_many(LnvGpuBackend backend)
     static void ef_##name##_validation(void) { run_custom_validation(backend_enum); }                \
     static void ef_##name##_broken(void) { run_custom_broken_shader(backend_enum); }                 \
     static void ef_##name##_many(void) { run_custom_many(backend_enum); }                            \
+    static void ef_##name##_oom(void) { run_effects_oom(backend_enum); }                             \
     LNV_TEST_SUITE(render2d_effects_##name) = {                                                      \
         {"render2d." #name ".effects_match", ef_##name##_match},                                     \
         {"render2d." #name ".effects_match_scaled", ef_##name##_match_scaled},                       \
@@ -1260,6 +1318,7 @@ static void run_custom_many(LnvGpuBackend backend)
         {"render2d." #name ".effects_own_validation", ef_##name##_validation},                       \
         {"render2d." #name ".effects_own_broken_shader", ef_##name##_broken},                        \
         {"render2d." #name ".effects_own_many", ef_##name##_many},                                   \
+        {"render2d." #name ".effects_without_memory", ef_##name##_oom},                              \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_effects_##name);
 

@@ -8,6 +8,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "lunivect/render2d_effects.h"
 #include "lunivect/render2d_particles.h"
 #if defined(LNV_TEST_WITH_TEXT)
 #include "lunivect/render2d_text.h"
@@ -73,6 +74,13 @@ int main(int argc, char **argv)
         lnv_canvas_stroke_curves(c, NULL, 0u);
         layer.blend = LNV_CANVAS_BLEND_OVERLAY;
         lnv_canvas_push_blend_layer(c, &layer);
+        {
+            const LnvFilterOp effect = lnv_effect_vignette(0.5f, 0.5f, 0.5f, colors[0]);
+            layer.filters = &effect;
+            layer.filter_count = 1u;
+            lnv_canvas_push_layer(c, &layer);
+            lnv_canvas_pop(c);
+        }
         lnv_canvas_push_edge_fade(c, rect, border.widths);
         lnv_canvas_draw_border(c, &border);
         lnv_canvas_pop(c);
