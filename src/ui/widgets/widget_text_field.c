@@ -1607,17 +1607,27 @@ static void lnv_wtf_drag_scroll_by_(LnvUi *ui, LnvNode node, const double *delta
 }
 
 static const LnvUiClassHooks_ lnv_wtf_drag_scroll_ = {false, NULL, NULL, NULL, lnv_wtf_drag_scroll_range_, lnv_wtf_drag_scroll_by_,
-                                                       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false};
+                                                       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 const LnvUiEditHooks_ lnv_uidrag_edit_field_ = {
     lnv_wtf_drag_selected_, lnv_wtf_sem_rects_, lnv_wtf_drag_place_, lnv_wtf_drag_read_, lnv_wtf_drag_put_, &lnv_wtf_drag_scroll_, true
 };
+
+static bool lnv_wtf_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)self->state;
+    lnv_te_ctx_menu_fini_(self->ui, &st->ctx_menu);
+    return true;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_text_field_ = LNV_UI_LEAVE_HOOKS_(lnv_wtf_leave_);
 
 LnvResult lnv_ui_register_widget_text_field(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_field_, &lnv_cb_text_field_,
                                                     sizeof(LnvUiTextFieldState_), LNV_ALIGNOF(LnvUiTextFieldState_));
     if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_TEXT_FIELD, lnv_uitouch_part_x_); /* it selects */
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TEXT_FIELD, &lnv_hooks_text_field_);
     return r;
 }
 

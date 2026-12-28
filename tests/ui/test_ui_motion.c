@@ -5,7 +5,9 @@
 #include "lnv_test.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_custom.h"
+#include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -2546,6 +2548,152 @@ static void test_motion_moving_into_a_view(void)
     mot_draw_close_(&f);
 }
 
+static void mot_cmd_(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    (void)ui;
+    (void)cmd;
+    (void)user;
+}
+
+/* A page is destroyed and fades out. All that is on it fades with it: the first picture is the one from before. */
+static void mot_fill_(LnvUi *ui, LnvWidgetClassId id, LnvNode n)
+{
+    static const char *const words[3] = {"First", "Second", "Third"};
+    LnvNode ch = {0u};
+    LnvValue v;
+    int i;
+    switch (id) {
+    case LNV_WIDGET_COMBO_BOX:
+        LNV_CHECK_OK(lnv_combo_box_set_items(ui, n, words, 3u));
+        LNV_CHECK_OK(lnv_node_set_int(ui, n, LNV_PROP_SELECTED_INDEX, 1));
+        break;
+    case LNV_WIDGET_TAB_VIEW:
+        for (i = 0; i < 2; ++i) {
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT, &ch));
+            LNV_CHECK_OK(lnv_node_set_string(ui, ch, LNV_PROP_TEXT, words[i]));
+            LNV_CHECK_OK(lnv_node_set_string(ui, ch, LNV_PROP_TAB_VIEW_TITLE, words[i]));
+            LNV_CHECK_OK(lnv_node_append(ui, n, ch));
+        }
+        break;
+    case LNV_WIDGET_MENU:
+    case LNV_WIDGET_SPLIT_VIEW:
+    case LNV_WIDGET_SCROLL_VIEW:
+        for (i = 0; i < (id == LNV_WIDGET_SCROLL_VIEW ? 1 : 2); ++i) {
+            LNV_CHECK_OK(lnv_node_create(ui, id == LNV_WIDGET_MENU ? LNV_WIDGET_MENU_ITEM : LNV_WIDGET_TEXT, &ch));
+            LNV_CHECK_OK(lnv_node_set_string(ui, ch, LNV_PROP_TEXT, words[i]));
+            if (id == LNV_WIDGET_SCROLL_VIEW) LNV_CHECK_OK(lnv_node_set_length(ui, ch, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+            LNV_CHECK_OK(lnv_node_append(ui, n, ch));
+        }
+        break;
+    case LNV_WIDGET_STATUS_BAR: {
+        LnvStatusSectionDesc sec;
+        memset(&sec, 0, sizeof(sec));
+        sec.section_id = "one";
+        sec.text_utf8 = words[0];
+        sec.visible = true;
+        LNV_CHECK_OK(lnv_status_bar_set_sections(ui, n, &sec, 1u));
+        break;
+    }
+    case LNV_WIDGET_TOOL_BAR: {
+        LnvToolBarItemDesc it[3];
+        LnvCommandDesc cd = lnv_command_desc_default();
+        LnvCommand cmd;
+        memset(it, 0, sizeof(it));
+        cd.name = "file.first";
+        cd.label = words[0];
+        cd.execute = mot_cmd_;
+        LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &cmd));
+        it[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        it[0].command_name = cd.name;
+        it[1].kind = LNV_TOOLBAR_ITEM_SEPARATOR;
+        it[2] = it[0];
+        LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_DISPLAY_MODE, LNV_TOOLBAR_DISPLAY_TEXT_ONLY));
+        LNV_CHECK_OK(lnv_tool_bar_set_items(ui, n, it, 3u));
+        break;
+    }
+    case LNV_WIDGET_TEXT_AREA:
+    case LNV_WIDGET_TEXT_FIELD:
+    case LNV_WIDGET_TEXT:
+    case LNV_WIDGET_BUTTON:
+    case LNV_WIDGET_CHECK_BOX:
+    case LNV_WIDGET_RADIO_BUTTON:
+    case LNV_WIDGET_SWITCH: LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_TEXT, words[2])); break;
+    case LNV_WIDGET_PROGRESS_BAR: LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_VALUE, 0.5f)); break;
+    case LNV_WIDGET_ICON: LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_ICON_NAME, "check")); break;
+    case LNV_WIDGET_DIALOG: LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_TITLE, words[0])); break;
+    case LNV_WIDGET_COLOR_WELL:
+    case LNV_WIDGET_COLOR_PICKER:
+        memset(&v, 0, sizeof(v));
+        v.type = LNV_VALUE_COLOR;
+        v.u.color = lnv_color8(200u, 60u, 30u, 255u);
+        LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_COLOR, &v));
+        break;
+    default: break;
+    }
+}
+
+static void test_motion_leaves_as_it_looked(void)
+{
+    static const LnvWidgetClassId ids[] = {
+        LNV_WIDGET_TEXT,       LNV_WIDGET_BUTTON,    LNV_WIDGET_ICON,        LNV_WIDGET_CHECK_BOX, LNV_WIDGET_RADIO_BUTTON,
+        LNV_WIDGET_SWITCH,     LNV_WIDGET_SLIDER,    LNV_WIDGET_SCROLL_VIEW, LNV_WIDGET_DIALOG,    LNV_WIDGET_TEXT_FIELD,
+        LNV_WIDGET_TEXT_AREA,  LNV_WIDGET_SPIN_BOX,  LNV_WIDGET_COMBO_BOX,   LNV_WIDGET_TAB_VIEW,  LNV_WIDGET_SPLIT_VIEW,
+        LNV_WIDGET_MENU,       LNV_WIDGET_CALENDAR,  LNV_WIDGET_DATE_TIME_PICKER, LNV_WIDGET_COLOR_WELL,
+        LNV_WIDGET_COLOR_PICKER, LNV_WIDGET_TOOL_BAR, LNV_WIDGET_STATUS_BAR, LNV_WIDGET_PROGRESS_BAR,
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(ids); ++i) {
+        MotDraw_ f;
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvTextEngine *te = NULL;
+        LnvNode page = {0u}, n = {0u};
+        LnvValue vf = lnv_value_flags(MOT_FADE), bg = lnv_value_brush(lnv_paint_solid(lnv_color8(240u, 240u, 240u, 255u)));
+        unsigned char *was;
+        size_t k, off = 0u, drawn = 0u;
+
+        if (!mot_draw_open_(&f, 1.0f)) return;
+        lnv_ui_destroy(f.ui); /* once more, with text */
+        f.ui = NULL;
+        LNV_CHECK_OK(lnv_text_engine_create(f.ctx, NULL, &te));
+        ud.render2d = f.r2d;
+        ud.text = te;
+        LNV_REQUIRE(lnv_ui_create(f.ctx, &ud, &f.ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+        LNV_CHECK_OK(lnv_ui_register_widget_calendar(f.ui));
+        LNV_CHECK_OK(lnv_ui_register_widget_date_time_picker(f.ui));
+        LNV_CHECK_OK(lnv_ui_register_widget_color_well(f.ui)); /* and the picker with it */
+        LNV_CHECK_OK(lnv_ui_enable_motion(f.ui));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_STACK, &page));
+        LNV_CHECK_OK(lnv_node_set(f.ui, page, LNV_PROP_BACKGROUND, &bg));
+        LNV_CHECK_OK(lnv_node_set(f.ui, page, LNV_PROP_EXIT_MOTION, &vf));
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), page));
+        LNV_CHECK_OK(lnv_node_create(f.ui, ids[i], &n));
+        mot_fill_(f.ui, ids[i], n);
+        LNV_CHECK_OK(lnv_node_append(f.ui, page, n));
+        mot_step_and_draw_(&f, 16);
+        mot_step_and_draw_(&f, 1000);
+        was = (unsigned char *)malloc(sizeof(f.px));
+        LNV_REQUIRE(was != NULL);
+        memcpy(was, f.px, sizeof(f.px));
+        lnv_node_destroy(f.ui, page);
+        mot_step_and_draw_(&f, 16);
+        for (k = 0u; k < sizeof(f.px); ++k) {
+            if (f.px[k] != was[k]) off++;
+            if (was[k] < 200u) drawn++;
+        }
+        LNV_CHECK(drawn > 0u); /* else there is nothing to compare */
+        LNV_CHECK_EQ_U64(off, 0u);
+        if (off != 0u || drawn == 0u) printf("  class %u\n", (unsigned)ids[i]);
+        mot_step_and_draw_(&f, 1000);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        free(was);
+        lnv_ui_destroy(f.ui);
+        f.ui = NULL;
+        lnv_text_engine_destroy(te);
+        mot_draw_close_(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
@@ -2562,6 +2710,7 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.rows_of_a_derived_class", test_motion_rows_of_a_derived_class},
     {"ui.motion.pages_of_a_tab_view", test_motion_pages_of_a_tab_view},
     {"ui.motion.moving_into_a_view", test_motion_moving_into_a_view},
+    {"ui.motion.leaves_as_it_looked", test_motion_leaves_as_it_looked},
     {"ui.motion.never_drawn_comes_to_its_end", test_motion_never_drawn_comes_to_its_end},
     {"ui.motion.slow_first_frame", test_motion_slow_first_frame},
     {"ui.motion.finished_in_the_handler_that_destroys", test_motion_finished_in_the_handler_that_destroys},

@@ -840,10 +840,22 @@ static const LnvUiCallbacksSem_ lnv_cb_status_bar_ = {
     lnv_wstb_sem_hit_test_sub_
 };
 
+static bool lnv_wstb_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
+    if (st->cmd_listener != 0u) lnv_uiev_remove_internal_cmd_listener_(self->ui, st->cmd_listener);
+    st->cmd_listener = 0u;
+    return true;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_status_bar_ = LNV_UI_LEAVE_HOOKS_(lnv_wstb_leave_);
+
 LnvResult lnv_ui_register_widget_status_bar(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_status_bar_, &lnv_cb_status_bar_,
-                                             sizeof(LnvUiStatusBarState_), LNV_ALIGNOF(LnvUiStatusBarState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_status_bar_, &lnv_cb_status_bar_,
+                                                    sizeof(LnvUiStatusBarState_), LNV_ALIGNOF(LnvUiStatusBarState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_STATUS_BAR, &lnv_hooks_status_bar_);
+    return r;
 }
 
 /* ==== Public StatusBar API =================================================================== */

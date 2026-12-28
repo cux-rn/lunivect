@@ -781,7 +781,9 @@ static const LnvUiCallbacksSem_ lnv_cb_spin_box_ = {
 
 LnvResult lnv_ui_register_widget_spin_box(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_spin_box_, &lnv_cb_spin_box_,
-                                             sizeof(LnvUiSpinBoxState_),
-                                             LNV_ALIGNOF(LnvUiSpinBoxState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_spin_box_, &lnv_cb_spin_box_,
+                                                    sizeof(LnvUiSpinBoxState_),
+                                                    LNV_ALIGNOF(LnvUiSpinBoxState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SPIN_BOX, &lnv_hooks_leave_);
+    return r;
 }

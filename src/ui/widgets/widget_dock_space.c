@@ -4158,7 +4158,7 @@ static LnvSystemCursor lnv_wds_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
 }
 
 static const LnvUiClassHooks_ lnv_hooks_dock_space_ = {false, NULL, NULL, lnv_wds_cursor_, NULL, NULL, NULL, NULL, NULL,
-                                                       NULL, NULL, NULL, NULL, NULL, NULL, false};
+                                                       NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)
 {

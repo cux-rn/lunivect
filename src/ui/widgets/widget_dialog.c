@@ -384,7 +384,7 @@ LnvResult lnv_ui_register_widget_dialog(LnvUi *ui)
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dialog_, &lnv_cb_dialog_, sizeof(LnvUiDialogState_),
                                                     LNV_ALIGNOF(LnvUiDialogState_));
     if (r == LNV_OK) {
-        lnv_uireg_set_hooks_(ui, LNV_WIDGET_DIALOG, &lnv_hooks_keep_exit_);
+        lnv_uireg_set_hooks_(ui, LNV_WIDGET_DIALOG, &lnv_hooks_leave_);
         lnv_uireg_set_touch_part_(ui, LNV_WIDGET_DIALOG, lnv_uitouch_no_part_);
     }
     return r;

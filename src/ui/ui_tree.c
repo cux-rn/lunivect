@@ -250,7 +250,14 @@ static void lnv_uitree_strip_node_(LnvUi *ui, LnvUiNode_ *n, bool keep_safe)
     if (keep_safe) n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXITING;
     if (ui->motion != NULL) ui->motion->hooks->on_node_reclaim(ui, n);
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    keep = keep_safe && cls != NULL && !cls->extends && cls->hooks != NULL && cls->hooks->keep_state_on_exit;
+    keep = keep_safe && cls != NULL && !cls->extends && cls->hooks != NULL && cls->hooks->leave != NULL;
+    if (keep) {
+        LnvWidgetSelf self;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(draw), &self);
+        ui->callback_depth++; /* it may destroy popups */
+        keep = cls->hooks->leave(&self);
+        ui->callback_depth--;
+    }
     if (keep) {
         n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXIT_KEEP_STATE;
     } else {

@@ -317,9 +317,11 @@ typedef struct LnvUiClassHooks_ {
      * the rows fade with what is on them; then with `over` true, above the children and outside of it, for the border. Not called for
      * a class with a `draw` of its own, which replaces all of it. */
     void (*draw_more)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over);
-    /* Built-in class whose draw/child_area/post_draw/scroll_bars never touch application pointers and whose
-     * widget_state can safely stay alive during an exit motion (RFC-0046 §4.1). */
-    bool keep_state_on_exit;
+    /* The node has been destroyed, but is still drawn for as long as its exit takes (RFC-0046 §4.1). True: `fini` comes when
+     * that is over, and until then nothing but what draws is called, which finds all it needs in the node and its state. So
+     * whatever else the widget has in the UI (popups, listeners) ends here, and nothing of the application may be asked again.
+     * False or NULL: `fini` is called right away and the widget draws no more, only its box and its children are seen. */
+    bool (*leave)(const LnvWidgetSelf *self);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -1407,7 +1409,11 @@ void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bi
 void lnv_ui_show_child_(LnvUi *ui, LnvUiNode_ *child, bool show);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
 void lnv_uitree_finish_exit_rec_(LnvUi *ui, LnvNode handle);
-extern const LnvUiClassHooks_ lnv_hooks_keep_exit_;
+/* For classes that need no other hook: a table with `fn` alone. */
+#define LNV_UI_LEAVE_HOOKS_(fn) \
+    {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, fn}
+bool lnv_ui_leaves_as_it_is_(const LnvWidgetSelf *self); /* `leave` of a widget that has nothing but its state */
+extern const LnvUiClassHooks_ lnv_hooks_leave_;
 /* Re-entrancy rule 4. Begin fails without a UI or on another thread, and then there is no end. End returns `r`; the second
  * one returns LNV_ERR_STALE_HANDLE in place of LNV_OK if `widget` is gone. */
 LnvResult lnv_ui_begin_call_(const LnvUi *ui);

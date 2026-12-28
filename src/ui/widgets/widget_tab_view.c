@@ -1696,12 +1696,18 @@ static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, const double *delta)
 }
 
 /* Touch pan hook on the class itself: no child_area/clips_children so page bodies are unaffected. */
+static bool lnv_wtab_leave_(const LnvWidgetSelf *self)
+{
+    if (self->ui->tab_switch != NULL) lnv_uitsw_node_leaving_(self->ui, self->node);
+    return true;
+}
+
 static const LnvUiClassHooks_ lnv_hooks_tab_view_ = {
-    false, NULL, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
+    false, NULL, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wtab_leave_
 };
 
 static const LnvUiClassHooks_ lnv_wtab_drag_scroll_ = {
-    false, lnv_wtab_drag_area_, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
+    false, lnv_wtab_drag_area_, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 const LnvUiRowsHooks_ lnv_uidrag_rows_tab_view_ = {

@@ -1593,8 +1593,15 @@ static const LnvUiCallbacksSem_ lnv_cb_date_time_picker_ = {
     NULL, lnv_wdtp_sem_hit_
 };
 
+static bool lnv_wdtp_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiDateTimePickerState_ *st = (LnvUiDateTimePickerState_ *)self->state;
+    lnv_wdtp_destroy_popup_(self->ui, st);
+    return true;
+}
+
 static const LnvUiClassHooks_ lnv_hooks_date_time_picker_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                              lnv_wdtp_text_ok_, lnv_wdtp_wants_escape_, NULL, NULL, NULL, false};
+                                                              lnv_wdtp_text_ok_, lnv_wdtp_wants_escape_, NULL, NULL, NULL, lnv_wdtp_leave_};
 
 LnvResult lnv_ui_register_widget_date_time_picker(LnvUi *ui)
 {

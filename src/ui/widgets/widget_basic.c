@@ -388,7 +388,7 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
 }
 
 static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, lnv_text_sel_cursor_cb_, NULL, NULL, NULL, NULL,
-                                                  lnv_wb_text_layout_, NULL, NULL, NULL, NULL, NULL, NULL, true};
+                                                  lnv_wb_text_layout_, NULL, NULL, NULL, NULL, NULL, NULL, lnv_ui_leaves_as_it_is_};
 
 static const LnvWidgetCallbacks lnv_cb_text_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
@@ -664,7 +664,7 @@ LnvResult lnv_ui_register_widget_text(LnvUi *ui)
 LnvResult lnv_ui_register_widget_icon(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_icon_, &lnv_cb_icon_, 0u, 1u);
-    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_ICON, &lnv_hooks_keep_exit_);
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_ICON, &lnv_hooks_leave_);
     return r;
 }
 
@@ -672,6 +672,6 @@ LnvResult lnv_ui_register_widget_button(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_button_, &lnv_cb_button_,
                                                     sizeof(LnvUiButtonState_), LNV_ALIGNOF(LnvUiButtonState_));
-    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_BUTTON, &lnv_hooks_keep_exit_);
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_BUTTON, &lnv_hooks_leave_);
     return r;
 }

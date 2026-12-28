@@ -404,6 +404,15 @@ static const LnvUiCallbacksSem_ lnv_cb_color_well_ = {
     NULL, NULL
 };
 
+static bool lnv_wwell_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiColorWellState_ *st = (LnvUiColorWellState_ *)self->state;
+    lnv_wwell_destroy_popup_(self->ui, st);
+    return true;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_color_well_ = LNV_UI_LEAVE_HOOKS_(lnv_wwell_leave_);
+
 LnvResult lnv_ui_register_widget_color_well(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
@@ -418,5 +427,6 @@ LnvResult lnv_ui_register_widget_color_well(LnvUi *ui)
         r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_color_well_, &lnv_cb_color_well_,
                                               sizeof(LnvUiColorWellState_), LNV_ALIGNOF(LnvUiColorWellState_));
     }
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_COLOR_WELL, &lnv_hooks_color_well_);
     return r;
 }

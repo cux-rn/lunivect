@@ -3475,10 +3475,17 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
     out->shown[1] = out->overlay ? lnv_uisb_wanted_(ui, n, range.back[1] + range.forward[1] > 0.5) : st->bar_space[1] > 0.0f;
 }
 
+static bool lnv_wta_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
+    lnv_te_ctx_menu_fini_(self->ui, &st->ctx_menu);
+    return true;
+}
+
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
                                                        lnv_wta_scroll_range_, lnv_wta_scroll_by_,
                                                        NULL, lnv_wta_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       NULL, false};
+                                                       NULL, lnv_wta_leave_};
 
 /* ==== Dragging text (RFC-0040 §8.4) ========================================================== */
 

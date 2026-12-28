@@ -316,9 +316,13 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId
     return NULL;
 }
 
-const LnvUiClassHooks_ lnv_hooks_keep_exit_ = {
-    false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true
-};
+bool lnv_ui_leaves_as_it_is_(const LnvWidgetSelf *self)
+{
+    (void)self;
+    return true;
+}
+
+const LnvUiClassHooks_ lnv_hooks_leave_ = LNV_UI_LEAVE_HOOKS_(lnv_ui_leaves_as_it_is_);
 
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks)
 {

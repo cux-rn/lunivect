@@ -1549,10 +1549,23 @@ static const LnvUiCallbacksSem_ lnv_cb_tool_bar_ = {
     lnv_wtlb_sem_hit_test_sub_
 };
 
+static bool lnv_wtlb_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiToolBarState_ *st = (LnvUiToolBarState_ *)self->state;
+    if (st->cmd_listener != 0u) lnv_uiev_remove_internal_cmd_listener_(self->ui, st->cmd_listener);
+    st->cmd_listener = 0u;
+    lnv_wtlb_close_overflow_menu_(self->ui, self->node, st);
+    return true;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_tool_bar_ = LNV_UI_LEAVE_HOOKS_(lnv_wtlb_leave_);
+
 LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tool_bar_, &lnv_cb_tool_bar_,
-                                             sizeof(LnvUiToolBarState_), LNV_ALIGNOF(LnvUiToolBarState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tool_bar_, &lnv_cb_tool_bar_,
+                                                    sizeof(LnvUiToolBarState_), LNV_ALIGNOF(LnvUiToolBarState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TOOL_BAR, &lnv_hooks_tool_bar_);
+    return r;
 }
 
 /* ==== Public ToolBar API ===================================================================== */
