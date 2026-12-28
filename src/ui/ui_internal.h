@@ -409,13 +409,13 @@ extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_v
 
 /* Text for a text control, in one step of undo. */
 typedef struct LnvUiEditPut_ {
-    size_t lo, hi;               /* what it replaces, in bytes */
+    size_t lo, hi;               /* what it replaces (or, with `moves`, what is moved), in bytes */
     const char *text;
     size_t len;
-    bool moves;                  /* the control had these characters already, in another order: maxLength does not count */
+    bool moves;                  /* moves [lo, hi) (`text`, `len` bytes) to post-delete offset `sel`: maxLength does not count */
     bool back;                   /* it had them until the last step, which was to take them out, and has them again now: as if neither of
                                   * the two had been. Also into a control that is read-only by now. lo == hi */
-    size_t sel, sel_len;         /* moves: what of it is selected afterwards; else it is all of it */
+    size_t sel, sel_len;         /* moves: destination offset after removal and selected length; else all of `text` is selected */
 } LnvUiEditPut_;
 
 typedef bool (*LnvUiEventCb_)(const LnvWidgetSelf *self, LnvUiEvent *ev); /* LnvWidgetCallbacks.event */

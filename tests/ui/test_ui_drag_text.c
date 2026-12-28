@@ -4954,6 +4954,59 @@ static void test_same_document_multiline_inside(void)
     }
 }
 
+/* KI-2164: moving a short selection across a distance wider than half the TextArea undo budget must not wipe
+ * undo history, must undo/redo in one step, and must evict as an atomic pair when the budget fills later. */
+static void test_move_over_budget_keeps_undo(void)
+{
+    TdUi f;
+    if (!td_open(&f, 0u)) return;
+    LNV_CHECK_OK(lnv_text_area_set_undo_budget_for_test_(f.ui, f.area.node, 22u));
+
+    /* 14-byte single-line document: single-replace move would need 2*14+2 = 30 B > 22 B budget. */
+    td_set(&f.area, "|heaaaaaaaaaawo");
+    td_paste(&f.area, "!");
+    TD_IS(&f.area, "!|heaaaaaaaaaawo");
+
+    /* Drag "he" (2 B) across the middle to the end (byte 15): paired undo needs only (2+2)*2 = 8 B. */
+    td_select(&f.area, 1u, 3u);
+    td_drag(&f.area, 2u, &f.area, 15u);
+    TD_IS(&f.area, "!aaaaaaaaaawo[he]");
+
+    /* One undo restores the move with selection; a second undo restores the earlier paste. */
+    td_undo(&f.area);
+    TD_IS(&f.area, "![he]aaaaaaaaaawo");
+    td_undo(&f.area);
+    TD_IS(&f.area, "|heaaaaaaaaaawo");
+    td_redo(&f.area);
+    TD_IS(&f.area, "!|heaaaaaaaaaawo");
+    td_redo(&f.area);
+    TD_IS(&f.area, "!aaaaaaaaaawo[he]");
+
+    /* Also drag to the left across the middle. */
+    td_drag(&f.area, 14u, &f.area, 1u);
+    TD_IS(&f.area, "![he]aaaaaaaaaawo");
+    td_undo(&f.area);
+    TD_IS(&f.area, "!aaaaaaaaaawo[he]");
+    td_redo(&f.area);
+    TD_IS(&f.area, "![he]aaaaaaaaaawo");
+
+    /* Budget eviction must drop the paired move entries together (never leaving a half-undone move). */
+    td_set(&f.area, "|heaaaaaaaaaawo");
+    td_select(&f.area, 0u, 2u);
+    td_drag(&f.area, 1u, &f.area, 14u);
+    TD_IS(&f.area, "aaaaaaaaaawo[he]");
+    td_select(&f.area, 0u, 0u);
+    /* Inserting 16 B (18 B undo entry) + 8 B move = 26 B > 22 B budget -> entire move pair is evicted atomically. */
+    td_paste(&f.area, "0123456789abcdef");
+    td_undo(&f.area);
+    TD_IS(&f.area, "|aaaaaaaaaawohe");
+    /* Further undo must be a no-op (not delete "he" without putting it back). */
+    td_undo(&f.area);
+    TD_IS(&f.area, "|aaaaaaaaaawohe");
+
+    td_close(&f);
+}
+
 /* ==== Suite =================================================================================== */
 
 LNV_TEST_SUITE(ui_drag_text) = {
@@ -5036,5 +5089,6 @@ LNV_TEST_SUITE(ui_drag_text) = {
     {"ui.text_drag.told_like_pasting", test_told_like_pasting},
     {"ui.text_drag.out_of_memory", test_out_of_memory},
     {"ui.text_drag.random", test_random},
+    {"ui.text_drag.move_over_budget_keeps_undo", test_move_over_budget_keeps_undo},
 };
 LNV_TEST_SUITE_COUNT(ui_drag_text);

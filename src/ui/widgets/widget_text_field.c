@@ -1565,8 +1565,31 @@ static LnvResult lnv_wtf_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ 
     self.node = node;
     self.state = st;
     lnv_te_preedit_clear_(&st->preedit);
-    r = lnv_wtf_replace_range_ex_(&self, in->lo, in->hi, in->text, in->len, !in->back,
-                                  in->back ? LNV_TE_EDIT_BACK : in->moves ? LNV_TE_EDIT_MOVE : LNV_TE_EDIT_OTHER, &len, NULL);
+    if (in->moves) {
+        size_t tlen = 0u;
+        const char *txt = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &tlen);
+        const size_t dst = in->sel;
+        const size_t min_p = dst < in->lo ? dst : in->lo;
+        const size_t max_p = dst < in->lo ? in->hi : dst + in->len;
+        const size_t span = max_p - min_p;
+        const size_t between = span - in->len;
+        char *buf;
+        if (max_p > tlen) return LNV_ERR_INVALID_ARGUMENT;
+        buf = (char *)lnv_alloc(ui->alloc, span, 1u);
+        if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        if (dst < in->lo) {
+            memcpy(buf, in->text, in->len);
+            memcpy(buf + in->len, txt + dst, between);
+        } else {
+            memcpy(buf, txt + in->hi, between);
+            memcpy(buf + between, in->text, in->len);
+        }
+        r = lnv_wtf_replace_range_ex_(&self, min_p, max_p, buf, span, true, LNV_TE_EDIT_MOVE, &len, NULL);
+        lnv_free(ui->alloc, buf, span, 1u);
+    } else {
+        r = lnv_wtf_replace_range_ex_(&self, in->lo, in->hi, in->text, in->len, !in->back,
+                                      in->back ? LNV_TE_EDIT_BACK : LNV_TE_EDIT_OTHER, &len, NULL);
+    }
     n = lnv_ui_get_node_(ui, node);
     if (r != LNV_OK || n == NULL || n->widget_state == NULL) return r;
     st = (LnvUiTextFieldState_ *)n->widget_state;
@@ -1580,8 +1603,8 @@ static LnvResult lnv_wtf_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ 
         if (last) st->anchor = in->lo;
         lnv_uisem_notify_text_sel_(ui, node);
     } else if (e != NULL) { /* else a handler has set another text */
-        e->after_anchor = st->anchor = in->lo + in->sel;
-        e->after_caret = st->caret = in->moves ? st->anchor + in->sel_len : in->lo + len;
+        e->after_anchor = st->anchor = in->moves ? in->sel : (in->lo + in->sel);
+        e->after_caret = st->caret = in->moves ? (in->sel + in->sel_len) : (in->lo + len);
         lnv_uisem_notify_text_sel_(ui, node);
         lnv_wtf_update_ime_rect_(&self);
     }

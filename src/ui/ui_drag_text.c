@@ -392,28 +392,27 @@ bool lnv_uidrag_text_stays_(const LnvUi *ui, const LnvUiDragPayload_ *p, const L
     return e->text_at >= lo && e->text_at <= lo + p->text_len;
 }
 
-/* Moves [lo, lo + len) of the control to `at`, which is outside of it: what is between them changes places with it, all at once. */
+/* Moves [lo, lo + len) of the control to `at`, which is outside of it. Only the moved bytes are copied so long documents
+ * do not allocate or record the text in between (KI-2164). */
 static bool lnv_uidrag_move_text_(LnvUi *ui, LnvNode node, size_t lo, size_t len, size_t at)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const LnvUiEditHooks_ *hooks = lnv_uidrag_edit_(ui, n);
-    const size_t between = at < lo ? lo - at : at - lo - len;
     LnvUiEditPut_ in;
-    char *text = (char *)lnv_alloc(ui->alloc, between + len, 1u);
+    char *text = (char *)lnv_alloc(ui->alloc, len, 1u);
     bool done;
     if (text == NULL) return false;
     memset(&in, 0, sizeof(in));
-    in.lo = at < lo ? at : lo;
-    in.len = between + len;
-    in.hi = in.lo + in.len;
-    in.sel = at < lo ? 0u : between;
-    in.sel_len = len;
-    in.moves = true;
-    (void)hooks->read(ui, n, lo, text + in.sel, len);
-    (void)hooks->read(ui, n, at < lo ? at : lo + len, text + (at < lo ? len : 0u), between);
+    in.lo = lo;
+    in.hi = lo + len;
     in.text = text;
+    in.len = len;
+    in.moves = true;
+    in.sel = at < lo ? at : at - len;
+    in.sel_len = len;
+    (void)hooks->read(ui, n, lo, text, len);
     done = hooks->put(ui, node, &in) == LNV_OK;
-    lnv_free(ui->alloc, text, between + len, 1u);
+    lnv_free(ui->alloc, text, len, 1u);
     return done;
 }
 
