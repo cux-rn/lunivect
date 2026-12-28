@@ -448,11 +448,13 @@ typedef struct LnvR2dImageRec_ {
     uint16_t atlas_x, atlas_y;   /* top-left of (w+2) x (h+2) slot including 1-px border */
     uint64_t last_used_frame;
     float max_light;             /* with draw_hdr: its brightest pixel, in times white */
-    LnvR2dDrawHdrFn_ draw_hdr;   /* from lnv_render2d_image_create_hdr; programs without it are linked without lnv_r2d_draw_hdr_image_ */
+    LnvR2dDrawHdrFn_ draw_hdr;   /* from lnv_render2d_image_create_hdr; programs without it are linked without image_hdr.c */
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dImageRec_;
 
-void lnv_r2d_draw_hdr_image_(LnvCanvas *c, const LnvR2dImageRec_ *rec, LnvRect sr, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);
+/* What lnv_canvas_draw_yuv and a picture with draw_hdr have in common. place: false if the quad is less than a pixel. */
+bool lnv_r2d_yuv_place_(const LnvCanvas *c, LnvRect dst, LnvR2dYuvInst_ *yinst, bool *out_axis_aligned);
+void lnv_r2d_yuv_push_(LnvCanvas *c, const LnvR2dYuvInst_ *yinst, uint64_t tex0, uint64_t tex1, uint64_t tex2, const char *fn);
 
 typedef struct LnvR2dPendingUpload_ {
     uint64_t image_id;

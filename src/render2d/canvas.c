@@ -2838,7 +2838,7 @@ static void r2d_yuv_clamp_bounds_(float x0, float y0, float x1, float y1, float 
 }
 
 /* Where the quad of a video or an HDR picture lies. false: it is less than a pixel. */
-static bool r2d_yuv_place_(const LnvCanvas *c, LnvRect dst, LnvR2dYuvInst_ *yinst, bool *out_axis_aligned)
+bool lnv_r2d_yuv_place_(const LnvCanvas *c, LnvRect dst, LnvR2dYuvInst_ *yinst, bool *out_axis_aligned)
 {
     const LnvMat3 mp = r2d_phys_transform(c);
     if (c->snapping && r2d_is_axis_aligned_positive(&c->transform)) {
@@ -2881,7 +2881,7 @@ static bool r2d_yuv_place_(const LnvCanvas *c, LnvRect dst, LnvR2dYuvInst_ *yins
 }
 
 /* Into the list: what draw_yuv and an HDR picture have in common. */
-static void r2d_yuv_push_(LnvCanvas *c, const LnvR2dYuvInst_ *yinst, uint64_t tex0, uint64_t tex1, uint64_t tex2, const char *fn)
+void lnv_r2d_yuv_push_(LnvCanvas *c, const LnvR2dYuvInst_ *yinst, uint64_t tex0, uint64_t tex1, uint64_t tex2, const char *fn)
 {
     LnvR2dDrawItem_ item;
     LnvResult res;
@@ -3113,7 +3113,7 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
     }
 
     memset(&yinst, 0, sizeof(yinst));
-    if (!r2d_yuv_place_(c, dst, &yinst, &axis_aligned)) return;
+    if (!lnv_r2d_yuv_place_(c, dst, &yinst, &axis_aligned)) return;
 
     /* Luma UV + 0.5-texel inset clamp. */
     {
@@ -3177,35 +3177,8 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
         if (c->extended && yinst.tint[1] > 0.0f) c->r2d->light = lnv_maxf(c->r2d->light, (float)peak / c->white_nits);
     }
 
-    r2d_yuv_push_(c, &yinst, frame->planes[0].id, (expected_planes >= 2u) ? frame->planes[1].id : 0u,
+    lnv_r2d_yuv_push_(c, &yinst, frame->planes[0].id, (expected_planes >= 2u) ? frame->planes[1].id : 0u,
                   (expected_planes >= 3u) ? frame->planes[2].id : 0u, "lnv_canvas_draw_yuv");
-}
-
-/* LnvR2dImageRec_::draw_hdr: a picture that is brighter than the target goes through the shader for video, for its tone curve. */
-void lnv_r2d_draw_hdr_image_(LnvCanvas *c, const LnvR2dImageRec_ *rec, LnvRect sr, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling)
-{
-    const float w = (float)rec->width, h = (float)rec->height;
-    const float peak = floorf(lnv_clampf(rec->max_light * c->white_nits, c->white_nits, 10000.0f) + 0.5f);
-    bool axis_aligned = false;
-    LnvR2dYuvInst_ yinst;
-    if (c->scissor_empty || c->opacity <= 0.0f) return;
-    memset(&yinst, 0, sizeof(yinst));
-    if (!r2d_yuv_place_(c, dst, &yinst, &axis_aligned)) return;
-    yinst.uv_y[0] = sr.x / w;
-    yinst.uv_y[1] = sr.y / h;
-    yinst.uv_y[2] = (sr.x + sr.w) / w;
-    yinst.uv_y[3] = (sr.y + sr.h) / h;
-    memcpy(yinst.uv_y_clamp, yinst.uv_y, sizeof(yinst.uv_y_clamp));   /* as pictures are drawn that are not HDR */
-    memcpy(yinst.uv_c, yinst.uv_y, sizeof(yinst.uv_c));
-    memcpy(yinst.uv_c_clamp, yinst.uv_y, sizeof(yinst.uv_c_clamp));
-    yinst.tint[0] = (float)(((uint32_t)tint.r << 16) | ((uint32_t)tint.g << 8) | tint.b);
-    yinst.tint[1] = ((float)tint.a / 255.0f) * c->opacity;
-    yinst.tint[2] = lnv_minf(c->white_nits * c->headroom, 10000.0f);
-    yinst.tint[3] = c->white_nits;
-    yinst.meta[2] = (float)(LNV_YUV_LAYOUT_RGBA8 | ((sampling == LNV_CANVAS_SAMPLING_NEAREST ? 1u : 0u) << 6) | ((axis_aligned ? 1u : 0u) << 7) |
-                            (3u << 9) | ((c->extended ? 1u : 0u) << 13));
-    yinst.meta[3] = (float)c->clip_index + 256.0f * peak;
-    r2d_yuv_push_(c, &yinst, rec->dedicated_tex.id, 0u, 0u, "lnv_canvas_draw_image");
 }
 
 /* ---- Internal glyph emitters shared with glyph.c (T2-R2D-03) --------------------------------- */

@@ -47,6 +47,7 @@ RENDER2D_PARTS = {
     "bent layers": r"\b_?lnv_canvas_push_warp_layer\b",
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
+    "pictures in half floats": r"\b_?lnv_render2d_image_create_hdr\b",
     "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
 }
 # With all built-in widgets registered. They fade the edges of what scrolls.
@@ -62,6 +63,7 @@ IMAGE_PARTS = {
     "WebP codec": r"\b_?lnv_image_codec_webp\b",
     "animation": r"\b_?lnv_image_animation_create\b",
     "main colors": r"\b_?lnv_image_main_colors\b",
+    "colors that files describe": r"\b_?lnv_image_(?:color_(?:srgb|wide|info)|icc_|decode_wide)\b",
 }
 ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 

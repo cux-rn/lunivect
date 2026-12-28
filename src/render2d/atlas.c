@@ -1312,24 +1312,6 @@ LnvResult lnv_render2d_image_create(LnvRender2D *r, const LnvRender2DImageDesc *
     return LNV_OK;
 }
 
-LnvResult lnv_render2d_image_create_hdr(LnvRender2D *r, const LnvRender2DImageDesc *desc, float max_light, LnvRender2DImage *out_image)
-{
-    LnvR2dImageRec_ *rec;
-    LnvResult res;
-    if (out_image != NULL) out_image->id = 0u;
-    if (r == NULL || desc == NULL || out_image == NULL || !LNV_DESC_HAS(desc, LnvRender2DImageDesc, debug_name) ||
-        desc->format != LNV_RENDER2D_IMAGE_RGBA16F || !(max_light >= 1.0f) || !isfinite(max_light)) {
-        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_image_create_hdr: need RGBA16F, and a max_light of at least 1");
-    }
-    res = lnv_render2d_image_create(r, desc, out_image);
-    if (res != LNV_OK) return res;
-    rec = lnv_r2d_image_get_(r, *out_image);
-    LNV_ASSERT(rec != NULL);
-    rec->max_light = max_light;
-    rec->draw_hdr = lnv_r2d_draw_hdr_image_;
-    return LNV_OK;
-}
-
 LnvResult lnv_render2d_image_update(LnvRender2D *r, LnvRender2DImage image, uint32_t x, uint32_t y,
                                     uint32_t width, uint32_t height, const void *pixels, uint32_t row_pitch)
 {

@@ -89,6 +89,10 @@ int main(int argc, char **argv)
             lnv_canvas_push_warp_layer(c, &layer, &warp);
             lnv_canvas_pop(c);
         }
+        {
+            LnvRender2DImage hdr;
+            r += (int)lnv_render2d_image_create_hdr(r2d, NULL, 1.0f, &hdr);
+        }
         lnv_canvas_push_edge_fade(c, rect, border.widths);
         lnv_canvas_draw_border(c, &border);
         lnv_canvas_pop(c);
