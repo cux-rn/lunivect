@@ -21256,6 +21256,289 @@ static void test_pro_ime_caret_updates_after_edits(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct Ki2108Answer_ {
+    LnvModel model;
+    LnvUi *ui;
+    LnvNode node;
+    LnvPropId prop;
+    LnvValue cur;
+    LnvValue reply;
+    bool reply_once;
+    uint32_t sets;
+} Ki2108Answer_;
+
+static LnvResult ki2108_get_(LnvModel *m, const char *path, LnvValue *out)
+{
+    const Ki2108Answer_ *a = (const Ki2108Answer_ *)(void *)m;
+    LNV_UNUSED(path);
+    *out = a->cur;
+    return LNV_OK;
+}
+
+static LnvResult ki2108_set_(LnvModel *m, const char *path, const LnvValue *val)
+{
+    Ki2108Answer_ *a = (Ki2108Answer_ *)(void *)m;
+    LNV_UNUSED(path);
+    a->sets++;
+    if (a->reply_once) {
+        a->reply_once = false;
+        a->cur = a->reply;
+        LNV_CHECK_OK(lnv_node_set(a->ui, a->node, a->prop, &a->reply));
+    } else {
+        a->cur = *val;
+    }
+    return LNV_OK;
+}
+
+static LnvResult ki2108_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(path);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *out_tok = 1u;
+    return LNV_OK;
+}
+
+static void ki2108_unsub_(LnvModel *m, uint64_t tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(tok);
+}
+
+static const LnvModelVtbl ki2108_vtbl_ = {
+    (uint32_t)sizeof(LnvModelVtbl), ki2108_get_, ki2108_set_, ki2108_sub_, ki2108_unsub_
+};
+
+/* KI-2108: two-way model->set immediately writing back a corrected value must not be swallowed by
+ * internal write-guard flags in SpinBox, TextField, TextArea, ComboBox, RichText, or ListView. */
+static void test_pro_model_answers_at_once_widgets(void)
+{
+    static const char *const k_cb_items[] = {"Alpha", "Beta", "Gamma"};
+    ProFx_ f;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    int64_t ts = 1000000LL;
+    LNV_REQUIRE(pro_fx_init_(&f));
+
+    /* 1. SpinBox: user types 7 + Enter, model immediately writes back 5. */
+    {
+        LnvNode sb = {0u};
+        Ki2108Answer_ a;
+        LnvEvent ev;
+        double got_v = 0.0;
+        LnvValue pv;
+        memset(&a, 0, sizeof(a));
+        a.model.vtbl = &ki2108_vtbl_;
+        a.ui = f.ui;
+        a.prop = LNV_PROP_VALUE;
+        a.cur = lnv_value_float(2.0f);
+        a.reply = lnv_value_float(5.0f);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_SPIN_BOX, &sb) == LNV_OK);
+        a.node = sb;
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, sb));
+        bd.model = &a.model;
+        bd.path = "v";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(f.ui, sb, LNV_PROP_VALUE, &bd, NULL));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, sb, LNV_FOCUS_TAB));
+        a.reply_once = true;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_INPUT;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.text.text = "7";
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.key.key = LNV_KEY_RETURN;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &got_v));
+        LNV_CHECK_NEAR(got_v, 5.0, 1e-4);
+        memset(&pv, 0, sizeof(pv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, sb, LNV_PROP_VALUE, &pv));
+        LNV_CHECK_NEAR(pv.u.f, 5.0f, 1e-4f);
+        lnv_node_destroy(f.ui, sb);
+    }
+
+    /* 2. TextField: user types "def" onto "abc", model immediately writes back shorter "OK". */
+    {
+        LnvNode tf = {0u};
+        Ki2108Answer_ a;
+        LnvEvent ev;
+        LnvTextRange sel;
+        LnvValue pv;
+        memset(&a, 0, sizeof(a));
+        a.model.vtbl = &ki2108_vtbl_;
+        a.ui = f.ui;
+        a.prop = LNV_PROP_TEXT;
+        a.cur = lnv_value_string("abc", 3u);
+        a.reply = lnv_value_string("OK", 2u);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+        a.node = tf;
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+        bd.model = &a.model;
+        bd.path = "t";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(f.ui, tf, LNV_PROP_TEXT, &bd, NULL));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_POINTER));
+        sel.start_byte = 3u;
+        sel.end_byte = 3u;
+        LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+        a.reply_once = true;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_INPUT;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.text.text = "def";
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        memset(&pv, 0, sizeof(pv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &pv));
+        LNV_CHECK(pv.type == LNV_VALUE_STRING && strcmp(pv.u.str.ptr, "OK") == 0);
+        LNV_CHECK_OK(lnv_text_field_get_selection(f.ui, tf, &sel));
+        LNV_CHECK(sel.start_byte <= 2u && sel.end_byte <= 2u);
+        /* Undo must be cleared by the external model override, not resurrect "abc". */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.key.key = (LnvKey)'z';
+        ev.u.key.mods = LNV_MOD_PRIMARY;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &pv));
+        LNV_CHECK(pv.type == LNV_VALUE_STRING && strcmp(pv.u.str.ptr, "OK") == 0);
+        lnv_node_destroy(f.ui, tf);
+    }
+
+    /* 3. TextArea: user types "def" onto "abc", model immediately writes back "OK". */
+    {
+        LnvNode ta = {0u};
+        Ki2108Answer_ a;
+        LnvEvent ev;
+        LnvTextRange sel;
+        char buf[32];
+        size_t got_len = 0u;
+        memset(&a, 0, sizeof(a));
+        a.model.vtbl = &ki2108_vtbl_;
+        a.ui = f.ui;
+        a.prop = LNV_PROP_TEXT;
+        a.cur = lnv_value_string("abc", 3u);
+        a.reply = lnv_value_string("OK", 2u);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+        a.node = ta;
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+        bd.model = &a.model;
+        bd.path = "ta";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(f.ui, ta, LNV_PROP_TEXT, &bd, NULL));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_POINTER));
+        sel.start_byte = 3u;
+        sel.end_byte = 3u;
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, sel));
+        a.reply_once = true;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_INPUT;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.text.text = "def";
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        memset(buf, 0, sizeof(buf));
+        LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &got_len));
+        LNV_CHECK_EQ_U64(got_len, 2u);
+        LNV_CHECK(strcmp(buf, "OK") == 0);
+        lnv_node_destroy(f.ui, ta);
+    }
+
+    /* 4. ComboBox: selecting item 1, model immediately writes back index 2. */
+    {
+        LnvNode cb = {0u};
+        Ki2108Answer_ a;
+        LnvValue pv;
+        memset(&a, 0, sizeof(a));
+        a.model.vtbl = &ki2108_vtbl_;
+        a.ui = f.ui;
+        a.prop = LNV_PROP_SELECTED_INDEX;
+        a.cur = lnv_value_int(0);
+        a.reply = lnv_value_int(2);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+        a.node = cb;
+        LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, k_cb_items, 3u));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+        bd.model = &a.model;
+        bd.path = "idx";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(f.ui, cb, LNV_PROP_SELECTED_INDEX, &bd, NULL));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        a.reply_once = true;
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, cb, LNV_PROP_SELECTED_INDEX, 1));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        memset(&pv, 0, sizeof(pv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, cb, LNV_PROP_SELECTED_INDEX, &pv));
+        LNV_CHECK_EQ_INT(pv.u.i, 2);
+        lnv_node_destroy(f.ui, cb);
+    }
+
+    /* 5. ListView: scrolling to index 10 (y=200), two-way model on scrollOffset immediately writes back y=20. */
+    {
+        LnvNode lv = {0u};
+        ScanListModel_ lm;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        Ki2108Answer_ a;
+        LnvValue pv;
+        LnvEvent wev;
+        memset(&lm, 0, sizeof(lm));
+        lm.base.vtbl = &g_scan_list_vtbl_;
+        lm.count = 40u;
+        del.create_item = scan_create_text_item_;
+        del.bind_item = scan_bind_list_item_;
+        memset(&a, 0, sizeof(a));
+        a.model.vtbl = &ki2108_vtbl_;
+        a.ui = f.ui;
+        a.prop = LNV_PROP_SCROLL_OFFSET;
+        a.cur.type = LNV_VALUE_POINT;
+        a.cur.u.vec2 = lnv_vec2(0.0f, 0.0f);
+        a.reply.type = LNV_VALUE_POINT;
+        a.reply.u.vec2 = lnv_vec2(0.0f, 20.0f);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+        a.node = lv;
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_ITEM_EXTENT, 20.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, lv, LNV_PROP_SMOOTH_SCROLL, false));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, &lm.base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, lv));
+        bd.model = &a.model;
+        bd.path = "off";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(f.ui, lv, LNV_PROP_SCROLL_OFFSET, &bd, NULL));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        a.reply_once = true;
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(f.ui, lv, 10u, LNV_LIST_SCROLL_START, false));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        /* A tiny wheel notch down must scroll from 20 (model reply), not from 200 (ignored reply). */
+        memset(&wev, 0, sizeof(wev));
+        wev.type = LNV_EVENT_POINTER_WHEEL;
+        wev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        wev.u.pointer.x = 50.0f;
+        wev.u.pointer.y = 50.0f;
+        wev.u.pointer.wheel_y = -0.25f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &wev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        memset(&pv, 0, sizeof(pv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, lv, LNV_PROP_SCROLL_OFFSET, &pv));
+        LNV_CHECK(pv.type == LNV_VALUE_POINT && pv.u.vec2.y < 100.0f);
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, NULL));
+        lnv_node_destroy(f.ui, lv);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21430,5 +21713,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.tree_view_selection_mode_none", test_pro_tree_view_selection_mode_none},
     {"ui.pro.tree_view_rtl_keys", test_pro_tree_view_rtl_keys},
     {"ui.pro.ime_caret_updates_after_edits", test_pro_ime_caret_updates_after_edits},
+    {"ui.pro.model_answers_at_once_widgets", test_pro_model_answers_at_once_widgets},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

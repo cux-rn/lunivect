@@ -978,9 +978,16 @@ static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ 
 
     /* Update LNV_PROP_SCROLL_OFFSET without re-triggering property_changed loop (0 allocs when slot exists). */
     offset = horiz ? lnv_vec2((float)pos, 0.0f) : lnv_vec2(0.0f, (float)pos);
-    st->syncing_scroll_prop = true;
-    (void)lnv_uiscroll_write_(ui, st->self_node, offset); /* the position in double precision is what counts */
-    st->syncing_scroll_prop = false;
+    {
+        const LnvNode lv_h = st->self_node;
+        const LnvUiNode_ *n2;
+        st->syncing_scroll_prop = true;
+        (void)lnv_uiscroll_write_(ui, lv_h, offset); /* the position in double precision is what counts */
+        n2 = lnv_ui_get_node_(ui, lv_h);
+        if (n2 == NULL || n2->widget_state == NULL) return;
+        st = (LnvUiListViewState_ *)n2->widget_state;
+        st->syncing_scroll_prop = false;
+    }
 
     if (fabs(pos - prev) > 1e-4) {
         LnvNode lv_h = st->self_node;
@@ -2648,8 +2655,13 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvUiListViewState_ *st = (LnvUiListViewState_ *)self->state;
     if (n == NULL) return;
-    if (prop == LNV_PROP_SCROLL_OFFSET && !st->syncing_scroll_prop) {
-        const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
+    if (prop == LNV_PROP_SCROLL_OFFSET) {
+        const LnvUiPropEntry_ *p;
+        if (st->syncing_scroll_prop) {
+            st->syncing_scroll_prop = false;
+            return;
+        }
+        p = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
         if (p != NULL) {
             LnvValue v;
             (void)lnv_uiprop_eval_(ui, n, p, &v);

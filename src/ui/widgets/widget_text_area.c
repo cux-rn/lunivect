@@ -2886,13 +2886,19 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL) return;
-    if (prop == LNV_PROP_TEXT && !st->internal_text_write) {
+    if (prop == LNV_PROP_TEXT) {
         size_t slen = 0u;
-        const char *s = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &slen);
-        int32_t max_len = lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
+        const char *s;
+        int32_t max_len;
         char *clean = NULL;
         size_t clean_len = 0u;
         LnvResult r = LNV_OK;
+        if (st->internal_text_write) {
+            st->internal_text_write = false;
+            return;
+        }
+        s = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &slen);
+        max_len = lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
         if (slen > 0u) { /* an empty text needs no memory */
             r = lnv_te_sanitize_utf8_alloc_(self->ui->alloc, s, slen, max_len > 0 ? (uint32_t)max_len : 0u,
                                             LNV_TEXT_AREA_MAX_BYTES, false, &clean, &clean_len);
