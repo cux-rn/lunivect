@@ -355,6 +355,16 @@ typedef struct LnvMediaVideoSample_ {
     bool     is_keyframe;
 } LnvMediaVideoSample_;
 
+/* What goes beyond LnvYuvColorSpace; 0 where nothing is known. */
+typedef struct LnvMediaVideoLight_ {
+    LnvColorPrimaries primaries;
+    LnvHdrMetadata    hdr;
+} LnvMediaVideoLight_;
+
+LnvColorPrimaries lnv_media_primaries_from_cicp_(uint32_t cicp);   /* ITU-T H.273, table 2 */
+/* That of a film which does not say. */
+LnvColorMatrix lnv_media_guess_matrix_(LnvColorTransfer transfer, LnvColorPrimaries primaries, uint32_t width, uint32_t height);
+
 typedef struct LnvMediaVideoSampleTable_ {
     LnvMediaVideoSample_ *samples;        /* in the order of decoding */
     uint32_t             *by_time;        /* their numbers in the order of time */
@@ -374,6 +384,8 @@ typedef struct LnvMediaVideoSampleTable_ {
     int64_t               last_pts_ns;    /* of the last one */
     int64_t               shown_end_ns;   /* when the last one is over */
     uint32_t              first_key;      /* the sample at which to begin decoding for the first picture */
+    bool                  has_colors;     /* the file says how the colours are to be understood (colr) */
+    LnvMediaVideoLight_   light;          /* what the file says about them (colr, mdcv, clli) */
     int64_t               trak_at;        /* where the type of the track's box is in the file */
 } LnvMediaVideoSampleTable_;
 
@@ -400,6 +412,7 @@ struct LnvMediaVideoFrame {
     LnvAtomicU32                 refcount;
     const LnvAllocator          *alloc;
     LnvMediaVideoFrameInfo       info;
+    LnvMediaVideoLight_          light;           /* what the decoder says; the rest is filled in from the sample table */
     LnvMediaVideoCpuPlanes       cpu;
     uint8_t                     *cpu_storage;
     size_t                       cpu_storage_bytes;
@@ -528,6 +541,12 @@ bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
                                   int32_t src_pitch, uint32_t src_plane_h,
                                   uint32_t copy_w, uint32_t copy_h,
                                   size_t *out_uv_offset);
+/* The same for `bytes` in a component: 1 = NV12, 2 = P010. */
+bool lnv_media_nv12_validate_deep_(const uint8_t *src, size_t src_len, int32_t src_pitch, uint32_t src_plane_h,
+                                   uint32_t copy_w, uint32_t copy_h, uint32_t bytes, size_t *out_uv_offset);
+bool lnv_media_nv12_copy_deep_(const uint8_t *src, size_t src_len, int32_t src_pitch, uint32_t src_plane_h,
+                               uint32_t copy_w, uint32_t copy_h, uint32_t bytes,
+                               uint8_t *dst_y, uint32_t dst_y_pitch, uint8_t *dst_uv, uint32_t dst_uv_pitch);
 bool lnv_media_nv12_copy_checked_(const uint8_t *src, size_t src_len,
                                   int32_t src_pitch, uint32_t src_plane_h,
                                   uint32_t copy_w, uint32_t copy_h,

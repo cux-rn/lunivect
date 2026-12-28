@@ -58,3 +58,13 @@
 - `docs/rfc/0056-svg-import.md`（`T6-PAR-11`）和 `docs/adr/0023-xml-for-svg.md`：`.svg` 编成一段只读的绘制数据，离线工具 `svgc` 编进程序时不带解析器；XML 自己写最小子集，Expat 量出来 142–165 KB。
 - 写之前核对过的官方文档列在两份 RFC 的“出处”。没有核对成的：`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` 没有网页，以 SDK 头文件为准；除 Windows 以外的平台都没有真机。
 - 画布不能准确填充和自己相交的路径（RFC-0007 §7 早就写明的限制），SVG 文件里会有这样的路径。由 SVG 的解析先整理成不相交的轮廓，画布不改，见 RFC-0056 §3.3 第 8 条。
+
+## 5. HDR 和广色域视频（RFC-0055 第 4 批）
+
+PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、发淡；现在按参考算法转换，高光压到屏幕能显示的亮度。普通窗口里就有效果，不用应用改代码。标成普通 BT.709 的视频一个像素都不变。
+
+- 转换在 `render2d_yuv.hlsl`，对着 `tests/render2d/test_render2d_color.c` 里双精度的参考算法检查，RFC-0055 §9 的数值表是其中一个用例。
+- 原色和两个亮度从 MP4 的盒、AV1 的元数据、Media Foundation 的输出类型读；`lnv_media_video_frame_hdr` 交给自己画的应用。
+- Windows 上 10 位的 HEVC 以前被截成 8 位，现在解码成 `P010`。
+- `LnvRender2DTarget` 已经有 `encoding`、`white_nits`、`headroom`，视频在宽目标里直出；画布其余部分是第 1 批。
+- **只在一台 Windows 机器上试过的**：HEVC 的 HDR（本机生成的片子，不进仓库，因为夹具只收免版税的编码）。**没有测过**：Metal、GLES3、GL33 的着色器，macOS 和 Android 的硬件解码（`hvcC` 认出 10 位以后，macOS 会改要 10 位输出）。

@@ -213,7 +213,7 @@ static LnvR2dFilterImage_ r2d_flt_custom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
     memcpy(rows.v[4], cu->rect, sizeof(cu->rect));
     memcpy(rows.v[5], cu->params, sizeof(cu->params));
     rows.v[1][3] = cu->unit;
-    rows.v[2][3] = lnv_r2d_target_is_linear_(b->color_format) ? 1.0f : 0.0f;
+    rows.v[2][3] = lnv_r2d_is_linear_(&b->r->canvas, b->color_format) ? 1.0f : 0.0f;
     cur = image;
     lnv_r2d_pass_retain_(b->r, image.pass);   /* read until the end; releasing it before does nothing */
     for (k = 0u; k < n && b->result == LNV_OK; ++k) {

@@ -1337,6 +1337,185 @@ static void test_media_video_edit_lists(void)
 #endif
 }
 
+/* ==== HDR: primaries and light (RFC-0055 section 9) ============================================ */
+
+#if defined(LNV_TEST_MEDIA_DAV1D)
+/* `file` with `boxes` at the end of the description of its pictures (stsd, av01). Its `moov` is the last box. */
+static uint8_t *hd_insert_(const uint8_t *file, size_t size, const uint8_t *boxes, uint32_t n)
+{
+    static const char *const path[] = {"moov", "trak", "mdia", "minf", "stbl", "stsd", "av01"};
+    static const size_t head[] = {8u, 8u, 8u, 8u, 8u, 16u, 0u};
+    uint8_t *out = (uint8_t *)malloc(size + n);
+    size_t at = 0u, end = size, i;
+    if (out == NULL) return NULL;
+    memcpy(out, file, size);
+    for (i = 0u; i < sizeof(path) / sizeof(path[0]); ++i) {
+        size_t box = ed_find_(out, at, end, path[i]);
+        if (box == 0u) {
+            free(out);
+            return NULL;
+        }
+        end = box + ed_rd32_(out + box);
+        ed_be32_(out + box, (uint32_t)(end - box) + n);
+        at = box + head[i];
+    }
+    memmove(out + end + n, out + end, size - end);
+    memcpy(out + end, boxes, n);
+    return out;
+}
+
+/* The first picture of a film in memory: what is known about its light. */
+static bool hd_first_(LnvContext *ctx, const uint8_t *data, size_t size, LnvMediaVideoFrameInfo *fi, LnvColorPrimaries *pri,
+                      LnvHdrMetadata *hdr)
+{
+    LnvMediaVideoDecoderDesc d = lnv_media_video_decoder_desc_default();
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoFrame *frame = NULL;
+    bool ok = lnv_media_source_open_memory(ctx, data, size, NULL, &src) == LNV_OK &&
+              lnv_media_video_decoder_create(src, &d, &dec) == LNV_OK &&
+              lnv_media_video_decoder_read_frame(dec, &frame) == LNV_OK && frame != NULL;
+    if (ok) {
+        LNV_CHECK_OK(lnv_media_video_frame_info(frame, fi));
+        LNV_CHECK_OK(lnv_media_video_frame_hdr(frame, pri, hdr));
+        LNV_CHECK_OK(lnv_media_video_frame_hdr(frame, NULL, NULL));
+    }
+    lnv_media_video_frame_release(frame);
+    lnv_media_video_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    return ok;
+}
+#endif
+
+static void test_media_video_hdr(void)
+{
+#if defined(LNV_TEST_MEDIA_DAV1D)
+    /* 1000 cd/m2 for the display it was made on, 600 for the brightest pixel; then the same in boxes that are too short or too long. */
+    static const uint8_t good[44] = {
+        0, 0, 0, 32, 'm', 'd', 'c', 'v', 0x33, 0xC2, 0x86, 0xC4, 0x1D, 0x4C, 0x0B, 0xB8, 0x84, 0xD0, 0x3E, 0x80, 0x3D, 0x13, 0x40, 0x42,
+        0x00, 0x98, 0x96, 0x80, 0, 0, 0, 1,
+        0, 0, 0, 12, 'c', 'l', 'l', 'i', 0x02, 0x58, 0x00, 0xC8};
+    static const uint8_t bad[45] = {
+        0, 0, 0, 31, 'm', 'd', 'c', 'v', 0x33, 0xC2, 0x86, 0xC4, 0x1D, 0x4C, 0x0B, 0xB8, 0x84, 0xD0, 0x3E, 0x80, 0x3D, 0x13, 0x40, 0x42,
+        0x00, 0x98, 0x96, 0x80, 0, 0, 0,
+        0, 0, 0, 14, 'c', 'l', 'l', 'i', 0x02, 0x58, 0x00, 0xC8, 0, 0};
+    static uint8_t data[4096];
+    LnvContext *ctx = NULL;
+    LnvMediaVideoFrameInfo fi;
+    LnvColorPrimaries pri = 0u;
+    LnvHdrMetadata hdr;
+    uint8_t *file;
+    size_t size, i;
+    uint32_t hidden = 0u;
+    char path[512];
+    FILE *fp;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    fixture_path_(path, sizeof(path), "av1_hdr10_pq.mp4");
+    fp = fopen(path, "rb");
+    LNV_REQUIRE(fp != NULL);
+    size = fread(data, 1u, sizeof(data), fp);
+    (void)fclose(fp);
+    LNV_REQUIRE(size > 0u && size < sizeof(data));
+
+    /* What the pictures say themselves. */
+    LNV_REQUIRE(hd_first_(ctx, data, size, &fi, &pri, &hdr));
+    LNV_CHECK_EQ_INT(fi.layout, LNV_YUV_LAYOUT_I420_10LE);
+    LNV_CHECK_EQ_INT(fi.color_space.transfer, LNV_COLOR_TRANSFER_PQ);
+    LNV_CHECK_EQ_INT(fi.color_space.matrix, LNV_COLOR_MATRIX_BT2020_NCL);
+    LNV_CHECK_EQ_INT(pri, LNV_COLOR_PRIMARIES_BT2020);
+    LNV_CHECK_NEAR(hdr.max_content_nits, 1200.0f, 0.01f);
+    LNV_CHECK_NEAR(hdr.mastering_max_nits, 4000.0f, 0.01f);
+
+    /* The boxes of the file do not count then... */
+    file = hd_insert_(data, size, good, sizeof(good));
+    LNV_REQUIRE(file != NULL);
+    LNV_CHECK(hd_first_(ctx, file, size + sizeof(good), &fi, &pri, &hdr));
+    LNV_CHECK_NEAR(hdr.max_content_nits, 1200.0f, 0.01f);
+    free(file);
+    /* ...but where the pictures say nothing: both metadata OBUs get a type that nobody knows. */
+    for (i = 44u; i + 2u < size && memcmp(data + i, "moov", 4u) != 0; ++i) {
+        if (data[i] == 0x2Au && data[i + 1u] < 40u && (data[i + 2u] == 1u || data[i + 2u] == 2u)) {
+            data[i + 2u] = 30u;
+            hidden++;
+        }
+    }
+    LNV_CHECK_EQ_U64(hidden, 2u);
+    LNV_CHECK(hd_first_(ctx, data, size, &fi, &pri, &hdr));
+    LNV_CHECK(pri == LNV_COLOR_PRIMARIES_BT2020 && hdr.max_content_nits == 0.0f && hdr.mastering_max_nits == 0.0f);
+    file = hd_insert_(data, size, good, sizeof(good));
+    LNV_REQUIRE(file != NULL);
+    LNV_CHECK(hd_first_(ctx, file, size + sizeof(good), &fi, &pri, &hdr));
+    LNV_CHECK_NEAR(hdr.max_content_nits, 600.0f, 0.01f);
+    LNV_CHECK_NEAR(hdr.mastering_max_nits, 1000.0f, 0.01f);
+#if defined(LNV_HAS_RENDER2D)
+    { /* and the player hands it on */
+        LnvGpuDevice *gpu = create_test_gpu_(ctx, false);
+        if (gpu != NULL) {
+            LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+            LnvMediaPlayer *player = NULL;
+            LnvMediaSource *src = NULL;
+            LnvMediaPresentedFrame pf;
+            memset(&pf, 0, sizeof(pf));
+            pd.gpu = gpu;
+            pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+            LNV_REQUIRE(lnv_media_source_open_memory(ctx, file, size + sizeof(good), NULL, &src) == LNV_OK);
+            LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+            LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+            LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+            LNV_CHECK_OK(lnv_gpu_begin_frame(gpu, NULL));
+            LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
+            LNV_CHECK_OK(lnv_gpu_end_frame(gpu));
+            LNV_CHECK(pf.has_frame && pf.yuv.color_space.transfer == LNV_COLOR_TRANSFER_PQ);
+            LNV_CHECK_EQ_INT(pf.yuv.primaries, LNV_COLOR_PRIMARIES_BT2020);
+            LNV_CHECK_NEAR(pf.yuv.hdr.max_content_nits, 600.0f, 0.01f);
+            LNV_CHECK_NEAR(pf.yuv.hdr.mastering_max_nits, 1000.0f, 0.01f);
+            lnv_media_player_destroy(player);
+            lnv_media_source_destroy(src);
+            (void)lnv_gpu_wait_idle(gpu);
+            lnv_gpu_device_destroy(gpu);
+        }
+    }
+#endif
+    free(file);
+    file = hd_insert_(data, size, bad, sizeof(bad));
+    LNV_REQUIRE(file != NULL);
+    LNV_CHECK(hd_first_(ctx, file, size + sizeof(bad), &fi, &pri, &hdr));
+    LNV_CHECK(hdr.max_content_nits == 0.0f && hdr.mastering_max_nits == 0.0f);
+    free(file);
+
+    { /* P010: 5 x 3 pixels need rows of 12 bytes, and 3 + 2 of them */
+        uint8_t *src = (uint8_t *)malloc(60u), *y = (uint8_t *)malloc(30u), *uv = (uint8_t *)malloc(24u);
+        size_t at = 0u;
+        LNV_REQUIRE(src != NULL && y != NULL && uv != NULL);
+        for (i = 0u; i < 60u; ++i) src[i] = (uint8_t)i;
+        LNV_CHECK(lnv_media_nv12_validate_deep_(src, 60u, 12, 3u, 5u, 3u, 2u, &at) && at == 36u);
+        LNV_CHECK(!lnv_media_nv12_validate_deep_(src, 59u, 12, 3u, 5u, 3u, 2u, NULL));
+        LNV_CHECK(!lnv_media_nv12_validate_deep_(src, 60u, 11, 3u, 5u, 3u, 2u, NULL));
+        LNV_CHECK(!lnv_media_nv12_validate_deep_(src, 60u, 12, 3u, 5u, 3u, 3u, NULL));
+        LNV_CHECK(!lnv_media_nv12_copy_deep_(src, 60u, 12, 3u, 5u, 3u, 2u, y, 9u, uv, 12u));
+        LNV_CHECK(!lnv_media_nv12_copy_deep_(src, 60u, 12, 3u, 5u, 3u, 2u, y, 10u, uv, 11u));
+        LNV_CHECK(lnv_media_nv12_copy_deep_(src, 60u, 12, 3u, 5u, 3u, 2u, y, 10u, uv, 12u));
+        LNV_CHECK(y[9] == 9u && y[10] == 12u && y[29] == 33u && uv[0] == 36u && uv[23] == 59u);
+        free(src);
+        free(y);
+        free(uv);
+    }
+    LNV_CHECK_EQ_INT(lnv_media_guess_matrix_(LNV_COLOR_TRANSFER_HLG, 0u, 640u, 360u), LNV_COLOR_MATRIX_BT2020_NCL);
+    LNV_CHECK_EQ_INT(lnv_media_guess_matrix_(LNV_COLOR_TRANSFER_SDR_SRGB, LNV_COLOR_PRIMARIES_BT2020, 640u, 360u), LNV_COLOR_MATRIX_BT2020_NCL);
+    LNV_CHECK_EQ_INT(lnv_media_guess_matrix_(LNV_COLOR_TRANSFER_SDR_SRGB, 0u, 640u, 720u), LNV_COLOR_MATRIX_BT709);
+    LNV_CHECK_EQ_INT(lnv_media_guess_matrix_(LNV_COLOR_TRANSFER_UNKNOWN, 0u, 640u, 360u), LNV_COLOR_MATRIX_BT601);
+    LNV_CHECK_EQ_INT(lnv_media_primaries_from_cicp_(1u), LNV_COLOR_PRIMARIES_BT709);
+    LNV_CHECK_EQ_INT(lnv_media_primaries_from_cicp_(12u), LNV_COLOR_PRIMARIES_P3_D65);
+    LNV_CHECK_EQ_INT(lnv_media_primaries_from_cicp_(2u), LNV_COLOR_PRIMARIES_UNKNOWN);
+    memset(&hdr, 0xff, sizeof(hdr));
+    LNV_CHECK_EQ_INT(lnv_media_video_frame_hdr(NULL, &pri, &hdr), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(pri == LNV_COLOR_PRIMARIES_UNKNOWN && hdr.max_content_nits == 0.0f);
+    lnv_context_destroy(ctx);
+#else
+    printf("  SKIP media.video.hdr: LNV_MEDIA_CODEC_AV1=OFF\n");
+#endif
+}
+
 /* The versions of Windows count the time of a picture from different points (KI-323), and with a damaged start the first
  * picture that comes out is a later key frame. Here for all of them, whatever this test runs on. */
 static void test_media_video_time_of_the_first_picture(void)
@@ -3767,6 +3946,7 @@ LNV_TEST_SUITE(media_video) = {
 #endif
     {"media.video.edit_lists", test_media_video_edit_lists},
     {"media.video.edit_tables", test_media_video_edit_tables},
+    {"media.video.hdr", test_media_video_hdr},
     {"media.video.find_by_time", test_media_video_find_by_time},
     {"media.video.time_of_the_first_picture", test_media_video_time_of_the_first_picture},
     {"media.video.key_frames_around", test_media_video_key_frames_around},

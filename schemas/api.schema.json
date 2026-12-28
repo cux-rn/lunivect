@@ -9748,6 +9748,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvGpuEncoding",
+          "header": "lunivect/gpu.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvYuvPixelLayout",
           "header": "lunivect/gpu.h",
           "stability": "experimental"
@@ -9769,6 +9774,16 @@
         },
         {
           "name": "LnvYuvColorSpace",
+          "header": "lunivect/gpu.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvColorPrimaries",
+          "header": "lunivect/gpu.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvHdrMetadata",
           "header": "lunivect/gpu.h",
           "stability": "experimental"
         },
@@ -10875,6 +10890,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_GPU_ENCODING_FROM_FORMAT",
+          "header": "lunivect/gpu.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_ENCODING_EXTENDED_SRGB",
+          "header": "lunivect/gpu.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_YUV_LAYOUT_NONE",
           "header": "lunivect/gpu.h",
           "value": "0u",
@@ -10984,6 +11011,30 @@
         },
         {
           "name": "LNV_COLOR_TRANSFER_HLG",
+          "header": "lunivect/gpu.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLOR_PRIMARIES_UNKNOWN",
+          "header": "lunivect/gpu.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLOR_PRIMARIES_BT709",
+          "header": "lunivect/gpu.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLOR_PRIMARIES_BT2020",
+          "header": "lunivect/gpu.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_COLOR_PRIMARIES_P3_D65",
           "header": "lunivect/gpu.h",
           "value": "3u",
           "stability": "experimental"
@@ -12563,6 +12614,12 @@
           "name": "lnv_media_video_frame_info",
           "header": "lunivect/media.h",
           "signature": "LNV_API LnvResult lnv_media_video_frame_info(const LnvMediaVideoFrame *frame, LnvMediaVideoFrameInfo *out_info);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_media_video_frame_hdr",
+          "header": "lunivect/media.h",
+          "signature": "LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, LnvColorPrimaries *out_primaries, LnvHdrMetadata *out_hdr);",
           "stability": "experimental"
         },
         {

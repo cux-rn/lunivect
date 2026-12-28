@@ -184,7 +184,7 @@ LNV_INLINE LnvWindowColorState lnv_window_color_state_init(void);
 LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColorState *out_state);
 
 /* 接在 LnvAppFrame 末尾（由 App 填，应用只读） */
-    LnvRender2DEncoding encoding;  /* pass it on in LnvRender2DTarget::encoding, LnvR3dTarget::encoding */
+    LnvGpuEncoding encoding;  /* pass it on in LnvRender2DTarget::encoding, LnvR3dTarget::encoding */
     float white_nits;              /* pass it on */
     float headroom;                /* pass it on */
 ```
@@ -196,13 +196,13 @@ LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColor
 ### 4.5 Render2D（`render2d.h`）
 
 ```c
-/** How colours are stored in the target. @stability experimental */
-typedef uint32_t LnvRender2DEncoding;
-#define LNV_RENDER2D_ENCODING_FROM_FORMAT   0u /* default: _SRGB formats and RGBA16_FLOAT linear, the others sRGB-encoded */
-#define LNV_RENDER2D_ENCODING_EXTENDED_SRGB 1u /* RGBA16_FLOAT only: sRGB-encoded, less than 0 and more than 1 allowed */
+/** How colours are stored in the target (gpu.h: Render2D, Render3D and App use it). @stability experimental */
+typedef uint32_t LnvGpuEncoding;
+#define LNV_GPU_ENCODING_FROM_FORMAT   0u /* default: _SRGB formats and RGBA16_FLOAT linear, the others sRGB-encoded */
+#define LNV_GPU_ENCODING_EXTENDED_SRGB 1u /* RGBA16_FLOAT only: sRGB-encoded, less than 0 and more than 1 allowed */
 
 /* 接在 LnvRender2DTarget 末尾，用 LNV_DESC_HAS 读 */
-    LnvRender2DEncoding encoding;
+    LnvGpuEncoding encoding;
     float white_nits;              /* how bright 1.0 is, for HDR video; 0 = 203 (ITU-R BT.2408) */
     float headroom;                /* brightest value worth drawing, in times white, linear; 0 = 1. Only EXTENDED_SRGB has more than 1 */
 
@@ -251,7 +251,7 @@ LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer
 - `lnv_paint_wide` 对每一个收 `LnvPaint`、`LnvCanvasPaint` 的函数有效，包括 `LnvTextDrawDesc.fill`（宽颜色的文字）。只收 `LnvColor8` 的参数（图片的 `tint`、阴影、滤镜的颜色）不变，见 §14。
 - `encoding = EXTENDED_SRGB` 而纹理不是 `RGBA16_FLOAT`：`lnv_render2d_begin` 返回 `LNV_ERR_INVALID_ARGUMENT`。`headroom` 不是有限数或小于 1 当 1，大于 50 当 50。
 
-3D 渲染：`LnvR3dTarget` 末尾加同名的 `LnvRender2DEncoding encoding`（类型移到 `gpu.h` 里定义成 `LnvGpuEncoding`，`LnvRender2DEncoding` 是它的别名）。`EXTENDED_SRGB` 时色调映射的结果编码成扩展 sRGB 写出；结果仍在 0..1（色调映射的目标不变，见 §14）。
+3D 渲染：`LnvR3dTarget` 末尾加同名的 `LnvGpuEncoding encoding`。`EXTENDED_SRGB` 时色调映射的结果编码成扩展 sRGB 写出；结果仍在 0..1（色调映射的目标不变，见 §14）。
 
 ### 4.6 UI（`ui.h`）
 
@@ -348,7 +348,7 @@ typedef struct LnvHdrMetadata {
 LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, LnvColorPrimaries *out_primaries, LnvHdrMetadata *out_hdr);
 ```
 
-`LnvMediaVideoFrameInfo`、`LnvYuvColorSpace` 没有 `size`，不能加字段，所以另加函数。`VideoView` 自己取、自己填，应用不用管。来源：MP4 的 `colr`（`nclx`）、`mdcv`、`clli` 盒；AV1 的元数据 OBU（dav1d 的 `content_light`、`mastering_display`）。盒的长度不对就当没有。
+`LnvMediaVideoFrameInfo`、`LnvYuvColorSpace` 没有 `size`，不能加字段，所以另加函数。`VideoView` 自己取、自己填，应用不用管。来源：MP4 的 `colr`（`nclx`）、`mdcv`、`clli` 盒；AV1 的元数据 OBU（dav1d 的 `content_light`、`mastering_display`）；Media Foundation 输出类型上的原色、传递函数、`MF_MT_MAX_LUMINANCE_LEVEL`、`MF_MT_MAX_MASTERING_LUMINANCE`（单位都是尼特，出处 14）。画面自己带的先算，没有的才看文件；盒的长度不对就当没有。没写矩阵的，PQ、HLG、BT.2020 按 BT.2020 猜，别的照旧按大小猜。Windows 上 10 位的片子解码成 `P010`，不再截成 8 位（系统不肯给时退回 `NV12`）。`LNV_YUV_LAYOUT_RGBA8` 的帧照原样画，不看颜色说明。
 
 ## 5. 窗口怎么跟着屏幕变
 
@@ -509,6 +509,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 11. Wayland，`color-management-v1`：<https://wayland.app/protocols/color-management-v1>
 12. ICC.1:2022（配置文件第 4.4 版）：<https://www.color.org/specification/ICC.1-2022-05.pdf>。`cicp` 标签在 §9.2.17，旧 `Lab` 编码在表 42、43，`mAB ` 在 §10.12。
 13. W3C，*CSS Color Module Level 4*（`color()`、`oklch()` 的写法）：<https://www.w3.org/TR/css-color-4/>
+14. Microsoft，`MF_MT_MAX_LUMINANCE_LEVEL`、`MF_MT_MAX_MASTERING_LUMINANCE`：单位是尼特。<https://learn.microsoft.com/windows/win32/medfound/mf-mt-max-luminance-level>、<https://learn.microsoft.com/windows/win32/medfound/mf-mt-max-mastering-luminance>
 
 ## 12. 分几批做
 
@@ -578,3 +579,10 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 3. ICC：每个偏移加长度用不会溢出的写法；表的项数乘字节数。
 4. 换交换链时旧的后备缓冲是不是都放开了（D3D11 的 `ResizeBuffers` 失败多半因为这个）。
 5. `auto` 会不会在两种状态之间来回跳。
+
+## 17. 做的时候和上面不同的地方
+
+正文已经改成现在的样子，这里只记改了什么、为什么。
+
+- **编码只有一个名字**：`LnvGpuEncoding` 放在 `gpu.h`，画布、3D、App 都用它，不另起 `LnvRender2DEncoding`。两套同值的常数只会让人问“用哪个”。
+- **电影院的 P3**（H.273 的原色 11，白点不是 D65）当 `P3_D65`：白显示成屏幕的白，只有很小的色差；另加一种原色不值。

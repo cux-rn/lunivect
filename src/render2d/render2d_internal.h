@@ -59,6 +59,7 @@
 #define LNV_R2D_BLEND_ERASE LNV_R2D_BLEND_COUNT          /* dst * (1 - src.a); not in the API */
 #define LNV_R2D_BLEND_STATE_COUNT (LNV_R2D_BLEND_COUNT + 1u)
 #define LNV_R2D_TARGET_FMT_COUNT 6u    /* 0..4 user color formats, 5 = R8_UNORM internal mask */
+#define LNV_R2D_WHITE_NITS 203.0f      /* of a target that does not say: the reference white of ITU-R BT.2408 */
 #define LNV_R2D_LAYER_POOL_IDLE_FRAMES 180u /* release idle pooled textures unused for >= 180 frames */
 
 /* 128-byte per-instance GPU layout (8 x FLOAT4 vertex attributes). */
@@ -108,8 +109,8 @@ typedef struct LnvR2dYuvInst_ {
     float uv_y_clamp[4];   /* (min_u, min_v, max_u, max_v) 0.5-texel inset luma clamp */
     float uv_c[4];         /* (cu0, cv0, cu1, cv1) visible crop in chroma plane UV */
     float uv_c_clamp[4];   /* (min_cu, min_cv, max_cu, max_cv) 0.5-texel inset chroma clamp */
-    float tint[4];         /* premultiplied tint * opacity */
-    float meta[4];         /* (quad_pad_x, quad_pad_y, packed_cfg, clip_index) */
+    float tint[4];         /* premultiplied tint * opacity; HDR: (0xRRGGBB, a * opacity, brightest of the target, its white), nits */
+    float meta[4];         /* (quad_pad_x, quad_pad_y, packed_cfg, clip_index + 256 * brightest nits of HDR content) */
 } LnvR2dYuvInst_;
 
 /* Display list item kind. */
@@ -544,6 +545,9 @@ struct LnvCanvas {
     LnvColor8 clear_color;
     float content_scale;
     int64_t time_ns;
+    bool extended;             /* LNV_GPU_ENCODING_EXTENDED_SRGB: RGBA16_FLOAT is not linear */
+    float white_nits;          /* > 0 */
+    float headroom;            /* >= 1 */
 
     LnvResult error;           /* nothing is drawn, and later calls are ignored: no memory, no device, a stack that does not fit */
     LnvResult first_error;     /* also those that only cost one command */
@@ -722,7 +726,8 @@ typedef struct LnvR2dTessMesh_ {
 
 /* Internal helpers shared between render2d.c, canvas.c, atlas.c and path.c */
 void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);
-bool lnv_r2d_target_is_linear_(LnvGpuFormat fmt);
+/* Are colours in passes of this format stored without the curve of sRGB? */
+bool lnv_r2d_is_linear_(const LnvCanvas *c, LnvGpuFormat fmt);
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 /* The same without a text: that of the first error is there already. */
 void lnv_r2d_canvas_note_(LnvCanvas *c, LnvResult err);

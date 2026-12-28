@@ -594,6 +594,12 @@ LNV_API LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture tex
  */
 LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture, LnvGpuTextureDesc *out_desc);
 
+/** How colours are stored in a texture that Render2D or Render3D draws into (RFC-0055). @stability experimental */
+typedef uint32_t LnvGpuEncoding;
+#define LNV_GPU_ENCODING_FROM_FORMAT   0u /* default: linear in _SRGB formats and RGBA16_FLOAT, with the curve of sRGB in the others */
+#define LNV_GPU_ENCODING_EXTENDED_SRGB 1u /* RGBA16_FLOAT only: with the curve of sRGB; less than 0 (colours that sRGB does not have) and
+                                           * more than 1 (brighter than white) allowed */
+
 /* ==== YUV video frames (RFC-0019, @stability experimental) ==================================== */
 
 typedef uint32_t LnvYuvPixelLayout;
@@ -607,7 +613,7 @@ typedef uint32_t LnvYuvPixelLayout;
 #define LNV_YUV_LAYOUT_RGBA8     7u /* 1 plane: RGBA8_UNORM / BGRA8_UNORM passthrough */
 
 typedef uint32_t LnvColorMatrix;
-#define LNV_COLOR_MATRIX_UNKNOWN    0u /* inferred: >= 720p (w>=1280 || h>=720) -> BT709, else BT601 */
+#define LNV_COLOR_MATRIX_UNKNOWN    0u /* inferred: PQ or HLG -> BT2020_NCL; >= 720p (w>=1280 || h>=720) -> BT709, else BT601 */
 #define LNV_COLOR_MATRIX_BT601      1u /* ITU-R BT.601 (SD) */
 #define LNV_COLOR_MATRIX_BT709      2u /* ITU-R BT.709 (HD) */
 #define LNV_COLOR_MATRIX_BT2020_NCL 3u /* ITU-R BT.2020 non-constant luminance */
@@ -620,8 +626,8 @@ typedef uint32_t LnvColorRange;
 typedef uint32_t LnvColorTransfer;
 #define LNV_COLOR_TRANSFER_UNKNOWN  0u /* inferred -> SDR_SRGB */
 #define LNV_COLOR_TRANSFER_SDR_SRGB 1u /* BT.709 / sRGB / BT.1886 SDR */
-#define LNV_COLOR_TRANSFER_PQ       2u /* SMPTE ST 2084 (HDR10; metadata preserved, tonemap Phase 6+) */
-#define LNV_COLOR_TRANSFER_HLG      3u /* ARIB STD-B67 (metadata preserved, Phase 6+) */
+#define LNV_COLOR_TRANSFER_PQ       2u /* SMPTE ST 2084 (HDR10): light in cd/m2, mapped to what the target can show */
+#define LNV_COLOR_TRANSFER_HLG      3u /* ARIB STD-B67, as on a display with 1000 cd/m2; mapped like PQ */
 
 typedef struct LnvYuvColorSpace {
     LnvColorMatrix   matrix;
@@ -630,6 +636,19 @@ typedef struct LnvYuvColorSpace {
     bool             matrix_inferred; /* true when stream lacked VUI/colr metadata (03-media.md §6) */
     bool             range_inferred;
 } LnvYuvColorSpace;
+
+typedef uint32_t LnvColorPrimaries;
+#define LNV_COLOR_PRIMARIES_UNKNOWN 0u /* inferred: BT2020 with PQ or HLG, else BT709 */
+#define LNV_COLOR_PRIMARIES_BT709   1u /* those of sRGB */
+#define LNV_COLOR_PRIMARIES_BT2020  2u
+#define LNV_COLOR_PRIMARIES_P3_D65  3u /* Display P3 */
+
+/** How bright an HDR video is meant to be, as its file says. All 0: nothing is known, and 1000 cd/m2 is assumed.
+ *  @stability experimental */
+typedef struct LnvHdrMetadata {
+    float mastering_max_nits;          /* of the display on which it was made (SMPTE ST 2086), cd/m2; 0 = not known */
+    float max_content_nits;            /* of its brightest pixel (MaxCLL), cd/m2; 0 = not known */
+} LnvHdrMetadata;
 
 /**
  * Shared POD descriptor of a multi-plane YUV (or single-plane RGBA) video frame residing in
@@ -648,6 +667,8 @@ typedef struct LnvGpuYuvFrame {
     uint32_t          src_y;
     uint32_t          src_width;
     uint32_t          src_height;
+    LnvColorPrimaries primaries;   /* RFC-0055; not looked at for RGBA8 */
+    LnvHdrMetadata    hdr;         /* RFC-0055; for PQ */
 } LnvGpuYuvFrame;
 
 /* ==== Samplers ================================================================================ */

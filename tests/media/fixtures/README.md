@@ -73,6 +73,14 @@ ffmpeg -f lavfi -i "color=c=black:s=64x64:r=25:d=2,geq=lum='16+4*N':cb=128:cr=12
   -fflags +bitexact -flags:v +bitexact -flags:a +bitexact -map_metadata -1 av1_aac_numbered.mp4
 ```
 
+## HDR10 (`T6-REF-01`, RFC-0055)
+
+Two grey halves, 100 cd/m2 on the left and 1000 cd/m2 on the right, with the metadata of HDR10 in the bitstream (mastered at 4000 cd/m2, brightest pixel 1200 cd/m2). Written by `generate_fixtures.py` with the encoder SVT-AV1 of the same FFmpeg build as at the top: `libaom` through FFmpeg does not write the metadata.
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `av1_hdr10_pq.mp4` | MP4 (`av01` + `colr`) | 128×64, 30 fps, 3 frames, 10-bit `yuv420p10le`, PQ, BT.2020 Limited | 949 B | `13264cd8010802d141652fdb8fca885c37715ec5b5c2d1fe49c039ea7cf58113` |
+
 ## MP3 Fixture (`T5-OPUS-A`)
 
 The same sweep. The first frame (182 bytes) holds only the Xing/LAME tag; the 40 frames after it use the bit reservoir, so decoding a frame needs data of up to four frames before it. The first of them needs none, so a test can repeat the 40 frames to get a long file.

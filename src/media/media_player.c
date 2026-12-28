@@ -3914,6 +3914,7 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
             pf.yuv.plane_count = player->pres_ring[chosen_slot].plane_count;
             pf.yuv.layout = fi.layout;
             pf.yuv.color_space = fi.color_space;
+            (void)lnv_media_video_frame_hdr(chosen, &pf.yuv.primaries, &pf.yuv.hdr);
             pf.yuv.width = fi.width;
             pf.yuv.height = fi.height;
         }

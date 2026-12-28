@@ -1096,6 +1096,22 @@ Query immutable metadata for `frame`.
 @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
 @stability experimental
 
+#### `lnv_media_video_frame_hdr`
+
+```c
+LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, LnvColorPrimaries *out_primaries,
+                                            LnvHdrMetadata *out_hdr);
+```
+
+Which colours `frame` can have, and how bright it is meant to be (RFC-0055 section 9): for LnvGpuYuvFrame::primaries and ::hdr of
+applications that make one themselves. LnvMediaPresentedFrame::yuv has it already. LNV_COLOR_PRIMARIES_UNKNOWN and zeros where
+the file does not say.
+
+@thread any-thread (concurrent read-safe)
+@ownership Writes into caller-owned `*out_primaries` and `*out_hdr`; either may be NULL.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+@stability experimental
+
 #### `lnv_media_video_frame_cpu_planes`
 
 ```c

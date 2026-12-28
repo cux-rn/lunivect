@@ -26,6 +26,14 @@ static const GUID K_MF_MT_FRAME_SIZE       = { 0x1652c33d, 0xd6b2, 0x4012, { 0xb
 static const GUID K_MF_MT_DEFAULT_STRIDE   = { 0x644b4e48, 0x1e02, 0x4516, { 0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6 } };
 static const GUID K_MF_MEDIATYPE_VIDEO     = { 0x73646976, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 static const GUID K_MF_VIDEO_NV12          = { 0x3231564e, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+static const GUID K_MF_VIDEO_P010          = { 0x30313050, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+#define LNV_MF_PRIMARIES_DISPLAY_P3 13u   /* MFVideoPrimaries_Display_P3: not in older headers */
+static const GUID K_MF_MT_PRIMARIES        = { 0xdbfbe4d7, 0x0740, 0x4ee0, { 0x81, 0x92, 0x85, 0x0a, 0xb0, 0xe2, 0x19, 0x35 } };
+static const GUID K_MF_MT_TRANSFER         = { 0x5fb0fce9, 0xbe5c, 0x4935, { 0xa8, 0x11, 0xec, 0x83, 0x8f, 0x8e, 0xed, 0x93 } };
+static const GUID K_MF_MT_YUV_MATRIX       = { 0x3e23d450, 0x2c75, 0x4d25, { 0xa0, 0x0e, 0xb9, 0x16, 0x70, 0xd1, 0x23, 0x27 } };
+static const GUID K_MF_MT_NOMINAL_RANGE    = { 0xc21b8ee5, 0xb956, 0x4071, { 0x8d, 0xaf, 0x32, 0x5e, 0xdf, 0x5c, 0xab, 0x11 } };
+static const GUID K_MF_MT_MAX_CONTENT      = { 0x50253128, 0xc110, 0x4de4, { 0x98, 0xae, 0x46, 0xa3, 0x24, 0xfa, 0xe6, 0xda } };
+static const GUID K_MF_MT_MAX_MASTERING    = { 0xd6c6b997, 0x272f, 0x4ca1, { 0x8d, 0x00, 0x80, 0x42, 0x11, 0x1a, 0x0f, 0xf6 } };
 static const GUID K_MF_VIDEO_H264          = { 0x34363248, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 static const GUID K_MF_VIDEO_HEVC          = { 0x43564548, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 static const GUID K_MF_VIDEO_VP90          = { 0x30395056, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
@@ -1171,6 +1179,9 @@ typedef struct WinMfVidImpl_ {
     uint32_t              coded_w;
     uint32_t              coded_h;
     int32_t               default_stride;
+    LnvYuvPixelLayout     layout;      /* NV12, or P010 for a film with 10 bits */
+    LnvYuvColorSpace      color_space; /* what the file says, and what it does not from the system */
+    LnvMediaVideoLight_   light;
     bool                  using_dxva;
     uint64_t              gpu_gen;
     LnvMediaVideoFrame   *pending_frame;
@@ -1253,6 +1264,53 @@ static void win_mf_close_reader_(WinMfVidImpl_ *im)
     im->bs = NULL;
 }
 
+/* How the pictures are stored and what their colours mean, as the reader says. The file knows better where it says something. */
+static void win_mf_take_colors_(WinMfVidImpl_ *im, const LnvMediaVideoDecoder *dec, IMFMediaType *mt)
+{
+    LnvYuvColorSpace *cs = &im->color_space;
+    GUID sub;
+    UINT32 v;
+    *cs = dec->track.color_space;
+    memset(&im->light, 0, sizeof(im->light));
+    im->layout = SUCCEEDED(IMFMediaType_GetGUID(mt, &K_MF_MT_SUBTYPE, &sub)) && IsEqualGUID(&sub, &K_MF_VIDEO_P010)
+                     ? LNV_YUV_LAYOUT_P010 : LNV_YUV_LAYOUT_NV12;
+    if (!im->table->has_colors) {
+        if (SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_YUV_MATRIX, &v))) {
+            LnvColorMatrix m = v == (UINT32)MFVideoTransferMatrix_BT709 ? LNV_COLOR_MATRIX_BT709 :
+                               v == (UINT32)MFVideoTransferMatrix_BT601 ? LNV_COLOR_MATRIX_BT601 :
+                               v == (UINT32)MFVideoTransferMatrix_BT2020_10 || v == (UINT32)MFVideoTransferMatrix_BT2020_12
+                                   ? LNV_COLOR_MATRIX_BT2020_NCL : LNV_COLOR_MATRIX_UNKNOWN;
+            if (m != LNV_COLOR_MATRIX_UNKNOWN) {
+                cs->matrix = m;
+                cs->matrix_inferred = false;
+            }
+        }
+        if (SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_NOMINAL_RANGE, &v)) &&
+            (v == (UINT32)MFNominalRange_0_255 || v == (UINT32)MFNominalRange_16_235)) {
+            cs->range = v == (UINT32)MFNominalRange_0_255 ? LNV_COLOR_RANGE_FULL : LNV_COLOR_RANGE_LIMITED;
+            cs->range_inferred = false;
+        }
+        if (SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_TRANSFER, &v))) {
+            if (v == (UINT32)MFVideoTransFunc_2084) cs->transfer = LNV_COLOR_TRANSFER_PQ;
+            else if (v == (UINT32)MFVideoTransFunc_HLG) cs->transfer = LNV_COLOR_TRANSFER_HLG;
+        }
+        if (SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_PRIMARIES, &v))) {
+            if (v == (UINT32)MFVideoPrimaries_BT709) im->light.primaries = LNV_COLOR_PRIMARIES_BT709;
+            else if (v == (UINT32)MFVideoPrimaries_BT2020) im->light.primaries = LNV_COLOR_PRIMARIES_BT2020;
+            else if (v == (UINT32)MFVideoPrimaries_DCI_P3 || v == LNV_MF_PRIMARIES_DISPLAY_P3) im->light.primaries = LNV_COLOR_PRIMARIES_P3_D65;
+        }
+        if (cs->matrix_inferred) { /* the system does not say that it is the one of BT.2020 */
+            cs->matrix = lnv_media_guess_matrix_(cs->transfer, im->light.primaries, dec->track.width, dec->track.height);
+        }
+    }
+    if (im->table->light.hdr.max_content_nits <= 0.0f && SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_MAX_CONTENT, &v))) {
+        im->light.hdr.max_content_nits = (float)v;
+    }
+    if (im->table->light.hdr.mastering_max_nits <= 0.0f && SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_MAX_MASTERING, &v))) {
+        im->light.hdr.mastering_max_nits = (float)v;
+    }
+}
+
 /* After a failure there may be a part of it: close it. */
 static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, bool enable_dxva)
 {
@@ -1266,6 +1324,9 @@ static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, 
     im->coded_w = 0u;
     im->coded_h = 0u;
     im->default_stride = 0;
+    im->layout = LNV_YUV_LAYOUT_NV12;
+    im->color_space = dec->track.color_space;
+    memset(&im->light, 0, sizeof(im->light));
     im->inbox = mfv_inbox_create_();
     if (im->inbox == NULL) return E_OUTOFMEMORY;
     im->bs = (MfvByteStream_ *)lnv_media_mf_shared_alloc_(sizeof(*im->bs));
@@ -1333,8 +1394,15 @@ static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, 
     hr = im->rt.p_MFCreateMediaType(&out_mt);
     if (FAILED(hr)) return hr;
     (void)IMFMediaType_SetGUID(out_mt, &K_MF_MT_MAJOR_TYPE, &K_MF_MEDIATYPE_VIDEO);
-    (void)IMFMediaType_SetGUID(out_mt, &K_MF_MT_SUBTYPE, &K_MF_VIDEO_NV12);
-    hr = IMFSourceReader_SetCurrentMediaType(im->reader, im->stream_idx, NULL, out_mt);
+    hr = E_FAIL;
+    if (dec->track.bit_depth > 8u) { /* in 8 bits the dark parts of HDR have steps */
+        (void)IMFMediaType_SetGUID(out_mt, &K_MF_MT_SUBTYPE, &K_MF_VIDEO_P010);
+        hr = IMFSourceReader_SetCurrentMediaType(im->reader, im->stream_idx, NULL, out_mt);
+    }
+    if (FAILED(hr)) {
+        (void)IMFMediaType_SetGUID(out_mt, &K_MF_MT_SUBTYPE, &K_MF_VIDEO_NV12);
+        hr = IMFSourceReader_SetCurrentMediaType(im->reader, im->stream_idx, NULL, out_mt);
+    }
     IMFMediaType_Release(out_mt);
     if (FAILED(hr)) return hr;
 
@@ -1347,6 +1415,7 @@ static HRESULT win_mf_open_parts_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec, 
         if (SUCCEEDED(IMFMediaType_GetUINT32(cur_mt, &K_MF_MT_DEFAULT_STRIDE, &stride_u32))) {
             im->default_stride = (int32_t)stride_u32;
         }
+        win_mf_take_colors_(im, dec, cur_mt);
         IMFMediaType_Release(cur_mt);
     }
     if (im->coded_w == 0u) im->coded_w = dec->track.width;
@@ -1372,7 +1441,7 @@ static LnvResult win_mf_result_(WinMfVidImpl_ *im, HRESULT hr, LnvResult other)
 }
 
 /* An answer can say that the pictures are stored in another size from now on. Each reader does so with its first one. */
-static void win_mf_take_type_(WinMfVidImpl_ *im, DWORD flags)
+static void win_mf_take_type_(WinMfVidImpl_ *im, const LnvMediaVideoDecoder *dec, DWORD flags)
 {
     IMFMediaType *mt = NULL;
     UINT64 fsize = 0u;
@@ -1384,6 +1453,7 @@ static void win_mf_take_type_(WinMfVidImpl_ *im, DWORD flags)
         im->coded_h = (uint32_t)(fsize & 0xFFFFFFFFu);
     }
     im->default_stride = SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_DEFAULT_STRIDE, &st)) ? (int32_t)st : 0;
+    win_mf_take_colors_(im, dec, mt);
     IMFMediaType_Release(mt);
 }
 
@@ -1535,7 +1605,7 @@ static LnvResult win_mf_ready_(LnvMediaVideoDecoder *dec)
                 win_mf_close_reader_(im);
                 continue;
             }
-            win_mf_take_type_(im, old.flags); /* the picture is not needed, but what comes with it is */
+            win_mf_take_type_(im, dec, old.flags); /* the picture is not needed, but what comes with it is */
         }
         if (at->has_last) {
             raw_ns = win_mf_key_before_(im, at->last_ns + LNV_MFV_ROUNDING_NS) + im->time_shift + LNV_MFV_ROUNDING_NS;
@@ -1623,7 +1693,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             res = win_mf_result_(im, answer.hr, LNV_ERR_INVALID_DATA);
             break;
         }
-        win_mf_take_type_(im, sflags);
+        win_mf_take_type_(im, dec, sflags);
         if ((sflags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u) {
             if (sample != NULL) IMFSample_Release(sample);
             res = LNV_OK;
@@ -1691,8 +1761,9 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     f->info.height = gh;
                     f->info.display_width = (dec->track.display_width == dec->track.width) ? gw : dec->track.display_width;
                     f->info.display_height = (dec->track.display_height == dec->track.height) ? gh : dec->track.display_height;
-                    f->info.layout = LNV_YUV_LAYOUT_NV12;
-                    f->info.color_space = dec->track.color_space;
+                    f->info.layout = im->layout;
+                    f->info.color_space = im->color_space;
+                    f->light = im->light;
                     f->info.is_gpu_backed = true;
                     f->info.gpu_generation = im->gpu_gen;
                     memset(surf, 0, sizeof(*surf));
@@ -1729,7 +1800,8 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             uint32_t cw, ch;
             uint32_t pw[3];
             uint32_t ph[3];
-            uint32_t pbpp[3] = { 1u, 2u, 0u };
+            const uint32_t bytes = im->layout == LNV_YUV_LAYOUT_P010 ? 2u : 1u;
+            uint32_t pbpp[3] = { bytes, 2u * bytes, 0u };
             uint8_t *dst_p[3] = { NULL, NULL, NULL };
             uint32_t dst_pitch[3] = { 0u, 0u, 0u };
             LnvMediaVideoFrameInfo fi;
@@ -1761,8 +1833,8 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             fi.height = h;
             fi.display_width = (dec->track.display_width == dec->track.width) ? w : dec->track.display_width;
             fi.display_height = (dec->track.display_height == dec->track.height) ? h : dec->track.display_height;
-            fi.layout = LNV_YUV_LAYOUT_NV12;
-            fi.color_space = dec->track.color_space;
+            fi.layout = im->layout;
+            fi.color_space = im->color_space;
             fi.is_gpu_backed = false;
             fi.gpu_generation = 0u;
 
@@ -1793,8 +1865,8 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                         if (im->default_stride != 0) {
                             pitch = (LONG)im->default_stride;
                             have_span = true;
-                        } else if (im->coded_w <= (uint32_t)INT32_MAX) {
-                            pitch = (LONG)im->coded_w;
+                        } else if (im->coded_w <= (uint32_t)INT32_MAX / 2u) {
+                            pitch = (LONG)(im->coded_w * bytes);
                             have_span = true;
                         }
                     }
@@ -1802,20 +1874,21 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             }
 
             if (!have_span ||
-                !lnv_media_nv12_validate_src_((const uint8_t *)scan0, src_len,
-                                              (int32_t)pitch, im->coded_h, w, h, NULL)) {
+                !lnv_media_nv12_validate_deep_((const uint8_t *)scan0, src_len,
+                                               (int32_t)pitch, im->coded_h, w, h, bytes, NULL)) {
                 res = LNV_ERR_INVALID_DATA;
             } else {
                 f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, pbpp, 2u, dst_p, dst_pitch);
                 if (f == NULL) {
                     res = LNV_ERR_OUT_OF_MEMORY;
-                } else if (!lnv_media_nv12_copy_checked_((const uint8_t *)scan0, src_len,
-                                                         (int32_t)pitch, im->coded_h, w, h,
-                                                         dst_p[0], dst_pitch[0],
-                                                         dst_p[1], dst_pitch[1])) {
+                } else if (!lnv_media_nv12_copy_deep_((const uint8_t *)scan0, src_len,
+                                                      (int32_t)pitch, im->coded_h, w, h, bytes,
+                                                      dst_p[0], dst_pitch[0],
+                                                      dst_p[1], dst_pitch[1])) {
                     lnv_media_video_frame_release(f);
                     res = LNV_ERR_INVALID_DATA;
                 } else {
+                    f->light = im->light;
                     *out_frame = f;
                     res = LNV_OK;
                 }

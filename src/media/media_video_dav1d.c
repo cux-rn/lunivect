@@ -54,7 +54,8 @@ static void lnv_dav1d_fill_colorspace_(const Dav1dPicture *pic, const LnvYuvColo
             out->range = LNV_COLOR_RANGE_UNKNOWN;
         }
     }
-    if (out->matrix == LNV_COLOR_MATRIX_UNKNOWN && fallback != NULL && fallback->matrix != LNV_COLOR_MATRIX_UNKNOWN) {
+    if (out->matrix == LNV_COLOR_MATRIX_UNKNOWN && fallback != NULL && fallback->matrix != LNV_COLOR_MATRIX_UNKNOWN &&
+        !(fallback->matrix_inferred && sh != NULL)) {
         out->matrix = fallback->matrix;
         out->matrix_inferred = fallback->matrix_inferred;
     }
@@ -66,9 +67,8 @@ static void lnv_dav1d_fill_colorspace_(const Dav1dPicture *pic, const LnvYuvColo
         out->transfer = fallback->transfer;
     }
     if (out->matrix == LNV_COLOR_MATRIX_UNKNOWN) {
-        uint32_t w = (uint32_t)pic->p.w;
-        uint32_t h = (uint32_t)pic->p.h;
-        out->matrix = (w >= 1280u || h >= 720u) ? LNV_COLOR_MATRIX_BT709 : LNV_COLOR_MATRIX_BT601;
+        out->matrix = lnv_media_guess_matrix_(out->transfer, sh != NULL ? lnv_media_primaries_from_cicp_((uint32_t)sh->pri) : 0u,
+                                              (uint32_t)pic->p.w, (uint32_t)pic->p.h);
         out->matrix_inferred = true;
     }
     if (out->range == LNV_COLOR_RANGE_UNKNOWN) {
@@ -133,6 +133,11 @@ static LnvResult lnv_dav1d_picture_to_frame_(LnvMediaVideoDecoder *dec, const Da
 
     frame = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, pbpp, 3u, dst_ptrs, dst_pitch);
     if (frame == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (pic->seq_hdr != NULL) frame->light.primaries = lnv_media_primaries_from_cicp_((uint32_t)pic->seq_hdr->pri);
+    if (pic->mastering_display != NULL) {
+        frame->light.hdr.mastering_max_nits = (float)pic->mastering_display->max_luminance / 256.0f;
+    }
+    if (pic->content_light != NULL) frame->light.hdr.max_content_nits = (float)pic->content_light->max_content_light_level;
 
     for (p = 0u; p < 3u; ++p) {
         const uint8_t *src_p = (const uint8_t *)pic->data[p];

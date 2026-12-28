@@ -272,16 +272,14 @@ bool lnv_media_nv12_subspan_(const uint8_t *buf_start, size_t buf_len,
     return true;
 }
 
-bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
-                                  int32_t src_pitch, uint32_t src_plane_h,
-                                  uint32_t copy_w, uint32_t copy_h,
-                                  size_t *out_uv_offset)
+bool lnv_media_nv12_validate_deep_(const uint8_t *src, size_t src_len, int32_t src_pitch, uint32_t src_plane_h,
+                                   uint32_t copy_w, uint32_t copy_h, uint32_t bytes, size_t *out_uv_offset)
 {
     uint32_t cw, ch;
     size_t pitch, uv_row_bytes, uv_off, uv_stride_rows, uv_last_row_end, total_req;
 
     if (out_uv_offset != NULL) *out_uv_offset = 0u;
-    if (src == NULL || copy_w == 0u || copy_h == 0u) return false;
+    if (src == NULL || copy_w == 0u || copy_h == 0u || bytes == 0u || bytes > 2u) return false;
     if (copy_w > LNV_MEDIA_MAX_VIDEO_WIDTH || copy_h > LNV_MEDIA_MAX_VIDEO_HEIGHT ||
         (uint64_t)copy_w * (uint64_t)copy_h > (uint64_t)LNV_MEDIA_MAX_VIDEO_WIDTH * 4320ULL) {
         return false;
@@ -290,9 +288,9 @@ bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
 
     cw = (copy_w + 1u) / 2u;
     ch = (copy_h + 1u) / 2u;
-    uv_row_bytes = (size_t)cw * 2u;
+    uv_row_bytes = (size_t)cw * 2u * bytes;
     pitch = (size_t)(uint32_t)src_pitch;
-    if (pitch < (size_t)copy_w || pitch < uv_row_bytes) return false;
+    if (pitch < (size_t)copy_w * bytes || pitch < uv_row_bytes) return false;
 
     if (lnv_mul_overflow_size((size_t)src_plane_h, pitch, &uv_off)) return false;
     if (lnv_mul_overflow_size((size_t)(ch - 1u), pitch, &uv_stride_rows)) return false;
@@ -304,11 +302,9 @@ bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
     return true;
 }
 
-bool lnv_media_nv12_copy_checked_(const uint8_t *src, size_t src_len,
-                                  int32_t src_pitch, uint32_t src_plane_h,
-                                  uint32_t copy_w, uint32_t copy_h,
-                                  uint8_t *dst_y, uint32_t dst_y_pitch,
-                                  uint8_t *dst_uv, uint32_t dst_uv_pitch)
+bool lnv_media_nv12_copy_deep_(const uint8_t *src, size_t src_len, int32_t src_pitch, uint32_t src_plane_h,
+                               uint32_t copy_w, uint32_t copy_h, uint32_t bytes,
+                               uint8_t *dst_y, uint32_t dst_y_pitch, uint8_t *dst_uv, uint32_t dst_uv_pitch)
 {
     size_t uv_off = 0u;
     size_t pitch, uv_row_bytes;
@@ -316,25 +312,42 @@ bool lnv_media_nv12_copy_checked_(const uint8_t *src, size_t src_len,
     const uint8_t *uv_src;
 
     if (dst_y == NULL || dst_uv == NULL) return false;
-    if (!lnv_media_nv12_validate_src_(src, src_len, src_pitch, src_plane_h, copy_w, copy_h, &uv_off)) {
+    if (!lnv_media_nv12_validate_deep_(src, src_len, src_pitch, src_plane_h, copy_w, copy_h, bytes, &uv_off)) {
         return false;
     }
     cw = (copy_w + 1u) / 2u;
     ch = (copy_h + 1u) / 2u;
-    uv_row_bytes = (size_t)cw * 2u;
-    if ((size_t)dst_y_pitch < (size_t)copy_w || (size_t)dst_uv_pitch < uv_row_bytes) {
+    uv_row_bytes = (size_t)cw * 2u * bytes;
+    if ((size_t)dst_y_pitch < (size_t)copy_w * bytes || (size_t)dst_uv_pitch < uv_row_bytes) {
         return false;
     }
 
     pitch = (size_t)(uint32_t)src_pitch;
     uv_src = src + uv_off;
     for (row = 0u; row < copy_h; ++row) {
-        memcpy(dst_y + (size_t)row * (size_t)dst_y_pitch, src + (size_t)row * pitch, (size_t)copy_w);
+        memcpy(dst_y + (size_t)row * (size_t)dst_y_pitch, src + (size_t)row * pitch, (size_t)copy_w * bytes);
     }
     for (row = 0u; row < ch; ++row) {
         memcpy(dst_uv + (size_t)row * (size_t)dst_uv_pitch, uv_src + (size_t)row * pitch, uv_row_bytes);
     }
     return true;
+}
+
+bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  size_t *out_uv_offset)
+{
+    return lnv_media_nv12_validate_deep_(src, src_len, src_pitch, src_plane_h, copy_w, copy_h, 1u, out_uv_offset);
+}
+
+bool lnv_media_nv12_copy_checked_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  uint8_t *dst_y, uint32_t dst_y_pitch,
+                                  uint8_t *dst_uv, uint32_t dst_uv_pitch)
+{
+    return lnv_media_nv12_copy_deep_(src, src_len, src_pitch, src_plane_h, copy_w, copy_h, 1u, dst_y, dst_y_pitch, dst_uv, dst_uv_pitch);
 }
 
 void lnv_media_video_frame_retain(LnvMediaVideoFrame *frame)
@@ -366,6 +379,33 @@ LnvResult lnv_media_video_frame_info(const LnvMediaVideoFrame *frame, LnvMediaVi
 {
     if (frame == NULL || out_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
     *out_info = frame->info;
+    return LNV_OK;
+}
+
+LnvColorPrimaries lnv_media_primaries_from_cicp_(uint32_t cicp)
+{
+    switch (cicp) {
+    case 1u: return LNV_COLOR_PRIMARIES_BT709;
+    case 9u: return LNV_COLOR_PRIMARIES_BT2020;
+    case 11u:                              /* the P3 of cinemas: another white, and that is shown as the white of the screen */
+    case 12u: return LNV_COLOR_PRIMARIES_P3_D65;
+    default: return LNV_COLOR_PRIMARIES_UNKNOWN;
+    }
+}
+
+LnvColorMatrix lnv_media_guess_matrix_(LnvColorTransfer transfer, LnvColorPrimaries primaries, uint32_t width, uint32_t height)
+{
+    if (transfer >= LNV_COLOR_TRANSFER_PQ || primaries == LNV_COLOR_PRIMARIES_BT2020) return LNV_COLOR_MATRIX_BT2020_NCL;
+    return width >= 1280u || height >= 720u ? LNV_COLOR_MATRIX_BT709 : LNV_COLOR_MATRIX_BT601;
+}
+
+LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, LnvColorPrimaries *out_primaries, LnvHdrMetadata *out_hdr)
+{
+    if (out_primaries != NULL) *out_primaries = LNV_COLOR_PRIMARIES_UNKNOWN;
+    if (out_hdr != NULL) memset(out_hdr, 0, sizeof(*out_hdr));
+    if (frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (out_primaries != NULL) *out_primaries = frame->light.primaries;
+    if (out_hdr != NULL) *out_hdr = frame->light.hdr;
     return LNV_OK;
 }
 
@@ -560,6 +600,14 @@ int64_t lnv_media_video_shift_from_(const LnvMediaVideoSampleTable_ *tbl, int64_
     return since_first != NULL ? earliest_ns : earliest_ns - first_ns;
 }
 
+/* Each part that the decoder does not know, from the file. */
+static void lnv_vid_complete_light_(LnvMediaVideoLight_ *light, const LnvMediaVideoLight_ *file)
+{
+    if (light->primaries == LNV_COLOR_PRIMARIES_UNKNOWN) light->primaries = file->primaries;
+    if (light->hdr.mastering_max_nits <= 0.0f) light->hdr.mastering_max_nits = file->hdr.mastering_max_nits;
+    if (light->hdr.max_content_nits <= 0.0f) light->hdr.max_content_nits = file->hdr.max_content_nits;
+}
+
 /* The next picture that is shown: those before and behind the edit of an MP4 track are decoded, but left out. */
 static LnvResult lnv_vid_read_shown_(LnvMediaVideoDecoder *decoder, LnvMediaVideoFrame **out_frame)
 {
@@ -592,6 +640,7 @@ static LnvResult lnv_vid_read_shown_(LnvMediaVideoDecoder *decoder, LnvMediaVide
             if (tbl->end_ns > 0 && over > tbl->end_ns) over = tbl->end_ns;
             if (fi->pts_ns < tbl->start_ns) fi->pts_ns = tbl->start_ns;
             if (fi->duration_ns > 0) fi->duration_ns = over > fi->pts_ns ? over - fi->pts_ns : 0;
+            lnv_vid_complete_light_(&(*out_frame)->light, &tbl->light);
             return LNV_OK;
         }
         lnv_media_video_frame_release(*out_frame);

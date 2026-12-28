@@ -108,6 +108,15 @@ typedef struct LnvRender2DTarget {
     LnvColor8 clear_color;         /* sRGB-encoded, straight alpha */
     float content_scale;           /* physical pixels per DIP; 0 = 1 */
     int64_t time_ns;               /* passed to custom shaders; 0 is fine */
+    /** LnvAppFrame::encoding (RFC-0055). EXTENDED_SRGB needs RGBA16_FLOAT.
+     * @stability experimental */
+    LnvGpuEncoding encoding;
+    /** How bright 1.0 is in cd/m2, for HDR video: LnvAppFrame::white_nits. 0 = 203 (ITU-R BT.2408).
+     * @stability experimental */
+    float white_nits;
+    /** The brightest light worth drawing, in times white: LnvAppFrame::headroom. 0 = 1. More than 1 only with EXTENDED_SRGB.
+     * @stability experimental */
+    float headroom;
 } LnvRender2DTarget;
 ```
 
@@ -1530,6 +1539,9 @@ Draw a YUV (or single-plane RGBA) video frame into `dst` (DIP) using Render2D's 
 color-conversion shader (BT.601 / BT.709 / BT.2020 NCL, limited/full range, SDR sRGB->linear
 on _SRGB / RGBA16_FLOAT targets; RFC-0019 §2.5). Respects transform, scissor, rounded-rect
 SDF clip, R8 path clip masks, layers, opacity, and blend mode automatically.
+PQ and HLG are mapped to what the target can show, LnvRender2DTarget::headroom times its white, with the curve of
+ITU-R BT.2390; colours of BT.2020 and P3 that the target does not have lose chroma (RFC-0055 section 9). RGBA8 frames are
+drawn as they are, whatever `color_space` says.
 @return void (errors recorded on canvas sticky error state).
 @ownership Borrows `frame` for the call and `frame->planes[0..plane_count-1]` for the GPU frame.
 @thread owner thread

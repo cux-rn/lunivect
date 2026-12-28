@@ -479,7 +479,7 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
 {
     LnvRender2D *r = c->r2d;
     LnvR2dFilterChain_ *ch;
-    bool linear = lnv_r2d_target_is_linear_(c->target_format), tiled = false;
+    bool linear = lnv_r2d_is_linear_(c, c->target_format), tiled = false;
     LnvR2dBox_ extent, need;
     LnvMat3 m = *phys;   /* to pixels of the target, like the boxes; `phys` is relative to the current pass */
     LnvRect box = c->filter_box;
@@ -918,7 +918,7 @@ static LnvR2dFilterImage_ r2d_flt_bloom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIma
     /* The light lives in half floats if the device can: it is mostly dim, and `intensity` multiplies every rounding.
      * In 8 bits it fits as well, since a mean of colours is never more than 1; linear light is stored sRGB-encoded
      * then, like in the target itself, or there would be hardly any steps where it is dark. */
-    b->color_format = lnv_r2d_target_is_linear_(color_format) ? LNV_GPU_FORMAT_RGBA8_UNORM_SRGB : LNV_GPU_FORMAT_RGBA8_UNORM;
+    b->color_format = lnv_r2d_is_linear_(&b->r->canvas, color_format) ? LNV_GPU_FORMAT_RGBA8_UNORM_SRGB : LNV_GPU_FORMAT_RGBA8_UNORM;
     if (!b->r->bloom_8bit && (lnv_gpu_device_format_features(b->r->device, LNV_GPU_FORMAT_RGBA16_FLOAT) & half) == half) {
         b->color_format = LNV_GPU_FORMAT_RGBA16_FLOAT;
     }
@@ -945,7 +945,7 @@ static LnvR2dFilterImage_ r2d_flt_bloom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIma
     memset(&rows, 0, sizeof(rows));
     rows.v[0][0] = s->p.bloom.threshold;
     rows.v[0][1] = s->p.bloom.knee;
-    rows.v[0][2] = lnv_r2d_target_is_linear_(color_format) ? 1.0f : 0.0f;
+    rows.v[0][2] = lnv_r2d_is_linear_(&b->r->canvas, color_format) ? 1.0f : 0.0f;
     rows.v[0][3] = 1.0f;
     for (k = 1u; k <= n; ++k) {
         level[k] = lnv_r2d_flt_pass_(b, LNV_R2D_FILTER_PS_BLOOM, r2d_flt_bloom_cells(need[k], lit[k]), 1 << k, 1 << k, false,
@@ -1081,7 +1081,7 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
             next = s->p.custom->hooks->draw(&b, cur, s, out);
             break;
         default: {
-            LnvR2dFilterShader_ shader = r2d_flt_pixel_rows(s, out, lnv_r2d_target_is_linear_(b.color_format), &rows);
+            LnvR2dFilterShader_ shader = r2d_flt_pixel_rows(s, out, lnv_r2d_is_linear_(c, b.color_format), &rows);
             LnvR2dFilterImage_ table;
             memset(&table, 0, sizeof(table));
             if (s->kind == LNV_FILTER_COLOR_LUT) {
@@ -1138,7 +1138,7 @@ static LnvResult r2d_replay_composite(LnvRender2D *r, uint32_t inner, uint32_t p
     item.inst.paint1[1] = 1.0f;
     item.inst.paint1[2] = 1.0f;
     item.inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
-    item.inst.meta[1] = lnv_r2d_target_is_linear_(p->format) ? 1.0f : 0.0f;
+    item.inst.meta[1] = lnv_r2d_is_linear_(&r->canvas, p->format) ? 1.0f : 0.0f;
     item.inst.meta[2] = (float)LNV_R2D_TEX_EXTRA_NEAREST;
     item.blend = LNV_CANVAS_BLEND_NORMAL;
     item.scissor[2] = p->width;

@@ -834,6 +834,19 @@ LNV_API LnvResult lnv_media_video_frame_info(const LnvMediaVideoFrame *frame,
                                              LnvMediaVideoFrameInfo *out_info);
 
 /**
+ * Which colours `frame` can have, and how bright it is meant to be (RFC-0055 section 9): for LnvGpuYuvFrame::primaries and ::hdr of
+ * applications that make one themselves. LnvMediaPresentedFrame::yuv has it already. LNV_COLOR_PRIMARIES_UNKNOWN and zeros where
+ * the file does not say.
+ *
+ * @thread any-thread (concurrent read-safe)
+ * @ownership Writes into caller-owned `*out_primaries` and `*out_hdr`; either may be NULL.
+ * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, LnvColorPrimaries *out_primaries,
+                                            LnvHdrMetadata *out_hdr);
+
+/**
  * Map CPU planes of a CPU-backed frame. Returns LNV_ERR_UNSUPPORTED on GPU-only zero-copy frames
  * (no implicit GPU->CPU readback stall).
  *

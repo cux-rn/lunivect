@@ -1470,7 +1470,7 @@ void lnv_canvas_pop(LnvCanvas *c)
                 inst.paint1[1] = 1.0f;
                 inst.paint1[2] = 1.0f; /* axis-aligned 1:1 physical pixel alignment */
                 inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
-                inst.meta[1] = lnv_r2d_target_is_linear_(cp->format) ? 1.0f : 0.0f;
+                inst.meta[1] = lnv_r2d_is_linear_(c, cp->format) ? 1.0f : 0.0f;
                 inst.meta[2] = (float)(enlarge ? LNV_R2D_TEX_EXTRA_LIN : LNV_R2D_TEX_EXTRA_NEAREST);
                 inst.meta[3] = (float)c->clip_index;
 
@@ -2716,9 +2716,7 @@ void lnv_canvas_draw_texture(LnvCanvas *c, LnvGpuTexture texture, const LnvRect 
     inv_h = 1.0f / (float)td.height;
     tex_src = (sampling == LNV_CANVAS_SAMPLING_NEAREST) ? LNV_R2D_TEX_EXTRA_NEAREST : LNV_R2D_TEX_EXTRA_LIN;
     /* Hardware sampling of _SRGB or float textures already produces linear values when target is linear. */
-    already_linear = (c->target_format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
-                      c->target_format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
-                      c->target_format == LNV_GPU_FORMAT_RGBA16_FLOAT) &&
+    already_linear = lnv_r2d_is_linear_(c, c->target_format) &&
                      (td.format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
                       td.format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
                       td.format == LNV_GPU_FORMAT_RGBA16_FLOAT);
@@ -2732,6 +2730,17 @@ static bool r2d_yuv_format_is_rgba_(LnvGpuFormat fmt)
     return fmt == LNV_GPU_FORMAT_RGBA8_UNORM || fmt == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
            fmt == LNV_GPU_FORMAT_BGRA8_UNORM || fmt == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
            fmt == LNV_GPU_FORMAT_RGBA16_FLOAT;
+}
+
+/* How bright the brightest pixel of HDR content is, in cd/m2. */
+static uint32_t r2d_yuv_peak_(LnvColorTransfer transfer, const LnvHdrMetadata *hdr)
+{
+    float peak = 1000.0f;   /* of HLG by definition, of PQ when the file says nothing */
+    if (transfer == LNV_COLOR_TRANSFER_PQ && hdr != NULL) {
+        if (hdr->max_content_nits > 0.0f) peak = hdr->max_content_nits;   /* false for NaN */
+        else if (hdr->mastering_max_nits > 0.0f) peak = hdr->mastering_max_nits;
+    }
+    return (uint32_t)(lnv_clampf(peak, LNV_R2D_WHITE_NITS, 10000.0f) + 0.5f);
 }
 
 static void r2d_yuv_clamp_bounds_(float x0, float y0, float x1, float y1, float tw, float th, float out[4])
@@ -2764,6 +2773,8 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
     uint32_t k;
     LnvColorMatrix mat;
     LnvColorRange rng;
+    LnvColorPrimaries primaries = LNV_COLOR_PRIMARIES_UNKNOWN;
+    uint32_t transfer = 0u;      /* in the shader: 1 = PQ, 2 = HLG */
     bool already_linear = false;
     bool axis_aligned = false;
     uint32_t packed_cfg;
@@ -2797,6 +2808,11 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
         frame->color_space.range > LNV_COLOR_RANGE_FULL ||
         frame->color_space.transfer > LNV_COLOR_TRANSFER_HLG) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_yuv: unknown color space enum");
+        return;
+    }
+    if (LNV_DESC_HAS(frame, LnvGpuYuvFrame, primaries)) primaries = frame->primaries;
+    if (primaries > LNV_COLOR_PRIMARIES_P3_D65) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_yuv: unknown primaries %u", (unsigned)primaries);
         return;
     }
 
@@ -2938,7 +2954,9 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
     }
 
     mat = frame->color_space.matrix;
-    if (mat == LNV_COLOR_MATRIX_UNKNOWN) {
+    if (mat == LNV_COLOR_MATRIX_UNKNOWN && frame->color_space.transfer >= LNV_COLOR_TRANSFER_PQ) {
+        mat = LNV_COLOR_MATRIX_BT2020_NCL;
+    } else if (mat == LNV_COLOR_MATRIX_UNKNOWN) {
         mat = (frame->width >= 1280u || frame->height >= 720u) ? LNV_COLOR_MATRIX_BT709 : LNV_COLOR_MATRIX_BT601;
     }
     rng = frame->color_space.range;
@@ -2946,10 +2964,14 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
         rng = LNV_COLOR_RANGE_LIMITED;
     }
     if (frame->layout == LNV_YUV_LAYOUT_RGBA8) {
-        already_linear = lnv_r2d_target_is_linear_(c->target_format) &&
+        primaries = LNV_COLOR_PRIMARIES_BT709;
+        already_linear = lnv_r2d_is_linear_(c, c->target_format) &&
                          (td[0].format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
                           td[0].format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
                           td[0].format == LNV_GPU_FORMAT_RGBA16_FLOAT);
+    } else if (frame->color_space.transfer >= LNV_COLOR_TRANSFER_PQ) {
+        transfer = frame->color_space.transfer - LNV_COLOR_TRANSFER_PQ + 1u;
+        if (primaries == LNV_COLOR_PRIMARIES_UNKNOWN) primaries = LNV_COLOR_PRIMARIES_BT2020;
     }
 
     memset(&yinst, 0, sizeof(yinst));
@@ -3027,6 +3049,11 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
         yinst.tint[1] = lnv_srgb_to_linear((float)tint.g / 255.0f) * a;
         yinst.tint[2] = lnv_srgb_to_linear((float)tint.b / 255.0f) * a;
         yinst.tint[3] = a;
+    } else if (transfer != 0u) {
+        yinst.tint[0] = (float)(((uint32_t)tint.r << 16) | ((uint32_t)tint.g << 8) | tint.b);
+        yinst.tint[1] = ((float)tint.a / 255.0f) * c->opacity;
+        yinst.tint[2] = lnv_minf(c->white_nits * c->headroom, 10000.0f);
+        yinst.tint[3] = c->white_nits;
     } else {
         r2d_premul_color(tint, c->opacity, yinst.tint);
     }
@@ -3036,9 +3063,16 @@ void lnv_canvas_draw_yuv(LnvCanvas *c, const LnvGpuYuvFrame *frame, LnvRect dst,
                  (((rng == LNV_COLOR_RANGE_FULL) ? 1u : 0u) << 5) |
                  (((sampling == LNV_CANVAS_SAMPLING_NEAREST) ? 1u : 0u) << 6) |
                  ((axis_aligned ? 1u : 0u) << 7) |
-                 ((already_linear ? 1u : 0u) << 8);
+                 ((already_linear ? 1u : 0u) << 8) |
+                 (transfer << 9) |
+                 ((primaries >= LNV_COLOR_PRIMARIES_BT2020 ? primaries - LNV_COLOR_PRIMARIES_BT709 : 0u) << 11) |
+                 ((c->extended ? 1u : 0u) << 13);
     yinst.meta[2] = (float)packed_cfg;
-    yinst.meta[3] = (float)c->clip_index;
+    yinst.meta[3] = (float)c->clip_index;   /* at most LNV_R2D_CLIPS_PER_CHUNK, so less than 256 */
+    if (transfer != 0u) {
+        const LnvHdrMetadata *hdr = LNV_DESC_HAS(frame, LnvGpuYuvFrame, hdr) ? &frame->hdr : NULL;
+        yinst.meta[3] += 256.0f * (float)r2d_yuv_peak_(frame->color_space.transfer, hdr);   /* exact: below 2^24 */
+    }
 
     memset(&item, 0, sizeof(item));
     memcpy(&item.inst, &yinst, sizeof(yinst));

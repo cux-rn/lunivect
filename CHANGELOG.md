@@ -9,6 +9,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Colours (`T6-RFC-04`, `T6-REF-01`, RFC-0055, experimental):
+  - Changes what is seen of existing programs: HDR video (PQ, HLG) is mapped to what the window can show with the tone curve of ITU-R BT.2390 (until now it was drawn as if it were sRGB, grey and flat), and video that says that it has the primaries of BT.2020 or P3 is converted to sRGB. Video of 10 bits is decoded to 10 bits on Windows (P010); without a matrix in the file, PQ, HLG and BT.2020 imply the one of BT.2020.
+  - Added `LnvGpuYuvFrame.primaries` and `.hdr` (`LnvColorPrimaries`, `LnvHdrMetadata`), and `lnv_media_video_frame_hdr`: read from the `colr`, `mdcv` and `clli` boxes of an MP4, from AV1 streams and from Media Foundation. The player and `VideoView` need nothing from the application.
 - Filters of applications and ready-made effects (`T6-FX-03`, `T6-FX-04b`, RFC-0052, experimental):
   - Added `LNV_FILTER_CUSTOM` with `LnvFilterCustom`, `LnvFilterEffect` and `lnv_filter_custom`: a shader of the application as one step of the `filters` of a layer or a backdrop and of the `filter` and `backdropFilter` of a control. `tools/shaderc` compiles it from an `.hlsl` file with `--render2d-filter` (or `"mode": "render2d_filter"`); `lunivect/shaders/render2d_filter.hlsli` says what it can use.
   - Added `lunivect/render2d_effects.h` with twenty-two of them: directional, zoom, spin and progressive blur, displacement, wave, ripple, swirl, vignette, chromatic aberration, pixels, dots, scan lines, glitch, sharpening, hue/saturation/lightness, 3 x 3 convolution, chroma key, bevel, brightness to alpha for masks, a background that keeps text on it legible (`lnv_effect_legible`), and a magnifying glass (`lnv_effect_magnify`). A program contains those that it calls.

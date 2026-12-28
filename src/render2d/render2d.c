@@ -214,11 +214,11 @@ static bool r2d_is_user_target_format(LnvGpuFormat fmt)
     return fi >= 0 && fi < 5;
 }
 
-bool lnv_r2d_target_is_linear_(LnvGpuFormat fmt)
+bool lnv_r2d_is_linear_(const LnvCanvas *c, LnvGpuFormat fmt)
 {
     return fmt == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
            fmt == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
-           fmt == LNV_GPU_FORMAT_RGBA16_FLOAT;
+           (fmt == LNV_GPU_FORMAT_RGBA16_FLOAT && !c->extended);
 }
 
 static LnvGpuBlendState r2d_blend_state(LnvCanvasBlend blend)
@@ -1493,6 +1493,8 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     LnvGpuTextureDesc td;
     float scale;
     uint64_t gen;
+    LnvGpuEncoding encoding = LNV_GPU_ENCODING_FROM_FORMAT;
+    float white_nits = LNV_R2D_WHITE_NITS, headroom = 1.0f;
     LnvResult res;
 
     if (out_canvas != NULL) *out_canvas = NULL;
@@ -1516,6 +1518,18 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: content_scale must be finite and > 0");
     }
 
+    if (LNV_DESC_HAS(target, LnvRender2DTarget, encoding)) encoding = target->encoding;
+    if (encoding > LNV_GPU_ENCODING_EXTENDED_SRGB) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_begin: unknown encoding %u", (unsigned)encoding);
+    }
+    if (LNV_DESC_HAS(target, LnvRender2DTarget, white_nits) && target->white_nits > 0.0f) {   /* false for NaN */
+        white_nits = lnv_clampf(target->white_nits, 1.0f, 10000.0f);
+    }
+    if (LNV_DESC_HAS(target, LnvRender2DTarget, headroom) && encoding == LNV_GPU_ENCODING_EXTENDED_SRGB &&
+        target->headroom > 1.0f && isfinite(target->headroom)) {
+        headroom = lnv_minf(target->headroom, 50.0f);
+    }
+
     /* Validate device state, owner thread, and open GPU frame through RFC-0009 frame queries. */
     if (lnv_gpu_device_is_lost(r->device)) {
         return lnv_r2d_fail_(r, LNV_ERR_DEVICE_LOST, "lnv_render2d_begin: GPU device is lost");
@@ -1531,6 +1545,10 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
         !r2d_is_user_target_format(td.format)) {
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
                              "lnv_render2d_begin: target texture must be 2D RENDER_TARGET in RGBA8/BGRA8/RGBA16F");
+    }
+    if (encoding == LNV_GPU_ENCODING_EXTENDED_SRGB && td.format != LNV_GPU_FORMAT_RGBA16_FLOAT) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT,
+                             "lnv_render2d_begin: LNV_GPU_ENCODING_EXTENDED_SRGB needs a target in RGBA16_FLOAT");
     }
 
     lnv_r2d_atlas_reclaim_retired_(r);
@@ -1590,6 +1608,9 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->canvas.clear_color = target->clear_color;
     r->canvas.content_scale = scale;
     r->canvas.time_ns = target->time_ns;
+    r->canvas.extended = encoding == LNV_GPU_ENCODING_EXTENDED_SRGB;
+    r->canvas.white_nits = white_nits;
+    r->canvas.headroom = headroom;
     r->canvas.error = LNV_OK;
     r->canvas.current_pass = 0u;
     r->canvas.pass_origin_x = 0;
@@ -1664,7 +1685,7 @@ static LnvResult r2d_frame_params(LnvRender2D *r, const LnvR2dPass_ *p, int32_t 
     fp.viewport_inv[2] = -1.0f - (float)x * fp.viewport_inv[0];
     fp.viewport_inv[3] = 1.0f - (float)y * fp.viewport_inv[1];
     fp.target_info[0] = r->canvas.content_scale;
-    fp.target_info[1] = lnv_r2d_target_is_linear_(p->format) ? 1.0f : 0.0f;
+    fp.target_info[1] = lnv_r2d_is_linear_(&r->canvas, p->format) ? 1.0f : 0.0f;
     fp.target_info[2] = 1.0f / (float)r->grad_capacity;
     fp.target_info[3] = 0.0f;
     res = lnv_gpu_frame_alloc(r->device, sizeof(fp), r->caps.uniform_offset_alignment, out);
@@ -1681,7 +1702,7 @@ static void r2d_clear_color(const LnvCanvas *c, float out[4])
     out[0] = (float)c->clear_color.r / 255.0f;
     out[1] = (float)c->clear_color.g / 255.0f;
     out[2] = (float)c->clear_color.b / 255.0f;
-    if (lnv_r2d_target_is_linear_(c->target_format)) {
+    if (lnv_r2d_is_linear_(c, c->target_format)) {
         out[0] = lnv_srgb_to_linear(out[0]);
         out[1] = lnv_srgb_to_linear(out[1]);
         out[2] = lnv_srgb_to_linear(out[2]);

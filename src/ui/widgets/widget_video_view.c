@@ -375,11 +375,11 @@ static bool lnv_wvv_frame_planes_valid_(const LnvGpuDevice *dev, const LnvGpuYuv
     uint32_t k;
 
     if (dev == NULL || f == NULL || lnv_gpu_device_is_lost(dev)) return false;
-    if (f->size < (uint32_t)sizeof(LnvGpuYuvFrame)) return false;
+    if (!LNV_DESC_HAS(f, LnvGpuYuvFrame, src_height)) return false;
     if (f->width == 0u || f->height == 0u) return false;
     if (f->color_space.matrix > LNV_COLOR_MATRIX_BT2020_NCL ||
         f->color_space.range > LNV_COLOR_RANGE_FULL ||
-        f->color_space.transfer > LNV_COLOR_TRANSFER_HLG) {
+        f->color_space.transfer > LNV_COLOR_TRANSFER_HLG || f->primaries > LNV_COLOR_PRIMARIES_P3_D65) {
         return false;
     }
 
@@ -740,7 +740,7 @@ LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame
         return LNV_OK;
     }
 
-    if (frame->size < (uint32_t)sizeof(LnvGpuYuvFrame) || frame->width == 0u || frame->height == 0u ||
+    if (!LNV_DESC_HAS(frame, LnvGpuYuvFrame, src_height) || frame->width == 0u || frame->height == 0u ||
         frame->plane_count == 0u || frame->plane_count > 3u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
                             "lnv_video_view_set_frame: invalid LnvGpuYuvFrame descriptor");
@@ -750,7 +750,9 @@ LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame
         uint32_t dw = (display_width > 0u) ? display_width : frame->width;
         uint32_t dh = (display_height > 0u) ? display_height : frame->height;
         bool size_changed = (!st->has_frame) || (st->display_width != dw) || (st->display_height != dh);
-        st->frame = *frame;
+        memset(&st->frame, 0, sizeof(st->frame));   /* a program that was built before the last members existed */
+        memcpy(&st->frame, frame, frame->size < sizeof(st->frame) ? (size_t)frame->size : sizeof(st->frame));
+        st->frame.size = (uint32_t)sizeof(st->frame);
         st->has_frame = true;
         st->display_width = dw;
         st->display_height = dh;
