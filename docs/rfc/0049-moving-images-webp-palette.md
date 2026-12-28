@@ -158,7 +158,7 @@ LNV_API bool lnv_image_accent_color(const LnvImageColor *colors, uint32_t count,
 | 两个都要 | 115 KB | 75 KB |
 | `LnvImageAnimation`，含 APNG | 14 KB | 6 KB |
 | `lnv_image_main_colors`、`lnv_image_accent_color` | 8 KB | 3 KB |
-| 控件 `AnimatedImage` | @@WIDGET@@ KB | 4 KB |
+| 控件 `AnimatedImage` | 5 KB；程序里还没有 `Image` 控件时 8 KB | 4 KB |
 
   GIF 和 WebP 大部分是 Wuffs 的解码器，里面有 VP8 和 VP8L 两套。估得低了，功能不砍。
 - 256 × 256 的 GIF 一帧不超过 0.5 毫秒。
