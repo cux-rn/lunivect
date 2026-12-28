@@ -98,7 +98,7 @@ LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLa
 2. **相位按行的左边算**，不按每段字形：一个词分成几段时，波浪和虚线是接着的。
 3. 一行里相邻的、样子相同的合成一条，和现在一样。
 4. **画法只有一份**：`lnv_canvas_draw_text_layout`、`widget_common.c`、`widget_rich_text.c` 现在各有一份，都改成叫上面的函数。`RichText` 里的点线现在画成实线，这样顺带修好。实线、点线、粗线画出来的像素不变。
-5. **波浪线用成批的曲线画**（`lnv_canvas_stroke_curves` 或同一套内部函数），一篇文档里几百个错词仍是几个批次。每条线最多 4096 段，超过时波长放大，和点线的做法一样。
+5. **波浪线不带新的着色器进来**：一段线是一条描边的路径，一篇文档里几百个错词仍是几个批次。每条线最多 4096 段，超过时波长放大，和点线的做法一样。原来写的是 `lnv_canvas_stroke_curves`，它会给每个带文字的程序加 61 KB（2026-12-28 改）。路径画得慢，见 KI-2241。
 6. `lnv_text_layout_create` 照旧检查：未知的位、未知的样式、非有限或负的粗细、非有限的偏移都是 `LNV_ERR_INVALID_ARGUMENT`。
 
 `Text` 的新属性：`textDecoration`（Flags：`underline`、`strikethrough`、`overline`）、`textDecorationStyle`（Enum，顺序同上面的常量）、`textDecorationColor`（Color，默认透明：用文字的颜色）。都能绑定；颜色变化只重画。
