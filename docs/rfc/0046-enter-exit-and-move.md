@@ -126,7 +126,7 @@ LNV_API void lnv_ui_finish_motion(LnvUi *ui);
 
 ## 8. 这一次不做
 
-`ListView`、`TreeView`、`TableView`、`TileView` 的行：行节点是回收的，要从模型的增、删、移通知里算，另开一批。主题里弹出层默认的动画：等手感定了再加，加的时候只改主题。
+`ListView`、`TreeView`、`TableView`、`TileView` 的行：行节点是回收的，要从模型的增、删、移通知里算：`ListView` 和 `TreeView` 见 `RFC-0047`，`TableView` 不做，理由在那里的 §6。主题里弹出层默认的动画：等手感定了再加，加的时候只改主题。
 
 ## 9. 代价
 
