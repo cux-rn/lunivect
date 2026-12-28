@@ -1203,7 +1203,7 @@ LNV_API void      lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListen
    LNV_API LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id,
                                                 char *out_buf, size_t buf_cap, size_t *out_len);
    ```
-   `NULL` 或空串显示 `panel_id`，查询时得到的也是空串，长度 0。上限和 `LnvDockPanelDesc::title_utf8` 一样。复制的办法和 `lnv_dock_space_active_panel` 一样。改了要重新排版，浮动窗口的标题跟着换，告诉读屏软件。标题不进布局 JSON。
+   `NULL` 或空串显示 `panel_id`，查询时得到的也是空串，长度 0。上限和 `LnvDockPanelDesc::title_utf8` 一样。复制的办法和 `lnv_dock_space_active_panel` 一样。改了要重新排版，浮动窗口的标题跟着换（`LnvUiHostServices` 末尾加 `set_floating_window_title`，可以是 `NULL`），告诉读屏软件。标题不进布局 JSON。
 2. **图标**：`LnvDockPanelDesc` 末尾加 `const char *icon_name`（默认 `NULL`），另有 `lnv_dock_space_set_panel_icon(ui, dock, panel_id, icon_name)`。画在标题前面，和 `TabView.iconName` 一样；`Ctrl+Tab` 的列表里也有。名字的上限是 `LNV_UI_MAX_ICON_NAME_BYTES`，没有注册的名字什么也不画，位置照留。标签窄到放不下图标加 24 DIP 的字时不画图标。
 3. **默认值**：`lnv_menu_model_item_default()`、`lnv_tool_bar_item_desc_default()`、`lnv_status_section_desc_default()`，都是头文件里的 `LNV_INLINE`。最后一个的 `visible` 是 `true`：清零以后忘了写它，整段状态栏就看不见。
 4. **不改的**：`onTabCloseRequested` 和 `onPanelClose` 名字不对称，两个都已经在用，留着，指南里写明两者是一回事。

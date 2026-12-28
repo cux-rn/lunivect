@@ -2773,14 +2773,14 @@ static LNV_UI_NOINLINE_ LnvResult lnv_wds_set_panel_str_(LnvUi *ui, LnvNode dock
         lnv_ui_mark_node_dirty_handle_(ui, dock,
                                        LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-        lnv_uisem_notify_name_(ui, lnv_semantic_id_virtual(dock, LNV_WDS_SUB_TAB_BASE | (uint32_t)p_slot));
-        if (p->floating && p->viewport_id != LNV_VIEWPORT_MAIN) {
+        {
+            /* Both of the next two can run code of the application, which may take the panel away. */
+            const LnvViewportId vp = p->floating ? p->viewport_id : LNV_VIEWPORT_MAIN;
             char title_snap[LNV_DOCK_MAX_TITLE_BYTES + 1u];
-            LnvViewportId vp = p->viewport_id;
-            const char *disp = (p->title_len > 0u) ? p->title_utf8 : p->panel_id;
-            size_t dlen = (p->title_len > 0u) ? p->title_len : p->panel_id_len;
-            memcpy(title_snap, disp, dlen + 1u);
-            lnv_ui_viewport_set_title_(ui, vp, title_snap);
+            if (p->title_len > 0u) memcpy(title_snap, p->title_utf8, p->title_len + 1u);
+            else memcpy(title_snap, p->panel_id, p->panel_id_len + 1u);
+            lnv_uisem_notify_name_(ui, lnv_semantic_id_virtual(dock, LNV_WDS_SUB_TAB_BASE | (uint32_t)p_slot));
+            lnv_ui_viewport_set_title_(ui, vp, title_snap); /* nothing for the main window */
         }
     } else {
         if (p->icon_name != NULL) lnv_free(ui->alloc, p->icon_name, p->icon_len + 1u, 1u);
