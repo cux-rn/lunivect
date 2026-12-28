@@ -1293,4 +1293,216 @@ wd.material = LNV_WINDOW_MATERIAL_MAIN;
 
 例子：[`examples/material-demo/main.c`](../../examples/material-demo/main.c)，四个窗口放在一起比。
 
+## 3.20 颜色：广色域和 HDR
+
+实验性接口（`RFC-0055`）。普通的颜色叫 sRGB，`lnv_color8` 和 `"#RRGGBB"` 写的都是它。很多屏幕能显示更艳的颜色（Display P3），开了 HDR 还能比白更亮。什么都不写时，程序的窗口、颜色和图片都和以前一样。
+
+| 我想要 | 写什么 | 普通屏幕上 |
+|---|---|---|
+| 手机、相机拍的照片颜色对 | 解码时 `color = lnv_image_color_srgb()` | 对 |
+| 照片、界面用上屏幕有的全部颜色 | 窗口 `color = lnv_window_color_auto()`，图片 `lnv_image_color_wide()` | 和上一行一样 |
+| 一个比 sRGB 更艳的强调色 | `lnv_value_color_wide(lnv_color_p3(…))` | 最接近的 sRGB 颜色 |
+| HDR 视频 | 什么都不用写 | 亮的地方压下来，不发灰 |
+| 自己画比白亮的高光 | `lnv_paint_wide(lnv_color_light(…))` | 白 |
+
+拿不准就给窗口写 `lnv_window_color_auto()`：它自己看屏幕，换屏幕、开关 HDR 时跟着变，屏幕是普通的就是普通窗口，不多花什么。
+
+### 只想让照片颜色对
+
+iPhone 和很多相机的照片是 Display P3 或者 Adobe RGB 的，文件里带着说明。不看说明，颜色会发灰、发闷。解码时加一行：
+
+```c
+#include "lunivect/image.h"
+
+/* `file`：整个文件的内容。用完 lnv_image_free。 */
+static LnvResult load_photo(LnvContext *ctx, const void *file, size_t size, LnvImage *out)
+{
+    LnvImageDecodeDesc d = lnv_image_decode_desc_default();
+    d.color = lnv_image_color_srgb();
+    return lnv_image_decode(ctx, file, size, &d, out);
+}
+```
+
+转换以后就是普通的 sRGB 像素，后面怎么用都不变，窗口也不用改。`LnvImageProviderDesc.color` 和 `LnvImageAnimationDesc.color` 是同一回事。
+
+认得的说明：带矩阵的和灰度的 ICC 配置文件，PNG 的 `cICP`、`gAMA`、`cHRM`、`sRGB`。没有说明的就是 sRGB。只有查找表的 ICC（多半是打印机的）和坏的说明不管，按 sRGB 显示。想知道一个文件里有什么，用 `lnv_image_color_info`。
+
+### 用上屏幕的全部颜色
+
+窗口写一行：
+
+```c
+#include "lunivect/app.h"
+
+static LnvResult open_window(LnvApp *app, LnvWindow **out)
+{
+    LnvWindowDesc wd = lnv_window_desc_default();
+    wd.title = "Photos";
+    wd.ui = true;
+    wd.color = lnv_window_color_auto();
+    return lnv_window_create(app, &wd, out);
+}
+```
+
+界面不用改：普通的颜色在这样的窗口里和原来一模一样。图片要留住 sRGB 之外的颜色，解码时换一个函数，建图时按它给的格式：
+
+```c
+#include "lunivect/image.h"
+#include "lunivect/render2d.h"
+
+/* 给 Image 控件或者 lnv_canvas_draw_image。用完 lnv_render2d_image_destroy。 */
+static LnvResult make_photo(LnvContext *ctx, LnvRender2D *r2d, const void *file, size_t size, LnvRender2DImage *out)
+{
+    LnvImageDecodeDesc d = lnv_image_decode_desc_default();
+    LnvRender2DImageDesc id;
+    LnvWideImage im = lnv_wide_image_init();
+    LnvResult r;
+    d.alpha = LNV_IMAGE_ALPHA_PREMULTIPLIED;
+    r = lnv_image_decode_wide(ctx, file, size, &d, &im);
+    if (r != LNV_OK) return r;
+    memset(&id, 0, sizeof(id));
+    id.size = (uint32_t)sizeof(id);
+    id.width = im.width;
+    id.height = im.height;
+    id.format = im.format == LNV_IMAGE_PIXELS_RGBA16F ? LNV_RENDER2D_IMAGE_RGBA16F : LNV_RENDER2D_IMAGE_RGBA8;
+    id.pixels = im.pixels;
+    id.row_pitch = im.stride;
+    if (im.max_light > 1.0f) r = lnv_render2d_image_create_hdr(r2d, &id, im.max_light, out);   /* 有比白亮的地方 */
+    else r = lnv_render2d_image_create(r2d, &id, out);
+    lnv_wide_image_free(&im);
+    return r;
+}
+```
+
+只有真的超出 sRGB 的图片才变成每像素 8 字节的浮点，别的仍是 4 字节。用图片提供者时写 `LnvImageProviderDesc.color = lnv_image_color_wide()`，取到的 `LnvImageReadyView.format` 说是哪一种，`lnv_image_provider_max_light` 说有多亮。
+
+### 更艳的强调色
+
+颜色和画笔的属性、主题的令牌都收 `lnv_value_color_wide`：
+
+```c
+#include "lunivect/core/color_ops.h"
+#include "lunivect/ui.h"
+
+/* 在浅色主题上换一个橙色的强调色。用完 lnv_theme_release。 */
+static LnvResult orange_theme(LnvContext *ctx, LnvTheme *light, LnvTheme **out)
+{
+    LnvThemeToken accent;
+    LnvThemeDesc td;
+    accent.name = "color.accent";
+    accent.value = lnv_value_color_wide(lnv_color_p3(1.0f, 0.45f, 0.1f, 1.0f));
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.base = light;
+    td.tokens = &accent;
+    td.token_count = 1u;
+    return lnv_theme_create(ctx, &td, out);
+}
+```
+
+布局文件里照 CSS 的写法，凡是写 `"#RRGGBB"` 的地方都行：
+
+```lnvl
+--! lnvl 1
+{ Column;
+    gap = 8;
+    { Panel; background = "color(display-p3 1 0.45 0.1)"; height = 40 };
+    { Panel; background = "oklch(0.72 0.19 45 / 0.5)"; height = 40 };
+}
+```
+
+- `lnv_color_p3` 的数和图片软件、CSS 里 P3 的数一样，0 到 1。`lnv_oklch_to_linear` 按明度、鲜艳程度、色相写，换色相时看上去一样亮。
+- 底色、边框、`Text` 的字是这个颜色；开关、滑块、进度条这些控件里面画的、阴影和滤镜的颜色，是最接近的 sRGB。两种挨在一起，在广色域屏幕上能看出一点差别；要完全一样，两处都用 sRGB 的颜色。
+- 布局里 `bind` 的表达式把颜色当字符串传，只传得出最接近的 sRGB；在 C 里用 `lnv_node_bind` 绑的是完整的。
+- 从普通颜色过渡到这种颜色，和平常一样写 `transition`。
+
+### 自己画高光
+
+在 `Canvas` 或自己的控件里，亮度写成白的几倍：
+
+```c
+#include "lunivect/core/color_ops.h"
+#include "lunivect/render2d.h"
+
+/* 一个亮点：中间是白的 4 倍亮，往外变成透明的橙色。 */
+static void draw_spark(LnvCanvas *canvas, LnvVec2 at, float radius)
+{
+    LnvColor white = lnv_color8_to_linear(lnv_color8(255u, 255u, 255u, 255u));
+    LnvWideStop stops[2];
+    LnvPaint p = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+    p.kind = LNV_PAINT_RADIAL_GRADIENT;
+    p.p0 = at;
+    p.radius = radius;
+    stops[0] = lnv_wide_stop(0.0f, lnv_color_light(white, 4.0f));
+    stops[1] = lnv_wide_stop(1.0f, lnv_color_p3(1.0f, 0.45f, 0.1f, 0.0f));
+    p = lnv_paint_wide_stops(p, stops, 2u);
+    lnv_canvas_fill_ellipse(canvas, lnv_rect(at.x - radius, at.y - radius, 2.0f * radius, 2.0f * radius), &p);
+}
+```
+
+- 一种颜色用 `lnv_paint_wide(color)`。凡是收 `LnvPaint` 的地方都行，包括文字的填充。
+- 屏幕能到几倍，看它最亮多少、系统里把白设成多亮：最亮 1000 尼特、白是 200 尼特的能到 5 倍。更亮的颜色整体变暗到屏幕能到的亮度，色相不变，不用自己判断。
+- `auto` 的窗口在画面里有比白亮的东西时才向系统要亮度，没有了过 2 秒还回去。界面的白不会跟着变亮。
+- 高光要小。整片画成几倍亮，看的人会不舒服，屏幕也会自己压暗。
+
+### 自己写 `callbacks.frame`
+
+有 `color` 的窗口，`LnvAppFrame.target` 可能是一张浮点的中间纹理。把三个数传下去：
+
+```c
+#include "lunivect/app.h"
+
+static bool on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    (void)user;
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = fr->target;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(16u, 18u, 24u, 255u);
+    rt.content_scale = fr->scale;
+    rt.time_ns = fr->present_time_ns;
+    rt.encoding = fr->encoding;       /* 这三行；忘了的话画面明显偏暗 */
+    rt.white_nits = fr->white_nits;
+    rt.headroom = fr->headroom;
+    if (lnv_render2d_begin(lnv_app_render2d(app), &rt, &canvas) != LNV_OK) return false;
+    /* 画 */
+    (void)lnv_render2d_end(lnv_app_render2d(app), canvas, fr->cmd);
+    return false;
+}
+```
+
+`Render3D` 传 `LnvR3dTarget.encoding`。自己建管线的，每帧看 `fr->format`：屏幕换了它会变。
+
+### 窗口现在用的是什么
+
+```c
+#include "lunivect/app.h"
+
+#include <stdio.h>
+
+static void say_color(const LnvWindow *window)
+{
+    LnvWindowColorState s = lnv_window_color_state_init();
+    if (lnv_window_color_state(window, &s) != LNV_OK) return;
+    printf("%s, %.2f times white\n", s.active == LNV_DISPLAY_COLOR_HDR ? "HDR" : s.active == LNV_DISPLAY_COLOR_WIDE ? "wide" : "sRGB",
+           (double)s.headroom);
+}
+```
+
+运行时换一种用 `lnv_window_set_color`，`NULL` 是普通窗口。
+
+### 代价和限制
+
+- 现在只有 Windows 有（D3D11、D3D12、Vulkan）。别的系统上是普通窗口，**不算错误**，图片的 `lnv_image_color_srgb()` 哪里都有。
+- 屏幕是普通的时候不多花显存和时间。广色域和 HDR 时，1920 × 1080 的窗口多 17 到 41 MB 显存，每帧多一遍全屏的转换。
+- Windows 上要屏幕开着 HDR，或者开着“自动管理应用的颜色”（Windows 11 22H2 以后，部分屏幕有），系统才让程序用更多的颜色。只在屏幕的菜单里调成广色域、系统里没开的，仍然和以前一样偏艳。
+- 比白亮的图片用 `Image` 或 `lnv_canvas_draw_image` 画，会映射到屏幕的亮度；九宫格、图案、网格和粒子里只截断。
+- 两块都超出 sRGB 的颜色紧挨着时，抗锯齿的边缘会略微暗一点。
+- 不做：CMYK，Ultra HDR 照片的增益图（显示普通的那一层），杜比视界和 HDR10+ 的动态信息（按静态的放）。
+
+例子：[`examples/color-demo/main.c`](../../examples/color-demo/main.c)，四种设置来回切换；画廊的 `Wide Color` 一页。
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。
