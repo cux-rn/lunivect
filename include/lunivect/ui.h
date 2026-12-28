@@ -1717,6 +1717,27 @@ LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, cons
 LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *to,
                                       int64_t duration_ns, LnvEasing easing, LnvAnim *out_anim);
 
+/**
+ * Enable enters, exits, moves, and shared-element flights on `ui` (RFC-0046).
+ * Without this call the motion properties are stored and validated but do nothing, and the motion code is not linked.
+ * Safe to call more than once per UI; subsequent calls return LNV_OK without effect.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Owned by `ui` until lnv_ui_destroy.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);
+
+/**
+ * Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046).
+ * Intended for screenshots and deterministic tests. Safe no-op if `ui` is NULL or motion is not enabled.
+ * @return none.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_ui_finish_motion(LnvUi *ui);
+
 /* ==== Styles & Themes (RFC-0011 §8) ========================================================== */
 
 /** @return Default LnvThemeDesc with `size` initialized. @ownership Value return. @thread any-thread @stability stable */

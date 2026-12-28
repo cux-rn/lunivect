@@ -97,11 +97,11 @@ static bool lnv_uidraw_push_child_area_(LnvUi *ui, LnvCanvas *canvas, const LnvU
     return clips;
 }
 
-bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
+static bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf)
 {
     const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
     LnvValue tv;
-    *out_xf = lnv_mat3_translate(n->layout.bounds.x, n->layout.bounds.y);
+    *out_xf = lnv_mat3_translate(box.x, box.y);
     if (pt == NULL || (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL)) {
         return false;
     }
@@ -117,30 +117,40 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
             (void)lnv_uiprop_eval_(ui, n, porg, &ogv);
             if (ogv.type == LNV_VALUE_POINT) orig = ogv.u.vec2;
         }
-        ox = orig.x * n->layout.bounds.w;
-        oy = orig.y * n->layout.bounds.h;
-        *out_xf = lnv_mat3_mul(lnv_mat3_translate(n->layout.bounds.x + ox, n->layout.bounds.y + oy),
+        ox = orig.x * box.w;
+        oy = orig.y * box.h;
+        *out_xf = lnv_mat3_mul(lnv_mat3_translate(box.x + ox, box.y + oy),
                                lnv_mat3_mul(tv.u.transform, lnv_mat3_translate(-ox, -oy)));
         return true;
     }
     return false;
 }
 
+bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
+{
+    return lnv_uidraw_node_xform_at_(ui, n, n->layout.bounds, out_xf);
+}
+
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
     uint32_t pushes = 0u;
-    bool more;
+    bool more, leaving;
     float opacity = 1.0f;
     LnvRect local_r;
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
-    bool has_override;
+    bool has_override, is_exit_root, exit_stripped;
     uint8_t fx;
     const LnvUiClassEntry_ *cls;
     const LnvUiClassHooks_ *hooks;
 
-    if (n == NULL || !n->layout.has_arranged) return;
-    if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->draw_active_root.id) return;
-    if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return;
+    if (n == NULL) return;
+    is_exit_root = (ui->motion != NULL && ui->motion->draw_override_node.id == n->self_handle.id);
+    if (!is_exit_root) {
+        if (!n->layout.has_arranged) return;
+        if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u && n->self_handle.id != ui->draw_active_root.id) return;
+        if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return;
+    }
+    exit_stripped = (n->layout.motion_flags & (LNV_UI_MOT_EXITING | LNV_UI_MOT_EXIT_KEEP_STATE)) == LNV_UI_MOT_EXITING;
 
     has_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
     if (has_override) {
@@ -152,27 +162,46 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         }
     }
     if ((n->states & LNV_STATE_DRAGGED) != 0u && ui->drag != NULL) opacity *= ui->drag->source_opacity;
-    if (opacity <= 0.0f) return;
-    fx = n->layout_cache.flags;
-
-    /* 1. Push position & optional node transform around transformOrigin. */
     {
-        LnvMat3 xf;
-        if (lnv_uidraw_node_xform_(ui, n, &xf) || n->layout.bounds.x != 0.0f || n->layout.bounds.y != 0.0f) {
-            lnv_canvas_push_transform(canvas, &xf);
+        LnvRect draw_box = is_exit_root ? ui->motion->draw_override_box : n->layout.bounds;
+        if (!is_exit_root && (n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u &&
+            ui->motion != NULL) {
+            if (!ui->motion->hooks->draw_node(ui, canvas, n, &draw_box, &opacity, &pushes)) {
+                while (pushes > 0u) {
+                    lnv_canvas_pop(canvas);
+                    pushes--;
+                }
+                return;
+            }
+        }
+        if (opacity <= 0.0f) {
+            while (pushes > 0u) {
+                lnv_canvas_pop(canvas);
+                pushes--;
+            }
+            return;
+        }
+        fx = n->layout_cache.flags;
+
+        /* 1. Push position & optional node transform around transformOrigin. */
+        {
+            LnvMat3 xf;
+            if (lnv_uidraw_node_xform_at_(ui, n, draw_box, &xf) || draw_box.x != 0.0f || draw_box.y != 0.0f) {
+                lnv_canvas_push_transform(canvas, &xf);
+                pushes++;
+            }
+        }
+
+        /* Everything of the node is one picture then, and the layer has the opacity. */
+        if ((fx & LNV_UI_HOT_FLAG_FILTER) != 0u && lnv_uifx_push_filter_(ui, canvas, n, opacity)) {
+            pushes++;
+        } else if (opacity < 1.0f) {
+            lnv_canvas_push_opacity(canvas, opacity);
             pushes++;
         }
-    }
 
-    /* Everything of the node is one picture then, and the layer has the opacity. */
-    if ((fx & LNV_UI_HOT_FLAG_FILTER) != 0u && lnv_uifx_push_filter_(ui, canvas, n, opacity)) {
-        pushes++;
-    } else if (opacity < 1.0f) {
-        lnv_canvas_push_opacity(canvas, opacity);
-        pushes++;
+        local_r = lnv_rect(0.0f, 0.0f, draw_box.w, draw_box.h);
     }
-
-    local_r = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
 
     if (has_override) {
         const LnvUiPropEntry_ *pr = lnv_uireg_prop_by_id_(ui, LNV_PROP_CORNER_RADIUS);
@@ -241,7 +270,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     }
 
     /* 4. Widget class custom draw callback + optional Canvas draw callback (read-only: ui->in_draw == true). */
-    if (cls != NULL && (cls->resolved_cb.draw != NULL || ui->canvas_draws.count > 0u)) {
+    if (!exit_stripped && cls != NULL && (cls->resolved_cb.draw != NULL || ui->canvas_draws.count > 0u)) {
         lnv_canvas_push_guard(canvas, cls->name);   /* its mistakes end with it */
         if (cls->resolved_cb.draw != NULL) {
             LnvWidgetSelf self;
@@ -252,11 +281,13 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         lnv_canvas_pop_guard(canvas);
     }
 
-    /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
-    more = hooks != NULL && hooks->draw_more != NULL && lnv_ui_level_(ui, cls, LNV_UI_CB_(draw))->id < LNV_UI_CUSTOM_ID_FIRST;
-    if (n->child_count > 0u || more) {
-        bool pushed_child_clip = lnv_uidraw_push_child_area_(ui, canvas, n, hooks, local_r);
+    /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations, those that are leaving below them. */
+    more = !exit_stripped && hooks != NULL && hooks->draw_more != NULL && lnv_ui_level_(ui, cls, LNV_UI_CB_(draw))->id < LNV_UI_CUSTOM_ID_FIRST;
+    leaving = (n->layout.motion_flags & LNV_UI_MOT_HAS_EXITS) != 0u && ui->motion != NULL;
+    if (n->child_count > 0u || more || leaving) {
+        bool pushed_child_clip = lnv_uidraw_push_child_area_(ui, canvas, n, exit_stripped ? NULL : hooks, local_r);
         if (more) hooks->draw_more(ui, n, canvas, local_r, false);
+        if (leaving) ui->motion->hooks->draw_exiting_children(ui, canvas, n);
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             LnvNode ch = n->first_child;
             while (ch.id != 0u) {
@@ -315,8 +346,8 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     }
 
     if (more) hooks->draw_more(ui, n, canvas, local_r, true);
-    if (hooks != NULL && hooks->post_draw != NULL) hooks->post_draw(ui, n, canvas, local_r);
-    if (hooks != NULL && hooks->scroll_bars != NULL) lnv_uisb_draw_(ui, n, canvas);
+    if (!exit_stripped && hooks != NULL && hooks->post_draw != NULL) hooks->post_draw(ui, n, canvas, local_r);
+    if (!exit_stripped && hooks != NULL && hooks->scroll_bars != NULL) lnv_uisb_draw_(ui, n, canvas);
 
     while (pushes > 0u) {
         lnv_canvas_pop(canvas);
@@ -377,6 +408,10 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
             lnv_uidraw_node_rec_(ui, canvas, root);
         }
     }
+    /* Draw exiting popups below open popups in this viewport (RFC-0046 §4.2). */
+    if (ui->motion != NULL && ui->motion->has_vp_exits) {
+        ui->motion->hooks->draw_viewport_exits(ui, viewport, canvas, vp_w, vp_h);
+    }
     /* Draw overlay popups belonging to this viewport in open order (RFC-0011 §10, RFC-0023 §2.7.1). */
     for (i = 0u; i < ui->popups.count; ++i) {
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
@@ -398,8 +433,12 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
         }
         lnv_uidraw_node_rec_(ui, canvas, pn);
     }
+    if (ui->motion != NULL && ui->motion->has_flies) {
+        ui->motion->hooks->draw_viewport_flies(ui, viewport, canvas);
+    }
     if (ui->drag != NULL) ui->drag->hooks->draw(ui, viewport, canvas);
     if (ui->tab_switch != NULL) lnv_uitsw_draw_(ui, viewport, canvas);
+    if (ui->motion != NULL && ui->motion->has_unanchored) ui->motion->hooks->on_viewport_drawn(ui, viewport);
 
     ui->in_draw = false;
     ui->draw_active_viewport = LNV_VIEWPORT_MAIN;

@@ -259,6 +259,15 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TEXT_DECORATION 187u /* Flags · Text */
 #define LNV_PROP_TEXT_DECORATION_COLOR 188u /* Color · Text */
 #define LNV_PROP_TEXT_DECORATION_STYLE 189u /* Enum · Text; values: LnvTextDecorationStyle */
+#define LNV_PROP_ENTER_MOTION 200u /* Flags · Control */
+#define LNV_PROP_EXIT_MOTION 201u /* Flags · Control */
+#define LNV_PROP_MOVE_MOTION 202u /* Bool · Control */
+#define LNV_PROP_MOTION_ID 203u /* String · Control */
+#define LNV_PROP_MOTION_DURATION 204u /* Duration · Control */
+#define LNV_PROP_MOTION_DISTANCE 205u /* Float · Control */
+#define LNV_PROP_MOTION_SCALE 206u /* Float · Control */
+#define LNV_PROP_MOTION_BOUNCE 207u /* Float · Control */
+#define LNV_PROP_MOTION_STAGGER 208u /* Duration · Control */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

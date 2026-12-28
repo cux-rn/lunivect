@@ -64,7 +64,9 @@
     "edgeFade",
     "editable",
     "enabled",
+    "enterMotion",
     "estimatedItemExtent",
+    "exitMotion",
     "family",
     "filter",
     "filterText",
@@ -118,6 +120,13 @@
     "minWidth",
     "mirror",
     "modal",
+    "motionBounce",
+    "motionDistance",
+    "motionDuration",
+    "motionId",
+    "motionScale",
+    "motionStagger",
+    "moveMotion",
     "nameColumnRatio",
     "opacity",
     "open",
@@ -1083,6 +1092,26 @@
         "semantics"
       ]
     },
+    "enterMotion": {
+      "id": 200,
+      "owner": "Control",
+      "type": "Flags",
+      "default": [],
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "fade",
+        "up",
+        "down",
+        "left",
+        "right",
+        "scale",
+        "appear"
+      ]
+    },
     "estimatedItemExtent": {
       "id": 92,
       "owner": "ListView",
@@ -1097,6 +1126,26 @@
         "arrange"
       ],
       "min": 1.0
+    },
+    "exitMotion": {
+      "id": 201,
+      "owner": "Control",
+      "type": "Flags",
+      "default": [],
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "fade",
+        "up",
+        "down",
+        "left",
+        "right",
+        "scale",
+        "appear"
+      ]
     },
     "family": {
       "id": 180,
@@ -1887,6 +1936,88 @@
       "affects": [
         "semantics"
       ]
+    },
+    "motionBounce": {
+      "id": 207,
+      "owner": "Control",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "min": 0.0,
+      "max": 1.0
+    },
+    "motionDistance": {
+      "id": 205,
+      "owner": "Control",
+      "type": "Float",
+      "default": 16.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "min": 0.0
+    },
+    "motionDuration": {
+      "id": 204,
+      "owner": "Control",
+      "type": "Duration",
+      "default": "0ms",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
+    },
+    "motionId": {
+      "id": 203,
+      "owner": "Control",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
+    },
+    "motionScale": {
+      "id": 206,
+      "owner": "Control",
+      "type": "Float",
+      "default": 0.92,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "min": 0.0,
+      "max": 4.0
+    },
+    "motionStagger": {
+      "id": 208,
+      "owner": "Control",
+      "type": "Duration",
+      "default": "0ms",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
+    },
+    "moveMotion": {
+      "id": 202,
+      "owner": "Control",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": []
     },
     "nameColumnRatio": {
       "id": 140,

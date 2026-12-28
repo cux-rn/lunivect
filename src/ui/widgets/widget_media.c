@@ -283,7 +283,9 @@ LnvResult lnv_ui_canvas_set_draw(LnvUi *ui, LnvNode node, LnvUiCanvasDrawFn fn, 
 
 LnvResult lnv_ui_register_widget_image(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_image_, &lnv_cb_image_, 0u, 1u);
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_image_, &lnv_cb_image_, 0u, 1u);
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_IMAGE, &lnv_hooks_keep_exit_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_canvas(LnvUi *ui)

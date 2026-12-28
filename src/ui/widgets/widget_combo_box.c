@@ -2981,7 +2981,7 @@ static void lnv_wcb_text_commit_(LnvUi *ui, LnvNode node, bool over)
 }
 
 static const LnvUiClassHooks_ lnv_hooks_combo_box_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       lnv_wcb_text_pending_, NULL, NULL, NULL, lnv_wcb_text_commit_, NULL};
+                                                       lnv_wcb_text_pending_, NULL, NULL, NULL, lnv_wcb_text_commit_, NULL, false};
 
 LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui)
 {

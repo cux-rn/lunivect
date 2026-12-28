@@ -3082,7 +3082,7 @@ static LnvSystemCursor lnv_wtb_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
 static const LnvUiClassHooks_ lnv_hooks_table_view_ = {true, lnv_wtb_child_area_, NULL, lnv_wtb_cursor_,
                                                         lnv_wtb_scroll_range_, lnv_wtb_scroll_by_,
                                                         NULL, lnv_wtb_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                        lnv_wtb_draw_more_};
+                                                        lnv_wtb_draw_more_, false};
 
 /* The columns can be moved and resized at the header. */
 static bool lnv_wtb_touch_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out)

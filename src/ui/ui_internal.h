@@ -30,6 +30,7 @@
 #define LNV_UI_DIRTY_INHERIT 0x20u
 #define LNV_UI_DIRTY_SUBTREE_STYLE 0x40u
 #define LNV_UI_DIRTY_ALL 0x7Fu
+#define LNV_UI_DIRTY_MOT_MOVED 0x0100u /* pre-update bounds already captured by ui_motion.c this frame */
 
 #define LNV_UI_NODE_FLAG_ROOT 0x01u
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
@@ -316,6 +317,9 @@ typedef struct LnvUiClassHooks_ {
      * the rows fade with what is on them; then with `over` true, above the children and outside of it, for the border. Not called for
      * a class with a `draw` of its own, which replaces all of it. */
     void (*draw_more)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over);
+    /* Built-in class whose draw/child_area/post_draw/scroll_bars never touch application pointers and whose
+     * widget_state can safely stay alive during an exit motion (RFC-0046 §4.1). */
+    bool keep_state_on_exit;
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -527,6 +531,7 @@ typedef struct LnvUiStyleSet_ {
 #define LNV_UI_HOT_FLAG_FILTER 0x10u     /* the lists that are in effect are not empty (ui_effects.c) */
 #define LNV_UI_HOT_FLAG_SHADOW 0x20u
 #define LNV_UI_HOT_FLAG_BACKDROP 0x40u
+#define LNV_UI_HOT_FLAG_MOTION 0x80u     /* any motion property is non-default (ui_motion.c, RFC-0046) */
 
 typedef struct LnvUiHotLayout_ {
     LnvLength width;
@@ -557,6 +562,15 @@ typedef struct LnvUiHotInherited_ {
     uint8_t pad_;
 } LnvUiHotInherited_;
 
+#define LNV_UI_MOT_ACTIVE          0x01u /* node has an active motion entry in ui->motion */
+#define LNV_UI_MOT_HAS_EXITS       0x02u /* node has destroyed/exiting children attached under it */
+#define LNV_UI_MOT_SHOWN           0x04u /* node was shown (arranged and visible) in a previous update */
+#define LNV_UI_MOT_HIDDEN_BY_FLY   0x08u /* suppressed in place while a shared-element fly draws it on top */
+#define LNV_UI_MOT_EXITING         0x10u /* destroyed node kept alive solely for exit drawing */
+#define LNV_UI_MOT_EXIT_KEEP_STATE 0x20u /* destroyed-but-exiting built-in whose draw/state stays valid */
+#define LNV_UI_MOT_WAS_VISIBLE     0x40u /* visible at end of previous update */
+#define LNV_UI_MOT_REPARENTED      0x80u /* detached since previous update (origin for reparent move/fly) */
+
 typedef struct LnvUiLayoutState_ {
     LnvConstraints last_constraints;
     LnvMeasureResult measured;
@@ -564,7 +578,7 @@ typedef struct LnvUiLayoutState_ {
     uint8_t has_arranged;
     uint8_t not_begun;           /* of the classes that the node has the states of, from its own down: `init` has not succeeded, so no
                                   * `fini` (here because here is room) */
-    uint8_t pad_;
+    uint8_t motion_flags;        /* LNV_UI_MOT_* (ui_motion.c; occupies former padding byte, zero size growth) */
     LnvRect bounds;              /* parent-local border box (DIP, pixel-snapped) */
     LnvRect last_slot;           /* last slot_rect passed to arrange (for clean-subtree skip) */
 } LnvUiLayoutState_;
@@ -788,6 +802,42 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     uint32_t lift_row;                                   /* the one that `rows_of`, a TabView, shows where it is dragged, or
                                                           * LNV_LIST_NO_INDEX */
 } LnvUiDragHead_;
+
+/* What the rest of the UI asks of ui_motion.c. LnvUi has it only after lnv_ui_enable_motion: a program that never
+ * calls that is linked without ui_motion.c (RFC-0046 §9), so nothing else may call ui_motion.c directly. */
+typedef struct LnvUiPopupEntry_ LnvUiPopupEntry_;
+typedef struct LnvUiMotionHooks_ {
+    void (*destroy)(LnvUi *ui);
+    void (*finish)(LnvUi *ui);
+    bool (*needs_frame)(const LnvUi *ui, int64_t *io_deadline_ns);
+    void (*begin_update)(LnvUi *ui);
+    void (*on_arrange)(LnvUi *ui, struct LnvUiNode_ *n, LnvRect prev_bounds, bool was_arranged);
+    void (*end_layout)(LnvUi *ui);
+    void (*on_visibility)(LnvUi *ui, struct LnvUiNode_ *n, uint8_t old_vis, uint8_t new_vis);
+    bool (*on_node_destroy)(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
+                            LnvRect local_bounds, LnvRect win_bounds, bool was_visible);
+    void (*on_node_reclaim)(LnvUi *ui, struct LnvUiNode_ *n);
+    void (*on_node_detach)(LnvUi *ui, struct LnvUiNode_ *n, LnvNode old_parent, LnvViewportId old_vp, LnvRect win_bounds);
+    void (*on_popup_open)(LnvUi *ui, LnvNode content, LnvViewportId vp);
+    void (*on_popup_close)(LnvUi *ui, const LnvUiPopupEntry_ *pe, struct LnvUiNode_ *cn);
+    void (*on_viewport_destroy)(LnvUi *ui, LnvViewportId vp);
+    bool (*draw_node)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n,
+                      LnvRect *io_box, float *io_opacity, uint32_t *io_pushes);
+    void (*draw_exiting_children)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *parent);
+    void (*draw_viewport_exits)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas, float vp_w, float vp_h);
+    void (*draw_viewport_flies)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+    void (*on_viewport_drawn)(LnvUi *ui, LnvViewportId viewport);
+} LnvUiMotionHooks_;
+
+typedef struct LnvUiMotionHead_ {
+    const LnvUiMotionHooks_ *hooks;
+    bool draw_exiting;               /* true ONLY while drawing a destroyed-but-exiting subtree (lnv_ui_get_node_) */
+    bool has_vp_exits;               /* true while any closed popup is exiting */
+    bool has_flies;                  /* true while any shared-element fly is active */
+    bool has_unanchored;             /* true while any motion awaits its first drawn frame */
+    LnvNode draw_override_node;      /* live/destroyed exit root drawn via ui_motion.c */
+    LnvRect draw_override_box;
+} LnvUiMotionHead_;
 
 typedef struct LnvUiQueuedEvent_ {
     LnvEvent ev;
@@ -1088,6 +1138,9 @@ struct LnvUi {
     LnvUiPinch_ pinch[2];        /* of the touch screen, of a touchpad */
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
     LnvUiZoomHead_ *zoom;        /* NULL: lnv_scroll_area_set_zoom_content has not been called */
+    LnvUiMotionHead_ *motion;    /* NULL: lnv_ui_enable_motion has not been called (RFC-0046) */
+    bool motion_props_used;      /* any non-default motion property was observed on this UI */
+    bool motion_logged;          /* said once per UI: motion property used without lnv_ui_enable_motion */
 
     /* Data bindings (RFC-0011 §9) */
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
@@ -1349,6 +1402,8 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
+void lnv_uitree_finish_exit_rec_(LnvUi *ui, LnvNode handle);
+extern const LnvUiClassHooks_ lnv_hooks_keep_exit_;
 /* Re-entrancy rule 4. Begin fails without a UI or on another thread, and then there is no end. End returns `r`; the second
  * one returns LNV_ERR_STALE_HANDLE in place of LNV_OK if `widget` is gone. */
 LnvResult lnv_ui_begin_call_(const LnvUi *ui);

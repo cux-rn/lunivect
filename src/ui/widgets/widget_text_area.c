@@ -3478,7 +3478,7 @@ static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScro
 static const LnvUiClassHooks_ lnv_hooks_text_area_ = {false, NULL, NULL, NULL,
                                                        lnv_wta_scroll_range_, lnv_wta_scroll_by_,
                                                        NULL, lnv_wta_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       NULL};
+                                                       NULL, false};
 
 /* ==== Dragging text (RFC-0040 §8.4) ========================================================== */
 

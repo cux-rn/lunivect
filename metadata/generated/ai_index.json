@@ -69,7 +69,16 @@
         "fontFeatures",
         "accessibleLiveRegion",
         "dropTypes",
-        "dropActions"
+        "dropActions",
+        "enterMotion",
+        "exitMotion",
+        "moveMotion",
+        "motionId",
+        "motionDuration",
+        "motionDistance",
+        "motionScale",
+        "motionBounce",
+        "motionStagger"
       ],
       "events": [
         "onPinch",

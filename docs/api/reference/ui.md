@@ -2363,6 +2363,33 @@ says, the value of the animation itself is how far they are, 0 to 1.
 @thread owner-thread
 @stability stable
 
+#### `lnv_ui_enable_motion`
+
+```c
+LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);
+```
+
+Enable enters, exits, moves, and shared-element flights on `ui` (RFC-0046).
+Without this call the motion properties are stored and validated but do nothing, and the motion code is not linked.
+Safe to call more than once per UI; subsequent calls return LNV_OK without effect.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Owned by `ui` until lnv_ui_destroy.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_finish_motion`
+
+```c
+LNV_API void lnv_ui_finish_motion(LnvUi *ui);
+```
+
+Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046).
+Intended for screenshots and deterministic tests. Safe no-op if `ui` is NULL or motion is not enabled.
+@return none.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
 ### Styles & Themes (RFC-0011 §8)
 
 #### `lnv_theme_desc_default`
@@ -7176,6 +7203,15 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TEXT_DECORATION 187u /* Flags · Text */
 #define LNV_PROP_TEXT_DECORATION_COLOR 188u /* Color · Text */
 #define LNV_PROP_TEXT_DECORATION_STYLE 189u /* Enum · Text; values: LnvTextDecorationStyle */
+#define LNV_PROP_ENTER_MOTION 200u /* Flags · Control */
+#define LNV_PROP_EXIT_MOTION 201u /* Flags · Control */
+#define LNV_PROP_MOVE_MOTION 202u /* Bool · Control */
+#define LNV_PROP_MOTION_ID 203u /* String · Control */
+#define LNV_PROP_MOTION_DURATION 204u /* Duration · Control */
+#define LNV_PROP_MOTION_DISTANCE 205u /* Float · Control */
+#define LNV_PROP_MOTION_SCALE 206u /* Float · Control */
+#define LNV_PROP_MOTION_BOUNCE 207u /* Float · Control */
+#define LNV_PROP_MOTION_STAGGER 208u /* Duration · Control */
 ```
 
 ### Built-in enum property values

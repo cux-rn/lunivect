@@ -1697,11 +1697,11 @@ static void lnv_wtab_drag_by_(LnvUi *ui, LnvNode node, const double *delta)
 
 /* Touch pan hook on the class itself: no child_area/clips_children so page bodies are unaffected. */
 static const LnvUiClassHooks_ lnv_hooks_tab_view_ = {
-    false, NULL, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    false, NULL, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
 };
 
 static const LnvUiClassHooks_ lnv_wtab_drag_scroll_ = {
-    false, lnv_wtab_drag_area_, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+    false, lnv_wtab_drag_area_, NULL, NULL, lnv_wtab_drag_range_, lnv_wtab_drag_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false
 };
 
 const LnvUiRowsHooks_ lnv_uidrag_rows_tab_view_ = {

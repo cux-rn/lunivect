@@ -1243,27 +1243,36 @@ static const LnvUiCallbacksShort_ lnv_cb_tooltip_ = {
 
 LnvResult lnv_ui_register_widget_check_box(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_check_box_, &lnv_cb_check_box_,
-                                             sizeof(LnvUiToggleState_), LNV_ALIGNOF(LnvUiToggleState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_check_box_, &lnv_cb_check_box_,
+                                                    sizeof(LnvUiToggleState_), LNV_ALIGNOF(LnvUiToggleState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_CHECK_BOX, &lnv_hooks_keep_exit_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_radio_button(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_radio_button_, &lnv_cb_radio_button_,
-                                             sizeof(LnvUiToggleState_), LNV_ALIGNOF(LnvUiToggleState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_radio_button_, &lnv_cb_radio_button_,
+                                                    sizeof(LnvUiToggleState_), LNV_ALIGNOF(LnvUiToggleState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_RADIO_BUTTON, &lnv_hooks_keep_exit_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_switch(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_switch_, &lnv_cb_switch_,
-                                             sizeof(LnvUiSwitchState_), LNV_ALIGNOF(LnvUiSwitchState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_switch_, &lnv_cb_switch_,
+                                                    sizeof(LnvUiSwitchState_), LNV_ALIGNOF(LnvUiSwitchState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_SWITCH, &lnv_hooks_keep_exit_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_progress_bar_, &lnv_cb_progress_bar_,
                                                     sizeof(LnvUiProgressState_), LNV_ALIGNOF(LnvUiProgressState_));
-    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_PROGRESS_BAR, lnv_uitouch_no_part_);
+    if (r == LNV_OK) {
+        lnv_uireg_set_hooks_(ui, LNV_WIDGET_PROGRESS_BAR, &lnv_hooks_keep_exit_);
+        lnv_uireg_set_touch_part_(ui, LNV_WIDGET_PROGRESS_BAR, lnv_uitouch_no_part_);
+    }
     return r;
 }
 
@@ -1278,12 +1287,17 @@ LnvResult lnv_ui_register_widget_slider(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_slider_, &lnv_cb_slider_,
                                                     sizeof(LnvUiSliderState_), LNV_ALIGNOF(LnvUiSliderState_));
-    if (r == LNV_OK) lnv_uireg_set_touch_part_(ui, LNV_WIDGET_SLIDER, lnv_wc_sl_touch_part_);
+    if (r == LNV_OK) {
+        lnv_uireg_set_hooks_(ui, LNV_WIDGET_SLIDER, &lnv_hooks_keep_exit_);
+        lnv_uireg_set_touch_part_(ui, LNV_WIDGET_SLIDER, lnv_wc_sl_touch_part_);
+    }
     return r;
 }
 
 LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tooltip_, &lnv_cb_tooltip_,
-                                             sizeof(LnvUiTooltipState_), LNV_ALIGNOF(LnvUiTooltipState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_tooltip_, &lnv_cb_tooltip_,
+                                                    sizeof(LnvUiTooltipState_), LNV_ALIGNOF(LnvUiTooltipState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TOOLTIP, &lnv_hooks_keep_exit_);
+    return r;
 }
