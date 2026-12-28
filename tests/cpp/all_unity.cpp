@@ -78,6 +78,7 @@
 #  include "../../src/image/image_anim.c"
 #  include "../../src/image/codec_gif.c"
 #  include "../../src/image/codec_webp.c"
+#  include "../../src/image/main_colors.c"
 #  include "../../src/image/image_provider.c"
 #  include "../../src/image/image_fetch_file.c"
 #endif

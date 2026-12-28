@@ -660,7 +660,7 @@ endif()
 # Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
 if(TARGET Lunivect::Image)
     add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_codecs.c image/test_image_anim.c
-                   image/test_image_provider.c unit/lnv_test_runner.c)
+                   image/test_image_colors.c image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
     if(WIN32)
@@ -678,6 +678,8 @@ if(TARGET Lunivect::Image)
     add_test(NAME image.anim COMMAND lnv_image_tests image_anim.)
     set_tests_properties(image.anim PROPERTIES TIMEOUT 120 LABELS "unit"
         ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    add_test(NAME image.colors COMMAND lnv_image_tests image_colors.)
+    set_tests_properties(image.colors PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
     set_tests_properties(image.provider PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()

@@ -217,6 +217,38 @@ LNV_API LnvResult lnv_image_animation_next(LnvImageAnimation *animation, LnvImag
 /** Reset playback to before frame 0 (also recovers after an end-of-stream, corrupt frame, or OOM on restore-previous). @thread any-thread (exclusive) @ownership Mutates `animation`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_INVALID_DATA. @stability experimental */
 LNV_API LnvResult lnv_image_animation_rewind(LnvImageAnimation *animation);
 
+/* ---- Dominant colour extraction (RFC-0049 §5, experimental) --------------------------------- */
+
+typedef struct LnvImageColor {
+    LnvColor8 color;
+    float share;                      /* of the pixels, 0..1 */
+} LnvImageColor;
+
+/**
+ * Extract the dominant colours of a straight RGBA8 image, sorted most frequent first.
+ * Transparent pixels (alpha < 128) are ignored; if none remain, `*out_count` is 0. Deterministic
+ * across platforms; links no image decoders.
+ * @param max_colors Maximum number of colours to return (1..16).
+ * @thread any-thread
+ * @ownership Borrows `rgba`; writes `out_colors[0..*out_count-1]` and `*out_count`.
+ * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_main_colors(const uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride,
+                                        LnvImageColor *out_colors, uint32_t max_colors, uint32_t *out_count);
+
+/**
+ * Pick one lively colour from `colors[0..count-1]` as an accent colour and adjust its Oklab
+ * lightness (keeping hue and chroma) until its WCAG contrast against `background` is at least 3:1.
+ * Returns false if all colours are grey / achromatic or inputs are empty.
+ * @thread any-thread
+ * @ownership Borrows `colors`; writes `*out_accent` on true.
+ * @return true if a chromatic accent was produced, false otherwise.
+ * @stability experimental
+ */
+LNV_API bool lnv_image_accent_color(const LnvImageColor *colors, uint32_t count, LnvColor8 background,
+                                    LnvColor8 *out_accent);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_IMAGE_H */

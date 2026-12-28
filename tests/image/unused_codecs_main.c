@@ -29,6 +29,13 @@ int main(int argc, char **argv)
         ad.codec_count = 2u;
         r += (int)lnv_image_animation_create(NULL, NULL, 0u, &ad, &anim);
         lnv_image_animation_destroy(anim);
+        {
+            LnvImageColor c[2];
+            uint32_t cnt = 0u;
+            LnvColor8 acc;
+            r += (int)lnv_image_main_colors(NULL, 0u, 0u, 0u, c, 2u, &cnt);
+            r += (int)lnv_image_accent_color(c, cnt, lnv_color8(0u, 0u, 0u, 255u), &acc);
+        }
     }
 #endif
     r += (int)lnv_image_decode(NULL, NULL, 0u, &dd, &img);

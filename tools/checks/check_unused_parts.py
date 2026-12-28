@@ -48,6 +48,7 @@ IMAGE_PARTS = {
     "GIF codec": r"\b_?lnv_image_codec_gif\b",
     "WebP codec": r"\b_?lnv_image_codec_webp\b",
     "animation": r"\b_?lnv_image_animation_create\b",
+    "main colors": r"\b_?lnv_image_main_colors\b",
 }
 ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
