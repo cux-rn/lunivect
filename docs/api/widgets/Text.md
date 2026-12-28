@@ -21,4 +21,10 @@ Multi-script Unicode text display widget backed by Lunivect Text layout and Rend
 | `textDecoration` | `LNV_PROP_TEXT_DECORATION` | `Flags` | `[]` | bindable | Decoration lines drawn with the text (LnvTextDecorationLine flags). Experimental. |
 | `textDecorationStyle` | `LNV_PROP_TEXT_DECORATION_STYLE` | `Enum` | `"solid"` | bindable | Visual style of text decorations (matches LnvTextDecorationStyle). Experimental. |
 | `textDecorationColor` | `LNV_PROP_TEXT_DECORATION_COLOR` | `Color` | `"#00000000"` | bindable | Decoration color (alpha 0 uses the text foreground color; changing color only repaints). Experimental. |
-| `selectable` | `LNV_PROP_SELECTABLE` | `Bool` | `false` | bindable | Whether the user can select and copy text. |
+| `selectable` | `LNV_PROP_SELECTABLE` | `Bool` | `false` | bindable | Whether the user can select and copy text. Inside a Button or ListView row, a selectable Text takes the pointer press itself so the button or row is not activated or selected. |
+
+## Events
+
+| Name | Macro | Routing | Args | Description |
+|---|---|---|---|---|
+| `onSelectionChange` | `LNV_UI_EVENT_SELECTION_CHANGE` | `bubble` | — | Raised when text selection changes. |

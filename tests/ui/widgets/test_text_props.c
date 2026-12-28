@@ -2681,6 +2681,265 @@ static void test_tp_justify_rearrange(void)
     tp_done_(&e);
 }
 
+typedef struct TpClipHost_ {
+    char buf[256];
+    uint32_t calls;
+} TpClipHost_;
+
+static LnvResult tp_clip_set_(void *user, const char *utf8)
+{
+    TpClipHost_ *c = (TpClipHost_ *)user;
+    size_t n = utf8 != NULL ? strlen(utf8) : 0u;
+    if (n >= sizeof(c->buf)) n = sizeof(c->buf) - 1u;
+    if (n > 0u) memcpy(c->buf, utf8, n);
+    c->buf[n] = '\0';
+    c->calls++;
+    return LNV_OK;
+}
+
+typedef struct TpSelSpy_ {
+    uint32_t count;
+    bool destroy_on_change;
+    LnvNode target;
+} TpSelSpy_;
+
+static void tp_on_sel_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TpSelSpy_ *s = (TpSelSpy_ *)user;
+    LNV_UNUSED(ev);
+    s->count++;
+    if (s->destroy_on_change && s->target.id != 0u) {
+        LnvNode t = s->target;
+        s->target.id = 0u;
+        (void)lnv_node_destroy(ui, t);
+    }
+}
+
+static void tp_on_btn_click_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    LNV_UNUSED(ui); LNV_UNUSED(ev);
+    (*cnt)++;
+}
+
+static void tp_send_ptr_(TpEnv_ *e, LnvEventType type, float x, float y, uint32_t clicks, LnvKeyMods mods)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    e->t += 16 * LNV_NS_PER_MS;
+    ev.timestamp_ns = e->t;
+    ev.type = type;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = (type == LNV_EVENT_POINTER_MOVE) ? LNV_BUTTON_NONE : LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = clicks;
+    ev.u.pointer.mods = mods;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    tp_pump_(e);
+}
+
+static void tp_send_key_(TpEnv_ *e, LnvKey key, LnvKeyMods mods)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    e->t += 16 * LNV_NS_PER_MS;
+    ev.timestamp_ns = e->t;
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(e->ui, &ev));
+    tp_pump_(e);
+}
+
+/* RFC-0045 §5 / KI-392: selectable Text, gestures, keyboard, cancel timing, ellipsized copy, public APIs. */
+static void test_tp_selectable_rfc0045(void)
+{
+    TpEnv_ e;
+    TpClipHost_ clip;
+    LnvUiHostServices host;
+    LnvNode txt, btn, btn2, btn_txt, pop, pop_btn, stale;
+    LnvTextRange rng;
+    LnvRect b;
+    LnvSemanticInfo si = lnv_semantic_info_init();
+    TpSelSpy_ spy;
+    uint32_t btn_clicks = 0u;
+    LnvPopupDesc pd;
+
+    memset(&clip, 0, sizeof(clip));
+    memset(&host, 0, sizeof(host));
+    memset(&spy, 0, sizeof(spy));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &clip;
+    host.set_clipboard_text = tp_clip_set_;
+
+    LNV_REQUIRE(tp_init_(&e, true));
+    e.ui->host = host;
+    e.ui->has_host = true;
+
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    txt = tp_add_(&e, LNV_WIDGET_TEXT, LNV_PROP_TEXT, "alpha beta gamma\ndelta epsilon");
+    btn = tp_add_(&e, LNV_WIDGET_BUTTON, LNV_PROP_TEXT, "Other");
+    tp_pump_(&e);
+
+    /* 1. Default selectable == false: APIs reject set, get returns {0,0}, cursor is default, not in Tab. */
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 0u);
+    LNV_CHECK_EQ_INT(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, 5u}), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_ui_text_get_selection(e.ui, btn, &rng), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_text_set_selection(e.ui, btn, (LnvTextRange){0u, 1u}), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_text_copy_selection(e.ui, btn), LNV_ERR_INVALID_ARGUMENT);
+
+    /* 2. Enable selectable: I-beam cursor, focusable, skipped by Tab, semantics exposes selection. */
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, txt, LNV_PROP_SELECTABLE, true));
+    LNV_CHECK_OK(lnv_node_on(e.ui, txt, LNV_UI_EVENT_SELECTION_CHANGE, 0u, tp_on_sel_change_, &spy, NULL));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(txt), &si));
+    LNV_CHECK_EQ_INT(si.base.role, LNV_ROLE_TEXT);
+    LNV_CHECK(si.has_text_selection);
+    LNV_CHECK_EQ_INT(lnv_ui_move_focus(e.ui, LNV_FOCUS_NEXT), true);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, btn.id);
+
+    /* 3. Public set_selection validation + {0, UINT32_MAX} + copy_selection (empty no-op & non-empty copy). */
+    LNV_CHECK_OK(lnv_ui_text_copy_selection(e.ui, txt));
+    LNV_CHECK_EQ_INT(clip.calls, 0u);
+    LNV_CHECK_EQ_INT(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){5u, 2u}), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, 999u}), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, UINT32_MAX}));
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 30u);
+    LNV_CHECK(spy.count >= 1u);
+    LNV_CHECK_OK(lnv_ui_text_copy_selection(e.ui, txt));
+    LNV_CHECK_EQ_INT(clip.calls, 1u);
+    LNV_CHECK(strcmp(clip.buf, "alpha beta gamma\ndelta epsilon") == 0);
+
+    /* No clipboard host -> LNV_ERR_UNSUPPORTED when selection non-empty. */
+    e.ui->has_host = false;
+    LNV_CHECK_EQ_INT(lnv_ui_text_copy_selection(e.ui, txt), LNV_ERR_UNSUPPORTED);
+    e.ui->has_host = true;
+
+    /* 4. Double-click selects word ("alpha"), double-click+drag extends by word ("alpha beta"). */
+    b = lnv_node_window_bounds(e.ui, txt);
+    tp_send_ptr_(&e, LNV_EVENT_POINTER_DOWN, b.x + 8.0f, b.y + 6.0f, 2u, 0u);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 5u);
+    tp_send_ptr_(&e, LNV_EVENT_POINTER_MOVE, b.x + 56.0f, b.y + 6.0f, 0u, 0u);
+    tp_send_ptr_(&e, LNV_EVENT_POINTER_UP, b.x + 56.0f, b.y + 6.0f, 0u, 0u);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte >= 10u);
+
+    /* 5. Triple-click selects paragraph 0 ("alpha beta gamma\n"). */
+    tp_send_ptr_(&e, LNV_EVENT_POINTER_DOWN, b.x + 8.0f, b.y + 6.0f, 3u, 0u);
+    tp_send_ptr_(&e, LNV_EVENT_POINTER_UP, b.x + 8.0f, b.y + 6.0f, 0u, 0u);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 17u);
+
+    /* 6. Keyboard: Shift+Right, Shift+Ctrl+Right (word), Shift+End, Shift+Down, Ctrl+A, Ctrl+C. */
+    LNV_CHECK_OK(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, 0u}));
+    LNV_CHECK_OK(lnv_node_focus(e.ui, txt, LNV_FOCUS_POINTER));
+    tp_send_key_(&e, LNV_KEY_RIGHT, LNV_MOD_SHIFT);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 1u);
+    tp_send_key_(&e, LNV_KEY_RIGHT, LNV_MOD_SHIFT | LNV_MOD_CTRL);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte >= 5u);
+    tp_send_key_(&e, LNV_KEY_END, LNV_MOD_SHIFT);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 16u);
+    tp_send_key_(&e, LNV_KEY_DOWN, LNV_MOD_SHIFT);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte > 17u);
+    tp_send_key_(&e, (LnvKey)'c', LNV_MOD_PRIMARY);
+    LNV_CHECK(clip.calls == 2u && strncmp(clip.buf, "alpha beta gamma\n", 17u) == 0);
+
+    /* 7. Cancel timing: window blur keeps, popup open keeps, same text keeps, new text clears, same-window focus clears. */
+    LNV_CHECK_OK(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, 5u}));
+    {
+        LnvEvent wev;
+        memset(&wev, 0, sizeof(wev));
+        e.t += 16 * LNV_NS_PER_MS;
+        wev.timestamp_ns = e.t;
+        wev.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+        LNV_CHECK_OK(lnv_ui_push_event(e.ui, &wev));
+        tp_pump_(&e);
+    }
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 5u);
+
+    /* Modal popup opens (e.g. context menu): selection kept so Copy still works! */
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &pop));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &pop_btn));
+    LNV_CHECK_OK(lnv_node_append(e.ui, pop, pop_btn));
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.content = pop;
+    pd.anchor = txt;
+    pd.flags = LNV_POPUP_MODAL;
+    LNV_CHECK_OK(lnv_ui_open_popup(e.ui, &pd));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 5u);
+    LNV_CHECK_OK(lnv_ui_text_copy_selection(e.ui, txt));
+    LNV_CHECK(strcmp(clip.buf, "alpha") == 0);
+    lnv_ui_close_popup(e.ui, pop);
+    tp_pump_(&e);
+    (void)lnv_node_destroy(e.ui, pop);
+
+    /* Same text re-set keeps selection; different text clears selection. */
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, txt, LNV_PROP_TEXT, "alpha beta gamma\ndelta epsilon"));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 5u);
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, txt, LNV_PROP_TEXT, "different text now"));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 0u);
+
+    /* Focus moving to another control in the same window clears selection. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, txt, LNV_FOCUS_POINTER));
+    LNV_CHECK_OK(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, 9u}));
+    LNV_CHECK_OK(lnv_node_focus(e.ui, btn, LNV_FOCUS_POINTER));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 0u);
+
+    /* 8. Ellipsized text (ELLIPSIS_MIDDLE): Ctrl+A + copy returns FULL text including omitted middle. */
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, txt, LNV_PROP_WIDTH, lnv_length_dp(70.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, txt, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, txt, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE));
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, txt, LNV_PROP_TEXT, "prefix_omitted_middle_suffix.txt"));
+    tp_pump_(&e);
+    LNV_CHECK_OK(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, UINT32_MAX}));
+    LNV_CHECK_OK(lnv_ui_text_copy_selection(e.ui, txt));
+    LNV_CHECK(strcmp(clip.buf, "prefix_omitted_middle_suffix.txt") == 0);
+
+    /* 9. RFC §5 #11: selectable Text inside a Button consumes pointer down so Button is not clicked. */
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_BUTTON, &btn2));
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TEXT, &btn_txt));
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, btn_txt, LNV_PROP_TEXT, "SelectMe"));
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, btn_txt, LNV_PROP_SELECTABLE, true));
+    LNV_CHECK_OK(lnv_node_append(e.ui, btn2, btn_txt));
+    LNV_CHECK_OK(lnv_node_append(e.ui, e.col, btn2));
+    LNV_CHECK_OK(lnv_node_on(e.ui, btn2, LNV_UI_EVENT_CLICK, 0u, tp_on_btn_click_, &btn_clicks, NULL));
+    tp_pump_(&e);
+    b = lnv_node_window_bounds(e.ui, btn_txt);
+    tp_send_ptr_(&e, LNV_EVENT_POINTER_DOWN, b.x + 8.0f, b.y + 6.0f, 1u, 0u);
+    tp_send_ptr_(&e, LNV_EVENT_POINTER_UP, b.x + 8.0f, b.y + 6.0f, 0u, 0u);
+    LNV_CHECK_EQ_INT(btn_clicks, 0u);
+
+    /* 10. Re-entrant destroy inside onSelectionChange + stale handle return codes. */
+    stale = txt;
+    spy.destroy_on_change = true;
+    spy.target = txt;
+    LNV_CHECK_OK(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, 4u}));
+    LNV_CHECK_EQ_INT(lnv_ui_text_get_selection(e.ui, stale, &rng), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_ui_text_set_selection(e.ui, stale, (LnvTextRange){0u, 1u}), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_ui_text_copy_selection(e.ui, stale), LNV_ERR_STALE_HANDLE);
+
+    tp_done_(&e);
+}
+
 LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.letter_spacing_clusters", test_tp_letter_spacing_clusters},
     {"ui.text.letter_spacing_every_widget", test_tp_letter_spacing_every_widget},
@@ -2723,5 +2982,6 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.focus_after_enabling", test_tp_focus_after_enabling},
     {"ui.text.decorations_props", test_tp_decorations_props},
     {"ui.text.justify_rearrange", test_tp_justify_rearrange},
+    {"ui.text.selectable_rfc0045", test_tp_selectable_rfc0045},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);

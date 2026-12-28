@@ -20,10 +20,7 @@ LNV_EXTERN_C_BEGIN
 #define LNV_TEXT_AREA_MAX_BYTES (64u << 20) /* 64 MiB hard cap */
 #define LNV_TEXT_AREA_MAX_LINES 1000000u    /* 1,000,000 logical lines hard cap */
 
-typedef struct LnvTextRange {
-    uint32_t start_byte; /* UTF-8 code-point boundary, start_byte <= end_byte <= total_len */
-    uint32_t end_byte;   /* start_byte == end_byte represents a collapsed caret */
-} LnvTextRange;
+/* LnvTextRange is defined in lunivect/ui.h. */
 
 /**
  * Replace the entire TextArea document with `utf8[0..len-1]`.

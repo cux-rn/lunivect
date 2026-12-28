@@ -19584,6 +19584,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_ui_text_get_selection",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_text_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_text_set_selection",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_text_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_text_copy_selection",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_text_copy_selection(LnvUi *ui, LnvNode node);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_scroll_area_set_content",
           "header": "lunivect/ui_custom.h",
           "signature": "LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view);",
@@ -21274,6 +21292,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvTextRange",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvScrollContent",
           "header": "lunivect/ui_custom.h",
           "stability": "experimental"
@@ -21371,11 +21394,6 @@
         {
           "name": "LnvCalendarDayFlagsFn",
           "header": "lunivect/ui_pickers.h",
-          "stability": "experimental"
-        },
-        {
-          "name": "LnvTextRange",
-          "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
         {

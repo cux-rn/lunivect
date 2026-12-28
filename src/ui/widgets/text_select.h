@@ -13,7 +13,16 @@ LNV_EXTERN_C_BEGIN
 typedef struct LnvUiTextSel_ {
     uint32_t anchor;
     uint32_t caret;
+    uint32_t drag_base_lo;
+    uint32_t drag_base_hi;
     uint64_t drag_pointer_id;
+    uint64_t text_hash;
+    size_t text_len_snap;
+    float preferred_x;
+    uint8_t drag_unit; /* 0=char, 1=word, 2=paragraph */
+    uint8_t caret_affinity;
+    bool has_preferred_x;
+    bool drag_finger;
     bool dragging;
     bool forced_neg_tab_index;
     bool internal_prop_write;
@@ -42,7 +51,7 @@ LnvRect *lnv_text_sel_query_rects_(const LnvAllocator *alloc, const LnvTextLayou
                                    const LnvUiTextCache_ *shift_tc, float box_w, uint32_t s0, uint32_t s1,
                                    LnvRect *stack_buf, uint32_t stack_cap, uint32_t *out_count, bool *out_heap);
 
-uint32_t lnv_text_sel_pos_at_point_(const LnvUiTextSelView_ *v, LnvVec2 pt);
+uint32_t lnv_text_sel_pos_at_point_(const LnvUiTextSelView_ *v, LnvVec2 pt, LnvTextAffinity *out_aff);
 
 void lnv_text_sel_set_(LnvUi *ui, LnvNode node, LnvUiTextSel_ *sel, uint32_t anchor, uint32_t caret);
 

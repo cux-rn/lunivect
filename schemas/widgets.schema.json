@@ -1061,7 +1061,9 @@
         "textDecorationColor",
         "selectable"
       ],
-      "events": [],
+      "events": [
+        "onSelectionChange"
+      ],
       "states": []
     },
     "TextArea": {

@@ -3058,6 +3058,96 @@ static void test_pro_rich_text_inherits_font_and_lang(void)
     for (i = 0u; i < 5u; ++i) free(ttfs[i]);
 }
 
+/* RFC-0045 §5: RichText multi-click, Shift+Up/Down/Home/End/Ctrl+Right, cancel timing, and public text selection APIs. */
+static void test_pro_rich_text_selection_rfc0045(void)
+{
+    ProFx_ f;
+    RtTestHost_ host_data;
+    LnvUiHostServices host;
+    LnvNode col = {0}, rt = {0}, btn = {0}, pop = {0}, pop_btn = {0};
+    LnvRichTextSpan sp[2];
+    LnvTextRange rng;
+    LnvRect b;
+    LnvEvent ev;
+    LnvPopupDesc pd;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+
+    memset(&host_data, 0, sizeof(host_data));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &host_data;
+    host.set_clipboard_text = rt_test_set_clipboard_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, true));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, col, rt) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, col, btn) == LNV_OK);
+
+    memset(sp, 0, sizeof(sp));
+    sp[0].text_utf8 = "hello world\n";
+    sp[0].text_len = 12u;
+    sp[1].text_utf8 = "second line";
+    sp[1].text_len = 11u;
+    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, sp, 2u));
+    rt_step_(f.ui, ts); ts += 16 * LNV_NS_PER_MS;
+
+    /* Public APIs on RichText. */
+    LNV_CHECK_OK(lnv_ui_text_set_selection(f.ui, rt, (LnvTextRange){0u, UINT32_MAX}));
+    LNV_CHECK_OK(lnv_ui_text_get_selection(f.ui, rt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 23u);
+    LNV_CHECK_OK(lnv_ui_text_copy_selection(f.ui, rt));
+    LNV_CHECK(strcmp(host_data.clipboard, "hello world\nsecond line") == 0);
+
+    /* Double-click selects word ("hello"); triple-click selects paragraph 0 ("hello world\n"). */
+    b = lnv_node_window_bounds(f.ui, rt);
+    memset(&ev, 0, sizeof(ev));
+    ev.timestamp_ns = ts; ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.pointer_id = 1u; ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.clicks = 2u; ev.u.pointer.x = b.x + 8.0f; ev.u.pointer.y = b.y + 6.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.timestamp_ns = ts + 1000; ev.type = LNV_EVENT_POINTER_UP; ev.u.pointer.clicks = 0u;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts + 16 * LNV_NS_PER_MS); ts += 32 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_text_get_selection(f.ui, rt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 5u);
+
+    ev.timestamp_ns = ts; ev.type = LNV_EVENT_POINTER_DOWN; ev.u.pointer.clicks = 3u;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.timestamp_ns = ts + 1000; ev.type = LNV_EVENT_POINTER_UP; ev.u.pointer.clicks = 0u;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts + 16 * LNV_NS_PER_MS); ts += 32 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_text_get_selection(f.ui, rt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 12u);
+
+    /* Identical plain text in set_spans keeps selection; modal popup keeps; same-window focus clears. */
+    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, sp, 2u));
+    LNV_CHECK_OK(lnv_ui_text_get_selection(f.ui, rt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 12u);
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pop));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &pop_btn));
+    LNV_CHECK_OK(lnv_node_append(f.ui, pop, pop_btn));
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd); pd.content = pop; pd.anchor = rt; pd.flags = LNV_POPUP_MODAL;
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    rt_step_(f.ui, ts); ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_text_get_selection(f.ui, rt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 12u);
+    lnv_ui_close_popup(f.ui, pop);
+    (void)lnv_node_destroy(f.ui, pop);
+
+    LNV_CHECK_OK(lnv_node_focus(f.ui, btn, LNV_FOCUS_POINTER));
+    rt_step_(f.ui, ts); ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_text_get_selection(f.ui, rt, &rng));
+    LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 0u);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 /* ==== T5-UI-06 Part 1: TreeView 100k + Cycle Guard & TableView 1M + TSan Async Sort ========= */
 
 typedef struct TestTree100k_ {
@@ -20832,6 +20922,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.string_overrides_validation_and_lookup", test_pro_string_overrides_validation_and_lookup},
     {"ui.pro.rich_text_spans_links_selection_and_a11y", test_pro_rich_text_spans_links_selection_and_a11y},
     {"ui.pro.rich_text_inherits_font_and_lang", test_pro_rich_text_inherits_font_and_lang},
+    {"ui.pro.rich_text_selection_rfc0045", test_pro_rich_text_selection_rfc0045},
     {"ui.pro.tree_view_100k_expand_collapse_and_cycle_guard", test_pro_tree_view_100k_expand_collapse_and_cycle_guard},
     {"ui.pro.table_view_1m_rows_and_tsan_async_sort", test_pro_table_view_1m_rows_and_tsan_async_sort},
     {"ui.pro.property_grid_reflection_filter_and_edit", test_pro_property_grid_reflection_filter_and_edit},

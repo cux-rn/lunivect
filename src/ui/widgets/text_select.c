@@ -5,6 +5,7 @@
  */
 #include "text_select.h"
 
+#include <math.h>
 #include <string.h>
 
 static bool lnv_ts_is_primary_mod_(LnvKeyMods mods)
@@ -14,6 +15,81 @@ static bool lnv_ts_is_primary_mod_(LnvKeyMods mods)
 #else
     return (mods & (LNV_MOD_CTRL | LNV_MOD_PRIMARY)) != 0u;
 #endif
+}
+
+static bool lnv_ts_is_word_mod_(LnvKeyMods mods)
+{
+#if defined(__APPLE__)
+    return (mods & LNV_MOD_ALT) != 0u;
+#else
+    return (mods & LNV_MOD_CTRL) != 0u;
+#endif
+}
+
+static bool lnv_ts_is_in_popup_(const LnvUi *ui, LnvNode h)
+{
+    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, h);
+    uint32_t guard = 0u;
+    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        if ((cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) return true;
+        if (cur->parent.id == 0u) break;
+        cur = lnv_ui_get_node_(ui, cur->parent);
+    }
+    return false;
+}
+
+static void lnv_ts_word_at_(const char *s, size_t len, uint32_t hit_byte, uint32_t *out_lo, uint32_t *out_hi)
+{
+    size_t probe, lo, hi;
+    if (s == NULL || len == 0u) {
+        *out_lo = 0u;
+        *out_hi = 0u;
+        return;
+    }
+    if (hit_byte > len) hit_byte = (uint32_t)len;
+    probe = hit_byte < len ? lnv_text_next_grapheme(s, len, hit_byte) : len;
+    lo = probe > 0u ? lnv_text_prev_word(s, len, probe, NULL) : 0u;
+    hi = lo < len ? lnv_text_next_word(s, len, lo, NULL) : len;
+    *out_lo = (uint32_t)lo;
+    *out_hi = (uint32_t)hi;
+}
+
+static void lnv_ts_para_at_(const char *s, size_t len, uint32_t hit_byte, uint32_t *out_lo, uint32_t *out_hi)
+{
+    uint32_t pos, lo, hi;
+    if (s == NULL || len == 0u) {
+        *out_lo = 0u;
+        *out_hi = 0u;
+        return;
+    }
+    if (hit_byte >= len) pos = (uint32_t)(len - 1u);
+    else pos = hit_byte;
+    lo = pos;
+    hi = pos;
+    while (lo > 0u && s[lo - 1u] != '\n') --lo;
+    while (hi < len && s[hi] != '\n') ++hi;
+    if (hi < len && s[hi] == '\n') ++hi;
+    *out_lo = lo;
+    *out_hi = hi;
+}
+
+static void lnv_ts_drag_extend_(uint8_t unit, uint32_t base_lo, uint32_t base_hi, uint32_t hit_lo, uint32_t hit_hi,
+                                uint32_t *out_anchor, uint32_t *out_caret)
+{
+    if (unit == 0u) {
+        *out_caret = hit_hi;
+        return;
+    }
+    if (hit_lo < base_lo) {
+        *out_anchor = base_hi;
+        *out_caret = hit_lo;
+    } else if (hit_hi > base_hi) {
+        *out_anchor = base_lo;
+        *out_caret = hit_hi;
+    } else {
+        *out_anchor = base_lo;
+        *out_caret = base_hi;
+    }
 }
 
 bool lnv_text_sel_is_cp_boundary_(const char *buf, size_t len, uint32_t off)
@@ -108,10 +184,11 @@ LnvRect *lnv_text_sel_query_rects_(const LnvAllocator *alloc, const LnvTextLayou
     return stack_buf;
 }
 
-uint32_t lnv_text_sel_pos_at_point_(const LnvUiTextSelView_ *v, LnvVec2 pt)
+uint32_t lnv_text_sel_pos_at_point_(const LnvUiTextSelView_ *v, LnvVec2 pt, LnvTextAffinity *out_aff)
 {
     LnvTextPosition pos;
     float rel_x, rel_y;
+    if (out_aff != NULL) *out_aff = LNV_TEXT_AFFINITY_DOWNSTREAM;
     if (v == NULL || v->layout == NULL) return 0u;
     rel_x = pt.x - v->content_rect.x;
     rel_y = pt.y - v->content_rect.y;
@@ -129,6 +206,7 @@ uint32_t lnv_text_sel_pos_at_point_(const LnvUiTextSelView_ *v, LnvVec2 pt)
     }
     memset(&pos, 0, sizeof(pos));
     if (lnv_text_layout_hit_test(v->layout, lnv_vec2(rel_x, rel_y), &pos)) {
+        if (out_aff != NULL) *out_aff = pos.affinity;
         if (pos.offset <= v->text_len) return (uint32_t)pos.offset;
     }
     return (uint32_t)v->text_len;
@@ -202,6 +280,22 @@ bool lnv_text_sel_event_(LnvUi *ui, LnvNode node, LnvUiTextSelQueryFn_ query, co
     LnvUiTextSelView_ v;
     if (ui == NULL || query == NULL || event == NULL) return false;
     if (!query(ui, node, false, &sel, &v) || sel == NULL) return false;
+
+    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        LnvNode nf = ui->focused_node;
+        if (sel->dragging) {
+            sel->dragging = false;
+            (void)lnv_ui_release_pointer(ui, sel->drag_pointer_id);
+        }
+        /* RFC-0045 §5 #4: clear selection only when focus moves to another control in the same window;
+         * keep it on window deactivation or when a popup/context menu opens so Copy still works. */
+        if (nf.id != 0u && nf.id != node.id && !lnv_ts_is_in_popup_(ui, nf) &&
+            lnv_ui_node_viewport_(ui, nf) == lnv_ui_node_viewport_(ui, node)) {
+            lnv_text_sel_set_(ui, node, sel, 0u, 0u);
+        }
+        return false;
+    }
+
     if (v.disabled && event->type != LNV_UI_EVENT_POINTER_CANCEL) return false;
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
@@ -210,29 +304,73 @@ bool lnv_text_sel_event_(LnvUi *ui, LnvNode node, LnvUiTextSelQueryFn_ query, co
         {
             LnvVec2 pos = event->position;
             uint64_t ptr_id = event->input->u.pointer.pointer_id;
-            uint32_t off;
+            uint32_t clicks = event->input->u.pointer.clicks;
+            LnvKeyMods pmods = event->input->u.pointer.mods;
+            bool is_touch = event->input->u.pointer.pointer_type == LNV_POINTER_TOUCH;
+            LnvTextAffinity aff = LNV_TEXT_AFFINITY_DOWNSTREAM;
+            uint32_t off, anchor, caret;
             (void)lnv_node_focus(ui, node, LNV_FOCUS_POINTER);
             if (!query(ui, node, false, &sel, &v) || sel == NULL || v.disabled || !v.selectable) {
                 return true;
             }
-            off = lnv_text_sel_pos_at_point_(&v, pos);
+            off = lnv_text_sel_pos_at_point_(&v, pos, &aff);
             sel->dragging = true;
+            sel->drag_finger = is_touch;
             sel->drag_pointer_id = ptr_id;
+            sel->has_preferred_x = false;
             (void)lnv_node_capture_pointer(ui, node, sel->drag_pointer_id);
-            lnv_text_sel_set_(ui, node, sel, off, off);
+            if (clicks >= 3u && v.text_len > 0u) {
+                lnv_ts_para_at_(v.text, v.text_len, off, &sel->drag_base_lo, &sel->drag_base_hi);
+                sel->drag_unit = 2u;
+                anchor = sel->drag_base_lo;
+                caret = sel->drag_base_hi;
+                sel->caret_affinity = (uint8_t)LNV_TEXT_AFFINITY_DOWNSTREAM;
+            } else if (clicks == 2u && v.text_len > 0u) {
+                lnv_ts_word_at_(v.text, v.text_len, off, &sel->drag_base_lo, &sel->drag_base_hi);
+                sel->drag_unit = 1u;
+                anchor = sel->drag_base_lo;
+                caret = sel->drag_base_hi;
+                sel->caret_affinity = (uint8_t)LNV_TEXT_AFFINITY_DOWNSTREAM;
+            } else {
+                sel->drag_unit = 0u;
+                anchor = (pmods & LNV_MOD_SHIFT) != 0u ? sel->anchor : off;
+                caret = off;
+                sel->caret_affinity = (uint8_t)aff;
+            }
+            lnv_text_sel_set_(ui, node, sel, anchor, caret);
             return true;
         }
     }
 
     if (event->type == LNV_UI_EVENT_LONG_PRESS && sel->dragging) {
         lnv_uitouch_keep_(ui, sel->drag_pointer_id); /* a finger selects from here on, it does not scroll */
+        if (sel->drag_finger && sel->drag_unit == 0u && v.text_len > 0u) {
+            uint32_t at = lnv_text_sel_pos_at_point_(&v, event->position, NULL);
+            lnv_ts_word_at_(v.text, v.text_len, at, &sel->drag_base_lo, &sel->drag_base_hi);
+            sel->drag_unit = 1u;
+            sel->caret_affinity = (uint8_t)LNV_TEXT_AFFINITY_DOWNSTREAM;
+            lnv_text_sel_set_(ui, node, sel, sel->drag_base_lo, sel->drag_base_hi);
+        }
         return false;
     }
 
     if (event->type == LNV_UI_EVENT_POINTER_MOVE && sel->dragging && event->input != NULL &&
         event->input->u.pointer.pointer_id == sel->drag_pointer_id) {
-        uint32_t off = lnv_text_sel_pos_at_point_(&v, event->position);
-        lnv_text_sel_set_(ui, node, sel, sel->anchor, off);
+        LnvTextAffinity aff = LNV_TEXT_AFFINITY_DOWNSTREAM;
+        uint32_t off = lnv_text_sel_pos_at_point_(&v, event->position, &aff);
+        uint32_t new_a = sel->anchor, new_c = off;
+        if (sel->drag_unit == 1u && v.text_len > 0u) {
+            uint32_t hlo = 0u, hhi = 0u;
+            lnv_ts_word_at_(v.text, v.text_len, off, &hlo, &hhi);
+            lnv_ts_drag_extend_(1u, sel->drag_base_lo, sel->drag_base_hi, hlo, hhi, &new_a, &new_c);
+        } else if (sel->drag_unit == 2u && v.text_len > 0u) {
+            uint32_t hlo = 0u, hhi = 0u;
+            lnv_ts_para_at_(v.text, v.text_len, off, &hlo, &hhi);
+            lnv_ts_drag_extend_(2u, sel->drag_base_lo, sel->drag_base_hi, hlo, hhi, &new_a, &new_c);
+        } else {
+            sel->caret_affinity = (uint8_t)aff;
+        }
+        lnv_text_sel_set_(ui, node, sel, new_a, new_c);
         return true;
     }
 
@@ -243,11 +381,16 @@ bool lnv_text_sel_event_(LnvUi *ui, LnvNode node, LnvUiTextSelQueryFn_ query, co
         return true;
     }
 
+    if (v.selectable && (event->type == LNV_UI_EVENT_CLICK || event->type == LNV_UI_EVENT_DOUBLE_CLICK)) {
+        return true;
+    }
+
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL && v.selectable) {
         LnvKey k = event->input->u.key.key;
         LnvKeyMods mods = event->input->u.key.mods;
         if (lnv_ts_is_primary_mod_(mods)) {
             if (k == (LnvKey)'a' || k == (LnvKey)'A') {
+                sel->has_preferred_x = false;
                 lnv_text_sel_set_(ui, node, sel, 0u, (uint32_t)v.text_len);
                 return true;
             }
@@ -257,14 +400,72 @@ bool lnv_text_sel_event_(LnvUi *ui, LnvNode node, LnvUiTextSelQueryFn_ query, co
             }
         }
         if ((mods & LNV_MOD_SHIFT) != 0u) {
-            if (k == LNV_KEY_LEFT) {
-                uint32_t nxt = (uint32_t)lnv_text_prev_grapheme(v.text, v.text_len, sel->caret);
-                lnv_text_sel_set_(ui, node, sel, sel->anchor, nxt);
-                return true;
+            bool word_mod = lnv_ts_is_word_mod_(mods);
+            LnvTextPosition cur;
+            LnvTextPosition nxt;
+            bool handled = false;
+            cur.offset = sel->caret <= v.text_len ? sel->caret : v.text_len;
+            cur.affinity = (LnvTextAffinity)sel->caret_affinity;
+            nxt = cur;
+
+            if (k == LNV_KEY_LEFT || k == LNV_KEY_RIGHT) {
+                sel->has_preferred_x = false;
+                if (v.layout != NULL) {
+                    LnvTextMovement mv = word_mod ? (k == LNV_KEY_LEFT ? LNV_TEXT_MOVE_WORD_LEFT : LNV_TEXT_MOVE_WORD_RIGHT)
+                                                  : (k == LNV_KEY_LEFT ? LNV_TEXT_MOVE_LEFT : LNV_TEXT_MOVE_RIGHT);
+                    nxt = lnv_text_layout_move(v.layout, cur, mv);
+                } else {
+                    nxt.offset = (k == LNV_KEY_LEFT)
+                                     ? (word_mod ? lnv_text_prev_word(v.text, v.text_len, cur.offset, NULL)
+                                                 : lnv_text_prev_grapheme(v.text, v.text_len, cur.offset))
+                                     : (word_mod ? lnv_text_next_word(v.text, v.text_len, cur.offset, NULL)
+                                                 : lnv_text_next_grapheme(v.text, v.text_len, cur.offset));
+                }
+                handled = true;
+            } else if (k == LNV_KEY_HOME || k == LNV_KEY_END) {
+                sel->has_preferred_x = false;
+                if (lnv_ts_is_primary_mod_(mods) || v.layout == NULL) {
+                    nxt.offset = (k == LNV_KEY_HOME) ? 0u : v.text_len;
+                    nxt.affinity = (k == LNV_KEY_HOME) ? LNV_TEXT_AFFINITY_DOWNSTREAM : LNV_TEXT_AFFINITY_UPSTREAM;
+                } else {
+                    nxt = lnv_text_layout_move(v.layout, cur,
+                                               k == LNV_KEY_HOME ? LNV_TEXT_MOVE_LINE_START : LNV_TEXT_MOVE_LINE_END);
+                }
+                handled = true;
+            } else if (k == LNV_KEY_UP || k == LNV_KEY_DOWN) {
+                if (v.layout != NULL) {
+                    LnvTextCaret c;
+                    LnvTextLine ln;
+                    memset(&c, 0, sizeof(c));
+                    lnv_text_layout_caret(v.layout, cur, &c);
+                    if (!sel->has_preferred_x) {
+                        sel->preferred_x = c.primary.x;
+                        sel->has_preferred_x = true;
+                    }
+                    if (k == LNV_KEY_UP) {
+                        if (c.line == 0u) {
+                            nxt.offset = 0u;
+                            nxt.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+                        } else if (lnv_text_layout_line(v.layout, c.line - 1u, &ln)) {
+                            (void)lnv_text_layout_hit_test(v.layout, lnv_vec2(sel->preferred_x, ln.baseline), &nxt);
+                        }
+                    } else {
+                        if (lnv_text_layout_line(v.layout, c.line + 1u, &ln)) {
+                            (void)lnv_text_layout_hit_test(v.layout, lnv_vec2(sel->preferred_x, ln.baseline), &nxt);
+                        } else {
+                            nxt.offset = v.text_len;
+                            nxt.affinity = LNV_TEXT_AFFINITY_UPSTREAM;
+                        }
+                    }
+                } else {
+                    nxt.offset = (k == LNV_KEY_UP) ? 0u : v.text_len;
+                }
+                handled = true;
             }
-            if (k == LNV_KEY_RIGHT) {
-                uint32_t nxt = (uint32_t)lnv_text_next_grapheme(v.text, v.text_len, sel->caret);
-                lnv_text_sel_set_(ui, node, sel, sel->anchor, nxt);
+            if (handled) {
+                if (nxt.offset > v.text_len) nxt.offset = v.text_len;
+                sel->caret_affinity = (uint8_t)nxt.affinity;
+                lnv_text_sel_set_(ui, node, sel, sel->anchor, (uint32_t)nxt.offset);
                 return true;
             }
         }
@@ -275,11 +476,14 @@ bool lnv_text_sel_event_(LnvUi *ui, LnvNode node, LnvUiTextSelQueryFn_ query, co
 void lnv_text_sel_sem_info_(const LnvUiTextSel_ *sel, const LnvUiTextSelView_ *v, LnvSemanticInfo *io_info)
 {
     if (io_info == NULL || v == NULL) return;
-    if (v->selectable && sel != NULL) {
-        uint32_t s0 = sel->anchor < sel->caret ? sel->anchor : sel->caret;
-        uint32_t s1 = sel->anchor > sel->caret ? sel->anchor : sel->caret;
-        if (s0 > v->text_len) s0 = (uint32_t)v->text_len;
-        if (s1 > v->text_len) s1 = (uint32_t)v->text_len;
+    if (v->selectable) {
+        uint32_t s0 = 0u, s1 = 0u;
+        if (sel != NULL) {
+            s0 = sel->anchor < sel->caret ? sel->anchor : sel->caret;
+            s1 = sel->anchor > sel->caret ? sel->anchor : sel->caret;
+            if (s0 > v->text_len) s0 = (uint32_t)v->text_len;
+            if (s1 > v->text_len) s1 = (uint32_t)v->text_len;
+        }
         io_info->text_sel_start = s0;
         io_info->text_sel_end = s1;
         io_info->has_text_selection = true;
@@ -311,57 +515,57 @@ LnvResult lnv_text_sel_sem_unit_range_(const LnvUiTextSelView_ *v, uint32_t unit
         for (li = 0u; li < tm.line_count; ++li) {
             LnvTextLine tl;
             if (lnv_text_layout_line(v->layout, li, &tl)) {
-                if ((size_t)byte_offset >= tl.start &&
-                    ((size_t)byte_offset < tl.end || li + 1u == tm.line_count)) {
+                bool last = (li + 1u == tm.line_count);
+                if ((size_t)byte_offset >= tl.start && ((size_t)byte_offset < tl.end || last)) {
                     *out_start_byte = (uint32_t)tl.start;
-                    *out_end_byte = (uint32_t)tl.end;
+                    *out_end_byte = last ? total_len : (uint32_t)tl.end;
                     return LNV_OK;
                 }
             }
         }
     }
-    {
-        uint32_t pos = (byte_offset == total_len) ? (total_len - 1u) : byte_offset;
-        uint32_t s = pos;
-        uint32_t e = pos;
-        while (s > 0u && v->text[s - 1u] != '\n') --s;
-        while (e < total_len && v->text[e] != '\n') ++e;
-        if (e < total_len && v->text[e] == '\n') ++e;
-        *out_start_byte = s;
-        *out_end_byte = e;
-    }
+    lnv_ts_para_at_(v->text, v->text_len, byte_offset, out_start_byte, out_end_byte);
     return LNV_OK;
 }
 
 LnvResult lnv_text_sel_sem_rects_(const LnvUi *ui, const LnvUiTextSelView_ *v, uint32_t start_byte, uint32_t end_byte,
                                   LnvRect *out_rects, uint32_t max_rects, uint32_t *out_total)
 {
-    uint32_t rc, i;
+    uint32_t rc, i, emitted = 0u;
     LnvRect sbuf[32];
     LnvRect *rects;
     bool is_heap = false;
+    LnvRect clip;
     if (ui == NULL || v == NULL || out_total == NULL || start_byte > end_byte ||
         !lnv_text_sel_is_cp_boundary_(v->text, v->text_len, start_byte) ||
         !lnv_text_sel_is_cp_boundary_(v->text, v->text_len, end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (start_byte == end_byte || v->content_rect.w <= 0.0f || v->content_rect.h <= 0.0f) {
+    clip = v->content_rect;
+    if (start_byte == end_byte || clip.w <= 0.0f || clip.h <= 0.0f) {
         *out_total = 0u;
         return LNV_OK;
     }
     if (v->layout == NULL) {
-        if (max_rects > 0u && out_rects != NULL) out_rects[0] = v->content_rect;
+        if (max_rects > 0u && out_rects != NULL) out_rects[0] = clip;
         *out_total = 1u;
         return LNV_OK;
     }
-    rects = lnv_text_sel_query_rects_(ui->alloc, v->layout, v->line_shift_cache, v->content_rect.w, start_byte,
-                                      end_byte, sbuf, 32u, &rc, &is_heap);
-    for (i = 0u; i < rc && i < max_rects && out_rects != NULL; ++i) {
-        out_rects[i] = lnv_rect(rects[i].x + v->content_rect.x, rects[i].y + v->content_rect.y,
-                                rects[i].w, rects[i].h);
+    rects = lnv_text_sel_query_rects_(ui->alloc, v->layout, v->line_shift_cache, clip.w, start_byte, end_byte, sbuf,
+                                      32u, &rc, &is_heap);
+    for (i = 0u; i < rc; ++i) {
+        float x0 = fmaxf(clip.x, clip.x + rects[i].x);
+        float x1 = fminf(clip.x + clip.w, clip.x + rects[i].x + rects[i].w);
+        float y0 = fmaxf(clip.y, clip.y + rects[i].y);
+        float y1 = fminf(clip.y + clip.h, clip.y + rects[i].y + rects[i].h);
+        if (!(x1 > x0 && y1 > y0)) continue;
+        if (emitted < max_rects && out_rects != NULL) {
+            out_rects[emitted] = lnv_rect(x0, y0, x1 - x0, y1 - y0);
+        }
+        emitted++;
     }
     if (is_heap) lnv_free(ui->alloc, rects, (size_t)rc * sizeof(LnvRect), LNV_ALIGNOF(LnvRect));
-    *out_total = rc;
+    *out_total = emitted;
     return LNV_OK;
 }
 
@@ -372,6 +576,100 @@ LnvResult lnv_text_sel_sem_hit_test_(const LnvUiTextSelView_ *v, LnvVec2 point_d
         point_dip.y < v->content_rect.y || point_dip.y > v->content_rect.y + v->content_rect.h) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    *out_byte_offset = lnv_text_sel_pos_at_point_(v, point_dip);
+    *out_byte_offset = lnv_text_sel_pos_at_point_(v, point_dip, NULL);
     return LNV_OK;
+}
+
+/* ==== Public C API (ui.h, RFC-0045 §5) ======================================================= */
+
+static LnvResult lnv_ts_public_resolve_(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel,
+                                        LnvUiTextSel_ **out_sel, LnvUiTextSelView_ *out_view)
+{
+    const LnvUiNode_ *n;
+    uint32_t slot;
+    void *sel_ptr = NULL;
+    LnvResult err = LNV_OK;
+
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT) != NULL) slot = 0u;
+    else if (lnv_ui_builtin_state_(ui, n, LNV_WIDGET_RICH_TEXT) != NULL) slot = 1u;
+    else return LNV_ERR_INVALID_ARGUMENT;
+
+    if (ui->text_sel_access[slot] == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (!ui->text_sel_access[slot](ui_mut, ui, node, ensure_sel, false, &sel_ptr, out_view, &err)) {
+        return err != LNV_OK ? err : LNV_ERR_STALE_HANDLE;
+    }
+    if (out_sel != NULL) *out_sel = (LnvUiTextSel_ *)sel_ptr;
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_text_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range)
+{
+    LnvUiTextSel_ *sel = NULL;
+    LnvUiTextSelView_ v;
+    LnvResult r;
+    if (ui == NULL || node.id == 0u || out_range == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+    r = lnv_ts_public_resolve_(NULL, ui, node, false, &sel, &v);
+    if (r != LNV_OK) return r;
+    if (sel == NULL) {
+        out_range->start_byte = 0u;
+        out_range->end_byte = 0u;
+    } else {
+        uint32_t s0 = sel->anchor < sel->caret ? sel->anchor : sel->caret;
+        uint32_t s1 = sel->anchor > sel->caret ? sel->anchor : sel->caret;
+        if (s0 > v.text_len) s0 = (uint32_t)v.text_len;
+        if (s1 > v.text_len) s1 = (uint32_t)v.text_len;
+        out_range->start_byte = s0;
+        out_range->end_byte = s1;
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_text_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range)
+{
+    LnvUiTextSel_ *sel = NULL;
+    LnvUiTextSelView_ v;
+    LnvResult r;
+    bool need_alloc;
+    if (ui == NULL || node.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_text_set_selection");
+    if (r != LNV_OK) return r;
+    r = lnv_ts_public_resolve_(NULL, ui, node, false, &sel, &v);
+    if (r != LNV_OK) return r;
+    if (!v.selectable) return LNV_ERR_PRECONDITION;
+
+    if (range.start_byte == UINT32_MAX) range.start_byte = (uint32_t)v.text_len;
+    if (range.end_byte == UINT32_MAX) range.end_byte = (uint32_t)v.text_len;
+    if (range.start_byte > range.end_byte ||
+        !lnv_text_sel_is_cp_boundary_(v.text, v.text_len, range.start_byte) ||
+        !lnv_text_sel_is_cp_boundary_(v.text, v.text_len, range.end_byte)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    need_alloc = (sel == NULL && (range.start_byte != 0u || range.end_byte != 0u));
+    if (need_alloc) {
+        r = lnv_ts_public_resolve_(ui, ui, node, true, &sel, &v);
+        if (r != LNV_OK) return r;
+    }
+    if (sel != NULL) {
+        sel->has_preferred_x = false;
+        sel->caret_affinity = (uint8_t)LNV_TEXT_AFFINITY_DOWNSTREAM;
+        lnv_text_sel_set_(ui, node, sel, range.start_byte, range.end_byte);
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_text_copy_selection(LnvUi *ui, LnvNode node)
+{
+    LnvUiTextSel_ *sel = NULL;
+    LnvUiTextSelView_ v;
+    LnvResult r;
+    if (ui == NULL || node.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+    r = lnv_ts_public_resolve_(NULL, ui, node, false, &sel, &v);
+    if (r != LNV_OK) return r;
+    return lnv_text_sel_copy_(ui, sel, v.text, v.text_len);
 }

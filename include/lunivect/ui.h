@@ -2914,6 +2914,43 @@ LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_i
  */
 LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);
 
+/* ==== Selectable Text & RichText Selection API (T5-REF-12, RFC-0045 §5) ====================== */
+
+typedef struct LnvTextRange {
+    uint32_t start_byte; /* UTF-8 code-point boundary, start_byte <= end_byte <= total_len */
+    uint32_t end_byte;   /* start_byte == end_byte represents a collapsed caret */
+} LnvTextRange;
+
+/**
+ * What is selected in a selectable Text or RichText, in bytes of its plain text; start_byte == end_byte: nothing.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_range`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also for a node of another class), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_text_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
+
+/**
+ * Select text in a Text or RichText, as lnv_text_area_set_selection does in a TextArea: {0, UINT32_MAX} is all of it.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (beyond the text, within a character, start after end, another class),
+ *         LNV_ERR_PRECONDITION (not `selectable`, or layout/draw), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or
+ *         LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_text_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
+
+/**
+ * Put what is selected on the clipboard, as Ctrl+C does. If that is nothing, the clipboard stays as it is.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (another class), LNV_ERR_UNSUPPORTED (the host has no clipboard),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_text_copy_selection(LnvUi *ui, LnvNode node);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_H */

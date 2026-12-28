@@ -19,6 +19,9 @@
     { "name": "textDecoration", "type": "Flags", "default": [], "values": ["underline", "strikethrough", "overline"], "affects": ["measure", "render"], "bindable": true, "doc": "Decoration lines drawn with the text (LnvTextDecorationLine flags). Experimental." },
     { "name": "textDecorationStyle", "type": "Enum", "default": "solid", "values": ["solid", "dotted", "thick", "wavy", "dashed", "double"], "affects": ["measure", "render"], "bindable": true, "doc": "Visual style of text decorations (matches LnvTextDecorationStyle). Experimental." },
     { "name": "textDecorationColor", "type": "Color", "default": "#00000000", "affects": ["render"], "bindable": true, "doc": "Decoration color (alpha 0 uses the text foreground color; changing color only repaints). Experimental." },
-    { "name": "selectable", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the user can select and copy text." }
+    { "name": "selectable", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the user can select and copy text. Inside a Button or ListView row, a selectable Text takes the pointer press itself so the button or row is not activated or selected." }
+  ],
+  "events": [
+    { "name": "onSelectionChange", "args": null, "routing": "bubble", "doc": "Raised when text selection changes." }
   ]
 }

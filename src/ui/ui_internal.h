@@ -1139,6 +1139,9 @@ struct LnvUi {
      * Avoids per-keystroke whole-document copies and keeps linker dead-stripping intact. */
     LnvResult (*text_area_read_prop_text)(const LnvUi *ui, const LnvUiNode_ *n, LnvValue *out_value);
     bool (*text_area_prop_text_stale)(const LnvUi *ui, const LnvUiNode_ *n);
+    /* Text (0) & RichText (1) selection access hooks for lnv_ui_text_{get,set,copy}_selection (RFC-0045 §5). */
+    bool (*text_sel_access[2])(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, bool window_coords,
+                               void **out_sel, void *out_view, LnvResult *out_err);
 
     /* Safe-area, system-gesture & soft-keyboard insets + IME avoidance (RFC-0025 §4.3, §5.4). */
     LnvUiSafeInsets safe_insets;

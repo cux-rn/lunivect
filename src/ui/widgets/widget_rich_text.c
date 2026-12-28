@@ -168,26 +168,41 @@ static bool lnv_wrt_style_eq_(const LnvTextStyle *a, const LnvTextStyle *b)
 static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
                                              float max_width);
 
-static bool lnv_wrt_sel_query_(const LnvUi *ui, LnvNode node, bool window_coords, LnvUiTextSel_ **out_sel,
-                               LnvUiTextSelView_ *out_view)
+static bool lnv_wrt_sel_access_(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, bool window_coords,
+                                void **out_sel, void *out_view, LnvResult *out_err)
 {
     LnvUiRichTextState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
     LnvRect bounds, cr;
-    if (lnv_wrt_resolve_(ui, node, &st, &n) != LNV_OK) return false;
+    LnvResult r;
+    LNV_UNUSED(ui_mut);
+    LNV_UNUSED(ensure_sel);
+    r = lnv_wrt_resolve_(ui, node, &st, &n);
+    if (out_err != NULL) *out_err = r;
+    if (r != LNV_OK) return false;
     bounds = window_coords ? lnv_node_window_bounds(ui, node) : lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
     cr = lnv_w_content_rect_(n, bounds);
     if (out_sel != NULL) *out_sel = &st->sel;
     if (out_view != NULL) {
-        memset(out_view, 0, sizeof(*out_view));
-        out_view->layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
-        out_view->text = st->plain_text;
-        out_view->text_len = st->plain_len;
-        out_view->content_rect = cr;
-        out_view->selectable = lnv_wrt_selectable_(ui, n);
-        out_view->has_links = st->link_count > 0u;
-        out_view->disabled = (n->states & LNV_STATE_DISABLED) != 0u;
+        LnvUiTextSelView_ *v = (LnvUiTextSelView_ *)out_view;
+        memset(v, 0, sizeof(*v));
+        v->layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
+        v->text = st->plain_text;
+        v->text_len = st->plain_len;
+        v->content_rect = cr;
+        v->selectable = lnv_wrt_selectable_(ui, n);
+        v->has_links = st->link_count > 0u;
+        v->disabled = (n->states & LNV_STATE_DISABLED) != 0u;
     }
+    return true;
+}
+
+static bool lnv_wrt_sel_query_(const LnvUi *ui, LnvNode node, bool window_coords, LnvUiTextSel_ **out_sel,
+                               LnvUiTextSelView_ *out_view)
+{
+    void *sp = NULL;
+    if (!lnv_wrt_sel_access_(NULL, ui, node, false, window_coords, &sp, out_view, NULL)) return false;
+    if (out_sel != NULL) *out_sel = (LnvUiTextSel_ *)sp;
     return true;
 }
 
@@ -386,7 +401,7 @@ static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n,
     v.text_len = st->plain_len;
     if (v.layout == NULL) return 0u;
     rel = lnv_vec2(local_pt.x - v.content_rect.x, local_pt.y - v.content_rect.y);
-    at = lnv_text_sel_pos_at_point_(&v, local_pt); /* beside the character that is there: only a link that has it can be it */
+    at = lnv_text_sel_pos_at_point_(&v, local_pt, NULL); /* beside the character that is there: only a link that has it can be it */
 
     for (i = 0u; i < st->span_count; ++i) {
         const LnvWrtSpan_ *sp = &st->spans[i];
@@ -792,18 +807,30 @@ LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node, const LnvRichTextSpan
     }
     new_plain[total_bytes] = '\0';
 
-    lnv_wrt_drop_layout_(st);
-    lnv_wrt_free_spans_(ui->alloc, st->spans, st->span_count);
-    if (st->plain_text != NULL) lnv_free(ui->alloc, st->plain_text, st->plain_cap, 1u);
-    st->spans = new_spans;
-    st->span_count = count;
-    st->link_count = link_seq;
-    st->focused_link_idx = (link_seq > 0u) ? 0 : -1;
-    st->plain_text = new_plain;
-    st->plain_len = total_bytes;
-    st->plain_cap = new_plain_cap;
-    st->sel.anchor = 0u;
-    st->sel.caret = 0u;
+    {
+        bool same_plain = (total_bytes == st->plain_len) &&
+                          (total_bytes == 0u || (st->plain_text != NULL && memcmp(new_plain, st->plain_text, total_bytes) == 0));
+        bool had_sel = (st->sel.anchor != st->sel.caret);
+        lnv_wrt_drop_layout_(st);
+        lnv_wrt_free_spans_(ui->alloc, st->spans, st->span_count);
+        if (st->plain_text != NULL) lnv_free(ui->alloc, st->plain_text, st->plain_cap, 1u);
+        st->spans = new_spans;
+        st->span_count = count;
+        st->link_count = link_seq;
+        st->focused_link_idx = (link_seq > 0u) ? 0 : -1;
+        st->plain_text = new_plain;
+        st->plain_len = total_bytes;
+        st->plain_cap = new_plain_cap;
+        if (!same_plain) {
+            st->sel.anchor = 0u;
+            st->sel.caret = 0u;
+            if (had_sel) {
+                (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+                if (lnv_ui_get_node_(ui, node) == NULL) return LNV_OK;
+                lnv_uisem_notify_text_sel_(ui, node);
+            }
+        }
+    }
 
     lnv_text_sel_sync_focusability_(ui, node, lnv_wrt_sel_query_);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
@@ -890,6 +917,9 @@ LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui)
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_rich_text_, &lnv_cb_rich_text_,
                                                     sizeof(LnvUiRichTextState_),
                                                     LNV_ALIGNOF(LnvUiRichTextState_));
-    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_RICH_TEXT, &lnv_hooks_rich_text_);
+    if (r == LNV_OK) {
+        lnv_uireg_set_hooks_(ui, LNV_WIDGET_RICH_TEXT, &lnv_hooks_rich_text_);
+        ui->text_sel_access[1] = lnv_wrt_sel_access_;
+    }
     return r;
 }
