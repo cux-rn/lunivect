@@ -488,6 +488,9 @@ typedef struct LnvFilterEffect {
 
 #define LNV_FILTER_CUSTOM_MAX_OUTSET 256.0f
 #define LNV_FILTER_CUSTOM_WHOLE 0x1u       /* the shader looks at any place of the layer, not only within `outset` */
+#define LNV_FILTER_CUSTOM_CLAMP 0x2u       /* beside the layer its edge pixels repeat, and the result keeps the size of the layer: for a
+                                            * photo or anything else that fills its box. Without it there is nothing beside the layer.
+                                            * A backdrop always repeats at the edges of the canvas */
 
 /**
  * Parameters of LNV_FILTER_CUSTOM. A transition between two filters with the same `effect` interpolates `outset`, `blur` and every number
@@ -501,7 +504,7 @@ typedef struct LnvFilterCustom {
     float outset;                          /* DIP, 0..256: how far from a pixel the shader looks (all passes together), and by how much
                                             * the result is larger than the image; a `blur` adds three times its sigma to that */
     float blur;                            /* DIP, >= 0: sigma of what lnv_blurred() reads; must be 0 with a `texture` */
-    uint32_t flags;                        /* LNV_FILTER_CUSTOM_WHOLE */
+    uint32_t flags;                        /* LNV_FILTER_CUSTOM_* */
     float params[16];                      /* lnv_param[0..3] of the shader */
 } LnvFilterCustom;
 

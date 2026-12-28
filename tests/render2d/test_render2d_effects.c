@@ -698,6 +698,19 @@ static LnvFilterOp ef_own(const LnvFilterEffect *e, float mode, float outset, fl
     return lnv_filter_custom(e, outset, p, 6u);
 }
 
+/* The same with an edge that repeats, `box` in whole pixels. */
+static void ef_moved_clamp(const EfImage *from, int dx, int dy, LnvRect box, unsigned char *out)
+{
+    int x, y, x0 = (int)box.x, y0 = (int)box.y, x1 = (int)(box.x + box.w) - 1, y1 = (int)(box.y + box.h) - 1;
+    memset(out, 0, (size_t)SF_PITCH * SF_H);
+    for (y = y0; y <= y1; ++y) {
+        for (x = x0; x <= x1; ++x) {
+            int fx = x + dx < x0 ? x0 : (x + dx > x1 ? x1 : x + dx), fy = y + dy < y0 ? y0 : (y + dy > y1 ? y1 : y + dy);
+            memcpy(out + (size_t)y * SF_PITCH + (size_t)x * 4u, from->px + (size_t)fy * SF_PITCH + (size_t)fx * 4u, 4u);
+        }
+    }
+}
+
 /* The picture moved by whole pixels, from what was read back. */
 static void ef_moved(const EfImage *from, int dx, int dy, unsigned char *out)
 {
@@ -765,6 +778,85 @@ static void run_custom_outset(LnvGpuBackend backend)
         free(plain.px);
     }
     free(want);
+    sf_destroy(&f);
+}
+
+static void ef_draw_full(LnvCanvas *c, void *user)
+{
+    const EfScene *s = (const EfScene *)user;
+    LnvCanvasLayer layer = lnv_canvas_layer_default();
+    if (s->clip) lnv_canvas_push_clip_rect(c, ef_clip);
+    layer.bounds = s->box;
+    layer.filters = s->ops;
+    layer.filter_count = s->count;
+    lnv_canvas_push_layer(c, &layer);
+    ef_content(c, lnv_rect(s->box.x - 20.0f, s->box.y - 15.0f, s->box.w + 40.0f, s->box.h + 30.0f));
+    lnv_canvas_pop(c);
+    if (s->clip) lnv_canvas_pop(c);
+}
+
+/* A picture that fills its box keeps the box, and its last pixels are found beside it: near, far away and in a blur. */
+static void run_custom_clamp(LnvGpuBackend backend)
+{
+    static const int way[6][2] = {{9, 0}, {-9, 4}, {0, 17}, {3, -17}, {150, 90}, {-150, -90}};
+    SfFx f;
+    const char *name;
+    EfScene s = ef_scene(0, &name);
+    EfImage plain, soft;
+    LnvFilterOp blur = lnv_filter_blur(3.0f);
+    unsigned char *want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    int i, k;
+    plain.px = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    soft.px = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    if (want == NULL || plain.px == NULL || soft.px == NULL || !sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        free(want);
+        free(plain.px);
+        free(soft.px);
+        return;
+    }
+    blur.u.blur.tile_mode = LNV_FILTER_TILE_CLAMP;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_full, &s));
+    sf_read(&f);
+    memcpy(plain.px, f.px, (size_t)SF_PITCH * SF_H);
+    s.ops = &blur;
+    s.count = 1u;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_full, &s));
+    sf_read(&f);
+    memcpy(soft.px, f.px, (size_t)SF_PITCH * SF_H);
+    for (i = 0; i < 6; ++i) {
+        for (k = 0; k < 4; ++k) {
+            LnvFilterOp op = ef_own(lnv_filter_effect_r2d_test_filter(), 1.0f, 20.0f, (float)way[i][0], (float)way[i][1]);
+            op.u.custom.flags = LNV_FILTER_CUSTOM_CLAMP | (i >= 4 ? LNV_FILTER_CUSTOM_WHOLE : 0u);
+            if (k >= 2) {
+                if (i >= 4) continue;   /* a blur has no pixels so far out: outset says how far */
+                op.u.custom.params[0] = 5.0f;
+                op.u.custom.blur = 3.0f;
+            }
+            s.clip = (k & 1) != 0;
+            s.ops = &op;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_full, &s));
+            sf_read(&f);
+            ef_moved_clamp(&plain, way[i][0], way[i][1], s.box, want);
+            if (s.clip) ef_crop(want, ef_clip);
+            if (k < 2) {
+                if (!sf_expect_near(&f, want, "moved over a repeated edge", 1)) printf("  by (%d, %d)%s\n", way[i][0], way[i][1], s.clip ? " with a clip" : "");
+            } else {   /* only where the place is inside: beside it a blur goes on */
+                int x, y, c, wrong = 0;
+                for (y = 27; y < 91; ++y) {
+                    for (x = 35; x < 123; ++x) {
+                        int fx = x + way[i][0], fy = y + way[i][1];
+                        if (fx < 35 || fx >= 123 || fy < 27 || fy >= 91) continue;
+                        if (s.clip && (x < 61 || x >= 98 || y < 40 || y >= 71)) continue;
+                        for (c = 0; c < 4; ++c) wrong += abs((int)sf_at(&f, x, y)[c] - (int)soft.px[(size_t)fy * SF_PITCH + (size_t)fx * 4u + (size_t)c]) > 1;
+                    }
+                }
+                if (wrong != 0) lnv_test_failf(__FILE__, __LINE__, "blurred, by (%d, %d): %d components", way[i][0], way[i][1], wrong);
+            }
+        }
+    }
+    free(want);
+    free(plain.px);
+    free(soft.px);
     sf_destroy(&f);
 }
 
@@ -978,7 +1070,7 @@ static void run_custom_validation(LnvGpuBackend backend)
         case 9: op.u.custom.blur = -0.5f; break;
         case 10: op.u.custom.blur = (float)INFINITY; break;
         case 11: op.u.custom.params[15] = (float)NAN; break;
-        case 12: op.u.custom.flags = 2u; break;
+        case 12: op.u.custom.flags = 4u; break;
         case 13:
             op.u.custom.texture = tex;
             op.u.custom.blur = 1.0f;
@@ -1103,6 +1195,7 @@ static void run_custom_many(LnvGpuBackend backend)
     static void ef_##name##_nothing(void) { run_effects_nothing(backend_enum); }                     \
     static void ef_##name##_any_number(void) { run_effects_any_number(backend_enum); }               \
     static void ef_##name##_outset(void) { run_custom_outset(backend_enum); }                        \
+    static void ef_##name##_clamp(void) { run_custom_clamp(backend_enum); }                          \
     static void ef_##name##_chain(void) { run_custom_chain(backend_enum); }                          \
     static void ef_##name##_backdrop(void) { run_custom_backdrop(backend_enum); }                    \
     static void ef_##name##_linear(void) { run_custom_linear(backend_enum); }                        \
@@ -1117,6 +1210,7 @@ static void run_custom_many(LnvGpuBackend backend)
         {"render2d." #name ".effects_nothing", ef_##name##_nothing},                                 \
         {"render2d." #name ".effects_any_number", ef_##name##_any_number},                           \
         {"render2d." #name ".effects_own_outset", ef_##name##_outset},                               \
+        {"render2d." #name ".effects_own_clamp", ef_##name##_clamp},                                 \
         {"render2d." #name ".effects_own_chain", ef_##name##_chain},                                 \
         {"render2d." #name ".effects_own_backdrop", ef_##name##_backdrop},                           \
         {"render2d." #name ".effects_own_linear", ef_##name##_linear},                               \

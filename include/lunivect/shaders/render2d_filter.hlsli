@@ -15,7 +15,8 @@
 //
 // What may be used in lnv_filter():
 //
-//     float4 lnv_source(float2 pos);   // the image at a place, interpolated; transparent outside of it
+//     float4 lnv_source(float2 pos);   // the image at a place, interpolated; transparent outside of it, or with
+//                                      // LNV_FILTER_CUSTOM_CLAMP and behind glass the last pixel
 //     float4 lnv_blurred(float2 pos);  // the image as it came in, after a blur of LnvFilterCustom::blur
 //     float4 lnv_texture(float2 uv);   // LnvFilterCustom::texture as it is stored, 0..1; the edge repeats. Not with lnv_blurred()
 //     float4 lnv_param[4];             // LnvFilterCustom::params: 0..3, 4..7, 8..11, 12..15
@@ -33,7 +34,7 @@
 // 256 bytes, filled in by the renderer.
 cbuffer LnvFilterParams_ : register(b0)
 {
-    float4 lnv_f_size_;     // (region width, region height, 0, 0) in output pixels
+    float4 lnv_f_size_;     // (region width, region height) in output pixels; z = 1: the edges of the images repeat
     float4 lnv_f_uv0_;      // texture coordinate = output pixel * xy + zw
     float4 lnv_f_lim0_;     // (region width, region height, 1 / texture width, 1 / texture height); region in texture coordinates
     float4 lnv_f_uv1_;
@@ -76,12 +77,12 @@ float2 lnv_f_pixel_(float2 pos)
     return float2(dot(p, lnv_f_fwd0_.xyz), dot(p, lnv_f_fwd1_.xyz));
 }
 
-// Bilinear with transparent black outside of the region: exact, also half a texel around the edge.
+// Bilinear. Outside of the region transparent black, exact also half a texel around the edge, or the edge itself.
 float4 lnv_f_sample_(Texture2D t, float2 uv, float4 lim)
 {
     float2 texel = lim.zw;
     float2 cov = saturate(uv / texel + 0.5) * saturate((lim.xy - uv) / texel + 0.5);
-    return t.SampleLevel(lnv_f_smp_, clamp(uv, texel * 0.5, lim.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
+    return t.SampleLevel(lnv_f_smp_, clamp(uv, texel * 0.5, lim.xy - texel * 0.5), 0.0) * max(cov.x * cov.y, lnv_f_size_.z);
 }
 
 float4 lnv_f_from_target_(float4 c)

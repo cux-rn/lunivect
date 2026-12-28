@@ -35,7 +35,7 @@ static LnvResult r2d_flt_check_custom(LnvRender2D *r, const LnvFilterCustom *f, 
     LnvGpuTextureDesc td;
     LnvResult res;
     bool ok = isfinite(f->outset) && f->outset >= 0.0f && f->outset <= LNV_FILTER_CUSTOM_MAX_OUTSET && isfinite(f->blur) &&
-              f->blur >= 0.0f && (f->flags & ~LNV_FILTER_CUSTOM_WHOLE) == 0u;
+              f->blur >= 0.0f && (f->flags & ~(LNV_FILTER_CUSTOM_WHOLE | LNV_FILTER_CUSTOM_CLAMP)) == 0u;
     uint32_t k;
     for (k = 0u; k < 16u; ++k) ok = ok && isfinite(f->params[k]);
     if (!ok) {
@@ -522,6 +522,7 @@ static LnvResult r2d_flt_resolve_custom(LnvCanvas *c, const LnvFilterCustom *f, 
         return LNV_OK;
     }
     s->p.custom = cu;
+    s->mode = (f->flags & LNV_FILTER_CUSTOM_CLAMP) != 0u ? LNV_FILTER_TILE_CLAMP : LNV_FILTER_TILE_DECAL;
     r2d_flt_scale_sigma(phys, f->blur, f->blur, s);
     r2d_flt_scale_radii(phys, f->outset, f->outset, R2D_EFFECT_MAX_REACH, &s->radius_x, &s->radius_y);
     *out_used = true;
@@ -544,6 +545,7 @@ static LnvR2dBox_ r2d_flt_step_extent(const LnvR2dFilterStep_ *s, LnvR2dBox_ in)
     case LNV_FILTER_MORPHOLOGY:
         return r2d_flt_box_grow(in, mx, my);
     case LNV_FILTER_CUSTOM:
+        if (s->mode != LNV_FILTER_TILE_DECAL) return in;
         return r2d_flt_box_grow(in, mx + r2d_flt_blur_reach(s->sigma_x), my + r2d_flt_blur_reach(s->sigma_y));
     case LNV_FILTER_OUTLINE:
         mx = (int32_t)ceilf(s->p.outline.outer);
@@ -685,7 +687,7 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
             LnvResult res = r2d_flt_resolve_custom(c, &ops[i].u.custom, &m, box, clip, &ch->steps[n], &used);
             if (res != LNV_OK) return res;
             if (!used) continue;
-            if (ch->steps[n].p.custom->whole) tiled = true;   /* "all of it" needs an end */
+            if (ch->steps[n].p.custom->whole || ch->steps[n].mode != LNV_FILTER_TILE_DECAL) tiled = true;   /* "all of it" needs an end */
         }
         n++;
     }
@@ -708,8 +710,10 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
             if (ch->steps[i].mode == LNV_FILTER_TILE_DECAL) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
             else extent = bounds;
         }
-        if (root != NULL && (ch->steps[i].kind == LNV_FILTER_MORPHOLOGY || ch->steps[i].kind == LNV_FILTER_CUSTOM)) {
-            ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
+        if (root != NULL && ch->steps[i].kind == LNV_FILTER_MORPHOLOGY) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
+        if (root != NULL && ch->steps[i].kind == LNV_FILTER_CUSTOM) {
+            if (ch->steps[i].mode == LNV_FILTER_TILE_DECAL) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
+            else extent = bounds;
         }
         if (root != NULL && ch->steps[i].kind == LNV_FILTER_BLOOM) {   /* what is behind does not move with the shape */
             ch->steps[i].p.bloom.grid_x = ch->steps[i].p.bloom.grid_y = 0;
@@ -1233,9 +1237,12 @@ static LnvR2dFilterImage_ r2d_flt_custom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
     LnvR2dFilterImage_ cur, soft, next;
     LnvR2dFilterRows_ rows;
     uint32_t i, k, n = cu->effect->passes;
-    if (s->mode == LNV_FILTER_TILE_CLAMP) image = r2d_flt_tile(b, image, s, r2d_flt_blur_input(s, seen));   /* a backdrop */
+    /* The shader repeats the edge itself; for a blur it has to be there. */
+    if (blur && s->mode != LNV_FILTER_TILE_DECAL) image = r2d_flt_tile(b, image, s, r2d_flt_blur_input(s, seen));
     if (b->result != LNV_OK) return image;
-    seen = r2d_flt_box_intersect(seen, r2d_flt_box_grow(image.box, mx + r2d_flt_blur_reach(s->sigma_x), my + r2d_flt_blur_reach(s->sigma_y)));
+    if (s->mode == LNV_FILTER_TILE_DECAL) {
+        seen = r2d_flt_box_intersect(seen, r2d_flt_box_grow(image.box, mx + r2d_flt_blur_reach(s->sigma_x), my + r2d_flt_blur_reach(s->sigma_y)));
+    }
     if (r2d_flt_box_empty(seen)) seen = out;
     memset(&soft, 0, sizeof(soft));
     memset(&rows, 0, sizeof(rows));
@@ -1271,6 +1278,7 @@ static LnvR2dFilterImage_ r2d_flt_custom(LnvR2dFilterBuilder_ *b, LnvR2dFilterIm
         next = r2d_flt_pass(b, LNV_R2D_FILTER_PS_EFFECT, box, 1, 1, false, &cur, &soft, 0.0f, 0.0f, &rows);
         if (b->result != LNV_OK) break;
         b->r->passes[next.pass].filter->effect = cu->effect;
+        b->r->passes[next.pass].filter->params.size[2] = s->mode != LNV_FILTER_TILE_DECAL ? 1.0f : 0.0f;
         if (blur && cu->tex_id == 0u && soft.pass != image.pass && (shares || k + 1u == n)) r2d_flt_done(b, &soft);
         if (cur.pass != image.pass) r2d_flt_done(b, &cur);
         cur = next;

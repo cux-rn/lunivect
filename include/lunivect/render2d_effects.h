@@ -15,6 +15,11 @@
  * or the like, can go down to 0, where the picture is unchanged: animate that one. A transition between two filters of the same
  * function interpolates all their numbers.
  *
+ * Beside the layer there is nothing, so blurs and distortions of something that fills its box, such as a photo, let what is behind show at the
+ * edges. To repeat the edge pixels instead:
+ *
+ *     f.u.custom.flags |= LNV_FILTER_CUSTOM_CLAMP;
+ *
  * @stability experimental
  */
 #ifndef LUNIVECT_RENDER2D_EFFECTS_H
