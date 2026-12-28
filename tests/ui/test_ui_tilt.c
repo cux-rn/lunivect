@@ -579,6 +579,41 @@ static void test_follow(void)
     tv_step(&f, 16);
     LNV_CHECK_NEAR(f.caret.x, flat.x + 50.0f, 0.01f);
     LNV_CHECK_NEAR(f.caret.y, flat.y + 30.0f, 0.01f);
+    /* The menu of a text field opens at the pointer, and at the caret for the key. */
+    for (i = 0; i < 2; ++i) {
+        const LnvRect in = tv_seen(&f, field);
+        LnvVec2 p = lnv_vec2(in.x + 5.0f, in.y + 6.0f);
+        if (i == 0) {
+            LnvEvent e;
+            memset(&e, 0, sizeof(e));
+            e.type = LNV_EVENT_POINTER_DOWN;
+            e.timestamp_ns = f.now_ns;
+            e.u.pointer.pointer_id = 1u;
+            e.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+            e.u.pointer.button = LNV_BUTTON_RIGHT;
+            e.u.pointer.x = p.x;
+            e.u.pointer.y = p.y;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &e));
+            tv_step(&f, 1);
+            e.type = LNV_EVENT_POINTER_UP;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &e));
+        } else {
+            LnvEvent e;
+            memset(&e, 0, sizeof(e));
+            e.type = LNV_EVENT_KEY_DOWN;
+            e.timestamp_ns = f.now_ns;
+            e.u.key.key = (LNV_KEY_F1 + 9u);
+            e.u.key.mods = LNV_MOD_SHIFT;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &e));
+            p = lnv_vec2(f.caret.x, in.y + in.h * 0.5f);
+        }
+        tv_step(&f, 16);
+        LNV_REQUIRE(f.ui->popups.count == 1u);
+        now = lnv_node_window_bounds(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, 0u)->content);
+        LNV_CHECK(fabsf(now.x - p.x) < 8.0f && now.y >= p.y - 1.0f && now.y < in.y + in.h + 8.0f);
+        lnv_ui_close_popup(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, 0u)->content);
+        tv_step(&f, 16);
+    }
     /* The window comes back. */
     tv_window(&f, LNV_EVENT_WINDOW_FOCUS_LOST);
     f.caret = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
