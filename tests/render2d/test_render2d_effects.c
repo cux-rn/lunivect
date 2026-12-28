@@ -984,6 +984,47 @@ static void run_custom_backdrop(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+static void ef_draw_mask(LnvCanvas *c, void *user)
+{
+    const LnvFilterOp *op = (const LnvFilterOp *)user;
+    LnvCanvasLayer content = lnv_canvas_layer_default(), mask = lnv_canvas_layer_default();
+    LnvPaint sky = lnv_paint_solid(lnv_color8(60u, 120u, 240u, 255u)), p = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u));
+    content.bounds = mask.bounds = lnv_rect(20.0f, 20.0f, 120.0f, 80.0f);
+    mask.blend = LNV_CANVAS_BLEND_DST_IN;
+    mask.filters = op;
+    mask.filter_count = 1u;
+    lnv_canvas_push_layer(c, &content);
+    lnv_canvas_fill_rect(c, content.bounds, &sky);
+    lnv_canvas_push_blend_layer(c, &mask);
+    if (op->kind == LNV_FILTER_CUSTOM) lnv_canvas_fill_rect(c, mask.bounds, &p);   /* black hides */
+    p.color = lnv_color8(255u, 255u, 255u, 255u);
+    lnv_canvas_fill_rect(c, lnv_rect(40.0f, 40.0f, 40.0f, 40.0f), &p);
+    p.color = lnv_color8(128u, 128u, 128u, 255u);
+    if (op->kind == LNV_FILTER_CUSTOM) lnv_canvas_fill_rect(c, lnv_rect(100.0f, 40.0f, 30.0f, 40.0f), &p);
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+/* The masks of the guide: by brightness, and with a soft edge. */
+static void run_effects_masks(LnvGpuBackend backend)
+{
+    SfFx f;
+    LnvFilterOp op = lnv_effect_luminance_to_alpha();
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_mask, &op));
+    sf_read(&f);
+    LNV_CHECK(sf_at(&f, 60, 60)[2] == 240u && sf_at(&f, 60, 60)[3] == 255u);
+    LNV_CHECK(abs((int)sf_at(&f, 115, 60)[3] - 128) <= 1 && abs((int)sf_at(&f, 115, 60)[2] - 120) <= 2);
+    LNV_CHECK_EQ_U64(sf_at(&f, 30, 30)[3], 0u);
+    op = lnv_filter_blur(3.0f);
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_mask, &op));
+    sf_read(&f);
+    LNV_CHECK_EQ_U64(sf_at(&f, 60, 60)[3], 255u);
+    LNV_CHECK(sf_at(&f, 40, 60)[3] > 120u && sf_at(&f, 40, 60)[3] < 165u && sf_at(&f, 36, 60)[3] > 5u);
+    LNV_CHECK_EQ_U64(sf_at(&f, 25, 25)[3], 0u);
+    sf_destroy(&f);
+}
+
 /* In a target that stores linear light the shader works on the same numbers, and what it returns looks the same. */
 static void run_custom_linear(LnvGpuBackend backend)
 {
@@ -1194,6 +1235,7 @@ static void run_custom_many(LnvGpuBackend backend)
     static void ef_##name##_match_clipped(void) { run_effects_match(backend_enum, 3); }              \
     static void ef_##name##_nothing(void) { run_effects_nothing(backend_enum); }                     \
     static void ef_##name##_any_number(void) { run_effects_any_number(backend_enum); }               \
+    static void ef_##name##_masks(void) { run_effects_masks(backend_enum); }                         \
     static void ef_##name##_outset(void) { run_custom_outset(backend_enum); }                        \
     static void ef_##name##_clamp(void) { run_custom_clamp(backend_enum); }                          \
     static void ef_##name##_chain(void) { run_custom_chain(backend_enum); }                          \
@@ -1209,6 +1251,7 @@ static void run_custom_many(LnvGpuBackend backend)
         {"render2d." #name ".effects_match_clipped", ef_##name##_match_clipped},                     \
         {"render2d." #name ".effects_nothing", ef_##name##_nothing},                                 \
         {"render2d." #name ".effects_any_number", ef_##name##_any_number},                           \
+        {"render2d." #name ".effects_masks", ef_##name##_masks},                                     \
         {"render2d." #name ".effects_own_outset", ef_##name##_outset},                               \
         {"render2d." #name ".effects_own_clamp", ef_##name##_clamp},                                 \
         {"render2d." #name ".effects_own_chain", ef_##name##_chain},                                 \

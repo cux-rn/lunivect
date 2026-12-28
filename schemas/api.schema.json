@@ -15816,6 +15816,7 @@
     "render2d": {
       "headers": [
         "lunivect/render2d.h",
+        "lunivect/render2d_effects.h",
         "lunivect/render2d_particles.h",
         "lunivect/render2d_text.h"
       ],
@@ -16145,6 +16146,126 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_effect_directional_blur",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_zoom_blur",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_spin_blur",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_progressive_blur",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_progressive_blur(LnvVec2 from, LnvVec2 to, float from_sigma, float to_sigma);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_displace",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_displace(LnvGpuTexture map, float x, float y);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_wave",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float wavelength, float phase);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_ripple",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength, float phase, float radius);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_swirl",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_vignette",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_chromatic_aberration",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_pixelate",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_pixelate(float cell);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_dots",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_dots(float cell, float gap);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_scanlines",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_scanlines(float spacing, float strength);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_glitch",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_glitch(float amount, uint32_t seed);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_sharpen",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_sharpen(float amount, float sigma);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_hsl",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_hsl(float hue, float saturation, float lightness);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_convolve",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_convolve(const float *kernel, float divisor, float bias);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_chroma_key",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float softness, float spill);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_bevel",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_bevel(float size, float angle, float highlight, float shadow);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_luminance_to_alpha",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_luminance_to_alpha(void);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_particles_create",
           "header": "lunivect/render2d_particles.h",
           "signature": "LNV_API LnvResult lnv_particles_create(LnvContext *ctx, uint32_t capacity, uint64_t seed, const LnvParticleStyle *style, LnvParticles **out);",
@@ -16364,6 +16485,16 @@
         },
         {
           "name": "LnvFilterBloom",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterEffect",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvFilterCustom",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },
@@ -16672,6 +16803,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_FILTER_CUSTOM",
+          "header": "lunivect/render2d.h",
+          "value": "11u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_FILTER_TILE_DECAL",
           "header": "lunivect/render2d.h",
           "value": "0u",
@@ -16765,6 +16902,24 @@
           "name": "LNV_FILTER_BLOOM_ONLY",
           "header": "lunivect/render2d.h",
           "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_CUSTOM_MAX_OUTSET",
+          "header": "lunivect/render2d.h",
+          "value": "256.0f",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_CUSTOM_WHOLE",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_FILTER_CUSTOM_CLAMP",
+          "header": "lunivect/render2d.h",
+          "value": "0x2u",
           "stability": "stable"
         },
         {

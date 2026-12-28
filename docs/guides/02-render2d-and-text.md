@@ -309,4 +309,127 @@ if (layout != NULL) {
    - `textPaint`；`textOutlineWidth`、`textOutlineColor`（可以做动画）；`textReveal`（0–1，可以做动画，不改变布局大小和读屏读到的文字）和 `textRevealMode`：`type` 一块一块出现，`fade` 淡入，`rise` 淡入并升起，`wipe` 按每块的宽度依次扫过去（空格不占时间）；`textRestColor` 是还没出来的部分的颜色，配 `wipe` 就是卡拉 OK。
    - `marquee`：只有一行而且放不下时循环滚动，`marqueeSpeed` 是每秒多少 DIP，`marqueeGap` 是两遍之间的空隙。指针停在上面时停住。减少动画时、`selectable` 为真时不滚，按 `textOverflow` 省略。
 
+## 2.7 画面效果、自己写滤镜、蒙版
+
+实验性接口（`RFC-0052`）。`lunivect/render2d_effects.h` 里有二十种现成的效果，叫到哪个才链接哪个（Windows 上每个 5 到 9 KB）：
+
+![二十种效果](images/render2d-effects.png)
+
+| 从左到右 | |
+|---|---|
+| 第一行 | `lnv_effect_directional_blur`、`_zoom_blur`、`_spin_blur`、`_progressive_blur`、`_displace` |
+| 第二行 | `_wave`、`_ripple`、`_swirl`、`_vignette`、`_chromatic_aberration` |
+| 第三行 | `_pixelate`、`_dots`、`_scanlines`、`_glitch`、`_sharpen` |
+| 第四行 | `_hsl`、`_convolve`、`_chroma_key`、`_bevel`、`_luminance_to_alpha` |
+
+每个函数返回一个 `LnvFilterOp`，和 `lnv_filter_blur` 这些一样用：放进图层、毛玻璃，或者控件的 `filter`、`backdropFilter`。长度是 DIP，角度是弧度，位置从控件的左上角算起。
+
+```c
+#include "lunivect/render2d_effects.h"
+
+LnvFilterOp photo = lnv_effect_vignette(0.7f, 0.4f, 0.6f, lnv_color8(0, 0, 0, 255));
+LnvFilterOp glass = lnv_effect_progressive_blur(lnv_vec2(0.0f, 0.0f), lnv_vec2(0.0f, 64.0f), 24.0f, 0.0f);
+LnvNode picture = {0u}, title_bar = {0u}; /* 已有的控件 */
+LnvValue v = lnv_value_filters(&photo, 1u);
+(void)lnv_node_set(ui, picture, LNV_PROP_FILTER, &v);
+
+/* 标题栏下面越往上越糊，下边没有界线 */
+v = lnv_value_filters(&glass, 1u);
+(void)lnv_node_set(ui, title_bar, LNV_PROP_BACKDROP_FILTER, &v);
+```
+
+- **动起来**：第一个强度参数到 0 就是原样，过渡和动画会逐个数插值。`wave`、`ripple` 的 `phase` 随时间加，`glitch` 每秒换几次 `seed`。强度是 0 的步骤会整个省掉，不花时间。
+- **照片的边**：层的外面是空的，填满整个框的图片加了模糊或者扭曲，边上会透出背景。加一句 `f.u.custom.flags |= LNV_FILTER_CUSTOM_CLAMP;`，边上的像素就往外重复。
+- **代价**：每一步是一遍绘制（`directional`、`zoom`、`spin` 两遍，`progressive` 四遍加四次模糊），和层的大小成正比。
+
+### 自己写一个滤镜
+
+一个 `.hlsl` 文件，里面写 `lnv_filter`，返回这个像素的新颜色（sRGB，预乘）。这是热浪：
+
+```hlsl
+// haze.hlsl。lnv_param[0]：幅度（DIP）、波长（DIP）、相位
+float4 lnv_filter(LnvFilterInput i)
+{
+    float a = 6.2831853 * i.pos.y / max(lnv_param[0].y, 1.0) + lnv_param[0].z;
+    float2 by = float2(sin(a) + 0.5 * sin(2.7 * a + i.pos.x * 0.05), 0.0) * lnv_param[0].x;
+    return lnv_source(i.pos + by);
+}
+```
+
+编译成头文件（要 Windows SDK 里的 fxc，另两个编译器用 `tools/shaderc/fetch_toolchain.py` 装；输出里有全部后端的代码，可以提交进仓库）：
+
+```text
+python tools/shaderc/shaderc.py --render2d-filter haze.hlsl --out generated
+```
+
+在**一个** `.c` 里包含 `generated/haze.h`，把里面的 `lnv_filter_effect_haze()` 交给 `lnv_filter_custom`：
+
+```c
+static LnvFilterOp my_haze(const LnvFilterEffect *effect, float strength, float phase) /* effect：lnv_filter_effect_haze() */
+{
+    float p[3];
+    p[0] = strength;
+    p[1] = 40.0f;
+    p[2] = phase;
+    return lnv_filter_custom(effect, 1.5f * strength, p, 3u); /* 往旁边最多看 1.5 倍幅度那么远 */
+}
+```
+
+- 能用的都列在 `include/lunivect/shaders/render2d_filter.hlsli` 开头：`lnv_source`（原图）、`lnv_blurred`（模糊过的，`blur` 说 sigma 是多少）、`lnv_texture`（另给的一张图）、`i.rect`（控件的框）、`i.px`（一个 DIP 多少像素）。
+- **`outset` 要说实话**：着色器往旁边看多远就写多远（最多 256 DIP）。看得更远会读到空的；哪里都可能看的，加 `LNV_FILTER_CUSTOM_WHOLE`。
+- 界面不动时不重画，所以没有“时间”：会动的效果用一个参数当相位，由应用或动画去改它。
+- 想用在过渡里，就让 `params` 全是 0 时原样输出。
+
+### 蒙版
+
+没有单独的蒙版接口，用图层和混合模式拼。先画内容，再在同一层里推一层蒙版：
+
+```c
+LnvCanvasLayer content = lnv_canvas_layer_default(), mask = lnv_canvas_layer_default();
+LnvFilterOp soft = lnv_filter_blur(6.0f);
+LnvPaint sky = lnv_paint_solid(lnv_color8(60, 120, 240, 255)), white = lnv_paint_solid(lnv_color8(255, 255, 255, 255));
+content.bounds = mask.bounds = lnv_rect(0.0f, 0.0f, 200.0f, 120.0f);
+mask.blend = LNV_CANVAS_BLEND_DST_IN; /* 只留下蒙版盖住的 */
+mask.filters = &soft;                 /* 羽化 */
+mask.filter_count = 1u;
+lnv_canvas_push_layer(canvas, &content);
+lnv_canvas_fill_rect(canvas, content.bounds, &sky);
+lnv_canvas_push_blend_layer(canvas, &mask);
+lnv_canvas_fill_ellipse(canvas, lnv_rect(40.0f, 20.0f, 120.0f, 80.0f), &white);
+lnv_canvas_pop(canvas);
+lnv_canvas_pop(canvas);
+```
+
+| 要什么 | 怎么做 |
+|---|---|
+| 挖掉一块 | `LNV_CANVAS_BLEND_DST_OUT` |
+| 几个形状合在一起（并集） | 都画进蒙版那一层 |
+| 只要重叠的地方（交集） | 蒙版那一层里再推一层 `DST_IN` |
+| 不要重叠的地方 | 蒙版那一层里再推一层 `XOR` |
+| 按亮度遮，白的留下、黑的去掉 | 蒙版的滤镜加 `lnv_effect_luminance_to_alpha()` |
+| 用图片或文字当蒙版 | 画进蒙版那一层的是图片或文字 |
+
+### Photoshop、Figma 里的图层样式
+
+照这个次序放进一串 `filters`：
+
+| 样式 | 用什么 |
+|---|---|
+| 斜面和浮雕 | `lnv_effect_bevel` |
+| 内阴影、内发光 | `lnv_filter_inner_shadow`（内发光：偏移是 0，亮的颜色） |
+| 色相饱和度、双色调 | `lnv_effect_hsl`、`lnv_filter_duotone` |
+| 颜色叠加、渐变叠加、图案叠加 | 在同一层里用 `LNV_CANVAS_BLEND_SRC_ATOP` 再画一个矩形，不用滤镜 |
+| 描边 | `lnv_filter_outline` |
+| 外发光、投影 | `lnv_filter_drop_shadow`（外发光：偏移是 0，`intensity` 大于 1 更亮） |
+| 辉光 | `lnv_filter_bloom` |
+
+### 常见的光效
+
+| 效果 | 怎么拼 |
+|---|---|
+| 流光边框 | `lnv_canvas_stroke_shape`，画笔是 `LNV_PAINT_CONIC_GRADIENT`，每帧转动画笔的 `transform`；再描一遍粗的，放在带 `lnv_filter_blur` 的层里垫在下面 |
+| 跟着鼠标的聚光 | 卡片上盖一个 `LNV_PAINT_RADIAL_GRADIENT`，圆心是鼠标的位置，从半透明的白到全透明，用 `ADD` 混合 |
+| 霓虹字 | `EffectText` 加描边，`filter` 是 `lnv_filter_bloom(16, 2)` |
+| 新拟态（软的凸起） | 两个 `boxShadow`：左上亮、右下暗，背景和页面同色；按下去时都换成 `inset` |
+
 下一步：[3. UI 控件、主题与无障碍](03-ui-and-themes.md)。

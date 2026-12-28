@@ -9,6 +9,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Filters of applications and ready-made effects (`T6-FX-03`, `T6-FX-04b`, RFC-0052, experimental):
+  - Added `LNV_FILTER_CUSTOM` with `LnvFilterCustom`, `LnvFilterEffect` and `lnv_filter_custom`: a shader of the application as one step of the `filters` of a layer or a backdrop and of the `filter` and `backdropFilter` of a control. `tools/shaderc` compiles it from an `.hlsl` file with `--render2d-filter` (or `"mode": "render2d_filter"`); `lunivect/shaders/render2d_filter.hlsli` says what it can use.
+  - Added `lunivect/render2d_effects.h` with twenty of them: directional, zoom, spin and progressive blur, displacement, wave, ripple, swirl, vignette, chromatic aberration, pixels, dots, scan lines, glitch, sharpening, hue/saturation/lightness, 3 x 3 convolution, chroma key, bevel, and brightness to alpha for masks. A program contains those that it calls.
 - Particles (`T6-FX-08`, RFC-0051, experimental), in the new header `lunivect/render2d_particles.h`:
   - Added `LnvParticles`: up to 16,384 discs, soft discs, rectangles, streaks or images that are born, fly, turn, fade and die, with wind, swirls and forces, and ready-made styles for confetti, snow, sparks and dust.
   - Added homes: `lnv_particles_set_homes` pulls each one to its place, and `lnv_particle_homes_from_path`, `_from_pixels` and `_from_text` make such places from a shape, a picture or a text, so that one text can fly apart and become another.

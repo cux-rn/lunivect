@@ -21,7 +21,7 @@
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (75 functions, 53 types)
+  - [Module render2d](#module-render2d) (95 functions, 55 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
@@ -1966,9 +1966,9 @@ LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const vo
 
 ### Module render2d
 
-Headers: `lunivect/render2d.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h`
+Headers: `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h`
 
-Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
+Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterEffect`, `LnvFilterCustom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
 
 ```c
 LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);;
@@ -2025,6 +2025,26 @@ LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInset
 LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *curves, uint32_t count);;
 LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);;
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);;
+LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);;
+LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);;
+LNV_API LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle);;
+LNV_API LnvFilterOp lnv_effect_progressive_blur(LnvVec2 from, LnvVec2 to, float from_sigma, float to_sigma);;
+LNV_API LnvFilterOp lnv_effect_displace(LnvGpuTexture map, float x, float y);;
+LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float wavelength, float phase);;
+LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength, float phase, float radius);;
+LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);;
+LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);;
+LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);;
+LNV_API LnvFilterOp lnv_effect_pixelate(float cell);;
+LNV_API LnvFilterOp lnv_effect_dots(float cell, float gap);;
+LNV_API LnvFilterOp lnv_effect_scanlines(float spacing, float strength);;
+LNV_API LnvFilterOp lnv_effect_glitch(float amount, uint32_t seed);;
+LNV_API LnvFilterOp lnv_effect_sharpen(float amount, float sigma);;
+LNV_API LnvFilterOp lnv_effect_hsl(float hue, float saturation, float lightness);;
+LNV_API LnvFilterOp lnv_effect_convolve(const float *kernel, float divisor, float bias);;
+LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float softness, float spill);;
+LNV_API LnvFilterOp lnv_effect_bevel(float size, float angle, float highlight, float shadow);;
+LNV_API LnvFilterOp lnv_effect_luminance_to_alpha(void);;
 LNV_API LnvResult lnv_particles_create(LnvContext *ctx, uint32_t capacity, uint64_t seed, const LnvParticleStyle *style, LnvParticles **out);;
 LNV_API void lnv_particles_destroy(LnvParticles *p);;
 LNV_API LnvResult lnv_particles_set_style(LnvParticles *p, const LnvParticleStyle *style);;
