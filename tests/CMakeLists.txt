@@ -1128,7 +1128,8 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
+        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c gpu/test_backend.c
+        unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)
@@ -1149,6 +1150,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.menu PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.window_material COMMAND lnv_app_tests material.)   # no window
     set_tests_properties(app.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.window_color COMMAND lnv_app_tests color.)   # no window
+    set_tests_properties(app.window_color PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
     set_tests_properties(app.single_instance PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)

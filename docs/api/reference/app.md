@@ -249,9 +249,9 @@ Return the GPU device owned by `app`. @thread app thread @ownership Borrowed fro
 LNV_API LnvRender2D *lnv_app_render2d(LnvApp *app);
 ```
 
-Shared Render2D created with the first UI window (one per GPU device), or NULL before any UI window is created.
+Shared Render2D (one per GPU device), created with the first window that has a UI or LnvWindowDesc::color; NULL before that.
 @return Borrowed LnvRender2D pointer, or NULL.
-@ownership Owned by `app`; destroyed after the last UI window.
+@ownership Owned by `app`; destroyed with it.
 @thread app thread
 @stability stable
 

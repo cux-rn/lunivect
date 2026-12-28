@@ -145,6 +145,16 @@ if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
     lnv_apply_defaults(material-demo)
 endif()
 
+# color-demo: a window with the colours and the light of its display (RFC-0055). For looking at; not a test.
+if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
+    add_executable(color-demo color-demo/main.c)
+    target_link_libraries(color-demo PRIVATE Lunivect::App)
+    if(NOT WIN32)
+        target_link_libraries(color-demo PRIVATE m)
+    endif()
+    lnv_apply_defaults(color-demo)
+endif()
+
 # layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
 if(TARGET Lunivect::Layout)
     add_executable(layout-demo layout-demo/main.c)

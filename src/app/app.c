@@ -3653,12 +3653,13 @@ LnvResult lnv_window_set_color(LnvWindow *window, const LnvWindowColor *color)
         return lnv_context_fail(app->ctx, LNV_ERR_PRECONDITION, "%s: the window was created with a format of its own", fn);
     }
     for (w = app->windows; w != NULL; w = w->next) {   /* and its floating windows */
+        const bool first = w->color == NULL;
         if (w->dead || (w != window && !(w->is_floating_aux && w->owner_window == window))) continue;
         if (color != NULL) {
             r = lnv_app_attach_color_(app, w, color, fn);
             if (r != LNV_OK) return r;
         }
-        if (w->color == NULL || w->color->want == color) continue;
+        if (w->color == NULL || (!first && w->color->want == color)) continue;
         w->color->want = color;
         w->color->lit = false;    /* the next frame finds out */
         w->color->off_ns = 0;

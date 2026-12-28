@@ -78,3 +78,14 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - `lnv_r2d_take_light_` 是给 App 用的内部函数：上次问过以后画过的最大亮度，`auto` 靠它。
 - 3D：`LnvR3dTarget.encoding`。顺手修了 KI-2244（视口外的清除色没有编码）。
 - 新参考图 `r2d_wide_100`：D3D11、D3D12、软件 Vulkan 已画；**GLES3、GL33、Metal 的要架构师画**。这三个后端的着色器生成了，没有在上面跑过。
+
+## 7. 跟着屏幕的窗口（RFC-0055 第 2 批），Windows
+
+`LnvWindowDesc.color = lnv_window_color_auto()` 一行：窗口用上屏幕有的颜色和亮度，换屏幕、开关 HDR 时跟着变；普通屏幕上就是普通窗口，没有中间纹理，也没有多出来的一遍。不写 `color` 的窗口和以前完全一样。
+
+- 分三层：`src/gpu/common/swapchain.c` 换颜色空间（后端是可选的一对函数），`src/platform/window_color*.c` 查屏幕（系统调用在函数表里），`src/app/window_color.c` 决定什么时候要什么。只有叫了 `lnv_window_color_*()` 的程序才链接后两层。
+- DXGI 的 `CheckColorSpaceSupport` 看的是**当前缓冲的格式**：8 位时问线性 scRGB 得“不支持”。所以先 `ResizeBuffers` 换格式再问，不行再换回来。
+- 测试：`gpu.common.swapchain_color_space`、`color.window`、`color.win32`、`app.window_color`（假的平台加假的 GPU，跑完整的 App 循环，不开窗口；最后一条用真的 GPU 画进纹理，核对屏幕收到的亮度）。
+- **没有跑过，要架构师跑**：`gpu.d3d11.swapchain_color_space`、`gpu.d3d12.swapchain_color_space`、`gpu.vulkan.swapchain_color_space`（隐藏的真窗口）、`conformance.app.color`（会开一个小窗口）。
+- **没有人看过样子**：`examples/color-demo`，怎么看写在窗口里。最好在开着 HDR 的屏幕上看，再拖到另一块屏幕、开关 HDR、调“SDR 内容亮度”。
+- 已知的限制：窗口不出帧、也没有被激活时，在系统设置里拖“SDR 内容亮度”，要到窗口下次激活才跟上（RFC §10.1）。
