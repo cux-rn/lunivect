@@ -11,12 +11,15 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 - Filters of applications and ready-made effects (`T6-FX-03`, `T6-FX-04b`, RFC-0052, experimental):
   - Added `LNV_FILTER_CUSTOM` with `LnvFilterCustom`, `LnvFilterEffect` and `lnv_filter_custom`: a shader of the application as one step of the `filters` of a layer or a backdrop and of the `filter` and `backdropFilter` of a control. `tools/shaderc` compiles it from an `.hlsl` file with `--render2d-filter` (or `"mode": "render2d_filter"`); `lunivect/shaders/render2d_filter.hlsli` says what it can use.
-  - Added `lunivect/render2d_effects.h` with twenty of them: directional, zoom, spin and progressive blur, displacement, wave, ripple, swirl, vignette, chromatic aberration, pixels, dots, scan lines, glitch, sharpening, hue/saturation/lightness, 3 x 3 convolution, chroma key, bevel, and brightness to alpha for masks. A program contains those that it calls.
+  - Added `lunivect/render2d_effects.h` with twenty-two of them: directional, zoom, spin and progressive blur, displacement, wave, ripple, swirl, vignette, chromatic aberration, pixels, dots, scan lines, glitch, sharpening, hue/saturation/lightness, 3 x 3 convolution, chroma key, bevel, brightness to alpha for masks, a background that keeps text on it legible (`lnv_effect_legible`), and a magnifying glass (`lnv_effect_magnify`). A program contains those that it calls.
 - Cards in perspective, bent layers and reflections (`T6-FX-08`, `T6-FX-04b`, RFC-0053, experimental):
   - Added `lnv_canvas_push_warp_layer` with `LnvCanvasWarp`: a layer that is tilted by a matrix or bent by a grid of points, and `lnv_mat4_tilt` and `lnv_mat4_from_corners` for the matrix.
   - Added the widget `TiltView` (ID 55) with `rotateX` (222), `rotateY` (223), `perspective` (224) and `pointerTilt` (225): a front and a back that turn, with clicks, focus, menus and screen readers at the place that is seen. Register it with `lnv_ui_register_widget_tilt_view`.
   - Added the widget `MirrorView` (ID 56) and `lnv_mirror_view_set_source`: another control drawn once more. Register it with `lnv_ui_register_widget_mirror_view`.
   - A custom widget class that registers one of these names with another type fails to register: rename it.
+- Liquid glass as a control (`T6-FX-05`, `T6-FX-10`, RFC-0054, experimental):
+  - Added the widget `GlassView` (ID 57) with `glassGroup` (226), `glassMerge` (227), `glassStyle` (228) and `glassPointerLight` (229), and `lnv_glass_view_set_glass`: a piece of glass on which text of any theme stays legible, and groups of pieces that flow together. Register it with `lnv_ui_register_widget_glass_view`.
+  - The theme tokens `color.glass.regular`, `color.glass.clear` and `material.glass` change it for a whole program; no built-in theme has them.
 - Popups, the window of the input method and screen readers now also follow the `transform` of a control and of what it is in; until now they used the place without it.
 - Particles (`T6-FX-08`, RFC-0051, experimental), in the new header `lunivect/render2d_particles.h`:
   - Added `LnvParticles`: up to 16,384 discs, soft discs, rectangles, streaks or images that are born, fly, turn, fade and die, with wind, swirls and forces, and ready-made styles for confetti, snow, sparks and dust.

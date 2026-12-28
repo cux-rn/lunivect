@@ -51,7 +51,7 @@ LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCan
 1. **着色**是 `background`（纯色；没有写时用主题令牌 `color.glass.regular` 或 `color.glass.clear`；内置主题里没有这两个，那时按文字的颜色选半透明的黑或白，不用玻璃的程序就不多带东西）。**看得清**：滤镜是主题令牌 `material.glass`（没有时模糊 σ 6、饱和度 1.3），后面自动接一个 `lnv_effect_legible(foreground, 着色去掉透明, 4.5)`（着色自己和文字的对比度不够时用黑或白）；`clear` 用 3。应用不想要就写自己的 `backdropFilter`，那时照写的来，不再加。
 2. **小的玻璃**：斜面和深度不超过短边的四分之一，所以 28 高的按钮也不会整个都是弯的。
 3. **`glassGroup`**：里面的 `GlassView` 自己不画，由最近的、开着 `glassGroup` 的那个一次画完，这样它们互相看不见、靠近了会连起来。排成一行就在里面放 `Row`，它自己没有排法。着色不同的分开画，不会连；一次最多 8 块，多的分几次。画在组里所有别的东西下面，所以组里只放玻璃和玻璃上面的内容。中间空的地方点击穿过去。
-   - 玻璃跟着孩子的位置动画走；渐显的孩子，玻璃从中心长出来，退场的缩回去。
+   - 玻璃跟着孩子的位置动画和 `transform` 的缩放走。渐显和渐隐的孩子自己画自己的（一次画完的几块只能有一个透明度），播完再连上。
    - 中间隔着会裁剪的容器（`ScrollView`、`clip`）、`filter`、`TiltView`，或者转了角度的，自己画自己的，不连。
 4. **减少透明效果**、`LNV_RENDER2D_FILTERS=OFF`、高对比度主题：不画玻璃，画不透明的 `color.surface` 加 1 DIP 的边框，和 `backdropFilter` 一样。
 5. 按下时变大、弹回来用样式里的 `transform` 过渡，指南里给一个例子，不做成属性。
@@ -98,6 +98,8 @@ LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPla
 | `GlassView`，不算 `lnv_canvas_draw_glass` 自己的 | 5 KB 以内 |
 | 窗口材质 | 1.5 KB 以内 |
 | `legible` 在一块 400 × 60 的工具栏上 | 0.01 毫秒以内（RTX 4070 Laptop） |
+
+`GlassView` 做完以后（MSVC x64，Release）：目标文件里 10.0 KB 代码，加上表和异常信息一共 11.8 KB，是目标的两倍多。多出来的是分组（两边都要问同一套“画在原处吗”）和光的转动。`legible` 单独没有量；整条 800 × 72 的工具条，连模糊、`legible` 和玻璃一共 0.028 毫秒（`bench-ui-glass`，D3D11）。
 
 ## 6. 测试
 

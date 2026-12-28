@@ -1168,4 +1168,100 @@ if (lnv_node_create(ui, LNV_WIDGET_MIRROR_VIEW, &mirror) == LNV_OK) {
 - 放在自己的源里时要写大小，不写就是 0 × 0。画里的画只画两层。
 - 源藏起来、从界面里拿出来、被销毁、在别的窗口里时什么也不画。
 
+## 3.18 液态玻璃（`GlassView`）
+
+实验性接口（`RFC-0054`）。单独登记，不登记就不在程序里。
+
+![玻璃卡片、连在一起的按钮、更透的按钮和放大镜](images/ui-glass.png)
+
+`GlassView` 是一块玻璃：背后的画面模糊以后透出来，边上像透镜一样弯，有高光和影子。里面放什么都行，排法和 `Stack` 一样。
+
+玻璃给**浮在内容上面的那一层**用：工具条、播放按钮、浮动的卡片。不要给列表的每一行，也不要一层玻璃叠一层。
+
+### 一块玻璃
+
+```c
+LnvNode card = {0u}, text = {0u}; /* text：已有的内容 */
+LnvValue round;
+(void)lnv_ui_register_widget_glass_view(ui);
+if (lnv_node_create(ui, LNV_WIDGET_GLASS_VIEW, &card) == LNV_OK) {
+    memset(&round, 0, sizeof(round));
+    round.type = LNV_VALUE_CORNER_RADII;
+    round.u.radii = lnv_corner_radii(24.0f);
+    (void)lnv_node_set(ui, card, LNV_PROP_CORNER_RADIUS, &round);
+    (void)lnv_node_append(ui, card, text);
+}
+```
+
+- **上面的字总是看得清**：背后太亮或者太暗的地方，玻璃自己变浓一点，直到和 `foreground` 的对比度够 4.5；本来就够的地方不动。所以要把文字的颜色写在 `GlassView` 上（或者用主题的），写在里面的文字上它不知道。
+- **颜色**：不写时按文字的颜色选半透明的黑或白。`background` 写一个半透明的纯色就是有色玻璃；整个程序换一种，在主题里写令牌 `color.glass.regular` 和 `color.glass.clear`。
+- **弯多少、多亮**：`lnv_glass_view_set_glass` 交一份 `LnvCanvasGlass`，从 `lnv_canvas_glass_default()` 开始改。小的玻璃自动薄一些，斜面不超过短边的四分之一。
+- **影子**跟着玻璃走，会伸出控件的框，所以放在 `ScrollView` 里或者开了 `clip` 的容器边上时会被裁掉。
+
+### 连在一起的按钮
+
+把几块 `GlassView` 放进一个开了 `glassGroup` 的 `GlassView`。它自己不是玻璃，只负责把里面的一次画完；离得比 `glassMerge`（DIP）近的两块像水滴一样连起来。它没有排法，里面放一个 `Row`：
+
+```lnvl
+--! lnvl 1
+{ GlassView;
+    glassGroup = true;
+    glassMerge = 16;
+    { Row;
+        gap = 6;
+        { GlassView; cornerRadius = 22;
+            { Button; variant = "ghost"; width = 44; height = 44; cornerRadius = 22; accessibleName = "Back"; { Icon; iconName = "chevron-left" } };
+        };
+        { GlassView; cornerRadius = 22;
+            { Button; variant = "ghost"; width = 44; height = 44; cornerRadius = 22; accessibleName = "Add"; { Icon; iconName = "plus" } };
+        };
+    };
+}
+```
+
+- 几层容器都行，不一定是直接的孩子。块与块之间的空处点得到后面的东西；中间的 `Row` 自己会挡住点击，要点得穿就给它写 `hitTestVisible = false`。
+- 玻璃跟着孩子走：位置动画、`transform` 的缩放都跟着，连着的地方也跟着变。`glassMerge` 可以动画，从 0 开始就是慢慢流到一起。
+- **能连的**是颜色、文字颜色、`glassStyle`、滤镜和 `lnv_glass_view_set_glass` 的数都一样的。不一样的分开画，靠得再近也不连。所以组里的按钮悬停时不要改 `background`，改里面按钮的底色，或者改大小。
+- 转了角度的、半透明的、在 `ScrollView` 或者 `TiltView` 里面的、自己有 `filter` 的，各画各的，不连。正在渐显和渐隐的也是，播完就连上。
+- 一次最多连 8 块，更多的每 8 块一组。
+
+按下时变大、松手弹回来，在主题里写过渡。按下里面的按钮时，外面的 `GlassView` 也是按下的状态：
+
+```lnvl
+--! lnvl 1
+{ Theme;
+    name = "Keys";
+    base = "light";
+    rules = {
+        ["GlassView.key"] = {
+            transform = { scale = { 1, 1 } },
+            transition = { duration = 160, easing = "easeOut" },
+        },
+        ["GlassView.key:pressed"] = {
+            transform = { scale = { 1.12, 1.12 } },
+            transition = { duration = 90, easing = "easeOut" },
+        },
+    };
+}
+```
+
+### 更透的、跟着鼠标的
+
+- `glassStyle = "clear"`：少模糊、少着色，给照片和视频上面的按钮用，背后的画面还认得出来。对比度只保证到 3，够图标和大字，不够小字。
+- `glassPointerLight = true`：鼠标在上面时，边上的高光朝着它转，离开后慢慢转回去；停下来以后不要帧。写在组上时整组一起转。触摸和“减少动画”时没有它。
+
+### 和 `backdropFilter` 的关系
+
+`backdropFilter` 只是把背后的画面过一遍滤镜，是平的毛玻璃，任何控件都有；`GlassView` 多了边上的折射、高光、影子、连在一起和自动看得清。给 `GlassView` 写 `backdropFilter`，就完全照写的来，**不再保证看得清**；要的话自己在最后加一个 `lnv_effect_legible`（[2.7](02-render2d-and-text.md)）。整个程序换一种模糊，在主题里写令牌 `material.glass`，后面的看得清还在。
+
+### 代价
+
+每一块（或每一组）要把背后画过的东西再画一遍、模糊一次。1920 × 1080 的页面，RTX 4070 Laptop，D3D11：一条 800 宽的工具条多 0.03 毫秒，20 块 240 × 160 的多 0.3 毫秒，CPU 上多 0.5 毫秒。没有显卡的机器上一条工具条要 5 毫秒，20 块要 27 毫秒。
+
+一组按它的外框算：把散在整个窗口里的 20 块放进一个组，比分开画还贵一倍多。连不到一起的不要放进同一组。自己量用 `bench-ui-glass`。
+
+### 减少透明
+
+用户在系统里打开“减少透明效果”、主题是高对比度，或者程序编译时关掉了滤镜（`LNV_RENDER2D_FILTERS=OFF`）时，每一块变成不透明的 `color.surface`，加 1 DIP 的边框，不连，不用另外处理。
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

@@ -47,13 +47,19 @@ static LnvNode gv_add(GvFx_ *f, LnvNode parent, LnvWidgetClassId cls, LnvRect at
 
 static void gv_ground(GvFx_ *f, LnvNode n, LnvColor8 c) { gv_set(f, n, LNV_PROP_BACKGROUND, lnv_value_brush(lnv_paint_solid(c))); }
 
+static bool gv_tall;                       /* the picture is 600 high, and not the same everywhere */
+
 /* Something behind the glass: stripes from black to white. */
 static void gv_scenery(LnvCanvas *c)
 {
     int i;
     for (i = 0; i < 20; ++i) {
         const LnvPaint p = lnv_paint_solid(lnv_color8((uint8_t)(i * 13), (uint8_t)(i % 3 * 120), (uint8_t)(255 - i * 12), 255u));
-        lnv_canvas_fill_rect(c, lnv_rect((float)i * 16.0f, 0.0f, 16.0f, (float)GV_H), &p);
+        lnv_canvas_fill_rect(c, lnv_rect((float)i * 16.0f, 0.0f, 16.0f, gv_tall ? 600.0f : (float)GV_H), &p);
+    }
+    for (i = 0; gv_tall && i < 20; ++i) {
+        const LnvPaint p = lnv_paint_solid(lnv_color8((uint8_t)(250 - i * 12), (uint8_t)(i * 12), 60u, 255u));
+        lnv_canvas_fill_rect(c, lnv_rect(0.0f, 30.0f * (float)i, (float)GV_W, 9.0f), &p);
     }
 }
 
@@ -147,8 +153,11 @@ static void gv_step(GvFx_ *f, int ms)
 typedef struct GvByHand_ {
     LnvCanvasGlass g[4];
     LnvGlassShape shapes[4][8];
+    LnvRect clip[4];                       /* of the glass; without a width: none */
     LnvFilterOp ops[3];
     uint32_t count;
+    float scrolled;                        /* what is behind it is higher up, in `view` */
+    LnvRect view;
 } GvByHand_;
 
 /* The UI, or what is drawn by hand. */
@@ -171,8 +180,21 @@ static void gv_draw(GvFx_ *f, const GvByHand_ *hand)
     if (hand == NULL) {
         LNV_CHECK_OK(lnv_ui_draw(f->ui, canvas));
     } else {
+        if (hand->view.w > 0.0f) {
+            const LnvMat3 up = lnv_mat3_translate(hand->view.x, hand->view.y - hand->scrolled);
+            lnv_canvas_push_clip_rect(canvas, hand->view);
+            lnv_canvas_push_transform(canvas, &up);
+        }
         gv_scenery(canvas);
-        for (i = 0u; i < hand->count; ++i) lnv_canvas_draw_glass(canvas, &hand->g[i]);
+        if (hand->view.w > 0.0f) {
+            lnv_canvas_pop(canvas);
+            lnv_canvas_pop(canvas);
+        }
+        for (i = 0u; i < hand->count; ++i) {
+            if (hand->clip[i].w > 0.0f) lnv_canvas_push_clip_rect(canvas, hand->clip[i]);
+            lnv_canvas_draw_glass(canvas, &hand->g[i]);
+            if (hand->clip[i].w > 0.0f) lnv_canvas_pop(canvas);
+        }
     }
     LNV_CHECK_OK(lnv_render2d_end(f->r2d, canvas, NULL));
     memset(&reg, 0, sizeof(reg));
@@ -474,11 +496,440 @@ static void test_glass_legible(void)
     gv_close(&f);
 }
 
+/* A key: glass that the theme makes larger while it is pressed, in a group with one that stays as it is; and a colour for the mouse. */
+static void test_glass_states(void)
+{
+    GvFx_ f;
+    GvByHand_ h;
+    LnvNode group, key, button;
+    LnvStyleSetter set[4];
+    LnvStyleRule rules[3];
+    LnvThemeDesc td = lnv_theme_desc_default();
+    LnvTheme *th = NULL;
+    LnvRect at[2] = {{40.0f, 60.0f, 60.0f, 50.0f}, {110.0f, 60.0f, 60.0f, 50.0f}};
+    LnvValue v;
+    float before = 1.0f;
+    int i, moved = 0;
+    if (!gv_open(&f, true)) {
+        gv_close(&f);
+        return;
+    }
+    memset(set, 0, sizeof(set));
+    memset(rules, 0, sizeof(rules));
+    set[0].property = set[2].property = "transform";
+    set[0].value.type = set[2].value.type = LNV_VALUE_TRANSFORM;
+    set[0].value.u.transform = lnv_mat3_identity();
+    set[2].value.u.transform = lnv_mat3_scale(1.12f, 1.12f);
+    set[1].property = set[3].property = "background";
+    set[1].value = lnv_value_brush(lnv_paint_solid(gv_tint));
+    set[3].value = lnv_value_brush(lnv_paint_solid(lnv_color8(gv_tint.r, gv_tint.g, gv_tint.b, 150u)));
+    for (i = 0; i < 4; ++i) set[i].transition_ns = 96 * LNV_NS_PER_MS;
+    for (i = 0; i < 3; ++i) {
+        rules[i].widget = "GlassView";
+        rules[i].style_class = "key";
+        rules[i].setter_count = 1u;
+    }
+    rules[0].setters = set;
+    rules[0].setter_count = 2u;
+    rules[1].setters = &set[3];
+    rules[1].states = LNV_STATE_HOVER;
+    rules[2].setters = &set[2];
+    rules[2].states = LNV_STATE_PRESSED;
+    td.rules = rules;
+    td.rule_count = 3u;
+    LNV_CHECK_OK(lnv_theme_create(f.ctx, &td, &th));
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    lnv_theme_release(th);
+    group = gv_add(&f, f.page, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, 300.0f, 200.0f));
+    gv_set(&f, group, LNV_PROP_GLASS_GROUP, lnv_value_bool(true));
+    gv_set(&f, group, LNV_PROP_GLASS_MERGE, gv_float(16.0f));
+    group = gv_add(&f, group, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+    key = gv_glass(&f, group, at[0], 20.0f);
+    (void)gv_glass(&f, group, at[1], 20.0f);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, key, LNV_PROP_BACKGROUND));
+    LNV_CHECK_OK(lnv_node_add_class(f.ui, key, "key"));
+    button = gv_add(&f, key, LNV_WIDGET_BUTTON, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));   /* it takes the press; the glass around it shows it */
+    LNV_UNUSED(button);
+    memset(&h, 0, sizeof(h));
+    gv_hand(&h, at, 2u, 20.0f, 12.0f, 16.0f);
+    gv_compare(&f, &h, "at rest");
+    /* The mouse over it: another colour is another glass, the two do not flow together any more. */
+    gv_pointer(&f, LNV_EVENT_POINTER_MOVE, 70.0f, 85.0f);
+    for (i = 0; i < 10; ++i) gv_step(&f, 16);
+    h.count = 0u;
+    gv_hand(&h, at, 1u, 20.0f, 12.0f, 16.0f);
+    h.g[0].tint.a = 150u;
+    gv_hand(&h, at + 1, 1u, 20.0f, 12.0f, 16.0f);
+    gv_compare(&f, &h, "under the mouse");
+    /* Pressed, it grows; what the group draws is what the key has in that frame. */
+    rules[1].states = 0u;
+    set[3].value = set[1].value;
+    td.rule_count = 3u;
+    LNV_CHECK_OK(lnv_theme_create(f.ctx, &td, &th));
+    LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+    lnv_theme_release(th);
+    for (i = 0; i < 12; ++i) gv_step(&f, 16);
+    gv_pointer(&f, LNV_EVENT_POINTER_DOWN, 70.0f, 85.0f);
+    for (i = 0; i < 9; ++i) {
+        LnvRect now[2];
+        float k;
+        gv_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_get(f.ui, key, LNV_PROP_TRANSFORM, &v));
+        k = v.u.transform.m[0];
+        LNV_CHECK(k >= before && k <= 1.1201f);
+        moved += k > before && k < 1.119f;
+        before = k;
+        now[0] = lnv_rect(70.0f - 30.0f * k, 85.0f - 25.0f * k, 60.0f * k, 50.0f * k);
+        now[1] = at[1];
+        h.count = 0u;
+        gv_hand(&h, now, 2u, 20.0f, 12.0f, 16.0f);
+        h.shapes[0][0].radii = lnv_corner_radii(20.0f * k);
+        f.now_ns -= 16 * LNV_NS_PER_MS;   /* gv_compare makes a step: to the same time */
+        gv_compare(&f, &h, "pressed");
+    }
+    LNV_CHECK(moved >= 3 && before > 1.119f);
+    gv_close(&f);
+}
+
+/* Glass on glass sees what is below it, and a group in a piece of another group is a group of its own. */
+static void test_glass_nested(void)
+{
+    GvFx_ f;
+    GvByHand_ h;
+    LnvNode outer, inner, piece, n;
+    LnvRect at[4] = {{20.0f, 20.0f, 240.0f, 140.0f}, {50.0f, 50.0f, 60.0f, 60.0f}, {118.0f, 50.0f, 60.0f, 60.0f}, {266.0f, 20.0f, 40.0f, 60.0f}};
+    int k;
+    if (!gv_open(&f, true)) {
+        gv_close(&f);
+        return;
+    }
+    outer = gv_glass(&f, f.page, at[0], 24.0f);
+    n = gv_add(&f, outer, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+    piece = gv_glass(&f, n, lnv_rect(30.0f, 30.0f, 60.0f, 60.0f), 20.0f);
+    memset(&h, 0, sizeof(h));
+    gv_hand(&h, at, 1u, 24.0f, 12.0f, 0.0f);
+    gv_hand(&h, at + 1, 1u, 20.0f, 12.0f, 0.0f);
+    gv_compare(&f, &h, "one on another");
+    lnv_node_destroy(f.ui, piece);
+    lnv_node_destroy(f.ui, outer);
+    for (k = 0; k < 2; ++k) {   /* the inner group in a piece of the outer one, and beside its pieces */
+        LnvNode in;
+        outer = gv_add(&f, f.page, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        gv_set(&f, outer, LNV_PROP_GLASS_GROUP, lnv_value_bool(true));
+        gv_set(&f, outer, LNV_PROP_GLASS_MERGE, gv_float(10.0f));
+        n = gv_add(&f, outer, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        piece = gv_glass(&f, n, at[0], 24.0f);
+        (void)gv_glass(&f, n, at[3], 20.0f);
+        in = k == 0 ? gv_add(&f, piece, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f)) : n;
+        inner = gv_add(&f, in, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, 200.0f, 120.0f));
+        if (k == 1) {
+            gv_set(&f, inner, LNV_PROP_ABSOLUTE_LEFT, gv_len(at[0].x));
+            gv_set(&f, inner, LNV_PROP_ABSOLUTE_TOP, gv_len(at[0].y));
+        }
+        gv_set(&f, inner, LNV_PROP_GLASS_GROUP, lnv_value_bool(true));
+        gv_set(&f, inner, LNV_PROP_GLASS_MERGE, gv_float(14.0f));
+        n = gv_add(&f, inner, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        (void)gv_glass(&f, n, lnv_rect(30.0f, 30.0f, 60.0f, 60.0f), 20.0f);
+        (void)gv_glass(&f, n, lnv_rect(98.0f, 30.0f, 60.0f, 60.0f), 20.0f);
+        memset(&h, 0, sizeof(h));
+        gv_hand(&h, at, 2u, 24.0f, 10.0f, 10.0f);
+        h.shapes[0][1].rect = at[3];
+        h.shapes[0][1].radii = lnv_corner_radii(20.0f);
+        gv_hand(&h, at + 1, 2u, 20.0f, 12.0f, 14.0f);
+        gv_compare(&f, &h, k == 0 ? "a group in a piece" : "a group beside pieces");
+        lnv_node_destroy(f.ui, outer);
+    }
+    gv_close(&f);
+}
+
+/* Glass in what scrolls is cut off at its edge and joins as before; glass over it shows what is there now. */
+static void test_glass_scroll(void)
+{
+    static const LnvRect view = {20.0f, 20.0f, 280.0f, 160.0f};
+    int k, i;
+    for (k = 0; k < 4; ++k) {   /* a piece in it, a group in it, a group around it, a piece over it */
+        GvFx_ f;
+        GvByHand_ h;
+        LnvNode sv, in, on, group = {0u};
+        LnvRect at[2] = {{50.0f, 60.0f, 100.0f, 50.0f}, {160.0f, 60.0f, 100.0f, 50.0f}};
+        const float to[3] = {0.0f, 33.0f, 72.0f};
+        if (!gv_open(&f, true)) {
+            gv_close(&f);
+            return;
+        }
+        gv_tall = k == 3;
+        gv_ground(&f, f.page, lnv_color8(0u, 0u, 0u, 255u));
+        on = f.page;
+        if (k == 2) {
+            group = gv_add(&f, f.page, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, (float)GV_W, (float)GV_H));
+            on = gv_add(&f, group, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+        }
+        sv = gv_add(&f, on, LNV_WIDGET_SCROLL_VIEW, view);
+        in = gv_add(&f, sv, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 280.0f, 600.0f));
+        if (k == 3) {
+            const LnvNode scene = lnv_node_first_child(f.ui, f.page);
+            LNV_CHECK_OK(lnv_node_detach(f.ui, scene));
+            gv_set(&f, scene, LNV_PROP_HEIGHT, gv_len(600.0f));
+            LNV_CHECK_OK(lnv_node_append(f.ui, in, scene));
+            (void)gv_glass(&f, f.page, lnv_rect(at[0].x, at[0].y, 210.0f, 50.0f), 20.0f);
+        } else {
+            if (k == 1) {
+                group = gv_add(&f, in, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, 280.0f, 600.0f));
+                in = gv_add(&f, group, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+            }
+            if (group.id != 0u) {
+                gv_set(&f, group, LNV_PROP_GLASS_GROUP, lnv_value_bool(true));
+                gv_set(&f, group, LNV_PROP_GLASS_MERGE, gv_float(16.0f));
+            }
+            for (i = 0; i < 2; ++i) (void)gv_glass(&f, in, lnv_rect(at[i].x - view.x, at[i].y - view.y, 100.0f, 50.0f), 20.0f);
+        }
+        for (i = 0; i < 3; ++i) {
+            LnvRect now[2] = {at[0], at[1]};
+            int j;
+            LNV_CHECK_OK(lnv_scroll_view_scroll_to(f.ui, sv, lnv_vec2(0.0f, to[i]), false));
+            for (j = 0; j < 20; ++j) gv_step(&f, 300);   /* the bars fade */
+            memset(&h, 0, sizeof(h));
+            if (k != 3) now[0].y = now[1].y = at[0].y - to[i];
+            if (k == 3) {
+                now[0].w = 210.0f;
+                h.view = view;
+                h.scrolled = to[i];
+                gv_hand(&h, now, 1u, 20.0f, 12.0f, 0.0f);
+            } else if (k == 1) {
+                gv_hand(&h, now, 2u, 20.0f, 12.0f, 16.0f);
+                h.clip[0] = view;
+            } else {
+                for (j = 0; j < 2; ++j) {
+                    gv_hand(&h, now + j, 1u, 20.0f, 12.0f, 0.0f);
+                    h.clip[j] = view;
+                }
+            }
+            gv_compare(&f, &h, k == 0 ? "a piece that scrolls" : k == 1 ? "a group that scrolls" : k == 2 ? "scrolling in a group" : "over what scrolls");
+        }
+        gv_tall = false;
+        gv_close(&f);
+    }
+}
+
+/* `glassMerge` runs from one value to another, and nothing is drawn for it afterwards. */
+static void test_glass_merge(void)
+{
+    GvFx_ f;
+    GvByHand_ h;
+    LnvNode group, on;
+    const LnvRect at[2] = {{40.0f, 60.0f, 70.0f, 60.0f}, {122.0f, 60.0f, 70.0f, 60.0f}};
+    LnvValue to = gv_float(30.0f), v;
+    float before = 0.0f;
+    int i, between = 0;
+    if (!gv_open(&f, true)) {
+        gv_close(&f);
+        return;
+    }
+    group = gv_add(&f, f.page, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, 300.0f, 200.0f));
+    gv_set(&f, group, LNV_PROP_GLASS_GROUP, lnv_value_bool(true));
+    on = gv_add(&f, group, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+    for (i = 0; i < 2; ++i) (void)gv_glass(&f, on, at[i], 20.0f);
+    gv_step(&f, 16);
+    LNV_CHECK_OK(lnv_node_animate_to(f.ui, group, LNV_PROP_GLASS_MERGE, &to, 128 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+    gv_set(&f, group, LNV_PROP_GLASS_MERGE, to);
+    for (i = 0; i < 12; ++i) {
+        gv_step(&f, 16);
+        LNV_CHECK_OK(lnv_node_get(f.ui, group, LNV_PROP_GLASS_MERGE, &v));
+        LNV_CHECK(v.u.f >= before);
+        between += v.u.f > before && v.u.f < 30.0f;
+        before = v.u.f;
+        memset(&h, 0, sizeof(h));
+        gv_hand(&h, at, 2u, 20.0f, 12.0f, v.u.f);
+        f.now_ns -= 16 * LNV_NS_PER_MS;
+        gv_compare(&f, &h, "while it flows together");
+    }
+    LNV_CHECK(between >= 5 && before == 30.0f && !lnv_ui_needs_frame(f.ui, NULL));
+    gv_close(&f);
+}
+
+/* What leaves stays the glass it was: pieces of a group together, one of a derived class, which has no state any more by then. */
+static void test_glass_leaving(void)
+{
+    int k;
+    for (k = 0; k < 4; ++k) {   /* a group, a piece, a piece of a derived class, one in a group */
+        GvFx_ f;
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvWidgetClassId cls = LNV_WIDGET_GLASS_VIEW;
+        LnvWidgetCallbacks cb;
+        LnvNode group = {0u}, on, goes;
+        LnvValue ms;
+        uint8_t was[3][4];
+        const int x[3] = {70, 115, 160};
+        int i, j;
+        if (!gv_open(&f, true)) {
+            gv_close(&f);
+            return;
+        }
+        LNV_CHECK_OK(lnv_ui_enable_motion(f.ui));
+        memset(&cb, 0, sizeof(cb));
+        cb.size = (uint32_t)sizeof(cb);
+        d.name = "GvPane";
+        d.base = "GlassView";
+        d.content = LNV_CONTENT_MULTIPLE;
+        d.callbacks = &cb;
+        d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+        if (k == 2) LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cls));
+        on = gv_add(&f, f.page, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));   /* what leaves is drawn below what is beside it */
+        if (k == 0 || k == 3) {
+            group = gv_add(&f, on, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, 300.0f, 200.0f));
+            gv_set(&f, group, LNV_PROP_GLASS_GROUP, lnv_value_bool(true));
+            gv_set(&f, group, LNV_PROP_GLASS_MERGE, gv_float(30.0f));
+            on = gv_add(&f, group, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+            goes = gv_glass(&f, on, lnv_rect(40.0f, 60.0f, 70.0f, 70.0f), 20.0f);
+            (void)gv_glass(&f, on, lnv_rect(120.0f, 60.0f, 70.0f, 70.0f), 20.0f);
+            if (k == 0) goes = group;
+        } else {
+            goes = gv_add(&f, on, cls, lnv_rect(40.0f, 60.0f, 150.0f, 70.0f));
+            gv_ground(&f, goes, gv_tint);
+            gv_set(&f, goes, LNV_PROP_CORNER_RADIUS, gv_radius(20.0f));
+        }
+        memset(&ms, 0, sizeof(ms));
+        ms.type = LNV_VALUE_DURATION;
+        ms.u.duration_ns = 3000 * LNV_NS_PER_MS;
+        gv_set(&f, goes, LNV_PROP_EXIT_MOTION, lnv_value_flags(1u));   /* fade */
+        gv_set(&f, goes, LNV_PROP_MOTION_DURATION, ms);
+        for (i = 0; i < 3; ++i) gv_step(&f, 16);
+        gv_draw(&f, NULL);
+        for (i = 0; i < 3; ++i) memcpy(was[i], gv_at(&f, x[i], 95), 4u);
+        lnv_node_destroy(f.ui, goes);
+        for (j = 0; j < 4; ++j) {
+            gv_step(&f, 16);
+            gv_draw(&f, NULL);
+            for (i = 0; i < 3; ++i) {
+                const uint8_t *p = gv_at(&f, x[i], 95);
+                const int d0 = abs((int)p[0] - (int)was[i][0]) + abs((int)p[1] - (int)was[i][1]) + abs((int)p[2] - (int)was[i][2]);
+                if (k == 3 && i == 1) continue;   /* the neck goes with it */
+                if (d0 > 12) {
+                    lnv_test_failf(__FILE__, __LINE__, "case %d, frame %d, x %d: %d %d %d, before %d %d %d", k, j, x[i], p[0], p[1], p[2], was[i][0], was[i][1], was[i][2]);
+                }
+            }
+        }
+        gv_close(&f);
+    }
+}
+
+/* What two pieces need to be one, a mirror of one of them, and a texture that has gone. */
+static void test_glass_alike(void)
+{
+    GvFx_ f;
+    GvByHand_ h;
+    LnvNode group, on, n[2], mirror;
+    LnvRect at[2] = {{20.0f, 20.0f, 70.0f, 60.0f}, {98.0f, 20.0f, 70.0f, 60.0f}};
+    LnvRect shown = {200.0f, 110.0f, 70.0f, 60.0f};
+    LnvFilterOp two[2][2];
+    LnvGpuTextureDesc td;
+    LnvGpuTexture map;
+    LnvValue v;
+    int i;
+    if (!gv_open(&f, true)) {
+        gv_close(&f);
+        return;
+    }
+    group = gv_add(&f, f.page, LNV_WIDGET_GLASS_VIEW, lnv_rect(0.0f, 0.0f, 300.0f, 200.0f));
+    gv_set(&f, group, LNV_PROP_GLASS_GROUP, lnv_value_bool(true));
+    gv_set(&f, group, LNV_PROP_GLASS_MERGE, gv_float(14.0f));
+    on = gv_add(&f, group, LNV_WIDGET_ABSOLUTE, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
+    for (i = 0; i < 2; ++i) n[i] = gv_glass(&f, on, at[i], 20.0f);
+    /* The same filters, written twice. */
+    for (i = 0; i < 2; ++i) {
+        two[i][0] = lnv_filter_blur(3.0f);
+        two[i][1] = lnv_filter_saturate(1.6f);
+        v = lnv_value_filters(two[i], 2u);
+        gv_set(&f, n[i], LNV_PROP_BACKDROP_FILTER, v);
+    }
+    memset(&h, 0, sizeof(h));
+    gv_hand(&h, at, 2u, 20.0f, 12.0f, 14.0f);
+    h.ops[0] = two[0][0];
+    h.ops[1] = two[0][1];
+    h.g[0].filter_count = 2u;
+    gv_compare(&f, &h, "the same filters twice");
+    for (i = 0; i < 2; ++i) LNV_CHECK_OK(lnv_node_clear(f.ui, n[i], LNV_PROP_BACKDROP_FILTER));
+    /* A mirror of one piece shows glass, though its group is not in the picture. */
+    LNV_CHECK_OK(lnv_ui_register_widget_mirror_view(f.ui));
+    mirror = gv_add(&f, f.page, LNV_WIDGET_MIRROR_VIEW, shown);
+    LNV_CHECK_OK(lnv_mirror_view_set_source(f.ui, mirror, n[0]));
+    h.count = 0u;
+    gv_hand(&h, at, 2u, 20.0f, 12.0f, 14.0f);
+    gv_hand(&h, &shown, 1u, 20.0f, 12.0f, 0.0f);
+    h.clip[1] = shown;
+    gv_step(&f, 16);
+    gv_compare(&f, &h, "a mirror of a piece");
+    lnv_node_destroy(f.ui, mirror);
+    /* The texture of a filter goes: the glass of the theme. */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = td.height = td.mip_levels = td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, NULL, &map));
+    two[0][0] = lnv_effect_displace(map, 5.0f, 5.0f);
+    v = lnv_value_filters(two[0], 1u);
+    for (i = 0; i < 2; ++i) gv_set(&f, n[i], LNV_PROP_BACKDROP_FILTER, v);
+    lnv_gpu_texture_destroy(f.dev, map);
+    h.count = 0u;
+    gv_hand(&h, at, 2u, 20.0f, 12.0f, 14.0f);
+    gv_compare(&f, &h, "without its texture");
+    gv_close(&f);
+}
+
+/* The light goes back without the mouse: motion is switched off, or the glass is somewhere else for a while. */
+static void test_glass_light_back(void)
+{
+    GvFx_ f;
+    GvByHand_ h;
+    LnvRect at = {40.0f, 30.0f, 200.0f, 80.0f};
+    int k, i;
+    for (k = 0; k < 2; ++k) {
+        LnvNode n;
+        if (!gv_open(&f, true)) {
+            gv_close(&f);
+            return;
+        }
+        n = gv_glass(&f, f.page, at, 20.0f);
+        gv_set(&f, n, LNV_PROP_GLASS_POINTER_LIGHT, lnv_value_bool(true));
+        gv_step(&f, 16);
+        gv_pointer(&f, LNV_EVENT_POINTER_MOVE, 220.0f, 90.0f);
+        for (i = 0; i < 100; ++i) gv_step(&f, 16);
+        gv_draw(&f, NULL);
+        i = gv_at(&f, 120, 31)[1];
+        memset(&h, 0, sizeof(h));
+        gv_hand(&h, &at, 1u, 20.0f, 12.0f, 0.0f);
+        gv_draw(&f, &h);
+        LNV_CHECK(abs(i - (int)gv_at(&f, 120, 31)[1]) > 4);   /* the upper rim is not lit as it is without the mouse */
+        if (k == 0) {
+            lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, true);
+            f.ui->less_motion = true;
+            gv_step(&f, 16);
+            gv_draw(&f, NULL);
+        } else {
+            LNV_CHECK_OK(lnv_node_detach(f.ui, n));
+            gv_step(&f, 16);
+            gv_pointer(&f, LNV_EVENT_POINTER_MOVE, 5.0f, 190.0f);
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.page, n));
+        }
+        for (i = 0; i < 100; ++i) gv_step(&f, 16);
+        gv_compare(&f, &h, k == 0 ? "motion off" : "back again");
+        gv_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_glass) = {
     {"ui.glass.one", test_glass_one},
     {"ui.glass.group", test_glass_group},
     {"ui.glass.pointer", test_glass_pointer},
     {"ui.glass.opaque", test_glass_opaque},
     {"ui.glass.legible", test_glass_legible},
+    {"ui.glass.states", test_glass_states},
+    {"ui.glass.nested", test_glass_nested},
+    {"ui.glass.scroll", test_glass_scroll},
+    {"ui.glass.merge", test_glass_merge},
+    {"ui.glass.leaving", test_glass_leaving},
+    {"ui.glass.alike", test_glass_alike},
+    {"ui.glass.light_back", test_glass_light_back},
 };
 LNV_TEST_SUITE_COUNT(ui_glass);

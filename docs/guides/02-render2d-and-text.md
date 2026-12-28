@@ -311,7 +311,7 @@ if (layout != NULL) {
 
 ## 2.7 画面效果、自己写滤镜、蒙版
 
-实验性接口（`RFC-0052`）。`lunivect/render2d_effects.h` 里有二十种现成的效果，叫到哪个才链接哪个（Windows 上每个 9 到 20 KB，第一次用到时另加 7.5 KB；不带 Vulkan 的少一半左右）：
+实验性接口（`RFC-0052`）。`lunivect/render2d_effects.h` 里有二十二种现成的效果，叫到哪个才链接哪个（Windows 上每个 9 到 20 KB，第一次用到时另加 7.5 KB；不带 Vulkan 的少一半左右）：
 
 ![二十种效果](images/render2d-effects.png)
 
@@ -321,6 +321,7 @@ if (layout != NULL) {
 | 第二行 | `_wave`、`_ripple`、`_swirl`、`_vignette`、`_chromatic_aberration` |
 | 第三行 | `_pixelate`、`_dots`、`_scanlines`、`_glitch`、`_sharpen` |
 | 第四行 | `_hsl`、`_convolve`、`_chroma_key`、`_bevel`、`_luminance_to_alpha` |
+| 不在图里 | `_legible`、`_magnify`，见下面 |
 
 每个函数返回一个 `LnvFilterOp`，和 `lnv_filter_blur` 这些一样用：放进图层、毛玻璃，或者控件的 `filter`、`backdropFilter`。长度是 DIP，角度是弧度，位置从控件的左上角算起。
 
@@ -341,6 +342,35 @@ v = lnv_value_filters(&glass, 1u);
 - **动起来**：第一个强度参数到 0 就是原样，过渡和动画会逐个数插值。`wave`、`ripple` 的 `phase` 随时间加，`glitch` 每秒换几次 `seed`。强度是 0 的步骤会整个省掉，不花时间。
 - **照片的边**：层的外面是空的，填满整个框的图片加了模糊或者扭曲，边上会透出背景。加一句 `f.u.custom.flags |= LNV_FILTER_CUSTOM_CLAMP;`，边上的像素就往外重复。
 - **代价**：每一步是一遍绘制（`directional`、`zoom`、`spin` 两遍，`progressive` 四遍加四次模糊），和层的大小成正比。
+
+### 看得清字的背景，放大镜
+
+`lnv_effect_legible(text, ground, ratio)` 把和 `text` 对比不够的像素往 `ground` 移，刚好够 `ratio`（WCAG 对比度：正文 4.5，大字和图标 3）就停；本来就够的一个字节也不变。放在模糊后面，背后是什么照片都看得清，又不用盖一层很浓的颜色：
+
+```c
+LnvFilterOp readable[2];
+LnvNode caption = {0u}; /* 照片上面、白字的说明 */
+LnvValue behind;
+readable[0] = lnv_filter_blur(12.0f);
+readable[1] = lnv_effect_legible(lnv_color8(255, 255, 255, 255), lnv_color8(20, 24, 40, 255), 4.5f);
+behind = lnv_value_filters(readable, 2u);
+(void)lnv_node_set(ui, caption, LNV_PROP_BACKDROP_FILTER, &behind);
+```
+
+- `ground` 自己和 `text` 要够对比，不够时最多就到 `ground`。
+- 不模糊就用它，一个个像素各变各的，字会发花。
+- `GlassView` 已经自带（[3.18](03-ui-and-themes.md)）。
+
+`lnv_effect_magnify(place, center, radius, zoom)` 是一个圆的放大镜，放大控件背后的画面，越往边上越接近原样。`place` 是看哪里，`center` 是镜子的中心，两个可以不同：手指挡着的字显示在手指上方。位置从镜子的左上角算起：
+
+```c
+LnvNode lens = {0u}; /* 84 × 84、圆角 42 的一个节点，跟着手指，在它上方 70 */
+LnvFilterOp larger = lnv_effect_magnify(lnv_vec2(42.0f, 112.0f), lnv_vec2(42.0f, 42.0f), 42.0f, 1.8f);
+LnvValue lens_filter = lnv_value_filters(&larger, 1u);
+(void)lnv_node_set(ui, lens, LNV_PROP_BACKDROP_FILTER, &lens_filter);
+```
+
+它放大已经画好的像素，2 倍以内清楚。要更大又清楚的，用 `MirrorView` 把那一块再画一遍（[3.17](03-ui-and-themes.md)）。
 
 ### 自己写一个滤镜
 
