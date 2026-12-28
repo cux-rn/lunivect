@@ -1632,6 +1632,7 @@ bool lnv_uidrag_hook_key_(LnvUi *ui, const LnvUiNode_ *n, LnvKey key)
     lines = upright != rows.horizontal; /* to the next row, or line of a grid; in a tree the others go to another level */
     if (rows.tree != NULL) {
         lines = !upright;
+        if (lines && mirrored) forward = !forward;
     } else if (hooks->bar != NULL) {
         if (!lines) return false;
         if (rows.horizontal && mirrored) forward = !forward;
