@@ -376,9 +376,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->layout_cache.direction = parent != NULL ? parent->layout_cache.direction : 1u;
         n->layout_cache.flags = flags;
         n->layout_cache.z_index = 0;
-        if ((n->layout_cache.sticky & (LNV_UI_STICKY_MODE_MASK_ | LNV_UI_STICKY_IN_LIST_)) != 0u) {
-            lnv_uisticky_sync_node_(ui, n, 0u);
-        }
+        lnv_uisticky_set_mode_(ui, n, 0u);
         if (ui->motion != NULL && old_vis != 0u) ui->motion->hooks->on_visibility(ui, n, old_vis, 0u);
     } else {
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_WIDTH, has_any_override, has_cls_def);
@@ -458,16 +456,8 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
             LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
             if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
         }
-        {
-            uint8_t mode = 0u;
-            sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_STICKY, has_any_override, has_cls_def);
-            if (sv != NULL && sv->type == LNV_VALUE_ENUM && sv->u.bits <= 2u) mode = (uint8_t)sv->u.bits;
-            if ((n->layout_cache.sticky & LNV_UI_STICKY_MODE_MASK_) != mode ||
-                (mode != 0u && (n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) == 0u) ||
-                (mode == 0u && (n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) != 0u)) {
-                lnv_uisticky_sync_node_(ui, n, mode);
-            }
-        }
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_STICKY, has_any_override, has_cls_def);
+        lnv_uisticky_set_mode_(ui, n, sv != NULL && sv->type == LNV_VALUE_ENUM && sv->u.bits <= 2u ? sv->u.bits : 0u);
     }
 
     if (n->layout_cache.direction != old_dir) {
@@ -663,13 +653,10 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
             if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
         }
         break;
-    case LNV_PROP_STICKY: {
-        uint8_t mode = 0u;
+    case LNV_PROP_STICKY:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
-        if (v.type == LNV_VALUE_ENUM && v.u.bits <= 2u) mode = (uint8_t)v.u.bits;
-        lnv_uisticky_sync_node_(ui, n, mode);
+        lnv_uisticky_set_mode_(ui, n, v.type == LNV_VALUE_ENUM && v.u.bits <= 2u ? v.u.bits : 0u);
         break;
-    }
     case LNV_PROP_FOREGROUND:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         n->inherit_cache.foreground = v.u.color;

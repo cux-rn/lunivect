@@ -1981,11 +1981,8 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         return;
     }
 
-    {
-        uint32_t total_steps = (last_idx - first_idx + 1u) + (extra_sticky ? 1u : 0u);
-        uint32_t step_k;
-        for (step_k = 0u; step_k < total_steps; ++step_k) {
-            idx = (extra_sticky && step_k == 0u) ? sticky_idx : (first_idx + step_k - (extra_sticky ? 1u : 0u));
+    /* A header that is above `first_idx`, then the rows. */
+    for (idx = extra_sticky ? sticky_idx : first_idx; idx <= last_idx; idx = idx < first_idx ? first_idx : idx + 1u) {
         LnvUiListActive_ *existing = lnv_wlv_find_active_(st, idx);
         LnvUiListActive_ entry;
         bool need_bind = false;
@@ -2058,7 +2055,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         st->delegate_depth--;
 
         (void)lnv_vec_push(&st->active_tmp, &entry);
-        }
+        if (idx == last_idx) break;
     }
 
     st->needs_rebind_all = false;

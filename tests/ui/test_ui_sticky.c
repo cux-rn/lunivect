@@ -437,11 +437,11 @@ static void test_sticky_random_oracle(void)
                     st_add_twin_panel_(ua, ub, recs, &count, sec_idx, 3u, LNV_WIDGET_COLUMN,
                                        0.0f, 0.0f, lnv_thickness(0.0f, 4.0f, 0.0f, 6.0f),
                                        lnv_thickness_all(1.0f), lnv_thickness_all(0.0f),
-                                       LNV_PROP_STICKY_NONE, 0.0f, false, &sub_idx);
+                                       st_rng_u32_(&rng, 0u, 2u), (float)st_rng_u32_(&rng, 0u, 9u), false, &sub_idx);
                     st_add_twin_panel_(ua, ub, recs, &count, sub_idx, 4u, LNV_WIDGET_PANEL,
                                        0.0f, (float)st_rng_u32_(&rng, 14u, 24u),
                                        lnv_thickness_all(0.0f), lnv_thickness_all(0.0f), lnv_thickness_all(0.0f),
-                                       LNV_PROP_STICKY_TOP, (float)st_rng_u32_(&rng, 0u, 16u), false, NULL);
+                                       LNV_PROP_STICKY_TOP, 0.5f * (float)st_rng_u32_(&rng, 0u, 32u), false, NULL);
                     st_add_twin_panel_(ua, ub, recs, &count, sub_idx, 4u, LNV_WIDGET_PANEL,
                                        0.0f, (float)st_rng_u32_(&rng, 60u, 140u),
                                        lnv_thickness_all(0.0f), lnv_thickness_all(0.0f), lnv_thickness_all(0.0f),
@@ -548,6 +548,7 @@ static void test_sticky_random_oracle(void)
                             float max_up = orig_top - p_top;
                             recs[k].oracle_shift = (max_up > 0.0f) ? -st_clampf_(orig_bot - line, 0.0f, max_up) : 0.0f;
                         }
+                        recs[k].oracle_shift = lnv_lay_snap_edge_(recs[k].oracle_shift, scale);   /* whole pixels */
                     }
                 }
             }
@@ -891,6 +892,125 @@ static void test_sticky_lifecycle_elastic_binding_and_motion(void)
     lnv_tracking_allocator_stats(&track, &st);
     LNV_CHECK_EQ_U64(st.live_bytes, 0u);
     lnv_tracking_allocator_destroy(&track);
+}
+
+/* ---- What Moves Away Stays Where It Was Seen; Pixels; Things at the Side ------------------- */
+
+typedef struct StSide_ {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode sv, row, side, main, hdr, buttons[12];
+} StSide_;
+
+/* A tall navigation at the left that stays, and at the right a header and buttons. */
+static void st_side_open_(StSide_ *t, float header_offset)
+{
+    LnvNode sec = {0u};
+    uint32_t i;
+    memset(t, 0, sizeof(*t));
+    LNV_REQUIRE(lnv_context_create(NULL, &t->ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(t->ctx, NULL, &t->ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(t->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_enable_motion(t->ui) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(t->ui, LNV_WIDGET_SCROLL_VIEW, &t->sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(t->ui, LNV_WIDGET_ROW, &t->row) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(t->ui, LNV_WIDGET_PANEL, &t->side) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(t->ui, LNV_WIDGET_COLUMN, &sec) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(t->ui, LNV_WIDGET_PANEL, &t->hdr) == LNV_OK);
+    t->main = sec;
+    LNV_CHECK_OK(lnv_node_set_length(t->ui, t->sv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(t->ui, t->sv, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(t->ui, t->side, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(t->ui, t->side, LNV_PROP_HEIGHT, lnv_length_dp(150.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(t->ui, t->side, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(t->ui, t->side, LNV_PROP_STICKY, LNV_PROP_STICKY_TOP));
+    LNV_CHECK_OK(lnv_node_set_length(t->ui, t->hdr, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(t->ui, t->hdr, LNV_PROP_STICKY, LNV_PROP_STICKY_TOP));
+    LNV_CHECK_OK(lnv_node_set_float(t->ui, t->hdr, LNV_PROP_STICKY_OFFSET, header_offset));
+    LNV_CHECK_OK(lnv_node_append(t->ui, sec, t->hdr));
+    for (i = 0u; i < 12u; ++i) {
+        LNV_REQUIRE(lnv_node_create(t->ui, LNV_WIDGET_BUTTON, &t->buttons[i]) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(t->ui, t->buttons[i], LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+        LNV_CHECK_OK(lnv_node_append(t->ui, sec, t->buttons[i]));
+    }
+    LNV_CHECK_OK(lnv_node_append(t->ui, t->row, t->side));
+    LNV_CHECK_OK(lnv_node_append(t->ui, t->row, sec));
+    LNV_CHECK_OK(lnv_node_append(t->ui, t->sv, t->row));
+    LNV_CHECK_OK(lnv_node_append(t->ui, lnv_ui_root(t->ui), t->sv));
+}
+
+static void st_side_close_(StSide_ *t)
+{
+    lnv_ui_destroy(t->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(t->ctx), 0u);
+    lnv_context_destroy(t->ctx);
+}
+
+static float st_side_offset_(StSide_ *t)
+{
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(t->ui, t->sv, LNV_PROP_SCROLL_OFFSET, &v));
+    return v.u.vec2.y;
+}
+
+static void test_sticky_side_and_pixels(void)
+{
+    StSide_ t;
+    LnvRect h, b;
+    float y;
+
+    /* What is stuck beside the target does not cover it. */
+    st_side_open_(&t, 0.0f);
+    st_frame_(t.ui, 240.0f, 240.0f, 1.0f, 10LL * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(t.ui, t.buttons[8], false));
+    st_frame_(t.ui, 240.0f, 240.0f, 1.0f, 20LL * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_node_window_bounds(t.ui, t.side).y == lnv_node_window_bounds(t.ui, t.sv).y);
+    LNV_CHECK(st_side_offset_(&t) == 20.0f + 9.0f * 40.0f - 200.0f);   /* just far enough down */
+    y = st_side_offset_(&t);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(t.ui, t.buttons[6], false));   /* it is in the middle: nothing to do */
+    LNV_CHECK(st_side_offset_(&t) == y);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(t.ui, t.buttons[2], false));   /* under the header, which is 20 high */
+    st_frame_(t.ui, 240.0f, 240.0f, 1.0f, 30LL * LNV_NS_PER_MS);
+    h = lnv_node_window_bounds(t.ui, t.hdr);
+    b = lnv_node_window_bounds(t.ui, t.buttons[2]);
+    LNV_CHECK(b.y == h.y + h.h);
+    st_side_close_(&t);
+
+    /* It stops on whole pixels, wherever that is asked for: or its text is blurred. */
+    st_side_open_(&t, 0.3f);
+    st_frame_(t.ui, 240.0f, 240.0f, 1.25f, 10LL * LNV_NS_PER_MS);
+    for (y = 10.1f; y < 90.0f; y += 7.3f) {
+        float px;
+        LNV_CHECK_OK(lnv_scroll_view_scroll_to(t.ui, t.sv, lnv_vec2(0.0f, y), false));
+        st_frame_(t.ui, 240.0f, 240.0f, 1.25f, (int64_t)(y * 100.0f) * LNV_NS_PER_MS);
+        px = lnv_node_window_bounds(t.ui, t.hdr).y * 1.25f;
+        LNV_CHECK(fabsf(px - floorf(px + 0.5f)) < 1e-2f);
+    }
+    st_side_close_(&t);
+}
+
+/* A group that goes with a motion takes its header along where it is seen, not where it would be without `sticky`. */
+static void test_sticky_goes_where_it_is(void)
+{
+    StSide_ t;
+    LnvValue fade = lnv_value_flags(1u /* fade */);
+    LnvRect was;
+    const LnvUiNode_ *n;
+    st_side_open_(&t, 0.0f);
+    LNV_CHECK_OK(lnv_node_set(t.ui, t.main, LNV_PROP_EXIT_MOTION, &fade));
+    st_frame_(t.ui, 240.0f, 240.0f, 1.0f, 10LL * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(t.ui, t.sv, lnv_vec2(0.0f, 100.0f), false));
+    st_frame_(t.ui, 240.0f, 240.0f, 1.0f, 20LL * LNV_NS_PER_MS);
+    was = lnv_node_bounds(t.ui, t.hdr);
+    LNV_CHECK(was.y == 100.0f);
+    lnv_node_destroy(t.ui, t.main);
+    n = (const LnvUiNode_ *)lnv_handle_table_get(&t.ui->nodes, lnv_ui_decode_handle_(t.ui, t.hdr.id));
+    LNV_REQUIRE(n != NULL);   /* it is still there while it fades */
+    LNV_CHECK(n->layout.bounds.y == 100.0f);
+    LNV_CHECK((n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u);
+    st_frame_(t.ui, 240.0f, 240.0f, 1.0f, 30LL * LNV_NS_PER_MS);
+    st_frame_(t.ui, 240.0f, 240.0f, 1.0f, 3000LL * LNV_NS_PER_MS);
+    st_side_close_(&t);
 }
 
 /* ---- Test 4: Keyboard Focus Avoids Stuck Top/Bottom Widgets (RFC-0050 §2.7) ----------------- */
@@ -1453,6 +1573,8 @@ LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.draw_hit_zorder_and_oom", test_sticky_draw_hit_zorder_and_oom},
     {"ui.sticky.lifecycle_elastic_binding_and_motion", test_sticky_lifecycle_elastic_binding_and_motion},
     {"ui.sticky.focus_avoids_stuck", test_sticky_focus_avoids_stuck},
+    {"ui.sticky.side_and_pixels", test_sticky_side_and_pixels},
+    {"ui.sticky.goes_where_it_is", test_sticky_goes_where_it_is},
     {"ui.sticky.list_random_million", test_sticky_list_random_million},
     {"ui.sticky.list_scroll_draw_hit_motion_drop_sem", test_sticky_list_scroll_draw_hit_motion_drop_sem},
 };

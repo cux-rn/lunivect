@@ -919,8 +919,10 @@ typedef struct LnvUiZChild_ {
 
 typedef struct LnvUiStickyEntry_ {
     LnvNode node;
-    LnvNode scroll_view;         /* ScrollView currently owning shift_y ({0} when un-shifted) */
-    float shift_y;               /* vertical shift currently baked into n->layout.bounds.y */
+    LnvNode scroll_view;         /* whose edge it is at now; {0}: it is where layout has put it */
+    float base_y;                /* bounds.y without that */
+    float by;                    /* for lnv_uisticky_place_ */
+    bool here;
 } LnvUiStickyEntry_;
 
 typedef struct LnvUiPopupEntry_ {
@@ -1903,18 +1905,19 @@ LNV_INLINE int64_t lnv_ui_child_z_key_(const LnvUiNode_ *cn)
 const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
                                         bool has_prev, int64_t prev_z, uint32_t prev_doc,
                                         int64_t *out_z, uint32_t *out_doc);
-void lnv_uisticky_sync_node_(LnvUi *ui, LnvUiNode_ *n, uint8_t mode);
-void lnv_uisticky_remove_(LnvUi *ui, LnvUiNode_ *n);
-void lnv_uisticky_reset_node_(LnvUi *ui, LnvUiNode_ *n);
+/* Sticky (ui_sticky.c, RFC-0050 §2). */
+void lnv_uisticky_set_mode_(LnvUi *ui, LnvUiNode_ *n, uint32_t mode);
+void lnv_uisticky_release_(LnvUi *ui, LnvUiNode_ *n);   /* back to where layout has put it; also the mark of a header of a ListView */
+void lnv_uisticky_forget_(LnvUi *ui, LnvUiNode_ *n);    /* it goes, and stays where it is while it does */
 float lnv_uisticky_shift_(const LnvUi *ui, const LnvUiNode_ *n);
-void lnv_uisticky_reconcile_(LnvUi *ui);
-
-LNV_INLINE LnvRect lnv_uisticky_base_bounds_(const LnvUi *ui, const LnvUiNode_ *n)
-{
-    LnvRect b = n->layout.bounds;
-    if ((n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) b.y -= lnv_uisticky_shift_(ui, n);
-    return b;
-}
+LnvRect lnv_uisticky_base_bounds_(const LnvUi *ui, const LnvUiNode_ *n);   /* its bounds without the shift */
+/* After `sv` has placed its content: `top` and `bottom` of what can be seen, in `sv`. */
+void lnv_uisticky_place_(LnvUi *ui, const LnvUiNode_ *sv, float top, float bottom, bool scrolls);
+void lnv_uisticky_check_(LnvUi *ui);                    /* after layout: who is not in that ScrollView any more, or hidden */
+/* Where `sv` has to be scrolled to for `box` to be between what is stuck: `io_y` from where it is. False: `target` is stuck itself. */
+bool lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect box, float most, float *io_y);
+void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset);
+float lnv_lay_snap_edge_(float dip, float scale);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);

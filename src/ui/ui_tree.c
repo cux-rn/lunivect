@@ -162,7 +162,7 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
         if (p->child_count > 0u) p->child_count--;
         lnv_ui_mark_node_dirty_(ui, p, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     }
-    if ((n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) lnv_uisticky_reset_node_(ui, n);
+    lnv_uisticky_release_(ui, n);
     n->parent.id = 0u;
     n->prev_sibling.id = 0u;
     n->next_sibling.id = 0u;
@@ -201,7 +201,7 @@ static void lnv_uitree_mark_destroying_rec_(LnvUi *ui, LnvUiNode_ *n)
 {
     LnvNode child = n->first_child;
     n->flags |= LNV_UI_NODE_FLAG_DESTROYING;
-    if ((n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) != 0u) lnv_uisticky_remove_(ui, n);
+    if ((n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) != 0u) lnv_uisticky_forget_(ui, n);
     lnv_uianim_cancel_for_node_(ui, n->self_handle);
     while (child.id != 0u) {
         uint64_t raw = lnv_ui_decode_handle_(ui, child.id);
@@ -249,7 +249,7 @@ static void lnv_uitree_strip_node_(LnvUi *ui, LnvUiNode_ *n, bool keep_safe)
     bool keep;
     /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
     n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
-    if ((n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) != 0u) lnv_uisticky_remove_(ui, n);
+    if ((n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) != 0u) lnv_uisticky_forget_(ui, n);
     if (keep_safe) n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXITING;
     if (ui->motion != NULL) ui->motion->hooks->on_node_reclaim(ui, n);
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
@@ -1173,7 +1173,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             }
         }
     }
-    if (r == LNV_OK && ui->sticky_nodes.count > 0u) lnv_uisticky_reconcile_(ui);
+    if (r == LNV_OK && ui->sticky_nodes.count > 0u) lnv_uisticky_check_(ui);
     if (r == LNV_OK && ui->motion != NULL) ui->motion->hooks->end_layout(ui);
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
        mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11).

@@ -17,6 +17,7 @@ set(LNV_UI_SOURCES
     ui_text_ext.c
     ui_theme.c
     ui_layout.c
+    ui_sticky.c
     ui_events.c
     ui_binding.c
     ui_popup.c
