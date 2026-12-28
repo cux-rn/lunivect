@@ -39,7 +39,9 @@
         "windowChrome",
         "accessibleName",
         "accessibleDescription",
-        "accessibleHidden"
+        "accessibleHidden",
+        "sticky",
+        "stickyOffset"
       ],
       "events": []
     },

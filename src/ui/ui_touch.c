@@ -215,7 +215,7 @@ static void lnv_uitouch_look_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt,
     LnvVec2 at;
     LnvRect area;
     bool in_box, more = false;
-    int32_t z = 0;
+    int64_t z = 0;
     uint32_t doc = 0u;
     LnvNode ch;
 

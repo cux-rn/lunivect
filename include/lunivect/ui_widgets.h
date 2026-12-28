@@ -281,6 +281,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MARQUEE_GAP 217u /* Float · EffectText */
 #define LNV_PROP_PLAYING 218u /* Bool · AnimatedImage */
 #define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage */
+#define LNV_PROP_STICKY 220u /* Enum · Node */
+#define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -358,6 +360,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SHOW_MNEMONICS_AUTO 0u
 #define LNV_PROP_SHOW_MNEMONICS_ALWAYS 1u
 #define LNV_PROP_SHOW_MNEMONICS_NEVER 2u
+#define LNV_PROP_STICKY_NONE 0u
+#define LNV_PROP_STICKY_TOP 1u
+#define LNV_PROP_STICKY_BOTTOM 2u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u

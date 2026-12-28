@@ -11563,7 +11563,8 @@
     "image": {
       "headers": [
         "lunivect/image.h",
-        "lunivect/image_provider.h"
+        "lunivect/image_provider.h",
+        "lunivect/image_ui.h"
       ],
       "functions": [
         {
@@ -19804,6 +19805,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_animated_image_set_frames",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFrames *frames);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_set_safe_insets",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);",
@@ -21578,6 +21585,16 @@
           "name": "LnvVideoSubtitleCue",
           "header": "lunivect/ui.h",
           "stability": "experimental"
+        },
+        {
+          "name": "LnvUiFrame",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvUiFrames",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
         },
         {
           "name": "LnvSafeAreaMode",
@@ -25782,6 +25799,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_STICKY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "220u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_STICKY_OFFSET",
+          "header": "lunivect/ui_widgets.h",
+          "value": "221u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -26215,6 +26244,24 @@
         },
         {
           "name": "LNV_PROP_SHOW_MNEMONICS_NEVER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_STICKY_NONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_STICKY_TOP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_STICKY_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "2u",
           "stability": "stable"

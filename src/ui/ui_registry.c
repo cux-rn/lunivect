@@ -280,6 +280,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"marqueeGap", LNV_PROP_MARQUEE_GAP},
     {"playing", LNV_PROP_PLAYING},
     {"playbackSpeed", LNV_PROP_PLAYBACK_SPEED},
+    {"sticky", LNV_PROP_STICKY},
+    {"stickyOffset", LNV_PROP_STICKY_OFFSET},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */

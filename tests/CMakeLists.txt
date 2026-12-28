@@ -1164,6 +1164,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_effects.c
         ui/test_ui_effect_text.c
         ui/test_ui_animated_image.c
+        ui/test_ui_sticky.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
@@ -1286,6 +1287,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.effect_text PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.animated_image COMMAND lnv_ui_tests ui.animated_image.)
     set_tests_properties(ui.animated_image PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.sticky COMMAND lnv_ui_tests ui.sticky.)
+    set_tests_properties(ui.sticky PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
     set_tests_properties(ui.edge_fade PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)

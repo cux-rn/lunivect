@@ -263,7 +263,9 @@
     "marqueeSpeed": 216,
     "marqueeGap": 217,
     "playing": 218,
-    "playbackSpeed": 219
+    "playbackSpeed": 219,
+    "sticky": 220,
+    "stickyOffset": 221
   },
   "events": {
     "onChange": 256,
