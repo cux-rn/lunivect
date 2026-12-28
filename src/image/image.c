@@ -167,20 +167,23 @@ LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned ch
     w = lnv_image_le16_(p + 6);
     h = lnv_image_le16_(p + 8);
     if ((p[10] & 0x80u) != 0u) off += (size_t)3u << ((p[10] & 7u) + 1u);   /* the palette of all frames */
-    while (off < size && (p[off] == 0x21u || p[off] == 0x2Cu || p[off] == 0u)) {
+    while (off < size && (p[off] == 0x21u || p[off] == 0x2Cu)) {
         const unsigned char *b = p + off;
         const size_t left = size - off;
-        if (b[0] == 0u) {   /* one end of blocks too many is not the end of the file */
-            off++;
-        } else if (b[0] == 0x21u) {
+        if (b[0] == 0x21u) {
             if (left >= 5u && b[1] == 0xF9u && b[2] >= 4u && (b[3] & 1u) != 0u) has_alpha = true;
             /* An extension of Netscape, which all others have taken over: how often to do it again after the first time. */
-            if (left >= 18u && b[1] == 0xFFu && b[2] == 11u && b[14] == 3u && b[15] == 1u &&
+            if (left >= 18u && b[1] == 0xFFu && b[2] == 11u &&
                 (memcmp(b + 3, "NETSCAPE2.0", 11u) == 0 || memcmp(b + 3, "ANIMEXTS1.0", 11u) == 0)) {
-                loops = lnv_image_le16_(b + 16);
-                if (loops != 0u) loops++;
+                if (b[14] == 3u && b[15] == 1u) {
+                    loops = lnv_image_le16_(b + 16);
+                    if (loops != 0u) loops++;
+                }
+                off += 15u + (size_t)b[14];   /* Wuffs goes on even if this block is empty; both have to see the same frames */
+            } else {
+                off += 2u;
             }
-            off = left < 2u ? size : lnv_image_gif_skip_(p, size, off + 2u);
+            off = lnv_image_gif_skip_(p, size, off);
         } else {
             uint32_t x1, y1;
             if (left < 10u) break;
