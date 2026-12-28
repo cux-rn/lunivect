@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
+#include "lunivect/gpu.h"
 
 #if defined(LNV_HAS_TEXT)
 
