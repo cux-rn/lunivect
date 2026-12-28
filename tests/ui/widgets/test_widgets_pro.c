@@ -21770,6 +21770,124 @@ static void test_pro_list_view_set_selection_many_disjoint(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct Ki2089Model_ {
+    LnvListModel base;
+    uint64_t keys[10];
+    LnvListModelChangedFn cb;
+    void *cb_user;
+} Ki2089Model_;
+
+static uint32_t ki2089_count_(const LnvListModel *m) { LNV_UNUSED(m); return 10u; }
+static uint64_t ki2089_key_(const LnvListModel *m, uint32_t i)
+{
+    const Ki2089Model_ *km = (const Ki2089Model_ *)m;
+    return i < 10u ? km->keys[i] : 0ull;
+}
+static uint32_t ki2089_idx_of_key_(const LnvListModel *m, uint64_t k)
+{
+    const Ki2089Model_ *km = (const Ki2089Model_ *)m;
+    uint32_t i;
+    for (i = 0u; i < 10u; ++i) if (km->keys[i] == k) return i;
+    return LNV_LIST_NO_INDEX;
+}
+static LnvResult ki2089_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    Ki2089Model_ *km = (Ki2089Model_ *)m;
+    km->cb = fn;
+    km->cb_user = user;
+    if (out_tok != NULL) *out_tok = 1ull;
+    return LNV_OK;
+}
+static void ki2089_unsub_(LnvListModel *m, uint64_t tok)
+{
+    Ki2089Model_ *km = (Ki2089Model_ *)m;
+    LNV_UNUSED(tok);
+    km->cb = NULL;
+    km->cb_user = NULL;
+}
+static const LnvListModelVtbl g_ki2089_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    ki2089_count_, ki2089_key_, NULL, ki2089_idx_of_key_, ki2089_sub_, ki2089_unsub_,
+};
+
+/* KI-2089: moving focus with Ctrl+Arrow in multi-select TableView updates primary_key so a subsequent MOVE keeps focus. */
+static void test_pro_table_ctrl_focus_survives_model_move(void)
+{
+    ProFx_ f;
+    LnvNode tbl = {0u};
+    Ki2089Model_ lm;
+    LnvTableCellDelegate cdel = lnv_table_cell_delegate_default();
+    LnvTableColumnDesc col = lnv_table_column_desc_default();
+    LnvEvent ev;
+    LnvListChange ch;
+    uint32_t sel[4], got = 0u, i;
+    int64_t ts = 1000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_ki2089_vtbl_;
+    for (i = 0u; i < 10u; ++i) lm.keys[i] = (uint64_t)(i + 1u);
+    cdel.create_cell = scan_create_tbl_cell_;
+    cdel.bind_cell = scan_bind_tbl_cell_;
+    col.column_id = 1u;
+    col.title_utf8 = "A";
+    col.width_dip = 160.0f;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tbl, LNV_PROP_SELECTION_MODE, 2u)); /* multiple */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, tbl, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, &col, 1u));
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &cdel));
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tbl));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tbl, LNV_FOCUS_TAB));
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, 0u, true));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    /* Ctrl+Down x3 moves focus to row 3 while row 0 remains selected. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_DOWN;
+    ev.u.key.mods = LNV_MOD_CTRL;
+    for (i = 0u; i < 3u; ++i) {
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    }
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    /* Swap rows 6 and 7 via MOVE: focus must remain on row 3, not jump back to row 0. */
+    {
+        uint64_t tmp = lm.keys[6];
+        lm.keys[6] = lm.keys[7];
+        lm.keys[7] = tmp;
+    }
+    memset(&ch, 0, sizeof(ch));
+    ch.kind = LNV_LIST_CHANGE_MOVE;
+    ch.index = 6u;
+    ch.count = 1u;
+    ch.to_index = 7u;
+    LNV_REQUIRE(lm.cb != NULL);
+    lm.cb(lm.cb_user, &ch);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    /* Plain Down moves from focused row 3 to row 4 (would select row 1 if focus jumped back to 0). */
+    ev.u.key.mods = 0u;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_table_view_get_selected_rows(f.ui, tbl, sel, 4u, &got));
+    LNV_CHECK_EQ_U64(got, 1u);
+    LNV_CHECK_EQ_U64(sel[0], 4u);
+
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21948,5 +22066,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_tree_first_key_from_unselected", test_pro_table_tree_first_key_from_unselected},
     {"ui.pro.list_view_padding_visible_with_small_overscan", test_pro_list_view_padding_visible_with_small_overscan},
     {"ui.pro.list_view_set_selection_many_disjoint", test_pro_list_view_set_selection_many_disjoint},
+    {"ui.pro.table_ctrl_focus_survives_model_move", test_pro_table_ctrl_focus_survives_model_move},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

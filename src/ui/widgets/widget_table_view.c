@@ -2042,6 +2042,7 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 } else if (sel_mode == 2u && ctrl) {
                     st->single_on_release = false;
                     st->primary_selected = next;
+                    lnv_wtb_ask_primary_key_(st);
                     lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
                 } else {
                     (void)lnv_table_view_set_selected_row(self->ui, self->node, next, true);
