@@ -31,6 +31,7 @@
     "Menu",
     "MenuBar",
     "MenuItem",
+    "MirrorView",
     "Panel",
     "ProgressBar",
     "PropertyGrid",
@@ -51,6 +52,7 @@
     "Text",
     "TextArea",
     "TextField",
+    "TiltView",
     "Toast",
     "ToolBar",
     "Tooltip",
@@ -699,6 +701,21 @@
         "disabled"
       ]
     },
+    "MirrorView": {
+      "id": 56,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Shows another control once more, as it looks now: a reflection or a thumbnail.",
+      "properties": [
+        "hitTestVisible",
+        "fit"
+      ],
+      "events": [],
+      "states": []
+    },
     "Panel": {
       "id": 12,
       "base": "Control",
@@ -1172,6 +1189,23 @@
         "disabled",
         "invalid"
       ]
+    },
+    "TiltView": {
+      "id": 55,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "focusable": false,
+      "summary": "A card in perspective: its first child is the front and its second one the back.",
+      "properties": [
+        "rotateX",
+        "rotateY",
+        "perspective",
+        "pointerTilt"
+      ],
+      "events": [],
+      "states": []
     },
     "Toast": {
       "id": 35,

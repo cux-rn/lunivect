@@ -324,6 +324,14 @@ typedef struct LnvUiClassHooks_ {
     bool (*leave)(const LnvWidgetSelf *self);
 } LnvUiClassHooks_;
 
+/* A widget whose children are seen in perspective (TiltView). */
+typedef struct LnvUiProject_ {
+    /* What leads from the children to the widget: (x, y, 1) to (x w, y w, w). False: they lie flat. */
+    bool (*matrix)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvMat3 *out);
+    /* Pushes the one layer that they are drawn in. False: nothing has been pushed. */
+    bool (*push)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n);
+} LnvUiProject_;
+
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
 typedef struct LnvUiDateStyle_ {
     size_t bytes;                /* of the block */
@@ -473,6 +481,7 @@ typedef struct LnvUiClassEntry_ {
     /* What a finger can touch of the widget: the part that is nearest to `at` (local), and which drags the part follows. False:
      * the widget is only around other things. NULL: the whole box if the class has `event`, which follows no drag. */
     bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
+    const LnvUiProject_ *project;    /* NULL: the children lie flat in the widget */
     size_t state_size;           /* in the node: the states of what it extends and its own */
     size_t state_align;
     size_t own_state_at;         /* where its own begins */
@@ -1373,6 +1382,8 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_particle_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_tilt_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_mirror_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;
@@ -1468,6 +1479,8 @@ LnvResult lnv_ui_enter_(const LnvUi *ui, const char *fn);
 uint64_t lnv_ui_encode_handle_(const LnvUi *ui, uint64_t raw_handle);
 uint64_t lnv_ui_decode_handle_(const LnvUi *ui, uint64_t pub_handle);
 LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
+LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c);   /* the callbacks of Stack */
+void lnv_stack_arrange_(const LnvWidgetSelf *self, LnvRect r);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
 /* For a widget that shows only some of its children, such as the page of a tab: LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT. The motions
@@ -1568,6 +1581,8 @@ LnvResult lnv_uifx_anim_create_(LnvUi *ui, const LnvValue *from, const LnvValue 
 void lnv_uifx_anim_free_(LnvUi *ui, LnvUiFxAnim_ *fx);   /* NULL is fine */
 void lnv_uifx_anim_step_(const LnvUiFxAnim_ *fx, float t, LnvUiStoredVal_ *val);
 /* Draw what the hot flags of `n` announce. The node's transform is on the canvas, `box` is its border box. */
+/* Around all that the visible children of `n` draw, in its coordinates as if they lay flat. False: nothing. */
+bool lnv_uifx_children_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out);
 bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity);   /* true: a layer to pop */
 void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset);
 /* For a card that a widget draws by itself, without a node of its own: what the tokens of the theme say. `shadow` and
@@ -1643,6 +1658,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
+void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ *project);
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
                                bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
 /* For touch_part: a widget that is only around other things; one that follows a finger sideways. */
@@ -1873,6 +1889,12 @@ void lnv_uiev_focus_pressed_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, boo
 void lnv_uiev_clear_pressed_from_(LnvUi *ui, LnvNode start_leaf);
 void lnv_uiev_clear_pressed_until_(LnvUi *ui, LnvNode leaf, LnvNode stop_inclusive);
 bool lnv_uiev_inv_transform_pt_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, LnvVec2 *out_local);
+/* A point of `n` as its children count. False: none of them can be there. */
+bool lnv_uiev_to_children_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, LnvVec2 local, LnvVec2 *out);
+/* `r` is in or near `n` as lnv_node_window_bounds counts, which knows of no transforms. The box around where it is seen. */
+LnvRect lnv_uiev_seen_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect r);
+/* A point of the window as lnv_ui_semantic_hit_test gets it, without ime_pan_y, in the coordinates of `node`. */
+LnvVec2 lnv_uiev_window_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 pt);
 /* Whether there is a handler of lnv_node_on at `n` for one of `types` (bits). `late`: also those of lnv_uiev_may_wait_. */
 bool lnv_uiev_hears_(const LnvUi *ui, const LnvUiNode_ *n, uint64_t types, bool late);
 /* A handler of ours for POINTER_DOWN that has the time to wait until it is clear that the finger does not scroll. */
@@ -1925,6 +1947,7 @@ float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNod
 void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset);
 float lnv_lay_snap_edge_(float dip, float scale);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
+LnvNode lnv_uiev_first_focusable_in_(LnvUi *ui, LnvNode top);   /* `top` or something in it; {0}: nothing */
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
 bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n); /* in the tree, visible, not disabled */

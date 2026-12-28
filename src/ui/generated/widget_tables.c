@@ -744,6 +744,24 @@ const LnvMetaClassDesc_ lnv_meta_widget_menu_item_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_mirror_view_fit_vals_[] = { "contain", "cover", "fill", "none", "scaleDown" };
+static const LnvPropertyDesc lnv_meta_mirror_view_props_[] = {
+    { "hitTestVisible", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "fit", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_mirror_view_fit_vals_, 5u, -INFINITY, INFINITY },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_mirror_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "MirrorView",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_mirror_view_props_, 2u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_GENERIC,
+    false,
+    NULL, 0u, 0u
+};
+
 const LnvMetaClassDesc_ lnv_meta_widget_panel_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "Panel",
@@ -1177,6 +1195,25 @@ const LnvMetaClassDesc_ lnv_meta_widget_text_field_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_tilt_view_props_[] = {
+    { "rotateX", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "rotateY", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "perspective", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(800.0f), NULL, 0u, 0.0f, 100000.0f },
+    { "pointerTilt", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, 60.0f },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_tilt_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "TiltView",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    lnv_meta_tilt_view_props_, 4u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_GENERIC,
+    false,
+    NULL, 0u, 0u
+};
+
 static const char *const lnv_meta_toast_placement_vals_[] = { "topRight", "topCenter", "bottomRight", "bottomCenter" };
 static const LnvPropertyDesc lnv_meta_toast_props_[] = {
     { "placement", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_toast_placement_vals_, 4u, -INFINITY, INFINITY },
@@ -1377,6 +1414,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_MENU, &lnv_meta_widget_menu_ },
     { LNV_WIDGET_MENU_BAR, &lnv_meta_widget_menu_bar_ },
     { LNV_WIDGET_MENU_ITEM, &lnv_meta_widget_menu_item_ },
+    { LNV_WIDGET_MIRROR_VIEW, &lnv_meta_widget_mirror_view_ },
     { LNV_WIDGET_PANEL, &lnv_meta_widget_panel_ },
     { LNV_WIDGET_PROGRESS_BAR, &lnv_meta_widget_progress_bar_ },
     { LNV_WIDGET_PROPERTY_GRID, &lnv_meta_widget_property_grid_ },
@@ -1397,6 +1435,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_TEXT, &lnv_meta_widget_text_ },
     { LNV_WIDGET_TEXT_AREA, &lnv_meta_widget_text_area_ },
     { LNV_WIDGET_TEXT_FIELD, &lnv_meta_widget_text_field_ },
+    { LNV_WIDGET_TILT_VIEW, &lnv_meta_widget_tilt_view_ },
     { LNV_WIDGET_TOAST, &lnv_meta_widget_toast_ },
     { LNV_WIDGET_TOOL_BAR, &lnv_meta_widget_tool_bar_ },
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
@@ -1406,7 +1445,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_ANIMATED_IMAGE, &lnv_meta_widget_animated_image_ },
     { LNV_WIDGET_EFFECT_TEXT, &lnv_meta_widget_effect_text_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 54u;
+const uint32_t lnv_meta_builtin_widget_count_ = 56u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

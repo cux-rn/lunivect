@@ -53,7 +53,9 @@
     "ScrollArea": 51,
     "EffectText": 52,
     "AnimatedImage": 53,
-    "ParticleView": 54
+    "ParticleView": 54,
+    "TiltView": 55,
+    "MirrorView": 56
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -266,7 +268,11 @@
     "playing": 218,
     "playbackSpeed": 219,
     "sticky": 220,
-    "stickyOffset": 221
+    "stickyOffset": 221,
+    "rotateX": 222,
+    "rotateY": 223,
+    "perspective": 224,
+    "pointerTilt": 225
   },
   "events": {
     "onChange": 256,

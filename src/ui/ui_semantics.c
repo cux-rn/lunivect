@@ -590,6 +590,8 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
             cls->hooks->area->semantic_info(ui, lnv_ui_get_node_(ui, id.node), &tmp);
         }
         tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
+        n = lnv_ui_get_node_(ui, id.node);
+        if (n != NULL && n->layout.has_arranged) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
         memcpy(out_info, &tmp, copy_sz);
         out_info->size = (uint32_t)copy_sz;
         return LNV_OK;
@@ -623,6 +625,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         }
     }
     tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
+    if (n->layout.has_arranged) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
     memcpy(out_info, &tmp, copy_sz);
     out_info->size = (uint32_t)copy_sz;
     return LNV_OK;
@@ -763,8 +766,7 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
         cls = lnv_uisem_class_(ui, cn);
         if (cls != NULL && (cls->resolved_cb.semantic_hit_test_sub_id != NULL || cls->resolved_cb.semantic_row != NULL) &&
             lnv_uisem_is_there_(ui, cn)) {
-            LnvRect wb = lnv_node_window_bounds(ui, cur);
-            LnvVec2 local_pt = lnv_vec2(point_dip.x - wb.x, point_dip.y - wb.y);
+            LnvVec2 local_pt = lnv_uiev_window_to_local_(ui, cn, point_dip);
             LnvWidgetSelf self;
             uint32_t sid = 0u;
             if (cls->resolved_cb.semantic_hit_test_sub_id != NULL) {

@@ -71,6 +71,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"EffectText", LNV_WIDGET_EFFECT_TEXT},
     {"AnimatedImage", LNV_WIDGET_ANIMATED_IMAGE},
     {"ParticleView", LNV_WIDGET_PARTICLE_VIEW},
+    {"TiltView", LNV_WIDGET_TILT_VIEW},
+    {"MirrorView", LNV_WIDGET_MIRROR_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -283,6 +285,10 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"playbackSpeed", LNV_PROP_PLAYBACK_SPEED},
     {"sticky", LNV_PROP_STICKY},
     {"stickyOffset", LNV_PROP_STICKY_OFFSET},
+    {"rotateX", LNV_PROP_ROTATE_X},
+    {"rotateY", LNV_PROP_ROTATE_Y},
+    {"perspective", LNV_PROP_PERSPECTIVE},
+    {"pointerTilt", LNV_PROP_POINTER_TILT},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -350,6 +356,12 @@ void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_c
 {
     const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
     if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->fonts_changed = fonts_changed;
+}
+
+void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ *project)
+{
+    const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
+    if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->project = project;
 }
 
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
@@ -956,6 +968,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
         cls.hooks = base->hooks;
         cls.fonts_changed = base->fonts_changed;
         cls.touch_part = base->touch_part;
+        cls.project = base->project;
         cls.uses_builtin_strs = base->uses_builtin_strs;
         cls.uses_date_style = base->uses_date_style;
         if (state_size == 0u) {
@@ -1129,6 +1142,8 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     case LNV_WIDGET_EFFECT_TEXT:
     case LNV_WIDGET_ANIMATED_IMAGE:
     case LNV_WIDGET_PARTICLE_VIEW:
+    case LNV_WIDGET_TILT_VIEW:
+    case LNV_WIDGET_MIRROR_VIEW:
     case LNV_WIDGET_TREE_VIEW:
         return true;
     default:
@@ -1160,13 +1175,14 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
         if (base->state_size > 0u && !lnv_uireg_is_open_(base->id)) {
             return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
                                      "cannot extend '%s'. Of the built-in classes with a state only AnimatedImage, Button, EffectText, "
-                                     "ListView, ParticleView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
+                                     "ListView, MirrorView, ParticleView, ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView can be extended. Put a %s inside "
                                      "of the widget instead", base->name, base->name);
         }
         if (base->state_size > 0u) cls->kind = base->kind;
         cls->hooks = base->hooks;
         cls->fonts_changed = base->fonts_changed;
         cls->touch_part = base->touch_part;
+        cls->project = base->project;
         cls->uses_builtin_strs = base->uses_builtin_strs;
         cls->uses_date_style = base->uses_date_style;
         if (desc->state_size == 0u) {

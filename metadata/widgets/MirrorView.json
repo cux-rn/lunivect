@@ -1,0 +1,15 @@
+{
+  "name": "MirrorView",
+  "since": "0.6",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Shows another control once more, as it looks now: a reflection or a thumbnail.",
+  "base": "Control",
+  "content": "none",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "hitTestVisible", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "Whether pointer hit testing considers this node (defaults to false for MirrorView)." },
+    { "name": "fit", "type": "Enum", "default": "contain", "values": ["contain", "cover", "fill", "none", "scaleDown"], "affects": ["measure", "render"], "bindable": true, "doc": "How the picture of the other control is scaled inside bounds." }
+  ],
+  "events": []
+}

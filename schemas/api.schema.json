@@ -15924,6 +15924,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_filter_custom",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_canvas_push_clip_path",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);",
@@ -16125,6 +16131,24 @@
           "name": "lnv_canvas_push_edge_fade",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_push_warp_layer",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API void lnv_canvas_push_warp_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer, const LnvCanvasWarp *warp);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_mat4_tilt",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvMat4 lnv_mat4_tilt(LnvVec2 center, float x, float y, float distance);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_mat4_from_corners",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API bool lnv_mat4_from_corners(LnvRect rect, const LnvVec2 corners[4], LnvMat4 *out);",
           "stability": "experimental"
         },
         {
@@ -16605,6 +16629,11 @@
         },
         {
           "name": "LnvCanvasBorder",
+          "header": "lunivect/render2d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvCanvasWarp",
           "header": "lunivect/render2d.h",
           "stability": "experimental"
         },
@@ -17304,6 +17333,18 @@
           "name": "LNV_CANVAS_BLEND_PLUS",
           "header": "lunivect/render2d.h",
           "value": "LNV_CANVAS_BLEND_ADD",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_MAX_WARP_POINTS",
+          "header": "lunivect/render2d.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_CANVAS_WARP_HIDE_BACK",
+          "header": "lunivect/render2d.h",
+          "value": "0x1u",
           "stability": "stable"
         },
         {
@@ -20160,6 +20201,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_mirror_view_set_source",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_set_safe_insets",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);",
@@ -21054,6 +21101,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_register_widget_mirror_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_mirror_view(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_panel",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_panel(LnvUi *ui);",
@@ -21166,6 +21219,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_tilt_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_toast",
@@ -24906,6 +24965,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_TILT_VIEW",
+          "header": "lunivect/ui_widgets.h",
+          "value": "55u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_MIRROR_VIEW",
+          "header": "lunivect/ui_widgets.h",
+          "value": "56u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -26169,6 +26240,30 @@
           "name": "LNV_PROP_STICKY_OFFSET",
           "header": "lunivect/ui_widgets.h",
           "value": "221u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ROTATE_X",
+          "header": "lunivect/ui_widgets.h",
+          "value": "222u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ROTATE_Y",
+          "header": "lunivect/ui_widgets.h",
+          "value": "223u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PERSPECTIVE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "224u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_POINTER_TILT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "225u",
           "stability": "stable"
         },
         {

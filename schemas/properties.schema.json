@@ -139,11 +139,15 @@
     "padding",
     "parts",
     "password",
+    "perspective",
     "placeholder",
     "placement",
     "playbackSpeed",
     "playing",
+    "pointerTilt",
     "readOnly",
+    "rotateX",
+    "rotateY",
     "rowGap",
     "rowHeight",
     "rows",
@@ -1477,9 +1481,9 @@
     },
     "hitTestVisible": {
       "id": 37,
-      "owner": "Node",
+      "owner": "MirrorView",
       "type": "Bool",
-      "default": true,
+      "default": false,
       "attached": false,
       "inherits": false,
       "bindable": true,
@@ -2215,6 +2219,22 @@
         "semantics"
       ]
     },
+    "perspective": {
+      "id": 224,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 800.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ],
+      "min": 0.0,
+      "max": 100000.0
+    },
     "placeholder": {
       "id": 59,
       "owner": "ComboBox",
@@ -2278,6 +2298,21 @@
         "render"
       ]
     },
+    "pointerTilt": {
+      "id": 225,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "min": 0.0,
+      "max": 60.0
+    },
     "readOnly": {
       "id": 60,
       "owner": "TextArea",
@@ -2287,6 +2322,34 @@
       "inherits": false,
       "bindable": true,
       "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "rotateX": {
+      "id": 222,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "rotateY": {
+      "id": 223,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
       "affects": [
         "render",
         "semantics"

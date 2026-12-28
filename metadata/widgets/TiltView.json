@@ -1,0 +1,17 @@
+{
+  "name": "TiltView",
+  "since": "0.6",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "A card in perspective: its first child is the front and its second one the back.",
+  "base": "Control",
+  "content": "multiple",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "rotateX", "type": "Float", "default": 0.0, "affects": ["render", "semantics"], "bindable": true, "animatable": true, "doc": "Degrees about the horizontal line through the middle; > 0 moves the upper edge away. Experimental." },
+    { "name": "rotateY", "type": "Float", "default": 0.0, "affects": ["render", "semantics"], "bindable": true, "animatable": true, "doc": "Degrees about the vertical line through the middle; > 0 moves the right edge away. From 90 to 270 the back is seen. Experimental." },
+    { "name": "perspective", "type": "Float", "default": 800.0, "min": 0.0, "max": 100000.0, "affects": ["render", "semantics"], "bindable": true, "doc": "How far in front of the card the eye is, in DIP: less is more dramatic, 0 is without perspective. Experimental." },
+    { "name": "pointerTilt", "type": "Float", "default": 0.0, "min": 0.0, "max": 60.0, "affects": ["render"], "bindable": true, "doc": "How many degrees the card leans at most towards the mouse or pen over it; not for touch, and not when there is to be less motion. Experimental." }
+  ],
+  "events": []
+}

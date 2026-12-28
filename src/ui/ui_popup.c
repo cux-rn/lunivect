@@ -160,7 +160,7 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         } else if (pe->center_in_viewport) {
             anchor_r = lnv_rect(min_x, min_y, c.max_width, c.max_height);
         } else if (pe->anchor.id != 0u && lnv_ui_get_node_(ui, pe->anchor) != NULL) {
-            anchor_r = lnv_node_window_bounds(ui, pe->anchor);
+            anchor_r = lnv_uiev_seen_box_(ui, lnv_ui_get_node_(ui, pe->anchor), lnv_node_window_bounds(ui, pe->anchor));
             if (pe->viewport == LNV_VIEWPORT_MAIN) anchor_r.y += ui->ime_pan_y;
         } else {
             anchor_r = lnv_rect(min_x, min_y, c.max_width, c.max_height);

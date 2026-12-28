@@ -518,6 +518,20 @@
       ]
     },
     {
+      "name": "MirrorView",
+      "id": 56,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Shows another control once more, as it looks now: a reflection or a thumbnail.",
+      "properties": [
+        "hitTestVisible",
+        "fit"
+      ],
+      "events": []
+    },
+    {
       "name": "Panel",
       "id": 12,
       "base": "Control",
@@ -903,6 +917,22 @@
         "onChange",
         "onSubmit"
       ]
+    },
+    {
+      "name": "TiltView",
+      "id": 55,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "A card in perspective: its first child is the front and its second one the back.",
+      "properties": [
+        "rotateX",
+        "rotateY",
+        "perspective",
+        "pointerTilt"
+      ],
+      "events": []
     },
     {
       "name": "Toast",

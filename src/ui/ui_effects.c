@@ -395,6 +395,7 @@ static void lnv_uifx_subtree_box_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
     float w = n->layout.bounds.w, h = n->layout.bounds.h, grow = 0.0f;
     LnvValue v;
     LnvRect area;
+    LnvMat3 project;
     LnvNode ch;
     uint32_t i;
 
@@ -432,6 +433,16 @@ static void lnv_uifx_subtree_box_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     hooks = cls != NULL ? cls->hooks : NULL;
     if (hooks != NULL && (hooks->clips_children || (hooks->child_area != NULL && hooks->child_area(ui, n, &area)))) return;
+    if (cls != NULL && cls->project != NULL && cls->project->matrix(ui, n, &project)) {
+        if (!lnv_uifx_children_box_(ui, n, &area)) return;
+        for (i = 0u; i < 4u; ++i) {
+            const float x = area.x + ((i & 1u) != 0u ? area.w : 0.0f), y = area.y + ((i & 2u) != 0u ? area.h : 0.0f);
+            const float away = fmaxf(project.m[2] * x + project.m[5] * y + project.m[8], 0.01f);
+            const float px = (project.m[0] * x + project.m[3] * y + project.m[6]) / away, py = (project.m[1] * x + project.m[4] * y + project.m[7]) / away;
+            lnv_uifx_box_add_(box, xf, px, py, px, py);
+        }
+        return;
+    }
     for (ch = n->first_child; ch.id != 0u;) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
@@ -444,6 +455,27 @@ static void lnv_uifx_subtree_box_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
             lnv_uifx_subtree_box_(ui, cn, &to_parent, false, box);
         }
     }
+}
+
+bool lnv_uifx_children_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out)
+{
+    LnvUiFxBox_ box = {0.0f, 0.0f, -1.0f, -1.0f};
+    LnvNode ch;
+    for (ch = n->first_child; ch.id != 0u;) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        LnvMat3 xf;
+        if (cn == NULL) break;
+        ch = cn->next_sibling;
+        if (!cn->layout.has_arranged || cn->layout_cache.visibility != 0u ||
+            (cn->flags & (LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) {
+            continue;
+        }
+        (void)lnv_uidraw_node_xform_(ui, cn, &xf);
+        lnv_uifx_subtree_box_(ui, cn, &xf, false, &box);
+    }
+    *out = lnv_rect(box.x0 - LNV_UIFX_OVERDRAW, box.y0 - LNV_UIFX_OVERDRAW, box.x1 - box.x0 + 2.0f * LNV_UIFX_OVERDRAW,
+                    box.y1 - box.y0 + 2.0f * LNV_UIFX_OVERDRAW);
+    return box.x1 > box.x0 && box.y1 > box.y0;
 }
 
 bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity)

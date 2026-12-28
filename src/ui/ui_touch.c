@@ -212,7 +212,7 @@ static void lnv_uitouch_look_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt,
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
     LnvUiTouchPart_ part;
-    LnvVec2 at;
+    LnvVec2 at, inner;
     LnvRect area;
     bool in_box, more = false;
     int64_t z = 0;
@@ -242,6 +242,7 @@ static void lnv_uitouch_look_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt,
         !(at.x >= area.x && at.y >= area.y && at.x < area.x + area.w && at.y < area.y + area.h)) {
         return;
     }
+    if (!lnv_uiev_to_children_(ui, n, cls, at, &inner)) return;
     ch = n->first_child;
     for (;;) {
         const LnvUiNode_ *cn = (n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) != 0u
@@ -250,7 +251,7 @@ static void lnv_uitouch_look_(LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt,
         if (cn == NULL) break;
         more = true;
         ch = cn->next_sibling;
-        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) lnv_uitouch_look_(ui, cn, at, aim);
+        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) lnv_uitouch_look_(ui, cn, inner, aim);
     }
 }
 

@@ -1083,8 +1083,8 @@ typedef struct LnvEventDesc {
 /* The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
  * written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
  * and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
- * built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ParticleView, ScrollArea, ScrollView, Slider,
- * TabView, TableView, Text and TreeView.
+ * built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, MirrorView, ParticleView, ScrollArea,
+ * ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView.
  * Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
  * one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
  * even that way: put one inside of the widget. */
@@ -2966,6 +2966,21 @@ LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node)
  * @stability experimental
  */
 LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);
+
+/* ==== MirrorView (T6-FX-04b, RFC-0053 §4) ===================================================== */
+
+/**
+ * What `node`, a `MirrorView`, shows: `source` with everything in it, as it looks at the moment, drawn once more in every frame. Without
+ * a size of its own the view gets that of the source. The `transform` of the source does not count, what is in it does. Nothing is
+ * shown while the source is not visible, is in another window or has never been laid out, and after it has been destroyed. A MirrorView
+ * that is in its own source is left out of the picture.
+ * @param source {0}: nothing.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; both nodes stay with the UI.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);
 
 /* ==== Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3) ======================= */
 

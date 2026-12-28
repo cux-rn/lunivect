@@ -194,9 +194,72 @@ bool lnv_uiev_inv_transform_pt_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pa
     }
 }
 
+bool lnv_uiev_to_children_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, LnvVec2 local, LnvVec2 *out)
+{
+    LnvMat3 h;
+    double a, b, c, d, r, s, det, x, y;
+    *out = local;
+    if (cls == NULL || cls->project == NULL || !cls->project->matrix(ui, n, &h)) return true;
+    a = (double)h.m[0] - (double)local.x * h.m[2];
+    b = (double)h.m[3] - (double)local.x * h.m[5];
+    c = (double)h.m[1] - (double)local.y * h.m[2];
+    d = (double)h.m[4] - (double)local.y * h.m[5];
+    r = (double)local.x * h.m[8] - h.m[6];
+    s = (double)local.y * h.m[8] - h.m[7];
+    det = a * d - b * c;
+    if (!(fabs(det) > 1e-6)) return false;   /* seen from the side */
+    x = (d * r - b * s) / det;
+    y = (a * s - c * r) / det;
+    if (!(h.m[2] * x + h.m[5] * y + h.m[8] > 0.0)) return false;   /* beyond the horizon */
+    *out = lnv_vec2((float)x, (float)y);
+    return true;
+}
+
+LnvRect lnv_uiev_seen_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect r)
+{
+    const LnvRect at = lnv_node_window_bounds(ui, n->self_handle);
+    LnvVec2 p[4];
+    bool moved = false;
+    uint32_t i, guard = 0u;
+    float x1, y1;
+    for (i = 0u; i < 4u; ++i) p[i] = lnv_vec2(r.x - at.x + ((i & 1u) != 0u ? r.w : 0.0f), r.y - at.y + ((i & 2u) != 0u ? r.h : 0.0f));
+    while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *pn = NULL;
+        LnvMat3 m;
+        LnvVec2 o;
+        if (lnv_uiev_node_has_transform_(ui, n, &m, &o)) {
+            o = lnv_vec2(o.x * n->layout.bounds.w, o.y * n->layout.bounds.h);
+            for (i = 0u; i < 4u; ++i) p[i] = lnv_vec2_add(lnv_mat3_transform_point(m, lnv_vec2_sub(p[i], o)), o);
+            moved = true;
+        }
+        for (i = 0u; i < 4u; ++i) p[i] = lnv_vec2(p[i].x + n->layout.bounds.x, p[i].y + n->layout.bounds.y);
+        if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u && n->parent.id != 0u) pn = lnv_ui_get_node_(ui, n->parent);
+        if (pn != NULL) {
+            const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, pn->class_slot);
+            if (cls != NULL && cls->project != NULL && cls->project->matrix(ui, pn, &m)) {
+                for (i = 0u; i < 4u; ++i) {
+                    const float w = m.m[2] * p[i].x + m.m[5] * p[i].y + m.m[8];
+                    if (!(w > 0.01f)) return r;   /* some of it is behind the eye */
+                    p[i] = lnv_vec2((m.m[0] * p[i].x + m.m[3] * p[i].y + m.m[6]) / w, (m.m[1] * p[i].x + m.m[4] * p[i].y + m.m[7]) / w);
+                }
+                moved = true;
+            }
+        }
+        n = pn;
+    }
+    if (!moved) return r;
+    r.x = fminf(fminf(p[0].x, p[1].x), fminf(p[2].x, p[3].x));
+    r.y = fminf(fminf(p[0].y, p[1].y), fminf(p[2].y, p[3].y));
+    x1 = fmaxf(fmaxf(p[0].x, p[1].x), fmaxf(p[2].x, p[3].x));
+    y1 = fmaxf(fmaxf(p[0].y, p[1].y), fmaxf(p[2].y, p[3].y));
+    r.w = x1 - r.x;
+    r.h = y1 - r.y;
+    return r;
+}
+
 /* Map viewport DIP point into `node`'s local DIP coordinates (respecting ancestor bounds, transforms,
  * and root IME pan offset, KI-2140). */
-LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt)
+static LnvVec2 lnv_uiev_down_to_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt, bool panned)
 {
     const LnvUiNode_ *chain[LNV_UI_MAX_DEPTH + 2u];
     uint32_t len = 0u;
@@ -207,7 +270,7 @@ LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 v
         if ((cur->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
         cur = cur->parent.id != 0u ? lnv_ui_get_node_(ui, cur->parent) : NULL;
     }
-    if (len > 0u && chain[len - 1u]->self_handle.id == ui->root.id) {
+    if (panned && len > 0u && chain[len - 1u]->self_handle.id == ui->root.id) {
         pt.y -= ui->ime_pan_y;
     }
     while (len > 0u) {
@@ -218,8 +281,19 @@ LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 v
         } else {
             pt = lnv_vec2(pt.x - chain[len]->layout.bounds.x, pt.y - chain[len]->layout.bounds.y);
         }
+        if (len > 0u) (void)lnv_uiev_to_children_(ui, chain[len], lnv_uireg_class_by_slot_(ui, chain[len]->class_slot), pt, &pt);
     }
     return pt;
+}
+
+LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt)
+{
+    return lnv_uiev_down_to_(ui, node, vp_pt, true);
+}
+
+LnvVec2 lnv_uiev_window_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 pt)
+{
+    return lnv_uiev_down_to_(ui, node, pt, false);
 }
 
 static bool lnv_uiev_node_attached_to_root_(const LnvUi *ui, const LnvUiNode_ *n)
@@ -349,7 +423,7 @@ const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *paren
 static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, bool *on_bar)
 {
     LnvNode none = {0u};
-    LnvVec2 local_pt;
+    LnvVec2 local_pt, child_pt;
     LnvRect area = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
     bool in_box, own_bar;
     const LnvUiClassEntry_ *cls;
@@ -378,7 +452,8 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
     if (n->child_count > 0u &&
         (hooks == NULL || hooks->child_area == NULL || !hooks->child_area(ui, n, &area) ||
          (local_pt.x >= area.x && local_pt.y >= area.y && local_pt.x < area.x + area.w &&
-          local_pt.y < area.y + area.h))) {
+          local_pt.y < area.y + area.h)) &&
+        lnv_uiev_to_children_(ui, n, cls, local_pt, &child_pt)) {
         LnvNode ch;
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             /* Fast path (zero scratch, zero zIndex eval): reverse document order via prev_sibling! */
@@ -388,7 +463,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                 LnvNode hit;
                 if (cn == NULL) break;
                 if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
-                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt, on_bar);
+                    hit = lnv_uiev_hit_test_rec_(ui, cn, child_pt, on_bar);
                     if (hit.id != 0u) {
                         if (!own_bar || *on_bar) return hit;
                         break;
@@ -426,7 +501,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                     const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c_h);
                     LnvNode hit;
                     if (cn == NULL || (cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) continue;
-                    hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt, on_bar);
+                    hit = lnv_uiev_hit_test_rec_(ui, cn, child_pt, on_bar);
                     if (hit.id != 0u) {
                         if (own_bar && !*on_bar) break;
                         zvec->count = mark;
@@ -445,7 +520,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                     prev_z = cur_z;
                     prev_doc = cur_doc;
                     if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
-                        LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, local_pt, on_bar);
+                        LnvNode hit = lnv_uiev_hit_test_rec_(ui, cn, child_pt, on_bar);
                         if (hit.id != 0u) {
                             if (!own_bar || *on_bar) return hit;
                             break;
@@ -1165,11 +1240,14 @@ static bool lnv_uiev_focus_cand_less_(const LnvUiFocusCand_ *a, const LnvUiFocus
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport)
 {
     LnvNode none = {0u};
-    LnvNode root_h;
+    return ui != NULL ? lnv_uiev_first_focusable_in_(ui, lnv_ui_viewport_root_(ui, viewport)) : none;
+}
+
+LnvNode lnv_uiev_first_focusable_in_(LnvUi *ui, LnvNode root_h)
+{
+    LnvNode none = {0u};
     uint32_t doc_counter = 0u;
     size_t i, j, cnt;
-    if (ui == NULL) return none;
-    root_h = lnv_ui_viewport_root_(ui, viewport);
     if (root_h.id == 0u) return none;
     ui->ev_focus_scratch.count = 0u;
     lnv_uiev_collect_focusables_rec_(ui, root_h, false, &doc_counter);
@@ -3336,6 +3414,12 @@ void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
     }
 }
 
+static LnvRect lnv_uiev_seen_caret_(const LnvUi *ui, LnvNode node, LnvRect caret)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    return n != NULL ? lnv_uiev_seen_box_(ui, n, caret) : caret;
+}
+
 void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg)
 {
     LnvTextInputConfig fwd;
@@ -3405,6 +3489,7 @@ void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputC
         wb = lnv_node_window_bounds(self->ui, self->node);
         fwd.caret_dip.x += wb.x;
         fwd.caret_dip.y += wb.y;
+        fwd.caret_dip = lnv_uiev_seen_caret_(self->ui, self->node, fwd.caret_dip);
         if (vp == LNV_VIEWPORT_MAIN) {
             fwd.caret_dip.y += self->ui->ime_pan_y;
         }
@@ -3455,6 +3540,7 @@ void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect 
         wb = lnv_node_window_bounds(self->ui, self->node);
         vp_caret.x += wb.x;
         vp_caret.y += wb.y;
+        vp_caret = lnv_uiev_seen_caret_(self->ui, self->node, vp_caret);
         if (vp == LNV_VIEWPORT_MAIN) {
             vp_caret.y += self->ui->ime_pan_y;
         }
@@ -3473,7 +3559,9 @@ void lnv_uiev_resync_active_ime_rect_(LnvUi *ui)
             LnvRect wb = lnv_node_window_bounds(ui, ui->main_ime_node);
             LnvRect vp_caret = ui->main_ime_caret_local;
             vp_caret.x += wb.x;
-            vp_caret.y += wb.y + ui->ime_pan_y;
+            vp_caret.y += wb.y;
+            vp_caret = lnv_uiev_seen_caret_(ui, ui->main_ime_node, vp_caret);
+            vp_caret.y += ui->ime_pan_y;
             if (ui->has_main_ime_cfg && ui->host.set_text_input_ex != NULL) {
                 LnvTextInputConfig caret_cfg = ui->main_ime_cfg;
                 caret_cfg.caret_dip = vp_caret;
@@ -3500,6 +3588,7 @@ void lnv_uiev_resync_active_ime_rect_(LnvUi *ui)
                 LnvRect vp_caret = slot->ime_caret_local;
                 vp_caret.x += wb.x;
                 vp_caret.y += wb.y;
+                vp_caret = lnv_uiev_seen_caret_(ui, slot->ime_node, vp_caret);
                 lnv_ui_viewport_set_ime_state_(ui, slot->id, true, vp_caret);
             }
         }

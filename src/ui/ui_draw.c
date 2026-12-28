@@ -133,7 +133,7 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
 
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
-    uint32_t pushes = 0u;
+    uint32_t pushes = 0u, pushes_child = 0u;
     bool more, leaving;
     float opacity = 1.0f;
     LnvRect local_r;
@@ -286,6 +286,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     leaving = (n->layout.motion_flags & LNV_UI_MOT_HAS_EXITS) != 0u && ui->motion != NULL;
     if (n->child_count > 0u || more || leaving) {
         bool pushed_child_clip = lnv_uidraw_push_child_area_(ui, canvas, n, exit_stripped ? NULL : hooks, local_r);
+        if (cls != NULL && cls->project != NULL && !exit_stripped && cls->project->push(ui, canvas, n)) pushes_child++;
         if (more) hooks->draw_more(ui, n, canvas, local_r, false);
         if (leaving) ui->motion->hooks->draw_exiting_children(ui, canvas, n);
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
@@ -341,6 +342,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
             }
         }
         if (ui->motion != NULL && ui->motion->has_top_rows) ui->motion->hooks->draw_top_children(ui, canvas, n);
+        if (pushes_child != 0u) lnv_canvas_pop(canvas);
         if (pushed_child_clip) {
             lnv_canvas_pop(canvas);
         }

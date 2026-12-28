@@ -21,11 +21,11 @@
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (95 functions, 55 types)
+  - [Module render2d](#module-render2d) (99 functions, 56 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (373 functions, 178 types)
+  - [Module ui](#module-ui) (376 functions, 178 types)
 
 ## Error Codes
 
@@ -404,6 +404,13 @@ Source: `include/lunivect/core/base.h`
   - `onClick` (`LNV_UI_EVENT_CLICK`, routing=`bubble`): Raised when a non-submenu MenuItem is activated by pointer or keyboard.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `selected`, `checked`, `disabled`
 
+### MirrorView (`LNV_WIDGET_MIRROR_VIEW` = 56)
+- Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
+- Summary: Shows another control once more, as it looks now: a reflection or a thumbnail.
+- Own properties:
+  - `hitTestVisible` (`LNV_PROP_HIT_TEST_VISIBLE`): `Bool` default=`false` [flags=bindable] — Whether pointer hit testing considers this node (defaults to false for MirrorView).
+  - `fit` (`LNV_PROP_FIT`): `Enum` default=`"contain"` [values=contain/cover/fill/none/scaleDown; flags=bindable] — How the picture of the other control is scaled inside bounds.
+
 ### Panel (`LNV_WIDGET_PANEL` = 12)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `false` | Abstract: `false`
 - Summary: Styled single-child surface container with background, border, corner radius, and padding.
@@ -662,6 +669,15 @@ Source: `include/lunivect/core/base.h`
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when committed text changes.
   - `onSubmit` (`LNV_UI_EVENT_SUBMIT`, routing=`bubble`): Raised when the user presses Enter.
 - States: `hover`, `focused`, `focusVisible`, `disabled`, `invalid`
+
+### TiltView (`LNV_WIDGET_TILT_VIEW` = 55)
+- Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
+- Summary: A card in perspective: its first child is the front and its second one the back.
+- Own properties:
+  - `rotateX` (`LNV_PROP_ROTATE_X`): `Float` default=`0.0` [flags=bindable,animatable] — Degrees about the horizontal line through the middle; > 0 moves the upper edge away. Experimental.
+  - `rotateY` (`LNV_PROP_ROTATE_Y`): `Float` default=`0.0` [flags=bindable,animatable] — Degrees about the vertical line through the middle; > 0 moves the right edge away. From 90 to 270 the back is seen. Experimental.
+  - `perspective` (`LNV_PROP_PERSPECTIVE`): `Float` default=`800.0` [min=0.0; max=100000.0; flags=bindable] — How far in front of the card the eye is, in DIP: less is more dramatic, 0 is without perspective. Experimental.
+  - `pointerTilt` (`LNV_PROP_POINTER_TILT`): `Float` default=`0.0` [min=0.0; max=60.0; flags=bindable] — How many degrees the card leans at most towards the mouse or pen over it; not for touch, and not when there is to be less motion. Experimental.
 
 ### Toast (`LNV_WIDGET_TOAST` = 35)
 - Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
@@ -1968,7 +1984,7 @@ LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const vo
 
 Headers: `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h`
 
-Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterEffect`, `LnvFilterCustom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
+Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterEffect`, `LnvFilterCustom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasWarp`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
 
 ```c
 LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);;
@@ -1988,6 +2004,7 @@ LNV_API void lnv_canvas_push_blend(LnvCanvas *canvas, LnvCanvasBlend blend);;
 LNV_API void lnv_canvas_push_snapping(LnvCanvas *canvas, bool enabled);;
 LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);;
 LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);;
+LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);;
 LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);;
 LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);;
 LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);;
@@ -2022,6 +2039,9 @@ LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shap
 LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);;
 LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *border);;
 LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);;
+LNV_API void lnv_canvas_push_warp_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer, const LnvCanvasWarp *warp);;
+LNV_API LnvMat4 lnv_mat4_tilt(LnvVec2 center, float x, float y, float distance);;
+LNV_API bool lnv_mat4_from_corners(LnvRect rect, const LnvVec2 corners[4], LnvMat4 *out);;
 LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *curves, uint32_t count);;
 LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);;
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);;
@@ -2360,6 +2380,7 @@ LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const L
 LNV_API LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool take);;
 LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);;
+LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);;
 LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);;
 LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);;
 LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);;
@@ -2509,6 +2530,7 @@ LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_menu(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_mirror_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_panel(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui);;
@@ -2528,6 +2550,7 @@ LNV_API LnvResult lnv_ui_register_widget_table_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;

@@ -1038,6 +1038,7 @@ python tools/checks/check_repo.py
 | `Menu` | `LNV_WIDGET_MENU` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | yes | Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus. |
 | `MenuBar` | `LNV_WIDGET_MENU_BAR` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation. |
 | `MenuItem` | `LNV_WIDGET_MENU_ITEM` | `Control` | `LNV_WIDGETS_EXTENDED` | `basic` | `none` | yes | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
+| `MirrorView` | `LNV_WIDGET_MIRROR_VIEW` | `Control` | `lnv_ui_register_widget_mirror_view` | `display` | `none` | no | Shows another control once more, as it looks now: a reflection or a thumbnail. |
 | `Panel` | `LNV_WIDGET_PANEL` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Styled single-child surface container with background, border, corner radius, and padding. |
 | `ProgressBar` | `LNV_WIDGET_PROGRESS_BAR` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Determinate or indeterminate linear progress indicator. |
 | `PropertyGrid` | `LNV_WIDGET_PROPERTY_GRID` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing. |
@@ -1058,6 +1059,7 @@ python tools/checks/check_repo.py
 | `Text` | `LNV_WIDGET_TEXT` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
 | `TextArea` | `LNV_WIDGET_TEXT_AREA` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
 | `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
+| `TiltView` | `LNV_WIDGET_TILT_VIEW` | `Control` | `lnv_ui_register_widget_tilt_view` | `layout` | `multiple` | no | A card in perspective: its first child is the front and its second one the back. |
 | `Toast` | `LNV_WIDGET_TOAST` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | no | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
 | `ToolBar` | `LNV_WIDGET_TOOL_BAR` | `Control` | `LNV_WIDGETS_PRO` | `container` | `multiple` | yes | Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu. |
 | `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
@@ -1144,8 +1146,8 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `layout` | `lunivect/layout.h` | 20 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 124 | 65 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 95 | 55 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 99 | 56 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 373 | 178 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 376 | 178 |

@@ -1416,7 +1416,7 @@ LNV_UI_NOINLINE_ float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNod
     return child_baseline;
 }
 
-static LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
@@ -1448,7 +1448,7 @@ static LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstra
     return out;
 }
 
-static void lnv_stack_arrange_(const LnvWidgetSelf *self, LnvRect r)
+void lnv_stack_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);

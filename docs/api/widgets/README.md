@@ -39,6 +39,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Menu](Menu.md) | `28` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus. |
 | [MenuBar](MenuBar.md) | `45` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation. |
 | [MenuItem](MenuItem.md) | `29` | `Control` | `LNV_WIDGETS_EXTENDED` | `basic` | `none` | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
+| [MirrorView](MirrorView.md) | `56` | `Control` | `lnv_ui_register_widget_mirror_view` | `display` | `none` | Shows another control once more, as it looks now: a reflection or a thumbnail. |
 | [Panel](Panel.md) | `12` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | Styled single-child surface container with background, border, corner radius, and padding. |
 | [ProgressBar](ProgressBar.md) | `13` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Determinate or indeterminate linear progress indicator. |
 | [PropertyGrid](PropertyGrid.md) | `40` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing. |
@@ -59,6 +60,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Text](Text.md) | `21` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
 | [TextArea](TextArea.md) | `33` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
 | [TextField](TextField.md) | `22` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
+| [TiltView](TiltView.md) | `55` | `Control` | `lnv_ui_register_widget_tilt_view` | `layout` | `multiple` | A card in perspective: its first child is the front and its second one the back. |
 | [Toast](Toast.md) | `35` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
 | [ToolBar](ToolBar.md) | `43` | `Control` | `LNV_WIDGETS_PRO` | `container` | `multiple` | Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu. |
 | [Tooltip](Tooltip.md) | `23` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | Transient non-focusable overlay label displaying explanatory text near a hovered target. |

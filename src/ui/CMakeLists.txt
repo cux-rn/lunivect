@@ -65,6 +65,8 @@ set(LNV_UI_SOURCES
     widgets/widget_effect_text.c
     widgets/widget_animated_image.c
     widgets/widget_particle_view.c
+    widgets/widget_tilt_view.c
+    widgets/widget_mirror_view.c
     widgets/widget_tree_view.c
     widgets/widget_table_view.c
     widgets/widget_property_grid.c
