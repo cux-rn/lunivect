@@ -147,6 +147,9 @@ typedef struct LnvUiHostServices {
     /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
      * @stability experimental */
     LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
+    /* Optional floating-window title update callback (RFC-0028 §8.5; checked via LNV_DESC_HAS).
+     * @stability experimental */
+    void (*set_floating_window_title)(void *user, uint64_t host_win_id, const char *title_utf8);
 } LnvUiHostServices;
 
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */

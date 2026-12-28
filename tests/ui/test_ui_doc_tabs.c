@@ -6,12 +6,17 @@
  */
 #include "ui_drag_internal.h"
 #include "ui_derived.h"
+#include "../unit/test_synth_font.h"
 #include "lunivect/ui_pro.h"
+#include "lunivect/ui_workbench.h"
+#include "lunivect/gpu.h"
+#include "lunivect/render2d.h"
 #include "lnv_test.h"
 
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ==== Shared Test Fixture & Helpers ========================================================== */
@@ -24,6 +29,8 @@ typedef struct DtFx_ {
     int64_t now_ns;
     char last_announce[512];
     uint32_t announce_count;
+    uint32_t name_changed_count;
+    LnvSemanticId last_name_changed_id;
 } DtFx_;
 
 static void dt_sem_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
@@ -35,6 +42,9 @@ static void dt_sem_obs_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t coun
         if (events[i].kind == LNV_SEM_EVENT_LIVE_REGION && events[i].announcement != NULL) {
             snprintf(f->last_announce, sizeof(f->last_announce), "%s", events[i].announcement);
             f->announce_count++;
+        } else if (events[i].kind == LNV_SEM_EVENT_NAME_CHANGED) {
+            f->name_changed_count++;
+            f->last_name_changed_id = events[i].id;
         }
     }
 }
@@ -1839,6 +1849,515 @@ static void test_doc_tabs_oom_sweep(void)
     LNV_CHECK(ok_runs >= 1u);
 }
 
+/* ==== 12. Workbench API Additions (RFC-0028 §8.5) ============================================ */
+
+typedef struct DtTitleFloatHost_ {
+    uint64_t next_id;
+    uint32_t live;
+    uint32_t title_calls;
+    uint64_t last_title_win_id;
+    char last_title[300];
+    LnvUi *destroy_ui;
+    LnvNode destroy_node;
+} DtTitleFloatHost_;
+
+static LnvResult dt_tfh_create_(void *user, const char *title, LnvRect bounds,
+                                LnvViewportId vp, uint64_t *out_id)
+{
+    DtTitleFloatHost_ *h = (DtTitleFloatHost_ *)user;
+    LNV_UNUSED(bounds);
+    LNV_UNUSED(vp);
+    h->next_id++;
+    h->live++;
+    snprintf(h->last_title, sizeof(h->last_title), "%s", title != NULL ? title : "");
+    *out_id = h->next_id;
+    return LNV_OK;
+}
+
+static void dt_tfh_destroy_(void *user, uint64_t id)
+{
+    DtTitleFloatHost_ *h = (DtTitleFloatHost_ *)user;
+    LNV_UNUSED(id);
+    if (h->live > 0u) h->live--;
+}
+
+static void dt_tfh_set_title_(void *user, uint64_t id, const char *title)
+{
+    DtTitleFloatHost_ *h = (DtTitleFloatHost_ *)user;
+    h->title_calls++;
+    h->last_title_win_id = id;
+    snprintf(h->last_title, sizeof(h->last_title), "%s", title != NULL ? title : "");
+    if (h->destroy_ui != NULL && h->destroy_node.id != 0u) {
+        LnvNode target = h->destroy_node;
+        h->destroy_node.id = 0u;
+        (void)lnv_node_destroy(h->destroy_ui, target);
+    }
+}
+
+static const char *dt_find_tab_sem_name_(const LnvUi *ui, LnvNode dock, LnvNode content)
+{
+    LnvSemanticId kids[32];
+    uint32_t kcnt = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(dock), kids, 32u);
+    uint32_t i;
+    for (i = 0u; i < kcnt; ++i) {
+        LnvSemanticInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = (uint32_t)sizeof(info);
+        if (lnv_ui_semantic_info(ui, kids[i], &info) == LNV_OK &&
+            info.base.role == LNV_ROLE_TAB && info.controls.node.id == content.id) {
+            return info.base.name;
+        }
+    }
+    return NULL;
+}
+
+static void test_doc_tabs_dock_space_title_and_floating_sync(void)
+{
+    DtFx_ f;
+    DtTitleFloatHost_ fh;
+    LnvUiHostServices hs;
+    LnvNode dock = {0u}, p1 = {0u}, p2 = {0u};
+    LnvDockPanelDesc pd;
+    char buf[300];
+    size_t out_len = 99u;
+    LnvStrBuf js;
+    const char *sname;
+
+    memset(&fh, 0, sizeof(fh));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &fh;
+    hs.create_floating_window = dt_tfh_create_;
+    hs.destroy_floating_window = dt_tfh_destroy_;
+    hs.set_floating_window_title = dt_tfh_set_title_;
+    LNV_REQUIRE(dt_fx_init_host_(&f, LNV_BUILTIN_THEME_LIGHT, false, &hs));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(480.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(260.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "doc_a";
+    pd.title_utf8 = "Alpha.c";
+    pd.content = p1;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "doc_b";
+    pd.title_utf8 = NULL;
+    pd.content = p2;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &pd, "doc_a", LNV_DOCK_DROP_CENTER, 0.5f));
+    dt_step_(&f, 520.0f, 300.0f, 16);
+
+    /* Query explicit title vs unset (NULL -> "" len 0, semantics shows panel_id). */
+    LNV_CHECK_OK(lnv_dock_space_panel_title(f.ui, dock, "doc_a", buf, sizeof(buf), &out_len));
+    LNV_CHECK(strcmp(buf, "Alpha.c") == 0 && out_len == 7u);
+    LNV_CHECK_OK(lnv_dock_space_panel_title(f.ui, dock, "doc_b", buf, sizeof(buf), &out_len));
+    LNV_CHECK(strcmp(buf, "") == 0 && out_len == 0u);
+    sname = dt_find_tab_sem_name_(f.ui, dock, p2);
+    LNV_REQUIRE(sname != NULL);
+    LNV_CHECK(strcmp(sname, "doc_b") == 0);
+
+    /* Change title -> updates query, semantics name, NAME_CHANGED event, MRU switcher, NOT layout JSON. */
+    f.name_changed_count = 0u;
+    LNV_CHECK_OK(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "\xE6\x96\x87\xE6\xA1\xA3" "A")); /* "文档A" (7 bytes) */
+    dt_step_(&f, 520.0f, 300.0f, 16);
+    LNV_CHECK(f.name_changed_count >= 1u);
+    sname = dt_find_tab_sem_name_(f.ui, dock, p1);
+    LNV_REQUIRE(sname != NULL);
+    LNV_CHECK(strcmp(sname, "\xE6\x96\x87\xE6\xA1\xA3" "A") == 0);
+
+    /* UTF-8 boundary truncation + buf_cap == 0 contract matching lnv_dock_space_active_panel. */
+    out_len = 99u;
+    LNV_CHECK_EQ_INT(lnv_dock_space_panel_title(f.ui, dock, "doc_a", buf, 5u, &out_len), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(out_len, 3u); /* backed up cleanly to first 3-byte codepoint */
+    LNV_CHECK(strcmp(buf, "\xE6\x96\x87") == 0);
+    out_len = 99u;
+    LNV_CHECK_EQ_INT(lnv_dock_space_panel_title(f.ui, dock, "doc_a", NULL, 0u, &out_len), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(out_len, 0u);
+    LNV_CHECK_EQ_INT(lnv_dock_space_panel_title(f.ui, dock, "missing", buf, sizeof(buf), &out_len), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_dock_space_panel_title(f.ui, dock, NULL, buf, sizeof(buf), &out_len), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Validation errors preserve existing title. */
+    {
+        char too_long[LNV_DOCK_MAX_TITLE_BYTES + 2u];
+        memset(too_long, 'x', sizeof(too_long) - 1u);
+        too_long[sizeof(too_long) - 1u] = '\0';
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", too_long), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "\xFF\xFE"), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_title(f.ui, dock, "missing", "ok"), LNV_ERR_NOT_FOUND);
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_title(f.ui, dock, NULL, "ok"), LNV_ERR_INVALID_ARGUMENT);
+    }
+    LNV_CHECK_OK(lnv_dock_space_panel_title(f.ui, dock, "doc_a", buf, sizeof(buf), &out_len));
+    LNV_CHECK(strcmp(buf, "\xE6\x96\x87\xE6\xA1\xA3" "A") == 0);
+
+    /* Title is NOT serialized in layout JSON. */
+    LNV_CHECK_OK(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "SavedAsUniqueTitle.c"));
+    lnv_strbuf_init(&js, lnv_default_allocator());
+    LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "SavedAsUniqueTitle.c") == NULL);
+    lnv_strbuf_destroy(&js);
+
+    /* MRU switcher reflects updated title. */
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "doc_a"));
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "doc_b"));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, dock, LNV_FOCUS_PROGRAM));
+    dt_step_(&f, 520.0f, 300.0f, 16);
+    f.last_announce[0] = '\0';
+    dt_key_down_(&f, LNV_KEY_TAB, LNV_MOD_CTRL);
+    dt_step_(&f, 520.0f, 300.0f, 160);
+    LNV_CHECK(strstr(f.last_announce, "SavedAsUniqueTitle.c") != NULL);
+    dt_key_down_(&f, LNV_KEY_ESCAPE, 0u);
+    dt_step_(&f, 520.0f, 300.0f, 16);
+
+    /* Floating window title sync + clear-to-panel_id + no-op on same value. */
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "doc_a", lnv_rect(30, 30, 260, 180)));
+    LNV_CHECK(strcmp(fh.last_title, "SavedAsUniqueTitle.c") == 0);
+    fh.title_calls = 0u;
+    LNV_CHECK_OK(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "SavedAsUniqueTitle.c"));
+    LNV_CHECK_EQ_INT((int)fh.title_calls, 0);
+    LNV_CHECK_OK(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "RenamedFloat.c"));
+    LNV_CHECK_EQ_INT((int)fh.title_calls, 1);
+    LNV_CHECK(strcmp(fh.last_title, "RenamedFloat.c") == 0);
+    LNV_CHECK_OK(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", NULL));
+    LNV_CHECK_EQ_INT((int)fh.title_calls, 2);
+    LNV_CHECK(strcmp(fh.last_title, "doc_a") == 0);
+    LNV_CHECK_OK(lnv_dock_space_panel_title(f.ui, dock, "doc_a", buf, sizeof(buf), &out_len));
+    LNV_CHECK(strcmp(buf, "") == 0 && out_len == 0u);
+
+    /* OOM atomic rollback keeps existing title intact. */
+    LNV_CHECK_OK(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "BeforeOom.c"));
+    lnv_tracking_allocator_fail_after(&f.tracker, 0u);
+    LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "AfterOom.c"), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&f.tracker, SIZE_MAX);
+    LNV_CHECK_OK(lnv_dock_space_panel_title(f.ui, dock, "doc_a", buf, sizeof(buf), &out_len));
+    LNV_CHECK(strcmp(buf, "BeforeOom.c") == 0);
+
+    /* Re-entrant host callback destroying dock during set_floating_window_title must not crash or leak. */
+    fh.destroy_ui = f.ui;
+    fh.destroy_node = dock;
+    LNV_CHECK_OK(lnv_dock_space_set_panel_title(f.ui, dock, "doc_a", "Boom.c"));
+    LNV_CHECK_EQ_INT((int)fh.live, 0);
+
+    dt_fx_fini_(&f);
+}
+
+static uint32_t dt_count_diff_px_(const uint8_t *rgba, uint32_t pitch, uint32_t W, uint32_t H,
+                                  uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, const uint8_t bg[3])
+{
+    uint32_t x, y, cnt = 0u;
+    if (x1 > W) x1 = W;
+    if (y1 > H) y1 = H;
+    for (y = y0; y < y1; ++y) {
+        const uint8_t *row = rgba + (size_t)y * pitch;
+        for (x = x0; x < x1; ++x) {
+            int dr = (int)row[x * 4u + 0u] - (int)bg[0];
+            int dg = (int)row[x * 4u + 1u] - (int)bg[1];
+            int db = (int)row[x * 4u + 2u] - (int)bg[2];
+            if (dr < 0) dr = -dr;
+            if (dg < 0) dg = -dg;
+            if (db < 0) db = -db;
+            if (dr + dg + db > 30) cnt++;
+        }
+    }
+    return cnt;
+}
+
+static void dt_render_readback_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui,
+                                LnvGpuTexture rt, LnvGpuBuffer rb, uint32_t W, uint32_t H,
+                                uint32_t pitch, int64_t time_ns, uint8_t *out_buf)
+{
+    LnvRender2DTarget rtt;
+    LnvCanvas *cv = NULL;
+    LnvGpuCommandBuffer *cb = NULL;
+    LnvGpuTextureRegion reg;
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    memset(&rtt, 0, sizeof(rtt));
+    rtt.size = (uint32_t)sizeof(rtt);
+    rtt.texture = rt;
+    rtt.load = LNV_GPU_LOAD_CLEAR;
+    rtt.clear_color = lnv_color8(255u, 255u, 255u, 255u);
+    rtt.content_scale = 1.0f;
+    rtt.time_ns = time_ns;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &rtt, &cv) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(ui, cv));
+    LNV_CHECK_OK(lnv_render2d_end(r2d, cv, NULL));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cb) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = W;
+    reg.height = H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cb, rt, &reg, rb, 0u, pitch);
+    LNV_REQUIRE(lnv_gpu_submit(dev, cb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, out_buf, (uint64_t)pitch * H) == LNV_OK);
+}
+
+static void test_doc_tabs_dock_space_panel_icon_and_narrow_hide(void)
+{
+    /* 1. Old LnvDockPanelDesc size compat, validation, OOM rollback, and Ctrl+Tab switcher icon. */
+    {
+        DtFx_ f;
+        LnvNode dock = {0u}, p1 = {0u}, p2 = {0u};
+        LnvDockPanelDesc pd;
+        char long_icon[LNV_UI_MAX_ICON_NAME_BYTES + 2u];
+        LNV_REQUIRE(dt_fx_init_ex_(&f, LNV_BUILTIN_THEME_LIGHT, false));
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(480.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(240.0f)));
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock));
+
+        /* Old desc size without icon_name succeeds cleanly. */
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+        pd = lnv_dock_panel_desc_default();
+        pd.size = (uint32_t)offsetof(LnvDockPanelDesc, icon_name);
+        pd.panel_id = "old_sz";
+        pd.title_utf8 = "Old";
+        pd.content = p1;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+        /* Full desc with icon_name + invalid icon_name rejects without taking content ownership. */
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+        memset(long_icon, 'a', sizeof(long_icon) - 1u);
+        long_icon[sizeof(long_icon) - 1u] = '\0';
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "ic_p";
+        pd.title_utf8 = "Iconic";
+        pd.content = p2;
+        pd.icon_name = long_icon;
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &pd, "old_sz", LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        pd.icon_name = "bad\x07icon";
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &pd, "old_sz", LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_INVALID_DATA);
+        pd.icon_name = "code";
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &pd, "old_sz", LNV_DOCK_DROP_CENTER, 0.5f));
+
+        /* set_panel_icon validation, unregistered acceptance, OOM rollback, and clear. */
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_icon(f.ui, dock, "ic_p", long_icon), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_icon(f.ui, dock, "ic_p", "\xFF"), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_icon(f.ui, dock, "missing", "code"), LNV_ERR_NOT_FOUND);
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_icon(f.ui, dock, NULL, "code"), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_dock_space_set_panel_icon(f.ui, dock, "ic_p", "unregistered.icon"));
+
+        lnv_tracking_allocator_fail_after(&f.tracker, 0u);
+        LNV_CHECK_EQ_INT(lnv_dock_space_set_panel_icon(f.ui, dock, "ic_p", "info"), LNV_ERR_OUT_OF_MEMORY);
+        lnv_tracking_allocator_fail_after(&f.tracker, SIZE_MAX);
+
+        LNV_CHECK_OK(lnv_dock_space_set_panel_icon(f.ui, dock, "ic_p", ""));
+        LNV_CHECK_OK(lnv_dock_space_set_panel_icon(f.ui, dock, "ic_p", NULL));
+        LNV_CHECK_OK(lnv_dock_space_set_panel_icon(f.ui, dock, "ic_p", "code"));
+
+        dt_fx_fini_(&f);
+    }
+
+    /* 2. D3D11 software render pixel verification: LTR icon, unregistered blank+reserved, narrow hide, RTL icon. */
+    {
+        LnvContext *ctx = NULL;
+        LnvTextEngine *te = NULL;
+        LnvFontCollection *fc = NULL;
+        uint8_t *ttf = NULL;
+        size_t ttf_sz = 0u;
+        LnvFontSource fsrc;
+        LnvFontCollectionDesc fcd;
+        LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+        LnvGpuDevice *dev = NULL;
+        LnvRender2D *r2d = NULL;
+        LnvTheme *th = NULL;
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        const uint32_t W = 480u, H = 64u;
+        const uint32_t PITCH = (W * 4u + 255u) & ~255u;
+        LnvGpuTextureDesc td;
+        LnvGpuTexture rt = {0u};
+        LnvGpuBufferDesc bd;
+        LnvGpuBuffer rb = {0u};
+        uint8_t *pixels = NULL;
+        uint8_t bg[3];
+        LnvNode dock = {0u}, p_reg = {0u}, p_unk = {0u}, p_none = {0u};
+        LnvDockPanelDesc pd;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        gdd.backend = LNV_GPU_BACKEND_D3D11;
+        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+        LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+        ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_sz);
+        LNV_REQUIRE(ttf != NULL);
+        memset(&fsrc, 0, sizeof(fsrc));
+        fsrc.data = ttf;
+        fsrc.data_size = ttf_sz;
+        fcd = lnv_font_collection_desc_default();
+        fcd.sources = &fsrc;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+        LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &th) == LNV_OK);
+        ud.render2d = r2d;
+        ud.text = te;
+        ud.fonts = fc;
+        ud.theme = th;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+            ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = W; td.height = H;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = (uint64_t)PITCH * H;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+        pixels = (uint8_t *)malloc((size_t)PITCH * H);
+        LNV_REQUIRE(pixels != NULL);
+
+        /* Three 160-DIP tabs side by side in a 480-DIP DockSpace: [0..160]=registered "code",
+         * [160..320]=unregistered "ghost.icon", [320..480]=no icon. */
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, dock, LNV_PROP_WIDTH, lnv_length_dp(480.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(64.0f)));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, dock, LNV_PROP_ALLOW_CLOSE, false));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), dock));
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p_reg) == LNV_OK);
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "t0"; pd.title_utf8 = "MMMM"; pd.content = p_reg; pd.icon_name = "code";
+        LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p_unk) == LNV_OK);
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "t1"; pd.title_utf8 = "MMMM"; pd.content = p_unk; pd.icon_name = "ghost.icon";
+        LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, "t0", LNV_DOCK_DROP_CENTER, 0.5f));
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p_none) == LNV_OK);
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "t2"; pd.title_utf8 = "MMMM"; pd.content = p_none; pd.icon_name = NULL;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, "t0", LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(ui, dock, "t0"));
+
+        /* Render LTR wide tabs (each 160 DIP). */
+        fi.width = (float)W; fi.height = (float)H; fi.content_scale = 1.0f; fi.time_ns = 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        dt_render_readback_(dev, r2d, ui, rt, rb, W, H, PITCH, fi.time_ns, pixels);
+        /* Tab 0 (active, [0..160]): background at (150, 14); registered icon at [10..24] has ink. */
+        bg[0] = pixels[14u * PITCH + 150u * 4u + 0u];
+        bg[1] = pixels[14u * PITCH + 150u * 4u + 1u];
+        bg[2] = pixels[14u * PITCH + 150u * 4u + 2u];
+        LNV_CHECK(dt_count_diff_px_(pixels, PITCH, W, H, 10u, 7u, 24u, 21u, bg) >= 10u);
+        /* Tab 1 (inactive, [160..320]): unregistered icon draws NOTHING in [170..185], reserves space so text starts >= 190. */
+        bg[0] = pixels[14u * PITCH + 310u * 4u + 0u];
+        bg[1] = pixels[14u * PITCH + 310u * 4u + 1u];
+        bg[2] = pixels[14u * PITCH + 310u * 4u + 2u];
+        LNV_CHECK_EQ_INT((int)dt_count_diff_px_(pixels, PITCH, W, H, 170u, 7u, 185u, 21u, bg), 0);
+        LNV_CHECK(dt_count_diff_px_(pixels, PITCH, W, H, 190u, 6u, 240u, 22u, bg) >= 10u);
+        /* Tab 2 (inactive, [320..480]): no icon -> text starts immediately at [330..346]. */
+        LNV_CHECK(dt_count_diff_px_(pixels, PITCH, W, H, 330u, 6u, 346u, 22u, bg) >= 10u);
+
+        /* Narrow tab check: shrink DockSpace to 180 DIP -> 3 tabs of 60 DIP each (60 - 20 = 40 < 14+6+24=44).
+         * Icon must NOT be drawn and space must NOT be reserved: Tab 1 (unregistered icon) now draws text in [70..85]! */
+        LNV_CHECK_OK(lnv_node_set_length(ui, dock, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        dt_render_readback_(dev, r2d, ui, rt, rb, W, H, PITCH, fi.time_ns, pixels);
+        bg[0] = pixels[4u * PITCH + 65u * 4u + 0u];
+        bg[1] = pixels[4u * PITCH + 65u * 4u + 1u];
+        bg[2] = pixels[4u * PITCH + 65u * 4u + 2u];
+        LNV_CHECK(dt_count_diff_px_(pixels, PITCH, W, H, 70u, 6u, 85u, 22u, bg) >= 10u);
+
+        /* RTL wide tab check: restore 480 DIP + direction = rtl -> Tab 0 is rightmost [320..480],
+         * its "code" icon sits on the right at [456..470]. */
+        LNV_CHECK_OK(lnv_node_set_length(ui, dock, LNV_PROP_WIDTH, lnv_length_dp(480.0f)));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, dock, LNV_PROP_DIRECTION, 2u));
+        LNV_CHECK_OK(lnv_dock_space_set_panel_title(ui, dock, "t0", "I"));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        dt_render_readback_(dev, r2d, ui, rt, rb, W, H, PITCH, fi.time_ns, pixels);
+        bg[0] = pixels[14u * PITCH + 330u * 4u + 0u];
+        bg[1] = pixels[14u * PITCH + 330u * 4u + 1u];
+        bg[2] = pixels[14u * PITCH + 330u * 4u + 2u];
+        LNV_CHECK(dt_count_diff_px_(pixels, PITCH, W, H, 456u, 7u, 470u, 21u, bg) >= 10u);
+        LNV_CHECK_EQ_INT((int)dt_count_diff_px_(pixels, PITCH, W, H, 330u, 7u, 344u, 21u, bg), 0);
+
+        free(pixels);
+        lnv_gpu_buffer_destroy(dev, rb);
+        lnv_gpu_texture_destroy(dev, rt);
+        lnv_ui_destroy(ui);
+        lnv_theme_release(th);
+        lnv_render2d_destroy(r2d);
+        lnv_font_collection_release(fc);
+        free(ttf);
+        lnv_text_engine_destroy(te);
+        lnv_gpu_device_destroy(dev);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
+static void test_doc_tabs_workbench_desc_defaults(void)
+{
+    DtFx_ f;
+    LnvMenuModelItem child = lnv_menu_model_item_default();
+    LnvMenuModelItem top = lnv_menu_model_item_default();
+    LnvMenuModel *mm = NULL;
+    LnvToolBarItemDesc tbi = lnv_tool_bar_item_desc_default();
+    LnvStatusSectionDesc sbs = lnv_status_section_desc_default();
+    LnvNode col = {0u}, tb = {0u}, sb = {0u};
+    LnvSemanticId kids[8];
+
+    LNV_CHECK_EQ_INT((int)child.kind, (int)LNV_MENU_MODEL_COMMAND);
+    LNV_CHECK(child.command_name == NULL && child.label_utf8 == NULL && child.flags == 0u &&
+              child.reserved0 == 0u && child.reserved1 == 0u);
+    LNV_CHECK_EQ_INT((int)tbi.kind, (int)LNV_TOOLBAR_ITEM_COMMAND);
+    LNV_CHECK(tbi.command_name == NULL && tbi.custom_node.id == 0u && !tbi.hide_in_overflow &&
+              tbi.flags == 0u && tbi.reserved0 == 0u && tbi.reserved1 == 0u);
+    LNV_CHECK_EQ_INT((int)sbs.kind, (int)LNV_STATUS_SECTION_TEXT);
+    LNV_CHECK_EQ_INT((int)sbs.align, (int)LNV_STATUS_ALIGN_START);
+    LNV_CHECK(sbs.visible && !sbs.live_region && sbs.flags == 0u && sbs.reserved0 == 0u && sbs.reserved1 == 0u);
+
+    LNV_REQUIRE(dt_fx_init_ex_(&f, LNV_BUILTIN_THEME_LIGHT, false));
+    child.command_name = "demo.act";
+    top.kind = LNV_MENU_MODEL_SUBMENU;
+    top.label_utf8 = "&File";
+    top.children = &child;
+    top.child_count = 1u;
+    LNV_CHECK_OK(lnv_menu_model_create(f.ctx, &top, 1u, &mm));
+    lnv_menu_model_destroy(mm);
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    tbi.command_name = "demo.act";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(f.ui, tb, &tbi, 1u));
+    sbs.section_id = "s0";
+    sbs.text_utf8 = "Ready";
+    /* Note: visible NOT manually set — relies on lnv_status_section_desc_default().visible == true. */
+    LNV_CHECK_OK(lnv_status_bar_set_sections(f.ui, sb, &sbs, 1u));
+    LNV_CHECK_OK(lnv_node_append(f.ui, col, tb));
+    LNV_CHECK_OK(lnv_node_append(f.ui, col, sb));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), col));
+    dt_step_(&f, 400.0f, 120.0f, 16);
+    LNV_CHECK(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(sb), kids, 8u) >= 1u);
+
+    dt_fx_fini_(&f);
+}
+
 LNV_TEST_SUITE(ui_doc_tabs) = {
     {"ui.doc_tabs.tab_view_pinned_order_and_close_suppression", test_doc_tabs_tab_view_pinned_order_and_close_suppression},
     {"ui.doc_tabs.tab_view_pinned_reorder_groups", test_doc_tabs_tab_view_pinned_reorder_groups},
@@ -1851,5 +2370,8 @@ LNV_TEST_SUITE(ui_doc_tabs) = {
     {"ui.doc_tabs.tab_view_randomized_oracle", test_doc_tabs_tab_view_randomized_oracle},
     {"ui.doc_tabs.switcher_announcement", test_doc_tabs_switcher_announcement},
     {"ui.doc_tabs.oom_sweep", test_doc_tabs_oom_sweep},
+    {"ui.doc_tabs.dock_space_title_and_floating_sync", test_doc_tabs_dock_space_title_and_floating_sync},
+    {"ui.doc_tabs.dock_space_panel_icon_and_narrow_hide", test_doc_tabs_dock_space_panel_icon_and_narrow_hide},
+    {"ui.doc_tabs.workbench_desc_defaults", test_doc_tabs_workbench_desc_defaults},
 };
 LNV_TEST_SUITE_COUNT(ui_doc_tabs);
