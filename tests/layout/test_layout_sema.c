@@ -2765,6 +2765,54 @@ static void test_motion_props_and_invalid_flags(void)
     }
 }
 
+/* KI-2239: When `uses` is present without a resource resolver, LNVL3001 on an unknown component/widget
+ * must explain that `uses` files were not loaded and suggest --res-root / LnvLayoutLoadDesc.fs. */
+static void test_uses_without_resolver_hint(void)
+{
+    static const char k_with_uses[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://components.lnvl\" }; { FormField; }; }\n";
+    static const char k_no_uses[] =
+        "--! lnvl 1\n"
+        "{ Column; { FormField; }; }\n";
+    LnvlSemaDoc *doc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    const LnvlSemaDiag *found = NULL;
+    uint32_t i;
+
+    LNV_CHECK_EQ_INT(run_sema_(k_with_uses, NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_REQUIRE(diags != NULL);
+    for (i = 0u; i < diags->count; ++i) {
+        if (strcmp(diags->items[i].code, "LNVL3001") == 0) {
+            found = &diags->items[i];
+            break;
+        }
+    }
+    LNV_REQUIRE(found != NULL);
+    LNV_CHECK(strstr(found->hint, "uses") != NULL);
+    LNV_CHECK(strstr(found->hint, "--res-root") != NULL);
+    LNV_CHECK(strstr(found->hint, "LnvLayoutLoadDesc.fs") != NULL);
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+
+    /* Without `uses`, the existing --widgets / schema hint stays unchanged. */
+    doc = NULL;
+    diags = NULL;
+    found = NULL;
+    LNV_CHECK_EQ_INT(run_sema_(k_no_uses, NULL, &doc, &diags), LNV_ERR_PARSE);
+    LNV_REQUIRE(diags != NULL);
+    for (i = 0u; i < diags->count; ++i) {
+        if (strcmp(diags->items[i].code, "LNVL3001") == 0) {
+            found = &diags->items[i];
+            break;
+        }
+    }
+    LNV_REQUIRE(found != NULL);
+    LNV_CHECK(strstr(found->hint, "--widgets") != NULL);
+    lnvl_sema_doc_destroy(doc);
+    lnvl_sema_diag_list_destroy(diags);
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2792,5 +2840,6 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.qa_bind_unary_minus_overflow_int", test_qa_bind_unary_minus_overflow_int },
     { "layout.sema.qa_value_pool_and_unescape_oom_sweep", test_qa_value_pool_and_unescape_oom_sweep },
     { "layout.sema.motion_props_and_invalid_flags", test_motion_props_and_invalid_flags },
+    { "layout.sema.uses_without_resolver_hint", test_uses_without_resolver_hint },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);

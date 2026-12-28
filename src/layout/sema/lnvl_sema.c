@@ -865,7 +865,9 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
     }
 
     if (S->opts == NULL || S->opts->res_resolver == NULL || S->opts->res_resolver->read_all == NULL) {
-        /* Without a resolver, we validate URI syntax (LNVL5001) and skip external file I/O. */
+        /* Without a resolver, we validate URI syntax (LNVL5001) and skip external file I/O.
+         * Record that `uses` was skipped so LNVL3001 can hint about --res-root / fs (KI-2239). */
+        S->uses_unloaded_no_resolver = true;
         return true;
     }
 
@@ -1869,7 +1871,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 const char *sug = sema_suggest_widget_(S, tname.data, tname.len);
                 char msg[224];
                 snprintf(msg, sizeof(msg), "unknown widget or component '%.*s'", (int)tname.len, tname.data);
-                sema_unknown_widget_(S, nrange, msg, sug);
+                sema_unknown_widget_(S, nrange, msg, sug, true);
                 sn.kind = LNVL_SNODE_WIDGET;
                 (void)sema_intern_sym_(S, LNVL_SYM_WIDGET, tname.data, tname.len, LNVL_VTYPE_NONE, false, &sn.sym_widget);
             }
