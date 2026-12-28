@@ -49,7 +49,9 @@ int main(int argc, char **argv)
 #if defined(LNV_TEST_WITH_TEXT)
     {
         const LnvTextDrawDesc text = lnv_text_draw_desc_default();
+        uint32_t thc = 0u;
         lnv_canvas_draw_text_layout_ex(c, NULL, lnv_vec2(0.0f, 0.0f), &text);
+        r += (int)lnv_particle_homes_from_text(NULL, NULL, lnv_vec2(0.0f, 0.0f), 4.0f, NULL, 0u, &thc);
     }
 #endif
 #if defined(LNV_TEST_WITH_UI)

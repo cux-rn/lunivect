@@ -210,6 +210,7 @@ def cmake_sources(module, modules):
     if module == "render2d" and "text" in modules:
         items.append(("src/render2d/glyph.c", None))
         items.append(("src/render2d/text_draw_ex.c", None))
+        items.append(("src/render2d/particles_text.c", None))
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/win32_formats.c", "defined(_WIN32)"))

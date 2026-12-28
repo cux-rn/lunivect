@@ -5,6 +5,11 @@
 #include "lnv_test.h"
 #include "styles_fixture.h"
 #include "lunivect/render2d_particles.h"
+#if defined(LNV_HAS_TEXT)
+#  include "lunivect/render2d_text.h"
+#  include "test_synth_font.h"
+#  include "test_color_fonts.h"
+#endif
 #include "particles_internal.h"
 
 #include <math.h>
@@ -885,6 +890,152 @@ static void test_particles_homes_from_pixels(void)
                      LNV_ERR_INVALID_ARGUMENT);
 }
 
+/* ---- 9. homes_from_text: multi-color text vs slow glyph-outline oracle, emoji skipped ------- */
+static void test_particles_homes_from_text(void)
+{
+#if defined(LNV_HAS_TEXT)
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    uint8_t *ttf = NULL, *colr_ttf = NULL;
+    size_t sz0 = 0u, sz1 = 0u;
+    LnvFontSource src[2];
+    LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+    LnvTextStyle styles[2];
+    LnvTextStyleRun runs[2];
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *ly = NULL, *colr_ly = NULL;
+    LnvParticleHome got[2048];
+    uint32_t got_n = 0u, red_n = 0u, blue_n = 0u, i;
+
+    p_make_ctx(&tr, &ctx);
+    if (ctx == NULL) return;
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("PtFont", &sz0);
+    colr_ttf = lnv_build_synth_colrv1_ttf("PtColr", &sz1);
+    LNV_REQUIRE(ttf != NULL && colr_ttf != NULL);
+    memset(src, 0, sizeof(src));
+    src[0].data = ttf; src[0].data_size = sz0;
+    src[1].data = colr_ttf; src[1].data_size = sz1;
+    fcd.sources = src;
+    fcd.source_count = 2u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    /* Two styled runs ("A" red, "B" blue) at 48 DIP. */
+    memset(styles, 0, sizeof(styles));
+    styles[0].font.family = "PtFont";
+    styles[0].size = 48.0f;
+    styles[0].color = lnv_color8(240u, 30u, 30u, 255u);
+    styles[1].font.family = "PtFont";
+    styles[1].size = 48.0f;
+    styles[1].color = lnv_color8(30u, 60u, 240u, 255u);
+    runs[0].start = 0u; runs[0].end = 1u; runs[0].style = 0u;
+    runs[1].start = 1u; runs[1].end = 2u; runs[1].style = 1u;
+    ld.fonts = col;
+    ld.text = "AB";
+    ld.text_len = 2u;
+    ld.styles = styles;
+    ld.style_count = 2u;
+    ld.runs = runs;
+    ld.run_count = 2u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+
+    LNV_REQUIRE(lnv_particle_homes_from_text(eng, ly, lnv_vec2(20.0f, 30.0f), 4.0f, got, 2048u, &got_n) == LNV_OK);
+    LNV_CHECK(got_n > 10u);
+    for (i = 0u; i < got_n; ++i) {
+        LNV_CHECK(got[i].at.x >= 19.0f && got[i].at.y >= 29.0f);
+        if (got[i].color.r == 240u) red_n++;
+        else if (got[i].color.b == 240u) blue_n++;
+        else LNV_CHECK(false);
+    }
+    LNV_CHECK(red_n > 0u && blue_n > 0u);
+
+    /* Compare against slow point-in-glyph-outline oracle for run 0 ("A"). */
+    {
+        LnvGlyphRun run0;
+        LnvPathData gpath;
+        LnvArena arena;
+        LnvR2dFlatPath_ flat;
+        LnvMat3 id = lnv_mat3_identity();
+        LnvTextLayoutDesc ld1 = lnv_text_layout_desc_default();
+        LnvTextLayout *ly1 = NULL;
+        LnvParticleHome g1[2048];
+        uint32_t n1 = 0u, exp_n = 0u;
+        double min_x = 1e30, min_y = 1e30, max_x = -1e30, max_y = -1e30;
+        int64_t r, c;
+        ld1.fonts = col; ld1.text = "A"; ld1.text_len = 1u;
+        ld1.styles = &styles[0]; ld1.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld1, &ly1) == LNV_OK);
+        LNV_REQUIRE(lnv_particle_homes_from_text(eng, ly1, lnv_vec2(0.0f, 0.0f), 4.0f, g1, 2048u, &n1) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_run(ly1, 0u, &run0) && run0.glyph_count == 1u);
+        LNV_REQUIRE(lnv_text_glyph_outline(eng, run0.face, run0.glyphs[0], run0.size, run0.synthesis, &gpath) == LNV_OK);
+        lnv_arena_init(&arena, lnv_default_allocator(), 16384u, 0u);
+        LNV_REQUIRE(lnv_r2d_path_flatten_(&arena, &gpath, &id, 0.1, &flat) == LNV_OK);
+        for (i = 0u; i < flat.point_count; ++i) {
+            flat.points[i][0] += run0.positions[0].x;
+            flat.points[i][1] += run0.positions[0].y;
+            if (flat.points[i][0] < min_x) min_x = flat.points[i][0];
+            if (flat.points[i][0] > max_x) max_x = flat.points[i][0];
+            if (flat.points[i][1] < min_y) min_y = flat.points[i][1];
+            if (flat.points[i][1] > max_y) max_y = flat.points[i][1];
+        }
+        for (r = 0; min_y + ((double)r + 0.5) * 4.0 < max_y; ++r) {
+            double y = min_y + ((double)r + 0.5) * 4.0;
+            for (c = 0; min_x + ((double)c + 0.5) * 4.0 < max_x; ++c) {
+                double x = min_x + ((double)c + 0.5) * 4.0;
+                if (p_oracle_inside_flat(&flat, LNV_FILL_NONZERO, x, y)) {
+                    LNV_REQUIRE(exp_n < n1);
+                    LNV_CHECK(fabsf(g1[exp_n].at.x - (float)x) < 1e-3f);
+                    LNV_CHECK(fabsf(g1[exp_n].at.y - (float)y) < 1e-3f);
+                    exp_n++;
+                }
+            }
+        }
+        LNV_CHECK_EQ_U64(n1, exp_n);
+        lnv_arena_destroy(&arena);
+        lnv_text_layout_destroy(ly1);
+    }
+
+    /* Auto-widen when max is tiny. */
+    LNV_REQUIRE(lnv_particle_homes_from_text(eng, ly, lnv_vec2(0.0f, 0.0f), 1.0f, got, 12u, &got_n) == LNV_OK);
+    LNV_CHECK(got_n > 0u && got_n <= 12u);
+
+    /* Colour/emoji font run is omitted (returns 0 homes). */
+    {
+        LnvTextStyle cs;
+        LnvTextLayoutDesc cld = lnv_text_layout_desc_default();
+        memset(&cs, 0, sizeof(cs));
+        cs.font.family = "PtColr";
+        cs.size = 48.0f;
+        cs.color = lnv_color8(255u, 255u, 255u, 255u);
+        cld.fonts = col;
+        cld.text = "\xF0\x9F\x98\x80";
+        cld.text_len = 4u;
+        cld.styles = &cs;
+        cld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &cld, &colr_ly) == LNV_OK);
+        LNV_REQUIRE(lnv_particle_homes_from_text(eng, colr_ly, lnv_vec2(0.0f, 0.0f), 4.0f, got, 2048u, &got_n) == LNV_OK);
+        LNV_CHECK_EQ_U64(got_n, 0u);
+        lnv_text_layout_destroy(colr_ly);
+    }
+
+    /* Bad args. */
+    LNV_CHECK_EQ_INT(lnv_particle_homes_from_text(NULL, ly, lnv_vec2(0.0f, 0.0f), 4.0f, got, 16u, &got_n), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_particle_homes_from_text(eng, NULL, lnv_vec2(0.0f, 0.0f), 4.0f, got, 16u, &got_n), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_particle_homes_from_text(eng, ly, lnv_vec2(strtof("NAN", NULL), 0.0f), 4.0f, got, 16u, &got_n),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    lnv_text_layout_destroy(ly);
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    free(ttf);
+    free(colr_ttf);
+    p_free_ctx(ctx, &tr);
+#endif
+}
+
 LNV_TEST_SUITE(render2d_particles) = {
     {"render2d.particles.physics_analytic", test_particles_physics_analytic},
     {"render2d.particles.birth_distributions", test_particles_birth_distributions},
@@ -894,6 +1045,7 @@ LNV_TEST_SUITE(render2d_particles) = {
     {"render2d.particles.homes_spring_and_morph", test_particles_homes_spring_and_morph},
     {"render2d.particles.homes_from_path", test_particles_homes_from_path},
     {"render2d.particles.homes_from_pixels", test_particles_homes_from_pixels},
+    {"render2d.particles.homes_from_text", test_particles_homes_from_text},
 };
 LNV_TEST_SUITE_COUNT(render2d_particles);
 

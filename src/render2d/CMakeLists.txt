@@ -20,7 +20,7 @@ set(LNV_RENDER2D_SOURCES
     path.c
     stroke.c)
 if(LNV_ENABLE_TEXT)
-    list(APPEND LNV_RENDER2D_SOURCES glyph.c text_draw_ex.c)
+    list(APPEND LNV_RENDER2D_SOURCES glyph.c text_draw_ex.c particles_text.c)
 endif()
 list(TRANSFORM LNV_RENDER2D_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_RENDER2D_SOURCES ${LNV_RENDER2D_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)

@@ -11,6 +11,7 @@
 #define LUNIVECT_RENDER2D_TEXT_H
 
 #include "lunivect/render2d.h"
+#include "lunivect/render2d_particles.h"
 #include "lunivect/text.h"
 
 LNV_EXTERN_C_BEGIN
@@ -111,6 +112,18 @@ LNV_INLINE LnvTextDrawDesc lnv_text_draw_desc_default(void)
  */
 LNV_API void lnv_canvas_draw_text_layout_ex(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
                                             const LnvTextDrawDesc *desc);
+
+/**
+ * Sample grid-aligned particle homes from the glyph outlines of `layout` shifted by `origin` (RFC-0051 §2).
+ * Each home takes its run's colour; colour/emoji glyphs are omitted. Automatically widens `spacing`
+ * (clamped >= 0.25 DIP) if more than `max` points fit.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `engine` and `layout`; writes into caller-owned `out`.
+ * @thread owner thread of `engine`
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particle_homes_from_text(LnvTextEngine *engine, const LnvTextLayout *layout, LnvVec2 origin,
+                                               float spacing, LnvParticleHome *out, uint32_t max, uint32_t *out_count);
 
 LNV_EXTERN_C_END
 

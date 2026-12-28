@@ -8,6 +8,14 @@
 #include "render2d_internal.h"
 #include "lunivect/render2d_particles.h"
 
+#if defined(_MSC_VER)
+#  define R2D_P_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#  define R2D_P_NOINLINE __attribute__((noinline))
+#else
+#  define R2D_P_NOINLINE
+#endif
+
 typedef struct LnvParticleItem_ {
     float x, y;
     float vx, vy;
@@ -59,7 +67,12 @@ typedef struct LnvR2dScanEdge_ {
     int32_t dir;
 } LnvR2dScanEdge_;
 
-LnvResult lnv_r2d_sample_flat_path_(const LnvR2dFlatPath_ *flat, LnvFillRule rule, float spacing, LnvColor8 color,
-                                    LnvParticleHome *out, uint32_t max, uint32_t *out_count);
+LnvResult lnv_r2d_scan_edges_init_from_flat_(const LnvR2dFlatPath_ *flat, double ox, double oy,
+                                             double *min_x, double *max_x, double *min_y, double *max_y,
+                                             LnvR2dScanEdge_ *edges, uint32_t *io_edge_count);
+uint64_t lnv_r2d_scan_edges_(LnvR2dScanEdge_ *edges, uint32_t edge_count, double min_x, double max_x,
+                             double min_y, double max_y, double s, LnvFillRule rule, LnvColor8 color,
+                             LnvParticleHome *out, uint32_t max, uint32_t *io_written, LnvArena *scratch);
+void lnv_r2d_sort_scan_edges_(LnvR2dScanEdge_ *edges, uint32_t edge_count);
 
 #endif /* LUNIVECT_RENDER2D_PARTICLES_INTERNAL_H */

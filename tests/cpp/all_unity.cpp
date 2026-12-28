@@ -21,6 +21,7 @@
 #  if defined(LNV_UNITY_TEXT)
 #    include "../../src/render2d/glyph.c"
 #    include "../../src/render2d/text_draw_ex.c"
+#    include "../../src/render2d/particles_text.c"
 #  endif
 #endif
 #if defined(LNV_UNITY_RENDER3D)
