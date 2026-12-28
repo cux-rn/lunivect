@@ -1131,33 +1131,31 @@ void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
     }
 }
 
-bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id)
+static LNV_UI_NOINLINE_ const LnvUiBindEntry_ *lnv_uibind_find_prop_(const LnvUi *ui, const LnvUiNode_ *n,
+                                                                     LnvPropId prop_id)
 {
     LnvSubscription cur;
-    if (ui == NULL || n == NULL || (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) == 0u) return false;
+    if (ui == NULL || n == NULL || (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) == 0u) return NULL;
     cur = n->first_bind;
     while (cur.id != 0u) {
         const LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
         if (be == NULL) break;
-        if (be->prop_id == prop_id && be->mode == LNV_BINDING_TWO_WAY) return true;
+        if (be->prop_id == prop_id) return be;
         cur = be->next_node_bind;
     }
-    return false;
+    return NULL;
+}
+
+bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id)
+{
+    const LnvUiBindEntry_ *be = lnv_uibind_find_prop_(ui, n, prop_id);
+    return be != NULL && be->mode == LNV_BINDING_TWO_WAY;
 }
 
 bool lnv_uibind_is_dirty_(const LnvUi *ui, LnvNode node, LnvPropId prop_id)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    LnvSubscription cur;
-    if (n == NULL) return false;
-    cur = n->first_bind;
-    while (cur.id != 0u) {
-        const LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
-        if (be == NULL) break;
-        if (be->prop_id == prop_id && be->dirty) return true;
-        cur = be->next_node_bind;
-    }
-    return false;
+    const LnvUiBindEntry_ *be = lnv_uibind_find_prop_(ui, lnv_ui_get_node_(ui, node), prop_id);
+    return be != NULL && be->dirty;
 }
 
 static LNV_UI_NOINLINE_ LnvResult lnv_uibind_push_entry_(LnvUi *ui, LnvSubscription bh, const LnvValue *val)
@@ -1567,4 +1565,11 @@ bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop)
     return lnv_node_value_source(ui, node, prop) == LNV_SOURCE_LOCAL || lnv_ui_text_is_being_edited_(ui, node) ||
            (n->widget_id == LNV_WIDGET_TEXT_AREA && ui->text_area_prop_text_stale != NULL &&
             ui->text_area_prop_text_stale(ui, n));
+}
+
+const char *lnv_ui_inspect_binding_path_(const LnvUi *ui, LnvNode node, LnvPropId prop_id);
+const char *lnv_ui_inspect_binding_path_(const LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    const LnvUiBindEntry_ *be = lnv_uibind_find_prop_(ui, lnv_ui_get_node_(ui, node), prop_id);
+    return be != NULL ? be->path : NULL;
 }

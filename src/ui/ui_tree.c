@@ -3270,3 +3270,37 @@ LnvViewportId lnv_ui_active_viewport(const LnvUi *ui)
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return LNV_VIEWPORT_MAIN;
     return ui->active_viewport;
 }
+
+/* ==== Read-only bridge for Lunivect::Inspect (ui_inspect_bridge.h, RFC-0026 §8.0) ============ */
+
+#include "ui_inspect_bridge.h"
+
+uint8_t lnv_ui_inspect_node_flags_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiClassEntry_ *cls;
+    uint8_t fl = LNV_UI_INSP_VALID_;
+    if (n == NULL) return 0u;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (n->layout.has_arranged != 0u) fl |= LNV_UI_INSP_ARRANGED_;
+    if ((n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u || n->layout_cache.visibility != 0u) {
+        fl |= LNV_UI_INSP_HIDDEN_;
+    }
+    if (cls != NULL && n->layout.not_begun == 0u &&
+        (cls->resolved_cb.semantic_virtual_children != NULL || cls->resolved_cb.semantic_row != NULL)) {
+        fl |= LNV_UI_INSP_HAS_VCHILDREN_;
+    }
+    return fl;
+}
+
+LnvNode lnv_ui_inspect_popup_at_(const LnvUi *ui, LnvViewportId viewport, uint32_t index)
+{
+    LnvNode none;
+    size_t i;
+    none.id = 0u;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        if (pe->viewport == viewport && index-- == 0u) return pe->content;
+    }
+    return none;
+}

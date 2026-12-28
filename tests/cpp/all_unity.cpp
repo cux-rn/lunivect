@@ -132,6 +132,9 @@
 #  include "../../src/ui/widgets/widget_font_picker.c"
 #  include "../../src/ui/widgets/widget_scroll_area.c"
 #endif
+#if defined(LNV_UNITY_INSPECT)
+#  include "../../src/inspect/inspect.c"
+#endif
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"
 #endif

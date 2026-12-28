@@ -51,6 +51,7 @@ MODULE_ORDER = [
     "Lunivect::Media",
     "Lunivect::Audio",
     "Lunivect::UI",
+    "Lunivect::Inspect",
     "Lunivect::Layout",
     "Lunivect::Image (Wuffs)",
     "Lunivect::Render2D (excl. shaders)",
@@ -76,6 +77,7 @@ _DIR_TO_MODULE: Dict[str, str] = {
     "media": "Lunivect::Media",
     "audio": "Lunivect::Audio",
     "ui": "Lunivect::UI",
+    "inspect": "Lunivect::Inspect",
     "layout": "Lunivect::Layout",
     "render2d": "Lunivect::Render2D (excl. shaders)",
     "text": "Lunivect::Text",
@@ -265,6 +267,8 @@ def classify_symbol(sym_name: str, obj_spec: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Audio", None
     if lib_l == "lunivect_ui":
         return "Lunivect::UI", None
+    if lib_l == "lunivect_inspect":
+        return "Lunivect::Inspect", None
     if lib_l == "lunivect_layout":
         return "Lunivect::Layout", None
     if lib_l == "lunivect_image":

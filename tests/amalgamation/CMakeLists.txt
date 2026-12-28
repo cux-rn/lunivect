@@ -250,6 +250,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         "${PROJECT_SOURCE_DIR}/src/text/*"
         "${PROJECT_SOURCE_DIR}/src/animation/*"
         "${PROJECT_SOURCE_DIR}/src/ui/*"
+        "${PROJECT_SOURCE_DIR}/src/inspect/*"
         "${PROJECT_SOURCE_DIR}/src/layout/*"
         "${PROJECT_SOURCE_DIR}/src/app/*"
         "${PROJECT_SOURCE_DIR}/src/audio/*"

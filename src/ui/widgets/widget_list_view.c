@@ -2448,6 +2448,7 @@ static LnvResult lnv_wlv_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
 
     horiz = lnv_wlv_is_horizontal_(ui, n);
     sel_mode = lnv_wlv_sel_mode_(ui, n);
+    io_info->set_size = st->cached_count;
     io_info->flags |= horiz ? LNV_SEM_FLAG_HORIZONTAL : LNV_SEM_FLAG_VERTICAL;
     if (sel_mode == 2u) io_info->flags |= LNV_SEM_FLAG_MULTISELECT;
 
