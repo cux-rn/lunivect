@@ -3349,7 +3349,34 @@ static void test_motion_changes_on_the_way(void)
     mot_draw_close_(&f);
 }
 
+/* A window goes while something in it fades: nothing of it is left, and it does not wait for anybody to draw it. */
+static void test_motion_window_goes_with_its_exits(void)
+{
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    MotDraw_ f;
+    LnvUiViewportMetrics vm = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp = 0u;
+    LnvNode own = {0u}, in;
+    size_t before;
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    vm.width = vm.height = 100.0f;
+    vm.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &own));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, own));
+    LNV_REQUIRE(lnv_ui_viewport_create_(f.ui, own, "Two", lnv_rect(0.0f, 0.0f, 100.0f, 100.0f), &vm, &vp) == LNV_OK);
+    before = lnv_handle_table_count(&f.ui->nodes);
+    in = mot_box_(&f, own, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, in, LNV_PROP_EXIT_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    lnv_node_destroy(f.ui, in);
+    LNV_CHECK_EQ_U64(lnv_handle_table_count(&f.ui->nodes), before + 1u); /* its picture */
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(f.ui, vp, false));
+    LNV_CHECK_EQ_U64(lnv_handle_table_count(&f.ui->nodes), before);
+    mot_draw_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_motion) = {
+    {"ui.motion.window_goes_with_its_exits", test_motion_window_goes_with_its_exits},
     {"ui.motion.changes_on_the_way", test_motion_changes_on_the_way},
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},

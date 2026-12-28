@@ -1020,9 +1020,10 @@ void lnv_uitouch_node_left_(LnvUi *ui, LnvNode node, LnvNode old_parent)
         if (tr->touch.pan.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, tr->touch.pan)) lnv_uitouch_drop_(ui, &tr->touch);
         /* Keep tr->touch.hit in the live tree in any mode so two-finger gestures and ancestor scrolling still resolve it. */
         if (tr->touch.hit.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, tr->touch.hit)) tr->touch.hit = old_parent;
-        if (tr->touch.mode == LNV_UITOUCH_WAITS_ && old_parent.id != 0u && tr->pressed &&
+        if (tr->touch.mode == LNV_UITOUCH_WAITS_ && !tr->dragging && old_parent.id != 0u && tr->pressed &&
             lnv_uiev_is_ancestor_ext_(ui, node, tr->capture_node)) {
-            /* A row was made again under the finger: it can still scroll the list, but it is not a click on anything. */
+            /* A row was made again under the finger: it can still scroll the list, but it is not a click on anything. One that has
+             * heard of a drag hears of its end instead. */
             lnv_uiev_clear_pressed_until_(ui, tr->pressed_node, node);
             tr->capture_node = tr->pressed_node = tr->touch.hit = old_parent;
             tr->touch.caught = true;

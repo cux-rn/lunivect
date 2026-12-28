@@ -68,6 +68,11 @@
 
 - **已验证（Claude，合并以后的整体）**：Windows Release 全部 `ui.*`（1,579 项）、`unit`、`text`、`layout`、`anim`，D3D11、D3D12、Vulkan 参考图和 Gallery；Windows ASan 的布局、事件、动画、绑定、缩放、弹出层；Linux GCC Release 和 Clang ASan+UBSan 的全部 `ui.*`（除 `ui.drag`）、`unit`、`layout`；8 个模糊测试各 90 秒；单文件版用 GCC 和 Clang 编译；体积和 `main` 比：不启用动画 +15.8 KB，`ui_motion.c` 16.3 KB。
 - **Claude 审查时改的**：退场时放掉控件不再需要的东西（`LnvUiClassHooks_.leave`）、弹出层关了又开、飞着又移动、第一帧很慢、一直不画的窗口（`ui_motion.c`）；重新绑定先放好新值再拆旧的、模型给了属性装不下的值（`ui_binding.c`）；从右到左看容器的方向（`ui_layout.c`）；标题的通知里面板可能被删掉（`widget_dock_space.c`）；两端对齐里的空白、每行自己的下划线（`text`）。新加 4 个随机用例。
+- **独立审查（没有参与编写的子代理）查出 7 处，都已改并有用例**：
+  - 退场收拾到一半，应用在 `fini` 或 `POPUP_CLOSED` 里调用 `lnv_ui_finish_motion`：释放后使用、泄漏、`fini` 被调用两次（`ui_tree.c`、`ui_motion.c` 的 `on_exit_strip`）；推迟销毁没有内存时，退场中的节点被再拆一遍。
+  - 绑定：`get` 里解除绑定后 `path` 已释放（`main` 上也有）；没有内存后重试写回，转换函数里清掉属性，字符串已释放；换绑定时回调里又绑定或改同一个属性，留下两个绑定或两边不一样。规则补在 `RFC-0011` §9 第 6、7 条。
+  - 触摸：手指横拖没有人接时，手指下的控件被重建，它听到了 `DRAG_START`，听不到 `DRAG_END`（`main` 上也有；补用例时发现，`ui.touch.what_it_is_on_goes`）。
+  - 时间：同一帧更新两次后下一帧来得晚，动画直接到头；界面闲了 1 秒以上，在两帧之间销毁节点，没有退场动画（`RFC-0046` §7）。
 - **未测试**：macOS（及 Metal 参考图）、Android、iOS、真实屏幕阅读器（NVDA / 讲述人）听读、真实触屏与触控板，以及 `ui.drag`。
 - **留待 Claude 生成**：`docs/api/reference/`、`SKILL.md`、`KNOWN_ISSUES.md`。
 - **文档同步**：已更新 `CHANGELOG.md`、`docs/migration/0.x-to-1.0.md`、`docs/guides/02-render2d-and-text.md`、`docs/guides/03-ui-and-themes.md`、`docs/status/feature-matrix.md`、`docs/status/parity/qt6.md`、`TASKS.md`、`docs/rfc/0046-enter-exit-and-move.md` 与 `docs/rfc/0011-ui-core-api.md`。

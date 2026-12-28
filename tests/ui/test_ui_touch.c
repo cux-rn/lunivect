@@ -263,7 +263,7 @@ static void tt_hear_(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (ev->type == LNV_UI_EVENT_DRAG_START || ev->type == LNV_UI_EVENT_DRAG_MOVE || ev->type == LNV_UI_EVENT_DRAG_END) {
         const LnvDragEventArgs *a = (const LnvDragEventArgs *)ev->args;
         LNV_CHECK_EQ_U64(a->pointer_type, LNV_POINTER_TOUCH);
-        LNV_CHECK_EQ_U64(a->pointer_id, ev->input->u.pointer.pointer_id);
+        if (ev->input != NULL) LNV_CHECK_EQ_U64(a->pointer_id, ev->input->u.pointer.pointer_id);
         LNV_CHECK_NEAR(a->current.x - a->start.x, a->delta.x, 0.0f);
         LNV_CHECK_NEAR(a->current.y - a->start.y, a->delta.y, 0.0f);
         LNV_CHECK_NEAR(a->current.x - ev->position.x, lnv_node_window_bounds(ui, ev->current).x, 0.01f);
@@ -1149,6 +1149,33 @@ static void test_touch_nobody_takes_it(void)
     LNV_CHECK_NEAR(tt_at_(view).y, 0.0f, 0.0f);
     LNV_CHECK((lnv_node_states(tt_.ui, button) & LNV_STATE_PRESSED) == 0u);
     tt_close_();
+}
+
+/* What the finger is on goes away: whoever has heard of the press hears that it is over, and nobody else does. */
+static void test_touch_what_it_is_on_goes(void)
+{
+    uint32_t told;
+    for (told = 0u; told < 2u; ++told) {
+        LnvNode content, button;
+        LNV_REQUIRE(tt_open_(400.0f, 300.0f));
+        (void)tt_view_(lnv_ui_root(tt_.ui), 200.0f, 200.0f, 200.0f, 1000.0f, &content);
+        button = tt_node_(LNV_WIDGET_BUTTON, content, 200.0f, 200.0f);
+        tt_listen_gestures_(button);
+        if (told != 0u) tt_listen_pointer_(button);
+        tt_frame_(0);
+        tt_do_(TT_DOWN, 1u, 150.0f, 100.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 1u, 120.0f, 100.0f, 200 * TT_MS);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_DOWN), told);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_DRAG_START), 1u);
+        if (told == 0u) tt_listen_(button, LNV_UI_EVENT_POINTER_CANCEL); /* any sooner, and it would be told of the press */
+        LNV_CHECK_OK(lnv_node_detach(tt_.ui, button));
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_DRAG_END), 1u);
+        lnv_node_destroy(tt_.ui, button);
+        tt_do_(TT_UP, 1u, 120.0f, 100.0f, 10 * TT_MS);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_POINTER_CANCEL), told);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_DRAG_END), 1u);
+        tt_close_();
+    }
 }
 
 /* A class of the application on top of a ScrollView, which does something of its own with the pointer after a long press. The view
@@ -4243,6 +4270,7 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.application_keeps_the_drag", test_touch_application_keeps_the_drag},
     {"ui.touch.lifted_nowhere", test_touch_lifted_nowhere},
     {"ui.touch.nobody_takes_it", test_touch_nobody_takes_it},
+    {"ui.touch.what_it_is_on_goes", test_touch_what_it_is_on_goes},
     {"ui.touch.long_press", test_touch_long_press},
     {"ui.touch.extended_view_holds", test_touch_extended_view_holds},
     {"ui.touch.text_area", test_touch_text_area},
