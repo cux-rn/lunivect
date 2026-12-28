@@ -3,7 +3,7 @@
 - **日期**：2026-12-28
 - **分支**：`neon/T5-WB-06-document-tabs`（合并 `origin/claude/T5-WB-06-rfc` 的 RFC-0028 §8.4）
 - **作者**：Neon
-- **状态**：`implemented (untested on macOS, Android, iOS)`
+- **状态**：`implemented (untested on Android, iOS)`
 
 ## 1. 做了什么
 
@@ -57,8 +57,8 @@
 
 ## 4. 未测与待收尾项
 
-- 未在 macOS、Android、iOS 上测试。
-- Metal 参考图（`tests/golden/ref/metal/ui_doc_tabs.png` 与因侧边栏新增 `"Workbench"` 项影响的 `tests/golden/ref/metal/gallery_*.png`）需在 macOS 刷新。
+- 未在 Android、iOS 上测试。macOS（run 52191197257，Debug 和 Release）除了缺参考图的几项以外全部通过。
+- Metal 参考图已从那次运行取回：`ui_doc_tabs`、`gallery_workbench_100` 和侧边栏变了的 25 张。新的两张和 D3D11 的相比每个像素最多差 2/255。
 - 未跑 `ui.drag`（会触发系统拖放）。
 
 ## 5. 审查时改的（Claude，2026-12-28）
