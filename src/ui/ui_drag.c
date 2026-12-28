@@ -424,9 +424,10 @@ static void lnv_uidrag_let_go_(LnvUi *ui, LnvUiDrag_ *d)
     } else {
         a.outside = d->outside;
     }
-    lnv_uidrag_finish_(ui, d, &a);
+    d->end = a;
     if (done.action != LNV_DRAG_ACTION_NONE) lnv_uidrag_dropped_(ui, target, p, &done, p->shown);
     else if (!stays) lnv_uidrag_say_(ui, source, LNV_UI_STR_DRAG_REFUSED, 0u, 0u);
+    if (d->serial == serial) lnv_uidrag_finish_(ui, d, &a);
     lnv_uidrag_payload_release_(p);
 }
 
