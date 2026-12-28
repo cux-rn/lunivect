@@ -179,7 +179,8 @@ static void lnv_uitouch_take_aim_(LnvUi *ui, const LnvUiNode_ *n, LnvRect rect, 
     LnvVec2 here = aim->from, o, x, y, d, at;
     LnvNode hit;
     float det, sx, sy, dx, dy, dist;
-    /* The way back from the node to the viewport: all transforms are affine, so three points say everything. */
+    int i;
+    /* The way back from the node to the viewport: for affine transforms three points say everything. */
     o = lnv_uiev_vp_to_local_(ui, n, here);
     x = lnv_uitouch_sub_(lnv_uiev_vp_to_local_(ui, n, lnv_vec2(here.x + 1.0f, here.y)), o);
     y = lnv_uitouch_sub_(lnv_uiev_vp_to_local_(ui, n, lnv_vec2(here.x, here.y + 1.0f)), o);
@@ -194,10 +195,20 @@ static void lnv_uitouch_take_aim_(LnvUi *ui, const LnvUiNode_ *n, LnvRect rect, 
         !(dist <= aim->best)) {
         return;
     }
-    d.x = fminf(fmaxf(local.x, rect.x + ix), rect.x + rect.w - ix) - o.x;
-    d.y = fminf(fmaxf(local.y, rect.y + iy), rect.y + rect.h - iy) - o.y;
-    at.x = aim->from.x + (d.x * y.y - y.x * d.y) / det;
-    at.y = aim->from.y + (x.x * d.y - x.y * d.x) / det;
+    d.x = fminf(fmaxf(local.x, rect.x + ix), rect.x + rect.w - ix);
+    d.y = fminf(fmaxf(local.y, rect.y + iy), rect.y + rect.h - iy);
+    at = here;
+    for (i = 0; i < 6; ++i) {
+        const LnvVec2 left = lnv_uitouch_sub_(d, o);
+        if (fabsf(left.x) + fabsf(left.y) < 0.01f || !(fabsf(det) > 1e-6f)) break;
+        at.x += (left.x * y.y - y.x * left.y) / det;
+        at.y += (x.x * left.y - x.y * left.x) / det;
+        o = lnv_uiev_vp_to_local_(ui, n, at);
+        if (fabsf(d.x - o.x) + fabsf(d.y - o.y) < 0.01f) break;   /* without perspective always after the first step */
+        x = lnv_uitouch_sub_(lnv_uiev_vp_to_local_(ui, n, lnv_vec2(at.x + 1.0f, at.y)), o);
+        y = lnv_uitouch_sub_(lnv_uiev_vp_to_local_(ui, n, lnv_vec2(at.x, at.y + 1.0f)), o);
+        det = x.x * y.y - y.x * x.y;
+    }
     hit = lnv_uiev_hit_test_viewport_(ui, aim->viewport, at);
     if (hit.id == 0u || !lnv_uiev_is_ancestor_ext_(ui, n->self_handle, hit)) return; /* cut off, or below something else */
     aim->best = dist;

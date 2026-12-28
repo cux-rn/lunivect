@@ -2777,12 +2777,7 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
     if (sv_changed) {
         (void)lnv_uilay_run_(ui);
     } else if (pan_changed && ui->popups.count > 0u) {
-        ui->in_layout_depth++;
-        ui->callback_depth++; /* as in lnv_uilay_run_ */
-        lnv_uipop_layout_all_(ui);
-        ui->in_layout_depth--;
-        ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
+        lnv_uipop_layout_alone_(ui);
     }
     if (pan_changed) {
         lnv_ui_mark_node_dirty_handle_(ui, ui->root, LNV_UI_DIRTY_RENDER);

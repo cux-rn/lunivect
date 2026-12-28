@@ -33,7 +33,7 @@ static LNV_UI_NOINLINE_ uint32_t lnv_uiprop_marks_(LnvUi *ui, const LnvUiPropEnt
     const LnvPropId id = prop->id;
     /* These change what is under the pointer, and nothing is laid out for them. */
     if (id == LNV_PROP_TRANSFORM || id == LNV_PROP_TRANSFORM_ORIGIN || id == LNV_PROP_CLIP || id == LNV_PROP_Z_INDEX ||
-        id == LNV_PROP_HIT_TEST_VISIBLE) {
+        id == LNV_PROP_HIT_TEST_VISIBLE || (id >= LNV_PROP_ROTATE_X && id <= LNV_PROP_PERSPECTIVE)) {
         ui->cursor_stale = true;
     }
     return lnv_uiprop_dirty_from_flags_(prop->flags) | (id == LNV_PROP_ENABLED ? LNV_UI_DIRTY_STYLE : 0u);

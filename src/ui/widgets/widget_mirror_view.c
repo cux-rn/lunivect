@@ -17,7 +17,13 @@ typedef struct LnvUiMirrorViewState_ {
     LnvNode source;
     LnvVec2 seen;                       /* the size of the source in the last measure */
     bool drawing;                       /* it is in its own source */
+    bool met;                           /* in lnv_wmir_loop_ */
+    struct LnvUiMirrorViewState_ *todo; /* there as well */
+    struct LnvUiMirrorViewState_ *next; /* LnvUi::mirrors */
 } LnvUiMirrorViewState_;
+
+/* Pictures in pictures: of a view that is in what another one shows, and no further. Every level multiplies what has to be drawn. */
+#define LNV_WMIR_MAX_DEPTH 2u
 
 /* NULL: there is nothing to see. */
 static const LnvUiNode_ *lnv_wmir_source_(const LnvUi *ui, const LnvUiMirrorViewState_ *st)
@@ -27,10 +33,37 @@ static const LnvUiNode_ *lnv_wmir_source_(const LnvUi *ui, const LnvUiMirrorView
     if (src == NULL || !src->layout.has_arranged || lnv_ui_node_viewport_(ui, st->source) != lnv_ui_node_viewport_(ui, st->node)) return NULL;
     while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         if (cur->layout_cache.visibility != 0u || (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return NULL;
-        if (cur->parent.id == 0u || (cur->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) return src;
+        if ((cur->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return src;
+        if (cur->parent.id == 0u) return NULL;   /* taken out of the UI */
         cur = lnv_ui_get_node_(ui, cur->parent);
     }
     return NULL;
+}
+
+static bool lnv_wmir_asks_(const LnvUiNode_ *n)
+{
+    return n != NULL && (n->layout_cache.width.unit == LNV_UNIT_AUTO || n->layout_cache.height.unit == LNV_UNIT_AUTO);
+}
+
+/* Whether the size of what it shows depends on its own: it is in there, or a view is that shows something that it is in, and so on.
+ * Then there is no size that fits, and it would grow with every frame. */
+static bool lnv_wmir_loop_(LnvUi *ui, LnvUiMirrorViewState_ *me)
+{
+    LnvUiMirrorViewState_ *todo = me, *k;
+    for (k = ui->mirrors; k != NULL; k = k->next) k->met = false;
+    me->todo = NULL;
+    while (todo != NULL) {
+        const LnvNode shown = todo->source;
+        todo = todo->todo;
+        for (k = ui->mirrors; k != NULL; k = k->next) {
+            if (k->met || !lnv_wmir_asks_(lnv_ui_get_node_(ui, k->node)) || !lnv_uiev_is_ancestor_ext_(ui, shown, k->node)) continue;
+            if (k == me) return true;
+            k->met = true;
+            k->todo = todo;
+            todo = k;
+        }
+    }
+    return false;
 }
 
 /* The source has another size than the view was measured with. */
@@ -47,12 +80,17 @@ static LnvResult lnv_wmir_init_(const LnvWidgetSelf *self)
     st->node = self->node;
     st->late.run = lnv_wmir_late_;
     st->late.user = st;
+    st->next = self->ui->mirrors;
+    self->ui->mirrors = st;
     return LNV_OK;
 }
 
 static void lnv_wmir_fini_(const LnvWidgetSelf *self)
 {
-    lnv_ui_late_forget_(self->ui, &((LnvUiMirrorViewState_ *)self->state)->late);
+    LnvUiMirrorViewState_ *st = (LnvUiMirrorViewState_ *)self->state, **at = &self->ui->mirrors;
+    lnv_ui_late_forget_(self->ui, &st->late);
+    while (*at != NULL && *at != st) at = &(*at)->next;
+    if (*at != NULL) *at = st->next;
 }
 
 static LnvMeasureResult lnv_wmir_measure_(const LnvWidgetSelf *self, LnvConstraints c)
@@ -62,7 +100,7 @@ static LnvMeasureResult lnv_wmir_measure_(const LnvWidgetSelf *self, LnvConstrai
     LnvMeasureResult r;
     LNV_UNUSED(c);
     st->seen = src != NULL ? lnv_vec2(src->layout.bounds.w, src->layout.bounds.h) : lnv_vec2(0.0f, 0.0f);
-    r.size = st->seen;
+    r.size = src != NULL && lnv_wmir_asks_(lnv_ui_get_node_(self->ui, self->node)) && lnv_wmir_loop_(self->ui, st) ? lnv_vec2(0.0f, 0.0f) : st->seen;
     r.baseline = NAN;
     return r;
 }
@@ -73,13 +111,13 @@ static void lnv_wmir_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     LnvUiMirrorViewState_ *st = (LnvUiMirrorViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node), *src = lnv_wmir_source_(ui, st);
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_FIT);
-    LnvMat3 own, back, xf;
+    LnvMat3 xf;
     LnvValue v;
     LnvRect box;
     float w, h, sx, sy;
     uint32_t fit = LNV_PROP_FIT_CONTAIN;
 
-    if (n == NULL || st->drawing) return;
+    if (n == NULL || st->drawing || ui->mirror_depth >= LNV_WMIR_MAX_DEPTH) return;
     w = src != NULL ? src->layout.bounds.w : 0.0f;
     h = src != NULL ? src->layout.bounds.h : 0.0f;
     if (w != st->seen.x || h != st->seen.y) lnv_ui_late_(ui, &st->late);
@@ -96,14 +134,15 @@ static void lnv_wmir_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     else if (fit == LNV_PROP_FIT_SCALE_DOWN) sx = sy = fminf(fminf(sx, sy), 1.0f);
     else if (fit != LNV_PROP_FIT_FILL) sx = sy = fminf(sx, sy);
 
-    /* From the parent of the source to the source as it lies before its `transform`. If that leaves nothing of it, there is nothing. */
-    back = lnv_mat3_translate(-src->layout.bounds.x, -src->layout.bounds.y);
-    if (lnv_uidraw_node_xform_(ui, src, &own) && !lnv_mat3_invert(own, &back)) return;
-    xf = lnv_mat3_mul(lnv_mat3_translate(box.x + 0.5f * (box.w - w * sx), box.y + 0.5f * (box.h - h * sy)), lnv_mat3_mul(lnv_mat3_scale(sx, sy), back));
+    xf = lnv_mat3_mul(lnv_mat3_translate(box.x + 0.5f * (box.w - w * sx), box.y + 0.5f * (box.h - h * sy)), lnv_mat3_scale(sx, sy));
     lnv_canvas_push_clip_rect(canvas, box);
     lnv_canvas_push_transform(canvas, &xf);
     st->drawing = true;
+    ui->mirror_depth++;
+    ui->draw_plain = src->self_handle;
     lnv_uidraw_node_rec_(ui, canvas, src);
+    ui->draw_plain.id = 0u;
+    ui->mirror_depth--;
     st->drawing = false;
     lnv_canvas_pop(canvas);
     lnv_canvas_pop(canvas);

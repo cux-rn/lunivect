@@ -257,6 +257,18 @@ LnvRect lnv_uiev_seen_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect r)
     return r;
 }
 
+/* From the widget to where the caret is seen in the window. */
+static LnvRect lnv_uiev_seen_caret_(const LnvUi *ui, LnvNode node, LnvViewportId viewport, LnvRect caret)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvRect at = lnv_node_window_bounds(ui, node);
+    caret.x += at.x;
+    caret.y += at.y;
+    if (n != NULL) caret = lnv_uiev_seen_box_(ui, n, caret);
+    if (viewport == LNV_VIEWPORT_MAIN) caret.y += ui->ime_pan_y;
+    return caret;
+}
+
 /* Map viewport DIP point into `node`'s local DIP coordinates (respecting ancestor bounds, transforms,
  * and root IME pan offset, KI-2140). */
 static LnvVec2 lnv_uiev_down_to_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt, bool panned)
@@ -1691,11 +1703,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
                         lnv_wta_resync_ime_(ui, ui->focused_node);
                     }
                 } else {
-                    LnvRect wb = lnv_node_window_bounds(ui, ui->focused_node);
-                    LnvRect vp_caret = wanted_caret;
-                    vp_caret.x += wb.x;
-                    vp_caret.y += wb.y;
-                    lnv_ui_viewport_set_ime_state_(ui, viewport, true, vp_caret);
+                    lnv_ui_viewport_set_ime_state_(ui, viewport, true, lnv_uiev_seen_caret_(ui, ui->focused_node, viewport, wanted_caret));
                 }
             }
         }
@@ -3414,12 +3422,6 @@ void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
     }
 }
 
-static LnvRect lnv_uiev_seen_caret_(const LnvUi *ui, LnvNode node, LnvRect caret)
-{
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    return n != NULL ? lnv_uiev_seen_box_(ui, n, caret) : caret;
-}
-
 void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputConfig *cfg)
 {
     LnvTextInputConfig fwd;
@@ -3484,15 +3486,8 @@ void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTextInputC
         }
     }
     if (fwd.enabled) {
-        LnvRect wb;
         if (!vp_focused) return;
-        wb = lnv_node_window_bounds(self->ui, self->node);
-        fwd.caret_dip.x += wb.x;
-        fwd.caret_dip.y += wb.y;
-        fwd.caret_dip = lnv_uiev_seen_caret_(self->ui, self->node, fwd.caret_dip);
-        if (vp == LNV_VIEWPORT_MAIN) {
-            fwd.caret_dip.y += self->ui->ime_pan_y;
-        }
+        fwd.caret_dip = lnv_uiev_seen_caret_(self->ui, self->node, vp, fwd.caret_dip);
     }
     lnv_ui_viewport_set_ime_state_ex_(self->ui, vp, &fwd);
 }
@@ -3535,20 +3530,13 @@ void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect 
         }
     }
     if (enabled) {
-        LnvRect wb;
         if (!vp_focused) return;
-        wb = lnv_node_window_bounds(self->ui, self->node);
-        vp_caret.x += wb.x;
-        vp_caret.y += wb.y;
-        vp_caret = lnv_uiev_seen_caret_(self->ui, self->node, vp_caret);
-        if (vp == LNV_VIEWPORT_MAIN) {
-            vp_caret.y += self->ui->ime_pan_y;
-        }
+        vp_caret = lnv_uiev_seen_caret_(self->ui, self->node, vp, vp_caret);
     }
     lnv_ui_viewport_set_ime_state_(self->ui, vp, enabled, vp_caret);
 }
 
-void lnv_uiev_resync_active_ime_rect_(LnvUi *ui)
+void lnv_uiev_resync_active_ime_rect_(LnvUi *ui, bool if_moved)
 {
     uint32_t i;
     if (ui == NULL) return;
@@ -3556,12 +3544,8 @@ void lnv_uiev_resync_active_ime_rect_(LnvUi *ui)
         ui->main_ime_node.id != 0u && ui->focused_node.id == ui->main_ime_node.id) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, ui->main_ime_node);
         if (n != NULL && n->layout.has_arranged) {
-            LnvRect wb = lnv_node_window_bounds(ui, ui->main_ime_node);
-            LnvRect vp_caret = ui->main_ime_caret_local;
-            vp_caret.x += wb.x;
-            vp_caret.y += wb.y;
-            vp_caret = lnv_uiev_seen_caret_(ui, ui->main_ime_node, vp_caret);
-            vp_caret.y += ui->ime_pan_y;
+            const LnvRect vp_caret = lnv_uiev_seen_caret_(ui, ui->main_ime_node, LNV_VIEWPORT_MAIN, ui->main_ime_caret_local);
+            if (if_moved && memcmp(&vp_caret, &ui->ime_caret_told, sizeof(vp_caret)) == 0) return;
             if (ui->has_main_ime_cfg && ui->host.set_text_input_ex != NULL) {
                 LnvTextInputConfig caret_cfg = ui->main_ime_cfg;
                 caret_cfg.caret_dip = vp_caret;
@@ -3584,11 +3568,8 @@ void lnv_uiev_resync_active_ime_rect_(LnvUi *ui)
             slot->ime_node.id != 0u && ui->focused_node.id == slot->ime_node.id) {
             const LnvUiNode_ *n = lnv_ui_get_node_(ui, slot->ime_node);
             if (n != NULL && n->layout.has_arranged) {
-                LnvRect wb = lnv_node_window_bounds(ui, slot->ime_node);
-                LnvRect vp_caret = slot->ime_caret_local;
-                vp_caret.x += wb.x;
-                vp_caret.y += wb.y;
-                vp_caret = lnv_uiev_seen_caret_(ui, slot->ime_node, vp_caret);
+                const LnvRect vp_caret = lnv_uiev_seen_caret_(ui, slot->ime_node, slot->id, slot->ime_caret_local);
+                if (if_moved && memcmp(&vp_caret, &ui->ime_caret_told, sizeof(vp_caret)) == 0) return;
                 lnv_ui_viewport_set_ime_state_(ui, slot->id, true, vp_caret);
             }
         }
