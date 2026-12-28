@@ -1454,6 +1454,13 @@ typedef uint32_t LnvRender2DImageFormat;
 ```
 
 ```c
+#define LNV_RENDER2D_IMAGE_RGBA16F 2u
+```
+
+Four half floats in extended sRGB, straight alpha (what lnv_image_decode_wide gives for pictures with more colours than sRGB). Always
+ a texture of its own. On a target that has only sRGB, what lies outside is clipped. @stability experimental
+
+```c
 #define LNV_RENDER2D_IMAGE_DEDICATED 0x1u   /* own texture instead of an atlas page */
 ```
 
@@ -1493,6 +1500,21 @@ uploaded at the next lnv_render2d_begin, so this may be called outside GPU frame
 @ownership Destroy with lnv_render2d_image_destroy (frees atlas space once the GPU is done).
 @thread owner thread
 @stability stable
+
+#### `lnv_render2d_image_create_hdr`
+
+```c
+LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light,
+                                                LnvRender2DImage *out_image);
+```
+
+lnv_render2d_image_create for an RGBA16F picture that is brighter than white in places. lnv_canvas_draw_image maps it to the headroom
+of the target, as video is mapped; nine-patches, patterns, meshes and particles only clip it.
+@param max_light Its brightest pixel, in times white, linear, at least 1: LnvWideImage::max_light, or lnv_image_provider_max_light.
+@return As lnv_render2d_image_create; LNV_ERR_INVALID_ARGUMENT also for other formats and if `max_light` is less than 1.
+@ownership Destroy with lnv_render2d_image_destroy.
+@thread owner thread
+@stability experimental
 
 #### `lnv_render2d_image_update`
 
