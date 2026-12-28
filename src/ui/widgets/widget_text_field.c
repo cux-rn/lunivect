@@ -204,12 +204,36 @@ static void lnv_wtf_ensure_caret_visible_(const LnvUi *ui, const LnvUiNode_ *n, 
     if (st->scroll_x < 0.0f) st->scroll_x = 0.0f;
 }
 
+static LnvMeasureResult lnv_wtf_sync_text_cache_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextFieldState_ *st)
+{
+    size_t dlen = 0u;
+    const char *disp = lnv_wtf_build_display_(ui, n, st, &dlen);
+    LnvMeasureResult tm;
+    tm.size = lnv_vec2(0.0f, 0.0f);
+    tm.baseline = NAN;
+    if (dlen > 0u) {
+        LnvUiTextParams_ tp;
+        memset(&tp, 0, sizeof(tp));
+        tp.text = disp;
+        tp.text_len = dlen;
+        tp.max_width = INFINITY;
+        tp.max_lines = 1u;
+        tp.wrap = 0u;
+        tm = lnv_w_text_cache_measure_(ui, n, &st->text_cache, &tp);
+    } else if (st->text_cache.layout != NULL) {
+        lnv_w_text_cache_fini_(ui, &st->text_cache);
+    }
+    return tm;
+}
+
 static LnvRect lnv_wtf_compute_caret_rect_(const LnvWidgetSelf *self, const LnvUiNode_ *n,
                                            LnvUiTextFieldState_ *st)
 {
     LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     size_t vb;
     float cx;
+    /* Refresh text_cache before measuring caret_x so edits/preedit changes never query a stale layout (KI-2163). */
+    (void)lnv_wtf_sync_text_cache_(self->ui, n, st);
     lnv_wtf_ensure_caret_visible_(self->ui, n, st);
     vb = lnv_wtf_visual_caret_byte_(self->ui, n, st);
     cx = lnv_wtf_caret_x_(self->ui, n, st, vb) - st->scroll_x;
@@ -631,6 +655,7 @@ static void lnv_wtf_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ acti
         st->anchor = 0u;
         st->caret = tlen;
         lnv_uisem_notify_text_sel_(ui, owner);
+        lnv_wtf_update_ime_rect_(&self);
         lnv_ui_mark_node_dirty_handle_(ui, owner, LNV_UI_DIRTY_RENDER);
     } else if (action == LNV_TE_MENU_COPY && hi > lo && !pwd) {
         lnv_te_clipboard_copy_(ui, txt + lo, hi - lo);
@@ -715,6 +740,7 @@ static void lnv_wtf_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         lnv_wtf_undo_clear_(self->ui->alloc, st);
         if (self->ui->focused_node.id == self->node.id) {
             self->ui->focus_edit_version++;
+            lnv_wtf_update_ime_rect_(self);
         }
     }
 }
@@ -732,23 +758,9 @@ static LnvMeasureResult lnv_wtf_measure_(const LnvWidgetSelf *self, LnvConstrain
     if (st == NULL || n == NULL) return m;
 
     {
-        size_t dlen = 0u;
-        const char *disp = lnv_wtf_build_display_(self->ui, n, st, &dlen);
-        if (dlen > 0u) {
-            LnvUiTextParams_ tp;
-            LnvMeasureResult tm;
-            memset(&tp, 0, sizeof(tp));
-            tp.text = disp;
-            tp.text_len = dlen;
-            tp.max_width = INFINITY;
-            tp.max_lines = 1u;
-            tp.wrap = 0u;
-            tm = lnv_w_text_cache_measure_(self->ui, n, &st->text_cache, &tp);
-            if (tm.size.y > line_h) line_h = tm.size.y;
-            m.baseline = tm.baseline;
-        } else if (st->text_cache.layout != NULL) {
-            lnv_w_text_cache_fini_(self->ui, &st->text_cache);
-        }
+        LnvMeasureResult tm = lnv_wtf_sync_text_cache_(self->ui, n, st);
+        if (tm.size.y > line_h) line_h = tm.size.y;
+        m.baseline = tm.baseline;
     }
 
     {
@@ -1153,6 +1165,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
                 st->anchor = 0u;
                 st->caret = tlen;
                 lnv_uisem_notify_text_sel_(self->ui, self->node);
+                lnv_wtf_update_ime_rect_(self);
                 lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
                 return true;
             }

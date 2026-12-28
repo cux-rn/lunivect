@@ -21067,6 +21067,195 @@ static void test_pro_tree_view_rtl_keys(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct ImeCaretSpy_ {
+    bool enabled;
+    LnvRect rect;
+    uint32_t calls;
+    const char *clip;
+} ImeCaretSpy_;
+
+static LnvResult ime_spy_set_text_input_(void *user, bool enabled, LnvRect rect)
+{
+    ImeCaretSpy_ *s = (ImeCaretSpy_ *)user;
+    if (s != NULL) {
+        s->enabled = enabled;
+        s->rect = rect;
+        s->calls++;
+    }
+    return LNV_OK;
+}
+
+static LnvResult ime_spy_get_clipboard_(void *user, LnvStrBuf *out)
+{
+    ImeCaretSpy_ *s = (ImeCaretSpy_ *)user;
+    if (s == NULL || s->clip == NULL) return LNV_ERR_NOT_FOUND;
+    return lnv_strbuf_append_cstr(out, s->clip);
+}
+
+/* KI-2163: IME caret rect must reflect the updated layout immediately after typing, pasting, preedit+selection,
+ * and TextArea paste / lnv_text_area_set_selection, without stale-layout grapheme boundary warnings. */
+static void test_pro_ime_caret_updates_after_edits(void)
+{
+    ProFx_ f;
+    ImeCaretSpy_ ime;
+    LnvUiHostServices host;
+    LnvNode tf = {0u}, ta = {0u};
+    LnvEvent ev;
+    LnvTextRange sel;
+    float x_before, x_typed, x_truth, x_pasted, x_ta_before, x_ta_pasted;
+    uint32_t calls_before;
+    int64_t ts = 1000000LL;
+
+    memset(&ime, 0, sizeof(ime));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &ime;
+    host.set_text_input = ime_spy_set_text_input_;
+    host.get_clipboard_text = ime_spy_get_clipboard_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, true));
+    if (f.te == NULL) {
+        pro_fx_destroy_(&f);
+        return;
+    }
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(34.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "ab"));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, "ab"));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts);
+
+    /* 1. TextField: typing advances IME caret immediately to the freshly shaped caret position. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_POINTER));
+    sel.start_byte = 2u;
+    sel.end_byte = 2u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    x_before = ime.rect.x;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.text.text = "WWWW";
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    x_typed = ime.rect.x;
+
+    /* Move Left then Right to query ground-truth caret X on the laid-out text. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.key.key = LNV_KEY_LEFT;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.u.key.key = LNV_KEY_RIGHT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    x_truth = ime.rect.x;
+    LNV_CHECK(x_truth > x_before + 10.0f);
+    LNV_CHECK_NEAR(x_typed, x_truth, 0.5f);
+
+    /* 2. TextField: pasting advances IME caret immediately to the freshly shaped position. */
+    ime.clip = "MMMM";
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.key.key = (LnvKey)'v';
+    ev.u.key.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    x_pasted = ime.rect.x;
+    ev.u.key.key = LNV_KEY_LEFT;
+    ev.u.key.mods = 0u;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.u.key.key = LNV_KEY_RIGHT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    x_truth = ime.rect.x;
+    LNV_CHECK(x_truth > x_typed + 10.0f);
+    LNV_CHECK_NEAR(x_pasted, x_truth, 0.5f);
+
+    /* 3. TextField: active preedit cleared by lnv_text_field_set_selection reports caret without stale preedit. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "ab"));
+    sel.start_byte = 0u;
+    sel.end_byte = 0u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.editing.text = "WWWWWW";
+    ev.u.editing.cursor = 6;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    sel.start_byte = 2u;
+    sel.end_byte = 2u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+    LNV_CHECK_NEAR(ime.rect.x, x_before, 0.5f);
+
+    /* 4. TextField: replacing emoji with ASCII so caret lands inside old emoji bytes computes fresh X. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "a\xF0\x9F\x98\x80"));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    sel.start_byte = 0u;
+    sel.end_byte = 5u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.text.text = "abc";
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    x_typed = ime.rect.x;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.key.key = LNV_KEY_LEFT;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.u.key.key = LNV_KEY_RIGHT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(x_typed, ime.rect.x, 0.5f);
+
+    /* 5. TextArea: paste and lnv_text_area_set_selection both report updated IME caret rects. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_POINTER));
+    sel.start_byte = 2u;
+    sel.end_byte = 2u;
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, sel));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    x_ta_before = ime.rect.x;
+    calls_before = ime.calls;
+
+    ime.clip = "WWWW";
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.key.key = (LnvKey)'v';
+    ev.u.key.mods = LNV_MOD_PRIMARY;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK(ime.calls > calls_before);
+    x_ta_pasted = ime.rect.x;
+    LNV_CHECK(x_ta_pasted > x_ta_before + 10.0f);
+
+    calls_before = ime.calls;
+    sel.start_byte = 0u;
+    sel.end_byte = 2u;
+    LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, sel));
+    LNV_CHECK(ime.calls > calls_before);
+    LNV_CHECK_NEAR(ime.rect.x, x_ta_before, 0.5f);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21240,5 +21429,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_editable_select_oom_atomic", test_pro_combo_box_editable_select_oom_atomic},
     {"ui.pro.tree_view_selection_mode_none", test_pro_tree_view_selection_mode_none},
     {"ui.pro.tree_view_rtl_keys", test_pro_tree_view_rtl_keys},
+    {"ui.pro.ime_caret_updates_after_edits", test_pro_ime_caret_updates_after_edits},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

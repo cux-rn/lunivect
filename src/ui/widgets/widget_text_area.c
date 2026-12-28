@@ -1931,6 +1931,17 @@ static void lnv_wta_word_bounds_at_(const LnvUi *ui, const LnvUiTextAreaState_ *
     }
 }
 
+static void lnv_wta_update_ime_for_(LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvWidgetSelf self;
+    if (n == NULL || n->widget_state == NULL) return;
+    self.ui = ui;
+    self.node = node;
+    self.state = n->widget_state;
+    lnv_wta_update_ime_rect_(&self);
+}
+
 /* `text`, which is pasted or dropped, in place of what is in [lo, hi). `select`: it is selected then. false: nothing has changed. */
 static bool lnv_wta_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st, size_t lo, size_t hi, const char *text, size_t len,
                          bool select)
@@ -1947,6 +1958,7 @@ static bool lnv_wta_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st
         if (lnv_wta_apply_splice_(ui, st, lo, hi, clean != NULL ? clean : "", clean_len, nc, select ? (uint32_t)lo : nc, true,
                                   LNV_TE_EDIT_OTHER) == LNV_OK) {
             lnv_wta_ensure_caret_visible_(ui, n, st);
+            lnv_wta_update_ime_for_(ui, node);
             lnv_wta_sync_events_(ui, node, true, true);
             changed = true;
         }
@@ -1971,6 +1983,7 @@ static void lnv_wta_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ acti
         st->anchor = 0u;
         st->caret = (uint32_t)st->len;
         st->has_preferred_x = false;
+        lnv_wta_update_ime_for_(ui, owner);
         lnv_wta_sync_events_(ui, owner, false, true);
     } else if (action == LNV_TE_MENU_COPY && hi > lo) {
         size_t slen = hi - lo;
@@ -1992,6 +2005,7 @@ static void lnv_wta_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ acti
         }
         if (lnv_wta_apply_splice_(ui, st, lo, hi, "", 0u, (uint32_t)lo, (uint32_t)lo, true, LNV_TE_EDIT_OTHER) == LNV_OK) {
             lnv_wta_ensure_caret_visible_(ui, n, st);
+            lnv_wta_update_ime_for_(ui, owner);
             lnv_wta_sync_events_(ui, owner, true, true);
         }
     } else if (action == LNV_TE_MENU_PASTE && !ro) {
@@ -2684,6 +2698,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 st->anchor = 0u;
                 st->caret = (uint32_t)st->len;
                 st->has_preferred_x = false;
+                lnv_wta_update_ime_rect_(self);
                 lnv_wta_sync_events_(self->ui, self->node, false, true);
                 return true;
             }
@@ -2897,6 +2912,7 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 lnv_wta_clamp_scroll_(self->ui, n, st);
                 if (self->ui->focused_node.id == self->node.id) {
                     self->ui->focus_edit_version++;
+                    lnv_wta_update_ime_rect_(self);
                 }
                 lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
             }
@@ -3232,12 +3248,17 @@ LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange rang
         !lnv_wta_is_cp_boundary_(st, range.end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    lnv_te_preedit_clear_(&st->preedit);
+    if (st->preedit.len > 0u) {
+        lnv_te_preedit_clear_(&st->preedit);
+        st->doc_ver++;
+        lnv_wta_invalidate_vis_cache_(st);
+    }
     st->anchor = range.start_byte;
     st->caret = range.end_byte;
     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
     st->undo_break = true;
     st->has_preferred_x = false;
+    lnv_wta_update_ime_for_(ui, node);
     lnv_wta_sync_events_(ui, node, false, true);
     return LNV_OK;
 }
@@ -3277,6 +3298,9 @@ LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange rang
         lnv_te_preedit_clear_(&st->preedit);
         lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
         if (had_pre) {
+            st->doc_ver++;
+            lnv_wta_invalidate_vis_cache_(st);
+            lnv_wta_update_ime_for_(ui, node);
             lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
         }
         return LNV_OK;
@@ -3285,7 +3309,10 @@ LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange rang
     r = lnv_wta_apply_splice_(ui, st, range.start_byte, range.end_byte,
                               clean, clean_len, next_c, next_c, true, LNV_TE_EDIT_OTHER);
     lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
-    if (r == LNV_OK) lnv_wta_sync_events_(ui, node, true, true);
+    if (r == LNV_OK) {
+        lnv_wta_update_ime_for_(ui, node);
+        lnv_wta_sync_events_(ui, node, true, true);
+    }
     return r;
 }
 
@@ -3322,6 +3349,7 @@ LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node)
     }
     st->undo_break = true;
     lnv_wta_ensure_caret_visible_(ui, n, st);
+    lnv_wta_update_ime_for_(ui, node);
     lnv_wta_sync_events_(ui, node, true, true);
     return LNV_OK;
 }
@@ -3345,6 +3373,7 @@ LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node)
     }
     st->undo_break = true;
     lnv_wta_ensure_caret_visible_(ui, n, st);
+    lnv_wta_update_ime_for_(ui, node);
     lnv_wta_sync_events_(ui, node, true, true);
     return LNV_OK;
 }
