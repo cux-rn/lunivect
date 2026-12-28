@@ -841,6 +841,9 @@ typedef struct LnvUiMotionHooks_ {
     bool (*on_node_destroy)(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
                             LnvRect local_bounds, LnvRect win_bounds, bool was_visible);
     void (*on_node_reclaim)(LnvUi *ui, struct LnvUiNode_ *n);
+    /* Around taking everything but the picture from the root of an exit. Before (`done` false): false if that has been done already.
+     * After: false if the exit has ended in the meantime, because a handler or `fini` has asked for that. */
+    bool (*on_exit_strip)(LnvUi *ui, struct LnvUiNode_ *n, bool done);
     void (*on_node_detach)(LnvUi *ui, struct LnvUiNode_ *n, LnvNode old_parent, LnvViewportId old_vp, LnvRect win_bounds);
     void (*on_popup_open)(LnvUi *ui, LnvNode content, LnvViewportId vp);
     void (*on_popup_close)(LnvUi *ui, const LnvUiPopupEntry_ *pe, struct LnvUiNode_ *cn);

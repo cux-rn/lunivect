@@ -210,17 +210,24 @@ static LNV_UI_NOINLINE_ LnvUiNode_ *mot_raw_node_(const LnvUi *ui, LnvNode h)
 }
 
 /* `anchored`: a motion begins when it is first drawn. */
-#define LNV_MOT_WAITS 0u /* not drawn yet; start_ns: since when */
+#define LNV_MOT_WAITS 0u /* not drawn yet; start_ns: since when, LNV_MOT_LATER: from the next update on */
 #define LNV_MOT_RUNS  1u
 #define LNV_MOT_DRAWN 2u /* start_ns: the frame that has drawn it */
+#define LNV_MOT_LATER INT64_MAX
 
 /* False: it waits. A frame has its time from before its update, which may have taken long, so of what passes between the first
  * picture and the second one no more counts than one frame. A viewport that is not drawn at all, minimised for example, does
  * not keep the others busy for more than a second. */
 static LNV_UI_NOINLINE_ bool mot_runs_(uint8_t *anchored, int64_t *start, int64_t now)
 {
-    if (*anchored == LNV_MOT_WAITS && now - *start < LNV_NS_PER_SEC) return false;
-    if (*anchored == LNV_MOT_DRAWN && now - *start > LNV_MOT_FIRST_NS) *start = now - LNV_MOT_FIRST_NS;
+    if (*anchored == LNV_MOT_WAITS) {
+        if (*start > now) *start = now; /* LNV_MOT_LATER */
+        if (now - *start < LNV_NS_PER_SEC) return false;
+    }
+    if (*anchored == LNV_MOT_DRAWN) {
+        if (now <= *start) return true; /* the same frame once more: the next one is still the second */
+        if (now - *start > LNV_MOT_FIRST_NS) *start = now - LNV_MOT_FIRST_NS;
+    }
     *anchored = LNV_MOT_RUNS;
     return true;
 }
@@ -680,7 +687,8 @@ static LNV_UI_NOINLINE_ bool mot_start_exit_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNo
     ex->is_popup = is_popup ? 1u : 0u;
     ex->has_scrim = has_scrim ? 1u : 0u;
     ex->scrim_col = scrim_col;
-    ex->start_ns = ui->has_frame ? ui->frame.time_ns : 0;
+    /* Between two frames the time is that of the last one, which may be long ago. */
+    ex->start_ns = ex->anchored == LNV_MOT_WAITS ? LNV_MOT_LATER : ui->has_frame ? ui->frame.time_ns : 0;
     ex->duration_ns = efx.dur;
     ex->start_p = ex->p = start_p;
     ex->distance = efx.dist;
@@ -1338,10 +1346,7 @@ static void lnv_uimotion_on_node_reclaim_(LnvUi *ui, LnvUiNode_ *n)
         }
     }
     ex_idx = mot_find_exit_(m, n);
-    if (ex_idx != SIZE_MAX && (n->layout.motion_flags & LNV_UI_MOT_EXITING) != 0u) {
-        ((LnvUiMotExit_ *)m->exits.data)[ex_idx].stripped = 1u;
-        ex_idx = SIZE_MAX;
-    }
+    if ((n->layout.motion_flags & LNV_UI_MOT_EXITING) != 0u) ex_idx = SIZE_MAX; /* it goes on */
     if (ex_idx == SIZE_MAX && (n->layout.motion_flags & LNV_UI_MOT_HAS_EXITS) == 0u) return;
     if (ex_idx != SIZE_MAX) mot_drop_exit_(ui, m, ex_idx, false);
     for (i = 0u; i < m->exits.count; ++i) {
@@ -1349,6 +1354,18 @@ static void lnv_uimotion_on_node_reclaim_(LnvUi *ui, LnvUiNode_ *n)
         if (ex->parent.id == n->self_handle.id && ex->root.id != 0u) mot_drop_exit_(ui, m, i, true);
     }
     mot_sweep_exits_(ui, m);
+}
+
+static bool lnv_uimotion_on_exit_strip_(LnvUi *ui, LnvUiNode_ *n, bool done)
+{
+    LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
+    const size_t ex_idx = mot_find_exit_(m, n);
+    LnvUiMotExit_ *ex;
+    if (ex_idx == SIZE_MAX) return !done;
+    ex = &((LnvUiMotExit_ *)m->exits.data)[ex_idx];
+    if (!done) return ex->stripped == 0u;
+    ex->stripped = 1u;
+    return true;
 }
 
 static void lnv_uimotion_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent, LnvViewportId old_vp,
@@ -2108,6 +2125,7 @@ static const LnvUiMotionHooks_ lnv_uimotion_hooks_ = {
     lnv_uimotion_destroy_, lnv_uimotion_finish_, lnv_uimotion_needs_frame_,
     lnv_uimotion_begin_update_, lnv_uimotion_on_arrange_, lnv_uimotion_end_layout_,
     lnv_uimotion_on_visibility_, lnv_uimotion_on_node_destroy_, lnv_uimotion_on_node_reclaim_,
+    lnv_uimotion_on_exit_strip_,
     lnv_uimotion_on_node_detach_, lnv_uimotion_on_popup_open_, lnv_uimotion_on_popup_close_,
     lnv_uimotion_on_viewport_destroy_, lnv_uimotion_draw_node_,
     lnv_uimotion_draw_exiting_children_, lnv_uimotion_draw_viewport_exits_,

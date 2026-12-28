@@ -3034,7 +3034,350 @@ static void test_motion_random_calls(void)
     }
 }
 
+/* `fini` of a class of the application, and handlers of the application, end all motions while a node is made ready for its exit. */
+typedef struct MotFin_ {
+    uint32_t finis;
+    bool ends;
+} MotFin_;
+
+static LnvResult mot_fin_init_(const LnvWidgetSelf *self)
+{
+    *(MotFin_ **)self->state = (MotFin_ *)lnv_ui_widget_user(self->ui, lnv_node_widget(self->ui, self->node));
+    return LNV_OK;
+}
+
+static void mot_fin_fini_(const LnvWidgetSelf *self)
+{
+    MotFin_ *c = self->state != NULL ? *(MotFin_ **)self->state : NULL;
+    LNV_CHECK(c != NULL); /* else it has had its fini already */
+    if (c == NULL) return;
+    c->finis++;
+    if (c->ends) lnv_ui_finish_motion(self->ui);
+}
+
+static LnvNode mot_fin_node_(MotDraw_ *f, MotFin_ *c)
+{
+    LnvWidgetClassDesc cd = lnv_widget_class_desc_default();
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassId id = 0u;
+    LnvNode n = {0u};
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.init = mot_fin_init_;
+    cb.fini = mot_fin_fini_;
+    cd.name = "MotFin";
+    cd.callbacks = &cb;
+    cd.state_size = sizeof(MotFin_ *);
+    cd.user = c;
+    LNV_CHECK_OK(lnv_ui_register_widget(f->ui, &cd, &id));
+    LNV_CHECK_OK(lnv_node_create(f->ui, id, &n));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    return n;
+}
+
+static void test_motion_finished_in_fini(void)
+{
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    int child;
+    for (child = 0; child < 2; ++child) {
+        MotDraw_ f;
+        MotFin_ c;
+        LnvNode n, top;
+        size_t before;
+        if (!mot_draw_open_(&f, 1.0f)) return;
+        memset(&c, 0, sizeof(c));
+        c.ends = true;
+        before = lnv_handle_table_count(&f.ui->nodes);
+        n = mot_fin_node_(&f, &c);
+        top = n;
+        if (child != 0) {
+            top = mot_box_(&f, f.page, 10.0f, 10.0f, 50.0f, 50.0f, lnv_color8(255u, 0u, 0u, 255u));
+            LNV_CHECK_OK(lnv_node_append(f.ui, top, n));
+        } else {
+            LNV_CHECK_OK(lnv_node_append(f.ui, f.page, n));
+        }
+        LNV_CHECK_OK(lnv_node_set(f.ui, top, LNV_PROP_EXIT_MOTION, &vf));
+        mot_step_and_draw_(&f, 16);
+        lnv_node_destroy(f.ui, top);
+        LNV_CHECK_EQ_U64(c.finis, 1u);
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK_EQ_U64(lnv_handle_table_count(&f.ui->nodes), before);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        mot_draw_close_(&f);
+        LNV_CHECK_EQ_U64(c.finis, 1u);
+    }
+}
+
+static void mot_ends_all_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ev);
+    (*(int *)user)++;
+    lnv_ui_finish_motion(ui);
+}
+
+static void test_motion_finished_by_a_submenu_that_closes(void)
+{
+    MotDraw_ f;
+    LnvValue v = lnv_value_flags(MOT_FADE);
+    LnvNode menu = {0u}, item = {0u}, sub = {0u}, in_sub = {0u};
+    LnvEvent ev;
+    int told = 0;
+    size_t with_all;
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_EXTENDED));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU, &menu));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU_ITEM, &item));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU, &sub));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU_ITEM, &in_sub));
+    LNV_CHECK_OK(lnv_node_append(f.ui, menu, item));
+    LNV_CHECK_OK(lnv_node_append(f.ui, sub, in_sub));
+    LNV_CHECK_OK(lnv_node_set(f.ui, menu, LNV_PROP_EXIT_MOTION, &v));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_NODE;
+    v.u.node = sub;
+    LNV_CHECK_OK(lnv_node_set(f.ui, item, LNV_PROP_SUBMENU, &v));
+    LNV_CHECK_OK(lnv_node_on(f.ui, sub, LNV_UI_EVENT_POPUP_CLOSED, 0u, mot_ends_all_, &told, NULL));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, menu)); /* one that is always there */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, item, LNV_FOCUS_PROGRAM));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_RIGHT;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_U64(f.ui->popups.count, 1u);
+    with_all = lnv_handle_table_count(&f.ui->nodes);
+    lnv_node_destroy(f.ui, menu);
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT(told, 1);
+    LNV_CHECK_EQ_U64(f.ui->popups.count, 0u);
+    LNV_CHECK_EQ_U64(lnv_handle_table_count(&f.ui->nodes), with_all - 2u); /* the menu and its item */
+    mot_draw_close_(&f); /* and nothing leaks */
+}
+
+/* Many nodes are destroyed in a handler and there is no memory for the list of them: all nodes are looked through, and one that is
+ * on its way out already must not be taken apart again. */
+#define MOT_MANY 40
+typedef struct MotMany_ {
+    LnvNode node[MOT_MANY];
+    MotDraw_ *f;
+    int calls;
+} MotMany_;
+
+static void mot_destroy_many_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    MotMany_ *c = (MotMany_ *)user;
+    int i;
+    LNV_UNUSED(ev);
+    c->calls++;
+    lnv_tracking_allocator_fail_after(&c->f->tracker, 0);
+    for (i = 0; i < MOT_MANY; ++i) lnv_node_destroy(ui, c->node[i]);
+    lnv_tracking_allocator_fail_after(&c->f->tracker, -1);
+}
+
+static void test_motion_no_memory_to_destroy_while_one_leaves(void)
+{
+    MotDraw_ f;
+    MotFin_ c;
+    MotMany_ many;
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    LnvNode n, button;
+    LnvEvent ev;
+    size_t before;
+    int i;
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    memset(&c, 0, sizeof(c));
+    memset(&many, 0, sizeof(many));
+    many.f = &f;
+    button = mot_box_(&f, f.page, 100.0f, 10.0f, 40.0f, 40.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_on(f.ui, button, LNV_UI_EVENT_CLICK, 0u, mot_destroy_many_, &many, NULL));
+    before = lnv_handle_table_count(&f.ui->nodes);
+    n = mot_fin_node_(&f, &c);
+    LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, n));
+    for (i = 0; i < MOT_MANY; ++i) many.node[i] = mot_box_(&f, f.page, 100.0f, 60.0f, 10.0f, 10.0f, lnv_color8(0u, 255u, 0u, 255u));
+    mot_step_and_draw_(&f, 16);
+    lnv_node_destroy(f.ui, n);
+    LNV_CHECK_EQ_U64(c.finis, 1u);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.x = 120.0f;
+    ev.u.pointer.y = 30.0f;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT(many.calls, 1);
+    LNV_CHECK_EQ_U64(c.finis, 1u);
+    mot_step_and_draw_(&f, 17);
+    mot_step_and_draw_(&f, 1000);
+    LNV_CHECK_EQ_U64(c.finis, 1u);
+    LNV_CHECK_EQ_U64(lnv_handle_table_count(&f.ui->nodes), before);
+    mot_draw_close_(&f);
+}
+
+/* RFC-0046 §7: between the first picture and the second one no more than one frame counts, also if the first frame is updated twice. */
+static void test_motion_first_frame_updated_twice(void)
+{
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    int draws;
+    for (draws = 0; draws < 2; ++draws) {
+        MotDraw_ f;
+        LnvNode goes, comes;
+        if (!mot_draw_open_(&f, 1.0f)) return;
+        goes = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+        LNV_CHECK_OK(lnv_node_set(f.ui, goes, LNV_PROP_EXIT_MOTION, &vf));
+        mot_step_and_draw_(&f, 16);
+        lnv_node_destroy(f.ui, goes);
+        comes = mot_box_(&f, f.page, 50.0f, 10.0f, 20.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u));
+        LNV_CHECK_OK(lnv_node_set(f.ui, comes, LNV_PROP_ENTER_MOTION, &vf));
+        mot_one_update_(&f, 16);
+        mot_draw_frame_(&f);
+        mot_one_update_(&f, 0); /* what has come up to be done in the meantime, at the same time */
+        if (draws != 0) mot_draw_frame_(&f);
+        mot_one_update_(&f, 2000);
+        mot_draw_frame_(&f);
+        LNV_CHECK((int)mot_px_(&f, 60, 20)[1] < 128); /* still at its beginning */
+        LNV_CHECK((int)mot_px_(&f, 20, 20)[0] > 128);
+        mot_draw_close_(&f);
+    }
+}
+
+/* Nothing has happened for some seconds. Then the program destroys a node, or closes a popup, before the next frame begins: the time
+ * that is known then is that of the last frame. */
+static void test_motion_leaves_after_some_idle_seconds(void)
+{
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    int popup;
+    for (popup = 0; popup < 2; ++popup) {
+        MotDraw_ f;
+        LnvNode a;
+        int x0, y0, x1, y1, k;
+        if (!mot_draw_open_(&f, 1.0f)) return;
+        a = mot_box_(&f, f.page, 10.0f, 10.0f, 40.0f, 40.0f, lnv_color8(255u, 0u, 0u, 255u));
+        LNV_CHECK_OK(lnv_node_set(f.ui, a, LNV_PROP_EXIT_MOTION, &vf));
+        if (popup != 0) {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            LNV_CHECK_OK(lnv_node_detach(f.ui, a));
+            pd.content = a;
+            pd.placement = LNV_POPUP_CENTER;
+            LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+        }
+        mot_step_and_draw_(&f, 16);
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        f.now_ns += 5 * LNV_NS_PER_SEC;
+        if (popup != 0) lnv_ui_close_popup(f.ui, a);
+        else lnv_node_destroy(f.ui, a);
+        for (k = 0; k < 2; ++k) {
+            mot_one_update_(&f, k * 16);
+            mot_draw_frame_(&f);
+            LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+        }
+        mot_step_and_draw_(&f, 1000);
+        LNV_CHECK(!mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        mot_draw_close_(&f);
+    }
+}
+
+/* What changes while something is under way goes on from there: a move with its speed, an enter that turns into an exit with what is
+ * left of the time. */
+static void test_motion_changes_on_the_way(void)
+{
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    MotDraw_ f;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvNode a, b, pop;
+    int x[4], x0, y0, x1, y1, seen;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    a = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, a, LNV_PROP_MOVE_MOTION, true));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(110.0f)));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 50);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x[0], &y0, &x1, &y1));
+    mot_step_and_draw_(&f, 10);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x[1], &y0, &x1, &y1));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, a, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(200.0f)));
+    mot_step_and_draw_(&f, 1);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x[2], &y0, &x1, &y1));
+    mot_step_and_draw_(&f, 10);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x[3], &y0, &x1, &y1));
+    LNV_CHECK(x[1] - x[0] >= 4);
+    LNV_CHECK(x[3] - x[2] >= x[1] - x[0] - 1); /* from rest it would be one or two */
+    lnv_node_destroy(f.ui, a);
+
+    /* A popup that is closed, opened again and made wider at once, while it grows: it goes to its new size. */
+    pop = mot_box_(&f, f.page, 0.0f, 0.0f, 40.0f, 30.0f, lnv_color8(0u, 0u, 255u, 255u));
+    LNV_CHECK_OK(lnv_node_detach(f.ui, pop));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, pop, LNV_PROP_MOVE_MOTION, true));
+    pd.content = pop;
+    pd.placement = LNV_POPUP_CENTER;
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 50);
+    lnv_ui_close_popup(f.ui, pop);
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 300);
+    LNV_CHECK(mot_find_bbox_(&f, 2, &x0, &y0, &x1, &y1));
+    LNV_CHECK(x1 - x0 > 160);
+    lnv_ui_close_popup(f.ui, pop);
+    lnv_node_destroy(f.ui, pop);
+
+    b = mot_box_(&f, f.page, 100.0f, 100.0f, 20.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_EXIT_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 40);
+    seen = (int)mot_px_(&f, 110, 110)[1];
+    LNV_CHECK(seen > 40 && seen < 180);
+    lnv_node_destroy(f.ui, b);
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK((int)mot_px_(&f, 110, 110)[1] > seen / 2);
+    mot_step_and_draw_(&f, seen * 150 / 255 + 20);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 110, 110)[1], 0);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    mot_draw_close_(&f);
+}
+
+/* A window goes while something in it fades: nothing of it is left, and it does not wait for anybody to draw it. */
+static void test_motion_window_goes_with_its_exits(void)
+{
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    MotDraw_ f;
+    LnvUiViewportMetrics vm = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp = 0u;
+    LnvNode own = {0u}, in;
+    size_t before;
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    vm.width = vm.height = 100.0f;
+    vm.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &own));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, own));
+    LNV_REQUIRE(lnv_ui_viewport_create_(f.ui, own, "Two", lnv_rect(0.0f, 0.0f, 100.0f, 100.0f), &vm, &vp) == LNV_OK);
+    before = lnv_handle_table_count(&f.ui->nodes);
+    in = mot_box_(&f, own, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, in, LNV_PROP_EXIT_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    lnv_node_destroy(f.ui, in);
+    LNV_CHECK_EQ_U64(lnv_handle_table_count(&f.ui->nodes), before + 1u); /* its picture */
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(f.ui, vp, false));
+    LNV_CHECK_EQ_U64(lnv_handle_table_count(&f.ui->nodes), before);
+    mot_draw_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_motion) = {
+    {"ui.motion.window_goes_with_its_exits", test_motion_window_goes_with_its_exits},
+    {"ui.motion.changes_on_the_way", test_motion_changes_on_the_way},
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
     {"ui.motion.enter_formulas_and_directions", test_motion_enter_formulas_and_directions},
@@ -3056,5 +3399,10 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.never_drawn_comes_to_its_end", test_motion_never_drawn_comes_to_its_end},
     {"ui.motion.slow_first_frame", test_motion_slow_first_frame},
     {"ui.motion.finished_in_the_handler_that_destroys", test_motion_finished_in_the_handler_that_destroys},
+    {"ui.motion.finished_in_fini", test_motion_finished_in_fini},
+    {"ui.motion.finished_by_a_submenu_that_closes", test_motion_finished_by_a_submenu_that_closes},
+    {"ui.motion.no_memory_to_destroy_while_one_leaves", test_motion_no_memory_to_destroy_while_one_leaves},
+    {"ui.motion.first_frame_updated_twice", test_motion_first_frame_updated_twice},
+    {"ui.motion.leaves_after_some_idle_seconds", test_motion_leaves_after_some_idle_seconds},
 };
 LNV_TEST_SUITE_COUNT(ui_motion);

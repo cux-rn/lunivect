@@ -3862,6 +3862,279 @@ static void test_binding_rebind_out_of_memory(void)
     }
 }
 
+/* What a binding calls is code of the application, and that can do anything to the binding: cancel it, make another one, set the property. */
+typedef struct BusyModel_ {
+    LnvModel base;
+    char text[24];
+    char path[24]; /* the path that `get` was given, looked at once more after `in_get` */
+    LnvModelChangedFn fn;
+    void *fn_user;
+    uint32_t subs;
+    LnvResult set_r;
+    bool other_type; /* `get` gives a number */
+    void (*in_get)(void);   /* each is called once */
+    void (*in_unsub)(void);
+} BusyModel_;
+
+static struct {
+    LnvUi *ui;
+    LnvNode node;
+    LnvPropId prop;
+    LnvSubscription sub;
+    BusyModel_ m[3];
+    void (*in_changed)(void);
+    void (*in_convert)(void);
+    char converted[24]; /* the value that the converter was given, looked at after `in_convert` */
+} g_busy_;
+
+static void busy_run_(void (**what)(void))
+{
+    void (*fn)(void) = *what;
+    *what = NULL;
+    if (fn != NULL) fn();
+}
+
+static void busy_copy_(char dst[24], const char *src, size_t len)
+{
+    if (len > 23u) len = 23u;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+static LnvResult busy_get_(LnvModel *model, const char *path, LnvValue *out_value)
+{
+    BusyModel_ *m = (BusyModel_ *)model;
+    busy_run_(&m->in_get);
+    busy_copy_(m->path, path, 5u); /* all of them are that long */
+    *out_value = m->other_type ? lnv_value_int(3) : lnv_value_string(m->text, strlen(m->text));
+    return LNV_OK;
+}
+
+static LnvResult busy_set_(LnvModel *model, const char *path, const LnvValue *value)
+{
+    BusyModel_ *m = (BusyModel_ *)model;
+    const LnvResult r = m->set_r;
+    LNV_UNUSED(path);
+    m->set_r = LNV_OK;
+    if (r == LNV_OK) busy_copy_(m->text, value->u.str.ptr, value->u.str.len);
+    return r;
+}
+
+static LnvResult busy_sub_(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    BusyModel_ *m = (BusyModel_ *)model;
+    LNV_UNUSED(path);
+    m->fn = fn;
+    m->fn_user = user;
+    m->subs++;
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void busy_unsub_(LnvModel *model, uint64_t token)
+{
+    BusyModel_ *m = (BusyModel_ *)model;
+    LNV_UNUSED(token);
+    m->subs--;
+    busy_run_(&m->in_unsub);
+}
+
+static const LnvModelVtbl busy_vtbl_ = {(uint32_t)sizeof(LnvModelVtbl), busy_get_, busy_set_, busy_sub_, busy_unsub_};
+
+static LnvResult busy_convert_(void *user, const LnvValue *in, LnvValue *out, bool to_model)
+{
+    LNV_UNUSED(user);
+    *out = *in;
+    if (to_model) {
+        busy_run_(&g_busy_.in_convert);
+        busy_copy_(g_busy_.converted, in->u.str.ptr, in->u.str.len);
+    }
+    return LNV_OK;
+}
+
+static void busy_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    LNV_UNUSED(self);
+    if (prop == g_busy_.prop) busy_run_(&g_busy_.in_changed);
+}
+
+static void busy_free_(void *user, void *p, size_t size, size_t align)
+{
+    const LnvAllocator *d = (const LnvAllocator *)user;
+    if (p != NULL) memset(p, 0xDD, size); /* whoever still looks at it sees that */
+    d->free(d->user, p, size, align);
+}
+
+static LnvContext *busy_open_(void)
+{
+    static LnvAllocator a; /* the context keeps it */
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPropertyDesc pdesc;
+    LnvWidgetClassDesc wdesc;
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassId wid = 0u;
+    uint32_t i;
+    memset(&g_busy_, 0, sizeof(g_busy_));
+    memset(&a, 0, sizeof(a));
+    a.size = (uint32_t)sizeof(a);
+    a.alloc = rg_alloc_;
+    a.realloc = rg_realloc_;
+    a.free = busy_free_;
+    a.user = (void *)(uintptr_t)lnv_default_allocator();
+    cd.allocator = &a;
+    if (lnv_context_create(&cd, &ctx) != LNV_OK) return NULL;
+    if (lnv_ui_create(ctx, NULL, &g_busy_.ui) != LNV_OK) {
+        lnv_context_destroy(ctx);
+        return NULL;
+    }
+    memset(&pdesc, 0, sizeof(pdesc));
+    pdesc.name = "busyText";
+    pdesc.type = LNV_VALUE_STRING;
+    pdesc.flags = LNV_PROP_BINDABLE;
+    pdesc.default_value = lnv_value_string("", 0u);
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.property_changed = busy_changed_;
+    memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.size = (uint32_t)sizeof(wdesc);
+    wdesc.name = "Busy";
+    wdesc.callbacks = &cb;
+    wdesc.properties = &pdesc;
+    wdesc.property_count = 1u;
+    LNV_CHECK_OK(lnv_ui_register_widget(g_busy_.ui, &wdesc, &wid));
+    LNV_CHECK_OK(lnv_ui_find_property(g_busy_.ui, "busyText", &g_busy_.prop));
+    LNV_CHECK_OK(lnv_node_create(g_busy_.ui, wid, &g_busy_.node));
+    LNV_CHECK_OK(lnv_node_append(g_busy_.ui, lnv_ui_root(g_busy_.ui), g_busy_.node));
+    for (i = 0u; i < 3u; ++i) {
+        g_busy_.m[i].base.vtbl = &busy_vtbl_;
+        (void)snprintf(g_busy_.m[i].text, sizeof(g_busy_.m[i].text), "value %u", (unsigned)i);
+    }
+    return ctx;
+}
+
+static void busy_close_(LnvContext *ctx)
+{
+    lnv_ui_destroy(g_busy_.ui);
+    LNV_CHECK_EQ_U64(g_busy_.m[0].subs + g_busy_.m[1].subs + g_busy_.m[2].subs, 0u);
+    lnv_context_destroy(ctx);
+}
+
+static LnvResult busy_bind_(uint32_t i, LnvBindingMode mode)
+{
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    bd.model = &g_busy_.m[i].base;
+    bd.path = "a.b.c";
+    bd.mode = mode;
+    bd.convert = busy_convert_;
+    return lnv_node_bind(g_busy_.ui, g_busy_.node, g_busy_.prop, &bd, &g_busy_.sub);
+}
+
+static const char *busy_text_(void)
+{
+    size_t len = 0u;
+    return lnv_node_get_string(g_busy_.ui, g_busy_.node, g_busy_.prop, &len);
+}
+
+static void busy_cancel_(void) { lnv_ui_unsubscribe(g_busy_.ui, g_busy_.sub); }
+static void busy_clear_(void) { LNV_CHECK_OK(lnv_node_clear(g_busy_.ui, g_busy_.node, g_busy_.prop)); }
+static void busy_type_(void) { LNV_CHECK_OK(lnv_node_set_string(g_busy_.ui, g_busy_.node, g_busy_.prop, "typed")); }
+static void busy_bind_third_(void) { LNV_CHECK_OK(busy_bind_(2u, LNV_BINDING_TWO_WAY)); }
+
+static void test_binding_cancelled_by_what_it_calls(void)
+{
+    LnvContext *ctx = busy_open_();
+    LNV_REQUIRE(ctx != NULL);
+    /* In `get`: the path that it has been given is still there. */
+    LNV_CHECK_OK(busy_bind_(0u, LNV_BINDING_ONE_WAY));
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 16000000LL);
+    g_busy_.m[0].in_get = busy_cancel_;
+    g_busy_.m[0].fn(g_busy_.m[0].fn_user, "a.b.c");
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 32000000LL);
+    LNV_CHECK_EQ_U64(g_busy_.m[0].subs, 0u);
+    LNV_CHECK(strcmp(g_busy_.m[0].path, "a.b.c") == 0);
+
+    /* In the converter, when a value that the model had no memory for is written once more: so is the value. */
+    LNV_CHECK_OK(busy_bind_(1u, LNV_BINDING_TWO_WAY));
+    g_busy_.m[1].set_r = LNV_ERR_OUT_OF_MEMORY;
+    LNV_CHECK_OK(lnv_node_set_string(g_busy_.ui, g_busy_.node, g_busy_.prop, "written twice"));
+    LNV_CHECK(strcmp(g_busy_.m[1].text, "value 1") == 0);
+    g_busy_.in_convert = busy_clear_;
+    g_busy_.converted[0] = '\0';
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 48000000LL);
+    LNV_CHECK(g_busy_.in_convert == NULL);
+    LNV_CHECK(strcmp(g_busy_.converted, "written twice") == 0);
+    LNV_CHECK_EQ_U64(g_busy_.m[1].subs, 0u);
+    busy_close_(ctx);
+}
+
+static void test_binding_of_other_types_and_of_a_node_that_leaves(void)
+{
+    const LnvValue fade = lnv_value_flags(1u);
+    LnvContext *ctx = busy_open_();
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(busy_bind_(0u, LNV_BINDING_ONE_WAY));
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 16000000LL);
+    /* A value that is no text: the text stays, and so does the binding. */
+    g_busy_.m[0].other_type = true;
+    g_busy_.m[0].fn(g_busy_.m[0].fn_user, "a.b.c");
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 32000000LL);
+    LNV_CHECK(strcmp(busy_text_(), "value 0") == 0);
+    g_busy_.m[0].other_type = false;
+    busy_copy_(g_busy_.m[0].text, "another", 7u);
+    g_busy_.m[0].fn(g_busy_.m[0].fn_user, "a.b.c");
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 48000000LL);
+    LNV_CHECK(strcmp(busy_text_(), "another") == 0);
+
+    /* The picture of the node fades, but the model has nothing to do with it any more. */
+    LNV_CHECK_OK(lnv_ui_enable_motion(g_busy_.ui));
+    LNV_CHECK_OK(lnv_node_set_length(g_busy_.ui, g_busy_.node, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(g_busy_.ui, g_busy_.node, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set(g_busy_.ui, g_busy_.node, LNV_PROP_EXIT_MOTION, &fade));
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 64000000LL);
+    p5_step(g_busy_.ui, 100.0f, 100.0f, 80000000LL);
+    LNV_CHECK(!lnv_ui_needs_frame(g_busy_.ui, NULL));
+    lnv_node_destroy(g_busy_.ui, g_busy_.node);
+    LNV_CHECK(lnv_ui_needs_frame(g_busy_.ui, NULL));
+    LNV_CHECK_EQ_U64(g_busy_.m[0].subs, 0u);
+    busy_close_(ctx);
+}
+
+static void test_binding_replaced_by_what_replacing_calls(void)
+{
+    static void (*const what[4])(void) = {busy_bind_third_, busy_type_, busy_clear_, busy_cancel_};
+    uint32_t mode, where, i, k;
+    for (where = 0u; where < 3u; ++where) {
+        for (i = 0u; i < 4u; ++i) {
+            for (mode = 0u; mode < 3u; ++mode) {
+                static const LnvBindingMode modes[3] = {LNV_BINDING_TWO_WAY, LNV_BINDING_ONE_WAY, LNV_BINDING_ONE_TIME};
+                LnvContext *ctx = busy_open_();
+                uint32_t subs = 0u;
+                LNV_REQUIRE(ctx != NULL);
+                if (where == 1u && i == 1u) { /* a value set by the one that hears of it: as without bindings */
+                    busy_close_(ctx);
+                    continue;
+                }
+                LNV_CHECK_OK(busy_bind_(0u, LNV_BINDING_TWO_WAY));
+                p5_step(g_busy_.ui, 100.0f, 100.0f, 16000000LL);
+                if (where == 0u) g_busy_.m[0].in_unsub = what[i];
+                else if (where == 1u) g_busy_.in_changed = what[i];
+                else g_busy_.m[1].in_get = what[i];
+                LNV_CHECK_OK(busy_bind_(1u, modes[mode]));
+                p5_step(g_busy_.ui, 100.0f, 100.0f, 32000000LL);
+                for (k = 0u; k < 3u; ++k) subs += g_busy_.m[k].subs;
+                LNV_CHECK(subs <= 1u); /* a property has one binding */
+                LNV_CHECK_EQ_U64(g_busy_.m[0].subs, 0u);
+                if (i == 0u) LNV_CHECK_EQ_U64(g_busy_.m[2].subs, 1u); /* the last one */
+                for (k = 0u; k < 3u; ++k) {
+                    if (g_busy_.m[k].subs != 0u && (k == 2u || mode == 0u || i != 1u)) LNV_CHECK(strcmp(busy_text_(), g_busy_.m[k].text) == 0);
+                }
+                busy_close_(ctx);
+            }
+        }
+    }
+}
+
 static void test_binding_random_diff_two_way_rules(void)
 {
     static const char *const k_paths[4] = {"p0", "p1", "p2", "p3"};
@@ -4059,6 +4332,9 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.write_back_oom_retries_on_update", test_binding_write_back_oom_retries_on_update},
     {"ui.binding.write_back_of_what_no_property_holds", test_binding_write_back_of_what_no_property_holds},
     {"ui.binding.rebind_out_of_memory", test_binding_rebind_out_of_memory},
+    {"ui.binding.cancelled_by_what_it_calls", test_binding_cancelled_by_what_it_calls},
+    {"ui.binding.other_types_and_a_node_that_leaves", test_binding_of_other_types_and_of_a_node_that_leaves},
+    {"ui.binding.replaced_by_what_replacing_calls", test_binding_replaced_by_what_replacing_calls},
     {"ui.binding.random_diff_two_way_rules", test_binding_random_diff_two_way_rules},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);

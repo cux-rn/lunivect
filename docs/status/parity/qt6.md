@@ -78,7 +78,7 @@
 | `QColorSpace` / 感知色彩空间 | ICC 色彩管理、Display P3/Rec.2020、Oklab/OKLCH 与 HDR | planned | `T6-PAR-01`, `T6-REF-01` | 1.0 核心：Oklab/OKLCH 归 `RFC-0029`；ICC/Display P3/HDR 输出另开色彩管理 RFC（`T6-RFC-04`），CMYK 软打样放 1.x |
 | `QImage` / `QImageReader`（静态） | PNG/JPEG 头探测、解码与预乘转换 | implemented | `LnvImage`, `lnv_image_info`, `lnv_image_decode`, `lnv_image_premultiply_rgba8` | APNG 仅解首帧；WebP/TIFF/BMP/ICO/TGA 与动图见 `T6-PAR-06` |
 | `QMovie`（GIF / APNG / 动画 WebP） | 多帧动图增量解码与播放 | planned | `T6-PAR-06` | 1.0 可选构建开关（`RFC-0029` §9.2，纯 C17 归 `Lunivect::Image`） |
-| `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline`, `LNV_PROP_LETTER_SPACING`, `LNV_PROP_FONT_FEATURES` | 控件的字距、OpenType 特性和自动缩字号见 `RFC-0038`；缺波浪/虚线/双线/上划线与逐字形动画（`RFC-0029` §5.5 覆盖） |
+| `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline`, `LNV_PROP_LETTER_SPACING`, `LNV_PROP_FONT_FEATURES`, `LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE`, `LNV_TEXT_ALIGN_JUSTIFY`, `LNV_TEXT_DECORATION_WAVY`, `lnv_canvas_draw_text_decorations`, `lnv_ui_text_copy_selection` | 控件的字距、OpenType 特性和自动缩字号见 `RFC-0038`；开头/中间省略、两端对齐、上划线与波浪/虚线/双线装饰及 `Text`/`RichText` 选中复制已实现（`T5-REF-12`、`RFC-0045`，`implemented (untested on macOS, Android, iOS)`）；描边字、渐变字与逐字形动画（`T6-FX-07` 其余部分）尚未实现 |
 | `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后，可选 `Ext::Document`（默认关）：可编辑的段落与格式；分页排版（`T5-REF-10`）等有项目需要时再做；需 RFC |
 | `QRhi` / 后端抽象 | D3D11/D3D12/Vulkan/Metal/GLES3 统一渲染接口 | implemented | `LnvGpuDevice`, `LnvGpuCommandBuffer`, `LnvGpuPipeline`, `LnvGpuComputePipeline` | GLES3 嵌入接口 `gpu_gles3.h` 已合入；`examples/embed-gles3` 待 `T7-GPU-01` |
 | `QSystemTrayIcon` | 系统托盘图标与通知菜单 | implemented | `LnvPlatformTray`, `LnvTrayEventData` | 桌面三平台接口已具；点击事件等 SDL 3.6.0，见 `RFC-0042` §4。全局热键 Qt 没有，我们有 `lnv_platform_hotkeys_set`（Wayland 还没有做） |
@@ -91,7 +91,7 @@
 
 | Qt 6 模块/类 | 定位说明 | 状态 | 依据 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| `QWidget` / `QFrame` / `QLabel` | 节点基类、容器面板、静态文字与图标 | implemented | `LNV_WIDGET_NODE`, `LNV_WIDGET_PANEL`, `LNV_WIDGET_TEXT`, `LNV_WIDGET_ICON`, `LNV_WIDGET_IMAGE` | 全部带语义角色与属性绑定 |
+| `QWidget` / `QFrame` / `QLabel` | 节点基类、容器面板、静态文字与图标 | implemented | `LNV_WIDGET_NODE`, `LNV_WIDGET_PANEL`, `LNV_WIDGET_TEXT`, `LNV_WIDGET_ICON`, `LNV_WIDGET_IMAGE` | 全部带语义角色与属性绑定；`Text` 支持开头/中间省略、两端对齐、装饰线与 `selectable` 选中复制（`RFC-0045`，`untested on macOS, Android, iOS`） |
 | `QPushButton` / `QCheckBox` / `QRadioButton` / `QSwitch` | 按钮、复选、单选与拨动开关 | implemented | `LNV_WIDGET_BUTTON`, `LNV_WIDGET_CHECK_BOX`, `LNV_WIDGET_RADIO_BUTTON`, `LNV_WIDGET_SWITCH` | 含键盘/指针/命令关联 |
 | `QLineEdit` / `QTextEdit` / `QPlainTextEdit` | 单行输入与多行文本编辑（支持撤销与换行） | implemented | `LNV_WIDGET_TEXT_FIELD`, `LNV_WIDGET_TEXT_AREA` | 代码高亮和行号槽由软件自己写 |
 | `QComboBox` / `QSpinBox` / `QSlider` / `QProgressBar` | 下拉选择、数字步进框、滑块与进度条 | implemented | `LNV_WIDGET_COMBO_BOX`, `LNV_WIDGET_SPIN_BOX`, `LNV_WIDGET_SLIDER`, `LNV_WIDGET_PROGRESS_BAR` | `ComboBox` 支持筛选与编辑 |
@@ -104,9 +104,9 @@
 | “Custom Widgets” 教程、`QtTest`（`QTest::mouseClick`、`QWidget::grab`） | 照着写出一个完整控件的指南，没有窗口也能测试 | implemented | `lnv_ui_register_widget`, `lnv_ui_push_event` | `docs/guides/07-custom-widgets.md`、`examples/custom-widget/`、`examples/widget-test-host/`；宿主是两个文件，拷进应用用，不在库里；用软件渲染，查泄漏，比较两张图，打印读屏软件看到的树（`T5-UI-13`，`RFC-0043` §12） |
 | `QPropertyBrowser`（属性编辑面板） | 分类折叠属性表与内联编辑器 | implemented | `LNV_WIDGET_PROPERTY_GRID`, `LnvPropertySource` | 含悬停全文与描述区 |
 | `QScrollArea` / `QSplitter` / `QTabWidget` | 滚动容器、分隔视图与选项卡 | implemented | `LNV_WIDGET_SCROLL_VIEW`, `LNV_WIDGET_SPLIT_VIEW`, `LNV_WIDGET_TAB_VIEW` | 标签可以拖动、按 Alt+方向键换位置（`canReorder`，`QTabBar::movable`，RFC-0040 §5）；支持未保存圆点（`TabView.dirty`）、固定分组与禁关闭（`TabView.pinned`）及共用 MRU `Ctrl+Tab` 切换弹层（`tabSwitchMode`，`T5-WB-06`，RFC-0028 §8；未在 macOS/Android/iOS 测试） |
-| `QDockWidget` / 停靠布局系统 | 多面板停靠、拆分、浮动窗与布局 JSON 持久化 | implemented | `LNV_WIDGET_DOCK_SPACE`, `lnv_dock_space_float_panel`, `lnv_dock_space_save_layout`, `lnv_dock_space_set_panel_pinned`, `lnv_dock_space_set_panel_dirty` | 支持跨屏 DPI、原子回滚、面板固定/未保存标记、布局 JSON `"pinned"` 持久化与默认 MRU `Ctrl+Tab` 跨浮窗切换（`T5-WB-06`） |
+| `QDockWidget` / 停靠布局系统 | 多面板停靠、拆分、浮动窗与布局 JSON 持久化 | implemented | `LNV_WIDGET_DOCK_SPACE`, `lnv_dock_space_float_panel`, `lnv_dock_space_save_layout`, `lnv_dock_space_set_panel_pinned`, `lnv_dock_space_set_panel_dirty`, `lnv_dock_space_set_panel_title`, `lnv_dock_space_panel_title`, `lnv_dock_space_set_panel_icon` | 支持跨屏 DPI、原子回滚、面板固定/未保存标记、运行时标题与图标更新（`RFC-0028` §8.5，`untested on macOS, Android, iOS`）、布局 JSON `"pinned"` 持久化与默认 MRU `Ctrl+Tab` 跨浮窗切换（`T5-WB-06`） |
 | `QDialog` / `QMenu` / `QToolTip` / Toast | 模态对话框、弹出/右键菜单、提示与轻通知 | implemented | `LNV_WIDGET_DIALOG`, `LNV_WIDGET_MENU`, `LNV_WIDGET_MENU_ITEM`, `LNV_WIDGET_TOOLTIP`, `LNV_WIDGET_TOAST` | — |
-| `QMenuBar` / `QToolBar` / `QStatusBar` / `QAction` | 工作台菜单栏、工具栏、状态栏与统一命令源 | planned | `T5-WB-01`, `T5-WB-02`, `T5-WB-03` | `RFC-0028` 已定案；macOS 自动桥接 `NSMenu` |
+| `QMenuBar` / `QToolBar` / `QStatusBar` / `QAction` | 工作台菜单栏、工具栏、状态栏与统一命令源 | implemented | `LNV_WIDGET_MENU_BAR`, `LNV_WIDGET_TOOL_BAR`, `LNV_WIDGET_STATUS_BAR`, `LnvMenuModel`, `lnv_menu_model_item_default`, `lnv_tool_bar_item_desc_default`, `lnv_status_section_desc_default` | `RFC-0028` 已实现（`T5-WB-01`–`03` 及 §8.5 默认值助手）；macOS 自动桥接 `NSMenu`（§8.5 助手与读屏软件 `untested on macOS, Android, iOS`） |
 | `QShortcut` / 命令面板 | 可配置多键位、两段连按与模糊命令面板 | planned | `T5-WB-04` | `RFC-0028` 已定案 `LnvKeymap` 与 `CommandPalette` |
 | `QCalendarWidget` / `QDateTimeEdit` | 日历与日期时间选择器 | implemented | `LNV_WIDGET_CALENDAR`, `LNV_WIDGET_DATE_TIME_PICKER`, `lnv_app_set_date_language`, `lnv_date_time_format` | 自己的控件，不用系统对话框（`RFC-0041`）；按语言的写法；只有公历，没有时区。未在 macOS、iOS 上测试 |
 | `QColorDialog` / `QFontDialog` / `QFontComboBox` | 可视化颜色与字体选择 | implemented | `LNV_WIDGET_COLOR_PICKER`, `LNV_WIDGET_COLOR_WELL`, `LNV_WIDGET_FONT_PICKER`, `lnv_font_family_list_create` | 自己的控件，不用系统对话框（`RFC-0041`）：放进自己的 `Dialog` 就是对话框；屏幕取色和 CMYK 没有；`FontPicker` 只选字族，字号和粗细用别的控件。未在 macOS、iOS 上测试 |
@@ -125,7 +125,7 @@
 | `Bloom` / 辉光与内置效果库 | 选择性/阈值辉光、暗角、色差、像素化、波浪、故障风、扫描线等 | planned | `T6-PAR-03` | `RFC-0029` 已 Accepted（§3.4、§3.6，内置效果预设默认关） |
 | `Blend` / 完整混合模式与 Porter-Duff | 全部 W3C/Photoshop 混合与合成模式 | implemented | `lnv_canvas_push_blend_layer`（36 种） | 只在图层上，控件没有混合属性；没有 Photoshop 的 `Dissolve` |
 | `Qt Quick Particles` | 2D UI 粒子发射、力场、图片/文字 alpha 发射与精灵动画 | planned | `T6-PAR-05` | `RFC-0029` 已 Accepted（§6.2，默认关） |
-| `PathAnimation` / `SmoothedAnimation` / `Animator` | 沿路径运动、限速追踪、FLIP、退场保留、共享元素与渲染线程动画 | planned | `T6-PAR-05` | `RFC-0029` 已 Accepted（§8；渲染线程另开 `T6-RFC-05` 原型先行） |
+| `PathAnimation` / `SmoothedAnimation` / `Animator` | 沿路径运动、限速追踪、FLIP、退场保留、共享元素与渲染线程动画 | planned | `T6-PAR-05` | 控件的入场、退场保留、弹簧移动、同名共享元素飞过去与父节点错开（`lnv_ui_enable_motion`、`lnv_ui_finish_motion`、`enterMotion`–`motionStagger`，`RFC-0046`）已实现（`implemented (untested on macOS, Android, iOS)`，不启用不链接）；虚拟化行动画、沿路径运动、液态玻璃控件、吸顶与渲染线程动画（`T6-RFC-05`）仍未实现 |
 | `Qt Quick Effect Maker` | 可视化节点图效果编辑器工具 | n/a | — | 推迟至 1.x（`RFC-0029` OQ-6 #48 定案，Studio 可选工具 `T6-PAR-07`） |
 
 ---
@@ -180,7 +180,7 @@
 6. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
 7. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
 8. `T5-PAR-07`、`T5-PAR-08`：日期和时间、颜色与字体的选择（`RFC-0041`，自己的控件，已实现）。
-9. `T5-REF-12`、`T5-REF-13`：中间省略、Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查。NFC/NFD 规范化和 Apple Audio Workgroup（`T5-REF-14`）不进 1.0。
+9. `T5-REF-12`、`T5-REF-13`：开头/中间省略、两端对齐、装饰线扩展与可选择 `Text`（`T5-REF-12`，`RFC-0045`，`implemented (untested on macOS, Android, iOS)`）；Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查（`T5-REF-13`）。NFC/NFD 规范化和 Apple Audio Workgroup（`T5-REF-14`）不进 1.0。
 
 ### B. 1.0 可选 `Ext` 模块（默认关闭，关掉不进二进制）
 

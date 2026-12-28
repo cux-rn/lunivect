@@ -354,7 +354,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 | `zIndex` | Int32 | 0 | 只在兄弟之间调整绘制与命中顺序 |
 | `opacity` | Float 0..1（可动画） | 1 | 小于 1 且有子节点时，用 Render2D 的图层做组透明 |
 | `transform`、`transformOrigin` | Transform、Point（单位坐标） | 单位矩阵、(0.5, 0.5) | 只影响绘制和命中，不影响布局 |
-| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入；被按住的控件变成禁用、隐藏或折叠时，取消捕获、发 `POINTER_CANCEL`，拖动中再发 `DRAG_END` |
+| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入；被按住的控件变成禁用、隐藏、折叠或从树里取下来时，取消捕获、发 `POINTER_CANCEL`，拖动中再发 `DRAG_END`（销毁节点时不发事件） |
 | `hitTestVisible` | Bool | `true` | |
 | `focusable`、`tabIndex`、`focusScope` | Bool、Int32、Bool | 按类 | §七 |
 | `toolTip` | String | 空 | 非空时，悬停后由 Tooltip 显示 |
@@ -781,7 +781,7 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme); 
 - **过渡**：
   - 样式规则带了 `transition_ns` 时，因为状态变化而改变的有效值，走动画层从旧值过渡到新值。
   - 本地值的变化不触发过渡，要动画请用 §4.4。
-  - 系统开启"减少动画"时，宿主调用 `lnv_anim_driver_set_reduced_motion`，过渡立即完成（RFC-0010）。
+  - 系统开启"减少动画"时，宿主调用 `lnv_anim_driver_set_reduced_motion`；颜色、画刷和不透明度的样式过渡照常运行，其余过渡立即完成（2026-12-28 随 `RFC-0046` §7 修订；此前全部立即完成）。
 - **内置主题**：Light、Dark、High Contrast 由 `metadata/themes/*.json` 生成，与控件元数据走同一条管线（§十三）。
 - **控件的外观变体走主题**（2026-12-09 修订）：
   - 元数据里表示外观变体的枚举属性（例如 Button 的 `variant`：`primary`/`secondary`/`ghost`/`danger`），由控件自己映射成同名样式类：变体改变时，控件去掉旧类、加上新类；默认值不加类；
@@ -839,6 +839,8 @@ LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const L
   3. `set` 返回 `LNV_ERR_OUT_OF_MEMORY`（或者拼要写的值时没有内存）不算拒绝：在绑定上记一笔，每次 `update` 用控件当时的值再写，直到写成。其间模型自己变了，以模型为准，不再写。
   4. `update` 正在把模型的值送给控件时，控件因此改了另一个属性，而那个属性的绑定也有新值在等：不写回，等着的值随后送到。用户操作引起的改动不受这一条影响。
   5. 给已有绑定的属性重新绑定：先订阅新的、读到新值并检查类型，再写属性，都成功了才拆旧的。中途任何一步失败，旧绑定和属性都不变。写属性时旧绑定不写回，新模型的值不会写进旧模型。
+  6. 绑定时会调用应用的代码（新模型的 `get`、转换函数、控件的 `property_changed`、旧模型的 `unsubscribe`）。在里面又绑定同一个属性，后绑的留下；在里面解除或者清掉属性，就不再绑定，返回 `LNV_OK`。`unsubscribe` 最后调用，那时属性已经归新绑定，在里面写属性会写进新模型。
+  7. 模型的值送给控件时（包括刚绑定时），控件在 `property_changed` 里改成了别的值（例如限制到范围内），不写回模型：模型里是应用给的值，等用户或程序下一次改属性才写。
 - **转换函数**：`convert` 失败时，这次更新不应用，记一次警告日志，绑定保留。
 - **解除**：`lnv_ui_unsubscribe` 解除绑定；`lnv_node_clear` 同样解除。
 - **线程**：模型在 UI 的属主线程上使用。其他线程上的数据，用 `lnv_ui_post` 送到属主线程再写模型。
