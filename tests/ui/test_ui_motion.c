@@ -349,7 +349,7 @@ static void diff_custom_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     lnv_canvas_fill_rect(canvas, lnv_rect(2.0f, 2.0f, fmaxf(0.0f, bounds.w - 4.0f), fmaxf(0.0f, bounds.h - 4.0f)), &p);
 }
 
-static void diff_ev_cb_(LnvUi *ui, const LnvUiEvent *ev, void *user)
+static void diff_ev_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     DiffSide_ *s = (DiffSide_ *)user;
     (void)ui;
@@ -2402,7 +2402,7 @@ typedef struct MotClick_ {
     uint32_t clicks;
 } MotClick_;
 
-static void mot_click_destroys_(LnvUi *ui, const LnvUiEvent *ev, void *user)
+static void mot_click_destroys_(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     MotClick_ *mc = (MotClick_ *)user;
     (void)ev;
