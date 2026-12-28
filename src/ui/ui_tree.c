@@ -323,9 +323,13 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
     LnvUiNode_ *n = raw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw) : NULL;
     LnvNode child;
     if (n == NULL) return;
-    if ((n->layout.motion_flags & LNV_UI_MOT_EXITING) != 0u) {
+    if (ui->motion != NULL && (n->layout.motion_flags & LNV_UI_MOT_EXITING) != 0u) {
         /* Subtree held for exit motion (RFC-0046 §4.1): strip app refs now, release style/props/handle when exit ends. */
+        if (!ui->motion->hooks->on_exit_strip(ui, n, false)) return;
+        ui->callback_depth++; /* `leave` and `fini` can end the exit and destroy others: nothing is reclaimed before this is through */
         lnv_uitree_strip_for_exit_rec_(ui, handle);
+        ui->callback_depth--;
+        if (!ui->motion->hooks->on_exit_strip(ui, n, true)) lnv_uitree_finish_exit_rec_(ui, handle);
         return;
     }
     /* Reclaim children post-order. */

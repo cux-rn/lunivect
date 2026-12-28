@@ -3345,6 +3345,44 @@ static void test_layout_rtl_stretch_max_width(void)
 }
 
 /* On which side a child starts is about the container. Its own direction is about what is in it. */
+/* The child of a Button is in the middle at its own size; one that has no room there begins where the button begins. */
+static void test_layout_rtl_center_too_wide(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode box = {0u}, child = {0u};
+    LnvValue v = v_len_dp(200.0f);
+    uint32_t dir, wide;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_WIDTH, &v));
+    v = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_PADDING, &v));
+    LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_BORDER_THICKNESS, &v));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+    LNV_CHECK_OK(lnv_node_append(ui, box, child));
+    for (wide = 0u; wide < 2u; ++wide) {
+        const float w = wide != 0u ? 300.0f : 100.0f;
+        v = v_len_dp(w);
+        LNV_CHECK_OK(lnv_node_set(ui, child, LNV_PROP_WIDTH, &v));
+        for (dir = 1u; dir < 3u; ++dir) {
+            LnvRect o, b;
+            LNV_CHECK_OK(lnv_node_set_enum(ui, box, LNV_PROP_DIRECTION, dir));
+            step_frame(ui, (int64_t)(wide * 2u + dir) * 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+            o = lnv_node_window_bounds(ui, box);
+            b = lnv_node_window_bounds(ui, child);
+            LNV_CHECK_NEAR(o.w, 200.0f, 0.01f);
+            LNV_CHECK_NEAR(b.w, w, 0.01f);
+            LNV_CHECK_NEAR(b.x - o.x, wide == 0u ? 50.0f : dir == 2u ? -100.0f : 0.0f, 0.01f);
+        }
+    }
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 static void test_layout_rtl_island(void)
 {
     static const LnvWidgetClassId boxes[] = {LNV_WIDGET_STACK, LNV_WIDGET_COLUMN, LNV_WIDGET_PANEL, LNV_WIDGET_GRID};
@@ -4011,6 +4049,7 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.one_child_percent", test_one_child_percent},
     {"ui.layout.one_child_not_measured", test_one_child_not_measured},
     {"ui.layout.rtl_stretch_max_width", test_layout_rtl_stretch_max_width},
+    {"ui.layout.rtl_center_too_wide", test_layout_rtl_center_too_wide},
     {"ui.layout.rtl_island", test_layout_rtl_island},
     {"ui.layout.rtl_column_cross_align", test_layout_rtl_column_cross_align},
     {"ui.layout.stack_and_fill_max_height_baseline", test_layout_stack_and_fill_max_height_baseline},
