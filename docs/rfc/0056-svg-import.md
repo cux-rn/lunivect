@@ -77,13 +77,13 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 
 1. `dst` 宽或高不大于 0、变换不可逆：什么都不画。
 2. 播放时先关掉像素对齐（`lnv_canvas_push_snapping(false)`）：图里的矩形对齐了、旁边的曲线没有，两者之间会裂开。
-3. 画布上原有的变换、裁剪、不透明度、图层照常起作用。播放最多用 32 层栈、6 层图层（画布一共 64 和 8），剩下的不够时和现在一样：画布记录 `LNV_ERR_LIMIT_EXCEEDED`，这张图不画，后面的照画（用 `lnv_canvas_push_guard` 收住）。
+3. 画布上原有的变换、裁剪、不透明度、图层照常起作用。播放最多用 32 层栈、6 层图层（画布一共 64 和 8；数据里自己最多套 30 层，另外两层是关掉对齐和缩放）。要多少在创建时就算好了：画之前先看剩下的够不够，不够就记录 `LNV_ERR_LIMIT_EXCEEDED`，这张图一点也不画，后面的照画。
 4. `tint` 乘在每个颜色上，包括渐变的每一段。`current` 自己的不透明度也乘。蒙版里面的颜色不是给人看的，是用来算透明度的：`tint` 和 `RECOLOR` 不碰它们。
 5. 画布开着像素对齐、变换只有平移和正的缩放时，`dst` 的左上角先取到整像素（大小不变），然后才关掉对齐。16 像素的描边图标里，2 像素的线要正好落在格子上才清楚；图标在居中时左上角常常落在半个像素上。
 
 ### 2.2 当图片用
 
-`LnvRender2DImage` 的表里记一个指针，指向画它的函数（`lnv_drawing_create` 填的），所以不用绘图的程序不多链接一个函数。
+图片表里只记 `LnvDrawing` 的指针；怎么画、怎么放掉，是 `lnv_drawing_create` 填在它里面的函数指针。图标也这样叫。所以能收图片和图标的程序，只要没有做过一张图，就不多链接一个函数（`render2d.unused_styles`、`ui.unused_styles` 守住）。
 
 - `lnv_render2d_image_size` 给自然大小，四舍五入，至少 1。
 - `lnv_canvas_draw_image`：`dst` 是全图；给了 `src` 时按比例换算，用矩形裁剪露出那一部分。`tint` 就是上面的 `tint`；`currentColor` 是画布的“当前颜色”，默认黑（§6.2）。采样方式不起作用。
@@ -119,8 +119,8 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 | 5 | 要蒙版的一层 | x y w h | `push_layer` |
 | 6 | 从这里起是蒙版 | 1 = 按亮度 | `push_blend_layer(DST_IN)`，按亮度时加 `lnv_effect_luminance_to_alpha()` |
 | 7 | 弹出 | — | `pop`（5 和 6 一起弹） |
-| 8 | 填路径 | 路径、规则、画笔 | `fill_path`，椭圆渐变用 `fill_shape` |
-| 9 | 描路径 | 路径、宽、端点和接头、尖角上限、画笔 | `stroke_path`，渐变用 `stroke_shape` |
+| 8 | 填路径 | 路径、规则、画笔 | `fill_path`，拉伸过的径向渐变用 `fill_shape` |
+| 9 | 描路径 | 路径、宽、端点和接头、尖角上限、画笔 | `stroke_path`，拉伸过的径向渐变用 `stroke_shape` |
 | 10 | 描虚线 | 同 9，加第一段、段数、起点 | `stroke_shape` |
 | 11 | 填圆角矩形 | x y w h、四个半径、画笔 | `fill_rounded_rect` |
 | 12 | 填椭圆 | x y w h、画笔 | `fill_ellipse` |
@@ -310,7 +310,7 @@ if (app_icon_home(ctx, &home) == LNV_OK) {
 }
 ```
 
-之后 `Icon`、`MenuItem`、`TabView`、`ToolBar`、命令面板，凡是写图标名字的地方都能用 `"home"`。`currentColor` 就是控件算好的前景色，所以按下、禁用、选中、换主题、高对比度时自动跟着变，过渡也有。图标里写死的别的颜色保持原样：两种颜色的图标，让主色写 `currentColor`，点缀色写死。整个图标没写 `currentColor` 又想变色，用 `svgc --current` 或 `LNV_ICON_FLAG_RECOLOR`。
+之后 `Icon`、`MenuItem`、`TabView`、`ToolBar`、命令面板，凡是写图标名字的地方都能用 `"home"`。`currentColor` 就是控件算好的前景色，所以按下、禁用、选中、换主题、高对比度时自动跟着变，过渡也有。前景色半透明时（禁用的控件），整个图标一起半透明，和位图图标一样。图标里写死的别的颜色保持原样：两种颜色的图标，让主色写 `currentColor`，点缀色写死。整个图标没写 `currentColor` 又想变色，用 `svgc --current` 或 `LNV_ICON_FLAG_RECOLOR`。
 
 按自然大小的比例放进图标的方框里，居中，不拉伸。注册的上限（1024 个名字）不变；`LNV_ICON_VECTOR` 的 1024 个动词的上限不管它。
 

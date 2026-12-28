@@ -405,17 +405,13 @@ static void run_drawing_commands(LnvGpuBackend backend)
 /* ==== Colors ================================================================================== */
 
 /* Four boxes of 30 x 80: a color, currentColor half transparent, a gradient that is one flat color of its own and of currentColor,
- * and a box behind a mask whose colors are black and currentColor. */
+ * and a box behind a mask whose colors are black and currentColor. That one comes first: the mask must not go on behind its end. */
 static void dr_write_colors(DwData *d)
 {
     static const LnvGradientStop k_flat[2] = {{0.0f, {100u, 150u, 200u, 128u}}, {1.0f, {100u, 150u, 200u, 128u}}};
     LnvPaint own = dr_solid(100u, 150u, 200u, 128u), white = dr_solid(255u, 255u, 255u, 255u), shade = dr_solid(0u, 0u, 0u, 255u);
     LnvPaint gradient = dr_linear(lnv_vec2(0.0f, 0.0f), lnv_vec2(0.0f, 80.0f), k_flat, 2u);
     dw_init(d, 120.0f, 80.0f);
-    dw_fill_rect(d, lnv_rect(0.0f, 0.0f, 30.0f, 80.0f), lnv_corner_radii(0.0f), &own, 0u, NULL);
-    dw_fill_rect(d, lnv_rect(30.0f, 0.0f, 30.0f, 80.0f), lnv_corner_radii(0.0f), &own, 1u, NULL);
-    dw_fill_rect(d, lnv_rect(60.0f, 0.0f, 15.0f, 80.0f), lnv_corner_radii(0.0f), &gradient, 0u, NULL);
-    dw_fill_rect(d, lnv_rect(75.0f, 0.0f, 15.0f, 80.0f), lnv_corner_radii(0.0f), &gradient, 3u, NULL);
     dw_masked(d, lnv_rect(90.0f, 0.0f, 30.0f, 80.0f));
     dw_fill_rect(d, lnv_rect(90.0f, 0.0f, 30.0f, 80.0f), lnv_corner_radii(0.0f), &own, 0u, NULL);
     dw_mask(d, true);
@@ -423,6 +419,10 @@ static void dr_write_colors(DwData *d)
     dw_fill_rect(d, lnv_rect(90.0f, 40.0f, 30.0f, 20.0f), lnv_corner_radii(0.0f), &shade, 0u, NULL);
     dw_fill_rect(d, lnv_rect(90.0f, 60.0f, 30.0f, 20.0f), lnv_corner_radii(0.0f), &white, 1u, NULL);
     dw_pop(d);
+    dw_fill_rect(d, lnv_rect(0.0f, 0.0f, 30.0f, 80.0f), lnv_corner_radii(0.0f), &own, 0u, NULL);
+    dw_fill_rect(d, lnv_rect(30.0f, 0.0f, 30.0f, 80.0f), lnv_corner_radii(0.0f), &own, 1u, NULL);
+    dw_fill_rect(d, lnv_rect(60.0f, 0.0f, 15.0f, 80.0f), lnv_corner_radii(0.0f), &gradient, 0u, NULL);
+    dw_fill_rect(d, lnv_rect(75.0f, 0.0f, 15.0f, 80.0f), lnv_corner_radii(0.0f), &gradient, 3u, NULL);
     dw_finish(d);
 }
 
@@ -622,10 +622,10 @@ static void run_drawing_places(LnvGpuBackend backend)
         deep.layers = i == 0u ? 0u : 3u;
         LNV_CHECK(sf_render(&f, 1.0f, k_paper, dr_show_deep, &deep) == LNV_ERR_LIMIT_EXCEEDED && deep.seen == LNV_ERR_LIMIT_EXCEEDED);
         sf_read(&f);
+        LNV_CHECK(strstr(deep.text, "32 places") != NULL && strstr(deep.text, "6 layers") != NULL);   /* before anything is drawn */
         LNV_CHECK(sf_at(&f, 80, 60)[1] == 255u);                       /* nothing of it */
         LNV_CHECK(sf_at(&f, 5, 5)[0] == 1u && sf_at(&f, 5, 5)[1] == 2u);   /* and all that comes after it */
     }
-    LNV_CHECK(strstr(deep.text, "32 places") != NULL && strstr(deep.text, "6 layers") != NULL);
     lnv_drawing_release(drawing);
     dw_free(&d);
     free(blank);
@@ -1110,6 +1110,7 @@ static void test_drawing_nesting(void)
         dr_expect_bad(&c, &d, err, says, "nesting, line", (uint32_t)__LINE__, 0u); \
         dw_free(&d);                                                             \
     } while (0)
+    DR_CASE(LNV_ERR_INVALID_DATA, "length", dw_u(&d, DW_RECT | 11u << 8););    /* and nothing behind it, not even its paint */
     DR_CASE(LNV_ERR_INVALID_DATA, "end without a beginning", dw_pop(&d););
     DR_CASE(LNV_ERR_INVALID_DATA, "end without a beginning", dw_transform(&d, one); dw_pop(&d); dw_pop(&d););
     DR_CASE(LNV_ERR_INVALID_DATA, "beginning without an end", dw_transform(&d, one););
