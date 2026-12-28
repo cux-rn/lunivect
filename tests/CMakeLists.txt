@@ -1141,6 +1141,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_motion.c
         ui/test_ui_row_motion.c
         ui/test_ui_effects.c
+        ui/test_ui_effect_text.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
@@ -1255,6 +1256,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.effects COMMAND lnv_ui_tests ui.effects.)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.effect_text COMMAND lnv_ui_tests ui.effect_text.)
+    set_tests_properties(ui.effect_text PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
     set_tests_properties(ui.edge_fade PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)

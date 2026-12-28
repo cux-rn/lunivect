@@ -154,6 +154,11 @@ void lnv_w_text_fit_arrange_(LnvUi *ui, LnvUiNode_ *n, LnvUiTextFit_ *f, const L
                              LnvVec2 box, float scale);
 void lnv_w_text_fit_destroy_(LnvUi *ui, LnvUiTextFit_ *f);
 
+/* View of a Text (or derived EffectText) node's active layout cache and selection state. */
+struct LnvUiTextSel_;
+bool lnv_wb_text_effect_view_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTextCache_ **out_tc,
+                              bool *out_fitted, const struct LnvUiTextSel_ **out_sel);
+
 /* Lower case, of ASCII only. */
 static inline uint32_t lnv_w_fold_cp_(uint32_t cp)
 {

@@ -1,0 +1,22 @@
+{
+  "name": "EffectText",
+  "since": "0.6",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Text with gradient fill, vector outline, reveal animations, and marquee.",
+  "base": "Text",
+  "content": "none",
+  "semantics": { "role": "text", "nameFrom": "text" },
+  "properties": [
+    { "name": "textPaint", "type": "Brush", "default": "#00000000", "affects": ["render"], "bindable": true, "doc": "Fill brush spanning the whole text layout; transparent/unset falls back to foreground color. Experimental." },
+    { "name": "textOutlineWidth", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["render"], "bindable": true, "animatable": true, "doc": "Width of the outer vector outline around glyphs in DIP (0 = none). Experimental." },
+    { "name": "textOutlineColor", "type": "Color", "default": "#000000FF", "affects": ["render"], "bindable": true, "animatable": true, "doc": "Color of the outer glyph outline. Experimental." },
+    { "name": "textReveal", "type": "Float", "default": 1.0, "min": 0.0, "max": 1.0, "affects": ["render"], "bindable": true, "animatable": true, "doc": "Fraction of the text revealed (0..1); does not change layout size or screen-reader text. Experimental." },
+    { "name": "textRevealMode", "type": "Enum", "default": "type", "values": ["type", "fade", "rise", "wipe"], "affects": ["render"], "bindable": true, "doc": "How textReveal uncovers text: type (piece by piece), fade (per-piece alpha), rise (fade + rise by half font height), wipe (horizontal progress sweep). Experimental." },
+    { "name": "textRestColor", "type": "Color", "default": "#00000000", "affects": ["render"], "bindable": true, "doc": "Color of the not-yet-revealed portion of text (transparent = hidden; e.g. grey with wipe for karaoke). Experimental." },
+    { "name": "marquee", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "Loop single-line overflowing text horizontally with edge fades when fitMode is none and reduced motion is off. Experimental." },
+    { "name": "marqueeSpeed", "type": "Float", "default": 40.0, "min": 0.0, "affects": ["render"], "bindable": true, "doc": "Marquee scroll speed in DIP per second. Experimental." },
+    { "name": "marqueeGap", "type": "Float", "default": 48.0, "min": 0.0, "affects": ["render"], "bindable": true, "doc": "Gap in DIP between the tail of the text and the start of the next marquee copy. Experimental." }
+  ],
+  "events": []
+}

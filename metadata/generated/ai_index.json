@@ -991,6 +991,27 @@
         "title"
       ],
       "events": []
+    },
+    {
+      "name": "EffectText",
+      "id": 52,
+      "base": "Text",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Text with gradient fill, vector outline, reveal animations, and marquee.",
+      "properties": [
+        "textPaint",
+        "textOutlineWidth",
+        "textOutlineColor",
+        "textReveal",
+        "textRevealMode",
+        "textRestColor",
+        "marquee",
+        "marqueeSpeed",
+        "marqueeGap"
+      ],
+      "events": []
     }
   ],
   "themes": [

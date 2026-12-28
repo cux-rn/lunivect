@@ -55,7 +55,8 @@
     "Tooltip",
     "TreeView",
     "VideoView",
-    "Window"
+    "Window",
+    "EffectText"
   ],
   "x-widgets": {
     "Node": {
@@ -1273,6 +1274,28 @@
       "summary": "Top-level window content host supporting title metadata and custom chrome framing.",
       "properties": [
         "title"
+      ],
+      "events": [],
+      "states": []
+    },
+    "EffectText": {
+      "id": 52,
+      "base": "Text",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Text with gradient fill, vector outline, reveal animations, and marquee.",
+      "properties": [
+        "textPaint",
+        "textOutlineWidth",
+        "textOutlineColor",
+        "textReveal",
+        "textRevealMode",
+        "textRestColor",
+        "marquee",
+        "marqueeSpeed",
+        "marqueeGap"
       ],
       "events": [],
       "states": []

@@ -353,6 +353,17 @@ float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line)
     return ln.x + lnv_w_text_line_shift_(tc, line, lnv_w_content_rect_(n, n->layout.bounds).w);
 }
 
+bool lnv_wb_text_effect_view_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTextCache_ **out_tc,
+                              bool *out_fitted, const LnvUiTextSel_ **out_sel)
+{
+    const LnvUiTextState_ *st = (const LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT);
+    if (st == NULL) return false;
+    if (out_tc != NULL) *out_tc = lnv_wb_text_shown_cache_(st);
+    if (out_fitted != NULL) *out_fitted = st->cache.fitted;
+    if (out_sel != NULL) *out_sel = st->sel;
+    return true;
+}
+
 static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     const LnvUiTextState_ *st = (const LnvUiTextState_ *)self->state;

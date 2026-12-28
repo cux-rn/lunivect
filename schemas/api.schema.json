@@ -11866,6 +11866,81 @@
         }
       ]
     },
+    "inspect": {
+      "headers": [
+        "lunivect/inspect.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_inspect_snapshot",
+          "header": "lunivect/inspect.h",
+          "signature": "LNV_API LnvResult lnv_inspect_snapshot(const LnvUi *ui, LnvViewportId viewport, LnvNode root, const LnvInspectSnapshotOpts *opts, LnvStrBuf *out);",
+          "stability": "experimental"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvInspectSnapshotFlags",
+          "header": "lunivect/inspect.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvInspectSnapshotOpts",
+          "header": "lunivect/inspect.h",
+          "stability": "experimental"
+        }
+      ],
+      "constants": [
+        {
+          "name": "LNV_INSPECT_SNAP_BOUNDS",
+          "header": "lunivect/inspect.h",
+          "value": "0x01u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_INSPECT_SNAP_PROPERTIES",
+          "header": "lunivect/inspect.h",
+          "value": "0x02u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_INSPECT_SNAP_SEMANTICS",
+          "header": "lunivect/inspect.h",
+          "value": "0x04u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_INSPECT_SNAP_HIDDEN",
+          "header": "lunivect/inspect.h",
+          "value": "0x08u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_INSPECT_SNAP_JSON",
+          "header": "lunivect/inspect.h",
+          "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_INSPECT_MAX_SNAPSHOT_DEPTH",
+          "header": "lunivect/inspect.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_INSPECT_MAX_SNAPSHOT_NODES",
+          "header": "lunivect/inspect.h",
+          "value": "200000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_INSPECT_MAX_SNAPSHOT_BYTES",
+          "header": "lunivect/inspect.h",
+          "value": "(32u * 1024u * 1024u)",
+          "stability": "experimental"
+        }
+      ]
+    },
     "layout": {
       "headers": [
         "lunivect/layout.h"
@@ -15976,6 +16051,12 @@
           "header": "lunivect/render2d_text.h",
           "signature": "LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color);",
           "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_text_layout_ex",
+          "header": "lunivect/render2d_text.h",
+          "signature": "LNV_API void lnv_canvas_draw_text_layout_ex(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, const LnvTextDrawDesc *desc);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -16198,6 +16279,21 @@
           "name": "LnvRender2DStats",
           "header": "lunivect/render2d.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvGlyphChange",
+          "header": "lunivect/render2d_text.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGlyphChangeFn",
+          "header": "lunivect/render2d_text.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTextDrawDesc",
+          "header": "lunivect/render2d_text.h",
+          "stability": "experimental"
         }
       ],
       "constants": [
@@ -18003,6 +18099,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_text_layout_piece_count",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API uint32_t lnv_text_layout_piece_count(const LnvTextLayout *layout);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_layout_piece",
+          "header": "lunivect/text.h",
+          "signature": "LNV_API bool lnv_text_layout_piece(const LnvTextLayout *layout, uint32_t index, LnvGlyphPiece *out_piece);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_text_layout_hit_test",
           "header": "lunivect/text.h",
           "signature": "LNV_API bool lnv_text_layout_hit_test(const LnvTextLayout *layout, LnvVec2 point, LnvTextPosition *out_position);",
@@ -18220,6 +18328,11 @@
           "name": "LnvTextDecorationRect",
           "header": "lunivect/text.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvGlyphPiece",
+          "header": "lunivect/text.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvTextAffinity",
@@ -20614,6 +20727,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_effect_text",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_effect_text(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_menu_model_create",
@@ -24278,6 +24397,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_EFFECT_TEXT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "52u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -25466,6 +25591,60 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_TEXT_PAINT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "209u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_OUTLINE_WIDTH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "210u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_OUTLINE_COLOR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "211u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_REVEAL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "212u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_REVEAL_MODE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "213u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_REST_COLOR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "214u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MARQUEE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "215u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MARQUEE_SPEED",
+          "header": "lunivect/ui_widgets.h",
+          "value": "216u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MARQUEE_GAP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "217u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -25973,6 +26152,30 @@
           "name": "LNV_PROP_TAB_SWITCH_MODE_MRU",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_REVEAL_MODE_TYPE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_REVEAL_MODE_FADE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_REVEAL_MODE_RISE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TEXT_REVEAL_MODE_WIPE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
           "stability": "stable"
         },
         {

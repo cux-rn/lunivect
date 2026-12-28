@@ -1063,6 +1063,7 @@ python tools/checks/check_repo.py
 | `TreeView` | `LNV_WIDGET_TREE_VIEW` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
 | `Window` | `LNV_WIDGET_WINDOW` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
+| `EffectText` | `LNV_WIDGET_EFFECT_TEXT` | `Text` | `LNV_WIDGETS_PRO` | `display` | `none` | no | Text with gradient fill, vector outline, reveal animations, and marquee. |
 
 ## 10. Built-in Themes & Density (Generated)
 
@@ -1137,11 +1138,12 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 109 | 100 |
 | `image` | `lunivect/image.h`, `lunivect/image_provider.h` | 17 | 18 |
+| `inspect` | `lunivect/inspect.h` | 1 | 2 |
 | `layout` | `lunivect/layout.h` | 20 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 124 | 65 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 57 | 44 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_text.h` | 58 | 47 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
-| `text` | `lunivect/text.h` | 36 | 38 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 366 | 176 |
+| `text` | `lunivect/text.h` | 38 | 39 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 367 | 176 |

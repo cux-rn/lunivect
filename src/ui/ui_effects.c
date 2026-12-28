@@ -394,6 +394,26 @@ static void lnv_uifx_subtree_box_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
         return;
     }
     lnv_uifx_box_add_(box, xf, 0.0f, 0.0f, w, h);
+    /* EffectText outlines and rising glyphs extend outside the widget box (RFC-0048 §3). */
+    if (n->widget_id == LNV_WIDGET_EFFECT_TEXT) {
+        float outset = 0.0f;
+        if (lnv_uifx_list_(ui, n, LNV_PROP_TEXT_OUTLINE_WIDTH, &v) && v.type == LNV_VALUE_FLOAT &&
+            isfinite(v.u.f) && v.u.f > 0.0f) {
+            outset += v.u.f;
+        }
+        if (lnv_uifx_list_(ui, n, LNV_PROP_TEXT_REVEAL_MODE, &v) && v.type == LNV_VALUE_ENUM &&
+            v.u.bits == LNV_PROP_TEXT_REVEAL_MODE_RISE) {
+            LnvValue rv;
+            if (lnv_uifx_list_(ui, n, LNV_PROP_TEXT_REVEAL, &rv) && rv.type == LNV_VALUE_FLOAT &&
+                isfinite(rv.u.f) && rv.u.f < 1.0f) {
+                outset += 0.5f * n->inherit_cache.font_size + 2.0f;
+            }
+        }
+        if (outset > 0.0f) {
+            outset = lnv_uifx_limit_(outset);
+            lnv_uifx_box_add_(box, xf, -outset, -outset, w + outset, h + outset);
+        }
+    }
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_SHADOW) != 0u && lnv_uifx_list_(ui, n, LNV_PROP_BOX_SHADOW, &v)) {
         for (i = 0u; i < v.u.shadows.count; ++i) {
             const LnvUiShadow *s = &v.u.shadows.items[i];

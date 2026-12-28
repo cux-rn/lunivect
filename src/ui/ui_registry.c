@@ -68,6 +68,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"ColorPicker", LNV_WIDGET_COLOR_PICKER},
     {"ColorWell", LNV_WIDGET_COLOR_WELL},
     {"FontPicker", LNV_WIDGET_FONT_PICKER},
+    {"EffectText", LNV_WIDGET_EFFECT_TEXT},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -267,6 +268,15 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"motionScale", LNV_PROP_MOTION_SCALE},
     {"motionBounce", LNV_PROP_MOTION_BOUNCE},
     {"motionStagger", LNV_PROP_MOTION_STAGGER},
+    {"textPaint", LNV_PROP_TEXT_PAINT},
+    {"textOutlineWidth", LNV_PROP_TEXT_OUTLINE_WIDTH},
+    {"textOutlineColor", LNV_PROP_TEXT_OUTLINE_COLOR},
+    {"textReveal", LNV_PROP_TEXT_REVEAL},
+    {"textRevealMode", LNV_PROP_TEXT_REVEAL_MODE},
+    {"textRestColor", LNV_PROP_TEXT_REST_COLOR},
+    {"marquee", LNV_PROP_MARQUEE},
+    {"marqueeSpeed", LNV_PROP_MARQUEE_SPEED},
+    {"marqueeGap", LNV_PROP_MARQUEE_GAP},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -911,11 +921,14 @@ LNV_STATIC_ASSERT(sizeof(LnvMetaClassDesc_) == offsetof(LnvWidgetClassDesc, flag
                       offsetof(LnvMetaClassDesc_, state_align) == offsetof(LnvWidgetClassDesc, state_align),
                   "LnvMetaClassDesc_ is the beginning of LnvWidgetClassDesc");
 
+static uint32_t lnv_uireg_cb_mask_(const LnvWidgetCallbacks *cb);
+
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *meta, const void *callbacks, size_t state_size,
                                             size_t state_align)
 {
     LnvUiClassEntry_ cls;
     LnvUiRegMark_ mark;
+    const LnvUiClassEntry_ *base = NULL;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && meta != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_register_widget_builtin");
@@ -928,10 +941,32 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
                                    meta->name);
     cls.state_size = cls.own_state_size = state_size;
     cls.state_align = state_align;
+    if (meta->base != NULL) base = lnv_uireg_class_by_name_(ui, meta->base);
+    if (base != NULL && base->state_size > 0u) {
+        size_t align = state_align != 0u ? state_align : 16u;
+        cls.extends = true;
+        cls.kind = base->kind;
+        cls.own_cb = lnv_uireg_cb_mask_((const LnvWidgetCallbacks *)callbacks);
+        cls.hooks = base->hooks;
+        cls.fonts_changed = base->fonts_changed;
+        cls.touch_part = base->touch_part;
+        cls.uses_builtin_strs = base->uses_builtin_strs;
+        cls.uses_date_style = base->uses_date_style;
+        if (state_size == 0u) {
+            cls.state_size = base->state_size;
+            cls.state_align = base->state_align;
+        } else {
+            size_t at = (base->state_size + align - 1u) & ~(align - 1u);
+            cls.own_state_at = at;
+            cls.state_size = at + state_size;
+            cls.state_align = align > base->state_align ? align : base->state_align;
+        }
+    }
     cls.abstract_class = cls.id == LNV_WIDGET_NODE || cls.id == LNV_WIDGET_CONTROL || cls.id == LNV_WIDGET_SCROLL_AREA;
-    cls.uses_date_style = cls.id == LNV_WIDGET_CALENDAR || cls.id == LNV_WIDGET_DATE_TIME_PICKER;
-    cls.uses_builtin_strs = cls.uses_date_style || cls.id == LNV_WIDGET_TEXT_FIELD || cls.id == LNV_WIDGET_TEXT_AREA ||
-                            cls.id == LNV_WIDGET_COMBO_BOX || cls.id == LNV_WIDGET_TOAST || cls.id == LNV_WIDGET_SPIN_BOX ||
+    cls.uses_date_style = cls.uses_date_style || cls.id == LNV_WIDGET_CALENDAR || cls.id == LNV_WIDGET_DATE_TIME_PICKER;
+    cls.uses_builtin_strs = cls.uses_builtin_strs || cls.uses_date_style || cls.id == LNV_WIDGET_TEXT_FIELD ||
+                            cls.id == LNV_WIDGET_TEXT_AREA || cls.id == LNV_WIDGET_COMBO_BOX ||
+                            cls.id == LNV_WIDGET_TOAST || cls.id == LNV_WIDGET_SPIN_BOX ||
                             cls.id == LNV_WIDGET_COLOR_PICKER;
     return lnv_uireg_add_class_(ui, meta, (const LnvWidgetCallbacks *)callbacks, &cls, &mark, NULL);
 }
@@ -1085,6 +1120,7 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     case LNV_WIDGET_TAB_VIEW:
     case LNV_WIDGET_TABLE_VIEW:
     case LNV_WIDGET_TEXT:
+    case LNV_WIDGET_EFFECT_TEXT:
     case LNV_WIDGET_TREE_VIEW:
         return true;
     default:

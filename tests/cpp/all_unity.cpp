@@ -133,6 +133,7 @@
 #  include "../../src/ui/widgets/widget_color_well.c"
 #  include "../../src/ui/widgets/widget_font_picker.c"
 #  include "../../src/ui/widgets/widget_scroll_area.c"
+#  include "../../src/ui/widgets/widget_effect_text.c"
 #endif
 #if defined(LNV_UNITY_INSPECT)
 #  include "../../src/inspect/inspect.c"

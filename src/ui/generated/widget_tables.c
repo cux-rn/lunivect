@@ -1282,6 +1282,31 @@ const LnvMetaClassDesc_ lnv_meta_widget_window_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_effect_text_text_reveal_mode_vals_[] = { "type", "fade", "rise", "wipe" };
+static const LnvPropertyDesc lnv_meta_effect_text_props_[] = {
+    { "textPaint", LNV_VALUE_BRUSH, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BRUSH_SOLID_(0u, 0u, 0u, 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "textOutlineWidth", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "textOutlineColor", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 255u), NULL, 0u, -INFINITY, INFINITY },
+    { "textReveal", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(1.0f), NULL, 0u, 0.0f, 1.0f },
+    { "textRevealMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_effect_text_text_reveal_mode_vals_, 4u, -INFINITY, INFINITY },
+    { "textRestColor", LNV_VALUE_COLOR, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_COLOR_(0u, 0u, 0u, 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "marquee", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "marqueeSpeed", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(40.0f), NULL, 0u, 0.0f, INFINITY },
+    { "marqueeGap", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(48.0f), NULL, 0u, 0.0f, INFINITY },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_effect_text_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "EffectText",
+    "Text",
+    LNV_CONTENT_NONE,
+    lnv_meta_effect_text_props_, 9u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_TEXT,
+    false,
+    NULL, 0u, 0u
+};
+
 typedef struct LnvMetaBuiltinEntry_ {
     uint32_t widget_id;
     const LnvMetaClassDesc_ *desc;
@@ -1339,8 +1364,9 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_TREE_VIEW, &lnv_meta_widget_tree_view_ },
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
+    { LNV_WIDGET_EFFECT_TEXT, &lnv_meta_widget_effect_text_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 51u;
+const uint32_t lnv_meta_builtin_widget_count_ = 52u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

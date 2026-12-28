@@ -50,7 +50,8 @@
     "ColorPicker": 48,
     "ColorWell": 49,
     "FontPicker": 50,
-    "ScrollArea": 51
+    "ScrollArea": 51,
+    "EffectText": 52
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -250,7 +251,16 @@
     "motionDistance": 205,
     "motionScale": 206,
     "motionBounce": 207,
-    "motionStagger": 208
+    "motionStagger": 208,
+    "textPaint": 209,
+    "textOutlineWidth": 210,
+    "textOutlineColor": 211,
+    "textReveal": 212,
+    "textRevealMode": 213,
+    "textRestColor": 214,
+    "marquee": 215,
+    "marqueeSpeed": 216,
+    "marqueeGap": 217
   },
   "events": {
     "onChange": 256,
