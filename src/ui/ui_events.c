@@ -2326,11 +2326,34 @@ void lnv_uiev_destroy_(LnvUi *ui)
     }
 }
 
+static void lnv_uiev_emit_pointer_cancel_(LnvUi *ui, LnvNode target, bool told, bool was_drag, const LnvDragEventArgs *da)
+{
+    const LnvUiNode_ *tn = lnv_ui_get_node_(ui, target);
+    int64_t ts;
+    if (ui->ui_destroying || tn == NULL ||
+        (tn->flags & (LNV_UI_NODE_FLAG_TEARDOWN | LNV_UI_NODE_FLAG_DESTROYING)) != 0u) {
+        return;
+    }
+    ts = ui->has_frame ? ui->frame.time_ns : 0;
+    if (told) {
+        (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_POINTER_CANCEL, LNV_ROUTING_TUNNEL_BUBBLE,
+                                          ts, true, da->current, NULL, NULL);
+    }
+    if (was_drag) {
+        tn = lnv_ui_get_node_(ui, target);
+        if (tn != NULL && (tn->flags & (LNV_UI_NODE_FLAG_TEARDOWN | LNV_UI_NODE_FLAG_DESTROYING)) == 0u) {
+            (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE,
+                                              ts, true, da->current, NULL, da);
+        }
+    }
+}
+
 void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
 {
+    const LnvNode root_h = n->self_handle;
     uint32_t i;
     bool old_parent_attached = false;
-    if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, n->self_handle);
+    if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, root_h);
     if (old_parent.id != 0u) {
         const LnvUiNode_ *opn = lnv_ui_get_node_(ui, old_parent);
         if (opn != NULL && lnv_uiev_node_attached_to_root_(ui, opn)) old_parent_attached = true;
@@ -2345,40 +2368,51 @@ void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
     }
 
     /* Fix hover chain if hovered_node is n or inside n's detached subtree (RFC-0011 §7.2). */
-    if (ui->tooltip_target.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, ui->tooltip_target)) {
+    if (ui->tooltip_target.id != 0u && lnv_uiev_is_ancestor_(ui, root_h, ui->tooltip_target)) {
         lnv_uiev_hide_tooltip_(ui);
     }
-    if (ui->hovered_node.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, ui->hovered_node)) {
-        lnv_uiev_clear_chain_until_(ui, ui->hovered_node, n->self_handle, LNV_STATE_HOVER);
-        ui->hovered_node = old_parent_attached ? old_parent : lnv_uiev_null_node_();
+    if (ui->hovered_node.id != 0u && lnv_uiev_is_ancestor_(ui, root_h, ui->hovered_node)) {
+        lnv_uiev_clear_chain_until_(ui, ui->hovered_node, root_h, LNV_STATE_HOVER);
+        ui->hovered_node = (old_parent_attached && lnv_ui_get_node_(ui, old_parent) != NULL) ? old_parent : lnv_uiev_null_node_();
     }
 
     /* Fix capture and pressed chains for all active pointers referencing n's detached subtree. */
-    lnv_uitouch_node_left_(ui, n->self_handle, old_parent_attached ? old_parent : lnv_uiev_null_node_());
+    lnv_uitouch_node_left_(ui, root_h,
+                           (old_parent_attached && lnv_ui_get_node_(ui, old_parent) != NULL) ? old_parent : lnv_uiev_null_node_());
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         LnvUiPointerTrack_ *tr = &ui->pointers[i];
         bool cap_in_sub, press_in_sub;
         if (!tr->active) continue;
-        cap_in_sub = tr->capture_node.id != 0u && lnv_uiev_is_ancestor_(ui, n->self_handle, tr->capture_node);
+        cap_in_sub = tr->capture_node.id != 0u && lnv_uiev_is_ancestor_(ui, root_h, tr->capture_node);
         press_in_sub = tr->pressed && tr->pressed_node.id != 0u &&
-                       lnv_uiev_is_ancestor_(ui, n->self_handle, tr->pressed_node);
-        if (cap_in_sub) {
+                       lnv_uiev_is_ancestor_(ui, root_h, tr->pressed_node);
+        if (cap_in_sub || (tr->capture_node.id == 0u && press_in_sub)) {
+            LnvNode target = cap_in_sub ? tr->capture_node : tr->pressed_node;
             LnvNode orig_pressed = tr->pressed ? tr->pressed_node : lnv_uiev_null_node_();
+            bool was_drag = tr->dragging, told = tr->touch.mode == LNV_UITOUCH_TOLD_;
+            LnvDragEventArgs da;
+            da.start = tr->down_pos;
+            da.current = tr->last_pos;
+            da.delta = lnv_vec2(da.current.x - da.start.x, da.current.y - da.start.y);
+            da.pointer_type = tr->pointer_type;
+            da.pointer_id = tr->pointer_id;
             if (press_in_sub) {
-                lnv_uiev_clear_chain_until_(ui, orig_pressed, n->self_handle, LNV_STATE_PRESSED);
+                lnv_uiev_clear_chain_until_(ui, orig_pressed, root_h, LNV_STATE_PRESSED);
             }
             if (tr->touch.pan.id != 0u) lnv_uitouch_drop_(ui, &tr->touch); /* what it has stopped is somewhere else */
             memset(tr, 0, sizeof(*tr));
             tr->long_press_deadline_ns = INT64_MAX;
             if (press_in_sub) {
-                if (old_parent_attached) lnv_uiev_clear_pressed_from_(ui, old_parent);
+                if (old_parent_attached && lnv_ui_get_node_(ui, old_parent) != NULL) lnv_uiev_clear_pressed_from_(ui, old_parent);
             } else if (orig_pressed.id != 0u) {
                 lnv_uiev_clear_pressed_from_(ui, orig_pressed);
             }
+            /* Emit POINTER_CANCEL (+ DRAG_END if dragging) unless tearing down (KI-362, KI-2125). */
+            lnv_uiev_emit_pointer_cancel_(ui, target, told, was_drag, &da);
         } else if (press_in_sub) {
             /* Capture is still held by an attached ancestor (e.g. Button), while pressed leaf (Text) detached. */
-            lnv_uiev_clear_chain_until_(ui, tr->pressed_node, n->self_handle, LNV_STATE_PRESSED);
-            tr->pressed_node = old_parent_attached ? old_parent : lnv_uiev_null_node_();
+            lnv_uiev_clear_chain_until_(ui, tr->pressed_node, root_h, LNV_STATE_PRESSED);
+            tr->pressed_node = (old_parent_attached && lnv_ui_get_node_(ui, old_parent) != NULL) ? old_parent : lnv_uiev_null_node_();
         }
     }
 }
@@ -2670,17 +2704,7 @@ void lnv_uiev_validate_focus_after_reconcile_(LnvUi *ui)
             da.pointer_type = pt->pointer_type;
             da.pointer_id = pt->pointer_id;
             lnv_uiev_clear_pointer_(ui, pt);
-            if (tn != NULL) {
-                int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
-                if (told) {
-                    (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_POINTER_CANCEL, LNV_ROUTING_TUNNEL_BUBBLE,
-                                                      ts, true, da.current, NULL, NULL);
-                }
-                if (was_drag) {
-                    (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_DRAG_END, LNV_ROUTING_BUBBLE,
-                                                      ts, true, da.current, NULL, &da);
-                }
-            }
+            lnv_uiev_emit_pointer_cancel_(ui, target, told, was_drag, &da);
         }
     }
     if (ui->hovered_node.id != 0u) {
