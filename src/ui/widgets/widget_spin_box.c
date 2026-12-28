@@ -371,12 +371,12 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     self->ui, canvas, "chevron-up",
                     lnv_rect(g.inc_rect.x + (g.inc_rect.w - icon_sz) * 0.5f,
                              g.inc_rect.y + (g.inc_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
-                    ic_col);
+                    (st->hovered_part == 1u && !disabled) ? lnv_w_on_fill_(self->ui, n, ic_col, step_hov) : ic_col);
                 lnv_ui_icon_draw_(
                     self->ui, canvas, "chevron-down",
                     lnv_rect(g.dec_rect.x + (g.dec_rect.w - icon_sz) * 0.5f,
                              g.dec_rect.y + (g.dec_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
-                    ic_col);
+                    (st->hovered_part == 2u && !disabled) ? lnv_w_on_fill_(self->ui, n, ic_col, step_hov) : ic_col);
             }
 
             if (tlen > 0u && cr.w > reserved + 6.0f) {

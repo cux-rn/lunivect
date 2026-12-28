@@ -1110,8 +1110,10 @@ static void lnv_wtlb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                 lnv_canvas_stroke_rounded_rect(canvas, btn_r, rad, &bs, &p_accent);
             } else if (it->cached_enabled && is_prs) {
                 lnv_canvas_fill_rounded_rect(canvas, btn_r, rad, &p_press);
+                c_fg = lnv_w_on_fill_(ui, n, c_fg, press_bg);
             } else if (it->cached_enabled && is_hov) {
                 lnv_canvas_fill_rounded_rect(canvas, btn_r, rad, &p_hover);
+                c_fg = lnv_w_on_fill_(ui, n, c_fg, hover_bg);
             }
 
             if (mode == LNV_TOOLBAR_DISPLAY_ICON_ONLY && has_icon) {
@@ -1187,14 +1189,17 @@ static void lnv_wtlb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                         : fminf(LNV_WTB_CROSS_MARGIN, fmaxf(0.0f, (ovr.h - 4.0f) * 0.5f));
         LnvRect ov_btn = vert ? lnv_rect(ovr.x + cm, ovr.y, fmaxf(0.0f, ovr.w - cm * 2.0f), ovr.h)
                               : lnv_rect(ovr.x, ovr.y + cm, ovr.w, fmaxf(0.0f, ovr.h - cm * 2.0f));
+        LnvColor8 ov_fg = fg;
         if (st->pressed_idx == -2) {
             lnv_canvas_fill_rounded_rect(canvas, ov_btn, rad, &p_press);
+            ov_fg = lnv_w_on_fill_(ui, n, fg, press_bg);
         } else if (st->hovered_idx == -2) {
             lnv_canvas_fill_rounded_rect(canvas, ov_btn, rad, &p_hover);
+            ov_fg = lnv_w_on_fill_(ui, n, fg, hover_bg);
         }
         lnv_ui_icon_draw_(ui, canvas, "more-horizontal",
                           lnv_rect(ov_btn.x + (ov_btn.w - 14.0f) * 0.5f, ov_btn.y + (ov_btn.h - 14.0f) * 0.5f, 14.0f, 14.0f),
-                          fg);
+                          ov_fg);
         if (focus_vis && st->focused_idx == -2) {
             lnv_w_draw_row_focus_ring_(ui, n, canvas, ov_btn, rad);
         }
