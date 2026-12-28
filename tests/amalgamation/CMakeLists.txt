@@ -190,12 +190,15 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
         ${_amal_tests}/render2d/test_render2d_warp.c
         ${_amal_tests}/render2d/test_render2d_fills.c
         ${_amal_tests}/render2d/test_render2d_mesh.c
+        ${_amal_tests}/render2d/test_render2d_particles.c
         ${_amal_tests}/render2d/test_render2d_errors.c
         ${_amal_tests}/render2d/test_render2d_random.c
         ${_amal_tests}/render2d/test_render2d_strokes.c
         ${_amal_tests}/render2d/test_render2d_text_ex.c
         ${_amal_tests}/unit/lnv_test_runner.c)
-    target_include_directories(lnv_amal_render2d_tests PRIVATE "${PROJECT_SOURCE_DIR}/include" "${_amal_tests}/unit")
+    # src/render2d: test_render2d_particles.c looks into the pool, but calls nothing internal.
+    target_include_directories(lnv_amal_render2d_tests PRIVATE "${PROJECT_SOURCE_DIR}/include" "${_amal_tests}/unit"
+                                                               "${PROJECT_SOURCE_DIR}/src/render2d")
     target_link_libraries(lnv_amal_render2d_tests PRIVATE lnv_amal)
     if(WIN32)
         target_compile_definitions(lnv_amal_render2d_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -217,7 +220,9 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
     endif()
     lnv_apply_defaults(lnv_amal_render2d_tests)
     add_test(NAME amal.render2d.cube_lut COMMAND lnv_amal_render2d_tests render2d.cube_lut.)
-    set_tests_properties(amal.render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit;amalgamation")
+    add_test(NAME amal.render2d.particles COMMAND lnv_amal_render2d_tests render2d.particles.)
+    add_test(NAME amal.render2d.warp COMMAND lnv_amal_render2d_tests render2d.warp.)
+    set_tests_properties(amal.render2d.cube_lut amal.render2d.particles amal.render2d.warp PROPERTIES TIMEOUT 60 LABELS "unit;amalgamation")
     foreach(suite ${_amal_r2d_suites})
         lnv_add_render2d_tests(lnv_amal_render2d_tests amal.render2d ${suite} "unit;amalgamation")
     endforeach()

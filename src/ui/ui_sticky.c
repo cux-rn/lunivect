@@ -173,6 +173,18 @@ void lnv_uisticky_place_(LnvUi *ui, const LnvUiNode_ *sv, float top, float botto
     }
 }
 
+/* In something that has been hidden and is still seen for as long as its exit takes: it stays where it is until then. */
+static bool sticky_fades_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    uint32_t left;
+    if (ui->motion == NULL) return false;
+    for (left = LNV_UI_MAX_DEPTH; n != NULL && left > 0u; --left) {
+        if ((n->layout.motion_flags & LNV_UI_MOT_IN_EXITS) != 0u) return true;
+        n = lnv_ui_get_node_(ui, n->parent);
+    }
+    return false;
+}
+
 void lnv_uisticky_check_(LnvUi *ui)
 {
     LnvUiStickyEntry_ *e = (LnvUiStickyEntry_ *)ui->sticky_nodes.data;
@@ -180,7 +192,7 @@ void lnv_uisticky_check_(LnvUi *ui)
     for (left = ui->sticky_nodes.count; left > 0u; --left, ++e) {
         LnvUiNode_ *n = e->scroll_view.id != 0u ? lnv_ui_get_node_(ui, e->node) : NULL;
         const LnvUiNode_ *owner = n != NULL ? sticky_owner_(ui, n) : NULL;
-        if (n == NULL || (owner != NULL && owner->self_handle.id == e->scroll_view.id)) continue;
+        if (n == NULL || (owner != NULL && owner->self_handle.id == e->scroll_view.id) || (owner == NULL && sticky_fades_(ui, n))) continue;
         lnv_uisticky_release_(ui, n);
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     }
@@ -192,49 +204,93 @@ static float sticky_reach_(float from, float y, float h, float top, float bottom
     return fminf(fmaxf(to, 0.0f), most);
 }
 
-float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect *io_box, float now, float most)
+/* As lnv_ui_child_z_key_, for when it has been scrolled by `v->by`. */
+static int64_t sticky_z_(const LnvUi *ui, const StickyView_ *v, const LnvUiNode_ *n)
 {
-    const float h = io_box->h, left = io_box->x, right = io_box->x + io_box->w;
+    float by = 0.0f;
+    if ((n->layout_cache.sticky & LNV_UI_STICKY_MODE_MASK_) != 0u) (void)sticky_top_(ui, v, n, &by);
+    return (int64_t)n->layout_cache.z_index * 2 + (by != 0.0f ? 1 : 0);
+}
+
+/* Whether `a` is drawn over `b`. Both are in `v->sv`, and neither is in the other. */
+static bool sticky_over_(const LnvUi *ui, const StickyView_ *v, const LnvUiNode_ *a, const LnvUiNode_ *b)
+{
+    const LnvUiNode_ *n;
+    int64_t za, zb;
+    int up = 0;
+    for (n = a; n != NULL && n != v->sv; n = lnv_ui_get_node_(ui, n->parent)) up++;
+    for (n = b; n != NULL && n != v->sv; n = lnv_ui_get_node_(ui, n->parent)) up--;
+    for (; up > 0 && a != NULL; --up) a = lnv_ui_get_node_(ui, a->parent);
+    for (; up < 0 && b != NULL; ++up) b = lnv_ui_get_node_(ui, b->parent);
+    while (a != NULL && b != NULL && a->parent.id != b->parent.id) {
+        a = lnv_ui_get_node_(ui, a->parent);
+        b = lnv_ui_get_node_(ui, b->parent);
+    }
+    if (a == NULL || b == NULL) return true;
+    za = sticky_z_(ui, v, a);
+    zb = sticky_z_(ui, v, b);
+    if (za != zb) return za > zb;
+    while (b != NULL && b != a) b = lnv_ui_get_node_(ui, b->next_sibling);
+    return b == a;
+}
+
+/* Whether something that is stuck is over `target`, which is at `y` now, and else as in `box`. What is left goes to `io_top` and
+ * `io_bottom`. */
+static bool sticky_covered_(const LnvUi *ui, const StickyView_ *v, const LnvUiNode_ *target, float y, const LnvRect *box, float *io_top, float *io_bottom)
+{
+    const LnvUiStickyEntry_ *e = (const LnvUiStickyEntry_ *)ui->sticky_nodes.data;
+    bool covered = false;
+    size_t left;
+    for (left = ui->sticky_nodes.count; left > 0u; --left, ++e) {
+        const LnvUiNode_ *sn = lnv_ui_get_node_(ui, e->node), *up;
+        float at, x = 0.0f, by;
+        if (sn == NULL || sticky_owner_(ui, sn) != v->sv) continue;
+        for (up = target; up != NULL && up != sn && up != v->sv; up = lnv_ui_get_node_(ui, up->parent)) {}
+        if (up == sn) continue;   /* the target is in it */
+        for (up = sn; up != NULL && up != v->sv; up = lnv_ui_get_node_(ui, up->parent)) x += up->layout.bounds.x;
+        at = sticky_top_(ui, v, sn, &by);
+        if (by == 0.0f || x >= box->x + box->w || x + sn->layout.bounds.w <= box->x || at >= y + box->h || at + sn->layout.bounds.h <= y ||
+            !sticky_over_(ui, v, sn, target)) {
+            continue;
+        }
+        covered = true;
+        if (by > 0.0f) *io_top = fmaxf(*io_top, at + sn->layout.bounds.h);
+        else *io_bottom = fminf(*io_bottom, at);
+    }
+    return covered;
+}
+
+float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect *io_box, float laid, float now, float most)
+{
+    const float h = io_box->h;
     StickyView_ v = sticky_view_(ui, sv, view.y, view.y + view.h);
     const LnvUiNode_ *n;
-    float y, first, plain = 0.0f, top = v.top, bottom = v.bottom;
-    bool stuck = false;
+    float y, first, plain, top = v.top, bottom = v.bottom, apart = io_box->y - sticky_top_(ui, &v, target, NULL);
     int round;
 
-    /* Where it would be if nothing were stuck: a header that has gone with its group is not where it is seen. */
-    for (n = target; n != NULL && n != sv; n = lnv_ui_get_node_(ui, n->parent)) {
-        stuck = stuck || sticky_moved_(ui, n) != NULL;
-        plain += lnv_uisticky_base_bounds_(ui, n).y;
+    /* What is between the two has just been scrolled, or shows only a part of it: then it is not where the last layout has put it. */
+    if (fabsf(apart) < 0.01f) apart = 0.0f;
+    plain = laid - now + apart;
+    v.by = now - laid;
+    y = sticky_top_(ui, &v, target, NULL) + apart;
+    if (y >= top - 0.01f && y + h <= bottom + 0.01f && !sticky_covered_(ui, &v, target, y, io_box, &top, &bottom)) {
+        io_box->y = y;
+        return now;
     }
-    if (stuck && io_box->y >= v.top && io_box->y + h <= v.bottom) return now;
+    /* Where it would be if nothing were stuck: a header that has gone with its group is not where it is seen. */
+    for (n = target; n != NULL && n != sv; n = lnv_ui_get_node_(ui, n->parent)) plain += lnv_uisticky_base_bounds_(ui, n).y;
+    top = v.top;
+    bottom = v.bottom;
     first = y = sticky_reach_(now, plain, h, top, bottom, most);
 
     /* What is stuck there, once it has been scrolled there? Then a little less of the view is left, and other things may be stuck. */
     for (round = 0; round < 4; ++round) {
-        const LnvUiStickyEntry_ *e = (const LnvUiStickyEntry_ *)ui->sticky_nodes.data;
-        size_t i;
-        float at_target;
-        bool covered = false;
-        v.by = y - now;
-        at_target = sticky_top_(ui, &v, target, NULL);
-        for (i = ui->sticky_nodes.count; i > 0u; --i, ++e) {
-            const LnvUiNode_ *sn = lnv_ui_get_node_(ui, e->node), *up;
-            float at, x = 0.0f, by;
-            if (sn == NULL || sticky_owner_(ui, sn) != sv) continue;
-            for (up = target; up != NULL && up != sn && up != sv; up = lnv_ui_get_node_(ui, up->parent)) {}
-            if (up == sn) continue;   /* the target is in it */
-            for (up = sn; up != NULL && up != sv; up = lnv_ui_get_node_(ui, up->parent)) x += up->layout.bounds.x;
-            at = sticky_top_(ui, &v, sn, &by);
-            if (by == 0.0f || x >= right || x + sn->layout.bounds.w <= left || at >= at_target + h || at + sn->layout.bounds.h <= at_target) continue;
-            covered = true;
-            if (by > 0.0f) top = fmaxf(top, at + sn->layout.bounds.h);
-            else bottom = fminf(bottom, at);
-        }
-        if (!covered) break;
+        v.by = y - laid;
+        if (!sticky_covered_(ui, &v, target, sticky_top_(ui, &v, target, NULL) + apart, io_box, &top, &bottom)) break;
         y = bottom > top ? sticky_reach_(now, plain, h, top, bottom, most) : first;   /* no room is left between them: as if they were not there */
         if (y == first && bottom <= top) break;
     }
-    v.by = y - now;
-    io_box->y = sticky_top_(ui, &v, target, NULL);
+    v.by = y - laid;
+    io_box->y = sticky_top_(ui, &v, target, NULL) + apart;
     return y;
 }

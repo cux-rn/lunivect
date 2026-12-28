@@ -642,6 +642,7 @@ typedef struct LnvFilterCustom {
     LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. Borrowed as in
                                             * lnv_canvas_draw_texture */
     const LnvFilterEffect *effect;
+    const void *internal;                  /* set by lnv_filter_custom(): without it the filter is refused */
     float outset;                          /* DIP, 0..256: how far from a pixel the shader looks (all passes together), and by how much
                                             * the result is larger than the image; a `blur` adds three times its sigma to that */
     float blur;                            /* DIP, >= 0: sigma of what lnv_blurred() reads; must be 0 with a `texture` */
@@ -650,7 +651,7 @@ typedef struct LnvFilterCustom {
 } LnvFilterCustom;
 ```
 
-Parameters of LNV_FILTER_CUSTOM. A transition between two filters with the same `effect` interpolates `outset`, `blur` and every number
+Parameters of LNV_FILTER_CUSTOM; make them with lnv_filter_custom() and change what you need. A transition between two filters with the same `effect` interpolates `outset`, `blur` and every number
 of `params`; from or to no filter at all, `params` start or end at 0. So let the shader return the image unchanged when they are all 0.
 @stability experimental
 
@@ -671,7 +672,7 @@ typedef struct LnvFilterOp {
         LnvFilterNoise noise;
         LnvFilterBloom bloom;
         LnvFilterCustom custom;
-        float reserved[24];
+        float reserved[26];
     } u;
 } LnvFilterOp;
 ```
@@ -713,11 +714,15 @@ Blur with the same standard deviation in both directions and a transparent surro
 #### `lnv_filter_custom`
 
 ```c
-LNV_INLINE LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count)
-;
+LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);
 ```
 
-The filter `effect` with its first `param_count` numbers (at most 16); the others are 0. @stability experimental
+The filter `effect` with its first `param_count` numbers (at most 16); the others are 0. A program that never calls this, nor anything
+of lunivect/render2d_effects.h, does not contain the code for such filters.
+@thread any-thread
+@ownership Borrows `effect` for as long as the filter is used; copies `params`.
+@return The filter; what is wrong with it is said when it is used.
+@stability experimental
 
 #### `lnv_filter_drop_shadow`
 
@@ -1916,6 +1921,80 @@ put lnv_canvas_push_layer around it, so that nothing jumps when the fade ends.
 @stability experimental
 
 ```c
+#define LNV_CANVAS_MAX_WARP_POINTS 33u     /* in a row or column of LnvCanvasWarp */
+```
+
+```c
+#define LNV_CANVAS_WARP_HIDE_BACK 0x1u     /* what is seen from behind is left out */
+```
+
+#### `LnvCanvasWarp`
+
+```c
+typedef struct LnvCanvasWarp {
+    uint32_t size;                         /* = sizeof(LnvCanvasWarp) */
+    const LnvMat4 *matrix;                 /* optional: takes (x, y, 0, 1) of the layer, after `points`, to (x, y, z, w); it is drawn at
+                                            * x / w, y / w. What has w <= 0 is behind the eye and not drawn. Copied */
+    const LnvVec2 *points;                 /* optional: columns * rows, row by row: where the points of an even grid over the bounds go.
+                                            * Between them the layer is bent bilinearly. Copied */
+    uint32_t columns, rows;                /* of `points`, 2..LNV_CANVAS_MAX_WARP_POINTS */
+    uint32_t flags;                        /* LNV_CANVAS_WARP_* */
+} LnvCanvasWarp;
+```
+
+How lnv_canvas_push_warp_layer bends a layer. @stability experimental
+
+#### `lnv_canvas_warp_default`
+
+```c
+LNV_INLINE LnvCanvasWarp lnv_canvas_warp_default(void)
+;
+```
+
+No matrix and no points: the layer stays flat. @return Value. @ownership Value return. @thread any-thread
+@stability experimental
+
+#### `lnv_canvas_push_warp_layer`
+
+```c
+LNV_API void lnv_canvas_push_warp_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer, const LnvCanvasWarp *warp);
+```
+
+Like lnv_canvas_push_layer, but the finished layer is tilted or bent before it is put on the canvas: a card in perspective, a picture
+whose corners are pulled apart, a flag. Its filters belong to the layer and are bent with it; opacity and blend mode come after that.
+`layer->bounds` must not be empty, and nothing is drawn outside of them. A backdrop in the layer sees only this layer. The layer is
+drawn as large as it is seen where it is largest, up to twice the size of the canvas; its edges are smooth. Ends with lnv_canvas_pop.
+@return void (errors recorded on canvas: LNV_ERR_INVALID_ARGUMENT for empty bounds, a grid of the wrong size or numbers that are not
+        finite; the layer is not drawn then, and its lnv_canvas_pop is still needed).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_mat4_tilt`
+
+```c
+LNV_API LnvMat4 lnv_mat4_tilt(LnvVec2 center, float x, float y, float distance);
+```
+
+The matrix of a card that is turned around `center` and seen from `distance` DIP in front of it. `y`: radians around the vertical line,
+> 0 moves the right side away; after that `x`: around the horizontal line, > 0 moves the upper side away. `distance` 0: no perspective.
+@return Value. @ownership Value return. @thread any-thread
+@stability experimental
+
+#### `lnv_mat4_from_corners`
+
+```c
+LNV_API bool lnv_mat4_from_corners(LnvRect rect, const LnvVec2 corners[4], LnvMat4 *out);
+```
+
+The matrix that takes the corners of `rect` to `corners`: top left, top right, bottom right, bottom left.
+@param out Written also if it fails: then it changes nothing.
+@return False if the corners are no convex shape, `rect` is empty, or a number is not finite.
+@ownership Borrows `corners` for the call.
+@thread any-thread
+@stability experimental
+
+```c
 #define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */
 ```
 
@@ -2187,6 +2266,18 @@ The corners take on `color`.
 @thread any-thread
 @stability experimental
 
+#### `lnv_effect_fade`
+
+```c
+LNV_API LnvFilterOp lnv_effect_fade(LnvVec2 from, LnvVec2 to, float amount);
+```
+
+The picture fades out on the way from `from`, where it is unchanged, to `to`: a reflection, or a text of which only the beginning is to be
+seen.
+@param amount 0..1: how transparent it is at `to` and beyond.
+@thread any-thread
+@stability experimental
+
 #### `lnv_effect_chromatic_aberration`
 
 ```c
@@ -2375,7 +2466,7 @@ typedef struct LnvParticleStyle {
     float angle, spread;           /* radians. 0: to the right, PI / 2: down. `spread`: the whole fan, 2 PI: everywhere */
     /* Way */
     LnvVec2 gravity;               /* DIP per second^2; also wind */
-    float drag;                    /* what is lost of the speed in one second, 0..1 */
+    float drag;                    /* what is lost of the speed in one second, 0..1. Not while `home_time` pulls: that has its own */
     float turbulence;              /* DIP per second^2; 0: none */
     float turbulence_size;         /* DIP, how large the swirls are, > 0 */
     float home_time;               /* seconds until it is about home again; 0: nothing pulls it */
@@ -2604,7 +2695,9 @@ LNV_API LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillR
 ```
 
 Sample grid-aligned particle homes inside `path` using scanlines (flattening curves to 0.1 DIP).
-Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, or if there were more than 65,536 rows or columns.
+Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, if there were more than 65,536 rows or columns, or if
+all lines together crossed the rows more than about four million times. Where the wider grid would miss a thin shape, every so many
+points of the finer one are taken instead: whatever gets a point at `spacing` gets at least one.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (a point more than 10 million DIP away, or far too many curves), or
         LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `path` and writes into caller-owned `out`.
@@ -2621,7 +2714,8 @@ LNV_API LnvResult lnv_particle_homes_from_pixels(const uint8_t *rgba, uint32_t w
 
 Sample grid-aligned particle homes from non-premultiplied RGBA8 pixels whose alpha >= 128, laid over `dst`.
 Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, or if there were more than 16,777,216 to look at.
-@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+A row that the wider grid would miss is treated as in lnv_particle_homes_from_path.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_LIMIT_EXCEEDED (`dst` is more than 10 million DIP away or wide).
 @ownership Borrows `rgba` and writes into caller-owned `out`.
 @thread any-thread
 @stability experimental
@@ -2814,8 +2908,9 @@ LNV_API LnvResult lnv_particle_homes_from_text(LnvTextEngine *engine, const LnvT
 
 Sample grid-aligned particle homes from the glyph outlines of `layout` shifted by `origin` (RFC-0051 §2).
 Each home takes its run's colour; colour/emoji glyphs are omitted. Automatically widens `spacing`
-(clamped >= 0.25 DIP) if more than `max` points fit.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+(clamped >= 0.25 DIP) if more than `max` points fit, as lnv_particle_homes_from_path does. Where letters of different colours overlap
+there is a home for each of them.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (as lnv_particle_homes_from_path), or LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `engine` and `layout`; writes into caller-owned `out`.
 @thread owner thread of `engine`
 @stability experimental

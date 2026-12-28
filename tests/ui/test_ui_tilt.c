@@ -299,6 +299,18 @@ static void test_tilt_sides(void)
         LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[0].id);   /* over: it is as before */
         tv_set(&f, c.tilt, LNV_PROP_ROTATE_Y, tv_float(0.0f));
         tv_step(&f, 16);
+        /* As in the guide: the animation first, then the value it is to have afterwards. */
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[0].id);
+        LNV_CHECK_OK(lnv_node_animate_to(f.ui, c.tilt, LNV_PROP_ROTATE_Y, &to, 200 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_EASE_IN_OUT), NULL));
+        tv_set(&f, c.tilt, LNV_PROP_ROTATE_Y, to);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[0].id);   /* still the front */
+        tv_step(&f, 16);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[0].id);
+        for (i = 0; i < 24; ++i) tv_step(&f, 16);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[4].id);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        tv_set(&f, c.tilt, LNV_PROP_ROTATE_Y, tv_float(0.0f));
+        tv_step(&f, 16);
     }
     /* A third child is never seen, and one that is left alone is the front, from both sides. */
     third = tv_add(&f, c.tilt, LNV_WIDGET_BUTTON, 20.0f, 20.0f);

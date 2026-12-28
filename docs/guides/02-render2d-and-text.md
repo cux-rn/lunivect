@@ -311,9 +311,9 @@ if (layout != NULL) {
 
 ## 2.7 画面效果、自己写滤镜、蒙版
 
-实验性接口（`RFC-0052`）。`lunivect/render2d_effects.h` 里有二十种现成的效果，叫到哪个才链接哪个（Windows 上每个 5 到 9 KB）：
+实验性接口（`RFC-0052`）。`lunivect/render2d_effects.h` 里有二十一种现成的效果，叫到哪个才链接哪个（Windows 上每个 5 到 9 KB）：
 
-![二十种效果](images/render2d-effects.png)
+![其中二十种](images/render2d-effects.png)
 
 | 从左到右 | |
 |---|---|
@@ -321,6 +321,7 @@ if (layout != NULL) {
 | 第二行 | `_wave`、`_ripple`、`_swirl`、`_vignette`、`_chromatic_aberration` |
 | 第三行 | `_pixelate`、`_dots`、`_scanlines`、`_glitch`、`_sharpen` |
 | 第四行 | `_hsl`、`_convolve`、`_chroma_key`、`_bevel`、`_luminance_to_alpha` |
+| 不在图上 | `_fade`：往一个方向淡出，做倒影用 |
 
 每个函数返回一个 `LnvFilterOp`，和 `lnv_filter_blur` 这些一样用：放进图层、毛玻璃，或者控件的 `filter`、`backdropFilter`。长度是 DIP，角度是弧度，位置从控件的左上角算起。
 
@@ -431,5 +432,34 @@ lnv_canvas_pop(canvas);
 | 跟着鼠标的聚光 | 卡片上盖一个 `LNV_PAINT_RADIAL_GRADIENT`，圆心是鼠标的位置，从半透明的白到全透明，用 `ADD` 混合 |
 | 霓虹字 | `EffectText` 加描边，`filter` 是 `lnv_filter_bloom(16, 2)` |
 | 新拟态（软的凸起） | 两个 `boxShadow`：左上亮、右下暗，背景和页面同色；按下去时都换成 `inset` |
+
+## 2.8 倾斜和弯曲的图层
+
+实验性接口（`RFC-0053`）。`lnv_canvas_push_warp_layer` 和普通图层一样用，画完以后先弯一下再贴到画布上：
+
+![倾斜、拉四角和飘动的旗子](images/render2d-warp.png)
+
+```c
+/* 绕中心转 40 度，眼睛在 600 DIP 以外 */
+LnvCanvasLayer sheet = lnv_canvas_layer_default();
+LnvCanvasWarp warp = lnv_canvas_warp_default();
+LnvPaint blue = lnv_paint_solid(lnv_color8(60, 120, 240, 255));
+LnvMat4 m = lnv_mat4_tilt(lnv_vec2(100.0f, 60.0f), 0.0f, 0.7f, 600.0f);
+sheet.bounds = lnv_rect(0.0f, 0.0f, 200.0f, 120.0f); /* 一定要写，外面的不画 */
+warp.matrix = &m;
+lnv_canvas_push_warp_layer(canvas, &sheet, &warp);
+lnv_canvas_fill_rounded_rect(canvas, sheet.bounds, lnv_corner_radii(12.0f), &blue);
+lnv_canvas_pop(canvas);
+```
+
+| 要什么 | 怎么做 |
+|---|---|
+| 把四个角拉到任意位置（贴到照片里的屏幕上） | `lnv_mat4_from_corners` 算出 `matrix`；四个点不是凸的时返回假 |
+| 飘动的旗子、鼓起来、像果冻一样 | `points`：给一张网，每个点写它要去的位置；要圆滑就多给几个点，每个方向最多 33 个 |
+| 从背面看时不画 | `flags = LNV_CANVAS_WARP_HIDE_BACK` |
+
+- `layer->filters`（阴影、模糊）跟着一起歪；`opacity` 和 `blend` 在歪了以后。
+- 按看得见的最大处画，最多是画布的两倍，所以放大的一边也清楚；边是柔的。
+- 界面里的卡片用控件 `TiltView`（[3.17](03-ui-and-themes.md)），点击、焦点和读屏它都管。
 
 下一步：[3. UI 控件、主题与无障碍](03-ui-and-themes.md)。

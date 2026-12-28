@@ -186,7 +186,7 @@ LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned ch
             off = lnv_image_gif_skip_(p, size, off);
         } else {
             uint32_t x1, y1;
-            if (left < 9u) break;   /* the last byte is not needed */
+            if (left < 9u) break;   /* the size of the picture is known without the rest */
             x1 = (uint32_t)lnv_image_le16_(b + 1) + lnv_image_le16_(b + 5);
             y1 = (uint32_t)lnv_image_le16_(b + 3) + lnv_image_le16_(b + 7);
             if (first) {   /* as browsers do, and Wuffs */
@@ -195,6 +195,7 @@ LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned ch
                 first = false;
             }
             if (b[1] != 0u || b[2] != 0u || b[3] != 0u || b[4] != 0u || x1 < w || y1 < h) has_alpha = true;
+            if (left < 11u) break;
             off += 11u;   /* with the smallest code size */
             if ((b[9] & 0x80u) != 0u) off += (size_t)3u << ((b[9] & 7u) + 1u);
             off = lnv_image_gif_skip_(p, size, off);

@@ -21,6 +21,7 @@ typedef struct LnvUiScrollViewState_ {
     LnvVec2 viewport_size;
     LnvVec2 content_size;        /* the content and the insets around it */
     LnvThickness insets;         /* contentInsets, and the room of a bar that is inside of one */
+    LnvVec2 laid;                /* the offset that the places of the content are for; scrollOffset can be another one since then */
     LnvRect inner;               /* node-local: the viewport and the room for the bars; for overlay bars, the box
                                   * inside the border, as they belong into the padding */
     bool bars[2];                /* x, y */
@@ -537,10 +538,12 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
 
     bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
     if (clean && lnv_lay_rect_eq_(bounds, lnv_uisticky_base_bounds_(ui, n))) return;
-    lnv_uisticky_release_(ui, n);
     {
-        LnvRect prev_b = n->layout.bounds;
-        bool was_arr = n->layout.has_arranged != 0u;
+        /* What was stuck does not slide: it has been seen at the edge, and not where the last layout has put it. */
+        const bool was_arr = n->layout.has_arranged != 0u && lnv_uisticky_shift_(ui, n) == 0.0f;
+        LnvRect prev_b;
+        lnv_uisticky_release_(ui, n);
+        prev_b = n->layout.bounds;
         n->layout.bounds = bounds;
         n->layout.last_slot = slot_rect;
         n->layout.has_arranged = arranged;
@@ -1737,6 +1740,12 @@ LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n)
     return out;
 }
 
+/* What is above this line of the main window can be seen when the keyboard is there. */
+static float lnv_ui_ime_line_(const LnvUi *ui)
+{
+    return ui->frame.height - ui->safe_insets.ime.bottom - 12.0f;
+}
+
 static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
@@ -1802,10 +1811,16 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     off.x = lnv_lay_clamp_(off.x, 0.0f, max_x);
     off.y = lnv_lay_clamp_(off.y, 0.0f, max_y);
     over = lnv_uiscroll_over_(ui, n->self_handle);
+    sv->laid = lnv_vec2(off.x + over.x, off.y + over.y);
 
     lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x + ins.left - off.x - over.x, r.y + ins.top - off.y - over.y,
                                                             size.x, size.y));
-    if (ui->sticky_nodes.count > 0u) lnv_uisticky_place_(ui, n, r.y + ins.top, r.y + r.h - ins.bottom, sy != 0u);
+    if (ui->sticky_nodes.count > 0u) {
+        float bottom = r.y + r.h - ins.bottom;
+        /* Not behind the keyboard: lnv_ui_apply_ime_avoidance_ would scroll in every frame to get a text field out of there. */
+        if (pad > 0.0f) bottom = fminf(bottom, lnv_ui_ime_line_(ui) - ui->layout_parent_origin.y);
+        lnv_uisticky_place_(ui, n, r.y + ins.top, bottom, sy != 0u);
+    }
 }
 
 static void lnv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
@@ -2544,11 +2559,13 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
         LnvNode next_h;
         if (anc == NULL) break;
         next_h = anc->parent; /* onScroll handlers may destroy `anc` */
+        if ((anc->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) next_h.id = 0u; /* another window: what is around it there is not here */
         if (lnv_scroll_state_(ui, anc) != NULL && anc->layout.has_arranged) {
             const LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, anc);
             LnvThickness inset;
             LnvRect awb, vp;
-            LnvVec2 cur_off, next_off, clamped_off, most = {FLT_MAX, FLT_MAX};
+            LnvVec2 cur_off, next_off, clamped_off, laid, most = {FLT_MAX, FLT_MAX};
+            LnvRect box;
             float then;
             lnv_lay_node_insets_(ui, anc, &inset);
             awb = lnv_uilay_compute_window_bounds_(ui, anc);
@@ -2569,13 +2586,17 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             /* Where the content is; the property keeps an offset that was in range once, until someone scrolls. */
             cur_off = lnv_scroll_get_offset_(ui, anc);
             cur_off = lnv_vec2(lnv_lay_clamp_(cur_off.x, 0.0f, most.x), lnv_lay_clamp_(cur_off.y, 0.0f, most.y));
+            box = lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h);
+            laid = sv != NULL ? sv->laid : cur_off; /* it may have been scrolled since the layout, by the Tab before this one */
+            tb.x += laid.x - cur_off.x;
+            tb.y += laid.y - cur_off.y;
             next_off.x = cur_off.x + (float)lnv_uiscroll_nearest_(0.0, tb.x - vp.x, tb.x + tb.w - vp.x, vp.w);
             next_off.y = cur_off.y + (float)lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
             clamped_off = lnv_vec2(lnv_lay_clamp_(next_off.x, 0.0f, most.x), lnv_lay_clamp_(next_off.y, 0.0f, most.y));
             then = tb.y - (clamped_off.y - cur_off.y);
             if (ui->sticky_nodes.count > 0u && (target = lnv_ui_get_node_(ui, node)) != NULL) {
-                LnvRect box = lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h);
-                clamped_off.y = lnv_uisticky_reveal_(ui, anc, target, lnv_rect(vp.x - awb.x, vp.y - awb.y, vp.w, vp.h), &box, cur_off.y, most.y);
+                clamped_off.y = lnv_uisticky_reveal_(ui, anc, target, lnv_rect(vp.x - awb.x, vp.y - awb.y, vp.w, vp.h), &box, laid.y, cur_off.y,
+                                                     most.y);
                 then = awb.y + box.y;
             }
 
@@ -2598,6 +2619,15 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 const LnvVec2 by = area->show(ui, anc_h, lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h), animate);
                 tb.x -= by.x;
                 tb.y -= by.y;
+            } else {
+                /* A row of a list that is beyond its edge: the page does not go after what is not seen there either. */
+                const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, anc->class_slot);
+                if (cls != NULL && cls->hooks != NULL && cls->hooks->scroll_range != NULL) {
+                    const LnvRect awb = lnv_uilay_compute_window_bounds_(ui, anc);
+                    const float x0 = fmaxf(tb.x, awb.x), y0 = fmaxf(tb.y, awb.y);
+                    const float x1 = fminf(tb.x + tb.w, awb.x + awb.w), y1 = fminf(tb.y + tb.h, awb.y + awb.h);
+                    tb = x1 > x0 && y1 > y0 ? lnv_rect(x0, y0, x1 - x0, y1 - y0) : awb;
+                }
             }
         }
         anc_h = next_h;
@@ -2642,7 +2672,7 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
             LnvRect wb = lnv_uilay_compute_window_bounds_(ui, caret_node);
             float target_top = wb.y + ui->main_ime_caret_local.y;
             float target_bottom = target_top + ui->main_ime_caret_local.h;
-            float visible_bottom = ui->frame.height - ui->safe_insets.ime.bottom - 12.0f;
+            float visible_bottom = lnv_ui_ime_line_(ui);
             float visible_top = ui->safe_insets.safe.top + 8.0f;
 
             if (target_bottom > visible_bottom) {

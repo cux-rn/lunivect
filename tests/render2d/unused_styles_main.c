@@ -59,6 +59,8 @@ int main(int argc, char **argv)
     r += (int)lnv_ui_register_widget_effect_text(NULL);
     r += (int)lnv_ui_register_widget_animated_image(NULL);
     r += (int)lnv_ui_register_widget_particle_view(NULL);
+    r += (int)lnv_ui_register_widget_tilt_view(NULL);
+    r += (int)lnv_ui_register_widget_mirror_view(NULL);
 #endif
     {
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
@@ -79,6 +81,11 @@ int main(int argc, char **argv)
             layer.filters = &effect;
             layer.filter_count = 1u;
             lnv_canvas_push_layer(c, &layer);
+            lnv_canvas_pop(c);
+        }
+        {
+            const LnvCanvasWarp warp = lnv_canvas_warp_default();
+            lnv_canvas_push_warp_layer(c, &layer, &warp);
             lnv_canvas_pop(c);
         }
         lnv_canvas_push_edge_fade(c, rect, border.widths);

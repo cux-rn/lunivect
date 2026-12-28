@@ -21,7 +21,7 @@
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (99 functions, 56 types)
+  - [Module render2d](#module-render2d) (100 functions, 56 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
@@ -2054,6 +2054,7 @@ LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float waveleng
 LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength, float phase, float radius);;
 LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);;
 LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);;
+LNV_API LnvFilterOp lnv_effect_fade(LnvVec2 from, LnvVec2 to, float amount);;
 LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);;
 LNV_API LnvFilterOp lnv_effect_pixelate(float cell);;
 LNV_API LnvFilterOp lnv_effect_dots(float cell, float gap);;

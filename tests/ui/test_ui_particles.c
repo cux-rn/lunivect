@@ -589,7 +589,90 @@ static void test_pv_finish_in_every_way(void)
     pv_gpu_close_(&f);
 }
 
+/* ---- 8. How fast, and that nothing goes on beyond the edge of the window ------------------------ */
+static void test_pv_speed_and_out_of_sight(void)
+{
+    PvGpuFixture_ f;
+    LnvNode pv = {0u};
+    LnvParticleStyle ps = lnv_particle_style_default();
+    LnvParticles *p = NULL;
+    LnvValue margin = lnv_value_thickness(lnv_thickness(0.0f, 300.0f, 0.0f, 0.0f));
+    int finishes = 0, i;
+    uint32_t count;
+    if (!pv_gpu_open_(&f)) return;
+    LNV_CHECK_OK(lnv_ui_register_widget_particle_view(f.ui));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PARTICLE_VIEW, &pv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pv, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), pv));
+    LNV_CHECK_OK(lnv_node_on(f.ui, pv, LNV_UI_EVENT_FINISH, 0u, pv_on_finish_count_, &finishes, NULL));
+    ps.life_min = ps.life_max = 0.5f;
+    LNV_REQUIRE(lnv_particles_create(f.ctx, 64u, 1u, &ps, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_particle_view_set(f.ui, pv, p, true));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, pv, LNV_PROP_PLAYBACK_SPEED, 4.0f));
+    LNV_CHECK_OK(lnv_particle_view_burst(f.ui, pv, lnv_vec2(10.0f, 10.0f), 1u));
+    for (i = 0; i < 7; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK_EQ_INT(finishes, 0);
+    for (i = 0; i < 4; ++i) pv_gpu_step_(&f, 16, true);   /* 0.64 seconds for the particle */
+    LNV_CHECK_EQ_INT(finishes, 1);
+
+    ps.rate = 100.0f;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &ps));
+    LNV_CHECK_OK(lnv_node_set(f.ui, pv, LNV_PROP_MARGIN, &margin));
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    count = lnv_particles_count(p);
+    pv_gpu_step_(&f, 90, true);
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), count);
+    margin = lnv_value_thickness(lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f));
+    LNV_CHECK_OK(lnv_node_set(f.ui, pv, LNV_PROP_MARGIN, &margin));
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL) && lnv_particles_count(p) > count);
+    pv_gpu_close_(&f);
+}
+
+/* ---- 7. A panel fades out: with the particles of the view, but without those of the application --- */
+static void test_pv_leaves(void)
+{
+    int own;
+    for (own = 0; own < 2; ++own) {
+        PvGpuFixture_ f;
+        LnvNode panel = {0u}, pv = {0u};
+        LnvParticleStyle ps = lnv_particle_style_default();
+        LnvParticles *p = NULL;
+        LnvValue fade = lnv_value_flags(1u), black = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
+        int i;
+        if (!pv_gpu_open_(&f)) return;
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_BASIC));
+        LNV_CHECK_OK(lnv_ui_register_widget_particle_view(f.ui));
+        LNV_CHECK_OK(lnv_ui_enable_motion(f.ui));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &panel) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PARTICLE_VIEW, &pv) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), panel));
+        LNV_CHECK_OK(lnv_node_append(f.ui, panel, pv));
+        LNV_CHECK_OK(lnv_node_set(f.ui, panel, LNV_PROP_EXIT_MOTION, &fade));
+        LNV_CHECK_OK(lnv_node_set(f.ui, panel, LNV_PROP_BACKGROUND, &black));
+        ps.speed_min = ps.speed_max = 0.0f;
+        ps.size_min = ps.size_max = 20.0f;
+        ps.life_min = ps.life_max = 9.0f;
+        LNV_REQUIRE(lnv_particles_create(f.ctx, 4u, 1u, &ps, &p) == LNV_OK);
+        LNV_CHECK_OK(lnv_particle_view_set(f.ui, pv, p, own != 0));
+        LNV_CHECK_OK(lnv_particle_view_burst(f.ui, pv, lnv_vec2(40.0f, 40.0f), 1u));
+        for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+        LNV_CHECK(pv_gpu_px_(&f, 40u, 40u).r > 200u);
+        lnv_node_destroy(f.ui, panel);
+        pv_gpu_step_(&f, 1, true);
+        LNV_CHECK((pv_gpu_px_(&f, 40u, 40u).r > 100u) == (own != 0));   /* nothing looks at `p` any more */
+        if (own == 0) lnv_particles_destroy(p);
+        for (i = 0; i < 40; ++i) pv_gpu_step_(&f, 16, true);
+        LNV_CHECK(pv_gpu_px_(&f, 40u, 40u).r < 5u);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        pv_gpu_close_(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_particles) = {
+    {"ui.particles.leaves", test_pv_leaves},
+    {"ui.particles.speed_and_out_of_sight", test_pv_speed_and_out_of_sight},
     {"ui.particles.finish_in_every_way", test_pv_finish_in_every_way},
     {"ui.particles.register_defaults_hittest_semantics", test_pv_register_defaults_hittest_semantics},
     {"ui.particles.ownership_and_errors", test_pv_ownership_and_errors},

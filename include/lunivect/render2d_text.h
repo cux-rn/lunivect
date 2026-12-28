@@ -116,8 +116,9 @@ LNV_API void lnv_canvas_draw_text_layout_ex(LnvCanvas *canvas, const LnvTextLayo
 /**
  * Sample grid-aligned particle homes from the glyph outlines of `layout` shifted by `origin` (RFC-0051 §2).
  * Each home takes its run's colour; colour/emoji glyphs are omitted. Automatically widens `spacing`
- * (clamped >= 0.25 DIP) if more than `max` points fit.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+ * (clamped >= 0.25 DIP) if more than `max` points fit, as lnv_particle_homes_from_path does. Where letters of different colours overlap
+ * there is a home for each of them.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (as lnv_particle_homes_from_path), or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `engine` and `layout`; writes into caller-owned `out`.
  * @thread owner thread of `engine`
  * @stability experimental

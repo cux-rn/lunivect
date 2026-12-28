@@ -1480,8 +1480,8 @@ typedef struct LnvEventDesc {
 The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
 written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
 and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
-built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ParticleView, ScrollArea, ScrollView, Slider,
-TabView, TableView, Text and TreeView.
+built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, MirrorView, ParticleView, ScrollArea,
+ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView.
 Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
 one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
 even that way: put one inside of the widget.
@@ -4010,6 +4010,24 @@ Trigger `lnv_particles_burst` at `at` (view-local DIP) on the attached pool and 
 Under reduced motion (without homes), schedules `onFinish` on the next update without drawing.
 @thread ui-thread
 @ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### MirrorView (T6-FX-04b, RFC-0053 §4)
+
+#### `lnv_mirror_view_set_source`
+
+```c
+LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);
+```
+
+What `node`, a `MirrorView`, shows: `source` with everything in it, as it looks at the moment, drawn once more in every frame. Without
+a size of its own the view gets that of the source. The `transform` of the source does not count, what is in it does. Nothing is
+shown while the source is not visible, is in another window or has never been laid out, and after it has been destroyed. A MirrorView
+that is in its own source is left out of the picture.
+@param source {0}: nothing.
+@thread ui-thread
+@ownership Borrows `ui`; both nodes stay with the UI.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
@@ -7163,6 +7181,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_EFFECT_TEXT 52u
 #define LNV_WIDGET_ANIMATED_IMAGE 53u
 #define LNV_WIDGET_PARTICLE_VIEW 54u
+#define LNV_WIDGET_TILT_VIEW 55u
+#define LNV_WIDGET_MIRROR_VIEW 56u
 ```
 
 ### Built-in property IDs
@@ -7192,7 +7212,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
 #define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
 #define LNV_PROP_ENABLED 24u /* Bool · Node */
-#define LNV_PROP_FIT 25u /* Enum · Image, VideoView */
+#define LNV_PROP_FIT 25u /* Enum · Image, MirrorView, VideoView */
 #define LNV_PROP_FOCUS_SCOPE 26u /* Bool · Node */
 #define LNV_PROP_FOCUSABLE 27u /* Bool · Node */
 #define LNV_PROP_FONT_FAMILY 28u /* String · Control */
@@ -7204,7 +7224,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_GROUP_NAME 34u /* String · RadioButton */
 #define LNV_PROP_H_ALIGN 35u /* Enum · Node */
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
-#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node, ParticleView */
+#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · MirrorView, Node, ParticleView */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
 #define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
@@ -7379,6 +7399,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage, ParticleView */
 #define LNV_PROP_STICKY 220u /* Enum · Node */
 #define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
+#define LNV_PROP_ROTATE_X 222u /* Float · TiltView */
+#define LNV_PROP_ROTATE_Y 223u /* Float · TiltView */
+#define LNV_PROP_PERSPECTIVE 224u /* Float · TiltView */
+#define LNV_PROP_POINTER_TILT 225u /* Float · TiltView */
 ```
 
 ### Built-in enum property values
@@ -7811,6 +7835,18 @@ Register the built-in `MenuItem` widget class on `ui` (RFC-0011 §6).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
 
+#### `lnv_ui_register_widget_mirror_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_mirror_view(LnvUi *ui);
+```
+
+Register the built-in `MirrorView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
 #### `lnv_ui_register_widget_panel`
 
 ```c
@@ -8038,6 +8074,18 @@ Register the built-in `TextField` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_tilt_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui);
+```
+
+Register the built-in `TiltView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_toast`
 

@@ -999,18 +999,19 @@ lnv_particles_destroy(confetti); /* 未交出时自行释放；NULL 安全 */
 ```
 
 - 粒子都消失以后，`ParticleView` 不再要帧（不耗电），发一次 `onFinish`。有 `rate` 的（雪）一直在出生，不会结束，也不发。
-- 系统设了“减少动画”时不画，下一次更新就发 `onFinish`，等着它的流程不会卡住。飞到一半才设的也一样。
+- 系统设了“减少动画”时不画，下一次更新就发 `onFinish`，等着它的流程不会卡住。飞到一半才设的也一样。所以别在 `onFinish` 里马上再放一次：那时会一帧接一帧地发；要一直有的用 `rate`。
+- 控件淡出时，自己的粒子（`take` 是 `true`）跟着淡出。应用的粒子，还有用应用的图片画的，控件一销毁就不再画：销毁控件以后可以马上销毁它们。
 
 ### 背景里飘雪
 
-把 `area` 铺满窗口顶部宽度，先推进几秒让雪花在第一帧就铺满屏幕，再交给放在底层的 `ParticleView`：
+把 `area` 铺满整个窗口（一片雪只落两百来个 DIP，在半空淡入、淡出），先推进几秒，让第一帧就到处都有雪，再交给放在底层的 `ParticleView`：
 
 ```c
 LnvParticleStyle snow_style = lnv_particle_style_snow();
 LnvParticles *snow = NULL;
 LnvNode bg_pv = {0u};
 
-snow_style.area = lnv_rect(0.0f, 0.0f, 800.0f, 4.0f);
+snow_style.area = lnv_rect(0.0f, -60.0f, 800.0f, 600.0f);
 if (lnv_particles_create(ctx, 512u, 42u, &snow_style, &snow) == LNV_OK &&
     lnv_node_create(ui, LNV_WIDGET_PARTICLE_VIEW, &bg_pv) == LNV_OK) {
     lnv_particles_advance(snow, 6000000000LL); /* 预推进 6 秒 */
@@ -1094,5 +1095,71 @@ static void my_spark_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
 }
 ```
+
+## 3.17 倾斜和翻面的卡片、倒影（`TiltView` 与 `MirrorView`）
+
+实验性接口（`RFC-0053`）。两个控件都单独登记，不登记就不在程序里。
+
+![封面流、倒影和翻到一半的卡片](images/ui-tilt.png)
+
+### 随鼠标倾斜的卡片
+
+把卡片放进 `TiltView`，写 `pointerTilt`（度）。鼠标移到上面时朝它倾斜，离开后慢慢回正；回正以后不再要帧。触摸和“减少动画”时没有它。
+
+```c
+LnvNode tilt = {0u}, card = {0u}; /* card：已有的卡片 */
+(void)lnv_ui_register_widget_tilt_view(ui);
+if (lnv_node_create(ui, LNV_WIDGET_TILT_VIEW, &tilt) == LNV_OK) {
+    (void)lnv_node_set_float(ui, tilt, LNV_PROP_POINTER_TILT, 10.0f);
+    (void)lnv_node_append(ui, tilt, card);
+}
+```
+
+### 翻过来看背面
+
+第二个孩子是背面，翻过去时不是左右反的。大小取两面中大的。
+
+```c
+LnvNode flip = {0u}, front = {0u}, back = {0u}; /* front、back：已有的两面 */
+LnvValue half = lnv_value_float(180.0f);
+if (lnv_node_create(ui, LNV_WIDGET_TILT_VIEW, &flip) == LNV_OK) {
+    (void)lnv_node_append(ui, flip, front);
+    (void)lnv_node_append(ui, flip, back);
+    /* 0.45 秒转到背面。先开始动画，再写它停下以后的值；转回来一样，目标是 0 */
+    (void)lnv_node_animate_to(ui, flip, LNV_PROP_ROTATE_Y, &half, 450000000LL, lnv_easing_preset(LNV_EASE_EASE_IN_OUT), NULL);
+    (void)lnv_node_set_float(ui, flip, LNV_PROP_ROTATE_Y, 180.0f);
+}
+```
+
+- 看不见的那一面不画、不能点、不能用 Tab 走到，读屏也不念。焦点原来在正面里的，翻过去时移到背面第一个能聚焦的控件；背面没有的话焦点清掉。
+- 歪着的按钮照样点得准：点击、悬停、拖动落在看得见的位置上。菜单、下拉框和输入法的窗口也跟着看得见的位置走。
+- `rotateX`、`rotateY` 是度，`perspective` 是眼睛离多远（DIP），小的更夸张，0 是没有透视。都是 0 度时和普通容器画得一样，字不会变软。
+- 几张卡片的前后由 `zIndex` 定，不会互相穿插。
+
+封面流就是一排 `TiltView`：中间的 0 度，左边的 `rotateY` 是负的，右边的是正的；选中的换了，就用上面的办法把几张卡片的 `rotateY` 一起转过去。
+
+### 倒影和缩略图
+
+`MirrorView` 把另一个控件再画一遍，内容变了它也跟着变，不占显存。不能点，读屏不念。
+
+```c
+LnvNode mirror = {0u}, cover = {0u}; /* cover：高 150 的封面 */
+LnvFilterOp fade = lnv_effect_fade(lnv_vec2(0.0f, 150.0f), lnv_vec2(0.0f, 60.0f), 1.0f);
+LnvValue v;
+(void)lnv_ui_register_widget_mirror_view(ui);
+if (lnv_node_create(ui, LNV_WIDGET_MIRROR_VIEW, &mirror) == LNV_OK) {
+    (void)lnv_mirror_view_set_source(ui, mirror, cover);
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_TRANSFORM;
+    v.u.transform = lnv_mat3_scale(1.0f, -1.0f); /* 上下翻，绕中心 */
+    (void)lnv_node_set(ui, mirror, LNV_PROP_TRANSFORM, &v);
+    v = lnv_value_filters(&fade, 1u);            /* 滤镜在翻以前，所以这里靠近封面的是下边 */
+    (void)lnv_node_set(ui, mirror, LNV_PROP_FILTER, &v);
+}
+```
+
+- 自己不写大小时和源一样大；写了就按 `fit` 缩放，任何大小都清楚。
+- 代价是把那个控件再画一遍：整个窗口的缩略图不要放十几个。
+- 源藏起来、被销毁、在别的窗口里时什么也不画。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

@@ -115,7 +115,9 @@ class TestCheckUnusedParts(unittest.TestCase):
         used = MSVC_UNUSED + "".join(f" 0001:0000{i:04x}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(
             ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fill_shape", "lnv_canvas_draw_mesh_gradient",
              "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves",
-             "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count")))
+             "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count", "lnv_particles_create", "lnv_particle_homes_from_path",
+             "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text", "lnv_filter_custom", "lnv_effect_wave",
+             "lnv_canvas_push_warp_layer")))
         self.assertEqual(guard.check(MSVC_UNUSED, used, parts), [])
         self.assertEqual(len(guard.check(used, used, parts)), len(parts))
         self.assertEqual(len(guard.check(MSVC_UNUSED, MSVC_UNUSED, parts)), len(parts))

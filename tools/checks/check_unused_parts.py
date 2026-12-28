@@ -44,6 +44,7 @@ RENDER2D_PARTS = {
     "particle homes from pixels": r"\b_?lnv_particle_homes_from_pixels\b",
     "particle homes from text": r"\b_?lnv_particle_homes_from_text\b",
     "ready-made effects": r"\b_?lnv_(?:effect_[a-z_]+|filter_effect_fx_[a-z_]+)\b",
+    "bent layers": r"\b_?lnv_canvas_push_warp_layer\b",
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
     "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
@@ -53,6 +54,8 @@ UI_PARTS = {name: pattern for name, pattern in RENDER2D_PARTS.items() if name !=
 UI_PARTS["EffectText"] = r"\b_?lnv_ui_register_widget_effect_text\b"
 UI_PARTS["AnimatedImage"] = r"\b_?lnv_ui_register_widget_animated_image\b"
 UI_PARTS["ParticleView"] = r"\b_?lnv_ui_register_widget_particle_view\b"
+UI_PARTS["TiltView"] = r"\b_?lnv_ui_register_widget_tilt_view\b"
+UI_PARTS["MirrorView"] = r"\b_?lnv_ui_register_widget_mirror_view\b"
 IMAGE_PARTS = {
     "GIF codec": r"\b_?lnv_image_codec_gif\b",
     "WebP codec": r"\b_?lnv_image_codec_webp\b",
