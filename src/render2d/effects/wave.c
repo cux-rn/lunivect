@@ -13,7 +13,7 @@ LnvFilterOp lnv_effect_wave(float angle, float amplitude, float wavelength, floa
     angle = lnv_r2d_fx_angle_(angle);
     p[0] = lnv_r2d_fx_in_(amplitude, 0.0f, 256.0f);
     p[1] = lnv_r2d_fx_in_(wavelength, 1.0f, LNV_R2D_FX_PLACE);
-    p[2] = lnv_r2d_fx_in_(phase, -1.0e5f, 1.0e5f);   /* whole turns stay: a transition may count them */
+    p[2] = lnv_r2d_fx_turns_(phase, 1.0e4f);   /* whole turns stay: a transition may count them */
     p[4] = cosf(angle);
     p[5] = sinf(angle);
     return lnv_filter_custom(&fx_wave_effect, p[0], p, 6u);

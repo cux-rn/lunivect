@@ -15,7 +15,7 @@ LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle)
     p[0] = lnv_r2d_fx_in_(angle, 0.0f, LNV_R2D_FX_TURN);
     p[4] = center.x;
     p[5] = center.y;
-    f = lnv_filter_custom(&fx_spin_blur_effect, 128.0f * lnv_minf(p[0], 1.0f), p, 6u);   /* what turns out of its box */
+    f = lnv_filter_custom(&fx_spin_blur_effect, 256.0f * lnv_minf(p[0], 1.0f), p, 6u);   /* what turns out of its box, up to 512 DIP from the centre */
     f.u.custom.flags = LNV_FILTER_CUSTOM_WHOLE;
     return f;
 }

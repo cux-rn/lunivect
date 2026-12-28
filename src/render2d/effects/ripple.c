@@ -13,7 +13,7 @@ LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength,
     center = lnv_r2d_fx_place_(center);
     p[0] = lnv_r2d_fx_in_(amplitude, 0.0f, 256.0f);
     p[1] = lnv_r2d_fx_in_(wavelength, 1.0f, LNV_R2D_FX_PLACE);
-    p[2] = lnv_r2d_fx_in_(phase, -1.0e5f, 1.0e5f);
+    p[2] = lnv_r2d_fx_turns_(phase, 1.0e4f);
     p[3] = lnv_r2d_fx_in_(radius, 0.0f, LNV_R2D_FX_PLACE);
     p[4] = center.x;
     p[5] = center.y;

@@ -41,4 +41,11 @@ LNV_INLINE float lnv_r2d_fx_angle_(float a)
     return (float)remainder((double)a, 6.283185307179586);
 }
 
+/* A number of turns that may grow for ever: beyond `most` whole ones are taken away. Below it they stay, a transition may count them. */
+LNV_INLINE float lnv_r2d_fx_turns_(float v, float most)
+{
+    v = lnv_r2d_fx_in_(v, -1.0e9f, 1.0e9f);
+    return fabsf(v) > most ? lnv_r2d_fx_angle_(v) : v;
+}
+
 #endif /* LUNIVECT_RENDER2D_EFFECT_INTERNAL_H */
