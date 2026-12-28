@@ -452,7 +452,7 @@ typedef struct LnvR2dImageRec_ {
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dImageRec_;
 
-/* What lnv_canvas_draw_yuv and a picture with draw_hdr have in common. place: false if the quad is less than a pixel. */
+/* yuv.c: what lnv_canvas_draw_yuv and a picture with draw_hdr have in common. place: false if the quad is less than a pixel. */
 bool lnv_r2d_yuv_place_(const LnvCanvas *c, LnvRect dst, LnvR2dYuvInst_ *yinst, bool *out_axis_aligned);
 void lnv_r2d_yuv_push_(LnvCanvas *c, const LnvR2dYuvInst_ *yinst, uint64_t tex0, uint64_t tex1, uint64_t tex2, const char *fn);
 
@@ -640,7 +640,7 @@ struct LnvRender2D {
     LnvGpuShader path_vs;
     LnvGpuShader path_ps;
     LnvGpuShader custom_vs;
-    LnvGpuShader yuv_vs;
+    LnvGpuShader yuv_vs;                /* yuv.c: these two are created on first use */
     LnvGpuShader yuv_ps;
     LnvGpuSampler smp_linear;
     LnvGpuSampler smp_nearest;
@@ -655,6 +655,8 @@ struct LnvRender2D {
     LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
     LnvR2dShaderRec_ backdrop_shader;   /* created on first use */
     LnvR2dShaderRec_ glass_shader;      /* created on first use */
+    LnvResult (*yuv_pipeline)(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe);   /* set by the first
+                                           video that is recorded; programs without one are linked without yuv.c */
     struct LnvR2dFx_ *fx;               /* fx.c: created on first use */
     struct LnvR2dOutput_ *output;       /* output.c: created on first use */
     void (*output_destroy)(LnvRender2D *r);
@@ -912,6 +914,7 @@ bool lnv_r2d_check_stroke_(LnvCanvas *c, const LnvStroke *stroke, const char *fn
 bool lnv_r2d_check_path_(LnvCanvas *c, const LnvPathData *path, const char *fn);
 LnvCornerRadii lnv_r2d_clamp_radii_(LnvCornerRadii radii, float w, float h);
 void lnv_r2d_aa_margin_(const float xform_m[4], float pad_px, float *out_mx, float *out_my);
+LnvGpuBlendState lnv_r2d_blend_state_(LnvCanvasBlend blend);   /* render2d.c */
 
 /* Path tessellation (src/render2d/path.c) */
 #define LNV_R2D_MAX_PATH_TRIS 2097152u   /* of one path */
@@ -959,6 +962,7 @@ LnvR2dImageRec_ *lnv_r2d_image_get_(LnvRender2D *r, LnvRender2DImage image);
 /* Canvas internal emitters shared with glyph.c (T2-R2D-03, T2-TEXT-02) */
 bool lnv_r2d_canvas_usable_(LnvCanvas *c);
 bool lnv_r2d_canvas_is_axis_aligned_positive_(const LnvMat3 *m);
+bool lnv_r2d_is_axis_aligned_any_(const LnvMat3 *m);
 bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 /* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
 bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);

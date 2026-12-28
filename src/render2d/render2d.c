@@ -4,7 +4,6 @@
  */
 #include "render2d_internal.h"
 #include "shaders/generated/render2d.h"
-#include "shaders/generated/render2d_yuv.h"
 
 #include "lunivect/core/overflow.h"
 #include "../core/context_internal.h"
@@ -227,7 +226,7 @@ bool lnv_r2d_is_stored_(const LnvCanvas *c, LnvGpuFormat target, LnvGpuFormat te
     return lnv_r2d_is_linear_(c, target) && lnv_r2d_is_linear_(c, texture);
 }
 
-static LnvGpuBlendState r2d_blend_state(LnvCanvasBlend blend)
+LnvGpuBlendState lnv_r2d_blend_state_(LnvCanvasBlend blend)
 {
     LnvGpuBlendState b;
     memset(&b, 0, sizeof(b));
@@ -296,7 +295,7 @@ static LnvResult r2d_get_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBle
     }
     memset(&ct, 0, sizeof(ct));
     ct.format = fmt;
-    ct.blend = r2d_blend_state(blend);
+    ct.blend = lnv_r2d_blend_state_(blend);
     ct.write_mask = 0u;
 
     memset(&pd, 0, sizeof(pd));
@@ -347,7 +346,7 @@ static LnvResult r2d_get_path_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanv
     }
     memset(&ct, 0, sizeof(ct));
     ct.format = fmt;
-    ct.blend = r2d_blend_state(blend);
+    ct.blend = lnv_r2d_blend_state_(blend);
     ct.write_mask = 0u;
 
     memset(&pd, 0, sizeof(pd));
@@ -369,57 +368,6 @@ static LnvResult r2d_get_path_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanv
     res = lnv_gpu_pipeline_create(r->device, &pd, &r->path_pipelines[fi][blend]);
     if (res != LNV_OK) return res;
     *out_pipe = r->path_pipelines[fi][blend];
-    return LNV_OK;
-}
-
-static LnvResult r2d_get_yuv_pipeline(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe)
-{
-    int fi = lnv_r2d_target_format_index_(fmt);
-    LnvGpuVertexBufferLayout vbl;
-    LnvGpuVertexAttribute attrs[8];
-    LnvGpuColorTarget ct;
-    LnvGpuPipelineDesc pd;
-    uint32_t i;
-    LnvResult res;
-    if (fi < 0 || blend >= LNV_R2D_BLEND_STATE_COUNT) {
-        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "render2d: unsupported YUV target format or blend mode");
-    }
-    if (r->yuv_pipelines[fi][blend].id != 0u) {
-        *out_pipe = r->yuv_pipelines[fi][blend];
-        return LNV_OK;
-    }
-    vbl.stride = (uint32_t)sizeof(LnvR2dYuvInst_);
-    vbl.step = LNV_GPU_STEP_INSTANCE;
-    for (i = 0u; i < 8u; ++i) {
-        attrs[i].location = i;
-        attrs[i].format = LNV_GPU_VERTEX_FLOAT4;
-        attrs[i].offset = i * 16u;
-        attrs[i].buffer = 0u;
-    }
-    memset(&ct, 0, sizeof(ct));
-    ct.format = fmt;
-    ct.blend = r2d_blend_state(blend);
-    ct.write_mask = 0u;
-
-    memset(&pd, 0, sizeof(pd));
-    pd.size = (uint32_t)sizeof(pd);
-    pd.vertex_shader = r->yuv_vs;
-    pd.fragment_shader = r->yuv_ps;
-    pd.vertex_buffers = &vbl;
-    pd.vertex_buffer_count = 1u;
-    pd.attributes = attrs;
-    pd.attribute_count = 8u;
-    pd.topology = LNV_GPU_TOPOLOGY_TRIANGLE_STRIP;
-    pd.cull_mode = LNV_GPU_CULL_NONE;
-    pd.front_face = LNV_GPU_FRONT_CCW;
-    pd.color_targets = &ct;
-    pd.color_target_count = 1u;
-    pd.sample_count = 1u;
-    pd.debug_name = "render2d.yuv";
-
-    res = lnv_gpu_pipeline_create(r->device, &pd, &r->yuv_pipelines[fi][blend]);
-    if (res != LNV_OK) return res;
-    *out_pipe = r->yuv_pipelines[fi][blend];
     return LNV_OK;
 }
 
@@ -451,7 +399,7 @@ static LnvResult r2d_get_custom_pipeline(LnvRender2D *r, LnvR2dShaderRec_ *rec, 
     }
     memset(&ct, 0, sizeof(ct));
     ct.format = fmt;
-    ct.blend = r2d_blend_state(blend);
+    ct.blend = lnv_r2d_blend_state_(blend);
     ct.write_mask = 0u;
 
     memset(&pd, 0, sizeof(pd));
@@ -1176,7 +1124,7 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
     LnvRender2DDesc d;
     LnvRender2D *r;
     uint32_t page_size, layers_a8, layers_rgba, max_arrays, grad_cap, need_layers;
-    LnvGpuShaderDesc vs_desc, ps_desc, path_vs_desc, path_ps_desc, custom_vs_desc, yuv_vs_desc, yuv_ps_desc;
+    LnvGpuShaderDesc vs_desc, ps_desc, path_vs_desc, path_ps_desc, custom_vs_desc;
     LnvGpuSamplerDesc sd;
     LnvGpuTextureDesc td;
     LnvGpuTextureData tdata;
@@ -1241,9 +1189,7 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
         !lnv_shader_render2d_ps_main(caps.shader_format, &ps_desc) ||
         !lnv_shader_render2d_vs_path(caps.shader_format, &path_vs_desc) ||
         !lnv_shader_render2d_ps_path(caps.shader_format, &path_ps_desc) ||
-        !lnv_shader_render2d_vs_custom(caps.shader_format, &custom_vs_desc) ||
-        !lnv_shader_render2d_yuv_vs_yuv(caps.shader_format, &yuv_vs_desc) ||
-        !lnv_shader_render2d_yuv_ps_yuv(caps.shader_format, &yuv_ps_desc)) {
+        !lnv_shader_render2d_vs_custom(caps.shader_format, &custom_vs_desc)) {
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                 "lnv_render2d_create: no built-in shaders for device shader format %u",
                                 (unsigned)caps.shader_format);
@@ -1291,10 +1237,6 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
     res = lnv_gpu_shader_create(device, &path_ps_desc, &r->path_ps);
     if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
     res = lnv_gpu_shader_create(device, &custom_vs_desc, &r->custom_vs);
-    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
-    res = lnv_gpu_shader_create(device, &yuv_vs_desc, &r->yuv_vs);
-    if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
-    res = lnv_gpu_shader_create(device, &yuv_ps_desc, &r->yuv_ps);
     if (res != LNV_OK) { lnv_render2d_destroy(r); return res; }
 
     memset(&sd, 0, sizeof(sd));
@@ -2217,7 +2159,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
                 if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
             }
             if (yuv_used[fi][bi]) {
-                res = r2d_get_yuv_pipeline(r, fmt, (LnvCanvasBlend)bi, &used_yuv_pipes[fi][bi]);
+                res = r->yuv_pipeline(r, fmt, (LnvCanvasBlend)bi, &used_yuv_pipes[fi][bi]);
                 if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
             }
         }

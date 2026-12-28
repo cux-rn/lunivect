@@ -1103,6 +1103,29 @@ static void run_color_output(LnvGpuBackend backend)
                            channel, worst);
         }
 
+        /* A grey between two levels of 8 bits, over which P3 has to go in steps that nobody sees. sRGB comes from 8 bits, mostly, and stays. */
+        if (!linear) {
+            static uint16_t flat[SF_W * SF_H * 4];
+            LnvGpuTexture grey;
+            double sum = 0.0;
+            int low = 255, high = 0;
+            for (i = 0u; i < SF_W * SF_H * 4u; ++i) flat[i] = co_to_half(i % 4u == 3u ? 1.0 : 100.5 / 255.0);
+            grey = co_texture(&f, LNV_GPU_FORMAT_RGBA16_FLOAT, SF_W, SF_H, flat, SF_W * 8u);
+            d.source = grey;
+            LNV_CHECK_OK(co_output_run(&f, &d, false));
+            sf_read(&f);
+            for (i = 0u; i < 64u; ++i) {
+                const int v = f.px[(size_t)(i / 8u) * SF_PITCH + (size_t)(i % 8u) * 4u];
+                sum += v / 64.0;
+                if (v < low) low = v;
+                if (v > high) high = v;
+            }
+            if (cases[n].space == LNV_GPU_COLOR_SPACE_DISPLAY_P3) LNV_CHECK(low == 100 && high == 101 && fabs(sum - 100.5) < 0.15);
+            else LNV_CHECK(low == high);
+            lnv_gpu_texture_destroy(f.dev, grey);
+            d.source = source;
+        }
+
         /* Mistakes. */
         LNV_CHECK(co_output_run(&f, NULL, false) == LNV_ERR_INVALID_ARGUMENT);
         d.size = 8u;

@@ -2252,6 +2252,11 @@ bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t in
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);
 
 /* widgets/widget_video_view.c (RFC-0019 §6.1) */
+typedef void (*LnvUiDrawYuvFn_)(LnvCanvas *canvas, const LnvGpuYuvFrame *frame, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);
+/* lnv_video_view_set_frame, which is in its own file, passes lnv_canvas_draw_yuv: programs with this widget that never show a frame are
+   linked without the shaders for video. */
+LnvResult lnv_wvv_set_frame_(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame, uint32_t display_width, uint32_t display_height,
+                             LnvUiDrawYuvFn_ draw);
 LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);
 
 /* Whether an input method has a text in this TextField that is not part of its `text` yet */

@@ -48,6 +48,8 @@ RENDER2D_PARTS = {
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
     "pictures in half floats": r"\b_?lnv_render2d_image_create_hdr\b",
+    # VideoView is one of the built-in widgets, but draws nothing until lnv_video_view_set_frame gives it a frame.
+    "video": r"\b_?(?:lnv_canvas_draw_yuv|lnv_r2d_yuv_\w+|lnv_shader_render2d_yuv_\w+)\b",
     "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
 }
 # With all built-in widgets registered. They fade the edges of what scrolls.

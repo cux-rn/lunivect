@@ -62,6 +62,10 @@ int main(int argc, char **argv)
     r += (int)lnv_ui_register_widget_tilt_view(NULL);
     r += (int)lnv_ui_register_widget_glass_view(NULL);
     r += (int)lnv_ui_register_widget_mirror_view(NULL);
+    {
+        const LnvNode none = {0u};
+        r += (int)lnv_video_view_set_frame(NULL, none, NULL, 0u, 0u);
+    }
 #endif
     {
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
@@ -93,6 +97,7 @@ int main(int argc, char **argv)
             LnvRender2DImage hdr;
             r += (int)lnv_render2d_image_create_hdr(r2d, NULL, 1.0f, &hdr);
         }
+        lnv_canvas_draw_yuv(c, NULL, rect, colors[0], LNV_CANVAS_SAMPLING_LINEAR);
         lnv_canvas_push_edge_fade(c, rect, border.widths);
         lnv_canvas_draw_border(c, &border);
         lnv_canvas_pop(c);

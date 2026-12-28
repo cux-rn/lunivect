@@ -50,6 +50,7 @@ set(LNV_UI_SOURCES
     widgets/widget_dialog.c
     widgets/widget_tab_view.c
     widgets/widget_video_view.c
+    widgets/video_view_frame.c
     widgets/widget_text_area.c
     widgets/widget_combo_box.c
     widgets/widget_toast.c

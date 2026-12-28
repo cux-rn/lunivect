@@ -1,9 +1,7 @@
 {
   "source": "render2d_output.hlsl",
   "entries": [
-    { "stage": "vertex", "entry": "vs_output" },
-    { "stage": "fragment", "entry": "ps_output_linear" },
-    { "stage": "fragment", "entry": "ps_output_8bit" }
+    { "stage": "fragment", "entry": "ps_output" }
   ],
   "bindings": {
     "OutputParams": { "group": 0, "binding": 0 },

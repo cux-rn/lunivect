@@ -43,6 +43,7 @@ typedef struct LnvUiVideoSubCue_ {
 
 typedef struct LnvUiVideoViewState_ {
     LnvGpuYuvFrame frame;
+    LnvUiDrawYuvFn_ draw;
     bool has_frame;
     uint32_t display_width;
     uint32_t display_height;
@@ -672,7 +673,7 @@ static void lnv_wvv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             uint32_t fit = lnv_wvv_fit_(self->ui, n);
             LnvCanvasSampling sampling = lnv_wvv_sampling_(self->ui, n);
             LnvRect dst = lnv_wvv_compute_fit_rect_(cr, nat_w, nat_h, fit);
-            lnv_canvas_draw_yuv(canvas, &st->frame, dst, tint, sampling);
+            st->draw(canvas, &st->frame, dst, tint, sampling);
         }
     }
 
@@ -714,8 +715,8 @@ static LnvResult lnv_wvv_get_node_state_(LnvUi *ui, LnvNode node, const char *fn
     return LNV_OK;
 }
 
-LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame,
-                                   uint32_t display_width, uint32_t display_height)
+LnvResult lnv_wvv_set_frame_(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame, uint32_t display_width, uint32_t display_height,
+                             LnvUiDrawYuvFn_ draw)
 {
     LnvUiNode_ *n = NULL;
     LnvUiVideoViewState_ *st = NULL;
@@ -753,6 +754,7 @@ LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame
         memset(&st->frame, 0, sizeof(st->frame));   /* a program that was built before the last members existed */
         memcpy(&st->frame, frame, frame->size < sizeof(st->frame) ? (size_t)frame->size : sizeof(st->frame));
         st->frame.size = (uint32_t)sizeof(st->frame);
+        st->draw = draw;
         st->has_frame = true;
         st->display_width = dw;
         st->display_height = dh;

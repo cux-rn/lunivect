@@ -45,7 +45,8 @@ set(LNV_RENDER2D_SOURCES
     stroke.c
     warp.c
     wide.c
-    image_hdr.c)
+    image_hdr.c
+    yuv.c)
 if(LNV_ENABLE_TEXT)
     list(APPEND LNV_RENDER2D_SOURCES glyph.c text_draw_ex.c particles_text.c)
 endif()
