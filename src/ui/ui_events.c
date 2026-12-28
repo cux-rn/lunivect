@@ -194,7 +194,8 @@ bool lnv_uiev_inv_transform_pt_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pa
     }
 }
 
-/* Map viewport DIP point into `node`'s local DIP coordinates (respecting ancestor bounds & transforms). */
+/* Map viewport DIP point into `node`'s local DIP coordinates (respecting ancestor bounds, transforms,
+ * and root IME pan offset, KI-2140). */
 LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt)
 {
     const LnvUiNode_ *chain[LNV_UI_MAX_DEPTH + 2u];
@@ -205,6 +206,9 @@ LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 v
         chain[len++] = cur;
         if ((cur->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) break;
         cur = cur->parent.id != 0u ? lnv_ui_get_node_(ui, cur->parent) : NULL;
+    }
+    if (len > 0u && chain[len - 1u]->self_handle.id == ui->root.id) {
+        pt.y -= ui->ime_pan_y;
     }
     while (len > 0u) {
         LnvVec2 next;

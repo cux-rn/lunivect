@@ -1844,7 +1844,7 @@ bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type,
 /* The same, but it bubbles no further up than to `last`; id 0: to the root. */
 bool lnv_uiev_dispatch_up_to_(LnvUi *ui, LnvNode target, LnvNode last, LnvUiEventType type, uint32_t routing,
                               int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args);
-/* From the viewport to `node`, without the shift for the on-screen keyboard (ime_pan_y). */
+/* From the viewport to `node`, including the shift for the on-screen keyboard (ime_pan_y) on the main tree. */
 LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt);
 void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on);
 void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev);

@@ -255,8 +255,6 @@ LNV_EXTERN_C_END
 /* The pointer is over the UI, as far as controls are concerned. */
 bool lnv_uidrag_is_over_(const LnvUi *ui, const LnvUiDrag_ *d);
 bool lnv_uidrag_in_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pos);
-/* `pos` of a viewport in the coordinates that lnv_uiev_vp_to_local_ wants for `n`. */
-LnvVec2 lnv_uidrag_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pos);
 /* Which of `types` a control with `drop_types` gets: LNV_UIDRAG_LOCAL_ or an index. `only`: no other index than this,
  * UINT32_MAX: any. false: none. */
 bool lnv_uidrag_match_(const char *drop_types, size_t len, const char *const *types, uint32_t type_count, uint32_t only,
