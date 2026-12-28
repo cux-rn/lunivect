@@ -65,6 +65,38 @@ void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect)
     lnv_uidraw_push_clip_(ui, canvas, rect, lnv_corner_radii(0.0f));
 }
 
+static bool lnv_uidraw_fades_(LnvInsets fade)
+{
+    return fade.left > 0.0f || fade.top > 0.0f || fade.right > 0.0f || fade.bottom > 0.0f;
+}
+
+void lnv_uidraw_push_view_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect)
+{
+    LnvInsets fade = lnv_uiscroll_edge_fade_(ui, n);
+    if (lnv_uidraw_fades_(fade)) lnv_canvas_push_edge_fade(canvas, rect, fade);
+    else lnv_uidraw_push_clip_rect_(ui, canvas, rect);
+}
+
+/* What the children are drawn in. False: the clip of the node will do, and nothing has been pushed. */
+static bool lnv_uidraw_push_child_area_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const LnvUiClassHooks_ *hooks, LnvRect box)
+{
+    LnvRect area = box;
+    LnvInsets fade;
+    bool clips;
+    if (hooks == NULL) return false;
+    clips = hooks->child_area != NULL && hooks->child_area(ui, n, &area);
+    fade = lnv_uiscroll_edge_fade_(ui, n);
+    if (lnv_uidraw_fades_(fade)) {
+        /* From where the content is cut off, the inner side of the border: not from the padding, which it moves through. */
+        LnvThickness b = lnv_uilay_border_(ui, n);
+        lnv_canvas_push_edge_fade(canvas, lnv_rect_intersect(area, lnv_rect(box.x + b.left, box.y + b.top, fmaxf(0.0f, box.w - b.left - b.right),
+                                                                            fmaxf(0.0f, box.h - b.top - b.bottom))), fade);
+        return true;
+    }
+    if (clips) lnv_uidraw_push_clip_rect_(ui, canvas, area);
+    return clips;
+}
+
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
 {
     const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
@@ -97,6 +129,7 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
     uint32_t pushes = 0u;
+    bool more;
     float opacity = 1.0f;
     LnvRect local_r;
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
@@ -220,12 +253,10 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     }
 
     /* 5. Draw children in ascending (z_index, doc_order) with zero steady-state allocations. */
-    if (n->child_count > 0u) {
-        LnvRect area = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
-        bool pushed_child_clip = hooks != NULL && hooks->child_area != NULL && hooks->child_area(ui, n, &area);
-        if (pushed_child_clip) {
-            lnv_uidraw_push_clip_rect_(ui, canvas, area);
-        }
+    more = hooks != NULL && hooks->draw_more != NULL && lnv_ui_level_(ui, cls, LNV_UI_CB_(draw))->id < LNV_UI_CUSTOM_ID_FIRST;
+    if (n->child_count > 0u || more) {
+        bool pushed_child_clip = lnv_uidraw_push_child_area_(ui, canvas, n, hooks, local_r);
+        if (more) hooks->draw_more(ui, n, canvas, local_r, false);
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
             LnvNode ch = n->first_child;
             while (ch.id != 0u) {
@@ -283,6 +314,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         }
     }
 
+    if (more) hooks->draw_more(ui, n, canvas, local_r, true);
     if (hooks != NULL && hooks->post_draw != NULL) hooks->post_draw(ui, n, canvas, local_r);
     if (hooks != NULL && hooks->scroll_bars != NULL) lnv_uisb_draw_(ui, n, canvas);
 

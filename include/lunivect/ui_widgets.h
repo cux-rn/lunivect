@@ -252,6 +252,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FAMILY 180u /* String · FontPicker */
 #define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
 #define LNV_PROP_TEXT_DRAG 182u /* Bool · TextArea, TextField */
+#define LNV_PROP_EDGE_FADE 183u /* Float · ListView, ScrollArea, ScrollView, TableView, TextArea, TreeView */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

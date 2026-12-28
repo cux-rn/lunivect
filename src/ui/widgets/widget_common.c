@@ -211,6 +211,23 @@ void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *can
     lnv_canvas_stroke_rounded_rect(canvas, rr, cr, &st, &paint);
 }
 
+void lnv_w_draw_border_and_focus_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
+                                  uint8_t *io_focus_ring_mode)
+{
+    LnvColor8 border_c = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(0xD8u, 0xDEu, 0xE8u, 0xFFu));
+    LnvCornerRadii rad = lnv_w_theme_radii_(ui, n, "radius.sm", 5.0f);
+    LnvPaint border_p = lnv_paint_solid(border_c);
+    LnvStroke border_s;
+    memset(&border_s, 0, sizeof(border_s));
+    border_s.width = 1.0f;
+    border_s.align = LNV_STROKE_INSIDE;
+    lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &border_s, &border_p);
+    if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u && *io_focus_ring_mode != 1u) {
+        lnv_w_draw_focus_ring_(ui, n, canvas, bounds, rad);
+        *io_focus_ring_mode = 2u;
+    }
+}
+
 void lnv_w_draw_row_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect row_rect,
                                 LnvCornerRadii radii)
 {

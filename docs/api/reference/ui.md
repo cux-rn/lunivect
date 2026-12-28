@@ -4119,6 +4119,19 @@ Where the content is now. Can be called everywhere, also in `draw`. Zero until l
 @thread owner-thread
 @stability experimental
 
+#### `lnv_scroll_area_push_view`
+
+```c
+LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCanvas *canvas);
+```
+
+For the `draw` of a class that is based on ScrollArea: clip to LnvScrollState.view, with the fade that `edgeFade` asks for.
+Draw the content, then call lnv_canvas_pop.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD; nothing is pushed then.
+@ownership Borrows its arguments.
+@thread owner-thread
+@stability experimental
+
 #### `lnv_scroll_area_scroll_to`
 
 ```c
@@ -7026,6 +7039,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FAMILY 180u /* String · FontPicker */
 #define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
 #define LNV_PROP_TEXT_DRAG 182u /* Bool · TextArea, TextField */
+#define LNV_PROP_EDGE_FADE 183u /* Float · ListView, ScrollArea, ScrollView, TableView, TextArea, TreeView */
 ```
 
 ### Built-in enum property values
