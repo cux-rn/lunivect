@@ -2,9 +2,11 @@
  * Lunivect Render2D + Text tests - lnv_canvas_draw_text_layout_ex (RFC-0048 §2 & §5).
  * SPDX-License-Identifier: MIT
  */
-#include "styles_fixture.h"
+#include "lnv_test.h"
 
 #if defined(LNV_HAS_TEXT)
+
+#include "styles_fixture.h"
 
 #include "lunivect/render2d_text.h"
 #include "test_synth_font.h"

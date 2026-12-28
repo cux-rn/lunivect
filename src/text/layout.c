@@ -2195,11 +2195,6 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
             {
                 LyParaEmitCtx_ ec;
                 const SBBidiType *bidi_types = SBAlgorithmGetBidiTypesPtr(algo);
-                size_t para_vis_c1 = nclusters;
-                size_t para_vis_end;
-
-                while (para_vis_c1 > 0u && clusters[para_vis_c1 - 1u].is_hard_break) para_vis_c1--;
-                para_vis_end = (para_vis_c1 > 0u) ? clusters[para_vis_c1 - 1u].cp_end : para_cp;
 
                 ec.engine = engine;
                 ec.alloc = alloc;
@@ -2221,6 +2216,9 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                     LnvTextLine ln;
                     float pen_x = 0.0f;
                     LnvTextOverflow eff_ov = desc->overflow;
+                    /* Up to here goes the text that this line has or stands for: to its own end, and that of the last line shown, if it
+                     * is shortened at the start or in the middle, to the end of the paragraph. */
+                    size_t tail_c1 = dr->vis_c1, tail_vis_end = dr->vis_cp_end, tail_end = dr->cp_end;
 
                     /* Check WRAP_NONE + max_width overflow (CLIP sets truncated; ELLIPSIS* trims with "..."). */
                     if (!dr->has_ellipsis && desc->wrap == LNV_TEXT_WRAP_NONE && desc->max_width > 0.0f &&
@@ -2236,16 +2234,23 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                                                  (b.line_count + (uint32_t)ndrafts) >= desc->max_lines &&
                                                  i + 1u == ndrafts);
                         bool has_hidden_paras = cut_by_max_lines && ((para_cp + para_len < ncp) || sep_len > 0u);
+                        /* U+2028, VT and FF end a line that somebody wrote, as the end of a paragraph does. */
+                        if (cut_by_max_lines && eff_ov > LNV_TEXT_OVERFLOW_ELLIPSIS) {
+                            size_t ci;
+                            for (ci = dr->vis_c1; ci < nclusters && !has_hidden_paras; ++ci) has_hidden_paras = clusters[ci].is_hard_break;
+                        }
                         if (eff_ov > LNV_TEXT_OVERFLOW_ELLIPSIS && (desc->max_width <= 0.0f || has_hidden_paras)) {
                             eff_ov = LNV_TEXT_OVERFLOW_ELLIPSIS;
+                        }
+                        if (eff_ov > LNV_TEXT_OVERFLOW_ELLIPSIS && cut_by_max_lines) {
+                            tail_c1 = nclusters;
+                            tail_vis_end = tail_end = para_cp + para_len;
                         }
                     }
 
                     memset(&ln, 0, sizeof(ln));
                     ln.start = byte_starts[dr->cp_start];
-                    ln.end = (dr->has_ellipsis && eff_ov > LNV_TEXT_OVERFLOW_ELLIPSIS)
-                                 ? byte_starts[para_cp + para_len]
-                                 : byte_starts[dr->cp_end];
+                    ln.end = byte_starts[tail_end];
                     ln.rtl = dr->rtl;
                     res = ly_builder_push_line(&b, &ln, &line_idx);
                     if (res != LNV_OK) goto para_cleanup;
@@ -2259,13 +2264,12 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                         LnvTextShapedGlyph_ *ell_glyphs = NULL;
                         uint32_t ell_ng = 0u;
                         float ell_w = 0.0f;
-                        size_t c_hi = (eff_ov == LNV_TEXT_OVERFLOW_ELLIPSIS) ? dr->vis_c1 : para_vis_c1;
 
                         res = ly_shape_ellipsis(engine, fonts, hb_buf, est, elang, dr->rtl, &ell_face, &ell_synth,
                                                 &ell_glyphs, &ell_ng, &ell_w);
                         if (res == LNV_OK) {
-                            res = ly_emit_ellipsized_line(&ec, line_idx, dr, eff_ov, clusters, dr->c0, c_hi, para_cp,
-                                                          para_vis_end, levels, bidi_types, ell_face, ell_synth,
+                            res = ly_emit_ellipsized_line(&ec, line_idx, dr, eff_ov, clusters, dr->c0, tail_c1, para_cp,
+                                                          tail_vis_end, levels, bidi_types, ell_face, ell_synth,
                                                           ell_glyphs, ell_ng, ell_w, &pen_x);
                         }
                         if (ell_glyphs != NULL) {

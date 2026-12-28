@@ -5543,6 +5543,57 @@ static void test_ellipsis_placement_and_oracle(void)
         lnv_text_layout_destroy(ly);
     }
 
+    /* 2b. A line that ends in the middle of a paragraph (U+2028, VT, FF) is shortened by itself: what comes after it has its own line. */
+    {
+        static const char *const texts[3] = {"First line is long enough\xe2\x80\xa8Second one is long too", "First line is long enough\vSecond one is long too",
+                                             "First line is long enough\fSecond one is long too"};
+        uint32_t t, mode, ri;
+        for (t = 0u; t < 3u; ++t) {
+            for (mode = LNV_TEXT_OVERFLOW_ELLIPSIS_START; mode <= LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE; ++mode) {
+                const size_t first = strlen("First line is long enough");
+                LnvTextLine l0, l1;
+                size_t shown_to = 0u;
+                ld.text = texts[t];
+                ld.text_len = strlen(texts[t]);
+                ld.max_width = 140.0f;
+                ld.max_lines = 0u;
+                ld.wrap = LNV_TEXT_WRAP_NONE;
+                ld.overflow = mode;
+                LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+                LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0) && lnv_text_layout_line(ly, 1u, &l1));
+                LNV_CHECK(!lnv_text_layout_line(ly, 2u, &ln));
+                LNV_CHECK_EQ_U64(l0.end, l1.start);
+                LNV_CHECK_EQ_U64(l1.end, ld.text_len);
+                for (ri = 0u; ri < lnv_text_layout_run_count(ly); ++ri) {
+                    LnvGlyphRun r;
+                    LNV_REQUIRE(lnv_text_layout_run(ly, ri, &r));
+                    if (r.line == 0u && r.text_end > shown_to) shown_to = r.text_end;
+                    LNV_CHECK(r.text_start >= (r.line == 0u ? l0.start : l1.start) && r.text_end <= (r.line == 0u ? l0.end : l1.end));
+                }
+                LNV_CHECK_EQ_U64(shown_to, first);
+                lnv_text_layout_destroy(ly);
+
+                /* Only the first is shown: "..." at its end, as if a paragraph followed, whether it fits or not, and wrapped or not. */
+                {
+                    uint32_t k;
+                    for (k = 0u; k < 4u; ++k) {
+                        LnvGlyphRun last;
+                        ld.max_width = (k & 1u) != 0u ? 140.0f : 2000.0f;
+                        ld.max_lines = 1u;
+                        ld.wrap = (k & 2u) != 0u ? LNV_TEXT_WRAP_NONE : LNV_TEXT_WRAP_WORD;
+                        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+                        LNV_REQUIRE(lnv_text_layout_run_count(ly) >= 2u);
+                        LNV_REQUIRE(lnv_text_layout_run(ly, lnv_text_layout_run_count(ly) - 1u, &last));
+                        LNV_CHECK_EQ_U64(last.text_start, last.text_end);
+                        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &last));
+                        LNV_CHECK(last.text_start == 0u && last.text_end <= first);
+                        lnv_text_layout_destroy(ly);
+                    }
+                }
+            }
+        }
+    }
+
     /* 3. Edge cases: narrower than ellipsis, all spaces, RTL & mixed bidi, combining mark intact. */
     {
         LnvGlyphRun gr;
