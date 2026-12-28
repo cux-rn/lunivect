@@ -9183,6 +9183,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_gpu_surface_color_spaces",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_swapchain_set_color_space",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format, LnvGpuColorSpace color_space);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_gpu_swapchain_wait",
           "header": "lunivect/gpu.h",
           "signature": "LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t timeout_ns);",
@@ -10790,6 +10802,12 @@
           "name": "LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN",
           "header": "lunivect/gpu.h",
           "value": "(1ULL << 13)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_GPU_FEAT_WIDE_SWAPCHAIN",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 14)",
           "stability": "experimental"
         },
         {

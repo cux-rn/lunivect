@@ -285,6 +285,15 @@ typedef struct LnvGpuBackendInterface {
                                                 uint64_t present_count);
     uint32_t (*swapchain_poll_present_feedback)(void *self, LnvGpuNative swapchain,
                                                 LnvGpuPresentFeedback *out, uint32_t capacity);
+
+    /* Optional group (RFC-0055): swapchains with more colours than sRGB. Both NULL = only LNV_GPU_COLOR_SPACE_SRGB.
+     * `swapchain` is the one that is on `surface` now, or 0. Return bits (1u << LNV_GPU_COLOR_SPACE_...). */
+    uint32_t (*surface_color_spaces)(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain);
+    /* Outside frames. swapchain_create always gets LNV_GPU_COLOR_SPACE_SRGB; other colour spaces are set here afterwards. `format`
+     * goes with `color_space` or is 0 (the 8-bit format that the surface prefers). On failure format, colour space and images are
+     * as before; LNV_ERR_UNSUPPORTED if the surface does not have `color_space`. Also called while the swapchain is 0 x 0. */
+    LnvResult (*swapchain_set_color_space)(void *self, LnvGpuNative swapchain, LnvGpuFormat format,
+                                           LnvGpuColorSpace color_space, LnvGpuFormat *out_format);
 } LnvGpuBackendInterface;
 ```
 
@@ -626,6 +635,13 @@ typedef uint64_t LnvGpuFeatureFlags;
 
 Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability experimental
 
+```c
+#define LNV_GPU_FEAT_WIDE_SWAPCHAIN                    (1ULL << 14)
+```
+
+A swapchain can have more colours than sRGB: LNV_GPU_COLOR_SPACE_DISPLAY_P3 or LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, or both, if the
+ display has them (lnv_gpu_surface_color_spaces, RFC-0055). @stability experimental
+
 #### `LnvGpuCaps`
 
 ```c
@@ -646,7 +662,8 @@ typedef struct LnvGpuCaps {
     bool timestamp_queries;
     bool bc_compression;
     bool astc_compression;
-    bool hdr_output;
+    bool hdr_output;                    /* a swapchain can have LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, and the system shows values above 1 as
+                                         * light above white where the display can (lnv_gpu_surface_color_spaces) */
     bool external_texture_nv12;
     bool tearing_supported;
     bool present_wait;
@@ -1819,6 +1836,8 @@ typedef struct LnvGpuSwapchainDesc {
     const char *debug_name;
     /* Tail extension (RFC-0030 §2, read via LNV_DESC_HAS; @stability experimental). */
     LnvGpuAlphaMode alpha_mode;
+    /** How the screen understands the values (RFC-0055); `format` must fit or be 0. @stability experimental */
+    LnvGpuColorSpace color_space;
 } LnvGpuSwapchainDesc;
 ```
 
@@ -1866,6 +1885,38 @@ LNV_API LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t 
 ```
 
 Resize outside a frame (e.g. after a window resize). 0 x 0 marks the surface as not presentable. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+
+#### `lnv_gpu_surface_color_spaces`
+
+```c
+LNV_API uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface);
+```
+
+The colour spaces that a swapchain on `surface` can have now (RFC-0055). It can change when the window moves to another display
+or the user changes the settings of the display; whether the display really shows more than sRGB is for the system to say
+(lnv_platform_window_display_color).
+@return Bits (1u << LNV_GPU_COLOR_SPACE_...); that of LNV_GPU_COLOR_SPACE_SRGB is always set.
+@ownership Borrows `device` and `surface`.
+@thread owner thread
+@stability experimental
+
+#### `lnv_gpu_swapchain_set_color_space`
+
+```c
+LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format,
+                                                    LnvGpuColorSpace color_space);
+```
+
+Change the format and the colour space of `swapchain` outside a frame (RFC-0055). Size, present mode and alpha mode stay, and the
+window does not flash as it would with a new swapchain. After an error the swapchain is as it was.
+@param format 0 = the one that fits: RGBA16_FLOAT for LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, else the 8-bit format that the surface
+              prefers; if `color_space` is what the swapchain has already, the format stays, too.
+@ownership Borrows `swapchain`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (unknown colour space, or `format` does not go with it), LNV_ERR_UNSUPPORTED (the surface
+        does not have it now), LNV_ERR_PRECONDITION (inside a frame), LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or
+        LNV_ERR_WRONG_THREAD.
+@thread owner thread
+@stability experimental
 
 #### `lnv_gpu_swapchain_wait`
 

@@ -111,7 +111,8 @@ static HWND test_window(int w, int h)
  * Without it the test runs and fails there, so a CI runner that is not on "Default" cannot lose the
  * swapchain coverage silently (CI does not show the output of passing tests).
  */
-static bool test_skip_presentation(void)
+bool test_vulkan_skip_presentation(void);   /* also for test_swapchain_color.c */
+bool test_vulkan_skip_presentation(void)
 {
     wchar_t name[128];
     DWORD needed = 0;
@@ -142,7 +143,7 @@ static void test_vulkan_swapchain(void)
     LnvGpuTextureDesc td;
     int i;
     if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
-    if (test_skip_presentation()) return;
+    if (test_vulkan_skip_presentation()) return;
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
     hwnd = test_window(256, 192);
     LNV_REQUIRE(hwnd != NULL);
@@ -1013,7 +1014,7 @@ static void test_vulkan_qa_audit_regressions(void)
 #if defined(_WIN32)
     /* 2. KI-156 Path B: acquiring a swapchain image without presenting across > LNV_VK_ACQUIRE_RING
      * consecutive frames must recycle semaphores cleanly without validation errors or exhausting images. */
-    if (!test_skip_presentation()) {
+    if (!test_vulkan_skip_presentation()) {
         RenderFx f;
         HWND hwnd;
         LnvGpuSwapchainDesc sd;

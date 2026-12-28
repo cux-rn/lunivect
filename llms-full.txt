@@ -15,7 +15,7 @@
   - [Module core](#module-core) (380 functions, 177 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
-  - [Module gpu](#module-gpu) (109 functions, 104 types)
+  - [Module gpu](#module-gpu) (111 functions, 104 types)
   - [Module image](#module-image) (26 functions, 24 types)
   - [Module inspect](#module-inspect) (1 functions, 2 types)
   - [Module layout](#module-layout) (20 functions, 12 types)
@@ -1640,6 +1640,8 @@ LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwa
 LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);;
 LNV_API LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain);;
 LNV_API LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height);;
+LNV_API uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface);;
+LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format, LnvGpuColorSpace color_space);;
 LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t timeout_ns);;
 LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);;
 LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);;

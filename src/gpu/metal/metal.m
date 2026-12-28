@@ -2496,6 +2496,8 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     lnv_mtl_compute_pipeline_destroy,
     lnv_mtl_swapchain_set_present_feedback,
     lnv_mtl_swapchain_poll_present_feedback,
+    NULL,   /* surface_color_spaces */
+    NULL,   /* swapchain_set_color_space */
 };
 
 static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
@@ -2540,6 +2542,8 @@ static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
     lnv_mtl_compute_pipeline_destroy,
     NULL,   /* swapchain_set_present_feedback: host owns swapchains */
     NULL,   /* swapchain_poll_present_feedback */
+    NULL,   /* surface_color_spaces */
+    NULL,   /* swapchain_set_color_space */
 };
 
 LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

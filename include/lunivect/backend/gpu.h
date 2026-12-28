@@ -252,6 +252,15 @@ typedef struct LnvGpuBackendInterface {
                                                 uint64_t present_count);
     uint32_t (*swapchain_poll_present_feedback)(void *self, LnvGpuNative swapchain,
                                                 LnvGpuPresentFeedback *out, uint32_t capacity);
+
+    /* Optional group (RFC-0055): swapchains with more colours than sRGB. Both NULL = only LNV_GPU_COLOR_SPACE_SRGB.
+     * `swapchain` is the one that is on `surface` now, or 0. Return bits (1u << LNV_GPU_COLOR_SPACE_...). */
+    uint32_t (*surface_color_spaces)(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain);
+    /* Outside frames. swapchain_create always gets LNV_GPU_COLOR_SPACE_SRGB; other colour spaces are set here afterwards. `format`
+     * goes with `color_space` or is 0 (the 8-bit format that the surface prefers). On failure format, colour space and images are
+     * as before; LNV_ERR_UNSUPPORTED if the surface does not have `color_space`. Also called while the swapchain is 0 x 0. */
+    LnvResult (*swapchain_set_color_space)(void *self, LnvGpuNative swapchain, LnvGpuFormat format,
+                                           LnvGpuColorSpace color_space, LnvGpuFormat *out_format);
 } LnvGpuBackendInterface;
 
 /**

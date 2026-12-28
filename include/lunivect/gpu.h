@@ -206,6 +206,9 @@ typedef uint64_t LnvGpuFeatureFlags;
 #define LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP               (1ULL << 12) /* non-zero LnvGpuDepthStencilState::depth_bias_clamp */
 /** Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability experimental */
 #define LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN             (1ULL << 13)
+/** A swapchain can have more colours than sRGB: LNV_GPU_COLOR_SPACE_DISPLAY_P3 or LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, or both, if the
+ *  display has them (lnv_gpu_surface_color_spaces, RFC-0055). @stability experimental */
+#define LNV_GPU_FEAT_WIDE_SWAPCHAIN                    (1ULL << 14)
 
 typedef struct LnvGpuCaps {
     uint32_t size;                      /* = sizeof(LnvGpuCaps); caller MUST set before calling lnv_gpu_device_caps */
@@ -224,7 +227,8 @@ typedef struct LnvGpuCaps {
     bool timestamp_queries;
     bool bc_compression;
     bool astc_compression;
-    bool hdr_output;
+    bool hdr_output;                    /* a swapchain can have LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, and the system shows values above 1 as
+                                         * light above white where the display can (lnv_gpu_surface_color_spaces) */
     bool external_texture_nv12;
     bool tearing_supported;
     bool present_wait;
@@ -1056,6 +1060,8 @@ typedef struct LnvGpuSwapchainDesc {
     const char *debug_name;
     /* Tail extension (RFC-0030 §2, read via LNV_DESC_HAS; @stability experimental). */
     LnvGpuAlphaMode alpha_mode;
+    /** How the screen understands the values (RFC-0055); `format` must fit or be 0. @stability experimental */
+    LnvGpuColorSpace color_space;
 } LnvGpuSwapchainDesc;
 
 LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
@@ -1073,6 +1079,7 @@ LNV_INLINE LnvGpuSwapchainDesc lnv_gpu_swapchain_desc_default(void)
     d.present_mode = LNV_GPU_PRESENT_FIFO;
     d.debug_name = NULL;
     d.alpha_mode = LNV_GPU_ALPHA_OPAQUE;
+    d.color_space = LNV_GPU_COLOR_SPACE_SRGB;
     return d;
 }
 
@@ -1092,6 +1099,30 @@ LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 LNV_API LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain);
 /** Resize outside a frame (e.g. after a window resize). 0 x 0 marks the surface as not presentable. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD. */
 LNV_API LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height);
+/**
+ * The colour spaces that a swapchain on `surface` can have now (RFC-0055). It can change when the window moves to another display
+ * or the user changes the settings of the display; whether the display really shows more than sRGB is for the system to say
+ * (lnv_platform_window_display_color).
+ * @return Bits (1u << LNV_GPU_COLOR_SPACE_...); that of LNV_GPU_COLOR_SPACE_SRGB is always set.
+ * @ownership Borrows `device` and `surface`.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface);
+/**
+ * Change the format and the colour space of `swapchain` outside a frame (RFC-0055). Size, present mode and alpha mode stay, and the
+ * window does not flash as it would with a new swapchain. After an error the swapchain is as it was.
+ * @param format 0 = the one that fits: RGBA16_FLOAT for LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, else the 8-bit format that the surface
+ *               prefers; if `color_space` is what the swapchain has already, the format stays, too.
+ * @ownership Borrows `swapchain`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (unknown colour space, or `format` does not go with it), LNV_ERR_UNSUPPORTED (the surface
+ *         does not have it now), LNV_ERR_PRECONDITION (inside a frame), LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or
+ *         LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format,
+                                                    LnvGpuColorSpace color_space);
 /**
  * Frame pacing (09-frame-scheduling §2, RFC-0003): wait until the swapchain can take another frame,
  * so that input can be sampled after the wait instead of before it. Uses the DXGI frame-latency

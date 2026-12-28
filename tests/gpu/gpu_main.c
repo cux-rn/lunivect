@@ -19,6 +19,9 @@ LNV_DECLARE_SUITE(gpu_render_d3d12)
 LNV_DECLARE_SUITE(gpu_vulkan)
 LNV_DECLARE_SUITE(gpu_render_vulkan)
 #endif
+#if defined(LNV_TEST_SWAPCHAIN_COLOR)
+LNV_DECLARE_SUITE(gpu_swapchain_color)
+#endif
 #if defined(LNV_TEST_METAL)
 LNV_DECLARE_SUITE(gpu_metal)
 LNV_DECLARE_SUITE(gpu_render_metal)
@@ -42,6 +45,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #if defined(LNV_TEST_VULKAN)
     LNV_SUITE_REF(gpu_vulkan),
     LNV_SUITE_REF(gpu_render_vulkan),
+#endif
+#if defined(LNV_TEST_SWAPCHAIN_COLOR)
+    LNV_SUITE_REF(gpu_swapchain_color),
 #endif
 #if defined(LNV_TEST_METAL)
     LNV_SUITE_REF(gpu_metal),

@@ -31,6 +31,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include "../common/dxgi_color_win32.h"
 #include "../common/dxgi_feedback_win32.h"
 
 #include <stdio.h>
@@ -1525,6 +1526,10 @@ static LnvResult lnv_d12_query_caps_(LnvD12_ *d)
     if (d->tearing) c->present_modes |= 1u << LNV_GPU_PRESENT_IMMEDIATE;
     if (d->factory != NULL && d->queue != NULL && lnv_dcomp_is_available_()) {
         c->features |= LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN;
+    }
+    if (d->queue != NULL && lnv_dxgi_has_color_spaces_((IDXGIFactory2 *)d->factory)) {   /* no queue: the host owns the swapchains */
+        c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+        c->hdr_output = true;
     }
     return LNV_OK;
 }
@@ -4104,6 +4109,13 @@ static LnvResult lnv_d12_swapchain_bind_backs_(LnvD12_ *d, LnvD12Swapchain_ *s)
     return LNV_OK;
 }
 
+static DXGI_FORMAT lnv_d12_swapchain_storage_(LnvGpuFormat format)
+{
+    return format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM
+         : format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
+                                                     : lnv_d12_format_(format);
+}
+
 static LnvResult lnv_d12_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out,
                                           LnvGpuFormat *out_format)
 {
@@ -4146,9 +4158,7 @@ static LnvResult lnv_d12_swapchain_create(void *self, const LnvGpuSwapchainDesc 
     s->buffer_count = LNV_D12_SWAPCHAIN_BUFFERS;
     s->format = chosen;
     s->view_format = lnv_d12_format_(chosen);
-    s->storage_format = chosen == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM
-                      : chosen == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
-                                                                  : s->view_format;
+    s->storage_format = lnv_d12_swapchain_storage_(chosen);
     s->mode = desc->present_mode;
     s->hwnd = hwnd;
     s->composition = want_premul;
@@ -4265,6 +4275,79 @@ static LnvResult lnv_d12_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
         lnv_dxgi_fb_on_resize_(&s->feedback, pc_hr, last_pc);
     }
     return r;
+}
+
+static uint32_t lnv_d12_surface_color_spaces(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    (void)swapchain;
+    return lnv_dxgi_color_spaces_(&lnv_d12_(self)->caps, surface);
+}
+
+/* Buffers of the format `storage` and size `width` x `height`, and what their values mean. */
+static HRESULT lnv_d12_swapchain_reformat_(LnvD12Swapchain_ *s, uint32_t width, uint32_t height, DXGI_FORMAT storage)
+{
+    HRESULT hr = LNV_D12_COM(s->swapchain, ResizeBuffers, s->buffer_count, width, height, storage, s->flags);
+    return SUCCEEDED(hr) ? lnv_dxgi_apply_color_space_(s->swapchain, storage) : hr;
+}
+
+/* ResizeBuffers changes the format of the buffers without a new swapchain, so the window does not flash. */
+static LnvResult lnv_d12_swapchain_set_color_space(void *self, LnvGpuNative n, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                                   LnvGpuFormat *out_format)
+{
+    LnvD12_ *d = lnv_d12_(self);
+    LnvD12Swapchain_ *s = LNV_D12_PTR(LnvD12Swapchain_, n);
+    const LnvGpuFormat chosen = format != LNV_GPU_FORMAT_UNDEFINED ? format : LNV_GPU_FORMAT_BGRA8_UNORM;
+    const LnvGpuFormat before = s->format;
+    const DXGI_FORMAT storage = lnv_d12_swapchain_storage_(chosen);
+    const uint32_t width = s->width, height = s->height;
+    DXGI_SWAP_CHAIN_DESC1 sd;
+    HRESULT hr;
+    LnvResult r;
+    if (color_space == LNV_GPU_COLOR_SPACE_DISPLAY_P3 || !d->caps.hdr_output) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D12: the swapchain cannot have color space %u", (unsigned)color_space);
+    }
+    hr = LNV_D12_COM(s->swapchain, GetDesc1, &sd);   /* the size of the buffers, also while the window is minimized */
+    if (FAILED(hr)) return lnv_d12_result_(d, hr, "IDXGISwapChain3::GetDesc1");
+    r = lnv_d12_wait_idle_(d);
+    if (r != LNV_OK) return r;
+    lnv_d12_swapchain_release_backs_(d, s);
+    hr = lnv_d12_swapchain_reformat_(s, sd.Width, sd.Height, storage);
+    if (FAILED(hr)) {
+        r = hr == DXGI_ERROR_UNSUPPORTED ? lnv_d12_fail_(d, LNV_ERR_UNSUPPORTED, "IDXGISwapChain3::SetColorSpace1", hr)
+                                         : lnv_d12_result_(d, hr, "IDXGISwapChain3::ResizeBuffers (color space)");
+        (void)lnv_d12_swapchain_reformat_(s, sd.Width, sd.Height, s->storage_format);
+    } else {
+        s->format = chosen;
+        s->view_format = lnv_d12_format_(chosen);
+        s->storage_format = storage;
+    }
+    /* The render target views need the size of the buffers. */
+    s->width = sd.Width;
+    s->height = sd.Height;
+    if (r == LNV_OK) {
+        r = lnv_d12_swapchain_bind_backs_(d, s);
+        if (r != LNV_OK) {
+            s->format = before;
+            s->view_format = lnv_d12_format_(before);
+            s->storage_format = lnv_d12_swapchain_storage_(before);
+            (void)lnv_d12_swapchain_reformat_(s, sd.Width, sd.Height, s->storage_format);
+        }
+    }
+    if (r != LNV_OK && lnv_d12_swapchain_bind_backs_(d, s) != LNV_OK) {
+        s->width = 0u;   /* nothing to draw into until the next resize */
+        s->height = 0u;
+        return r;
+    }
+    s->width = width;
+    s->height = height;
+    if (r != LNV_OK) return r;
+    if (s->feedback.enabled) {
+        UINT last_pc = 0u;
+        HRESULT pc_hr = LNV_D12_COM(s->swapchain, GetLastPresentCount, &last_pc);
+        lnv_dxgi_fb_on_resize_(&s->feedback, pc_hr, last_pc);
+    }
+    *out_format = chosen;
+    return LNV_OK;
 }
 
 static LnvResult lnv_d12_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
@@ -5054,6 +5137,8 @@ static const LnvGpuBackendInterface lnv_d12_iface_ = {
     lnv_d12_compute_pipeline_destroy,
     lnv_d12_swapchain_set_present_feedback,
     lnv_d12_swapchain_poll_present_feedback,
+    lnv_d12_surface_color_spaces,
+    lnv_d12_swapchain_set_color_space,
 };
 
 static const LnvGpuBackendInterface lnv_d12_iface_imported_ = {
@@ -5098,6 +5183,8 @@ static const LnvGpuBackendInterface lnv_d12_iface_imported_ = {
     lnv_d12_compute_pipeline_destroy,
     NULL,   /* swapchain_set_present_feedback: host owns swapchains */
     NULL,   /* swapchain_poll_present_feedback */
+    NULL,   /* surface_color_spaces */
+    NULL,   /* swapchain_set_color_space */
 };
 
 LnvResult lnv_gpu_d3d12_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
