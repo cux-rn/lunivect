@@ -200,6 +200,8 @@ static void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickn
     }
 }
 
+static float lnv_uisticky_clear_shift_(LnvUi *ui, LnvUiNode_ *n);
+
 static float lnv_lay_prop_float_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, float def_val)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
@@ -450,6 +452,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     }
 
     if (n->layout_cache.visibility == 2u) {
+        if ((n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) (void)lnv_uisticky_clear_shift_(ui, n);
         n->layout.bounds = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
         n->layout.last_slot = slot_rect;
         n->layout.has_arranged = 1u;
@@ -535,10 +538,16 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     if (sy1 < sy0) sy1 = sy0;
 
     bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
-    if (clean && lnv_lay_rect_eq_(bounds, n->layout.bounds)) return;
+    if (clean) {
+        LnvRect cur_b = lnv_uisticky_base_bounds_(ui, n);
+        if (lnv_lay_rect_eq_(bounds, cur_b)) return;
+    }
     {
         LnvRect prev_b = n->layout.bounds;
         bool was_arr = n->layout.has_arranged != 0u;
+        if ((n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) {
+            prev_b.y -= lnv_uisticky_clear_shift_(ui, n);
+        }
         n->layout.bounds = bounds;
         n->layout.last_slot = slot_rect;
         n->layout.has_arranged = arranged;
@@ -1735,6 +1744,264 @@ LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n)
     return out;
 }
 
+/* ==== Sticky Positioning in ScrollView (T6-FX-10, RFC-0050 §2) =============================== */
+
+static size_t lnv_uisticky_find_(const LnvUi *ui, uint64_t node_id)
+{
+    const LnvUiStickyEntry_ *ents = (const LnvUiStickyEntry_ *)ui->sticky_nodes.data;
+    size_t i;
+    for (i = 0u; i < ui->sticky_nodes.count; ++i) {
+        if (ents[i].node.id == node_id) return i;
+    }
+    return SIZE_MAX;
+}
+
+static void lnv_uisticky_swap_remove_(LnvUi *ui, size_t idx)
+{
+    LnvUiStickyEntry_ *ents = (LnvUiStickyEntry_ *)ui->sticky_nodes.data;
+    size_t last = ui->sticky_nodes.count - 1u;
+    if (idx < last) ents[idx] = ents[last];
+    ui->sticky_nodes.count = last;
+}
+
+void lnv_uisticky_sync_node_(LnvUi *ui, LnvUiNode_ *n, uint8_t mode)
+{
+    if (ui == NULL || n == NULL) return;
+    mode &= LNV_UI_STICKY_MODE_MASK_;
+    if (mode == 0u) {
+        lnv_uisticky_remove_(ui, n);
+        return;
+    }
+    n->layout_cache.sticky = (uint8_t)((n->layout_cache.sticky & (uint8_t)(0xFFu ^ LNV_UI_STICKY_MODE_MASK_)) | mode);
+    if ((n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) == 0u) {
+        if (lnv_uisticky_find_(ui, n->self_handle.id) != SIZE_MAX) {
+            n->layout_cache.sticky |= (uint8_t)LNV_UI_STICKY_IN_LIST_;
+        } else {
+            LnvUiStickyEntry_ e;
+            memset(&e, 0, sizeof(e));
+            e.node = n->self_handle;
+            if (lnv_vec_push(&ui->sticky_nodes, &e) == LNV_OK) {
+                n->layout_cache.sticky |= (uint8_t)LNV_UI_STICKY_IN_LIST_;
+            }
+        }
+    }
+}
+
+void lnv_uisticky_remove_(LnvUi *ui, LnvUiNode_ *n)
+{
+    size_t idx;
+    if (ui == NULL || n == NULL) return;
+    idx = lnv_uisticky_find_(ui, n->self_handle.id);
+    if (idx != SIZE_MAX) {
+        LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, idx);
+        if (e->shift_y != 0.0f && n->layout.has_arranged != 0u) {
+            n->layout.bounds.y -= e->shift_y;
+        }
+        lnv_uisticky_swap_remove_(ui, idx);
+    }
+    n->layout_cache.sticky = 0u;
+}
+
+void lnv_uisticky_reset_node_(LnvUi *ui, LnvUiNode_ *n)
+{
+    size_t idx;
+    if (ui == NULL || n == NULL) return;
+    idx = lnv_uisticky_find_(ui, n->self_handle.id);
+    if (idx != SIZE_MAX) {
+        LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, idx);
+        if (e->shift_y != 0.0f && n->layout.has_arranged != 0u) {
+            n->layout.bounds.y -= e->shift_y;
+        }
+        e->shift_y = 0.0f;
+        e->scroll_view.id = 0u;
+    }
+    n->layout_cache.sticky &= (uint8_t)(0xFFu ^ LNV_UI_STICKY_STUCK_);
+}
+
+static float lnv_uisticky_clear_shift_(LnvUi *ui, LnvUiNode_ *n)
+{
+    float old = 0.0f;
+    size_t idx = lnv_uisticky_find_(ui, n->self_handle.id);
+    if (idx != SIZE_MAX) {
+        LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, idx);
+        old = e->shift_y;
+        e->shift_y = 0.0f;
+        e->scroll_view.id = 0u;
+    }
+    n->layout_cache.sticky &= (uint8_t)(0xFFu ^ LNV_UI_STICKY_STUCK_);
+    return old;
+}
+
+float lnv_uisticky_shift_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    size_t idx;
+    if (ui == NULL || n == NULL || (n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) == 0u) return 0.0f;
+    idx = lnv_uisticky_find_(ui, n->self_handle.id);
+    if (idx == SIZE_MAX) return 0.0f;
+    return LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, idx)->shift_y;
+}
+
+/* Nearest scrolling ancestor of `n` (stopping at any scroll widget, popup, or viewport root).
+ * Sets `*out_depth` (hops to owner) and `*out_vis` (entire chain below owner is visible & arranged). */
+static const LnvUiNode_ *lnv_uisticky_owner_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t *out_depth, bool *out_vis)
+{
+    const LnvUiNode_ *cur = n;
+    uint32_t depth = 0u;
+    bool vis;
+    *out_depth = 0u;
+    *out_vis = false;
+    if (n == NULL || (n->flags & (LNV_UI_NODE_FLAG_VIEWPORT_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT)) != 0u) return NULL;
+    vis = (n->layout_cache.visibility == 0u && (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u &&
+           n->layout.has_arranged != 0u);
+    while (cur->parent.id != 0u && depth < LNV_UI_MAX_DEPTH) {
+        const LnvUiNode_ *pn = lnv_ui_get_node_(ui, cur->parent);
+        const LnvUiClassEntry_ *cls;
+        const LnvUiClassHooks_ *hooks;
+        if (pn == NULL) return NULL;
+        depth++;
+        cls = lnv_uireg_class_by_slot_(ui, pn->class_slot);
+        hooks = cls != NULL ? cls->hooks : NULL;
+        if (hooks != NULL && (hooks->scroll_range != NULL || hooks->area != NULL)) {
+            *out_depth = depth;
+            *out_vis = vis;
+            return pn;
+        }
+        if (pn->layout_cache.visibility != 0u || (pn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u ||
+            pn->layout.has_arranged == 0u) {
+            vis = false;
+        }
+        if ((pn->flags & (LNV_UI_NODE_FLAG_VIEWPORT_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT)) != 0u) return NULL;
+        cur = pn;
+    }
+    return NULL;
+}
+
+static LNV_UI_NOINLINE_ void lnv_uisticky_apply_scroll_(LnvUi *ui, LnvUiNode_ *sv_node,
+                                                        const LnvUiScrollViewState_ *sv, LnvRect r, bool can_scroll_y)
+{
+    size_t i = 0u;
+    uint32_t min_d = UINT32_MAX, max_d = 0u, d;
+    bool any = false;
+
+    /* Pass 1: prune dead entries and undo any previous shift belonging to `sv_node`. */
+    while (i < ui->sticky_nodes.count) {
+        LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, i);
+        LnvUiNode_ *n = lnv_ui_get_node_(ui, e->node);
+        const LnvUiNode_ *owner;
+        uint32_t depth = 0u;
+        bool vis = false;
+        if (n == NULL || (n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) {
+            lnv_uisticky_swap_remove_(ui, i);
+            continue;
+        }
+        owner = lnv_uisticky_owner_(ui, n, &depth, &vis);
+        if (owner != sv_node) {
+            if (e->scroll_view.id == sv_node->self_handle.id) {
+                if (e->shift_y != 0.0f && n->layout.has_arranged != 0u) n->layout.bounds.y -= e->shift_y;
+                e->shift_y = 0.0f;
+                e->scroll_view.id = 0u;
+                n->layout_cache.sticky &= (uint8_t)(0xFFu ^ LNV_UI_STICKY_STUCK_);
+            }
+            i++;
+            continue;
+        }
+        if (e->shift_y != 0.0f && n->layout.has_arranged != 0u) n->layout.bounds.y -= e->shift_y;
+        e->shift_y = 0.0f;
+        e->scroll_view.id = 0u;
+        n->layout_cache.sticky &= (uint8_t)(0xFFu ^ LNV_UI_STICKY_STUCK_);
+        if (can_scroll_y && vis && (n->layout_cache.sticky & LNV_UI_STICKY_MODE_MASK_) != 0u && n->parent.id != 0u) {
+            if (depth < min_d) min_d = depth;
+            if (depth > max_d) max_d = depth;
+            any = true;
+        }
+        i++;
+    }
+    if (!any) return;
+
+    /* Pass 2: compute and bake shifts top-down (shallowest depth first) so nested sticky nodes compose cleanly. */
+    for (d = min_d; d <= max_d; ++d) {
+        for (i = 0u; i < ui->sticky_nodes.count; ++i) {
+            LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, i);
+            LnvUiNode_ *n = lnv_ui_get_node_(ui, e->node);
+            LnvUiNode_ *pn;
+            const LnvUiNode_ *cur;
+            uint32_t depth = 0u;
+            bool vis = false;
+            float parent_y = 0.0f, p_top, p_bot, orig_top, orig_bot, sticky_off, shift = 0.0f;
+            uint8_t mode;
+
+            if (n == NULL) continue;
+            if (lnv_uisticky_owner_(ui, n, &depth, &vis) != sv_node || !vis || depth != d) continue;
+            mode = (uint8_t)(n->layout_cache.sticky & LNV_UI_STICKY_MODE_MASK_);
+            if (mode == 0u) continue;
+            pn = lnv_ui_get_node_(ui, n->parent);
+            if (pn == NULL) continue;
+
+            for (cur = pn; cur != NULL && cur != sv_node; cur = lnv_ui_get_node_(ui, cur->parent)) {
+                parent_y += cur->layout.bounds.y;
+            }
+            if (pn == sv_node) {
+                p_top = r.y;
+                p_bot = r.y + r.h;
+            } else {
+                LnvThickness pinset;
+                lnv_lay_node_insets_(ui, pn, &pinset);
+                p_top = parent_y + pinset.top;
+                p_bot = parent_y + pn->layout.bounds.h - pinset.bottom;
+            }
+
+            orig_top = parent_y + n->layout.bounds.y;
+            orig_bot = orig_top + n->layout.bounds.h;
+            sticky_off = lnv_lay_clamp_(lnv_lay_prop_float_(ui, n, LNV_PROP_STICKY_OFFSET, 0.0f), 0.0f, 10000.0f);
+            if (mode == LNV_PROP_STICKY_TOP) {
+                float line = r.y + sv->insets.top + sticky_off;
+                float max_s = p_bot - orig_bot;
+                if (max_s > 0.0f) shift = lnv_lay_clamp_(line - orig_top, 0.0f, max_s);
+            } else if (mode == LNV_PROP_STICKY_BOTTOM) {
+                float line = r.y + r.h - sv->insets.bottom - sticky_off;
+                float max_up = orig_top - p_top;
+                if (max_up > 0.0f) shift = -lnv_lay_clamp_(orig_bot - line, 0.0f, max_up);
+            }
+
+            if (shift != 0.0f) {
+                n->layout.bounds.y += shift;
+                e->shift_y = shift;
+                e->scroll_view = sv_node->self_handle;
+                n->layout_cache.sticky |= (uint8_t)LNV_UI_STICKY_STUCK_;
+                pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
+            }
+        }
+    }
+}
+
+void lnv_uisticky_reconcile_(LnvUi *ui)
+{
+    size_t i = 0u;
+    while (i < ui->sticky_nodes.count) {
+        LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, i);
+        LnvUiNode_ *n = lnv_ui_get_node_(ui, e->node);
+        const LnvUiNode_ *owner;
+        uint32_t depth = 0u;
+        bool vis = false;
+        if (n == NULL || (n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) {
+            lnv_uisticky_swap_remove_(ui, i);
+            continue;
+        }
+        if (e->shift_y != 0.0f || (n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) {
+            owner = lnv_uisticky_owner_(ui, n, &depth, &vis);
+            if (owner == NULL || owner->self_handle.id != e->scroll_view.id || !vis ||
+                lnv_scroll_state_(ui, owner) == NULL || lnv_lay_prop_enum_(ui, owner, LNV_PROP_SCROLL_Y, 1u) == 0u) {
+                if (e->shift_y != 0.0f && n->layout.has_arranged != 0u) n->layout.bounds.y -= e->shift_y;
+                e->shift_y = 0.0f;
+                e->scroll_view.id = 0u;
+                n->layout_cache.sticky &= (uint8_t)(0xFFu ^ LNV_UI_STICKY_STUCK_);
+                lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            }
+        }
+        i++;
+    }
+}
+
 static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
@@ -1803,6 +2070,7 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
     lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x + ins.left - off.x - over.x, r.y + ins.top - off.y - over.y,
                                                             size.x, size.y));
+    if (ui->sticky_nodes.count > 0u) lnv_uisticky_apply_scroll_(ui, n, sv, r, sy != 0u);
 }
 
 static void lnv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)

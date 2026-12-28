@@ -535,6 +535,10 @@ typedef struct LnvUiStyleSet_ {
 #define LNV_UI_HOT_FLAG_BACKDROP 0x40u
 #define LNV_UI_HOT_FLAG_MOTION 0x80u     /* any motion property is non-default (ui_motion.c, RFC-0046) */
 
+#define LNV_UI_STICKY_MODE_MASK_ 0x03u /* 0=none, 1=top, 2=bottom (RFC-0050) */
+#define LNV_UI_STICKY_STUCK_     0x04u /* non-zero sticky shift currently applied (or stuck ListView header) */
+#define LNV_UI_STICKY_IN_LIST_   0x08u /* tracked in ui->sticky_nodes */
+
 typedef struct LnvUiHotLayout_ {
     LnvLength width;
     LnvLength height;
@@ -549,7 +553,7 @@ typedef struct LnvUiHotLayout_ {
     uint8_t visibility;
     uint8_t direction;           /* resolved LTR (1) / RTL (2) */
     uint8_t flags;               /* LNV_UI_HOT_FLAG_* */
-    uint8_t pad_;
+    uint8_t sticky;              /* LNV_UI_STICKY_* (occupies former padding byte, zero size growth) */
     uint16_t text_ext;           /* retained LnvUiTextExt_ number; inherited (here because here is room) */
     int32_t z_index;             /* cached LNV_PROP_Z_INDEX for O(1) hit-test & draw */
 } LnvUiHotLayout_;
@@ -908,9 +912,15 @@ typedef struct LnvUiPropChange_ {
 
 typedef struct LnvUiZChild_ {
     LnvNode node;
-    int32_t z_index;
+    int64_t z_key;               /* (int64_t)z_index * 2 + (stuck ? 1 : 0) (RFC-0050 §2.4) */
     uint32_t doc_order;
 } LnvUiZChild_;
+
+typedef struct LnvUiStickyEntry_ {
+    LnvNode node;
+    LnvNode scroll_view;         /* ScrollView currently owning shift_y ({0} when un-shifted) */
+    float shift_y;               /* vertical shift currently baked into n->layout.bounds.y */
+} LnvUiStickyEntry_;
 
 typedef struct LnvUiPopupEntry_ {
     LnvNode content;
@@ -1216,6 +1226,7 @@ struct LnvUi {
 
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
+    LnvVec sticky_nodes;         /* LnvUiStickyEntry_ (nodes with sticky != none, RFC-0050) */
     LnvNode split_resized;       /* SplitView that owes a RESIZE event after the next layout */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 
@@ -1883,9 +1894,26 @@ const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
+LNV_INLINE int64_t lnv_ui_child_z_key_(const LnvUiNode_ *cn)
+{
+    return (int64_t)cn->layout_cache.z_index * 2 + (((cn->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) ? 1 : 0);
+}
+
 const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
-                                        bool has_prev, int32_t prev_z, uint32_t prev_doc,
-                                        int32_t *out_z, uint32_t *out_doc);
+                                        bool has_prev, int64_t prev_z, uint32_t prev_doc,
+                                        int64_t *out_z, uint32_t *out_doc);
+void lnv_uisticky_sync_node_(LnvUi *ui, LnvUiNode_ *n, uint8_t mode);
+void lnv_uisticky_remove_(LnvUi *ui, LnvUiNode_ *n);
+void lnv_uisticky_reset_node_(LnvUi *ui, LnvUiNode_ *n);
+float lnv_uisticky_shift_(const LnvUi *ui, const LnvUiNode_ *n);
+void lnv_uisticky_reconcile_(LnvUi *ui);
+
+LNV_INLINE LnvRect lnv_uisticky_base_bounds_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvRect b = n->layout.bounds;
+    if ((n->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) b.y -= lnv_uisticky_shift_(ui, n);
+    return b;
+}
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);

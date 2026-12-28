@@ -679,7 +679,7 @@ static LNV_UI_NOINLINE_ bool mot_start_exit_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNo
     if (idx != UINT32_MAX) {
         LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
         if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
-            box = lnv_rect(e->sp[0].cur, e->sp[1].cur, fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
+            box = lnv_rect(e->sp[0].cur, e->sp[1].cur + lnv_uisticky_shift_(ui, n), fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
         }
         if ((e->kinds & LNV_MOT_K_ENTER) != 0u) { start_p = e->p; from_enter = true; }
         mot_remove_(ui, m, idx);
@@ -1042,12 +1042,16 @@ static LNV_UI_NOINLINE_ void mot_start_move_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNo
 
     if (!req->reparented && idx != UINT32_MAX && (((LnvUiMotionEntry_ *)m->entries.data)[idx].kinds & LNV_MOT_K_MOVE) != 0u) {
         LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
-        mot_retarget_(e, &n->layout.bounds.x, now);
+        LnvRect dst = lnv_uisticky_base_bounds_(ui, n);
+        mot_retarget_(e, &dst.x, now);
         mot_read_spring_(ui, n, e);
         return;
     }
-    (void)mot_setup_spring_(ui, m, n, LNV_MOT_K_MOVE, vp, &start_local.x, &n->layout.bounds.x,
-                            req->vel, req->reparented != 0u, now);
+    {
+        LnvRect dst = lnv_uisticky_base_bounds_(ui, n);
+        (void)mot_setup_spring_(ui, m, n, LNV_MOT_K_MOVE, vp, &start_local.x, &dst.x,
+                                req->vel, req->reparented != 0u, now);
+    }
 }
 
 static LNV_UI_NOINLINE_ void mot_step_active_(LnvUi *ui, LnvUiMotion_ *m, int64_t now, bool reduced)
@@ -1071,7 +1075,10 @@ static LNV_UI_NOINLINE_ void mot_step_active_(LnvUi *ui, LnvUiMotion_ *m, int64_
         }
         if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
             const LnvUiNode_ *mn = lnv_ui_get_node_(ui, e->node);
-            if (mn != NULL) mot_retarget_if_changed_(e, &mn->layout.bounds.x, now);
+            if (mn != NULL) {
+                LnvRect dst = lnv_uisticky_base_bounds_(ui, mn);
+                mot_retarget_if_changed_(e, &dst.x, now);
+            }
             if (reduced || mot_vp_resized_(m, e->viewport) || mot_eval_springs_(e, now, 4)) {
                 e->kinds &= (uint8_t)(0xFFu ^ (LNV_MOT_K_MOVE | LNV_MOT_K_ROW_TOP));
             }
@@ -1468,7 +1475,7 @@ static bool lnv_uimotion_draw_node_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNod
 
     if ((e->kinds & LNV_MOT_K_ROW_TOP) != 0u && m->head.draw_top_node.id != n->self_handle.id) return false;
     if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
-        *io_box = lnv_rect(e->sp[0].cur, e->sp[1].cur, fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
+        *io_box = lnv_rect(e->sp[0].cur, e->sp[1].cur + lnv_uisticky_shift_(ui, n), fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
     }
     if ((e->kinds & LNV_MOT_K_ENTER) != 0u &&
         !mot_apply_efx_draw_(canvas, *io_box, e->flags, e->p, e->distance, e->scale, false, io_opacity, io_pushes)) {
@@ -2081,7 +2088,7 @@ static LnvRect lnv_uimotion_drawn_rect_hook_(const LnvUi *ui, const LnvUiNode_ *
     if (m != NULL && (idx = mot_find_(m, n->self_handle.id)) != UINT32_MAX) {
         const LnvUiMotionEntry_ *e = &((const LnvUiMotionEntry_ *)m->entries.data)[idx];
         if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
-            box = lnv_rect(e->sp[0].cur, e->sp[1].cur, fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
+            box = lnv_rect(e->sp[0].cur, e->sp[1].cur + lnv_uisticky_shift_(ui, n), fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
         }
         if ((e->kinds & LNV_MOT_K_ENTER) != 0u) {
             float rem = 1.0f - e->p, dx = 0.0f, dy = 0.0f;

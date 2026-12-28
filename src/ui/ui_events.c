@@ -295,25 +295,25 @@ static int lnv_uiev_zchild_desc_cmp_(const void *a, const void *b)
 {
     const LnvUiZChild_ *za = (const LnvUiZChild_ *)a;
     const LnvUiZChild_ *zb = (const LnvUiZChild_ *)b;
-    if (za->z_index != zb->z_index) return (za->z_index > zb->z_index) ? -1 : 1;
+    if (za->z_key != zb->z_key) return (za->z_key > zb->z_key) ? -1 : 1;
     if (za->doc_order != zb->doc_order) return (za->doc_order > zb->doc_order) ? -1 : 1;
     return 0;
 }
 
 const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
-                                        bool has_prev, int32_t prev_z, uint32_t prev_doc,
-                                        int32_t *out_z, uint32_t *out_doc)
+                                        bool has_prev, int64_t prev_z, uint32_t prev_doc,
+                                        int64_t *out_z, uint32_t *out_doc)
 {
     const LnvUiNode_ *best = NULL;
-    int32_t best_z = 0;
+    int64_t best_z = 0;
     uint32_t best_doc = 0u, doc = 0u;
     LnvNode ch = parent->first_child;
     while (ch.id != 0u && doc < parent->child_count) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-        int32_t cz;
+        int64_t cz;
         bool after_prev, better;
         if (cn == NULL) break;
-        cz = cn->layout_cache.z_index;
+        cz = lnv_ui_child_z_key_(cn);
         if (!has_prev) {
             after_prev = true;
         } else if (descending) {
@@ -412,7 +412,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
                     if (cn == NULL) break;
                     item = LNV_VEC_AT(zvec, LnvUiZChild_, mark + cnt);
                     item->node = ch;
-                    item->z_index = cn->layout_cache.z_index;
+                    item->z_key = lnv_ui_child_z_key_(cn);
                     item->doc_order = cnt;
                     cnt++;
                     ch = cn->next_sibling;
@@ -437,7 +437,7 @@ static LnvNode lnv_uiev_hit_test_rec_(const LnvUi *ui, const LnvUiNode_ *n, LnvV
             } else {
                 /* OOM fallback: zero-allocation scan in descending (z_index, doc_order) (finding 19). */
                 bool has_prev = false;
-                int32_t prev_z = 0, cur_z = 0;
+                int64_t prev_z = 0, cur_z = 0;
                 uint32_t prev_doc = 0u, cur_doc = 0u;
                 const LnvUiNode_ *cn;
                 while ((cn = lnv_uiev_next_zchild_(ui, n, true, has_prev, prev_z, prev_doc, &cur_z, &cur_doc)) != NULL) {
