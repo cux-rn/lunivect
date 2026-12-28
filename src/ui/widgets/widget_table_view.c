@@ -1993,15 +1993,16 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         }
 
         if (st->row_count > 0u) {
-            uint32_t cur = (st->primary_selected < st->row_count) ? st->primary_selected : 0u;
+            bool has_cur = (st->primary_selected < st->row_count);
+            uint32_t cur = has_cur ? st->primary_selected : 0u;
             uint32_t next = cur;
             bool moved = false;
 
             if (k == LNV_KEY_DOWN) {
-                next = (cur + 1u < st->row_count) ? (cur + 1u) : cur;
+                next = !has_cur ? 0u : ((cur + 1u < st->row_count) ? (cur + 1u) : cur);
                 moved = true;
             } else if (k == LNV_KEY_UP) {
-                next = (cur > 0u) ? (cur - 1u) : 0u;
+                next = !has_cur ? 0u : ((cur > 0u) ? (cur - 1u) : 0u);
                 moved = true;
             } else if (k == LNV_KEY_HOME) {
                 next = 0u;
@@ -2017,9 +2018,10 @@ static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 float body_h = (st->last_body_h > 0.0f) ? st->last_body_h : fmaxf(0.0f, n->layout.bounds.h - hdr_h);
                 uint32_t page = (uint32_t)fmax(1.0, floor((double)lnv_wtb_avail_h_(self->ui, n, body_h) / (double)row_h));
                 if (k == LNV_KEY_PAGEDOWN) {
-                    next = (cur + page < st->row_count) ? (cur + page) : (st->row_count - 1u);
+                    uint32_t target = has_cur ? (cur + page) : (page > 0u ? (page - 1u) : 0u);
+                    next = (target < st->row_count) ? target : (st->row_count - 1u);
                 } else {
-                    next = (cur > page) ? (cur - page) : 0u;
+                    next = (has_cur && cur > page) ? (cur - page) : 0u;
                 }
                 moved = true;
             } else if (k == LNV_KEY_RETURN) {

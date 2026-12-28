@@ -21539,6 +21539,121 @@ static void test_pro_model_answers_at_once_widgets(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-2069: with no row selected, Down selects row 0 and PageDown selects row (page - 1) on TableView and TreeView. */
+static void test_pro_table_tree_first_key_from_unselected(void)
+{
+    ProFx_ f;
+    LnvEvent ev;
+    int64_t ts = 1000000LL;
+    LNV_REQUIRE(pro_fx_init_(&f));
+
+    /* 1. TableView: 30 rows, rowHeight=20, no header, height=120 -> 6 rows per page. */
+    {
+        LnvNode tbl = {0u};
+        ScanListModel_ lm;
+        LnvTableCellDelegate cdel = lnv_table_cell_delegate_default();
+        LnvTableColumnDesc col = lnv_table_column_desc_default();
+        uint32_t sel[4], got = 0u;
+        memset(&lm, 0, sizeof(lm));
+        lm.base.vtbl = &g_scan_list_vtbl_;
+        lm.count = 30u;
+        cdel.create_cell = scan_create_tbl_cell_;
+        cdel.bind_cell = scan_bind_tbl_cell_;
+        col.column_id = 1u;
+        col.title_utf8 = "A";
+        col.width_dip = 160.0f;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, tbl, LNV_PROP_SHOW_HEADER, false));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_ROW_HEIGHT, 20.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, tbl, LNV_PROP_FOCUSABLE, true));
+        LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, &col, 1u));
+        LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &cdel));
+        LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tbl));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, tbl, LNV_FOCUS_TAB));
+
+        /* Down with no selection -> row 0. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.key.key = LNV_KEY_DOWN;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_table_view_get_selected_rows(f.ui, tbl, sel, 4u, &got));
+        LNV_CHECK_EQ_U64(got, 1u);
+        LNV_CHECK_EQ_U64(sel[0], 0u);
+
+        /* Clear selection, PageDown -> row 5 (6th row, not 7th). */
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, LNV_LIST_NO_INDEX, true));
+        ev.u.key.key = LNV_KEY_PAGEDOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_table_view_get_selected_rows(f.ui, tbl, sel, 4u, &got));
+        LNV_CHECK_EQ_U64(got, 1u);
+        LNV_CHECK_EQ_U64(sel[0], 5u);
+
+        LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, NULL));
+        lnv_node_destroy(f.ui, tbl);
+    }
+
+    /* 2. TreeView: 30 root rows, itemExtent=20, height=140 -> 7 rows per page. */
+    {
+        LnvNode tv = {0u};
+        ScanTreeModel_ tm;
+        LnvTreeViewDelegate tdel = lnv_tree_view_delegate_default();
+        uint64_t ids[4], want0 = 0ull, want6 = 0ull;
+        uint32_t total = 0u;
+        memset(&tm, 0, sizeof(tm));
+        tm.base.vtbl = &g_scan_tree_vtbl_;
+        tm.root_count = 30u;
+        tdel.create_item = scan_create_text_item_;
+        tdel.bind_item = scan_bind_tree_item_;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, tv, LNV_PROP_ITEM_EXTENT, 20.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, tv, LNV_PROP_FOCUSABLE, true));
+        LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &tdel));
+        LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_tree_view_get_visible_node(f.ui, tv, 0u, &want0, NULL));
+        LNV_CHECK_OK(lnv_tree_view_get_visible_node(f.ui, tv, 6u, &want6, NULL));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, tv, LNV_FOCUS_TAB));
+
+        /* Down with no selection -> row 0. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.key.key = LNV_KEY_DOWN;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+        LNV_CHECK_EQ_U64(total, 1u);
+        LNV_CHECK_EQ_U64(ids[0], want0);
+
+        /* Clear selection, PageDown -> row 6 (7th row, not 8th). */
+        LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 0ull, true));
+        ev.u.key.key = LNV_KEY_PAGEDOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+        LNV_CHECK_EQ_U64(total, 1u);
+        LNV_CHECK_EQ_U64(ids[0], want6);
+
+        LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
+        lnv_node_destroy(f.ui, tv);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21714,5 +21829,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.tree_view_rtl_keys", test_pro_tree_view_rtl_keys},
     {"ui.pro.ime_caret_updates_after_edits", test_pro_ime_caret_updates_after_edits},
     {"ui.pro.model_answers_at_once_widgets", test_pro_model_answers_at_once_widgets},
+    {"ui.pro.table_tree_first_key_from_unselected", test_pro_table_tree_first_key_from_unselected},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

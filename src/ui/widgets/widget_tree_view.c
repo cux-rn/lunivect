@@ -1416,17 +1416,18 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         bool shift = (mods & LNV_MOD_SHIFT) != 0u;
         bool ctrl = (mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) != 0u;
         uint32_t sel_mode = lnv_wtv_selection_mode_(self->ui, n);
-        int32_t idx = (st->primary_selected != 0ull) ? lnv_wtv_find_visible_(st, st->primary_selected) : 0;
-        int32_t target_idx = idx;
+        int32_t idx = (st->primary_selected != 0ull) ? lnv_wtv_find_visible_(st, st->primary_selected) : -1;
+        bool has_cur = (idx >= 0);
+        int32_t target_idx = has_cur ? idx : 0;
         bool moved = false;
-        if (idx < 0) idx = 0;
+        if (!has_cur) idx = 0;
 
         if (lnv_uiev_reorder_key_(self->ui, n, &event->input->u.key)) return true;
         if (k == LNV_KEY_DOWN) {
-            target_idx = ((uint32_t)idx + 1u < st->row_count) ? (idx + 1) : idx;
+            target_idx = !has_cur ? 0 : (((uint32_t)idx + 1u < st->row_count) ? (idx + 1) : idx);
             moved = true;
         } else if (k == LNV_KEY_UP) {
-            target_idx = (idx > 0) ? (idx - 1) : 0;
+            target_idx = !has_cur ? 0 : ((idx > 0) ? (idx - 1) : 0);
             moved = true;
         } else if (k == LNV_KEY_HOME) {
             target_idx = 0;
@@ -1438,10 +1439,10 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
             uint32_t page = (uint32_t)fmax(1.0, floor((double)lnv_wtv_avail_h_(self->ui, n) / (double)item_ext));
             if (k == LNV_KEY_PAGEDOWN) {
-                uint32_t nidx = (uint32_t)idx + page;
+                uint32_t nidx = has_cur ? ((uint32_t)idx + page) : (page > 0u ? (page - 1u) : 0u);
                 target_idx = (nidx < st->row_count) ? (int32_t)nidx : (int32_t)(st->row_count - 1u);
             } else {
-                target_idx = ((uint32_t)idx > page) ? (int32_t)((uint32_t)idx - page) : 0;
+                target_idx = (has_cur && (uint32_t)idx > page) ? (int32_t)((uint32_t)idx - page) : 0;
             }
             moved = true;
         }
