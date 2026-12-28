@@ -123,6 +123,15 @@ static void lnv_wpv_fini_(const LnvWidgetSelf *self)
     if (owned && old != NULL) lnv_particles_destroy(old);
 }
 
+/* It fades out with its particles if they are its own. Those of the application, or its picture, can be gone as soon as the node is. */
+static bool lnv_wpv_leave_(const LnvWidgetSelf *self)
+{
+    const LnvUiParticleViewState_ *st = (const LnvUiParticleViewState_ *)self->state;
+    return st->owned && st->particles != NULL && lnv_particles_style(st->particles)->look != LNV_PARTICLE_IMAGE;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_particle_view_ = LNV_UI_LEAVE_HOOKS_(lnv_wpv_leave_);
+
 static void lnv_wpv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     LnvUi *ui = self->ui;
@@ -175,7 +184,7 @@ LnvResult lnv_ui_register_widget_particle_view(LnvUi *ui)
     if (ui == NULL) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_particle_view_, &lnv_cb_particle_view_,
                                           sizeof(LnvUiParticleViewState_), LNV_ALIGNOF(LnvUiParticleViewState_));
-    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_PARTICLE_VIEW, &lnv_hooks_leave_);
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_PARTICLE_VIEW, &lnv_hooks_particle_view_);
     return r;
 }
 

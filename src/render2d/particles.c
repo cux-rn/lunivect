@@ -235,6 +235,8 @@ static R2D_P_NOINLINE bool r2d_p_step_one(const LnvParticles *p, const R2dPStepC
             if (pt->color_t > 1.0f) pt->color_t = 1.0f;
         }
     } else {
+        /* Drag alone never makes it 0: without this a pool that was pushed apart would not come to rest. */
+        if (p->has_homes && ax == 0.0f && ay == 0.0f && pt->vx * pt->vx + pt->vy * pt->vy < 1e-4f) pt->vx = pt->vy = 0.0f;
         pt->x += pt->vx * dt;
         pt->y += pt->vy * dt;
     }
@@ -468,7 +470,7 @@ void lnv_particles_advance(LnvParticles *p, int64_t dt_ns)
     steps = (uint32_t)ceil(dt_s * 60.0 - 0.001);   /* 16,666,667 ns are one step */
     if (steps < 1u) steps = 1u;
     step = (float)(dt_s / (double)steps);
-    drag_mul = r2d_p_drag_mul(s->drag, step);
+    drag_mul = p->has_homes && s->home_time > 0.0f ? 1.0f : r2d_p_drag_mul(s->drag, step);   /* the spring has its own */
 
     for (st = 0u; st < steps; ++st) {
         R2dPStepCfg_ cfg;

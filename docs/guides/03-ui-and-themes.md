@@ -999,18 +999,19 @@ lnv_particles_destroy(confetti); /* 未交出时自行释放；NULL 安全 */
 ```
 
 - 粒子都消失以后，`ParticleView` 不再要帧（不耗电），发一次 `onFinish`。有 `rate` 的（雪）一直在出生，不会结束，也不发。
-- 系统设了“减少动画”时不画，下一次更新就发 `onFinish`，等着它的流程不会卡住。飞到一半才设的也一样。
+- 系统设了“减少动画”时不画，下一次更新就发 `onFinish`，等着它的流程不会卡住。飞到一半才设的也一样。所以别在 `onFinish` 里马上再放一次：那时会一帧接一帧地发；要一直有的用 `rate`。
+- 控件淡出时，自己的粒子（`take` 是 `true`）跟着淡出。应用的粒子，还有用应用的图片画的，控件一销毁就不再画：销毁控件以后可以马上销毁它们。
 
 ### 背景里飘雪
 
-把 `area` 铺满窗口顶部宽度，先推进几秒让雪花在第一帧就铺满屏幕，再交给放在底层的 `ParticleView`：
+把 `area` 铺满整个窗口（一片雪只落两百来个 DIP，在半空淡入、淡出），先推进几秒，让第一帧就到处都有雪，再交给放在底层的 `ParticleView`：
 
 ```c
 LnvParticleStyle snow_style = lnv_particle_style_snow();
 LnvParticles *snow = NULL;
 LnvNode bg_pv = {0u};
 
-snow_style.area = lnv_rect(0.0f, 0.0f, 800.0f, 4.0f);
+snow_style.area = lnv_rect(0.0f, -60.0f, 800.0f, 600.0f);
 if (lnv_particles_create(ctx, 512u, 42u, &snow_style, &snow) == LNV_OK &&
     lnv_node_create(ui, LNV_WIDGET_PARTICLE_VIEW, &bg_pv) == LNV_OK) {
     lnv_particles_advance(snow, 6000000000LL); /* 预推进 6 秒 */

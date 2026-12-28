@@ -107,7 +107,7 @@ typedef struct LnvParticleHome {
 1. **内存**只在 `create` 和 `set_homes` 时要。其余的函数不分配，也不会失败。`capacity` 是 1 到 `LNV_PARTICLES_MAX`，满了就不再出生。
 2. **参数**：不是有限数、超出上面写的范围、`min` 比 `max` 大、绝对值超过 1e6（样子、家、力、`burst` 的位置都一样），返回 `LNV_ERR_INVALID_ARGUMENT`，什么都不变。这样算出来的都是有限数，画的时候不会因为一个粒子让整块画布出错。`blend` 只能是 `LNV_CANVAS_BLEND_NORMAL` 到 `MULTIPLY` 四种：别的要一层图层。
 3. **`advance`**：拆成相等的小步，每步不超过 1/60 秒（多出千分之一以内的算一步，60 赫兹的一帧就是一步）。小于等于 0 的什么都不做，超过 60 秒的按 60 秒算（可以用它让雪一开始就飘满）。每一小步里出生的，出生时刻散在这一步里，不挤成一团。
-4. **速度的算法**：先加所有的加速度，再乘阻力，再用新速度移动。位置、速度变成不是有限数，或者离原点横竖超过 1e6 DIP 的，当场消失。
+4. **速度的算法**：先加所有的加速度，再乘阻力，再用新速度移动。有弹簧拉着回家时（`home_time` 不是 0）不算 `drag`：弹簧自己有阻力，多乘一遍就到不了家。有家、没有东西拉、也没有加速度时，慢到每秒 0.01 DIP 就停下，不然只靠阻力永远不会正好是 0。位置、速度变成不是有限数，或者离原点横竖超过 1e6 DIP 的，当场消失。
 5. **随机数**自己写（`src/core` 里已有的就用已有的），同一个 `seed` 和同一串调用，在同一个平台上结果逐位相同。`seed` 是 0 时用一个固定的数。
 6. **`turbulence`** 是一个没有源的旋涡场（几个正弦的旋度），随时间慢慢变，只由位置、时间和 `seed` 决定。
 7. **画的次序就是出生的次序**，后出生的在上面。前面的消失时，后面的次序不变：不能用“最后一个填到空位”。
@@ -123,7 +123,7 @@ typedef struct LnvParticleHome {
 - 原来有的话（这就是“一句话变成另一句”）：第 `k` 个去第 `k mod count` 个家；新的家更多时，多出来的从第 `k mod 原来的个数` 个现在的位置出发。所以个数是两者中大的，没有突然出现和消失的。颜色和大小在 `home_time` 里变过去。
 - `count` 是 0：不要家了，全部清掉。超过 `capacity`：`LNV_ERR_LIMIT_EXCEEDED`。数组是复制的。
 
-三个函数从别的东西里取点。点排成方格，每格 `spacing` DIP，格子中心在形状里面的算一个。放不下 `max` 个时自己放宽间距，直到放得下，所以不会因为多而失败。`out` 由调用者给。
+三个函数从别的东西里取点。点排成方格，每格 `spacing` DIP，格子中心在形状里面的算一个。放不下 `max` 个时自己放宽间距，直到放得下，所以不会因为多而失败。放宽以后漏掉了细的形状（得到的不到 `max` 的四分之一）时，退回放宽前的间距，隔几个取一个：按 `spacing` 取得到点的，至少给一个。`out` 由调用者给。
 
 ```c
 LNV_API LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillRule rule, float spacing, LnvColor8 color,
@@ -136,7 +136,7 @@ LNV_API LnvResult lnv_particle_homes_from_text(LnvTextEngine *engine, const LnvT
                                                LnvParticleHome *out, uint32_t max, uint32_t *out_count);
 ```
 
-路径用扫描线算，一条线一条线地求交点，不对每个点把整条路径走一遍。曲线先拉直（误差 0.1 DIP）。路径里的数不是有限数：`LNV_ERR_INVALID_ARGUMENT`；超过一千万，或者曲线多得拉不直：`LNV_ERR_LIMIT_EXCEEDED`。`spacing` 小于 0.25 按 0.25 算；横竖超过 65,536 格，或者图片上超过 16,777,216 格时也放宽，所以再高再空的形状都很快算完。
+路径用扫描线算，一条线一条线地求交点，不对每个点把整条路径走一遍。曲线先拉直（误差 0.1 DIP）。路径里的数不是有限数：`LNV_ERR_INVALID_ARGUMENT`；超过一千万，或者曲线多得拉不直：`LNV_ERR_LIMIT_EXCEEDED`。`spacing` 小于 0.25 按 0.25 算；横竖超过 65,536 格，或者图片上超过 16,777,216 格时也放宽，所以再高再空的形状都很快算完。所有边一共和超过四百万行相交时也放宽间距，再密、再高的形状都在一秒以内算完。没有 `Render2D` 的界面里（只有测试这样用），应用直接改粒子不会叫醒控件，藏起来的父级里也照样走时间。
 
 ## 3. `ParticleView`
 
@@ -153,10 +153,11 @@ LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, u
 
 1. 粒子的 (0, 0) 是控件的左上角。飞出控件的照样画（要裁剪就写 `clip`）。
 2. 时间从第一次画出来算。看不见（`visibility`、滚出去、窗口不画）时停着，再看见时接着走，一次最多走 100 毫秒。
-3. `at_rest` 时不要求下一帧，不耗电。应用直接改了 `LnvParticles`（`burst`、`set_forces`、`set_homes`……）以后要叫 `lnv_node_invalidate_render`，它就醒来。
-4. 从有东西在动变成 `at_rest` 时发一次 `onFinish`。处理函数里可以销毁这个控件、换粒子。
-5. 减少动画时：不走时间。有“家”的直接在家里，原来不在的话发一次 `onFinish`；别的不画，`burst` 之后（或者飞到一半才设了减少动画）的下一次更新发 `onFinish`，等着它的应用不会卡住。一直在出生的（雪）不发。
-6. 应用在自己写的控件里要同样的效果：`lnv_particles_advance` 在 `timer` 里做，`lnv_particles_draw` 在 `draw` 里做，指南里写一个完整的例子。
+3. 控件销毁后还在淡出时（`exitMotion`），自己的粒子跟着淡出；应用的粒子、用应用的图片画的，不再画：销毁控件以后可以马上销毁它们。
+4. `at_rest` 时不要求下一帧，不耗电。应用直接改了 `LnvParticles`（`burst`、`set_forces`、`set_homes`……）以后要叫 `lnv_node_invalidate_render`，它就醒来。
+5. 从有东西在动变成 `at_rest` 时发一次 `onFinish`。处理函数里可以销毁这个控件、换粒子。
+6. 减少动画时：不走时间。有“家”的直接在家里，原来不在的话发一次 `onFinish`；别的不画，`burst` 之后（或者飞到一半才设了减少动画）的下一次更新发 `onFinish`，等着它的应用不会卡住。一直在出生的（雪）不发。
+7. 应用在自己写的控件里要同样的效果：`lnv_particles_advance` 在 `timer` 里做，`lnv_particles_draw` 在 `draw` 里做，指南里写一个完整的例子。
 
 ## 4. 体积和速度
 

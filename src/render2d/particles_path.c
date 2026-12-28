@@ -81,6 +81,7 @@ LnvResult lnv_r2d_scan_add_(LnvR2dScan_ *scan, const LnvPathData *path, double d
             e->x0 = up[0] + dx;
             e->slope = (down[0] - up[0]) / (down[1] - up[1]);
             e->dir = up == a ? 1 : -1;
+            scan->height += e->y1 - e->y0;
         }
     }
     return LNV_OK;
@@ -93,14 +94,13 @@ static uint32_t r2d_p_line(double x, double from, double s)
     return k > 0.0 ? (uint32_t)fmin(k, LNV_R2D_SCAN_MAX_LINES_) : 0u;
 }
 
-/* How many points of the grid are inside; those for which there is room are written. */
+/* How many points of the grid are inside, added to `total`; one of `every` is written, as long as there is room. */
 static uint64_t r2d_p_scan(const LnvR2dScan_ *scan, const LnvR2dScanPart_ *part, double s, LnvFillRule rule, R2dPCross_ *cross,
-                           LnvParticleHome *out, uint32_t max, uint32_t *io_written)
+                           uint64_t total, uint64_t every, LnvParticleHome *out, uint32_t max, uint32_t *io_written)
 {
     const LnvR2dScanEdge_ *edges = scan->edges + part->first;
     const uint32_t rows = r2d_p_line(scan->y1, scan->y0, s);
     uint32_t row, i, next = 0u, n = 0u;
-    uint64_t total = 0u;
     for (row = 0u; row < rows; ++row) {
         const double y = scan->y0 + ((double)row + 0.5) * s;
         uint32_t kept = 0u;
@@ -120,12 +120,14 @@ static uint64_t r2d_p_scan(const LnvR2dScan_ *scan, const LnvR2dScanPart_ *part,
             if (rule == LNV_FILL_EVEN_ODD ? (winding & 1) == 0 : winding == 0) continue;
             a = r2d_p_line(cross[i].x, scan->x0, s);
             b = r2d_p_line(cross[i + 1u].x, scan->x0, s);
-            if (b > a) total += b - a;
             for (; a < b && *io_written < max; ++a) {
-                LnvParticleHome *h = &out[(*io_written)++];
+                LnvParticleHome *h;
+                if (total++ % every != 0u) continue;
+                h = &out[(*io_written)++];
                 h->at = lnv_vec2((float)(scan->x0 + ((double)a + 0.5) * s), (float)y);
                 h->color = part->color;
             }
+            if (b > a) total += b - a;
         }
     }
     return total;
@@ -135,7 +137,8 @@ LnvResult lnv_r2d_scan_homes_(LnvR2dScan_ *scan, const LnvR2dScanPart_ *parts, u
                               LnvParticleHome *out, uint32_t max, uint32_t *out_count)
 {
     const double side = fmax(scan->x1 - scan->x0, scan->y1 - scan->y0);
-    double s = fmax(fmax(spacing, 0.25), side / LNV_R2D_SCAN_MAX_LINES_);
+    double s = fmax(fmax(spacing, 0.25), fmax(side / LNV_R2D_SCAN_MAX_LINES_, scan->height / LNV_R2D_SCAN_MAX_MET_)), before = s;
+    uint64_t had = 0u, every = 1u;
     R2dPCross_ *cross;
     uint32_t i;
     if (scan->count == 0u || max == 0u) return LNV_OK;
@@ -146,11 +149,18 @@ LnvResult lnv_r2d_scan_homes_(LnvR2dScan_ *scan, const LnvR2dScanPart_ *parts, u
     for (;;) {   /* no row is left as soon as `s` is twice the height */
         uint32_t written = 0u;
         uint64_t total = 0u;
-        for (i = 0u; i < part_count; ++i) total += r2d_p_scan(scan, &parts[i], s, rule, cross, out, max, &written);
-        if (total <= max) {
+        for (i = 0u; i < part_count; ++i) total = r2d_p_scan(scan, &parts[i], s, rule, cross, total, every, out, max, &written);
+        if (every == 1u && lnv_r2d_scan_misses_(had, total, max)) {
+            s = before;
+            every = (had + max - 1u) / max;
+            continue;
+        }
+        if (total <= max || every > 1u) {
             *out_count = written;
             return LNV_OK;
         }
+        had = total;
+        before = s;
         s *= fmax(1.05, sqrt((double)total / (double)max) * 1.04);
     }
 }

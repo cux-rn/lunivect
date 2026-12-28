@@ -62,6 +62,15 @@ bool lnv_particles_has_homes_(const LnvParticles *p);
 
 /* No grid has more lines than this in one direction: a shape can be 1e30 high, or nearly empty. */
 #define LNV_R2D_SCAN_MAX_LINES_ 65536u
+/* Nor are its rows met more often than this by all edges together: a hatched shape has thousands in each row. */
+#define LNV_R2D_SCAN_MAX_MET_ 4194304.0
+
+/* A finer grid had `had` points, too many, and this one has `total`: whether it is so wide that it misses the shape, as with a line that
+ * is thinner than the grid. Then every so many points of the finer one are taken instead. */
+LNV_INLINE bool lnv_r2d_scan_misses_(uint64_t had, uint64_t total, uint32_t max)
+{
+    return had > 0u && total * 4u < max;
+}
 
 /* Points of a grid inside of shapes, row by row (particles_path.c). */
 typedef struct LnvR2dScanEdge_ {
@@ -75,6 +84,7 @@ typedef struct LnvR2dScan_ {
     LnvR2dScanEdge_ *edges;
     uint32_t count, capacity;
     double x0, y0, x1, y1;    /* the box around all of them */
+    double height;            /* of all of them together: with the size of the grid it says how often they are met */
 } LnvR2dScan_;
 
 typedef struct LnvR2dScanPart_ {   /* edges that are one shape */
