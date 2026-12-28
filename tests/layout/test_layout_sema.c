@@ -595,9 +595,9 @@ static void test_binary_roundtrip_and_security(void)
         /* 2. Truncated header */
         LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, 32u, al, &bad, err_msg, sizeof(err_msg)), LNV_ERR_INVALID_DATA);
 
-        /* 3. Unsupported format_version = 2 */
+        /* 3. Unsupported format_version = 3 */
         memcpy(mut, bin, blen);
-        mut[4] = 2u; mut[5] = 0u;
+        mut[4] = 3u; mut[5] = 0u;
         LNV_CHECK_EQ_INT(lnvl_binary_decode(mut, blen, al, &bad, err_msg, sizeof(err_msg)), LNV_ERR_UNSUPPORTED);
 
         /* 4. Unknown REQUIRED section (recompute valid CRC32C so we specifically hit section validation!) */
@@ -2165,13 +2165,14 @@ static void fail_one_free_(void *user, void *ptr, size_t size, size_t align)
     f->inner->free(f->inner->user, ptr, size, align);
 }
 
-static void test_effects_oom(void)
+/* Compile, write and read `src` with each allocation failing once. */
+static void oom_sweep_(const char *src, void (*check)(const LnvlSemaDoc *doc))
 {
     LnvTrackingAllocator tr;
     LnvlCst *cst = NULL;
     uint32_t k;
     bool done = false;
-    LNV_REQUIRE(lnvl_parse(lnv_default_allocator(), k_fx_all_, strlen(k_fx_all_), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_parse(lnv_default_allocator(), src, strlen(src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
     for (k = 0u; k < 400u && !done; k++) {
         LnvlSemaDoc *doc = NULL, *back = NULL;
         LnvlSemaDiagList *diags = NULL;
@@ -2195,7 +2196,7 @@ static void test_effects_oom(void)
         if (r == LNV_OK) r = lnvl_binary_decode(bin, len, &al, &back, err, sizeof(err));
         done = !fail.hit;
         fail.hit = true;
-        if (r == LNV_OK) check_effects_(back);
+        if (r == LNV_OK) check(back);
         else LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
         lnvl_sema_doc_destroy(back);
         lnvl_sema_doc_destroy(doc);
@@ -2208,6 +2209,247 @@ static void test_effects_oom(void)
     LNV_CHECK(done);
     lnvl_cst_destroy(cst);
 }
+
+static void test_effects_oom(void) { oom_sweep_(k_fx_all_, check_effects_); }
+
+/* ==== Colors beyond sRGB (RFC-0055 §4.6) ==================================================== */
+
+static bool near_f_(float a, float b) { return fabsf(a - b) <= 1e-6f * (1.0f + fabsf(b)); }
+
+/* What `v` says: the color and the nearest one of sRGB. */
+static bool is_wide_(const LnvlSemaVal *v, LnvColor c)
+{
+    const LnvColor8 n = lnv_color_fit_srgb8(c);
+    const float *lin = v->u.wide.lin;
+    const uint8_t *px = v->u.wide.rgba;
+    if (v->kind == LNVL_VALP_BRUSH) {
+        if (!v->u.brush.wide || v->u.brush.brush_type != 0u) return false;
+        return near_f_(v->u.brush.p0[0], c.r) && near_f_(v->u.brush.p0[1], c.g) && near_f_(v->u.brush.p1[0], c.b) &&
+               near_f_(v->u.brush.p1[1], c.a) && memcmp(v->u.brush.rgba, &n, 4u) == 0;
+    }
+    return v->kind == LNVL_VALP_COLOR_WIDE && near_f_(lin[0], c.r) && near_f_(lin[1], c.g) && near_f_(lin[2], c.b) && near_f_(lin[3], c.a) &&
+           memcmp(px, &n, 4u) == 0;
+}
+
+static LnvColor lch_(float l, float c, float h, float a)
+{
+    LnvOklch o;
+    o.L = l;
+    o.C = c;
+    o.h_deg = h;
+    o.alpha = a;
+    return lnv_oklch_to_linear(o);
+}
+
+/* The values of k_wide_all_, in a document that was compiled or read. */
+static void check_wide_(const LnvlSemaDoc *doc)
+{
+    static const float offs[3] = {0.0f, 0.25f, 1.0f};
+    const LnvColor stops[3] = {lnv_color_p3(1.0f, 0.0f, 0.0f, 1.0f), lnv_color8_to_linear(lnv_color8(10, 20, 30, 40)),
+                               lch_(0.72f, 0.3f, 145.0f, 0.5f)};
+    uint32_t i, k, solid = 0u, wide = 0u, gradients = 0u, plain = 0u;
+    for (i = 0u; i < doc->val_count; i++) {
+        const LnvlSemaVal *v = &doc->vals[i];
+        if (v->kind == LNVL_VALP_COLOR_WIDE) {
+            wide++;
+            LNV_CHECK(is_wide_(v, lch_(0.7f, 0.3f, 30.0f, 0.25f)));
+        } else if (v->kind == LNVL_VALP_BRUSH && v->u.brush.brush_type == 0u) {
+            solid++;
+            LNV_CHECK(is_wide_(v, lnv_color_p3(1.0f, 0.45f, 0.1f, 1.0f)));
+        } else if (v->kind == LNVL_VALP_BRUSH && v->u.brush.wide) {
+            gradients++;
+            LNV_REQUIRE(v->u.brush.stop_count == 3u && v->u.brush.stop_start + 3u <= doc->wide_stop_count);
+            LNV_CHECK(v->u.brush.brush_type == 1u && v->u.brush.spread == 2u && v->u.brush.p0[0] == 0.5f && v->u.brush.p1[1] == 1.0f);
+            for (k = 0u; k < 3u; k++) {
+                const LnvlSemaWideStop *w = &doc->wide_stops[v->u.brush.stop_start + k];
+                const LnvColor8 n = lnv_color_fit_srgb8(stops[k]);
+                LNV_CHECK(w->stop.offset == offs[k] && memcmp(w->stop.rgba, &n, 4u) == 0);
+                LNV_CHECK(near_f_(w->lin[0], stops[k].r) && near_f_(w->lin[1], stops[k].g) && near_f_(w->lin[2], stops[k].b) &&
+                          near_f_(w->lin[3], stops[k].a));
+            }
+        } else if (v->kind == LNVL_VALP_BRUSH) {
+            plain++;
+            LNV_CHECK(v->u.brush.brush_type == 2u && v->u.brush.stop_count == 2u && doc->grad_stop_count == 2u);
+        }
+    }
+    LNV_CHECK(solid == 1u && wide == 1u && gradients == 1u && plain == 1u);
+}
+
+static const char k_wide_all_[] =
+    "--! lnvl 1\n"
+    "{ Column; background = \"color(display-p3 1 0.45 0.1)\"; foreground = \"oklch(0.7 0.3 30 / 0.25)\";\n"
+    "  { Panel; background = { type = \"linear\", from = { 0.5, 0 }, to = { 0, 1 }, spread = \"reflect\",\n"
+    "      stops = { { 0, \"color(display-p3 1 0 0)\" }, { 0.25, \"#0A141E28\" }, { 1, \"oklch(0.72 0.3 145 / 0.5)\" } } }; };\n"
+    "  { Panel; background = { type = \"radial\", stops = { { 0, \"oklch(0.5 0.05 200)\" }, { 1, \"#FFF\" } } }; };\n"
+    "}\n";
+
+static void test_wide_colors(void)
+{
+    static const struct { const char *text; bool wide; bool is_lch; float v[4]; } good[] = {
+        {"color(display-p3 1 0.45 0.1)", true, false, {1.0f, 0.45f, 0.1f, 1.0f}},
+        {"color(display-p3 1 0.45 0.1 / 0.5)", true, false, {1.0f, 0.45f, 0.1f, 0.5f}},
+        {"color(display-p3   0  1\t0/.25 )", true, false, {0.0f, 1.0f, 0.0f, 0.25f}},
+        {"color(display-p3 -0.1 0 0)", true, false, {-0.1f, 0.0f, 0.0f, 1.0f}},
+        {"color(display-p3 2 2 2)", true, false, {2.0f, 2.0f, 2.0f, 1.0f}},          /* brighter than white */
+        {"oklch(0.72 0.3 145)", true, true, {0.72f, 0.3f, 145.0f, 1.0f}},
+        {"oklch( 7.2e-1 0.3 -215 / 0 )", true, true, {0.72f, 0.3f, 145.0f, 0.0f}},
+        {"oklch(1.5 0 0)", true, true, {1.5f, 0.0f, 0.0f, 1.0f}},
+        {"color(display-p3 1 1 1)", false, false, {1.0f, 1.0f, 1.0f, 1.0f}},
+        {"color(display-p3 0 0 0 / 1)", false, false, {0.0f, 0.0f, 0.0f, 1.0f}},
+        {"color(display-p3 0.5 0.4 0.3 / 0.5)", false, false, {0.5f, 0.4f, 0.3f, 0.5f}},
+        {"oklch(1 0 0)", false, true, {1.0f, 0.0f, 0.0f, 1.0f}},
+        {"oklch(0.5 0.05 200 / 0.2)", false, true, {0.5f, 0.05f, 200.0f, 0.2f}},
+    };
+    static const char *const bad[] = {
+        "color(display-p3 1 0.4)", "color(display-p3 1 0 0 1)", "color(display-p3 1 0 0 / 2)", "color(display-p3 1 0 0 / -0.1)",
+        "color(display-p3 1 0 0 /)", "color(display-p3 1 0 0 / 1 / 1)", "color(display-p3 1, 0, 0)", "color(display-p3 100% 0 0)",
+        "color(display-p3 none 0 0)", "color(display-p3 nan 0 0)", "color(display-p3 inf 0 0)", "color(display-p3 1e39 0 0)",
+        "color(display-p3 1 0 0", "color(display-p3 1 0 0))", "color(display-p3 1 0 0) ", " color(display-p3 1 0 0)", "color(display-p3 )",
+        "color(display-p31 0 0)", "color(display-p3", "color(srgb 1 0 0)", "color(rec2020 1 0 0)", "COLOR(display-p3 1 0 0)",
+        "oklch()", "oklch(", "oklch(0.5)", "oklch(0.5 0.1)", "oklch(0.5 0.1 30deg)", "oklch(50% 0.1 30)", "oklch(-0.1 0 0)", "oklch(0.5 -0.1 0)",
+        "oklch(1e30 0 0)", "oklch(1001 0 0)", "color(display-p3 0 0 -1e30)", "oklch (0.5 0.1 30)", "oklch(0.5 0.1 0000000000000000000000000000000000000000000000000000000000000000001)",
+        "oklab(0.5 0.1 0.1)", "rgb(1 2 3)", "red",
+    };
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlSemaDoc *doc = NULL, *back = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint8_t *bin = NULL, *again = NULL;
+    size_t len = 0u, again_len = 0u, i;
+    uint32_t k;
+    char err[128], src[512];
+
+    for (i = 0u; i < sizeof(good) / sizeof(good[0]); i++) {
+        const float *f = good[i].v;
+        const LnvColor c = good[i].is_lch ? lch_(f[0], f[1], f[2], f[3]) : lnv_color_p3(f[0], f[1], f[2], f[3]);
+        const LnvColor8 n = lnv_color_fit_srgb8(c);
+        uint8_t px[4];
+        uint32_t found = 0u;
+        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Panel; background = \"%s\"; foreground = '%s';\n"
+                       "  boxShadow = { { color = \"%s\" } }; }\n", good[i].text, good[i].text, good[i].text);
+        doc = NULL;
+        diags = NULL;
+        if (run_sema_(src, NULL, &doc, &diags) != LNV_OK) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: %s", good[i].text, diags != NULL && diags->count > 0u ? diags->items[0].message : "no message");
+            lnvl_sema_diag_list_destroy(diags);
+            continue;
+        }
+        for (k = 0u; k < doc->val_count; k++) {
+            const LnvlSemaVal *v = &doc->vals[k];
+            if (v->kind == LNVL_VALP_COLOR_WIDE || (v->kind == LNVL_VALP_BRUSH && v->u.brush.wide)) {
+                found++;
+                if (!good[i].wide || !is_wide_(v, c)) lnv_test_failf(__FILE__, __LINE__, "%s: value %u", good[i].text, (unsigned)k);
+            } else if (v->kind == LNVL_VALP_COLOR || v->kind == LNVL_VALP_BRUSH) {
+                found++;
+                if (good[i].wide || memcmp(v->kind == LNVL_VALP_COLOR ? v->u.rgba : v->u.brush.rgba, &n, 4u) != 0) {
+                    lnv_test_failf(__FILE__, __LINE__, "%s: value %u", good[i].text, (unsigned)k);
+                }
+            }
+        }
+        LNV_CHECK_EQ_INT(found, 2u);
+        LNV_CHECK(doc->effect_count == 1u && memcmp(doc->effects[0].rgba, &n, 4u) == 0);   /* a shadow: the nearest */
+        LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bin, &len));
+        LNV_CHECK_EQ_INT(bin[4], good[i].wide ? 2 : 1);     /* only a file that needs it asks for a reader that knows it */
+        LNV_CHECK_EQ_INT(bin[5], 0);
+        lnv_free(al, bin, len, 1u);
+        LNV_CHECK(lnvl_sema_color(good[i].text, strlen(good[i].text), px) && memcmp(px, &n, 4u) == 0);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        const LnvlSemaDiag *d;
+        uint8_t px[4];
+        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Panel; foreground = \"%s\"; }\n", bad[i]);
+        doc = NULL;
+        diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(src, NULL, &doc, &diags), LNV_ERR_PARSE);
+        d = find_diag_code_(diags, "LNVL3003");
+        if (d == NULL || strstr(d->message, "oklch(l c h)") == NULL) lnv_test_failf(__FILE__, __LINE__, "%s is accepted", bad[i]);
+        LNV_CHECK(!lnvl_sema_color(bad[i], strlen(bad[i]), px));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+
+    doc = NULL;
+    diags = NULL;
+    if (run_sema_(k_wide_all_, NULL, &doc, &diags) != LNV_OK) lnv_test_failf(__FILE__, __LINE__, "%s", diags->items[0].message);
+    LNV_REQUIRE(doc != NULL);
+    LNV_CHECK_EQ_INT(diags->count, 0u);
+    lnvl_sema_diag_list_destroy(diags);
+    check_wide_(doc);
+    LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bin, &len));
+    LNV_REQUIRE(lnvl_binary_decode(bin, len, al, &back, err, sizeof(err)) == LNV_OK);
+    check_wide_(back);
+    LNV_CHECK_OK(lnvl_binary_encode(back, false, al, &again, &again_len));
+    LNV_CHECK(again_len == len && memcmp(again, bin, len) == 0);
+    lnvl_sema_doc_destroy(back);
+    lnv_free(al, again, again_len, 1u);
+
+    /* Said to be of version 1, which has none of this; of a version that is not there yet. */
+    LNV_CHECK_EQ_INT(bin[4], 2);
+    for (k = 1u; k <= 3u; k++) {
+        back = NULL;
+        bin[4] = (uint8_t)k;
+        fix_crc_(bin, len);
+        LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, len, al, &back, err, sizeof(err)),
+                         k == 1u ? LNV_ERR_INVALID_DATA : k == 2u ? LNV_OK : LNV_ERR_UNSUPPORTED);
+        lnvl_sema_doc_destroy(back);
+    }
+    bin[4] = 2u;
+
+    /* Values that no text can say. */
+    for (i = 0u; i < doc->val_count; i++) {
+        LnvlSemaVal *v = &doc->vals[i];
+        float *at[4] = {NULL, NULL, NULL, NULL}, keep;
+        uint32_t m;
+        if (v->kind == LNVL_VALP_COLOR_WIDE) {
+            for (k = 0u; k < 4u; k++) at[k] = &v->u.wide.lin[k];
+        } else if (v->kind == LNVL_VALP_BRUSH && v->u.brush.wide && v->u.brush.brush_type == 0u) {
+            at[0] = &v->u.brush.p0[0];
+            at[1] = &v->u.brush.p0[1];
+            at[2] = &v->u.brush.p1[0];
+            at[3] = &v->u.brush.p1[1];
+        } else if (v->kind == LNVL_VALP_BRUSH && v->u.brush.wide) {
+            for (k = 0u; k < 4u; k++) at[k] = &doc->wide_stops[v->u.brush.stop_start + 1u].lin[k];
+        } else {
+            continue;
+        }
+        for (k = 0u; k < 4u; k++) {
+            const float wrong[4] = {(float)NAN, (float)INFINITY, -0.5f, 1.5f};
+            keep = *at[k];
+            for (m = 0u; m < 4u; m++) {
+                uint8_t *bytes = NULL;
+                size_t n = 0u;
+                const bool fine = k < 3u && m >= 2u;     /* less than nothing and more than white are colors; not so the alpha */
+                *at[k] = wrong[m];
+                LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bytes, &n));
+                back = NULL;
+                if (lnvl_binary_decode(bytes, n, al, &back, err, sizeof(err)) != (fine ? LNV_OK : LNV_ERR_INVALID_DATA)) {
+                    lnv_test_failf(__FILE__, __LINE__, "value %u, number %u, case %u", (unsigned)i, (unsigned)k, (unsigned)m);
+                }
+                lnvl_sema_doc_destroy(back);
+                lnv_free(al, bytes, n, 1u);
+            }
+            *at[k] = keep;
+        }
+    }
+
+    /* Each byte of it wrong once, then cut off at each place: rejected or read as something else, but never a crash. */
+    for (i = 28u; i < len; i++) {
+        const uint8_t was = bin[i];
+        for (k = 0u; k < 2u; k++) {
+            back = NULL;
+            bin[i] = (uint8_t)(was ^ (k == 0u ? 0x9Bu : 0x80u));
+            fix_crc_(bin, len);
+            (void)lnvl_binary_decode(bin, len, al, &back, err, sizeof(err));
+            lnvl_sema_doc_destroy(back);
+        }
+        bin[i] = was;
+    }
+    lnv_free(al, bin, len, 1u);
+    lnvl_sema_doc_destroy(doc);
+}
+
+static void test_wide_colors_oom(void) { oom_sweep_(k_wide_all_, check_wide_); }
 
 /* KI-1318: finite doubles above FLT_MAX must be rejected without UB across all float-valued parsers. */
 static void test_float_overflow(void)
@@ -2868,6 +3110,8 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.date_time_literals", test_date_time_literals },
     { "layout.sema.effects_literals", test_effects_literals },
     { "layout.sema.effects_oom", test_effects_oom },
+    { "layout.sema.wide_colors", test_wide_colors },
+    { "layout.sema.wide_colors_oom", test_wide_colors_oom },
     { "layout.sema.float_overflow", test_float_overflow },
     { "layout.sema.brush_and_tracks_validation", test_brush_and_tracks_validation },
     { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },

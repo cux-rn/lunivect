@@ -202,17 +202,18 @@ static LnvResult ui_val_to_bval_(LnvLayoutVmScratch_ *vm, const LnvValue *v, Lnv
         out->u.f64 = (double)v->u.length.value;
         return LNV_OK;
     case LNV_VALUE_COLOR:
+    case LNV_VALUE_COLOR_WIDE:   /* the nearest sRGB color, as a string can only say that */
     case LNV_VALUE_BRUSH: {
         LnvColor8 c;
         char hex[10];
         if (v->type == LNV_VALUE_BRUSH) {
-            if (v->u.brush.kind != LNV_PAINT_SOLID) {
+            if ((v->u.brush.kind & ~LNV_PAINT_WIDE) != LNV_PAINT_SOLID) {
                 out->kind = LNV_BVAL_NULL_;
                 return LNV_OK;
             }
             c = v->u.brush.color;
         } else {
-            c = v->u.color;
+            c = v->type == LNV_VALUE_COLOR_WIDE ? v->u.wide.nearest : v->u.color;
         }
         snprintf(hex, sizeof(hex), "#%02x%02x%02x%02x",
                  (unsigned)c.r, (unsigned)c.g, (unsigned)c.b, (unsigned)c.a);

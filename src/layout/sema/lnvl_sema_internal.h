@@ -116,6 +116,7 @@ static inline bool sema_ctx_push_val_(SemaCtx_ *S, const LnvlSemaVal *v, uint32_
     return true;
 }
 bool sema_push_grad_stop_(LnvlSemaDoc *doc, const LnvlSemaGradStop *st);
+bool sema_push_wide_stop_(LnvlSemaDoc *doc, const LnvlSemaWideStop *st);
 bool sema_push_track_(LnvlSemaDoc *doc, const LnvlSemaTrack *tr);
 bool sema_push_effect_(LnvlSemaDoc *doc, const LnvlSemaEffect *e);   /* false: no memory; the caller watches the limit */
 bool sema_effect_in_range_(const LnvlSemaEffect *e, uint32_t *out_key);

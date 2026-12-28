@@ -1465,6 +1465,61 @@ static void test_wrong_widgets(void)
     ws_close_(&w);
 }
 
+/* ==== Colors beyond sRGB (RFC-0055 §4.6) ==================================================== */
+
+/* textDocument/colorPresentation for the color in columns `from`..`to` of the second line, picked as r, g, b, a in 0..255. */
+static const char *ws_present_(WidgetSrv_ *w, uint32_t from, uint32_t to, const uint8_t c[4])
+{
+    char msg[400];
+    snprintf(msg, sizeof(msg), "{\"id\":6,\"method\":\"textDocument/colorPresentation\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"},"
+             "\"color\":{\"red\":%.6g,\"green\":%.6g,\"blue\":%.6g,\"alpha\":%.6g},\"range\":{\"start\":{\"line\":1,\"character\":%u},"
+             "\"end\":{\"line\":1,\"character\":%u}}}}", c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, c[3] / 255.0, (unsigned)from, (unsigned)to);
+    return ws_say_(w, msg);
+}
+
+/* The picker shows the nearest color that sRGB has. What was written stays the first choice as long as the color is not changed. */
+static void test_wide_colors(void)
+{
+    static const char k_p3[] = "color(display-p3 1 0.45 0.1)", k_lch[] = "oklch(0.72 0.3 145 / 0.5)";
+    const LnvColor8 p3 = lnv_color_fit_srgb8(lnv_color_p3(1.0f, 0.45f, 0.1f, 1.0f));
+    const uint8_t is[4] = {p3.r, p3.g, p3.b, p3.a}, red[4] = {255u, 0u, 0u, 255u}, half[4] = {255u, 0u, 0u, 128u};
+    WidgetSrv_ w;
+    char want[256], text[256];
+    const char *a, *at;
+    uint32_t col;
+    ws_open_(&w);
+    (void)ws_say_(&w, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    (void)ws_say_(&w, "{\"method\":\"initialized\",\"params\":{}}");
+    snprintf(text, sizeof(text), "--! lnvl 1\n{ Text; background = \"%s\"; foreground = \"%s\"; text = \"oklch(1 2)\"; }\n", k_p3, k_lch);
+    a = ws_text_(&w, text);
+    LNV_CHECK(strstr(a, "\"diagnostics\":[]") != NULL);
+    a = ws_say_(&w, "{\"id\":5,\"method\":\"textDocument/documentColor\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"}}}");
+    LNV_CHECK_EQ_INT(ws_count_(a, "\"color\":{"), 2);
+    snprintf(want, sizeof(want), "\"red\":%.6g,\"green\":%.6g,\"blue\":%.6g,\"alpha\":1}", is[0] / 255.0, is[1] / 255.0, is[2] / 255.0);
+    LNV_CHECK(strstr(a, want) != NULL);
+
+    col = (uint32_t)(strstr(text, k_p3) - strchr(text, '\n')) - 1u;
+    a = ws_present_(&w, col, col + (uint32_t)strlen(k_p3), is);
+    LNV_CHECK_EQ_INT(ws_count_(a, "\"label\""), 3);
+    at = strstr(a, "\"label\":\"");
+    LNV_CHECK(at != NULL && strncmp(at + 9, k_p3, strlen(k_p3)) == 0);
+    LNV_CHECK_EQ_INT(ws_count_(a, k_p3), 2);     /* the label and the text */
+    a = ws_present_(&w, col, col + (uint32_t)strlen(k_p3), red);
+    at = strstr(a, "\"label\":\"");
+    LNV_CHECK(at != NULL && strncmp(at + 9, "#FF0000\"", 8) == 0 && strstr(a, "display-p3") == NULL && strstr(a, "\"#FF0000FF\"") != NULL);
+    LNV_CHECK(strstr(a, "\"newText\":\"oklch(0.6280 0.2577 29.23)\"") != NULL);
+    a = ws_present_(&w, col, col + (uint32_t)strlen(k_p3), half);
+    at = strstr(a, "\"label\":\"");
+    LNV_CHECK(at != NULL && strncmp(at + 9, "#FF000080\"", 10) == 0 && strstr(a, " / 0.502)\"") != NULL && ws_count_(a, "\"label\"") == 2u);
+
+    /* A range that is nothing of the kind, and one past the end */
+    a = ws_present_(&w, 0u, 5u, is);
+    LNV_CHECK(strstr(a, "display-p3") == NULL && ws_count_(a, "\"label\"") == 3u);
+    a = ws_present_(&w, 5u, 9999u, is);
+    LNV_CHECK(ws_count_(a, "\"label\"") == 3u);
+    ws_close_(&w);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -1481,5 +1536,6 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.qa_semtok_utf16_linear_single_line", test_qa_semtok_utf16_linear_single_line },
     { "layout.lsp.widgets_of_the_application", test_widgets_of_the_application },
     { "layout.lsp.wrong_widgets",     test_wrong_widgets },
+    { "layout.lsp.wide_colors",       test_wide_colors },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);

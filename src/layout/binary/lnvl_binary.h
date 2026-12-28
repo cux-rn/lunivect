@@ -13,6 +13,8 @@
 LNV_EXTERN_C_BEGIN
 
 #define LNVLB_FORMAT_VERSION 1u
+#define LNVLB_FORMAT_VERSION_WIDE 2u /* a file with colors beyond sRGB (RFC-0055 §4.6), which older readers cannot read; the others
+                                      * stay in version 1 */
 #define LNVLB_LANG_MAJOR     1u
 #define LNVLB_HEADER_SIZE    64u
 #define LNVLB_SEC_ENTRY_SIZE 16u

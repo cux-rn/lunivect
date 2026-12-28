@@ -288,15 +288,107 @@ bool sema_parse_color_str_(const char *s, size_t len, uint8_t out_rgba[4])
     return false;
 }
 
-static bool sema_parse_color_val_(SemaCtx_ *S, LnvlValueView v, uint8_t out_rgba[4])
+/* A color as written: the sRGB color, or the nearest one if `wide`; `lin` is set by sema_parse_css_color_ only. */
+typedef struct SemaColor_ {
+    uint8_t rgba[4];
+    float   lin[4];     /* linear sRGB, straight alpha */
+    bool    wide;
+} SemaColor_;
+
+static bool parse_f64_slice_(const char *s, size_t len, double *out)
+{
+    double d = 0.0;
+    size_t consumed = 0u;
+    if (s == NULL || len == 0u || len >= 64u) return false;
+    if (lnv_parse_f64(s, len, &d, &consumed) != LNV_OK || consumed != len || !isfinite(d)) {
+        return false;
+    }
+    *out = d;
+    return true;
+}
+
+static bool css_space_(char c) { return c == ' ' || c == '\t'; }
+
+/* One number of a CSS color at `*pos`, after spaces; it ends at a space, '/' or ')'. */
+static bool css_number_(const char *s, size_t len, size_t *pos, float *out)
+{
+    size_t start, end;
+    double d = 0.0;
+    while (*pos < len && css_space_(s[*pos])) ++*pos;
+    start = end = *pos;
+    while (end < len && !css_space_(s[end]) && s[end] != '/' && s[end] != ')') ++end;
+    *pos = end;
+    return parse_f64_slice_(s + start, end - start, &d) && sema_f64_to_f32_(d, out);
+}
+
+/* "color(display-p3 r g b)" and "oklch(l c h)", both with " / alpha" or without: CSS Color 4 with numbers only, no percentages and
+ * no `none` (RFC-0055 §4.6). Only here, in what compiles a layout: a string that comes from a binding is "#..." (layout_vm.c), so
+ * that a program with compiled layouts does without the conversions. */
+static bool sema_parse_css_color_(const char *s, size_t len, SemaColor_ *out)
+{
+    static const char p3[] = "color(display-p3 ", lch[] = "oklch(";
+    bool is_p3 = len > sizeof(p3) - 1u && memcmp(s, p3, sizeof(p3) - 1u) == 0;
+    size_t pos = is_p3 ? sizeof(p3) - 1u : sizeof(lch) - 1u;
+    float n[3], alpha = 1.0f;
+    LnvColor c;
+    LnvColor8 near8;
+    uint32_t i;
+    if (!is_p3 && (len <= sizeof(lch) - 1u || memcmp(s, lch, sizeof(lch) - 1u) != 0)) return false;
+    for (i = 0u; i < 3u; ++i) {
+        if (!css_number_(s, len, &pos, &n[i]) || fabsf(n[i]) > 1000.0f) return false;   /* more is no color, and could overflow */
+    }
+    while (pos < len && css_space_(s[pos])) ++pos;
+    if (pos < len && s[pos] == '/') {
+        ++pos;
+        if (!css_number_(s, len, &pos, &alpha) || alpha < 0.0f || alpha > 1.0f) return false;
+        while (pos < len && css_space_(s[pos])) ++pos;
+    }
+    if (pos + 1u != len || s[pos] != ')') return false;
+    if (is_p3) {
+        c = lnv_color_p3(n[0], n[1], n[2], alpha);
+    } else {
+        LnvOklch o;
+        if (n[0] < 0.0f || n[1] < 0.0f) return false;
+        o.L = n[0];
+        o.C = n[1];
+        o.h_deg = n[2];
+        o.alpha = alpha;
+        c = lnv_oklch_to_linear(o);
+    }
+    near8 = lnv_color_fit_srgb8(c);
+    out->rgba[0] = near8.r;
+    out->rgba[1] = near8.g;
+    out->rgba[2] = near8.b;
+    out->rgba[3] = near8.a;
+    out->lin[0] = c.r;
+    out->lin[1] = c.g;
+    out->lin[2] = c.b;
+    out->lin[3] = c.a;
+    /* Up to half a step of 8 bits outside of sRGB, the nearest sRGB color is that color. */
+    out->wide = c.r < -0.00015f || c.g < -0.00015f || c.b < -0.00015f || c.r > 1.0044f || c.g > 1.0044f || c.b > 1.0044f;
+    return true;
+}
+
+bool lnvl_sema_color(const char *s, size_t len, uint8_t out_rgba[4])
+{
+    SemaColor_ c;
+    if (sema_parse_color_str_(s, len, out_rgba)) return true;
+    if (s == NULL || !sema_parse_css_color_(s, len, &c)) return false;
+    memcpy(out_rgba, c.rgba, sizeof(c.rgba));
+    return true;
+}
+
+static bool sema_parse_color_val_(SemaCtx_ *S, LnvlValueView v, SemaColor_ *out)
 {
     LnvlValueKind k = lnvl_value_kind(v);
+    uint8_t *out_rgba = out->rgba;
+    out->wide = false;
     if (k == LNVL_VAL_STRING) {
         char *s = NULL;
         size_t slen = 0u;
         bool ok;
         if (!sema_decode_str_view_(S, v, &s, &slen)) return false;
-        ok = sema_parse_color_str_(s, slen, out_rgba);
+        ok = sema_parse_color_str_(s, slen, out_rgba) || sema_parse_css_color_(s, slen, out);
         lnv_free(S->alloc, s, slen + 1u, 1u);
         return ok;
     }
@@ -315,18 +407,6 @@ static bool sema_parse_color_val_(SemaCtx_ *S, LnvlValueView v, uint8_t out_rgba
         return true;
     }
     return false;
-}
-
-static bool parse_f64_slice_(const char *s, size_t len, double *out)
-{
-    double d = 0.0;
-    size_t consumed = 0u;
-    if (s == NULL || len == 0u || len >= 64u) return false;
-    if (lnv_parse_f64(s, len, &d, &consumed) != LNV_OK || consumed != len || !isfinite(d)) {
-        return false;
-    }
-    *out = d;
-    return true;
 }
 
 static bool parse_f32_slice_(const char *s, size_t len, float *out)
@@ -667,13 +747,18 @@ static bool sema_parse_transform_(LnvlValueView v, float out_m[6])
 
 static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val, bool *out_diagnosed)
 {
-    uint8_t rgba[4];
+    SemaColor_ color;
     *out_diagnosed = false;
     memset(out_val, 0, sizeof(*out_val));
     out_val->kind = LNVL_VALP_BRUSH;
-    if (sema_parse_color_val_(S, v, rgba)) {
+    if (sema_parse_color_val_(S, v, &color)) {
         out_val->u.brush.brush_type = 0u; /* solid */
-        memcpy(out_val->u.brush.rgba, rgba, 4u);
+        memcpy(out_val->u.brush.rgba, color.rgba, 4u);
+        if (color.wide) {
+            out_val->u.brush.wide = true;
+            memcpy(out_val->u.brush.p0, color.lin, sizeof(out_val->u.brush.p0));
+            memcpy(out_val->u.brush.p1, color.lin + 2, sizeof(out_val->u.brush.p1));
+        }
         return true;
     }
     if (lnvl_value_kind(v) == LNVL_VAL_TABLE) {
@@ -681,8 +766,9 @@ static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val
         uint32_t cnt = lnvl_table_item_count(tb);
         uint32_t i;
         bool has_type = false, has_stops = false;
-        LnvlSemaGradStop tmp_stops[LNVL_SEMA_MAX_GRAD_STOPS];
+        LnvlSemaWideStop tmp_stops[LNVL_SEMA_MAX_GRAD_STOPS];
         uint32_t stop_n = 0u;
+        bool wide = false;
 
         out_val->u.brush.p1[0] = 1.0f;
         out_val->u.brush.p1[1] = 0.0f;
@@ -746,15 +832,26 @@ static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val
                     if (lnvl_table_item_count(ptb) != 2u
                         || lnvl_table_item_is_field(ptb, 0u) || lnvl_table_item_is_field(ptb, 1u)) return false;
                     if (!sema_read_number_f32_(lnvl_table_item_as_value(ptb, 0u), &off) || off < 0.0f || off > 1.0f) return false;
-                    if (stop_n > 0u && off < tmp_stops[stop_n - 1u].offset) {
+                    if (stop_n > 0u && off < tmp_stops[stop_n - 1u].stop.offset) {
                         sema_diag_(S, "LNVL3004", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(item),
                                    "gradient stop offsets must be in ascending order (0.0 to 1.0)",
                                    "order stops from smallest offset to largest, e.g. { { 0, \"#000\" }, { 1, \"#fff\" } }");
                         *out_diagnosed = true;
                         return false;
                     }
-                    if (!sema_parse_color_val_(S, lnvl_table_item_as_value(ptb, 1u), tmp_stops[stop_n].rgba)) return false;
-                    tmp_stops[stop_n].offset = off;
+                    if (!sema_parse_color_val_(S, lnvl_table_item_as_value(ptb, 1u), &color)) return false;
+                    if (color.wide) {
+                        wide = true;
+                    } else {
+                        LnvColor lin = lnv_color8_to_linear(lnv_color8(color.rgba[0], color.rgba[1], color.rgba[2], color.rgba[3]));
+                        color.lin[0] = lin.r;
+                        color.lin[1] = lin.g;
+                        color.lin[2] = lin.b;
+                        color.lin[3] = lin.a;
+                    }
+                    memcpy(tmp_stops[stop_n].stop.rgba, color.rgba, sizeof(color.rgba));
+                    memcpy(tmp_stops[stop_n].lin, color.lin, sizeof(color.lin));
+                    tmp_stops[stop_n].stop.offset = off;
                     stop_n++;
                 }
                 has_stops = true;
@@ -763,10 +860,14 @@ static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val
             }
         }
         if (!has_type || !has_stops) return false;
-        out_val->u.brush.stop_start = S->doc->grad_stop_count;
+        out_val->u.brush.wide = wide;
+        out_val->u.brush.stop_start = wide ? S->doc->wide_stop_count : S->doc->grad_stop_count;
         out_val->u.brush.stop_count = stop_n;
         for (i = 0u; i < stop_n; i++) {
-            if (!sema_push_grad_stop_(S->doc, &tmp_stops[i])) { S->oom = true; return false; }
+            if (!(wide ? sema_push_wide_stop_(S->doc, &tmp_stops[i]) : sema_push_grad_stop_(S->doc, &tmp_stops[i].stop))) {
+                S->oom = true;
+                return false;
+            }
         }
         return true;
     }
@@ -1010,7 +1111,12 @@ static bool sema_parse_effect_value_(SemaCtx_ *S, LnvlValueView v, const LnvlEff
     int64_t n = 0;
     *out_range = false;
     switch (key->kind) {
-    case LNVL_EKEY_COLOR: return sema_parse_color_val_(S, v, e->rgba);
+    case LNVL_EKEY_COLOR: {
+        SemaColor_ color;   /* shadows and filters are in sRGB colors (LnvColor8 in ui.h): the nearest one of a wide color */
+        if (!sema_parse_color_val_(S, v, &color)) return false;
+        memcpy(e->rgba, color.rgba, sizeof(e->rgba));
+        return true;
+    }
     case LNVL_EKEY_BOOL:
         if (lnvl_value_kind(v) != LNVL_VAL_BOOL) return false;
         e->on = lnvl_value_bool(v) ? 1u : 0u;
@@ -1816,14 +1922,24 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         sv.kind = LNVL_VALP_LENGTH;
         return sema_ctx_push_val_(S, &sv, out_idx);
 
-    case LNVL_VTYPE_COLOR:
-        if (!sema_parse_color_val_(S, v, sv.u.rgba)) {
+    case LNVL_VTYPE_COLOR: {
+        SemaColor_ color;
+        if (!sema_parse_color_val_(S, v, &color)) {
             sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
-                       "invalid Color literal (expected \"#RRGGBB[AA]\", \"#RGB[A]\", or { r, g, b [, a] })", NULL);
+                       "invalid Color literal (expected \"#RRGGBB[AA]\", \"#RGB[A]\", { r, g, b [, a] }, "
+                       "\"color(display-p3 r g b)\" or \"oklch(l c h)\", the last two with \" / alpha\" or without)", NULL);
             return false;
         }
-        sv.kind = LNVL_VALP_COLOR;
+        if (color.wide) {
+            sv.kind = LNVL_VALP_COLOR_WIDE;
+            memcpy(sv.u.wide.rgba, color.rgba, sizeof(sv.u.wide.rgba));
+            memcpy(sv.u.wide.lin, color.lin, sizeof(sv.u.wide.lin));
+        } else {
+            sv.kind = LNVL_VALP_COLOR;
+            memcpy(sv.u.rgba, color.rgba, sizeof(sv.u.rgba));
+        }
         return sema_ctx_push_val_(S, &sv, out_idx);
+    }
 
     case LNVL_VTYPE_STRING: {
         const char *s = NULL;
@@ -2582,7 +2698,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                 }
                 if (sema_find_token_(S, tptr, tlen, &tvt) < 0) {
                     /* New custom token: infer type from literal or from a referenced earlier/base token. */
-                    uint8_t dummy_rgba[4];
+                    SemaColor_ dummy_color;
                     float dummy_f = 0.0f; uint8_t dummy_u = 0u;
                     if (lnvl_value_kind(val_v) == LNVL_VAL_INTRINSIC) {
                         LnvlIntrinsicView iv = lnvl_value_as_intrinsic(val_v);
@@ -2593,7 +2709,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                                 lnv_free(S->alloc, ref, rlen + 1u, 1u);
                             }
                         }
-                    } else if (sema_parse_color_val_(S, val_v, dummy_rgba)) tvt = LNVL_VTYPE_COLOR;
+                    } else if (sema_parse_color_val_(S, val_v, &dummy_color)) tvt = LNVL_VTYPE_COLOR;
                     else if (lnvl_value_kind(val_v) == LNVL_VAL_BOOL) tvt = LNVL_VTYPE_BOOL;
                     else if (sema_parse_length_val_(S, val_v, &dummy_f, &dummy_u)) tvt = LNVL_VTYPE_LENGTH;
                     else if (lnvl_value_kind(val_v) == LNVL_VAL_STRING) tvt = LNVL_VTYPE_STRING;

@@ -175,7 +175,7 @@ struct LnvLayoutInstance {
     LnvStrBuf             tr_scratch;
     LnvStrBuf             tr_args_scratch;  /* preserves STRING tr() bind args across vm.out_str reallocs */
     LnvStrBuf             proxy_ret_buf;    /* preserves proxy_model_get_ string across deferred drain (44-B) */
-    LnvGradientStop       proxy_ret_stops[LNVL_SEMA_MAX_GRAD_STOPS];
+    LnvWideStop           proxy_ret_stops[LNVL_SEMA_MAX_GRAD_STOPS];   /* LnvGradientStop if the paint is not LNV_PAINT_WIDE */
     LnvGridTrack          proxy_ret_tracks[LNVL_SEMA_MAX_TRACKS];
 
     LnvLayoutInstNode_   *root;
@@ -581,6 +581,13 @@ static LnvLayoutParamFrame_ *frame_alloc_(const LnvAllocator *alloc, uint32_t co
     return pf;
 }
 
+/* The stops of a gradient: LnvWideStop if it has colors beyond sRGB. */
+static size_t stops_bytes_(const LnvPaint *p)
+{
+    LNV_STATIC_ASSERT(LNV_ALIGNOF(LnvWideStop) == LNV_ALIGNOF(LnvGradientStop), "both are allocated alike");
+    return (size_t)p->stop_count * ((p->kind & LNV_PAINT_WIDE) != 0 ? sizeof(LnvWideStop) : sizeof(LnvGradientStop));
+}
+
 static void frame_free_(const LnvAllocator *alloc, LnvLayoutParamFrame_ *pf)
 {
     uint32_t i;
@@ -588,8 +595,7 @@ static void frame_free_(const LnvAllocator *alloc, LnvLayoutParamFrame_ *pf)
     for (i = 0u; i < pf->count; ++i) {
         if (pf->stops != NULL && pf->stops[i] != NULL && pf->vals[i].type == LNV_VALUE_BRUSH &&
             pf->vals[i].u.brush.stop_count > 0u) {
-            lnv_free(alloc, pf->stops[i], (size_t)pf->vals[i].u.brush.stop_count * sizeof(LnvGradientStop),
-                     LNV_ALIGNOF(LnvGradientStop));
+            lnv_free(alloc, pf->stops[i], stops_bytes_(&pf->vals[i].u.brush), LNV_ALIGNOF(LnvGradientStop));
         }
         if (pf->tracks != NULL && pf->tracks[i] != NULL && pf->vals[i].type == LNV_VALUE_TRACKS &&
             pf->vals[i].u.tracks.count > 0u) {
@@ -831,7 +837,7 @@ static LnvResult frame_commit_val_(const LnvAllocator *alloc, LnvLayoutParamFram
         if (old != NULL) lnv_free(alloc, old, (size_t)old_cap, 1u);
         v.u.str.ptr = dst;
     } else if (v.type == LNV_VALUE_BRUSH && v.u.brush.stop_count > 0u && v.u.brush.stops != NULL) {
-        size_t sb = (size_t)v.u.brush.stop_count * sizeof(LnvGradientStop);
+        size_t sb = stops_bytes_(&v.u.brush);
         nstop = (LnvGradientStop *)lnv_alloc(alloc, sb, LNV_ALIGNOF(LnvGradientStop));
         if (nstop == NULL) return LNV_ERR_OUT_OF_MEMORY;
         memcpy(nstop, v.u.brush.stops, sb);
@@ -845,8 +851,7 @@ static LnvResult frame_commit_val_(const LnvAllocator *alloc, LnvLayoutParamFram
     }
 
     if (pf->stops[slot] != NULL && pf->vals[slot].type == LNV_VALUE_BRUSH && pf->vals[slot].u.brush.stop_count > 0u) {
-        lnv_free(alloc, pf->stops[slot], (size_t)pf->vals[slot].u.brush.stop_count * sizeof(LnvGradientStop),
-                 LNV_ALIGNOF(LnvGradientStop));
+        lnv_free(alloc, pf->stops[slot], stops_bytes_(&pf->vals[slot].u.brush), LNV_ALIGNOF(LnvGradientStop));
     }
     if (pf->tracks[slot] != NULL && pf->vals[slot].type == LNV_VALUE_TRACKS && pf->vals[slot].u.tracks.count > 0u) {
         lnv_free(alloc, pf->tracks[slot], (size_t)pf->vals[slot].u.tracks.count * sizeof(LnvGridTrack),
@@ -1422,9 +1427,9 @@ static LnvResult proxy_model_get_(LnvModel *model, const char *path, LnvValue *o
                        out_value->u.brush.stops != NULL && out_value->u.brush.stop_count > 0u) {
                 uint32_t sc = out_value->u.brush.stop_count;
                 if (sc > LNVL_SEMA_MAX_GRAD_STOPS) sc = LNVL_SEMA_MAX_GRAD_STOPS;
-                memcpy(inst->proxy_ret_stops, out_value->u.brush.stops, (size_t)sc * sizeof(LnvGradientStop));
-                out_value->u.brush.stops = inst->proxy_ret_stops;
                 out_value->u.brush.stop_count = sc;
+                memcpy(inst->proxy_ret_stops, out_value->u.brush.stops, stops_bytes_(&out_value->u.brush));
+                out_value->u.brush.stops = &inst->proxy_ret_stops[0].stop;
             } else if (r == LNV_OK && out_value != NULL && out_value->type == LNV_VALUE_TRACKS &&
                        out_value->u.tracks.items != NULL && out_value->u.tracks.count > 0u) {
                 uint32_t tc = out_value->u.tracks.count;
@@ -2175,6 +2180,7 @@ static bool sema_val_eq_(const LnvlSemaDoc *da, const LnvlSemaVal *a, const Lnvl
         return a->u.length.unit == b->u.length.unit &&
                memcmp(&a->u.length.value, &b->u.length.value, sizeof(float)) == 0;
     case LNVL_VALP_COLOR: return memcmp(a->u.rgba, b->u.rgba, 4u) == 0;
+    case LNVL_VALP_COLOR_WIDE: return memcmp(a->u.wide.lin, b->u.wide.lin, sizeof(a->u.wide.lin)) == 0;
     case LNVL_VALP_STRING:
     case LNVL_VALP_ENUM:
     case LNVL_VALP_IMAGE:
@@ -2250,7 +2256,7 @@ typedef struct LnvLayoutPrepProp_ {
     char               *tr_owned;
     size_t              tr_owned_cap;
     LnvGradientStop    *stops_owned;
-    uint32_t            stops_owned_count;
+    size_t              stops_owned_bytes;
     LnvGridTrack       *tracks_owned;
     uint32_t            tracks_owned_count;
     LnvLayoutBindSlot_ *slot;
@@ -2606,7 +2612,9 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                         continue;
                     }
                     if (r != LNV_OK) goto prep_fail;
-                    if (val.type != LNV_VALUE_NONE && val.type != prep[i].pinfo.type) {
+                    if (val.type != LNV_VALUE_NONE && val.type != prep[i].pinfo.type &&
+                        !(val.type == LNV_VALUE_COLOR_WIDE &&
+                          (prep[i].pinfo.type == LNV_VALUE_COLOR || prep[i].pinfo.type == LNV_VALUE_BRUSH))) {
                         snprintf(dmsg, sizeof(dmsg),
                                  "type mismatch for property '%s'; skipped (RFC-0015 §4.3)", pname);
                         layout_emit_prop_diag_(inst, in->ui_node, pid, LNV_ERR_INVALID_ARGUMENT, dmsg);
@@ -2628,13 +2636,12 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                     } else if (sv->kind == LNVL_VALP_BRUSH && val.type == LNV_VALUE_BRUSH &&
                                val.u.brush.kind != LNV_PAINT_SOLID && val.u.brush.stop_count > 0u &&
                                val.u.brush.stops != NULL) {
-                        uint32_t sc = val.u.brush.stop_count;
-                        LnvGradientStop *copy = (LnvGradientStop *)lnv_alloc_array(
-                            inst->alloc, sc, sizeof(LnvGradientStop), LNV_ALIGNOF(LnvGradientStop));
+                        const size_t sb = stops_bytes_(&val.u.brush);
+                        LnvGradientStop *copy = (LnvGradientStop *)lnv_alloc(inst->alloc, sb, LNV_ALIGNOF(LnvGradientStop));
                         if (copy == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
-                        memcpy(copy, val.u.brush.stops, (size_t)sc * sizeof(LnvGradientStop));
+                        memcpy(copy, val.u.brush.stops, sb);
                         prep[i].stops_owned = copy;
-                        prep[i].stops_owned_count = sc;
+                        prep[i].stops_owned_bytes = sb;
                         val.u.brush.stops = copy;
                         prep[i].val = val;
                     } else if (sv->kind == LNVL_VALP_TRACKS && val.type == LNV_VALUE_TRACKS &&
@@ -3084,7 +3091,7 @@ cleanup:
             }
             if (prep[i].stops_owned != NULL) {
                 lnv_free(inst->alloc, prep[i].stops_owned,
-                         (size_t)prep[i].stops_owned_count * sizeof(LnvGradientStop),
+                         prep[i].stops_owned_bytes,
                          LNV_ALIGNOF(LnvGradientStop));
             }
             if (prep[i].tracks_owned != NULL) {

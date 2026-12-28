@@ -341,6 +341,21 @@ bool sema_push_grad_stop_(LnvlSemaDoc *doc, const LnvlSemaGradStop *st)
     return true;
 }
 
+bool sema_push_wide_stop_(LnvlSemaDoc *doc, const LnvlSemaWideStop *st)
+{
+    if (doc->wide_stop_count == doc->wide_stop_cap) {
+        uint32_t nc = doc->wide_stop_cap == 0u ? 16u : doc->wide_stop_cap * 2u;
+        LnvlSemaWideStop *nb = (LnvlSemaWideStop *)lnv_realloc(
+            doc->alloc, doc->wide_stops, (size_t)doc->wide_stop_cap * sizeof(LnvlSemaWideStop),
+            (size_t)nc * sizeof(LnvlSemaWideStop), LNV_ALIGNOF(LnvlSemaWideStop));
+        if (nb == NULL) return false;
+        doc->wide_stops = nb;
+        doc->wide_stop_cap = nc;
+    }
+    doc->wide_stops[doc->wide_stop_count++] = *st;
+    return true;
+}
+
 bool sema_push_track_(LnvlSemaDoc *doc, const LnvlSemaTrack *tr)
 {
     if (doc->track_count == doc->track_cap) {
@@ -503,6 +518,7 @@ void lnvl_sema_doc_destroy(LnvlSemaDoc *doc)
     if (doc->syms != NULL) lnv_free(al, doc->syms, (size_t)doc->sym_cap * sizeof(LnvlSemaSym), LNV_ALIGNOF(LnvlSemaSym));
     if (doc->vals != NULL) lnv_free(al, doc->vals, (size_t)doc->val_cap * sizeof(LnvlSemaVal), LNV_ALIGNOF(LnvlSemaVal));
     if (doc->grad_stops != NULL) lnv_free(al, doc->grad_stops, (size_t)doc->grad_stop_cap * sizeof(LnvlSemaGradStop), LNV_ALIGNOF(LnvlSemaGradStop));
+    if (doc->wide_stops != NULL) lnv_free(al, doc->wide_stops, (size_t)doc->wide_stop_cap * sizeof(LnvlSemaWideStop), LNV_ALIGNOF(LnvlSemaWideStop));
     if (doc->tracks != NULL) lnv_free(al, doc->tracks, (size_t)doc->track_cap * sizeof(LnvlSemaTrack), LNV_ALIGNOF(LnvlSemaTrack));
     if (doc->effects != NULL) lnv_free(al, doc->effects, (size_t)doc->effect_cap * sizeof(LnvlSemaEffect), LNV_ALIGNOF(LnvlSemaEffect));
     if (doc->ui_effects != NULL) lnv_free(al, doc->ui_effects, doc->ui_effects_bytes, 16u);

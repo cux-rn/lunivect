@@ -112,11 +112,19 @@ typedef uint8_t LnvlValpKind;
 #define LNVL_VALP_PARAM        23u /* component param slot index */
 #define LNVL_VALP_SHADOWS      24u /* effects[start..start+count), all LNVL_EFFECT_SHADOW */
 #define LNVL_VALP_FILTERS      25u /* effects[start..start+count), none of them */
+#define LNVL_VALP_COLOR_WIDE   26u /* a Color that sRGB does not have (RFC-0055 §4.6) */
 
 typedef struct LnvlSemaGradStop {
     float   offset;
     uint8_t rgba[4];
 } LnvlSemaGradStop;
+
+/* A stop of a gradient in which some color is not in sRGB. The same members in the same order as LnvWideStop of render2d.h, which
+ * the runtime reads them as. */
+typedef struct LnvlSemaWideStop {
+    LnvlSemaGradStop stop;   /* with the nearest sRGB color */
+    float            lin[4]; /* linear sRGB, straight alpha */
+} LnvlSemaWideStop;
 
 typedef struct LnvlSemaTrack {
     float    size_val;
@@ -184,6 +192,7 @@ typedef struct LnvlSemaVal {
         float    f32;
         struct { float value; uint8_t unit; } length;
         uint8_t  rgba[4];
+        struct { uint8_t rgba[4]; float lin[4]; } wide; /* COLOR_WIDE: the nearest sRGB color; linear sRGB, straight alpha */
         uint32_t str_idx;       /* STRING / ENUM (value name!) / IMAGE (res://) / COMMAND / THEME_TOKEN */
         struct { uint32_t start; uint32_t count; } list; /* FLAGS (u32_pool str_idx), TRACKS (tracks), SHADOWS and FILTERS (effects) */
         struct { uint32_t key_str; uint32_t arg_start; uint32_t arg_count; } tr;
@@ -194,9 +203,10 @@ typedef struct LnvlSemaVal {
             uint8_t  brush_type; /* 0=solid, 1=linear, 2=radial */
             uint8_t  spread;     /* 0=pad, 1=repeat, 2=reflect */
             uint8_t  rgba[4];
+            bool     wide;       /* solid: p0 = r, g and p1 = b, a, linear; a gradient: stop_start is in wide_stops */
             float    p0[2];      /* from / center */
             float    p1[2];      /* to / (radius, 0) */
-            uint32_t stop_start;
+            uint32_t stop_start; /* in grad_stops */
             uint32_t stop_count;
         } brush;
         int64_t  duration_ns;
@@ -369,6 +379,10 @@ typedef struct LnvlSemaDoc {
     uint32_t              grad_stop_count;
     uint32_t              grad_stop_cap;
 
+    LnvlSemaWideStop     *wide_stops;
+    uint32_t              wide_stop_count;
+    uint32_t              wide_stop_cap;
+
     LnvlSemaTrack        *tracks;
     uint32_t              track_count;
     uint32_t              track_cap;
@@ -468,6 +482,10 @@ typedef struct LnvlSemaOptions {
     uint32_t                    model_schema_count;
     bool                        disable_lint;  /* --no-lint */
 } LnvlSemaOptions;
+
+/* What a string says as a Color: "#RGB[A]", "#RRGGBB[AA]", "color(display-p3 r g b[ / a])" or "oklch(l c h[ / a])"; the last two give
+ * the nearest color that sRGB has. */
+bool lnvl_sema_color(const char *s, size_t len, uint8_t out_rgba[4]);
 
 /* Validate a `res://` URI using core `lnv_res_uri_to_path` (RFC-0015 §2.3, LNVL5001). */
 bool lnvl_sema_validate_res_uri(const char *uri, size_t uri_len, char *out_rel_path, size_t rel_cap);

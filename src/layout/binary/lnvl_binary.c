@@ -298,6 +298,29 @@ static bool dec_effect_(BinRd_ *R, bool is_filter, LnvlSemaEffect *e)
     return sema_effect_in_range_(e, &k);
 }
 
+/* The bit of brush_type for a brush with a color beyond sRGB. */
+#define BRUSH_WIDE_ 0x80u
+
+static bool uses_wide_colors_(const LnvlSemaDoc *doc)
+{
+    uint32_t i;
+    for (i = 0u; i < doc->val_count; i++) {
+        const LnvlSemaVal *v = &doc->vals[i];
+        if (v->kind == LNVL_VALP_COLOR_WIDE || (v->kind == LNVL_VALP_BRUSH && v->u.brush.wide)) return true;
+    }
+    return false;
+}
+
+/* Linear sRGB with straight alpha. */
+static bool dec_linear_(BinRd_ *R, float lin[4])
+{
+    uint32_t i;
+    for (i = 0u; i < 4u; i++) {
+        if (!br_f32_(R, &lin[i]) || !isfinite(lin[i])) return false;
+    }
+    return lin[3] >= 0.0f && lin[3] <= 1.0f;
+}
+
 static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
 {
     uint32_t i, j;
@@ -316,6 +339,10 @@ static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
             break;
         case LNVL_VALP_COLOR:
             bb_bytes_(B, v->u.rgba, 4u);
+            break;
+        case LNVL_VALP_COLOR_WIDE:
+            bb_bytes_(B, v->u.wide.rgba, 4u);
+            for (j = 0u; j < 4u; j++) bb_f32_(B, v->u.wide.lin[j]);
             break;
         case LNVL_VALP_STRING:
         case LNVL_VALP_ENUM:
@@ -343,16 +370,21 @@ static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
             for (j = 0u; j < 6u; j++) bb_f32_(B, v->u.mat6[j]);
             break;
         case LNVL_VALP_BRUSH:
-            bb_u8_(B, v->u.brush.brush_type);
+            bb_u8_(B, (uint8_t)(v->u.brush.brush_type | (v->u.brush.wide ? BRUSH_WIDE_ : 0u)));
             bb_u8_(B, v->u.brush.spread);
             bb_bytes_(B, v->u.brush.rgba, 4u);
             bb_f32_(B, v->u.brush.p0[0]); bb_f32_(B, v->u.brush.p0[1]);
             bb_f32_(B, v->u.brush.p1[0]); bb_f32_(B, v->u.brush.p1[1]);
             bb_u32_(B, v->u.brush.stop_count);
             for (j = 0u; j < v->u.brush.stop_count; j++) {
-                const LnvlSemaGradStop *st = &doc->grad_stops[v->u.brush.stop_start + j];
+                const LnvlSemaWideStop *ws = v->u.brush.wide ? &doc->wide_stops[v->u.brush.stop_start + j] : NULL;
+                const LnvlSemaGradStop *st = ws != NULL ? &ws->stop : &doc->grad_stops[v->u.brush.stop_start + j];
                 bb_f32_(B, st->offset);
                 bb_bytes_(B, st->rgba, 4u);
+                if (ws != NULL) {
+                    uint32_t k;
+                    for (k = 0u; k < 4u; k++) bb_f32_(B, ws->lin[k]);
+                }
             }
             break;
         case LNVL_VALP_DURATION:
@@ -625,7 +657,7 @@ LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
 
     /* Emit 64-byte header (bytes [24..28) zeroed until CRC32C patch) */
     bb_bytes_(&file, "LNVL", 4u);
-    bb_u16_(&file, LNVLB_FORMAT_VERSION);
+    bb_u16_(&file, uses_wide_colors_(doc) ? LNVLB_FORMAT_VERSION_WIDE : LNVLB_FORMAT_VERSION);
     bb_u16_(&file, LNVLB_LANG_MAJOR);
     bb_u32_(&file, (emit_debug ? LNVLB_FLAG_HAS_DEBUG : 0u) | (has_theme ? LNVLB_FLAG_HAS_THEME : 0u));
     bb_u32_(&file, cur_off);
@@ -941,7 +973,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
         || !br_u16_(&R, &doc_kind) || !br_u16_(&R, &sec_cnt)) {
         return LNV_ERR_INVALID_DATA;
     }
-    if (fmt_ver != LNVLB_FORMAT_VERSION || lang_maj != LNVLB_LANG_MAJOR) {
+    if ((fmt_ver != LNVLB_FORMAT_VERSION && fmt_ver != LNVLB_FORMAT_VERSION_WIDE) || lang_maj != LNVLB_LANG_MAJOR) {
         set_err_(out_err_buf, err_cap, "lnvlb: unsupported format_version or lang_major");
         return LNV_ERR_UNSUPPORTED;
     }
@@ -1092,7 +1124,8 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             LnvlSemaVal v;
             uint32_t vidx = 0u;
             memset(&v, 0, sizeof(v));
-            if (!br_u8_(&vr, &v.kind) || v.kind > LNVL_VALP_FILTERS) goto fail;
+            if (!br_u8_(&vr, &v.kind) || v.kind > LNVL_VALP_COLOR_WIDE) goto fail;
+            if (v.kind == LNVL_VALP_COLOR_WIDE && fmt_ver < LNVLB_FORMAT_VERSION_WIDE) goto fail;
             switch (v.kind) {
             case LNVL_VALP_NONE: break;
             case LNVL_VALP_BOOL: {
@@ -1114,6 +1147,11 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             case LNVL_VALP_COLOR:
                 if (vr.pos + 4u > vr.len) goto fail;
                 memcpy(v.u.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
+                break;
+            case LNVL_VALP_COLOR_WIDE:
+                if (vr.pos + 4u > vr.len) goto fail;
+                memcpy(v.u.wide.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
+                if (!dec_linear_(&vr, v.u.wide.lin)) goto fail;
                 break;
             case LNVL_VALP_STRING:
             case LNVL_VALP_ENUM:
@@ -1162,8 +1200,12 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             case LNVL_VALP_BRUSH: {
                 uint32_t sc = 0u;
                 float prev_off = -1.0f;
-                if (!br_u8_(&vr, &v.u.brush.brush_type) || !br_u8_(&vr, &v.u.brush.spread)
-                    || v.u.brush.brush_type > 2u || v.u.brush.spread > 2u) goto fail;
+                if (!br_u8_(&vr, &v.u.brush.brush_type) || !br_u8_(&vr, &v.u.brush.spread)) goto fail;
+                if (fmt_ver >= LNVLB_FORMAT_VERSION_WIDE && (v.u.brush.brush_type & BRUSH_WIDE_) != 0u) {
+                    v.u.brush.wide = true;
+                    v.u.brush.brush_type = (uint8_t)(v.u.brush.brush_type & ~BRUSH_WIDE_);
+                }
+                if (v.u.brush.brush_type > 2u || v.u.brush.spread > 2u) goto fail;
                 if (vr.pos + 4u > vr.len) goto fail;
                 memcpy(v.u.brush.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
                 if (!br_f32_(&vr, &v.u.brush.p0[0]) || !br_f32_(&vr, &v.u.brush.p0[1])
@@ -1172,17 +1214,24 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 if (!isfinite(v.u.brush.p0[0]) || !isfinite(v.u.brush.p0[1])
                     || !isfinite(v.u.brush.p1[0]) || !isfinite(v.u.brush.p1[1])) goto fail;
                 if (v.u.brush.brush_type == 0u && sc != 0u) goto fail;
+                if (v.u.brush.brush_type == 0u && v.u.brush.wide
+                    && (v.u.brush.p1[1] < 0.0f || v.u.brush.p1[1] > 1.0f)) goto fail;   /* the alpha */
                 if (v.u.brush.brush_type != 0u && (sc < 2u || sc > LNVL_SEMA_MAX_GRAD_STOPS)) goto fail;
-                v.u.brush.stop_start = doc->grad_stop_count;
+                v.u.brush.stop_start = v.u.brush.wide ? doc->wide_stop_count : doc->grad_stop_count;
                 v.u.brush.stop_count = sc;
                 for (j = 0u; j < sc; j++) {
-                    LnvlSemaGradStop st;
-                    if (!br_f32_(&vr, &st.offset) || !isfinite(st.offset) || st.offset < 0.0f || st.offset > 1.0f) goto fail;
-                    if (j > 0u && st.offset < prev_off) goto fail;
-                    prev_off = st.offset;
+                    LnvlSemaWideStop ws;
+                    LnvlSemaGradStop *st = &ws.stop;
+                    if (!br_f32_(&vr, &st->offset) || !isfinite(st->offset) || st->offset < 0.0f || st->offset > 1.0f) goto fail;
+                    if (j > 0u && st->offset < prev_off) goto fail;
+                    prev_off = st->offset;
                     if (vr.pos + 4u > vr.len) goto fail;
-                    memcpy(st.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
-                    if (!sema_push_grad_stop_(doc, &st)) { res = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+                    memcpy(st->rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
+                    if (v.u.brush.wide && !dec_linear_(&vr, ws.lin)) goto fail;
+                    if (!(v.u.brush.wide ? sema_push_wide_stop_(doc, &ws) : sema_push_grad_stop_(doc, st))) {
+                        res = LNV_ERR_OUT_OF_MEMORY;
+                        goto fail;
+                    }
                 }
                 break;
             }

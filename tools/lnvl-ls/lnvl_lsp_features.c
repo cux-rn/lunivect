@@ -556,38 +556,6 @@ static int hex_val_(char c)
     return -1;
 }
 
-static bool parse_color_literal_(const char *s, uint32_t len, double rgba[4])
-{
-    if (len >= 4u && s[0] == '#') {
-        if (len == 4u || len == 5u) {
-            int r = hex_val_(s[1]), g = hex_val_(s[2]), b = hex_val_(s[3]);
-            int a = (len == 5u) ? hex_val_(s[4]) : 15;
-            if (r < 0 || g < 0 || b < 0 || a < 0) return false;
-            rgba[0] = (double)(r * 17) / 255.0;
-            rgba[1] = (double)(g * 17) / 255.0;
-            rgba[2] = (double)(b * 17) / 255.0;
-            rgba[3] = (double)(a * 17) / 255.0;
-            return true;
-        }
-        if (len == 7u || len == 9u) {
-            int r1 = hex_val_(s[1]), r2 = hex_val_(s[2]);
-            int g1 = hex_val_(s[3]), g2 = hex_val_(s[4]);
-            int b1 = hex_val_(s[5]), b2 = hex_val_(s[6]);
-            int a1 = (len == 9u) ? hex_val_(s[7]) : 15;
-            int a2 = (len == 9u) ? hex_val_(s[8]) : 15;
-            if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0 || a1 < 0 || a2 < 0) {
-                return false;
-            }
-            rgba[0] = (double)((r1 << 4) | r2) / 255.0;
-            rgba[1] = (double)((g1 << 4) | g2) / 255.0;
-            rgba[2] = (double)((b1 << 4) | b2) / 255.0;
-            rgba[3] = (double)((a1 << 4) | a2) / 255.0;
-            return true;
-        }
-    }
-    return false;
-}
-
 typedef struct ColorWalkCtx_ {
     const LnvlLspServer *srv;
     const LnvlLspDoc_   *doc;
@@ -605,9 +573,9 @@ static void color_walk_(ColorWalkCtx_ *ctx, const LnvlGreenNode *g, uint32_t off
     if (g->kind == LNVL_CST_TOKEN && g->token_kind == LNVL_TOK_STRING && g->token_text != NULL) {
         const char *in = NULL;
         uint32_t ilen = 0u, ioff = 0u;
-        double rgba[4];
+        uint8_t rgba[4];
         LnvlStr raw = { g->token_text, g->text_len };
-        if (strip_simple_quotes_(raw, off, &in, &ilen, &ioff) && parse_color_literal_(in, ilen, rgba)) {
+        if (strip_simple_quotes_(raw, off, &in, &ilen, &ioff) && lnvl_sema_color(in, ilen, rgba)) {
             LnvlLspPos sp = lnvl_line_index_offset_to_pos(&ctx->doc->line_index, ctx->doc->text,
                                                           ctx->doc->text_len, ctx->srv->pos_encoding, ioff);
             LnvlLspPos ep = lnvl_line_index_offset_to_pos(&ctx->doc->line_index, ctx->doc->text,
@@ -618,7 +586,7 @@ static void color_walk_(ColorWalkCtx_ *ctx, const LnvlGreenNode *g, uint32_t off
             if (ctx->err == LNV_OK) {
                 ctx->err = lnv_strbuf_appendf(ctx->buf,
                     ",\"color\":{\"red\":%.6g,\"green\":%.6g,\"blue\":%.6g,\"alpha\":%.6g}}",
-                    rgba[0], rgba[1], rgba[2], rgba[3]);
+                    (double)rgba[0] / 255.0, (double)rgba[1] / 255.0, (double)rgba[2] / 255.0, (double)rgba[3] / 255.0);
             }
             ctx->emitted++;
         }
@@ -675,6 +643,34 @@ static unsigned clamp_u8_(double x)
     return (unsigned)v;
 }
 
+/* One entry of the answer to textDocument/colorPresentation. The text needs no escapes. */
+static LnvResult append_color_text_(LnvStrBuf *b, bool first, const char *text, uint32_t len, const LnvlLspRange *rng)
+{
+    LnvResult r = lnv_strbuf_appendf(b, "%s{\"label\":\"%.*s\",\"textEdit\":{\"range\":", first ? "" : ",", (int)len, text);
+    if (r == LNV_OK) r = lnvl_lsp_append_range_json_(b, rng->start, rng->end);
+    if (r == LNV_OK) r = lnv_strbuf_appendf(b, ",\"newText\":\"%.*s\"}}", (int)len, text);
+    return r;
+}
+
+/* The color that is written at `rng` now if it is not a "#...", else NULL. */
+static const char *css_color_at_(LnvlLspServer *srv, const LnvJsonValue *params, const LnvlLspRange *rng, uint32_t *out_len,
+                                 uint8_t out_rgba[4])
+{
+    const char *uri = NULL;
+    uint32_t uri_len = 0u, a, b;
+    const LnvlLspDoc_ *doc;
+    if (!lnvl_lsp_get_text_(lnv_json_find(lnv_json_find(params, "textDocument"), "uri"), &uri, &uri_len)) return NULL;
+    doc = lnvl_lsp_find_doc_(srv, uri, uri_len, NULL);
+    if (doc == NULL || doc->text == NULL) return NULL;
+    a = lnvl_line_index_pos_to_offset(&doc->line_index, doc->text, doc->text_len, srv->pos_encoding, rng->start);
+    b = lnvl_line_index_pos_to_offset(&doc->line_index, doc->text, doc->text_len, srv->pos_encoding, rng->end);
+    if (a >= b || b > doc->text_len || b - a > 128u || doc->text[a] == '#' || !lnvl_sema_color(doc->text + a, b - a, out_rgba)) {
+        return NULL;
+    }
+    *out_len = b - a;
+    return doc->text + a;
+}
+
 LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonValue *id,
                                               const LnvJsonValue *params, LnvlRpcWriter *out)
 {
@@ -684,6 +680,9 @@ LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonV
     LnvlLspRange rng;
     unsigned ur, ug, ub, ua;
     char hex6[16], hex8[16];
+    const char *css;
+    uint32_t css_len = 0u;
+    uint8_t now[4] = {0u, 0u, 0u, 0u};
     LnvStrBuf b;
     LnvResult r;
 
@@ -704,16 +703,24 @@ LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonV
 
     lnv_strbuf_init(&b, srv->alloc);
     r = lnv_strbuf_append_char(&b, '[');
-    if (r == LNV_OK && ua == 255u) {
-        r = lnv_strbuf_appendf(&b, "{\"label\":\"%s\",\"textEdit\":{\"range\":", hex6);
-        if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, rng.start, rng.end);
-        if (r == LNV_OK) r = lnv_strbuf_appendf(&b, ",\"newText\":\"%s\"}},", hex6);
+    css = css_color_at_(srv, params, &rng, &css_len, now);
+    if (css != NULL && now[0] == ur && now[1] == ug && now[2] == ub && now[3] == ua) {
+        /* Still the color that is there: what is written says it better than "#..." could. */
+        if (r == LNV_OK) r = append_color_text_(&b, true, css, css_len, &rng);
+    } else {
+        css = NULL;
     }
-    if (r == LNV_OK) {
-        r = lnv_strbuf_appendf(&b, "{\"label\":\"%s\",\"textEdit\":{\"range\":", hex8);
-        if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, rng.start, rng.end);
-        if (r == LNV_OK) r = lnv_strbuf_appendf(&b, ",\"newText\":\"%s\"}}]", hex8);
+    if (r == LNV_OK && ua == 255u) r = append_color_text_(&b, css == NULL, hex6, 7u, &rng);
+    if (r == LNV_OK) r = append_color_text_(&b, css == NULL && ua != 255u, hex8, 9u, &rng);
+    if (css == NULL && r == LNV_OK) {   /* the same color to go on from, with more or less chroma */
+        char lch[96];
+        LnvOklch o = lnv_color_to_oklch(lnv_color8((uint8_t)ur, (uint8_t)ug, (uint8_t)ub, (uint8_t)ua));
+        int n = ua == 255u ? snprintf(lch, sizeof(lch), "oklch(%.4f %.4f %.2f)", (double)o.L, (double)o.C, (double)o.h_deg)
+                           : snprintf(lch, sizeof(lch), "oklch(%.4f %.4f %.2f / %.3f)", (double)o.L, (double)o.C,
+                                      (double)o.h_deg, (double)o.alpha);
+        if (n > 0 && n < (int)sizeof(lch)) r = append_color_text_(&b, false, lch, (uint32_t)n, &rng);
     }
+    if (r == LNV_OK) r = lnv_strbuf_append_char(&b, ']');
     if (r == LNV_OK) r = lnvl_lsp_send_result_raw_(srv, out, id, lnv_strbuf_cstr(&b), b.len);
     lnv_strbuf_destroy(&b);
     return r;

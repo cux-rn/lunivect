@@ -5285,6 +5285,8 @@ static const char k_fx_lib_[] =
     "    { Text; id = \"lateText\"; when = bind \"on\"; textAlign = param \"align\"; }; }; };\n"
     "}\n";
 
+static const char *fx_lib_ = k_fx_lib_;   /* what is in fx.lnvl */
+
 static bool fx_exists_(void *user, const char *path)
 {
     LNV_UNUSED(user);
@@ -5294,10 +5296,10 @@ static bool fx_exists_(void *user, const char *path)
 static LnvResult fx_read_(void *user, const char *path, const LnvAllocator *alloc, char **out, size_t *out_len)
 {
     if (!fx_exists_(user, path)) return LNV_ERR_NOT_FOUND;
-    *out_len = strlen(k_fx_lib_);
+    *out_len = strlen(fx_lib_);
     *out = (char *)lnv_alloc(alloc, *out_len + 1u, 1u);
     if (*out == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    memcpy(*out, k_fx_lib_, *out_len + 1u);
+    memcpy(*out, fx_lib_, *out_len + 1u);
     return LNV_OK;
 }
 
@@ -5308,8 +5310,8 @@ static LnvResult fx_load_text_(LnvContext *ctx, const char *src, LnvLayoutDoc **
     LnvFileSystem mfs = lnv_file_system_init();
     LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
     file.path = "fx.lnvl";
-    file.data = k_fx_lib_;
-    file.len = strlen(k_fx_lib_);
+    file.data = fx_lib_;
+    file.len = strlen(fx_lib_);
     mctx.files = &file;
     mctx.count = 1u;
     mfs.open_read = memfs_open_;
@@ -7611,6 +7613,171 @@ static void test_ki2176_legacy_lnvlb_noderef_sets_last_error(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Colors beyond sRGB (RFC-0055 §4.6) ==================================================== */
+
+static bool wc_near_(float a, float b) { return fabsf(a - b) <= 1e-6f * (1.0f + fabsf(b)); }
+
+/* A brush of one color beyond sRGB, or a Color that is one. */
+static void wc_check_(LnvValue v, LnvValueType type, LnvColor c, const char *what)
+{
+    const LnvColor8 n = lnv_color_fit_srgb8(c);
+    bool ok = v.type == type;
+    if (ok && type == LNV_VALUE_BRUSH) {
+        const LnvPaint *p = &v.u.brush;
+        ok = p->kind == (LNV_PAINT_SOLID | LNV_PAINT_WIDE) && memcmp(&p->color, &n, sizeof(n)) == 0 && wc_near_(p->p0.x, c.r) &&
+             wc_near_(p->p0.y, c.g) && wc_near_(p->p1.x, c.b) && wc_near_(p->p1.y, c.a);
+    } else if (ok) {
+        const LnvColor *got = &v.u.wide.color;
+        ok = memcmp(&v.u.wide.nearest, &n, sizeof(n)) == 0 && wc_near_(got->r, c.r) && wc_near_(got->g, c.g) && wc_near_(got->b, c.b) &&
+             wc_near_(got->a, c.a);
+    }
+    if (!ok) {
+        LnvColor got = v.u.wide.color;
+        const LnvColor8 g8 = type == LNV_VALUE_BRUSH ? v.u.brush.color : v.u.wide.nearest;
+        if (type == LNV_VALUE_BRUSH) {
+            got.r = v.u.brush.p0.x;
+            got.g = v.u.brush.p0.y;
+            got.b = v.u.brush.p1.x;
+            got.a = v.u.brush.p1.y;
+        }
+        lnv_test_failf(__FILE__, __LINE__, "%s: type %d, %.7g %.7g %.7g %.7g (%u %u %u %u), not %.7g %.7g %.7g %.7g (%u %u %u %u)", what, (int)v.type,
+                       (double)got.r, (double)got.g, (double)got.b, (double)got.a, g8.r, g8.g, g8.b, g8.a, (double)c.r, (double)c.g, (double)c.b,
+                       (double)c.a, n.r, n.g, n.b, n.a);
+    }
+}
+
+static void wc_check_gradient_(LnvValue v, LnvColor a, LnvColor b, const char *what)
+{
+    const LnvColor want[2] = {a, b};
+    uint32_t i;
+    if (v.type != LNV_VALUE_BRUSH || v.u.brush.kind != (LNV_PAINT_LINEAR_GRADIENT | LNV_PAINT_WIDE) || v.u.brush.stop_count != 2u) {
+        lnv_test_failf(__FILE__, __LINE__, "%s: type %d", what, (int)v.type);
+        return;
+    }
+    for (i = 0u; i < 2u; ++i) {
+        const LnvWideStop *w = (const LnvWideStop *)(const void *)v.u.brush.stops + i;
+        const LnvColor8 n = lnv_color_fit_srgb8(want[i]);
+        if (w->stop.offset != (float)i || memcmp(&w->stop.color, &n, sizeof(n)) != 0 || !wc_near_(w->color.r, want[i].r) ||
+            !wc_near_(w->color.g, want[i].g) || !wc_near_(w->color.b, want[i].b) || !wc_near_(w->color.a, want[i].a)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: stop %u", what, (unsigned)i);
+        }
+    }
+}
+
+/* As text and compiled: properties, gradients, tokens of a theme, parameters of a component (which outlive the document they come
+ * from), bindings, and reloading a layout in which one digit of a color changed. */
+static void test_wide_colors(void)
+{
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Two\"; params = { bg = \"Brush\", fg = \"Color\", fade = \"Brush\" };\n"
+        "    { Column; background = param \"bg\"; foreground = param \"fg\";\n"
+        "      { Panel; background = param \"fade\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column; uses = { \"res://fx.lnvl\" }; background = \"color(display-p3 1 0.45 0.1)\"; foreground = \"oklch(0.72 0.3 145 / 0.5)\";\n"
+        "  { Panel; id = \"fade\"; background = { type = \"linear\", from = { 0, 0 }, to = { 1, 0 },\n"
+        "      stops = { { 0, \"color(display-p3 1 0 0)\" }, { 1, \"#0000FF\" } } }; };\n"
+        "  { Two; id = \"two\"; bg = \"color(display-p3 0 1 0)\"; fg = \"color(display-p3 1 0 1)\";\n"
+        "      fade = { type = \"linear\", from = { 0, 0 }, to = { 1, 0 }, stops = { { 0, \"#FFFFFF\" }, { 1, \"color(display-p3 0 1 0)\" } } }; };\n"
+        "  { Panel; id = \"accent\"; background = theme \"color.accent\"; foreground = theme \"color.text\"; };\n"
+        "  { Panel; id = \"hot\"; background = bind \"hot\"; };\n"
+        "}\n";
+    static const char k_theme[] =
+        "--! lnvl 1\n{ Theme; name = \"W\"; base = \"dark\"; tokens = { [\"color.accent\"] = \"color(display-p3 1 0.2 0.1)\";\n"
+        "  [\"color.text\"] = \"oklch(0.6 0.3 30)\"; [\"brand.again\"] = theme \"color.text\"; }; }\n";
+    const LnvColor hot = lnv_color_light(lnv_color_p3(1.0f, 1.0f, 1.0f, 1.0f), 3.0f);
+    LnvOklch green, ink;
+    uint32_t binary;
+    green.L = 0.72f;
+    green.C = 0.3f;
+    green.h_deg = 145.0f;
+    green.alpha = 0.5f;
+    ink.L = 0.6f;
+    ink.C = 0.3f;
+    ink.h_deg = 30.0f;
+    ink.alpha = 1.0f;
+    fx_lib_ = k_lib;
+    for (binary = 0u; binary < 2u; ++binary) {
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *store = NULL;
+        LnvTheme *theme = NULL;
+        LnvLayoutDoc *doc, *tdoc, *next;
+        LnvLayoutInstance *inst = NULL;
+        LnvNode root, two;
+        LnvValue v, set = lnv_value_color_wide(hot);
+        char changed[sizeof(k_src)];
+        char *at;
+        cd.flags = LNV_CONTEXT_TRACK_ALLOCATIONS | LNV_CONTEXT_PANIC_ON_LEAK | LNV_CONTEXT_CHECK_THREAD;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        tdoc = fx_load_(ctx, k_theme, binary != 0u);
+        LNV_REQUIRE(lnv_layout_doc_create_theme(tdoc, NULL, &theme) == LNV_OK);
+        lnv_layout_doc_release(tdoc);
+        LNV_CHECK_OK(lnv_theme_token(theme, "brand.again", &v));
+        wc_check_(v, LNV_VALUE_COLOR_WIDE, lnv_oklch_to_linear(ink), "a token that is another");
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, theme));
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+        LNV_CHECK_OK(lnv_store_set(store, "hot", &set));
+
+        doc = fx_load_(ctx, k_src, binary != 0u);
+        idesc.model = lnv_store_model(store);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+        root = lnv_layout_instance_root(inst);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), root));
+        lnv_layout_doc_release(doc);
+        step_ui_(ui, 400.0f, 300.0f, 0u);
+
+        LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_BACKGROUND, &v));
+        wc_check_(v, LNV_VALUE_BRUSH, lnv_color_p3(1.0f, 0.45f, 0.1f, 1.0f), "background");
+        LNV_CHECK_OK(lnv_node_get(ui, root, LNV_PROP_FOREGROUND, &v));
+        wc_check_(v, LNV_VALUE_COLOR_WIDE, lnv_oklch_to_linear(green), "foreground");
+        wc_check_gradient_(fx_get_(ui, "fade", LNV_PROP_BACKGROUND), lnv_color_p3(1.0f, 0.0f, 0.0f, 1.0f),
+                           lnv_color8_to_linear(lnv_color8(0, 0, 255, 255)), "gradient");
+        two = lnv_node_next_sibling(ui, lnv_ui_find(ui, root, "fade"));
+        LNV_CHECK_OK(lnv_node_get(ui, two, LNV_PROP_BACKGROUND, &v));
+        wc_check_(v, LNV_VALUE_BRUSH, lnv_color_p3(0.0f, 1.0f, 0.0f, 1.0f), "parameter that is a brush");
+        LNV_CHECK_OK(lnv_node_get(ui, two, LNV_PROP_FOREGROUND, &v));
+        wc_check_(v, LNV_VALUE_COLOR_WIDE, lnv_color_p3(1.0f, 0.0f, 1.0f, 1.0f), "parameter that is a color");
+        LNV_CHECK_OK(lnv_node_get(ui, lnv_node_first_child(ui, two), LNV_PROP_BACKGROUND, &v));
+        wc_check_gradient_(v, lnv_color8_to_linear(lnv_color8(255, 255, 255, 255)), lnv_color_p3(0.0f, 1.0f, 0.0f, 1.0f), "parameter that is a gradient");
+        wc_check_(fx_get_(ui, "accent", LNV_PROP_BACKGROUND), LNV_VALUE_BRUSH, lnv_color_p3(1.0f, 0.2f, 0.1f, 1.0f), "token in a brush");
+        wc_check_(fx_get_(ui, "accent", LNV_PROP_FOREGROUND), LNV_VALUE_COLOR_WIDE, lnv_oklch_to_linear(ink), "token");
+        v = fx_get_(ui, "hot", LNV_PROP_BACKGROUND);   /* an expression has sRGB colors only: the nearest one */
+        LNV_CHECK(v.type == LNV_VALUE_BRUSH && v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.r == 255u && v.u.brush.color.g == 255u &&
+                  v.u.brush.color.b == 255u && v.u.brush.color.a == 255u);
+
+        /* One digit that the nearest color does not show */
+        memcpy(changed, k_src, sizeof(changed));
+        at = strstr(changed, "0.72 0.3 145");
+        LNV_REQUIRE(at != NULL);
+        at[3] = '3';
+        green.L = 0.73f;
+        next = fx_load_(ctx, changed, binary != 0u);
+        LNV_CHECK_OK(lnv_layout_apply_patch(inst, next, NULL));
+        lnv_layout_doc_release(next);
+        step_ui_(ui, 400.0f, 300.0f, 16u);
+        LNV_CHECK_OK(lnv_node_get(ui, lnv_layout_instance_root(inst), LNV_PROP_FOREGROUND, &v));
+        wc_check_(v, LNV_VALUE_COLOR_WIDE, lnv_oklch_to_linear(green), "reloaded");
+        green.L = 0.72f;
+
+        lnv_layout_instance_destroy(inst);
+        lnv_ui_destroy(ui);
+        lnv_store_destroy(store);
+        lnv_theme_release(theme);
+        lnv_context_destroy(ctx);
+    }
+    fx_lib_ = k_fx_lib_;
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -7683,5 +7850,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.motion_when_repeat_comp_hot_reload", test_motion_when_repeat_comp_hot_reload },
     { "layout.runtime.ki2177_twoway_mismatch_and_style_edge_cases", test_ki2177_twoway_mismatch_and_style_edge_cases },
     { "layout.runtime.ki2176_legacy_lnvlb_noderef_sets_last_error", test_ki2176_legacy_lnvlb_noderef_sets_last_error },
+    { "layout.runtime.wide_colors", test_wide_colors },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);
