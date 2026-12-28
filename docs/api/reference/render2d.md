@@ -2054,7 +2054,7 @@ typedef struct LnvParticleStyle {
     float angle, spread;           /* radians. 0: to the right, PI / 2: down. `spread`: the whole fan, 2 PI: everywhere */
     /* Way */
     LnvVec2 gravity;               /* DIP per second^2; also wind */
-    float drag;                    /* what is lost of the speed in one second, 0..1 */
+    float drag;                    /* what is lost of the speed in one second, 0..1. Not while `home_time` pulls: that has its own */
     float turbulence;              /* DIP per second^2; 0: none */
     float turbulence_size;         /* DIP, how large the swirls are, > 0 */
     float home_time;               /* seconds until it is about home again; 0: nothing pulls it */
@@ -2283,7 +2283,9 @@ LNV_API LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillR
 ```
 
 Sample grid-aligned particle homes inside `path` using scanlines (flattening curves to 0.1 DIP).
-Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, or if there were more than 65,536 rows or columns.
+Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, if there were more than 65,536 rows or columns, or if
+all lines together crossed the rows more than about four million times. Where the wider grid would miss a thin shape, every so many
+points of the finer one are taken instead: whatever gets a point at `spacing` gets at least one.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (a point more than 10 million DIP away, or far too many curves), or
         LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `path` and writes into caller-owned `out`.
@@ -2300,7 +2302,8 @@ LNV_API LnvResult lnv_particle_homes_from_pixels(const uint8_t *rgba, uint32_t w
 
 Sample grid-aligned particle homes from non-premultiplied RGBA8 pixels whose alpha >= 128, laid over `dst`.
 Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, or if there were more than 16,777,216 to look at.
-@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+A row that the wider grid would miss is treated as in lnv_particle_homes_from_path.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_LIMIT_EXCEEDED (`dst` is more than 10 million DIP away or wide).
 @ownership Borrows `rgba` and writes into caller-owned `out`.
 @thread any-thread
 @stability experimental
@@ -2493,8 +2496,9 @@ LNV_API LnvResult lnv_particle_homes_from_text(LnvTextEngine *engine, const LnvT
 
 Sample grid-aligned particle homes from the glyph outlines of `layout` shifted by `origin` (RFC-0051 §2).
 Each home takes its run's colour; colour/emoji glyphs are omitted. Automatically widens `spacing`
-(clamped >= 0.25 DIP) if more than `max` points fit.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+(clamped >= 0.25 DIP) if more than `max` points fit, as lnv_particle_homes_from_path does. Where letters of different colours overlap
+there is a home for each of them.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (as lnv_particle_homes_from_path), or LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `engine` and `layout`; writes into caller-owned `out`.
 @thread owner thread of `engine`
 @stability experimental
