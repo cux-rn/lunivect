@@ -1,0 +1,106 @@
+# RFC-0054：看得清字的玻璃、放大镜、玻璃控件和窗口材质
+
+- 状态：Accepted（Claude，2026-12-28）
+- 任务：`T6-FX-05` 剩下的（自适应着色、背景放大镜）、`T6-FX-10` 剩下的（玻璃控件）、`T6-FX-09`（窗口材质）
+- 模块：`Lunivect::Render2D`（两种效果）、`Lunivect::UI`（一个控件、主题令牌）、`Lunivect::Platform` 与 `Lunivect::App`（窗口材质）
+- 取代：`RFC-0029` §4.3 的“留到后面”、§7.2
+
+## 1. 做什么
+
+| 例子 | 用什么 |
+|---|---|
+| 毛玻璃或液态玻璃上面的字，不管背后是什么都看得清 | 效果 `lnv_effect_legible` |
+| 选文字、取颜色时手指上方的放大镜 | 效果 `lnv_effect_magnify` |
+| 悬浮的工具栏、标签栏、按钮，靠近时像水滴一样连起来 | 控件 `GlassView` |
+| 整个窗口透出桌面：Windows 的 Mica 和 Acrylic，macOS 的半透明侧栏 | 窗口的 `material` |
+
+不做：静态背景的复用（背景没变就不重画模糊）：现在一块面板 0.1 毫秒量级，先量过再说。浅色和深色之间自动翻转文字颜色：iOS 那样要把画面读回来，晚几帧，而且会闪；下面的做法保证对比度，不翻转。
+
+## 2. 两种效果（`render2d_effects.h`，叫到才链接）
+
+```c
+/** Moves every pixel towards `ground` as far as text of the colour `text` needs to have a contrast of `ratio` to it, and no further.
+ *  Behind a blur, for glass that carries text. `ratio` 1..21, 4.5 for text and 3 for icons (WCAG); 1 changes nothing. */
+LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);
+
+/** What is around `center` `zoom` times as large, within `radius` DIP, with an edge that bends as a lens does. zoom 1: unchanged. */
+LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 center, float radius, float zoom);
+```
+
+1. **`legible`**：对每个像素（已经模糊过，所以是平滑的）求最小的 `a`，使 `mix(像素, ground, a)` 与 `text` 的 WCAG 对比度达到 `ratio`。混合在 sRGB 里做，和着色一样；亮度在线性空间算；在 0..1 上二分 6 次，误差不到 1/64。`ground` 自己都不够的时候给 1。
+2. 背后本来就够暗（或够亮）的地方不动，所以玻璃仍然透；只有真的看不清的地方才变浓。这就是它比固定着色好的地方。
+3. **`magnify`** 只往里采样，不需要 `outset`。放大的是已经画好的像素，2 倍以内清楚，更大的用 `MirrorView`。边上 15% 的一圈按球面弯。
+4. 和别的效果一样：参数夹到合法值，过渡逐个数插值；`legible` 的 `ratio` 从 1 起，`magnify` 的 `zoom` 从 1 起，都是“什么也不变”。
+
+## 3. `GlassView`（控件 57，单独登记）
+
+一块液态玻璃，孩子画在上面，排法和 `Stack` 一样。
+
+| 属性 | 编号 | 类型 | 默认 | 说明 |
+|---|---|---|---|---|
+| `glassGroup` | 226 | Bool | false | 每个看得见的孩子各是一块玻璃，圆角用孩子的 `cornerRadius`；自己不是玻璃 |
+| `glassMerge` | 227 | Float，可以动画 | 0 | DIP：`glassGroup` 里比这近的两块连起来 |
+| `glassStyle` | 228 | Enum | `regular` | `clear` 更透，给照片和视频上面的按钮用 |
+| `glassPointerLight` | 229 | Bool | false | 鼠标在上面时高光朝着它转，离开时慢慢转回去 |
+
+```c
+/** All numbers of the glass; `shapes`, `shape_count`, `light` and `filters` are ignored. NULL: those of the theme again. */
+LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);
+```
+
+1. **着色**是 `background`（纯色；没有写时用令牌 `color.glass.regular` 或 `color.glass.clear`）。**看得清**：滤镜是令牌 `material.glass`（默认模糊 σ 6、饱和度 1.3），后面自动接一个 `lnv_effect_legible(foreground, 着色去掉透明, 4.5)`；`clear` 用 3。应用不想要就写自己的 `backdropFilter`，那时照写的来，不再加。
+2. **小的玻璃**：斜面和深度不超过短边的四分之一，所以 28 高的按钮也不会整个都是弯的。
+3. **`glassGroup`**：最多 8 块一次画；多的分几次，跨次的不会连起来。藏起来的、退场中的不算。中间空的地方点击穿过去。孩子跟着 `moveMotion` 动时，玻璃跟着动，靠近了自己连上。
+4. **减少透明效果**、`LNV_RENDER2D_FILTERS=OFF`、高对比度主题：不画玻璃，画不透明的 `color.surface` 加 1 DIP 的边框，和 `backdropFilter` 一样。
+5. 按下时变大、弹回来用样式里的 `transform` 过渡，指南里给一个例子，不做成属性。
+6. 光的方向是整块共用的；`glassPointerLight` 停下来以后不要帧，减少动画时不动。
+
+指南写清楚什么时候用：悬浮的导航层；不给列表的每一行，也不要一层叠一层。
+
+## 4. 窗口材质
+
+```c
+/* What the ground of a window is made of, by what the window is for; the system decides how it looks. */
+typedef uint32_t LnvWindowMaterial;
+#define LNV_WINDOW_MATERIAL_NONE      0u
+#define LNV_WINDOW_MATERIAL_MAIN      1u   /* a main window: Mica */
+#define LNV_WINDOW_MATERIAL_TABBED    2u   /* one with tabs in its title bar: Mica Alt */
+#define LNV_WINDOW_MATERIAL_TRANSIENT 3u   /* a panel that comes and goes: Acrylic */
+
+LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowMaterial material);
+```
+
+- `LnvPlatformCapsEx` 末尾加 `uint32_t window_materials`：能用的几种，按位（`1u << LNV_WINDOW_MATERIAL_…`）。
+- `LnvAppWindowDesc` 末尾加 `LnvWindowMaterial material`。`lnv_app` 看能力位：能用就建透明的窗口、设材质、不画主题的窗口底色；不能用就是普通窗口，**不算错误**。应用在半透明的面板上画自己的颜色就行。
+- 用原来的 `MICA`、`ACRYLIC` 命名的草稿不用了：同一个名字在别的系统上没有意义。
+
+| 系统 | 怎么做 | 这一批 |
+|---|---|---|
+| Windows 11 22621 起 | `DWMWA_SYSTEMBACKDROP_TYPE` 2、4、3，`DwmExtendFrameIntoClientArea` 整个窗口，深浅跟着主题（`DWMWA_USE_IMMERSIVE_DARK_MODE`） | 做 |
+| Windows 10、更早的 11、Vulkan 后端 | 报告不能用 | 做 |
+| macOS | `NSVisualEffectView` 垫在下面；要先有 macOS 的透明窗口（`RFC-0040` 第 8 项） | 和那一项一起 |
+| Linux | `ext-background-effect-v1`、`org_kde_kwin_blur`；要先有 Wayland 的透明窗口（`RFC-0040` 第 7 项） | 和那一项一起 |
+| Android、iOS | 主窗口没有意义 | 不做 |
+
+1. 透明效果被用户关掉、省电、远程桌面、窗口失去焦点时，系统自己换成纯色，不用管。`LnvSystemPrefs.reduced_transparency` 时 `lnv_app` 仍然用材质：系统给的就是纯色。
+2. 高对比度主题时设成 `NONE`，并画不透明的底色。
+3. 材质要透明的窗口，建好以后不能把普通窗口改成有材质的：返回 `LNV_ERR_PRECONDITION`。几种材质之间可以随时换。
+4. 自己画标题栏（`custom chrome`）的窗口也行；圆角和阴影仍然由系统画。
+5. 拖动大小时不能闪黑、不能露出桌面：用 `tests/manual/win32_drag_resize.cpp` 量。
+
+## 5. 体积和速度
+
+| 量什么 | 目标 |
+|---|---|
+| 不用这些的程序 | 多 0.5 KB 以内 |
+| `GlassView`，不算 `lnv_canvas_draw_glass` 自己的 | 5 KB 以内 |
+| 窗口材质 | 1.5 KB 以内 |
+| `legible` 在一块 400 × 60 的工具栏上 | 0.01 毫秒以内（RTX 4070 Laptop） |
+
+## 6. 测试
+
+- `legible`：随机的像素、字色、底色、比例：结果的对比度不低于 `ratio - 0.05`（底色够时），`a` 不比慢算法求出来的大 1/32 以上；够的地方一个字节都不变。
+- `magnify`：`zoom` 1 时原样；中心不动；和公式对照；圆外不变。
+- `GlassView`：随机的孩子（位置、藏起来、圆角、多于 8 个）和自己拼的 `lnv_canvas_draw_glass` 逐像素一样；点击穿过空隙；减少透明效果；停下以后不要帧；派生类；照片和纯黑纯白上面的字，对比度量出来都够。
+- 窗口材质：能力位、每种错误、换材质、深浅切换；看得见的样子由负责人看演示程序。
+- 参考图：一条悬浮工具栏、三个连起来的按钮、一个放大镜，压在照片上，深浅各一张，五个后端。
