@@ -2326,7 +2326,8 @@ LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);
 /**
  * Query derived accessibility/testing semantics for `node` (RFC-0011 §11).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
- * @ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_update` or node mutation.
+ * @ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_semantics` or
+ *            `lnv_ui_semantic_info` call on the same widget, or the next `lnv_ui_update` or node mutation.
  * @thread owner-thread
  * @stability stable
  */
@@ -2365,7 +2366,9 @@ LNV_API LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui);
  * Caller must set `out_info->size = sizeof(LnvSemanticInfo)` (e.g. via `lnv_semantic_info_init()`).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND (unknown virtual sub_id),
  *         or LNV_ERR_WRONG_THREAD.
- * @ownership Borrowed strings inside `out_info->base` remain valid until the next mutation of `ui`.
+ * @ownership Borrowed strings inside `out_info->base` remain valid until the next `lnv_ui_semantic_info` or
+ *            `lnv_ui_semantics` call on the same widget (including its virtual children), or the next mutation of `ui`;
+ *            copy them before querying another item.
  * @thread owner-thread
  * @stability stable
  */
