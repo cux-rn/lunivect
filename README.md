@@ -49,7 +49,7 @@ Counts and statuses below are derived from [metadata/widgets/](metadata/widgets/
 - **Desktop workbench controls & infra (`RFC-0028`)**: `MenuBar`, `ToolBar`, `StatusBar`, `CommandPalette`, two-chord keybindings, layered settings store, and document tab dirty/pin/MRU switching (`not started`); the document undo stack `LnvUndoStack` is merged (`T5-WB-05` `in progress`).
 - **`DockSpace` completion (`T5-UI-07`)**: pointer drag tear-off, cross-window dock guides/dock-back, and secondary floating-window UIA (`not started`; layout tree, JSON serialization, and floating-window restore are done).
 - **Pro widget completion (`T5-UI-05`)**: completion PRs for `TextArea`, `ComboBox`, `Toast`, `RichText`, and `SpinBox` are merged; the reopened known issues `KI-280`–`KI-282` are not yet closed (`in progress`).
-- **Inspector, Pro Extensions & Validation Apps**: `Lunivect::Inspect`, `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
+- **Pro Extensions & Validation Apps**: `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
 - **Phase 7 (Compatibility & Mobile)**: OpenGL ES 3.0 / desktop OpenGL 3.3 backend (`in progress`: Render2D, Render3D/Scene3D/UI Golden, `AUTO` fallback, and the `gpu_gles3.h` embedding API are merged; `examples/embed-gles3` and Android external video texture import remain), Android (`GameActivity`) platform layer (`in progress`: lifecycle, IME mirror, insets, orientation, haptics, and system fonts are merged), iOS (`UIKit`), multi-touch gestures, non-Windows accessibility bridges (macOS/iOS/Android), and Windows ARM64 (`not started`).
 - **Phase R (1.0 Release)**: full 1.0 API/ABI freeze across new modules, full fuzz/security closure, and hardware/interactive acceptance (`not started`).
 
@@ -58,7 +58,7 @@ Counts and statuses below are derived from [metadata/widgets/](metadata/widgets/
 Lunivect 是跨平台原生图形、界面、3D 与多媒体开发框架：C17 实现（兼容 C++17）、版本化 C ABI、模块化可裁剪；既能开发独立桌面工具/IDE 应用，也能嵌入既有 D3D11 / D3D12 / Vulkan / Metal 程序。当前处于 **Phase 5 与 Phase 7 开发中、Phase 6 核心已接入 CI**：
 
 - **已有（`done (CI)`）**：Core、Image、Platform（含多格式 MIME 与 BMP 图片剪贴板、对外拖放、系统托盘、系统偏好与 Locale/RTL、macOS 原生全局 `NSMenu`）、App、GPU（D3D11 / **D3D12** / Vulkan / Metal，含深度/MSAA/Cube/计算/间接绘制）、Render2D、**Render3D / Scene3D / Ext::ModelImport（glTF 2.0 + OBJ）**、Text（多脚本 + COLRv1 彩色 Emoji）、Animation、Layout（`.lnvl`/`.lnvlb`/`layoutc`/`lnvl-ls`）、Audio、Media、Game2D，以及 UI **39 个实体内置控件**（`metadata/widgets/` 共 41 个类，含抽象基类 `Node`/`Control`；包含 100 万行虚拟化与后台排序 `TableView`、10 万节点 `TreeView`、`PropertyGrid`、`DockSpace`［布局树/序列化/浮动窗落地中］、`TextArea`、`ComboBox`、`SpinBox`、`RichText`、`Toast` 与 Windows UIA 富文本）。
-- **未完成（`in progress` / `not started`）**：工作台控件与基础设施（`RFC-0028`：`MenuBar`/`ToolBar`/`StatusBar`/`CommandPalette`/键位/设置存储；撤销栈 `LnvUndoStack` 已合入）、`DockSpace` 跨窗拖拽撕裂/拖回、`Lunivect::Inspect`、扩展专业控件与验证应用、**OpenGL ES 3.0 / 桌面 GL 3.3 后端**（`in progress`：Render2D/Render3D/嵌入 API 已合入）、**Android 移动端适配**（`in progress`）与 iOS 适配、非 Windows 无障碍桥与 Windows ARM64。详见 [docs/status/feature-matrix.md](docs/status/feature-matrix.md)。
+- **未完成（`in progress` / `not started`）**：工作台控件与基础设施（`RFC-0028`：`MenuBar`/`ToolBar`/`StatusBar`/`CommandPalette`/键位/设置存储；撤销栈 `LnvUndoStack` 已合入）、`DockSpace` 跨窗拖拽撕裂/拖回、扩展专业控件与验证应用、**OpenGL ES 3.0 / 桌面 GL 3.3 后端**（`in progress`：Render2D/Render3D/嵌入 API 已合入）、**Android 移动端适配**（`in progress`）与 iOS 适配、非 Windows 无障碍桥与 Windows ARM64。详见 [docs/status/feature-matrix.md](docs/status/feature-matrix.md)。
 
 ## Where to start
 
