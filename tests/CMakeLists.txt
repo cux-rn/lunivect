@@ -1137,6 +1137,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
         ui/test_ui_motion.c
+        ui/test_ui_row_motion.c
         ui/test_ui_effects.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c

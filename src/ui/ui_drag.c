@@ -383,6 +383,7 @@ static void lnv_uidrag_cancel_(LnvUi *ui, LnvUiDrag_ *d, bool button_down)
 /* `p` has been dropped at `target`, or `things` of another program have been (`p` NULL): users of a screen reader hear of it. */
 static void lnv_uidrag_dropped_(LnvUi *ui, LnvNode target, const LnvUiDragPayload_ *p, const LnvUiDropped_ *done, uint32_t things)
 {
+    if (ui->motion != NULL && done->row != LNV_LIST_NO_INDEX) lnv_uidrag_mot_dropped_(ui, target, p, done->row, things);
     if (p != NULL && done->row != LNV_LIST_NO_INDEX) lnv_uidrag_moved_rows_(ui, target, p, done->row, false);
     else lnv_uidrag_say_(ui, target, LNV_UI_STR_DRAG_DROPPED, things > 0u ? things : 1u, 0u);
 }
