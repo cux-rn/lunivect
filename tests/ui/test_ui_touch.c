@@ -3502,7 +3502,7 @@ static void test_touch_reorder_tabs(void)
     LNV_REQUIRE(tt_open_(400.0f, 300.0f));
     LNV_CHECK_OK(lnv_ui_enable_drag_drop(tt_.ui, NULL));
     view = tt_view_(lnv_ui_root(tt_.ui), 400.0f, 300.0f, 400.0f, 1000.0f, &content);
-    tabs = tt_node_(LNV_WIDGET_TAB_VIEW, content, 300.0f, 200.0f);
+    tabs = tt_node_(LNV_WIDGET_TAB_VIEW, content, 360.0f, 200.0f); /* all four fit: bar does not scroll */
     for (i = 0u; i < 4u; ++i) {
         LnvNode page = tt_node_(LNV_WIDGET_PANEL, tabs, -1.0f, -1.0f);
         LNV_CHECK_OK(lnv_node_set_string(tt_.ui, page, LNV_PROP_TAB_VIEW_TITLE, "Page"));
@@ -4094,6 +4094,138 @@ static void test_touch_child_removed_moves_touch_hit_to_parent(void)
     }
 }
 
+/* KI-2141: touch-dragging an overflowing TabView tab bar scrolls it without bounce and without scrolling from the page body. */
+static void test_touch_tab_bar_scroll(void)
+{
+    /* 1. Horizontal LTR: drag left scrolls tabs, momentum glides and stops at ends without bounce, tap selects, body drag does not scroll bar. */
+    {
+        LnvNode view, content, tabs;
+        LnvRect r0_before, r0_after, r0_back;
+        uint32_t i;
+        LNV_REQUIRE(tt_open_(320.0f, 300.0f));
+        view = tt_view_(lnv_ui_root(tt_.ui), 320.0f, 300.0f, 320.0f, 900.0f, &content);
+        tabs = tt_node_(LNV_WIDGET_TAB_VIEW, content, 200.0f, 200.0f);
+        for (i = 0u; i < 10u; ++i) {
+            LnvNode page = tt_node_(LNV_WIDGET_PANEL, tabs, -1.0f, -1.0f);
+            char buf[16];
+            snprintf(buf, sizeof(buf), "Tab %u", (unsigned)i);
+            LNV_CHECK_OK(lnv_node_set_string(tt_.ui, page, LNV_PROP_TAB_VIEW_TITLE, buf));
+        }
+        tt_frame_(0);
+        tt_frame_(TT_FRAME_60);
+        LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &r0_before));
+
+        /* Drag left along the tab bar -> tab 0 moves left, selection stays 0. */
+        tt_drag_(1u, lnv_vec2(150.0f, 16.0f), lnv_vec2(70.0f, 16.0f), 4, 16 * TT_MS);
+        tt_do_(TT_UP, 1u, 70.0f, 16.0f, 16 * TT_MS);
+        (void)tt_settle_();
+        LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &r0_after));
+        LNV_CHECK(r0_after.x < r0_before.x - 40.0f);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(tt_.ui, tabs, LNV_PROP_SELECTED_INDEX), 0);
+        /* No overscroll bounce offset on TabView. */
+        LNV_CHECK_NEAR(lnv_uiscroll_over_(tt_.ui, tabs).x, 0.0f, 0.001f);
+
+        /* Drag far right past start -> clamps cleanly at start with zero overscroll. */
+        tt_drag_(2u, lnv_vec2(40.0f, 16.0f), lnv_vec2(260.0f, 16.0f), 6, 10 * TT_MS);
+        LNV_CHECK_NEAR(lnv_uiscroll_over_(tt_.ui, tabs).x, 0.0f, 0.001f);
+        tt_do_(TT_UP, 2u, 260.0f, 16.0f, 10 * TT_MS);
+        (void)tt_settle_();
+        LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &r0_back));
+        LNV_CHECK_NEAR(r0_back.x, r0_before.x, 1.0f);
+        LNV_CHECK_NEAR(lnv_uiscroll_over_(tt_.ui, tabs).x, 0.0f, 0.001f);
+
+        /* Tap on tab 1 without dragging -> selects tab 1. */
+        {
+            LnvRect r1;
+            LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 1u, &r1));
+            tt_do_(TT_DOWN, 3u, r1.x + r1.w * 0.5f, 16.0f, 10 * TT_MS);
+            tt_do_(TT_UP, 3u, r1.x + r1.w * 0.5f, 16.0f, 20 * TT_MS);
+            tt_frame_(TT_FRAME_60);
+            LNV_CHECK_EQ_INT(lnv_node_get_int(tt_.ui, tabs, LNV_PROP_SELECTED_INDEX), 1);
+        }
+
+        /* Dragging inside the page body (y = 120) must scroll the outer ScrollView, NOT the tab bar. */
+        LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &r0_before));
+        tt_drag_(4u, lnv_vec2(100.0f, 140.0f), lnv_vec2(100.0f, 60.0f), 4, 16 * TT_MS);
+        tt_do_(TT_UP, 4u, 100.0f, 60.0f, 16 * TT_MS);
+        (void)tt_settle_();
+        LNV_CHECK(tt_at_(view).y > 30.0f);
+        LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &r0_after));
+        LNV_CHECK_NEAR(r0_after.x, r0_before.x, 0.5f);
+        tt_close_();
+    }
+
+    /* 2. Vertical tab bar and RTL horizontal tab bar both pan with a finger. */
+    {
+        uint32_t mode;
+        for (mode = 0u; mode < 2u; ++mode) {
+            LnvNode tabs;
+            LnvRect before, after;
+            uint32_t i;
+            LNV_REQUIRE(tt_open_(300.0f, 200.0f));
+            tabs = tt_node_(LNV_WIDGET_TAB_VIEW, lnv_ui_root(tt_.ui), 300.0f, 200.0f);
+            for (i = 0u; i < 10u; ++i) {
+                LnvNode page = tt_node_(LNV_WIDGET_PANEL, tabs, -1.0f, -1.0f);
+                LNV_CHECK_OK(lnv_node_set_string(tt_.ui, page, LNV_PROP_TAB_VIEW_TITLE, "LongTab"));
+            }
+            if (mode == 0u) {
+                LNV_CHECK_OK(lnv_node_set_enum(tt_.ui, tabs, LNV_PROP_TAB_PLACEMENT, 2u));
+            } else {
+                LNV_CHECK_OK(lnv_node_set_enum(tt_.ui, tabs, LNV_PROP_DIRECTION, 2u));
+            }
+            tt_frame_(0);
+            tt_frame_(TT_FRAME_60);
+            LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, mode == 0u ? 0u : 9u, &before));
+            if (mode == 0u) {
+                tt_drag_(1u, lnv_vec2(60.0f, 150.0f), lnv_vec2(60.0f, 70.0f), 4, 16 * TT_MS);
+                tt_do_(TT_UP, 1u, 60.0f, 70.0f, 16 * TT_MS);
+            } else {
+                tt_drag_(1u, lnv_vec2(200.0f, 16.0f), lnv_vec2(100.0f, 16.0f), 4, 16 * TT_MS);
+                tt_do_(TT_UP, 1u, 100.0f, 16.0f, 16 * TT_MS);
+            }
+            (void)tt_settle_();
+            LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, mode == 0u ? 0u : 9u, &after));
+            if (mode == 0u) {
+                LNV_CHECK(after.y < before.y - 30.0f);
+            } else {
+                LNV_CHECK(after.x < before.x - 30.0f);
+            }
+            tt_close_();
+        }
+    }
+
+    /* 3. With canReorder enabled: quick finger drag left pans the bar without lifting; tap while gliding stops the glide. */
+    {
+        LnvNode tabs;
+        LnvRect r0_before, r0_after;
+        uint32_t i;
+        LNV_REQUIRE(tt_open_(320.0f, 200.0f));
+        LNV_CHECK_OK(lnv_ui_enable_drag_drop(tt_.ui, NULL));
+        tabs = tt_node_(LNV_WIDGET_TAB_VIEW, lnv_ui_root(tt_.ui), 200.0f, 200.0f);
+        for (i = 0u; i < 10u; ++i) {
+            LnvNode page = tt_node_(LNV_WIDGET_PANEL, tabs, -1.0f, -1.0f);
+            LNV_CHECK_OK(lnv_node_set_string(tt_.ui, page, LNV_PROP_TAB_VIEW_TITLE, "Tab"));
+        }
+        LNV_CHECK_OK(lnv_node_set_bool(tt_.ui, tabs, LNV_PROP_CAN_REORDER, true));
+        tt_frame_(0);
+        tt_frame_(TT_FRAME_60);
+        LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &r0_before));
+        tt_drag_(1u, lnv_vec2(160.0f, 16.0f), lnv_vec2(60.0f, 16.0f), 4, 10 * TT_MS);
+        LNV_CHECK(!tt_.ui->drag->has_pointer);
+        tt_do_(TT_UP, 1u, 60.0f, 16.0f, 0);
+        tt_frame_(TT_FRAME_60);
+        LNV_CHECK(lnv_uiscroll_glides_(tt_.ui, tabs));
+        tt_do_(TT_DOWN, 2u, 100.0f, 16.0f, TT_MS);
+        tt_frame_(600 * TT_MS);
+        LNV_CHECK(!tt_.ui->drag->has_pointer);
+        tt_do_(TT_UP, 2u, 100.0f, 16.0f, 10 * TT_MS);
+        (void)tt_settle_();
+        LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &r0_after));
+        LNV_CHECK(r0_after.x < r0_before.x - 50.0f);
+        tt_close_();
+    }
+}
+
 LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.drag_scrolls", test_touch_drag_scrolls},
     {"ui.touch.tap_is_a_click", test_touch_tap_is_a_click},
@@ -4156,5 +4288,6 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.touch_drag_read_only", test_touch_drag_read_only},
     {"ui.touch.pinch_rotate_refuse_one_keeps_other", test_touch_pinch_rotate_refuse_one_keeps_other},
     {"ui.touch.child_removed_moves_touch_hit_to_parent", test_touch_child_removed_moves_touch_hit_to_parent},
+    {"ui.touch.tab_bar_scroll", test_touch_tab_bar_scroll},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);

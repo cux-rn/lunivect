@@ -252,6 +252,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"color", LNV_PROP_COLOR},
     {"showAlpha", LNV_PROP_SHOW_ALPHA},
     {"family", LNV_PROP_FAMILY},
+    {"TabView.dirty", LNV_PROP_TAB_VIEW_DIRTY},
+    {"TabView.pinned", LNV_PROP_TAB_VIEW_PINNED},
+    {"tabSwitchMode", LNV_PROP_TAB_SWITCH_MODE},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */

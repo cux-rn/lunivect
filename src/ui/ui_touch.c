@@ -53,13 +53,6 @@ static LnvVec2 lnv_uitouch_sub_(LnvVec2 a, LnvVec2 b)
     return lnv_vec2(a.x - b.x, a.y - b.y);
 }
 
-static LNV_UITOUCH_NOINLINE_ const LnvUiClassHooks_ *lnv_uitouch_scrolls_(const LnvUi *ui, const LnvUiNode_ *n)
-{
-    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
-    return hooks != NULL && hooks->scroll_range != NULL && n->layout.has_arranged ? hooks : NULL;
-}
-
 /* A class of the application that gets events itself. One that extends a control of ours is like that control, but it can take
  * a pinch (`own`). */
 static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_is_custom_(const LnvUi *ui, const LnvUiNode_ *n, bool own)
@@ -301,6 +294,22 @@ static LnvNode lnv_uitouch_aim_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, 
     return aim.hit;
 }
 
+static LNV_UITOUCH_NOINLINE_ const LnvUiClassHooks_ *lnv_uitouch_scrolls_(const LnvUi *ui, const LnvUiNode_ *n,
+                                                                          LnvNode hit, LnvVec2 local)
+{
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
+    if (hooks == NULL || hooks->scroll_range == NULL || !n->layout.has_arranged) return NULL;
+    if (lnv_ui_kind_(ui, n) == LNV_WIDGET_TAB_VIEW) {
+        LnvUiTouchPart_ part;
+        if (hit.id != n->self_handle.id || !lnv_uitouch_part_(ui, n, local, &part) ||
+            lnv_uitouch_dist_(part.rect, local) != 0.0f) {
+            return NULL;
+        }
+    }
+    return hooks;
+}
+
 /* ==== A finger comes down ==================================================================== */
 
 static LNV_UITOUCH_NOINLINE_ LnvUiPointerTrack_ *lnv_uitouch_find_(LnvUi *ui, LnvViewportId viewport, uint64_t id)
@@ -332,7 +341,7 @@ uint32_t lnv_uitouch_land_(LnvUi *ui, LnvViewportId viewport, uint64_t id, LnvNo
     *io_hit = cur;
     out_held->id = 0u;
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        const LnvUiClassHooks_ *hooks = lnv_uitouch_scrolls_(ui, n);
+        const LnvUiClassHooks_ *hooks = lnv_uitouch_scrolls_(ui, n, *io_hit, lnv_uiev_vp_to_local_(ui, n, *io_pt));
         const LnvWidgetClassId kind = lnv_ui_kind_(ui, n);
         LnvUiScrollRange_ range;
         uint32_t i;
@@ -554,8 +563,8 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
     n = lnv_ui_get_node_(ui, tr->touch.hit);
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvNode nh = n->self_handle;
-        const LnvUiClassHooks_ *hooks = lnv_uitouch_scrolls_(ui, n);
         const LnvVec2 local = lnv_uiev_vp_to_local_(ui, n, down);
+        const LnvUiClassHooks_ *hooks;
         LnvUiTouchPart_ part;
         int axis = -1;
         const double by = lnv_uitouch_along_(ui, n, tr->down_pos, pt, &axis);
@@ -565,7 +574,7 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
         }
         n = lnv_ui_get_node_(ui, nh);
         if (n == NULL) break;
-        hooks = lnv_uitouch_scrolls_(ui, n);
+        hooks = lnv_uitouch_scrolls_(ui, n, tr->touch.hit, local);
         if (hooks != NULL) {
             LnvUiScrollRange_ range;
             const LnvVec2 over = lnv_uiscroll_over_(ui, n->self_handle);
@@ -579,7 +588,7 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
                     (axis == 0 ? over.x : over.y) != 0.0f) {
                     return this_one;
                 }
-                if (fits.pan.id == 0u) fits = this_one; /* at its end: it can only be pulled over that */
+                if (!range.no_bounce && fits.pan.id == 0u) fits = this_one; /* at its end: it can only be pulled over that */
             }
         }
         n = lnv_ui_get_node_(ui, n->parent);

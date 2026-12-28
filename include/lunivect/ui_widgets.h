@@ -253,6 +253,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
 #define LNV_PROP_TEXT_DRAG 182u /* Bool · TextArea, TextField */
 #define LNV_PROP_EDGE_FADE 183u /* Float · ListView, ScrollArea, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_TAB_VIEW_DIRTY 184u /* Bool · TabView */
+#define LNV_PROP_TAB_VIEW_PINNED 185u /* Bool · TabView */
+#define LNV_PROP_TAB_SWITCH_MODE 186u /* Enum · DockSpace, TabView */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -340,6 +343,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_PLACEMENT_BOTTOM 1u
 #define LNV_PROP_TAB_PLACEMENT_START 2u
 #define LNV_PROP_TAB_PLACEMENT_END 3u
+#define LNV_PROP_TAB_SWITCH_MODE_LINEAR 0u
+#define LNV_PROP_TAB_SWITCH_MODE_MRU 1u
 #define LNV_PROP_V_ALIGN_STRETCH 0u
 #define LNV_PROP_V_ALIGN_START 1u
 #define LNV_PROP_V_ALIGN_CENTER 2u

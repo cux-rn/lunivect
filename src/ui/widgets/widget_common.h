@@ -87,6 +87,9 @@ LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n);
 /* Give the Panel `popup` that the control `n` opens the look of a menu in the theme of the control. */
 void lnv_w_style_popup_(LnvUi *ui, const LnvUiNode_ *n, LnvNode popup);
 
+/* Compose tab accessible description ("pinned", "modified", or joined with `base_desc`) into `buf`. */
+const char *lnv_w_tab_sem_desc_(const LnvUi *ui, LnvStrBuf *buf, const char *base_desc, bool pinned, bool dirty);
+
 /* Focus ring (drawn on LNV_STATE_FOCUS_VISIBLE; crisp 1.5px single ring, 2.5px in High Contrast). */
 void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
                             LnvCornerRadii radii);

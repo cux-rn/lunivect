@@ -24,7 +24,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (36 functions, 38 types)
-  - [Module ui](#module-ui) (354 functions, 176 types)
+  - [Module ui](#module-ui) (358 functions, 176 types)
 
 ## Error Codes
 
@@ -276,6 +276,7 @@ Source: `include/lunivect/core/base.h`
   - `splitterThickness` (`LNV_PROP_SPLITTER_THICKNESS`): `Float` default=`4.0` [min=2.0; flags=bindable] — Visual and layout thickness of each split divider bar in DIP.
   - `allowFloating` (`LNV_PROP_ALLOW_FLOATING`): `Bool` default=`true` [flags=bindable] — Whether panels in this DockSpace may be detached into floating viewports.
   - `allowClose` (`LNV_PROP_ALLOW_CLOSE`): `Bool` default=`true` [flags=bindable] — Whether closable panels display a close button and accept close requests.
+  - `tabSwitchMode` (`LNV_PROP_TAB_SWITCH_MODE`): `Enum` default=`"mru"` [values=linear/mru; flags=bindable] — Ctrl+Tab / Ctrl+Shift+Tab switching order across panels: most-recently-used with switcher popup (mru, default) or visual linear order (linear).
 - Events:
   - `onLayoutChange` (`LNV_UI_EVENT_LAYOUT_CHANGE`, routing=`bubble`): Raised when panels are added, removed, re-docked, or split ratios change.
   - `onPanelClose` (`LNV_UI_EVENT_PANEL_CLOSE`, routing=`bubble`): Raised when the user requests closing a closable panel; does not auto-remove the panel.
@@ -538,17 +539,20 @@ Source: `include/lunivect/core/base.h`
 - Base: `Control` | Category: `container` | Content: `multiple` | Focusable: `true` | Abstract: `false`
 - Summary: Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.
 - Own properties:
-  - `selectedIndex` (`LNV_PROP_SELECTED_INDEX`): `Int32` default=`0` [min=-1; flags=bindable] — Active page index (-1 = none); clamped to the nearest enabled page when pages are removed. It follows the page in view when a page in front of it is removed, and when pages of this TabView move (lnv_node_insert_before, lnv_node_append).
+  - `selectedIndex` (`LNV_PROP_SELECTED_INDEX`): `Int32` default=`0` [min=-1; flags=bindable] — Requested active page index (-1 = none). When that page is disabled, the nearest enabled page is shown without changing selectedIndex or raising onTabChange, and re-enabling it restores it into view. Follows the page in view when pages are inserted/removed in front of it or moved within this TabView.
   - `tabPlacement` (`LNV_PROP_TAB_PLACEMENT`): `Enum` default=`"top"` [values=top/bottom/start/end; flags=bindable] — Edge where the tab bar is placed (start/end mirror in RTL).
   - `tabBarAlignment` (`LNV_PROP_TAB_BAR_ALIGNMENT`): `Enum` default=`"start"` [values=start/center/end/stretch; flags=bindable] — Alignment of tabs inside the tab bar.
   - `tabOverflow` (`LNV_PROP_TAB_OVERFLOW`): `Enum` default=`"scroll"` [values=scroll/shrink; flags=bindable] — Behavior when tabs exceed the tab bar extent (scroll or shrink).
+  - `tabSwitchMode` (`LNV_PROP_TAB_SWITCH_MODE`): `Enum` default=`"linear"` [values=linear/mru; flags=bindable] — Ctrl+Tab / Ctrl+Shift+Tab switching order: visual linear order (linear) or most-recently-used with switcher popup (mru).
   - `canReorder` (`LNV_PROP_CAN_REORDER`): `Bool` default=`false` [flags=bindable] — Whether the user can move tabs to another place in this tab bar: by dragging, with Alt and the arrow keys along the bar, and with a screen reader. The control only asks: it gets onDrop with the tab in `items->ranges` and the place in `place.index`, and the application moves the page with lnv_node_insert_before. Needs lnv_app_enable_drag_drop or lnv_ui_enable_drag_drop. dropTypes and dropActions do not matter for this. Experimental.
   - `TabView.title` (`LNV_PROP_TAB_VIEW_TITLE`): `String` default=`""` [flags=attached,bindable] — Attached tab label text on each page child.
   - `TabView.iconName` (`LNV_PROP_TAB_VIEW_ICON_NAME`): `String` default=`""` [flags=attached,bindable] — Attached tab icon name on each page child.
   - `TabView.closable` (`LNV_PROP_TAB_VIEW_CLOSABLE`): `Bool` default=`false` [flags=attached,bindable] — Attached flag showing a close button on the tab; raises onTabCloseRequested without auto-destroying the page.
-  - `TabView.disabled` (`LNV_PROP_TAB_VIEW_DISABLED`): `Bool` default=`false` [flags=attached,bindable] — Attached flag disabling selection of the tab.
+  - `TabView.disabled` (`LNV_PROP_TAB_VIEW_DISABLED`): `Bool` default=`false` [flags=attached,bindable] — Attached flag disabling selection of the tab. Disabling the currently viewed page temporarily displays the nearest enabled page without altering selectedIndex or raising onTabChange; re-enabling restores it.
+  - `TabView.dirty` (`LNV_PROP_TAB_VIEW_DIRTY`): `Bool` default=`false` [flags=attached,bindable] — Attached flag marking a page as having unsaved changes: displays a dirty dot indicator and appends the modified description for assistive technology.
+  - `TabView.pinned` (`LNV_PROP_TAB_VIEW_PINNED`): `Bool` default=`false` [flags=attached,bindable] — Attached flag pinning a tab to the start of the tab bar (LTR left / RTL right), replacing its close button with a non-clickable pin indicator and suppressing user close requests without changing child indices.
 - Events:
-  - `onTabChange` (`LNV_UI_EVENT_TAB_CHANGE`, routing=`bubble`): Raised when selectedIndex changes, also when only the place of the page in view is another one.
+  - `onTabChange` (`LNV_UI_EVENT_TAB_CHANGE`, routing=`bubble`): Raised when the viewed page or its index changes (including old_index == new_index when the viewed page is removed and the next page takes its index). Not raised when disabling/re-enabling the page at selectedIndex.
   - `onTabCloseRequested` (`LNV_UI_EVENT_TAB_CLOSE_REQUESTED`, routing=`bubble`): Raised when the user requests closing a closable tab (close button, middle-click, Delete, Ctrl+W).
 - States: `hover`, `focused`, `focusVisible`, `disabled`
 
@@ -2350,6 +2354,10 @@ LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const c
 LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint);;
 LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio);;
 LNV_API LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_floating);;
+LNV_API LnvResult lnv_dock_space_set_panel_pinned(LnvUi *ui, LnvNode dock, const char *panel_id, bool pinned);;
+LNV_API LnvResult lnv_dock_space_is_panel_pinned(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_pinned);;
+LNV_API LnvResult lnv_dock_space_set_panel_dirty(LnvUi *ui, LnvNode dock, const char *panel_id, bool dirty);;
+LNV_API LnvResult lnv_dock_space_is_panel_dirty(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_dirty);;
 LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);;
 LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock, char *out_buf, size_t buf_cap, size_t *out_len);;
 LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json);;

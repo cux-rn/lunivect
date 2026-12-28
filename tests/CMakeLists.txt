@@ -1135,6 +1135,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
         ui/test_ui_reorder_tabs.c
+        ui/test_ui_doc_tabs.c
         ui/test_ui_reorder_tree.c
         ui/test_ui_drag_text.c
         ui/test_ui_extra.c
@@ -1224,7 +1225,7 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.a11y COMMAND lnv_ui_tests ui.a11y.)
     set_tests_properties(ui.a11y PROPERTIES TIMEOUT 120 LABELS "unit")
     # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
-    add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.widgets.basic. ui.widgets.controls.
+    add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.doc_tabs. ui.widgets.basic. ui.widgets.controls.
              ui.widgets.extended. ui.edge_fade.)
     set_tests_properties(ui.derived PROPERTIES TIMEOUT 300 LABELS "unit" ENVIRONMENT "LNV_TEST_DERIVED=1")
     add_test(NAME ui.invariants COMMAND lnv_ui_tests ui.invariants.)
@@ -1249,8 +1250,9 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
     add_test(NAME ui.reorder COMMAND lnv_ui_tests ui.reorder.)
     add_test(NAME ui.tabs COMMAND lnv_ui_tests ui.tabs.)
+    add_test(NAME ui.doc_tabs COMMAND lnv_ui_tests ui.doc_tabs.)
     add_test(NAME ui.text_drag COMMAND lnv_ui_tests ui.text_drag.)
-    set_tests_properties(ui.drag ui.reorder ui.tabs ui.text_drag PROPERTIES TIMEOUT 120 LABELS "unit")
+    set_tests_properties(ui.drag ui.reorder ui.tabs ui.doc_tabs ui.text_drag PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.text COMMAND lnv_ui_tests ui.text.)
     set_tests_properties(ui.text PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
@@ -1732,6 +1734,9 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.header_nav_and_accent_polish
              COMMAND lnv_gallery_tests app.gallery.header_nav_and_accent_polish)
     set_tests_properties(app.gallery.header_nav_and_accent_polish PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.workbench_page
+             COMMAND lnv_gallery_tests app.gallery.workbench_page)
+    set_tests_properties(app.gallery.workbench_page PROPERTIES TIMEOUT 120 LABELS "unit")
     if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
         target_link_libraries(lnv_gallery_tests PRIVATE Lunivect::App)
         target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GALLERY_HAS_APP=1)

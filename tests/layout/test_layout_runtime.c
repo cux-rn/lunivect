@@ -7241,6 +7241,99 @@ static void test_ki1317_single_child_row_theme(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_doc_tabs_lnvl_and_hot_reload(void)
+{
+    static const char k_v1[] =
+        "--! lnvl 1\n"
+        "{ TabView;\n"
+        "    id = \"docs\";\n"
+        "    tabSwitchMode = \"mru\";\n"
+        "    selectedIndex = bind { \"sel\", mode = \"twoway\" };\n"
+        "    { Panel; id = \"p0\"; [\"TabView.title\"] = \"A\"; [\"TabView.pinned\"] = true; [\"TabView.dirty\"] = bind { \"d0\", mode = \"twoway\" }; };\n"
+        "    { Panel; id = \"p1\"; [\"TabView.title\"] = \"B\"; [\"TabView.pinned\"] = false; [\"TabView.dirty\"] = true; };\n"
+        "}\n";
+    static const char k_v2[] =
+        "--! lnvl 1\n"
+        "{ TabView;\n"
+        "    id = \"docs\";\n"
+        "    tabSwitchMode = \"linear\";\n"
+        "    selectedIndex = bind { \"sel\", mode = \"twoway\" };\n"
+        "    { Panel; id = \"p0\"; [\"TabView.title\"] = \"A\"; [\"TabView.pinned\"] = false; [\"TabView.dirty\"] = bind { \"d0\", mode = \"twoway\" }; };\n"
+        "    { Panel; id = \"p1\"; [\"TabView.title\"] = \"B\"; [\"TabView.pinned\"] = true; [\"TabView.dirty\"] = false; };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    TestAllocCtx_ tac;
+    LnvAllocator tal;
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc1 = NULL, *doc2 = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvNode tv, p0, p1;
+    LnvValue ev_val;
+
+    ta_init_(&tac, &tal);
+    cd.allocator = &tal;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+    {
+        LnvValue v = mk_i32_(0);
+        LNV_CHECK_OK(lnv_store_set(store, "sel", &v));
+        v.type = LNV_VALUE_BOOL;
+        v.u.b = true;
+        LNV_CHECK_OK(lnv_store_set(store, "d0", &v));
+    }
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_v1, strlen(k_v1), NULL, &doc1, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_v2, strlen(k_v2), NULL, &doc2, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    idesc.model = lnv_store_model(store);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc1, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 420.0f, 240.0f, 16 * LNV_NS_PER_MS);
+
+    tv = lnv_ui_find(ui, (LnvNode){0u}, "docs");
+    p0 = lnv_ui_find(ui, tv, "p0");
+    p1 = lnv_ui_find(ui, tv, "p1");
+    LNV_REQUIRE(tv.id != 0u && p0.id != 0u && p1.id != 0u);
+    memset(&ev_val, 0, sizeof(ev_val));
+    LNV_CHECK_OK(lnv_node_get(ui, tv, LNV_PROP_TAB_SWITCH_MODE, &ev_val));
+    LNV_CHECK(ev_val.type == LNV_VALUE_ENUM && ev_val.u.bits == LNV_PROP_TAB_SWITCH_MODE_MRU);
+    LNV_CHECK(lnv_node_get_bool(ui, p0, LNV_PROP_TAB_VIEW_PINNED));
+    LNV_CHECK(lnv_node_get_bool(ui, p0, LNV_PROP_TAB_VIEW_DIRTY));
+    LNV_CHECK(lnv_node_get_bool(ui, p1, LNV_PROP_TAB_VIEW_DIRTY));
+
+    /* Hot-reload patch flips pinned, dirty, and tabSwitchMode while preserving two-way selectedIndex. */
+    LNV_CHECK_OK(lnv_layout_apply_patch(inst, doc2, NULL));
+    step_ui_(ui, 420.0f, 240.0f, 32 * LNV_NS_PER_MS);
+    memset(&ev_val, 0, sizeof(ev_val));
+    LNV_CHECK_OK(lnv_node_get(ui, tv, LNV_PROP_TAB_SWITCH_MODE, &ev_val));
+    LNV_CHECK(ev_val.type == LNV_VALUE_ENUM && ev_val.u.bits == LNV_PROP_TAB_SWITCH_MODE_LINEAR);
+    LNV_CHECK(!lnv_node_get_bool(ui, p0, LNV_PROP_TAB_VIEW_PINNED));
+    LNV_CHECK(lnv_node_get_bool(ui, p1, LNV_PROP_TAB_VIEW_PINNED));
+    LNV_CHECK(!lnv_node_get_bool(ui, p1, LNV_PROP_TAB_VIEW_DIRTY));
+    {
+        LnvValue v = mk_i32_(1);
+        LNV_CHECK_OK(lnv_store_set(store, "sel", &v));
+        step_ui_(ui, 420.0f, 240.0f, 48 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(ui, tv, LNV_PROP_SELECTED_INDEX), 1);
+    }
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc2);
+    lnv_layout_doc_release(doc1);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -7307,6 +7400,7 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki1312_set_model_full_traversal_and_null_twoway_fallback", test_ki1312_set_model_full_traversal_and_null_twoway_fallback },
     { "layout.runtime.ki1317_repeat_key_destroy_null_and_single_child", test_ki1317_repeat_key_destroy_null_and_single_child },
     { "layout.runtime.ki1317_single_child_row_theme", test_ki1317_single_child_row_theme },
+    { "layout.runtime.doc_tabs_lnvl_and_hot_reload", test_doc_tabs_lnvl_and_hot_reload },
     { "layout.runtime.ki1324_when_param_truthiness", test_ki1324_when_param_truthiness },
     { "layout.runtime.rfc0044_const_param_alloc_count", test_rfc0044_const_param_alloc_count },
 };

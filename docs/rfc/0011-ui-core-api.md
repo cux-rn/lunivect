@@ -342,7 +342,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 
 | 属性 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `width`、`height` | Length | `auto` | `Row`、`Column` 按 `fill`/权重分配剩余空间；在只按格子摆放子节点的容器里（`Grid`、`Stack`、`Panel`、`Window`、`Tooltip`、`Button` 等），`fill` 占满格子，不看 `hAlign`/`vAlign`；`Grid` 分配空间的权重写在 `columns`、`rows` 上（2026-12-25 改，`KI-2059`） |
+| `width`、`height` | Length | `auto` | `Row`、`Column` 按 `fill`/权重分配剩余空间；在只按格子摆放子节点的容器里（`Grid`、`Stack`、`Panel`、`Window`、`Tooltip`、`Button` 等），`fill` 占满格子，不看 `hAlign`/`vAlign`；`Grid` 分配空间的权重写在 `columns`、`rows` 上（2026-12-25 改，`KI-2059`）。写了大小的方向，子节点就用这个大小（按最小、最大值限制后）测量，哪怕父容器没有这么大（2026-12-28 补，`KI-2103`） |
 | `minWidth`、`minHeight` | Length | 0 | 只允许 `dp`、`px`、`%`、`em` |
 | `maxWidth`、`maxHeight` | Length | `auto`（不限） | 同上；`auto` 表示不限（2026-12-08 修订） |
 | `margin` | Thickness | 0 | |
@@ -375,7 +375,7 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
 - **测量**：自下而上。父节点给子节点约束，`max` 可以是 INFINITY；子节点返回期望尺寸和可选的基线。结果按约束缓存：约束不变、子树不脏时直接返回缓存。
 - **排列**：自上而下，父节点给子节点最终矩形（扣除外边距之后）。
 - **取整**：最终矩形的左上和右下各自在物理像素上取整，`x0 = round(x × s) / s`，右下角同理。所以相邻节点没有缝隙，1 px 的边框清晰。正好在一个像素中间的边（很常见，例如 1.5 倍缩放时四等分）向右、向下，并有 1/64 像素的余地，这样浮点误差不会让两边各取一个（2026-12-25 补，`KI-2096`）。
-- **RTL**：有效方向为 RTL 且 `mirror` 为真时，Row 的主轴、Dock 的左右、Grid 的列顺序都镜像。Absolute 的 `left` 和 `right` 不互换。
+- **RTL**：有效方向为 RTL 且 `mirror` 为真时，Row 的主轴、`Column` 的 `crossAlign`（`start` 是右边）、Dock 的左右、Grid 的列顺序都镜像。`hAlign = stretch` 而占不满格子（有 `maxWidth`）的，按 `start` 摆（2026-12-28 补，`KI-2091`、`KI-2118`）。Absolute 的 `left` 和 `right` 不互换。
 - **单位换算**：
   - `%` 相对父容器在该轴上可用的空间。父容器在该轴上不限（INFINITY）时，按 `auto` 处理。各容器的“可用空间”（2026-12-25 补，`KI-2090`）：
     - 一般是父容器内框的大小，先减去子节点自己的外边距。`Row`、`Column` 的主轴也是，不减去兄弟节点和 `gap`：`50%`、`50%` 加上 `gap` 会超出，要分剩余空间用 `fill`；
@@ -833,6 +833,12 @@ LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const L
 - **路径**（2026-12-09 随 `RFC-0015` 修订）：Phase 2 初版仅支持点分标识符（`user.name`）；Phase 3 由 `RFC-0015` §2.6 正式修订为 `path = ident , { "." , ident | "[" , index , "]" }`（`index` 为 `0` 或不以 `0` 开头的十进制非负整数 `<= INT32_MAX`，每个 `[i]` 计入 16 段上限，总长 ≤ 256 字节）。
 - **批处理**（UI 文档 §7）：模型的变更通知只把绑定标成脏，在下一次 `update` 里统一取值并应用。同一路径在一帧里变多次，只取最后的值。
 - **双向绑定**：控件因用户操作改了属性（例如 TextField 的 `text`），UI 在同一次分发里调用模型的 `set`。模型因此发回的通知，对同一个绑定忽略一次，防止回声。
+- **两边不一样时听谁的**（2026-12-28 补，`KI-361`、`KI-363`、`KI-2002`、`KI-2138`、`KI-2165`）：
+  1. 写回模型的是属性**当时**的值，不是进来时的参数：控件在 `property_changed` 里又改了它（例如限制到范围内），模型得到的是改过的值。
+  2. 模型的 `set` 失败，或者它在 `set` 期间发了通知而 `get` 得到的值和写进去的不同，说明模型不接受：下一次 `update` 把模型的值送回控件。`get` 也失败就维持原样。
+  3. `set` 返回 `LNV_ERR_OUT_OF_MEMORY`（或者拼要写的值时没有内存）不算拒绝：在绑定上记一笔，每次 `update` 用控件当时的值再写，直到写成。其间模型自己变了，以模型为准，不再写。
+  4. `update` 正在把模型的值送给控件时，控件因此改了另一个属性，而那个属性的绑定也有新值在等：不写回，等着的值随后送到。用户操作引起的改动不受这一条影响。
+  5. 给已有绑定的属性重新绑定：先订阅新的、读到新值并检查类型，都成功了才拆旧的、写属性。中途任何一步失败，旧绑定和属性都不变。拆旧的在前，写属性在后，新模型的值不会写进旧模型。
 - **转换函数**：`convert` 失败时，这次更新不应用，记一次警告日志，绑定保留。
 - **解除**：`lnv_ui_unsubscribe` 解除绑定；`lnv_node_clear` 同样解除。
 - **线程**：模型在 UI 的属主线程上使用。其他线程上的数据，用 `lnv_ui_post` 送到属主线程再写模型。

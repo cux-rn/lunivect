@@ -2495,6 +2495,11 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_HEX_COLOR     19u /* "Hex color"  — the text field */
 /* DateTimePicker (RFC-0041): only for screen readers */
 #define LNV_UI_STR_TIME          20u /* "Time"       — the time field in the popup */
+/* Document tabs (RFC-0028 §8.1): appended to accessible description */
+#define LNV_UI_STR_TAB_MODIFIED  21u /* "modified"   — dirty / unsaved tab state */
+#define LNV_UI_STR_TAB_PINNED    22u /* "pinned"     — pinned tab state */
+/* Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4) */
+#define LNV_UI_STR_TAB_POSITION  23u /* "{0} of {1}" — its place in the list, how many there are */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
@@ -2789,7 +2794,12 @@ LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);
  */
 LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 
-/** args of onTabChange: also when the page in view is the same, but has another number, because pages have moved. */
+/** args of onTabChange: emitted when the viewed page or its index changes, including when pages
+ *  move/insert/remove around the same page or when removing the viewed page brings the next page
+ *  into the same index (`old_index == new_index`). Note: `LNV_PROP_SELECTED_INDEX` on TabView is
+ *  the application's requested index; when that page is disabled (`LNV_PROP_TAB_VIEW_DISABLED`),
+ *  the nearest enabled page is displayed without changing `selectedIndex` or emitting onTabChange,
+ *  and re-enabling that page brings it back into view. */
 typedef struct LnvTabChangeEventArgs {
     int32_t old_index;
     int32_t new_index;

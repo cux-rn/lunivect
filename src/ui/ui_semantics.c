@@ -1927,11 +1927,15 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
         lnv_uisem_notify_name_(ui, sid);
         return;
     }
-    if (prop_id == LNV_PROP_TAB_VIEW_TITLE) {
+    if (prop_id == LNV_PROP_TAB_VIEW_TITLE || prop_id == LNV_PROP_TAB_VIEW_PINNED ||
+        prop_id == LNV_PROP_TAB_VIEW_DIRTY) {
         const LnvUiNode_ *tv_parent = NULL;
         if (lnv_uisem_parent_is_widget_(ui, n, LNV_WIDGET_TAB_VIEW, &tv_parent)) {
             uint32_t idx = 0u;
             LnvNode ch = tv_parent->first_child;
+            if (prop_id == LNV_PROP_TAB_VIEW_PINNED) {
+                lnv_uisem_notify_structure_(ui, tv_parent->self_handle);
+            }
             while (ch.id != 0u) {
                 const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
                 if (cn == NULL) break;
@@ -1943,7 +1947,7 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
                 ch = cn->next_sibling;
             }
         }
-        lnv_uisem_notify_name_(ui, sid);
+        if (prop_id == LNV_PROP_TAB_VIEW_TITLE) lnv_uisem_notify_name_(ui, sid);
         return;
     }
     if (prop_id == LNV_PROP_TEXT) {

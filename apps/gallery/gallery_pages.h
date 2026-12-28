@@ -7,6 +7,7 @@
 
 #include "lunivect/ui.h"
 #include "lunivect/ui_pro.h"
+#include "lunivect/ui_workbench.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -25,7 +26,8 @@ typedef enum LnvGalleryPageId {
     LNV_GAL_PAGE_EXTENDED = 8,
     LNV_GAL_PAGE_OVERLAYS_TABS = 9,
     LNV_GAL_PAGE_PRO_WIDGETS = 10,
-    LNV_GAL_PAGE_COUNT = 11
+    LNV_GAL_PAGE_WORKBENCH = 11,
+    LNV_GAL_PAGE_COUNT = 12
 } LnvGalleryPageId;
 
 typedef struct LnvGalleryListModel {
@@ -111,6 +113,15 @@ typedef struct LnvGalleryState {
     LnvGalleryProTreeModel pro_tree_model;
     LnvGalleryProTableModel pro_table_model;
     LnvGalleryProPropSource pro_prop_src;
+
+    /* Workbench showcase handles & resources (T5-WB-06). */
+    LnvMenuModel *wb_menu_model;
+    LnvNode wb_menu_bar;
+    LnvNode wb_tool_bar;
+    LnvNode wb_dock;
+    LnvNode wb_status_bar;
+    LnvCommand wb_cmds[5];
+    uint32_t wb_doc_seq;
 
     LnvRender2DImage sample_image;
     bool owns_sample_image;

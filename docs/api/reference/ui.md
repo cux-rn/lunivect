@@ -3378,6 +3378,19 @@ ColorPicker (RFC-0041): only for screen readers
 DateTimePicker (RFC-0041): only for screen readers
 
 ```c
+#define LNV_UI_STR_TAB_MODIFIED  21u /* "modified"   — dirty / unsaved tab state */
+#define LNV_UI_STR_TAB_PINNED    22u /* "pinned"     — pinned tab state */
+```
+
+Document tabs (RFC-0028 §8.1): appended to accessible description
+
+```c
+#define LNV_UI_STR_TAB_POSITION  23u /* "{0} of {1}" — its place in the list, how many there are */
+```
+
+Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4)
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
@@ -3785,7 +3798,12 @@ typedef struct LnvTabChangeEventArgs {
 } LnvTabChangeEventArgs;
 ```
 
-args of onTabChange: also when the page in view is the same, but has another number, because pages have moved.
+args of onTabChange: emitted when the viewed page or its index changes, including when pages
+ move/insert/remove around the same page or when removing the viewed page brings the next page
+ into the same index (`old_index == new_index`). Note: `LNV_PROP_SELECTED_INDEX` on TabView is
+ the application's requested index; when that page is disabled (`LNV_PROP_TAB_VIEW_DISABLED`),
+ the nearest enabled page is displayed without changing `selectedIndex` or emitting onTabChange,
+ and re-enabling that page brings it back into view.
 
 #### `LnvTabCloseEventArgs`
 
@@ -6582,6 +6600,9 @@ typedef struct LnvDockPanelDesc {
     float min_height_dip;
     bool closable;
     bool floatable;
+    /* Tail extensions (RFC-0028 §8.1–8.2, read via LNV_DESC_HAS; @stability experimental). */
+    bool pinned;
+    bool dirty;
 } LnvDockPanelDesc;
 ```
 
@@ -6699,6 +6720,69 @@ Query whether `panel_id` in `dock` is currently floating in a secondary viewport
         or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
+#### `lnv_dock_space_set_panel_pinned`
+
+```c
+LNV_API LnvResult lnv_dock_space_set_panel_pinned(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                  bool pinned);
+```
+
+Pin or unpin `panel_id` in `dock` (RFC-0028 §8.2). Pinned panels appear first in their tab group
+(LTR left / RTL right) in stable index order, show a non-clickable pin indicator, and suppress
+user close requests (close button, middle-click, Ctrl+W, Delete, accessibility close) while
+leaving programmatic `lnv_dock_space_remove_panel` unaffected.
+Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui` and `panel_id`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+        LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_is_panel_pinned`
+
+```c
+LNV_API LnvResult lnv_dock_space_is_panel_pinned(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                 bool *out_pinned);
+```
+
+Query whether `panel_id` in `dock` is pinned (RFC-0028 §8.2). Safe to call during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui` and `panel_id`; writes `*out_pinned`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_set_panel_dirty`
+
+```c
+LNV_API LnvResult lnv_dock_space_set_panel_dirty(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                 bool dirty);
+```
+
+Mark or unmark `panel_id` in `dock` as having unsaved changes (RFC-0028 §8.1). Dirty panels
+display a dot indicator (switching to a close icon on hover/focus/press when closable and not
+pinned) and expose the modified description to assistive technology. Not persisted in layout JSON.
+Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui` and `panel_id`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+        LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_is_panel_dirty`
+
+```c
+LNV_API LnvResult lnv_dock_space_is_panel_dirty(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                bool *out_dirty);
+```
+
+Query whether `panel_id` in `dock` is marked dirty (RFC-0028 §8.1). Safe to call during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui` and `panel_id`; writes `*out_dirty`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 #### `lnv_dock_space_panel_count`
 
 ```c
@@ -6737,6 +6821,8 @@ LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvS
 Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`,
 including `"active"`, optional `"default_center"`, `"root"`, and `"floating"`) into `out_json`
 (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
+Each `TABS` group optionally writes `"pinned": [...]` for its pinned panel IDs (omitted when none
+are pinned); `"panels"` stays in index order and `dirty` state is not persisted (RFC-0028 §8.2, §8.4).
 For floating panels, `x`/`y` serialize the current effective viewport position in RFC-0026
 virtual desktop coordinates (normalized to `[-32768, 32768]`; reported solely by `LnvApp` on
 platforms with global window positioning, or preserving the last placement hint on Wayland/host)
@@ -6763,7 +6849,10 @@ panels <= `LNV_DOCK_MAX_PANELS`, `panel_id` <= `LNV_DOCK_MAX_PANEL_ID_BYTES`), r
 JSON, unknown versions, NaN/Inf or out-of-range split ratios (`[0.05, 0.95]`), duplicate object
 keys (including Unicode-escaped keys), and duplicate `panel_id` entries.
 On any validation, precondition, limit, or allocation failure, existing workspace state is left
-completely unchanged. Unknown panel IDs in JSON are ignored; registered panels absent from JSON
+completely unchanged. Unknown panel IDs in JSON are ignored; optional `"pinned"` arrays on `TABS`
+groups ignore IDs not listed in that group's `"panels"`, reject duplicates or malformed entries
+with atomic rollback, and leave `dirty` flags untouched; older layouts without `"pinned"` unpin
+panels cleanly. Registered panels absent from JSON
 fall back into the preserved `"default_center"` group (or deterministically the first leaf when
 omitted/missing, never losing or leaking content nodes). Existing floating viewports are torn
 down cleanly when panels return to the docked tree.
@@ -7040,6 +7129,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ACCESSIBLE_HIDDEN 181u /* Enum · Node */
 #define LNV_PROP_TEXT_DRAG 182u /* Bool · TextArea, TextField */
 #define LNV_PROP_EDGE_FADE 183u /* Float · ListView, ScrollArea, ScrollView, TableView, TextArea, TreeView */
+#define LNV_PROP_TAB_VIEW_DIRTY 184u /* Bool · TabView */
+#define LNV_PROP_TAB_VIEW_PINNED 185u /* Bool · TabView */
+#define LNV_PROP_TAB_SWITCH_MODE 186u /* Enum · DockSpace, TabView */
 ```
 
 ### Built-in enum property values
@@ -7128,6 +7220,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_PLACEMENT_BOTTOM 1u
 #define LNV_PROP_TAB_PLACEMENT_START 2u
 #define LNV_PROP_TAB_PLACEMENT_END 3u
+#define LNV_PROP_TAB_SWITCH_MODE_LINEAR 0u
+#define LNV_PROP_TAB_SWITCH_MODE_MRU 1u
 #define LNV_PROP_V_ALIGN_STRETCH 0u
 #define LNV_PROP_V_ALIGN_START 1u
 #define LNV_PROP_V_ALIGN_CENTER 2u

@@ -349,6 +349,8 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 - **树的键盘**：Alt+↑、Alt+↓ 在同一个上级里移动，Alt+→ 放进上一项，Alt+← 放到上级后面。**标签页**用 Alt+←、Alt+→，竖的标签条用 Alt+↑、Alt+↓。
 - 树默认 `dropPlaces = "both"`，可以放进一项。只换次序、不许改层级时，在 `onDragOver` 里比较 `place.parent`，不合适就 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)`。
 - 拖着东西停在收起的节点或另一个标签上 0.7 秒，节点会展开，标签会切过去。
+- `TabView` 的 `selectedIndex` 是应用要的那一页；如果那一页被设成 `TabView.disabled = true`，界面会临时显示最近的能用的页，`selectedIndex` 不变也不发 `onTabChange`，重新启用后自然回到那一页。
+- **文档标签（未保存、固定与 MRU `Ctrl+Tab`）**：`TabView` 的页面子节点支持附加属性 `TabView.dirty`（未保存圆点，有关闭钮时悬停/聚焦/按下切为 `×`，不可关闭或固定时紧跟标题并占排版宽度）与 `TabView.pinned`（固定在标签条起始端，LTR 靠左、RTL 靠右，显示不可点击的图钉图标，抑制关闭钮/中键/`Ctrl+W`/`Delete` 且不吃掉按键；子节点的下标不因固定而改变，拖动换位置限于固定组或普通组内部）；`DockSpace` 在 `LnvDockPanelDesc` 末尾提供 `pinned`/`dirty` 并提供 `lnv_dock_space_set_panel_{pinned,dirty}` / `is_panel_{pinned,dirty}`，布局 JSON 在每组 `"tabs"` 上可选保存 `"pinned"`（不保存 `dirty`）。无障碍描述自动拼入内置文案 `LNV_UI_STR_TAB_PINNED` / `LNV_UI_STR_TAB_MODIFIED`（可通过 `lnv_ui_set_string_overrides` 覆写）。`tabSwitchMode`（`linear` / `mru`）控制 `Ctrl+Tab` / `Ctrl+Shift+Tab`：`TabView` 默认 `linear`，`DockSpace` 默认 `mru`；`mru` 模式下按住 `Ctrl` 只移动高亮、150 ms 后显示最多 12 行的切换弹层，松开 `Ctrl` 提交、`Esc`/失焦取消。高亮变了，读屏软件念出标题和内置文案 `LNV_UI_STR_TAB_POSITION`（`"{0} of {1}"`）。
 
 ### 拖文字
 
