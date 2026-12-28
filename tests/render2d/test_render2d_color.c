@@ -1128,16 +1128,193 @@ static void run_color_output(LnvGpuBackend backend)
     }
 }
 
+/* ---- Pictures in half floats (sections 4.5 and 8.3) --------------------------------------------- */
+
+#define CO_TEXELS 8
+
+typedef struct CoPicture {
+    double texel[CO_TEXELS][4];   /* straight, extended sRGB */
+    LnvRender2DImage plain, hdr;  /* the same pixels; `hdr` says how bright they are */
+    LnvColor8 tint;
+    float opacity;
+} CoPicture;
+
+static void co_draw_picture(LnvCanvas *c, void *user)
+{
+    const CoPicture *s = (const CoPicture *)user;
+    const LnvRect part = lnv_rect(2.0f, 0.0f, 1.0f, 1.0f);
+    LnvMat3 turn;
+    int row;
+    for (row = 0; row < 2; ++row) {
+        const LnvRender2DImage image = row == 0 ? s->plain : s->hdr;
+        const float y = (float)row * 40.0f;
+        lnv_canvas_draw_image(c, image, NULL, lnv_rect(0.0f, y, 80.0f, 10.0f), lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        lnv_canvas_push_opacity(c, s->opacity);
+        lnv_canvas_draw_image(c, image, NULL, lnv_rect(0.0f, y + 10.0f, 80.0f, 10.0f), s->tint, LNV_CANVAS_SAMPLING_NEAREST);
+        lnv_canvas_pop(c);
+        lnv_canvas_draw_image(c, image, &part, lnv_rect(100.0f, y, 11.0f, 11.0f), lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        turn = lnv_mat3_rotate(0.05f);   /* not along the pixels */
+        turn.m[6] = 130.5f;
+        turn.m[7] = y + 10.5f;
+        lnv_canvas_push_transform(c, &turn);
+        lnv_canvas_draw_image(c, image, &part, lnv_rect(-10.0f, -10.0f, 20.0f, 20.0f), lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+        lnv_canvas_pop(c);
+    }
+}
+
+/* What `texel` becomes over opaque black, as the target stores it. `map`: with the tone curve. */
+static CoPixel co_picture(const double texel[4], bool map, double peak, const CoScreen *s, bool linear, LnvColor8 tint, double opacity)
+{
+    const double t[3] = {tint.r / 255.0, tint.g / 255.0, tint.b / 255.0};
+    double v[3], a = texel[3] < 1.0 ? texel[3] : 1.0, m = 0.0, f, y, lo;
+    CoPixel p;
+    int i;
+    for (i = 0; i < 3; ++i) v[i] = isnan(texel[i]) ? 0.0 : texel[i];
+    if (map) {
+        for (i = 0; i < 3; ++i) {
+            v[i] = co_decode(v[i]);
+            if (v[i] > m) m = v[i];
+        }
+        f = m > 0.0 ? co_eetf(m * s->white, peak, s->white * s->headroom) / (m * s->white) : 1.0;
+        for (i = 0; i < 3; ++i) v[i] *= f;
+        if (!s->extended) {
+            y = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+            lo = v[0] < v[1] ? v[0] : v[1];
+            if (v[2] < lo) lo = v[2];
+            for (i = 0; i < 3 && lo < 0.0; ++i) v[i] = y + (v[i] - y) * y / (y - lo);
+        }
+        for (i = 0; i < 3; ++i) v[i] = co_encode(v[i]);
+    }
+    a *= tint.a / 255.0 * opacity;
+    for (i = 0; i < 3; ++i) {
+        v[i] = (s->extended ? v[i] : co_sat(v[i])) * t[i];
+        p.c[i] = (linear ? co_decode(v[i]) : v[i]) * a;
+    }
+    p.c[3] = 1.0;
+    return p;
+}
+
+static void co_check_picture(const SfFx *f, const CoPicture *s, double max_light, const CoScreen *screen, bool linear, bool bytes, const char *what)
+{
+    const LnvColor8 white = lnv_color8(255, 255, 255, 255);
+    int row, i, k, n;
+    for (row = 0; row < 2; ++row) {
+        const bool map = row == 1 && max_light > screen->headroom;
+        for (i = 0; i < CO_TEXELS * 2 + 2; ++i) {
+            const double *texel = s->texel[i < CO_TEXELS * 2 ? i % CO_TEXELS : 2];
+            const bool second = i >= CO_TEXELS && i < CO_TEXELS * 2;
+            const int x = i < CO_TEXELS * 2 ? (i % CO_TEXELS) * 10 + 5 : i == CO_TEXELS * 2 ? 105 : 130, y = row * 40 + (second ? 15 : i > CO_TEXELS * 2 ? 10 : 5);
+            const CoPixel want = co_picture(texel, map, max_light * screen->white, screen, linear, second ? s->tint : white, second ? s->opacity : 1.0);
+            if (!bytes) {
+                co_expect(f, x, y, want, i > CO_TEXELS * 2 ? 0.012 : 0.004, what);   /* where a texel is met to 1 / 256 only */
+                continue;
+            }
+            for (k = 0, n = 0; k < 3; ++k) {
+                if (fabs(f->px[(size_t)y * SF_PITCH + (size_t)x * 4u + (size_t)k] - want.c[k] * 255.0) > 1.01) ++n;
+            }
+            if (n != 0) {
+                const unsigned char *p = f->px + (size_t)y * SF_PITCH + (size_t)x * 4u;
+                lnv_test_failf(__FILE__, __LINE__, "%s at %d, %d: %u %u %u, not %.1f %.1f %.1f", what, x, y, p[0], p[1], p[2], want.c[0] * 255.0,
+                               want.c[1] * 255.0, want.c[2] * 255.0);
+            }
+        }
+    }
+}
+
+static void run_color_pictures(LnvGpuBackend backend)
+{
+    static const CoScreen screens[] = {{203.0, 1.0, true}, {203.0, 2.0, true}, {100.0, 3.0, true}, {203.0, 8.0, true}};
+    const LnvColor8 black = lnv_color8(0, 0, 0, 255);
+    const double max_light = 5.0;
+    CoPicture s;
+    uint16_t half[CO_TEXELS][4];
+    int pass, i, k;
+    memset(&s, 0, sizeof(s));
+    s.tint = lnv_color8(128, 255, 64, 200);
+    s.opacity = 0.5f;
+    for (i = 0; i < CO_TEXELS; ++i) s.texel[i][0] = s.texel[i][1] = s.texel[i][2] = 0.5, s.texel[i][3] = 1.0;
+    s.texel[1][0] = 1.0930;     /* the red of P3 */
+    s.texel[1][1] = -0.2267;
+    s.texel[1][2] = -0.1501;
+    for (k = 0; k < 3; ++k) s.texel[2][k] = co_encode(5.0);
+    s.texel[3][0] = co_encode(5.0);
+    s.texel[3][1] = co_encode(1.0);
+    s.texel[3][2] = co_encode(-0.1);
+    for (k = 0; k < 3; ++k) s.texel[4][k] = co_encode(3.0);
+    s.texel[4][3] = 0.5;
+    s.texel[5][3] = 0.0;
+    s.texel[6][0] = NAN;
+    s.texel[7][3] = 1.5;
+    for (i = 0; i < CO_TEXELS; ++i) {
+        for (k = 0; k < 4; ++k) half[i][k] = co_to_half(s.texel[i][k]);
+    }
+    for (pass = 0; pass < 2; ++pass) {   /* half floats; 8 bits */
+        SfFx f;
+        LnvRender2DImageDesc id = lnv_render2d_image_desc_default();
+        LnvRender2DImage none;
+        CoScreen screen = {203.0, 1.0, false};
+        size_t n;
+        if (!sf_init(&f, backend, pass == 0 ? LNV_GPU_FORMAT_RGBA16_FLOAT : LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+        id.width = CO_TEXELS;
+        id.height = 1u;
+        id.format = LNV_RENDER2D_IMAGE_RGBA16F;
+        id.pixels = half;
+        LNV_CHECK_OK(lnv_render2d_image_create(f.r2d, &id, &s.plain));
+        LNV_CHECK_OK(lnv_render2d_image_create_hdr(f.r2d, &id, (float)max_light, &s.hdr));
+        for (n = 0u; n < CO_COUNT(screens) && pass == 0; ++n) {
+            LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, (float)screens[n].white, (float)screens[n].headroom, black, co_draw_picture, &s));
+            co_check_picture(&f, &s, max_light, &screens[n], false, false, "extended");
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+            LNV_CHECK(lnv_r2d_take_light_(f.r2d) == (float)max_light);
+#endif
+        }
+        LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_FROM_FORMAT, 0.0f, 0.0f, black, co_draw_picture, &s));
+        co_check_picture(&f, &s, max_light, &screen, pass == 0, pass == 1, pass == 0 ? "linear" : "8 bits");
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+        LNV_CHECK(lnv_r2d_take_light_(f.r2d) == 0.0f);
+#endif
+        if (pass == 0) {   /* a part of it is replaced */
+            const uint16_t other[4] = {0x3400u, 0x3800u, 0x3A00u, 0x3C00u};
+            const double was[4] = {s.texel[5][0], s.texel[5][1], s.texel[5][2], s.texel[5][3]};
+            LNV_CHECK_OK(lnv_render2d_image_update(f.r2d, s.plain, 5u, 0u, 1u, 1u, other, 0u));
+            LNV_CHECK_OK(lnv_render2d_image_update(f.r2d, s.hdr, 5u, 0u, 1u, 1u, other, 0u));
+            s.texel[5][0] = 0.25;
+            s.texel[5][1] = 0.5;
+            s.texel[5][2] = 0.75;
+            s.texel[5][3] = 1.0;
+            LNV_CHECK_OK(co_render(&f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 2.0f, black, co_draw_picture, &s));
+            co_check_picture(&f, &s, max_light, &screens[1], false, false, "updated");
+            memcpy(s.texel[5], was, sizeof(was));
+        }
+        LNV_CHECK(lnv_render2d_image_create_hdr(f.r2d, &id, 0.5f, &none) == LNV_ERR_INVALID_ARGUMENT && none.id == 0u);
+        LNV_CHECK(lnv_render2d_image_create_hdr(f.r2d, &id, NAN, &none) == LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(lnv_render2d_image_create_hdr(f.r2d, NULL, 2.0f, &none) == LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(lnv_render2d_image_create_hdr(NULL, &id, 2.0f, &none) == LNV_ERR_INVALID_ARGUMENT);
+        id.row_pitch = 63u;
+        LNV_CHECK(lnv_render2d_image_create_hdr(f.r2d, &id, 2.0f, &none) == LNV_ERR_INVALID_ARGUMENT);
+        id.row_pitch = 0u;
+        id.format = LNV_RENDER2D_IMAGE_RGBA8;
+        LNV_CHECK(lnv_render2d_image_create_hdr(f.r2d, &id, 2.0f, &none) == LNV_ERR_INVALID_ARGUMENT);
+        id.format = 3u;
+        LNV_CHECK(lnv_render2d_image_create(f.r2d, &id, &none) == LNV_ERR_INVALID_ARGUMENT);
+        lnv_render2d_image_destroy(f.r2d, s.plain);
+        lnv_render2d_image_destroy(f.r2d, s.hdr);
+        sf_destroy(&f);
+    }
+}
+
 #define DEFINE_COLOR_SUITE(name, backend_enum)                                                       \
     static void co_##name##_output(void) { run_color_output(backend_enum); }                         \
     static void co_##name##_filters(void) { run_color_filters(backend_enum); }                       \
     static void co_##name##_paint(void) { run_color_paint(backend_enum); }                           \
+    static void co_##name##_pictures(void) { run_color_pictures(backend_enum); }                     \
     static void co_##name##_video(void) { run_color_video(backend_enum); }                           \
     static void co_##name##_video_wide(void) { run_color_video_wide(backend_enum); }                 \
     LNV_TEST_SUITE(render2d_color_##name) = {                                                        \
         {"render2d." #name ".color_video", co_##name##_video},                                       \
         {"render2d." #name ".color_video_wide", co_##name##_video_wide},                             \
         {"render2d." #name ".color_paint", co_##name##_paint},                                       \
+        {"render2d." #name ".color_pictures", co_##name##_pictures},                                 \
         {"render2d." #name ".color_filters", co_##name##_filters},                                   \
         {"render2d." #name ".color_output", co_##name##_output},                                     \
     };                                                                                               \

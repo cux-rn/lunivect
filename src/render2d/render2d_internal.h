@@ -434,6 +434,10 @@ typedef struct LnvR2dAtlasPool_ {
     uint32_t layers_used;
 } LnvR2dAtlasPool_;
 
+struct LnvR2dImageRec_;
+typedef void (*LnvR2dDrawHdrFn_)(LnvCanvas *c, const struct LnvR2dImageRec_ *rec, LnvRect sr, LnvRect dst, LnvColor8 tint,
+                                 LnvCanvasSampling sampling);
+
 typedef struct LnvR2dImageRec_ {
     uint32_t width, height;
     LnvRender2DImageFormat format;
@@ -443,8 +447,12 @@ typedef struct LnvR2dImageRec_ {
     uint16_t layer_idx;
     uint16_t atlas_x, atlas_y;   /* top-left of (w+2) x (h+2) slot including 1-px border */
     uint64_t last_used_frame;
+    float max_light;             /* with draw_hdr: its brightest pixel, in times white */
+    LnvR2dDrawHdrFn_ draw_hdr;   /* from lnv_render2d_image_create_hdr; programs without it are linked without lnv_r2d_draw_hdr_image_ */
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dImageRec_;
+
+void lnv_r2d_draw_hdr_image_(LnvCanvas *c, const LnvR2dImageRec_ *rec, LnvRect sr, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);
 
 typedef struct LnvR2dPendingUpload_ {
     uint64_t image_id;

@@ -15,7 +15,7 @@ static uint32_t r2d_atlas_fmt_index(LnvRender2DImageFormat fmt)
 
 static uint32_t r2d_image_bpp(LnvRender2DImageFormat fmt)
 {
-    return fmt == LNV_RENDER2D_IMAGE_A8 ? 1u : 4u;
+    return fmt == LNV_RENDER2D_IMAGE_A8 ? 1u : fmt == LNV_RENDER2D_IMAGE_RGBA16F ? 8u : 4u;
 }
 
 static LnvResult r2d_page_push_free(LnvRender2D *r, LnvR2dAtlasPage_ *p, LnvR2dFreeRect_ fr)
@@ -832,6 +832,44 @@ void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r)
 
 /* ---- Pixel staging (straight->premul RGBA8 + 1-px edge border replication) ------------------- */
 
+static float r2d_from_half_(uint32_t h)   /* finite; without its sign */
+{
+    const uint32_t u = (h & 0x7FFFu) << 13;
+    float v;
+    memcpy(&v, &u, sizeof(v));
+    return v * 5.192296858534828e33f;   /* 2^112, the difference of the exponents */
+}
+
+static uint32_t r2d_to_half_(float v)     /* 0..65504, cut off to the next below */
+{
+    uint32_t u;
+    v *= 1.925929944387236e-34f;   /* 2^-112 */
+    memcpy(&u, &v, sizeof(u));
+    return u >> 13;
+}
+
+/* Half floats, straight to premultiplied. What is not a number is 0, what is infinite the largest number, and alpha is 0..1. */
+static void r2d_copy_row_half_(uint8_t *dst, const uint8_t *src, uint32_t width)
+{
+    uint32_t x, k;
+    for (x = 0u; x < width; ++x) {
+        uint16_t p[4];
+        float a;
+        memcpy(p, src + (size_t)x * 8u, sizeof(p));
+        for (k = 0u; k < 4u; ++k) {
+            if ((p[k] & 0x7C00u) == 0x7C00u) p[k] = (uint16_t)((p[k] & 0x03FFu) != 0u ? 0u : (p[k] & 0x8000u) | 0x7BFFu);
+        }
+        if ((p[3] & 0x8000u) != 0u) p[3] = 0u;
+        if (p[3] < 0x3C00u) {
+            a = r2d_from_half_(p[3]);
+            for (k = 0u; k < 3u; ++k) p[k] = (uint16_t)((p[k] & 0x8000u) | r2d_to_half_(r2d_from_half_(p[k]) * a));
+        } else {
+            p[3] = 0x3C00u;
+        }
+        memcpy(dst + (size_t)x * 8u, p, sizeof(p));
+    }
+}
+
 static void r2d_copy_row_converted(uint8_t *dst, const uint8_t *src, uint32_t width, LnvRender2DImageFormat fmt)
 {
     if (src == NULL) {
@@ -840,6 +878,8 @@ static void r2d_copy_row_converted(uint8_t *dst, const uint8_t *src, uint32_t wi
     }
     if (fmt == LNV_RENDER2D_IMAGE_A8) {
         memcpy(dst, src, width);
+    } else if (fmt == LNV_RENDER2D_IMAGE_RGBA16F) {
+        r2d_copy_row_half_(dst, src, width);
     } else {
         uint32_t x;
         for (x = 0u; x < width; ++x) {
@@ -1171,7 +1211,7 @@ LnvResult lnv_render2d_image_create(LnvRender2D *r, const LnvRender2DImageDesc *
     }
     d = *desc;
 
-    if (d.format != LNV_RENDER2D_IMAGE_RGBA8 && d.format != LNV_RENDER2D_IMAGE_A8) {
+    if (d.format > LNV_RENDER2D_IMAGE_RGBA16F) {
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_image_create: unknown format %u",
                              (unsigned)d.format);
     }
@@ -1206,7 +1246,7 @@ LnvResult lnv_render2d_image_create(LnvRender2D *r, const LnvRender2DImageDesc *
         snprintf(rec->debug_name, sizeof(rec->debug_name), "%s", d.debug_name);
     }
 
-    dedicated = (d.flags & LNV_RENDER2D_IMAGE_DEDICATED) != 0u ||
+    dedicated = (d.flags & LNV_RENDER2D_IMAGE_DEDICATED) != 0u || d.format == LNV_RENDER2D_IMAGE_RGBA16F ||
                 d.width > r->atlas_page_size / 2u ||
                 d.height > r->atlas_page_size / 2u;
     rec->dedicated = dedicated;
@@ -1215,7 +1255,8 @@ LnvResult lnv_render2d_image_create(LnvRender2D *r, const LnvRender2DImageDesc *
         LnvGpuTextureDesc td;
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td);
-        td.format = (d.format == LNV_RENDER2D_IMAGE_A8) ? LNV_GPU_FORMAT_R8_UNORM : LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.format = d.format == LNV_RENDER2D_IMAGE_A8 ? LNV_GPU_FORMAT_R8_UNORM
+                    : d.format == LNV_RENDER2D_IMAGE_RGBA16F ? LNV_GPU_FORMAT_RGBA16_FLOAT : LNV_GPU_FORMAT_RGBA8_UNORM;
         td.width = d.width;
         td.height = d.height;
         td.mip_levels = 1u;
@@ -1268,6 +1309,24 @@ LnvResult lnv_render2d_image_create(LnvRender2D *r, const LnvRender2DImageDesc *
     }
 
     out_image->id = handle_id;
+    return LNV_OK;
+}
+
+LnvResult lnv_render2d_image_create_hdr(LnvRender2D *r, const LnvRender2DImageDesc *desc, float max_light, LnvRender2DImage *out_image)
+{
+    LnvR2dImageRec_ *rec;
+    LnvResult res;
+    if (out_image != NULL) out_image->id = 0u;
+    if (r == NULL || desc == NULL || out_image == NULL || !LNV_DESC_HAS(desc, LnvRender2DImageDesc, debug_name) ||
+        desc->format != LNV_RENDER2D_IMAGE_RGBA16F || !(max_light >= 1.0f) || !isfinite(max_light)) {
+        return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_image_create_hdr: need RGBA16F, and a max_light of at least 1");
+    }
+    res = lnv_render2d_image_create(r, desc, out_image);
+    if (res != LNV_OK) return res;
+    rec = lnv_r2d_image_get_(r, *out_image);
+    LNV_ASSERT(rec != NULL);
+    rec->max_light = max_light;
+    rec->draw_hdr = lnv_r2d_draw_hdr_image_;
     return LNV_OK;
 }
 

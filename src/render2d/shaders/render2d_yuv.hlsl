@@ -369,7 +369,7 @@ float4 ps_yuv(YuvVSOut i) : SV_Target
     int is_nearest     = (cfg >> 6) & 1;
     int axis_aligned   = (cfg >> 7) & 1;
     int already_linear = (cfg >> 8) & 1;
-    int transfer       = (cfg >> 9) & 3;    // 0 = that of sRGB, 1 = PQ, 2 = HLG
+    int transfer       = (cfg >> 9) & 3;    // 0 = that of sRGB, 1 = PQ, 2 = HLG, 3 = extended sRGB (pictures)
     int primaries      = (cfg >> 11) & 3;   // 0 = those of sRGB, 1 = BT.2020, 2 = P3
     int extended       = (cfg >> 13) & 1;   // the target takes less than 0 and more than 1
 
@@ -382,6 +382,13 @@ float4 ps_yuv(YuvVSOut i) : SV_Target
     {
         // LNV_YUV_LAYOUT_RGBA8 passthrough
         color = sample_p0(uy, is_nearest);
+        [branch] if (transfer == 3)
+        {
+            // A picture in extended sRGB, premultiplied, that is brighter than the target.
+            float a = clamp(color.a, 0.0, 1.0);
+            float3 light = srgb_to_linear_signed(color.rgb / max(a, 1e-6)) * i.light.z;
+            color = float4(fit_and_encode(map_light(light, i.light.x, i.light.y) / i.light.z, extended) * a, a);
+        }
         if (already_linear != 0) color.a = min(color.a, 1.0);   // as in render2d.hlsl (KI-309)
         color *= i.tint;
     }
