@@ -354,7 +354,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 | `zIndex` | Int32 | 0 | 只在兄弟之间调整绘制与命中顺序 |
 | `opacity` | Float 0..1（可动画） | 1 | 小于 1 且有子节点时，用 Render2D 的图层做组透明 |
 | `transform`、`transformOrigin` | Transform、Point（单位坐标） | 单位矩阵、(0.5, 0.5) | 只影响绘制和命中，不影响布局 |
-| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入；被按住的控件变成禁用、隐藏或折叠时，取消捕获、发 `POINTER_CANCEL`，拖动中再发 `DRAG_END` |
+| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入；被按住的控件变成禁用、隐藏、折叠或从树里取下来时，取消捕获、发 `POINTER_CANCEL`，拖动中再发 `DRAG_END`（销毁节点时不发事件） |
 | `hitTestVisible` | Bool | `true` | |
 | `focusable`、`tabIndex`、`focusScope` | Bool、Int32、Bool | 按类 | §七 |
 | `toolTip` | String | 空 | 非空时，悬停后由 Tooltip 显示 |
@@ -781,7 +781,7 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme); 
 - **过渡**：
   - 样式规则带了 `transition_ns` 时，因为状态变化而改变的有效值，走动画层从旧值过渡到新值。
   - 本地值的变化不触发过渡，要动画请用 §4.4。
-  - 系统开启"减少动画"时，宿主调用 `lnv_anim_driver_set_reduced_motion`，过渡立即完成（RFC-0010）。
+  - 系统开启"减少动画"时，宿主调用 `lnv_anim_driver_set_reduced_motion`；颜色、画刷和不透明度的样式过渡照常运行，其余过渡立即完成（2026-12-28 随 `RFC-0046` §7 修订；此前全部立即完成）。
 - **内置主题**：Light、Dark、High Contrast 由 `metadata/themes/*.json` 生成，与控件元数据走同一条管线（§十三）。
 - **控件的外观变体走主题**（2026-12-09 修订）：
   - 元数据里表示外观变体的枚举属性（例如 Button 的 `variant`：`primary`/`secondary`/`ghost`/`danger`），由控件自己映射成同名样式类：变体改变时，控件去掉旧类、加上新类；默认值不加类；
