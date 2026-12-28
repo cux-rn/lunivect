@@ -70,6 +70,12 @@ typedef struct LnvParticleForce {
     float swirl;                   /* the same, sideways */
 } LnvParticleForce;
 
+/** Target home position and colour for a home-bound particle. @stability experimental */
+typedef struct LnvParticleHome {
+    LnvVec2 at;
+    LnvColor8 color;               /* instead of the colours of the style */
+} LnvParticleHome;
+
 /** White discs of 4 DIP, 1 second, in all directions. @return Value. @ownership Value return. @thread any-thread
  * @stability experimental */
 LNV_INLINE LnvParticleStyle lnv_particle_style_default(void)
@@ -318,6 +324,39 @@ LNV_API void lnv_particles_clear(LnvParticles *p);
  * @stability experimental
  */
 LNV_API LnvResult lnv_particles_set_forces(LnvParticles *p, const LnvParticleForce *forces, uint32_t count);
+
+/**
+ * Switch the pool into home-bound mode with `count` target homes (copied). Passing `count == 0` clears homes
+ * and particles. Exceeding capacity returns LNV_ERR_LIMIT_EXCEEDED without changing `p`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_LIMIT_EXCEEDED.
+ * @ownership Borrows `p` and `homes`.
+ * @thread any-thread (external sync per pool)
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particles_set_homes(LnvParticles *p, const LnvParticleHome *homes, uint32_t count);
+
+/**
+ * Sample grid-aligned particle homes inside `path` using scanlines (flattening curves to 0.1 DIP).
+ * Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Borrows `path` and writes into caller-owned `out`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillRule rule, float spacing, LnvColor8 color,
+                                               LnvParticleHome *out, uint32_t max, uint32_t *out_count);
+
+/**
+ * Sample grid-aligned particle homes from non-premultiplied RGBA8 pixels whose alpha >= 128, laid over `dst`.
+ * Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit.
+ * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+ * @ownership Borrows `rgba` and writes into caller-owned `out`.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particle_homes_from_pixels(const uint8_t *rgba, uint32_t width, uint32_t height, size_t stride,
+                                                 LnvRect dst, float spacing, LnvParticleHome *out, uint32_t max,
+                                                 uint32_t *out_count);
 
 /**
  * Advance the simulation by `dt_ns` nanoseconds (<= 0 is a no-op; > 60 s clamps to 60 s; sub-steps <= 1/60 s).

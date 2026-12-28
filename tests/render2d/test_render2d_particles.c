@@ -574,12 +574,326 @@ static void test_particles_validation_and_oom(void)
     }
 }
 
+/* ---- 6. Homes: spring convergence (< 2%), morphing (more/fewer/equal), at_rest bit-exact ---- */
+static void test_particles_homes_spring_and_morph(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvParticleStyle s = lnv_particle_style_default();
+    LnvParticles *p = NULL;
+    LnvParticleHome h5[5], h12[12], h4[4];
+    uint32_t i;
+    p_make_ctx(&tr, &ctx);
+    if (ctx == NULL) return;
+
+    for (i = 0u; i < 5u; ++i) {
+        h5[i].at = lnv_vec2(10.0f + (float)i * 20.0f, 30.0f);
+        h5[i].color = lnv_color8(255u, (uint8_t)(i * 40u), 0u, 255u);
+    }
+    for (i = 0u; i < 12u; ++i) {
+        h12[i].at = lnv_vec2(5.0f + (float)i * 10.0f, 90.0f);
+        h12[i].color = lnv_color8(0u, 120u, (uint8_t)(20u * i), 255u);
+    }
+    for (i = 0u; i < 4u; ++i) {
+        h4[i].at = lnv_vec2(40.0f + (float)i * 15.0f, 10.0f);
+        h4[i].color = lnv_color8(100u, 255u, 100u, 255u);
+    }
+
+    s.home_time = 0.5f;
+    s.rate = 50.0f; /* ignored when has_homes */
+    LNV_REQUIRE(lnv_particles_create(ctx, 16u, 1u, &s, &p) == LNV_OK);
+
+    /* Exceeding capacity -> LNV_ERR_LIMIT_EXCEEDED. */
+    {
+        LnvParticleHome big[17];
+        memset(big, 0, sizeof(big));
+        LNV_CHECK_EQ_INT(lnv_particles_set_homes(p, big, 17u), LNV_ERR_LIMIT_EXCEEDED);
+    }
+    /* Non-finite home rejected. */
+    {
+        LnvParticleHome bad = {{strtof("NAN", NULL), 0.0f}, {255u, 255u, 255u, 255u}};
+        LNV_CHECK_EQ_INT(lnv_particles_set_homes(p, &bad, 1u), LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* Empty pool -> particles appear directly at homes, at_rest == true, burst returns 0. */
+    LNV_REQUIRE(lnv_particles_set_homes(p, h5, 5u) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), 5u);
+    LNV_CHECK(lnv_particles_at_rest(p));
+    LNV_CHECK_EQ_U64(lnv_particles_burst(p, lnv_vec2(0.0f, 0.0f), 3u), 0u);
+    for (i = 0u; i < 5u; ++i) {
+        LNV_CHECK(p->items[i].x == h5[i].at.x && p->items[i].y == h5[i].at.y);
+        LNV_CHECK(p->items[i].color.r == h5[i].color.r && p->items[i].color.g == h5[i].color.g);
+    }
+
+    /* Displace by 100 DIP -> after home_time (0.5s), remaining distance is < 2% (< 2 DIP). */
+    for (i = 0u; i < 5u; ++i) {
+        p->items[i].x += 100.0f;
+        p->items[i].vx = 0.0f;
+    }
+    LNV_CHECK(!lnv_particles_at_rest(p));
+    lnv_particles_advance(p, NS_PER_SEC / 2);
+    for (i = 0u; i < 5u; ++i) {
+        float rem = hypotf(p->items[i].x - h5[i].at.x, p->items[i].y - h5[i].at.y);
+        LNV_CHECK(rem < 2.0f);
+    }
+
+    /* Advance further -> settles to at_rest == true, and +1s leaves state bit-identical! */
+    lnv_particles_advance(p, 3LL * NS_PER_SEC);
+    LNV_CHECK(lnv_particles_at_rest(p));
+    {
+        LnvParticleItem_ snap[5];
+        memcpy(snap, p->items, sizeof(snap));
+        lnv_particles_advance(p, NS_PER_SEC);
+        LNV_CHECK(lnv_particles_at_rest(p));
+        LNV_CHECK(memcmp(snap, p->items, sizeof(snap)) == 0);
+    }
+
+    /* Active force pushing a home particle -> at_rest == false. */
+    {
+        LnvParticleForce f = {{10.0f, 30.0f}, 30.0f, 200.0f, 0.0f};
+        LNV_CHECK_OK(lnv_particles_set_forces(p, &f, 1u));
+        LNV_CHECK(!lnv_particles_at_rest(p));
+        LNV_CHECK_OK(lnv_particles_set_forces(p, NULL, 0u));
+        LNV_CHECK(lnv_particles_at_rest(p));
+    }
+
+    /* home_time == 0 lets particles fly freely after kick; restoring home_time pulls them back! */
+    s.home_time = 0.0f;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &s));
+    lnv_particles_kick(p, lnv_vec2(0.0f, 0.0f), 100.0f);
+    lnv_particles_advance(p, NS_PER_SEC / 2);
+    LNV_CHECK(hypotf(p->items[0].x - h5[0].at.x, p->items[0].y - h5[0].at.y) > 20.0f);
+    s.home_time = 0.4f;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &s));
+    lnv_particles_advance(p, 3LL * NS_PER_SEC);
+    LNV_CHECK(lnv_particles_at_rest(p));
+
+    /* Morph 5 -> 12 (more homes): count == 12, extra k starts at k % 5 position. */
+    LNV_REQUIRE(lnv_particles_set_homes(p, h12, 12u) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), 12u);
+    for (i = 5u; i < 12u; ++i) {
+        LNV_CHECK(p->items[i].x == h5[i % 5u].at.x && p->items[i].y == h5[i % 5u].at.y);
+    }
+    lnv_particles_advance(p, 3LL * NS_PER_SEC);
+    LNV_CHECK(lnv_particles_at_rest(p));
+    for (i = 0u; i < 12u; ++i) {
+        LNV_CHECK(p->items[i].x == h12[i].at.x && p->items[i].y == h12[i].at.y);
+    }
+
+    /* Morph 12 -> 4 (fewer homes): count stays 12, k goes to k % 4. */
+    LNV_REQUIRE(lnv_particles_set_homes(p, h4, 4u) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), 12u);
+    lnv_particles_advance(p, 3LL * NS_PER_SEC);
+    LNV_CHECK(lnv_particles_at_rest(p));
+    for (i = 0u; i < 12u; ++i) {
+        LNV_CHECK(p->items[i].x == h4[i % 4u].at.x && p->items[i].y == h4[i % 4u].at.y);
+    }
+
+    /* count == 0 clears homes and restores normal pool. */
+    LNV_REQUIRE(lnv_particles_set_homes(p, NULL, 0u) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), 0u);
+    LNV_CHECK_EQ_U64(lnv_particles_burst(p, lnv_vec2(0.0f, 0.0f), 2u), 2u);
+
+    lnv_particles_destroy(p);
+    p_free_ctx(ctx, &tr);
+}
+
+/* Slow point-in-polygon oracle on a flattened path (ray casting in +X). */
+static bool p_oracle_inside_flat(const LnvR2dFlatPath_ *flat, LnvFillRule rule, double px, double py)
+{
+    int32_t wn = 0;
+    uint32_t ci, k;
+    for (ci = 0u; ci < flat->contour_count; ++ci) {
+        uint32_t first = flat->contours[ci].first;
+        uint32_t cnt = flat->contours[ci].count;
+        if (cnt < 2u) continue;
+        for (k = 0u; k < cnt; ++k) {
+            uint32_t i0 = first + k;
+            uint32_t i1 = first + ((k + 1u == cnt) ? 0u : (k + 1u));
+            double x0 = flat->points[i0][0], y0 = flat->points[i0][1];
+            double x1 = flat->points[i1][0], y1 = flat->points[i1][1];
+            if ((y0 <= py && y1 > py) || (y1 <= py && y0 > py)) {
+                double ix = x0 + (py - y0) * (x1 - x0) / (y1 - y0);
+                if (ix > px) {
+                    wn += (y1 > y0) ? 1 : -1;
+                }
+            }
+        }
+    }
+    return rule == LNV_FILL_EVEN_ODD ? ((wn & 1) != 0) : (wn != 0);
+}
+
+static void p_check_path_vs_oracle(const LnvPathData *path, LnvFillRule rule, float spacing)
+{
+    LnvParticleHome got[2048];
+    uint32_t got_n = 0u, exp_n = 0u, i;
+    LnvArena arena;
+    LnvR2dFlatPath_ flat;
+    LnvMat3 id = lnv_mat3_identity();
+    double min_x = 1e30, min_y = 1e30, max_x = -1e30, max_y = -1e30;
+    double s = spacing < 0.25f ? 0.25 : (double)spacing;
+    int64_t r, c;
+
+    LNV_REQUIRE(lnv_particle_homes_from_path(path, rule, spacing, lnv_color8(10u, 20u, 30u, 255u), got, 2048u, &got_n) == LNV_OK);
+    lnv_arena_init(&arena, lnv_default_allocator(), 16384u, 0u);
+    LNV_REQUIRE(lnv_r2d_path_flatten_(&arena, path, &id, 0.1, &flat) == LNV_OK);
+    for (i = 0u; i < flat.point_count; ++i) {
+        if (flat.points[i][0] < min_x) min_x = flat.points[i][0];
+        if (flat.points[i][0] > max_x) max_x = flat.points[i][0];
+        if (flat.points[i][1] < min_y) min_y = flat.points[i][1];
+        if (flat.points[i][1] > max_y) max_y = flat.points[i][1];
+    }
+    if (flat.point_count > 0u) {
+        for (r = 0; min_y + ((double)r + 0.5) * s < max_y; ++r) {
+            double y = min_y + ((double)r + 0.5) * s;
+            for (c = 0; min_x + ((double)c + 0.5) * s < max_x; ++c) {
+                double x = min_x + ((double)c + 0.5) * s;
+                if (p_oracle_inside_flat(&flat, rule, x, y)) {
+                    LNV_REQUIRE(exp_n < got_n);
+                    LNV_CHECK(fabsf(got[exp_n].at.x - (float)x) < 1e-3f);
+                    LNV_CHECK(fabsf(got[exp_n].at.y - (float)y) < 1e-3f);
+                    exp_n++;
+                }
+            }
+        }
+    }
+    LNV_CHECK_EQ_U64(got_n, exp_n);
+    lnv_arena_destroy(&arena);
+}
+
+/* ---- 7. homes_from_path: rect, hollow ring (NONZERO & EVEN_ODD), auto-widen, random paths --- */
+static void test_particles_homes_from_path(void)
+{
+    /* Rectangle [10..50] x [20..40], spacing 5 -> 8 x 4 = 32 points. */
+    {
+        const LnvPathVerb verbs[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+        const LnvVec2 pts[4] = {{10.0f, 20.0f}, {50.0f, 20.0f}, {50.0f, 40.0f}, {10.0f, 40.0f}};
+        LnvPathData pd = {verbs, 5u, pts, 4u};
+        LnvParticleHome out[64];
+        uint32_t n = 0u;
+        p_check_path_vs_oracle(&pd, LNV_FILL_NONZERO, 5.0f);
+        LNV_REQUIRE(lnv_particle_homes_from_path(&pd, LNV_FILL_NONZERO, 5.0f, lnv_color8(1u, 2u, 3u, 255u), out, 64u, &n) == LNV_OK);
+        LNV_CHECK_EQ_U64(n, 32u);
+        /* Auto-widening when max is small (max = 10 -> widens spacing, never fails, count <= 10 and > 0). */
+        LNV_REQUIRE(lnv_particle_homes_from_path(&pd, LNV_FILL_NONZERO, 1.0f, lnv_color8(1u, 2u, 3u, 255u), out, 10u, &n) == LNV_OK);
+        LNV_CHECK(n > 0u && n <= 10u);
+        /* Non-finite point rejected. */
+        {
+            LnvVec2 bad_pts[4] = {{10.0f, 20.0f}, {strtof("NAN", NULL), 20.0f}, {50.0f, 40.0f}, {10.0f, 40.0f}};
+            LnvPathData bad = {verbs, 5u, bad_pts, 4u};
+            LNV_CHECK_EQ_INT(lnv_particle_homes_from_path(&bad, LNV_FILL_NONZERO, 5.0f, lnv_color8(1u, 2u, 3u, 255u), out, 64u, &n),
+                             LNV_ERR_INVALID_ARGUMENT);
+        }
+    }
+
+    /* Hollow ring: outer CW [0..40]^2 + inner CW [10..30]^2 (same winding -> EVEN_ODD has hole, NONZERO is solid!). */
+    {
+        const LnvPathVerb verbs[10] = {
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+            LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE,
+        };
+        const LnvVec2 same_pts[8] = {
+            {0.0f, 0.0f}, {40.0f, 0.0f}, {40.0f, 40.0f}, {0.0f, 40.0f},
+            {10.0f, 10.0f}, {30.0f, 10.0f}, {30.0f, 30.0f}, {10.0f, 30.0f},
+        };
+        const LnvVec2 opp_pts[8] = {
+            {0.0f, 0.0f}, {40.0f, 0.0f}, {40.0f, 40.0f}, {0.0f, 40.0f},
+            {10.0f, 10.0f}, {10.0f, 30.0f}, {30.0f, 30.0f}, {30.0f, 10.0f},
+        };
+        LnvPathData same_pd = {verbs, 10u, same_pts, 8u};
+        LnvPathData opp_pd = {verbs, 10u, opp_pts, 8u};
+        LnvParticleHome out[256];
+        uint32_t n_nz = 0u, n_eo = 0u, n_opp_nz = 0u;
+        p_check_path_vs_oracle(&same_pd, LNV_FILL_NONZERO, 5.0f);
+        p_check_path_vs_oracle(&same_pd, LNV_FILL_EVEN_ODD, 5.0f);
+        p_check_path_vs_oracle(&opp_pd, LNV_FILL_NONZERO, 5.0f);
+        p_check_path_vs_oracle(&opp_pd, LNV_FILL_EVEN_ODD, 5.0f);
+        LNV_REQUIRE(lnv_particle_homes_from_path(&same_pd, LNV_FILL_NONZERO, 5.0f, lnv_color8(255u, 255u, 255u, 255u), out, 256u, &n_nz) == LNV_OK);
+        LNV_REQUIRE(lnv_particle_homes_from_path(&same_pd, LNV_FILL_EVEN_ODD, 5.0f, lnv_color8(255u, 255u, 255u, 255u), out, 256u, &n_eo) == LNV_OK);
+        LNV_REQUIRE(lnv_particle_homes_from_path(&opp_pd, LNV_FILL_NONZERO, 5.0f, lnv_color8(255u, 255u, 255u, 255u), out, 256u, &n_opp_nz) == LNV_OK);
+        LNV_CHECK_EQ_U64(n_nz, 64u);      /* 8x8 solid */
+        LNV_CHECK_EQ_U64(n_eo, 48u);      /* 8x8 - 4x4 hole */
+        LNV_CHECK_EQ_U64(n_opp_nz, 48u);  /* opposite winding cuts hole in NONZERO too */
+    }
+
+    /* Random multi-contour paths with curves vs slow oracle. */
+    {
+        uint32_t rng = 0x55AA1234u;
+        int trial;
+        for (trial = 0; trial < 20; ++trial) {
+            LnvPathVerb verbs[32];
+            LnvVec2 pts[64];
+            uint32_t vc = 0u, pc = 0u, k;
+            LnvPathData pd;
+            verbs[vc++] = LNV_PATH_MOVE_TO;
+            pts[pc++] = lnv_vec2((float)(test_lcg(&rng) % 40u), (float)(test_lcg(&rng) % 40u));
+            for (k = 0u; k < 5u; ++k) {
+                if ((test_lcg(&rng) & 1u) != 0u) {
+                    verbs[vc++] = LNV_PATH_LINE_TO;
+                    pts[pc++] = lnv_vec2((float)(test_lcg(&rng) % 40u), (float)(test_lcg(&rng) % 40u));
+                } else {
+                    verbs[vc++] = LNV_PATH_QUAD_TO;
+                    pts[pc++] = lnv_vec2((float)(test_lcg(&rng) % 40u), (float)(test_lcg(&rng) % 40u));
+                    pts[pc++] = lnv_vec2((float)(test_lcg(&rng) % 40u), (float)(test_lcg(&rng) % 40u));
+                }
+            }
+            verbs[vc++] = LNV_PATH_CLOSE;
+            pd.verbs = verbs;
+            pd.verb_count = vc;
+            pd.points = pts;
+            pd.point_count = pc;
+            p_check_path_vs_oracle(&pd, (trial & 1) != 0 ? LNV_FILL_EVEN_ODD : LNV_FILL_NONZERO, 3.0f);
+        }
+    }
+}
+
+/* ---- 8. homes_from_pixels: alpha >= 128, colors, dst transform, auto-widen ------------------ */
+static void test_particles_homes_from_pixels(void)
+{
+    uint8_t img[4 * 4 * 4];
+    LnvParticleHome out[64];
+    uint32_t n = 0u, y, x;
+    memset(img, 0, sizeof(img));
+    /* Left half (x=0,1): alpha 200 red; x=2: alpha 127 (excluded!); x=3: alpha 128 blue (included!). */
+    for (y = 0u; y < 4u; ++y) {
+        for (x = 0u; x < 4u; ++x) {
+            uint8_t *px = img + ((size_t)y * 4u + x) * 4u;
+            if (x < 2u) {
+                px[0] = 220u; px[1] = 30u; px[2] = 40u; px[3] = 200u;
+            } else if (x == 2u) {
+                px[0] = 0u; px[1] = 255u; px[2] = 0u; px[3] = 127u;
+            } else {
+                px[0] = 10u; px[1] = 20u; px[2] = 240u; px[3] = 128u;
+            }
+        }
+    }
+    /* dst = [10..50] x [20..60] (40x40), spacing 10 -> 4x4 grid matching the 4x4 pixels: 3 of 4 cols -> 12 homes! */
+    LNV_REQUIRE(lnv_particle_homes_from_pixels(img, 4u, 4u, 16u, lnv_rect(10.0f, 20.0f, 40.0f, 40.0f), 10.0f, out, 64u, &n) == LNV_OK);
+    LNV_CHECK_EQ_U64(n, 12u);
+    LNV_CHECK(fabsf(out[0].at.x - 15.0f) < 1e-3f && fabsf(out[0].at.y - 25.0f) < 1e-3f);
+    LNV_CHECK(out[0].color.r == 220u && out[0].color.a == 200u);
+    LNV_CHECK(fabsf(out[2].at.x - 45.0f) < 1e-3f && out[2].color.b == 240u && out[2].color.a == 128u);
+
+    /* Auto-widen when max is small. */
+    LNV_REQUIRE(lnv_particle_homes_from_pixels(img, 4u, 4u, 16u, lnv_rect(0.0f, 0.0f, 40.0f, 40.0f), 2.0f, out, 8u, &n) == LNV_OK);
+    LNV_CHECK(n > 0u && n <= 8u);
+
+    /* Bad args. */
+    LNV_CHECK_EQ_INT(lnv_particle_homes_from_pixels(NULL, 4u, 4u, 16u, lnv_rect(0.0f, 0.0f, 10.0f, 10.0f), 2.0f, out, 8u, &n),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_particle_homes_from_pixels(img, 4u, 4u, 8u, lnv_rect(0.0f, 0.0f, 10.0f, 10.0f), 2.0f, out, 8u, &n),
+                     LNV_ERR_INVALID_ARGUMENT);
+}
+
 LNV_TEST_SUITE(render2d_particles) = {
     {"render2d.particles.physics_analytic", test_particles_physics_analytic},
     {"render2d.particles.birth_distributions", test_particles_birth_distributions},
     {"render2d.particles.birth_order", test_particles_birth_order},
     {"render2d.particles.forces_and_turbulence", test_particles_forces_and_turbulence},
     {"render2d.particles.validation_and_oom", test_particles_validation_and_oom},
+    {"render2d.particles.homes_spring_and_morph", test_particles_homes_spring_and_morph},
+    {"render2d.particles.homes_from_path", test_particles_homes_from_path},
+    {"render2d.particles.homes_from_pixels", test_particles_homes_from_pixels},
 };
 LNV_TEST_SUITE_COUNT(render2d_particles);
 

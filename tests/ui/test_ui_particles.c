@@ -482,6 +482,20 @@ static void test_pv_reduced_motion(void)
     LNV_CHECK_EQ_U64(pv_gpu_px_(&f, 40u, 40u).r, 0u);
     LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
 
+    /* With homes under reduced motion: particles snap straight home and ARE drawn without advancing time. */
+    {
+        LnvParticleHome h = {{60.0f, 60.0f}, {40u, 220u, 80u, 255u}};
+        ps.home_time = 1.0f;
+        LNV_CHECK_OK(lnv_particles_set_style(p, &ps));
+        LNV_CHECK_OK(lnv_particles_set_homes(p, &h, 1u));
+        lnv_particles_kick(p, lnv_vec2(0.0f, 0.0f), 500.0f);
+        lnv_particles_advance(p, 100LL * LNV_NS_PER_MS); /* move away from (60, 60) */
+        lnv_node_invalidate_render(f.ui, pv);
+        pv_gpu_step_(&f, 16, true);
+        LNV_CHECK(pv_gpu_px_(&f, 60u, 60u).g > 180u); /* snapped directly home and drawn! */
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    }
+
     pv_gpu_close_(&f);
 }
 

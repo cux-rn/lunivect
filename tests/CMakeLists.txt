@@ -1714,9 +1714,10 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_collate Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
-    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut)      # T2-R2D-02, T6-FX-03b
+    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes) # T2-R2D-02, T6-FX-03b, T6-FX-08
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
     set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
+    set(LNV_FUZZ_LIB_particle_homes Lunivect::Render2D)
 endif()
 if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01

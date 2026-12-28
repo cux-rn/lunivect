@@ -18,7 +18,10 @@ typedef struct LnvParticleItem_ {
     float spin;
     float tumble_phase;
     float tumble;
+    float hx, hy;
+    float color_t;
     LnvColor8 color;
+    LnvColor8 color0;
 } LnvParticleItem_;
 
 typedef struct LnvParticleWave_ {
@@ -41,6 +44,22 @@ struct LnvParticles {
     double time_s;
     float emit_accum;
     bool emitting;
+    bool has_homes;
 };
+
+/* Internal hooks shared with ParticleView for reduced-motion home snapping. */
+bool lnv_particles_has_homes_(const LnvParticles *p);
+void lnv_particles_snap_homes_(LnvParticles *p);
+
+/* Shared scanline sampler used by particles_path.c and particles_text.c (Stage 4). */
+typedef struct LnvR2dScanEdge_ {
+    double ymin, ymax;
+    double x_at_ymin;
+    double inv_slope;
+    int32_t dir;
+} LnvR2dScanEdge_;
+
+LnvResult lnv_r2d_sample_flat_path_(const LnvR2dFlatPath_ *flat, LnvFillRule rule, float spacing, LnvColor8 color,
+                                    LnvParticleHome *out, uint32_t max, uint32_t *out_count);
 
 #endif /* LUNIVECT_RENDER2D_PARTICLES_INTERNAL_H */

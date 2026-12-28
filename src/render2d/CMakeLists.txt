@@ -15,6 +15,8 @@ set(LNV_RENDER2D_SOURCES
     fx.c
     mesh.c
     particles.c
+    particles_path.c
+    particles_pixels.c
     path.c
     stroke.c)
 if(LNV_ENABLE_TEXT)

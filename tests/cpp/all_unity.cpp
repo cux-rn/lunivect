@@ -15,6 +15,8 @@
 #  include "../../src/render2d/canvas.c"
 #  include "../../src/render2d/filter.c"
 #  include "../../src/render2d/particles.c"
+#  include "../../src/render2d/particles_path.c"
+#  include "../../src/render2d/particles_pixels.c"
 #  include "../../src/render2d/path.c"
 #  if defined(LNV_UNITY_TEXT)
 #    include "../../src/render2d/glyph.c"

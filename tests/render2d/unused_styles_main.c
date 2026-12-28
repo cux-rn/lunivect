@@ -78,9 +78,12 @@ int main(int argc, char **argv)
         {
             LnvParticles *pt = NULL;
             LnvParticleStyle ps = lnv_particle_style_default();
+            uint32_t hc = 0u;
             r += (int)lnv_particles_create(NULL, 8u, 1u, &ps, &pt);
             lnv_particles_draw(pt, c, lnv_vec2(0.0f, 0.0f));
             lnv_particles_destroy(pt);
+            r += (int)lnv_particle_homes_from_path(NULL, LNV_FILL_NONZERO, 4.0f, colors[0], NULL, 0u, &hc);
+            r += (int)lnv_particle_homes_from_pixels(NULL, 0u, 0u, 0u, rect, 4.0f, NULL, 0u, &hc);
         }
     }
 #endif

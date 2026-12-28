@@ -163,7 +163,13 @@ static void lnv_wpv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     vis = lnv_rect(bounds.x, bounds.y, bounds.w > 0.0f ? bounds.w : 1.0f, bounds.h > 0.0f ? bounds.h : 1.0f);
     if (!lnv_r2d_canvas_shows_(canvas, vis)) return;
 
-    if (lnv_wpv_reduced_(ui)) return;
+    if (lnv_wpv_reduced_(ui)) {
+        if (lnv_particles_has_homes_(st->particles)) {
+            lnv_particles_snap_homes_(st->particles);
+            lnv_particles_draw(st->particles, canvas, lnv_vec2(bounds.x, bounds.y));
+        }
+        return;
+    }
 
     lnv_particles_draw(st->particles, canvas, lnv_vec2(bounds.x, bounds.y));
     lnv_wpv_wait_(ui, n, st);
@@ -278,9 +284,11 @@ LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t 
     }
 
     if (lnv_wpv_reduced_(ui)) {
-        st->reduced_finish = true;
-        lnv_ui_late_(ui, &st->late);
-        lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
+        if (!lnv_particles_has_homes_(st->particles)) {
+            st->reduced_finish = true;
+            lnv_ui_late_(ui, &st->late);
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
+        }
         return LNV_OK;
     }
 
