@@ -1356,6 +1356,7 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_toast_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_spin_box_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;

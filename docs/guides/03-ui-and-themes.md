@@ -600,8 +600,6 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 - **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢时照常出帧。这一点目前也只有 Windows，其他系统在回答你的那次取事件里读，可能要等。
 - Windows 上 `text/html`、`text/uri-list` 会和系统的 `HTML Format`、文件列表互相转换，所以能和浏览器、Office、资源管理器互相复制粘贴。
 
-下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。
-
 ## 3.10 触摸和手势
 
 **滚动不用写代码**。手指在 `ScrollView`、`ListView`（含网格、横向）、`TreeView`、`TableView`、`PropertyGrid`、`TextArea` 和长菜单里拖动就会滚动，松手继续滑行，到头弹回。鼠标和笔的行为不变。
@@ -851,6 +849,65 @@ if (lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK) {
     sb_secs[0].text_utf8 = "UTF-8";
     sb_secs[0].align = LNV_STATUS_ALIGN_END;
     (void)lnv_status_bar_set_sections(ui, sb, sb_secs, 1u);
+}
+```
+
+## 3.12 动图（`AnimatedImage`）与按封面配色
+
+实验性接口（`RFC-0049`）提供按需链接的 GIF / WebP 解码器、逐帧合成的 `LnvImageAnimation`、主色/强调色提取，以及独立的 `AnimatedImage` 控件（需单独调用 `lnv_ui_register_widget_animated_image` 登记，未调用时不占体积）。
+
+### 放一张会动的图
+
+通过纯头文件桥接 `lunivect/image_ui.h`，把 `LnvImageAnimation` 直接交给 `AnimatedImage`，控件负责逐帧定时、脏区域上传、减少动画停首帧、设备丢失恢复以及销毁动画对象：
+
+```c
+#include "lunivect/image.h"
+#include "lunivect/image_ui.h"
+
+const uint8_t *file_bytes = NULL;
+size_t file_size = 0u;
+const LnvImageCodec *codecs[2];
+LnvImageAnimationDesc ad = lnv_image_animation_desc_default();
+LnvImageAnimation *anim = NULL;
+LnvNode img = {0u};
+
+codecs[0] = lnv_image_codec_gif();
+codecs[1] = lnv_image_codec_webp();
+ad.codecs = codecs;
+ad.codec_count = 2u;
+
+(void)lnv_ui_register_widget_animated_image(ui);
+if (file_bytes != NULL &&
+    lnv_image_animation_create(ctx, file_bytes, file_size, &ad, &anim) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_ANIMATED_IMAGE, &img) == LNV_OK) {
+    (void)lnv_node_set_float(ui, img, LNV_PROP_PLAYBACK_SPEED, 1.0f);
+    (void)lnv_animated_image_set(ui, img, anim); /* 控件接管并在替换或销毁时释放 anim */
+}
+```
+
+### 按封面给界面配色
+
+`lnv_image_main_colors` 和 `lnv_image_accent_color` 不依赖任何解码器，可直接从解码好的不预乘 RGBA8 封面图中挑出符合 3:1 对比度的强调色，交给内置主题：
+
+```c
+const uint8_t *cover_rgba = NULL;
+uint32_t cover_w = 0u, cover_h = 0u;
+LnvImageColor palette[6];
+uint32_t count = 0u;
+LnvColor8 bg = lnv_color8(24u, 26u, 32u, 255u);
+LnvColor8 accent = lnv_color8(59u, 130u, 246u, 255u);
+
+if (cover_rgba != NULL &&
+    lnv_image_main_colors(cover_rgba, cover_w, cover_h, cover_w * 4u, palette, 6u, &count) == LNV_OK) {
+    LnvBuiltinThemeOptions opt = lnv_builtin_theme_options_default();
+    LnvTheme *theme = NULL;
+    if (lnv_image_accent_color(palette, count, bg, &accent)) {
+        opt.accent = accent;
+    }
+    if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opt, &theme) == LNV_OK) {
+        (void)lnv_ui_set_theme(ui, theme);
+        lnv_theme_release(theme);
+    }
 }
 ```
 

@@ -88,6 +88,12 @@ LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale);
 LnvColor8 lnv_w_on_fill_(const LnvUi *ui, const LnvUiNode_ *n, LnvColor8 fg, LnvColor8 fill);
 LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n);
 
+/* Shared Image fit/tint measure & draw helpers reused by AnimatedImage (widget_media.c). */
+LnvMeasureResult lnv_wm_img_measure_dims_(const LnvUi *ui, const LnvUiNode_ *n, LnvConstraints c,
+                                          uint32_t iw, uint32_t ih);
+void lnv_wm_img_draw_handle_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
+                             LnvRender2DImage src, uint32_t iw, uint32_t ih);
+
 /* Give the Panel `popup` that the control `n` opens the look of a menu in the theme of the control. */
 void lnv_w_style_popup_(LnvUi *ui, const LnvUiNode_ *n, LnvNode popup);
 

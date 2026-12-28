@@ -1282,6 +1282,23 @@ const LnvMetaClassDesc_ lnv_meta_widget_window_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_animated_image_props_[] = {
+    { "playing", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "playbackSpeed", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(1.0f), NULL, 0u, 0.1f, 10.0f },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_animated_image_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "AnimatedImage",
+    "Image",
+    LNV_CONTENT_NONE,
+    lnv_meta_animated_image_props_, 2u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_IMAGE,
+    false,
+    NULL, 0u, 0u
+};
+
 static const char *const lnv_meta_effect_text_text_reveal_mode_vals_[] = { "type", "fade", "rise", "wipe" };
 static const LnvPropertyDesc lnv_meta_effect_text_props_[] = {
     { "textPaint", LNV_VALUE_BRUSH, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BRUSH_SOLID_(0u, 0u, 0u, 0u), NULL, 0u, -INFINITY, INFINITY },
@@ -1364,9 +1381,10 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_TREE_VIEW, &lnv_meta_widget_tree_view_ },
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
+    { LNV_WIDGET_ANIMATED_IMAGE, &lnv_meta_widget_animated_image_ },
     { LNV_WIDGET_EFFECT_TEXT, &lnv_meta_widget_effect_text_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 52u;
+const uint32_t lnv_meta_builtin_widget_count_ = 53u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_
@@ -1407,5 +1425,6 @@ const LnvMetaEvent_ lnv_meta_events_[] = {
     { "onPanelClose", LNV_UI_EVENT_PANEL_CLOSE, LNV_ROUTING_BUBBLE },
     { "onToastAction", LNV_UI_EVENT_TOAST_ACTION, LNV_ROUTING_BUBBLE },
     { "onColumnStateChange", LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_ROUTING_BUBBLE },
+    { "onFinish", LNV_UI_EVENT_FINISH, LNV_ROUTING_DIRECT },
 };
-const uint32_t lnv_meta_event_count_ = 26u;
+const uint32_t lnv_meta_event_count_ = 27u;

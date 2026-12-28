@@ -68,6 +68,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_FONT_PICKER 50u
 #define LNV_WIDGET_SCROLL_AREA 51u
 #define LNV_WIDGET_EFFECT_TEXT 52u
+#define LNV_WIDGET_ANIMATED_IMAGE 53u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -278,6 +279,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MARQUEE 215u /* Bool · EffectText */
 #define LNV_PROP_MARQUEE_SPEED 216u /* Float · EffectText */
 #define LNV_PROP_MARQUEE_GAP 217u /* Float · EffectText */
+#define LNV_PROP_PLAYING 218u /* Bool · AnimatedImage */
+#define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -411,6 +414,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_PANEL_CLOSE 269u /* bubbles; args: LnvDockEventArgs */
 #define LNV_UI_EVENT_TOAST_ACTION 270u /* bubbles; args: LnvToastEventArgs */
 #define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u /* bubbles */
+#define LNV_UI_EVENT_FINISH 272u /* only the node itself */
 
 /* ==== Per-widget registration (linker strips unused widgets) ================================ */
 
@@ -798,6 +802,14 @@ LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);
+/**
+ * Register the built-in `AnimatedImage` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_animated_image(LnvUi *ui);
 /**
  * Register the built-in `EffectText` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

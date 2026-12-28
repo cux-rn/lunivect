@@ -69,6 +69,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"ColorWell", LNV_WIDGET_COLOR_WELL},
     {"FontPicker", LNV_WIDGET_FONT_PICKER},
     {"EffectText", LNV_WIDGET_EFFECT_TEXT},
+    {"AnimatedImage", LNV_WIDGET_ANIMATED_IMAGE},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -277,6 +278,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"marquee", LNV_PROP_MARQUEE},
     {"marqueeSpeed", LNV_PROP_MARQUEE_SPEED},
     {"marqueeGap", LNV_PROP_MARQUEE_GAP},
+    {"playing", LNV_PROP_PLAYING},
+    {"playbackSpeed", LNV_PROP_PLAYBACK_SPEED},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -1121,6 +1124,7 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     case LNV_WIDGET_TABLE_VIEW:
     case LNV_WIDGET_TEXT:
     case LNV_WIDGET_EFFECT_TEXT:
+    case LNV_WIDGET_ANIMATED_IMAGE:
     case LNV_WIDGET_TREE_VIEW:
         return true;
     default:

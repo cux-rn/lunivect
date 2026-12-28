@@ -1163,6 +1163,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_row_motion.c
         ui/test_ui_effects.c
         ui/test_ui_effect_text.c
+        ui/test_ui_animated_image.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
@@ -1197,6 +1198,10 @@ if(TARGET Lunivect::UI)
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
+    if(TARGET Lunivect::Image)
+        target_link_libraries(lnv_ui_tests PRIVATE Lunivect::Image)
+        target_compile_definitions(lnv_ui_tests PRIVATE LNV_TEST_HAS_IMAGE=1)
+    endif()
     lnv_apply_defaults(lnv_ui_tests)
     lnv_test_drag_zero_link(lnv_ui_tests EXPECT_PRESENT)
     add_test(NAME ui.core COMMAND lnv_ui_tests ui.core)
@@ -1279,6 +1284,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.effect_text COMMAND lnv_ui_tests ui.effect_text.)
     set_tests_properties(ui.effect_text PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.animated_image COMMAND lnv_ui_tests ui.animated_image.)
+    set_tests_properties(ui.animated_image PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
     set_tests_properties(ui.edge_fade PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)

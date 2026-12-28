@@ -993,6 +993,22 @@
       "events": []
     },
     {
+      "name": "AnimatedImage",
+      "id": 53,
+      "base": "Image",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support.",
+      "properties": [
+        "playing",
+        "playbackSpeed"
+      ],
+      "events": [
+        "onFinish"
+      ]
+    },
+    {
       "name": "EffectText",
       "id": 52,
       "base": "Text",

@@ -15,6 +15,7 @@
     "onDragOver",
     "onDragPrepare",
     "onDrop",
+    "onFinish",
     "onItemActivate",
     "onLayoutChange",
     "onPanelClose",
@@ -147,6 +148,16 @@
         "Control": "LnvDropEventArgs"
       },
       "doc": "Released over this control: add the content. Experimental."
+    },
+    "onFinish": {
+      "id": 272,
+      "macro": "LNV_UI_EVENT_FINISH",
+      "routing": "direct",
+      "args": null,
+      "argsByWidget": {
+        "AnimatedImage": null
+      },
+      "doc": "Fired when a finite-loop animation completes its last loop and stops on the final frame. Experimental."
     },
     "onItemActivate": {
       "id": 259,

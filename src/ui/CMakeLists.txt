@@ -62,6 +62,7 @@ set(LNV_UI_SOURCES
     widgets/widget_zoom_area.c
     widgets/widget_rich_text.c
     widgets/widget_effect_text.c
+    widgets/widget_animated_image.c
     widgets/widget_tree_view.c
     widgets/widget_table_view.c
     widgets/widget_property_grid.c
