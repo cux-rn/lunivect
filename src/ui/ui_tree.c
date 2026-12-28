@@ -229,6 +229,7 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
     }
     /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
     n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
+    if (ui->motion != NULL) ui->motion->hooks->on_node_reclaim(ui, n);
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.fini != NULL) {
         const LnvUiClassEntry_ *level = cls;
@@ -1736,6 +1737,10 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     ui->callback_depth++;
     {
         LnvNode old_parent = n->parent;
+        if (ui->motion != NULL && old_parent.id != 0u) {
+            ui->motion->hooks->on_node_detach(ui, n, old_parent, lnv_ui_node_viewport_(ui, node),
+                                              lnv_node_window_bounds(ui, node));
+        }
         if (old_parent.id != 0u) {
             lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
         }
@@ -2583,6 +2588,7 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     }
 
     root_h = slot->root;
+    if (ui->motion != NULL) ui->motion->hooks->on_viewport_destroy(ui, viewport);
     host_win_id = slot->host_win_id;
     has_host_win = slot->has_host_win;
 

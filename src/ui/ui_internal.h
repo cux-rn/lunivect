@@ -793,6 +793,7 @@ typedef struct LnvUiMotionHooks_ {
     void (*finish)(LnvUi *ui);
     bool (*needs_frame)(const LnvUi *ui, int64_t *io_deadline_ns);
     void (*begin_update)(LnvUi *ui);
+    void (*on_arrange)(LnvUi *ui, struct LnvUiNode_ *n, LnvRect prev_bounds, bool was_arranged);
     void (*end_layout)(LnvUi *ui);
     void (*on_visibility)(LnvUi *ui, struct LnvUiNode_ *n, uint8_t old_vis, uint8_t new_vis);
     bool (*on_node_destroy)(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
@@ -807,6 +808,7 @@ typedef struct LnvUiMotionHooks_ {
     void (*draw_exiting_children)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *parent);
     void (*draw_viewport_exits)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas, float vp_w, float vp_h);
     void (*draw_viewport_flies)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+    void (*on_viewport_drawn)(LnvUi *ui, LnvViewportId viewport);
 } LnvUiMotionHooks_;
 
 typedef struct LnvUiMotionHead_ {
@@ -814,6 +816,7 @@ typedef struct LnvUiMotionHead_ {
     bool draw_exiting;               /* true ONLY while drawing a destroyed-but-exiting subtree (lnv_ui_get_node_) */
     bool has_vp_exits;               /* true while any closed popup is exiting */
     bool has_flies;                  /* true while any shared-element fly is active */
+    bool has_unanchored;             /* true while any motion awaits its first drawn frame */
 } LnvUiMotionHead_;
 
 typedef struct LnvUiQueuedEvent_ {

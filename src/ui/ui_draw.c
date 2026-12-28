@@ -65,11 +65,11 @@ void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect)
     lnv_uidraw_push_clip_(ui, canvas, rect, lnv_corner_radii(0.0f));
 }
 
-bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
+static bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf)
 {
     const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
     LnvValue tv;
-    *out_xf = lnv_mat3_translate(n->layout.bounds.x, n->layout.bounds.y);
+    *out_xf = lnv_mat3_translate(box.x, box.y);
     if (pt == NULL || (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL)) {
         return false;
     }
@@ -85,13 +85,18 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
             (void)lnv_uiprop_eval_(ui, n, porg, &ogv);
             if (ogv.type == LNV_VALUE_POINT) orig = ogv.u.vec2;
         }
-        ox = orig.x * n->layout.bounds.w;
-        oy = orig.y * n->layout.bounds.h;
-        *out_xf = lnv_mat3_mul(lnv_mat3_translate(n->layout.bounds.x + ox, n->layout.bounds.y + oy),
+        ox = orig.x * box.w;
+        oy = orig.y * box.h;
+        *out_xf = lnv_mat3_mul(lnv_mat3_translate(box.x + ox, box.y + oy),
                                lnv_mat3_mul(tv.u.transform, lnv_mat3_translate(-ox, -oy)));
         return true;
     }
     return false;
+}
+
+bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
+{
+    return lnv_uidraw_node_xform_at_(ui, n, n->layout.bounds, out_xf);
 }
 
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
@@ -119,27 +124,45 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         }
     }
     if ((n->states & LNV_STATE_DRAGGED) != 0u && ui->drag != NULL) opacity *= ui->drag->source_opacity;
-    if (opacity <= 0.0f) return;
-    fx = n->layout_cache.flags;
-
-    /* 1. Push position & optional node transform around transformOrigin. */
     {
-        LnvMat3 xf;
-        if (lnv_uidraw_node_xform_(ui, n, &xf) || n->layout.bounds.x != 0.0f || n->layout.bounds.y != 0.0f) {
-            lnv_canvas_push_transform(canvas, &xf);
+        LnvRect draw_box = n->layout.bounds;
+        if ((n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u && ui->motion != NULL) {
+            if (!ui->motion->hooks->draw_node(ui, canvas, n, &draw_box, &opacity, &pushes)) {
+                while (pushes > 0u) {
+                    lnv_canvas_pop(canvas);
+                    pushes--;
+                }
+                return;
+            }
+        }
+        if (opacity <= 0.0f) {
+            while (pushes > 0u) {
+                lnv_canvas_pop(canvas);
+                pushes--;
+            }
+            return;
+        }
+        fx = n->layout_cache.flags;
+
+        /* 1. Push position & optional node transform around transformOrigin. */
+        {
+            LnvMat3 xf;
+            if (lnv_uidraw_node_xform_at_(ui, n, draw_box, &xf) || draw_box.x != 0.0f || draw_box.y != 0.0f) {
+                lnv_canvas_push_transform(canvas, &xf);
+                pushes++;
+            }
+        }
+
+        /* Everything of the node is one picture then, and the layer has the opacity. */
+        if ((fx & LNV_UI_HOT_FLAG_FILTER) != 0u && lnv_uifx_push_filter_(ui, canvas, n, opacity)) {
+            pushes++;
+        } else if (opacity < 1.0f) {
+            lnv_canvas_push_opacity(canvas, opacity);
             pushes++;
         }
-    }
 
-    /* Everything of the node is one picture then, and the layer has the opacity. */
-    if ((fx & LNV_UI_HOT_FLAG_FILTER) != 0u && lnv_uifx_push_filter_(ui, canvas, n, opacity)) {
-        pushes++;
-    } else if (opacity < 1.0f) {
-        lnv_canvas_push_opacity(canvas, opacity);
-        pushes++;
+        local_r = lnv_rect(0.0f, 0.0f, draw_box.w, draw_box.h);
     }
-
-    local_r = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
 
     if (has_override) {
         const LnvUiPropEntry_ *pr = lnv_uireg_prop_by_id_(ui, LNV_PROP_CORNER_RADIUS);
@@ -367,6 +390,7 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
         lnv_uidraw_node_rec_(ui, canvas, pn);
     }
     if (ui->drag != NULL) ui->drag->hooks->draw(ui, viewport, canvas);
+    if (ui->motion != NULL && ui->motion->has_unanchored) ui->motion->hooks->on_viewport_drawn(ui, viewport);
 
     ui->in_draw = false;
     ui->draw_active_viewport = LNV_VIEWPORT_MAIN;

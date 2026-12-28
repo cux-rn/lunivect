@@ -301,6 +301,10 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     cn = lnv_ui_get_node_(ui, pe.content);
     if (cn != NULL) {
         LnvNode vp_root = lnv_ui_viewport_root_(ui, pe.viewport);
+        if (ui->motion != NULL && !ui->ui_destroying) {
+            ui->motion->hooks->on_popup_close(ui, &pe, (cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u,
+                                              lnv_node_window_bounds(ui, pe.content));
+        }
         /* Keep callback_depth held across on_node_detach_ so FOCUS_LOST destroying the popup content defers
            reclaim until after on_node_detach_ finishes reading `cn` (finding 9). */
         ui->callback_depth++;
@@ -586,6 +590,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     if (r != LNV_OK) return r;
 
     cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_POPUP_ROOT;
+    if (ui->motion != NULL) ui->motion->hooks->on_popup_open(ui, desc->content, pe.viewport);
     lnv_uistyle_mark_subtree_dirty_(ui, desc->content);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     {

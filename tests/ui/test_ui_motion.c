@@ -883,8 +883,425 @@ static void test_motion_random_diff_vs_disabled(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== Shared software-GPU pixel fixture for motion formula checks ============================ */
+
+#define MOT_W 256u
+#define MOT_H 160u
+
+typedef struct MotDraw_ {
+    LnvTrackingAllocator tracker;
+    LnvContext *ctx;
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+    LnvGpuTexture tex;
+    LnvGpuBuffer rb;
+    LnvUi *ui;
+    LnvNode page;
+    int64_t now_ns;
+    float scale;
+    unsigned char px[MOT_W * MOT_H * 4u];
+} MotDraw_;
+
+static void mot_draw_close_(MotDraw_ *f)
+{
+    LnvAllocStats st;
+    if (f->ui != NULL) lnv_ui_destroy(f->ui);
+    if (f->rb.id != 0u) lnv_gpu_buffer_destroy(f->dev, f->rb);
+    if (f->tex.id != 0u) lnv_gpu_texture_destroy(f->dev, f->tex);
+    if (f->r2d != NULL) lnv_render2d_destroy(f->r2d);
+    if (f->dev != NULL) lnv_gpu_device_destroy(f->dev);
+    if (f->ctx != NULL) lnv_context_destroy(f->ctx);
+    lnv_tracking_allocator_stats(&f->tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&f->tracker);
+}
+
+static bool mot_draw_open_(MotDraw_ *f, float scale)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+    LnvGpuBufferDesc bd;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvValue bg;
+
+    memset(f, 0, sizeof(*f));
+    f->scale = scale > 0.0f ? scale : 1.0f;
+    lnv_tracking_allocator_init(&f->tracker, lnv_default_allocator());
+    cd.allocator = &f->tracker.iface;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
+    gd.backend = LNV_GPU_BACKEND_AUTO;
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    if (lnv_gpu_device_create(f->ctx, &gd, &f->dev) != LNV_OK) {
+        printf("  SKIP: no software GPU device\n");
+        mot_draw_close_(f);
+        return false;
+    }
+    td.width = MOT_W;
+    td.height = MOT_H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)MOT_W * 4u * MOT_H;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_CHECK_OK(lnv_render2d_create(f->dev, NULL, &f->r2d));
+    LNV_CHECK_OK(lnv_gpu_texture_create(f->dev, &td, NULL, &f->tex));
+    LNV_CHECK_OK(lnv_gpu_buffer_create(f->dev, &bd, NULL, &f->rb));
+    ud.render2d = f->r2d;
+    LNV_CHECK_OK(lnv_ui_create(f->ctx, &ud, &f->ui));
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    LNV_CHECK_OK(lnv_ui_enable_motion(f->ui));
+    bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
+    LNV_CHECK_OK(lnv_node_set(f->ui, lnv_ui_root(f->ui), LNV_PROP_BACKGROUND, &bg));
+    LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_ABSOLUTE, &f->page));
+    LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), f->page));
+    return true;
+}
+
+static void mot_step_update_(MotDraw_ *f, int64_t dt_ms)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    f->now_ns += dt_ms * 1000000LL;
+    fi.width = (float)MOT_W / f->scale;
+    fi.height = (float)MOT_H / f->scale;
+    fi.content_scale = f->scale;
+    fi.time_ns = f->now_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f->ui));
+}
+
+static void mot_draw_frame_(MotDraw_ *f)
+{
+    LnvRender2DTarget rt;
+    LnvCanvas *c = NULL;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = f->tex;
+    rt.content_scale = f->scale;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_CHECK_OK(lnv_render2d_begin(f->r2d, &rt, &c));
+    LNV_CHECK_OK(lnv_ui_draw(f->ui, c));
+    LNV_CHECK_OK(lnv_render2d_end(f->r2d, c, NULL));
+    LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(f->dev, &cmd));
+    memset(&reg, 0, sizeof(reg));
+    reg.width = MOT_W;
+    reg.height = MOT_H;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, f->tex, &reg, f->rb, 0u, MOT_W * 4u);
+    LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f->dev, f->rb, 0u, f->px, sizeof(f->px)));
+}
+
+static void mot_step_and_draw_(MotDraw_ *f, int64_t dt_ms)
+{
+    mot_step_update_(f, dt_ms);
+    mot_draw_frame_(f);
+}
+
+static LnvNode mot_box_(MotDraw_ *f, LnvNode parent, float x, float y, float w, float h, LnvColor8 col)
+{
+    LnvNode n = {0u};
+    LnvValue v = lnv_value_brush(lnv_paint_solid(col));
+    LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_PANEL, &n));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(x)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(y)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_WIDTH, lnv_length_dp(w)));
+    LNV_CHECK_OK(lnv_node_set_length(f->ui, n, LNV_PROP_HEIGHT, lnv_length_dp(h)));
+    LNV_CHECK_OK(lnv_node_set(f->ui, n, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK_OK(lnv_node_append(f->ui, parent, n));
+    return n;
+}
+
+static const unsigned char *mot_px_(const MotDraw_ *f, int x, int y)
+{
+    return &f->px[((uint32_t)y * MOT_W + (uint32_t)x) * 4u];
+}
+
+/* Find the bounding box of pixels with channel > 128 on the given RGB channel (0/1/2). */
+static bool mot_find_bbox_(const MotDraw_ *f, int ch, int *x0, int *y0, int *x1, int *y1)
+{
+    int x, y;
+    bool any = false;
+    *x0 = (int)MOT_W; *y0 = (int)MOT_H; *x1 = -1; *y1 = -1;
+    for (y = 0; y < (int)MOT_H; ++y) {
+        for (x = 0; x < (int)MOT_W; ++x) {
+            if (mot_px_(f, x, y)[ch] > 128u) {
+                if (x < *x0) *x0 = x;
+                if (y < *y0) *y0 = y;
+                if (x > *x1) *x1 = x;
+                if (y > *y1) *y1 = y;
+                any = true;
+            }
+        }
+    }
+    return any;
+}
+
+static void test_motion_enter_formulas_and_directions(void)
+{
+    MotDraw_ f;
+    LnvNode b_fade, b_up, b_cancel, b_rtl_left, b_scale;
+    LnvValue vf, vd;
+    LnvEasing decel = lnv_easing_preset(LNV_EASE_DECELERATE);
+    float ease_half = lnv_ease_eval(&decel, 0.5f);
+    int x0, y0, x1, y1;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    /* Prime frame 0 so `f.page` is already shown. */
+    mot_step_and_draw_(&f, 16);
+
+    /* 1. Fade-only enter (default 250ms) + slow-first-layout test (update without draw, then draw later). */
+    b_fade = mot_box_(&f, f.page, 10.0f, 10.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    vf = lnv_value_flags(MOT_FADE);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_fade, LNV_PROP_ENTER_MOTION, &vf));
+
+    /* Update at t+16ms WITHOUT draw, then update + draw at t+216ms: first draw must STILL be at t=0 (opacity 0)! */
+    mot_step_update_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    mot_step_and_draw_(&f, 200);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 25)[0], 0); /* invisible at t=0, slow layout did NOT eat animation */
+
+    /* Halfway: +125ms -> opacity = ease_decel(0.5). */
+    mot_step_and_draw_(&f, 125);
+    {
+        int got = (int)mot_px_(&f, 25, 25)[0];
+        int expect = (int)lroundf(255.0f * ease_half);
+        LNV_CHECK(abs(got - expect) <= 4);
+    }
+    /* End: +125ms -> full 255, settled. */
+    mot_step_and_draw_(&f, 125);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 25)[0], 255);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    lnv_node_destroy(f.ui, b_fade);
+    mot_step_and_draw_(&f, 16);
+
+    /* 2. Up direction (starts below by +40, duration 200ms) + hit-test uses FINAL bounds, not drawn position. */
+    b_up = mot_box_(&f, f.page, 20.0f, 20.0f, 40.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u));
+    vf = lnv_value_flags(MOT_UP);
+    vd = mot_dur_(200000000LL);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_up, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_up, LNV_PROP_MOTION_DISTANCE, &(LnvValue){LNV_VALUE_FLOAT, {.f = 40.0f}}));
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_up, LNV_PROP_MOTION_DURATION, &vd));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(y0 - 60) <= 1); /* y=20 + 40 = 60 at t=0 */
+    /* Hit-test hits FINAL rect (30, 30), NOT drawn rect (30, 70)! */
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f.ui, lnv_vec2(30.0f, 30.0f)).id, b_up.id);
+    LNV_CHECK(lnv_ui_hit_test(f.ui, lnv_vec2(30.0f, 70.0f)).id != b_up.id);
+    /* Halfway (+100ms): y = 20 + 40 * (1 - ease_half). */
+    mot_step_and_draw_(&f, 100);
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(y0 - (int)lroundf(20.0f + 40.0f * (1.0f - ease_half))) <= 2);
+    lnv_node_destroy(f.ui, b_up);
+    mot_step_and_draw_(&f, 16);
+
+    /* 3. Opposite directions cancel out (UP|DOWN and LEFT|RIGHT -> 0 shift). */
+    b_cancel = mot_box_(&f, f.page, 50.0f, 50.0f, 24.0f, 24.0f, lnv_color8(0u, 0u, 255u, 255u));
+    vf = lnv_value_flags(MOT_UP | MOT_DOWN | MOT_LEFT | MOT_RIGHT);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_cancel, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, b_cancel, LNV_PROP_MOTION_DISTANCE, 40.0f));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(mot_find_bbox_(&f, 2, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 50) <= 1 && abs(y0 - 50) <= 1);
+    lnv_node_destroy(f.ui, b_cancel);
+    mot_step_and_draw_(&f, 16);
+
+    /* 4. RTL does NOT flip left/right: LEFT always starts at +dist (right) and moves left! */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.page, LNV_PROP_DIRECTION, 2u)); /* RTL */
+    b_rtl_left = mot_box_(&f, f.page, 80.0f, 40.0f, 30.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    vf = lnv_value_flags(MOT_LEFT);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_rtl_left, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, b_rtl_left, LNV_PROP_MOTION_DISTANCE, 30.0f));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 110) <= 1); /* 80 + 30 = 110, NOT flipped to 50 */
+    lnv_node_destroy(f.ui, b_rtl_left);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.page, LNV_PROP_DIRECTION, 1u));
+    mot_step_and_draw_(&f, 16);
+
+    /* 5. Scale (motionScale = 0.5 around center): 40x40 at (60,60) starts as 20x20 at (70,70). */
+    b_scale = mot_box_(&f, f.page, 60.0f, 60.0f, 40.0f, 40.0f, lnv_color8(0u, 255u, 0u, 255u));
+    vf = lnv_value_flags(MOT_SCALE);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_scale, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, b_scale, LNV_PROP_MOTION_SCALE, 0.5f));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 70) <= 1 && abs(y0 - 70) <= 1);
+    LNV_CHECK(abs((x1 - x0 + 1) - 20) <= 2 && abs((y1 - y0 + 1) - 20) <= 2);
+
+    mot_draw_close_(&f);
+
+    /* 6. HiDPI content_scale = 1.25: 32 DIP offset = 40 physical pixels! */
+    if (!mot_draw_open_(&f, 1.25f)) return;
+    mot_step_and_draw_(&f, 16);
+    b_up = mot_box_(&f, f.page, 16.0f, 16.0f, 32.0f, 16.0f, lnv_color8(0u, 255u, 0u, 255u));
+    vf = lnv_value_flags(MOT_UP);
+    LNV_CHECK_OK(lnv_node_set(f.ui, b_up, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, b_up, LNV_PROP_MOTION_DISTANCE, 32.0f));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    /* (16 + 32) * 1.25 = 60 px! */
+    LNV_CHECK(abs(y0 - 60) <= 2);
+    mot_draw_close_(&f);
+}
+
+static void test_motion_enter_parent_appear_popup_vis_stagger_reduced(void)
+{
+    MotDraw_ f;
+    LnvNode c_no_appear, c_appear, page2, child_of_page2, vis_box, pop, stag_row, stag_kids[22];
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvValue vf, vd;
+    int64_t deadline = 0;
+    uint32_t i;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+
+    /* 1. Initial frame (parent NOT previously shown): only `appear` enters! */
+    c_no_appear = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    c_appear = mot_box_(&f, f.page, 40.0f, 10.0f, 20.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u));
+    vf = lnv_value_flags(MOT_FADE);
+    LNV_CHECK_OK(lnv_node_set(f.ui, c_no_appear, LNV_PROP_ENTER_MOTION, &vf));
+    vf = lnv_value_flags(MOT_FADE | MOT_APPEAR);
+    LNV_CHECK_OK(lnv_node_set(f.ui, c_appear, LNV_PROP_ENTER_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 20, 20)[0], 255); /* did NOT enter */
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 50, 20)[1], 0);   /* DID enter (appear) -> opacity 0 at t=0 */
+    lnv_ui_finish_motion(f.ui);
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 50, 20)[1], 255);
+
+    /* 2. Adding a whole new page to already-shown parent: page enters, its child without appear does NOT! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &page2));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, page2, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, page2, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, page2, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, page2, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    vf = lnv_value_flags(MOT_UP); /* page2 slides up (stays opaque) */
+    LNV_CHECK_OK(lnv_node_set(f.ui, page2, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, page2));
+    child_of_page2 = mot_box_(&f, page2, 0.0f, 0.0f, 30.0f, 30.0f, lnv_color8(0u, 0u, 255u, 255u));
+    vf = lnv_value_flags(MOT_FADE); /* child has fade WITHOUT appear -> must stay opaque (blue visible!) */
+    LNV_CHECK_OK(lnv_node_set(f.ui, child_of_page2, LNV_PROP_ENTER_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    /* Page2 is shifted down by +16 (to y=26..56), child inside is opaque blue (not faded to 0)! */
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 95, 40)[2], 255);
+    lnv_ui_finish_motion(f.ui);
+    mot_step_and_draw_(&f, 16);
+
+    /* 3. Visibility hidden/collapsed -> visible triggers enter! */
+    vis_box = mot_box_(&f, f.page, 140.0f, 10.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    mot_step_and_draw_(&f, 16);
+    vf = lnv_value_flags(MOT_FADE);
+    LNV_CHECK_OK(lnv_node_set(f.ui, vis_box, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, vis_box, LNV_PROP_VISIBILITY, 1u)); /* hidden */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 155, 25)[0], 0);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, vis_box, LNV_PROP_VISIBILITY, 0u)); /* visible -> enters! */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 155, 25)[0], 0); /* opacity 0 at t=0 */
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    mot_step_and_draw_(&f, 260);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 155, 25)[0], 255);
+
+    /* 4. Popup open triggers enter; shifting anchor while open does NOT re-enter! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pop));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    {
+        LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(255u, 255u, 0u, 255u)));
+        LNV_CHECK_OK(lnv_node_set(f.ui, pop, LNV_PROP_BACKGROUND, &bg));
+    }
+    vf = lnv_value_flags(MOT_FADE);
+    LNV_CHECK_OK(lnv_node_set(f.ui, pop, LNV_PROP_ENTER_MOTION, &vf));
+    pd.content = pop;
+    pd.placement = LNV_POPUP_CENTER;
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 128, 80)[0], 0); /* popup fades in from 0 */
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    mot_step_and_draw_(&f, 260);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 128, 80)[0], 255);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    lnv_ui_close_popup(f.ui, pop);
+    lnv_node_destroy(f.ui, pop);
+    mot_step_and_draw_(&f, 16);
+
+    /* 5. Stagger + needs_frame deadline + 20-step cap! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ROW, &stag_row));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, stag_row, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, stag_row, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(90.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, stag_row, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, stag_row, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    vd = mot_dur_(100000000LL); /* 100ms stagger */
+    LNV_CHECK_OK(lnv_node_set(f.ui, stag_row, LNV_PROP_MOTION_STAGGER, &vd));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, stag_row));
+    mot_step_and_draw_(&f, 16); /* stag_row is now shown */
+
+    vf = lnv_value_flags(MOT_FADE);
+    vd = mot_dur_(20000000LL); /* 20ms duration so kid 0 finishes BEFORE kid 1 starts at 100ms! */
+    for (i = 0u; i < 22u; ++i) {
+        LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 255u, 255u, 255u)));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &stag_kids[i]));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, stag_kids[i], LNV_PROP_WIDTH, lnv_length_dp(10.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, stag_kids[i], LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        LNV_CHECK_OK(lnv_node_set(f.ui, stag_kids[i], LNV_PROP_BACKGROUND, &bg));
+        LNV_CHECK_OK(lnv_node_set(f.ui, stag_kids[i], LNV_PROP_ENTER_MOTION, &vf));
+        LNV_CHECK_OK(lnv_node_set(f.ui, stag_kids[i], LNV_PROP_MOTION_DURATION, &vd));
+        LNV_CHECK_OK(lnv_node_append(f.ui, stag_row, stag_kids[i]));
+    }
+    mot_step_and_draw_(&f, 16);
+    {
+        int64_t t0 = f.now_ns;
+        /* At t0+30ms: kid 0 (0..20ms) is DONE, kid 1 starts at t0+100ms -> ONLY staggered kids waiting! */
+        mot_step_and_draw_(&f, 30);
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 5, 100)[1], 255);  /* kid 0 done */
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 15, 100)[1], 0);   /* kid 1 waiting -> invisible */
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+        LNV_CHECK(deadline == t0 + 100000000LL);
+        /* At t0 + 20*100ms + 20ms = t0 + 2020ms: kid 21 (clamped at 20 steps!) MUST also be done! */
+        mot_step_and_draw_(&f, 1995);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+        LNV_CHECK(deadline == INT64_MAX);
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 215, 100)[1], 255); /* kid 21 visible */
+    }
+
+    /* 6. Reduced motion: non-fade snaps at once; fade-only kept & capped at 150ms! */
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), true);
+    {
+        LnvNode rm_up = mot_box_(&f, f.page, 10.0f, 120.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+        LnvNode rm_fade = mot_box_(&f, f.page, 50.0f, 120.0f, 20.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u));
+        vf = lnv_value_flags(MOT_UP | MOT_SCALE);
+        LNV_CHECK_OK(lnv_node_set(f.ui, rm_up, LNV_PROP_ENTER_MOTION, &vf));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, rm_up, LNV_PROP_MOTION_DISTANCE, 30.0f));
+        vf = lnv_value_flags(MOT_FADE | MOT_UP | MOT_SCALE);
+        vd = mot_dur_(400000000LL); /* 400ms -> capped to 150ms */
+        LNV_CHECK_OK(lnv_node_set(f.ui, rm_fade, LNV_PROP_ENTER_MOTION, &vf));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, rm_fade, LNV_PROP_MOTION_DISTANCE, 30.0f));
+        LNV_CHECK_OK(lnv_node_set(f.ui, rm_fade, LNV_PROP_MOTION_DURATION, &vd));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 20, 130)[0], 255); /* rm_up snapped immediately at (10,120) */
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 60, 130)[1], 0);   /* rm_fade starts invisible */
+        mot_step_and_draw_(&f, 75);
+        LNV_CHECK((int)mot_px_(&f, 60, 130)[1] > 80);        /* rm_fade fading IN PLACE (no UP shift!) */
+        mot_step_and_draw_(&f, 75);                          /* 150ms total -> DONE! */
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 60, 130)[1], 255);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    }
+
+    mot_draw_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
+    {"ui.motion.enter_formulas_and_directions", test_motion_enter_formulas_and_directions},
+    {"ui.motion.enter_parent_appear_popup_vis_stagger_reduced", test_motion_enter_parent_appear_popup_vis_stagger_reduced},
 };
 LNV_TEST_SUITE_COUNT(ui_motion);

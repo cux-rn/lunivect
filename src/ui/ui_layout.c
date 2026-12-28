@@ -506,10 +506,15 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
 
     bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
     if (clean && lnv_lay_rect_eq_(bounds, n->layout.bounds)) return;
-    n->layout.bounds = bounds;
-    n->layout.last_slot = slot_rect;
-    n->layout.has_arranged = 1u;
-    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
+    {
+        LnvRect prev_b = n->layout.bounds;
+        bool was_arr = n->layout.has_arranged != 0u;
+        n->layout.bounds = bounds;
+        n->layout.last_slot = slot_rect;
+        n->layout.has_arranged = 1u;
+        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
+        if (ui->motion != NULL) ui->motion->hooks->on_arrange(ui, n, prev_b, was_arr);
+    }
 
     lnv_lay_node_insets_(ui, n, &inset);
     content_rect = lnv_rect(inset.left, inset.top, fmaxf(0.0f, n->layout.bounds.w - (inset.left + inset.right)),
