@@ -55,6 +55,7 @@ static size_t lnv_uifx_param_bytes_(LnvFilterKind kind)
     case LNV_FILTER_FADE: return sizeof(LnvFilterFade);
     case LNV_FILTER_NOISE: return sizeof(LnvFilterNoise);
     case LNV_FILTER_BLOOM: return sizeof(LnvFilterBloom);
+    case LNV_FILTER_CUSTOM: return offsetof(LnvFilterCustom, params) + sizeof(((const LnvFilterCustom *)NULL)->params);
     default: return 0u;
     }
 }
@@ -125,6 +126,7 @@ static LnvFilterOp lnv_uifx_neutral_(const LnvFilterOp *op)
     case LNV_FILTER_FADE: n.u.fade.from_opacity = n.u.fade.to_opacity = 1.0f; break;
     case LNV_FILTER_NOISE: n.u.noise.amount = 0.0f; break;
     case LNV_FILTER_BLOOM: n.u.bloom.intensity = 0.0f; break;
+    case LNV_FILTER_CUSTOM: memset(n.u.custom.params, 0, sizeof(n.u.custom.params)); break;   /* what LnvFilterCustom asks of a shader */
     default: break;
     }
     return n;
@@ -136,7 +138,12 @@ static uint32_t lnv_uifx_pair_filters_(const LnvValue *from, const LnvValue *to,
     uint32_t fc = from->u.filters.count, tc = to->u.filters.count, n = fc > 0u ? fc : tc, i;
     if (fc > 0u && tc > 0u && fc != tc) return UINT32_MAX;
     for (i = 0u; i < n; ++i) {
-        if (fc > 0u && tc > 0u && from->u.filters.items[i].kind != to->u.filters.items[i].kind) return UINT32_MAX;
+        if (fc > 0u && tc > 0u) {
+            const LnvFilterOp *a = &from->u.filters.items[i], *b = &to->u.filters.items[i];
+            if (a->kind != b->kind) return UINT32_MAX;
+            if (a->kind == LNV_FILTER_CUSTOM && (a->u.custom.effect != b->u.custom.effect ||
+                                                 a->u.custom.texture.id != b->u.custom.texture.id)) return UINT32_MAX;
+        }
         f[i] = fc > 0u ? from->u.filters.items[i] : lnv_uifx_neutral_(&to->u.filters.items[i]);
         t[i] = tc > 0u ? to->u.filters.items[i] : lnv_uifx_neutral_(&from->u.filters.items[i]);
     }
@@ -267,6 +274,12 @@ static void lnv_uifx_mix_filter_(const LnvFilterOp *a, const LnvFilterOp *b, flo
         out->u.bloom.soft_knee = lnv_uifx_mix_(a->u.bloom.soft_knee, b->u.bloom.soft_knee, t);
         out->u.bloom.tint = lnv_uifx_mix_color_(a->u.bloom.tint, b->u.bloom.tint, t);
         break;
+    case LNV_FILTER_CUSTOM:
+        out->u.custom.outset = lnv_uifx_mix_size_(a->u.custom.outset, b->u.custom.outset, t);
+        if (out->u.custom.outset > LNV_FILTER_CUSTOM_MAX_OUTSET) out->u.custom.outset = LNV_FILTER_CUSTOM_MAX_OUTSET;
+        out->u.custom.blur = lnv_uifx_mix_size_(a->u.custom.blur, b->u.custom.blur, t);
+        for (i = 0u; i < 16u; ++i) out->u.custom.params[i] = lnv_uifx_mix_(a->u.custom.params[i], b->u.custom.params[i], t);
+        break;
     default:
         break;
     }
@@ -358,6 +371,8 @@ static float lnv_uifx_filter_reach_(const LnvValue *v)
             reach += op->u.outline.outer;
         } else if (op->kind == LNV_FILTER_BLOOM) {
             reach += 6.0f * (op->u.bloom.radius + 1.0f);      /* where even its widest blur ends */
+        } else if (op->kind == LNV_FILTER_CUSTOM) {
+            reach += op->u.custom.outset + 3.0f * op->u.custom.blur;
         }
     }
     return lnv_uifx_limit_(reach);
@@ -454,6 +469,7 @@ bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, fl
     layer.opacity = opacity < 1.0f ? opacity : 1.0f;
     layer.filters = v.u.filters.items;
     layer.filter_count = v.u.filters.count;
+    lnv_r2d_canvas_filter_box_(canvas, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
     lnv_canvas_push_layer(canvas, &layer);
     return true;
 }

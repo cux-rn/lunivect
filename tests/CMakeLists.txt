@@ -477,7 +477,7 @@ endif()
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
-        ${name}_together.${suite})
+        ${name}_together.${suite} ${name}_effects.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
     # RFC-0029 section 5
     add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke ${_prefix}.style_curves)
@@ -485,10 +485,11 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_blends.${suite} COMMAND ${target} ${_prefix}.style_blend ${_prefix}.style_edge)
     add_test(NAME ${name}_random.${suite} COMMAND ${target} ${_prefix}.style_random)
     add_test(NAME ${name}_together.${suite} COMMAND ${target} ${_prefix}.style_together)
+    add_test(NAME ${name}_effects.${suite} COMMAND ${target} ${_prefix}.effects)   # RFC-0052
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
              --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
-             --skip=${_prefix}.far_corners)
+             --skip=${_prefix}.effects --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
@@ -517,6 +518,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
         render2d/test_render2d_particles.c
+        render2d/test_render2d_effects.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -1592,6 +1594,7 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_RENDER2D)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_effects.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_particles.h")
     endif()
     if(LNV_ENABLE_PLATFORM)

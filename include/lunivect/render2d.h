@@ -275,6 +275,7 @@ typedef uint32_t LnvFilterKind;
 #define LNV_FILTER_FADE 8u                 /* u.fade: opacity that changes along a line */
 #define LNV_FILTER_NOISE 9u                /* u.noise: grain */
 #define LNV_FILTER_BLOOM 10u               /* u.bloom: light that the image gives off */
+#define LNV_FILTER_CUSTOM 11u              /* u.custom: a shader of the application, or one of lunivect/render2d_effects.h */
 
 /** What a blur reads outside the image. @stability experimental */
 typedef uint32_t LnvFilterTileMode;
@@ -470,6 +471,40 @@ typedef struct LnvFilterBloom {
     uint32_t flags;                        /* LNV_FILTER_BLOOM_ONLY */
 } LnvFilterBloom;
 
+/**
+ * A shader that works on the finished pixels of a layer (RFC-0052). tools/shaderc makes one from an .hlsl file (`--render2d-filter`, or
+ * "mode": "render2d_filter"); include/lunivect/shaders/render2d_filter.hlsli says what the shader can use.
+ * Static data: it is recognised by its address and has to stay for as long as any LnvRender2D that has drawn with it.
+ * @stability experimental
+ */
+typedef struct LnvFilterEffect {
+    uint32_t size;                         /* = sizeof(LnvFilterEffect) */
+    const LnvGpuShaderDesc *fragment;      /* one per shader format (DXBC, DXIL, SPIR-V, MSL, GLSL); the device's is used */
+    uint32_t fragment_count;
+    uint32_t passes;                       /* 1..4: how often it runs, each time on what the pass before has returned */
+    const char *debug_name;                /* optional */
+    const void *internal;                  /* NULL */
+} LnvFilterEffect;
+
+#define LNV_FILTER_CUSTOM_MAX_OUTSET 256.0f
+#define LNV_FILTER_CUSTOM_WHOLE 0x1u       /* the shader looks at any place of the layer, not only within `outset` */
+
+/**
+ * Parameters of LNV_FILTER_CUSTOM. A transition between two filters with the same `effect` interpolates `outset`, `blur` and every number
+ * of `params`; from or to no filter at all, `params` start or end at 0. So let the shader return the image unchanged when they are all 0.
+ * @stability experimental
+ */
+typedef struct LnvFilterCustom {
+    LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. Borrowed as in
+                                            * lnv_canvas_draw_texture */
+    const LnvFilterEffect *effect;
+    float outset;                          /* DIP, 0..256: how far from a pixel the shader looks (all passes together), and by how much
+                                            * the result is larger than the image; a `blur` adds three times its sigma to that */
+    float blur;                            /* DIP, >= 0: sigma of what lnv_blurred() reads; must be 0 with a `texture` */
+    uint32_t flags;                        /* LNV_FILTER_CUSTOM_WHOLE */
+    float params[16];                      /* lnv_param[0..3] of the shader */
+} LnvFilterCustom;
+
 /** One step of a layer's filter chain. Fixed size: new kinds fit into `reserved`. @stability experimental */
 typedef struct LnvFilterOp {
     LnvFilterKind kind;
@@ -484,6 +519,7 @@ typedef struct LnvFilterOp {
         LnvFilterFade fade;
         LnvFilterNoise noise;
         LnvFilterBloom bloom;
+        LnvFilterCustom custom;
         float reserved[24];
     } u;
 } LnvFilterOp;
@@ -522,6 +558,21 @@ LNV_INLINE LnvFilterOp lnv_filter_blur(float sigma)
     f.u.blur.sigma_x = sigma;
     f.u.blur.sigma_y = sigma;
     f.u.blur.tile_mode = LNV_FILTER_TILE_DECAL;
+    return f;
+}
+
+/** The filter `effect` with its first `param_count` numbers (at most 16); the others are 0. @stability experimental */
+LNV_INLINE LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count)
+{
+    LnvFilterOp f = lnv_filter_blur(0.0f);
+    uint32_t i;
+    f.kind = LNV_FILTER_CUSTOM;
+    f.u.custom.texture.id = 0u;
+    f.u.custom.effect = effect;
+    f.u.custom.outset = outset;
+    f.u.custom.blur = 0.0f;
+    f.u.custom.flags = 0u;
+    for (i = 0u; i < 16u; ++i) f.u.custom.params[i] = params != NULL && i < param_count ? params[i] : 0.0f;
     return f;
 }
 

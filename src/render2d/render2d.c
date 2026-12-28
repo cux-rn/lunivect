@@ -26,6 +26,8 @@ uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c)
     return c->layer_depth;
 }
 
+void lnv_r2d_canvas_filter_box_(LnvCanvas *c, LnvRect box) { c->filter_box = box; }
+
 bool lnv_r2d_has_filters_(void)
 {
     return LNV_RENDER2D_HAS_FILTERS != 0;

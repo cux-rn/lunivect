@@ -222,10 +222,37 @@ typedef struct LnvR2dFilterStep_ {
             float threshold, knee;
             int32_t grid_x, grid_y;   /* where the cells begin, so that light moves with its layer */
         } bloom;
+        const struct LnvR2dFilterCustom_ *custom;   /* in the frame arena */
     } p;
     LnvR2dBox_ extent;         /* everything the input can cover */
     LnvR2dBox_ need;           /* the part of the result that is visible or read by later steps */
 } LnvR2dFilterStep_;
+
+/* LNV_FILTER_CUSTOM in pixels of the target. `radius_x`, `radius_y` of the step are the outset, `sigma_x`, `sigma_y` the blur. */
+typedef struct LnvR2dFilterCustom_ {
+    const LnvFilterEffect *effect;
+    uint64_t tex_id;           /* 0 = none */
+    bool whole;
+    float to_px[6];            /* x = v[0] * pos.x + v[1] * pos.y + v[2], y with the other three */
+    float to_pos[6];
+    float unit;                /* pixels per DIP */
+    float rect[4];             /* of the layer or control, in its own coordinates */
+    float params[16];
+} LnvR2dFilterCustom_;
+
+/* LnvFilterEffect::internal of the effects in src/render2d/effects. */
+typedef struct LnvR2dEffectInfo_ {
+    uint32_t strengths;        /* if so many of the first `params` are all 0, nothing changes: the step is left out */
+    float blur[4];             /* blur[0] > 0: every pass has its own lnv_blurred(), with this share of LnvFilterCustom::blur */
+} LnvR2dEffectInfo_;
+
+/* An LnvFilterEffect that has been drawn with. */
+typedef struct LnvR2dEffectRec_ {
+    const LnvFilterEffect *effect;
+    LnvGpuShader ps;
+    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT];
+    bool refused;              /* the driver does not take the shader: not tried again in every frame */
+} LnvR2dEffectRec_;
 
 typedef struct LnvR2dFilterChain_ {
     uint32_t count;
@@ -256,6 +283,7 @@ typedef uint32_t LnvR2dFilterShader_;
 #define LNV_R2D_FILTER_PS_OUTLINE 10u
 #define LNV_R2D_FILTER_PS_BLOOM 11u
 #define LNV_R2D_FILTER_PS_COUNT 12u
+#define LNV_R2D_FILTER_PS_EFFECT 12u   /* the one that LnvR2dFilterDraw_::effect names */
 
 typedef struct LnvR2dFilterRows_ {
     float v[11][4];
@@ -297,6 +325,7 @@ typedef struct LnvR2dGlassParams_ {
 /* What a filter pass runs; arena-allocated, referenced by LnvR2dPass_::filter. */
 typedef struct LnvR2dFilterDraw_ {
     LnvR2dFilterShader_ shader;
+    const LnvFilterEffect *effect;
     uint64_t tex0_id, tex1_id;
     LnvR2dFilterParams_ params;
     LnvGpuPipeline pipeline;   /* the rest is filled in by lnv_r2d_filter_prepare_ */
@@ -545,6 +574,7 @@ struct LnvCanvas {
     float opacity;
     LnvCanvasBlend blend;
     bool snapping;
+    LnvRect filter_box;        /* for the next chain that is resolved: what its shaders take for the box of the layer; w <= 0: its bounds */
 
     uint32_t stack_depth;
     LnvR2dStackEntry_ stack[LNV_CANVAS_MAX_STACK_DEPTH + LNV_R2D_MAX_GUARDS];
@@ -599,6 +629,8 @@ struct LnvRender2D {
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
+    LnvR2dEffectRec_ *effects; /* of LNV_FILTER_CUSTOM; as many as the program has, they are static data */
+    uint32_t effect_count, effect_cap;
     bool bloom_8bit;           /* tests: as if the device could not draw into RGBA16_FLOAT */
 
     /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */

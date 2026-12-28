@@ -1,0 +1,16 @@
+// Lunivect Render2D: lnv_effect_convolve (RFC-0052). Colours without their alpha; a transparent neighbour counts as the pixel itself, so that edges get no dark line.
+// SPDX-License-Identifier: MIT
+// lnv_param[0..1], [2].x: the nine numbers of the kernel, less those of the one that changes nothing; [2].y: added
+float4 lnv_filter(LnvFilterInput i)
+{
+    float4 c = lnv_source(i.pos);
+    float3 here = c.a > 0.0 ? c.rgb / c.a : 0.0;
+    float3 sum = here + lnv_param[2].y;
+    [loop] for (int k = 0; k < 9; ++k)
+    {
+        float2 at = float2((float)((uint)k % 3u) - 1.0, (float)((uint)k / 3u) - 1.0) / i.px;
+        float4 n = lnv_source(i.pos + at);
+        sum += lnv_param[(uint)k / 4u][(uint)k % 4u] * (n.rgb + here * (1.0 - n.a));
+    }
+    return float4(saturate(sum) * c.a, c.a);
+}

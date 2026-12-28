@@ -186,6 +186,7 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
         ${_amal_tests}/render2d/test_render2d_filters.c
         ${_amal_tests}/render2d/test_render2d_blend.c
         ${_amal_tests}/render2d/test_render2d_edges.c
+        ${_amal_tests}/render2d/test_render2d_effects.c
         ${_amal_tests}/render2d/test_render2d_fills.c
         ${_amal_tests}/render2d/test_render2d_mesh.c
         ${_amal_tests}/render2d/test_render2d_errors.c

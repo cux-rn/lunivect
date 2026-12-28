@@ -1446,6 +1446,7 @@ extern const uint32_t lnv_meta_event_count_;
 
 /* Cross-module internal helpers from Lunivect::Render2D (same UI -> Render2D edge). */
 extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
+extern void lnv_r2d_canvas_filter_box_(LnvCanvas *c, LnvRect box);   /* what LNV_FILTER_CUSTOM takes for the box of the next layer */
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
 /* false: no layer was left, and the clip is the box around it */
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);

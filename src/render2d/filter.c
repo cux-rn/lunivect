@@ -11,11 +11,64 @@
  */
 #include "render2d_internal.h"
 
+#define R2D_EFFECT_MAX_PASSES 4u
+#define R2D_EFFECT_MAX_REACH 1024.0f       /* pixels of outset: 256 DIP at four times the size */
+
 #if LNV_RENDER2D_HAS_FILTERS
 #  include "shaders/generated/render2d_backdrop.h"
 #  include "shaders/generated/render2d_glass.h"
 #  include "shaders/generated/render2d_filter.h"
 #endif
+
+/* The code of an effect for this device, or NULL. */
+static const LnvGpuShaderDesc *r2d_flt_effect_code(const LnvFilterEffect *e, LnvGpuShaderFormat format)
+{
+    uint32_t i;
+    for (i = 0u; i < e->fragment_count; ++i) {
+        if (e->fragment[i].format == format && e->fragment[i].code != NULL) return &e->fragment[i];
+    }
+    return NULL;
+}
+
+static LnvResult r2d_flt_check_custom(LnvRender2D *r, const LnvFilterCustom *f, const char **out_why)
+{
+    LnvGpuTextureDesc td;
+    LnvResult res;
+    bool ok = isfinite(f->outset) && f->outset >= 0.0f && f->outset <= LNV_FILTER_CUSTOM_MAX_OUTSET && isfinite(f->blur) &&
+              f->blur >= 0.0f && (f->flags & ~LNV_FILTER_CUSTOM_WHOLE) == 0u;
+    uint32_t k;
+    for (k = 0u; k < 16u; ++k) ok = ok && isfinite(f->params[k]);
+    if (!ok) {
+        *out_why = "invalid parameters: outset is 0..256, blur >= 0, and all numbers are finite";
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (f->effect == NULL || f->effect->size < (uint32_t)sizeof(LnvFilterEffect) || f->effect->fragment == NULL ||
+        f->effect->fragment_count == 0u || f->effect->passes < 1u || f->effect->passes > R2D_EFFECT_MAX_PASSES) {
+        *out_why = "no effect, or one without shaders or with passes other than 1..4";
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (f->texture.id != 0u && f->blur > 0.0f) {
+        *out_why = "a texture and a blur at the same time";
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (r == NULL) return LNV_OK;
+    if (r2d_flt_effect_code(f->effect, r->caps.shader_format) == NULL) {
+        *out_why = "the effect has no shader in this device's format";
+        return LNV_ERR_UNSUPPORTED;
+    }
+    if (f->texture.id == 0u) return LNV_OK;
+    res = lnv_gpu_texture_desc(r->device, f->texture, &td);
+    if (res != LNV_OK) {
+        *out_why = "invalid or stale texture";
+        return res;
+    }
+    if (td.dimension != LNV_GPU_TEXTURE_DIMENSION_2D || (td.usage & LNV_GPU_TEXTURE_SAMPLED) == 0u ||
+        (lnv_gpu_device_format_features(r->device, td.format) & LNV_GPU_FORMAT_FEATURE_FILTERABLE) == 0u) {
+        *out_why = "the texture is not 2D, SAMPLED and of a format that can be filtered";
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    return LNV_OK;
+}
 
 LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
                                 const char **out_why)
@@ -98,6 +151,11 @@ LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t
                  op->u.bloom.intensity >= 0.0f && isfinite(op->u.bloom.threshold) && isfinite(op->u.bloom.soft_knee) &&
                  (op->u.bloom.flags & ~LNV_FILTER_BLOOM_ONLY) == 0u;
             break;
+        case LNV_FILTER_CUSTOM: {
+            LnvResult res = r2d_flt_check_custom(r, &op->u.custom, out_why);
+            if (res != LNV_OK) return res;
+            break;
+        }
         default:
             ok = false;
             break;
@@ -385,9 +443,89 @@ static bool r2d_flt_resolve_step(const LnvRender2D *r, const LnvFilterOp *op, co
     case LNV_FILTER_BLOOM:
         r2d_flt_resolve_bloom(&op->u.bloom, phys, scale, linear, s);
         return s->p.bloom.levels > 0u || s->mode != 0u;
+    case LNV_FILTER_CUSTOM:
+        return true;   /* the rest: r2d_flt_resolve_custom */
     default:
         return false;
     }
+}
+
+/* The box that shaders take for the one of the layer, if nobody says: what is visible, seen from the layer. */
+static LnvRect r2d_flt_visible_rect(const float to_pos[6], LnvR2dBox_ clip)
+{
+    float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        float px = (float)((i & 1u) != 0u ? clip.x1 : clip.x0), py = (float)((i & 2u) != 0u ? clip.y1 : clip.y0);
+        float x = to_pos[0] * px + to_pos[1] * py + to_pos[2], y = to_pos[3] * px + to_pos[4] * py + to_pos[5];
+        if (i == 0u || x < x0) x0 = x;
+        if (i == 0u || x > x1) x1 = x;
+        if (i == 0u || y < y0) y0 = y;
+        if (i == 0u || y > y1) y1 = y;
+    }
+    return lnv_rect(x0, y0, x1 - x0, y1 - y0);
+}
+
+static LnvResult r2d_flt_effect_pipeline(LnvRender2D *r, const LnvFilterEffect *e, LnvGpuFormat fmt, LnvGpuPipeline *out);
+
+/* Fill `s` from u.custom. *out_used = false: the step changes nothing, or cannot be drawn. */
+static LnvResult r2d_flt_resolve_custom(LnvCanvas *c, const LnvFilterCustom *f, const LnvMat3 *phys, LnvRect box, LnvR2dBox_ clip,
+                                        LnvR2dFilterStep_ *s, bool *out_used)
+{
+    LnvRender2D *r = c->r2d;
+    const LnvR2dEffectInfo_ *info = (const LnvR2dEffectInfo_ *)f->effect->internal;
+    float a = phys->m[0], b = phys->m[1], d = phys->m[3], e = phys->m[4], det = a * e - d * b;
+    LnvR2dFilterCustom_ *cu;
+    LnvGpuPipeline pipeline;
+    LnvResult res;
+    uint32_t i;
+    bool ok = true;
+    *out_used = false;
+    if (info != NULL) {
+        for (i = 0u; i < info->strengths && f->params[i] == 0.0f; ++i) {}
+        if (i == info->strengths) return LNV_OK;
+    }
+    if (!(fabsf(det) > 0.0f)) return LNV_OK;   /* nothing to be seen */
+    cu = (LnvR2dFilterCustom_ *)lnv_arena_alloc(&r->frame_arena, sizeof(*cu), LNV_R2D_ALIGNOF(LnvR2dFilterCustom_));
+    if (cu == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(cu, 0, sizeof(*cu));
+    cu->effect = f->effect;
+    cu->tex_id = f->texture.id;
+    cu->whole = (f->flags & LNV_FILTER_CUSTOM_WHOLE) != 0u;
+    cu->to_px[0] = a;
+    cu->to_px[1] = d;
+    cu->to_px[2] = phys->m[6];
+    cu->to_px[3] = b;
+    cu->to_px[4] = e;
+    cu->to_px[5] = phys->m[7];
+    cu->to_pos[0] = e / det;
+    cu->to_pos[1] = -d / det;
+    cu->to_pos[2] = (float)(((double)d * (double)phys->m[7] - (double)e * (double)phys->m[6]) / (double)det);
+    cu->to_pos[3] = -b / det;
+    cu->to_pos[4] = a / det;
+    cu->to_pos[5] = (float)(((double)b * (double)phys->m[6] - (double)a * (double)phys->m[7]) / (double)det);
+    cu->unit = sqrtf(fabsf(det));
+    for (i = 0u; i < 6u; ++i) ok = ok && isfinite(cu->to_px[i]) && isfinite(cu->to_pos[i]);
+    if (!ok) return LNV_OK;
+    if (!(box.w > 0.0f && box.h > 0.0f)) box = r2d_flt_visible_rect(cu->to_pos, clip);
+    cu->rect[0] = box.x;
+    cu->rect[1] = box.y;
+    cu->rect[2] = box.w;
+    cu->rect[3] = box.h;
+    memcpy(cu->params, f->params, sizeof(cu->params));
+    /* Here and not when the frame is drawn, so that a shader the driver refuses costs this step and not the frame. */
+    res = r2d_flt_effect_pipeline(r, f->effect, c->target_format, &pipeline);
+    if (res == LNV_ERR_OUT_OF_MEMORY || res == LNV_ERR_DEVICE_LOST) return res;
+    if (res != LNV_OK) {   /* no fault of the caller, and better seen without the effect than not at all */
+        (void)lnv_r2d_fail_(r, res, "render2d: the shader of the filter effect \"%s\" was refused; layers are drawn without it",
+                            f->effect->debug_name != NULL ? f->effect->debug_name : "");
+        return LNV_OK;
+    }
+    s->p.custom = cu;
+    r2d_flt_scale_sigma(phys, f->blur, f->blur, s);
+    r2d_flt_scale_radii(phys, f->outset, f->outset, R2D_EFFECT_MAX_REACH, &s->radius_x, &s->radius_y);
+    *out_used = true;
+    return LNV_OK;
 }
 
 /* The area a step can cover when its input covers `in`. */
@@ -405,6 +543,8 @@ static LnvR2dBox_ r2d_flt_step_extent(const LnvR2dFilterStep_ *s, LnvR2dBox_ in)
         return s->mode != 0u ? shadow : r2d_flt_box_union(in, shadow);
     case LNV_FILTER_MORPHOLOGY:
         return r2d_flt_box_grow(in, mx, my);
+    case LNV_FILTER_CUSTOM:
+        return r2d_flt_box_grow(in, mx + r2d_flt_blur_reach(s->sigma_x), my + r2d_flt_blur_reach(s->sigma_y));
     case LNV_FILTER_OUTLINE:
         mx = (int32_t)ceilf(s->p.outline.outer);
         return r2d_flt_box_grow(in, mx, mx);
@@ -482,6 +622,10 @@ static LnvR2dBox_ r2d_flt_step_need(const LnvR2dFilterStep_ *s, LnvR2dBox_ out, 
         return r2d_flt_box_grow(out, mx, mx);
     case LNV_FILTER_BLOOM:
         return r2d_flt_box_grow(out, s->p.bloom.reach, s->p.bloom.reach);
+    case LNV_FILTER_CUSTOM:
+        if (s->p.custom->whole) return extent;
+        out = r2d_flt_box_grow(out, mx, my);
+        return s->sigma_x > 0.0f || s->sigma_y > 0.0f ? r2d_flt_blur_input(s, out) : out;
     default:
         return out;
     }
@@ -523,7 +667,9 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
     bool linear = lnv_r2d_target_is_linear_(c->target_format), tiled = false;
     LnvR2dBox_ extent, need;
     LnvMat3 m = *phys;   /* to pixels of the target, like the boxes; `phys` is relative to the current pass */
+    LnvRect box = c->filter_box;
     uint32_t i, n = 0u;
+    c->filter_box.w = 0.0f;
 
     m.m[6] += (float)c->pass_origin_x;
     m.m[7] += (float)c->pass_origin_y;
@@ -534,6 +680,13 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
     for (i = 0u; i < count; ++i) {
         if (!r2d_flt_resolve_step(r, &ops[i], &m, linear, &ch->steps[n])) continue;
         if (ch->steps[n].kind == LNV_FILTER_GAUSSIAN_BLUR && ch->steps[n].mode != LNV_FILTER_TILE_DECAL) tiled = true;
+        if (ch->steps[n].kind == LNV_FILTER_CUSTOM) {
+            bool used;
+            LnvResult res = r2d_flt_resolve_custom(c, &ops[i].u.custom, &m, box, clip, &ch->steps[n], &used);
+            if (res != LNV_OK) return res;
+            if (!used) continue;
+            if (ch->steps[n].p.custom->whole) tiled = true;   /* "all of it" needs an end */
+        }
         n++;
     }
     if (n == 0u) return LNV_OK;
@@ -555,7 +708,9 @@ static LnvResult r2d_flt_resolve(LnvCanvas *c, const LnvFilterOp *ops, uint32_t 
             if (ch->steps[i].mode == LNV_FILTER_TILE_DECAL) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
             else extent = bounds;
         }
-        if (root != NULL && ch->steps[i].kind == LNV_FILTER_MORPHOLOGY) ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
+        if (root != NULL && (ch->steps[i].kind == LNV_FILTER_MORPHOLOGY || ch->steps[i].kind == LNV_FILTER_CUSTOM)) {
+            ch->steps[i].mode = LNV_FILTER_TILE_CLAMP;
+        }
         if (root != NULL && ch->steps[i].kind == LNV_FILTER_BLOOM) {   /* what is behind does not move with the shape */
             ch->steps[i].p.bloom.grid_x = ch->steps[i].p.bloom.grid_y = 0;
         }
@@ -1064,6 +1219,67 @@ static LnvR2dFilterShader_ r2d_flt_pixel_rows(const LnvR2dFilterStep_ *s, LnvR2d
     }
 }
 
+/*
+ * LNV_FILTER_CUSTOM. All passes but the last cover `out` and the outset around it, since later ones look that far. What lnv_blurred()
+ * reads is always made from `image`, not from what an earlier pass has returned.
+ */
+static LnvR2dFilterImage_ r2d_flt_custom(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ image, const LnvR2dFilterStep_ *s, LnvR2dBox_ out)
+{
+    const LnvR2dFilterCustom_ *cu = s->p.custom;
+    const LnvR2dEffectInfo_ *info = (const LnvR2dEffectInfo_ *)cu->effect->internal;
+    int32_t mx = (int32_t)ceilf(s->radius_x), my = (int32_t)ceilf(s->radius_y);
+    bool blur = s->sigma_x > 0.0f || s->sigma_y > 0.0f, shares = blur && info != NULL && info->blur[0] > 0.0f;
+    LnvR2dBox_ seen = cu->whole ? r2d_flt_box_union(out, r2d_flt_box_grow(s->extent, mx, my)) : r2d_flt_box_grow(out, mx, my);
+    LnvR2dFilterImage_ cur, soft, next;
+    LnvR2dFilterRows_ rows;
+    uint32_t i, k, n = cu->effect->passes;
+    if (s->mode == LNV_FILTER_TILE_CLAMP) image = r2d_flt_tile(b, image, s, r2d_flt_blur_input(s, seen));   /* a backdrop */
+    if (b->result != LNV_OK) return image;
+    seen = r2d_flt_box_intersect(seen, r2d_flt_box_grow(image.box, mx + r2d_flt_blur_reach(s->sigma_x), my + r2d_flt_blur_reach(s->sigma_y)));
+    if (r2d_flt_box_empty(seen)) seen = out;
+    memset(&soft, 0, sizeof(soft));
+    memset(&rows, 0, sizeof(rows));
+    memcpy(rows.v[4], cu->rect, sizeof(cu->rect));
+    memcpy(rows.v[5], cu->params, sizeof(cu->params));
+    rows.v[1][3] = cu->unit;
+    rows.v[2][3] = lnv_r2d_target_is_linear_(b->color_format) ? 1.0f : 0.0f;
+    cur = image;
+    lnv_r2d_pass_retain_(b->r, image.pass);   /* read until the end; releasing it before does nothing */
+    for (k = 0u; k < n && b->result == LNV_OK; ++k) {
+        LnvR2dBox_ box = r2d_flt_box_fit(k + 1u == n ? out : seen, b->clip, b->r->caps.max_texture_2d);
+        if (cu->tex_id != 0u) {
+            soft.tex_id = cu->tex_id;
+            soft.tex_w = soft.tex_h = 1u;
+            soft.nx = soft.ny = 1;
+        } else if (!blur) {
+            soft = image;
+        } else if (k == 0u || shares) {
+            float share = shares ? info->blur[k] : 1.0f;
+            soft = r2d_flt_blur(b, image, s->sigma_x * share, s->sigma_y * share, shares ? box : seen, false);
+        }
+        if (b->result != LNV_OK) break;
+        for (i = 0u; i < 2u; ++i) {
+            const float *p = &cu->to_pos[i * 3u], *q = &cu->to_px[i * 3u];
+            rows.v[i][0] = p[0];
+            rows.v[i][1] = p[1];
+            rows.v[i][2] = p[2] + p[0] * (float)box.x0 + p[1] * (float)box.y0;
+            rows.v[2u + i][0] = q[0];
+            rows.v[2u + i][1] = q[1];
+            rows.v[2u + i][2] = q[2] - (float)(i == 0u ? box.x0 : box.y0);
+        }
+        rows.v[0][3] = (float)k;
+        next = r2d_flt_pass(b, LNV_R2D_FILTER_PS_EFFECT, box, 1, 1, false, &cur, &soft, 0.0f, 0.0f, &rows);
+        if (b->result != LNV_OK) break;
+        b->r->passes[next.pass].filter->effect = cu->effect;
+        if (blur && cu->tex_id == 0u && soft.pass != image.pass && (shares || k + 1u == n)) r2d_flt_done(b, &soft);
+        if (cur.pass != image.pass) r2d_flt_done(b, &cur);
+        cur = next;
+    }
+    lnv_r2d_pass_unretain_(b->r, image.pass);
+    r2d_flt_done(b, &image);
+    return cur;
+}
+
 LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint32_t layer_pass, LnvR2dFilterOut_ *result)
 {
     LnvRender2D *r = c->r2d;
@@ -1125,6 +1341,9 @@ LnvResult lnv_r2d_filter_emit_(LnvCanvas *c, const LnvR2dFilterChain_ *ch, uint3
             break;
         case LNV_FILTER_BLOOM:
             next = r2d_flt_bloom(&b, cur, s, out);
+            break;
+        case LNV_FILTER_CUSTOM:
+            next = r2d_flt_custom(&b, cur, s, out);
             break;
         default: {
             LnvR2dFilterShader_ shader = r2d_flt_pixel_rows(s, out, lnv_r2d_target_is_linear_(b.color_format), &rows);
@@ -1263,12 +1482,86 @@ LnvResult lnv_r2d_glass_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out)
 
 /* ---- Execution (lnv_render2d_end) ----------------------------------------------------------------- */
 
+static LnvResult r2d_flt_vertex_shader(LnvRender2D *r)
+{
+    LnvGpuShaderDesc sd;
+    if (r->filter_vs.id != 0u) return LNV_OK;
+    return r2d_flt_shader(r, lnv_shader_render2d_filter_vs_filter(r->caps.shader_format, &sd), &sd, &r->filter_vs);
+}
+
+static LnvResult r2d_flt_make_pipeline(LnvRender2D *r, LnvGpuShader ps, LnvGpuFormat fmt, const char *name, LnvGpuPipeline *out)
+{
+    LnvGpuColorTarget ct;
+    LnvGpuPipelineDesc pd;
+    memset(&ct, 0, sizeof(ct));
+    ct.format = fmt;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = r->filter_vs;
+    pd.fragment_shader = ps;
+    pd.topology = LNV_GPU_TOPOLOGY_TRIANGLE_STRIP;
+    pd.cull_mode = LNV_GPU_CULL_NONE;
+    pd.front_face = LNV_GPU_FRONT_CCW;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    pd.sample_count = 1u;
+    pd.debug_name = name;
+    return lnv_gpu_pipeline_create(r->device, &pd, out);
+}
+
+/* The pipeline of LNV_FILTER_CUSTOM. */
+static LnvResult r2d_flt_effect_pipeline(LnvRender2D *r, const LnvFilterEffect *e, LnvGpuFormat fmt, LnvGpuPipeline *out)
+{
+    int fi = lnv_r2d_target_format_index_(fmt);
+    LnvR2dEffectRec_ *rec;
+    LnvResult res;
+    uint32_t i;
+    if (fi < 0) return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "render2d: unsupported filter target format");
+    for (i = 0u; i < r->effect_count && r->effects[i].effect != e; ++i) {}
+    if (i == r->effect_count) {
+        const LnvGpuShaderDesc *code = r2d_flt_effect_code(e, r->caps.shader_format);
+        LnvGpuShaderDesc sd;
+        LnvGpuShader ps;
+        if (code == NULL) return lnv_r2d_fail_(r, LNV_ERR_UNSUPPORTED, "render2d: no filter shaders in this device's format");
+        if (r->effect_count == r->effect_cap) {
+            uint32_t cap = r->effect_cap == 0u ? 8u : r->effect_cap * 2u;
+            size_t old_bytes = (size_t)r->effect_cap * sizeof(*rec), bytes;
+            if (cap < r->effect_cap || lnv_mul_overflow_size((size_t)cap, sizeof(*rec), &bytes)) return LNV_ERR_OUT_OF_MEMORY;
+            rec = (LnvR2dEffectRec_ *)lnv_realloc(r->alloc, r->effects, old_bytes, bytes, LNV_R2D_ALIGNOF(LnvR2dEffectRec_));
+            if (rec == NULL) return LNV_ERR_OUT_OF_MEMORY;
+            r->effects = rec;
+            r->effect_cap = cap;
+        }
+        sd = *code;
+        if (e->debug_name != NULL) sd.debug_name = e->debug_name;
+        memset(&ps, 0, sizeof(ps));
+        res = lnv_gpu_shader_create(r->device, &sd, &ps);
+        if (res == LNV_ERR_OUT_OF_MEMORY || res == LNV_ERR_DEVICE_LOST) return res;
+        rec = &r->effects[r->effect_count++];
+        memset(rec, 0, sizeof(*rec));
+        rec->effect = e;
+        rec->ps = ps;
+        rec->refused = res != LNV_OK;
+    }
+    rec = &r->effects[i];
+    if (rec->refused) return LNV_ERR_UNSUPPORTED;
+    if (rec->pipelines[fi].id == 0u) {
+        res = r2d_flt_vertex_shader(r);
+        if (res != LNV_OK) return res;
+        res = r2d_flt_make_pipeline(r, rec->ps, fmt, e->debug_name != NULL ? e->debug_name : "render2d.effect", &rec->pipelines[fi]);
+        if (res != LNV_OK) {
+            rec->refused = res != LNV_ERR_OUT_OF_MEMORY && res != LNV_ERR_DEVICE_LOST;
+            return res;
+        }
+    }
+    *out = rec->pipelines[fi];
+    return LNV_OK;
+}
+
 static LnvResult r2d_flt_pipeline(LnvRender2D *r, LnvR2dFilterShader_ which, LnvGpuFormat fmt, LnvGpuPipeline *out)
 {
     LnvGpuShaderFormat sf = r->caps.shader_format;
     int fi = lnv_r2d_target_format_index_(fmt);
-    LnvGpuColorTarget ct;
-    LnvGpuPipelineDesc pd;
     LnvGpuShaderDesc sd;
     LnvResult res;
     if (fi < 0) return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "render2d: unsupported filter target format");
@@ -1276,10 +1569,8 @@ static LnvResult r2d_flt_pipeline(LnvRender2D *r, LnvR2dFilterShader_ which, Lnv
         *out = r->filter_pipelines[which][fi];
         return LNV_OK;
     }
-    if (r->filter_vs.id == 0u) {
-        res = r2d_flt_shader(r, lnv_shader_render2d_filter_vs_filter(sf, &sd), &sd, &r->filter_vs);
-        if (res != LNV_OK) return res;
-    }
+    res = r2d_flt_vertex_shader(r);
+    if (res != LNV_OK) return res;
     if (r->filter_ps[which].id == 0u) {
         bool found = false;
         switch (which) {
@@ -1299,20 +1590,7 @@ static LnvResult r2d_flt_pipeline(LnvRender2D *r, LnvR2dFilterShader_ which, Lnv
         res = r2d_flt_shader(r, found, &sd, &r->filter_ps[which]);
         if (res != LNV_OK) return res;
     }
-    memset(&ct, 0, sizeof(ct));
-    ct.format = fmt;
-    memset(&pd, 0, sizeof(pd));
-    pd.size = (uint32_t)sizeof(pd);
-    pd.vertex_shader = r->filter_vs;
-    pd.fragment_shader = r->filter_ps[which];
-    pd.topology = LNV_GPU_TOPOLOGY_TRIANGLE_STRIP;
-    pd.cull_mode = LNV_GPU_CULL_NONE;
-    pd.front_face = LNV_GPU_FRONT_CCW;
-    pd.color_targets = &ct;
-    pd.color_target_count = 1u;
-    pd.sample_count = 1u;
-    pd.debug_name = "render2d.filter";
-    res = lnv_gpu_pipeline_create(r->device, &pd, &r->filter_pipelines[which][fi]);
+    res = r2d_flt_make_pipeline(r, r->filter_ps[which], fmt, "render2d.filter", &r->filter_pipelines[which][fi]);
     if (res != LNV_OK) return res;
     *out = r->filter_pipelines[which][fi];
     return LNV_OK;
@@ -1326,7 +1604,11 @@ LnvResult lnv_r2d_filter_prepare_(LnvRender2D *r, uint64_t *upload_bytes)
         LnvGpuTransient tr;
         LnvResult res;
         if (!p->active || p->filter == NULL) continue;
-        res = r2d_flt_pipeline(r, p->filter->shader, p->format, &p->filter->pipeline);
+        if (p->filter->shader == LNV_R2D_FILTER_PS_EFFECT) {
+            res = r2d_flt_effect_pipeline(r, p->filter->effect, p->format, &p->filter->pipeline);
+        } else {
+            res = r2d_flt_pipeline(r, p->filter->shader, p->format, &p->filter->pipeline);
+        }
         if (res != LNV_OK) return res;
         res = lnv_gpu_frame_alloc(r->device, sizeof(LnvR2dFilterParams_), r->caps.uniform_offset_alignment, &tr);
         if (res != LNV_OK) return res;
@@ -1372,6 +1654,15 @@ void lnv_r2d_filter_destroy_(LnvRender2D *r)
             if (r->filter_pipelines[i][k].id != 0u) lnv_gpu_pipeline_destroy(r->device, r->filter_pipelines[i][k]);
         }
         if (r->filter_ps[i].id != 0u) lnv_gpu_shader_destroy(r->device, r->filter_ps[i]);
+    }
+    for (i = 0u; i < r->effect_count; ++i) {
+        for (k = 0u; k < LNV_R2D_TARGET_FMT_COUNT; ++k) {
+            if (r->effects[i].pipelines[k].id != 0u) lnv_gpu_pipeline_destroy(r->device, r->effects[i].pipelines[k]);
+        }
+        if (r->effects[i].ps.id != 0u) lnv_gpu_shader_destroy(r->device, r->effects[i].ps);
+    }
+    if (r->effects != NULL) {
+        lnv_free(r->alloc, r->effects, (size_t)r->effect_cap * sizeof(LnvR2dEffectRec_), LNV_R2D_ALIGNOF(LnvR2dEffectRec_));
     }
     if (r->filter_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->filter_vs);
 }

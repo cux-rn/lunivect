@@ -10,6 +10,26 @@ set(LNV_RENDER2D_SOURCES
     cube_lut.c
     curves.c
     edge_fade.c
+    effects/bevel.c
+    effects/chroma_key.c
+    effects/chromatic_aberration.c
+    effects/convolve.c
+    effects/directional_blur.c
+    effects/displace.c
+    effects/dots.c
+    effects/glitch.c
+    effects/hsl.c
+    effects/luminance_to_alpha.c
+    effects/pixelate.c
+    effects/progressive_blur.c
+    effects/ripple.c
+    effects/scanlines.c
+    effects/sharpen.c
+    effects/spin_blur.c
+    effects/swirl.c
+    effects/vignette.c
+    effects/wave.c
+    effects/zoom_blur.c
     fill.c
     filter.c
     fx.c

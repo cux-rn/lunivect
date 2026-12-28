@@ -1183,8 +1183,11 @@ static void r2d_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
     bool has_box = false;
     const LnvFilterOp *ops = NULL;
     uint32_t op_count = 0u;
+    LnvRect box;
 
     if (!r2d_usable(c)) return;
+    box = c->filter_box;
+    c->filter_box.w = 0.0f;
     if (layer == NULL) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_push_layer: layer is NULL");
         return;
@@ -1212,7 +1215,9 @@ static void r2d_push_layer(LnvCanvas *c, const LnvCanvasLayer *layer)
         op_count = layer->filter_count;
     }
     if (op_count > 0u) {
+        c->filter_box = box.w > 0.0f ? box : layer->bounds;
         r2d_push_filtered_layer(c, layer, ops, op_count);
+        c->filter_box.w = 0.0f;
         return;
     }
 
@@ -3479,8 +3484,10 @@ static void r2d_draw_backdrop(LnvCanvas *c, const LnvCanvasBackdrop *b)
     }
     memset(params, 0, 2u * sizeof(*params));
     r2d_glass_radii(params->radii, b->radii, g.unit, 2.0f * item.custom_inst.xform_t_size[2], 2.0f * item.custom_inst.xform_t_size[3]);
+    c->filter_box = b->rect;
     r2d_glass_record(c, fn, &item, &g.phys, r2d_box_from_phys(c, g.x0, g.y0, g.x1, g.y1), clip, false, b->filters, b->filter_count,
                      params->map, (uint32_t)sizeof(*params), (uint32_t)offsetof(LnvR2dBackdropParams_, mode));
+    c->filter_box.w = 0.0f;
 }
 
 static void r2d_glass_color(float out[4], LnvColor8 color)
@@ -3581,8 +3588,10 @@ static void r2d_draw_glass(LnvCanvas *c, const LnvCanvasGlass *d)
         if (lnv_maxf(lnv_maxf(s[4], s[5]), lnv_maxf(s[6], s[7])) > lnv_minf(s[2], s[3]) * 1.0001f) params->mode[1] = 1.0f;
         n++;
     }
+    c->filter_box = all;
     r2d_glass_record(c, fn, &item, &g.phys, bounds, bounds, true, d->filters, d->filter_count, params->map, (uint32_t)sizeof(*params),
                      (uint32_t)offsetof(LnvR2dGlassParams_, mode));
+    c->filter_box.w = 0.0f;
 }
 
 #endif /* LNV_RENDER2D_HAS_FILTERS */
