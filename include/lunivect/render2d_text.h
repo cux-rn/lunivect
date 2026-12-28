@@ -65,16 +65,24 @@ typedef struct LnvGlyphChange {
  */
 typedef void (*LnvGlyphChangeFn)(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io_change);
 
+/**
+ * Paints `area`, or as much of it as shall be seen; the letters are cut out of that. (0, 0) is the layout origin. It pops what it
+ * pushes, and draws no text of its own.
+ * @thread the thread that draws
+ * @stability experimental
+ */
+typedef void (*LnvTextPaintFn)(void *user, LnvCanvas *canvas, LnvRect area);
+
 /** How to draw a text layout. @stability experimental */
 typedef struct LnvTextDrawDesc {
     uint32_t size;                   /* = sizeof(LnvTextDrawDesc) */
-    const LnvCanvasPaint *fill;      /* one paint for the whole text, (0, 0) is the layout origin; NULL: the colours of the layout.
+    const LnvPaint *fill;            /* one paint for the whole text, (0, 0) is the layout origin; NULL: the colours of the layout.
                                       * Emoji and decorations that were given a colour keep theirs */
-    const LnvCanvasPaint *outline;   /* under all letters; NULL: none. Letters that are not opaque show it through. Emoji and
-                                      * fonts of pictures have none */
+    LnvTextPaintFn paint;            /* instead of `fill`, for a picture, a pattern, several gradients; NULL: none */
+    const LnvPaint *outline;         /* under all letters; NULL: none. Letters that are not opaque show it through. Emoji have none */
     float outline_width;             /* DIP, outside the letters; 0: none */
     LnvGlyphChangeFn change;         /* NULL: none. Decorations follow offset and opacity only, a space goes with the piece at its left */
-    void *user;
+    void *user;                      /* of both functions */
 } LnvTextDrawDesc;
 
 /** The colours of the layout, no outline, nothing changed. @return Value. @ownership Value return. @thread any-thread
@@ -84,6 +92,7 @@ LNV_INLINE LnvTextDrawDesc lnv_text_draw_desc_default(void)
     LnvTextDrawDesc d;
     d.size = (uint32_t)sizeof(LnvTextDrawDesc);
     d.fill = NULL;
+    d.paint = NULL;
     d.outline = NULL;
     d.outline_width = 0.0f;
     d.change = NULL;

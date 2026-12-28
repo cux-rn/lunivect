@@ -15,13 +15,12 @@ LNV_EXTERN_C_BEGIN
 
 typedef struct LnvR2dTextDraw_ {
     uint32_t parts;                  /* LNV_R2D_TEXT_*: outlines belong under all letters, also under those of another call */
-    const LnvCanvasPaint *fill;      /* these as in LnvTextDrawDesc */
-    const LnvCanvasPaint *outline;
+    const LnvPaint *fill;            /* these as in LnvTextDrawDesc */
+    LnvTextPaintFn paint;
+    const LnvPaint *outline;
     float outline_width;
-    void (*paint)(LnvCanvas *canvas, LnvRect rect, const LnvCanvasPaint *paint);   /* fills `rect`; whoever has only the kinds of
-                                      * LnvPaint does not need the shaders of lnv_canvas_fill_shape */
     LnvGlyphChangeFn change;
-    void *user;
+    void *user;                      /* of both functions */
     LnvColor8 decoration_color;      /* of all decorations; a = 0: they have their own, or that of the text */
     float (*line_dx)(const void *user, uint32_t line);   /* moves each line by itself; NULL: none */
     const void *line_user;

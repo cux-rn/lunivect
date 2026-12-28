@@ -117,13 +117,8 @@ typedef struct LnvWetText_ {
     LnvVec2 origin;
     LnvUiTextIn_ in;          /* how the lines lie in the box */
     LnvR2dTextDraw_ d;
-    const LnvCanvasPaint *fill, *rest;
+    const LnvPaint *fill, *rest;
 } LnvWetText_;
-
-static void lnv_wet_paint_(LnvCanvas *canvas, LnvRect rect, const LnvCanvasPaint *paint)
-{
-    lnv_canvas_fill_rect(canvas, rect, &paint->paint);
-}
 
 static void lnv_wet_pass_(LnvWetText_ *t, LnvWetReveal_ *r, uint32_t parts, bool rest)
 {
@@ -347,8 +342,7 @@ static void lnv_wet_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     const LnvUiTextCache_ *tc = NULL;
     const LnvValue brush = n != NULL ? lnv_wet_prop_(ui, n, LNV_PROP_TEXT_PAINT) : lnv_value_float(0.0f);
-    LnvCanvasPaint fill, outline, rest;
-    LnvPaint paint;
+    LnvPaint fill, outline, rest;
     LnvWetText_ t;
     LnvColor8 rest_color;
     LnvRect room;
@@ -367,20 +361,19 @@ static void lnv_wet_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     t.origin = lnv_vec2(room.x, room.y);
     t.in.tc = tc;
     t.in.width = room.w;
-    t.d.paint = lnv_wet_paint_;
     if (!fitted) {
         t.d.line_dx = lnv_w_text_line_dx_;
         t.d.line_user = &t.in;
     }
-    fill = lnv_canvas_paint_from(lnv_uidraw_value_to_paint_(&brush, &paint) ? paint : lnv_paint_solid(lnv_w_effective_fg_(ui, n)));
+    if (!lnv_uidraw_value_to_paint_(&brush, &fill)) fill = lnv_paint_solid(lnv_w_effective_fg_(ui, n));
     t.fill = &fill;
     t.d.decoration_color = lnv_wet_color_(ui, n, LNV_PROP_TEXT_DECORATION_COLOR);
-    outline = lnv_canvas_paint_solid(lnv_wet_color_(ui, n, LNV_PROP_TEXT_OUTLINE_COLOR));
+    outline = lnv_paint_solid(lnv_wet_color_(ui, n, LNV_PROP_TEXT_OUTLINE_COLOR));
     t.d.outline_width = lnv_wet_float_(ui, n, LNV_PROP_TEXT_OUTLINE_WIDTH);
-    if (outline.paint.color.a == 0u) t.d.outline_width = 0.0f;
+    if (outline.color.a == 0u) t.d.outline_width = 0.0f;
     if (t.d.outline_width > 0.0f) t.d.outline = &outline;
     rest_color = lnv_wet_color_(ui, n, LNV_PROP_TEXT_REST_COLOR);
-    rest = lnv_canvas_paint_solid(rest_color);
+    rest = lnv_paint_solid(rest_color);
     if (rest_color.a != 0u) t.rest = &rest;
     reveal = fminf(lnv_wet_float_(ui, n, LNV_PROP_TEXT_REVEAL), 1.0f);
     mode = (uint32_t)lnv_wet_prop_(ui, n, LNV_PROP_TEXT_REVEAL_MODE).u.bits;

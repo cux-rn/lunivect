@@ -142,7 +142,7 @@ static void run_text_ex_core(LnvGpuBackend backend)
     unsigned char *ref;
     TexDrawCtx d;
     LnvTextDrawDesc desc;
-    LnvCanvasPaint fill_solid;
+    LnvPaint fill_solid;
     LnvRender2DStats stats = lnv_render2d_stats_init();
     uint32_t calls = 0u;
 
@@ -162,7 +162,7 @@ static void run_text_ex_core(LnvGpuBackend backend)
     memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
 
     desc = lnv_text_draw_desc_default();
-    fill_solid = lnv_canvas_paint_solid(lnv_color8(40u, 180u, 220u, 255u));
+    fill_solid = lnv_paint_solid(lnv_color8(40u, 180u, 220u, 255u));
     desc.fill = &fill_solid;
     d.desc = &desc;
     d.use_plain = false;
@@ -227,8 +227,7 @@ static void run_text_ex_gradient_outline_change(LnvGpuBackend backend)
     TexDrawCtx d;
     LnvTextDrawDesc desc;
     LnvGradientStop stops[2];
-    LnvPaint grad;
-    LnvCanvasPaint grad_p, outline_p;
+    LnvPaint grad, outline_p;
     TexChangeState cst;
     int x, y;
     int left_red = 0, right_blue = 0, outline_red = 0, white_core = 0;
@@ -250,8 +249,7 @@ static void run_text_ex_gradient_outline_change(LnvGpuBackend backend)
     grad.spread = LNV_GRADIENT_PAD;
 
     desc = lnv_text_draw_desc_default();
-    grad_p = lnv_canvas_paint_from(grad);
-    desc.fill = &grad_p;
+    desc.fill = &grad;
     d.ly = ly;
     d.origin = lnv_vec2(10.0f, 20.0f);
     d.desc = &desc;
@@ -279,7 +277,7 @@ static void run_text_ex_gradient_outline_change(LnvGpuBackend backend)
      * red outline appears outside white glyphs without painting over white interior. */
     ly = tex_layout(&t, "AB", "TexFont", 36.0f, lnv_color8(255u, 255u, 255u, 255u),
                     0u, lnv_color8(0u, 0u, 0u, 0u));
-    outline_p = lnv_canvas_paint_solid(lnv_color8(240u, 20u, 20u, 255u));
+    outline_p = lnv_paint_solid(lnv_color8(240u, 20u, 20u, 255u));
     memset(&cst, 0, sizeof(cst));
     cst.skip_second = true;
     cst.shift_first_y = 20.0f;
@@ -324,7 +322,7 @@ static void run_text_ex_gradient_outline_change(LnvGpuBackend backend)
                     0u, lnv_color8(0u, 0u, 0u, 0u));
     {
         unsigned char *plain_colr = (unsigned char *)calloc(SF_PITCH, SF_H);
-        LnvCanvasPaint solid_green = lnv_canvas_paint_solid(lnv_color8(0u, 255u, 0u, 255u));
+        LnvPaint solid_green = lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u));
         LNV_REQUIRE(plain_colr != NULL);
         d.ly = ly;
         d.origin = lnv_vec2(20.0f, 20.0f);
@@ -364,6 +362,18 @@ static void tex_spread(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *i
     io->opacity = s->opacity;
 }
 
+static void tex_paint_pattern(void *user, LnvCanvas *canvas, LnvRect area)
+{
+    const LnvCanvasShape shape = lnv_canvas_shape_rect(area);
+    lnv_canvas_fill_shape(canvas, &shape, (const LnvCanvasPaint *)user);
+}
+
+static void tex_paint_badly(void *user, LnvCanvas *canvas, LnvRect area)
+{
+    lnv_canvas_push_opacity(canvas, 0.5f);
+    lnv_canvas_fill_rect(canvas, area, (const LnvPaint *)user);
+}
+
 typedef struct TexFade {
     TexDrawCtx d;
     float opacity;
@@ -394,7 +404,8 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
     LnvTextDrawDesc desc = lnv_text_draw_desc_default();
     LnvRender2DImageDesc id;
     LnvRender2DImage image = {0u};
-    LnvCanvasPaint paint, half;
+    LnvCanvasPaint pattern;
+    LnvPaint paint, half;
     TexFade f;
     TexSpread sp;
     int x, y, red = 0, green = 0, other = 0, most = 0;
@@ -412,13 +423,14 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
     id.pixels = two;
     id.row_pitch = 8u;
     LNV_REQUIRE(lnv_render2d_image_create(t.sf.r2d, &id, &image) == LNV_OK);
-    paint = lnv_canvas_paint_pattern(image);
-    paint.tile = lnv_rect(0.0f, 0.0f, 40.0f, 40.0f);
-    paint.sampling = LNV_CANVAS_SAMPLING_NEAREST;
+    pattern = lnv_canvas_paint_pattern(image);
+    pattern.tile = lnv_rect(0.0f, 0.0f, 40.0f, 40.0f);
+    pattern.sampling = LNV_CANVAS_SAMPLING_NEAREST;
     ly = tex_layout(&t, "MMMM", "TexFont", 32.0f, white, 0u, none);
     LNV_REQUIRE(ly != NULL);
     f.d.ly = ly;
-    desc.fill = &paint;
+    desc.paint = tex_paint_pattern;
+    desc.user = &pattern;
     LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d));
     sf_read(&t.sf);
     for (y = 0; y < SF_H; ++y) {
@@ -433,8 +445,9 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
     LNV_CHECK_EQ_INT(other, 0);
 
     /* The outlines of letters beside each other are one line: nowhere more than half of it. */
-    half = lnv_canvas_paint_solid(lnv_color8(255u, 255u, 255u, 128u));
-    paint = lnv_canvas_paint_solid(none);
+    half = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 128u));
+    paint = lnv_paint_solid(none);
+    desc.paint = NULL;
     desc.fill = &paint;
     desc.outline = &half;
     desc.outline_width = 6.0f;
@@ -446,8 +459,8 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
     LNV_CHECK(most >= 126 && most <= 130);
 
     /* At half opacity the letters are half of white, and the red outline below them is not seen through them. */
-    half = lnv_canvas_paint_solid(lnv_color8(255u, 0u, 0u, 255u));
-    paint = lnv_canvas_paint_solid(white);
+    half = lnv_paint_solid(lnv_color8(255u, 0u, 0u, 255u));
+    paint = lnv_paint_solid(white);
     f.opacity = 0.5f;
     LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_faded, &f));
     sf_read(&t.sf);
@@ -516,7 +529,7 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
     sp.dy = 3e38f;
     sp.dx = 3e38f;
     sp.only = UINT32_MAX;
-    half = lnv_canvas_paint_solid(lnv_color8(255u, 0u, 0u, 100u));
+    half = lnv_paint_solid(lnv_color8(255u, 0u, 0u, 100u));
     desc.outline = &half;
     desc.outline_width = 2.0f;
     LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d));
@@ -537,9 +550,8 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
         grad.p1 = lnv_vec2(p1.box.x, 0.0f);
         grad.stops = stops;
         grad.stop_count = 2u;
-        paint = lnv_canvas_paint_from(grad);
         desc.outline = NULL;
-        desc.fill = &paint;
+        desc.fill = &grad;
         sp.dx = sp.dy = 0.0f;
         LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d));
         sf_read(&t.sf);
@@ -569,7 +581,7 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
             }
         }
         LNV_CHECK_EQ_INT(other, 0);
-        half = lnv_canvas_paint_solid(lnv_color8(0u, 0u, 255u, 255u));
+        half = lnv_paint_solid(lnv_color8(0u, 0u, 255u, 255u));
         desc.outline = &half;
         desc.outline_width = 3.0f;
         LNV_CHECK_OK(sf_render(&t.sf, 1.0f, lnv_color8(60u, 60u, 60u, 255u), tex_draw_added, &f.d));
@@ -585,6 +597,12 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
         LNV_CHECK_EQ_INT(other, 0);
         LNV_CHECK(red > 40 && green > 100);
     }
+
+    /* Who leaves something on the stack is told so. */
+    desc = lnv_text_draw_desc_default();
+    desc.paint = tex_paint_badly;
+    desc.user = &half;
+    LNV_CHECK_EQ_INT(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d), LNV_ERR_PRECONDITION);
 
     lnv_text_layout_destroy(ly);
     lnv_render2d_image_destroy(t.sf.r2d, image);
@@ -627,7 +645,7 @@ static void tex_compare_outline(TexFx *t, const char *text, float size, float wi
 {
     const LnvColor8 white = {255u, 255u, 255u, 255u}, black = {0u, 0u, 0u, 255u};
     LnvTextDrawDesc desc = lnv_text_draw_desc_default();
-    const LnvCanvasPaint line = lnv_canvas_paint_solid(white), none = lnv_canvas_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+    const LnvPaint line = lnv_paint_solid(white), none = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
     LnvRender2DStats st = lnv_render2d_stats_init();
     unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
     TexByHand h;

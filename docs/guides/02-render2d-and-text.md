@@ -251,7 +251,7 @@ if (lnv_text_layout_create(te, &ld, &layout) == LNV_OK) {
 
 1. **画布层（`lunivect/render2d_text.h`、`lunivect/text.h`）**：
    - `lnv_text_layout_piece_count` / `lnv_text_layout_piece` 按阅读顺序把排版拆成不可分割的块（字素簇、连字、阿拉伯等连写词与印度系词保持整块，空白不计入）。
-   - `lnv_canvas_draw_text_layout_ex`：整段文字用一支画笔（`fill`：渐变、图案；坐标从排版原点算，emoji 保持原色），外描边（`outline`、`outline_width`：画在所有字下面，半透明时相邻两个字的描边不会叠深），逐块回调 `LnvGlyphChangeFn`。画笔是单色时不开图层；渐变和图案要两层。
+   - `lnv_canvas_draw_text_layout_ex`：整段文字用一支画笔（`fill`：单色或渐变；坐标从排版原点算，emoji 保持原色）；要填图片、图案或别的什么，给 `paint` 一个函数自己画，字从画出来的东西里抠，外描边（`outline`、`outline_width`：画在所有字下面，半透明时相邻两个字的描边不会叠深），逐块回调 `LnvGlyphChangeFn`。画笔是单色时不开图层；渐变和图案要两层。
 
 在 `change` 回调中可以无分配地实现波浪和抖动效果：
 
@@ -289,11 +289,10 @@ grad.stops = stops;
 grad.stop_count = 2u;
 grad.spread = LNV_GRADIENT_PAD;
 
-LnvCanvasPaint fill = lnv_canvas_paint_from(grad);
-LnvCanvasPaint outline = lnv_canvas_paint_solid(lnv_color8(15, 23, 42, 255));
+LnvPaint outline = lnv_paint_solid(lnv_color8(15, 23, 42, 255));
 float phase = 1.2f;
 LnvTextDrawDesc desc = lnv_text_draw_desc_default();
-desc.fill = &fill;
+desc.fill = &grad;
 desc.outline = &outline;
 desc.outline_width = 2.0f;
 desc.change = wave_piece;
