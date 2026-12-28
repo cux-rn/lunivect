@@ -1154,6 +1154,23 @@ static void test_tree_keys(void)
     TR_IS(&f, "f a(b c) d(e)");
     LNV_CHECK_EQ_INT(lnv_ui_move_selected(f.ui, f.tree, 1), LNV_ERR_PRECONDITION);
     tr_close(&f);
+
+    /* KI-2134: RTL TreeView swaps Alt+Left (indent into previous sibling) and Alt+Right (outdent). */
+    if (!tr_open(&f, "a(b c) d(e) f", "a")) return;
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.tree, LNV_PROP_DIRECTION, 2u));
+    tr_step(&f, 16);
+    tr_click(&f, 'f', 0u);
+    f.len = 0u;
+    tr_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT); /* already at root: outdent does nothing */
+    TR_EXPECT(&f, "");
+    TR_IS(&f, "a(b c) d(e) f");
+    tr_key(&f, LNV_KEY_LEFT, LNV_MOD_ALT); /* indent into d under RTL */
+    TR_EXPECT(&f, "over(d:1 f) drop(d:1 f)");
+    TR_IS(&f, "a(b c) d(e f)");
+    tr_key(&f, LNV_KEY_RIGHT, LNV_MOD_ALT); /* outdent back to root under RTL */
+    TR_EXPECT(&f, "over(:2 f) drop(:2 f)");
+    TR_IS(&f, "a(b c) d(e) f");
+    tr_close(&f);
 }
 
 static void test_tree_keys_with_several(void)

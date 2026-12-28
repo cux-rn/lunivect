@@ -20983,6 +20983,90 @@ static void test_pro_tree_view_selection_mode_none(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-2134: Under RTL, TreeView swaps Left/Right keys so Left expands / enters first child
+ * and Right collapses / moves to parent, matching the mirrored chevron. */
+static void test_pro_tree_view_rtl_keys(void)
+{
+    ProFx_ f;
+    LnvNode tv;
+    TestTree100k_ model;
+    LnvTreeViewDelegate del;
+    LnvEvent ev;
+    uint32_t vis = 0u, total = 0u;
+    uint64_t ids[4];
+    uint64_t child_id = 0ull;
+    int64_t ts = 0;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_DIRECTION, 2u)); /* RTL */
+
+    memset(&model, 0, sizeof(model));
+    model.base.vtbl = &tt100k_vtbl_;
+    model.top_count = 4u;
+    model.children_per_top = 2u;
+    del = lnv_tree_view_delegate_default();
+    del.create_item = tt100k_create_item_;
+    del.bind_item = tt100k_bind_item_;
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &del));
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &model.base));
+    LNV_CHECK_OK(lnv_tree_view_select_node(f.ui, tv, 1ull, true));
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tv, LNV_FOCUS_PROGRAM));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+
+    /* Right on collapsed item must NOT expand under RTL. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_RIGHT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis));
+    LNV_CHECK_EQ_U64(vis, 4u);
+
+    /* Left expands item 1 under RTL (4 -> 6 visible). */
+    ev.u.key.key = LNV_KEY_LEFT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis));
+    LNV_CHECK_EQ_U64(vis, 6u);
+    LNV_CHECK_OK(lnv_tree_view_get_visible_node(f.ui, tv, 1u, &child_id, NULL));
+
+    /* Left again enters first child under RTL. */
+    ev.u.key.key = LNV_KEY_LEFT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 1u);
+    LNV_CHECK_EQ_U64(ids[0], child_id);
+
+    /* Right on leaf child returns to parent (id=1). */
+    ev.u.key.key = LNV_KEY_RIGHT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 1u);
+    LNV_CHECK_EQ_U64(ids[0], 1ull);
+
+    /* Right again collapses item 1 (6 -> 4 visible). */
+    ev.u.key.key = LNV_KEY_RIGHT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis));
+    LNV_CHECK_EQ_U64(vis, 4u);
+
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21155,5 +21239,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_row_ctxs_reuse_dead_slots", test_pro_combo_box_row_ctxs_reuse_dead_slots},
     {"ui.pro.combo_box_editable_select_oom_atomic", test_pro_combo_box_editable_select_oom_atomic},
     {"ui.pro.tree_view_selection_mode_none", test_pro_tree_view_selection_mode_none},
+    {"ui.pro.tree_view_rtl_keys", test_pro_tree_view_rtl_keys},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

@@ -1319,35 +1319,40 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             else (void)lnv_tree_view_select_node(self->ui, self->node, st->rows[idx].node_id, true);
             return true;
         }
-        if (k == LNV_KEY_RIGHT && st->rows[idx].has_children) {
-            if (!st->rows[idx].expanded) {
-                (void)lnv_tree_view_expand(self->ui, self->node, st->rows[idx].node_id);
-            } else if ((uint32_t)idx + 1u < st->row_count && st->rows[idx + 1].depth > st->rows[idx].depth) {
-                uint64_t cid = st->rows[idx + 1].node_id;
-                if (sel_mode == 0u) lnv_wtv_focus_only_(self->ui, self->node, st, cid);
-                else (void)lnv_tree_view_select_node(self->ui, self->node, cid, true);
-                if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
-                    lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)(idx + 1));
+        if (k == LNV_KEY_RIGHT || k == LNV_KEY_LEFT) {
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            bool open_key = is_rtl ? (k == LNV_KEY_LEFT) : (k == LNV_KEY_RIGHT);
+            if (open_key) {
+                if (st->rows[idx].has_children) {
+                    if (!st->rows[idx].expanded) {
+                        (void)lnv_tree_view_expand(self->ui, self->node, st->rows[idx].node_id);
+                    } else if ((uint32_t)idx + 1u < st->row_count && st->rows[idx + 1].depth > st->rows[idx].depth) {
+                        uint64_t cid = st->rows[idx + 1].node_id;
+                        if (sel_mode == 0u) lnv_wtv_focus_only_(self->ui, self->node, st, cid);
+                        else (void)lnv_tree_view_select_node(self->ui, self->node, cid, true);
+                        if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
+                            lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)(idx + 1));
+                        }
+                    }
+                    return true;
                 }
-            }
-            return true;
-        }
-        if (k == LNV_KEY_LEFT) {
-            if (st->rows[idx].expanded) {
-                (void)lnv_tree_view_collapse(self->ui, self->node, st->rows[idx].node_id);
-            } else if (st->rows[idx].depth > 0u) {
-                int32_t p = idx - 1;
-                while (p >= 0 && st->rows[p].depth >= st->rows[idx].depth) --p;
-                if (p >= 0) {
-                    uint64_t pid = st->rows[p].node_id;
-                    if (sel_mode == 0u) lnv_wtv_focus_only_(self->ui, self->node, st, pid);
-                    else (void)lnv_tree_view_select_node(self->ui, self->node, pid, true);
-                    if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
-                        lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)p);
+            } else {
+                if (st->rows[idx].expanded) {
+                    (void)lnv_tree_view_collapse(self->ui, self->node, st->rows[idx].node_id);
+                } else if (st->rows[idx].depth > 0u) {
+                    int32_t p = idx - 1;
+                    while (p >= 0 && st->rows[p].depth >= st->rows[idx].depth) --p;
+                    if (p >= 0) {
+                        uint64_t pid = st->rows[p].node_id;
+                        if (sel_mode == 0u) lnv_wtv_focus_only_(self->ui, self->node, st, pid);
+                        else (void)lnv_tree_view_select_node(self->ui, self->node, pid, true);
+                        if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
+                            lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)p);
+                        }
                     }
                 }
+                return true;
             }
-            return true;
         }
         if (k == LNV_KEY_RETURN) {
             LnvListItemEventArgs args;
