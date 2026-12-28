@@ -21654,6 +21654,60 @@ static void test_pro_table_tree_first_key_from_unselected(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-2084: rows scrolled into ListView padding remain materialized even when overscan < padding. */
+static void test_pro_list_view_padding_visible_with_small_overscan(void)
+{
+    ProFx_ f;
+    LnvNode lv = {0u}, ch;
+    ScanListModel_ lm;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    LnvValue vpad, voff;
+    bool has_row2 = false, has_bottom_pad_row = false;
+    int64_t ts = 1000000LL;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_scan_list_vtbl_;
+    lm.count = 40u;
+    del.create_item = scan_create_text_item_;
+    del.bind_item = scan_bind_list_item_;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_ITEM_EXTENT, 20.0f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_OVERSCAN, 1.0f));
+    memset(&vpad, 0, sizeof(vpad));
+    vpad.type = LNV_VALUE_THICKNESS;
+    vpad.u.thickness = lnv_thickness(0.0f, 20.0f, 0.0f, 20.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, lv, LNV_PROP_PADDING, &vpad));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, &lm.base));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, lv));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    /* Scroll to y=64: content_rect is [20, 120), row 2 occupies [40, 60) -> local y = 20 + 40 - 64 = -4..16 (16 DIP in top padding),
+     * and row 8 occupies [160, 180) -> local y = 20 + 160 - 64 = 116..136 (16 DIP in bottom padding). */
+    memset(&voff, 0, sizeof(voff));
+    voff.type = LNV_VALUE_POINT;
+    voff.u.vec2 = lnv_vec2(0.0f, 64.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, lv, LNV_PROP_SCROLL_OFFSET, &voff));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    for (ch = lnv_node_first_child(f.ui, lv); ch.id != 0u; ch = lnv_node_next_sibling(f.ui, ch)) {
+        LnvRect b = lnv_node_bounds(f.ui, ch);
+        if (b.h <= 0.0f) continue;
+        if (b.y <= 0.0f && b.y + b.h >= 14.0f) has_row2 = true;
+        if (b.y >= 115.0f && b.y <= 125.0f && b.y + b.h >= 134.0f) has_bottom_pad_row = true;
+    }
+    LNV_CHECK(has_row2);
+    LNV_CHECK(has_bottom_pad_row);
+
+    LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21830,5 +21884,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.ime_caret_updates_after_edits", test_pro_ime_caret_updates_after_edits},
     {"ui.pro.model_answers_at_once_widgets", test_pro_model_answers_at_once_widgets},
     {"ui.pro.table_tree_first_key_from_unselected", test_pro_table_tree_first_key_from_unselected},
+    {"ui.pro.list_view_padding_visible_with_small_overscan", test_pro_list_view_padding_visible_with_small_overscan},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

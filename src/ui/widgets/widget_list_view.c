@@ -1904,28 +1904,33 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     if (pos > max_s) pos = max_s;
     if (pos != st->scroll_pos_d) lnv_wlv_set_scroll_d_(ui, n, st, pos, false);
 
-    /* Rows can be seen where the insets are as well. */
-    view_lo = (double)(horiz ? ins.left : ins.top);
-    overscan = lnv_wlv_overscan_(ui, n, vp_main);
-    keep_lo = st->scroll_pos_d - view_lo - overscan;
-    if (keep_lo < 0.0) keep_lo = 0.0;
-    keep_hi = st->scroll_pos_d - view_lo + vp_main + overscan;
+    /* Rows can be seen where the padding and contentInsets are as well (KI-2084). */
+    {
+        const double pad_lo = (double)(horiz ? content_rect.x : content_rect.y);
+        const double pad_hi = (double)(horiz ? fmaxf(0.0f, n->layout.bounds.w - (content_rect.x + content_rect.w))
+                                             : fmaxf(0.0f, n->layout.bounds.h - (content_rect.y + content_rect.h)));
+        view_lo = (double)(horiz ? ins.left : ins.top);
+        overscan = lnv_wlv_overscan_(ui, n, vp_main);
+        keep_lo = st->scroll_pos_d - view_lo - pad_lo - overscan;
+        if (keep_lo < 0.0) keep_lo = 0.0;
+        keep_hi = st->scroll_pos_d - view_lo + vp_main + pad_hi + overscan;
 
-    first_row = lnv_wlv_row_at_(st, &g, count, keep_lo);
-    last_row = lnv_wlv_row_at_(st, &g, count, keep_hi);
-    /* Include one extra row at trailing edge if partially visible. */
-    if (last_row + 1u < lnv_wlv_rows_(&g, count) && lnv_wlv_offset_of_(st, &g, last_row + 1u) < keep_hi) last_row++;
-    /* Many small items: first those in view, then as many around them as may be. */
-    if (((uint64_t)(last_row - first_row) + 1u) * g.cols > LNV_WLV_ITEMS_AHEAD) {
-        uint32_t view_first = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo);
-        uint32_t view_last = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo + vp_main);
-        uint32_t most = LNV_WLV_ITEMS_MAX / g.cols, ahead = LNV_WLV_ITEMS_AHEAD / g.cols, in_view;
-        if (view_last - view_first >= most) view_last = view_first + most - 1u;
-        in_view = view_last - view_first + 1u;
-        ahead = ahead > in_view ? (ahead - in_view) / 2u : 0u;
-        if (view_first - first_row > ahead) first_row = view_first - ahead;
-        if (last_row - view_last > ahead) last_row = view_last + ahead;
-        cut = true;
+        first_row = lnv_wlv_row_at_(st, &g, count, keep_lo);
+        last_row = lnv_wlv_row_at_(st, &g, count, keep_hi);
+        /* Include one extra row at trailing edge if partially visible. */
+        if (last_row + 1u < lnv_wlv_rows_(&g, count) && lnv_wlv_offset_of_(st, &g, last_row + 1u) < keep_hi) last_row++;
+        /* Many small items: first those in view, then as many around them as may be. */
+        if (((uint64_t)(last_row - first_row) + 1u) * g.cols > LNV_WLV_ITEMS_AHEAD) {
+            uint32_t view_first = lnv_wlv_row_at_(st, &g, count, fmax(0.0, st->scroll_pos_d - view_lo - pad_lo));
+            uint32_t view_last = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo + vp_main + pad_hi);
+            uint32_t most = LNV_WLV_ITEMS_MAX / g.cols, ahead = LNV_WLV_ITEMS_AHEAD / g.cols, in_view;
+            if (view_last - view_first >= most) view_last = view_first + most - 1u;
+            in_view = view_last - view_first + 1u;
+            ahead = ahead > in_view ? (ahead - in_view) / 2u : 0u;
+            if (view_first - first_row > ahead) first_row = view_first - ahead;
+            if (last_row - view_last > ahead) last_row = view_last + ahead;
+            cut = true;
+        }
     }
     first_idx = first_row * g.cols;
     last_idx = count - first_idx > (last_row - first_row + 1u) * g.cols ? (last_row + 1u) * g.cols - 1u : count - 1u;
