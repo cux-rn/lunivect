@@ -477,20 +477,23 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         bh = lnv_lay_clamp_(desired_bh, min_h, fminf(max_h, avail_h));
     }
 
-    /* Alignment inside avail rect; under RTL + mirror, start/end flip horizontally. */
-    if (lnv_lay_is_rtl_mirror_(n)) {
-        if (ha == 1u) ha = 3u;
-        else if (ha == 3u) ha = 1u;
-    }
-    if (ha == 2u) lx = avail_x + (avail_w - bw) * 0.5f;
-    else if (ha == 3u) lx = avail_x + (avail_w - bw);
-    else lx = avail_x;
+    /* Alignment inside avail rect; under RTL + mirror, start/end (and stretch when not filling) flip horizontally. */
+    {
+        bool rtl_mirror = lnv_lay_is_rtl_mirror_(n);
+        if (rtl_mirror) {
+            if (ha == 0u || ha == 1u) ha = 3u;
+            else if (ha == 3u) ha = 1u;
+        }
+        if (ha == 2u) lx = avail_x + (avail_w - bw) * 0.5f;
+        else if (ha == 3u) lx = avail_x + (avail_w - bw);
+        else lx = avail_x;
 
-    if (va == 2u) ly = avail_y + (avail_h - bh) * 0.5f;
-    else if (va == 3u) ly = avail_y + (avail_h - bh);
-    else ly = avail_y;
-    if (center_w) lx = fmaxf(lx, avail_x);
-    if (center_h) ly = fmaxf(ly, avail_y);
+        if (va == 2u) ly = avail_y + (avail_h - bh) * 0.5f;
+        else if (va == 3u) ly = avail_y + (avail_h - bh);
+        else ly = avail_y;
+        if (center_w) lx = rtl_mirror ? fminf(lx, avail_x + avail_w - bw) : fmaxf(lx, avail_x);
+        if (center_h) ly = fmaxf(ly, avail_y);
+    }
 
     /* Physical-pixel edge snapping on both corners (RFC-0011 §5.2). */
     wx0 = parent_win_origin.x + lx;

@@ -3017,6 +3017,68 @@ static void test_percent_edges(void)
     }
 }
 
+/* KI-2091 (RFC-0011 §5.2): under RTL + mirror, hAlign=stretch that does not fill its slot (maxWidth
+ * or definite width) must align to the leading (right) edge like hAlign=start; mirror=false stays left. */
+static void test_layout_rtl_stretch_max_width(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode stack, col, c_stack, c_col, c_nomir;
+    LnvValue dir_rtl = v_e(2u);
+    LnvValue w200 = v_len_dp(200.0f), h100 = v_len_dp(100.0f), h20 = v_len_dp(20.0f), max50 = v_len_dp(50.0f);
+    LnvValue nomir = v_b(false);
+    LnvRect b;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    stack.id = col.id = c_stack.id = c_col.id = c_nomir.id = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &stack) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c_stack) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c_col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &c_nomir) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_node_set(ui, stack, LNV_PROP_DIRECTION, &dir_rtl));
+    LNV_CHECK_OK(lnv_node_set(ui, stack, LNV_PROP_WIDTH, &w200));
+    LNV_CHECK_OK(lnv_node_set(ui, stack, LNV_PROP_HEIGHT, &h100));
+    LNV_CHECK_OK(lnv_node_set(ui, c_stack, LNV_PROP_MAX_WIDTH, &max50));
+    LNV_CHECK_OK(lnv_node_set(ui, c_stack, LNV_PROP_HEIGHT, &h20));
+
+    LNV_CHECK_OK(lnv_node_set(ui, col, LNV_PROP_DIRECTION, &dir_rtl));
+    LNV_CHECK_OK(lnv_node_set(ui, col, LNV_PROP_WIDTH, &w200));
+    LNV_CHECK_OK(lnv_node_set(ui, col, LNV_PROP_HEIGHT, &h100));
+    LNV_CHECK_OK(lnv_node_set(ui, c_col, LNV_PROP_MAX_WIDTH, &max50));
+    LNV_CHECK_OK(lnv_node_set(ui, c_col, LNV_PROP_HEIGHT, &h20));
+    LNV_CHECK_OK(lnv_node_set(ui, c_nomir, LNV_PROP_MAX_WIDTH, &max50));
+    LNV_CHECK_OK(lnv_node_set(ui, c_nomir, LNV_PROP_HEIGHT, &h20));
+    LNV_CHECK_OK(lnv_node_set(ui, c_nomir, LNV_PROP_MIRROR, &nomir));
+
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), stack));
+    LNV_CHECK_OK(lnv_node_append(ui, stack, c_stack));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), col));
+    LNV_CHECK_OK(lnv_node_append(ui, col, c_col));
+    LNV_CHECK_OK(lnv_node_append(ui, col, c_nomir));
+
+    step_frame(ui, 1000000LL, 400.0f, 300.0f, 1.0f);
+
+    b = lnv_node_bounds(ui, c_stack);
+    LNV_CHECK_NEAR(b.w, 50.0f, 0.01f);
+    LNV_CHECK_NEAR(b.x, 150.0f, 0.01f);
+
+    b = lnv_node_bounds(ui, c_col);
+    LNV_CHECK_NEAR(b.w, 50.0f, 0.01f);
+    LNV_CHECK_NEAR(b.x, 150.0f, 0.01f);
+
+    b = lnv_node_bounds(ui, c_nomir);
+    LNV_CHECK_NEAR(b.w, 50.0f, 0.01f);
+    LNV_CHECK_NEAR(b.x, 0.0f, 0.01f);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -3057,5 +3119,6 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.percent_edges", test_percent_edges},
     {"ui.layout.one_child_percent", test_one_child_percent},
     {"ui.layout.one_child_not_measured", test_one_child_not_measured},
+    {"ui.layout.rtl_stretch_max_width", test_layout_rtl_stretch_max_width},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);
