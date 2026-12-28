@@ -16199,6 +16199,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_particles_set_homes",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API LnvResult lnv_particles_set_homes(LnvParticles *p, const LnvParticleHome *homes, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particle_homes_from_path",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillRule rule, float spacing, LnvColor8 color, LnvParticleHome *out, uint32_t max, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particle_homes_from_pixels",
+          "header": "lunivect/render2d_particles.h",
+          "signature": "LNV_API LnvResult lnv_particle_homes_from_pixels(const uint8_t *rgba, uint32_t width, uint32_t height, size_t stride, LnvRect dst, float spacing, LnvParticleHome *out, uint32_t max, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_particles_advance",
           "header": "lunivect/render2d_particles.h",
           "signature": "LNV_API void lnv_particles_advance(LnvParticles *p, int64_t dt_ns);",
@@ -16244,6 +16262,12 @@
           "name": "lnv_canvas_draw_text_layout_ex",
           "header": "lunivect/render2d_text.h",
           "signature": "LNV_API void lnv_canvas_draw_text_layout_ex(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, const LnvTextDrawDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_particle_homes_from_text",
+          "header": "lunivect/render2d_text.h",
+          "signature": "LNV_API LnvResult lnv_particle_homes_from_text(LnvTextEngine *engine, const LnvTextLayout *layout, LnvVec2 origin, float spacing, LnvParticleHome *out, uint32_t max, uint32_t *out_count);",
           "stability": "experimental"
         }
       ],
@@ -16485,6 +16509,11 @@
         },
         {
           "name": "LnvParticleForce",
+          "header": "lunivect/render2d_particles.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvParticleHome",
           "header": "lunivect/render2d_particles.h",
           "stability": "experimental"
         },

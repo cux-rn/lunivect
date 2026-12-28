@@ -21,6 +21,22 @@ static float fuzz_ph_f32(const uint8_t *p)
     return f;
 }
 
+/* Two bytes for one near by, or eight for any two floats. */
+static bool fuzz_ph_point(const uint8_t *data, size_t size, size_t *pos, bool any, LnvVec2 *out)
+{
+    const size_t need = any ? 8u : 2u;
+    if (size - *pos < need) return false;
+    if (any) {
+        out->x = fuzz_ph_f32(data + *pos);
+        out->y = fuzz_ph_f32(data + *pos + 4u);
+    } else {
+        out->x = (float)(int8_t)data[*pos] * 2.0f;
+        out->y = (float)(int8_t)data[*pos + 1u] * 2.0f;
+    }
+    *pos += need;
+    return true;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     LnvPathVerb verbs[256];
@@ -50,39 +66,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     pos = 6u;
     while (pos < size && verb_count < 256u && point_count + 3u <= 768u) {
-        uint8_t tag = data[pos++] % 5u;
-        if (verb_count == 0u) tag = 0u; /* start with MOVE_TO */
-        if (tag == 0u) {
-            if (pos + 2u > size) break;
-            verbs[verb_count++] = LNV_PATH_MOVE_TO;
-            pts[point_count].x = (float)(int8_t)data[pos++] * 2.0f;
-            pts[point_count].y = (float)(int8_t)data[pos++] * 2.0f;
-            point_count++;
-        } else if (tag == 1u) {
-            if (pos + 2u > size) break;
-            verbs[verb_count++] = LNV_PATH_LINE_TO;
-            pts[point_count].x = (float)(int8_t)data[pos++] * 2.0f;
-            pts[point_count].y = (float)(int8_t)data[pos++] * 2.0f;
-            point_count++;
-        } else if (tag == 2u) {
-            if (pos + 4u > size) break;
-            verbs[verb_count++] = LNV_PATH_QUAD_TO;
-            for (i = 0u; i < 2u; ++i) {
-                pts[point_count].x = (float)(int8_t)data[pos++] * 2.0f;
-                pts[point_count].y = (float)(int8_t)data[pos++] * 2.0f;
-                point_count++;
-            }
-        } else if (tag == 3u) {
-            if (pos + 6u > size) break;
-            verbs[verb_count++] = LNV_PATH_CUBIC_TO;
-            for (i = 0u; i < 3u; ++i) {
-                pts[point_count].x = (float)(int8_t)data[pos++] * 2.0f;
-                pts[point_count].y = (float)(int8_t)data[pos++] * 2.0f;
-                point_count++;
-            }
-        } else {
-            verbs[verb_count++] = LNV_PATH_CLOSE;
+        static const LnvPathVerb kinds[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_QUAD_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CLOSE};
+        static const uint32_t points[5] = {1u, 1u, 2u, 3u, 0u};
+        const uint8_t tag = verb_count == 0u ? 0u : (uint8_t)(data[pos] % 5u);
+        pos++;
+        for (i = 0u; i < points[tag]; ++i) {
+            if (!fuzz_ph_point(data, size, &pos, (data[0] & 2u) != 0u, &pts[point_count + i])) break;
         }
+        if (i < points[tag]) break;
+        verbs[verb_count++] = kinds[tag];
+        point_count += points[tag];
     }
 
     path.verbs = verbs;

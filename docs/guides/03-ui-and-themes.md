@@ -975,7 +975,7 @@ if (lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &contacts) == LNV_OK) {
 - `header_of` 每次更新只问十几行，但要快：分组很多时先把每组开头的行号存成数组，用二分查找。
 - 仅用于单列竖排 `ListView`；横向列表和网格模式（`minTileExtent > 0`）不会调用 `header_of`。
 
-## 3.14 粒子（`LnvParticles` 与 `ParticleView`）
+## 3.16 粒子（`LnvParticles` 与 `ParticleView`）
 
 实验性接口（`RFC-0051`）把粒子池（`render2d_particles.h`）和独立控件 `ParticleView` 分开：不用时不链接，不增加体积；需要时可挂在 `ParticleView` 里自动走时间，也可在自己写的控件里直接推进和绘制。
 
@@ -998,8 +998,8 @@ if (lnv_particles_create(ctx, 256u, 1u, &ps, &confetti) == LNV_OK &&
 lnv_particles_destroy(confetti); /* 未交出时自行释放；NULL 安全 */
 ```
 
-- 粒子全部消失并静止后 `ParticleView` 自动停止要帧（不耗电）并触发一次 `onFinish`。
-- 开启系统“减少动画”时不绘制普通爆发粒子，并在下一次更新立即触发 `onFinish`，防止等待回调的流程卡住。
+- 粒子都消失以后，`ParticleView` 不再要帧（不耗电），发一次 `onFinish`。有 `rate` 的（雪）一直在出生，不会结束，也不发。
+- 系统设了“减少动画”时不画，下一次更新就发 `onFinish`，等着它的流程不会卡住。飞到一半才设的也一样。
 
 ### 背景里飘雪
 
@@ -1023,7 +1023,7 @@ lnv_particles_destroy(snow);
 
 ### 一句话变成另一句
 
-用 `lnv_particle_homes_from_text`（`render2d_text.h`）把两段排好的文字采样成目标点；先后传给 `lnv_particles_set_homes`，原有粒子平滑飞向新字形并过渡颜色，个数取两者较大值，不会突然增删：
+用 `lnv_particle_homes_from_text`（`render2d_text.h`）把两段排好的文字采样成目标点；先后传给 `lnv_particles_set_homes`，原有的粒子飞向新的字，颜色和大小一起变过去，个数取两者中大的，不会突然多出来或者消失。`gravity`、`turbulence` 不是 0，或者用 `RECT`、`IMAGE` 又设了 `spin`、`tumble` 时，它们到了也停不下来，会一直要帧：
 
 ```c
 LnvTextEngine *te = NULL;
@@ -1051,7 +1051,7 @@ if (te != NULL && first_layout != NULL && second_layout != NULL &&
 
 ### 在自己写的控件里直接用 `LnvParticles`
 
-不经过 `ParticleView` 时，在自定义控件的 `LNV_UI_EVENT_TIMER` 回调里推进粒子并安排下一帧定时器，在 `draw` 回调里以控件左上角为原点绘制：
+不经过 `ParticleView` 时，在自己的控件的 `LNV_UI_EVENT_TIMER` 里推进粒子并定下一次，在 `draw` 里以控件左上角为原点画。撒的时候调 `my_spark_start`，第一次定时从那里开始：
 
 ```c
 typedef struct MySparkState {
@@ -1076,6 +1076,14 @@ static bool my_spark_event(const LnvWidgetSelf *self, LnvUiEvent *ev)
         }
     }
     return true;
+}
+
+static void my_spark_start(const LnvWidgetSelf *self, LnvVec2 at)
+{
+    MySparkState *st = (MySparkState *)self->state;
+    if (st->pool == NULL || lnv_particles_burst(st->pool, at, 40u) == 0u) return;
+    st->last_ns = lnv_ui_time_ns(self->ui);
+    (void)lnv_widget_set_timer(self, 1u, st->last_ns);
 }
 
 static void my_spark_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)

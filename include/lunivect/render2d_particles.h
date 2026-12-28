@@ -28,7 +28,8 @@ typedef uint32_t LnvParticleLook;
 #define LNV_PARTICLE_STREAK 3u   /* a line along the way it has come in the last `streak` seconds */
 #define LNV_PARTICLE_IMAGE  4u
 
-/** Parameters of a particle pool. @stability experimental */
+/** Parameters of a particle pool. No number may be larger than 1,000,000 or smaller than -1,000,000; the same is true for homes, forces
+ * and bursts, and a particle that gets farther away than that is gone. @stability experimental */
 typedef struct LnvParticleStyle {
     uint32_t size;                 /* = sizeof(LnvParticleStyle) */
     /* Birth */
@@ -337,8 +338,9 @@ LNV_API LnvResult lnv_particles_set_homes(LnvParticles *p, const LnvParticleHome
 
 /**
  * Sample grid-aligned particle homes inside `path` using scanlines (flattening curves to 0.1 DIP).
- * Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+ * Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, or if there were more than 65,536 rows or columns.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (a point more than 10 million DIP away, or far too many curves), or
+ *         LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `path` and writes into caller-owned `out`.
  * @thread any-thread
  * @stability experimental
@@ -348,7 +350,7 @@ LNV_API LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillR
 
 /**
  * Sample grid-aligned particle homes from non-premultiplied RGBA8 pixels whose alpha >= 128, laid over `dst`.
- * Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit.
+ * Automatically widens `spacing` (clamped >= 0.25 DIP) if more than `max` points fit, or if there were more than 16,777,216 to look at.
  * @return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
  * @ownership Borrows `rgba` and writes into caller-owned `out`.
  * @thread any-thread
@@ -386,7 +388,8 @@ LNV_API void lnv_particles_draw(const LnvParticles *p, LnvCanvas *canvas, LnvVec
 LNV_API uint32_t lnv_particles_count(const LnvParticles *p);
 
 /**
- * True when further lnv_particles_advance calls will produce no change.
+ * True when further lnv_particles_advance calls will produce no change that can be seen. Homes with gravity or turbulence, or with
+ * rectangles that spin or tumble, never come to rest.
  * @return True if at rest (or if `p` is NULL).
  * @ownership Borrows `p`.
  * @thread any-thread (external sync per pool)

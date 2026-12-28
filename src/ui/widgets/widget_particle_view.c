@@ -13,15 +13,16 @@
 
 #define LNV_WPV_MAX_STEP_NS (100LL * LNV_NS_PER_MS)
 
+#define LNV_WPV_UNSEEN INT64_MIN
+
 typedef struct LnvUiParticleViewState_ {
     LnvUi *ui;
     LnvNode node;
     LnvUiLate_ late;
     LnvParticles *particles;  /* NULL: none */
-    bool owned;               /* true: destroy on replace or fini */
-    int64_t since_ns;         /* last frame time_ns seen; 0: nobody has seen it yet */
-    bool active;              /* was running (not at_rest); fires onFinish once on transition */
-    bool reduced_finish;      /* burst while reduced motion is on: fire onFinish on next update */
+    bool owned;               /* it is destroyed when it is replaced, or with the view */
+    bool moving;              /* there was something that was not at rest; LNV_UI_EVENT_FINISH tells when that is over */
+    int64_t since_ns;         /* up to when they have moved; LNV_WPV_UNSEEN: the time begins when they are drawn again */
 } LnvUiParticleViewState_;
 
 /* ---- Properties & helpers ------------------------------------------------------------------- */
@@ -40,11 +41,9 @@ static bool lnv_wpv_reduced_(const LnvUi *ui)
     return ui->anim_driver != NULL && lnv_anim_driver_reduced_motion(ui->anim_driver);
 }
 
-static bool lnv_wpv_runs_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiParticleViewState_ *st)
+static bool lnv_wpv_plays_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiParticleViewState_ *st)
 {
-    if (st->particles == NULL || lnv_wpv_reduced_(ui)) return false;
-    if (!lnv_wpv_prop_(ui, n, LNV_PROP_PLAYING).u.b) return false;
-    return !lnv_particles_at_rest(st->particles);
+    return st->particles != NULL && lnv_wpv_prop_(ui, n, LNV_PROP_PLAYING).u.b;
 }
 
 static LnvUiParticleViewState_ *lnv_wpv_state_(const LnvUi *ui, LnvNode node)
@@ -53,16 +52,12 @@ static LnvUiParticleViewState_ *lnv_wpv_state_(const LnvUi *ui, LnvNode node)
     return n != NULL ? (LnvUiParticleViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_PARTICLE_VIEW) : NULL;
 }
 
+/* Another turn in the next update if something moves, or if it has to be told that nothing does any more. */
 static void lnv_wpv_wait_(LnvUi *ui, const LnvUiNode_ *n, LnvUiParticleViewState_ *st)
 {
-    int64_t now;
-    if (!ui->has_frame || !lnv_wpv_runs_(ui, n, st)) return;
-    now = ui->frame.time_ns;
-    st->active = true;
-    if (st->since_ns == 0 || now - st->since_ns > LNV_WPV_MAX_STEP_NS || now < st->since_ns) {
-        st->since_ns = now;
-    }
-    lnv_ui_late_(ui, &st->late);
+    if (!lnv_wpv_plays_(ui, n, st)) return;
+    if (!lnv_wpv_reduced_(ui) && !lnv_particles_at_rest(st->particles)) st->moving = true;
+    if (st->moving) lnv_ui_late_(ui, &st->late);
 }
 
 static void lnv_wpv_late_(void *user)
@@ -71,61 +66,36 @@ static void lnv_wpv_late_(void *user)
     LnvUi *ui = st->ui;
     const LnvNode node = st->node;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    int64_t now, dt_ns;
-    float speed;
-    bool fire_finish = false;
+    const int64_t now = ui->frame.time_ns;
+    const bool reduced = lnv_wpv_reduced_(ui);
+    bool over;
 
-    if (n == NULL) return;
-    if (st->reduced_finish) {
-        st->reduced_finish = false;
-        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_FINISH, LNV_ROUTING_DIRECT, NULL);
-        return;
-    }
-    if (!lnv_wpv_runs_(ui, n, st)) {
-        st->since_ns = 0;
-        return;
-    }
-    if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-        st->since_ns = 0;
-        return;
-    }
-
-    now = ui->frame.time_ns;
-    if (st->since_ns == 0) {
-        st->since_ns = now;
-        dt_ns = 0;
+    if (n == NULL || !lnv_wpv_plays_(ui, n, st)) return;
+    if (reduced) {
+        (void)lnv_particles_settle_(st->particles);
+        over = lnv_particles_has_homes_(st->particles) || lnv_particles_at_rest(st->particles);   /* snow does not end */
     } else {
-        dt_ns = now - st->since_ns;
+        int64_t dt;
+        if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+            st->since_ns = LNV_WPV_UNSEEN;
+            return;
+        }
+        dt = st->since_ns == LNV_WPV_UNSEEN || now < st->since_ns ? 0 : now - st->since_ns;
+        if (dt > LNV_WPV_MAX_STEP_NS) dt = LNV_WPV_MAX_STEP_NS;
         st->since_ns = now;
-    }
-    if (dt_ns < 0) dt_ns = 0;
-    if (dt_ns > LNV_WPV_MAX_STEP_NS) dt_ns = LNV_WPV_MAX_STEP_NS;
-
-    speed = lnv_wpv_prop_(ui, n, LNV_PROP_PLAYBACK_SPEED).u.f;
-    if (!(speed >= 0.1f)) speed = 0.1f;
-    if (speed > 10.0f) speed = 10.0f;
-
-    if (dt_ns > 0) {
-        int64_t scaled = (int64_t)((double)dt_ns * (double)speed);
-        st->active = true;
-        lnv_particles_advance(st->particles, scaled);
+        lnv_particles_advance(st->particles, (int64_t)((double)dt * lnv_clampf(lnv_wpv_prop_(ui, n, LNV_PROP_PLAYBACK_SPEED).u.f, 0.1f, 10.0f)));
+        over = lnv_particles_at_rest(st->particles);
     }
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
-
-    if (lnv_particles_at_rest(st->particles)) {
-        if (st->active) {
-            st->active = false;
-            fire_finish = true;
-        }
-        st->since_ns = 0;
-    } else if (ui->render2d == NULL) {
-        lnv_ui_late_(ui, &st->late);
+    if (!over) {
+        if (ui->render2d == NULL && !reduced) lnv_ui_late_(ui, &st->late);   /* otherwise when it is drawn */
+        return;
     }
-
-    /* Dispatch last: handler may destroy this node, swap particles, or burst again. */
-    if (fire_finish) {
-        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_FINISH, LNV_ROUTING_DIRECT, NULL);
-    }
+    st->since_ns = LNV_WPV_UNSEEN;
+    if (!st->moving) return;
+    st->moving = false;
+    /* The last thing: the application may destroy the view, give it other particles, or burst again. */
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_FINISH, LNV_ROUTING_DIRECT, NULL);
 }
 
 /* ---- Widget callbacks ----------------------------------------------------------------------- */
@@ -138,6 +108,7 @@ static LnvResult lnv_wpv_init_(const LnvWidgetSelf *self)
     st->late.run = lnv_wpv_late_;
     st->late.user = st;
     st->late.after_bindings = true;
+    st->since_ns = LNV_WPV_UNSEEN;
     return LNV_OK;
 }
 
@@ -162,16 +133,16 @@ static void lnv_wpv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (n == NULL || st->particles == NULL) return;
     vis = lnv_rect(bounds.x, bounds.y, bounds.w > 0.0f ? bounds.w : 1.0f, bounds.h > 0.0f ? bounds.h : 1.0f);
     if (!lnv_r2d_canvas_shows_(canvas, vis)) return;
-
     if (lnv_wpv_reduced_(ui)) {
-        if (lnv_particles_has_homes_(st->particles)) {
-            lnv_particles_snap_homes_(st->particles);
-            lnv_particles_draw(st->particles, canvas, lnv_vec2(bounds.x, bounds.y));
-        }
-        return;
+        const bool homes = lnv_particles_has_homes_(st->particles);
+        if (lnv_particles_settle_(st->particles)) st->moving = true;
+        else if (!homes && !lnv_particles_at_rest(st->particles)) st->moving = false;   /* snow: that does not end */
+        if (homes) lnv_particles_draw(st->particles, canvas, lnv_vec2(bounds.x, bounds.y));
+    } else {
+        const int64_t now = ui->frame.time_ns;
+        if (st->since_ns == LNV_WPV_UNSEEN || now < st->since_ns || now - st->since_ns > LNV_WPV_MAX_STEP_NS) st->since_ns = now;
+        lnv_particles_draw(st->particles, canvas, lnv_vec2(bounds.x, bounds.y));
     }
-
-    lnv_particles_draw(st->particles, canvas, lnv_vec2(bounds.x, bounds.y));
     lnv_wpv_wait_(ui, n, st);
 }
 
@@ -180,19 +151,12 @@ static void lnv_wpv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUi *ui = self->ui;
     LnvUiParticleViewState_ *st = (LnvUiParticleViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
-    if (n == NULL || (prop != LNV_PROP_PLAYING && prop != LNV_PROP_PLAYBACK_SPEED && prop != LNV_PROP_VISIBILITY)) return;
-    if (prop == LNV_PROP_PLAYING && !lnv_wpv_prop_(ui, n, LNV_PROP_PLAYING).u.b) {
+    if (n == NULL || (prop != LNV_PROP_PLAYING && prop != LNV_PROP_VISIBILITY)) return;
+    if (prop == LNV_PROP_PLAYING && !lnv_wpv_plays_(ui, n, st)) {
         lnv_ui_late_forget_(ui, &st->late);
-        st->since_ns = 0;
-        return;
+        st->since_ns = LNV_WPV_UNSEEN;
     }
-    if (prop == LNV_PROP_VISIBILITY &&
-        (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u)) {
-        lnv_ui_late_forget_(ui, &st->late);
-        st->since_ns = 0;
-        return;
-    }
-    if (ui->render2d == NULL && lnv_wpv_runs_(ui, n, st)) lnv_ui_late_(ui, &st->late);
+    if (ui->render2d == NULL) lnv_wpv_wait_(ui, n, st);   /* otherwise it is drawn again */
 }
 
 static const LnvWidgetCallbacks lnv_cb_particle_view_ = {
@@ -221,7 +185,6 @@ LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool t
     LnvUiParticleViewState_ *st;
     LnvUiNode_ *n;
     LnvParticles *old;
-    bool old_owned;
     LnvResult r;
 
     LNV_VERIFY_ARG(ui != NULL);
@@ -232,25 +195,17 @@ LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool t
     st = lnv_wpv_state_(ui, node);
     if (st == NULL) return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: the node is not a ParticleView", fn);
 
-    if (p == st->particles) {
-        st->owned = (p != NULL && take);
-        st->since_ns = 0;
-        lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
-        return LNV_OK;
-    }
-
-    old = st->particles;
-    old_owned = st->owned;
-    lnv_ui_late_forget_(ui, &st->late);
-    st->particles = p;
-    st->owned = (p != NULL && take);
-    st->since_ns = 0;
-    st->reduced_finish = false;
-    st->active = (p != NULL && !lnv_particles_at_rest(p));
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
-    if (old_owned && old != NULL) lnv_particles_destroy(old);
-
-    if (ui->render2d == NULL && lnv_wpv_runs_(ui, n, st)) lnv_ui_late_(ui, &st->late);
+    old = st->owned && st->particles != p ? st->particles : NULL;
+    st->owned = take && p != NULL;
+    if (st->particles != p) {
+        lnv_ui_late_forget_(ui, &st->late);
+        st->particles = p;
+        st->since_ns = LNV_WPV_UNSEEN;
+        st->moving = false;
+    }
+    lnv_particles_destroy(old);
+    if (ui->render2d == NULL) lnv_wpv_wait_(ui, n, st);
     return LNV_OK;
 }
 
@@ -283,18 +238,13 @@ LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t 
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "%s: no LnvParticles attached", fn);
     }
 
-    if (lnv_wpv_reduced_(ui)) {
-        if (!lnv_particles_has_homes_(st->particles)) {
-            st->reduced_finish = true;
-            lnv_ui_late_(ui, &st->late);
-            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
-        }
-        return LNV_OK;
+    if (!lnv_wpv_reduced_(ui)) {
+        if (lnv_particles_burst(st->particles, at, count) > 0u) st->moving = true;
+    } else if (count > 0u && !lnv_particles_has_homes_(st->particles)) {
+        st->moving = true;   /* it is over at once */
+        lnv_ui_late_(ui, &st->late);
     }
-
-    (void)lnv_particles_burst(st->particles, at, count);
-    if (!lnv_particles_at_rest(st->particles)) st->active = true;
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_RENDER);
-    if (ui->render2d == NULL && lnv_wpv_runs_(ui, n, st)) lnv_ui_late_(ui, &st->late);
+    if (ui->render2d == NULL) lnv_wpv_wait_(ui, n, st);
     return LNV_OK;
 }

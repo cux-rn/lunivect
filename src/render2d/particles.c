@@ -5,7 +5,7 @@
 #include "particles_internal.h"
 
 #define R2D_P_DEFAULT_SEED 0x9E3779B97F4A7C15ULL
-#define R2D_P_MAX_DIST2    1e12f
+#define R2D_P_FAR          1e6f  /* as far as a particle can be, and as large as any number of a style: what is made of them stays finite */
 #define R2D_P_HOME_Z       6.2f /* (1 + 6.2) * exp(-6.2) = 0.0146 < 2% after home_time */
 
 static uint64_t r2d_p_rng_u64(uint64_t *state)
@@ -40,7 +40,7 @@ static R2D_P_NOINLINE float r2d_p_fast_cos(float x)
     return s * (1.0f + x2 * (-0.4999999f + x2 * (0.04166358f + x2 * (-0.00138537f + x2 * 0.00002315f))));
 }
 
-static bool r2d_p_fin(float v) { return isfinite(v) != 0; }
+static bool r2d_p_fin(float v) { return fabsf(v) <= R2D_P_FAR; }   /* false for NaN as well */
 
 static R2D_P_NOINLINE float r2d_p_drag_mul(float drag, float dt)
 {
@@ -163,7 +163,7 @@ static R2D_P_NOINLINE void r2d_p_prepare_step(const LnvParticles *p, double t, f
     memset(out, 0, sizeof(*out));
     out->turb_active = s->turbulence > 0.0f;
     if (out->turb_active) {
-        float inv_sz = 1.0f / s->turbulence_size, tf = (float)t;
+        float inv_sz = 1.0f / fmaxf(s->turbulence_size, 0.01f), tf = (float)t;
         int j;
         for (j = 0; j < 3; ++j) {
             const LnvParticleWave_ *w = &p->waves[j];
@@ -176,7 +176,7 @@ static R2D_P_NOINLINE void r2d_p_prepare_step(const LnvParticles *p, double t, f
     }
     out->spring_active = p->has_homes && s->home_time > 0.0f;
     if (out->spring_active) {
-        out->inv_home_time = 1.0f / s->home_time;
+        out->inv_home_time = 1.0f / fmaxf(s->home_time, 0.001f);
         out->omega = R2D_P_HOME_Z * out->inv_home_time;
         out->spring_u = out->omega * dt;
         out->spring_exp = expf(-out->spring_u);
@@ -239,7 +239,7 @@ static R2D_P_NOINLINE bool r2d_p_step_one(const LnvParticles *p, const R2dPStepC
         pt->y += pt->vy * dt;
     }
 
-    if (!r2d_p_fin(pt->vx) || !r2d_p_fin(pt->vy) || !(pt->x * pt->x + pt->y * pt->y <= R2D_P_MAX_DIST2)) return false;
+    if (!r2d_p_fin(pt->x) || !r2d_p_fin(pt->y)) return false;
 
     if (s->along) {
         if (pt->vx * pt->vx + pt->vy * pt->vy > 1e-8f) pt->rot = atan2f(pt->vy, pt->vx);
@@ -248,6 +248,18 @@ static R2D_P_NOINLINE bool r2d_p_step_one(const LnvParticles *p, const R2dPStepC
     }
     pt->tumble_phase += pt->tumble * dt;
     return true;
+}
+
+/* Its share of the life, 0..1; with homes there is none. */
+static float r2d_p_share(const LnvParticles *p, const LnvParticleItem_ *pt)
+{
+    return p->has_homes ? 0.0f : (pt->life > 0.0f ? lnv_clampf(pt->age / pt->life, 0.0f, 1.0f) : 1.0f);
+}
+
+static float r2d_p_width(const LnvParticles *p, const LnvParticleItem_ *pt, float u)
+{
+    if (p->has_homes) return pt->color_t >= 1.0f ? pt->size0 : pt->age + (pt->size0 - pt->age) * pt->color_t;
+    return pt->size0 * (1.0f + (p->style.size_end - 1.0f) * u);
 }
 
 static uint8_t r2d_p_lerp_u8(uint8_t a, uint8_t b, float t)
@@ -409,7 +421,7 @@ LnvResult lnv_particles_set_homes(LnvParticles *p, const LnvParticleHome *homes,
             memset(pt, 0, sizeof(*pt));
             pt->x = pt->hx = homes[i].at.x;
             pt->y = pt->hy = homes[i].at.y;
-            pt->size0 = r2d_p_rng_range(&p->rng, s->size_min, s->size_max);
+            pt->size0 = pt->age = r2d_p_rng_range(&p->rng, s->size_min, s->size_max);
             pt->spin = r2d_p_rng_range(&p->rng, s->spin_min, s->spin_max);
             pt->tumble = r2d_p_rng_range(&p->rng, s->tumble_min, s->tumble_max);
             pt->color = pt->color0 = homes[i].color;
@@ -424,10 +436,11 @@ LnvResult lnv_particles_set_homes(LnvParticles *p, const LnvParticleHome *homes,
             uint32_t k = i - 1u;
             LnvParticleItem_ *dst = &p->items[k];
             const LnvParticleItem_ *src = &p->items[k >= old_count ? (k % old_count) : k];
-            float u = src->life > 0.0f ? lnv_clampf(src->age / src->life, 0.0f, 1.0f) : 1.0f;
+            float u = r2d_p_share(p, src), wide = r2d_p_width(p, src, u);
             LnvColor8 cur = r2d_p_eval_color(p, src, u);
             const LnvParticleHome *hm = &homes[k % count];
             if (dst != src) *dst = *src;
+            dst->age = wide;
             dst->color0 = cur;
             dst->hx = hm->at.x;
             dst->hy = hm->at.y;
@@ -452,7 +465,7 @@ void lnv_particles_advance(LnvParticles *p, int64_t dt_ns)
     s = &p->style;
     dt_s = (double)dt_ns * 1e-9;
     if (dt_s > 60.0) dt_s = 60.0;
-    steps = (uint32_t)ceil(dt_s * 60.0);
+    steps = (uint32_t)ceil(dt_s * 60.0 - 0.001);   /* 16,666,667 ns are one step */
     if (steps < 1u) steps = 1u;
     step = (float)(dt_s / (double)steps);
     drag_mul = r2d_p_drag_mul(s->drag, step);
@@ -502,6 +515,7 @@ static R2D_P_NOINLINE void r2d_p_emit_disc(LnvCanvas *c, const LnvMat3 *mp, floa
                             float px, float py, float r, LnvColor8 col)
 {
     LnvR2dDrawItem_ item;
+    LnvResult res;
     LnvVec2 ctr = lnv_mat3_transform_point(*mp, lnv_vec2(px, py));
     float a = ((float)col.a / 255.0f) * c->opacity;
     memset(&item, 0, sizeof(item));
@@ -528,9 +542,8 @@ static R2D_P_NOINLINE void r2d_p_emit_disc(LnvCanvas *c, const LnvMat3 *mp, floa
     item.pass_idx = c->current_pass;
     item.mask_tex_id = c->has_mask_clip ? c->mask_tex_id : 0u;
     if (c->has_mask_clip) c->mask_used = true;
-    if (lnv_r2d_push_item_(c->r2d, &item) != LNV_OK) {
-        lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "lnv_particles_draw: out of memory recording particle");
-    }
+    res = lnv_r2d_push_item_(c->r2d, &item);
+    if (res != LNV_OK) lnv_r2d_canvas_fail_(c, res, "lnv_particles_draw: no memory to record it, or infinitely far away in pixels");
 }
 
 void lnv_particles_draw(const LnvParticles *p, LnvCanvas *canvas, LnvVec2 origin)
@@ -543,7 +556,7 @@ void lnv_particles_draw(const LnvParticles *p, LnvCanvas *canvas, LnvVec2 origin
     uint32_t i;
 
     if (p == NULL || canvas == NULL || p->count == 0u || !lnv_r2d_canvas_usable_(canvas)) return;
-    if (!r2d_p_fin(origin.x) || !r2d_p_fin(origin.y)) {
+    if (!isfinite(origin.x) || !isfinite(origin.y)) {
         lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_particles_draw: non-finite origin");
         return;
     }
@@ -577,8 +590,7 @@ void lnv_particles_draw(const LnvParticles *p, LnvCanvas *canvas, LnvVec2 origin
 
     for (i = 0u; i < p->count && canvas->error == LNV_OK; ++i) {
         const LnvParticleItem_ *pt = &p->items[i];
-        float u = p->has_homes ? 0.0f : (pt->life > 0.0f ? lnv_clampf(pt->age / pt->life, 0.0f, 1.0f) : 1.0f);
-        float w = p->has_homes ? pt->size0 : (pt->size0 * (1.0f + (s->size_end - 1.0f) * u));
+        float u = r2d_p_share(p, pt), w = r2d_p_width(p, pt, u);
         LnvColor8 col;
         float px, py;
 
@@ -643,7 +655,9 @@ uint32_t lnv_particles_count(const LnvParticles *p) { return p != NULL ? p->coun
 bool lnv_particles_at_rest(const LnvParticles *p)
 {
     uint32_t i, fi;
+    bool turns;               /* the others look the same from all sides, or follow the way they fly */
     if (p == NULL) return true;
+    turns = p->style.look == LNV_PARTICLE_RECT || p->style.look == LNV_PARTICLE_IMAGE;
     if (!p->has_homes) return p->count == 0u && (!p->emitting || p->style.rate <= 0.0f);
     if (p->count == 0u) return true;
     if (p->style.gravity.x != 0.0f || p->style.gravity.y != 0.0f || p->style.turbulence > 0.0f) return false;
@@ -651,6 +665,7 @@ bool lnv_particles_at_rest(const LnvParticles *p)
         const LnvParticleItem_ *pt = &p->items[i];
         if (pt->vx != 0.0f || pt->vy != 0.0f) return false;
         if (p->style.home_time > 0.0f && (pt->x != pt->hx || pt->y != pt->hy || pt->color_t < 1.0f)) return false;
+        if (turns && ((pt->spin != 0.0f && !p->style.along) || pt->tumble != 0.0f)) return false;
         for (fi = 0u; fi < p->force_count; ++fi) {
             const LnvParticleForce *f = &p->forces[fi];
             if (f->push != 0.0f || f->swirl != 0.0f) {
@@ -664,15 +679,21 @@ bool lnv_particles_at_rest(const LnvParticles *p)
 
 bool lnv_particles_has_homes_(const LnvParticles *p) { return p != NULL && p->has_homes; }
 
-void lnv_particles_snap_homes_(LnvParticles *p)
+bool lnv_particles_settle_(LnvParticles *p)
 {
     uint32_t i;
-    if (p == NULL || !p->has_homes) return;
+    bool moved = false;
+    if (!p->has_homes) {
+        if (p->count == 0u || (p->emitting && p->style.rate > 0.0f)) return false;
+        p->count = 0u;
+        return true;
+    }
     for (i = 0u; i < p->count; ++i) {
         LnvParticleItem_ *pt = &p->items[i];
+        if (pt->x != pt->hx || pt->y != pt->hy || pt->vx != 0.0f || pt->vy != 0.0f || pt->color_t < 1.0f) moved = true;
         pt->x = pt->hx; pt->y = pt->hy;
         pt->vx = pt->vy = 0.0f;
         pt->color_t = 1.0f;
-        pt->color0 = pt->color;
     }
+    return moved;
 }

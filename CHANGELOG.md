@@ -9,6 +9,10 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Particles (`T6-FX-08`, RFC-0051, experimental), in the new header `lunivect/render2d_particles.h`:
+  - Added `LnvParticles`: up to 16,384 discs, soft discs, rectangles, streaks or images that are born, fly, turn, fade and die, with wind, swirls and forces, and ready-made styles for confetti, snow, sparks and dust.
+  - Added homes: `lnv_particles_set_homes` pulls each one to its place, and `lnv_particle_homes_from_path`, `_from_pixels` and `_from_text` make such places from a shape, a picture or a text, so that one text can fly apart and become another.
+  - Added the widget `ParticleView` (ID 54), which lets time pass for them, asks for no frames when nothing moves, and has `onFinish`. Register it with `lnv_ui_register_widget_particle_view`.
 - What stays at the edge while the rest scrolls (`T6-FX-10`, RFC-0050, experimental):
   - Every widget has `sticky` (220, `none`/`top`/`bottom`) and `stickyOffset` (221). In a `ScrollView` it stays at that edge as long as its parent can be seen, above its siblings, also for clicks and screen readers. A custom widget class that registers one of these names with another type fails to register: rename it.
   - `LnvListViewDelegate` has the new last member `header_of`: the header of the group at the top of a `ListView` stays there, and the next one pushes it out. Delegates of the old size work as before.

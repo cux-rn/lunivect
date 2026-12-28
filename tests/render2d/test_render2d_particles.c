@@ -1036,7 +1036,176 @@ static void test_particles_homes_from_text(void)
 #endif
 }
 
+/* ---- 10. Numbers at the end of what is allowed ----------------------------------------------- */
+static float p_any_number(uint32_t *rng, bool positive)
+{
+    static const float k[8] = {0.0f, 1e-30f, 0.01f, 1.0f, 37.5f, 1000.0f, 999999.0f, 1e6f};
+    const float v = k[(test_lcg(rng) >> 8) % 8u];
+    return positive || (test_lcg(rng) >> 12) % 2u == 0u ? v : -v;
+}
+
+static LnvParticleStyle p_any_style(uint32_t *rng)
+{
+    LnvParticleStyle s = lnv_particle_style_default();
+    s.rate = p_any_number(rng, true);
+    s.area = lnv_rect(p_any_number(rng, false), p_any_number(rng, false), p_any_number(rng, true), p_any_number(rng, true));
+    s.ellipse = (test_lcg(rng) >> 9) % 2u != 0u;
+    s.edge = (test_lcg(rng) >> 9) % 2u != 0u;
+    s.life_min = fmaxf(p_any_number(rng, true), 1e-30f);
+    s.life_max = fmaxf(p_any_number(rng, true), s.life_min);
+    s.speed_min = p_any_number(rng, true);
+    s.speed_max = fmaxf(p_any_number(rng, true), s.speed_min);
+    s.angle = p_any_number(rng, false);
+    s.gravity = lnv_vec2(p_any_number(rng, false), p_any_number(rng, false));
+    s.drag = fminf(p_any_number(rng, true), 1.0f);
+    s.turbulence = p_any_number(rng, true);
+    s.turbulence_size = fmaxf(p_any_number(rng, true), 1e-30f);
+    s.home_time = p_any_number(rng, true);
+    s.spin_min = p_any_number(rng, false);
+    s.spin_max = fmaxf(p_any_number(rng, false), s.spin_min);
+    s.tumble_min = p_any_number(rng, false);
+    s.tumble_max = fmaxf(p_any_number(rng, false), s.tumble_min);
+    s.along = (test_lcg(rng) >> 9) % 2u != 0u;
+    s.look = (test_lcg(rng) >> 9) % LNV_PARTICLE_IMAGE;
+    s.size_min = p_any_number(rng, true);
+    s.size_max = fmaxf(p_any_number(rng, true), s.size_min);
+    s.size_end = p_any_number(rng, true);
+    s.aspect = fmaxf(p_any_number(rng, true), 1e-30f);
+    s.streak = p_any_number(rng, true);
+    s.fade_in = fminf(p_any_number(rng, true), 1.0f);
+    s.fade_out = fminf(p_any_number(rng, true), 1.0f);
+    s.color_count = 1u + (test_lcg(rng) >> 9) % LNV_PARTICLE_MAX_COLORS;
+    s.colors_over_life = (test_lcg(rng) >> 9) % 2u != 0u;
+    return s;
+}
+
+/* A pool with such a style that something has happened to. */
+static void p_any_pool(LnvContext *ctx, uint32_t *rng, LnvParticles **out)
+{
+    const LnvParticleStyle s = p_any_style(rng);
+    LnvParticles *p = NULL;
+    LnvParticleForce f;
+    LnvParticleHome homes[5];
+    uint32_t i;
+    f.at = lnv_vec2(p_any_number(rng, false), p_any_number(rng, false));
+    f.radius = fmaxf(p_any_number(rng, true), 1e-30f);
+    f.push = p_any_number(rng, false);
+    f.swirl = p_any_number(rng, false);
+    for (i = 0u; i < 5u; ++i) {
+        homes[i].at = lnv_vec2(p_any_number(rng, false), p_any_number(rng, false));
+        homes[i].color = lnv_color8(200u, 100u, (uint8_t)(i * 50u), 255u);
+    }
+    LNV_REQUIRE(lnv_particles_create(ctx, 64u, 1u, &s, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_particles_set_forces(p, &f, 1u));
+    (void)lnv_particles_burst(p, lnv_vec2(p_any_number(rng, false), p_any_number(rng, false)), 20u);
+    if ((test_lcg(rng) >> 9) % 2u != 0u) lnv_particles_advance(p, (int64_t)(test_lcg(rng) >> 4));
+    lnv_particles_kick(p, lnv_vec2(p_any_number(rng, false), 0.0f), p_any_number(rng, false));
+    if ((test_lcg(rng) >> 9) % 2u != 0u) LNV_CHECK_OK(lnv_particles_set_homes(p, homes, 1u + (test_lcg(rng) >> 9) % 5u));
+    if ((test_lcg(rng) >> 9) % 2u != 0u) lnv_particles_advance(p, (int64_t)(test_lcg(rng) >> 4));
+    *out = p;
+}
+
+static void test_particles_extremes(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvParticles *p = NULL;
+    LnvParticleStyle s = lnv_particle_style_default();
+    uint32_t rng = 20261228u, i, k;
+    p_make_ctx(&tr, &ctx);
+    if (ctx == NULL) return;
+    LNV_REQUIRE(lnv_particles_create(ctx, 8u, 1u, &s, &p) == LNV_OK);
+    s.rate = 1.1e6f;
+    LNV_CHECK_EQ_INT(lnv_particles_set_style(p, &s), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(lnv_particles_burst(p, lnv_vec2(1e30f, 0.0f), 4u), 0u);
+    lnv_particles_destroy(p);
+    for (i = 0u; i < 2000u; ++i) {
+        p_any_pool(ctx, &rng, &p);
+        for (k = 0u; k < p->count; ++k) {
+            const LnvParticleItem_ *it = &p->items[k];
+            LNV_REQUIRE(isfinite(it->x) && isfinite(it->y) && isfinite(it->vx) && isfinite(it->vy) && isfinite(it->rot) &&
+                        isfinite(it->tumble_phase) && isfinite(it->size0) && isfinite(it->age));
+        }
+        lnv_particles_destroy(p);
+    }
+
+    /* A line of a hair's breadth, 20,000 kilometres high; a picture as large with nothing in it, and one with a single pixel. */
+    {
+        const LnvPathVerb verbs[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+        const LnvVec2 pts[4] = {{0.0f, -9e6f}, {0.01f, -9e6f}, {0.01f, 9e6f}, {0.0f, 9e6f}};
+        const LnvVec2 far_away[4] = {{0.0f, 0.0f}, {1e30f, 0.0f}, {1e30f, 1e30f}, {0.0f, 1e30f}};
+        LnvPathData line = {verbs, 5u, pts, 4u};
+        LnvParticleHome out[100];
+        uint8_t px[8 * 8 * 4];
+        uint32_t n = 7u;
+        LNV_CHECK_OK(lnv_particle_homes_from_path(&line, LNV_FILL_NONZERO, 0.0f, lnv_color8(1u, 2u, 3u, 255u), out, 100u, &n));
+        LNV_CHECK(n <= 100u);
+        line.points = far_away;
+        LNV_CHECK_EQ_INT(lnv_particle_homes_from_path(&line, LNV_FILL_NONZERO, 0.0f, lnv_color8(1u, 2u, 3u, 255u), out, 100u, &n), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(n, 0u);
+        memset(px, 0, sizeof(px));
+        LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(-1e30f, 0.0f, 1e38f, 1e38f), 1.0f, out, 100u, &n));
+        LNV_CHECK_EQ_U64(n, 0u);
+        LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(0.0f, 0.0f, 0.001f, 1e9f), 1.0f, out, 100u, &n));
+        px[(3u * 8u + 5u) * 4u + 3u] = 255u;
+        LNV_CHECK_OK(lnv_particle_homes_from_pixels(px, 8u, 8u, 0u, lnv_rect(0.0f, 0.0f, 80.0f, 80.0f), 0.25f, out, 100u, &n));
+        LNV_CHECK(n > 40u && n <= 100u);
+        for (i = 0u; i < n; ++i) LNV_CHECK(out[i].at.x >= 50.0f && out[i].at.x < 60.0f && out[i].at.y >= 30.0f && out[i].at.y < 40.0f);
+    }
+    p_free_ctx(ctx, &tr);
+}
+
+/* ---- 11. Steps, widths on the way home, and what goes on turning there ------------------------ */
+static void test_particles_steps_widths_and_turning(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvParticles *p = NULL;
+    LnvParticleStyle s = lnv_particle_style_default();
+    LnvParticleHome home = {{50.0f, 0.0f}, {255u, 0u, 0u, 255u}};
+    float before;
+    p_make_ctx(&tr, &ctx);
+    if (ctx == NULL) return;
+
+    /* A frame at 60 Hz is one step, however its length was rounded: two would end at three quarters of that height. */
+    s.speed_min = s.speed_max = 0.0f;
+    s.gravity = lnv_vec2(0.0f, 3600.0f);
+    s.life_min = s.life_max = 4.0f;
+    s.size_min = s.size_max = 10.0f;
+    s.size_end = 0.0f;
+    LNV_REQUIRE(lnv_particles_create(ctx, 8u, 1u, &s, &p) == LNV_OK);
+    (void)lnv_particles_burst(p, lnv_vec2(0.0f, 0.0f), 1u);
+    lnv_particles_advance(p, 16666667);
+    LNV_CHECK(fabsf(p->items[0].y - 1.0f) < 1e-3f);
+
+    /* It has shrunk to a quarter when it gets a home, and grows on the way. */
+    s.gravity = lnv_vec2(0.0f, 0.0f);
+    s.home_time = 0.5f;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &s));
+    lnv_particles_advance(p, 3LL * NS_PER_SEC);
+    before = 10.0f * (1.0f - p->items[0].age / 4.0f);
+    LNV_CHECK_OK(lnv_particles_set_homes(p, &home, 1u));
+    LNV_CHECK(before < 2.6f && fabsf(p->items[0].age - before) < 1e-3f);
+    LNV_CHECK(p->items[0].size0 == 10.0f && p->items[0].color_t == 0.0f);
+    lnv_particles_advance(p, 3LL * NS_PER_SEC);
+    LNV_CHECK(p->items[0].color_t == 1.0f && lnv_particles_at_rest(p));
+
+    /* Paper that turns over at home goes on doing so; a disc looks the same. */
+    lnv_particles_clear(p);
+    s.tumble_min = s.tumble_max = 2.0f;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &s));
+    LNV_CHECK_OK(lnv_particles_set_homes(p, &home, 1u));
+    LNV_CHECK(lnv_particles_at_rest(p));
+    s.look = LNV_PARTICLE_RECT;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &s));
+    LNV_CHECK(!lnv_particles_at_rest(p));
+    lnv_particles_destroy(p);
+    p_free_ctx(ctx, &tr);
+}
+
 LNV_TEST_SUITE(render2d_particles) = {
+    {"render2d.particles.extremes", test_particles_extremes},
+    {"render2d.particles.steps_widths_and_turning", test_particles_steps_widths_and_turning},
     {"render2d.particles.physics_analytic", test_particles_physics_analytic},
     {"render2d.particles.birth_distributions", test_particles_birth_distributions},
     {"render2d.particles.birth_order", test_particles_birth_order},
@@ -1218,6 +1387,18 @@ static void run_particles_looks_and_batch(LnvGpuBackend backend)
         LNV_CHECK_OK(lnv_gpu_end_frame(fx.dev));
         LNV_CHECK_EQ_U64(st.instances, 0u);
         lnv_particles_destroy(p);
+    }
+
+    /* Nothing that is allowed stops the canvas. */
+    {
+        uint32_t rng = 7u, i;
+        for (i = 0u; i < 60u; ++i) {
+            p_any_pool(fx.ctx, &rng, &p);
+            d.p = p;
+            d.origin = lnv_vec2(p_any_number(&rng, false), p_any_number(&rng, false));
+            LNV_CHECK_OK(sf_render(&fx, 1.5f, lnv_color8(0u, 0u, 0u, 255u), draw_p_cb, &d));
+            lnv_particles_destroy(p);
+        }
     }
 
     /* 4,096 DISC particles batch into <= 4 draw calls (batches). */

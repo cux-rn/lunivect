@@ -1,216 +1,181 @@
 /*
- * Lunivect Render2D - scanline sampling of particle homes from vector paths (T6-FX-08, RFC-0051 §2).
+ * Lunivect Render2D - points of a grid inside of paths, as homes of particles (T6-FX-08, RFC-0051 §2).
  * SPDX-License-Identifier: MIT
  */
 #include "particles_internal.h"
 
 #include <stdlib.h>
 
-typedef struct R2dPScanCross_ {
+typedef struct R2dPCross_ {   /* where an edge meets the row */
     double x;
-    int32_t dir;
-} R2dPScanCross_;
+    uint32_t edge;
+} R2dPCross_;
 
-static int r2d_p_cmp_edge_ymin(const void *a, const void *b)
+static int r2d_p_cmp_edge(const void *a, const void *b)
 {
-    const LnvR2dScanEdge_ *ea = (const LnvR2dScanEdge_ *)a;
-    const LnvR2dScanEdge_ *eb = (const LnvR2dScanEdge_ *)b;
-    return (ea->ymin > eb->ymin) - (ea->ymin < eb->ymin);
+    const LnvR2dScanEdge_ *ea = (const LnvR2dScanEdge_ *)a, *eb = (const LnvR2dScanEdge_ *)b;
+    return (ea->y0 > eb->y0) - (ea->y0 < eb->y0);
 }
 
-static int r2d_p_cmp_cross_x(const void *a, const void *b)
+static int r2d_p_cmp_cross(const void *a, const void *b)
 {
-    const R2dPScanCross_ *ca = (const R2dPScanCross_ *)a;
-    const R2dPScanCross_ *cb = (const R2dPScanCross_ *)b;
+    const R2dPCross_ *ca = (const R2dPCross_ *)a, *cb = (const R2dPCross_ *)b;
     return (ca->x > cb->x) - (ca->x < cb->x);
 }
 
-void lnv_r2d_sort_scan_edges_(LnvR2dScanEdge_ *edges, uint32_t edge_count)
+void lnv_r2d_scan_init_(LnvR2dScan_ *scan)
 {
-    if (edge_count > 1u) qsort(edges, edge_count, sizeof(LnvR2dScanEdge_), r2d_p_cmp_edge_ymin);
+    memset(scan, 0, sizeof(*scan));
+    lnv_arena_init(&scan->scratch, lnv_default_allocator(), 16384u, 0u);
+    scan->x0 = scan->y0 = INFINITY;
+    scan->x1 = scan->y1 = -INFINITY;
 }
 
-static R2D_P_NOINLINE uint32_t r2d_p_scan_row(const LnvR2dScanEdge_ *edges, uint32_t edge_count, uint32_t *cursor,
-                                              double y, R2dPScanCross_ *cross, uint32_t cross_cap)
+void lnv_r2d_scan_free_(LnvR2dScan_ *scan)
 {
-    uint32_t n = 0u, i;
-    while (*cursor < edge_count && edges[*cursor].ymax <= y) (*cursor)++;
-    for (i = *cursor; i < edge_count && edges[i].ymin <= y; ++i) {
-        if (edges[i].ymax > y && n < cross_cap) {
-            cross[n].x = edges[i].x_at_ymin + (y - edges[i].ymin) * edges[i].inv_slope;
-            cross[n].dir = edges[i].dir;
-            n++;
+    lnv_free(lnv_default_allocator(), scan->edges, (size_t)scan->capacity * sizeof(*scan->edges), LNV_R2D_ALIGNOF(LnvR2dScanEdge_));
+    lnv_arena_destroy(&scan->scratch);
+}
+
+/* Room for `more` edges. */
+static bool r2d_p_reserve(LnvR2dScan_ *scan, uint32_t more)
+{
+    const uint64_t need = (uint64_t)scan->count + more;
+    const uint64_t cap = need > (uint64_t)scan->capacity * 2u ? need : (uint64_t)scan->capacity * 2u;
+    size_t bytes = 0u;
+    void *p;
+    if (need <= scan->capacity) return true;
+    if (cap > UINT32_MAX || lnv_mul_overflow_size((size_t)cap, sizeof(*scan->edges), &bytes)) return false;
+    p = lnv_realloc(lnv_default_allocator(), scan->edges, (size_t)scan->capacity * sizeof(*scan->edges), bytes, LNV_R2D_ALIGNOF(LnvR2dScanEdge_));
+    if (p == NULL) return false;
+    scan->edges = (LnvR2dScanEdge_ *)p;
+    scan->capacity = (uint32_t)cap;
+    return true;
+}
+
+LnvResult lnv_r2d_scan_add_(LnvR2dScan_ *scan, const LnvPathData *path, double dx, double dy)
+{
+    const LnvMat3 id = lnv_mat3_identity();
+    LnvR2dFlatPath_ flat;
+    uint32_t c, i;
+    LnvResult r;
+    lnv_arena_reset(&scan->scratch);
+    r = lnv_r2d_path_flatten_(&scan->scratch, path, &id, 0.1, &flat);
+    if (r != LNV_OK) return r;
+    if (!r2d_p_reserve(scan, flat.point_count)) return LNV_ERR_OUT_OF_MEMORY;
+    for (c = 0u; c < flat.contour_count; ++c) {
+        const double (*pts)[2] = (const double (*)[2])flat.points + flat.contours[c].first;
+        const uint32_t n = flat.contours[c].count;
+        for (i = 0u; n >= 2u && i < n; ++i) {   /* the last one closes it */
+            const double *a = pts[i], *b = pts[i + 1u == n ? 0u : i + 1u];
+            const double *up = a[1] < b[1] ? a : b, *down = a[1] < b[1] ? b : a;
+            LnvR2dScanEdge_ *e;
+            scan->x0 = fmin(scan->x0, a[0] + dx);
+            scan->y0 = fmin(scan->y0, a[1] + dy);
+            scan->x1 = fmax(scan->x1, a[0] + dx);
+            scan->y1 = fmax(scan->y1, a[1] + dy);
+            if (!(up[1] + dy < down[1] + dy)) continue;
+            e = &scan->edges[scan->count++];
+            e->y0 = up[1] + dy;
+            e->y1 = down[1] + dy;
+            e->x0 = up[0] + dx;
+            e->slope = (down[0] - up[0]) / (down[1] - up[1]);
+            e->dir = up == a ? 1 : -1;
         }
     }
-    if (n > 1u) qsort(cross, n, sizeof(R2dPScanCross_), r2d_p_cmp_cross_x);
-    return n;
+    return LNV_OK;
 }
 
-static R2D_P_NOINLINE void r2d_p_push_edge(LnvR2dScanEdge_ *edges, uint32_t *io_n, double x0, double y0, double x1, double y1,
-                                           double *min_x, double *max_x, double *min_y, double *max_y)
+/* The first column (or row) whose middle is not before `x`; the first one of all begins at `from`. */
+static uint32_t r2d_p_line(double x, double from, double s)
 {
-    if (x0 < *min_x) *min_x = x0;
-    if (x0 > *max_x) *max_x = x0;
-    if (y0 < *min_y) *min_y = y0;
-    if (y0 > *max_y) *max_y = y0;
-    if (y0 == y1) return;
-    {
-        LnvR2dScanEdge_ *e = &edges[(*io_n)++];
-        e->ymin = y0 < y1 ? y0 : y1;
-        e->ymax = y0 < y1 ? y1 : y0;
-        e->x_at_ymin = y0 < y1 ? x0 : x1;
-        e->inv_slope = (x1 - x0) / (y1 - y0);
-        e->dir = y0 < y1 ? 1 : -1;
-    }
+    const double k = ceil((x - from) / s - 0.5);
+    return k > 0.0 ? (uint32_t)fmin(k, LNV_R2D_SCAN_MAX_LINES_) : 0u;
 }
 
-static R2D_P_NOINLINE void r2d_p_emit_home(LnvParticleHome *out, uint32_t *written, uint32_t max, float x, float y, LnvColor8 color)
+/* How many points of the grid are inside; those for which there is room are written. */
+static uint64_t r2d_p_scan(const LnvR2dScan_ *scan, const LnvR2dScanPart_ *part, double s, LnvFillRule rule, R2dPCross_ *cross,
+                           LnvParticleHome *out, uint32_t max, uint32_t *io_written)
 {
-    if (out != NULL && *written < max) {
-        LnvParticleHome *h = &out[(*written)++];
-        h->at.x = x;
-        h->at.y = y;
-        h->color = color;
-    }
-}
-
-static R2D_P_NOINLINE uint64_t r2d_p_scan_pass(const LnvR2dScanEdge_ *edges, uint32_t edge_count, double min_x,
-                                               double max_x, double min_y, double max_y, double s, LnvFillRule rule,
-                                               LnvColor8 color, R2dPScanCross_ *cross, uint32_t cross_cap,
-                                               LnvParticleHome *out, uint32_t max, uint32_t *out_written)
-{
+    const LnvR2dScanEdge_ *edges = scan->edges + part->first;
+    const uint32_t rows = r2d_p_line(scan->y1, scan->y0, s);
+    uint32_t row, i, next = 0u, n = 0u;
     uint64_t total = 0u;
-    uint32_t written = 0u, cursor = 0u;
-    int64_t row = 0;
-    double y;
-
-    while ((y = min_y + ((double)row + 0.5) * s) < max_y) {
-        uint32_t nc, k;
+    for (row = 0u; row < rows; ++row) {
+        const double y = scan->y0 + ((double)row + 0.5) * s;
+        uint32_t kept = 0u;
         int32_t winding = 0;
-        while (cursor < edge_count && edges[cursor].ymax <= y) cursor++;
-        if (cursor >= edge_count) break;
-        if (edges[cursor].ymin > y) {
-            int64_t next_row = (int64_t)ceil((edges[cursor].ymin - min_y) / s - 0.5);
-            row = next_row > row ? next_row : (row + 1);
-            continue;
+        for (; next < part->count && edges[next].y0 <= y; ++next) cross[n++].edge = next;
+        for (i = 0u; i < n; ++i) {
+            const LnvR2dScanEdge_ *e = &edges[cross[i].edge];
+            if (e->y1 <= y) continue;
+            cross[kept].edge = cross[i].edge;
+            cross[kept++].x = e->x0 + (y - e->y0) * e->slope;
         }
-        nc = r2d_p_scan_row(edges, edge_count, &cursor, y, cross, cross_cap);
-        for (k = 0u; k + 1u < nc; ++k) {
-            double xa, xb;
-            int64_t c0, c1, c;
-            winding += cross[k].dir;
-            if (!((rule == LNV_FILL_EVEN_ODD) ? ((winding & 1) != 0) : (winding != 0))) continue;
-            xa = cross[k].x;
-            xb = cross[k + 1u].x;
-            if (!(xb > xa)) continue;
-            c0 = (int64_t)ceil((xa - min_x) / s - 0.5);
-            c1 = (int64_t)floor((xb - min_x) / s - 0.5);
-            if (c0 < 0) c0 = 0;
-            if (c0 > 0 && min_x + ((double)c0 - 0.5) * s >= xa) c0--;
-            if (min_x + ((double)c0 + 0.5) * s < xa) c0++;
-            while (c1 >= c0 && (min_x + ((double)c1 + 0.5) * s >= xb || min_x + ((double)c1 + 0.5) * s >= max_x)) c1--;
-            if (c1 < c0) continue;
-            total += (uint64_t)(c1 - c0 + 1);
-            for (c = c0; out != NULL && written < max && c <= c1; ++c) {
-                r2d_p_emit_home(out, &written, max, (float)(min_x + ((double)c + 0.5) * s), (float)y, color);
+        n = kept;
+        if (n > 1u) qsort(cross, n, sizeof(*cross), r2d_p_cmp_cross);
+        for (i = 0u; i + 1u < n; ++i) {
+            uint32_t a, b;
+            winding += edges[cross[i].edge].dir;
+            if (rule == LNV_FILL_EVEN_ODD ? (winding & 1) == 0 : winding == 0) continue;
+            a = r2d_p_line(cross[i].x, scan->x0, s);
+            b = r2d_p_line(cross[i + 1u].x, scan->x0, s);
+            if (b > a) total += b - a;
+            for (; a < b && *io_written < max; ++a) {
+                LnvParticleHome *h = &out[(*io_written)++];
+                h->at = lnv_vec2((float)(scan->x0 + ((double)a + 0.5) * s), (float)y);
+                h->color = part->color;
             }
         }
-        row++;
     }
-    if (out_written != NULL) *out_written = written;
     return total;
 }
 
-uint64_t lnv_r2d_scan_edges_(LnvR2dScanEdge_ *edges, uint32_t edge_count, double min_x, double max_x,
-                             double min_y, double max_y, double s, LnvFillRule rule, LnvColor8 color,
-                             LnvParticleHome *out, uint32_t max, uint32_t *io_written, LnvArena *scratch)
+LnvResult lnv_r2d_scan_homes_(LnvR2dScan_ *scan, const LnvR2dScanPart_ *parts, uint32_t part_count, LnvFillRule rule, float spacing,
+                              LnvParticleHome *out, uint32_t max, uint32_t *out_count)
 {
-    R2dPScanCross_ *cross;
-    uint32_t base = io_written != NULL ? *io_written : 0u;
-    uint32_t add = 0u;
-    uint32_t room = (out != NULL && base < max) ? (max - base) : 0u;
-    uint64_t total;
-    if (edge_count == 0u) return 0u;
-    cross = (R2dPScanCross_ *)lnv_arena_alloc(scratch, (size_t)edge_count * sizeof(R2dPScanCross_),
-                                              LNV_R2D_ALIGNOF(R2dPScanCross_));
-    if (cross == NULL) return 0u;
-    total = r2d_p_scan_pass(edges, edge_count, min_x, max_x, min_y, max_y, s, rule, color,
-                            cross, edge_count, room > 0u ? (out + base) : NULL, room, &add);
-    if (io_written != NULL) *io_written = base + add;
-    return total;
+    const double side = fmax(scan->x1 - scan->x0, scan->y1 - scan->y0);
+    double s = fmax(fmax(spacing, 0.25), side / LNV_R2D_SCAN_MAX_LINES_);
+    R2dPCross_ *cross;
+    uint32_t i;
+    if (scan->count == 0u || max == 0u) return LNV_OK;
+    lnv_arena_reset(&scan->scratch);
+    cross = (R2dPCross_ *)lnv_arena_alloc(&scan->scratch, (size_t)scan->count * sizeof(*cross), LNV_R2D_ALIGNOF(R2dPCross_));
+    if (cross == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    for (i = 0u; i < part_count; ++i) qsort(scan->edges + parts[i].first, parts[i].count, sizeof(*scan->edges), r2d_p_cmp_edge);
+    for (;;) {   /* no row is left as soon as `s` is twice the height */
+        uint32_t written = 0u;
+        uint64_t total = 0u;
+        for (i = 0u; i < part_count; ++i) total += r2d_p_scan(scan, &parts[i], s, rule, cross, out, max, &written);
+        if (total <= max) {
+            *out_count = written;
+            return LNV_OK;
+        }
+        s *= fmax(1.05, sqrt((double)total / (double)max) * 1.04);
+    }
 }
 
 LnvResult lnv_particle_homes_from_path(const LnvPathData *path, LnvFillRule rule, float spacing, LnvColor8 color,
                                        LnvParticleHome *out, uint32_t max, uint32_t *out_count)
 {
-    LnvArena arena;
-    LnvR2dFlatPath_ flat;
-    LnvR2dScanEdge_ *edges;
-    R2dPScanCross_ *cross;
-    LnvMat3 id;
-    uint32_t i, ci, k, max_edges = 0u, edge_count = 0u;
-    double min_x = INFINITY, min_y = INFINITY, max_x = -INFINITY, max_y = -INFINITY, s;
-    LnvResult res;
-
+    LnvR2dScan_ scan;
+    LnvR2dScanPart_ all;
+    LnvResult r;
+    uint32_t i;
     if (out_count != NULL) *out_count = 0u;
-    if (path == NULL || out_count == NULL || (max > 0u && out == NULL)) return LNV_ERR_INVALID_ARGUMENT;
-    if (rule != LNV_FILL_NONZERO && rule != LNV_FILL_EVEN_ODD) return LNV_ERR_INVALID_ARGUMENT;
-    if (!isfinite(spacing) || spacing < 0.0f || lnv_path_validate(path) != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
+    if (path == NULL || out_count == NULL || (max > 0u && out == NULL) || (rule != LNV_FILL_NONZERO && rule != LNV_FILL_EVEN_ODD) ||
+        !isfinite(spacing) || spacing < 0.0f || lnv_path_validate(path) != LNV_OK) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     for (i = 0u; i < path->point_count; ++i) {
         if (!isfinite(path->points[i].x) || !isfinite(path->points[i].y)) return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (path->verb_count == 0u || path->point_count == 0u || max == 0u) return LNV_OK;
-
-    lnv_arena_init(&arena, lnv_default_allocator(), 16384u, 0u);
-    id = lnv_mat3_identity();
-    res = lnv_r2d_path_flatten_(&arena, path, &id, 0.1, &flat);
-    if (res != LNV_OK || flat.contour_count == 0u) {
-        lnv_arena_destroy(&arena);
-        return res;
-    }
-
-    for (ci = 0u; ci < flat.contour_count; ++ci) {
-        if (flat.contours[ci].count >= 2u) max_edges += flat.contours[ci].count;
-    }
-    edges = (LnvR2dScanEdge_ *)lnv_arena_alloc(&arena, (size_t)max_edges * sizeof(LnvR2dScanEdge_), LNV_R2D_ALIGNOF(LnvR2dScanEdge_));
-    cross = (R2dPScanCross_ *)lnv_arena_alloc(&arena, (size_t)max_edges * sizeof(R2dPScanCross_), LNV_R2D_ALIGNOF(R2dPScanCross_));
-    if (edges == NULL || cross == NULL) {
-        lnv_arena_destroy(&arena);
-        return LNV_ERR_OUT_OF_MEMORY;
-    }
-
-    for (ci = 0u; ci < flat.contour_count; ++ci) {
-        uint32_t first = flat.contours[ci].first, cnt = flat.contours[ci].count;
-        if (cnt < 2u) continue;
-        for (k = 0u; k < cnt; ++k) {
-            uint32_t i0 = first + k, i1 = first + (k + 1u == cnt ? 0u : k + 1u);
-            r2d_p_push_edge(edges, &edge_count, flat.points[i0][0], flat.points[i0][1],
-                            flat.points[i1][0], flat.points[i1][1], &min_x, &max_x, &min_y, &max_y);
-        }
-    }
-
-    if (edge_count > 0u && max_x > min_x && max_y > min_y && isfinite(max_x - min_x) && isfinite(max_y - min_y)) {
-        lnv_r2d_sort_scan_edges_(edges, edge_count);
-        s = spacing < 0.25f ? 0.25 : (double)spacing;
-        /* Coarse pilot pass reuses r2d_p_scan_pass to jump straight to target spacing on giant shapes. */
-        if ((max_y - min_y) / s > 4096.0) {
-            double ps = (max_y - min_y) / 64.0;
-            uint64_t pilot = r2d_p_scan_pass(edges, edge_count, min_x, max_x, min_y, max_y, ps, rule, color,
-                                             cross, max_edges, NULL, 0u, NULL);
-            double est_s = sqrt((double)pilot * ps * ps / (double)max) * 0.85;
-            if (est_s > s) s = est_s;
-        }
-        for (i = 0u; i < 32u; ++i) {
-            uint32_t written = 0u;
-            uint64_t total = r2d_p_scan_pass(edges, edge_count, min_x, max_x, min_y, max_y, s, rule, color,
-                                             cross, max_edges, out, max, &written);
-            if (total <= (uint64_t)max) {
-                *out_count = written;
-                break;
-            }
-            s *= fmax(1.05, sqrt((double)total / (double)max) * 1.04);
-        }
-    }
-    lnv_arena_destroy(&arena);
-    return LNV_OK;
+    lnv_r2d_scan_init_(&scan);
+    r = lnv_r2d_scan_add_(&scan, path, 0.0, 0.0);
+    all.first = 0u;
+    all.count = scan.count;
+    all.color = color;
+    if (r == LNV_OK) r = lnv_r2d_scan_homes_(&scan, &all, 1u, rule, spacing, out, max, out_count);
+    lnv_r2d_scan_free_(&scan);
+    return r;
 }

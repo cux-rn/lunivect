@@ -493,13 +493,104 @@ static void test_pv_reduced_motion(void)
         lnv_node_invalidate_render(f.ui, pv);
         pv_gpu_step_(&f, 16, true);
         LNV_CHECK(pv_gpu_px_(&f, 60u, 60u).g > 180u); /* snapped directly home and drawn! */
+        pv_gpu_step_(&f, 16, true);                   /* and the one who waits hears that it is over */
+        LNV_CHECK_EQ_INT(finishes, 2);
         LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
     }
 
     pv_gpu_close_(&f);
 }
 
+/* ---- 6. onFinish comes whenever something has moved and now does not, and only then ----------- */
+static void test_pv_finish_in_every_way(void)
+{
+    PvGpuFixture_ f;
+    LnvNode pv = {0u};
+    LnvParticleStyle ps = lnv_particle_style_default();
+    LnvParticles *p = NULL;
+    LnvParticleHome h[2] = {{{20.0f, 20.0f}, {255u, 0u, 0u, 255u}}, {{90.0f, 90.0f}, {0u, 255u, 0u, 255u}}};
+    int finishes = 0, i;
+    int64_t deadline = 0;
+
+    if (!pv_gpu_open_(&f)) return;
+    LNV_CHECK_OK(lnv_ui_register_widget_particle_view(f.ui));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PARTICLE_VIEW, &pv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pv, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pv, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), pv));
+    LNV_CHECK_OK(lnv_node_on(f.ui, pv, LNV_UI_EVENT_FINISH, 0u, pv_on_finish_count_, &finishes, NULL));
+    ps.home_time = 0.2f;
+    ps.size_min = ps.size_max = 8.0f;
+    LNV_REQUIRE(lnv_particles_create(f.ctx, 8u, 1u, &ps, &p) == LNV_OK);
+    LNV_CHECK_OK(lnv_particle_view_set(f.ui, pv, p, true));
+
+    /* The application takes them all away. */
+    LNV_CHECK_OK(lnv_particle_view_burst(f.ui, pv, lnv_vec2(40.0f, 40.0f), 3u));
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    lnv_particles_clear(p);
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK_EQ_INT(finishes, 1);
+
+    /* The user turns motion off while they fly. */
+    LNV_CHECK_OK(lnv_particle_view_burst(f.ui, pv, lnv_vec2(40.0f, 40.0f), 3u));
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, true);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, &deadline));
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK_EQ_INT(finishes, 2);
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), 0u);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+
+    /* One text becomes another: at once, and the one who waits for it hears that. */
+    LNV_CHECK_OK(lnv_particles_set_homes(p, &h[0], 1u));
+    lnv_node_invalidate_render(f.ui, pv);
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK_EQ_INT(finishes, 2);   /* they were at home already */
+    LNV_CHECK_OK(lnv_particles_set_homes(p, &h[1], 1u));
+    lnv_node_invalidate_render(f.ui, pv);
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK_EQ_INT(finishes, 3);
+    LNV_CHECK(pv_gpu_px_(&f, 90u, 90u).g > 200u && pv_gpu_px_(&f, 20u, 20u).r < 20u);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+
+    /* Snow never ends: nothing is seen of it, no frames are needed for it, and nobody hears that it is over. */
+    LNV_CHECK_OK(lnv_particles_set_homes(p, NULL, 0u));
+    ps.rate = 100.0f;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &ps));
+    lnv_node_invalidate_render(f.ui, pv);
+    for (i = 0; i < 3; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), 0u);
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, false);
+    for (i = 0; i < 10; ++i) {
+        LNV_CHECK(lnv_ui_needs_frame(f.ui, &deadline));
+        pv_gpu_step_(&f, 16, true);
+    }
+    LNV_CHECK(lnv_particles_count(p) > 2u);
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, true);
+    for (i = 0; i < 4; ++i) pv_gpu_step_(&f, 16, true);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK_EQ_INT(finishes, 3);
+
+    /* It is paused; a burst then waits as well. */
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, false);
+    ps.rate = 0.0f;
+    LNV_CHECK_OK(lnv_particles_set_style(p, &ps));
+    lnv_particles_clear(p);
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, pv, LNV_PROP_PLAYING, false));
+    LNV_CHECK_OK(lnv_particle_view_burst(f.ui, pv, lnv_vec2(40.0f, 40.0f), 3u));
+    for (i = 0; i < 30; ++i) pv_gpu_step_(&f, 50, true);
+    LNV_CHECK_EQ_U64(lnv_particles_count(p), 3u);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, pv, LNV_PROP_PLAYING, true));
+    for (i = 0; i < 30; ++i) pv_gpu_step_(&f, 50, true);
+    LNV_CHECK_EQ_INT(finishes, 4);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, &deadline));
+    pv_gpu_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_particles) = {
+    {"ui.particles.finish_in_every_way", test_pv_finish_in_every_way},
     {"ui.particles.register_defaults_hittest_semantics", test_pv_register_defaults_hittest_semantics},
     {"ui.particles.ownership_and_errors", test_pv_ownership_and_errors},
     {"ui.particles.rest_hidden_and_finish", test_pv_rest_hidden_and_finish},

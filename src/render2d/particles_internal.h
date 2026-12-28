@@ -19,7 +19,7 @@
 typedef struct LnvParticleItem_ {
     float x, y;
     float vx, vy;
-    float age;
+    float age;                /* with homes: how wide it was when it got this home */
     float life;
     float size0;
     float rot;
@@ -55,24 +55,37 @@ struct LnvParticles {
     bool has_homes;
 };
 
-/* Internal hooks shared with ParticleView for reduced-motion home snapping. */
+/* For ParticleView, when there is to be less motion: particles with homes are at home, the others are gone, except for a pool that goes
+ * on making new ones. Whether that ended something. */
+bool lnv_particles_settle_(LnvParticles *p);
 bool lnv_particles_has_homes_(const LnvParticles *p);
-void lnv_particles_snap_homes_(LnvParticles *p);
 
-/* Shared scanline sampler used by particles_path.c and particles_text.c (Stage 4). */
+/* No grid has more lines than this in one direction: a shape can be 1e30 high, or nearly empty. */
+#define LNV_R2D_SCAN_MAX_LINES_ 65536u
+
+/* Points of a grid inside of shapes, row by row (particles_path.c). */
 typedef struct LnvR2dScanEdge_ {
-    double ymin, ymax;
-    double x_at_ymin;
-    double inv_slope;
-    int32_t dir;
+    double y0, y1;            /* y0 < y1 */
+    double x0, slope;         /* where it is at y0, and how far to the right it goes for each step down */
+    int32_t dir;              /* 1: it was drawn downwards, -1: upwards */
 } LnvR2dScanEdge_;
 
-LnvResult lnv_r2d_scan_edges_init_from_flat_(const LnvR2dFlatPath_ *flat, double ox, double oy,
-                                             double *min_x, double *max_x, double *min_y, double *max_y,
-                                             LnvR2dScanEdge_ *edges, uint32_t *io_edge_count);
-uint64_t lnv_r2d_scan_edges_(LnvR2dScanEdge_ *edges, uint32_t edge_count, double min_x, double max_x,
-                             double min_y, double max_y, double s, LnvFillRule rule, LnvColor8 color,
-                             LnvParticleHome *out, uint32_t max, uint32_t *io_written, LnvArena *scratch);
-void lnv_r2d_sort_scan_edges_(LnvR2dScanEdge_ *edges, uint32_t edge_count);
+typedef struct LnvR2dScan_ {
+    LnvArena scratch;         /* one flattened path */
+    LnvR2dScanEdge_ *edges;
+    uint32_t count, capacity;
+    double x0, y0, x1, y1;    /* the box around all of them */
+} LnvR2dScan_;
+
+typedef struct LnvR2dScanPart_ {   /* edges that are one shape */
+    uint32_t first, count;
+    LnvColor8 color;
+} LnvR2dScanPart_;
+
+void lnv_r2d_scan_init_(LnvR2dScan_ *scan);
+void lnv_r2d_scan_free_(LnvR2dScan_ *scan);
+LnvResult lnv_r2d_scan_add_(LnvR2dScan_ *scan, const LnvPathData *path, double dx, double dy);   /* moved by dx, dy */
+LnvResult lnv_r2d_scan_homes_(LnvR2dScan_ *scan, const LnvR2dScanPart_ *parts, uint32_t part_count, LnvFillRule rule, float spacing,
+                              LnvParticleHome *out, uint32_t max, uint32_t *out_count);
 
 #endif /* LUNIVECT_RENDER2D_PARTICLES_INTERNAL_H */
