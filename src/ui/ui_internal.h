@@ -1433,6 +1433,8 @@ extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
 /* false: no layer was left, and the clip is the box around it */
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
+/* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
+extern bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);
 extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
                                            float (*line_dx)(const void *user, uint32_t line), const void *user);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */

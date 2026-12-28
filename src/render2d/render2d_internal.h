@@ -878,6 +878,8 @@ LnvR2dImageRec_ *lnv_r2d_image_get_(LnvRender2D *r, LnvRender2DImage image);
 bool lnv_r2d_canvas_usable_(LnvCanvas *c);
 bool lnv_r2d_canvas_is_axis_aligned_positive_(const LnvMat3 *m);
 bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
+/* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
+bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);
 struct LnvTextLayout;
 /* lnv_canvas_draw_text_decorations for one that moves each line by itself; `line_dx` NULL: none of them. */
 void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const struct LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
