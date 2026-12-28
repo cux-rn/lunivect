@@ -1,0 +1,573 @@
+# RFC-0055：色彩管理：广色域和 HDR 的窗口、图片、颜色值、视频
+
+- 状态：Accepted（架构师授权，2026-12-29）；写代码前还没有动任何接口
+- 任务：`T6-RFC-04`（本文）、`T6-REF-01`（实现）
+- 模块：`Lunivect::Core`（颜色换算）、`Lunivect::Gpu`（交换链的颜色空间）、`Lunivect::Render2D`（目标编码、宽颜色、色调映射、输出）、`Lunivect::Image`（读颜色说明并转换）、`Lunivect::Media`（HDR 元数据）、`Lunivect::Platform` 与 `Lunivect::App`（查屏幕、窗口开关）、`Lunivect::UI`（宽颜色的属性和主题令牌）
+- 取代：`RFC-0029` OQ-5 的 #25；补完 `RFC-0004`（图片不做色彩管理）和 `RFC-0019` §2.5（PQ、HLG 只保留元数据）留下的部分
+
+## 1. 做什么
+
+| 例子 | 应用写什么 |
+|---|---|
+| 相机和手机拍的 Display P3 照片，在 P3 屏幕上和系统相册一样鲜艳，在普通屏幕上不发灰 | 窗口 `desc.color = lnv_window_color_auto()`，图片用 `lnv_image_color_wide()` 解码 |
+| 只想让带 ICC 的图片颜色对，窗口还是普通的 | 图片用 `lnv_image_color_srgb()` 解码 |
+| 播放 HDR10、HLG 视频：HDR 屏幕上高光真的亮，普通屏幕上不发灰、不过曝 | 视频部分什么都不写；窗口用 `auto` 就能亮 |
+| 主题的强调色是 P3 里更艳的橙色 | 令牌写 `lnv_value_color_wide(lnv_color_p3(1.0f, 0.45f, 0.1f, 1.0f))` |
+| 画布上比白还亮的高光（光标拖尾、粒子） | `lnv_paint_wide(lnv_color_light(color, 3.0f))` |
+| 窗口拖到另一块屏幕、用户在系统设置里开关 HDR、调 SDR 亮度 | 什么都不写，框架跟着变 |
+
+不用这些的程序：窗口仍是 8 位 sRGB，参考图逐像素不变，新代码靠链接裁掉（§13 写明剩下多少）。例外只有两处，都是修错：PQ、HLG 视频在普通窗口里会做色调映射（现在直接当 sRGB 显示，发灰），以及标明 BT.2020 原色的 SDR 视频会转到 sRGB。
+
+## 2. 现状
+
+- 画布的约定：颜色是 sRGB 编码、直通透明度的 `LnvColor8`，混合、渐变、滤镜都在编码后的值里算（`render2d.h` 第 10 行）。`_SRGB` 和 `RGBA16_FLOAT` 目标当成线性的，着色器先截断到 0..1 再转线性。
+- 实例和路径顶点里的颜色已经是浮点，所以画布收到更宽的颜色时不用改顶点格式。渐变色带、滤镜中间纹理、图集是 8 位。
+- 图片只解成 RGBA8，16 位取高字节，不看任何颜色说明（`image.h` 第 8 行）。
+- 视频有 `LnvColorTransfer`（PQ、HLG 能认出来），没有原色和亮度信息，着色器不管传递函数。
+- `LnvGpuCaps.hdr_output` 从没被设过；所有交换链都是默认颜色空间。
+- `LnvColor`（`core/math.h`）是线性 RGBA 浮点，分量可以超过 1，`lnv_linear_to_oklab`、`lnv_oklab_to_linear` 不截断。**它就是本文的“宽颜色”，不另立类型。**
+
+## 3. 总的做法
+
+### 3.1 工作空间
+
+工作空间叫**扩展 sRGB**：sRGB 的原色和白点，sRGB 的曲线，分量可以小于 0（比 sRGB 更艳）和大于 1（比白更亮），存在 `RGBA16_FLOAT` 里。曲线对负数取奇对称：
+
+```
+encode(x) = sign(x) * (|x| <= 0.0031308 ? 12.92 |x| : 1.055 |x|^(1/2.4) - 0.055)
+decode(e) = sign(e) * (|e| <= 0.04045 ? |e| / 12.92 : ((|e| + 0.055) / 1.055)^2.4)
+```
+
+1.0 是“普通窗口的白”，系统的 SDR 白是多少尼特它就是多少。P3 的红在这个空间里是 (1.0931, −0.2267, −0.1501)，P3 的绿是 (−0.5116, 1.0183, −0.3107)；1000 尼特（白是 203 尼特时）是 1.995，10000 尼特是 5.296，半精度浮点都放得下，0.5 到 1 之间的一级是 1/2048，比 8 位细 8 倍。
+
+为什么选它，不选线性空间：
+
+- 混合、渐变、滤镜的公式和现在一样在编码后的值里算，**只含普通颜色的界面在宽窗口里和在普通窗口里算出同样的值**。选线性空间的话，半透明阴影、抗锯齿的字、渐变都会变样，每个控件都要重新调。
+- 着色器已经有“编码后的值原样写出、不截断”这条路（普通 `UNORM` 目标走的就是它），写到浮点纹理里不用新的变体。
+- 代价：高光的模糊和相加不符合光的物理，和现在一样；要物理正确的发光用已有的辉光滤镜（它本来就在线性空间算）。
+
+### 3.2 从画布到屏幕
+
+```
+普通窗口：  画布 ──────────────────────────→ BGRA8 交换链                （现在的路，一个字都不改）
+宽窗口：    画布 → RGBA16F 中间纹理（扩展 sRGB） → 输出一遍 → 交换链（按系统给的颜色空间）
+```
+
+输出这一遍做三件事：转到交换链的颜色空间；乘上“白在那里是多少”；把超过屏幕余量的亮度截住。为什么每个平台都要这一遍：Windows 的浮点交换链和 Apple 的 EDR 图层都只能是**线性**的（§11 的出处 1、4），而混合要在编码后的空间里做。
+
+窗口被要求变宽、但屏幕是普通的 sRGB 屏时，走的就是普通窗口那条路，不多一个字节显存、不多一遍。
+
+### 3.3 应用看得到的只有一个开关
+
+`LnvWindowDesc.color`：`NULL`（默认，普通 sRGB）、`lnv_window_color_auto()`、`lnv_window_color_wide()`、`lnv_window_color_hdr()`。它们返回指向静态描述的指针，不是枚举：没有叫到这三个函数的程序不链接宽窗口的任何代码（和 `lnv_image_codec_webp()` 同一个做法）。
+
+| 设置 | 屏幕是 sRGB | 屏幕是广色域 | 屏幕开着 HDR |
+|---|---|---|---|
+| `NULL` | 普通 | 普通 | 普通（系统自己把白调到用户设的亮度） |
+| `wide` | 普通 | 广色域 | 广色域，不比白更亮 |
+| `auto` | 普通 | 广色域 | 广色域；画面里有比白更亮的东西时打开余量，2 秒没有就关上 |
+| `hdr` | 普通 | 广色域 | 一直开着余量 |
+
+`auto` 和 `hdr` 的差别：手机和 Mac 打开余量会提高背光、耗电，系统还可能把别的内容压暗，所以没有高光时不该开。在 Windows 的 HDR 屏上两者没有差别（那里余量不用申请）。
+
+## 4. 公共接口
+
+所有新接口是 `@stability experimental`，注释在代码里按 `docs/api/01-c-api-conventions.md` §2.4 写全；这里只写声明和说明。
+
+### 4.1 Core：颜色换算（`core/color_ops.h`）
+
+```c
+/** Colour of the Display P3 space, components with the sRGB curve, 0..1 (more: brighter than white), as linear sRGB. Components
+ *  outside of 0..1 are the way colours that sRGB does not have are written. */
+LNV_API LnvColor lnv_color_p3(float r, float g, float b, float a);
+
+/** OKLCH as linear sRGB, not clamped. */
+LNV_API LnvColor lnv_oklch_to_linear(LnvOklch lch);
+
+/** `c` with `times` as much light; alpha stays. 1 = as it is, 2 = twice as bright as it (one photographic stop). */
+LNV_INLINE LnvColor lnv_color_light(LnvColor c, float times);
+
+/** The nearest colour that sRGB has: lightness and hue in OKLCH stay, chroma shrinks until it fits. Brighter than white: scaled to
+ *  the brightest that fits. A colour that fits is only rounded, as lnv_color_to_srgb8 does. */
+LNV_API LnvColor8 lnv_color_fit_srgb8(LnvColor c);
+```
+
+- 不是有限数的分量当 0，`a` 夹到 0..1。`times` 小于 0 当 0。
+- `lnv_color_fit_srgb8`：线性分量都在 [−0.0005, 1.0005] 里时直接取整。最大分量大于 1 时先整体除以它。还有负数时，在 OKLCH 里对彩度二分 12 次，取放得下的最大值。截断（`lnv_color_to_srgb8`）会让 P3 的橙偏黄，这个不会；代价约 1 微秒，只在设颜色时算一次。
+- 矩阵写成常数，由 `tools/` 里的脚本从原色坐标算出，测试再算一遍对照（P3 → sRGB 第一行 1.22494018、−0.22494018、0；BT.2020 → sRGB 第一行 1.66049100、−0.58764114、−0.07284986）。
+
+### 4.2 Gpu：交换链的颜色空间（`gpu.h`）
+
+```c
+/** How the values of a swapchain are to be understood. @stability experimental */
+typedef uint32_t LnvGpuColorSpace;
+#define LNV_GPU_COLOR_SPACE_SRGB         0u /* default: sRGB, the way every swapchain was until now */
+#define LNV_GPU_COLOR_SPACE_DISPLAY_P3   1u /* primaries of P3, curve of sRGB; BGRA8_UNORM or RGBA8_UNORM */
+#define LNV_GPU_COLOR_SPACE_SCRGB_LINEAR 2u /* primaries of sRGB, linear, less than 0 and more than 1 allowed; RGBA16_FLOAT */
+
+/* 接在 LnvGpuSwapchainDesc 末尾，用 LNV_DESC_HAS 读 */
+    LnvGpuColorSpace color_space;       /* default LNV_GPU_COLOR_SPACE_SRGB */
+
+/** The colour spaces that a swapchain on `surface` can have now: bit (1u << LNV_GPU_COLOR_SPACE_...). SRGB is always set. It can
+ *  change when the window moves to another display. */
+LNV_API uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface);
+
+/** Change format and colour space outside of a frame; size, present mode and alpha mode stay. After an error the swapchain is as
+ *  it was. */
+LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format, LnvGpuColorSpace color_space);
+```
+
+- `format` 是 0 时按颜色空间选：`SCRGB_LINEAR` 用 `RGBA16_FLOAT`，`DISPLAY_P3` 用表面喜欢的 8 位格式。格式和颜色空间配不上：`LNV_ERR_INVALID_ARGUMENT`；表面现在没有这个颜色空间：`LNV_ERR_UNSUPPORTED`；一帧里面：`LNV_ERR_PRECONDITION`；其余和 `lnv_gpu_swapchain_resize` 一样。
+- `format = RGBA16_FLOAT` 而 `color_space = SRGB`：保持现在的行为（各后端的默认，D3D 上就是线性 scRGB）。
+- `LnvGpuCaps.hdr_output` 从此有定义：这个设备在这个系统上**能**建 `SCRGB_LINEAR` 的交换链，而且大于 1 的值系统会处理。当前屏幕行不行问 `lnv_gpu_surface_color_spaces`。另加能力位 `LNV_GPU_FEAT_WIDE_SWAPCHAIN (1ULL << 14)`：至少有 `DISPLAY_P3` 或 `SCRGB_LINEAR` 之一。
+- 不加 10 位 PQ 的交换链，理由在 §14。
+
+### 4.3 Platform：窗口所在的屏幕（`platform.h`）
+
+```c
+typedef uint32_t LnvDisplayColor;
+#define LNV_DISPLAY_COLOR_UNKNOWN 0u    /* the system does not say; treated as SRGB */
+#define LNV_DISPLAY_COLOR_SRGB    1u    /* ... or a display whose own colours the system does not correct */
+#define LNV_DISPLAY_COLOR_WIDE    2u    /* more colours than sRGB, and the system converts to them */
+#define LNV_DISPLAY_COLOR_HDR     3u    /* also brighter than the white of ordinary windows */
+
+typedef struct LnvWindowDisplayColor {
+    uint32_t size;                  /* = sizeof(LnvWindowDisplayColor) */
+    LnvDisplayColor kind;
+    float white;                    /* what the white of ordinary windows is in LNV_GPU_COLOR_SPACE_SCRGB_LINEAR; > 0 */
+    float white_nits;               /* how bright that is; 0 = the system does not say */
+    float headroom;                 /* how many times as bright as white the display can be now; >= 1 */
+    float max_headroom;             /* ... and at best, with headroom granted; >= headroom */
+} LnvWindowDisplayColor;
+
+LNV_INLINE LnvWindowDisplayColor lnv_window_display_color_init(void);   /* SRGB, 1, 0, 1, 1 */
+
+/** What the display that shows most of `window` can do now. */
+LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPlatformWindow *window,
+                                                    LnvWindowDisplayColor *out_color);
+
+/** Ask for light above white, or give it back. Only some systems want to be asked; elsewhere this is LNV_OK and does nothing. */
+LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatformWindow *window, bool wanted);
+
+/* 事件：上面任何一个值变了，或窗口到了另一块屏幕上。没有数据，收到以后再查 */
+#define LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED  /* 编号取写代码时的下一个 */
+
+/* 接在 LnvPlatformCapsEx 末尾 */
+    bool window_display_color;        /* lnv_platform_window_display_color tells more than UNKNOWN */
+```
+
+### 4.4 App：开关和帧（`app.h`）
+
+```c
+/** How many colours, and how much light, a window may use. Static, never freed. */
+typedef struct LnvWindowColor LnvWindowColor;
+LNV_API const LnvWindowColor *lnv_window_color_auto(void);  /* what the display has; light above white while something needs it */
+LNV_API const LnvWindowColor *lnv_window_color_wide(void);  /* more colours, nothing brighter than white */
+LNV_API const LnvWindowColor *lnv_window_color_hdr(void);   /* more colours and light above white all the time */
+
+/* 接在 LnvWindowDesc 末尾 */
+    const LnvWindowColor *color;        /* default NULL: sRGB, as every window was until now */
+
+/** Change it at any time; it takes effect with the next frame. NULL: back to sRGB. */
+LNV_API LnvResult lnv_window_set_color(LnvWindow *window, const LnvWindowColor *color);
+
+typedef struct LnvWindowColorState {
+    uint32_t size;                  /* = sizeof(LnvWindowColorState) */
+    LnvDisplayColor display;        /* what the display has */
+    LnvDisplayColor active;         /* what the window uses: SRGB, WIDE or HDR */
+    LnvGpuColorSpace color_space;   /* of its swapchain */
+    float white_nits;               /* 0 = not known */
+    float headroom;                 /* 1 unless `active` is HDR */
+} LnvWindowColorState;
+LNV_INLINE LnvWindowColorState lnv_window_color_state_init(void);
+LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColorState *out_state);
+
+/* 接在 LnvAppFrame 末尾（由 App 填，应用只读） */
+    LnvRender2DEncoding encoding;  /* pass it on in LnvRender2DTarget::encoding, LnvR3dTarget::encoding */
+    float white_nits;              /* pass it on */
+    float headroom;                /* pass it on */
+```
+
+- 做不到不是错误：窗口照样建，`lnv_window_color_state` 说实话。`desc.format` 不是 0 的窗口不能同时给 `color`（格式由框架定）：`LNV_ERR_INVALID_ARGUMENT`。
+- 宽窗口的 `frame->target` 是中间纹理，`frame->format` 是 `RGBA16_FLOAT`；同一个窗口的格式在两帧之间会变（换屏幕、开关 HDR）。自己建管线的应用要按 `frame->format` 取管线，不能只在启动时建一次。只用画布和控件的应用不用管。
+- `frame->encoding` 忘了传：画布把浮点目标当线性的，画面会明显偏暗，不会悄悄错一点。
+
+### 4.5 Render2D（`render2d.h`）
+
+```c
+/** How colours are stored in the target. @stability experimental */
+typedef uint32_t LnvRender2DEncoding;
+#define LNV_RENDER2D_ENCODING_FROM_FORMAT   0u /* default: _SRGB formats and RGBA16_FLOAT linear, the others sRGB-encoded */
+#define LNV_RENDER2D_ENCODING_EXTENDED_SRGB 1u /* RGBA16_FLOAT only: sRGB-encoded, less than 0 and more than 1 allowed */
+
+/* 接在 LnvRender2DTarget 末尾，用 LNV_DESC_HAS 读 */
+    LnvRender2DEncoding encoding;
+    float white_nits;              /* how bright 1.0 is, for HDR video; 0 = 203 (ITU-R BT.2408) */
+    float headroom;                /* brightest value worth drawing, in times white, linear; 0 = 1. Only EXTENDED_SRGB has more than 1 */
+
+/* LnvPaint 的种类里的一位。可以和 SOLID 及三种渐变合用 */
+#define LNV_PAINT_WIDE 0x100u      /* the colours are LnvColor, see lnv_paint_wide and lnv_paint_wide_stops */
+
+/** One colour that may lie outside of sRGB or be brighter than white. Where the target cannot show it, lnv_color_fit_srgb8 of it is
+ *  drawn. */
+LNV_API LnvPaint lnv_paint_wide(LnvColor color);
+
+/** A stop with a wide colour. `stop.color` is what is drawn on targets that are not EXTENDED_SRGB. */
+typedef struct LnvWideStop {
+    LnvGradientStop stop;
+    LnvColor color;
+} LnvWideStop;
+LNV_API LnvWideStop lnv_wide_stop(float offset, LnvColor color);      /* fills in stop.color with lnv_color_fit_srgb8 */
+
+/** `gradient` (LINEAR, RADIAL or CONIC) with these stops instead of its own. */
+LNV_INLINE LnvPaint lnv_paint_wide_stops(LnvPaint gradient, const LnvWideStop *stops, uint32_t stop_count);
+
+/* 图片 */
+#define LNV_RENDER2D_IMAGE_RGBA16F 2u      /* four half floats, EXTENDED_SRGB, straight alpha; always a texture of its own */
+/* 接在 LnvRender2DImageDesc 末尾 */
+    float max_light;               /* RGBA16F: brightest pixel, in times white, linear; 0 or 1 = none is brighter than white */
+
+/* 输出的一遍。App 自己会做；嵌入画布、自己管交换链的程序用它 */
+typedef struct LnvRender2DOutputDesc {
+    uint32_t size;                 /* = sizeof(LnvRender2DOutputDesc) */
+    LnvGpuTexture source;          /* RGBA16_FLOAT, EXTENDED_SRGB, premultiplied */
+    LnvGpuTexture target;          /* as large as `source` */
+    LnvGpuColorSpace color_space;  /* of `target` */
+    float white;                   /* SCRGB_LINEAR: LnvWindowDisplayColor::white; 0 = 1 */
+    float headroom;                /* values above this are drawn as this; 0 = 1 */
+} LnvRender2DOutputDesc;
+LNV_INLINE LnvRender2DOutputDesc lnv_render2d_output_desc_default(void);
+LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer *cmd, const LnvRender2DOutputDesc *desc);
+```
+
+`LnvPaint` 是没有 `size` 的稳定结构，不能加字段，所以用现有的空位：
+
+- `kind = LNV_PAINT_SOLID | LNV_PAINT_WIDE` 时，线性的 r、g、b、a 在 `p0.x`、`p0.y`、`p1.x`、`p1.y`，`color` 是 `lnv_color_fit_srgb8` 的结果。只看 `color` 的旧代码画出最接近的普通颜色。
+- 渐变带 `LNV_PAINT_WIDE` 时，`stops` 指向 `LnvWideStop` 数组的第一个成员（C 允许指向第一个成员的指针转回整个结构）。旧代码认不得这个 `kind`，走原有的“未知种类”错误，不会按错误的步长读。
+- 渐变的颜色在编码后的扩展 sRGB 里插值，和现在一样；色带用第二张 256 宽的 `RGBA16_FLOAT` 纹理，第一次画宽渐变时才建。目标不是 `EXTENDED_SRGB` 时用 `stop.color` 走原来的 8 位色带。
+- `lnv_paint_wide` 对每一个收 `LnvPaint`、`LnvCanvasPaint` 的函数有效，包括 `LnvTextDrawDesc.fill`（宽颜色的文字）。只收 `LnvColor8` 的参数（图片的 `tint`、阴影、滤镜的颜色）不变，见 §14。
+- `encoding = EXTENDED_SRGB` 而纹理不是 `RGBA16_FLOAT`：`lnv_render2d_begin` 返回 `LNV_ERR_INVALID_ARGUMENT`。`headroom` 不是有限数或小于 1 当 1，大于 50 当 50。
+
+3D 渲染：`LnvR3dTarget` 末尾加同名的 `LnvRender2DEncoding encoding`（类型移到 `gpu.h` 里定义成 `LnvGpuEncoding`，`LnvRender2DEncoding` 是它的别名）。`EXTENDED_SRGB` 时色调映射的结果编码成扩展 sRGB 写出；结果仍在 0..1（色调映射的目标不变，见 §14）。
+
+### 4.6 UI（`ui.h`）
+
+```c
+#define LNV_VALUE_COLOR_WIDE 23u   /* LnvColor; accepted wherever LNV_VALUE_COLOR or LNV_VALUE_BRUSH is */
+/* LnvValue.u 里加 */  LnvColor color_wide;
+LNV_INLINE LnvValue lnv_value_color_wide(LnvColor color);
+```
+
+- `COLOR` 属性和主题令牌收 `COLOR_WIDE`，原样存、原样还给 `lnv_node_get` 和 `lnv_theme_token`。`BRUSH` 属性收到它时存成 `lnv_paint_wide`，和现在收到 `COLOR` 时一样。没有写过宽颜色的程序读不到这个类型。
+- 过渡：一边宽一边普通时，普通的转成 `LnvColor`，在编码后的预乘空间里插值，和 `COLOR` 一样；所以“普通到普通”的过渡一个像素都不变。
+- 控件内部：现在主题颜色一律以 `LnvColor8` 传递（`lnv_w_theme_color_` 161 处、`lnv_paint_solid` 171 处）。改成内部类型 `LnvUiColor_ { LnvColor8 c; uint8_t wide; LnvColor linear; }`，助手函数（取令牌、前景、压暗、乘透明度）和一个 `lnv_w_paint_(LnvUiColor_)` 一起改，编译错误会把每一处都找出来；`wide` 是 0 时走原来的 8 位运算，像素不变。这是机械改动，单独一批（§12 第 5 批），先量体积。
+- 对比度检查（`lnv_w_on_fill_`、`legible`）用 `LnvColor` 算真实亮度，不用退回的颜色。
+- `ColorPicker`、`ColorWell` 仍然只编辑 sRGB（`RFC-0041` 第 944 行已经说明）；给它们一个宽颜色时显示最接近的普通颜色。
+- 布局文件：颜色的写法加 `color(display-p3 1 0.45 0.1)`、`color(display-p3 1 0.45 0.1 / 0.5)`、`oklch(0.72 0.19 45)`，照 CSS Color 4 的语法，只收数字、不收百分号和 `none`。编成新的值类型；二进制版本号加 1，旧的运行时按版本号拒绝。`lnvl-ls` 的取色一起改。
+
+### 4.7 Image（`image.h`、`image_provider.h`）
+
+```c
+/** What to do with the description of the colours in a file. Static, never freed. */
+typedef struct LnvImageColor LnvImageColor;
+LNV_API const LnvImageColor *lnv_image_color_srgb(void);   /* convert to sRGB; brighter than white is tone mapped */
+LNV_API const LnvImageColor *lnv_image_color_wide(void);   /* keep all colours: extended sRGB in half floats where 8 bits do not do */
+
+/* 接在 LnvImageDecodeDesc 末尾 */
+    const LnvImageColor *color;       /* default NULL: the values of the file, to be treated as sRGB, as until now */
+
+typedef uint32_t LnvImageColorSource;
+#define LNV_IMAGE_COLOR_NONE    0u    /* the file says nothing: sRGB */
+#define LNV_IMAGE_COLOR_SRGB    1u    /* PNG sRGB, or a profile that is sRGB */
+#define LNV_IMAGE_COLOR_GAMMA   2u    /* PNG gAMA, cHRM */
+#define LNV_IMAGE_COLOR_ICC     3u
+#define LNV_IMAGE_COLOR_CICP    4u    /* PNG cICP, or the cicp tag of a profile */
+
+typedef struct LnvImageColorInfo {
+    uint32_t size;                    /* = sizeof(LnvImageColorInfo) */
+    LnvImageColorSource source;
+    bool ignored;                     /* there is a description, but it is broken, too large or of a kind that is not read: sRGB */
+    bool convert;                     /* the values are not sRGB */
+    bool wide;                        /* some colours of its space lie outside of sRGB */
+    bool hdr;                         /* PQ or HLG */
+    float max_nits;                   /* HDR: PNG cLLI, else mDCV, else 1000; otherwise 0 */
+} LnvImageColorInfo;
+LNV_INLINE LnvImageColorInfo lnv_image_color_info_init(void);
+LNV_API LnvResult lnv_image_color_info(LnvContext *ctx, const void *data, size_t size, LnvImageColorInfo *out_info);
+
+typedef uint32_t LnvImagePixels;
+#define LNV_IMAGE_PIXELS_RGBA8   0u
+#define LNV_IMAGE_PIXELS_RGBA16F 1u   /* four half floats, extended sRGB: LNV_RENDER2D_IMAGE_RGBA16F */
+
+typedef struct LnvWideImage {
+    uint32_t size;                    /* = sizeof(LnvWideImage) */
+    uint32_t width, height, stride;   /* stride = width * 4 or width * 8 */
+    LnvImageAlpha alpha;
+    LnvImagePixels format;            /* RGBA16F only if the file has colours that need it, or 16 bits per channel */
+    float max_light;                  /* for LnvRender2DImageDesc::max_light */
+    uint8_t *pixels;
+    size_t pixels_size;
+    const LnvAllocator *allocator;
+} LnvWideImage;
+LNV_INLINE LnvWideImage lnv_wide_image_init(void);
+/** As lnv_image_decode with lnv_image_color_wide(), whatever `desc->color` says. */
+LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
+                                        LnvWideImage *out_image);
+LNV_API void lnv_wide_image_free(LnvWideImage *image);
+
+/* 接在 LnvImageProviderDesc 末尾 */
+    const LnvImageColor *color;           /* default NULL */
+```
+
+- `lnv_image_decode`（输出 `LnvImage`，永远 RGBA8）收到 `lnv_image_color_wide()`：`LNV_ERR_INVALID_ARGUMENT`，文字里说用 `lnv_image_decode_wide`。
+- 图片提供者用 `wide` 时，`LnvImageReadyView.reserved[0]` 改名 `format`（一个字节，值是 `LNV_IMAGE_PIXELS_*`；旧程序读到的一直是 0 = RGBA8），`reserved[1..2]` 不变；`max_light` 从新函数 `lnv_image_provider_max_light(provider, req_id)` 取，因为这个结构的断言不许有新字段。缓存按字节算预算，所以浮点图占两倍是如实计的；缓存键包括 `color`。
+- 动图（APNG、WebP）：`LnvImageAnimation` 打开时读一次说明，每帧照样转；GIF 没有颜色说明。
+
+### 4.8 Media（`gpu.h`、`media.h`）
+
+```c
+typedef uint32_t LnvColorPrimaries;
+#define LNV_COLOR_PRIMARIES_UNKNOWN 0u /* inferred: BT2020 with PQ or HLG, else BT709 */
+#define LNV_COLOR_PRIMARIES_BT709   1u
+#define LNV_COLOR_PRIMARIES_BT2020  2u
+#define LNV_COLOR_PRIMARIES_P3_D65  3u
+
+typedef struct LnvHdrMetadata {
+    float mastering_max_nits;      /* SMPTE ST 2086; 0 = not known */
+    float max_content_nits;        /* MaxCLL; 0 = not known */
+} LnvHdrMetadata;
+
+/* 接在 LnvGpuYuvFrame 末尾（它有 size） */
+    LnvColorPrimaries primaries;
+    LnvHdrMetadata    hdr;
+
+/** Primaries and HDR metadata of a decoded frame; zeros where the file does not say. */
+LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, LnvColorPrimaries *out_primaries, LnvHdrMetadata *out_hdr);
+```
+
+`LnvMediaVideoFrameInfo`、`LnvYuvColorSpace` 没有 `size`，不能加字段，所以另加函数。`VideoView` 自己取、自己填，应用不用管。来源：MP4 的 `colr`（`nclx`）、`mdcv`、`clli` 盒；AV1 的元数据 OBU（dav1d 的 `content_light`、`mastering_display`）。盒的长度不对就当没有。
+
+## 5. 窗口怎么跟着屏幕变
+
+状态放在 `src/app/window_color.c`，只有 `lnv_window_color_*()` 指向它。每个窗口记：要什么、屏幕是什么、现在是什么、中间纹理。
+
+1. **什么时候重新看**：窗口建好时；收到 `LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED`；`lnv_window_set_color`；GPU 设备重建后。只在帧开始之前换，一帧里不变。
+2. **定计划**：设置和 `kind` 按 §3.3 的表得出 `SRGB`、`WIDE`、`HDR`；再和 `lnv_gpu_surface_color_spaces` 比。`WIDE` 先要 `DISPLAY_P3`（8 位，显存一半），没有再要 `SCRGB_LINEAR`；`HDR` 只要 `SCRGB_LINEAR`。都没有就是 `SRGB`。Windows 上 `WIDE` 也走 `SCRGB_LINEAR`（只有它）。
+3. **换**：颜色空间或格式变了，叫 `lnv_gpu_swapchain_set_color_space`。不销毁交换链：微软说明重建会黑一下（出处 1）。失败就保持原样、记一条日志、这块屏幕不再试，直到下一次事件。
+4. **只有白或余量变了**：不动交换链，只要一帧新的（`ON_DEMAND` 的窗口也要）。
+5. **`auto` 的余量**：`Render2D` 记住这一帧里画过的最大亮度（HDR 视频、`max_light` 大于 1 的图片、最大分量大于 1 的宽颜色）。大于 1 时叫 `lnv_platform_window_request_headroom(true)` 并要下一帧；第一帧仍按余量 1 画，视频是色调映射过的，不会闪白。连续 2 秒没有就还回去；`ON_DEMAND` 的窗口用 App 的定时唤醒，不靠有没有帧。
+6. 余量会慢慢变（Mac 和手机的亮度调节）：每一帧开始时问一次平台层的值，帧里只用这一个值。
+7. **和别的功能一起**：
+   - 透明窗口和窗口材质：两种颜色空间都能预乘透明。HDR 屏上系统在线性空间里和桌面混合，半透明的边缘比普通窗口略亮，所有程序都一样。
+   - 拖动大小：中间纹理和交换链同时换大小。
+   - 设备丢失：交换链按 `SRGB` 重建，再走第 2 步。
+   - `lnv_app` 的帧节奏、窗口外的拖动图片（8 位，画的是退回的颜色）不变。
+
+## 6. 混合、渐变、滤镜在哪里算
+
+| 项 | 普通窗口（现在） | 宽窗口 |
+|---|---|---|
+| 普通混合、抗锯齿、不透明度 | 编码后的 sRGB，8 位取整 | 编码后的扩展 sRGB，浮点。普通颜色得到同样的值，只差取整（1/255 以内） |
+| 渐变 | 编码后的 sRGB；`LnvCanvasPaint` 有抖动 | 同样；目标不是 8 位，不抖动，抖动移到输出那一遍（8 位 P3 时） |
+| 高斯模糊、背景模糊、阴影 | 预乘的编码值，中间纹理 8 位 | 同样的公式，中间纹理 `RGBA16_FLOAT`；大半径不再有色阶 |
+| 辉光 | 线性空间，浮点 | 同样，结果不截断 |
+| 颜色矩阵、`exposure` 之类逐像素的滤镜 | 结果截到 0..1 | 不截颜色，只截透明度 |
+| 3D LUT（`.cube`）、HSL、曲线、色键 | 输入截到 0..1 | 输入截到 0..1 去查，再把截掉的差加回结果，所以滤镜什么都不改时颜色也不变 |
+| 混合模式 `MULTIPLY`、`SCREEN` 等 | 两边截到 0..1 | `f(sat(b), sat(s)) + (b − sat(b))`：公式只对 0..1 有定义，截掉的背景加回去，盖一层正片叠底不会把下面的 P3 照片变灰 |
+| `ADD` | 不截 | 不截 |
+| 图片缩放、mipmap | 编码值里双线性 | 同样 |
+| `legible` 的亮度 | 线性，sRGB | 线性；负的亮度当 0 |
+| 自己写的滤镜（`RFC-0052`） | 收到、交回 0..1 的编码值 | 可能收到小于 0、大于 1 的值，指南里写明；不截断，应用自己决定 |
+
+着色器里要改的地方只有这几处：`render2d_blend.hlsl:115、190–191`、`render2d_filter.hlsl:156`、`effects/fx_convolve.hlsl:15`、`effects/fx_hsl.hlsl:7`，以及 `filter.c:833、921` 的中间纹理格式。滤镜和混合的着色器把 `saturate(x)` 改成 `clamp(x, lo, hi)`，上下限放在常量里现在写 0 的位置（`f_size.zw`、`b_mode.zw`），普通目标给 0 和 1，结果逐位相同；两种效果用“加回截掉的差”的写法，不需要上下限，普通目标里那个差就是 0。画布的主要着色器 `render2d.hlsl` 一个字不改：它写 `UNORM` 目标时本来就不截断。
+
+## 7. 输出的一遍
+
+一个全屏三角形，着色器 `render2d_output.hlsl`，两种颜色空间各一个变体：
+
+1. 取中间纹理，透明度大于 0 时除开预乘；
+2. `decode` 到线性；
+3. 截住过亮的：`m = max(r, g, b)`，`m > headroom` 时三个分量一起乘 `headroom / m`（色相不变）。只截不压：压缩会动到普通的白，而视频和 HDR 图片在画的时候已经按 `headroom` 映射过（§9）；
+4. `SCRGB_LINEAR`：乘 `white`，写出。负数保留；
+5. `DISPLAY_P3`：乘 sRGB → P3 的矩阵，截到 0..1，编码，加 ±0.5 级的抖动，写出；
+6. 乘回透明度。
+
+已经是普通颜色、`white` 是 1 的像素，经过 2 和 5（或系统的反变换）回来，误差在 8 位的 1 级以内。
+
+## 8. 图片的颜色
+
+### 8.1 从文件里找说明（`src/image/image_color.c`）
+
+不靠解码库，自己走一遍容器，只读需要的块。每一步都检查剩余长度。
+
+| 格式 | 读什么 | 上限 |
+|---|---|---|
+| PNG、APNG | `IDAT` 之前的 `cICP`、`iCCP`、`sRGB`、`gAMA`、`cHRM`、`cLLI`、`mDCV` | 最多看 1024 个块；`iCCP` 用已有的 Wuffs zlib 解压，解到 4 MiB 为止 |
+| JPEG | `SOS` 之前的 `APP2`，开头是 `ICC_PROFILE\0`、序号、总数 | 最多 255 段，合起来 4 MiB；缺段、重号、总数不一致就算坏 |
+| WebP | `VP8X` 里的 `ICCP` 块 | 4 MiB |
+
+PNG 里同时有几种时，按标准的优先级：`cICP`、`iCCP`、`sRGB`、`gAMA` 和 `cHRM`（出处 7，表 1）。
+
+- `cICP`：`Matrix Coefficients` 必须是 0，`Full Range` 必须是 1（窄范围的当坏的）。原色收 1、9、12，传递函数收 1、6、13、14、15（sRGB 一类）、4（2.2）、8（线性）、16（PQ）、18（HLG）；别的当坏的。
+- `gAMA` 单独出现、值在 45455 ± 50 里、没有 `cHRM`（或 `cHRM` 就是 sRGB 的）：当 sRGB，不转换。几乎所有老的截图都写着 45455，它们的本意就是 sRGB。`gAMA` 是 0、`cHRM` 的三角形面积是 0：当坏的。
+- 坏的说明不让图片解码失败：按 sRGB 显示，`ignored` 为真。浏览器也是这样；图片能看比颜色精确更要紧。
+
+### 8.2 ICC（`src/image/icc.c`，按 ICC.1:2022）
+
+收的配置文件：头 128 字节，第 36 字节起是 `acsp`，写的总长不大于手里的长度，设备类别是 `mntr`、`scnr`、`prtr`、`spac`，数据空间是 `RGB ` 或 `GRAY`，连接空间是 `XYZ ` 或 `Lab `。标签最多 100 个，每个的偏移和长度都要落在文件里，四字节对齐不强求。`CMYK` 和别的空间：`ignored`。
+
+1. **有 `cicp` 标签**且上面的规则认得：用它。
+2. **矩阵加曲线**：`rXYZ`、`gXYZ`、`bXYZ` 和 `rTRC`、`gTRC`、`bTRC`。曲线收 `curv`（0 个 = 直线，1 个 = u8Fixed8 的指数，2 到 4096 个 = 表，线性插值）和 `para`（0 到 4 号函数，s15Fixed16）。指数要在 0.1 到 10 之间；表不要求单调。
+3. **灰度**：`kTRC`，白点就是连接空间的 D50，转出来是中性灰。
+4. **只有查找表的**（`A2B1`，没有时 `A2B0`；类型 `mft1`、`mft2`、`mAB `）：不逐像素走整条流水线。先在 17 × 17 × 17 的格点上各算一次，得到扩展 sRGB 编码值的小立方体（59 KB，解码时临时分配），像素在里面做四面体插值。同时有矩阵和查找表的用矩阵：结果和大多数程序一致，也小得多。格点数每个方向最多 64，三个方向乘起来的表最多 100 万个数；曲线同上。这一条单独一批（§12 第 3 批的后半），在它做完之前这种文件是 `ignored`。
+5. 连接空间是 D50，用 Bradford 转到 D65 再到线性 sRGB。`chad` 标签不用管：连接空间里的数值已经转过了。`Lab ` 用 D50 白点转 `XYZ`；`mft2` 里的 16 位 `Lab` 不管配置文件是第几版都用旧编码（L* 100 是 `FF00h`，表 42、43），`mAB ` 用新的（100 是 `FFFFh`）。
+6. **认出 sRGB**：把 17 个灰和 6 个纯色走一遍，和 sRGB 相差都不到 1/512（编码后）时，当 sRGB，完全不转换：像素逐字节不变，也不花时间。常见的 `sRGB IEC61966-2.1`、`sRGB2014`、Facebook 的 `c2` 都落在这里。
+
+内存：只借调用者的字节，另分配不超过 128 KB。没有递归。
+
+### 8.3 转换
+
+- 每个通道先查一张表（8 位 256 项，16 位的先算 4096 项再插值）得到线性值，乘 3 × 3，再编码。编码用 4096 项的表加插值，不逐像素叫 `powf`。
+- `lnv_image_color_srgb()`：结果取整到 8 位。超出 sRGB 的按分量截断，不做 `lnv_color_fit_srgb8`：逐像素缩彩度太慢，而照片里截断看不出来，浏览器也是截断。
+- `lnv_image_color_wide()`：文件的空间不超出 sRGB、又是 8 位时，结果和 `srgb` 一样是 RGBA8；否则是半精度浮点。16 位 PNG 从 Wuffs 取 16 位的行，不再丢低字节。
+- 透明度不变；先转颜色再预乘。图片提供者先按原来的编码值缩小、再转颜色，所以花的时间只和显示的大小有关。
+- **HDR 图片**（PQ、HLG 的 PNG）：线性值除以 203 尼特，白就是普通窗口的白（出处 8）。`srgb` 时按 §9 映射到余量 1；`wide` 时原样留着，`max_light = max_nits / 203`，画的时候再映射。
+- 画 `max_light` 大于目标余量的图片时，`lnv_canvas_draw_image` 走视频的管线（它本来就能画单张 RGBA），在那里做同一个色调映射。九宫格、图案、网格、粒子里的 HDR 图片不映射，只截，指南写明。
+
+## 9. HDR 视频
+
+`render2d_yuv.hlsl` 在矩阵之后按 `LnvColorTransfer` 走（SDR 的路不变）：
+
+1. **PQ**：截到 0..1，ST 2084 的 EOTF 得到尼特。**HLG**：反 OETF 得到场景光，OOTF 用 1000 尼特的 γ = 1.2，也得到尼特（BT.2100）。
+2. **内容的峰值** `P`：HLG 1000；PQ 用 MaxCLL，没有用母版屏的最大亮度，再没有用 1000；夹到 203 到 10000。
+3. **屏幕的峰值** `T = headroom × white_nits`（`white_nits` 是 0 时用 203）。
+4. `P > T` 时做 BT.2390 的 EETF（出处 9，§5.4.1，`KS = 1.5 maxLum − 0.5`，黑位不动），作用在 `M = max(R, G, B)` 上，三个分量一起乘 `M2 / M`。这是 BT.2408-9 附录 5 的第 5 种方法 maxRGB：不产生超出色域的颜色，色度不变（出处 8）。`P <= T` 时不动。
+5. 除以 `white_nits`（0 时 203），BT.2020 转 sRGB 原色，编码。
+6. 目标是普通的：转完以后有负分量的，往自己的亮度 `Y` 靠，刚好到 0 为止，再截上面。目标是 `EXTENDED_SRGB` 的：负数留着。
+
+数值（测试用这张表，单位尼特）：
+
+| 内容峰值 → 屏幕峰值 | 开始压的地方 | 100 | 203 | 400 | 1000 |
+|---|---|---|---|---|---|
+| 1000 → 203（普通窗口） | 87.8 | 99.4 | 159.0 | 193.6 | 203.0 |
+| 4000 → 203 | 40.2 | 85.9 | 127.9 | 163.8 | 193.7 |
+| 1000 → 406（余量 2） | 256.7 | 100 | 203 | 352.3 | 406.0 |
+| 1000 → 600 | 464.0 | 100 | 203 | 400 | 600.0 |
+
+“直出”在各系统的意思不同，跟着系统自带的播放器：Windows 告诉我们白是多少尼特，所以视频的 1000 尼特就是 1000 尼特，和界面的白多亮无关；Apple 和 Android 不说，按 203 尼特等于白来放，屏幕调暗时视频一起暗。
+
+SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面的白。
+
+## 10. 每个后端能做到什么
+
+“能”表示照官方文档这样做；**除 Windows 外都没有真机可测，实现时状态写 `implemented (untested on X)`**。
+
+| 后端 | 广色域 | HDR | 怎么做 | 做不到时 |
+|---|---|---|---|---|
+| D3D11、D3D12（Windows 10 1709+） | HDR 屏能；SDR 屏要 Windows 11 22H2+ 开着自动色彩管理 | 能 | `R16G16B16A16_FLOAT`，`SetColorSpace1(RGB_FULL_G10_NONE_P709)`；1.0 在 HDR 屏上是 80 尼特，在 SDR 广色域屏上是屏幕的白 | 没有自动色彩管理的广色域屏：系统不转换，报 `SRGB`（现在的样子，颜色偏艳，所有不管色彩的程序都这样） |
+| Vulkan（Windows） | 同上，驱动列出时 | 同上，驱动列出时 | `VK_EXT_swapchain_colorspace`，`EXTENDED_SRGB_LINEAR` + `R16G16B16A16_SFLOAT` | 表面不列出就没有那一位 |
+| Vulkan（Linux Wayland） | 合成器有 `color-management-v1` 而且 Mesa 列出时 | 同左 | 同上；屏幕信息从 SDL3 的属性来 | X11：没有 |
+| Vulkan（Android 8+） | 能（`DISPLAY_P3_NONLINEAR`），`Display.isWideColorGamut()` 为真时 | Android 14+，驱动列出 `EXTENDED_SRGB_LINEAR` 时 | 余量：`Window.setColorMode` 和 `Display.getHdrSdrRatio()`，走 JNI | 低于 14 不报 HDR：系统不告诉余量 |
+| Metal（macOS 10.15+、iOS 16+） | 能（`BGRA8Unorm`，`kCGColorSpaceDisplayP3`） | 能 | `RGBA16Float`，`kCGColorSpaceExtendedLinearSRGB`，`wantsExtendedDynamicRangeContent = YES`；1.0 是 SDR 白，超过余量的由系统截 | iOS 16 以前不报 HDR |
+| GLES3 EGL（Android） | 能，有 `EGL_EXT_gl_colorspace_display_p3_passthrough` 时 | 不能 | 编码由我们做，所以要 `passthrough` 那个扩展；颜色空间只能在建表面时给，换的时候重建 EGL 表面 | 没有扩展就没有；HDR 请用 Vulkan |
+| GL 3.3（WGL、GLX） | 不能 | 不能 | — | `lnv_gpu_surface_color_spaces` 只有 `SRGB` |
+| 没有窗口（`host`、离屏） | 画布的 `EXTENDED_SRGB` 目标能用 | 同左 | 离屏纹理，测试和截图用 | — |
+
+半精度浮点做渲染目标：GLES3 要 `EXT_color_buffer_half_float` 或 `EXT_color_buffer_float`，没有时不报广色域。
+
+### 10.1 Windows 怎么查屏幕（`src/platform/window_color_win32.c`）
+
+系统调用放在一张函数表里，测试换掉它，和 `window_material_win32.h` 一样。
+
+1. `MonitorFromWindow(NEAREST)` → 设备名 → `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` 里同名的那条路径。
+2. `DisplayConfigGetDeviceInfo` 类型 15（`GET_ADVANCED_COLOR_INFO_2`，SDK 26100 的头文件里有）的 `activeColorMode`：`SDR`、`WCG`、`HDR`。旧系统不认时用类型 9：`advancedColorEnabled` 且不 `wideColorEnforced` 是 HDR，两个都有是 WCG。DXGI 不行：微软写明 `IDXGIOutput6` 分不出 SDR 的广色域屏（出处 1）。
+3. HDR 时：类型 11 的 `SDRWhiteLevel / 1000` 就是 `white`（1000 表示 80 尼特，出处 3），`white_nits = white × 80`；`headroom = MaxLuminance / white_nits`，`MaxLuminance` 从 `DXGI_OUTPUT_DESC1` 来，是 0 时当 `white_nits`。WCG 时 `white = 1`、`white_nits = 0`、`headroom = 1`。
+4. 什么时候再查：`WM_DISPLAYCHANGE`、`WM_SETTINGCHANGE`、窗口换了显示器、窗口被激活；窗口在 HDR 屏上不断出帧时每秒最多一次。值变了才发事件。
+5. 已知的限制：窗口不出帧、也没被激活时，用户拖系统设置里的 SDR 亮度滑块，窗口要到下一次激活才跟上。为此每秒醒一次不值得。
+
+### 10.2 其他系统
+
+- macOS：`NSScreen` 的 `maximumExtendedDynamicRangeColorComponentValue`（现在的）和 `maximumPotentialExtendedDynamicRangeColorComponentValue`（最多）、`canRepresentDisplayGamut:NSDisplayGamutP3`；`NSApplicationDidChangeScreenParametersNotification` 和换屏幕时重查，余量每帧问一次。
+- iOS：`UIScreen.currentEDRHeadroom`、`potentialEDRHeadroom`；没有通知，每帧问一次（出处 5）。
+- Wayland：SDL3 的 `SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT`、`SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT` 和 `SDL_EVENT_WINDOW_HDR_STATE_CHANGED`。
+
+## 11. 出处
+
+1. Microsoft，*Use DirectX with Advanced Color on high/standard dynamic range displays*：浮点交换链默认是 `RGB_FULL_G10_NONE_P709`；HDR 屏上 1.0 是 80 尼特，SDR 广色域屏上是屏幕的白；普通应用建议用 FP16；`IDXGIOutput6` 分不出 SDR 广色域屏；重建交换链会黑一下。<https://learn.microsoft.com/windows/win32/direct3darticles/high-dynamic-range>
+2. Microsoft，`DXGI_COLOR_SPACE_TYPE`。<https://learn.microsoft.com/windows/win32/api/dxgicommon/ne-dxgicommon-dxgi_color_space_type>
+3. Microsoft，`DISPLAYCONFIG_SDR_WHITE_LEVEL`。<https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-displayconfig_sdr_white_level>；`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` 的字段以 Windows SDK 10.0.26100.0 的 `wingdi.h` 为准（网页上没有单独一页）。
+4. Apple，WWDC21 *Explore HDR rendering with EDR*：浮点格式加扩展的颜色空间，1.0 是 SDR 白，超过现在的余量会被截断。<https://developer.apple.com/videos/play/wwdc2021/10161/>
+5. Apple，WWDC22 *Explore EDR on iOS*。<https://developer.apple.com/videos/play/wwdc2022/10113/>；`CAMetalLayer`：<https://developer.apple.com/documentation/quartzcore/cametallayer>
+6. Khronos，`VkColorSpaceKHR`：<https://docs.vulkan.org/refpages/latest/refpages/source/VkColorSpaceKHR.html>；`EGL_EXT_gl_colorspace_display_p3_passthrough`：<https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_gl_colorspace_display_p3_passthrough.txt>；`EGL_EXT_gl_colorspace_scrgb`（0 到 1 是 0 到 80 尼特，编码由应用做）：<https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_gl_colorspace_scrgb.txt>
+7. W3C，*PNG Specification (Third Edition)*，表 1“Color Chunk Priority”、`cICP`、`mDCV`、`cLLI`。<https://www.w3.org/TR/png-3/>
+8. ITU-R BT.2408-9（2026-03）：HDR 参考白 203 cd/m²，附录 5 的 maxRGB。<https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-9-2026-PDF-E.pdf>
+9. ITU-R BT.2390-8（2020-02）：EETF 和它的样条。<https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2390-8-2020-PDF-E.pdf>；ITU-R BT.2100（PQ、HLG 的公式）：<https://www.itu.int/rec/R-REC-BT.2100>
+10. Android，`ADataSpace`：<https://developer.android.com/ndk/reference/group/a-data-space>；`Display.getHdrSdrRatio()`（API 34）：<https://developer.android.com/reference/android/view/Display.html>
+11. Wayland，`color-management-v1`：<https://wayland.app/protocols/color-management-v1>
+12. ICC.1:2022（配置文件第 4.4 版）：<https://www.color.org/specification/ICC.1-2022-05.pdf>。`cicp` 标签在 §9.2.17，旧 `Lab` 编码在表 42、43，`mAB ` 在 §10.12。
+13. W3C，*CSS Color Module Level 4*（`color()`、`oklch()` 的写法）：<https://www.w3.org/TR/css-color-4/>
+
+## 12. 分几批做
+
+每批单独能用、能审，前一批不等后一批。
+
+1. **画布**：`EXTENDED_SRGB` 目标、`LNV_PAINT_WIDE`、滤镜和混合的截断、浮点中间纹理、`lnv_render2d_output`、Core 的换算。离屏就能全部测完。
+2. **窗口，Windows**：交换链的颜色空间（D3D11、D3D12、Vulkan）、查屏幕、开关、跟着变、`auto`。带一个给负责人看的演示：同一张图左边普通、右边 P3，一条亮度从 1 到 8 的灰带，一段 HDR 视频。
+3. **图片**：说明的读取、矩阵和灰度的 ICC、PNG 的块、浮点图片、图片提供者；后半是查找表的 ICC。
+4. **视频**：PQ、HLG、色调映射、元数据。不依赖第 2 批：普通窗口里就看得出差别，可以最先做。
+5. **控件和主题**：`COLOR_WIDE`、控件内部、布局文件。
+6. **其他系统**：Metal、Android、Wayland。
+
+## 13. 体积和代价
+
+| 量什么 | 目标 |
+|---|---|
+| 不用这些的界面程序（画布的判断、滤镜的上下限、交换链的新函数） | 多 2 KB 以内，其中 UI 那一批 1 KB 以内；超过就把控件内部那一步缩成只有 `background`、`foreground`、边框、阴影 |
+| 叫了 `lnv_window_color_*()` 的程序 | 再多 8 KB 以内（App 3 KB，输出的着色器两个变体 × D3D11 和 D3D12 5 KB） |
+| `lnv_image_color_*()`：读说明、矩阵 ICC、转换 | 9 KB 以内 |
+| 查找表的 ICC | 再多 4 KB 以内 |
+| 视频的 PQ、HLG、色调映射 | 着色器每种格式多 1.5 KB 以内 |
+| `render2d.unused_styles`、`ui.unused_parts`、`image.unused_color` | 没有叫到的一个都不在 |
+| 普通窗口、宽窗口在普通屏幕上 | 显存、绘制次数都不变 |
+| 宽窗口在 1920 × 1080 | 显存多 41 MB（`SCRGB_LINEAR`：交换链三张从每像素 4 字节变成 8 字节，加一张 8 字节的中间纹理）或 17 MB（`DISPLAY_P3`）；输出一遍 0.1 毫秒以内（RTX 4070 Laptop），整个界面不超过普通窗口的 1.5 倍 |
+| 图片转换，200 万像素，矩阵 ICC → sRGB | 25 毫秒以内，单线程 |
+
+“一个字节都不变”在程序体积上做不到：交换链的函数表和滤镜着色器每个程序都带。上面写的 2 KB 是上限，做完以后写实际的数。
+
+## 14. 不做什么
+
+- **CMYK**，包括 CMYK 的 JPEG 和软打样（1.x 另议）。
+- **读屏幕自己的 ICC 配置文件**。Windows 没开自动色彩管理的广色域屏、X11，颜色和现在一样偏艳。自己按屏幕配置文件转换要每屏一张立方体、换屏时重画，而系统正在接手这件事。
+- **10 位 PQ 交换链**。微软建议普通应用用浮点（出处 1）；PQ 省一半显存，但不能透明、不能混合，而且要多一种格式和一条输出路径。只提供 PQ 的 Linux 环境因此没有 HDR，如实报告。
+- **把 HDR 元数据交给系统做色调映射**（`SetHDRMetaData`、`edrMetadata`）：我们自己映射，每个平台结果一样。
+- **增益图**（Ultra HDR 的 JPEG、Apple 的 HDR 照片）：显示它的 SDR 底图。AVIF、JPEG XL、HEIC 没有解码器，不在本文。
+- **动态元数据**（HDR10+、杜比视界）：按静态的放。
+- **只收 `LnvColor8` 的参数不扩**：图片的 `tint`、阴影和滤镜的颜色、网格、富文本里每段字的颜色。要宽颜色的阴影，画一个 `lnv_paint_wide` 的形状再加模糊。
+- **3D 的结果不超过白**：材质和灯光的亮度怎么对应屏幕余量要另外设计。
+- **导出图片**时写 ICC 或 `cICP`：现在没有图片编码器的公共接口。
+- `LnvColor8` 不变，也不加“16 位颜色”。
+
+## 15. 测试
+
+不开窗口、不碰系统设置；换屏幕靠替身。
+
+- **换算**：每个矩阵由原色坐标重算，差 1e-6 以内；`encode`、`decode` 往返；`lnv_color_fit_srgb8` 对随机颜色：结果在 sRGB 里、色相差 1° 以内、放得下的颜色不变。
+- **画布**：同一组界面场景画到 `BGRA8` 和 `EXTENDED_SRGB`，后者经 `lnv_render2d_output` 换算回 8 位，逐像素差 1 以内（这条证明“普通颜色不变”，跑全部已有的参考图场景）；宽纯色、宽渐变、宽文字读回浮点和公式对照；§6 表里每一行一个用例；下面是 P3 照片时每种混合模式盖一层透明的，画面不变。
+- **输出**：两种颜色空间和 C 里照公式写的对照；`white` 3、`headroom` 1.5；半透明；NaN 不出现。
+- **参考图**：`wide_canvas`（浮点，读回后存成两倍宽的 8 位图）五个后端；原有的参考图一张都不许变。
+- **窗口**：假的平台层和假的 GPU：§3.3 的表逐格；普通 → 广色域 → HDR → 普通来回，每次换了几次交换链；只有亮度变时不换；换失败时退回并且不反复试；`auto` 开和关的时机，`ON_DEMAND` 时 2 秒后关上并且之后没有帧；设备丢失；一帧里不变。
+- **Windows 查屏幕**：替身给出类型 15、只有类型 9、都没有、`SDRWhiteLevel` 是 0、`MaxLuminance` 是 0、两块屏幕、镜像。
+- **图片**：自己生成的小文件，每种说明一个：Display P3、Adobe RGB、灰度、`gAMA` 2.2 / 1.8、`cICP` 的 PQ 和 HLG、v2 和 v4、`curv` 的三种、`para` 的五种、`mft1`、`mft2`、`mAB `；期望值由 Python 里另写的一份算出来，差 1 级以内（浮点 1/1024）。优先级：同一个 PNG 里放四种互相矛盾的说明。sRGB 的配置文件：像素逐字节不变。坏的：截断在每一个字节、偏移溢出、标签重叠、JPEG 缺段和重号、解压炸弹（4 MiB 停）。
+- **fuzz**：`fuzz_image_color`（三种容器找说明）、`fuzz_icc`（配置文件到 16 个像素的转换）。种子放仓库里已有的图片和上面生成的文件。
+- **视频**：`render2d_yuv` 对 PQ、HLG 的色块和 C 里的公式对照，§9 的表；余量 1、2、5；普通目标里没有负数；SDR 的帧逐像素不变；MP4 的 `mdcv`、`clli` 读对、长度不对时忽略。
+- **界面**：令牌和属性写宽颜色、读回来一样；普通到宽的过渡；五个后端各一张 `ui_wide_accent`。
+- **体积**：§13 的每一行，`image.unused_color` 一起进 CTest。
+- 负责人看：第 2 批的演示，在一块 HDR 屏上，拖到另一块屏、开关 HDR、调 SDR 亮度。
+
+## 16. 审代码时先看哪里
+
+1. 普通窗口的路有没有任何改动：参考图、`saturate` 换成 `clamp` 以后的字节码。
+2. 预乘和编码的先后：先除开、再解码；两处都做错会互相抵消一半，画面看着“差不多”。
+3. ICC：每个偏移加长度用不会溢出的写法；表的项数乘字节数；`mAB ` 里五个偏移都来自文件。
+4. 换交换链时旧的后备缓冲是不是都放开了（D3D11 的 `ResizeBuffers` 失败多半因为这个）。
+5. `auto` 会不会在两种状态之间来回跳。
