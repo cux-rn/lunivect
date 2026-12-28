@@ -63,9 +63,11 @@ ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image":
 
 def in_program(map_text):
     """The map without the lists of why files were opened and what was thrown away (GNU ld), or of what was stripped (ld64), and
-    without the text of strings, which ld64 lists as well: a message may name a function that is not there."""
+    without the text of strings, which ld64 lists as well, and which is part of their names in Windows (??_C@...): a message may name a
+    function that is not there."""
     text = re.sub(r"\A.*^Memory Configuration$", "", map_text, flags=re.M | re.S)
     text = re.sub(r"^# Dead Stripped Symbols:.*", "", text, flags=re.M | re.S)
+    text = re.sub(r"\?\?_C@\S+", "", text)
     return re.sub(r"^.*\] literal string: .*$", "", text, flags=re.M)
 
 
