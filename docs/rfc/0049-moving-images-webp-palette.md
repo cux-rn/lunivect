@@ -155,7 +155,7 @@ LNV_API bool lnv_image_accent_color(const LnvImageColor *colors, uint32_t count,
 
 ## 8. 测试
 
-- 每种格式的处理方式、混合方式、播放次数、时长规则各一个用例；测试图由 `tools/tests/gen_test_images.py` 生成，参考帧由 Pillow 合成，逐像素比较（WebP 有损的差不超过 2）。
+- 每种格式的处理方式、混合方式、播放次数、时长规则各一个用例；测试图由 `tests/image/make_test_images.py` 生成，参考帧由 Pillow 合成，逐像素比较（WebP 有损的差不超过 2）。
 - 模糊测试：`fuzz_image_gif`、`fuzz_image_webp`、`fuzz_image_apng`，检查写不出界、`dirty` 在图里、帧和帧之间没有未初始化的内存；坏文件的 `rewind` 以后给出同样的帧。
 - 控件：假时钟检查每一帧的时间、落后时跳帧、看不见时停、减少动画、设备丢失、换图片、销毁；`release` 正好一次。
 - 取颜色：几张合成的图，结果写死；`accent` 对深浅两种背景的对比度。
