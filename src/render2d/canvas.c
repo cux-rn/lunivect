@@ -705,6 +705,7 @@ static bool r2d_open_child_pass(LnvCanvas *c, LnvR2dStackKind_ kind, bool has_bo
     e->u.layer.composite_blend = composite_blend;
     e->u.layer.filters = filters;
     e->u.layer.composite = NULL;
+    e->u.layer.data = NULL;
 
     if (!has_box || lx1 <= lx0 || ly1 <= ly0 || composite_opacity <= 0.0f) {
         c->scissor_empty = true;
@@ -1437,7 +1438,7 @@ void lnv_canvas_pop(LnvCanvas *c)
                 enlarge = out.enlarge;
             }
 #endif
-            if (e->u.layer.composite != NULL) {   /* blend.c; nothing drawn in the layer: NULL */
+            if (e->u.layer.composite != NULL) {   /* blend.c, warp.c; nothing drawn in the layer: NULL */
                 if (!c->scissor_empty) e->u.layer.composite(c, e, draw ? cp : NULL, &box, uv);
                 draw = false;
             }
@@ -3274,7 +3275,7 @@ uint32_t lnv_r2d_backdrop_passes_(const LnvCanvas *c, uint32_t passes[LNV_CANVAS
         const LnvR2dStackEntry_ *e = &c->stack[--d];
         if (e->kind != LNV_R2D_STACK_LAYER && e->kind != LNV_R2D_STACK_CLIP_MASK) continue;
         if (e->u.layer.composite_opacity < 1.0f || e->u.layer.composite_blend != LNV_CANVAS_BLEND_NORMAL ||
-            e->u.layer.filters != NULL) {
+            e->u.layer.filters != NULL || e->u.layer.composite != NULL) {
             break;
         }
         passes[n++] = e->u.layer.prev_pass;

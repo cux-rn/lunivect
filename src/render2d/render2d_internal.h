@@ -522,7 +522,8 @@ typedef struct LnvR2dStackEntry_ {
             LnvCanvasBlend composite_blend;
             LnvR2dFilterChain_ *filters; /* arena-allocated; NULL = none */
             LnvR2dComposite_ composite;  /* NULL = as an image with `composite_blend` */
-            void (*pop)(LnvCanvas *c);   /* does all of lnv_canvas_pop, for edge_fade.c; NULL = as usual */
+            const void *data;            /* of `composite`: arena-allocated */
+            void (*pop)(LnvCanvas *c);   /* does all of lnv_canvas_pop, for edge_fade.c and warp.c; NULL = as usual */
             LnvRect fade_rect;
             LnvInsets fade;
         } layer;
@@ -817,7 +818,8 @@ typedef uint32_t LnvR2dFxShader_;
 #define LNV_R2D_FX_BLEND 4u
 #define LNV_R2D_FX_BORDER 5u
 #define LNV_R2D_FX_CURVES 6u
-#define LNV_R2D_FX_SHADER_COUNT 7u
+#define LNV_R2D_FX_WARP 7u
+#define LNV_R2D_FX_SHADER_COUNT 8u
 
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */

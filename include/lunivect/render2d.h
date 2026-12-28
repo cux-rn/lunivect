@@ -1667,6 +1667,67 @@ LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *bo
  */
 LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);
 
+/* ---- Layers that are tilted or bent ---- */
+
+#define LNV_CANVAS_MAX_WARP_POINTS 33u     /* in a row or column of LnvCanvasWarp */
+
+#define LNV_CANVAS_WARP_HIDE_BACK 0x1u     /* what is seen from behind is left out */
+
+/** How lnv_canvas_push_warp_layer bends a layer. @stability experimental */
+typedef struct LnvCanvasWarp {
+    uint32_t size;                         /* = sizeof(LnvCanvasWarp) */
+    const LnvMat4 *matrix;                 /* optional: takes (x, y, 0, 1) of the layer, after `points`, to (x, y, z, w); it is drawn at
+                                            * x / w, y / w. What has w <= 0 is behind the eye and not drawn. Copied */
+    const LnvVec2 *points;                 /* optional: columns * rows, row by row: where the points of an even grid over the bounds go.
+                                            * Between them the layer is bent bilinearly. Copied */
+    uint32_t columns, rows;                /* of `points`, 2..LNV_CANVAS_MAX_WARP_POINTS */
+    uint32_t flags;                        /* LNV_CANVAS_WARP_* */
+} LnvCanvasWarp;
+
+/** No matrix and no points: the layer stays flat. @return Value. @ownership Value return. @thread any-thread
+ * @stability experimental */
+LNV_INLINE LnvCanvasWarp lnv_canvas_warp_default(void)
+{
+    LnvCanvasWarp w;
+    w.size = (uint32_t)sizeof(LnvCanvasWarp);
+    w.matrix = NULL;
+    w.points = NULL;
+    w.columns = w.rows = 2u;
+    w.flags = 0u;
+    return w;
+}
+
+/**
+ * Like lnv_canvas_push_layer, but the finished layer is tilted or bent before it is put on the canvas: a card in perspective, a picture
+ * whose corners are pulled apart, a flag. Its filters belong to the layer and are bent with it; opacity and blend mode come after that.
+ * `layer->bounds` must not be empty, and nothing is drawn outside of them. A backdrop in the layer sees only this layer. The layer is
+ * drawn as large as it is seen where it is largest, up to twice the size of the canvas; its edges are smooth. Ends with lnv_canvas_pop.
+ * @return void (errors recorded on canvas: LNV_ERR_INVALID_ARGUMENT for empty bounds, a grid of the wrong size or numbers that are not
+ *         finite; the layer is not drawn then, and its lnv_canvas_pop is still needed).
+ * @ownership Borrows its arguments for the call.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API void lnv_canvas_push_warp_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer, const LnvCanvasWarp *warp);
+
+/**
+ * The matrix of a card that is turned around `center` and seen from `distance` DIP in front of it. `y`: radians around the vertical line,
+ * > 0 moves the right side away; after that `x`: around the horizontal line, > 0 moves the upper side away. `distance` 0: no perspective.
+ * @return Value. @ownership Value return. @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvMat4 lnv_mat4_tilt(LnvVec2 center, float x, float y, float distance);
+
+/**
+ * The matrix that takes the corners of `rect` to `corners`: top left, top right, bottom right, bottom left.
+ * @param out Written also if it fails: then it changes nothing.
+ * @return False if the corners are no convex shape, `rect` is empty, or a number is not finite.
+ * @ownership Borrows `corners` for the call.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API bool lnv_mat4_from_corners(LnvRect rect, const LnvVec2 corners[4], LnvMat4 *out);
+
 /* ---- Mesh gradients ---- */
 
 #define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */
