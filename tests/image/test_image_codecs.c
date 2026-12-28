@@ -2,6 +2,7 @@
  * Lunivect Image tests - GIF/WebP on-demand codecs, header info, OOM, and provider integration (RFC-0049 §2).
  * SPDX-License-Identifier: MIT
  */
+#include "image_data.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/image.h"
@@ -63,33 +64,6 @@ static void ic_sha256_hex_(const unsigned char *data, size_t len, char out[65])
     for (i = 0u; i < 8u; ++i) (void)snprintf(out + i * 8u, 9u, "%08x", (unsigned)h[i]);
 }
 
-static unsigned char *ic_read_data_(const char *name, size_t *len)
-{
-    const char *dir = getenv("LNV_IMAGE_TEST_DATA");
-    char path[1024];
-    FILE *f;
-    unsigned char *d;
-    long n;
-    *len = 0u;
-    (void)snprintf(path, sizeof(path), "%s/%s", dir != NULL ? dir : "tests/image/data", name);
-    f = fopen(path, "rb");
-    if (f == NULL) {
-        lnv_test_failf(__FILE__, __LINE__, "cannot open %s", path);
-        return NULL;
-    }
-    (void)fseek(f, 0, SEEK_END);
-    n = ftell(f);
-    (void)fseek(f, 0, SEEK_SET);
-    d = (unsigned char *)malloc(n > 0 ? (size_t)n : 1u);
-    if (d != NULL && n > 0 && fread(d, 1u, (size_t)n, f) != (size_t)n) {
-        free(d);
-        d = NULL;
-    }
-    fclose(f);
-    *len = n > 0 ? (size_t)n : 0u;
-    return d;
-}
-
 typedef struct IcExtraRef_ {
     char name[64];
     char fmt[16];
@@ -100,7 +74,7 @@ typedef struct IcExtraRef_ {
 static int ic_load_extra_refs_(IcExtraRef_ *out, int max)
 {
     size_t len = 0u, start = 0u, i;
-    unsigned char *txt = ic_read_data_("refs_extra.txt", &len);
+    unsigned char *txt = lnv_image_test_data_("refs_extra.txt", &len);
     int n = 0;
     if (txt == NULL) return 0;
     for (i = 0u; i <= len && n < max; ++i) {
@@ -193,7 +167,7 @@ static void test_detect_and_info_no_codec(void)
     LNV_CHECK(n >= 6);
     for (i = 0; i < n; ++i) {
         LnvImageFormat want_fmt = strcmp(refs[i].fmt, "gif") == 0 ? LNV_IMAGE_FORMAT_GIF : LNV_IMAGE_FORMAT_WEBP;
-        data = ic_read_data_(refs[i].name, &len);
+        data = lnv_image_test_data_(refs[i].name, &len);
         if (data == NULL) continue;
         LNV_CHECK(lnv_image_detect(data, len) == want_fmt);
         LNV_CHECK_OK(lnv_image_info(ctx, data, len, &info));
@@ -205,13 +179,13 @@ static void test_detect_and_info_no_codec(void)
     }
 
     /* Oversized headers still parse cleanly in lnv_image_info without allocating pixels. */
-    data = ic_read_data_("huge.gif", &len);
+    data = lnv_image_test_data_("huge.gif", &len);
     LNV_REQUIRE(data != NULL);
     LNV_CHECK_OK(lnv_image_info(ctx, data, len, &info));
     LNV_CHECK(info.format == LNV_IMAGE_FORMAT_GIF && info.width == 65535u && info.height == 65535u);
     free(data);
 
-    data = ic_read_data_("huge.webp", &len);
+    data = lnv_image_test_data_("huge.webp", &len);
     LNV_REQUIRE(data != NULL);
     LNV_CHECK_OK(lnv_image_info(ctx, data, len, &info));
     LNV_CHECK(info.format == LNV_IMAGE_FORMAT_WEBP && info.width == 100000u && info.height == 100000u);
@@ -236,8 +210,8 @@ static void test_missing_codec_and_args(void)
     const LnvImageCodec *too_many[9];
     const LnvImageCodec *has_null[1] = {NULL};
     size_t gif_len = 0u, webp_len = 0u;
-    unsigned char *gif_data = ic_read_data_("still_opaque.gif", &gif_len);
-    unsigned char *webp_data = ic_read_data_("still_lossless.webp", &webp_len);
+    unsigned char *gif_data = lnv_image_test_data_("still_opaque.gif", &gif_len);
+    unsigned char *webp_data = lnv_image_test_data_("still_lossless.webp", &webp_len);
     int i;
 
     LNV_REQUIRE(gif_data != NULL && webp_data != NULL);
@@ -298,7 +272,7 @@ static void test_decode_reference_pixels(void)
     LNV_CHECK(n >= 6);
     for (i = 0; i < n; ++i) {
         size_t len = 0u;
-        unsigned char *data = ic_read_data_(refs[i].name, &len);
+        unsigned char *data = lnv_image_test_data_(refs[i].name, &len);
         LnvImage img;
         if (data == NULL) continue;
         if (lnv_image_decode(ctx, data, len, &dd, &img) != LNV_OK) {
@@ -317,7 +291,7 @@ static void test_decode_reference_pixels(void)
             }
         } else {
             size_t ref_len = 0u, b;
-            unsigned char *ref_px = ic_read_data_(refs[i].ref, &ref_len);
+            unsigned char *ref_px = lnv_image_test_data_(refs[i].ref, &ref_len);
             unsigned max_seen = 0u;
             LNV_REQUIRE(ref_px != NULL && ref_len == img.pixels_size);
             for (b = 0u; b < img.pixels_size; ++b) {
@@ -382,7 +356,7 @@ static void test_limits_invalid_and_oom(void)
         cd.allocator = &track.iface;
         LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
 
-        data = ic_read_data_("huge.gif", &len);
+        data = lnv_image_test_data_("huge.gif", &len);
         LNV_REQUIRE(data != NULL);
         lnv_tracking_allocator_stats(&track, &b0);
         LNV_CHECK_EQ_INT(lnv_image_decode(ctx, data, len, &dd, &img), LNV_ERR_LIMIT_EXCEEDED);
@@ -392,7 +366,7 @@ static void test_limits_invalid_and_oom(void)
         LNV_CHECK_EQ_U64(b1.live_bytes, b0.live_bytes);
         free(data);
 
-        data = ic_read_data_("huge.webp", &len);
+        data = lnv_image_test_data_("huge.webp", &len);
         LNV_REQUIRE(data != NULL);
         lnv_tracking_allocator_stats(&track, &b0);
         LNV_CHECK_EQ_INT(lnv_image_decode(ctx, data, len, &dd, &img), LNV_ERR_LIMIT_EXCEEDED);
@@ -402,13 +376,13 @@ static void test_limits_invalid_and_oom(void)
         LNV_CHECK_EQ_U64(b1.live_bytes, b0.live_bytes);
         free(data);
 
-        data = ic_read_data_("truncated.gif", &len);
+        data = lnv_image_test_data_("truncated.gif", &len);
         LNV_REQUIRE(data != NULL);
         LNV_CHECK_EQ_INT(lnv_image_decode(ctx, data, len, &dd, &img), LNV_ERR_INVALID_DATA);
         LNV_CHECK(img.pixels == NULL);
         free(data);
 
-        data = ic_read_data_("truncated.webp", &len);
+        data = lnv_image_test_data_("truncated.webp", &len);
         LNV_REQUIRE(data != NULL);
         LNV_CHECK_EQ_INT(lnv_image_decode(ctx, data, len, &dd, &img), LNV_ERR_INVALID_DATA);
         LNV_CHECK(img.pixels == NULL);
@@ -423,7 +397,7 @@ static void test_limits_invalid_and_oom(void)
     /* Fail every single allocation in turn for GIF, lossless WebP, and lossy+alpha WebP. */
     for (i = 0u; i < 3u; ++i) {
         size_t len = 0u, step;
-        unsigned char *data = ic_read_data_(k_oom_files[i], &len);
+        unsigned char *data = lnv_image_test_data_(k_oom_files[i], &len);
         bool succeeded = false;
         LNV_REQUIRE(data != NULL);
         for (step = 1u; step <= 32u; ++step) {
@@ -504,8 +478,8 @@ static void test_provider_codecs(void)
 {
     LnvContext *ctx = NULL;
     size_t gif_len = 0u, webp_len = 0u;
-    unsigned char *gif_data = ic_read_data_("still_alpha.gif", &gif_len);
-    unsigned char *webp_data = ic_read_data_("still_lossless.webp", &webp_len);
+    unsigned char *gif_data = lnv_image_test_data_("still_alpha.gif", &gif_len);
+    unsigned char *webp_data = lnv_image_test_data_("still_lossless.webp", &webp_len);
     IcMemBlob_ blobs[3];
     const LnvImageCodec *codecs[2];
 
@@ -608,7 +582,7 @@ static void test_one_size_for_all(void)
 {
     LnvContext *ctx = NULL;
     size_t len = 0u;
-    unsigned char *data = ic_read_data_("still_opaque.gif", &len);
+    unsigned char *data = lnv_image_test_data_("still_opaque.gif", &len);
     LnvImageInfo info;
 
     LNV_REQUIRE(data != NULL);
@@ -627,7 +601,7 @@ static void test_one_size_for_all(void)
     free(data);
 
     /* The frames of these do not cover the whole picture, or are taken away: that is transparent, whatever the header says. */
-    data = ic_read_data_("anim_webp_ops.webp", &len);
+    data = lnv_image_test_data_("anim_webp_ops.webp", &len);
     LNV_REQUIRE(data != NULL);
     data[20] = (unsigned char)(data[20] & ~0x10u);
     LNV_REQUIRE(lnv_image_info(ctx, data, len, &info) == LNV_OK);

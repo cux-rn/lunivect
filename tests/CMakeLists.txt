@@ -666,21 +666,19 @@ if(TARGET Lunivect::Image)
                    image/test_image_colors.c image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
+    target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/image/data")
     if(WIN32)
-        target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv, fopen
+        target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # fopen
     else()
         target_link_libraries(lnv_image_tests PRIVATE m)
     endif()
     lnv_apply_defaults(lnv_image_tests)
     add_test(NAME image.decode COMMAND lnv_image_tests image.)
-    set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit"
-        ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.codecs COMMAND lnv_image_tests image_codecs.)
-    set_tests_properties(image.codecs PROPERTIES TIMEOUT 120 LABELS "unit"
-        ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    set_tests_properties(image.codecs PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.anim COMMAND lnv_image_tests image_anim.)
-    set_tests_properties(image.anim PROPERTIES TIMEOUT 120 LABELS "unit"
-        ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    set_tests_properties(image.anim PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.colors COMMAND lnv_image_tests image_colors.)
     set_tests_properties(image.colors PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
