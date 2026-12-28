@@ -68,7 +68,7 @@ typedef struct LnvListViewDelegate {
 
 - 没有写 `sticky` 的界面：滚动时只多一次“有没有这样的控件”的判断，不多分配。
 - 有 `n` 个：每次滚动 O(n × 它在滚动控件里的深度)。界面只记住写了 `sticky` 的控件，不去找。
-- 只用 `ScrollView` 的程序多不到 1.5 KB，用 `ListView` 的再多不到 1.5 KB。
+- 体积（Windows x64，Release）：所有用界面的程序多 4.6 KB，其中 1.5 KB 是让焦点躲开停住的控件；用 `ListView` 的再多 3 KB。比原来估的（各 1.5 KB）大：`sticky` 是所有控件的属性，布局文件里也能写，做不到不用就不链接。
 
 ## 5. 测试
 
