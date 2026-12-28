@@ -610,7 +610,9 @@ static void test_follow(void)
         tv_step(&f, 16);
         LNV_REQUIRE(f.ui->popups.count == 1u);
         now = lnv_node_window_bounds(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, 0u)->content);
-        LNV_CHECK(fabsf(now.x - p.x) < 8.0f && now.y >= p.y - 1.0f && now.y < in.y + in.h + 8.0f);
+        /* There is no room to the right and below, so its lower right corner lies there. */
+        LNV_CHECK_NEAR(now.x + now.w, p.x, 0.51f);
+        LNV_CHECK(now.y + now.h > p.y - 0.51f && now.y + now.h < (i == 0 ? p.y + 0.51f : in.y + in.h));
         lnv_ui_close_popup(f.ui, LNV_VEC_AT(&f.ui->popups, LnvUiPopupEntry_, 0u)->content);
         tv_step(&f, 16);
     }
