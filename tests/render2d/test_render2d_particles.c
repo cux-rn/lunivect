@@ -1291,9 +1291,10 @@ static void test_particles_homes_of_thin_shapes(void)
         LnvPathData path;
         LNV_REQUIRE(verbs != NULL && pts != NULL);
         for (i = 0u; i < LINES; ++i) {
-            verbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            verbs[i] = LNV_PATH_LINE_TO;
             pts[i] = lnv_vec2((float)i * 0.05f, (i & 1u) != 0u ? 20000.0f : 0.0f);
         }
+        verbs[0] = LNV_PATH_MOVE_TO;
         memset(&path, 0, sizeof(path));
         path.verbs = verbs; path.verb_count = LINES;
         path.points = pts; path.point_count = LINES;
