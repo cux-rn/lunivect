@@ -3266,7 +3266,7 @@ static void td_slow_unsubscribe(LnvModel *m, uint64_t token) { ((TdDoc *)m)->fn[
 
 static const LnvModelVtbl td_slow = {(uint32_t)sizeof(LnvModelVtbl), td_slow_get, td_slow_set, td_slow_subscribe, td_slow_unsubscribe};
 
-/* A model that takes nothing: in the controls the text moves all the same, whatever is in there. */
+/* A model that takes nothing: the target shows what is in there again, and the source has not deleted anything. */
 static void test_unwilling_models(void)
 {
     size_t i;
@@ -3288,9 +3288,9 @@ static void test_unwilling_models(void)
         td_select(from, 4u, 8u);
         td_drag(from, 5u, to, 0u);
         td_step(&f, 16);
-        TD_IS(from, "one |three");
-        td_text_is(to, "two one two three", __LINE__);
-        LNV_CHECK(strcmp(d.text, "one two three") == 0 && td_told(&f, from, "move"));
+        TD_IS(from, "one [two ]three");
+        td_text_is(to, "one two three", __LINE__);
+        LNV_CHECK(strcmp(d.text, "one two three") == 0 && td_told(&f, from, "copy"));
         td_close(&f);
     }
 }

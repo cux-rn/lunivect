@@ -156,6 +156,14 @@ static bool lnv_lay_is_rtl_mirror_(const LnvUiNode_ *n)
     return n->layout_cache.direction == 2u && (n->layout_cache.flags & LNV_UI_HOT_FLAG_MIRROR) != 0u;
 }
 
+/* Whether the start of its slot is on the right for `n`: that is about the container. Its own direction is about what is in it. */
+static bool lnv_lay_starts_right_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiNode_ *pn = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
+    if (pn == NULL) return lnv_lay_is_rtl_mirror_(n);
+    return lnv_lay_is_rtl_mirror_(pn) && (n->layout_cache.flags & LNV_UI_HOT_FLAG_MIRROR) != 0u;
+}
+
 static bool lnv_lay_rect_eq_(LnvRect a, LnvRect b)
 {
     return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
@@ -431,6 +439,8 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     uint8_t ha = n->layout_cache.h_align;
     uint8_t va = n->layout_cache.v_align;
     const bool can_center = stretch_is_center && n->layout.has_measured != 0u;
+    const bool rtl_mirror = lnv_lay_starts_right_(ui, n);
+    const uint8_t arranged = rtl_mirror ? 3u : 1u;
     const bool center_w = can_center && ha == 0u && n->layout_cache.width.unit != LNV_UNIT_FILL;
     const bool center_h = can_center && va == 0u && n->layout_cache.height.unit != LNV_UNIT_FILL;
 
@@ -450,7 +460,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     /* Clean-subtree arrange skip (PR #85 review #5): since parent_win_origin is pixel-snapped and
        window_bounds is summed on query, unchanged local slot_rect keeps exact pixel-snapped bounds!
        What a percentage is of can have changed all the same, because of a sibling (KI-2090): then look at the result. */
-    clean = n->layout.has_arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u && lnv_lay_rect_eq_(slot_rect, n->layout.last_slot);
+    clean = n->layout.has_arranged == arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u && lnv_lay_rect_eq_(slot_rect, n->layout.last_slot);
     if (clean && !lnv_lay_has_percent_(n, true) && !lnv_lay_has_percent_(n, false)) return;
 
     if (center_w) ha = 2u;
@@ -495,7 +505,6 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
      * Use unclamped slot-minus-margins for alignment offsets so right/bottom/center edges stay symmetric even when
      * a cramped slot is narrower than the child's horizontal or vertical margins. */
     {
-        bool rtl_mirror = lnv_lay_is_rtl_mirror_(n);
         float raw_w = slot_rect.w - (m.left + m.right);
         float raw_h = slot_rect.h - (m.top + m.bottom);
         if (rtl_mirror) {
@@ -532,7 +541,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         bool was_arr = n->layout.has_arranged != 0u;
         n->layout.bounds = bounds;
         n->layout.last_slot = slot_rect;
-        n->layout.has_arranged = 1u;
+        n->layout.has_arranged = arranged;
         n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
         if (ui->motion != NULL) ui->motion->hooks->on_arrange(ui, n, prev_b, was_arr);
     }

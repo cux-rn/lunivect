@@ -578,7 +578,7 @@ typedef struct LnvUiLayoutState_ {
     LnvConstraints last_constraints;
     LnvMeasureResult measured;
     uint8_t has_measured;
-    uint8_t has_arranged;
+    uint8_t has_arranged; /* 0: not yet; else 1, and 2 as well if the start of the slot was on the right */
     uint8_t not_begun;           /* of the classes that the node has the states of, from its own down: `init` has not succeeded, so no
                                   * `fini` (here because here is room) */
     uint8_t motion_flags;        /* LNV_UI_MOT_* (ui_motion.c; occupies former padding byte, zero size growth) */

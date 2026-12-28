@@ -375,7 +375,7 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
 - **测量**：自下而上。父节点给子节点约束，`max` 可以是 INFINITY；子节点返回期望尺寸和可选的基线。结果按约束缓存：约束不变、子树不脏时直接返回缓存。
 - **排列**：自上而下，父节点给子节点最终矩形（扣除外边距之后）。
 - **取整**：最终矩形的左上和右下各自在物理像素上取整，`x0 = round(x × s) / s`，右下角同理。所以相邻节点没有缝隙，1 px 的边框清晰。正好在一个像素中间的边（很常见，例如 1.5 倍缩放时四等分）向右、向下，并有 1/64 像素的余地，这样浮点误差不会让两边各取一个（2026-12-25 补，`KI-2096`）。
-- **RTL**：有效方向为 RTL 且 `mirror` 为真时，Row 的主轴、`Column` 的 `crossAlign`（`start` 是右边）、Dock 的左右、Grid 的列顺序都镜像。`hAlign = stretch` 而占不满格子（有 `maxWidth`）的，按 `start` 摆（2026-12-28 补，`KI-2091`、`KI-2118`）。Absolute 的 `left` 和 `right` 不互换。
+- **RTL**：有效方向为 RTL 且 `mirror` 为真时，Row 的主轴、`Column` 的 `crossAlign`（`start` 是右边）、Dock 的左右、Grid 的列顺序都镜像。`hAlign = stretch` 而占不满格子（有 `maxWidth`）的，按 `start` 摆（2026-12-28 补，`KI-2091`、`KI-2118`）。子节点的 `start` 在哪一边看容器的方向和 `mirror`，不看它自己的 `direction`：从左到右的页面里放一块 `direction = rtl` 的内容，那一块仍然在左边。子节点自己写 `mirror = false` 时始终在左边。Absolute 的 `left` 和 `right` 不互换。
 - **单位换算**：
   - `%` 相对父容器在该轴上可用的空间。父容器在该轴上不限（INFINITY）时，按 `auto` 处理。各容器的“可用空间”（2026-12-25 补，`KI-2090`）：
     - 一般是父容器内框的大小，先减去子节点自己的外边距。`Row`、`Column` 的主轴也是，不减去兄弟节点和 `gap`：`50%`、`50%` 加上 `gap` 会超出，要分剩余空间用 `fill`；

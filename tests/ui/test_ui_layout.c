@@ -3244,7 +3244,7 @@ static void test_layout_random_rtl_mirror(void)
 
         for (i = 1; i < count; ++i) {
             int p = arr[i].parent_idx;
-            bool should_mirror = !arr[p].fixed_dir && !arr[i].fixed_dir && arr[p].mirror && !arr[p].is_absolute && arr[i].mirror;
+            bool should_mirror = !arr[p].fixed_dir && arr[p].mirror && !arr[p].is_absolute && arr[i].mirror;
             LnvValue pv_pad, pv_brd;
             float inset_x, span_w;
             float exp_x;
@@ -3341,6 +3341,60 @@ static void test_layout_rtl_stretch_max_width(void)
 
     lnv_ui_destroy(ui);
     lnv_context_destroy(ctx);
+}
+
+/* On which side a child starts is about the container. Its own direction is about what is in it. */
+static void test_layout_rtl_island(void)
+{
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_STACK, LNV_WIDGET_COLUMN, LNV_WIDGET_PANEL, LNV_WIDGET_GRID};
+    size_t i;
+    uint32_t align, child_dir, dir, nomir;
+    for (i = 0u; i < LNV_ARRAY_COUNT(boxes); ++i) {
+        for (align = 0u; align < 4u; ++align) for (child_dir = 0u; child_dir < 3u; ++child_dir) for (nomir = 0u; nomir < 2u; ++nomir) {
+            LnvContext *ctx = NULL;
+            LnvUi *ui = NULL;
+            LnvNode box = {0u}, child = {0u}, inner = {0u};
+            LnvValue v;
+            int64_t now = 0;
+            LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, boxes[i], &box) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &child) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &inner) == LNV_OK);
+            v = v_len_dp(200.0f);
+            LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_WIDTH, &v));
+            if (boxes[i] == LNV_WIDGET_PANEL) {
+                v = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+                LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_BORDER_THICKNESS, &v));
+            }
+            v = v_len_dp(50.0f);
+            LNV_CHECK_OK(lnv_node_set(ui, child, LNV_PROP_WIDTH, &v));
+            LNV_CHECK_OK(lnv_node_set_enum(ui, child, LNV_PROP_H_ALIGN, align));
+            if (child_dir != 0u) LNV_CHECK_OK(lnv_node_set_enum(ui, child, LNV_PROP_DIRECTION, child_dir));
+            if (nomir != 0u) LNV_CHECK_OK(lnv_node_set_bool(ui, child, LNV_PROP_MIRROR, false));
+            v = v_len_dp(10.0f);
+            LNV_CHECK_OK(lnv_node_set(ui, inner, LNV_PROP_WIDTH, &v));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+            LNV_CHECK_OK(lnv_node_append(ui, box, child));
+            LNV_CHECK_OK(lnv_node_append(ui, child, inner));
+            for (dir = 1u; dir < 5u; ++dir) { /* and back: the slot of the child stays the same */
+                const bool right = (dir & 1u) == 0u, own = child_dir == 2u || (child_dir == 0u && right);
+                float want = align == 2u ? 75.0f : align == 3u ? 150.0f : 0.0f;
+                LnvRect b;
+                if (right && nomir == 0u) want = 150.0f - want;
+                LNV_CHECK_OK(lnv_node_set_enum(ui, box, LNV_PROP_DIRECTION, right ? 2u : 1u));
+                step_frame(ui, now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+                b = lnv_node_bounds(ui, child);
+                LNV_CHECK_NEAR(b.x, want, 0.01f);
+                LNV_CHECK_NEAR(b.w, 50.0f, 0.01f);
+                b = lnv_node_bounds(ui, inner);
+                LNV_CHECK_NEAR(b.x, own && nomir == 0u ? 40.0f : 0.0f, 0.01f);
+            }
+            lnv_ui_destroy(ui);
+            lnv_context_destroy(ctx);
+        }
+    }
 }
 
 /* KI-2118 (RFC-0011 §5.2): under RTL + mirror, Column mirrors crossAlign (start=right, end=left)
@@ -3696,6 +3750,7 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.one_child_percent", test_one_child_percent},
     {"ui.layout.one_child_not_measured", test_one_child_not_measured},
     {"ui.layout.rtl_stretch_max_width", test_layout_rtl_stretch_max_width},
+    {"ui.layout.rtl_island", test_layout_rtl_island},
     {"ui.layout.rtl_column_cross_align", test_layout_rtl_column_cross_align},
     {"ui.layout.stack_and_fill_max_height_baseline", test_layout_stack_and_fill_max_height_baseline},
     {"ui.layout.unbounded_percent_grid_and_absolute", test_layout_unbounded_percent_grid_and_absolute},

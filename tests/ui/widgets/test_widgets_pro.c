@@ -17034,7 +17034,7 @@ static void sb_send_(SbAll_ *g, LnvEventType type, float x, float y)
         ev.u.pointer.button = LNV_BUTTON_NONE;
         ev.u.pointer.wheel_y = y > 0.0f ? 200.0f : -200.0f;
         ev.u.pointer.wheel_unit_dip = 48.0f;
-        ev.u.pointer.x = 50.0f;
+        ev.u.pointer.x = lnv_node_window_bounds(g->f.ui, g->node).x + 50.0f;
         ev.u.pointer.y = 60.0f;
     }
     LNV_CHECK_OK(lnv_ui_push_event(g->f.ui, &ev));
@@ -17509,7 +17509,7 @@ static void ci_wheel_(SbAll_ *g, float dx, float dy)
     ev.type = LNV_EVENT_POINTER_WHEEL;
     ev.timestamp_ns = g->t;
     ev.u.pointer.pointer_id = 1u;
-    ev.u.pointer.x = 50.0f;
+    ev.u.pointer.x = lnv_node_window_bounds(g->f.ui, g->node).x + 50.0f;
     ev.u.pointer.y = 60.0f;
     ev.u.pointer.wheel_x = dx;
     ev.u.pointer.wheel_y = -dy;

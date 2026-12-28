@@ -2377,6 +2377,7 @@ void lnv_uiev_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_parent)
         ui->hovered_node = (old_parent_attached && lnv_ui_get_node_(ui, old_parent) != NULL) ? old_parent : lnv_uiev_null_node_();
     }
 
+    if (ui->zoom != NULL) ui->zoom->hooks->check(ui); /* of a button that moves its content nobody has been told */
     /* Fix capture and pressed chains for all active pointers referencing n's detached subtree. */
     lnv_uitouch_node_left_(ui, root_h,
                            (old_parent_attached && lnv_ui_get_node_(ui, old_parent) != NULL) ? old_parent : lnv_uiev_null_node_());
