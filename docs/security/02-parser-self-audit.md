@@ -28,6 +28,7 @@
 | Core 路径规范化与 `LnvDirFileSystem` | `src/core/fs.c` | T3, T8 | `LNV_PATH_MAX_BYTES`（4096），段级校验，Windows 精确名称核对 | `path` | 6 | Windows 完整；POSIX 符号链接防护归 `T4S-PLAT-01`（`KI-008`）；`CONIN$`/`CONOUT$` 同步补入 `fs.c` |
 | Core `.lnvpak` 资源包解析 | `src/core/pak.c` | T8 | `LNV_PAK_MAX_ENTRIES`（100k）、`MAX_MEMORY_BYTES`（256 MiB）、`MAX_FILE_BYTES`（4 GiB）、流式 CRC32C、严格 `path_pool_offset` 与 ASCII 大小写冲突拒绝 | `lnvpak` | 3 | 通过 |
 | Image PNG / JPEG 解码（Wuffs） | `src/image/image.c` | T5 | 内存安全 Wuffs 解码器 + 像素尺寸与字节数溢出上限 | `image_png`, `image_jpeg` | 6 / 7 | 通过 |
+| Image GIF / WebP / APNG 逐帧解码（Wuffs；动的 WebP 的外层自己读） | `src/image/codec_gif.c`, `src/image/codec_webp.c`, `src/image/image_anim.c`, `src/image/image.c` | T5 | 尺寸与字节数溢出上限；`ANMF` 帧的位置和大小先核对再解码；帧数不决定分配；工作内存清零，坏文件里不会露出以前的内存 | `image_gif`, `image_webp`, `image_apng` | 8 / 9 / 4 | 通过 |
 | Render2D 2D 路径三角化 | `src/render2d/path.c` | T5, T17 | 顶点数/曲线细分上限、非有限坐标拒绝、索引缓冲溢出检查 | `r2d_path` | 6 | 通过 |
 | Text 字体解析与彩色字形 | `src/text/font_match.c`, `src/text/raster.c`, `src/text/color_font.c` | T6 | 文件大小上限、COLRv1 绘制树深度/剪裁/停靠点数/位图尺寸上限（`LNV_TEXT_MAX_COLOR_*`） | `font` | 9 | 通过；`lnv_freetype` 保留 `TD-016` 单项 UBSan 豁免（见 §3） |
 | Text 排版与断行（HarfBuzz / SheenBidi / libunibreak） | `src/text/layout.c`, `src/text/boundaries.c` | T6, T13 | `LNV_TEXT_MAX_LAYOUT_BYTES`（16 MiB）、run/style 边界校验 | `text_layout` | 4 | 通过；`lnv_sheenbidi` 保留 `TD-015` 宏（见 §3） |
