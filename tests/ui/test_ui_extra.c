@@ -3098,6 +3098,91 @@ static void test_binding_rebind_preserves_old_on_failure(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-363 (RFC-0011 §9 Rule 1): two-way write-back must send the property's current value after
+ * property_changed (e.g. clamped by the widget), not the raw incoming argument, and only once. */
+static void test_binding_write_back_uses_clamped_value(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvWidgetClassId wid = 0u;
+    LnvNode box, slider;
+    RandBindModel_ m;
+    LnvPropertyDesc pdescs[2];
+    LnvWidgetClassDesc wdesc;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+
+    memset(pdescs, 0, sizeof(pdescs));
+    pdescs[0].name = "rbValA";
+    pdescs[0].type = LNV_VALUE_INT32;
+    pdescs[0].flags = LNV_PROP_BINDABLE;
+    pdescs[0].default_value.type = LNV_VALUE_INT32;
+    pdescs[0].default_value.u.i = 10;
+    pdescs[0].min_value = -100.0f;
+    pdescs[0].max_value = 200.0f;
+    pdescs[1].name = "rbValB";
+    pdescs[1].type = LNV_VALUE_INT32;
+    pdescs[1].flags = LNV_PROP_BINDABLE;
+    pdescs[1].default_value.type = LNV_VALUE_INT32;
+    pdescs[1].default_value.u.i = 10;
+    pdescs[1].min_value = -100.0f;
+    pdescs[1].max_value = 200.0f;
+    memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.size = (uint32_t)sizeof(wdesc);
+    wdesc.name = "ClampBox363";
+    wdesc.properties = pdescs;
+    wdesc.property_count = 2u;
+    wdesc.callbacks = &rb_widget_cbs_;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wdesc, &wid) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_find_property(ui, "rbValA", &rb_prop_a_) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_find_property(ui, "rbValB", &rb_prop_b_) == LNV_OK);
+
+    box.id = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, wid, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &rb_model_vtbl_;
+    m.vals[0] = 10;
+
+    bd.model = &m.base;
+    bd.path = "p0";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, box, rb_prop_a_, &bd, NULL));
+
+    LNV_CHECK_OK(lnv_node_set_int(ui, box, rb_prop_a_, 75));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, rb_prop_a_), 50);
+    LNV_CHECK_EQ_INT(m.vals[0], 50);
+    LNV_CHECK_EQ_U64(m.set_calls[0], 1u);
+
+    /* Built-in SpinBox with min=0, max=0.5: setting 0.9 clamps to 0.5 and writes 0.5 to store. */
+    slider.id = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SPIN_BOX, &slider) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), slider));
+    LNV_CHECK_OK(lnv_node_set_float(ui, slider, LNV_PROP_MIN, 0.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, slider, LNV_PROP_MAX, 0.5f));
+    v = p5_val_f32(0.2f);
+    LNV_CHECK_OK(lnv_store_set(st, "v", &v));
+    bd.model = lnv_store_model(st);
+    bd.path = "v";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, slider, LNV_PROP_VALUE, &bd, NULL));
+
+    LNV_CHECK_OK(lnv_node_set_float(ui, slider, LNV_PROP_VALUE, 0.9f));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, slider, LNV_PROP_VALUE), 0.5f, 1e-5f);
+    LNV_CHECK_OK(lnv_store_get(st, "v", &v));
+    LNV_CHECK_NEAR(v.u.f, 0.5f, 1e-5f);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -3111,6 +3196,7 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.path_outlives_binding", test_binding_path_outlives_binding},
     {"ui.binding.qa_store_conic_gradient_angle", test_qa_store_conic_gradient_angle},
     {"ui.binding.rebind_preserves_old_on_failure", test_binding_rebind_preserves_old_on_failure},
+    {"ui.binding.write_back_uses_clamped_value", test_binding_write_back_uses_clamped_value},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 

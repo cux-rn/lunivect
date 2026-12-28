@@ -916,7 +916,14 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     if (n != NULL && !(ui->binding_apply_node.id == node_h.id && ui->binding_apply_prop == prop_id) &&
         layer == LNV_SOURCE_LOCAL &&
         (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
-        lnv_uibind_on_prop_set_(ui, node_h, prop_id, val);
+        /* RFC-0011 §9 Rule 1 (KI-363): write back the current property value, not the raw incoming
+         * argument; if property_changed overwrote this property, that inner write already pushed it. */
+        const LnvUiOwnPropSlot_ *cur_slot = lnv_uiprop_find_own_(n, prop_id);
+        if (cur_slot != NULL && cur_slot->write_seq == write_seq) {
+            LnvValue cur_val;
+            lnv_uival_materialize_(ui, &cur_slot->value, &cur_val);
+            lnv_uibind_on_prop_set_(ui, node_h, prop_id, &cur_val);
+        }
     }
     lnv_uival_free_(ui, &replaced.value);
     if (prop_id == LNV_PROP_ENABLED && notify_widget && ui->popups.count > 0u) {
