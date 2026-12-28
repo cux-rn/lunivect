@@ -637,6 +637,69 @@ static void test_one_size_for_all(void)
     lnv_context_destroy(ctx);
 }
 
+/* A GIF of 2 x 2 pixels, put together from blocks. */
+static size_t ic_put_(unsigned char *at, size_t len, const void *block, size_t size)
+{
+    memcpy(at + len, block, size);
+    return len + size;
+}
+
+static void test_gif_blocks(void)
+{
+    static const unsigned char head[] = {'G', 'I', 'F', '8', '9', 'a', 2, 0, 2, 0, 0x80, 0, 0, 200, 30, 30, 0, 0, 0};
+    static const unsigned char data[] = {8, 6, 0, 1, 8, 4, 16, 16, 0};   /* four pixels of colour 0 */
+    static const unsigned char palette[] = {0x21, 0xF9, 0x3B, 0, 0, 0};  /* colours that look like blocks */
+    /* Loops: {how often to do it again, or -1; which name}, before the first frame and after the second one. */
+    static const struct { int first, second; bool other_name, beyond, own_palette; uint32_t loops; } k[] = {
+        {-1, -1, false, false, false, 1u}, {-1, -1, false, true, false, 1u}, {3, -1, true, false, false, 4u}, {3, 0, false, false, false, 0u},
+        {0, 7, false, true, true, 8u}, {-1, 2, false, false, true, 3u},
+    };
+    LnvContext *ctx = NULL;
+    size_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (i = 0u; i < sizeof(k) / sizeof(k[0]); ++i) {
+        unsigned char gif[256];
+        size_t len = ic_put_(gif, 0u, head, sizeof(head));
+        const LnvImageCodec *codec = lnv_image_codec_gif();
+        LnvImageAnimationDesc ad = lnv_image_animation_desc_default();
+        LnvImageAnimationInfo info;
+        LnvImageAnimation *a = NULL;
+        LnvImageFrame f;
+        int part, frames = 0;
+        for (part = 0; part < 4; ++part) {
+            if (part == 0 || part == 3) {
+                const int again = part == 0 ? k[i].first : k[i].second;
+                unsigned char loop[19] = {0x21, 0xFF, 11, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0', 3, 1, 0, 0, 0};
+                if (again < 0) continue;
+                if (k[i].other_name) memcpy(loop + 3, "ANIMEXTS1.0", 11u);
+                loop[16] = (unsigned char)again;
+                len = ic_put_(gif, len, loop, sizeof(loop));
+            } else {
+                unsigned char frame[10] = {0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0};
+                if (part == 2 && k[i].beyond) {   /* only the first one can make the picture larger */
+                    frame[5] = 9u;
+                    frame[7] = 5u;
+                }
+                if (k[i].own_palette) frame[9] = 0x80u;
+                len = ic_put_(gif, len, frame, sizeof(frame));
+                if (k[i].own_palette) len = ic_put_(gif, len, palette, sizeof(palette));
+                len = ic_put_(gif, len, data, sizeof(data));
+            }
+        }
+        gif[len++] = 0x3Bu;
+        ad.codecs = &codec;
+        ad.codec_count = 1u;
+        LNV_REQUIRE(lnv_image_animation_create(ctx, gif, len, &ad, &a) == LNV_OK);
+        LNV_CHECK_OK(lnv_image_animation_info(a, &info));
+        LNV_CHECK_EQ_U64(info.loop_count, k[i].loops);
+        LNV_CHECK(info.width == 2u && info.height == 2u && !info.has_alpha);
+        while (lnv_image_animation_next(a, &f) == LNV_OK) frames++;
+        LNV_CHECK_EQ_INT(frames, k[i].beyond ? 1 : 2);   /* there are too few pixels for a larger one */
+        lnv_image_animation_destroy(a);
+    }
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(image_codecs) = {
     {"image_codecs.detect_and_info_no_codec", test_detect_and_info_no_codec},
     {"image_codecs.missing_codec_and_args", test_missing_codec_and_args},
@@ -644,5 +707,6 @@ LNV_TEST_SUITE(image_codecs) = {
     {"image_codecs.limits_invalid_and_oom", test_limits_invalid_and_oom},
     {"image_codecs.provider_codecs", test_provider_codecs},
     {"image_codecs.one_size_for_all", test_one_size_for_all},
+    {"image_codecs.gif_blocks", test_gif_blocks},
 };
 LNV_TEST_SUITE_COUNT(image_codecs);

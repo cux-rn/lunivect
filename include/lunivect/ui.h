@@ -2906,10 +2906,10 @@ typedef struct LnvUiFrame {
 
 typedef struct LnvUiFrames {
     uint32_t size;                         /* = sizeof(LnvUiFrames) */
-    void *user;
+    void *user;                            /* which source it is: no two have the same, except for NULL */
     uint32_t width, height;
     uint32_t loop_count;                   /* 0: for ever */
-    /* The next frame; `restart`: the first one again. LNV_ERR_NOT_FOUND after the last one; any other error ends this time through as well,
+    /* The next frame; `restart`: the first one again, also after the end. LNV_ERR_NOT_FOUND after the last one; any other error ends this time through as well,
      * and the pixels that it gave before may have changed. */
     LnvResult (*next)(void *user, bool restart, LnvUiFrame *out_frame);
     void (*release)(void *user);           /* optional; called once when the widget no longer needs it */
@@ -2919,7 +2919,7 @@ typedef struct LnvUiFrames {
  * Attach an animated frame source to an `AnimatedImage` node, or pass NULL to clear it.
  * Replaces any previous source (calling its `release` once). Fetches frame 0 immediately; if
  * `frames` is rejected or frame 0 fails, returns an error without calling `frames->release`, and the previous source stays.
- * The source that is there already (same `user` and `release`) starts again and is not released.
+ * The source that is there already (the same `user`; if that is NULL, the same `release`) starts again and is not released.
  *
  * @thread ui-thread
  * @ownership Borrows `ui`; on `LNV_OK` takes ownership of `frames->user` until `release` is called.

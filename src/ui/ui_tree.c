@@ -923,9 +923,19 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
         info->content_scale != ui->frame.content_scale) {
         ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
     }
+    if (ui->has_frame && info->clock_generation != ui->frame.clock_generation) {   /* times of the other clock mean nothing any more */
+        LnvUiLate_ *l;
+        for (l = ui->late; l != NULL; l = l->next) l->at_ns = 0;
+    }
     ui->frame = *info;
     ui->has_frame = true;
     return LNV_OK;
+}
+
+/* What has stopped because of it asks for the time when it is drawn, so a change means one more frame. */
+static bool lnv_ui_less_motion_(const LnvUi *ui)
+{
+    return ui->anim_driver != NULL && lnv_anim_driver_reduced_motion(ui->anim_driver);
 }
 
 
@@ -1061,6 +1071,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_update: called re-entrantly");
     }
     ui->in_update = true;
+    ui->less_motion = lnv_ui_less_motion_(ui);
 
     /* 1. Drain and run tasks posted via lnv_ui_post (reuse post_drain for zero steady-state allocs). */
     lnv_mutex_lock(&ui->post_mutex);
@@ -1233,7 +1244,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) ||
+    if (ui->tree_dirty != 0u || has_posted || ui->less_motion != lnv_ui_less_motion_(ui) || lnv_uibind_needs_frame_(ui) ||
         lnv_w_list_view_needs_frame_(ui) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
     }

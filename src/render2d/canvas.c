@@ -573,6 +573,7 @@ static bool r2d_intersect_box_with_scissor(const LnvCanvas *c, float x0f, float 
 bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect)
 {
     const LnvMat3 m = r2d_phys_transform(c);
+    const float smooth = m.m[1] == 0.0f && m.m[3] == 0.0f ? 0.0f : 2.0f;   /* a slanted edge has a soft border outside of it */
     float x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
     uint32_t i, box[4];
     for (i = 0u; i < 4u; ++i) {
@@ -582,7 +583,8 @@ bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect)
         x1 = fmaxf(x1, p.x);
         y1 = fmaxf(y1, p.y);
     }
-    return c->opacity > 0.0f && r2d_intersect_box_with_scissor(c, x0, y0, x1, y1, &box[0], &box[1], &box[2], &box[3]);
+    return c->opacity > 0.0f &&
+           r2d_intersect_box_with_scissor(c, x0 - smooth, y0 - smooth, x1 + smooth, y1 + smooth, &box[0], &box[1], &box[2], &box[3]);
 }
 
 /* Build an analytical SDF clip entry in the current pass's physical coordinates.
