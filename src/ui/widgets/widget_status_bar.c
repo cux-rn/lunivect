@@ -559,8 +559,10 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             c_fg = sec->cached_enabled ? fg : fg_dis;
             if (sec->cached_enabled && (int32_t)i == st->pressed_idx) {
                 lnv_canvas_fill_rect(canvas, r, &p_press);
+                c_fg = lnv_w_on_fill_(ui, n, c_fg, press_bg);
             } else if (sec->cached_enabled && (int32_t)i == st->hovered_idx) {
                 lnv_canvas_fill_rect(canvas, r, &p_hover);
+                c_fg = lnv_w_on_fill_(ui, n, c_fg, hover_bg);
             }
         }
 

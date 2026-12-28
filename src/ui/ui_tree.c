@@ -162,6 +162,7 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
         if (p->child_count > 0u) p->child_count--;
         lnv_ui_mark_node_dirty_(ui, p, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     }
+    lnv_uisticky_release_(ui, n);
     n->parent.id = 0u;
     n->prev_sibling.id = 0u;
     n->next_sibling.id = 0u;
@@ -200,6 +201,7 @@ static void lnv_uitree_mark_destroying_rec_(LnvUi *ui, LnvUiNode_ *n)
 {
     LnvNode child = n->first_child;
     n->flags |= LNV_UI_NODE_FLAG_DESTROYING;
+    if ((n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) != 0u) lnv_uisticky_forget_(ui, n);
     lnv_uianim_cancel_for_node_(ui, n->self_handle);
     while (child.id != 0u) {
         uint64_t raw = lnv_ui_decode_handle_(ui, child.id);
@@ -247,6 +249,7 @@ static void lnv_uitree_strip_node_(LnvUi *ui, LnvUiNode_ *n, bool keep_safe)
     bool keep;
     /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
     n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
+    if ((n->layout_cache.sticky & LNV_UI_STICKY_IN_LIST_) != 0u) lnv_uisticky_forget_(ui, n);
     if (keep_safe) n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXITING;
     if (ui->motion != NULL) ui->motion->hooks->on_node_reclaim(ui, n);
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
@@ -689,6 +692,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->widget_node_scratch, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->canvas_draws, alloc, sizeof(LnvUiCanvasDrawEntry_), LNV_ALIGNOF(LnvUiCanvasDrawEntry_));
     lnv_vec_init(&ui->list_views, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
+    lnv_vec_init(&ui->sticky_nodes, alloc, sizeof(LnvUiStickyEntry_), LNV_ALIGNOF(LnvUiStickyEntry_));
     lnv_vec_init(&ui->split_scratch, alloc, 1u, 8u);
     lnv_uiscroll_init_(ui);
     lnv_uisb_init_(ui);
@@ -741,6 +745,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uitext_ext_table_destroy_(ui);
         lnv_uival_pool_destroy_(&ui->strings);
         lnv_vec_destroy(&ui->split_scratch);
+        lnv_vec_destroy(&ui->sticky_nodes);
         lnv_vec_destroy(&ui->list_views);
         lnv_vec_destroy(&ui->canvas_draws);
         lnv_vec_destroy(&ui->widget_node_scratch);
@@ -861,6 +866,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uitext_ext_table_destroy_(ui);
     lnv_uival_pool_destroy_(&ui->strings);
     lnv_vec_destroy(&ui->split_scratch);
+    lnv_vec_destroy(&ui->sticky_nodes);
     lnv_vec_destroy(&ui->list_views);
     lnv_vec_destroy(&ui->canvas_draws);
     lnv_vec_destroy(&ui->widget_node_scratch);
@@ -919,13 +925,28 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
     if (ui->has_frame && info->clock_generation == ui->frame.clock_generation && info->time_ns < ui->frame.time_ns) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_begin_frame: time_ns must be non-decreasing");
     }
-    if (!ui->has_frame || info->width != ui->frame.width || info->height != ui->frame.height ||
-        info->content_scale != ui->frame.content_scale) {
-        ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+    {
+        const bool scale_changed = (!ui->has_frame && info->content_scale != 1.0f) ||
+                                   (ui->has_frame && info->content_scale != ui->frame.content_scale);
+        if (!ui->has_frame || info->width != ui->frame.width || info->height != ui->frame.height ||
+            info->content_scale != ui->frame.content_scale) {
+            ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+        }
+        if (ui->has_frame && info->clock_generation != ui->frame.clock_generation) {   /* times of the other clock mean nothing any more */
+            LnvUiLate_ *l;
+            for (l = ui->late; l != NULL; l = l->next) l->at_ns = 0;
+        }
+        ui->frame = *info;
+        ui->has_frame = true;
+        if (scale_changed) lnv_uiprop_refresh_borders_for_scale_(ui);
     }
-    ui->frame = *info;
-    ui->has_frame = true;
     return LNV_OK;
+}
+
+/* What has stopped because of it asks for the time when it is drawn, so a change means one more frame. */
+static bool lnv_ui_less_motion_(const LnvUi *ui)
+{
+    return ui->anim_driver != NULL && lnv_anim_driver_reduced_motion(ui->anim_driver);
 }
 
 
@@ -1061,6 +1082,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_update: called re-entrantly");
     }
     ui->in_update = true;
+    ui->less_motion = lnv_ui_less_motion_(ui);
 
     /* 1. Drain and run tasks posted via lnv_ui_post (reuse post_drain for zero steady-state allocs). */
     lnv_mutex_lock(&ui->post_mutex);
@@ -1168,6 +1190,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
         }
     }
     if (r == LNV_OK && ui->motion != NULL) ui->motion->hooks->end_layout(ui);
+    if (r == LNV_OK && ui->sticky_nodes.count > 0u) lnv_uisticky_check_(ui); /* now it is known what goes with a motion */
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
        mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11).
        Clear the same bits on active secondary viewports too so idle floating aux windows stop
@@ -1233,7 +1256,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
 
     has_posted = lnv_atomic_load_u32(&ui->post_count, LNV_ORDER_ACQUIRE) != 0u;
 
-    if (ui->tree_dirty != 0u || has_posted || lnv_uibind_needs_frame_(ui) ||
+    if (ui->tree_dirty != 0u || has_posted || ui->less_motion != lnv_ui_less_motion_(ui) || lnv_uibind_needs_frame_(ui) ||
         lnv_w_list_view_needs_frame_(ui) || lnv_uisem_needs_frame_(ui) || lnv_uiscroll_needs_frame_(ui)) {
         return true;
     }
@@ -3143,6 +3166,8 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_viewport_metrics: invalid metrics");
     }
     if (viewport == LNV_VIEWPORT_MAIN) {
+        const bool scale_changed = (!ui->has_frame && metrics->content_scale != 1.0f) ||
+                                   (ui->has_frame && ui->frame.content_scale != metrics->content_scale);
         if (!ui->has_frame || ui->frame.width != metrics->width || ui->frame.height != metrics->height ||
             ui->frame.content_scale != metrics->content_scale) {
             ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
@@ -3154,6 +3179,7 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
         ui->frame.height = metrics->height;
         ui->frame.content_scale = metrics->content_scale;
         ui->has_frame = true;
+        if (scale_changed) lnv_uiprop_refresh_borders_for_scale_(ui);
         return LNV_OK;
     }
     {
@@ -3163,6 +3189,7 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
         }
         if (slot->metrics.width != metrics->width || slot->metrics.height != metrics->height ||
             slot->metrics.content_scale != metrics->content_scale) {
+            const bool scale_changed = slot->metrics.content_scale != metrics->content_scale;
             LnvUiNode_ *rn = lnv_ui_get_node_(ui, slot->root);
             slot->metrics = *metrics;
             slot->metrics.size = (uint32_t)sizeof(LnvUiViewportMetrics);
@@ -3175,6 +3202,7 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
                 rn->dirty |= (uint16_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
             }
             ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+            if (scale_changed) lnv_uiprop_refresh_borders_for_scale_(ui);
         }
     }
     return LNV_OK;

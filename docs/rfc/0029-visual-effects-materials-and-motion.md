@@ -1529,7 +1529,7 @@ LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *c
 - **UI 节点属性**（`ui_widgets.h` 增量新增，`@stability experimental`）：`filter`、`backdropFilter`、`boxShadow`（多层列表，支持 `inset`）、`material`（`none` / `acrylic` / `mica` / `glass`）、`transform3d`；对应属性标记 `LNV_PROP_ANIMATABLE`。
 - **主题令牌与默认风格**：增加材质、阴影层级（elevation `0..5`，每级由环境光阴影与主光阴影两层组成，可选表面着色，即双光源海拔阴影）与发光颜色语义令牌；默认 Dark/Light 主题对弹出层、菜单、Toast 与侧边栏提供可选材质样式开关。
 - **Layout 语言语法**：扩展 `.lnvl` / `.lnvlb` 解析、语义校验与编码器，支持上述属性声明与值字面量（保留向后兼容与 fuzz 语料）。
-- **吸顶定位（#66）**：归属 `Lunivect::UI` 布局引擎（见 OQ-7），新增 `sticky` 布尔属性与 `stickyOffset` 长度属性；在 `ScrollView` / `ListView` 的渲染与命中阶段按当前滚动偏移钳制分组标题位置，不触发布局重算。
+- **吸顶定位（#66）**（以 `RFC-0050` 为准）：归属 `Lunivect::UI` 布局引擎（见 OQ-7），新增 `sticky` 布尔属性与 `stickyOffset` 长度属性；在 `ScrollView` / `ListView` 的渲染与命中阶段按当前滚动偏移钳制分组标题位置，不触发布局重算。
 - **磁吸与自定义光标层（#67）**：提供磁吸偏移修饰器（指针距中心 `< radius` 时按阻尼曲线微移）及独立顶层平滑跟随光标渲染层（遵守“减少动画”）。
 
 ### 6.4 `T6-FX-10` 第 1 部分精确接口：控件的阴影、滤镜与毛玻璃（Claude，2026-12-23）
@@ -1800,6 +1800,8 @@ OS 查询与变更监听：
 ---
 
 ## 9. 取色、动图、设计令牌与外部格式模块（#9, #23, #30, #38, #44, L）
+
+> §9.1 和 §9.2 由 `RFC-0049` 取代，接口以那里为准；§9.3 不进 1.0（`RFC-0049` §7）。
 
 ### 9.1 从图片取主题色（#38）
 

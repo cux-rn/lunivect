@@ -8,6 +8,7 @@
     "Node",
     "Control",
     "MenuSeparator",
+    "ParticleView",
     "Absolute",
     "Button",
     "Calendar",
@@ -56,6 +57,7 @@
     "TreeView",
     "VideoView",
     "Window",
+    "AnimatedImage",
     "EffectText"
   ],
   "x-widgets": {
@@ -96,7 +98,9 @@
         "windowChrome",
         "accessibleName",
         "accessibleDescription",
-        "accessibleHidden"
+        "accessibleHidden",
+        "sticky",
+        "stickyOffset"
       ],
       "events": [],
       "states": [
@@ -168,6 +172,24 @@
       "summary": "Non-focusable horizontal rule separating groups of items inside a Menu.",
       "properties": [],
       "events": [],
+      "states": []
+    },
+    "ParticleView": {
+      "id": 54,
+      "base": "Node",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests.",
+      "properties": [
+        "hitTestVisible",
+        "playing",
+        "playbackSpeed"
+      ],
+      "events": [
+        "onFinish"
+      ],
       "states": []
     },
     "Absolute": {
@@ -1276,6 +1298,23 @@
         "title"
       ],
       "events": [],
+      "states": []
+    },
+    "AnimatedImage": {
+      "id": 53,
+      "base": "Image",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support.",
+      "properties": [
+        "playing",
+        "playbackSpeed"
+      ],
+      "events": [
+        "onFinish"
+      ],
       "states": []
     },
     "EffectText": {

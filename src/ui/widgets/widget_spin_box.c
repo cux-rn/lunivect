@@ -166,12 +166,16 @@ static void lnv_wsb_sync_props_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
     st->internal_prop_write = true;
     (void)lnv_node_set_float(ui, node, LNV_PROP_MIN, (float)min_v);
     if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    st->internal_prop_write = true;
     (void)lnv_node_set_float(ui, node, LNV_PROP_MAX, (float)max_v);
     if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    st->internal_prop_write = true;
     (void)lnv_node_set_float(ui, node, LNV_PROP_STEP, (float)step_v);
     if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    st->internal_prop_write = true;
     (void)lnv_node_set_int(ui, node, LNV_PROP_DECIMALS, dec_v);
     if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
+    st->internal_prop_write = true;
     (void)lnv_node_set_float(ui, node, LNV_PROP_VALUE, (float)val_v);
     if (lnv_wsb_resolve_(ui, node, &st, NULL) != LNV_OK) return;
     st->internal_prop_write = false;
@@ -187,6 +191,7 @@ static void lnv_wsb_user_apply_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st,
     changed = (next != st->value);
     st->value = next;
     lnv_wsb_sync_props_(ui, node, st);
+    if (lnv_ui_get_node_(ui, node) == NULL) return;
     if (changed) {
         (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
         if (lnv_ui_get_node_(ui, node) == NULL) return;
@@ -366,12 +371,12 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     self->ui, canvas, "chevron-up",
                     lnv_rect(g.inc_rect.x + (g.inc_rect.w - icon_sz) * 0.5f,
                              g.inc_rect.y + (g.inc_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
-                    ic_col);
+                    (st->hovered_part == 1u && !disabled) ? lnv_w_on_fill_(self->ui, n, ic_col, step_hov) : ic_col);
                 lnv_ui_icon_draw_(
                     self->ui, canvas, "chevron-down",
                     lnv_rect(g.dec_rect.x + (g.dec_rect.w - icon_sz) * 0.5f,
                              g.dec_rect.y + (g.dec_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
-                    ic_col);
+                    (st->hovered_part == 2u && !disabled) ? lnv_w_on_fill_(self->ui, n, ic_col, step_hov) : ic_col);
             }
 
             if (tlen > 0u && cr.w > reserved + 6.0f) {
@@ -696,7 +701,11 @@ static void lnv_wsb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     const LnvUiPropEntry_ *pe;
     LnvValue v;
-    if (st == NULL || n == NULL || st->internal_prop_write) return;
+    bool own;
+    if (st == NULL || n == NULL) return;
+    own = st->internal_prop_write;
+    st->internal_prop_write = false;
+    if (own) return;
     pe = lnv_uireg_prop_by_id_(self->ui, prop);
     if (pe == NULL || !lnv_uiprop_is_applicable_(self->ui, n, pe)) return;
     memset(&v, 0, sizeof(v));

@@ -252,16 +252,19 @@ static void lnv_wdlg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             LnvRect br = lnv_rect(bounds.x + st->close_btn_rect.x, bounds.y + st->close_btn_rect.y,
                                   st->close_btn_rect.w, st->close_btn_rect.h);
             LnvRect icon_r = lnv_rect(br.x + 5.0f, br.y + 5.0f, br.w - 10.0f, br.h - 10.0f);
+            LnvColor8 icon_fg = fg;
             if (st->close_pressed) {
                 LnvColor8 bg = lnv_w_theme_color_(ui, n, "color.surfacePressed", lnv_color8(216u, 222u, 232u, 255u));
                 LnvPaint bp = lnv_paint_solid(bg);
                 lnv_canvas_fill_rounded_rect(canvas, br, lnv_corner_radii(4.0f), &bp);
+                icon_fg = lnv_w_on_fill_(ui, n, fg, bg);
             } else if (st->close_hovered) {
                 LnvColor8 bg = lnv_w_theme_color_(ui, n, "color.surfaceHover", lnv_color8(230u, 234u, 240u, 255u));
                 LnvPaint bp = lnv_paint_solid(bg);
                 lnv_canvas_fill_rounded_rect(canvas, br, lnv_corner_radii(4.0f), &bp);
+                icon_fg = lnv_w_on_fill_(ui, n, fg, bg);
             }
-            lnv_ui_icon_draw_(ui, canvas, "close", icon_r, fg);
+            lnv_ui_icon_draw_(ui, canvas, "close", icon_r, icon_fg);
         }
 
         {

@@ -5938,6 +5938,61 @@ static void test_offer_mime_validation(void)
     }
 }
 
+/* KI-2230: dragging started with right or middle mouse button ends only when that initiating button is released;
+ * pressing/releasing left button meanwhile must not end it, and Escape still cancels it cleanly. */
+static void test_right_and_middle_button(void)
+{
+    static const LnvPointerButton k_btns[2] = {LNV_BUTTON_RIGHT, LNV_BUTTON_MIDDLE};
+    int bi;
+    for (bi = 0; bi < 2; ++bi) {
+        DrScene s;
+        LnvPointerButton btn = k_btns[bi];
+        if (!dr_scene(&s)) return;
+        dr_listen(s.card, LNV_UI_EVENT_DRAG_START);
+        dr_listen(s.card, LNV_UI_EVENT_DRAG_END);
+        dr_listen(s.card, LNV_UI_EVENT_POINTER_CANCEL);
+        s.card->starts_in = LNV_UI_EVENT_DRAG_START;
+
+        dr_pointer(&s.f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 0u, btn, 20.0f, 20.0f, 0u);
+        dr_step(&s.f, 16);
+        dr_move(&s.f, 60.0f, 100.0f);
+        DR_EXPECT(&s.f, "start(card) cancel(card) end(card)");
+        LNV_CHECK_OK(s.card->started);
+        dr_move(&s.f, 110.0f, 20.0f);
+        DR_EXPECT(&s.f, "over(box new move app/card)");
+
+        /* Left button down + up while right/middle drag is active must NOT end or cancel the drag. */
+        dr_pointer(&s.f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 0u, LNV_BUTTON_LEFT, 110.0f, 20.0f, 0u);
+        dr_step(&s.f, 16);
+        dr_pointer(&s.f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 0u, LNV_BUTTON_LEFT, 110.0f, 20.0f, 0u);
+        dr_step(&s.f, 16);
+        LNV_CHECK(lnv_uidrag_get_(s.f.ui)->own != NULL);
+        DR_EXPECT(&s.f, "");
+
+        /* Releasing the initiating button completes the drop and fires onDragFinish. */
+        dr_pointer(&s.f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 0u, btn, 110.0f, 20.0f, 0u);
+        dr_step(&s.f, 16);
+        DR_EXPECT(&s.f, "drop(box move app/card -) finish(card move remove)");
+        LNV_CHECK(lnv_uidrag_get_(s.f.ui)->own == NULL);
+
+        /* Escape cancels a right/middle-button drag, and releasing that button clears the dead press. */
+        dr_pointer(&s.f, LNV_EVENT_POINTER_DOWN, LNV_POINTER_MOUSE, 0u, btn, 20.0f, 20.0f, 0u);
+        dr_step(&s.f, 16);
+        dr_move(&s.f, 60.0f, 100.0f);
+        DR_EXPECT(&s.f, "start(card) cancel(card) end(card)");
+        dr_key(&s.f, LNV_EVENT_KEY_DOWN, LNV_KEY_ESCAPE, 0u, false);
+        dr_key(&s.f, LNV_EVENT_KEY_UP, LNV_KEY_ESCAPE, 0u, false);
+        dr_step(&s.f, 16);
+        DR_EXPECT(&s.f, "finish(card none cancelled)");
+        LNV_CHECK(lnv_uidrag_get_(s.f.ui)->own == NULL);
+        LNV_CHECK(lnv_uidrag_get_(s.f.ui)->dead);
+        dr_pointer(&s.f, LNV_EVENT_POINTER_UP, LNV_POINTER_MOUSE, 0u, btn, 60.0f, 100.0f, 0u);
+        dr_step(&s.f, 16);
+        LNV_CHECK(!lnv_uidrag_get_(s.f.ui)->dead);
+        dr_close(&s.f);
+    }
+}
+
 LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.source_ends_in_another_handler", test_source_ends_in_another_handler},
     {"ui.drag.back_on_its_source", test_back_on_its_source},
@@ -6050,5 +6105,6 @@ LNV_TEST_SUITE(ui_drag) = {
     {"ui.drag.styles", test_styles},
     {"ui.drag.no_preview", test_no_preview},
     {"ui.drag.no_allocations", test_no_allocations},
+    {"ui.drag.right_and_middle_button", test_right_and_middle_button},
 };
 LNV_TEST_SUITE_COUNT(ui_drag);

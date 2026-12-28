@@ -2282,6 +2282,82 @@ static void test_observer_announce_flood_safe(void)
     lnv_context_destroy(ctx);
 }
 
+static LnvResult sm_create_focus_row(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_BUTTON, out_node);
+}
+
+static void ki2081_destroy_target_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvNode *target = (LnvNode *)user;
+    LNV_UNUSED(ev);
+    if (target->id != 0u) {
+        LnvNode n = *target;
+        target->id = 0u;
+        lnv_node_destroy(ui, n);
+    }
+}
+
+/* KI-2081: semantic LNV_SEM_ACTION_FOCUS must return LNV_ERR_STALE_HANDLE when FOCUS_LOST or FOCUS_GAINED destroys the node. */
+static void test_focus_action_destroyed_returns_stale(void)
+{
+    static const LnvListModelVtbl k_vtbl = {
+        (uint32_t)sizeof(LnvListModelVtbl), sm_count, NULL, NULL, NULL, sm_sub, sm_unsub
+    };
+    SemMillionModel model;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, lv = {0u}, btn = {0u}, kill_target = {0u};
+    LnvSemanticId kids[8];
+    uint32_t n_kids;
+
+    model.base.vtbl = &k_vtbl;
+    model.count = 4u;
+    del.create_item = sm_create_focus_row;
+    del.bind_item = sm_bind_item;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                LNV_OK);
+    root = lnv_ui_root(ui);
+
+    /* Case 1: ListView focused; FOCUS on a focusable row destroys ListView in FOCUS_LOST. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &model.base));
+    LNV_CHECK_OK(lnv_node_append(ui, root, lv));
+    semex_step(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    n_kids = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(lv), kids, 8u);
+    LNV_REQUIRE(n_kids >= 1u);
+    LNV_CHECK_OK(lnv_node_focus(ui, lv, LNV_FOCUS_PROGRAM));
+    kill_target = lv;
+    LNV_CHECK_OK(lnv_node_on(ui, lv, LNV_UI_EVENT_FOCUS_LOST, 0u, ki2081_destroy_target_, &kill_target, NULL));
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(ui, kids[0], LNV_SEM_ACTION_FOCUS, NULL), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(!lnv_node_is_valid(ui, lv));
+
+    /* Case 2: FOCUS_GAINED destroys the node being focused. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, btn));
+    semex_step(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+    kill_target = btn;
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_FOCUS_GAINED, 0u, ki2081_destroy_target_, &kill_target, NULL));
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(btn), LNV_SEM_ACTION_FOCUS, NULL),
+                     LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(!lnv_node_is_valid(ui, btn));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -2303,5 +2379,6 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.string_overrides_valid_handle", test_string_overrides_valid_handle},
     {"ui.semantics.ex.popup_root_visibility_notifies_structure", test_popup_root_visibility_notifies_structure},
     {"ui.semantics.ex.observer_announce_flood_safe", test_observer_announce_flood_safe},
+    {"ui.semantics.ex.focus_action_destroyed_returns_stale", test_focus_action_destroyed_returns_stale},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);

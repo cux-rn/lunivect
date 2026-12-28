@@ -879,6 +879,7 @@ static bool lnv_uidrag_rows_place_now_(const LnvUi *ui, const LnvUiNode_ *n, con
     memset(&rows, 0, sizeof(rows));
     hooks->info(ui, n, &rows);
     if (rows.count == 0u) return true;
+    if (rows.sticky_top > 0.0f && at.y < rows.sticky_top) return false; /* RFC-0050 §3.7: stuck header is not a drop target */
     a = rows.area;
     at = lnv_vec2(fmaxf(a.x, fminf(at.x, a.x + a.w)), fmaxf(a.y, fminf(at.y, a.y + a.h)));
     if (rows.tree != NULL) return lnv_uidrag_tree_place_(ui, n, hooks, &rows, p, places, at, out, out_mark);

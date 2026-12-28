@@ -9,6 +9,25 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Fixes that change what is seen or heard of existing programs (KI-2069, 2081, 2116, 2151, 2176, 2178, 2230, 2237):
+  - Borders take up whole pixels in the layout as well: at 125 and 150 % what is in a control with a border moves by up to a pixel.
+  - `TableView` applies its `padding` to the header, the rows, the scroll bars and all input, not only to some of them.
+  - With nothing selected the first arrow key in a `TableView` or `TreeView` selects the first row, and PageDown the last one of the page.
+  - A drag ends when the button that began it is let go, not with any other button.
+  - A value for a property that refers to a node is an error in a layout file (`LNVL3002`); it never had an effect.
+- Particles (`T6-FX-08`, RFC-0051, experimental), in the new header `lunivect/render2d_particles.h`:
+  - Added `LnvParticles`: up to 16,384 discs, soft discs, rectangles, streaks or images that are born, fly, turn, fade and die, with wind, swirls and forces, and ready-made styles for confetti, snow, sparks and dust.
+  - Added homes: `lnv_particles_set_homes` pulls each one to its place, and `lnv_particle_homes_from_path`, `_from_pixels` and `_from_text` make such places from a shape, a picture or a text, so that one text can fly apart and become another.
+  - Added the widget `ParticleView` (ID 54), which lets time pass for them, asks for no frames when nothing moves, and has `onFinish`. Register it with `lnv_ui_register_widget_particle_view`.
+- What stays at the edge while the rest scrolls (`T6-FX-10`, RFC-0050, experimental):
+  - Every widget has `sticky` (220, `none`/`top`/`bottom`) and `stickyOffset` (221). In a `ScrollView` it stays at that edge as long as its parent can be seen, above its siblings, also for clicks and screen readers. A custom widget class that registers one of these names with another type fails to register: rename it.
+  - `LnvListViewDelegate` has the new last member `header_of`: the header of the group at the top of a `ListView` stays there, and the next one pushes it out. Delegates of the old size work as before.
+- Tab, Shift+Tab, the arrow keys and `lnv_ui_move_focus` scroll the `ScrollView`, `ScrollArea` and `ZoomArea` around the control that gets the focus until it can be seen, not hidden behind what is stuck there. Until now the focus could go to where nobody saw it.
+- Moving images, WebP and colours of a picture (`T6-FX-11`, `T6-PAR-06`, RFC-0049, experimental):
+  - `lnv_image_detect` and `lnv_image_info` know GIF and WebP. To decode them, put `lnv_image_codec_gif()` or `lnv_image_codec_webp()` in the new members `codecs`, `codec_count` of `LnvImageDecodeDesc` and `LnvImageProviderDesc`; without that they say `LNV_ERR_UNSUPPORTED` and name the codec, and nothing of it is in the program.
+  - Added `LnvImageAnimation`: the frames of a GIF, APNG or WebP one after the other, put together, with their times and what has changed.
+  - Added the widget `AnimatedImage` (ID 53, derived from `Image`) with `playing` (218), `playbackSpeed` (219) and `onFinish`. Register it with `lnv_ui_register_widget_animated_image`; give it an animation with `lnv_animated_image_set` from `lunivect/image_ui.h`, or frames of your own with `lnv_animated_image_set_frames`. It stands still while it is not drawn, and at the first frame if there is to be less motion.
+  - Added `lnv_image_main_colors` and `lnv_image_accent_color`, for a theme that goes with a cover.
 - Text effects (`T6-FX-07`, RFC-0048, experimental):
   - Added `lnv_canvas_draw_text_layout_ex` with `LnvTextDrawDesc`: one paint for the whole text (`fill`), anything the application paints seen through the letters (`paint`), outlines (`outline`, `outline_width`), and a function that moves, scales, turns or fades each piece (`change`, `LnvGlyphPiece`, `LnvGlyphChange`); `lnv_text_layout_piece_count` and `lnv_text_layout_piece` tell what the pieces are (ligatures, joined scripts and emoji sequences are not torn apart). Outlines are kept in the glyph atlas like letters.
   - Added the widget `EffectText` (ID 52, derived from `Text`): `textPaint` (209), `textOutlineWidth` (210), `textOutlineColor` (211), `textReveal` (212) with `textRevealMode` (213) `type`/`fade`/`rise`/`wipe`, `textRestColor` (214), `marquee` (215), `marqueeSpeed` (216), `marqueeGap` (217). Register it with `lnv_ui_register_widget_effect_text`; it is not one of `LNV_WIDGETS_PRO`, so that a program without it does not get larger.

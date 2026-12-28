@@ -152,15 +152,11 @@ LNV_TS_ONCE_ void lnv_text_sel_sync_focusability_(LnvUi *ui, LnvNode node)
 
     if (lnv_ts_resolve_(NULL, ui, node, false, &sel, &v) != LNV_OK || sel == NULL) return;
     want_focus = v.has_links || (v.selectable && v.text_len > 0u);
-    sel->internal_prop_write = true;
     (void)lnv_node_set_bool(ui, node, LNV_PROP_FOCUSABLE, want_focus);
     n = lnv_ui_get_node_(ui, node);
     if (n != NULL) {
         if (want_focus && !v.has_links) n->flags |= LNV_UI_NODE_FLAG_NO_TAB;
         else n->flags = (uint16_t)(n->flags & ~LNV_UI_NODE_FLAG_NO_TAB);
-    }
-    if (lnv_ts_resolve_(NULL, ui, node, false, &sel, &v) == LNV_OK && sel != NULL) {
-        sel->internal_prop_write = false;
     }
 }
 
@@ -459,7 +455,6 @@ void lnv_text_sel_prop_changed_cb_(const LnvWidgetSelf *self, LnvPropId prop)
         lnv_ts_resolve_(NULL, self->ui, self->node, false, &sel, &v) != LNV_OK) {
         return;
     }
-    if (sel != NULL && sel->internal_prop_write) return;
     if (prop == LNV_PROP_SELECTABLE && !v.selectable && sel != NULL) {
         lnv_text_sel_clear_(self->ui, self->node, sel);
     } else if (prop == LNV_PROP_TEXT && sel != NULL) {

@@ -1,0 +1,21 @@
+# file format width height loop_count frame_index duration_ms max_diff sha256_or_raw
+anim_gif_disposals.gif gif 16 16 3 0 100 0 7535b21157430a316a16a6d263e5ac3e9d363c6682ede1a74fda707f0ce73c3e
+anim_gif_disposals.gif gif 16 16 3 1 100 0 4ac085e46817d2908a4a09c06476c43b1ab71537bf4c6eccfc47ba570bdbd3d7
+anim_gif_disposals.gif gif 16 16 3 2 20 0 7249b1a60984d8c2738837936376937c7aa4438b632053d65ab2d2fec771c445
+anim_gif_disposals.gif gif 16 16 3 3 50 0 99981b9c18eb14bbd45efb70ebfdbae10eb4579b13f621a4d988f58e3b770a62
+anim_gif_once.gif gif 12 12 1 0 40 0 92299aa7bf966ac82aa7d5bb3b821d6132e9d3bce47153d296ec698b69dc645a
+anim_gif_once.gif gif 12 12 1 1 60 0 175d77de008a4cb109ccad0154645b0d59ce37d7652928daf564bcb7fc02fc8c
+anim_gif_forever.gif gif 12 12 0 0 30 0 4a3d9929d44dcd209ac09f55f765c3f50b18f88578dd566d27379a2d2f279ca4
+anim_gif_forever.gif gif 12 12 0 1 30 0 fca4f847ddfeaa7cfc8687208c20e57ae2ce0a38aed7ac3e3e72718b26cf111f
+anim_apng_ops.png png 16 16 2 0 100 1 anim_apng_ops_f0.rgba
+anim_apng_ops.png png 16 16 2 1 50 1 anim_apng_ops_f1.rgba
+anim_apng_ops.png png 16 16 2 2 30 1 anim_apng_ops_f2.rgba
+anim_apng_ops.png png 16 16 2 3 100 1 anim_apng_ops_f3.rgba
+anim_apng_forever.png png 12 12 0 0 40 1 anim_apng_forever_f0.rgba
+anim_apng_forever.png png 12 12 0 1 40 1 anim_apng_forever_f1.rgba
+anim_webp_ops.webp webp 16 16 3 0 100 0 7535b21157430a316a16a6d263e5ac3e9d363c6682ede1a74fda707f0ce73c3e
+anim_webp_ops.webp webp 16 16 3 1 40 0 be1172529745cce83b4e9d7bc503f6ce77a69073e6a4a45fa342d18473100853
+anim_webp_ops.webp webp 16 16 3 2 80 0 23487125d166898689343a19f702787df9d00ebc9885352a537100c329307844
+anim_webp_ops.webp webp 16 16 3 3 120 0 aa571fb9ee192f9c12d5bb6b7dfdc8d3e7e32d339c83e5e840865c4a1c398a65
+anim_webp_lossy_alpha.webp webp 16 16 0 0 60 2 anim_webp_lossy_alpha_f0.rgba
+anim_webp_lossy_alpha.webp webp 16 16 0 1 70 2 anim_webp_lossy_alpha_f1.rgba

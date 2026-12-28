@@ -114,6 +114,9 @@ if(NOT ANDROID AND NOT IOS)
             set_tests_properties(${name} PROPERTIES TIMEOUT 60 LABELS "unit")
         endfunction()
         lnv_add_parts_test(core.unused_parts lnv_parts unit/unused_parts_main.c Lunivect::Core core)
+        if(TARGET Lunivect::Image)
+            lnv_add_parts_test(image.unused_codecs lnv_img_codecs image/unused_codecs_main.c Lunivect::Image image)
+        endif()
         if(TARGET Lunivect::Render2D)
             lnv_add_parts_test(render2d.unused_styles lnv_styles render2d/unused_styles_main.c Lunivect::Render2D render2d)
             if(TARGET Lunivect::Text)
@@ -513,6 +516,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_random.c
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
+        render2d/test_render2d_particles.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -552,6 +556,8 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     lnv_apply_defaults(lnv_render2d_tests)
     add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
     set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles.)
+    set_tests_properties(render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(suite ${_lnv_r2d_suites})
         lnv_add_render2d_tests(lnv_render2d_tests render2d ${suite} "unit")
     endforeach()
@@ -656,18 +662,25 @@ endif()
 # ---- Image (T1-IMG-01) ----------------------------------------------------------------------
 # Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
 if(TARGET Lunivect::Image)
-    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_provider.c unit/lnv_test_runner.c)
+    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_codecs.c image/test_image_anim.c
+                   image/test_image_colors.c image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
+    target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/image/data")
     if(WIN32)
-        target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # getenv, fopen
+        target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # fopen
     else()
         target_link_libraries(lnv_image_tests PRIVATE m)
     endif()
     lnv_apply_defaults(lnv_image_tests)
     add_test(NAME image.decode COMMAND lnv_image_tests image.)
-    set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit"
-        ENVIRONMENT "LNV_IMAGE_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    set_tests_properties(image.decode PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME image.codecs COMMAND lnv_image_tests image_codecs.)
+    set_tests_properties(image.codecs PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME image.anim COMMAND lnv_image_tests image_anim.)
+    set_tests_properties(image.anim PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME image.colors COMMAND lnv_image_tests image_colors.)
+    set_tests_properties(image.colors PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
     set_tests_properties(image.provider PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
@@ -1151,6 +1164,9 @@ if(TARGET Lunivect::UI)
         ui/test_ui_row_motion.c
         ui/test_ui_effects.c
         ui/test_ui_effect_text.c
+        ui/test_ui_animated_image.c
+        ui/test_ui_particles.c
+        ui/test_ui_sticky.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
@@ -1185,6 +1201,10 @@ if(TARGET Lunivect::UI)
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
+    if(TARGET Lunivect::Image)
+        target_link_libraries(lnv_ui_tests PRIVATE Lunivect::Image)
+        target_compile_definitions(lnv_ui_tests PRIVATE LNV_TEST_HAS_IMAGE=1)
+    endif()
     lnv_apply_defaults(lnv_ui_tests)
     lnv_test_drag_zero_link(lnv_ui_tests EXPECT_PRESENT)
     add_test(NAME ui.core COMMAND lnv_ui_tests ui.core)
@@ -1267,6 +1287,12 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.effect_text COMMAND lnv_ui_tests ui.effect_text.)
     set_tests_properties(ui.effect_text PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.animated_image COMMAND lnv_ui_tests ui.animated_image.)
+    set_tests_properties(ui.animated_image PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.particles COMMAND lnv_ui_tests ui.particles.)
+    set_tests_properties(ui.particles PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.sticky COMMAND lnv_ui_tests ui.sticky.)
+    set_tests_properties(ui.sticky PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
     set_tests_properties(ui.edge_fade PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)
@@ -1563,7 +1589,8 @@ if(LNV_BUILD_SHARED)
         endif()
     endif()
     if(LNV_ENABLE_RENDER2D)
-        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_particles.h")
     endif()
     if(LNV_ENABLE_PLATFORM)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h"
@@ -1665,9 +1692,12 @@ set(LNV_FUZZ_LIB_json_write Lunivect::Core)
 set(LNV_FUZZ_LIB_lnvpak Lunivect::Core)
 set(LNV_FUZZ_LIB_drop_uri_list Lunivect::Core)   # T5-REF-01 (RFC-0040)
 if(TARGET Lunivect::Image)
-    list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg)   # T1-IMG-01
+    list(APPEND LNV_FUZZ_TARGETS image_png image_jpeg image_gif image_webp image_apng)   # T1-IMG-01, T6-FX-11
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)
     set(LNV_FUZZ_LIB_image_jpeg Lunivect::Image)
+    set(LNV_FUZZ_LIB_image_gif Lunivect::Image)
+    set(LNV_FUZZ_LIB_image_webp Lunivect::Image)
+    set(LNV_FUZZ_LIB_image_apng Lunivect::Image)
 endif()
 if(TARGET Lunivect::Platform)
     list(APPEND LNV_FUZZ_TARGETS clipboard_bmp locale_tag single_instance_ipc fs_watch_queue user_dirs collate)  # T5-PLAT-01 / RFC-0032 / RFC-0035 / RFC-0039 / RFC-0042
@@ -1682,9 +1712,10 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_collate Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
-    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut)      # T2-R2D-02, T6-FX-03b
+    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes) # T2-R2D-02, T6-FX-03b, T6-FX-08
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
     set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
+    set(LNV_FUZZ_LIB_particle_homes Lunivect::Render2D)
 endif()
 if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01

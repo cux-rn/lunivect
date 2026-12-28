@@ -744,7 +744,7 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
         uint32_t tc = sv->u.list.count;
         uint32_t i;
         if (sv->u.list.start + tc > doc->track_count) return LNV_ERR_INVALID_DATA;
-        if (tc > track_cap || track_scratch == NULL) return LNV_ERR_LIMIT_EXCEEDED;
+        if (tc > 0u && (tc > track_cap || track_scratch == NULL)) return LNV_ERR_LIMIT_EXCEEDED;
         for (i = 0u; i < tc; ++i) {
             const LnvlSemaTrack *st = &doc->tracks[sv->u.list.start + i];
             track_scratch[i].size = lnv_length(st->size_val, (LnvLengthUnit)st->size_unit);
@@ -754,7 +754,7 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
                 (st->group_str != 0u && st->group_str < doc->string_count) ? doc->strings[st->group_str] : NULL;
         }
         v.type = LNV_VALUE_TRACKS;
-        v.u.tracks.items = track_scratch;
+        v.u.tracks.items = tc > 0u ? track_scratch : NULL;
         v.u.tracks.count = tc;
         break;
     }
@@ -856,6 +856,15 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
             v.type = LNV_VALUE_NONE;
         }
         break;
+    case LNVL_VALP_NODE:
+        /* Legacy .lnvlb containing an inline NodeRef property (KI-2176). */
+        if (ui != NULL) {
+            return lnv_context_fail(lnv_ui_context(ui), LNV_ERR_INVALID_ARGUMENT,
+                                    "NodeRef property '%s' cannot be set inline in a layout document "
+                                    "(set it in C, or use LnvMenuModel)",
+                                    prop_info != NULL && prop_info->name != NULL ? prop_info->name : "");
+        }
+        return LNV_ERR_INVALID_ARGUMENT;
     default:
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -944,6 +953,28 @@ static const LnvlSemaVal *style_unwrap_param_(const LnvlSemaDoc *doc, const Lnvl
         }
     }
     return sv;
+}
+
+static bool style_val_is_finite_(const LnvValue *v)
+{
+    uint32_t i;
+    switch (v->type) {
+    case LNV_VALUE_FLOAT: return isfinite(v->u.f);
+    case LNV_VALUE_LENGTH: return isfinite(v->u.length.value);
+    case LNV_VALUE_THICKNESS:
+        return isfinite(v->u.thickness.left) && isfinite(v->u.thickness.top) &&
+               isfinite(v->u.thickness.right) && isfinite(v->u.thickness.bottom);
+    case LNV_VALUE_CORNER_RADII:
+        return isfinite(v->u.radii.top_left) && isfinite(v->u.radii.top_right) &&
+               isfinite(v->u.radii.bottom_right) && isfinite(v->u.radii.bottom_left);
+    case LNV_VALUE_SIZE:
+    case LNV_VALUE_POINT:
+        return isfinite(v->u.vec2.x) && isfinite(v->u.vec2.y);
+    case LNV_VALUE_TRANSFORM:
+        for (i = 0u; i < 9u; ++i) if (!isfinite(v->u.transform.m[i])) return false;
+        return true;
+    default: return true;
+    }
 }
 
 LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
@@ -1139,6 +1170,11 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                                tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
                                                total_tracks - track_cursor,
                                                NULL, &tokens[i].value);
+                if (r == LNV_ERR_INVALID_ARGUMENT && sv->kind == LNVL_VALP_NODE) {
+                    (void)lnv_context_fail(ctx, r,
+                                           "NodeRef value cannot be set inline in a layout document "
+                                           "(set it in C, or use LnvMenuModel)");
+                }
                 if (r != LNV_OK) goto cleanup;
                 if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
                 if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;
@@ -1218,7 +1254,8 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                                   tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
                                                   total_tracks - track_cursor,
                                                   NULL, &ds->value);
-                if (r == LNV_ERR_NOT_FOUND || r == LNV_ERR_OVERFLOW) {
+                if (r == LNV_ERR_NOT_FOUND || r == LNV_ERR_OVERFLOW || r == LNV_ERR_INVALID_ARGUMENT ||
+                    (r == LNV_OK && !style_val_is_finite_(&ds->value))) {
                     lnv_log_write(lnv_context_log_sink(ctx), LNV_LOG_WARN, "layout", NULL, 0,
                                   "invalid style value for property '%s' (%d); skipped (RFC-0015 §4.3)",
                                   pname, (int)r);

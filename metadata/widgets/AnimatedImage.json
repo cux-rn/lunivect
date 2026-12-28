@@ -1,0 +1,17 @@
+{
+  "name": "AnimatedImage",
+  "since": "0.6",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support.",
+  "base": "Image",
+  "content": "none",
+  "semantics": { "role": "image" },
+  "properties": [
+    { "name": "playing", "type": "Bool", "default": true, "affects": ["render"], "bindable": true, "doc": "When false, playback pauses on the current frame. Setting false -> true overrides reduced motion. Experimental." },
+    { "name": "playbackSpeed", "type": "Float", "default": 1.0, "min": 0.1, "max": 10.0, "affects": ["render"], "bindable": true, "doc": "Playback speed multiplier (0.1..10.0). Experimental." }
+  ],
+  "events": [
+    { "name": "onFinish", "routing": "direct", "doc": "Fired when a finite-loop animation completes its last loop and stops on the final frame. Experimental." }
+  ]
+}

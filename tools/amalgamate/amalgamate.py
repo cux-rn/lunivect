@@ -51,11 +51,12 @@ PUBLIC = {
     "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h", "include/lunivect/media_controls.h", "include/lunivect/fs_watch.h",
                  "include/lunivect/folders.h", "include/lunivect/collate.h", "include/lunivect/hotkeys.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
-    "render2d": ["include/lunivect/render2d.h"],
+    "render2d": ["include/lunivect/render2d.h", "include/lunivect/render2d_particles.h"],
     "text": ["include/lunivect/text.h"],
     "animation": ["include/lunivect/animation.h"],
     "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h", "include/lunivect/ui_workbench.h",
-           "include/lunivect/ui_drag.h", "include/lunivect/ui_custom.h", "include/lunivect/ui_pickers.h"],
+           "include/lunivect/ui_drag.h", "include/lunivect/ui_custom.h", "include/lunivect/ui_pickers.h",
+           "include/lunivect/image_ui.h"],
     "inspect": ["include/lunivect/inspect.h"],
     "layout": ["include/lunivect/layout.h"],
     "app": ["include/lunivect/app.h"],
@@ -209,6 +210,7 @@ def cmake_sources(module, modules):
     if module == "render2d" and "text" in modules:
         items.append(("src/render2d/glyph.c", None))
         items.append(("src/render2d/text_draw_ex.c", None))
+        items.append(("src/render2d/particles_text.c", None))
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/win32_formats.c", "defined(_WIN32)"))

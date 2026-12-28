@@ -33,6 +33,7 @@ typedef struct LnvWtaUndoEntry_ {
     uint32_t after_anchor;
     int64_t time_ns;
     LnvTeEditKind_ kind;
+    bool group_cont;             /* true: continues previous undo entry as one atomic undo/redo step (KI-2164) */
 } LnvWtaUndoEntry_;
 
 typedef struct LnvWtaHeightEntry_ {
@@ -1535,9 +1536,11 @@ static LnvResult lnv_wta_prepare_undo_(const LnvAllocator *alloc, const LnvUiTex
     }
     k = 0u;
     while ((post_count >= LNV_WTA_MAX_UNDO_STEPS || post_bytes + entry_bytes > budget) && post_count > 0u) {
-        post_bytes -= (st->undo[k].old_len + st->undo[k].new_len + 2u);
-        ++k;
-        --post_count;
+        do {
+            post_bytes -= (st->undo[k].old_len + st->undo[k].new_len + 2u);
+            ++k;
+            --post_count;
+        } while (post_count > 0u && st->undo[k].group_cont);
     }
 
     if (post_count >= st->undo_cap) {
@@ -1578,6 +1581,22 @@ static LnvResult lnv_wta_prepare_undo_(const LnvAllocator *alloc, const LnvUiTex
     return LNV_OK;
 }
 
+static void lnv_wta_undo_drop_oldest_group_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st)
+{
+    uint32_t drop = 0u;
+    if (st->undo_count == 0u) return;
+    do {
+        st->undo_bytes -= (st->undo[drop].old_len + st->undo[drop].new_len + 2u);
+        lnv_wta_free_undo_entry_(alloc, &st->undo[drop]);
+        ++drop;
+    } while (drop < st->undo_count && st->undo[drop].group_cont);
+    if (drop < st->undo_count) {
+        memmove(&st->undo[0], &st->undo[drop], (size_t)(st->undo_count - drop) * sizeof(LnvWtaUndoEntry_));
+    }
+    st->undo_count -= drop;
+    st->undo_pos = st->undo_pos > drop ? (st->undo_pos - drop) : 0u;
+}
+
 static void lnv_wta_commit_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st,
                                  LnvWtaUndoEntry_ *entry, LnvWtaUndoEntry_ *new_arr, uint32_t new_cap)
 {
@@ -1593,13 +1612,7 @@ static void lnv_wta_commit_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ 
 
     while ((st->undo_count >= LNV_WTA_MAX_UNDO_STEPS || st->undo_bytes + entry_bytes > budget) &&
            st->undo_count > 0u) {
-        st->undo_bytes -= (st->undo[0].old_len + st->undo[0].new_len + 2u);
-        lnv_wta_free_undo_entry_(alloc, &st->undo[0]);
-        if (st->undo_count > 1u) {
-            memmove(&st->undo[0], &st->undo[1], (size_t)(st->undo_count - 1u) * sizeof(LnvWtaUndoEntry_));
-        }
-        --st->undo_count;
-        --st->undo_pos;
+        lnv_wta_undo_drop_oldest_group_(alloc, st);
     }
 
     if (new_arr != NULL) {
@@ -1918,6 +1931,17 @@ static void lnv_wta_word_bounds_at_(const LnvUi *ui, const LnvUiTextAreaState_ *
     }
 }
 
+static void lnv_wta_update_ime_for_(LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvWidgetSelf self;
+    if (n == NULL || n->widget_state == NULL) return;
+    self.ui = ui;
+    self.node = node;
+    self.state = n->widget_state;
+    lnv_wta_update_ime_rect_(&self);
+}
+
 /* `text`, which is pasted or dropped, in place of what is in [lo, hi). `select`: it is selected then. false: nothing has changed. */
 static bool lnv_wta_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st, size_t lo, size_t hi, const char *text, size_t len,
                          bool select)
@@ -1934,6 +1958,7 @@ static bool lnv_wta_put_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st
         if (lnv_wta_apply_splice_(ui, st, lo, hi, clean != NULL ? clean : "", clean_len, nc, select ? (uint32_t)lo : nc, true,
                                   LNV_TE_EDIT_OTHER) == LNV_OK) {
             lnv_wta_ensure_caret_visible_(ui, n, st);
+            lnv_wta_update_ime_for_(ui, node);
             lnv_wta_sync_events_(ui, node, true, true);
             changed = true;
         }
@@ -1958,6 +1983,7 @@ static void lnv_wta_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ acti
         st->anchor = 0u;
         st->caret = (uint32_t)st->len;
         st->has_preferred_x = false;
+        lnv_wta_update_ime_for_(ui, owner);
         lnv_wta_sync_events_(ui, owner, false, true);
     } else if (action == LNV_TE_MENU_COPY && hi > lo) {
         size_t slen = hi - lo;
@@ -1979,6 +2005,7 @@ static void lnv_wta_menu_action_(LnvUi *ui, LnvNode owner, LnvTeMenuAction_ acti
         }
         if (lnv_wta_apply_splice_(ui, st, lo, hi, "", 0u, (uint32_t)lo, (uint32_t)lo, true, LNV_TE_EDIT_OTHER) == LNV_OK) {
             lnv_wta_ensure_caret_visible_(ui, n, st);
+            lnv_wta_update_ime_for_(ui, owner);
             lnv_wta_sync_events_(ui, owner, true, true);
         }
     } else if (action == LNV_TE_MENU_PASTE && !ro) {
@@ -2671,6 +2698,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 st->anchor = 0u;
                 st->caret = (uint32_t)st->len;
                 st->has_preferred_x = false;
+                lnv_wta_update_ime_rect_(self);
                 lnv_wta_sync_events_(self->ui, self->node, false, true);
                 return true;
             }
@@ -2858,13 +2886,19 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL) return;
-    if (prop == LNV_PROP_TEXT && !st->internal_text_write) {
+    if (prop == LNV_PROP_TEXT) {
         size_t slen = 0u;
-        const char *s = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &slen);
-        int32_t max_len = lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
+        const char *s;
+        int32_t max_len;
         char *clean = NULL;
         size_t clean_len = 0u;
         LnvResult r = LNV_OK;
+        if (st->internal_text_write) {
+            st->internal_text_write = false;
+            return;
+        }
+        s = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &slen);
+        max_len = lnv_te_prop_int_(self->ui, n, LNV_PROP_MAX_LENGTH, 0);
         if (slen > 0u) { /* an empty text needs no memory */
             r = lnv_te_sanitize_utf8_alloc_(self->ui->alloc, s, slen, max_len > 0 ? (uint32_t)max_len : 0u,
                                             LNV_TEXT_AREA_MAX_BYTES, false, &clean, &clean_len);
@@ -2884,6 +2918,7 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
                 lnv_wta_clamp_scroll_(self->ui, n, st);
                 if (self->ui->focused_node.id == self->node.id) {
                     self->ui->focus_edit_version++;
+                    lnv_wta_update_ime_rect_(self);
                 }
                 lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
             }
@@ -3219,12 +3254,17 @@ LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange rang
         !lnv_wta_is_cp_boundary_(st, range.end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    lnv_te_preedit_clear_(&st->preedit);
+    if (st->preedit.len > 0u) {
+        lnv_te_preedit_clear_(&st->preedit);
+        st->doc_ver++;
+        lnv_wta_invalidate_vis_cache_(st);
+    }
     st->anchor = range.start_byte;
     st->caret = range.end_byte;
     st->affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
     st->undo_break = true;
     st->has_preferred_x = false;
+    lnv_wta_update_ime_for_(ui, node);
     lnv_wta_sync_events_(ui, node, false, true);
     return LNV_OK;
 }
@@ -3264,6 +3304,9 @@ LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange rang
         lnv_te_preedit_clear_(&st->preedit);
         lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
         if (had_pre) {
+            st->doc_ver++;
+            lnv_wta_invalidate_vis_cache_(st);
+            lnv_wta_update_ime_for_(ui, node);
             lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
         }
         return LNV_OK;
@@ -3272,7 +3315,10 @@ LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange rang
     r = lnv_wta_apply_splice_(ui, st, range.start_byte, range.end_byte,
                               clean, clean_len, next_c, next_c, true, LNV_TE_EDIT_OTHER);
     lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
-    if (r == LNV_OK) lnv_wta_sync_events_(ui, node, true, true);
+    if (r == LNV_OK) {
+        lnv_wta_update_ime_for_(ui, node);
+        lnv_wta_sync_events_(ui, node, true, true);
+    }
     return r;
 }
 
@@ -3296,18 +3342,21 @@ LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node)
     LnvResult r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_undo", &st, &n);
     if (r != LNV_OK) return r;
     if (st->undo_pos == 0u) return LNV_OK;
-    {
+    lnv_te_preedit_clear_(&st->preedit);
+    while (st->undo_pos > 0u) {
         const LnvWtaUndoEntry_ *e = &st->undo[st->undo_pos - 1u];
-        lnv_te_preedit_clear_(&st->preedit);
+        const bool cont = e->group_cont;
         r = lnv_wta_apply_splice_(ui, st, e->pos, e->pos + e->new_len,
                                   e->old_text, e->old_len, e->before_caret, e->before_anchor, false,
                                   LNV_TE_EDIT_OTHER);
         if (r != LNV_OK) return r;
         --st->undo_pos;
-        st->undo_break = true;
-        lnv_wta_ensure_caret_visible_(ui, n, st);
-        lnv_wta_sync_events_(ui, node, true, true);
+        if (!cont) break;
     }
+    st->undo_break = true;
+    lnv_wta_ensure_caret_visible_(ui, n, st);
+    lnv_wta_update_ime_for_(ui, node);
+    lnv_wta_sync_events_(ui, node, true, true);
     return LNV_OK;
 }
 
@@ -3318,18 +3367,20 @@ LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node)
     LnvResult r = lnv_wta_resolve_mutable_(ui, node, "lnv_text_area_redo", &st, &n);
     if (r != LNV_OK) return r;
     if (st->undo_pos >= st->undo_count) return LNV_OK;
-    {
+    lnv_te_preedit_clear_(&st->preedit);
+    while (st->undo_pos < st->undo_count) {
         const LnvWtaUndoEntry_ *e = &st->undo[st->undo_pos];
-        lnv_te_preedit_clear_(&st->preedit);
         r = lnv_wta_apply_splice_(ui, st, e->pos, e->pos + e->old_len,
                                   e->new_text, e->new_len, e->after_caret, e->after_anchor, false,
                                   LNV_TE_EDIT_OTHER);
         if (r != LNV_OK) return r;
         ++st->undo_pos;
-        st->undo_break = true;
-        lnv_wta_ensure_caret_visible_(ui, n, st);
-        lnv_wta_sync_events_(ui, node, true, true);
+        if (st->undo_pos >= st->undo_count || !st->undo[st->undo_pos].group_cont) break;
     }
+    st->undo_break = true;
+    lnv_wta_ensure_caret_visible_(ui, n, st);
+    lnv_wta_update_ime_for_(ui, node);
+    lnv_wta_sync_events_(ui, node, true, true);
     return LNV_OK;
 }
 
@@ -3539,6 +3590,120 @@ static size_t lnv_wta_drag_read_(const LnvUi *ui, const LnvUiNode_ *n, size_t lo
     return len;
 }
 
+/* Same-box drag move recorded as two paired small undo entries (delete + insert) so dragging across a long
+ * document only consumes 2 * (len + 2) bytes of undo budget rather than twice the skipped gap (KI-2164). */
+static LnvResult lnv_wta_apply_move_(LnvUi *ui, LnvUiTextAreaState_ *st, size_t lo, size_t hi,
+                                     size_t dst, const char *text, size_t len)
+{
+    const size_t budget = st->undo_byte_limit > 0u ? st->undo_byte_limit : LNV_WTA_MAX_UNDO_BYTES;
+    const size_t pair_bytes = (len + 2u) * 2u;
+    const int64_t now_ns = ui->has_frame ? ui->frame.time_ns : 0;
+    const uint32_t old_caret = st->caret, old_anchor = st->anchor;
+    bool clear_undo = pair_bytes > budget || LNV_WTA_MAX_UNDO_STEPS < 2u;
+    LnvWtaUndoEntry_ e[2];
+    LnvWtaUndoEntry_ *new_arr = NULL;
+    uint32_t new_cap = 0u, i;
+
+    if (lo > hi || hi > st->len || len != hi - lo || dst > st->len - len) return LNV_ERR_INVALID_ARGUMENT;
+    memset(e, 0, sizeof(e));
+
+    if (!clear_undo) {
+        uint32_t post_count = st->undo_pos, k = 0u;
+        size_t post_bytes = st->undo_bytes;
+        for (i = st->undo_pos; i < st->undo_count; ++i) {
+            post_bytes -= (st->undo[i].old_len + st->undo[i].new_len + 2u);
+        }
+        while ((post_count + 2u > LNV_WTA_MAX_UNDO_STEPS || post_bytes + pair_bytes > budget) && post_count > 0u) {
+            do {
+                post_bytes -= (st->undo[k].old_len + st->undo[k].new_len + 2u);
+                ++k;
+                --post_count;
+            } while (post_count > 0u && st->undo[k].group_cont);
+        }
+        if (post_count + 2u > st->undo_cap) {
+            new_cap = st->undo_cap > 0u ? st->undo_cap * 2u : 16u;
+            if (new_cap < post_count + 2u) new_cap = post_count + 2u;
+            if (new_cap > LNV_WTA_MAX_UNDO_STEPS) new_cap = LNV_WTA_MAX_UNDO_STEPS;
+            new_arr = (LnvWtaUndoEntry_ *)lnv_alloc(ui->alloc, (size_t)new_cap * sizeof(LnvWtaUndoEntry_),
+                                                    LNV_ALIGNOF(LnvWtaUndoEntry_));
+            if (new_arr == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        }
+        e[0].pos = lo;
+        e[0].old_len = len;
+        e[0].new_len = 0u;
+        e[0].before_caret = old_caret;
+        e[0].before_anchor = old_anchor;
+        e[0].after_caret = (uint32_t)lo;
+        e[0].after_anchor = (uint32_t)lo;
+        e[0].time_ns = now_ns;
+        e[0].kind = LNV_TE_EDIT_OTHER;
+        e[0].group_cont = false;
+        e[0].old_text = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
+        e[0].new_text = (char *)lnv_alloc(ui->alloc, 1u, 1u);
+
+        e[1].pos = dst;
+        e[1].old_len = 0u;
+        e[1].new_len = len;
+        e[1].before_caret = (uint32_t)lo;
+        e[1].before_anchor = (uint32_t)lo;
+        e[1].after_caret = (uint32_t)(dst + len);
+        e[1].after_anchor = (uint32_t)dst;
+        e[1].time_ns = now_ns;
+        e[1].kind = LNV_TE_EDIT_OTHER;
+        e[1].group_cont = true;
+        e[1].old_text = (char *)lnv_alloc(ui->alloc, 1u, 1u);
+        e[1].new_text = (char *)lnv_alloc(ui->alloc, len + 1u, 1u);
+
+        if (e[0].old_text == NULL || e[0].new_text == NULL || e[1].old_text == NULL || e[1].new_text == NULL) {
+            lnv_wta_free_undo_entry_(ui->alloc, &e[0]);
+            lnv_wta_free_undo_entry_(ui->alloc, &e[1]);
+            if (new_arr != NULL) {
+                lnv_free(ui->alloc, new_arr, (size_t)new_cap * sizeof(LnvWtaUndoEntry_), LNV_ALIGNOF(LnvWtaUndoEntry_));
+            }
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        if (len > 0u) memcpy(e[0].old_text, text, len);
+        e[0].old_text[len] = '\0';
+        e[0].new_text[0] = '\0';
+        e[1].old_text[0] = '\0';
+        if (len > 0u) memcpy(e[1].new_text, text, len);
+        e[1].new_text[len] = '\0';
+    }
+
+    /* Removing [lo, hi) widens both text and line gaps by the exact amount reinserted at `dst`, so both splices cannot fail. */
+    (void)lnv_wta_apply_splice_(ui, st, lo, hi, "", 0u, (uint32_t)lo, (uint32_t)lo, false, LNV_TE_EDIT_OTHER);
+    (void)lnv_wta_apply_splice_(ui, st, dst, dst, text, len, (uint32_t)(dst + len), (uint32_t)dst, false, LNV_TE_EDIT_OTHER);
+
+    if (clear_undo) {
+        lnv_wta_clear_undo_(ui->alloc, st);
+    } else {
+        for (i = st->undo_pos; i < st->undo_count; ++i) {
+            st->undo_bytes -= (st->undo[i].old_len + st->undo[i].new_len + 2u);
+            lnv_wta_free_undo_entry_(ui->alloc, &st->undo[i]);
+        }
+        st->undo_count = st->undo_pos;
+        while ((st->undo_count + 2u > LNV_WTA_MAX_UNDO_STEPS || st->undo_bytes + pair_bytes > budget) &&
+               st->undo_count > 0u) {
+            lnv_wta_undo_drop_oldest_group_(ui->alloc, st);
+        }
+        if (new_arr != NULL) {
+            if (st->undo != NULL) {
+                memcpy(new_arr, st->undo, (size_t)st->undo_count * sizeof(LnvWtaUndoEntry_));
+                lnv_free(ui->alloc, st->undo, (size_t)st->undo_cap * sizeof(LnvWtaUndoEntry_),
+                         LNV_ALIGNOF(LnvWtaUndoEntry_));
+            }
+            st->undo = new_arr;
+            st->undo_cap = new_cap;
+        }
+        st->undo[st->undo_count++] = e[0];
+        st->undo[st->undo_count++] = e[1];
+        st->undo_pos = st->undo_count;
+        st->undo_bytes += pair_bytes;
+        st->undo_break = true;
+    }
+    return LNV_OK;
+}
+
 static LnvResult lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ *in)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
@@ -3553,14 +3718,19 @@ static LnvResult lnv_wta_drag_put_(LnvUi *ui, LnvNode node, const LnvUiEditPut_ 
     }
     if (!in->moves && !in->back) {
         if (!lnv_wta_put_(ui, n, st, in->lo, in->hi, in->text, in->len, true)) return LNV_ERR_PRECONDITION; /* or no memory: it is all the same */
-    } else { /* it has or had all of it already: neither maxLength nor the encoding has to be looked at */
+    } else if (in->moves) {
+        const LnvResult r = lnv_wta_apply_move_(ui, st, in->lo, in->hi, in->sel, in->text, in->len);
+        if (r != LNV_OK) return r;
+        lnv_wta_ensure_caret_visible_(ui, n, st);
+        lnv_wta_sync_events_(ui, node, true, true);
+    } else { /* in->back: it had all of it already: neither maxLength nor the encoding has to be looked at */
         const uint32_t sel = (uint32_t)(in->lo + in->sel);
         const LnvResult r = lnv_wta_apply_splice_(ui, st, in->lo, in->hi, in->text, in->len,
-                                                  sel + (uint32_t)(in->back ? in->len : in->sel_len), sel, !in->back, LNV_TE_EDIT_OTHER);
+                                                  sel + (uint32_t)in->len, sel, false, LNV_TE_EDIT_OTHER);
         if (r != LNV_OK) return r;
-        if (in->back) { /* the step that has taken it out goes; if something else has come since, the older ones do not fit any more */
+        { /* the step that has taken it out goes; if something else has come since, the older ones do not fit any more */
             const LnvWtaUndoEntry_ *e = st->undo_pos > 0u ? &st->undo[st->undo_pos - 1u] : NULL;
-            const bool last = e != NULL && e->pos == in->lo && e->old_len == in->len && e->new_len == 0u && st->undo_pos == st->undo_count;
+            const bool last = e != NULL && !e->group_cont && e->pos == in->lo && e->old_len == in->len && e->new_len == 0u && st->undo_pos == st->undo_count;
             st->undo_pos = last ? st->undo_pos - 1u : 0u;
             while (st->undo_count > st->undo_pos) {
                 LnvWtaUndoEntry_ *gone = &st->undo[--st->undo_count];

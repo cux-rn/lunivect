@@ -127,7 +127,7 @@ static bool fp_is_open(FpUi *f)
 /* The names in the open list, with '|' between them; "-": the list is closed. */
 static const char *fp_items(FpUi *f)
 {
-    static char out[512];
+    static char out[1024];
     LnvSemanticId ids[64];
     const uint32_t count = lnv_ui_semantic_children_ex(f->ui.ui, lnv_semantic_id_node(f->combo), ids, 64u);
     size_t len = 0u;
@@ -1409,7 +1409,7 @@ static void test_font_oom_retry(void)
 
     /* 2. Row accessibleName write in lnv_wfont_row_bind_ fails with OOM, then retries next frame. */
     {
-        enum { COUNT = 24 };
+        enum { COUNT = 60 };
         static char names[COUNT][16];
         LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
         LnvFontSource sources[COUNT];
@@ -1441,31 +1441,33 @@ static void test_font_oom_retry(void)
             fi.width = (float)PK_W_;
             fi.height = (float)PK_H_;
             fi.content_scale = 1.0f;
-            for (n = 0; n < 300 && !done; ++n) {
+            for (n = -1; n < 48 && !done; ++n) {   /* first without a limit, so that what is kept from then on is there */
+                /* Another family each time: once a row has had a name, the name is there and needs no memory. */
+                const char *name = names[COUNT - 2 - (int)n];
                 LnvEvent ev;
-                /* Open fresh with Family 000 at row 0 and Family 023 off-screen (uninterned). */
+                /* Open fresh with Family 000 at row 0 and this one off-screen. */
                 pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
                 pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
                 LNV_REQUIRE(fp_row(&f, "Family 000").id != 0u);
-                LNV_REQUIRE(fp_row(&f, "Family 023").id == 0u);
-                /* Filter to Family 023 while limiting allocations so row_bind_ fails accessibleName. */
+                LNV_REQUIRE(fp_row(&f, name).id == 0u);
+                /* Filter to it while limiting allocations so row_bind_ fails accessibleName. */
                 memset(&ev, 0, sizeof(ev));
                 ev.type = LNV_EVENT_TEXT_INPUT;
-                ev.u.text.text = "023";
+                ev.u.text.text = name + strlen("Family ");
                 fi.time_ns = ev.timestamp_ns = f.ui.t += LNV_NS_PER_MS;
                 LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
                 LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
                 lnv_tracking_allocator_fail_after(&f.ui.tr, n);
                 (void)lnv_ui_update(ui);
                 lnv_tracking_allocator_fail_after(&f.ui.tr, -1);
-                if (strcmp(fp_items(&f), "Family 023") == 0) {
-                    if (fp_row(&f, "Family 023").id != 0u) {
-                        done = true;
+                if (strcmp(fp_items(&f), name) == 0) {
+                    if (fp_row(&f, name).id != 0u) {
+                        done = n >= 0;
                     } else {
                         stale_hits++;
                         LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
                         pk_step(&f.ui);
-                        LNV_CHECK(fp_row(&f, "Family 023").id != 0u);
+                        LNV_CHECK(fp_row(&f, name).id != 0u);
                         LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
                     }
                 }

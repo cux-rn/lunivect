@@ -14,10 +14,14 @@
 #  include "../../src/render2d/atlas.c"
 #  include "../../src/render2d/canvas.c"
 #  include "../../src/render2d/filter.c"
+#  include "../../src/render2d/particles.c"
+#  include "../../src/render2d/particles_path.c"
+#  include "../../src/render2d/particles_pixels.c"
 #  include "../../src/render2d/path.c"
 #  if defined(LNV_UNITY_TEXT)
 #    include "../../src/render2d/glyph.c"
 #    include "../../src/render2d/text_draw_ex.c"
+#    include "../../src/render2d/particles_text.c"
 #  endif
 #endif
 #if defined(LNV_UNITY_RENDER3D)
@@ -75,6 +79,10 @@
 #endif
 #if defined(LNV_UNITY_IMAGE)
 #  include "../../src/image/image.c"
+#  include "../../src/image/image_anim.c"
+#  include "../../src/image/codec_gif.c"
+#  include "../../src/image/codec_webp.c"
+#  include "../../src/image/main_colors.c"
 #  include "../../src/image/image_provider.c"
 #  include "../../src/image/image_fetch_file.c"
 #endif
@@ -134,6 +142,8 @@
 #  include "../../src/ui/widgets/widget_font_picker.c"
 #  include "../../src/ui/widgets/widget_scroll_area.c"
 #  include "../../src/ui/widgets/widget_effect_text.c"
+#  include "../../src/ui/widgets/widget_animated_image.c"
+#  include "../../src/ui/widgets/widget_particle_view.c"
 #endif
 #if defined(LNV_UNITY_INSPECT)
 #  include "../../src/inspect/inspect.c"

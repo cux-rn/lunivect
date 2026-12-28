@@ -394,8 +394,11 @@ typedef struct LnvTreeChange {
 typedef void (*LnvTreeModelChangedFn)(void *user, const LnvTreeChange *change);
 
 /**
- * What a tree asks its model, at any time on the thread of the UI, also during the layout. `subscribe`: as in LnvListModelVtbl,
- * call `fn` only when something has really changed; a tree whose model does so each time it is asked logs a warning once.
+ * What a tree asks its model, at any time on the thread of the UI, also during the layout.
+ * Query callbacks (`child_count`, `child_id`, `has_children`, `item_view_type`) must not mutate the model or emit change
+ * notifications; defer model changes to an event handler or the next update.
+ * `subscribe`: as in LnvListModelVtbl, call `fn` only when something has really changed; a tree whose model does so
+ * each time it is asked logs a warning once.
  * @stability experimental
  */
 typedef struct LnvTreeModelVtbl {
@@ -423,6 +426,8 @@ struct LnvTreeModel {
  * flattened visible row index, `key` = `node_id`).
  * Errors of `create_item` are treated as those of `LnvListViewDelegate`. If the memory runs out while the model is read again,
  * lnv_ui_update returns LNV_ERR_OUT_OF_MEMORY as well, the rows stay as they were, and the next update reads it once more.
+ * Delegate callbacks (`create_item`, `bind_item`, `unbind_item`) must not mutate the model or emit change notifications;
+ * defer model changes to an event handler or the next update.
  */
 typedef struct LnvTreeViewDelegate {
     uint32_t size;
@@ -583,7 +588,11 @@ LNV_INLINE LnvTableColumnDesc lnv_table_column_desc_default(void)
     return d;
 }
 
-/** Cell factory and binding delegate for `TableView`. Errors of `create_cell` are treated as those of `LnvListViewDelegate`. */
+/**
+ * Cell factory and binding delegate for `TableView`. Errors of `create_cell` are treated as those of `LnvListViewDelegate`.
+ * Delegate callbacks (`create_cell`, `bind_cell`, `unbind_cell`) must not mutate the model or emit change notifications;
+ * defer model changes to an event handler or the next update.
+ */
 typedef struct LnvTableCellDelegate {
     uint32_t size;
     LnvResult (*create_cell)(LnvUi *ui, uint32_t column_id, void *user, LnvNode *out_node);
@@ -670,6 +679,8 @@ LNV_API LnvResult lnv_table_view_set_column_states(LnvUi *ui, LnvNode node,
 
 /**
  * Attach or detach the underlying `LnvListModel` row source (`NULL` clears).
+ * Model query callbacks must not mutate the model or emit change notifications; defer model changes to an event handler
+ * or the next update.
  * @thread ui-thread
  * @ownership Borrows `ui` and `model`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also if the

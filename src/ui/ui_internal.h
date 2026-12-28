@@ -367,6 +367,7 @@ typedef struct LnvUiRows_ {
     const struct LnvTreeModel *tree; /* a tree: `model` is NULL, and rows are found again by the ids of their nodes, which stay */
     const LnvWtvRow_ *nodes;     /* of a tree, `count` */
     float indent;                /* of a tree, for each level */
+    float sticky_top;            /* bottom edge (node-local DIP) of a stuck header; 0 when none (RFC-0050 §3.7) */
 } LnvUiRows_;
 
 typedef struct LnvUiRowPart_ {   /* of the picture of a row: a node that is not in the tree and shows it */
@@ -408,13 +409,13 @@ extern const LnvUiRowsHooks_ lnv_uidrag_rows_list_view_, lnv_uidrag_rows_table_v
 
 /* Text for a text control, in one step of undo. */
 typedef struct LnvUiEditPut_ {
-    size_t lo, hi;               /* what it replaces, in bytes */
+    size_t lo, hi;               /* what it replaces (or, with `moves`, what is moved), in bytes */
     const char *text;
     size_t len;
-    bool moves;                  /* the control had these characters already, in another order: maxLength does not count */
+    bool moves;                  /* moves [lo, hi) (`text`, `len` bytes) to post-delete offset `sel`: maxLength does not count */
     bool back;                   /* it had them until the last step, which was to take them out, and has them again now: as if neither of
                                   * the two had been. Also into a control that is read-only by now. lo == hi */
-    size_t sel, sel_len;         /* moves: what of it is selected afterwards; else it is all of it */
+    size_t sel, sel_len;         /* moves: destination offset after removal and selected length; else all of `text` is selected */
 } LnvUiEditPut_;
 
 typedef bool (*LnvUiEventCb_)(const LnvWidgetSelf *self, LnvUiEvent *ev); /* LnvWidgetCallbacks.event */
@@ -535,6 +536,10 @@ typedef struct LnvUiStyleSet_ {
 #define LNV_UI_HOT_FLAG_BACKDROP 0x40u
 #define LNV_UI_HOT_FLAG_MOTION 0x80u     /* any motion property is non-default (ui_motion.c, RFC-0046) */
 
+#define LNV_UI_STICKY_MODE_MASK_ 0x03u /* 0=none, 1=top, 2=bottom (RFC-0050) */
+#define LNV_UI_STICKY_STUCK_     0x04u /* non-zero sticky shift currently applied (or stuck ListView header) */
+#define LNV_UI_STICKY_IN_LIST_   0x08u /* tracked in ui->sticky_nodes */
+
 typedef struct LnvUiHotLayout_ {
     LnvLength width;
     LnvLength height;
@@ -549,10 +554,12 @@ typedef struct LnvUiHotLayout_ {
     uint8_t visibility;
     uint8_t direction;           /* resolved LTR (1) / RTL (2) */
     uint8_t flags;               /* LNV_UI_HOT_FLAG_* */
-    uint8_t pad_;
+    uint8_t sticky;              /* LNV_UI_STICKY_* (occupies former padding byte, zero size growth) */
     uint16_t text_ext;           /* retained LnvUiTextExt_ number; inherited (here because here is room) */
     int32_t z_index;             /* cached LNV_PROP_Z_INDEX for O(1) hit-test & draw */
 } LnvUiHotLayout_;
+
+#define LNV_UI_INHERIT_FLAG_BORDER_ 0x01u /* node has non-zero borderThickness; layout_cache.inset is scale-snapped */
 
 typedef struct LnvUiHotInherited_ {
     LnvColor8 foreground;
@@ -561,7 +568,7 @@ typedef struct LnvUiHotInherited_ {
     uint32_t lang_str;           /* retained interned ID in ui->strings (0 = "") */
     int16_t font_weight;
     uint8_t font_style;
-    uint8_t pad_;
+    uint8_t flags_;              /* LNV_UI_INHERIT_FLAG_* (occupies former padding byte, zero size growth) */
 } LnvUiHotInherited_;
 
 #define LNV_UI_MOT_ACTIVE          0x01u /* node has an active motion entry in ui->motion */
@@ -908,9 +915,17 @@ typedef struct LnvUiPropChange_ {
 
 typedef struct LnvUiZChild_ {
     LnvNode node;
-    int32_t z_index;
+    int64_t z_key;               /* (int64_t)z_index * 2 + (stuck ? 1 : 0) (RFC-0050 §2.4) */
     uint32_t doc_order;
 } LnvUiZChild_;
+
+typedef struct LnvUiStickyEntry_ {
+    LnvNode node;
+    LnvNode scroll_view;         /* whose edge it is at now; {0}: it is where layout has put it */
+    float base_y;                /* bounds.y without that */
+    float by;                    /* for lnv_uisticky_place_ */
+    bool here;
+} LnvUiStickyEntry_;
 
 typedef struct LnvUiPopupEntry_ {
     LnvNode content;
@@ -1038,6 +1053,7 @@ struct LnvUi {
     /* Frame & dirty state */
     LnvUiFrameInfo frame;
     bool has_frame;
+    bool less_motion;         /* what the animation driver said in the last lnv_ui_update */
     bool in_update;
     bool in_draw;
     uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */
@@ -1216,6 +1232,7 @@ struct LnvUi {
 
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
+    LnvVec sticky_nodes;         /* LnvUiStickyEntry_ (nodes with sticky != none, RFC-0050) */
     LnvNode split_resized;       /* SplitView that owes a RESIZE event after the next layout */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 
@@ -1356,6 +1373,8 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_toast_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_spin_box_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_particle_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;
@@ -1432,6 +1451,10 @@ extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
 /* false: no layer was left, and the clip is the box around it */
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
+/* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
+extern bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);
+extern bool lnv_particles_has_homes_(const LnvParticles *p);
+extern bool lnv_particles_settle_(LnvParticles *p);                 /* what is seen of them when there is to be less motion */
 extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
                                            float (*line_dx)(const void *user, uint32_t line), const void *user);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
@@ -1564,7 +1587,8 @@ void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCorner
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
 /* The paint of a colour or a brush; false: nothing to be seen. */
 bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint);
-/* borderThickness, and 0 for what is negative. */
+/* borderThickness, snapped to whole physical pixels (matching Render2D LNV_STROKE_INSIDE), and 0 for what is negative. */
+float lnv_uilay_snap_border_(float bw, float scale);
 LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n);
 /* Clip the content of `n` to `rect`, with the fade that its edgeFade asks for. Ends with lnv_canvas_pop. */
 void lnv_uidraw_push_view_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect);
@@ -1677,6 +1701,7 @@ bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *
  * has no memory for the value, another one is needed, and `ui->style_refused` is set. */
 bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
+void lnv_uiprop_refresh_borders_for_scale_(LnvUi *ui);
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent);
 LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui);
 
@@ -1880,9 +1905,29 @@ const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
+LNV_INLINE int64_t lnv_ui_child_z_key_(const LnvUiNode_ *cn)
+{
+    return (int64_t)cn->layout_cache.z_index * 2 + (((cn->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) ? 1 : 0);
+}
+
 const LnvUiNode_ *lnv_uiev_next_zchild_(const LnvUi *ui, const LnvUiNode_ *parent, bool descending,
-                                        bool has_prev, int32_t prev_z, uint32_t prev_doc,
-                                        int32_t *out_z, uint32_t *out_doc);
+                                        bool has_prev, int64_t prev_z, uint32_t prev_doc,
+                                        int64_t *out_z, uint32_t *out_doc);
+/* Sticky (ui_sticky.c, RFC-0050 §2). */
+void lnv_uisticky_set_mode_(LnvUi *ui, LnvUiNode_ *n, uint32_t mode);
+void lnv_uisticky_release_(LnvUi *ui, LnvUiNode_ *n);   /* back to where layout has put it; also the mark of a header of a ListView */
+void lnv_uisticky_forget_(LnvUi *ui, LnvUiNode_ *n);    /* it goes, and stays where it is while it does */
+float lnv_uisticky_shift_(const LnvUi *ui, const LnvUiNode_ *n);
+LnvRect lnv_uisticky_base_bounds_(const LnvUi *ui, const LnvUiNode_ *n);   /* its bounds without the shift */
+/* After `sv` has placed its content: `top` and `bottom` of what can be seen, in `sv`. */
+void lnv_uisticky_place_(LnvUi *ui, const LnvUiNode_ *sv, float top, float bottom, bool scrolls);
+void lnv_uisticky_check_(LnvUi *ui);                    /* after layout and motions: who is not in that ScrollView any more, or hidden */
+/* How far down `sv` has to be scrolled, which is at `now` and was at `laid` in the last layout, for `target` to be in `view` and not
+ * under what is stuck there. `io_box`: where it is in `sv`, and then where it will be. */
+float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect *io_box, float laid, float now,
+                           float most);
+void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset);
+float lnv_lay_snap_edge_(float dip, float scale);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);

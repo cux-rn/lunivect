@@ -27,7 +27,41 @@ typedef uint32_t LnvImageFormat;
 #define LNV_IMAGE_FORMAT_UNKNOWN 0u
 #define LNV_IMAGE_FORMAT_PNG 1u
 #define LNV_IMAGE_FORMAT_JPEG 2u
+#define LNV_IMAGE_FORMAT_GIF 3u
+#define LNV_IMAGE_FORMAT_WEBP 4u
 ```
+
+#### `LnvImageCodec`
+
+```c
+typedef struct LnvImageCodec LnvImageCodec;
+```
+
+A format that this program can read besides PNG and JPEG. Static, never freed. @stability experimental
+
+#### `lnv_image_codec_gif`
+
+```c
+LNV_API const LnvImageCodec *lnv_image_codec_gif(void);
+```
+
+Built-in GIF image codec (static and animated). Pass in `codecs` to link only when needed.
+@thread any-thread
+@ownership Returns a static singleton; never freed.
+@return Non-NULL pointer to the GIF codec descriptor.
+@stability experimental
+
+#### `lnv_image_codec_webp`
+
+```c
+LNV_API const LnvImageCodec *lnv_image_codec_webp(void);
+```
+
+Built-in WebP image codec (static and animated). Pass in `codecs` to link only when needed.
+@thread any-thread
+@ownership Returns a static singleton; never freed.
+@return Non-NULL pointer to the WebP codec descriptor.
+@stability experimental
 
 #### `LnvImageAlpha`
 
@@ -73,6 +107,8 @@ typedef struct LnvImageDecodeDesc {
     uint32_t size;                    /* = sizeof(LnvImageDecodeDesc) */
     LnvImageAlpha alpha;              /* alpha convention of the output */
     LnvImageLimits limits;
+    const LnvImageCodec *const *codecs; /* optional extra codecs (up to 8); borrowed; @stability experimental */
+    uint32_t codec_count;               /* number of entries in `codecs` (0..8); @stability experimental */
 } LnvImageDecodeDesc;
 ```
 
@@ -104,7 +140,7 @@ A decoded image. Release with lnv_image_free.
 LNV_API LnvImageFormat lnv_image_detect(const void *data, size_t size);
 ```
 
-The format the first bytes announce (PNG or JPEG signature), or LNV_IMAGE_FORMAT_UNKNOWN. @thread any-thread @ownership Borrows `data`. @return Detected `LnvImageFormat`.
+The format the first bytes announce (PNG, JPEG, GIF or WebP signature), or LNV_IMAGE_FORMAT_UNKNOWN. @thread any-thread @ownership Borrows `data`. @return Detected `LnvImageFormat`.
 
 #### `lnv_image_info`
 
@@ -113,9 +149,9 @@ LNV_API LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size,
 ```
 
 Read only the header: format, dimensions and whether there is alpha. Cheap; use it to check
-sizes before deciding to decode.
+sizes before deciding to decode. Works for PNG, JPEG, GIF and WebP without passing a codec.
 @ownership Borrows `ctx` and `data`; writes caller-owned `*out_info`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not PNG or JPEG, or a variant the
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (unknown format, or a variant the
         decoder does not handle), LNV_ERR_INVALID_DATA (corrupt or truncated header),
         LNV_ERR_OUT_OF_MEMORY.
 @thread any-thread
@@ -127,8 +163,10 @@ LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t siz
                                    LnvImage *out_image);
 ```
 
-Decode a whole PNG or JPEG file held in memory. For animated PNG only the first frame is decoded.
-@param desc NULL = defaults (straight alpha, default limits).
+Decode an image file held in memory into RGBA8. PNG and JPEG work out of the box; pass
+`lnv_image_codec_gif()` or `lnv_image_codec_webp()` in `desc->codecs` for GIF or WebP.
+For animated images, the composited first frame is returned.
+@param desc NULL = defaults (straight alpha, default limits, PNG and JPEG only).
 @return LNV_OK; LNV_ERR_INVALID_ARGUMENT; LNV_ERR_UNSUPPORTED; LNV_ERR_INVALID_DATA (corrupt or
         truncated data: nothing is returned, partial images are not); LNV_ERR_LIMIT_EXCEEDED (the
         header's dimensions exceed `desc->limits`; checked before allocating); LNV_ERR_OUT_OF_MEMORY.
@@ -155,6 +193,166 @@ c' = (c * a + 127) / 255, exactly.
 @thread any-thread
 @ownership Mutates caller-owned `pixels` in place.
 @return None.
+
+#### `LnvImageAnimation`
+
+```c
+typedef struct LnvImageAnimation LnvImageAnimation;
+```
+
+```c
+#define LNV_IMAGE_ANIMATION_DEFAULT_MAX_DIMENSION 4096u
+#define LNV_IMAGE_ANIMATION_DEFAULT_MAX_PIXELS (4096ull * 4096ull)
+```
+
+#### `LnvImageAnimationDesc`
+
+```c
+typedef struct LnvImageAnimationDesc {
+    uint32_t size;                    /* = sizeof(LnvImageAnimationDesc) */
+    LnvImageAlpha alpha;              /* of the frames */
+    LnvImageLimits limits;            /* 0: 4096 x 4096 */
+    const LnvImageCodec *const *codecs; /* optional extra codecs (up to 8); borrowed */
+    uint32_t codec_count;
+} LnvImageAnimationDesc;
+```
+
+How to read a picture that moves. @stability experimental
+
+#### `lnv_image_animation_desc_default`
+
+```c
+LNV_INLINE LnvImageAnimationDesc lnv_image_animation_desc_default(void)
+;
+```
+
+#### `LnvImageAnimationInfo`
+
+```c
+typedef struct LnvImageAnimationInfo {
+    LnvImageFormat format;
+    uint32_t width, height;
+    uint32_t frame_count;             /* 0: not known before the end (GIF) */
+    uint32_t loop_count;              /* how often it is shown; 0: for ever */
+    bool has_alpha;
+} LnvImageAnimationInfo;
+```
+
+What is known of it before the first frame. @stability experimental
+
+#### `LnvImageFrame`
+
+```c
+typedef struct LnvImageFrame {
+    const uint8_t *pixels;            /* RGBA8, the whole picture; until there is another frame, or an error */
+    uint32_t stride;
+    uint32_t index;                   /* from 0 */
+    int64_t duration_ns;              /* how long it is shown */
+    uint32_t dirty_x, dirty_y, dirty_width, dirty_height; /* what differs from the frame before */
+} LnvImageFrame;
+```
+
+One frame of it, put together with the ones before. @stability experimental
+
+#### `lnv_image_animation_create`
+
+```c
+LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size,
+                                             const LnvImageAnimationDesc *desc,
+                                             LnvImageAnimation **out_animation);
+```
+
+Open an image in memory for frame-by-frame composited decoding (APNG, GIF, animated WebP, or a
+single-frame still image). `data` must stay alive until `lnv_image_animation_destroy`.
+Fails if the header is invalid, dimensions exceed limits, a required codec was not passed, or
+frame 0 is corrupt.
+@thread any-thread (one thread per animation instance at a time)
+@ownership Borrows `ctx` and `data`; caller owns `*out_animation` (destroy with `lnv_image_animation_destroy`).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_DATA,
+        LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_image_animation_destroy`
+
+```c
+LNV_API void lnv_image_animation_destroy(LnvImageAnimation *animation);
+```
+
+Destroy an animation and release its buffers. Accepts NULL. @thread any-thread (exclusive) @ownership Consumes `animation`. @return None. @stability experimental
+
+#### `lnv_image_animation_info`
+
+```c
+LNV_API LnvResult lnv_image_animation_info(const LnvImageAnimation *animation, LnvImageAnimationInfo *out_info);
+```
+
+Query format, dimensions, frame count (0 when unknown as in GIF), loop count, and alpha. @thread any-thread (exclusive) @ownership Borrows `animation`; writes `*out_info`. @return LNV_OK or LNV_ERR_INVALID_ARGUMENT. @stability experimental
+
+#### `lnv_image_animation_next`
+
+```c
+LNV_API LnvResult lnv_image_animation_next(LnvImageAnimation *animation, LnvImageFrame *out_frame);
+```
+
+Decode and composite the next frame. Returns `LNV_ERR_NOT_FOUND` after the last frame (call
+`lnv_image_animation_rewind` to start again). If a frame after frame 0 is corrupt, returns
+`LNV_ERR_INVALID_DATA` and ends playback (rewind still works).
+@thread any-thread (exclusive)
+@ownership Borrows `animation`; `out_frame->pixels` stays as it is until `next` gives another frame or an error other than
+           LNV_ERR_NOT_FOUND, or until `destroy`.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_image_animation_rewind`
+
+```c
+LNV_API LnvResult lnv_image_animation_rewind(LnvImageAnimation *animation);
+```
+
+Reset playback to before frame 0 (also recovers after an end-of-stream, corrupt frame, or OOM on restore-previous). @thread any-thread (exclusive) @ownership Mutates `animation`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_INVALID_DATA. @stability experimental
+
+#### `LnvImageColor`
+
+```c
+typedef struct LnvImageColor {
+    LnvColor8 color;
+    float share;                      /* of the pixels, 0..1 */
+} LnvImageColor;
+```
+
+A colour of a picture and how much of the picture it is. @stability experimental
+
+#### `lnv_image_main_colors`
+
+```c
+LNV_API LnvResult lnv_image_main_colors(const uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride,
+                                        LnvImageColor *out_colors, uint32_t max_colors, uint32_t *out_count);
+```
+
+Extract the dominant colours of a straight RGBA8 image, sorted most frequent first.
+Transparent pixels (alpha < 128) are ignored; if none remain, `*out_count` is 0. The same picture gives the
+same colours on every platform. Looks at 128 x 128 pixels at most; takes about 80 KB of stack and links no decoder.
+@param max_colors Maximum number of colours to return (1..16).
+@thread any-thread
+@ownership Borrows `rgba`; writes `out_colors[0..*out_count-1]` and `*out_count`.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT.
+@stability experimental
+
+#### `lnv_image_accent_color`
+
+```c
+LNV_API bool lnv_image_accent_color(const LnvImageColor *colors, uint32_t count, LnvColor8 background,
+                                    LnvColor8 *out_accent);
+```
+
+Pick one lively colour from `colors[0..count-1]` as an accent colour and adjust its Oklab
+lightness until its WCAG contrast against `background` is at least 3:1. Hue and chroma stay, as far as sRGB has such a colour:
+on a very bright background it can become paler.
+Returns false if all of them are grey, or have a `share` of 0, or if there are none.
+@thread any-thread
+@ownership Borrows `colors`; writes `*out_accent` on true.
+@return true if a chromatic accent was produced, false otherwise.
+@stability experimental
 
 ## `lunivect/image_provider.h`
 
@@ -298,6 +496,8 @@ typedef struct LnvImageProviderDesc {
     uint32_t max_target_dim;              /* 0 = 2048 */
     LnvImageAlpha output_alpha;           /* default LNV_IMAGE_ALPHA_PREMULTIPLIED */
     LnvImageLimits decode_limits;         /* forwarded to lnv_image_decode */
+    const LnvImageCodec *const *codecs;   /* optional extra codecs (up to 8); array borrowed until destroy; @stability experimental */
+    uint32_t codec_count;                 /* number of entries in `codecs` (0..8); @stability experimental */
 } LnvImageProviderDesc;
 ```
 
@@ -563,4 +763,45 @@ Only linked into static binaries when explicitly referenced.
         LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED (also "..", written as it is or as "%2E%2E", that leaves the folder),
         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
 @thread worker thread
+@stability experimental
+
+## `lunivect/image_ui.h`
+
+Lunivect - Optional header-only inline bridge between Lunivect::Image and UI AnimatedImage
+(T6-FX-11, RFC-0049 §4).
+SPDX-License-Identifier: MIT
+
+Pure LNV_INLINE helper: adds zero library targets and zero module dependency edges.
+Include only in translation units that link both Lunivect::Image and Lunivect::UI.
+@stability experimental
+
+#### `lnv_img_ui_anim_next_`
+
+```c
+LNV_INLINE LnvResult lnv_img_ui_anim_next_(void *user, bool restart, LnvUiFrame *out_frame)
+;
+```
+
+#### `lnv_img_ui_anim_release_`
+
+```c
+LNV_INLINE void lnv_img_ui_anim_release_(void *user)
+;
+```
+
+#### `lnv_animated_image_set`
+
+```c
+LNV_INLINE LnvResult lnv_animated_image_set(LnvUi *ui, LnvNode node, LnvImageAnimation *animation)
+;
+```
+
+Give `animation` to an `AnimatedImage` node, which plays it; NULL: the node has no picture. The one that the node had before is
+destroyed. An animation that the node has already starts again. It has to be one with LNV_IMAGE_ALPHA_STRAIGHT, and the bytes of the
+file that it was made from stay until the node has destroyed it.
+
+@thread ui-thread
+@ownership On `LNV_OK` the node owns `animation` and destroys it when it is replaced or the node goes. After an error it still
+           belongs to the caller, and the node keeps what it had.
+@return LNV_OK or the error from `lnv_image_animation_info` / `lnv_animated_image_set_frames`.
 @stability experimental

@@ -107,6 +107,8 @@ typedef struct LnvImageProviderDesc {
     uint32_t max_target_dim;              /* 0 = 2048 */
     LnvImageAlpha output_alpha;           /* default LNV_IMAGE_ALPHA_PREMULTIPLIED */
     LnvImageLimits decode_limits;         /* forwarded to lnv_image_decode */
+    const LnvImageCodec *const *codecs;   /* optional extra codecs (up to 8); array borrowed until destroy; @stability experimental */
+    uint32_t codec_count;                 /* number of entries in `codecs` (0..8); @stability experimental */
 } LnvImageProviderDesc;
 
 LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
@@ -127,6 +129,8 @@ LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
     d.decode_limits.max_width = 0u;
     d.decode_limits.max_height = 0u;
     d.decode_limits.max_pixels = 0u;
+    d.codecs = NULL;
+    d.codec_count = 0u;
     return d;
 }
 

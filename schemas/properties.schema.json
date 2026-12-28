@@ -141,6 +141,8 @@
     "password",
     "placeholder",
     "placement",
+    "playbackSpeed",
+    "playing",
     "readOnly",
     "rowGap",
     "rowHeight",
@@ -168,6 +170,8 @@
     "splitterHitThickness",
     "splitterThickness",
     "step",
+    "sticky",
+    "stickyOffset",
     "submenu",
     "subtitleBackground",
     "subtitleColor",
@@ -2246,6 +2250,34 @@
         "bottomCenter"
       ]
     },
+    "playbackSpeed": {
+      "id": 219,
+      "owner": "AnimatedImage",
+      "type": "Float",
+      "default": 1.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "min": 0.1,
+      "max": 10.0
+    },
+    "playing": {
+      "id": 218,
+      "owner": "AnimatedImage",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
     "readOnly": {
       "id": 60,
       "owner": "TextArea",
@@ -2668,6 +2700,43 @@
         "semantics"
       ],
       "min": 0.0
+    },
+    "sticky": {
+      "id": 220,
+      "owner": "Node",
+      "type": "Enum",
+      "default": "none",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange",
+        "render",
+        "semantics"
+      ],
+      "values": [
+        "none",
+        "top",
+        "bottom"
+      ]
+    },
+    "stickyOffset": {
+      "id": 221,
+      "owner": "Node",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange",
+        "render",
+        "semantics"
+      ],
+      "min": 0.0,
+      "max": 10000.0
     },
     "submenu": {
       "id": 110,

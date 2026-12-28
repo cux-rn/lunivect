@@ -2937,6 +2937,14 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                     /* Never link a half-initialized slot (ui_bind_sub == 0) into in->first_bind. */
                     slot->owner = NULL;
                     bind_slot_destroy_(inst, slot);
+                    if (r == LNV_ERR_INVALID_ARGUMENT) {
+                        /* RFC-0015 §4.3 / KI-2177: skip a binding whose initial model value cannot convert. */
+                        lnv_log_write(lnv_context_log_sink(inst->ctx), LNV_LOG_WARN, "layout", NULL, 0,
+                                      "skipping binding for property '%s': initial value conversion failed (RFC-0015 §4.3)",
+                                      prep[i].pinfo.name != NULL ? prep[i].pinfo.name : "?");
+                        r = LNV_OK;
+                        continue;
+                    }
                     goto commit_fail;
                 }
                 slot->next_owner = in->first_bind;

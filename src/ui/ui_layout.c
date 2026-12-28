@@ -21,6 +21,7 @@ typedef struct LnvUiScrollViewState_ {
     LnvVec2 viewport_size;
     LnvVec2 content_size;        /* the content and the insets around it */
     LnvThickness insets;         /* contentInsets, and the room of a bar that is inside of one */
+    LnvVec2 laid;                /* the offset that the places of the content are for; scrollOffset can be another one since then */
     LnvRect inner;               /* node-local: the viewport and the room for the bars; for overlay bars, the box
                                   * inside the border, as they belong into the padding */
     bool bars[2];                /* x, y */
@@ -72,7 +73,7 @@ static bool lnv_lay_constraints_eq_(LnvConstraints a, LnvConstraints b)
 
 /* To the next pixel of the display. An edge often is in the middle of one, and comes out a little above or below it, depending
  * on what it was added up from: a little more than half makes it the same pixel for both nodes that meet there (KI-2096). */
-static float lnv_lay_snap_edge_(float dip, float scale)
+float lnv_lay_snap_edge_(float dip, float scale)
 {
     if (!(scale > 0.0f) || !isfinite(dip)) return dip;
     return floorf(dip * scale + (0.5f + 1.0f / 64.0f)) / scale;
@@ -186,7 +187,7 @@ static LnvRect lnv_uilay_compute_window_bounds_(const LnvUi *ui, const LnvUiNode
     return wb;
 }
 
-static void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset)
+void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset)
 {
     *out_inset = n->layout_cache.inset;
     /* In AUTO mode, root background stays edge-to-edge while children inset inside safe area (RFC-0025 §4.3). */
@@ -450,6 +451,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     }
 
     if (n->layout_cache.visibility == 2u) {
+        lnv_uisticky_release_(ui, n);
         n->layout.bounds = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
         n->layout.last_slot = slot_rect;
         n->layout.has_arranged = 1u;
@@ -535,10 +537,13 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     if (sy1 < sy0) sy1 = sy0;
 
     bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
-    if (clean && lnv_lay_rect_eq_(bounds, n->layout.bounds)) return;
+    if (clean && lnv_lay_rect_eq_(bounds, lnv_uisticky_base_bounds_(ui, n))) return;
     {
-        LnvRect prev_b = n->layout.bounds;
-        bool was_arr = n->layout.has_arranged != 0u;
+        /* What was stuck does not slide: it has been seen at the edge, and not where the last layout has put it. */
+        const bool was_arr = n->layout.has_arranged != 0u && lnv_uisticky_shift_(ui, n) == 0.0f;
+        LnvRect prev_b;
+        lnv_uisticky_release_(ui, n);
+        prev_b = n->layout.bounds;
         n->layout.bounds = bounds;
         n->layout.last_slot = slot_rect;
         n->layout.has_arranged = arranged;
@@ -1720,19 +1725,35 @@ static LnvMeasureResult lnv_scroll_measure_(const LnvWidgetSelf *self, LnvConstr
     return out;
 }
 
+float lnv_uilay_snap_border_(float bw, float scale)
+{
+    if (!(bw > 0.0f) || !isfinite(bw)) return 0.0f;
+    if (!(scale > 0.0f)) return bw;
+    /* Match Render2D LNV_STROKE_INSIDE (canvas.c): snap positive border width to integer physical pixels >= 1 (KI-2178). */
+    return fmaxf(1.0f, floorf(bw * scale + 0.5f)) / scale;
+}
+
 LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_THICKNESS);
     LnvThickness out = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
     LnvValue v;
+    float scale;
     if (p == NULL) return out;
     (void)lnv_uiprop_eval_(ui, n, p, &v);
     if (v.type != LNV_VALUE_THICKNESS) return out;
-    out.left = fmaxf(0.0f, v.u.thickness.left);
-    out.top = fmaxf(0.0f, v.u.thickness.top);
-    out.right = fmaxf(0.0f, v.u.thickness.right);
-    out.bottom = fmaxf(0.0f, v.u.thickness.bottom);
+    scale = lnv_ui_effective_content_scale_(ui, n->self_handle);
+    out.left = lnv_uilay_snap_border_(v.u.thickness.left, scale);
+    out.top = lnv_uilay_snap_border_(v.u.thickness.top, scale);
+    out.right = lnv_uilay_snap_border_(v.u.thickness.right, scale);
+    out.bottom = lnv_uilay_snap_border_(v.u.thickness.bottom, scale);
     return out;
+}
+
+/* What is above this line of the main window can be seen when the keyboard is there. */
+static float lnv_ui_ime_line_(const LnvUi *ui)
+{
+    return ui->frame.height - ui->safe_insets.ime.bottom - 12.0f;
 }
 
 static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
@@ -1800,9 +1821,16 @@ static void lnv_scroll_arrange_(const LnvWidgetSelf *self, LnvRect r)
     off.x = lnv_lay_clamp_(off.x, 0.0f, max_x);
     off.y = lnv_lay_clamp_(off.y, 0.0f, max_y);
     over = lnv_uiscroll_over_(ui, n->self_handle);
+    sv->laid = lnv_vec2(off.x + over.x, off.y + over.y);
 
     lnv_widget_arrange_child(self, n->first_child, lnv_rect(r.x + ins.left - off.x - over.x, r.y + ins.top - off.y - over.y,
                                                             size.x, size.y));
+    if (ui->sticky_nodes.count > 0u) {
+        float bottom = r.y + r.h - ins.bottom;
+        /* Not behind the keyboard: lnv_ui_apply_ime_avoidance_ would scroll in every frame to get a text field out of there. */
+        if (pad > 0.0f) bottom = fminf(bottom, lnv_ui_ime_line_(ui) - ui->layout_parent_origin.y);
+        lnv_uisticky_place_(ui, n, r.y + ins.top, bottom, sy != 0u);
+    }
 }
 
 static void lnv_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)
@@ -2541,11 +2569,14 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
         LnvNode next_h;
         if (anc == NULL) break;
         next_h = anc->parent; /* onScroll handlers may destroy `anc` */
+        if ((anc->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) next_h.id = 0u; /* another window: what is around it there is not here */
         if (lnv_scroll_state_(ui, anc) != NULL && anc->layout.has_arranged) {
             const LnvUiScrollViewState_ *sv = lnv_scroll_state_(ui, anc);
             LnvThickness inset;
             LnvRect awb, vp;
-            LnvVec2 cur_off, next_off, clamped_off, most = {FLT_MAX, FLT_MAX};
+            LnvVec2 cur_off, next_off, clamped_off, laid, most = {FLT_MAX, FLT_MAX};
+            LnvRect box;
+            float then;
             lnv_lay_node_insets_(ui, anc, &inset);
             awb = lnv_uilay_compute_window_bounds_(ui, anc);
             vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
@@ -2565,9 +2596,19 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             /* Where the content is; the property keeps an offset that was in range once, until someone scrolls. */
             cur_off = lnv_scroll_get_offset_(ui, anc);
             cur_off = lnv_vec2(lnv_lay_clamp_(cur_off.x, 0.0f, most.x), lnv_lay_clamp_(cur_off.y, 0.0f, most.y));
+            box = lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h);
+            laid = sv != NULL ? sv->laid : cur_off; /* it may have been scrolled since the layout, by the Tab before this one */
+            tb.x += laid.x - cur_off.x;
+            tb.y += laid.y - cur_off.y;
             next_off.x = cur_off.x + (float)lnv_uiscroll_nearest_(0.0, tb.x - vp.x, tb.x + tb.w - vp.x, vp.w);
             next_off.y = cur_off.y + (float)lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
             clamped_off = lnv_vec2(lnv_lay_clamp_(next_off.x, 0.0f, most.x), lnv_lay_clamp_(next_off.y, 0.0f, most.y));
+            then = tb.y - (clamped_off.y - cur_off.y);
+            if (ui->sticky_nodes.count > 0u && (target = lnv_ui_get_node_(ui, node)) != NULL) {
+                clamped_off.y = lnv_uisticky_reveal_(ui, anc, target, lnv_rect(vp.x - awb.x, vp.y - awb.y, vp.w, vp.h), &box, laid.y, cur_off.y,
+                                                     most.y);
+                then = awb.y + box.y;
+            }
 
             if (clamped_off.x != cur_off.x || clamped_off.y != cur_off.y) {
                 r = lnv_scroll_view_scroll_to(ui, anc_h, clamped_off, animate);
@@ -2577,7 +2618,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                     return r;
                 }
                 tb.x -= (clamped_off.x - cur_off.x);
-                tb.y -= (clamped_off.y - cur_off.y);
+                tb.y = then;
             } else {
                 lnv_uiscroll_stop_(ui, anc_h); /* it is in view now: do not glide on until it is not */
             }
@@ -2588,6 +2629,15 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 const LnvVec2 by = area->show(ui, anc_h, lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h), animate);
                 tb.x -= by.x;
                 tb.y -= by.y;
+            } else {
+                /* A row of a list that is beyond its edge: the page does not go after what is not seen there either. */
+                const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, anc->class_slot);
+                if (cls != NULL && cls->hooks != NULL && cls->hooks->scroll_range != NULL) {
+                    const LnvRect awb = lnv_uilay_compute_window_bounds_(ui, anc);
+                    const float x0 = fmaxf(tb.x, awb.x), y0 = fmaxf(tb.y, awb.y);
+                    const float x1 = fminf(tb.x + tb.w, awb.x + awb.w), y1 = fminf(tb.y + tb.h, awb.y + awb.h);
+                    tb = x1 > x0 && y1 > y0 ? lnv_rect(x0, y0, x1 - x0, y1 - y0) : awb;
+                }
             }
         }
         anc_h = next_h;
@@ -2632,7 +2682,7 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
             LnvRect wb = lnv_uilay_compute_window_bounds_(ui, caret_node);
             float target_top = wb.y + ui->main_ime_caret_local.y;
             float target_bottom = target_top + ui->main_ime_caret_local.h;
-            float visible_bottom = ui->frame.height - ui->safe_insets.ime.bottom - 12.0f;
+            float visible_bottom = lnv_ui_ime_line_(ui);
             float visible_top = ui->safe_insets.safe.top + 8.0f;
 
             if (target_bottom > visible_bottom) {

@@ -115,7 +115,8 @@ class TestCheckUnusedParts(unittest.TestCase):
         used = MSVC_UNUSED + "".join(f" 0001:0000{i:04x}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(
             ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fill_shape", "lnv_canvas_draw_mesh_gradient",
              "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves",
-             "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count")))
+             "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count", "lnv_particles_create", "lnv_particle_homes_from_path",
+             "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text")))
         self.assertEqual(guard.check(MSVC_UNUSED, used, parts), [])
         self.assertEqual(len(guard.check(used, used, parts)), len(parts))
         self.assertEqual(len(guard.check(MSVC_UNUSED, MSVC_UNUSED, parts)), len(parts))
@@ -126,6 +127,12 @@ class TestCheckUnusedParts(unittest.TestCase):
             for name in ("lnv_r2d_draw_text_ex_", "lnv_text_layout_visit_pieces_"):
                 errors = guard.check(MSVC_UNUSED + f" 0001:00000999  {name}  0000000140001000 f  x.obj\n", MSVC_UNUSED, guard.ALL_PARTS[of])
                 self.assertTrue(any(f"'{name}' is linked" in e for e in errors), errors)
+
+    def test_names_of_strings(self) -> None:
+        """clang-cl keeps the messages of a whole object file in a Debug build; the name of a string has the beginning of its text."""
+        text = " 0002:00000999  ??_C@_0DM@LNOGAKPD@lnv_date_time_format?3?5out?5of?5memory@  0000000140001000  x.obj\n"
+        self.assertEqual(guard.check(MSVC_UNUSED + text, MSVC_USED), [])
+        self.assertTrue(guard.check(MSVC_UNUSED + text.replace("??_C@_0DM@LNOGAKPD@", "").replace("?3?5out?5of?5memory@", ""), MSVC_USED))
 
     def test_wrong_file(self) -> None:
         self.assertTrue(any("right file" in e for e in guard.check("", MSVC_USED)))

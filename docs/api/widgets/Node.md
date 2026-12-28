@@ -39,6 +39,8 @@ Abstract base class of every UI node, providing layout, visibility, transform, i
 | `accessibleName` | `LNV_PROP_ACCESSIBLE_NAME` | `String` | `""` | bindable | Explicit accessible name overriding the widget's nameFrom property. |
 | `accessibleDescription` | `LNV_PROP_ACCESSIBLE_DESCRIPTION` | `String` | `""` | bindable | Accessible description for assistive technologies. |
 | `accessibleHidden` | `LNV_PROP_ACCESSIBLE_HIDDEN` | `Enum` | `"none"` | bindable | What a screen reader does not find: self = this node, and what is in it counts as part of what is around it; subtree = this node and everything in it. The node that has the keyboard focus is found all the same. Has nothing to do with Tab or with what is drawn (RFC-0043 §8.2). |
+| `sticky` | `LNV_PROP_STICKY` | `Enum` | `"none"` | bindable | Sticks to the top or bottom edge of the nearest vertical ScrollView while inside its parent content box (RFC-0050). |
+| `stickyOffset` | `LNV_PROP_STICKY_OFFSET` | `Float` | `0.0` | bindable | Extra distance in DIP from the ScrollView edge where a sticky node holds (RFC-0050). |
 
 ## States
 

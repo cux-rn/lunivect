@@ -1136,6 +1136,9 @@ static bool cu_open_rest(CuUi_ *f)
     LNV_CHECK_OK(lnv_ui_register_widget_calendar(f->ui));
     LNV_CHECK_OK(lnv_ui_register_widget_color_picker(f->ui));
     LNV_CHECK_OK(lnv_ui_register_widget_scroll_area(f->ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_effect_text(f->ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_animated_image(f->ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_particle_view(f->ui));
     return true;
 }
 
@@ -1173,7 +1176,8 @@ static void test_custom_builtin_defaults(void)
 /* Every built-in class as the base of one, in each of the ways to say it. */
 static void test_custom_every_base(void)
 {
-    static const char *const open[] = {"Button", "ListView", "ScrollArea", "ScrollView", "Slider", "TabView", "TableView", "Text", "TreeView"};
+    static const char *const open[] = {"AnimatedImage", "Button", "EffectText", "ListView", "ParticleView", "ScrollArea", "ScrollView", "Slider", "TabView",
+                                       "TableView", "Text", "TreeView"};
     CuUi_ f;
     size_t i, classes, stateful = 0u, opened = 0u;
     const LnvWidgetCallbacks all = cu_all_callbacks();
@@ -1239,7 +1243,7 @@ static void test_custom_every_base(void)
             {
                 const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(f.ui, id);
                 LNV_CHECK_EQ_INT(c->extends, extends);
-                LNV_CHECK_EQ_U64(c->kind, extends && state ? base.id : id);
+                LNV_CHECK_EQ_U64(c->kind, extends && state ? base.kind : id);   /* that of EffectText is Text */
                 LNV_CHECK(c->hooks == (extends ? base.hooks : NULL));
                 LNV_CHECK(c->touch_part == (extends ? base.touch_part : NULL));
                 LNV_CHECK(!extends || c->uses_builtin_strs == base.uses_builtin_strs);
@@ -1832,6 +1836,52 @@ static void test_custom_inheritance_depth_limit(void)
     cu_close(&f);
 }
 
+/* KI-2152: registering a custom class with a built-in property name before the built-in class
+ * must not strip the built-in property's flags or limits once the built-in class registers. */
+static void test_custom_before_builtin_restores_flags_and_limits(void)
+{
+    int mode;
+    for (mode = 0; mode < 2; ++mode) {
+        CuUi_ f;
+        LnvPropertyDesc p;
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvWidgetClassId cid = 0u;
+        LnvPropertyInfo info;
+        LnvNode lv = {0u};
+
+        if (!cu_open(&f, LNV_WIDGETS_LAYOUT)) return;
+        memset(&p, 0, sizeof(p));
+        p.name = "itemExtent";
+        p.type = LNV_VALUE_FLOAT;
+        if (mode == 1) {
+            /* Narrow custom range that excludes ListView's 0.0 default must not block ListView registration. */
+            p.min_value = 10.0f;
+            p.max_value = 20.0f;
+            p.default_value.type = LNV_VALUE_FLOAT;
+            p.default_value.u.f = 15.0f;
+        }
+        d.name = "EarlyExtent";
+        d.properties = &p;
+        d.property_count = 1u;
+        LNV_REQUIRE(lnv_ui_register_widget(f.ui, &d, &cid) == LNV_OK);
+
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_EXTENDED) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_property_info(f.ui, LNV_PROP_ITEM_EXTENT, &info));
+        LNV_CHECK(info.min_value == 0.0f && info.max_value == INFINITY);
+        LNV_CHECK((info.flags & LNV_PROP_AFFECTS_MEASURE) != 0u);
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), lv));
+        LNV_CHECK_NEAR(lnv_node_get_float(f.ui, lv, LNV_PROP_ITEM_EXTENT), 0.0f, 0.0f);
+        LNV_CHECK_EQ_INT(lnv_node_set_float(f.ui, lv, LNV_PROP_ITEM_EXTENT, -5.0f), LNV_ERR_INVALID_ARGUMENT);
+        cu_step(&f);
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_ITEM_EXTENT, 32.0f));
+        LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+        lnv_node_destroy(f.ui, lv);
+        cu_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.zeroed_property", test_custom_zeroed_property},
     {"ui.custom.known_property", test_custom_known_property},
@@ -1856,5 +1906,6 @@ LNV_TEST_SUITE(ui_custom) = {
     {"ui.custom.own_events", test_custom_own_events},
     {"ui.custom.each_callback_has_its_state", test_custom_each_callback_has_its_state},
     {"ui.custom.wrong_value", test_custom_wrong_value},
+    {"ui.custom.before_builtin_restores_flags_and_limits", test_custom_before_builtin_restores_flags_and_limits},
 };
 LNV_TEST_SUITE_COUNT(ui_custom);

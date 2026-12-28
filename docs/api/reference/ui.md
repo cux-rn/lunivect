@@ -1480,7 +1480,8 @@ typedef struct LnvEventDesc {
 The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
 written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
 and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
-built-in ones without a state, and for Button, ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView.
+built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ParticleView, ScrollArea, ScrollView, Slider,
+TabView, TableView, Text and TreeView.
 Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
 one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
 even that way: put one inside of the widget.
@@ -3514,7 +3515,9 @@ typedef struct LnvListModelVtbl {
 } LnvListModelVtbl;
 ```
 
-What a view asks its model, at any time on the thread of the UI, also during the layout.
+What a view (`ListView`, `TableView`, `ComboBox`) asks its model, at any time on the thread of the UI, also during layout.
+Query callbacks (`count`, `item_key`, `item_view_type`, `index_of_key`) must not mutate the model or emit change
+notifications; defer model changes to an event handler or the next update.
 `subscribe`: call `fn` when something has really changed, once for each change. A model that calls it each time it is asked
 makes the view ask again, and the UI is drawn for ever.
 @stability stable
@@ -3564,6 +3567,8 @@ typedef struct LnvListViewDelegate {
     void (*bind_item)(LnvUi *ui, LnvNode item_node, const LnvListModel *model, uint32_t index, void *user);
     void (*unbind_item)(LnvUi *ui, LnvNode item_node, void *user);          /* optional */
     void *user;
+    /* The header of the group that row `index` is in, or LNV_LIST_NO_INDEX; of a header, itself. Rows above `index` only (RFC-0050 §3). */
+    uint32_t (*header_of)(const LnvListModel *model, uint32_t index, void *user);   /* optional; at the end */
 } LnvListViewDelegate;
 ```
 
@@ -3576,9 +3581,11 @@ Ownership & lifetime rules:
   LNV_ERR_OUT_OF_MEMORY lnv_ui_update returns it, and the next one asks for the item again; after any other error
   the row stays empty until the view is laid out for another reason.
 - `bind_item` (required): binds `model` row `index` into `item_node`. The `ListView` retains ownership of
-  `item_node`; `bind_item` must not destroy or reparent `item_node`.
+  `item_node`; `bind_item` must not destroy or reparent `item_node`, and must not mutate the model or emit model
+  change notifications (defer model changes to an event handler or the next update).
 - `unbind_item` (optional): called before `item_node` is detached into the recycle pool or destroyed so the
-  application can detach bindings or release row-attached resources. Must not destroy or reparent `item_node`.
+  application can detach bindings or release row-attached resources. Must not destroy or reparent `item_node`,
+  mutate the model, or emit model change notifications.
 - `user`: opaque caller context passed to all callbacks; must outlive the delegate registration.
 
 #### `lnv_list_view_delegate_default`
@@ -3623,6 +3630,7 @@ LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const
 ```
 
 Set or clear the item factory/binder delegate of `list_view` (passing NULL destroys pooled items, RFC-0014 §3).
+Each row's root node always fills the full row extent; to align content to one side, wrap it inside a `Row` or `Stack`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
         something that this called), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (called
         while the same `list_view` gives its rows to the delegate or takes in a change of its model, or during
@@ -3921,6 +3929,93 @@ and ZERO text re-shaping.
 @ownership Copies UTF-8 text and style spans into the node's subtitle layout cache.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
         LNV_ERR_LIMIT_EXCEEDED (> 8 simultaneous cues or > 4 KiB per cue), or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+### AnimatedImage frame source interface (RFC-0049 §4, experimental)
+
+#### `LnvUiFrame`
+
+```c
+typedef struct LnvUiFrame {
+    const void *pixels;                    /* RGBA8, straight alpha, the whole picture; stays as it is until `next` gives another one */
+    uint32_t row_pitch;                    /* bytes per row; 0 = width * 4 */
+    int64_t duration_ns;                   /* how long this frame is shown */
+    uint32_t dirty_x, dirty_y, dirty_width, dirty_height;   /* what differs from the frame before */
+} LnvUiFrame;
+```
+
+#### `LnvUiFrames`
+
+```c
+typedef struct LnvUiFrames {
+    uint32_t size;                         /* = sizeof(LnvUiFrames) */
+    void *user;                            /* which source it is: no two have the same, except for NULL */
+    uint32_t width, height;
+    uint32_t loop_count;                   /* 0: for ever */
+    /* The next frame; `restart`: the first one again, also after the end. LNV_ERR_NOT_FOUND after the last one; any other error ends this time through as well,
+     * and the pixels that it gave before may have changed. */
+    LnvResult (*next)(void *user, bool restart, LnvUiFrame *out_frame);
+    void (*release)(void *user);           /* optional; called once when the widget no longer needs it */
+} LnvUiFrames;
+```
+
+#### `lnv_animated_image_set_frames`
+
+```c
+LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFrames *frames);
+```
+
+Attach an animated frame source to an `AnimatedImage` node, or pass NULL to clear it.
+Replaces any previous source (calling its `release` once). Fetches frame 0 immediately; if
+`frames` is rejected or frame 0 fails, returns an error without calling `frames->release`, and the previous source stays.
+The source that is there already (the same `user`; if that is NULL, the same `release`) starts again and is not released.
+
+@thread ui-thread
+@ownership Borrows `ui`; on `LNV_OK` takes ownership of `frames->user` until `release` is called.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
+        LNV_ERR_LIMIT_EXCEEDED (exceeds `LNV_GPU_TEXTURE_SIZE_LIMIT`), LNV_ERR_OUT_OF_MEMORY,
+        or the error returned by `frames->next` on frame 0.
+@stability experimental
+
+### ParticleView (T6-FX-08, RFC-0051 §3)
+
+#### `lnv_particle_view_set`
+
+```c
+LNV_API LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool take);
+```
+
+Attach `p` to a `ParticleView` node so the view draws it and advances its time while visible (NULL detaches).
+When `take` is true, the view owns `p` and destroys it when replaced or when the node is destroyed; on error
+`p` remains owned by the caller. When `take` is false, `p` must outlive the attachment.
+@thread ui-thread
+@ownership Transfers ownership of `p` on LNV_OK when `take` is true; otherwise borrows `p`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
+@stability experimental
+
+#### `lnv_particle_view_particles`
+
+```c
+LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node);
+```
+
+Return the `LnvParticles` pool currently attached to a `ParticleView` node (or NULL if none or invalid).
+@thread ui-thread
+@ownership Borrowed from the view (or the caller if attached with `take = false`).
+@return Attached `LnvParticles *` or NULL.
+@stability experimental
+
+#### `lnv_particle_view_burst`
+
+```c
+LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);
+```
+
+Trigger `lnv_particles_burst` at `at` (view-local DIP) on the attached pool and wake the view to draw it.
+Under reduced motion (without homes), schedules `onFinish` on the next update without drawing.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ### Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3)
@@ -4996,8 +5091,9 @@ The pressed control gets POINTER_CANCEL (and onDragEnd after an onDragStart), an
 on. `source` gets onDragFinish exactly once, whatever happens, also if it is destroyed. It has to live as long as the
 drag, which ends with it: for a row of a list that reuses its controls take the list as `source` (LnvUiEvent.current of
 its own onDragPrepare), and put what is to be deleted into `local`.
-A drag ends when the pointer is released, and is cancelled by Escape, by POINTER_CANCEL, when the window loses the
-focus, when the source is destroyed, and by lnv_ui_cancel_drag.
+A drag ends when the pointer button that was down when it started is released (pressing or releasing another button
+does not end it), and is cancelled by Escape, by POINTER_CANCEL, when the window loses the focus, when the source is
+destroyed, and by lnv_ui_cancel_drag.
 Nothing is dropped into itself: controls inside of what is dragged are not asked, as if they were not there. What is
 dragged is `preview` if that is in the tree, inside `source` or around it, and the dragged rows if `source` is a list, a
 tree or a table; without either it is all of `source`, so a board that starts the drags of its cards sets `preview` to
@@ -6001,8 +6097,11 @@ typedef struct LnvTreeModelVtbl {
 } LnvTreeModelVtbl;
 ```
 
-What a tree asks its model, at any time on the thread of the UI, also during the layout. `subscribe`: as in LnvListModelVtbl,
-call `fn` only when something has really changed; a tree whose model does so each time it is asked logs a warning once.
+What a tree asks its model, at any time on the thread of the UI, also during the layout.
+Query callbacks (`child_count`, `child_id`, `has_children`, `item_view_type`) must not mutate the model or emit change
+notifications; defer model changes to an event handler or the next update.
+`subscribe`: as in LnvListModelVtbl, call `fn` only when something has really changed; a tree whose model does so
+each time it is asked logs a warning once.
 @stability experimental
 
 #### `LnvTreeModel`
@@ -6036,6 +6135,8 @@ row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemE
 flattened visible row index, `key` = `node_id`).
 Errors of `create_item` are treated as those of `LnvListViewDelegate`. If the memory runs out while the model is read again,
 lnv_ui_update returns LNV_ERR_OUT_OF_MEMORY as well, the rows stay as they were, and the next update reads it once more.
+Delegate callbacks (`create_item`, `bind_item`, `unbind_item`) must not mutate the model or emit change notifications;
+defer model changes to an event handler or the next update.
 
 #### `lnv_tree_view_delegate_default`
 
@@ -6228,6 +6329,8 @@ typedef struct LnvTableCellDelegate {
 ```
 
 Cell factory and binding delegate for `TableView`. Errors of `create_cell` are treated as those of `LnvListViewDelegate`.
+Delegate callbacks (`create_cell`, `bind_cell`, `unbind_cell`) must not mutate the model or emit change notifications;
+defer model changes to an event handler or the next update.
 
 #### `lnv_table_cell_delegate_default`
 
@@ -6330,6 +6433,8 @@ LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvLis
 ```
 
 Attach or detach the underlying `LnvListModel` row source (`NULL` clears).
+Model query callbacks must not mutate the model or emit change notifications; defer model changes to an event handler
+or the next update.
 @thread ui-thread
 @ownership Borrows `ui` and `model`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also if the
@@ -7071,6 +7176,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_FONT_PICKER 50u
 #define LNV_WIDGET_SCROLL_AREA 51u
 #define LNV_WIDGET_EFFECT_TEXT 52u
+#define LNV_WIDGET_ANIMATED_IMAGE 53u
+#define LNV_WIDGET_PARTICLE_VIEW 54u
 ```
 
 ### Built-in property IDs
@@ -7112,7 +7219,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_GROUP_NAME 34u /* String · RadioButton */
 #define LNV_PROP_H_ALIGN 35u /* Enum · Node */
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
-#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node */
+#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node, ParticleView */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
 #define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
@@ -7283,6 +7390,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MARQUEE 215u /* Bool · EffectText */
 #define LNV_PROP_MARQUEE_SPEED 216u /* Float · EffectText */
 #define LNV_PROP_MARQUEE_GAP 217u /* Float · EffectText */
+#define LNV_PROP_PLAYING 218u /* Bool · AnimatedImage, ParticleView */
+#define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage, ParticleView */
+#define LNV_PROP_STICKY 220u /* Enum · Node */
+#define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
 ```
 
 ### Built-in enum property values
@@ -7361,6 +7472,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SHOW_MNEMONICS_AUTO 0u
 #define LNV_PROP_SHOW_MNEMONICS_ALWAYS 1u
 #define LNV_PROP_SHOW_MNEMONICS_NEVER 2u
+#define LNV_PROP_STICKY_NONE 0u
+#define LNV_PROP_STICKY_TOP 1u
+#define LNV_PROP_STICKY_BOTTOM 2u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
@@ -7419,6 +7533,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_PANEL_CLOSE 269u /* bubbles; args: LnvDockEventArgs */
 #define LNV_UI_EVENT_TOAST_ACTION 270u /* bubbles; args: LnvToastEventArgs */
 #define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u /* bubbles */
+#define LNV_UI_EVENT_FINISH 272u /* only the node itself */
 ```
 
 ### Per-widget registration (linker strips unused widgets)
@@ -7434,6 +7549,18 @@ Register the built-in `MenuSeparator` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_particle_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_particle_view(LnvUi *ui);
+```
+
+Register the built-in `ParticleView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_absolute`
 
@@ -7998,6 +8125,18 @@ Register the built-in `Window` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_animated_image`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_animated_image(LnvUi *ui);
+```
+
+Register the built-in `AnimatedImage` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_effect_text`
 

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/image_provider.h"
+#include "image_internal.h"
 
 #include <math.h>
 #include <string.h>
@@ -125,6 +126,8 @@ struct LnvImageProvider {
     uint32_t max_target_dim;
     LnvImageAlpha output_alpha;
     LnvImageLimits decode_limits;
+    const LnvImageCodec *codecs[LNV_IMAGE_MAX_CODECS_];
+    uint32_t codec_count;
 
     LnvMutex mu;
     bool mu_inited;
@@ -1181,6 +1184,8 @@ static void lnv_img_pull_job_fn_(void *user)
             LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
             dd.alpha = LNV_IMAGE_ALPHA_STRAIGHT;
             dd.limits = p->decode_limits;
+            dd.codecs = p->codec_count > 0u ? p->codecs : NULL;
+            dd.codec_count = p->codec_count;
             t0 = lnv_time_now_ns();
             err = lnv_image_decode(p->ctx, enc_bytes, enc_size, &dd, &decoded);
             if (err == LNV_OK && lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
@@ -1421,6 +1426,10 @@ LnvResult lnv_image_provider_create(LnvContext *ctx,
         if (LNV_DESC_HAS(desc, LnvImageProviderDesc, max_target_dim)) d.max_target_dim = desc->max_target_dim;
         if (LNV_DESC_HAS(desc, LnvImageProviderDesc, output_alpha)) d.output_alpha = desc->output_alpha;
         if (LNV_DESC_HAS(desc, LnvImageProviderDesc, decode_limits)) d.decode_limits = desc->decode_limits;
+        if (LNV_DESC_HAS(desc, LnvImageProviderDesc, codec_count)) {
+            d.codecs = desc->codecs;
+            d.codec_count = desc->codec_count;
+        }
     }
     if (d.worker_count > LNV_IMG_MAX_WORKERS_) return LNV_ERR_LIMIT_EXCEEDED;
     if (d.max_queued_requests > LNV_IMG_MAX_QUEUED_CAP_) return LNV_ERR_LIMIT_EXCEEDED;
@@ -1428,6 +1437,14 @@ LnvResult lnv_image_provider_create(LnvContext *ctx,
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (d.max_target_dim > LNV_IMAGE_DEFAULT_MAX_DIMENSION) return LNV_ERR_LIMIT_EXCEEDED;
+    if (d.codec_count > LNV_IMAGE_MAX_CODECS_ || (d.codec_count > 0u && d.codecs == NULL)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    for (i = 0u; i < d.codec_count; ++i) {
+        if (d.codecs[i] == NULL || d.codecs[i]->magic != LNV_IMAGE_CODEC_MAGIC_) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+    }
 
     alloc = lnv_context_allocator(ctx);
     exec = d.jobs; /* Decision B: NULL ALWAYS creates a private lazy LnvJobPool; never borrows ctx jobs. */
@@ -1464,6 +1481,8 @@ LnvResult lnv_image_provider_create(LnvContext *ctx,
     p->max_target_dim = d.max_target_dim != 0u ? d.max_target_dim : LNV_IMG_DEFAULT_TARGET_DIM_;
     p->output_alpha = d.output_alpha;
     p->decode_limits = d.decode_limits;
+    p->codec_count = d.codec_count;
+    for (i = 0u; i < d.codec_count; ++i) p->codecs[i] = d.codecs[i];
     p->next_id = 1u;
 
     r = lnv_mutex_init(&p->mu);

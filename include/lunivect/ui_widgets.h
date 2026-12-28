@@ -68,6 +68,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_FONT_PICKER 50u
 #define LNV_WIDGET_SCROLL_AREA 51u
 #define LNV_WIDGET_EFFECT_TEXT 52u
+#define LNV_WIDGET_ANIMATED_IMAGE 53u
+#define LNV_WIDGET_PARTICLE_VIEW 54u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -107,7 +109,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_GROUP_NAME 34u /* String · RadioButton */
 #define LNV_PROP_H_ALIGN 35u /* Enum · Node */
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
-#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node */
+#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node, ParticleView */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
 #define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
@@ -278,6 +280,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MARQUEE 215u /* Bool · EffectText */
 #define LNV_PROP_MARQUEE_SPEED 216u /* Float · EffectText */
 #define LNV_PROP_MARQUEE_GAP 217u /* Float · EffectText */
+#define LNV_PROP_PLAYING 218u /* Bool · AnimatedImage, ParticleView */
+#define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage, ParticleView */
+#define LNV_PROP_STICKY 220u /* Enum · Node */
+#define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -355,6 +361,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SHOW_MNEMONICS_AUTO 0u
 #define LNV_PROP_SHOW_MNEMONICS_ALWAYS 1u
 #define LNV_PROP_SHOW_MNEMONICS_NEVER 2u
+#define LNV_PROP_STICKY_NONE 0u
+#define LNV_PROP_STICKY_TOP 1u
+#define LNV_PROP_STICKY_BOTTOM 2u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
@@ -411,6 +420,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_PANEL_CLOSE 269u /* bubbles; args: LnvDockEventArgs */
 #define LNV_UI_EVENT_TOAST_ACTION 270u /* bubbles; args: LnvToastEventArgs */
 #define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u /* bubbles */
+#define LNV_UI_EVENT_FINISH 272u /* only the node itself */
 
 /* ==== Per-widget registration (linker strips unused widgets) ================================ */
 
@@ -422,6 +432,14 @@ typedef struct LnvUi LnvUi;
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);
+/**
+ * Register the built-in `ParticleView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_particle_view(LnvUi *ui);
 /**
  * Register the built-in `Absolute` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
@@ -798,6 +816,14 @@ LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);
+/**
+ * Register the built-in `AnimatedImage` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_animated_image(LnvUi *ui);
 /**
  * Register the built-in `EffectText` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

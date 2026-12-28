@@ -40,6 +40,7 @@
 - [Node](docs/api/widgets/Node.md): Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties.
 - [Control](docs/api/widgets/Control.md): Abstract base class for styled controls, adding box model, brush, and inherited typography properties.
 - [MenuSeparator](docs/api/widgets/MenuSeparator.md): Non-focusable horizontal rule separating groups of items inside a Menu.
+- [ParticleView](docs/api/widgets/ParticleView.md): Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests.
 - [Absolute](docs/api/widgets/Absolute.md): Coordinate layout container positioning children by attached left, top, right, and bottom offsets.
 - [Button](docs/api/widgets/Button.md): Clickable push button supporting text, optional centered child content, and command binding.
 - [Calendar](docs/api/widgets/Calendar.md): The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h.
@@ -88,6 +89,7 @@
 - [TreeView](docs/api/widgets/TreeView.md): Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.
 - [VideoView](docs/api/widgets/VideoView.md): Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
 - [Window](docs/api/widgets/Window.md): Top-level window content host supporting title metadata and custom chrome framing.
+- [AnimatedImage](docs/api/widgets/AnimatedImage.md): Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support.
 - [EffectText](docs/api/widgets/EffectText.md): Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long.
 
 ## Examples & Cross-Cutting Architecture

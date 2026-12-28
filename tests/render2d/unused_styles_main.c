@@ -8,6 +8,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "lunivect/render2d_particles.h"
 #if defined(LNV_TEST_WITH_TEXT)
 #include "lunivect/render2d_text.h"
 #endif
@@ -48,11 +49,15 @@ int main(int argc, char **argv)
 #if defined(LNV_TEST_WITH_TEXT)
     {
         const LnvTextDrawDesc text = lnv_text_draw_desc_default();
+        uint32_t thc = 0u;
         lnv_canvas_draw_text_layout_ex(c, NULL, lnv_vec2(0.0f, 0.0f), &text);
+        r += (int)lnv_particle_homes_from_text(NULL, NULL, lnv_vec2(0.0f, 0.0f), 4.0f, NULL, 0u, &thc);
     }
 #endif
 #if defined(LNV_TEST_WITH_UI)
     r += (int)lnv_ui_register_widget_effect_text(NULL);
+    r += (int)lnv_ui_register_widget_animated_image(NULL);
+    r += (int)lnv_ui_register_widget_particle_view(NULL);
 #endif
     {
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
@@ -72,6 +77,16 @@ int main(int argc, char **argv)
         lnv_canvas_draw_border(c, &border);
         lnv_canvas_pop(c);
         lnv_canvas_pop(c);
+        {
+            LnvParticles *pt = NULL;
+            LnvParticleStyle ps = lnv_particle_style_default();
+            uint32_t hc = 0u;
+            r += (int)lnv_particles_create(NULL, 8u, 1u, &ps, &pt);
+            lnv_particles_draw(pt, c, lnv_vec2(0.0f, 0.0f));
+            lnv_particles_destroy(pt);
+            r += (int)lnv_particle_homes_from_path(NULL, LNV_FILL_NONZERO, 4.0f, colors[0], NULL, 0u, &hc);
+            r += (int)lnv_particle_homes_from_pixels(NULL, 0u, 0u, 0u, rect, 4.0f, NULL, 0u, &hc);
+        }
     }
 #endif
     r += (int)lnv_render2d_end(r2d, c, NULL);

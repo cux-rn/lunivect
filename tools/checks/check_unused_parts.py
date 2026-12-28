@@ -39,6 +39,10 @@ RENDER2D_PARTS = {
     "borders with four sides": r"\b_?lnv_canvas_draw_border\b",
     "edges that fade": r"\b_?lnv_canvas_push_edge_fade\b",
     "many curves at once": r"\b_?lnv_canvas_stroke_curves\b",
+    "particles": r"\b_?lnv_particles_create\b",
+    "particle homes from path": r"\b_?lnv_particle_homes_from_path\b",
+    "particle homes from pixels": r"\b_?lnv_particle_homes_from_pixels\b",
+    "particle homes from text": r"\b_?lnv_particle_homes_from_text\b",
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
     "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
@@ -46,14 +50,24 @@ RENDER2D_PARTS = {
 # With all built-in widgets registered. They fade the edges of what scrolls.
 UI_PARTS = {name: pattern for name, pattern in RENDER2D_PARTS.items() if name != "edges that fade"}
 UI_PARTS["EffectText"] = r"\b_?lnv_ui_register_widget_effect_text\b"
-ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS}
+UI_PARTS["AnimatedImage"] = r"\b_?lnv_ui_register_widget_animated_image\b"
+UI_PARTS["ParticleView"] = r"\b_?lnv_ui_register_widget_particle_view\b"
+IMAGE_PARTS = {
+    "GIF codec": r"\b_?lnv_image_codec_gif\b",
+    "WebP codec": r"\b_?lnv_image_codec_webp\b",
+    "animation": r"\b_?lnv_image_animation_create\b",
+    "main colors": r"\b_?lnv_image_main_colors\b",
+}
+ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 
 def in_program(map_text):
     """The map without the lists of why files were opened and what was thrown away (GNU ld), or of what was stripped (ld64), and
-    without the text of strings, which ld64 lists as well: a message may name a function that is not there."""
+    without the text of strings, which ld64 lists as well, and which is part of their names in Windows (??_C@...): a message may name a
+    function that is not there."""
     text = re.sub(r"\A.*^Memory Configuration$", "", map_text, flags=re.M | re.S)
     text = re.sub(r"^# Dead Stripped Symbols:.*", "", text, flags=re.M | re.S)
+    text = re.sub(r"\?\?_C@\S+", "", text)
     return re.sub(r"^.*\] literal string: .*$", "", text, flags=re.M)
 
 

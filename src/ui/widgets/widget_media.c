@@ -51,28 +51,18 @@ static LnvColor8 lnv_wm_img_tint_(const LnvUi *ui, const LnvUiNode_ *n)
     return lnv_color8(255u, 255u, 255u, 255u);
 }
 
-static LnvMeasureResult lnv_wm_img_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+LnvMeasureResult lnv_wm_img_measure_dims_(const LnvUi *ui, const LnvUiNode_ *n, LnvConstraints c,
+                                          uint32_t iw, uint32_t ih)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvMeasureResult m;
-    uint32_t iw = 0u, ih = 0u;
-    float nat_w = 0.0f, nat_h = 0.0f;
+    float nat_w = (float)iw, nat_h = (float)ih;
     uint32_t fit;
 
     m.size = lnv_vec2(0.0f, 0.0f);
     m.baseline = NAN;
     if (n == NULL) return m;
 
-    if (self->ui->render2d != NULL) {
-        LnvRender2DImage src = lnv_wm_img_source_(self->ui, n);
-        if (src.id != 0u && lnv_render2d_image_size(self->ui->render2d, src, &iw, &ih) == LNV_OK) {
-            /* Phase 2 intrinsic size: 1 pixel = 1 DIP (RFC-0007 2026-12-09 revision). */
-            nat_w = (float)iw;
-            nat_h = (float)ih;
-        }
-    }
-
-    fit = lnv_wm_img_fit_(self->ui, n);
+    fit = lnv_wm_img_fit_(ui, n);
     if (nat_w > 0.0f && nat_h > 0.0f) {
         float w = nat_w;
         float h = nat_h;
@@ -109,29 +99,35 @@ static LnvMeasureResult lnv_wm_img_measure_(const LnvWidgetSelf *self, LnvConstr
     return m;
 }
 
-static void lnv_wm_img_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+static LnvMeasureResult lnv_wm_img_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvRender2DImage src;
     uint32_t iw = 0u, ih = 0u;
+    if (n != NULL && self->ui->render2d != NULL) {
+        LnvRender2DImage src = lnv_wm_img_source_(self->ui, n);
+        if (src.id != 0u) (void)lnv_render2d_image_size(self->ui->render2d, src, &iw, &ih);
+    }
+    return lnv_wm_img_measure_dims_(self->ui, n, c, iw, ih);
+}
+
+void lnv_wm_img_draw_handle_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
+                             LnvRender2DImage src, uint32_t iw, uint32_t ih)
+{
     LnvRect cr, dst;
     float nat_w, nat_h;
     uint32_t fit;
     LnvColor8 tint;
     bool need_clip = false;
 
-    if (n == NULL || self->ui->render2d == NULL) return;
-    src = lnv_wm_img_source_(self->ui, n);
-    if (src.id == 0u) return;
-    if (lnv_render2d_image_size(self->ui->render2d, src, &iw, &ih) != LNV_OK || iw == 0u || ih == 0u) return;
+    if (n == NULL || src.id == 0u || iw == 0u || ih == 0u) return;
 
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
 
     nat_w = (float)iw;
     nat_h = (float)ih;
-    fit = lnv_wm_img_fit_(self->ui, n);
-    tint = lnv_wm_img_tint_(self->ui, n);
+    fit = lnv_wm_img_fit_(ui, n);
+    tint = lnv_wm_img_tint_(ui, n);
     if (tint.a == 0u) return;
 
     switch (fit) {
@@ -167,9 +163,21 @@ static void lnv_wm_img_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRe
     }
     }
 
-    if (need_clip) lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
+    if (need_clip) lnv_uidraw_push_clip_rect_(ui, canvas, cr);
     lnv_canvas_draw_image(canvas, src, NULL, dst, tint, LNV_CANVAS_SAMPLING_LINEAR);
     if (need_clip) lnv_canvas_pop(canvas);
+}
+
+static void lnv_wm_img_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvRender2DImage src;
+    uint32_t iw = 0u, ih = 0u;
+    if (n == NULL || self->ui->render2d == NULL) return;
+    src = lnv_wm_img_source_(self->ui, n);
+    if (src.id == 0u) return;
+    if (lnv_render2d_image_size(self->ui->render2d, src, &iw, &ih) != LNV_OK) return;
+    lnv_wm_img_draw_handle_(self->ui, n, canvas, bounds, src, iw, ih);
 }
 
 static const LnvUiCallbacksShort_ lnv_cb_image_ = {

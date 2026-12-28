@@ -271,7 +271,7 @@
 | T5-OPUS-C | 单实例检测、内部本地 IPC 参数转发、前台激活与入站打开文件事件（含 macOS `openFile`、文件关联启动与 Android Intent）（`RFC-0032` Accepted） | RFC-0032 | in progress（Windows、Linux、macOS 单实例与打开文件事件 PR #383、#432 已合入；macOS 去重见 `KI-1097`，Android 见 `KI-1098`） |
 | T5-OPUS-E | UI 子树离屏纹理源（像素尺寸、mipmap + 三线性采样器、live/manual 刷新、`hide_source`、借用纹理句柄；已并入 `RFC-0029` §3.7） | RFC-0029 | not started（随 `T6-FX-04` 推进） |
 | T5-OPUS-G | 滚动与封面网格（`RFC-0037`）：①滚轮单位与触控板标志 ②弹簧平滑滚动、`ScrollView` 滚动条、细滚动条样式、`contentInsets` ③`ListView` 网格 | T5-UI-06 | in progress（Claude；①滚轮单位与②平滑滚动 PR #437、共用滚动条 PR #438 已合入；`contentInsets` PR #443 与③网格 PR #444 已合入；macOS CI 通过；未在 Wayland 和触屏上测试） |
-| T5-OPUS-I | 异步图片提供器（自定义 URL scheme、私有惰性线程池、面积平均缩放、内存 LRU、失败缓存与失效，RFC-0034；WebP 另需 ADR） | RFC-0034（PR #407） | done (CI)（Neon，PR #407、#410，2026-12-22）；WebP 需要 ADR，not started |
+| T5-OPUS-I | 异步图片提供器（自定义 URL scheme、私有惰性线程池、面积平均缩放、内存 LRU、失败缓存与失效，RFC-0034） | RFC-0034（PR #407） | done (CI)（Neon，PR #407、#410，2026-12-22）；GIF 和 WebP 见 `T6-FX-11` |
 | T5-OPUS-M | 帧率上限（每窗口 120/60/30/跟随屏幕）与呈现回调（`RFC-0033` Accepted；管线缓存持久化已拆出，见 §6） | T5-PERF-07 | done (CI)（Neon，PR #405、#413、#415，2026-12-23；Vulkan、GLES3 的呈现反馈返回 `LNV_ERR_UNSUPPORTED`） |
 | T5-OPUS-N | 文本属性补齐（`letterSpacing`/`fontFeatures`/缩字号适配）与运行时语言切换批量重算全部 `tr()` 绑定 | T5-UI-05 | done (CI)（Claude，PR #454，2026-12-23；含 macOS；`RichText` 不跟随字体和语言，见 `KI-393`） |
 | T5-OPUS-Q | 运行时改键 `LnvKeymap`（复用已 Accepted 的 `RFC-0028` §4，直接跟踪 `T5-WB-01`） | T5-WB-01 | done (CI)（随 `T5-WB-01`，PR #421） |
@@ -307,11 +307,11 @@
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress（Claude；背景滤镜 PR #418 与液态玻璃 PR #425 已合入；自适应着色、背景放大镜、静态背景复用 not started） |
 | T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | implemented（untested on iOS 和 Android；Render2D 部分 PR #517，2026-12-27，`docs/handoff/2026-12-27-T6-FX-06-strokes-fills.md`；控件的 `edgeFade` 与 `lnv_scroll_area_push_view` PR #531，2026-12-28，`docs/handoff/2026-12-28-T6-FX-06-edge-fade.md`） |
 | T6-FX-07 | Text 装饰扩展（`RFC-0045` §4，随 `T5-REF-12` 做）、文字效果与逐字形动画（`RFC-0029` §5.5，`RFC-0048`） | T6-FX-03 | in progress（装饰线扩展 `RFC-0045` §4：`implemented (untested on macOS, Android, iOS)`，Neon 写、Claude 审，2026-12-28，见 `docs/handoff/2026-12-28-T5-REF-12-text-motion-binding.md`；文字效果 `RFC-0048`：描边字、渐变字、逐字出现、卡拉 OK、跑马灯 `implemented (untested on macOS, Android, iOS)`，Neon 写、Claude 审并重写了画法，2026-12-28，见 `docs/handoff/2026-12-28-T6-FX-07-text-effects.md`） |
-| T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
+| T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | in progress：粒子和粒子文字 implemented (untested on macOS, Android, iOS)（`RFC-0051`，第 21 批）；3D 图层和嵌入视图 not started |
 | T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质（`RFC-0029` §7；`LnvSystemPrefs.reduced_transparency` 移到 `T6-FX-10a`） | T6-RFC-03, T6-FX-05 | not started |
 | T6-FX-10a | 控件的阴影、滤镜与毛玻璃：`boxShadow`、`filter`、`backdropFilter`、令牌、布局写法、减少透明效果（`RFC-0029` §6.4） | T6-FX-03, T6-FX-05 | done (CI)（Claude，PR #458，2026-12-24；Metal 参考图 PR #463；Metal 上几层阴影重叠处的色带见 `KI-2018`） |
-| T6-FX-10 | 其余的 UI 效果：液态玻璃控件、吸顶、动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-10a, T6-FX-02 | in progress（入场、退场、移动与共享元素动效 `RFC-0046`：`implemented (untested on macOS, Android, iOS)`，Neon 写、Claude 审，2026-12-28，不启用不链接，见 `docs/handoff/2026-12-28-T5-REF-12-text-motion-binding.md`；`ListView`、`TreeView` 的行动画 `RFC-0047`：`implemented (untested on macOS, Android, iOS)`，2026-12-28，见 `docs/handoff/2026-12-28-T6-FX-07-text-effects.md`；液态玻璃控件与吸顶 `not started`） |
-| T6-FX-11 | 图片动态取色、设计令牌导入 CLI（+ `fuzz_design_tokens`）与动图增量解码（+ `fuzz_gif`/`fuzz_apng`/`fuzz_anim_webp`；`RFC-0029` §9.1–9.3） | T6-FX-01 | not started |
+| T6-FX-10 | 其余的 UI 效果：液态玻璃控件、吸顶、动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-10a, T6-FX-02 | in progress（入场、退场、移动与共享元素动效 `RFC-0046`：`implemented (untested on macOS, Android, iOS)`，Neon 写、Claude 审，2026-12-28，不启用不链接，见 `docs/handoff/2026-12-28-T5-REF-12-text-motion-binding.md`；`ListView`、`TreeView` 的行动画 `RFC-0047`：`implemented (untested on macOS, Android, iOS)`，2026-12-28，见 `docs/handoff/2026-12-28-T6-FX-07-text-effects.md`；吸顶 `RFC-0050`：`implemented (untested on macOS, Android, iOS)`，Neon 写、Claude 审并重写 `ScrollView` 那部分的算法，2026-12-28，见 `docs/handoff/2026-12-28-T6-FX-10-sticky.md`；液态玻璃控件 `not started`） |
+| T6-FX-11 | 从图片取颜色、会动的 GIF/APNG/WebP、控件 `AnimatedImage`（`RFC-0049`；设计令牌导入工具不进 1.0） | T6-FX-01 | implemented (untested on macOS, Android, iOS)（Neon 写、Claude 审查并重写取颜色和控件，2026-12-28；`docs/handoff/2026-12-28-T6-FX-11-moving-images.md`） |
 | T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started（不进 1.0，1.0 之后再做） |
 
 ## Phase 7（OpenGL ES 3.0 / GL 3.3 后端、手势与移动端适配、非 Windows 无障碍、Windows ARM64 与低端兼容，目标版本 `0.7`）
@@ -363,7 +363,7 @@
 | T6-PAR-03 | 图层滤镜链、内外阴影/发光缓存、颜色矩阵/色调/3D LUT、辉光、内置效果库与文字效果/装饰（`RFC-0029`） | T6-PAR-01 | not started（1.0 · `Render2D`/`Text` · 精确 API 随 `T6-FX-03`/`04`/`07` 文档 PR 定稿） |
 | T6-PAR-04 | 背景滤镜、液态玻璃、透明交换链、平台窗口材质与减少透明偏好（`RFC-0029` + `RFC-0030`） | T6-PAR-03, T7-GPU-01 | not started（1.0 · `Render2D`/`Platform`/`GPU` · 精确 API 随 `T6-FX-05`/`09` 文档 PR 定稿） |
 | T6-PAR-05 | 2D 粒子、3D 图层透视、吸顶、FLIP/退场保留/共享元素/路径运动与减少动画修订（`RFC-0029`） | T6-PAR-03, T6-PAR-04 | not started（1.0 · `Render2D`/`UI`/`Animation` · 精确 API 随 `T6-FX-08`/`10` 文档 PR 定稿） |
-| T6-PAR-06 | 动图增量解码（GIF/APNG/动画 WebP）与静态图格式（WebP 解码 1.0；TIFF/BMP/ICO/TGA 可选；HEIF/AVIF 走系统解码） | — | not started（1.0 · `Image` 可选构建开关 · 精确 API 随 `T6-FX-11` 文档 PR 定稿） |
+| T6-PAR-06 | 动图增量解码（GIF/APNG/动画 WebP）与静态图格式（WebP 解码 1.0；TIFF/BMP/ICO/TGA 可选；HEIF/AVIF 走系统解码） | — | implemented (untested on macOS, Android, iOS)（随 `T6-FX-11` 做，`RFC-0049`；用到才链接，没有构建开关；TIFF/BMP/ICO/TGA 不做） |
 | T6-PAR-07 | Studio 可视化效果节点编辑器（Qt Quick Effect Maker，`RFC-0029` OQ-6 #48） | T6-PAR-03 | not started（1.x · 可选 Studio 工具） |
 | T6-PAR-08 | `Ext::Charts` 2D 图表（折线/柱状/面积/散点/实时滚动曲线；3D 图表 1.x） | T6-R3D-01 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Charts` 默认关 · 需要 RFC） |
 | T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放、离线编译与 `fuzz_lottie`（`RFC-0029` §9.4） | T6-PAR-02, T6-PAR-03 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Lottie` 默认关 · 精确 API 随 `T6-FX-12` 文档 PR 定稿） |

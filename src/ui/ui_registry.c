@@ -69,6 +69,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"ColorWell", LNV_WIDGET_COLOR_WELL},
     {"FontPicker", LNV_WIDGET_FONT_PICKER},
     {"EffectText", LNV_WIDGET_EFFECT_TEXT},
+    {"AnimatedImage", LNV_WIDGET_ANIMATED_IMAGE},
+    {"ParticleView", LNV_WIDGET_PARTICLE_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -277,6 +279,10 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"marquee", LNV_PROP_MARQUEE},
     {"marqueeSpeed", LNV_PROP_MARQUEE_SPEED},
     {"marqueeGap", LNV_PROP_MARQUEE_GAP},
+    {"playing", LNV_PROP_PLAYING},
+    {"playbackSpeed", LNV_PROP_PLAYBACK_SPEED},
+    {"sticky", LNV_PROP_STICKY},
+    {"stickyOffset", LNV_PROP_STICKY_OFFSET},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -706,7 +712,7 @@ static LnvResult lnv_uireg_add_class_default_(LnvUi *ui, LnvUiClassEntry_ *c, co
 /* Undoes a registration that failed part way: frees what `cls` owns, removes the properties and events this call
    appended (newest first) and gives back the ids it took, so the registry is exactly as before the call. */
 typedef struct LnvUiRegMark_ {
-    size_t props, events;
+    size_t props, events, inheritable;
     LnvWidgetClassId next_widget;
     LnvPropId next_prop;
     LnvUiEventType next_event;
@@ -718,14 +724,11 @@ static void lnv_uireg_rollback_(LnvUi *ui, LnvUiClassEntry_ *cls, uint32_t own_c
     while (ui->props.count > mark->props) {
         LnvUiPropEntry_ *last = *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, ui->props.count - 1u);
         if (last->id < LNV_UI_BUILTIN_PROP_TABLE_SIZE) ui->builtin_prop_slots[last->id] = UINT32_MAX;
-        if ((last->flags & LNV_PROP_INHERITS) != 0u && ui->inheritable_props.count > 0u) {
-            uint32_t last_inh = *LNV_VEC_AT(&ui->inheritable_props, uint32_t, ui->inheritable_props.count - 1u);
-            if (last_inh == last->slot) ui->inheritable_props.count--;
-        }
         lnv_uireg_free_prop_entry_(ui, last);
         lnv_free(ui->alloc, last, sizeof(LnvUiPropEntry_), LNV_ALIGNOF(LnvUiPropEntry_));
         ui->props.count--;
     }
+    ui->inheritable_props.count = mark->inheritable;
     while (ui->events.count > mark->events) {
         LnvUiEventEntry_ *last = LNV_VEC_AT(&ui->events, LnvUiEventEntry_, ui->events.count - 1u);
         lnv_uival_strfree_(ui->alloc, last->name);
@@ -750,6 +753,7 @@ static void lnv_uireg_mark_(const LnvUi *ui, LnvUiRegMark_ *mark)
 {
     mark->props = ui->props.count;
     mark->events = ui->events.count;
+    mark->inheritable = ui->inheritable_props.count;
     mark->next_widget = ui->next_custom_widget_id;
     mark->next_prop = ui->next_custom_prop_id;
     mark->next_event = ui->next_custom_event_id;
@@ -799,10 +803,26 @@ static LnvResult lnv_uireg_add_class_(LnvUi *ui, const LnvMetaClassDesc_ *desc, 
         const LnvUiPropEntry_ *prev = lnv_uireg_prop_by_name_(ui, pd->name);
         LnvPropId pid;
         if (prev != NULL) {
+            const bool upgrade = cls->id < LNV_UI_CUSTOM_ID_FIRST && prev->owner >= LNV_UI_CUSTOM_ID_FIRST;
+            LnvUiPropEntry_ next_pe = *prev;
             /* Without a default of its own it has the one that is there. */
             r = LNV_ERR_INVALID_ARGUMENT;
             if (lnv_uireg_prop_matches_(prev, pd)) {
-                r = pd->default_value.type != LNV_VALUE_NONE ? lnv_uireg_add_class_default_(ui, cls, prev, &pd->default_value) : LNV_OK;
+                if (upgrade) {
+                    /* Built-in registration replaces custom flags/limits once the class commits (KI-2152). */
+                    next_pe.flags = pd->flags;
+                    next_pe.min_value = pd->min_value;
+                    next_pe.max_value = pd->max_value;
+                    next_pe.owner = cls->id;
+                }
+                r = pd->default_value.type != LNV_VALUE_NONE
+                        ? lnv_uireg_add_class_default_(ui, cls, upgrade ? &next_pe : prev, &pd->default_value)
+                        : LNV_OK;
+                if (r == LNV_OK && upgrade && (pd->flags & LNV_PROP_INHERITS) != 0u &&
+                    (prev->flags & LNV_PROP_INHERITS) == 0u) {
+                    uint32_t pslot = prev->slot;
+                    r = lnv_vec_push(&ui->inheritable_props, &pslot);
+                }
             }
             if (r != LNV_OK) {
                 if (r != LNV_ERR_OUT_OF_MEMORY) {
@@ -906,6 +926,32 @@ static LnvResult lnv_uireg_add_class_(LnvUi *ui, const LnvMetaClassDesc_ *desc, 
     if (lnv_vec_push(&ui->classes, &heap_cls) != LNV_OK) {
         lnv_free(ui->alloc, heap_cls, sizeof(LnvUiClassEntry_), LNV_ALIGNOF(LnvUiClassEntry_));
         goto fail;
+    }
+    if (cls->id < LNV_UI_CUSTOM_ID_FIRST) {
+        for (i = 0u; i < desc->property_count; ++i) {
+            const LnvPropertyDesc *pd = &desc->properties[i];
+            const LnvUiPropEntry_ *prev = lnv_uireg_prop_by_name_(ui, pd->name);
+            if (prev != NULL && prev->owner >= LNV_UI_CUSTOM_ID_FIRST) {
+                LnvUiPropEntry_ *mut_prev = *LNV_VEC_AT(&ui->props, LnvUiPropEntry_ *, prev->slot);
+                if ((mut_prev->flags & LNV_PROP_INHERITS) != 0u && (pd->flags & LNV_PROP_INHERITS) == 0u) {
+                    size_t k;
+                    for (k = 0u; k < ui->inheritable_props.count; ++k) {
+                        if (*LNV_VEC_AT(&ui->inheritable_props, uint32_t, k) == mut_prev->slot) {
+                            ui->inheritable_props.count--;
+                            if (k < ui->inheritable_props.count) {
+                                *LNV_VEC_AT(&ui->inheritable_props, uint32_t, k) =
+                                    *LNV_VEC_AT(&ui->inheritable_props, uint32_t, ui->inheritable_props.count);
+                            }
+                            break;
+                        }
+                    }
+                }
+                mut_prev->flags = pd->flags;
+                mut_prev->min_value = pd->min_value;
+                mut_prev->max_value = pd->max_value;
+                mut_prev->owner = cls->id;
+            }
+        }
     }
     ui->registry_version++;
     ui->style_gc_needed = true;
@@ -1121,6 +1167,8 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     case LNV_WIDGET_TABLE_VIEW:
     case LNV_WIDGET_TEXT:
     case LNV_WIDGET_EFFECT_TEXT:
+    case LNV_WIDGET_ANIMATED_IMAGE:
+    case LNV_WIDGET_PARTICLE_VIEW:
     case LNV_WIDGET_TREE_VIEW:
         return true;
     default:
@@ -1151,8 +1199,8 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
     if (cls->extends) {
         if (base->state_size > 0u && !lnv_uireg_is_open_(base->id)) {
             return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
-                                     "cannot extend '%s'. Of the built-in classes with a state only Button, ListView, ScrollArea, "
-                                     "ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
+                                     "cannot extend '%s'. Of the built-in classes with a state only AnimatedImage, Button, EffectText, "
+                                     "ListView, ParticleView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
                                      "of the widget instead", base->name, base->name);
         }
         if (base->state_size > 0u) cls->kind = base->kind;

@@ -2672,10 +2672,10 @@ static void test_table_looks_for_its_rows(void)
             LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
             LNV_CHECK_EQ_U64(got, want != LNV_LIST_NO_INDEX ? 1u : 0u);
             if (want != LNV_LIST_NO_INDEX) LNV_CHECK_EQ_U64(is[0], want);
-            re_press_(n, LNV_KEY_DOWN, 0u); /* from the row of the new model, else from its first one (KI-2069) */
+            re_press_(n, LNV_KEY_DOWN, 0u); /* from the row of the new model, else to its first one (KI-2069) */
             LNV_CHECK_OK(lnv_table_view_get_selected_rows(re_.ui, n, is, 8u, &got));
             LNV_CHECK_EQ_U64(got, 1u);
-            LNV_CHECK_EQ_U64(is[0], want != LNV_LIST_NO_INDEX ? want + 1u : 1u);
+            LNV_CHECK_EQ_U64(is[0], want != LNV_LIST_NO_INDEX ? want + 1u : 0u);
             re_close_();
             if (lnv_test_current_failed()) {
                 printf("  search %u row %u\n", (unsigned)nth, (unsigned)row);

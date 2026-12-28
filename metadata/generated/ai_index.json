@@ -39,7 +39,9 @@
         "windowChrome",
         "accessibleName",
         "accessibleDescription",
-        "accessibleHidden"
+        "accessibleHidden",
+        "sticky",
+        "stickyOffset"
       ],
       "events": []
     },
@@ -101,6 +103,23 @@
       "summary": "Non-focusable horizontal rule separating groups of items inside a Menu.",
       "properties": [],
       "events": []
+    },
+    {
+      "name": "ParticleView",
+      "id": 54,
+      "base": "Node",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests.",
+      "properties": [
+        "hitTestVisible",
+        "playing",
+        "playbackSpeed"
+      ],
+      "events": [
+        "onFinish"
+      ]
     },
     {
       "name": "Absolute",
@@ -991,6 +1010,22 @@
         "title"
       ],
       "events": []
+    },
+    {
+      "name": "AnimatedImage",
+      "id": 53,
+      "base": "Image",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support.",
+      "properties": [
+        "playing",
+        "playbackSpeed"
+      ],
+      "events": [
+        "onFinish"
+      ]
     },
     {
       "name": "EffectText",

@@ -248,6 +248,7 @@ void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
     n->layout_cache.visibility = 0u;   /* visible */
     n->layout_cache.direction = 1u;    /* ltr */
     n->layout_cache.flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
+    n->layout_cache.sticky = 0u;
     n->layout_cache.z_index = 0;
     n->layout_cache.text_ext = LNV_UI_TEXT_EXT_NONE;
 
@@ -257,6 +258,7 @@ void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
     n->inherit_cache.lang_str = 0u;
     n->inherit_cache.font_weight = 400;
     n->inherit_cache.font_style = 0u;
+    n->inherit_cache.flags_ = 0u;
 }
 
 void lnv_uiprop_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
@@ -369,12 +371,14 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->layout_cache.max_height = lnv_length_auto();
         n->layout_cache.margin = lnv_thickness_all(0.0f);
         n->layout_cache.inset = lnv_thickness_all(0.0f);
+        n->inherit_cache.flags_ &= (uint8_t)(0xFFu ^ LNV_UI_INHERIT_FLAG_BORDER_);
         n->layout_cache.h_align = 0u;
         n->layout_cache.v_align = 0u;
         n->layout_cache.visibility = 0u;
         n->layout_cache.direction = parent != NULL ? parent->layout_cache.direction : 1u;
         n->layout_cache.flags = flags;
         n->layout_cache.z_index = 0;
+        lnv_uisticky_set_mode_(ui, n, 0u);
         if (ui->motion != NULL && old_vis != 0u) ui->motion->hooks->on_visibility(ui, n, old_vis, 0u);
     } else {
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_WIDTH, has_any_override, has_cls_def);
@@ -403,10 +407,14 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
             const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_BORDER_THICKNESS, has_any_override, has_cls_def);
             LnvThickness pad = (sv_pad != NULL && sv_pad->type == LNV_VALUE_THICKNESS) ? sv_pad->u.thickness : lnv_thickness_all(0.0f);
             LnvThickness brd = (sv_brd != NULL && sv_brd->type == LNV_VALUE_THICKNESS) ? sv_brd->u.thickness : lnv_thickness_all(0.0f);
-            n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + (brd.left > 0.0f ? brd.left : 0.0f);
-            n->layout_cache.inset.top = (pad.top > 0.0f ? pad.top : 0.0f) + (brd.top > 0.0f ? brd.top : 0.0f);
-            n->layout_cache.inset.right = (pad.right > 0.0f ? pad.right : 0.0f) + (brd.right > 0.0f ? brd.right : 0.0f);
-            n->layout_cache.inset.bottom = (pad.bottom > 0.0f ? pad.bottom : 0.0f) + (brd.bottom > 0.0f ? brd.bottom : 0.0f);
+            const bool has_b = brd.left > 0.0f || brd.top > 0.0f || brd.right > 0.0f || brd.bottom > 0.0f;
+            const float scale = has_b ? lnv_ui_effective_content_scale_(ui, n->self_handle) : 1.0f;
+            if (has_b) n->inherit_cache.flags_ |= LNV_UI_INHERIT_FLAG_BORDER_;
+            else n->inherit_cache.flags_ &= (uint8_t)(0xFFu ^ LNV_UI_INHERIT_FLAG_BORDER_);
+            n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + lnv_uilay_snap_border_(brd.left, scale);
+            n->layout_cache.inset.top = (pad.top > 0.0f ? pad.top : 0.0f) + lnv_uilay_snap_border_(brd.top, scale);
+            n->layout_cache.inset.right = (pad.right > 0.0f ? pad.right : 0.0f) + lnv_uilay_snap_border_(brd.right, scale);
+            n->layout_cache.inset.bottom = (pad.bottom > 0.0f ? pad.bottom : 0.0f) + lnv_uilay_snap_border_(brd.bottom, scale);
         }
 
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_H_ALIGN, has_any_override, has_cls_def);
@@ -454,6 +462,8 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
             LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
             if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
         }
+        sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_STICKY, has_any_override, has_cls_def);
+        lnv_uisticky_set_mode_(ui, n, sv != NULL && sv->type == LNV_VALUE_ENUM && sv->u.bits <= 2u ? sv->u.bits : 0u);
     }
 
     if (n->layout_cache.direction != old_dir) {
@@ -573,10 +583,14 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         const LnvUiStoredVal_ *sv_brd = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_BORDER_THICKNESS, true, has_cls_def);
         LnvThickness pad = (sv_pad != NULL && sv_pad->type == LNV_VALUE_THICKNESS) ? sv_pad->u.thickness : lnv_thickness_all(0.0f);
         LnvThickness brd = (sv_brd != NULL && sv_brd->type == LNV_VALUE_THICKNESS) ? sv_brd->u.thickness : lnv_thickness_all(0.0f);
-        n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + (brd.left > 0.0f ? brd.left : 0.0f);
-        n->layout_cache.inset.top = (pad.top > 0.0f ? pad.top : 0.0f) + (brd.top > 0.0f ? brd.top : 0.0f);
-        n->layout_cache.inset.right = (pad.right > 0.0f ? pad.right : 0.0f) + (brd.right > 0.0f ? brd.right : 0.0f);
-        n->layout_cache.inset.bottom = (pad.bottom > 0.0f ? pad.bottom : 0.0f) + (brd.bottom > 0.0f ? brd.bottom : 0.0f);
+        const bool has_b = brd.left > 0.0f || brd.top > 0.0f || brd.right > 0.0f || brd.bottom > 0.0f;
+        const float scale = has_b ? lnv_ui_effective_content_scale_(ui, n->self_handle) : 1.0f;
+        if (has_b) n->inherit_cache.flags_ |= LNV_UI_INHERIT_FLAG_BORDER_;
+        else n->inherit_cache.flags_ &= (uint8_t)(0xFFu ^ LNV_UI_INHERIT_FLAG_BORDER_);
+        n->layout_cache.inset.left = (pad.left > 0.0f ? pad.left : 0.0f) + lnv_uilay_snap_border_(brd.left, scale);
+        n->layout_cache.inset.top = (pad.top > 0.0f ? pad.top : 0.0f) + lnv_uilay_snap_border_(brd.top, scale);
+        n->layout_cache.inset.right = (pad.right > 0.0f ? pad.right : 0.0f) + lnv_uilay_snap_border_(brd.right, scale);
+        n->layout_cache.inset.bottom = (pad.bottom > 0.0f ? pad.bottom : 0.0f) + lnv_uilay_snap_border_(brd.bottom, scale);
         break;
     }
     case LNV_PROP_H_ALIGN:
@@ -649,6 +663,10 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
             if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
         }
         break;
+    case LNV_PROP_STICKY:
+        (void)lnv_uiprop_eval_(ui, n, prop, &v);
+        lnv_uisticky_set_mode_(ui, n, v.type == LNV_VALUE_ENUM && v.u.bits <= 2u ? v.u.bits : 0u);
+        break;
     case LNV_PROP_FOREGROUND:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         n->inherit_cache.foreground = v.u.color;
@@ -709,6 +727,22 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
     }
     default:
         break;
+    }
+}
+
+void lnv_uiprop_refresh_borders_for_scale_(LnvUi *ui)
+{
+    const LnvUiPropEntry_ *p_brd = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_THICKNESS);
+    uint32_t cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    if (p_brd == NULL) return;
+    while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+        LnvUiNode_ *n = (LnvUiNode_ *)payload;
+        if (n != NULL && (n->inherit_cache.flags_ & LNV_UI_INHERIT_FLAG_BORDER_) != 0u) {
+            lnv_uiprop_refresh_hot_prop_(ui, n, p_brd);
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+        }
     }
 }
 

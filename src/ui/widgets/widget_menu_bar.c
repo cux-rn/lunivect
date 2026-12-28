@@ -1193,7 +1193,7 @@ static void lnv_wmb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     uint32_t mnem_mode;
     bool show_mnem;
     LnvColor8 bg, border, fg, hover_bg, accent_bg;
-    LnvPaint p_bg, p_border, p_hover, p_accent_bg, p_fg;
+    LnvPaint p_bg, p_border, p_hover, p_accent_bg;
     LnvRect bar_bounds = lnv_rect(bounds.x, bounds.y, bounds.w, fminf(bounds.h, LNV_WMB_HEIGHT));
     int32_t button;
 
@@ -1210,7 +1210,6 @@ static void lnv_wmb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     p_border = lnv_paint_solid(border);
     p_hover = lnv_paint_solid(hover_bg);
     p_accent_bg = lnv_paint_solid(accent_bg);
-    p_fg = lnv_paint_solid(fg);
 
     lnv_canvas_fill_rect(canvas, bar_bounds, &p_bg);
     lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(bar_bounds.x, bar_bounds.y + bar_bounds.h - 1.0f, bar_bounds.w, 1.0f, scale),
@@ -1218,30 +1217,33 @@ static void lnv_wmb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     for (button = lnv_wmb_first_button_(st); button != LNV_WMB_NONE;) {
         LnvRect r = (button == LNV_WMB_MORE) ? st->more_rect : st->tops[button].rect;
+        LnvColor8 item_fg = fg;
         if ((st->active && button == st->active_idx) || button == st->hovered_idx) {
             bool selected = st->active && button == st->active_idx;
             lnv_canvas_fill_rounded_rect(canvas, lnv_rect(r.x + 2.0f, r.y + 3.0f, fmaxf(0.0f, r.w - 4.0f), fmaxf(0.0f, r.h - 6.0f)),
                                          lnv_corner_radii(4.0f), selected ? &p_accent_bg : &p_hover);
+            if (!selected) item_fg = lnv_w_on_fill_(ui, n, fg, hover_bg);
         }
         if (button == LNV_WMB_MORE) {
             const char *icon = (n->layout_cache.direction == 2u) ? "chevron-left" : "chevron-right";
             float ix = r.x + r.w * 0.5f, iy = r.y + (r.h - 12.0f) * 0.5f;
-            lnv_ui_icon_draw_(ui, canvas, icon, lnv_rect(ix - 9.0f, iy, 12.0f, 12.0f), fg);
-            lnv_ui_icon_draw_(ui, canvas, icon, lnv_rect(ix - 3.0f, iy, 12.0f, 12.0f), fg);
+            lnv_ui_icon_draw_(ui, canvas, icon, lnv_rect(ix - 9.0f, iy, 12.0f, 12.0f), item_fg);
+            lnv_ui_icon_draw_(ui, canvas, icon, lnv_rect(ix - 3.0f, iy, 12.0f, 12.0f), item_fg);
             break;
         } else {
             const LnvWmbTopItem_ *t = &st->tops[button];
             LnvVec2 origin = lnv_vec2(r.x + LNV_WMB_ITEM_PAD_X, r.y + (r.h - t->tc.measured_h) * 0.5f);
-            lnv_w_text_cache_draw_(ui, canvas, &t->tc, origin, r, true, fg);
+            lnv_w_text_cache_draw_(ui, canvas, &t->tc, origin, r, true, item_fg);
             if (show_mnem && t->mnemonic != 0u && t->tc.layout != NULL) {
                 LnvRect mrects[2];
                 uint32_t mc = lnv_text_layout_selection_rects(t->tc.layout, t->mnem_byte_start,
                                                               t->mnem_byte_start + t->mnem_byte_len, mrects, 2u);
                 if (mc > 0u) {
+                    LnvPaint p_mnem = lnv_paint_solid(item_fg);
                     lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(origin.x + mrects[0].x,
                                                                    origin.y + t->tc.measured_h - 1.0f,
                                                                    fmaxf(4.0f, mrects[0].w), 1.0f, scale),
-                                         &p_fg);
+                                         &p_mnem);
                 }
             }
         }

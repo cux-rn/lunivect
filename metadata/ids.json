@@ -51,7 +51,9 @@
     "ColorWell": 49,
     "FontPicker": 50,
     "ScrollArea": 51,
-    "EffectText": 52
+    "EffectText": 52,
+    "AnimatedImage": 53,
+    "ParticleView": 54
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -260,7 +262,11 @@
     "textRestColor": 214,
     "marquee": 215,
     "marqueeSpeed": 216,
-    "marqueeGap": 217
+    "marqueeGap": 217,
+    "playing": 218,
+    "playbackSpeed": 219,
+    "sticky": 220,
+    "stickyOffset": 221
   },
   "events": {
     "onChange": 256,
@@ -281,6 +287,7 @@
     "onPanelClose": 269,
     "onToastAction": 270,
     "onColumnStateChange": 271,
+    "onFinish": 272,
     "onDragFinish": 36,
     "onDragLeave": 34,
     "onDragOver": 33,
