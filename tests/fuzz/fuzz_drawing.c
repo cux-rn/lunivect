@@ -198,6 +198,13 @@ void lnv_canvas_stroke_shape(LnvCanvas *c, const LnvCanvasShape *s, const LnvCan
 
 static LnvContext *g_ctx;
 static LnvCanvas *g_canvas;
+static LnvLogSink g_quiet;
+
+static void fz_log_(void *user, const LnvLogRecord *rec)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(rec);
+}
 
 static LnvDrawing *fz_create_(const uint8_t *data, size_t size, bool borrow)
 {
@@ -245,7 +252,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint32_t i;
     if (g_ctx == NULL) {
         LnvContextDesc cd = lnv_context_desc_default();
-        cd.log = NULL;
+        g_quiet = lnv_log_sink_init();
+        g_quiet.write = fz_log_;
+        cd.log = &g_quiet;
         FZ_REQUIRE(lnv_context_create(&cd, &g_ctx) == LNV_OK);
         g_canvas = (LnvCanvas *)malloc(sizeof(LnvCanvas));
         FZ_REQUIRE(g_canvas != NULL);

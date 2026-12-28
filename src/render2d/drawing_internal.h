@@ -13,6 +13,7 @@
 #define LNV_LNVD_HEADER_SIZE 64u
 #define LNV_LNVD_MAX_SIZE (16u * 1024u * 1024u)
 #define LNV_LNVD_MAX_COORD 1048576.0f       /* no number in the data is larger */
+#define LNV_LNVD_MIN_SIZE 0.001f            /* of the drawing: 1 / size has to be a number to calculate with */
 #define LNV_LNVD_MAX_WALK 2097152u          /* points and verbs of the paths of all commands: a path counts as often as it is drawn */
 #define LNV_LNVD_MAX_DEPTH 30u              /* commands 1..6 that are open at once; playing takes 2 places more */
 #define LNV_LNVD_MAX_LAYERS 6u              /* of them commands 3, 4, 5, 6 */

@@ -271,7 +271,7 @@ static LnvResult lnvd_check_(LnvDrawingData_ *d, const uint8_t *data, size_t siz
     }
     d->base.size.x = lnvd_float_(lnvd_u32_(data, LNV_LNVD_AT_WIDTH));
     d->base.size.y = lnvd_float_(lnvd_u32_(data, LNV_LNVD_AT_HEIGHT));
-    if (!(d->base.size.x > 0.0f && d->base.size.x <= LNV_LNVD_MAX_COORD && d->base.size.y > 0.0f && d->base.size.y <= LNV_LNVD_MAX_COORD)) {
+    if (!(d->base.size.x >= LNV_LNVD_MIN_SIZE && d->base.size.x <= LNV_LNVD_MAX_COORD && d->base.size.y >= LNV_LNVD_MIN_SIZE && d->base.size.y <= LNV_LNVD_MAX_COORD)) {
         return lnv_context_fail(d->ctx, LNV_ERR_INVALID_DATA, "lnv_drawing_create: broken data: a wrong size of the drawing");
     }
     for (i = 0u; i < 5u; ++i) {

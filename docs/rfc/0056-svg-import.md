@@ -100,7 +100,7 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 | 4 | `u16` | 版本，1 |
 | 6 | `u16` | 要哪些部分：第 0 位 `shapes`，第 1 位 `masks`；其余必须是 0 |
 | 8 | `u32` | 总字节数，4 的倍数，等于 `data_size` |
-| 12、16 | `f32` | 自然宽、高，大于 0，不超过 1048576 |
+| 12、16 | `f32` | 自然宽、高，0.001 到 1048576 |
 | 20 | `u32` | 第 0 位：用到 `currentColor` |
 | 24–40 | `u32` × 5 | 命令的字数、点数、动词数、渐变段数、虚线数 |
 | 44–60 | `u32` × 5 | 保留，0 |

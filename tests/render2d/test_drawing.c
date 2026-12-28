@@ -831,6 +831,7 @@ static const DrBad k_bad[] = {
     {0u, 1u, 0x00010001u, LNV_ERR_INVALID_DATA, "header"},                              /* does not say that it needs masks */
     {0u, 2u, 64u, LNV_ERR_INVALID_DATA, "bytes"},
     {0u, 3u, 0u, LNV_ERR_INVALID_DATA, "size of the drawing"},
+    {0u, 4u, 0x00000001u, LNV_ERR_INVALID_DATA, "size of the drawing"},                 /* 1.4e-45: one divided by it is infinite */
     {0u, 3u, F_NAN, LNV_ERR_INVALID_DATA, "size of the drawing"},
     {0u, 3u, F_FAR, LNV_ERR_INVALID_DATA, "size of the drawing"},
     {0u, 4u, F_MINUS, LNV_ERR_INVALID_DATA, "size of the drawing"},
@@ -988,6 +989,22 @@ static void test_drawing_check(void)
     dr_expect_bad(&c, &d, LNV_ERR_INVALID_DATA, "behind the end", "the last byte", 0u, 0u);
     d.bytes[d.size - 1u] = 0u;
 
+    /* Fewer words of commands and more verbs: the bytes are all there, but the last command is cut off, once in its paint */
+    for (i = 1u; i <= 3u; ++i) {
+        dw_free(&d);
+        dw_init(&d, 120.0f, 80.0f);
+        {
+            LnvPaint black = dr_solid(0u, 0u, 0u, 255u);
+            dw_fill_rect(&d, lnv_rect(0.0f, 0.0f, 9.0f, 9.0f), lnv_corner_radii(0.0f), &black, 0u, NULL);
+        }
+        dw_finish(&d);
+        dr_set_word(&d, 24u, d.n_words - i);
+        dr_set_word(&d, 32u, i * 4u);
+        dr_expect_bad(&c, &d, LNV_ERR_INVALID_DATA, "length", "words that are missing:", i, 0u);
+    }
+    dw_free(&d);
+    dr_write(&d, sc_everything);
+
     /* Cut off anywhere, with the size in the header as it was and as it is now */
     for (n = 0u; n < d.size; ++n) {
         uint8_t *cut = (uint8_t *)malloc(n != 0u ? n : 1u);
@@ -1104,6 +1121,27 @@ static void test_drawing_nesting(void)
     DR_CASE(LNV_ERR_LIMIT_EXCEEDED, "too deep", for (i = 0u; i < 7u; ++i) dw_layer(&d, k_all, 0.5f); for (i = 0u; i < 7u; ++i) dw_pop(&d););
     DR_CASE(LNV_ERR_LIMIT_EXCEEDED, "too deep", for (i = 0u; i < 5u; ++i) dw_layer(&d, k_all, 0.5f); dw_masked(&d, k_all); dw_mask(&d, false);
             for (i = 0u; i < 6u; ++i) dw_pop(&d););
+    DR_CASE(LNV_ERR_LIMIT_EXCEEDED, "too deep", LnvPathData star = dr_star(); DwPath p = dw_path(&d, &star);
+            for (i = 0u; i < 7u; ++i) dw_clip_path(&d, p, LNV_FILL_NONZERO); for (i = 0u; i < 7u; ++i) dw_pop(&d););
+    /* One after the other they need no more places than one: three layers of each kind, forty times */
+    dw_init(&d, 120.0f, 80.0f);
+    {
+        LnvPathData star = dr_star();
+        DwPath p = dw_path(&d, &star);
+        for (i = 0u; i < 40u; ++i) {
+            dw_clip_path(&d, p, LNV_FILL_NONZERO);
+            dw_layer(&d, k_all, 0.5f);
+            dw_masked(&d, k_all);
+            dw_mask(&d, false);
+            dw_pop(&d);
+            dw_pop(&d);
+            dw_pop(&d);
+        }
+    }
+    dw_finish(&d);
+    LNV_CHECK_OK(dw_create(c.ctx, d.bytes, d.size, true, &drawing));
+    lnv_drawing_release(drawing);
+    dw_free(&d);
     /* 29 and a mask, which takes two places */
     DR_CASE(LNV_ERR_LIMIT_EXCEEDED, "too deep", for (i = 0u; i < 29u; ++i) dw_transform(&d, one); dw_masked(&d, k_all); dw_mask(&d, false);
             for (i = 0u; i < 30u; ++i) dw_pop(&d););
