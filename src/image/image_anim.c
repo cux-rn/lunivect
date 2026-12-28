@@ -2,7 +2,7 @@
  * Lunivect Image - frame-by-frame composited animation decoder (RFC-0049 §3).
  * SPDX-License-Identifier: MIT
  */
-#include "image_internal.h"
+#include "image_color.h"
 
 #include <string.h>
 
@@ -26,15 +26,20 @@ static void lnv_anim_copy_rect_(uint8_t *dst, const uint8_t *src, uint32_t canva
     }
 }
 
-static void lnv_anim_premul_rect_(uint8_t *dst, const uint8_t *src, uint32_t canvas_w,
-                                  uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+/* From the canvas to what the frames show. */
+static void lnv_anim_show_rect_(const LnvImageAnimation *a, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
+    const bool premultiply = a->alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED;
     uint32_t row;
-    if (w == 0u || h == 0u) return;
+    if (w == 0u || h == 0u || a->out_buf == NULL) return;
     for (row = 0u; row < h; ++row) {
-        size_t off = ((size_t)(y + row) * (size_t)canvas_w + (size_t)x) * 4u;
-        memcpy(dst + off, src + off, (size_t)w * 4u);
-        lnv_image_premultiply_rgba8(dst + off, (size_t)w);
+        const size_t off = ((size_t)(y + row) * (size_t)a->info.width + (size_t)x) * 4u;
+        if (a->conv != NULL) {
+            a->color->convert(a->conv, a->canvas + off, a->out_buf + off, w, premultiply);
+        } else {
+            memcpy(a->out_buf + off, a->canvas + off, (size_t)w * 4u);
+            lnv_image_premultiply_rgba8(a->out_buf + off, (size_t)w);
+        }
     }
 }
 
@@ -110,13 +115,22 @@ static LnvResult lnv_anim_alloc_(LnvContext *ctx, const void *data, size_t size,
     }
     memset(a->canvas, 0, bytes);
 
-    if (dd->alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED) {
-        a->premul_buf = (uint8_t *)lnv_alloc(alloc, bytes, 16u);
-        if (a->premul_buf == NULL) {
+    if (dd->color != NULL) {
+        LnvImageConvInfo_ conv_info;
+        a->color = dd->color->ops;
+        r = a->color->open(ctx, "lnv_image_animation_create", data, size, &a->conv, &conv_info);
+        if (r != LNV_OK) {
             lnv_image_animation_destroy(a);
-            return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_image_animation_create: out of memory (premul)");
+            return r;
         }
-        memset(a->premul_buf, 0, bytes);
+    }
+    if (dd->alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED || a->conv != NULL) {
+        a->out_buf = (uint8_t *)lnv_alloc(alloc, bytes, 16u);
+        if (a->out_buf == NULL) {
+            lnv_image_animation_destroy(a);
+            return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_image_animation_create: out of memory (frame)");
+        }
+        memset(a->out_buf, 0, bytes);
     }
 
     if (driver_size > 0u) {
@@ -147,9 +161,7 @@ static LnvResult lnv_anim_finish_create_(LnvImageAnimation *a)
     memset(a->canvas, 0, a->canvas_bytes);
     r = a->ops->decode_frame(a, &meta);
     if (r != LNV_OK) return r;
-    if (a->premul_buf != NULL) {
-        lnv_anim_premul_rect_(a->premul_buf, a->canvas, a->info.width, 0u, 0u, a->info.width, a->info.height);
-    }
+    lnv_anim_show_rect_(a, 0u, 0u, a->info.width, a->info.height);
     a->frame0_meta = meta;
     a->frame0_ready = true;
     a->has_prev_frame = false;
@@ -185,6 +197,10 @@ LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t s
             dd.codecs = desc->codecs;
             dd.codec_count = desc->codec_count;
         }
+        if (LNV_DESC_HAS(desc, LnvImageAnimationDesc, color)) dd.color = desc->color;
+    }
+    if (dd.color != NULL && dd.color->wide) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: frames have 8 bits: use lnv_image_color_srgb()", fn);
     }
     if (dd.alpha > LNV_IMAGE_ALPHA_PREMULTIPLIED) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown alpha mode %u", fn, (unsigned)dd.alpha);
@@ -241,7 +257,8 @@ void lnv_image_animation_destroy(LnvImageAnimation *a)
     if (a->ops != NULL && a->ops->fini != NULL) a->ops->fini(a);
     if (a->driver != NULL) lnv_free(alloc, a->driver, a->driver_size, LNV_IMAGE_DECODER_ALIGN_);
     if (a->prev != NULL) lnv_free(alloc, a->prev, a->canvas_bytes, 16u);
-    if (a->premul_buf != NULL) lnv_free(alloc, a->premul_buf, a->canvas_bytes, 16u);
+    if (a->conv != NULL) a->color->close(a->conv);
+    if (a->out_buf != NULL) lnv_free(alloc, a->out_buf, a->canvas_bytes, 16u);
     if (a->canvas != NULL) lnv_free(alloc, a->canvas, a->canvas_bytes, 16u);
     lnv_free(alloc, a, sizeof(*a), LNV_ALIGNOF(LnvImageAnimation));
 }
@@ -276,7 +293,7 @@ LnvResult lnv_image_animation_next(LnvImageAnimation *a, LnvImageFrame *out_fram
         a->prev_w = a->frame0_meta.w;
         a->prev_h = a->frame0_meta.h;
         a->next_index = 1u;
-        out_frame->pixels = a->premul_buf != NULL ? a->premul_buf : a->canvas;
+        out_frame->pixels = a->out_buf != NULL ? a->out_buf : a->canvas;
         out_frame->stride = a->stride;
         out_frame->index = 0u;
         out_frame->duration_ns = a->frame0_meta.duration_ns;
@@ -343,11 +360,9 @@ LnvResult lnv_image_animation_next(LnvImageAnimation *a, LnvImageFrame *out_fram
                              a->info.width, a->info.height, &udx, &udy, &udw, &udh);
     }
 
-    if (a->premul_buf != NULL) {
-        lnv_anim_premul_rect_(a->premul_buf, a->canvas, a->info.width, udx, udy, udw, udh);
-    }
+    lnv_anim_show_rect_(a, udx, udy, udw, udh);
 
-    out_frame->pixels = a->premul_buf != NULL ? a->premul_buf : a->canvas;
+    out_frame->pixels = a->out_buf != NULL ? a->out_buf : a->canvas;
     out_frame->stride = a->stride;
     out_frame->index = a->next_index;
     out_frame->duration_ns = meta.duration_ns;

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/image_provider.h"
-#include "image_internal.h"
+#include "image_color.h"
 
 #include <math.h>
 #include <string.h>
@@ -44,6 +44,8 @@ typedef struct LnvImgEntry_ {
     uint32_t height;
     uint8_t *pixels;
     size_t byte_size;
+    LnvImagePixels format;
+    float max_light;
     uint32_t refcount;
     bool in_lru;
     struct LnvImgEntry_ *lru_prev;
@@ -128,6 +130,7 @@ struct LnvImageProvider {
     LnvImageLimits decode_limits;
     const LnvImageCodec *codecs[LNV_IMAGE_MAX_CODECS_];
     uint32_t codec_count;
+    const LnvImageColorMode *color;
 
     LnvMutex mu;
     bool mu_inited;
@@ -1009,6 +1012,76 @@ static LnvResult lnv_img_scale_premult_(const LnvAllocator *alloc,
     return LNV_OK;
 }
 
+/* ---- Colours (RFC-0055): only reached with LnvImageProviderDesc::color ------------------------ */
+
+/* 8 bits, straight, already as small as it is shown: in place, or to half floats in memory of their own. */
+static LnvResult lnv_img_convert_(LnvImageProvider *p, const LnvImageConv_ *conv, bool wide, uint32_t w, uint32_t h, uint8_t **io_px,
+                                  size_t *io_bytes)
+{
+    const size_t count = (size_t)w * (size_t)h;
+    const bool premultiply = p->output_alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED;
+    size_t bytes;
+    uint8_t *px;
+    if (!wide) {
+        p->color->ops->convert(conv, *io_px, *io_px, count, premultiply);
+        return LNV_OK;
+    }
+    if (lnv_mul_overflow_size(*io_bytes, 2u, &bytes)) return LNV_ERR_OVERFLOW;
+    px = (uint8_t *)lnv_alloc(p->alloc, bytes, 16u);
+    if (px == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    p->color->ops->convert(conv, *io_px, px, count, premultiply);
+    lnv_free(p->alloc, *io_px, *io_bytes, 16u);
+    *io_px = px;
+    *io_bytes = bytes;
+    return LNV_OK;
+}
+
+/* 16 bits per channel with all colours: half floats from the start. */
+static LnvResult lnv_img_decode_deep_(LnvImageProvider *p, const LnvImgKey_ *key, const uint8_t *data, size_t size, const LnvImageInfo *info,
+                                      const LnvImageDecodeDesc *desc, uint8_t **out_px, uint32_t *out_w, uint32_t *out_h, size_t *out_bytes,
+                                      float *out_light)
+{
+    LnvImageDecodeDesc dd = *desc;
+    LnvWideImage image = lnv_wide_image_init();
+    double part[4];
+    uint32_t dw = 0u, dh = 0u;
+    bool whole;
+    size_t bytes;
+    uint8_t *px;
+    LnvResult r;
+    lnv_img_compute_dims_(info->width, info->height, key->target_w, key->target_h, key->fit_mode, p->max_target_dim, &dw, &dh, &part[0], &part[1],
+                          &part[2], &part[3]);
+    whole = dw == info->width && dh == info->height && part[0] == 0.0 && part[1] == 0.0 && part[2] == (double)dw && part[3] == (double)dh;
+    dd.alpha = whole ? key->output_alpha : LNV_IMAGE_ALPHA_PREMULTIPLIED;
+    r = p->color->ops->decode_wide(p->ctx, "lnv_image_provider", data, size, &dd, &image);
+    if (r != LNV_OK) return r;
+    LNV_ASSERT(image.format == LNV_IMAGE_PIXELS_RGBA16F && image.width == info->width && image.height == info->height);
+    *out_light = image.max_light;
+    *out_w = dw;
+    *out_h = dh;
+    if (whole) {   /* from the same allocator */
+        *out_px = image.pixels;
+        *out_bytes = image.pixels_size;
+        return LNV_OK;
+    }
+    if (lnv_mul_overflow_size((size_t)dw * 8u, (size_t)dh, &bytes)) {
+        lnv_wide_image_free(&image);
+        return LNV_ERR_OVERFLOW;
+    }
+    px = (uint8_t *)lnv_alloc(p->alloc, bytes, 16u);
+    r = px == NULL ? LNV_ERR_OUT_OF_MEMORY
+                   : p->color->ops->scale(p->alloc, (const uint16_t *)(const void *)image.pixels, image.width, image.height, part,
+                                          (uint16_t *)(void *)px, dw, dh, key->output_alpha == LNV_IMAGE_ALPHA_STRAIGHT);
+    lnv_wide_image_free(&image);
+    if (r != LNV_OK) {
+        if (px != NULL) lnv_free(p->alloc, px, bytes, 16u);
+        return r;
+    }
+    *out_px = px;
+    *out_bytes = bytes;
+    return LNV_OK;
+}
+
 /* ---- Scheduling & worker execution ---------------------------------------------------------- */
 
 static uint32_t lnv_img_reserve_pull_jobs_locked_(LnvImageProvider *p, LnvJob **out_jobs, uint32_t max_out)
@@ -1099,6 +1172,10 @@ static void lnv_img_pull_job_fn_(void *user)
         uint8_t *out_px = NULL;
         uint32_t out_w = 0u, out_h = 0u;
         size_t out_bytes = 0u;
+        LnvImagePixels out_format = LNV_IMAGE_PIXELS_RGBA8;
+        float out_light = 1.0f;
+        LnvImageConv_ *conv = NULL;
+        LnvImageConvInfo_ conv_info = {false, false, 1.0f};
         bool took_src = false;
         LnvResult err = LNV_OK;
         int64_t t0 = 0, t_dec_ns = 0;
@@ -1158,6 +1235,10 @@ static void lnv_img_pull_job_fn_(void *user)
                 err = LNV_ERR_OVERFLOW;
             }
         }
+        if (err == LNV_OK && p->color != NULL) {
+            err = p->color->ops->open(p->ctx, "lnv_image_provider", enc_bytes, enc_size, &conv, &conv_info);
+            if (err == LNV_OK && conv_info.whole && lnv_mul_overflow_size(est_bytes, 2u, &est_bytes)) err = LNV_ERR_OVERFLOW;
+        }
         if (err == LNV_OK) {
             lnv_mutex_lock(&p->mu);
             for (;;) {
@@ -1187,11 +1268,19 @@ static void lnv_img_pull_job_fn_(void *user)
             dd.codecs = p->codec_count > 0u ? p->codecs : NULL;
             dd.codec_count = p->codec_count;
             t0 = lnv_time_now_ns();
-            err = lnv_image_decode(p->ctx, enc_bytes, enc_size, &dd, &decoded);
+            if (conv_info.whole && p->color->wide) {
+                err = lnv_img_decode_deep_(p, &j->key, enc_bytes, enc_size, &info, &dd, &out_px, &out_w, &out_h, &out_bytes, &out_light);
+                if (err == LNV_OK) out_format = LNV_IMAGE_PIXELS_RGBA16F;
+            } else {
+                if (conv_info.whole) dd.color = p->color;
+                err = lnv_image_decode(p->ctx, enc_bytes, enc_size, &dd, &decoded);
+            }
             if (err == LNV_OK && lnv_atomic_load_u32(&j->cancel_flag, LNV_ORDER_ACQUIRE) != 0u) {
                 err = LNV_ERR_CANCELLED;
             }
-            if (err == LNV_OK) {
+            if (err == LNV_OK && out_px == NULL) {
+                const bool convert = conv != NULL && !conv_info.whole;
+                const LnvImageAlpha scaled_alpha = convert ? LNV_IMAGE_ALPHA_STRAIGHT : j->key.output_alpha;
                 uint32_t dw = 0u, dh = 0u;
                 double cx = 0.0, cy = 0.0, cw = 0.0, ch = 0.0;
                 bool exact_copy;
@@ -1202,7 +1291,7 @@ static void lnv_img_pull_job_fn_(void *user)
                 exact_copy = (dw == decoded.width && dh == decoded.height &&
                               cx == 0.0 && cy == 0.0 &&
                               cw == (double)decoded.width && ch == (double)decoded.height);
-                if (!exact_copy || j->key.output_alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED) {
+                if (!exact_copy || scaled_alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED) {
                     size_t px_n = (size_t)decoded.width * (size_t)decoded.height;
                     lnv_image_premultiply_rgba8(decoded.pixels, px_n);
                 }
@@ -1210,7 +1299,7 @@ static void lnv_img_pull_job_fn_(void *user)
                                              decoded.pixels_size,
                                              j->key.target_w, j->key.target_h,
                                              j->key.fit_mode, p->max_target_dim,
-                                             j->key.output_alpha,
+                                             scaled_alpha,
                                              &out_px, &out_w, &out_h, &out_bytes, &took_src);
                 if (took_src) {
                     uint8_t *copy = (uint8_t *)lnv_alloc(p->alloc, out_bytes, 16u);
@@ -1223,10 +1312,18 @@ static void lnv_img_pull_job_fn_(void *user)
                         out_px = copy;
                     }
                 }
+                if (err == LNV_OK && convert) {
+                    err = lnv_img_convert_(p, conv, conv_info.wide, out_w, out_h, &out_px, &out_bytes);
+                    if (err == LNV_OK && conv_info.wide) {
+                        out_format = LNV_IMAGE_PIXELS_RGBA16F;
+                        out_light = conv_info.max_light;
+                    }
+                }
             }
             t_dec_ns = lnv_time_now_ns() - t0;
             if (decoded.pixels != NULL) lnv_image_free(&decoded);
         }
+        if (conv != NULL) p->color->ops->close(conv);
         if (enc_bytes != NULL) {
             lnv_free(p->alloc, enc_bytes, enc_size, 1u);
             enc_bytes = NULL;
@@ -1285,6 +1382,8 @@ static void lnv_img_pull_job_fn_(void *user)
                     e->height = out_h;
                     e->pixels = out_px;
                     e->byte_size = out_bytes;
+                    e->format = out_format;
+                    e->max_light = out_light;
                     e->refcount = 0u;
                     e->in_lru = false;
                     e->lru_prev = e->lru_next = e->hash_next = NULL;
@@ -1430,6 +1529,7 @@ LnvResult lnv_image_provider_create(LnvContext *ctx,
             d.codecs = desc->codecs;
             d.codec_count = desc->codec_count;
         }
+        if (LNV_DESC_HAS(desc, LnvImageProviderDesc, color)) d.color = desc->color;
     }
     if (d.worker_count > LNV_IMG_MAX_WORKERS_) return LNV_ERR_LIMIT_EXCEEDED;
     if (d.max_queued_requests > LNV_IMG_MAX_QUEUED_CAP_) return LNV_ERR_LIMIT_EXCEEDED;
@@ -1482,6 +1582,7 @@ LnvResult lnv_image_provider_create(LnvContext *ctx,
     p->output_alpha = d.output_alpha;
     p->decode_limits = d.decode_limits;
     p->codec_count = d.codec_count;
+    p->color = d.color;
     for (i = 0u; i < d.codec_count; ++i) p->codecs[i] = d.codecs[i];
     p->next_id = 1u;
 
@@ -1769,6 +1870,7 @@ LnvResult lnv_image_provider_request(LnvImageProvider *p,
             out_immediate->width = hit->width;
             out_immediate->height = hit->height;
             out_immediate->alpha = hit->key.output_alpha;
+            out_immediate->format = (uint8_t)hit->format;
             out_immediate->from_cache = true;
             out_immediate->rgba_pixels = hit->pixels;
             out_immediate->byte_size = hit->byte_size;
@@ -2147,6 +2249,7 @@ bool lnv_image_provider_poll_ready(LnvImageProvider *p, LnvImageReadyView *out_v
             out_view->width = n->entry->width;
             out_view->height = n->entry->height;
             out_view->alpha = n->entry->key.output_alpha;
+            out_view->format = (uint8_t)n->entry->format;
             out_view->rgba_pixels = n->entry->pixels;
             out_view->byte_size = n->entry->byte_size;
         } else {
@@ -2184,6 +2287,20 @@ void lnv_image_provider_release(LnvImageProvider *p, LnvImageReqId id)
         lnv_free(p->alloc, found, sizeof(*found), LNV_ALIGNOF(LnvImgPin_));
     }
     lnv_mutex_unlock(&p->mu);
+}
+
+float lnv_image_provider_max_light(LnvImageProvider *p, LnvImageReqId id)
+{
+    const LnvImgPin_ *pin;
+    float light = 1.0f;
+    if (p == NULL || id == 0u) return light;
+    if (lnv_context_check_thread(p->ctx) != LNV_OK) return light;
+    lnv_mutex_lock(&p->mu);
+    for (pin = p->pin_buckets[lnv_img_bucket_id_(id)]; pin != NULL; pin = pin->hash_next) {
+        if (pin->req_id == id) light = pin->entry->max_light;
+    }
+    lnv_mutex_unlock(&p->mu);
+    return light;
 }
 
 void lnv_image_provider_invalidate(LnvImageProvider *p, const char *uri)

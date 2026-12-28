@@ -109,6 +109,7 @@ typedef struct LnvImageProviderDesc {
     LnvImageLimits decode_limits;         /* forwarded to lnv_image_decode */
     const LnvImageCodec *const *codecs;   /* optional extra codecs (up to 8); array borrowed until destroy; @stability experimental */
     uint32_t codec_count;                 /* number of entries in `codecs` (0..8); @stability experimental */
+    const LnvImageColorMode *color;       /* default NULL, lnv_image_color_srgb() or lnv_image_color_wide(); @stability experimental */
 } LnvImageProviderDesc;
 
 LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
@@ -131,6 +132,7 @@ LNV_INLINE LnvImageProviderDesc lnv_image_provider_desc_default(void)
     d.decode_limits.max_pixels = 0u;
     d.codecs = NULL;
     d.codec_count = 0u;
+    d.color = NULL;
     return d;
 }
 
@@ -167,8 +169,9 @@ typedef struct LnvImageReadyView {
     uint32_t height;                      /* actual output height */
     LnvImageAlpha alpha;
     bool from_cache;                      /* true on LRU or failure cache hit (incl. poll_ready) */
-    uint8_t reserved[3];                  /* must be 0; eliminates internal and tail padding */
-    const uint8_t *rgba_pixels;           /* valid until release(req_id) or destroy */
+    uint8_t format;                       /* LNV_IMAGE_PIXELS_*: RGBA8, except with lnv_image_color_wide() for pictures that need more */
+    uint8_t reserved[2];                  /* must be 0; eliminates internal and tail padding */
+    const uint8_t *rgba_pixels;           /* valid until release(req_id) or destroy; rows of width * 4 bytes, or * 8 with RGBA16F */
     size_t byte_size;
 } LnvImageReadyView;
 
@@ -191,9 +194,9 @@ LNV_INLINE LnvImageReadyView lnv_image_ready_view_init(void)
     v.height = 0u;
     v.alpha = LNV_IMAGE_ALPHA_PREMULTIPLIED;
     v.from_cache = false;
+    v.format = LNV_IMAGE_PIXELS_RGBA8;
     v.reserved[0] = 0u;
     v.reserved[1] = 0u;
-    v.reserved[2] = 0u;
     v.rgba_pixels = NULL;
     v.byte_size = 0u;
     return v;
@@ -331,6 +334,16 @@ LNV_API bool lnv_image_provider_poll_ready(LnvImageProvider *provider,
  * @stability experimental
  */
 LNV_API void lnv_image_provider_release(LnvImageProvider *provider, LnvImageReqId id);
+
+/**
+ * How bright the brightest pixel of a picture is that is READY and not released, in times white, linear. More than 1 only with
+ * lnv_image_color_wide() for HDR pictures: make the image with lnv_render2d_image_create_hdr then.
+ * @ownership Borrows `provider`.
+ * @return At least 1; 1 also for NULL and for an id that has no picture.
+ * @thread owner thread
+ * @stability experimental
+ */
+LNV_API float lnv_image_provider_max_light(LnvImageProvider *provider, LnvImageReqId id);
 
 /**
  * Drop all cached sizes and failure-cache entries for `uri`. Already-pinned views remain valid

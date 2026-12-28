@@ -8,7 +8,7 @@
  * units (codec_gif.c, codec_webp.c) so programs using only PNG and JPEG do not link them; in
  * single-TU amalgamation/unity builds all required Wuffs modules are enabled once here.
  */
-#include "image_internal.h"
+#include "image_color.h"
 
 #include <string.h>
 
@@ -346,12 +346,27 @@ LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size, LnvImag
     return r;
 }
 
-LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
-                           LnvImage *out_image)
+static LnvResult lnv_image_check_desc_(LnvContext *ctx, const char *fn, const LnvImageDecodeDesc *dd)
 {
-    static const char fn[] = "lnv_image_decode";
-    LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
-    LnvImageFormat fmt;
+    uint32_t ci;
+    if (dd->alpha > LNV_IMAGE_ALPHA_PREMULTIPLIED) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown alpha mode %u", fn, (unsigned)dd->alpha);
+    }
+    if (dd->codec_count > LNV_IMAGE_MAX_CODECS_ || (dd->codec_count > 0u && dd->codecs == NULL)) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid codec list (%u)", fn, (unsigned)dd->codec_count);
+    }
+    for (ci = 0u; ci < dd->codec_count; ++ci) {
+        if (dd->codecs[ci] == NULL || dd->codecs[ci]->magic != LNV_IMAGE_CODEC_MAGIC_) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid codec entry at index %u", fn, (unsigned)ci);
+        }
+    }
+    return LNV_OK;
+}
+
+/* A PNG or JPEG: as RGBA8, or with `deep` as BGRA with 16 bits per channel (PNG only, straight). `dd` is checked. */
+static LnvResult lnv_image_decode_wuffs_(LnvContext *ctx, const char *fn, const void *data, size_t size, const LnvImageDecodeDesc *dd,
+                                         bool deep, LnvImage *out_image)
+{
     LnvImageDecoder_ d;
     wuffs_base__io_buffer src;
     wuffs_base__image_config ic;
@@ -362,43 +377,6 @@ LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const
     size_t row = 0, bytes = 0;
     uint8_t *px = NULL, *work = NULL;
     LnvResult r;
-    LNV_VERIFY_ARG(out_image != NULL);
-    memset(out_image, 0, sizeof(*out_image));
-    LNV_VERIFY_ARG(ctx != NULL && (data != NULL || size == 0));
-    if (desc != NULL) {
-        if (!LNV_DESC_HAS(desc, LnvImageDecodeDesc, limits)) {
-            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
-        }
-        dd.alpha = desc->alpha;
-        dd.limits = desc->limits;
-        if (LNV_DESC_HAS(desc, LnvImageDecodeDesc, codec_count)) {
-            dd.codecs = desc->codecs;
-            dd.codec_count = desc->codec_count;
-        }
-    }
-    if (dd.alpha > LNV_IMAGE_ALPHA_PREMULTIPLIED) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown alpha mode %u", fn, (unsigned)dd.alpha);
-    }
-    if (dd.codec_count > LNV_IMAGE_MAX_CODECS_ || (dd.codec_count > 0u && dd.codecs == NULL)) {
-        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid codec list (%u)", fn, (unsigned)dd.codec_count);
-    }
-    {
-        uint32_t ci;
-        for (ci = 0u; ci < dd.codec_count; ++ci) {
-            if (dd.codecs[ci] == NULL || dd.codecs[ci]->magic != LNV_IMAGE_CODEC_MAGIC_) {
-                return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid codec entry at index %u", fn, (unsigned)ci);
-            }
-        }
-    }
-
-    fmt = lnv_image_detect(data, size);
-    if (fmt == LNV_IMAGE_FORMAT_GIF || fmt == LNV_IMAGE_FORMAT_WEBP) {
-        const LnvImageCodec *codec = NULL;
-        r = lnv_image_find_codec_(ctx, fn, fmt, dd.codecs, dd.codec_count, &codec);
-        if (r != LNV_OK) return r;
-        return codec->decode_still(ctx, fn, data, size, &dd, out_image);
-    }
-
     r = lnv_image_open_(ctx, fn, data, size, &d, &src, &ic);
     if (r != LNV_OK) {
         lnv_image_decoder_free_(&d);
@@ -406,8 +384,14 @@ LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const
     }
     lnv_image_fill_info_(&d, data, size, &ic, &info);
     pixels = (uint64_t)info.width * (uint64_t)info.height;
-    r = lnv_image_check_dims_(ctx, fn, info.width, info.height, &dd.limits,
+    r = lnv_image_check_dims_(ctx, fn, info.width, info.height, &dd->limits,
                               LNV_IMAGE_DEFAULT_MAX_DIMENSION, LNV_IMAGE_DEFAULT_MAX_PIXELS, &row, &bytes);
+    if (r == LNV_OK && deep) {
+        row *= 2u;
+        if (row > UINT32_MAX || lnv_mul_overflow_size(bytes, 2u, &bytes)) {
+            r = lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED, "%s: %ux%u is too large", fn, (unsigned)info.width, (unsigned)info.height);
+        }
+    }
     if (r == LNV_OK) {
         work_len = lnv_image_wuffs_workbuf_len_(&d);
         work_cap = pixels > (UINT64_MAX - LNV_IMAGE_WORK_FIXED_) / LNV_IMAGE_WORK_PER_PIXEL_
@@ -435,8 +419,9 @@ LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const
             size_t i;
             for (i = 3; i < bytes; i += 4) px[i] = 255u;
         }
-        wuffs_base__pixel_config__set(&ic.pixcfg, WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL, WUFFS_BASE__PIXEL_SUBSAMPLING__NONE,
-                                      info.width, info.height);
+        wuffs_base__pixel_config__set(&ic.pixcfg,
+                                      deep ? WUFFS_BASE__PIXEL_FORMAT__BGRA_NONPREMUL_4X16LE : WUFFS_BASE__PIXEL_FORMAT__RGBA_NONPREMUL,
+                                      WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, info.width, info.height);
         st = wuffs_base__pixel_buffer__set_from_slice(&pb, &ic.pixcfg, wuffs_base__make_slice_u8(px, bytes));
         if (wuffs_base__status__is_ok(&st)) {
             st = lnv_image_wuffs_frame_(&d, &pb, &src, wuffs_base__make_slice_u8(work, (size_t)work_len));
@@ -449,15 +434,80 @@ LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const
         if (px != NULL) lnv_free(d.allocator, px, bytes, 16);
         return r;
     }
-    if (dd.alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED && info.has_alpha) lnv_image_premultiply_rgba8(px, (size_t)pixels);
+    if (!deep && dd->alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED && info.has_alpha) lnv_image_premultiply_rgba8(px, (size_t)pixels);
     out_image->width = info.width;
     out_image->height = info.height;
     out_image->stride = (uint32_t)row;
-    out_image->alpha = dd.alpha;
+    out_image->alpha = deep ? LNV_IMAGE_ALPHA_STRAIGHT : dd->alpha;
     out_image->pixels = px;
     out_image->pixels_size = bytes;
     out_image->allocator = d.allocator;
     return LNV_OK;
+}
+
+LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
+                           LnvImage *out_image)
+{
+    static const char fn[] = "lnv_image_decode";
+    LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
+    LnvImageFormat fmt;
+    LnvResult r;
+    LNV_VERIFY_ARG(out_image != NULL);
+    memset(out_image, 0, sizeof(*out_image));
+    LNV_VERIFY_ARG(ctx != NULL && (data != NULL || size == 0));
+    if (desc != NULL) {
+        if (!LNV_DESC_HAS(desc, LnvImageDecodeDesc, limits)) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
+        }
+        dd.alpha = desc->alpha;
+        dd.limits = desc->limits;
+        if (LNV_DESC_HAS(desc, LnvImageDecodeDesc, codec_count)) {
+            dd.codecs = desc->codecs;
+            dd.codec_count = desc->codec_count;
+        }
+        if (LNV_DESC_HAS(desc, LnvImageDecodeDesc, color)) dd.color = desc->color;
+    }
+    r = lnv_image_check_desc_(ctx, fn, &dd);
+    if (r != LNV_OK) return r;
+    if (dd.color != NULL) return dd.color->ops->decode(ctx, fn, data, size, &dd, out_image);
+
+    fmt = lnv_image_detect(data, size);
+    if (fmt == LNV_IMAGE_FORMAT_GIF || fmt == LNV_IMAGE_FORMAT_WEBP) {
+        const LnvImageCodec *codec = NULL;
+        r = lnv_image_find_codec_(ctx, fn, fmt, dd.codecs, dd.codec_count, &codec);
+        if (r != LNV_OK) return r;
+        return codec->decode_still(ctx, fn, data, size, &dd, out_image);
+    }
+    return lnv_image_decode_wuffs_(ctx, fn, data, size, &dd, false, out_image);
+}
+
+LnvResult lnv_image_decode_png16_(LnvContext *ctx, const char *fn, const void *data, size_t size, const LnvImageDecodeDesc *dd,
+                                  LnvImage *out_image)
+{
+    LnvResult r;
+    memset(out_image, 0, sizeof(*out_image));
+    r = lnv_image_check_desc_(ctx, fn, dd);
+    return r == LNV_OK ? lnv_image_decode_wuffs_(ctx, fn, data, size, dd, true, out_image) : r;
+}
+
+bool lnv_image_inflate_(const LnvAllocator *allocator, const uint8_t *src, size_t size, uint8_t *dst, size_t cap, size_t *out_size)
+{
+    const size_t mem = sizeof__wuffs_zlib__decoder(), work = (size_t)WUFFS_ZLIB__DECODER_WORKBUF_LEN_MAX_INCL_WORST_CASE;
+    wuffs_zlib__decoder *z = (wuffs_zlib__decoder *)lnv_alloc(allocator, mem + work, LNV_IMAGE_DECODER_ALIGN_);
+    wuffs_base__io_buffer in = wuffs_base__ptr_u8__reader((uint8_t *)(uintptr_t)src, size, true);
+    wuffs_base__io_buffer out = wuffs_base__ptr_u8__writer(dst, cap);
+    wuffs_base__status st;
+    bool ok;
+    *out_size = 0u;
+    if (z == NULL) return false;
+    st = wuffs_zlib__decoder__initialize(z, mem, WUFFS_VERSION, WUFFS_INITIALIZE__DEFAULT_OPTIONS);
+    if (wuffs_base__status__is_ok(&st)) {
+        st = wuffs_zlib__decoder__transform_io(z, &out, &in, wuffs_base__make_slice_u8((uint8_t *)z + mem, work));
+    }
+    ok = wuffs_base__status__is_ok(&st) || st.repr == wuffs_base__suspension__short_write;   /* there is more than `cap` */
+    *out_size = out.meta.wi;
+    lnv_free(allocator, z, mem + work, LNV_IMAGE_DECODER_ALIGN_);
+    return ok;
 }
 
 void lnv_image_free(LnvImage *image)

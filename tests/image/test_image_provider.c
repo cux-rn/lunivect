@@ -211,9 +211,10 @@ static void test_layout_and_desc_compat(void)
     size_t off_res = offsetof(LnvImageReadyView, reserved);
     size_t off_px = offsetof(LnvImageReadyView, rgba_pixels);
     LNV_CHECK(ptr_sz == 8u ? sizeof(LnvImageReadyView) == 48u : sizeof(LnvImageReadyView) == 40u);
-    LNV_CHECK(off_res == 29u);
+    LNV_CHECK_EQ_U64(offsetof(LnvImageReadyView, format), 29u);
+    LNV_CHECK(off_res == 30u);
     LNV_CHECK(off_px == 32u);
-    LNV_CHECK(v.reserved[0] == 0u && v.reserved[1] == 0u && v.reserved[2] == 0u);
+    LNV_CHECK(v.format == LNV_IMAGE_PIXELS_RGBA8 && v.reserved[0] == 0u && v.reserved[1] == 0u);
     LNV_CHECK(sd.size == sizeof(LnvImageSchemeDesc));
     LNV_CHECK(pd.size == sizeof(LnvImageProviderDesc));
     LNV_CHECK(rd.size == sizeof(LnvImageRequestDesc));

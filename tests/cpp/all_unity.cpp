@@ -82,6 +82,8 @@
 #if defined(LNV_UNITY_IMAGE)
 #  include "../../src/image/image.c"
 #  include "../../src/image/image_anim.c"
+#  include "../../src/image/image_color.c"
+#  include "../../src/image/icc.c"
 #  include "../../src/image/codec_gif.c"
 #  include "../../src/image/codec_webp.c"
 #  include "../../src/image/main_colors.c"

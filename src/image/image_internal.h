@@ -47,7 +47,9 @@ struct LnvImageAnimation {
     size_t canvas_bytes;
     uint8_t *canvas;      /* straight RGBA8 composited canvas */
     uint8_t *prev;        /* lazily allocated on first LNV_IMAGE_DISPOSE_PREVIOUS_ */
-    uint8_t *premul_buf;  /* allocated only when alpha == LNV_IMAGE_ALPHA_PREMULTIPLIED */
+    uint8_t *out_buf;     /* what the frames show, if that is not the canvas: premultiplied, or with other colours */
+    const struct LnvImageColorOps_ *color;   /* with `conv` */
+    struct LnvImageConv_ *conv;              /* NULL: the colours are left as they are */
     const LnvImageAnimOps_ *ops;
     void *driver;
     size_t driver_size;
