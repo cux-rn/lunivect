@@ -271,8 +271,10 @@ typedef struct StNodeRec_ {
     uint32_t depth;
     uint32_t sticky_mode;   /* 0=none, 1=top, 2=bottom */
     float sticky_offset;
-    float inset_top;
-    float inset_bottom;
+    float pad_top;
+    float pad_bottom;
+    float brd_top;
+    float brd_bottom;
     bool in_barrier;        /* separated from ScrollView by another scrolling widget */
     float oracle_shift;
 } StNodeRec_;
@@ -317,8 +319,10 @@ static void st_add_twin_panel_(LnvUi *ua, LnvUi *ub, StNodeRec_ *recs, uint32_t 
     rec->depth = depth;
     rec->sticky_mode = sticky_mode;
     rec->sticky_offset = sticky_off;
-    rec->inset_top = pad.top + brd.top;
-    rec->inset_bottom = pad.bottom + brd.bottom;
+    rec->pad_top = pad.top;
+    rec->pad_bottom = pad.bottom;
+    rec->brd_top = brd.top;
+    rec->brd_bottom = brd.bottom;
     rec->in_barrier = in_barrier;
     *count = idx + 1u;
     if (out_idx != NULL) *out_idx = (int)idx;
@@ -391,8 +395,10 @@ static void test_sticky_random_oracle(void)
         recs[0].b = svb;
         recs[0].parent_idx = -1;
         recs[0].depth = 0u;
-        recs[0].inset_top = sv_pad.top + sv_brd.top;
-        recs[0].inset_bottom = sv_pad.bottom + sv_brd.bottom;
+        recs[0].pad_top = sv_pad.top;
+        recs[0].pad_bottom = sv_pad.bottom;
+        recs[0].brd_top = sv_brd.top;
+        recs[0].brd_bottom = sv_brd.bottom;
         count = 1u;
 
         /* Level 1: outer Column inside ScrollView. */
@@ -519,7 +525,7 @@ static void test_sticky_random_oracle(void)
             memset(&sb, 0, sizeof(sb));
             sv_cls->hooks->scroll_bars(ub, sv_bn, &sb);
             sv_wb = lnv_node_window_bounds(ub, svb);
-            view_top = sv_wb.y + recs[0].inset_top + sv_ins.top;
+            view_top = sv_wb.y + recs[0].pad_top + lnv_uilay_snap_border_(recs[0].brd_top, scale) + sv_ins.top;
             view_bottom = view_top + (float)sb.view[1];
 
             /* Compute independent oracle shifts in ascending depth order. */
@@ -537,8 +543,10 @@ static void test_sticky_random_oracle(void)
                         LnvRect pwb = lnv_node_window_bounds(ub, recs[recs[k].parent_idx].b);
                         float orig_top = owb.y + anc_shift;
                         float orig_bot = orig_top + owb.h;
-                        float p_top = pwb.y + anc_shift + recs[recs[k].parent_idx].inset_top;
-                        float p_bot = pwb.y + anc_shift + pwb.h - recs[recs[k].parent_idx].inset_bottom;
+                        float p_top = pwb.y + anc_shift + recs[recs[k].parent_idx].pad_top +
+                                      lnv_uilay_snap_border_(recs[recs[k].parent_idx].brd_top, scale);
+                        float p_bot = pwb.y + anc_shift + pwb.h - recs[recs[k].parent_idx].pad_bottom -
+                                      lnv_uilay_snap_border_(recs[recs[k].parent_idx].brd_bottom, scale);
                         if (recs[k].sticky_mode == LNV_PROP_STICKY_TOP) {
                             float line = view_top + recs[k].sticky_offset;
                             float max_s = p_bot - orig_bot;

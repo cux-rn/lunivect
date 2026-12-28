@@ -559,6 +559,8 @@ typedef struct LnvUiHotLayout_ {
     int32_t z_index;             /* cached LNV_PROP_Z_INDEX for O(1) hit-test & draw */
 } LnvUiHotLayout_;
 
+#define LNV_UI_INHERIT_FLAG_BORDER_ 0x01u /* node has non-zero borderThickness; layout_cache.inset is scale-snapped */
+
 typedef struct LnvUiHotInherited_ {
     LnvColor8 foreground;
     float font_size;
@@ -566,7 +568,7 @@ typedef struct LnvUiHotInherited_ {
     uint32_t lang_str;           /* retained interned ID in ui->strings (0 = "") */
     int16_t font_weight;
     uint8_t font_style;
-    uint8_t pad_;
+    uint8_t flags_;              /* LNV_UI_INHERIT_FLAG_* (occupies former padding byte, zero size growth) */
 } LnvUiHotInherited_;
 
 #define LNV_UI_MOT_ACTIVE          0x01u /* node has an active motion entry in ui->motion */
@@ -1582,7 +1584,8 @@ void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCorner
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
 /* The paint of a colour or a brush; false: nothing to be seen. */
 bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint);
-/* borderThickness, and 0 for what is negative. */
+/* borderThickness, snapped to whole physical pixels (matching Render2D LNV_STROKE_INSIDE), and 0 for what is negative. */
+float lnv_uilay_snap_border_(float bw, float scale);
 LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n);
 /* Clip the content of `n` to `rect`, with the fade that its edgeFade asks for. Ends with lnv_canvas_pop. */
 void lnv_uidraw_push_view_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect);
@@ -1695,6 +1698,7 @@ bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *
  * has no memory for the value, another one is needed, and `ui->style_refused` is set. */
 bool lnv_uiprop_notify_styled_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
+void lnv_uiprop_refresh_borders_for_scale_(LnvUi *ui);
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent);
 LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui);
 
