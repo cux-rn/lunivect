@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "render2d_internal.h"
-#include "lunivect/render2d_text.h"
+#include "text_draw_ex.h"
 #include "lunivect/core/overflow.h"
 
 #include <math.h>
@@ -14,6 +14,8 @@ uint32_t lnv_text_layout_decoration_line_(const LnvTextLayout *layout, uint32_t 
 LNV_EXTERN_C_END
 
 #define LNV_R2D_GLYPH_LARGE_PX 96.0f
+#define LNV_R2D_OUTLINE_LARGE_PX 256.0f   /* outlines are pictures up to here: a path of them takes much longer */
+#define LNV_R2D_OUTLINE_WIDE_PX 64.0f
 #define LNV_R2D_GLYPH_INIT_CAP 1024u
 #define LNV_R2D_GLYPH_MESH_CAP 256u
 #define LNV_R2D_GLYPH_MESH_BUDGET_BYTES (8u * 1024u * 1024u)
@@ -30,6 +32,7 @@ typedef struct LnvR2dGlyphKey_ {
     uint8_t hinting;
     uint8_t synthesis;
     uint8_t has_fg;
+    uint16_t spread_q8;    /* of an outline, 1/8 pixel; 0: the letter */
 } LnvR2dGlyphKey_;
 
 typedef struct LnvR2dGlyphEntry_ {
@@ -110,7 +113,7 @@ static uint64_t r2d_glyph_hash_key(const LnvR2dGlyphKey_ *k)
                       ((uint32_t)k->synthesis << 24);
     h = (h ^ (uint64_t)k->face_id) * 1099511628211ULL;
     h = (h ^ (uint64_t)k->glyph_id) * 1099511628211ULL;
-    h = (h ^ (uint64_t)k->size_px_q4) * 1099511628211ULL;
+    h = (h ^ ((uint64_t)k->size_px_q4 | ((uint64_t)k->spread_q8 << 32))) * 1099511628211ULL;
     h = (h ^ (uint64_t)packed) * 1099511628211ULL;
     if (k->has_fg != 0u) {
         h = (h ^ ((uint64_t)k->fg_rgba | (1ULL << 32))) * 1099511628211ULL;
@@ -128,7 +131,8 @@ static bool r2d_glyph_key_eq(const LnvR2dGlyphKey_ *a, const LnvR2dGlyphKey_ *b)
            a->hinting == b->hinting &&
            a->synthesis == b->synthesis &&
            a->has_fg == b->has_fg &&
-           a->fg_rgba == b->fg_rgba;
+           a->fg_rgba == b->fg_rgba &&
+           a->spread_q8 == b->spread_q8;
 }
 
 static void r2d_glyph_warn_bad_face_once(LnvRender2D *r, LnvR2dGlyphCache_ *gc, uint32_t face_id,
@@ -672,9 +676,10 @@ static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *
 
 /* ---- Core glyph run rasterize & draw --------------------------------------------------------- */
 
-static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin)
+void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin, const LnvR2dGlyphHow_ *how)
 {
     LnvRender2D *r = c->r2d;
+    const bool outlines = how != NULL && how->spread > 0.0f;
     LnvR2dGlyphCache_ *gc;
     LnvMat3 mp;
     bool axis_pos, uniform_pos;
@@ -711,11 +716,16 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
     axis_pos = lnv_r2d_canvas_is_axis_aligned_positive_(&c->transform);
     uniform_pos = axis_pos && fabsf(mp.m[0] - mp.m[4]) <= 1e-4f * (mp.m[0] > 1.0f ? mp.m[0] : 1.0f);
     eff_scale = uniform_pos ? mp.m[4] : c->content_scale;
+    inv_cs = 1.0f / c->content_scale;
+    if (how != NULL && how->scale > 0.0f) {
+        uniform_pos = false;
+        eff_scale = how->scale;
+        inv_cs = 1.0f / how->scale;
+    }
     size_px = run->size * eff_scale;
-    hinting = face_has_color ? LNV_GLYPH_HINTING_NONE
+    hinting = face_has_color || outlines ? LNV_GLYPH_HINTING_NONE
                              : ((c->content_scale < 1.5f) ? LNV_GLYPH_HINTING_LIGHT : LNV_GLYPH_HINTING_NONE);
     inv_page = 1.0f / (float)r->atlas_page_size;
-    inv_cs = 1.0f / c->content_scale;
 
     for (i = 0u; i < run->glyph_count; ++i) {
         uint32_t gid = run->glyphs[i];
@@ -730,9 +740,17 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
         pen_dip.x = origin.x + pos.x;
         pen_dip.y = origin.y + pos.y;
 
+        if (outlines && (size_px > LNV_R2D_OUTLINE_LARGE_PX || how->spread * eff_scale > LNV_R2D_OUTLINE_WIDE_PX)) {
+            res = how->path(c, engine, run, i, origin, how->spread);
+            if (res != LNV_OK) lnv_r2d_canvas_fail_(c, res, "lnv_canvas_draw_glyph_run: outline of a large glyph failed");
+            if (c->error != LNV_OK) return;
+            r->pass_glyph_paths++;
+            continue;
+        }
+
         /* Large grayscale glyphs (> 96 physical px): extract outline and fill as vector path (RFC-0008 §8).
          * Color faces never use the outline path (always bitmap, scaled when > 512 px). */
-        if (!face_has_color && size_px > LNV_R2D_GLYPH_LARGE_PX) {
+        if (!face_has_color && !outlines && size_px > LNV_R2D_GLYPH_LARGE_PX) {
             bool skipped_bad = false;
             if (uniform_pos) {
                 float pen_px_x = mp.m[6] + pen_dip.x * mp.m[0];
@@ -817,6 +835,7 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
             base_key.mode = (uint8_t)(face_has_color ? LNV_GLYPH_RASTER_COLOR : LNV_GLYPH_RASTER_GRAY);
             base_key.hinting = (uint8_t)hinting;
             base_key.synthesis = (uint8_t)run->synthesis;
+            if (outlines) base_key.spread_q8 = (uint16_t)fmaxf(1.0f, floorf(how->spread * eff_scale * 8.0f + 0.5f));
             base_hash = r2d_glyph_hash_key(&base_key);
 
             active_key = base_key;
@@ -847,6 +866,7 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                 LnvGlyphRasterDesc rdesc;
                 LnvGlyphBitmap bm;
                 LnvR2dGlyphEntry_ ne;
+                LnvArenaMark before = lnv_arena_mark(&r->frame_arena);
                 uint32_t fmt_idx;
                 bool uses_fg;
 
@@ -859,7 +879,8 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                 rdesc.foreground = lnv_color8(run->color.r, run->color.g, run->color.b, 255u);
                 rdesc.palette = 0u;
 
-                res = lnv_text_rasterize_glyph(engine, run->face, gid, &rdesc, &bm);
+                res = outlines ? how->picture(r, engine, run, gid, rdesc.size_px, 0.25f * (float)sub_x, 0.125f * (float)base_key.spread_q8, &bm)
+                               : lnv_text_rasterize_glyph(engine, run->face, gid, &rdesc, &bm);
                 /* Bad color glyph fallback (RFC-0008 §8): INVALID_DATA or LIMIT_EXCEEDED -> retry GRAY
                  * and cache under the COLOR key so subsequent frames do not retry. */
                 if (rdesc.mode == LNV_GLYPH_RASTER_COLOR &&
@@ -931,7 +952,8 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                 if (bm.width + 2u > r->atlas_page_size || bm.height + 2u > r->atlas_page_size) {
                     /* Oversized A8 bitmap glyph: fall back to outline path without failing the frame. */
                     if (fmt_idx == LNV_R2D_ATLAS_FMT_A8) {
-                        res = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
+                        res = outlines ? how->path(c, engine, run, i, origin, how->spread)
+                                       : r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
                         if (res == LNV_OK) {
                             r->pass_glyph_paths++;
                             continue;
@@ -968,7 +990,8 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                          * A8 falls back to direct outline path; RGBA8 (or bitmap-only A8) skips the glyph and
                          * logs at most one warning per frame without failing the canvas. */
                         if (fmt_idx == LNV_R2D_ATLAS_FMT_A8) {
-                            LnvResult ores = r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
+                            LnvResult ores = outlines ? how->path(c, engine, run, i, origin, how->spread)
+                                                      : r2d_glyph_draw_outline_direct(c, engine, run, gid, pen_dip, &mp);
                             if (ores == LNV_OK) {
                                 r->pass_glyph_paths++;
                                 if (c->error != LNV_OK) return;
@@ -1001,6 +1024,7 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                     }
                     lnv_r2d_atlas_write_glyph_pixels_(r, fmt_idx, arr_idx, layer_idx, sx, sy,
                                                       bm.width, bm.height, bm.pixels, bm.pitch);
+                    if (outlines) lnv_arena_rewind(&r->frame_arena, before);
                     ne.w = (uint16_t)bm.width;
                     ne.h = (uint16_t)bm.height;
                     ne.atlas_x = sx;
@@ -1069,7 +1093,7 @@ void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const L
                              "lnv_canvas_draw_glyph_run: text engine belongs to a different LnvContext");
         return;
     }
-    r2d_draw_run_internal(canvas, engine, run, origin);
+    lnv_r2d_draw_glyphs_(canvas, engine, run, origin, NULL);
 }
 
 bool lnv_r2d_check_text_layout_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, const char *fn_name,
@@ -1271,7 +1295,7 @@ void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout,
     for (i = 0u; i < run_count; ++i) {
         LnvGlyphRun run;
         if (lnv_text_layout_run(layout, i, &run)) {
-            r2d_draw_run_internal(canvas, engine, &run, origin);
+            lnv_r2d_draw_glyphs_(canvas, engine, &run, origin, NULL);
             if (canvas->error != LNV_OK) return;
         }
     }

@@ -766,6 +766,7 @@ static void test_et_wipe_spaces_and_opacity(void)
     /* A filter does not cut off what is drawn beyond the box: the outline, and letters that come up. */
     LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_OPACITY, 1.0f));
     LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_RISE));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_OUTLINE_WIDTH, 24.0f));
     et_gpu_draw(&f, 16);
     (void)et_differs(&f, ref, true);
     {

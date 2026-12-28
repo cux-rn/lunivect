@@ -4,7 +4,7 @@
  */
 #include "styles_fixture.h"
 
-#if defined(LNV_HAS_TEXT) && (!defined(LNV_RENDER2D_HAS_FILTERS) || LNV_RENDER2D_HAS_FILTERS)
+#if defined(LNV_HAS_TEXT)
 
 #include "lunivect/render2d_text.h"
 #include "test_synth_font.h"
@@ -544,7 +544,7 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d));
         sf_read(&t.sf);
         memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
-        sp.dx = -9e6f;
+        sp.dx = -9.9e6f;
         sp.only = 3u;
         LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d));
         sf_read(&t.sf);
@@ -560,6 +560,15 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
 
         /* The blend mode around it is that of the text as a whole. */
         sp.dx = 0.0f;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, lnv_color8(60u, 60u, 60u, 255u), tex_draw_added, &f.d));
+        sf_read(&t.sf);
+        for (y = 0, other = 0; y < SF_H; ++y) {
+            for (x = 0; x < SF_W; ++x) {
+                const unsigned char *p = sf_at(&t.sf, x, y);
+                if (p[0] < 59u || p[1] < 59u || p[2] < 59u) other++;
+            }
+        }
+        LNV_CHECK_EQ_INT(other, 0);
         half = lnv_canvas_paint_solid(lnv_color8(0u, 0u, 255u, 255u));
         desc.outline = &half;
         desc.outline_width = 3.0f;
@@ -582,14 +591,183 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
     tex_destroy(&t);
 }
 
+/* ---- Outlines are kept as pictures, where they fit ------------------------------------------- */
+
+typedef struct TexByHand {
+    TexFx *t;
+    TexDrawCtx d;
+} TexByHand;
+
+/* The outline of each letter as a path. */
+static void tex_draw_by_hand(LnvCanvas *c, void *user)
+{
+    TexByHand *h = (TexByHand *)user;
+    const LnvPaint white = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
+    LnvStroke stroke;
+    LnvGlyphRun run;
+    LnvPathData path;
+    uint32_t i, k;
+    memset(&stroke, 0, sizeof(stroke));
+    stroke.width = 2.0f * h->d.desc->outline_width;
+    stroke.cap = LNV_STROKE_CAP_ROUND;
+    stroke.join = LNV_STROKE_JOIN_ROUND;
+    for (i = 0u; lnv_text_layout_run(h->d.ly, i, &run); ++i) {
+        for (k = 0u; k < run.glyph_count; ++k) {
+            const LnvMat3 m = lnv_mat3_translate(h->d.origin.x + run.positions[k].x, h->d.origin.y + run.positions[k].y);
+            LNV_CHECK_OK(lnv_text_glyph_outline(h->t->eng, run.face, run.glyphs[k], run.size, run.synthesis, &path));
+            lnv_canvas_push_transform(c, &m);
+            lnv_canvas_stroke_path(c, &path, &stroke, &white);
+            lnv_canvas_pop(c);
+        }
+    }
+}
+
+/* Pictures of letters are a little stronger at their edges (RFC-0008 §8), and lie on whole pixels from top to bottom. */
+static void tex_compare_outline(TexFx *t, const char *text, float size, float width, float scale, LnvVec2 origin, bool by_path)
+{
+    const LnvColor8 white = {255u, 255u, 255u, 255u}, black = {0u, 0u, 0u, 255u};
+    LnvTextDrawDesc desc = lnv_text_draw_desc_default();
+    const LnvCanvasPaint line = lnv_canvas_paint_solid(white), none = lnv_canvas_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+    LnvRender2DStats st = lnv_render2d_stats_init();
+    unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    TexByHand h;
+    LnvTextLayout *ly = tex_layout(t, text, "TexFont", size, white, 0u, black);
+    int x, y, wrong = 0, full = 0;
+    double sum = 0.0;
+
+    LNV_REQUIRE(ref != NULL && ly != NULL);
+    memset(&h, 0, sizeof(h));
+    h.t = t;
+    h.d.ly = ly;
+    desc.fill = &none;
+    desc.outline = &line;
+    desc.outline_width = width;
+    h.d.desc = &desc;
+    h.d.origin = origin;
+    LNV_CHECK_OK(sf_render(&t->sf, scale, black, tex_draw_by_hand, &h));
+    sf_read(&t->sf);
+    memcpy(ref, t->sf.px, (size_t)SF_PITCH * SF_H);
+    LNV_CHECK_OK(sf_render(&t->sf, scale, black, tex_draw_cb, &h.d));
+    sf_read(&t->sf);
+    lnv_render2d_stats(t->sf.r2d, &st);
+    if ((st.glyph_paths != 0u) != by_path) {
+        lnv_test_failf(__FILE__, __LINE__, "%s, %.0f DIP: %u of the letters are paths", text, (double)size, (unsigned)st.glyph_paths);
+    }
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            const int a = (int)sf_at(&t->sf, x, y)[0], b = (int)ref[(size_t)y * SF_PITCH + (size_t)x * 4u];
+            sum += abs(a - b);
+            if (b == 255) full++;
+            if (abs(a - b) > 160) wrong++;
+        }
+    }
+    if (wrong > 0 || full < 60 || sum / (SF_W * SF_H) > 5.0) {
+        lnv_test_failf(__FILE__, __LINE__, "%s, %.0f DIP, outline %.2f, scale %.2f: %d pixels are different, %.2f on average, %d are full", text,
+                       (double)size, (double)width, (double)scale, wrong, sum / (SF_W * SF_H), full);
+    }
+    lnv_text_layout_destroy(ly);
+    free(ref);
+}
+
+/* A letter that is scaled lies where it lies if the canvas is scaled, whatever picture it is made from. */
+typedef struct TexGrown {
+    TexDrawCtx d;
+    LnvVec2 center;
+    float scale;
+} TexGrown;
+
+static void tex_grow(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io)
+{
+    LNV_UNUSED(piece);
+    io->scale = lnv_vec2(*(const float *)user, *(const float *)user);
+}
+
+static void tex_draw_grown(LnvCanvas *c, void *user)
+{
+    TexGrown *g = (TexGrown *)user;
+    LnvMat3 m = lnv_mat3_mul(lnv_mat3_scale(g->scale, g->scale), lnv_mat3_translate(-g->center.x, -g->center.y));
+    m = lnv_mat3_mul(lnv_mat3_translate(g->center.x, g->center.y), m);
+    lnv_canvas_push_transform(c, &m);
+    lnv_canvas_draw_text_layout(c, g->d.ly, g->d.origin);
+    lnv_canvas_pop(c);
+}
+
+static void tex_compare_grown(TexFx *t, float content_scale, float scale)
+{
+    const LnvColor8 white = {255u, 255u, 255u, 255u}, black = {0u, 0u, 0u, 255u};
+    LnvTextDrawDesc desc = lnv_text_draw_desc_default();
+    unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    LnvTextLayout *ly = tex_layout(t, "M", "TexFont", 32.0f, white, 0u, black);
+    LnvGlyphPiece piece;
+    TexGrown g;
+    int x, y, full = 0;
+    double sum = 0.0;
+    LNV_REQUIRE(ref != NULL && ly != NULL && lnv_text_layout_piece(ly, 0u, &piece));
+    memset(&g, 0, sizeof(g));
+    g.d.ly = ly;
+    g.d.origin = lnv_vec2(40.0f, 24.0f);
+    g.d.desc = &desc;
+    g.center = lnv_vec2(40.0f + piece.box.x + 0.5f * piece.box.w, 24.0f + piece.box.y + 0.5f * piece.box.h);
+    g.scale = scale;
+    desc.change = tex_grow;
+    desc.user = &g.scale;
+    LNV_CHECK_OK(sf_render(&t->sf, content_scale, black, tex_draw_grown, &g));
+    sf_read(&t->sf);
+    memcpy(ref, t->sf.px, (size_t)SF_PITCH * SF_H);
+    LNV_CHECK_OK(sf_render(&t->sf, content_scale, black, tex_draw_cb, &g.d));
+    sf_read(&t->sf);
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            const int b = (int)ref[(size_t)y * SF_PITCH + (size_t)x * 4u];
+            sum += abs((int)sf_at(&t->sf, x, y)[0] - b);
+            if (b > 250) full++;
+        }
+    }
+    if (full < 40 || sum > 255.0 * 0.25 * full) {
+        lnv_test_failf(__FILE__, __LINE__, "scale %.2f x %.2f: %.0f full pixels are different, of %d", (double)content_scale, (double)scale, sum / 255.0, full);
+    }
+    lnv_text_layout_destroy(ly);
+    free(ref);
+}
+
+static void run_text_ex_outline_pictures(LnvGpuBackend backend)
+{
+    LnvRender2DDesc small = lnv_render2d_desc_default();
+    TexFx t;
+    if (!tex_init(&t, backend)) return;
+    tex_compare_outline(&t, "MAMA", 20.0f, 1.0f, 1.0f, lnv_vec2(10.3f, 8.0f), false);
+    tex_compare_outline(&t, "MAMA", 24.0f, 2.5f, 1.25f, lnv_vec2(8.1f, 8.0f), false);
+    tex_compare_outline(&t, "MA", 48.0f, 6.0f, 1.0f, lnv_vec2(10.6f, 8.0f), false);
+    tex_compare_outline(&t, "A", 140.0f, 4.0f, 1.0f, lnv_vec2(10.0f, -20.0f), false);
+    tex_compare_outline(&t, "A", 300.0f, 4.0f, 1.0f, lnv_vec2(-20.0f, -60.0f), true);
+    tex_compare_outline(&t, "MA", 20.0f, 65.0f, 1.0f, lnv_vec2(40.0f, 40.0f), true);
+
+    tex_compare_grown(&t, 1.0f, 0.6f);
+    tex_compare_grown(&t, 1.0f, 1.7f);
+    tex_compare_grown(&t, 1.5f, 1.2f);
+
+    /* There is one page, and not room for all of them. */
+    lnv_render2d_destroy(t.sf.r2d);
+    small.atlas_page_size = 256u;
+    small.atlas_layers = 1u;
+    small.atlas_max_arrays = 1u;
+    t.sf.r2d = NULL;
+    LNV_REQUIRE(lnv_render2d_create(t.sf.dev, &small, &t.sf.r2d) == LNV_OK);
+    tex_compare_outline(&t, "MABCDEF", 130.0f, 24.0f, 1.0f, lnv_vec2(0.0f, -30.0f), true);
+    tex_compare_outline(&t, "M", 240.0f, 63.0f, 1.0f, lnv_vec2(0.0f, -60.0f), true);   /* larger than a page */
+    tex_destroy(&t);
+}
+
 #define DEFINE_TEXT_EX_SUITE(name, backend_enum)                                                       \
     static void tex_##name##_paints(void) { run_text_ex_paints_and_lines(backend_enum); }              \
+    static void tex_##name##_pictures(void) { run_text_ex_outline_pictures(backend_enum); }            \
     static void tex_##name##_core(void) { run_text_ex_core(backend_enum); }                            \
     static void tex_##name##_grad_outline(void) { run_text_ex_gradient_outline_change(backend_enum); } \
     LNV_TEST_SUITE(render2d_text_ex_##name) = {                                                        \
         {"render2d." #name ".text_ex_core", tex_##name##_core},                                        \
         {"render2d." #name ".text_ex_gradient_outline_change", tex_##name##_grad_outline},             \
         {"render2d." #name ".text_ex_paints_and_lines", tex_##name##_paints},                          \
+        {"render2d." #name ".text_ex_outline_pictures", tex_##name##_pictures},                        \
     };                                                                                                 \
     LNV_TEST_SUITE_COUNT(render2d_text_ex_##name);
 

@@ -131,48 +131,102 @@ static bool r2d_tex_collect(void *user, const LnvGlyphPiece *piece, const LnvTex
 
 /* ---- Letters --------------------------------------------------------------------------------- */
 
-static void r2d_tex_warn_no_outline(LnvRender2D *r, const LnvFontFace *face)
+/* An outline without a picture. */
+static LnvResult r2d_tex_stroke(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun *run, uint32_t i, LnvVec2 origin, float width)
 {
-    static LnvAtomicU32 warned = {0u};
-    if (lnv_atomic_fetch_add_u32(&warned, 1u, LNV_ORDER_RELAXED) != 0u) return;
-    lnv_log_write(lnv_context_log_sink(r->ctx), LNV_LOG_WARN, "render2d", NULL, 0,
-                  "lnv_canvas_draw_text_layout_ex: the letters of \"%s\" are pictures, they get no outline", lnv_font_face_family(face));
-}
-
-static void r2d_tex_strokes(const R2dTex_ *t, const LnvGlyphRun *run, LnvVec2 origin, LnvColor8 color)
-{
-    const LnvPaint paint = lnv_paint_solid(color);
+    const LnvPaint paint = lnv_paint_solid(run->color);
+    const LnvMat3 m = lnv_mat3_translate(origin.x + run->positions[i].x, origin.y + run->positions[i].y);
     LnvStroke stroke;
-    uint32_t i;
-    stroke.width = 2.0f * t->d->outline_width;
+    LnvPathData path;
+    const LnvResult res = lnv_text_glyph_outline(engine, run->face, run->glyphs[i], run->size, run->synthesis, &path);
+    if (res == LNV_ERR_NOT_FOUND || res == LNV_ERR_INVALID_DATA) return LNV_OK;   /* a letter that is a picture; as when it is filled */
+    if (res != LNV_OK || path.verb_count == 0u) return res;
+    stroke.width = 2.0f * width;
     stroke.align = LNV_STROKE_CENTER;
     stroke.cap = LNV_STROKE_CAP_ROUND;
     stroke.join = LNV_STROKE_JOIN_ROUND;
     stroke.miter_limit = 0.0f;
-    for (i = 0u; i < run->glyph_count && t->c->error == LNV_OK; ++i) {
-        LnvPathData path;
-        LnvMat3 m;
-        const LnvResult res = lnv_text_glyph_outline(t->engine, run->face, run->glyphs[i], run->size, run->synthesis, &path);
-        if (res == LNV_ERR_NOT_FOUND) {
-            r2d_tex_warn_no_outline(t->c->r2d, run->face);
-            continue;
+    lnv_canvas_push_transform(c, &m);
+    lnv_canvas_stroke_path(c, &path, &stroke, &paint);
+    lnv_canvas_pop(c);
+    return LNV_OK;
+}
+
+/* `least`: the square of how far each pixel is from the edge of the letter; now from the line from `a` to `b` as well. */
+static void r2d_tex_near(float *least, uint32_t w, uint32_t h, const double a[2], const double b[2], float x0, float y0, float reach)
+{
+    const float ax = (float)a[0] - x0, ay = (float)a[1] - y0, dx = (float)(b[0] - a[0]), dy = (float)(b[1] - a[1]);
+    const float len2 = dx * dx + dy * dy, inv = len2 > 0.0f ? 1.0f / len2 : 0.0f;
+    const uint32_t left = (uint32_t)fmaxf(floorf(fminf(ax, ax + dx) - reach), 0.0f), top = (uint32_t)fmaxf(floorf(fminf(ay, ay + dy) - reach), 0.0f);
+    const uint32_t right = (uint32_t)fminf(ceilf(fmaxf(ax, ax + dx) + reach), (float)w), bottom = (uint32_t)fminf(ceilf(fmaxf(ay, ay + dy) + reach), (float)h);
+    uint32_t x, y;
+    for (y = top; y < bottom; ++y) {
+        const float py = (float)y + 0.5f - ay;
+        for (x = left; x < right; ++x) {
+            const float px = (float)x + 0.5f - ax, along = (px * dx + py * dy) * inv, t = along < 0.0f ? 0.0f : along > 1.0f ? 1.0f : along;
+            const float ex = px - t * dx, ey = py - t * dy, d = ex * ex + ey * ey;
+            if (d < least[y * w + x]) least[y * w + x] = d;
         }
-        if (res == LNV_ERR_INVALID_DATA) continue; /* as when it is filled */
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_fail_(t->c, res, "lnv_canvas_draw_text_layout_ex: no outline of a letter");
-            return;
-        }
-        if (path.verb_count == 0u) continue;
-        m = lnv_mat3_translate(origin.x + run->positions[i].x, origin.y + run->positions[i].y);
-        lnv_canvas_push_transform(t->c, &m);
-        lnv_canvas_stroke_path(t->c, &path, &stroke, &paint);
-        lnv_canvas_pop(t->c);
     }
 }
 
-/* Glyphs `from` to `to` of a run. `color` NULL: that of the run. */
-static void r2d_tex_run(const R2dTex_ *t, uint32_t index, uint32_t from, uint32_t to, uint32_t what, const LnvColor8 *color, LnvVec2 origin)
+static LnvResult r2d_tex_picture(LnvRender2D *r, LnvTextEngine *engine, const LnvGlyphRun *run, uint32_t glyph, float size_px, float shift,
+                                 float spread_px, LnvGlyphBitmap *out)
 {
+    const LnvMat3 same = lnv_mat3_identity();
+    const float reach = spread_px + 0.5f;
+    float box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY}, w, h;
+    float *least;
+    uint8_t *pixels;
+    LnvR2dFlatPath_ flat;
+    LnvPathData path;
+    uint32_t i, k;
+    LnvResult res = lnv_text_glyph_outline(engine, run->face, glyph, size_px, run->synthesis, &path);
+    memset(out, 0, sizeof(*out));   /* nothing to draw */
+    out->format = LNV_GLYPH_BITMAP_A8;
+    if (res == LNV_ERR_NOT_FOUND) return LNV_OK;
+    if (res != LNV_OK || path.verb_count == 0u) return res;
+    res = lnv_r2d_path_flatten_(&r->frame_arena, &path, &same, 0.1, &flat);
+    if (res != LNV_OK || flat.point_count == 0u) return res;
+    for (i = 0u; i < flat.point_count; ++i) {
+        flat.points[i][0] += (double)shift;
+        box[0] = fminf(box[0], (float)flat.points[i][0]);
+        box[1] = fminf(box[1], (float)flat.points[i][1]);
+        box[2] = fmaxf(box[2], (float)flat.points[i][0]);
+        box[3] = fmaxf(box[3], (float)flat.points[i][1]);
+    }
+    box[0] = floorf(box[0] - reach);
+    box[1] = floorf(box[1] - reach);
+    w = ceilf(box[2] + reach) - box[0];
+    h = ceilf(box[3] + reach) - box[1];
+    out->width = out->pitch = w < 65536.0f ? (uint32_t)w : 65536u;
+    out->height = h < 65536.0f ? (uint32_t)h : 65536u;
+    out->left = (int32_t)box[0];
+    out->top = -(int32_t)box[1];
+    if (out->width + 2u > r->atlas_page_size || out->height + 2u > r->atlas_page_size) return LNV_OK;   /* no page has room for it */
+    least = (float *)lnv_arena_alloc(&r->frame_arena, (size_t)out->width * out->height * sizeof(float), LNV_R2D_ALIGNOF(float));
+    pixels = (uint8_t *)lnv_arena_alloc(&r->frame_arena, (size_t)out->width * out->height, 1u);
+    if (least == NULL || pixels == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    for (i = 0u; i < out->width * out->height; ++i) least[i] = reach * reach;
+    for (i = 0u; i < flat.contour_count; ++i) {
+        const LnvR2dFlatContour_ *ct = &flat.contours[i];
+        for (k = 0u; k < ct->count; ++k) {
+            r2d_tex_near(least, out->width, out->height, flat.points[ct->first + k], flat.points[ct->first + (k + 1u) % ct->count], box[0], box[1], reach);
+        }
+    }
+    for (i = 0u; i < out->width * out->height; ++i) {
+        const float a = reach - sqrtf(least[i]);
+        pixels[i] = (uint8_t)(a >= 1.0f ? 255.0f : a * 255.0f + 0.5f);
+    }
+    out->pixels = pixels;
+    return LNV_OK;
+}
+
+/* Glyphs `from` to `to` of a run. `color` NULL: that of the run. */
+static void r2d_tex_run(const R2dTex_ *t, uint32_t index, uint32_t from, uint32_t to, uint32_t what, const LnvColor8 *color, LnvVec2 origin,
+                        float scale)
+{
+    LnvR2dGlyphHow_ how;
     LnvGlyphRun run;
     bool coloured;
     if (!lnv_text_layout_run(t->layout, index, &run) || run.face == NULL) return;
@@ -184,8 +238,14 @@ static void r2d_tex_run(const R2dTex_ *t, uint32_t index, uint32_t from, uint32_
     run.positions += from;
     run.glyph_count = to - from;
     if (color != NULL) run.color = *color;
-    if ((what & R2D_TEX_STROKES) != 0u) r2d_tex_strokes(t, &run, origin, run.color);
-    else lnv_canvas_draw_glyph_run(t->c, t->engine, &run, origin);
+    memset(&how, 0, sizeof(how));
+    how.scale = scale;
+    if ((what & R2D_TEX_STROKES) != 0u) {
+        how.spread = t->d->outline_width;
+        how.picture = r2d_tex_picture;
+        how.path = r2d_tex_stroke;
+    }
+    lnv_r2d_draw_glyphs_(t->c, t->engine, &run, origin, &how);
 }
 
 typedef struct R2dTexSlice_ {
@@ -193,12 +253,22 @@ typedef struct R2dTexSlice_ {
     uint32_t what;
     const LnvColor8 *color;
     LnvVec2 origin;
+    float scale;
 } R2dTexSlice_;
 
 static void r2d_tex_slice(void *user, uint32_t run, uint32_t from, uint32_t count)
 {
     const R2dTexSlice_ *s = (const R2dTexSlice_ *)user;
-    if (s->t->c->error == LNV_OK) r2d_tex_run(s->t, run, from, from + count, s->what, s->color, s->origin);
+    if (s->t->c->error == LNV_OK) r2d_tex_run(s->t, run, from, from + count, s->what, s->color, s->origin, s->scale);
+}
+
+/* Pixels per DIP for a piece that is turned or scaled. In steps: while a letter grows it is not a new picture in each frame. */
+static float r2d_tex_scale(const R2dTex_ *t, const R2dTexPiece_ *p)
+{
+    const LnvMat3 mp = lnv_r2d_canvas_phys_transform_(t->c);
+    const float s = fmaxf(fabsf(p->scale.x), fabsf(p->scale.y)), step = powf(2.0f, 0.5f * ceilf(2.0f * log2f(fmaxf(s, 1.0f / 16.0f)) - 1e-3f));
+    const bool uniform = lnv_r2d_canvas_is_axis_aligned_positive_(&t->c->transform) && fabsf(mp.m[0] - mp.m[4]) <= 1e-4f * fmaxf(mp.m[0], 1.0f);
+    return (uniform ? mp.m[4] : t->c->content_scale) * fminf(step, 16.0f);
 }
 
 static void r2d_tex_letters(const R2dTex_ *t, uint32_t what, const LnvColor8 *color)
@@ -210,7 +280,7 @@ static void r2d_tex_letters(const R2dTex_ *t, uint32_t what, const LnvColor8 *co
         for (i = 0u; i < n && c->error == LNV_OK; ++i) {
             LnvGlyphRun run;
             if (!lnv_text_layout_run(t->layout, i, &run)) continue;
-            r2d_tex_run(t, i, 0u, run.glyph_count, what, color, lnv_vec2(t->origin.x + r2d_tex_dx(t, run.line), t->origin.y));
+            r2d_tex_run(t, i, 0u, run.glyph_count, what, color, lnv_vec2(t->origin.x + r2d_tex_dx(t, run.line), t->origin.y), 0.0f);
         }
         return;
     }
@@ -222,6 +292,7 @@ static void r2d_tex_letters(const R2dTex_ *t, uint32_t what, const LnvColor8 *co
         s.t = t;
         s.what = what;
         s.color = color;
+        s.scale = turned ? r2d_tex_scale(t, p) : 0.0f;
         /* A piece that is only moved is drawn where it is then, on whole pixels like other text. */
         s.origin = turned ? t->origin : lnv_vec2(t->origin.x + p->move.x, t->origin.y + p->move.y);
         if (turned) {
@@ -230,7 +301,7 @@ static void r2d_tex_letters(const R2dTex_ *t, uint32_t what, const LnvColor8 *co
         }
         if (p->opacity < 1.0f) lnv_canvas_push_opacity(c, p->opacity);
         if (p->at.more) lnv_text_layout_piece_glyphs_(t->layout, &p->piece, r2d_tex_slice, &s);
-        else r2d_tex_run(t, p->at.run, p->at.from, p->at.to, what, color, s.origin);
+        else r2d_tex_run(t, p->at.run, p->at.from, p->at.to, what, color, s.origin, s.scale);
         if (p->opacity < 1.0f) lnv_canvas_pop(c);
         if (turned) lnv_canvas_pop(c);
     }
@@ -349,24 +420,6 @@ static LnvColor8 r2d_tex_mean(const LnvPaint *paint)
     return lnv_color8((uint8_t)(r / n), (uint8_t)(g / n), (uint8_t)(b / n), 255u);
 }
 
-/* All of the layer that is drawn into now, and a little more: the soft edges of a rectangle are outside. */
-static LnvRect r2d_tex_whole_layer(const LnvCanvas *c)
-{
-    float box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
-    LnvMat3 back;
-    uint32_t k;
-    if (!lnv_mat3_invert(lnv_r2d_canvas_phys_transform_(c), &back)) return lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
-    for (k = 0u; k < 4u; ++k) {
-        const LnvVec2 q = lnv_mat3_transform_point(back, lnv_vec2((k & 1u) != 0u ? (float)c->pass_w + 2.0f : -2.0f,
-                                                                  (k & 2u) != 0u ? (float)c->pass_h + 2.0f : -2.0f));
-        box[0] = fminf(box[0], q.x);
-        box[1] = fminf(box[1], q.y);
-        box[2] = fmaxf(box[2], q.x);
-        box[3] = fmaxf(box[3], q.y);
-    }
-    return lnv_rect(box[0], box[1], box[2] - box[0], box[3] - box[1]);
-}
-
 /* Between these two, draw letters that say where `paint` is to be seen, in any colour. Only what every program has: the paint is laid
  * down everywhere, the letters are cut out of a full layer above it, and what is left of that is taken away from the paint. False:
  * there is nothing to draw. */
@@ -376,18 +429,19 @@ static bool r2d_tex_begin_paint(const R2dTex_ *t, const LnvCanvasPaint *paint, f
     LnvCanvasLayer layer = lnv_canvas_layer_default();
     const LnvMat3 m = lnv_mat3_translate(t->origin.x, t->origin.y);
     const LnvPaint black = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u));
-    layer.bounds = r2d_tex_bounds(t, more);
-    if (layer.bounds.w <= 0.0f) return false;
+    const LnvRect b = r2d_tex_bounds(t, more);
+    if (b.w <= 0.0f) return false;
+    layer.bounds = b;
     layer.blend = c->blend;
     lnv_canvas_push_layer(c, &layer);
     lnv_canvas_push_transform(c, &m);
-    t->d->paint(c, r2d_tex_whole_layer(c), paint);
+    t->d->paint(c, lnv_rect(b.x - t->origin.x, b.y - t->origin.y, b.w, b.h), paint);
     lnv_canvas_pop(c);
     layer.blend = LNV_CANVAS_BLEND_NORMAL;
     lnv_canvas_push_layer(c, &layer);
     if (!lnv_r2d_canvas_usable_(c)) return true;
     c->stack[c->stack_depth - 1u].u.layer.composite_blend = LNV_R2D_BLEND_ERASE;
-    lnv_canvas_fill_rect(c, r2d_tex_whole_layer(c), &black);
+    lnv_canvas_fill_rect(c, lnv_rect(b.x - b.w, b.y - b.h, 3.0f * b.w, 3.0f * b.h), &black); /* its soft edges are outside */
     c->blend = LNV_R2D_BLEND_ERASE;
     return true;
 }
@@ -427,7 +481,7 @@ static void r2d_tex_fill(const R2dTex_ *t)
         r2d_tex_decorations(t, R2D_TEX_OWN, NULL);
         return;
     }
-    r2d_tex_letters(t, R2D_TEX_PLAIN | R2D_TEX_COLOURED, paint != NULL ? &paint->color : NULL);
+    if (paint == NULL || paint->color.a != 0u) r2d_tex_letters(t, R2D_TEX_PLAIN | R2D_TEX_COLOURED, paint != NULL ? &paint->color : NULL);
     r2d_tex_decorations(t, R2D_TEX_UNCOLOURED | R2D_TEX_OWN, paint != NULL ? &paint->color : NULL);
 }
 
