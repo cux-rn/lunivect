@@ -721,8 +721,8 @@ static void ef_draw_wide(LnvCanvas *c, void *user)
 {
     LnvCanvasLayer l = lnv_canvas_layer_default();
     LnvPaint p = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
-    LnvMat3 up = lnv_mat3_translate(-240.0f, 40.0f);   /* the right end of a bar that is 700 wide; its middle lies at (0, 0) */
-    l.bounds = lnv_rect(-350.0f, -25.0f, 700.0f, 50.0f);
+    LnvMat3 up = lnv_mat3_translate(-400.0f, 30.0f);   /* the right end of a bar that is 1000 wide; its middle lies at (0, 0) */
+    l.bounds = lnv_rect(-500.0f, -20.0f, 1000.0f, 40.0f);
     l.filters = (const LnvFilterOp *)user;
     l.filter_count = 1u;
     lnv_canvas_push_transform(c, &up);
@@ -731,6 +731,8 @@ static void ef_draw_wide(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
     lnv_canvas_pop(c);
 }
+
+static int ef_larger(int a, int b) { return a > b ? a : b; }
 
 /* Trails run out beside the layer, they are not cut off. */
 static void run_effects_trails(LnvGpuBackend backend)
@@ -743,11 +745,8 @@ static void run_effects_trails(LnvGpuBackend backend)
         int most = 0;
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_wide, &op));
         sf_read(&f);
-        if (i == 0) {
-            for (x = 111; x < SF_W; ++x) most = abs((int)sf_at(&f, x, 40)[3] - (int)sf_at(&f, x - 1, 40)[3]) > most && x > 112 ? abs((int)sf_at(&f, x, 40)[3] - (int)sf_at(&f, x - 1, 40)[3]) : most;
-        } else {
-            for (y = 68; y < SF_H; ++y) most = abs((int)sf_at(&f, 60, y)[3] - (int)sf_at(&f, 60, y - 1)[3]) > most ? abs((int)sf_at(&f, 60, y)[3] - (int)sf_at(&f, 60, y - 1)[3]) : most;
-        }
+        for (x = 104; i == 0 && x < SF_W; ++x) most = ef_larger(most, abs((int)sf_at(&f, x, 30)[3] - (int)sf_at(&f, x - 1, 30)[3]));
+        for (y = 54; i == 1 && y < SF_H; ++y) most = ef_larger(most, abs((int)sf_at(&f, 80, y)[3] - (int)sf_at(&f, 80, y - 1)[3]));
         if (most > 25) lnv_test_failf(__FILE__, __LINE__, "%s blur: a step of %d", i == 0 ? "zoom" : "spin", most);
     }
     sf_destroy(&f);

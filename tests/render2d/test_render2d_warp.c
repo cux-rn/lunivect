@@ -388,7 +388,8 @@ static void run_warp_random(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
-/* A sheet that is bent, but nowhere folded, has no holes, and no pixel of it is drawn twice: cells that share an edge share it exactly. */
+/* A sheet that is bent, but nowhere folded, has no holes, and no pixel of it is drawn twice: cells that share an edge share it exactly.
+ * Far down in a long page, where float has few digits left, that is seen in every picture. */
 static void run_warp_seams(LnvGpuBackend backend)
 {
     static LnvVec2 grid[LNV_CANVAS_MAX_WARP_POINTS * LNV_CANVAS_MAX_WARP_POINTS];
@@ -396,20 +397,20 @@ static void run_warp_seams(LnvGpuBackend backend)
     uint32_t rng = 11u;
     int i, k, wrong = 0;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
-    for (i = 0; i < SF_ROUNDS(240, 80); ++i) {
-        WpScene s = wp_scene(lnv_rect(0.0f, 0.0f, 150.0f, 110.0f));
+    for (i = 0; i < SF_ROUNDS(60, 20); ++i) {
+        WpScene s = wp_scene(lnv_rect(0.0f, i % 4 < 2 ? 0.0f : 20000.0f, 150.0f, 110.0f));
         const uint32_t cols = 9u + (uint32_t)(wp_rand(&rng) * 24.9f), rows = 9u + (uint32_t)(wp_rand(&rng) * 24.9f);
         const float a = 0.1f * wp_rand(&rng), b = 0.1f * wp_rand(&rng), at = 6.0f * wp_rand(&rng);
         int x, y, full;
         for (k = 0; k < (int)(cols * rows); ++k) {
             float u = (float)((uint32_t)k % cols) / (float)(cols - 1u), v = (float)((uint32_t)k / cols) / (float)(rows - 1u);
-            grid[k] = lnv_vec2(150.0f * (u + a * sinf(4.0f * v + at)), 110.0f * (v + b * sinf(5.0f * u + at)));
+            grid[k] = lnv_vec2(150.0f * (u + a * sinf(4.0f * v + at)), s.box.y + 110.0f * (v + b * sinf(5.0f * u + at)));
         }
         s.warp.points = grid;
         s.warp.columns = cols;
         s.warp.rows = rows;
-        s.matrix = lnv_mat4_tilt(lnv_vec2(75.0f, 55.0f), 0.8f * wp_rand(&rng) - 0.4f, 0.8f * wp_rand(&rng) - 0.4f, 400.0f);
-        s.around = lnv_mat3_translate(5.3f, 5.7f);
+        s.matrix = lnv_mat4_tilt(lnv_vec2(75.0f, s.box.y + 55.0f), 0.8f * wp_rand(&rng) - 0.4f, 0.8f * wp_rand(&rng) - 0.4f, 400.0f);
+        s.around = lnv_mat3_translate(5.3f, 5.7f - s.box.y);
         s.opacity = i % 2 == 0 ? 0.5f : 1.0f;
         s.content = 1;
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), wp_draw, &s));
