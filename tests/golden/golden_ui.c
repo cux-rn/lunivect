@@ -2853,19 +2853,6 @@ static void ui_g_run_pr3_widgets_scene(LnvGpuBackend backend, uint32_t mode)
     LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
     LNV_CHECK_OK(lnv_ui_update(ui));
 
-    /* Select all on no-link RichText so selection highlight renders. */
-    {
-        LnvEvent ev;
-        LNV_CHECK_OK(lnv_node_focus(ui, rt, LNV_FOCUS_POINTER));
-        memset(&ev, 0, sizeof(ev));
-        ev.type = LNV_EVENT_KEY_DOWN; ev.timestamp_ns = 20 * LNV_NS_PER_MS;
-        ev.u.key.key = (LnvKey)'a'; ev.u.key.mods = LNV_MOD_PRIMARY;
-        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
-        fi.time_ns = 24 * LNV_NS_PER_MS;
-        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
-        LNV_CHECK_OK(lnv_ui_update(ui));
-    }
-
     /* Open inline color editor on PropertyGrid row 3 (Tint) via click in value column. */
     {
         LnvRect wb = lnv_node_window_bounds(ui, pgrid);
@@ -2881,6 +2868,14 @@ static void ui_g_run_pr3_widgets_scene(LnvGpuBackend backend, uint32_t mode)
         fi.time_ns = 36 * LNV_NS_PER_MS;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
+    }
+
+    /* Select all on no-link RichText so selection highlight renders. After the click: that takes the focus and with it any selection. */
+    {
+        LnvTextRange all;
+        all.start_byte = 0u;
+        all.end_byte = UINT32_MAX;
+        LNV_CHECK_OK(lnv_ui_text_set_selection(ui, rt, all));
     }
 
     LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
@@ -6927,7 +6922,8 @@ static void ui_g_run_motion_scene(LnvGpuBackend backend, uint32_t variant)
             LNV_CHECK_OK(lnv_node_append(ui, row, c));
         }
         MOT_G_FRAME_(16);  /* anchor at t=0 */
-        MOT_G_FRAME_(130); /* halfway through staggered enter! */
+        MOT_G_FRAME_(16);
+        MOT_G_FRAME_(114); /* halfway through staggered enter! */
     } else if (kind == 1u) {
         /* Half-exit: destroyed card fading/sliding down below live sibling + closed popup with scrim half faded. */
         LnvNode hdr = {0u}, bye = {0u}, live = {0u}, pop = {0u}, bt = {0u}, lt = {0u}, pt = {0u};
@@ -6992,7 +6988,8 @@ static void ui_g_run_motion_scene(LnvGpuBackend backend, uint32_t variant)
         lnv_node_destroy(ui, bye);
         lnv_ui_close_popup(ui, pop);
         MOT_G_FRAME_(16);  /* anchor at t=0 */
-        MOT_G_FRAME_(165); /* halfway through exit! */
+        MOT_G_FRAME_(16);
+        MOT_G_FRAME_(149); /* halfway through exit! */
     } else if (kind == 2u) {
         /* Half-resize: card smoothly springing from 120x64 to 300x132 with unscaled inner children. */
         LnvNode hdr = {0u}, card = {0u}, inner = {0u}, t1 = {0u}, t2 = {0u}, badge = {0u};
@@ -7040,7 +7037,8 @@ static void ui_g_run_motion_scene(LnvGpuBackend backend, uint32_t variant)
         LNV_CHECK_OK(lnv_node_set_length(ui, card, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
         LNV_CHECK_OK(lnv_node_set_length(ui, card, LNV_PROP_HEIGHT, lnv_length_dp(132.0f)));
         MOT_G_FRAME_(16);  /* anchor at t=0 */
-        MOT_G_FRAME_(85);  /* halfway through spring resize! */
+        MOT_G_FRAME_(16);
+        MOT_G_FRAME_(69);  /* halfway through spring resize! */
     } else {
         /* Half-fly: shared-element cover art flying & scaling over content + tab underline flying between tabs. */
         LnvNode hdr = {0u}, old_c = {0u}, new_c = {0u}, mid = {0u}, t1 = {0u}, t2 = {0u}, ct = {0u};
@@ -7113,7 +7111,8 @@ static void ui_g_run_motion_scene(LnvGpuBackend backend, uint32_t variant)
         LNV_CHECK_OK(lnv_node_set_enum(ui, t2, LNV_PROP_VISIBILITY, 0u));
         LNV_CHECK_OK(lnv_node_set(ui, t2, LNV_PROP_MOTION_DURATION, &v_dur));
         MOT_G_FRAME_(16);  /* anchor at t=0 */
-        MOT_G_FRAME_(85);  /* mid-flight! */
+        MOT_G_FRAME_(16);
+        MOT_G_FRAME_(69);  /* mid-flight! */
     }
 #undef MOT_G_FRAME_
 

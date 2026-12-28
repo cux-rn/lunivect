@@ -66,7 +66,8 @@ LNV_API void lnv_ui_finish_motion(LnvUi *ui);
 
 也算入场：
 - `visibility` 从 `hidden`、`collapsed` 变成 `visible`；
-- 弹出层打开（`lnv_ui_open_popup` 和内建的菜单、对话框、提示）。
+- 弹出层打开（`lnv_ui_open_popup` 和内建的菜单、对话框、提示）；
+- 一次只显示一部分孩子的控件把它显示出来：`TabView`、`DockSpace` 切到的那一页，`ToolBar`、`StatusBar` 放不下又放得下的一项。藏起来的时候和 `visibility` 变成 `hidden` 一样退场，里面同名的元素也会飞过去（§6）。
 
 不算：移到另一个父节点（那是移动，§5）、换主题、换语言、热重载时原地更新的节点、弹出层只是换了位置。
 
@@ -82,8 +83,8 @@ LNV_API void lnv_ui_finish_motion(LnvUi *ui);
 
 做法：子树从树上拆下来，走完现在销毁时的每一步通知，但暂不回收，挂在 `ui->motion` 的退场表里，记着父节点和当时的矩形，画父节点时照旧画出来。`lnv_ui_get_node_` 只在画它的时候认得这些节点。
 
-- **应用的控件类和带应用数据的内建控件**：`fini` 照旧马上调用，状态马上释放。退场期间不调用它们的 `draw`，只画背景、边框、阴影和孩子。带应用数据的内建控件指：有 `LnvListModel` 的、`Canvas`、`VideoView`、`SurfaceView`、`Viewport3D`、有图片加载在途的 `Image`。
-- **别的内建控件**：状态留到退场结束，所以文字、按钮、图标、滑块原样淡出。在 `LnvUiClassHooks_` 里逐个标明，没有标的按应用的类处理。标之前要读过它的 `fini`、`draw` 和所有孩子的钩子，确认不碰应用的指针。
+- **应用的控件类和带应用数据的内建控件**：`fini` 照旧马上调用，状态马上释放。退场期间不调用它们的 `draw`，只画背景、边框、阴影和孩子。带应用数据的内建控件指：有 `LnvListModel` 的（`ListView`、`TreeView`、`TableView`、用模型的 `ComboBox`）、`PropertyGrid`、`Canvas`、`VideoView`、`SurfaceView`、`Viewport3D`、`MenuBar`、`CommandPalette`、`Toast`、`DockSpace`、`FontPicker`。它们的行和页是节点，照样淡出。
+- **别的内建控件**：状态留到退场结束，所以文字、按钮、输入框、标签页、工具栏原样淡出。`LnvUiClassHooks_.leave` 在销毁时调用：它放掉除了画自己以外的一切（弹出层、监听），返回真时 `fini` 等到退场结束才调用；没有它的按应用的类处理。用例 `ui.motion.leaves_as_it_looked` 逐个检查退场的第一张图和销毁前的一样。
 - 父节点被回收、`lnv_ui_destroy`、视口关闭：挂在下面的退场马上结束。
 - 退场的子树里再有退场中的孩子，也马上结束。
 
@@ -113,7 +114,8 @@ LNV_API void lnv_ui_finish_motion(LnvUi *ui);
 
 ## 7. 时间、错开、减少动画
 
-- 从节点第一次画出来的那一帧开始计时：第一次排版慢，不会吃掉动画。
+- 从节点第一次画出来的那一帧开始计时：第一次排版慢，不会吃掉动画。一帧的时间在它的更新之前就取了，所以第一张图和第二张图之间最多算 17 ms；中途改目标、反过来时也一样。
+- 所在的窗口一直没有画（例如最小化了），等 1 秒就当作画过了，不让别的窗口跟着一直重画。
 - 入场用 `LNV_EASE_DECELERATE`，退场用 `LNV_EASE_ACCELERATE`；中途反过来时从当前的样子开始，时间按剩下的比例缩短。
 - `motionStagger` 只数同一次更新里出现的孩子，最多 20 份。等着的时候画的是开始的样子（`fade` 就是看不见）。
 - 减少动画（`LnvSystemPrefs.reduced_motion`）：只留 `fade`，最多 150 ms；没有 `fade` 的马上到位；移动和飞过去都马上到位。同时改 `RFC-0011` §8：样式的 `transition` 在减少动画时，颜色、画刷和不透明度照常变，其余马上到位（原来全部马上到位）。
