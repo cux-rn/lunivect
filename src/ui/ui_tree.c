@@ -652,6 +652,9 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_text_input_ex)) {
             ui->host.set_text_input_ex = d.host->set_text_input_ex;
         }
+        if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_floating_window_title)) {
+            ui->host.set_floating_window_title = d.host->set_floating_window_title;
+        }
         ui->has_host = true;
     }
     ui->safe_insets = lnv_ui_safe_insets_default();
@@ -2682,6 +2685,25 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
     }
     *out_viewport = candidate_id;
     return LNV_OK;
+}
+
+void lnv_ui_viewport_set_title_(LnvUi *ui, LnvViewportId viewport, const char *title_utf8)
+{
+    const LnvUiViewport_ *slot;
+    uint64_t host_win_id;
+    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN || !ui->has_host ||
+        ui->host.set_floating_window_title == NULL) {
+        return;
+    }
+    slot = lnv_ui_viewport_find_(ui, viewport);
+    if (slot == NULL || !slot->has_host_win) return;
+    host_win_id = slot->host_win_id;
+    ui->callback_depth++;
+    ui->host.set_floating_window_title(ui->host.user, host_win_id, title_utf8 != NULL ? title_utf8 : "");
+    ui->callback_depth--;
+    if (ui->callback_depth == 0u && !ui->in_update) {
+        lnv_ui_flush_deferred_destroys_(ui);
+    }
 }
 
 LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host)

@@ -952,9 +952,10 @@ typedef struct LnvDockPanelDesc {
     float min_height_dip;
     bool closable;
     bool floatable;
-    /* Tail extensions (RFC-0028 §8.1–8.2, read via LNV_DESC_HAS; @stability experimental). */
+    /* Tail extensions (RFC-0028 §8.1–8.2, §8.5, read via LNV_DESC_HAS; @stability experimental). */
     bool pinned;
     bool dirty;
+    const char *icon_name;  /* Optional icon name (<= LNV_UI_MAX_ICON_NAME_BYTES; NULL = none) */
 } LnvDockPanelDesc;
 
 LNV_INLINE LnvDockPanelDesc lnv_dock_panel_desc_default(void)
@@ -970,6 +971,7 @@ LNV_INLINE LnvDockPanelDesc lnv_dock_panel_desc_default(void)
     d.floatable = true;
     d.pinned = false;
     d.dirty = false;
+    d.icon_name = NULL;
     return d;
 }
 
@@ -1112,6 +1114,51 @@ LNV_API LnvResult lnv_dock_space_set_panel_dirty(LnvUi *ui, LnvNode dock, const 
  */
 LNV_API LnvResult lnv_dock_space_is_panel_dirty(const LnvUi *ui, LnvNode dock, const char *panel_id,
                                                 bool *out_dirty);
+
+/**
+ * Update the display title of `panel_id` in `dock` (RFC-0028 §8.5). Passing `NULL` or `""` clears the
+ * custom title so the tab displays `panel_id` (and `lnv_dock_space_panel_title` returns `""`, length 0).
+ * Limits match `LnvDockPanelDesc::title_utf8` (`<= LNV_DOCK_MAX_TITLE_BYTES` valid UTF-8). Re-lays out
+ * the tab bar, updates the floating window title if floating, and notifies assistive technology. Titles
+ * are not persisted in layout JSON. Returns `LNV_ERR_PRECONDITION` during layout or draw.
+ * @thread ui-thread
+ * @ownership Borrows `ui`, `panel_id`, and `title_utf8` (deep-copied on `LNV_OK`; unchanged on failure).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                 const char *title_utf8);
+
+/**
+ * Copy the explicit UTF-8 title of `panel_id` in `dock` into `out_buf` (RFC-0028 §8.5). When no custom
+ * title is set (`NULL` or `""`), writes `""` with length `0`. Uses the same UTF-8-boundary truncation
+ * and `LNV_ERR_LIMIT_EXCEEDED` contract as `lnv_dock_space_active_panel`. Safe to call during layout or draw.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `panel_id`; writes caller buffer `out_buf` and optional `*out_len`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                             char *out_buf, size_t buf_cap, size_t *out_len);
+
+/**
+ * Set or clear (`NULL` / `""`) the leading tab icon name of `panel_id` in `dock` (RFC-0028 §8.5).
+ * Drawn before the tab title (hidden when the tab cannot fit the icon plus 24 DIP of text) and shown
+ * in the `Ctrl+Tab` MRU switcher. Accepts valid UTF-8 up to `LNV_UI_MAX_ICON_NAME_BYTES` (128 bytes)
+ * without control characters; unregistered names draw nothing while still reserving icon space.
+ * Returns `LNV_ERR_PRECONDITION` during layout or draw.
+ * @thread ui-thread
+ * @ownership Borrows `ui`, `panel_id`, and `icon_name` (deep-copied on `LNV_OK`; unchanged on failure).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_set_panel_icon(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                const char *icon_name);
 
 /**
  * Query total number of registered panels in `dock`.

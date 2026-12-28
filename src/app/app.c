@@ -1251,6 +1251,16 @@ static void lnv_app_host_destroy_floating_window_(void *user, uint64_t host_win_
     lnv_window_free_(aux);
 }
 
+static void lnv_app_host_set_floating_window_title_(void *user, uint64_t host_win_id, const char *title_utf8)
+{
+    LnvWindow *owner = (LnvWindow *)user;
+    LnvWindow *aux;
+    if (owner == NULL || owner->app == NULL || host_win_id == 0ull) return;
+    aux = lnv_app_find_floating_by_host_id_(owner->app, owner, host_win_id);
+    if (aux == NULL || aux->dead || aux->pw == NULL) return;
+    (void)lnv_platform_window_set_title(aux->pw, title_utf8 != NULL ? title_utf8 : "");
+}
+
 static void lnv_app_hide_owner_floating_(LnvApp *app, LnvWindow *owner)
 {
     LnvWindow *aux;
@@ -3286,6 +3296,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             if (cx.multi_window) {
                 host.create_floating_window = lnv_app_host_create_floating_window_;
                 host.destroy_floating_window = lnv_app_host_destroy_floating_window_;
+                host.set_floating_window_title = lnv_app_host_set_floating_window_title_;
             }
             host.set_text_input_viewport = lnv_app_host_set_text_input_viewport_;
             /* Only expose set_text_input_ex (mirror / TEXT_REPLACE protocol, which suppresses legacy

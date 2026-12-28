@@ -5,6 +5,7 @@
  */
 #include "ui_internal.h"
 #include "widgets/widget_common.h"
+#include "lunivect/ui_workbench.h"
 
 #include <math.h>
 #include <string.h>
@@ -617,10 +618,12 @@ LNV_UI_NOINLINE_ void lnv_uitsw_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanv
 
         if (item.icon_name != NULL && item.icon_name[0] != '\0') {
             float ix = is_rtl ? (lead_x - LNV_UITSW_ICON_SZ_) : lead_x;
-            lnv_ui_icon_mark_needed_(ui, item.icon_name);
-            lnv_ui_icon_draw_(ui, canvas, item.icon_name,
-                              lnv_rect(ix, rr.y + (rr.h - LNV_UITSW_ICON_SZ_) * 0.5f,
-                                       LNV_UITSW_ICON_SZ_, LNV_UITSW_ICON_SZ_), tcol);
+            if (lnv_ui_icon_exists(ui, item.icon_name)) {
+                lnv_ui_icon_mark_needed_(ui, item.icon_name);
+                lnv_ui_icon_draw_(ui, canvas, item.icon_name,
+                                  lnv_rect(ix, rr.y + (rr.h - LNV_UITSW_ICON_SZ_) * 0.5f,
+                                           LNV_UITSW_ICON_SZ_, LNV_UITSW_ICON_SZ_), tcol);
+            }
             lead_x = is_rtl ? (ix - 6.0f) : (ix + LNV_UITSW_ICON_SZ_ + 6.0f);
         }
         if (item.pinned) {

@@ -1373,6 +1373,24 @@ static void test_gallery_workbench_page(void)
     LNV_CHECK_EQ_INT((int)cnt, 5);
     LNV_CHECK_OK(lnv_dock_space_active_panel(ui, gal.wb_dock, act, sizeof(act), &act_len));
     LNV_CHECK(strcmp(act, "main_c") == 0);
+    {
+        char ttl[64];
+        size_t ttl_len = 0u;
+        LnvSemanticId kids[8];
+        uint32_t kcnt, ki;
+        bool saw_title_in_status = false;
+        LNV_CHECK_OK(lnv_dock_space_panel_title(ui, gal.wb_dock, "main_c", ttl, sizeof(ttl), &ttl_len));
+        LNV_CHECK(strcmp(ttl, "main.c") == 0 && ttl_len == 6u);
+        kcnt = lnv_ui_semantic_children_ex(ui, lnv_semantic_id_node(gal.wb_status_bar), kids, 8u);
+        for (ki = 0u; ki < kcnt; ++ki) {
+            LnvSemanticInfo si = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(ui, kids[ki], &si) == LNV_OK && si.base.name != NULL &&
+                strstr(si.base.name, "main.c") != NULL && strstr(si.base.name, "main_c") == NULL) {
+                saw_title_in_status = true;
+            }
+        }
+        LNV_CHECK(saw_title_in_status);
+    }
     LNV_CHECK_OK(lnv_dock_space_is_panel_pinned(ui, gal.wb_dock, "main_c", &pinned));
     LNV_CHECK_OK(lnv_dock_space_is_panel_dirty(ui, gal.wb_dock, "main_c", &dirty));
     LNV_CHECK(pinned && dirty);
