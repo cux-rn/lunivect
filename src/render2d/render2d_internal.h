@@ -229,7 +229,9 @@ typedef struct LnvR2dFilterStep_ {
 } LnvR2dFilterStep_;
 
 /* LNV_FILTER_CUSTOM in pixels of the target. `radius_x`, `radius_y` of the step are the outset, `sigma_x`, `sigma_y` the blur. */
+struct LnvR2dCustomHooks_;     /* filter_internal.h */
 typedef struct LnvR2dFilterCustom_ {
+    const struct LnvR2dCustomHooks_ *hooks;
     const LnvFilterEffect *effect;
     uint64_t tex_id;           /* 0 = none */
     bool whole;
@@ -283,7 +285,7 @@ typedef uint32_t LnvR2dFilterShader_;
 #define LNV_R2D_FILTER_PS_OUTLINE 10u
 #define LNV_R2D_FILTER_PS_BLOOM 11u
 #define LNV_R2D_FILTER_PS_COUNT 12u
-#define LNV_R2D_FILTER_PS_EFFECT 12u   /* the one that LnvR2dFilterDraw_::effect names */
+#define LNV_R2D_FILTER_PS_EFFECT 12u   /* the one that LnvR2dFilterDraw_::custom names */
 
 typedef struct LnvR2dFilterRows_ {
     float v[11][4];
@@ -325,7 +327,7 @@ typedef struct LnvR2dGlassParams_ {
 /* What a filter pass runs; arena-allocated, referenced by LnvR2dPass_::filter. */
 typedef struct LnvR2dFilterDraw_ {
     LnvR2dFilterShader_ shader;
-    const LnvFilterEffect *effect;
+    const LnvR2dFilterCustom_ *custom;   /* of LNV_R2D_FILTER_PS_EFFECT */
     uint64_t tex0_id, tex1_id;
     LnvR2dFilterParams_ params;
     LnvGpuPipeline pipeline;   /* the rest is filled in by lnv_r2d_filter_prepare_ */

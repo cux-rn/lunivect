@@ -1093,7 +1093,7 @@ static void run_custom_validation(LnvGpuBackend backend)
     int i;
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
     tex = ef_texture(&f, map);
-    for (i = 0; i < 17; ++i) {
+    for (i = 0; i < 18; ++i) {
         LnvFilterEffect e = *lnv_filter_effect_r2d_test_filter();
         LnvGpuShaderDesc other = e.fragment[0];
         LnvFilterOp op = ef_own(&e, 1.0f, 4.0f, 3.0f, 0.0f);
@@ -1125,6 +1125,7 @@ static void run_custom_validation(LnvGpuBackend backend)
         case 15:
             op.u.custom.texture = f.rt;   /* cannot be sampled */
             break;
+        case 16: op.u.custom.internal = NULL; break;   /* filled in by hand */
         default: op.flags = 1u; break;
         }
         s.ops = &op;

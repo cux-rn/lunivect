@@ -493,7 +493,7 @@ typedef struct LnvFilterEffect {
                                             * A backdrop always repeats at the edges of the canvas */
 
 /**
- * Parameters of LNV_FILTER_CUSTOM. A transition between two filters with the same `effect` interpolates `outset`, `blur` and every number
+ * Parameters of LNV_FILTER_CUSTOM; make them with lnv_filter_custom() and change what you need. A transition between two filters with the same `effect` interpolates `outset`, `blur` and every number
  * of `params`; from or to no filter at all, `params` start or end at 0. So let the shader return the image unchanged when they are all 0.
  * @stability experimental
  */
@@ -501,6 +501,7 @@ typedef struct LnvFilterCustom {
     LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. Borrowed as in
                                             * lnv_canvas_draw_texture */
     const LnvFilterEffect *effect;
+    const void *internal;                  /* set by lnv_filter_custom(): without it the filter is refused */
     float outset;                          /* DIP, 0..256: how far from a pixel the shader looks (all passes together), and by how much
                                             * the result is larger than the image; a `blur` adds three times its sigma to that */
     float blur;                            /* DIP, >= 0: sigma of what lnv_blurred() reads; must be 0 with a `texture` */
@@ -523,7 +524,7 @@ typedef struct LnvFilterOp {
         LnvFilterNoise noise;
         LnvFilterBloom bloom;
         LnvFilterCustom custom;
-        float reserved[24];
+        float reserved[26];
     } u;
 } LnvFilterOp;
 
@@ -557,27 +558,22 @@ LNV_INLINE LnvFilterOp lnv_filter_blur(float sigma)
     uint32_t i;
     f.kind = LNV_FILTER_GAUSSIAN_BLUR;
     f.flags = 0u;
-    for (i = 0u; i < 24u; ++i) f.u.reserved[i] = 0.0f;
+    for (i = 0u; i < 26u; ++i) f.u.reserved[i] = 0.0f;
     f.u.blur.sigma_x = sigma;
     f.u.blur.sigma_y = sigma;
     f.u.blur.tile_mode = LNV_FILTER_TILE_DECAL;
     return f;
 }
 
-/** The filter `effect` with its first `param_count` numbers (at most 16); the others are 0. @stability experimental */
-LNV_INLINE LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count)
-{
-    LnvFilterOp f = lnv_filter_blur(0.0f);
-    uint32_t i;
-    f.kind = LNV_FILTER_CUSTOM;
-    f.u.custom.texture.id = 0u;
-    f.u.custom.effect = effect;
-    f.u.custom.outset = outset;
-    f.u.custom.blur = 0.0f;
-    f.u.custom.flags = 0u;
-    for (i = 0u; i < 16u; ++i) f.u.custom.params[i] = params != NULL && i < param_count ? params[i] : 0.0f;
-    return f;
-}
+/**
+ * The filter `effect` with its first `param_count` numbers (at most 16); the others are 0. A program that never calls this, nor anything
+ * of lunivect/render2d_effects.h, does not contain the code for such filters.
+ * @thread any-thread
+ * @ownership Borrows `effect` for as long as the filter is used; copies `params`.
+ * @return The filter; what is wrong with it is said when it is used.
+ * @stability experimental
+ */
+LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);
 
 /** Drop shadow without spread; use a zero offset for an outer glow. @stability experimental */
 LNV_INLINE LnvFilterOp lnv_filter_drop_shadow(LnvVec2 offset, float sigma, LnvColor8 color)

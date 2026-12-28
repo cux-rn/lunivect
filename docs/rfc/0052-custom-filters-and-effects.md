@@ -48,6 +48,7 @@ typedef struct LnvFilterEffect {
 typedef struct LnvFilterCustom {
     LnvGpuTexture texture;                 /* optional: lnv_texture(); borrowed until the frame ends */
     const LnvFilterEffect *effect;
+    const void *internal;                  /* set by lnv_filter_custom(): without it the filter is refused */
     float outset;                          /* DIP, 0..256: how far around a pixel the shader looks (all passes together), and how much
                                             * larger the result is; a `blur` adds three times its sigma */
     float blur;                            /* DIP, >= 0: sigma of lnv_blurred(); not together with `texture` */
@@ -55,7 +56,7 @@ typedef struct LnvFilterCustom {
     float params[16];                      /* lnv_param[0..3] */
 } LnvFilterCustom;
 
-LNV_INLINE LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);
+LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);
 ```
 
 它和别的滤镜一样放在一串里，前后可以接别的；`LnvCanvasLayer.filters`、`LnvCanvasBackdrop.filters`、控件的 `filter`、`backdropFilter`、主题里 `FILTERS` 类型的令牌都收。`LnvFilterOp` 的大小不变（`u` 里留的 96 字节正好够）。

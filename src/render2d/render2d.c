@@ -1607,6 +1607,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->canvas.opacity = 1.0f;
     r->canvas.blend = LNV_CANVAS_BLEND_NORMAL;
     r->canvas.snapping = true;
+    r->canvas.filter_box.w = 0.0f;
 
     r->canvas_open = true;
     *out_canvas = &r->canvas;
