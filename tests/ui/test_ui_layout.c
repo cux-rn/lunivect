@@ -3554,6 +3554,107 @@ static void test_layout_unbounded_percent_grid_and_absolute(void)
     one_close(&f);
 }
 
+/* KI-2103: A definite width/height (clamped by min/max) larger than the parent must still measure
+ * children with that definite size (RFC-0011 §5.1); likewise a Grid auto track whose min_size
+ * exceeds the Grid's own size must not cap cell measurement down to the smaller Grid size. */
+static void test_layout_definite_size_exceeds_parent(void)
+{
+    static const LnvWidgetClassId boxes[] = {
+        LNV_WIDGET_STACK, LNV_WIDGET_ROW, LNV_WIDGET_COLUMN, LNV_WIDGET_GRID, LNV_WIDGET_PANEL, LNV_WIDGET_ABSOLUTE,
+    };
+    uint32_t i;
+
+    /* 1. All containers with width=220 in a 60-wide window: 200x10 text stays 1 line (h=10), not wrapped at 60 (h=40). */
+    for (i = 0u; i < LNV_ARRAY_COUNT(boxes); ++i) {
+        OneFix f;
+        LnvRect r;
+        one_open(&f, boxes[i], true);
+        if (boxes[i] == LNV_WIDGET_ROW) {
+            /* Wrap enables finite main-axis child constraints in Row so width/maxWidth govern wrapping. */
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, f.box, LNV_PROP_WRAP, true));
+        }
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_WIDTH, lnv_length_dp(220.0f)));
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 60.0f, 300.0f, 1.0f);
+        r = lnv_node_bounds(f.ui, f.child);
+        if (fabsf(r.h - 10.0f) > 0.01f) {
+            lnv_test_failf(__FILE__, __LINE__, "box %u (width=220 in 60w): child=%g x %g; expected h=10",
+                           (unsigned)i, (double)r.w, (double)r.h);
+        }
+        /* Clamp by maxWidth=100: 200x10 text wraps into 2 lines (h=20), not 4 lines (h=40). */
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_MAX_WIDTH, lnv_length_dp(100.0f)));
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 60.0f, 300.0f, 1.0f);
+        r = lnv_node_bounds(f.ui, f.child);
+        if (fabsf(r.h - 20.0f) > 0.01f) {
+            lnv_test_failf(__FILE__, __LINE__, "box %u (width=220 maxWidth=100 in 60w): child=%g x %g; expected h=20",
+                           (unsigned)i, (double)r.w, (double)r.h);
+        }
+        one_close(&f);
+    }
+
+    /* 2. Vertical axis: Stack with height=100 in a 30-high window, containing square (up to 60x60) -> 60x60, not 30x30. */
+    {
+        OneFix f;
+        LnvRect r;
+        one_open(&f, LNV_WIDGET_STACK, false);
+        LNV_CHECK_OK(lnv_node_detach(f.ui, f.child));
+        lnv_node_destroy(f.ui, f.child);
+        LNV_REQUIRE(lnv_node_create(f.ui, f.square, &f.child) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.box, f.child));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+        step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 200.0f, 30.0f, 1.0f);
+        r = lnv_node_bounds(f.ui, f.child);
+        LNV_CHECK_NEAR(r.w, 60.0f, 0.01f);
+        LNV_CHECK_NEAR(r.h, 60.0f, 0.01f);
+        one_close(&f);
+    }
+
+    /* 3. Grid: 77-high Grid with auto row min=90 and 20-wide col; 200x10 text needs 100h at 20w -> gets 90h, not 77h. */
+    {
+        OneFix f;
+        LnvGridTrack col, row;
+        LnvNode a;
+        LnvRect r;
+        grid_open(&f, 20.0f, 77.0f, TR_60, 0, TR_AUTO, 0);
+        col = track_of(TR_60, INFINITY);
+        col.size = lnv_length_dp(20.0f);
+        row = track_of(TR_AUTO, INFINITY);
+        row.min_size = 90.0f;
+        pct_tracks(&f, LNV_PROP_COLUMNS, &col, 1u);
+        pct_tracks(&f, LNV_PROP_ROWS, &row, 1u);
+        a = grid_add(&f, f.text, 0, 1, 0, 1);
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+        grid_step(&f);
+        r = lnv_node_bounds(f.ui, a);
+        LNV_CHECK_NEAR(r.w, 20.0f, 0.01f);
+        LNV_CHECK_NEAR(r.h, 90.0f, 0.01f);
+        one_close(&f);
+    }
+
+    /* 4. Grid horizontal: 60-wide Grid with auto col min=200 and auto row; 200x10 text stays 1 line (h=10), not wrapped at 60. */
+    {
+        OneFix f;
+        LnvGridTrack col, row;
+        LnvNode a;
+        LnvRect r;
+        grid_open(&f, 60.0f, 200.0f, TR_AUTO, 0, TR_AUTO, 0);
+        col = track_of(TR_AUTO, INFINITY);
+        col.min_size = 200.0f;
+        row = track_of(TR_AUTO, INFINITY);
+        pct_tracks(&f, LNV_PROP_COLUMNS, &col, 1u);
+        pct_tracks(&f, LNV_PROP_ROWS, &row, 1u);
+        a = grid_add(&f, f.text, 0, 1, 0, 1);
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, a, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+        grid_step(&f);
+        r = lnv_node_bounds(f.ui, a);
+        LNV_CHECK_NEAR(r.w, 200.0f, 0.01f);
+        LNV_CHECK_NEAR(r.h, 10.0f, 0.01f);
+        one_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -3598,6 +3699,7 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.rtl_column_cross_align", test_layout_rtl_column_cross_align},
     {"ui.layout.stack_and_fill_max_height_baseline", test_layout_stack_and_fill_max_height_baseline},
     {"ui.layout.unbounded_percent_grid_and_absolute", test_layout_unbounded_percent_grid_and_absolute},
+    {"ui.layout.definite_size_exceeds_parent", test_layout_definite_size_exceeds_parent},
     {"ui.layout.random_rtl_mirror", test_layout_random_rtl_mirror},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);

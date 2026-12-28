@@ -290,6 +290,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     float my = m.top + m.bottom;
     LnvConstraints bc;
     float min_w, max_w, min_h, max_h, def_w = 0.0f, def_h = 0.0f;
+    float inner_min_w, inner_max_w, inner_min_h, inner_max_h;
     bool has_w, has_h;
     LnvThickness inset;
     float ix, iy;
@@ -336,17 +337,24 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
 
     if (has_w) {
         float w = lnv_lay_clamp_(fmaxf(0.0f, def_w), min_w, max_w);
+        /* Measure children with the node's own definite size even if it exceeds the parent (RFC-0011 §5.1, KI-2103). */
+        inner_min_w = inner_max_w = w;
         bc.min_width = lnv_lay_clamp_(w, bc.min_width, bc.max_width);
         bc.max_width = bc.min_width;
     } else {
+        inner_min_w = fmaxf(bc.min_width, min_w);
+        inner_max_w = lnv_lay_clamp_(bc.max_width, inner_min_w, max_w);
         bc.min_width = lnv_lay_clamp_(fmaxf(bc.min_width, min_w), 0.0f, bc.max_width);
         if (max_w < bc.max_width) bc.max_width = fmaxf(bc.min_width, max_w);
     }
     if (has_h) {
         float h = lnv_lay_clamp_(fmaxf(0.0f, def_h), min_h, max_h);
+        inner_min_h = inner_max_h = h;
         bc.min_height = lnv_lay_clamp_(h, bc.min_height, bc.max_height);
         bc.max_height = bc.min_height;
     } else {
+        inner_min_h = fmaxf(bc.min_height, min_h);
+        inner_max_h = lnv_lay_clamp_(bc.max_height, inner_min_h, max_h);
         bc.min_height = lnv_lay_clamp_(fmaxf(bc.min_height, min_h), 0.0f, bc.max_height);
         if (max_h < bc.max_height) bc.max_height = fmaxf(bc.min_height, max_h);
     }
@@ -355,10 +363,10 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     ix = inset.left + inset.right;
     iy = inset.top + inset.bottom;
 
-    inner_c.min_width = fmaxf(0.0f, bc.min_width - ix);
-    inner_c.max_width = isfinite(bc.max_width) ? fmaxf(0.0f, bc.max_width - ix) : INFINITY;
-    inner_c.min_height = fmaxf(0.0f, bc.min_height - iy);
-    inner_c.max_height = isfinite(bc.max_height) ? fmaxf(0.0f, bc.max_height - iy) : INFINITY;
+    inner_c.min_width = fmaxf(0.0f, inner_min_w - ix);
+    inner_c.max_width = isfinite(inner_max_w) ? fmaxf(0.0f, inner_max_w - ix) : INFINITY;
+    inner_c.min_height = fmaxf(0.0f, inner_min_h - iy);
+    inner_c.max_height = isfinite(inner_max_h) ? fmaxf(0.0f, inner_max_h - iy) : INFINITY;
 
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.measure != NULL) {
@@ -1143,14 +1151,19 @@ static void lnv_lay_grid_solve_stars_(LnvUiGridTrackCalc_ *tracks, uint32_t coun
     }
 }
 
-/* The room that a cell is measured with on one axis. Over an open track that is all of the grid, as long as the `need` that
- * comes out fits: so it is not measured again. A percentage always is of that (need = 0). */
-static float lnv_lay_grid_room_(const LnvUiGridTrackCalc_ *tracks, uint32_t start, uint32_t span, float gap, float avail, float need)
+/* The room that a cell is measured with on one axis. Over an open track that is all of the grid (or the
+ * track's own size when its min exceeds the grid, KI-2103), as long as the `need` that comes out fits:
+ * so it is not measured again. A percentage always is of the grid (pct = true, need = 0). */
+static float lnv_lay_grid_room_(const LnvUiGridTrackCalc_ *tracks, uint32_t start, uint32_t span, float gap, float avail,
+                                float need, bool pct)
 {
     float size = span > 1u ? gap * (float)(span - 1u) : 0.0f;
     uint32_t i;
     for (i = start; i < start + span; ++i) size += tracks[i].size;
-    return lnv_lay_grid_has_(tracks, start, span, false) && need <= size + 1e-3f ? avail : size;
+    if (lnv_lay_grid_has_(tracks, start, span, false) && need <= size + 1e-3f) {
+        return pct ? avail : fmaxf(avail, size);
+    }
+    return size;
 }
 
 /* The open tracks of one axis get as large as what is in them, then all tracks have their size. */
@@ -1292,12 +1305,14 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
             const LnvUiGridTrackCalc_ *const rows = LNV_VEC_AT(&ui->layout_grid_tracks, LnvUiGridTrackCalc_, row_base);
             const LnvUiNode_ *const cn = lnv_ui_get_node_(ui, ce.node);
             const bool in_col = lnv_lay_grid_has_(cols, ce.col, ce.col_span, false), in_row = lnv_lay_grid_has_(rows, ce.row, ce.row_span, false);
+            const bool pct_x = cn != NULL && lnv_lay_has_percent_(cn, true);
+            const bool pct_y = cn != NULL && lnv_lay_has_percent_(cn, false);
             LnvConstraints cc = {0.0f, avail_w, 0.0f, avail_h};
             LnvMeasureResult cm;
             if (cn == NULL || (step == 0u && !in_col) || (step == 1u && !in_row)) continue;
-            if (step > 0u) cc.max_width = lnv_lay_grid_room_(cols, ce.col, ce.col_span, col_gap, avail_w, ce.width);
-            if (step == 2u) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, in_row && !lnv_lay_has_percent_(cn, false) ? ce.m.size.y : 0.0f);
-            else if (!lnv_lay_grid_has_(rows, ce.row, ce.row_span, true)) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, 0.0f);
+            cc.max_width = lnv_lay_grid_room_(cols, ce.col, ce.col_span, col_gap, avail_w, step > 0u ? ce.width : 0.0f, pct_x);
+            if (step == 2u) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, in_row && !pct_y ? ce.m.size.y : 0.0f, pct_y);
+            else if (!lnv_lay_grid_has_(rows, ce.row, ce.row_span, true) || in_row) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, 0.0f, pct_y);
             cm = lnv_widget_measure_child(self, ce.node, cc);
             if (ui->layout_error != LNV_OK) goto cleanup;
             LNV_VEC_AT(&ui->layout_grid_cells, LnvUiGridCell_, cell_base + i)->m = cm;
