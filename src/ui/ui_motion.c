@@ -345,13 +345,19 @@ static LNV_UI_NOINLINE_ bool mot_eval_springs_(LnvUiMotionEntry_ *e, int64_t now
     return all_settled;
 }
 
+static LNV_UI_NOINLINE_ void mot_read_spring_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiMotionEntry_ *e)
+{
+    int64_t dur = mot_dur_(ui, n, LNV_PROP_MOTION_DURATION);
+    e->spring_resp_s = dur > 0 ? (float)((double)dur * 1e-9) : LNV_MOT_MOVE_DEF_S;
+    e->spring_bounce = mot_flt_(ui, n, LNV_PROP_MOTION_BOUNCE, 0.0f);
+}
+
 static LNV_UI_NOINLINE_ bool mot_setup_spring_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n, uint8_t kind,
                                                LnvViewportId vp, const float *s, const float *d, const float *v,
                                                bool force_anchor, int64_t now)
 {
     uint32_t idx;
     LnvUiMotionEntry_ *e;
-    int64_t dur;
     int k;
     for (k = 0; k < 4; ++k) {
         if (fabsf(d[k] - s[k]) >= 0.5f || fabsf(v[k]) >= 0.25f) break;
@@ -360,7 +366,6 @@ static LNV_UI_NOINLINE_ bool mot_setup_spring_(LnvUi *ui, LnvUiMotion_ *m, LnvUi
     idx = mot_get_or_add_(ui, m, n->self_handle);
     if (idx == UINT32_MAX) return false;
     e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
-    dur = mot_dur_(ui, n, LNV_PROP_MOTION_DURATION);
     e->viewport = vp;
     e->update_gen = m->update_gen;
     e->kinds |= kind;
@@ -368,8 +373,7 @@ static LNV_UI_NOINLINE_ bool mot_setup_spring_(LnvUi *ui, LnvUiMotion_ *m, LnvUi
     else if (force_anchor) e->anchored = LNV_MOT_DRAWN;
     else if (e->anchored == LNV_MOT_WAITS) m->head.has_unanchored = true;
     e->spring_start_ns = now;
-    e->spring_resp_s = dur > 0 ? (float)((double)dur * 1e-9) : LNV_MOT_MOVE_DEF_S;
-    e->spring_bounce = mot_flt_(ui, n, LNV_PROP_MOTION_BOUNCE, 0.0f);
+    mot_read_spring_(ui, n, e);
     for (k = 0; k < 4; ++k) {
         e->sp[k].from = e->sp[k].cur = s[k];
         e->sp[k].vel0 = e->sp[k].cur_vel = v[k];
@@ -379,23 +383,28 @@ static LNV_UI_NOINLINE_ bool mot_setup_spring_(LnvUi *ui, LnvUiMotion_ *m, LnvUi
     return true;
 }
 
-static LNV_UI_NOINLINE_ bool mot_retarget_if_changed_(LnvUiMotionEntry_ *e, const float *d, int64_t now)
+/* From where it is drawn now, as fast as it is. */
+static LNV_UI_NOINLINE_ void mot_retarget_(LnvUiMotionEntry_ *e, const float *d, int64_t now)
+{
+    int k;
+    for (k = 0; k < 4; ++k) {
+        e->sp[k].from = e->sp[k].cur;
+        e->sp[k].vel0 = e->sp[k].cur_vel;
+        e->sp[k].target = d[k];
+    }
+    e->spring_start_ns = now;
+    e->anchored = LNV_MOT_DRAWN;
+}
+
+static LNV_UI_NOINLINE_ void mot_retarget_if_changed_(LnvUiMotionEntry_ *e, const float *d, int64_t now)
 {
     int k;
     for (k = 0; k < 4; ++k) {
         if (fabsf(e->sp[k].target - d[k]) >= 0.01f) {
-            int j;
-            for (j = 0; j < 4; ++j) {
-                e->sp[j].from = e->sp[j].cur;
-                e->sp[j].vel0 = e->sp[j].cur_vel;
-                e->sp[j].target = d[j];
-            }
-            e->spring_start_ns = now;
-            e->anchored = LNV_MOT_DRAWN;
-            return true;
+            mot_retarget_(e, d, now);
+            return;
         }
     }
-    return false;
 }
 
 static LNV_UI_NOINLINE_ bool mot_read_active_sp_(const LnvUiMotion_ *m, const LnvUiNode_ *n, uint8_t kind_mask,
@@ -919,17 +928,11 @@ static LNV_UI_NOINLINE_ void mot_start_move_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNo
         return;
     }
 
-    if (idx != UINT32_MAX && (((LnvUiMotionEntry_ *)m->entries.data)[idx].kinds & LNV_MOT_K_MOVE) != 0u) {
+    if (!req->reparented && idx != UINT32_MAX && (((LnvUiMotionEntry_ *)m->entries.data)[idx].kinds & LNV_MOT_K_MOVE) != 0u) {
         LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
-        if (!req->reparented) {
-            if (mot_retarget_if_changed_(e, &n->layout.bounds.x, now)) {
-                int64_t dur = mot_dur_(ui, n, LNV_PROP_MOTION_DURATION);
-                e->viewport = vp;
-                e->spring_resp_s = dur > 0 ? (float)((double)dur * 1e-9) : LNV_MOT_MOVE_DEF_S;
-                e->spring_bounce = mot_flt_(ui, n, LNV_PROP_MOTION_BOUNCE, 0.0f);
-            }
-            return;
-        }
+        mot_retarget_(e, &n->layout.bounds.x, now);
+        mot_read_spring_(ui, n, e);
+        return;
     }
     (void)mot_setup_spring_(ui, m, n, LNV_MOT_K_MOVE, vp, &start_local.x, &n->layout.bounds.x,
                             req->vel, req->reparented != 0u, now);
@@ -954,16 +957,19 @@ static LNV_UI_NOINLINE_ void mot_step_active_(LnvUi *ui, LnvUiMotion_ *m, int64_
                                  : e->start_p + (1.0f - e->start_p) * mot_ease_u_(LNV_EASE_DECELERATE, now - t0, e->duration_ns);
             }
         }
-        if ((e->kinds & LNV_MOT_K_MOVE) != 0u &&
-            (reduced || mot_vp_resized_(m, e->viewport) || mot_eval_springs_(e, now, 4))) {
-            e->kinds &= (uint8_t)(0xFFu ^ LNV_MOT_K_MOVE);
+        if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
+            const LnvUiNode_ *mn = lnv_ui_get_node_(ui, e->node);
+            if (mn != NULL) mot_retarget_if_changed_(e, &mn->layout.bounds.x, now);
+            if (reduced || mot_vp_resized_(m, e->viewport) || mot_eval_springs_(e, now, 4)) {
+                e->kinds &= (uint8_t)(0xFFu ^ LNV_MOT_K_MOVE);
+            }
         }
         if ((e->kinds & LNV_MOT_K_FLY) != 0u) {
             LnvUiNode_ *fn = lnv_ui_get_node_(ui, e->node);
             bool done = fn == NULL || !mot_visible_now_(ui, fn) || reduced || mot_vp_resized_(m, e->viewport);
             if (!done) {
                 LnvRect dw = lnv_node_window_bounds(ui, e->node);
-                (void)mot_retarget_if_changed_(e, &dw.x, now);
+                mot_retarget_if_changed_(e, &dw.x, now);
                 done = mot_eval_springs_(e, now, 4);
             }
             if (done) {
