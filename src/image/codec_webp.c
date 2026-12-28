@@ -16,15 +16,12 @@
 #  define WUFFS_CONFIG__MODULE__BASE__INTERFACES
 #  define WUFFS_CONFIG__MODULE__VP8
 #  define WUFFS_CONFIG__MODULE__WEBP
-/* What is static and in BASE__CORE is declared and never defined here. GCC says so at the end, also for system headers. */
+/* What is static and in BASE__CORE is declared and never defined here. GCC says so at the end of the file, also for system headers, and
+ * goes by what is ignored there: so there is no push and pop. */
 #  if defined(__GNUC__) && !defined(__clang__)
-#    pragma GCC diagnostic push
 #    pragma GCC diagnostic ignored "-Wunused-function"
 #  endif
 #  include <wuffs-v0.4.c>
-#  if defined(__GNUC__) && !defined(__clang__)
-#    pragma GCC diagnostic pop
-#  endif
 #endif
 
 static uint16_t lnv_webp_le16_(const uint8_t *p)
@@ -251,7 +248,7 @@ static LnvResult lnv_webp_scan_anim_(LnvContext *ctx, const char *fn, const uint
     size_t first_anmf = 0u;
 
     if (riff_sz < 4u) return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "%s: invalid WebP RIFF size", fn);
-    if ((size_t)riff_sz + 8u < end && (size_t)riff_sz <= SIZE_MAX - 8u) end = (size_t)riff_sz + 8u;
+    if (size > 8u && riff_sz < size - 8u) end = (size_t)riff_sz + 8u;
 
     while (end >= pos && end - pos >= 8u) {
         const uint8_t *tag = p + pos;

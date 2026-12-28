@@ -15,15 +15,12 @@
 #  define WUFFS_CONFIG__MODULE__BASE__INTERFACES
 #  define WUFFS_CONFIG__MODULE__LZW
 #  define WUFFS_CONFIG__MODULE__GIF
-/* What is static and in BASE__CORE is declared and never defined here. GCC says so at the end, also for system headers. */
+/* What is static and in BASE__CORE is declared and never defined here. GCC says so at the end of the file, also for system headers, and
+ * goes by what is ignored there: so there is no push and pop. */
 #  if defined(__GNUC__) && !defined(__clang__)
-#    pragma GCC diagnostic push
 #    pragma GCC diagnostic ignored "-Wunused-function"
 #  endif
 #  include <wuffs-v0.4.c>
-#  if defined(__GNUC__) && !defined(__clang__)
-#    pragma GCC diagnostic pop
-#  endif
 #endif
 
 static LnvResult lnv_gif_status_(LnvContext *ctx, const char *fn, wuffs_base__status st)
