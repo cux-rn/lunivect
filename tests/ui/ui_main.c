@@ -45,6 +45,7 @@ LNV_DECLARE_SUITE(ui_video_view)
 LNV_DECLARE_SUITE(ui_widgets_pro)
 LNV_DECLARE_SUITE(ui_effect_text)
 LNV_DECLARE_SUITE(ui_animated_image)
+LNV_DECLARE_SUITE(ui_particles)
 LNV_DECLARE_SUITE(ui_sticky)
 LNV_DECLARE_SUITE(ui_widgets_tiles)
 LNV_DECLARE_SUITE(ui_widgets_date)
@@ -104,6 +105,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_widgets_pro),
     LNV_SUITE_REF(ui_effect_text),
     LNV_SUITE_REF(ui_animated_image),
+    LNV_SUITE_REF(ui_particles),
     LNV_SUITE_REF(ui_sticky),
     LNV_SUITE_REF(ui_widgets_tiles),
     LNV_SUITE_REF(ui_widgets_date),

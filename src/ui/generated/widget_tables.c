@@ -282,6 +282,24 @@ const LnvMetaClassDesc_ lnv_meta_widget_menu_separator_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_particle_view_props_[] = {
+    { "hitTestVisible", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "playing", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "playbackSpeed", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(1.0f), NULL, 0u, 0.1f, 10.0f },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_particle_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "ParticleView",
+    "Node",
+    LNV_CONTENT_NONE,
+    lnv_meta_particle_view_props_, 3u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_GENERIC,
+    false,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_absolute_props_[] = {
     { "Absolute.left", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
     { "Absolute.top", LNV_VALUE_LENGTH, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE | LNV_PROP_ATTACHED, LNV_VAL_LENGTH_(0.0f, LNV_UNIT_AUTO), NULL, 0u, -INFINITY, INFINITY },
@@ -1336,6 +1354,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_NODE, &lnv_meta_widget_node_ },
     { LNV_WIDGET_CONTROL, &lnv_meta_widget_control_ },
     { LNV_WIDGET_MENU_SEPARATOR, &lnv_meta_widget_menu_separator_ },
+    { LNV_WIDGET_PARTICLE_VIEW, &lnv_meta_widget_particle_view_ },
     { LNV_WIDGET_ABSOLUTE, &lnv_meta_widget_absolute_ },
     { LNV_WIDGET_BUTTON, &lnv_meta_widget_button_ },
     { LNV_WIDGET_CALENDAR, &lnv_meta_widget_calendar_ },
@@ -1387,7 +1406,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_ANIMATED_IMAGE, &lnv_meta_widget_animated_image_ },
     { LNV_WIDGET_EFFECT_TEXT, &lnv_meta_widget_effect_text_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 53u;
+const uint32_t lnv_meta_builtin_widget_count_ = 54u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

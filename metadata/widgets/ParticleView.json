@@ -1,0 +1,18 @@
+{
+  "name": "ParticleView",
+  "since": "0.6",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests.",
+  "base": "Node",
+  "content": "none",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "hitTestVisible", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "Whether pointer hit testing considers this node (defaults to false for ParticleView)." },
+    { "name": "playing", "type": "Bool", "default": true, "affects": ["render"], "bindable": true, "doc": "When false, particle simulation pauses on the current frame. Experimental." },
+    { "name": "playbackSpeed", "type": "Float", "default": 1.0, "min": 0.1, "max": 10.0, "affects": ["render"], "bindable": true, "doc": "Simulation speed multiplier (0.1..10.0). Experimental." }
+  ],
+  "events": [
+    { "name": "onFinish", "routing": "direct", "doc": "Fired once when the attached particle pool transitions from active to at rest. Experimental." }
+  ]
+}

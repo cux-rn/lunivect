@@ -1372,6 +1372,7 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_spin_box_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_particle_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;
@@ -1450,6 +1451,8 @@ extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CAN
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 /* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
 extern bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);
+extern bool lnv_particles_has_homes_(const LnvParticles *p);
+extern void lnv_particles_snap_homes_(LnvParticles *p);
 extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
                                            float (*line_dx)(const void *user, uint32_t line), const void *user);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */

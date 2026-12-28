@@ -70,6 +70,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"FontPicker", LNV_WIDGET_FONT_PICKER},
     {"EffectText", LNV_WIDGET_EFFECT_TEXT},
     {"AnimatedImage", LNV_WIDGET_ANIMATED_IMAGE},
+    {"ParticleView", LNV_WIDGET_PARTICLE_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -1127,6 +1128,7 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     case LNV_WIDGET_TEXT:
     case LNV_WIDGET_EFFECT_TEXT:
     case LNV_WIDGET_ANIMATED_IMAGE:
+    case LNV_WIDGET_PARTICLE_VIEW:
     case LNV_WIDGET_TREE_VIEW:
         return true;
     default:

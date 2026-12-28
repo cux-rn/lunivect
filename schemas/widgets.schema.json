@@ -8,6 +8,7 @@
     "Node",
     "Control",
     "MenuSeparator",
+    "ParticleView",
     "Absolute",
     "Button",
     "Calendar",
@@ -171,6 +172,24 @@
       "summary": "Non-focusable horizontal rule separating groups of items inside a Menu.",
       "properties": [],
       "events": [],
+      "states": []
+    },
+    "ParticleView": {
+      "id": 54,
+      "base": "Node",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests.",
+      "properties": [
+        "hitTestVisible",
+        "playing",
+        "playbackSpeed"
+      ],
+      "events": [
+        "onFinish"
+      ],
       "states": []
     },
     "Absolute": {

@@ -16,6 +16,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Node](Node.md) | `1` | — | — | `layout` | `none` | Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties. |
 | [Control](Control.md) | `2` | `Node` | — | `basic` | `none` | Abstract base class for styled controls, adding box model, brush, and inherited typography properties. |
 | [MenuSeparator](MenuSeparator.md) | `30` | `Node` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | Non-focusable horizontal rule separating groups of items inside a Menu. |
+| [ParticleView](ParticleView.md) | `54` | `Node` | `lnv_ui_register_widget_particle_view` | `display` | `none` | Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests. |
 | [Absolute](Absolute.md) | `3` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | Coordinate layout container positioning children by attached left, top, right, and bottom offsets. |
 | [Button](Button.md) | `4` | `Control` | `LNV_WIDGETS_BASIC` | `basic` | `single` | Clickable push button supporting text, optional centered child content, and command binding. |
 | [Calendar](Calendar.md) | `46` | `Control` | `lnv_ui_register_widget_calendar` | `input` | `none` | The days of one month, to choose one of them (Gregorian calendar). Include lunivect/ui_pickers.h. |

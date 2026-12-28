@@ -516,6 +516,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_random.c
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
+        render2d/test_render2d_particles.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -555,6 +556,8 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     lnv_apply_defaults(lnv_render2d_tests)
     add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
     set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles.)
+    set_tests_properties(render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(suite ${_lnv_r2d_suites})
         lnv_add_render2d_tests(lnv_render2d_tests render2d ${suite} "unit")
     endforeach()
@@ -1164,6 +1167,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_effects.c
         ui/test_ui_effect_text.c
         ui/test_ui_animated_image.c
+        ui/test_ui_particles.c
         ui/test_ui_sticky.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
@@ -1287,6 +1291,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.effect_text PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.animated_image COMMAND lnv_ui_tests ui.animated_image.)
     set_tests_properties(ui.animated_image PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.particles COMMAND lnv_ui_tests ui.particles.)
+    set_tests_properties(ui.particles PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.sticky COMMAND lnv_ui_tests ui.sticky.)
     set_tests_properties(ui.sticky PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
@@ -1585,7 +1591,8 @@ if(LNV_BUILD_SHARED)
         endif()
     endif()
     if(LNV_ENABLE_RENDER2D)
-        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_particles.h")
     endif()
     if(LNV_ENABLE_PLATFORM)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/platform.h"
@@ -1707,9 +1714,10 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_collate Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
-    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut)      # T2-R2D-02, T6-FX-03b
+    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes) # T2-R2D-02, T6-FX-03b, T6-FX-08
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
     set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
+    set(LNV_FUZZ_LIB_particle_homes Lunivect::Render2D)
 endif()
 if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01
