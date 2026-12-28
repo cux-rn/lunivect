@@ -17,7 +17,6 @@ set(LNV_RENDER2D_SOURCES
     effects/directional_blur.c
     effects/displace.c
     effects/dots.c
-    effects/fade.c
     effects/glitch.c
     effects/hsl.c
     effects/luminance_to_alpha.c

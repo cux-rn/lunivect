@@ -10,7 +10,6 @@
     { "source": "fx_sharpen.hlsl", "passes": 1 },
     { "source": "fx_bevel.hlsl", "passes": 1 },
     { "source": "fx_vignette.hlsl", "passes": 1 },
-    { "source": "fx_fade.hlsl", "passes": 1 },
     { "source": "fx_chromatic_aberration.hlsl", "passes": 1 },
     { "source": "fx_pixelate.hlsl", "passes": 1 },
     { "source": "fx_dots.hlsl", "passes": 1 },

@@ -2266,18 +2266,6 @@ The corners take on `color`.
 @thread any-thread
 @stability experimental
 
-#### `lnv_effect_fade`
-
-```c
-LNV_API LnvFilterOp lnv_effect_fade(LnvVec2 from, LnvVec2 to, float amount);
-```
-
-The picture fades out on the way from `from`, where it is unchanged, to `to`: a reflection, or a text of which only the beginning is to be
-seen.
-@param amount 0..1: how transparent it is at `to` and beyond.
-@thread any-thread
-@stability experimental
-
 #### `lnv_effect_chromatic_aberration`
 
 ```c

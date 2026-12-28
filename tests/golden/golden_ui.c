@@ -14,7 +14,6 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
-#include "lunivect/render2d_effects.h"
 #include "lunivect/render2d_text.h"
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
@@ -5396,7 +5395,7 @@ static void ui_g_tilt_content_(LnvUi *ui, LnvNode page)
         {238.0f, 28.0f, 0.0f, 42.0f, "Moss", {150u, 190u, 60u, 255u}, {30u, 100u, 80u, 255u}},
         {344.0f, 60.0f, 12.0f, 142.0f, "Front", {90u, 90u, 100u, 255u}, {40u, 40u, 50u, 255u}},
     };
-    const LnvFilterOp fade = lnv_effect_fade(lnv_vec2(0.0f, 150.0f), lnv_vec2(0.0f, 60.0f), 1.0f);
+    const LnvFilterOp fade = lnv_filter_fade(lnv_vec2(0.0f, 60.0f), lnv_vec2(0.0f, 150.0f));
     uint32_t i;
     for (i = 0u; i < 4u; ++i) {
         LnvNode tilt = {0u}, mirror = {0u};

@@ -39,27 +39,6 @@ float3 warp_project(int st, float2 p, float one)
     return float3(dot(fx_style[st + FX_WARP_X].xyz, q), dot(fx_style[st + FX_WARP_Y].xyz, q), dot(fx_style[st + FX_WARP_W].xyz, q));
 }
 
-// One pixel and a half beyond an edge, as a share of the cell. `away` leads away from the edge, `along` goes with it, both already
-// projected.
-float warp_rim(float2 away, float2 along)
-{
-    float len = length(along);
-    float wide = (len > 1e-6) ? (abs(away.x * along.y - away.y * along.x) / len) : length(away);
-    return min(1.5 / max(wide, 1e-6), 8.0);
-}
-
-// Where the sheet goes on beyond an edge: at a right angle to it in pixels, whatever the shape of the cell. `rim`: the same as shares
-// of the cell, away from the edge and along it.
-void warp_edge(float2 away, float2 along, float side, out float2 rim, out float2 off)
-{
-    float len = length(along);
-    float2 normal = (len > 1e-6) ? (float2(along.y, -along.x) / len) : (away / max(length(away), 1e-6));
-    if (dot(normal, away) * side < 0.0) normal = -normal;
-    off = normal * 1.5;
-    rim.x = side * warp_rim(away, along);
-    rim.y = (len > 1e-6) ? clamp(-rim.x * dot(away, along) / (len * len), -8.0, 8.0) : 0.0;
-}
-
 WarpVSOut vs_warp(WarpVSIn v, uint vid : SV_VertexID)
 {
     WarpVSOut o;
@@ -97,26 +76,32 @@ WarpVSOut vs_warp(WarpVSIn v, uint vid : SV_VertexID)
     float3 qv = warp_project(st, dv, 0.0);
     float2 pu = (qu.xy - q.xy / w * qu.z) / w;
     float2 pv = (qv.xy - q.xy / w * qv.z) / w;
-    float2 rim = float2(0.0, 0.0);
-    float2 off = float2(0.0, 0.0);
+    // How far one pixel and a half beyond an edge is, as a share of the cell: x beyond one that goes with pv, y beyond one with pu.
+    float area2 = abs(pu.x * pv.y - pu.y * pv.x);
+    float2 len = float2(length(pv), length(pu));
+    float2 wide = float2((len.x > 1e-6) ? area2 / len.x : len.y, (len.y > 1e-6) ? area2 / len.y : len.x);
+    float2 rim = side * min(1.5 / max(wide, 1e-6), 8.0);
+    float2 off = pu * rim.x + pv * rim.y;
     if (side.x != 0.0 && side.y != 0.0)
     {
         // A corner that is sharp, as those of a card that is seen nearly from the side, does not get a long tip.
-        rim = side * float2(warp_rim(pu, pv), warp_rim(pv, pu));
-        off = pu * rim.x + pv * rim.y;
         float shorter = min(1.0, 2.5 / max(length(off), 1e-6));
         rim *= shorter;
         off *= shorter;
     }
-    else if (side.x != 0.0)
+    else if (side.x != side.y)
     {
-        warp_edge(pu, pv, side.x, rim, off);
-    }
-    else if (side.y != 0.0)
-    {
-        float2 turned;
-        warp_edge(pv, pu, side.y, turned, off);
-        rim = turned.yx;
+        // Beyond an edge the sheet goes on at a right angle to it in pixels, whatever the shape of the cell.
+        bool upright = side.x != 0.0;
+        float2 away = upright ? pu : pv;
+        float2 along = upright ? pv : pu;
+        float out_by = upright ? rim.x : rim.y;
+        float l = upright ? len.x : len.y;
+        float2 normal = (l > 1e-6) ? (float2(along.y, -along.x) / l) : (away / max(length(away), 1e-6));
+        if (dot(normal, away) * out_by < 0.0) normal = -normal;
+        off = normal * 1.5;
+        float slip = (l > 1e-6) ? clamp(-out_by * dot(away, along) / (l * l), -8.0, 8.0) : 0.0;
+        rim = upright ? float2(out_by, slip) : float2(slip, out_by);
     }
     t += rim;
     q.xy += off * q.z;

@@ -1144,7 +1144,7 @@ if (lnv_node_create(ui, LNV_WIDGET_TILT_VIEW, &flip) == LNV_OK) {
 
 ```c
 LnvNode mirror = {0u}, cover = {0u}; /* cover：高 150 的封面 */
-LnvFilterOp fade = lnv_effect_fade(lnv_vec2(0.0f, 150.0f), lnv_vec2(0.0f, 60.0f), 1.0f);
+LnvFilterOp fade = lnv_filter_fade(lnv_vec2(0.0f, 60.0f), lnv_vec2(0.0f, 150.0f)); /* 上边透明，下边不透明 */
 LnvValue v;
 (void)lnv_ui_register_widget_mirror_view(ui);
 if (lnv_node_create(ui, LNV_WIDGET_MIRROR_VIEW, &mirror) == LNV_OK) {

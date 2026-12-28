@@ -1,5 +1,6 @@
 /*
- * Lunivect Render2D layer filter and backdrop benchmark (T6-FX-03, T6-FX-05, RFC-0029 §10.1).
+ * Lunivect Render2D layer filter and backdrop benchmark (T6-FX-03, T6-FX-05, RFC-0029 §10.1; ready-made effects, RFC-0052 §6; tilted
+ * layers, RFC-0053 §5).
  * SPDX-License-Identifier: MIT
  *
  * Draws one scene per row at 1920x1080 and reports, as medians over the measured frames:
@@ -17,6 +18,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "lunivect/render2d_effects.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +38,8 @@ typedef struct Scene {
                       * translucent card, 11 = a line of text: bars in a layer of 480 x 32 */
     int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
                       * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise, 11 = outline inside,
-                      * 12 = bloom, 13 = bloom of what is brighter than half */
+                      * 12 = bloom, 13 = bloom of what is brighter than half, 14 and more: see g_effects; -1 = none, but the
+                      * layer is turned by `sigma` radians around the vertical line and seen in perspective */
     float sigma;     /* of an outline: its width; of a bloom: its radius */
     int plain;       /* index of the scene to subtract */
 } Scene;
@@ -60,6 +63,11 @@ static const Scene g_scenes[] = {
     {"full_bloom_8", 0, 12, 8.0f, 0},    {"full_bloom_24", 0, 12, 24.0f, 0},  {"full_bloom_64", 0, 12, 64.0f, 0},
     {"full_bloom_256", 0, 12, 256.0f, 0}, {"full_bloom_24_thr", 0, 13, 24.0f, 0}, {"cards_bloom_24", 1, 12, 24.0f, 7},
     {"line_plain", 11, 0, 0.0f, 50},     {"line_bloom_12", 11, 12, 12.0f, 50}, {"line_bloom_24", 11, 12, 24.0f, 50},
+    {"full_vignette", 0, 14, 0.0f, 0},   {"full_directional", 0, 15, 0.0f, 0}, {"full_zoom", 0, 16, 0.0f, 0},
+    {"full_spin", 0, 17, 0.0f, 0},       {"full_progressive", 0, 18, 0.0f, 0}, {"full_wave", 0, 19, 0.0f, 0},
+    {"full_convolve", 0, 20, 0.0f, 0},   {"full_bevel", 0, 21, 0.0f, 0},       {"full_hsl", 0, 22, 0.0f, 0},
+    {"panel_flat", 2, -1, 0.0f, 12},     {"panel_tilt", 2, -1, 0.6f, 12},      {"panel_steep", 2, -1, 1.4f, 12},
+    {"cards_tilt", 1, -1, 0.6f, 7},      {"full_tilt", 0, -1, 0.6f, 0},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -101,6 +109,24 @@ static void draw_content(LnvCanvas *c, LnvRect r)
     }
 }
 
+/* The most expensive kinds of lunivect/render2d_effects.h and a few of the others. */
+static LnvFilterOp effect(int filter)
+{
+    static const float emboss[9] = {-2.0f, -1.0f, 0.0f, -1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 2.0f};
+    const LnvVec2 middle = lnv_vec2((float)BW * 0.5f, (float)BH * 0.5f);
+    switch (filter) {
+    case 14: return lnv_effect_vignette(0.7f, 0.4f, 0.6f, lnv_color8(0u, 0u, 0u, 255u));
+    case 15: return lnv_effect_directional_blur(0.5f, 80.0f);
+    case 16: return lnv_effect_zoom_blur(middle, 0.2f);
+    case 17: return lnv_effect_spin_blur(middle, 0.2f);
+    case 18: return lnv_effect_progressive_blur(lnv_vec2(0.0f, 0.0f), lnv_vec2(0.0f, (float)BH), 24.0f, 0.0f);
+    case 19: return lnv_effect_wave(0.0f, 6.0f, 60.0f, 1.0f);
+    case 20: return lnv_effect_convolve(emboss, 0.0f, 0.0f);
+    case 21: return lnv_effect_bevel(6.0f, -2.2f, 0.7f, 0.6f);
+    default: return lnv_effect_hsl(1.0f, 0.3f, 0.0f);
+    }
+}
+
 static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
 {
     LnvCanvasLayer l = lnv_canvas_layer_default();
@@ -121,12 +147,20 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
     if (s->filter == 10) op = lnv_filter_noise(0.1f);
     if (s->filter == 12 || s->filter == 13) op = lnv_filter_bloom(s->sigma, 1.5f);
     if (s->filter == 13) op.u.bloom.threshold = 0.5f;
+    if (s->filter >= 14) op = effect(s->filter);
     l.bounds = r;
-    if (s->filter != 0) {
+    if (s->filter > 0) {
         l.filters = &op;
         l.filter_count = 1u;
     }
-    lnv_canvas_push_layer(c, &l);
+    if (s->filter < 0) {
+        const LnvMat4 m = lnv_mat4_tilt(lnv_vec2(r.x + r.w * 0.5f, r.y + r.h * 0.5f), 0.0f, s->sigma, 2.0f * r.w);
+        LnvCanvasWarp warp = lnv_canvas_warp_default();
+        warp.matrix = &m;
+        lnv_canvas_push_warp_layer(c, &l, &warp);
+    } else {
+        lnv_canvas_push_layer(c, &l);
+    }
     if (s->kind == 9) {
         LnvPaint ink = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 255u));
         int i;

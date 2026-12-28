@@ -154,6 +154,8 @@ LNV_API LnvFilterOp lnv_effect_luminance_to_alpha(void);                        
 | `render2d.unused_styles`、`ui.unused_parts` | 没有叫到的一个都不在 |
 | 1080p 一层，单遍的效果，集成显卡 | 0.5 毫秒以内；`directional`、`zoom`、`spin` 1.5 毫秒以内 |
 
+做完以后量的（MSVC x64，Release，链接后）：不用的界面程序多约 2.8 KB（滤镜的混合 1.6 KB，`filter.c` 1.0 KB），比目标多一点。每个效果的着色器带 D3D11 和 D3D12 时是 4.4–9.5 KB，`bevel`、`convolve`、`glitch`、`hsl`、`sharpen`、`chroma_key`、`vignette` 七个超过了 6 KB：算的东西多，不再压。带上 Vulkan 每个再加 3.7–9 KB。第一次用到时另有 7.5 KB 公用的代码。速度在 RTX 4070 Laptop 上量，单遍的 0.01–0.23 毫秒，三种长模糊 0.23–0.31 毫秒；没有集成显卡可量。
+
 ## 7. 测试
 
 - 逐像素：每个效果和 C 里照公式写的慢算法对照（误差 2 级以内），在 1 倍、1.5 倍、旋转 30°、只露出四分之一时各一次。

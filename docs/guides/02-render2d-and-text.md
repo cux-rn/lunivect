@@ -311,9 +311,9 @@ if (layout != NULL) {
 
 ## 2.7 画面效果、自己写滤镜、蒙版
 
-实验性接口（`RFC-0052`）。`lunivect/render2d_effects.h` 里有二十一种现成的效果，叫到哪个才链接哪个（Windows 上每个 5 到 9 KB）：
+实验性接口（`RFC-0052`）。`lunivect/render2d_effects.h` 里有二十种现成的效果，叫到哪个才链接哪个（Windows 上每个 9 到 20 KB，第一次用到时另加 7.5 KB；不带 Vulkan 的少一半左右）：
 
-![其中二十种](images/render2d-effects.png)
+![二十种效果](images/render2d-effects.png)
 
 | 从左到右 | |
 |---|---|
@@ -321,7 +321,6 @@ if (layout != NULL) {
 | 第二行 | `_wave`、`_ripple`、`_swirl`、`_vignette`、`_chromatic_aberration` |
 | 第三行 | `_pixelate`、`_dots`、`_scanlines`、`_glitch`、`_sharpen` |
 | 第四行 | `_hsl`、`_convolve`、`_chroma_key`、`_bevel`、`_luminance_to_alpha` |
-| 不在图上 | `_fade`：往一个方向淡出，做倒影用 |
 
 每个函数返回一个 `LnvFilterOp`，和 `lnv_filter_blur` 这些一样用：放进图层、毛玻璃，或者控件的 `filter`、`backdropFilter`。长度是 DIP，角度是弧度，位置从控件的左上角算起。
 

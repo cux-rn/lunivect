@@ -44,7 +44,6 @@
                   "src/render2d/shaders/generated/fx_sharpen.h",
                   "src/render2d/shaders/generated/fx_bevel.h",
                   "src/render2d/shaders/generated/fx_vignette.h",
-                  "src/render2d/shaders/generated/fx_fade.h",
                   "src/render2d/shaders/generated/fx_chromatic_aberration.h",
                   "src/render2d/shaders/generated/fx_pixelate.h",
                   "src/render2d/shaders/generated/fx_dots.h",
