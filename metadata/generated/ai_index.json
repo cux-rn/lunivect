@@ -105,6 +105,23 @@
       "events": []
     },
     {
+      "name": "ParticleView",
+      "id": 54,
+      "base": "Node",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Decorative view that drives and draws a Render2D LnvParticles pool without blocking hit tests.",
+      "properties": [
+        "hitTestVisible",
+        "playing",
+        "playbackSpeed"
+      ],
+      "events": [
+        "onFinish"
+      ]
+    },
+    {
       "name": "Absolute",
       "id": 3,
       "base": "Control",

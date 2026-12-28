@@ -501,6 +501,53 @@ static void test_corrupt_limits_and_4billion(void)
     lnv_tracking_allocator_destroy(&track);
 }
 
+/* A file that ends anywhere: an error or the frames before, and nothing is read behind the end. Each piece is in memory of its own size,
+ * so that a sanitizer sees it (the fuzzer found a GIF that ends in the description of a frame). */
+static void test_every_length(void)
+{
+    static const char *const k_files[8] = {"anim_gif_disposals.gif", "anim_gif_once.gif", "still_opaque.gif", "anim_apng_ops.png",
+                                           "anim_webp_ops.webp", "anim_webp_lossy_alpha.webp", "still_lossless.webp", "still_lossy.webp"};
+    const LnvImageCodec *codecs[2];
+    LnvImageAnimationDesc ad = lnv_image_animation_desc_default();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    size_t i, len;
+
+    codecs[0] = lnv_image_codec_gif();
+    codecs[1] = lnv_image_codec_webp();
+    ad.codecs = codecs;
+    ad.codec_count = 2u;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    for (i = 0u; i < 8u; ++i) {
+        size_t full = 0u;
+        LnvImageInfo want, info;
+        unsigned char *data = ia_read_data_(k_files[i], &full);
+        LNV_REQUIRE(data != NULL);
+        LNV_REQUIRE(lnv_image_info(ctx, data, full, &want) == LNV_OK);
+        for (len = 1u; len < full; ++len) {
+            unsigned char *part = (unsigned char *)malloc(len);
+            LnvImageAnimation *anim = NULL;
+            LnvImageFrame fr;
+            LnvResult r;
+            uint32_t frames = 0u;
+            LNV_REQUIRE(part != NULL);
+            memcpy(part, data, len);
+            if (lnv_image_info(ctx, part, len, &info) == LNV_OK) LNV_CHECK(info.width > 0u && info.width <= want.width && info.height <= want.height);
+            r = lnv_image_animation_create(ctx, part, len, &ad, &anim);
+            LNV_CHECK((r == LNV_OK) == (anim != NULL));
+            while (r == LNV_OK && frames < 20u) {
+                r = lnv_image_animation_next(anim, &fr);
+                frames++;
+            }
+            LNV_CHECK(r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY);
+            lnv_image_animation_destroy(anim);
+            free(part);
+        }
+        free(data);
+    }
+    lnv_context_destroy(ctx);
+}
+
 static void test_oom_and_lazy_prev(void)
 {
     static const char *const k_files[3] = {"anim_gif_disposals.gif", "anim_apng_ops.png", "anim_webp_ops.webp"};
@@ -605,5 +652,6 @@ LNV_TEST_SUITE(image_anim) = {
     {"image_anim.still_and_missing_codec", test_still_and_missing_codec},
     {"image_anim.corrupt_limits_and_4billion", test_corrupt_limits_and_4billion},
     {"image_anim.oom_and_lazy_prev", test_oom_and_lazy_prev},
+    {"image_anim.every_length", test_every_length},
 };
 LNV_TEST_SUITE_COUNT(image_anim);

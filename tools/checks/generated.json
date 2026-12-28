@@ -166,6 +166,7 @@
         "docs/api/widgets/MenuSeparator.md",
         "docs/api/widgets/Node.md",
         "docs/api/widgets/Panel.md",
+        "docs/api/widgets/ParticleView.md",
         "docs/api/widgets/ProgressBar.md",
         "docs/api/widgets/PropertyGrid.md",
         "docs/api/widgets/RadioButton.md",

@@ -70,6 +70,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"FontPicker", LNV_WIDGET_FONT_PICKER},
     {"EffectText", LNV_WIDGET_EFFECT_TEXT},
     {"AnimatedImage", LNV_WIDGET_ANIMATED_IMAGE},
+    {"ParticleView", LNV_WIDGET_PARTICLE_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -1167,6 +1168,7 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     case LNV_WIDGET_TEXT:
     case LNV_WIDGET_EFFECT_TEXT:
     case LNV_WIDGET_ANIMATED_IMAGE:
+    case LNV_WIDGET_PARTICLE_VIEW:
     case LNV_WIDGET_TREE_VIEW:
         return true;
     default:
@@ -1198,7 +1200,7 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
         if (base->state_size > 0u && !lnv_uireg_is_open_(base->id)) {
             return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
                                      "cannot extend '%s'. Of the built-in classes with a state only AnimatedImage, Button, EffectText, "
-                                     "ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
+                                     "ListView, ParticleView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
                                      "of the widget instead", base->name, base->name);
         }
         if (base->state_size > 0u) cls->kind = base->kind;

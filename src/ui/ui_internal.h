@@ -1374,6 +1374,7 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_spin_box_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_particle_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;
@@ -1452,6 +1453,8 @@ extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CAN
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 /* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
 extern bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);
+extern bool lnv_particles_has_homes_(const LnvParticles *p);
+extern bool lnv_particles_settle_(LnvParticles *p);                 /* what is seen of them when there is to be less motion */
 extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
                                            float (*line_dx)(const void *user, uint32_t line), const void *user);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
@@ -1918,10 +1921,11 @@ float lnv_uisticky_shift_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvRect lnv_uisticky_base_bounds_(const LnvUi *ui, const LnvUiNode_ *n);   /* its bounds without the shift */
 /* After `sv` has placed its content: `top` and `bottom` of what can be seen, in `sv`. */
 void lnv_uisticky_place_(LnvUi *ui, const LnvUiNode_ *sv, float top, float bottom, bool scrolls);
-void lnv_uisticky_check_(LnvUi *ui);                    /* after layout: who is not in that ScrollView any more, or hidden */
-/* How far down `sv` has to be scrolled, which is at `now`, for `target` to be in `view` and not under what is stuck there. `io_box`:
- * where it is in `sv`, and then where it will be. */
-float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect *io_box, float now, float most);
+void lnv_uisticky_check_(LnvUi *ui);                    /* after layout and motions: who is not in that ScrollView any more, or hidden */
+/* How far down `sv` has to be scrolled, which is at `now` and was at `laid` in the last layout, for `target` to be in `view` and not
+ * under what is stuck there. `io_box`: where it is in `sv`, and then where it will be. */
+float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect *io_box, float laid, float now,
+                           float most);
 void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset);
 float lnv_lay_snap_edge_(float dip, float scale);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);

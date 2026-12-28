@@ -50,6 +50,7 @@ TARGETS = [
     "collate",
     "r2d_path",
     "cube_lut",
+    "particle_homes",
     "font",
     "text_layout",
     "android_fonts_xml",

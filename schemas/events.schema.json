@@ -155,7 +155,8 @@
       "routing": "direct",
       "args": null,
       "argsByWidget": {
-        "AnimatedImage": null
+        "AnimatedImage": null,
+        "ParticleView": null
       },
       "doc": "Fired when a finite-loop animation completes its last loop and stops on the final frame. Experimental."
     },

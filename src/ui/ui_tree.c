@@ -1189,8 +1189,8 @@ LnvResult lnv_ui_update(LnvUi *ui)
             }
         }
     }
-    if (r == LNV_OK && ui->sticky_nodes.count > 0u) lnv_uisticky_check_(ui);
     if (r == LNV_OK && ui->motion != NULL) ui->motion->hooks->end_layout(ui);
+    if (r == LNV_OK && ui->sticky_nodes.count > 0u) lnv_uisticky_check_(ui); /* now it is known what goes with a motion */
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
        mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11).
        Clear the same bits on active secondary viewports too so idle floating aux windows stop

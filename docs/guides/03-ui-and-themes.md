@@ -976,4 +976,125 @@ if (lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &contacts) == LNV_OK) {
 - `header_of` 每次更新只问十几行，但要快：分组很多时先把每组开头的行号存成数组，用二分查找。
 - 仅用于单列竖排 `ListView`；横向列表和网格模式（`minTileExtent > 0`）不会调用 `header_of`。
 
+## 3.16 粒子（`LnvParticles` 与 `ParticleView`）
+
+实验性接口（`RFC-0051`）把粒子池（`render2d_particles.h`）和独立控件 `ParticleView` 分开：不用时不链接，不增加体积；需要时可挂在 `ParticleView` 里自动走时间，也可在自己写的控件里直接推进和绘制。
+
+### 撒彩纸
+
+`ParticleView` 默认 `hitTestVisible = false`（盖在按钮上方不挡点击），读屏跳过。用 `lnv_particle_style_confetti()` 配好彩纸池，需要庆祝时调 `lnv_particle_view_burst`：
+
+```c
+LnvParticleStyle ps = lnv_particle_style_confetti();
+LnvParticles *confetti = NULL;
+LnvNode pv = {0u};
+
+(void)lnv_ui_register_widget_particle_view(ui);
+if (lnv_particles_create(ctx, 256u, 1u, &ps, &confetti) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_PARTICLE_VIEW, &pv) == LNV_OK &&
+    lnv_particle_view_set(ui, pv, confetti, true) == LNV_OK) {
+    confetti = NULL; /* 交由控件在换池或销毁时自动释放 */
+    (void)lnv_particle_view_burst(ui, pv, lnv_vec2(160.0f, 120.0f), 80u);
+}
+lnv_particles_destroy(confetti); /* 未交出时自行释放；NULL 安全 */
+```
+
+- 粒子都消失以后，`ParticleView` 不再要帧（不耗电），发一次 `onFinish`。有 `rate` 的（雪）一直在出生，不会结束，也不发。
+- 系统设了“减少动画”时不画，下一次更新就发 `onFinish`，等着它的流程不会卡住。飞到一半才设的也一样。所以别在 `onFinish` 里马上再放一次：那时会一帧接一帧地发；要一直有的用 `rate`。
+- 控件淡出时，自己的粒子（`take` 是 `true`）跟着淡出。应用的粒子，还有用应用的图片画的，控件一销毁就不再画：销毁控件以后可以马上销毁它们。
+
+### 背景里飘雪
+
+把 `area` 铺满整个窗口（一片雪只落两百来个 DIP，在半空淡入、淡出），先推进几秒，让第一帧就到处都有雪，再交给放在底层的 `ParticleView`：
+
+```c
+LnvParticleStyle snow_style = lnv_particle_style_snow();
+LnvParticles *snow = NULL;
+LnvNode bg_pv = {0u};
+
+snow_style.area = lnv_rect(0.0f, -60.0f, 800.0f, 600.0f);
+if (lnv_particles_create(ctx, 512u, 42u, &snow_style, &snow) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_PARTICLE_VIEW, &bg_pv) == LNV_OK) {
+    lnv_particles_advance(snow, 6000000000LL); /* 预推进 6 秒 */
+    if (lnv_particle_view_set(ui, bg_pv, snow, true) == LNV_OK) {
+        snow = NULL;
+    }
+}
+lnv_particles_destroy(snow);
+```
+
+### 一句话变成另一句
+
+用 `lnv_particle_homes_from_text`（`render2d_text.h`）把两段排好的文字采样成目标点；先后传给 `lnv_particles_set_homes`，原有的粒子飞向新的字，颜色和大小一起变过去，个数取两者中大的，不会突然多出来或者消失。`gravity`、`turbulence` 不是 0，或者用 `RECT`、`IMAGE` 又设了 `spin`、`tumble` 时，它们到了也停不下来，会一直要帧：
+
+```c
+LnvTextEngine *te = NULL;
+LnvTextLayout *first_layout = NULL;
+LnvTextLayout *second_layout = NULL;
+LnvParticleStyle morph_style = lnv_particle_style_default();
+LnvParticles *morph = NULL;
+LnvParticleHome homes[1024];
+uint32_t hcount = 0u;
+
+morph_style.size_min = 3.0f;
+morph_style.size_max = 3.0f;
+morph_style.home_time = 0.6f;
+if (te != NULL && first_layout != NULL && second_layout != NULL &&
+    lnv_particles_create(ctx, 1024u, 7u, &morph_style, &morph) == LNV_OK) {
+    if (lnv_particle_homes_from_text(te, first_layout, lnv_vec2(0.0f, 0.0f), 3.0f, homes, 1024u, &hcount) == LNV_OK) {
+        (void)lnv_particles_set_homes(morph, homes, hcount);
+    }
+    if (lnv_particle_homes_from_text(te, second_layout, lnv_vec2(0.0f, 0.0f), 3.0f, homes, 1024u, &hcount) == LNV_OK) {
+        (void)lnv_particles_set_homes(morph, homes, hcount);
+    }
+    lnv_particles_destroy(morph);
+}
+```
+
+### 在自己写的控件里直接用 `LnvParticles`
+
+不经过 `ParticleView` 时，在自己的控件的 `LNV_UI_EVENT_TIMER` 里推进粒子并定下一次，在 `draw` 里以控件左上角为原点画。撒的时候调 `my_spark_start`，第一次定时从那里开始：
+
+```c
+typedef struct MySparkState {
+    LnvParticles *pool;
+    int64_t last_ns;
+} MySparkState;
+
+static bool my_spark_event(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    MySparkState *st = (MySparkState *)self->state;
+    if (ev->type != LNV_UI_EVENT_TIMER || ev->args == NULL) return false;
+    if (((const LnvTimerEventArgs *)ev->args)->id != 1u) return false;
+    if (st->pool != NULL && !lnv_particles_at_rest(st->pool)) {
+        int64_t now = lnv_ui_time_ns(self->ui);
+        int64_t dt = st->last_ns > 0 ? (now - st->last_ns) : 0;
+        if (dt > 100000000LL) dt = 100000000LL;
+        st->last_ns = now;
+        lnv_particles_advance(st->pool, dt);
+        lnv_node_invalidate_render(self->ui, self->node);
+        if (!lnv_particles_at_rest(st->pool)) {
+            (void)lnv_widget_set_timer(self, 1u, now + 16000000LL);
+        }
+    }
+    return true;
+}
+
+static void my_spark_start(const LnvWidgetSelf *self, LnvVec2 at)
+{
+    MySparkState *st = (MySparkState *)self->state;
+    if (st->pool == NULL || lnv_particles_burst(st->pool, at, 40u) == 0u) return;
+    st->last_ns = lnv_ui_time_ns(self->ui);
+    (void)lnv_widget_set_timer(self, 1u, st->last_ns);
+}
+
+static void my_spark_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const MySparkState *st = (const MySparkState *)self->state;
+    if (st->pool != NULL) {
+        lnv_particles_draw(st->pool, canvas, lnv_vec2(bounds.x, bounds.y));
+    }
+}
+```
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

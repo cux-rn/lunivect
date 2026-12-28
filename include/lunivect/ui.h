@@ -12,6 +12,7 @@
 #include "lunivect/animation.h"
 #include "lunivect/core.h"
 #include "lunivect/render2d.h"
+#include "lunivect/render2d_particles.h"
 #include "lunivect/text.h"
 #include "lunivect/ui_widgets.h"
 
@@ -1082,8 +1083,8 @@ typedef struct LnvEventDesc {
 /* The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
  * written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
  * and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
- * built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ScrollArea, ScrollView, Slider, TabView,
- * TableView, Text and TreeView.
+ * built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ParticleView, ScrollArea, ScrollView, Slider,
+ * TabView, TableView, Text and TreeView.
  * Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
  * one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
  * even that way: put one inside of the widget. */
@@ -2938,6 +2939,38 @@ typedef struct LnvUiFrames {
  * @stability experimental
  */
 LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFrames *frames);
+
+/* ==== ParticleView (T6-FX-08, RFC-0051 §3) =================================================== */
+
+/**
+ * Attach `p` to a `ParticleView` node so the view draws it and advances its time while visible (NULL detaches).
+ * When `take` is true, the view owns `p` and destroys it when replaced or when the node is destroyed; on error
+ * `p` remains owned by the caller. When `take` is false, `p` must outlive the attachment.
+ * @thread ui-thread
+ * @ownership Transfers ownership of `p` on LNV_OK when `take` is true; otherwise borrows `p`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool take);
+
+/**
+ * Return the `LnvParticles` pool currently attached to a `ParticleView` node (or NULL if none or invalid).
+ * @thread ui-thread
+ * @ownership Borrowed from the view (or the caller if attached with `take = false`).
+ * @return Attached `LnvParticles *` or NULL.
+ * @stability experimental
+ */
+LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node);
+
+/**
+ * Trigger `lnv_particles_burst` at `at` (view-local DIP) on the attached pool and wake the view to draw it.
+ * Under reduced motion (without homes), schedules `onFinish` on the next update without drawing.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);
 
 /* ==== Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3) ======================= */
 

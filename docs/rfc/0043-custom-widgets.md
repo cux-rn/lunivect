@@ -438,7 +438,7 @@ LNV_API LnvResult lnv_scroll_area_follow_pointer(LnvUi *ui, LnvNode node, const 
 lnv_ui_register_widget: 'HexList' is based on 'ListView', which has a state of its own. Set LNV_WIDGET_CLASS_EXTENDS_BASE in
 `flags`, or fill in the callbacks that would get the wrong state: draw, event, semantic_info
 lnv_ui_register_widget: 'MyField': cannot extend 'TextField'. Of the built-in classes with a state only AnimatedImage, Button,
-EffectText, ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a TextField inside of the widget instead
+EffectText, ListView, ParticleView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a TextField inside of the widget instead
 ```
 
 能选的类列在错误文字里，写错的人一看就知道。
