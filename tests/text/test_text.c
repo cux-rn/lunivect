@@ -5939,6 +5939,60 @@ static void test_ellipsis_caret_and_64k(void)
         free(big);
     }
 
+    /* 3. A long run of what has no place of its own in a bidi line (WS, BN), in front of a letter: still linear. */
+    {
+        static const char *const unit[2] = {" ", "\xE2\x80\x8B"};
+        const uint32_t n = 20000u;
+        uint32_t u;
+        for (u = 0u; u < 2u; ++u) {
+            size_t ul = strlen(unit[u]);
+            char *big = (char *)malloc((size_t)n * ul + 8u);
+            uint32_t k;
+            LNV_REQUIRE(big != NULL);
+            big[0] = 'a';
+            for (k = 0u; k < n; ++k) memcpy(big + 1u + (size_t)k * ul, unit[u], ul);
+            memcpy(big + 1u + (size_t)n * ul, "b\nc", 4u);
+            ld.text = big;
+            ld.text_len = (size_t)n * ul + 4u;
+            ld.wrap = LNV_TEXT_WRAP_NONE;
+            ld.max_width = 0.0f;
+            ld.max_lines = 1u;
+            ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+            lnv_text_perf_reset_counters_();
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            LNV_CHECK(lnv_text_perf_layout_scan_steps_() <= (uint64_t)n * 16u);
+            lnv_text_layout_destroy(ly);
+            free(big);
+        }
+    }
+
+    /* 4. A tab that turns out wider beside the ellipsis than it was in its place: what has no width does not go one by one. */
+    {
+        const uint32_t n = 3000u;
+        char *big = (char *)malloc((size_t)n * 3u + 16u);
+        LnvTextMetrics tm;
+        uint32_t k;
+        size_t at;
+        LNV_REQUIRE(big != NULL);
+        memcpy(big, "aaaaaaa", 7u);
+        at = 7u;
+        for (k = 0u; k < n; ++k, at += 3u) memcpy(big + at, "\xE2\x80\x8B", 3u);
+        memcpy(big + at, "\tb", 2u);
+        ld.text = big;
+        ld.text_len = at + 2u;
+        ld.max_lines = 0u;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_START;
+        for (ld.max_width = 20.0f; ld.max_width < 90.0f; ld.max_width += 5.0f) {
+            lnv_text_perf_reset_counters_();
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            lnv_text_layout_metrics(ly, &tm);
+            LNV_CHECK(tm.truncated);
+            LNV_CHECK(lnv_text_perf_layout_scan_steps_() <= (uint64_t)n * 16u);
+            lnv_text_layout_destroy(ly);
+        }
+        free(big);
+    }
+
     lnv_font_collection_release(col);
     lnv_text_engine_destroy(eng);
     lnv_context_destroy(ctx);
@@ -6251,6 +6305,43 @@ static void test_justify_rfc0045(void)
         /* The word space between the two Arabic words (glyph 4 -> glyph 5) expanded. */
         LNV_CHECK((r0.positions[5].x - r0.positions[4].x) > (r0s.positions[5].x - r0s.positions[4].x) + 1.0f);
 
+        lnv_text_layout_destroy(ly_start);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* What takes no room (U+200B: a line may end here) is not a second place between the same two characters. */
+    {
+        static const char k_plain[] = "\xE4\xB8\x80\xE4\xB8\x81\xE4\xB8\x83\xE4\xB8\x82\xE4\xB8\x83\xE4\xB8\x81\xE4\xB8\x80\xE4\xB8\x82";
+        char marked[sizeof(k_plain) + 6u];
+        LnvTextLine lp, lm;
+        uint32_t k;
+        memcpy(marked, k_plain, 6u);
+        memcpy(marked + 6u, "\xE2\x80\x8B\xE2\x80\x8B", 6u);
+        memcpy(marked + 12u, k_plain + 6u, sizeof(k_plain) - 6u);
+        ld.direction = LNV_TEXT_DIRECTION_LTR;
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+        ld.max_width = 60.0f;
+        ld.text = k_plain;
+        ld.text_len = sizeof(k_plain) - 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_start) == LNV_OK);
+        ld.text = marked;
+        ld.text_len = sizeof(k_plain) + 5u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_line(ly_start, 0u, &lp));
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &lm));
+        LNV_REQUIRE(lp.end >= 9u && lm.end == lp.end + 6u);
+        LNV_CHECK_NEAR(lp.width, 60.0f, 0.01f);
+        LNV_CHECK_NEAR(lm.width, 60.0f, 0.01f);
+        for (k = 0u; k < lp.end; k += 3u) {
+            LnvTextPosition pos;
+            LnvTextCaret cp, cm;
+            pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+            pos.offset = k;
+            lnv_text_layout_caret(ly_start, pos, &cp);
+            pos.offset = k < 6u ? k : k + 6u;
+            lnv_text_layout_caret(ly, pos, &cm);
+            LNV_CHECK_NEAR(cm.primary.x, cp.primary.x, 0.02f);
+        }
         lnv_text_layout_destroy(ly_start);
         lnv_text_layout_destroy(ly);
     }

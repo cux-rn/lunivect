@@ -1179,7 +1179,14 @@ typedef struct LyParaEmitCtx_ {
 static bool ly_is_l1_ws_or_iso(SBBidiType bt)
 {
     return bt == SBBidiTypeWS || bt == SBBidiTypeFSI || bt == SBBidiTypeLRI || bt == SBBidiTypeRLI ||
-           bt == SBBidiTypePDI || bt == SBBidiTypeBN;
+           bt == SBBidiTypePDI;
+}
+
+/* Looked through by UAX #9 L1, and takes the level of the white space before it, as in SBParagraphCreateLine. */
+static bool ly_is_l1_passed(SBBidiType bt)
+{
+    return bt == SBBidiTypeBN || bt == SBBidiTypeLRE || bt == SBBidiTypeRLE || bt == SBBidiTypeLRO ||
+           bt == SBBidiTypeRLO || bt == SBBidiTypePDF;
 }
 
 static LnvResult ly_emit_item_range(const LyParaEmitCtx_ *ec, uint32_t line_idx, size_t r0, size_t r1, uint8_t rlevel,
@@ -1281,22 +1288,30 @@ static bool ly_ell_push_seg(const LnvAllocator *alloc, LyEllSeg_ **segs, uint32_
 }
 
 /* Append codepoint range [cp0, cp1) split into contiguous bidi-level runs with UAX #9 L1 applied. */
-static bool ly_ell_append_range(const LnvAllocator *alloc, LyEllSeg_ **segs, uint32_t *cnt, uint32_t *cap,
+static bool ly_ell_append_range(LyBuilder_ *b, const LnvAllocator *alloc, LyEllSeg_ **segs, uint32_t *cnt, uint32_t *cap,
                                 LyEllSeg_ *stack_buf, size_t para_cp, const SBLevel *levels,
                                 const SBBidiType *bidi_types, uint8_t base_lvl, size_t cp0, size_t cp1,
                                 bool is_suffix, size_t l1_tail_start)
 {
-    size_t cp = cp0;
+    size_t cp = cp0, look = cp0; /* [cp, look) is all white space, isolates, and what is looked through */
+    bool after_ws = false;       /* and has begun with one of the former */
     while (cp < cp1) {
         uint8_t lvl = (uint8_t)levels[cp - para_cp];
         SBBidiType bt = bidi_types[cp];
         if (cp >= l1_tail_start || bt == SBBidiTypeS || bt == SBBidiTypeB) {
             lvl = base_lvl;
-        } else if (ly_is_l1_ws_or_iso(bt)) {
+        } else if (ly_is_l1_ws_or_iso(bt) || ly_is_l1_passed(bt)) {
             /* UAX #9 L1: whitespace/isolate immediately preceding S or B resets to base level. */
-            size_t look = cp + 1u;
-            while (look < cp1 && ly_is_l1_ws_or_iso(bidi_types[look])) look++;
-            if (look < cp1 && (bidi_types[look] == SBBidiTypeS || bidi_types[look] == SBBidiTypeB)) {
+            if (look <= cp) {
+                look = cp + 1u;
+                after_ws = false;
+            }
+            if (ly_is_l1_ws_or_iso(bt)) after_ws = true;
+            while (look < cp1 && (ly_is_l1_ws_or_iso(bidi_types[look]) || ly_is_l1_passed(bidi_types[look]))) {
+                look++;
+                b->perf_scan_steps++;
+            }
+            if (after_ws && look < cp1 && (bidi_types[look] == SBBidiTypeS || bidi_types[look] == SBBidiTypeB)) {
                 lvl = base_lvl;
             }
         }
@@ -1315,6 +1330,12 @@ static bool ly_ell_append_range(const LnvAllocator *alloc, LyEllSeg_ **segs, uin
         cp++;
     }
     return true;
+}
+
+/* `dropped` beside `cl` has gone and the line is still too wide. */
+static bool ly_drop_at_ellipsis(const LyCluster_ *cl, const LyCluster_ *dropped)
+{
+    return cl->is_space || dropped->advance <= 0.0f;
 }
 
 static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line_idx, const LyLineDraft_ *dr,
@@ -1411,14 +1432,15 @@ static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line
         }
         /* UAX #9 L1 trailing whitespace/isolate reset at logical end of kept suffix (ellipsis is ON, stops L1). */
         if (s_cp1 > s_cp0) {
-            while (l1_tail_start > s_cp0) {
-                SBBidiType bt = bidi_types[l1_tail_start - 1u];
-                if (ly_is_l1_ws_or_iso(bt) || bt == SBBidiTypeS || bt == SBBidiTypeB) l1_tail_start--;
-                else break;
+            size_t q;
+            for (q = s_cp1; q > s_cp0; --q) {
+                SBBidiType bt = bidi_types[q - 1u];
+                if (ly_is_l1_ws_or_iso(bt) || bt == SBBidiTypeS || bt == SBBidiTypeB) l1_tail_start = q - 1u;
+                else if (!ly_is_l1_passed(bt)) break;
             }
         }
 
-        if (!ly_ell_append_range(ec->alloc, &segs, &nsegs, &seg_cap, stack_segs, para_cp, levels, bidi_types, base_lvl,
+        if (!ly_ell_append_range(ec->b, ec->alloc, &segs, &nsegs, &seg_cap, stack_segs, para_cp, levels, bidi_types, base_lvl,
                                  p_cp0, p_cp1, false, p_cp1)) {
             res = LNV_ERR_OUT_OF_MEMORY;
         }
@@ -1434,7 +1456,7 @@ static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line
             }
         }
         if (res == LNV_OK &&
-            !ly_ell_append_range(ec->alloc, &segs, &nsegs, &seg_cap, stack_segs, para_cp, levels, bidi_types, base_lvl,
+            !ly_ell_append_range(ec->b, ec->alloc, &segs, &nsegs, &seg_cap, stack_segs, para_cp, levels, bidi_types, base_lvl,
                                  s_cp0, s_cp1, true, l1_tail_start)) {
             res = LNV_ERR_OUT_OF_MEMORY;
         }
@@ -1493,18 +1515,20 @@ static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line
         }
         if (res != LNV_OK) return res;
 
-        /* Rule 6: if re-shaping widened past max_width, drop one cluster adjacent to "..." and retry. */
+        /* Rule 6: if re-shaping widened past max_width, drop one cluster adjacent to "..." and retry. One without a width
+         * goes with the next: a long run of them would be shaped again for each. */
         if (ec->desc->max_width > 0.0f && pen_x > ec->desc->max_width + 1e-4f &&
             (p_end > c_lo || s_start < c_hi)) {
+            ec->b->perf_scan_steps += ec->b->glyph_count - b_glyph0;
             ec->b->run_count = b_run0;
             ec->b->glyph_count = b_glyph0;
             *ec->missing_glyphs = saved_missing;
             if (p_end > c_lo && (s_start >= c_hi || eff_ov == LNV_TEXT_OVERFLOW_ELLIPSIS || shrink_prefix_turn)) {
                 p_end--;
-                while (p_end > c_lo && clusters[p_end - 1u].is_space) p_end--;
+                while (p_end > c_lo && ly_drop_at_ellipsis(&clusters[p_end - 1u], &clusters[p_end])) p_end--;
             } else if (s_start < c_hi) {
                 s_start++;
-                while (s_start < c_hi && clusters[s_start].is_space) s_start++;
+                while (s_start < c_hi && ly_drop_at_ellipsis(&clusters[s_start], &clusters[s_start - 1u])) s_start++;
             }
             shrink_prefix_turn = !shrink_prefix_turn;
             continue;
@@ -1513,6 +1537,21 @@ static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line
         *out_pen_x = pen_x;
         return LNV_OK;
     }
+}
+
+typedef enum LyJustify_ {
+    LY_JUSTIFY_OTHER_,
+    LY_JUSTIFY_SPACE_,
+    LY_JUSTIFY_CJK_,
+    LY_JUSTIFY_NONE_         /* not seen (U+200B, U+2060, ...): its neighbours are neighbours of each other */
+} LyJustify_;
+
+static LyJustify_ ly_justify_kind(const char *text, size_t text_len, size_t off)
+{
+    uint32_t cp = (off < text_len) ? lnv_utf8_decode(text, text_len, &off) : 0u;
+    if (ly_is_justify_space_cp(cp)) return LY_JUSTIFY_SPACE_;
+    if (ly_is_cjk_justify_cp(cp)) return LY_JUSTIFY_CJK_;
+    return ly_is_default_ignorable(cp) ? LY_JUSTIFY_NONE_ : LY_JUSTIFY_OTHER_;
 }
 
 /* Distribute `max_width - *io_pen_x` evenly across word spaces and CJK/fullwidth cluster boundaries
@@ -1535,11 +1574,10 @@ static void ly_justify_line(LyBuilder_ *b, const char *text_copy, size_t text_le
         uint32_t g = run->glyph_offset, g_end = g + run->pub.glyph_count;
         while (g < g_end) {
             size_t cl = b->glyph_clusters[g];
-            size_t off = cl;
-            uint32_t cp = (off < text_len) ? lnv_utf8_decode(text_copy, text_len, &off) : 0u;
+            LyJustify_ kind = ly_justify_kind(text_copy, text_len, cl);
             uint32_t g_next = g + 1u;
             while (g_next < g_end && b->glyph_clusters[g_next] == cl) g_next++;
-            if (!ly_is_justify_space_cp(cp)) {
+            if (kind == LY_JUSTIFY_OTHER_ || kind == LY_JUSTIFY_CJK_) {
                 if (first_ns_g == UINT32_MAX) first_ns_g = g;
                 last_ns_g = g;
             }
@@ -1557,15 +1595,13 @@ static void ly_justify_line(LyBuilder_ *b, const char *text_copy, size_t text_le
             uint32_t g_next = g + 1u;
             while (g_next < g_end && b->glyph_clusters[g_next] == cl) g_next++;
             if (g >= first_ns_g && g <= last_ns_g) {
-                size_t off = cl;
-                uint32_t cp = (off < text_len) ? lnv_utf8_decode(text_copy, text_len, &off) : 0u;
-                bool is_sp = ly_is_justify_space_cp(cp);
-                bool is_cjk = !is_sp && ly_is_cjk_justify_cp(cp);
-                if (is_sp) {
+                LyJustify_ kind = ly_justify_kind(text_copy, text_len, cl);
+                bool is_cjk = kind == LY_JUSTIFY_CJK_;
+                if (kind == LY_JUSTIFY_SPACE_) {
                     n_opp++;
                     has_prev = true;
                     prev_space = true;
-                } else {
+                } else if (kind != LY_JUSTIFY_NONE_) {
                     if (has_prev && !prev_space && (prev_cjk || is_cjk)) n_opp++;
                     has_prev = true;
                     prev_space = false;
@@ -1591,11 +1627,10 @@ static void ly_justify_line(LyBuilder_ *b, const char *text_copy, size_t text_le
             uint32_t g_next = g + 1u, gi;
             while (g_next < g_end && b->glyph_clusters[g_next] == cl) g_next++;
             if (g >= first_ns_g && g <= last_ns_g) {
-                size_t off = cl;
-                uint32_t cp = (off < text_len) ? lnv_utf8_decode(text_copy, text_len, &off) : 0u;
-                bool is_sp = ly_is_justify_space_cp(cp);
-                bool is_cjk = !is_sp && ly_is_cjk_justify_cp(cp);
-                if (!is_sp && has_prev && !prev_space && (prev_cjk || is_cjk)) {
+                LyJustify_ kind = ly_justify_kind(text_copy, text_len, cl);
+                bool is_sp = kind == LY_JUSTIFY_SPACE_;
+                bool is_cjk = kind == LY_JUSTIFY_CJK_;
+                if (!is_sp && kind != LY_JUSTIFY_NONE_ && has_prev && !prev_space && (prev_cjk || is_cjk)) {
                     b->glyph_advances[prev_g_last] += delta;
                     if (prev_ri != ri) b->runs[prev_ri].x_max += delta;
                     shift += delta;
@@ -1613,10 +1648,12 @@ static void ly_justify_line(LyBuilder_ *b, const char *text_copy, size_t text_le
                     has_prev = true;
                     prev_space = true;
                 } else {
-                    has_prev = true;
-                    prev_space = false;
-                    prev_cjk = is_cjk;
-                    prev_ri = ri;
+                    if (kind != LY_JUSTIFY_NONE_) {
+                        has_prev = true;
+                        prev_space = false;
+                        prev_cjk = is_cjk;
+                    }
+                    prev_ri = ri; /* the room goes right before the next character that is seen */
                     prev_g_last = g_next - 1u;
                 }
             } else {
