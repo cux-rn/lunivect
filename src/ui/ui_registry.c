@@ -254,6 +254,15 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"color", LNV_PROP_COLOR},
     {"showAlpha", LNV_PROP_SHOW_ALPHA},
     {"family", LNV_PROP_FAMILY},
+    {"enterMotion", LNV_PROP_ENTER_MOTION},
+    {"exitMotion", LNV_PROP_EXIT_MOTION},
+    {"moveMotion", LNV_PROP_MOVE_MOTION},
+    {"motionId", LNV_PROP_MOTION_ID},
+    {"motionDuration", LNV_PROP_MOTION_DURATION},
+    {"motionDistance", LNV_PROP_MOTION_DISTANCE},
+    {"motionScale", LNV_PROP_MOTION_SCALE},
+    {"motionBounce", LNV_PROP_MOTION_BOUNCE},
+    {"motionStagger", LNV_PROP_MOTION_STAGGER},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */

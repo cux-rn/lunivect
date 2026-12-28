@@ -63,7 +63,10 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle)
     if (raw == 0u) return NULL;
     n = (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw);
     if (n == NULL) return NULL;
-    if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) return NULL;
+    if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u &&
+        (ui->motion == NULL || !ui->motion->draw_exiting || (n->layout.motion_flags & LNV_UI_MOT_EXITING) == 0u)) {
+        return NULL;
+    }
     return n;
 }
 
@@ -720,6 +723,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uisb_destroy_(ui);
     lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
+    if (ui->motion != NULL) ui->motion->hooks->destroy(ui);
 
     /* Reclaim root subtree, then any detached live nodes. */
     if (ui->root.id != 0u) {
@@ -1031,7 +1035,13 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if ((ui->tree_dirty & ~(LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS)) != 0u) ui->cursor_stale = true;
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
+    if (r == LNV_OK && ui->motion != NULL) ui->motion->hooks->begin_update(ui);
     if (r == LNV_OK) r = lnv_ui_update_styles_(ui);
+    if (ui->motion == NULL && ui->motion_props_used && !ui->motion_logged) {
+        ui->motion_logged = true;
+        lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                      "motion properties set without calling lnv_ui_enable_motion");
+    }
 
     /* 4b. Move focus out if the focused node became hidden/collapsed/disabled during reconcile (RFC-0011 §7.3). */
     if (r == LNV_OK) {
@@ -1068,6 +1078,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             }
         }
     }
+    if (r == LNV_OK && ui->motion != NULL) ui->motion->hooks->end_layout(ui);
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
        mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11).
        Clear the same bits on active secondary viewports too so idle floating aux windows stop
@@ -1152,6 +1163,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     }
     if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
     if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
+    if (ui->motion != NULL && ui->motion->hooks->needs_frame(ui, &deadline)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -1160,6 +1172,12 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     }
     if (out_deadline_ns != NULL) *out_deadline_ns = deadline;
     return false;
+}
+
+void lnv_ui_finish_motion(LnvUi *ui)
+{
+    if (ui == NULL || lnv_ui_check_mutable_(ui, "lnv_ui_finish_motion") != LNV_OK) return;
+    if (ui->motion != NULL) ui->motion->hooks->finish(ui);
 }
 
 void lnv_ui_invalidate(LnvUi *ui)

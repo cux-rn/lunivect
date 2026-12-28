@@ -237,7 +237,16 @@
     "textDrag": 182,
     "textDecoration": 183,
     "textDecorationColor": 184,
-    "textDecorationStyle": 185
+    "textDecorationStyle": 185,
+    "enterMotion": 200,
+    "exitMotion": 201,
+    "moveMotion": 202,
+    "motionId": 203,
+    "motionDuration": 204,
+    "motionDistance": 205,
+    "motionScale": 206,
+    "motionBounce": 207,
+    "motionStagger": 208
   },
   "events": {
     "onChange": 256,

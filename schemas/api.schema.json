@@ -19044,6 +19044,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_enable_motion",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_finish_motion",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API void lnv_ui_finish_motion(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_node_states",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvStates lnv_node_states(const LnvUi *ui, LnvNode node);",
@@ -25307,6 +25319,60 @@
           "name": "LNV_PROP_TEXT_DECORATION_STYLE",
           "header": "lunivect/ui_widgets.h",
           "value": "185u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_MOTION",
+          "header": "lunivect/ui_widgets.h",
+          "value": "200u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_EXIT_MOTION",
+          "header": "lunivect/ui_widgets.h",
+          "value": "201u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MOVE_MOTION",
+          "header": "lunivect/ui_widgets.h",
+          "value": "202u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MOTION_ID",
+          "header": "lunivect/ui_widgets.h",
+          "value": "203u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MOTION_DURATION",
+          "header": "lunivect/ui_widgets.h",
+          "value": "204u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MOTION_DISTANCE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "205u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MOTION_SCALE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "206u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MOTION_BOUNCE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "207u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MOTION_STAGGER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "208u",
           "stability": "stable"
         },
         {

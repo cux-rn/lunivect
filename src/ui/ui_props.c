@@ -320,6 +320,35 @@ static const LnvUiStoredVal_ *lnv_uiprop_find_with_class_default_(const LnvUi *u
     return has_cls_def ? lnv_uiprop_find_class_default_(ui, n, prop_id) : NULL;
 }
 
+/* Compact check for any non-default RFC-0046 motion property (IDs 200..208) without bloating non-motion binaries. */
+static bool lnv_uiprop_has_motion_(LnvUi *ui, const LnvUiNode_ *n)
+{
+    uint32_t i;
+    bool found = false;
+    for (i = 0u; i < n->own_prop_count && !found; ++i) {
+        LnvPropId id = n->own_props[i].prop_id;
+        if (id >= LNV_PROP_ENTER_MOTION && id <= LNV_PROP_MOTION_STAGGER) {
+            const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, id);
+            if (pe != NULL && !lnv_uival_equals_(&n->own_props[i].value, &pe->default_val)) found = true;
+        }
+    }
+    if (!found && n->style_set != NULL) {
+        for (i = 0u; i < n->style_set->entry_count && !found; ++i) {
+            LnvPropId id = n->style_set->entries[i].prop_id;
+            if (id >= LNV_PROP_ENTER_MOTION && id <= LNV_PROP_MOTION_STAGGER &&
+                lnv_uiprop_find_own_(n, id) == NULL) {
+                const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, id);
+                if (pe != NULL && n->style_set->entries[i].val != NULL &&
+                    !lnv_uival_equals_(n->style_set->entries[i].val, &pe->default_val)) {
+                    found = true;
+                }
+            }
+        }
+    }
+    if (found) ui->motion_props_used = true;
+    return found;
+}
+
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)
 {
     const LnvUiStoredVal_ *sv;
@@ -406,6 +435,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         if (sv != NULL && sv->type == LNV_VALUE_SHADOWS && sv->u.shadows.count > 0u) flags |= LNV_UI_HOT_FLAG_SHADOW;
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_BACKDROP_FILTER, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_FILTERS && sv->u.filters.count > 0u) flags |= LNV_UI_HOT_FLAG_BACKDROP;
+        if (has_any_override && lnv_uiprop_has_motion_(ui, n)) flags |= LNV_UI_HOT_FLAG_MOTION;
         n->layout_cache.flags = flags;
 
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_Z_INDEX, has_any_override, has_cls_def);
@@ -585,6 +615,18 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         if (v.u.shadows.count > 0u) n->layout_cache.flags |= LNV_UI_HOT_FLAG_SHADOW;
         else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_SHADOW);
+        break;
+    case LNV_PROP_ENTER_MOTION:
+    case LNV_PROP_EXIT_MOTION:
+    case LNV_PROP_MOVE_MOTION:
+    case LNV_PROP_MOTION_ID:
+    case LNV_PROP_MOTION_DURATION:
+    case LNV_PROP_MOTION_DISTANCE:
+    case LNV_PROP_MOTION_SCALE:
+    case LNV_PROP_MOTION_BOUNCE:
+    case LNV_PROP_MOTION_STAGGER:
+        if (lnv_uiprop_has_motion_(ui, n)) n->layout_cache.flags |= LNV_UI_HOT_FLAG_MOTION;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MOTION);
         break;
     case LNV_PROP_Z_INDEX:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
