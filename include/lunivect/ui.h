@@ -2577,7 +2577,9 @@ typedef struct LnvListChange {
 typedef void (*LnvListModelChangedFn)(void *user, const LnvListChange *change);
 
 /**
- * What a view asks its model, at any time on the thread of the UI, also during the layout.
+ * What a view (`ListView`, `TableView`, `ComboBox`) asks its model, at any time on the thread of the UI, also during layout.
+ * Query callbacks (`count`, `item_key`, `item_view_type`, `index_of_key`) must not mutate the model or emit change
+ * notifications; defer model changes to an event handler or the next update.
  * `subscribe`: call `fn` when something has really changed, once for each change. A model that calls it each time it is asked
  * makes the view ask again, and the UI is drawn for ever.
  * @stability stable
@@ -2622,9 +2624,11 @@ typedef struct LnvSplitResizeEventArgs {
  *   LNV_ERR_OUT_OF_MEMORY lnv_ui_update returns it, and the next one asks for the item again; after any other error
  *   the row stays empty until the view is laid out for another reason.
  * - `bind_item` (required): binds `model` row `index` into `item_node`. The `ListView` retains ownership of
- *   `item_node`; `bind_item` must not destroy or reparent `item_node`.
+ *   `item_node`; `bind_item` must not destroy or reparent `item_node`, and must not mutate the model or emit model
+ *   change notifications (defer model changes to an event handler or the next update).
  * - `unbind_item` (optional): called before `item_node` is detached into the recycle pool or destroyed so the
- *   application can detach bindings or release row-attached resources. Must not destroy or reparent `item_node`.
+ *   application can detach bindings or release row-attached resources. Must not destroy or reparent `item_node`,
+ *   mutate the model, or emit model change notifications.
  * - `user`: opaque caller context passed to all callbacks; must outlive the delegate registration.
  */
 typedef struct LnvListViewDelegate {
