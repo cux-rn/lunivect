@@ -23,14 +23,14 @@
  *  Behind a blur, for glass that carries text. `ratio` 1..21, 4.5 for text and 3 for icons (WCAG); 1 changes nothing. */
 LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);
 
-/** What is around `center` `zoom` times as large, within `radius` DIP, with an edge that bends as a lens does. zoom 1: unchanged. */
-LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 center, float radius, float zoom);
+/** A circle around `center` that shows what is around `place` `zoom` times as large, with a rim that bends as a lens does. */
+LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radius, float zoom);
 ```
 
-1. **`legible`**：对每个像素（已经模糊过，所以是平滑的）求最小的 `a`，使 `mix(像素, ground, a)` 与 `text` 的 WCAG 对比度达到 `ratio`。混合在 sRGB 里做，和着色一样；亮度在线性空间算；在 0..1 上二分 6 次，误差不到 1/64。`ground` 自己都不够的时候给 1。
+1. **`legible`**：对每个像素（已经模糊过，所以是平滑的）求最小的 `a`，使 `mix(像素, ground, a)` 与 `text` 的 WCAG 对比度达到 `ratio`。混合在 sRGB 里做，和着色一样；亮度在线性空间算；在 0..1 上二分 5 次，最后一段按直线插值，不然平滑的背景上看得见 1/32 一级的台阶。`ground` 自己都不够的时候给 1。只往 `ground` 那一侧移，旁边的像素不会一个变亮一个变暗。
 2. 背后本来就够暗（或够亮）的地方不动，所以玻璃仍然透；只有真的看不清的地方才变浓。这就是它比固定着色好的地方。
-3. **`magnify`** 只往里采样，不需要 `outset`。放大的是已经画好的像素，2 倍以内清楚，更大的用 `MirrorView`。边上 15% 的一圈按球面弯。
-4. 和别的效果一样：参数夹到合法值，过渡逐个数插值；`legible` 的 `ratio` 从 1 起，`magnify` 的 `zoom` 从 1 起，都是“什么也不变”。
+3. **`magnify`**：`place` 和 `center` 分开，因为手指下面的字要显示在手指上方。放大的是已经画好的像素，2 倍以内清楚，更大的用 `MirrorView`。外圈的四分之一回到原来的大小，像厚的透镜；那里每个像素沿半径多采 3 次。
+4. 和别的效果一样：参数夹到合法值，过渡逐个数插值；`legible` 的 `ratio` 从 1 起（到 2 为止逐渐生效），`magnify` 在 `zoom` 为 1、`place` 就是 `center` 时，都是“什么也不变”。
 
 ## 3. `GlassView`（控件 57，单独登记）
 
@@ -38,7 +38,7 @@ LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 center, float radius, float zoom)
 
 | 属性 | 编号 | 类型 | 默认 | 说明 |
 |---|---|---|---|---|
-| `glassGroup` | 226 | Bool | false | 每个看得见的孩子各是一块玻璃，圆角用孩子的 `cornerRadius`；自己不是玻璃 |
+| `glassGroup` | 226 | Bool | false | 自己不是玻璃，而是把里面的 `GlassView`（隔几层都行）当成一块来画 |
 | `glassMerge` | 227 | Float，可以动画 | 0 | DIP：`glassGroup` 里比这近的两块连起来 |
 | `glassStyle` | 228 | Enum | `regular` | `clear` 更透，给照片和视频上面的按钮用 |
 | `glassPointerLight` | 229 | Bool | false | 鼠标在上面时高光朝着它转，离开时慢慢转回去 |
@@ -48,9 +48,11 @@ LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 center, float radius, float zoom)
 LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);
 ```
 
-1. **着色**是 `background`（纯色；没有写时用令牌 `color.glass.regular` 或 `color.glass.clear`）。**看得清**：滤镜是令牌 `material.glass`（默认模糊 σ 6、饱和度 1.3），后面自动接一个 `lnv_effect_legible(foreground, 着色去掉透明, 4.5)`；`clear` 用 3。应用不想要就写自己的 `backdropFilter`，那时照写的来，不再加。
+1. **着色**是 `background`（纯色；没有写时用主题令牌 `color.glass.regular` 或 `color.glass.clear`；内置主题里没有这两个，那时按文字的颜色选半透明的黑或白，不用玻璃的程序就不多带东西）。**看得清**：滤镜是主题令牌 `material.glass`（没有时模糊 σ 6、饱和度 1.3），后面自动接一个 `lnv_effect_legible(foreground, 着色去掉透明, 4.5)`（着色自己和文字的对比度不够时用黑或白）；`clear` 用 3。应用不想要就写自己的 `backdropFilter`，那时照写的来，不再加。
 2. **小的玻璃**：斜面和深度不超过短边的四分之一，所以 28 高的按钮也不会整个都是弯的。
-3. **`glassGroup`**：最多 8 块一次画；多的分几次，跨次的不会连起来。藏起来的、退场中的不算。中间空的地方点击穿过去。孩子跟着 `moveMotion` 动时，玻璃跟着动，靠近了自己连上。
+3. **`glassGroup`**：里面的 `GlassView` 自己不画，由最近的、开着 `glassGroup` 的那个一次画完，这样它们互相看不见、靠近了会连起来。排成一行就在里面放 `Row`，它自己没有排法。着色不同的分开画，不会连；一次最多 8 块，多的分几次。画在组里所有别的东西下面，所以组里只放玻璃和玻璃上面的内容。中间空的地方点击穿过去。
+   - 玻璃跟着孩子的位置动画走；渐显的孩子，玻璃从中心长出来，退场的缩回去。
+   - 中间隔着会裁剪的容器（`ScrollView`、`clip`）、`filter`、`TiltView`，或者转了角度的，自己画自己的，不连。
 4. **减少透明效果**、`LNV_RENDER2D_FILTERS=OFF`、高对比度主题：不画玻璃，画不透明的 `color.surface` 加 1 DIP 的边框，和 `backdropFilter` 一样。
 5. 按下时变大、弹回来用样式里的 `transform` 过渡，指南里给一个例子，不做成属性。
 6. 光的方向是整块共用的；`glassPointerLight` 停下来以后不要帧，减少动画时不动。
