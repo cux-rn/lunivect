@@ -78,7 +78,8 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 1. `dst` 宽或高不大于 0、变换不可逆：什么都不画。
 2. 播放时先关掉像素对齐（`lnv_canvas_push_snapping(false)`）：图里的矩形对齐了、旁边的曲线没有，两者之间会裂开。
 3. 画布上原有的变换、裁剪、不透明度、图层照常起作用。播放最多用 32 层栈、6 层图层（画布一共 64 和 8），剩下的不够时和现在一样：画布记录 `LNV_ERR_LIMIT_EXCEEDED`，这张图不画，后面的照画（用 `lnv_canvas_push_guard` 收住）。
-4. `tint` 乘在每个颜色上，包括渐变的每一段。`current` 自己的不透明度也乘。
+4. `tint` 乘在每个颜色上，包括渐变的每一段。`current` 自己的不透明度也乘。蒙版里面的颜色不是给人看的，是用来算透明度的：`tint` 和 `RECOLOR` 不碰它们。
+5. 画布开着像素对齐、变换只有平移和正的缩放时，`dst` 的左上角先取到整像素（大小不变），然后才关掉对齐。16 像素的描边图标里，2 像素的线要正好落在格子上才清楚；图标在居中时左上角常常落在半个像素上。
 
 ### 2.2 当图片用
 
@@ -114,8 +115,8 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 | 1 | 变换 | 6 个 `f32` | `push_transform` |
 | 2 | 裁成矩形 | x y w h | `push_clip_rect` |
 | 3 | 裁成路径 | 路径、规则 | `push_clip_path` |
-| 4 | 半透明的一层 | 不透明度 | `push_layer` |
-| 5 | 要蒙版的一层 | — | `push_layer` |
+| 4 | 半透明的一层 | x y w h、不透明度 | `push_layer` |
+| 5 | 要蒙版的一层 | x y w h | `push_layer` |
 | 6 | 从这里起是蒙版 | 1 = 按亮度 | `push_blend_layer(DST_IN)`，按亮度时加 `lnv_effect_luminance_to_alpha()` |
 | 7 | 弹出 | — | `pop`（5 和 6 一起弹） |
 | 8 | 填路径 | 路径、规则、画笔 | `fill_path`，椭圆渐变用 `fill_shape` |
@@ -128,7 +129,11 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 
 矩形和椭圆单独有命令，是因为画布用距离场画它们，边缘更准、也不用三角化。
 
-`lnv_drawing_create` 检查：每个数是有限的；每段路径在表里，而且动词要的点数正好等于给的点数（`lnv_path_validate`）；渐变段 2 到 16 个、偏移递增；虚线 1 到 64 个、不小于 0、和大于 0；进出配对，深度在 §2.1 的上限里；命令总字数、点数不超过 §5 的上限；`needs` 和真正用到的一致。检查过以后播放不再检查。
+4 和 5 的 x y w h 是里面的东西的包围盒（含描边），解析器算好：没有它，每一层都要一张和窗口一样大的纹理。
+
+第一个字里的字数含它自己，必须正好是这条命令（连画笔）应有的长度，所以游标总在前进。
+
+`lnv_drawing_create` 检查：每个数是有限的；每段路径在表里，而且动词要的点数正好等于给的点数（`lnv_path_validate`）；渐变段 2 到 16 个、偏移递增；虚线 1 到 64 个、不小于 0、和大于 0；进出配对，深度在 §2.1 的上限里；命令总字数、点数不超过 §5 的上限，几个命令指同一段路径时每次都算；`needs` 和真正用到的一致。检查过以后播放不再检查。
 
 以后加命令就升版本；旧程序读新版本返回 `LNV_ERR_UNSUPPORTED`。版本 1 的数据一直能读。
 
@@ -204,7 +209,7 @@ SVG 标准把“当图片用、不许动、不许读外面、不许运行”的�
 | 填充和描边 | `fill`、`fill-rule`、`fill-opacity`、`stroke`、`-width`、`-opacity`、`-linecap`、`-linejoin`、`-miterlimit`、`-dasharray`、`-dashoffset` |
 | 组合 | `opacity`、`clip-path`、`clip-rule`、`clipPathUnits`、`mask`、`maskUnits`、`maskContentUnits`、`mask-type`、`display`、`visibility`、`overflow`（`symbol` 和里层 `svg`） |
 | 位置 | `transform`（全部六种）、`viewBox`、`preserveAspectRatio`、`x`、`y`、`width`、`height` |
-| 样式 | 属性、`style="…"`、`<style>` |
+| 样式 | 属性、`style="…"`、`<style>`；`var(--名字, 后备)` 取后备（没有后备就当没写，记 `STYLE`） |
 | 颜色写法 | `#rgb`、`#rgba`、`#rrggbb`、`#rrggbbaa`、`rgb()`、`rgba()`、`hsl()`、`hsla()`、148 个颜色名、`transparent` |
 | 长度 | 数字、`px`、`pt`、`pc`、`mm`、`cm`、`in`、`em`、`rem`（都按 16）、`%` |
 
@@ -279,6 +284,7 @@ LnvResult app_icon_home(LnvContext *ctx, LnvDrawing **out_drawing);
 | 所有路径的点 | 262144；一条路径 65536（画布的上限） | 同上；一条路径超过时不画，记 `BROKEN` |
 | 解析时借用的内存 | 文件大小的 8 倍加 1 MiB | 超过就是 `LIMIT_EXCEEDED` |
 | LNVD | 16 MiB | 同上 |
+| 画一遍一共经过的点（同一段路径画几次算几次） | 1048576 | 同上。解析和 `lnv_drawing_create` 都查：几个字节的 `use` 可以把一条大路径画上万次 |
 
 任何输入都在线性或 `n log n` 的时间里结束；没有递归。
 
@@ -360,7 +366,7 @@ CMake 选项 `LNV_ENABLE_SVG`，默认关（`TASKS.md` 已定），CI 的预设�
 - **工具**：同样的输入同样的字节；生成的 `.c` 在三种编译器上没有警告，也能当 C++ 编译；重名、非法名字。
 - **参考图**：`ui_svg_icons`（一排图标，三种状态，深浅两张）、`svg_illustration`，五个后端。
 - **体积**：§7 每一行，`drawing.unused_parts` 进 CTest。
-- 统计一遍：Lucide、Material Symbols、Fluent、KDE Breeze 四套图标各随机 200 个，加几十张 Inkscape、Illustrator、Figma 导出的插图（图标几乎用不到 `pattern`、`marker`、`mix-blend-mode`、渐变的焦点，插图才会），用 `svgc check` 记下每一种省略的比例，由这个数决定要不要加这四样。文件只在本机用，不放进仓库，许可证各不相同。
+- 统计一遍：Lucide、Material Symbols、Fluent、KDE Breeze 四套图标各随机 200 个，加几十张 Inkscape、Illustrator、Figma 导出的插图（图标几乎用不到 `pattern`、`marker`、`mix-blend-mode`、渐变的焦点，插图才会），用 `svgc check` 记下每一种省略的比例，由这个数决定要不要加这四样。文件只在本机用，不放进仓库，许可证各不相同。结果在 §10.1。
 
 ## 10. 不做什么
 
@@ -368,12 +374,44 @@ CMake 选项 `LNV_ENABLE_SVG`，默认关（`TASKS.md` 已定），CI 的预设�
 - **滤镜**：画布有自己的滤镜，但和 SVG 的滤镜图不是一回事。
 - **动画、脚本、事件、链接**：要动的矢量图用以后的 Lottie 模块。
 - **外部引用和内嵌位图**：安全，也为了一张图就是一段数据。
-- **`pattern`、`marker`、渐变焦点、`mix-blend-mode`、`vector-effect`、`paint-order`、嵌套的 CSS 选择器、`@media`、CSS 变量**：图标和插图里少见。§9 最后那次统计要是显示某一项超过 2%，再加；格式留了版本号。
+- **`pattern`、`marker`、渐变焦点、`mix-blend-mode`、`vector-effect`、`paint-order`、嵌套的 CSS 选择器、`@media`、自己定义的 CSS 变量**：图标和插图里少见，数过了（§10.1）。格式留了版本号，以后能加。
 - **图里部件的单独控制**（按编号改颜色、动某一条路径）：需要对象树，和“一段只读数据”矛盾。要动的图标在画布上画，或拆成几张。
 - **`color()`、`lab()` 之类的宽颜色**：等 `RFC-0055` 做完，再决定格式要不要第 2 版。
 - **`.svgz`**：先解压再给我们。
 - **导出 SVG**。
 - **当成通用的 SVG 查看器**：不追求和浏览器逐像素一致，也不跑 W3C 的全套测试。
+
+### 10.1 数出来的
+
+定的规矩是：插图里超过 2% 的就进第一版。2026-12-29 数的，每个来源随机取，最多 200（图标）或 60（插图）个，读的是元素、属性和样式，不画。
+
+| | 图标 800 个 | 插图 649 张 | 决定 |
+|---|---|---|---|
+| `pattern` | 0 | 2（0.3%） | 不加 |
+| `marker` | 0 | 3（0.5%） | 不加 |
+| `mix-blend-mode` | 0 | 5（0.8%），集中在 Figma 导出的 | 不加 |
+| 渐变的焦点（`fx`、`fy`） | 0 | 4（0.6%） | 不加 |
+| 渐变超过 16 段 | 0 | 0 | 照 §3.2 |
+| `var(--名字, 后备)` | 0 | 34（5.2%） | **加**：取后备值 |
+| `paint-order` | 5（0.6%），多数写的是默认顺序 | 5（0.8%） | 不加 |
+| 径向渐变带变换 | 0 | 101（15.6%） | 本来就收 |
+| `clip-path`、`mask`、虚线 | — | 40（6.2%）、12（1.8%）、7（1.1%） | 本来就收 |
+| `<style>` | Breeze 里 79% | — | 本来就收 |
+| `filter` | 0 | 85（13.1%），几乎都是 Figma 导出的阴影和模糊 | 不收，提示里说 |
+| 文字、`image`、外部引用 | 0 | 37（5.7%）、7（1.1%）、1 | 不收，提示里说 |
+
+图标：Lucide（`lucide-static` 1.96.0）、Material Symbols（`@material-symbols/svg-400` 0.51.0）、Fluent（`@fluentui/svg-icons` 1.1.348）、KDE Breeze 6.33.0。插图：GitLab（`@gitlab/svgs` 3.177.0）、Fluent emoji（Figma 画的，树 `1ffb34c7`）、Noto emoji（Illustrator，`2D/svg` 树 `7f195353`）、OpenMoji 17.0.0、Devicon 2.18.0、flag-icons 7.10.0、Docusaurus（树 `a6c9d931`）、Inkscape 自带的例子、Breeze 64 像素以上的，和 GitHub 上搜到的 Illustrator、Inkscape、Figma 导出各 60 张。包的 SHA-256：
+
+```
+e1e6d57c1d6c0552c6fff61caff02af857ea46d65c37e9c370b68e6c6dbe15e3  breeze-icons-6.33.0.tar.xz
+55faf332b704730797ac13af8158324f35ac6e700076f9850c537d342a21ee58  lucide-static-1.96.0.tgz
+1309760a7a0593dc74b054aefa33e016839a6f6b07849741d269734631db93d7  material-symbols-svg-400-0.51.0.tgz
+480f00b88a01e901091be5fe3dfa2aeece46d3ad31da68414327a7e6161b0183  fluentui-svg-icons-1.1.348.tgz
+be45e897845ec83b7f2aff4fe6fb1918a43f2d04a0dbfd3e9b3432bc06f8159a  gitlab-svgs-3.177.0.tgz
+23b5d0751ccb12bb25ee94911f36c4c8d876f3096b47487a153c5628d49db534  devicon-2.18.0.tgz
+c2d5c433157b9acc4b712559ad4333405f781d77be14925e787a8e5885d1872b  flag-icons-7.10.0.tgz
+55ee7d13485dec86e9f38c1f3a645a13382d33ff97c0cd845ee824b0aef45e68  openmoji-17.0.0.tgz
+```
 
 ## 11. 出处
 
