@@ -917,13 +917,13 @@ if (cover_rgba != NULL &&
 }
 ```
 
-## 3.13 吸顶（`sticky` 与 `ListView.header_of`）
+## 3.15 吸顶（`sticky` 与 `ListView.header_of`）
 
 实验性接口（`RFC-0050`）提供两套吸顶办法：普通滚动页里的 `sticky` / `stickyOffset`，以及虚拟化长列表里的 `LnvListViewDelegate.header_of`。
 
 ### 设置页的分组标题（`ScrollView`）
 
-把每一组包在一个 `Column` 里，标题写 `sticky = "top"`（或用 `stickyOffset` 留出顶部距离）。标题在自己的父容器内容区内向下移，滚到该组末尾时自然跟着滑走；需要底部常驻操作条时写 `sticky = "bottom"`：
+把每一组包在一个 `Column` 里，标题写 `sticky = "top"`（用 `stickyOffset` 可以离上边远一点）。标题停在上边，这一组滚完时跟着走；底部的操作条写 `sticky = "bottom"`。旁边的导航栏也一样：放在 `Row` 里，写 `vAlign = "start"` 和 `sticky = "top"`。
 
 ```c
 LnvNode sv = {0u}, page = {0u}, section = {0u}, title = {0u};
@@ -939,8 +939,9 @@ if (lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK &&
 }
 ```
 
-- 只有距离最近的竖向 `ScrollView` 会吸顶，中间隔着 `ListView`、`ZoomArea` 等其他滚动控件时不生效。
-- 吸顶移动后自动画在同 `zIndex` 兄弟上方并优先命中，键盘焦点滚动时也会避开停住的标题和底栏。
+- **标题要有自己的 `background`**：内容从它底下滚过去，没有背景会透出来。
+- 只看离它最近的那个滚动控件，而且那要是一个能竖着滚的 `ScrollView`。中间隔着 `ListView`、`ScrollArea`、只能横着滚的 `ScrollView` 时没有效果。
+- 停住时画在兄弟的上面，点击也先问它；`zIndex` 不同的还是按 `zIndex`。用 Tab 和方向键移动焦点时，页面会滚到焦点看得见的地方，并且躲开停住的标题和底栏。
 
 ### 联系人列表的分组标题（`ListView`）
 
@@ -967,7 +968,9 @@ if (lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &contacts) == LNV_OK) {
 }
 ```
 
-- 停住的标题行始终保留原节点（不会被回收池拿走），选中态、焦点和内部状态都不丢；下一组标题上来时将其平滑顶走，不会重叠。
+- 标题那一行同样要有背景。
+- 停住的就是那一行自己的节点，选中、焦点和里面的状态都在；下一组的标题上来时把它顶走，不会重叠。
+- `header_of` 每次更新只问十几行，但要快：分组很多时先把每组开头的行号存成数组，用二分查找。
 - 仅用于单列竖排 `ListView`；横向列表和网格模式（`minTileExtent > 0`）不会调用 `header_of`。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

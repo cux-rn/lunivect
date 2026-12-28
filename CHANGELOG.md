@@ -9,6 +9,10 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- What stays at the edge while the rest scrolls (`T6-FX-10`, RFC-0050, experimental):
+  - Every widget has `sticky` (220, `none`/`top`/`bottom`) and `stickyOffset` (221). In a `ScrollView` it stays at that edge as long as its parent can be seen, above its siblings, also for clicks and screen readers. A custom widget class that registers one of these names with another type fails to register: rename it.
+  - `LnvListViewDelegate` has the new last member `header_of`: the header of the group at the top of a `ListView` stays there, and the next one pushes it out. Delegates of the old size work as before.
+- Tab, Shift+Tab, the arrow keys and `lnv_ui_move_focus` scroll the `ScrollView`, `ScrollArea` and `ZoomArea` around the control that gets the focus until it can be seen, not hidden behind what is stuck there. Until now the focus could go to where nobody saw it.
 - Moving images, WebP and colours of a picture (`T6-FX-11`, `T6-PAR-06`, RFC-0049, experimental):
   - `lnv_image_detect` and `lnv_image_info` know GIF and WebP. To decode them, put `lnv_image_codec_gif()` or `lnv_image_codec_webp()` in the new members `codecs`, `codec_count` of `LnvImageDecodeDesc` and `LnvImageProviderDesc`; without that they say `LNV_ERR_UNSUPPORTED` and name the codec, and nothing of it is in the program.
   - Added `LnvImageAnimation`: the frames of a GIF, APNG or WebP one after the other, put together, with their times and what has changed.
