@@ -239,6 +239,14 @@ static void test_sixteen_bits(void)
 
 static uint32_t icl_be32_(const unsigned char *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
+static void icl_put32_(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
 static unsigned char *icl_chunk_(unsigned char *png, size_t len, const char *type)
 {
     size_t off = 8u;
@@ -297,6 +305,27 @@ static void test_order(void)
     memcpy(icl_chunk_(data, len, "cHRM") + 16u, icl_chunk_(copy, len, "cHRM") + 16u, 24u);
     LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
     LNV_CHECK(info.source == LNV_IMAGE_COLOR_GAMMA && info.ignored);
+
+    /* 45455 is what is written for sRGB, and what lies next to it is meant so. */
+    memcpy(data, copy, len);
+    for (i = 0u; i < 3u; ++i) icl_chunk_(data, len, order[i].type)[4] = 'x';
+    icl_chunk_(data, len, "cHRM")[4] = 'x';
+    for (i = 45400u; i <= 45510u; ++i) {
+        icl_put32_(icl_chunk_(data, len, "gAMA") + 8, i);
+        LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
+        LNV_CHECK(info.source == LNV_IMAGE_COLOR_GAMMA && !info.ignored && info.convert == (i < 45405u || i > 45505u));
+    }
+    /* The first of two counts, here one that cannot be read, */
+    memcpy(data, copy, len);
+    LNV_REQUIRE(icl_chunk_(data, len, "gAMA") < icl_chunk_(data, len, "iCCP") && icl_chunk_(data, len, "gAMA") < icl_chunk_(data, len, "cICP"));
+    memcpy(icl_chunk_(data, len, "gAMA") + 4, "cICP", 4u);
+    LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
+    LNV_CHECK(info.source == LNV_IMAGE_COLOR_ICC && !info.ignored && info.convert);
+    /* and what comes after the picture does not. */
+    memcpy(data, copy, len);
+    memcpy(icl_chunk_(data, len, "cHRM") + 4, "IDAT", 4u);   /* it is the first of them */
+    LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
+    LNV_CHECK(info.source == LNV_IMAGE_COLOR_NONE && !info.convert);
     free(copy);
     free(data);
     lnv_context_destroy(ctx);
@@ -330,6 +359,20 @@ static void test_cicp(void)
         LNV_CHECK_NEAR(info.max_nits, c[i].hdr ? 1000.0f : 0.0f, 0.01f);
     }
     free(data);
+    /* The brightest pixel, else the brightest that the screen of its author can do. HLG is of no fixed brightness: 1000. */
+    data = icl_file_("cicp_pq.png", &len);
+    LNV_REQUIRE(data != NULL);
+    for (i = 0u; i < 4u; ++i) {
+        static const float nits[4] = {2000.0f, 1000.0f, 4000.0f, 1000.0f};
+        LnvImageColorInfo info = lnv_image_color_info_init();
+        icl_chunk_(data, len, "cICP")[8 + 1] = i == 1u ? 18u : 16u;
+        if (i == 2u) icl_chunk_(data, len, "cLLI")[4] = 'x';
+        if (i == 3u) icl_chunk_(data, len, "mDCV")[4] = 'x';
+        LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
+        LNV_CHECK(info.hdr);
+        LNV_CHECK_NEAR(info.max_nits, nits[i], 0.01f);
+    }
+    free(data);
     lnv_context_destroy(ctx);
 }
 
@@ -357,14 +400,6 @@ static unsigned char *icl_tag_(unsigned char *icc, const char *name)   /* its en
     }
     LNV_CHECK(false);
     return icc;
-}
-
-static void icl_put32_(unsigned char *p, uint32_t v)
-{
-    p[0] = (unsigned char)(v >> 24);
-    p[1] = (unsigned char)(v >> 16);
-    p[2] = (unsigned char)(v >> 8);
-    p[3] = (unsigned char)v;
 }
 
 /* Profiles with one thing wrong: the picture is decoded as if there were none. The JPEG has its profile as it is, not compressed. */
@@ -471,6 +506,29 @@ static void test_jpeg_parts(void)
         data[at[1] + 1u] = 0xE2u;
         data[at[2] + 4u] = 'I';
     }
+    free(data);
+    lnv_context_destroy(ctx);
+}
+
+/* The header of a WebP says whether there is a profile. */
+static void test_webp_flag(void)
+{
+    LnvContext *ctx = NULL;
+    size_t len = 0u;
+    unsigned char *data = icl_file_("p3.webp", &len);
+    LnvImageColorInfo info = lnv_image_color_info_init();
+    LNV_REQUIRE(data != NULL);
+    LNV_CHECK_OK(lnv_context_create(NULL, &ctx));
+    LNV_REQUIRE(memcmp(data + 12, "VP8X", 4u) == 0 && (data[20] & 0x20u) != 0u && memcmp(data + 30, "ICCP", 4u) == 0);
+    LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
+    LNV_CHECK(info.source == LNV_IMAGE_COLOR_ICC && info.convert && !info.ignored);
+    data[30] = 'X';
+    LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
+    LNV_CHECK(info.source == LNV_IMAGE_COLOR_ICC && !info.convert && info.ignored);
+    data[30] = 'I';
+    data[20] = (unsigned char)(data[20] & ~0x20u);
+    LNV_CHECK_OK(lnv_image_color_info(ctx, data, len, &info));
+    LNV_CHECK(info.source == LNV_IMAGE_COLOR_NONE && !info.convert && !info.ignored);
     free(data);
     lnv_context_destroy(ctx);
 }
@@ -951,6 +1009,7 @@ LNV_TEST_SUITE(image_color) = {
     {"image_color.bombs", test_bombs},
     {"image_color.oom", test_oom},
     {"image_color.arguments", test_arguments},
+    {"image_color.webp_flag", test_webp_flag},
     {"image_color.webp_lossless_alpha", test_webp_lossless_alpha},
     {"image_color.animation", test_animation},
     {"image_color.provider", test_provider},

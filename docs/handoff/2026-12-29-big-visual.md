@@ -89,3 +89,14 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - **没有跑过，要架构师跑**：`gpu.d3d11.swapchain_color_space`、`gpu.d3d12.swapchain_color_space`、`gpu.vulkan.swapchain_color_space`（隐藏的真窗口）、`conformance.app.color`（会开一个小窗口）。
 - **没有人看过样子**：`examples/color-demo`，怎么看写在窗口里。最好在开着 HDR 的屏幕上看，再拖到另一块屏幕、开关 HDR、调“SDR 内容亮度”。
 - 已知的限制：窗口不出帧、也没有被激活时，在系统设置里拖“SDR 内容亮度”，要到窗口下次激活才跟上（RFC §10.1）。
+
+## 8. 图片的颜色（RFC-0055 第 3 批）
+
+`LnvImageDecodeDesc.color = lnv_image_color_srgb()` 一行：带 P3、Adobe RGB 等说明的图片颜色对。要留住 sRGB 之外的颜色和 HDR 的亮度，用 `lnv_image_decode_wide`，画的时候用 `LNV_RENDER2D_IMAGE_RGBA16F`，比白亮的再用 `lnv_render2d_image_create_hdr`。不写 `color` 的和以前逐字节一样。
+
+- `src/image/image_color.c` 从容器里找说明、转换；`src/image/icc.c` 读配置文件；`src/render2d/image_hdr.c` 画比目标亮的图片，借视频的着色器。三个都是用到才链接。
+- 期望值由 `tests/image/make_color_images.py` 算，它不看 C 的代码；测试图和 `image_color_expected.h` 都由它生成，改了要重跑它。
+- 顺手修了 KI-2245（带配置文件又带透明的无损 WebP 解不开）。
+- fuzz：`fuzz_image_color`、`fuzz_icc`，ASan + UBSan 各跑了 5 分钟，没有发现。
+- 浮点图片的绘制在 D3D11、D3D12、软件 Vulkan 上测过；**没有在 GLES3、GL33、Metal 上跑过**。
+- 故意改坏过 70 处左右；没有用例能发现、又会让用户看到错的都补了。剩下没有用例的一处：图片提供者按两倍内存估算要转换的图片，只影响同时解码几张。

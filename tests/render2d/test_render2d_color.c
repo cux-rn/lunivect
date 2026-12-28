@@ -1159,6 +1159,9 @@ static void co_draw_picture(LnvCanvas *c, void *user)
         lnv_canvas_push_transform(c, &turn);
         lnv_canvas_draw_image(c, image, &part, lnv_rect(-10.0f, -10.0f, 20.0f, 20.0f), lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
         lnv_canvas_pop(c);
+        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(100.0f, y + 15.0f, 20.0f, 20.0f), lnv_corner_radii(10.0f));
+        lnv_canvas_draw_image(c, image, &part, lnv_rect(100.0f, y + 15.0f, 20.0f, 20.0f), lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+        lnv_canvas_pop(c);
     }
 }
 
@@ -1200,6 +1203,13 @@ static void co_check_picture(const SfFx *f, const CoPicture *s, double max_light
     int row, i, k, n;
     for (row = 0; row < 2; ++row) {
         const bool map = row == 1 && max_light > screen->headroom;
+        CoPixel in_circle = co_picture(s->texel[2], map, max_light * screen->white, screen, linear, white, 1.0), corner = in_circle;
+        corner.c[0] = corner.c[1] = corner.c[2] = 0.0;   /* clipped off: the black below */
+        if (!bytes) {
+            co_expect(f, 110, row * 40 + 25, in_circle, 0.004, what);
+            co_expect(f, 101, row * 40 + 16, corner, 0.0005, what);
+            co_expect(f, 118, row * 40 + 33, corner, 0.0005, what);
+        }
         for (i = 0; i < CO_TEXELS * 2 + 2; ++i) {
             const double *texel = s->texel[i < CO_TEXELS * 2 ? i % CO_TEXELS : 2];
             const bool second = i >= CO_TEXELS && i < CO_TEXELS * 2;

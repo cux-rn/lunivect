@@ -84,6 +84,7 @@ static unsigned char *lnv_image_test_data_(const char *name, size_t *len)
         LNV_IMAGE_TEST_FILE_("color/p3_parts.jpg"),
         LNV_IMAGE_TEST_FILE_("color/p3_table.png"),
         LNV_IMAGE_TEST_FILE_("color/p3_three.png"),
+        LNV_IMAGE_TEST_FILE_("color/p3_white.png"),
         LNV_IMAGE_TEST_FILE_("color/rgb_in_gray.png"),
         LNV_IMAGE_TEST_FILE_("color/small.png"),
         LNV_IMAGE_TEST_FILE_("color/srgb_chunk.png"),

@@ -154,11 +154,11 @@ def profile(tags, space=b"RGB ", pcs=b"XYZ ", version=4, cls=b"mntr"):
     return data + struct.pack(">I", len(tags)) + table + body
 
 
-def matrix_profile(xy, curves, version=4, extra=()):
+def matrix_profile(xy, curves, version=4, extra=(), white=1.0):
     m = colorants(xy)
     tags = [(b"wtpt", tag_xyz(D50))]
     for i, n in enumerate((b"r", b"g", b"b")):
-        tags.append((n + b"XYZ", tag_xyz([m[r][i] for r in range(3)])))
+        tags.append((n + b"XYZ", tag_xyz([m[r][i] * white for r in range(3)])))
     for i, n in enumerate((b"r", b"g", b"b")):
         tags.append((n + b"TRC", curves[i % len(curves)]))
     return profile(tags + list(extra), version=version)
@@ -171,8 +171,8 @@ SRGB_PARA = [2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045]
 # Greys, ramps, the corners of the cube, skin and sky, and a few with alpha: 16 colours of 16 bits, of which files with 8 have the
 # high byte.
 PICTURE = [(0, 0, 0, 255), (255, 255, 255, 255), (128, 128, 128, 255), (17, 17, 17, 255),
-           (255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (255, 255, 0, 255),
-           (0, 255, 255, 255), (255, 0, 255, 255), (224, 172, 140, 255), (96, 150, 220, 255),
+           (255, 255, 0, 255), (0, 255, 0, 255), (0, 255, 255, 255), (0, 0, 255, 255),   # each differs from the last in one channel
+           (255, 0, 255, 255), (255, 0, 0, 255), (224, 172, 140, 255), (96, 150, 220, 255),
            (200, 40, 60, 128), (30, 160, 90, 64), (5, 9, 2, 200), (250, 251, 247, 0)]
 GREY = [(v, v, v, a) for v, a in ((0, 255), (255, 255), (128, 255), (17, 255), (1, 255), (2, 255), (64, 255), (200, 255),
                                   (230, 255), (99, 255), (40, 255), (180, 255), (128, 128), (60, 64), (222, 200), (90, 0))]
@@ -282,6 +282,8 @@ def main():
     # Each channel a curve of its own
     add("p3_three.png", png([iccp(matrix_profile(P3, [para(0, [1.5]), para(0, [2.0]), para(0, [2.5])]))]), 3,
         curves=[lambda v: v ** 1.5, lambda v: v ** 2.0, lambda v: v ** 2.5], matrix=m_p3, wide=True)
+    # The colorants add up to a white that is a little darker than white: as rounded ones do, but more of it
+    add("p3_white.png", png([iccp(matrix_profile(P3, [para(3, SRGB_PARA)], white=0.985))]), 3, curves=s, matrix=m_p3, wide=True)
     # Smaller than sRGB: 8 bits are enough for lnv_image_color_wide too
     small = [(0.600, 0.340), (0.310, 0.570), (0.160, 0.080), D65]
     add("small.png", png([iccp(matrix_profile(small, [para(3, SRGB_PARA)]))]), 3, curves=s, matrix=to_srgb(small))

@@ -273,12 +273,12 @@ LNV_INLINE LnvValue lnv_value_color_wide(LnvColor color);
 
 ```c
 /** What to do with the description of the colours in a file. Static, never freed. */
-typedef struct LnvImageColor LnvImageColor;
-LNV_API const LnvImageColor *lnv_image_color_srgb(void);   /* convert to sRGB; brighter than white is tone mapped */
-LNV_API const LnvImageColor *lnv_image_color_wide(void);   /* keep all colours: extended sRGB in half floats where 8 bits do not do */
+typedef struct LnvImageColorMode LnvImageColorMode;
+LNV_API const LnvImageColorMode *lnv_image_color_srgb(void);   /* convert to sRGB; brighter than white is tone mapped */
+LNV_API const LnvImageColorMode *lnv_image_color_wide(void);   /* keep all colours: extended sRGB in half floats where 8 bits do not do */
 
 /* 接在 LnvImageDecodeDesc 末尾 */
-    const LnvImageColor *color;       /* default NULL: the values of the file, to be treated as sRGB, as until now */
+    const LnvImageColorMode *color;       /* default NULL: the values of the file, to be treated as sRGB, as until now */
 
 typedef uint32_t LnvImageColorSource;
 #define LNV_IMAGE_COLOR_NONE    0u    /* the file says nothing: sRGB */
@@ -320,12 +320,12 @@ LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_
 LNV_API void lnv_wide_image_free(LnvWideImage *image);
 
 /* 接在 LnvImageProviderDesc 末尾 */
-    const LnvImageColor *color;           /* default NULL */
+    const LnvImageColorMode *color;           /* default NULL */
 ```
 
 - `lnv_image_decode`（输出 `LnvImage`，永远 RGBA8）收到 `lnv_image_color_wide()`：`LNV_ERR_INVALID_ARGUMENT`，文字里说用 `lnv_image_decode_wide`。
-- 图片提供者用 `wide` 时，`LnvImageReadyView.reserved[0]` 改名 `format`（一个字节，值是 `LNV_IMAGE_PIXELS_*`；旧程序读到的一直是 0 = RGBA8），`reserved[1..2]` 不变；`max_light` 从新函数 `lnv_image_provider_max_light(provider, req_id)` 取，因为这个结构的断言不许有新字段。缓存按字节算预算，所以浮点图占两倍是如实计的；缓存键包括 `color`。
-- 动图（APNG、WebP）：`LnvImageAnimation` 打开时读一次说明，每帧照样转；GIF 没有颜色说明。
+- 图片提供者用 `wide` 时，`LnvImageReadyView.reserved[0]` 改名 `format`（一个字节，值是 `LNV_IMAGE_PIXELS_*`；旧程序读到的一直是 0 = RGBA8），`reserved[1..2]` 不变；`max_light` 从新函数 `lnv_image_provider_max_light(provider, req_id)` 取，因为这个结构的断言不许有新字段。缓存按字节算预算，所以浮点图占两倍是如实计的；缓存键不含 `color`：每个提供者只有一种。
+- 动图（APNG、WebP）：`LnvImageAnimationDesc.color`，打开时读一次说明，每帧照样转；GIF 没有颜色说明。只有 `lnv_image_color_srgb()`；`lnv_image_color_wide()` 返回 `LNV_ERR_INVALID_ARGUMENT`。
 
 ### 4.8 Media（`gpu.h`、`media.h`）
 
@@ -418,7 +418,7 @@ PNG 里同时有几种时，按标准的优先级：`cICP`、`iCCP`、`sRGB`、`
 
 - `cICP`：`Matrix Coefficients` 必须是 0，`Full Range` 必须是 1（窄范围的当坏的）。原色收 1、9、12，传递函数收 1、6、13、14、15（sRGB 一类）、4（2.2）、8（线性）、16（PQ）、18（HLG）；别的当坏的。
 - `gAMA` 单独出现、值在 45455 ± 50 里、没有 `cHRM`（或 `cHRM` 就是 sRGB 的）：当 sRGB，不转换。几乎所有老的截图都写着 45455，它们的本意就是 sRGB。`gAMA` 是 0、`cHRM` 的三角形面积是 0：当坏的。
-- 坏的说明不让图片解码失败：按 sRGB 显示，`ignored` 为真。浏览器也是这样；图片能看比颜色精确更要紧。
+- 坏的说明不让图片解码失败：落到下一种；一种能用的都没有才按 sRGB 显示，`ignored` 为真。浏览器也是这样；图片能看比颜色精确更要紧。
 
 ### 8.2 ICC（`src/image/icc.c`，按 ICC.1:2022）
 
@@ -426,10 +426,10 @@ PNG 里同时有几种时，按标准的优先级：`cICP`、`iCCP`、`sRGB`、`
 
 1. **有 `cicp` 标签**且上面的规则认得：用它。
 2. **矩阵加曲线**：`rXYZ`、`gXYZ`、`bXYZ` 和 `rTRC`、`gTRC`、`bTRC`。曲线收 `curv`（0 个 = 直线，1 个 = u8Fixed8 的指数，2 到 4096 个 = 表，线性插值）和 `para`（0 到 4 号函数，s15Fixed16）。指数要在 0.1 到 10 之间；表不要求单调。
-3. **灰度**：`kTRC`，白点就是连接空间的 D50，转出来是中性灰。
+3. **灰度**：`kTRC`，白点就是连接空间的 D50，转出来是中性灰。只用在灰度的图片上；灰度的配置文件配了彩色的图片：`ignored`。
 4. **只有查找表的**（`A2B0`、`A2B1`；类型 `mft1`、`mft2`、`mAB `）：不做，`ignored = true`，按 sRGB 显示。相机、手机、屏幕的配置文件几乎都是矩阵加曲线；只有查找表的主要是打印机和扫描仪，而解析它是最容易出安全漏洞的一段（§14）。同时有矩阵和查找表的用矩阵，结果和大多数程序一致。
-5. 连接空间是 D50，用 Bradford 转到 D65 再到线性 sRGB。`chad` 标签不用管：连接空间里的数值已经转过了。矩阵的配置文件连接空间必须是 `XYZ `；灰度的可以是 `Lab `，这时 `kTRC` 给的是 L* / 100。
-6. **认出 sRGB**：把 17 个灰和 6 个纯色走一遍，和 sRGB 相差都不到 1/512（编码后）时，当 sRGB，完全不转换：像素逐字节不变，也不花时间。常见的 `sRGB IEC61966-2.1`、`sRGB2014`、Facebook 的 `c2` 都落在这里。
+5. 连接空间是 D50，用 Bradford 转到 D65 再到线性 sRGB。`chad` 标签不用管：连接空间里的数值已经转过了。矩阵的配置文件连接空间必须是 `XYZ `；灰度的可以是 `Lab `，这时 `kTRC` 给的是 L* / 100。矩阵写成四位小数，三行加起来差一点不是 1，把每行除以它的和，否则白页会变成 254。
+6. **认出 sRGB**：到线性 sRGB 的矩阵和单位矩阵每项差不到 1/1024、17 个灰走每条曲线再编码差不到 1/512 时，当 sRGB，完全不转换：像素逐字节不变，也不花时间。常见的 `sRGB IEC61966-2.1`、`sRGB2014`、Facebook 的 `c2` 都落在这里。
 
 内存：只借调用者的字节，另分配不超过 128 KB。没有递归。
 
@@ -438,9 +438,9 @@ PNG 里同时有几种时，按标准的优先级：`cICP`、`iCCP`、`sRGB`、`
 - 每个通道先查一张表（8 位 256 项，16 位的先算 4096 项再插值）得到线性值，乘 3 × 3，再编码。编码用 4096 项的表加插值，不逐像素叫 `powf`。
 - `lnv_image_color_srgb()`：结果取整到 8 位。超出 sRGB 的按分量截断，不做 `lnv_color_fit_srgb8`：逐像素缩彩度太慢，而照片里截断看不出来，浏览器也是截断。
 - `lnv_image_color_wide()`：文件的空间不超出 sRGB、又是 8 位时，结果和 `srgb` 一样是 RGBA8；否则是半精度浮点。16 位 PNG 从 Wuffs 取 16 位的行，不再丢低字节。
-- 透明度不变；先转颜色再预乘。图片提供者先按原来的编码值缩小、再转颜色，所以花的时间只和显示的大小有关。
+- 透明度不变；先转颜色再预乘。图片提供者对 8 位的图先按原来的编码值缩小、再转颜色，所以花的时间只和显示的大小有关；16 位的先整幅转成半精度浮点、再缩小，解码时的内存预算按两倍算。
 - **HDR 图片**（PQ、HLG 的 PNG）：线性值除以 203 尼特，白就是普通窗口的白（出处 8）。`srgb` 时按 §9 映射到余量 1；`wide` 时原样留着，`max_light = max_nits / 203`，画的时候再映射。
-- 画比目标余量更亮的图片时，`lnv_canvas_draw_image` 走视频的管线（它本来就能画单张 RGBA），在那里做同一个色调映射。这条路由 `lnv_render2d_image_create_hdr` 填在图片的表里，没有叫它的程序不链接视频的着色器。九宫格、图案、网格、粒子里的 HDR 图片不映射，只截，指南写明。
+- 画比目标余量更亮的图片时，`lnv_canvas_draw_image` 走视频的管线（它本来就能画单张 RGBA），在那里做同一个色调映射。这条路由 `lnv_render2d_image_create_hdr` 填在图片的表里，没有叫它的程序不链接那一段（`src/render2d/image_hdr.c`）；视频的着色器本来每个程序都带。浮点图画到只有 sRGB 的目标时先截到 0..1 再混合，和 `lnv_paint_wide` 退回普通颜色时一样。九宫格、图案、网格、粒子里的 HDR 图片不映射，只截，指南写明。
 
 ## 9. HDR 视频
 
@@ -537,7 +537,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 | 叫了 `lnv_window_color_*()` 的程序 | 再多 8 KB 以内（App 3 KB，输出的着色器两个变体 × D3D11 和 D3D12 5 KB） |
 | `lnv_image_color_*()`：读说明、矩阵 ICC、转换 | 9 KB 以内 |
 | 视频的 PQ、HLG、色调映射 | 着色器每种格式多 1.5 KB 以内 |
-| `render2d.unused_styles`、`ui.unused_parts`、`image.unused_color` | 没有叫到的一个都不在 |
+| `render2d.unused_styles`、`ui.unused_styles`、`image.unused_codecs` | 没有叫到的一个都不在 |
 | 普通窗口、宽窗口在普通屏幕上 | 显存、绘制次数都不变 |
 | 宽窗口在 1920 × 1080 | 显存多 41 MB（`SCRGB_LINEAR`：交换链三张从每像素 4 字节变成 8 字节，加一张 8 字节的中间纹理）或 17 MB（`DISPLAY_P3`）；输出一遍 0.1 毫秒以内（RTX 4070 Laptop），整个界面不超过普通窗口的 1.5 倍 |
 | 图片转换，200 万像素，矩阵 ICC → sRGB | 25 毫秒以内，单线程 |
@@ -574,7 +574,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 - **fuzz**：`fuzz_image_color`（三种容器找说明）、`fuzz_icc`（配置文件到 16 个像素的转换）。种子放仓库里已有的图片和上面生成的文件。
 - **视频**：`render2d_yuv` 对 PQ、HLG 的色块和 C 里的公式对照，§9 的表；余量 1、2、5；普通目标里没有负数；SDR 的帧逐像素不变；MP4 的 `mdcv`、`clli` 读对、长度不对时忽略。
 - **界面**：令牌和属性写宽颜色、读回来一样；普通到宽的过渡；五个后端各一张 `ui_wide_accent`。
-- **体积**：§13 的每一行，`image.unused_color` 一起进 CTest。
+- **体积**：§13 的每一行，“没有用到就不链接”加在已有的三个检查里。
 - 负责人看：第 2 批的演示，在一块 HDR 屏上，拖到另一块屏、开关 HDR、调 SDR 亮度。
 
 ## 16. 审代码时先看哪里
@@ -607,3 +607,9 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 - **`lnv_window_set_color` 用在自带 `format` 的窗口上**返回 `LNV_ERR_PRECONDITION`；DockSpace 拖出来的浮动窗口跟着主窗口。
 - **有 `color` 的窗口会建 `lnv_app_render2d`**：最后一遍要用它，没有界面的窗口也一样。
 - **忘了传 `encoding` 的日志做到了**：调试构建里，App 发现帧回调按普通编码画了它的中间纹理，就记一条，每个窗口一次；只认得 `lnv_app_render2d` 画的。
+- **`LnvImageColor` 改叫 `LnvImageColorMode`**：前一个名字已经是 `lnv_image_main_colors` 的结果。
+- **动图没有 `wide`**：`LnvImageAnimation` 的帧是 8 位的公共格式，改成两种会动到每一个用它的地方，而宽色的动图很少见。
+- **认 sRGB 时看矩阵，不看 6 个纯色**：纯色走完矩阵和曲线，暗的分量在编码后会放大误差，常见的 `sRGB2014` 都会差出 1/512。
+- **坏的说明落到下一种**：文件里同时有坏的 `iCCP` 和好的 `gAMA` 时，用 `gAMA`，不是整个不管。
+- **灰度配置文件用在彩色图上当坏的**：标准不允许，照着算会把颜色弄乱。
+- **没有单独的 `image.unused_color`**：和编解码器同一个检查，多编两个程序不值。
