@@ -809,6 +809,27 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
 /* What the rest of the UI asks of ui_motion.c. LnvUi has it only after lnv_ui_enable_motion: a program that never
  * calls that is linked without ui_motion.c (RFC-0046 §9), so nothing else may call ui_motion.c directly. */
 typedef struct LnvUiPopupEntry_ LnvUiPopupEntry_;
+
+/* RFC-0047 row-motion flags shared between ListView/TreeView and ui_motion.c. */
+#define LNV_MOT_OPEN_HORIZ   0x01u
+#define LNV_MOT_OPEN_KEYS    0x02u
+#define LNV_MOT_OPEN_RESET   0x04u
+
+#define LNV_MOT_ROW_KEPT     0x01u /* after: same node stayed bound to this item (not pooled/created) */
+#define LNV_MOT_ROW_NEW      0x02u /* after: newly inserted / expanded row */
+#define LNV_MOT_ROW_MOVED    0x04u /* after: explicitly moved by MOVE change (draw above sibling rows) */
+#define LNV_MOT_ROW_HAS_KIDS 0x08u /* TreeView exit: draw expand chevron */
+#define LNV_MOT_ROW_EXPANDED 0x10u /* TreeView exit: chevron is expanded */
+#define LNV_MOT_ROW_AFTER    0x80u /* row_put: post-layout row (else pre-change row) */
+#define LNV_MOT_EXIT_RESET   0x01u /* row_exit: from RESET (cancel if key survives) */
+
+typedef struct LnvUiMotRowExitInfo_ {
+    LnvRect bounds;     /* drawn bounds (with exit transform offset applied) */
+    float opacity;      /* current exit fade alpha (1.0 if fade not set) */
+    uint8_t depth;
+    uint8_t flags;      /* LNV_MOT_ROW_HAS_KIDS | LNV_MOT_ROW_EXPANDED */
+} LnvUiMotRowExitInfo_;
+
 typedef struct LnvUiMotionHooks_ {
     void (*destroy)(LnvUi *ui);
     void (*finish)(LnvUi *ui);
@@ -830,6 +851,16 @@ typedef struct LnvUiMotionHooks_ {
     void (*draw_viewport_exits)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas, float vp_w, float vp_h);
     void (*draw_viewport_flies)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
     void (*on_viewport_drawn)(LnvUi *ui, LnvViewportId viewport);
+    /* RFC-0047: virtualized row enter, exit, move, scroll shift, drop suppression, and drawn-rect queries. */
+    bool (*rows_open)(LnvUi *ui, LnvNode list, LnvRect view, uint32_t flags);
+    void (*row_put)(LnvUi *ui, LnvNode list, LnvNode row, uint64_t key, uint32_t index, uint32_t flags);
+    bool (*row_exit)(LnvUi *ui, LnvNode list, LnvNode row, uint64_t key, uint32_t flags);
+    void (*rows_end)(LnvUi *ui, LnvNode list, LnvRect view, uint32_t cols, float dx, float dy);
+    void (*rows_mark)(LnvUi *ui, LnvNode list, uint32_t op, const void *a, uint32_t a_cnt, const void *b, uint32_t b_cnt);
+    LnvRect (*drawn_rect)(const LnvUi *ui, const struct LnvUiNode_ *n, float *out_opacity);
+    void (*draw_top_children)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *parent);
+    bool (*next_row_exit)(const LnvUi *ui, const struct LnvUiNode_ *parent, size_t *io_cursor,
+                          LnvUiMotRowExitInfo_ *out);
 } LnvUiMotionHooks_;
 
 typedef struct LnvUiMotionHead_ {
@@ -838,7 +869,10 @@ typedef struct LnvUiMotionHead_ {
     bool has_vp_exits;               /* true while any closed popup is exiting */
     bool has_flies;                  /* true while any shared-element fly is active */
     bool has_unanchored;             /* true while any motion awaits its first drawn frame */
+    bool has_top_rows;               /* true while any MOVE row is drawn above sibling rows (RFC-0047) */
+    bool allow_row_exit;             /* true ONLY inside ui_motion.c row_exit -> lnv_node_destroy */
     LnvNode draw_override_node;      /* live/destroyed exit root drawn via ui_motion.c */
+    LnvNode draw_top_node;           /* single MOVE row currently being drawn in top pass */
     LnvRect draw_override_box;
 } LnvUiMotionHead_;
 
@@ -2127,6 +2161,16 @@ void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewpo
 
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+
+/* Drawn rect and opacity of a live child under ui_motion.c; returns arranged bounds and 1.0 when motion is off (RFC-0047). */
+LNV_INLINE LnvRect lnv_uimotion_drawn_rect_(const LnvUi *ui, const LnvUiNode_ *n, float *out_opacity)
+{
+    if (out_opacity != NULL) *out_opacity = 1.0f;
+    if (ui->motion != NULL && (n->layout.motion_flags & LNV_UI_MOT_ACTIVE) != 0u) {
+        return ui->motion->hooks->drawn_rect(ui, n, out_opacity);
+    }
+    return n->layout.bounds;
+}
 /* Append that text to `out`, with `a` for {0} and `b` for {1}. */
 LnvResult lnv_ui_append_builtin_str_(const LnvUi *ui, LnvUiStringId id, uint32_t a, uint32_t b, LnvStrBuf *out);
 

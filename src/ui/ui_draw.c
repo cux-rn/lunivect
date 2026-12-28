@@ -340,6 +340,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
                 }
             }
         }
+        if (ui->motion != NULL && ui->motion->has_top_rows) ui->motion->hooks->draw_top_children(ui, canvas, n);
         if (pushed_child_clip) {
             lnv_canvas_pop(canvas);
         }

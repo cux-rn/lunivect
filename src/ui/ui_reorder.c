@@ -1357,6 +1357,26 @@ uint32_t lnv_uidrag_new_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDr
     return place->index - before;
 }
 
+void lnv_uidrag_mot_dropped_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, uint32_t things)
+{
+    const LnvListRange *ranges = NULL;
+    uint32_t rcnt = 0u;
+    const uint64_t *ids = NULL;
+    uint32_t icnt = 0u;
+    LnvListRange rng;
+    if (p != NULL && p->items.list.id == list.id) {
+        if (p->tree != NULL) { ids = p->items.ids; icnt = p->items.count; }
+        else ranges = lnv_uidrag_ranges_(p, &rcnt);
+    }
+    if (rcnt == 0u && icnt == 0u && things > 0u) {
+        rng.first = row;
+        rng.count = things;
+        ranges = &rng;
+        rcnt = 1u;
+    }
+    if (rcnt > 0u || icnt > 0u) ui->motion->hooks->rows_mark(ui, list, 2u, ranges, rcnt, ids, icnt);
+}
+
 void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last)
 {
     const LnvUiNode_ *n;

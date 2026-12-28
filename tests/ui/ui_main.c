@@ -27,6 +27,7 @@ LNV_DECLARE_SUITE(ui_semantics)
 LNV_DECLARE_SUITE(ui_semantics_ex)
 LNV_DECLARE_SUITE(ui_draw)
 LNV_DECLARE_SUITE(ui_motion)
+LNV_DECLARE_SUITE(ui_row_motion)
 LNV_DECLARE_SUITE(ui_effects)
 LNV_DECLARE_SUITE(ui_edge_fade)
 LNV_DECLARE_SUITE(ui_drag)
@@ -82,6 +83,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_semantics_ex),
     LNV_SUITE_REF(ui_draw),
     LNV_SUITE_REF(ui_motion),
+    LNV_SUITE_REF(ui_row_motion),
     LNV_SUITE_REF(ui_effects),
     LNV_SUITE_REF(ui_edge_fade),
     LNV_SUITE_REF(ui_drag),

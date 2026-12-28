@@ -345,6 +345,7 @@ uint32_t lnv_uidrag_new_row_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiDr
 /* The rows of `list` have been dropped, the first one at `row` if the application has done what it was told: says so, and shows the first
  * one, or the `last`. */
 void lnv_uidrag_moved_rows_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, bool last);
+void lnv_uidrag_mot_dropped_(LnvUi *ui, LnvNode list, const LnvUiDragPayload_ *p, uint32_t row, uint32_t things);
 
 /* ui_drag_text.c: text controls (RFC-0040 §8.4) */
 bool lnv_uidrag_hook_text_event_(const LnvWidgetSelf *self, LnvUiEventCb_ event, LnvUiEvent *ev);
