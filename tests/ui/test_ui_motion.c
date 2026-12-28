@@ -2694,6 +2694,296 @@ static void test_motion_leaves_as_it_looked(void)
     }
 }
 
+/* ==== The same calls with motions and without ================================================ */
+
+/* Two user interfaces get the same random calls, one of them with motions. In both the application sees the same all the time, and when
+ * nothing has happened for a while they look the same as well, and nothing is left. */
+#define RM_NODES 40
+#define RM_FIRST 1u
+#define RM_RUNS 24u
+#define RM_FRAMES 48
+#define RM_BOXES 7u /* so many of g_rm_classes can have children */
+
+static const LnvWidgetClassId g_rm_classes[] = {
+    LNV_WIDGET_ROW,        LNV_WIDGET_COLUMN,     LNV_WIDGET_STACK,      LNV_WIDGET_ABSOLUTE,  LNV_WIDGET_SCROLL_VIEW, LNV_WIDGET_TAB_VIEW,
+    LNV_WIDGET_PANEL,      LNV_WIDGET_BUTTON,     LNV_WIDGET_CHECK_BOX,  LNV_WIDGET_SLIDER,    LNV_WIDGET_SWITCH,      LNV_WIDGET_PROGRESS_BAR,
+    LNV_WIDGET_TEXT_FIELD, LNV_WIDGET_SPIN_BOX,   LNV_WIDGET_COMBO_BOX,  LNV_WIDGET_TEXT_AREA, LNV_WIDGET_SPLIT_VIEW,  LNV_WIDGET_MENU,
+    LNV_WIDGET_TOOL_BAR,   LNV_WIDGET_STATUS_BAR, LNV_WIDGET_DIALOG,     0u, /* a class of the application */
+};
+
+typedef struct RmSide_ {
+    MotDraw_ d;
+    LnvNode node[RM_NODES];
+    uint32_t cls[RM_NODES]; /* index of g_rm_classes */
+    bool popup[RM_NODES];
+    LnvTheme *theme[2];
+    LnvWidgetClassId own;
+    uint32_t inits, finis;
+} RmSide_;
+
+/* What a class of the application has: gone with lnv_node_destroy, motions or not. */
+typedef struct RmOwn_ {
+    RmSide_ *side;
+    char *buffer;
+} RmOwn_;
+
+static LnvResult rm_own_init_(const LnvWidgetSelf *self)
+{
+    RmOwn_ *o = (RmOwn_ *)self->state;
+    o->side = (RmSide_ *)lnv_ui_widget_user(self->ui, lnv_node_widget(self->ui, self->node));
+    o->buffer = (char *)malloc(16u);
+    if (o->buffer == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    o->side->inits++;
+    return LNV_OK;
+}
+
+static void rm_own_fini_(const LnvWidgetSelf *self)
+{
+    RmOwn_ *o = (RmOwn_ *)self->state;
+    o->side->finis++;
+    free(o->buffer);
+    o->buffer = NULL;
+}
+
+static void rm_own_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const LnvPaint p = lnv_paint_solid(lnv_color8(90u, 30u, 160u, 255u));
+    RmOwn_ *o = (RmOwn_ *)self->state;
+    LNV_CHECK(o->buffer != NULL);
+    if (o->buffer != NULL) o->buffer[0] = 1;
+    bounds.w *= 0.5f;
+    lnv_canvas_fill_rect(canvas, bounds, &p);
+}
+
+static uint32_t rm_next_(uint32_t *s)
+{
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    return *s;
+}
+
+static bool rm_open_(RmSide_ *s, bool motions)
+{
+    static const LnvWidgetCallbacks cb = {(uint32_t)sizeof(LnvWidgetCallbacks), rm_own_init_, rm_own_fini_, NULL, NULL,
+                                          rm_own_draw_, NULL, NULL, NULL, NULL};
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvWidgetClassDesc cd = lnv_widget_class_desc_default();
+    const LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
+    LnvUi *ui = NULL;
+    if (!mot_draw_open_(&s->d, 1.0f)) return false;
+    lnv_ui_destroy(s->d.ui); /* once more, with all classes */
+    s->d.ui = NULL;
+    ud.render2d = s->d.r2d;
+    LNV_CHECK_OK(lnv_ui_create(s->d.ctx, &ud, &ui));
+    s->d.ui = ui;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    if (motions) LNV_CHECK_OK(lnv_ui_enable_motion(ui));
+    cd.name = "RandomOwn";
+    cd.callbacks = &cb;
+    cd.state_size = sizeof(RmOwn_);
+    cd.user = s;
+    LNV_CHECK_OK(lnv_ui_register_widget(ui, &cd, &s->own));
+    LNV_CHECK_OK(lnv_theme_create_builtin(s->d.ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &s->theme[0]));
+    LNV_CHECK_OK(lnv_theme_create_builtin(s->d.ctx, LNV_BUILTIN_THEME_DARK, NULL, &s->theme[1]));
+    LNV_CHECK_OK(lnv_node_set(ui, lnv_ui_root(ui), LNV_PROP_BACKGROUND, &bg));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &s->d.page));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), s->d.page));
+    return true;
+}
+
+static void rm_close_(RmSide_ *s)
+{
+    lnv_theme_release(s->theme[0]);
+    lnv_theme_release(s->theme[1]);
+    lnv_ui_destroy(s->d.ui);
+    s->d.ui = NULL;
+    LNV_CHECK_EQ_U64(s->inits, s->finis);
+    mot_draw_close_(&s->d);
+}
+
+static bool rm_is_(const RmSide_ *s, uint32_t i) { return lnv_node_is_valid(s->d.ui, s->node[i]); }
+
+/* A box to put something into; the page if there is none at `i`. */
+static LnvNode rm_box_(const RmSide_ *s, uint32_t i) { return rm_is_(s, i) && s->cls[i] < RM_BOXES ? s->node[i] : s->d.page; }
+
+static void rm_motions_(LnvUi *ui, LnvNode n, uint32_t a, uint32_t b)
+{
+    static const char *const ids[3] = {"a", "b", "c"};
+    LnvValue v = lnv_value_flags(a & 0x7Fu);
+    if ((a & 0x100u) != 0u) LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_ENTER_MOTION, &v));
+    v = lnv_value_flags((a >> 9) & 0x3Fu);
+    if ((a & 0x8000u) != 0u) LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_EXIT_MOTION, &v));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_MOVE_MOTION, (a & 0x10000u) != 0u));
+    if ((a & 0x60000u) == 0u) LNV_CHECK_OK(lnv_node_set_string(ui, n, LNV_PROP_MOTION_ID, ids[b % 3u]));
+    v = mot_dur_((int64_t)(1u + (b >> 4) % 400u) * LNV_NS_PER_MS);
+    if ((a & 0x80000u) != 0u) LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_MOTION_DURATION, &v));
+    v = mot_dur_(30 * LNV_NS_PER_MS);
+    if ((a & 0x300000u) == 0u) LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_MOTION_STAGGER, &v));
+    if ((a & 0x400000u) != 0u) LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_MOTION_BOUNCE, 0.4f));
+}
+
+static void rm_add_(RmSide_ *s, uint32_t i, uint32_t cls, LnvNode parent, uint32_t a, uint32_t b)
+{
+    const LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8((uint8_t)b, (uint8_t)(b >> 8), (uint8_t)(b >> 16), 255u)));
+    LnvUi *ui = s->d.ui;
+    LnvNode n = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, g_rm_classes[cls] != 0u ? g_rm_classes[cls] : s->own, &n));
+    s->node[i] = n;
+    s->cls[i] = cls;
+    s->popup[i] = false;
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp((float)(20u + a % 60u))));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_HEIGHT, lnv_length_dp((float)(14u + (a >> 8) % 60u))));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp((float)((a >> 4) % 150u))));
+    LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp((float)((a >> 12) % 90u))));
+    if ((a & 0x100000u) != 0u) LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_BACKGROUND, &bg));
+    if ((a & 0x200000u) != 0u) LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_OPACITY, 0.5f));
+    if ((a & 0x400000u) != 0u) LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_CLIP, true));
+    rm_motions_(ui, n, b, a);
+    if (a % 9u == 0u) return; /* a tree of its own for now */
+    if ((b & 0x1000000u) != 0u && lnv_node_first_child(ui, parent).id != 0u) {
+        (void)lnv_node_insert_before(ui, parent, n, lnv_node_first_child(ui, parent)); /* refused: it can have only one */
+    } else {
+        (void)lnv_node_append(ui, parent, n);
+    }
+}
+
+/* One call, or a few that belong together: the same for both. */
+static void rm_do_(RmSide_ *s, uint32_t what, uint32_t a, uint32_t b, uint32_t c)
+{
+    LnvUi *ui = s->d.ui;
+    uint32_t i = a % RM_NODES;
+    LnvNode n = s->node[i], to = rm_box_(s, b % RM_NODES), up;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvValue v;
+    if (what < 5u) {
+        for (i = 0u; i < RM_NODES && rm_is_(s, i); ++i) {}
+        if (i < RM_NODES) rm_add_(s, i, a % (uint32_t)LNV_ARRAY_COUNT(g_rm_classes), to, b, c);
+        return;
+    }
+    if (what == 15u) {
+        if (c % 8u == 0u) lnv_ui_finish_motion(ui);
+        else if (c % 8u == 1u) LNV_CHECK_OK(lnv_ui_set_theme(ui, s->theme[b & 1u]));
+        return;
+    }
+    if (!rm_is_(s, i)) return;
+    switch (what) {
+    case 5u:
+    case 6u: lnv_node_destroy(ui, n); break;
+    case 7u:
+    case 8u: LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_VISIBILITY, b % 3u)); break;
+    case 9u: /* into another box, or out */
+        for (up = to; up.id != 0u && up.id != n.id; up = lnv_node_parent(ui, up)) {}
+        if (up.id != 0u) break;
+        if (s->popup[i]) lnv_ui_close_popup(ui, n);
+        s->popup[i] = false;
+        LNV_CHECK_OK(lnv_node_detach(ui, n));
+        if ((c & 7u) != 0u) (void)lnv_node_append(ui, to, n);
+        break;
+    case 10u:
+        if (s->popup[i]) {
+            lnv_ui_close_popup(ui, n);
+            s->popup[i] = false;
+            if ((b & 3u) == 0u) break;
+            if ((b & 3u) == 1u) {
+                lnv_node_destroy(ui, n);
+                break;
+            }
+        }
+        LNV_CHECK_OK(lnv_node_detach(ui, n));
+        pd.content = n;
+        pd.placement = LNV_POPUP_CENTER;
+        pd.flags = (b & 4u) != 0u ? LNV_POPUP_SCRIM : 0u;
+        s->popup[i] = lnv_ui_open_popup(ui, &pd) == LNV_OK;
+        break;
+    case 11u:
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_WIDTH, lnv_length_dp((float)(20u + b % 80u))));
+        LNV_CHECK_OK(lnv_node_set_length(ui, n, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp((float)(c % 150u))));
+        break;
+    case 12u:
+        if (g_rm_classes[s->cls[i]] == LNV_WIDGET_TAB_VIEW) {
+            (void)lnv_node_set_int(ui, n, LNV_PROP_SELECTED_INDEX, (int32_t)(b % 4u));
+        } else if (g_rm_classes[s->cls[i]] == LNV_WIDGET_SCROLL_VIEW) {
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_POINT;
+            v.u.vec2 = lnv_vec2(0.0f, (float)(b % 60u));
+            LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_SCROLL_OFFSET, &v));
+        }
+        break;
+    case 13u: LNV_CHECK_OK(lnv_node_set_theme(ui, n, (b & 2u) != 0u ? s->theme[b & 1u] : NULL)); break;
+    default: rm_motions_(ui, n, b, c); break;
+    }
+}
+
+/* The application sees the same: which nodes there are, and where; its class has been told the same. */
+static bool rm_equal_(const RmSide_ *s, uint32_t run, int frame)
+{
+    uint32_t i;
+    for (i = 0u; i < RM_NODES; ++i) {
+        const LnvRect a = lnv_node_window_bounds(s[0].d.ui, s[0].node[i]), b = lnv_node_window_bounds(s[1].d.ui, s[1].node[i]);
+        if (rm_is_(&s[0], i) == rm_is_(&s[1], i) && s[0].finis == s[1].finis && memcmp(&a, &b, sizeof(a)) == 0) continue;
+        lnv_test_failf(__FILE__, __LINE__, "run %u, frame %d, node %u: %g,%g %g x %g, without motions %g,%g %g x %g; %u and %u have ended",
+                       (unsigned)run, frame, (unsigned)i, (double)b.x, (double)b.y, (double)b.w, (double)b.h, (double)a.x, (double)a.y,
+                       (double)a.w, (double)a.h, (unsigned)s[1].finis, (unsigned)s[0].finis);
+        return false;
+    }
+    return true;
+}
+
+/* All motions have had the time to end. */
+static bool rm_settled_(RmSide_ *s, uint32_t run, int frame)
+{
+    uint32_t side, k, differ = 0u, first = 0u;
+    for (k = 0u; k < 6u; ++k) {
+        for (side = 0u; side < 2u; ++side) {
+            mot_one_update_(&s[side].d, k < 2u ? 16 : 1500);
+            mot_draw_frame_(&s[side].d);
+        }
+    }
+    for (k = 0u; k < (uint32_t)sizeof(s[0].d.px); ++k) {
+        if (s[0].d.px[k] == s[1].d.px[k]) continue;
+        if (differ++ == 0u) first = k / 4u;
+    }
+    if (differ == 0u && !lnv_ui_needs_frame(s[1].d.ui, NULL)) return true;
+    lnv_test_failf(__FILE__, __LINE__, "run %u, frame %d: %u bytes differ, the first at %u,%u; needs a frame: %d", (unsigned)run, frame,
+                   (unsigned)differ, (unsigned)(first % (uint32_t)MOT_W), (unsigned)(first / (uint32_t)MOT_W),
+                   (int)lnv_ui_needs_frame(s[1].d.ui, NULL));
+    return false;
+}
+
+static void test_motion_random_calls(void)
+{
+    uint32_t run;
+    for (run = RM_FIRST; run < RM_FIRST + RM_RUNS; ++run) {
+        RmSide_ *s = (RmSide_ *)calloc(2u, sizeof(*s));
+        uint32_t rng = run * 2654435761u | 1u;
+        bool good = true;
+        int frame;
+        LNV_REQUIRE(s != NULL);
+        if (!rm_open_(&s[0], false)) {
+            free(s);
+            return;
+        }
+        LNV_REQUIRE(rm_open_(&s[1], true));
+        for (frame = 0; frame < RM_FRAMES && good; ++frame) {
+            uint32_t calls = rm_next_(&rng) % 7u;
+            const int dt = 1 + (int)(rm_next_(&rng) % 90u);
+            while (calls-- > 0u) {
+                const uint32_t what = rm_next_(&rng) % 16u, a = rm_next_(&rng), b = rm_next_(&rng), c = rm_next_(&rng);
+                rm_do_(&s[0], what, a, b, c);
+                rm_do_(&s[1], what, a, b, c);
+            }
+            mot_one_update_(&s[0].d, dt);
+            mot_one_update_(&s[1].d, dt);
+            if ((frame & 1) == 0) mot_draw_frame_(&s[1].d);
+            good = rm_equal_(s, run, frame) && (frame % 12 != 11 || rm_settled_(s, run, frame));
+        }
+        rm_close_(&s[0]);
+        rm_close_(&s[1]);
+        free(s);
+    }
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
@@ -2711,6 +3001,7 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.pages_of_a_tab_view", test_motion_pages_of_a_tab_view},
     {"ui.motion.moving_into_a_view", test_motion_moving_into_a_view},
     {"ui.motion.leaves_as_it_looked", test_motion_leaves_as_it_looked},
+    {"ui.motion.random_calls", test_motion_random_calls},
     {"ui.motion.never_drawn_comes_to_its_end", test_motion_never_drawn_comes_to_its_end},
     {"ui.motion.slow_first_frame", test_motion_slow_first_frame},
     {"ui.motion.finished_in_the_handler_that_destroys", test_motion_finished_in_the_handler_that_destroys},
