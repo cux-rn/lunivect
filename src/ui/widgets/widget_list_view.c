@@ -2194,6 +2194,7 @@ static void lnv_wlv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *
         return;
     }
 
+    /* Draw subtle selection highlight behind selected realized rows. */
     sp = lnv_paint_solid(lnv_w_theme_color_(ui, n, "color.list.selected", lnv_color8(219u, 234u, 254u, 255u)));
     for (i = 0u; i < st->active.count; ++i) {
         const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
@@ -2212,6 +2213,7 @@ static void lnv_wlv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *
     }
 
     if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u && st->focused_index != LNV_LIST_NO_INDEX) {
+        /* Draw per-row focus indicator on the focused realized row (crucial in multiple-selection mode). */
         for (i = 0u; i < st->active.count; ++i) {
             const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
             if (!a->pending_recycle && a->index == st->focused_index) {

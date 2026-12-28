@@ -1761,6 +1761,7 @@ void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child)
     old_parent = cn->parent;
     ui->callback_depth++; /* callers hold raw pointers: nothing may be reclaimed here */
     lnv_uisem_notify_node_destroyed_(ui, cn, old_parent);
+    if (ui->motion != NULL) ui->motion->hooks->forget(ui, child); /* kept for something else, a row of a list for another row */
     lnv_uitree_unlink_(ui, cn);
     lnv_uiev_on_node_detach_(ui, cn, old_parent);
     ui->callback_depth--;

@@ -29,6 +29,7 @@
 #define LNV_MOT_MOVE_DEF_S     0.35f
 #define LNV_MOT_MAX_STAGGER    20u
 #define LNV_MOT_MAX_ROW_EXITS  256u
+#define LNV_MOT_MAX_ROW_RNGS   1024u /* each change goes through them; new rows beyond that do not come in, they are just there */
 #define LNV_MOT_FIRST_NS       (17LL * LNV_NS_PER_MS)
 #define LNV_MOT_TOMBSTONE      UINT32_MAX
 
@@ -82,7 +83,7 @@ typedef struct LnvUiMotRowAfter_ {
     LnvNode node;
     uint64_t key;
     uint32_t index;
-    int32_t match;
+    int32_t match;           /* which one of row_before it was, or -1 */
     float dx, dy;
     uint8_t flags;
 } LnvUiMotRowAfter_;
@@ -100,10 +101,10 @@ typedef struct LnvUiMotId_ {
 } LnvUiMotId_;
 
 typedef struct LnvUiMotRowList_ {
-    LnvNode list;
+    LnvNode list;            /* id 0: free */
     LnvRect view;
     uint32_t cols;
-    uint8_t horiz, has_keys, had_reset, had_non_reset, has_batch, committed, has_moves;
+    uint8_t horiz, has_keys, had_reset, has_batch, committed, has_moves;
 } LnvUiMotRowList_;
 
 typedef struct LnvUiMotRect_ {
@@ -192,15 +193,20 @@ static LNV_UI_NOINLINE_ bool mot_parent_is_rows_(const LnvUi *ui, const LnvUiNod
 static LNV_UI_NOINLINE_ LnvUiMotRowList_ *mot_find_rl_(LnvUiMotion_ *m, uint64_t list_id, bool create)
 {
     LnvUiMotRowList_ *rls = (LnvUiMotRowList_ *)m->row_lists.data;
-    size_t i;
+    size_t i, at = m->row_lists.count;
     for (i = 0u; i < m->row_lists.count; ++i) {
         if (rls[i].list.id == list_id) return &rls[i];
+        if (rls[i].list.id == 0u) at = i;
     }
-    if (!create || lnv_vec_reserve(&m->row_lists, m->row_lists.count + 1u) != LNV_OK) return NULL;
-    rls = (LnvUiMotRowList_ *)m->row_lists.data;
-    memset(&rls[m->row_lists.count], 0, sizeof(LnvUiMotRowList_));
-    rls[m->row_lists.count].list.id = list_id;
-    return &rls[m->row_lists.count++];
+    if (!create) return NULL;
+    if (at == m->row_lists.count) {
+        if (lnv_vec_reserve(&m->row_lists, at + 1u) != LNV_OK) return NULL;
+        m->row_lists.count++;
+        rls = (LnvUiMotRowList_ *)m->row_lists.data;
+    }
+    memset(&rls[at], 0, sizeof(*rls));
+    rls[at].list.id = list_id;
+    return &rls[at];
 }
 
 static LNV_UI_NOINLINE_ LnvUiNode_ *mot_raw_node_(const LnvUi *ui, LnvNode h)
@@ -345,6 +351,13 @@ static LNV_UI_NOINLINE_ void mot_remove_(LnvUi *ui, LnvUiMotion_ *m, uint32_t id
     }
     m->entries.count--;
     if (was_special) mot_refresh_flies_(m);
+}
+
+static LNV_UI_NOINLINE_ void lnv_uimotion_forget_(LnvUi *ui, LnvNode node)
+{
+    LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
+    const uint32_t idx = mot_find_(m, node.id);
+    if (idx != UINT32_MAX) mot_remove_(ui, m, idx);
 }
 
 /* ==== Property readers & math helpers ======================================================== */
@@ -1279,7 +1292,11 @@ static void lnv_uimotion_end_layout_(LnvUi *ui)
 static void lnv_uimotion_on_visibility_(LnvUi *ui, LnvUiNode_ *n, uint8_t old_vis, uint8_t new_vis)
 {
     LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
-    if (m == NULL || mot_parent_is_rows_(ui, n)) return;
+    if (m == NULL) return;
+    if (mot_parent_is_rows_(ui, n)) {
+        if (new_vis != 0u) lnv_uimotion_forget_(ui, n->self_handle); /* kept for another row of the tree */
+        return;
+    }
     if (old_vis != 0u && new_vis == 0u) {
         (void)lnv_vec_push(&m->arranged, &n->self_handle);
     } else if (old_vis == 0u && new_vis != 0u) {
@@ -1320,7 +1337,10 @@ static bool lnv_uimotion_on_node_destroy_(LnvUi *ui, LnvNode node, LnvNode old_p
     }
 
     pn = old_parent.id != 0u ? lnv_ui_get_node_(ui, old_parent) : NULL;
-    if (mot_is_row_container_(ui, pn) && !m->head.allow_row_exit) return false;
+    if (mot_is_row_container_(ui, pn)) {
+        if (!m->head.allow_row_exit) return false;
+        m->head.allow_row_exit = false; /* for this one */
+    }
     if (!was_visible || pn == NULL || (pn->flags & (LNV_UI_NODE_FLAG_DESTROYING | LNV_UI_NODE_FLAG_TEARDOWN)) != 0u ||
         !mot_start_exit_(ui, m, n, old_parent, vp, local_bounds, false, false, false, lnv_color8(0u, 0u, 0u, 0u))) {
         return false;
@@ -1338,12 +1358,9 @@ static void lnv_uimotion_on_node_reclaim_(LnvUi *ui, LnvUiNode_ *n)
         uint32_t idx = mot_find_(m, n->self_handle.id);
         if (idx != UINT32_MAX) mot_remove_(ui, m, idx);
     }
-    for (i = m->row_lists.count; i > 0u;) {
-        LnvUiMotRowList_ *rls = (LnvUiMotRowList_ *)m->row_lists.data;
-        if (rls[--i].list.id == n->self_handle.id) {
-            rls[i] = rls[--m->row_lists.count];
-            break;
-        }
+    if (m->row_lists.count > 0u) {
+        LnvUiMotRowList_ *rl = mot_find_rl_(m, n->self_handle.id, false);
+        if (rl != NULL) memset(rl, 0, sizeof(*rl)); /* stays where it is: they may be gone through just now */
     }
     ex_idx = mot_find_exit_(m, n);
     if ((n->layout.motion_flags & LNV_UI_MOT_EXITING) != 0u) ex_idx = SIZE_MAX; /* it goes on */
@@ -1372,7 +1389,11 @@ static void lnv_uimotion_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_p
                                          LnvRect win_bounds)
 {
     LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
-    if (m == NULL || mot_is_row_container_(ui, lnv_ui_get_node_(ui, old_parent))) return;
+    if (m == NULL) return;
+    if (mot_is_row_container_(ui, lnv_ui_get_node_(ui, old_parent))) {
+        lnv_uimotion_forget_(ui, n->self_handle); /* kept for another row of the list */
+        return;
+    }
     mot_push_hidden_(m, n->self_handle, n->layout.bounds);
     if ((n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u &&
         (n->layout.motion_flags & LNV_UI_MOT_REPARENTED) == 0u &&
@@ -1594,13 +1615,31 @@ static LNV_UI_NOINLINE_ void mot_start_row_slide_(LnvUi *ui, LnvUiMotion_ *m, Ln
     }
 }
 
+/* The one of row_before that `a` was, or -1. They are nearly in the same order, so it is looked for behind the last one that was found. */
+static LNV_UI_NOINLINE_ int32_t mot_row_was_(const LnvUiMotion_ *m, const LnvUiMotRowList_ *rl, const LnvUiMotRowAfter_ *a,
+                                             size_t *io_from)
+{
+    const LnvUiMotRowBefore_ *bef = (const LnvUiMotRowBefore_ *)m->row_before.data;
+    const bool by_key = rl->has_keys && a->key != 0u;
+    size_t k, j = *io_from;
+    if (!by_key && (rl->had_reset || (a->flags & LNV_MOT_ROW_KEPT) == 0u)) return -1;
+    for (k = 0u; k < m->row_before.count; ++k, ++j) {
+        if (j >= m->row_before.count) j = 0u;
+        if (bef[j].list_id == rl->list.id && (by_key ? bef[j].key == a->key : bef[j].node.id == a->node.id)) {
+            *io_from = j + 1u;
+            return (int32_t)j;
+        }
+    }
+    return -1;
+}
+
 static LNV_UI_NOINLINE_ void mot_apply_one_row_list_(LnvUi *ui, LnvUiMotion_ *m, LnvUiMotRowList_ *rl,
                                                      int64_t now, bool reduced)
 {
     const LnvUiNode_ *pn = lnv_ui_get_node_(ui, rl->list);
     const LnvUiMotRowBefore_ *bef = (const LnvUiMotRowBefore_ *)m->row_before.data;
     LnvUiMotRowAfter_ *aft = (LnvUiMotRowAfter_ *)m->row_after.data;
-    size_t bcnt = m->row_before.count, acnt = m->row_after.count, i, j;
+    size_t acnt = m->row_after.count, i, from = 0u, prev = SIZE_MAX, next = 0u;
     uint32_t matched = 0u, stagger_step = 0u;
     LnvViewportId vp;
     int64_t stagger_ns;
@@ -1612,26 +1651,12 @@ static LNV_UI_NOINLINE_ void mot_apply_one_row_list_(LnvUi *ui, LnvUiMotion_ *m,
     }
 
     for (i = 0u; i < acnt; ++i) {
-        int32_t found = -1;
         if (aft[i].list_id != rl->list.id) continue;
-        for (j = 0u; j < bcnt; ++j) {
-            if (bef[j].list_id != rl->list.id) continue;
-            if (rl->has_keys && aft[i].key != 0u) {
-                if (bef[j].key == aft[i].key) {
-                    found = (int32_t)j;
-                    if (bef[j].node.id == aft[i].node.id) break;
-                }
-            } else if (!rl->had_reset && (aft[i].flags & LNV_MOT_ROW_KEPT) != 0u &&
-                       bef[j].node.id == aft[i].node.id) {
-                found = (int32_t)j;
-                break;
-            }
-        }
-        aft[i].match = found;
-        if (found >= 0) matched++;
+        aft[i].match = mot_row_was_(m, rl, &aft[i], &from);
+        if (aft[i].match >= 0) matched++;
     }
 
-    if (rl->had_reset && !rl->had_non_reset && (!rl->has_keys || matched == 0u)) {
+    if (rl->had_reset && (!rl->has_keys || matched == 0u)) { /* another content */
         mot_cancel_reset_exits_(ui, m, rl->list.id, 0u, true);
         return;
     }
@@ -1661,12 +1686,7 @@ static LNV_UI_NOINLINE_ void mot_apply_one_row_list_(LnvUi *ui, LnvUiMotion_ *m,
         an = lnv_ui_get_node_(ui, aft[i].node);
         if (an == NULL) { aft[i].match = -1; continue; }
         if (mot_row_marked_(m, rl->list.id, aft[i].index, aft[i].key, 1u)) {
-            uint32_t eidx = mot_find_(m, an->self_handle.id);
-            if (eidx != UINT32_MAX) {
-                LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[eidx];
-                e->kinds &= (uint8_t)(0xFFu ^ (LNV_MOT_K_MOVE | LNV_MOT_K_ROW_TOP));
-                if (e->kinds == 0u) mot_remove_(ui, m, eidx);
-            }
+            lnv_uimotion_forget_(ui, an->self_handle); /* the hand has brought it there */
             aft[i].match = -1;
             continue;
         }
@@ -1693,7 +1713,11 @@ static LNV_UI_NOINLINE_ void mot_apply_one_row_list_(LnvUi *ui, LnvUiMotion_ *m,
 
     for (i = 0u; i < acnt; ++i) {
         LnvUiNode_ *an;
-        if (aft[i].list_id != rl->list.id || aft[i].match >= 0) continue;
+        if (aft[i].list_id != rl->list.id) continue;
+        if (aft[i].match >= 0) {
+            prev = i;
+            continue;
+        }
         an = lnv_ui_get_node_(ui, aft[i].node);
         if (an == NULL || mot_row_marked_(m, rl->list.id, aft[i].index, aft[i].key, 1u)) continue;
         if (rl->had_reset || mot_row_marked_(m, rl->list.id, aft[i].index, aft[i].key, 0u)) {
@@ -1707,14 +1731,11 @@ static LNV_UI_NOINLINE_ void mot_apply_one_row_list_(LnvUi *ui, LnvUiMotion_ *m,
                 mot_begin_enter_(ui, m, an, vp, &efx, now, del, 0.0f, false, true);
             }
         } else if (can_slide && mot_can_row_move_(ui, an)) {
-            size_t best = SIZE_MAX, k;
-            uint32_t best_d = UINT32_MAX;
-            for (k = 0u; k < acnt; ++k) {
-                uint32_t d;
-                if (aft[k].list_id != rl->list.id || aft[k].match < 0) continue;
-                d = aft[k].index >= aft[i].index ? (aft[k].index - aft[i].index) : (aft[i].index - aft[k].index);
-                if (d < best_d) { best_d = d; best = k; }
+            size_t best = prev; /* the nearest one that was here before: the last one, or the next one */
+            if (next <= i) {
+                for (next = i + 1u; next < acnt && (aft[next].list_id != rl->list.id || aft[next].match < 0); ++next) {}
             }
+            if (next < acnt && (prev == SIZE_MAX || aft[next].index - aft[i].index < aft[i].index - aft[prev].index)) best = next;
             if (best != SIZE_MAX) {
                 LnvRect start = lnv_rect(an->layout.bounds.x + aft[best].dx, an->layout.bounds.y + aft[best].dy,
                                          an->layout.bounds.w, an->layout.bounds.h);
@@ -1732,7 +1753,7 @@ static LNV_UI_NOINLINE_ void mot_apply_row_batches_(LnvUi *ui, LnvUiMotion_ *m, 
     for (i = 0u; i < m->row_lists.count; ++i) {
         if (!rls[i].has_batch) continue;
         mot_apply_one_row_list_(ui, m, &rls[i], now, reduced);
-        rls[i].has_batch = rls[i].committed = rls[i].had_reset = rls[i].had_non_reset = 0u;
+        rls[i].has_batch = rls[i].committed = rls[i].had_reset = 0u;
     }
     m->row_before.count = m->row_after.count = m->row_rngs.count = m->row_ids.count = 0u;
     mot_refresh_flies_(m);
@@ -1742,7 +1763,7 @@ static LNV_UI_NOINLINE_ void mot_clear_list_(LnvUi *ui, LnvUiMotion_ *m, LnvNode
 {
     const LnvUiNode_ *pn = lnv_ui_get_node_(ui, list);
     size_t i;
-    if (rl != NULL) rl->has_batch = rl->committed = rl->had_reset = rl->had_non_reset = rl->has_moves = 0u;
+    if (rl != NULL) rl->has_batch = rl->committed = rl->had_reset = rl->has_moves = 0u;
     if (pn != NULL) {
         LnvNode ch;
         for (ch = pn->first_child; ch.id != 0u;) {
@@ -1765,12 +1786,10 @@ static bool lnv_uimotion_rows_open_(LnvUi *ui, LnvNode list, LnvRect view, uint3
 {
     LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
     LnvUiMotRowList_ *rl;
-    bool is_reset = (flags & LNV_MOT_OPEN_RESET) != 0u;
     if (m == NULL) return false;
     rl = mot_find_rl_(m, list.id, true);
     if (rl == NULL) return false;
-    rl->had_reset |= is_reset ? 1u : 0u;
-    rl->had_non_reset |= is_reset ? 0u : 1u;
+    if ((flags & LNV_MOT_OPEN_RESET) != 0u) rl->had_reset = 1u;
     if (rl->has_batch) return false;
     rl->has_batch = 1u;
     rl->committed = 0u;
@@ -1800,6 +1819,8 @@ static void lnv_uimotion_row_put_(LnvUi *ui, LnvNode list, LnvNode row, uint64_t
         b->visible = mot_rect_overlaps_(b->rect, rl->view) ? 1u : 0u;
     } else if (lnv_vec_reserve(&m->row_after, m->row_after.count + 1u) == LNV_OK) {
         LnvUiMotRowAfter_ *a = &((LnvUiMotRowAfter_ *)m->row_after.data)[m->row_after.count++];
+        /* From the top to the bottom, whatever the order of the nodes is: that is how they come in one after the other. */
+        for (; a > (LnvUiMotRowAfter_ *)m->row_after.data && a[-1].list_id == list.id && a[-1].index > index; --a) a[0] = a[-1];
         memset(a, 0, sizeof(*a));
         a->list_id = list.id;
         a->node = row;
@@ -1817,6 +1838,7 @@ static bool lnv_uimotion_row_exit_(LnvUi *ui, LnvNode list, LnvNode row, uint64_
     LnvUiMotRowList_ *rl;
     LnvUiMotEfx_ efx;
     LnvRect vis_r;
+    float dist = 0.0f;
     bool vis = false, from_reset = (flags & LNV_MOT_EXIT_RESET) != 0u;
     uint32_t saved_lay;
     size_t i, ex_idx;
@@ -1846,11 +1868,12 @@ static bool lnv_uimotion_row_exit_(LnvUi *ui, LnvNode list, LnvNode row, uint64_
         return false;
     }
 
+    if (rl != NULL) dist = fmaxf(0.0f, rl->horiz ? (vis_r.x - rl->view.x) : (vis_r.y - rl->view.y));
     n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_WAS_VISIBLE;
     saved_lay = ui->in_layout_depth;
     ui->in_layout_depth = 0u;
     m->head.allow_row_exit = true;
-    (void)lnv_node_destroy(ui, row);
+    lnv_node_destroy(ui, row); /* handlers of the application: `rl`, `n` and `pn` may be others now */
     m->head.allow_row_exit = false;
     ui->in_layout_depth = saved_lay;
 
@@ -1865,7 +1888,7 @@ static bool lnv_uimotion_row_exit_(LnvUi *ui, LnvNode list, LnvNode row, uint64_
         ex->from_reset = from_reset ? 1u : 0u;
         ex->row_depth = (uint8_t)((flags >> 8) & 0xFFu);
         ex->row_flags = (uint8_t)(flags & (LNV_MOT_ROW_HAS_KIDS | LNV_MOT_ROW_EXPANDED));
-        ex->row_dist = rl != NULL ? fmaxf(0.0f, rl->horiz ? (vis_r.x - rl->view.x) : (vis_r.y - rl->view.y)) : 0.0f;
+        ex->row_dist = dist;
         for (i = 0u; i < m->exits.count; ++i) {
             if (exs[i].root.id == 0u || exs[i].parent.id != list.id) continue;
             cnt++;
@@ -1952,7 +1975,7 @@ static uint32_t mot_map_move_idx_(uint32_t idx, uint32_t from, uint32_t cnt, uin
 static LNV_UI_NOINLINE_ void mot_push_rng_(LnvUiMotion_ *m, uint64_t list_id, uint32_t first, uint32_t count, uint8_t is_drop)
 {
     LnvUiMotRng_ r;
-    if (count == 0u) return;
+    if (count == 0u || m->row_rngs.count >= LNV_MOT_MAX_ROW_RNGS) return;
     r.list_id = list_id; r.first = first; r.count = count; r.is_drop = is_drop;
     (void)lnv_vec_push(&m->row_rngs, &r);
 }
@@ -1986,6 +2009,7 @@ static void lnv_uimotion_rows_mark_(LnvUi *ui, LnvNode list, uint32_t op,
     if (op == 0u) {
         const LnvListChange *c = (a_cnt > 0u) ? (const LnvListChange *)a : NULL;
         size_t n0 = m->row_rngs.count;
+        bool in_one = false;
         if (c == NULL || c->kind == LNV_LIST_CHANGE_RESET) {
             LnvUiMotRng_ *rs = (LnvUiMotRng_ *)m->row_rngs.data;
             for (i = 0u; i < n0; ++i) if (rs[i].list_id == list.id && !rs[i].is_drop) rs[i].count = 0u;
@@ -1996,10 +2020,11 @@ static void lnv_uimotion_rows_mark_(LnvUi *ui, LnvNode list, uint32_t op,
             if (rs[i].list_id != list.id || rs[i].is_drop || rs[i].count == 0u) continue;
             r = rs[i];
             if (c->kind == LNV_LIST_CHANGE_INSERT) {
-                if (r.first >= c->index) rs[i].first += c->count;
-                else if (r.first + r.count > c->index) {
-                    rs[i].count = c->index - r.first;
-                    mot_push_rng_(m, list.id, c->index + c->count, r.first + r.count - c->index, 0u);
+                if (!in_one && c->index >= r.first && c->index - r.first <= r.count) {
+                    rs[i].count += c->count; /* in the middle of new ones, or beside them: many are often put in one by one */
+                    in_one = true;
+                } else if (r.first >= c->index) {
+                    rs[i].first += c->count;
                 }
             } else if (c->kind == LNV_LIST_CHANGE_REMOVE) {
                 uint32_t hi = r.first + r.count, rhi = c->index + c->count;
@@ -2015,7 +2040,7 @@ static void lnv_uimotion_rows_mark_(LnvUi *ui, LnvNode list, uint32_t op,
                 mot_split_move_rng_(m, list.id, r.first, r.first + r.count, c->index, c->count, c->to_index);
             }
         }
-        if (c->kind == LNV_LIST_CHANGE_INSERT) mot_push_rng_(m, list.id, c->index, c->count, 0u);
+        if (c->kind == LNV_LIST_CHANGE_INSERT && !in_one) mot_push_rng_(m, list.id, c->index, c->count, 0u);
     } else if (op == 1u) {
         const LnvWtvRow_ *old_r = (const LnvWtvRow_ *)a, *vis_r = (const LnvWtvRow_ *)b;
         uint64_t bloom = 0u;
@@ -2111,7 +2136,9 @@ static bool lnv_uimotion_next_row_exit_(const LnvUi *ui, const LnvUiNode_ *paren
         *io_cursor = i + 1u;
         rem = 1.0f - ex->p;
         mot_dir_off_(ex->flags, ex->distance, &dx, &dy);
-        out->bounds = lnv_rect(ex->bounds.x - dx * rem, ex->bounds.y - dy * rem, ex->bounds.w, ex->bounds.h);
+        out->dx = -dx * rem;
+        out->y = ex->bounds.y - dy * rem;
+        out->h = ex->bounds.h;
         out->opacity = (ex->flags & LNV_MOT_FLAG_FADE) != 0u ? ex->p : 1.0f;
         out->depth = ex->row_depth;
         out->flags = ex->row_flags;
@@ -2126,7 +2153,7 @@ static const LnvUiMotionHooks_ lnv_uimotion_hooks_ = {
     lnv_uimotion_begin_update_, lnv_uimotion_on_arrange_, lnv_uimotion_end_layout_,
     lnv_uimotion_on_visibility_, lnv_uimotion_on_node_destroy_, lnv_uimotion_on_node_reclaim_,
     lnv_uimotion_on_exit_strip_,
-    lnv_uimotion_on_node_detach_, lnv_uimotion_on_popup_open_, lnv_uimotion_on_popup_close_,
+    lnv_uimotion_on_node_detach_, lnv_uimotion_forget_, lnv_uimotion_on_popup_open_, lnv_uimotion_on_popup_close_,
     lnv_uimotion_on_viewport_destroy_, lnv_uimotion_draw_node_,
     lnv_uimotion_draw_exiting_children_, lnv_uimotion_draw_viewport_exits_,
     lnv_uimotion_draw_viewport_flies_, lnv_uimotion_on_viewport_drawn_,

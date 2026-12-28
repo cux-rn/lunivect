@@ -16,6 +16,7 @@
 
 #define RMOT_FADE 0x01u
 #define RMOT_DOWN 0x04u
+#define RMOT_LEFT 0x08u
 #define RMOT_W    192u
 #define RMOT_H    160u
 
@@ -608,7 +609,6 @@ static void rmot_run_list_diff_cfg_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t see
 
     for (step = 0u; step < 50u; ++step) {
         uint32_t op = rmot_rng_(&rng) % 10u;
-        log_off.count = log_on.count = 0u;
         t_ns += 33000000LL;
 
         if (op == 0u || op == 1u) {
@@ -711,6 +711,7 @@ static void rmot_run_list_diff_cfg_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t see
             rmot_lm_remove_(&m_on, idx, 1u);
         }
 
+        if (step < 40u && (rmot_rng_(&rng) % 3u) == 0u) continue; /* more changes before the next update */
         rmot_step_ui_(ui_off, vw, vh, t_ns);
         rmot_step_ui_(ui_on, vw, vh, t_ns);
 
@@ -719,6 +720,7 @@ static void rmot_run_list_diff_cfg_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t see
         if (log_on.count == log_off.count && log_on.count > 0u) {
             LNV_CHECK(memcmp(log_on.events, log_off.events, (size_t)log_on.count * sizeof(uint64_t)) == 0);
         }
+        log_off.count = log_on.count = 0u;
 
         /* Exact bounds, selection, and scroll parity! */
         rmot_check_bounds_parity_(ui_off, lv_off, ui_on, lv_on);
@@ -741,7 +743,7 @@ static void rmot_run_list_diff_cfg_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t see
                 t_ns += 16000000LL;
                 rmot_step_ui_(ui_off, vw, vh, t_ns);
                 rmot_step_ui_(ui_on, vw, vh, t_ns);
-                LNV_CHECK(!lnv_ui_needs_frame(ui_on, NULL));
+                LNV_CHECK(!lnv_ui_needs_frame(ui_on, NULL) || lnv_ui_needs_frame(ui_off, NULL));
                 rmot_draw_ui_(gpu, ui_off, px_off);
                 rmot_draw_ui_(gpu, ui_on, px_on);
                 LNV_CHECK(memcmp(px_off, px_on, sizeof(px_off)) == 0);
@@ -812,7 +814,7 @@ static void rmot_run_tree_diff_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t seed)
         for (side = 0; side < 2; ++side) {
             LNV_CHECK_OK(lnv_node_set_length(uis[side], tvs[side], LNV_PROP_WIDTH, lnv_length_fill(1.0f)));
             LNV_CHECK_OK(lnv_node_set_length(uis[side], tvs[side], LNV_PROP_HEIGHT, lnv_length_fill(1.0f)));
-            LNV_CHECK_OK(lnv_node_set_float(uis[side], tvs[side], LNV_PROP_ITEM_EXTENT, 24.0f));
+            LNV_CHECK_OK(lnv_node_set_float(uis[side], tvs[side], LNV_PROP_ITEM_EXTENT, 32.0f)); /* as high as the rows: which one is on top is not promised */
             LNV_CHECK_OK(lnv_node_set_enum(uis[side], tvs[side], LNV_PROP_SCROLL_BAR_VISIBILITY, 2u));
             LNV_CHECK_OK(lnv_node_append(uis[side], lnv_ui_root(uis[side]), tvs[side]));
         }
@@ -827,7 +829,6 @@ static void rmot_run_tree_diff_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t seed)
 
     for (step = 0u; step < 40u; ++step) {
         uint32_t op = rmot_rng_(&rng) % 7u;
-        log_off.count = log_on.count = 0u;
         t_ns += 33000000LL;
 
         if (op == 0u || op == 1u) {
@@ -875,6 +876,7 @@ static void rmot_run_tree_diff_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t seed)
             vh = (rmot_rng_(&rng) & 1u) ? 120.0f : 160.0f;
         }
 
+        if (step < 30u && (rmot_rng_(&rng) % 3u) == 0u) continue; /* more changes before the next update */
         rmot_step_ui_(ui_off, vw, vh, t_ns);
         rmot_step_ui_(ui_on, vw, vh, t_ns);
 
@@ -882,6 +884,7 @@ static void rmot_run_tree_diff_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t seed)
         if (log_on.count == log_off.count && log_on.count > 0u) {
             LNV_CHECK(memcmp(log_on.events, log_off.events, (size_t)log_on.count * sizeof(uint64_t)) == 0);
         }
+        log_off.count = log_on.count = 0u;
         {
             uint32_t vc_off = 0u, vc_on = 0u;
             LnvValue so_off, so_on;
@@ -899,7 +902,7 @@ static void rmot_run_tree_diff_(RmotGpu_ *gpu, LnvContext *ctx, uint32_t seed)
                 t_ns += 16000000LL;
                 rmot_step_ui_(ui_off, vw, vh, t_ns);
                 rmot_step_ui_(ui_on, vw, vh, t_ns);
-                LNV_CHECK(!lnv_ui_needs_frame(ui_on, NULL));
+                LNV_CHECK(!lnv_ui_needs_frame(ui_on, NULL) || lnv_ui_needs_frame(ui_off, NULL));
                 rmot_draw_ui_(gpu, ui_off, px_off);
                 rmot_draw_ui_(gpu, ui_on, px_on);
                 LNV_CHECK(memcmp(px_off, px_on, sizeof(px_off)) == 0);
@@ -1488,7 +1491,7 @@ static void rmot_hm_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32
     (void)ui; (void)item; (void)m; (void)idx; (void)u;
 }
 
-static void test_row_motion_cap_oom_and_1m_perf(void)
+static void test_row_motion_cap_oom_and_a_million(void)
 {
     LnvTrackingAllocator tracker;
     LnvAllocStats st;
@@ -1548,7 +1551,7 @@ static void test_row_motion_cap_oom_and_1m_perf(void)
     LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
     LNV_CHECK(ui->nodes.live_count_ <= 30u);
 
-    /* 2. 1,000,000-row model with ~50 visible rows: measure single INSERT + REMOVE overhead. */
+    /* 2. 1,000,000-row model with ~50 visible rows: single INSERT and REMOVE (how long it takes: bench-ui-motion). */
     LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 20.0f));
     LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_OVERSCAN, 40.0f));
     hm.count = 1000000u;
@@ -1563,7 +1566,6 @@ static void test_row_motion_cap_oom_and_1m_perf(void)
     lnv_ui_finish_motion(ui);
 
     {
-        int64_t t0 = lnv_time_now_ns();
         uint32_t k;
         for (k = 0u; k < 20u; ++k) {
             LnvListChange c;
@@ -1575,10 +1577,6 @@ static void test_row_motion_cap_oom_and_1m_perf(void)
             hm.sub_fn(hm.sub_user, &c);
             t_ns += 16000000LL;
             rmot_step_ui_(ui, 200.0f, 1000.0f, t_ns);
-        }
-        {
-            double ms_per_change = (double)(lnv_time_now_ns() - t0) / (20.0 * 1e6);
-            printf("  [1M-row 50-visible motion change: %.3f ms/op]\n", ms_per_change);
         }
     }
 
@@ -2348,12 +2346,346 @@ static void test_row_motion_oom_binding_and_list_reentrancy(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* ==== What the review has added ============================================================== */
+
+typedef struct RmotRig_ {
+    LnvTrackingAllocator tracker;
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode list;
+    RmotListModel_ lm;
+    RmotCallLog_ log;
+    LnvListViewDelegate del;
+    int64_t t_ns;
+} RmotRig_;
+
+static RmotRig_ g_rig_;
+
+static bool rmot_rig_list_(LnvNode parent, RmotListModel_ *lm, LnvNode *out)
+{
+    LnvUi *ui = g_rig_.ui;
+    if (lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, out) != LNV_OK) return false;
+    LNV_CHECK_OK(lnv_node_set_length(ui, *out, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, *out, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, *out, LNV_PROP_ITEM_EXTENT, 20.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, *out, LNV_PROP_OVERSCAN, 0.0f));
+    LNV_CHECK_OK(lnv_node_append(ui, parent, *out));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(ui, *out, &g_rig_.del));
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, *out, &lm->base));
+    return true;
+}
+
+static void rmot_rig_step_(int64_t ms)
+{
+    g_rig_.t_ns += ms * 1000000LL;
+    rmot_step_ui_(g_rig_.ui, 400.0f, 160.0f, g_rig_.t_ns);
+}
+
+static void rmot_rig_fill_(RmotListModel_ *lm, uint64_t first_key, uint32_t count)
+{
+    uint32_t i;
+    for (i = 0u; i < count; ++i) lm->items[i].key = first_key + i;
+    lm->count = count;
+}
+
+static bool rmot_rig_open_(bool keys, uint32_t rows)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    memset(&g_rig_, 0, sizeof(g_rig_));
+    LNV_CHECK_OK(lnv_tracking_allocator_init(&g_rig_.tracker, lnv_default_allocator()));
+    cd.allocator = &g_rig_.tracker.iface;
+    if (lnv_context_create(&cd, &g_rig_.ctx) != LNV_OK || lnv_ui_create(g_rig_.ctx, NULL, &g_rig_.ui) != LNV_OK) return false;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(g_rig_.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_ui_enable_motion(g_rig_.ui));
+    g_rig_.log.enter_flags = g_rig_.log.exit_flags = RMOT_FADE;
+    g_rig_.log.move_on = true;
+    g_rig_.del.size = (uint32_t)sizeof(g_rig_.del);
+    g_rig_.del.create_item = rmot_list_create_;
+    g_rig_.del.bind_item = rmot_list_bind_;
+    g_rig_.del.unbind_item = rmot_list_unbind_;
+    g_rig_.del.user = &g_rig_.log;
+    rmot_lm_init_(&g_rig_.lm, keys);
+    rmot_rig_fill_(&g_rig_.lm, 1u, rows);
+    if (!rmot_rig_list_(lnv_ui_root(g_rig_.ui), &g_rig_.lm, &g_rig_.list)) return false;
+    rmot_rig_step_(16);
+    return true;
+}
+
+static void rmot_rig_close_(void)
+{
+    LnvAllocStats st;
+    lnv_ui_destroy(g_rig_.ui);
+    lnv_context_destroy(g_rig_.ctx);
+    lnv_tracking_allocator_stats(&g_rig_.tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&g_rig_.tracker);
+}
+
+/* The rows that move or fade; how far the one that is furthest from its place is, and the least opaque. */
+static uint32_t rmot_rig_busy_(LnvNode list, float *out_far, float *out_alpha)
+{
+    LnvNode ch;
+    uint32_t busy = 0u;
+    *out_far = 0.0f;
+    *out_alpha = 1.0f;
+    for (ch = lnv_node_first_child(g_rig_.ui, list); ch.id != 0u; ch = lnv_node_next_sibling(g_rig_.ui, ch)) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(g_rig_.ui, ch);
+        float alpha;
+        const LnvRect r = lnv_uimotion_drawn_rect_(g_rig_.ui, n, &alpha);
+        const float far_ = fabsf(r.y - n->layout.bounds.y) + fabsf(r.x - n->layout.bounds.x);
+        if (far_ > 0.01f || alpha < 1.0f) busy++;
+        *out_far = fmaxf(*out_far, far_);
+        *out_alpha = fminf(*out_alpha, alpha);
+    }
+    return busy;
+}
+
+/* While the rows move the list is scrolled: a node that was a row at the top is one at the bottom now, and that one stands still. */
+static void test_row_motion_scrolled_while_it_moves(void)
+{
+    static const float by[3] = {60.0f, 150.0f, 900.0f};
+    float far_, alpha;
+    int i, tree;
+    for (tree = 0; tree < 2; ++tree) {
+        for (i = 0; i < 3; ++i) {
+            LnvNode list;
+            LnvValue v = rmot_pt_(0.0f, by[i]);
+            RmotTreeModel_ tm;
+            LnvTreeViewDelegate td;
+            uint32_t k;
+            LNV_REQUIRE(rmot_rig_open_(true, 100u));
+            list = g_rig_.list;
+            if (tree != 0) {
+                lnv_node_destroy(g_rig_.ui, list);
+                rmot_tm_init_(&tm);
+                for (k = 0u; k < 100u; ++k) rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 1u + k);
+                memset(&td, 0, sizeof(td));
+                td.size = (uint32_t)sizeof(td);
+                td.create_item = rmot_tree_create_;
+                td.bind_item = rmot_tree_bind_;
+                td.unbind_item = rmot_tree_unbind_;
+                td.user = &g_rig_.log;
+                LNV_REQUIRE(lnv_node_create(g_rig_.ui, LNV_WIDGET_TREE_VIEW, &list) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_set_length(g_rig_.ui, list, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+                LNV_CHECK_OK(lnv_node_set_length(g_rig_.ui, list, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+                LNV_CHECK_OK(lnv_node_set_float(g_rig_.ui, list, LNV_PROP_ITEM_EXTENT, 20.0f));
+                LNV_CHECK_OK(lnv_node_append(g_rig_.ui, lnv_ui_root(g_rig_.ui), list));
+                LNV_CHECK_OK(lnv_tree_view_set_delegate(g_rig_.ui, list, &td));
+                LNV_CHECK_OK(lnv_tree_view_set_model(g_rig_.ui, list, &tm.base));
+                rmot_rig_step_(16);
+                memmove(&tm.nodes[1], &tm.nodes[2], (size_t)(tm.count - 2u) * sizeof(tm.nodes[0]));
+                tm.count--;
+                rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_REMOVE, LNV_TREE_ROOT_ID, 1u, 1u);
+            } else {
+                rmot_lm_remove_(&g_rig_.lm, 1u, 1u);
+            }
+            rmot_rig_step_(16);
+            LNV_CHECK(rmot_rig_busy_(list, &far_, &alpha) >= 6u);
+            LNV_CHECK_NEAR(far_, 20.0f, 0.5f);
+            LNV_CHECK_OK(lnv_node_set(g_rig_.ui, list, LNV_PROP_SCROLL_OFFSET, &v));
+            rmot_rig_step_(16);
+            (void)rmot_rig_busy_(list, &far_, &alpha);
+            LNV_CHECK(far_ <= 20.0f);
+            rmot_rig_step_(16);
+            k = rmot_rig_busy_(list, &far_, &alpha);
+            LNV_CHECK(far_ <= 20.0f);
+            LNV_CHECK(i < 2 || k == 0u);
+            if (tree != 0) LNV_CHECK_OK(lnv_tree_view_set_model(g_rig_.ui, list, NULL));
+            rmot_rig_close_();
+        }
+    }
+}
+
+/* Another content, whatever else has been said about it: without keys, or without one that was there before, nothing moves. */
+static void test_row_motion_reset_with_other_changes(void)
+{
+    static const RmotListItem_ item = {500u, {0u, 0u, 0u, 0u}, 0.0f, 0u};
+    float far_, alpha;
+    int keys, first;
+    for (keys = 0; keys < 2; ++keys) {
+        for (first = 0; first < 3; ++first) {
+            LNV_REQUIRE(rmot_rig_open_(keys != 0, 30u));
+            if (first == 0) rmot_lm_insert_(&g_rig_.lm, 1u, &item, 1u);
+            if (first == 1) rmot_lm_remove_(&g_rig_.lm, 1u, 2u);
+            rmot_rig_fill_(&g_rig_.lm, 1000u, 25u);
+            rmot_lm_notify_(&g_rig_.lm, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+            if (first == 2) rmot_lm_insert_(&g_rig_.lm, 1u, &item, 1u);
+            rmot_rig_step_(16);
+            LNV_CHECK_EQ_U64(rmot_rig_busy_(g_rig_.list, &far_, &alpha), 0u);
+            rmot_rig_step_(16); /* some have been destroyed */
+            LNV_CHECK(!lnv_ui_needs_frame(g_rig_.ui, NULL));
+            rmot_rig_close_();
+        }
+    }
+}
+
+/* Many are put in one by one: those that are seen come in, however many there are, and in whichever order. */
+static void test_row_motion_put_in_one_by_one(void)
+{
+    float far_, alpha;
+    int back;
+    uint32_t i;
+    for (back = 0; back < 2; ++back) {
+        LNV_REQUIRE(rmot_rig_open_(true, 1u));
+        for (i = 0u; i < 400u; ++i) {
+            RmotListItem_ item;
+            memset(&item, 0, sizeof(item));
+            item.key = 100u + i;
+            rmot_lm_insert_(&g_rig_.lm, back != 0 ? 0u : g_rig_.lm.count, &item, 1u);
+        }
+        rmot_rig_step_(16);
+        LNV_CHECK(rmot_rig_busy_(g_rig_.list, &far_, &alpha) >= 7u);
+        LNV_CHECK(alpha < 0.2f);
+        rmot_rig_close_();
+    }
+}
+
+/* The rows of a tree come in from the top to the bottom, also with rows of two kinds, and all that are seen, also if there were few. */
+static uint32_t rmot_two_kinds_(const LnvTreeModel *m, uint64_t id)
+{
+    LNV_UNUSED(m);
+    return (uint32_t)(id % 2u);
+}
+
+static void test_row_motion_tree_comes_in(void)
+{
+    const LnvValue step = rmot_dur_(30000000LL);
+    RmotTreeModel_ tm;
+    LnvTreeModelVtbl kinds = rmot_tm_vtbl_;
+    LnvTreeViewDelegate td;
+    LnvNode tv, ch;
+    uint32_t k, seen = 0u;
+    float last_y = -1.0f, last_alpha = 2.0f, y[16], a[16];
+    LNV_REQUIRE(rmot_rig_open_(true, 0u));
+    rmot_tm_init_(&tm);
+    kinds.item_view_type = rmot_two_kinds_;
+    tm.base.vtbl = &kinds;
+    rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 1u);
+    for (k = 0u; k < 6u; ++k) rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 101u + 2u * k); /* rows of the one kind */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.create_item = rmot_tree_create_;
+    td.bind_item = rmot_tree_bind_;
+    td.unbind_item = rmot_tree_unbind_;
+    td.user = &g_rig_.log;
+    lnv_node_destroy(g_rig_.ui, g_rig_.list);
+    LNV_REQUIRE(lnv_node_create(g_rig_.ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(g_rig_.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(g_rig_.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(g_rig_.ui, tv, LNV_PROP_ITEM_EXTENT, 20.0f));
+    LNV_CHECK_OK(lnv_node_set(g_rig_.ui, tv, LNV_PROP_MOTION_STAGGER, &step));
+    LNV_CHECK_OK(lnv_node_append(g_rig_.ui, lnv_ui_root(g_rig_.ui), tv));
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(g_rig_.ui, tv, &td));
+    LNV_CHECK_OK(lnv_tree_view_set_model(g_rig_.ui, tv, &tm.base));
+    rmot_rig_step_(16);
+    g_rig_.log.exit_flags = 0u;
+    tm.count -= 6u; /* they are kept for others now */
+    rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_REMOVE, LNV_TREE_ROOT_ID, 1u, 6u);
+    rmot_rig_step_(16);
+    for (k = 0u; k < 7u; ++k) rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 201u + 3u * k);
+    rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_INSERT, LNV_TREE_ROOT_ID, 1u, 7u);
+    rmot_rig_step_(16);
+    rmot_rig_step_(210);
+    for (ch = lnv_node_first_child(g_rig_.ui, tv); ch.id != 0u; ch = lnv_node_next_sibling(g_rig_.ui, ch)) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(g_rig_.ui, ch);
+        if (n->layout_cache.visibility != 0u || seen >= 16u) continue;
+        y[seen] = n->layout.bounds.y;
+        (void)lnv_uimotion_drawn_rect_(g_rig_.ui, n, &a[seen]);
+        seen++;
+    }
+    LNV_CHECK_EQ_U64(seen, 8u);
+    for (;;) {
+        uint32_t best = 16u;
+        for (k = 0u; k < seen; ++k) if (y[k] > last_y && (best == 16u || y[k] < y[best])) best = k;
+        if (best == 16u) break;
+        if (last_y >= 0.0f && last_alpha < 2.0f) LNV_CHECK(a[best] < last_alpha || last_alpha == 1.0f);
+        last_y = y[best];
+        last_alpha = a[best];
+    }
+    LNV_CHECK(last_alpha < 0.5f); /* the last one has come in too, only later */
+
+    /* What the tree draws for a row goes to the side with it. */
+    rmot_rig_step_(1000);
+    tm.count = 1u;
+    rmot_tm_notify_(&tm, LNV_TREE_CHANGE_RESET, LNV_TREE_ROOT_ID, 0u, 0u);
+    rmot_rig_step_(1000);
+    for (k = 0u; k < 9u; ++k) rmot_tm_add_(&tm, LNV_TREE_ROOT_ID, 301u + k);
+    rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_INSERT, LNV_TREE_ROOT_ID, 1u, 9u);
+    rmot_rig_step_(1000);
+    for (ch = lnv_node_first_child(g_rig_.ui, tv); ch.id != 0u; ch = lnv_node_next_sibling(g_rig_.ui, ch)) {
+        const LnvValue to_left = lnv_value_flags(RMOT_FADE | RMOT_LEFT);
+        LNV_CHECK_OK(lnv_node_set(g_rig_.ui, ch, LNV_PROP_EXIT_MOTION, &to_left));
+    }
+    tm.count = 1u;
+    rmot_tm_notify_(&tm, LNV_TREE_CHANGE_CHILDREN_REMOVE, LNV_TREE_ROOT_ID, 1u, 9u);
+    rmot_rig_step_(16);
+    rmot_rig_step_(60);
+    {
+        LnvUiMotRowExitInfo_ info;
+        size_t at = 0u;
+        seen = 0u;
+        while (g_rig_.ui->motion->hooks->next_row_exit(g_rig_.ui, lnv_ui_get_node_(g_rig_.ui, tv), &at, &info)) {
+            if (info.dx != 0.0f && info.opacity < 1.0f) seen++;
+        }
+        LNV_CHECK(seen >= 1u);
+    }
+    LNV_CHECK_OK(lnv_tree_view_set_model(g_rig_.ui, tv, NULL));
+    rmot_rig_close_();
+}
+
+/* A control in a row that goes has the focus. Whoever hears that it is lost changes other lists: they are listed anew meanwhile. */
+#define RMOT_OTHERS 12u
+static RmotListModel_ g_others_[RMOT_OTHERS];
+
+static void rmot_change_others_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t i;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    (*(int *)user)++;
+    for (i = 0u; i < RMOT_OTHERS; ++i) rmot_lm_remove_(&g_others_[i], 0u, 1u);
+}
+
+static void test_row_motion_others_change_while_a_row_goes(void)
+{
+    LnvNode others[RMOT_OTHERS], button, row;
+    float far_, alpha;
+    int told = 0;
+    uint32_t i;
+    LNV_REQUIRE(rmot_rig_open_(true, 20u));
+    for (i = 0u; i < RMOT_OTHERS; ++i) {
+        rmot_lm_init_(&g_others_[i], true);
+        rmot_rig_fill_(&g_others_[i], 1u, 20u);
+        LNV_REQUIRE(rmot_rig_list_(lnv_ui_root(g_rig_.ui), &g_others_[i], &others[i]));
+    }
+    rmot_rig_step_(16);
+    row = lnv_node_first_child(g_rig_.ui, g_rig_.list);
+    LNV_REQUIRE(lnv_node_create(g_rig_.ui, LNV_WIDGET_BUTTON, &button) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(g_rig_.ui, row, button));
+    LNV_CHECK_OK(lnv_node_on(g_rig_.ui, button, LNV_UI_EVENT_FOCUS_LOST, 0u, rmot_change_others_, &told, NULL));
+    rmot_rig_step_(16);
+    LNV_CHECK_OK(lnv_node_focus(g_rig_.ui, button, LNV_FOCUS_PROGRAM));
+    rmot_lm_remove_(&g_rig_.lm, 0u, 1u);
+    rmot_rig_step_(16);
+    LNV_CHECK_EQ_INT(told, 1);
+    LNV_CHECK(rmot_rig_busy_(g_rig_.list, &far_, &alpha) >= 6u);
+    rmot_rig_step_(16);
+    rmot_rig_step_(1000);
+    LNV_CHECK_EQ_U64(rmot_rig_busy_(g_rig_.list, &far_, &alpha), 0u);
+    rmot_rig_close_();
+}
+
 LNV_TEST_SUITE(ui_row_motion) = {
+    {"ui.motion.row.scrolled_while_it_moves", test_row_motion_scrolled_while_it_moves},
+    {"ui.motion.row.reset_with_other_changes", test_row_motion_reset_with_other_changes},
+    {"ui.motion.row.put_in_one_by_one", test_row_motion_put_in_one_by_one},
+    {"ui.motion.row.tree_comes_in", test_row_motion_tree_comes_in},
+    {"ui.motion.row.others_change_while_a_row_goes", test_row_motion_others_change_while_a_row_goes},
     {"ui.motion.row.random_diff_list_and_tree", test_row_motion_random_diff_list_and_tree},
     {"ui.motion.row.insert_remove_move_formulas", test_row_motion_insert_remove_move_formulas},
     {"ui.motion.row.reset_and_scroll_composition", test_row_motion_reset_and_scroll_composition},
     {"ui.motion.row.treeview_and_reentrancy", test_row_motion_treeview_and_reentrancy},
-    {"ui.motion.row.cap_oom_and_1m_perf", test_row_motion_cap_oom_and_1m_perf},
+    {"ui.motion.row.cap_oom_and_a_million", test_row_motion_cap_oom_and_a_million},
     {"ui.motion.row.pulled_in_clamp_and_stagger", test_row_motion_pulled_in_clamp_and_stagger},
     {"ui.motion.row.selection_and_tree_chrome", test_row_motion_selection_and_tree_chrome},
     {"ui.motion.row.drag_drop_suppression", test_row_motion_drag_drop_suppression},

@@ -824,7 +824,7 @@ typedef struct LnvUiPopupEntry_ LnvUiPopupEntry_;
 #define LNV_MOT_EXIT_RESET   0x01u /* row_exit: from RESET (cancel if key survives) */
 
 typedef struct LnvUiMotRowExitInfo_ {
-    LnvRect bounds;     /* drawn bounds (with exit transform offset applied) */
+    float dx, y, h;     /* as drawn: how far it is moved to the side, where its top is, how high it is */
     float opacity;      /* current exit fade alpha (1.0 if fade not set) */
     uint8_t depth;
     uint8_t flags;      /* LNV_MOT_ROW_HAS_KIDS | LNV_MOT_ROW_EXPANDED */
@@ -845,6 +845,7 @@ typedef struct LnvUiMotionHooks_ {
      * After: false if the exit has ended in the meantime, because a handler or `fini` has asked for that. */
     bool (*on_exit_strip)(LnvUi *ui, struct LnvUiNode_ *n, bool done);
     void (*on_node_detach)(LnvUi *ui, struct LnvUiNode_ *n, LnvNode old_parent, LnvViewportId old_vp, LnvRect win_bounds);
+    void (*forget)(LnvUi *ui, LnvNode node); /* it is in its place at once */
     void (*on_popup_open)(LnvUi *ui, LnvNode content, LnvViewportId vp);
     void (*on_popup_close)(LnvUi *ui, const LnvUiPopupEntry_ *pe, struct LnvUiNode_ *cn);
     void (*on_viewport_destroy)(LnvUi *ui, LnvViewportId vp);

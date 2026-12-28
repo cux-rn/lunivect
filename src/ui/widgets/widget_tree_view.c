@@ -71,7 +71,6 @@ typedef struct LnvUiTreeViewState_ {
 
     /* Row motion tracking (RFC-0047; no-op when ui->motion == NULL). */
     LnvRect last_content;
-    uint32_t last_first_row, last_last_row;
     float mot_last_scroll;
     bool mot_batch_open;
     bool mot_had_reset;
@@ -369,12 +368,14 @@ static LNV_UI_NOINLINE_ void lnv_wtv_mot_begin_(LnvUi *ui, const LnvUiNode_ *n, 
 static LNV_UI_NOINLINE_ void lnv_wtv_mot_on_rebuild_(LnvUi *ui, const LnvUiTreeViewState_ *st,
                                                      const LnvWtvRow_ *next, uint32_t next_count)
 {
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, st->self_node);
     uint32_t v0, v1;
-    if (ui->motion == NULL || !st->mot_batch_open || next == NULL || next_count == 0u) return;
-    v0 = st->last_first_row > 2u ? (st->last_first_row - 2u) : 0u;
-    if (v0 > next_count) v0 = next_count;
-    v1 = st->last_last_row + 4u;
-    if (v1 > next_count) v1 = next_count;
+    if (ui->motion == NULL || !st->mot_batch_open || next == NULL || next_count == 0u || n == NULL) return;
+    /* The rows that can be seen, whatever is there now: there may have been few of them. */
+    lnv_wtv_row_range_(lnv_wtv_scroll_y_(ui, n), st->last_viewport_h, fmaxf(8.0f, lnv_wtv_float_prop_(ui, n, LNV_PROP_ITEM_EXTENT, 28.0f)),
+                       next_count, &v0, &v1);
+    v0 = v0 > 2u ? v0 - 2u : 0u;
+    v1 = next_count - v1 > 4u ? v1 + 4u : next_count;
     if (v1 > v0) ui->motion->hooks->rows_mark(ui, st->self_node, 1u, st->rows, st->row_count, next + v0, v1 - v0);
 }
 
@@ -915,8 +916,6 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     st->sb_overlay = lnv_uisb_overlay_(self->ui, n, false);
     rows = lnv_uiscroll_inside_(content_rect, lnv_uiscroll_insets_(self->ui, n));
     lnv_wtv_row_range_(scroll_y - (rows.y - content_rect.y), content_rect.h, item_ext, st->row_count, &first_row, &last_row);
-    st->last_first_row = first_row;
-    st->last_last_row = last_row;
     scroll_y += lnv_uiscroll_over_(self->ui, self->node).y;
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
     if (st->bound_rtl != (n->layout_cache.direction == 2u)) {
@@ -1116,6 +1115,7 @@ static LNV_UI_NOINLINE_ void lnv_wtv_draw_chrome_(const LnvWtvChrome_ *c, float 
                                                   uint32_t depth, uint32_t flags, LnvColor8 ink)
 {
     uint32_t d;
+    /* Subtle vertical indent guides for ancestor depth levels (IDE hierarchy clarity). */
     for (d = 0u; d < depth && d < 16u; ++d) {
         float gx = (c->is_rtl ? (c->right - 12.0f - (float)d * c->indent) : (c->cr_x + 12.0f + (float)d * c->indent)) + dx;
         lnv_canvas_fill_rect(c->canvas, lnv_w_snap_vrule_(gx, ry, 1.0f, c->item_ext, c->scale), c->gp);
@@ -1162,6 +1162,7 @@ static void lnv_wtv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *
         bool focus_visible = (n->states & LNV_STATE_FOCUS_VISIBLE) != 0u;
         bool drew_row_focus = false;
         LnvColor8 icon_col = lnv_w_color_with_alpha_(lnv_w_effective_fg_(ui, n), 0.72f);
+        /* Rows that begin at the right begin beside the scrollbar. */
         float bar_w = (n->layout_cache.direction == 2u) ? lnv_wtv_bar_space_(st) : 0.0f;
         ch.ui = ui; ch.n = n; ch.canvas = canvas; ch.gp = &gp;
         ch.cr_x = cr.x; ch.right = cr.x + cr.w - bar_w;
@@ -1208,7 +1209,7 @@ static void lnv_wtv_draw_more_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *
             while (ui->motion->hooks->next_row_exit(ui, n, &ecur, &ei)) {
                 if (ei.opacity <= 0.0f) continue;
                 if (ei.opacity < 1.0f) lnv_canvas_push_opacity(canvas, ei.opacity);
-                lnv_wtv_draw_chrome_(&ch, 0.0f, ei.bounds.y - floorf((ch.item_ext - ei.bounds.h) * 0.5f),
+                lnv_wtv_draw_chrome_(&ch, ei.dx, ei.y - floorf((ch.item_ext - ei.h) * 0.5f),
                                      ei.depth, ei.flags, icon_col);
                 if (ei.opacity < 1.0f) lnv_canvas_pop(canvas);
             }
