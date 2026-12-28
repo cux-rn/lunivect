@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "ui_gpu.h"
 #include "lnv_test.h"
 #if defined(LNV_TEST_HAS_IMAGE)
 #  include "lunivect/image_ui.h"
@@ -142,7 +143,7 @@ typedef struct AiGpuFixture_ {
 
 static void ai_gpu_open_(AiGpuFixture_ *f)
 {
-    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuDeviceDesc gd = ui_test_gpu_desc();
     LnvUiDesc ud = lnv_ui_desc_default();
     LnvGpuTextureDesc td;
     LnvGpuBufferDesc bd;
@@ -150,13 +151,6 @@ static void ai_gpu_open_(AiGpuFixture_ *f)
 
     memset(f, 0, sizeof(*f));
     LNV_REQUIRE(lnv_context_create(NULL, &f->ctx) == LNV_OK);
-#if defined(_WIN32)
-    gd.backend = LNV_GPU_BACKEND_D3D11;
-    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#else
-    gd.backend = LNV_GPU_BACKEND_VULKAN;
-    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#endif
     LNV_REQUIRE(lnv_gpu_device_create(f->ctx, &gd, &f->dev) == LNV_OK);
     LNV_REQUIRE(lnv_render2d_create(f->dev, NULL, &f->r2d) == LNV_OK);
     ud.render2d = f->r2d;

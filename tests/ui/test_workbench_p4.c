@@ -7,6 +7,7 @@
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
 #include "lunivect/ui_workbench.h"
+#include "ui_gpu.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -2432,12 +2433,7 @@ static void test_rv430b_mixed_provider_reserve_and_open_reentry(void)
 
         memset(long_q, 'W', 100u); long_q[100u] = '\0';
         LNV_REQUIRE(wb4_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) == LNV_OK) {
             LnvFontSource src;
             LnvFontCollectionDesc fcd;
@@ -2673,12 +2669,7 @@ static void test_rv430b_missed_mutations(void)
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
 
         LNV_REQUIRE(wb4_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) == LNV_OK) {
             LnvFontSource src;
             LnvFontCollectionDesc fcd;

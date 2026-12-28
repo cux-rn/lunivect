@@ -12,6 +12,7 @@
 #include "lnv_test.h"
 #include "../unit/test_synth_font.h"
 #include "lunivect/ui_workbench.h"
+#include "ui_gpu.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -3519,12 +3520,7 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         uint32_t wakes = 0u, k;
 
         LNV_REQUIRE(wb3_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
             wb3_env_destroy_(&e);
             continue;
@@ -3877,12 +3873,7 @@ static void test_rv429c_missed_mutations(void)
             bmp[i * 4u + 0u] = 240u; bmp[i * 4u + 1u] = 20u; bmp[i * 4u + 2u] = 20u; bmp[i * 4u + 3u] = 255u;
         }
         LNV_REQUIRE(wb3_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) == LNV_OK) {
             LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
             ud.render2d = r2d;

@@ -5,6 +5,7 @@
  * What the control draws is compared with the same glass drawn by hand on the same picture.
  */
 #include "ui_internal.h"
+#include "ui_gpu.h"
 #include "lnv_test.h"
 #include "lunivect/core/color_ops.h"
 #include "lunivect/render2d_effects.h"
@@ -81,18 +82,9 @@ static bool gv_open(GvFx_ *f, bool gpu)
     if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
 #if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)
     if (gpu) {
-        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+        LnvGpuDeviceDesc dd = ui_test_gpu_desc();
         LnvGpuTextureDesc td;
         LnvGpuBufferDesc bd;
-#  if defined(LNV_GPU_HAS_D3D11)
-        dd.backend = LNV_GPU_BACKEND_D3D11;
-        dd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#  elif defined(LNV_GPU_HAS_VULKAN)
-        dd.backend = LNV_GPU_BACKEND_VULKAN;
-        dd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#  else
-        dd.backend = LNV_GPU_BACKEND_METAL;
-#  endif
         if (lnv_gpu_device_create(f->ctx, &dd, &f->dev) != LNV_OK || lnv_render2d_create(f->dev, NULL, &f->r2d) != LNV_OK) return false;
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td);

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "ui_gpu.h"
 #include "lnv_test.h"
 #include "lunivect/render2d_particles.h"
 
@@ -30,7 +31,7 @@ typedef struct PvGpuFixture_ {
 static bool pv_gpu_open_(PvGpuFixture_ *f)
 {
     LnvContextDesc cd = lnv_context_desc_default();
-    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDeviceDesc dd = ui_test_gpu_desc();
     LnvUiDesc ud = lnv_ui_desc_default();
     LnvGpuTextureDesc td;
     LnvGpuBufferDesc bd;
@@ -40,19 +41,6 @@ static bool pv_gpu_open_(PvGpuFixture_ *f)
     if (lnv_tracking_allocator_init(&f->track, NULL) != LNV_OK) return false;
     cd.allocator = &f->track.iface;
     if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
-#if defined(LNV_GPU_HAS_D3D11)
-    dd.backend = LNV_GPU_BACKEND_D3D11;
-    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#elif defined(LNV_GPU_HAS_VULKAN)
-    dd.backend = LNV_GPU_BACKEND_VULKAN;
-    dd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#elif defined(LNV_GPU_HAS_METAL)
-    dd.backend = LNV_GPU_BACKEND_METAL;
-#else
-    lnv_context_destroy(f->ctx);
-    lnv_tracking_allocator_destroy(&f->track);
-    return false;
-#endif
     if (lnv_gpu_device_create(f->ctx, &dd, &f->dev) != LNV_OK) {
         lnv_context_destroy(f->ctx);
         lnv_tracking_allocator_destroy(&f->track);
