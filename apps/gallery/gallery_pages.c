@@ -2792,14 +2792,15 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
 
     /* Left navigation sidebar: left-aligned icon + label rows with crisp selected indicator. */
     if (lnv_node_create(ui, LNV_WIDGET_PANEL, &sidebar) == LNV_OK) {
-        LnvNode nav_col = {0u};
+        LnvNode nav_col = {0u}, nav_view = {0u};
         (void)lnv_node_append(ui, dock, sidebar);
         (void)lnv_node_set_enum(ui, sidebar, LNV_PROP_DOCK_SIDE, 0u); /* left */
         (void)lnv_node_set_length(ui, sidebar, LNV_PROP_WIDTH, lnv_length_dp(152.0f));
-        gal_set_padding(ui, sidebar, 6.0f, 8.0f, 6.0f, 8.0f);
+        gal_set_padding(ui, sidebar, 6.0f, 8.0f, 6.0f, 0.0f);
         gal_set_border(ui, sidebar, lnv_color8(148u, 163u, 184u, 80u), 1.0f, 0.0f);
         if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &nav_col) == LNV_OK) {
             (void)lnv_node_set_float(ui, nav_col, LNV_PROP_GAP, 3.0f);
+            gal_set_padding(ui, nav_col, 0.0f, 0.0f, 0.0f, 8.0f);
             for (i = 0u; i < (unsigned)LNV_GAL_PAGE_COUNT; ++i) {
                 LnvNode b = {0u}, row = {0u}, bar = {0u}, ico = {0u}, lbl = {0u};
                 if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &b) == LNV_OK) {
@@ -2838,7 +2839,13 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
                     out_state->nav_buttons[i] = b;
                 }
             }
-            (void)lnv_node_append(ui, sidebar, nav_col);
+            /* The list is longer than a small window. */
+            if (lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &nav_view) == LNV_OK) {
+                (void)lnv_node_append(ui, sidebar, nav_view);
+                (void)lnv_node_append(ui, nav_view, nav_col);
+            } else {
+                (void)lnv_node_append(ui, sidebar, nav_col);
+            }
         }
     }
 
