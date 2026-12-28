@@ -9,6 +9,12 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Fixes that change what is seen or heard of existing programs (KI-2069, 2081, 2116, 2151, 2176, 2178, 2230, 2237):
+  - Borders take up whole pixels in the layout as well: at 125 and 150 % what is in a control with a border moves by up to a pixel.
+  - `TableView` applies its `padding` to the header, the rows, the scroll bars and all input, not only to some of them.
+  - With nothing selected the first arrow key in a `TableView` or `TreeView` selects the first row, and PageDown the last one of the page.
+  - A drag ends when the button that began it is let go, not with any other button.
+  - A value for a property that refers to a node is an error in a layout file (`LNVL3002`); it never had an effect.
 - Particles (`T6-FX-08`, RFC-0051, experimental), in the new header `lunivect/render2d_particles.h`:
   - Added `LnvParticles`: up to 16,384 discs, soft discs, rectangles, streaks or images that are born, fly, turn, fade and die, with wind, swirls and forces, and ready-made styles for confetti, snow, sparks and dust.
   - Added homes: `lnv_particles_set_homes` pulls each one to its place, and `lnv_particle_homes_from_path`, `_from_pixels` and `_from_text` make such places from a shape, a picture or a text, so that one text can fly apart and become another.
