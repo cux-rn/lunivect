@@ -86,6 +86,8 @@ CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
 MD_LINK = re.compile(r'!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
 MD_INLINE_CODE = re.compile(r"`[^`]*`")
 MD_EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "file:", "#", "<")
+# Written by tools/shaderc into the header of a filter of the application, with the name of its file.
+GENERATED_API_IDENT = re.compile(r"lnv_filter_effect_[a-z0-9_]+")
 DOC_API_IDENT = re.compile(
     r"(?<![A-Za-z0-9_*])"
     r"((?:lnv_[A-Za-z0-9_]+|Lnv[A-Z][A-Za-z0-9_]*|LNV_[A-Z0-9_]+)"
@@ -510,14 +512,15 @@ def check_markdown_links(root, path, rel_str, lines, errors):
 
 
 def collect_public_header_identifiers(root, errors=None, allow_missing=False):
-    """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h."""
+    """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h, and in the .hlsli for the shaders of
+    applications."""
     inc_dir = root / "include"
     if not inc_dir.is_dir():
         if errors is not None and not allow_missing:
             errors.append("include/: missing public header directory")
         return None
     idents = set()
-    for p in sorted(inc_dir.rglob("*.h")):
+    for p in sorted([*inc_dir.rglob("*.h"), *inc_dir.rglob("*.hlsli")]):
         if not p.is_file():
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -592,7 +595,7 @@ def check_doc_api_identifiers(rel_str, parts, lines, header_idents, errors):
             else:
                 expanded = [tok]
             for ident in expanded:
-                if ident not in header_idents:
+                if ident not in header_idents and not GENERATED_API_IDENT.fullmatch(ident):
                     errors.append(
                         f"{rel_str}:{lineno}: unknown API identifier '{ident}' "
                         f"(not found in include/)"

@@ -410,6 +410,14 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("docs/guides/bad_brace.md:1: unknown API identifier 'lnv_gpu_import_bogus'")
         (self.t.root / "docs/guides/bad_brace.md").unlink()
 
+        # What shaders of the application can use is known, and what tools/shaderc makes of them.
+        self.t.write("include/lunivect/shaders/x.hlsli", "// lnv_not_there\nfloat4 lnv_source(float2 p);\n")
+        self.t.write("docs/guides/own_filter.md", "`lnv_source`, `lnv_filter_effect_haze()`\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("docs/guides/own_filter.md", "`lnv_not_there`\n")
+        self.assertFlags("docs/guides/own_filter.md:1: unknown API identifier 'lnv_not_there'")
+        (self.t.root / "docs/guides/own_filter.md").unlink()
+
         # Unknown identifier in 1.0 column of migration table is caught (only 0.x column is exempt).
         self.t.write(
             "docs/migration/bad.md",
