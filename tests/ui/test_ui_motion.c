@@ -2109,6 +2109,94 @@ static void test_motion_shared_element_fly(void)
     mot_draw_close_(&f);
 }
 
+/* RFC-0046 §10 #4: allocation failure at every motion allocation snaps cleanly, keeps tree valid, and leaks 0 bytes. */
+static void test_motion_oom_falls_back_cleanly(void)
+{
+    int64_t fail_at;
+    LnvValue vf = lnv_value_flags(MOT_FADE | MOT_UP);
+    LnvValue vm = lnv_value_bool(true);
+    LnvValue vd = mot_dur_(200000000LL);
+
+    for (fail_at = 0; fail_at < 60; ++fail_at) {
+        LnvTrackingAllocator trk;
+        LnvAllocStats st;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvNode col = {0u}, a = {0u}, b = {0u}, c = {0u}, d = {0u};
+
+        LNV_REQUIRE(lnv_tracking_allocator_init(&trk, lnv_default_allocator()) == LNV_OK);
+        cd.allocator = &trk.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), col) == LNV_OK);
+        fi.width = 200.0f; fi.height = 200.0f; fi.content_scale = 1.0f; fi.time_ns = 1000000000LL;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+
+        /* Inject OOM starting from lnv_ui_enable_motion through enter, move, exit, and fly! */
+        lnv_tracking_allocator_fail_after(&trk, fail_at);
+        {
+            LnvResult er = lnv_ui_enable_motion(ui);
+            if (er == LNV_OK) {
+                lnv_tracking_allocator_fail_after(&trk, -1);
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &a) == LNV_OK);
+                LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &b) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_set_length(ui, a, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+                LNV_CHECK_OK(lnv_node_set_length(ui, b, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+                LNV_CHECK_OK(lnv_node_set(ui, a, LNV_PROP_ENTER_MOTION, &vf));
+                LNV_CHECK_OK(lnv_node_set(ui, a, LNV_PROP_EXIT_MOTION, &vf));
+                LNV_CHECK_OK(lnv_node_set(ui, a, LNV_PROP_MOVE_MOTION, &vm));
+                LNV_CHECK_OK(lnv_node_set_string(ui, a, LNV_PROP_MOTION_ID, "k1"));
+                LNV_CHECK_OK(lnv_node_set(ui, b, LNV_PROP_MOVE_MOTION, &vm));
+                LNV_CHECK_OK(lnv_node_set(ui, b, LNV_PROP_MOTION_DURATION, &vd));
+                LNV_CHECK_OK(lnv_node_append(ui, col, a));
+                LNV_CHECK_OK(lnv_node_append(ui, col, b));
+
+                /* Re-arm OOM for motion allocations during update/enter/move/exit/fly. */
+                lnv_tracking_allocator_fail_after(&trk, fail_at);
+                fi.time_ns += 16000000LL;
+                (void)lnv_ui_begin_frame(ui, &fi);
+                (void)lnv_ui_update(ui);
+
+                /* Destroy `a`, reorder/add `c` with same motionId="k1" and `d`. */
+                lnv_tracking_allocator_fail_after(&trk, -1);
+                if (lnv_node_create(ui, LNV_WIDGET_PANEL, &c) == LNV_OK) {
+                    (void)lnv_node_set_length(ui, c, LNV_PROP_HEIGHT, lnv_length_dp(30.0f));
+                    (void)lnv_node_set_string(ui, c, LNV_PROP_MOTION_ID, "k1");
+                    (void)lnv_node_append(ui, col, c);
+                }
+                if (lnv_node_create(ui, LNV_WIDGET_PANEL, &d) == LNV_OK) {
+                    (void)lnv_node_set_length(ui, d, LNV_PROP_HEIGHT, lnv_length_dp(15.0f));
+                    (void)lnv_node_set(ui, d, LNV_PROP_ENTER_MOTION, &vf);
+                    (void)lnv_node_append(ui, col, d);
+                }
+                lnv_tracking_allocator_fail_after(&trk, fail_at);
+                lnv_node_destroy(ui, a);
+                LNV_CHECK(!lnv_node_is_valid(ui, a));
+                fi.time_ns += 16000000LL;
+                (void)lnv_ui_begin_frame(ui, &fi);
+                (void)lnv_ui_update(ui);
+                fi.time_ns += 500000000LL;
+                (void)lnv_ui_begin_frame(ui, &fi);
+                (void)lnv_ui_update(ui);
+                lnv_ui_finish_motion(ui);
+            } else {
+                LNV_CHECK_EQ_INT(er, LNV_ERR_OUT_OF_MEMORY);
+            }
+        }
+        lnv_tracking_allocator_fail_after(&trk, -1);
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&trk, &st);
+        LNV_CHECK_EQ_U64(st.live_count, 0u);
+        lnv_tracking_allocator_destroy(&trk);
+    }
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
@@ -2119,5 +2207,6 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.exit_destroy_safety_and_order", test_motion_exit_destroy_safety_and_order},
     {"ui.motion.exit_visibility_popup_reversal_and_reduced", test_motion_exit_visibility_popup_reversal_and_reduced},
     {"ui.motion.shared_element_fly", test_motion_shared_element_fly},
+    {"ui.motion.oom_falls_back_cleanly", test_motion_oom_falls_back_cleanly},
 };
 LNV_TEST_SUITE_COUNT(ui_motion);

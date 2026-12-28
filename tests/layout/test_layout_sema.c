@@ -2453,6 +2453,58 @@ static void test_slot_targets(void)
     }
 }
 
+/* RFC-0046 §10 #6: motion flags, numeric/duration/string props, binary roundtrip, and invalid flag diagnostics. */
+static void test_motion_props_and_invalid_flags(void)
+{
+    static const char k_good[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  motionStagger = \"30ms\";\n"
+        "  { Panel;\n"
+        "    enterMotion = { \"fade\", \"up\", \"scale\", \"appear\" };\n"
+        "    exitMotion = { \"fade\", \"down\", \"appear\" };\n"
+        "    moveMotion = true;\n"
+        "    motionId = \"hero\";\n"
+        "    motionDuration = \"220ms\";\n"
+        "    motionDistance = 24;\n"
+        "    motionScale = 0.85;\n"
+        "    motionBounce = 0.2;\n"
+        "  };\n"
+        "}\n";
+    static const char *const k_bad[] = {
+        "--! lnvl 1\n{ Panel; enterMotion = { \"fade\", \"bogus\" }; }\n",
+        "--! lnvl 1\n{ Panel; exitMotion = \"slide\"; }\n",
+        "--! lnvl 1\n{ Panel; motionScale = 5.0; }\n",
+        "--! lnvl 1\n{ Panel; motionBounce = 1.2; }\n",
+        "--! lnvl 1\n{ Panel; motionDistance = -5; }\n",
+    };
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlSemaDoc *doc = NULL, *back = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint8_t *bin = NULL;
+    size_t len = 0u, i;
+    char err[128];
+
+    LNV_REQUIRE(run_sema_(k_good, NULL, &doc, &diags) == LNV_OK);
+    LNV_CHECK_EQ_U64(diags->error_count, 0u);
+    lnvl_sema_diag_list_destroy(diags);
+    LNV_CHECK_OK(lnvl_binary_encode(doc, false, al, &bin, &len));
+    LNV_CHECK_OK(lnvl_binary_decode(bin, len, al, &back, err, sizeof(err)));
+    LNV_REQUIRE(back != NULL);
+    LNV_CHECK_EQ_U64(back->prop_assign_count, doc->prop_assign_count);
+    lnvl_sema_doc_destroy(back);
+    lnvl_sema_doc_destroy(doc);
+    lnv_free(al, bin, len, 1u);
+
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_bad); ++i) {
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(k_bad[i], NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(diags != NULL && diags->error_count > 0u);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2477,5 +2529,6 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },
     { "layout.sema.qa_bind_unary_minus_overflow_int", test_qa_bind_unary_minus_overflow_int },
     { "layout.sema.qa_value_pool_and_unescape_oom_sweep", test_qa_value_pool_and_unescape_oom_sweep },
+    { "layout.sema.motion_props_and_invalid_flags", test_motion_props_and_invalid_flags },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);

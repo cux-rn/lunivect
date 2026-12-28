@@ -30,6 +30,7 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_EXTENDED, "extended", "ListView & SplitView", "List & Split", "list"},
     {LNV_GAL_PAGE_OVERLAYS_TABS, "overlays", "TabView, Menu & Dialog", "Tabs & Overlays", "layers"},
     {LNV_GAL_PAGE_PRO_WIDGETS, "pro_widgets", "IDE Pro Widgets & Inspector", "Pro Widgets", "code"},
+    {LNV_GAL_PAGE_MOTION, "motion", "Enter, Exit, Move & Shared Element", "Motion", "layers"},
 };
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id)
@@ -1833,6 +1834,230 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
     }
 }
 
+/* ==== Page 11: Enter, Exit, Move & Shared Element Motion (RFC-0046) ========================== */
+
+static void gal_cleanup_motion(LnvGalleryState *st)
+{
+    unsigned i;
+    if (st == NULL || st->ui == NULL) return;
+    if (st->mot_dialog.id != 0u) {
+        (void)lnv_ui_close_popup(st->ui, st->mot_dialog);
+        (void)lnv_node_destroy(st->ui, st->mot_dialog);
+        st->mot_dialog.id = 0u;
+    }
+    st->mot_task_list.id = 0u;
+    st->mot_add_btn.id = 0u;
+    st->mot_reorder_btn.id = 0u;
+    st->mot_remove_btn.id = 0u;
+    st->mot_dialog_btn.id = 0u;
+    st->mot_cover_host.id = 0u;
+    st->mot_cover_toggle_btn.id = 0u;
+    for (i = 0u; i < 3u; ++i) {
+        st->mot_tab_btns[i].id = 0u;
+        st->mot_tab_lines[i].id = 0u;
+    }
+}
+
+static void gal_mot_add_task_row(LnvGalleryState *st, const char *label)
+{
+    LnvUi *ui = st->ui;
+    LnvNode card = {0u};
+    LnvValue vf_in = lnv_value_flags(0x03u);   /* fade | up */
+    LnvValue vf_out = lnv_value_flags(0x05u);  /* fade | down */
+    LnvValue vm = lnv_value_bool(true);
+    if (st->mot_task_list.id == 0u || lnv_node_create(ui, LNV_WIDGET_PANEL, &card) != LNV_OK) return;
+    gal_set_padding(ui, card, 10.0f, 6.0f, 10.0f, 6.0f);
+    (void)lnv_node_set_length(ui, card, LNV_PROP_WIDTH, lnv_length_dp(240.0f));
+    (void)lnv_node_set(ui, card, LNV_PROP_ENTER_MOTION, &vf_in);
+    (void)lnv_node_set(ui, card, LNV_PROP_EXIT_MOTION, &vf_out);
+    (void)lnv_node_set(ui, card, LNV_PROP_MOVE_MOTION, &vm);
+    (void)lnv_node_append(ui, card, gal_make_text(ui, label, 12.0f));
+    (void)lnv_node_append(ui, st->mot_task_list, card);
+}
+
+static void gal_mot_rebuild_cover(LnvGalleryState *st)
+{
+    LnvUi *ui = st->ui;
+    LnvNode ch, card = {0u}, art = {0u}, body = {0u};
+    LnvColor8 accent = (st->accent_color.a != 0u) ? st->accent_color : lnv_color8(47u, 111u, 235u, 255u);
+    if (st->mot_cover_host.id == 0u) return;
+    while ((ch = lnv_node_first_child(ui, st->mot_cover_host)).id != 0u) {
+        (void)lnv_node_destroy(ui, ch);
+    }
+    if (lnv_node_create(ui, st->mot_detail_open ? LNV_WIDGET_COLUMN : LNV_WIDGET_ROW, &card) != LNV_OK) return;
+    (void)lnv_node_set_float(ui, card, LNV_PROP_GAP, 10.0f);
+    if (lnv_node_create(ui, LNV_WIDGET_PANEL, &art) == LNV_OK) {
+        (void)lnv_node_set_length(ui, art, LNV_PROP_WIDTH, lnv_length_dp(st->mot_detail_open ? 180.0f : 56.0f));
+        (void)lnv_node_set_length(ui, art, LNV_PROP_HEIGHT, lnv_length_dp(st->mot_detail_open ? 100.0f : 56.0f));
+        gal_set_bg(ui, art, accent);
+        (void)lnv_node_set_string(ui, art, LNV_PROP_MOTION_ID, "gal-cover");
+        (void)lnv_node_append(ui, art, gal_make_text(ui, "Cover", 12.0f));
+        (void)lnv_node_append(ui, card, art);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &body) == LNV_OK) {
+        (void)lnv_node_set_float(ui, body, LNV_PROP_GAP, 4.0f);
+        (void)lnv_node_append(ui, body, gal_make_text(ui, st->mot_detail_open ? "Detail View" : "Compact Card", 13.0f));
+        (void)lnv_node_append(ui, body, gal_make_text(ui, "Same motionId flies & scales smoothly.", 11.0f));
+        (void)lnv_node_append(ui, card, body);
+    }
+    (void)lnv_node_append(ui, st->mot_cover_host, card);
+}
+
+static LnvNode gal_make_mot_btn(LnvUi *ui, const char *label, uint32_t variant)
+{
+    LnvNode b = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &b) == LNV_OK) {
+        (void)lnv_node_set_string(ui, b, LNV_PROP_TEXT, label);
+        (void)lnv_node_set_enum(ui, b, LNV_PROP_VARIANT, variant);
+    }
+    return b;
+}
+
+static void gal_on_mot_click(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    LnvNode target = ev != NULL ? ev->target : (LnvNode){0u};
+    unsigned i;
+    if (st == NULL || ui == NULL) return;
+    if (target.id == st->mot_add_btn.id) {
+        char buf[32];
+        st->mot_next_task_id++;
+        (void)snprintf(buf, sizeof(buf), "Task #%u", (unsigned)st->mot_next_task_id);
+        gal_mot_add_task_row(st, buf);
+    } else if (target.id == st->mot_reorder_btn.id && st->mot_task_list.id != 0u) {
+        LnvNode first = lnv_node_first_child(ui, st->mot_task_list);
+        if (first.id != 0u && lnv_node_next_sibling(ui, first).id != 0u) {
+            (void)lnv_node_detach(ui, first);
+            (void)lnv_node_append(ui, st->mot_task_list, first);
+        }
+    } else if (target.id == st->mot_remove_btn.id && st->mot_task_list.id != 0u) {
+        LnvNode last = lnv_node_last_child(ui, st->mot_task_list);
+        if (last.id != 0u) (void)lnv_node_destroy(ui, last);
+    } else if (target.id == st->mot_dialog_btn.id) {
+        if (st->mot_dialog.id != 0u) {
+            (void)lnv_ui_close_popup(ui, st->mot_dialog);
+            (void)lnv_node_destroy(ui, st->mot_dialog);
+            st->mot_dialog.id = 0u;
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_DIALOG, &st->mot_dialog) == LNV_OK) {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            LnvValue vfs = lnv_value_flags(0x21u); /* fade | scale */
+            (void)lnv_node_set_string(ui, st->mot_dialog, LNV_PROP_TITLE, "Motion Dialog");
+            (void)lnv_node_set(ui, st->mot_dialog, LNV_PROP_ENTER_MOTION, &vfs);
+            (void)lnv_node_set(ui, st->mot_dialog, LNV_PROP_EXIT_MOTION, &vfs);
+            (void)lnv_node_set_length(ui, st->mot_dialog, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
+            (void)lnv_node_append(ui, st->mot_dialog, gal_make_text(ui, "Scale + fade dialog with scrim.", 12.0f));
+            pd.content = st->mot_dialog;
+            pd.placement = LNV_POPUP_CENTER;
+            pd.flags = LNV_POPUP_SCRIM | LNV_POPUP_MODAL | LNV_POPUP_LIGHT_DISMISS;
+            (void)lnv_ui_open_popup(ui, &pd);
+        }
+    } else if (target.id == st->mot_cover_toggle_btn.id) {
+        st->mot_detail_open = !st->mot_detail_open;
+        gal_mot_rebuild_cover(st);
+    } else {
+        for (i = 0u; i < 3u; ++i) {
+            if (target.id == st->mot_tab_btns[i].id) {
+                unsigned k;
+                st->mot_active_tab = i;
+                for (k = 0u; k < 3u; ++k) {
+                    if (st->mot_tab_lines[k].id != 0u) {
+                        (void)lnv_node_set_enum(ui, st->mot_tab_lines[k], LNV_PROP_VISIBILITY, (k == i) ? 0u : 2u);
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+static void gal_build_motion_page(LnvGalleryState *st, LnvNode parent)
+{
+    static const char *const k_tabs[3] = {"Overview", "Details", "Activity"};
+    LnvUi *ui = st->ui;
+    LnvNode top_row = {0u}, left_col = {0u}, right_col = {0u}, btn_row = {0u}, tab_row = {0u};
+    LnvValue v_stagger;
+    LnvColor8 accent = (st->accent_color.a != 0u) ? st->accent_color : lnv_color8(47u, 111u, 235u, 255u);
+    unsigned i;
+
+    (void)lnv_ui_enable_motion(ui);
+    memset(&v_stagger, 0, sizeof(v_stagger));
+    v_stagger.type = LNV_VALUE_DURATION;
+    v_stagger.u.duration_ns = 30000000LL;
+    st->mot_next_task_id = 3u;
+    st->mot_active_tab = 0u;
+    st->mot_detail_open = false;
+
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &top_row) != LNV_OK) return;
+    (void)lnv_node_set_float(ui, top_row, LNV_PROP_GAP, 16.0f);
+
+    /* Left column: Task list (Add / Reorder / Remove) + Motion Dialog trigger. */
+    if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &left_col) == LNV_OK) {
+        (void)lnv_node_set_float(ui, left_col, LNV_PROP_GAP, 8.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_ROW, &btn_row) == LNV_OK) {
+            (void)lnv_node_set_float(ui, btn_row, LNV_PROP_GAP, 6.0f);
+            st->mot_add_btn = gal_make_mot_btn(ui, "Add Task", 0u);
+            st->mot_reorder_btn = gal_make_mot_btn(ui, "Reorder", 1u);
+            st->mot_remove_btn = gal_make_mot_btn(ui, "Remove", 1u);
+            st->mot_dialog_btn = gal_make_mot_btn(ui, "Dialog", 1u);
+            (void)lnv_node_on(ui, st->mot_add_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_click, st, NULL);
+            (void)lnv_node_on(ui, st->mot_reorder_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_click, st, NULL);
+            (void)lnv_node_on(ui, st->mot_remove_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_click, st, NULL);
+            (void)lnv_node_on(ui, st->mot_dialog_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_click, st, NULL);
+            (void)lnv_node_append(ui, btn_row, st->mot_add_btn);
+            (void)lnv_node_append(ui, btn_row, st->mot_reorder_btn);
+            (void)lnv_node_append(ui, btn_row, st->mot_remove_btn);
+            (void)lnv_node_append(ui, btn_row, st->mot_dialog_btn);
+            (void)lnv_node_append(ui, left_col, btn_row);
+        }
+        if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &st->mot_task_list) == LNV_OK) {
+            (void)lnv_node_set_float(ui, st->mot_task_list, LNV_PROP_GAP, 6.0f);
+            (void)lnv_node_set(ui, st->mot_task_list, LNV_PROP_MOTION_STAGGER, &v_stagger);
+            gal_mot_add_task_row(st, "Task #1");
+            gal_mot_add_task_row(st, "Task #2");
+            gal_mot_add_task_row(st, "Task #3");
+            (void)lnv_node_append(ui, left_col, st->mot_task_list);
+        }
+        (void)lnv_node_append(ui, top_row, left_col);
+    }
+
+    /* Right column: Shared-element Tab Underline + Cover Art Fly to Detail. */
+    if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &right_col) == LNV_OK) {
+        (void)lnv_node_set_float(ui, right_col, LNV_PROP_GAP, 10.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_ROW, &tab_row) == LNV_OK) {
+            (void)lnv_node_set_float(ui, tab_row, LNV_PROP_GAP, 8.0f);
+            for (i = 0u; i < 3u; ++i) {
+                LnvNode tcol = {0u}, line = {0u};
+                if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &tcol) != LNV_OK) continue;
+                st->mot_tab_btns[i] = gal_make_mot_btn(ui, k_tabs[i], 2u);
+                (void)lnv_node_on(ui, st->mot_tab_btns[i], LNV_UI_EVENT_CLICK, 0u, gal_on_mot_click, st, NULL);
+                (void)lnv_node_append(ui, tcol, st->mot_tab_btns[i]);
+                if (lnv_node_create(ui, LNV_WIDGET_PANEL, &line) == LNV_OK) {
+                    (void)lnv_node_set_length(ui, line, LNV_PROP_WIDTH, lnv_length_dp(64.0f));
+                    (void)lnv_node_set_length(ui, line, LNV_PROP_HEIGHT, lnv_length_dp(3.0f));
+                    gal_set_bg(ui, line, accent);
+                    (void)lnv_node_set_string(ui, line, LNV_PROP_MOTION_ID, "gal-tab-line");
+                    (void)lnv_node_set_enum(ui, line, LNV_PROP_VISIBILITY, (i == 0u) ? 0u : 2u);
+                    (void)lnv_node_append(ui, tcol, line);
+                    st->mot_tab_lines[i] = line;
+                }
+                (void)lnv_node_append(ui, tab_row, tcol);
+            }
+            (void)lnv_node_append(ui, right_col, tab_row);
+        }
+        st->mot_cover_toggle_btn = gal_make_mot_btn(ui, "Toggle Detail Fly", 1u);
+        (void)lnv_node_on(ui, st->mot_cover_toggle_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_click, st, NULL);
+        (void)lnv_node_append(ui, right_col, st->mot_cover_toggle_btn);
+        if (lnv_node_create(ui, LNV_WIDGET_STACK, &st->mot_cover_host) == LNV_OK) {
+            gal_mot_rebuild_cover(st);
+            (void)lnv_node_append(ui, right_col, st->mot_cover_host);
+        }
+        (void)lnv_node_append(ui, top_row, right_col);
+    }
+
+    (void)lnv_node_append(ui, parent, top_row);
+}
+
 static void gal_sync_toolbar_variants(LnvGalleryState *st)
 {
     unsigned i;
@@ -1891,6 +2116,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
 
     gal_cleanup_overlays(st);
     gal_cleanup_pro_widgets(st);
+    gal_cleanup_motion(st);
     if (st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;
@@ -1925,6 +2151,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     case LNV_GAL_PAGE_EXTENDED: gal_build_extended_page(st, container); break;
     case LNV_GAL_PAGE_OVERLAYS_TABS: gal_build_overlays_page(st, container); break;
     case LNV_GAL_PAGE_PRO_WIDGETS: gal_build_pro_widgets_page(st, container); break;
+    case LNV_GAL_PAGE_MOTION: gal_build_motion_page(st, container); break;
     default: break;
     }
 
@@ -2235,6 +2462,7 @@ void lnv_gallery_fini(LnvGalleryState *st)
     if (st == NULL) return;
     gal_cleanup_overlays(st);
     gal_cleanup_pro_widgets(st);
+    gal_cleanup_motion(st);
     if (st->ui != NULL && st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;

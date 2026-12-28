@@ -631,12 +631,13 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
     LnvLengthUnit u_from = LNV_UNIT_DP, u_to = LNV_UNIT_DP;
     LnvAnimDesc d;
     bool lists = pe->type == LNV_VALUE_SHADOWS || pe->type == LNV_VALUE_FILTERS;
+    bool keep_reduced = (pe->type == LNV_VALUE_COLOR || pe->type == LNV_VALUE_BRUSH || pe->id == LNV_PROP_OPACITY);
 
     if (ui->anim_driver == NULL || duration_ns <= 0) return;
     /* Never clobber an explicit user animation started via lnv_node_animate. */
     if (lnv_uianim_has_explicit_anim_(ui, n->self_handle, pe->id)) return;
-    /* Under reduced motion, style transitions complete immediately (RFC-0011 §8). */
-    if (lnv_anim_driver_reduced_motion(ui->anim_driver)) {
+    /* Under reduced motion, color, brush, and opacity transitions keep running; all others snap (RFC-0046 §7). */
+    if (!keep_reduced && lnv_anim_driver_reduced_motion(ui->anim_driver)) {
         lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);
         return;
     }
@@ -655,7 +656,7 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
     d.duration_ns = duration_ns;
     d.easing = easing;
     d.fill_mode = LNV_ANIM_FILL_NONE;
-    d.flags = LNV_ANIM_AUTO_DESTROY;
+    d.flags = LNV_ANIM_AUTO_DESTROY | (keep_reduced ? LNV_ANIM_ESSENTIAL : 0u);
 
     if (!lists) {
         (void)lnv_uianim_start_(ui, n, pe, u_to, &d, true, NULL, NULL, NULL);
