@@ -54,7 +54,9 @@
                   "src/render2d/shaders/generated/fx_swirl.h",
                   "src/render2d/shaders/generated/fx_hsl.h",
                   "src/render2d/shaders/generated/fx_chroma_key.h",
-                  "src/render2d/shaders/generated/fx_luminance_to_alpha.h"]
+                  "src/render2d/shaders/generated/fx_luminance_to_alpha.h",
+                  "src/render2d/shaders/generated/fx_legible.h",
+                  "src/render2d/shaders/generated/fx_magnify.h"]
     },
     {
       "name": "Render2D backdrop shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",

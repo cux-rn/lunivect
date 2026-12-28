@@ -21,6 +21,8 @@
     { "source": "fx_swirl.hlsl", "passes": 1 },
     { "source": "fx_hsl.hlsl", "passes": 1 },
     { "source": "fx_chroma_key.hlsl", "passes": 1 },
-    { "source": "fx_luminance_to_alpha.hlsl", "passes": 1 }
+    { "source": "fx_luminance_to_alpha.hlsl", "passes": 1 },
+    { "source": "fx_legible.hlsl", "passes": 1 },
+    { "source": "fx_magnify.hlsl", "passes": 1 }
   ]
 }

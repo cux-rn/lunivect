@@ -19,7 +19,9 @@ set(LNV_RENDER2D_SOURCES
     effects/dots.c
     effects/glitch.c
     effects/hsl.c
+    effects/legible.c
     effects/luminance_to_alpha.c
+    effects/magnify.c
     effects/pixelate.c
     effects/progressive_blur.c
     effects/ripple.c

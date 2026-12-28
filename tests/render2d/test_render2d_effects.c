@@ -331,6 +331,46 @@ static void ef_swirl(const EfRef *r, double x, double y, double out[4])
     ef_pick(r, &r->src, r->p[4] + dx * cos(t) + dy * sin(t), r->p[5] + dy * cos(t) - dx * sin(t), out);
 }
 
+static void ef_magnify(const EfRef *r, double x, double y, double out[4])
+{
+    double dx = x - r->p[4], dy = y - r->p[5], d = sqrt(dx * dx + dy * dy), radius = r->p[3], in = ef_unit((radius - d) * r->unit + 0.5);
+    double rim = ef_unit((d / radius - 0.75) / 0.25), sum[4] = {0.0, 0.0, 0.0, 0.0}, c[4];
+    int k;
+    for (k = 0; k < 4; ++k) {
+        double t = ef_unit(((d + (k - 1.5) * 0.25 * rim / r->unit) / radius - 0.75) / 0.25), s = 1.0 - r->p[0] * (1.0 - t * t);
+        ef_pick(r, &r->src, r->p[4] + r->p[1] + dx * s, r->p[5] + r->p[2] + dy * s, c);
+        ef_add(sum, c, 0.25);
+    }
+    ef_pick(r, &r->src, x, y, c);
+    for (k = 0; k < 4; ++k) out[k] = ef_mix(c[k], sum[k], in);
+}
+
+static double ef_luminance_of(const double v[3])
+{
+    double sum = 0.0;
+    int k;
+    static const double w[3] = {0.2126, 0.7152, 0.0722};
+    for (k = 0; k < 3; ++k) sum += w[k] * (v[k] <= 0.04045 ? v[k] / 12.92 : pow((v[k] + 0.055) / 1.055, 2.4));
+    return sum;
+}
+
+/* The first of many small steps that is enough. */
+static void ef_legible(const EfRef *r, double x, double y, double out[4])
+{
+    double c[4], v[3];
+    int k, step;
+    ef_pick(r, &r->src, x, y, c);
+    memcpy(out, c, sizeof(c));
+    if (c[3] <= 0.0) return;
+    for (step = 0; step <= 2000; ++step) {
+        for (k = 0; k < 3; ++k) v[k] = ef_mix(ef_unit(c[k] / c[3]), r->p[4 + k], step / 2000.0);
+        if ((ef_luminance_of(v) - r->p[2]) * r->p[1] <= 0.0) break;
+    }
+    if (step > 0) {
+        for (k = 0; k < 3; ++k) out[k] = v[k] * c[3];
+    }
+}
+
 /* The other way round than the shader: hue to colour by the six sectors. */
 static void ef_hsl(const EfRef *r, double x, double y, double out[4])
 {
@@ -402,7 +442,7 @@ typedef struct EfCase {
     int tolerance;
 } EfCase;
 
-#define EF_CASES 20
+#define EF_CASES 23
 #define EF_CASE_MAP 4          /* the one that needs a texture */
 
 static uint32_t ef_cases(EfCase *k, LnvRect b)
@@ -441,6 +481,9 @@ static uint32_t ef_cases(EfCase *k, LnvRect b)
     EF_ADD("hsl", ef_hsl, lnv_effect_hsl(1.9f, 0.4f, -0.2f), 0, 0, 3);
     EF_ADD("chroma_key", ef_chroma, lnv_effect_chroma_key(lnv_color8(20u, 180u, 60u, 255u), 0.12f, 0.2f, 0.25f), 0, 0, 6);
     EF_ADD("luminance_to_alpha", ef_luminance, lnv_effect_luminance_to_alpha(), 0, 0, 2);
+    EF_ADD("magnify", ef_magnify, lnv_effect_magnify(lnv_vec2(mid.x + 9.0f, mid.y - 4.0f), mid, 21.0f, 2.2f), 0, 0, 5);
+    EF_ADD("legible, light text", ef_legible, lnv_effect_legible(lnv_color8(250u, 240u, 255u, 255u), lnv_color8(10u, 0u, 30u, 255u), 4.5f), 0, 0, 3);
+    EF_ADD("legible, dark text", ef_legible, lnv_effect_legible(lnv_color8(60u, 30u, 0u, 255u), lnv_color8(230u, 255u, 240u, 255u), 7.0f), 0, 0, 3);
 #undef EF_ADD
     return n;
 }
@@ -675,6 +718,9 @@ static void run_effects_any_number(LnvGpuBackend backend)
         ops[17] = lnv_effect_hsl(v[0], v[1], v[2]);
         ops[18] = lnv_effect_chroma_key(lnv_color8(1u, 200u, 3u, 4u), v[0], v[1], v[2]);
         ops[19] = lnv_effect_luminance_to_alpha();
+        ops[20] = lnv_effect_magnify(lnv_vec2(v[0], v[1]), lnv_vec2(v[2], v[3]), v[4], v[5]);
+        ops[21] = lnv_effect_legible(lnv_color8(1u, 200u, 3u, 4u), lnv_color8((uint8_t)(i * 40u), 90u, 200u, 0u), v[0]);
+        ops[22] = lnv_effect_magnify(lnv_vec2(v[0], v[1]), lnv_vec2(v[0], v[1]), v[2], v[3]);
         for (k = 0u; k < EF_CASES; ++k) {
             s.ops = &ops[k];
             s.count = 1u;

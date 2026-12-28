@@ -104,6 +104,19 @@ LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wav
  */
 LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);
 
+/**
+ * A magnifying glass: a circle that shows what is around another place, or around its own middle, larger. Towards its rim the picture
+ * gets back to its own size, as in a thick lens. For the `backdropFilter` of a round popup next to a finger that selects text or picks a colour.
+ * It enlarges the pixels that are there, so it is clear up to about 2; for more the content has to be drawn again (`MirrorView`).
+ * @param place What is shown in the middle.
+ * @param center Middle of the circle.
+ * @param radius Of the circle.
+ * @param zoom 1..16; 1 shows `place` as it is.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radius, float zoom);
+
 /* ---- Looks of screens and lenses ------------------------------------------------------------------ */
 
 /**
@@ -199,6 +212,17 @@ LNV_API LnvFilterOp lnv_effect_convolve(const float *kernel, float divisor, floa
  * @stability experimental
  */
 LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float softness, float spill);
+
+/**
+ * Moves each colour towards `ground`, just as far as text of the colour `text` needs to be read on it; what is dark or light enough
+ * stays as it is. After a blur in the `backdropFilter` of glass that carries text, whatever is behind it.
+ * @param text Colour of the text; its alpha is ignored, as that of `ground`.
+ * @param ground Where the contrast is enough, black for light text and white for dark; with one that is not, all becomes `ground`.
+ * @param ratio Contrast after WCAG, 1..21: 4.5 for text, 3 for icons and large letters. Below 2 the effect fades out, and 1 is none.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);
 
 /* ---- Shapes --------------------------------------------------------------------------------------- */
 
