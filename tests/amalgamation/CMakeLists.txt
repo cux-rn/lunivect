@@ -191,6 +191,7 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
         ${_amal_tests}/render2d/test_render2d_errors.c
         ${_amal_tests}/render2d/test_render2d_random.c
         ${_amal_tests}/render2d/test_render2d_strokes.c
+        ${_amal_tests}/render2d/test_render2d_text_ex.c
         ${_amal_tests}/unit/lnv_test_runner.c)
     target_include_directories(lnv_amal_render2d_tests PRIVATE "${PROJECT_SOURCE_DIR}/include" "${_amal_tests}/unit")
     target_link_libraries(lnv_amal_render2d_tests PRIVATE lnv_amal)
@@ -250,6 +251,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         "${PROJECT_SOURCE_DIR}/src/text/*"
         "${PROJECT_SOURCE_DIR}/src/animation/*"
         "${PROJECT_SOURCE_DIR}/src/ui/*"
+        "${PROJECT_SOURCE_DIR}/src/inspect/*"
         "${PROJECT_SOURCE_DIR}/src/layout/*"
         "${PROJECT_SOURCE_DIR}/src/app/*"
         "${PROJECT_SOURCE_DIR}/src/audio/*"

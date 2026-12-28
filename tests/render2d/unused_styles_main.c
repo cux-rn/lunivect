@@ -1,7 +1,8 @@
 /*
  * A program that draws with Render2D, text as well, but with nothing of RFC-0029 section 5. render2d.unused_styles looks into its
  * link map: the functions for dashes, patterns, blend modes ... and their shaders must not be in it. With LNV_TEST_USE_ALL_PARTS
- * it uses them, which proves that the check can see them. Nobody runs these programs.
+ * it uses them, which proves that the check can see them. ui.unused_styles is the same with all built-in widgets registered
+ * (LNV_TEST_WITH_UI). Nobody runs these programs.
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/core.h"
@@ -9,6 +10,10 @@
 #include "lunivect/render2d.h"
 #if defined(LNV_TEST_WITH_TEXT)
 #include "lunivect/render2d_text.h"
+#endif
+#if defined(LNV_TEST_WITH_UI)
+#include "lunivect/ui.h"
+#include "lunivect/ui_widgets.h"
 #endif
 
 int main(int argc, char **argv)
@@ -36,7 +41,19 @@ int main(int argc, char **argv)
     lnv_canvas_draw_text_layout(c, NULL, lnv_vec2(0.0f, 0.0f));
     lnv_canvas_draw_text_decorations(c, NULL, lnv_vec2(0.0f, 0.0f), paint.color);
 #endif
+#if defined(LNV_TEST_WITH_UI)
+    r += (int)lnv_ui_register_builtin_widgets(NULL, LNV_WIDGETS_LAYOUT);
+#endif
 #if defined(LNV_TEST_USE_ALL_PARTS)
+#if defined(LNV_TEST_WITH_TEXT)
+    {
+        const LnvTextDrawDesc text = lnv_text_draw_desc_default();
+        lnv_canvas_draw_text_layout_ex(c, NULL, lnv_vec2(0.0f, 0.0f), &text);
+    }
+#endif
+#if defined(LNV_TEST_WITH_UI)
+    r += (int)lnv_ui_register_widget_effect_text(NULL);
+#endif
     {
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
         LnvCanvasStroke dashed = lnv_canvas_stroke_default(2.0f);

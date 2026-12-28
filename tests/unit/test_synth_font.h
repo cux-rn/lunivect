@@ -283,7 +283,7 @@ typedef struct LnvSynthRange {
 } LnvSynthRange;
 
 /* Build a complete deterministic multi-script TrueType font in memory. Caller frees with free(). */
-static uint8_t *lnv_build_synth_multiscript_ttf(const char *family_name, size_t *out_size)
+static inline uint8_t *lnv_build_synth_multiscript_ttf(const char *family_name, size_t *out_size)
 {
     /* Sorted non-overlapping BMP cmap ranges covering 8 scripts + combining mark. */
     static const LnvSynthRange kRanges[] = {

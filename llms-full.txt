@@ -17,14 +17,15 @@
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (109 functions, 100 types)
   - [Module image](#module-image) (17 functions, 18 types)
+  - [Module inspect](#module-inspect) (1 functions, 2 types)
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (57 functions, 44 types)
+  - [Module render2d](#module-render2d) (58 functions, 48 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
-  - [Module text](#module-text) (36 functions, 38 types)
-  - [Module ui](#module-ui) (366 functions, 176 types)
+  - [Module text](#module-text) (38 functions, 39 types)
+  - [Module ui](#module-ui) (367 functions, 176 types)
 
 ## Error Codes
 
@@ -717,6 +718,20 @@ Source: `include/lunivect/core/base.h`
 - Summary: Top-level window content host supporting title metadata and custom chrome framing.
 - Own properties:
   - `title` (`LNV_PROP_TITLE`): `String` default=`""` [flags=bindable] — Window title string.
+
+### EffectText (`LNV_WIDGET_EFFECT_TEXT` = 52)
+- Base: `Text` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
+- Summary: Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long.
+- Own properties:
+  - `textPaint` (`LNV_PROP_TEXT_PAINT`): `Brush` default=`"#00000000"` [flags=bindable] — One brush for the whole text, (0, 0) is where the text begins; transparent = color. Experimental.
+  - `textOutlineWidth` (`LNV_PROP_TEXT_OUTLINE_WIDTH`): `Float` default=`0.0` [min=0.0; flags=bindable,animatable] — Width of the outer vector outline around glyphs in DIP (0 = none). Experimental.
+  - `textOutlineColor` (`LNV_PROP_TEXT_OUTLINE_COLOR`): `Color` default=`"#000000FF"` [flags=bindable,animatable] — Color of the outer glyph outline. Experimental.
+  - `textReveal` (`LNV_PROP_TEXT_REVEAL`): `Float` default=`1.0` [min=0.0; max=1.0; flags=bindable,animatable] — Fraction of the text revealed (0..1); does not change layout size or screen-reader text. Experimental.
+  - `textRevealMode` (`LNV_PROP_TEXT_REVEAL_MODE`): `Enum` default=`"type"` [values=type/fade/rise/wipe; flags=bindable] — How textReveal uncovers text: type (piece by piece), fade (per-piece alpha), rise (fade + rise by half font height), wipe (sweeps over one piece after another by its width). Experimental.
+  - `textRestColor` (`LNV_PROP_TEXT_REST_COLOR`): `Color` default=`"#00000000"` [flags=bindable] — Color of the not-yet-revealed portion of text (transparent = hidden; e.g. grey with wipe for karaoke). Experimental.
+  - `marquee` (`LNV_PROP_MARQUEE`): `Bool` default=`false` [flags=bindable] — A single line that is too long runs round and round. Not while selectable is true, fitMode is not none, or motion is reduced; it stands still under the pointer and while disabled. Experimental.
+  - `marqueeSpeed` (`LNV_PROP_MARQUEE_SPEED`): `Float` default=`40.0` [min=0.0; flags=bindable] — Marquee scroll speed in DIP per second. Experimental.
+  - `marqueeGap` (`LNV_PROP_MARQUEE_GAP`): `Float` default=`48.0` [min=0.0; flags=bindable] — Gap in DIP between the tail of the text and the start of the next marquee copy. Experimental.
 
 ## Built-in Themes & Tokens
 
@@ -1667,6 +1682,16 @@ LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider,
 LNV_API LnvResult lnv_image_fetch_file(void *user, const char *uri, const LnvAtomicU32 *cancel_flag, size_t max_source_bytes, const LnvAllocator *allocator, uint8_t **out_bytes, size_t *out_size);;
 ```
 
+### Module inspect
+
+Headers: `lunivect/inspect.h`
+
+Types: `LnvInspectSnapshotFlags`, `LnvInspectSnapshotOpts`
+
+```c
+LNV_API LnvResult lnv_inspect_snapshot(const LnvUi *ui, LnvViewportId viewport, LnvNode root, const LnvInspectSnapshotOpts *opts, LnvStrBuf *out);;
+```
+
 ### Module layout
 
 Headers: `lunivect/layout.h`
@@ -1913,7 +1938,7 @@ LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const vo
 
 Headers: `lunivect/render2d.h`, `lunivect/render2d_text.h`
 
-Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`
+Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
 
 ```c
 LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);;
@@ -1973,6 +1998,7 @@ LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *o
 LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);;
 LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin);;
 LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color);;
+LNV_API void lnv_canvas_draw_text_layout_ex(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, const LnvTextDrawDesc *desc);;
 ```
 
 ### Module render3d
@@ -2059,7 +2085,7 @@ LNV_API void lnv_s3d_asset_destroy(LnvScene3D *scene, LnvS3dAsset asset);;
 
 Headers: `lunivect/text.h`
 
-Types: `LnvTextEngine`, `LnvFontCollection`, `LnvFontFace`, `LnvTextEngineDesc`, `LnvFontSource`, `LnvFontCollectionDesc`, `LnvFontFamilyList`, `LnvFontFamilyFlags`, `LnvFontFamilyInfo`, `LnvFontStyle`, `LnvFontVariation`, `LnvFontFeature`, `LnvFontQuery`, `LnvTextDecorationLine`, `LnvTextDecorationStyle`, `LnvTextStyle`, `LnvFontMetrics`, `LnvTextLayout`, `LnvTextStyleRun`, `LnvTextDirection`, `LnvTextAlign`, `LnvTextWrap`, `LnvTextLineBreak`, `LnvTextOverflow`, `LnvTextLayoutDesc`, `LnvTextMetrics`, `LnvTextLine`, `LnvGlyphRun`, `LnvTextDecorationRect`, `LnvTextAffinity`, `LnvTextPosition`, `LnvTextCaret`, `LnvTextMovement`, `LnvGlyphRasterMode`, `LnvGlyphHinting`, `LnvGlyphRasterDesc`, `LnvGlyphBitmapFormat`, `LnvGlyphBitmap`
+Types: `LnvTextEngine`, `LnvFontCollection`, `LnvFontFace`, `LnvTextEngineDesc`, `LnvFontSource`, `LnvFontCollectionDesc`, `LnvFontFamilyList`, `LnvFontFamilyFlags`, `LnvFontFamilyInfo`, `LnvFontStyle`, `LnvFontVariation`, `LnvFontFeature`, `LnvFontQuery`, `LnvTextDecorationLine`, `LnvTextDecorationStyle`, `LnvTextStyle`, `LnvFontMetrics`, `LnvTextLayout`, `LnvTextStyleRun`, `LnvTextDirection`, `LnvTextAlign`, `LnvTextWrap`, `LnvTextLineBreak`, `LnvTextOverflow`, `LnvTextLayoutDesc`, `LnvTextMetrics`, `LnvTextLine`, `LnvGlyphRun`, `LnvTextDecorationRect`, `LnvGlyphPiece`, `LnvTextAffinity`, `LnvTextPosition`, `LnvTextCaret`, `LnvTextMovement`, `LnvGlyphRasterMode`, `LnvGlyphHinting`, `LnvGlyphRasterDesc`, `LnvGlyphBitmapFormat`, `LnvGlyphBitmap`
 
 ```c
 LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);;
@@ -2086,6 +2112,8 @@ LNV_API uint32_t lnv_text_layout_run_count(const LnvTextLayout *layout);;
 LNV_API bool lnv_text_layout_run(const LnvTextLayout *layout, uint32_t index, LnvGlyphRun *out_run);;
 LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);;
 LNV_API bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index, LnvTextDecorationRect *out_rect);;
+LNV_API uint32_t lnv_text_layout_piece_count(const LnvTextLayout *layout);;
+LNV_API bool lnv_text_layout_piece(const LnvTextLayout *layout, uint32_t index, LnvGlyphPiece *out_piece);;
 LNV_API bool lnv_text_layout_hit_test(const LnvTextLayout *layout, LnvVec2 point, LnvTextPosition *out_position);;
 LNV_API void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position, LnvTextCaret *out_caret);;
 LNV_API uint32_t lnv_text_layout_selection_rects(const LnvTextLayout *layout, size_t start, size_t end, LnvRect *rects, uint32_t capacity);;
@@ -2434,6 +2462,7 @@ LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_effect_text(LnvUi *ui);;
 LNV_API LnvResult lnv_menu_model_create(LnvContext *ctx, const LnvMenuModelItem *top_menus, uint32_t count, LnvMenuModel **out_model);;
 LNV_API LnvResult lnv_menu_model_set_items(LnvMenuModel *model, const LnvMenuModelItem *top_menus, uint32_t count);;
 LNV_API void lnv_menu_model_destroy(LnvMenuModel *model);;

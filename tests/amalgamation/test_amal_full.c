@@ -119,6 +119,21 @@ int main(void)
         return 1;
     }
 
+    /* Inspect default options + precondition before layout */
+    {
+        LnvInspectSnapshotOpts iopts = lnv_inspect_snapshot_opts_default();
+        LnvStrBuf isb;
+        LnvNode none = {0u};
+        lnv_strbuf_init(&isb, lnv_context_allocator(ctx));
+        if (iopts.size != (uint32_t)sizeof(LnvInspectSnapshotOpts) ||
+            lnv_inspect_snapshot(ui, LNV_VIEWPORT_MAIN, none, &iopts, &isb) != LNV_ERR_PRECONDITION) {
+            lnv_strbuf_destroy(&isb);
+            fprintf(stderr, "amal.full.smoke FAIL: inspect precondition check\n");
+            return 1;
+        }
+        lnv_strbuf_destroy(&isb);
+    }
+
     lnv_ui_destroy(ui);
     lnv_anim_driver_destroy(anim);
     lnv_text_engine_destroy(text);

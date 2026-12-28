@@ -849,6 +849,69 @@ static void gal_build_text_page(LnvGalleryState *st, LnvNode page)
         (void)lnv_node_set_bool(ui, t, LNV_PROP_SELECTABLE, true);
         (void)lnv_node_append(ui, c_body, t);
     }
+
+    /* RFC-0048: EffectText gradient title, outlined subtitle, karaoke wipe, and looping marquee. */
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "Text Effects (Gradient / Outline / Karaoke / Marquee)", &c_body));
+    {
+        LnvNode et = {0u};
+        static const LnvGradientStop gstops[3] = {
+            {0.0f, {37u, 99u, 235u, 255u}},
+            {0.5f, {147u, 51u, 234u, 255u}},
+            {1.0f, {236u, 72u, 153u, 255u}},
+        };
+        LnvPaint grad;
+        LnvValue vb;
+
+        if (lnv_node_create(ui, LNV_WIDGET_EFFECT_TEXT, &et) == LNV_OK) {
+            memset(&grad, 0, sizeof(grad));
+            grad.kind = LNV_PAINT_LINEAR_GRADIENT;
+            grad.p0 = lnv_vec2(0.0f, 0.0f);
+            grad.p1 = lnv_vec2(260.0f, 0.0f);
+            grad.stops = gstops;
+            grad.stop_count = 3u;
+            grad.spread = LNV_GRADIENT_PAD;
+            vb = lnv_value_brush(grad);
+            (void)lnv_node_set_string(ui, et, LNV_PROP_TEXT, "Gradient Display Title");
+            (void)lnv_node_set_float(ui, et, LNV_PROP_FONT_SIZE, 20.0f);
+            (void)lnv_node_set_int(ui, et, LNV_PROP_FONT_WEIGHT, 700);
+            (void)lnv_node_set(ui, et, LNV_PROP_TEXT_PAINT, &vb);
+            (void)lnv_node_append(ui, c_body, et);
+        }
+
+        if (lnv_node_create(ui, LNV_WIDGET_EFFECT_TEXT, &et) == LNV_OK) {
+            (void)lnv_node_set_string(ui, et, LNV_PROP_TEXT, "Outlined Subtitle \xE6\x8F\x8F\xE8\xBE\xB9\xE5\xAD\x97\xE5\xB9\x95");
+            (void)lnv_node_set_float(ui, et, LNV_PROP_FONT_SIZE, 15.0f);
+            (void)lnv_node_set_int(ui, et, LNV_PROP_FONT_WEIGHT, 700);
+            (void)lnv_node_set_color(ui, et, LNV_PROP_FOREGROUND, lnv_color8(255u, 255u, 255u, 255u));
+            (void)lnv_node_set_float(ui, et, LNV_PROP_TEXT_OUTLINE_WIDTH, 2.0f);
+            (void)lnv_node_set_color(ui, et, LNV_PROP_TEXT_OUTLINE_COLOR, lnv_color8(15u, 23u, 42u, 255u));
+            (void)lnv_node_append(ui, c_body, et);
+        }
+
+        if (lnv_node_create(ui, LNV_WIDGET_EFFECT_TEXT, &et) == LNV_OK) {
+            (void)lnv_node_set_string(ui, et, LNV_PROP_TEXT, "Karaoke wipe progress across lyrics");
+            (void)lnv_node_set_float(ui, et, LNV_PROP_FONT_SIZE, 14.0f);
+            (void)lnv_node_set_int(ui, et, LNV_PROP_FONT_WEIGHT, 600);
+            (void)lnv_node_set_color(ui, et, LNV_PROP_FOREGROUND, lnv_color8(37u, 99u, 235u, 255u));
+            (void)lnv_node_set_enum(ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_WIPE);
+            (void)lnv_node_set_float(ui, et, LNV_PROP_TEXT_REVEAL, 0.55f);
+            (void)lnv_node_set_color(ui, et, LNV_PROP_TEXT_REST_COLOR, lnv_color8(148u, 163u, 184u, 255u));
+            (void)lnv_node_append(ui, c_body, et);
+        }
+
+        if (lnv_node_create(ui, LNV_WIDGET_EFFECT_TEXT, &et) == LNV_OK) {
+            (void)lnv_node_set_string(ui, et, LNV_PROP_TEXT,
+                                      "Now Playing: Lunivect EffectText Marquee with Smooth 16 DIP Edge Fades");
+            (void)lnv_node_set_float(ui, et, LNV_PROP_FONT_SIZE, 13.0f);
+            (void)lnv_node_set_length(ui, et, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
+            (void)lnv_node_set_enum(ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE);
+            (void)lnv_node_set_enum(ui, et, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS);
+            (void)lnv_node_set_bool(ui, et, LNV_PROP_MARQUEE, true);
+            (void)lnv_node_set_float(ui, et, LNV_PROP_MARQUEE_SPEED, 40.0f);
+            (void)lnv_node_set_float(ui, et, LNV_PROP_MARQUEE_GAP, 48.0f);
+            (void)lnv_node_append(ui, c_body, et);
+        }
+    }
 }
 
 static void gal_build_dpi_theme_page(LnvGalleryState *st, LnvNode page)
@@ -2623,6 +2686,7 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
     if (r == LNV_OK) r = lnv_ui_register_widget_date_time_picker(ui); /* with Calendar; not in any of the groups */
     if (r == LNV_OK) r = lnv_ui_register_widget_color_well(ui);       /* with ColorPicker */
     if (r == LNV_OK) r = lnv_ui_register_widget_font_picker(ui);
+    if (r == LNV_OK) r = lnv_ui_register_widget_effect_text(ui);
     if (r != LNV_OK) return r;
 
     /* Create procedural 64x32 RGBA test pattern for the Image page. */

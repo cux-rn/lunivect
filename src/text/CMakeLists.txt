@@ -9,6 +9,7 @@ set(LNV_TEXT_SOURCES
     cell_width.c
     layout.c
     caret.c
+    pieces.c
     raster.c
     color_glyph.c)
 if(WIN32)

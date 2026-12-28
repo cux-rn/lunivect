@@ -1,5 +1,6 @@
 /*
- * Lunivect Render2D benchmark of strokes, fills, blend modes, borders and fading edges (T6-FX-06, RFC-0029 §5, §10.1).
+ * Lunivect Render2D benchmark of strokes, fills, blend modes, borders and fading edges (T6-FX-06, RFC-0029 §5, §10.1), and of
+ * text with paints, outlines and letters that move (T6-FX-07, RFC-0048 §4).
  * SPDX-License-Identifier: MIT
  *
  * Draws one scene per row at 1920x1080 and reports, as medians over the measured frames:
@@ -15,6 +16,9 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#if defined(LNV_BENCH_FONT_PATH)
+#include "lunivect/render2d_text.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -27,7 +31,7 @@
 #define PATH_PIECES 6000u
 #define MAX_WIRES 10000u
 
-enum { LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE, WIRES };
+enum { LINES, PATH, RECTS, FILL, MESH, LAYER, BORDERS, FADE, WIRES, TEXT };
 
 typedef struct Scene {
     const char *name;
@@ -80,6 +84,18 @@ static const Scene g_scenes[] = {
     {"wires_path_10000", WIRES, 0, 10000u, "wires_path_10000"},
     {"wires_curves_10000", WIRES, 3, 10000u, "wires_path_10000"},
     {"wires_hidden_10000", WIRES, 4, 10000u, "wires_path_10000"},
+#if defined(LNV_BENCH_FONT_PATH)
+    {"text_plain", TEXT, 0, 0u, "text_plain"},
+    {"text_asked", TEXT, 1, 0u, "text_plain"},
+    {"text_moved", TEXT, 2, 0u, "text_plain"},
+    {"text_gradient", TEXT, 3, 0u, "text_plain"},
+    {"text_outline", TEXT, 4, 0u, "text_plain"},
+    {"text_outline_half", TEXT, 5, 0u, "text_plain"},
+    {"text_growing", TEXT, 6, 0u, "text_plain"},
+    {"text_growing_outline", TEXT, 7, 0u, "text_plain"},
+    {"text_plain_5000", TEXT, 10, 0u, "text_plain_5000"},
+    {"text_moved_5000", TEXT, 12, 0u, "text_plain_5000"},
+#endif
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -183,6 +199,82 @@ static void draw_wires(LnvCanvas *c, const Scene *s)
     if (s->variant >= 3) lnv_canvas_stroke_curves(c, all, s->mode);
 }
 
+#if defined(LNV_BENCH_FONT_PATH)
+static uint32_t g_frame;
+static LnvTextLayout *g_text[2];   /* 200 letters in five lines; 5000 in one */
+
+static LnvResult setup_text(LnvContext *ctx, LnvTextEngine **out_engine, LnvFontCollection **out_fonts)
+{
+    static char many[6000];
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    LnvTextStyle style;
+    LnvTextLayoutDesc d = lnv_text_layout_desc_default();
+    LnvResult r = lnv_text_engine_create(ctx, NULL, out_engine);
+    uint32_t i, n;
+    memset(&src, 0, sizeof(src));
+    src.path = LNV_BENCH_FONT_PATH;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    if (r == LNV_OK) r = lnv_font_collection_create(*out_engine, &fcd, out_fonts);
+    memset(&style, 0, sizeof(style));
+    style.font.family = "IBM Plex Sans";
+    style.size = 32.0f;
+    style.color = lnv_color8(20u, 24u, 32u, 255u);
+    for (i = 0u; i < 2u && r == LNV_OK; ++i) {
+        uint32_t letters = 0u;
+        for (n = 0u; letters < (i == 0u ? 200u : 5000u); ++n) {
+            many[n] = i == 0u && n % 48u == 47u ? '\n' : n % 6u == 5u ? ' ' : (char)('a' + (n * 7u) % 26u);
+            if (many[n] != ' ' && many[n] != '\n') letters++;
+        }
+        many[n] = '\0';
+        d.fonts = *out_fonts;
+        d.text = many;
+        d.text_len = n;
+        d.styles = &style;
+        d.style_count = 1u;
+        d.wrap = LNV_TEXT_WRAP_NONE;
+        r = lnv_text_layout_create(*out_engine, &d, &g_text[i]);
+    }
+    return r;
+}
+
+static void move_letter(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io)
+{
+    if (*(const int *)user == 2) io->offset.y = (float)(piece->index % 7u);
+    if (*(const int *)user >= 6) {   /* they grow, each at a time of its own, and turn */
+        io->scale.x = io->scale.y = 0.75f + 0.5f * (float)((piece->index * 37u + g_frame) % 100u) / 100.0f;
+        io->rotation = 0.05f * (float)(piece->index % 5u);
+    }
+}
+
+/* Variants: 1 = asked about each letter, 2 = moved, 3 = gradient, 4 = outline, 5 = outline that is half transparent,
+ * 6 = growing, 7 = growing with an outline; + 10: the long line. */
+static void draw_text(LnvCanvas *c, const Scene *s)
+{
+    const LnvTextLayout *ly = g_text[s->variant >= 10 ? 1 : 0];
+    LnvTextDrawDesc d = lnv_text_draw_desc_default();
+    LnvPaint g = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u));
+    LnvPaint outline;
+    int moved = s->variant % 10;
+    g.kind = LNV_PAINT_LINEAR_GRADIENT;
+    g.p1 = lnv_vec2(900.0f, 0.0f);
+    g.stops = g_stops;
+    g.stop_count = 3u;
+    outline = lnv_paint_solid(lnv_color8(250u, 200u, 60u, s->variant == 5 ? 128u : 255u));
+    if (moved == 1 || moved == 2 || moved >= 6) d.change = move_letter;
+    d.user = &moved;
+    g_frame++;
+    if (s->variant == 3) d.fill = &g;
+    if (s->variant == 4 || s->variant == 5 || s->variant == 7) d.outline = &outline;
+    d.outline_width = 2.0f;
+    lnv_canvas_draw_text_layout_ex(c, ly, lnv_vec2(40.0f, 40.0f), s->variant % 10 == 0 ? NULL : &d);
+}
+#endif
+
 static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
 {
     LnvPaint ink = lnv_paint_solid(lnv_color8(30u, 40u, 60u, 255u));
@@ -253,6 +345,11 @@ static void draw_scene(LnvCanvas *c, const Scene *s, const Bench *b)
             if (s->variant == 0) lnv_canvas_stroke_rounded_rect(c, r, border.radii, &k.stroke, &ink);
             else lnv_canvas_draw_border(c, &border);
         }
+        break;
+    case TEXT:
+#if defined(LNV_BENCH_FONT_PATH)
+        draw_text(c, s);
+#endif
         break;
     default:
         if (s->variant == 0) lnv_canvas_push_clip_rect(c, full);
@@ -334,6 +431,10 @@ int main(int argc, char **argv)
     uint32_t frames = 120u, warmup = 30u, si, f;
     const char *only = NULL;
     bool timing, csv = false, usage = false;
+#if defined(LNV_BENCH_FONT_PATH)
+    LnvTextEngine *engine = NULL;
+    LnvFontCollection *fonts = NULL;
+#endif
     int i, code = 0;
 
     for (i = 1; i < argc; ++i) {
@@ -376,6 +477,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "bench-render2d-styles: %s\n", lnv_context_last_error(ctx));
         return 1;
     }
+#if defined(LNV_BENCH_FONT_PATH)
+    if (setup_text(ctx, &engine, &fonts) != LNV_OK) {
+        fprintf(stderr, "bench-render2d-styles: %s\n", lnv_context_last_error(ctx));
+        return 1;
+    }
+#endif
     timing = caps.timestamp_queries && lnv_gpu_set_timing(dev, true) == LNV_OK;
     fprintf(csv ? stderr : stdout, "bench-render2d-styles: %s on %s%s, %ux%u, %u frames, GPU timing %s\n", lnv_gpu_backend_name(caps.backend),
             caps.device_name, caps.software ? " (software)" : "", BW, BH, (unsigned)frames, timing ? "on" : "off");
@@ -430,6 +537,12 @@ int main(int argc, char **argv)
                median(cpu, nc), median(wall, nw), (unsigned)st.batches, (unsigned)st.instances, (unsigned long long)st.upload_bytes,
                (unsigned long long)allocs);
     }
+#if defined(LNV_BENCH_FONT_PATH)
+    lnv_text_layout_destroy(g_text[0]);
+    lnv_text_layout_destroy(g_text[1]);
+    lnv_font_collection_release(fonts);
+    lnv_text_engine_destroy(engine);
+#endif
     lnv_gpu_texture_destroy(dev, rt);
     lnv_render2d_image_destroy(r2d, bench.image);
     lnv_render2d_destroy(r2d);

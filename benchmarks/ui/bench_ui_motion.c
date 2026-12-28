@@ -1,6 +1,8 @@
 /*
  * Lunivect UI motion benchmark: 10,000 nodes with 0 and 1,000 simultaneously animating
  * (T6-FX-10, RFC-0046 §9: <= 1 ms added overhead in lnv_ui_update + lnv_ui_draw).
+ * Rows of a list, which RFC-0047 §7 allows 0.2 ms for each change: one row of a million, one cell of a grid that shows
+ * thousands, and 20,000 rows that are put in one by one before the next update.
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/gpu.h"
@@ -164,6 +166,108 @@ static void run_case_(const char *name, bool enable_motion, uint32_t total_nodes
     lnv_context_destroy(ctx);
 }
 
+typedef struct Rows_ {
+    LnvListModel base;
+    uint32_t count;
+    uint64_t moved; /* in front of the row with this key one has been put in */
+    LnvListModelChangedFn fn;
+    void *user;
+} Rows_;
+
+static uint32_t rows_count_(const LnvListModel *m) { return ((const Rows_ *)m)->count; }
+static uint64_t rows_key_(const LnvListModel *m, uint32_t i) { return i < 2u ? i + 1u : (uint64_t)i + 1u - ((const Rows_ *)m)->moved; }
+static LnvResult rows_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out)
+{
+    Rows_ *r = (Rows_ *)m;
+    r->fn = fn;
+    r->user = user;
+    *out = 1u;
+    return LNV_OK;
+}
+static void rows_unsub_(LnvListModel *m, uint64_t token)
+{
+    (void)token;
+    ((Rows_ *)m)->fn = NULL;
+}
+static const LnvListModelVtbl rows_vtbl_ = {(uint32_t)sizeof(LnvListModelVtbl), rows_count_, rows_key_, NULL, NULL, rows_sub_, rows_unsub_};
+
+static LnvResult rows_create_(LnvUi *ui, uint32_t type, void *user, LnvNode *out)
+{
+    const LnvValue fade = lnv_value_flags(1u);
+    LnvResult r = lnv_node_create(ui, LNV_WIDGET_PANEL, out);
+    (void)type;
+    (void)user;
+    if (r == LNV_OK) r = lnv_node_set(ui, *out, LNV_PROP_ENTER_MOTION, &fade);
+    if (r == LNV_OK) r = lnv_node_set(ui, *out, LNV_PROP_EXIT_MOTION, &fade);
+    if (r == LNV_OK) r = lnv_node_set_bool(ui, *out, LNV_PROP_MOVE_MOTION, true);
+    return r;
+}
+static void rows_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t i, void *user)
+{
+    (void)ui; (void)item; (void)m; (void)i; (void)user;
+}
+
+/* `each` changes before each of 40 updates; the time of one update with its changes. */
+static double run_rows_(const char *name, bool motion, uint32_t rows, float extent, float cell, uint32_t each)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode list;
+    Rows_ model;
+    LnvListViewDelegate del;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    double ms[40], sum = 0.0;
+    uint32_t f, k;
+    if (lnv_context_create(NULL, &ctx) != LNV_OK) return 0.0;
+    if (lnv_ui_create(ctx, NULL, &ui) != LNV_OK) {
+        lnv_context_destroy(ctx);
+        return 0.0;
+    }
+    (void)lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED);
+    if (motion) (void)lnv_ui_enable_motion(ui);
+    memset(&model, 0, sizeof(model));
+    model.base.vtbl = &rows_vtbl_;
+    model.count = rows;
+    memset(&del, 0, sizeof(del));
+    del.size = (uint32_t)sizeof(del);
+    del.create_item = rows_create_;
+    del.bind_item = rows_bind_;
+    (void)lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &list);
+    (void)lnv_node_set_float(ui, list, LNV_PROP_ITEM_EXTENT, extent);
+    if (cell > 0.0f) (void)lnv_node_set_float(ui, list, LNV_PROP_MIN_TILE_EXTENT, cell);
+    (void)lnv_node_append(ui, lnv_ui_root(ui), list);
+    (void)lnv_list_view_set_delegate(ui, list, &del);
+    (void)lnv_list_view_set_model(ui, list, &model.base);
+    fi.width = 1000.0f;
+    fi.height = 1000.0f;
+    fi.content_scale = 1.0f;
+    for (f = 0u; f < 42u; ++f) {
+        int64_t t0;
+        fi.time_ns += 16000000LL;
+        t0 = lnv_time_now_ns();
+        for (k = 0u; f >= 2u && k < each; ++k) {
+            LnvListChange c;
+            memset(&c, 0, sizeof(c));
+            c.kind = each > 1u || model.moved == 0u ? LNV_LIST_CHANGE_INSERT : LNV_LIST_CHANGE_REMOVE;
+            c.index = each > 1u ? model.count : 2u;
+            c.count = 1u;
+            if (c.kind == LNV_LIST_CHANGE_INSERT) model.count++;
+            else model.count--;
+            if (each == 1u) model.moved ^= 1u;
+            if (model.fn != NULL) model.fn(model.user, &c);
+        }
+        (void)lnv_ui_begin_frame(ui, &fi);
+        (void)lnv_ui_update(ui);
+        if (f >= 2u) ms[f - 2u] = (double)(lnv_time_now_ns() - t0) * 1e-6;
+    }
+    qsort(ms, 40u, sizeof(double), cmp_d_);
+    for (f = 0u; f < 40u; ++f) sum += ms[f];
+    printf("scenario=%-22s motion=%d mean_ms=%.4f p50_ms=%.4f p95_ms=%.4f\n", name, (int)motion, sum / 40.0, ms[20], ms[38]);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    return ms[20];
+}
+
 int main(int argc, char **argv)
 {
     uint32_t nodes = 10000u, anim = 1000u, warmup = 5u, frames = 30u;
@@ -179,6 +283,12 @@ int main(int argc, char **argv)
     run_case_("static_motion_on",  true,  nodes, 0u, warmup, frames, &on_s);
     run_case_("active_motion_off", false, nodes, anim, warmup, frames, &off_a);
     run_case_("active_motion_on",  true,  nodes, anim, warmup, frames, &on_a);
+    for (i = 0; i < 3; ++i) {
+        static const struct { const char *name; uint32_t rows; float extent, cell; uint32_t each; } c[3] = {
+            {"rows_million", 1000000u, 20.0f, 0.0f, 1u}, {"rows_grid", 100000u, 20.0f, 20.0f, 1u}, {"rows_one_by_one", 10u, 20.0f, 0.0f, 20000u}};
+        const double off = run_rows_(c[i].name, false, c[i].rows, c[i].extent, c[i].cell, c[i].each);
+        printf("delta_%s_ms=%.4f\n", c[i].name, run_rows_(c[i].name, true, c[i].rows, c[i].extent, c[i].cell, c[i].each) - off);
+    }
     printf("delta_static_ms=%.4f delta_active_ms=%.4f\n", on_s - off_s, on_a - off_a);
     return 0;
 }

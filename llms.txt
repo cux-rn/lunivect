@@ -25,6 +25,7 @@
 - [game2d](docs/api/reference/game2d.md): Public C API reference for `game2d`.
 - [gpu](docs/api/reference/gpu.md): Public C API reference for `gpu`.
 - [image](docs/api/reference/image.md): Public C API reference for `image`.
+- [inspect](docs/api/reference/inspect.md): Public C API reference for `inspect`.
 - [layout](docs/api/reference/layout.md): Public C API reference for `layout`.
 - [media](docs/api/reference/media.md): Public C API reference for `media`.
 - [platform](docs/api/reference/platform.md): Public C API reference for `platform`.
@@ -87,6 +88,7 @@
 - [TreeView](docs/api/widgets/TreeView.md): Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.
 - [VideoView](docs/api/widgets/VideoView.md): Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
 - [Window](docs/api/widgets/Window.md): Top-level window content host supporting title metadata and custom chrome framing.
+- [EffectText](docs/api/widgets/EffectText.md): Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long.
 
 ## Examples & Cross-Cutting Architecture
 - [apps/player-demo/ui/player.lnvl](apps/player-demo/ui/player.lnvl): Phase 3 player demo combining `.lnvl`/`.lnvlb`, virtualized 20k `ListView`, `SplitView`, Media decoding, Audio DSP/BITPERFECT, waveform & FFT `Canvas`.

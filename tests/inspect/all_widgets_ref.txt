@@ -1,0 +1,115 @@
+Root 0,0 400x3000
+  Column #all_widgets 0,0 400x3000
+    Absolute #w_abs 0,0 120x24
+    Dock #w_dock 0,24 120x24
+    Grid #w_grid 0,48 120x24
+    Panel #w_panel 0,72 120x24
+    Row #w_row 0,96 120x24
+    ScrollView #w_scroll 0,120 120x24 vertical
+    Stack #w_stack 0,144 120x24
+    Window #w_window 0,168 120x24
+    Button #w_button "Save" 0,192 120x28
+    Canvas #w_canvas 0,220 120x24
+    CheckBox #w_check "Agree" 0,244 120x24 checked
+    Icon #w_icon 0,268 24x24
+    Image #w_image 0,292 24x24
+    ProgressBar #w_progress 0,316 120x16 value=50
+    RadioButton #w_radio "OptA" 0,332 120x24
+    Slider #w_slider 0,356 120x24 horizontal value=25
+    Switch #w_switch "Dark" 0,380 120x24
+    Text #w_text "Hello" 0,404 120x24
+    TextField #w_tf = "abc" 0,428 120x28
+    Tooltip #w_tooltip "Tip" 0,456 120x24
+    ListView #w_list 0,480 120x60 vertical rows=2 visible=0-1
+      Text "row0" 1,481 118x24
+      Text "row1" 1,505 118x24
+    SplitView #w_split 0,540 120x40 horizontal
+      Splitter "Splitter" 48,540 8x40 horizontal value=50
+      Panel #sp_a 0,540 50x40
+      Panel #sp_b 62,540 50x40
+    Dialog #w_dialog "Confirm" 0,580 120x40 modal
+    Menu #w_menu 0,620 120x48
+      MenuItem #w_mi "Open" 5,625 120x28
+      MenuSeparator #w_msep 9,653 120x4
+    TabView #w_tabs = "First" 0,668 120x60 horizontal
+      Tab "First" 25,669 64x32 selected horizontal
+      Tab "Second" 89,669 70.7x32 horizontal
+      Panel #tab_p0 "First" 1,701 120x30
+    TextArea #w_ta = "line1" 0,728 120x40
+    ComboBox #w_combo 0,768 120x24
+    Toast #w_toast 0,792 120x24
+    SpinBox #w_spin = "10" 0,816 120x24
+      Button "Increment" 98,816 22x12
+      Button "Decrement" 98,828 22x12
+    RichText #w_rich 0,840 120x24
+    TableView #w_table 0,864 120x40
+    TreeView #w_tree 0,904 120x40
+    PropertyGrid #w_pgrid 0,944 120x40
+    DockSpace #w_dockspace 0,984 120x60
+      TabList "Dock Tabs" 0,984 120x28 horizontal
+      Tab "Editor" 0,984 120x28 selected
+      Button "Close" 101,991 14x14
+      Panel #dp_body 0,1012 120x32
+    StatusBar #w_sbar 0,1044 120x24
+      Text "UTF-8" 0,1044 55.3x24
+    ToolBar #w_tbar 0,1068 120x24 horizontal
+    CommandPalette #w_palette "Command Palette" 0,1092 120x40
+      TextField "Command search" 10,1099 100x30
+    MenuBar #w_mbar 0,1132 120x24
+    Calendar #w_cal "June 2026" 0,1156 220x200 rows=6 cols=7 visible=0-5
+      Button "Previous" 0,1156 33x25
+      Button "June 2026" 33,1156 154x25
+      Button "Next" 187,1156 33x25
+      ListItem "Monday, 1 June 2026" 0,1206 31.4x25
+      ListItem "Tuesday, 2 June 2026" 31.4,1206 31.4x25
+      ListItem "Wednesday, 3 June 2026" 62.9,1206 31.4x25
+      ListItem "Thursday, 4 June 2026" 94.3,1206 31.4x25
+      ListItem "Friday, 5 June 2026" 125.7,1206 31.4x25
+      ListItem "Saturday, 6 June 2026" 157.1,1206 31.4x25
+      ListItem "Sunday, 7 June 2026" 188.6,1206 31.4x25
+      ListItem "Monday, 8 June 2026" 0,1231 31.4x25
+      ListItem "Tuesday, 9 June 2026" 31.4,1231 31.4x25
+      ListItem "Wednesday, 10 June 2026" 62.9,1231 31.4x25
+      ListItem "Thursday, 11 June 2026" 94.3,1231 31.4x25
+      ListItem "Friday, 12 June 2026" 125.7,1231 31.4x25
+      ListItem "Saturday, 13 June 2026" 157.1,1231 31.4x25
+      ListItem "Sunday, 14 June 2026" 188.6,1231 31.4x25
+      ListItem "Monday, 15 June 2026, Today" 0,1256 31.4x25 selected
+      ListItem "Tuesday, 16 June 2026" 31.4,1256 31.4x25
+      ListItem "Wednesday, 17 June 2026" 62.9,1256 31.4x25
+      ListItem "Thursday, 18 June 2026" 94.3,1256 31.4x25
+      ListItem "Friday, 19 June 2026" 125.7,1256 31.4x25
+      ListItem "Saturday, 20 June 2026" 157.1,1256 31.4x25
+      ListItem "Sunday, 21 June 2026" 188.6,1256 31.4x25
+      ListItem "Monday, 22 June 2026" 0,1281 31.4x25
+      ListItem "Tuesday, 23 June 2026" 31.4,1281 31.4x25
+      ListItem "Wednesday, 24 June 2026" 62.9,1281 31.4x25
+      ListItem "Thursday, 25 June 2026" 94.3,1281 31.4x25
+      ListItem "Friday, 26 June 2026" 125.7,1281 31.4x25
+      ListItem "Saturday, 27 June 2026" 157.1,1281 31.4x25
+      ListItem "Sunday, 28 June 2026" 188.6,1281 31.4x25
+      ListItem "Monday, 29 June 2026" 0,1306 31.4x25
+      ListItem "Tuesday, 30 June 2026" 31.4,1306 31.4x25
+      ListItem "Wednesday, 1 July 2026" 62.9,1306 31.4x25
+      ListItem "Thursday, 2 July 2026" 94.3,1306 31.4x25
+      ListItem "Friday, 3 July 2026" 125.7,1306 31.4x25
+      ListItem "Saturday, 4 July 2026" 157.1,1306 31.4x25
+      ListItem "Sunday, 5 July 2026" 188.6,1306 31.4x25
+      ListItem "Monday, 6 July 2026" 0,1331 31.4x25
+      ListItem "Tuesday, 7 July 2026" 31.4,1331 31.4x25
+      ListItem "Wednesday, 8 July 2026" 62.9,1331 31.4x25
+      ListItem "Thursday, 9 July 2026" 94.3,1331 31.4x25
+      ListItem "Friday, 10 July 2026" 125.7,1331 31.4x25
+      ListItem "Saturday, 11 July 2026" 157.1,1331 31.4x25
+      ListItem "Sunday, 12 July 2026" 188.6,1331 31.4x25
+    DateTimePicker #w_dtp = "2026-06-15" 0,1356 180x28
+    ColorPicker #w_cpick 0,1384 200x160
+      Slider "Saturation" = "0%" 0,1384 200x102 horizontal
+      Slider "Brightness" = "0%" 0,1384 200x102 vertical
+      Slider "Hue" = "0°" 0,1494 200x14 horizontal
+      TextField "Hex color" = "#000000" 52,1516 148x28
+    ColorWell #w_cwell = "#000000" 0,1544 48x28
+    FontPicker #w_fpick 0,1572 160x28
+      ComboBox 0,1572 160x28
+        TextField 0,1572 140x28
+    RefScrollArea #w_sarea 0,1600 120x40

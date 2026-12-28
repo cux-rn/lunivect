@@ -2,10 +2,10 @@
 """Parts of the library that a program does not use must not be in it (RFC-0039 section 10, T5-PAR-03; RFC-0029 section 5.0).
 
 Reads the link maps of two small programs (tests/unit/unused_parts_main.c for Core, tests/render2d/unused_styles_main.c for
-Render2D): one that uses nothing of these parts, and one that uses all of them. The second one proves that the names are
+Render2D and, with all built-in widgets, for UI): one that uses nothing of these parts, and one that uses all of them. The second one proves that the names are
 found if they are there.
 
-    check_unused_parts.py [--of core|render2d] --unused-map MAP --used-map MAP
+    check_unused_parts.py [--of core|render2d|ui] --unused-map MAP --used-map MAP
 
 SPDX-License-Identifier: MIT
 """
@@ -39,8 +39,14 @@ RENDER2D_PARTS = {
     "borders with four sides": r"\b_?lnv_canvas_draw_border\b",
     "edges that fade": r"\b_?lnv_canvas_push_edge_fade\b",
     "many curves at once": r"\b_?lnv_canvas_stroke_curves\b",
+    # The one that EffectText calls as well: a program may have it without the public function.
+    "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
+    "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
 }
-ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS}
+# With all built-in widgets registered. They fade the edges of what scrolls.
+UI_PARTS = {name: pattern for name, pattern in RENDER2D_PARTS.items() if name != "edges that fade"}
+UI_PARTS["EffectText"] = r"\b_?lnv_ui_register_widget_effect_text\b"
+ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS}
 
 
 def in_program(map_text):

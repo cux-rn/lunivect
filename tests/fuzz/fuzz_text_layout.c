@@ -301,6 +301,24 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             LnvTextPosition mv = lnv_text_layout_move(ly, pos, (LnvTextMovement)(cfg3 & 7u));
             if (mv.offset > text_len) abort();
         }
+        {
+            uint32_t pc = lnv_text_layout_piece_count(ly), pi;
+            size_t prev_end = 0u;
+            for (pi = 0u; pi < pc; ++pi) {
+                LnvGlyphPiece piece;
+                if (!lnv_text_layout_piece(ly, pi, &piece)) abort();
+                if (piece.index != pi || piece.count != pc) abort();
+                if (tm.line_count > 0u && piece.line >= tm.line_count) abort();
+                if (piece.text_start > piece.text_end || piece.text_end > text_len) abort();
+                if (piece.text_start < prev_end) abort();
+                if (!(piece.box.w >= 0.0f) || !(piece.box.h >= 0.0f)) abort();
+                prev_end = piece.text_end;
+            }
+            {
+                LnvGlyphPiece oob;
+                if (lnv_text_layout_piece(ly, pc, &oob)) abort();
+            }
+        }
         lnv_text_layout_destroy(ly);
     }
     return 0;

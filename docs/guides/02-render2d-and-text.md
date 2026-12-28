@@ -245,4 +245,68 @@ if (lnv_text_layout_create(te, &ld, &layout) == LNV_OK) {
 - 当后面还有未显示的段落，或 `max_width == 0` 时，`ELLIPSIS_START` / `ELLIPSIS_MIDDLE` 自动退回句末 `ELLIPSIS`，避免让读者误以为已到全文末尾。
 - 被省掉的文字在光标、命中与选中时作为一个整体落在 `"…"` 上；选中范围覆盖 `"…"` 时复制得到的仍是完整原文。
 
+## 2.6 文字效果：渐变填充、描边、逐字动画与 `EffectText`
+
+实验性接口（`RFC-0048`）。不调用就不链接，普通的 `Text` 不变大：
+
+1. **画布层（`lunivect/render2d_text.h`、`lunivect/text.h`）**：
+   - `lnv_text_layout_piece_count` / `lnv_text_layout_piece` 按阅读顺序把排版拆成不可分割的块（字素簇、连字、阿拉伯等连写词与印度系词保持整块，空白不计入）。
+   - `lnv_canvas_draw_text_layout_ex`：整段文字用一支画笔（`fill`：单色或渐变；坐标从排版原点算，emoji 保持原色）；要填图片、图案或别的什么，给 `paint` 一个函数自己画，字从画出来的东西里抠，外描边（`outline`、`outline_width`：画在所有字下面，半透明时相邻两个字的描边不会叠深），逐块回调 `LnvGlyphChangeFn`。画笔是单色时不开图层；渐变和图案要两层。
+
+在 `change` 回调中可以无分配地实现波浪和抖动效果：
+
+```c
+#include <math.h>
+
+static void wave_piece(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io_change)
+{
+    float phase = *(const float *)user;
+    io_change->offset.y += sinf(phase + (float)piece->index * 0.6f) * 6.0f;
+}
+
+static void jitter_piece(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io_change)
+{
+    uint32_t seed = *(const uint32_t *)user ^ (piece->index * 2654435761u);
+    seed ^= seed >> 16;
+    io_change->offset.x += ((float)(seed & 0xFFu) / 255.0f - 0.5f) * 4.0f;
+    io_change->offset.y += ((float)((seed >> 8) & 0xFFu) / 255.0f - 0.5f) * 4.0f;
+}
+```
+
+然后把它连同渐变填充与外描边传给 `lnv_canvas_draw_text_layout_ex`：
+
+```c
+LnvGradientStop stops[2] = {
+    {0.0f, lnv_color8(37, 99, 235, 255)},
+    {1.0f, lnv_color8(236, 72, 153, 255)},
+};
+LnvPaint grad;
+memset(&grad, 0, sizeof(grad));
+grad.kind = LNV_PAINT_LINEAR_GRADIENT;
+grad.p0 = lnv_vec2(0.0f, 0.0f);
+grad.p1 = lnv_vec2(240.0f, 0.0f);
+grad.stops = stops;
+grad.stop_count = 2u;
+grad.spread = LNV_GRADIENT_PAD;
+
+LnvPaint outline = lnv_paint_solid(lnv_color8(15, 23, 42, 255));
+float phase = 1.2f;
+LnvTextDrawDesc desc = lnv_text_draw_desc_default();
+desc.fill = &grad;
+desc.outline = &outline;
+desc.outline_width = 2.0f;
+desc.change = wave_piece;
+desc.user = &phase;
+
+LnvTextLayout *layout = NULL; /* 由 lnv_text_layout_create 创建 */
+if (layout != NULL) {
+    lnv_canvas_draw_text_layout_ex(canvas, layout, lnv_vec2(24.0f, 24.0f), &desc);
+}
+```
+
+2. **控件层（`EffectText`）**：
+   - 继承自 `Text`，保留其排版、选中复制和无障碍行为；用 `lnv_ui_register_widget_effect_text` 单独登记（不在 `LNV_WIDGETS_PRO` 里：登记了才占体积）。
+   - `textPaint`；`textOutlineWidth`、`textOutlineColor`（可以做动画）；`textReveal`（0–1，可以做动画，不改变布局大小和读屏读到的文字）和 `textRevealMode`：`type` 一块一块出现，`fade` 淡入，`rise` 淡入并升起，`wipe` 按每块的宽度依次扫过去（空格不占时间）；`textRestColor` 是还没出来的部分的颜色，配 `wipe` 就是卡拉 OK。
+   - `marquee`：只有一行而且放不下时循环滚动，`marqueeSpeed` 是每秒多少 DIP，`marqueeGap` 是两遍之间的空隙。指针停在上面时停住。减少动画时、`selectable` 为真时不滚，按 `textOverflow` 省略。
+
 下一步：[3. UI 控件、主题与无障碍](03-ui-and-themes.md)。

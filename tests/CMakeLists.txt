@@ -120,6 +120,11 @@ if(NOT ANDROID AND NOT IOS)
                 target_compile_definitions(lnv_styles_unused PRIVATE LNV_TEST_WITH_TEXT)
                 target_compile_definitions(lnv_styles_used PRIVATE LNV_TEST_WITH_TEXT)
             endif()
+            if(TARGET Lunivect::UI AND TARGET Lunivect::Text)
+                lnv_add_parts_test(ui.unused_styles lnv_ui_styles render2d/unused_styles_main.c Lunivect::UI ui)
+                target_compile_definitions(lnv_ui_styles_unused PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
+                target_compile_definitions(lnv_ui_styles_used PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
+            endif()
         endif()
     endif()
 endif()
@@ -162,6 +167,9 @@ if(TARGET Lunivect::Media)
 endif()
 if(TARGET Lunivect::UI)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::UI)        # and ui.h + ui_widgets.h
+endif()
+if(TARGET Lunivect::Inspect)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Inspect)   # and inspect.h
 endif()
 if(TARGET Lunivect::Layout)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Layout)    # and layout.h
@@ -242,6 +250,9 @@ if(TARGET Lunivect::GPU)
     endif()
     if(TARGET Lunivect::UI)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_UI=1 LNV_HAS_UI=1)
+    endif()
+    if(TARGET Lunivect::Inspect)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_INSPECT=1 LNV_HAS_INSPECT=1)
     endif()
     if(TARGET Lunivect::Layout)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_LAYOUT=1 LNV_HAS_LAYOUT=1)
@@ -501,6 +512,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
         render2d/test_render2d_strokes.c
+        render2d/test_render2d_text_ex.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -551,6 +563,7 @@ if(TARGET Lunivect::Text)
         text/text_main.c
         text/test_text.c
         text/test_font_list.c
+        text/test_pieces.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_text_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/text)
     target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz)
@@ -1135,7 +1148,9 @@ if(TARGET Lunivect::UI)
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
         ui/test_ui_motion.c
+        ui/test_ui_row_motion.c
         ui/test_ui_effects.c
+        ui/test_ui_effect_text.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
         ui/test_ui_reorder.c
@@ -1250,6 +1265,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.matrix PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.effects COMMAND lnv_ui_tests ui.effects.)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.effect_text COMMAND lnv_ui_tests ui.effect_text.)
+    set_tests_properties(ui.effect_text PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
     set_tests_properties(ui.edge_fade PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)
@@ -1377,6 +1394,26 @@ if(TARGET Lunivect::Ext::ModelImport)
     lnv_apply_defaults(lnv_model_import_tests)
     add_test(NAME ext.model_import COMMAND lnv_model_import_tests ext.model_import.)
     set_tests_properties(ext.model_import PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
+
+if(TARGET Lunivect::Inspect)
+    add_executable(lnv_inspect_tests
+        inspect/inspect_main.c
+        inspect/test_inspect.c
+        unit/lnv_test_runner.c)
+    target_include_directories(lnv_inspect_tests PRIVATE unit)
+    target_link_libraries(lnv_inspect_tests PRIVATE Lunivect::Inspect)
+    target_compile_definitions(lnv_inspect_tests PRIVATE
+        LNV_TEST_INSPECT_REF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/inspect/all_widgets_ref.txt"
+        LNV_TEST_INSPECT_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(WIN32)
+        target_compile_definitions(lnv_inspect_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_inspect_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_inspect_tests)
+    add_test(NAME inspect.snapshot COMMAND lnv_inspect_tests inspect.)
+    set_tests_properties(inspect.snapshot PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
 if(TARGET Lunivect::UI)
@@ -1567,6 +1604,9 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_custom.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_drag.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pickers.h")
+    endif()
+    if(LNV_ENABLE_INSPECT)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/inspect.h")
     endif()
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")

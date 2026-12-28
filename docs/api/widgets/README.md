@@ -64,3 +64,4 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [TreeView](TreeView.md) | `39` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | [VideoView](VideoView.md) | `32` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
 | [Window](Window.md) | `24` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | Top-level window content host supporting title metadata and custom chrome framing. |
+| [EffectText](EffectText.md) | `52` | `Text` | `lnv_ui_register_widget_effect_text` | `display` | `none` | Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long. |

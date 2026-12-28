@@ -44,6 +44,7 @@ MODULE_ORDER = [
     "Lunivect::Media",
     "Lunivect::Audio",
     "Lunivect::UI",
+    "Lunivect::Inspect",
     "Lunivect::Layout",
     "Lunivect::Render2D (excl. shaders)",
     "Lunivect::Text",
@@ -127,6 +128,8 @@ def classify_symbol(sym_name: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Audio", None
     if low.startswith(("lnv_layout_", "lnvl_")):
         return "Lunivect::Layout", None
+    if low.startswith("lnv_inspect_"):
+        return "Lunivect::Inspect", None
     if low.startswith(("lnv_ui_", "lnv_node_", "lnv_widget_", "lnv_theme_", "lnv_w", "lnv_dock_", "lnv_tree_", "lnv_table_", "lnv_prop_", "lnv_toast_", "lnv_combo_", "lnv_spin_", "lnv_rich_text_", "lnv_text_area_", "lnv_text_field_", "lnv_text_edit_")):
         return "Lunivect::UI", None
     if low.startswith(("lnv_render2d_", "lnv_r2d_", "lnv_canvas_")):

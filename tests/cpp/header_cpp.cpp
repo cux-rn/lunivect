@@ -112,6 +112,17 @@ int main()
         ok = ok && lnv_node_is_valid(ui, lnv_ui_root(ui));
         ok = ok && lnv_node_set_float(ui, lnv_ui_root(ui), LNV_PROP_OPACITY, 0.75f) == LNV_OK;
         ok = ok && lnv_node_get_float(ui, lnv_ui_root(ui), LNV_PROP_OPACITY) > 0.7f;
+#if defined(LNV_HAS_INSPECT)
+        {
+            LnvInspectSnapshotOpts iopts = lnv_inspect_snapshot_opts_default();
+            LnvStrBuf isb;
+            LnvNode none = {0u};
+            lnv_strbuf_init(&isb, lnv_context_allocator(ctx));
+            ok = ok && iopts.size == sizeof(LnvInspectSnapshotOpts);
+            ok = ok && lnv_inspect_snapshot(ui, LNV_VIEWPORT_MAIN, none, &iopts, &isb) == LNV_ERR_PRECONDITION;
+            lnv_strbuf_destroy(&isb);
+        }
+#endif
         lnv_ui_destroy(ui);
     }
 #endif

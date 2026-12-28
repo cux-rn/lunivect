@@ -353,6 +353,28 @@ float lnv_wb_text_line_x_for_test_(const LnvUi *ui, LnvNode node, uint32_t line)
     return ln.x + lnv_w_text_line_shift_(tc, line, lnv_w_content_rect_(n, n->layout.bounds).w);
 }
 
+bool lnv_wb_text_effect_view_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTextCache_ **out_tc, bool *out_fitted)
+{
+    const LnvUiTextState_ *st = (const LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT);
+    if (st == NULL) return false;
+    *out_tc = lnv_wb_text_shown_cache_(st);
+    *out_fitted = st->cache.fitted;
+    return true;
+}
+
+void lnv_wb_text_draw_sel_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect room)
+{
+    const LnvUiTextState_ *st = (const LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT);
+    const LnvUiTextCache_ *tc;
+    bool clip;
+    if (st == NULL || st->sel == NULL || st->sel->anchor == st->sel->caret) return;
+    tc = lnv_wb_text_shown_cache_(st);
+    clip = lnv_w_text_too_large_(ui, tc, room);
+    if (clip) lnv_uidraw_push_clip_rect_(ui, canvas, room);
+    lnv_text_sel_draw_(ui, n, canvas, st->sel, tc->layout, st->cache.fitted ? NULL : tc, room);
+    if (clip) lnv_canvas_pop(canvas);
+}
+
 static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     const LnvUiTextState_ *st = (const LnvUiTextState_ *)self->state;
@@ -373,12 +395,7 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
         (void)lnv_uiprop_eval_(self->ui, n, p_dcol, &v);
         if (v.type == LNV_VALUE_COLOR) dcol = v.u.color;
     }
-    if (st->sel != NULL && st->sel->anchor != st->sel->caret) {
-        bool clip = lnv_w_text_too_large_(self->ui, tc, cr);
-        if (clip) lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
-        lnv_text_sel_draw_(self->ui, n, canvas, st->sel, tc->layout, st->cache.fitted ? NULL : tc, cr);
-        if (clip) lnv_canvas_pop(canvas);
-    }
+    lnv_wb_text_draw_sel_(self->ui, n, canvas, cr);
     if (st->cache.fitted) { /* laid out in this box: the lines are in their places, where lnv_uisem_drawn_rects_ says */
         lnv_w_text_cache_draw_dec_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, lnv_w_text_too_large_(self->ui, tc, cr),
                                    fg, dcol);

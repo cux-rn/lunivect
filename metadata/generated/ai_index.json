@@ -991,6 +991,27 @@
         "title"
       ],
       "events": []
+    },
+    {
+      "name": "EffectText",
+      "id": 52,
+      "base": "Text",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long.",
+      "properties": [
+        "textPaint",
+        "textOutlineWidth",
+        "textOutlineColor",
+        "textReveal",
+        "textRevealMode",
+        "textRestColor",
+        "marquee",
+        "marqueeSpeed",
+        "marqueeGap"
+      ],
+      "events": []
     }
   ],
   "themes": [

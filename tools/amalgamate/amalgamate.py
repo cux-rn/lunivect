@@ -40,8 +40,8 @@ import deps as deps_tool  # noqa: E402  (manifest and notices: one source of tru
 PROFILES = {
     "core": {"modules": ["core"]},
     "render2d": {"modules": ["core", "gpu", "render2d"]},
-    "ui": {"modules": ["core", "image", "platform", "gpu", "render2d", "text", "animation", "ui", "layout", "app"]},
-    "full": {"modules": ["core", "image", "platform", "gpu", "render2d", "text", "animation", "ui", "layout", "app", "audio"]},
+    "ui": {"modules": ["core", "image", "platform", "gpu", "render2d", "text", "animation", "ui", "inspect", "layout", "app"]},
+    "full": {"modules": ["core", "image", "platform", "gpu", "render2d", "text", "animation", "ui", "inspect", "layout", "app", "audio"]},
 }
 
 # Public headers of each module, included by lunivect.h in module order.
@@ -56,6 +56,7 @@ PUBLIC = {
     "animation": ["include/lunivect/animation.h"],
     "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h", "include/lunivect/ui_workbench.h",
            "include/lunivect/ui_drag.h", "include/lunivect/ui_custom.h", "include/lunivect/ui_pickers.h"],
+    "inspect": ["include/lunivect/inspect.h"],
     "layout": ["include/lunivect/layout.h"],
     "app": ["include/lunivect/app.h"],
     "audio": ["include/lunivect/audio.h"],
@@ -207,6 +208,7 @@ def cmake_sources(module, modules):
 
     if module == "render2d" and "text" in modules:
         items.append(("src/render2d/glyph.c", None))
+        items.append(("src/render2d/text_draw_ex.c", None))
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
         items.append(("src/platform/win32_formats.c", "defined(_WIN32)"))

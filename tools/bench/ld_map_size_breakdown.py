@@ -46,6 +46,7 @@ MODULE_ORDER = [
     "Lunivect::Media",
     "Lunivect::Audio",
     "Lunivect::UI",
+    "Lunivect::Inspect",
     "Lunivect::Layout",
     "Lunivect::Render2D (excl. shaders)",
     "Lunivect::Text",
@@ -176,6 +177,8 @@ def classify_object(in_sec: str, obj_path: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Audio", None
     if "src/ui/" in low or "lunivect_ui" in arch_l:
         return "Lunivect::UI", None
+    if "src/inspect/" in low or "lunivect_inspect" in arch_l:
+        return "Lunivect::Inspect", None
     if "src/layout/" in low or "lunivect_layout" in arch_l:
         return "Lunivect::Layout", None
     if "src/render2d/" in low or "lunivect_render2d" in arch_l:

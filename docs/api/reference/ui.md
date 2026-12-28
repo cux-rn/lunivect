@@ -7070,6 +7070,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_COLOR_WELL 49u
 #define LNV_WIDGET_FONT_PICKER 50u
 #define LNV_WIDGET_SCROLL_AREA 51u
+#define LNV_WIDGET_EFFECT_TEXT 52u
 ```
 
 ### Built-in property IDs
@@ -7273,6 +7274,15 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MOTION_SCALE 206u /* Float · Control */
 #define LNV_PROP_MOTION_BOUNCE 207u /* Float · Control */
 #define LNV_PROP_MOTION_STAGGER 208u /* Duration · Control */
+#define LNV_PROP_TEXT_PAINT 209u /* Brush · EffectText */
+#define LNV_PROP_TEXT_OUTLINE_WIDTH 210u /* Float · EffectText */
+#define LNV_PROP_TEXT_OUTLINE_COLOR 211u /* Color · EffectText */
+#define LNV_PROP_TEXT_REVEAL 212u /* Float · EffectText */
+#define LNV_PROP_TEXT_REVEAL_MODE 213u /* Enum · EffectText */
+#define LNV_PROP_TEXT_REST_COLOR 214u /* Color · EffectText */
+#define LNV_PROP_MARQUEE 215u /* Bool · EffectText */
+#define LNV_PROP_MARQUEE_SPEED 216u /* Float · EffectText */
+#define LNV_PROP_MARQUEE_GAP 217u /* Float · EffectText */
 ```
 
 ### Built-in enum property values
@@ -7363,6 +7373,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_PLACEMENT_END 3u
 #define LNV_PROP_TAB_SWITCH_MODE_LINEAR 0u
 #define LNV_PROP_TAB_SWITCH_MODE_MRU 1u
+#define LNV_PROP_TEXT_REVEAL_MODE_TYPE 0u
+#define LNV_PROP_TEXT_REVEAL_MODE_FADE 1u
+#define LNV_PROP_TEXT_REVEAL_MODE_RISE 2u
+#define LNV_PROP_TEXT_REVEAL_MODE_WIPE 3u
 #define LNV_PROP_V_ALIGN_STRETCH 0u
 #define LNV_PROP_V_ALIGN_START 1u
 #define LNV_PROP_V_ALIGN_CENTER 2u
@@ -7984,6 +7998,18 @@ Register the built-in `Window` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_effect_text`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_effect_text(LnvUi *ui);
+```
+
+Register the built-in `EffectText` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 ## `lunivect/ui_workbench.h`
 
