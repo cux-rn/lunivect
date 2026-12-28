@@ -94,8 +94,7 @@ LNV_INLINE LnvTextDrawDesc lnv_text_draw_desc_default(void)
 /**
  * lnv_canvas_draw_text_layout with a gradient or an image instead of colours, an outline, and pieces that move by themselves
  * (RFC-0048 §2). A paint that is not one colour takes two layers. `desc` NULL: as lnv_canvas_draw_text_layout.
- * An `outline_width` that is negative or not finite is LNV_ERR_INVALID_ARGUMENT, and nothing is drawn. In a library built with
- * LNV_RENDER2D_FILTERS=OFF a gradient becomes one colour, the mean of its stops.
+ * An `outline_width` that is negative or not finite is LNV_ERR_INVALID_ARGUMENT, and nothing is drawn.
  * @return void (errors recorded on canvas).
  * @ownership Borrows its arguments for the call.
  * @thread owner thread

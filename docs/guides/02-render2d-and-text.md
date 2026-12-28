@@ -306,7 +306,7 @@ if (layout != NULL) {
 ```
 
 2. **控件层（`EffectText`）**：
-   - 继承自 `Text`，保留其排版、选中复制和无障碍行为；通过 `lnv_ui_register_widget_effect_text` 单独登记（也包含在 `LNV_WIDGETS_PRO` 中）。
+   - 继承自 `Text`，保留其排版、选中复制和无障碍行为；用 `lnv_ui_register_widget_effect_text` 单独登记（不在 `LNV_WIDGETS_PRO` 里：登记了才占体积）。
    - `textPaint`；`textOutlineWidth`、`textOutlineColor`（可以做动画）；`textReveal`（0–1，可以做动画，不改变布局大小和读屏读到的文字）和 `textRevealMode`：`type` 一块一块出现，`fade` 淡入，`rise` 淡入并升起，`wipe` 按每块的宽度依次扫过去（空格不占时间）；`textRestColor` 是还没出来的部分的颜色，配 `wipe` 就是卡拉 OK。
    - `marquee`：只有一行而且放不下时循环滚动，`marqueeSpeed` 是每秒多少 DIP，`marqueeGap` 是两遍之间的空隙。指针停在上面时停住。减少动画时、`selectable` 为真时不滚，按 `textOverflow` 省略。
 

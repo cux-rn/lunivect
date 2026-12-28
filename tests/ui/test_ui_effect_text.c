@@ -602,10 +602,190 @@ static void test_et_marquee_clock_and_conditions(void)
     et_gpu_close(&f);
 }
 
+/* ---- Who waits, spaces, opacity, filters ------------------------------------------------------- */
+
+static LnvNode et_node(EtGpuFx *f, const char *text, float size)
+{
+    LnvNode et = {0u};
+    LnvValue m = lnv_value_thickness(lnv_thickness(16.0f, 16.0f, 0.0f, 0.0f));
+    LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_EFFECT_TEXT, &et));
+    LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), et));
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, et, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f->ui, et, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set(f->ui, et, LNV_PROP_MARGIN, &m));
+    LNV_CHECK_OK(lnv_node_set_string(f->ui, et, LNV_PROP_FONT_FAMILY, "EtFont"));
+    LNV_CHECK_OK(lnv_node_set_float(f->ui, et, LNV_PROP_FONT_SIZE, size));
+    LNV_CHECK_OK(lnv_node_set_color(f->ui, et, LNV_PROP_FOREGROUND, lnv_color8(255u, 255u, 255u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_string(f->ui, et, LNV_PROP_TEXT, text));
+    return et;
+}
+
+/* The greatest difference to `ref`, which becomes this picture if `keep`. */
+static int et_differs(EtGpuFx *f, uint8_t *ref, bool keep)
+{
+    size_t i;
+    int most = 0;
+    for (i = 0u; i < (size_t)ET_PITCH * ET_H; ++i) {
+        const int d = abs((int)f->px[i] - (int)ref[i]);
+        if (d > most) most = d;
+    }
+    if (keep) memcpy(ref, f->px, (size_t)ET_PITCH * ET_H);
+    return most;
+}
+
+static void et_mouse(EtGpuFx *f, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.timestamp_ns = f->now_ns;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = LNV_BUTTON_NONE;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+}
+
+static void test_et_marquee_waits(void)
+{
+    EtGpuFx f;
+    LnvNode et;
+    uint8_t *still, *last;
+    int i;
+
+    if (!et_gpu_open(&f)) return;
+    still = (uint8_t *)calloc(ET_PITCH, ET_H);
+    last = (uint8_t *)calloc(ET_PITCH, ET_H);
+    LNV_REQUIRE(still != NULL && last != NULL);
+    et = et_node(&f, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", 20.0f);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, et, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS));
+    et_gpu_draw(&f, 16);
+    (void)et_differs(&f, still, true);   /* with its ellipsis */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_MARQUEE, true));
+    for (i = 0; i < 4; ++i) et_gpu_draw(&f, 1000);
+    LNV_CHECK(et_differs(&f, last, true) > 100);
+
+    /* Under the pointer it stands still, however long; then it goes on from there, without a jump. */
+    et_mouse(&f, 40.0f, 26.0f);
+    et_gpu_draw(&f, 16);
+    (void)et_differs(&f, last, true);
+    et_gpu_draw(&f, 5000);
+    LNV_CHECK_EQ_INT(et_differs(&f, last, true), 0);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    et_mouse(&f, 200.0f, 80.0f);
+    et_gpu_draw(&f, 16);
+    LNV_CHECK_EQ_INT(et_differs(&f, last, true), 0);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    et_gpu_draw(&f, 1);
+    et_gpu_draw(&f, 25);                 /* 40 DIP a second: one */
+    LNV_CHECK(et_differs(&f, last, true) > 40);
+
+    /* What can be selected does not run away from the pointer, and with less motion nothing runs: the ellipsis is back. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_SELECTABLE, true));
+    et_gpu_draw(&f, 16);
+    LNV_CHECK_EQ_INT(et_differs(&f, still, false), 0);
+    et_gpu_draw(&f, 3000);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, et, LNV_PROP_SELECTABLE, false));
+    for (i = 0; i < 4; ++i) et_gpu_draw(&f, 1000);
+    LNV_CHECK(et_differs(&f, still, false) > 100);
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, true);
+    et_gpu_draw(&f, 16);
+    et_gpu_draw(&f, 16);
+    LNV_CHECK_EQ_INT(et_differs(&f, still, false), 0);
+    lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, false);
+
+    /* A new title starts at its beginning. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, "NOPQRSTUVWXYZABCDEFGHIJKLM"));
+    et_gpu_draw(&f, 16);
+    et_gpu_draw(&f, 16);
+    (void)et_differs(&f, last, true);
+    et_gpu_draw(&f, 1400);
+    LNV_CHECK_EQ_INT(et_differs(&f, last, true), 0);
+    et_gpu_draw(&f, 200);
+    LNV_CHECK(et_differs(&f, last, true) > 40);
+
+    free(still);
+    free(last);
+    et_gpu_close(&f);
+}
+
+static void test_et_wipe_spaces_and_opacity(void)
+{
+    EtGpuFx f;
+    LnvNode et;
+    LnvRect b;
+    LnvValue v;
+    uint8_t *ref;
+    uint32_t x, y;
+    int grey = 0, red = 0, bad = 0;
+
+    if (!et_gpu_open(&f)) return;
+    ref = (uint8_t *)calloc(ET_PITCH, ET_H);
+    LNV_REQUIRE(ref != NULL);
+
+    /* Spaces take no time: half of it is the first word, wherever the second one is. */
+    et = et_node(&f, "MM        MM", 16.0f);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_FOREGROUND, lnv_color8(255u, 40u, 40u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_TEXT_REST_COLOR, lnv_color8(110u, 110u, 110u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_WIPE));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.5f));
+    et_gpu_draw(&f, 16);
+    b = lnv_node_bounds(f.ui, et);
+    x = (uint32_t)(b.x + 0.5f * b.w);
+    LNV_CHECK(et_count_rgb(&f, 0u, 0u, x, ET_H, 180, 90, 90) > 20);
+    LNV_CHECK_EQ_INT(et_count_grey(&f, 0u, 0u, x, ET_H), 0);
+    LNV_CHECK(et_count_grey(&f, x, 0u, ET_W, ET_H) > 20);
+    LNV_CHECK_EQ_INT(et_count_rgb(&f, x, 0u, ET_W, ET_H, 180, 90, 90), 0);
+    lnv_node_destroy(f.ui, et);
+
+    /* Half visible in the middle of a wipe: its red outline is not seen through the white letters. */
+    et = et_node(&f, "MMMM", 32.0f);
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_OUTLINE_WIDTH, 4.0f));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_TEXT_OUTLINE_COLOR, lnv_color8(255u, 0u, 0u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_TEXT_REST_COLOR, lnv_color8(0u, 255u, 255u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_WIPE));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.5f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_OPACITY, 0.5f));
+    et_gpu_draw(&f, 16);
+    for (y = 0u; y < ET_H; ++y) {
+        for (x = 0u; x < ET_W; ++x) {
+            const uint8_t *p = et_px(&f, x, y);
+            if (p[0] > 131u || p[1] > 131u || p[2] > 131u) bad++;
+            if (p[1] >= 126u && p[0] >= 126u) grey++;
+            if (p[1] <= 1u && p[0] >= 126u) red++;
+        }
+    }
+    LNV_CHECK_EQ_INT(bad, 0);
+    LNV_CHECK(grey > 40 && red > 40);
+    LNV_CHECK(et_count_rgb(&f, 0u, 0u, ET_W, ET_H, 0, 255, 255) > 0);
+
+    /* A filter does not cut off what is drawn beyond the box: the outline, and letters that come up. */
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_OPACITY, 1.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_RISE));
+    et_gpu_draw(&f, 16);
+    (void)et_differs(&f, ref, true);
+    {
+        const LnvFilterOp far_shadow = lnv_filter_drop_shadow(lnv_vec2(0.0f, 900.0f), 0.0f, lnv_color8(0u, 255u, 0u, 255u));
+        v = lnv_value_filters(&far_shadow, 1u);
+        LNV_CHECK_OK(lnv_node_set(f.ui, et, LNV_PROP_FILTER, &v));
+    }
+    et_gpu_draw(&f, 16);
+    LNV_CHECK(et_differs(&f, ref, false) <= 1);
+
+    free(ref);
+    et_gpu_close(&f);
+}
+
 LNV_TEST_SUITE(ui_effect_text) = {
     {"ui.effect_text.register_defaults_and_inherit", test_et_register_defaults_and_inherit},
     {"ui.effect_text.gradient_and_outline_pixels", test_et_gradient_and_outline_pixels},
     {"ui.effect_text.reveal_modes", test_et_reveal_modes},
     {"ui.effect_text.marquee_clock_and_conditions", test_et_marquee_clock_and_conditions},
+    {"ui.effect_text.marquee_waits", test_et_marquee_waits},
+    {"ui.effect_text.wipe_spaces_and_opacity", test_et_wipe_spaces_and_opacity},
 };
 LNV_TEST_SUITE_COUNT(ui_effect_text);

@@ -2686,6 +2686,7 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
     if (r == LNV_OK) r = lnv_ui_register_widget_date_time_picker(ui); /* with Calendar; not in any of the groups */
     if (r == LNV_OK) r = lnv_ui_register_widget_color_well(ui);       /* with ColorPicker */
     if (r == LNV_OK) r = lnv_ui_register_widget_font_picker(ui);
+    if (r == LNV_OK) r = lnv_ui_register_widget_effect_text(ui);
     if (r != LNV_OK) return r;
 
     /* Create procedural 64x32 RGBA test pattern for the Image page. */

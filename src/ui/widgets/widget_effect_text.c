@@ -120,6 +120,11 @@ typedef struct LnvWetText_ {
     const LnvCanvasPaint *fill, *rest;
 } LnvWetText_;
 
+static void lnv_wet_paint_(LnvCanvas *canvas, LnvRect rect, const LnvCanvasPaint *paint)
+{
+    lnv_canvas_fill_rect(canvas, rect, &paint->paint);
+}
+
 static void lnv_wet_pass_(LnvWetText_ *t, LnvWetReveal_ *r, uint32_t parts, bool rest)
 {
     if (r != NULL) r->rest = rest;
@@ -145,10 +150,12 @@ static void lnv_wet_side_(LnvWetText_ *t, LnvWetReveal_ *r, uint32_t parts, bool
 }
 
 /* The outlines first, so that none is over a letter of another part. */
-static void lnv_wet_draw_text_(LnvWetText_ *t, float reveal, uint32_t mode)
+static void lnv_wet_draw_text_(LnvWetText_ *t, LnvRect room, float reveal, uint32_t mode)
 {
+    const float pad = 2.0f * t->tc->font_size + t->d.outline_width;
     LnvWetReveal_ r;
     uint32_t part;
+    bool group;
     if (reveal >= 1.0f) {
         lnv_wet_pass_(t, NULL, LNV_R2D_TEXT_ALL, false);
         return;
@@ -162,6 +169,8 @@ static void lnv_wet_draw_text_(LnvWetText_ *t, float reveal, uint32_t mode)
         r.cut = reveal * r.width;
         (void)lnv_text_layout_visit_pieces_(t->tc->layout, lnv_wet_find_cut_, &r);
     }
+    group = t->d.outline != NULL &&
+            lnv_r2d_text_push_group_(t->canvas, lnv_rect(room.x - pad, room.y - pad, room.w + 2.0f * pad, room.h + 2.0f * pad));
     for (part = LNV_R2D_TEXT_OUTLINE; part <= LNV_R2D_TEXT_FILL; ++part) {
         if (part == LNV_R2D_TEXT_OUTLINE && t->d.outline == NULL) continue;
         if (part == LNV_R2D_TEXT_OUTLINE && t->rest != NULL && mode == LNV_PROP_TEXT_REVEAL_MODE_WIPE) {
@@ -175,6 +184,7 @@ static void lnv_wet_draw_text_(LnvWetText_ *t, float reveal, uint32_t mode)
             if (r.cut > 0.0f) lnv_wet_side_(t, &r, part, false);
         }
     }
+    if (group) lnv_canvas_pop(t->canvas);
 }
 
 /* ---- The line that runs ------------------------------------------------------------------------- */
@@ -297,7 +307,7 @@ static void lnv_wet_draw_running_(LnvUiEffectTextState_ *st, const LnvUiNode_ *n
     for (i = 0u; i < 2u; ++i) {
         const float gone = off - (float)i * round_;
         t->origin.x = rtl ? room.x + room.w - tm.width + gone : room.x - gone;
-        if (t->origin.x < room.x + room.w + pad && t->origin.x + tm.width > room.x - pad) lnv_wet_draw_text_(t, reveal, mode);
+        if (t->origin.x < room.x + room.w + pad && t->origin.x + tm.width > room.x - pad) lnv_wet_draw_text_(t, room, reveal, mode);
     }
     lnv_canvas_pop(t->canvas);
 }
@@ -357,6 +367,7 @@ static void lnv_wet_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     t.origin = lnv_vec2(room.x, room.y);
     t.in.tc = tc;
     t.in.width = room.w;
+    t.d.paint = lnv_wet_paint_;
     if (!fitted) {
         t.d.line_dx = lnv_w_text_line_dx_;
         t.d.line_user = &t.in;
@@ -386,7 +397,7 @@ static void lnv_wet_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         lnv_uidraw_push_clip_rect_(ui, canvas, lnv_rect(room.x - more, room.y - more, room.w + 2.0f * more, room.h + 2.0f * more + low));
     }
     lnv_wb_text_draw_sel_(ui, n, canvas, room);
-    lnv_wet_draw_text_(&t, reveal, mode);
+    lnv_wet_draw_text_(&t, room, reveal, mode);
     if (clip) lnv_canvas_pop(canvas);
 }
 

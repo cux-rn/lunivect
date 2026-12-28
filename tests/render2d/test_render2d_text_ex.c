@@ -377,6 +377,13 @@ static void tex_draw_faded(LnvCanvas *c, void *user)
     lnv_canvas_pop(c);
 }
 
+static void tex_draw_added(LnvCanvas *c, void *user)
+{
+    lnv_canvas_push_blend(c, LNV_CANVAS_BLEND_ADD);
+    tex_draw_cb(c, user);
+    lnv_canvas_pop(c);
+}
+
 static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
 {
     static const uint8_t two[8] = {255u, 0u, 0u, 255u, 0u, 255u, 0u, 255u};
@@ -518,6 +525,57 @@ static void run_text_ex_paints_and_lines(LnvGpuBackend backend)
         for (x = 0; x < SF_W; ++x) other += sf_at(&t.sf, x, y)[0] != 0u;
     }
     LNV_CHECK_EQ_INT(other, 0);
+
+    /* One piece that is a long way off does not blur the gradient of those that are here. */
+    {
+        static const LnvGradientStop stops[2] = {{0.0f, {255u, 0u, 0u, 255u}}, {1.0f, {0u, 255u, 0u, 255u}}};
+        LnvPaint grad = lnv_paint_solid(white);
+        unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+        LnvGlyphPiece p1;
+        LNV_REQUIRE(ref != NULL && lnv_text_layout_piece(ly, 3u, &p1));
+        grad.kind = LNV_PAINT_LINEAR_GRADIENT;
+        grad.p1 = lnv_vec2(p1.box.x, 0.0f);
+        grad.stops = stops;
+        grad.stop_count = 2u;
+        paint = lnv_canvas_paint_from(grad);
+        desc.outline = NULL;
+        desc.fill = &paint;
+        sp.dx = sp.dy = 0.0f;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d));
+        sf_read(&t.sf);
+        memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
+        sp.dx = -9e6f;
+        sp.only = 3u;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, black, tex_draw_cb, &f.d));
+        sf_read(&t.sf);
+        for (y = 0, most = 0; y < SF_H; ++y) {
+            for (x = 0; x < (int)(12.0f + p1.box.x) - 2; ++x) {
+                const unsigned char *p = sf_at(&t.sf, x, y), *q = ref + (size_t)y * SF_PITCH + (size_t)x * 4u;
+                if (abs((int)p[0] - (int)q[0]) > most) most = abs((int)p[0] - (int)q[0]);
+                if (abs((int)p[1] - (int)q[1]) > most) most = abs((int)p[1] - (int)q[1]);
+            }
+        }
+        LNV_CHECK(most <= 1);
+        free(ref);
+
+        /* The blend mode around it is that of the text as a whole. */
+        sp.dx = 0.0f;
+        half = lnv_canvas_paint_solid(lnv_color8(0u, 0u, 255u, 255u));
+        desc.outline = &half;
+        desc.outline_width = 3.0f;
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, lnv_color8(60u, 60u, 60u, 255u), tex_draw_added, &f.d));
+        sf_read(&t.sf);
+        for (y = 0, red = green = other = 0; y < SF_H; ++y) {
+            for (x = 0; x < SF_W; ++x) {
+                const unsigned char *p = sf_at(&t.sf, x, y);
+                if (p[0] < 59u || p[1] < 59u || p[2] < 59u) other++;   /* nothing becomes darker */
+                if (p[2] == 255u && p[0] <= 61u && p[1] <= 61u) green++;             /* the outline */
+                if (p[2] <= 61u && (int)p[0] + (int)p[1] >= 60 + 60 + 250) red++;    /* a letter: nothing of the outline in it */
+            }
+        }
+        LNV_CHECK_EQ_INT(other, 0);
+        LNV_CHECK(red > 40 && green > 100);
+    }
 
     lnv_text_layout_destroy(ly);
     lnv_render2d_image_destroy(t.sf.r2d, image);

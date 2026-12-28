@@ -2097,13 +2097,12 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         }
     }
     if ((groups & LNV_WIDGETS_PRO) != 0u) {
-        static LnvResult (*const fns[14])(LnvUi *) = {
+        static LnvResult (*const fns[13])(LnvUi *) = {
             lnv_ui_register_widget_text_area,
             lnv_ui_register_widget_combo_box,
             lnv_ui_register_widget_toast,
             lnv_ui_register_widget_spin_box,
             lnv_ui_register_widget_rich_text,
-            lnv_ui_register_widget_effect_text,
             lnv_ui_register_widget_tree_view,
             lnv_ui_register_widget_table_view,
             lnv_ui_register_widget_property_grid,
@@ -2114,7 +2113,7 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
             lnv_ui_register_widget_menu_bar,
         };
         uint32_t i;
-        for (i = 0u; i < 14u; ++i) {
+        for (i = 0u; i < 13u; ++i) {
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }

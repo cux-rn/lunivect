@@ -70,7 +70,7 @@ LNV_API bool lnv_text_layout_piece(const LnvTextLayout *layout, uint32_t index, 
 
 ## 3. 控件 `EffectText`
 
-从 `Text` 派生，`Text` 的属性都有，选中和复制也一样。`lnv_ui_register_widget_effect_text(ui)` 登记，`LNV_WIDGETS_PRO` 里有。
+从 `Text` 派生，`Text` 的属性都有，选中和复制也一样。`lnv_ui_register_widget_effect_text(ui)` 登记。它不在 `LNV_WIDGETS_PRO` 里，和 `Calendar`、`FontPicker` 一样：登记了才占体积。
 
 | 属性 | 类型，默认 | 意思 |
 |---|---|---|
