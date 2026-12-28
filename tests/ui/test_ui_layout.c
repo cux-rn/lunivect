@@ -8,6 +8,7 @@
 #include "lunivect/ui_widgets.h"
 #include "lunivect/ui_workbench.h"
 
+#include <stdlib.h>
 #include <math.h>
 #include <string.h>
 
@@ -3709,6 +3710,263 @@ static void test_layout_definite_size_exceeds_parent(void)
     }
 }
 
+/* ==== A tree that is changed step by step, against a new one ================================= */
+
+/* What the layout keeps from the last time must not show: after every change each node is where it would be in a tree that is built
+ * like that from the beginning. */
+#define RL_NODES 18
+#define RL_FIRST 1000u /* from here on 300 of them find each of the faults that were tried */
+#define RL_RUNS 300u
+#define RL_STEPS 12
+
+enum { RL_LENGTH_FILL, RL_LENGTH, RL_THICKNESS, RL_CHOICE, RL_BOOL, RL_FLOAT, RL_INT, RL_TRACKS };
+
+static const struct RlProp {
+    LnvPropId id;
+    uint32_t kind, first, count;
+} g_rl_props[] = {
+    {LNV_PROP_WIDTH, RL_LENGTH_FILL, 0u, 0u},         {LNV_PROP_HEIGHT, RL_LENGTH_FILL, 0u, 0u},
+    {LNV_PROP_MIN_WIDTH, RL_LENGTH, 0u, 0u},          {LNV_PROP_MIN_HEIGHT, RL_LENGTH, 0u, 0u},
+    {LNV_PROP_MAX_WIDTH, RL_LENGTH, 0u, 0u},          {LNV_PROP_MAX_HEIGHT, RL_LENGTH, 0u, 0u},
+    {LNV_PROP_ABSOLUTE_LEFT, RL_LENGTH, 0u, 0u},      {LNV_PROP_ABSOLUTE_TOP, RL_LENGTH, 0u, 0u},
+    {LNV_PROP_ABSOLUTE_RIGHT, RL_LENGTH, 0u, 0u},     {LNV_PROP_ABSOLUTE_BOTTOM, RL_LENGTH, 0u, 0u},
+    {LNV_PROP_MARGIN, RL_THICKNESS, 0u, 6u},          {LNV_PROP_PADDING, RL_THICKNESS, 0u, 6u},
+    {LNV_PROP_BORDER_THICKNESS, RL_THICKNESS, 0u, 3u}, {LNV_PROP_H_ALIGN, RL_CHOICE, 0u, 4u},
+    {LNV_PROP_V_ALIGN, RL_CHOICE, 0u, 4u},            {LNV_PROP_VISIBILITY, RL_CHOICE, 0u, 3u},
+    {LNV_PROP_DIRECTION, RL_CHOICE, 1u, 2u},          {LNV_PROP_CROSS_ALIGN, RL_CHOICE, 0u, 5u},
+    {LNV_PROP_MAIN_ALIGN, RL_CHOICE, 0u, 6u},         {LNV_PROP_MIRROR, RL_BOOL, 0u, 2u},
+    {LNV_PROP_WRAP, RL_BOOL, 0u, 2u},                 {LNV_PROP_GAP, RL_FLOAT, 0u, 10u},
+    {LNV_PROP_COLUMN_GAP, RL_FLOAT, 0u, 10u},         {LNV_PROP_ROW_GAP, RL_FLOAT, 0u, 10u},
+    {LNV_PROP_FONT_SIZE, RL_FLOAT, 8u, 20u},          {LNV_PROP_GRID_ROW, RL_INT, 0u, 3u},
+    {LNV_PROP_GRID_COLUMN, RL_INT, 0u, 3u},           {LNV_PROP_GRID_ROW_SPAN, RL_INT, 1u, 2u},
+    {LNV_PROP_GRID_COLUMN_SPAN, RL_INT, 1u, 2u},      {LNV_PROP_Z_INDEX, RL_INT, 0u, 3u},
+    {LNV_PROP_COLUMNS, RL_TRACKS, 0u, 0u},            {LNV_PROP_ROWS, RL_TRACKS, 1u, 0u},
+};
+#define RL_PROPS LNV_ARRAY_COUNT(g_rl_props)
+
+typedef struct RlNode {
+    LnvWidgetClassId cls; /* 0: a leaf that wraps like a text */
+    int parent;
+    uint32_t order; /* among all, by when it was put where it is */
+    uintptr_t length;
+    bool has[RL_PROPS];
+    LnvValue value[RL_PROPS];
+    LnvGridTrack tracks[2][3];
+} RlNode;
+
+typedef struct RlTree {
+    RlNode node[RL_NODES];
+    uint32_t orders;
+    uint32_t rng;
+} RlTree;
+
+typedef struct RlUi {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode node[RL_NODES];
+} RlUi;
+
+static uint32_t rl_below(RlTree *t, uint32_t n) { return rtl_rng_(&t->rng) % n; }
+
+static LnvMeasureResult rl_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    const float length = (float)(uintptr_t)lnv_node_user(self->ui, self->node);
+    LnvMeasureResult m;
+    m.size = lnv_vec2(length, 10.0f);
+    if (length > c.max_width) m.size = lnv_vec2(c.max_width, 10.0f * (c.max_width > 1.0f ? ceilf(length / c.max_width) : length));
+    m.size.x = fmaxf(m.size.x, c.min_width);
+    m.size.y = fminf(fmaxf(m.size.y, c.min_height), c.max_height);
+    m.baseline = 8.0f;
+    return m;
+}
+
+static void rl_choose(RlTree *t, int i, size_t p)
+{
+    const struct RlProp *k = &g_rl_props[p];
+    RlNode *n = &t->node[i];
+    LnvValue v;
+    uint32_t j, pick;
+    memset(&v, 0, sizeof(v));
+    switch (k->kind) {
+    case RL_LENGTH_FILL:
+    case RL_LENGTH:
+        pick = rl_below(t, k->kind == RL_LENGTH ? 7u : 8u);
+        v = pick < 4u ? v_len_dp((float)(5u + rl_below(t, 20u) * 9u))
+                      : pick < 7u ? v_len((float)(10u + rl_below(t, 12u) * 10u), LNV_UNIT_PERCENT) : v_len(1.0f, LNV_UNIT_FILL);
+        break;
+    case RL_THICKNESS:
+        v = v_thick((float)rl_below(t, k->count), (float)rl_below(t, k->count), (float)rl_below(t, k->count), (float)rl_below(t, k->count));
+        break;
+    case RL_CHOICE: v = v_e(k->first + rl_below(t, k->count)); break;
+    case RL_BOOL: v = v_b(rl_below(t, 2u) != 0u); break;
+    case RL_FLOAT: v = v_f((float)(k->first + rl_below(t, k->count))); break;
+    case RL_INT: v = v_i((int32_t)(k->first + rl_below(t, k->count))); break;
+    default:
+        v.type = LNV_VALUE_TRACKS;
+        v.u.tracks.items = n->tracks[k->first];
+        v.u.tracks.count = 1u + rl_below(t, 3u);
+        for (j = 0u; j < v.u.tracks.count; ++j) {
+            LnvGridTrack *tr = &n->tracks[k->first][j];
+            memset(tr, 0, sizeof(*tr));
+            tr->max_size = INFINITY;
+            pick = rl_below(t, 5u);
+            tr->size = pick == 0u   ? lnv_length_dp((float)(10u + rl_below(t, 9u) * 10u))
+                       : pick == 1u ? lnv_length((float)(1u + rl_below(t, 2u)), LNV_UNIT_FILL)
+                       : pick == 2u ? lnv_length((float)(10u + rl_below(t, 8u) * 10u), LNV_UNIT_PERCENT)
+                                    : lnv_length_auto();
+            if (rl_below(t, 4u) == 0u) tr->min_size = (float)(rl_below(t, 12u) * 10u);
+        }
+        break;
+    }
+    n->value[p] = v;
+    n->has[p] = true;
+}
+
+/* Many do not apply to the class: then nobody has them. */
+static void rl_set(const RlUi *u, RlTree *t, int i, size_t p)
+{
+    if (lnv_node_set(u->ui, u->node[i], g_rl_props[p].id, &t->node[i].value[p]) != LNV_OK) t->node[i].has[p] = false;
+}
+
+/* Half of all changes are of a size or a place: these have the most to do with what other nodes get. */
+static size_t rl_pick(RlTree *t) { return rl_below(t, rl_below(t, 2u) != 0u ? 6u : (uint32_t)RL_PROPS); }
+
+static bool rl_takes_child(const RlTree *t, int parent)
+{
+    const LnvWidgetClassId cls = t->node[parent].cls;
+    int i;
+    if (cls != LNV_WIDGET_PANEL && cls != LNV_WIDGET_SCROLL_VIEW) return cls != 0u;
+    for (i = 1; i < RL_NODES; ++i) {
+        if (t->node[i].parent == parent) return false;
+    }
+    return true;
+}
+
+static bool rl_is_in(const RlTree *t, int node, int box)
+{
+    while (node >= 0 && node != box) node = t->node[node].parent;
+    return node == box;
+}
+
+static void rl_open(RlUi *u, RlTree *t)
+{
+    static const LnvWidgetCallbacks cb = {(uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, rl_measure, NULL, NULL, NULL, NULL, NULL, NULL};
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId leaf;
+    uint32_t order;
+    size_t p;
+    int i;
+    memset(u, 0, sizeof(*u));
+    d.name = "RandomLeaf";
+    d.content = LNV_CONTENT_NONE;
+    d.callbacks = &cb;
+    LNV_REQUIRE(lnv_context_create(NULL, &u->ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(u->ctx, NULL, &u->ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(u->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget(u->ui, &d, &leaf) == LNV_OK);
+    u->node[0] = lnv_ui_root(u->ui);
+    for (i = 1; i < RL_NODES; ++i) {
+        LNV_REQUIRE(lnv_node_create(u->ui, t->node[i].cls != 0u ? t->node[i].cls : leaf, &u->node[i]) == LNV_OK);
+        lnv_node_set_user(u->ui, u->node[i], (void *)t->node[i].length);
+        for (p = 0u; p < RL_PROPS; ++p) {
+            if (t->node[i].has[p]) rl_set(u, t, i, p);
+        }
+    }
+    for (order = 1u; order <= t->orders; ++order) {
+        for (i = 1; i < RL_NODES; ++i) {
+            if (t->node[i].order == order) LNV_CHECK_OK(lnv_node_append(u->ui, u->node[t->node[i].parent], u->node[i]));
+        }
+    }
+}
+
+static void rl_close(RlUi *u)
+{
+    lnv_ui_destroy(u->ui);
+    lnv_context_destroy(u->ctx);
+}
+
+static bool rl_same(const RlUi *kept, const RlUi *fresh, const RlTree *t, uint32_t run, int step)
+{
+    int i, up;
+    for (i = 0; i < RL_NODES; ++i) {
+        const LnvRect a = lnv_node_bounds(kept->ui, kept->node[i]), b = lnv_node_bounds(fresh->ui, fresh->node[i]);
+        LnvValue v;
+        bool gone = false;
+        for (up = i; up > 0 && !gone; up = t->node[up].parent) {
+            gone = lnv_node_get(fresh->ui, fresh->node[up], LNV_PROP_VISIBILITY, &v) == LNV_OK && v.u.bits == 2u;
+        }
+        if (gone || (fabsf(a.x - b.x) < 1e-3f && fabsf(a.y - b.y) < 1e-3f && fabsf(a.w - b.w) < 1e-3f && fabsf(a.h - b.h) < 1e-3f)) continue;
+        lnv_test_failf(__FILE__, __LINE__, "run %u, step %d, node %d (class %u in %u): %g,%g %g x %g; in a new tree %g,%g %g x %g",
+                       (unsigned)run, step, i, (unsigned)t->node[i].cls, (unsigned)(i > 0 ? t->node[t->node[i].parent].cls : 0u),
+                       (double)a.x, (double)a.y, (double)a.w, (double)a.h, (double)b.x, (double)b.y, (double)b.w, (double)b.h);
+        return false;
+    }
+    return true;
+}
+
+static void test_layout_random_changes(void)
+{
+    static const LnvWidgetClassId classes[] = {LNV_WIDGET_STACK, LNV_WIDGET_ROW, LNV_WIDGET_COLUMN, LNV_WIDGET_GRID,
+                                               LNV_WIDGET_ABSOLUTE, LNV_WIDGET_PANEL, LNV_WIDGET_SCROLL_VIEW};
+    RlTree *t = (RlTree *)calloc(1u, sizeof(*t));
+    uint32_t run;
+    LNV_REQUIRE(t != NULL);
+    for (run = RL_FIRST; run < RL_FIRST + RL_RUNS; ++run) {
+        RlUi kept, fresh;
+        float w = 400.0f, h = 300.0f;
+        bool same = true;
+        int i, k, step;
+        memset(t, 0, sizeof(*t));
+        t->rng = run * 2654435761u | 1u;
+        t->node[0].cls = LNV_WIDGET_STACK;
+        t->node[0].parent = -1;
+        for (i = 1; i < RL_NODES; ++i) {
+            RlNode *n = &t->node[i];
+            n->cls = i > 1 && rl_below(t, 5u) < 2u ? 0u : classes[rl_below(t, (uint32_t)LNV_ARRAY_COUNT(classes))];
+            n->length = 10u + rl_below(t, 30u) * 10u;
+            for (k = 0; k < 40; ++k) {
+                const int parent = (int)rl_below(t, (uint32_t)i);
+                if (!rl_takes_child(t, parent) || (parent == 0 && rl_below(t, 3u) != 0u)) continue;
+                n->parent = parent;
+                break;
+            }
+            n->order = ++t->orders;
+            for (k = 0; k < 4; ++k) rl_choose(t, i, rl_pick(t));
+        }
+        rl_open(&kept, t);
+        for (step = 0; step < RL_STEPS && same; ++step) {
+            step_frame(kept.ui, 16LL * LNV_NS_PER_MS * (step + 1), w, h, 1.0f);
+            rl_open(&fresh, t);
+            step_frame(fresh.ui, 16LL * LNV_NS_PER_MS, w, h, 1.0f);
+            same = rl_same(&kept, &fresh, t, run, step);
+            rl_close(&fresh);
+            for (k = (int)rl_below(t, 3u); k >= 0; --k) {
+                const uint32_t what = rl_below(t, 10u);
+                const size_t p = rl_pick(t);
+                i = 1 + (int)rl_below(t, RL_NODES - 1u);
+                if (what < 7u) {
+                    rl_choose(t, i, p);
+                    rl_set(&kept, t, i, p);
+                } else if (what == 7u) {
+                    if (t->node[i].has[p]) LNV_CHECK_OK(lnv_node_clear(kept.ui, kept.node[i], g_rl_props[p].id));
+                    t->node[i].has[p] = false;
+                } else if (what == 8u) {
+                    const int to = (int)rl_below(t, RL_NODES);
+                    if (!rl_takes_child(t, to) || rl_is_in(t, to, i)) continue;
+                    LNV_CHECK_OK(lnv_node_append(kept.ui, kept.node[to], kept.node[i]));
+                    t->node[i].parent = to;
+                    t->node[i].order = ++t->orders;
+                } else {
+                    w = (float)(60u + rl_below(t, 40u) * 10u);
+                    h = (float)(40u + rl_below(t, 30u) * 10u);
+                }
+            }
+        }
+        rl_close(&kept);
+    }
+    free(t);
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -3755,6 +4013,7 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.stack_and_fill_max_height_baseline", test_layout_stack_and_fill_max_height_baseline},
     {"ui.layout.unbounded_percent_grid_and_absolute", test_layout_unbounded_percent_grid_and_absolute},
     {"ui.layout.definite_size_exceeds_parent", test_layout_definite_size_exceeds_parent},
+    {"ui.layout.random_changes", test_layout_random_changes},
     {"ui.layout.random_rtl_mirror", test_layout_random_rtl_mirror},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);
