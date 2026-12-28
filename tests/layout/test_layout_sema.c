@@ -2661,40 +2661,38 @@ static void test_rfc0044_param_binding_and_binary(void)
         static const int k_levels = 40;
         int mode;
         for (mode = 0; mode < 2; ++mode) {
-            size_t cap = 65536u;
-            char *src = (char *)malloc(cap);
-            size_t pos = 0u;
+            LnvStrBuf src;
             int lv;
             LnvlSemaDoc *doc = NULL;
             LnvlSemaDiagList *diags = NULL;
             int64_t t0, t1;
             double elapsed_ms;
-            LNV_REQUIRE(src != NULL);
-            pos += (size_t)snprintf(src + pos, cap - pos, "--! lnvl 1\n{ Library;\n");
+            lnv_strbuf_init(&src, lnv_default_allocator());
+            LNV_CHECK_OK(lnv_strbuf_append_cstr(&src, "--! lnvl 1\n{ Library;\n"));
             if (mode == 0) {
-                pos += (size_t)snprintf(src + pos, cap - pos,
+                LNV_CHECK_OK(lnv_strbuf_appendf(&src,
                     "  { Component; name = \"C0\"; params = { a = \"String\", b = \"String\" };\n"
-                    "    { Column; { Text; text = bind \"param.a\"; }; { TextField; text = param \"b\"; }; }; };\n");
+                    "    { Column; { Text; text = bind \"param.a\"; }; { TextField; text = param \"b\"; }; }; };\n"));
             } else {
-                pos += (size_t)snprintf(src + pos, cap - pos,
+                LNV_CHECK_OK(lnv_strbuf_appendf(&src,
                     "  { Component; name = \"C0\"; params = { a = \"String\", b = \"String\" };\n"
-                    "    { Column; { Text; text = bind \"param.a\"; }; { Text; text = bind \"param.b\"; }; }; };\n");
+                    "    { Column; { Text; text = bind \"param.a\"; }; { Text; text = bind \"param.b\"; }; }; };\n"));
             }
             for (lv = 1; lv <= k_levels; ++lv) {
-                pos += (size_t)snprintf(src + pos, cap - pos,
+                LNV_CHECK_OK(lnv_strbuf_appendf(&src,
                     "  { Component; name = \"C%d\"; params = { a = \"String\", b = \"String\" };\n"
                     "    { Column;\n"
                     "      { C%d; a = param \"a\"; b = param \"b\"; };\n"
                     "      { C%d; a = param \"a\"; b = param \"b\"; };\n"
                     "    };\n"
-                    "  };\n", lv, lv - 1, lv - 1);
+                    "  };\n", lv, lv - 1, lv - 1));
             }
-            pos += (size_t)snprintf(src + pos, cap - pos,
+            LNV_CHECK_OK(lnv_strbuf_appendf(&src,
                 "  { Component; name = \"U\";\n"
                 "    { C%d; a = bind { \"form.a\", mode = \"twoway\" }; b = bind { \"form.b\", mode = \"twoway\" }; };\n"
-                "  };\n}\n", k_levels);
+                "  };\n}\n", k_levels));
             t0 = lnv_time_now_ns();
-            LNV_CHECK_EQ_INT(run_sema_(src, NULL, &doc, &diags), LNV_OK);
+            LNV_CHECK_EQ_INT(run_sema_(lnv_strbuf_cstr(&src), NULL, &doc, &diags), LNV_OK);
             t1 = lnv_time_now_ns();
             elapsed_ms = (double)(t1 - t0) / 1e6;
             /* Must be linear (not 2^40): even under Debug + ASan this finishes in milliseconds. */
@@ -2710,7 +2708,7 @@ static void test_rfc0044_param_binding_and_binary(void)
             }
             lnvl_sema_doc_destroy(doc);
             lnvl_sema_diag_list_destroy(diags);
-            free(src);
+            lnv_strbuf_destroy(&src);
         }
     }
 }
