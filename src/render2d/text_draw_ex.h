@@ -29,7 +29,7 @@ typedef struct LnvR2dTextDraw_ {
 
 /* How the letters of a run are drawn if it is not as in every text. */
 typedef struct LnvR2dGlyphHow_ {
-    float scale;       /* > 0: the pictures of the letters are made for so many pixels per DIP, and scaled from there */
+    float scale;       /* > 0: the pictures of the letters are made for so many pixels per DIP, not hinted, and scaled from there */
     float spread;      /* > 0: outlines instead of letters, DIP to both sides of the edge, made by the two below */
     /* Its picture, in the memory of the frame. `shift`: pixels to the right. */
     LnvResult (*picture)(LnvRender2D *r, LnvTextEngine *engine, const LnvGlyphRun *run, uint32_t glyph, float size_px, float shift,

@@ -723,7 +723,7 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
         inv_cs = 1.0f / how->scale;
     }
     size_px = run->size * eff_scale;
-    hinting = face_has_color || outlines ? LNV_GLYPH_HINTING_NONE
+    hinting = face_has_color || outlines || (how != NULL && how->scale > 0.0f) ? LNV_GLYPH_HINTING_NONE
                              : ((c->content_scale < 1.5f) ? LNV_GLYPH_HINTING_LIGHT : LNV_GLYPH_HINTING_NONE);
     inv_page = 1.0f / (float)r->atlas_page_size;
 

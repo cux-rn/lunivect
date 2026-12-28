@@ -700,8 +700,8 @@ static void tex_compare_grown(TexFx *t, float content_scale, float scale)
     LnvTextLayout *ly = tex_layout(t, "M", "TexFont", 32.0f, white, 0u, black);
     LnvGlyphPiece piece;
     TexGrown g;
-    int x, y, full = 0;
-    double sum = 0.0;
+    double ink[2] = {0.0, 0.0}, at_x[2] = {0.0, 0.0}, at_y[2] = {0.0, 0.0};
+    int x, y, k;
     LNV_REQUIRE(ref != NULL && ly != NULL && lnv_text_layout_piece(ly, 0u, &piece));
     memset(&g, 0, sizeof(g));
     g.d.ly = ly;
@@ -718,13 +718,19 @@ static void tex_compare_grown(TexFx *t, float content_scale, float scale)
     sf_read(&t->sf);
     for (y = 0; y < SF_H; ++y) {
         for (x = 0; x < SF_W; ++x) {
-            const int b = (int)ref[(size_t)y * SF_PITCH + (size_t)x * 4u];
-            sum += abs((int)sf_at(&t->sf, x, y)[0] - b);
-            if (b > 250) full++;
+            for (k = 0; k < 2; ++k) {
+                const double a = (k == 0 ? ref[(size_t)y * SF_PITCH + (size_t)x * 4u] : sf_at(&t->sf, x, y)[0]) / 255.0;
+                ink[k] += a;
+                at_x[k] += a * x;
+                at_y[k] += a * y;
+            }
         }
     }
-    if (full < 40 || sum > 255.0 * 0.25 * full) {
-        lnv_test_failf(__FILE__, __LINE__, "scale %.2f x %.2f: %.0f full pixels are different, of %d", (double)content_scale, (double)scale, sum / 255.0, full);
+    LNV_REQUIRE(ink[0] > 40.0 && ink[1] > 40.0);
+    /* Text that is not scaled lies on whole pixels from top to bottom, and on quarters from left to right. */
+    if (fabs(ink[1] / ink[0] - 1.0) > 0.08 || fabs(at_x[1] / ink[1] - at_x[0] / ink[0]) > 0.3 || fabs(at_y[1] / ink[1] - at_y[0] / ink[0]) > 0.8) {
+        lnv_test_failf(__FILE__, __LINE__, "scale %.2f x %.2f: %.1f pixels at (%.2f, %.2f), not %.1f at (%.2f, %.2f)", (double)content_scale, (double)scale,
+                       ink[1], at_x[1] / ink[1], at_y[1] / ink[1], ink[0], at_x[0] / ink[0], at_y[0] / ink[0]);
     }
     lnv_text_layout_destroy(ly);
     free(ref);
