@@ -2519,6 +2519,52 @@ static void test_motion_pages_of_a_tab_view(void)
     mot_draw_close_(&f);
 }
 
+static void test_motion_panels_of_a_dock_space(void)
+{
+    static const char *const ids[2] = {"a", "b"};
+    MotDraw_ f;
+    LnvNode dock = {0u}, content[2], thing[2];
+    const LnvValue vf = lnv_value_flags(MOT_FADE);
+    int i, red;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(150.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, dock));
+    for (i = 0; i < 2; ++i) {
+        LnvDockPanelDesc pd = lnv_dock_panel_desc_default();
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &content[i]));
+        LNV_CHECK_OK(lnv_node_set(f.ui, content[i], LNV_PROP_ENTER_MOTION, &vf));
+        LNV_CHECK_OK(lnv_node_set(f.ui, content[i], LNV_PROP_EXIT_MOTION, &vf));
+        thing[i] = mot_box_(&f, content[i], i == 0 ? 20.0f : 130.0f, 20.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+        pd.panel_id = ids[i];
+        pd.content = content[i];
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &pd, i == 0 ? NULL : ids[0], LNV_DOCK_DROP_CENTER, 0.5f));
+    }
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, ids[0]));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 1000);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    for (i = 1; i < 5; ++i) { /* each time that the one takes the place of the other: it comes, and the other goes */
+        const LnvRect b = lnv_node_window_bounds(f.ui, thing[(i + 1) & 1]);
+        const int x = (int)(b.x + b.w * 0.5f), y = (int)(b.y + b.h * 0.5f);
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, x, y)[0], 255);
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, x, y)[1], 0);
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, ids[i & 1]));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK_EQ_U64(mot_active_(&f, content[i & 1]), 1u);
+        mot_step_and_draw_(&f, 30);
+        red = (int)mot_px_(&f, x, y)[1];
+        LNV_CHECK(red > 0 && red < 200); /* a part of it is still there */
+        mot_step_and_draw_(&f, 1000);
+        LNV_CHECK_EQ_U64(mot_active_(&f, content[i & 1]), 0u);
+        LNV_CHECK((int)mot_px_(&f, x, y)[1] > 200);
+    }
+    mot_draw_close_(&f);
+}
+
 /* On its way in one container it is put into another one, where it does not slide: into a view, whose rows do not. */
 static void test_motion_moving_into_a_view(void)
 {
@@ -3003,6 +3049,7 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.fly_of_a_node_that_also_moves", test_motion_fly_of_a_node_that_also_moves},
     {"ui.motion.rows_of_a_derived_class", test_motion_rows_of_a_derived_class},
     {"ui.motion.pages_of_a_tab_view", test_motion_pages_of_a_tab_view},
+    {"ui.motion.panels_of_a_dock_space", test_motion_panels_of_a_dock_space},
     {"ui.motion.moving_into_a_view", test_motion_moving_into_a_view},
     {"ui.motion.leaves_as_it_looked", test_motion_leaves_as_it_looked},
     {"ui.motion.random_calls", test_motion_random_calls},
