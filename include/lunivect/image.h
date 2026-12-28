@@ -145,6 +145,7 @@ typedef struct LnvImageAnimation LnvImageAnimation;
 #define LNV_IMAGE_ANIMATION_DEFAULT_MAX_DIMENSION 4096u
 #define LNV_IMAGE_ANIMATION_DEFAULT_MAX_PIXELS (4096ull * 4096ull)
 
+/** How to read a picture that moves. @stability experimental */
 typedef struct LnvImageAnimationDesc {
     uint32_t size;                    /* = sizeof(LnvImageAnimationDesc) */
     LnvImageAlpha alpha;              /* of the frames */
@@ -166,6 +167,7 @@ LNV_INLINE LnvImageAnimationDesc lnv_image_animation_desc_default(void)
     return d;
 }
 
+/** What is known of it before the first frame. @stability experimental */
 typedef struct LnvImageAnimationInfo {
     LnvImageFormat format;
     uint32_t width, height;
@@ -174,6 +176,7 @@ typedef struct LnvImageAnimationInfo {
     bool has_alpha;
 } LnvImageAnimationInfo;
 
+/** One frame of it, put together with the ones before. @stability experimental */
 typedef struct LnvImageFrame {
     const uint8_t *pixels;            /* RGBA8, the whole picture; until there is another frame, or an error */
     uint32_t stride;
@@ -220,6 +223,7 @@ LNV_API LnvResult lnv_image_animation_rewind(LnvImageAnimation *animation);
 
 /* ---- Dominant colour extraction (RFC-0049 §5, experimental) --------------------------------- */
 
+/** A colour of a picture and how much of the picture it is. @stability experimental */
 typedef struct LnvImageColor {
     LnvColor8 color;
     float share;                      /* of the pixels, 0..1 */

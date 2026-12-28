@@ -185,7 +185,7 @@ def strip_c_comments(text):
 SHARED_HEADERS = {"config", "backend"}
 # Header-only inline bridges (no library target, no modules.json edge): allowed to include only
 # the listed modules (and their transitive deps), and any includer must already allow all of them.
-BRIDGE_HEADERS = {"media_ui": ("media", "ui")}
+BRIDGE_HEADERS = {"media_ui": ("media", "ui"), "image_ui": ("image", "ui")}
 
 
 def walk(root):

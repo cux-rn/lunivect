@@ -1480,7 +1480,8 @@ typedef struct LnvEventDesc {
 The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
 written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
 and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
-built-in ones without a state, and for Button, ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView.
+built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ScrollArea, ScrollView, Slider, TabView,
+TableView, Text and TreeView.
 Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
 one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
 even that way: put one inside of the widget.
@@ -3564,6 +3565,8 @@ typedef struct LnvListViewDelegate {
     void (*bind_item)(LnvUi *ui, LnvNode item_node, const LnvListModel *model, uint32_t index, void *user);
     void (*unbind_item)(LnvUi *ui, LnvNode item_node, void *user);          /* optional */
     void *user;
+    /* The header of the group that row `index` is in, or LNV_LIST_NO_INDEX; of a header, itself. Rows above `index` only (RFC-0050 §3). */
+    uint32_t (*header_of)(const LnvListModel *model, uint32_t index, void *user);   /* optional; at the end */
 } LnvListViewDelegate;
 ```
 
@@ -3921,6 +3924,52 @@ and ZERO text re-shaping.
 @ownership Copies UTF-8 text and style spans into the node's subtitle layout cache.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
         LNV_ERR_LIMIT_EXCEEDED (> 8 simultaneous cues or > 4 KiB per cue), or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+### AnimatedImage frame source interface (RFC-0049 §4, experimental)
+
+#### `LnvUiFrame`
+
+```c
+typedef struct LnvUiFrame {
+    const void *pixels;                    /* RGBA8, straight alpha, the whole picture; stays as it is until `next` gives another one */
+    uint32_t row_pitch;                    /* bytes per row; 0 = width * 4 */
+    int64_t duration_ns;                   /* how long this frame is shown */
+    uint32_t dirty_x, dirty_y, dirty_width, dirty_height;   /* what differs from the frame before */
+} LnvUiFrame;
+```
+
+#### `LnvUiFrames`
+
+```c
+typedef struct LnvUiFrames {
+    uint32_t size;                         /* = sizeof(LnvUiFrames) */
+    void *user;                            /* which source it is: no two have the same, except for NULL */
+    uint32_t width, height;
+    uint32_t loop_count;                   /* 0: for ever */
+    /* The next frame; `restart`: the first one again, also after the end. LNV_ERR_NOT_FOUND after the last one; any other error ends this time through as well,
+     * and the pixels that it gave before may have changed. */
+    LnvResult (*next)(void *user, bool restart, LnvUiFrame *out_frame);
+    void (*release)(void *user);           /* optional; called once when the widget no longer needs it */
+} LnvUiFrames;
+```
+
+#### `lnv_animated_image_set_frames`
+
+```c
+LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFrames *frames);
+```
+
+Attach an animated frame source to an `AnimatedImage` node, or pass NULL to clear it.
+Replaces any previous source (calling its `release` once). Fetches frame 0 immediately; if
+`frames` is rejected or frame 0 fails, returns an error without calling `frames->release`, and the previous source stays.
+The source that is there already (the same `user`; if that is NULL, the same `release`) starts again and is not released.
+
+@thread ui-thread
+@ownership Borrows `ui`; on `LNV_OK` takes ownership of `frames->user` until `release` is called.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
+        LNV_ERR_LIMIT_EXCEEDED (exceeds `LNV_GPU_TEXTURE_SIZE_LIMIT`), LNV_ERR_OUT_OF_MEMORY,
+        or the error returned by `frames->next` on frame 0.
 @stability experimental
 
 ### Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3)
@@ -7071,6 +7120,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_FONT_PICKER 50u
 #define LNV_WIDGET_SCROLL_AREA 51u
 #define LNV_WIDGET_EFFECT_TEXT 52u
+#define LNV_WIDGET_ANIMATED_IMAGE 53u
 ```
 
 ### Built-in property IDs
@@ -7283,6 +7333,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MARQUEE 215u /* Bool · EffectText */
 #define LNV_PROP_MARQUEE_SPEED 216u /* Float · EffectText */
 #define LNV_PROP_MARQUEE_GAP 217u /* Float · EffectText */
+#define LNV_PROP_PLAYING 218u /* Bool · AnimatedImage */
+#define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage */
+#define LNV_PROP_STICKY 220u /* Enum · Node */
+#define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
 ```
 
 ### Built-in enum property values
@@ -7361,6 +7415,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SHOW_MNEMONICS_AUTO 0u
 #define LNV_PROP_SHOW_MNEMONICS_ALWAYS 1u
 #define LNV_PROP_SHOW_MNEMONICS_NEVER 2u
+#define LNV_PROP_STICKY_NONE 0u
+#define LNV_PROP_STICKY_TOP 1u
+#define LNV_PROP_STICKY_BOTTOM 2u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_START 0u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_CENTER 1u
 #define LNV_PROP_TAB_BAR_ALIGNMENT_END 2u
@@ -7419,6 +7476,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_PANEL_CLOSE 269u /* bubbles; args: LnvDockEventArgs */
 #define LNV_UI_EVENT_TOAST_ACTION 270u /* bubbles; args: LnvToastEventArgs */
 #define LNV_UI_EVENT_COLUMN_STATE_CHANGE 271u /* bubbles */
+#define LNV_UI_EVENT_FINISH 272u /* only the node itself */
 ```
 
 ### Per-widget registration (linker strips unused widgets)
@@ -7998,6 +8056,18 @@ Register the built-in `Window` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_animated_image`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_animated_image(LnvUi *ui);
+```
+
+Register the built-in `AnimatedImage` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_effect_text`
 
