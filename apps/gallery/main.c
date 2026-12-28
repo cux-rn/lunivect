@@ -6,7 +6,7 @@
  *   --software                         Use software GPU adapter (WARP / lavapipe)
  *   --frames N                         Render N iterations and exit cleanly
  *   --windows N                        Open N initial Gallery windows (1..16)
- *   --page <slug>                      Initial page (overview|buttons|selection|range|input|media|text|dpi_theme|extended|overlays|pro_widgets|workbench)
+ *   --page <slug>                      Initial page (overview|buttons|selection|range|input|media|text|dpi_theme|extended|overlays|pro_widgets|workbench|motion|color)
  *   --theme <light|dark|hc>            Initial theme
  *   --density <compact|regular|comfy>  Initial density
  */
@@ -73,6 +73,34 @@ static void gal_app_on_new_window(void *user)
     }
 }
 
+/* What the window has of its display, for the page of the colors. */
+static void gal_app_color_state(void *user, const LnvGalleryState *st, char *out, size_t cap)
+{
+    static const char *const kinds[] = {"not known", "sRGB", "wide gamut", "HDR"};
+    static const char *const spaces[] = {"sRGB", "Display P3", "linear scRGB, half floats"};
+    const GalAppCtx *ga = (const GalAppCtx *)user;
+    LnvWindowColorState s = lnv_window_color_state_init();
+    char white[32] = "not known";
+    uint32_t i;
+    for (i = 0u; i < GAL_MAX_WINDOWS && &ga->slots[i].gallery != st; ++i) {}
+    if (i == GAL_MAX_WINDOWS || ga->slots[i].win == NULL || lnv_window_color_state(ga->slots[i].win, &s) != LNV_OK) return;
+    if (s.white_nits > 0.0f) (void)snprintf(white, sizeof(white), "%.0f cd/m2", (double)s.white_nits);
+    (void)snprintf(out, cap, "Display: %s. The window uses: %s (%s).\nWhite: %s. Brightest: %.2f times white.",
+                   kinds[s.display <= 3u ? s.display : 0u], kinds[s.active <= 3u ? s.active : 0u],
+                   spaces[s.color_space <= 2u ? s.color_space : 0u], white, (double)s.headroom);
+}
+
+static bool gal_app_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    GalAppCtx *ga = (GalAppCtx *)user;
+    uint32_t i;
+    LNV_UNUSED(app);
+    for (i = 0u; i < GAL_MAX_WINDOWS; ++i) {
+        if (ga->slots[i].active && ga->slots[i].win == fr->window) lnv_gallery_update_color_state(&ga->slots[i].gallery);
+    }
+    return false;
+}
+
 static bool gal_app_open_window(GalAppCtx *ga, LnvGalleryPageId page)
 {
     uint32_t idx;
@@ -94,6 +122,7 @@ static bool gal_app_open_window(GalAppCtx *ga, LnvGalleryPageId page)
     wd.height = 640;
     wd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_CUSTOM_CHROME;
     wd.ui = true;
+    wd.color = lnv_window_color_auto();
     wd.frame_mode = ga->continuous ? LNV_FRAME_CONTINUOUS : LNV_FRAME_ON_DEMAND;
     r = lnv_window_create(ga->app, &wd, &win);
     if (r != LNV_OK) {
@@ -110,14 +139,16 @@ static bool gal_app_open_window(GalAppCtx *ga, LnvGalleryPageId page)
     go.initial_density = ga->density;
     go.on_theme_changed = gal_app_on_theme_changed;
     go.on_new_window = gal_app_on_new_window;
+    go.color_state = gal_app_color_state;
     go.callback_user = ga;
 
+    ga->slots[idx].win = win;
     r = lnv_gallery_init(ga->ctx, lnv_window_ui(win), lnv_app_render2d(ga->app), &go, &ga->slots[idx].gallery);
     if (r != LNV_OK) {
+        ga->slots[idx].win = NULL;
         lnv_window_destroy(win);
         return false;
     }
-    ga->slots[idx].win = win;
     ga->slots[idx].active = true;
     ga->open_count++;
     return true;
@@ -208,6 +239,7 @@ int main(int argc, char **argv)
     ad.gpu = &gd;
     ad.callbacks.user = &ga;
     ad.callbacks.event = gal_app_on_event;
+    ad.callbacks.frame = gal_app_on_frame;
     r = lnv_app_create(ga.ctx, &ad, &ga.app);
     if (r != LNV_OK) {
         fprintf(stderr, "gallery: lnv_app_create failed: %s\n", lnv_context_last_error(ga.ctx));

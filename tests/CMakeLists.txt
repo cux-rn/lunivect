@@ -1859,6 +1859,8 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.motion_page_smoke
              COMMAND lnv_gallery_tests app.gallery.motion_page_smoke)
     set_tests_properties(app.gallery.motion_page_smoke PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.color_page COMMAND lnv_gallery_tests app.gallery.color_page)
+    set_tests_properties(app.gallery.color_page PROPERTIES TIMEOUT 120 LABELS "unit")
     if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
         target_link_libraries(lnv_gallery_tests PRIVATE Lunivect::App)
         target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GALLERY_HAS_APP=1)

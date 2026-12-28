@@ -4,6 +4,7 @@
  */
 #include "gallery_pages.h"
 
+#include "lunivect/core/color_ops.h"
 #include "lunivect/ui_pickers.h"
 
 #include <math.h>
@@ -32,6 +33,7 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_PRO_WIDGETS, "pro_widgets", "IDE Pro Widgets & Inspector", "Pro Widgets", "code"},
     {LNV_GAL_PAGE_WORKBENCH, "workbench", "Workbench & Document Tabs", "Workbench", "settings"},
     {LNV_GAL_PAGE_MOTION, "motion", "Enter, Exit, Move & Shared Element", "Motion", "layers"},
+    {LNV_GAL_PAGE_COLOR, "color", "Colors Beyond sRGB & HDR", "Wide Color", "palette"},
 };
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id)
@@ -2519,6 +2521,146 @@ static void gal_build_motion_page(LnvGalleryState *st, LnvNode parent)
     (void)lnv_node_append(ui, parent, top_row);
 }
 
+/* ==== Colors beyond sRGB, and brighter than white (T6-REF-01, RFC-0055) ========================= */
+
+enum { GAL_HUES = 7, GAL_LIGHTS = 8 };
+
+/* The hues of a P3 display from red to red: what it can show at most. */
+static void gal_color_hues(LnvColor out[GAL_HUES])
+{
+    static const float rgb[GAL_HUES][3] = {{1.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 1.0f},
+                                           {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}};
+    int i;
+    for (i = 0; i < GAL_HUES; ++i) out[i] = lnv_color_p3(rgb[i][0], rgb[i][1], rgb[i][2], 1.0f);
+}
+
+/* Above, the colors as they are; below, the nearest ones of sRGB. */
+static void gal_canvas_draw_hues(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    const float half = bounds.h * 0.5f;
+    LnvPaint across = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+    LnvColor hues[GAL_HUES];
+    LnvWideStop wide[GAL_HUES];
+    LnvGradientStop plain[GAL_HUES];
+    LnvPaint p;
+    int i;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(node);
+    LNV_UNUSED(user);
+    across.kind = LNV_PAINT_LINEAR_GRADIENT;
+    across.p0 = lnv_vec2(bounds.x, 0.0f);
+    across.p1 = lnv_vec2(bounds.x + bounds.w, 0.0f);
+    gal_color_hues(hues);
+    for (i = 0; i < GAL_HUES; ++i) {
+        wide[i] = lnv_wide_stop((float)i / (float)(GAL_HUES - 1), hues[i]);
+        plain[i] = wide[i].stop;
+    }
+    p = lnv_paint_wide_stops(across, wide, (uint32_t)GAL_HUES);
+    lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x, bounds.y, bounds.w, half), &p);
+    p = across;
+    p.stops = plain;
+    p.stop_count = (uint32_t)GAL_HUES;
+    lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x, bounds.y + half, bounds.w, half), &p);
+}
+
+/* White, twice as bright, three times... An `auto` window switches the headroom of the display on for this, and off again after it. */
+static void gal_canvas_draw_light(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    const LnvColor white = lnv_color8_to_linear(lnv_color8(255u, 255u, 255u, 255u));
+    const LnvPaint ground = lnv_paint_solid(lnv_color8(15u, 23u, 42u, 255u));
+    const float gap = 6.0f, w = (bounds.w - gap) / (float)GAL_LIGHTS;
+    int i;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(node);
+    LNV_UNUSED(user);
+    lnv_canvas_fill_rect(canvas, bounds, &ground);
+    for (i = 0; i < GAL_LIGHTS; ++i) {
+        const LnvPaint p = lnv_paint_wide(lnv_color_light(white, (float)(i + 1)));
+        lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + gap + (float)i * w, bounds.y + gap, w - gap, bounds.h - 2.0f * gap), &p);
+    }
+}
+
+/* A square of the nearest sRGB color with a disc of the color itself: only properties, no drawing. */
+static LnvNode gal_make_color_pair(LnvUi *ui, const char *label, LnvColor c)
+{
+    LnvNode col = {0u}, square = {0u}, disc = {0u};
+    LnvValue v = lnv_value_color_wide(c);
+    if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) != LNV_OK) return col;
+    (void)lnv_node_set_float(ui, col, LNV_PROP_GAP, 3.0f);
+    if (lnv_node_create(ui, LNV_WIDGET_PANEL, &square) == LNV_OK) {
+        (void)lnv_node_append(ui, col, square);
+        (void)lnv_node_set_length(ui, square, LNV_PROP_WIDTH, lnv_length_dp(64.0f));
+        (void)lnv_node_set_length(ui, square, LNV_PROP_HEIGHT, lnv_length_dp(48.0f));
+        gal_set_bg(ui, square, lnv_color_fit_srgb8(c));
+        gal_set_padding(ui, square, 16.0f, 8.0f, 16.0f, 8.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &disc) == LNV_OK) {
+            (void)lnv_node_append(ui, square, disc);
+            gal_set_border(ui, disc, lnv_color8(0u, 0u, 0u, 0u), 0.0f, 16.0f);
+            (void)lnv_node_set_length(ui, disc, LNV_PROP_WIDTH, lnv_length_dp(32.0f));
+            (void)lnv_node_set_length(ui, disc, LNV_PROP_HEIGHT, lnv_length_dp(32.0f));
+            (void)lnv_node_set(ui, disc, LNV_PROP_BACKGROUND, &v);
+        }
+    }
+    (void)lnv_node_append(ui, col, gal_make_text(ui, label, 11.0f));
+    return col;
+}
+
+static void gal_add_color_canvas(LnvUi *ui, LnvNode parent, float height, LnvUiCanvasDrawFn draw, const char *name)
+{
+    LnvNode cv = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_CANVAS, &cv) != LNV_OK) return;
+    (void)lnv_node_set_length(ui, cv, LNV_PROP_HEIGHT, lnv_length_dp(height));
+    (void)lnv_node_set_string(ui, cv, LNV_PROP_ACCESSIBLE_NAME, name);
+    (void)lnv_ui_canvas_set_draw(ui, cv, draw, NULL);
+    (void)lnv_node_append(ui, parent, cv);
+}
+
+static void gal_build_color_page(LnvGalleryState *st, LnvNode page)
+{
+    static const struct {
+        const char *label;
+        float r, g, b;
+    } pairs[5] = {{"red", 1.0f, 0.0f, 0.0f}, {"orange", 1.0f, 0.45f, 0.1f}, {"green", 0.0f, 1.0f, 0.0f}, {"cyan", 0.0f, 0.9f, 0.9f},
+                  {"pink", 1.0f, 0.2f, 0.6f}};
+    LnvUi *ui = st->ui;
+    LnvNode body = {0u}, row = {0u};
+    int i;
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "This window (lnv_window_color_auto)", &body));
+    st->color_state_text = gal_make_text(ui, "", 12.0f);
+    (void)lnv_node_append(ui, body, st->color_state_text);
+    st->color_state_said[0] = '\0';
+    st->current_page = LNV_GAL_PAGE_COLOR;
+    lnv_gallery_update_color_state(st);
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "Display P3 above, the nearest sRGB below", &body));
+    gal_add_color_canvas(ui, body, 48.0f, gal_canvas_draw_hues, "Hues of Display P3 and the nearest hues of sRGB");
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 10.0f);
+        for (i = 0; i < 5; ++i) {
+            (void)lnv_node_append(ui, row, gal_make_color_pair(ui, pairs[i].label, lnv_color_p3(pairs[i].r, pairs[i].g, pairs[i].b, 1.0f)));
+        }
+        (void)lnv_node_append(ui, body, row);
+    }
+    (void)lnv_node_append(ui, body, gal_make_text(ui, "On a wide gamut display every square has a disc in it. On others the squares are plain.",
+                                                  11.0f));
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "White, and 2 to 8 times as bright", &body));
+    gal_add_color_canvas(ui, body, 32.0f, gal_canvas_draw_light, "Eight steps of light, the first is white");
+    (void)lnv_node_append(ui, body, gal_make_text(ui, "With HDR on, the steps get brighter up to what the display can do. Without, all are white.",
+                                                  11.0f));
+}
+
+void lnv_gallery_update_color_state(LnvGalleryState *st)
+{
+    char said[sizeof(st->color_state_said)] = "Nobody told: this page is not in a window of lnv_app.";
+    if (st == NULL || st->current_page != LNV_GAL_PAGE_COLOR || st->color_state_text.id == 0u) return;
+    if (st->opts.color_state != NULL) st->opts.color_state(st->opts.callback_user, st, said, sizeof(said));
+    if (strcmp(said, st->color_state_said) == 0) return;
+    memcpy(st->color_state_said, said, sizeof(said));
+    (void)lnv_node_set_string(st->ui, st->color_state_text, LNV_PROP_TEXT, said);
+}
+
 static void gal_sync_toolbar_variants(LnvGalleryState *st)
 {
     unsigned i;
@@ -2593,6 +2735,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     st->range_progress.id = 0u;
     st->range_readout.id = 0u;
     st->input_primary_tf.id = 0u;
+    st->color_state_text.id = 0u;
 
     r = lnv_node_create(st->ui, LNV_WIDGET_COLUMN, &container);
     if (r != LNV_OK) return r;
@@ -2615,6 +2758,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     case LNV_GAL_PAGE_PRO_WIDGETS: gal_build_pro_widgets_page(st, container); break;
     case LNV_GAL_PAGE_WORKBENCH: gal_build_workbench_page(st, container); break;
     case LNV_GAL_PAGE_MOTION: gal_build_motion_page(st, container); break;
+    case LNV_GAL_PAGE_COLOR: gal_build_color_page(st, container); break;
     default: break;
     }
 

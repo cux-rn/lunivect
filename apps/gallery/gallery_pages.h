@@ -28,7 +28,8 @@ typedef enum LnvGalleryPageId {
     LNV_GAL_PAGE_PRO_WIDGETS = 10,
     LNV_GAL_PAGE_WORKBENCH = 11,
     LNV_GAL_PAGE_MOTION = 12,
-    LNV_GAL_PAGE_COUNT = 13
+    LNV_GAL_PAGE_COLOR = 13,
+    LNV_GAL_PAGE_COUNT = 14
 } LnvGalleryPageId;
 
 typedef struct LnvGalleryListModel {
@@ -57,6 +58,9 @@ typedef struct LnvGalleryProPropSource {
 
 typedef void (*LnvGalleryThemeChangedFn)(void *user, LnvBuiltinTheme theme, LnvDensity density);
 typedef void (*LnvGalleryNewWindowFn)(void *user);
+struct LnvGalleryState;
+/* Writes what the window of the gallery `st` has of its display (lnv_window_color_state) into `out`, a few lines ending in '\0'. */
+typedef void (*LnvGalleryColorStateFn)(void *user, const struct LnvGalleryState *st, char *out, size_t cap);
 
 typedef struct LnvGalleryOptions {
     bool include_chrome;
@@ -67,6 +71,7 @@ typedef struct LnvGalleryOptions {
     LnvDensity initial_density;
     LnvGalleryThemeChangedFn on_theme_changed;
     LnvGalleryNewWindowFn on_new_window;
+    LnvGalleryColorStateFn color_state;   /* NULL: the page of the colors says that nobody told it */
     void *callback_user;
 } LnvGalleryOptions;
 
@@ -138,6 +143,10 @@ typedef struct LnvGalleryState {
     uint32_t mot_active_tab;
     bool mot_detail_open;
 
+    /* Page of the colors beyond sRGB (T6-REF-01, RFC-0055). */
+    LnvNode color_state_text;
+    char color_state_said[320];
+
     LnvRender2DImage sample_image;
     bool owns_sample_image;
 
@@ -163,6 +172,12 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page);
 
 /** Apply a built-in theme and density to this Gallery's UI (and notify opts.on_theme_changed if set). */
 LnvResult lnv_gallery_apply_theme(LnvGalleryState *st, LnvBuiltinTheme theme, LnvDensity density);
+
+/**
+ * Ask opts.color_state again if the page of the colors is open. For every frame: the state is as of the last frame, and it changes
+ * with the display, with the settings of the system and with what the window shows.
+ */
+void lnv_gallery_update_color_state(LnvGalleryState *st);
 
 /** Release Gallery-owned Render2D resources (such as the procedural sample image). */
 void lnv_gallery_fini(LnvGalleryState *st);

@@ -79,6 +79,7 @@ static const GalGoldenCase g_gal_golden_cases[] = {
      1u, false, 0u},
     {"gallery_overlays_dialog_dark_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f,
      false, 2u, false, 0u},
+    {"gallery_color_100", LNV_GAL_PAGE_COLOR, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     /* T5-UI-08 Part 3: IDE Pro Widgets across Light/Dark, 150% DPI, and RTL with long-name ellipsis + footer. */
     {"gallery_workbench_100", LNV_GAL_PAGE_WORKBENCH, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_pro_light_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
@@ -1434,6 +1435,60 @@ static void test_gallery_workbench_page(void)
     lnv_context_destroy(ctx);
 }
 
+static void gal_t_color_state(void *user, const LnvGalleryState *st, char *out, size_t cap)
+{
+    LNV_UNUSED(st);
+    (void)snprintf(out, cap, "%s", (const char *)user);
+}
+
+/* The page of the colors says what the window has, and says it again only if it is something else. */
+static void test_gallery_color_page(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions go;
+    LnvGalleryState gal;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvValue v;
+    char said[32] = "display: sRGB";
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    memset(&go, 0, sizeof(go));
+    LNV_REQUIRE(lnv_gallery_parse_page("color", &go.initial_page));
+    LNV_CHECK_EQ_INT(go.initial_page, LNV_GAL_PAGE_COLOR);
+    go.color_state = gal_t_color_state;
+    go.callback_user = said;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &go, &gal) == LNV_OK);
+    fi.width = 960.0f; fi.height = 640.0f; fi.content_scale = 1.0f; fi.time_ns = 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, gal.color_state_text, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && strncmp(v.u.str.ptr, said, v.u.str.len) == 0 && v.u.str.len == strlen(said));
+
+    memcpy(said, "display: HDR", sizeof("display: HDR"));
+    lnv_gallery_update_color_state(&gal);
+    LNV_CHECK_OK(lnv_node_get(ui, gal.color_state_text, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.type == LNV_VALUE_STRING && strncmp(v.u.str.ptr, said, v.u.str.len) == 0 && v.u.str.len == strlen(said));
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    lnv_gallery_update_color_state(&gal);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));   /* nothing new to say */
+
+    LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_OVERVIEW));
+    lnv_gallery_update_color_state(&gal);   /* the text is gone */
+
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void test_gallery_motion_page_smoke(void)
 {
     LnvContext *ctx = NULL;
@@ -1523,6 +1578,7 @@ LNV_TEST_SUITE(gallery_all) = {
     {"app.gallery.header_nav_and_accent_polish", test_gallery_header_nav_and_accent_polish},
     {"app.gallery.workbench_page", test_gallery_workbench_page},
     {"app.gallery.motion_page_smoke", test_gallery_motion_page_smoke},
+    {"app.gallery.color_page", test_gallery_color_page},
 #if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
     {"app.gallery.pro_widgets_rtl_text_alignment", test_gallery_pro_widgets_rtl_text_alignment},
 #endif
