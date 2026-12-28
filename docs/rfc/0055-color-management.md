@@ -258,16 +258,16 @@ LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer
 
 ```c
 #define LNV_VALUE_COLOR_WIDE 23u   /* LnvColor; accepted wherever LNV_VALUE_COLOR or LNV_VALUE_BRUSH is */
-/* LnvValue.u 里加 */  LnvColor color_wide;
+/* LnvValue.u 里加 */  struct { LnvColor color; LnvColor8 nearest; } wide;   /* `nearest`: what sRGB can show of `color` */
 LNV_INLINE LnvValue lnv_value_color_wide(LnvColor color);
 ```
 
-- `COLOR` 属性和主题令牌收 `COLOR_WIDE`，原样存、原样还给 `lnv_node_get` 和 `lnv_theme_token`。`BRUSH` 属性收到它时存成 `lnv_paint_wide`，和现在收到 `COLOR` 时一样。没有写过宽颜色的程序读不到这个类型。
-- 过渡：一边宽一边普通时，普通的转成 `LnvColor`，在编码后的预乘空间里插值，和 `COLOR` 一样；所以“普通到普通”的过渡一个像素都不变。
-- 节点自己画的 `background`、`foreground`、边框和 `boxShadow`：能用宽颜色的就用宽颜色画。
+- `COLOR` 属性和主题令牌收 `COLOR_WIDE`，原样存、原样还给 `lnv_node_get` 和 `lnv_theme_token`。`BRUSH` 属性收到它时存成 `lnv_paint_wide`，和现在收到 `COLOR` 时一样。别的类型的属性不收。没有写过宽颜色的程序读不到这个类型。`lnv_value_color_wide` 顺手把最接近的 sRGB 颜色算好放在 `nearest` 里：要普通颜色的地方直接拿，界面库自己不带换算的代码。
+- 过渡：一边宽一边普通时，普通的转成 `LnvColor`，和 `COLOR` 一样在预乘的 Oklab 里插值；“普通到普通”的过渡走原来的代码，一个像素都不变。
+- 节点自己画的 `background`、`foreground`（包括 `Text` 的字）和边框用宽颜色画。`boxShadow` 不行：`LnvUiShadow.color` 是 `LnvColor8`（§14）。
 - **控件内部不改**：通过 `lnv_w_theme_color_` 拿到的是 `lnv_color_fit_srgb8` 的结果，所以同一个强调色，控件内部画的部分（开关、滑块、进度条）是最接近的 sRGB。把 332 处一起改成宽颜色，换来的只是广色域屏上艳一点点，不值（§14）。对比度检查用的也是这个颜色，因为画出来的就是它。
 - `ColorPicker`、`ColorWell` 仍然只编辑 sRGB（`RFC-0041` 第 944 行已经说明）；给它们一个宽颜色时显示最接近的普通颜色。
-- 布局文件：颜色的写法加 `color(display-p3 1 0.45 0.1)`、`color(display-p3 1 0.45 0.1 / 0.5)`、`oklch(0.72 0.19 45)`，照 CSS Color 4 的语法，只收数字、不收百分号和 `none`。编成新的值类型；二进制版本号加 1，旧的运行时按版本号拒绝。`lnvl-ls` 的取色一起改。
+- 布局文件：颜色的写法加 `color(display-p3 1 0.45 0.1)`、`color(display-p3 1 0.45 0.1 / 0.5)`、`oklch(0.72 0.19 45)`，照 CSS Color 4 的语法，只收小写、只收数字（每个数的绝对值不超过 1000），不收百分号和 `none`。sRGB 放得下的编成普通的颜色；放不下的编成新的值类型，有这种值的 `.lnvlb` 写版本 2，旧的运行时按版本号拒绝，别的文件仍是版本 1、一个字节都不变。阴影和滤镜里写的用最接近的 sRGB 颜色；`bind` 的表达式只传得出 `#RRGGBBAA`，也是最接近的。`lnvl-ls` 的取色一起改。
 
 ### 4.7 Image（`image.h`、`image_provider.h`）
 
@@ -548,7 +548,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 - **CMYK**，包括 CMYK 的 JPEG 和软打样（1.x 另议）。
 - **只有查找表的 ICC 配置文件**（`mft1`、`mft2`、`mAB `）：按 sRGB 显示，`ignored` 为真。主要是打印机和扫描仪的文件，1.x 再议。
-- **控件内部的宽颜色**：主题的强调色是宽颜色时，`background`、边框这些节点自己画的部分是宽的，控件内部画的部分（开关的底、滑块、进度条、选中的行）是最接近的 sRGB。两种挨在一起时，在广色域屏上能看出一点差别；要完全一样，两处都用 sRGB 的颜色。
+- **控件内部的宽颜色**：主题的强调色是宽颜色时，`background`、边框这些节点自己画的部分是宽的，控件内部画的部分（开关的底、滑块、进度条、选中的行）是最接近的 sRGB。布局里 `bind` 的表达式把颜色当字符串传，也只传得出最接近的 sRGB。两种挨在一起时，在广色域屏上能看出一点差别；要完全一样，两处都用 sRGB 的颜色。
 - **读屏幕自己的 ICC 配置文件**。Windows 没开自动色彩管理的广色域屏、X11，颜色和现在一样偏艳。自己按屏幕配置文件转换要每屏一张立方体、换屏时重画，而系统正在接手这件事。
 - **10 位 PQ 交换链**。微软建议普通应用用浮点（出处 1）；PQ 省一半显存，但不能透明、不能混合，而且要多一种格式和一条输出路径。只提供 PQ 的 Linux 环境因此没有 HDR，如实报告。
 - **把 HDR 元数据交给系统做色调映射**（`SetHDRMetaData`、`edrMetadata`）：我们自己映射，每个平台结果一样。
@@ -612,4 +612,11 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 - **认 sRGB 时看矩阵，不看 6 个纯色**：纯色走完矩阵和曲线，暗的分量在编码后会放大误差，常见的 `sRGB2014` 都会差出 1/512。
 - **坏的说明落到下一种**：文件里同时有坏的 `iCCP` 和好的 `gAMA` 时，用 `gAMA`，不是整个不管。
 - **灰度配置文件用在彩色图上当坏的**：标准不允许，照着算会把颜色弄乱。
+- **宽颜色的值带着最接近的 sRGB 颜色**（§4.6）：`lnv_color_fit_srgb8` 连同 Oklab 的换算有 2.3 KB，要是每个控件画的时候自己算，不用宽颜色的程序也得带着它。过渡中的 `nearest` 由两头的 `nearest` 插出来，不重新算，结束时不会跳一下。
+- **过渡在 Oklab 里**：原来写的“编码后的空间”是记错了，`COLOR` 的过渡一直在预乘的 Oklab 里算；两种走不同的空间，中间的颜色会不一样。
+- **`.lnvlb` 的版本号只在用到时才是 2**：每个文件都加 1 的话，没用宽颜色的布局也要和运行时一起升级。
+- **布局里 sRGB 放得下的 `color()`、`oklch()` 编成普通颜色**：`oklch` 也是写普通颜色的好办法，不该因为写法不同就要新的运行时。
+- **取色时保留原来的写法**：颜色没动就把原文放在第一项；动过的宽颜色多给一项 `oklch(…)`。
+- **绑定时不放行的类型照旧报错**：宽颜色只能绑到 `COLOR` 和 `BRUSH` 属性上。
+- **`inspect` 输出最接近的 `#RRGGBBAA`**，协议不变。
 - **没有单独的 `image.unused_color`**：和编解码器同一个检查，多编两个程序不值。

@@ -120,6 +120,7 @@ sep          = "," | ";" ;
 | `"50%"`、`"fill"`、`"wrap"`、`"2*"`、`"1.5em"`、`"3px"` | Length | 单位见 UI 文档 §5.1 |
 | `{ 8, 12 }` / `{ 8, 12, 8, 12 }` / `{ left = 8, top = 4 }` | Thickness | 2 值=水平/垂直，4 值=左上右下（左/右在 RTL 下镜像为 start/end） |
 | `"#RRGGBB"`、`"#RRGGBBAA"` | Color | sRGB |
+| `"color(display-p3 1 0.45 0.1)"`、`"oklch(0.72 0.19 45)"`，末尾可以加 ` / 0.5`（不透明度） | Color | 可以超出 sRGB（RFC-0055 §4.6）。只收数字，不收百分号、`deg` 和 `none`。普通窗口里显示最接近的 sRGB 颜色；阴影、滤镜里和经过 `bind` 传的也是最接近的 |
 | `"center"` | Enum | 必须是元数据中的值 |
 | `res "res://img/logo.png"` | ImageRef / FontRef / 资源 | 只允许 `res://` |
 | `theme "color.accent"` | 任意 | 主题令牌引用，类型由令牌定义检查；内置主题的令牌和用途见[令牌表](../api/theme-tokens.md) |

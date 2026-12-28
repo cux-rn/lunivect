@@ -100,3 +100,13 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - fuzz：`fuzz_image_color`、`fuzz_icc`，ASan + UBSan 各跑了 5 分钟，没有发现。
 - 浮点图片的绘制在 D3D11、D3D12、软件 Vulkan 上测过；**没有在 GLES3、GL33、Metal 上跑过**。
 - 故意改坏过 70 处左右；没有用例能发现、又会让用户看到错的都补了。剩下没有用例的一处：图片提供者按两倍内存估算要转换的图片，只影响同时解码几张。
+
+## 9. 界面和布局里的宽颜色（RFC-0055 第 5 批）
+
+`lnv_value_color_wide(lnv_color_p3(…))` 写进颜色或画笔的属性、主题令牌；布局文件里写 `"color(display-p3 1 0.45 0.1)"`、`"oklch(0.72 0.19 45)"`。
+
+- 值里带着最接近的 sRGB 颜色（`LnvValue.u.wide.nearest`），由造值的人算好；控件内部用 `lnv_uival_color8_` 拿它，所以控件的画法一行没改。
+- 节点自己画的底色、边框和 `Text` 的字是宽的；主按钮的底色由主题规则给，也是宽的。开关、进度条这些控件内部画的是最接近的 sRGB。
+- 用了 sRGB 放不下的颜色的 `.lnvlb` 是版本 2，别的仍是版本 1、逐字节不变（`specs/lnvlb-format.md`）。
+- 参考图 `ui_wide_accent` 画了 D3D11、D3D12、软件 Vulkan；**Metal、GLES3 的要架构师画**。
+- PropertyGrid、`ColorPicker` 仍然只编辑 sRGB。

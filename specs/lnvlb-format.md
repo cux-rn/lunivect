@@ -12,7 +12,7 @@ All multi-byte integers are **Little-Endian**. IEEE-754 `float` (32-bit) and `do
 | Offset | Size | Type | Field | Normative Rules |
 |---:|---:|---|---|---|
 | `0` | 4 | `u8[4]` | `magic` | Exact ASCII `'L','N','V','L'` (`0x4C, 0x4E, 0x56, 0x4C`) |
-| `4` | 2 | `u16` | `format_version` | Must equal `1` (otherwise `LNV_ERR_UNSUPPORTED`) |
+| `4` | 2 | `u16` | `format_version` | `1`, or `2` if the file has a color that sRGB does not have: a value of kind `26`, or a brush with bit `0x80` (RFC-0055 §4.6). A compiler writes `2` only then, so a file without such colors is the same as before. Anything else is `LNV_ERR_UNSUPPORTED` |
 | `6` | 2 | `u16` | `lang_major` | Must equal `1` (otherwise `LNV_ERR_UNSUPPORTED`) |
 | `8` | 4 | `u32` | `flags` | Bit `0`: `HAS_DEBUG (0x1)`; Bit `1`: `HAS_THEME (0x2)`; bits `2..31` reserved (must be `0`) |
 | `12` | 4 | `u32` | `total_size` | Must equal exact input byte length; range `[64, 8 388 608]` (8 MiB) |
@@ -60,7 +60,7 @@ Required sections by `doc_kind`:
 
 ### 3.3 `VALP` — Constant & Intrinsic Value Pool (Required)
 - `u32 count`.
-- Followed by `count` variable-length records: `u8 kind` (`0..25`) + typed payload:
+- Followed by `count` variable-length records: `u8 kind` (`0..25`; `0..26` in version 2) + typed payload:
   - `0 (NONE/nil)`: 0 bytes.
   - `1 (BOOL)`: `u8 b` (`0` or `1`).
   - `2 (INT32)`: `i32 v`.
@@ -75,6 +75,7 @@ Required sections by `doc_kind`:
   - `13 (TRANSFORM)`: `f32 mat6[6]` (`a, b, c, d, tx, ty`).
   - `14 (IMAGE)`: `u32 res_uri_str_idx`.
   - `15 (BRUSH)`: `u8 brush_type` (`0=solid, 1=linear, 2=radial`), `u8 spread` (`0..2`), `u8 rgba[4]`, `f32 p0[2]`, `f32 p1[2]`, `u32 stop_count` (`0` for solid, `2..64` for gradient) + `stop_count * (f32 offset + u8 rgba[4])`.
+    - In version 2, bit `0x80` of `brush_type` marks a brush with colors that sRGB does not have. `rgba` and the `rgba` of the stops are then the nearest colors of sRGB. A solid one has its linear red and green in `p0`, blue and alpha (`0..1`) in `p1`; each stop of a gradient is `f32 offset, u8 rgba[4], f32 linear[4]`, checked as for kind `26`.
   - `16 (DURATION)`: `i64 duration_ns`.
   - `17 (EASING)`: `u8 ease_kind` (`0..10`), `u8 step_jump` (`0..3`), `u32 step_count`, `f32 bezier[4]`.
   - `18 (NODE)`: `u32 node_idx` (validated after `NODE` loads).
@@ -91,6 +92,7 @@ Required sections by `doc_kind`:
     - `8 (outline)`: `f32 outer`, `f32 inner` (both `>= 0`), `u8 rgba[4]`.
     - `9 (noise)`: `f32 amount` (`0..1`), `f32 size` (`>= 0`), `u32 seed`, `u8 color` (`0` or `1`).
     - `10 (bloom)`: `f32 radius`, `f32 intensity` (both `>= 0`), `f32 threshold`, `f32 softKnee` (both `0..1`), `u8 rgba[4]` (`tint`). Added with RFC-0029 §3.4; an older reader rejects it as an unknown type.
+  - `26 (COLOR_WIDE)`, version 2 only: `u8 rgba[4]` (the nearest color of sRGB), `f32 linear[4]` (linear red, green and blue with the primaries of sRGB, straight alpha; below `0` and above `1` are allowed; alpha `0..1`). In a file of version 1 it is invalid data. Added with RFC-0055 §4.6.
 - Every number must be finite. A document holds at most 65536 shadows and filters.
 - Kinds `24` and `25` and the value types `21` and `22` that go with them are new in format version 1. A reader from before RFC-0029 §6.4 rejects a file with one of them as invalid data (unknown kind). Nothing that a file could contain before has changed.
 
