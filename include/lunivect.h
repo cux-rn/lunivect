@@ -14,6 +14,7 @@
 #endif
 #if defined(LNV_HAS_RENDER2D)
 #  include "lunivect/render2d.h"
+#  include "lunivect/drawing.h"
 #  include "lunivect/render2d_effects.h"
 #  include "lunivect/render2d_particles.h"
 #endif

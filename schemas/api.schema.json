@@ -8022,6 +8022,102 @@
         }
       ]
     },
+    "drawing": {
+      "headers": [
+        "lunivect/drawing.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_drawing_part_shapes",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API const LnvDrawingPart *lnv_drawing_part_shapes(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_drawing_part_masks",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API const LnvDrawingPart *lnv_drawing_part_masks(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_drawing_create",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_drawing_retain",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API void lnv_drawing_retain(LnvDrawing *drawing);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_drawing_release",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API void lnv_drawing_release(LnvDrawing *drawing);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_drawing_size",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API LnvVec2 lnv_drawing_size(const LnvDrawing *drawing);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_drawing_uses_current_color",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API bool lnv_drawing_uses_current_color(const LnvDrawing *drawing);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_canvas_draw_drawing",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API void lnv_canvas_draw_drawing(LnvCanvas *canvas, const LnvDrawing *drawing, LnvRect dst, const LnvDrawingDrawDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_render2d_image_from_drawing",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);",
+          "stability": "experimental"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvDrawing",
+          "header": "lunivect/drawing.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDrawingPart",
+          "header": "lunivect/drawing.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDrawingDesc",
+          "header": "lunivect/drawing.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDrawingFlags",
+          "header": "lunivect/drawing.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDrawingDrawDesc",
+          "header": "lunivect/drawing.h",
+          "stability": "experimental"
+        }
+      ],
+      "constants": [
+        {
+          "name": "LNV_DRAWING_RECOLOR",
+          "header": "lunivect/drawing.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        }
+      ]
+    },
     "ext_model_import": {
       "headers": [
         "lunivect/ext/model_import.h"
@@ -21799,6 +21895,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_ui_icon_register_drawing",
+          "header": "lunivect/ui_workbench.h",
+          "signature": "LNV_API LnvResult lnv_ui_icon_register_drawing(LnvUi *ui, const char *name, LnvDrawing *drawing, LnvIconFlags flags);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_icon_unregister",
           "header": "lunivect/ui_workbench.h",
           "signature": "LNV_API LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name);",
@@ -27685,6 +27787,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_ICON_DRAWING",
+          "header": "lunivect/ui_workbench.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_ICON_FLAG_STROKE",
           "header": "lunivect/ui_workbench.h",
           "value": "0x1u",
@@ -27694,6 +27802,12 @@
           "name": "LNV_ICON_FLAG_TINTABLE",
           "header": "lunivect/ui_workbench.h",
           "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_ICON_FLAG_RECOLOR",
+          "header": "lunivect/ui_workbench.h",
+          "value": "0x4u",
           "stability": "experimental"
         },
         {

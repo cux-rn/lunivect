@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "widget_common.h"
+#include "../../render2d/drawing_ops.h"
 
 #include <math.h>
 #include <string.h>
@@ -164,7 +165,11 @@ void lnv_wm_img_draw_handle_(LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, 
     }
 
     if (need_clip) lnv_uidraw_push_clip_rect_(ui, canvas, cr);
-    lnv_canvas_draw_image(canvas, src, NULL, dst, tint, LNV_CANVAS_SAMPLING_LINEAR);
+    {
+        const LnvColor8 was = lnv_r2d_canvas_set_current_(canvas, lnv_w_effective_fg_(ui, n));   /* `currentColor` of a drawing */
+        lnv_canvas_draw_image(canvas, src, NULL, dst, tint, LNV_CANVAS_SAMPLING_LINEAR);
+        (void)lnv_r2d_canvas_set_current_(canvas, was);
+    }
     if (need_clip) lnv_canvas_pop(canvas);
 }
 

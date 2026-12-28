@@ -13,6 +13,7 @@
   - [Module app](#module-app) (42 functions, 19 types)
   - [Module audio](#module-audio) (46 functions, 37 types)
   - [Module core](#module-core) (380 functions, 177 types)
+  - [Module drawing](#module-drawing) (9 functions, 5 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (111 functions, 104 types)
@@ -25,7 +26,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (380 functions, 178 types)
+  - [Module ui](#module-ui) (381 functions, 178 types)
 
 ## Error Codes
 
@@ -1491,6 +1492,24 @@ LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);;
 LNV_API LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out);;
 ```
 
+### Module drawing
+
+Headers: `lunivect/drawing.h`
+
+Types: `LnvDrawing`, `LnvDrawingPart`, `LnvDrawingDesc`, `LnvDrawingFlags`, `LnvDrawingDrawDesc`
+
+```c
+LNV_API const LnvDrawingPart *lnv_drawing_part_shapes(void);;
+LNV_API const LnvDrawingPart *lnv_drawing_part_masks(void);;
+LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);;
+LNV_API void lnv_drawing_retain(LnvDrawing *drawing);;
+LNV_API void lnv_drawing_release(LnvDrawing *drawing);;
+LNV_API LnvVec2 lnv_drawing_size(const LnvDrawing *drawing);;
+LNV_API bool lnv_drawing_uses_current_color(const LnvDrawing *drawing);;
+LNV_API void lnv_canvas_draw_drawing(LnvCanvas *canvas, const LnvDrawing *drawing, LnvRect dst, const LnvDrawingDrawDesc *desc);;
+LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);;
+```
+
 ### Module ext_model_import
 
 Headers: `lunivect/ext/model_import.h`
@@ -2615,6 +2634,7 @@ LNV_API LnvResult lnv_ui_command_enumerate(const LnvUi *ui, LnvCommand *out_comm
 LNV_API LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn, void *user, LnvCommandListenerId *out_id);;
 LNV_API void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id);;
 LNV_API LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *desc);;
+LNV_API LnvResult lnv_ui_icon_register_drawing(LnvUi *ui, const char *name, LnvDrawing *drawing, LnvIconFlags flags);;
 LNV_API LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name);;
 LNV_API bool lnv_ui_icon_exists(const LnvUi *ui, const char *name);;
 LNV_API LnvResult lnv_ui_keymap_set_chord_timeout_ms(LnvUi *ui, uint32_t timeout_ms);;

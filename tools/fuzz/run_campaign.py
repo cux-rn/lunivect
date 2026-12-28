@@ -53,6 +53,7 @@ TARGETS = [
     "r2d_path",
     "cube_lut",
     "particle_homes",
+    "drawing",
     "font",
     "text_layout",
     "android_fonts_xml",

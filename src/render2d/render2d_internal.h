@@ -7,6 +7,7 @@
 
 #include "lunivect/core/memory.h"
 #include "lunivect/render2d.h"
+#include "drawing_ops.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -449,6 +450,7 @@ typedef struct LnvR2dImageRec_ {
     uint64_t last_used_frame;
     float max_light;             /* with draw_hdr: its brightest pixel, in times white */
     LnvR2dDrawHdrFn_ draw_hdr;   /* from lnv_render2d_image_create_hdr; programs without it are linked without image_hdr.c */
+    LnvDrawing *drawing;         /* from lnv_render2d_image_from_drawing: all it shows, and one reference; no pixels, no texture */
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dImageRec_;
 
@@ -571,6 +573,7 @@ struct LnvCanvas {
     bool extended;             /* LNV_GPU_ENCODING_EXTENDED_SRGB: RGBA16_FLOAT is not linear */
     float white_nits;          /* > 0 */
     float headroom;            /* >= 1 */
+    LnvColor8 current;         /* lnv_r2d_canvas_set_current_ */
     const LnvPaint *ink;       /* while text with a wide colour is drawn: LNV_PAINT_SOLID | LNV_PAINT_WIDE; NULL = the colour of the run */
 
     LnvResult error;           /* nothing is drawn, and later calls are ignored: no memory, no device, a stack that does not fit */

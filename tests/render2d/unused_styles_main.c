@@ -8,6 +8,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "lunivect/drawing.h"
 #include "lunivect/render2d_effects.h"
 #include "lunivect/render2d_particles.h"
 #if defined(LNV_TEST_WITH_TEXT)
@@ -16,6 +17,7 @@
 #if defined(LNV_TEST_WITH_UI)
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 #endif
 
 int main(int argc, char **argv)
@@ -27,6 +29,7 @@ int main(int argc, char **argv)
     LnvStroke stroke = {0};
     LnvCanvasLayer layer = lnv_canvas_layer_default();
     LnvRect rect = lnv_rect(0.0f, 0.0f, 10.0f, 10.0f);
+    const LnvRender2DImage no_image = {0u};
     LNV_UNUSED(argv);
     stroke.width = (float)argc;
     r += (int)lnv_render2d_create(NULL, NULL, &r2d);
@@ -38,6 +41,7 @@ int main(int argc, char **argv)
     lnv_canvas_fill_path(c, NULL, LNV_FILL_NONZERO, &paint);
     lnv_canvas_stroke_path(c, NULL, &stroke, &paint);
     lnv_canvas_pop(c);
+    lnv_canvas_draw_image(c, no_image, NULL, rect, paint.color, LNV_CANVAS_SAMPLING_LINEAR);
 #if defined(LNV_TEST_WITH_TEXT)
     /* Every program with text has these. */
     lnv_canvas_draw_text_layout(c, NULL, lnv_vec2(0.0f, 0.0f));
@@ -45,6 +49,7 @@ int main(int argc, char **argv)
 #endif
 #if defined(LNV_TEST_WITH_UI)
     r += (int)lnv_ui_register_builtin_widgets(NULL, LNV_WIDGETS_LAYOUT);
+    r += (int)lnv_ui_icon_register(NULL, NULL, NULL);
 #endif
 #if defined(LNV_TEST_USE_ALL_PARTS)
 #if defined(LNV_TEST_WITH_TEXT)
@@ -96,6 +101,13 @@ int main(int argc, char **argv)
         {
             LnvRender2DImage hdr;
             r += (int)lnv_render2d_image_create_hdr(r2d, NULL, 1.0f, &hdr);
+        }
+        {
+            LnvRender2DImage image;
+            LnvDrawing *drawing = NULL;
+            r += (int)lnv_drawing_create(NULL, NULL, &drawing);
+            r += (int)lnv_render2d_image_from_drawing(r2d, drawing, &image);
+            lnv_canvas_draw_drawing(c, drawing, rect, NULL);
         }
         lnv_canvas_draw_yuv(c, NULL, rect, colors[0], LNV_CANVAS_SAMPLING_LINEAR);
         lnv_canvas_push_edge_fade(c, rect, border.widths);

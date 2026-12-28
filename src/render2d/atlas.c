@@ -1027,6 +1027,7 @@ void lnv_r2d_atlas_destroy_(LnvRender2D *r)
             if (rec->dedicated && rec->dedicated_tex.id != 0u) {
                 lnv_gpu_texture_destroy(r->device, rec->dedicated_tex);
             }
+            if (rec->drawing != NULL) rec->drawing->ops->release(rec->drawing);
         }
         lnv_handle_table_destroy(&r->images);
         r->images_init = false;
@@ -1330,6 +1331,7 @@ LnvResult lnv_render2d_image_update(LnvRender2D *r, LnvRender2DImage image, uint
     if (rec == NULL) {
         return lnv_r2d_fail_(r, LNV_ERR_STALE_HANDLE, "lnv_render2d_image_update: stale image handle");
     }
+    if (rec->drawing != NULL) return lnv_r2d_fail_(r, LNV_ERR_UNSUPPORTED, "lnv_render2d_image_update: the image is a drawing and has no pixels");
     if (pixels == NULL || width == 0u || height == 0u) {
         return lnv_r2d_fail_(r, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_image_update: need pixels and non-zero size");
     }
@@ -1358,6 +1360,11 @@ void lnv_render2d_image_destroy(LnvRender2D *r, LnvRender2DImage image)
     if (r == NULL || image.id == 0u) return;
     rec = lnv_r2d_image_get_(r, image);
     if (rec == NULL) return;
+    if (rec->drawing != NULL) {
+        rec->drawing->ops->release(rec->drawing);
+        (void)lnv_handle_table_release(&r->images, image.id);
+        return;
+    }
 
     r2d_cancel_uploads_for_image(r, image.id);
 

@@ -2611,6 +2611,28 @@ static void r2d_image_tex_params(const LnvRender2D *r, const LnvR2dImageRec_ *re
     }
 }
 
+LnvColor8 lnv_r2d_canvas_set_current_(LnvCanvas *c, LnvColor8 current)
+{
+    LnvColor8 was = c->current;
+    c->current = current;
+    return was;
+}
+
+/* `part` of the drawing over `dst`; NULL: all of it. */
+static void r2d_draw_drawing_image(LnvCanvas *c, const LnvR2dImageRec_ *rec, const LnvRect *part, LnvRect dst, LnvColor8 tint)
+{
+    LnvDrawingDrawDesc desc = lnv_drawing_draw_desc_default();
+    desc.current = c->current;
+    desc.tint = tint;
+    if (part != NULL) {
+        float sx = dst.w / part->w, sy = dst.h / part->h;
+        lnv_canvas_push_clip_rect(c, dst);
+        dst = lnv_rect(dst.x - part->x * sx, dst.y - part->y * sy, (float)rec->width * sx, (float)rec->height * sy);
+    }
+    rec->drawing->ops->draw(c, rec->drawing, dst, &desc);
+    if (part != NULL) lnv_canvas_pop(c);
+}
+
 void lnv_canvas_draw_image(LnvCanvas *c, LnvRender2DImage image, const LnvRect *src, LnvRect dst,
                            LnvColor8 tint, LnvCanvasSampling sampling)
 {
@@ -2650,6 +2672,10 @@ void lnv_canvas_draw_image(LnvCanvas *c, LnvRender2DImage image, const LnvRect *
         sr = lnv_rect(0.0f, 0.0f, (float)rec->width, (float)rec->height);
     }
     if (sr.w <= 0.0f || sr.h <= 0.0f || dst.w <= 0.0f || dst.h <= 0.0f) return;
+    if (rec->drawing != NULL) {
+        r2d_draw_drawing_image(c, rec, src != NULL ? &sr : NULL, dst, tint);
+        return;
+    }
 
     rec->last_used_frame = lnv_gpu_current_frame(c->r2d->device);
     if (rec->draw_hdr != NULL) {
@@ -2682,6 +2708,10 @@ void lnv_canvas_draw_nine_patch(LnvCanvas *c, LnvRender2DImage image, LnvInsets 
     rec = lnv_r2d_image_get_(c->r2d, image);
     if (rec == NULL) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_STALE_HANDLE, "lnv_canvas_draw_nine_patch: stale image handle");
+        return;
+    }
+    if (rec->drawing != NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_UNSUPPORTED, "lnv_canvas_draw_nine_patch: the image is a drawing and has no pixels");
         return;
     }
     if (!r2d_finite_rect(dst) ||

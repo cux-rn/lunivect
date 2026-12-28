@@ -123,6 +123,8 @@ if(NOT ANDROID AND NOT IOS)
                 target_compile_definitions(lnv_styles_unused PRIVATE LNV_TEST_WITH_TEXT)
                 target_compile_definitions(lnv_styles_used PRIVATE LNV_TEST_WITH_TEXT)
             endif()
+            # A drawing without dashes and masks does not bring in what draws them (RFC-0056).
+            lnv_add_parts_test(drawing.unused_parts lnv_drawing_parts render2d/unused_drawing_parts_main.c Lunivect::Render2D drawing)
             if(TARGET Lunivect::UI AND TARGET Lunivect::Text)
                 lnv_add_parts_test(ui.unused_styles lnv_ui_styles render2d/unused_styles_main.c Lunivect::UI ui)
                 target_compile_definitions(lnv_ui_styles_unused PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
@@ -493,7 +495,7 @@ endif()
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
-        ${name}_together.${suite} ${name}_effects.${suite} ${name}_warp.${suite} ${name}_color.${suite})
+        ${name}_together.${suite} ${name}_effects.${suite} ${name}_warp.${suite} ${name}_color.${suite} ${name}_drawing.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
     # RFC-0029 section 5
     add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke ${_prefix}.style_curves)
@@ -504,10 +506,11 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_effects.${suite} COMMAND ${target} ${_prefix}.effects)   # RFC-0052
     add_test(NAME ${name}_warp.${suite} COMMAND ${target} ${_prefix}.warp)   # RFC-0053
     add_test(NAME ${name}_color.${suite} COMMAND ${target} ${_prefix}.color)   # RFC-0055
+    add_test(NAME ${name}_drawing.${suite} COMMAND ${target} ${_prefix}.drawing)   # RFC-0056
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
              --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
-             --skip=${_prefix}.effects --skip=${_prefix}.warp --skip=${_prefix}.color --skip=${_prefix}.far_corners)
+             --skip=${_prefix}.effects --skip=${_prefix}.warp --skip=${_prefix}.color --skip=${_prefix}.drawing --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
@@ -539,6 +542,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_effects.c
         render2d/test_render2d_warp.c
         render2d/test_render2d_color.c
+        render2d/test_drawing.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -578,7 +582,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     lnv_apply_defaults(lnv_render2d_tests)
     add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
     set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
-    add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles. render2d.warp. render2d.color.)
+    add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles. render2d.warp. render2d.color. render2d.drawing.)
     set_tests_properties(render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(suite ${_lnv_r2d_suites})
         lnv_add_render2d_tests(lnv_render2d_tests render2d ${suite} "unit")
@@ -1202,6 +1206,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_tilt.c
         ui/test_ui_glass.c
         ui/test_ui_wide_color.c
+        ui/test_ui_drawing.c
         ui/test_ui_sticky.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
@@ -1627,6 +1632,7 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_RENDER2D)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/drawing.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_effects.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_particles.h")
     endif()
@@ -1753,7 +1759,8 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_collate Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
-    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes) # T2-R2D-02, T6-FX-03b, T6-FX-08
+    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes drawing) # T2-R2D-02, T6-FX-03b, T6-FX-08, T6-PAR-11
+    set(LNV_FUZZ_LIB_drawing Lunivect::Core)   # with a canvas of its own
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
     set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
     set(LNV_FUZZ_LIB_particle_homes Lunivect::Render2D)
@@ -2065,7 +2072,7 @@ foreach(t ${LNV_FUZZ_TARGETS})
     # Corpus replay (all compilers): regression test over the checked-in seed corpus.
     add_executable(lnv_fuzz_${t}_replay fuzz/fuzz_${t}.c fuzz/replay_main.c)
     target_link_libraries(lnv_fuzz_${t}_replay PRIVATE ${LNV_FUZZ_LIB_${t}})
-    if(t STREQUAL "r2d_path")
+    if(t STREQUAL "r2d_path" OR t STREQUAL "drawing")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
     elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc" OR t STREQUAL "user_dirs" OR t STREQUAL "collate")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")
@@ -2095,7 +2102,7 @@ foreach(t ${LNV_FUZZ_TARGETS})
         endif()
         add_executable(lnv_fuzz_${t} fuzz/fuzz_${t}.c)
         target_link_libraries(lnv_fuzz_${t} PRIVATE ${LNV_FUZZ_LIB_${t}})
-        if(t STREQUAL "r2d_path")
+        if(t STREQUAL "r2d_path" OR t STREQUAL "drawing")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
         elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc" OR t STREQUAL "user_dirs" OR t STREQUAL "collate")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")

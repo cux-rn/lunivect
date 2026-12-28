@@ -1537,6 +1537,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
 #endif
     r->canvas.white_nits = white_nits;
     r->canvas.headroom = headroom;
+    r->canvas.current = lnv_color8(0u, 0u, 0u, 255u);
     r->canvas.error = LNV_OK;
     r->canvas.current_pass = 0u;
     r->canvas.pass_origin_x = 0;

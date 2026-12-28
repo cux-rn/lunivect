@@ -9,6 +9,9 @@ set(LNV_RENDER2D_SOURCES
     canvas.c
     cube_lut.c
     curves.c
+    drawing.c
+    drawing_masks.c
+    drawing_shapes.c
     edge_fade.c
     effects/bevel.c
     effects/chroma_key.c
@@ -45,6 +48,7 @@ set(LNV_RENDER2D_SOURCES
     stroke.c
     warp.c
     wide.c
+    image_drawing.c
     image_hdr.c
     yuv.c)
 if(LNV_ENABLE_TEXT)

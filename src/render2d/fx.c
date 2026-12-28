@@ -239,6 +239,10 @@ static bool r2d_fx_pattern(LnvCanvas *c, const LnvCanvasPaint *p, const char *fn
                              "%s: the pattern has no image, or one that is destroyed", fn);
         return false;
     }
+    if (rec->drawing != NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_UNSUPPORTED, "%s: the image of the pattern is a drawing and has no pixels", fn);
+        return false;
+    }
     rec->last_used_frame = lnv_gpu_current_frame(r->device);
     w = p->tile.w > 0.0f && p->tile.h > 0.0f ? p->tile.w : (float)rec->width;
     h = p->tile.w > 0.0f && p->tile.h > 0.0f ? p->tile.h : (float)rec->height;

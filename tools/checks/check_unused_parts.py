@@ -50,6 +50,8 @@ RENDER2D_PARTS = {
     "pictures in half floats": r"\b_?lnv_render2d_image_create_hdr\b",
     # VideoView is one of the built-in widgets, but draws nothing until lnv_video_view_set_frame gives it a frame.
     "video": r"\b_?(?:lnv_canvas_draw_yuv|lnv_r2d_yuv_\w+|lnv_shader_render2d_yuv_\w+)\b",
+    # An image or an icon may be a drawing, and that alone does not bring in the code that plays one.
+    "drawings": r"\b_?(?:lnv_drawing_create|lnv_canvas_draw_drawing|lnv_render2d_image_from_drawing)\b",
     "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
 }
 # With all built-in widgets registered. They fade the edges of what scrolls.
@@ -67,7 +69,9 @@ IMAGE_PARTS = {
     "main colors": r"\b_?lnv_image_main_colors\b",
     "colors that files describe": r"\b_?lnv_image_(?:color_(?:srgb|wide|info)|icc_|decode_wide)\b",
 }
-ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
+DRAWING_PARTS = {name: RENDER2D_PARTS[name] for name in ("styles of RFC-0029 section 5", "strokes with dashes", "fills with patterns",
+                                                         "blend modes with a shader", "ready-made effects")}
+ALL_PARTS = {"drawing": DRAWING_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 
 def in_program(map_text):
