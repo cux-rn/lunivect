@@ -1044,8 +1044,13 @@ static LnvResult r2d_ramps_create(LnvRender2D *r, LnvR2dRamps_ *t, bool wide)
     return res;
 }
 
-/* The brightest since the last call. App decides with it whether the screen needs light above white (src/app). */
+/* For src/app, which declares them too: */
+LNV_EXTERN_C_BEGIN
 float lnv_r2d_take_light_(LnvRender2D *r);
+uint64_t lnv_r2d_take_plain_(LnvRender2D *r);
+LNV_EXTERN_C_END
+
+/* The brightest since the last call. App decides with it whether the screen needs light above white. */
 float lnv_r2d_take_light_(LnvRender2D *r)
 {
     const float light = r->light;
@@ -1056,7 +1061,6 @@ float lnv_r2d_take_light_(LnvRender2D *r)
 #if defined(LNV_DEBUG)
 /* The floating-point texture that was drawn into last as if its values were linear, or 0. App warns with it when a frame callback
  * forgets LnvAppFrame::encoding. */
-uint64_t lnv_r2d_take_plain_(LnvRender2D *r);
 uint64_t lnv_r2d_take_plain_(LnvRender2D *r)
 {
     const uint64_t id = r->plain_target;
