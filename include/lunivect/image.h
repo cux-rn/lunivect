@@ -226,8 +226,8 @@ typedef struct LnvImageColor {
 
 /**
  * Extract the dominant colours of a straight RGBA8 image, sorted most frequent first.
- * Transparent pixels (alpha < 128) are ignored; if none remain, `*out_count` is 0. Deterministic
- * across platforms; links no image decoders.
+ * Transparent pixels (alpha < 128) are ignored; if none remain, `*out_count` is 0. The same picture gives the
+ * same colours on every platform. Looks at 128 x 128 pixels at most; takes about 80 KB of stack and links no decoder.
  * @param max_colors Maximum number of colours to return (1..16).
  * @thread any-thread
  * @ownership Borrows `rgba`; writes `out_colors[0..*out_count-1]` and `*out_count`.
@@ -240,7 +240,7 @@ LNV_API LnvResult lnv_image_main_colors(const uint8_t *rgba, uint32_t width, uin
 /**
  * Pick one lively colour from `colors[0..count-1]` as an accent colour and adjust its Oklab
  * lightness (keeping hue and chroma) until its WCAG contrast against `background` is at least 3:1.
- * Returns false if all colours are grey / achromatic or inputs are empty.
+ * Returns false if all of them are grey, or have a `share` of 0, or if there are none.
  * @thread any-thread
  * @ownership Borrows `colors`; writes `*out_accent` on true.
  * @return true if a chromatic accent was produced, false otherwise.

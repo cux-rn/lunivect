@@ -579,11 +579,70 @@ static void test_provider_codecs(void)
     lnv_context_destroy(ctx);
 }
 
+/* The size that lnv_image_info gives, that of the decoded picture, and that of the animation are one. */
+static void check_one_size_(LnvContext *ctx, const LnvImageCodec *codec, const unsigned char *data, size_t len, uint32_t w, uint32_t h, bool alpha)
+{
+    LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
+    LnvImageAnimationDesc ad = lnv_image_animation_desc_default();
+    LnvImageAnimationInfo ai;
+    LnvImageAnimation *a = NULL;
+    LnvImageInfo info;
+    LnvImageFrame f;
+    LnvImage img;
+    dd.codecs = ad.codecs = &codec;
+    dd.codec_count = ad.codec_count = codec != NULL ? 1u : 0u;
+    LNV_CHECK_OK(lnv_image_info(ctx, data, len, &info));
+    LNV_CHECK(info.width == w && info.height == h && info.has_alpha == alpha);
+    LNV_REQUIRE(lnv_image_decode(ctx, data, len, &dd, &img) == LNV_OK);
+    LNV_CHECK(img.width == w && img.height == h);
+    LNV_REQUIRE(lnv_image_animation_create(ctx, data, len, &ad, &a) == LNV_OK);
+    LNV_CHECK_OK(lnv_image_animation_info(a, &ai));
+    LNV_CHECK(ai.width == w && ai.height == h && ai.has_alpha == alpha);
+    LNV_REQUIRE(lnv_image_animation_next(a, &f) == LNV_OK);
+    LNV_CHECK(f.stride == img.stride && memcmp(f.pixels, img.pixels, img.pixels_size) == 0);
+    lnv_image_animation_destroy(a);
+    lnv_image_free(&img);
+}
+
+static void test_one_size_for_all(void)
+{
+    LnvContext *ctx = NULL;
+    size_t len = 0u;
+    unsigned char *data = ic_read_data_("still_opaque.gif", &len);
+    LnvImageInfo info;
+
+    LNV_REQUIRE(data != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_CHECK_OK(lnv_image_info(ctx, data, len, &info));
+    /* Some programs write a screen that is smaller than the first frame, or none at all. Browsers make it as large as that frame. */
+    data[6] = 5u;
+    data[8] = 3u;
+    check_one_size_(ctx, lnv_image_codec_gif(), data, len, info.width, info.height, false);
+    data[6] = data[7] = data[8] = data[9] = 0u;
+    check_one_size_(ctx, lnv_image_codec_gif(), data, len, info.width, info.height, false);
+    /* A larger one leaves something open around it. */
+    data[6] = (unsigned char)(info.width + 3u);
+    data[8] = (unsigned char)(info.height + 1u);
+    check_one_size_(ctx, lnv_image_codec_gif(), data, len, info.width + 3u, info.height + 1u, true);
+    free(data);
+
+    /* The frames of these do not cover the whole picture, or are taken away: that is transparent, whatever the header says. */
+    data = ic_read_data_("anim_webp_ops.webp", &len);
+    LNV_REQUIRE(data != NULL);
+    data[20] = (unsigned char)(data[20] & ~0x10u);
+    LNV_REQUIRE(lnv_image_info(ctx, data, len, &info) == LNV_OK);
+    check_one_size_(ctx, lnv_image_codec_webp(), data, len, info.width, info.height, true);
+    free(data);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(image_codecs) = {
     {"image_codecs.detect_and_info_no_codec", test_detect_and_info_no_codec},
     {"image_codecs.missing_codec_and_args", test_missing_codec_and_args},
     {"image_codecs.decode_reference_pixels", test_decode_reference_pixels},
     {"image_codecs.limits_invalid_and_oom", test_limits_invalid_and_oom},
     {"image_codecs.provider_codecs", test_provider_codecs},
+    {"image_codecs.one_size_for_all", test_one_size_for_all},
 };
 LNV_TEST_SUITE_COUNT(image_codecs);

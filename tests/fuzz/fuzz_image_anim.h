@@ -55,8 +55,11 @@ static int lnv_fuzz_image_anim_(const uint8_t *data, size_t size, LnvImageFormat
     LnvImageAnimationInfo info;
     LnvImageFrame f1, f2;
     uint32_t frames = 0u, max_frames = 32u;
-    size_t canvas_bytes;
-    volatile uint32_t sink = 0u;
+    size_t canvas_bytes, i;
+    LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
+    LnvImageInfo header;
+    LnvImage still;
+    uint8_t *before;                  /* the frame before this one */
 
     if (lnv_image_detect(data, size) != want) return 0;
     ad.limits.max_width = 512u;
@@ -77,6 +80,14 @@ static int lnv_fuzz_image_anim_(const uint8_t *data, size_t size, LnvImageFormat
     if (lnv_image_animation_info(a1, &info) != LNV_OK) abort();
     if (info.width == 0u || info.height == 0u || info.width > 512u || info.height > 512u) abort();
     canvas_bytes = (size_t)info.width * (size_t)info.height * 4u;
+    if (lnv_image_info(ctx, data, size, &header) != LNV_OK || header.width != info.width || header.height != info.height) abort();
+    if (header.has_alpha && !info.has_alpha) abort();
+    dd.codecs = ad.codecs;
+    dd.codec_count = ad.codec_count;
+    memset(&still, 0, sizeof(still));
+    (void)lnv_image_decode(ctx, data, size, &dd, &still);
+    before = (uint8_t *)malloc(canvas_bytes);
+    if (before == NULL) abort();
 
     while (frames < max_frames) {
         LnvResult r1 = lnv_image_animation_next(a1, &f1);
@@ -87,7 +98,27 @@ static int lnv_fuzz_image_anim_(const uint8_t *data, size_t size, LnvImageFormat
         if (f1.dirty_x > info.width || f1.dirty_y > info.height ||
             f1.dirty_width > info.width - f1.dirty_x || f1.dirty_height > info.height - f1.dirty_y) abort();
         if (memcmp(f1.pixels, f2.pixels, canvas_bytes) != 0) abort(); /* no uninitialized heap contents */
-        sink += f1.pixels[0] + f1.pixels[canvas_bytes - 1u];
+        if (frames > 0u) {                /* what is not in the rectangle has not changed */
+            uint32_t y;
+            for (y = 0u; y < info.height; ++y) {
+                const size_t row = (size_t)y * f1.stride, from = (size_t)f1.dirty_x * 4u, to = from + (size_t)f1.dirty_width * 4u;
+                if (y < f1.dirty_y || y - f1.dirty_y >= f1.dirty_height) {
+                    if (memcmp(f1.pixels + row, before + row, f1.stride) != 0) abort();
+                } else if (memcmp(f1.pixels + row, before + row, from) != 0 ||
+                           memcmp(f1.pixels + row + to, before + row + to, f1.stride - to) != 0) {
+                    abort();
+                }
+            }
+        } else if (still.pixels != NULL && header.format != LNV_IMAGE_FORMAT_PNG) {
+            /* The picture of a PNG that moves does not have to be one of its frames. */
+            if (still.width != info.width || still.height != info.height || memcmp(still.pixels, f1.pixels, canvas_bytes) != 0) abort();
+        }
+        if (!info.has_alpha) {
+            for (i = 3u; i < canvas_bytes; i += 4u) {
+                if (f1.pixels[i] != 255u) abort();
+            }
+        }
+        memcpy(before, f1.pixels, canvas_bytes);
         frames++;
     }
 
@@ -104,7 +135,8 @@ static int lnv_fuzz_image_anim_(const uint8_t *data, size_t size, LnvImageFormat
 
     lnv_image_animation_destroy(a2);
     lnv_image_animation_destroy(a1);
-    (void)sink;
+    lnv_image_free(&still);
+    free(before);
     return 0;
 }
 

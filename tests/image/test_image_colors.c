@@ -139,6 +139,51 @@ static void test_synthetic_palette_merge_and_determinism(void)
     }
 }
 
+/* A picture with many colours and one with only greys: the numbers are those of every machine. */
+static void test_same_on_every_machine(void)
+{
+    static const LnvColor8 many[6] = {{74u, 138u, 60u, 255u}, {175u, 73u, 69u, 255u}, {61u, 88u, 29u, 255u},
+                                       {167u, 137u, 148u, 255u}, {123u, 51u, 31u, 255u}, {48u, 37u, 5u, 255u}};
+    static uint8_t img[200 * 150 * 4];
+    LnvImageColor cols[16];
+    uint32_t x, y, i, cnt = 0u, seed = 1u;
+    LnvColor8 accent;
+
+    for (y = 0u; y < 150u; ++y) {
+        for (x = 0u; x < 200u; ++x) {
+            uint8_t *p = img + (y * 200u + x) * 4u;
+            seed = seed * 1103515245u + 12345u;
+            p[0] = (uint8_t)(x + (seed >> 28));
+            p[1] = (uint8_t)(y + ((seed >> 24) & 31u));
+            p[2] = (uint8_t)((x * y) >> 7);
+            p[3] = 255u;
+        }
+    }
+    LNV_REQUIRE(lnv_image_main_colors(img, 200u, 150u, 800u, cols, 6u, &cnt) == LNV_OK);
+    LNV_CHECK_EQ_U64(cnt, 6u);
+    for (i = 0u; i < cnt && i < 6u; ++i) {
+        if (memcmp(&cols[i].color, &many[i], sizeof(LnvColor8)) == 0) continue;
+        lnv_test_failf(__FILE__, __LINE__, "colour %u is {%uu, %uu, %uu, 255u}, share %f", (unsigned)i, cols[i].color.r, cols[i].color.g,
+                       cols[i].color.b, (double)cols[i].share);
+    }
+    LNV_CHECK(lnv_image_accent_color(cols, cnt, lnv_color8(255u, 255u, 255u, 255u), &accent));
+    LNV_CHECK_EQ_U64((uint32_t)accent.r << 16 | (uint32_t)accent.g << 8 | accent.b, 0x4A8A3Cu);
+    LNV_CHECK(lnv_image_accent_color(cols, cnt, lnv_color8(200u, 200u, 200u, 255u), &accent));
+    LNV_CHECK_EQ_U64((uint32_t)accent.r << 16 | (uint32_t)accent.g << 8 | accent.b, 0x3E7D2Fu);
+
+    /* All greys lie in the middle of a cell of a and b; between two, the last bit of a number would decide which. */
+    for (y = 0u; y < 150u; ++y) {
+        for (x = 0u; x < 200u; ++x) {
+            uint8_t *p = img + (y * 200u + x) * 4u;
+            p[0] = p[1] = p[2] = (uint8_t)(x + y / 3u);
+        }
+    }
+    LNV_REQUIRE(lnv_image_main_colors(img, 200u, 150u, 800u, cols, 16u, &cnt) == LNV_OK);
+    LNV_CHECK(cnt >= 6u && cnt <= 9u);
+    for (i = 0u; i < cnt; ++i) LNV_CHECK(cols[i].color.r == cols[i].color.g && cols[i].color.g == cols[i].color.b);
+    LNV_CHECK(!lnv_image_accent_color(cols, cnt, lnv_color8(0u, 0u, 0u, 255u), &accent));
+}
+
 static void test_accent_contrast_and_grey(void)
 {
     LnvImageColor greys[3] = {
@@ -193,6 +238,7 @@ static void test_accent_contrast_and_grey(void)
 LNV_TEST_SUITE(image_colors) = {
     {"image_colors.solid_transparent_and_args", test_solid_transparent_and_args},
     {"image_colors.synthetic_palette_merge_and_determinism", test_synthetic_palette_merge_and_determinism},
+    {"image_colors.same_on_every_machine", test_same_on_every_machine},
     {"image_colors.accent_contrast_and_grey", test_accent_contrast_and_grey},
 };
 LNV_TEST_SUITE_COUNT(image_colors);

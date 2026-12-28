@@ -146,70 +146,61 @@ LnvResult lnv_image_find_codec_(LnvContext *ctx, const char *fn, LnvImageFormat 
     return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: unsupported image format", fn);
 }
 
-/* Header-only GIF parser: reads logical screen dimensions and scans blocks for transparency
- * (GCE transparent flag or sub-rect frame smaller than the logical screen). */
-LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned char *p, size_t size, LnvImageInfo *out)
+/* Over the blocks of an extension or of a frame, to behind the empty one that ends them, or to the end of the file. */
+static size_t lnv_image_gif_skip_(const unsigned char *p, size_t size, size_t off)
 {
-    uint32_t w, h;
+    while (off < size) {
+        const size_t block = p[off++];
+        if (block == 0u) break;
+        off = block > size - off ? size : off + block;
+    }
+    return off;
+}
+
+/* Goes through a GIF without decoding: its size, whether something in it is transparent, and how often it is shown (0: for ever). */
+LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned char *p, size_t size, LnvImageInfo *out, uint32_t *out_loops)
+{
+    uint32_t w, h, loops = 1u;
     size_t off = 13u;
-    bool has_alpha = false;
+    bool has_alpha = false, first = true;
     if (size < 13u) return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "%s: truncated GIF header", fn);
     w = lnv_image_le16_(p + 6);
     h = lnv_image_le16_(p + 8);
-    if (w == 0u || h == 0u) return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "%s: empty GIF (%ux%u)", fn, w, h);
-    if ((p[10] & 0x80u) != 0u) {
-        size_t gct = 3u * ((size_t)1u << ((p[10] & 7u) + 1u));
-        if (gct > size - off) return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "%s: truncated GIF global colour table", fn);
-        off += gct;
-    }
-    while (off < size) {
-        unsigned char intro = p[off++];
-        if (intro == 0x3Bu) break;
-        if (intro == 0x21u) {
-            unsigned char label;
-            if (off >= size) break;
-            label = p[off++];
-            if (label == 0xF9u && off + 5u <= size && p[off] >= 4u) {
-                if ((p[off + 1u] & 1u) != 0u) has_alpha = true;
+    if ((p[10] & 0x80u) != 0u) off += (size_t)3u << ((p[10] & 7u) + 1u);   /* the palette of all frames */
+    while (off < size && (p[off] == 0x21u || p[off] == 0x2Cu)) {
+        const unsigned char *b = p + off;
+        const size_t left = size - off;
+        if (b[0] == 0x21u) {
+            if (left >= 5u && b[1] == 0xF9u && b[2] >= 4u && (b[3] & 1u) != 0u) has_alpha = true;
+            /* An extension of Netscape, which all others have taken over: how often to do it again after the first time. */
+            if (left >= 18u && b[1] == 0xFFu && b[2] == 11u && b[14] == 3u && b[15] == 1u &&
+                (memcmp(b + 3, "NETSCAPE2.0", 11u) == 0 || memcmp(b + 3, "ANIMEXTS1.0", 11u) == 0)) {
+                loops = lnv_image_le16_(b + 16);
+                if (loops != 0u) loops++;
             }
-            while (off < size) {
-                size_t blk = p[off++];
-                if (blk == 0u) break;
-                if (blk > size - off) { off = size; break; }
-                off += blk;
-            }
-        } else if (intro == 0x2Cu) {
-            uint32_t fx, fy, fw, fh;
-            unsigned char packed;
-            if (size - off < 9u) break;
-            fx = lnv_image_le16_(p + off);
-            fy = lnv_image_le16_(p + off + 2u);
-            fw = lnv_image_le16_(p + off + 4u);
-            fh = lnv_image_le16_(p + off + 6u);
-            packed = p[off + 8u];
-            off += 9u;
-            if (fx != 0u || fy != 0u || fw < w || fh < h) has_alpha = true;
-            if ((packed & 0x80u) != 0u) {
-                size_t lct = 3u * ((size_t)1u << ((packed & 7u) + 1u));
-                if (lct > size - off) break;
-                off += lct;
-            }
-            if (off >= size) break;
-            off++; /* LZW minimum code size */
-            while (off < size) {
-                size_t blk = p[off++];
-                if (blk == 0u) break;
-                if (blk > size - off) { off = size; break; }
-                off += blk;
-            }
+            off = left < 2u ? size : lnv_image_gif_skip_(p, size, off + 2u);
         } else {
-            break;
+            uint32_t x1, y1;
+            if (left < 10u) break;
+            x1 = (uint32_t)lnv_image_le16_(b + 1) + lnv_image_le16_(b + 5);
+            y1 = (uint32_t)lnv_image_le16_(b + 3) + lnv_image_le16_(b + 7);
+            if (first) {   /* as browsers do, and Wuffs */
+                if (w < x1) w = x1;
+                if (h < y1) h = y1;
+                first = false;
+            }
+            if (b[1] != 0u || b[2] != 0u || b[3] != 0u || b[4] != 0u || x1 < w || y1 < h) has_alpha = true;
+            off += 11u;   /* with the smallest code size */
+            if ((b[9] & 0x80u) != 0u) off += (size_t)3u << ((b[9] & 7u) + 1u);
+            off = lnv_image_gif_skip_(p, size, off);
         }
     }
+    if (w == 0u || h == 0u) return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "%s: empty GIF (%ux%u)", fn, (unsigned)w, (unsigned)h);
     out->format = LNV_IMAGE_FORMAT_GIF;
     out->width = w;
     out->height = h;
     out->has_alpha = has_alpha;
+    if (out_loops != NULL) *out_loops = loops;
     return LNV_OK;
 }
 
@@ -241,7 +232,7 @@ LnvResult lnv_image_webp_info_(LnvContext *ctx, const char *fn, const unsigned c
         if (ck_size < 10u || size < 30u) return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "%s: truncated VP8X header", fn);
         w = lnv_image_le24_(p + 24) + 1u;
         h = lnv_image_le24_(p + 27) + 1u;
-        has_alpha = (p[20] & 0x10u) != 0u;
+        has_alpha = (p[20] & 0x12u) != 0u;   /* has alpha, or moves: frames do not have to cover all of it */
     } else {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "%s: unknown WebP chunk", fn);
     }
@@ -338,7 +329,7 @@ LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size, LnvImag
     LNV_VERIFY_ARG(ctx != NULL && (data != NULL || size == 0));
     fmt = lnv_image_detect(data, size);
     if (fmt == LNV_IMAGE_FORMAT_GIF) {
-        return lnv_image_gif_info_(ctx, "lnv_image_info", (const unsigned char *)data, size, out_info);
+        return lnv_image_gif_info_(ctx, "lnv_image_info", (const unsigned char *)data, size, out_info, NULL);
     }
     if (fmt == LNV_IMAGE_FORMAT_WEBP) {
         return lnv_image_webp_info_(ctx, "lnv_image_info", (const unsigned char *)data, size, out_info);
@@ -648,6 +639,7 @@ LnvResult lnv_image_png_anim_probe_(LnvContext *ctx, const void *data, size_t si
         }
         out_info->frame_count = actl_frames;
         out_info->loop_count = actl_plays;
+        if (actl_frames > 1u) out_info->has_alpha = true;   /* a frame may be cleared after it was shown */
     } else {
         out_info->frame_count = 1u;
         out_info->loop_count = 1u;

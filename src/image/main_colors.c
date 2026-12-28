@@ -1,36 +1,43 @@
 /*
- * Lunivect Image - deterministic dominant colour extraction & accent colour selection (RFC-0049 §5).
+ * Lunivect Image - the main colours of a picture, and an accent colour from them (RFC-0049 §5).
  * SPDX-License-Identifier: MIT
  *
- * Self-contained and links no image decoders: subsamples at most 128x128 opaque pixels, builds a
- * 5-bit Oklab histogram in a fixed stack table (the entire sRGB gamut spans <= 3,715 5-bit Oklab
- * cells), selects seeds >= 0.12 apart from highest-count cells, runs 8 weighted k-means rounds,
- * and merges clusters closer than 0.08. Uses double precision with deterministic range-reduced
- * cube root and tie-breakers so 8-bit outputs match across all five platforms.
+ * No decoder and no heap; about 80 KB of stack. At most 128 x 128 pixels are looked at. They are counted in cells of Oklab, the fullest
+ * cells that are 0.12 apart are where 8 rounds of k-means begin, and results closer than 0.08 are one.
+ *
+ * Every machine has to give the same colours, and compilers may round a * b + c once or twice. So only the way from sRGB to Oklab and
+ * back is floating point; between them everything is counted in whole 1/65536, where that last bit does not show.
  */
 #include "lunivect/image.h"
 
 #include <math.h>
 #include <string.h>
 
-#define LNV_MC_HT_SIZE_ 8192u
-#define LNV_MC_HT_MASK_ (LNV_MC_HT_SIZE_ - 1u)
+#define LNV_MC_SAMPLES_ 128u            /* in each direction */
+#define LNV_MC_SLOTS_ 8192u             /* a power of two, more than twice as many as there are cells inside of sRGB (3,715) */
 #define LNV_MC_MAX_CELLS_ 4096u
-#define LNV_MC_MAX_CLUSTERS_ 16u
+#define LNV_MC_MAX_COLORS_ 16u
+#define LNV_MC_ONE_ 65536.0
+#define LNV_MC_SEED_APART_ 7864         /* 0.12 */
+#define LNV_MC_SAME_ 5243               /* 0.08 */
+
+typedef struct LnvMcOklab_ {
+    double l, a, b;
+} LnvMcOklab_;
+
+typedef struct LnvMcPoint_ {
+    int32_t l, a, b;                    /* 1/65536 */
+} LnvMcPoint_;
 
 typedef struct LnvMcCell_ {
-    uint16_t key;
-    uint16_t count;
-    float sl;
-    float sa;
-    float sb;
+    LnvMcPoint_ at;                     /* the sum of its pixels, then their mean */
+    uint16_t key, count;
 } LnvMcCell_;
 
-typedef struct LnvMcLab_ {
-    double l;
-    double a;
-    double b;
-} LnvMcLab_;
+typedef struct LnvMcCluster_ {
+    LnvMcPoint_ at;
+    uint32_t count;
+} LnvMcCluster_;
 
 static double lnv_mc_srgb_to_lin_(uint8_t v)
 {
@@ -40,52 +47,37 @@ static double lnv_mc_srgb_to_lin_(uint8_t v)
 
 static uint8_t lnv_mc_lin_to_srgb_(double c)
 {
-    double s;
-    int q;
     if (c <= 0.0) return 0u;
     if (c >= 1.0) return 255u;
-    s = c <= 0.0031308 ? (12.92 * c) : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
-    q = (int)(s * 255.0 + 0.5);
-    if (q < 0) q = 0;
-    if (q > 255) q = 255;
-    return (uint8_t)q;
+    c = c <= 0.0031308 ? (12.92 * c) : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
+    return (uint8_t)(c * 255.0 + 0.5);
 }
 
-/* Portable, deterministic cube root for x >= 0 via power-of-8 range reduction + Newton steps. */
+/* Not cbrt(): its last bits are different from one C library to the next, and it is slower. Good to 1e-9. */
 static double lnv_mc_cbrt_(double x)
 {
     double scale = 1.0, y;
-    int i;
     if (x <= 0.0) return 0.0;
-    while (x < 0.125) {
-        x *= 8.0;
-        scale *= 0.5;
-    }
-    while (x > 1.0) {
-        x *= 0.125;
-        scale *= 2.0;
-    }
-    /* Initial polynomial approximation on [0.125, 1.0] followed by 6 Newton iterations -> full double precision. */
-    y = 0.5 + 0.5 * x;
-    for (i = 0; i < 6; ++i) {
-        y = (2.0 * y + x / (y * y)) * (1.0 / 3.0);
-    }
+    for (; x < 0.125; x *= 8.0) scale *= 0.5;
+    y = ((0.59212515 * x - 1.3856879) * x + 1.45793371) * x + 0.34087261;   /* 0.5 % off between 1/8 and 1 */
+    y = (2.0 * y + x / (y * y)) / 3.0;
+    y = (2.0 * y + x / (y * y)) / 3.0;
     return y * scale;
 }
 
-static LnvMcLab_ lnv_mc_lin_to_oklab_(double r, double g, double b)
+static LnvMcOklab_ lnv_mc_lin_to_oklab_(double r, double g, double b)
 {
     double l_ = lnv_mc_cbrt_(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
     double m_ = lnv_mc_cbrt_(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
     double s_ = lnv_mc_cbrt_(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-    LnvMcLab_ out;
+    LnvMcOklab_ out;
     out.l = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
     out.a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
     out.b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
     return out;
 }
 
-static LnvColor8 lnv_mc_oklab_to_srgb_(LnvMcLab_ c)
+static LnvColor8 lnv_mc_oklab_to_srgb_(LnvMcOklab_ c)
 {
     double l_ = c.l + 0.3963377774 * c.a + 0.2158037573 * c.b;
     double m_ = c.l - 0.1055613458 * c.a - 0.0638541728 * c.b;
@@ -99,353 +91,271 @@ static LnvColor8 lnv_mc_oklab_to_srgb_(LnvMcLab_ c)
     return lnv_color8(lnv_mc_lin_to_srgb_(r), lnv_mc_lin_to_srgb_(g), lnv_mc_lin_to_srgb_(b), 255u);
 }
 
-static double lnv_mc_dist2_(LnvMcLab_ x, LnvMcLab_ y)
+static int32_t lnv_mc_fixed_(double v)
 {
-    double dl = x.l - y.l, da = x.a - y.a, db = x.b - y.b;
+    return (int32_t)floor(v * LNV_MC_ONE_ + 0.5);
+}
+
+static int32_t lnv_mc_mean_(int64_t sum, uint32_t count)
+{
+    int64_t half = (int64_t)(count / 2u);
+    return (int32_t)((sum >= 0 ? sum + half : sum - half) / (int64_t)count);
+}
+
+static int64_t lnv_mc_dist2_(LnvMcPoint_ x, LnvMcPoint_ y)
+{
+    int64_t dl = x.l - y.l, da = x.a - y.a, db = x.b - y.b;
     return dl * dl + da * da + db * db;
 }
 
-static uint16_t lnv_mc_cell_key_(LnvMcLab_ lab)
+static uint32_t lnv_mc_clamp31_(int32_t v)
 {
-    int ql = (int)(lab.l * 32.0);
-    int qa = (int)((lab.a + 0.4) * 40.0); /* / 0.8 * 32.0 */
-    int qb = (int)((lab.b + 0.4) * 40.0);
-    if (ql < 0) ql = 0; else if (ql > 31) ql = 31;
-    if (qa < 0) qa = 0; else if (qa > 31) qa = 31;
-    if (qb < 0) qb = 0; else if (qb > 31) qb = 31;
-    return (uint16_t)((ql << 10) | (qa << 5) | qb);
+    return v < 0 ? 0u : v > 31 ? 31u : (uint32_t)v;
+}
+
+/* 32 steps of L from 0 to 1, and of a and b from -0.4 to 0.4. Grey is in the middle of a step of a and b, not between two. */
+static uint16_t lnv_mc_key_(LnvMcPoint_ p)
+{
+    uint32_t l = lnv_mc_clamp31_(p.l / 2048);
+    uint32_t a = lnv_mc_clamp31_(((p.a + 26214) * 40 + 32768) / 65536);
+    uint32_t b = lnv_mc_clamp31_(((p.b + 26214) * 40 + 32768) / 65536);
+    return (uint16_t)(l << 10 | a << 5 | b);
+}
+
+/* Counts the pixels in `cells`; returns how many of these there are. */
+static uint32_t lnv_mc_count_(const uint8_t *rgba, uint32_t width, uint32_t height, size_t stride, LnvMcCell_ *cells, uint32_t *out_total)
+{
+    double lin[256];
+    uint16_t slots[LNV_MC_SLOTS_];      /* 1 + the cell */
+    const uint32_t step_x = (width - 1u) / LNV_MC_SAMPLES_ + 1u, step_y = (height - 1u) / LNV_MC_SAMPLES_ + 1u;
+    const uint32_t nx = (width - 1u) / step_x + 1u, ny = (height - 1u) / step_y + 1u;
+    uint32_t used = 0u, total = 0u, i, ix, iy;
+    LnvMcPoint_ at = {0, 0, 0};
+    const uint8_t *last = NULL;         /* neighbours are often the same */
+
+    for (i = 0u; i < 256u; ++i) lin[i] = lnv_mc_srgb_to_lin_((uint8_t)i);
+    memset(slots, 0, sizeof(slots));
+    for (iy = 0u; iy < ny; ++iy) {
+        const uint8_t *row = rgba + (size_t)(iy * step_y) * stride;
+        for (ix = 0u; ix < nx; ++ix) {
+            const uint8_t *p = row + (size_t)(ix * step_x) * 4u;
+            uint32_t slot;
+            uint16_t key;
+            LnvMcCell_ *c;
+            if (p[3] < 128u) continue;
+            if (last == NULL || memcmp(last, p, 3u) != 0) {
+                LnvMcOklab_ lab = lnv_mc_lin_to_oklab_(lin[p[0]], lin[p[1]], lin[p[2]]);
+                at.l = lnv_mc_fixed_(lab.l);
+                at.a = lnv_mc_fixed_(lab.a);
+                at.b = lnv_mc_fixed_(lab.b);
+                last = p;
+            }
+            key = lnv_mc_key_(at);
+            slot = (key * 2654435761u) >> 19;
+            while (slots[slot] != 0u && cells[slots[slot] - 1u].key != key) slot = (slot + 1u) & (LNV_MC_SLOTS_ - 1u);
+            if (slots[slot] == 0u) {
+                if (used == LNV_MC_MAX_CELLS_) continue;
+                memset(&cells[used], 0, sizeof(cells[used]));
+                cells[used].key = key;
+                slots[slot] = (uint16_t)++used;
+            }
+            c = &cells[slots[slot] - 1u];   /* at most 16,384 pixels, each at most 65,536: the sums fit */
+            c->at.l += at.l;
+            c->at.a += at.a;
+            c->at.b += at.b;
+            c->count++;
+            total++;
+        }
+    }
+    for (i = 0u; i < used; ++i) {
+        cells[i].at.l = lnv_mc_mean_(cells[i].at.l, cells[i].count);
+        cells[i].at.a = lnv_mc_mean_(cells[i].at.a, cells[i].count);
+        cells[i].at.b = lnv_mc_mean_(cells[i].at.b, cells[i].count);
+    }
+    *out_total = total;
+    return used;
+}
+
+/* The fullest cell that is far enough from the clusters there are, of two equal ones that with the lower key; -1: none. */
+static int lnv_mc_next_seed_(const LnvMcCell_ *cells, uint32_t used, const LnvMcCluster_ *clusters, uint32_t k)
+{
+    int best = -1;
+    uint32_t i, j;
+    for (i = 0u; i < used; ++i) {
+        if (best >= 0 && (cells[i].count < cells[best].count || (cells[i].count == cells[best].count && cells[i].key > cells[best].key))) continue;
+        for (j = 0u; j < k; ++j) {
+            if (lnv_mc_dist2_(cells[i].at, clusters[j].at) < (int64_t)LNV_MC_SEED_APART_ * LNV_MC_SEED_APART_) break;
+        }
+        if (j == k) best = (int)i;
+    }
+    return best;
+}
+
+/* Gives each cell to the nearest cluster, and puts the clusters into the middle of their cells. */
+static void lnv_mc_round_(const LnvMcCell_ *cells, uint32_t used, LnvMcCluster_ *clusters, uint32_t k)
+{
+    int64_t sums[LNV_MC_MAX_COLORS_][3];
+    uint32_t i, j;
+    memset(sums, 0, sizeof(sums));
+    for (j = 0u; j < k; ++j) clusters[j].count = 0u;
+    for (i = 0u; i < used; ++i) {
+        uint32_t near = 0u;
+        int64_t d = lnv_mc_dist2_(cells[i].at, clusters[0].at);
+        for (j = 1u; j < k; ++j) {
+            const int64_t e = lnv_mc_dist2_(cells[i].at, clusters[j].at);
+            if (e < d) {
+                d = e;
+                near = j;
+            }
+        }
+        clusters[near].count += cells[i].count;
+        sums[near][0] += (int64_t)cells[i].at.l * cells[i].count;
+        sums[near][1] += (int64_t)cells[i].at.a * cells[i].count;
+        sums[near][2] += (int64_t)cells[i].at.b * cells[i].count;
+    }
+    for (j = 0u; j < k; ++j) {
+        if (clusters[j].count == 0u) continue;
+        clusters[j].at.l = lnv_mc_mean_(sums[j][0], clusters[j].count);
+        clusters[j].at.a = lnv_mc_mean_(sums[j][1], clusters[j].count);
+        clusters[j].at.b = lnv_mc_mean_(sums[j][2], clusters[j].count);
+    }
+}
+
+/* Makes one of the two nearest clusters if they are too near, or takes one without pixels out. False: there was nothing to do. */
+static bool lnv_mc_merge_(LnvMcCluster_ *clusters, uint32_t k)
+{
+    int64_t nearest = (int64_t)LNV_MC_SAME_ * LNV_MC_SAME_;
+    uint32_t i, j, into = 0u, gone = k;
+    for (j = 0u; j < k && gone == k; ++j) {
+        if (clusters[j].count == 0u) into = gone = j;
+    }
+    for (i = 0u; i < k && into != gone; ++i) {
+        for (j = i + 1u; j < k; ++j) {
+            const int64_t d = lnv_mc_dist2_(clusters[i].at, clusters[j].at);
+            if (d < nearest) {
+                nearest = d;
+                into = i;
+                gone = j;
+            }
+        }
+    }
+    if (gone == k) return false;
+    if (into != gone) {
+        LnvMcCluster_ *a = &clusters[into];
+        const LnvMcCluster_ *b = &clusters[gone];
+        const uint32_t count = a->count + b->count;
+        a->at.l = lnv_mc_mean_((int64_t)a->at.l * a->count + (int64_t)b->at.l * b->count, count);
+        a->at.a = lnv_mc_mean_((int64_t)a->at.a * a->count + (int64_t)b->at.a * b->count, count);
+        a->at.b = lnv_mc_mean_((int64_t)a->at.b * a->count + (int64_t)b->at.b * b->count, count);
+        a->count = count;
+    }
+    memmove(&clusters[gone], &clusters[gone + 1u], (k - gone - 1u) * sizeof(*clusters));
+    return true;
+}
+
+/* Whether `x` comes before `y`: the larger one, and of two equal ones the darker. */
+static bool lnv_mc_before_(const LnvMcCluster_ *x, const LnvMcCluster_ *y)
+{
+    if (x->count != y->count) return x->count > y->count;
+    if (x->at.l != y->at.l) return x->at.l < y->at.l;
+    if (x->at.a != y->at.a) return x->at.a < y->at.a;
+    return x->at.b < y->at.b;
 }
 
 LnvResult lnv_image_main_colors(const uint8_t *rgba, uint32_t width, uint32_t height, uint32_t stride,
                                 LnvImageColor *out_colors, uint32_t max_colors, uint32_t *out_count)
 {
-    double lin_lut[256];
-    int16_t ht[LNV_MC_HT_SIZE_];
     LnvMcCell_ cells[LNV_MC_MAX_CELLS_];
-    LnvMcLab_ cent[LNV_MC_MAX_CLUSTERS_];
-    uint32_t c_weight[LNV_MC_MAX_CLUSTERS_];
-    uint32_t ncells = 0u, total = 0u, k = 0u;
-    uint32_t step_x, step_y, y, x, i, j, round;
-    size_t min_stride = 0u;
+    LnvMcCluster_ clusters[LNV_MC_MAX_COLORS_];
+    uint32_t used, total = 0u, k = 0u, i, j;
 
     if (out_count == NULL) return LNV_ERR_INVALID_ARGUMENT;
     *out_count = 0u;
-    if (out_colors == NULL || max_colors < 1u || max_colors > LNV_MC_MAX_CLUSTERS_) return LNV_ERR_INVALID_ARGUMENT;
+    if (out_colors == NULL || max_colors < 1u || max_colors > LNV_MC_MAX_COLORS_) return LNV_ERR_INVALID_ARGUMENT;
     if (width == 0u || height == 0u) return LNV_OK;
-    if (rgba == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    if (lnv_mul_overflow_size((size_t)width, 4u, &min_stride) || (size_t)stride < min_stride) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
+    if (rgba == NULL || (uint64_t)stride < (uint64_t)width * 4u) return LNV_ERR_INVALID_ARGUMENT;
 
-    for (i = 0u; i < 256u; ++i) lin_lut[i] = lnv_mc_srgb_to_lin_((uint8_t)i);
-    memset(ht, 0xFF, sizeof(ht)); /* -1 = empty */
-
-    step_x = (width + 127u) / 128u;
-    step_y = (height + 127u) / 128u;
-
-    for (y = 0u; y < height; y += step_y) {
-        const uint8_t *row = rgba + (size_t)y * (size_t)stride;
-        for (x = 0u; x < width; x += step_x) {
-            const uint8_t *p = row + (size_t)x * 4u;
-            LnvMcLab_ lab;
-            uint16_t key;
-            uint32_t slot;
-            if (p[3] < 128u) continue;
-            lab = lnv_mc_lin_to_oklab_(lin_lut[p[0]], lin_lut[p[1]], lin_lut[p[2]]);
-            key = lnv_mc_cell_key_(lab);
-            slot = ((uint32_t)key * 2654435761u) & LNV_MC_HT_MASK_;
-            for (;;) {
-                int16_t idx = ht[slot];
-                if (idx < 0) {
-                    if (ncells < LNV_MC_MAX_CELLS_) {
-                        ht[slot] = (int16_t)ncells;
-                        cells[ncells].key = key;
-                        cells[ncells].count = 1u;
-                        cells[ncells].sl = (float)lab.l;
-                        cells[ncells].sa = (float)lab.a;
-                        cells[ncells].sb = (float)lab.b;
-                        ncells++;
-                        total++;
-                    }
-                    break;
-                }
-                if (cells[(uint32_t)idx].key == key) {
-                    cells[(uint32_t)idx].count++;
-                    cells[(uint32_t)idx].sl += (float)lab.l;
-                    cells[(uint32_t)idx].sa += (float)lab.a;
-                    cells[(uint32_t)idx].sb += (float)lab.b;
-                    total++;
-                    break;
-                }
-                slot = (slot + 1u) & LNV_MC_HT_MASK_;
-            }
-        }
-    }
-
-    if (total == 0u || ncells == 0u) return LNV_OK;
-
-    /* Convert cell sums to exact cell means in place. */
-    for (i = 0u; i < ncells; ++i) {
-        double inv = 1.0 / (double)cells[i].count;
-        cells[i].sl = (float)((double)cells[i].sl * inv);
-        cells[i].sa = (float)((double)cells[i].sa * inv);
-        cells[i].sb = (float)((double)cells[i].sb * inv);
-    }
-
-    /* Seed selection: pick highest-count cells at least 0.12 apart in Oklab (ties -> lower key). */
+    used = lnv_mc_count_(rgba, width, height, stride, cells, &total);
+    if (used == 0u) return LNV_OK;
     while (k < max_colors) {
-        int best = -1;
-        uint32_t best_cnt = 0u;
-        uint16_t best_key = 0xFFFFu;
-        for (i = 0u; i < ncells; ++i) {
-            LnvMcLab_ cand = {cells[i].sl, cells[i].sa, cells[i].sb};
-            bool far_enough = true;
-            if (cells[i].count < best_cnt) continue;
-            if (cells[i].count == best_cnt && cells[i].key >= best_key) continue;
-            for (j = 0u; j < k; ++j) {
-                if (lnv_mc_dist2_(cand, cent[j]) < 0.12 * 0.12) {
-                    far_enough = false;
-                    break;
-                }
-            }
-            if (far_enough) {
-                best = (int)i;
-                best_cnt = cells[i].count;
-                best_key = cells[i].key;
-            }
-        }
-        if (best < 0) break;
-        cent[k].l = cells[(uint32_t)best].sl;
-        cent[k].a = cells[(uint32_t)best].sa;
-        cent[k].b = cells[(uint32_t)best].sb;
-        c_weight[k] = 0u;
-        k++;
+        const int seed = lnv_mc_next_seed_(cells, used, clusters, k);
+        if (seed < 0) break;
+        clusters[k].at = cells[seed].at;
+        clusters[k++].count = 0u;
     }
+    for (i = 0u; i < 8u; ++i) lnv_mc_round_(cells, used, clusters, k);
+    while (lnv_mc_merge_(clusters, k)) k--;
 
-    if (k == 0u) return LNV_OK;
-
-    /* 8 rounds of weighted k-means over the quantized cells. */
-    for (round = 0u; round < 8u; ++round) {
-        double sum_l[LNV_MC_MAX_CLUSTERS_], sum_a[LNV_MC_MAX_CLUSTERS_], sum_b[LNV_MC_MAX_CLUSTERS_];
-        memset(sum_l, 0, sizeof(sum_l));
-        memset(sum_a, 0, sizeof(sum_a));
-        memset(sum_b, 0, sizeof(sum_b));
-        memset(c_weight, 0, sizeof(c_weight));
-
-        for (i = 0u; i < ncells; ++i) {
-            LnvMcLab_ p = {cells[i].sl, cells[i].sa, cells[i].sb};
-            uint32_t best_c = 0u;
-            double best_d2 = lnv_mc_dist2_(p, cent[0]);
-            for (j = 1u; j < k; ++j) {
-                double d2 = lnv_mc_dist2_(p, cent[j]);
-                if (d2 < best_d2) {
-                    best_d2 = d2;
-                    best_c = j;
-                }
-            }
-            c_weight[best_c] += cells[i].count;
-            sum_l[best_c] += p.l * (double)cells[i].count;
-            sum_a[best_c] += p.a * (double)cells[i].count;
-            sum_b[best_c] += p.b * (double)cells[i].count;
-        }
-        for (j = 0u; j < k; ++j) {
-            if (c_weight[j] > 0u) {
-                double inv = 1.0 / (double)c_weight[j];
-                cent[j].l = sum_l[j] * inv;
-                cent[j].a = sum_a[j] * inv;
-                cent[j].b = sum_b[j] * inv;
-            }
-        }
+    for (i = 1u; i < k; ++i) {
+        const LnvMcCluster_ c = clusters[i];
+        for (j = i; j > 0u && lnv_mc_before_(&c, &clusters[j - 1u]); --j) clusters[j] = clusters[j - 1u];
+        clusters[j] = c;
     }
-
-    /* Drop any empty clusters. */
-    {
-        uint32_t dst_k = 0u;
-        for (j = 0u; j < k; ++j) {
-            if (c_weight[j] > 0u) {
-                cent[dst_k] = cent[j];
-                c_weight[dst_k] = c_weight[j];
-                dst_k++;
-            }
-        }
-        k = dst_k;
-    }
-
-    /* Merge clusters closer than 0.08 in Oklab (closest pair first). */
-    for (;;) {
-        int mi = -1, mj = -1;
-        double best_d2 = 0.08 * 0.08;
-        for (i = 0u; i < k; ++i) {
-            for (j = i + 1u; j < k; ++j) {
-                double d2 = lnv_mc_dist2_(cent[i], cent[j]);
-                if (d2 < best_d2) {
-                    best_d2 = d2;
-                    mi = (int)i;
-                    mj = (int)j;
-                }
-            }
-        }
-        if (mi < 0) break;
-        {
-            uint32_t a_idx = (uint32_t)mi, b_idx = (uint32_t)mj;
-            uint32_t nw = c_weight[a_idx] + c_weight[b_idx];
-            double wa = (double)c_weight[a_idx] / (double)nw;
-            double wb = (double)c_weight[b_idx] / (double)nw;
-            cent[a_idx].l = cent[a_idx].l * wa + cent[b_idx].l * wb;
-            cent[a_idx].a = cent[a_idx].a * wa + cent[b_idx].a * wb;
-            cent[a_idx].b = cent[a_idx].b * wa + cent[b_idx].b * wb;
-            c_weight[a_idx] = nw;
-            for (j = b_idx + 1u; j < k; ++j) {
-                cent[j - 1u] = cent[j];
-                c_weight[j - 1u] = c_weight[j];
-            }
-            k--;
-        }
-    }
-
-    /* Sort descending by weight (deterministic tie-break on Oklab coordinates). */
     for (i = 0u; i < k; ++i) {
-        for (j = i + 1u; j < k; ++j) {
-            bool swap = c_weight[j] > c_weight[i];
-            if (!swap && c_weight[j] == c_weight[i]) {
-                if (cent[j].l != cent[i].l) swap = cent[j].l < cent[i].l;
-                else if (cent[j].a != cent[i].a) swap = cent[j].a < cent[i].a;
-                else swap = cent[j].b < cent[i].b;
-            }
-            if (swap) {
-                LnvMcLab_ tl = cent[i];
-                uint32_t tw = c_weight[i];
-                cent[i] = cent[j]; c_weight[i] = c_weight[j];
-                cent[j] = tl; c_weight[j] = tw;
-            }
-        }
-    }
-
-    for (i = 0u; i < k; ++i) {
-        out_colors[i].color = lnv_mc_oklab_to_srgb_(cent[i]);
-        out_colors[i].share = (float)((double)c_weight[i] / (double)total);
+        LnvMcOklab_ lab;
+        lab.l = clusters[i].at.l / LNV_MC_ONE_;
+        lab.a = clusters[i].at.a / LNV_MC_ONE_;
+        lab.b = clusters[i].at.b / LNV_MC_ONE_;
+        out_colors[i].color = lnv_mc_oklab_to_srgb_(lab);
+        out_colors[i].share = (float)((double)clusters[i].count / (double)total);
     }
     *out_count = k;
     return LNV_OK;
 }
 
-static double lnv_mc_rel_lum_(LnvColor8 c)
+/* As WCAG 2 has it, 1 to 21. */
+static double lnv_mc_contrast_(LnvColor8 x, LnvColor8 y)
 {
-    return 0.2126 * lnv_mc_srgb_to_lin_(c.r) +
-           0.7152 * lnv_mc_srgb_to_lin_(c.g) +
-           0.0722 * lnv_mc_srgb_to_lin_(c.b);
+    double a = 0.2126 * lnv_mc_srgb_to_lin_(x.r) + 0.7152 * lnv_mc_srgb_to_lin_(x.g) + 0.0722 * lnv_mc_srgb_to_lin_(x.b);
+    double b = 0.2126 * lnv_mc_srgb_to_lin_(y.r) + 0.7152 * lnv_mc_srgb_to_lin_(y.g) + 0.0722 * lnv_mc_srgb_to_lin_(y.b);
+    return a > b ? (a + 0.05) / (b + 0.05) : (b + 0.05) / (a + 0.05);
 }
 
-static double lnv_mc_contrast_(LnvColor8 a, LnvColor8 b)
+/* Goes from `c` to the lightness `end` (0 or 1) as far as it takes for 3:1. Returns how far that was; 2: it takes more. */
+static double lnv_mc_reach_(LnvMcOklab_ c, double end, LnvColor8 background, LnvColor8 *out)
 {
-    double ya = lnv_mc_rel_lum_(a);
-    double yb = lnv_mc_rel_lum_(b);
-    double hi = ya > yb ? ya : yb;
-    double lo = ya < yb ? ya : yb;
-    return (hi + 0.05) / (lo + 0.05);
+    const double start = c.l;
+    double too_near = start, enough = end;
+    int i;
+    c.l = end;
+    *out = lnv_mc_oklab_to_srgb_(c);
+    if (lnv_mc_contrast_(*out, background) < 3.0) return 2.0;
+    for (i = 0; i < 16; ++i) {
+        LnvColor8 at;
+        c.l = 0.5 * (too_near + enough);
+        at = lnv_mc_oklab_to_srgb_(c);
+        if (lnv_mc_contrast_(at, background) >= 3.0) {
+            enough = c.l;
+            *out = at;
+        } else {
+            too_near = c.l;
+        }
+    }
+    return fabs(enough - start);
 }
 
 bool lnv_image_accent_color(const LnvImageColor *colors, uint32_t count, LnvColor8 background, LnvColor8 *out_accent)
 {
-    int best_idx = -1;
-    double best_score = 0.0;
-    LnvMcLab_ best_lab = {0.0, 0.0, 0.0};
-    LnvColor8 orig;
+    double best = 0.0;
+    LnvMcOklab_ lab = {0.0, 0.0, 0.0};
+    LnvColor8 lighter, darker;
     uint32_t i;
 
-    if (colors == NULL || count == 0u || out_accent == NULL) return false;
-
+    if (colors == NULL || out_accent == NULL) return false;
     for (i = 0u; i < count; ++i) {
-        LnvColor8 c = colors[i].color;
-        LnvMcLab_ lab = lnv_mc_lin_to_oklab_(lnv_mc_srgb_to_lin_(c.r), lnv_mc_srgb_to_lin_(c.g), lnv_mc_srgb_to_lin_(c.b));
-        double chroma = sqrt(lab.a * lab.a + lab.b * lab.b);
-        double sh = colors[i].share > 0.0f ? (double)colors[i].share : 0.0;
-        double score;
-        if (chroma < 0.04) continue; /* achromatic / grey */
-        score = chroma * sqrt(sh);
-        if (best_idx < 0 || score > best_score) {
-            best_idx = (int)i;
-            best_score = score;
-            best_lab = lab;
-        }
+        const LnvColor8 c = colors[i].color;
+        const LnvMcOklab_ o = lnv_mc_lin_to_oklab_(lnv_mc_srgb_to_lin_(c.r), lnv_mc_srgb_to_lin_(c.g), lnv_mc_srgb_to_lin_(c.b));
+        const double chroma = sqrt(o.a * o.a + o.b * o.b);
+        const double score = chroma * sqrt(colors[i].share > 0.0f ? (double)colors[i].share : 0.0);
+        if (chroma < 0.04 || score <= best) continue;   /* the former: nobody would call it anything but grey */
+        best = score;
+        lab = o;
+        *out_accent = lnv_color8(c.r, c.g, c.b, 255u);
     }
-    if (best_idx < 0) return false;
-
-    orig = colors[(uint32_t)best_idx].color;
-    orig.a = 255u;
-    if (lnv_mc_contrast_(orig, background) >= 3.0) {
-        *out_accent = orig;
-        return true;
+    if (best <= 0.0) return false;
+    if (lnv_mc_contrast_(*out_accent, background) < 3.0) {
+        const double up = lnv_mc_reach_(lab, 1.0, background, &lighter), down = lnv_mc_reach_(lab, 0.0, background, &darker);
+        *out_accent = up <= down ? lighter : darker;
     }
-
-    /* Binary-search Oklab lightness upward and downward keeping chroma and hue (a, b) fixed,
-     * picking the closest reachable lightness that achieves WCAG >= 3:1 against `background`. */
-    {
-        bool ok_up = false, ok_dn = false;
-        double l_up = 1.0, l_dn = 0.0;
-        LnvColor8 col_up = orig, col_dn = orig;
-        LnvMcLab_ test = best_lab;
-        int it;
-
-        test.l = 1.0;
-        col_up = lnv_mc_oklab_to_srgb_(test);
-        if (lnv_mc_contrast_(col_up, background) >= 3.0) {
-            double lo = best_lab.l, hi = 1.0;
-            ok_up = true;
-            for (it = 0; it < 24; ++it) {
-                double mid = 0.5 * (lo + hi);
-                LnvColor8 cand;
-                test.l = mid;
-                cand = lnv_mc_oklab_to_srgb_(test);
-                if (lnv_mc_contrast_(cand, background) >= 3.0) {
-                    hi = mid;
-                    col_up = cand;
-                } else {
-                    lo = mid;
-                }
-            }
-            l_up = hi;
-        }
-
-        test.l = 0.0;
-        col_dn = lnv_mc_oklab_to_srgb_(test);
-        if (lnv_mc_contrast_(col_dn, background) >= 3.0) {
-            double lo = 0.0, hi = best_lab.l;
-            ok_dn = true;
-            for (it = 0; it < 24; ++it) {
-                double mid = 0.5 * (lo + hi);
-                LnvColor8 cand;
-                test.l = mid;
-                cand = lnv_mc_oklab_to_srgb_(test);
-                if (lnv_mc_contrast_(cand, background) >= 3.0) {
-                    lo = mid;
-                    col_dn = cand;
-                } else {
-                    hi = mid;
-                }
-            }
-            l_dn = lo;
-        }
-
-        if (ok_up && ok_dn) {
-            *out_accent = (l_up - best_lab.l) <= (best_lab.l - l_dn) ? col_up : col_dn;
-            return true;
-        }
-        if (ok_up) {
-            *out_accent = col_up;
-            return true;
-        }
-        if (ok_dn) {
-            *out_accent = col_dn;
-            return true;
-        }
-    }
-
-    /* Fallback if background luminance prevents 3:1 at full chroma: return highest-contrast endpoint. */
-    {
-        LnvColor8 w = lnv_color8(255u, 255u, 255u, 255u);
-        LnvColor8 b = lnv_color8(0u, 0u, 0u, 255u);
-        *out_accent = lnv_mc_contrast_(w, background) >= lnv_mc_contrast_(b, background) ? w : b;
-        return true;
-    }
+    return true;
 }

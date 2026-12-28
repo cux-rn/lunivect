@@ -14,6 +14,10 @@ third_party/*/** -text
 
 # Binary assets
 *.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.rgba binary
 *.ico binary
 *.icns binary
 *.ttf binary

@@ -25,62 +25,6 @@ static LnvResult lnv_gif_status_(LnvContext *ctx, const char *fn, wuffs_base__st
     return lnv_context_fail(ctx, r, "%s: %s", fn, msg != NULL ? msg : "GIF decoder error");
 }
 
-/* Scan GIF extension blocks for NETSCAPE2.0 / ANIMEXTS1.0 loop count:
- * absent -> 1; repeat == 0 -> 0 (forever); repeat == n -> n + 1 (RFC-0049 §3). */
-static uint32_t lnv_gif_scan_loop_count_(const unsigned char *p, size_t size)
-{
-    size_t off = 13u;
-    if (size < 13u) return 1u;
-    if ((p[10] & 0x80u) != 0u) {
-        size_t gct = 3u * ((size_t)1u << ((p[10] & 7u) + 1u));
-        if (gct > size - off) return 1u;
-        off += gct;
-    }
-    while (off < size) {
-        unsigned char intro = p[off++];
-        if (intro == 0x3Bu) break;
-        if (intro == 0x21u) {
-            unsigned char label;
-            if (off >= size) break;
-            label = p[off++];
-            if (label == 0xFFu && size - off >= 16u && p[off] == 11u &&
-                (memcmp(p + off + 1u, "NETSCAPE2.0", 11u) == 0 ||
-                 memcmp(p + off + 1u, "ANIMEXTS1.0", 11u) == 0) &&
-                p[off + 12u] >= 3u && p[off + 13u] == 1u) {
-                uint32_t rep = (uint32_t)p[off + 14u] | ((uint32_t)p[off + 15u] << 8);
-                return rep == 0u ? 0u : rep + 1u;
-            }
-            while (off < size) {
-                size_t blk = p[off++];
-                if (blk == 0u) break;
-                if (blk > size - off) return 1u;
-                off += blk;
-            }
-        } else if (intro == 0x2Cu) {
-            unsigned char packed;
-            if (size - off < 9u) break;
-            packed = p[off + 8u];
-            off += 9u;
-            if ((packed & 0x80u) != 0u) {
-                size_t lct = 3u * ((size_t)1u << ((packed & 7u) + 1u));
-                if (lct > size - off) break;
-                off += lct;
-            }
-            if (off >= size) break;
-            off++;
-            while (off < size) {
-                size_t blk = p[off++];
-                if (blk == 0u) break;
-                if (blk > size - off) return 1u;
-                off += blk;
-            }
-        } else {
-            break;
-        }
-    }
-    return 1u;
-}
-
 static LnvResult lnv_gif_decode_still_(LnvContext *ctx, const char *fn, const void *data, size_t size,
                                        const LnvImageDecodeDesc *dd, LnvImage *out_image)
 {
@@ -318,13 +262,12 @@ static LnvResult lnv_gif_anim_probe_(LnvContext *ctx, const void *data, size_t s
     LnvImageInfo hinfo;
     LnvResult r;
     memset(&hinfo, 0, sizeof(hinfo));
-    r = lnv_image_gif_info_(ctx, "lnv_image_animation_create", (const unsigned char *)data, size, &hinfo);
+    r = lnv_image_gif_info_(ctx, "lnv_image_animation_create", (const unsigned char *)data, size, &hinfo, &out_info->loop_count);
     if (r != LNV_OK) return r;
     out_info->format = LNV_IMAGE_FORMAT_GIF;
     out_info->width = hinfo.width;
     out_info->height = hinfo.height;
     out_info->frame_count = 0u; /* GIF does not declare total frame count up front (RFC-0049 §3). */
-    out_info->loop_count = lnv_gif_scan_loop_count_((const unsigned char *)data, size);
     out_info->has_alpha = hinfo.has_alpha;
     *out_ops = &lnv_gif_anim_ops_;
     *out_driver_size = sizeof(LnvGifAnimDriver_);

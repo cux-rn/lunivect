@@ -76,7 +76,8 @@ LnvResult lnv_image_check_dims_(LnvContext *ctx, const char *fn, uint32_t w, uin
                                 size_t *out_row, size_t *out_bytes);
 
 /* Header-only parsers used by lnv_image_info without linking GIF or WebP codecs. */
-LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned char *p, size_t size, LnvImageInfo *out);
+LnvResult lnv_image_gif_info_(LnvContext *ctx, const char *fn, const unsigned char *p, size_t size, LnvImageInfo *out,
+                              uint32_t *out_loops /* optional; 0 = for ever */);
 LnvResult lnv_image_webp_info_(LnvContext *ctx, const char *fn, const unsigned char *p, size_t size, LnvImageInfo *out);
 
 /* Look up a codec for `fmt` in `codecs[0..codec_count-1]`, or fail with an actionable message. */
