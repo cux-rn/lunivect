@@ -2186,7 +2186,7 @@ Rays from `center` outwards, as if the picture came closer. They end at most 128
 LNV_API LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle);
 ```
 
-Blur along arcs around `center`, as if the picture turned.
+Blur along arcs around `center`, as if the picture turned. They end at most 256 DIP beside the layer.
 @param angle From one end of the arc to the other, 0..2 pi.
 @thread any-thread
 @stability experimental
@@ -2382,7 +2382,7 @@ LNV_API LnvFilterOp lnv_effect_bevel(float size, float angle, float highlight, f
 ```
 
 Raised edges with light and shadow, along the shape of the picture's alpha.
-@param size Width of the edge, 0..64.
+@param size Width of the edge, 0..64; 0 = none.
 @param angle Where the light comes from: -3 pi / 4 is the top left.
 @param highlight 0..1.
 @param shadow 0..1.

@@ -83,7 +83,7 @@ LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode so
 
 1. 每一帧把那棵子树再画一遍，缩放到自己的框里：总是新的、任何大小都清楚，不占显存。代价就是多画一遍，所以整个窗口的缩略图不要放十几个。
 2. 源的 `visibility` 不是 `visible`、在别的窗口里、还没有排过版：什么也不画。源的 `transform`、`opacity` 不算（倒影自己有自己的）；源里面的照算。
-3. 不能点，读屏不报，不改变源的任何状态。没有自己写大小时，大小和源一样；源的大小变了，它晚一帧跟上。
+3. 不能点，读屏不报，不改变源的任何状态。没有自己写大小时，大小和源一样；源的大小变了，它晚一帧跟上。大小会绕回自己身上的（它在自己的源里，或者两个互相照着），没有写大小就是 0 × 0，不然每一帧都会变大一点。
 4. `MirrorView` 在自己的源里面，或者绕了一圈又是自己：里面那一个不画。
 5. 倒影：`transform` 上下翻，加滤镜 `lnv_filter_fade`。`edgeFade` 是滚动控件的，用不上。指南里写。
 
@@ -126,3 +126,6 @@ LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode so
 3. `lnv_node_window_bounds` 不变，跟着变换走的只有弹出层、输入法和读屏；普通的 `transform` 也一起改对。
 4. 翻面时焦点去背面第一个能聚焦的地方，而不是 `TiltView` 后面的控件。
 5. `MirrorView` 不加 `tint`；倒影用 `lnv_filter_fade`，不用 `edgeFade`。
+6. 画里的画只画两层：照着某处的 `MirrorView`，那一处里面的 `MirrorView` 还画，再往里不画。每多一层，次数就乘一遍；一页上放六个照着这一页的，以前每帧要画近两千遍。
+7. 图层最多套 8 层，再深的 `TiltView` 按平的画，其余照常。
+8. 变换后的位置每次 `lnv_ui_update` 都核对，不只在排版以后：卡片转动、`transform` 的动画都不排版。
