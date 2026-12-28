@@ -7,7 +7,7 @@
       "hidden": true,
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
-      "cacheVariables": { "LNV_BUILD_TESTS": "ON" }
+      "cacheVariables": { "LNV_BUILD_TESTS": "ON", "LNV_ENABLE_SVG": "ON" }
     },
     {
       "name": "win-msvc-debug",

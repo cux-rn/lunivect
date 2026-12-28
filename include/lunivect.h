@@ -64,5 +64,8 @@
 #if defined(LNV_HAS_MODEL_IMPORT)
 #  include "lunivect/ext/model_import.h"
 #endif
+#if defined(LNV_HAS_SVG)
+#  include "lunivect/ext/svg.h"
+#endif
 
 #endif /* LUNIVECT_H */

@@ -21,7 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / "include" / "lunivect"
 BANNER = re.compile(r"^/\*\s*=+\s*(.*?)\s*=+\s*\*/$")
 STABILITY_RE = re.compile(r"@stability\s+(stable|experimental)\b")
-MODULE_ORDER = ["core", "gpu", "render2d", "render3d", "scene3d", "ext_model_import", "text", "animation", "audio", "media", "platform", "image", "ui", "inspect", "layout", "app", "game2d"]
+MODULE_ORDER = ["core", "gpu", "render2d", "render3d", "scene3d", "ext_model_import", "ext_svg", "text", "animation", "audio", "media", "platform", "image", "ui", "inspect", "layout", "app", "game2d"]
 
 
 HEADER_MODULE_OVERRIDES = {
