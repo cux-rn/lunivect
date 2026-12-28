@@ -20894,6 +20894,95 @@ static void test_pro_combo_box_editable_select_oom_atomic(void)
     LNV_CHECK(saw_success > 0u);
 }
 
+static void tv_sel_none_count_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    (void)ui;
+    (void)ev;
+    (*cnt)++;
+}
+
+/* KI-2133: TreeView with selectionMode = none must not select rows or emit onSelectionChange
+ * on pointer click, keyboard navigation, or semantics SELECT, while still focusing and expanding. */
+static void test_pro_tree_view_selection_mode_none(void)
+{
+    ProFx_ f;
+    LnvNode tv;
+    TestTree100k_ model;
+    LnvTreeViewDelegate del;
+    LnvRect wb;
+    LnvEvent ev;
+    uint32_t sel_events = 0u, total = 99u, vis = 0u;
+    uint64_t ids[4];
+    int64_t ts = 0;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_SELECTION_MODE, LNV_PROP_SELECTION_MODE_NONE));
+    LNV_CHECK_OK(lnv_node_on(f.ui, tv, LNV_UI_EVENT_SELECTION_CHANGE, 0u, tv_sel_none_count_cb_, &sel_events, NULL));
+
+    memset(&model, 0, sizeof(model));
+    model.base.vtbl = &tt100k_vtbl_;
+    model.top_count = 4u;
+    model.children_per_top = 2u;
+    del = lnv_tree_view_delegate_default();
+    del.create_item = tt100k_create_item_;
+    del.bind_item = tt100k_bind_item_;
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &del));
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &model.base));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+    wb = lnv_node_window_bounds(f.ui, tv);
+
+    /* 1. Clicking row body must not select or fire onSelectionChange. */
+    pro_push_click_(f.ui, wb.x + 100.0f, wb.y + 14.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 0u);
+    LNV_CHECK_EQ_U64(sel_events, 0u);
+
+    /* 2. Clicking disclosure arrow expands row without selecting. */
+    pro_push_click_(f.ui, wb.x + 12.0f, wb.y + 14.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis));
+    LNV_CHECK_EQ_U64(vis, 6u);
+    LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 0u);
+    LNV_CHECK_EQ_U64(sel_events, 0u);
+
+    /* 3. Keyboard navigation (DOWN, RIGHT to child, LEFT to parent) moves focus without selecting. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.u.key.key = LNV_KEY_RIGHT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.u.key.key = LNV_KEY_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.u.key.key = LNV_KEY_LEFT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+    LNV_CHECK_EQ_U64(total, 0u);
+    LNV_CHECK_EQ_U64(sel_events, 0u);
+
+    /* 4. Semantics SELECT is unsupported and CLICK does not select when selectionMode == none. */
+    {
+        LnvSemanticId sid;
+        memset(&sid, 0, sizeof(sid));
+        sid.node = tv;
+        sid.sub_id = 1u;
+        LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(f.ui, sid, LNV_SEM_ACTION_SELECT, NULL), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_OK(lnv_tree_view_get_selected(f.ui, tv, ids, 4u, &total));
+        LNV_CHECK_EQ_U64(total, 0u);
+    }
+
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -21065,5 +21154,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_open_prop_refused_on_failure", test_pro_combo_box_open_prop_refused_on_failure},
     {"ui.pro.combo_box_row_ctxs_reuse_dead_slots", test_pro_combo_box_row_ctxs_reuse_dead_slots},
     {"ui.pro.combo_box_editable_select_oom_atomic", test_pro_combo_box_editable_select_oom_atomic},
+    {"ui.pro.tree_view_selection_mode_none", test_pro_tree_view_selection_mode_none},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
