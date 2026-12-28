@@ -510,6 +510,14 @@ bool lnv_text_layout_decoration_has_color_(const LnvTextLayout *layout, uint32_t
     return (layout->dec_lines[index] & LNV_TEXT_DEC_EXPLICIT_COLOR_) != 0u;
 }
 
+bool lnv_text_layout_run_bounds_(const LnvTextLayout *layout, uint32_t run_index, float *out_x0, float *out_x1)
+{
+    if (layout == NULL || run_index >= layout->run_count) return false;
+    if (out_x0 != NULL) *out_x0 = layout->runs[run_index].x_min;
+    if (out_x1 != NULL) *out_x1 = layout->runs[run_index].x_max;
+    return true;
+}
+
 void lnv_text_layout_piece_glyphs_(const LnvTextLayout *layout, const LnvGlyphPiece *piece,
                                    LnvTextGlyphSliceVisitor_ fn, void *user)
 {

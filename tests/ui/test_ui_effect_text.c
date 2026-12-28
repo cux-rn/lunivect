@@ -178,6 +178,10 @@ static bool et_gpu_open(EtGpuFx *f)
         et_gpu_close(f);
         return false;
     }
+    {
+        LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 0u, 255u)));
+        (void)lnv_node_set(f->ui, lnv_ui_root(f->ui), LNV_PROP_BACKGROUND, &bg);
+    }
     memset(&td, 0, sizeof(td));
     td.size = (uint32_t)sizeof(td);
     td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
@@ -322,8 +326,172 @@ static void test_et_gradient_and_outline_pixels(void)
     et_gpu_close(&f);
 }
 
+static int et_count_rgb(const EtGpuFx *f, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
+                        int r_min, int g_max, int b_max)
+{
+    uint32_t x, y;
+    int n = 0;
+    if (x1 > ET_W) x1 = ET_W;
+    if (y1 > ET_H) y1 = ET_H;
+    for (y = y0; y < y1; ++y) {
+        for (x = x0; x < x1; ++x) {
+            const uint8_t *p = et_px(f, x, y);
+            if ((int)p[0] >= r_min && (int)p[1] <= g_max && (int)p[2] <= b_max) n++;
+        }
+    }
+    return n;
+}
+
+static int et_count_grey(const EtGpuFx *f, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    uint32_t x, y;
+    int n = 0;
+    if (x1 > ET_W) x1 = ET_W;
+    if (y1 > ET_H) y1 = ET_H;
+    for (y = y0; y < y1; ++y) {
+        for (x = x0; x < x1; ++x) {
+            const uint8_t *p = et_px(f, x, y);
+            if (p[0] >= 70u && p[0] <= 150u && abs((int)p[0] - (int)p[1]) <= 12 && abs((int)p[0] - (int)p[2]) <= 12) {
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+static int et_sum_r(const EtGpuFx *f, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    uint32_t x, y;
+    int sum = 0;
+    if (x1 > ET_W) x1 = ET_W;
+    if (y1 > ET_H) y1 = ET_H;
+    for (y = y0; y < y1; ++y) {
+        for (x = x0; x < x1; ++x) sum += (int)et_px(f, x, y)[0];
+    }
+    return sum;
+}
+
+static void test_et_reveal_modes(void)
+{
+    EtGpuFx f;
+    LnvNode et = {0u};
+    LnvRect b_full, b_half;
+    LnvSemanticInfo si;
+    LnvSemanticId sid;
+
+    if (!et_gpu_open(&f)) return;
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_EFFECT_TEXT, &et) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), et));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_FONT_FAMILY, "EtFont"));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_FONT_SIZE, 24.0f));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_FOREGROUND, lnv_color8(255u, 40u, 40u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, "MMMMMMMM"));
+    {
+        LnvValue vm = lnv_value_thickness(lnv_thickness(10.0f, 10.0f, 0.0f, 0.0f));
+        LNV_CHECK_OK(lnv_node_set(f.ui, et, LNV_PROP_MARGIN, &vm));
+    }
+
+    /* Layout size and semantics are invariant to textReveal. */
+    et_gpu_draw(&f, 16);
+    b_full = lnv_node_bounds(f.ui, et);
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.5f));
+    et_gpu_draw(&f, 16);
+    b_half = lnv_node_bounds(f.ui, et);
+    LNV_CHECK(fabsf(b_full.w - b_half.w) < 0.01f && fabsf(b_full.h - b_half.h) < 0.01f);
+    memset(&si, 0, sizeof(si));
+    si.size = (uint32_t)sizeof(si);
+    sid.node = et; sid.sub_id = 0u; sid.reserved = 0u;
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, sid, &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "MMMMMMMM") == 0);
+
+    /* 1. type mode at 0.5: left half drawn red, right half blank. */
+    {
+        uint32_t mid = (uint32_t)(b_full.x + b_full.w * 0.5f);
+        LNV_CHECK(et_count_rgb(&f, (uint32_t)b_full.x, 0u, mid, ET_H, 180, 90, 90) > 30);
+        LNV_CHECK_EQ_INT(et_count_rgb(&f, mid + 2u, 0u, ET_W, ET_H, 40, 255, 255), 0);
+    }
+
+    /* 2. fade mode at 0.45: staggered window — early pieces brighter than late pieces. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_FADE));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.45f));
+    et_gpu_draw(&f, 16);
+    {
+        uint32_t x0 = (uint32_t)b_full.x;
+        uint32_t q1 = (uint32_t)(b_full.x + b_full.w * 0.25f);
+        uint32_t q3 = (uint32_t)(b_full.x + b_full.w * 0.75f);
+        uint32_t x1 = (uint32_t)(b_full.x + b_full.w);
+        int early = et_sum_r(&f, x0, 0u, q1, ET_H);
+        int late = et_sum_r(&f, q3, 0u, x1, ET_H);
+        LNV_CHECK(early > late * 2);
+    }
+
+    /* 3. rise mode at 0.45: ink extends downward past the resting baseline/box vs fade. */
+    {
+        uint32_t low_y = (uint32_t)(b_full.y + b_full.h) - 2u;
+        int fade_low = et_sum_r(&f, (uint32_t)b_full.x, low_y, (uint32_t)(b_full.x + b_full.w), ET_H);
+        int rise_low;
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_RISE));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.45f));
+        et_gpu_draw(&f, 16);
+        rise_low = et_sum_r(&f, (uint32_t)b_full.x, low_y, (uint32_t)(b_full.x + b_full.w), ET_H);
+        LNV_CHECK_EQ_INT(fade_low, 0);
+        LNV_CHECK(rise_low > 500);
+    }
+
+    /* 4. wipe mode (karaoke): LTR single line, multi-line proportional sweep, and RTL right-to-left sweep. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, et, LNV_PROP_TEXT_REVEAL_MODE, LNV_PROP_TEXT_REVEAL_MODE_WIPE));
+    LNV_CHECK_OK(lnv_node_set_color(f.ui, et, LNV_PROP_TEXT_REST_COLOR, lnv_color8(110u, 110u, 110u, 255u)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.5f));
+    et_gpu_draw(&f, 16);
+    {
+        uint32_t mid = (uint32_t)(b_full.x + b_full.w * 0.5f);
+        LNV_CHECK(et_count_rgb(&f, (uint32_t)b_full.x, 0u, mid - 1u, ET_H, 180, 90, 90) > 30);
+        LNV_CHECK_EQ_INT(et_count_grey(&f, (uint32_t)b_full.x, 0u, mid - 1u, ET_H), 0);
+        LNV_CHECK(et_count_grey(&f, mid + 2u, 0u, ET_W, ET_H) > 30);
+        LNV_CHECK_EQ_INT(et_count_rgb(&f, mid + 2u, 0u, ET_W, ET_H, 180, 90, 90), 0);
+    }
+
+    /* Multi-line karaoke: at reveal = 0.25, line 0 is half red/grey and line 1 is all grey;
+     * at reveal = 0.75, line 0 is all red and line 1 is half red/grey. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT, "MMMM\nMMMM"));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.25f));
+    et_gpu_draw(&f, 16);
+    {
+        LnvRect bm = lnv_node_bounds(f.ui, et);
+        uint32_t mid_y = (uint32_t)(bm.y + bm.h * 0.5f);
+        LNV_CHECK(et_count_rgb(&f, 0u, 0u, ET_W, mid_y, 180, 90, 90) > 20);
+        LNV_CHECK_EQ_INT(et_count_rgb(&f, 0u, mid_y + 1u, ET_W, ET_H, 180, 90, 90), 0);
+        LNV_CHECK(et_count_grey(&f, 0u, mid_y + 1u, ET_W, ET_H) > 30);
+
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.75f));
+        et_gpu_draw(&f, 16);
+        LNV_CHECK_EQ_INT(et_count_grey(&f, 0u, 0u, ET_W, mid_y - 1u), 0);
+        LNV_CHECK(et_count_rgb(&f, 0u, mid_y + 1u, ET_W, ET_H, 180, 90, 90) > 20);
+        LNV_CHECK(et_count_grey(&f, 0u, mid_y + 1u, ET_W, ET_H) > 20);
+    }
+
+    /* RTL wipe sweeps from right to left. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, et, LNV_PROP_TEXT,
+                                     "\xD8\xA8\xD8\xA8\xD8\xA8\xD8\xA8\xD8\xA8\xD8\xA8"));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, et, LNV_PROP_TEXT_REVEAL, 0.5f));
+    et_gpu_draw(&f, 16);
+    {
+        LnvRect br = lnv_node_bounds(f.ui, et);
+        uint32_t mid_x = (uint32_t)(br.x + br.w * 0.5f);
+        LNV_CHECK(et_count_grey(&f, (uint32_t)br.x, 0u, mid_x - 1u, ET_H) > 20);
+        LNV_CHECK_EQ_INT(et_count_rgb(&f, (uint32_t)br.x, 0u, mid_x - 1u, ET_H, 180, 90, 90), 0);
+        LNV_CHECK(et_count_rgb(&f, mid_x + 2u, 0u, ET_W, ET_H, 180, 90, 90) > 20);
+        LNV_CHECK_EQ_INT(et_count_grey(&f, mid_x + 2u, 0u, ET_W, ET_H), 0);
+    }
+
+    et_gpu_close(&f);
+}
+
 LNV_TEST_SUITE(ui_effect_text) = {
     {"ui.effect_text.register_defaults_and_inherit", test_et_register_defaults_and_inherit},
     {"ui.effect_text.gradient_and_outline_pixels", test_et_gradient_and_outline_pixels},
+    {"ui.effect_text.reveal_modes", test_et_reveal_modes},
 };
 LNV_TEST_SUITE_COUNT(ui_effect_text);
