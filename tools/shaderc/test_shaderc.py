@@ -700,6 +700,23 @@ class Render2dFilterTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertRegex(err, r"wrong\.hlsl\(3,")
 
+    def test_byte_order_mark(self):
+        src = self.d / "marked.hlsl"
+        src.write_text("// \u6ee4\u955c\nfloat4 lnv_filter(LnvFilterInput i) { return lnv_source(i.pos); }\n", encoding="utf-8-sig")
+        self.assertEqual(self.run_main("--render2d-filter", src), (0, ""))
+        src.write_text("\nfloat4 lnv_filter(LnvFilterInput i) { return lnv_nothing(i.pos); }\n", encoding="utf-8-sig")
+        rc, err = self.run_main("--render2d-filter", src)
+        self.assertEqual(rc, 1)
+        self.assertRegex(err, r"marked\.hlsl\(2,")
+
+    def test_wrong_function(self):
+        src = self.d / "other.hlsl"
+        for text in ("float4 lnv_filter(float2 pos) { return lnv_source(pos); }\n", "float4 filter(LnvFilterInput i) { return lnv_source(i.pos); }\n"):
+            src.write_text(text, encoding="utf-8")
+            rc, err = self.run_main("--render2d-filter", src)
+            self.assertEqual(rc, 1)
+            self.assertIn("other.hlsl: needs a function `float4 lnv_filter(LnvFilterInput i)`", err)
+
     def test_early_return(self):
         src = self.d / "early.hlsl"
         src.write_text("float4 lnv_filter(LnvFilterInput i)\n"
@@ -716,6 +733,14 @@ class Render2dFilterTest(unittest.TestCase):
             rc, err = self.run_main("--render2d-filter", src, "--passes", bad)
             self.assertEqual(rc, 1)
             self.assertIn("passes must be 1..4", err)
+
+    def test_two_of_one_name(self):
+        (self.d / "a.hlsl").write_text("float4 lnv_filter(LnvFilterInput i) { return lnv_source(i.pos); }\n", encoding="utf-8")
+        spec = self.d / "all.shader.json"
+        spec.write_text('{"mode": "render2d_filter", "filters": [{"source": "a.hlsl"}, {"source": "a.hlsl"}]}', encoding="utf-8")
+        rc, err = self.run_main(spec)
+        self.assertEqual(rc, 1)
+        self.assertIn("two filters are called a", err)
 
     def test_several_in_one_spec(self):
         (self.d / "a.hlsl").write_text("#define LNV_FILTER_STORED\n"

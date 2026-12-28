@@ -498,7 +498,8 @@ typedef struct LnvFilterEffect {
  * @stability experimental
  */
 typedef struct LnvFilterCustom {
-    LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. Borrowed as in
+    LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. From an _SRGB format the
+                                            * shader gets linear numbers, so take another one for a map or a mask. Borrowed as in
                                             * lnv_canvas_draw_texture */
     const LnvFilterEffect *effect;
     const void *internal;                  /* set by lnv_filter_custom(): without it the filter is refused */
@@ -1671,7 +1672,7 @@ LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInset
 
 #define LNV_CANVAS_MAX_WARP_POINTS 33u     /* in a row or column of LnvCanvasWarp */
 
-#define LNV_CANVAS_WARP_HIDE_BACK 0x1u     /* what is seen from behind is left out */
+#define LNV_CANVAS_WARP_HIDE_BACK 0x1u     /* what is seen from behind is left out; a transform of the canvas that mirrors does not count */
 
 /** How lnv_canvas_push_warp_layer bends a layer. @stability experimental */
 typedef struct LnvCanvasWarp {

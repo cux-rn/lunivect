@@ -639,7 +639,8 @@ Static data: it is recognised by its address and has to stay for as long as any 
 
 ```c
 typedef struct LnvFilterCustom {
-    LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. Borrowed as in
+    LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. From an _SRGB format the
+                                            * shader gets linear numbers, so take another one for a map or a mask. Borrowed as in
                                             * lnv_canvas_draw_texture */
     const LnvFilterEffect *effect;
     const void *internal;                  /* set by lnv_filter_custom(): without it the filter is refused */
@@ -1925,7 +1926,7 @@ put lnv_canvas_push_layer around it, so that nothing jumps when the fade ends.
 ```
 
 ```c
-#define LNV_CANVAS_WARP_HIDE_BACK 0x1u     /* what is seen from behind is left out */
+#define LNV_CANVAS_WARP_HIDE_BACK 0x1u     /* what is seen from behind is left out; a transform of the canvas that mirrors does not count */
 ```
 
 #### `LnvCanvasWarp`
@@ -2210,7 +2211,7 @@ LNV_API LnvFilterOp lnv_effect_displace(LnvGpuTexture map, float x, float y);
 
 Every pixel shows what is somewhere else, and `map` says where: its red moves along x and its green along y. 128 of 255 is no movement,
 255 is `x` or `y` further, 0 as much back. The map is stretched over the layer.
-@param map 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture.
+@param map 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture. {0}: nothing is moved.
 @param x -256..256.
 @param y -256..256.
 @thread any-thread
@@ -2248,8 +2249,25 @@ Rings on water around `center`, weaker further out and gone at `radius`.
 LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);
 ```
 
-Turns a circle by `angle` in its middle and less and less towards `radius`.
+Turns a circle by `angle` in its middle and less and less towards `radius`. What is turned out of the box of the layer or control is cut
+off: a circle that goes beyond it needs larger bounds.
 @param angle -8 pi..8 pi.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_magnify`
+
+```c
+LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radius, float zoom);
+```
+
+A magnifying glass: a circle that shows what is around another place, or around its own middle, larger. Towards its rim the picture
+gets back to its own size, as in a thick lens. For the `backdropFilter` of a round popup next to a finger that selects text or picks a colour.
+It enlarges the pixels that are there, so it is clear up to about 2; for more the content has to be drawn again (`MirrorView`).
+@param place What is shown in the middle.
+@param center Middle of the circle.
+@param radius Of the circle.
+@param zoom 1..16; 1 shows `place` as it is.
 @thread any-thread
 @stability experimental
 
@@ -2372,6 +2390,20 @@ Makes a colour transparent, such as the green behind an actor.
 @param similarity How far from `key` a hue is still taken away completely, 0..1; about 0.2.
 @param softness How much further the picture is complete, 0..1; about 0.1.
 @param spill How much further it loses some of its colour, so that no green light is left on the edges, 0..1; about 0.1.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_legible`
+
+```c
+LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);
+```
+
+Moves each colour towards `ground`, just as far as text of the colour `text` needs to be read on it; what is dark or light enough
+stays as it is. After a blur in the `backdropFilter` of glass that carries text, whatever is behind it.
+@param text Colour of the text; its alpha is ignored, as that of `ground`.
+@param ground Where the contrast is enough, black for light text and white for dark; with one that is not, all becomes `ground`.
+@param ratio Contrast after WCAG, 1..21: 4.5 for text, 3 for icons and large letters. Below 2 the effect fades out, and 1 is none.
 @thread any-thread
 @stability experimental
 

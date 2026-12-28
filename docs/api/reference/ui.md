@@ -1480,8 +1480,8 @@ typedef struct LnvEventDesc {
 The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
 written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
 and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
-built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, MirrorView, ParticleView, ScrollArea,
-ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView.
+built-in ones without a state, and for AnimatedImage, Button, EffectText, GlassView, ListView, MirrorView, ParticleView,
+ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView.
 Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
 one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
 even that way: put one inside of the widget.
@@ -4034,6 +4034,23 @@ one it has none, also if it gets back to itself by way of others. In what a Mirr
 @param source {0}: nothing.
 @thread ui-thread
 @ownership Borrows `ui`; both nodes stay with the UI.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### GlassView (T6-FX-10, RFC-0054 §3)
+
+#### `lnv_glass_view_set_glass`
+
+```c
+LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);
+```
+
+How the glass of `node`, a `GlassView`, bends and shines: rim, depth, light, shadow. For a group (`glassGroup`) it counts for all pieces
+that have not been given numbers of their own. The colour comes from `background`, the blur from `backdropFilter` or the theme, and
+how far pieces flow together from `glassMerge`: `shapes`, `filters`, `merge` and `tint` are not looked at. Small pieces are made thinner.
+@param glass Copied; begin with lnv_canvas_glass_default(). NULL: that again.
+@thread ui-thread
+@ownership Borrows `ui` and, for the call, `glass`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
@@ -7199,6 +7216,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_PARTICLE_VIEW 54u
 #define LNV_WIDGET_TILT_VIEW 55u
 #define LNV_WIDGET_MIRROR_VIEW 56u
+#define LNV_WIDGET_GLASS_VIEW 57u
 ```
 
 ### Built-in property IDs
@@ -7223,7 +7241,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLUMN_GAP 17u /* Float · Grid */
 #define LNV_PROP_COLUMNS 18u /* Tracks · Grid */
 #define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
-#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control */
+#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control, GlassView */
 #define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
 #define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
 #define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
@@ -7419,6 +7437,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ROTATE_Y 223u /* Float · TiltView */
 #define LNV_PROP_PERSPECTIVE 224u /* Float · TiltView */
 #define LNV_PROP_POINTER_TILT 225u /* Float · TiltView */
+#define LNV_PROP_GLASS_GROUP 226u /* Bool · GlassView */
+#define LNV_PROP_GLASS_MERGE 227u /* Float · GlassView */
+#define LNV_PROP_GLASS_STYLE 228u /* Enum · GlassView */
+#define LNV_PROP_GLASS_POINTER_LIGHT 229u /* Bool · GlassView */
 ```
 
 ### Built-in enum property values
@@ -7460,6 +7482,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FIT_MODE_NONE 0u
 #define LNV_PROP_FIT_MODE_WIDTH 1u
 #define LNV_PROP_FIT_MODE_BOTH 2u
+#define LNV_PROP_GLASS_STYLE_REGULAR 0u
+#define LNV_PROP_GLASS_STYLE_CLEAR 1u
 #define LNV_PROP_H_ALIGN_STRETCH 0u
 #define LNV_PROP_H_ALIGN_START 1u
 #define LNV_PROP_H_ALIGN_CENTER 2u
@@ -7762,6 +7786,18 @@ LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);
 ```
 
 Register the built-in `FontPicker` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_glass_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui);
+```
+
+Register the built-in `GlassView` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.

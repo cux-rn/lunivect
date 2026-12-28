@@ -1118,7 +1118,7 @@ if (lnv_node_create(ui, LNV_WIDGET_TILT_VIEW, &tilt) == LNV_OK) {
 
 ### 翻过来看背面
 
-第二个孩子是背面，翻过去时不是左右反的。大小取两面中大的。
+第二个孩子是背面，翻过去时不是左右反的。大小取两面中大的；第三个起的孩子不显示，也不算大小。
 
 ```c
 LnvNode flip = {0u}, front = {0u}, back = {0u}; /* front、back：已有的两面 */
@@ -1136,6 +1136,8 @@ if (lnv_node_create(ui, LNV_WIDGET_TILT_VIEW, &flip) == LNV_OK) {
 - 歪着的按钮照样点得准：点击、悬停、拖动落在看得见的位置上。菜单、下拉框和输入法的窗口也跟着看得见的位置走。
 - `rotateX`、`rotateY` 是度，`perspective` 是眼睛离多远（DIP），小的更夸张，0 是没有透视。都是 0 度时和普通容器画得一样，字不会变软。
 - 几张卡片的前后由 `zIndex` 定，不会互相穿插。
+- 卡片歪过去以后空出来的地方，仍然点到 `TiltView` 自己，和别的容器一样。卡片叠着、要点得到后面那张的，写 `lnv_node_set_bool(ui, tilt, LNV_PROP_HIT_TEST_VISIBLE, false)`；里面的按钮照样能点。
+- 换面不播 `enterMotion` 和 `exitMotion`。
 
 封面流就是一排 `TiltView`：中间的 0 度，左边的 `rotateY` 是负的，右边的是正的；选中的换了，就用上面的办法把几张卡片的 `rotateY` 一起转过去。
 
@@ -1159,6 +1161,7 @@ if (lnv_node_create(ui, LNV_WIDGET_MIRROR_VIEW, &mirror) == LNV_OK) {
 }
 ```
 
+- 在 `.lnvl` 里只能写控件和它的大小，照着谁要在 C 里用 `lnv_mirror_view_set_source` 设：模板里没有“另一个控件”这种值。
 - 自己不写大小时和源一样大；写了就按 `fit` 缩放，任何大小都清楚。
 - 代价是把那个控件再画一遍：整个窗口的缩略图不要放十几个。
 - 源自己的位置、`transform`、`opacity` 和正在走的动画不算，里面的都算。

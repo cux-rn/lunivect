@@ -31,8 +31,10 @@ typedef struct R2dWarp_ {
     uint32_t columns, rows;
     uint32_t flags;
     LnvRect bounds;
-    float width, height;                   /* of the bounds in the layer's texture */
+    float width, height;                   /* of the bounds in the layer's texture, not always whole pixels */
     float margin;
+    float at[2];                           /* where they begin there: `margin`, and less than a pixel more */
+    bool mirrored;                         /* by the canvas around it */
 } R2dWarp_;
 
 /* An instance: a cell. */
@@ -96,6 +98,21 @@ static bool r2d_warp_measure(const R2dWarp_ *w, float *out_scale, float box[4])
     return seen && isfinite(scale);
 }
 
+/* How far into a pixel the bounds begin, along x (0) or y (1) of the layer. If it lies flat its pixels are put on those of the canvas, and it
+ * is as sharp as an ordinary layer. 0 for all others: what is in it would shift against its pixels while it turns. */
+static float r2d_warp_phase(const R2dWarp_ *w, uint32_t axis)
+{
+    const float *h = w->h;
+    const bool same = h[1] == 0.0f && h[3] == 0.0f, turned = h[0] == 0.0f && h[4] == 0.0f;
+    const uint32_t to = same ? axis : 1u - axis;
+    float q[3], at;
+    if (h[6] != 0.0f || h[7] != 0.0f || !(h[8] > 0.0f) || !(same || turned)) return 0.0f;
+    r2d_warp_project(h, w->bounds.x, w->bounds.y, 1.0f, q);
+    at = h[to * 3u + axis] < 0.0f ? -q[to] / q[2] : q[to] / q[2];
+    at -= floorf(at);
+    return at > 0.002f && at < 0.998f ? at : 0.0f;
+}
+
 /* The LnvR2dComposite_ of the layer. */
 static void r2d_warp_composite(LnvCanvas *c, const LnvR2dStackEntry_ *e, const LnvR2dPass_ *layer, const LnvR2dBox_ *box, const float uv[4])
 {
@@ -110,7 +127,7 @@ static void r2d_warp_composite(LnvCanvas *c, const LnvR2dStackEntry_ *e, const L
     R2dWarpCell_ *dst;
     LnvResult res;
     float bw = (float)(box->x1 - box->x0), bh = (float)(box->y1 - box->y0), sx = (uv[2] - uv[0]) / bw, sy = (uv[3] - uv[1]) / bh;
-    float x0 = (float)(box->x0 - c->pass_origin_x) - w->margin, y0 = (float)(box->y0 - c->pass_origin_y) - w->margin, scale;
+    float x0 = (float)(box->x0 - c->pass_origin_x) - w->at[0], y0 = (float)(box->y0 - c->pass_origin_y) - w->at[1], scale;
     uint32_t cells = (w->columns - 1u) * (w->rows - 1u), x, y, i, index = 0u, steps = w->points != NULL ? R2D_WARP_STEPS : 1u;
     const float opacity = c->opacity;
     bool ok;
@@ -136,7 +153,7 @@ static void r2d_warp_composite(LnvCanvas *c, const LnvR2dStackEntry_ *e, const L
     if ((w->flags & LNV_CANVAS_WARP_HIDE_BACK) != 0u) {
         const float *h = w->h;
         float det = h[0] * (h[4] * h[8] - h[5] * h[7]) - h[1] * (h[3] * h[8] - h[5] * h[6]) + h[2] * (h[3] * h[7] - h[4] * h[6]);
-        style.row[R2D_WARP_W][3] = det < 0.0f ? -1.0f : 1.0f;
+        style.row[R2D_WARP_W][3] = (det < 0.0f) != w->mirrored ? -1.0f : 1.0f;   /* a mirror shows the same side */
     }
     /* u = 0..1 is width pixels of the texture. */
     style.row[R2D_WARP_TEX][0] = w->width * sx;
@@ -322,12 +339,14 @@ static void r2d_push_warp_layer(LnvCanvas *c, const LnvCanvasLayer *layer, const
         if (limit < 4096.0f) limit = 4096.0f;
         limit /= sqrtf(w->bounds.w) * sqrtf(w->bounds.h);
         if (scale > limit) scale = limit;
-        w->width = fmaxf(ceilf(w->bounds.w * scale - 0.01f), 1.0f);
-        w->height = fmaxf(ceilf(w->bounds.h * scale - 0.01f), 1.0f);
-        flat.m[0] = w->width / w->bounds.w / c->content_scale;
-        flat.m[4] = w->height / w->bounds.h / c->content_scale;
-        flat.m[6] = (w->margin + (float)c->pass_origin_x) / c->content_scale - flat.m[0] * w->bounds.x;
-        flat.m[7] = (w->margin + (float)c->pass_origin_y) / c->content_scale - flat.m[4] * w->bounds.y;
+        w->width = w->bounds.w * scale;
+        w->height = w->bounds.h * scale;
+        w->mirrored = phys.m[0] * phys.m[4] - phys.m[1] * phys.m[3] < 0.0f;
+        w->at[0] = w->margin + r2d_warp_phase(w, 0u);
+        w->at[1] = w->margin + r2d_warp_phase(w, 1u);
+        flat.m[0] = flat.m[4] = scale / c->content_scale;
+        flat.m[6] = (w->at[0] + (float)c->pass_origin_x) / c->content_scale - flat.m[0] * w->bounds.x;
+        flat.m[7] = (w->at[1] + (float)c->pass_origin_y) / c->content_scale - flat.m[4] * w->bounds.y;
     }
 
     lnv_canvas_push_transform(c, &flat);   /* its entry keeps the one of the caller */
@@ -340,8 +359,8 @@ static void r2d_push_warp_layer(LnvCanvas *c, const LnvCanvasLayer *layer, const
     pass_h = c->pass_h;
     c->scissor_empty = !seen;
     c->scissor[0] = c->scissor[1] = 0u;
-    c->scissor[2] = c->pass_w = seen ? (uint32_t)(w->width + 2.0f * w->margin) : 0u;
-    c->scissor[3] = c->pass_h = seen ? (uint32_t)(w->height + 2.0f * w->margin) : 0u;
+    c->scissor[2] = c->pass_w = seen ? (uint32_t)(fmaxf(ceilf(w->at[0] + w->width - 0.01f), 1.0f) + w->margin) : 0u;
+    c->scissor[3] = c->pass_h = seen ? (uint32_t)(fmaxf(ceilf(w->at[1] + w->height - 0.01f), 1.0f) + w->margin) : 0u;
     depth = c->stack_depth;
     lnv_canvas_push_layer(c, &copy);
     if (c->error != LNV_OK || c->stack_depth == depth) {

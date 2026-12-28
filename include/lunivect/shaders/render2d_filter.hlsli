@@ -18,7 +18,7 @@
 //     float4 lnv_source(float2 pos);   // the image at a place, interpolated; transparent outside of it, or with
 //                                      // LNV_FILTER_CUSTOM_CLAMP and behind glass the last pixel
 //     float4 lnv_blurred(float2 pos);  // the image as it came in, after a blur of LnvFilterCustom::blur
-//     float4 lnv_texture(float2 uv);   // LnvFilterCustom::texture as it is stored, 0..1; the edge repeats. Not with lnv_blurred()
+//     float4 lnv_texture(float2 uv);   // LnvFilterCustom::texture as it is stored (an _SRGB one: decoded); the edge repeats. Not with lnv_blurred()
 //     float4 lnv_param[4];             // LnvFilterCustom::params: 0..3, 4..7, 8..11, 12..15
 //     uint   lnv_pass;                 // 0 .. LnvFilterEffect::passes - 1; from 1 on lnv_source() is what the pass before returned
 //
@@ -60,7 +60,8 @@ SamplerState lnv_f_smp_ : register(s0);
 struct LnvFilterInput
 {
     float2 pos;    // DIP: the centre of the pixel
-    float4 rect;   // the box of the layer or control in the same coordinates: x, y, width, height
+    float4 rect;   // the box of the layer or control in the same coordinates: x, y, width, height. A layer without `bounds` has none, and this
+                   // is what can be seen of it: give it bounds if the pattern is not to move along with the clip
     float px;      // pixels per DIP
 };
 

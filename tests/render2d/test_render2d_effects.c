@@ -696,6 +696,13 @@ static void run_effects_single(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw, &s));
         sf_read(&f);
         sf_expect_near(&f, plain.px, "an edge without a width", 1);
+        for (i = 0; i < 3; ++i) {
+            static const LnvGpuTexture none = {0};
+            op = i == 0 ? lnv_effect_displace(none, 9.0f, 5.0f) : (i == 1 ? lnv_effect_pixelate(1.02f) : lnv_effect_dots(1.02f, 0.3f));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw, &s));
+            sf_read(&f);
+            sf_expect_near(&f, plain.px, i == 0 ? "no map" : (i == 1 ? "cells that begin" : "dots that begin"), i == 0 ? 0 : 8);
+        }
         free(plain.px);
     }
     for (i = 0; i < 6; ++i) {
@@ -713,6 +720,59 @@ static void run_effects_single(LnvGpuBackend backend)
             if (!sf_expect_near(&f, once.px, "many turns", 2)) printf("  round %d\n", i);
             free(once.px);
         }
+    }
+    sf_destroy(&f);
+}
+
+typedef struct EfPair {
+    int which;
+    bool second;
+} EfPair;
+
+static void ef_draw_pair(LnvCanvas *c, void *user)
+{
+    const EfPair *k = (const EfPair *)user;
+    const LnvRect all = lnv_rect(8.0f, 6.0f, 144.0f, 104.0f);
+    LnvCanvasLayer layer = lnv_canvas_layer_default();
+    LnvFilterOp op = k->which == 0 ? lnv_effect_swirl(lnv_vec2(80.0f, 56.0f), 34.0f, 2.5f)
+                                   : lnv_effect_vignette(1.0f, 0.3f, 0.6f, lnv_color8(0u, 0u, 0u, 255u));
+    layer.filters = &op;
+    layer.filter_count = 1u;
+    if (k->which == 0) {
+        layer.bounds = k->second ? ef_clip : lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        lnv_canvas_push_clip_rect(c, ef_clip);
+    } else {
+        LnvCanvasBackdrop b = lnv_canvas_backdrop_default();
+        ef_content(c, all);
+        b.rect = lnv_rect(20.0f, 20.0f, 30.0f, 24.0f);
+        if (k->second) lnv_canvas_draw_backdrop(c, &b);
+        layer.bounds = lnv_rect(40.0f, 20.0f, 100.0f, 80.0f);
+    }
+    lnv_canvas_push_layer(c, &layer);
+    ef_content(c, all);
+    lnv_canvas_pop(c);
+    if (k->which == 0) lnv_canvas_pop(c);
+}
+
+/* Where a layer ends, for its filters: without bounds at the clip, and never at the glass that was drawn before it. */
+static void run_effects_ends(LnvGpuBackend backend)
+{
+    SfFx f;
+    EfPair k;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    for (k.which = 0; k.which < 2; ++k.which) {
+        unsigned char *want;
+        k.second = true;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_pair, &k));
+        sf_read(&f);
+        want = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+        if (want == NULL) break;
+        memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
+        k.second = false;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0u, 0u, 0u, 0u), ef_draw_pair, &k));
+        sf_read(&f);
+        sf_expect_near(&f, want, k.which == 0 ? "a layer without bounds" : "after glass", 1);
+        free(want);
     }
     sf_destroy(&f);
 }
@@ -1415,6 +1475,7 @@ static void run_effects_oom(LnvGpuBackend backend)
     static void ef_##name##_masks(void) { run_effects_masks(backend_enum); }                         \
     static void ef_##name##_single(void) { run_effects_single(backend_enum); }                       \
     static void ef_##name##_trails(void) { run_effects_trails(backend_enum); }                       \
+    static void ef_##name##_ends(void) { run_effects_ends(backend_enum); }                           \
     static void ef_##name##_outset(void) { run_custom_outset(backend_enum); }                        \
     static void ef_##name##_clamp(void) { run_custom_clamp(backend_enum); }                          \
     static void ef_##name##_chain(void) { run_custom_chain(backend_enum); }                          \
@@ -1434,6 +1495,7 @@ static void run_effects_oom(LnvGpuBackend backend)
         {"render2d." #name ".effects_masks", ef_##name##_masks},                                     \
         {"render2d." #name ".effects_single_numbers", ef_##name##_single},                           \
         {"render2d." #name ".effects_trails", ef_##name##_trails},                                   \
+        {"render2d." #name ".effects_ends", ef_##name##_ends},                                       \
         {"render2d." #name ".effects_own_outset", ef_##name##_outset},                               \
         {"render2d." #name ".effects_own_clamp", ef_##name##_clamp},                                 \
         {"render2d." #name ".effects_own_chain", ef_##name##_chain},                                 \

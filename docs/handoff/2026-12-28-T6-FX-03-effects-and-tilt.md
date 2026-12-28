@@ -52,7 +52,9 @@
 
 ## 4. 检查
 
-@@CHECKS@@
+两轮独立审查（画布一份、界面一份）的意见都处理完了，见 `docs/handoff/2026-12-29-big-visual.md`。Windows 11、D3D11 和 D3D12、Debug：`render2d.d3d11.` 160 项、`render2d.d3d12.` 160 项、`ui.` 1698 项，全部通过；参考图 252 项，只有 `ui_tilt_light_125` 因为平放的卡片对齐了像素而重画。
+
+未在 Vulkan、GLES3、Metal 上测试这一轮的改动：`warp_seams` 在 Vulkan 上没有跑成，本机没有软件 Vulkan 设备。Linux、macOS、ASan、Release 由架构师在合并前跑。
 
 ## 5. 没做的
 

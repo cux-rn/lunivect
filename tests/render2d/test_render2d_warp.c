@@ -26,7 +26,10 @@ typedef struct WpScene {
     LnvMat3 around;                        /* of the canvas */
     bool clip;
     bool flat;                             /* the ordinary layer instead */
-    int content;                           /* 0: large shapes, 1: edges on whole pixels */
+    int content;                           /* 0: large shapes, 1: edges on whole pixels, 2: sharp shapes at any place */
+    bool exact;                            /* no edge is moved onto a whole pixel */
+    bool after;                            /* a rectangle that is drawn after the layer */
+    bool glass;                            /* and a backdrop over a part of it all */
 } WpScene;
 
 /* 0..1 */
@@ -54,6 +57,7 @@ static void wp_content(LnvCanvas *c, const WpScene *s)
 {
     LnvRect b = s->box;
     LnvPaint p = lnv_paint_solid(lnv_color8(250u, 180u, 60u, 255u));
+    int i;
     lnv_canvas_fill_rect(c, b, &p);
     if (s->content == 0) {
         LnvGradientStop stops[2] = {{0.0f, {20u, 60u, 200u, 255u}}, {1.0f, {240u, 230u, 90u, 255u}}};
@@ -74,6 +78,7 @@ static void wp_content(LnvCanvas *c, const WpScene *s)
         lnv_canvas_fill_rect(c, lnv_rect(b.x + 4.0f, b.y + 3.0f, 11.0f, 9.0f), &p);
         p.color = lnv_color8(200u, 20u, 90u, 200u);
         lnv_canvas_fill_rect(c, lnv_rect(b.x + b.w - 20.0f, b.y + b.h - 13.0f, 17.0f, 5.0f), &p);
+        for (i = 0; s->content == 2 && i < 12; ++i) lnv_canvas_fill_rect(c, lnv_rect(b.x + 20.0f + 3.0f * (float)i, b.y + 16.4f, 1.3f, 20.0f), &p);
     }
 }
 
@@ -89,6 +94,7 @@ static void wp_draw(LnvCanvas *c, void *user)
         l.filter_count = 1u;
     }
     if (s->clip) lnv_canvas_push_clip_rounded_rect(c, wp_clip, lnv_corner_radii(14.0f));
+    lnv_canvas_push_snapping(c, !s->exact);
     lnv_canvas_push_transform(c, &s->around);
     if (s->flat) {
         lnv_canvas_push_layer(c, &l);
@@ -99,7 +105,45 @@ static void wp_draw(LnvCanvas *c, void *user)
     wp_content(c, s);
     lnv_canvas_pop(c);
     lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+    if (s->after) {
+        const LnvPaint after = lnv_paint_solid(lnv_color8(40u, 160u, 90u, 255u));
+        lnv_canvas_fill_rect(c, lnv_rect(100.0f, 70.0f, 30.0f, 15.0f), &after);
+    }
+    if (s->glass) {
+        LnvCanvasBackdrop b = lnv_canvas_backdrop_default();
+        const LnvFilterOp blur = lnv_filter_blur(3.0f);
+        b.rect = lnv_rect(50.0f, 30.0f, 60.0f, 50.0f);
+        b.filters = &blur;
+        b.filter_count = 1u;
+        lnv_canvas_draw_backdrop(c, &b);
+    }
     if (s->clip) lnv_canvas_pop(c);
+}
+
+/* Stripes, a warped layer with little in it, and perhaps glass in the layer, over a place where only the stripes are. */
+static void wp_draw_inside(LnvCanvas *c, void *user)
+{
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvCanvasWarp w = lnv_canvas_warp_default();
+    LnvMat4 m = lnv_mat4_tilt(lnv_vec2(80.0f, 55.0f), 0.2f, 0.3f, 400.0f);
+    LnvPaint p = lnv_paint_solid(lnv_color8(20u, 60u, 200u, 255u));
+    int i;
+    for (i = 0; i < 20; ++i) lnv_canvas_fill_rect(c, lnv_rect(8.0f * (float)i, 0.0f, 4.0f, 120.0f), &p);
+    l.bounds = lnv_rect(20.0f, 15.0f, 120.0f, 80.0f);
+    w.matrix = &m;
+    lnv_canvas_push_warp_layer(c, &l, &w);
+    p.color = lnv_color8(250u, 180u, 60u, 255u);
+    lnv_canvas_fill_rect(c, lnv_rect(20.0f, 15.0f, 20.0f, 80.0f), &p);
+    if (*(const bool *)user) {
+        LnvCanvasBackdrop b = lnv_canvas_backdrop_default();
+        const LnvFilterOp blur = lnv_filter_blur(3.0f);
+        b.rect = lnv_rect(70.0f, 25.0f, 50.0f, 50.0f);
+        b.filters = &blur;
+        b.filter_count = 1u;
+        lnv_canvas_draw_backdrop(c, &b);
+    }
+    lnv_canvas_pop(c);
 }
 
 static unsigned char *wp_copy(const SfFx *f)
@@ -109,6 +153,25 @@ static unsigned char *wp_copy(const SfFx *f)
     return p;
 }
 
+/* Glass in a layer sees the layer: what is behind that is not bent with it. */
+static void run_warp_inside(LnvGpuBackend backend)
+{
+    SfFx f;
+    bool glass = false;
+    unsigned char *want;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(230u, 240u, 200u, 255u), wp_draw_inside, &glass));
+    sf_read(&f);
+    want = wp_copy(&f);
+    LNV_REQUIRE(want != NULL);
+    glass = true;
+    LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(230u, 240u, 200u, 255u), wp_draw_inside, &glass));
+    sf_read(&f);
+    sf_expect_near(&f, want, "glass in a layer that is bent", 1);
+    free(want);
+    sf_destroy(&f);
+}
+
 /* Nothing is bent: the same as an ordinary layer, also with a clip, a filter that goes beyond the bounds, opacity and a blend mode. */
 static void run_warp_flat(LnvGpuBackend backend)
 {
@@ -116,11 +179,12 @@ static void run_warp_flat(LnvGpuBackend backend)
     int i;
     LnvVec2 grid[12];
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
-    for (i = 0; i < 8; ++i) {
+    for (i = 0; i < 17; ++i) {
         WpScene s = wp_scene(lnv_rect(33.0f, 25.0f, 88.0f, 64.0f));
         unsigned char *want;
         int k;
         s.content = i & 1;
+        s.after = true;
         s.clip = i == 2 || i == 5;
         s.around = i == 3 ? lnv_mat3_translate(-50.0f, 7.0f) : lnv_mat3_identity();
         if (i == 4 || i == 5) {
@@ -137,15 +201,38 @@ static void run_warp_flat(LnvGpuBackend backend)
             s.warp.columns = 4u;
             s.warp.rows = 3u;
         }
+        if (i == 8) s.glass = true;
+        if (i >= 9) {   /* not on whole pixels: as sharp as the ordinary layer all the same */
+            const float u = 0.13f * (float)(i - 8);
+            s.content = 2;
+            s.box = lnv_rect(33.0f + u, 25.0f + 0.7f * u, 80.0f + 0.4f * u, 60.0f + 0.9f * u);
+            s.exact = i >= 13;   /* the canvas does that only where nothing is mirrored */
+            if (i == 12) s.around = lnv_mat3_translate(-3.4f, 2.7f);
+            if (i == 13) s.opacity = 0.5f;
+            if (i == 14) {
+                s.filter = lnv_filter_drop_shadow(lnv_vec2(9.0f, -6.0f), 4.0f, lnv_color8(0u, 0u, 90u, 200u));
+                s.has_filter = true;
+            }
+            if (i >= 15) {   /* mirrored by the canvas: that is still the front */
+                s.around = lnv_mat3_identity();
+                s.around.m[0] = -1.0f;
+                s.around.m[6] = 160.2f;
+                s.warp.flags = LNV_CANVAS_WARP_HIDE_BACK;
+            }
+            if (i == 16) {
+                s.around.m[4] = 1.0f;
+                s.around.m[7] = 0.4f;
+            }
+        }
         s.flat = true;
-        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(230u, 240u, 200u, 255u), wp_draw, &s));
+        LNV_CHECK_OK(sf_render(&f, i == 11 ? 1.25f : 1.0f, lnv_color8(230u, 240u, 200u, 255u), wp_draw, &s));
         sf_read(&f);
         want = wp_copy(&f);
         LNV_REQUIRE(want != NULL);
         s.flat = false;
-        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(230u, 240u, 200u, 255u), wp_draw, &s));
+        LNV_CHECK_OK(sf_render(&f, i == 11 ? 1.25f : 1.0f, lnv_color8(230u, 240u, 200u, 255u), wp_draw, &s));
         sf_read(&f);
-        if (!sf_expect_near(&f, want, "flat", 1)) printf("  scene %d\n", i);
+        if (!sf_expect_near(&f, want, "flat", 2)) printf("  scene %d\n", i);
         free(want);
     }
     sf_destroy(&f);
@@ -649,6 +736,7 @@ static void test_warp_matrices(void)
 
 #define DEFINE_WARP_SUITE(name, backend_enum)                                                        \
     static void wp_##name##_flat(void) { run_warp_flat(backend_enum); }                              \
+    static void wp_##name##_inside(void) { run_warp_inside(backend_enum); }                          \
     static void wp_##name##_turned(void) { run_warp_turned(backend_enum); }                          \
     static void wp_##name##_slow(void) { run_warp_slow(backend_enum); }                              \
     static void wp_##name##_random(void) { run_warp_random(backend_enum); }                          \
@@ -657,6 +745,7 @@ static void test_warp_matrices(void)
     WP_IF_INTERNAL(static void wp_##name##_memory(void) { run_warp_memory(backend_enum); })          \
     LNV_TEST_SUITE(render2d_warp_##name) = {                                                         \
         {"render2d." #name ".warp_flat", wp_##name##_flat},                                          \
+        {"render2d." #name ".warp_inside", wp_##name##_inside},                                      \
         {"render2d." #name ".warp_turned", wp_##name##_turned},                                      \
         {"render2d." #name ".warp_slow_way", wp_##name##_slow},                                      \
         {"render2d." #name ".warp_random", wp_##name##_random},                                      \

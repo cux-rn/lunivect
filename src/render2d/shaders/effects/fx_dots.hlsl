@@ -5,8 +5,8 @@
 float4 lnv_filter(LnvFilterInput i)
 {
     float cell = lnv_param[0].x;
-    bool on = cell * i.px > 1.0;
+    float much = saturate(cell * i.px - 1.0);   // cells of less than two pixels fade to the image: no jump when the size is animated
     float2 at = i.rect.xy + (floor((i.pos - i.rect.xy) / max(cell, 1e-3)) + 0.5) * cell;
     float lamp = saturate((0.5 * (cell - lnv_param[0].y) - length(i.pos - at)) * i.px + 0.5);
-    return on ? lnv_blurred(at) * lamp : lnv_source(i.pos);
+    return lerp(lnv_source(i.pos), lnv_blurred(at) * lamp, much);
 }

@@ -35,7 +35,7 @@ LNV_INLINE LnvR2dBox_ r2d_flt_box_union(LnvR2dBox_ a, LnvR2dBox_ b)
 }
 
 /* No overflow: coordinates and offsets are within +-LNV_R2D_BOX_LIMIT, one step grows a box by less
- * than 1000 pixels, and a chain has at most LNV_CANVAS_MAX_LAYER_FILTERS steps. */
+ * than 2000 pixels, and a chain has at most LNV_CANVAS_MAX_LAYER_FILTERS steps. */
 LNV_INLINE LnvR2dBox_ r2d_flt_box_grow(LnvR2dBox_ b, int32_t x, int32_t y)
 {
     b.x0 -= x;

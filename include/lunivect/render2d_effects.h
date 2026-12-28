@@ -68,7 +68,7 @@ LNV_API LnvFilterOp lnv_effect_progressive_blur(LnvVec2 from, LnvVec2 to, float 
 /**
  * Every pixel shows what is somewhere else, and `map` says where: its red moves along x and its green along y. 128 of 255 is no movement,
  * 255 is `x` or `y` further, 0 as much back. The map is stretched over the layer.
- * @param map 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture.
+ * @param map 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture. {0}: nothing is moved.
  * @param x -256..256.
  * @param y -256..256.
  * @thread any-thread
@@ -97,7 +97,8 @@ LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float waveleng
 LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength, float phase, float radius);
 
 /**
- * Turns a circle by `angle` in its middle and less and less towards `radius`.
+ * Turns a circle by `angle` in its middle and less and less towards `radius`. What is turned out of the box of the layer or control is cut
+ * off: a circle that goes beyond it needs larger bounds.
  * @param angle -8 pi..8 pi.
  * @thread any-thread
  * @stability experimental
