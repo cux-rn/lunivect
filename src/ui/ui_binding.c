@@ -1117,6 +1117,9 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
         LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
         if (be == NULL) break;
         if (be->prop_id == prop_id && be->mode == LNV_BINDING_TWO_WAY) {
+            /* RFC-0011 §9 Rule 4 (KI-2002): while update is delivering model values to widgets,
+             * do not write back to a binding that already has a newer model value waiting. */
+            if (ui->bind_flushing && be->dirty) return;
             /* The converter and model->set are user code and may cancel this binding (freeing `be`): look it
                up again by handle after each call (ui_internal.h, re-entrancy rules). */
             if (be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->set != NULL) {

@@ -917,12 +917,20 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         layer == LNV_SOURCE_LOCAL &&
         (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
         /* RFC-0011 §9 Rule 1 (KI-363): write back the current property value, not the raw incoming
-         * argument; if property_changed overwrote this property, that inner write already pushed it. */
+         * argument; if property_changed overwrote this property, that inner write already pushed it.
+         * Retain an interned string across model->set so mutating the widget cannot free it early. */
         const LnvUiOwnPropSlot_ *cur_slot = lnv_uiprop_find_own_(n, prop_id);
         if (cur_slot != NULL && cur_slot->write_seq == write_seq) {
+            uint32_t hold_str = (cur_slot->value.type == LNV_VALUE_STRING) ? cur_slot->value.u.str_id : 0u;
             LnvValue cur_val;
-            lnv_uival_materialize_(ui, &cur_slot->value, &cur_val);
-            lnv_uibind_on_prop_set_(ui, node_h, prop_id, &cur_val);
+            const LnvValue *wb_val = val;
+            if (hold_str != 0u) {
+                lnv_uival_str_retain_(&ui->strings, hold_str);
+                lnv_uival_materialize_(ui, &cur_slot->value, &cur_val);
+                wb_val = &cur_val;
+            }
+            lnv_uibind_on_prop_set_(ui, node_h, prop_id, wb_val);
+            if (hold_str != 0u) lnv_uival_str_release_(&ui->strings, hold_str);
         }
     }
     lnv_uival_free_(ui, &replaced.value);

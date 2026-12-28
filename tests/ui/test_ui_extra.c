@@ -3183,6 +3183,73 @@ static void test_binding_write_back_uses_clamped_value(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2002 (RFC-0011 §9 Rule 4): when update applies a model value and the widget updates another
+ * property whose binding also has a pending model value, do not write back and clobber the pending value;
+ * user/local writes outside update are not suppressed. */
+static void test_binding_pending_model_value_not_overwritten_during_flush(void)
+{
+    static const char *const k_items[2] = {"Alpha", "Beta"};
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvNode cb;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvValue v;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+
+    cb.id = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), cb));
+    LNV_CHECK_OK(lnv_combo_box_set_items(ui, cb, k_items, 2u));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_EDITABLE, true));
+
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_INT32;
+    v.u.i = 1;
+    LNV_CHECK_OK(lnv_store_set(st, "i", &v));
+    v = p5_val_str("Beta");
+    LNV_CHECK_OK(lnv_store_set(st, "t", &v));
+
+    bd.model = lnv_store_model(st);
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.path = "i";
+    LNV_CHECK_OK(lnv_node_bind(ui, cb, LNV_PROP_SELECTED_INDEX, &bd, NULL));
+    bd.path = "t";
+    LNV_CHECK_OK(lnv_node_bind(ui, cb, LNV_PROP_TEXT, &bd, NULL));
+    p5_step(ui, 300.0f, 100.0f, 16000000LL);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, cb, LNV_PROP_SELECTED_INDEX), 1);
+    LNV_CHECK(strcmp(lnv_node_get_string(ui, cb, LNV_PROP_TEXT, NULL), "Beta") == 0);
+
+    /* Exact KI-2002 order: model sets selectedIndex=-1 FIRST, then text="free", then update. */
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_INT32;
+    v.u.i = -1;
+    LNV_CHECK_OK(lnv_store_set(st, "i", &v));
+    v = p5_val_str("free");
+    LNV_CHECK_OK(lnv_store_set(st, "t", &v));
+    p5_step(ui, 300.0f, 100.0f, 32000000LL);
+
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, cb, LNV_PROP_SELECTED_INDEX), -1);
+    LNV_CHECK(strcmp(lnv_node_get_string(ui, cb, LNV_PROP_TEXT, NULL), "free") == 0);
+    LNV_CHECK_OK(lnv_store_get(st, "t", &v));
+    LNV_CHECK(strcmp(v.u.str.ptr, "free") == 0);
+
+    /* Outside update: local write still writes back even if model had a pending change. */
+    v = p5_val_str("pending");
+    LNV_CHECK_OK(lnv_store_set(st, "t", &v));
+    LNV_CHECK_OK(lnv_node_set_string(ui, cb, LNV_PROP_TEXT, "typed"));
+    LNV_CHECK_OK(lnv_store_get(st, "t", &v));
+    LNV_CHECK(strcmp(v.u.str.ptr, "typed") == 0);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -3197,6 +3264,8 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.qa_store_conic_gradient_angle", test_qa_store_conic_gradient_angle},
     {"ui.binding.rebind_preserves_old_on_failure", test_binding_rebind_preserves_old_on_failure},
     {"ui.binding.write_back_uses_clamped_value", test_binding_write_back_uses_clamped_value},
+    {"ui.binding.pending_model_value_not_overwritten_during_flush",
+     test_binding_pending_model_value_not_overwritten_during_flush},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 
