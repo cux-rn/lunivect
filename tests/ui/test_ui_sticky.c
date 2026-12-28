@@ -1032,6 +1032,57 @@ static void test_sticky_goes_where_it_is(void)
     st_side_close_(&t);
 }
 
+/* The focus goes back to a button in a header that has gone with its group: just far enough. */
+static void test_sticky_back_to_a_header(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode outer = {0u}, page = {0u}, tail = {0u}, sv = {0u}, col = {0u}, space = {0u}, sec = {0u}, hdr = {0u}, btn = {0u}, body = {0u}, rest = {0u};
+    LnvNode *const panels[6] = {&space, &hdr, &body, &rest, &tail, NULL};
+    static const float k_heights[5] = {100.0f, 20.0f, 200.0f, 800.0f, 300.0f};
+    LnvValue off;
+    uint32_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &sec) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &outer) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &page) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    for (i = 0u; panels[i] != NULL; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, panels[i]) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, *panels[i], LNV_PROP_HEIGHT, lnv_length_dp(k_heights[i])));
+    }
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, hdr, LNV_PROP_STICKY, LNV_PROP_STICKY_TOP));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, hdr, btn));
+    LNV_CHECK_OK(lnv_node_append(ui, sec, hdr));
+    LNV_CHECK_OK(lnv_node_append(ui, sec, body));
+    LNV_CHECK_OK(lnv_node_append(ui, col, space));
+    LNV_CHECK_OK(lnv_node_append(ui, col, sec));
+    LNV_CHECK_OK(lnv_node_append(ui, col, rest));
+    LNV_CHECK_OK(lnv_node_append(ui, sv, col));
+    LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(190.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, page, sv));
+    LNV_CHECK_OK(lnv_node_append(ui, page, tail));
+    LNV_CHECK_OK(lnv_node_append(ui, outer, page));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), outer));
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 10LL * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, sv, lnv_vec2(0.0f, 700.0f), false));
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 20LL * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_node_window_bounds(ui, hdr).y == 300.0f - 700.0f);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(ui, btn, false));
+    LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &off));
+    LNV_CHECK(off.u.vec2.y == 100.0f);
+    LNV_CHECK_OK(lnv_node_get(ui, outer, LNV_PROP_SCROLL_OFFSET, &off));   /* where all of it can be seen as it is */
+    LNV_CHECK(off.u.vec2.y == 0.0f);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 /* ---- Test 4: Keyboard Focus Avoids Stuck Top/Bottom Widgets (RFC-0050 §2.7) ----------------- */
 
 static void test_sticky_focus_avoids_stuck(void)
@@ -1709,6 +1760,12 @@ static void test_sticky_list_random_million(void)
         off_v.u.vec2 = lnv_vec2(0.0f, 5000.0f);
         LNV_CHECK_OK(lnv_node_set(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
         st_frame_(ui, 260.0f, 220.0f, 1.0f, 820LL * LNV_NS_PER_MS);
+        {
+            LnvNode ch;
+            for (ch = lnv_node_first_child(ui, lv); ch.id != 0u; ch = lnv_node_next_sibling(ui, ch)) {
+                LNV_CHECK((lnv_ui_get_node_(ui, ch)->layout_cache.sticky & LNV_UI_STICKY_STUCK_) == 0u);
+            }
+        }
     }
 
     lnv_ui_destroy(ui);
@@ -1852,6 +1909,7 @@ LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.focus_avoids_stuck", test_sticky_focus_avoids_stuck},
     {"ui.sticky.side_and_pixels", test_sticky_side_and_pixels},
     {"ui.sticky.goes_where_it_is", test_sticky_goes_where_it_is},
+    {"ui.sticky.back_to_a_header", test_sticky_back_to_a_header},
     {"ui.sticky.list_random_edits", test_sticky_list_random_edits},
     {"ui.sticky.list_random_million", test_sticky_list_random_million},
     {"ui.sticky.list_scroll_draw_hit_motion_drop_sem", test_sticky_list_scroll_draw_hit_motion_drop_sem},
