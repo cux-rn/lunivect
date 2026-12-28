@@ -11,7 +11,7 @@
 
 - **省略位置（§2）**：`LNV_TEXT_OVERFLOW_ELLIPSIS_START`（2）、`LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE`（3），布局语言同步支持 `ellipsisStart`、`ellipsisMiddle`。单遍扫描不切字形簇，跨段或 `max_width == 0` 退回句末省略；双向文字合并一次 L1/L2 重排；被省掉的范围在光标、命中与选区上作为一个整体落在 `"…"` 上，复制得到完整原文。
 - **两端对齐（§3）**：`LNV_TEXT_ALIGN_JUSTIFY`（5），`Text` 与 `RichText` 均支持；仅对自动换行的非末行拉开词间空格与汉字/假名/全角标点间距，不拉开拉丁字母和阿拉伯文连写；控件框宽度变化时在 `arrange` 重新排版。
-- **装饰线扩展（§4）**：`LNV_TEXT_OVERLINE`（`0x4u`）、`LNV_TEXT_DECORATION_{WAVY,DASHED,DOUBLE}`（3–5）、`LnvTextStyle::{decoration_thickness,decoration_offset}`（+8 B）、`LnvTextDecorationRect::thickness`（+4 B），新增公共函数 `lnv_canvas_draw_text_decorations` 并统一 `lnv_canvas_draw_text_layout`、`widget_common.c` 与 `widget_rich_text.c` 三份装饰线绘制；波浪线用成批曲线绘制且相位按行左对齐连续；`Text` 新增属性 `textDecoration`（187）、`textDecorationColor`（188）、`textDecorationStyle`（189），仅改颜色只重画。
+- **装饰线扩展（§4）**：`LNV_TEXT_OVERLINE`（`0x4u`）、`LNV_TEXT_DECORATION_{WAVY,DASHED,DOUBLE}`（3–5）、`LnvTextStyle::{decoration_thickness,decoration_offset}`（+8 B）、`LnvTextDecorationRect::thickness`（+4 B），新增公共函数 `lnv_canvas_draw_text_decorations` 并统一 `lnv_canvas_draw_text_layout`、`widget_common.c` 与 `widget_rich_text.c` 三份装饰线绘制；波浪线整段描成一条路径（KI-2241：比直线慢），相位按行左对齐连续；`Text` 新增属性 `textDecoration`（187）、`textDecorationColor`（188）、`textDecorationStyle`（189），仅改颜色只重画。
 - **可选择 `Text` 与共用选中核心（§5，`KI-392`、`KI-393`）**：将选中、复制、键盘导航、高亮绘制与无障碍文本接口抽入共用实现 `src/ui/widgets/text_select.c`，`Text` 与 `RichText` 共享；新增 `lnv_ui_text_get_selection`、`lnv_ui_text_set_selection`、`lnv_ui_text_copy_selection`；`RichText` 继承 `fontFamily`、`fontWeight`、`fontStyle` 与 `lang`（`KI-393` fixed）。
 - **参考图与模糊测试**：新增 `ui_text_overflow_justify_deco` 场景，扩展 `fuzz_text_layout` 覆盖新省略/对齐/装饰与边界检查。
 

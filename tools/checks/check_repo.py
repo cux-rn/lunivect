@@ -99,6 +99,15 @@ MIGRATION_OLD_COL = re.compile(r"(0\.x|旧|old|before|removed|deprecated)", re.I
 # Explicitly approved cross-module internal headers (must cite an Accepted RFC/ADR).
 # All other cross-module internal includes remain forbidden (check #2).
 ALLOWED_INTERNAL_INCLUDES = {
+    # Accepted RFC-0048 §6: the pieces of a text with their glyphs, which the public function has to count from the start each time,
+    # and lnv_canvas_draw_text_layout_ex in two passes, for EffectText. All of them depend on the module already.
+    ("render2d", "src/text/text_pieces.h"),
+    ("ui", "src/text/text_pieces.h"),
+    ("ui", "src/render2d/text_draw_ex.h"),
+    # Accepted RFC-0026 §8.0: a snapshot reads the tree and what is registered, and changes nothing. Inspect depends on UI already;
+    # the headers have only functions that read.
+    ("inspect", "src/ui/ui_class_list.h"),
+    ("inspect", "src/ui/ui_inspect_bridge.h"),
     # Accepted RFC-0029 §5.6.1: an error that comes again in every frame of a canvas is in the log once, and still the last error of
     # the context. Render2D depends on Core already; the header has nothing but the function that sets it without a line in the log.
     ("render2d", "src/core/context_internal.h"),

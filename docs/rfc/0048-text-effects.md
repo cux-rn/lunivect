@@ -124,3 +124,8 @@ LNV_API bool lnv_text_layout_piece(const LnvTextLayout *layout, uint32_t index, 
 ## 5. 测试
 
 `fill` 用纯色时和直接用那个颜色画的逐像素一样，不开图层；`change` 什么都不改时、每一块移得一样远时也逐像素一样；描边和直接描路径的对照（大小、宽度、缩放各几种，图集放不下时也对照）；拆块的用例：连字 `ffi`、阿拉伯文、天城文、带肤色的 emoji、组合附加符、CRLF。五个后端的参考图 `ui_text_effects_dark_125`：渐变标题、描边字幕、四种出现方式各到一半、两行居中的 `wipe`、跑马灯两端渐隐。跑马灯用假时钟检查停和滚的时间。模糊测试：`fuzz_text_layout` 里加上取每一块，检查不重叠、不漏、不越界。
+
+## 6. 模块之间共用的内部头文件
+
+- `src/text/text_pieces.h`：一次走完所有的块，连同每一块的字形在哪里。公共函数 `lnv_text_layout_piece` 每次从头数，画一行就成了 O(块²)。`Render2D` 和 `UI` 用。
+- `src/render2d/text_draw_ex.h`：把描边和字分两遍画。逐字出现时，已经出来的和还没出来的是两次调用，描边要在两边所有字的下面。`UI` 用。
