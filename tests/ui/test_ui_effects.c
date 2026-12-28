@@ -5,6 +5,7 @@
 #include "ui_internal.h"
 #include "lnv_test.h"
 #include "test_synth_font.h"
+#include "lunivect/render2d_effects.h"
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_workbench.h"
@@ -906,6 +907,85 @@ static void test_animate_shadows(void)
     fxt_close(&f);
 }
 
+/* RFC-0052: number by number between two of the same effect, from nothing with all of them 0, and no transition between two others. */
+static void test_animate_custom_filters(void)
+{
+    const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
+    static const LnvFilterEffect other = {(uint32_t)sizeof(LnvFilterEffect), NULL, 0u, 1u, NULL, NULL};
+    LnvFilterOp a = lnv_effect_wave(0.0f, 10.0f, 20.0f, 0.0f), b = lnv_effect_wave(0.0f, 30.0f, 40.0f, 12.0f), c, d;
+    LnvValue v, w;
+    FxUi f;
+    LNV_REQUIRE(fxt_open(&f));
+    fxt_step(&f, 16);
+    a.u.custom.blur = 1.0f;
+    b.u.custom.blur = 3.0f;
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, &a, 1u));
+    LNV_CHECK_OK(fxt_to_filters(&f, &b, 1u, linear));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_FILTER);
+    LNV_REQUIRE(v.u.filters.count == 1u);
+    LNV_CHECK(v.u.filters.items[0].u.custom.effect == b.u.custom.effect);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.outset, 20.0f, 0.001f);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.blur, 2.0f, 0.001f);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.params[0], 20.0f, 0.001f);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.params[1], 30.0f, 0.001f);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.params[2], 6.0f, 0.001f);   /* the phase is not cut to one turn */
+    fxt_step(&f, 60);
+    LNV_CHECK_OK(fxt_to_filters(&f, NULL, 0u, linear));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_FILTER);
+    LNV_REQUIRE(v.u.filters.count == 1u);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.outset, 10.0f, 0.001f);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.params[0], 5.0f, 0.001f);
+    LNV_CHECK_NEAR(v.u.filters.items[0].u.custom.params[1], 10.0f, 0.001f);
+    fxt_step(&f, 60);
+
+    /* Another effect or another texture is another thing: at once. */
+    c = b;
+    c.u.custom.effect = lnv_effect_glitch(0.5f, 1u).u.custom.effect;
+    d = b;
+    d.u.custom.blur = 0.0f;
+    d.u.custom.texture.id = 5u;                   /* there is no device here to check it with */
+    LNV_CHECK_OK(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, &b, 1u));
+    LNV_CHECK_OK(fxt_to_filters(&f, &c, 1u, linear));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_FILTER);
+    LNV_REQUIRE(v.u.filters.count == 1u);
+    LNV_CHECK(memcmp(v.u.filters.items[0].u.custom.params, c.u.custom.params, sizeof(c.u.custom.params)) == 0);
+    LNV_CHECK(v.u.filters.items[0].u.custom.effect == c.u.custom.effect);
+    fxt_step(&f, 60);
+    LNV_CHECK_OK(fxt_to_filters(&f, &d, 1u, linear));
+    fxt_step(&f, 0);
+    fxt_step(&f, 50);
+    v = fxt_now(&f, LNV_PROP_FILTER);
+    LNV_REQUIRE(v.u.filters.count == 1u);
+    LNV_CHECK_EQ_U64(v.u.filters.items[0].u.custom.texture.id, 5u);
+    LNV_CHECK(v.u.filters.items[0].u.custom.blur == 0.0f);
+
+    /* All that can be set counts when two are compared. */
+    v = lnv_value_filters(&a, 1u);
+    w = lnv_value_filters(&c, 1u);
+    c = a;
+    LNV_CHECK(lnv_uifx_equals_(&v, &w));
+    c.u.custom.params[15] = 1.0f;
+    LNV_CHECK(!lnv_uifx_equals_(&v, &w));
+    c = a;
+    c.u.custom.flags = LNV_FILTER_CUSTOM_WHOLE;
+    LNV_CHECK(!lnv_uifx_equals_(&v, &w));
+    c = a;
+    c.u.custom.effect = &other;
+    LNV_CHECK(!lnv_uifx_equals_(&v, &w));
+
+    /* Without a device what can be checked is checked. */
+    LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, &c, 1u), LNV_ERR_INVALID_ARGUMENT);   /* no shaders */
+    a.u.custom.outset = 300.0f;
+    LNV_CHECK_EQ_INT(fxt_set_filters(f.ui, f.panel, LNV_PROP_FILTER, &a, 1u), LNV_ERR_INVALID_ARGUMENT);
+    fxt_close(&f);
+}
+
 static void test_animate_filters(void)
 {
     const LnvEasing linear = lnv_easing_preset(LNV_EASE_LINEAR);
@@ -1648,6 +1728,44 @@ static void test_draw_unused(void)
     for (i = 0u; i < 4u; ++i) fxd_frame(&f);
     lnv_tracking_allocator_stats(&f.tracker, &as);
     LNV_CHECK_EQ_U64(as.total_count, allocs);
+    fxd_close(&f);
+}
+
+/* RFC-0052: the box that a shader is told is the one of the control, whatever sticks out of it, and what it moves outwards is not cut. */
+static void test_draw_custom_filter(void)
+{
+    static FxDraw f;
+    LnvNode a, b, g;
+    LnvFilterOp dark = lnv_effect_vignette(1.0f, 0.0f, 1.0f, lnv_color8(0u, 0u, 0u, 255u)), fast = lnv_effect_directional_blur(0.0f, 24.0f);
+    LnvFilterOp grey = lnv_filter_saturate(0.0f);
+    if (!lnv_r2d_has_filters_()) return;
+    if (!fxd_open(&f)) return;
+    a = fxd_box(&f, f.page, 20.0f, 20.0f, 40.0f, 40.0f, K_RED);
+    b = fxd_box(&f, a, 20.0f, 20.0f, 60.0f, 10.0f, K_GREEN);         /* to x = 100 */
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &dark, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 40, 38, 254, 0, 0, 3);                                /* its middle */
+    FXD_PX(&f, 21, 21, 3, 0, 0, 3);
+    FXD_PX(&f, 95, 45, 0, 0, 0, 1);                                  /* further away than a corner */
+    LNV_CHECK_OK(lnv_node_clear(f.ui, a, LNV_PROP_FILTER));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, b, LNV_PROP_FILTER, &fast, 1u));   /* 40..99 becomes 28..111, half at the old ends */
+    fxd_frame(&f);
+    FXD_PX(&f, 100, 45, 0, 125, 0, 8);
+    FXD_PX(&f, 106, 45, 0, 58, 0, 8);
+    FXD_PX(&f, 114, 45, 0, 0, 0, 0);
+    LNV_CHECK_OK(fxt_set_filters(f.ui, a, LNV_PROP_FILTER, &grey, 1u));   /* a layer around it has room for it */
+    fxd_frame(&f);
+    LNV_CHECK_EQ_INT(f.st.layers, 2u);
+    FXD_PX(&f, 106, 45, 41, 41, 41, 8);
+    LNV_CHECK_OK(lnv_node_clear(f.ui, a, LNV_PROP_FILTER));
+    LNV_CHECK_OK(lnv_node_clear(f.ui, b, LNV_PROP_FILTER));
+
+    /* Behind glass, with the box of the glass. */
+    g = fxd_box(&f, f.page, 20.0f, 20.0f, 40.0f, 40.0f, lnv_color8(0u, 0u, 0u, 0u));
+    LNV_CHECK_OK(fxt_set_filters(f.ui, g, LNV_PROP_BACKDROP_FILTER, &dark, 1u));
+    fxd_frame(&f);
+    FXD_PX(&f, 40, 38, 254, 0, 0, 3);
+    FXD_PX(&f, 21, 21, 3, 0, 0, 3);
     fxd_close(&f);
 }
 
@@ -2832,6 +2950,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.animate_shadows", test_animate_shadows},
     {"ui.effects.animation_begins_at_once", test_animation_begins_at_once},
     {"ui.effects.animate_filters", test_animate_filters},
+    {"ui.effects.animate_custom_filters", test_animate_custom_filters},
     {"ui.effects.animate_oom", test_animate_oom},
     {"ui.effects.builtin_themes", test_builtin_themes},
     {"ui.effects.draw_order", test_draw_order},
@@ -2839,6 +2958,7 @@ LNV_TEST_SUITE(ui_effects) = {
     {"ui.effects.draw_without_filters", test_draw_without_filters},
     {"ui.effects.draw_unused", test_draw_unused},
     {"ui.effects.draw_filter", test_draw_filter},
+    {"ui.effects.draw_custom_filter", test_draw_custom_filter},
     {"ui.effects.draw_bloom", test_draw_bloom},
     {"ui.effects.draw_depth", test_draw_depth},
     {"ui.effects.draw_backdrop", test_draw_backdrop},
