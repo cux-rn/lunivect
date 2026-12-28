@@ -85,7 +85,7 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 `LnvRender2DImage` 的表里记一个指针，指向画它的函数（`lnv_drawing_create` 填的），所以不用绘图的程序不多链接一个函数。
 
 - `lnv_render2d_image_size` 给自然大小，四舍五入，至少 1。
-- `lnv_canvas_draw_image`：`dst` 是全图；给了 `src` 时按比例换算，用矩形裁剪露出那一部分。`tint` 就是上面的 `tint`。采样方式不起作用。
+- `lnv_canvas_draw_image`：`dst` 是全图；给了 `src` 时按比例换算，用矩形裁剪露出那一部分。`tint` 就是上面的 `tint`；`currentColor` 是画布的“当前颜色”，默认黑（§6.2）。采样方式不起作用。
 - `lnv_canvas_draw_texture`、九宫格、图案、网格、粒子、自定义着色器要的是像素：记录 `LNV_ERR_UNSUPPORTED`，文字里说明。
 - `lnv_render2d_image_update`：`LNV_ERR_UNSUPPORTED`。销毁和普通图片一样。设备丢失后不用重建。
 
@@ -317,7 +317,7 @@ v.type = LNV_VALUE_IMAGE;
 lnv_node_set(ui, picture, LNV_PROP_SOURCE, &v);
 ```
 
-`Image` 一行都不用改：`fit`、`tint`、量大小都按图片的规矩。`currentColor` 在 `Image` 里是它继承的前景色，所以深色主题里插图的线条会变浅（插图里要这么画）。`Image` 控件没有“写一个 `.svg` 的路径”这种属性：现在的位图也没有，来源由应用给。
+`fit`、`tint`、量大小都按图片的规矩。`currentColor` 在 `Image` 里是它继承的前景色，所以深色主题里插图的线条会变浅（插图里要这么画）。`lnv_canvas_draw_image` 没有参数传这个颜色，所以画布内部有一个“当前颜色”，默认黑：`Image` 画之前设成自己的前景色，画完还原（内部函数，不在公共头文件里）。应用自己叫 `lnv_canvas_draw_image` 时 `currentColor` 是黑色；要别的颜色用 `lnv_canvas_draw_drawing`。`Image` 控件没有“写一个 `.svg` 的路径”这种属性：现在的位图也没有，来源由应用给。
 
 布局文件：`source = "res://welcome.svg"` 交给应用的 `resolve_image`，应用按扩展名叫 `lnv_svg_load` 或生成的函数，返回上面的图片。布局运行时不链接 SVG。
 
@@ -360,7 +360,7 @@ CMake 选项 `LNV_ENABLE_SVG`，默认关（`TASKS.md` 已定），CI 的预设�
 - **工具**：同样的输入同样的字节；生成的 `.c` 在三种编译器上没有警告，也能当 C++ 编译；重名、非法名字。
 - **参考图**：`ui_svg_icons`（一排图标，三种状态，深浅两张）、`svg_illustration`，五个后端。
 - **体积**：§7 每一行，`drawing.unused_parts` 进 CTest。
-- 手动看一遍：Lucide、Material Symbols、Fluent 三套图标各随机 200 个，用 `svgc check`，记下省略的比例。文件不放进仓库，许可证各不相同。
+- 统计一遍：Lucide、Material Symbols、Fluent、KDE Breeze 四套图标各随机 200 个，加几十张 Inkscape、Illustrator、Figma 导出的插图（图标几乎用不到 `pattern`、`marker`、`mix-blend-mode`、渐变的焦点，插图才会），用 `svgc check` 记下每一种省略的比例，由这个数决定要不要加这四样。文件只在本机用，不放进仓库，许可证各不相同。
 
 ## 10. 不做什么
 

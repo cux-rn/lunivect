@@ -1,6 +1,6 @@
 # RFC-0055：色彩管理：广色域和 HDR 的窗口、图片、颜色值、视频
 
-- 状态：Accepted（架构师授权，2026-12-29）；写代码前还没有动任何接口
+- 状态：Accepted（架构师授权，2026-12-29；同一天审定：控件内部不改、查找表的 ICC 不做、第 6 批移到大段二）
 - 任务：`T6-RFC-04`（本文）、`T6-REF-01`（实现）
 - 模块：`Lunivect::Core`（颜色换算）、`Lunivect::Gpu`（交换链的颜色空间）、`Lunivect::Render2D`（目标编码、宽颜色、色调映射、输出）、`Lunivect::Image`（读颜色说明并转换）、`Lunivect::Media`（HDR 元数据）、`Lunivect::Platform` 与 `Lunivect::App`（查屏幕、窗口开关）、`Lunivect::UI`（宽颜色的属性和主题令牌）
 - 取代：`RFC-0029` OQ-5 的 #25；补完 `RFC-0004`（图片不做色彩管理）和 `RFC-0019` §2.5（PQ、HLG 只保留元数据）留下的部分
@@ -68,7 +68,7 @@ decode(e) = sign(e) * (|e| <= 0.04045 ? |e| / 12.92 : ((|e| + 0.055) / 1.055)^2.
 | `auto` | 普通 | 广色域 | 广色域；画面里有比白更亮的东西时打开余量，2 秒没有就关上 |
 | `hdr` | 普通 | 广色域 | 一直开着余量 |
 
-`auto` 和 `hdr` 的差别：手机和 Mac 打开余量会提高背光、耗电，系统还可能把别的内容压暗，所以没有高光时不该开。在 Windows 的 HDR 屏上两者没有差别（那里余量不用申请）。
+`auto` 和 `hdr` 的差别：手机和 Mac 打开余量会提高背光、耗电，系统还可能把别的内容压暗，所以没有高光时不该开。在 Windows 的 HDR 屏上两者没有差别（那里余量不用申请）。拿不准就用 `auto`：注释里这么写，指南的例子也一律用它。
 
 ## 4. 公共接口
 
@@ -161,7 +161,8 @@ LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, Ln
 ```c
 /** How many colours, and how much light, a window may use. Static, never freed. */
 typedef struct LnvWindowColor LnvWindowColor;
-LNV_API const LnvWindowColor *lnv_window_color_auto(void);  /* what the display has; light above white while something needs it */
+LNV_API const LnvWindowColor *lnv_window_color_auto(void);  /* what the display has; light above white while something needs it.
+                                                             * If you are not sure, use this one. */
 LNV_API const LnvWindowColor *lnv_window_color_wide(void);  /* more colours, nothing brighter than white */
 LNV_API const LnvWindowColor *lnv_window_color_hdr(void);   /* more colours and light above white all the time */
 
@@ -190,7 +191,7 @@ LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColor
 
 - 做不到不是错误：窗口照样建，`lnv_window_color_state` 说实话。`desc.format` 不是 0 的窗口不能同时给 `color`（格式由框架定）：`LNV_ERR_INVALID_ARGUMENT`。
 - 宽窗口的 `frame->target` 是中间纹理，`frame->format` 是 `RGBA16_FLOAT`；同一个窗口的格式在两帧之间会变（换屏幕、开关 HDR）。自己建管线的应用要按 `frame->format` 取管线，不能只在启动时建一次。只用画布和控件的应用不用管。
-- `frame->encoding` 忘了传：画布把浮点目标当线性的，画面会明显偏暗，不会悄悄错一点。
+- `frame->encoding` 忘了传：画布把浮点目标当线性的，画面会明显偏暗，不会悄悄错一点。调试构建里能便宜地认出来就再记一条日志（第 2 批写的时候定，结果写在 §17）。
 
 ### 4.5 Render2D（`render2d.h`）
 
@@ -262,8 +263,8 @@ LNV_INLINE LnvValue lnv_value_color_wide(LnvColor color);
 
 - `COLOR` 属性和主题令牌收 `COLOR_WIDE`，原样存、原样还给 `lnv_node_get` 和 `lnv_theme_token`。`BRUSH` 属性收到它时存成 `lnv_paint_wide`，和现在收到 `COLOR` 时一样。没有写过宽颜色的程序读不到这个类型。
 - 过渡：一边宽一边普通时，普通的转成 `LnvColor`，在编码后的预乘空间里插值，和 `COLOR` 一样；所以“普通到普通”的过渡一个像素都不变。
-- 控件内部：现在主题颜色一律以 `LnvColor8` 传递（`lnv_w_theme_color_` 161 处、`lnv_paint_solid` 171 处）。改成内部类型 `LnvUiColor_ { LnvColor8 c; uint8_t wide; LnvColor linear; }`，助手函数（取令牌、前景、压暗、乘透明度）和一个 `lnv_w_paint_(LnvUiColor_)` 一起改，编译错误会把每一处都找出来；`wide` 是 0 时走原来的 8 位运算，像素不变。这是机械改动，单独一批（§12 第 5 批），先量体积。
-- 对比度检查（`lnv_w_on_fill_`、`legible`）用 `LnvColor` 算真实亮度，不用退回的颜色。
+- 节点自己画的 `background`、`foreground`、边框和 `boxShadow`：能用宽颜色的就用宽颜色画。
+- **控件内部不改**：通过 `lnv_w_theme_color_` 拿到的是 `lnv_color_fit_srgb8` 的结果，所以同一个强调色，控件内部画的部分（开关、滑块、进度条）是最接近的 sRGB。把 332 处一起改成宽颜色，换来的只是广色域屏上艳一点点，不值（§14）。对比度检查用的也是这个颜色，因为画出来的就是它。
 - `ColorPicker`、`ColorWell` 仍然只编辑 sRGB（`RFC-0041` 第 944 行已经说明）；给它们一个宽颜色时显示最接近的普通颜色。
 - 布局文件：颜色的写法加 `color(display-p3 1 0.45 0.1)`、`color(display-p3 1 0.45 0.1 / 0.5)`、`oklch(0.72 0.19 45)`，照 CSS Color 4 的语法，只收数字、不收百分号和 `none`。编成新的值类型；二进制版本号加 1，旧的运行时按版本号拒绝。`lnvl-ls` 的取色一起改。
 
@@ -421,8 +422,8 @@ PNG 里同时有几种时，按标准的优先级：`cICP`、`iCCP`、`sRGB`、`
 1. **有 `cicp` 标签**且上面的规则认得：用它。
 2. **矩阵加曲线**：`rXYZ`、`gXYZ`、`bXYZ` 和 `rTRC`、`gTRC`、`bTRC`。曲线收 `curv`（0 个 = 直线，1 个 = u8Fixed8 的指数，2 到 4096 个 = 表，线性插值）和 `para`（0 到 4 号函数，s15Fixed16）。指数要在 0.1 到 10 之间；表不要求单调。
 3. **灰度**：`kTRC`，白点就是连接空间的 D50，转出来是中性灰。
-4. **只有查找表的**（`A2B1`，没有时 `A2B0`；类型 `mft1`、`mft2`、`mAB `）：不逐像素走整条流水线。先在 17 × 17 × 17 的格点上各算一次，得到扩展 sRGB 编码值的小立方体（59 KB，解码时临时分配），像素在里面做四面体插值。同时有矩阵和查找表的用矩阵：结果和大多数程序一致，也小得多。格点数每个方向最多 64，三个方向乘起来的表最多 100 万个数；曲线同上。这一条单独一批（§12 第 3 批的后半），在它做完之前这种文件是 `ignored`。
-5. 连接空间是 D50，用 Bradford 转到 D65 再到线性 sRGB。`chad` 标签不用管：连接空间里的数值已经转过了。`Lab ` 用 D50 白点转 `XYZ`；`mft2` 里的 16 位 `Lab` 不管配置文件是第几版都用旧编码（L* 100 是 `FF00h`，表 42、43），`mAB ` 用新的（100 是 `FFFFh`）。
+4. **只有查找表的**（`A2B0`、`A2B1`；类型 `mft1`、`mft2`、`mAB `）：不做，`ignored = true`，按 sRGB 显示。相机、手机、屏幕的配置文件几乎都是矩阵加曲线；只有查找表的主要是打印机和扫描仪，而解析它是最容易出安全漏洞的一段（§14）。同时有矩阵和查找表的用矩阵，结果和大多数程序一致。
+5. 连接空间是 D50，用 Bradford 转到 D65 再到线性 sRGB。`chad` 标签不用管：连接空间里的数值已经转过了。矩阵的配置文件连接空间必须是 `XYZ `；灰度的可以是 `Lab `，这时 `kTRC` 给的是 L* / 100。
 6. **认出 sRGB**：把 17 个灰和 6 个纯色走一遍，和 sRGB 相差都不到 1/512（编码后）时，当 sRGB，完全不转换：像素逐字节不变，也不花时间。常见的 `sRGB IEC61966-2.1`、`sRGB2014`、Facebook 的 `c2` 都落在这里。
 
 内存：只借调用者的字节，另分配不超过 128 KB。没有递归。
@@ -515,19 +516,20 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 1. **画布**：`EXTENDED_SRGB` 目标、`LNV_PAINT_WIDE`、滤镜和混合的截断、浮点中间纹理、`lnv_render2d_output`、Core 的换算。离屏就能全部测完。
 2. **窗口，Windows**：交换链的颜色空间（D3D11、D3D12、Vulkan）、查屏幕、开关、跟着变、`auto`。带一个给负责人看的演示：同一张图左边普通、右边 P3，一条亮度从 1 到 8 的灰带，一段 HDR 视频。
-3. **图片**：说明的读取、矩阵和灰度的 ICC、PNG 的块、浮点图片、图片提供者；后半是查找表的 ICC。
+3. **图片**：说明的读取、矩阵和灰度的 ICC、PNG 的块、浮点图片、图片提供者、动图。
 4. **视频**：PQ、HLG、色调映射、元数据。不依赖第 2 批：普通窗口里就看得出差别，可以最先做。
-5. **控件和主题**：`COLOR_WIDE`、控件内部、布局文件。
-6. **其他系统**：Metal、Android、Wayland。
+5. **属性和主题**：`COLOR_WIDE`、节点自己画的部分、布局文件。
+6. **其他系统**：Metal、Android、Wayland。移到大段二，和那几个系统的别的工作一起做。
+
+写的顺序是 4、1、2、3、5。
 
 ## 13. 体积和代价
 
 | 量什么 | 目标 |
 |---|---|
-| 不用这些的界面程序（画布的判断、滤镜的上下限、交换链的新函数） | 多 2 KB 以内，其中 UI 那一批 1 KB 以内；超过就把控件内部那一步缩成只有 `background`、`foreground`、边框、阴影 |
+| 不用这些的界面程序（画布的判断、滤镜的上下限、交换链的新函数） | 多 2 KB 以内，其中 UI 那一批 0.6 KB 以内 |
 | 叫了 `lnv_window_color_*()` 的程序 | 再多 8 KB 以内（App 3 KB，输出的着色器两个变体 × D3D11 和 D3D12 5 KB） |
 | `lnv_image_color_*()`：读说明、矩阵 ICC、转换 | 9 KB 以内 |
-| 查找表的 ICC | 再多 4 KB 以内 |
 | 视频的 PQ、HLG、色调映射 | 着色器每种格式多 1.5 KB 以内 |
 | `render2d.unused_styles`、`ui.unused_parts`、`image.unused_color` | 没有叫到的一个都不在 |
 | 普通窗口、宽窗口在普通屏幕上 | 显存、绘制次数都不变 |
@@ -539,6 +541,8 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 ## 14. 不做什么
 
 - **CMYK**，包括 CMYK 的 JPEG 和软打样（1.x 另议）。
+- **只有查找表的 ICC 配置文件**（`mft1`、`mft2`、`mAB `）：按 sRGB 显示，`ignored` 为真。主要是打印机和扫描仪的文件，1.x 再议。
+- **控件内部的宽颜色**：主题的强调色是宽颜色时，`background`、边框这些节点自己画的部分是宽的，控件内部画的部分（开关的底、滑块、进度条、选中的行）是最接近的 sRGB。两种挨在一起时，在广色域屏上能看出一点差别；要完全一样，两处都用 sRGB 的颜色。
 - **读屏幕自己的 ICC 配置文件**。Windows 没开自动色彩管理的广色域屏、X11，颜色和现在一样偏艳。自己按屏幕配置文件转换要每屏一张立方体、换屏时重画，而系统正在接手这件事。
 - **10 位 PQ 交换链**。微软建议普通应用用浮点（出处 1）；PQ 省一半显存，但不能透明、不能混合，而且要多一种格式和一条输出路径。只提供 PQ 的 Linux 环境因此没有 HDR，如实报告。
 - **把 HDR 元数据交给系统做色调映射**（`SetHDRMetaData`、`edrMetadata`）：我们自己映射，每个平台结果一样。
@@ -560,7 +564,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 - **参考图**：`wide_canvas`（浮点，读回后存成两倍宽的 8 位图）五个后端；原有的参考图一张都不许变。
 - **窗口**：假的平台层和假的 GPU：§3.3 的表逐格；普通 → 广色域 → HDR → 普通来回，每次换了几次交换链；只有亮度变时不换；换失败时退回并且不反复试；`auto` 开和关的时机，`ON_DEMAND` 时 2 秒后关上并且之后没有帧；设备丢失；一帧里不变。
 - **Windows 查屏幕**：替身给出类型 15、只有类型 9、都没有、`SDRWhiteLevel` 是 0、`MaxLuminance` 是 0、两块屏幕、镜像。
-- **图片**：自己生成的小文件，每种说明一个：Display P3、Adobe RGB、灰度、`gAMA` 2.2 / 1.8、`cICP` 的 PQ 和 HLG、v2 和 v4、`curv` 的三种、`para` 的五种、`mft1`、`mft2`、`mAB `；期望值由 Python 里另写的一份算出来，差 1 级以内（浮点 1/1024）。优先级：同一个 PNG 里放四种互相矛盾的说明。sRGB 的配置文件：像素逐字节不变。坏的：截断在每一个字节、偏移溢出、标签重叠、JPEG 缺段和重号、解压炸弹（4 MiB 停）。
+- **图片**：自己生成的小文件，每种说明一个：Display P3、Adobe RGB、灰度、`gAMA` 2.2 / 1.8、`cICP` 的 PQ 和 HLG、v2 和 v4、`curv` 的三种、`para` 的五种；期望值由 Python 里另写的一份算出来，差 1 级以内（浮点 1/1024）。只有 `mft1`、`mft2`、`mAB ` 的被忽略，不崩，像素不变。优先级：同一个 PNG 里放四种互相矛盾的说明。sRGB 的配置文件：像素逐字节不变。坏的：截断在每一个字节、偏移溢出、标签重叠、JPEG 缺段和重号、解压炸弹（4 MiB 停）。
 - **fuzz**：`fuzz_image_color`（三种容器找说明）、`fuzz_icc`（配置文件到 16 个像素的转换）。种子放仓库里已有的图片和上面生成的文件。
 - **视频**：`render2d_yuv` 对 PQ、HLG 的色块和 C 里的公式对照，§9 的表；余量 1、2、5；普通目标里没有负数；SDR 的帧逐像素不变；MP4 的 `mdcv`、`clli` 读对、长度不对时忽略。
 - **界面**：令牌和属性写宽颜色、读回来一样；普通到宽的过渡；五个后端各一张 `ui_wide_accent`。
@@ -571,6 +575,6 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 1. 普通窗口的路有没有任何改动：参考图、`saturate` 换成 `clamp` 以后的字节码。
 2. 预乘和编码的先后：先除开、再解码；两处都做错会互相抵消一半，画面看着“差不多”。
-3. ICC：每个偏移加长度用不会溢出的写法；表的项数乘字节数；`mAB ` 里五个偏移都来自文件。
+3. ICC：每个偏移加长度用不会溢出的写法；表的项数乘字节数。
 4. 换交换链时旧的后备缓冲是不是都放开了（D3D11 的 `ResizeBuffers` 失败多半因为这个）。
 5. `auto` 会不会在两种状态之间来回跳。
