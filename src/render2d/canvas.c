@@ -243,6 +243,8 @@ LnvPaint lnv_r2d_ink_(const LnvCanvas *c, LnvColor8 color)
     return c->ink != NULL ? *c->ink : lnv_paint_solid(color);
 }
 
+void lnv_r2d_canvas_ink_(LnvCanvas *c, const LnvPaint *ink) { c->ink = ink; }
+
 static void r2d_ink_color(LnvCanvas *c, LnvColor8 color, float out[4])
 {
     const LnvPaint ink = lnv_r2d_ink_(c, color);

@@ -22,8 +22,7 @@ typedef struct LnvThemeOwnedVal_ {
     LnvValue val;
     char *str_buf;
     size_t str_cap;
-    LnvGradientStop *stops;
-    uint32_t stop_count;
+    const LnvGradientStop *stops;   /* those of val.u.brush, if they are its own */
     LnvGridTrack *tracks;
     char **track_groups;
     uint32_t track_count;
@@ -185,9 +184,8 @@ static void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov
         ov->str_cap = 0u;
     }
     if (ov->stops != NULL) {
-        lnv_free(alloc, ov->stops, (size_t)ov->stop_count * sizeof(LnvGradientStop), LNV_ALIGNOF(LnvGradientStop));
+        lnv_uival_free_brush_(alloc, &ov->val.u.brush);
         ov->stops = NULL;
-        ov->stop_count = 0u;
     }
     if (ov->track_groups != NULL) {
         for (i = 0u; i < ov->track_count; ++i) {
@@ -229,20 +227,9 @@ static LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *
         dst->val.u.str.ptr = dst->str_buf;
         dst->val.u.str.len = src->u.str.len;
     } else if (src->type == LNV_VALUE_BRUSH) {
-        if (src->u.brush.kind != LNV_PAINT_SOLID && src->u.brush.stop_count > 0u) {
-            size_t bytes;
-            if (lnv_mul_overflow_size((size_t)src->u.brush.stop_count, sizeof(LnvGradientStop), &bytes)) {
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            dst->stops = (LnvGradientStop *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvGradientStop));
-            if (dst->stops == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            memcpy(dst->stops, src->u.brush.stops, bytes);
-            dst->stop_count = src->u.brush.stop_count;
-            dst->val.u.brush.stops = dst->stops;
-        } else {
-            dst->val.u.brush.stops = NULL;
-            dst->val.u.brush.stop_count = 0u;
-        }
+        r = lnv_uival_copy_brush_(alloc, &src->u.brush, &dst->val.u.brush);
+        if (r != LNV_OK) return r;
+        dst->stops = dst->val.u.brush.stops;
     } else if (src->type == LNV_VALUE_TRACKS) {
         if (src->u.tracks.count > 0u) {
             size_t b_tracks, b_groups;
@@ -977,6 +964,7 @@ static LnvResult lnv_uistyle_parse_classes_(LnvUi *ui, const char *spec, uint32_
 /* Is `io_value` a value for the property? A color is one for a brush. */
 static bool lnv_uistyle_fits_(const LnvUi *ui, const LnvUiPropEntry_ *pe, LnvValue *io_value)
 {
+    if (pe->type == LNV_VALUE_BRUSH) lnv_uival_wide_to_brush_(io_value);
     if (pe->type == LNV_VALUE_BRUSH && io_value->type == LNV_VALUE_COLOR) {
         *io_value = lnv_theme_make_brush_(lnv_paint_solid(io_value->u.color));
     }

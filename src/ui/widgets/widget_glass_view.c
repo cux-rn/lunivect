@@ -70,7 +70,9 @@ static LnvCornerRadii lnv_wglass_radii_(const LnvUi *ui, const LnvUiNode_ *n)
 static bool lnv_wglass_token_(const LnvUi *ui, const LnvUiNode_ *n, const char *name, LnvValueType type, LnvValue *out)
 {
     const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, n);
-    return th != NULL && lnv_theme_token(th, name, out) == LNV_OK && out->type == type;
+    if (th == NULL || lnv_theme_token(th, name, out) != LNV_OK) return false;
+    if (out->type == LNV_VALUE_COLOR_WIDE) *out = lnv_value_color(out->u.wide.nearest);
+    return out->type == type;
 }
 
 /* No glass: an opaque ground instead of it. */
@@ -142,7 +144,7 @@ static bool lnv_wglass_look_(const LnvUi *ui, const LnvUiNode_ *n, LnvWglassLook
         look->filters = v;
     }
     if (lnv_wglass_prop_(ui, n, LNV_PROP_BACKGROUND, &v) && lnv_uidraw_value_to_paint_(&v, &paint)) {
-        if (paint.kind != LNV_PAINT_SOLID) return false;
+        if ((paint.kind & ~LNV_PAINT_WIDE) != LNV_PAINT_SOLID) return false;
         look->tint = paint.color;
     } else if (lnv_wglass_token_(ui, n, look->clear ? "color.glass.clear" : "color.glass.regular", LNV_VALUE_COLOR, &v)) {
         look->tint = v.u.color;

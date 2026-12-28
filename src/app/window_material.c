@@ -21,8 +21,10 @@ void lnv_app_material_sync_(LnvAppMaterial_ *m, LnvPlatform *platform, LnvPlatfo
     LnvWindowMaterial to = m->want;
     LnvValue v;
     if (!m->can) return;
-    if (theme != NULL && lnv_theme_token(theme, "window.background", &v) == LNV_OK && v.type == LNV_VALUE_COLOR) {
-        dark = 299u * v.u.color.r + 587u * v.u.color.g + 114u * v.u.color.b < 128000u;
+    if (theme != NULL && lnv_theme_token(theme, "window.background", &v) == LNV_OK &&
+        (v.type == LNV_VALUE_COLOR || v.type == LNV_VALUE_COLOR_WIDE)) {
+        const LnvColor8 c = v.type == LNV_VALUE_COLOR ? v.u.color : v.u.wide.nearest;
+        dark = 299u * c.r + 587u * c.g + 114u * c.b < 128000u;
     }
     if (ui != NULL && theme != NULL && lnv_theme_token(theme, "theme.highContrast", &v) == LNV_OK && v.type == LNV_VALUE_BOOL && v.u.b) {
         to = LNV_WINDOW_MATERIAL_NONE;

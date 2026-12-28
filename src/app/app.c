@@ -382,8 +382,9 @@ static LnvColor8 lnv_app_window_bg_(const LnvApp *app)
 {
     LnvTheme *th = lnv_app_active_theme_(app);
     LnvValue v;
-    if (th != NULL && lnv_theme_token(th, "window.background", &v) == LNV_OK && v.type == LNV_VALUE_COLOR) {
-        return v.u.color;
+    if (th != NULL && lnv_theme_token(th, "window.background", &v) == LNV_OK) {
+        if (v.type == LNV_VALUE_COLOR) return v.u.color;
+        if (v.type == LNV_VALUE_COLOR_WIDE) return v.u.wide.nearest;
     }
     return lnv_color8(246u, 247u, 249u, 255u);
 }

@@ -1142,12 +1142,12 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `ext_model_import` | `lunivect/ext/model_import.h` | 5 | 2 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 111 | 104 |
-| `image` | `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h` | 26 | 24 |
+| `image` | `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h` | 32 | 29 |
 | `inspect` | `lunivect/inspect.h` | 1 | 2 |
 | `layout` | `lunivect/layout.h` | 20 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 72 | 58 |
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 127 | 68 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 104 | 58 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 105 | 58 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |

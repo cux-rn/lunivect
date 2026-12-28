@@ -11778,6 +11778,36 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_image_color_srgb",
+          "header": "lunivect/image.h",
+          "signature": "LNV_API const LnvImageColorMode *lnv_image_color_srgb(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_color_wide",
+          "header": "lunivect/image.h",
+          "signature": "LNV_API const LnvImageColorMode *lnv_image_color_wide(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_color_info",
+          "header": "lunivect/image.h",
+          "signature": "LNV_API LnvResult lnv_image_color_info(LnvContext *ctx, const void *data, size_t size, LnvImageColorInfo *out_info);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_image_decode_wide",
+          "header": "lunivect/image.h",
+          "signature": "LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvWideImage *out_image);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_wide_image_free",
+          "header": "lunivect/image.h",
+          "signature": "LNV_API void lnv_wide_image_free(LnvWideImage *image);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_image_animation_create",
           "header": "lunivect/image.h",
           "signature": "LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size, const LnvImageAnimationDesc *desc, LnvImageAnimation **out_animation);",
@@ -11868,6 +11898,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_image_provider_max_light",
+          "header": "lunivect/image_provider.h",
+          "signature": "LNV_API float lnv_image_provider_max_light(LnvImageProvider *provider, LnvImageReqId id);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_image_provider_invalidate",
           "header": "lunivect/image_provider.h",
           "signature": "LNV_API void lnv_image_provider_invalidate(LnvImageProvider *provider, const char *uri);",
@@ -11919,6 +11955,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvImageColorMode",
+          "header": "lunivect/image.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvImageDecodeDesc",
           "header": "lunivect/image.h",
           "stability": "stable"
@@ -11927,6 +11968,26 @@
           "name": "LnvImage",
           "header": "lunivect/image.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvImageColorSource",
+          "header": "lunivect/image.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImageColorInfo",
+          "header": "lunivect/image.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvImagePixels",
+          "header": "lunivect/image.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvWideImage",
+          "header": "lunivect/image.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvImageAnimation",
@@ -12068,6 +12129,48 @@
           "header": "lunivect/image.h",
           "value": "(64ull * 1024u * 1024u)",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_IMAGE_COLOR_NONE",
+          "header": "lunivect/image.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_COLOR_SRGB",
+          "header": "lunivect/image.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_COLOR_GAMMA",
+          "header": "lunivect/image.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_COLOR_ICC",
+          "header": "lunivect/image.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_COLOR_CICP",
+          "header": "lunivect/image.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_PIXELS_RGBA8",
+          "header": "lunivect/image.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_IMAGE_PIXELS_RGBA16F",
+          "header": "lunivect/image.h",
+          "value": "1u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_IMAGE_ANIMATION_DEFAULT_MAX_DIMENSION",
@@ -16329,6 +16432,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_render2d_image_create_hdr",
+          "header": "lunivect/render2d.h",
+          "signature": "LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light, LnvRender2DImage *out_image);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_render2d_image_update",
           "header": "lunivect/render2d.h",
           "signature": "LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DImage image, uint32_t x, uint32_t y, uint32_t width, uint32_t height, const void *pixels, uint32_t row_pitch);",
@@ -17335,6 +17444,12 @@
           "header": "lunivect/render2d.h",
           "value": "1u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_RENDER2D_IMAGE_RGBA16F",
+          "header": "lunivect/render2d.h",
+          "value": "2u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_RENDER2D_IMAGE_DEDICATED",
@@ -23170,6 +23285,12 @@
           "header": "lunivect/ui.h",
           "value": "22u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_VALUE_COLOR_WIDE",
+          "header": "lunivect/ui.h",
+          "value": "23u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_UNIT_DP",

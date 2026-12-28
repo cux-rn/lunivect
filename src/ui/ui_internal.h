@@ -142,17 +142,11 @@ typedef struct LnvUiStoredVal_ {
         LnvVec2 vec2;
         LnvMat3 transform;
         LnvRender2DImage image;
+        LnvPaint brush;          /* its stops are of lnv_uival_copy_brush_ */
         struct {
-            LnvPaintKind kind;
-            LnvColor8 color;
-            LnvVec2 p0;
-            LnvVec2 p1;
-            float radius;
-            float angle;
-            LnvGradientStop *stops;
-            uint32_t stop_count;
-            LnvGradientSpread spread;
-        } brush;
+            LnvColor color;
+            LnvColor8 nearest;
+        } wide;
         int64_t duration_ns;
         LnvEasing easing;
         LnvNode node;
@@ -652,6 +646,12 @@ typedef struct LnvUiFxAnim_ {
     LnvUiStoredVal_ from, to;
 } LnvUiFxAnim_;
 
+/* An animation from or to a color outside of sRGB: `near8` is what is drawn at both ends where only sRGB can be. */
+typedef struct LnvUiWideEnds_ {
+    LnvColor at[2];
+    LnvColor8 near8[2];
+} LnvUiWideEnds_;
+
 typedef struct LnvUiAnimSlot_ {
     bool active;                 /* currently ticking on LnvAnimDriver */
     bool holding;                /* finished with FILL_FORWARDS/BOTH; value retained until cancel/replace */
@@ -667,6 +667,8 @@ typedef struct LnvUiAnimSlot_ {
     LnvAnimFillMode fill_mode;
     LnvUiStoredVal_ current_val; /* animated value lives here, NOT on LnvUiNode_ */
     LnvUiFxAnim_ *lists;         /* Shadows and Filters; current_val has its items from the start then */
+    bool has_wide;
+    LnvUiWideEnds_ wide;         /* if has_wide */
     LnvAnimCallbackFn user_on_complete;
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
@@ -1081,6 +1083,7 @@ struct LnvUi {
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     bool window_ground;          /* lnv_ui_set_window_ground */
+    bool has_wide;               /* there has been a COLOR_WIDE: a Text looks whether its color is one */
     uint8_t mirror_depth;        /* this many MirrorViews are drawing what they show */
     struct LnvUiMirrorViewState_ *mirrors; /* all of them (widget_mirror_view.c) */
     void (*mirrors_check)(LnvUi *ui);      /* after a layout, if there has been one */
@@ -1484,6 +1487,7 @@ extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CAN
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 /* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
 extern bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);
+extern void lnv_r2d_canvas_ink_(LnvCanvas *c, const LnvPaint *ink);   /* text is drawn with it, whatever its color; NULL: no longer */
 extern bool lnv_particles_has_homes_(const LnvParticles *p);
 extern bool lnv_particles_settle_(LnvParticles *p);                 /* what is seen of them when there is to be less motion */
 extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
@@ -1588,6 +1592,13 @@ void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v);
 void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValue *dst);
 bool lnv_uival_equals_(const LnvUiStoredVal_ *a, const LnvUiStoredVal_ *b);
 bool lnv_uival_pub_equals_(const LnvValue *a, const LnvValue *b);
+/* A brush with stops of its own, for lnv_uival_free_brush_. `src` is one that lnv_uival_validate_ or _raw_ accepts. */
+LnvResult lnv_uival_copy_brush_(const LnvAllocator *alloc, const LnvPaint *src, LnvPaint *dst);
+void lnv_uival_free_brush_(const LnvAllocator *alloc, LnvPaint *brush);
+/* COLOR, COLOR_WIDE or a BRUSH of one color, as sRGB; `other` for anything else. Controls draw with this. */
+LnvColor8 lnv_uival_color8_(const LnvValue *v, LnvColor8 other);
+/* A COLOR_WIDE as the BRUSH that lnv_paint_wide gives. Any other value stays. */
+void lnv_uival_wide_to_brush_(LnvValue *v);
 bool lnv_uival_to_anim_(const LnvValue *src, LnvAnimValue *out_anim, LnvLengthUnit *out_unit);
 void lnv_uival_from_anim_(LnvValueType prop_type, LnvLengthUnit unit, const LnvAnimValue *src, LnvValue *dst);
 bool lnv_uival_utf8_valid_(const char *s, size_t len);

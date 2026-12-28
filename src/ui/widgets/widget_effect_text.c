@@ -49,7 +49,7 @@ static float lnv_wet_float_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId id)
 static LnvColor8 lnv_wet_color_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId id)
 {
     const LnvValue v = lnv_wet_prop_(ui, n, id);
-    return v.type == LNV_VALUE_COLOR ? v.u.color : lnv_color8(0u, 0u, 0u, 0u);
+    return lnv_uival_color8_(&v, lnv_color8(0u, 0u, 0u, 0u));
 }
 
 /* ---- Letters that appear one after another ----------------------------------------------------- */

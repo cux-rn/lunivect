@@ -1455,9 +1455,7 @@ static void lnv_uimotion_on_popup_close_(LnvUi *ui, const LnvUiPopupEntry_ *pe, 
         if (has_scrim) {
             const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, cn);
             LnvValue tv;
-            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
-                scrim = tv.u.color;
-            }
+            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK) scrim = lnv_uival_color8_(&tv, scrim);
         }
         (void)mot_start_exit_(ui, m, cn, cn->parent, pe->viewport, wb, 0.0f, true, true, has_scrim, scrim);
     }

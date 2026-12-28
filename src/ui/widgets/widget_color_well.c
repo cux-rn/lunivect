@@ -347,10 +347,11 @@ static void lnv_wwell_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     own = st->own_write;
     st->own_write = false;   /* a model that hears of it can write again at once: that is the program's */
     if (prop == LNV_PROP_COLOR) {
-        if (lnv_wclr_same_(v.u.color, st->color)) return;
-        if (st->is_open) r = lnv_wclr_show_hosted_(ui, st->swatches.picker, v.u.color, st->show_alpha);
+        const LnvColor8 c = lnv_uival_color8_(&v, st->color);
+        if (lnv_wclr_same_(c, st->color)) return;
+        if (st->is_open) r = lnv_wclr_show_hosted_(ui, st->swatches.picker, c, st->show_alpha);
         if (r == LNV_OK) {
-            st->color = v.u.color;
+            st->color = c;
             if (!own) {   /* the program's: Escape goes back to this */
                 st->replaced = st->user_changed;
                 st->base = st->color;

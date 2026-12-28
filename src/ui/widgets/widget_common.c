@@ -30,11 +30,7 @@ LnvColor8 lnv_w_theme_color_(const LnvUi *ui, const LnvUiNode_ *n, const char *t
 {
     const LnvTheme *th = lnv_w_node_theme_(ui, n);
     LnvValue v;
-    if (th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK) {
-        if (v.type == LNV_VALUE_COLOR) return v.u.color;
-        if (v.type == LNV_VALUE_BRUSH && v.u.brush.kind == LNV_PAINT_SOLID) return v.u.brush.color;
-    }
-    return fallback;
+    return th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK ? lnv_uival_color8_(&v, fallback) : fallback;
 }
 
 LnvCornerRadii lnv_w_theme_radii_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback)
@@ -637,6 +633,7 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
         LnvUiTextIn_ in;
         in.tc = tc;
         in.width = width;
+        if (dec_color.a != 0u) lnv_r2d_canvas_ink_(canvas, NULL);   /* theirs is not that of the text */
         lnv_r2d_draw_text_decorations_(canvas, tc->layout, origin, dcol, width >= 0.0f ? lnv_w_text_line_dx_ : NULL, &in);
     }
 

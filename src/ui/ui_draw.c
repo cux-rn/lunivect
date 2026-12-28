@@ -20,31 +20,13 @@ static int lnv_uidraw_zchild_asc_cmp_(const void *a, const void *b)
 
 bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint)
 {
-    memset(out_paint, 0, sizeof(*out_paint));
-    if (v->type == LNV_VALUE_COLOR) {
-        if (v->u.color.a == 0u) return false;
-        *out_paint = lnv_paint_solid(v->u.color);
-        return true;
-    }
-    if (v->type == LNV_VALUE_BRUSH) {
-        if (v->u.brush.kind == LNV_PAINT_SOLID) {
-            if (v->u.brush.color.a == 0u) return false;
-            *out_paint = lnv_paint_solid(v->u.brush.color);
-            return true;
-        }
-        if (v->u.brush.stop_count < 2u || v->u.brush.stops == NULL) return false;
-        out_paint->kind = v->u.brush.kind;
-        out_paint->color = v->u.brush.color;
-        out_paint->p0 = v->u.brush.p0;
-        out_paint->p1 = v->u.brush.p1;
-        out_paint->radius = v->u.brush.radius;
-        out_paint->angle = v->u.brush.angle;
-        out_paint->stops = v->u.brush.stops;
-        out_paint->stop_count = v->u.brush.stop_count;
-        out_paint->spread = v->u.brush.spread;
-        return true;
-    }
-    return false;
+    LnvValue b = *v;
+    lnv_uival_wide_to_brush_(&b);
+    if (b.type == LNV_VALUE_COLOR) b = lnv_value_brush(lnv_paint_solid(b.u.color));
+    if (b.type != LNV_VALUE_BRUSH) b.u.brush = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+    *out_paint = b.u.brush;
+    if ((out_paint->kind & ~LNV_PAINT_WIDE) == LNV_PAINT_SOLID) return out_paint->color.a != 0u;
+    return out_paint->stop_count >= 2u && out_paint->stops != NULL;
 }
 
 static bool lnv_uidraw_radii_nonzero_(LnvCornerRadii r)
@@ -436,9 +418,7 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
             LnvColor8 scrim = lnv_color8(0u, 0u, 0u, 89u);
             LnvValue tv;
             LnvPaint sp;
-            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
-                scrim = tv.u.color;
-            }
+            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK) scrim = lnv_uival_color8_(&tv, scrim);
             if (scrim.a > 0u) {
                 sp = lnv_paint_solid(scrim);
                 lnv_canvas_fill_rect(canvas, lnv_rect(0.0f, 0.0f, vp_w, vp_h), &sp);

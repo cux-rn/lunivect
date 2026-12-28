@@ -236,6 +236,98 @@ const char *lnv_uival_str_cstr_(const LnvUiStrPool_ *pool, uint32_t id, size_t *
 
 /* ==== Value Validation, Deep-Copy, Equality ================================================== */
 
+#define LNV_UIVAL_BRUSH_KIND_(b) ((b)->kind & ~LNV_PAINT_WIDE)
+
+/* The bytes of the first `count` stops: they are LnvWideStop if the kind has LNV_PAINT_WIDE. */
+static size_t lnv_uival_stops_size_(const LnvPaint *b, uint32_t count)
+{
+    LNV_STATIC_ASSERT(LNV_ALIGNOF(LnvWideStop) == LNV_ALIGNOF(LnvGradientStop), "stops of both kinds are allocated alike");
+    return (size_t)count * ((b->kind & LNV_PAINT_WIDE) != 0u ? sizeof(LnvWideStop) : sizeof(LnvGradientStop));
+}
+
+LnvResult lnv_uival_copy_brush_(const LnvAllocator *alloc, const LnvPaint *src, LnvPaint *dst)
+{
+    LnvGradientStop *stops;
+    *dst = *src;
+    dst->stops = NULL;
+    dst->stop_count = 0u;
+    if (LNV_UIVAL_BRUSH_KIND_(src) == LNV_PAINT_SOLID || src->stops == NULL || src->stop_count == 0u) return LNV_OK;
+    LNV_ASSERT(src->stop_count <= LNV_CANVAS_MAX_GRADIENT_STOPS);
+    stops = (LnvGradientStop *)lnv_alloc(alloc, lnv_uival_stops_size_(src, src->stop_count), LNV_ALIGNOF(LnvGradientStop));
+    if (stops == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(stops, src->stops, lnv_uival_stops_size_(src, src->stop_count));
+    dst->stops = stops;
+    dst->stop_count = src->stop_count;
+    return LNV_OK;
+}
+
+void lnv_uival_free_brush_(const LnvAllocator *alloc, LnvPaint *brush)
+{
+    if (brush->stops != NULL) {
+        lnv_free(alloc, (void *)(uintptr_t)brush->stops, lnv_uival_stops_size_(brush, brush->stop_count), LNV_ALIGNOF(LnvGradientStop));
+    }
+    brush->stops = NULL;
+    brush->stop_count = 0u;
+}
+
+static bool lnv_uival_same_brush_(const LnvPaint *a, const LnvPaint *b)
+{
+    if (a->kind != b->kind || a->spread != b->spread || a->stop_count != b->stop_count || a->color.r != b->color.r ||
+        a->color.g != b->color.g || a->color.b != b->color.b || a->color.a != b->color.a) {
+        return false;
+    }
+    if (a->kind == LNV_PAINT_SOLID) return true;
+    return a->p0.x == b->p0.x && a->p0.y == b->p0.y && a->p1.x == b->p1.x && a->p1.y == b->p1.y && a->radius == b->radius &&
+           a->angle == b->angle && (a->stop_count == 0u || memcmp(a->stops, b->stops, lnv_uival_stops_size_(a, a->stop_count)) == 0);
+}
+
+/* A BRUSH or a COLOR_WIDE. */
+static LnvResult lnv_uival_validate_color_(const LnvValue *val)
+{
+    const LnvPaint *b = &val->u.brush;
+    if (val->type == LNV_VALUE_COLOR_WIDE) {
+        const LnvColor *c = &val->u.wide.color;
+        return lnv_uival_finite_(c->r) && lnv_uival_finite_(c->g) && lnv_uival_finite_(c->b) && c->a >= 0.0f && c->a <= 1.0f
+                   ? LNV_OK : LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (LNV_UIVAL_BRUSH_KIND_(b) > LNV_PAINT_CONIC_GRADIENT || b->spread > LNV_GRADIENT_REFLECT || !lnv_uival_finite_(b->p0.x) ||
+        !lnv_uival_finite_(b->p0.y) || !lnv_uival_finite_(b->p1.x) || !lnv_uival_finite_(b->p1.y) || !lnv_uival_finite_(b->radius) ||
+        !lnv_uival_finite_(b->angle)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (LNV_UIVAL_BRUSH_KIND_(b) != LNV_PAINT_SOLID) {
+        float last = 0.0f;
+        uint32_t i;
+        if (b->stop_count < 2u || b->stop_count > LNV_CANVAS_MAX_GRADIENT_STOPS || b->stops == NULL) return LNV_ERR_INVALID_ARGUMENT;
+        for (i = 0u; i < b->stop_count; ++i) {   /* an LnvWideStop begins with an LnvGradientStop */
+            const LnvGradientStop *stop = (const LnvGradientStop *)(const void *)((const uint8_t *)b->stops + lnv_uival_stops_size_(b, i));
+            if (!(stop->offset >= last && stop->offset <= 1.0f)) return LNV_ERR_INVALID_ARGUMENT;
+            last = stop->offset;
+        }
+    }
+    return LNV_OK;
+}
+
+LnvColor8 lnv_uival_color8_(const LnvValue *v, LnvColor8 other)
+{
+    if (v->type == LNV_VALUE_COLOR) return v->u.color;
+    if (v->type == LNV_VALUE_COLOR_WIDE) return v->u.wide.nearest;
+    return v->type == LNV_VALUE_BRUSH && LNV_UIVAL_BRUSH_KIND_(&v->u.brush) == LNV_PAINT_SOLID ? v->u.brush.color : other;
+}
+
+/* Without lnv_paint_wide: it brings the search for the nearest color with it, and that has been done. */
+void lnv_uival_wide_to_brush_(LnvValue *v)
+{
+    LnvPaint p;
+    if (v->type != LNV_VALUE_COLOR_WIDE) return;
+    p = lnv_paint_solid(v->u.wide.nearest);
+    p.kind |= LNV_PAINT_WIDE;
+    p.p0 = lnv_vec2(v->u.wide.color.r, v->u.wide.color.g);
+    p.p1 = lnv_vec2(v->u.wide.color.b, v->u.wide.color.a);
+    v->type = LNV_VALUE_BRUSH;
+    v->u.brush = p;
+}
+
 LNV_STATIC_ASSERT(sizeof(((LnvValue *)0)->u) == sizeof(LnvPaint), "a new kind of value must not grow LnvValue");
 
 LnvResult lnv_uival_refuse_(const LnvUi *ui, LnvResult r, const char *what, const LnvUiPropEntry_ *p, const LnvValue *v)
@@ -260,7 +352,10 @@ LnvResult lnv_uival_refuse_(const LnvUi *ui, LnvResult r, const char *what, cons
 LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, const LnvValue *val)
 {
     uint32_t i;
-    if (val == NULL || val->type != prop->type) return LNV_ERR_INVALID_ARGUMENT;
+    if (val == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (val->type != prop->type && !(val->type == LNV_VALUE_COLOR_WIDE && (prop->type == LNV_VALUE_COLOR || prop->type == LNV_VALUE_BRUSH))) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     switch (val->type) {
     case LNV_VALUE_BOOL:
     case LNV_VALUE_COLOR:
@@ -341,27 +436,9 @@ LnvResult lnv_uival_validate_(const LnvUi *ui, const LnvUiPropEntry_ *prop, cons
             if (!lnv_uival_finite_(val->u.transform.m[i])) return LNV_ERR_INVALID_ARGUMENT;
         }
         return LNV_OK;
+    case LNV_VALUE_COLOR_WIDE:
     case LNV_VALUE_BRUSH:
-        if (val->u.brush.kind > LNV_PAINT_CONIC_GRADIENT || val->u.brush.spread > LNV_GRADIENT_REFLECT) {
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
-        if (!lnv_uival_finite_(val->u.brush.p0.x) || !lnv_uival_finite_(val->u.brush.p0.y) ||
-            !lnv_uival_finite_(val->u.brush.p1.x) || !lnv_uival_finite_(val->u.brush.p1.y) ||
-            !lnv_uival_finite_(val->u.brush.radius) || !lnv_uival_finite_(val->u.brush.angle)) {
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
-        if (val->u.brush.kind != LNV_PAINT_SOLID) {
-            if (val->u.brush.stop_count < 2u || val->u.brush.stop_count > LNV_CANVAS_MAX_GRADIENT_STOPS ||
-                val->u.brush.stops == NULL) {
-                return LNV_ERR_INVALID_ARGUMENT;
-            }
-            for (i = 0u; i < val->u.brush.stop_count; ++i) {
-                float off = val->u.brush.stops[i].offset;
-                if (!lnv_uival_finite_(off) || off < 0.0f || off > 1.0f) return LNV_ERR_INVALID_ARGUMENT;
-                if (i > 0u && off < val->u.brush.stops[i - 1u].offset) return LNV_ERR_INVALID_ARGUMENT;
-            }
-        }
-        return LNV_OK;
+        return lnv_uival_validate_color_(val);
     case LNV_VALUE_DURATION:
         return val->u.duration_ns >= 0 ? LNV_OK : LNV_ERR_INVALID_ARGUMENT;
     case LNV_VALUE_EASING:
@@ -398,9 +475,8 @@ void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v)
     if (v == NULL) return;
     if (v->type == LNV_VALUE_STRING) {
         lnv_uival_str_release_(&ui->strings, v->u.str_id);
-    } else if (v->type == LNV_VALUE_BRUSH && v->u.brush.stops != NULL) {
-        lnv_free(ui->alloc, v->u.brush.stops, (size_t)v->u.brush.stop_count * sizeof(LnvGradientStop),
-                 LNV_ALIGNOF(LnvGradientStop));
+    } else if (v->type == LNV_VALUE_BRUSH) {
+        lnv_uival_free_brush_(ui->alloc, &v->u.brush);
     } else if (v->type == LNV_VALUE_TRACKS) {
         if (v->u.tracks.items != NULL) {
             for (i = 0u; i < v->u.tracks.count; ++i) {
@@ -447,24 +523,15 @@ LnvResult lnv_uival_copy_in_(LnvUi *ui, const LnvValue *src, LnvUiStoredVal_ *ds
     case LNV_VALUE_POINT: tmp.u.vec2 = src->u.vec2; break;
     case LNV_VALUE_TRANSFORM: tmp.u.transform = src->u.transform; break;
     case LNV_VALUE_IMAGE: tmp.u.image = src->u.image; break;
-    case LNV_VALUE_BRUSH:
-        tmp.u.brush.kind = src->u.brush.kind;
-        tmp.u.brush.color = src->u.brush.color;
-        tmp.u.brush.p0 = src->u.brush.p0;
-        tmp.u.brush.p1 = src->u.brush.p1;
-        tmp.u.brush.radius = src->u.brush.radius;
-        tmp.u.brush.angle = src->u.brush.angle;
-        tmp.u.brush.spread = src->u.brush.spread;
-        if (src->u.brush.stop_count > 0u && src->u.brush.stops != NULL) {
-            size_t bytes;
-            if (lnv_mul_overflow_size((size_t)src->u.brush.stop_count, sizeof(LnvGradientStop), &bytes)) {
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            tmp.u.brush.stops = (LnvGradientStop *)lnv_alloc(ui->alloc, bytes, LNV_ALIGNOF(LnvGradientStop));
-            if (tmp.u.brush.stops == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            memcpy(tmp.u.brush.stops, src->u.brush.stops, bytes);
-            tmp.u.brush.stop_count = src->u.brush.stop_count;
-        }
+    case LNV_VALUE_BRUSH: {
+        LnvResult r = lnv_uival_copy_brush_(ui->alloc, &src->u.brush, &tmp.u.brush);
+        if (r != LNV_OK) return r;
+        break;
+    }
+    case LNV_VALUE_COLOR_WIDE:
+        tmp.u.wide.color = src->u.wide.color;
+        tmp.u.wide.nearest = src->u.wide.nearest;
+        ui->has_wide = true;
         break;
     case LNV_VALUE_DURATION: tmp.u.duration_ns = src->u.duration_ns; break;
     case LNV_VALUE_EASING: tmp.u.easing = src->u.easing; break;
@@ -555,16 +622,10 @@ void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValu
     case LNV_VALUE_POINT: dst->u.vec2 = src->u.vec2; break;
     case LNV_VALUE_TRANSFORM: dst->u.transform = src->u.transform; break;
     case LNV_VALUE_IMAGE: dst->u.image = src->u.image; break;
-    case LNV_VALUE_BRUSH:
-        dst->u.brush.kind = src->u.brush.kind;
-        dst->u.brush.color = src->u.brush.color;
-        dst->u.brush.p0 = src->u.brush.p0;
-        dst->u.brush.p1 = src->u.brush.p1;
-        dst->u.brush.radius = src->u.brush.radius;
-        dst->u.brush.angle = src->u.brush.angle;
-        dst->u.brush.stops = src->u.brush.stops;
-        dst->u.brush.stop_count = src->u.brush.stop_count;
-        dst->u.brush.spread = src->u.brush.spread;
+    case LNV_VALUE_BRUSH: dst->u.brush = src->u.brush; break;
+    case LNV_VALUE_COLOR_WIDE:
+        dst->u.wide.color = src->u.wide.color;
+        dst->u.wide.nearest = src->u.wide.nearest;
         break;
     case LNV_VALUE_DURATION: dst->u.duration_ns = src->u.duration_ns; break;
     case LNV_VALUE_EASING: dst->u.easing = src->u.easing; break;
@@ -620,30 +681,8 @@ bool lnv_uival_equals_(const LnvUiStoredVal_ *a, const LnvUiStoredVal_ *b)
         }
         return true;
     case LNV_VALUE_IMAGE: return a->u.image.id == b->u.image.id;
-    case LNV_VALUE_BRUSH:
-        if (a->u.brush.kind != b->u.brush.kind || a->u.brush.spread != b->u.brush.spread ||
-            a->u.brush.stop_count != b->u.brush.stop_count) {
-            return false;
-        }
-        if (a->u.brush.kind == LNV_PAINT_SOLID) {
-            return a->u.brush.color.r == b->u.brush.color.r && a->u.brush.color.g == b->u.brush.color.g &&
-                   a->u.brush.color.b == b->u.brush.color.b && a->u.brush.color.a == b->u.brush.color.a;
-        }
-        if (a->u.brush.p0.x != b->u.brush.p0.x || a->u.brush.p0.y != b->u.brush.p0.y ||
-            a->u.brush.p1.x != b->u.brush.p1.x || a->u.brush.p1.y != b->u.brush.p1.y ||
-            a->u.brush.radius != b->u.brush.radius || a->u.brush.angle != b->u.brush.angle) {
-            return false;
-        }
-        for (i = 0u; i < a->u.brush.stop_count; ++i) {
-            if (a->u.brush.stops[i].offset != b->u.brush.stops[i].offset ||
-                a->u.brush.stops[i].color.r != b->u.brush.stops[i].color.r ||
-                a->u.brush.stops[i].color.g != b->u.brush.stops[i].color.g ||
-                a->u.brush.stops[i].color.b != b->u.brush.stops[i].color.b ||
-                a->u.brush.stops[i].color.a != b->u.brush.stops[i].color.a) {
-                return false;
-            }
-        }
-        return true;
+    case LNV_VALUE_BRUSH: return lnv_uival_same_brush_(&a->u.brush, &b->u.brush);
+    case LNV_VALUE_COLOR_WIDE: return memcmp(&a->u.wide.color, &b->u.wide.color, sizeof(LnvColor)) == 0;
     case LNV_VALUE_DURATION: return a->u.duration_ns == b->u.duration_ns;
     case LNV_VALUE_EASING:
         return a->u.easing.kind == b->u.easing.kind && a->u.easing.x1 == b->u.easing.x1 &&
@@ -733,27 +772,9 @@ LnvResult lnv_uival_validate_raw_(const LnvValue *val)
             if (!lnv_uival_finite_(val->u.transform.m[i])) return LNV_ERR_INVALID_ARGUMENT;
         }
         return LNV_OK;
+    case LNV_VALUE_COLOR_WIDE:
     case LNV_VALUE_BRUSH:
-        if (val->u.brush.kind > LNV_PAINT_CONIC_GRADIENT || val->u.brush.spread > LNV_GRADIENT_REFLECT) {
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
-        if (!lnv_uival_finite_(val->u.brush.p0.x) || !lnv_uival_finite_(val->u.brush.p0.y) ||
-            !lnv_uival_finite_(val->u.brush.p1.x) || !lnv_uival_finite_(val->u.brush.p1.y) ||
-            !lnv_uival_finite_(val->u.brush.radius) || !lnv_uival_finite_(val->u.brush.angle)) {
-            return LNV_ERR_INVALID_ARGUMENT;
-        }
-        if (val->u.brush.kind != LNV_PAINT_SOLID) {
-            if (val->u.brush.stop_count < 2u || val->u.brush.stop_count > LNV_CANVAS_MAX_GRADIENT_STOPS ||
-                val->u.brush.stops == NULL) {
-                return LNV_ERR_INVALID_ARGUMENT;
-            }
-            for (i = 0u; i < val->u.brush.stop_count; ++i) {
-                float off = val->u.brush.stops[i].offset;
-                if (!lnv_uival_finite_(off) || off < 0.0f || off > 1.0f) return LNV_ERR_INVALID_ARGUMENT;
-                if (i > 0u && off < val->u.brush.stops[i - 1u].offset) return LNV_ERR_INVALID_ARGUMENT;
-            }
-        }
-        return LNV_OK;
+        return lnv_uival_validate_color_(val);
     case LNV_VALUE_DURATION:
         return val->u.duration_ns >= 0 ? LNV_OK : LNV_ERR_INVALID_ARGUMENT;
     case LNV_VALUE_EASING:
@@ -820,26 +841,8 @@ bool lnv_uival_pub_equals_(const LnvValue *a, const LnvValue *b)
         }
         return true;
     case LNV_VALUE_IMAGE: return a->u.image.id == b->u.image.id;
-    case LNV_VALUE_BRUSH:
-        if (a->u.brush.kind != b->u.brush.kind || a->u.brush.spread != b->u.brush.spread ||
-            a->u.brush.stop_count != b->u.brush.stop_count ||
-            a->u.brush.color.r != b->u.brush.color.r || a->u.brush.color.g != b->u.brush.color.g ||
-            a->u.brush.color.b != b->u.brush.color.b || a->u.brush.color.a != b->u.brush.color.a ||
-            a->u.brush.p0.x != b->u.brush.p0.x || a->u.brush.p0.y != b->u.brush.p0.y ||
-            a->u.brush.p1.x != b->u.brush.p1.x || a->u.brush.p1.y != b->u.brush.p1.y ||
-            a->u.brush.radius != b->u.brush.radius || a->u.brush.angle != b->u.brush.angle) {
-            return false;
-        }
-        for (i = 0u; i < a->u.brush.stop_count; ++i) {
-            if (a->u.brush.stops[i].offset != b->u.brush.stops[i].offset ||
-                a->u.brush.stops[i].color.r != b->u.brush.stops[i].color.r ||
-                a->u.brush.stops[i].color.g != b->u.brush.stops[i].color.g ||
-                a->u.brush.stops[i].color.b != b->u.brush.stops[i].color.b ||
-                a->u.brush.stops[i].color.a != b->u.brush.stops[i].color.a) {
-                return false;
-            }
-        }
-        return true;
+    case LNV_VALUE_BRUSH: return lnv_uival_same_brush_(&a->u.brush, &b->u.brush);
+    case LNV_VALUE_COLOR_WIDE: return memcmp(&a->u.wide.color, &b->u.wide.color, sizeof(LnvColor)) == 0;
     case LNV_VALUE_DURATION: return a->u.duration_ns == b->u.duration_ns;
     case LNV_VALUE_EASING:
         return a->u.easing.kind == b->u.easing.kind && a->u.easing.x1 == b->u.easing.x1 &&
@@ -907,10 +910,20 @@ bool lnv_uival_to_anim_(const LnvValue *src, LnvAnimValue *out_anim, LnvLengthUn
     case LNV_VALUE_COLOR:
         *out_anim = lnv_anim_value_color8(src->u.color);
         return true;
-    case LNV_VALUE_BRUSH:
-        if (src->u.brush.kind != LNV_PAINT_SOLID) return false;
-        *out_anim = lnv_anim_value_color8(src->u.brush.color);
+    case LNV_VALUE_COLOR_WIDE:
+        *out_anim = lnv_anim_value_color(src->u.wide.color);
         return true;
+    case LNV_VALUE_BRUSH: {
+        const LnvPaint *b = &src->u.brush;
+        LnvColor c;
+        if (LNV_UIVAL_BRUSH_KIND_(b) != LNV_PAINT_SOLID) return false;
+        c.r = b->p0.x;
+        c.g = b->p0.y;
+        c.b = b->p1.x;
+        c.a = b->p1.y;
+        *out_anim = b->kind == LNV_PAINT_SOLID ? lnv_anim_value_color8(b->color) : lnv_anim_value_color(c);
+        return true;
+    }
     case LNV_VALUE_THICKNESS:
         *out_anim = lnv_anim_value_vec4(lnv_vec4(src->u.thickness.left, src->u.thickness.top,
                                                  src->u.thickness.right, src->u.thickness.bottom));

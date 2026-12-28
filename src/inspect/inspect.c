@@ -368,10 +368,11 @@ static LNV_INSP_NOINLINE_ void lnv_insp_put_prop_val_(LnvInspWriter_ *w, const L
         break;
     }
     case LNV_VALUE_COLOR:
+    case LNV_VALUE_COLOR_WIDE:
     case LNV_VALUE_LENGTH:
         if (json) lnv_insp_put_c_(w, '"');
-        if (v->type == LNV_VALUE_COLOR) {
-            const uint8_t *c4 = &v->u.color.r;
+        if (v->type != LNV_VALUE_LENGTH) {
+            const uint8_t *c4 = v->type == LNV_VALUE_COLOR_WIDE ? &v->u.wide.nearest.r : &v->u.color.r;
             int k;
             lnv_insp_put_c_(w, '#');
             for (k = 0; k < 4; ++k) lnv_insp_put_hex_byte_(w, c4[k], true);

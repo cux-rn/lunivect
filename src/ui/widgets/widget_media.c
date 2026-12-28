@@ -46,7 +46,7 @@ static LnvColor8 lnv_wm_img_tint_(const LnvUi *ui, const LnvUiNode_ *n)
     if (pt != NULL && lnv_uiprop_is_applicable_(ui, n, pt)) {
         LnvValue v;
         (void)lnv_uiprop_eval_(ui, n, pt, &v);
-        if (v.type == LNV_VALUE_COLOR) return v.u.color;
+        return lnv_uival_color8_(&v, lnv_color8(255u, 255u, 255u, 255u));
     }
     return lnv_color8(255u, 255u, 255u, 255u);
 }

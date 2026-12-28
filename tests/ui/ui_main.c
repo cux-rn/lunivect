@@ -48,6 +48,7 @@ LNV_DECLARE_SUITE(ui_animated_image)
 LNV_DECLARE_SUITE(ui_particles)
 LNV_DECLARE_SUITE(ui_tilt)
 LNV_DECLARE_SUITE(ui_glass)
+LNV_DECLARE_SUITE(ui_wide_color)
 LNV_DECLARE_SUITE(ui_sticky)
 LNV_DECLARE_SUITE(ui_widgets_tiles)
 LNV_DECLARE_SUITE(ui_widgets_date)
@@ -110,6 +111,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(ui_particles),
     LNV_SUITE_REF(ui_tilt),
     LNV_SUITE_REF(ui_glass),
+    LNV_SUITE_REF(ui_wide_color),
     LNV_SUITE_REF(ui_sticky),
     LNV_SUITE_REF(ui_widgets_tiles),
     LNV_SUITE_REF(ui_widgets_date),

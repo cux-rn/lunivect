@@ -573,10 +573,8 @@ void lnv_uifx_opaque_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
     LnvColor8 ground = dark_text ? lnv_color8(255u, 255u, 255u, 255u) : lnv_color8(0u, 0u, 0u, 255u);
     LnvPaint paint;
     LnvValue tv;
-    if (th != NULL && lnv_theme_token(th, "color.surface", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
-        ground = tv.u.color;
-        ground.a = 255u;
-    }
+    if (th != NULL && lnv_theme_token(th, "color.surface", &tv) == LNV_OK) ground = lnv_uival_color8_(&tv, ground);
+    ground.a = 255u;
     paint = lnv_paint_solid(ground);
     lnv_canvas_fill_rounded_rect(canvas, box, radii, &paint);
 }

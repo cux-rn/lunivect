@@ -484,6 +484,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         const LnvUiStoredVal_ *sf;
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FOREGROUND, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_COLOR) n->inherit_cache.foreground = sv->u.color;
+        else if (sv != NULL && sv->type == LNV_VALUE_COLOR_WIDE) n->inherit_cache.foreground = sv->u.wide.nearest;
         else if (parent != NULL) n->inherit_cache.foreground = parent->inherit_cache.foreground;
         else n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
 
@@ -669,7 +670,7 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         break;
     case LNV_PROP_FOREGROUND:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
-        n->inherit_cache.foreground = v.u.color;
+        n->inherit_cache.foreground = lnv_uival_color8_(&v, n->inherit_cache.foreground);
         break;
     case LNV_PROP_FONT_SIZE:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
@@ -873,11 +874,17 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     uint32_t write_seq;
 
     LnvPropId prop_id = prop->id;
+    LnvValue brush;
     memset(&replaced, 0, sizeof(replaced));
 
     if (layer != LNV_SOURCE_LOCAL && layer != LNV_SOURCE_BINDING) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_uival_validate_(ui, prop, val);
     if (r != LNV_OK) return val == NULL ? r : lnv_uival_refuse_(ui, r, "the value", prop, val);
+    if (val->type == LNV_VALUE_COLOR_WIDE && prop->type == LNV_VALUE_BRUSH) {
+        brush = *val;
+        lnv_uival_wide_to_brush_(&brush);
+        val = &brush;
+    }
 
     /* Fast-path equality check BEFORE deep copy (avoids temporary stop/track allocs on equal writes).
      * TextArea skips this check whenever the document changed after the last property write (RFC-0023 §11). */

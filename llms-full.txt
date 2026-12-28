@@ -16,12 +16,12 @@
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (111 functions, 104 types)
-  - [Module image](#module-image) (26 functions, 24 types)
+  - [Module image](#module-image) (32 functions, 29 types)
   - [Module inspect](#module-inspect) (1 functions, 2 types)
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (72 functions, 58 types)
   - [Module platform](#module-platform) (127 functions, 68 types)
-  - [Module render2d](#module-render2d) (104 functions, 58 types)
+  - [Module render2d](#module-render2d) (105 functions, 58 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
@@ -1719,7 +1719,7 @@ LNV_API uint32_t lnv_gpu_vulkan_queue_family(const LnvGpuDevice *device);;
 
 Headers: `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h`
 
-Types: `LnvImageFormat`, `LnvImageCodec`, `LnvImageAlpha`, `LnvImageLimits`, `LnvImageInfo`, `LnvImageDecodeDesc`, `LnvImage`, `LnvImageAnimation`, `LnvImageAnimationDesc`, `LnvImageAnimationInfo`, `LnvImageFrame`, `LnvImageColor`, `LnvImageProvider`, `LnvImageReqId`, `LnvImagePriority`, `LnvImageStatus`, `LnvImageRequestFlags`, `LnvImageSchemeFetchFn`, `LnvImageReadyNotifyFn`, `LnvImageSchemeDesc`, `LnvImageProviderDesc`, `LnvImageRequestDesc`, `LnvImageReadyView`, `LnvImageProviderStats`
+Types: `LnvImageFormat`, `LnvImageCodec`, `LnvImageAlpha`, `LnvImageLimits`, `LnvImageInfo`, `LnvImageColorMode`, `LnvImageDecodeDesc`, `LnvImage`, `LnvImageColorSource`, `LnvImageColorInfo`, `LnvImagePixels`, `LnvWideImage`, `LnvImageAnimation`, `LnvImageAnimationDesc`, `LnvImageAnimationInfo`, `LnvImageFrame`, `LnvImageColor`, `LnvImageProvider`, `LnvImageReqId`, `LnvImagePriority`, `LnvImageStatus`, `LnvImageRequestFlags`, `LnvImageSchemeFetchFn`, `LnvImageReadyNotifyFn`, `LnvImageSchemeDesc`, `LnvImageProviderDesc`, `LnvImageRequestDesc`, `LnvImageReadyView`, `LnvImageProviderStats`
 
 ```c
 LNV_API const LnvImageCodec *lnv_image_codec_gif(void);;
@@ -1729,6 +1729,11 @@ LNV_API LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size,
 LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvImage *out_image);;
 LNV_API void lnv_image_free(LnvImage *image);;
 LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);;
+LNV_API const LnvImageColorMode *lnv_image_color_srgb(void);;
+LNV_API const LnvImageColorMode *lnv_image_color_wide(void);;
+LNV_API LnvResult lnv_image_color_info(LnvContext *ctx, const void *data, size_t size, LnvImageColorInfo *out_info);;
+LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvWideImage *out_image);;
+LNV_API void lnv_wide_image_free(LnvWideImage *image);;
 LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size, const LnvImageAnimationDesc *desc, LnvImageAnimation **out_animation);;
 LNV_API void lnv_image_animation_destroy(LnvImageAnimation *animation);;
 LNV_API LnvResult lnv_image_animation_info(const LnvImageAnimation *animation, LnvImageAnimationInfo *out_info);;
@@ -1744,6 +1749,7 @@ LNV_API void lnv_image_provider_set_priority(LnvImageProvider *provider, LnvImag
 LNV_API void lnv_image_provider_cancel(LnvImageProvider *provider, LnvImageReqId id);;
 LNV_API bool lnv_image_provider_poll_ready(LnvImageProvider *provider, LnvImageReadyView *out_view);;
 LNV_API void lnv_image_provider_release(LnvImageProvider *provider, LnvImageReqId id);;
+LNV_API float lnv_image_provider_max_light(LnvImageProvider *provider, LnvImageReqId id);;
 LNV_API void lnv_image_provider_invalidate(LnvImageProvider *provider, const char *uri);;
 LNV_API void lnv_image_provider_clear_cache(LnvImageProvider *provider);;
 LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider, LnvImageProviderStats *out);;
@@ -2055,6 +2061,7 @@ LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRen
 LNV_API void lnv_render2d_shader_destroy(LnvRender2D *render2d, LnvRender2DShader shader);;
 LNV_API void lnv_canvas_draw_custom(LnvCanvas *canvas, LnvRect rect, LnvRender2DShader shader, const void *uniforms, LnvGpuTexture texture0, LnvGpuTexture texture1);;
 LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, LnvRender2DImage *out_image);;
+LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light, LnvRender2DImage *out_image);;
 LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DImage image, uint32_t x, uint32_t y, uint32_t width, uint32_t height, const void *pixels, uint32_t row_pitch);;
 LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage image);;
 LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image, uint32_t *out_width, uint32_t *out_height);;

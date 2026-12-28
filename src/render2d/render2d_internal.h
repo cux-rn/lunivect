@@ -782,6 +782,7 @@ LNV_INLINE const LnvGradientStop *lnv_r2d_stop_(const LnvPaint *paint, uint32_t 
 void lnv_r2d_paint_color_(LnvCanvas *c, const LnvPaint *paint, uint32_t stop, float opacity, float out[4]);
 /* What fills a letter or a line of text that has the colour `color`. */
 LnvPaint lnv_r2d_ink_(const LnvCanvas *c, LnvColor8 color);
+void lnv_r2d_canvas_ink_(LnvCanvas *c, const LnvPaint *ink);   /* for the Text of src/ui */
 uint16_t lnv_r2d_half_(float v);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
 LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *verts, uint32_t count, uint32_t *out_first);

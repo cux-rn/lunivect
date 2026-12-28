@@ -254,6 +254,13 @@ typedef uint32_t LnvValueType;
 #define LNV_VALUE_FILTERS 22u       /* list of LnvFilterOp (render2d.h) */
 ```
 
+```c
+#define LNV_VALUE_COLOR_WIDE 23u
+```
+
+A color that sRGB does not have, or that is brighter than white, from lnv_value_color_wide. For properties and theme tokens of the
+types COLOR and BRUSH; a BRUSH becomes lnv_paint_wide of it. @stability experimental
+
 #### `LnvLengthUnit`
 
 ```c
@@ -353,6 +360,10 @@ typedef struct LnvValue {
             const LnvFilterOp *items;   /* applied in order; @stability experimental */
             uint32_t count;             /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
         } filters;
+        struct {
+            LnvColor color;             /* linear, straight alpha; @stability experimental */
+            LnvColor8 nearest;          /* what is drawn where only sRGB can be: lnv_color_fit_srgb8 of it */
+        } wide;
     } u;
 } LnvValue;
 ```
@@ -471,6 +482,23 @@ LNV_INLINE LnvValue lnv_value_command(LnvCommand cmd)
 LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
 ;
 ```
+
+#### `lnv_value_color_wide`
+
+```c
+LNV_INLINE LnvValue lnv_value_color_wide(LnvColor color)
+;
+```
+
+A color of any gamut and brightness, for a property or a theme token of the type COLOR or BRUSH, for example
+lnv_value_color_wide(lnv_color_p3(1.0f, 0.3f, 0.1f, 1.0f)). What a node itself draws - its `background` and border, the text of a
+Text - has this color in a window with LnvWindowDesc::color on a display that can show it. Everywhere else, and in what the
+built-in controls draw inside of them, it is `nearest`.
+@param color Linear, straight alpha; the components must be finite and alpha within 0 to 1.
+@thread any-thread
+@ownership Value argument.
+@return The value. lnv_node_set refuses it with LNV_ERR_INVALID_ARGUMENT if `color` is not as above.
+@stability experimental
 
 #### `lnv_value_shadows`
 
