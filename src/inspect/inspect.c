@@ -152,36 +152,36 @@ static LNV_INSP_NOINLINE_ void lnv_insp_put_i64_(LnvInspWriter_ *w, int64_t v)
     lnv_insp_put_u64_(w, mag);
 }
 
-/* Format finite DIP number to 1 decimal place, omitting `.0` for integers. */
-static LNV_INSP_NOINLINE_ void lnv_insp_put_num1_(LnvInspWriter_ *w, float v)
+/* `parts` = 10: one decimal, for places and sizes; 1000: three, for values. No zeros at the end. */
+static LNV_INSP_NOINLINE_ void lnv_insp_put_num_(LnvInspWriter_ *w, float v, uint32_t parts)
 {
-    int64_t tenths;
+    double x;
     uint64_t mag;
+    uint32_t rest;
     if (!(v > -1e14f && v < 1e14f)) {
-        lnv_insp_put_c_(w, '0');
+        lnv_insp_put_s_(w, w->json ? "null" : isnan(v) ? "nan" : v > 0.0f ? "inf" : "-inf");
         return;
     }
-    tenths = (int64_t)floor((double)v * 10.0 + (v >= 0.0f ? 0.5 : -0.5));
-    if (tenths < 0) {
-        lnv_insp_put_c_(w, '-');
-        mag = (uint64_t)(-tenths);
-    } else {
-        mag = (uint64_t)tenths;
-    }
-    lnv_insp_put_u64_(w, mag / 10u);
-    if ((mag % 10u) != 0u) {
-        lnv_insp_put_c_(w, '.');
-        lnv_insp_put_c_(w, (char)('0' + (mag % 10u)));
+    x = floor(fabs((double)v) * (double)parts + 0.5);
+    mag = (uint64_t)x;
+    if (v < 0.0f && mag != 0u) lnv_insp_put_c_(w, '-');
+    lnv_insp_put_u64_(w, mag / parts);
+    rest = (uint32_t)(mag % parts);
+    if (rest != 0u) lnv_insp_put_c_(w, '.');
+    while (rest != 0u) {
+        parts /= 10u;
+        lnv_insp_put_c_(w, (char)('0' + rest / parts));
+        rest %= parts;
     }
 }
 
-static LNV_INSP_NOINLINE_ void lnv_insp_put_floats_(LnvInspWriter_ *w, const float *vals, uint32_t cnt, bool spaced)
+static LNV_INSP_NOINLINE_ void lnv_insp_put_floats_(LnvInspWriter_ *w, const float *vals, uint32_t cnt, uint32_t parts, bool spaced)
 {
     uint32_t k;
     if (w->json) lnv_insp_put_c_(w, '[');
     for (k = 0u; k < cnt; ++k) {
         if (k > 0u) lnv_insp_put_s_(w, spaced ? ", " : ",");
-        lnv_insp_put_num1_(w, vals[k]);
+        lnv_insp_put_num_(w, vals[k], parts);
     }
     if (w->json) lnv_insp_put_c_(w, ']');
 }
@@ -344,7 +344,7 @@ static LNV_INSP_NOINLINE_ void lnv_insp_put_prop_val_(LnvInspWriter_ *w, const L
         if (v->type == LNV_VALUE_DURATION && !json) lnv_insp_put_s_(w, "ms");
         break;
     case LNV_VALUE_FLOAT:
-        lnv_insp_put_num1_(w, v->u.f);
+        lnv_insp_put_num_(w, v->u.f, 1000u);
         break;
     case LNV_VALUE_STRING:
         if (w->em.is_pwd) lnv_insp_put_s_(w, "\"[REDACTED]\"");
@@ -380,7 +380,7 @@ static LNV_INSP_NOINLINE_ void lnv_insp_put_prop_val_(LnvInspWriter_ *w, const L
             if (l.unit == LNV_UNIT_AUTO) lnv_insp_put_s_(w, "auto");
             else if (l.unit == LNV_UNIT_FILL && l.value == 1.0f) lnv_insp_put_s_(w, "fill");
             else {
-                lnv_insp_put_num1_(w, l.value);
+                lnv_insp_put_num_(w, l.value, 1000u);
                 if ((uint32_t)l.unit < 5u) lnv_insp_put_s_(w, k_unit[l.unit]);
             }
         }
@@ -390,7 +390,7 @@ static LNV_INSP_NOINLINE_ void lnv_insp_put_prop_val_(LnvInspWriter_ *w, const L
     case LNV_VALUE_SIZE:
     case LNV_VALUE_POINT:
         lnv_insp_put_floats_(w, v->type == LNV_VALUE_THICKNESS ? &v->u.thickness.left : &v->u.vec2.x,
-                             v->type == LNV_VALUE_THICKNESS ? 4u : 2u, false);
+                             v->type == LNV_VALUE_THICKNESS ? 4u : 2u, 1000u, false);
         break;
     default:
         lnv_insp_put_qstr_(w, "<complex>");
@@ -566,7 +566,7 @@ static LNV_INSP_NOINLINE_ void lnv_insp_emit_text_(LnvInspWriter_ *w)
         int k;
         for (k = 0; k < 4; ++k) {
             lnv_insp_put_c_(w, k_sep[k]);
-            lnv_insp_put_num1_(w, b4[k]);
+            lnv_insp_put_num_(w, b4[k], 10u);
         }
     }
     if (want_sem) {
@@ -579,7 +579,7 @@ static LNV_INSP_NOINLINE_ void lnv_insp_emit_text_(LnvInspWriter_ *w)
             lnv_insp_visible_range_(w);
         } else if (!w->em.is_pwd && isfinite(w->sem.base.value) && !lnv_insp_str_ok_(w->sem.base.value_text)) {
             lnv_insp_put_s_(w, " value=");
-            lnv_insp_put_num1_(w, w->sem.base.value);
+            lnv_insp_put_num_(w, w->sem.base.value, 1000u);
         }
     }
     if (w->em.node.id != 0u && (w->opts.flags & LNV_INSPECT_SNAP_PROPERTIES) != 0u) lnv_insp_emit_props_(w);
@@ -610,7 +610,7 @@ static LNV_INSP_NOINLINE_ void lnv_insp_emit_json_(LnvInspWriter_ *w, bool *io_f
     }
     if ((w->opts.flags & LNV_INSPECT_SNAP_BOUNDS) != 0u && w->em.have_bounds) {
         lnv_insp_jkey_(w, fi, "bounds", true);
-        lnv_insp_put_floats_(w, &w->em.bounds.x, 4u, w->opts.pretty);
+        lnv_insp_put_floats_(w, &w->em.bounds.x, 4u, 10u, w->opts.pretty);
     }
     if (want_sem) lnv_insp_emit_states_(w);
     if (w->em.node.id != 0u && (w->opts.flags & LNV_INSPECT_SNAP_PROPERTIES) != 0u) lnv_insp_emit_props_(w);
@@ -787,6 +787,9 @@ LnvResult lnv_inspect_snapshot(const LnvUi *ui, LnvViewportId viewport, LnvNode 
         }
     }
 
+    if (!w.json && w.trunc_kind != 0u) {
+        lnv_insp_put_s_(&w, w.trunc_kind == 1u ? "(truncated: max_depth)\n" : "(truncated: max_nodes)\n");
+    }
     if (w.err == LNV_OK && w.json) {
         w.sb = &final_sb;
         lnv_insp_jopen_(&w, '{', true);

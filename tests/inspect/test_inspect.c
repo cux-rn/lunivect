@@ -494,6 +494,50 @@ static void test_inspect_properties_sources(void)
     insp_fini_(&f);
 }
 
+static void test_inspect_numbers_and_end(void)
+{
+    InspFixture f;
+    LnvStrBuf sb;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvInspectSnapshotOpts opts = lnv_inspect_snapshot_opts_default();
+    const LnvValue left = lnv_value_length(lnv_length_dp(-1.125f));
+    LnvNode page, n;
+
+    LNV_REQUIRE(insp_init_(&f, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    lnv_strbuf_init(&sb, lnv_context_allocator(f.ctx));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &page) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), page) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &n) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, page, n) == LNV_OK);
+    insp_set_wh_(f.ui, n, 40.0f, 30.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, n, LNV_PROP_ABSOLUTE_LEFT, &left));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, n, LNV_PROP_OPACITY, 0.85f));
+    fi.width = 300.0f;
+    fi.height = 100.0f;
+    fi.content_scale = 8.0f; /* places are rounded to whole pixels */
+    LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f.ui));
+
+    opts.flags |= LNV_INSPECT_SNAP_PROPERTIES;
+    LNV_CHECK_OK(lnv_inspect_snapshot(f.ui, LNV_VIEWPORT_MAIN, n, &opts, &sb));
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&sb), "Panel -1.1,0 40x30") != NULL);
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&sb), "opacity=0.85") != NULL);
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&sb), "=-1.125") != NULL);
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&sb), "truncated") == NULL);
+
+    /* Whoever reads the text has to know that there is more. */
+    sb.len = 0u;
+    opts = lnv_inspect_snapshot_opts_default();
+    opts.max_nodes = 2u;
+    LNV_CHECK_OK(lnv_inspect_snapshot(f.ui, LNV_VIEWPORT_MAIN, page, NULL, &sb));
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&sb), "truncated") == NULL);
+    sb.len = 0u;
+    LNV_CHECK_OK(lnv_inspect_snapshot(f.ui, LNV_VIEWPORT_MAIN, (LnvNode){0u}, &opts, &sb));
+    LNV_CHECK(sb.len > 24u && strcmp(lnv_strbuf_cstr(&sb) + sb.len - 24u, "\n(truncated: max_nodes)\n") == 0);
+    lnv_strbuf_destroy(&sb);
+    insp_fini_(&f);
+}
+
 /* ---- 6. OOM leaves `out` unchanged & zero leaks --------------------------------------------- */
 
 typedef struct InspFailAlloc {
@@ -995,6 +1039,7 @@ static void test_inspect_randomized_and_10k(void)
 }
 
 LNV_TEST_SUITE(inspect) = {
+    {"inspect.numbers_and_end", test_inspect_numbers_and_end},
     {"inspect.preconditions_and_args", test_inspect_preconditions_and_args},
     {"inspect.text_format_and_truncation", test_inspect_text_format_and_truncation},
     {"inspect.json_and_limits", test_inspect_json_and_limits},

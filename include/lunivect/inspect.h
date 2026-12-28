@@ -54,7 +54,7 @@ LNV_INLINE LnvInspectSnapshotOpts lnv_inspect_snapshot_opts_default(void)
  * Export a read-only, password-redacted text or JSON snapshot of `ui` into `out` (RFC-0026 §8.0).
  * Does not trigger layout or mutate dirty flags; safe to call from callbacks and during draw.
  * `root` of `{0}` exports the entire `viewport` including its open popups; `opts == NULL` uses defaults.
- * Depth/node limits truncate cleanly and return LNV_OK (valid JSON with `"truncated": true`); exceeding
+ * Depth/node limits truncate cleanly and return LNV_OK (valid JSON with `"truncated": true`, text whose last line says so); exceeding
  * `max_bytes` or OOM leaves `out` unchanged and returns LNV_ERR_LIMIT_EXCEEDED or LNV_ERR_OUT_OF_MEMORY.
  * @thread owner-thread of `ui`
  * @ownership Borrows `ui` and `opts`; appends to `out` only on LNV_OK.
