@@ -7334,6 +7334,130 @@ static void test_doc_tabs_lnvl_and_hot_reload(void)
     LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
 }
 
+/* RFC-0046 §10 #6: motion in .lnvl with `when`, keyed `Repeat`, components, and hot reload. */
+static void test_motion_when_repeat_comp_hot_reload(void)
+{
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "  { Component; name = \"Card\"; params = { label = \"String\" };\n"
+        "    { Panel; height = 24; enterMotion = { \"fade\", \"up\" }; exitMotion = \"fade\"; moveMotion = true;\n"
+        "      { Text; text = bind \"param.label\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_v1[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; uses = { \"res://mcomp.lnvl\" }; motionStagger = \"20ms\";\n"
+        "  { Row; height = 20;\n"
+        "    { Stack; width = 60; { Panel; id = \"t0\"; width = 40; height = 4; when = bind \"tab == 0\"; motionId = \"tab-line\"; }; };\n"
+        "    { Stack; width = 60; { Panel; id = \"t1\"; width = 40; height = 4; when = bind \"tab == 1\"; motionId = \"tab-line\"; }; };\n"
+        "  };\n"
+        "  { Column; id = \"list\";\n"
+        "    { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "      { Card; label = bind \"item.name\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    static const char k_v2[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\"; uses = { \"res://mcomp.lnvl\" }; motionStagger = \"30ms\";\n"
+        "  { Row; height = 20;\n"
+        "    { Stack; width = 60; { Panel; id = \"t0\"; width = 50; height = 4; when = bind \"tab == 0\"; motionId = \"tab-line\"; }; };\n"
+        "    { Stack; width = 60; { Panel; id = \"t1\"; width = 50; height = 4; when = bind \"tab == 1\"; motionId = \"tab-line\"; }; };\n"
+        "  };\n"
+        "  { Column; id = \"list\";\n"
+        "    { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "      { Card; label = bind \"item.name\"; };\n"
+        "    };\n"
+        "  };\n"
+        "}\n";
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvValue v;
+    LnvNode list;
+
+    files[0].path = "mcomp.lnvl"; files[0].data = k_lib; files[0].len = strlen(k_lib);
+    mctx.files = files; mctx.count = 1u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_; mfs.read = memfs_read_; mfs.file_size = memfs_size_; mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_enable_motion(ui));
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+
+    v = mk_i32_(0); LNV_CHECK_OK(lnv_store_set(st, "tab", &v));
+    v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+    v = mk_str_("a"); LNV_CHECK_OK(lnv_store_set(st, "items[0].id", &v));
+    v = mk_str_("Alpha"); LNV_CHECK_OK(lnv_store_set(st, "items[0].name", &v));
+    v = mk_str_("b"); LNV_CHECK_OK(lnv_store_set(st, "items[1].id", &v));
+    v = mk_str_("Beta"); LNV_CHECK_OK(lnv_store_set(st, "items[1].name", &v));
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_v1, strlen(k_v1), &ld, &d1, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_v2, strlen(k_v2), &ld, &d2, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    idesc.model = lnv_store_model(st);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+    /* First frame with parent also new -> no enter motion yet. */
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    /* 1. Switch tab 0 -> 1 via `when`: triggers `motionId = "tab-line"` fly! */
+    v = mk_i32_(1); LNV_CHECK_OK(lnv_store_set(st, "tab", &v));
+    step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    step_ui_(ui, 400.0f, 300.0f, 2000 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    /* 2. Keyed Repeat add + reorder + remove: triggers enter, move, and exit motions! */
+    v = mk_str_("c"); LNV_CHECK_OK(lnv_store_set(st, "items[2].id", &v));
+    v = mk_str_("Gamma"); LNV_CHECK_OK(lnv_store_set(st, "items[2].name", &v));
+    v = mk_i32_(3); LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+    step_ui_(ui, 400.0f, 300.0f, 2016 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    list = lnv_ui_find(ui, lnv_ui_root(ui), "list");
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, list), 3u);
+
+    /* Swap first two keys ("b", "a") and remove "c": triggers move + exit! */
+    v = mk_str_("b"); LNV_CHECK_OK(lnv_store_set(st, "items[0].id", &v));
+    v = mk_str_("Beta"); LNV_CHECK_OK(lnv_store_set(st, "items[0].name", &v));
+    v = mk_str_("a"); LNV_CHECK_OK(lnv_store_set(st, "items[1].id", &v));
+    v = mk_str_("Alpha"); LNV_CHECK_OK(lnv_store_set(st, "items[1].name", &v));
+    v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+    step_ui_(ui, 400.0f, 300.0f, 2032 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, list), 2u);
+
+    /* 3. Hot reload mid-motion applies cleanly without crashing or leaking! */
+    LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+    step_ui_(ui, 400.0f, 300.0f, 2048 * LNV_NS_PER_MS);
+    step_ui_(ui, 400.0f, 300.0f, 5000 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(d2);
+    lnv_layout_doc_release(d1);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -7403,5 +7527,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.doc_tabs_lnvl_and_hot_reload", test_doc_tabs_lnvl_and_hot_reload },
     { "layout.runtime.ki1324_when_param_truthiness", test_ki1324_when_param_truthiness },
     { "layout.runtime.rfc0044_const_param_alloc_count", test_rfc0044_const_param_alloc_count },
+    { "layout.runtime.motion_when_repeat_comp_hot_reload", test_motion_when_repeat_comp_hot_reload },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

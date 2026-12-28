@@ -496,19 +496,27 @@ static void test_transitions_reduced_motion_and_zero_alloc(void)
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
 
     {
-        LnvStyleSetter s_base[2] = {
+        LnvStyleSetter s_base[4] = {
             {"opacity", tv_float(1.0f), NULL, 100000000LL, lnv_easing_preset(LNV_EASE_LINEAR)},
             {"background", tv_color(lnv_color8(20u, 20u, 20u, 255u)), NULL, 100000000LL,
              lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"foreground", tv_color(lnv_color8(10u, 10u, 10u, 255u)), NULL, 100000000LL,
+             lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"width", lnv_value_length(lnv_length_dp(100.0f)), NULL, 100000000LL,
+             lnv_easing_preset(LNV_EASE_LINEAR)},
         };
-        LnvStyleSetter s_checked[2] = {
+        LnvStyleSetter s_checked[4] = {
             {"opacity", tv_float(0.5f), NULL, 100000000LL, lnv_easing_preset(LNV_EASE_LINEAR)},
             {"background", tv_color(lnv_color8(220u, 220u, 220u, 255u)), NULL, 100000000LL,
              lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"foreground", tv_color(lnv_color8(210u, 210u, 210u, 255u)), NULL, 100000000LL,
+             lnv_easing_preset(LNV_EASE_LINEAR)},
+            {"width", lnv_value_length(lnv_length_dp(200.0f)), NULL, 100000000LL,
+             lnv_easing_preset(LNV_EASE_LINEAR)},
         };
         LnvStyleRule rules[2] = {
-            {"Button", NULL, 0u, s_base, 2u},
-            {"Button", NULL, LNV_STATE_CHECKED, s_checked, 2u},
+            {"Button", NULL, 0u, s_base, 4u},
+            {"Button", NULL, LNV_STATE_CHECKED, s_checked, 4u},
         };
         LnvThemeDesc td = lnv_theme_desc_default();
         td.rules = rules;
@@ -602,9 +610,30 @@ static void test_transitions_reduced_motion_and_zero_alloc(void)
     LNV_CHECK_EQ_U64(cas.allocs - allocs_before, 0u);
     LNV_CHECK_EQ_U64(cas.reallocs - reallocs_before, 0u);
 
-    /* Reduced motion: style transition completes immediately on the same update without animation. */
+    /* Reduced motion (RFC-0046 §7 amending RFC-0011 §8): color, brush, and opacity transitions keep
+       running, while all other properties (such as width) snap immediately on the same update. */
     lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true);
     LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    /* Width snaps immediately (no animation). */
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_WIDTH), LNV_SOURCE_STYLE_STATE);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_WIDTH, &v));
+    LNV_CHECK_NEAR(v.u.length.value, 200.0f, 1e-4f);
+    /* Opacity, background (brush), and foreground (color) continue transitioning! */
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_ANIMATION);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_BACKGROUND), LNV_SOURCE_ANIMATION);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_FOREGROUND), LNV_SOURCE_ANIMATION);
+    fi.time_ns += 50000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.75f, 1e-3f);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &v));
+    LNV_CHECK(v.u.brush.kind == LNV_PAINT_SOLID && v.u.brush.color.r > 60u && v.u.brush.color.r < 210u);
+    LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_FOREGROUND, &v));
+    LNV_CHECK(v.type == LNV_VALUE_COLOR && v.u.color.r > 50u && v.u.color.r < 190u);
+    fi.time_ns += 50000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
     LNV_CHECK_OK(lnv_ui_update(ui));
     LNV_CHECK_EQ_U64(lnv_node_value_source(ui, btn, LNV_PROP_OPACITY), LNV_SOURCE_STYLE_STATE);
     LNV_CHECK_NEAR(lnv_node_get_float(ui, btn, LNV_PROP_OPACITY), 0.5f, 1e-5f);
@@ -1189,13 +1218,16 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
             LNV_CHECK(bg_v.type == LNV_VALUE_BRUSH && bg_v.u.brush.kind == LNV_PAINT_SOLID);
             LNV_CHECK(style_contrast_ratio_(fg_v.u.color, bg_v.u.brush.color) >= 4.5);
 
-            /* Hover state */
+            /* Hover state (settle color/brush transitions, which keep running under reduced motion per RFC-0046 §7). */
             memset(&ev, 0, sizeof(ev));
             ev.type = LNV_EVENT_POINTER_MOVE;
             ev.u.pointer.x = 20.0f;
             ev.u.pointer.y = 16.0f;
             LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
             fi.time_ns += 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            fi.time_ns += 500000000LL;
             LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
             LNV_CHECK_OK(lnv_ui_update(ui));
             LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_HOVER) != 0u);
@@ -1219,6 +1251,9 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
             ev.u.pointer.button = LNV_BUTTON_LEFT;
             LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
             fi.time_ns += 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            fi.time_ns += 500000000LL;
             LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
             LNV_CHECK_OK(lnv_ui_update(ui));
             LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) != 0u);

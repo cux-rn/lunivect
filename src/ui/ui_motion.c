@@ -541,7 +541,7 @@ static LNV_UI_NOINLINE_ bool mot_start_exit_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNo
     ex = &((LnvUiMotExit_ *)m->exits.data)[m->exits.count++];
     memset(ex, 0, sizeof(*ex));
     ex->root = n->self_handle;
-    ex->parent = is_popup ? (LnvNode){0u} : parent;
+    if (!is_popup) ex->parent = parent;
     ex->viewport = vp;
     ex->bounds = box;
     ex->flags = efx.eff;
@@ -1244,7 +1244,7 @@ static void lnv_uimotion_on_popup_close_(LnvUi *ui, const LnvUiPopupEntry_ *pe, 
                 scrim = tv.u.color;
             }
         }
-        (void)mot_start_exit_(ui, m, cn, (LnvNode){0u}, pe->viewport, wb, true, true, has_scrim, scrim);
+        (void)mot_start_exit_(ui, m, cn, cn->parent, pe->viewport, wb, true, true, has_scrim, scrim);
     }
 }
 
