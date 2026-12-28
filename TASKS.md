@@ -309,7 +309,7 @@
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
 | T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质（`RFC-0029` §7；`LnvSystemPrefs.reduced_transparency` 移到 `T6-FX-10a`） | T6-RFC-03, T6-FX-05 | not started |
 | T6-FX-10a | 控件的阴影、滤镜与毛玻璃：`boxShadow`、`filter`、`backdropFilter`、令牌、布局写法、减少透明效果（`RFC-0029` §6.4） | T6-FX-03, T6-FX-05 | done (CI)（Claude，PR #458，2026-12-24；Metal 参考图 PR #463；Metal 上几层阴影重叠处的色带见 `KI-2018`） |
-| T6-FX-10 | 其余的 UI 效果：液态玻璃控件、吸顶、动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-10a, T6-FX-02 | not started（精确接口未写） |
+| T6-FX-10 | 其余的 UI 效果：液态玻璃控件、吸顶、动效/过渡/减少动画修订（`RFC-0029` §6.3、§8） | T6-FX-10a, T6-FX-02 | not started（入场、退场、移动的接口：`RFC-0046`；其余未写） |
 | T6-FX-11 | 图片动态取色、设计令牌导入 CLI（+ `fuzz_design_tokens`）与动图增量解码（+ `fuzz_gif`/`fuzz_apng`/`fuzz_anim_webp`；`RFC-0029` §9.1–9.3） | T6-FX-01 | not started |
 | T6-FX-12 | `Lunivect::Ext::Lottie` 纯 C17 子集模块、`fuzz_lottie` 与全后端 Golden（`RFC-0029` §9.4；SVG 子集另开 RFC） | T6-FX-03, T6-FX-06 | not started（不进 1.0，1.0 之后再做） |
 
