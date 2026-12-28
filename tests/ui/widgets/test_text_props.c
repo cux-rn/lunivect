@@ -2841,7 +2841,11 @@ static void test_tp_selectable_rfc0045(void)
     tp_send_key_(&e, LNV_KEY_RIGHT, LNV_MOD_SHIFT);
     LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
     LNV_CHECK(rng.start_byte == 0u && rng.end_byte == 1u);
+#if defined(__APPLE__)
+    tp_send_key_(&e, LNV_KEY_RIGHT, LNV_MOD_SHIFT | LNV_MOD_ALT);
+#else
     tp_send_key_(&e, LNV_KEY_RIGHT, LNV_MOD_SHIFT | LNV_MOD_CTRL);
+#endif
     LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
     LNV_CHECK(rng.start_byte == 0u && rng.end_byte >= 5u);
     tp_send_key_(&e, LNV_KEY_END, LNV_MOD_SHIFT);
