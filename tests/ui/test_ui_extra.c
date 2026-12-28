@@ -2990,9 +2990,14 @@ static void rb_widget_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     }
 }
 
-static const LnvWidgetCallbacks rb_widget_cbs_ = {
-    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, NULL, NULL, rb_widget_prop_changed_, NULL
-};
+static const LnvWidgetCallbacks *rb_widget_cbs_(void)
+{
+    static LnvWidgetCallbacks cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.property_changed = rb_widget_prop_changed_;
+    return &cb;
+}
 
 /* KI-361 (RFC-0011 §9 Rule 5): failed rebind (get error, type mismatch, invalid value, or ONE_TIME failure)
  * must keep the previous binding and property intact; successful rebind must detach old BEFORE writing new. */
@@ -3142,7 +3147,7 @@ static void test_binding_write_back_uses_clamped_value(void)
     wdesc.name = "ClampBox363";
     wdesc.properties = pdescs;
     wdesc.property_count = 2u;
-    wdesc.callbacks = &rb_widget_cbs_;
+    wdesc.callbacks = rb_widget_cbs_();
     LNV_REQUIRE(lnv_ui_register_widget(ui, &wdesc, &wid) == LNV_OK);
     LNV_REQUIRE(lnv_ui_find_property(ui, "rbValA", &rb_prop_a_) == LNV_OK);
     LNV_REQUIRE(lnv_ui_find_property(ui, "rbValB", &rb_prop_b_) == LNV_OK);
@@ -3897,7 +3902,7 @@ static void test_binding_random_diff_two_way_rules(void)
     wdesc.name = "RandBindBox";
     wdesc.properties = pdescs;
     wdesc.property_count = 2u;
-    wdesc.callbacks = &rb_widget_cbs_;
+    wdesc.callbacks = rb_widget_cbs_();
     LNV_REQUIRE(lnv_ui_register_widget(ui, &wdesc, &wid) == LNV_OK);
     LNV_REQUIRE(lnv_ui_find_property(ui, "rbValA", &rb_prop_a_) == LNV_OK);
     LNV_REQUIRE(lnv_ui_find_property(ui, "rbValB", &rb_prop_b_) == LNV_OK);
