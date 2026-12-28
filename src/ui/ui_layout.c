@@ -477,21 +477,25 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         bh = lnv_lay_clamp_(desired_bh, min_h, fminf(max_h, avail_h));
     }
 
-    /* Alignment inside avail rect; under RTL + mirror, start/end (and stretch when not filling) flip horizontally. */
+    /* Alignment inside avail rect; under RTL + mirror, start/end (and stretch when not filling) flip horizontally.
+     * Use unclamped slot-minus-margins for alignment offsets so right/bottom/center edges stay symmetric even when
+     * a cramped slot is narrower than the child's horizontal or vertical margins. */
     {
         bool rtl_mirror = lnv_lay_is_rtl_mirror_(n);
+        float raw_w = slot_rect.w - (m.left + m.right);
+        float raw_h = slot_rect.h - (m.top + m.bottom);
         if (rtl_mirror) {
             if (ha == 0u || ha == 1u) ha = 3u;
             else if (ha == 3u) ha = 1u;
         }
-        if (ha == 2u) lx = avail_x + (avail_w - bw) * 0.5f;
-        else if (ha == 3u) lx = avail_x + (avail_w - bw);
+        if (ha == 2u) lx = avail_x + (raw_w - bw) * 0.5f;
+        else if (ha == 3u) lx = avail_x + (raw_w - bw);
         else lx = avail_x;
 
-        if (va == 2u) ly = avail_y + (avail_h - bh) * 0.5f;
-        else if (va == 3u) ly = avail_y + (avail_h - bh);
+        if (va == 2u) ly = avail_y + (raw_h - bh) * 0.5f;
+        else if (va == 3u) ly = avail_y + (raw_h - bh);
         else ly = avail_y;
-        if (center_w) lx = rtl_mirror ? fminf(lx, avail_x + avail_w - bw) : fmaxf(lx, avail_x);
+        if (center_w) lx = rtl_mirror ? fminf(lx, avail_x + (raw_w - bw)) : fmaxf(lx, avail_x);
         if (center_h) ly = fmaxf(ly, avail_y);
     }
 
@@ -865,7 +869,8 @@ static void lnv_lay_flex_arrange_line_(const LnvWidgetSelf *self, size_t base, u
             float mx = rtl_mirror ? (content_rect.x + avail_main - (cursor + cm)) : (content_rect.x + cursor);
             r = lnv_rect(mx, content_rect.y + cp, cm, cs);
         } else {
-            r = lnv_rect(content_rect.x + cp, content_rect.y + cursor, cs, cm);
+            float mx = rtl_mirror ? (content_rect.x + content_rect.w - (cp + cs)) : (content_rect.x + cp);
+            r = lnv_rect(mx, content_rect.y + cursor, cs, cm);
         }
         lnv_uilay_arrange_child_(self, cn_h, r, percent_of, false);
         if (ui->layout_error != LNV_OK) return;
@@ -896,7 +901,7 @@ static void lnv_lay_flex_arrange_(const LnvWidgetSelf *self, LnvRect content_rec
     main_align = lnv_lay_prop_enum_(ui, n, LNV_PROP_MAIN_ALIGN, 0u);
     cross_align = lnv_lay_prop_enum_(ui, n, LNV_PROP_CROSS_ALIGN, 0u);
     wrap = lnv_lay_prop_bool_(ui, n, LNV_PROP_WRAP, false);
-    rtl_mirror = horiz && lnv_lay_is_rtl_mirror_(n);
+    rtl_mirror = lnv_lay_is_rtl_mirror_(n);
     avail_main = horiz ? content_rect.w : content_rect.h;
     avail_cross = horiz ? content_rect.h : content_rect.w;
 

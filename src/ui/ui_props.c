@@ -353,6 +353,7 @@ static LNV_UI_NOINLINE_ bool lnv_uiprop_has_motion_(LnvUi *ui, const LnvUiNode_ 
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)
 {
     const LnvUiStoredVal_ *sv;
+    uint8_t old_dir = n->layout_cache.direction;
     uint8_t flags = LNV_UI_HOT_FLAG_ENABLED | LNV_UI_HOT_FLAG_HIT_TEST | LNV_UI_HOT_FLAG_MIRROR;
     bool has_any_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
     bool has_cls_def = lnv_uiprop_class_has_any_default_(ui, n);
@@ -453,6 +454,11 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
             LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
             if (pn != NULL) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
         }
+    }
+
+    if (n->layout_cache.direction != old_dir) {
+        /* Inherited direction changed on a descendant whose own slot may not resize: force re-arrange/render. */
+        lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
     }
 
     /* Hot inherited typography & foreground fields (inherited from parent cache in O(1), zero copy!). */
