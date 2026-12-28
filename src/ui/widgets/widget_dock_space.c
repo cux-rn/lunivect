@@ -210,7 +210,8 @@ static LNV_UI_NOINLINE_ void lnv_wds_mru_note_active_(LnvUi *ui, LnvNode dock, L
     lnv_uitsw_mru_touch_(ui, n, lnv_wds_switch_ops_(), st->panels[st->active_panel_slot].panel_uid);
 }
 
-static LnvResult lnv_wds_validate_opt_str_(const char *s, size_t max_len, bool reject_ctrl, size_t *out_len)
+static LNV_UI_NOINLINE_ LnvResult lnv_wds_validate_opt_str_(const char *s, size_t max_len, bool reject_ctrl,
+                                                            size_t *out_len)
 {
     size_t len, i;
     if (s == NULL) {
@@ -230,17 +231,6 @@ static LnvResult lnv_wds_validate_opt_str_(const char *s, size_t max_len, bool r
     return LNV_OK;
 }
 
-static LnvResult lnv_wds_validate_panel_id_(const char *id, size_t *out_len)
-{
-    if (id == NULL || id[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_wds_validate_opt_str_(id, LNV_DOCK_MAX_PANEL_ID_BYTES, true, out_len);
-}
-
-static LnvResult lnv_wds_validate_title_(const char *title, size_t *out_len)
-{
-    return lnv_wds_validate_opt_str_(title, LNV_DOCK_MAX_TITLE_BYTES, false, out_len);
-}
-
 static LnvResult lnv_wds_validate_zone_ratio_(LnvDockDropZone zone, float ratio, float *out_clamped)
 {
     float clamped;
@@ -253,13 +243,21 @@ static LnvResult lnv_wds_validate_zone_ratio_(LnvDockDropZone zone, float ratio,
     return LNV_OK;
 }
 
-static char *lnv_wds_strdup_(const LnvAllocator *alloc, const char *s, size_t len)
+static LNV_UI_NOINLINE_ char *lnv_wds_strdup_(const LnvAllocator *alloc, const char *s, size_t len)
 {
     char *copy = (char *)lnv_alloc(alloc, len + 1u, 1u);
     if (copy == NULL) return NULL;
     if (len > 0u) memcpy(copy, s, len);
     copy[len] = '\0';
     return copy;
+}
+
+static LNV_UI_NOINLINE_ void lnv_wds_free_panel_meta_(LnvUi *ui, LnvDockPanel_ *p)
+{
+    lnv_w_text_cache_fini_(ui, &p->title_tc);
+    if (p->panel_id != NULL) lnv_free(ui->alloc, p->panel_id, p->panel_id_len + 1u, 1u);
+    if (p->title_utf8 != NULL) lnv_free(ui->alloc, p->title_utf8, p->title_len + 1u, 1u);
+    if (p->icon_name != NULL) lnv_free(ui->alloc, p->icon_name, p->icon_len + 1u, 1u);
 }
 
 static void lnv_wds_emit_event_(LnvUi *ui, LnvNode dock_h, LnvUiEventType ev_type,
@@ -1173,16 +1171,7 @@ static void lnv_wds_fini_(const LnvWidgetSelf *self)
     if (st->panels != NULL) {
         for (i = 0u; i < st->panels_cap; ++i) {
             if (!st->panels[i].occupied) continue;
-            lnv_w_text_cache_fini_(self->ui, &st->panels[i].title_tc);
-            if (st->panels[i].panel_id != NULL) {
-                lnv_free(self->ui->alloc, st->panels[i].panel_id, st->panels[i].panel_id_len + 1u, 1u);
-            }
-            if (st->panels[i].title_utf8 != NULL) {
-                lnv_free(self->ui->alloc, st->panels[i].title_utf8, st->panels[i].title_len + 1u, 1u);
-            }
-            if (st->panels[i].icon_name != NULL) {
-                lnv_free(self->ui->alloc, st->panels[i].icon_name, st->panels[i].icon_len + 1u, 1u);
-            }
+            lnv_wds_free_panel_meta_(self->ui, &st->panels[i]);
         }
         lnv_free(self->ui->alloc, st->panels, (size_t)st->panels_cap * sizeof(LnvDockPanel_), LNV_ALIGNOF(LnvDockPanel_));
     }
@@ -1207,14 +1196,8 @@ static LnvMeasureResult lnv_wds_measure_(const LnvWidgetSelf *self, LnvConstrain
     float tab_bar_h = 28.0f, splitter_t = 4.0f;
     LnvMeasureResult mr;
     if (n != NULL && st != NULL) {
-        uint32_t i;
         lnv_ui_icon_mark_needed_(self->ui, "close");
         lnv_ui_icon_mark_needed_(self->ui, "pin");
-        for (i = 0u; i < st->panels_cap; ++i) {
-            if (st->panels[i].occupied && st->panels[i].icon_len > 0u) {
-                lnv_ui_icon_mark_needed_(self->ui, st->panels[i].icon_name);
-            }
-        }
         tab_bar_h = lnv_wds_float_prop_(self->ui, n, LNV_PROP_TAB_BAR_HEIGHT, 28.0f, 18.0f);
         splitter_t = lnv_wds_float_prop_(self->ui, n, LNV_PROP_SPLITTER_THICKNESS, 4.0f, 2.0f);
         if (st->root_node >= 0) {
@@ -1885,9 +1868,10 @@ static LnvResult lnv_wds_add_panel_(LnvUi *ui, LnvNode dock, const LnvDockPanelD
     if (r != LNV_OK || st == NULL || n == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
     if (desc == NULL || !LNV_DESC_HAS(desc, LnvDockPanelDesc, floatable)) return LNV_ERR_INVALID_ARGUMENT;
 
-    r = lnv_wds_validate_panel_id_(desc->panel_id, &id_len);
+    if (desc->panel_id == NULL || desc->panel_id[0] == '\0') return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_wds_validate_opt_str_(desc->panel_id, LNV_DOCK_MAX_PANEL_ID_BYTES, true, &id_len);
     if (r != LNV_OK) return r;
-    r = lnv_wds_validate_title_(desc->title_utf8, &title_len);
+    r = lnv_wds_validate_opt_str_(desc->title_utf8, LNV_DOCK_MAX_TITLE_BYTES, false, &title_len);
     if (r != LNV_OK) return r;
     icon_in = LNV_DESC_HAS(desc, LnvDockPanelDesc, icon_name) ? desc->icon_name : NULL;
     r = lnv_wds_validate_opt_str_(icon_in, LNV_UI_MAX_ICON_NAME_BYTES, true, &icon_len);
@@ -2095,12 +2079,7 @@ static LnvResult lnv_wds_remove_panel_(LnvUi *ui, LnvNode dock, const char *pane
     {
         uint64_t removed_uid = st->panels[p_slot].panel_uid;
         lnv_uitsw_mru_remove_(&st->mru, removed_uid);
-        lnv_w_text_cache_fini_(ui, &st->panels[p_slot].title_tc);
-        lnv_free(ui->alloc, st->panels[p_slot].panel_id, st->panels[p_slot].panel_id_len + 1u, 1u);
-        lnv_free(ui->alloc, st->panels[p_slot].title_utf8, st->panels[p_slot].title_len + 1u, 1u);
-        if (st->panels[p_slot].icon_name != NULL) {
-            lnv_free(ui->alloc, st->panels[p_slot].icon_name, st->panels[p_slot].icon_len + 1u, 1u);
-        }
+        lnv_wds_free_panel_meta_(ui, &st->panels[p_slot]);
         memset(&st->panels[p_slot], 0, sizeof(LnvDockPanel_));
         if (ui->tab_switch != NULL) lnv_uitsw_item_removed_(ui, dock, removed_uid);
     }
@@ -2713,13 +2692,95 @@ LnvResult lnv_dock_space_is_panel_dirty(const LnvUi *ui, LnvNode dock, const cha
     return lnv_wds_get_panel_flag_(ui, dock, panel_id, out_dirty, false);
 }
 
-static LNV_UI_NOINLINE_ LnvResult lnv_wds_copy_str_(const char *src, size_t src_len,
-                                                    char *out_buf, size_t buf_cap, size_t *out_len)
+static LNV_UI_NOINLINE_ void lnv_wds_notify_float_title_(LnvUi *ui, LnvViewportId vp, const char *disp, size_t dlen)
 {
+    char title_snap[LNV_DOCK_MAX_TITLE_BYTES + 1u];
+    memcpy(title_snap, disp, dlen + 1u);
+    lnv_ui_viewport_set_title_(ui, vp, title_snap);
+}
+
+static LNV_UI_NOINLINE_ LnvResult lnv_wds_set_panel_str_(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                         const char *val, bool is_title, const char *fn)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    LnvDockPanel_ *p;
+    LnvResult r = lnv_ui_begin_call_(ui);
+    int32_t p_slot;
+    size_t new_len = 0u;
+    char **slot_ptr;
+    size_t *slot_len;
+    char *copy = NULL;
+    if (r != LNV_OK) return r;
+    r = lnv_wds_resolve_mutable_(ui, dock, fn, &st, NULL);
+    if (r != LNV_OK || st == NULL) return lnv_ui_end_call_(ui, (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE);
+    if (panel_id == NULL) return lnv_ui_end_call_(ui, LNV_ERR_INVALID_ARGUMENT);
+    r = lnv_wds_validate_opt_str_(val, is_title ? LNV_DOCK_MAX_TITLE_BYTES : LNV_UI_MAX_ICON_NAME_BYTES,
+                                  !is_title, &new_len);
+    if (r != LNV_OK) return lnv_ui_end_call_(ui, r);
+    p_slot = lnv_wds_find_panel_(st, panel_id, strlen(panel_id));
+    if (p_slot < 0) return lnv_ui_end_call_(ui, LNV_ERR_NOT_FOUND);
+
+    p = &st->panels[p_slot];
+    slot_ptr = is_title ? &p->title_utf8 : &p->icon_name;
+    slot_len = is_title ? &p->title_len : &p->icon_len;
+    if (*slot_len == new_len && (new_len == 0u || (*slot_ptr != NULL && memcmp(*slot_ptr, val, new_len) == 0))) {
+        return lnv_ui_end_call_(ui, LNV_OK);
+    }
+    if (is_title || new_len > 0u) {
+        copy = lnv_wds_strdup_(ui->alloc, (val != NULL) ? val : "", new_len);
+        if (copy == NULL) return lnv_ui_end_call_(ui, LNV_ERR_OUT_OF_MEMORY);
+    }
+
+    if (*slot_ptr != NULL) lnv_free(ui->alloc, *slot_ptr, *slot_len + 1u, 1u);
+    *slot_ptr = copy;
+    *slot_len = new_len;
+    st->state_gen++;
+    lnv_ui_mark_node_dirty_handle_(ui, dock,
+                                   LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+                                       (is_title ? LNV_UI_DIRTY_SEMANTICS : 0u));
+    if (is_title) {
+        lnv_w_text_cache_fini_(ui, &p->title_tc);
+        lnv_uisem_notify_name_(ui, lnv_semantic_id_virtual(dock, LNV_WDS_SUB_TAB_BASE | (uint32_t)p_slot));
+        if (p->floating && p->viewport_id != LNV_VIEWPORT_MAIN) {
+            const char *disp = (p->title_len > 0u) ? p->title_utf8 : p->panel_id;
+            size_t dlen = (p->title_len > 0u) ? p->title_len : p->panel_id_len;
+            lnv_wds_notify_float_title_(ui, p->viewport_id, disp, dlen);
+        }
+    } else if (new_len > 0u) {
+        lnv_ui_icon_mark_needed_(ui, copy);
+    }
+    return lnv_ui_end_call_(ui, LNV_OK);
+}
+
+/* Shared UTF-8-boundary string query for active panel ID (`panel_id == NULL`) and panel title (`panel_id != NULL`). */
+static LNV_UI_NOINLINE_ LnvResult lnv_wds_query_panel_str_(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                           char *out_buf, size_t buf_cap, size_t *out_len)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    const LnvDockPanel_ *p;
+    const char *src;
     size_t copy_len;
+    int32_t p_slot;
     bool truncated = false;
+    LnvResult r;
+    if (out_len != NULL) *out_len = 0u;
+    if (out_buf == NULL && buf_cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
+    if (out_buf == NULL && out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_wds_resolve_(ui, dock, &st, NULL);
+    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (panel_id != NULL) {
+        p_slot = lnv_wds_find_panel_(st, panel_id, strlen(panel_id));
+    } else {
+        p_slot = (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
+                  st->panels[st->active_panel_slot].occupied)
+                     ? st->active_panel_slot
+                     : -1;
+    }
+    if (p_slot < 0) return LNV_ERR_NOT_FOUND;
     if (out_buf == NULL || buf_cap == 0u) return LNV_ERR_LIMIT_EXCEEDED;
-    copy_len = src_len;
+    p = &st->panels[p_slot];
+    src = (panel_id != NULL) ? ((p->title_utf8 != NULL) ? p->title_utf8 : "") : p->panel_id;
+    copy_len = (panel_id != NULL) ? p->title_len : p->panel_id_len;
     if (copy_len > buf_cap - 1u) {
         copy_len = buf_cap - 1u;
         while (copy_len > 0u && (((unsigned char)src[copy_len]) & 0xC0u) == 0x80u) {
@@ -2733,67 +2794,6 @@ static LNV_UI_NOINLINE_ LnvResult lnv_wds_copy_str_(const char *src, size_t src_
     return truncated ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK;
 }
 
-static LNV_UI_NOINLINE_ LnvResult lnv_wds_set_panel_str_(LnvUi *ui, LnvNode dock, const char *panel_id,
-                                                         const char *val, bool is_title, const char *fn)
-{
-    LnvUiDockSpaceState_ *st = NULL;
-    LnvDockPanel_ *p;
-    LnvResult r = lnv_ui_begin_call_(ui);
-    int32_t p_slot;
-    size_t new_len = 0u, old_len;
-    const char *old_s;
-    char *copy = NULL;
-    if (r != LNV_OK) return r;
-    r = lnv_wds_resolve_mutable_(ui, dock, fn, &st, NULL);
-    if (r != LNV_OK || st == NULL) return lnv_ui_end_call_(ui, (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE);
-    if (panel_id == NULL) return lnv_ui_end_call_(ui, LNV_ERR_INVALID_ARGUMENT);
-    r = lnv_wds_validate_opt_str_(val, is_title ? LNV_DOCK_MAX_TITLE_BYTES : LNV_UI_MAX_ICON_NAME_BYTES,
-                                  !is_title, &new_len);
-    if (r != LNV_OK) return lnv_ui_end_call_(ui, r);
-    p_slot = lnv_wds_find_panel_(st, panel_id, strlen(panel_id));
-    if (p_slot < 0) return lnv_ui_end_call_(ui, LNV_ERR_NOT_FOUND);
-
-    p = &st->panels[p_slot];
-    old_s = is_title ? p->title_utf8 : p->icon_name;
-    old_len = is_title ? p->title_len : p->icon_len;
-    if (old_len == new_len && (new_len == 0u || (old_s != NULL && memcmp(old_s, val, new_len) == 0))) {
-        return lnv_ui_end_call_(ui, LNV_OK);
-    }
-    if (is_title || new_len > 0u) {
-        copy = lnv_wds_strdup_(ui->alloc, (val != NULL) ? val : "", new_len);
-        if (copy == NULL) return lnv_ui_end_call_(ui, LNV_ERR_OUT_OF_MEMORY);
-    }
-
-    if (is_title) {
-        if (p->title_utf8 != NULL) lnv_free(ui->alloc, p->title_utf8, p->title_len + 1u, 1u);
-        p->title_utf8 = copy;
-        p->title_len = new_len;
-        lnv_w_text_cache_fini_(ui, &p->title_tc);
-        st->state_gen++;
-        lnv_ui_mark_node_dirty_handle_(ui, dock,
-                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
-                                           LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-        lnv_uisem_notify_name_(ui, lnv_semantic_id_virtual(dock, LNV_WDS_SUB_TAB_BASE | (uint32_t)p_slot));
-        if (p->floating && p->viewport_id != LNV_VIEWPORT_MAIN) {
-            char title_snap[LNV_DOCK_MAX_TITLE_BYTES + 1u];
-            LnvViewportId vp = p->viewport_id;
-            const char *disp = (p->title_len > 0u) ? p->title_utf8 : p->panel_id;
-            size_t dlen = (p->title_len > 0u) ? p->title_len : p->panel_id_len;
-            memcpy(title_snap, disp, dlen + 1u);
-            lnv_ui_viewport_set_title_(ui, vp, title_snap);
-        }
-    } else {
-        if (p->icon_name != NULL) lnv_free(ui->alloc, p->icon_name, p->icon_len + 1u, 1u);
-        p->icon_name = copy;
-        p->icon_len = new_len;
-        if (new_len > 0u) lnv_ui_icon_mark_needed_(ui, copy);
-        st->state_gen++;
-        lnv_ui_mark_node_dirty_handle_(ui, dock,
-                                       LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
-    }
-    return lnv_ui_end_call_(ui, LNV_OK);
-}
-
 LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *panel_id, const char *title_utf8)
 {
     return lnv_wds_set_panel_str_(ui, dock, panel_id, title_utf8, true, "lnv_dock_space_set_panel_title");
@@ -2802,20 +2802,9 @@ LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *pa
 LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id,
                                      char *out_buf, size_t buf_cap, size_t *out_len)
 {
-    LnvUiDockSpaceState_ *st = NULL;
-    const LnvDockPanel_ *p;
-    int32_t p_slot;
-    LnvResult r;
     if (out_len != NULL) *out_len = 0u;
     if (panel_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    if (out_buf == NULL && buf_cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
-    if (out_buf == NULL && out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wds_resolve_(ui, dock, &st, NULL);
-    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
-    p_slot = lnv_wds_find_panel_(st, panel_id, strlen(panel_id));
-    if (p_slot < 0) return LNV_ERR_NOT_FOUND;
-    p = &st->panels[p_slot];
-    return lnv_wds_copy_str_((p->title_utf8 != NULL) ? p->title_utf8 : "", p->title_len, out_buf, buf_cap, out_len);
+    return lnv_wds_query_panel_str_(ui, dock, panel_id, out_buf, buf_cap, out_len);
 }
 
 LnvResult lnv_dock_space_set_panel_icon(LnvUi *ui, LnvNode dock, const char *panel_id, const char *icon_name)
@@ -2837,21 +2826,7 @@ LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *ou
 LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
                                       char *out_buf, size_t buf_cap, size_t *out_len)
 {
-    LnvUiDockSpaceState_ *st = NULL;
-    const LnvDockPanel_ *p;
-    LnvResult r;
-    if (out_len != NULL) *out_len = 0u;
-    if (out_buf == NULL && buf_cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
-    if (out_buf == NULL && out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_wds_resolve_(ui, dock, &st, NULL);
-    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
-
-    if (st->active_panel_slot < 0 || (uint32_t)st->active_panel_slot >= st->panels_cap ||
-        !st->panels[st->active_panel_slot].occupied) {
-        return LNV_ERR_NOT_FOUND;
-    }
-    p = &st->panels[st->active_panel_slot];
-    return lnv_wds_copy_str_(p->panel_id, p->panel_id_len, out_buf, buf_cap, out_len);
+    return lnv_wds_query_panel_str_(ui, dock, NULL, out_buf, buf_cap, out_len);
 }
 
 /* ==== Versioned UTF-8 JSON Layout Save / Load (T5-UI-07 Step 2, RFC-0023 §2.7) =============== */

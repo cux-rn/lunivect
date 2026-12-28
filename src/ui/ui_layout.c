@@ -102,14 +102,14 @@ static bool lnv_lay_resolve_len_(LnvLength len, float avail, float font_size, fl
     }
 }
 
-static float lnv_lay_min_len_(LnvLength len, float avail, float font_size, float scale)
+static LNV_UI_NOINLINE_ float lnv_lay_min_len_(LnvLength len, float avail, float font_size, float scale)
 {
     float v = 0.0f;
     if (!lnv_lay_resolve_len_(len, avail, font_size, scale, &v)) return 0.0f;
     return v > 0.0f ? v : 0.0f;
 }
 
-static float lnv_lay_max_len_(LnvLength len, float avail, float font_size, float scale)
+static LNV_UI_NOINLINE_ float lnv_lay_max_len_(LnvLength len, float avail, float font_size, float scale)
 {
     float v = INFINITY;
     if (!lnv_lay_resolve_len_(len, avail, font_size, scale, &v)) return INFINITY;
@@ -1154,8 +1154,8 @@ static void lnv_lay_grid_solve_stars_(LnvUiGridTrackCalc_ *tracks, uint32_t coun
 /* The room that a cell is measured with on one axis. Over an open track that is all of the grid (or the
  * track's own size when its min exceeds the grid, KI-2103), as long as the `need` that comes out fits:
  * so it is not measured again. A percentage always is of the grid (pct = true, need = 0). */
-static float lnv_lay_grid_room_(const LnvUiGridTrackCalc_ *tracks, uint32_t start, uint32_t span, float gap, float avail,
-                                float need, bool pct)
+static LNV_UI_NOINLINE_ float lnv_lay_grid_room_(const LnvUiGridTrackCalc_ *tracks, uint32_t start, uint32_t span,
+                                                 float gap, float avail, float need, bool pct)
 {
     float size = span > 1u ? gap * (float)(span - 1u) : 0.0f;
     uint32_t i;
@@ -1380,8 +1380,8 @@ static void lnv_grid_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
 /* ==== 4. Stack Layout (RFC-0011 §5.3) ======================================================== */
 
-float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h,
-                                float child_measured_h, float child_baseline, bool center_if_smaller)
+LNV_UI_NOINLINE_ float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h,
+                                                 float child_measured_h, float child_baseline, bool center_if_smaller)
 {
     uint8_t va;
     float my, avail_h, placed_h, spare;
