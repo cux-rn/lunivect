@@ -1298,10 +1298,233 @@ static void test_motion_enter_parent_appear_popup_vis_stagger_reduced(void)
     mot_draw_close_(&f);
 }
 
+static void test_motion_move_spring_retarget_and_size(void)
+{
+    MotDraw_ f;
+    LnvNode box, panel, child;
+    LnvValue vd;
+    int x0, y0, x1, y1;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    box = mot_box_(&f, f.page, 10.0f, 20.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, box, LNV_PROP_MOVE_MOTION, true));
+    vd = mot_dur_(350000000LL);
+    LNV_CHECK_OK(lnv_node_set(f.ui, box, LNV_PROP_MOTION_DURATION, &vd));
+    mot_step_and_draw_(&f, 16); /* prime initial position (10, 20) */
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    /* 1. Move x: 10 -> 110 (critically damped, bounce = 0). */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, box, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(110.0f)));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 10) <= 1); /* starts at old drawn position x=10 */
+    /* Hit-test uses FINAL bounds (120, 30), NOT drawn (20, 30)! */
+    LNV_CHECK_EQ_U64(lnv_ui_hit_test(f.ui, lnv_vec2(120.0f, 30.0f)).id, box.id);
+    LNV_CHECK(lnv_ui_hit_test(f.ui, lnv_vec2(20.0f, 30.0f)).id != box.id);
+
+    /* Formula check at +100ms against lnv_spring_eval. */
+    mot_step_and_draw_(&f, 100);
+    {
+        float omega = 6.28318530718f / 0.35f;
+        LnvSpringParams sp = lnv_spring_from_ratio(1.0f, omega * omega);
+        LnvSpringSample samp;
+        sp.rest_delta = 0.05f;
+        sp.rest_velocity = 0.25f;
+        lnv_spring_eval(&sp, 10.0f, 110.0f, 0.0f, 0.100, &samp);
+        LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+        LNV_CHECK(abs(x0 - (int)lroundf(samp.value)) <= 2);
+        LNV_CHECK(x0 <= 110); /* bounce=0 never overshoots */
+    }
+    lnv_ui_finish_motion(f.ui);
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 110) <= 1);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    /* 2. Mid-flight retarget continuity: reverse 110 -> 10 -> 180 mid-flight, check C1 continuity! */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, box, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    mot_step_and_draw_(&f, 16); /* t=0: at 110 */
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 16); /* t=48ms: moving left fast */
+    {
+        int x_before_rev, x_at_rev, x_after_rev;
+        LNV_CHECK(mot_find_bbox_(&f, 0, &x_before_rev, &y0, &x1, &y1));
+        LNV_CHECK(x_before_rev < 95 && x_before_rev > 20);
+        /* Reverse target to 180 on this frame! */
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, box, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(180.0f)));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK(mot_find_bbox_(&f, 0, &x_at_rev, &y0, &x1, &y1));
+        /* Velocity was negative right before retarget -> position continues smoothly (no sudden jump right)! */
+        LNV_CHECK(x_at_rev <= x_before_rev + 2);
+        LNV_CHECK(abs(x_at_rev - x_before_rev) <= 30);
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK(mot_find_bbox_(&f, 0, &x_after_rev, &y0, &x1, &y1));
+        LNV_CHECK(abs(x_after_rev - x_at_rev) <= 30);
+    }
+    lnv_ui_finish_motion(f.ui);
+    mot_step_and_draw_(&f, 16);
+
+    /* 3. Bounce > 0 (0.5) overshoots target! */
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, box, LNV_PROP_MOTION_BOUNCE, 0.5f));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, box, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(60.0f)));
+    mot_step_and_draw_(&f, 16);
+    {
+        int min_x = 999;
+        int k;
+        for (k = 0; k < 25; ++k) {
+            mot_step_and_draw_(&f, 16);
+            if (mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1) && x0 < min_x) min_x = x0;
+        }
+        LNV_CHECK(min_x < 56); /* overshot past 60 toward left! */
+    }
+    lnv_node_destroy(f.ui, box);
+    mot_step_and_draw_(&f, 16);
+
+    /* 4. Size change: background & clip animate intermediate width; child stays at final arranged rect (unscaled)! */
+    panel = mot_box_(&f, f.page, 10.0f, 70.0f, 40.0f, 40.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, panel, LNV_PROP_MOVE_MOTION, true));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, panel, LNV_PROP_CLIP, true));
+    {
+        LnvValue pad0 = lnv_value_thickness(lnv_thickness_all(0.0f));
+        LNV_CHECK_OK(lnv_node_set(f.ui, panel, LNV_PROP_PADDING, &pad0));
+        LNV_CHECK_OK(lnv_node_set(f.ui, panel, LNV_PROP_BORDER_THICKNESS, &pad0));
+    }
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &child));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, child, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, child, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, child, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_END));
+    {
+        LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u)));
+        LNV_CHECK_OK(lnv_node_set(f.ui, child, LNV_PROP_BACKGROUND, &bg));
+    }
+    LNV_CHECK_OK(lnv_node_append(f.ui, panel, child));
+    mot_step_and_draw_(&f, 16);
+
+    /* Expand panel width 40 -> 140! */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, panel, LNV_PROP_WIDTH, lnv_length_dp(140.0f)));
+    mot_step_and_draw_(&f, 16); /* t=0: panel draws at 40px wide, green child at x=120..140 is clipped! */
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs((x1 - x0 + 1) - 40) <= 2);
+    LNV_CHECK(!mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1)); /* child clipped by intermediate width 40 */
+
+    mot_step_and_draw_(&f, 80); /* mid-way: red panel strictly between 55 and 125 wide */
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK((x1 - x0 + 1) > 55 && (x1 - x0 + 1) < 125);
+
+    lnv_ui_finish_motion(f.ui);
+    mot_step_and_draw_(&f, 16); /* settled: green child visible at x=130..149 */
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 130) <= 2 && abs((x1 - x0 + 1) - 20) <= 2);
+
+    mot_draw_close_(&f);
+}
+
+static void test_motion_move_reparent_and_noslide_cases(void)
+{
+    MotDraw_ f;
+    LnvNode host_a, host_b, card, sv, sv_col, sv_item;
+    LnvValue vf;
+    int x0, y0, x1, y1;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    /* Two containers at (10,10) and (130,60). */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_STACK, &host_a));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_a, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_a, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_a, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_a, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, host_a));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_STACK, &host_b));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_b, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(130.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_b, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_b, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_b, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, host_b));
+
+    card = mot_box_(&f, host_a, 0.0f, 0.0f, 30.0f, 30.0f, lnv_color8(0u, 255u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, card, LNV_PROP_MOVE_MOTION, true));
+    vf = lnv_value_flags(MOT_FADE); /* must NOT trigger enter on reparent! */
+    LNV_CHECK_OK(lnv_node_set(f.ui, card, LNV_PROP_ENTER_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+
+    /* 1. Reparent card from host_a -> host_b: starts at old window rect (10,10), opaque, slides to (130,60)! */
+    LNV_CHECK_OK(lnv_node_detach(f.ui, card));
+    LNV_CHECK_OK(lnv_node_append(f.ui, host_b, card));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 10) <= 2 && abs(y0 - 10) <= 2); /* starts at old window position, NOT faded to 0 */
+    mot_step_and_draw_(&f, 100);
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    LNV_CHECK(x0 > 30 && x0 < 120 && y0 > 20 && y0 < 55); /* mid-flight */
+    lnv_ui_finish_motion(f.ui);
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(mot_find_bbox_(&f, 1, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 130) <= 2 && abs(y0 - 60) <= 2);
+
+    /* 2. No-slide: sub-half-pixel move (< 0.5 DIP). */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_b, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(130.2f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, host_b, LNV_PROP_MOVE_MOTION, true));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    /* 3. No-slide: viewport resize frame! */
+    {
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, host_b, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(50.0f)));
+        f.now_ns += 16000000LL;
+        fi.width = (float)MOT_W - 20.0f; /* viewport resized! */
+        fi.height = (float)MOT_H;
+        fi.content_scale = 1.0f;
+        fi.time_ns = f.now_ns;
+        LNV_CHECK_OK(lnv_ui_begin_frame(f.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(f.ui));
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    }
+    mot_step_and_draw_(&f, 16); /* restore full width */
+
+    /* 4. No-slide: ScrollView scrolling does not trigger moveMotion on its content or children! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_SCROLL_VIEW, &sv));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, sv, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, sv, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, sv, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, sv, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, sv));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &sv_col));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, sv_col, LNV_PROP_MOVE_MOTION, true));
+    LNV_CHECK_OK(lnv_node_append(f.ui, sv, sv_col));
+    sv_item = mot_box_(&f, sv_col, 0.0f, 0.0f, 60.0f, 200.0f, lnv_color8(0u, 0u, 255u, 255u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, sv_item, LNV_PROP_MOVE_MOTION, true));
+    mot_step_and_draw_(&f, 16);
+    {
+        LnvValue so;
+        memset(&so, 0, sizeof(so));
+        so.type = LNV_VALUE_POINT;
+        so.u.vec2 = lnv_vec2(0.0f, 40.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, sv, LNV_PROP_SCROLL_OFFSET, &so));
+    }
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_U64((lnv_ui_get_node_(f.ui, sv_col)->layout.motion_flags & LNV_UI_MOT_ACTIVE), 0u);
+    LNV_CHECK_EQ_U64((lnv_ui_get_node_(f.ui, sv_item)->layout.motion_flags & LNV_UI_MOT_ACTIVE), 0u);
+
+    /* 5. No-slide: reduced_motion snaps immediately! */
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), true);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host_b, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(150.0f)));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_U64((lnv_ui_get_node_(f.ui, host_b)->layout.motion_flags & LNV_UI_MOT_ACTIVE), 0u);
+
+    mot_draw_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
     {"ui.motion.enter_formulas_and_directions", test_motion_enter_formulas_and_directions},
     {"ui.motion.enter_parent_appear_popup_vis_stagger_reduced", test_motion_enter_parent_appear_popup_vis_stagger_reduced},
+    {"ui.motion.move_spring_retarget_and_size", test_motion_move_spring_retarget_and_size},
+    {"ui.motion.move_reparent_and_noslide_cases", test_motion_move_reparent_and_noslide_cases},
 };
 LNV_TEST_SUITE_COUNT(ui_motion);

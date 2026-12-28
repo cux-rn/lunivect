@@ -30,6 +30,7 @@
 #define LNV_UI_DIRTY_INHERIT 0x20u
 #define LNV_UI_DIRTY_SUBTREE_STYLE 0x40u
 #define LNV_UI_DIRTY_ALL 0x7Fu
+#define LNV_UI_DIRTY_MOT_MOVED 0x0100u /* pre-update bounds already captured by ui_motion.c this frame */
 
 #define LNV_UI_NODE_FLAG_ROOT 0x01u
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
