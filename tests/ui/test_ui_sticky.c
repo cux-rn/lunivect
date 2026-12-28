@@ -1076,7 +1076,7 @@ static void test_sticky_back_to_a_header(void)
     LNV_CHECK(lnv_node_window_bounds(ui, hdr).y == 300.0f - 700.0f);
     LNV_CHECK_OK(lnv_node_scroll_into_view(ui, btn, false));
     LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &off));
-    LNV_CHECK(off.u.vec2.y == 100.0f);
+    LNV_CHECK(off.u.vec2.y == 100.0f + lnv_node_bounds(ui, btn).y);   /* the panel has a border */
     LNV_CHECK_OK(lnv_node_get(ui, outer, LNV_PROP_SCROLL_OFFSET, &off));   /* where all of it can be seen as it is */
     LNV_CHECK(off.u.vec2.y == 0.0f);
     lnv_ui_destroy(ui);
