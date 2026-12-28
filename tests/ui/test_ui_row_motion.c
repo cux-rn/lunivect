@@ -2098,9 +2098,9 @@ typedef struct RmotBindModel_ {
     char label[32];
 } RmotBindModel_;
 
-static LnvResult rmot_bm_get_(const LnvModel *m, const char *path, LnvValue *out)
+static LnvResult rmot_bm_get_(LnvModel *m, const char *path, LnvValue *out)
 {
-    const RmotBindModel_ *bm = (const RmotBindModel_ *)m;
+    const RmotBindModel_ *bm = (const RmotBindModel_ *)(const void *)m;
     (void)path;
     *out = lnv_value_string(bm->label, strlen(bm->label));
     return LNV_OK;
