@@ -154,7 +154,7 @@ void lnv_uisticky_place_(LnvUi *ui, const LnvUiNode_ *sv, float top, float botto
     for (e = all; e != end; ++e) {
         LnvUiNode_ *n = lnv_ui_get_node_(ui, e->node);
         const bool here = n != NULL && sticky_owner_(ui, n) == sv;
-        if (n != NULL && (here || e->scroll_view.id == sv->self_handle.id)) lnv_uisticky_release_(ui, n);
+        if (here) lnv_uisticky_release_(ui, n);
         e->here = here && scrolls;
     }
     for (e = all; e != end; ++e) {
@@ -186,33 +186,38 @@ void lnv_uisticky_check_(LnvUi *ui)
     }
 }
 
-static float sticky_reach_(float from, LnvRect target, float top, float bottom, float most)
+static float sticky_reach_(float from, float y, float h, float top, float bottom, float most)
 {
-    const float to = from + (float)lnv_uiscroll_nearest_(0.0, target.y - top, target.y + target.h - top, bottom - top);
+    const float to = from + (float)lnv_uiscroll_nearest_(0.0, y - top, y + h - top, bottom - top);
     return fminf(fmaxf(to, 0.0f), most);
 }
 
-bool lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect box, float most, float *io_y)
+float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect *io_box, float now, float most)
 {
-    const float now = *io_y;
+    const float h = io_box->h, left = io_box->x, right = io_box->x + io_box->w;
     StickyView_ v = sticky_view_(ui, sv, view.y, view.y + view.h);
     const LnvUiNode_ *n;
-    float y, top = v.top, bottom = v.bottom;
+    float y, first, plain = 0.0f, top = v.top, bottom = v.bottom;
+    bool stuck = false;
     int round;
 
+    /* Where it would be if nothing were stuck: a header that has gone with its group is not where it is seen. */
     for (n = target; n != NULL && n != sv; n = lnv_ui_get_node_(ui, n->parent)) {
-        const LnvUiStickyEntry_ *e = sticky_moved_(ui, n);
-        if (e != NULL && e->scroll_view.id == sv->self_handle.id) return false;
+        stuck = stuck || sticky_moved_(ui, n) != NULL;
+        plain += lnv_uisticky_base_bounds_(ui, n).y;
     }
-    *io_y = y = sticky_reach_(now, box, top, bottom, most);
+    if (stuck && io_box->y >= v.top && io_box->y + h <= v.bottom) return now;
+    first = y = sticky_reach_(now, plain, h, top, bottom, most);
 
     /* What is stuck there, once it has been scrolled there? Then a little less of the view is left, and other things may be stuck. */
     for (round = 0; round < 4; ++round) {
         const LnvUiStickyEntry_ *e = (const LnvUiStickyEntry_ *)ui->sticky_nodes.data;
-        size_t left;
+        size_t i;
+        float at_target;
         bool covered = false;
         v.by = y - now;
-        for (left = ui->sticky_nodes.count; left > 0u; --left, ++e) {
+        at_target = sticky_top_(ui, &v, target, NULL);
+        for (i = ui->sticky_nodes.count; i > 0u; --i, ++e) {
             const LnvUiNode_ *sn = lnv_ui_get_node_(ui, e->node), *up;
             float at, x = 0.0f, by;
             if (sn == NULL || sticky_owner_(ui, sn) != sv) continue;
@@ -220,18 +225,16 @@ bool lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode
             if (up == sn) continue;   /* the target is in it */
             for (up = sn; up != NULL && up != sv; up = lnv_ui_get_node_(ui, up->parent)) x += up->layout.bounds.x;
             at = sticky_top_(ui, &v, sn, &by);
-            if (by == 0.0f || x >= box.x + box.w || x + sn->layout.bounds.w <= box.x || at >= box.y - v.by + box.h ||
-                at + sn->layout.bounds.h <= box.y - v.by) {
-                continue;
-            }
+            if (by == 0.0f || x >= right || x + sn->layout.bounds.w <= left || at >= at_target + h || at + sn->layout.bounds.h <= at_target) continue;
             covered = true;
             if (by > 0.0f) top = fmaxf(top, at + sn->layout.bounds.h);
             else bottom = fminf(bottom, at);
         }
         if (!covered) break;
-        if (bottom <= top) return true;   /* no room is left between them: as if they were not there */
-        y = sticky_reach_(now, box, top, bottom, most);
+        y = bottom > top ? sticky_reach_(now, plain, h, top, bottom, most) : first;   /* no room is left between them: as if they were not there */
+        if (y == first && bottom <= top) break;
     }
-    *io_y = y;
-    return true;
+    v.by = y - now;
+    io_box->y = sticky_top_(ui, &v, target, NULL);
+    return y;
 }

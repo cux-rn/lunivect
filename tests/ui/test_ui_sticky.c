@@ -806,6 +806,25 @@ static void test_sticky_lifecycle_elastic_binding_and_motion(void)
     st_frame_(ui, 240.0f, 300.0f, 1.0f, 148LL * LNV_NS_PER_MS);
     LNV_CHECK(fabsf(lnv_node_bounds(ui, hdr).y - 80.0f) < 1e-3f);
 
+    /* Collapsed: nothing is left of where it was. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, hdr, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_COLLAPSED));
+    st_frame_(ui, 240.0f, 300.0f, 1.0f, 150LL * LNV_NS_PER_MS);
+    b0 = lnv_node_bounds(ui, hdr);
+    LNV_CHECK(b0.y == 0.0f);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, hdr, LNV_PROP_VISIBILITY, LNV_PROP_VISIBILITY_VISIBLE));
+    st_frame_(ui, 240.0f, 300.0f, 1.0f, 152LL * LNV_NS_PER_MS);
+    LNV_CHECK(fabsf(lnv_node_bounds(ui, hdr).y - 80.0f) < 1e-3f);
+
+    /* All of the content goes to a place that does not scroll, and comes back. */
+    LNV_CHECK_OK(lnv_node_append(ui, outer, col));
+    st_frame_(ui, 240.0f, 300.0f, 1.0f, 154LL * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_node_bounds(ui, hdr).y == 0.0f);
+    LNV_CHECK_OK(lnv_node_append(ui, sv, col));
+    st_frame_(ui, 240.0f, 300.0f, 1.0f, 155LL * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, sv, lnv_vec2(0.0f, 80.0f), false));
+    st_frame_(ui, 240.0f, 300.0f, 1.0f, 156LL * LNV_NS_PER_MS);
+    LNV_CHECK(fabsf(lnv_node_bounds(ui, hdr).y - 80.0f) < 1e-3f);
+
     /* Data binding for sticky & stickyOffset (Rule 9). */
     memset(&model, 0, sizeof(model));
     model.base.vtbl = &st_model_vtbl_;
@@ -1125,6 +1144,16 @@ static void test_sticky_focus_avoids_stuck(void)
     bwb = lnv_node_window_bounds(ui, btn1);
     LNV_CHECK(bwb.y >= hwb.y + hwb.h - 1e-3f);
 
+    /* 5. The header has gone with its section, and the focus goes to the button in it: back to where the header can be seen. */
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, sv, lnv_vec2(0.0f, 300.0f), false));
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 236LL * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_node_window_bounds(ui, hdr1).y + 44.0f <= 0.0f);
+    LNV_CHECK(lnv_ui_move_focus(ui, LNV_FOCUS_PREV));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, btn_in_hdr.id);
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 252LL * LNV_NS_PER_MS);
+    bwb = lnv_node_window_bounds(ui, btn_in_hdr);
+    LNV_CHECK(bwb.y >= 0.0f && bwb.y + bwb.h <= 180.0f);
+
     lnv_ui_destroy(ui);
     lnv_context_destroy(ctx);
 }
@@ -1285,6 +1314,254 @@ static LnvNode st_lv_find_row_node_(const LnvUi *ui, LnvNode lv, uint32_t row_id
         if (lnv_uidrag_rows_list_view_.of_node(ui, lvn, ch) == row_idx) return ch;
     }
     return none;
+}
+
+/* ---- A List That Is Edited and Scrolled at Random, Against What Can Be Seen ----------------- */
+
+#define ST_ROWS 400u
+
+typedef struct StRow_ {
+    uint64_t key;
+    float h;
+    bool header;
+} StRow_;
+
+typedef struct StRows_ {
+    LnvListModel base;
+    StRow_ r[ST_ROWS];
+    uint32_t n, asked;
+    uint64_t next_key, rng;
+    LnvListModelChangedFn cb;
+    void *cb_user;
+} StRows_;
+
+static uint32_t st_rows_count_(const LnvListModel *m) { return ((const StRows_ *)m)->n; }
+static uint64_t st_rows_key_(const LnvListModel *m, uint32_t i) { return ((const StRows_ *)m)->r[i].key; }
+static uint32_t st_rows_type_(const LnvListModel *m, uint32_t i) { return ((const StRows_ *)m)->r[i].header ? 1u : 0u; }
+
+static LnvResult st_rows_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *tok)
+{
+    ((StRows_ *)m)->cb = fn;
+    ((StRows_ *)m)->cb_user = user;
+    *tok = 1u;
+    return LNV_OK;
+}
+
+static void st_rows_unsub_(LnvListModel *m, uint64_t tok)
+{
+    LNV_UNUSED(tok);
+    ((StRows_ *)m)->cb = NULL;
+}
+
+static const LnvListModelVtbl st_rows_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl), st_rows_count_, st_rows_key_, st_rows_type_, NULL, st_rows_sub_, st_rows_unsub_
+};
+
+static uint32_t st_rows_header_(const StRows_ *m, uint32_t i)
+{
+    for (;; --i) {
+        if (m->r[i].header) return i;
+        if (i == 0u) return LNV_LIST_NO_INDEX;
+    }
+}
+
+static uint32_t st_rows_header_of_(const LnvListModel *lm, uint32_t i, void *user)
+{
+    StRows_ *m = (StRows_ *)user;
+    LNV_UNUSED(lm);
+    LNV_CHECK(i < m->n);
+    m->asked++;
+    return st_rows_header_(m, i);
+}
+
+static LnvResult st_rows_create_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_PANEL, out);
+}
+
+static void st_rows_bind_(LnvUi *ui, LnvNode node, const LnvListModel *lm, uint32_t i, void *user)
+{
+    LNV_UNUSED(user);
+    LNV_CHECK_OK(lnv_node_set_length(ui, node, LNV_PROP_HEIGHT, lnv_length_dp(((const StRows_ *)lm)->r[i].h)));
+}
+
+static StRow_ st_rows_new_(StRows_ *m)
+{
+    StRow_ r;
+    r.key = ++m->next_key;
+    r.header = st_rng_u32_(&m->rng, 0u, 5u) == 0u;
+    r.h = (float)st_rng_u32_(&m->rng, 12u, 44u);
+    return r;
+}
+
+static void st_rows_say_(StRows_ *m, LnvListChangeKind kind, uint32_t index, uint32_t count, uint32_t to)
+{
+    LnvListChange c;
+    memset(&c, 0, sizeof(c));
+    c.kind = kind;
+    c.index = index;
+    c.count = count;
+    c.to_index = to;
+    if (m->cb != NULL) m->cb(m->cb_user, &c);
+}
+
+static void st_rows_edit_(StRows_ *m)
+{
+    const uint32_t what = st_rng_u32_(&m->rng, 0u, 9u);
+    uint32_t i, at, count = st_rng_u32_(&m->rng, 1u, 7u);
+    if (what < 4u && m->n + count <= ST_ROWS) {
+        at = st_rng_u32_(&m->rng, 0u, m->n);
+        memmove(&m->r[at + count], &m->r[at], (m->n - at) * sizeof(StRow_));
+        for (i = 0u; i < count; ++i) m->r[at + i] = st_rows_new_(m);
+        m->n += count;
+        st_rows_say_(m, LNV_LIST_CHANGE_INSERT, at, count, 0u);
+    } else if (what < 7u && m->n > count) {
+        at = st_rng_u32_(&m->rng, 0u, m->n - count);
+        memmove(&m->r[at], &m->r[at + count], (m->n - at - count) * sizeof(StRow_));
+        m->n -= count;
+        st_rows_say_(m, LNV_LIST_CHANGE_REMOVE, at, count, 0u);
+    } else if (what == 7u && m->n > 0u) {   /* a row that was not a header is one now, and the other way round */
+        at = st_rng_u32_(&m->rng, 0u, m->n - 1u);
+        m->r[at].header = !m->r[at].header;
+        m->r[at].h = (float)st_rng_u32_(&m->rng, 12u, 44u);
+        st_rows_say_(m, LNV_LIST_CHANGE_UPDATE, at, 1u, 0u);
+    } else if (what == 8u && m->n > count) {
+        StRow_ part[8];
+        uint32_t to = st_rng_u32_(&m->rng, 0u, m->n - count);
+        at = st_rng_u32_(&m->rng, 0u, m->n - count);
+        memcpy(part, &m->r[at], count * sizeof(StRow_));
+        memmove(&m->r[at], &m->r[at + count], (m->n - at - count) * sizeof(StRow_));
+        memmove(&m->r[to + count], &m->r[to], (m->n - count - to) * sizeof(StRow_));
+        memcpy(&m->r[to], part, count * sizeof(StRow_));
+        st_rows_say_(m, LNV_LIST_CHANGE_MOVE, at, count, to);
+    } else if (what == 9u && st_rng_u32_(&m->rng, 0u, 2u) == 0u) {
+        for (i = 0u; i < m->n; ++i) m->r[i] = st_rows_new_(m);
+        st_rows_say_(m, LNV_LIST_CHANGE_RESET, 0u, 0u, 0u);
+    }
+}
+
+static void test_sticky_list_random_edits(void)
+{
+    static const float k_scales[3] = {1.0f, 1.25f, 1.5f};
+    uint32_t trial;
+    for (trial = 0u; trial < 12u; ++trial) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode lv = {0u};
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        const float scale = k_scales[trial % 3u], near_px = 1.01f / scale, inset = (trial & 1u) != 0u ? 10.0f : 0.0f;
+        StRows_ *m = (StRows_ *)calloc(1u, sizeof(StRows_));
+        float *natural = (float *)malloc(ST_ROWS * sizeof(float));
+        LnvNode *nodes = (LnvNode *)malloc(ST_ROWS * sizeof(LnvNode));
+        int64_t now = 10LL * LNV_NS_PER_MS;
+        uint32_t step, i, seen_stuck = 0u, seen_pushed = 0u;
+
+        LNV_REQUIRE(m != NULL && natural != NULL && nodes != NULL);
+        m->base.vtbl = &st_rows_vtbl_;
+        m->rng = 0x9E3779B97F4A7C15ULL + trial;
+        for (m->n = 0u; m->n < 120u; ++m->n) m->r[m->n] = st_rows_new_(m);
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_list_view(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 0.0f));   /* each row as high as it wants */
+        st_set_thickness_(ui, lv, LNV_PROP_CONTENT_INSETS, lnv_thickness(0.0f, inset, 0.0f, 0.0f));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), lv));
+        del.create_item = st_rows_create_;
+        del.bind_item = st_rows_bind_;
+        del.user = m;
+        del.header_of = st_rows_header_of_;
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &m->base));
+
+        for (step = 0u; step < 250u; ++step) {
+            const LnvUiNode_ *lvn;
+            uint32_t went = LNV_LIST_NO_INDEX, top = LNV_LIST_NO_INDEX, stuck = LNV_LIST_NO_INDEX, header, next, last = 0u;
+            float pin, want;
+            LnvNode ch;
+            int k;
+
+            if (st_rng_u32_(&m->rng, 0u, 2u) == 0u) st_rows_edit_(m);
+            if (m->n > 0u && st_rng_u32_(&m->rng, 0u, 3u) == 0u) {
+                went = st_rng_u32_(&m->rng, 0u, m->n - 1u);
+                LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, went, st_rng_u32_(&m->rng, 0u, 1u) != 0u ? LNV_LIST_SCROLL_START
+                                                                                                     : LNV_LIST_SCROLL_NEAREST, false));
+            } else {
+                LNV_CHECK_OK(lnv_node_set(ui, lv, LNV_PROP_SCROLL_OFFSET,
+                                          &(LnvValue){.type = LNV_VALUE_POINT, .u.vec2 = {0.0f, 0.1f * (float)st_rng_u32_(&m->rng, 0u, 30000u)}}));
+            }
+            for (k = 0; k < 4; ++k) {   /* heights are found out by and by */
+                now += 16LL * LNV_NS_PER_MS;
+                m->asked = 0u;
+                st_frame_(ui, 260.0f, 220.0f, scale, now);
+            }
+            if (m->n == 0u) continue;
+            LNV_CHECK(m->asked <= 2u + 200u / 12u + 1u);
+
+            lvn = lnv_ui_get_node_(ui, lv);
+            pin = lvn->layout_cache.inset.top + inset;
+            for (i = 0u; i < ST_ROWS; ++i) { nodes[i].id = 0u; natural[i] = NAN; }
+            for (ch = lnv_node_first_child(ui, lv); ch.id != 0u; ch = lnv_node_next_sibling(ui, ch)) {
+                const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+                i = lnv_uidrag_rows_list_view_.of_node(ui, lvn, ch);
+                if (i >= m->n) continue;   /* put away */
+                LNV_CHECK(nodes[i].id == 0u);
+                LNV_CHECK(i >= last);      /* in the order of the rows */
+                last = i;
+                nodes[i] = ch;
+                if ((cn->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) {
+                    LNV_CHECK(stuck == LNV_LIST_NO_INDEX);
+                    stuck = i;
+                } else {
+                    natural[i] = lnv_node_bounds(ui, ch).y;
+                }
+                LNV_CHECK(fabsf(lnv_node_bounds(ui, ch).h - m->r[i].h) < near_px);
+            }
+            if (stuck != LNV_LIST_NO_INDEX && stuck + 1u < m->n && nodes[stuck + 1u].id != 0u) {
+                natural[stuck] = natural[stuck + 1u] - m->r[stuck].h;
+            }
+            for (i = 0u; i < m->n; ++i) {
+                if (isnan(natural[i])) continue;
+                if (i + 1u < m->n && !isnan(natural[i + 1u])) LNV_CHECK(fabsf(natural[i] + m->r[i].h - natural[i + 1u]) < near_px);
+                if (top == LNV_LIST_NO_INDEX && natural[i] + m->r[i].h > pin + near_px) top = i;
+            }
+            if (top == LNV_LIST_NO_INDEX || natural[top] > pin + near_px) continue;   /* less than fills the view */
+            if (natural[top] + m->r[top].h < pin + 2.0f * near_px || fabsf(natural[top] - pin) < near_px) continue;   /* on the line */
+            header = st_rows_header_(m, top);
+            if (header == LNV_LIST_NO_INDEX) {
+                LNV_CHECK(stuck == LNV_LIST_NO_INDEX);
+                continue;
+            }
+            LNV_REQUIRE(nodes[header].id != 0u);
+            for (next = header + 1u; next < m->n && !m->r[next].header; ++next) {}
+            want = pin;
+            if (next < m->n && !isnan(natural[next]) && natural[next] - m->r[header].h < pin) {
+                want = natural[next] - m->r[header].h;
+                seen_pushed++;
+            }
+            LNV_CHECK(fabsf(lnv_node_bounds(ui, nodes[header]).y - want) < near_px);
+            /* A header with nothing under it before the next one is pushed as fast as it is scrolled. */
+            if (isnan(natural[header]) || natural[header] < want - near_px) {
+                LNV_CHECK_EQ_U64(stuck, header);
+                seen_stuck++;
+            }
+            if (went != LNV_LIST_NO_INDEX && went != header) {   /* it is under the header, not behind it */
+                LNV_REQUIRE(nodes[went].id != 0u);
+                LNV_CHECK(natural[went] > want + m->r[header].h - near_px);
+            }
+        }
+        LNV_CHECK(seen_stuck > 100u && seen_pushed > 10u);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        free(nodes);
+        free(natural);
+        free(m);
+    }
 }
 
 /* ---- Test 5: ListView 1,000,000 Rows Random Scroll, Mutations, Call Budget & Bad Returns ---- */
@@ -1575,6 +1852,7 @@ LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.focus_avoids_stuck", test_sticky_focus_avoids_stuck},
     {"ui.sticky.side_and_pixels", test_sticky_side_and_pixels},
     {"ui.sticky.goes_where_it_is", test_sticky_goes_where_it_is},
+    {"ui.sticky.list_random_edits", test_sticky_list_random_edits},
     {"ui.sticky.list_random_million", test_sticky_list_random_million},
     {"ui.sticky.list_scroll_draw_hit_motion_drop_sem", test_sticky_list_scroll_draw_hit_motion_drop_sem},
 };

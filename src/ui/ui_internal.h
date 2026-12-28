@@ -1914,8 +1914,9 @@ LnvRect lnv_uisticky_base_bounds_(const LnvUi *ui, const LnvUiNode_ *n);   /* it
 /* After `sv` has placed its content: `top` and `bottom` of what can be seen, in `sv`. */
 void lnv_uisticky_place_(LnvUi *ui, const LnvUiNode_ *sv, float top, float bottom, bool scrolls);
 void lnv_uisticky_check_(LnvUi *ui);                    /* after layout: who is not in that ScrollView any more, or hidden */
-/* Where `sv` has to be scrolled to for `box` to be between what is stuck: `io_y` from where it is. False: `target` is stuck itself. */
-bool lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect box, float most, float *io_y);
+/* How far down `sv` has to be scrolled, which is at `now`, for `target` to be in `view` and not under what is stuck there. `io_box`:
+ * where it is in `sv`, and then where it will be. */
+float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNode_ *target, LnvRect view, LnvRect *io_box, float now, float most);
 void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset);
 float lnv_lay_snap_edge_(float dip, float scale);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);

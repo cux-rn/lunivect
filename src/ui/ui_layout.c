@@ -2549,6 +2549,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             LnvThickness inset;
             LnvRect awb, vp;
             LnvVec2 cur_off, next_off, clamped_off, most = {FLT_MAX, FLT_MAX};
+            float then;
             lnv_lay_node_insets_(ui, anc, &inset);
             awb = lnv_uilay_compute_window_bounds_(ui, anc);
             vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
@@ -2570,14 +2571,13 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             cur_off = lnv_vec2(lnv_lay_clamp_(cur_off.x, 0.0f, most.x), lnv_lay_clamp_(cur_off.y, 0.0f, most.y));
             next_off.x = cur_off.x + (float)lnv_uiscroll_nearest_(0.0, tb.x - vp.x, tb.x + tb.w - vp.x, vp.w);
             next_off.y = cur_off.y + (float)lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
-            if (ui->sticky_nodes.count > 0u && (target = lnv_ui_get_node_(ui, node)) != NULL) {
-                next_off.y = cur_off.y;
-                if (!lnv_uisticky_reveal_(ui, anc, target, lnv_rect(vp.x - awb.x, vp.y - awb.y, vp.w, vp.h),
-                                          lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h), most.y, &next_off.y)) {
-                    next_off = cur_off;   /* it is in what is stuck there, and can be seen */
-                }
-            }
             clamped_off = lnv_vec2(lnv_lay_clamp_(next_off.x, 0.0f, most.x), lnv_lay_clamp_(next_off.y, 0.0f, most.y));
+            then = tb.y - (clamped_off.y - cur_off.y);
+            if (ui->sticky_nodes.count > 0u && (target = lnv_ui_get_node_(ui, node)) != NULL) {
+                LnvRect box = lnv_rect(tb.x - awb.x, tb.y - awb.y, tb.w, tb.h);
+                clamped_off.y = lnv_uisticky_reveal_(ui, anc, target, lnv_rect(vp.x - awb.x, vp.y - awb.y, vp.w, vp.h), &box, cur_off.y, most.y);
+                then = awb.y + box.y;
+            }
 
             if (clamped_off.x != cur_off.x || clamped_off.y != cur_off.y) {
                 r = lnv_scroll_view_scroll_to(ui, anc_h, clamped_off, animate);
@@ -2587,7 +2587,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                     return r;
                 }
                 tb.x -= (clamped_off.x - cur_off.x);
-                tb.y -= (clamped_off.y - cur_off.y);
+                tb.y = then;
             } else {
                 lnv_uiscroll_stop_(ui, anc_h); /* it is in view now: do not glide on until it is not */
             }
