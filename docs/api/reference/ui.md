@@ -214,6 +214,9 @@ typedef struct LnvUiHostServices {
     /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
      * @stability experimental */
     LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
+    /* Optional floating-window title update callback (RFC-0028 §8.5; checked via LNV_DESC_HAS).
+     * @stability experimental */
+    void (*set_floating_window_title)(void *user, uint64_t host_win_id, const char *title_utf8);
 } LnvUiHostServices;
 ```
 
@@ -3150,7 +3153,8 @@ LNV_API LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *
 
 Query derived accessibility/testing semantics for `node` (RFC-0011 §11).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
-@ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_update` or node mutation.
+@ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_semantics` or
+           `lnv_ui_semantic_info` call on the same widget, or the next `lnv_ui_update` or node mutation.
 @thread owner-thread
 @stability stable
 
@@ -3201,7 +3205,9 @@ Query full semantic metadata for `id` (real node or widget-owned virtual child; 
 Caller must set `out_info->size = sizeof(LnvSemanticInfo)` (e.g. via `lnv_semantic_info_init()`).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND (unknown virtual sub_id),
         or LNV_ERR_WRONG_THREAD.
-@ownership Borrowed strings inside `out_info->base` remain valid until the next mutation of `ui`.
+@ownership Borrowed strings inside `out_info->base` remain valid until the next `lnv_ui_semantic_info` or
+           `lnv_ui_semantics` call on the same widget (including its virtual children), or the next mutation of `ui`;
+           copy them before querying another item.
 @thread owner-thread
 @stability stable
 
@@ -6668,9 +6674,10 @@ typedef struct LnvDockPanelDesc {
     float min_height_dip;
     bool closable;
     bool floatable;
-    /* Tail extensions (RFC-0028 §8.1–8.2, read via LNV_DESC_HAS; @stability experimental). */
+    /* Tail extensions (RFC-0028 §8.1–8.2, §8.5, read via LNV_DESC_HAS; @stability experimental). */
     bool pinned;
     bool dirty;
+    const char *icon_name;  /* Optional icon name (<= LNV_UI_MAX_ICON_NAME_BYTES; NULL = none) */
 } LnvDockPanelDesc;
 ```
 
@@ -6848,6 +6855,60 @@ Query whether `panel_id` in `dock` is marked dirty (RFC-0028 §8.1). Safe to cal
 @thread ui-thread
 @ownership Borrows `ui` and `panel_id`; writes `*out_dirty`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_set_panel_title`
+
+```c
+LNV_API LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                 const char *title_utf8);
+```
+
+Update the display title of `panel_id` in `dock` (RFC-0028 §8.5). Passing `NULL` or `""` clears the
+custom title so the tab displays `panel_id` (and `lnv_dock_space_panel_title` returns `""`, length 0).
+Limits match `LnvDockPanelDesc::title_utf8` (`<= LNV_DOCK_MAX_TITLE_BYTES` valid UTF-8). Re-lays out
+the tab bar, updates the floating window title if floating, and notifies assistive technology. Titles
+are not persisted in layout JSON. Returns `LNV_ERR_PRECONDITION` during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui`, `panel_id`, and `title_utf8` (deep-copied on `LNV_OK`; unchanged on failure).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_panel_title`
+
+```c
+LNV_API LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                             char *out_buf, size_t buf_cap, size_t *out_len);
+```
+
+Copy the explicit UTF-8 title of `panel_id` in `dock` into `out_buf` (RFC-0028 §8.5). When no custom
+title is set (`NULL` or `""`), writes `""` with length `0`. Uses the same UTF-8-boundary truncation
+and `LNV_ERR_LIMIT_EXCEEDED` contract as `lnv_dock_space_active_panel`. Safe to call during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui` and `panel_id`; writes caller buffer `out_buf` and optional `*out_len`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_set_panel_icon`
+
+```c
+LNV_API LnvResult lnv_dock_space_set_panel_icon(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                const char *icon_name);
+```
+
+Set or clear (`NULL` / `""`) the leading tab icon name of `panel_id` in `dock` (RFC-0028 §8.5).
+Drawn before the tab title (hidden when the tab cannot fit the icon plus 24 DIP of text) and shown
+in the `Ctrl+Tab` MRU switcher. Accepts valid UTF-8 up to `LNV_UI_MAX_ICON_NAME_BYTES` (128 bytes)
+without control characters; unregistered names draw nothing while still reserving icon space.
+Returns `LNV_ERR_PRECONDITION` during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui`, `panel_id`, and `icon_name` (deep-copied on `LNV_OK`; unchanged on failure).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
         or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
@@ -8008,6 +8069,13 @@ What an item with both `role` and `command_name` does, never more than one of th
 - ABOUT, SETTINGS and items without a role: the command runs.
 An item whose command is not found from the focused node is disabled.
 
+#### `lnv_menu_model_item_default`
+
+```c
+LNV_INLINE LnvMenuModelItem lnv_menu_model_item_default(void)
+;
+```
+
 #### `lnv_menu_model_create`
 
 ```c
@@ -8594,6 +8662,13 @@ typedef struct LnvToolBarItemDesc {
 
 Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
 
+#### `lnv_tool_bar_item_desc_default`
+
+```c
+LNV_INLINE LnvToolBarItemDesc lnv_tool_bar_item_desc_default(void)
+;
+```
+
 #### `lnv_tool_bar_set_items`
 
 ```c
@@ -8665,6 +8740,13 @@ typedef struct LnvStatusSectionDesc {
 ```
 
 Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
+
+#### `lnv_status_section_desc_default`
+
+```c
+LNV_INLINE LnvStatusSectionDesc lnv_status_section_desc_default(void)
+;
+```
 
 #### `lnv_status_bar_set_sections`
 

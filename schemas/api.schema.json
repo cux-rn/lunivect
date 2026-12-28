@@ -20286,6 +20286,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_dock_space_set_panel_title",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *panel_id, const char *title_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_panel_title",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id, char *out_buf, size_t buf_cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_set_panel_icon",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_set_panel_icon(LnvUi *ui, LnvNode dock, const char *panel_id, const char *icon_name);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_dock_space_panel_count",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);",
