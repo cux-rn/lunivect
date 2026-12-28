@@ -1615,67 +1615,6 @@ static const LnvGpuBindingDecl lnv_shader_fx_glitch_ps_filter_custom_bindings[3]
     {1, 0, LNV_GPU_BINDING_TEXTURE, 0, 0}, /* lnv_f_tex0_ */
     {1, 2, LNV_GPU_BINDING_SAMPLER, 0, 0}, /* lnv_f_smp_ */
 };
-/** Fill `out` with shader 'ps_filter_custom' for `format`; false if this header has no code for it. */
-LNV_INLINE bool lnv_shader_fx_glitch_ps_filter_custom(LnvGpuShaderFormat format, LnvGpuShaderDesc *out)
-{
-    out->size = (uint32_t)sizeof(LnvGpuShaderDesc);
-    out->stage = LNV_GPU_STAGE_FRAGMENT;
-    out->format = format;
-    out->entry_point = "ps_filter_custom";
-    out->bindings = lnv_shader_fx_glitch_ps_filter_custom_bindings;
-    out->binding_count = 3u;
-    out->debug_name = "fx_glitch.ps_filter_custom";
-    out->workgroup_size[0] = 0u;
-    out->workgroup_size[1] = 0u;
-    out->workgroup_size[2] = 0u;
-    out->flags = 0u;
-    switch (format) {
-#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
-    case LNV_GPU_SHADER_DXBC:
-        out->code = lnv_shader_fx_glitch_ps_filter_custom_dxbc;
-        out->code_size = sizeof(lnv_shader_fx_glitch_ps_filter_custom_dxbc);
-        return true;
-#endif
-#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D12)
-    case LNV_GPU_SHADER_DXIL:
-        out->code = lnv_shader_fx_glitch_ps_filter_custom_dxil;
-        out->code_size = sizeof(lnv_shader_fx_glitch_ps_filter_custom_dxil);
-        return true;
-#endif
-#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
-    case LNV_GPU_SHADER_SPIRV:
-        out->code = lnv_shader_fx_glitch_ps_filter_custom_spirv;
-        out->code_size = sizeof(lnv_shader_fx_glitch_ps_filter_custom_spirv);
-        return true;
-#endif
-#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
-    case LNV_GPU_SHADER_MSL:
-        out->code = lnv_shader_fx_glitch_ps_filter_custom_msl;
-        out->code_size = sizeof(lnv_shader_fx_glitch_ps_filter_custom_msl) - 1u;
-        return true;
-#endif
-#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_GLES3_ES)
-    case LNV_GPU_SHADER_GLSL_ES3:
-        out->code = lnv_shader_fx_glitch_ps_filter_custom_glsl_es3;
-        out->code_size = sizeof(lnv_shader_fx_glitch_ps_filter_custom_glsl_es3) - 1u;
-        out->entry_point = "main";
-        return true;
-#endif
-#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_GLES3_330)
-    case LNV_GPU_SHADER_GLSL_330:
-        out->code = lnv_shader_fx_glitch_ps_filter_custom_glsl_330;
-        out->code_size = sizeof(lnv_shader_fx_glitch_ps_filter_custom_glsl_330) - 1u;
-        out->entry_point = "main";
-        return true;
-#endif
-    default:
-        break;
-    }
-    out->code = NULL;
-    out->code_size = 0;
-    return false;
-}
-
 static const LnvGpuShaderDesc lnv_filter_effect_fx_glitch_frags_[] = {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     {(uint32_t)sizeof(LnvGpuShaderDesc), LNV_GPU_STAGE_FRAGMENT, LNV_GPU_SHADER_DXBC, lnv_shader_fx_glitch_ps_filter_custom_dxbc, sizeof(lnv_shader_fx_glitch_ps_filter_custom_dxbc),
@@ -1703,15 +1642,6 @@ static const LnvGpuShaderDesc lnv_filter_effect_fx_glitch_frags_[] = {
 #endif
     {0u, 0u, 0u, NULL, 0u, NULL, NULL, 0u, NULL, {0u, 0u, 0u}, 0u}   /* the end */
 };
-
-/** For lnv_filter_custom(). Every C or C++ file that includes this header has an effect of its own: include it in one. */
-LNV_INLINE const LnvFilterEffect *lnv_filter_effect_fx_glitch(void)
-{
-    static const LnvFilterEffect effect = {(uint32_t)sizeof(LnvFilterEffect), lnv_filter_effect_fx_glitch_frags_,
-                                           (uint32_t)(sizeof(lnv_filter_effect_fx_glitch_frags_) / sizeof(lnv_filter_effect_fx_glitch_frags_[0])) - 1u, 1u,
-                                           "fx_glitch", NULL};
-    return &effect;
-}
 
 #undef LNV_SHADER_PRUNE_
 #endif /* LUNIVECT_SHADER_FX_GLITCH_H */
