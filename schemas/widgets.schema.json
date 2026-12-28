@@ -24,6 +24,7 @@
     "Dock",
     "DockSpace",
     "FontPicker",
+    "GlassView",
     "Grid",
     "Icon",
     "Image",
@@ -538,6 +539,24 @@
         "focusVisible",
         "disabled"
       ]
+    },
+    "GlassView": {
+      "id": 57,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "focusable": false,
+      "summary": "A piece of liquid glass with its children on it, or a group in which pieces flow into each other.",
+      "properties": [
+        "glassGroup",
+        "glassMerge",
+        "glassStyle",
+        "glassPointerLight",
+        "cornerRadius"
+      ],
+      "events": [],
+      "states": []
     },
     "Grid": {
       "id": 9,

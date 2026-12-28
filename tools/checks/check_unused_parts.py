@@ -56,6 +56,7 @@ UI_PARTS["AnimatedImage"] = r"\b_?lnv_ui_register_widget_animated_image\b"
 UI_PARTS["ParticleView"] = r"\b_?lnv_ui_register_widget_particle_view\b"
 UI_PARTS["TiltView"] = r"\b_?lnv_ui_register_widget_tilt_view\b"
 UI_PARTS["MirrorView"] = r"\b_?lnv_ui_register_widget_mirror_view\b"
+UI_PARTS["GlassView"] = r"\b_?lnv_ui_register_widget_glass_view\b"
 IMAGE_PARTS = {
     "GIF codec": r"\b_?lnv_image_codec_gif\b",
     "WebP codec": r"\b_?lnv_image_codec_webp\b",

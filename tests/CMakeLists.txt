@@ -1173,6 +1173,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_animated_image.c
         ui/test_ui_particles.c
         ui/test_ui_tilt.c
+        ui/test_ui_glass.c
         ui/test_ui_sticky.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c

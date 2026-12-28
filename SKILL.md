@@ -1031,6 +1031,7 @@ python tools/checks/check_repo.py
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
 | `FontPicker` | `LNV_WIDGET_FONT_PICKER` | `Control` | `lnv_ui_register_widget_font_picker` | `input` | `none` | yes | A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own. |
+| `GlassView` | `LNV_WIDGET_GLASS_VIEW` | `Control` | `lnv_ui_register_widget_glass_view` | `layout` | `multiple` | no | A piece of liquid glass with its children on it, or a group in which pieces flow into each other. |
 | `Grid` | `LNV_WIDGET_GRID` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
 | `Icon` | `LNV_WIDGET_ICON` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
 | `Image` | `LNV_WIDGET_IMAGE` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
@@ -1146,8 +1147,8 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `layout` | `lunivect/layout.h` | 20 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 124 | 65 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 99 | 56 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 101 | 56 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 376 | 178 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 378 | 178 |

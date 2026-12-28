@@ -60,6 +60,7 @@ int main(int argc, char **argv)
     r += (int)lnv_ui_register_widget_animated_image(NULL);
     r += (int)lnv_ui_register_widget_particle_view(NULL);
     r += (int)lnv_ui_register_widget_tilt_view(NULL);
+    r += (int)lnv_ui_register_widget_glass_view(NULL);
     r += (int)lnv_ui_register_widget_mirror_view(NULL);
 #endif
     {

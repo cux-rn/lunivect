@@ -32,6 +32,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Dock](Dock.md) | `8` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | [DockSpace](DockSpace.md) | `41` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
 | [FontPicker](FontPicker.md) | `50` | `Control` | `lnv_ui_register_widget_font_picker` | `input` | `none` | A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own. |
+| [GlassView](GlassView.md) | `57` | `Control` | `lnv_ui_register_widget_glass_view` | `layout` | `multiple` | A piece of liquid glass with its children on it, or a group in which pieces flow into each other. |
 | [Grid](Grid.md) | `9` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
 | [Icon](Icon.md) | `10` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
 | [Image](Image.md) | `11` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Displays a borrowed Render2D image with configurable fit mode and optional tint. |

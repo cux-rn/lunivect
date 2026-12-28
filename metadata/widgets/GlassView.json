@@ -1,0 +1,18 @@
+{
+  "name": "GlassView",
+  "since": "0.6",
+  "stability": "experimental",
+  "category": "layout",
+  "summary": "A piece of liquid glass with its children on it, or a group in which pieces flow into each other.",
+  "base": "Control",
+  "content": "multiple",
+  "semantics": { "role": "generic" },
+  "properties": [
+    { "name": "glassGroup", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "This view is no glass; it draws the GlassViews in it as one piece, so that they do not see each other and can flow together. Experimental." },
+    { "name": "glassMerge", "type": "Float", "default": 0.0, "min": 0.0, "max": 1000.0, "affects": ["render"], "bindable": true, "animatable": true, "doc": "With `glassGroup`: pieces that are closer than this, in DIP, flow into each other. Not more than their corner radius. Experimental." },
+    { "name": "glassStyle", "type": "Enum", "default": "regular", "values": ["regular", "clear"], "affects": ["render"], "bindable": true, "doc": "regular: text is easy to read on it; clear: more of what is behind is seen, for buttons with icons on photos and videos. Experimental." },
+    { "name": "glassPointerLight", "type": "Bool", "default": false, "affects": ["render"], "bindable": true, "doc": "The light on the rim comes from where the mouse is while it is over the glass. Not when there is to be less motion. Experimental." },
+    { "name": "cornerRadius", "type": "CornerRadii", "default": 16, "affects": ["render"], "bindable": true, "animatable": true, "doc": "Corner radii of the glass (DIP)." }
+  ],
+  "events": []
+}

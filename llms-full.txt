@@ -21,11 +21,11 @@
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (99 functions, 56 types)
+  - [Module render2d](#module-render2d) (101 functions, 56 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (376 functions, 178 types)
+  - [Module ui](#module-ui) (378 functions, 178 types)
 
 ## Error Codes
 
@@ -317,6 +317,16 @@ Source: `include/lunivect/core/base.h`
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when the user has chosen another family, not while the arrow keys move through the open list.
   - `onValueCommitted` (`LNV_UI_EVENT_VALUE_COMMITTED`, routing=`bubble`): Raised after onChange: every choice is one step to undo.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
+
+### GlassView (`LNV_WIDGET_GLASS_VIEW` = 57)
+- Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
+- Summary: A piece of liquid glass with its children on it, or a group in which pieces flow into each other.
+- Own properties:
+  - `glassGroup` (`LNV_PROP_GLASS_GROUP`): `Bool` default=`false` [flags=bindable] — This view is no glass; it draws the GlassViews in it as one piece, so that they do not see each other and can flow together. Experimental.
+  - `glassMerge` (`LNV_PROP_GLASS_MERGE`): `Float` default=`0.0` [min=0.0; max=1000.0; flags=bindable,animatable] — With `glassGroup`: pieces that are closer than this, in DIP, flow into each other. Not more than their corner radius. Experimental.
+  - `glassStyle` (`LNV_PROP_GLASS_STYLE`): `Enum` default=`"regular"` [values=regular/clear; flags=bindable] — regular: text is easy to read on it; clear: more of what is behind is seen, for buttons with icons on photos and videos. Experimental.
+  - `glassPointerLight` (`LNV_PROP_GLASS_POINTER_LIGHT`): `Bool` default=`false` [flags=bindable] — The light on the rim comes from where the mouse is while it is over the glass. Not when there is to be less motion. Experimental.
+  - `cornerRadius` (`LNV_PROP_CORNER_RADIUS`): `CornerRadii` default=`16` [flags=bindable,animatable] — Corner radii of the glass (DIP).
 
 ### Grid (`LNV_WIDGET_GRID` = 9)
 - Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
@@ -2053,6 +2063,7 @@ LNV_API LnvFilterOp lnv_effect_displace(LnvGpuTexture map, float x, float y);;
 LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float wavelength, float phase);;
 LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength, float phase, float radius);;
 LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);;
+LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radius, float zoom);;
 LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);;
 LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);;
 LNV_API LnvFilterOp lnv_effect_pixelate(float cell);;
@@ -2063,6 +2074,7 @@ LNV_API LnvFilterOp lnv_effect_sharpen(float amount, float sigma);;
 LNV_API LnvFilterOp lnv_effect_hsl(float hue, float saturation, float lightness);;
 LNV_API LnvFilterOp lnv_effect_convolve(const float *kernel, float divisor, float bias);;
 LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float softness, float spill);;
+LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);;
 LNV_API LnvFilterOp lnv_effect_bevel(float size, float angle, float highlight, float shadow);;
 LNV_API LnvFilterOp lnv_effect_luminance_to_alpha(void);;
 LNV_API LnvResult lnv_particles_create(LnvContext *ctx, uint32_t capacity, uint64_t seed, const LnvParticleStyle *style, LnvParticles **out);;
@@ -2381,6 +2393,7 @@ LNV_API LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p
 LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);;
 LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);;
+LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);;
 LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);;
 LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);;
 LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);;
@@ -2523,6 +2536,7 @@ LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_grid(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_icon(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_image(LnvUi *ui);;

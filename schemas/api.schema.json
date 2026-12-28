@@ -16218,6 +16218,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_effect_magnify",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radius, float zoom);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_effect_vignette",
           "header": "lunivect/render2d_effects.h",
           "signature": "LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);",
@@ -16275,6 +16281,12 @@
           "name": "lnv_effect_chroma_key",
           "header": "lunivect/render2d_effects.h",
           "signature": "LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float softness, float spill);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_effect_legible",
+          "header": "lunivect/render2d_effects.h",
+          "signature": "LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);",
           "stability": "experimental"
         },
         {
@@ -20207,6 +20219,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_glass_view_set_glass",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_set_safe_insets",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);",
@@ -21056,6 +21074,12 @@
           "name": "lnv_ui_register_widget_font_picker",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_register_widget_glass_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui);",
           "stability": "experimental"
         },
         {
@@ -24977,6 +25001,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_GLASS_VIEW",
+          "header": "lunivect/ui_widgets.h",
+          "value": "57u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -26267,6 +26297,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_GLASS_GROUP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "226u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_GLASS_MERGE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "227u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_GLASS_STYLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "228u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_GLASS_POINTER_LIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "229u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -26480,6 +26534,18 @@
           "name": "LNV_PROP_FIT_MODE_BOTH",
           "header": "lunivect/ui_widgets.h",
           "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_GLASS_STYLE_REGULAR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_GLASS_STYLE_CLEAR",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
           "stability": "stable"
         },
         {

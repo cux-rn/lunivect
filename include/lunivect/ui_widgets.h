@@ -72,6 +72,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_PARTICLE_VIEW 54u
 #define LNV_WIDGET_TILT_VIEW 55u
 #define LNV_WIDGET_MIRROR_VIEW 56u
+#define LNV_WIDGET_GLASS_VIEW 57u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -94,7 +95,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLUMN_GAP 17u /* Float · Grid */
 #define LNV_PROP_COLUMNS 18u /* Tracks · Grid */
 #define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
-#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control */
+#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control, GlassView */
 #define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
 #define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
 #define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
@@ -290,6 +291,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ROTATE_Y 223u /* Float · TiltView */
 #define LNV_PROP_PERSPECTIVE 224u /* Float · TiltView */
 #define LNV_PROP_POINTER_TILT 225u /* Float · TiltView */
+#define LNV_PROP_GLASS_GROUP 226u /* Bool · GlassView */
+#define LNV_PROP_GLASS_MERGE 227u /* Float · GlassView */
+#define LNV_PROP_GLASS_STYLE 228u /* Enum · GlassView */
+#define LNV_PROP_GLASS_POINTER_LIGHT 229u /* Bool · GlassView */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -330,6 +335,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FIT_MODE_NONE 0u
 #define LNV_PROP_FIT_MODE_WIDTH 1u
 #define LNV_PROP_FIT_MODE_BOTH 2u
+#define LNV_PROP_GLASS_STYLE_REGULAR 0u
+#define LNV_PROP_GLASS_STYLE_CLEAR 1u
 #define LNV_PROP_H_ALIGN_STRETCH 0u
 #define LNV_PROP_H_ALIGN_START 1u
 #define LNV_PROP_H_ALIGN_CENTER 2u
@@ -566,6 +573,14 @@ LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);
+/**
+ * Register the built-in `GlassView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui);
 /**
  * Register the built-in `Grid` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

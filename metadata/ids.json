@@ -55,7 +55,8 @@
     "AnimatedImage": 53,
     "ParticleView": 54,
     "TiltView": 55,
-    "MirrorView": 56
+    "MirrorView": 56,
+    "GlassView": 57
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -272,7 +273,11 @@
     "rotateX": 222,
     "rotateY": 223,
     "perspective": 224,
-    "pointerTilt": 225
+    "pointerTilt": 225,
+    "glassGroup": 226,
+    "glassMerge": 227,
+    "glassStyle": 228,
+    "glassPointerLight": 229
   },
   "events": {
     "onChange": 256,

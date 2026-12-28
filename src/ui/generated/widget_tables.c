@@ -589,6 +589,27 @@ const LnvMetaClassDesc_ lnv_meta_widget_font_picker_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_glass_view_glass_style_vals_[] = { "regular", "clear" };
+static const LnvPropertyDesc lnv_meta_glass_view_props_[] = {
+    { "glassGroup", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "glassMerge", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, 1000.0f },
+    { "glassStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_glass_view_glass_style_vals_, 2u, -INFINITY, INFINITY },
+    { "glassPointerLight", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "cornerRadius", LNV_VALUE_CORNER_RADII, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_RADII_(16.0f, 16.0f, 16.0f, 16.0f), NULL, 0u, -INFINITY, INFINITY },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_glass_view_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "GlassView",
+    "Control",
+    LNV_CONTENT_MULTIPLE,
+    lnv_meta_glass_view_props_, 5u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_GENERIC,
+    false,
+    NULL, 0u, 0u
+};
+
 static const LnvGridTrack lnv_meta_grid_columns_tracks_[] = { { { 1.0f, LNV_UNIT_FILL }, 0.0f, INFINITY, NULL } };
 static const LnvGridTrack lnv_meta_grid_rows_tracks_[] = { { { 0.0f, LNV_UNIT_AUTO }, 0.0f, INFINITY, NULL } };
 static const LnvPropertyDesc lnv_meta_grid_props_[] = {
@@ -1407,6 +1428,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_DOCK, &lnv_meta_widget_dock_ },
     { LNV_WIDGET_DOCK_SPACE, &lnv_meta_widget_dock_space_ },
     { LNV_WIDGET_FONT_PICKER, &lnv_meta_widget_font_picker_ },
+    { LNV_WIDGET_GLASS_VIEW, &lnv_meta_widget_glass_view_ },
     { LNV_WIDGET_GRID, &lnv_meta_widget_grid_ },
     { LNV_WIDGET_ICON, &lnv_meta_widget_icon_ },
     { LNV_WIDGET_IMAGE, &lnv_meta_widget_image_ },
@@ -1445,7 +1467,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_ANIMATED_IMAGE, &lnv_meta_widget_animated_image_ },
     { LNV_WIDGET_EFFECT_TEXT, &lnv_meta_widget_effect_text_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 56u;
+const uint32_t lnv_meta_builtin_widget_count_ = 57u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

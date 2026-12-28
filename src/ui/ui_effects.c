@@ -528,6 +528,22 @@ void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, L
     if (lnv_uifx_list_(ui, n, LNV_PROP_BOX_SHADOW, &v)) lnv_uifx_shadow_list_(canvas, &v, box, radii, inset);
 }
 
+void lnv_uifx_opaque_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii)
+{
+    const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, n);
+    LnvColor8 fg = n->inherit_cache.foreground;
+    bool dark_text = (uint32_t)fg.r * 2u + (uint32_t)fg.g * 5u + fg.b < 1024u;
+    LnvColor8 ground = dark_text ? lnv_color8(255u, 255u, 255u, 255u) : lnv_color8(0u, 0u, 0u, 255u);
+    LnvPaint paint;
+    LnvValue tv;
+    if (th != NULL && lnv_theme_token(th, "color.surface", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
+        ground = tv.u.color;
+        ground.a = 255u;
+    }
+    paint = lnv_paint_solid(ground);
+    lnv_canvas_fill_rounded_rect(canvas, box, radii, &paint);
+}
+
 static void lnv_uifx_glass_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const LnvValue *v, LnvRect box,
                             LnvCornerRadii radii)
 {
@@ -540,18 +556,7 @@ static void lnv_uifx_glass_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, c
         lnv_canvas_draw_backdrop(canvas, &b);
     } else {
         /* The background that follows is made for glass: give it an opaque ground, or text runs into what is behind. */
-        const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, n);
-        LnvColor8 fg = n->inherit_cache.foreground;
-        bool dark_text = (uint32_t)fg.r * 2u + (uint32_t)fg.g * 5u + fg.b < 1024u;
-        LnvColor8 ground = dark_text ? lnv_color8(255u, 255u, 255u, 255u) : lnv_color8(0u, 0u, 0u, 255u);
-        LnvPaint paint;
-        LnvValue tv;
-        if (th != NULL && lnv_theme_token(th, "color.surface", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
-            ground = tv.u.color;
-            ground.a = 255u;
-        }
-        paint = lnv_paint_solid(ground);
-        lnv_canvas_fill_rounded_rect(canvas, box, radii, &paint);
+        lnv_uifx_opaque_ground_(ui, canvas, n, box, radii);
         if (!lnv_r2d_has_filters_()) {
             lnv_uifx_log_once_(ui, LNV_UIFX_LOGGED_BACKDROP, LNV_LOG_INFO,
                                "`backdropFilter` is drawn as an opaque ground: built with LNV_RENDER2D_FILTERS=OFF");

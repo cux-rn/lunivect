@@ -1141,6 +1141,7 @@ static bool cu_open_rest(CuUi_ *f)
     LNV_CHECK_OK(lnv_ui_register_widget_particle_view(f->ui));
     LNV_CHECK_OK(lnv_ui_register_widget_tilt_view(f->ui));
     LNV_CHECK_OK(lnv_ui_register_widget_mirror_view(f->ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_glass_view(f->ui));
     return true;
 }
 
@@ -1178,7 +1179,7 @@ static void test_custom_builtin_defaults(void)
 /* Every built-in class as the base of one, in each of the ways to say it. */
 static void test_custom_every_base(void)
 {
-    static const char *const open[] = {"AnimatedImage", "Button", "EffectText", "ListView", "MirrorView", "ParticleView", "ScrollArea", "ScrollView", "Slider",
+    static const char *const open[] = {"AnimatedImage", "Button", "EffectText", "GlassView", "ListView", "MirrorView", "ParticleView", "ScrollArea", "ScrollView", "Slider",
                                        "TabView", "TableView", "Text", "TiltView", "TreeView"};
     CuUi_ f;
     size_t i, classes, stateful = 0u, opened = 0u;

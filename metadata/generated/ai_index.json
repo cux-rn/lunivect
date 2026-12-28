@@ -387,6 +387,23 @@
       ]
     },
     {
+      "name": "GlassView",
+      "id": 57,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "A piece of liquid glass with its children on it, or a group in which pieces flow into each other.",
+      "properties": [
+        "glassGroup",
+        "glassMerge",
+        "glassStyle",
+        "glassPointerLight",
+        "cornerRadius"
+      ],
+      "events": []
+    },
+    {
       "name": "Grid",
       "id": 9,
       "base": "Control",

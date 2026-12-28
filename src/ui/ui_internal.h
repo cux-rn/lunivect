@@ -332,6 +332,9 @@ typedef struct LnvUiProject_ {
     bool (*push)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n);
 } LnvUiProject_;
 
+/* Draws what is behind the content of a widget in place of `backdropFilter`, in the clip of its box. True: that has the `background` in it. */
+typedef bool (*LnvUiGroundFn_)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n, LnvRect box);
+
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
 typedef struct LnvUiDateStyle_ {
     size_t bytes;                /* of the block */
@@ -482,6 +485,7 @@ typedef struct LnvUiClassEntry_ {
      * the widget is only around other things. NULL: the whole box if the class has `event`, which follows no drag. */
     bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
     const LnvUiProject_ *project;    /* NULL: the children lie flat in the widget */
+    LnvUiGroundFn_ ground;           /* NULL: as every widget */
     size_t state_size;           /* in the node: the states of what it extends and its own */
     size_t state_align;
     size_t own_state_at;         /* where its own begins */
@@ -1390,6 +1394,7 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_particle_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tilt_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_glass_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_mirror_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
@@ -1597,10 +1602,12 @@ void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, L
 void lnv_uifx_draw_card_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const char *shadow, const char *material,
                                 LnvRect box, LnvCornerRadii radii);
 void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii);
+void lnv_uifx_opaque_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii);   /* where there is to be no glass */
 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
+bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf);   /* if it lay in `box` */
 /* Always one clip to pop. A round clip, or any in a rotated subtree, takes a layer inside of another such clip. If the
  * canvas has none left, the clip is the upright box around it, which is said once per UI: everything in src/ui clips with
  * these, or a deep tree would lose the whole frame (KI-2012). */
@@ -1667,6 +1674,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
 void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ *project);
+void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
                                bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
 /* For touch_part: a widget that is only around other things; one that follows a finger sideways. */

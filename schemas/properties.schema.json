@@ -83,6 +83,10 @@
     "fontWeight",
     "foreground",
     "gap",
+    "glassGroup",
+    "glassMerge",
+    "glassPointerLight",
+    "glassStyle",
     "groupName",
     "hAlign",
     "headerHeight",
@@ -1417,6 +1421,64 @@
         "arrange"
       ],
       "min": 0.0
+    },
+    "glassGroup": {
+      "id": 226,
+      "owner": "GlassView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
+    "glassMerge": {
+      "id": 227,
+      "owner": "GlassView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ],
+      "min": 0.0,
+      "max": 1000.0
+    },
+    "glassPointerLight": {
+      "id": 229,
+      "owner": "GlassView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
+    "glassStyle": {
+      "id": 228,
+      "owner": "GlassView",
+      "type": "Enum",
+      "default": "regular",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "values": [
+        "regular",
+        "clear"
+      ]
     },
     "groupName": {
       "id": 34,

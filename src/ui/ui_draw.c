@@ -97,7 +97,7 @@ static bool lnv_uidraw_push_child_area_(LnvUi *ui, LnvCanvas *canvas, const LnvU
     return clips;
 }
 
-static bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf)
+bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf)
 {
     const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
     LnvValue tv;
@@ -138,7 +138,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     float opacity = 1.0f;
     LnvRect local_r;
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
-    bool has_override, is_exit_root, exit_stripped, plain;
+    bool has_override, is_exit_root, exit_stripped, plain, has_ground = false;
     uint8_t fx;
     const LnvUiClassEntry_ *cls;
     const LnvUiClassHooks_ *hooks;
@@ -227,10 +227,11 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     }
 
     /* 3. Paint background & border decoration if present on this node. */
-    if ((fx & LNV_UI_HOT_FLAG_BACKDROP) != 0u) lnv_uifx_draw_backdrop_(ui, canvas, n, local_r, radii);
+    if (cls != NULL && cls->ground != NULL && !exit_stripped) has_ground = cls->ground(ui, canvas, n, local_r);
+    else if ((fx & LNV_UI_HOT_FLAG_BACKDROP) != 0u) lnv_uifx_draw_backdrop_(ui, canvas, n, local_r, radii);
     if (has_override && local_r.w > 0.0f && local_r.h > 0.0f) {
         const LnvUiPropEntry_ *pbg = lnv_uireg_prop_by_id_(ui, LNV_PROP_BACKGROUND);
-        if (pbg != NULL && lnv_uiprop_is_applicable_(ui, n, pbg)) {
+        if (pbg != NULL && !has_ground && lnv_uiprop_is_applicable_(ui, n, pbg)) {
             LnvValue bv;
             LnvPaint paint;
             (void)lnv_uiprop_eval_(ui, n, pbg, &bv);
