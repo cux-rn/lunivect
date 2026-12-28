@@ -278,7 +278,8 @@ static bool lnv_uival_same_brush_(const LnvPaint *a, const LnvPaint *b)
     }
     if (a->kind == LNV_PAINT_SOLID) return true;
     return a->p0.x == b->p0.x && a->p0.y == b->p0.y && a->p1.x == b->p1.x && a->p1.y == b->p1.y && a->radius == b->radius &&
-           a->angle == b->angle && (a->stop_count == 0u || memcmp(a->stops, b->stops, lnv_uival_stops_size_(a, a->stop_count)) == 0);
+           a->angle == b->angle && (LNV_UIVAL_BRUSH_KIND_(a) == LNV_PAINT_SOLID || a->stop_count == 0u ||   /* a solid one may have any `stops` */
+                                 memcmp(a->stops, b->stops, lnv_uival_stops_size_(a, a->stop_count)) == 0);
 }
 
 /* A BRUSH or a COLOR_WIDE. */

@@ -643,12 +643,16 @@ static unsigned clamp_u8_(double x)
     return (unsigned)v;
 }
 
-/* One entry of the answer to textDocument/colorPresentation. The text needs no escapes. */
+/* One entry of the answer to textDocument/colorPresentation. What the file has there may hold tabs. */
 static LnvResult append_color_text_(LnvStrBuf *b, bool first, const char *text, uint32_t len, const LnvlLspRange *rng)
 {
-    LnvResult r = lnv_strbuf_appendf(b, "%s{\"label\":\"%.*s\",\"textEdit\":{\"range\":", first ? "" : ",", (int)len, text);
+    LnvResult r = lnv_strbuf_append_cstr(b, first ? "{\"label\":" : ",{\"label\":");
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(b, text, len);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, ",\"textEdit\":{\"range\":");
     if (r == LNV_OK) r = lnvl_lsp_append_range_json_(b, rng->start, rng->end);
-    if (r == LNV_OK) r = lnv_strbuf_appendf(b, ",\"newText\":\"%.*s\"}}", (int)len, text);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, ",\"newText\":");
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(b, text, len);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, "}}");
     return r;
 }
 

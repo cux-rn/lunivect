@@ -1483,6 +1483,8 @@ static void test_wide_colors(void)
     static const char k_p3[] = "color(display-p3 1 0.45 0.1)", k_lch[] = "oklch(0.72 0.3 145 / 0.5)";
     const LnvColor8 p3 = lnv_color_fit_srgb8(lnv_color_p3(1.0f, 0.45f, 0.1f, 1.0f));
     const uint8_t is[4] = {p3.r, p3.g, p3.b, p3.a}, red[4] = {255u, 0u, 0u, 255u}, half[4] = {255u, 0u, 0u, 128u};
+    const LnvColor8 p3_red = lnv_color_fit_srgb8(lnv_color_p3(1.0f, 0.0f, 0.0f, 1.0f));
+    const uint8_t is_red[4] = {p3_red.r, p3_red.g, p3_red.b, p3_red.a};
     WidgetSrv_ w;
     char want[256], text[256];
     const char *a, *at;
@@ -1517,6 +1519,12 @@ static void test_wide_colors(void)
     LNV_CHECK(strstr(a, "display-p3") == NULL && ws_count_(a, "\"label\"") == 3u);
     a = ws_present_(&w, 5u, 9999u, is);
     LNV_CHECK(ws_count_(a, "\"label\"") == 3u);
+
+    /* A tab is a space for a color, and has to be written as an escape in the answer */
+    (void)ws_text_(&w, "--! lnvl 1\n{ Text; background = \"color(display-p3 1\t0 0)\"; }\n");
+    a = ws_present_(&w, 22u, 45u, is_red);
+    LNV_CHECK_EQ_INT(ws_count_(a, "color(display-p3 1\\t0 0)\""), 2);
+    LNV_CHECK(strchr(a, '\t') == NULL);
     ws_close_(&w);
 }
 
