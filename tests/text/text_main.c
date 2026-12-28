@@ -6,10 +6,12 @@
 
 LNV_DECLARE_SUITE(text_core)
 LNV_DECLARE_SUITE(text_font_list)
+LNV_DECLARE_SUITE(text_pieces)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(text_core),
     LNV_SUITE_REF(text_font_list),
+    LNV_SUITE_REF(text_pieces),
 };
 
 int main(int argc, char **argv)

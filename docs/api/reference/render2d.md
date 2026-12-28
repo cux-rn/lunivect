@@ -2053,3 +2053,69 @@ widget that draws the glyph runs itself. `color` with alpha 0: the colours of th
 @ownership Borrows `layout` for the call.
 @thread same thread as the canvas
 @stability experimental
+
+#### `LnvGlyphChange`
+
+```c
+typedef struct LnvGlyphChange {
+    LnvVec2 offset;                  /* DIP */
+    LnvVec2 scale;                   /* about the centre of the box; 1, 1 */
+    float rotation;                  /* radians, about the centre of the box */
+    float opacity;                   /* 0..1 */
+} LnvGlyphChange;
+```
+
+What to do with a piece of text. Set to "as it is" before each call. @stability experimental
+
+#### `LnvGlyphChangeFn`
+
+```c
+typedef void (*LnvGlyphChangeFn)(void *user, const LnvGlyphPiece *piece, LnvGlyphChange *io_change);
+```
+
+Called while drawing, once per piece, in reading order. It must not allocate memory or use the canvas. A piece with a number that
+is not finite is not drawn.
+@stability experimental
+
+#### `LnvTextDrawDesc`
+
+```c
+typedef struct LnvTextDrawDesc {
+    uint32_t size;                   /* = sizeof(LnvTextDrawDesc) */
+    const LnvCanvasPaint *fill;      /* one paint for the whole text, (0, 0) is the layout origin; NULL: the colours of the layout.
+                                      * Emoji and decorations that were given a colour keep theirs */
+    const LnvCanvasPaint *outline;   /* under all letters; NULL: none. Letters that are not opaque show it through. Emoji and
+                                      * fonts of pictures have none */
+    float outline_width;             /* DIP, outside the letters; 0: none */
+    LnvGlyphChangeFn change;         /* NULL: none. Decorations follow offset and opacity only, a space goes with the piece at its left */
+    void *user;
+} LnvTextDrawDesc;
+```
+
+How to draw a text layout. @stability experimental
+
+#### `lnv_text_draw_desc_default`
+
+```c
+LNV_INLINE LnvTextDrawDesc lnv_text_draw_desc_default(void)
+;
+```
+
+The colours of the layout, no outline, nothing changed. @return Value. @ownership Value return. @thread any-thread
+@stability experimental
+
+#### `lnv_canvas_draw_text_layout_ex`
+
+```c
+LNV_API void lnv_canvas_draw_text_layout_ex(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
+                                            const LnvTextDrawDesc *desc);
+```
+
+lnv_canvas_draw_text_layout with a gradient or an image instead of colours, an outline, and pieces that move by themselves
+(RFC-0048 §2). A paint that is not one colour takes two layers. `desc` NULL: as lnv_canvas_draw_text_layout.
+An `outline_width` that is negative or not finite is LNV_ERR_INVALID_ARGUMENT, and nothing is drawn. In a library built with
+LNV_RENDER2D_FILTERS=OFF a gradient becomes one colour, the mean of its stops.
+@return void (errors recorded on canvas).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental

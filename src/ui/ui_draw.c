@@ -18,7 +18,7 @@ static int lnv_uidraw_zchild_asc_cmp_(const void *a, const void *b)
     return 0;
 }
 
-static bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint)
+bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint)
 {
     memset(out_paint, 0, sizeof(*out_paint));
     if (v->type == LNV_VALUE_COLOR) {

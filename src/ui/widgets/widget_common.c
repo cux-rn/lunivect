@@ -601,12 +601,7 @@ void lnv_w_text_shift_rects_(const LnvUiTextCache_ *tc, float width, LnvRect *re
     }
 }
 
-typedef struct LnvUiTextIn_ {
-    const LnvUiTextCache_ *tc;
-    float width;
-} LnvUiTextIn_;
-
-static float lnv_w_text_line_dx_(const void *user, uint32_t line)
+float lnv_w_text_line_dx_(const void *user, uint32_t line)
 {
     const LnvUiTextIn_ *in = (const LnvUiTextIn_ *)user;
     return lnv_w_text_line_shift_(in->tc, line, in->width);

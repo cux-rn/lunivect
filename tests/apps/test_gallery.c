@@ -272,6 +272,32 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
         bd.memory = LNV_GPU_MEMORY_READBACK;
         LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &readback) == LNV_OK);
 
+        /* Pin the Text page marquee at a fixed scrolling time (1.5 s pause + 0.75 s scroll)
+         * so goldens deterministically capture both 16 DIP edge fades (RFC-0048 §3, §5). */
+        if (gc->page == LNV_GAL_PAGE_TEXT) {
+            static const int64_t k_marquee_steps[2] = {1500, 750};
+            uint32_t ms_i;
+            for (ms_i = 0u; ms_i < 2u; ++ms_i) {
+                LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+                memset(&rt, 0, sizeof(rt));
+                rt.size = (uint32_t)sizeof(rt);
+                rt.texture = tex;
+                rt.load = LNV_GPU_LOAD_CLEAR;
+                rt.clear_color = lnv_color8(248u, 249u, 251u, 255u);
+                rt.content_scale = gc->scale;
+                rt.time_ns = fi.time_ns;
+                LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+                LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+                LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+                LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+
+                t_ms += k_marquee_steps[ms_i];
+                fi.time_ns = t_ms * LNV_NS_PER_MS;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+            }
+        }
+
         LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
         memset(&rt, 0, sizeof(rt));
         rt.size = (uint32_t)sizeof(rt);

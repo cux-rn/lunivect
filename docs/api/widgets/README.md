@@ -9,7 +9,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | `LNV_WIDGETS_LAYOUT` | 7 | Row, Column, Grid, Stack, Absolute, Dock, ScrollView |
 | `LNV_WIDGETS_BASIC` | 14 | Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, Tooltip, TextField |
 | `LNV_WIDGETS_EXTENDED` | 8 | ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView |
-| `LNV_WIDGETS_PRO` | 13 | TextArea, ComboBox, Toast, SpinBox, RichText, TreeView, TableView, PropertyGrid, DockSpace, ToolBar, StatusBar, CommandPalette, MenuBar |
+| `LNV_WIDGETS_PRO` | 14 | TextArea, ComboBox, Toast, SpinBox, RichText, EffectText, TreeView, TableView, PropertyGrid, DockSpace, ToolBar, StatusBar, CommandPalette, MenuBar |
 
 | Widget | ID | Base | Registered by | Category | Content | Summary |
 |---|---|---|---|---|---|---|
@@ -64,3 +64,4 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [TreeView](TreeView.md) | `39` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | [VideoView](VideoView.md) | `32` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
 | [Window](Window.md) | `24` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | Top-level window content host supporting title metadata and custom chrome framing. |
+| [EffectText](EffectText.md) | `52` | `Text` | `LNV_WIDGETS_PRO` | `display` | `none` | Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long. |

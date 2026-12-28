@@ -286,6 +286,9 @@ struct LnvTextLayout {
     uint32_t decoration_count;
 };
 
+/* Bit 31 of LnvTextLayout::dec_lines[i] marks decorations that carry an explicit decoration_color. */
+#define LNV_TEXT_DEC_EXPLICIT_COLOR_ 0x80000000u
+
 /* Owning line index of decoration `index` (used by Render2D for line-left phase alignment). */
 uint32_t lnv_text_layout_decoration_line_(const LnvTextLayout *layout, uint32_t index);
 

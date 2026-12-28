@@ -1355,6 +1355,7 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_combo_box_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_toast_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_spin_box_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;
@@ -1561,6 +1562,8 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
  * these, or a deep tree would lose the whole frame (KI-2012). */
 void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
+/* The paint of a colour or a brush; false: nothing to be seen. */
+bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint);
 /* borderThickness, and 0 for what is negative. */
 LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n);
 /* Clip the content of `n` to `rect`, with the fade that its edgeFade asks for. Ends with lnv_canvas_pop. */

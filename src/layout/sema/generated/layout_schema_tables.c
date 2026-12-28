@@ -72,6 +72,7 @@ static const char *const lnvl_enum_tree_view_scroll_bar_style_[] = { "auto", "cl
 static const char *const lnvl_enum_tree_view_drop_places_[] = { "before", "on", "both" };
 static const char *const lnvl_enum_video_view_fit_[] = { "contain", "cover", "fill", "none", "scaleDown" };
 static const char *const lnvl_enum_video_view_sampling_[] = { "linear", "nearest" };
+static const char *const lnvl_enum_effect_text_text_reveal_mode_[] = { "type", "fade", "rise", "wipe" };
 
 static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "width", 83u, 0u, LNVL_VTYPE_LENGTH, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
@@ -369,6 +370,15 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "subtitleBackground", 119u, 49u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "subtitleMarginBottom", 120u, 49u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, true, 0, 256, NULL, 0u },
     { "title", 75u, 50u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "textPaint", 209u, 51u, LNVL_VTYPE_BRUSH, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "textOutlineWidth", 210u, 51u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, true, false, 0, 0.0, NULL, 0u },
+    { "textOutlineColor", 211u, 51u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "textReveal", 212u, 51u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, true, true, 0, 1, NULL, 0u },
+    { "textRevealMode", 213u, 51u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_effect_text_text_reveal_mode_, 4u },
+    { "textRestColor", 214u, 51u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "marquee", 215u, 51u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "marqueeSpeed", 216u, 51u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
+    { "marqueeGap", 217u, 51u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
 };
 
 static const LnvlSchemaEvent lnvl_schema_events_[] = {
@@ -636,6 +646,7 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 275u, 11u, 57u, 3u, 143u, 4u },
     { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 286u, 8u, 60u, 0u, 147u, 0u },
     { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 294u, 1u, 60u, 0u, 147u, 0u },
+    { "EffectText", 52u, 42, LNVL_CONTENT_NONE, false, false, 295u, 9u, 60u, 0u, 147u, 0u },
 };
 
 static const LnvlSchemaToken lnvl_schema_tokens_[] = {
@@ -688,11 +699,11 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0xDC230293F885D9DAULL,
+    0xCED9831A6C468F91ULL,
     lnvl_schema_widgets_,
-    51u,
+    52u,
     lnvl_schema_props_,
-    295u,
+    304u,
     lnvl_schema_events_,
     60u,
     lnvl_schema_states_,

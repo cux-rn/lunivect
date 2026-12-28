@@ -1,0 +1,495 @@
+/*
+ * Lunivect Render2D + Text - lnv_canvas_draw_text_layout_ex (RFC-0048 §2).
+ * SPDX-License-Identifier: MIT
+ *
+ * A file of its own: a program that only draws text does not link this, nor what it needs of layers, blend modes and strokes.
+ */
+#include "render2d_internal.h"
+#include "text_draw_ex.h"
+#include "../text/text_pieces.h"
+
+#include <math.h>
+#include <string.h>
+
+LNV_EXTERN_C_BEGIN
+uint32_t lnv_text_layout_decoration_line_(const LnvTextLayout *layout, uint32_t index);
+LNV_EXTERN_C_END
+
+#define R2D_TEX_FAR 1e7f   /* a piece that is moved farther than this is not drawn: its place would not be a number any more */
+
+typedef struct R2dTexPiece_ {
+    LnvGlyphPiece piece;
+    LnvTextPieceAt_ at;
+    LnvVec2 move;            /* with the shift of its line */
+    LnvVec2 scale;
+    float rotation, opacity; /* 0: not drawn */
+} R2dTexPiece_;
+
+typedef struct R2dTex_ {
+    LnvCanvas *c;
+    LnvTextEngine *engine;
+    const LnvTextLayout *layout;
+    const LnvR2dTextDraw_ *d;
+    LnvVec2 origin;
+    R2dTexPiece_ *pieces;    /* NULL: nobody changes them */
+    uint32_t *by_x;          /* the pieces of each line from the left to the right */
+    uint32_t count;
+} R2dTex_;
+
+/* What a pass draws. */
+#define R2D_TEX_STROKES 1u   /* the outlines instead of the letters */
+#define R2D_TEX_PLAIN 2u     /* letters without colours of their own */
+#define R2D_TEX_COLOURED 4u  /* letters with them: emoji */
+
+/* ---- Pieces ---------------------------------------------------------------------------------- */
+
+static float r2d_tex_dx(const R2dTex_ *t, uint32_t line)
+{
+    return t->d->line_dx != NULL ? t->d->line_dx(t->d->line_user, line) : 0.0f;
+}
+
+static LnvMat3 r2d_tex_place(const R2dTex_ *t, const R2dTexPiece_ *p)
+{
+    const float cx = t->origin.x + p->piece.box.x + 0.5f * p->piece.box.w, cy = t->origin.y + p->piece.box.y + 0.5f * p->piece.box.h;
+    LnvMat3 m = lnv_mat3_mul(lnv_mat3_scale(p->scale.x, p->scale.y), lnv_mat3_translate(-cx, -cy));
+    if (p->rotation != 0.0f) m = lnv_mat3_mul(lnv_mat3_rotate(p->rotation), m);
+    return lnv_mat3_mul(lnv_mat3_translate(cx + p->move.x, cy + p->move.y), m);
+}
+
+static bool r2d_tex_is_turned(const R2dTexPiece_ *p)
+{
+    return p->scale.x != 1.0f || p->scale.y != 1.0f || p->rotation != 0.0f;
+}
+
+/* `box` with everything that is drawn for `p`, whose ink goes `pad` beyond its box. False: it is too far away. */
+static bool r2d_tex_add_box(const R2dTex_ *t, const R2dTexPiece_ *p, float pad, float box[4])
+{
+    const LnvMat3 m = r2d_tex_place(t, p);
+    uint32_t k;
+    for (k = 0u; k < 4u; ++k) {
+        const LnvVec2 q = lnv_mat3_transform_point(m, lnv_vec2(
+            t->origin.x + ((k & 1u) != 0u ? p->piece.box.x + p->piece.box.w + pad : p->piece.box.x - pad),
+            t->origin.y + ((k & 2u) != 0u ? p->piece.box.y + p->piece.box.h + pad : p->piece.box.y - pad)));
+        if (!(fabsf(q.x) < R2D_TEX_FAR) || !(fabsf(q.y) < R2D_TEX_FAR)) return false;
+        box[0] = fminf(box[0], q.x);
+        box[1] = fminf(box[1], q.y);
+        box[2] = fmaxf(box[2], q.x);
+        box[3] = fmaxf(box[3], q.y);
+    }
+    return true;
+}
+
+typedef struct R2dTexCollect_ {
+    R2dTex_ *t;
+    uint32_t most, line;
+    float dx;
+} R2dTexCollect_;
+
+static bool r2d_tex_collect(void *user, const LnvGlyphPiece *piece, const LnvTextPieceAt_ *at)
+{
+    R2dTexCollect_ *in = (R2dTexCollect_ *)user;
+    R2dTex_ *t = in->t;
+    R2dTexPiece_ *p;
+    LnvGlyphChange ch;
+    float box[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    uint32_t i;
+
+    if (t->count >= in->most) return false;
+    p = &t->pieces[t->count];
+    memset(p, 0, sizeof(*p));
+    p->piece = *piece;
+    p->piece.count = in->most;
+    p->at = *at;
+    ch.offset = lnv_vec2(0.0f, 0.0f);
+    ch.scale = lnv_vec2(1.0f, 1.0f);
+    ch.rotation = 0.0f;
+    ch.opacity = 1.0f;
+    {
+        const LnvGlyphPiece told = p->piece;   /* what the application gets is a copy */
+        t->d->change(t->d->user, &told, &ch);
+    }
+    if (t->count == 0u || in->line != piece->line) {
+        in->line = piece->line;
+        in->dx = r2d_tex_dx(t, piece->line);
+    }
+    p->move = lnv_vec2(ch.offset.x + in->dx, ch.offset.y);
+    p->scale = ch.scale;
+    p->rotation = ch.rotation;
+    if (isfinite(p->move.x) && isfinite(p->move.y) && isfinite(ch.scale.x) && isfinite(ch.scale.y) && isfinite(ch.rotation) &&
+        ch.opacity > 0.0f && r2d_tex_add_box(t, p, 0.0f, box)) {
+        p->opacity = ch.opacity < 1.0f ? ch.opacity : 1.0f;
+    }
+
+    /* Mostly they come in this order, or just the other way round. */
+    for (i = t->count; i > 0u && t->pieces[t->by_x[i - 1u]].piece.line == piece->line &&
+                       t->pieces[t->by_x[i - 1u]].piece.box.x > piece->box.x; --i) {
+        t->by_x[i] = t->by_x[i - 1u];
+    }
+    t->by_x[i] = t->count++;
+    return true;
+}
+
+/* ---- Letters --------------------------------------------------------------------------------- */
+
+static void r2d_tex_warn_no_outline(LnvRender2D *r, const LnvFontFace *face)
+{
+    static LnvAtomicU32 warned = {0u};
+    if (lnv_atomic_fetch_add_u32(&warned, 1u, LNV_ORDER_RELAXED) != 0u) return;
+    lnv_log_write(lnv_context_log_sink(r->ctx), LNV_LOG_WARN, "render2d", NULL, 0,
+                  "lnv_canvas_draw_text_layout_ex: the letters of \"%s\" are pictures, they get no outline", lnv_font_face_family(face));
+}
+
+static void r2d_tex_strokes(const R2dTex_ *t, const LnvGlyphRun *run, LnvVec2 origin, LnvColor8 color)
+{
+    const LnvPaint paint = lnv_paint_solid(color);
+    LnvStroke stroke;
+    uint32_t i;
+    stroke.width = 2.0f * t->d->outline_width;
+    stroke.align = LNV_STROKE_CENTER;
+    stroke.cap = LNV_STROKE_CAP_ROUND;
+    stroke.join = LNV_STROKE_JOIN_ROUND;
+    stroke.miter_limit = 0.0f;
+    for (i = 0u; i < run->glyph_count && t->c->error == LNV_OK; ++i) {
+        LnvPathData path;
+        LnvMat3 m;
+        const LnvResult res = lnv_text_glyph_outline(t->engine, run->face, run->glyphs[i], run->size, run->synthesis, &path);
+        if (res == LNV_ERR_NOT_FOUND) {
+            r2d_tex_warn_no_outline(t->c->r2d, run->face);
+            continue;
+        }
+        if (res == LNV_ERR_INVALID_DATA) continue; /* as when it is filled */
+        if (res != LNV_OK) {
+            lnv_r2d_canvas_fail_(t->c, res, "lnv_canvas_draw_text_layout_ex: no outline of a letter");
+            return;
+        }
+        if (path.verb_count == 0u) continue;
+        m = lnv_mat3_translate(origin.x + run->positions[i].x, origin.y + run->positions[i].y);
+        lnv_canvas_push_transform(t->c, &m);
+        lnv_canvas_stroke_path(t->c, &path, &stroke, &paint);
+        lnv_canvas_pop(t->c);
+    }
+}
+
+/* Glyphs `from` to `to` of a run. `color` NULL: that of the run. */
+static void r2d_tex_run(const R2dTex_ *t, uint32_t index, uint32_t from, uint32_t to, uint32_t what, const LnvColor8 *color, LnvVec2 origin)
+{
+    LnvGlyphRun run;
+    bool coloured;
+    if (!lnv_text_layout_run(t->layout, index, &run) || run.face == NULL) return;
+    if (to > run.glyph_count) to = run.glyph_count;
+    if (from >= to) return;
+    coloured = lnv_font_face_has_color(run.face);
+    if ((what & (coloured ? R2D_TEX_COLOURED : R2D_TEX_PLAIN)) == 0u) return;
+    run.glyphs += from;
+    run.positions += from;
+    run.glyph_count = to - from;
+    if (color != NULL) run.color = *color;
+    if ((what & R2D_TEX_STROKES) != 0u) r2d_tex_strokes(t, &run, origin, run.color);
+    else lnv_canvas_draw_glyph_run(t->c, t->engine, &run, origin);
+}
+
+typedef struct R2dTexSlice_ {
+    const R2dTex_ *t;
+    uint32_t what;
+    const LnvColor8 *color;
+    LnvVec2 origin;
+} R2dTexSlice_;
+
+static void r2d_tex_slice(void *user, uint32_t run, uint32_t from, uint32_t count)
+{
+    const R2dTexSlice_ *s = (const R2dTexSlice_ *)user;
+    if (s->t->c->error == LNV_OK) r2d_tex_run(s->t, run, from, from + count, s->what, s->color, s->origin);
+}
+
+static void r2d_tex_letters(const R2dTex_ *t, uint32_t what, const LnvColor8 *color)
+{
+    LnvCanvas *c = t->c;
+    uint32_t i, n;
+    if (t->pieces == NULL) {
+        n = lnv_text_layout_run_count(t->layout);
+        for (i = 0u; i < n && c->error == LNV_OK; ++i) {
+            LnvGlyphRun run;
+            if (!lnv_text_layout_run(t->layout, i, &run)) continue;
+            r2d_tex_run(t, i, 0u, run.glyph_count, what, color, lnv_vec2(t->origin.x + r2d_tex_dx(t, run.line), t->origin.y));
+        }
+        return;
+    }
+    for (i = 0u; i < t->count && c->error == LNV_OK; ++i) {
+        const R2dTexPiece_ *p = &t->pieces[i];
+        const bool turned = r2d_tex_is_turned(p);
+        R2dTexSlice_ s;
+        if (p->opacity <= 0.0f) continue;
+        s.t = t;
+        s.what = what;
+        s.color = color;
+        /* A piece that is only moved is drawn where it is then, on whole pixels like other text. */
+        s.origin = turned ? t->origin : lnv_vec2(t->origin.x + p->move.x, t->origin.y + p->move.y);
+        if (turned) {
+            const LnvMat3 m = r2d_tex_place(t, p);
+            lnv_canvas_push_transform(c, &m);
+        }
+        if (p->opacity < 1.0f) lnv_canvas_push_opacity(c, p->opacity);
+        if (p->at.more) lnv_text_layout_piece_glyphs_(t->layout, &p->piece, r2d_tex_slice, &s);
+        else r2d_tex_run(t, p->at.run, p->at.from, p->at.to, what, color, s.origin);
+        if (p->opacity < 1.0f) lnv_canvas_pop(c);
+        if (turned) lnv_canvas_pop(c);
+    }
+}
+
+/* ---- Lines under, through and over the text --------------------------------------------------- */
+
+#define R2D_TEX_UNCOLOURED 1u   /* those that have the colour of the text */
+#define R2D_TEX_OWN 2u          /* those that have one of their own */
+
+static void r2d_tex_decorations(const R2dTex_ *t, uint32_t which, const LnvColor8 *color)
+{
+    LnvCanvas *c = t->c;
+    const uint32_t n = lnv_text_layout_decoration_count(t->layout);
+    const LnvMat3 mp = lnv_r2d_canvas_phys_transform_(c);
+    const float scale_y = sqrtf(mp.m[3] * mp.m[3] + mp.m[4] * mp.m[4]);
+    uint32_t i, first = 0u;
+    if (n == 0u || scale_y <= 1e-6f) return;
+    for (i = 0u; i < n && c->error == LNV_OK; ++i) {
+        const uint32_t line = lnv_text_layout_decoration_line_(t->layout, i);
+        const bool own = t->d->decoration_color.a != 0u || lnv_text_layout_decoration_has_color_(t->layout, i);
+        LnvTextDecorationRect dec;
+        LnvTextLine ln;
+        LnvColor8 col;
+        float left, x, dx = 0.0f;
+        uint32_t k;
+        if ((which & (own ? R2D_TEX_OWN : R2D_TEX_UNCOLOURED)) == 0u || !lnv_text_layout_decoration(t->layout, i, &dec)) continue;
+        col = t->d->decoration_color.a != 0u ? t->d->decoration_color : !own && color != NULL ? *color : dec.color;
+        left = lnv_text_layout_line(t->layout, line, &ln) ? ln.x : dec.rect.x;
+        while (t->pieces != NULL && first < t->count && t->pieces[first].piece.line < line) first++;
+        if (first > 0u && (first >= t->count || t->pieces[first].piece.line != line)) {
+            for (first = 0u; first < t->count && t->pieces[first].piece.line < line;) first++; /* not in the order of the lines */
+        }
+        if (t->pieces == NULL || first >= t->count || t->pieces[first].piece.line != line) {
+            dx = r2d_tex_dx(t, line);
+            lnv_r2d_draw_decoration_one_(c, &dec, lnv_rect(t->origin.x + dec.rect.x + dx, t->origin.y + dec.rect.y, dec.rect.w, dec.rect.h),
+                                         t->origin.x + left + dx, col, 1.0f / scale_y);
+            continue;
+        }
+        /* Each part goes with the piece above it, a space with the piece at its left. Parts that go the same way are one. */
+        x = dec.rect.x;
+        for (k = first; k < t->count && t->pieces[t->by_x[k]].piece.line == line && c->error == LNV_OK;) {
+            const R2dTexPiece_ *p = &t->pieces[t->by_x[k]], *q = NULL;
+            float end = dec.rect.x + dec.rect.w;
+            for (k++; k < t->count && t->pieces[t->by_x[k]].piece.line == line; ++k) {
+                q = &t->pieces[t->by_x[k]];
+                if (q->move.x != p->move.x || q->move.y != p->move.y || q->opacity != p->opacity) {
+                    end = fminf(end, q->piece.box.x);
+                    break;
+                }
+            }
+            if (end <= x) continue;
+            if (p->opacity > 0.0f) {
+                if (p->opacity < 1.0f) lnv_canvas_push_opacity(c, p->opacity);
+                lnv_r2d_draw_decoration_one_(c, &dec, lnv_rect(t->origin.x + x + p->move.x, t->origin.y + dec.rect.y + p->move.y, end - x, dec.rect.h),
+                                             t->origin.x + left + p->move.x, col, 1.0f / scale_y);
+                if (p->opacity < 1.0f) lnv_canvas_pop(c);
+            }
+            x = end;
+        }
+    }
+}
+
+/* ---- Paints that are not one colour ------------------------------------------------------------ */
+
+/* Everything that is drawn, `more` DIP beyond the letters. Empty: nothing is. */
+static LnvRect r2d_tex_bounds(const R2dTex_ *t, float more)
+{
+    float box[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY}, pad = 4.0f, dx0 = 0.0f, dx1 = 0.0f;
+    LnvTextMetrics tm;
+    uint32_t i, n = lnv_text_layout_run_count(t->layout);
+    for (i = 0u; i < n; ++i) {   /* letters go beyond their boxes: slanted ones, tall marks */
+        LnvGlyphRun run;
+        if (lnv_text_layout_run(t->layout, i, &run)) pad = fmaxf(pad, 1.5f * run.size);
+    }
+    pad += more;
+    lnv_text_layout_metrics(t->layout, &tm);
+    if (t->pieces != NULL) {
+        for (i = 0u; i < t->count; ++i) {
+            if (t->pieces[i].opacity > 0.0f) (void)r2d_tex_add_box(t, &t->pieces[i], pad, box);
+        }
+    } else {
+        for (i = 0u; t->d->line_dx != NULL && i < tm.line_count; ++i) {
+            const float dx = r2d_tex_dx(t, i);
+            dx0 = fminf(dx0, dx);
+            dx1 = fmaxf(dx1, dx);
+        }
+        box[0] = t->origin.x - pad + dx0;
+        box[1] = t->origin.y - pad;
+        box[2] = t->origin.x + tm.width + pad + dx1;
+        box[3] = t->origin.y + tm.height + pad;
+    }
+    n = lnv_text_layout_decoration_count(t->layout);
+    for (i = 0u; i < n && box[0] <= box[2]; ++i) {
+        LnvTextDecorationRect dec;
+        if (!lnv_text_layout_decoration(t->layout, i, &dec)) continue;
+        box[0] = fminf(box[0], t->origin.x + dec.rect.x + dx0);
+        box[1] = fminf(box[1], t->origin.y + dec.rect.y);
+        box[2] = fmaxf(box[2], t->origin.x + dec.rect.x + dec.rect.w + dx1);
+        box[3] = fmaxf(box[3], t->origin.y + dec.rect.y + dec.rect.h);
+    }
+    return box[0] < box[2] && box[1] < box[3] ? lnv_rect(box[0], box[1], box[2] - box[0], box[3] - box[1]) : lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+/* One colour for `paint`: how strong the edges of letters are depends on how light they are. */
+static LnvColor8 r2d_tex_mean(const LnvPaint *paint)
+{
+    uint32_t i, r = 0u, g = 0u, b = 0u;
+    const uint32_t n = paint->stops != NULL && paint->kind != LNV_PAINT_SOLID && paint->kind != LNV_PAINT_PATTERN ? paint->stop_count : 0u;
+    if (n == 0u) return paint->color;
+    for (i = 0u; i < n; ++i) {
+        r += paint->stops[i].color.r;
+        g += paint->stops[i].color.g;
+        b += paint->stops[i].color.b;
+    }
+    return lnv_color8((uint8_t)(r / n), (uint8_t)(g / n), (uint8_t)(b / n), 255u);
+}
+
+/* Between these two, draw letters that say where `paint` is to be seen. False: a program without layers; draw it in one colour. */
+static bool r2d_tex_begin_paint(const R2dTex_ *t, const LnvCanvasPaint *paint, float more)
+{
+#if LNV_RENDER2D_HAS_FILTERS
+    LnvCanvasLayer layer = lnv_canvas_layer_default();
+    const LnvMat3 m = lnv_mat3_translate(t->origin.x, t->origin.y);
+    LnvCanvasShape all;
+    layer.bounds = r2d_tex_bounds(t, more);
+    if (layer.bounds.w <= 0.0f) return false;
+    all = lnv_canvas_shape_rect(lnv_rect(layer.bounds.x - t->origin.x, layer.bounds.y - t->origin.y, layer.bounds.w, layer.bounds.h));
+    lnv_canvas_push_layer(t->c, &layer);
+    lnv_canvas_push_transform(t->c, &m);
+    lnv_canvas_fill_shape(t->c, &all, paint);
+    lnv_canvas_pop(t->c);
+    layer.blend = LNV_CANVAS_BLEND_DST_IN;
+    lnv_canvas_push_blend_layer(t->c, &layer);
+    return true;
+#else
+    LNV_UNUSED(t);
+    LNV_UNUSED(paint);
+    LNV_UNUSED(more);
+    return false;
+#endif
+}
+
+static void r2d_tex_end_paint(const R2dTex_ *t)
+{
+    lnv_canvas_pop(t->c);
+    lnv_canvas_pop(t->c);
+}
+
+/* ---------------------------------------------------------------------------------------------- */
+
+static void r2d_tex_outline(const R2dTex_ *t)
+{
+    const LnvPaint *paint = &t->d->outline->paint;
+    LnvColor8 color = r2d_tex_mean(paint);
+    bool masked = false;
+    /* Where the outlines of two letters are over each other they are one line, not a darker one. */
+    if (paint->kind != LNV_PAINT_SOLID || paint->color.a != 255u) masked = r2d_tex_begin_paint(t, t->d->outline, t->d->outline_width);
+    if (masked) color.a = 255u;
+    r2d_tex_letters(t, R2D_TEX_STROKES | R2D_TEX_PLAIN, &color);
+    if (masked) r2d_tex_end_paint(t);
+}
+
+static void r2d_tex_fill(const R2dTex_ *t)
+{
+    const LnvPaint *paint = t->d->fill != NULL ? &t->d->fill->paint : NULL;
+    if (paint != NULL && paint->kind != LNV_PAINT_SOLID) {
+        LnvColor8 color = r2d_tex_mean(paint);
+        const bool masked = r2d_tex_begin_paint(t, t->d->fill, 0.0f);
+        if (masked) color.a = 255u;
+        r2d_tex_letters(t, R2D_TEX_PLAIN, &color);
+        r2d_tex_decorations(t, R2D_TEX_UNCOLOURED, &color);
+        if (masked) r2d_tex_end_paint(t);
+        r2d_tex_letters(t, R2D_TEX_COLOURED, NULL);
+        r2d_tex_decorations(t, R2D_TEX_OWN, NULL);
+        return;
+    }
+    r2d_tex_letters(t, R2D_TEX_PLAIN | R2D_TEX_COLOURED, paint != NULL ? &paint->color : NULL);
+    r2d_tex_decorations(t, R2D_TEX_UNCOLOURED | R2D_TEX_OWN, paint != NULL ? &paint->color : NULL);
+}
+
+/* What is not looked at here is looked at when it is drawn. */
+static bool r2d_tex_check_paint(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn)
+{
+    if (paint == NULL) return true;
+    if (paint->size < (uint32_t)sizeof(LnvCanvasPaint)) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: size %u of a paint is too small", fn, (unsigned)paint->size);
+        return false;
+    }
+    return paint->paint.kind > LNV_PAINT_CONIC_GRADIENT || lnv_r2d_check_paint_(c, &paint->paint, fn);
+}
+
+void lnv_r2d_draw_text_ex_(LnvCanvas *c, const LnvTextLayout *layout, LnvVec2 origin, const LnvR2dTextDraw_ *d)
+{
+    static const char fn[] = "lnv_canvas_draw_text_layout_ex";
+    R2dTex_ t;
+    const bool outlined = d->outline != NULL && d->outline_width > 0.0f;
+    bool group;
+
+    if (!lnv_r2d_canvas_usable_(c)) return;
+    if (!isfinite(d->outline_width) || d->outline_width < 0.0f) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: outline_width must be finite and >= 0", fn);
+        return;
+    }
+    if (!r2d_tex_check_paint(c, d->fill, fn) || !r2d_tex_check_paint(c, d->outline, fn)) return;
+    memset(&t, 0, sizeof(t));
+    if (!lnv_r2d_check_text_layout_(c, layout, origin, fn, &t.engine)) return;
+    if (c->scissor_empty || c->opacity <= 0.0f) return;
+    t.c = c;
+    t.layout = layout;
+    t.origin = origin;
+    t.d = d;
+    if (d->change != NULL) {
+        R2dTexCollect_ in;
+        in.t = &t;
+        in.most = lnv_text_layout_piece_count(layout);
+        in.line = 0u;
+        in.dx = 0.0f;
+        if (in.most > 0u) {
+            t.pieces = (R2dTexPiece_ *)lnv_arena_alloc(&c->r2d->frame_arena, (size_t)in.most * sizeof(R2dTexPiece_), LNV_R2D_ALIGNOF(R2dTexPiece_));
+            t.by_x = (uint32_t *)lnv_arena_alloc(&c->r2d->frame_arena, (size_t)in.most * sizeof(uint32_t), LNV_R2D_ALIGNOF(uint32_t));
+            if (t.pieces == NULL || t.by_x == NULL) {
+                lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+                return;
+            }
+            (void)lnv_text_layout_visit_pieces_(layout, r2d_tex_collect, &in);
+        }
+    }
+    /* Half visible, the outline must not be seen through the letters that are over it. */
+    group = outlined && d->parts == LNV_R2D_TEXT_ALL && c->opacity < 1.0f;
+    if (group) {
+        LnvCanvasLayer layer = lnv_canvas_layer_default();
+        layer.bounds = r2d_tex_bounds(&t, d->outline_width);
+        if (layer.bounds.w <= 0.0f) return;
+        lnv_canvas_push_layer(c, &layer);
+    }
+    if (outlined && (d->parts & LNV_R2D_TEXT_OUTLINE) != 0u) r2d_tex_outline(&t);
+    if ((d->parts & LNV_R2D_TEXT_FILL) != 0u && c->error == LNV_OK) r2d_tex_fill(&t);
+    if (group) lnv_canvas_pop(c);
+}
+
+void lnv_canvas_draw_text_layout_ex(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, const LnvTextDrawDesc *desc)
+{
+    LnvR2dTextDraw_ d;
+    if (desc == NULL) {
+        lnv_canvas_draw_text_layout(canvas, layout, origin);
+        return;
+    }
+    if (!lnv_r2d_canvas_usable_(canvas)) return;
+    if (desc->size < (uint32_t)sizeof(LnvTextDrawDesc)) {
+        lnv_r2d_canvas_fail_(canvas, LNV_ERR_INVALID_ARGUMENT, "lnv_canvas_draw_text_layout_ex: desc->size %u is too small", (unsigned)desc->size);
+        return;
+    }
+    memset(&d, 0, sizeof(d));
+    d.parts = LNV_R2D_TEXT_ALL;
+    d.fill = desc->fill;
+    d.outline = desc->outline;
+    d.outline_width = desc->outline_width;
+    d.change = desc->change;
+    d.user = desc->user;
+    lnv_r2d_draw_text_ex_(canvas, layout, origin, &d);
+}

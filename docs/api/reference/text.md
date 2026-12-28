@@ -600,6 +600,20 @@ typedef struct LnvTextDecorationRect {
 } LnvTextDecorationRect;
 ```
 
+#### `LnvGlyphPiece`
+
+```c
+typedef struct LnvGlyphPiece {
+    uint32_t index;                  /* 0, 1, 2 ... in reading order, over the whole layout */
+    uint32_t count;                  /* of all pieces */
+    uint32_t line;
+    size_t text_start, text_end;     /* bytes */
+    LnvRect box;                     /* DIP, relative to the layout origin: advance by line height */
+} LnvGlyphPiece;
+```
+
+One piece of text that moves as a whole. @stability experimental
+
 #### `lnv_text_layout_create`
 
 ```c
@@ -716,6 +730,32 @@ Query decoration rectangle `index`.
 @ownership Writes to caller-provided `out_rect`.
 @thread any
 @stability stable
+
+#### `lnv_text_layout_piece_count`
+
+```c
+LNV_API uint32_t lnv_text_layout_piece_count(const LnvTextLayout *layout);
+```
+
+How many pieces `layout` has that can move by themselves: letters with their marks, ligatures, whole words of scripts whose letters
+join or change each other (Arabic, Mongolian, Devanagari ...). Spaces are not counted.
+@return Number of pieces, or 0 for NULL.
+@ownership Value return.
+@thread any
+@stability experimental
+
+#### `lnv_text_layout_piece`
+
+```c
+LNV_API bool lnv_text_layout_piece(const LnvTextLayout *layout, uint32_t index, LnvGlyphPiece *out_piece);
+```
+
+Piece `index` in reading order. It is counted anew from the beginning each time: to go through all pieces of a long text, use the
+callback of lnv_canvas_draw_text_layout_ex.
+@return true if there is such a piece and `out_piece` was written.
+@ownership Writes to caller-provided `out_piece`.
+@thread any
+@stability experimental
 
 ### Hit testing, carets, selection and navigation (RFC-0008 §6)
 

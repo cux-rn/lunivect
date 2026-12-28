@@ -394,6 +394,16 @@ static void lnv_uifx_subtree_box_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
         return;
     }
     lnv_uifx_box_add_(box, xf, 0.0f, 0.0f, w, h);
+    if (lnv_ui_kind_(ui, n) == LNV_WIDGET_TEXT) {   /* EffectText: outlines go beyond the box, and letters come up from below it */
+        if (lnv_uifx_list_(ui, n, LNV_PROP_TEXT_OUTLINE_WIDTH, &v) && v.u.f > 0.0f) grow = v.u.f;
+        if (lnv_uifx_list_(ui, n, LNV_PROP_TEXT_REVEAL, &v) && v.u.f < 1.0f && lnv_uifx_list_(ui, n, LNV_PROP_TEXT_REVEAL_MODE, &v) &&
+            v.u.bits == LNV_PROP_TEXT_REVEAL_MODE_RISE) {
+            grow += 0.5f * n->inherit_cache.font_size + 2.0f;
+        }
+        grow = lnv_uifx_limit_(grow);
+        if (grow > 0.0f) lnv_uifx_box_add_(box, xf, -grow, -grow, w + grow, h + grow);
+        grow = 0.0f;
+    }
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_SHADOW) != 0u && lnv_uifx_list_(ui, n, LNV_PROP_BOX_SHADOW, &v)) {
         for (i = 0u; i < v.u.shadows.count; ++i) {
             const LnvUiShadow *s = &v.u.shadows.items[i];

@@ -424,6 +424,15 @@ typedef struct LnvTextDecorationRect {
     float thickness;                 /* DIP, of one line */
 } LnvTextDecorationRect;
 
+/** One piece of text that moves as a whole. @stability experimental */
+typedef struct LnvGlyphPiece {
+    uint32_t index;                  /* 0, 1, 2 ... in reading order, over the whole layout */
+    uint32_t count;                  /* of all pieces */
+    uint32_t line;
+    size_t text_start, text_end;     /* bytes */
+    LnvRect box;                     /* DIP, relative to the layout origin: advance by line height */
+} LnvGlyphPiece;
+
 /**
  * Lay out UTF-8 text: paragraphs, bidi (UAX #9), script itemization, font selection and fallback,
  * OpenType shaping (HarfBuzz hb-ot), line breaking (UAX #14 + platform SA breaks), truncation and
@@ -513,6 +522,26 @@ LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);
  */
 LNV_API bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index,
                                         LnvTextDecorationRect *out_rect);
+
+/**
+ * How many pieces `layout` has that can move by themselves: letters with their marks, ligatures, whole words of scripts whose letters
+ * join or change each other (Arabic, Mongolian, Devanagari ...). Spaces are not counted.
+ * @return Number of pieces, or 0 for NULL.
+ * @ownership Value return.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_text_layout_piece_count(const LnvTextLayout *layout);
+
+/**
+ * Piece `index` in reading order. It is counted anew from the beginning each time: to go through all pieces of a long text, use the
+ * callback of lnv_canvas_draw_text_layout_ex.
+ * @return true if there is such a piece and `out_piece` was written.
+ * @ownership Writes to caller-provided `out_piece`.
+ * @thread any
+ * @stability experimental
+ */
+LNV_API bool lnv_text_layout_piece(const LnvTextLayout *layout, uint32_t index, LnvGlyphPiece *out_piece);
 
 /* ==== Hit testing, carets, selection and navigation (RFC-0008 §6) ============================= */
 

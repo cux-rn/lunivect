@@ -153,6 +153,7 @@
         "docs/api/widgets/Dialog.md",
         "docs/api/widgets/Dock.md",
         "docs/api/widgets/DockSpace.md",
+        "docs/api/widgets/EffectText.md",
         "docs/api/widgets/FontPicker.md",
         "docs/api/widgets/Grid.md",
         "docs/api/widgets/Icon.md",
