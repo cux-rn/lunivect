@@ -782,8 +782,10 @@ typedef struct LnvUiBindEntry_ {
     LnvBindingConvertFn convert;
     void *user;
     uint64_t model_token;
+    uint32_t retry_flush_gen;
     bool subscribed;
     bool dirty;
+    bool retry_write;
     bool suppress_echo;
     bool echo_seen;
     bool cycle_reported;
@@ -809,6 +811,14 @@ static LnvUiBindEntry_ *lnv_uibind_get_(const LnvUi *ui, LnvSubscription h)
     return slot != NULL ? *slot : NULL;
 }
 
+static void lnv_uibind_set_retry_(LnvUi *ui, LnvUiBindEntry_ *be, bool on)
+{
+    if (be->retry_write == on) return;
+    be->retry_write = on;
+    if (on) ui->bind_retry_count++;
+    else if (ui->bind_retry_count > 0u) ui->bind_retry_count--;
+}
+
 static void lnv_uibind_mark_dirty_(LnvUi *ui, LnvUiBindEntry_ *be)
 {
     if (!be->dirty) {
@@ -827,6 +837,8 @@ static void lnv_uibind_model_changed_cb_(void *user, const char *path)
         be->echo_seen = true;
         return;
     }
+    /* RFC-0011 §9 Rule 3 (KI-2165): external model change supersedes any pending OOM write-back. */
+    lnv_uibind_set_retry_(be->ui, be, false);
     lnv_uibind_mark_dirty_(be->ui, be);
 }
 
@@ -938,6 +950,7 @@ static void lnv_uibind_release_raw_(LnvUi *ui, uint64_t raw)
 
     /* Invalidate the handle before calling the model's unsubscribe (user code), so a re-entrant cancel of the
        same binding is a no-op instead of a double free. */
+    lnv_uibind_set_retry_(ui, be, false);
     *slot = NULL;
     (void)lnv_handle_table_release(&ui->bindings, raw);
     if (be->subscribed && be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->unsubscribe != NULL) {
@@ -979,7 +992,9 @@ void lnv_uibind_destroy_(LnvUi *ui)
     lnv_vec_destroy(&ui->dirty_bindings);
 }
 
-LnvResult lnv_uibind_flush_(LnvUi *ui)
+static LnvResult lnv_uibind_push_entry_(LnvUi *ui, LnvSubscription bh, const LnvValue *val);
+
+static LnvResult lnv_uibind_flush_dirty_(LnvUi *ui)
 {
     LnvResult r = LNV_OK;
     size_t i = 0u, kept = 0u; /* the first `kept` ones in the queue are those whose value did not arrive */
@@ -1047,13 +1062,54 @@ LnvResult lnv_uibind_flush_(LnvUi *ui)
             ui->dirty_bindings.count = kept;
         }
     }
+    return r;
+}
+
+LnvResult lnv_uibind_flush_(LnvUi *ui)
+{
+    LnvResult r = lnv_uibind_flush_dirty_(ui);
+    if (ui->bind_retry_count > 0u) {
+        /* RFC-0011 §9 Rule 3 (KI-2165): retry OOM write-backs once per update with current widget value. */
+        uint32_t gen = ++ui->bind_retry_gen;
+        uint32_t cursor = 0u;
+        uint64_t raw = 0u;
+        void *payload = NULL;
+        while (lnv_handle_table_next(&ui->bindings, &cursor, &raw, &payload)) {
+            LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
+            if (be != NULL && be->mode == LNV_BINDING_TWO_WAY && be->retry_write && !be->dirty &&
+                be->retry_flush_gen != gen) {
+                LnvSubscription sh = be->self_handle;
+                LnvNode bnode = be->node;
+                LnvPropId bprop = be->prop_id;
+                LnvValue cur_val;
+                LnvResult gr;
+                be->retry_flush_gen = gen;
+                lnv_uibind_set_retry_(ui, be, false);
+                memset(&cur_val, 0, sizeof(cur_val));
+                gr = lnv_node_get(ui, bnode, bprop, &cur_val);
+                if (gr == LNV_ERR_OUT_OF_MEMORY) {
+                    be = lnv_uibind_get_(ui, sh);
+                    if (be != NULL && !be->dirty) lnv_uibind_set_retry_(ui, be, true);
+                    r = LNV_ERR_OUT_OF_MEMORY;
+                } else if (gr == LNV_OK) {
+                    if (lnv_uibind_push_entry_(ui, sh, &cur_val) == LNV_ERR_OUT_OF_MEMORY) {
+                        r = LNV_ERR_OUT_OF_MEMORY;
+                    }
+                }
+            }
+        }
+        if (ui->dirty_bindings.count > 0u || ui->bind_overflow) {
+            LnvResult r2 = lnv_uibind_flush_dirty_(ui);
+            if (r == LNV_OK) r = r2;
+        }
+    }
     lnv_ui_flush_deferred_destroys_(ui);
     return r;
 }
 
 bool lnv_uibind_needs_frame_(const LnvUi *ui)
 {
-    return ui->dirty_bindings.count > 0u || ui->bind_overflow;
+    return ui->dirty_bindings.count > 0u || ui->bind_overflow || ui->bind_retry_count > 0u;
 }
 
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub)
@@ -1137,9 +1193,13 @@ static LnvResult lnv_uibind_push_entry_(LnvUi *ui, LnvSubscription bh, const Lnv
         be = lnv_uibind_get_(ui, bh);
         if (be == NULL) return LNV_OK;
         if (cr != LNV_OK) {
+            if (cr == LNV_ERR_OUT_OF_MEMORY) {
+                if (!be->dirty) lnv_uibind_set_retry_(ui, be, true);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
             LNV_LOG_WARNF(ui->ctx, "ui", "binding convert(to_model) failed for path '%s' (err=%d)",
                           be->path, (int)cr);
-            return cr == LNV_ERR_OUT_OF_MEMORY ? cr : LNV_OK;
+            return LNV_OK;
         }
         out_v = &conv_val;
     }
@@ -1150,11 +1210,12 @@ static LnvResult lnv_uibind_push_entry_(LnvUi *ui, LnvSubscription bh, const Lnv
         lnv_uival_materialize_(ui, &saved_sv, &written_v);
         out_v = &written_v;
     } else {
-        /* OOM while copying a non-scalar converted value: let set() still run if caller's value is usable,
-         * or propagate OOM when KI-2165 retry is enabled. */
+        /* RFC-0011 §9 Rule 3 (KI-2165): OOM while preparing the value to write retries on next update. */
+        if (!be->dirty) lnv_uibind_set_retry_(ui, be, true);
         return LNV_ERR_OUT_OF_MEMORY;
     }
 
+    lnv_uibind_set_retry_(ui, be, false);
     be->dirty = false;
     be->suppress_echo = true;
     be->echo_seen = false;
@@ -1172,7 +1233,8 @@ static LnvResult lnv_uibind_push_entry_(LnvUi *ui, LnvSubscription bh, const Lnv
     be->echo_seen = false;
 
     if (sr == LNV_ERR_OUT_OF_MEMORY) {
-        /* RFC-0011 §9 Rule 3: OOM is not a rejection (handled by retry_write in KI-2165). */
+        /* RFC-0011 §9 Rule 3 (KI-2165): OOM is not a rejection; retry with current value on next update. */
+        if (!be->dirty) lnv_uibind_set_retry_(ui, be, true);
     } else if (sr != LNV_OK) {
         /* RFC-0011 §9 Rule 2 (KI-2138): model rejected set -> restore model's value on next update. */
         lnv_uibind_mark_dirty_(ui, be);
@@ -1211,6 +1273,23 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
              * do not write back to a binding that already has a newer model value waiting. */
             if (ui->bind_flushing && be->dirty) return;
             (void)lnv_uibind_push_entry_(ui, cur, val);
+            return;
+        }
+        cur = be->next_node_bind;
+    }
+}
+
+void lnv_uibind_mark_write_retry_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvSubscription cur;
+    if (n == NULL) return;
+    cur = n->first_bind;
+    while (cur.id != 0u) {
+        LnvUiBindEntry_ *be = lnv_uibind_get_(ui, cur);
+        if (be == NULL) break;
+        if (be->prop_id == prop_id && be->mode == LNV_BINDING_TWO_WAY) {
+            if (!be->dirty) lnv_uibind_set_retry_(ui, be, true);
             return;
         }
         cur = be->next_node_bind;

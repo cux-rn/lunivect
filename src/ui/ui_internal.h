@@ -1147,6 +1147,8 @@ struct LnvUi {
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
     bool bind_flushing;          /* lnv_uibind_flush_ runs, which must not begin again in a handler */
+    uint32_t bind_retry_count;   /* two-way bindings waiting to retry an OOM write-back (KI-2165) */
+    uint32_t bind_retry_gen;     /* monotonic flush generation so a retry runs at most once per update */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
     LnvNode bind_init_node;      /* property whose new binding is doing its initial pull before replacing the old one */
@@ -1937,6 +1939,7 @@ bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
+void lnv_uibind_mark_write_retry_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
 /* Asks the model of the binding of LNV_PROP_TEXT of `n`, or else of the ComboBox that `n` is the field of, how long its text is now, whether it
  * has told the UI of a change or not. If that is not `*io_len`, what it was the last time (SIZE_MAX: there was none), the property gets

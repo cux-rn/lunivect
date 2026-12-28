@@ -3351,6 +3351,497 @@ static void test_binding_model_reject_or_modify_restores_widget(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2165 (RFC-0011 §9 Rule 3): OOM in model->set or while building the text to write (TextArea)
+ * retries on subsequent update with the widget's current value, unless the model changes first. */
+static void test_binding_write_back_oom_retries_on_update(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId wid = 0u;
+    LnvNode box;
+    RandBindModel_ m;
+    LnvPropertyDesc pdesc;
+    LnvWidgetClassDesc wdesc;
+    LnvPropId pid = 0u;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    memset(&pdesc, 0, sizeof(pdesc));
+    pdesc.name = "oomVal2165";
+    pdesc.type = LNV_VALUE_INT32;
+    pdesc.flags = LNV_PROP_BINDABLE;
+    pdesc.default_value.type = LNV_VALUE_INT32;
+    pdesc.default_value.u.i = 1;
+    pdesc.min_value = 0.0f;
+    pdesc.max_value = 100.0f;
+    memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.size = (uint32_t)sizeof(wdesc);
+    wdesc.name = "OomBox2165";
+    wdesc.properties = &pdesc;
+    wdesc.property_count = 1u;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wdesc, &wid) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_find_property(ui, "oomVal2165", &pid) == LNV_OK);
+
+    box.id = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, wid, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &rb_model_vtbl_;
+    m.vals[0] = 5;
+
+    bd.model = &m.base;
+    bd.path = "p0";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, box, pid, &bd, NULL));
+    p5_step(ui, 100.0f, 100.0f, 16000000LL);
+
+    /* 1. set() OOMs -> widget keeps 30, model stays 5, needs_frame is true; second update still OOMs,
+     * third update succeeds with current value (35). */
+    m.next_set_mode = RB_SET_OOM;
+    LNV_CHECK_OK(lnv_node_set_int(ui, box, pid, 30));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, pid), 30);
+    LNV_CHECK_EQ_INT(m.vals[0], 5);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+
+    fi.width = 100.0f;
+    fi.height = 100.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 32000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_EQ_INT(lnv_ui_update(ui), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, pid), 30);
+    LNV_CHECK_EQ_INT(m.vals[0], 5);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+
+    /* Widget updates to 35 (still OOM), then memory returns -> update writes 35. */
+    LNV_CHECK_OK(lnv_node_set_int(ui, box, pid, 35));
+    m.next_set_mode = RB_SET_OK;
+    p5_step(ui, 100.0f, 100.0f, 48000000LL);
+    LNV_CHECK_EQ_INT(m.vals[0], 35);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, pid), 35);
+
+    /* 2. set() OOMs, then model changes externally before update -> model wins, no write-back. */
+    m.next_set_mode = RB_SET_OOM;
+    LNV_CHECK_OK(lnv_node_set_int(ui, box, pid, 40));
+    m.next_set_mode = RB_SET_OK;
+    m.set_calls[0] = 0u;
+    m.vals[0] = 77;
+    rb_notify_(&m, 0, "p0");
+    p5_step(ui, 100.0f, 100.0f, 64000000LL);
+    LNV_CHECK_EQ_U64(m.set_calls[0], 0u);
+    LNV_CHECK_EQ_INT(m.vals[0], 77);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, pid), 77);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+
+    /* 3. TextArea snapshot OOM during typing -> next update retries and delivers full document text. */
+    {
+        int64_t at;
+        bool saw_oom = false;
+        for (at = 0; at < 30; ++at) {
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvTrackingAllocator tr;
+            LnvAllocStats st0, st1;
+            LnvStore *st = NULL;
+            LnvNode ta;
+            LnvEvent tev;
+            LnvValue sv;
+            LnvContext *tctx = NULL;
+            LnvUi *tui = NULL;
+
+            lnv_tracking_allocator_init(&tr, NULL);
+            cd.allocator = &tr.iface;
+            LNV_REQUIRE(lnv_context_create(&cd, &tctx) == LNV_OK);
+            LNV_REQUIRE(lnv_store_create(tctx, NULL, &st) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(tctx, NULL, &tui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(tui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+
+            ta.id = 0u;
+            LNV_REQUIRE(lnv_node_create(tui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_append(tui, lnv_ui_root(tui), ta));
+            sv = p5_val_str("hi");
+            LNV_CHECK_OK(lnv_store_set(st, "doc", &sv));
+            bd = lnv_binding_desc_default();
+            bd.model = lnv_store_model(st);
+            bd.path = "doc";
+            bd.mode = LNV_BINDING_TWO_WAY;
+            LNV_CHECK_OK(lnv_node_bind(tui, ta, LNV_PROP_TEXT, &bd, NULL));
+            p5_step(tui, 200.0f, 100.0f, 16000000LL);
+            LNV_CHECK_OK(lnv_node_focus(tui, ta, LNV_FOCUS_POINTER));
+
+            memset(&tev, 0, sizeof(tev));
+            tev.type = LNV_EVENT_TEXT_INPUT;
+            tev.timestamp_ns = 32000000LL;
+            tev.u.text.text = " there";
+            LNV_CHECK_OK(lnv_ui_push_event(tui, &tev));
+
+            fi.width = 200.0f;
+            fi.height = 100.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = 32000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(tui, &fi));
+            lnv_tracking_allocator_stats(&tr, &st0);
+            lnv_tracking_allocator_fail_after(&tr, at);
+            (void)lnv_ui_update(tui);
+            lnv_tracking_allocator_fail_after(&tr, -1);
+            lnv_tracking_allocator_stats(&tr, &st1);
+
+            /* Next update with memory available must reconcile store with TextArea's live text! */
+            p5_step(tui, 200.0f, 100.0f, 48000000LL);
+            {
+                const char *ta_txt = lnv_node_get_string(tui, ta, LNV_PROP_TEXT, NULL);
+                LNV_CHECK_OK(lnv_store_get(st, "doc", &sv));
+                if (strcmp(ta_txt, sv.u.str.ptr) != 0) {
+                    lnv_test_failf(__FILE__, __LINE__, "TextArea OOM at=%d: widget=\"%s\" store=\"%s\"",
+                                   (int)at, ta_txt, sv.u.str.ptr);
+                }
+            }
+            if (st1.failed_count > st0.failed_count) saw_oom = true;
+
+            lnv_ui_destroy(tui);
+            lnv_store_destroy(st);
+            lnv_context_destroy(tctx);
+            lnv_tracking_allocator_destroy(&tr);
+            if (st1.failed_count == st0.failed_count) break;
+        }
+        LNV_CHECK(saw_oom);
+    }
+}
+
+typedef struct RbOracleSlot_ {
+    int32_t val;
+    bool bound;
+    int path;
+    LnvBindingMode mode;
+    bool dirty;
+    bool retry_write;
+} RbOracleSlot_;
+
+typedef struct RbOracle_ {
+    int32_t mval[4];
+    uint32_t set_calls[4];
+    uint32_t notify_calls[4];
+    RbOracleSlot_ slots[6];
+    int dirty_q[512];
+    int dirty_head;
+    int dirty_tail;
+} RbOracle_;
+
+static void rb_oracle_mark_dirty_(RbOracle_ *o, int si)
+{
+    if (!o->slots[si].dirty) {
+        o->slots[si].dirty = true;
+        o->dirty_q[o->dirty_tail++] = si;
+    }
+}
+
+static void rb_oracle_model_ext_(RbOracle_ *o, int pi, int32_t v)
+{
+    int i;
+    o->mval[pi] = v;
+    o->notify_calls[pi]++;
+    for (i = 0; i < 6; ++i) {
+        if (o->slots[i].bound && o->slots[i].path == pi) {
+            o->slots[i].retry_write = false;
+            rb_oracle_mark_dirty_(o, i);
+        }
+    }
+}
+
+static void rb_oracle_write_back_(RbOracle_ *o, int si, int set_mode, bool in_update)
+{
+    RbOracleSlot_ *s = &o->slots[si];
+    int pi, j;
+    int32_t wv;
+    if (!s->bound || s->mode != LNV_BINDING_TWO_WAY) return;
+    if (in_update && s->dirty) return;
+    pi = s->path;
+    wv = s->val;
+    o->set_calls[pi]++;
+    s->dirty = false;
+    if (set_mode == RB_SET_OOM) {
+        s->retry_write = true;
+        return;
+    }
+    s->retry_write = false;
+    if (set_mode == RB_SET_REJECT_ERR) {
+        rb_oracle_mark_dirty_(o, si);
+        return;
+    }
+    if (set_mode == RB_SET_REJECT_SILENT_NOTIFY) {
+        o->notify_calls[pi]++;
+        for (j = 0; j < 6; ++j) {
+            if (o->slots[j].bound && o->slots[j].path == pi && j != si) {
+                o->slots[j].retry_write = false;
+                rb_oracle_mark_dirty_(o, j);
+            }
+        }
+        if (o->mval[pi] != wv) rb_oracle_mark_dirty_(o, si);
+        return;
+    }
+    if (set_mode == RB_SET_MODIFY_NOTIFY) {
+        o->mval[pi] = (wv < 50) ? (wv + 1) : (wv - 1);
+        o->notify_calls[pi]++;
+        for (j = 0; j < 6; ++j) {
+            if (o->slots[j].bound && o->slots[j].path == pi && j != si) {
+                o->slots[j].retry_write = false;
+                rb_oracle_mark_dirty_(o, j);
+            }
+        }
+        rb_oracle_mark_dirty_(o, si);
+        return;
+    }
+    o->mval[pi] = wv;
+    o->notify_calls[pi]++;
+    for (j = 0; j < 6; ++j) {
+        if (o->slots[j].bound && o->slots[j].path == pi && j != si) {
+            o->slots[j].retry_write = false;
+            rb_oracle_mark_dirty_(o, j);
+        }
+    }
+}
+
+static void rb_oracle_set_prop_(RbOracle_ *o, int si, int32_t v, bool from_binding, int set_mode, bool in_update)
+{
+    RbOracleSlot_ *s = &o->slots[si];
+    bool is_a = (si % 2) == 0;
+    int32_t eff = is_a ? (v < 0 ? 0 : (v > 50 ? 50 : v)) : v;
+    if (s->val == eff && (!is_a || s->val == v)) return;
+    s->val = eff;
+    if (is_a && eff == 0 && o->slots[si + 1].val != 0) {
+        o->slots[si + 1].val = 0;
+        rb_oracle_write_back_(o, si + 1, set_mode, in_update);
+    }
+    if (!from_binding) {
+        rb_oracle_write_back_(o, si, set_mode, in_update);
+    }
+}
+
+static void rb_oracle_flush_dirty_(RbOracle_ *o, int set_mode)
+{
+    int round;
+    for (round = 0; round < 8 && o->dirty_head < o->dirty_tail; ++round) {
+        int end = o->dirty_tail;
+        while (o->dirty_head < end) {
+            int si = o->dirty_q[o->dirty_head++];
+            if (o->slots[si].bound && o->slots[si].dirty) {
+                int32_t mv = o->mval[o->slots[si].path];
+                o->slots[si].dirty = false;
+                rb_oracle_set_prop_(o, si, mv, true, set_mode, true);
+            }
+        }
+    }
+    if (o->dirty_head >= o->dirty_tail) {
+        o->dirty_head = 0;
+        o->dirty_tail = 0;
+    }
+}
+
+static void rb_oracle_update_(RbOracle_ *o, int set_mode)
+{
+    int i;
+    bool retry_tried[6] = {false, false, false, false, false, false};
+    rb_oracle_flush_dirty_(o, set_mode);
+    for (i = 0; i < 6; ++i) {
+        if (o->slots[i].bound && o->slots[i].retry_write && !o->slots[i].dirty && !retry_tried[i]) {
+            retry_tried[i] = true;
+            rb_oracle_write_back_(o, i, set_mode, true);
+        }
+    }
+    rb_oracle_flush_dirty_(o, set_mode);
+}
+
+static uint32_t rb_rng_(uint32_t *s)
+{
+    uint32_t x = *s;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *s = x;
+    return x;
+}
+
+static void test_binding_random_diff_two_way_rules(void)
+{
+    static const char *const k_paths[4] = {"p0", "p1", "p2", "p3"};
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId wid = 0u;
+    LnvNode nodes[3];
+    LnvSubscription subs[6];
+    RandBindModel_ model;
+    RbOracle_ oracle;
+    LnvPropertyDesc pdescs[2];
+    LnvWidgetClassDesc wdesc;
+    uint32_t rng = 0xB1D51701u;
+    int step, i;
+    int64_t ts = 1000000LL;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    memset(pdescs, 0, sizeof(pdescs));
+    pdescs[0].name = "rbValA";
+    pdescs[0].type = LNV_VALUE_INT32;
+    pdescs[0].flags = LNV_PROP_BINDABLE;
+    pdescs[0].default_value.type = LNV_VALUE_INT32;
+    pdescs[0].default_value.u.i = 10;
+    pdescs[0].min_value = -100.0f;
+    pdescs[0].max_value = 200.0f;
+    pdescs[1].name = "rbValB";
+    pdescs[1].type = LNV_VALUE_INT32;
+    pdescs[1].flags = LNV_PROP_BINDABLE;
+    pdescs[1].default_value.type = LNV_VALUE_INT32;
+    pdescs[1].default_value.u.i = 10;
+    pdescs[1].min_value = -100.0f;
+    pdescs[1].max_value = 200.0f;
+
+    memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.size = (uint32_t)sizeof(wdesc);
+    wdesc.name = "RandBindBox";
+    wdesc.properties = pdescs;
+    wdesc.property_count = 2u;
+    wdesc.callbacks = &rb_widget_cbs_;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wdesc, &wid) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_find_property(ui, "rbValA", &rb_prop_a_) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_find_property(ui, "rbValB", &rb_prop_b_) == LNV_OK);
+
+    memset(&model, 0, sizeof(model));
+    model.base.vtbl = &rb_model_vtbl_;
+    model.ui = ui;
+    memset(&oracle, 0, sizeof(oracle));
+    for (i = 0; i < 4; ++i) {
+        model.vals[i] = 10 + i * 5;
+        oracle.mval[i] = model.vals[i];
+    }
+    for (i = 0; i < 3; ++i) {
+        nodes[i].id = 0u;
+        LNV_REQUIRE(lnv_node_create(ui, wid, &nodes[i]) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), nodes[i]));
+        oracle.slots[i * 2].val = 10;
+        oracle.slots[i * 2 + 1].val = 10;
+    }
+    for (i = 0; i < 6; ++i) subs[i].id = 0u;
+
+    for (i = 0; i < 6; ++i) {
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        int pi = i % 4;
+        bd.model = &model.base;
+        bd.path = k_paths[pi];
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(ui, nodes[i / 2], (i % 2 == 0) ? rb_prop_a_ : rb_prop_b_, &bd, &subs[i]));
+        oracle.slots[i].bound = true;
+        oracle.slots[i].path = pi;
+        oracle.slots[i].mode = LNV_BINDING_TWO_WAY;
+        oracle.slots[i].val = oracle.mval[pi];
+    }
+    p5_step(ui, 200.0f, 200.0f, ts);
+
+    for (step = 0; step < 400; ++step) {
+        uint32_t op = rb_rng_(&rng) % 100u;
+        if (op < 25u) {
+            int pi = (int)(rb_rng_(&rng) % 4u);
+            int32_t nv = (rb_rng_(&rng) % 5u == 0u) ? 0 : (int32_t)(1u + (rb_rng_(&rng) % 50u));
+            model.vals[pi] = nv;
+            rb_notify_(&model, pi, k_paths[pi]);
+            rb_oracle_model_ext_(&oracle, pi, nv);
+        } else if (op < 55u) {
+            int si = (int)(rb_rng_(&rng) % 6u);
+            LnvPropId pid = (si % 2 == 0) ? rb_prop_a_ : rb_prop_b_;
+            int32_t nv = (rb_rng_(&rng) % 4u == 0u) ? (55 + (int32_t)(rb_rng_(&rng) % 20u))
+                                                     : (int32_t)(rb_rng_(&rng) % 51u);
+            int sm = (int)(rb_rng_(&rng) % 5u);
+            if (nv != oracle.slots[si].val) {
+                model.next_set_mode = sm;
+                LNV_CHECK_OK(lnv_node_set_int(ui, nodes[si / 2], pid, nv));
+                rb_oracle_set_prop_(&oracle, si, nv, false, sm, false);
+                model.next_set_mode = RB_SET_OK;
+            }
+        } else if (op < 70u) {
+            int si = (int)(rb_rng_(&rng) % 6u);
+            LnvPropId pid = (si % 2 == 0) ? rb_prop_a_ : rb_prop_b_;
+            LnvBindingDesc bd = lnv_binding_desc_default();
+            uint32_t kind = rb_rng_(&rng) % 4u;
+            bd.model = &model.base;
+            if (kind == 0u || kind == 1u) {
+                LnvResult r;
+                bd.path = (kind == 0u) ? "bad_err" : "bad_type";
+                bd.mode = (rb_rng_(&rng) & 1u) ? LNV_BINDING_TWO_WAY : LNV_BINDING_ONE_TIME;
+                r = lnv_node_bind(ui, nodes[si / 2], pid, &bd, NULL);
+                LNV_CHECK(r != LNV_OK);
+            } else {
+                int pi = (int)(rb_rng_(&rng) % 4u);
+                LnvSubscription nsub;
+                nsub.id = 0u;
+                bd.path = k_paths[pi];
+                bd.mode = (kind == 2u) ? LNV_BINDING_TWO_WAY : LNV_BINDING_ONE_WAY;
+                model.next_set_mode = RB_SET_OK;
+                LNV_CHECK_OK(lnv_node_bind(ui, nodes[si / 2], pid, &bd, &nsub));
+                subs[si] = nsub;
+                oracle.slots[si].bound = true;
+                oracle.slots[si].path = pi;
+                oracle.slots[si].mode = bd.mode;
+                oracle.slots[si].dirty = false;
+                oracle.slots[si].retry_write = false;
+                rb_oracle_set_prop_(&oracle, si, oracle.mval[pi], true, RB_SET_OK, false);
+            }
+        } else if (op < 78u) {
+            int si = (int)(rb_rng_(&rng) % 6u);
+            if (oracle.slots[si].bound) {
+                lnv_ui_unsubscribe(ui, subs[si]);
+                subs[si].id = 0u;
+                oracle.slots[si].bound = false;
+                oracle.slots[si].dirty = false;
+                oracle.slots[si].retry_write = false;
+            }
+        } else {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvResult ur;
+            int sm = (rb_rng_(&rng) % 5u == 0u) ? RB_SET_OOM : RB_SET_OK;
+            model.next_set_mode = sm;
+            ts += 16000000LL;
+            fi.width = 200.0f;
+            fi.height = 200.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = ts;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            ur = lnv_ui_update(ui);
+            LNV_CHECK(ur == LNV_OK || (sm == RB_SET_OOM && ur == LNV_ERR_OUT_OF_MEMORY));
+            rb_oracle_update_(&oracle, sm);
+            model.next_set_mode = RB_SET_OK;
+
+            for (i = 0; i < 6; ++i) {
+                int32_t got = lnv_node_get_int(ui, nodes[i / 2], (i % 2 == 0) ? rb_prop_a_ : rb_prop_b_);
+                if (got != oracle.slots[i].val) {
+                    lnv_test_failf(__FILE__, __LINE__,
+                                   "step %d slot %d (node %d prop %c): got=%d expected=%d (bound=%d path=%d)",
+                                   step, i, i / 2, (i % 2 == 0) ? 'A' : 'B', got, oracle.slots[i].val,
+                                   (int)oracle.slots[i].bound, oracle.slots[i].path);
+                    goto done;
+                }
+            }
+            for (i = 0; i < 4; ++i) {
+                if (model.vals[i] != oracle.mval[i] || model.set_calls[i] != oracle.set_calls[i] ||
+                    model.notify_calls[i] != oracle.notify_calls[i]) {
+                    lnv_test_failf(__FILE__, __LINE__,
+                                   "step %d path p%d: model=(val=%d set=%u ntf=%u) oracle=(val=%d set=%u ntf=%u)",
+                                   step, i, model.vals[i], model.set_calls[i], model.notify_calls[i],
+                                   oracle.mval[i], oracle.set_calls[i], oracle.notify_calls[i]);
+                    goto done;
+                }
+            }
+        }
+    }
+
+done:
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -3368,6 +3859,8 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.pending_model_value_not_overwritten_during_flush",
      test_binding_pending_model_value_not_overwritten_during_flush},
     {"ui.binding.model_reject_or_modify_restores_widget", test_binding_model_reject_or_modify_restores_widget},
+    {"ui.binding.write_back_oom_retries_on_update", test_binding_write_back_oom_retries_on_update},
+    {"ui.binding.random_diff_two_way_rules", test_binding_random_diff_two_way_rules},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 
