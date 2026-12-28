@@ -117,6 +117,7 @@
 | T3-LAY-01 | Layout v1 词法/语法/绿红 CST/增量解析/格式化 | RFC-0015 | done（PR #116，CI） |
 | T3-LAY-02 | Layout v1 语义、绑定字节码、`.lnvlb` 与 `layoutc` | LAY-01 | done（PR #118、#121，CI；KI-053 10k 行解析已降至 16.87 ms 并结项） |
 | T3-LAY-03 | Layout v1 运行时加载器、绑定 VM 与差量热重载 | LAY-02, UI-04 | done（PR #119，CI） |
+| T3-LAY-04 | 组件的参数可以绑定数据（`RFC-0044`）：`{ Card; title = bind "user.name"; }`，也能双向；`when = param "x"` 按值判断 | LAY-03 | implemented（untested on macOS, Android, iOS；`docs/handoff/2026-12-28-T3-LAY-04-component-binding.md`） |
 | T3-VAL-01 | `apps/player-demo` 与 Phase 3 基准套件（`T3-BENCH-03`） | AUD-02, MED-01, UI-04, LAY-03 | done（PR #120，CI）；`player-demo` 体验验收 `blocked (待负责人验收)` |
 | T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | done（PR #122、#129、#176，CI；agy、Claude Code 29/30 及 Gemini 网页版 3 轮 30/30（附隔离与相似度说明）已入库；外部付费多模型额度待负责人决定） |
 
@@ -251,7 +252,7 @@
 | T5-WB-03 | `ToolBar` + `StatusBar`（`RFC-0028` §11 PR 3） | T5-WB-01 | done (CI)（Neon，PR #429，2026-12-23；未在 macOS 与读屏软件上测试） |
 | T5-WB-04 | `CommandPalette`（模糊匹配、`LnvPaletteQuery *` 引用计数取消令牌，`RFC-0028` §11 PR 4） | T5-WB-01 | done (CI)（Neon，PR #430，2026-12-23；列表刷新时的操作见 `KI-330`；未在 macOS 与读屏软件上测试） |
 | T5-WB-05 | `LnvUndoStack`（Core）+ `LnvSettings`（Core，三层原子设置存储与 `fuzz_settings_json`）（`RFC-0028` §11 PR 5） | T5-RFC-03 | done (CI)（Neon、Claude，`LnvUndoStack` PR #372；`LnvSettings` PR #422，经 #435 合入，2026-12-23）；`TextField`/`TextArea` 空栈防穿透专项测试 not started |
-| T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | not started |
+| T5-WB-06 | 文档标签增强（脏圆点、固定与 `"pinned"` JSON、MRU `Ctrl+Tab`）+ Gallery Workbench 演示页（`RFC-0028` §11 PR 6） | T5-UI-07, T5-WB-02–05 | implemented (untested on Android/iOS)（Neon 写、Claude 审，2026-12-28，见 `docs/handoff/2026-12-28-T5-WB-06-document-tabs.md`） |
 | T5-UI-11 | 应用自己写控件，第 1、2 部分（`RFC-0043` §4–§8、§10）：能滚动的基类 `ScrollArea`，从有状态的控件派生不再崩溃，取得文本引擎、字体、主题令牌和剪贴板，默认样式规则，通知读屏软件 | T7-TOUCH-01 | done (CI)（Claude，PR #505、#510，2026-12-26；没有用真的读屏软件试过，见 `docs/handoff/2026-12-26-T5-UI-11-scroll-area.md`、`docs/handoff/2026-12-26-T5-UI-11-part-2.md`）（1.0 · 核心 `UI`） |
 | T5-UI-12 | `.lnvl` 认识应用的控件：`LnvLayoutSchema`、`layoutc --widgets`、`lnvl-ls`（`RFC-0043` §9） | T5-UI-11 | done (CI)（Claude，PR #513，2026-12-27，见 `docs/handoff/2026-12-26-T5-UI-12-lnvl-widgets.md`）（1.0 · `Layout`） |
 | T5-UI-13 | 指南“怎么写一个完整的控件”、例子、没有窗口的测试宿主、生成的主题令牌表；换一个没看过源码的 AI 再做一次盲测（`RFC-0043` §12、§14.3） | T5-UI-11, T5-UI-12 | done (CI)（Claude，PR #515，2026-12-27，见 `docs/handoff/2026-12-27-T5-UI-13-widget-guide.md`；§14.3 的盲测做了：十条要求都做到，查出的缺口在 `T5-UI-14`；换成节点图再测一次，正在做）（1.0 · 文档） |
@@ -304,7 +305,7 @@
 | T6-FX-04a | Render2D 辉光 `LNV_FILTER_BLOOM`，接到控件的 `filter`、布局文件与动画（`RFC-0029` §3.4） | T6-FX-03, T6-FX-10a | done (CI)（Claude，PR #466，2026-12-24；Metal 参考图 PR #472；没有在手机、平板上测速度） |
 | T6-FX-04b | Render2D 帧反馈、网格扭曲、自定义滤镜模式、内置效果与光效预设、UI 子树离屏纹理源（`RFC-0029` §3.5–3.7） | T6-FX-04a, T7-GPU-01 | not started |
 | T6-FX-05 | Render2D 背景滤镜、Backdrop Root、液态玻璃与设备丢失恢复（`RFC-0029` §4） | T6-FX-01, T6-FX-03, T7-GPU-01 | in progress（Claude；背景滤镜 PR #418 与液态玻璃 PR #425 已合入；自适应着色、背景放大镜、静态背景复用 not started） |
-| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | in progress（Render2D 部分 PR #517 已合入，2026-12-27，`docs/handoff/2026-12-27-T6-FX-06-strokes-fills.md`；控件的 `edgeFade` 属性与 `lnv_scroll_area_push_view`：Neon，2026-12-28） |
+| T6-FX-06 | Render2D 完整 Porter-Duff/扩展混合模式、描边增强、网格/菱形/图案填充与渐隐边缘蒙版（`RFC-0029` §5.1–5.4） | T6-FX-01, T6-FX-02, T6-FX-05 | implemented（untested on iOS 和 Android；Render2D 部分 PR #517，2026-12-27，`docs/handoff/2026-12-27-T6-FX-06-strokes-fills.md`；控件的 `edgeFade` 与 `lnv_scroll_area_push_view` PR #531，2026-12-28，`docs/handoff/2026-12-28-T6-FX-06-edge-fade.md`） |
 | T6-FX-07 | Text 装饰扩展（`RFC-0045` §4，随 `T5-REF-12` 做）、文字效果与逐字形动画（`RFC-0029` §5.5，精确接口未写） | T6-FX-03 | not started |
 | T6-FX-08 | 2D 透视/3D 图层、`Render3D` 嵌入视图、2D 粒子与粒子文字（`RFC-0029` §6.1–6.2） | T6-FX-03, T6-R3D-02 | not started |
 | T6-FX-09 | GPU 透明交换链、`Platform` 窗口材质（`RFC-0029` §7；`LnvSystemPrefs.reduced_transparency` 移到 `T6-FX-10a`） | T6-RFC-03, T6-FX-05 | not started |

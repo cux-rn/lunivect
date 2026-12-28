@@ -235,9 +235,13 @@
     "family": 180,
     "accessibleHidden": 181,
     "textDrag": 182,
-    "textDecoration": 183,
-    "textDecorationColor": 184,
-    "textDecorationStyle": 185
+    "edgeFade": 183,
+    "TabView.dirty": 184,
+    "TabView.pinned": 185,
+    "tabSwitchMode": 186,
+    "textDecoration": 187,
+    "textDecorationColor": 188,
+    "textDecorationStyle": 189
   },
   "events": {
     "onChange": 256,

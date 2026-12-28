@@ -236,6 +236,8 @@ typedef struct LnvUiScrollRange_ {
     bool   wants_goal;          /* in: the motion is for the row that the widget was last asked to show */
     bool   has_goal;            /* out: `goal` is how far that is now; positive = towards the end */
     bool   slants;              /* out: a finger moves it along both axes at the same time */
+    bool   no_bounce;           /* out: stop at the ends with no overscroll rubber-banding */
+    bool   from_right;          /* out: x begins at the right edge, `back[0]` is there: a table from right to left */
     double goal[2];
 } LnvUiScrollRange_;
 
@@ -310,6 +312,10 @@ typedef struct LnvUiClassHooks_ {
     /* What text_pending asks about is final now, as if the user had left the widget. `over`: a drag has taken something out of it or put
      * it back; else one starts there. Runs handlers. */
     void (*text_commit)(LnvUi *ui, LnvNode node, bool over);
+    /* What belongs to `draw` but has another place in the order: first with `over` false, below the children and in their clip, so that
+     * the rows fade with what is on them; then with `over` true, above the children and outside of it, for the border. Not called for
+     * a class with a `draw` of its own, which replaces all of it. */
+    void (*draw_more)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -1137,7 +1143,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 21u
+#define LNV_UI_BUILTIN_STR_COUNT_ 24u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1179,6 +1185,7 @@ struct LnvUi {
     uint32_t internal_cmd_listener_dispatch_depth;
     void *icon_registry;         /* opaque LnvUiIconRegistry_ owned by ui_icons.c */
     void *keymap_state;          /* opaque LnvUiKeymapState_ owned by ui_keymap.c */
+    struct LnvUiTabSwitch_ *tab_switch; /* NULL unless Ctrl+Tab MRU switcher is active */
     uint32_t chord_timeout_ms;   /* [200, 10000], default 1500 */
     bool chord_pending;
     LnvShortcut chord_first;     /* active first stroke when chord_pending == true */
@@ -1445,6 +1452,10 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
  * these, or a deep tree would lose the whole frame (KI-2012). */
 void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
+/* borderThickness, and 0 for what is negative. */
+LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n);
+/* Clip the content of `n` to `rect`, with the fade that its edgeFade asks for. Ends with lnv_canvas_pop. */
+void lnv_uidraw_push_view_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect rect);
 /* `n` with everything in it, at the place that its parent gives it. */
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n);
 
@@ -1660,6 +1671,8 @@ double lnv_uiscroll_max_(double content, double insets, double view);
 double lnv_uiscroll_nearest_(double pos, double top, double bottom, double avail);
 /* The size that a notch of the wheel must not go beyond. */
 LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n);
+/* How far the content fades at each edge now (edgeFade, RFC-0029 §5.4); all 0: not at all. */
+LnvInsets lnv_uiscroll_edge_fade_(const LnvUi *ui, const LnvUiNode_ *n);
 
 /* ui_text_ext.c (RFC-0038 §2.1, §2.2) */
 /* `out` has room for LNV_UI_MAX_FONT_FEATURES. False: not a valid value, and `out` is undefined. */
@@ -1947,8 +1960,52 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
 void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool had_old_states,
                                 uint32_t old_states);
 
+/* ui_tab_switch.c (T5-WB-06, RFC-0028 §8.3–8.4): shared MRU Ctrl+Tab switcher */
+typedef struct LnvUiTabSwitchItem_ {
+    uint64_t    key;
+    const char *title;
+    size_t      title_len;
+    const char *icon_name;
+    bool        pinned;
+    bool        dirty;
+} LnvUiTabSwitchItem_;
+
+typedef struct LnvUiTabSwitchOps_ {
+    LnvResult (*collect)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec *out_keys, uint64_t *out_active_key);
+    bool      (*describe)(const LnvUi *ui, const LnvUiNode_ *n, uint64_t key, LnvUiTabSwitchItem_ *out);
+    void      (*activate)(LnvUi *ui, LnvNode widget, uint64_t key);
+    LnvVec   *(*mru_vec)(const LnvUi *ui, LnvUiNode_ *n, bool *out_is_mru);
+} LnvUiTabSwitchOps_;
+
+void lnv_uitsw_mru_touch_(const LnvUi *ui, LnvUiNode_ *n, const LnvUiTabSwitchOps_ *ops, uint64_t key);
+void lnv_uitsw_mru_remove_(LnvVec *mru, uint64_t key);
+void lnv_uitsw_mru_reset_mode_(LnvUi *ui, LnvNode widget, LnvVec *mru, bool to_mru, uint64_t active_key);
+bool lnv_uitsw_begin_(LnvUi *ui, LnvNode widget, const LnvUiTabSwitchOps_ *ops, int step, int64_t event_ts_ns);
+bool lnv_uitsw_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev);
+void lnv_uitsw_step_(LnvUi *ui);
+void lnv_uitsw_check_(LnvUi *ui);
+void lnv_uitsw_cancel_(LnvUi *ui);
+void lnv_uitsw_node_leaving_(LnvUi *ui, LnvNode node);
+void lnv_uitsw_item_removed_(LnvUi *ui, LnvNode widget, uint64_t key);
+bool lnv_uitsw_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns);
+void lnv_uitsw_draw_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+
+typedef struct LnvUiTabSwitchTestState_ {
+    bool active;
+    bool shown;
+    uint32_t count;
+    uint32_t selected;
+    uint32_t scroll_top;
+    LnvRect popup_rect;
+} LnvUiTabSwitchTestState_;
+bool lnv_uitsw_state_for_test_(const LnvUi *ui, LnvUiTabSwitchTestState_ *out);
+
 /* widgets/widget_tab_view.c (RFC-0014 §7) */
-void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index);
+void lnv_w_tab_view_on_child_removed_(LnvUi *ui, LnvUiNode_ *tab_node, uint32_t removed_index, LnvNode removed_page);
+void lnv_w_tab_view_on_child_inserted_(LnvUi *ui, LnvNode tab_view, LnvNode child);
+uint32_t lnv_w_tab_view_visual_to_page_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t vis_idx);
+uint32_t lnv_w_tab_view_page_to_visual_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t page_idx);
+uint32_t lnv_w_tab_view_pinned_count_(const LnvUi *ui, const LnvUiNode_ *n);
 /* `page`, a child of the TabView, goes in front of the child `before`, or to the end. The page in view stays in view, and nothing in
  * it hears of this. Only when all pages are in their places does selectedIndex follow, once. */
 LnvResult lnv_w_tab_view_move_page_(LnvUi *ui, LnvNode tab_view, LnvNode page, LnvNode before);
@@ -1996,6 +2053,8 @@ void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewpo
 
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
+/* Append that text to `out`, with `a` for {0} and `b` for {1}. */
+LnvResult lnv_ui_append_builtin_str_(const LnvUi *ui, LnvUiStringId id, uint32_t a, uint32_t b, LnvStrBuf *out);
 
 /* Around a function of the application that only gives something to read, such as the text of a row. The caller is in the
  * middle of its work, so nothing in the UI may change until the function returns: as during layout and draw, whatever would

@@ -1167,6 +1167,47 @@ LNV_API void      lnv_settings_remove_listener(LnvSettings *s, LnvSettingsListen
 - 新增枚举属性 `tabSwitchMode`（`LINEAR = 0` / `MRU = 1`）：`TabView` 默认 `LINEAR`（零破坏既有单测），`DockSpace` 默认 `MRU`（可设回 `LINEAR`）；
 - 严格使用物理 `LNV_MOD_CTRL`（不使用 `LNV_MOD_PRIMARY`，避免与 macOS `Cmd+Tab` 冲突）：按住 `Ctrl` 按 `Tab`/`Shift+Tab` 冻结 `mru[]` 快照、步进预览并展示轻量 MRU 切换弹层，松开 `Ctrl` 提交并提升目标至 `mru[0]`，`Escape` 或失焦取消并恢复原活动页。
 
+### 8.4 实现前补的细节（2026-12-28）
+
+**次序**
+1. 页的下标就是子节点的次序，固定不固定都不变。`selectedIndex` 和所有事件里的下标都是它。标签条先画固定的，再画其余的，两组各按下标排。方向键、`Home`、`End`、线性的 `Ctrl+Tab` 和读屏软件，走的都是看到的次序。
+2. 换位置（`RFC-0040` §5.3）只能在自己那一组里，过不了分界线。给应用的下标仍是页的下标；“放在这一组最后”就是放在这组下标最大的那一页后面。应用照做以后，看到的次序和松手时画的一样。
+
+**样子**
+3. 固定的标签把关闭钮换成图钉，图钉只是标记，不能点。标签放不下时，它们跟着标签条一起滚动，不钉在头上。
+4. 没有保存的标签，关闭位画圆点；鼠标在标签上、标签有键盘焦点或关闭钮按着时换成 `×`。触摸屏没有悬停，点圆点就是点关闭钮。不能关闭的和固定的标签，圆点在标题后面，占的宽度要排版，所以 `dirty` 也影响排版。
+5. 图钉和圆点在高对比度下仍看得见，颜色取自主题。
+
+**关不掉**
+6. 固定的标签：没有关闭钮，中键、`Ctrl+W`、`Delete`、读屏软件的关闭动作都不请求关闭，也不把按键吃掉。应用自己调用 `lnv_dock_space_remove_panel`、销毁页，照常。
+
+**按最近使用切换**
+7. 记的是页，不是下标。正看着的页变了就提到最前；没有看过的页排在后面，按看到的次序。禁用的页跳过。`TabView` 是 `LINEAR` 时不分配这份列表；运行时改成 `MRU`，从正看着的页开始。
+8. 按住 `Ctrl` 期间只移动列表里的高亮，**不换页**，所以不会一路发 `onTabChange`。松开才换一次。第一次按下选的是上一页。
+9. 弹层在按住 150 毫秒以后才出现，快速点一下 `Ctrl+Tab` 不闪。最多同时显示 12 行，多了滚动；每行有图标、标题、图钉、圆点。点一行就换到那一页。只有一页能换时什么也不出现，按键照旧往上传。
+10. 弹层不拿焦点。一个 `LnvUi` 同时只有一次切换，按键先给它：`Ctrl` 松开就提交；来了一个不带 `Ctrl` 的按键，说明松开的事件丢了，也提交；`Escape`、窗口失去焦点、控件被隐藏或销毁就取消。列表里的页中途没了，从列表里拿掉，高亮落在下一行。
+11. 高亮变了，读屏软件念出标题和“第几个，共几个”；后面这句是内置文字 `LNV_UI_STR_TAB_POSITION`（`"{0} of {1}"`），应用可以翻译。
+12. `DockSpace` 的列表是全部面板，包括在别的窗口里的；提交就是 `lnv_dock_space_activate_panel`。它以前是线性的，现在默认 `MRU`，写进 `CHANGELOG.md`。
+13. 两个控件用同一份代码。
+
+**保存**
+14. 布局 JSON 里每组的 `"pinned"` 只认这一组 `panels` 里有的编号；认不得的、重复的，处理办法和 `panels` 一样。`dirty` 不保存。组里的 `panels` 仍按下标的次序存。
+
+### 8.5 用公共接口写工作台时发现缺的（2026-12-28 补）
+
+写 Gallery 的 “Workbench” 页时记下来的。
+
+1. **标题能改**：文件另存以后标签要换名字，现在只能删掉再加。
+   ```c
+   LNV_API LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *panel_id, const char *title_utf8);
+   LNV_API LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                char *out_buf, size_t buf_cap, size_t *out_len);
+   ```
+   `NULL` 或空串显示 `panel_id`，查询时得到的也是空串，长度 0。上限和 `LnvDockPanelDesc::title_utf8` 一样。复制的办法和 `lnv_dock_space_active_panel` 一样。改了要重新排版，浮动窗口的标题跟着换，告诉读屏软件。标题不进布局 JSON。
+2. **图标**：`LnvDockPanelDesc` 末尾加 `const char *icon_name`（默认 `NULL`），另有 `lnv_dock_space_set_panel_icon(ui, dock, panel_id, icon_name)`。画在标题前面，和 `TabView.iconName` 一样；`Ctrl+Tab` 的列表里也有。名字的上限是 `LNV_UI_MAX_ICON_NAME_BYTES`，没有注册的名字什么也不画，位置照留。标签窄到放不下图标加 24 DIP 的字时不画图标。
+3. **默认值**：`lnv_menu_model_item_default()`、`lnv_tool_bar_item_desc_default()`、`lnv_status_section_desc_default()`，都是头文件里的 `LNV_INLINE`。最后一个的 `visible` 是 `true`：清零以后忘了写它，整段状态栏就看不见。
+4. **不改的**：`onTabCloseRequested` 和 `onPanelClose` 名字不对称，两个都已经在用，留着，指南里写明两者是一回事。
+
 ---
 
 ## 9. 错误码、硬上限与安全边界汇总

@@ -13,6 +13,7 @@
 #include "ui_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 /* ==== Shared Helpers ========================================================================= */
@@ -729,6 +730,113 @@ static void re_bind_store_cb(void *user, const char *path)
 {
     LNV_UNUSED(path);
     re_bind_act((ReBindCtl *)user);
+}
+
+/* A model that still needs the path after it has told the others: they may have taken the binding away. */
+typedef struct PathModel {
+    LnvModel base;
+    LnvValue value;
+    ReBindCtl *c;
+    char last[32];
+} PathModel;
+
+static LnvResult path_model_get(LnvModel *m, const char *path, LnvValue *out)
+{
+    LNV_UNUSED(path);
+    *out = ((PathModel *)m)->value;
+    return LNV_OK;
+}
+
+static LnvResult path_model_set(LnvModel *m, const char *path, const LnvValue *v)
+{
+    PathModel *pm = (PathModel *)m;
+    pm->value = *v;
+    re_bind_act(pm->c);
+    snprintf(pm->last, sizeof(pm->last), "%s", path);
+    return LNV_OK;
+}
+
+static LnvResult path_model_subscribe(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(path);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    *out_token = 1u;
+    return LNV_OK;
+}
+
+static void path_model_unsubscribe(LnvModel *m, uint64_t token)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(token);
+}
+
+static void *wipe_alloc(void *user, size_t size, size_t align)
+{
+    LNV_UNUSED(user);
+    return lnv_alloc(lnv_default_allocator(), size, align);
+}
+
+static void *wipe_realloc(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LNV_UNUSED(user);
+    return lnv_realloc(lnv_default_allocator(), ptr, old_size, new_size, align);
+}
+
+static void wipe_free(void *user, void *ptr, size_t size, size_t align)
+{
+    LNV_UNUSED(user);
+    if (ptr != NULL) memset(ptr, 'x', size);
+    lnv_free(lnv_default_allocator(), ptr, size, align);
+}
+
+/* The path is good until `set` returns, also if the binding is gone before that (KI-2238). */
+static void test_binding_path_outlives_binding(void)
+{
+    static const LnvModelVtbl vtbl = {(uint32_t)sizeof(LnvModelVtbl), path_model_get, path_model_set, path_model_subscribe,
+                                      path_model_unsubscribe};
+    LnvAllocator wipe = lnv_allocator_init();
+    LnvContextDesc cd = lnv_context_desc_default();
+    int action;
+    wipe.alloc = wipe_alloc;
+    wipe.realloc = wipe_realloc;
+    wipe.free = wipe_free;
+    cd.allocator = &wipe;
+    for (action = RE_ACT_NONE; action <= RE_ACT_CLEAR; ++action) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        LnvNode n = {0u};
+        PathModel pm;
+        ReBindCtl c;
+        LnvValue v;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &n) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), n) == LNV_OK);
+        memset(&c, 0, sizeof(c));
+        c.ui = ui;
+        c.node = n;
+        c.prop = LNV_PROP_OPACITY;
+        memset(&pm, 0, sizeof(pm));
+        pm.base.vtbl = &vtbl;
+        pm.value = p5_val_f32(0.5f);
+        pm.c = &c;
+        bd.model = &pm.base;
+        bd.path = "rows[12].opacity";
+        bd.mode = LNV_BINDING_TWO_WAY;
+        LNV_CHECK_OK(lnv_node_bind(ui, n, LNV_PROP_OPACITY, &bd, &c.sub));
+        c.action = action;
+        v = p5_val_f32(0.25f);
+        LNV_CHECK_OK(lnv_node_set(ui, n, LNV_PROP_OPACITY, &v));
+        LNV_CHECK_EQ_INT(c.action, RE_ACT_NONE);
+        LNV_CHECK(strcmp(pm.last, "rows[12].opacity") == 0);
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
 }
 
 /* Binding converters and models are user code: they may cancel the binding or destroy the node while
@@ -2732,6 +2840,7 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
     {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},
     {"ui.binding.reentry_convert_and_model", test_binding_reentry_convert_and_model},
+    {"ui.binding.path_outlives_binding", test_binding_path_outlives_binding},
     {"ui.binding.qa_store_conic_gradient_angle", test_qa_store_conic_gradient_angle},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);

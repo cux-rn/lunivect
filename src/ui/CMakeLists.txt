@@ -33,6 +33,7 @@ set(LNV_UI_SOURCES
     ui_icons.c
     ui_keymap.c
     ui_menu_model.c
+    ui_tab_switch.c
     widgets/widget_common.c
     widgets/widget_basic.c
     widgets/widget_controls.c

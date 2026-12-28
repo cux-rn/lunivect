@@ -1551,6 +1551,19 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                     if (!br_u32_(&nr, &pa.sym_prop) || !br_u8_(&nr, &pa.is_bind) || !br_u32_(&nr, &pa.val_or_bcod)) goto fail;
                     if (pa.sym_prop >= doc->sym_count || pa.is_bind > 1u) goto fail;
                     if (pa.is_bind ? (pa.val_or_bcod >= doc->bcod_count) : (pa.val_or_bcod >= doc->val_count)) goto fail;
+                    if (n.kind == LNVL_SNODE_COMPONENT_REF) {
+                        if (doc->syms[pa.sym_prop].kind != LNVL_SYM_PROP || doc->syms[pa.sym_prop].name_str == 0u) goto fail;
+                        if (pa.is_bind != 0u && doc->bcods[pa.val_or_bcod].mode == LNVL_BIND_MODE_TWOWAY) {
+                            const LnvlSemaBcod *twb = &doc->bcods[pa.val_or_bcod];
+                            const uint8_t *bc_bytes = doc->bcod_bytes + twb->code_start;
+                            if (twb->is_pure_path != 1u || twb->dep_count != 1u || twb->code_len != 4u ||
+                                bc_bytes[0] != LNVL_OP_LOAD_PATH || bc_bytes[1] != 0u ||
+                                bc_bytes[2] != 0u || bc_bytes[3] != LNVL_OP_RET) {
+                                set_err_(out_err_buf, err_cap, "lnvlb: twoway component parameter must be a pure static path");
+                                goto fail;
+                            }
+                        }
+                    }
                     if (doc->prop_assign_count == doc->prop_assign_cap) {
                         uint32_t nc = doc->prop_assign_cap == 0u ? 32u : doc->prop_assign_cap * 2u;
                         LnvlSemaPropAssign *nb = (LnvlSemaPropAssign *)lnv_realloc(

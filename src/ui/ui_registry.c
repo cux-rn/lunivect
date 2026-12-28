@@ -239,6 +239,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"canReorder", LNV_PROP_CAN_REORDER},
     {"dropPlaces", LNV_PROP_DROP_PLACES},
     {"textDrag", LNV_PROP_TEXT_DRAG},
+    {"edgeFade", LNV_PROP_EDGE_FADE},
     {"date", LNV_PROP_DATE},
     {"firstDayOfWeek", LNV_PROP_FIRST_DAY_OF_WEEK},
     {"maxDate", LNV_PROP_MAX_DATE},
@@ -254,6 +255,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"color", LNV_PROP_COLOR},
     {"showAlpha", LNV_PROP_SHOW_ALPHA},
     {"family", LNV_PROP_FAMILY},
+    {"TabView.dirty", LNV_PROP_TAB_VIEW_DIRTY},
+    {"TabView.pinned", LNV_PROP_TAB_VIEW_PINNED},
+    {"tabSwitchMode", LNV_PROP_TAB_SWITCH_MODE},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */

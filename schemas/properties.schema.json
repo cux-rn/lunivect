@@ -20,8 +20,10 @@
     "SplitView.minSize",
     "SplitView.size",
     "TabView.closable",
+    "TabView.dirty",
     "TabView.disabled",
     "TabView.iconName",
+    "TabView.pinned",
     "TabView.title",
     "acceptTab",
     "accessibleDescription",
@@ -59,6 +61,7 @@
     "dropActions",
     "dropPlaces",
     "dropTypes",
+    "edgeFade",
     "editable",
     "enabled",
     "estimatedItemExtent",
@@ -164,6 +167,7 @@
     "tabOverflow",
     "tabPlacement",
     "tabSize",
+    "tabSwitchMode",
     "text",
     "textAlign",
     "textDecoration",
@@ -412,6 +416,22 @@
         "render"
       ]
     },
+    "TabView.dirty": {
+      "id": 184,
+      "owner": "TabView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
+      ]
+    },
     "TabView.disabled": {
       "id": 101,
       "owner": "TabView",
@@ -422,6 +442,8 @@
       "bindable": true,
       "animatable": false,
       "affects": [
+        "measure",
+        "arrange",
         "render",
         "semantics"
       ]
@@ -438,6 +460,22 @@
       "affects": [
         "measure",
         "render"
+      ]
+    },
+    "TabView.pinned": {
+      "id": 185,
+      "owner": "TabView",
+      "type": "Bool",
+      "default": false,
+      "attached": true,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
       ]
     },
     "TabView.title": {
@@ -1002,6 +1040,20 @@
       "bindable": true,
       "animatable": false,
       "affects": []
+    },
+    "edgeFade": {
+      "id": 183,
+      "owner": "ListView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ],
+      "min": 0.0
     },
     "editable": {
       "id": 127,
@@ -2610,6 +2662,21 @@
       "min": 1,
       "max": 16
     },
+    "tabSwitchMode": {
+      "id": 186,
+      "owner": "DockSpace",
+      "type": "Enum",
+      "default": "mru",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [],
+      "values": [
+        "linear",
+        "mru"
+      ]
+    },
     "text": {
       "id": 70,
       "owner": "Button",
@@ -2648,7 +2715,7 @@
       ]
     },
     "textDecoration": {
-      "id": 183,
+      "id": 187,
       "owner": "Text",
       "type": "Flags",
       "default": [],
@@ -2667,7 +2734,7 @@
       ]
     },
     "textDecorationColor": {
-      "id": 184,
+      "id": 188,
       "owner": "Text",
       "type": "Color",
       "default": "#00000000",
@@ -2680,7 +2747,7 @@
       ]
     },
     "textDecorationStyle": {
-      "id": 185,
+      "id": 189,
       "owner": "Text",
       "type": "Enum",
       "default": "solid",

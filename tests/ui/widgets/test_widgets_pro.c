@@ -4397,8 +4397,9 @@ static void test_pro_dock_space_keyboard_equivalents_and_semantics(void)
     LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "alpha"));
     rt_step_(f.ui, 16 * LNV_NS_PER_MS);
 
-    /* Focus inside descendant button: Ctrl+Tab cycles forward (alpha -> beta -> gamma -> alpha),
+    /* Focus inside descendant button: LINEAR Ctrl+Tab cycles forward (alpha -> beta -> gamma -> alpha),
      * Ctrl+Shift+Tab cycles backward (alpha -> gamma -> beta -> alpha), and Super+Tab is ignored! */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, dock, LNV_PROP_TAB_SWITCH_MODE, LNV_PROP_TAB_SWITCH_MODE_LINEAR));
     LNV_CHECK_OK(lnv_node_focus(f.ui, inner_btn, LNV_FOCUS_PROGRAM));
     ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_SUPER, 24 * LNV_NS_PER_MS);
     LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
@@ -4906,11 +4907,12 @@ static void test_pro_dock_space_split_focus_shortcuts_nested_splitter_and_close_
     LNV_CHECK_EQ_U64(close_ctx.h1_calls, 1u);
     LNV_CHECK(strcmp(close_ctx.h1_seen, "A") == 0);
 
-    /* 2. Consecutive Ctrl+Tab across still-visible split groups:
+    /* 2. Consecutive LINEAR Ctrl+Tab across still-visible split groups:
      *    - Forward #1: A -> B (even though B is already active and A remains visible; focus MUST move to B!)
      *    - Forward #2: B -> C (even though B remains visible and C has no focusable child; focus MUST leave B!)
      *    - Reverse #1 (Ctrl+Shift+Tab): C -> B (focus returns to B!)
      *    - Ctrl+W after switching: MUST emit close request ONLY for B! */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, dock, LNV_PROP_TAB_SWITCH_MODE, LNV_PROP_TAB_SWITCH_MODE_LINEAR));
     ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 32 * LNV_NS_PER_MS);
     LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
     LNV_CHECK(strcmp(buf, "B") == 0);
@@ -5108,6 +5110,7 @@ static void test_pro_dock_space_ctrl_tab_cross_group_focus_reentrancy(void)
                                      ds_ctrl_tab_reenter_cb_, &ctx, NULL));
         }
 
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, dock, LNV_PROP_TAB_SWITCH_MODE, LNV_PROP_TAB_SWITCH_MODE_LINEAR));
         ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 32 * LNV_NS_PER_MS);
         LNV_CHECK_EQ_U64(ctx.cb_calls, 1u);
         /* Outer interrupted Ctrl+Tab MUST NOT emit any stale onActivePanelChange after callback returns! */
@@ -6401,7 +6404,8 @@ static void test_pro_dock_space_floating_lifecycle_and_rollback(void)
         LNV_CHECK_EQ_INT(lnv_dock_space_dock_panel(f.ui, dock, "editor", "inspector", LNV_DOCK_DROP_LEFT, 0.5f),
                          LNV_ERR_INVALID_ARGUMENT);
 
-        /* Ctrl+Tab cycles across docked panels AND floating panels. */
+        /* Ctrl+Tab in LINEAR mode cycles across docked panels AND floating panels. */
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, dock, LNV_PROP_TAB_SWITCH_MODE, LNV_PROP_TAB_SWITCH_MODE_LINEAR));
         LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "editor"));
         LNV_CHECK(lnv_ui_active_viewport(f.ui) == LNV_VIEWPORT_MAIN);
         memset(&ev, 0, sizeof(ev));

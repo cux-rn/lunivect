@@ -14,6 +14,7 @@ Workspace docking container with arbitrary splits, tabbed groups, keyboard switc
 | `splitterThickness` | `LNV_PROP_SPLITTER_THICKNESS` | `Float` | `4.0` | bindable | Visual and layout thickness of each split divider bar in DIP. |
 | `allowFloating` | `LNV_PROP_ALLOW_FLOATING` | `Bool` | `true` | bindable | Whether panels in this DockSpace may be detached into floating viewports. |
 | `allowClose` | `LNV_PROP_ALLOW_CLOSE` | `Bool` | `true` | bindable | Whether closable panels display a close button and accept close requests. |
+| `tabSwitchMode` | `LNV_PROP_TAB_SWITCH_MODE` | `Enum` | `"mru"` | bindable | Ctrl+Tab / Ctrl+Shift+Tab switching order across panels: most-recently-used with switcher popup (mru, default) or visual linear order (linear). |
 
 ## Events
 

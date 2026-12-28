@@ -330,7 +330,8 @@
         "tabBarHeight",
         "splitterThickness",
         "allowFloating",
-        "allowClose"
+        "allowClose",
+        "tabSwitchMode"
       ],
       "events": [
         "onLayoutChange",
@@ -430,7 +431,8 @@
         "contentInsets",
         "smoothScroll",
         "canReorder",
-        "dropPlaces"
+        "dropPlaces",
+        "edgeFade"
       ],
       "events": [
         "onSelectionChange",
@@ -609,7 +611,8 @@
         "scrollBarStyle",
         "scrollBarVisibility",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "edgeFade"
       ],
       "events": [
         "onScroll"
@@ -629,7 +632,8 @@
         "scrollOffset",
         "scrollBarStyle",
         "contentInsets",
-        "smoothScroll"
+        "smoothScroll",
+        "edgeFade"
       ],
       "events": [
         "onScroll"
@@ -749,11 +753,14 @@
         "tabPlacement",
         "tabBarAlignment",
         "tabOverflow",
+        "tabSwitchMode",
         "canReorder",
         "TabView.title",
         "TabView.iconName",
         "TabView.closable",
-        "TabView.disabled"
+        "TabView.disabled",
+        "TabView.dirty",
+        "TabView.pinned"
       ],
       "events": [
         "onTabChange",
@@ -779,7 +786,8 @@
         "contentInsets",
         "smoothScroll",
         "canReorder",
-        "dropPlaces"
+        "dropPlaces",
+        "edgeFade"
       ],
       "events": [
         "onSelectionChange",
@@ -838,7 +846,8 @@
         "scrollBarStyle",
         "contentInsets",
         "smoothScroll",
-        "textDrag"
+        "textDrag",
+        "edgeFade"
       ],
       "events": [
         "onChange",
@@ -932,7 +941,8 @@
         "contentInsets",
         "smoothScroll",
         "canReorder",
-        "dropPlaces"
+        "dropPlaces",
+        "edgeFade"
       ],
       "events": [
         "onSelectionChange",

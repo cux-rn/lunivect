@@ -388,7 +388,7 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
 }
 
 static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, lnv_text_sel_cursor_cb_, NULL, NULL, NULL, NULL,
-                                                  lnv_wb_text_layout_, NULL, NULL, NULL, NULL, NULL};
+                                                  lnv_wb_text_layout_, NULL, NULL, NULL, NULL, NULL, NULL};
 
 static const LnvWidgetCallbacks lnv_cb_text_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),

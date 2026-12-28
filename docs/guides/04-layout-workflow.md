@@ -58,7 +58,29 @@
 - **事件处理器**直接写处理器名字符串（`onClick = "on_inc"`），C 侧用 `lnv_ui_register_handler` 按同一名字注册；事件发生时按名字查找，没有注册的名字不调用任何函数；
 - **绑定**用 `bind "表达式"`（或 `bind { "表达式", mode = "twoway" }`），表达式写在字符串里，例如 `bind "fmt('Count: {0}', count)"`；
 - **带点的附加属性必须使用方括号引号语法**：`["Grid.row"] = 0`、`["Dock.side"] = "left"`、`["SplitView.size"] = 260`、`["TabView.title"] = "General"`；
-- **组件与条件/重复**：组件写在 `{ Library; ... }` 中，形如 `{ Component; name = "SectionCard"; params = { ... }; { 模板根节点 }; }`，用 `{ Slot; }` 或 `{ Slot; name = "footer"; }` 接收调用方子节点（调用方子节点用 `slot = "footer"` 指向具名插槽，外层组件也可直接把 `{ Slot; }` 转交给内层组件；`Slot` 不能作为模板根或 `Repeat` 的直接项模板，需包在容器控件内）；主题写作 `{ Theme; name = "custom"; base = "dark"; tokens = { ... }; }`（`tokens` 中不可写 `nil`，可引用同主题写在前面的令牌，无 `base` 时不可引用内置令牌）；条件显示写作 `when = bind "flag"`；重复写作 `{ Repeat; items = bind "tracks"; key = "id"; { 行模板 }; }`，行模板中用 `item`、`index` 引用当前行；
+- **组件与条件/重复**：组件写在 `{ Library; ... }` 中，形如 `{ Component; name = "SectionCard"; params = { ... }; { 模板根节点 }; }`，用 `{ Slot; }` 或 `{ Slot; name = "footer"; }` 接收调用方子节点（调用方子节点用 `slot = "footer"` 指向具名插槽，外层组件也可直接把 `{ Slot; }` 转交给内层组件；`Slot` 不能作为模板根或 `Repeat` 的直接项模板，需包在容器控件内）；主题写作 `{ Theme; name = "custom"; base = "dark"; tokens = { ... }; }`（`tokens` 中不可写 `nil`，可引用同主题写在前面的令牌，无 `base` 时不可引用内置令牌）；条件显示写作 `when = bind "flag"` 或 `when = param "show"`；重复写作 `{ Repeat; items = bind "tracks"; key = "id"; { 行模板 }; }`，行模板中用 `item`、`index` 引用当前行（带 `key` 的行换序时原地复用，保留焦点与输入状态）；
+- **组件参数绑定（RFC-0044）**：调用组件时参数可传 `bind`（单向、`twoway`、`onetime`）、外层 `param` 或带绑定的 `tr(...)`，模板里属性、表达式、`when`、`tr` 实参、内联 `style`（含 `[":hover"]` 等状态子规则）与嵌套子组件参数都会随模型联动更新。取值严格按 **模型值 → 调用处 `fallback` → 参数 `default` → 缺失** 的顺序，双向绑定（`mode = "twoway"`）须为静态路径且仅在模板内直接写 `prop = param "x"`（或直接逐层转交）时写回模型；模板内无写回点却传 `twoway` 时报 `LNVL6007` 警告：
+
+```lnvl
+--! lnvl 1
+{ Library;
+    { Component;
+        name = "FormField";
+        params = {
+            label = "String";
+            value = "String";
+            error = { type = "String", default = "" };
+        };
+        { Column;
+            gap = 4;
+            { Text; text = param "label"; };
+            { TextField; text = param "value"; };
+            { Text; when = bind "param.error ~= ''"; text = param "error"; };
+        };
+    };
+}
+-- 调用处：{ FormField; label = "Email"; value = bind { "form.email", mode = "twoway" }; error = bind "form.emailError"; }
+```
 - **动态下标限制（v1）**：每条模型路径最多包含一个动态下标（如 `tracks[index].title`），总路径段数上限 16 段；
 - **数值格式**：浮点数解析与 `fmt` 格式化严格采用与 locale 无关的 `"C"` 规则（小数点始终为 `.`）。
 

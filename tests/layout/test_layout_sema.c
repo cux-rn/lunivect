@@ -2347,6 +2347,42 @@ static void test_tr_and_inline_style_rules(void)
     }
 }
 
+/* The 65th parameter of a component is refused where it is declared, not where it is used. */
+static void test_component_param_limit(void)
+{
+    uint32_t count;
+    for (count = 64u; count <= 66u; ++count) {
+        char text[2400];
+        size_t n = 0u;
+        uint32_t i;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r;
+        static const char head[] = "--! lnvl 1\n{ Library; { Component; name = \"Many\"; params = {";
+        static const char tail[] = " }; { Text; text = param \"p63\"; }; }; }\n";
+        memcpy(text, head, sizeof(head) - 1u);
+        n = sizeof(head) - 1u;
+        for (i = 0u; i < count; ++i) {
+            char one[32];
+            const int w = snprintf(one, sizeof(one), " p%u = \"String\";", (unsigned)i);
+            LNV_REQUIRE(w > 0 && (size_t)w < sizeof(one) && n + (size_t)w + sizeof(tail) <= sizeof(text));
+            memcpy(text + n, one, (size_t)w);
+            n += (size_t)w;
+        }
+        memcpy(text + n, tail, sizeof(tail));
+        r = run_sema_(text, NULL, &doc, &diags);
+        if (count == 64u) {
+            LNV_CHECK_OK(r);
+        } else {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_PARSE);
+            LNV_CHECK_EQ_U64(diags->count, 1u);
+            LNV_CHECK(has_diag_code_(diags, "LNVL3003"));
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+}
+
 /* KI-1310: Slot as template root or direct Repeat child fails at compile time; forwarded & named slots pass. */
 static void test_slot_placement_and_named_target(void)
 {
@@ -2453,6 +2489,230 @@ static void test_slot_targets(void)
     }
 }
 
+/* RFC-0044 §2.4 & §4: LNVL6007 warning for read-only twoway component params, LNVL4003, and .lnvlb twoway validation. */
+static void test_rfc0044_param_binding_and_binary(void)
+{
+    static const char *const warn_cases[] = {
+        /* 0: used only in expression */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"C\"; params = { v = \"String\" }; { Text; text = bind \"param.v\"; }; };\n"
+        "  { Component; name = \"U\"; { C; v = bind { \"form.x\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+        /* 1: used only in when */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"C\"; params = { b = \"Bool\" }; { Panel; { Text; when = param \"b\"; text = \"ok\"; }; }; };\n"
+        "  { Component; name = \"U\"; { C; b = bind { \"form.on\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+        /* 2: used only in tr() */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"C\"; params = { v = \"String\" }; { Text; text = tr(\"k\", param \"v\"); }; };\n"
+        "  { Component; name = \"U\"; { C; v = bind { \"form.x\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+        /* 3: assigned only to non-bindable property (Dialog.modal) */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"C\"; params = { b = \"Bool\" }; { Dialog; modal = param \"b\"; }; };\n"
+        "  { Component; name = \"U\"; { C; b = bind { \"form.m\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+        /* 4: forwarded as expression bind "param.v" instead of direct param "v" */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"In\"; params = { v = \"String\" }; { TextField; text = param \"v\"; }; };\n"
+        "  { Component; name = \"Out\"; params = { v = \"String\" }; { In; v = bind \"param.v\"; }; };\n"
+        "  { Component; name = \"U\"; { Out; v = bind { \"form.x\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+        /* 5: unused parameter */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"C\"; params = { v = \"String\" }; { Text; text = \"static\"; }; };\n"
+        "  { Component; name = \"U\"; { C; v = bind { \"form.x\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+    };
+    static const char *const clean_cases[] = {
+        /* 0: direct writable property */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"C\"; params = { v = \"String\" }; { TextField; text = param \"v\"; }; };\n"
+        "  { Component; name = \"U\"; { C; v = bind { \"form.x\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+        /* 1: direct forwarding through 2 layers to TextField */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"In\"; params = { v = \"String\" }; { TextField; text = param \"v\"; }; };\n"
+        "  { Component; name = \"Out\"; params = { v = \"String\" }; { In; v = param \"v\"; }; };\n"
+        "  { Component; name = \"U\"; { Out; v = bind { \"form.x\", mode = \"twoway\" }; }; };\n"
+        "}\n",
+        /* 2: oneway and onetime never emit LNVL6007 */
+        "--! lnvl 1\n{ Library;\n"
+        "  { Component; name = \"C\"; params = { a = \"String\", b = \"String\" }; { Text; text = bind \"param.a .. param.b\"; }; };\n"
+        "  { Component; name = \"U\"; { C; a = bind \"form.a\"; b = bind { \"form.b\", mode = \"onetime\" }; }; };\n"
+        "}\n",
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(warn_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(warn_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK || !has_diag_code_(diags, "LNVL6007")) {
+            lnv_test_failf(__FILE__, __LINE__, "warn case %u failed: r=%d has_LNVL6007=%d",
+                           (unsigned)i, (int)r, (int)has_diag_code_(diags, "LNVL6007"));
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(clean_cases); i++) {
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r = run_sema_(clean_cases[i], NULL, &doc, &diags);
+        if (r != LNV_OK || has_diag_code_(diags, "LNVL6007")) {
+            lnv_test_failf(__FILE__, __LINE__, "clean case %u failed: r=%d has_LNVL6007=%d",
+                           (unsigned)i, (int)r, (int)has_diag_code_(diags, "LNVL6007"));
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    /* Non-static-path twoway param must fail with LNVL4003. */
+    {
+        static const char k_bad_tw[] =
+            "--! lnvl 1\n{ Library;\n"
+            "  { Component; name = \"C\"; params = { v = \"String\" }; { TextField; text = param \"v\"; }; };\n"
+            "  { Component; name = \"U\"; { C; v = bind { \"a .. b\", mode = \"twoway\" }; }; };\n"
+            "}\n";
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(k_bad_tw, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL4003"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    /* Binary .lnvlb roundtrip & forged non-static-path twoway BCOD rejection. */
+    {
+        static const char k_bin[] =
+            "--! lnvl 1\n{ Library;\n"
+            "  { Component; name = \"F\"; params = { v = \"String\", n = \"Int32\" };\n"
+            "    { Column; { TextField; text = param \"v\"; }; { Text; text = bind \"fmt('{0}', param.n)\"; }; };\n"
+            "  };\n"
+            "  { Component; name = \"U\";\n"
+            "    { F; v = bind { \"form.v\", mode = \"twoway\", fallback = \"fb\" }; n = bind { \"a + 1\", mode = \"oneway\" }; };\n"
+            "  };\n"
+            "}\n";
+        const LnvAllocator *al = lnv_default_allocator();
+        LnvlSemaDoc *doc = NULL, *dec = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        uint8_t *buf = NULL;
+        size_t len = 0u;
+        char err[256];
+        uint32_t bi;
+        LNV_REQUIRE(run_sema_(k_bin, NULL, &doc, &diags) == LNV_OK);
+        lnvl_sema_diag_list_destroy(diags);
+        LNV_REQUIRE(lnvl_binary_encode(doc, false, al, &buf, &len) == LNV_OK);
+        LNV_CHECK_OK(lnvl_binary_decode(buf, len, al, &dec, err, sizeof(err)));
+        lnvl_sema_doc_destroy(dec);
+        lnv_free(al, buf, len, 1u);
+
+        /* Forge mode=TWOWAY on the COMPONENT_REF's non-pure-path "a + 1" param BCOD: decode must reject it. */
+        buf = NULL; len = 0u; dec = NULL;
+        {
+            uint32_t ni, pi;
+            bool found = false;
+            for (ni = 0u; ni < doc->node_count && !found; ++ni) {
+                const LnvlSemaNode *cn = &doc->nodes[ni];
+                if (cn->kind != LNVL_SNODE_COMPONENT_REF) continue;
+                for (pi = 0u; pi < cn->prop_count; ++pi) {
+                    const LnvlSemaPropAssign *pa = &doc->prop_assigns[cn->prop_start + pi];
+                    if (pa->is_bind && pa->val_or_bcod < doc->bcod_count &&
+                        !doc->bcods[pa->val_or_bcod].is_pure_path) {
+                        doc->bcods[pa->val_or_bcod].mode = LNVL_BIND_MODE_TWOWAY;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            LNV_REQUIRE(found);
+        }
+        (void)bi;
+        LNV_REQUIRE(lnvl_binary_encode(doc, false, al, &buf, &len) == LNV_OK);
+        LNV_CHECK(lnvl_binary_decode(buf, len, al, &dec, err, sizeof(err)) != LNV_OK);
+        lnvl_sema_doc_destroy(dec);
+        lnv_free(al, buf, len, 1u);
+        lnvl_sema_doc_destroy(doc);
+    }
+    /* Inline style state sub-rules with component params: valid [":hover"] and invalid selector diagnostic. */
+    {
+        static const char k_ok_st[] =
+            "--! lnvl 1\n{ Library;\n"
+            "  { Component; name = \"Sw\"; params = { bg = \"Color\", hbg = \"Color\" };\n"
+            "    { Panel; style = style { background = param \"bg\"; [\":hover\"] = { background = param \"hbg\"; }; }; };\n"
+            "  };\n"
+            "}\n";
+        static const char k_bad_st[] =
+            "--! lnvl 1\n{ Panel; style = style { [\":bogus\"] = { background = \"#112233\"; }; }; }\n";
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(k_ok_st, NULL, &doc, &diags), LNV_OK);
+        LNV_REQUIRE(doc != NULL && doc->style_count >= 1u);
+        LNV_CHECK_EQ_U64(doc->styles[0].rule_count, 2u);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+
+        doc = NULL; diags = NULL;
+        LNV_CHECK_EQ_INT(run_sema_(k_bad_st, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3003"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+    /* RFC-0044 §7 #16: 40-level diamond of twoway param forwarding must complete in linear time. */
+    {
+        static const int k_levels = 40;
+        int mode;
+        for (mode = 0; mode < 2; ++mode) {
+            LnvStrBuf src;
+            int lv;
+            LnvlSemaDoc *doc = NULL;
+            LnvlSemaDiagList *diags = NULL;
+            int64_t t0, t1;
+            double elapsed_ms;
+            lnv_strbuf_init(&src, lnv_default_allocator());
+            LNV_CHECK_OK(lnv_strbuf_append_cstr(&src, "--! lnvl 1\n{ Library;\n"));
+            if (mode == 0) {
+                LNV_CHECK_OK(lnv_strbuf_appendf(&src,
+                    "  { Component; name = \"C0\"; params = { a = \"String\", b = \"String\" };\n"
+                    "    { Column; { Text; text = bind \"param.a\"; }; { TextField; text = param \"b\"; }; }; };\n"));
+            } else {
+                LNV_CHECK_OK(lnv_strbuf_appendf(&src,
+                    "  { Component; name = \"C0\"; params = { a = \"String\", b = \"String\" };\n"
+                    "    { Column; { Text; text = bind \"param.a\"; }; { Text; text = bind \"param.b\"; }; }; };\n"));
+            }
+            for (lv = 1; lv <= k_levels; ++lv) {
+                LNV_CHECK_OK(lnv_strbuf_appendf(&src,
+                    "  { Component; name = \"C%d\"; params = { a = \"String\", b = \"String\" };\n"
+                    "    { Column;\n"
+                    "      { C%d; a = param \"a\"; b = param \"b\"; };\n"
+                    "      { C%d; a = param \"a\"; b = param \"b\"; };\n"
+                    "    };\n"
+                    "  };\n", lv, lv - 1, lv - 1));
+            }
+            LNV_CHECK_OK(lnv_strbuf_appendf(&src,
+                "  { Component; name = \"U\";\n"
+                "    { C%d; a = bind { \"form.a\", mode = \"twoway\" }; b = bind { \"form.b\", mode = \"twoway\" }; };\n"
+                "  };\n}\n", k_levels));
+            t0 = lnv_time_now_ns();
+            LNV_CHECK_EQ_INT(run_sema_(lnv_strbuf_cstr(&src), NULL, &doc, &diags), LNV_OK);
+            t1 = lnv_time_now_ns();
+            elapsed_ms = (double)(t1 - t0) / 1e6;
+            /* Must be linear (not 2^40): even under Debug + ASan this finishes in milliseconds. */
+            LNV_CHECK(elapsed_ms < 5000.0);
+            /* Mode 0: 'a' is read-only (1 LNVL6007), 'b' is writable (0 LNVL6007).
+             * Mode 1: both 'a' and 'b' are read-only (2 LNVL6007). */
+            {
+                uint32_t di, cnt = 0u;
+                for (di = 0u; di < diags->count; ++di) {
+                    if (strcmp(diags->items[di].code, "LNVL6007") == 0) cnt++;
+                }
+                LNV_CHECK_EQ_U64(cnt, mode == 0 ? 1u : 2u);
+            }
+            lnvl_sema_doc_destroy(doc);
+            lnvl_sema_diag_list_destroy(diags);
+            lnv_strbuf_destroy(&src);
+        }
+    }
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -2471,7 +2731,9 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.theme_tokens_rules", test_theme_tokens_rules },
     { "layout.sema.tr_and_inline_style_rules", test_tr_and_inline_style_rules },
     { "layout.sema.slot_placement_and_named_target", test_slot_placement_and_named_target },
+    { "layout.sema.component_param_limit", test_component_param_limit },
     { "layout.sema.slot_targets", test_slot_targets },
+    { "layout.sema.rfc0044_param_binding_and_binary", test_rfc0044_param_binding_and_binary },
     { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
     { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
     { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },

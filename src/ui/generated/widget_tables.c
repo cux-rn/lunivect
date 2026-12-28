@@ -517,18 +517,20 @@ const LnvMetaClassDesc_ lnv_meta_widget_dock_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_dock_space_tab_switch_mode_vals_[] = { "linear", "mru" };
 static const LnvPropertyDesc lnv_meta_dock_space_props_[] = {
     { "tabBarHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(28.0f), NULL, 0u, 18.0f, INFINITY },
     { "splitterThickness", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(4.0f), NULL, 0u, 2.0f, INFINITY },
     { "allowFloating", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
     { "allowClose", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "tabSwitchMode", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_dock_space_tab_switch_mode_vals_, 2u, -INFINITY, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_dock_space_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "DockSpace",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_dock_space_props_, 4u,
+    lnv_meta_dock_space_props_, 5u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_DOCK_SPACE,
@@ -638,13 +640,14 @@ static const LnvPropertyDesc lnv_meta_list_view_props_[] = {
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "canReorder", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "dropPlaces", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_list_view_drop_places_vals_, 3u, -INFINITY, INFINITY },
+    { "edgeFade", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_list_view_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "ListView",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_list_view_props_, 16u,
+    lnv_meta_list_view_props_, 17u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_LIST,
@@ -844,13 +847,14 @@ static const LnvPropertyDesc lnv_meta_scroll_area_props_[] = {
     { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_scroll_area_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "edgeFade", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_scroll_area_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "ScrollArea",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_scroll_area_props_, 4u,
+    lnv_meta_scroll_area_props_, 5u,
     NULL, 0u,
     0u,
     LNV_ROLE_SCROLL_VIEW,
@@ -868,13 +872,14 @@ static const LnvPropertyDesc lnv_meta_scroll_view_props_[] = {
     { "scrollBarStyle", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_scroll_view_scroll_bar_style_vals_, 3u, -INFINITY, INFINITY },
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "edgeFade", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_scroll_view_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "ScrollView",
     "Control",
     LNV_CONTENT_SINGLE,
-    lnv_meta_scroll_view_props_, 6u,
+    lnv_meta_scroll_view_props_, 7u,
     NULL, 0u,
     0u,
     LNV_ROLE_SCROLL_VIEW,
@@ -994,23 +999,27 @@ const LnvMetaClassDesc_ lnv_meta_widget_switch_ = {
 static const char *const lnv_meta_tab_view_tab_placement_vals_[] = { "top", "bottom", "start", "end" };
 static const char *const lnv_meta_tab_view_tab_bar_alignment_vals_[] = { "start", "center", "end", "stretch" };
 static const char *const lnv_meta_tab_view_tab_overflow_vals_[] = { "scroll", "shrink" };
+static const char *const lnv_meta_tab_view_tab_switch_mode_vals_[] = { "linear", "mru" };
 static const LnvPropertyDesc lnv_meta_tab_view_props_[] = {
     { "selectedIndex", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, -1.0f, INFINITY },
     { "tabPlacement", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tab_view_tab_placement_vals_, 4u, -INFINITY, INFINITY },
     { "tabBarAlignment", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tab_view_tab_bar_alignment_vals_, 4u, -INFINITY, INFINITY },
     { "tabOverflow", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tab_view_tab_overflow_vals_, 2u, -INFINITY, INFINITY },
+    { "tabSwitchMode", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tab_view_tab_switch_mode_vals_, 2u, -INFINITY, INFINITY },
     { "canReorder", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "TabView.title", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "TabView.iconName", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "TabView.closable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
-    { "TabView.disabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "TabView.disabled", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "TabView.dirty", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "TabView.pinned", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE | LNV_PROP_ATTACHED, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_tab_view_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "TabView",
     "Control",
     LNV_CONTENT_MULTIPLE,
-    lnv_meta_tab_view_props_, 9u,
+    lnv_meta_tab_view_props_, 12u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TAB_LIST,
@@ -1034,13 +1043,14 @@ static const LnvPropertyDesc lnv_meta_table_view_props_[] = {
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "canReorder", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "dropPlaces", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_table_view_drop_places_vals_, 3u, -INFINITY, INFINITY },
+    { "edgeFade", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_table_view_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "TableView",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_table_view_props_, 11u,
+    lnv_meta_table_view_props_, 12u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TABLE,
@@ -1099,13 +1109,14 @@ static const LnvPropertyDesc lnv_meta_text_area_props_[] = {
     { "contentInsets", LNV_VALUE_THICKNESS, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_THICK_(0.0f, 0.0f, 0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "textDrag", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "edgeFade", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_text_area_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "TextArea",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_text_area_props_, 15u,
+    lnv_meta_text_area_props_, 16u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_INVALID,
     LNV_ROLE_TEXT_AREA,
@@ -1204,13 +1215,14 @@ static const LnvPropertyDesc lnv_meta_tree_view_props_[] = {
     { "smoothScroll", LNV_VALUE_BOOL, LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "canReorder", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
     { "dropPlaces", LNV_VALUE_ENUM, LNV_PROP_BINDABLE, LNV_VAL_ENUM_(2u), lnv_meta_tree_view_drop_places_vals_, 3u, -INFINITY, INFINITY },
+    { "edgeFade", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_tree_view_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "TreeView",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_tree_view_props_, 10u,
+    lnv_meta_tree_view_props_, 11u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TREE,

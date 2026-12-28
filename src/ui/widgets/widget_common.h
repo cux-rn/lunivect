@@ -91,9 +91,15 @@ LnvColor8 lnv_w_effective_fg_(const LnvUi *ui, const LnvUiNode_ *n);
 /* Give the Panel `popup` that the control `n` opens the look of a menu in the theme of the control. */
 void lnv_w_style_popup_(LnvUi *ui, const LnvUiNode_ *n, LnvNode popup);
 
+/* Compose tab accessible description ("pinned", "modified", or joined with `base_desc`) into `buf`. */
+const char *lnv_w_tab_sem_desc_(const LnvUi *ui, LnvStrBuf *buf, const char *base_desc, bool pinned, bool dirty);
+
 /* Focus ring (drawn on LNV_STATE_FOCUS_VISIBLE; crisp 1.5px single ring, 2.5px in High Contrast). */
 void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
                             LnvCornerRadii radii);
+/* 1px inner border (`color.border`, `radius.sm`) + outer focus ring when `*io_focus_ring_mode != 1u`. */
+void lnv_w_draw_border_and_focus_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds,
+                                  uint8_t *io_focus_ring_mode);
 
 /* Row-level single focus ring (inside row rect; avoids circling entire data containers). */
 void lnv_w_draw_row_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, LnvRect row_rect,

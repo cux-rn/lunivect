@@ -157,7 +157,7 @@ static void lnv_uitree_unlink_(LnvUi *ui, LnvUiNode_ *n)
     n->next_sibling.id = 0u;
     n->flags &= (uint16_t)(0xFFFFu ^ (LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT | LNV_UI_NODE_FLAG_PART));
     if (notify_tab_view && p != NULL) {
-        lnv_w_tab_view_on_child_removed_(ui, p, removed_idx);
+        lnv_w_tab_view_on_child_removed_(ui, p, removed_idx, n->self_handle);
     }
 }
 
@@ -717,6 +717,7 @@ void lnv_ui_destroy(LnvUi *ui)
     }
 
     /* Destroy animation driver first so no callbacks fire during node teardown. */
+    lnv_uitsw_cancel_(ui);
     lnv_uisb_destroy_(ui);
     lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
@@ -1151,6 +1152,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
         }
     }
     if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
+    if (ui->tab_switch != NULL && lnv_uitsw_needs_frame_(ui, &deadline)) return true;
     if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
@@ -1271,6 +1273,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if (ui == NULL || node.id == 0u) return;
     if (lnv_ui_check_mutable_(ui, "lnv_node_destroy") != LNV_OK) return;
     if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node);
+    if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, node);
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) {
         lnv_ui_flush_deferred_destroys_(ui); /* a handler in there has destroyed it: it is gone when this returns */
@@ -1284,6 +1287,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
         if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node); /* a handler has begun one in it */
+        if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, node);
         n = lnv_ui_get_node_(ui, node);
         if (n == NULL) {
             lnv_ui_flush_deferred_destroys_(ui);
@@ -1550,6 +1554,11 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, parent);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    if (lnv_ui_kind_(ui, pn) == LNV_WIDGET_TAB_VIEW && (pn->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) {
+        ui->callback_depth++;
+        lnv_w_tab_view_on_child_inserted_(ui, parent, child);
+        ui->callback_depth--;
+    }
     lnv_uisem_notify_structure_(ui, parent);
     lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
@@ -1943,6 +1952,9 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Opacity",             /* LNV_UI_STR_OPACITY */
     "Hex color",           /* LNV_UI_STR_HEX_COLOR */
     "Time",                /* LNV_UI_STR_TIME */
+    "modified",            /* LNV_UI_STR_TAB_MODIFIED */
+    "pinned",              /* LNV_UI_STR_TAB_PINNED */
+    "{0} of {1}",          /* LNV_UI_STR_TAB_POSITION */
 };
 
 typedef char lnv_builtin_str_count_check_[
@@ -1955,6 +1967,21 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id)
         return k_lnv_builtin_strs_[id];
     }
     return "";
+}
+
+LnvResult lnv_ui_append_builtin_str_(const LnvUi *ui, LnvUiStringId id, uint32_t a, uint32_t b, LnvStrBuf *out)
+{
+    const char *from = lnv_ui_get_builtin_str_(ui, id);
+    LnvResult r = LNV_OK;
+    while (r == LNV_OK && *from != '\0') {
+        if (from[0] == '{' && (from[1] == '0' || from[1] == '1') && from[2] == '}') {
+            r = lnv_strbuf_appendf(out, "%u", (unsigned)(from[1] == '0' ? a : b));
+            from += 3;
+        } else {
+            r = lnv_strbuf_append_char(out, *from++);
+        }
+    }
+    return r;
 }
 
 LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries, uint32_t count)

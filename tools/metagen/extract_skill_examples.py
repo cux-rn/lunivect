@@ -17,6 +17,7 @@ import sys
 
 FENCE_C_RE = re.compile(r"^```c\s*\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)
 FENCE_LNVL_RE = re.compile(r"^```lnvl\s*\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)
+FILE_NAME_RE = re.compile(r"\A--! lnvl 1\n-- ([a-z0-9_-]+\.lnvl)\n")
 MAIN_DEF_RE = re.compile(r"\bint\s+main\s*\(")
 
 
@@ -94,12 +95,17 @@ def main(argv=None):
             with open(out_file, "w", encoding="utf-8", newline="\n") as f:
                 f.write(src.rstrip() + "\n")
             lnvl_files.append(out_file)
+            named = FILE_NAME_RE.search(src)
+            if named is not None:  # another block has it in `uses`
+                with open(out_dir / named.group(1), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(src.rstrip() + "\n")
         print(f"extract_skill_examples: extracted {len(lnvl_files)} .lnvl patterns to {out_dir}")
 
         if a.check_lnvl is not None:
             failed = 0
             for lf in lnvl_files:
-                proc = subprocess.run([str(a.check_lnvl), "check", str(lf)], capture_output=True, text=True)
+                proc = subprocess.run([str(a.check_lnvl), "check", str(lf), "--res-root", str(out_dir)],
+                                      capture_output=True, text=True)
                 if proc.returncode != 0:
                     failed += 1
                     print(f"FAIL layoutc check {lf.name}:\n{proc.stdout}{proc.stderr}", file=sys.stderr)

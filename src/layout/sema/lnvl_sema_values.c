@@ -2254,7 +2254,8 @@ static bool sema_push_style_block_(LnvlSemaDoc *doc, const LnvlSemaStyleBlock *s
 }
 
 static bool sema_parse_rule_body_(SemaCtx_ *S, LnvlTableView body, int32_t widget_idx,
-                                  const SemaScope_ *scope, LnvlSemaStyleRule *io_rule)
+                                  const SemaScope_ *scope, LnvlSemaStyleRule *io_rule,
+                                  bool skip_state_subrules)
 {
     uint32_t cnt = lnvl_table_item_count(body), i;
     io_rule->setter_start = S->doc->style_setter_count;
@@ -2282,6 +2283,10 @@ static bool sema_parse_rule_body_(SemaCtx_ *S, LnvlTableView body, int32_t widge
                 continue;
             }
             kptr = key_alloc;
+            if (skip_state_subrules && key_len > 0u && kptr[0] == ':') {
+                lnv_free(S->alloc, key_alloc, key_len + 1u, 1u);
+                continue;
+            }
         } else {
             kptr = raw_key.data;
             key_len = raw_key.len;
@@ -2392,12 +2397,70 @@ bool sema_parse_inline_style_table_(SemaCtx_ *S, LnvlTableView tbl, int32_t widg
 {
     LnvlSemaStyleBlock sb;
     LnvlSemaStyleRule rule;
+    uint32_t cnt = lnvl_table_item_count(tbl), i;
     memset(&sb, 0, sizeof(sb));
     memset(&rule, 0, sizeof(rule));
     sb.rule_start = S->doc->style_rule_count;
-    if (!sema_parse_rule_body_(S, tbl, widget_idx, scope, &rule)) return false;
+    if (!sema_parse_rule_body_(S, tbl, widget_idx, scope, &rule, true)) return false;
     if (!sema_push_style_rule_(S->doc, &rule)) { S->oom = true; return false; }
-    sb.rule_count = 1u;
+
+    /* Pass 2: optional bracketed state sub-rules such as [":hover"] = { ... }. */
+    for (i = 0u; i < cnt; i++) {
+        LnvlFieldView fv;
+        bool brk = false;
+        LnvlStr raw_key;
+        char *key_alloc = NULL;
+        size_t key_len = 0u;
+        const char *wp = NULL, *cp = NULL;
+        size_t wl = 0u, cl = 0u;
+        uint32_t smask = 0u;
+        LnvlValueView body_v;
+        LnvlSemaStyleRule sub_rule;
+        if (!lnvl_table_item_is_field(tbl, i)) continue;
+        fv = lnvl_table_item_as_field(tbl, i);
+        raw_key = lnvl_field_key(fv, &brk);
+        if (!brk) continue;
+        {
+            LnvResult ur = lnvl_unescape_string(S->alloc, raw_key, &key_alloc, &key_len);
+            if (ur != LNV_OK) {
+                if (ur == LNV_ERR_OUT_OF_MEMORY) { S->oom = true; return false; }
+                continue;
+            }
+        }
+        if (key_len == 0u || key_alloc[0] != ':') {
+            lnv_free(S->alloc, key_alloc, key_len + 1u, 1u);
+            continue;
+        }
+        if (!sema_parse_selector_(key_alloc, key_len, &wp, &wl, &cp, &cl, &smask) ||
+            wp != NULL || cp != NULL || smask == 0u) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "invalid inline style state selector '%.*s'", (int)key_len, key_alloc);
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg,
+                       "expected state selector such as ':hover', ':pressed', ':focused', ':disabled'");
+            lnv_free(S->alloc, key_alloc, key_len + 1u, 1u);
+            continue;
+        }
+        lnv_free(S->alloc, key_alloc, key_len + 1u, 1u);
+        body_v = lnvl_field_value(fv);
+        if (lnvl_value_kind(body_v) == LNVL_VAL_INTRINSIC &&
+            lnvl_intrinsic_kind(lnvl_value_as_intrinsic(body_v)) == LNVL_INTRINSIC_STYLE &&
+            lnvl_intrinsic_arg_count(lnvl_value_as_intrinsic(body_v)) == 1u) {
+            body_v = lnvl_intrinsic_arg(lnvl_value_as_intrinsic(body_v), 0u);
+        }
+        if (lnvl_value_kind(body_v) != LNVL_VAL_TABLE) {
+            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(body_v),
+                       "inline style state rule expects a property table { ... }", NULL);
+            continue;
+        }
+        memset(&sub_rule, 0, sizeof(sub_rule));
+        sub_rule.state_mask = smask;
+        if (!sema_parse_rule_body_(S, lnvl_value_as_table(body_v), widget_idx, scope, &sub_rule, false)) {
+            return false;
+        }
+        if (!sema_push_style_rule_(S->doc, &sub_rule)) { S->oom = true; return false; }
+    }
+
+    sb.rule_count = S->doc->style_rule_count - sb.rule_start;
     if (!sema_push_style_block_(S->doc, &sb, out_style_idx)) { S->oom = true; return false; }
     return true;
 }
@@ -2636,7 +2699,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                     if (sel_alloc != NULL) lnv_free(S->alloc, sel_alloc, sel_l + 1u, 1u);
                     continue;
                 }
-                if (!sema_parse_rule_body_(S, lnvl_value_as_table(body_v), widx, scope, &rule)) {
+                if (!sema_parse_rule_body_(S, lnvl_value_as_table(body_v), widx, scope, &rule, false)) {
                     if (sel_alloc != NULL) lnv_free(S->alloc, sel_alloc, sel_l + 1u, 1u);
                     return false;
                 }

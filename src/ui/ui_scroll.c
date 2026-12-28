@@ -92,6 +92,36 @@ LnvVec2 lnv_uiscroll_wheel_view_(const LnvUi *ui, const LnvUiNode_ *n)
     return lnv_vec2(in.w > 0.0f ? in.w : box.w, in.h > 0.0f ? in.h : box.h);
 }
 
+LnvInsets lnv_uiscroll_edge_fade_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvInsets out = {0.0f, 0.0f, 0.0f, 0.0f};
+    const LnvUiClassHooks_ *hooks;
+    const LnvUiPropEntry_ *pe;
+    LnvUiScrollRange_ range;
+    LnvValue v;
+    LnvVec2 over;
+    double back, forward;
+    /* Nobody has set it: most nodes, and this is asked for each of them in each frame. */
+    if (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL) return out;
+    hooks = lnv_uiscroll_hooks_(ui, n);
+    if (hooks == NULL) return out;
+    pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_EDGE_FADE);
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return out;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    if (v.type != LNV_VALUE_FLOAT || !isfinite(v.u.f) || !(v.u.f > 0.0f)) return out;
+    memset(&range, 0, sizeof(range));
+    hooks->scroll_range(ui, n, &range);
+    over = lnv_uiscroll_over_(ui, n->self_handle);
+    /* As far as there is more on that side; none on a side that a finger has pulled the content away from. */
+    back = over.x < 0.0f ? 0.0 : fmax(0.0, range.back[0]);
+    forward = over.x > 0.0f ? 0.0 : fmax(0.0, range.forward[0]);
+    out.left = (float)fmin((double)v.u.f, range.from_right ? forward : back);
+    out.right = (float)fmin((double)v.u.f, range.from_right ? back : forward);
+    if (!(over.y < 0.0f)) out.top = (float)fmin((double)v.u.f, fmax(0.0, range.back[1]));
+    if (!(over.y > 0.0f)) out.bottom = (float)fmin((double)v.u.f, fmax(0.0, range.forward[1]));
+    return out;
+}
+
 static LnvUiScrollMotion_ *lnv_uiscroll_find_(LnvUi *ui, LnvNode node)
 {
     size_t i;
@@ -518,7 +548,7 @@ void lnv_uiscroll_step_(LnvUi *ui)
             bool calm = !lnv_uiscroll_may_move_(ui);
             double decay = LNV_UISCROLL_DECAY_ * (calm ? LNV_UISCROLL_DECAY_SHORT_ : 1.0);
             for (a = 0; a < 2; ++a) {
-                double room = calm ? 0.0 : fmax(0.0, (double)(a == 0 ? n->layout.bounds.w : n->layout.bounds.h));
+                double room = (calm || range.no_bounce) ? 0.0 : fmax(0.0, (double)(a == 0 ? n->layout.bounds.w : n->layout.bounds.h));
                 move[a] = lnv_uiscroll_finger_axis_(m, a, &range, dt, px, room, decay, first, &over[a]);
             }
             lnv_uiscroll_show_over_(ui, m, (float)(floor(m->over[0] / px + 0.5) * px), (float)(floor(m->over[1] / px + 0.5) * px));

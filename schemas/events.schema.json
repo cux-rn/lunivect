@@ -289,7 +289,7 @@
       "argsByWidget": {
         "TabView": "LnvTabChangeEventArgs"
       },
-      "doc": "Raised when selectedIndex changes, also when only the place of the page in view is another one."
+      "doc": "Raised when the viewed page or its index changes (including old_index == new_index when the viewed page is removed and the next page takes its index). Not raised when disabling/re-enabling the page at selectedIndex."
     },
     "onTabCloseRequested": {
       "id": 264,

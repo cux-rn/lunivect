@@ -30,6 +30,7 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_EXTENDED, "extended", "ListView & SplitView", "List & Split", "list"},
     {LNV_GAL_PAGE_OVERLAYS_TABS, "overlays", "TabView, Menu & Dialog", "Tabs & Overlays", "layers"},
     {LNV_GAL_PAGE_PRO_WIDGETS, "pro_widgets", "IDE Pro Widgets & Inspector", "Pro Widgets", "code"},
+    {LNV_GAL_PAGE_WORKBENCH, "workbench", "Workbench & Document Tabs", "Workbench", "settings"},
 };
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id)
@@ -1833,6 +1834,406 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
     }
 }
 
+/* ==== Page 12: Workbench & Document Tabs (T5-WB-06, public API only) ========================= */
+
+static void gal_wb_sync_state(LnvGalleryState *st, const char *note)
+{
+    char act[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    size_t act_len = 0u;
+    bool pinned = false, dirty = false;
+    char status[256];
+    if (st == NULL || st->ui == NULL || st->wb_dock.id == 0u) return;
+    if (lnv_dock_space_active_panel(st->ui, st->wb_dock, act, sizeof(act), &act_len) == LNV_OK && act_len > 0u) {
+        (void)lnv_dock_space_is_panel_pinned(st->ui, st->wb_dock, act, &pinned);
+        (void)lnv_dock_space_is_panel_dirty(st->ui, st->wb_dock, act, &dirty);
+        if (st->wb_cmds[1].id != 0u) (void)lnv_ui_command_set_checked(st->ui, st->wb_cmds[1], pinned);
+        if (st->wb_cmds[2].id != 0u) (void)lnv_ui_command_set_checked(st->ui, st->wb_cmds[2], dirty);
+        if (st->wb_cmds[3].id != 0u) (void)lnv_ui_command_set_enabled(st->ui, st->wb_cmds[3], dirty);
+        if (st->wb_cmds[4].id != 0u) (void)lnv_ui_command_set_enabled(st->ui, st->wb_cmds[4], !pinned);
+        if (note != NULL) {
+            (void)snprintf(status, sizeof(status), "%s — %s%s%s", note, act,
+                           pinned ? " [pinned]" : "", dirty ? " [modified]" : "");
+        } else {
+            (void)snprintf(status, sizeof(status), "Active: %s%s%s", act,
+                           pinned ? " [pinned]" : "", dirty ? " [modified]" : "");
+        }
+    } else {
+        if (st->wb_cmds[1].id != 0u) (void)lnv_ui_command_set_checked(st->ui, st->wb_cmds[1], false);
+        if (st->wb_cmds[2].id != 0u) (void)lnv_ui_command_set_checked(st->ui, st->wb_cmds[2], false);
+        if (st->wb_cmds[3].id != 0u) (void)lnv_ui_command_set_enabled(st->ui, st->wb_cmds[3], false);
+        if (st->wb_cmds[4].id != 0u) (void)lnv_ui_command_set_enabled(st->ui, st->wb_cmds[4], false);
+        (void)snprintf(status, sizeof(status), "%s", note != NULL ? note : "No open documents");
+    }
+    if (st->wb_status_bar.id != 0u) {
+        (void)lnv_status_bar_set_text(st->ui, st->wb_status_bar, "doc", status);
+    }
+}
+
+static LnvNode gal_wb_make_doc_body(LnvUi *ui, const char *heading, const char *body_text)
+{
+    LnvNode box = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &box) != LNV_OK) return box;
+    (void)lnv_node_set_float(ui, box, LNV_PROP_GAP, 6.0f);
+    gal_set_padding(ui, box, 10.0f, 8.0f, 10.0f, 8.0f);
+    (void)lnv_node_append(ui, box, gal_make_text(ui, heading, 13.0f));
+    {
+        LnvNode ta = {0u};
+        if (lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK) {
+            (void)lnv_node_set_length(ui, ta, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
+            (void)lnv_node_set_length(ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(140.0f));
+            (void)lnv_node_set_string(ui, ta, LNV_PROP_FONT_FAMILY, "monospace");
+            (void)lnv_node_set_enum(ui, ta, LNV_PROP_DIRECTION, 1u);
+            (void)lnv_node_set_float(ui, ta, LNV_PROP_FONT_SIZE, 12.0f);
+            (void)lnv_node_set_string(ui, ta, LNV_PROP_TEXT, body_text);
+            (void)lnv_node_append(ui, box, ta);
+        }
+    }
+    return box;
+}
+
+static void gal_wb_cmd_new(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    uint32_t count = 0u;
+    char pid[32], title[48], body[128];
+    LnvDockPanelDesc pd = lnv_dock_panel_desc_default();
+    LnvNode content;
+    LNV_UNUSED(cmd);
+    if (st == NULL || st->wb_dock.id == 0u) return;
+    if (lnv_dock_space_panel_count(ui, st->wb_dock, &count) == LNV_OK && count >= 12u) {
+        gal_wb_sync_state(st, "Tab limit reached");
+        return;
+    }
+    st->wb_doc_seq++;
+    (void)snprintf(pid, sizeof(pid), "untitled_%u", st->wb_doc_seq);
+    (void)snprintf(title, sizeof(title), "untitled-%u.txt", st->wb_doc_seq);
+    (void)snprintf(body, sizeof(body), "// New scratch document #%u\n// Use Ctrl+Tab for MRU switching.\n",
+                   st->wb_doc_seq);
+    content = gal_wb_make_doc_body(ui, title, body);
+    if (content.id == 0u) return;
+    pd.panel_id = pid;
+    pd.title_utf8 = title;
+    pd.content = content;
+    pd.closable = true;
+    pd.floatable = false;
+    pd.dirty = true;
+    if (lnv_dock_space_add_panel(ui, st->wb_dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f) != LNV_OK) {
+        (void)lnv_node_destroy(ui, content);
+        return;
+    }
+    (void)lnv_dock_space_activate_panel(ui, st->wb_dock, pid);
+    gal_wb_sync_state(st, "Created");
+}
+
+static void gal_wb_cmd_toggle_pin(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    char act[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    size_t len = 0u;
+    bool pinned = false;
+    LNV_UNUSED(cmd);
+    if (st == NULL || st->wb_dock.id == 0u) return;
+    if (lnv_dock_space_active_panel(ui, st->wb_dock, act, sizeof(act), &len) == LNV_OK && len > 0u) {
+        if (lnv_dock_space_is_panel_pinned(ui, st->wb_dock, act, &pinned) == LNV_OK) {
+            (void)lnv_dock_space_set_panel_pinned(ui, st->wb_dock, act, !pinned);
+            gal_wb_sync_state(st, !pinned ? "Pinned" : "Unpinned");
+        }
+    }
+}
+
+static void gal_wb_cmd_toggle_dirty(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    char act[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    size_t len = 0u;
+    bool dirty = false;
+    LNV_UNUSED(cmd);
+    if (st == NULL || st->wb_dock.id == 0u) return;
+    if (lnv_dock_space_active_panel(ui, st->wb_dock, act, sizeof(act), &len) == LNV_OK && len > 0u) {
+        if (lnv_dock_space_is_panel_dirty(ui, st->wb_dock, act, &dirty) == LNV_OK) {
+            (void)lnv_dock_space_set_panel_dirty(ui, st->wb_dock, act, !dirty);
+            gal_wb_sync_state(st, !dirty ? "Marked modified" : "Marked clean");
+        }
+    }
+}
+
+static void gal_wb_cmd_save(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    char act[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    size_t len = 0u;
+    LNV_UNUSED(cmd);
+    if (st == NULL || st->wb_dock.id == 0u) return;
+    if (lnv_dock_space_active_panel(ui, st->wb_dock, act, sizeof(act), &len) == LNV_OK && len > 0u) {
+        (void)lnv_dock_space_set_panel_dirty(ui, st->wb_dock, act, false);
+        gal_wb_sync_state(st, "Saved");
+    }
+}
+
+static void gal_wb_cmd_close(LnvUi *ui, LnvCommand cmd, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    char act[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    size_t len = 0u;
+    bool pinned = false;
+    LNV_UNUSED(cmd);
+    if (st == NULL || st->wb_dock.id == 0u) return;
+    if (lnv_dock_space_active_panel(ui, st->wb_dock, act, sizeof(act), &len) == LNV_OK && len > 0u) {
+        if (lnv_dock_space_is_panel_pinned(ui, st->wb_dock, act, &pinned) == LNV_OK && !pinned) {
+            (void)lnv_dock_space_remove_panel(ui, st->wb_dock, act);
+            gal_wb_sync_state(st, "Closed");
+        }
+    }
+}
+
+static void gal_wb_on_active_panel(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    gal_wb_sync_state((LnvGalleryState *)user, NULL);
+}
+
+static void gal_wb_on_close_request(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    const LnvDockEventArgs *args = (const LnvDockEventArgs *)ev->args;
+    bool pinned = false;
+    if (st == NULL || args == NULL || args->panel_id == NULL) return;
+    if (lnv_dock_space_is_panel_pinned(ui, st->wb_dock, args->panel_id, &pinned) == LNV_OK && !pinned) {
+        (void)lnv_dock_space_remove_panel(ui, st->wb_dock, args->panel_id);
+        gal_wb_sync_state(st, "Closed");
+    }
+}
+
+static void gal_cleanup_workbench(LnvGalleryState *st)
+{
+    unsigned i;
+    if (st == NULL) return;
+    if (st->wb_menu_model != NULL) {
+        lnv_menu_model_destroy(st->wb_menu_model);
+        st->wb_menu_model = NULL;
+    }
+    if (st->ui != NULL) {
+        for (i = 0u; i < 5u; ++i) {
+            if (st->wb_cmds[i].id != 0u) {
+                lnv_ui_command_destroy(st->ui, st->wb_cmds[i]);
+                st->wb_cmds[i].id = 0u;
+            }
+        }
+    }
+    st->wb_menu_bar.id = 0u;
+    st->wb_tool_bar.id = 0u;
+    st->wb_dock.id = 0u;
+    st->wb_status_bar.id = 0u;
+    st->wb_doc_seq = 0u;
+}
+
+static void gal_build_workbench_page(LnvGalleryState *st, LnvNode parent)
+{
+    LnvUi *ui = st->ui;
+    LnvNode shell = {0u}, col = {0u};
+    LnvCommandDesc cd;
+    LnvMenuModelItem file_items[4], tabs_items[2], top_menus[2];
+    LnvToolBarItemDesc tb_items[7];
+    LnvStatusSectionDesc sb_secs[3];
+
+    /* 1. Register workbench commands (cleaned up in gal_cleanup_workbench). */
+    cd = lnv_command_desc_default();
+    cd.name = "wb.new_doc";
+    cd.label = "&New Tab";
+    cd.icon_name = "plus";
+    cd.category = "File";
+    cd.execute = gal_wb_cmd_new;
+    cd.user = st;
+    (void)lnv_ui_command_create(ui, &cd, &st->wb_cmds[0]);
+
+    cd = lnv_command_desc_default();
+    cd.name = "wb.toggle_pin";
+    cd.label = "&Pin Tab";
+    cd.icon_name = "pin";
+    cd.category = "Tabs";
+    cd.checkable = true;
+    cd.execute = gal_wb_cmd_toggle_pin;
+    cd.user = st;
+    (void)lnv_ui_command_create(ui, &cd, &st->wb_cmds[1]);
+
+    cd = lnv_command_desc_default();
+    cd.name = "wb.toggle_dirty";
+    cd.label = "&Modified";
+    cd.icon_name = "info";
+    cd.category = "Tabs";
+    cd.checkable = true;
+    cd.execute = gal_wb_cmd_toggle_dirty;
+    cd.user = st;
+    (void)lnv_ui_command_create(ui, &cd, &st->wb_cmds[2]);
+
+    cd = lnv_command_desc_default();
+    cd.name = "wb.save_doc";
+    cd.label = "&Save";
+    cd.icon_name = "check";
+    cd.category = "File";
+    cd.execute = gal_wb_cmd_save;
+    cd.user = st;
+    (void)lnv_ui_command_create(ui, &cd, &st->wb_cmds[3]);
+
+    cd = lnv_command_desc_default();
+    cd.name = "wb.close_doc";
+    cd.label = "&Close Tab";
+    cd.icon_name = "close";
+    cd.category = "File";
+    cd.execute = gal_wb_cmd_close;
+    cd.user = st;
+    (void)lnv_ui_command_create(ui, &cd, &st->wb_cmds[4]);
+
+    /* 2. Build bordered Workbench shell: MenuBar -> ToolBar -> DockSpace -> StatusBar. */
+    if (lnv_node_create(ui, LNV_WIDGET_PANEL, &shell) != LNV_OK) return;
+    gal_set_border(ui, shell, lnv_color8(148u, 163u, 184u, 110u), 1.0f, 6.0f);
+    (void)lnv_node_set_length(ui, shell, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
+    if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) != LNV_OK) {
+        (void)lnv_node_destroy(ui, shell);
+        return;
+    }
+    (void)lnv_node_set_length(ui, col, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
+
+    /* MenuBar */
+    memset(file_items, 0, sizeof(file_items));
+    file_items[0].kind = LNV_MENU_MODEL_COMMAND;
+    file_items[0].command_name = "wb.new_doc";
+    file_items[1].kind = LNV_MENU_MODEL_COMMAND;
+    file_items[1].command_name = "wb.save_doc";
+    file_items[2].kind = LNV_MENU_MODEL_SEPARATOR;
+    file_items[3].kind = LNV_MENU_MODEL_COMMAND;
+    file_items[3].command_name = "wb.close_doc";
+
+    memset(tabs_items, 0, sizeof(tabs_items));
+    tabs_items[0].kind = LNV_MENU_MODEL_COMMAND;
+    tabs_items[0].command_name = "wb.toggle_pin";
+    tabs_items[1].kind = LNV_MENU_MODEL_COMMAND;
+    tabs_items[1].command_name = "wb.toggle_dirty";
+
+    memset(top_menus, 0, sizeof(top_menus));
+    top_menus[0].kind = LNV_MENU_MODEL_SUBMENU;
+    top_menus[0].label_utf8 = "&File";
+    top_menus[0].children = file_items;
+    top_menus[0].child_count = 4u;
+    top_menus[1].kind = LNV_MENU_MODEL_SUBMENU;
+    top_menus[1].label_utf8 = "&Tabs";
+    top_menus[1].children = tabs_items;
+    top_menus[1].child_count = 2u;
+
+    if (lnv_menu_model_create(st->ctx, top_menus, 2u, &st->wb_menu_model) == LNV_OK &&
+        lnv_node_create(ui, LNV_WIDGET_MENU_BAR, &st->wb_menu_bar) == LNV_OK) {
+        (void)lnv_node_set_bool(ui, st->wb_menu_bar, LNV_PROP_AUTO_HIDE_ON_NATIVE_APP_MENU, false);
+        (void)lnv_menu_bar_set_model(ui, st->wb_menu_bar, st->wb_menu_model);
+        (void)lnv_node_append(ui, col, st->wb_menu_bar);
+    }
+
+    /* ToolBar */
+    if (lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &st->wb_tool_bar) == LNV_OK) {
+        memset(tb_items, 0, sizeof(tb_items));
+        tb_items[0].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tb_items[0].command_name = "wb.new_doc";
+        tb_items[1].kind = LNV_TOOLBAR_ITEM_SEPARATOR;
+        tb_items[2].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tb_items[2].command_name = "wb.toggle_pin";
+        tb_items[3].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tb_items[3].command_name = "wb.toggle_dirty";
+        tb_items[4].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tb_items[4].command_name = "wb.save_doc";
+        tb_items[5].kind = LNV_TOOLBAR_ITEM_SPACER;
+        tb_items[6].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tb_items[6].command_name = "wb.close_doc";
+        (void)lnv_node_set_enum(ui, st->wb_tool_bar, LNV_PROP_DISPLAY_MODE, LNV_TOOLBAR_DISPLAY_ICON_TEXT_BESIDE);
+        (void)lnv_tool_bar_set_items(ui, st->wb_tool_bar, tb_items, 7u);
+        (void)lnv_node_append(ui, col, st->wb_tool_bar);
+    }
+
+    /* DockSpace with pinned, dirty, and normal document tabs + right-side Outline split */
+    if (lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &st->wb_dock) == LNV_OK) {
+        static const struct {
+            const char *id;
+            const char *title;
+            const char *body;
+            bool pinned;
+            bool dirty;
+            LnvDockDropZone zone;
+            const char *anchor;
+        } k_docs[5] = {
+            {"readme", "README.md",
+             "# Lunivect Workbench\nPinned clean document: cannot be closed by click, middle-click, or Ctrl+W.",
+             true, false, LNV_DOCK_DROP_CENTER, NULL},
+            {"main_c", "main.c",
+             "int main(void) {\n    /* Pinned + modified: shows pin icon and inline dirty dot. */\n    return 0;\n}",
+             true, true, LNV_DOCK_DROP_CENTER, "readme"},
+            {"styles_lnvl", "styles.lnvl",
+             "TabView { tabSwitchMode = \"mru\"; }\n// Unpinned + modified: dot swaps to close icon on hover/focus.",
+             false, true, LNV_DOCK_DROP_CENTER, "readme"},
+            {"notes_md", "notes.md",
+             "Hold Ctrl+Tab (150ms) to open the MRU switcher popup across all panels.",
+             false, false, LNV_DOCK_DROP_CENTER, "readme"},
+            {"outline", "Outline",
+             "Symbols:\n  main()\n  gal_build_workbench_page()\n  lnv_dock_space_set_panel_pinned()",
+             false, false, LNV_DOCK_DROP_RIGHT, "readme"},
+        };
+        unsigned i;
+        (void)lnv_node_set_length(ui, st->wb_dock, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
+        (void)lnv_node_set_length(ui, st->wb_dock, LNV_PROP_HEIGHT, lnv_length_dp(236.0f));
+        (void)lnv_node_set_bool(ui, st->wb_dock, LNV_PROP_ALLOW_FLOATING, false);
+        for (i = 0u; i < 5u; ++i) {
+            LnvDockPanelDesc pd = lnv_dock_panel_desc_default();
+            LnvNode content = gal_wb_make_doc_body(ui, k_docs[i].title, k_docs[i].body);
+            if (content.id == 0u) continue;
+            pd.panel_id = k_docs[i].id;
+            pd.title_utf8 = k_docs[i].title;
+            pd.content = content;
+            pd.closable = true;
+            pd.floatable = false;
+            pd.pinned = k_docs[i].pinned;
+            pd.dirty = k_docs[i].dirty;
+            if (lnv_dock_space_add_panel(ui, st->wb_dock, &pd, k_docs[i].anchor, k_docs[i].zone, 0.28f) != LNV_OK) {
+                (void)lnv_node_destroy(ui, content);
+            }
+        }
+        (void)lnv_dock_space_activate_panel(ui, st->wb_dock, "main_c");
+        (void)lnv_node_on(ui, st->wb_dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, 0u, gal_wb_on_active_panel, st, NULL);
+        (void)lnv_node_on(ui, st->wb_dock, LNV_UI_EVENT_PANEL_CLOSE, 0u, gal_wb_on_close_request, st, NULL);
+        (void)lnv_node_append(ui, col, st->wb_dock);
+    }
+
+    /* StatusBar */
+    if (lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &st->wb_status_bar) == LNV_OK) {
+        memset(sb_secs, 0, sizeof(sb_secs));
+        sb_secs[0].section_id = "doc";
+        sb_secs[0].kind = LNV_STATUS_SECTION_TEXT;
+        sb_secs[0].align = LNV_STATUS_ALIGN_START;
+        sb_secs[0].text_utf8 = "Active: main_c";
+        sb_secs[0].flex = 1.0f;
+        sb_secs[0].priority = 10;
+        sb_secs[0].visible = true;
+
+        sb_secs[1].section_id = "hint";
+        sb_secs[1].kind = LNV_STATUS_SECTION_TEXT;
+        sb_secs[1].align = LNV_STATUS_ALIGN_END;
+        sb_secs[1].text_utf8 = "Ctrl+Tab: MRU Switch";
+        sb_secs[1].priority = 5;
+        sb_secs[1].visible = true;
+
+        sb_secs[2].section_id = "enc";
+        sb_secs[2].kind = LNV_STATUS_SECTION_TEXT;
+        sb_secs[2].align = LNV_STATUS_ALIGN_END;
+        sb_secs[2].text_utf8 = "UTF-8  LF";
+        sb_secs[2].priority = 2;
+        sb_secs[2].visible = true;
+
+        (void)lnv_status_bar_set_sections(ui, st->wb_status_bar, sb_secs, 3u);
+        (void)lnv_node_append(ui, col, st->wb_status_bar);
+    }
+
+    (void)lnv_node_append(ui, shell, col);
+    (void)lnv_node_append(ui, parent, shell);
+    gal_wb_sync_state(st, NULL);
+}
+
 static void gal_sync_toolbar_variants(LnvGalleryState *st)
 {
     unsigned i;
@@ -1891,6 +2292,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
 
     gal_cleanup_overlays(st);
     gal_cleanup_pro_widgets(st);
+    gal_cleanup_workbench(st);
     if (st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;
@@ -1925,6 +2327,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     case LNV_GAL_PAGE_EXTENDED: gal_build_extended_page(st, container); break;
     case LNV_GAL_PAGE_OVERLAYS_TABS: gal_build_overlays_page(st, container); break;
     case LNV_GAL_PAGE_PRO_WIDGETS: gal_build_pro_widgets_page(st, container); break;
+    case LNV_GAL_PAGE_WORKBENCH: gal_build_workbench_page(st, container); break;
     default: break;
     }
 
@@ -2235,6 +2638,7 @@ void lnv_gallery_fini(LnvGalleryState *st)
     if (st == NULL) return;
     gal_cleanup_overlays(st);
     gal_cleanup_pro_widgets(st);
+    gal_cleanup_workbench(st);
     if (st->ui != NULL && st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;

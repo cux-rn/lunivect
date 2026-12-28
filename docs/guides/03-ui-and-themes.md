@@ -159,6 +159,7 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 - 只实例化当前视口及缓冲区内的可见行并循环复用，支持百万行等高/变高滚动，稳态零节点泄漏；
 - 封面墙、缩略图这类网格也用 `ListView`，委托和模型不变，加几个属性即可：`minTileExtent: 160` 让每行放下尽可能多的、不窄于 160 的格子，剩余宽度平分；`crossGap` 是列间距，`gap` 是行间距；`tileAspect: 1` 加 `itemExtent: 40` 表示正方形封面下面再留 40 给两行文字。`tileAspect` 和 `itemExtent` 至少给一个，位置就能直接算出来，一百万项和一千项一样快；都不给时，行高取该行最高的一项。`minTileExtent` 为 0 时是普通列表，`crossGap` 和 `tileAspect` 不起作用。左右键移动一项，上下键移动一行；改变窗口宽度时，视口开头的那一项留在原处；
 - 列表上面浮着半透明的工具栏或播放栏时，用 `contentInsets` 留出它们的高度：内容仍从它们后面滚过，滚到两端时第一行和最后一行不被挡住，键盘和滚动条也避开它们。`ScrollView`、`TreeView`、`TableView`、`PropertyGrid`、`TextArea` 同样有这个属性；
+- 希望超出视口的内容在两端平滑淡出时，设 `edgeFade`（单位 DIP，默认 0，可绑定、可动画、可写进样式和主题）：每边渐隐宽度为 `min(edgeFade, 该方向剩余可滚距离)`，滚到头或拉过头的那一边自动不淡，背景、边框、焦点框、滚动条与 `TableView` 表头保持原样；宽度全为 0 时不增加图层。`ScrollView`、`ListView`、`TreeView`、`TableView`、`TextArea`、`ScrollArea` 及其派生类都支持；
 - 详见 [`docs/api/widgets/ListView.md`](../api/widgets/ListView.md)。
 
 ## 3.5 自己画：Canvas 和自己的控件
@@ -348,6 +349,8 @@ static void on_tab_drop(LnvUi *ui, LnvUiEvent *event, void *user)
 - **树的键盘**：Alt+↑、Alt+↓ 在同一个上级里移动，Alt+→ 放进上一项，Alt+← 放到上级后面。**标签页**用 Alt+←、Alt+→，竖的标签条用 Alt+↑、Alt+↓。
 - 树默认 `dropPlaces = "both"`，可以放进一项。只换次序、不许改层级时，在 `onDragOver` 里比较 `place.parent`，不合适就 `lnv_ui_drop_accept(ui, LNV_DRAG_ACTION_NONE, NULL)`。
 - 拖着东西停在收起的节点或另一个标签上 0.7 秒，节点会展开，标签会切过去。
+- `TabView` 的 `selectedIndex` 是应用要的那一页；如果那一页被设成 `TabView.disabled = true`，界面会临时显示最近的能用的页，`selectedIndex` 不变也不发 `onTabChange`，重新启用后自然回到那一页。
+- **文档标签（未保存、固定与 MRU `Ctrl+Tab`）**：`TabView` 的页面子节点支持附加属性 `TabView.dirty`（未保存圆点，有关闭钮时悬停/聚焦/按下切为 `×`，不可关闭或固定时紧跟标题并占排版宽度）与 `TabView.pinned`（固定在标签条起始端，LTR 靠左、RTL 靠右，显示不可点击的图钉图标，抑制关闭钮/中键/`Ctrl+W`/`Delete` 且不吃掉按键；子节点的下标不因固定而改变，拖动换位置限于固定组或普通组内部）；`DockSpace` 在 `LnvDockPanelDesc` 末尾提供 `pinned`/`dirty` 并提供 `lnv_dock_space_set_panel_{pinned,dirty}` / `is_panel_{pinned,dirty}`，布局 JSON 在每组 `"tabs"` 上可选保存 `"pinned"`（不保存 `dirty`）。无障碍描述自动拼入内置文案 `LNV_UI_STR_TAB_PINNED` / `LNV_UI_STR_TAB_MODIFIED`（可通过 `lnv_ui_set_string_overrides` 覆写）。`tabSwitchMode`（`linear` / `mru`）控制 `Ctrl+Tab` / `Ctrl+Shift+Tab`：`TabView` 默认 `linear`，`DockSpace` 默认 `mru`；`mru` 模式下按住 `Ctrl` 只移动高亮、150 ms 后显示最多 12 行的切换弹层，松开 `Ctrl` 提交、`Esc`/失焦取消。高亮变了，读屏软件念出标题和内置文案 `LNV_UI_STR_TAB_POSITION`（`"{0} of {1}"`）。
 
 ### 拖文字
 
