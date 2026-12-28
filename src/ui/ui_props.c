@@ -1081,6 +1081,9 @@ LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
     if (pe == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_clear: unknown property %u", (unsigned)prop);
     }
+    if (ui->bind_init_node.id == node.id && ui->bind_init_prop == prop) {
+        ui->bind_init_cancelled = true;
+    }
     if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
         /* Cancelling the binding calls the model's unsubscribe (user code): look `n` and `pe` up again. */
         lnv_uibind_on_prop_cleared_(ui, node, prop);

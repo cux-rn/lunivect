@@ -2830,6 +2830,274 @@ static void test_popup_disable_closes_open_popups(void)
     }
 }
 
+/* ==== Random Differential Test for RFC-0011 §9 Two-Way Binding Rules ========================= */
+
+typedef struct RbSub_ {
+    bool alive;
+    uint64_t token;
+    int path_idx;
+    LnvModelChangedFn fn;
+    void *user;
+} RbSub_;
+
+enum {
+    RB_SET_OK = 0,
+    RB_SET_REJECT_ERR = 1,
+    RB_SET_REJECT_SILENT_NOTIFY = 2,
+    RB_SET_MODIFY_NOTIFY = 3,
+    RB_SET_OOM = 4
+};
+
+typedef struct RandBindModel_ {
+    LnvModel base;
+    LnvUi *ui;
+    int32_t vals[4];
+    uint32_t set_calls[4];
+    uint32_t notify_calls[4];
+    int next_set_mode;
+    RbSub_ subs[64];
+    uint64_t next_token;
+} RandBindModel_;
+
+static int rb_path_idx_(const char *path)
+{
+    if (path == NULL) return -1;
+    if (strcmp(path, "p0") == 0) return 0;
+    if (strcmp(path, "p1") == 0) return 1;
+    if (strcmp(path, "p2") == 0) return 2;
+    if (strcmp(path, "p3") == 0) return 3;
+    if (strcmp(path, "bad_err") == 0) return 4;
+    if (strcmp(path, "bad_type") == 0) return 5;
+    return -1;
+}
+
+static void rb_notify_(RandBindModel_ *m, int pi, const char *path)
+{
+    uint64_t toks[64];
+    uint32_t n = 0u, i, j;
+    m->notify_calls[pi]++;
+    for (i = 0u; i < 64u; ++i) {
+        if (m->subs[i].alive && m->subs[i].path_idx == pi) toks[n++] = m->subs[i].token;
+    }
+    for (i = 0u; i < n; ++i) {
+        for (j = 0u; j < 64u; ++j) {
+            if (m->subs[j].alive && m->subs[j].token == toks[i]) {
+                LnvModelChangedFn fn = m->subs[j].fn;
+                void *u = m->subs[j].user;
+                fn(u, path);
+                break;
+            }
+        }
+    }
+}
+
+static LnvResult rb_get_(LnvModel *model, const char *path, LnvValue *out_value)
+{
+    RandBindModel_ *m = (RandBindModel_ *)model;
+    int pi = rb_path_idx_(path);
+    memset(out_value, 0, sizeof(*out_value));
+    if (pi == 4) return LNV_ERR_IO;
+    if (pi == 5) {
+        out_value->type = LNV_VALUE_BOOL;
+        out_value->u.b = true;
+        return LNV_OK;
+    }
+    if (pi < 0 || pi >= 4) return LNV_ERR_NOT_FOUND;
+    out_value->type = LNV_VALUE_INT32;
+    out_value->u.i = m->vals[pi];
+    return LNV_OK;
+}
+
+static LnvResult rb_set_(LnvModel *model, const char *path, const LnvValue *value)
+{
+    RandBindModel_ *m = (RandBindModel_ *)model;
+    int pi = rb_path_idx_(path);
+    int mode = m->next_set_mode;
+    if (pi < 0 || pi >= 4 || value == NULL || value->type != LNV_VALUE_INT32) return LNV_ERR_INVALID_ARGUMENT;
+    m->set_calls[pi]++;
+    if (mode == RB_SET_OOM) return LNV_ERR_OUT_OF_MEMORY;
+    if (mode == RB_SET_REJECT_ERR) return LNV_ERR_UNSUPPORTED;
+    if (mode == RB_SET_REJECT_SILENT_NOTIFY) {
+        rb_notify_(m, pi, path);
+        return LNV_OK;
+    }
+    if (mode == RB_SET_MODIFY_NOTIFY) {
+        int32_t v = value->u.i;
+        m->vals[pi] = (v < 50) ? (v + 1) : (v - 1);
+        rb_notify_(m, pi, path);
+        return LNV_OK;
+    }
+    m->vals[pi] = value->u.i;
+    rb_notify_(m, pi, path);
+    return LNV_OK;
+}
+
+static LnvResult rb_sub_(LnvModel *model, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    RandBindModel_ *m = (RandBindModel_ *)model;
+    int pi = rb_path_idx_(path);
+    uint32_t i;
+    if (pi < 0) return LNV_ERR_INVALID_ARGUMENT;
+    for (i = 0u; i < 64u; ++i) {
+        if (!m->subs[i].alive) {
+            m->subs[i].alive = true;
+            m->subs[i].token = ++m->next_token;
+            m->subs[i].path_idx = pi;
+            m->subs[i].fn = fn;
+            m->subs[i].user = user;
+            *out_token = m->subs[i].token;
+            return LNV_OK;
+        }
+    }
+    return LNV_ERR_LIMIT_EXCEEDED;
+}
+
+static void rb_unsub_(LnvModel *model, uint64_t token)
+{
+    RandBindModel_ *m = (RandBindModel_ *)model;
+    uint32_t i;
+    for (i = 0u; i < 64u; ++i) {
+        if (m->subs[i].alive && m->subs[i].token == token) {
+            m->subs[i].alive = false;
+            return;
+        }
+    }
+}
+
+static const LnvModelVtbl rb_model_vtbl_ = {
+    (uint32_t)sizeof(LnvModelVtbl), rb_get_, rb_set_, rb_sub_, rb_unsub_
+};
+
+static LnvPropId rb_prop_a_ = 0u;
+static LnvPropId rb_prop_b_ = 0u;
+
+static void rb_widget_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop == rb_prop_a_) {
+        int32_t cur = lnv_node_get_int(self->ui, self->node, rb_prop_a_);
+        int32_t cl = cur < 0 ? 0 : (cur > 50 ? 50 : cur);
+        if (cl != cur) {
+            (void)lnv_node_set_int(self->ui, self->node, rb_prop_a_, cl);
+            return;
+        }
+        if (cl == 0 && lnv_node_get_int(self->ui, self->node, rb_prop_b_) != 0) {
+            (void)lnv_node_set_int(self->ui, self->node, rb_prop_b_, 0);
+        }
+    }
+}
+
+static const LnvWidgetCallbacks rb_widget_cbs_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, NULL, NULL, rb_widget_prop_changed_, NULL
+};
+
+/* KI-361 (RFC-0011 §9 Rule 5): failed rebind (get error, type mismatch, invalid value, or ONE_TIME failure)
+ * must keep the previous binding and property intact; successful rebind must detach old BEFORE writing new. */
+static void test_binding_rebind_preserves_old_on_failure(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId wid = 0u;
+    LnvNode box;
+    RandBindModel_ m_old, m_new;
+    LnvPropertyDesc pdesc;
+    LnvWidgetClassDesc wdesc;
+    LnvPropId prop_id = 0u;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    LnvSubscription sub;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    memset(&pdesc, 0, sizeof(pdesc));
+    pdesc.name = "rebindVal";
+    pdesc.type = LNV_VALUE_INT32;
+    pdesc.flags = LNV_PROP_BINDABLE;
+    pdesc.default_value.type = LNV_VALUE_INT32;
+    pdesc.default_value.u.i = 1;
+    pdesc.min_value = 0.0f;
+    pdesc.max_value = 100.0f;
+    memset(&wdesc, 0, sizeof(wdesc));
+    wdesc.size = (uint32_t)sizeof(wdesc);
+    wdesc.name = "RebindBox361";
+    wdesc.properties = &pdesc;
+    wdesc.property_count = 1u;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wdesc, &wid) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_find_property(ui, "rebindVal", &prop_id) == LNV_OK);
+
+    box.id = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, wid, &box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+
+    memset(&m_old, 0, sizeof(m_old));
+    m_old.base.vtbl = &rb_model_vtbl_;
+    m_old.vals[0] = 42;
+    memset(&m_new, 0, sizeof(m_new));
+    m_new.base.vtbl = &rb_model_vtbl_;
+    m_new.vals[0] = 77;
+    m_new.vals[1] = 250; /* out of [0,100] range */
+
+    bd.model = &m_old.base;
+    bd.path = "p0";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    sub.id = 0u;
+    LNV_CHECK_OK(lnv_node_bind(ui, box, prop_id, &bd, &sub));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, prop_id), 42);
+
+    /* 1. Rebind to model whose get() fails -> old binding and value stay intact. */
+    bd.model = &m_new.base;
+    bd.path = "bad_err";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_EQ_INT(lnv_node_bind(ui, box, prop_id, &bd, NULL), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, prop_id), 42);
+
+    /* 2. Rebind to model whose get() returns wrong type -> old binding stays intact. */
+    bd.path = "bad_type";
+    bd.mode = LNV_BINDING_ONE_WAY;
+    LNV_CHECK_EQ_INT(lnv_node_bind(ui, box, prop_id, &bd, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, prop_id), 42);
+
+    /* 3. Rebind to model whose get() returns out-of-range value -> old binding stays intact. */
+    bd.path = "p1";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_EQ_INT(lnv_node_bind(ui, box, prop_id, &bd, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, prop_id), 42);
+
+    /* 4. ONE_TIME rebind failure -> old binding stays intact. */
+    bd.path = "bad_err";
+    bd.mode = LNV_BINDING_ONE_TIME;
+    LNV_CHECK_EQ_INT(lnv_node_bind(ui, box, prop_id, &bd, NULL), LNV_ERR_IO);
+    bd.path = "bad_type";
+    LNV_CHECK_EQ_INT(lnv_node_bind(ui, box, prop_id, &bd, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Confirm old binding is still live and delivers updates! */
+    m_old.vals[0] = 55;
+    rb_notify_(&m_old, 0, "p0");
+    p5_step(ui, 100.0f, 100.0f, 16000000LL);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, prop_id), 55);
+
+    /* 5. Valid rebind: old model detached BEFORE new value written (0 set calls on m_old). */
+    bd.model = &m_new.base;
+    bd.path = "p0";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, box, prop_id, &bd, &sub));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, prop_id), 77);
+    LNV_CHECK_EQ_U64(m_old.set_calls[0], 0u);
+    LNV_CHECK_EQ_INT(m_old.vals[0], 55);
+
+    /* 6. Valid ONE_TIME rebind: old TWO_WAY binding detached BEFORE writing, then follows neither. */
+    m_old.vals[0] = 88;
+    bd.model = &m_old.base;
+    bd.path = "p0";
+    bd.mode = LNV_BINDING_ONE_TIME;
+    LNV_CHECK_OK(lnv_node_bind(ui, box, prop_id, &bd, NULL));
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, prop_id), 88);
+    LNV_CHECK_EQ_U64(m_new.set_calls[0], 0u);
+    LNV_CHECK_EQ_INT(m_new.vals[0], 77);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -2842,6 +3110,7 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.reentry_convert_and_model", test_binding_reentry_convert_and_model},
     {"ui.binding.path_outlives_binding", test_binding_path_outlives_binding},
     {"ui.binding.qa_store_conic_gradient_angle", test_qa_store_conic_gradient_angle},
+    {"ui.binding.rebind_preserves_old_on_failure", test_binding_rebind_preserves_old_on_failure},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 

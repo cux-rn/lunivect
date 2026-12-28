@@ -1149,6 +1149,9 @@ struct LnvUi {
     bool bind_flushing;          /* lnv_uibind_flush_ runs, which must not begin again in a handler */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
+    LnvNode bind_init_node;      /* property whose new binding is doing its initial pull before replacing the old one */
+    LnvPropId bind_init_prop;
+    bool bind_init_cancelled;    /* lnv_node_clear ran for bind_init_(node,prop) during initial pull */
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
