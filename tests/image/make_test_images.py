@@ -123,7 +123,7 @@ def main():
     bad = {
         "truncated.png": files["rgba8.png"][:200],
         "truncated.jpg": files["q90_420.jpg"][:300],
-        "not_an_image.bin": b"GIF89a this is not PNG or JPEG",
+        "not_an_image.bin": b"NOTIMG this is not a supported image",
         # A valid header that claims 100000 x 100000 pixels: refused before any pixel memory.
         "huge.png": write_png(1, 1, 0, 8, [b"\x00"])[:8] + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 100000, 100000, 8, 0, 0, 0, 0)) +
         png_chunk(b"IDAT", zlib.compress(b"\x00\x00")) + png_chunk(b"IEND", b""),
@@ -134,7 +134,66 @@ def main():
     for name, r in sorted(refs.items()):
         lines.append(f"{name} {r['width']} {r['height']} {int(r['has_alpha'])} {r['rgba_sha256']}")
     (OUT / "refs.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    print(f"{len(files)} decodable and {len(bad)} invalid files in {OUT}")
+
+    # RFC-0049 §2: static GIF and WebP fixtures (<= 4 KB each), references in refs_extra.txt.
+    small = picture(24, 18)
+    extra = {}
+
+    def save_extra(name, im, fmt, **kw):
+        buf = io.BytesIO()
+        im.save(buf, fmt, **kw)
+        extra[name] = buf.getvalue()
+
+    save_extra("still_opaque.gif", small.convert("RGB").quantize(64), "GIF")
+    # GIF with explicit transparency index 0 (pixels with alpha < 128 map to index 0).
+    pal_img = small.convert("RGB").quantize(63)
+    pal = pal_img.getpalette()
+    pal_shifted = [0, 0, 0] + pal[:63 * 3]
+    alpha_gif = Image.new("P", small.size)
+    alpha_gif.putpalette(pal_shifted)
+    sp = small.load()
+    pp = pal_img.load()
+    ap = alpha_gif.load()
+    for y in range(small.height):
+        for x in range(small.width):
+            ap[x, y] = 0 if sp[x, y][3] < 128 else (pp[x, y] + 1)
+    save_extra("still_alpha.gif", alpha_gif, "GIF", transparency=0)
+    save_extra("still_lossless.webp", small, "WEBP", lossless=True, exact=True)
+    save_extra("still_lossless_rgb.webp", small.convert("RGB"), "WEBP", lossless=True)
+    save_extra("still_lossy.webp", small.convert("RGB"), "WEBP", lossless=False, quality=90)
+    save_extra("still_lossy_alpha.webp", small, "WEBP", lossless=False, quality=90)
+
+    extra_lines = ["# file format width height has_alpha max_diff sha256_or_raw"]
+    for name, data in sorted(extra.items()):
+        assert len(data) <= 4096, f"{name} exceeds 4 KB ({len(data)})"
+        (OUT / name).write_bytes(data)
+        im = Image.open(io.BytesIO(data))
+        im.load()
+        rgba = im.convert("RGBA").tobytes()
+        fmt_tag = "gif" if name.endswith(".gif") else "webp"
+        has_a = 1 if (im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info) else 0
+        # Lossy VP8 YUV->RGB rounding can differ by up to 2 between libwebp and Wuffs (RFC-0049 §8).
+        max_diff = 2 if "lossy" in name else 0
+        if max_diff == 0:
+            extra_lines.append(f"{name} {fmt_tag} {im.width} {im.height} {has_a} 0 {hashlib.sha256(rgba).hexdigest()}")
+        else:
+            raw_name = name + ".rgba"
+            (OUT / raw_name).write_bytes(rgba)
+            extra_lines.append(f"{name} {fmt_tag} {im.width} {im.height} {has_a} {max_diff} {raw_name}")
+    (OUT / "refs_extra.txt").write_text("\n".join(extra_lines) + "\n", encoding="utf-8", newline="\n")
+
+    # Malformed / oversized GIF and WebP inputs (not decoded by Pillow).
+    vp8x_huge = bytearray(b"RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00")
+    vp8x_huge += struct.pack("<I", 99999)[:3] + struct.pack("<I", 99999)[:3]
+    bad_extra = {
+        "truncated.gif": extra["still_opaque.gif"][:24],
+        "truncated.webp": extra["still_lossless.webp"][:24],
+        "huge.gif": b"GIF89a" + struct.pack("<HHBBB", 65535, 65535, 0x00, 0, 0) + b"\x3b",
+        "huge.webp": bytes(vp8x_huge),
+    }
+    for name, data in bad_extra.items():
+        (OUT / name).write_bytes(data)
+    print(f"{len(files)} base + {len(extra)} extra decodable and {len(bad) + len(bad_extra)} invalid files in {OUT}")
 
 
 if __name__ == "__main__":

@@ -44,7 +44,11 @@ RENDER2D_PARTS = {
 # With all built-in widgets registered. They fade the edges of what scrolls.
 UI_PARTS = {name: pattern for name, pattern in RENDER2D_PARTS.items() if name != "edges that fade"}
 UI_PARTS["EffectText"] = r"\b_?lnv_ui_register_widget_effect_text\b"
-ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS}
+IMAGE_PARTS = {
+    "GIF codec": r"\b_?lnv_image_codec_gif\b",
+    "WebP codec": r"\b_?lnv_image_codec_webp\b",
+}
+ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 
 def in_program(map_text):

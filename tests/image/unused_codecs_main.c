@@ -1,0 +1,31 @@
+/*
+ * Link-map check for Lunivect::Image on-demand codecs (RFC-0049 §6).
+ * Without LNV_TEST_USE_ALL_PARTS this program decodes only PNG/JPEG; GIF and WebP codecs must not
+ * be linked into it. Nobody runs this binary.
+ * SPDX-License-Identifier: MIT
+ */
+#include "lunivect/core.h"
+#include "lunivect/image.h"
+
+int main(int argc, char **argv)
+{
+    int r = lnv_version() == 0u;
+    LnvImageInfo info;
+    LnvImage img;
+    LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
+    LNV_UNUSED(argv);
+    r += (int)lnv_image_detect(NULL, (size_t)argc);
+    r += (int)lnv_image_info(NULL, NULL, 0u, &info);
+#if defined(LNV_TEST_USE_ALL_PARTS)
+    {
+        const LnvImageCodec *codecs[2];
+        codecs[0] = lnv_image_codec_gif();
+        codecs[1] = lnv_image_codec_webp();
+        dd.codecs = codecs;
+        dd.codec_count = 2u;
+    }
+#endif
+    r += (int)lnv_image_decode(NULL, NULL, 0u, &dd, &img);
+    lnv_image_free(&img);
+    return r;
+}

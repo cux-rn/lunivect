@@ -1,0 +1,7 @@
+# file format width height has_alpha max_diff sha256_or_raw
+still_alpha.gif gif 24 18 1 0 0680e87cdfe1d1f2461116fde74e5c3320b1830f2143af3da55bd443982f443d
+still_lossless.webp webp 24 18 1 0 eee025e5066e0eb7c07233b6b3553485624c23b78ccd03d18d31286acec1e640
+still_lossless_rgb.webp webp 24 18 0 0 472f5a4c7ce7308c473604e4c40ca1ac92ee5829a1100739ca11dc24d2f17b71
+still_lossy.webp webp 24 18 0 2 still_lossy.webp.rgba
+still_lossy_alpha.webp webp 24 18 1 2 still_lossy_alpha.webp.rgba
+still_opaque.gif gif 24 18 0 0 93391a0fc880a950880e5108f339ab696cb314c2404c0d2a73a5fa89a497be34

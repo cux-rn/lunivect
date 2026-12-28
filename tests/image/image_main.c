@@ -6,10 +6,12 @@
 #include "lnv_test.h"
 
 LNV_DECLARE_SUITE(image)
+LNV_DECLARE_SUITE(image_codecs)
 LNV_DECLARE_SUITE(image_provider)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(image),
+    LNV_SUITE_REF(image_codecs),
     LNV_SUITE_REF(image_provider),
 };
 
