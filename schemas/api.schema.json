@@ -11768,22 +11768,22 @@
         {
           "name": "LnvImageAnimationDesc",
           "header": "lunivect/image.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvImageAnimationInfo",
           "header": "lunivect/image.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvImageFrame",
           "header": "lunivect/image.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvImageColor",
           "header": "lunivect/image.h",
-          "stability": "stable"
+          "stability": "experimental"
         },
         {
           "name": "LnvImageProvider",
