@@ -1,0 +1,48 @@
+--! lnvl 1
+{ Library;
+  { Component;
+    name = "FormField";
+    params = {
+      label = "String";
+      value = "String";
+      error = { type = "String", default = "" };
+      accent = { type = "Color", default = "#2563eb" };
+      hoverAccent = { type = "Color", default = "#1d4ed8" };
+      showHint = { type = "Bool", default = false };
+    };
+    { Column;
+      gap = 4;
+      { Text; id = "lbl"; text = param "label"; };
+      { TextField; id = "inp"; text = param "value";
+        style = style {
+          background = param "accent";
+          [":hover"] = { background = param "hoverAccent"; };
+        };
+      };
+      { Text; id = "hint"; when = param "showHint"; text = bind "fmt('[{0}]', param.label)"; };
+      { Text; id = "err"; when = bind "param.error ~= ''"; text = param "error"; };
+      { Slot; };
+    };
+  };
+  { Component;
+    name = "DemoPage";
+    { Column;
+      { FormField; id = "email";
+        label = bind "form.label";
+        value = bind { "form.email", mode = "twoway", fallback = "" };
+        error = bind "form.emailError";
+        accent = bind "theme.accent";
+        hoverAccent = bind "theme.hoverAccent";
+        showHint = bind "form.showHint";
+        { Text; text = bind { "form.once", mode = "onetime", fallback = "init" }; };
+      };
+      { Repeat; items = bind "items"; key = "id";
+        { FormField;
+          label = bind "item.name";
+          value = bind { "item.value", mode = "twoway" };
+          showHint = bind "index > 0";
+        };
+      };
+    };
+  };
+}
