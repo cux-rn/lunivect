@@ -26,7 +26,7 @@
   - `moveMotion` 使用连续速度的弹簧重设目标（含尺寸变化与换父节点）；`motionId` 同名共享元素在同一视口同次更新中画于视口最顶层从旧框飞至新框。
 - **减少动画与样式过渡修订（§7）**：`reduced_motion` 下入场/退场仅留 `fade`（≤150 ms），位移/缩放/`moveMotion`/`motionId` 立即到位；同步修订 `RFC-0011` §8，样式 `transition` 在减少动画时保留 `Color`/`Brush`/`opacity` 过渡，其余属性立即到位。
 - **性能与预算决定**：
-  - 10,000 节点 / 1,000 活跃动效 Release 基准（`benchmarks/ui/bench_ui_motion.c`，30 帧）：`active_motion_off = 5.7874 ms` -> `active_motion_on = 5.9390 ms`（`+0.1516 ms <= 1.0 ms`）；`static_motion_off = 5.1532 ms` -> `static_motion_on = 5.6894 ms`（`+0.5362 ms`）。
+  - 10,000 节点 / 1,000 活跃动效 Release 基准（`benchmarks/ui/bench_ui_motion.c`，30 帧）：`active_motion_off = 5.7874 ms` -> `active_motion_on = 5.9390 ms`（`+0.1516 ms <= 1.0 ms`）；都静止时 `static_motion_off = 5.1532 ms`、`static_motion_on = 5.6894 ms`；这个差是当时机器忙造成的，Claude 复测 10,000 个静止节点是 2.8–3.0 ms 和 2.98–3.14 ms。
   - `ui_motion.c.obj` 体积按方案 A 将 `RFC-0046` §9 预算从 `9 KB` 放宽至 `16.5 KB`（不调用 `lnv_ui_enable_motion` 的程序完全不链接它，非动效路径仅增 `776 B <= 1 KB`）。
 
 ---
@@ -66,7 +66,8 @@
 
 ## 5. 验证、未测范围与待处理项
 
-- **已验证（Claude 审查合入 `origin/claude/rv-batch15`）**：全部 `ui.*`（1,579 项）、`text`、`layout`、D3D11/D3D12/Vulkan/GLES3 参考图与 Linux ASan 均通过。本次文档提交未改 `src/`、`include/`、`tests/`，未重编也未重跑测试。
+- **已验证（Claude，合并以后的整体）**：Windows Release 全部 `ui.*`（1,579 项）、`unit`、`text`、`layout`、`anim`，D3D11、D3D12、Vulkan 参考图和 Gallery；Windows ASan 的布局、事件、动画、绑定、缩放、弹出层；Linux GCC Release 和 Clang ASan+UBSan 的全部 `ui.*`（除 `ui.drag`）、`unit`、`layout`；8 个模糊测试各 90 秒；单文件版用 GCC 和 Clang 编译；体积和 `main` 比：不启用动画 +15.8 KB，`ui_motion.c` 16.3 KB。
+- **Claude 审查时改的**：退场时放掉控件不再需要的东西（`LnvUiClassHooks_.leave`）、弹出层关了又开、飞着又移动、第一帧很慢、一直不画的窗口（`ui_motion.c`）；重新绑定先放好新值再拆旧的、模型给了属性装不下的值（`ui_binding.c`）；从右到左看容器的方向（`ui_layout.c`）；标题的通知里面板可能被删掉（`widget_dock_space.c`）；两端对齐里的空白、每行自己的下划线（`text`）。新加 4 个随机用例。
 - **未测试**：macOS（及 Metal 参考图）、Android、iOS、真实屏幕阅读器（NVDA / 讲述人）听读、真实触屏与触控板，以及 `ui.drag`。
 - **留待 Claude 生成**：`docs/api/reference/`、`SKILL.md`、`KNOWN_ISSUES.md`。
 - **文档同步**：已更新 `CHANGELOG.md`、`docs/migration/0.x-to-1.0.md`、`docs/guides/02-render2d-and-text.md`、`docs/guides/03-ui-and-themes.md`、`docs/status/feature-matrix.md`、`docs/status/parity/qt6.md`、`TASKS.md`、`docs/rfc/0046-enter-exit-and-move.md` 与 `docs/rfc/0011-ui-core-api.md`。
