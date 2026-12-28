@@ -143,7 +143,7 @@ LNV_API bool lnv_image_accent_color(const LnvImageColor *colors, uint32_t count,
 - 输入是不预乘的 RGBA8。透明度不到一半的像素不算；一个都不剩，数目是 0。
 - 做法：隔几个取一个，最多 128 × 128 个点；在 Oklab 里先按 5 位量化成格子（灰色在格子中间，不在两格的边上），从最多的格子开始选种子，种子之间至少隔 0.12，再做 8 轮聚类；隔得比 0.08 近的两类合并。`max_colors` 是 1–16。不用随机数。只有把颜色换成 Oklab 和换回来用浮点数，中间全部用 1/65536 的整数算，所以五个平台的结果一样。
 - 用大约 80 KB 栈，不分配内存。自己开的线程栈很小（例如 musl 的 128 KB）时要留出来。
-- `lnv_image_accent_color`：按 `彩度 × sqrt(share)` 挑，明度往里调到和背景的对比度够 3:1，彩度和色相不变。结果直接给 `LnvBuiltinThemeOptions.accent`。
+- `lnv_image_accent_color`：按 `彩度 × sqrt(share)` 挑，明度往里调到和背景的对比度够 3:1，彩度和色相尽量不变（sRGB 里没有那种颜色时会淡一些，多半是很亮的背景）。结果直接给 `LnvBuiltinThemeOptions.accent`。
 - 代价：1024 × 1024 的图 0.6 毫秒。不链接任何解码器。
 
 ## 6. 代价

@@ -1157,8 +1157,8 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
     if (cls->extends) {
         if (base->state_size > 0u && !lnv_uireg_is_open_(base->id)) {
             return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
-                                     "cannot extend '%s'. Of the built-in classes with a state only Button, ListView, ScrollArea, "
-                                     "ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
+                                     "cannot extend '%s'. Of the built-in classes with a state only AnimatedImage, Button, EffectText, "
+                                     "ListView, ScrollArea, ScrollView, Slider, TabView, TableView, Text and TreeView can be extended. Put a %s inside "
                                      "of the widget instead", base->name, base->name);
         }
         if (base->state_size > 0u) cls->kind = base->kind;

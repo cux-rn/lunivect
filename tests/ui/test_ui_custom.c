@@ -1136,6 +1136,8 @@ static bool cu_open_rest(CuUi_ *f)
     LNV_CHECK_OK(lnv_ui_register_widget_calendar(f->ui));
     LNV_CHECK_OK(lnv_ui_register_widget_color_picker(f->ui));
     LNV_CHECK_OK(lnv_ui_register_widget_scroll_area(f->ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_effect_text(f->ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_animated_image(f->ui));
     return true;
 }
 
@@ -1173,7 +1175,8 @@ static void test_custom_builtin_defaults(void)
 /* Every built-in class as the base of one, in each of the ways to say it. */
 static void test_custom_every_base(void)
 {
-    static const char *const open[] = {"Button", "ListView", "ScrollArea", "ScrollView", "Slider", "TabView", "TableView", "Text", "TreeView"};
+    static const char *const open[] = {"AnimatedImage", "Button", "EffectText", "ListView", "ScrollArea", "ScrollView", "Slider", "TabView",
+                                       "TableView", "Text", "TreeView"};
     CuUi_ f;
     size_t i, classes, stateful = 0u, opened = 0u;
     const LnvWidgetCallbacks all = cu_all_callbacks();
@@ -1239,7 +1242,7 @@ static void test_custom_every_base(void)
             {
                 const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(f.ui, id);
                 LNV_CHECK_EQ_INT(c->extends, extends);
-                LNV_CHECK_EQ_U64(c->kind, extends && state ? base.id : id);
+                LNV_CHECK_EQ_U64(c->kind, extends && state ? base.kind : id);   /* that of EffectText is Text */
                 LNV_CHECK(c->hooks == (extends ? base.hooks : NULL));
                 LNV_CHECK(c->touch_part == (extends ? base.touch_part : NULL));
                 LNV_CHECK(!extends || c->uses_builtin_strs == base.uses_builtin_strs);

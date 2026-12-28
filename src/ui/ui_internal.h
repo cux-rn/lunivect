@@ -1051,6 +1051,7 @@ struct LnvUi {
     /* Frame & dirty state */
     LnvUiFrameInfo frame;
     bool has_frame;
+    bool less_motion;         /* what the animation driver said in the last lnv_ui_update */
     bool in_update;
     bool in_draw;
     uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */

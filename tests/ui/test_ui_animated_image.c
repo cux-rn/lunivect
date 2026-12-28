@@ -28,7 +28,7 @@ typedef struct AiFakeSource_ {
     uint32_t hook_at_call;
     LnvUi *hook_ui;
     LnvNode hook_node;
-    int hook_action; /* 0=none, 1=swap to hook_swap, 2=destroy node */
+    int hook_action; /* 0=none, 1=swap to hook_swap, 2=destroy node, 3=turn it off */
     LnvUiFrames hook_swap;
 } AiFakeSource_;
 
@@ -77,6 +77,8 @@ static LnvResult ai_fake_next_(void *user, bool restart, LnvUiFrame *out)
             (void)lnv_animated_image_set_frames(ui, node, &sw);
         } else if (act == 2) {
             lnv_node_destroy(ui, node);
+        } else if (act == 3) {
+            LNV_CHECK_OK(lnv_node_set_bool(ui, node, LNV_PROP_PLAYING, false));
         }
     }
     if (restart) s->cursor = 0u;
@@ -819,6 +821,81 @@ static void test_clock_errors_and_the_same_again(void)
     lnv_context_destroy(c.ctx);
 }
 
+/* Another function, as that of image_ui.h is in each file; not the same code, or a linker makes one of the two. */
+static void ai_other_release_(void *user)
+{
+    AiFakeSource_ *s = (AiFakeSource_ *)user;
+    s->hook_action = 0;
+    s->release_calls++;
+}
+
+static void test_the_same_source_from_another_file(void)
+{
+    AiClock_ c;
+    AiFakeSource_ a;
+    LnvUiFrames f;
+    ai_clock_open_(&c);
+    ai_fake_init_(&a);
+    f = ai_make_frames_(&a, 0u);
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+    f.release = ai_other_release_;
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+    LNV_CHECK_EQ_U64(a.release_calls, 0u);
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 16), 100);
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 100), 100);
+    lnv_ui_destroy(c.ui);
+    LNV_CHECK_EQ_U64(a.release_calls, 1u);
+    lnv_context_destroy(c.ctx);
+}
+
+static void test_clocks_and_off_within_next(void)
+{
+    AiClock_ c;
+    AiFakeSource_ a;
+    LnvUiFrames f;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    uint32_t i, calls;
+    ai_clock_open_(&c);
+
+    /* A clock that begins at 0. */
+    c.now_ms = 0;
+    ai_fake_init_(&a);
+    f = ai_make_frames_(&a, 0u);
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 0), 100);
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 100), 100);
+    LNV_CHECK_EQ_U64(a.next_calls, 2u);
+
+    /* Another clock, which is far behind. */
+    c.now_ms = 1000000;
+    LNV_CHECK_EQ_INT(ai_clock_step_(&c, 0), 100);
+    calls = a.next_calls;
+    fi.width = fi.height = 64.0f;
+    fi.clock_generation = 1u;
+    for (i = 0u; i < 20u; ++i) {
+        fi.time_ns = (int64_t)i * 50LL * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(c.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(c.ui));
+    }
+    LNV_CHECK(a.next_calls >= calls + 8u);
+
+    /* It is turned off with the first of several frames that are due: that one stays. */
+    ai_fake_init_(&a);
+    a.hook_ui = c.ui;
+    a.hook_node = c.node;
+    a.hook_action = 3;
+    a.hook_at_call = 2u;
+    LNV_CHECK_OK(lnv_animated_image_set_frames(c.ui, c.node, &f));
+    for (i = 0u; i < 3u; ++i) {
+        fi.time_ns += (i == 2u ? 5000LL : 10LL) * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(c.ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(c.ui));
+    }
+    LNV_CHECK_EQ_U64(a.next_calls, 2u);
+    lnv_ui_destroy(c.ui);
+    lnv_context_destroy(c.ctx);
+}
+
 /* ---- What is on the screen --------------------------------------------------------------------- */
 
 typedef struct AiPatches_ {                  /* one buffer with wide rows; each frame changes a rectangle in it */
@@ -931,7 +1008,125 @@ static void test_what_is_seen(void)
     free(s);
 }
 
+static LnvResult ai_one_buffer_next_(void *user, bool restart, LnvUiFrame *out)   /* as LnvImageAnimation; the third frame cannot be read */
+{
+    AiFakeSource_ *s = (AiFakeSource_ *)user;
+    const LnvResult r = ai_bad_next_(user, restart, out);
+    if (r == LNV_OK) memcpy(s->frames[2], s->frames[s->cursor - 1u], sizeof(s->frames[2]));
+    else memset(s->frames[2], 0, sizeof(s->frames[2]));
+    out->pixels = s->frames[2];
+    return r;
+}
+
+/* The end of the file is damaged: it stands on the last frame that was good, also if updates were missed, and if the device goes then. */
+static void test_a_bad_end(void)
+{
+    AiGpuFixture_ f;
+    LnvNode node = {0u};
+    AiFakeSource_ *src = (AiFakeSource_ *)calloc(1u, sizeof(*src));
+    LnvUiFrames fr;
+    int round, i;
+    LNV_REQUIRE(src != NULL);
+    ai_gpu_open_(&f);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ANIMATED_IMAGE, &node) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, node, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, node, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_START));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), node));
+    for (round = 0; round < 2; ++round) {
+        ai_fake_init_(src);
+        fr = ai_make_frames_(src, 1u);
+        fr.next = ai_one_buffer_next_;
+        LNV_REQUIRE(lnv_animated_image_set_frames(f.ui, node, &fr) == LNV_OK);
+        ai_gpu_draw_(&f, 16);
+        if (round == 0) ai_gpu_draw_(&f, 100);
+        ai_gpu_draw_(&f, 250);                    /* the second time both the good frame and the bad one are due */
+        for (i = 0; i < 3; ++i) ai_gpu_draw_(&f, 16);
+        LNV_CHECK(ai_gpu_px_(&f, 8u, 8u).g > 200u && ai_gpu_px_(&f, 1u, 1u).r > 200u);
+        (void)lnv_gpu_device_simulate_loss(f.dev);
+        LNV_REQUIRE(lnv_gpu_device_recover(f.dev) == LNV_OK);
+        for (i = 0; i < 4; ++i) ai_gpu_draw_(&f, 16);
+        LNV_CHECK(ai_gpu_px_(&f, 8u, 8u).g > 200u && ai_gpu_px_(&f, 1u, 1u).r > 200u);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    }
+    ai_gpu_close_(&f);
+    free(src);
+}
+
+/* Drawn only when the UI asks for it, as an application does. */
+static void test_less_motion_and_back(void)
+{
+    AiGpuFixture_ f;
+    LnvNode node = {0u};
+    AiFakeSource_ src;
+    LnvUiFrames fr;
+    int64_t deadline = 0;
+    uint32_t calls[3], k;
+    int i;
+    ai_gpu_open_(&f);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ANIMATED_IMAGE, &node) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), node));
+    ai_fake_init_(&src);
+    src.dirty_w[1] = 0u;      /* a frame that is like the one before does not stop it */
+    fr = ai_make_frames_(&src, 0u);
+    LNV_REQUIRE(lnv_animated_image_set_frames(f.ui, node, &fr) == LNV_OK);
+    for (k = 0u; k < 3u; ++k) {
+        lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), k == 1u);
+        calls[k] = src.next_calls;
+        for (i = 0; i < 50; ++i) {
+            if (lnv_ui_needs_frame(f.ui, &deadline) || deadline <= f.now_ns + 20LL * LNV_NS_PER_MS) ai_gpu_draw_(&f, 20);
+            else f.now_ns += 20LL * LNV_NS_PER_MS;
+        }
+        calls[k] = src.next_calls - calls[k];
+    }
+    LNV_CHECK(calls[0] >= 9u);
+    LNV_CHECK(calls[1] <= 1u);
+    LNV_CHECK(calls[2] >= 9u);
+    ai_gpu_close_(&f);
+}
+
+/* What lnv_r2d_canvas_shows_ says: the soft edge of a slanted picture reaches a little into the window. */
+static void test_a_slanted_edge_is_seen(void)
+{
+    AiGpuFixture_ f;
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    LnvMat3 shear = lnv_mat3_identity(), turn;
+    const LnvRect rect = lnv_rect(4.231f, -9.53f, 20.18f, 9.53f), far_up = lnv_rect(4.231f, -39.53f, 20.18f, 9.53f);
+    ai_gpu_open_(&f);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = f.tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.content_scale = 1.5f;
+    LNV_REQUIRE(lnv_render2d_begin(f.r2d, &rt, &canvas) == LNV_OK);
+    LNV_CHECK(!lnv_r2d_canvas_shows_(canvas, rect));
+    shear.m[3] = 0.9196f;
+    lnv_canvas_push_transform(canvas, &shear);
+    LNV_CHECK(lnv_r2d_canvas_shows_(canvas, rect));
+    LNV_CHECK(!lnv_r2d_canvas_shows_(canvas, far_up));
+    lnv_canvas_pop(canvas);
+    LNV_CHECK(!lnv_r2d_canvas_shows_(canvas, lnv_rect(50.0f, 10.0f, 8.0f, 8.0f)));   /* 75 pixels from the left of 64 */
+    LNV_CHECK(lnv_r2d_canvas_shows_(canvas, lnv_rect(40.0f, 10.0f, 8.0f, 8.0f)));
+    turn = lnv_mat3_mul(lnv_mat3_translate(-6.0f, 20.0f), lnv_mat3_rotate(0.78539816f));
+    lnv_canvas_push_transform(canvas, &turn);
+    LNV_CHECK(lnv_r2d_canvas_shows_(canvas, lnv_rect(-10.0f, -10.0f, 20.0f, 20.0f)));   /* it stands on a corner, and one is inside */
+    LNV_CHECK(!lnv_r2d_canvas_shows_(canvas, lnv_rect(-2.0f, -2.0f, 4.0f, 4.0f)));
+    lnv_canvas_push_opacity(canvas, 0.0f);
+    LNV_CHECK(!lnv_r2d_canvas_shows_(canvas, lnv_rect(-10.0f, -10.0f, 20.0f, 20.0f)));
+    lnv_canvas_pop(canvas);
+    lnv_canvas_pop(canvas);
+    LNV_CHECK_OK(lnv_render2d_end(f.r2d, canvas, NULL));
+    LNV_REQUIRE(lnv_gpu_end_frame(f.dev) == LNV_OK);
+    ai_gpu_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_animated_image) = {
+    {"ui.animated_image.the_same_source_from_another_file", test_the_same_source_from_another_file},
+    {"ui.animated_image.clocks_and_off_within_next", test_clocks_and_off_within_next},
+    {"ui.animated_image.a_bad_end", test_a_bad_end},
+    {"ui.animated_image.less_motion_and_back", test_less_motion_and_back},
+    {"ui.animated_image.a_slanted_edge_is_seen", test_a_slanted_edge_is_seen},
     {"ui.animated_image.clock_errors_and_the_same_again", test_clock_errors_and_the_same_again},
     {"ui.animated_image.what_is_seen", test_what_is_seen},
     {"ui.animated_image.register_defaults_and_limits", test_register_defaults_and_limits},

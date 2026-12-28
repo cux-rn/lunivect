@@ -12,7 +12,7 @@
 | `T6-PAR-06` | GIF 和 WebP 的解码器，各自用到才链接；`LnvImageAnimation` 把 GIF、APNG、WebP 一帧一帧合成好给出来 |
 | `T6-FX-11` | 控件 `AnimatedImage` 和桥 `lunivect/image_ui.h`；`lnv_image_main_colors`、`lnv_image_accent_color` |
 
-用法在 `docs/guides/03-ui-and-themes.md` §3.12。没有新增依赖：解码用的是已经在 `third_party` 里的 Wuffs，动的 WebP 的外层自己读。
+用法在 `docs/guides/03-ui-and-themes.md` §3.14。没有新增依赖：解码用的是已经在 `third_party` 里的 Wuffs，动的 WebP 的外层自己读。
 
 ## 2. 审查里改掉的
 

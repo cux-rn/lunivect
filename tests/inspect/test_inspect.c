@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
+#include "lunivect/core/files.h"
 #include "lunivect/core/json.h"
 #include "lunivect/inspect.h"
 #include "lunivect/ui_custom.h"
@@ -919,10 +920,7 @@ static void test_inspect_all_builtin_widgets_ref(void)
     {
         const char *upd = getenv("LNV_UPDATE_INSPECT_REF");
         if (upd != NULL && strcmp(upd, "1") == 0) {
-            FILE *fp = fopen(LNV_TEST_INSPECT_REF_PATH, "wb");
-            LNV_REQUIRE(fp != NULL);
-            LNV_CHECK_EQ_U64(fwrite(lnv_strbuf_cstr(&sb), 1u, sb.len, fp), sb.len);
-            fclose(fp);
+            LNV_CHECK_OK(lnv_fs_write_all(LNV_TEST_INSPECT_REF_PATH, lnv_strbuf_cstr(&sb), sb.len, LNV_FS_REPLACE));
         } else {
             FILE *fp = fopen(LNV_TEST_INSPECT_REF_PATH, "rb");
             LnvStrBuf ref;

@@ -14,6 +14,7 @@
 #define LNV_WAI_MAX_STEPS 4u                              /* in one lnv_ui_update */
 #define LNV_WAI_NO_DURATION_NS (100LL * LNV_NS_PER_MS)    /* for frames that name none, as browsers have it */
 #define LNV_WAI_MAX_DURATION_NS (600LL * 1000LL * LNV_NS_PER_MS)
+#define LNV_WAI_UNSEEN INT64_MIN
 
 typedef struct LnvUiAnimatedImageState_ {
     LnvUi *ui;
@@ -21,11 +22,12 @@ typedef struct LnvUiAnimatedImageState_ {
     LnvUiLate_ late;          /* waits for the time of the next frame */
     LnvUiFrames frames;       /* `next` is NULL: there are none */
     uint32_t source;          /* another number for each source */
-    LnvUiFrame shown;         /* the last frame; the source keeps its pixels until the next one */
+    LnvUiFrame shown;         /* the last frame; the source keeps its pixels until the next one, and has written over them if they are NULL */
     uint32_t round;           /* frames of this time through */
     uint32_t loops;           /* how often it has been through */
-    int64_t since_ns;         /* when this frame was new; 0: nobody has seen it yet */
+    int64_t since_ns;         /* when this frame was new; LNV_WAI_UNSEEN: nobody has seen it yet */
     bool finished;
+    bool gone;                /* the source could not give `shown` again */
     bool was_playing;
     bool asked;               /* `playing` was turned on after it had been off: it plays although there is to be less motion */
     LnvRender2D *image_of;    /* NULL: there is no texture */
@@ -77,8 +79,13 @@ static bool lnv_wai_upload_(LnvUi *ui, LnvUiAnimatedImageState_ *st, uint32_t x,
     const uint32_t pitch = st->shown.row_pitch;
     uint64_t gen;
     LnvResult r;
-    if (dev == NULL || px == NULL || lnv_gpu_device_is_lost(dev)) return false;
+    if (dev == NULL || lnv_gpu_device_is_lost(dev)) return false;
     gen = lnv_gpu_device_generation(dev) + 1u;
+    if (px == NULL) {   /* the last update asks for it once more (lnv_wai_again_) if the texture does not have it */
+        if (w != 0u && h != 0u) st->image_gen = 0u;
+        if (st->image_gen != gen && !st->gone) lnv_ui_late_(ui, &st->late);
+        return false;
+    }
     if (st->image_of != ui->render2d) {
         LnvRender2DImageDesc d = lnv_render2d_image_desc_default();
         lnv_wai_drop_image_(st);
@@ -114,6 +121,12 @@ static LnvUiAnimatedImageState_ *lnv_wai_state_(const LnvUi *ui, LnvNode node)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     return n != NULL ? (LnvUiAnimatedImageState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_ANIMATED_IMAGE) : NULL;
+}
+
+/* `release` alone does not say so: that of image_ui.h is another one in each file that includes it. */
+static bool lnv_wai_same_(const LnvUiFrames *a, const LnvUiFrames *b)
+{
+    return a->user == b->user && (a->user != NULL || a->release == b->release);
 }
 
 /* What `next` of the application says, with a rectangle that is inside of the picture. */
@@ -156,12 +169,34 @@ static LnvResult lnv_wai_step_(LnvUi *ui, LnvUiAnimatedImageState_ *st)
     }
 }
 
+/* The source has written over the frame that is shown: goes through it again, up to that frame. LNV_ERR_CANCELLED as above. */
+static LnvResult lnv_wai_again_(LnvUi *ui, LnvUiAnimatedImageState_ *st)
+{
+    const LnvUiFrames s = st->frames;
+    const LnvNode node = st->node;
+    const uint32_t source = st->source;
+    LnvUiFrame f;
+    uint32_t i;
+    memset(&f, 0, sizeof(f));
+    for (i = 0u; i < st->round; ++i) {
+        const LnvResult r = lnv_wai_ask_(&s, i == 0u, &f);
+        if (lnv_wai_state_(ui, node) != st || st->source != source) return LNV_ERR_CANCELLED;
+        if (r != LNV_OK) {
+            st->gone = true;
+            return r;
+        }
+    }
+    st->shown = f;
+    return LNV_OK;
+}
+
 /* While it is drawn. If it should be gone already nobody was looking: it stays as long as if it were new. */
 static void lnv_wai_wait_(LnvUi *ui, const LnvUiNode_ *n, LnvUiAnimatedImageState_ *st)
 {
     const int64_t now = ui->frame.time_ns, stays = lnv_wai_stays_(ui, n, st);
     if (!ui->has_frame || !lnv_wai_runs_(ui, n, st)) return;
-    if (st->since_ns == 0 || lnv_ui_deadline_add_(st->since_ns, stays) <= now) st->since_ns = now;
+    /* After `now`: that was another clock. */
+    if (st->since_ns == LNV_WAI_UNSEEN || st->since_ns > now || lnv_ui_deadline_add_(st->since_ns, stays) <= now) st->since_ns = now;
     lnv_ui_late_at_(ui, &st->late, lnv_ui_deadline_add_(st->since_ns, stays));
 }
 
@@ -172,16 +207,22 @@ static void lnv_wai_late_(void *user)
     const LnvNode node = st->node;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     uint32_t x0 = UINT32_MAX, y0 = UINT32_MAX, x1 = 0u, y1 = 0u, i;
+    if (n != NULL && st->frames.next != NULL && st->shown.pixels == NULL && !st->gone) {
+        if (lnv_wai_again_(ui, st) != LNV_OK) return;
+        (void)lnv_wai_upload_(ui, st, 0u, 0u, 0u, 0u);
+        lnv_ui_mark_node_dirty_(ui, lnv_ui_get_node_(ui, node), LNV_UI_DIRTY_RENDER);
+        return;
+    }
     if (n == NULL || !lnv_wai_runs_(ui, n, st)) return;
     if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-        st->since_ns = 0;
+        st->since_ns = LNV_WAI_UNSEEN;
         return;
     }
     for (i = 0u; i < LNV_WAI_MAX_STEPS; ++i) {
-        const int64_t due = lnv_ui_deadline_add_(st->since_ns, lnv_wai_stays_(ui, n, st));
+        const int64_t due = st->since_ns == LNV_WAI_UNSEEN ? INT64_MAX : lnv_ui_deadline_add_(st->since_ns, lnv_wai_stays_(ui, n, st));
         const LnvUiFrame *f = &st->shown;
         LnvResult r;
-        if (st->since_ns == 0 || due > ui->frame.time_ns) break;
+        if (due > ui->frame.time_ns) break;
         r = lnv_wai_step_(ui, st);
         if (r == LNV_ERR_CANCELLED) return;
         n = lnv_ui_get_node_(ui, node);
@@ -189,7 +230,7 @@ static void lnv_wai_late_(void *user)
             st->finished = true;
             break;
         }
-        st->since_ns = due;
+        if (st->since_ns != LNV_WAI_UNSEEN) st->since_ns = due;   /* otherwise the application has turned it off in `next` */
         if (f->dirty_width == 0u || f->dirty_height == 0u) continue;
         if (f->dirty_x < x0) x0 = f->dirty_x;
         if (f->dirty_y < y0) y0 = f->dirty_y;
@@ -221,9 +262,9 @@ static void lnv_wai_replace_(LnvUi *ui, LnvUiAnimatedImageState_ *st, const LnvU
     st->source++;
     st->round = 1u;
     st->loops = 0u;
-    st->since_ns = 0;
-    st->finished = st->asked = false;
-    if (old.release == NULL || (old.release == st->frames.release && old.user == st->frames.user)) return;   /* it is still needed */
+    st->since_ns = LNV_WAI_UNSEEN;
+    st->finished = st->gone = st->asked = false;
+    if (old.release == NULL || (frames != NULL && lnv_wai_same_(&old, &st->frames))) return;   /* it is still needed */
     old.release(old.user);
 }
 
@@ -237,6 +278,7 @@ static LnvResult lnv_wai_init_(const LnvWidgetSelf *self)
     st->late.run = lnv_wai_late_;
     st->late.user = st;
     st->late.after_bindings = true;
+    st->since_ns = LNV_WAI_UNSEEN;
     st->was_playing = true;
     return LNV_OK;
 }
@@ -275,7 +317,7 @@ static void lnv_wai_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
         st->was_playing = plays;
         if (!plays) {
             lnv_ui_late_forget_(ui, &st->late);
-            st->since_ns = 0;
+            st->since_ns = LNV_WAI_UNSEEN;
         }
     }
     if (ui->render2d == NULL && lnv_wai_runs_(ui, n, st)) lnv_ui_late_(ui, &st->late);   /* otherwise it is drawn again */
@@ -328,8 +370,11 @@ LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFram
         }
         source = *frames;
         r = lnv_wai_ask_(&source, true, &first);   /* the old source stays if this one has nothing */
-        if (r != LNV_OK) return lnv_ui_fail_(ui, r == LNV_ERR_NOT_FOUND ? LNV_ERR_INVALID_DATA : r, "%s: there is no first frame", fn);
         st = lnv_wai_state_(ui, node);
+        if (r != LNV_OK) {
+            if (st != NULL && lnv_wai_same_(&source, &st->frames)) st->shown.pixels = NULL;   /* the one that it has already: written over */
+            return lnv_ui_fail_(ui, r == LNV_ERR_NOT_FOUND ? LNV_ERR_INVALID_DATA : r, "%s: there is no first frame", fn);
+        }
         if (st == NULL) return LNV_ERR_STALE_HANDLE;
     }
     n = lnv_ui_get_node_(ui, node);

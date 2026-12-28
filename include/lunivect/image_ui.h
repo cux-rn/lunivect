@@ -44,7 +44,8 @@ LNV_INLINE void lnv_img_ui_anim_release_(void *user)
 
 /**
  * Give `animation` to an `AnimatedImage` node, which plays it; NULL: the node has no picture. The one that the node had before is
- * destroyed. An animation that the node has already starts again.
+ * destroyed. An animation that the node has already starts again. It has to be one with LNV_IMAGE_ALPHA_STRAIGHT, and the bytes of the
+ * file that it was made from stay until the node has destroyed it.
  *
  * @thread ui-thread
  * @ownership On `LNV_OK` the node owns `animation` and destroys it when it is replaced or the node goes. After an error it still

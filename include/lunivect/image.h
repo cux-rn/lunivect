@@ -240,7 +240,8 @@ LNV_API LnvResult lnv_image_main_colors(const uint8_t *rgba, uint32_t width, uin
 
 /**
  * Pick one lively colour from `colors[0..count-1]` as an accent colour and adjust its Oklab
- * lightness (keeping hue and chroma) until its WCAG contrast against `background` is at least 3:1.
+ * lightness until its WCAG contrast against `background` is at least 3:1. Hue and chroma stay, as far as sRGB has such a colour:
+ * on a very bright background it can become paler.
  * Returns false if all of them are grey, or have a `share` of 0, or if there are none.
  * @thread any-thread
  * @ownership Borrows `colors`; writes `*out_accent` on true.

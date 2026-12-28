@@ -14,7 +14,7 @@
 #include <string.h>
 
 #define LNV_MC_SAMPLES_ 128u            /* in each direction */
-#define LNV_MC_SLOTS_ 8192u             /* a power of two, more than twice as many as there are cells inside of sRGB (3,715) */
+#define LNV_MC_SLOTS_ 8192u             /* a power of two, more than twice as many as there are cells inside of sRGB (3,763) */
 #define LNV_MC_MAX_CELLS_ 4096u
 #define LNV_MC_MAX_COLORS_ 16u
 #define LNV_MC_ONE_ 65536.0
