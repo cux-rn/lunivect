@@ -284,7 +284,7 @@ LnvResult app_icon_home(LnvContext *ctx, LnvDrawing **out_drawing);
 | 所有路径的点 | 262144；一条路径 65536（画布的上限） | 同上；一条路径超过时不画，记 `BROKEN` |
 | 解析时借用的内存 | 文件大小的 8 倍加 1 MiB | 超过就是 `LIMIT_EXCEEDED` |
 | LNVD | 16 MiB | 同上 |
-| 画一遍一共经过的点（同一段路径画几次算几次） | 1048576 | 同上。解析和 `lnv_drawing_create` 都查：几个字节的 `use` 可以把一条大路径画上万次 |
+| 画一遍一共经过的点和动词（同一段路径画几次算几次） | 2097152 | 同上。解析和 `lnv_drawing_create` 都查：几个字节的 `use` 可以把一条大路径画上万次 |
 
 任何输入都在线性或 `n log n` 的时间里结束；没有递归。
 

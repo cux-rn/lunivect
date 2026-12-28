@@ -1155,7 +1155,7 @@ static void test_drawing_nesting(void)
         LnvResult r;
         dw_init(&d, 120.0f, 80.0f);
         for (j = 0u; j < 1001u; ++j) {
-            d.verbs[j] = j == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            d.verbs[j] = (uint8_t)(j == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
             d.points[j].x = (float)(j % 100u);
             d.points[j].y = (float)(j % 70u);
         }
