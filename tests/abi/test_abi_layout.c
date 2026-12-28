@@ -787,7 +787,8 @@ LNV_ABI_SIZE_ALIGN(LnvTabCloseEventArgs, 16u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvLayoutDiag, 56u, 8u);
 
 /* app.h */
-LNV_ABI_SIZE_ALIGN(LnvAppFrame, 88u, 8u);
+/* Only App makes one, and applications read it through a pointer: it may grow at its end (RFC-0055 made it 96), the rest stays. */
+LNV_ABI_SIZE_ALIGN(LnvAppFrame, 96u, 8u);
 LNV_ABI_FIELD(LnvAppFrame, window, 0u);
 LNV_ABI_FIELD(LnvAppFrame, window_user, 8u);
 LNV_ABI_FIELD(LnvAppFrame, device, 16u);
@@ -801,6 +802,9 @@ LNV_ABI_FIELD(LnvAppFrame, frame_number, 56u);
 LNV_ABI_FIELD(LnvAppFrame, present_time_ns, 64u);
 LNV_ABI_FIELD(LnvAppFrame, refresh_interval_ns, 72u);
 LNV_ABI_FIELD(LnvAppFrame, live_resize, 80u);
+LNV_ABI_FIELD(LnvAppFrame, encoding, 84u);
+LNV_ABI_FIELD(LnvAppFrame, white_nits, 88u);
+LNV_ABI_FIELD(LnvAppFrame, headroom, 92u);
 LNV_ABI_SIZE_ALIGN(LnvAppCallbacks, 24u, 8u);
 LNV_ABI_FIELD(LnvAppCallbacks, user, 0u);
 LNV_ABI_FIELD(LnvAppCallbacks, event, 8u);
