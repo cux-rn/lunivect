@@ -374,6 +374,7 @@ static void lnv_uidrag_cancel_(LnvUi *ui, LnvUiDrag_ *d, bool button_down)
         d->dead = true;
         d->dead_viewport = d->viewport;
         d->dead_pointer = d->pointer_id;
+        d->dead_button = d->button;
     }
     lnv_uidrag_finish_(ui, d, &a);
     if (!outside && !held) lnv_uidrag_say_(ui, source, LNV_UI_STR_DRAG_CANCELLED, 0u, 0u);
@@ -485,12 +486,17 @@ static bool lnv_uidrag_moved_(LnvUi *ui, LnvUiDrag_ *d)
     return true;
 }
 
+static bool lnv_uidrag_is_other_button_(LnvPointerButton want, LnvPointerButton got)
+{
+    LnvPointerButton target = (want != LNV_BUTTON_NONE) ? want : LNV_BUTTON_LEFT;
+    return got != target && got != LNV_BUTTON_NONE;
+}
+
 static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev)
 {
     LnvUiDrag_ *d = lnv_uidrag_get_(ui);
     bool press = ev->type == LNV_EVENT_POINTER_DOWN || ev->type == LNV_EVENT_POINTER_UP;
     bool pointer = press || ev->type == LNV_EVENT_POINTER_MOVE || ev->type == LNV_EVENT_POINTER_CANCEL;
-    bool other = press && ev->u.pointer.button != LNV_BUTTON_LEFT && ev->u.pointer.button != LNV_BUTTON_NONE;
 
     if (pointer) {
         d->keys = lnv_uiev_normalize_mods_(ev->u.pointer.mods);
@@ -498,12 +504,15 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
     }
     if (ev->type == LNV_EVENT_KEY_DOWN || ev->type == LNV_EVENT_KEY_UP) d->keys = lnv_uiev_normalize_mods_(ev->u.key.mods);
     if (pointer && d->dead && viewport == d->dead_viewport && ev->u.pointer.pointer_id == d->dead_pointer) {
-        if (ev->type == LNV_EVENT_POINTER_MOVE && d->tells_buttons && ev->u.pointer.buttons == 0u &&
+        LnvPointerButton db = (d->dead_button != LNV_BUTTON_NONE) ? d->dead_button : LNV_BUTTON_LEFT;
+        bool dead_other = press && lnv_uidrag_is_other_button_(d->dead_button, ev->u.pointer.button);
+        if (ev->type == LNV_EVENT_POINTER_MOVE && d->tells_buttons &&
+            (ev->u.pointer.buttons == 0u || (ev->u.pointer.buttons & LNV_BUTTON_MASK(db)) == 0u) &&
             ev->u.pointer.pointer_type == LNV_POINTER_MOUSE) {
             d->dead = false; /* it was let go where nobody told us, over another window perhaps */
             return false;
         }
-        if (ev->type == LNV_EVENT_POINTER_MOVE || other) return true;
+        if (ev->type == LNV_EVENT_POINTER_MOVE || dead_other) return true;
         d->dead = false;
         if (ev->type == LNV_EVENT_POINTER_DOWN) return false; /* the same */
         if (ev->type == LNV_EVENT_POINTER_UP) lnv_uidrag_hover_(ui, viewport, ev);
@@ -513,7 +522,7 @@ static bool lnv_uidrag_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent 
 
     if (pointer) {
         if (viewport != d->viewport || ev->u.pointer.pointer_id != d->pointer_id) return false; /* another finger */
-        if (other) return true;
+        if (press && lnv_uidrag_is_other_button_(d->button, ev->u.pointer.button)) return true;
         if (ev->type == LNV_EVENT_POINTER_CANCEL || ev->type == LNV_EVENT_POINTER_DOWN) {
             lnv_uidrag_cancel_(ui, d, false);
             return ev->type == LNV_EVENT_POINTER_CANCEL;
@@ -948,6 +957,7 @@ static LnvResult lnv_uidrag_start_(LnvUi *ui, LnvNode source, const LnvUiDragDes
     d->viewport = was.viewport;
     d->pointer_id = was.pointer_id;
     d->pointer_type = was.pointer_type;
+    d->button = was.button;
     d->down = was.down_pos;
     d->at = was.last_pos;
     d->preview = desc->preview;
