@@ -1944,6 +1944,171 @@ static void test_motion_exit_visibility_popup_reversal_and_reduced(void)
     mot_draw_close_(&f);
 }
 
+static void test_motion_shared_element_fly(void)
+{
+    MotDraw_ f;
+    LnvNode card_old, cover_old, barrier, clip_host, cover_new, child_new;
+    LnvNode t1, t2, o1, o2, n1, n2;
+    LnvValue vf, vd, vclip, vop;
+    int x0, y0, x1, y1;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    vf = lnv_value_flags(MOT_FADE);
+    vd = mot_dur_(300000000LL);
+
+    /* 1. Old cover (red 30x30 at 10,10) inside exiting green parent (exitMotion=fade);
+       barrier (blue) covers middle of viewport so we prove fly draws at TOP of viewport! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &card_old));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, card_old, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, card_old, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, card_old, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, card_old, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    {
+        LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 200u, 0u, 255u)));
+        LNV_CHECK_OK(lnv_node_set(f.ui, card_old, LNV_PROP_BACKGROUND, &bg));
+    }
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, card_old));
+    LNV_CHECK_OK(lnv_node_set(f.ui, card_old, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, card_old, LNV_PROP_MOTION_DURATION, &vd));
+    cover_old = mot_box_(&f, card_old, 10.0f, 10.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, cover_old, LNV_PROP_MOTION_ID, "cover"));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &barrier));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, barrier, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(65.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, barrier, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, barrier, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, barrier, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+    {
+        LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 0u, 255u, 255u)));
+        LNV_CHECK_OK(lnv_node_set(f.ui, barrier, LNV_PROP_BACKGROUND, &bg));
+    }
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, barrier));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 25)[0], 255); /* red cover_old visible */
+
+    /* In ONE update: destroy card_old, create clip_host (tiny clip + opacity 0.25) holding cover_new (120,60, 80x60)
+       with same motionId="cover" AND enterMotion=fade (must NOT run!) + yellow inner child that scales with cover! */
+    lnv_node_destroy(f.ui, card_old);
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &clip_host));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, clip_host, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, clip_host, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, clip_host, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, clip_host, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    vclip = lnv_value_bool(true);
+    vop = lnv_value_float(0.25f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, clip_host, LNV_PROP_CLIP, &vclip));
+    LNV_CHECK_OK(lnv_node_set(f.ui, clip_host, LNV_PROP_OPACITY, &vop));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, clip_host));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &cover_new));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cover_new, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cover_new, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cover_new, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cover_new, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    {
+        LnvValue bg = lnv_value_brush(lnv_paint_solid(lnv_color8(255u, 0u, 0u, 255u)));
+        LNV_CHECK_OK(lnv_node_set(f.ui, cover_new, LNV_PROP_BACKGROUND, &bg));
+    }
+    LNV_CHECK_OK(lnv_node_append(f.ui, clip_host, cover_new));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, cover_new, LNV_PROP_MOTION_ID, "cover"));
+    LNV_CHECK_OK(lnv_node_set(f.ui, cover_new, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, cover_new, LNV_PROP_MOTION_DURATION, &vd));
+    child_new = mot_box_(&f, cover_new, 20.0f, 15.0f, 40.0f, 30.0f, lnv_color8(255u, 255u, 0u, 255u));
+    (void)child_new;
+
+    /* t=0: flying cover starts at old window rect (10,10,30,30) at FULL opacity (no enter fade, no 0.25 ancestor op,
+       NOT clipped by clip_host at x=120), with scaled yellow center child! */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - 10) <= 2 && abs(y0 - 10) <= 2);
+    LNV_CHECK(abs((x1 - x0 + 1) - 30) <= 2 && abs((y1 - y0 + 1) - 30) <= 2);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 14, 14)[0], 255); /* full red (ancestor opacity 0.25 ignored!) */
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 25)[1], 255); /* yellow child scaled into center of 30x30! */
+
+    /* t=110ms: mid-flight OVER the blue barrier (x in 65..115), size scaled between 30x30 and 80x60,
+       AND cover_old is NOT drawn at (14,14) inside the still-fading green card_old! */
+    mot_step_and_draw_(&f, 110);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(x0 > 20 && x0 < 110);
+    LNV_CHECK((x1 - x0 + 1) > 35 && (x1 - x0 + 1) < 76);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 14, 14)[0], 0); /* cover_old hidden inside exiting green card_old! */
+    LNV_CHECK((int)mot_px_(&f, 14, 14)[1] > 40);      /* green card_old itself IS still fading out! */
+
+    /* Settle: back inside clip_host with ancestor opacity 0.25 -> red ~64 at (125, 65)! */
+    mot_step_and_draw_(&f, 1500);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK((int)mot_px_(&f, 125, 65)[0] >= 55 && (int)mot_px_(&f, 125, 65)[0] <= 75);
+
+    lnv_node_destroy(f.ui, barrier);
+    lnv_node_destroy(f.ui, clip_host);
+    mot_step_and_draw_(&f, 16);
+
+    /* 2. Tab underline via visibility toggle (collapsed <-> visible) with same motionId="tab-line"! */
+    t1 = mot_box_(&f, f.page, 10.0f, 100.0f, 40.0f, 8.0f, lnv_color8(255u, 0u, 0u, 255u));
+    t2 = mot_box_(&f, f.page, 110.0f, 100.0f, 40.0f, 8.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, t1, LNV_PROP_MOTION_ID, "tab-line"));
+    LNV_CHECK_OK(lnv_node_set(f.ui, t1, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, t2, LNV_PROP_MOTION_ID, "tab-line"));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, t2, LNV_PROP_VISIBILITY, 2u)); /* collapsed */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 104)[0], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 125, 104)[0], 0);
+
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, t1, LNV_PROP_VISIBILITY, 2u));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, t2, LNV_PROP_VISIBILITY, 0u));
+    mot_step_and_draw_(&f, 16);  /* t=0: at t1's x=10 */
+    mot_step_and_draw_(&f, 120); /* mid-flight: x strictly between 15 and 105, and t1 did NOT leave an exit at x=12! */
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(x0 > 20 && x0 < 105);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 12, 104)[0], 0);
+    mot_step_and_draw_(&f, 1500);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 125, 104)[0], 255);
+    lnv_node_destroy(f.ui, t1);
+    lnv_node_destroy(f.ui, t2);
+    mot_step_and_draw_(&f, 16);
+
+    /* 3. Tie-breakers: 2 old leaving -> take LAST leaving; 2 new entering -> take FIRST entering! */
+    o1 = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    o2 = mot_box_(&f, f.page, 10.0f, 80.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, o1, LNV_PROP_MOTION_ID, "dup"));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, o2, LNV_PROP_MOTION_ID, "dup"));
+    mot_step_and_draw_(&f, 16);
+
+    lnv_node_destroy(f.ui, o1);
+    lnv_node_destroy(f.ui, o2); /* o2 is LAST leaving (y=80)! */
+    n1 = mot_box_(&f, f.page, 150.0f, 80.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u)); /* FIRST entering */
+    n2 = mot_box_(&f, f.page, 150.0f, 10.0f, 20.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u)); /* SECOND entering */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, n1, LNV_PROP_MOTION_ID, "dup"));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, n2, LNV_PROP_MOTION_ID, "dup"));
+    mot_step_and_draw_(&f, 16); /* t=0: n1 (red) starts at o2 (10,80); n2 (green) is directly at (150,10)! */
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 20, 90)[0], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 160, 20)[1], 255);
+    mot_step_and_draw_(&f, 1500);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    lnv_node_destroy(f.ui, n1);
+    lnv_node_destroy(f.ui, n2);
+    mot_step_and_draw_(&f, 16);
+
+    /* 4. Reduced motion: fly snaps immediately (neither enters nor exits nor flies)! */
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), true);
+    o1 = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, o1, LNV_PROP_MOTION_ID, "dup"));
+    LNV_CHECK_OK(lnv_node_set(f.ui, o1, LNV_PROP_EXIT_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    lnv_node_destroy(f.ui, o1);
+    n1 = mot_box_(&f, f.page, 150.0f, 80.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, n1, LNV_PROP_MOTION_ID, "dup"));
+    LNV_CHECK_OK(lnv_node_set(f.ui, n1, LNV_PROP_ENTER_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 20, 20)[0], 0);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 160, 90)[0], 255);
+
+    mot_draw_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
@@ -1953,5 +2118,6 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.move_reparent_and_noslide_cases", test_motion_move_reparent_and_noslide_cases},
     {"ui.motion.exit_destroy_safety_and_order", test_motion_exit_destroy_safety_and_order},
     {"ui.motion.exit_visibility_popup_reversal_and_reduced", test_motion_exit_visibility_popup_reversal_and_reduced},
+    {"ui.motion.shared_element_fly", test_motion_shared_element_fly},
 };
 LNV_TEST_SUITE_COUNT(ui_motion);

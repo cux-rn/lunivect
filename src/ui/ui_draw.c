@@ -405,6 +405,9 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
         }
         lnv_uidraw_node_rec_(ui, canvas, pn);
     }
+    if (ui->motion != NULL && ui->motion->has_flies) {
+        ui->motion->hooks->draw_viewport_flies(ui, viewport, canvas);
+    }
     if (ui->drag != NULL) ui->drag->hooks->draw(ui, viewport, canvas);
     if (ui->motion != NULL && ui->motion->has_unanchored) ui->motion->hooks->on_viewport_drawn(ui, viewport);
 

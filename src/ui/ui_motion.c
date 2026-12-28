@@ -49,15 +49,10 @@ typedef char lnv_uimotion_rect_layout_check_[(offsetof(LnvRect, x) == 0u && offs
                                               offsetof(LnvRect, w) == 8u && offsetof(LnvRect, h) == 12u) ? 1 : -1];
 
 typedef struct LnvUiMotExit_ {
-    LnvNode root;
-    LnvNode parent;          /* {0} for popup exits */
+    LnvNode root, parent;
     LnvViewportId viewport;
     LnvRect bounds;          /* parent-local for child exits, viewport-local for popup exits */
-    uint8_t flags;           /* LNV_MOT_FLAG_* (excluding appear) */
-    uint8_t anchored;
-    uint8_t is_live;         /* 1 = live node (visibility hidden/collapsed or closed popup); 0 = destroyed subtree */
-    uint8_t is_popup;        /* 1 = closed popup drawn in draw_viewport_exits */
-    uint8_t has_scrim;
+    uint8_t flags, anchored, is_live, is_popup, has_scrim;
     LnvColor8 scrim_col;
     int64_t start_ns, duration_ns;
     float start_p, p, distance, scale;
@@ -70,12 +65,22 @@ typedef struct LnvUiMotRect_ {
     LnvRect rect;
 } LnvUiMotRect_;
 
-typedef struct LnvUiMotReparent_ {
+typedef struct LnvUiMotMoveReq_ {
     LnvNode node;
     LnvViewportId old_vp;
-    LnvRect old_win;
+    LnvRect rect;            /* local old bounds if !reparented; window old bounds if reparented */
     float vel[4];
-} LnvUiMotReparent_;
+    uint8_t reparented;
+} LnvUiMotMoveReq_;
+
+typedef struct LnvUiMotFlyOut_ {
+    uint32_t id_str;         /* retained interned string ID in ui->strings */
+    LnvViewportId viewport;
+    LnvNode src;
+    LnvRect win;
+    float vel[4];
+    uint8_t is_destroyed, from_fly, matched;
+} LnvUiMotFlyOut_;
 
 typedef struct LnvUiMotVpState_ {
     LnvViewportId id;
@@ -90,9 +95,9 @@ typedef struct LnvUiMotion_ {
     uint32_t *buckets;       /* open addressing: 0 = empty, UINT32_MAX = tombstone, else idx + 1 */
     uint32_t bucket_cap, bucket_used;
     LnvVec arranged;         /* LnvNode */
-    LnvVec hidden;           /* LnvUiMotRect_ (captures pre-collapse bounds for visibility exits) */
-    LnvVec moved;            /* LnvUiMotRect_ */
-    LnvVec reparented;       /* LnvUiMotReparent_ */
+    LnvVec hidden;           /* LnvUiMotRect_ */
+    LnvVec moved;            /* LnvUiMotMoveReq_ (both normal layout moves and reparents) */
+    LnvVec fly_out;          /* LnvUiMotFlyOut_ */
     LnvUiMotVpState_ vp_state[LNV_UI_MAX_VIEWPORTS + 1u];
     uint32_t update_gen, last_clock_gen;
     bool has_clock_gen;
@@ -106,12 +111,12 @@ typedef struct LnvUiMotEfx_ {
 } LnvUiMotEfx_;
 
 static const struct { uint16_t off, sz, al; } lnv_mot_vecs_[] = {
-    {(uint16_t)offsetof(LnvUiMotion_, entries),    (uint16_t)sizeof(LnvUiMotionEntry_), (uint16_t)LNV_ALIGNOF(LnvUiMotionEntry_)},
-    {(uint16_t)offsetof(LnvUiMotion_, exits),      (uint16_t)sizeof(LnvUiMotExit_),     (uint16_t)LNV_ALIGNOF(LnvUiMotExit_)},
-    {(uint16_t)offsetof(LnvUiMotion_, arranged),   (uint16_t)sizeof(LnvNode),           (uint16_t)LNV_ALIGNOF(LnvNode)},
-    {(uint16_t)offsetof(LnvUiMotion_, hidden),     (uint16_t)sizeof(LnvUiMotRect_),     (uint16_t)LNV_ALIGNOF(LnvUiMotRect_)},
-    {(uint16_t)offsetof(LnvUiMotion_, moved),      (uint16_t)sizeof(LnvUiMotRect_),     (uint16_t)LNV_ALIGNOF(LnvUiMotRect_)},
-    {(uint16_t)offsetof(LnvUiMotion_, reparented), (uint16_t)sizeof(LnvUiMotReparent_), (uint16_t)LNV_ALIGNOF(LnvUiMotReparent_)},
+    {(uint16_t)offsetof(LnvUiMotion_, entries),  (uint16_t)sizeof(LnvUiMotionEntry_), (uint16_t)LNV_ALIGNOF(LnvUiMotionEntry_)},
+    {(uint16_t)offsetof(LnvUiMotion_, exits),    (uint16_t)sizeof(LnvUiMotExit_),     (uint16_t)LNV_ALIGNOF(LnvUiMotExit_)},
+    {(uint16_t)offsetof(LnvUiMotion_, arranged), (uint16_t)sizeof(LnvNode),           (uint16_t)LNV_ALIGNOF(LnvNode)},
+    {(uint16_t)offsetof(LnvUiMotion_, hidden),   (uint16_t)sizeof(LnvUiMotRect_),     (uint16_t)LNV_ALIGNOF(LnvUiMotRect_)},
+    {(uint16_t)offsetof(LnvUiMotion_, moved),    (uint16_t)sizeof(LnvUiMotMoveReq_),  (uint16_t)LNV_ALIGNOF(LnvUiMotMoveReq_)},
+    {(uint16_t)offsetof(LnvUiMotion_, fly_out),  (uint16_t)sizeof(LnvUiMotFlyOut_),   (uint16_t)LNV_ALIGNOF(LnvUiMotFlyOut_)},
 };
 
 static LNV_UI_NOINLINE_ LnvUiNode_ *mot_raw_node_(const LnvUi *ui, LnvNode h)
@@ -125,12 +130,6 @@ static bool mot_reduced_(const LnvUi *ui)
     return ui->anim_driver != NULL && lnv_anim_driver_reduced_motion(ui->anim_driver);
 }
 
-static bool mot_parent_live_(const LnvUi *ui, LnvNode p)
-{
-    const LnvUiNode_ *pn = lnv_ui_get_node_(ui, p);
-    return pn != NULL && (pn->flags & (LNV_UI_NODE_FLAG_DESTROYING | LNV_UI_NODE_FLAG_TEARDOWN)) == 0u;
-}
-
 static LNV_UI_NOINLINE_ void mot_push_hidden_(LnvUiMotion_ *m, LnvNode node, LnvRect rect)
 {
     LnvUiMotRect_ hr;
@@ -141,7 +140,6 @@ static LNV_UI_NOINLINE_ void mot_push_hidden_(LnvUiMotion_ *m, LnvNode node, Lnv
 
 /* ==== O(1) open-addressing hash table ======================================================== */
 
-/* Unified probe: returns bucket slot for `id` (or first reusable/empty slot if absent). Sets *out_idx if found. */
 static LNV_UI_NOINLINE_ uint32_t mot_probe_(const LnvUiMotion_ *m, uint64_t id, uint32_t *out_idx)
 {
     const LnvUiMotionEntry_ *ents = (const LnvUiMotionEntry_ *)m->entries.data;
@@ -175,8 +173,7 @@ static uint32_t mot_find_(const LnvUiMotion_ *m, uint64_t id)
 
 static void mot_bput_(LnvUiMotion_ *m, uint64_t id, uint32_t val)
 {
-    uint32_t found;
-    uint32_t slot = mot_probe_(m, id, &found);
+    uint32_t slot = mot_probe_(m, id, NULL);
     if (slot == UINT32_MAX) return;
     if (m->buckets[slot] == 0u && val != LNV_MOT_TOMBSTONE) m->bucket_used++;
     m->buckets[slot] = val;
@@ -213,27 +210,32 @@ static LNV_UI_NOINLINE_ uint32_t mot_get_or_add_(LnvUi *ui, LnvUiMotion_ *m, Lnv
     return idx;
 }
 
+static LNV_UI_NOINLINE_ void mot_refresh_flies_(LnvUiMotion_ *m)
+{
+    const LnvUiMotionEntry_ *ents = (const LnvUiMotionEntry_ *)m->entries.data;
+    size_t i;
+    bool any = false;
+    for (i = 0u; i < m->entries.count; ++i) {
+        if ((ents[i].kinds & LNV_MOT_K_FLY) != 0u) { any = true; break; }
+    }
+    m->head.has_flies = any;
+}
+
 static LNV_UI_NOINLINE_ void mot_remove_(LnvUi *ui, LnvUiMotion_ *m, uint32_t idx)
 {
     LnvUiMotionEntry_ *ents = (LnvUiMotionEntry_ *)m->entries.data;
     uint32_t last = (uint32_t)(m->entries.count - 1u);
     LnvNode removed = ents[idx].node;
+    bool was_fly = (ents[idx].kinds & LNV_MOT_K_FLY) != 0u;
     LnvUiNode_ *rn = lnv_ui_get_node_(ui, removed);
-    if (rn != NULL) rn->layout.motion_flags &= (uint8_t)(0xFFu ^ LNV_UI_MOT_ACTIVE);
+    if (rn != NULL) rn->layout.motion_flags &= (uint8_t)(0xFFu ^ (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY));
     mot_bput_(m, removed.id, LNV_MOT_TOMBSTONE);
     if (idx != last) {
-        uint64_t mid = ents[last].node.id;
-        mot_bput_(m, mid, idx + 1u);
+        mot_bput_(m, ents[last].node.id, idx + 1u);
         memcpy(&ents[idx], &ents[last], sizeof(*ents));
     }
     m->entries.count--;
-}
-
-static void mot_clear_kind_(LnvUi *ui, LnvUiMotion_ *m, uint32_t idx, uint8_t kind_mask)
-{
-    LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
-    e->kinds &= (uint8_t)(0xFFu ^ kind_mask);
-    if (e->kinds == 0u) mot_remove_(ui, m, idx);
+    if (was_fly) mot_refresh_flies_(m);
 }
 
 /* ==== Property readers & math helpers ======================================================== */
@@ -295,6 +297,12 @@ static LNV_UI_NOINLINE_ bool mot_read_efx_(const LnvUi *ui, const LnvUiNode_ *n,
     return true;
 }
 
+static LNV_UI_NOINLINE_ float mot_ease_u_(LnvEaseKind preset, int64_t elapsed, int64_t dur)
+{
+    LnvEasing ease = lnv_easing_preset(preset);
+    return lnv_ease_eval(&ease, (float)((double)elapsed / (double)dur));
+}
+
 /* Parameter `n_axes` prevents MSVC /O2 from 4x-unrolling lnv_spring_eval call setup. */
 static LNV_UI_NOINLINE_ bool mot_eval_springs_(LnvUiMotionEntry_ *e, int64_t now, int n_axes)
 {
@@ -318,14 +326,82 @@ static LNV_UI_NOINLINE_ bool mot_eval_springs_(LnvUiMotionEntry_ *e, int64_t now
     return all_settled;
 }
 
-static LNV_UI_NOINLINE_ void mot_set_spring4_(LnvUiMotionEntry_ *e, const float *s, const float *d, const float *v)
+static LNV_UI_NOINLINE_ bool mot_setup_spring_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n, uint8_t kind,
+                                               LnvViewportId vp, const float *s, const float *d, const float *v,
+                                               bool force_anchor, int64_t now)
 {
+    uint32_t idx;
+    LnvUiMotionEntry_ *e;
+    int64_t dur;
     int k;
+    for (k = 0; k < 4; ++k) {
+        if (fabsf(d[k] - s[k]) >= 0.5f || fabsf(v[k]) >= 0.25f) break;
+    }
+    if (k == 4 && !force_anchor) return false;
+    idx = mot_get_or_add_(ui, m, n->self_handle);
+    if (idx == UINT32_MAX) return false;
+    e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
+    dur = mot_dur_(ui, n, LNV_PROP_MOTION_DURATION);
+    e->viewport = vp;
+    e->update_gen = m->update_gen;
+    e->kinds |= kind;
+    if (force_anchor || ui->render2d == NULL) e->anchored = 1u;
+    else if (!e->anchored) m->head.has_unanchored = true;
+    e->spring_start_ns = now;
+    e->spring_resp_s = dur > 0 ? (float)((double)dur * 1e-9) : LNV_MOT_MOVE_DEF_S;
+    e->spring_bounce = mot_flt_(ui, n, LNV_PROP_MOTION_BOUNCE, 0.0f);
     for (k = 0; k < 4; ++k) {
         e->sp[k].from = e->sp[k].cur = s[k];
         e->sp[k].vel0 = e->sp[k].cur_vel = v[k];
         e->sp[k].target = d[k];
     }
+    n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_ACTIVE;
+    return true;
+}
+
+static LNV_UI_NOINLINE_ bool mot_retarget_if_changed_(LnvUiMotionEntry_ *e, const float *d, int64_t now)
+{
+    int k;
+    for (k = 0; k < 4; ++k) {
+        if (fabsf(e->sp[k].target - d[k]) >= 0.01f) {
+            int j;
+            for (j = 0; j < 4; ++j) {
+                e->sp[j].from = e->sp[j].cur;
+                e->sp[j].vel0 = e->sp[j].cur_vel;
+                e->sp[j].target = d[j];
+            }
+            e->spring_start_ns = now;
+            e->anchored = 1u;
+            return true;
+        }
+    }
+    return false;
+}
+
+static LNV_UI_NOINLINE_ bool mot_read_active_sp_(const LnvUiMotion_ *m, const LnvUiNode_ *n, uint8_t kind_mask,
+                                                 LnvRect base_win, LnvRect *out_win, float out_vel[4])
+{
+    uint32_t idx = mot_find_(m, n->self_handle.id);
+    const LnvUiMotionEntry_ *e;
+    int k;
+    *out_win = base_win;
+    if (out_vel != NULL) memset(out_vel, 0, sizeof(float) * 4u);
+    if (idx == UINT32_MAX) return false;
+    e = &((const LnvUiMotionEntry_ *)m->entries.data)[idx];
+    if ((e->kinds & kind_mask) == 0u) return false;
+    if ((e->kinds & LNV_MOT_K_FLY) != 0u && (kind_mask & LNV_MOT_K_FLY) != 0u) {
+        *out_win = lnv_rect(e->sp[0].cur, e->sp[1].cur, fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
+        if (out_vel != NULL) for (k = 0; k < 4; ++k) out_vel[k] = e->sp[k].cur_vel;
+        return true;
+    }
+    if ((e->kinds & LNV_MOT_K_MOVE) != 0u && (kind_mask & LNV_MOT_K_MOVE) != 0u) {
+        *out_win = lnv_rect(base_win.x + (e->sp[0].cur - n->layout.bounds.x),
+                            base_win.y + (e->sp[1].cur - n->layout.bounds.y),
+                            fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
+        if (out_vel != NULL) for (k = 0; k < 4; ++k) out_vel[k] = e->sp[k].cur_vel;
+        return true;
+    }
+    return false;
 }
 
 static LNV_UI_NOINLINE_ bool mot_apply_efx_draw_(LnvCanvas *canvas, LnvRect box, uint8_t flags,
@@ -346,8 +422,7 @@ static LNV_UI_NOINLINE_ bool mot_apply_efx_draw_(LnvCanvas *canvas, LnvRect box,
     tx = dx * rem;
     ty = dy * rem;
     if (sc != 1.0f || tx != 0.0f || ty != 0.0f) {
-        float cx = box.x + box.w * 0.5f;
-        float cy = box.y + box.h * 0.5f;
+        float cx = box.x + box.w * 0.5f, cy = box.y + box.h * 0.5f;
         LnvMat3 xf = lnv_mat3_identity();
         xf.m[0] = sc; xf.m[4] = sc;
         xf.m[6] = cx + tx - cx * sc;
@@ -356,6 +431,17 @@ static LNV_UI_NOINLINE_ bool mot_apply_efx_draw_(LnvCanvas *canvas, LnvRect box,
         (*io_pops)++;
     }
     return true;
+}
+
+static LNV_UI_NOINLINE_ void mot_draw_override_(LnvUi *ui, LnvUiMotion_ *m, LnvCanvas *canvas,
+                                                const LnvUiNode_ *n, LnvRect box, bool draw_exiting)
+{
+    m->head.draw_override_node = n->self_handle;
+    m->head.draw_override_box = box;
+    m->head.draw_exiting = draw_exiting;
+    lnv_uidraw_node_rec_(ui, canvas, n);
+    m->head.draw_exiting = false;
+    m->head.draw_override_node.id = 0u;
 }
 
 static LNV_UI_NOINLINE_ bool mot_vp_resized_(const LnvUiMotion_ *m, LnvViewportId vp)
@@ -374,7 +460,25 @@ static LNV_UI_NOINLINE_ void mot_sync_vp_(LnvUiMotVpState_ *st, LnvViewportId id
     st->id = id; st->w = w; st->h = h; st->scale = sc; st->valid = true;
 }
 
-/* ==== Exit list helpers ====================================================================== */
+/* ==== Visibility & Exit helpers ============================================================== */
+
+static LNV_UI_NOINLINE_ bool mot_visible_now_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiNode_ *cur = n;
+    uint32_t guard = 0u;
+    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
+        if (!cur->layout.has_arranged || cur->layout_cache.visibility != 0u ||
+            (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+            return false;
+        }
+        if ((cur->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT)) != 0u) {
+            return true;
+        }
+        if (cur->parent.id == 0u) return false;
+        cur = lnv_ui_get_node_(ui, cur->parent);
+    }
+    return false;
+}
 
 static LNV_UI_NOINLINE_ size_t mot_find_exit_(const LnvUiMotion_ *m, uint64_t root_id)
 {
@@ -473,7 +577,7 @@ static LNV_UI_NOINLINE_ void mot_draw_exits_(LnvUi *ui, LnvCanvas *canvas, uint6
     for (i = 0u; i < m->exits.count; ++i) {
         const LnvUiMotExit_ *ex = &exs[i];
         const LnvUiNode_ *n;
-        float alpha;
+        float alpha = 1.0f;
         uint32_t pops = 0u;
         if ((ex->is_popup != 0u) != is_popup) continue;
         if (is_popup ? (ex->viewport != vp) : (ex->parent.id != parent_id)) continue;
@@ -491,78 +595,113 @@ static LNV_UI_NOINLINE_ void mot_draw_exits_(LnvUi *ui, LnvCanvas *canvas, uint6
             }
         }
 
-        alpha = 1.0f;
         if (!mot_apply_efx_draw_(canvas, ex->bounds, ex->flags, ex->p, ex->distance, ex->scale, true, &alpha, &pops)) {
             continue;
         }
         if (alpha < 1.0f) { lnv_canvas_push_opacity(canvas, alpha); pops++; }
-        m->head.draw_override_node = ex->root;
-        m->head.draw_override_box = ex->bounds;
-        if (!ex->is_live) m->head.draw_exiting = true;
-        lnv_uidraw_node_rec_(ui, canvas, n);
-        m->head.draw_exiting = false;
-        m->head.draw_override_node.id = 0u;
+        mot_draw_override_(ui, m, canvas, n, ex->bounds, !ex->is_live);
         while (pops-- > 0u) lnv_canvas_pop(canvas);
     }
 }
 
-/* ==== Visibility & tree helpers ============================================================== */
+/* ==== Shared-element fly helpers ============================================================= */
 
-static LNV_UI_NOINLINE_ bool mot_visible_now_(const LnvUi *ui, const LnvUiNode_ *n)
+static LNV_UI_NOINLINE_ void mot_clear_fly_out_(LnvUi *ui, LnvUiMotion_ *m)
 {
-    const LnvUiNode_ *cur = n;
-    uint32_t guard = 0u;
-    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
-        if (!cur->layout.has_arranged || cur->layout_cache.visibility != 0u ||
-            (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-            return false;
-        }
-        if ((cur->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT)) != 0u) {
-            return true;
-        }
-        if (cur->parent.id == 0u) return false;
-        cur = lnv_ui_get_node_(ui, cur->parent);
-    }
-    return false;
+    const LnvUiMotFlyOut_ *fo = (const LnvUiMotFlyOut_ *)m->fly_out.data;
+    size_t i;
+    for (i = 0u; i < m->fly_out.count; ++i) lnv_uival_str_release_(&ui->strings, fo[i].id_str);
+    m->fly_out.count = 0u;
 }
 
-static LNV_UI_NOINLINE_ void mot_clear_vis_rec_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n)
+static LNV_UI_NOINLINE_ uint32_t mot_motion_id_(LnvUi *ui, const LnvUiNode_ *n)
+{
+    LnvValue v;
+    uint32_t sid = 0u;
+    if (n == NULL || (n->layout_cache.flags & LNV_UI_HOT_FLAG_MOTION) == 0u) return 0u;
+    if (mot_prop_(ui, n, LNV_PROP_MOTION_ID, &v) && v.type == LNV_VALUE_STRING && v.u.str.len > 0u) {
+        (void)lnv_uival_intern_(&ui->strings, v.u.str.ptr, v.u.str.len, &sid);
+    }
+    return sid;
+}
+
+static LNV_UI_NOINLINE_ void mot_collect_fly_out_rec_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n,
+                                                      LnvViewportId vp, LnvRect cur_win, bool is_destroyed)
 {
     LnvNode ch;
-    if (n == NULL) return;
-    n->layout.motion_flags &= (uint8_t)(0xFFu ^ LNV_UI_MOT_WAS_VISIBLE);
-    if ((n->layout.motion_flags & LNV_UI_MOT_ACTIVE) != 0u) {
-        uint32_t idx = mot_find_(m, n->self_handle.id);
-        if (idx != UINT32_MAX) mot_clear_kind_(ui, m, idx, LNV_MOT_K_ENTER | LNV_MOT_K_MOVE);
+    uint32_t sid;
+    if (n == NULL || (n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) == 0u) return;
+    sid = mot_motion_id_(ui, n);
+    if (sid != 0u) {
+        LnvUiMotFlyOut_ fo;
+        memset(&fo, 0, sizeof(fo));
+        fo.id_str = sid;
+        fo.viewport = vp;
+        fo.src = n->self_handle;
+        fo.is_destroyed = is_destroyed ? 1u : 0u;
+        if (mot_read_active_sp_(m, n, LNV_MOT_K_FLY, cur_win, &fo.win, fo.vel)) {
+            fo.from_fly = 1u;
+        } else {
+            (void)mot_read_active_sp_(m, n, LNV_MOT_K_MOVE, cur_win, &fo.win, NULL);
+        }
+        if (lnv_vec_push(&m->fly_out, &fo) != LNV_OK) lnv_uival_str_release_(&ui->strings, sid);
     }
     for (ch = n->first_child; ch.id != 0u;) {
-        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        LnvUiNode_ *cn = is_destroyed ? mot_raw_node_(ui, ch) : lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
         if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u &&
             (cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u) {
-            mot_clear_vis_rec_(ui, m, cn);
+            LnvRect cw = lnv_rect(cur_win.x + cn->layout.bounds.x, cur_win.y + cn->layout.bounds.y,
+                                  cn->layout.bounds.w, cn->layout.bounds.h);
+            mot_collect_fly_out_rec_(ui, m, cn, vp, cw, is_destroyed);
         }
         ch = cn->next_sibling;
     }
 }
 
-static LNV_UI_NOINLINE_ void mot_mark_vis_rec_(LnvUi *ui, LnvUiNode_ *n)
+static LNV_UI_NOINLINE_ bool mot_try_fly_node_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n, int64_t now, bool reduced)
 {
-    LnvNode ch;
-    if (n == NULL || !n->layout.has_arranged || n->layout_cache.visibility != 0u ||
-        (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-        return;
+    uint32_t sid = mot_motion_id_(ui, n);
+    LnvViewportId vp;
+    LnvUiMotFlyOut_ *fos = (LnvUiMotFlyOut_ *)m->fly_out.data;
+    size_t i, match = SIZE_MAX, ex_idx;
+    if (sid == 0u) return false;
+    vp = lnv_ui_node_viewport_(ui, n->self_handle);
+    for (i = m->fly_out.count; i > 0u;) {
+        LnvUiMotFlyOut_ *fo = &fos[--i];
+        if (fo->matched || fo->id_str != sid || fo->viewport != vp || fo->src.id == n->self_handle.id) continue;
+        if (!fo->is_destroyed) {
+            const LnvUiNode_ *sn = lnv_ui_get_node_(ui, fo->src);
+            if (sn != NULL && mot_visible_now_(ui, sn)) continue;
+        }
+        match = i;
+        break;
     }
-    n->layout.motion_flags |= (uint8_t)(LNV_UI_MOT_SHOWN | LNV_UI_MOT_WAS_VISIBLE);
-    for (ch = n->first_child; ch.id != 0u;) {
-        LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
-        if (cn == NULL) break;
-        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) mot_mark_vis_rec_(ui, cn);
-        ch = cn->next_sibling;
+    lnv_uival_str_release_(&ui->strings, sid);
+    if (match == SIZE_MAX) return false;
+    for (i = 0u; i < m->fly_out.count; ++i) {
+        if (fos[i].id_str == fos[match].id_str && fos[i].viewport == vp) fos[i].matched = 1u;
     }
+
+    ex_idx = mot_find_exit_(m, fos[match].src.id);
+    if (ex_idx != SIZE_MAX) {
+        mot_remove_exit_(ui, m, ex_idx, true);
+    } else {
+        LnvUiNode_ *sr = mot_raw_node_(ui, fos[match].src);
+        if (sr != NULL) sr->layout.motion_flags |= (uint8_t)LNV_UI_MOT_HIDDEN_BY_FLY;
+    }
+    if (!reduced) {
+        LnvRect dst_win = lnv_node_window_bounds(ui, n->self_handle);
+        if (mot_setup_spring_(ui, m, n, LNV_MOT_K_FLY, vp, &fos[match].win.x, &dst_win.x,
+                              fos[match].vel, fos[match].from_fly != 0u, now)) {
+            n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_HIDDEN_BY_FLY;
+            m->head.has_flies = true;
+        }
+    }
+    return true;
 }
 
-/* ==== Enter & stagger ======================================================================== */
+/* ==== Tree visibility walk, Enter & Stagger ================================================== */
 
 static LNV_UI_NOINLINE_ void mot_try_enter_node_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n,
                                                  int64_t now, bool reduced, bool *io_need_stagger)
@@ -581,6 +720,10 @@ static LNV_UI_NOINLINE_ void mot_try_enter_node_(LnvUi *ui, LnvUiMotion_ *m, Lnv
         mot_remove_exit_(ui, m, ex_idx, false);
     }
 
+    if ((n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) == 0u && m->fly_out.count > 0u &&
+        mot_try_fly_node_(ui, m, n, now, reduced)) {
+        return;
+    }
     if ((n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u ||
         !mot_read_efx_(ui, n, LNV_PROP_ENTER_MOTION, LNV_MOT_ENTER_DEF_NS, reduced, &efx)) {
         return;
@@ -628,21 +771,45 @@ static LNV_UI_NOINLINE_ void mot_try_enter_node_(LnvUi *ui, LnvUiMotion_ *m, Lnv
     }
 }
 
-static LNV_UI_NOINLINE_ void mot_try_enter_rec_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n,
-                                                int64_t now, bool reduced, bool *io_need_stagger)
+/* Unified subtree walk: mode 0 = clear_vis, 1 = mark_vis, 2 = try_enter. */
+static LNV_UI_NOINLINE_ void mot_walk_tree_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n, int mode,
+                                            int64_t now, bool reduced, bool *io_stagger)
 {
     LnvNode ch;
-    if (n == NULL || !n->layout.has_arranged || n->layout_cache.visibility != 0u ||
-        (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-        return;
+    if (n == NULL) return;
+    if (mode == 0) {
+        n->layout.motion_flags &= (uint8_t)(0xFFu ^ LNV_UI_MOT_WAS_VISIBLE);
+        if ((n->layout.motion_flags & LNV_UI_MOT_ACTIVE) != 0u) {
+            uint32_t idx = mot_find_(m, n->self_handle.id);
+            if (idx != UINT32_MAX) {
+                LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
+                e->kinds &= (uint8_t)(0xFFu ^ (LNV_MOT_K_ENTER | LNV_MOT_K_MOVE));
+                if (e->kinds == 0u) mot_remove_(ui, m, idx);
+            }
+        }
+    } else {
+        if (!n->layout.has_arranged || n->layout_cache.visibility != 0u ||
+            (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+            return;
+        }
+        if (mode == 1) {
+            n->layout.motion_flags |= (uint8_t)(LNV_UI_MOT_SHOWN | LNV_UI_MOT_WAS_VISIBLE);
+            if ((n->layout.motion_flags & LNV_UI_MOT_HIDDEN_BY_FLY) != 0u) {
+                uint32_t idx = mot_find_(m, n->self_handle.id);
+                if (idx == UINT32_MAX || (((const LnvUiMotionEntry_ *)m->entries.data)[idx].kinds & LNV_MOT_K_FLY) == 0u) {
+                    n->layout.motion_flags &= (uint8_t)(0xFFu ^ LNV_UI_MOT_HIDDEN_BY_FLY);
+                }
+            }
+        } else {
+            mot_try_enter_node_(ui, m, n, now, reduced, io_stagger);
+        }
     }
-    mot_try_enter_node_(ui, m, n, now, reduced, io_need_stagger);
     for (ch = n->first_child; ch.id != 0u;) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
         if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u &&
-            (cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) == 0u) {
-            mot_try_enter_rec_(ui, m, cn, now, reduced, io_need_stagger);
+            (mode == 1 || ((cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u) == (mode == 0))) {
+            mot_walk_tree_(ui, m, cn, mode, now, reduced, io_stagger);
         }
         ch = cn->next_sibling;
     }
@@ -683,81 +850,58 @@ static LNV_UI_NOINLINE_ void mot_apply_stagger_(LnvUi *ui, LnvUiMotion_ *m)
     }
 }
 
-/* ==== Move motion ============================================================================ */
+/* ==== Move & Step ============================================================================ */
 
 static LNV_UI_NOINLINE_ void mot_start_move_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n,
-                                             LnvRect start_local, const float vel0[4],
-                                             bool from_reparent, int64_t now, bool reduced)
+                                             const LnvUiMotMoveReq_ *req, int64_t now, bool reduced)
 {
-    LnvViewportId vp;
+    LnvViewportId vp = lnv_ui_node_viewport_(ui, n->self_handle);
+    LnvRect start_local = req->rect;
     uint32_t idx;
-    const float *s = &start_local.x, *d = &n->layout.bounds.x;
-    float cur_s[4], cur_v[4], resp_s, bounce;
-    int64_t dur;
-    bool move_on = false, retarget;
-    LnvUiMotionEntry_ *e;
-    int k;
+    bool move_on = false;
 
+    if (req->reparented) {
+        LnvRect cw;
+        if (vp != req->old_vp) return;
+        cw = lnv_node_window_bounds(ui, n->self_handle);
+        start_local = lnv_rect(req->rect.x - (cw.x - n->layout.bounds.x),
+                               req->rect.y - (cw.y - n->layout.bounds.y), req->rect.w, req->rect.h);
+    }
     if (n->parent.id != 0u) {
         const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
-        if (pn != NULL) {
-            switch (pn->widget_id) {
-            case LNV_WIDGET_LIST_VIEW:
-            case LNV_WIDGET_TREE_VIEW:
-            case LNV_WIDGET_TABLE_VIEW:
-            case LNV_WIDGET_SCROLL_VIEW:
-            case LNV_WIDGET_SCROLL_AREA:
-                return;
-            default:
-                break;
-            }
+        if (pn != NULL &&
+            (pn->widget_id == LNV_WIDGET_LIST_VIEW || pn->widget_id == LNV_WIDGET_TREE_VIEW ||
+             pn->widget_id == LNV_WIDGET_TABLE_VIEW || pn->widget_id == LNV_WIDGET_SCROLL_VIEW ||
+             pn->widget_id == LNV_WIDGET_SCROLL_AREA)) {
+            return;
         }
     }
-
-    vp = lnv_ui_node_viewport_(ui, n->self_handle);
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_MOTION) != 0u) move_on = mot_bits_(ui, n, LNV_PROP_MOVE_MOTION) != 0u;
     idx = mot_find_(m, n->self_handle.id);
 
     if (!move_on || reduced || mot_vp_resized_(m, vp)) {
-        if (idx != UINT32_MAX) mot_clear_kind_(ui, m, idx, LNV_MOT_K_MOVE);
+        if (idx != UINT32_MAX) {
+            LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
+            e->kinds &= (uint8_t)(0xFFu ^ LNV_MOT_K_MOVE);
+            if (e->kinds == 0u) mot_remove_(ui, m, idx);
+        }
         return;
     }
 
-    retarget = idx != UINT32_MAX && (((LnvUiMotionEntry_ *)m->entries.data)[idx].kinds & LNV_MOT_K_MOVE) != 0u;
-    if (retarget) {
-        bool same = !from_reparent;
-        e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
-        for (k = 0; k < 4; ++k) {
-            if (fabsf(e->sp[k].target - d[k]) >= 0.01f) same = false;
-            cur_s[k] = from_reparent ? s[k] : e->sp[k].cur;
-            cur_v[k] = from_reparent ? vel0[k] : e->sp[k].cur_vel;
+    if (idx != UINT32_MAX && (((LnvUiMotionEntry_ *)m->entries.data)[idx].kinds & LNV_MOT_K_MOVE) != 0u) {
+        LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
+        if (!req->reparented) {
+            if (mot_retarget_if_changed_(e, &n->layout.bounds.x, now)) {
+                int64_t dur = mot_dur_(ui, n, LNV_PROP_MOTION_DURATION);
+                e->viewport = vp;
+                e->spring_resp_s = dur > 0 ? (float)((double)dur * 1e-9) : LNV_MOT_MOVE_DEF_S;
+                e->spring_bounce = mot_flt_(ui, n, LNV_PROP_MOTION_BOUNCE, 0.0f);
+            }
+            return;
         }
-        if (same) return;
-        s = cur_s;
-        vel0 = cur_v;
-    } else {
-        for (k = 0; k < 4; ++k) {
-            if (fabsf(d[k] - s[k]) >= 0.5f || fabsf(vel0[k]) >= 0.25f) break;
-        }
-        if (k == 4) return;
-        idx = mot_get_or_add_(ui, m, n->self_handle);
-        if (idx == UINT32_MAX) return;
-        e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
     }
-
-    dur = mot_dur_(ui, n, LNV_PROP_MOTION_DURATION);
-    resp_s = dur > 0 ? (float)((double)dur * 1e-9) : LNV_MOT_MOVE_DEF_S;
-    bounce = mot_flt_(ui, n, LNV_PROP_MOTION_BOUNCE, 0.0f);
-
-    e->viewport = vp;
-    e->kinds |= (uint8_t)LNV_MOT_K_MOVE;
-    if (retarget || ui->render2d == NULL) e->anchored = 1u;
-    else if (!e->anchored) m->head.has_unanchored = true;
-    e->spring_start_ns = now;
-    e->spring_resp_s = resp_s;
-    e->spring_bounce = bounce;
-    mot_set_spring4_(e, s, d, vel0);
-    n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_ACTIVE;
+    (void)mot_setup_spring_(ui, m, n, LNV_MOT_K_MOVE, vp, &start_local.x, &n->layout.bounds.x,
+                            req->vel, req->reparented != 0u, now);
 }
 
 static LNV_UI_NOINLINE_ void mot_step_active_(LnvUi *ui, LnvUiMotion_ *m, int64_t now, bool reduced)
@@ -771,20 +915,31 @@ static LNV_UI_NOINLINE_ void mot_step_active_(LnvUi *ui, LnvUiMotion_ *m, int64_
             if (e->duration_ns <= 0 || now >= t0 + e->duration_ns) {
                 e->kinds &= (uint8_t)(0xFFu ^ LNV_MOT_K_ENTER);
                 e->p = 1.0f;
-            } else if (now <= t0) {
-                e->p = e->start_p;
             } else {
-                LnvEasing ease = lnv_easing_preset(LNV_EASE_DECELERATE);
-                float u = (float)((double)(now - t0) / (double)e->duration_ns);
-                e->p = e->start_p + (1.0f - e->start_p) * lnv_ease_eval(&ease, u);
+                e->p = now <= t0 ? e->start_p
+                                 : e->start_p + (1.0f - e->start_p) * mot_ease_u_(LNV_EASE_DECELERATE, now - t0, e->duration_ns);
             }
         }
         if ((e->kinds & LNV_MOT_K_MOVE) != 0u &&
             (reduced || mot_vp_resized_(m, e->viewport) || mot_eval_springs_(e, now, 4))) {
             e->kinds &= (uint8_t)(0xFFu ^ LNV_MOT_K_MOVE);
         }
+        if ((e->kinds & LNV_MOT_K_FLY) != 0u) {
+            LnvUiNode_ *fn = lnv_ui_get_node_(ui, e->node);
+            bool done = fn == NULL || !mot_visible_now_(ui, fn) || reduced || mot_vp_resized_(m, e->viewport);
+            if (!done) {
+                LnvRect dw = lnv_node_window_bounds(ui, e->node);
+                (void)mot_retarget_if_changed_(e, &dw.x, now);
+                done = mot_eval_springs_(e, now, 4);
+            }
+            if (done) {
+                if (fn != NULL) fn->layout.motion_flags &= (uint8_t)(0xFFu ^ LNV_UI_MOT_HIDDEN_BY_FLY);
+                e->kinds &= (uint8_t)(0xFFu ^ LNV_MOT_K_FLY);
+            }
+        }
         if (e->kinds == 0u) mot_remove_(ui, m, (uint32_t)i);
     }
+    mot_refresh_flies_(m);
 
     i = m->exits.count;
     while (i > 0u) {
@@ -793,9 +948,7 @@ static LNV_UI_NOINLINE_ void mot_step_active_(LnvUi *ui, LnvUiMotion_ *m, int64_
         if (ex->duration_ns <= 0 || now >= ex->start_ns + ex->duration_ns) {
             mot_remove_exit_(ui, m, i, true);
         } else if (now > ex->start_ns) {
-            LnvEasing ease = lnv_easing_preset(LNV_EASE_ACCELERATE);
-            float u = (float)((double)(now - ex->start_ns) / (double)ex->duration_ns);
-            ex->p = ex->start_p * (1.0f - lnv_ease_eval(&ease, u));
+            ex->p = ex->start_p * (1.0f - mot_ease_u_(LNV_EASE_ACCELERATE, now - ex->start_ns, ex->duration_ns));
         }
     }
 }
@@ -817,6 +970,7 @@ static LNV_UI_NOINLINE_ void lnv_uimotion_finish_(LnvUi *ui)
     if (m->buckets != NULL) memset(m->buckets, 0, (size_t)m->bucket_cap * sizeof(uint32_t));
     m->bucket_used = 0u;
     while (m->exits.count > 0u) mot_remove_exit_(ui, m, m->exits.count - 1u, true);
+    mot_clear_fly_out_(ui, m);
     m->head.has_vp_exits = false;
     m->head.has_flies = false;
     m->head.has_unanchored = false;
@@ -889,7 +1043,8 @@ static void lnv_uimotion_on_arrange_(LnvUi *ui, LnvUiNode_ *n, LnvRect prev_boun
     } else if (was_arranged && (n->dirty & LNV_UI_DIRTY_MOT_MOVED) == 0u &&
                ((n->layout_cache.flags & LNV_UI_HOT_FLAG_MOTION) != 0u ||
                 (n->layout.motion_flags & LNV_UI_MOT_ACTIVE) != 0u)) {
-        LnvUiMotRect_ mv;
+        LnvUiMotMoveReq_ mv;
+        memset(&mv, 0, sizeof(mv));
         mv.node = n->self_handle;
         mv.rect = prev_bounds;
         if (lnv_vec_push(&m->moved, &mv) == LNV_OK) n->dirty |= (uint16_t)LNV_UI_DIRTY_MOT_MOVED;
@@ -927,35 +1082,23 @@ static void lnv_uimotion_end_layout_(LnvUi *ui)
                                       true, false, false, lnv_color8(0u, 0u, 0u, 0u));
             }
         }
-        mot_clear_vis_rec_(ui, m, n);
+        mot_walk_tree_(ui, m, n, 0, now, reduced, NULL);
     }
     m->hidden.count = 0u;
 
-    for (i = 0u; i < m->reparented.count; ++i) {
-        const LnvUiMotReparent_ *rep = &((const LnvUiMotReparent_ *)m->reparented.data)[i];
-        LnvUiNode_ *n = lnv_ui_get_node_(ui, rep->node);
-        if (n == NULL) continue;
-        n->layout.motion_flags &= (uint8_t)(0xFFu ^ LNV_UI_MOT_REPARENTED);
-        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MOT_MOVED);
-        if ((n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u && mot_visible_now_(ui, n) &&
-            lnv_ui_node_viewport_(ui, rep->node) == rep->old_vp) {
-            LnvRect cw = lnv_node_window_bounds(ui, rep->node);
-            LnvRect sl = lnv_rect(rep->old_win.x - (cw.x - n->layout.bounds.x),
-                                  rep->old_win.y - (cw.y - n->layout.bounds.y),
-                                  rep->old_win.w, rep->old_win.h);
-            mot_start_move_(ui, m, n, sl, rep->vel, true, now, reduced);
-        }
-    }
-    m->reparented.count = 0u;
-
     for (i = 0u; i < m->moved.count; ++i) {
-        static const float k_zv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        const LnvUiMotRect_ *mv = &((const LnvUiMotRect_ *)m->moved.data)[i];
+        const LnvUiMotMoveReq_ *mv = &((const LnvUiMotMoveReq_ *)m->moved.data)[i];
         LnvUiNode_ *n = lnv_ui_get_node_(ui, mv->node);
-        if (n == NULL || (n->dirty & LNV_UI_DIRTY_MOT_MOVED) == 0u) continue;
-        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MOT_MOVED);
+        if (n == NULL) continue;
+        if (mv->reparented) {
+            n->layout.motion_flags &= (uint8_t)(0xFFu ^ LNV_UI_MOT_REPARENTED);
+            n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MOT_MOVED);
+        } else {
+            if ((n->dirty & LNV_UI_DIRTY_MOT_MOVED) == 0u) continue;
+            n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MOT_MOVED);
+        }
         if ((n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u && mot_visible_now_(ui, n)) {
-            mot_start_move_(ui, m, n, mv->rect, k_zv, false, now, reduced);
+            mot_start_move_(ui, m, n, mv, now, reduced);
         }
     }
     m->moved.count = 0u;
@@ -966,24 +1109,32 @@ static void lnv_uimotion_end_layout_(LnvUi *ui)
         for (i = 0u; i < m->arranged.count; ++i) {
             LnvUiNode_ *n = lnv_ui_get_node_(ui, arr[i]);
             if (n != NULL && (n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) == 0u && mot_visible_now_(ui, n)) {
-                mot_try_enter_rec_(ui, m, n, now, reduced, &need_stagger);
+                mot_walk_tree_(ui, m, n, 2, now, reduced, &need_stagger);
             }
         }
         if (need_stagger) mot_apply_stagger_(ui, m);
         for (i = 0u; i < m->arranged.count; ++i) {
             LnvUiNode_ *n = lnv_ui_get_node_(ui, arr[i]);
-            if (n != NULL && mot_visible_now_(ui, n)) mot_mark_vis_rec_(ui, n);
+            if (n != NULL && mot_visible_now_(ui, n)) mot_walk_tree_(ui, m, n, 1, now, reduced, NULL);
         }
         m->arranged.count = 0u;
     }
+    if (m->fly_out.count > 0u) mot_clear_fly_out_(ui, m);
 }
 
 static void lnv_uimotion_on_visibility_(LnvUi *ui, LnvUiNode_ *n, uint8_t old_vis, uint8_t new_vis)
 {
     LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
     if (m == NULL) return;
-    if (old_vis != 0u && new_vis == 0u) (void)lnv_vec_push(&m->arranged, &n->self_handle);
-    else if (old_vis == 0u && new_vis != 0u) mot_push_hidden_(m, n->self_handle, n->layout.bounds);
+    if (old_vis != 0u && new_vis == 0u) {
+        (void)lnv_vec_push(&m->arranged, &n->self_handle);
+    } else if (old_vis == 0u && new_vis != 0u) {
+        if ((n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u) {
+            mot_collect_fly_out_rec_(ui, m, n, lnv_ui_node_viewport_(ui, n->self_handle),
+                                     lnv_node_window_bounds(ui, n->self_handle), false);
+        }
+        mot_push_hidden_(m, n->self_handle, n->layout.bounds);
+    }
 }
 
 static bool lnv_uimotion_on_node_destroy_(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
@@ -991,27 +1142,31 @@ static bool lnv_uimotion_on_node_destroy_(LnvUi *ui, LnvNode node, LnvNode old_p
 {
     LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
     LnvUiNode_ *n;
+    const LnvUiNode_ *pn;
     size_t ex_idx;
-    (void)win_bounds;
     if (m == NULL || ui->ui_destroying) return false;
     n = mot_raw_node_(ui, node);
     if (n == NULL) return false;
+    if (was_visible) mot_collect_fly_out_rec_(ui, m, n, vp, win_bounds, true);
 
     ex_idx = mot_find_exit_(m, node.id);
     if (ex_idx != SIZE_MAX) {
         LnvUiMotExit_ *ex = &((LnvUiMotExit_ *)m->exits.data)[ex_idx];
-        if (!ex->is_popup && ex->parent.id != 0u && !mot_parent_live_(ui, ex->parent)) {
-            mot_remove_exit_(ui, m, ex_idx, false);
-            return false;
+        if (!ex->is_popup && ex->parent.id != 0u) {
+            pn = lnv_ui_get_node_(ui, ex->parent);
+            if (pn == NULL || (pn->flags & (LNV_UI_NODE_FLAG_DESTROYING | LNV_UI_NODE_FLAG_TEARDOWN)) != 0u) {
+                mot_remove_exit_(ui, m, ex_idx, false);
+                return false;
+            }
         }
         ex->is_live = 0u;
         n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXITING;
         return true;
     }
 
-    if (!was_visible || old_parent.id == 0u || !mot_parent_live_(ui, old_parent)) return false;
-    if (!mot_start_exit_(ui, m, n, old_parent, vp, local_bounds,
-                         false, false, false, lnv_color8(0u, 0u, 0u, 0u))) {
+    pn = old_parent.id != 0u ? lnv_ui_get_node_(ui, old_parent) : NULL;
+    if (!was_visible || pn == NULL || (pn->flags & (LNV_UI_NODE_FLAG_DESTROYING | LNV_UI_NODE_FLAG_TEARDOWN)) != 0u ||
+        !mot_start_exit_(ui, m, n, old_parent, vp, local_bounds, false, false, false, lnv_color8(0u, 0u, 0u, 0u))) {
         return false;
     }
     n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXITING;
@@ -1052,23 +1207,13 @@ static void lnv_uimotion_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_p
         (n->layout.motion_flags & LNV_UI_MOT_REPARENTED) == 0u &&
         ((n->layout_cache.flags & LNV_UI_HOT_FLAG_MOTION) != 0u ||
          (n->layout.motion_flags & LNV_UI_MOT_ACTIVE) != 0u)) {
-        LnvUiMotReparent_ rep;
-        uint32_t idx = mot_find_(m, n->self_handle.id);
+        LnvUiMotMoveReq_ rep;
         memset(&rep, 0, sizeof(rep));
         rep.node = n->self_handle;
         rep.old_vp = old_vp;
-        rep.old_win = win_bounds;
-        if (idx != UINT32_MAX) {
-            const LnvUiMotionEntry_ *e = &((const LnvUiMotionEntry_ *)m->entries.data)[idx];
-            if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
-                float ox = win_bounds.x - n->layout.bounds.x;
-                float oy = win_bounds.y - n->layout.bounds.y;
-                int k;
-                rep.old_win = lnv_rect(ox + e->sp[0].cur, oy + e->sp[1].cur, e->sp[2].cur, e->sp[3].cur);
-                for (k = 0; k < 4; ++k) rep.vel[k] = e->sp[k].cur_vel;
-            }
-        }
-        if (lnv_vec_push(&m->reparented, &rep) == LNV_OK) n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_REPARENTED;
+        rep.reparented = 1u;
+        (void)mot_read_active_sp_(m, n, LNV_MOT_K_MOVE, win_bounds, &rep.rect, rep.vel);
+        if (lnv_vec_push(&m->moved, &rep) == LNV_OK) n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_REPARENTED;
     }
 }
 
@@ -1082,7 +1227,12 @@ static void lnv_uimotion_on_popup_open_(LnvUi *ui, LnvNode content, LnvViewportI
 static void lnv_uimotion_on_popup_close_(LnvUi *ui, const LnvUiPopupEntry_ *pe, LnvUiNode_ *cn)
 {
     LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
+    LnvRect wb;
     if (m == NULL || pe == NULL || cn == NULL) return;
+    wb = lnv_node_window_bounds(ui, pe->content);
+    if ((cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u) {
+        mot_collect_fly_out_rec_(ui, m, cn, pe->viewport, wb, false);
+    }
     mot_push_hidden_(m, pe->content, cn->layout.bounds);
     if ((cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u && mot_find_exit_(m, pe->content.id) == SIZE_MAX) {
         LnvColor8 scrim = lnv_color8(0u, 0u, 0u, 89u);
@@ -1094,8 +1244,7 @@ static void lnv_uimotion_on_popup_close_(LnvUi *ui, const LnvUiPopupEntry_ *pe, 
                 scrim = tv.u.color;
             }
         }
-        (void)mot_start_exit_(ui, m, cn, (LnvNode){0u}, pe->viewport, lnv_node_window_bounds(ui, pe->content),
-                              true, true, has_scrim, scrim);
+        (void)mot_start_exit_(ui, m, cn, (LnvNode){0u}, pe->viewport, wb, true, true, has_scrim, scrim);
     }
 }
 
@@ -1125,10 +1274,7 @@ static bool lnv_uimotion_draw_node_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNod
     e = &((const LnvUiMotionEntry_ *)m->entries.data)[idx];
 
     if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
-        io_box->x = e->sp[0].cur;
-        io_box->y = e->sp[1].cur;
-        io_box->w = fmaxf(0.0f, e->sp[2].cur);
-        io_box->h = fmaxf(0.0f, e->sp[3].cur);
+        *io_box = lnv_rect(e->sp[0].cur, e->sp[1].cur, fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
     }
     if ((e->kinds & LNV_MOT_K_ENTER) != 0u &&
         !mot_apply_efx_draw_(canvas, *io_box, e->flags, e->p, e->distance, e->scale, false, io_opacity, io_pushes)) {
@@ -1149,7 +1295,29 @@ static void lnv_uimotion_draw_viewport_exits_(LnvUi *ui, LnvViewportId vp, LnvCa
 
 static void lnv_uimotion_draw_viewport_flies_(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas)
 {
-    (void)ui; (void)viewport; (void)canvas;
+    LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
+    const LnvUiMotionEntry_ *ents;
+    size_t i;
+    if (m == NULL) return;
+    ents = (const LnvUiMotionEntry_ *)m->entries.data;
+    for (i = 0u; i < m->entries.count; ++i) {
+        const LnvUiMotionEntry_ *e = &ents[i];
+        const LnvUiNode_ *n;
+        float cw, ch, dw, dh;
+        LnvMat3 xf;
+        if ((e->kinds & LNV_MOT_K_FLY) == 0u || e->viewport != viewport) continue;
+        n = lnv_ui_get_node_(ui, e->node);
+        if (n == NULL) continue;
+        cw = e->sp[2].cur; ch = e->sp[3].cur;
+        dw = n->layout.bounds.w; dh = n->layout.bounds.h;
+        if (cw <= 0.001f || ch <= 0.001f || dw <= 0.001f || dh <= 0.001f) continue;
+        xf = lnv_mat3_identity();
+        xf.m[0] = cw / dw; xf.m[4] = ch / dh;
+        xf.m[6] = e->sp[0].cur; xf.m[7] = e->sp[1].cur;
+        lnv_canvas_push_transform(canvas, &xf);
+        mot_draw_override_(ui, m, canvas, n, lnv_rect(0.0f, 0.0f, dw, dh), false);
+        lnv_canvas_pop(canvas);
+    }
 }
 
 static void lnv_uimotion_on_viewport_drawn_(LnvUi *ui, LnvViewportId viewport)
@@ -1209,12 +1377,12 @@ LnvResult lnv_ui_enable_motion(LnvUi *ui)
     }
     ui->motion = &m->head;
 
-    mot_mark_vis_rec_(ui, lnv_ui_get_node_(ui, ui->root));
+    mot_walk_tree_(ui, m, lnv_ui_get_node_(ui, ui->root), 1, 0, false, NULL);
     for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
-        if (ui->viewports[vi].active) mot_mark_vis_rec_(ui, lnv_ui_get_node_(ui, ui->viewports[vi].root));
+        if (ui->viewports[vi].active) mot_walk_tree_(ui, m, lnv_ui_get_node_(ui, ui->viewports[vi].root), 1, 0, false, NULL);
     }
     for (i = 0u; i < ui->popups.count; ++i) {
-        mot_mark_vis_rec_(ui, lnv_ui_get_node_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content));
+        mot_walk_tree_(ui, m, lnv_ui_get_node_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content), 1, 0, false, NULL);
     }
     return LNV_OK;
 }
