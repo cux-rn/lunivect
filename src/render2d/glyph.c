@@ -1103,8 +1103,6 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
     uint32_t i;
     LnvMat3 mp;
     float scale_y, min_h;
-    LnvCanvasCurve wavy_buf[256];
-    uint32_t wavy_n = 0u;
 
     if (dec_count == 0u) return;
     mp = lnv_r2d_canvas_phys_transform_(canvas);
@@ -1159,7 +1157,10 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
             double count_d = ceil((double)r.w / step);
             double on_len;
             int64_t k;
-            uint32_t emitted = 0u;
+            uint32_t emitted = 0u, wave_n = 0u;
+            size_t most = 0u;
+            LnvVec2 *wave_pts = NULL;
+            LnvPathVerb *wave_verbs = NULL;
             if (!isfinite(count_d) || count_d <= 0.0) continue;
             if (count_d > (double)LNV_R2D_MAX_DOTTED_DOTS) {
                 step = (double)r.w / (double)LNV_R2D_MAX_DOTTED_DOTS;
@@ -1168,6 +1169,17 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
             on_len = is_wavy ? step : (step * (is_dashed ? 0.6 : 0.5));
             k = (int64_t)floor((rx0 - phase0) / step);
             if (phase0 + (double)k * step + on_len <= rx0 + 1e-9) k++;
+            if (is_wavy) {
+                /* One path for the whole line. lnv_canvas_stroke_curves could draw it as well, but it would bring its shaders into
+                 * every program that has text; stroking a path is there anyway, and goes into one batch with rectangles. */
+                most = (count_d < (double)LNV_R2D_MAX_DOTTED_DOTS ? (size_t)count_d : (size_t)LNV_R2D_MAX_DOTTED_DOTS) + 2u;
+                wave_pts = (LnvVec2 *)lnv_arena_alloc(&canvas->r2d->frame_arena, (3u * most + 1u) * sizeof(LnvVec2), LNV_R2D_ALIGNOF(LnvVec2));
+                wave_verbs = (LnvPathVerb *)lnv_arena_alloc(&canvas->r2d->frame_arena, (most + 1u) * sizeof(LnvPathVerb), LNV_R2D_ALIGNOF(LnvPathVerb));
+                if (wave_pts == NULL || wave_verbs == NULL) {
+                    lnv_r2d_canvas_fail_(canvas, LNV_ERR_OUT_OF_MEMORY, "text decorations: out of memory");
+                    return;
+                }
+            }
             while (emitted < LNV_R2D_MAX_DOTTED_DOTS) {
                 double sx0 = phase0 + (double)k * step;
                 double x0 = (sx0 > rx0) ? sx0 : rx0;
@@ -1178,7 +1190,7 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
                     if (!is_wavy) {
                         lnv_canvas_fill_rect(canvas, lnv_rect((float)x0, r.y, (float)(x1 - x0), t_draw), &paint);
                         if (canvas->error != LNV_OK) return;
-                    } else {
+                    } else if (wave_n < most) {
                         /* Smooth cubic Hermite half-wave: x is linear in u, y(u) = ya + dy*(3u^2 - 2u^3).
                          * Exact sub-interval [u0, u1] control points avoid any general 2D subdivision. */
                         float u0 = (float)((x0 - sx0) / step);
@@ -1190,34 +1202,40 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
                         float xa = (float)x0, xb = (float)x1, dx = (xb - xa) * (1.0f / 3.0f);
                         float y0 = ya + dy * (u0 * u0 * (3.0f - 2.0f * u0));
                         float y3 = ya + dy * (u1 * u1 * (3.0f - 2.0f * u1));
-                        LnvCanvasCurve cv;
-                        cv.p[0] = lnv_vec2(xa, y0);
-                        cv.p[1] = lnv_vec2(xa + dx, y0 + 2.0f * dy * u0 * (1.0f - u0) * du);
-                        cv.p[2] = lnv_vec2(xb - dx, y3 - 2.0f * dy * u1 * (1.0f - u1) * du);
-                        cv.p[3] = lnv_vec2(xb, y3);
-                        cv.from = c8;
-                        cv.to = c8;
-                        cv.width = t_draw;
-                        wavy_buf[wavy_n++] = cv;
-                        if (wavy_n == 256u) {
-                            lnv_canvas_stroke_curves(canvas, wavy_buf, wavy_n);
-                            wavy_n = 0u;
-                            if (canvas->error != LNV_OK) return;
+                        LnvVec2 *w = &wave_pts[3u * wave_n];
+                        if (wave_n == 0u) {
+                            w[0] = lnv_vec2(xa, y0);
+                            wave_verbs[0] = LNV_PATH_MOVE_TO;
                         }
+                        w[1] = lnv_vec2(xa + dx, y0 + 2.0f * dy * u0 * (1.0f - u0) * du);
+                        w[2] = lnv_vec2(xb - dx, y3 - 2.0f * dy * u1 * (1.0f - u1) * du);
+                        w[3] = lnv_vec2(xb, y3);
+                        wave_verbs[++wave_n] = LNV_PATH_CUBIC_TO;
                     }
                 }
                 k++;
                 emitted++;
+            }
+            if (wave_n > 0u) {
+                LnvStroke stroke;
+                LnvPathData wave;
+                stroke.width = t_draw;
+                stroke.align = LNV_STROKE_CENTER;
+                stroke.cap = LNV_STROKE_CAP_BUTT;
+                stroke.join = LNV_STROKE_JOIN_ROUND;
+                stroke.miter_limit = 0.0f;
+                wave.verbs = wave_verbs;
+                wave.verb_count = wave_n + 1u;
+                wave.points = wave_pts;
+                wave.point_count = 3u * wave_n + 1u;
+                lnv_canvas_stroke_path(canvas, &wave, &stroke, &paint);
+                if (canvas->error != LNV_OK) return;
             }
         } else {
             if (r.h < min_h) r.h = min_h;
             lnv_canvas_fill_rect(canvas, r, &paint);
             if (canvas->error != LNV_OK) return;
         }
-    }
-
-    if (wavy_n > 0u) {
-        lnv_canvas_stroke_curves(canvas, wavy_buf, wavy_n);
     }
 }
 
