@@ -322,6 +322,7 @@ typedef uint32_t LnvTextAlign;
 #define LNV_TEXT_ALIGN_LEFT 2u
 #define LNV_TEXT_ALIGN_RIGHT 3u
 #define LNV_TEXT_ALIGN_CENTER 4u
+#define LNV_TEXT_ALIGN_JUSTIFY 5u    /* lines that go on below fill max_width; the others are at the start */
 
 typedef uint32_t LnvTextWrap;
 #define LNV_TEXT_WRAP_WORD 0u        /* UAX #14 opportunities; a word wider than the line breaks at grapheme boundaries */

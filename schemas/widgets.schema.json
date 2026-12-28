@@ -757,7 +757,8 @@
       "focusable": false,
       "summary": "Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.",
       "properties": [
-        "selectable"
+        "selectable",
+        "textAlign"
       ],
       "events": [
         "onSelectionChange"

@@ -106,12 +106,13 @@ static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConst
         if (v.type == LNV_VALUE_ENUM) {
             /* Public LNV_PROP_TEXT_ALIGN uses LnvTextAlign; map to internal tp.align. */
             switch (v.u.bits) {
-            case LNV_TEXT_ALIGN_CENTER: tp.align = 1u; break;
-            case LNV_TEXT_ALIGN_END:    tp.align = 2u; break;
-            case LNV_TEXT_ALIGN_LEFT:   tp.align = 3u; break;
-            case LNV_TEXT_ALIGN_RIGHT:  tp.align = 4u; break;
+            case LNV_TEXT_ALIGN_CENTER:  tp.align = 1u; break;
+            case LNV_TEXT_ALIGN_END:     tp.align = 2u; break;
+            case LNV_TEXT_ALIGN_LEFT:    tp.align = 3u; break;
+            case LNV_TEXT_ALIGN_RIGHT:   tp.align = 4u; break;
+            case LNV_TEXT_ALIGN_JUSTIFY: tp.align = 5u; break;
             case LNV_TEXT_ALIGN_START:
-            default:                    tp.align = 0u; break;
+            default:                     tp.align = 0u; break;
             }
         }
     }
@@ -206,7 +207,34 @@ static void lnv_wb_text_arrange_(const LnvWidgetSelf *self, LnvRect content_rect
     const LnvUiPropEntry_ *pe;
     LnvValue v;
     float min_size = 8.0f;
-    if (st == NULL || n == NULL || !st->cache.fitted) return;
+    if (st == NULL || n == NULL) return;
+    if (!st->cache.fitted) {
+        /* Justified wrapped text must re-layout when arranged to a different width (RFC-0045 §3 #5). */
+        if (st->cache.valid && st->cache.align == 5u && st->cache.wrap != 0u && st->cache.layout != NULL &&
+            content_rect.w > 0.0f && fabsf(st->cache.max_width - content_rect.w) >= 0.01f) {
+            LnvTextMetrics tm;
+            const float px = self->ui->layout_active_scale > 0.0f ? 1.0f / self->ui->layout_active_scale : 1.0f;
+            lnv_text_layout_metrics(st->cache.layout, &tm);
+            if (tm.line_count > 1u || tm.truncated || content_rect.w < st->cache.measured_w - px) {
+                uint32_t saved_id = st->cache.text_str_id;
+                LnvUiTextParams_ tp;
+                lnv_uival_str_retain_(&self->ui->strings, saved_id);
+                memset(&tp, 0, sizeof(tp));
+                tp.text = lnv_uival_str_cstr_(&self->ui->strings, saved_id, &tp.text_len);
+                tp.max_width = content_rect.w;
+                tp.max_lines = st->cache.max_lines;
+                tp.line_height = st->cache.line_height;
+                tp.align = st->cache.align;
+                tp.wrap = st->cache.wrap;
+                tp.overflow = st->cache.overflow;
+                tp.decoration = st->cache.decoration;
+                tp.decoration_style = st->cache.decoration_style;
+                (void)lnv_w_text_cache_measure_(self->ui, n, &st->cache, &tp);
+                lnv_uival_str_release_(&self->ui->strings, saved_id);
+            }
+        }
+        return;
+    }
     pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_MIN_FONT_SIZE);
     if (pe != NULL) {
         (void)lnv_uiprop_eval_(self->ui, n, pe, &v);

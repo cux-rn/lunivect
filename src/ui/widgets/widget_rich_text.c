@@ -47,6 +47,7 @@ typedef struct LnvUiRichTextState_ {
     uint32_t layout_fonts_version;
     uint32_t layout_text_key;
     uint8_t layout_direction;
+    uint8_t layout_align;
     LnvColor8 layout_fg;
     LnvColor8 layout_link_col;
     bool layout_dirty;
@@ -250,7 +251,8 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     LnvHashMapU64 style_map;
     uint32_t style_cap = 0u, unique_styles = 0u, run_count = 0u, i;
     float base_fs;
-    uint8_t dir;
+    uint8_t dir, align = (uint8_t)LNV_TEXT_ALIGN_START;
+    const LnvUiPropEntry_ *p_align;
     LnvTextLayoutDesc ld;
     LnvUiTextExtView_ ext;
 
@@ -259,11 +261,18 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     link_col = lnv_w_theme_color_(ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
     base_fs = n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f;
     dir = n->layout_cache.direction;
+    p_align = lnv_uireg_prop_by_id_(ui, LNV_PROP_TEXT_ALIGN);
+    if (p_align != NULL && lnv_uiprop_is_applicable_(ui, n, p_align)) {
+        LnvValue av;
+        (void)lnv_uiprop_eval_(ui, n, p_align, &av);
+        if (av.type == LNV_VALUE_ENUM && av.u.bits <= LNV_TEXT_ALIGN_JUSTIFY) align = (uint8_t)av.u.bits;
+    }
 
     if (st->layout != NULL && !st->layout_dirty &&
-        fabsf(st->layout_max_w - max_width) <= 0.5f &&
+        fabsf(st->layout_max_w - max_width) <= 0.01f &&
         fabsf(st->layout_base_fs - base_fs) <= 0.01f &&
         st->layout_direction == dir &&
+        st->layout_align == align &&
         st->layout_fonts_version == ui->fonts_version &&
         lnv_uitext_key_hit_(st->layout_text_key, lnv_uitext_key_(ui, n)) &&
         memcmp(&st->layout_fg, &fg, sizeof(fg)) == 0 &&
@@ -381,6 +390,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     ld.runs = runs;
     ld.run_count = run_count;
     ld.max_width = max_width;
+    ld.align = (LnvTextAlign)align;
     ld.wrap = LNV_TEXT_WRAP_WORD;
     ld.direction = (n->layout_cache.direction == 2u) ? LNV_TEXT_DIRECTION_RTL : LNV_TEXT_DIRECTION_AUTO;
 
@@ -392,6 +402,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
         st->layout_max_w = max_width;
         st->layout_base_fs = base_fs;
         st->layout_direction = dir;
+        st->layout_align = align;
         st->layout_fonts_version = ui->fonts_version;
         st->layout_text_key = lnv_uitext_key_(ui, n);
         st->layout_fg = fg;

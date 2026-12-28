@@ -2627,7 +2627,7 @@
     },
     "textAlign": {
       "id": 71,
-      "owner": "Text",
+      "owner": "RichText",
       "type": "Enum",
       "default": "start",
       "attached": false,

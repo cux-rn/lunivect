@@ -51,6 +51,20 @@ static bool ly_is_collapsible_space_cp(uint32_t cp)
     return cp == 0x0020u || cp == 0x0009u;
 }
 
+static bool ly_is_justify_space_cp(uint32_t cp)
+{
+    return cp == 0x0020u || cp == 0x00A0u || cp == 0x1361u;
+}
+
+static bool ly_is_cjk_justify_cp(uint32_t cp)
+{
+    return (cp >= 0x3000u && cp <= 0x30FFu) || (cp >= 0x31F0u && cp <= 0x31FFu) ||
+           (cp >= 0x3400u && cp <= 0x4DBFu) || (cp >= 0x4E00u && cp <= 0x9FFFu) ||
+           (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0xFE10u && cp <= 0xFE1Fu) ||
+           (cp >= 0xFE30u && cp <= 0xFE4Fu) || (cp >= 0xFF01u && cp <= 0xFF60u) ||
+           (cp >= 0xFFE0u && cp <= 0xFFE6u) || (cp >= 0x20000u && cp <= 0x323AFu);
+}
+
 static bool ly_is_sa_script(SBScript s)
 {
     return s == SBScriptTHAI || s == SBScriptLAOO || s == SBScriptKHMR || s == SBScriptMYMR;
@@ -1005,7 +1019,7 @@ static LnvResult ly_validate_desc(LnvTextEngine *engine, const LnvTextLayoutDesc
     if (ly_is_bad_float(desc->line_height) || desc->line_height < 0.0f) {
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_text_layout_create: invalid line_height");
     }
-    if (desc->direction > LNV_TEXT_DIRECTION_RTL || desc->align > LNV_TEXT_ALIGN_CENTER ||
+    if (desc->direction > LNV_TEXT_DIRECTION_RTL || desc->align > LNV_TEXT_ALIGN_JUSTIFY ||
         desc->wrap > LNV_TEXT_WRAP_NONE || desc->line_break > LNV_TEXT_LINE_BREAK_STRICT ||
         desc->overflow > LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE) {
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_text_layout_create: invalid layout enum value");
@@ -1169,7 +1183,7 @@ static bool ly_is_l1_ws_or_iso(SBBidiType bt)
 }
 
 static LnvResult ly_emit_item_range(const LyParaEmitCtx_ *ec, uint32_t line_idx, size_t r0, size_t r1, uint8_t rlevel,
-                                    size_t ctx_start, size_t ctx_end, float *io_pen_x)
+                                    size_t ctx_start, size_t ctx_end, float *io_pen_x, uint32_t *io_after_tab_run)
 {
     bool run_rtl = (rlevel & 1u) != 0u;
     size_t lo = 0u, hi = ec->nitems, first_it, last_it, span, k;
@@ -1205,6 +1219,7 @@ static LnvResult ly_emit_item_range(const LyParaEmitCtx_ *ec, uint32_t line_idx,
 
         if (it->is_tab) {
             *io_pen_x = (floorf(*io_pen_x / ec->tab_stop) + 1.0f) * ec->tab_stop;
+            if (io_after_tab_run != NULL) *io_after_tab_run = ec->b->run_count;
             continue;
         }
         if (it->face == NULL) {
@@ -1468,7 +1483,7 @@ static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line
                     size_t c0_ctx = segs[si].is_suffix ? s_cp0 : p_cp0;
                     size_t c1_ctx = segs[si].is_suffix ? s_cp1 : p_cp1;
                     res = ly_emit_item_range(ec, line_idx, segs[si].cp0, segs[si].cp1, segs[si].level, c0_ctx, c1_ctx,
-                                             &pen_x);
+                                             &pen_x, NULL);
                 }
             }
         }
@@ -1498,6 +1513,127 @@ static LnvResult ly_emit_ellipsized_line(const LyParaEmitCtx_ *ec, uint32_t line
         *out_pen_x = pen_x;
         return LNV_OK;
     }
+}
+
+/* Distribute `max_width - *io_pen_x` evenly across word spaces and CJK/fullwidth cluster boundaries
+ * in visual runs [run_start, run_end) (RFC-0045 §3). Zero heap allocations; updates glyph advances,
+ * glyph positions, run bounds, and *io_pen_x in place so caret/selection/decorations follow automatically. */
+static void ly_justify_line(LyBuilder_ *b, const char *text_copy, size_t text_len, uint32_t run_start,
+                            uint32_t run_end, float max_width, float *io_pen_x)
+{
+    float extra = max_width - *io_pen_x;
+    uint32_t first_ns_g = UINT32_MAX, last_ns_g = 0u, n_opp = 0u, ri;
+    float delta, shift = 0.0f;
+    bool has_prev = false, prev_space = false, prev_cjk = false;
+    uint32_t prev_ri = 0u, prev_g_last = 0u;
+
+    if (extra <= 1e-4f || run_start >= run_end) return;
+
+    /* Pass 1: find first and last non-space visual clusters so leading/trailing spaces never stretch. */
+    for (ri = run_start; ri < run_end; ++ri) {
+        const LnvTextRunInternal_ *run = &b->runs[ri];
+        uint32_t g = run->glyph_offset, g_end = g + run->pub.glyph_count;
+        while (g < g_end) {
+            size_t cl = b->glyph_clusters[g];
+            size_t off = cl;
+            uint32_t cp = (off < text_len) ? lnv_utf8_decode(text_copy, text_len, &off) : 0u;
+            uint32_t g_next = g + 1u;
+            while (g_next < g_end && b->glyph_clusters[g_next] == cl) g_next++;
+            if (!ly_is_justify_space_cp(cp)) {
+                if (first_ns_g == UINT32_MAX) first_ns_g = g;
+                last_ns_g = g;
+            }
+            g = g_next;
+        }
+    }
+    if (first_ns_g == UINT32_MAX || first_ns_g == last_ns_g) return;
+
+    /* Pass 2: count expansion points strictly within [first_ns_g, last_ns_g]. */
+    for (ri = run_start; ri < run_end; ++ri) {
+        const LnvTextRunInternal_ *run = &b->runs[ri];
+        uint32_t g = run->glyph_offset, g_end = g + run->pub.glyph_count;
+        while (g < g_end) {
+            size_t cl = b->glyph_clusters[g];
+            uint32_t g_next = g + 1u;
+            while (g_next < g_end && b->glyph_clusters[g_next] == cl) g_next++;
+            if (g >= first_ns_g && g <= last_ns_g) {
+                size_t off = cl;
+                uint32_t cp = (off < text_len) ? lnv_utf8_decode(text_copy, text_len, &off) : 0u;
+                bool is_sp = ly_is_justify_space_cp(cp);
+                bool is_cjk = !is_sp && ly_is_cjk_justify_cp(cp);
+                if (is_sp) {
+                    n_opp++;
+                    has_prev = true;
+                    prev_space = true;
+                } else {
+                    if (has_prev && !prev_space && (prev_cjk || is_cjk)) n_opp++;
+                    has_prev = true;
+                    prev_space = false;
+                    prev_cjk = is_cjk;
+                }
+            }
+            g = g_next;
+        }
+    }
+    if (n_opp == 0u) return;
+
+    /* Pass 3: add `delta` to each expansion cluster's trailing glyph advance and shift subsequent glyphs/runs. */
+    delta = extra / (float)n_opp;
+    has_prev = false;
+    prev_space = false;
+    prev_cjk = false;
+    for (ri = run_start; ri < run_end; ++ri) {
+        LnvTextRunInternal_ *run = &b->runs[ri];
+        uint32_t g = run->glyph_offset, g_end = g + run->pub.glyph_count;
+        bool first_in_run = true;
+        while (g < g_end) {
+            size_t cl = b->glyph_clusters[g];
+            uint32_t g_next = g + 1u, gi;
+            while (g_next < g_end && b->glyph_clusters[g_next] == cl) g_next++;
+            if (g >= first_ns_g && g <= last_ns_g) {
+                size_t off = cl;
+                uint32_t cp = (off < text_len) ? lnv_utf8_decode(text_copy, text_len, &off) : 0u;
+                bool is_sp = ly_is_justify_space_cp(cp);
+                bool is_cjk = !is_sp && ly_is_cjk_justify_cp(cp);
+                if (!is_sp && has_prev && !prev_space && (prev_cjk || is_cjk)) {
+                    b->glyph_advances[prev_g_last] += delta;
+                    if (prev_ri != ri) b->runs[prev_ri].x_max += delta;
+                    shift += delta;
+                }
+                if (first_in_run) {
+                    run->x_min += shift;
+                    first_in_run = false;
+                }
+                if (shift != 0.0f) {
+                    for (gi = g; gi < g_next; ++gi) b->positions[gi].x += shift;
+                }
+                if (is_sp) {
+                    b->glyph_advances[g_next - 1u] += delta;
+                    shift += delta;
+                    has_prev = true;
+                    prev_space = true;
+                } else {
+                    has_prev = true;
+                    prev_space = false;
+                    prev_cjk = is_cjk;
+                    prev_ri = ri;
+                    prev_g_last = g_next - 1u;
+                }
+            } else {
+                if (first_in_run) {
+                    run->x_min += shift;
+                    first_in_run = false;
+                }
+                if (shift != 0.0f) {
+                    for (gi = g; gi < g_next; ++gi) b->positions[gi].x += shift;
+                }
+            }
+            g = g_next;
+        }
+        if (first_in_run) run->x_min += shift;
+        run->x_max += shift;
+    }
+    *io_pen_x += shift;
 }
 
 LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc, LnvTextLayout **out_layout)
@@ -2112,27 +2248,35 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                         }
 
                         /* Stage 7: SheenBidi in-line visual reordering (UAX #9 L1-L2). */
-                        if (trim_vis_end > dr->cp_start) {
-                            SBLineRef sb_line = SBParagraphCreateLine(para, (SBUInteger)dr->cp_start,
-                                                                      (SBUInteger)(trim_vis_end - dr->cp_start));
-                            if (sb_line == NULL) {
-                                res = LNV_ERR_OUT_OF_MEMORY;
-                                goto para_cleanup;
-                            }
-                            {
-                                SBUInteger rc = SBLineGetRunCount(sb_line);
-                                const SBRun *sbruns = SBLineGetRunsPtr(sb_line);
-                                SBUInteger ridx;
-                                for (ridx = 0u; ridx < rc; ++ridx) {
-                                    size_t r0 = (size_t)sbruns[ridx].offset;
-                                    size_t r1 = r0 + (size_t)sbruns[ridx].length;
-                                    res = ly_emit_item_range(&ec, line_idx, r0, r1, (uint8_t)sbruns[ridx].level,
-                                                             dr->cp_start, trim_vis_end, &pen_x);
-                                    if (res != LNV_OK) break;
+                        {
+                            uint32_t after_tab_run = run_begin;
+                            if (trim_vis_end > dr->cp_start) {
+                                SBLineRef sb_line = SBParagraphCreateLine(para, (SBUInteger)dr->cp_start,
+                                                                          (SBUInteger)(trim_vis_end - dr->cp_start));
+                                if (sb_line == NULL) {
+                                    res = LNV_ERR_OUT_OF_MEMORY;
+                                    goto para_cleanup;
                                 }
+                                {
+                                    SBUInteger rc = SBLineGetRunCount(sb_line);
+                                    const SBRun *sbruns = SBLineGetRunsPtr(sb_line);
+                                    SBUInteger ridx;
+                                    for (ridx = 0u; ridx < rc; ++ridx) {
+                                        size_t r0 = (size_t)sbruns[ridx].offset;
+                                        size_t r1 = r0 + (size_t)sbruns[ridx].length;
+                                        res = ly_emit_item_range(&ec, line_idx, r0, r1, (uint8_t)sbruns[ridx].level,
+                                                                 dr->cp_start, trim_vis_end, &pen_x, &after_tab_run);
+                                        if (res != LNV_OK) break;
+                                    }
+                                }
+                                SBLineRelease(sb_line);
+                                if (res != LNV_OK) goto para_cleanup;
                             }
-                            SBLineRelease(sb_line);
-                            if (res != LNV_OK) goto para_cleanup;
+                            if (desc->align == LNV_TEXT_ALIGN_JUSTIFY && desc->max_width > 0.0f &&
+                                desc->wrap != LNV_TEXT_WRAP_NONE && dr->soft_wrapped) {
+                                ly_justify_line(&b, text_copy, text_len, after_tab_run, b.run_count, desc->max_width,
+                                                &pen_x);
+                            }
                         }
                     }
 
@@ -2202,8 +2346,11 @@ assemble:
         for (li = 0u; li < b.line_count; ++li) {
             LnvTextAlign eff = desc->align;
             float dx = 0.0f;
-            if (eff == LNV_TEXT_ALIGN_START) eff = b.lines[li].rtl ? LNV_TEXT_ALIGN_RIGHT : LNV_TEXT_ALIGN_LEFT;
-            else if (eff == LNV_TEXT_ALIGN_END) eff = b.lines[li].rtl ? LNV_TEXT_ALIGN_LEFT : LNV_TEXT_ALIGN_RIGHT;
+            if (eff == LNV_TEXT_ALIGN_START || eff == LNV_TEXT_ALIGN_JUSTIFY) {
+                eff = b.lines[li].rtl ? LNV_TEXT_ALIGN_RIGHT : LNV_TEXT_ALIGN_LEFT;
+            } else if (eff == LNV_TEXT_ALIGN_END) {
+                eff = b.lines[li].rtl ? LNV_TEXT_ALIGN_LEFT : LNV_TEXT_ALIGN_RIGHT;
+            }
 
             if (eff == LNV_TEXT_ALIGN_RIGHT) dx = align_w - b.lines[li].width;
             else if (eff == LNV_TEXT_ALIGN_CENTER) dx = (align_w - b.lines[li].width) * 0.5f;

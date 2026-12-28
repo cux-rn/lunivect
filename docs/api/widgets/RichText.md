@@ -11,6 +11,7 @@ Read-only structured rich-text span viewer with styled runs, selection, plain-te
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
 | `selectable` | `LNV_PROP_SELECTABLE` | `Bool` | `true` | bindable | Allow text selection and Ctrl/Cmd+C plain-text copy. |
+| `textAlign` | `LNV_PROP_TEXT_ALIGN` | `Enum` | `"start"` | bindable | Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center, 5=justify). |
 
 ## Events
 

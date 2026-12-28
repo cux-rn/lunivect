@@ -18431,6 +18431,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_TEXT_ALIGN_JUSTIFY",
+          "header": "lunivect/text.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_TEXT_WRAP_WORD",
           "header": "lunivect/text.h",
           "value": "0u",

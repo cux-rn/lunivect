@@ -140,7 +140,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_STEP 68u /* Float · Slider, SpinBox */
 #define LNV_PROP_TAB_INDEX 69u /* Int32 · MenuBar, Node */
 #define LNV_PROP_TEXT 70u /* String · Button, CheckBox, ComboBox, MenuItem, RadioButton, Switch, Text, TextArea, TextField, Tooltip */
-#define LNV_PROP_TEXT_ALIGN 71u /* Enum · Text; values: LnvTextAlign */
+#define LNV_PROP_TEXT_ALIGN 71u /* Enum · RichText, Text; values: LnvTextAlign */
 #define LNV_PROP_TEXT_OVERFLOW 72u /* Enum · Text; values: LnvTextOverflow */
 #define LNV_PROP_TEXT_WRAP 73u /* Enum · Text; values: LnvTextWrap */
 #define LNV_PROP_TINT 74u /* Color · Image, VideoView */

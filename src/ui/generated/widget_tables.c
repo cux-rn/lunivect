@@ -785,15 +785,17 @@ const LnvMetaClassDesc_ lnv_meta_widget_radio_button_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_rich_text_text_align_vals_[] = { "start", "end", "left", "right", "center", "justify" };
 static const LnvPropertyDesc lnv_meta_rich_text_props_[] = {
     { "selectable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "textAlign", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_rich_text_text_align_vals_, 6u, -INFINITY, INFINITY },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_rich_text_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
     "RichText",
     "Control",
     LNV_CONTENT_NONE,
-    lnv_meta_rich_text_props_, 1u,
+    lnv_meta_rich_text_props_, 2u,
     NULL, 0u,
     LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_TEXT,

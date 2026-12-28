@@ -11,7 +11,7 @@ Multi-script Unicode text display widget backed by Lunivect Text layout and Rend
 | Name | Macro | Type | Default | Flags | Description |
 |---|---|---|---|---|---|
 | `text` | `LNV_PROP_TEXT` | `String` | `""` | bindable | UTF-8 text content. |
-| `textAlign` | `LNV_PROP_TEXT_ALIGN` | `Enum` | `"start"` | bindable | Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center; 5=justify falls back to start until justified layout ships). |
+| `textAlign` | `LNV_PROP_TEXT_ALIGN` | `Enum` | `"start"` | bindable | Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center, 5=justify). |
 | `textWrap` | `LNV_PROP_TEXT_WRAP` | `Enum` | `"word"` | bindable | Line wrapping policy (matches LnvTextWrap: 0=word, 1=character, 2=none). |
 | `textOverflow` | `LNV_PROP_TEXT_OVERFLOW` | `Enum` | `"clip"` | bindable | Overflow handling when text exceeds bounds or maxLines (matches LnvTextOverflow: clip, ellipsis, ellipsisStart, ellipsisMiddle). |
 | `maxLines` | `LNV_PROP_MAX_LINES` | `Int32` | `0` | bindable | Maximum number of lines (0 = unlimited). |

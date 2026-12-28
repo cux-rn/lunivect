@@ -46,7 +46,7 @@ typedef struct LnvUiTextParams_ {
     float max_width;
     uint32_t max_lines;
     float line_height;
-    uint8_t align;     /* 0=start, 1=center, 2=end, 3=justify */
+    uint8_t align;     /* 0=start, 1=center, 2=end, 3=left, 4=right, 5=justify */
     uint8_t wrap;      /* 0=none, 1=word, 2=character */
     uint8_t overflow;  /* LnvTextOverflow */
     uint8_t decoration;       /* LnvTextDecorationLine flags */

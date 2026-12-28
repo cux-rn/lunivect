@@ -2576,6 +2576,111 @@ static void test_tp_decorations_props(void)
     tp_done_(&e);
 }
 
+/* Justified Text re-layouts when arranged into a narrower/wider box, and stays cached when width is unchanged.
+ * RichText also supports textAlign = justify. */
+static void test_tp_justify_rearrange(void)
+{
+    TpEnv_ e;
+    LnvNode txt, rt;
+    LnvUiTextShown_ s;
+    LnvTextLine l0, l1;
+    uint32_t layouts_before;
+    const char *para = "000 0000 00 00000 000 0000 00 00000 000 0000 00 00000 000 0000 00 00000 000 0000";
+
+    LNV_REQUIRE(tp_init_(&e, true));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, e.col, LNV_PROP_CROSS_ALIGN, LNV_PROP_CROSS_ALIGN_STRETCH));
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+
+    txt = tp_add_(&e, LNV_WIDGET_TEXT, LNV_PROP_TEXT, para);
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, txt, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_JUSTIFY));
+    tp_pump_(&e);
+    (void)lnv_wb_text_shown_(e.ui, txt, &s);
+    LNV_REQUIRE(s.layout != NULL && s.lines >= 2u);
+    LNV_REQUIRE(lnv_text_layout_line(s.layout, 0u, &l0));
+    LNV_REQUIRE(lnv_text_layout_line(s.layout, s.lines - 1u, &l1));
+    LNV_CHECK_NEAR(l0.width, 260.0f, 0.01f);
+    LNV_CHECK(l1.width < 259.0f);
+
+    /* Unchanged width (repaint-only change) causes 0 relayouts. */
+    layouts_before = e.ui->text_layouts_for_test;
+    LNV_CHECK_OK(lnv_node_set_float(e.ui, txt, LNV_PROP_OPACITY, 0.75f));
+    tp_pump_(&e);
+    LNV_CHECK_EQ_INT(e.ui->text_layouts_for_test, layouts_before);
+
+    /* Narrower box (260 -> 170): re-layouts to fill 170. */
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(170.0f)));
+    tp_pump_(&e);
+    (void)lnv_wb_text_shown_(e.ui, txt, &s);
+    LNV_REQUIRE(s.layout != NULL && s.lines >= 2u);
+    LNV_REQUIRE(lnv_text_layout_line(s.layout, 0u, &l0));
+    LNV_CHECK_NEAR(l0.width, 170.0f, 0.01f);
+
+    /* Wider box (170 -> 340): re-layouts to fill 340. */
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(340.0f)));
+    tp_pump_(&e);
+    (void)lnv_wb_text_shown_(e.ui, txt, &s);
+    LNV_REQUIRE(s.layout != NULL && s.lines >= 2u);
+    LNV_REQUIRE(lnv_text_layout_line(s.layout, 0u, &l0));
+    LNV_CHECK_NEAR(l0.width, 340.0f, 0.01f);
+
+    /* Arrange-only width mismatch (KI-2101): Text measured in an unconstrained Row, then arranged to flex width. */
+    {
+        LnvNode row, sib, ft;
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_ROW, &row));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, row, LNV_PROP_WIDTH, lnv_length_dp(320.0f)));
+        LNV_CHECK_OK(lnv_node_append(e.ui, e.col, row));
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &sib));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, sib, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, sib, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        LNV_CHECK_OK(lnv_node_append(e.ui, row, sib));
+        LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TEXT, &ft));
+        LNV_CHECK_OK(lnv_node_set_string(e.ui, ft, LNV_PROP_TEXT, para));
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, ft, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_JUSTIFY));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, ft, LNV_PROP_WIDTH, lnv_length_fill(1.0f)));
+        LNV_CHECK_OK(lnv_node_append(e.ui, row, ft));
+        tp_pump_(&e);
+        (void)lnv_wb_text_shown_(e.ui, ft, &s);
+        LNV_REQUIRE(s.layout != NULL && s.lines >= 2u);
+        LNV_REQUIRE(lnv_text_layout_line(s.layout, 0u, &l0));
+        LNV_CHECK_NEAR(lnv_node_bounds(e.ui, ft).w, 200.0f, 0.5f);
+        LNV_CHECK_NEAR(l0.width, lnv_node_bounds(e.ui, ft).w, 0.01f);
+    }
+
+    /* Confirm RichText supports textAlign = justify too. */
+    {
+        LnvRichTextSpan sp[2];
+        LnvRect r0, r1;
+        uint32_t tot = 0u;
+        memset(sp, 0, sizeof(sp));
+        sp[0].text_utf8 = "000 0000 00 00000 000 0000 ";
+        sp[0].text_len = (uint32_t)strlen(sp[0].text_utf8);
+        sp[1].text_utf8 = "00 00000 000 0000 00 00000";
+        sp[1].text_len = (uint32_t)strlen(sp[1].text_utf8);
+        sp[1].style = LNV_RICH_TEXT_BOLD;
+        rt = tp_add_(&e, LNV_WIDGET_RICH_TEXT, 0u, NULL);
+        LNV_CHECK_OK(lnv_rich_text_set_spans(e.ui, rt, sp, 2u));
+        LNV_CHECK_OK(lnv_node_set_enum(e.ui, rt, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_JUSTIFY));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        tp_pump_(&e);
+        /* Query semantic line 0 range & its rects -> line 0 spans full 200 DIP. */
+        {
+            uint32_t ls = 0u, le = 0u;
+            LnvSemanticId id = lnv_semantic_id_node(rt);
+            LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(e.ui, id, 0u, 0u, &ls, &le));
+            LNV_CHECK(le > ls && le < sp[0].text_len + sp[1].text_len);
+            LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, id, ls, le, &r0, 1u, &tot));
+            LNV_REQUIRE(tot >= 1u);
+            LNV_CHECK_NEAR(r0.w, 200.0f, 0.5f);
+            /* Last line does not stretch to 200. */
+            LNV_CHECK_OK(lnv_ui_semantic_text_unit_range(e.ui, id, 0u, sp[0].text_len + sp[1].text_len - 1u, &ls, &le));
+            LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, id, ls, le, &r1, 1u, &tot));
+            LNV_REQUIRE(tot >= 1u);
+            LNV_CHECK(r1.w < 199.0f);
+        }
+    }
+    tp_done_(&e);
+}
+
 LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.letter_spacing_clusters", test_tp_letter_spacing_clusters},
     {"ui.text.letter_spacing_every_widget", test_tp_letter_spacing_every_widget},
@@ -2617,5 +2722,6 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.selection_is_told", test_tp_selection_is_told},
     {"ui.text.focus_after_enabling", test_tp_focus_after_enabling},
     {"ui.text.decorations_props", test_tp_decorations_props},
+    {"ui.text.justify_rearrange", test_tp_justify_rearrange},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);
