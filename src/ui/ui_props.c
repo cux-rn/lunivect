@@ -324,29 +324,30 @@ static const LnvUiStoredVal_ *lnv_uiprop_find_with_class_default_(const LnvUi *u
 static LNV_UI_NOINLINE_ bool lnv_uiprop_has_motion_(LnvUi *ui, const LnvUiNode_ *n)
 {
     uint32_t i;
-    bool found = false;
-    for (i = 0u; i < n->own_prop_count && !found; ++i) {
+    for (i = 0u; i < n->own_prop_count; ++i) {
         LnvPropId id = n->own_props[i].prop_id;
         if (id >= LNV_PROP_ENTER_MOTION && id <= LNV_PROP_MOTION_STAGGER) {
             const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, id);
-            if (pe != NULL && !lnv_uival_equals_(&n->own_props[i].value, &pe->default_val)) found = true;
+            if (pe != NULL && !lnv_uival_equals_(&n->own_props[i].value, &pe->default_val)) {
+                ui->motion_props_used = true;
+                return true;
+            }
         }
     }
-    if (!found && n->style_set != NULL) {
-        for (i = 0u; i < n->style_set->entry_count && !found; ++i) {
+    if (n->style_set != NULL) {
+        for (i = 0u; i < n->style_set->entry_count; ++i) {
             LnvPropId id = n->style_set->entries[i].prop_id;
             if (id >= LNV_PROP_ENTER_MOTION && id <= LNV_PROP_MOTION_STAGGER &&
-                lnv_uiprop_find_own_(n, id) == NULL) {
+                n->style_set->entries[i].val != NULL && lnv_uiprop_find_own_(n, id) == NULL) {
                 const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, id);
-                if (pe != NULL && n->style_set->entries[i].val != NULL &&
-                    !lnv_uival_equals_(n->style_set->entries[i].val, &pe->default_val)) {
-                    found = true;
+                if (pe != NULL && !lnv_uival_equals_(n->style_set->entries[i].val, &pe->default_val)) {
+                    ui->motion_props_used = true;
+                    return true;
                 }
             }
         }
     }
-    if (found) ui->motion_props_used = true;
-    return found;
+    return false;
 }
 
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)
@@ -525,6 +526,11 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
 void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
 {
     LnvValue v;
+    if (prop->id >= LNV_PROP_ENTER_MOTION && prop->id <= LNV_PROP_MOTION_STAGGER) {
+        if (lnv_uiprop_has_motion_(ui, n)) n->layout_cache.flags |= LNV_UI_HOT_FLAG_MOTION;
+        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MOTION);
+        return;
+    }
     switch (prop->id) {
     case LNV_PROP_WIDTH:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
@@ -628,18 +634,6 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         if (v.u.shadows.count > 0u) n->layout_cache.flags |= LNV_UI_HOT_FLAG_SHADOW;
         else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_SHADOW);
-        break;
-    case LNV_PROP_ENTER_MOTION:
-    case LNV_PROP_EXIT_MOTION:
-    case LNV_PROP_MOVE_MOTION:
-    case LNV_PROP_MOTION_ID:
-    case LNV_PROP_MOTION_DURATION:
-    case LNV_PROP_MOTION_DISTANCE:
-    case LNV_PROP_MOTION_SCALE:
-    case LNV_PROP_MOTION_BOUNCE:
-    case LNV_PROP_MOTION_STAGGER:
-        if (lnv_uiprop_has_motion_(ui, n)) n->layout_cache.flags |= LNV_UI_HOT_FLAG_MOTION;
-        else n->layout_cache.flags &= (uint8_t)(0xFFu ^ LNV_UI_HOT_FLAG_MOTION);
         break;
     case LNV_PROP_Z_INDEX:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);

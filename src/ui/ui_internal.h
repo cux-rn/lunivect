@@ -802,7 +802,7 @@ typedef struct LnvUiMotionHooks_ {
     void (*on_node_reclaim)(LnvUi *ui, struct LnvUiNode_ *n);
     void (*on_node_detach)(LnvUi *ui, struct LnvUiNode_ *n, LnvNode old_parent, LnvViewportId old_vp, LnvRect win_bounds);
     void (*on_popup_open)(LnvUi *ui, LnvNode content, LnvViewportId vp);
-    void (*on_popup_close)(LnvUi *ui, const LnvUiPopupEntry_ *pe, bool was_visible, LnvRect win_bounds);
+    void (*on_popup_close)(LnvUi *ui, const LnvUiPopupEntry_ *pe, struct LnvUiNode_ *cn);
     void (*on_viewport_destroy)(LnvUi *ui, LnvViewportId vp);
     bool (*draw_node)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n,
                       LnvRect *io_box, float *io_opacity, uint32_t *io_pushes);
@@ -818,6 +818,8 @@ typedef struct LnvUiMotionHead_ {
     bool has_vp_exits;               /* true while any closed popup is exiting */
     bool has_flies;                  /* true while any shared-element fly is active */
     bool has_unanchored;             /* true while any motion awaits its first drawn frame */
+    LnvNode draw_override_node;      /* live/destroyed exit root drawn via ui_motion.c */
+    LnvRect draw_override_box;
 } LnvUiMotionHead_;
 
 typedef struct LnvUiQueuedEvent_ {
@@ -1380,6 +1382,8 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
+void lnv_uitree_finish_exit_rec_(LnvUi *ui, LnvNode handle);
+extern const LnvUiClassHooks_ lnv_hooks_keep_exit_;
 /* Re-entrancy rule 4. Begin fails without a UI or on another thread, and then there is no end. End returns `r`; the second
  * one returns LNV_ERR_STALE_HANDLE in place of LNV_OK if `widget` is gone. */
 LnvResult lnv_ui_begin_call_(const LnvUi *ui);

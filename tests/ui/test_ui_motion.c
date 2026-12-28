@@ -1519,6 +1519,431 @@ static void test_motion_move_reparent_and_noslide_cases(void)
     mot_draw_close_(&f);
 }
 
+/* ==== Step 4 tests: Exit motion (destroy safety, visibility, popups, reversal, reduced) ====== */
+
+typedef struct ExitSafetyCtx_ {
+    uint32_t fini_calls;
+    uint32_t draw_calls;
+    uint32_t canvas_draw_calls;
+    bool freed;
+    LnvNode watched_destroyed;
+    bool live_saw_destroyed;
+} ExitSafetyCtx_;
+
+static void exit_custom_fini_(const LnvWidgetSelf *self)
+{
+    ExitSafetyCtx_ *ctx = (ExitSafetyCtx_ *)lnv_ui_widget_user(self->ui, lnv_node_widget(self->ui, self->node));
+    if (ctx == NULL) {
+        ExitSafetyCtx_ **p = (ExitSafetyCtx_ **)self->state;
+        ctx = *p;
+    }
+    if (ctx != NULL) ctx->fini_calls++;
+}
+
+static LnvResult exit_custom_init_(const LnvWidgetSelf *self)
+{
+    ExitSafetyCtx_ **p = (ExitSafetyCtx_ **)self->state;
+    *p = (ExitSafetyCtx_ *)lnv_ui_widget_user(self->ui, lnv_node_widget(self->ui, self->node));
+    return LNV_OK;
+}
+
+static void exit_custom_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    ExitSafetyCtx_ **p = (ExitSafetyCtx_ **)self->state;
+    ExitSafetyCtx_ *ctx = *p;
+    (void)canvas;
+    (void)bounds;
+    if (ctx != NULL) {
+        LNV_CHECK(!ctx->freed);
+        ctx->draw_calls++;
+    }
+}
+
+static void exit_live_spy_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    ExitSafetyCtx_ **p = (ExitSafetyCtx_ **)self->state;
+    ExitSafetyCtx_ *ctx = *p;
+    (void)canvas;
+    (void)bounds;
+    if (ctx != NULL && ctx->watched_destroyed.id != 0u) {
+        if (lnv_node_is_valid(self->ui, ctx->watched_destroyed)) ctx->live_saw_destroyed = true;
+    }
+}
+
+static void exit_canvas_draw_(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    ExitSafetyCtx_ *ctx = (ExitSafetyCtx_ *)user;
+    (void)ui; (void)node; (void)canvas; (void)bounds;
+    LNV_CHECK(!ctx->freed);
+    ctx->canvas_draw_calls++;
+}
+
+typedef struct ExitListModel_ {
+    LnvListModel base;
+    uint32_t count;
+    uint32_t unsub_calls;
+    bool freed;
+} ExitListModel_;
+
+static uint32_t exit_lm_count_(const LnvListModel *m)
+{
+    const ExitListModel_ *lm = (const ExitListModel_ *)m;
+    LNV_CHECK(!lm->freed);
+    return lm->count;
+}
+static uint64_t exit_lm_key_(const LnvListModel *m, uint32_t idx)
+{
+    const ExitListModel_ *lm = (const ExitListModel_ *)m;
+    LNV_CHECK(!lm->freed);
+    return (uint64_t)idx + 1u;
+}
+static uint32_t exit_lm_vt_(const LnvListModel *m, uint32_t idx)
+{
+    const ExitListModel_ *lm = (const ExitListModel_ *)m;
+    (void)idx;
+    LNV_CHECK(!lm->freed);
+    return 0u;
+}
+static LnvResult exit_lm_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *u, uint64_t *tok)
+{
+    (void)m; (void)fn; (void)u;
+    *tok = 1u;
+    return LNV_OK;
+}
+static void exit_lm_unsub_(LnvListModel *m, uint64_t tok)
+{
+    ExitListModel_ *lm = (ExitListModel_ *)m;
+    (void)tok;
+    lm->unsub_calls++;
+}
+static const LnvListModelVtbl g_exit_lm_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    exit_lm_count_,
+    exit_lm_key_,
+    exit_lm_vt_,
+    NULL,
+    exit_lm_sub_,
+    exit_lm_unsub_,
+};
+
+static LnvResult exit_lv_create_(LnvUi *ui, uint32_t vt, void *u, LnvNode *out)
+{
+    (void)vt; (void)u;
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+static void exit_lv_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t idx, void *u)
+{
+    ExitSafetyCtx_ *ctx = (ExitSafetyCtx_ *)u;
+    (void)ui; (void)item; (void)m; (void)idx;
+    LNV_CHECK(!ctx->freed);
+}
+
+static void test_motion_exit_destroy_safety_and_order(void)
+{
+    MotDraw_ f;
+    LnvNode box_a, box_b, holder, cust, cnv, lv, spy, p_nest, c_nest;
+    LnvWidgetClassDesc cd;
+    LnvWidgetCallbacks cbs, spy_cbs;
+    LnvWidgetClassId cust_cls = 0u, spy_cls = 0u;
+    ExitSafetyCtx_ ectx;
+    LnvValue vf, vd, bg;
+    LnvEasing accel = lnv_easing_preset(LNV_EASE_ACCELERATE);
+    float ease_half = lnv_ease_eval(&accel, 0.5f);
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    memset(&ectx, 0, sizeof(ectx));
+
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.init = exit_custom_init_;
+    cbs.fini = exit_custom_fini_;
+    cbs.draw = exit_custom_draw_;
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.name = "MotExitCustom";
+    cd.base = "Control";
+    cd.content = LNV_CONTENT_SINGLE;
+    cd.semantic_role = LNV_ROLE_GENERIC;
+    cd.callbacks = &cbs;
+    cd.state_size = sizeof(ExitSafetyCtx_ *);
+    cd.state_align = LNV_ALIGNOF(ExitSafetyCtx_ *);
+    cd.user = &ectx;
+    LNV_REQUIRE(lnv_ui_register_widget(f.ui, &cd, &cust_cls) == LNV_OK);
+
+    memset(&spy_cbs, 0, sizeof(spy_cbs));
+    spy_cbs.size = (uint32_t)sizeof(spy_cbs);
+    spy_cbs.init = exit_custom_init_;
+    spy_cbs.draw = exit_live_spy_draw_;
+    cd.name = "MotExitSpy";
+    cd.content = LNV_CONTENT_NONE;
+    cd.callbacks = &spy_cbs;
+    LNV_REQUIRE(lnv_ui_register_widget(f.ui, &cd, &spy_cls) == LNV_OK);
+
+    /* 1. Destroyed box fades & slides UP, drawn BELOW live sibling B, handle invalid immediately! */
+    box_a = mot_box_(&f, f.page, 20.0f, 50.0f, 40.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_name(f.ui, box_a, "bye"));
+    vf = lnv_value_flags(MOT_FADE | MOT_UP);
+    vd = mot_dur_(200000000LL);
+    LNV_CHECK_OK(lnv_node_set(f.ui, box_a, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, box_a, LNV_PROP_MOTION_DURATION, &vd));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, box_a, LNV_PROP_MOTION_DISTANCE, 30.0f));
+    /* Overlapping live sibling B (blue) at (40, 50, 40, 30) — added BEFORE box_a is even higher in z,
+       and after destroy box_a MUST draw BELOW B! */
+    box_b = mot_box_(&f, f.page, 40.0f, 50.0f, 40.0f, 30.0f, lnv_color8(0u, 0u, 255u, 255u));
+    /* Live spy widget that checks whether destroyed handle is visible during draw. */
+    LNV_CHECK_OK(lnv_node_create(f.ui, spy_cls, &spy));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, spy, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, spy, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(0.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, spy, LNV_PROP_WIDTH, lnv_length_dp(4.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, spy, LNV_PROP_HEIGHT, lnv_length_dp(4.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, spy));
+    mot_step_and_draw_(&f, 16);
+
+    lnv_node_destroy(f.ui, box_a);
+    LNV_CHECK(!lnv_node_is_valid(f.ui, box_a));
+    LNV_CHECK_EQ_U64(lnv_ui_find(f.ui, lnv_ui_root(f.ui), "bye").id, 0u);
+    ectx.watched_destroyed = box_a;
+
+    /* t=0: still opaque red at non-overlapped (25, 65), and blue live B covers overlap (50, 65)! */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK(!ectx.live_saw_destroyed);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 65)[0], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 50, 65)[2], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 50, 65)[0], 0);
+    /* Hit-test at (25, 65) must NOT hit destroyed box_a! */
+    LNV_CHECK(lnv_ui_hit_test(f.ui, lnv_vec2(25.0f, 65.0f)).id != box_a.id);
+
+    /* t=100ms (halfway): moved UP by 30 * ease_accel(0.5), opacity = 1 - ease_accel(0.5)! */
+    mot_step_and_draw_(&f, 100);
+    {
+        int expect_y = (int)lroundf(50.0f - 30.0f * ease_half);
+        int expect_r = (int)lroundf(255.0f * (1.0f - ease_half));
+        int got_r = (int)mot_px_(&f, 25, expect_y + 10)[0];
+        LNV_CHECK(abs(got_r - expect_r) <= 5);
+        LNV_CHECK(!ectx.live_saw_destroyed);
+    }
+
+    /* t=200ms: exit complete, red pixels completely gone, settled! */
+    mot_step_and_draw_(&f, 110);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 65)[0], 0);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 35)[0], 0);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    ectx.watched_destroyed.id = 0u;
+    lnv_node_destroy(f.ui, box_b);
+    mot_step_and_draw_(&f, 16);
+
+    /* 2. App safety: custom widget & Canvas fini/disconnect IMMEDIATELY; no draw calls during exit! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, cust_cls, &cust));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cust, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cust, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cust, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cust, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u)));
+    LNV_CHECK_OK(lnv_node_set(f.ui, cust, LNV_PROP_BACKGROUND, &bg));
+    vf = lnv_value_flags(MOT_FADE);
+    LNV_CHECK_OK(lnv_node_set(f.ui, cust, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, cust));
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_CANVAS, &cnv));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cnv, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(70.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cnv, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cnv, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, cnv, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+    LNV_CHECK_OK(lnv_node_set(f.ui, cnv, LNV_PROP_BACKGROUND, &bg));
+    LNV_CHECK_OK(lnv_node_set(f.ui, cnv, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_ui_canvas_set_draw(f.ui, cnv, exit_canvas_draw_, &ectx));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, cnv));
+
+    /* ListView with heap-allocated model that app frees immediately after lnv_node_destroy! */
+    {
+        ExitListModel_ *lm = (ExitListModel_ *)calloc(1u, sizeof(*lm));
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        LNV_REQUIRE(lm != NULL);
+        lm->base.vtbl = &g_exit_lm_vtbl_;
+        lm->count = 8u;
+        del.create_item = exit_lv_create_;
+        del.bind_item = exit_lv_bind_;
+        del.user = &ectx;
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(130.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(10.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_ITEM_EXTENT, 16.0f));
+        LNV_CHECK_OK(lnv_node_set(f.ui, lv, LNV_PROP_BACKGROUND, &bg));
+        LNV_CHECK_OK(lnv_node_set(f.ui, lv, LNV_PROP_EXIT_MOTION, &vf));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, &lm->base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.page, lv));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK_EQ_U64(ectx.draw_calls, 1u);
+        LNV_CHECK_EQ_U64(ectx.canvas_draw_calls, 1u);
+
+        lnv_node_destroy(f.ui, cust);
+        lnv_node_destroy(f.ui, cnv);
+        lnv_node_destroy(f.ui, lv);
+        LNV_CHECK_EQ_U64(ectx.fini_calls, 1u); /* fini ran IMMEDIATELY before return */
+        LNV_CHECK_EQ_U64(lm->unsub_calls, 1u); /* ListView unsubscribed model IMMEDIATELY! */
+        lm->freed = true;
+        free(lm); /* app frees model immediately after destroy! */
+        ectx.freed = true; /* simulate app immediately freeing its state/user memory! */
+    }
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 25)[1], 255); /* background still draws while exiting */
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 85, 25)[1], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 155, 25)[1], 255);
+    LNV_CHECK_EQ_U64(ectx.draw_calls, 1u);        /* custom draw NOT called after destroy! */
+    LNV_CHECK_EQ_U64(ectx.canvas_draw_calls, 1u); /* canvas draw NOT called after destroy! */
+    mot_step_and_draw_(&f, 200);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    /* 3. Parent destroyed while child is mid-exit + nested exit ends immediately + theme switch! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_STACK, &holder));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(10.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_WIDTH, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, holder, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set(f.ui, holder, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, holder));
+    c_nest = mot_box_(&f, holder, 0.0f, 0.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, c_nest, LNV_PROP_EXIT_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+
+    lnv_node_destroy(f.ui, c_nest); /* c_nest starts exiting under holder */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    lnv_node_destroy(f.ui, holder); /* holder starts exiting -> nested c_nest exit MUST end immediately! */
+    mot_step_and_draw_(&f, 16);
+    /* Theme change mid-exit! */
+    {
+        LnvTheme *th = NULL;
+        LNV_CHECK_OK(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &th));
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, th));
+        lnv_theme_release(th);
+    }
+    mot_step_and_draw_(&f, 16);
+    /* Leave p_nest mid-exit at mot_draw_close_ to verify lnv_ui_destroy reclaims exiting subtrees with 0 leaks! */
+    p_nest = mot_box_(&f, f.page, 120.0f, 10.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, p_nest, LNV_PROP_EXIT_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    lnv_node_destroy(f.ui, p_nest);
+    mot_step_and_draw_(&f, 16);
+
+    mot_draw_close_(&f); /* asserts st.live_count == 0u! */
+}
+
+static void test_motion_exit_visibility_popup_reversal_and_reduced(void)
+{
+    MotDraw_ f;
+    LnvNode box, pop;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvValue vf, vd, bg;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    box = mot_box_(&f, f.page, 30.0f, 30.0f, 40.0f, 40.0f, lnv_color8(255u, 0u, 0u, 255u));
+    vf = lnv_value_flags(MOT_FADE);
+    vd = mot_dur_(200000000LL);
+    LNV_CHECK_OK(lnv_node_set(f.ui, box, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, box, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, box, LNV_PROP_MOTION_DURATION, &vd));
+    mot_step_and_draw_(&f, 16);
+
+    /* 1. Visibility -> collapsed fades out from pre-collapse rect; mid-exit -> visible reverses smoothly! */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, box, LNV_PROP_VISIBILITY, 2u)); /* collapsed */
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 50, 50)[0], 255); /* t=0 of exit */
+
+    mot_step_and_draw_(&f, 100); /* halfway through 200ms exit */
+    {
+        LnvEasing accel = lnv_easing_preset(LNV_EASE_ACCELERATE);
+        int mid_r = (int)mot_px_(&f, 50, 50)[0];
+        int expect_rev = (int)lroundf(255.0f * (1.0f - lnv_ease_eval(&accel, 116.0f / 200.0f)));
+        int r1, r2;
+        LNV_CHECK(mid_r > 100 && mid_r < 220);
+        /* Reverse back to visible! Must start at current exit p(116ms) (NOT jump to 0!) and finish in shortened time! */
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, box, LNV_PROP_VISIBILITY, 0u));
+        mot_step_and_draw_(&f, 16);
+        r1 = (int)mot_px_(&f, 50, 50)[0];
+        LNV_CHECK(abs(r1 - expect_rev) <= 5);
+        mot_step_and_draw_(&f, 30);
+        r2 = (int)mot_px_(&f, 50, 50)[0];
+        LNV_CHECK(r2 > r1 + 20);
+        mot_step_and_draw_(&f, 80); /* total 110ms since reversal < 200ms full duration -> already settled! */
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 50, 50)[0], 255);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    }
+
+    /* 2. Destroy mid-visibility-exit continues smoothly from current alpha to completion! */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, box, LNV_PROP_VISIBILITY, 1u)); /* hidden */
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 100);
+    {
+        int mid_r = (int)mot_px_(&f, 50, 50)[0];
+        LNV_CHECK(mid_r > 40 && mid_r < 220);
+        lnv_node_destroy(f.ui, box);
+        LNV_CHECK(!lnv_node_is_valid(f.ui, box));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK((int)mot_px_(&f, 50, 50)[0] > 10 && (int)mot_px_(&f, 50, 50)[0] <= mid_r);
+        mot_step_and_draw_(&f, 120);
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 50, 50)[0], 0);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    }
+
+    /* 3. Popup close with scrim fades both popup AND scrim! */
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pop));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    bg = lnv_value_brush(lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u)));
+    LNV_CHECK_OK(lnv_node_set(f.ui, pop, LNV_PROP_BACKGROUND, &bg));
+    LNV_CHECK_OK(lnv_node_set(f.ui, pop, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set(f.ui, pop, LNV_PROP_MOTION_DURATION, &vd));
+    pd.content = pop;
+    pd.placement = LNV_POPUP_CENTER;
+    pd.flags = LNV_POPUP_SCRIM;
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 128, 80)[1], 255);
+
+    lnv_ui_close_popup(f.ui, pop);
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 128, 80)[1], 255);
+    mot_step_and_draw_(&f, 100);
+    LNV_CHECK((int)mot_px_(&f, 128, 80)[1] > 40 && (int)mot_px_(&f, 128, 80)[1] < 220);
+    mot_step_and_draw_(&f, 120);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 128, 80)[1], 0);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    lnv_node_destroy(f.ui, pop);
+    mot_step_and_draw_(&f, 16);
+
+    /* 4. Reduced motion exit: non-fade snaps at once; fade capped at 150ms! */
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), true);
+    {
+        LnvNode r1 = mot_box_(&f, f.page, 10.0f, 10.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+        LnvNode r2 = mot_box_(&f, f.page, 60.0f, 10.0f, 30.0f, 30.0f, lnv_color8(0u, 255u, 0u, 255u));
+        LnvValue v_up = lnv_value_flags(MOT_UP);
+        LnvValue v_fu = lnv_value_flags(MOT_FADE | MOT_UP);
+        LnvValue d400 = mot_dur_(400000000LL);
+        LNV_CHECK_OK(lnv_node_set(f.ui, r1, LNV_PROP_EXIT_MOTION, &v_up));
+        LNV_CHECK_OK(lnv_node_set(f.ui, r2, LNV_PROP_EXIT_MOTION, &v_fu));
+        LNV_CHECK_OK(lnv_node_set(f.ui, r2, LNV_PROP_MOTION_DURATION, &d400));
+        mot_step_and_draw_(&f, 16);
+        lnv_node_destroy(f.ui, r1);
+        lnv_node_destroy(f.ui, r2);
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 25, 25)[0], 0);   /* r1 snapped immediately */
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 75, 25)[1], 255); /* r2 fades in place */
+        mot_step_and_draw_(&f, 155);                        /* capped at 150ms -> gone! */
+        LNV_CHECK_EQ_INT((int)mot_px_(&f, 75, 25)[1], 0);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    }
+
+    mot_draw_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
@@ -1526,5 +1951,7 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.enter_parent_appear_popup_vis_stagger_reduced", test_motion_enter_parent_appear_popup_vis_stagger_reduced},
     {"ui.motion.move_spring_retarget_and_size", test_motion_move_spring_retarget_and_size},
     {"ui.motion.move_reparent_and_noslide_cases", test_motion_move_reparent_and_noslide_cases},
+    {"ui.motion.exit_destroy_safety_and_order", test_motion_exit_destroy_safety_and_order},
+    {"ui.motion.exit_visibility_popup_reversal_and_reduced", test_motion_exit_visibility_popup_reversal_and_reduced},
 };
 LNV_TEST_SUITE_COUNT(ui_motion);
