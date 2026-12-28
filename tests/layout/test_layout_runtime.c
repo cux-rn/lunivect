@@ -7536,6 +7536,81 @@ static void test_ki2177_twoway_mismatch_and_style_edge_cases(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2176: legacy .lnvlb containing LNVL_VALP_NODE fails instantiation with an explanation in lnv_context_last_error. */
+static void test_ki2176_legacy_lnvlb_noderef_sets_last_error(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Menu; { MenuItem; text = \"File\"; submenu = nil; }; }\n";
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    LnvlSemaDiagList *sdiags = NULL;
+    LnvLayoutDoc *doc_nil = NULL;
+    LnvLayoutDoc *doc_bin = NULL;
+    LnvLayoutDiagList *ldiags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    uint32_t i;
+    bool mutated = false;
+    const char *err = NULL;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+
+    /* Positive control: submenu = nil still loads and instantiates cleanly. */
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc_nil, &ldiags) == LNV_OK);
+    lnv_layout_diag_list_destroy(ldiags);
+    ldiags = NULL;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc_nil, NULL, &inst) == LNV_OK);
+    lnv_layout_instance_destroy(inst);
+    inst = NULL;
+    lnv_layout_doc_release(doc_nil);
+    doc_nil = NULL;
+
+    /* Synthesize a legacy .lnvlb carrying LNVL_VALP_NODE on MenuItem.submenu. */
+    LNV_REQUIRE(lnvl_parse(al, k_src, strlen(k_src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &sdiags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(sdiags);
+    lnvl_cst_destroy(cst);
+    for (i = 0u; i < sdoc->val_count; ++i) {
+        if (sdoc->vals[i].kind == LNVL_VALP_NONE) {
+            sdoc->vals[i].kind = LNVL_VALP_NODE;
+            sdoc->vals[i].u.node_idx = 0u;
+            mutated = true;
+            break;
+        }
+    }
+    LNV_REQUIRE(mutated);
+    LNV_REQUIRE(lnvl_binary_encode(sdoc, false, al, &bin, &bin_len) == LNV_OK);
+    lnvl_sema_doc_destroy(sdoc);
+
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &doc_bin, &ldiags) == LNV_OK);
+    lnv_layout_diag_list_destroy(ldiags);
+    ldiags = NULL;
+    lnv_free(al, bin, bin_len, 1u);
+
+    lnv_context_clear_error(ctx);
+    LNV_CHECK_EQ_INT(lnv_layout_instantiate(ui, doc_bin, NULL, &inst), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(inst == NULL);
+    err = lnv_context_last_error(ctx);
+    LNV_CHECK(err != NULL && err[0] != '\0');
+    if (err != NULL) {
+        LNV_CHECK(strstr(err, "submenu") != NULL);
+        LNV_CHECK(strstr(err, "LnvMenuModel") != NULL);
+    }
+
+    lnv_layout_doc_release(doc_bin);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -7607,5 +7682,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.rfc0044_const_param_alloc_count", test_rfc0044_const_param_alloc_count },
     { "layout.runtime.motion_when_repeat_comp_hot_reload", test_motion_when_repeat_comp_hot_reload },
     { "layout.runtime.ki2177_twoway_mismatch_and_style_edge_cases", test_ki2177_twoway_mismatch_and_style_edge_cases },
+    { "layout.runtime.ki2176_legacy_lnvlb_noderef_sets_last_error", test_ki2176_legacy_lnvlb_noderef_sets_last_error },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

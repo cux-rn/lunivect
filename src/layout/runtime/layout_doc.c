@@ -856,6 +856,15 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
             v.type = LNV_VALUE_NONE;
         }
         break;
+    case LNVL_VALP_NODE:
+        /* Legacy .lnvlb containing an inline NodeRef property (KI-2176). */
+        if (ui != NULL) {
+            return lnv_context_fail(lnv_ui_context(ui), LNV_ERR_INVALID_ARGUMENT,
+                                    "NodeRef property '%s' cannot be set inline in a layout document "
+                                    "(set it in C, or use LnvMenuModel)",
+                                    prop_info != NULL && prop_info->name != NULL ? prop_info->name : "");
+        }
+        return LNV_ERR_INVALID_ARGUMENT;
     default:
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -1161,6 +1170,11 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
                                                tracks_pool != NULL ? tracks_pool + track_cursor : NULL,
                                                total_tracks - track_cursor,
                                                NULL, &tokens[i].value);
+                if (r == LNV_ERR_INVALID_ARGUMENT && sv->kind == LNVL_VALP_NODE) {
+                    (void)lnv_context_fail(ctx, r,
+                                           "NodeRef value cannot be set inline in a layout document "
+                                           "(set it in C, or use LnvMenuModel)");
+                }
                 if (r != LNV_OK) goto cleanup;
                 if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) stop_cursor += sv->u.brush.stop_count;
                 if (sv->kind == LNVL_VALP_TRACKS) track_cursor += sv->u.list.count;

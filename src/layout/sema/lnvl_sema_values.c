@@ -1470,6 +1470,22 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         return sema_ctx_push_val_(S, &sv, out_idx);
     }
 
+    /* Built-in NodeRef properties (e.g. MenuItem.submenu) are not supported inline in 1.0 (KI-2176);
+       `nil` is still accepted above to clear them. */
+    if (expected_vtype == LNVL_VTYPE_NODE) {
+        char msg[224];
+        if (prop_meta != NULL && prop_meta->owner_widget_idx < S->schema->widget_count) {
+            snprintf(msg, sizeof(msg),
+                     "property '%.80s' of '%.80s' can only be set in C, or use LnvMenuModel",
+                     prop_meta->name, S->schema->widgets[prop_meta->owner_widget_idx].name);
+        } else {
+            snprintf(msg, sizeof(msg),
+                     "NodeRef property can only be set in C, or use LnvMenuModel");
+        }
+        sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+        return false;
+    }
+
     /* 2. Intrinsics (`bind`, `res`, `theme`, `tr`, `cmd`, `param`, `style`) */
     if (vk == LNVL_VAL_INTRINSIC) {
         LnvlIntrinsicView iv = lnvl_value_as_intrinsic(v);
@@ -1478,12 +1494,6 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
             if (!allow_bind) {
                 sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, span,
                            "bind is not allowed in this position", NULL);
-                return false;
-            }
-            if (prop_meta != NULL && (prop_meta->flags & LNVL_PROP_FLAG_BINDABLE) == 0u
-                && expected_vtype == LNVL_VTYPE_NODE) {
-                sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span,
-                           "NodeRef property cannot use bind", NULL);
                 return false;
             }
             if (expected_vtype == LNVL_VTYPE_SHADOWS || expected_vtype == LNVL_VTYPE_FILTERS) {
@@ -2060,36 +2070,9 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
         sv.kind = LNVL_VALP_EASING;
         return sema_ctx_push_val_(S, &sv, out_idx);
 
-    case LNVL_VTYPE_NODE: {
-        uint32_t sub_idx = UINT32_MAX;
-        SemaScope_ sub_scope;
-        if (vk != LNVL_VAL_NODE) {
-            sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "NodeRef property expects an inline node or nil", NULL);
-            return false;
-        }
-        memset(&sub_scope, 0, sizeof(sub_scope));
-        if (scope != NULL) {
-            sub_scope.param_names = scope->param_names;
-            sub_scope.param_types = scope->param_types;
-            sub_scope.param_count = scope->param_count;
-            sub_scope.in_component = scope->in_component;
-            sub_scope.in_repeat = scope->in_repeat;
-            sub_scope.repeat_items_path = scope->repeat_items_path;
-            sub_scope.data_context = scope->data_context;
-        }
-        if (!sema_analyze_ui_node_(S, lnvl_value_as_node(v), UINT32_MAX, &sub_scope, &sub_idx)) {
-            if (sub_scope.seen_ids != NULL) {
-                lnv_free(S->alloc, sub_scope.seen_ids, (size_t)sub_scope.seen_id_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-            }
-            return false;
-        }
-        if (sub_scope.seen_ids != NULL) {
-            lnv_free(S->alloc, sub_scope.seen_ids, (size_t)sub_scope.seen_id_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-        }
-        sv.kind = LNVL_VALP_NODE;
-        sv.u.node_idx = sub_idx;
-        return sema_ctx_push_val_(S, &sv, out_idx);
-    }
+    case LNVL_VTYPE_NODE:
+        /* Rejected above (KI-2176) before intrinsics and literals. */
+        return false;
 
     case LNVL_VTYPE_COMMAND:
         sema_diag_(S, "LNVL3003", LNVL_SEMA_DIAG_ERROR, span, "CommandRef property expects cmd \"...\" or nil", NULL);
