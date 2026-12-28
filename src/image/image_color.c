@@ -93,10 +93,10 @@ static void color_multiply_(const double a[9], const double b[9], double out[9])
 bool lnv_image_primaries_(const float xy[8], float out[9])
 {
     static const double bradford[9] = {0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296};
-    static const double xyz_to_srgb[9] = {3.2409699419, -1.5373831776, -0.4986107603, -0.9692436363, 1.8759675015,
-                                          0.0415550574, 0.0556300797,  -0.2039769589, 1.0569715142};
-    static const double d65[3] = {0.9504559271, 1.0, 1.0890577508};
-    double p[9], inv[9], scale[3], white[3], from[3], to[3], adapt[9], back[9], m[9], n[9];
+    /* From the responses of Bradford, those to the white of the file being 1, to linear sRGB: xyz_to_srgb * bradford^-1 * diag(bradford * D65). */
+    static const double cones_to_srgb[9] = {2.389642070777,  -1.345786324488, -0.043855746195, -0.137441703899, 1.161774578722,
+                                            -0.024332874902, -0.039809396461, -0.074484913455, 1.114294309906};
+    double p[9], inv[9], scale[3], white[3], from, m[9], n[9];
     uint32_t i, k;
     for (i = 0u; i < 4u; ++i) {
         const double x = xy[i * 2u], y = xy[i * 2u + 1u];
@@ -120,19 +120,13 @@ bool lnv_image_primaries_(const float xy[8], float out[9])
         if (!(scale[i] > 1e-6)) return false;   /* the white lies outside of the triangle */
     }
     for (i = 0u; i < 9u; ++i) p[i] *= scale[i % 3u];
+    color_multiply_(bradford, p, m);
     for (i = 0u; i < 3u; ++i) {
-        from[i] = to[i] = 0.0;
-        for (k = 0u; k < 3u; ++k) {
-            from[i] += bradford[i * 3u + k] * white[k];
-            to[i] += bradford[i * 3u + k] * d65[k];
-        }
-        if (!(from[i] > 1e-6)) return false;
+        from = m[i * 3u] + m[i * 3u + 1u] + m[i * 3u + 2u];   /* of the white, which is the sum of the three */
+        if (!(from > 1e-6)) return false;
+        for (k = 0u; k < 3u; ++k) m[i * 3u + k] /= from;
     }
-    if (!color_invert_(bradford, back)) return false;
-    for (i = 0u; i < 9u; ++i) m[i] = bradford[i] * to[i / 3u] / from[i / 3u];
-    color_multiply_(back, m, adapt);
-    color_multiply_(adapt, p, m);
-    color_multiply_(xyz_to_srgb, m, n);
+    color_multiply_(cones_to_srgb, m, n);
     for (i = 0u; i < 9u; ++i) out[i] = (float)n[i];
     return true;
 }
@@ -949,26 +943,28 @@ static LnvResult color_open_wide_(LnvContext *ctx, const char *fn, const void *d
     return color_open_(ctx, fn, data, size, true, true, out, out_info);
 }
 
-static void color_convert_(const LnvImageConv_ *c, const uint8_t *rgba, void *out, size_t count, bool premultiply)
+static void color_convert_srgb_(const LnvImageConv_ *c, const uint8_t *rgba, void *out, size_t count, bool premultiply)
 {
-    if (c->wide) {
-        color_to_half_(c, rgba, (uint16_t *)out, count, premultiply);
-        return;
-    }
     color_to_rgba8_(c, rgba, (uint8_t *)out, count);
     if (premultiply) lnv_image_premultiply_rgba8((uint8_t *)out, count);
 }
 
+static void color_convert_wide_(const LnvImageConv_ *c, const uint8_t *rgba, void *out, size_t count, bool premultiply)
+{
+    if (c->wide) color_to_half_(c, rgba, (uint16_t *)out, count, premultiply);
+    else color_convert_srgb_(c, rgba, out, count, premultiply);
+}
+
 const LnvImageColorMode *lnv_image_color_srgb(void)
 {
-    static const LnvImageColorOps_ ops = {color_decode_, color_open_srgb_, color_convert_, color_close_, NULL, NULL};
+    static const LnvImageColorOps_ ops = {color_decode_, color_open_srgb_, color_convert_srgb_, color_close_, NULL, NULL};
     static const LnvImageColorMode mode = {false, &ops};
     return &mode;
 }
 
 const LnvImageColorMode *lnv_image_color_wide(void)
 {
-    static const LnvImageColorOps_ ops = {color_decode_, color_open_wide_, color_convert_, color_close_, color_scale_, color_decode_wide_};
+    static const LnvImageColorOps_ ops = {color_decode_, color_open_wide_, color_convert_wide_, color_close_, color_scale_, color_decode_wide_};
     static const LnvImageColorMode mode = {true, &ops};
     return &mode;
 }

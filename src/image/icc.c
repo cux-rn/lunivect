@@ -108,46 +108,46 @@ bool lnv_image_icc_(const uint8_t *p, size_t size, LnvImageSpace_ *out, bool *ou
     static const uint32_t names[3][2] = {{ICC_TAG_('r', 'X', 'Y', 'Z'), ICC_TAG_('r', 'T', 'R', 'C')},
                                          {ICC_TAG_('g', 'X', 'Y', 'Z'), ICC_TAG_('g', 'T', 'R', 'C')},
                                          {ICC_TAG_('b', 'X', 'Y', 'Z'), ICC_TAG_('b', 'T', 'R', 'C')}};
-    uint32_t total, count, cls, space, pcs, i, k;
+    uint32_t head[33], total, count, i, k;
     IccTag_ tag;
+    bool gray, lab;
     memset(out, 0, sizeof(*out));
     *out_cicp = false;
     if (size < 132u) return false;
-    total = icc_u32_(p);
-    if (total < 132u || (size_t)total > size || icc_u32_(p + 36) != ICC_TAG_('a', 'c', 's', 'p')) return false;
-    count = icc_u32_(p + 128);
+    for (i = 0u; i < 33u; ++i) head[i] = icc_u32_(p + i * 4u);
+    total = head[0];
+    if (total < 132u || (size_t)total > size || head[9] != ICC_TAG_('a', 'c', 's', 'p')) return false;
+    count = head[32];
     if (count > ICC_MAX_TAGS_ || count * 12u > total - 132u) return false;
-    cls = icc_u32_(p + 12);
-    space = icc_u32_(p + 16);
-    pcs = icc_u32_(p + 20);
-    if (cls != ICC_TAG_('m', 'n', 't', 'r') && cls != ICC_TAG_('s', 'c', 'n', 'r') && cls != ICC_TAG_('p', 'r', 't', 'r') &&
-        cls != ICC_TAG_('s', 'p', 'a', 'c')) {
+    if (head[3] != ICC_TAG_('m', 'n', 't', 'r') && head[3] != ICC_TAG_('s', 'c', 'n', 'r') && head[3] != ICC_TAG_('p', 'r', 't', 'r') &&
+        head[3] != ICC_TAG_('s', 'p', 'a', 'c')) {
         return false;
     }
-    if (pcs != ICC_TAG_('X', 'Y', 'Z', ' ') && pcs != ICC_TAG_('L', 'a', 'b', ' ')) return false;
-    if (space == ICC_TAG_('G', 'R', 'A', 'Y')) {
-        if (!icc_find_(p, total, count, ICC_TAG_('k', 'T', 'R', 'C'), &tag) || !icc_curve_(&tag, &out->curve[0])) return false;
-        out->curve[1] = out->curve[2] = out->curve[0];
-        out->to_srgb[0] = out->to_srgb[4] = out->to_srgb[8] = 1.0f;
-        out->gray = true;
-        out->lab = pcs == ICC_TAG_('L', 'a', 'b', ' ');
-        return true;
-    }
-    if (space != ICC_TAG_('R', 'G', 'B', ' ')) return false;
-    if (icc_find_(p, total, count, ICC_TAG_('c', 'i', 'c', 'p'), &tag) && tag.p != NULL && tag.size >= 12u &&
+    gray = head[4] == ICC_TAG_('G', 'R', 'A', 'Y');
+    if (!gray && head[4] != ICC_TAG_('R', 'G', 'B', ' ')) return false;
+    lab = head[5] == ICC_TAG_('L', 'a', 'b', ' ');
+    if (!lab && head[5] != ICC_TAG_('X', 'Y', 'Z', ' ')) return false;
+    if (!gray && icc_find_(p, total, count, ICC_TAG_('c', 'i', 'c', 'p'), &tag) && tag.p != NULL && tag.size >= 12u &&
         icc_u32_(tag.p) == ICC_TAG_('c', 'i', 'c', 'p') && lnv_image_cicp_(tag.p + 8, out)) {
         *out_cicp = true;
         return true;
     }
-    if (pcs != ICC_TAG_('X', 'Y', 'Z', ' ')) return false;
+    if (lab && !gray) return false;
     for (i = 0u; i < 3u; ++i) {
         float xyz[3];
+        if (!icc_find_(p, total, count, gray ? ICC_TAG_('k', 'T', 'R', 'C') : names[i][1], &tag) || !icc_curve_(&tag, &out->curve[i])) return false;
+        if (gray) {
+            out->to_srgb[i * 4u] = 1.0f;
+            continue;
+        }
         if (!icc_find_(p, total, count, names[i][0], &tag) || !icc_xyz_(&tag, xyz)) return false;
-        if (!icc_find_(p, total, count, names[i][1], &tag) || !icc_curve_(&tag, &out->curve[i])) return false;
         for (k = 0u; k < 3u; ++k) {
             out->to_srgb[k * 3u + i] = d50_to_srgb[k * 3u] * xyz[0] + d50_to_srgb[k * 3u + 1u] * xyz[1] + d50_to_srgb[k * 3u + 2u] * xyz[2];
         }
     }
+    out->gray = gray;
+    out->lab = lab;
+    if (gray) return true;
     /* The colours are written with four digits, so white misses 1, 1, 1 by a little: a white page would become 254. */
     for (k = 0u; k < 3u; ++k) {
         float *row = out->to_srgb + k * 3u;
