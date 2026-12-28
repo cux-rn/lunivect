@@ -34,6 +34,8 @@ static void test_solid_transparent_and_args(void)
     uint32_t cnt = 99u;
     size_t i;
 
+    memset(img, 0, sizeof(img));
+
     /* Invalid arguments. */
     LNV_CHECK_EQ_INT(lnv_image_main_colors(img, 16u, 16u, 64u, cols, 0u, &cnt), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_image_main_colors(img, 16u, 16u, 64u, cols, 17u, &cnt), LNV_ERR_INVALID_ARGUMENT);
