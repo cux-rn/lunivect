@@ -10,7 +10,7 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (37 functions, 17 types)
+  - [Module app](#module-app) (42 functions, 19 types)
   - [Module audio](#module-audio) (46 functions, 37 types)
   - [Module core](#module-core) (380 functions, 177 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
@@ -20,7 +20,7 @@
   - [Module inspect](#module-inspect) (1 functions, 2 types)
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (72 functions, 58 types)
-  - [Module platform](#module-platform) (125 functions, 66 types)
+  - [Module platform](#module-platform) (127 functions, 68 types)
   - [Module render2d](#module-render2d) (104 functions, 58 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
@@ -1000,7 +1000,7 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 
 Headers: `lunivect/app.h`
 
-Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowDesc`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvAppDragDropFlags`, `LnvMenuModel`
+Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowColor`, `LnvWindowDesc`, `LnvWindowColorState`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvAppDragDropFlags`, `LnvMenuModel`
 
 ```c
 LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);;
@@ -1018,6 +1018,9 @@ LNV_API LnvResult lnv_app_set_theme(LnvApp *app, LnvTheme *theme);;
 LNV_API void lnv_app_counters(const LnvApp *app, LnvAppCounters *out_counters);;
 LNV_API uint32_t lnv_app_frame_stats(const LnvApp *app, LnvFrameStats *out, uint32_t max);;
 LNV_API LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path);;
+LNV_API const LnvWindowColor *lnv_window_color_auto(void);;
+LNV_API const LnvWindowColor *lnv_window_color_wide(void);;
+LNV_API const LnvWindowColor *lnv_window_color_hdr(void);;
 LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);;
 LNV_API void lnv_window_destroy(LnvWindow *window);;
 LNV_API uint32_t lnv_window_id(const LnvWindow *window);;
@@ -1029,6 +1032,8 @@ LNV_API void lnv_window_request_frame(LnvWindow *window);;
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);;
 LNV_API LnvResult lnv_window_set_material(LnvWindow *window, LnvWindowMaterial material);;
 LNV_API LnvWindowMaterial lnv_window_material(const LnvWindow *window);;
+LNV_API LnvResult lnv_window_set_color(LnvWindow *window, const LnvWindowColor *color);;
+LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColorState *out_state);;
 LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps);;
 LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode *out_mode, float *out_fps);;
 LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback callback, void *user);;
@@ -1869,7 +1874,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`
 
-Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvWindowMaterial`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
+Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvWindowMaterial`, `LnvDisplayColor`, `LnvWindowDisplayColor`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
 
 ```c
 LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);;
@@ -1941,6 +1946,8 @@ LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, 
 LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform, LnvPlatformWindow *window, bool enabled);;
 LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform, LnvPlatformWindow *window, float opacity);;
 LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowMaterial material, bool dark);;
+LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowDisplayColor *out_color);;
+LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatformWindow *window, bool wanted);;
 LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);;
 LNV_API LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window, float local_x_dip, float local_y_dip, int32_t *out_desktop_x, int32_t *out_desktop_y);;
 LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window, int32_t desktop_x, int32_t desktop_y, float *out_local_x_dip, float *out_local_y_dip);;

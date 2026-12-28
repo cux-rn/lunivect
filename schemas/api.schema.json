@@ -1122,6 +1122,24 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_window_color_auto",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API const LnvWindowColor *lnv_window_color_auto(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_color_wide",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API const LnvWindowColor *lnv_window_color_wide(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_color_hdr",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API const LnvWindowColor *lnv_window_color_hdr(void);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_window_create",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);",
@@ -1185,6 +1203,18 @@
           "name": "lnv_window_material",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvWindowMaterial lnv_window_material(const LnvWindow *window);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_set_color",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_set_color(LnvWindow *window, const LnvWindowColor *color);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_window_color_state",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColorState *out_state);",
           "stability": "experimental"
         },
         {
@@ -1306,9 +1336,19 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvWindowColor",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvWindowDesc",
           "header": "lunivect/app.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvWindowColorState",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvPresentInfoFlags",
@@ -5890,6 +5930,12 @@
           "name": "LNV_EVENT_INSETS_CHANGED",
           "header": "lunivect/core/event.h",
           "value": "0x212u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x213u",
           "stability": "stable"
         },
         {
@@ -14453,6 +14499,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_window_display_color",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowDisplayColor *out_color);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_request_headroom",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatformWindow *window, bool wanted);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_window_display_id",
           "header": "lunivect/platform.h",
           "signature": "LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);",
@@ -14947,6 +15005,16 @@
         },
         {
           "name": "LnvWindowMaterial",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDisplayColor",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvWindowDisplayColor",
           "header": "lunivect/platform.h",
           "stability": "experimental"
         },
@@ -15538,6 +15606,30 @@
         },
         {
           "name": "LNV_WINDOW_MATERIAL_TRANSIENT",
+          "header": "lunivect/platform.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DISPLAY_COLOR_UNKNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DISPLAY_COLOR_SRGB",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DISPLAY_COLOR_WIDE",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DISPLAY_COLOR_HDR",
           "header": "lunivect/platform.h",
           "value": "3u",
           "stability": "experimental"

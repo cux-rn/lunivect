@@ -2695,7 +2695,9 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL,                        /* window_set_click_through */
     NULL,                        /* window_set_opacity */
     NULL,                        /* window_set_background */
-    NULL                         /* window_set_material */
+    NULL,                        /* window_set_material */
+    NULL,                        /* window_display_color */
+    NULL                         /* window_request_headroom */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

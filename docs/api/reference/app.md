@@ -48,14 +48,22 @@ typedef struct LnvAppFrame {
     void *window_user;             /* LnvWindowDesc::user */
     LnvGpuDevice *device;
     LnvGpuCommandBuffer *cmd;      /* App submits it after the callback: do not submit it yourself */
-    LnvGpuTexture target;          /* the window's back buffer (render target), width x height */
-    LnvGpuFormat format;
+    LnvGpuTexture target;          /* what to draw into, width x height: the back buffer, or with LnvWindowDesc::color a texture */
+    LnvGpuFormat format;           /* of `target`. With LnvWindowDesc::color it can change from one frame to the next */
     uint32_t width, height;        /* pixels */
     float scale;                   /* pixels per DIP */
     uint64_t frame_number;         /* per window, from 1 */
     int64_t present_time_ns;       /* predicted time the frame appears (09 §4): sample animations at it */
     int64_t refresh_interval_ns;   /* estimated display refresh period */
     bool live_resize;              /* rendered from inside the system's modal resize loop */
+    /* How to draw into `target` (RFC-0055): pass all three on in LnvRender2DTarget, and `encoding` in LnvR3dTarget. Without that a
+     * window with more colours than sRGB is much too dark. */
+    /** How `target` stores colours. @stability experimental */
+    LnvGpuEncoding encoding;
+    /** The brightness of white in cd/m2; 0 = not known. @stability experimental */
+    float white_nits;
+    /** How many times as bright as white the screen can be in this frame; 1 = no brighter. @stability experimental */
+    float headroom;
 } LnvAppFrame;
 ```
 
@@ -356,6 +364,44 @@ Per-window software frame rate cap mode (RFC-0033 §2.1). @stability experimenta
 #define LNV_FRAME_RATE_CAP_FIXED          2u /* cap to custom fps in [1.0f, 1000.0f] */
 ```
 
+#### `LnvWindowColor`
+
+```c
+typedef struct LnvWindowColor LnvWindowColor;
+```
+
+How many colours, and how much light, a window may use (RFC-0055). Static, never freed. NULL stands for sRGB.
+@stability experimental
+
+#### `lnv_window_color_auto`
+
+```c
+LNV_API const LnvWindowColor *lnv_window_color_auto(void);
+```
+
+The colours that the display has, and light above white as long as something in the window needs it: HDR video, HDR pictures, and
+colours brighter than white, drawn by the UI or with lnv_app_render2d. If you are not sure, use this one.
+@return A static description. @ownership Never freed. @thread any-thread @stability experimental
+
+#### `lnv_window_color_wide`
+
+```c
+LNV_API const LnvWindowColor *lnv_window_color_wide(void);
+```
+
+The colours that the display has, but nothing brighter than white.
+@return A static description. @ownership Never freed. @thread any-thread @stability experimental
+
+#### `lnv_window_color_hdr`
+
+```c
+LNV_API const LnvWindowColor *lnv_window_color_hdr(void);
+```
+
+The colours that the display has, and light above white all the time. On phones and Macs that costs power even while nothing uses
+it. For windows that draw their light with a Render2D or Render3D of their own, which lnv_window_color_auto does not see.
+@return A static description. @ownership Never freed. @thread any-thread @stability experimental
+
 #### `LnvWindowDesc`
 
 ```c
@@ -383,6 +429,13 @@ typedef struct LnvWindowDesc {
      * App does not draw the window background of the theme on it, except with a high-contrast theme, and gives it a light or a
      * dark look like the theme. A `callbacks.frame` clears the window with a transparent colour while it has a material. */
     LnvWindowMaterial material;         /* default LNV_WINDOW_MATERIAL_NONE */
+    /* Tail extension (RFC-0055, read via LNV_DESC_HAS; @stability experimental): lnv_window_color_auto() for more colours than sRGB
+     * and light above white where the display has them. App looks at the display, follows it when the window is moved or the user
+     * changes a setting, and converts at the end of each frame. Where the display, the system or the GPU backend has no more than
+     * sRGB the window is an ordinary one at no cost, which is not an error: lnv_window_color_state tells. `format` must be 0. The
+     * floating windows of a DockSpace are like the window they belong to. */
+    /** default NULL: sRGB. @stability experimental */
+    const LnvWindowColor *color;
 } LnvWindowDesc;
 ```
 
@@ -504,6 +557,57 @@ LnvWindowDesc::ui while the theme is one with high contrast. A `callbacks.frame`
 material it clears with a transparent colour, without one with an opaque colour.
 @return The material; LNV_WINDOW_MATERIAL_NONE for NULL.
 @ownership Borrows `window`.
+@thread app thread
+@stability experimental
+
+#### `lnv_window_set_color`
+
+```c
+LNV_API LnvResult lnv_window_set_color(LnvWindow *window, const LnvWindowColor *color);
+```
+
+Give the window more or fewer colours (RFC-0055): what LnvWindowDesc::color does, from the next frame on. NULL: sRGB again.
+@return LNV_OK; LNV_ERR_INVALID_ARGUMENT (NULL window); LNV_ERR_PRECONDITION: the window was created with a LnvWindowDesc::format of
+        its own, or is already destroyed; LNV_ERR_OUT_OF_MEMORY; LNV_ERR_WRONG_THREAD; or the error of creating the Render2D that
+        converts the frames.
+@ownership Borrows `window`; `color` is static.
+@thread app thread
+@stability experimental
+
+#### `LnvWindowColorState`
+
+```c
+typedef struct LnvWindowColorState {
+    uint32_t size;                      /* = sizeof(LnvWindowColorState) */
+    LnvDisplayColor display;            /* what the display has */
+    LnvDisplayColor active;             /* what the window uses: SRGB, WIDE or HDR */
+    LnvGpuColorSpace color_space;       /* of its swapchain */
+    float white_nits;                   /* the brightness of white in cd/m2; 0 = not known */
+    float headroom;                     /* times white; 1 unless `active` is HDR */
+} LnvWindowColorState;
+```
+
+What a window has of what it has asked for. @stability experimental
+
+#### `lnv_window_color_state_init`
+
+```c
+LNV_INLINE LnvWindowColorState lnv_window_color_state_init(void)
+;
+```
+
+A state with its size set. @stability experimental
+
+#### `lnv_window_color_state`
+
+```c
+LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColorState *out_state);
+```
+
+What the display of the window can show, and what the window makes of it: `active` is as of its last frame.
+@param out_state `size` must be set (lnv_window_color_state_init); the rest is written, as far as `size` goes.
+@return LNV_OK; LNV_ERR_INVALID_ARGUMENT; LNV_ERR_PRECONDITION: the window is already destroyed; LNV_ERR_WRONG_THREAD.
+@ownership Borrows `window`; writes caller-owned `*out_state`.
 @thread app thread
 @stability experimental
 

@@ -128,6 +128,9 @@ typedef struct LnvAppPresentHooksForTest_ {
     void (*on_present)(LnvGpuSwapchain *sc, LnvResult r);
     void (*on_wait_event)(int64_t timeout_ns);
     LnvResult (*wait_swapchain)(LnvGpuSwapchain *sc, int64_t timeout_ns);
+    /* Instead of lnv_platform_create and lnv_gpu_device_create in lnv_app_create: an App without a window of the system. */
+    LnvResult (*create_platform)(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out);
+    LnvResult (*create_device)(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out);
 } LnvAppPresentHooksForTest_;
 
 void lnv_app_set_present_hooks_for_test_(const LnvAppPresentHooksForTest_ *hooks);

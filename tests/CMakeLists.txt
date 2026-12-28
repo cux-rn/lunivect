@@ -631,7 +631,7 @@ endif()
 if(TARGET Lunivect::Platform)
     add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
         platform/test_clip_formats.c platform/test_clip_offer.c
-        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c unit/files_fixture.c
+        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c platform/test_window_color.c unit/files_fixture.c
         unit/lnv_test_runner.c unit/no_drag_win32.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
@@ -673,6 +673,8 @@ if(TARGET Lunivect::Platform)
     set_tests_properties(platform.trash PROPERTIES TIMEOUT 300 LABELS "unit")
     add_test(NAME platform.window_material COMMAND lnv_platform_tests material.)
     set_tests_properties(platform.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME platform.window_color COMMAND lnv_platform_tests color.)
+    set_tests_properties(platform.window_color PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME platform.collate COMMAND lnv_platform_tests platform.collate.)
     set_tests_properties(platform.collate PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.hotkeys COMMAND lnv_platform_tests platform.hotkeys.)

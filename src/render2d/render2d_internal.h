@@ -710,6 +710,9 @@ struct LnvRender2D {
     struct LnvCanvas canvas;
     float light;               /* the brightest drawn into targets with LNV_GPU_ENCODING_EXTENDED_SRGB, in times white;
                                   lnv_r2d_take_light_ */
+#if defined(LNV_DEBUG)
+    uint64_t plain_target;     /* lnv_r2d_take_plain_ */
+#endif
 
     /* Per-pass glyph statistics (RFC-0007 §9, T2-R2D-03) */
     uint32_t pass_glyph_hits;

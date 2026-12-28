@@ -601,7 +601,13 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
             (void)lnv_sdl_set_cursor(p, w, w->cursor); /* SDL's cursor is global: this window's again */
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE: ev.type = LNV_EVENT_WINDOW_POINTER_LEAVE; break;
-        case SDL_EVENT_WINDOW_FOCUS_GAINED: ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED; break;
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+            if (w->display_color_changed != NULL) w->display_color_changed(p, w);
+            return;
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            if (w->display_color_changed != NULL) w->display_color_changed(p, w);   /* the settings of Windows were in front */
+            ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+            break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: ev.type = LNV_EVENT_WINDOW_FOCUS_LOST; break;
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED: ev.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED; break;
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: ev.type = LNV_EVENT_WINDOW_ENTER_FULLSCREEN; break;
@@ -1183,6 +1189,11 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
             (void)FillRect(dc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
             return 1;
         }
+    }
+    if (sw != NULL && (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) && w->display_color_changed != NULL) {
+        LnvPlatform *p = w->platform;
+        w->display_color_changed(p, w);   /* HDR switched on or off, another profile, ... (RFC-0055) */
+        if (!lnv_platform_queue_empty_(p)) lnv_sdl_wake(p);
     }
     if (sw != NULL && msg == WM_SETTINGCHANGE && w->material != LNV_WINDOW_MATERIAL_NONE) {
         LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -2679,6 +2690,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_background = win_drv;
         out->resize_ahead = win_drv;
         out->window_materials = win_drv ? lnv_win32_materials_() : 0u;
+        out->window_display_color = win_drv;
     }
 #endif
 }
@@ -3772,6 +3784,8 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_set_opacity,
     lnv_sdl_window_set_background,
     lnv_sdl_window_set_material,
+    NULL,   /* window_display_color: window_color.c (Windows) */
+    NULL,   /* window_request_headroom: nothing to ask for on Windows */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

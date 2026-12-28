@@ -1974,6 +1974,7 @@ application
 #define LNV_EVENT_SURFACE_CREATED 0x210u       /* native render surface ready/recreated (RFC-0025 §2.2) */
 #define LNV_EVENT_SURFACE_DESTROYED 0x211u     /* native render surface detached; device kept (RFC-0025 §2.2) */
 #define LNV_EVENT_INSETS_CHANGED 0x212u        /* safe area / cutout / gesture bar / IME insets changed (RFC-0025 §2.2) */
+#define LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED 0x213u /* ask lnv_platform_window_display_color, which starts these events; no data
 ```
 
 windows (window_id set; LnvWindowEventData)

@@ -39,7 +39,7 @@ LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn)
     return lnv_platform_enter_(p, fn);
 }
 
-static LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn)
+LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn)
 {
     if (w->deferred_destroy) {
         return lnv_platform_fail_(w->platform, LNV_ERR_PRECONDITION,

@@ -232,6 +232,7 @@ def cmake_sources(module, modules):
         items.append(("src/platform/media_controls_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/hotkeys_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/window_material_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/window_color_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/dbus_linux_internal.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_linux.c",

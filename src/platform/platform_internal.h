@@ -201,6 +201,10 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_set_background)(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color);
     /* Optional addition (RFC-0054 §4): w->material still is the one before. */
     LnvResult (*window_set_material)(LnvPlatform *p, LnvPlatformWindow *w, LnvWindowMaterial material, bool dark);
+    /* Optional additions (RFC-0055). `*out` is UNKNOWN before; `all` = false: only the brightness can have changed. Windows has its
+     * own way in window_color.c, so that a program that does not ask does not link the code. */
+    void (*window_display_color)(LnvPlatform *p, LnvPlatformWindow *w, bool all, LnvWindowDisplayColor *out);
+    LnvResult (*window_request_headroom)(LnvPlatform *p, LnvPlatformWindow *w, bool wanted);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -221,6 +225,12 @@ struct LnvPlatformWindow {
     LnvColor8 background;              /* RFC-0003 Rev 2: a = 0 means none */
     LnvWindowMaterial material;        /* RFC-0054 §4 */
     bool material_dark;                /* only with a material */
+    /* RFC-0055. The function is NULL until somebody has asked for the colours of the display; then a backend calls it wherever they
+     * may have changed. It puts an event into the queue if they have. */
+    void (*display_color_changed)(LnvPlatform *p, LnvPlatformWindow *w);
+    LnvWindowDisplayColor display_color;
+    int64_t display_color_ns;          /* when it was asked */
+    float display_max_nits;            /* Windows; 0: not asked yet */
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
     bool deferred_destroy;             /* destroy deferred while inside host IME callback (KI-182) */
@@ -500,6 +510,8 @@ bool lnv_drag_shell_take_pending_complete_(LnvDragShell_ *shell, uint64_t *out_d
                                            LnvDragAction *out_action, LnvResult *out_result,
                                            bool *out_accepted);
 LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
+/* PRECONDITION or IO for a window whose native one is gone. */
+LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn);
 /* The same for the functions of the clipboard, which cannot be used while content for it is being made. */
 LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn);
 /* Around every call into the application from inside poll or wait. `in_system`: the system has called us, and waits. */

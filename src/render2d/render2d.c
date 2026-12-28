@@ -1053,6 +1053,18 @@ float lnv_r2d_take_light_(LnvRender2D *r)
     return light;
 }
 
+#if defined(LNV_DEBUG)
+/* The floating-point texture that was drawn into last as if its values were linear, or 0. App warns with it when a frame callback
+ * forgets LnvAppFrame::encoding. */
+uint64_t lnv_r2d_take_plain_(LnvRender2D *r);
+uint64_t lnv_r2d_take_plain_(LnvRender2D *r)
+{
+    const uint64_t id = r->plain_target;
+    r->plain_target = 0u;
+    return id;
+}
+#endif
+
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row)
 {
     LnvR2dRamps_ *t = &r->ramps[r->canvas.extended ? 1 : 0];
@@ -1574,6 +1586,9 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->canvas.content_scale = scale;
     r->canvas.time_ns = target->time_ns;
     r->canvas.extended = encoding == LNV_GPU_ENCODING_EXTENDED_SRGB;
+#if defined(LNV_DEBUG)
+    if (!r->canvas.extended && td.format == LNV_GPU_FORMAT_RGBA16_FLOAT) r->plain_target = target->texture.id;
+#endif
     r->canvas.white_nits = white_nits;
     r->canvas.headroom = headroom;
     r->canvas.error = LNV_OK;
