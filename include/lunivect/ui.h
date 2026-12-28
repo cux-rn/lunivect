@@ -2669,6 +2669,7 @@ LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListM
 
 /**
  * Set or clear the item factory/binder delegate of `list_view` (passing NULL destroys pooled items, RFC-0014 §3).
+ * Each row's root node always fills the full row extent; to align content to one side, wrap it inside a `Row` or `Stack`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
  *         something that this called), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (called
  *         while the same `list_view` gives its rows to the delegate or takes in a change of its model, or during
