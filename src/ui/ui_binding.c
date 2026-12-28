@@ -1315,7 +1315,6 @@ static LNV_UI_NOINLINE_ LnvResult lnv_uibind_fetch_initial_(LnvUi *ui, LnvNode n
         if (n != NULL && pe != NULL) {
             r = lnv_uival_validate_(ui, pe, &val);
             if (r == LNV_OK) {
-                if (pe->type == LNV_VALUE_BRUSH) lnv_uival_wide_to_brush_(&val);
                 r = lnv_uival_copy_in_(ui, &val, out_val);
                 *out_has_val = r == LNV_OK;
             } else if (val.type == pe->type) {

@@ -7,6 +7,7 @@
  */
 #include "lunivect/app.h"
 #include "lunivect/core/color_ops.h"
+#include "lunivect/image.h"
 #include "lunivect/ui_widgets.h"
 
 #include <math.h>
@@ -37,6 +38,9 @@ typedef struct Demo {
     uint32_t mode;
     uint32_t film_frame;
     bool bright;                            /* the band of light and the film are there */
+    LnvRender2DImage photo[2];              /* a file that was dropped on the window: in sRGB, with all its colours; 0 = none */
+    float photo_aspect;
+    LnvNode photo_line;
     char said[768];
 } Demo;
 
@@ -108,10 +112,90 @@ static void picture_draw(LnvCanvas *canvas, LnvRect r, bool wide)
     lnv_canvas_pop(canvas);
 }
 
+static void photo_free(void)
+{
+    uint32_t i;
+    for (i = 0; i < 2u; ++i) {
+        if (demo.photo[i].id != 0u) lnv_render2d_image_destroy(lnv_app_render2d(demo.app), demo.photo[i]);
+        demo.photo[i].id = 0u;
+    }
+}
+
+/* The same file twice: converted to sRGB as an ordinary program needs it, and with all the colours and the light it has. */
+static LnvResult photo_load(LnvContext *ctx, const char *path)
+{
+    static const char *const sources[] = {"没有说明，当作 sRGB", "说明是 sRGB", "PNG 的 gAMA、cHRM", "ICC 配置文件", "cICP"};
+    const LnvImageCodec *const codecs[] = {lnv_image_codec_webp()};
+    LnvImageDecodeDesc d = lnv_image_decode_desc_default();
+    LnvImageColorInfo info = lnv_image_color_info_init();
+    LnvWideImage wide = lnv_wide_image_init();
+    LnvRender2DImage made[2];
+    LnvRender2DImageDesc id;
+    LnvImage plain;
+    char line[192];
+    void *file = NULL;
+    size_t size = 0u;
+    float light;
+    LnvResult r = lnv_fs_read_all(lnv_native_file_system(), path, lnv_context_allocator(ctx), (size_t)64u << 20, &file, &size);
+    if (r != LNV_OK) return r;
+    made[0].id = made[1].id = 0u;
+    memset(&plain, 0, sizeof(plain));
+    memset(&id, 0, sizeof(id));
+    id.size = (uint32_t)sizeof(id);
+    d.alpha = LNV_IMAGE_ALPHA_PREMULTIPLIED;
+    d.codecs = codecs;
+    d.codec_count = 1u;
+    d.color = lnv_image_color_srgb();
+    r = lnv_image_decode(ctx, file, size, &d, &plain);
+    if (r == LNV_OK) r = lnv_image_decode_wide(ctx, file, size, &d, &wide);
+    if (r == LNV_OK) (void)lnv_image_color_info(ctx, file, size, &info);
+    if (r == LNV_OK) {
+        id.width = plain.width;
+        id.height = plain.height;
+        id.format = LNV_RENDER2D_IMAGE_RGBA8;
+        id.pixels = plain.pixels;
+        r = lnv_render2d_image_create(lnv_app_render2d(demo.app), &id, &made[0]);
+    }
+    light = wide.max_light;
+    if (r == LNV_OK) {
+        id.format = wide.format == LNV_IMAGE_PIXELS_RGBA16F ? LNV_RENDER2D_IMAGE_RGBA16F : LNV_RENDER2D_IMAGE_RGBA8;
+        id.pixels = wide.pixels;
+        id.row_pitch = wide.stride;
+        r = light > 1.0f ? lnv_render2d_image_create_hdr(lnv_app_render2d(demo.app), &id, light, &made[1])
+                         : lnv_render2d_image_create(lnv_app_render2d(demo.app), &id, &made[1]);
+    }
+    if (r == LNV_OK) {
+        photo_free();
+        demo.photo[0] = made[0];
+        demo.photo[1] = made[1];
+        demo.photo_aspect = (float)plain.width / (float)plain.height;
+        (void)snprintf(line, sizeof(line), "现在的照片：%u × %u，%s%s，%s，最亮是白的 %.2f 倍", (unsigned)plain.width, (unsigned)plain.height,
+                       sources[info.source <= 4u ? info.source : 0u], info.ignored ? "（读不懂，没有用）" : "",
+                       wide.format == LNV_IMAGE_PIXELS_RGBA16F ? "有 sRGB 之外的颜色" : "颜色都在 sRGB 里", (double)light);
+        (void)lnv_node_set_string(demo.ui, demo.photo_line, LNV_PROP_TEXT, line);
+        lnv_node_invalidate_render(demo.ui, demo.screen);
+    } else if (made[0].id != 0u) {
+        lnv_render2d_image_destroy(lnv_app_render2d(demo.app), made[0]);
+    }
+    lnv_image_free(&plain);
+    lnv_wide_image_free(&wide);
+    lnv_free(lnv_context_allocator(ctx), file, size + 1u, 1u);
+    return r;
+}
+
 static void draw_picture(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     const float half = (bounds.w - 16.0f) * 0.5f;
     LNV_UNUSED(self);
+    if (demo.photo[0].id != 0u && demo.photo[1].id != 0u) {
+        const float w = lnv_minf(half, bounds.h * demo.photo_aspect), h = w / demo.photo_aspect;
+        uint32_t i;
+        for (i = 0; i < 2u; ++i) {
+            lnv_canvas_draw_image(canvas, demo.photo[i], NULL, lnv_rect((float)i * (half + 16.0f), (bounds.h - h) * 0.5f, w, h),
+                                  lnv_color8(255u, 255u, 255u, 255u), LNV_CANVAS_SAMPLING_LINEAR);
+        }
+        return;
+    }
     picture_draw(canvas, lnv_rect(0.0f, 0.0f, half, bounds.h), false);
     picture_draw(canvas, lnv_rect(half + 16.0f, 0.0f, half, bounds.h), true);
 }
@@ -352,6 +436,10 @@ static LnvResult demo_build(void)
                             "· 普通屏幕，或者按了“普通”：左右两张一样。\n"
                             "· 任何时候两张都不发灰、不发暗，天空没有一条一条的色带。", 13.0f, NULL);
     }
+    if (r == LNV_OK) {
+        r = demo_text(page, "把一张照片（JPEG、PNG、WebP）从资源管理器拖进窗口，就换成它。手机拍的最好：多半是 P3 的，右边应该和系统的“照片”里一样。",
+                      13.0f, &demo.photo_line);
+    }
 
     if (r == LNV_OK) r = demo_text(page, "2　比白更亮：下面的数字是白的几倍", 16.0f, NULL);
     if (r == LNV_OK) r = demo_drawing(page, "DemoLight", draw_light, &light, 64.0f, &demo.light);
@@ -425,6 +513,9 @@ static bool demo_on_event(void *user, LnvApp *app, const LnvEvent *ev)
 {
     LNV_UNUSED(user);
     if (ev->type == LNV_EVENT_GPU_DEVICE_RESTORED) (void)film_make(lnv_app_device(app));
+    if (ev->type == LNV_EVENT_DROP_FILE && ev->u.drop.text != NULL && photo_load(lnv_app_context(app), ev->u.drop.text) != LNV_OK) {
+        (void)lnv_node_set_string(demo.ui, demo.photo_line, LNV_PROP_TEXT, "这个文件打不开，或者不是 JPEG、PNG、WebP。");
+    }
     return false;
 }
 
@@ -460,7 +551,10 @@ int main(void)
     if (r == LNV_OK) r = demo_build();
     if (r == LNV_OK) r = lnv_app_run(demo.app);
     if (r != LNV_OK) fprintf(stderr, "color-demo: %s: %s\n", lnv_result_name(r), lnv_context_last_error(ctx));
-    if (demo.app != NULL) film_free(lnv_app_device(demo.app));
+    if (demo.app != NULL) {
+        photo_free();
+        film_free(lnv_app_device(demo.app));
+    }
     lnv_window_destroy(demo.win);
     lnv_app_destroy(demo.app);
     lnv_context_destroy(ctx);

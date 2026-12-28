@@ -2291,10 +2291,12 @@ static void test_wide_colors(void)
         {"color(display-p3   0  1\t0/.25 )", true, false, {0.0f, 1.0f, 0.0f, 0.25f}},
         {"color(display-p3 -0.1 0 0)", true, false, {-0.1f, 0.0f, 0.0f, 1.0f}},
         {"color(display-p3 2 2 2)", true, false, {2.0f, 2.0f, 2.0f, 1.0f}},          /* brighter than white */
+        {"color(display-p3 0.9 0 0.9)", true, false, {0.9f, 0.0f, 0.9f, 1.0f}},      /* only its green is outside */
         {"oklch(0.72 0.3 145)", true, true, {0.72f, 0.3f, 145.0f, 1.0f}},
         {"oklch( 7.2e-1 0.3 -215 / 0 )", true, true, {0.72f, 0.3f, 145.0f, 0.0f}},
         {"oklch(1.5 0 0)", true, true, {1.5f, 0.0f, 0.0f, 1.0f}},
         {"color(display-p3 1 1 1)", false, false, {1.0f, 1.0f, 1.0f, 1.0f}},
+        {"color(display-p3 1.001 1.001 1.001)", false, false, {1.001f, 1.001f, 1.001f, 1.0f}},   /* less than half a step more */
         {"color(display-p3 0 0 0 / 1)", false, false, {0.0f, 0.0f, 0.0f, 1.0f}},
         {"color(display-p3 0.5 0.4 0.3 / 0.5)", false, false, {0.5f, 0.4f, 0.3f, 0.5f}},
         {"oklch(1 0 0)", false, true, {1.0f, 0.0f, 0.0f, 1.0f}},
@@ -2395,6 +2397,28 @@ static void test_wide_colors(void)
         lnvl_sema_doc_destroy(back);
     }
     bin[4] = 2u;
+    for (k = 0u; k < 3u; k++) {   /* one thing alone is enough: a color, a brush of one color, a gradient */
+        static const char *const one[3] = {"foreground = \"color(display-p3 1 0 0)\"", "background = \"color(display-p3 1 0 0)\"",
+                                           "background = { type = \"linear\", stops = { { 0, \"#000\" }, { 1, \"color(display-p3 1 0 0)\" } } }"};
+        LnvlSemaDoc *small_doc = NULL;
+        uint8_t *bytes = NULL;
+        size_t n = 0u;
+        (void)snprintf(src, sizeof(src), "--! lnvl 1\n{ Panel; %s; }\n", one[k]);
+        diags = NULL;
+        LNV_REQUIRE(run_sema_(src, NULL, &small_doc, &diags) == LNV_OK);
+        LNV_CHECK_OK(lnvl_binary_encode(small_doc, false, al, &bytes, &n));
+        LNV_CHECK_EQ_INT(bytes[4], 2);
+        back = NULL;
+        LNV_CHECK_OK(lnvl_binary_decode(bytes, n, al, &back, err, sizeof(err)));
+        lnvl_sema_doc_destroy(back);
+        back = NULL;
+        bytes[4] = 1u;
+        fix_crc_(bytes, n);
+        LNV_CHECK_EQ_INT(lnvl_binary_decode(bytes, n, al, &back, err, sizeof(err)), LNV_ERR_INVALID_DATA);
+        lnv_free(al, bytes, n, 1u);
+        lnvl_sema_doc_destroy(small_doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
 
     /* Values that no text can say. */
     for (i = 0u; i < doc->val_count; i++) {

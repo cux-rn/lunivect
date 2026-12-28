@@ -111,15 +111,11 @@ static bool lnv_uianim_wide_ends_(const LnvValue *from, const LnvValue *to, cons
                                   LnvUiWideEnds_ *out)
 {
     const LnvColor8 none = lnv_color8(0u, 0u, 0u, 0u);
-    uint32_t i;
     if (!lnv_uianim_is_wide_(from) && !lnv_uianim_is_wide_(to)) return false;
     out->at[0] = av_from->v.color;
     out->at[1] = av_to->v.color;
     out->near8[0] = lnv_uival_color8_(from, none);
     out->near8[1] = lnv_uival_color8_(to, none);
-    for (i = 0u; i < 2u; ++i) {   /* what is not there has no color: that of the other end comes and goes */
-        if (out->near8[i].a == 0u) out->near8[i] = out->near8[1u - i];
-    }
     return true;
 }
 

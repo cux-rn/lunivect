@@ -459,6 +459,55 @@ static void test_wide_transition(void)
         }
     }
 
+    /* An easing that goes past the end: the nearest color stays at the end, it does not wrap round. */
+    {
+        const LnvValue from = lnv_value_color(gray), to = lnv_value_color_wide(red);
+        const LnvColor8 last = lnv_color_fit_srgb8(red);
+        LnvStyleSetter set[2];
+        LnvStyleRule rules[2];
+        LnvThemeDesc td;
+        LnvTheme *theme = NULL;
+        bool past = false;
+        int step;
+        memset(set, 0, sizeof(set));
+        memset(rules, 0, sizeof(rules));
+        memset(&td, 0, sizeof(td));
+        set[0].property = set[1].property = "foreground";
+        set[0].value = from;
+        set[1].value = to;
+        set[1].transition_ns = 1000 * LNV_NS_PER_MS;
+        set[1].transition_easing = lnv_easing_cubic_bezier(0.3f, 1.8f, 0.6f, 1.4f);
+        rules[0].style_class = rules[1].style_class = "from";
+        rules[1].states = LNV_STATE_CHECKED;
+        rules[0].setters = &set[0];
+        rules[1].setters = &set[1];
+        rules[0].setter_count = rules[1].setter_count = 1u;
+        td.size = (uint32_t)sizeof(td);
+        td.rules = rules;
+        td.rule_count = 2u;
+        LNV_REQUIRE(lnv_theme_create(f.ctx, &td, &theme) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(f.ui, theme));
+        lnv_theme_release(theme);
+        wc_step(&f, 2000);
+        wc_step(&f, 2000);
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, n, LNV_STATE_CHECKED, true));
+        for (step = 0; step <= 100; ++step) {
+            LnvValue v;
+            LnvColor8 c;
+            wc_step(&f, step == 0 ? 0 : 10);
+            v = wc_get(&f, n, LNV_PROP_FOREGROUND);
+            c = lnv_uival_color8_(&v, none);
+            past = past || wc_wide_of(v).g < red.g - 0.01f;
+            if (c.r < gray.r || c.r > last.r || c.g > gray.g || c.g < last.g || c.b > gray.b || c.b < last.b) {
+                lnv_test_failf(__FILE__, __LINE__, "step %d: %u %u %u", step, (unsigned)c.r, (unsigned)c.g, (unsigned)c.b);
+                break;
+            }
+        }
+        LNV_CHECK(past);
+        LNV_CHECK_OK(lnv_node_set_state(f.ui, n, LNV_STATE_CHECKED, false));
+        wc_step(&f, 16);
+    }
+
     /* An animation of the application's own that leaves sRGB and comes back */
     {
         LnvAnimDesc d = lnv_anim_desc_default();
@@ -516,6 +565,26 @@ static void test_wide_store(void)
     wc_step(&f, 16);
     v = wc_get(&f, n, LNV_PROP_FOREGROUND);
     LNV_CHECK(v.type == LNV_VALUE_COLOR && v.u.color.r == 9u);
+    v = lnv_value_color_wide(hot);   /* and back, now that the binding has been there for a while */
+    LNV_CHECK_OK(lnv_store_set(store, "hot", &v));
+    wc_step(&f, 16);
+    LNV_CHECK(wc_is(wc_get(&f, n, LNV_PROP_FOREGROUND), LNV_VALUE_COLOR_WIDE, hot));
+
+    /* A property that is no color keeps what it has when its model comes up with one. */
+    LNV_CHECK_OK(lnv_store_set(store, "faint", &one));
+    {
+        LnvBindingDesc bd = lnv_binding_desc_default();
+        LnvSubscription sub = {0u};
+        bd.model = lnv_store_model(store);
+        bd.path = "faint";
+        LNV_CHECK_OK(lnv_node_bind(f.ui, page, LNV_PROP_OPACITY, &bd, &sub));
+    }
+    wc_step(&f, 16);
+    LNV_CHECK(wc_get(&f, page, LNV_PROP_OPACITY).u.f == 0.25f);
+    LNV_CHECK_OK(lnv_store_set(store, "faint", &v));
+    wc_step(&f, 16);
+    v = wc_get(&f, page, LNV_PROP_OPACITY);
+    LNV_CHECK(v.type == LNV_VALUE_FLOAT && v.u.f == 0.25f);
     lnv_ui_destroy(f.ui);
     f.ui = NULL;
     lnv_store_destroy(store);
