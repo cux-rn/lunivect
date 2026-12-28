@@ -171,6 +171,8 @@ LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, u
 
 超出一半以上先停下来问。
 
+做完以后量的（MSVC x64，Release，目标文件里的代码）：`particles.c` 13.7 KB，全都用到时链接后约 11 KB；从形状取点 5.0 KB，从图片 3.1 KB，从文字再加 2.0 KB；`ParticleView` 3.1 KB。`LnvParticles` 比目标大三分之一多，接受：每个函数都不大（画 2.7 KB，走一步 1.2 KB，别的都在 1 KB 以内），没有可以去掉的一块，而且不用的程序一个字节也不多。
+
 ## 5. 测试
 
 - 没有随机的一个粒子：走 1 秒、不同的帧率，和手算的抛物线、阻力对照。
