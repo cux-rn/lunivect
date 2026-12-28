@@ -26,7 +26,7 @@ typedef struct LnvUiTiltViewState_ {
     LnvUiLate_ late;
     float lean[2];                      /* degrees about the horizontal and the vertical line, on top of the properties */
     float speed[2];                     /* degrees in a second */
-    float to[2];
+    float at[2];                        /* where the pointer is, -1..1 from the middle to the edges; 0: not over the view */
     int64_t since_ns;                   /* 0: it stands still */
 } LnvUiTiltViewState_;
 
@@ -84,9 +84,11 @@ static bool lnv_wtilt_push_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
     LnvCanvasLayer layer = lnv_canvas_layer_default();
     LnvCanvasWarp warp = lnv_canvas_warp_default();
+    LnvUiTiltViewState_ *st = (LnvUiTiltViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TILT_VIEW);
     LnvMat4 m = lnv_mat4_identity();
     LnvMat3 h;
     uint32_t i;
+    if (st != NULL && ui->less_motion && (st->lean[0] != 0.0f || st->lean[1] != 0.0f)) lnv_ui_late_(ui, &st->late);   /* since now */
     /* Deeper than layers can be inside of each other it is drawn flat, and the rest of the window as always. */
     if (lnv_r2d_canvas_layer_depth_(canvas) >= LNV_CANVAS_MAX_LAYER_DEPTH || !lnv_wtilt_matrix_(ui, n, &h) ||
         !lnv_uifx_children_box_(ui, n, &layer.bounds)) {
@@ -123,11 +125,13 @@ static void lnv_wtilt_sides_(LnvUi *ui, LnvNode node)
         ch = cn->next_sibling;
         if (i == seen) shown = at;
         if (((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) == (i == seen)) continue;
-        lnv_ui_show_child_(ui, cn, i == seen);
+        /* Not lnv_ui_show_child_: a side comes and goes because the card turns, so `enterMotion` and `exitMotion` have no part in it. */
+        cn->flags ^= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+        if (ui->motion != NULL) ui->motion->hooks->on_side(ui, cn, i == seen);
         lnv_ui_mark_node_dirty_handle_(ui, at, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
         if (i != seen && ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, at, ui->focused_node)) lost = true;
     }
-    /* After a layout lnv_ui_update sees to it that nothing hidden has the focus. */
+    /* After a layout lnv_uilay_run_ does it. */
     if (lost && ui->in_layout_depth == 0u) (void)lnv_node_focus(ui, lnv_uiev_first_focusable_in_(ui, shown), LNV_FOCUS_PROGRAM);
 }
 
@@ -135,9 +139,9 @@ static void lnv_wtilt_sides_(LnvUi *ui, LnvNode node)
 
 static void lnv_wtilt_go_(LnvUi *ui, LnvUiTiltViewState_ *st, float x, float y)
 {
-    if (st->to[0] == x && st->to[1] == y) return;
-    st->to[0] = x;
-    st->to[1] = y;
+    if (st->at[0] == x && st->at[1] == y) return;
+    st->at[0] = x;
+    st->at[1] = y;
     lnv_ui_late_(ui, &st->late);
 }
 
@@ -149,20 +153,21 @@ static void lnv_wtilt_late_(void *user)
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     const int64_t now = ui->frame.time_ns;
     bool moving = false;
-    float t;
+    float t, most;
     uint32_t i;
 
     if (n == NULL) return;
-    if (ui->less_motion || lnv_wtilt_prop_(ui, n, LNV_PROP_POINTER_TILT) <= 0.0f) st->to[0] = st->to[1] = 0.0f;
+    most = ui->less_motion ? 0.0f : fmaxf(lnv_wtilt_prop_(ui, n, LNV_PROP_POINTER_TILT), 0.0f);
     if (st->since_ns == 0 || now < st->since_ns) st->since_ns = now - LNV_WTILT_HEAD_START_NS;
     if (now - st->since_ns > LNV_WTILT_MAX_STEP_NS) st->since_ns = now - LNV_WTILT_MAX_STEP_NS;
     t = (float)((double)(now - st->since_ns) * 1e-9 * LNV_WTILT_OMEGA);
     for (i = 0u; i < 2u; ++i) {
-        const float d = st->lean[i] - st->to[i], c = st->speed[i] / (float)LNV_WTILT_OMEGA + d, e = expf(-t);
-        st->lean[i] = st->to[i] + (d + c * t) * e;
+        const float to = i == 0u ? -most * st->at[1] : most * st->at[0];   /* what is under the pointer goes down */
+        const float d = st->lean[i] - to, c = st->speed[i] / (float)LNV_WTILT_OMEGA + d, e = expf(-t);
+        st->lean[i] = to + (d + c * t) * e;
         st->speed[i] = (float)LNV_WTILT_OMEGA * (c - (d + c * t)) * e;
-        if (ui->less_motion || (fabsf(st->lean[i] - st->to[i]) < LNV_WTILT_NEAR && fabsf(st->speed[i]) < 1.0f)) {
-            st->lean[i] = st->to[i];
+        if (ui->less_motion || (fabsf(st->lean[i] - to) < LNV_WTILT_NEAR && fabsf(st->speed[i]) < 1.0f)) {
+            st->lean[i] = to;
             st->speed[i] = 0.0f;
         } else {
             moving = true;
@@ -188,8 +193,7 @@ static bool lnv_wtilt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         const float most = lnv_wtilt_prop_(ui, n, LNV_PROP_POINTER_TILT), w = n->layout.bounds.w, h = n->layout.bounds.h;
         const LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_vec2(event->input->u.pointer.x, event->input->u.pointer.y));
         if (most > 0.0f && w > 0.0f && h > 0.0f && !ui->less_motion && isfinite(at.x) && isfinite(at.y)) {
-            /* What is under the pointer goes down. */
-            lnv_wtilt_go_(ui, st, -most * lnv_clampf(2.0f * at.y / h - 1.0f, -1.0f, 1.0f), most * lnv_clampf(2.0f * at.x / w - 1.0f, -1.0f, 1.0f));
+            lnv_wtilt_go_(ui, st, lnv_clampf(2.0f * at.x / w - 1.0f, -1.0f, 1.0f), lnv_clampf(2.0f * at.y / h - 1.0f, -1.0f, 1.0f));
         }
     }
     return false;
@@ -212,6 +216,12 @@ static void lnv_wtilt_fini_(const LnvWidgetSelf *self)
     lnv_ui_late_forget_(self->ui, &((LnvUiTiltViewState_ *)self->state)->late);
 }
 
+/* As large as the larger one of its sides: what comes after them is not there. */
+static LnvMeasureResult lnv_wtilt_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    return lnv_stack_measure_first_(self, c, 2u);
+}
+
 static void lnv_wtilt_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
@@ -226,7 +236,7 @@ static void lnv_wtilt_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvUi *ui = self->ui;
     if (prop == LNV_PROP_POINTER_TILT) {
         LnvUiTiltViewState_ *st = (LnvUiTiltViewState_ *)self->state;
-        if (st->to[0] != 0.0f || st->to[1] != 0.0f) lnv_ui_late_(ui, &st->late);
+        if (st->at[0] != 0.0f || st->at[1] != 0.0f) lnv_ui_late_(ui, &st->late);
     } else if (prop == LNV_PROP_ROTATE_X || prop == LNV_PROP_ROTATE_Y) {
         lnv_wtilt_sides_(ui, self->node);
     }
@@ -234,7 +244,7 @@ static void lnv_wtilt_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 
 static const LnvWidgetCallbacks lnv_cb_tilt_view_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
-    lnv_wtilt_init_, lnv_wtilt_fini_, lnv_stack_measure_, lnv_wtilt_arrange_, NULL,
+    lnv_wtilt_init_, lnv_wtilt_fini_, lnv_wtilt_measure_, lnv_wtilt_arrange_, NULL,
     lnv_wtilt_event_, NULL, lnv_wtilt_prop_changed_, NULL,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,

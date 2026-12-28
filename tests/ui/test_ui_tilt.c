@@ -991,6 +991,502 @@ static void test_mirror(void)
     tv_close(&f);
 }
 
+/* ---- What a second look at the review has left (batch 23) ---------------------------------- */
+
+static LnvValue tv_ms(int ms)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_DURATION;
+    v.u.duration_ns = ms * LNV_NS_PER_MS;
+    return v;
+}
+
+/* From where to where there is something red (0) or blue (2) in the picture; [0] > [1]: nowhere. */
+static void tv_extent(const TvFx_ *f, int ch, int out[2])
+{
+    int x, y;
+    out[0] = TV_W;
+    out[1] = -1;
+    for (y = 0; y < TV_H; ++y) {
+        for (x = 0; x < TV_W; ++x) {
+            const uint8_t *p = tv_at(f, x, y);
+            if (p[ch] < 60u || p[ch] < 2u * p[2 - ch]) continue;
+            if (x < out[0]) out[0] = x;
+            if (x > out[1]) out[1] = x;
+        }
+    }
+}
+
+/* What is seen at a pixel is what a press there meets, in views that are cut off, stuck, scrolled, in each other and over each other. */
+static void test_seen_is_met(void)
+{
+    enum { PLAIN, CLIPPED, STUCK, TWICE, SCALED, OVER, SCROLLED, STUCK_IN_IT, CUT_BY_PARENT, FROM_BEHIND, KINDS };
+    int k;
+    for (k = 0; k < KINDS; ++k) {
+        TvFx_ f;
+        LnvNode page, host, tilt, other = {0u}, sv = {0u}, box[14];
+        LnvColor8 col[14];
+        const bool clips = k == CLIPPED || k == FROM_BEHIND, scrolls = k == SCROLLED || k == STUCK_IN_IT;
+        int n = 0, i, x, y, bad = 0, seen = 0, view;
+        if (!tv_open(&f, true)) {
+            tv_close(&f);
+            return;
+        }
+        page = host = tv_add(&f, lnv_ui_root(f.ui), LNV_WIDGET_ABSOLUTE, 0.0f, 0.0f);
+        if (k == STUCK) {
+            LnvNode col1;
+            sv = tv_add(&f, page, LNV_WIDGET_SCROLL_VIEW, 280.0f, 200.0f);
+            tv_place(&f, sv, 20.0f, 20.0f);
+            col1 = tv_add(&f, sv, LNV_WIDGET_COLUMN, 0.0f, 0.0f);
+            (void)tv_add(&f, col1, LNV_WIDGET_ABSOLUTE, 200.0f, 30.0f);
+            tilt = tv_add(&f, col1, LNV_WIDGET_TILT_VIEW, 160.0f, 80.0f);
+            tv_set(&f, tilt, LNV_PROP_STICKY, lnv_value_enum(LNV_PROP_STICKY_TOP));
+            (void)tv_add(&f, col1, LNV_WIDGET_ABSOLUTE, 200.0f, 600.0f);
+        } else {
+            if (k == CUT_BY_PARENT) {
+                host = tv_add(&f, page, LNV_WIDGET_ABSOLUTE, 120.0f, 90.0f);
+                tv_place(&f, host, 90.0f, 60.0f);
+                tv_set(&f, host, LNV_PROP_CLIP, lnv_value_bool(true));
+            }
+            tilt = tv_add(&f, host, LNV_WIDGET_TILT_VIEW, 160.0f, 120.0f);
+            tv_place(&f, tilt, k == CUT_BY_PARENT ? -20.0f : 80.0f, k == CUT_BY_PARENT ? -10.0f : 60.0f);
+        }
+        tv_set(&f, tilt, LNV_PROP_PERSPECTIVE, tv_float(300.0f));
+        tv_set(&f, tilt, LNV_PROP_ROTATE_Y, tv_float(k == SCALED ? 0.0f : k == FROM_BEHIND ? 215.0f : 45.0f));
+        if (clips) tv_set(&f, tilt, LNV_PROP_CLIP, lnv_value_bool(true));
+        if (k == SCALED) {
+            LnvValue v = tv_move(0.0f, 0.0f);
+            v.u.transform = lnv_mat3_mul(lnv_mat3_scale(1.3f, 0.8f), lnv_mat3_rotate(0.4f));
+            tv_set(&f, tilt, LNV_PROP_ROTATE_X, tv_float(-50.0f));
+            tv_set(&f, tilt, LNV_PROP_TRANSFORM, v);
+        } else if (k == OVER) {
+            other = tv_add(&f, page, LNV_WIDGET_TILT_VIEW, 160.0f, 120.0f);
+            tv_place(&f, other, 120.0f, 80.0f);
+            tv_set(&f, other, LNV_PROP_ROTATE_Y, tv_float(-50.0f));
+            tv_set(&f, tilt, LNV_PROP_Z_INDEX, lnv_value_int(3));
+            /* The view itself lies flat, and is met where its content has turned away: not if it is told so, as every container. */
+            tv_set(&f, tilt, LNV_PROP_HIT_TEST_VISIBLE, lnv_value_bool(false));
+        }
+        for (view = 0; view < (k == OVER ? 2 : 1); ++view) {
+            host = view == 0 ? tilt : other;
+            if (k == TWICE) {
+                host = tv_add(&f, host, LNV_WIDGET_TILT_VIEW, 160.0f, 120.0f);
+                tv_set(&f, host, LNV_PROP_ROTATE_X, tv_float(40.0f));
+            }
+            if (k == FROM_BEHIND) (void)tv_add(&f, host, LNV_WIDGET_ABSOLUTE, 160.0f, 120.0f);
+            if (scrolls) {
+                LnvNode col1;
+                sv = tv_add(&f, host, LNV_WIDGET_SCROLL_VIEW, 160.0f, 120.0f);
+                col1 = tv_add(&f, sv, LNV_WIDGET_COLUMN, 0.0f, 0.0f);
+                (void)tv_add(&f, col1, LNV_WIDGET_ABSOLUTE, 100.0f, 20.0f);
+                for (i = 0; i < 5; ++i) {
+                    box[n] = tv_add(&f, col1, LNV_WIDGET_ABSOLUTE, 130.0f - 10.0f * (float)i, 40.0f);
+                    if (i == 0 && k == STUCK_IN_IT) tv_set(&f, box[n], LNV_PROP_STICKY, lnv_value_enum(LNV_PROP_STICKY_TOP));
+                    n++;
+                }
+            } else {
+                const LnvNode face = tv_add(&f, host, LNV_WIDGET_ABSOLUTE, clips ? 260.0f : 160.0f, k == STUCK ? 80.0f : 120.0f);
+                box[n++] = face;
+                for (i = 0; i < 5; ++i) {
+                    box[n] = tv_add(&f, face, LNV_WIDGET_ABSOLUTE, 34.0f, 28.0f);
+                    tv_place(&f, box[n], 8.0f + (float)(i % 3) * (clips ? 80.0f : 48.0f), 8.0f + (float)(i / 3) * 40.0f);
+                    n++;
+                }
+            }
+        }
+        for (i = 0; i < n; ++i) {
+            col[i] = lnv_color8((uint8_t)(40 + 15 * i), (uint8_t)(240 - 14 * i), (uint8_t)(60 + 37 * (i % 5)), 255u);
+            tv_ground(&f, box[i], col[i]);
+        }
+        tv_step(&f, 16);
+        if (sv.id != 0u) LNV_CHECK_OK(lnv_scroll_view_scroll_to(f.ui, sv, lnv_vec2(0.0f, k == STUCK ? 70.0f : 55.0f), false));
+        for (i = 0; i < 30; ++i) tv_step(&f, 300);   /* scroll bars fade */
+        tv_draw(&f);
+        for (y = 1; y < TV_H - 1; y += 2) {
+            for (x = 1; x < TV_W - 1; ++x) {
+                const uint8_t *p = tv_at(&f, x, y);
+                int is = -1, hit = -1;
+                LnvNode h;
+                if (memcmp(p, p + 4, 3u) != 0 || memcmp(p, p - 4, 3u) != 0 || memcmp(p, p + TV_PITCH, 3u) != 0 || memcmp(p, p - TV_PITCH, 3u) != 0) continue;
+                for (i = 0; i < n; ++i) {
+                    if (abs(p[0] - col[i].r) <= 2 && abs(p[1] - col[i].g) <= 2 && abs(p[2] - col[i].b) <= 2) is = i;
+                }
+                if (is < 0 && (p[0] | p[1] | p[2]) != 0u) continue;
+                h = lnv_ui_hit_test(f.ui, lnv_vec2((float)x + 0.5f, (float)y + 0.5f));
+                for (i = 0; i < n; ++i) hit = h.id == box[i].id ? i : hit;
+                seen += is >= 0;
+                if (is != hit && bad++ < 3) lnv_test_failf(__FILE__, __LINE__, "scene %d: at %d %d there is %d, a press meets %d", k, x, y, is, hit);
+            }
+        }
+        LNV_CHECK(seen > 3000);
+        tv_close(&f);
+    }
+}
+
+/* What is behind the eye cannot be pressed, though the arithmetic has a place for it beyond the horizon. */
+static void test_horizon(void)
+{
+    TvFx_ f;
+    LnvNode page, tilt, face, button;
+    int clicks = 0, x;
+    LNV_REQUIRE(tv_open(&f, false));
+    page = tv_add(&f, lnv_ui_root(f.ui), LNV_WIDGET_ABSOLUTE, 0.0f, 0.0f);
+    tilt = tv_add(&f, page, LNV_WIDGET_TILT_VIEW, 320.0f, 120.0f);
+    face = tv_add(&f, tilt, LNV_WIDGET_ABSOLUTE, 320.0f, 120.0f);
+    button = tv_add(&f, face, LNV_WIDGET_BUTTON, 40.0f, 120.0f);   /* 120..160 to the left of the middle */
+    LNV_CHECK_OK(lnv_node_on(f.ui, button, LNV_UI_EVENT_CLICK, 0u, tv_on_click, &clicks, NULL));
+    tv_set(&f, tilt, LNV_PROP_ROTATE_Y, tv_float(80.0f));
+    tv_set(&f, tilt, LNV_PROP_PERSPECTIVE, tv_float(100.0f));
+    tv_step(&f, 16);
+    for (x = 165; x < 320; x += 6) {
+        tv_pointer(&f, LNV_EVENT_POINTER_DOWN, lnv_vec2((float)x, 60.0f), LNV_POINTER_MOUSE);
+        tv_pointer(&f, LNV_EVENT_POINTER_UP, lnv_vec2((float)x, 60.0f), LNV_POINTER_MOUSE);
+    }
+    LNV_CHECK_EQ_INT(clicks, 0);
+    tv_close(&f);
+}
+
+typedef struct TvOwn_ {
+    int guard;
+} TvOwn_;
+
+static LnvResult tv_own_init(const LnvWidgetSelf *self)
+{
+    ((TvOwn_ *)self->state)->guard = 77;
+    return LNV_OK;
+}
+
+static bool tv_own_event(const LnvWidgetSelf *self, LnvUiEvent *e)
+{
+    LNV_UNUSED(e);
+    LNV_CHECK_EQ_INT(((TvOwn_ *)self->state)->guard, 77);
+    return false;
+}
+
+/* `enterMotion` and `exitMotion` of what is on a card, and of the card: also of a derived class, which has no state any more then. */
+static void test_leaving(void)
+{
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetCallbacks cb;
+    int k, i, was[2], now[2];
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.init = tv_own_init;
+    cb.event = tv_own_event;
+    d.name = "TvCard";
+    d.base = "TiltView";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.callbacks = &cb;
+    d.state_size = sizeof(TvOwn_);
+    d.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+    for (k = 0; k < 5; ++k) {   /* the card, one of a derived class, what is on it, turned over, what slides in on it */
+        TvFx_ f;
+        LnvNode page, card, front, back;
+        LnvWidgetClassId cls = LNV_WIDGET_TILT_VIEW;
+        const LnvNode *goes;
+        if (!tv_open(&f, true)) {
+            tv_close(&f);
+            return;
+        }
+        LNV_CHECK_OK(lnv_ui_enable_motion(f.ui));
+        if (k == 1) LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cls));
+        page = tv_add(&f, lnv_ui_root(f.ui), LNV_WIDGET_ABSOLUTE, 0.0f, 0.0f);
+        card = tv_add(&f, page, cls, 160.0f, 120.0f);
+        tv_place(&f, card, 80.0f, 60.0f);
+        front = tv_add(&f, card, LNV_WIDGET_ABSOLUTE, 160.0f, 120.0f);
+        back = tv_add(&f, card, LNV_WIDGET_ABSOLUTE, 40.0f, 120.0f);
+        tv_ground(&f, front, lnv_color8(200u, 0u, 0u, 255u));
+        tv_ground(&f, back, lnv_color8(0u, 0u, 200u, 255u));
+        goes = k < 2 ? &card : &front;
+        tv_set(&f, *goes, LNV_PROP_EXIT_MOTION, lnv_value_flags(1u));   /* fade */
+        tv_set(&f, back, LNV_PROP_ENTER_MOTION, lnv_value_flags(1u));
+        tv_set(&f, *goes, LNV_PROP_MOTION_DURATION, tv_ms(200));
+        tv_set(&f, back, LNV_PROP_MOTION_DURATION, tv_ms(200));
+        if (k != 3) tv_set(&f, card, LNV_PROP_ROTATE_Y, tv_float(60.0f));
+        if (k == 2) lnv_node_destroy(f.ui, back);
+        for (i = 0; i < 20; ++i) tv_step(&f, 16);
+        tv_draw(&f);
+        tv_extent(&f, 0, was);
+        LNV_CHECK(k == 3 ? was[0] == 80 && was[1] == 239 : was[0] > 100 && was[1] < 210);
+        if (k == 3) {
+            /* One side comes, the other one is gone: at once, and nothing of the front looks out beside the smaller back. */
+            tv_set(&f, card, LNV_PROP_ROTATE_Y, tv_float(180.0f));
+            tv_step(&f, 16);
+            tv_draw(&f);
+            tv_extent(&f, 0, now);
+            LNV_CHECK(now[0] > now[1]);
+            tv_extent(&f, 2, now);
+            LNV_CHECK(now[1] - now[0] == 39 && tv_at(&f, (now[0] + now[1]) / 2, 120)[2] == 200u);
+        } else if (k == 4) {
+            /* It slides over the edge of what else is on the card: the layer has room for it. */
+            const LnvNode wide = tv_add(&f, front, LNV_WIDGET_ABSOLUTE, 30.0f, 30.0f);
+            int most = 0;
+            tv_place(&f, wide, 130.0f, 40.0f);
+            tv_ground(&f, wide, lnv_color8(0u, 200u, 0u, 255u));
+            tv_set(&f, card, LNV_PROP_ROTATE_Y, tv_float(1.0f));
+            tv_set(&f, wide, LNV_PROP_MOVE_MOTION, lnv_value_bool(true));
+            for (i = 0; i < 4; ++i) tv_step(&f, 16);
+            tv_place(&f, wide, 230.0f, 40.0f);
+            for (i = 0; i < 60; ++i) {   /* a motion begins when it is drawn */
+                tv_step(&f, 16);
+                tv_draw(&f);
+            }
+            tv_place(&f, wide, 60.0f, 40.0f);   /* it is laid out inside, and seen outside */
+            for (i = 0; i < 2; ++i) {
+                int x;
+                tv_step(&f, 16);
+                tv_draw(&f);
+                for (x = 200; x < TV_W; ++x) most = tv_at(&f, x, 115)[1] > 150u ? x : most;
+            }
+            LNV_CHECK(most > 290);
+        } else {
+            lnv_node_destroy(f.ui, *goes);
+            for (i = 0; i < 4; ++i) {
+                tv_step(&f, 16);
+                tv_draw(&f);
+                tv_extent(&f, 0, now);
+                if (now[0] != was[0] || now[1] != was[1]) lnv_test_failf(__FILE__, __LINE__, "case %d, frame %d: %d..%d, before %d..%d", k, i, now[0], now[1], was[0], was[1]);
+            }
+        }
+        for (i = 0; i < 100 && lnv_ui_needs_frame(f.ui, NULL); ++i) {
+            tv_step(&f, 16);
+            tv_draw(&f);
+        }
+        if (i == 100) lnv_test_failf(__FILE__, __LINE__, "case %d still wants frames", k);
+        tv_close(&f);
+    }
+}
+
+/* Other children than two, and the focus while they change. */
+static void test_children(void)
+{
+    TvFx_ f;
+    TvCard_ c;
+    LnvNode more, first, lone;
+    LNV_REQUIRE(tv_open(&f, false));
+    tv_card(&f, &c);
+    more = tv_add(&f, c.tilt, LNV_WIDGET_ABSOLUTE, 300.0f, 200.0f);
+    tv_step(&f, 16);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, c.tilt).w, 160.0f, 0.0f);   /* as large as the two sides; nobody sees the third */
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, c.tilt).h, 120.0f, 0.0f);
+    lnv_node_destroy(f.ui, c.back);
+    tv_step(&f, 16);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, c.tilt).w, 300.0f, 0.0f);   /* now it is the back */
+    lnv_node_destroy(f.ui, more);
+    /* The back that has the focus becomes the third child: the focus goes to the one that is the back now. */
+    c.back = tv_add(&f, c.tilt, LNV_WIDGET_ABSOLUTE, 160.0f, 120.0f);
+    c.button[4] = tv_add(&f, c.back, LNV_WIDGET_BUTTON, 40.0f, 30.0f);
+    tv_set(&f, c.tilt, LNV_PROP_ROTATE_Y, tv_float(180.0f));
+    tv_step(&f, 16);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, c.button[4], LNV_FOCUS_TAB));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &first));
+    LNV_CHECK_OK(lnv_node_insert_before(f.ui, c.tilt, first, c.front));
+    tv_step(&f, 16);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[0].id);
+    lnv_node_destroy(f.ui, first);
+    tv_step(&f, 16);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[4].id);   /* and back */
+    /* Turned over before there is a back. */
+    lnv_node_destroy(f.ui, c.back);
+    tv_step(&f, 16);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, c.button[1], LNV_FOCUS_TAB));
+    c.back = tv_add(&f, c.tilt, LNV_WIDGET_ABSOLUTE, 160.0f, 120.0f);
+    lone = tv_add(&f, c.back, LNV_WIDGET_BUTTON, 40.0f, 30.0f);
+    tv_step(&f, 16);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, lone.id);
+    tv_close(&f);
+}
+
+/* It leans less when it is asked to, and not at all when there is to be less motion, while the mouse stands still. */
+static void test_leans_less(void)
+{
+    TvFx_ f;
+    TvCard_ c;
+    LnvMat3 m;
+    const LnvUiNode_ *n;
+    const LnvUiProject_ *project;
+    int i, k;
+    if (!tv_open(&f, true)) {
+        tv_close(&f);
+        return;
+    }
+    tv_card(&f, &c);
+    n = lnv_ui_get_node_(f.ui, c.tilt);
+    project = lnv_uireg_class_by_slot_(f.ui, n->class_slot)->project;
+    tv_set(&f, c.tilt, LNV_PROP_POINTER_TILT, tv_float(10.0f));
+    tv_pointer(&f, LNV_EVENT_POINTER_MOVE, lnv_vec2(232.0f, 120.0f), LNV_POINTER_MOUSE);
+    for (k = 0; k < 3; ++k) {
+        if (k == 1) tv_set(&f, c.tilt, LNV_PROP_POINTER_TILT, tv_float(5.0f));
+        if (k == 2) lnv_anim_driver_set_reduced_motion(f.ui->anim_driver, true);
+        for (i = 0; i < 60 && (i == 0 || lnv_ui_needs_frame(f.ui, NULL)); ++i) {
+            tv_step(&f, 16);
+            tv_draw(&f);
+        }
+        LNV_CHECK(k < 2 ? i > 8 && i < 60 : i < 4);
+        if (k == 2) LNV_CHECK(!project->matrix(f.ui, n, &m));
+        else LNV_CHECK(project->matrix(f.ui, n, &m) && fabsf(m.m[0] - 80.0f * m.m[2] - cosf((k == 0 ? 9.0f : 4.5f) * 0.0174532925f)) < 1e-4f);
+    }
+    tv_pointer(&f, LNV_EVENT_POINTER_MOVE, lnv_vec2(90.0f, 70.0f), LNV_POINTER_MOUSE);
+    for (i = 0; i < 5; ++i) {
+        tv_step(&f, 16);
+        tv_draw(&f);
+    }
+    LNV_CHECK(!project->matrix(f.ui, n, &m));
+    tv_close(&f);
+}
+
+/* The keyboard on the screen and the arrow keys go by what is seen. */
+static void test_keys(void)
+{
+    TvFx_ f;
+    TvCard_ c;
+    LnvNode field;
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    LNV_REQUIRE(tv_open(&f, false));
+    tv_card(&f, &c);
+    field = tv_add(&f, c.front, LNV_WIDGET_TEXT_FIELD, 50.0f, 24.0f);
+    tv_place(&f, field, 100.0f, 45.0f);   /* laid out at 105..129 in the window */
+    tv_step(&f, 16);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, field, LNV_FOCUS_TAB));
+    in.ime.bottom = 90.0f;   /* down to 150 there is room */
+    in.ime_visible = true;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(f.ui, &in));
+    tv_step(&f, 16);
+    LNV_CHECK_NEAR(f.ui->ime_pan_y, 0.0f, 0.0f);
+    tv_set(&f, c.tilt, LNV_PROP_TRANSFORM, tv_move(0.0f, 70.0f));
+    tv_step(&f, 16);
+    tv_step(&f, 16);
+    LNV_CHECK(f.ui->ime_pan_y < -30.0f);
+    LNV_CHECK(f.caret.y + f.caret.h <= 150.0f);
+    in.ime.bottom = 0.0f;
+    in.ime_visible = false;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(f.ui, &in));
+    tv_set(&f, c.tilt, LNV_PROP_TRANSFORM, tv_move(0.0f, 0.0f));
+    lnv_node_destroy(f.ui, field);
+    tv_step(&f, 16);
+    /* Upside down, what was above is below. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, c.button[0], LNV_FOCUS_TAB));
+    LNV_CHECK(lnv_ui_move_focus(f.ui, LNV_FOCUS_DOWN));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[2].id);
+    {
+        LnvValue v = tv_move(0.0f, 0.0f);
+        v.u.transform = lnv_mat3_rotate(3.14159265f);
+        tv_set(&f, c.tilt, LNV_PROP_TRANSFORM, v);
+    }
+    tv_step(&f, 16);
+    LNV_CHECK(lnv_ui_move_focus(f.ui, LNV_FOCUS_DOWN));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, c.button[0].id);
+    tv_close(&f);
+}
+
+/* Without a renderer nothing is ever drawn, and the size of the source is known all the same. */
+static void test_mirror_size(void)
+{
+    TvFx_ f;
+    LnvNode page, src, view;
+    int i;
+    LNV_REQUIRE(tv_open(&f, false));
+    page = tv_add(&f, lnv_ui_root(f.ui), LNV_WIDGET_ABSOLUTE, 0.0f, 0.0f);
+    view = tv_add(&f, page, LNV_WIDGET_MIRROR_VIEW, 0.0f, 0.0f);   /* measured before what it shows */
+    src = tv_add(&f, page, LNV_WIDGET_ABSOLUTE, 60.0f, 40.0f);
+    LNV_CHECK_OK(lnv_mirror_view_set_source(f.ui, view, src));
+    for (i = 0; i < 2; ++i) {
+        tv_step(&f, 16);
+        tv_step(&f, 16);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, view).w, i == 0 ? 60.0f : 90.0f, 0.0f);
+        LNV_CHECK_NEAR(lnv_node_bounds(f.ui, view).h, 40.0f, 0.0f);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+        tv_set(&f, src, LNV_PROP_WIDTH, tv_len(90.0f));
+    }
+    tv_close(&f);
+}
+
+/* The tabs of a TabView on a card: a screen reader that asks what is at the place where it has been told that a tab is hears of that tab. */
+static void test_parts(void)
+{
+    TvFx_ f;
+    LnvNode page, tilt, tabs;
+    LnvSemanticId ids[16];
+    uint32_t n, k;
+    int i, found = 0;
+    LNV_REQUIRE(tv_open(&f, false));
+    page = tv_add(&f, lnv_ui_root(f.ui), LNV_WIDGET_ABSOLUTE, 0.0f, 0.0f);
+    tilt = tv_add(&f, page, LNV_WIDGET_TILT_VIEW, 240.0f, 140.0f);
+    tv_place(&f, tilt, 40.0f, 40.0f);
+    tabs = tv_add(&f, tilt, LNV_WIDGET_TAB_VIEW, 240.0f, 140.0f);
+    for (i = 0; i < 3; ++i) (void)tv_add(&f, tabs, LNV_WIDGET_PANEL, 0.0f, 0.0f);
+    tv_set(&f, tilt, LNV_PROP_ROTATE_Y, tv_float(50.0f));
+    tv_set(&f, tilt, LNV_PROP_PERSPECTIVE, tv_float(400.0f));
+    tv_step(&f, 16);
+    n = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(tabs), ids, 16u);
+    LNV_REQUIRE(n <= 16u);
+    for (k = 0u; k < n; ++k) {
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        LnvSemanticId hit;
+        if (ids[k].sub_id == 0u) continue;
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, ids[k], &info));
+        hit = lnv_ui_semantic_hit_test(f.ui, lnv_vec2(info.bounds_dip.x + 0.5f * info.bounds_dip.w, info.bounds_dip.y + 0.5f * info.bounds_dip.h));
+        LNV_CHECK_EQ_U64(hit.node.id, ids[k].node.id);
+        LNV_CHECK_EQ_U64(hit.sub_id, ids[k].sub_id);
+        found++;
+    }
+    LNV_CHECK_EQ_INT(found, 3);
+    tv_close(&f);
+}
+
+/* A filter around a card that leans out of its box: the layer has room for it. And one whose texture is destroyed while it is in use. */
+static void test_filter_around(void)
+{
+    TvFx_ f;
+    TvCard_ c;
+    uint8_t *plain;
+    LnvFilterOp op = lnv_filter_saturate(1.0f);   /* changes nothing */
+    LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+    LnvGpuTexture t = {0u};
+    int i, wrong = 0;
+    if (!tv_open(&f, true)) {
+        tv_close(&f);
+        return;
+    }
+    tv_card(&f, &c);
+    tv_set(&f, c.tilt, LNV_PROP_ROTATE_Y, tv_float(50.0f));
+    tv_set(&f, c.tilt, LNV_PROP_PERSPECTIVE, tv_float(120.0f));
+    tv_step(&f, 16);
+    tv_draw(&f);
+    plain = (uint8_t *)malloc((size_t)TV_PITCH * TV_H);
+    LNV_REQUIRE(plain != NULL);
+    memcpy(plain, f.px, (size_t)TV_PITCH * TV_H);
+    {   /* it does lean out of it */
+        int out = 0;
+        for (i = 0; i < TV_W; ++i) out += tv_at(&f, i, 55)[0] > 100u;
+        LNV_CHECK(out > 10);
+    }
+    tv_set(&f, c.tilt, LNV_PROP_FILTER, lnv_value_filters(&op, 1u));
+    tv_step(&f, 16);
+    tv_draw(&f);
+    for (i = 0; i < TV_PITCH * TV_H; ++i) wrong += abs((int)plain[i] - (int)f.px[i]) > 2;
+    LNV_CHECK_EQ_INT(wrong, 0);
+    /* The picture without the filter is better than none, and an error in every frame. */
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 16u;
+    td.height = 1u;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, NULL, &t));
+    op = lnv_filter_color_lut(t, LNV_FILTER_LUT_GRADIENT);
+    for (i = 0; i < 2; ++i) tv_set(&f, c.tilt, i == 0 ? LNV_PROP_FILTER : LNV_PROP_BACKDROP_FILTER, lnv_value_filters(&op, 1u));
+    tv_step(&f, 16);
+    tv_draw(&f);
+    lnv_gpu_texture_destroy(f.dev, t);
+    for (i = 0; i < 2; ++i) {
+        tv_step(&f, 16);
+        tv_draw(&f);   /* checks lnv_ui_draw */
+        LNV_CHECK(tv_at(&f, 160, 63)[0] == 200u);
+    }
+    free(plain);
+    tv_close(&f);
+}
+
 LNV_TEST_SUITE(ui_tilt) = {
     {"ui.tilt.presses", test_tilt_presses},
     {"ui.tilt.sides", test_tilt_sides},
@@ -1005,5 +1501,14 @@ LNV_TEST_SUITE(ui_tilt) = {
     {"ui.tilt.small_buttons", test_small_buttons},
     {"ui.tilt.taken_out", test_taken_out},
     {"ui.tilt.inside_each_other", test_inside_each_other},
+    {"ui.tilt.seen_is_met", test_seen_is_met},
+    {"ui.tilt.horizon", test_horizon},
+    {"ui.tilt.leaving", test_leaving},
+    {"ui.tilt.children", test_children},
+    {"ui.tilt.leans_less", test_leans_less},
+    {"ui.tilt.keys", test_keys},
+    {"ui.tilt.mirror_size", test_mirror_size},
+    {"ui.tilt.parts", test_parts},
+    {"ui.tilt.filter_around", test_filter_around},
 };
 LNV_TEST_SUITE_COUNT(ui_tilt);

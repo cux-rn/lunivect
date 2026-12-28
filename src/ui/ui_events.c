@@ -3802,7 +3802,9 @@ bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
         return lnv_uiev_focus_and_reveal_(ui, first_h, LNV_FOCUS_ARROW);
     }
     {
-        LnvRect cur_wb = lnv_node_window_bounds(ui, ui->focused_node);
+        const LnvUiNode_ *cur = lnv_ui_get_node_(ui, ui->focused_node);
+        const LnvRect laid = lnv_node_window_bounds(ui, ui->focused_node);
+        const LnvRect cur_wb = cur != NULL ? lnv_uiev_seen_box_(ui, cur, laid) : laid;   /* the arrows go by what is seen */
         float cx = cur_wb.x + cur_wb.w * 0.5f;
         float cy = cur_wb.y + cur_wb.h * 0.5f;
         LnvNode best_h = {0u};
@@ -3810,10 +3812,13 @@ bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
 
         for (i = 0u; i < cnt; ++i) {
             const LnvUiFocusCand_ *c = LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, i);
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, c->node);
             float tx, ty, dx, dy, primary, secondary, score;
-            if (c->node.id == ui->focused_node.id) continue;
-            tx = c->wb.x + c->wb.w * 0.5f;
-            ty = c->wb.y + c->wb.h * 0.5f;
+            LnvRect wb;
+            if (cn == NULL || c->node.id == ui->focused_node.id) continue;
+            wb = lnv_uiev_seen_box_(ui, cn, c->wb);
+            tx = wb.x + wb.w * 0.5f;
+            ty = wb.y + wb.h * 0.5f;
             dx = tx - cx;
             dy = ty - cy;
             if (move == LNV_FOCUS_LEFT) {

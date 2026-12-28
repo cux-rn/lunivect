@@ -73,6 +73,16 @@ static void lnv_wmir_late_(void *user)
     lnv_ui_mark_node_dirty_handle_(st->ui, st->node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
 }
 
+/* LnvUi::mirrors_check: a layout has been done. The views may have been measured before what they show. */
+static void lnv_wmir_check_(LnvUi *ui)
+{
+    LnvUiMirrorViewState_ *k;
+    for (k = ui->mirrors; k != NULL; k = k->next) {
+        const LnvUiNode_ *src = lnv_wmir_source_(ui, k);
+        if ((src != NULL ? src->layout.bounds.w : 0.0f) != k->seen.x || (src != NULL ? src->layout.bounds.h : 0.0f) != k->seen.y) lnv_ui_late_(ui, &k->late);
+    }
+}
+
 static LnvResult lnv_wmir_init_(const LnvWidgetSelf *self)
 {
     LnvUiMirrorViewState_ *st = (LnvUiMirrorViewState_ *)self->state;
@@ -82,6 +92,7 @@ static LnvResult lnv_wmir_init_(const LnvWidgetSelf *self)
     st->late.user = st;
     st->next = self->ui->mirrors;
     self->ui->mirrors = st;
+    self->ui->mirrors_check = lnv_wmir_check_;
     return LNV_OK;
 }
 
@@ -116,6 +127,7 @@ static void lnv_wmir_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     LnvRect box;
     float w, h, sx, sy;
     uint32_t fit = LNV_PROP_FIT_CONTAIN;
+    const LnvNode outer = ui->mirror_shows;
 
     if (n == NULL || st->drawing || ui->mirror_depth >= LNV_WMIR_MAX_DEPTH) return;
     w = src != NULL ? src->layout.bounds.w : 0.0f;
@@ -139,9 +151,10 @@ static void lnv_wmir_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     lnv_canvas_push_transform(canvas, &xf);
     st->drawing = true;
     ui->mirror_depth++;
-    ui->draw_plain = src->self_handle;
+    ui->draw_plain = ui->mirror_shows = src->self_handle;
     lnv_uidraw_node_rec_(ui, canvas, src);
     ui->draw_plain.id = 0u;
+    ui->mirror_shows = outer;
     ui->mirror_depth--;
     st->drawing = false;
     lnv_canvas_pop(canvas);

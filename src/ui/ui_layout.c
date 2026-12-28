@@ -1419,7 +1419,7 @@ LNV_UI_NOINLINE_ float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNod
     return child_baseline;
 }
 
-LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+LnvMeasureResult lnv_stack_measure_first_(const LnvWidgetSelf *self, LnvConstraints c, uint32_t most)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
@@ -1430,7 +1430,7 @@ LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
     LnvConstraints cc = {0.0f, c.max_width, 0.0f, c.max_height};
     if (n == NULL) return out;
     ch = n->first_child;
-    while (ch.id != 0u) {
+    while (ch.id != 0u && most-- > 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         LnvMeasureResult cm;
         if (cn == NULL) break;
@@ -1449,6 +1449,11 @@ LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
         out.baseline = lnv_uilay_child_baseline_(ui, bl_node, slot_h, bl_h, out.baseline, false);
     }
     return out;
+}
+
+LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    return lnv_stack_measure_first_(self, c, UINT32_MAX);
 }
 
 void lnv_stack_arrange_(const LnvWidgetSelf *self, LnvRect r)
@@ -2393,20 +2398,26 @@ LnvResult lnv_uilay_run_(LnvUi *ui)
     ui->layout_grid_tracks.count = 0u;
     ui->layout_grid_cells.count = 0u;
     if (ui->in_layout_depth == 0u && ui->focused_node.id != 0u) {
-        LnvNode cur_h = ui->focused_node;
+        LnvNode cur_h = ui->focused_node, to = {0u};
         bool hidden_by_parent = false;
         while (cur_h.id != 0u) {
             const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur_h);
             if (cn == NULL) break;
             if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                const LnvUiNode_ *pn = cn->parent.id != 0u ? lnv_ui_get_node_(ui, cn->parent) : NULL;
+                const LnvUiClassEntry_ *cls = pn != NULL ? lnv_uireg_class_by_slot_(ui, pn->class_slot) : NULL;
                 hidden_by_parent = true;
+                if (cls != NULL && cls->project != NULL) {   /* a card with another back now: the focus goes to the side that is seen */
+                    LnvNode ch = pn->first_child;
+                    while (ch.id != 0u && (cn = lnv_ui_get_node_(ui, ch)) != NULL && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) ch = cn->next_sibling;
+                    to = lnv_uiev_first_focusable_in_(ui, ch);
+                }
                 break;
             }
             cur_h = cn->parent;
         }
         if (hidden_by_parent) {
-            LnvNode none = {0u};
-            (void)lnv_node_focus(ui, none, LNV_FOCUS_PROGRAM);
+            (void)lnv_node_focus(ui, to, LNV_FOCUS_PROGRAM);
         }
     }
     if (ui->layout_error != LNV_OK) {
@@ -2679,9 +2690,10 @@ void lnv_ui_apply_ime_avoidance_(LnvUi *ui)
     if (active) {
         LnvUiNode_ *caret_node = lnv_ui_get_node_(ui, ui->main_ime_node);
         if (caret_node != NULL && caret_node->layout.has_arranged) {
-            LnvRect wb = lnv_uilay_compute_window_bounds_(ui, caret_node);
-            float target_top = wb.y + ui->main_ime_caret_local.y;
-            float target_bottom = target_top + ui->main_ime_caret_local.h;
+            const LnvRect wb = lnv_uilay_compute_window_bounds_(ui, caret_node), in = ui->main_ime_caret_local;
+            const LnvRect seen = lnv_uiev_seen_box_(ui, caret_node, lnv_rect(wb.x + in.x, wb.y + in.y, in.w, in.h));
+            float target_top = seen.y;
+            float target_bottom = target_top + seen.h;
             float visible_bottom = lnv_ui_ime_line_(ui);
             float visible_top = ui->safe_insets.safe.top + 8.0f;
 

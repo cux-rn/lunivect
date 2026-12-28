@@ -227,7 +227,8 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     }
 
     /* 3. Paint background & border decoration if present on this node. */
-    if (cls != NULL && cls->ground != NULL && !exit_stripped) has_ground = cls->ground(ui, canvas, n, local_r);
+    /* This and `project` do without the state of the widget, so a derived class looks the same while it is leaving. */
+    if (cls != NULL && cls->ground != NULL) has_ground = cls->ground(ui, canvas, n, local_r);
     else if ((fx & LNV_UI_HOT_FLAG_BACKDROP) != 0u) lnv_uifx_draw_backdrop_(ui, canvas, n, local_r, radii);
     if (has_override && local_r.w > 0.0f && local_r.h > 0.0f) {
         const LnvUiPropEntry_ *pbg = lnv_uireg_prop_by_id_(ui, LNV_PROP_BACKGROUND);
@@ -290,7 +291,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     leaving = (n->layout.motion_flags & LNV_UI_MOT_HAS_EXITS) != 0u && ui->motion != NULL;
     if (n->child_count > 0u || more || leaving) {
         bool pushed_child_clip = lnv_uidraw_push_child_area_(ui, canvas, n, exit_stripped ? NULL : hooks, local_r);
-        if (cls != NULL && cls->project != NULL && !exit_stripped && cls->project->push(ui, canvas, n)) pushes_child++;
+        if (cls != NULL && cls->project != NULL && cls->project->push(ui, canvas, n)) pushes_child++;
         if (more) hooks->draw_more(ui, n, canvas, local_r, false);
         if (leaving) ui->motion->hooks->draw_exiting_children(ui, canvas, n);
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {

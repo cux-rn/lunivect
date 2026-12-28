@@ -858,6 +858,7 @@ typedef struct LnvUiMotionHooks_ {
     void (*on_arrange)(LnvUi *ui, struct LnvUiNode_ *n, LnvRect prev_bounds, bool was_arranged);
     void (*end_layout)(LnvUi *ui);
     void (*on_visibility)(LnvUi *ui, struct LnvUiNode_ *n, uint8_t old_vis, uint8_t new_vis);
+    void (*on_side)(LnvUi *ui, struct LnvUiNode_ *n, bool shown); /* the same without a motion: a side of a card that turns over */
     bool (*on_node_destroy)(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
                             LnvRect local_bounds, LnvRect win_bounds, bool was_visible);
     void (*on_node_reclaim)(LnvUi *ui, struct LnvUiNode_ *n);
@@ -885,6 +886,11 @@ typedef struct LnvUiMotionHooks_ {
     void (*draw_top_children)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *parent);
     bool (*next_row_exit)(const LnvUi *ui, const struct LnvUiNode_ *parent, size_t *io_cursor,
                           LnvUiMotRowExitInfo_ *out);
+    /* How it is drawn now, if it moves (LNV_UI_MOT_ACTIVE): in `io_box` instead of its bounds, with `out_around` around that. */
+    void (*pose)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvRect *io_box, LnvMat3 *out_around);
+    /* The same for the children of `parent` that are leaving, one after the other; NULL: no more. In between, lnv_ui_get_node_ finds
+     * what is in them, as while they are drawn, so nobody may stop before the end. */
+    const struct LnvUiNode_ *(*next_exit)(LnvUi *ui, const struct LnvUiNode_ *parent, size_t *io_cursor, LnvRect *out_box, LnvMat3 *out_around);
 } LnvUiMotionHooks_;
 
 typedef struct LnvUiMotionHead_ {
@@ -1076,6 +1082,8 @@ struct LnvUi {
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     uint8_t mirror_depth;        /* this many MirrorViews are drawing what they show */
     struct LnvUiMirrorViewState_ *mirrors; /* all of them (widget_mirror_view.c) */
+    void (*mirrors_check)(LnvUi *ui);      /* after a layout, if there has been one */
+    LnvNode mirror_shows;        /* the source of the MirrorView that is being drawn, the innermost one */
     LnvNode draw_plain;          /* lnv_uidraw_node_rec_ draws this one at (0, 0), without its transform, opacity and motion */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     bool clip_logged;            /* said once per UI: no layer is left for a clip (lnv_uidraw_push_clip_) */
@@ -1492,6 +1500,7 @@ uint64_t lnv_ui_encode_handle_(const LnvUi *ui, uint64_t raw_handle);
 uint64_t lnv_ui_decode_handle_(const LnvUi *ui, uint64_t pub_handle);
 LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c);   /* the callbacks of Stack */
+LnvMeasureResult lnv_stack_measure_first_(const LnvWidgetSelf *self, LnvConstraints c, uint32_t most);   /* of so many children */
 void lnv_stack_arrange_(const LnvWidgetSelf *self, LnvRect r);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
@@ -1595,6 +1604,8 @@ void lnv_uifx_anim_step_(const LnvUiFxAnim_ *fx, float t, LnvUiStoredVal_ *val);
 /* Draw what the hot flags of `n` announce. The node's transform is on the canvas, `box` is its border box. */
 /* Around all that the visible children of `n` draw, in its coordinates as if they lay flat. False: nothing. */
 bool lnv_uifx_children_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out);
+/* False: a texture in the filters `v` has been destroyed since they were set. Said once in the log. */
+bool lnv_uifx_textures_there_(LnvUi *ui, const LnvValue *v);
 bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity);   /* true: a layer to pop */
 void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset);
 /* For a card that a widget draws by itself, without a node of its own: what the tokens of the theme say. `shadow` and

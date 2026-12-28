@@ -1177,6 +1177,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             ui->cursor_stale = true;
             r = lnv_uilay_run_(ui);
             if (r == LNV_OK) {
+                if (ui->mirrors_check != NULL) ui->mirrors_check(ui);
                 lnv_ui_apply_ime_avoidance_(ui);
                 lnv_uiev_resync_active_ime_rect_(ui, false);
             }

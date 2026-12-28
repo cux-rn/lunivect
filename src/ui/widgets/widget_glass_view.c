@@ -4,7 +4,10 @@
  *
  * A group draws the glass of all GlassViews in it when it is its own turn, below everything that is in it: pieces of one call of
  * lnv_canvas_draw_glass do not see each other. A piece that the group cannot draw where it is seen, because it is turned, faded, cut off
- * or on a tilted card, draws itself. Both sides ask lnv_wglass_in_place_, so that no piece is drawn twice or not at all.
+ * or on a tilted card, draws itself, and so does one that a MirrorView shows without its group. Both sides ask lnv_wglass_in_place_, so
+ * that no piece is drawn twice or not at all.
+ *
+ * While it is leaving, a view of a derived class is drawn after its state has gone: nothing here may count on having one.
  */
 #include "widget_common.h"
 #include "../ui_late.h"
@@ -32,8 +35,7 @@ typedef struct LnvUiGlassViewState_ {
 /* What pieces have in common that can be one. */
 typedef struct LnvWglassLook_ {
     const LnvCanvasGlass *own;
-    const LnvFilterOp *filters;            /* `backdropFilter`; NULL: those of the theme */
-    uint32_t filter_count;
+    LnvValue filters;                      /* `backdropFilter`; of no type: those of the theme */
     LnvColor8 tint, text;
     bool clear;
 } LnvWglassLook_;
@@ -89,12 +91,13 @@ static bool lnv_wglass_in_place_(const LnvUi *ui, const LnvUiNode_ *n, bool self
     LnvValue v;
     float shown = 1.0f;
     if ((n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u ||
-        (n->layout_cache.flags & LNV_UI_HOT_FLAG_FILTER) != 0u || (n->states & LNV_STATE_DRAGGED) != 0u) {
+        (n->layout_cache.flags & LNV_UI_HOT_FLAG_FILTER) != 0u || (n->states & LNV_STATE_DRAGGED) != 0u ||
+        (ui->motion != NULL && ui->motion->draw_override_node.id == n->self_handle.id)) {   /* leaving, or flying somewhere */
         return false;
     }
     if (self) {
-        if ((n->layout.motion_flags & (LNV_UI_MOT_EXITING | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u) return false;
-    } else if ((n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_EXITING | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u ||
+        if ((n->layout.motion_flags & LNV_UI_MOT_HIDDEN_BY_FLY) != 0u) return false;
+    } else if ((n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u ||
                (n->layout_cache.flags & LNV_UI_HOT_FLAG_CLIP) != 0u || cls == NULL || cls->project != NULL ||
                (cls->hooks != NULL && (cls->hooks->clips_children || cls->hooks->child_area != NULL))) {
         return false;
@@ -111,11 +114,12 @@ static const LnvUiNode_ *lnv_wglass_group_of_(const LnvUi *ui, const LnvUiNode_ 
 {
     uint32_t guard = 0u;
     bool self = true;
+    if (lnv_ui_builtin_state_(ui, n, LNV_WIDGET_GLASS_VIEW) == NULL) return NULL;   /* lnv_wglass_collect_ needs one */
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH) {
         LnvMat3 xf;
         LnvRect box;
         if (!self && lnv_ui_kind_(ui, n) == LNV_WIDGET_GLASS_VIEW) return lnv_wglass_bool_(ui, n, LNV_PROP_GLASS_GROUP) ? n : NULL;
-        if (!lnv_wglass_in_place_(ui, n, self, &xf, &box)) return NULL;
+        if (n->self_handle.id == ui->mirror_shows.id || !lnv_wglass_in_place_(ui, n, self, &xf, &box)) return NULL;
         self = false;
         n = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
     }
@@ -135,8 +139,7 @@ static bool lnv_wglass_look_(const LnvUi *ui, const LnvUiNode_ *n, LnvWglassLook
     look->clear = lnv_wglass_prop_(ui, n, LNV_PROP_GLASS_STYLE, &v) && v.type == LNV_VALUE_ENUM && v.u.bits == LNV_PROP_GLASS_STYLE_CLEAR;
     if ((n->layout_cache.flags & LNV_UI_HOT_FLAG_BACKDROP) != 0u && lnv_wglass_prop_(ui, n, LNV_PROP_BACKDROP_FILTER, &v) &&
         v.type == LNV_VALUE_FILTERS && v.u.filters.count > 0u) {
-        look->filters = v.u.filters.items;
-        look->filter_count = v.u.filters.count;
+        look->filters = v;
     }
     if (lnv_wglass_prop_(ui, n, LNV_PROP_BACKGROUND, &v) && lnv_uidraw_value_to_paint_(&v, &paint)) {
         if (paint.kind != LNV_PAINT_SOLID) return false;
@@ -153,7 +156,7 @@ static bool lnv_wglass_look_(const LnvUi *ui, const LnvUiNode_ *n, LnvWglassLook
 static bool lnv_wglass_alike_(const LnvWglassLook_ *a, const LnvWglassLook_ *b)
 {
     return memcmp(&a->tint, &b->tint, sizeof(a->tint)) == 0 && memcmp(&a->text, &b->text, sizeof(a->text)) == 0 && a->clear == b->clear &&
-           a->filters == b->filters && a->filter_count == b->filter_count &&
+           a->filters.type == b->filters.type && (a->filters.type != LNV_VALUE_FILTERS || lnv_uifx_equals_(&a->filters, &b->filters)) &&
            (a->own == b->own || (a->own != NULL && b->own != NULL && memcmp(a->own, b->own, sizeof(*a->own)) == 0));
 }
 
@@ -202,9 +205,9 @@ static void lnv_wglass_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
         const float s = sinf(st->turn), c = cosf(st->turn);
         g.light = lnv_vec2(g.light.x * c - g.light.y * s, g.light.x * s + g.light.y * c);
     }
-    if (look->filters != NULL) {
-        g.filters = look->filters;
-        g.filter_count = look->filter_count;
+    if (look->filters.type == LNV_VALUE_FILTERS && lnv_uifx_textures_there_(ui, &look->filters)) {
+        g.filters = look->filters.u.filters.items;
+        g.filter_count = look->filters.u.filters.count;
     } else {
         const float ratio = look->clear ? 3.0f : 4.5f;
         LnvColor8 ground = look->tint;
@@ -286,9 +289,11 @@ static void lnv_wglass_forget_(LnvUi *ui, const LnvUiNode_ *parent, uint32_t dep
 /* LnvUiClassEntry_::ground */
 static bool lnv_wglass_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box)
 {
+    LnvUiGlassViewState_ *st = (LnvUiGlassViewState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_GLASS_VIEW);
     LnvWglassLook_ look;
     LnvGlassShape shape;
     bool tinted;
+    if (st != NULL && st->turn != 0.0f && ui->less_motion) lnv_ui_late_(ui, &st->late);   /* since now */
     if (lnv_wglass_bool_(ui, n, LNV_PROP_GLASS_GROUP)) {
         LnvWglassWalk_ w;
         if (lnv_wglass_opaque_(ui, n)) return false;
@@ -306,19 +311,19 @@ static bool lnv_wglass_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n
     shape.radii = lnv_wglass_radii_(ui, n);
     if (!(box.w > 0.0f && box.h > 0.0f)) return true;
     if (lnv_wglass_opaque_(ui, n)) {
-        LnvStroke st;
+        LnvStroke line;
         LnvValue v;
         lnv_uifx_opaque_ground_(ui, canvas, n, box, shape.radii);
-        memset(&st, 0, sizeof(st));
-        st.width = 1.0f;
-        st.align = LNV_STROKE_INSIDE;
+        memset(&line, 0, sizeof(line));
+        line.width = 1.0f;
+        line.align = LNV_STROKE_INSIDE;
         if (tinted) {
             const LnvPaint p = lnv_paint_solid(look.tint);
             lnv_canvas_fill_rounded_rect(canvas, box, shape.radii, &p);
         }
         if (lnv_wglass_token_(ui, n, "color.border", LNV_VALUE_COLOR, &v)) {
             const LnvPaint p = lnv_paint_solid(v.u.color);
-            lnv_canvas_stroke_rounded_rect(canvas, box, shape.radii, &st, &p);
+            lnv_canvas_stroke_rounded_rect(canvas, box, shape.radii, &line, &p);
         }
     } else if (lnv_wglass_group_of_(ui, n) == NULL) {
         lnv_wglass_draw_(ui, canvas, n, &look, &shape, 1u);
@@ -391,6 +396,14 @@ static void lnv_wglass_fini_(const LnvWidgetSelf *self)
     lnv_ui_late_forget_(self->ui, &((LnvUiGlassViewState_ *)self->state)->late);
 }
 
+static void lnv_wglass_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    lnv_stack_arrange_(self, content_rect);
+    /* It has been somewhere else, and the pointer did not leave it there. */
+    if (n != NULL && (n->states & LNV_STATE_HOVER) == 0u) lnv_wglass_turn_((LnvUiGlassViewState_ *)self->state, 0.0f);
+}
+
 static void lnv_wglass_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
@@ -409,7 +422,7 @@ static bool lnv_wglass_hit_test_(const LnvWidgetSelf *self, LnvVec2 at)
 
 static const LnvWidgetCallbacks lnv_cb_glass_view_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
-    lnv_wglass_init_, lnv_wglass_fini_, lnv_stack_measure_, lnv_stack_arrange_, NULL,
+    lnv_wglass_init_, lnv_wglass_fini_, lnv_stack_measure_, lnv_wglass_arrange_, NULL,
     lnv_wglass_event_, NULL, lnv_wglass_prop_changed_, lnv_wglass_hit_test_,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
