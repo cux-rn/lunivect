@@ -3464,6 +3464,96 @@ static void test_layout_stack_and_fill_max_height_baseline(void)
     }
 }
 
+/* KI-2102: Grid % tracks and Absolute % edges on an axis measured without an upper bound
+ * must behave the same in arrange (track -> auto, edge -> 0) as in measure. */
+static void test_layout_unbounded_percent_grid_and_absolute(void)
+{
+    LnvGridTrack tr[2];
+    OneFix f;
+    LnvNode outer, c0, c1;
+
+    /* 1. Row { Grid { columns = ["40%", "auto"] } }, cells 100 and 20 wide -> x=0 w=100, x=100 w=20. */
+    memset(tr, 0, sizeof(tr));
+    tr[0].size = lnv_length(40.0f, LNV_UNIT_PERCENT);
+    tr[0].max_size = INFINITY;
+    tr[1].size = lnv_length_auto();
+    tr[1].max_size = INFINITY;
+
+    one_open(&f, LNV_WIDGET_GRID, false);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &outer) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_detach(f.ui, f.box));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), outer));
+    LNV_CHECK_OK(lnv_node_append(f.ui, outer, f.box));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_VISIBILITY, 2u));
+    pct_tracks(&f, LNV_PROP_COLUMNS, tr, 2u);
+    c0 = pct_add(&f, 100.0f, LNV_UNIT_DP, 20.0f, LNV_UNIT_DP);
+    c1 = pct_add(&f, 20.0f, LNV_UNIT_DP, 20.0f, LNV_UNIT_DP);
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, c0, LNV_PROP_GRID_COLUMN, 0));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, c1, LNV_PROP_GRID_COLUMN, 1));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 120.0f, 0.01f);
+    PCT_AT(&f, c0, 0.0f, 0.0f, 100.0f, 20.0f);
+    PCT_AT(&f, c1, 100.0f, 0.0f, 20.0f, 20.0f);
+
+    /* Explicit width bounds inner measure -> 40% of 200 = 80. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, c1, 80.0f, 0.0f, 20.0f, 20.0f);
+    one_close(&f);
+
+    /* 2. Column { Grid { rows = ["40%", "auto"] } }, cells 100 and 20 tall -> y=0 h=100, y=100 h=20. */
+    one_open(&f, LNV_WIDGET_GRID, false);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &outer) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_detach(f.ui, f.box));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), outer));
+    LNV_CHECK_OK(lnv_node_append(f.ui, outer, f.box));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_VISIBILITY, 2u));
+    pct_tracks(&f, LNV_PROP_ROWS, tr, 2u);
+    c0 = pct_add(&f, 40.0f, LNV_UNIT_DP, 100.0f, LNV_UNIT_DP);
+    c1 = pct_add(&f, 40.0f, LNV_UNIT_DP, 20.0f, LNV_UNIT_DP);
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, c0, LNV_PROP_GRID_ROW, 0));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, c1, LNV_PROP_GRID_ROW, 1));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).h, 120.0f, 0.01f);
+    PCT_AT(&f, c0, 0.0f, 0.0f, 40.0f, 100.0f);
+    PCT_AT(&f, c1, 0.0f, 100.0f, 40.0f, 20.0f);
+    one_close(&f);
+
+    /* 3. Row { Absolute { text { left = 0; right = "40%" } } } -> full 200x10 text, not 120 truncated. */
+    one_open(&f, LNV_WIDGET_ABSOLUTE, true);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &outer) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_detach(f.ui, f.box));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), outer));
+    LNV_CHECK_OK(lnv_node_append(f.ui, outer, f.box));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_LEFT, 0.0f, LNV_UNIT_DP);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_RIGHT, 40.0f, LNV_UNIT_PERCENT);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    LNV_CHECK_NEAR(lnv_node_bounds(f.ui, f.box).w, 200.0f, 0.01f);
+    PCT_AT(&f, f.child, 0.0f, 0.0f, 200.0f, 10.0f);
+
+    /* Explicit width on Absolute bounds inner measure -> right=40% of 200 = 80, text wraps in 120. */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.box, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 0.0f, 120.0f, 20.0f);
+    one_close(&f);
+
+    /* 4. Column { Absolute { square { top = 0; bottom = "40%" } } } -> unbounded height, bottom ignored. */
+    one_open(&f, LNV_WIDGET_ABSOLUTE, false);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &outer) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_detach(f.ui, f.box));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), outer));
+    LNV_CHECK_OK(lnv_node_append(f.ui, outer, f.box));
+    LNV_CHECK_OK(lnv_node_detach(f.ui, f.child));
+    lnv_node_destroy(f.ui, f.child);
+    LNV_REQUIRE(lnv_node_create(f.ui, f.square, &f.child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, f.child));
+    abs_edge(&f, LNV_PROP_ABSOLUTE_TOP, 0.0f, LNV_UNIT_DP);
+    abs_edge(&f, LNV_PROP_ABSOLUTE_BOTTOM, 40.0f, LNV_UNIT_PERCENT);
+    step_frame(f.ui, f.now += 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+    PCT_AT(&f, f.child, 0.0f, 0.0f, 60.0f, 60.0f);
+    one_close(&f);
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -3507,6 +3597,7 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.rtl_stretch_max_width", test_layout_rtl_stretch_max_width},
     {"ui.layout.rtl_column_cross_align", test_layout_rtl_column_cross_align},
     {"ui.layout.stack_and_fill_max_height_baseline", test_layout_stack_and_fill_max_height_baseline},
+    {"ui.layout.unbounded_percent_grid_and_absolute", test_layout_unbounded_percent_grid_and_absolute},
     {"ui.layout.random_rtl_mirror", test_layout_random_rtl_mirror},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);

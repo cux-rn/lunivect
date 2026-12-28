@@ -27,6 +27,10 @@ typedef struct LnvUiScrollViewState_ {
     bool overlay;
 } LnvUiScrollViewState_;
 
+#define LNV_UI_LAY_MEASURED_    0x01u
+#define LNV_UI_LAY_UNBOUNDED_W_ 0x02u /* inner_c.max_width was infinite during last measure */
+#define LNV_UI_LAY_UNBOUNDED_H_ 0x04u /* inner_c.max_height was infinite during last measure */
+
 /* Reserve `n` contiguous slots on a UI-owned monotonic scratch stack (zero per-frame allocs once warmed,
    minimal C stack footprint at max depth 256, OOM propagated via `ui->layout_error`). */
 static bool lnv_lay_scratch_push_n_(LnvUi *ui, LnvVec *vec, size_t n, size_t *out_base)
@@ -305,7 +309,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     if (n->layout_cache.visibility == 2u) {
         n->layout.last_constraints = outer_c;
         n->layout.measured = zero_res;
-        n->layout.has_measured = 1u;
+        n->layout.has_measured = LNV_UI_LAY_MEASURED_;
         n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MEASURE);
         return zero_res;
     }
@@ -388,7 +392,9 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
 
     n->layout.last_constraints = outer_c;
     n->layout.measured = outer_m;
-    n->layout.has_measured = 1u;
+    n->layout.has_measured = (uint8_t)(LNV_UI_LAY_MEASURED_ |
+                                       (!isfinite(inner_c.max_width) ? LNV_UI_LAY_UNBOUNDED_W_ : 0u) |
+                                       (!isfinite(inner_c.max_height) ? LNV_UI_LAY_UNBOUNDED_H_ : 0u));
     n->dirty = (uint16_t)((n->dirty & (0xFFFFu ^ LNV_UI_DIRTY_MEASURE)) | LNV_UI_DIRTY_ARRANGE);
     return outer_m;
 }
@@ -1009,8 +1015,8 @@ static float lnv_lay_shared_group_sync_(LnvUi *ui, uint32_t gid, float measured)
     return measured;
 }
 
-static void lnv_lay_grid_init_tracks_(LnvUi *ui, const LnvGridTrack *specs, uint32_t count, float avail, float font_size,
-                                      float scale, LnvUiGridTrackCalc_ *out)
+static void lnv_lay_grid_init_tracks_(LnvUi *ui, const LnvGridTrack *specs, uint32_t count, float avail, float pct_avail,
+                                      float font_size, float scale, LnvUiGridTrackCalc_ *out)
 {
     uint32_t i;
     for (i = 0u; i < count; ++i) {
@@ -1030,7 +1036,7 @@ static void lnv_lay_grid_init_tracks_(LnvUi *ui, const LnvGridTrack *specs, uint
             out[i].star_weight = specs[i].size.value > 0.0f ? specs[i].size.value : 1.0f;
             out[i].size = specs[i].min_size;
             out[i].open = !isfinite(avail);
-        } else if (lnv_lay_resolve_len_(specs[i].size, avail, font_size, scale, &resolved)) {
+        } else if (lnv_lay_resolve_len_(specs[i].size, pct_avail, font_size, scale, &resolved)) {
             out[i].size = lnv_lay_clamp_(fmaxf(0.0f, resolved), specs[i].min_size, specs[i].max_size);
         } else {
             out[i].is_auto = true;
@@ -1206,6 +1212,9 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
     uint32_t cell_cnt = 0u, i, step;
     float avail_w = do_arrange ? content_rect.w : c.max_width;
     float avail_h = do_arrange ? content_rect.h : c.max_height;
+    /* Percent tracks on an axis measured without an upper bound stay auto during arrange (KI-2102). */
+    float pct_avail_w = (do_arrange && (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_W_) != 0u) ? INFINITY : avail_w;
+    float pct_avail_h = (do_arrange && (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_H_) != 0u) ? INFINITY : avail_h;
     float total_w, total_h;
     LnvNode ch;
 
@@ -1239,9 +1248,9 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
         goto cleanup;
     }
 
-    lnv_lay_grid_init_tracks_(ui, col_specs, col_cnt, avail_w, font_size, scale,
+    lnv_lay_grid_init_tracks_(ui, col_specs, col_cnt, avail_w, pct_avail_w, font_size, scale,
                               LNV_VEC_AT(&ui->layout_grid_tracks, LnvUiGridTrackCalc_, col_base));
-    lnv_lay_grid_init_tracks_(ui, row_specs, row_cnt, avail_h, font_size, scale,
+    lnv_lay_grid_init_tracks_(ui, row_specs, row_cnt, avail_h, pct_avail_h, font_size, scale,
                               LNV_VEC_AT(&ui->layout_grid_tracks, LnvUiGridTrackCalc_, row_base));
 
     /* Collect non-collapsed cells with attached Grid.row/column/rowSpan/columnSpan. */
@@ -1478,14 +1487,18 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    /* Percent edges on an axis measured without an upper bound stay unset (0) during arrange (KI-2102). */
+    float edge_w, edge_h;
     LnvNode ch;
     if (n == NULL) return;
+    edge_w = (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_W_) != 0u ? INFINITY : r.w;
+    edge_h = (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_H_) != 0u ? INFINITY : r.h;
     ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
         if (cn->layout_cache.visibility != 2u) {
-            const LnvUiAbsoluteEdges_ e = lnv_absolute_edges_(ui, cn, r.w, r.h);
+            const LnvUiAbsoluteEdges_ e = lnv_absolute_edges_(ui, cn, edge_w, edge_h);
             float cx, cy, cw, ch_s;
 
             if (e.has_l && e.has_r) {
