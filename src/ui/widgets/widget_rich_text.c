@@ -4,7 +4,7 @@
  * reentry-safe link callback; T5-UI-05, RFC-0023 §8.2).
  * SPDX-License-Identifier: MIT
  */
-#include "widget_common.h"
+#include "text_select.h"
 #include "lunivect/ui_pro.h"
 
 #include <math.h>
@@ -32,11 +32,8 @@ typedef struct LnvUiRichTextState_ {
     size_t plain_len;
     size_t plain_cap;
 
-    uint32_t sel_anchor;
-    uint32_t sel_caret;
-    bool dragging;
+    LnvUiTextSel_ sel;
     bool over_link;
-    uint64_t drag_pointer_id;
 
     LnvRichTextLinkFn link_fn;
     void *link_user;
@@ -57,18 +54,7 @@ typedef struct LnvUiRichTextState_ {
     LnvColor8 layout_fg;
     LnvColor8 layout_link_col;
     bool layout_dirty;
-    bool forced_neg_tab_index;
-    bool internal_prop_write;
 } LnvUiRichTextState_;
-
-static bool lnv_wrt_is_primary_mod_(LnvKeyMods mods)
-{
-#if defined(__APPLE__)
-    return (mods & (LNV_MOD_SUPER | LNV_MOD_PRIMARY)) != 0u;
-#else
-    return (mods & (LNV_MOD_CTRL | LNV_MOD_PRIMARY)) != 0u;
-#endif
-}
 
 static bool lnv_wrt_selectable_(const LnvUi *ui, const LnvUiNode_ *n)
 {
@@ -179,73 +165,30 @@ static bool lnv_wrt_style_eq_(const LnvTextStyle *a, const LnvTextStyle *b)
            a->decoration_color.a == b->decoration_color.a;
 }
 
-static bool lnv_wrt_is_cp_boundary_(const char *buf, size_t len, uint32_t off)
-{
-    if (off > len) return false;
-    if (off == 0u || off == len) return true;
-    return (((uint8_t)buf[off]) & 0xC0u) != 0x80u;
-}
+static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
+                                             float max_width);
 
-static void lnv_wrt_sync_focusability_(LnvUi *ui, LnvNode node)
+static bool lnv_wrt_sel_query_(const LnvUi *ui, LnvNode node, bool window_coords, LnvUiTextSel_ **out_sel,
+                               LnvUiTextSelView_ *out_view)
 {
     LnvUiRichTextState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
-    bool sel_en, has_links, want_focus;
-    int32_t cur_tab = 0;
-    const LnvUiPropEntry_ *pt;
-    if (lnv_wrt_resolve_(ui, node, &st, &n) != LNV_OK) return;
-    sel_en = lnv_wrt_selectable_(ui, n);
-    has_links = (st->link_count > 0u);
-    want_focus = has_links || (sel_en && st->plain_len > 0u);
-
-    pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TAB_INDEX);
-    if (pt != NULL && lnv_uiprop_is_applicable_(ui, n, pt)) {
-        LnvValue tv;
-        (void)lnv_uiprop_eval_(ui, n, pt, &tv);
-        if (tv.type == LNV_VALUE_INT32) cur_tab = tv.u.i;
+    LnvRect bounds, cr;
+    if (lnv_wrt_resolve_(ui, node, &st, &n) != LNV_OK) return false;
+    bounds = window_coords ? lnv_node_window_bounds(ui, node) : lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+    cr = lnv_w_content_rect_(n, bounds);
+    if (out_sel != NULL) *out_sel = &st->sel;
+    if (out_view != NULL) {
+        memset(out_view, 0, sizeof(*out_view));
+        out_view->layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
+        out_view->text = st->plain_text;
+        out_view->text_len = st->plain_len;
+        out_view->content_rect = cr;
+        out_view->selectable = lnv_wrt_selectable_(ui, n);
+        out_view->has_links = st->link_count > 0u;
+        out_view->disabled = (n->states & LNV_STATE_DISABLED) != 0u;
     }
-
-    st->internal_prop_write = true;
-    (void)lnv_node_set_bool(ui, node, LNV_PROP_FOCUSABLE, want_focus);
-    if (lnv_wrt_resolve_(ui, node, &st, &n) == LNV_OK) {
-        if (has_links || !want_focus) {
-            if (st->forced_neg_tab_index) {
-                st->forced_neg_tab_index = false;
-                (void)lnv_node_set_int(ui, node, LNV_PROP_TAB_INDEX, 0);
-            }
-        } else if (cur_tab >= 0) {
-            st->forced_neg_tab_index = true;
-            (void)lnv_node_set_int(ui, node, LNV_PROP_TAB_INDEX, -1);
-        }
-        if (lnv_wrt_resolve_(ui, node, &st, &n) == LNV_OK) {
-            st->internal_prop_write = false;
-        }
-    }
-}
-
-static LnvRect *lnv_wrt_query_sel_rects_(const LnvAllocator *alloc, LnvTextLayout *layout,
-                                         uint32_t s0, uint32_t s1,
-                                         LnvRect *stack_buf, uint32_t stack_cap,
-                                         uint32_t *out_count, bool *out_heap)
-{
-    uint32_t rc = lnv_text_layout_selection_rects(layout, s0, s1, stack_buf, stack_cap);
-    *out_heap = false;
-    if (rc > stack_cap) {
-        size_t bytes = 0u;
-        if (!lnv_mul_overflow_size((size_t)rc, sizeof(LnvRect), &bytes)) {
-            LnvRect *hb = (LnvRect *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvRect));
-            if (hb != NULL) {
-                uint32_t rc2 = lnv_text_layout_selection_rects(layout, s0, s1, hb, rc);
-                *out_count = (rc2 <= rc) ? rc2 : rc;
-                *out_heap = true;
-                return hb;
-            }
-        }
-        *out_count = stack_cap;
-        return stack_buf;
-    }
-    *out_count = rc;
-    return stack_buf;
+    return true;
 }
 
 static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
@@ -429,21 +372,21 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     return st->layout;
 }
 
-static uint32_t lnv_wrt_pos_at_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st, LnvVec2 local_pt);
-
 static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
                                            LnvVec2 local_pt)
 {
-    LnvRect cr;
-    LnvTextLayout *layout;
+    LnvUiTextSelView_ v;
     LnvVec2 rel;
     uint32_t i, at;
     if (st->link_count == 0u || st->plain_len == 0u) return 0u;
-    cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
-    if (layout == NULL) return 0u;
-    rel = lnv_vec2(local_pt.x - cr.x, local_pt.y - cr.y);
-    at = lnv_wrt_pos_at_point_(ui, n, st, local_pt); /* beside the character that is there: only a link that has it can be it */
+    memset(&v, 0, sizeof(v));
+    v.content_rect = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    v.layout = lnv_wrt_ensure_layout_(ui, n, st, v.content_rect.w);
+    v.text = st->plain_text;
+    v.text_len = st->plain_len;
+    if (v.layout == NULL) return 0u;
+    rel = lnv_vec2(local_pt.x - v.content_rect.x, local_pt.y - v.content_rect.y);
+    at = lnv_text_sel_pos_at_point_(&v, local_pt); /* beside the character that is there: only a link that has it can be it */
 
     for (i = 0u; i < st->span_count; ++i) {
         const LnvWrtSpan_ *sp = &st->spans[i];
@@ -452,8 +395,8 @@ static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n,
         bool is_heap = false;
         uint32_t rc = 0u, ri;
         if (sp->link_id == 0u || sp->text_len == 0u || at < sp->byte_start || at > sp->byte_end) continue;
-        rects = lnv_wrt_query_sel_rects_(ui->alloc, layout, sp->byte_start, sp->byte_end,
-                                         srects, 16u, &rc, &is_heap);
+        rects = lnv_text_sel_query_rects_(ui->alloc, v.layout, NULL, v.content_rect.w, sp->byte_start, sp->byte_end,
+                                          srects, 16u, &rc, &is_heap);
         for (ri = 0u; ri < rc; ++ri) {
             if (rel.x >= rects[ri].x && rel.x <= rects[ri].x + rects[ri].w &&
                 rel.y >= rects[ri].y && rel.y <= rects[ri].y + rects[ri].h) {
@@ -466,20 +409,6 @@ static uint32_t lnv_wrt_hit_test_link_sub_(const LnvUi *ui, const LnvUiNode_ *n,
     return 0u;
 }
 
-static uint32_t lnv_wrt_pos_at_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
-                                      LnvVec2 local_pt)
-{
-    LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
-    LnvTextLayout *layout = lnv_wrt_ensure_layout_(ui, n, st, cr.w);
-    LnvTextPosition pos;
-    if (layout == NULL) return 0u;
-    memset(&pos, 0, sizeof(pos));
-    if (lnv_text_layout_hit_test(layout, lnv_vec2(local_pt.x - cr.x, local_pt.y - cr.y), &pos)) {
-        if (pos.offset <= st->plain_len) return (uint32_t)pos.offset;
-    }
-    return (uint32_t)st->plain_len;
-}
-
 static void lnv_wrt_invoke_link_(LnvUi *ui, LnvNode node, LnvUiRichTextState_ *st, uint64_t link_id)
 {
     LnvRichTextLinkFn fn = st->link_fn;
@@ -488,17 +417,6 @@ static void lnv_wrt_invoke_link_(LnvUi *ui, LnvNode node, LnvUiRichTextState_ *s
     ui->callback_depth++;
     fn(user, ui, node, link_id);
     ui->callback_depth--;
-}
-
-static void lnv_wrt_set_selection_(LnvUi *ui, LnvNode node, LnvUiRichTextState_ *st,
-                                   uint32_t anchor, uint32_t caret)
-{
-    if (anchor == st->sel_anchor && caret == st->sel_caret) return;
-    st->sel_anchor = anchor;
-    st->sel_caret = caret;
-    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, NULL);
-    lnv_uisem_notify_text_sel_(ui, node);
-    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
 }
 
 /* ==== Widget Callbacks ======================================================================= */
@@ -570,22 +488,14 @@ static void lnv_wrt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
 
     /* 1. Draw selection highlight behind text. */
-    if (st->sel_anchor != st->sel_caret) {
-        uint32_t s0 = st->sel_anchor < st->sel_caret ? st->sel_anchor : st->sel_caret;
-        uint32_t s1 = st->sel_anchor > st->sel_caret ? st->sel_anchor : st->sel_caret;
-        LnvRect sbuf[32];
-        uint32_t sc = 0u;
-        bool is_heap = false;
-        LnvRect *srects = lnv_wrt_query_sel_rects_(self->ui->alloc, layout, s0, s1,
-                                                   sbuf, 32u, &sc, &is_heap);
-        LnvColor8 sel_col = lnv_w_color_with_alpha_(
-            lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu)), 0.25f);
-        LnvPaint sp = lnv_paint_solid(sel_col);
-        for (i = 0u; i < sc; ++i) {
-            LnvRect r = lnv_rect(srects[i].x + cr.x, srects[i].y + cr.y, srects[i].w, srects[i].h);
-            lnv_canvas_fill_rect(canvas, r, &sp);
-        }
-        if (is_heap) lnv_free(self->ui->alloc, srects, (size_t)sc * sizeof(LnvRect), LNV_ALIGNOF(LnvRect));
+    {
+        LnvUiTextSelView_ v;
+        memset(&v, 0, sizeof(v));
+        v.layout = layout;
+        v.text = st->plain_text;
+        v.text_len = st->plain_len;
+        v.content_rect = cr;
+        lnv_text_sel_draw_(self->ui, n, canvas, &st->sel, &v);
     }
 
     /* 2. Draw each glyph run preserving its per-span style & color. */
@@ -608,8 +518,8 @@ static void lnv_wrt_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             LnvRect fbuf[16];
             uint32_t fc = 0u;
             bool is_heap = false;
-            LnvRect *frects = lnv_wrt_query_sel_rects_(self->ui->alloc, layout, fsp->byte_start, fsp->byte_end,
-                                                       fbuf, 16u, &fc, &is_heap);
+            LnvRect *frects = lnv_text_sel_query_rects_(self->ui->alloc, layout, NULL, cr.w, fsp->byte_start,
+                                                        fsp->byte_end, fbuf, 16u, &fc, &is_heap);
             for (i = 0u; i < fc; ++i) {
                 LnvRect fr = lnv_rect(frects[i].x + cr.x, frects[i].y + cr.y, frects[i].w, frects[i].h);
                 lnv_w_draw_focus_ring_(self->ui, n, canvas, fr, lnv_corner_radii(2.0f));
@@ -625,10 +535,8 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiRichTextState_ *st = (LnvUiRichTextState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    bool sel_en;
     if (st == NULL || n == NULL || event == NULL) return false;
     if ((n->states & LNV_STATE_DISABLED) != 0u && event->type != LNV_UI_EVENT_POINTER_CANCEL) return false;
-    sel_en = lnv_wrt_selectable_(self->ui, n);
 
     if (event->type == LNV_UI_EVENT_FOCUS_GAINED) {
         if (st->link_count > 0u && st->focused_link_idx < 0) {
@@ -649,87 +557,20 @@ static bool lnv_wrt_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             }
             return true;
         }
-        if (sel_en) {
-            LnvVec2 pos = event->position;
-            uint64_t ptr_id = event->input->u.pointer.pointer_id;
-            uint32_t off;
-            (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
-            if (lnv_wrt_resolve_(self->ui, self->node, &st, &n) != LNV_OK ||
-                (n->states & LNV_STATE_DISABLED) != 0u ||
-                !lnv_wrt_selectable_(self->ui, n)) {
-                return true;
-            }
-            off = lnv_wrt_pos_at_point_(self->ui, n, st, pos);
-            st->dragging = true;
-            st->drag_pointer_id = ptr_id;
-            (void)lnv_node_capture_pointer(self->ui, self->node, st->drag_pointer_id);
-            lnv_wrt_set_selection_(self->ui, self->node, st, off, off);
-            return true;
-        }
-        return false;
     }
 
-    if (event->type == LNV_UI_EVENT_LONG_PRESS && st->dragging) {
-        lnv_uitouch_keep_(self->ui, st->drag_pointer_id); /* a finger selects from here on, it does not scroll */
-        return false;
-    }
-
-    if (event->type == LNV_UI_EVENT_POINTER_MOVE && !st->dragging) {
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE && !st->sel.dragging) {
         st->over_link = lnv_wrt_hit_test_link_sub_(self->ui, n, st, event->position) != 0u;
         return false;
     }
 
-    if (event->type == LNV_UI_EVENT_POINTER_MOVE && st->dragging && event->input != NULL &&
-        event->input->u.pointer.pointer_id == st->drag_pointer_id) {
-        uint32_t off = lnv_wrt_pos_at_point_(self->ui, n, st, event->position);
-        lnv_wrt_set_selection_(self->ui, self->node, st, st->sel_anchor, off);
-        return true;
-    }
-
-    if ((event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) &&
-        st->dragging && (event->input == NULL || event->input->u.pointer.pointer_id == st->drag_pointer_id)) {
-        st->dragging = false;
-        (void)lnv_ui_release_pointer(self->ui, st->drag_pointer_id);
+    if (lnv_text_sel_event_(self->ui, self->node, lnv_wrt_sel_query_, event)) {
         return true;
     }
 
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
         LnvKey k = event->input->u.key.key;
         LnvKeyMods mods = event->input->u.key.mods;
-        if (lnv_wrt_is_primary_mod_(mods)) {
-            if ((k == (LnvKey)'a' || k == (LnvKey)'A') && sel_en) {
-                lnv_wrt_set_selection_(self->ui, self->node, st, 0u, (uint32_t)st->plain_len);
-                return true;
-            }
-            if ((k == (LnvKey)'c' || k == (LnvKey)'C') && sel_en && st->sel_anchor != st->sel_caret) {
-                uint32_t s0 = st->sel_anchor < st->sel_caret ? st->sel_anchor : st->sel_caret;
-                uint32_t s1 = st->sel_anchor > st->sel_caret ? st->sel_anchor : st->sel_caret;
-                if (self->ui->has_host && self->ui->host.set_clipboard_text != NULL &&
-                    s1 <= st->plain_len && s0 < s1) {
-                    size_t clen = s1 - s0;
-                    char *cbuf = (char *)lnv_alloc(self->ui->alloc, clen + 1u, 1u);
-                    if (cbuf != NULL) {
-                        memcpy(cbuf, st->plain_text + s0, clen);
-                        cbuf[clen] = '\0';
-                        (void)self->ui->host.set_clipboard_text(self->ui->host.user, cbuf);
-                        lnv_free(self->ui->alloc, cbuf, clen + 1u, 1u);
-                    }
-                }
-                return true;
-            }
-        }
-        if (sel_en && (mods & LNV_MOD_SHIFT) != 0u) {
-            if (k == LNV_KEY_LEFT) {
-                uint32_t nxt = (uint32_t)lnv_text_prev_grapheme(st->plain_text, st->plain_len, st->sel_caret);
-                lnv_wrt_set_selection_(self->ui, self->node, st, st->sel_anchor, nxt);
-                return true;
-            }
-            if (k == LNV_KEY_RIGHT) {
-                uint32_t nxt = (uint32_t)lnv_text_next_grapheme(st->plain_text, st->plain_len, st->sel_caret);
-                lnv_wrt_set_selection_(self->ui, self->node, st, st->sel_anchor, nxt);
-                return true;
-            }
-        }
         if (st->link_count > 0u) {
             if (k == LNV_KEY_TAB) {
                 if ((mods & LNV_MOD_SHIFT) != 0u) {
@@ -790,19 +631,10 @@ static LnvResult lnv_wrt_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     LnvTextLayout *layout;
     if (st == NULL || n == NULL || io_info == NULL) return LNV_ERR_STALE_HANDLE;
     if (sub_id == 0u) {
-        if (lnv_wrt_selectable_(self->ui, n)) {
-            uint32_t s0 = st->sel_anchor < st->sel_caret ? st->sel_anchor : st->sel_caret;
-            uint32_t s1 = st->sel_anchor > st->sel_caret ? st->sel_anchor : st->sel_caret;
-            if (s0 > st->plain_len) s0 = (uint32_t)st->plain_len;
-            if (s1 > st->plain_len) s1 = (uint32_t)st->plain_len;
-            io_info->text_sel_start = s0;
-            io_info->text_sel_end = s1;
-            io_info->has_text_selection = true;
-        } else {
-            io_info->text_sel_start = 0u;
-            io_info->text_sel_end = 0u;
-            io_info->has_text_selection = false;
-        }
+        LnvUiTextSel_ *sel = NULL;
+        LnvUiTextSelView_ v;
+        if (!lnv_wrt_sel_query_(self->ui, self->node, false, &sel, &v)) return LNV_ERR_STALE_HANDLE;
+        lnv_text_sel_sem_info_(sel, &v, io_info);
         return LNV_OK;
     }
     sp = lnv_wrt_span_by_link_sub_(st, sub_id);
@@ -864,105 +696,29 @@ static LnvResult lnv_wrt_sem_unit_range_(const LnvWidgetSelf *self, uint32_t sub
                                          uint32_t unit, uint32_t byte_offset,
                                          uint32_t *out_start_byte, uint32_t *out_end_byte)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvUiRichTextState_ *st = (LnvUiRichTextState_ *)self->state;
-    uint32_t total_len;
+    LnvUiTextSelView_ v;
     LNV_UNUSED(sub_id);
-    if (n == NULL || st == NULL || out_start_byte == NULL || out_end_byte == NULL || unit > 1u ||
-        !lnv_wrt_is_cp_boundary_(st->plain_text, st->plain_len, byte_offset)) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-    total_len = (uint32_t)st->plain_len;
-    if (total_len == 0u) {
-        *out_start_byte = 0u;
-        *out_end_byte = 0u;
-        return LNV_OK;
-    }
-    if (unit == 0u) {
-        LnvRect cr = lnv_w_content_rect_(n, n->layout.bounds);
-        LnvTextLayout *layout = lnv_wrt_ensure_layout_(self->ui, n, st, cr.w);
-        if (layout != NULL) {
-            LnvTextMetrics tm;
-            uint32_t li;
-            lnv_text_layout_metrics(layout, &tm);
-            for (li = 0u; li < tm.line_count; ++li) {
-                LnvTextLine tl;
-                if (lnv_text_layout_line(layout, li, &tl)) {
-                    if ((size_t)byte_offset >= tl.start &&
-                        ((size_t)byte_offset < tl.end || li + 1u == tm.line_count)) {
-                        *out_start_byte = (uint32_t)tl.start;
-                        *out_end_byte = (uint32_t)tl.end;
-                        return LNV_OK;
-                    }
-                }
-            }
-        }
-    }
-    {
-        uint32_t pos = (byte_offset == total_len) ? (total_len - 1u) : byte_offset;
-        uint32_t s = pos;
-        uint32_t e = pos;
-        while (s > 0u && st->plain_text[s - 1u] != '\n') --s;
-        while (e < total_len && st->plain_text[e] != '\n') ++e;
-        if (e < total_len && st->plain_text[e] == '\n') ++e;
-        *out_start_byte = s;
-        *out_end_byte = e;
-    }
-    return LNV_OK;
+    if (!lnv_wrt_sel_query_(self->ui, self->node, false, NULL, &v)) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_text_sel_sem_unit_range_(&v, unit, byte_offset, out_start_byte, out_end_byte);
 }
 
 static LnvResult lnv_wrt_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
                                     uint32_t start_byte, uint32_t end_byte,
                                     LnvRect *out_rects, uint32_t max_rects, uint32_t *out_total)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvUiRichTextState_ *st = (LnvUiRichTextState_ *)self->state;
-    LnvRect cr;
-    LnvTextLayout *layout;
-    uint32_t rc, i;
+    LnvUiTextSelView_ v;
     LNV_UNUSED(sub_id);
-    if (n == NULL || st == NULL || start_byte > end_byte ||
-        !lnv_wrt_is_cp_boundary_(st->plain_text, st->plain_len, start_byte) ||
-        !lnv_wrt_is_cp_boundary_(st->plain_text, st->plain_len, end_byte)) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-    cr = lnv_w_content_rect_(n, lnv_node_window_bounds(self->ui, self->node));
-    if (start_byte == end_byte || cr.w <= 0.0f || cr.h <= 0.0f) {
-        *out_total = 0u;
-        return LNV_OK;
-    }
-    layout = lnv_wrt_ensure_layout_(self->ui, n, st, cr.w);
-    if (layout == NULL) {
-        if (max_rects > 0u && out_rects != NULL) out_rects[0] = cr;
-        *out_total = 1u;
-        return LNV_OK;
-    }
-    rc = lnv_text_layout_selection_rects(layout, start_byte, end_byte, out_rects, max_rects);
-    for (i = 0u; i < rc && i < max_rects && out_rects != NULL; ++i) {
-        out_rects[i].x += cr.x;
-        out_rects[i].y += cr.y;
-    }
-    *out_total = rc;
-    return LNV_OK;
+    if (!lnv_wrt_sel_query_(self->ui, self->node, true, NULL, &v)) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_text_sel_sem_rects_(self->ui, &v, start_byte, end_byte, out_rects, max_rects, out_total);
 }
 
 static LnvResult lnv_wrt_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_id,
                                        LnvVec2 point_dip, uint32_t *out_byte_offset)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    LnvUiRichTextState_ *st = (LnvUiRichTextState_ *)self->state;
-    LnvRect cr;
+    LnvUiTextSelView_ v;
     LNV_UNUSED(sub_id);
-    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
-    LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
-    cr = lnv_w_content_rect_(n, wb);
-    if (point_dip.x < cr.x || point_dip.x > cr.x + cr.w ||
-        point_dip.y < cr.y || point_dip.y > cr.y + cr.h) {
-        return LNV_ERR_INVALID_ARGUMENT;
-    }
-    *out_byte_offset = lnv_wrt_pos_at_point_(self->ui, n, st,
-                                             lnv_vec2(point_dip.x - wb.x, point_dip.y - wb.y));
-    return LNV_OK;
+    if (!lnv_wrt_sel_query_(self->ui, self->node, true, NULL, &v)) return LNV_ERR_STALE_HANDLE;
+    return lnv_text_sel_sem_hit_test_(&v, point_dip, out_byte_offset);
 }
 
 /* ==== Public C API (ui_pro.h) ================================================================ */
@@ -1046,10 +802,10 @@ LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node, const LnvRichTextSpan
     st->plain_text = new_plain;
     st->plain_len = total_bytes;
     st->plain_cap = new_plain_cap;
-    st->sel_anchor = 0u;
-    st->sel_caret = 0u;
+    st->sel.anchor = 0u;
+    st->sel.caret = 0u;
 
-    lnv_wrt_sync_focusability_(ui, node);
+    lnv_text_sel_sync_focusability_(ui, node, lnv_wrt_sel_query_);
     lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
     return LNV_OK;
 }
@@ -1102,11 +858,11 @@ LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
 static void lnv_wrt_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
 {
     LnvUiRichTextState_ *st = (LnvUiRichTextState_ *)self->state;
-    if (st == NULL || st->internal_prop_write) return;
+    if (st == NULL || st->sel.internal_prop_write) return;
     if (prop == LNV_PROP_SELECTABLE) {
-        lnv_wrt_sync_focusability_(self->ui, self->node);
+        lnv_text_sel_sync_focusability_(self->ui, self->node, lnv_wrt_sel_query_);
     } else if (prop == LNV_PROP_TAB_INDEX) {
-        st->forced_neg_tab_index = false;
+        st->sel.forced_neg_tab_index = false;
     }
 }
 
@@ -1122,7 +878,7 @@ static const LnvWidgetCallbacks lnv_cb_rich_text_ = {
 static LnvSystemCursor lnv_wrt_cursor_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiRichTextState_ *st = (const LnvUiRichTextState_ *)n->widget_state;
-    if (st->over_link && st->link_count > 0u && !st->dragging) return LNV_CURSOR_POINTER;
+    if (st->over_link && st->link_count > 0u && !st->sel.dragging) return LNV_CURSOR_POINTER;
     return lnv_wrt_selectable_(ui, n) ? LNV_CURSOR_TEXT : LNV_CURSOR_DEFAULT;
 }
 

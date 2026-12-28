@@ -114,6 +114,7 @@
 #  include "../../src/ui/ui_reorder.c"
 #  include "../../src/ui/ui_list_move.c"
 #  include "../../src/ui/widgets/widget_common.c"
+#  include "../../src/ui/widgets/text_select.c"
 #  include "../../src/ui/widgets/widget_basic.c"
 #  include "../../src/ui/widgets/widget_controls.c"
 #  include "../../src/ui/widgets/widget_media.c"
