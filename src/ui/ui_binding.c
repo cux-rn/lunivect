@@ -785,6 +785,7 @@ typedef struct LnvUiBindEntry_ {
     bool subscribed;
     bool dirty;
     bool suppress_echo;
+    bool echo_seen;
     bool cycle_reported;
 } LnvUiBindEntry_;
 
@@ -808,20 +809,25 @@ static LnvUiBindEntry_ *lnv_uibind_get_(const LnvUi *ui, LnvSubscription h)
     return slot != NULL ? *slot : NULL;
 }
 
+static void lnv_uibind_mark_dirty_(LnvUi *ui, LnvUiBindEntry_ *be)
+{
+    if (!be->dirty) {
+        /* If it cannot be queued, the next flush looks through all bindings for the dirty ones. */
+        be->dirty = true;
+        if (lnv_vec_push(&ui->dirty_bindings, &be->self_handle) != LNV_OK) ui->bind_overflow = true;
+    }
+}
+
 static void lnv_uibind_model_changed_cb_(void *user, const char *path)
 {
     LnvUiBindEntry_ *be = (LnvUiBindEntry_ *)user;
     LNV_UNUSED(path);
     if (be == NULL || be->ui == NULL) return;
     if (be->suppress_echo) {
-        be->suppress_echo = false;
+        be->echo_seen = true;
         return;
     }
-    if (!be->dirty) {
-        /* If it cannot be queued, the next flush looks through all bindings for the dirty ones. */
-        be->dirty = true;
-        if (lnv_vec_push(&be->ui->dirty_bindings, &be->self_handle) != LNV_OK) be->ui->bind_overflow = true;
-    }
+    lnv_uibind_mark_dirty_(be->ui, be);
 }
 
 /* `be` may be the caller's stack copy (ONE_TIME, self_handle == {0}). The model and converter are user code:
@@ -1106,6 +1112,90 @@ bool lnv_uibind_is_dirty_(const LnvUi *ui, LnvNode node, LnvPropId prop_id)
     return false;
 }
 
+static LnvResult lnv_uibind_push_entry_(LnvUi *ui, LnvSubscription bh, const LnvValue *val)
+{
+    LnvUiBindEntry_ *be = lnv_uibind_get_(ui, bh);
+    char path[LNV_UI_MAX_BINDING_PATH + 1u]; /* the model may still need it when `be` is gone */
+    LnvValue conv_val, written_v;
+    const LnvValue *out_v = val;
+    LnvUiStoredVal_ saved_sv;
+    LnvResult sr;
+    bool has_saved = false;
+    bool echo;
+
+    if (be == NULL || be->model == NULL || be->model->vtbl == NULL || be->model->vtbl->set == NULL) {
+        return LNV_OK;
+    }
+    /* The converter and model->set are user code and may cancel this binding (freeing `be`): look it
+       up again by handle after each call (ui_internal.h, re-entrancy rules). */
+    if (be->convert != NULL) {
+        LnvResult cr;
+        memset(&conv_val, 0, sizeof(conv_val));
+        ui->callback_depth++;
+        cr = be->convert(be->user, val, &conv_val, true);
+        ui->callback_depth--;
+        be = lnv_uibind_get_(ui, bh);
+        if (be == NULL) return LNV_OK;
+        if (cr != LNV_OK) {
+            LNV_LOG_WARNF(ui->ctx, "ui", "binding convert(to_model) failed for path '%s' (err=%d)",
+                          be->path, (int)cr);
+            return cr == LNV_ERR_OUT_OF_MEMORY ? cr : LNV_OK;
+        }
+        out_v = &conv_val;
+    }
+
+    memset(&saved_sv, 0, sizeof(saved_sv));
+    if (lnv_uival_copy_in_(ui, out_v, &saved_sv) == LNV_OK) {
+        has_saved = true;
+        lnv_uival_materialize_(ui, &saved_sv, &written_v);
+        out_v = &written_v;
+    } else {
+        /* OOM while copying a non-scalar converted value: let set() still run if caller's value is usable,
+         * or propagate OOM when KI-2165 retry is enabled. */
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    be->dirty = false;
+    be->suppress_echo = true;
+    be->echo_seen = false;
+    memcpy(path, be->path, strlen(be->path) + 1u);
+    ui->callback_depth++;
+    sr = be->model->vtbl->set(be->model, path, out_v);
+    ui->callback_depth--;
+    be = lnv_uibind_get_(ui, bh);
+    if (be == NULL) {
+        if (has_saved) lnv_uival_free_(ui, &saved_sv);
+        return LNV_OK;
+    }
+    echo = be->echo_seen;
+    be->suppress_echo = false;
+    be->echo_seen = false;
+
+    if (sr == LNV_ERR_OUT_OF_MEMORY) {
+        /* RFC-0011 §9 Rule 3: OOM is not a rejection (handled by retry_write in KI-2165). */
+    } else if (sr != LNV_OK) {
+        /* RFC-0011 §9 Rule 2 (KI-2138): model rejected set -> restore model's value on next update. */
+        lnv_uibind_mark_dirty_(ui, be);
+    } else if (echo && be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->get != NULL) {
+        /* Model notified during set: verify get() matches what was written, else restore on next update. */
+        LnvValue got_val;
+        LnvResult gr;
+        memset(&got_val, 0, sizeof(got_val));
+        ui->callback_depth++;
+        gr = be->model->vtbl->get(be->model, path, &got_val);
+        ui->callback_depth--;
+        be = lnv_uibind_get_(ui, bh);
+        if (be != NULL && gr == LNV_OK && has_saved) {
+            lnv_uival_materialize_(ui, &saved_sv, &written_v);
+            if (!lnv_uival_pub_equals_(&got_val, &written_v)) {
+                lnv_uibind_mark_dirty_(ui, be);
+            }
+        }
+    }
+    if (has_saved) lnv_uival_free_(ui, &saved_sv);
+    return sr;
+}
+
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val)
 {
     LnvUiNode_ *n;
@@ -1120,35 +1210,7 @@ void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const L
             /* RFC-0011 §9 Rule 4 (KI-2002): while update is delivering model values to widgets,
              * do not write back to a binding that already has a newer model value waiting. */
             if (ui->bind_flushing && be->dirty) return;
-            /* The converter and model->set are user code and may cancel this binding (freeing `be`): look it
-               up again by handle after each call (ui_internal.h, re-entrancy rules). */
-            if (be->model != NULL && be->model->vtbl != NULL && be->model->vtbl->set != NULL) {
-                char path[LNV_UI_MAX_BINDING_PATH + 1u]; /* the model may still need it when `be` is gone */
-                LnvValue conv_val;
-                const LnvValue *out_v = val;
-                if (be->convert != NULL) {
-                    LnvResult cr;
-                    memset(&conv_val, 0, sizeof(conv_val));
-                    ui->callback_depth++;
-                    cr = be->convert(be->user, val, &conv_val, true);
-                    ui->callback_depth--;
-                    be = lnv_uibind_get_(ui, cur);
-                    if (be == NULL) return;
-                    if (cr != LNV_OK) {
-                        LNV_LOG_WARNF(ui->ctx, "ui", "binding convert(to_model) failed for path '%s' (err=%d)",
-                                      be->path, (int)cr);
-                        return;
-                    }
-                    out_v = &conv_val;
-                }
-                be->suppress_echo = true;
-                memcpy(path, be->path, strlen(be->path) + 1u);
-                ui->callback_depth++;
-                (void)be->model->vtbl->set(be->model, path, out_v);
-                ui->callback_depth--;
-                be = lnv_uibind_get_(ui, cur);
-                if (be != NULL) be->suppress_echo = false;
-            }
+            (void)lnv_uibind_push_entry_(ui, cur, val);
             return;
         }
         cur = be->next_node_bind;

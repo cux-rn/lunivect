@@ -647,9 +647,12 @@ static void test_binding_batching_two_way_converter_and_clear(void)
     cm.set_calls = 0u;
     LNV_CHECK_OK(lnv_node_set_float(ui, n2, LNV_PROP_OPACITY, 0.35f));
     LNV_CHECK_EQ_U64(cm.set_calls, 1u);
+    /* RFC-0011 §9 Rule 2 (KI-2138): set() notified, so one get() checks whether the model kept 0.7f. */
+    LNV_CHECK_EQ_U64(cm.get_calls, 1u);
     LNV_CHECK_OK(lnv_store_get(st, "scaled", &v));
     LNV_CHECK_NEAR(v.u.f, 0.7f, 1e-5f); /* 0.35 * 2.0 */
-    /* Echo from store_set MUST have been suppressed: update must perform 0 pulls! */
+    /* Echo from store_set matched written value and was suppressed: update must perform 0 pulls! */
+    cm.get_calls = 0u;
     p5_step(ui, 800.0f, 600.0f, 20 * LNV_NS_PER_MS);
     LNV_CHECK_EQ_U64(cm.get_calls, 0u);
 
@@ -2855,6 +2858,7 @@ typedef struct RandBindModel_ {
     uint32_t set_calls[4];
     uint32_t notify_calls[4];
     int next_set_mode;
+    bool fail_get;
     RbSub_ subs[64];
     uint64_t next_token;
 } RandBindModel_;
@@ -2896,7 +2900,7 @@ static LnvResult rb_get_(LnvModel *model, const char *path, LnvValue *out_value)
     RandBindModel_ *m = (RandBindModel_ *)model;
     int pi = rb_path_idx_(path);
     memset(out_value, 0, sizeof(*out_value));
-    if (pi == 4) return LNV_ERR_IO;
+    if (pi == 4 || m->fail_get) return LNV_ERR_IO;
     if (pi == 5) {
         out_value->type = LNV_VALUE_BOOL;
         out_value->u.b = true;
@@ -3250,6 +3254,103 @@ static void test_binding_pending_model_value_not_overwritten_during_flush(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2138 (RFC-0011 §9 Rule 2): when model->set fails (non-OOM) or notifies during set while get()
+ * differs from what was written, the next update restores the model's value; if get() also fails,
+ * the widget keeps its value. */
+static void test_binding_model_reject_or_modify_restores_widget(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode tv, p0, p1;
+    RandBindModel_ m;
+    LnvBindingDesc bd = lnv_binding_desc_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+
+    tv.id = 0u;
+    p0.id = 0u;
+    p1.id = 0u;
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p0) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tv));
+    LNV_CHECK_OK(lnv_node_append(ui, tv, p0));
+    LNV_CHECK_OK(lnv_node_append(ui, tv, p1));
+
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &rb_model_vtbl_;
+    m.vals[0] = 0;
+
+    bd.model = &m.base;
+    bd.path = "p0";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, tv, LNV_PROP_SELECTED_INDEX, &bd, NULL));
+    p5_step(ui, 300.0f, 120.0f, 16000000LL);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, tv, LNV_PROP_SELECTED_INDEX), 0);
+
+    /* 1. Model set() returns LNV_ERR_UNSUPPORTED -> next update restores 0. */
+    m.next_set_mode = RB_SET_REJECT_ERR;
+    LNV_CHECK_OK(lnv_node_set_int(ui, tv, LNV_PROP_SELECTED_INDEX, 1));
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    p5_step(ui, 300.0f, 120.0f, 32000000LL);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, tv, LNV_PROP_SELECTED_INDEX), 0);
+
+    /* 2. Model set() returns LNV_OK, keeps 0, and notifies during set -> next update restores 0. */
+    m.next_set_mode = RB_SET_REJECT_SILENT_NOTIFY;
+    LNV_CHECK_OK(lnv_node_set_int(ui, tv, LNV_PROP_SELECTED_INDEX, 1));
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    p5_step(ui, 300.0f, 120.0f, 48000000LL);
+    LNV_CHECK_EQ_INT(lnv_node_get_int(ui, tv, LNV_PROP_SELECTED_INDEX), 0);
+
+    /* 3. Model set() returns LNV_OK, writes another value (0->1 modified to 0) and notifies -> widget gets model's value. */
+    {
+        LnvNode box;
+        LnvWidgetClassId wid = 0u;
+        LnvPropertyDesc pdesc;
+        LnvWidgetClassDesc wdesc;
+        LnvPropId pid = 0u;
+        memset(&pdesc, 0, sizeof(pdesc));
+        pdesc.name = "rejVal2138";
+        pdesc.type = LNV_VALUE_INT32;
+        pdesc.flags = LNV_PROP_BINDABLE;
+        pdesc.default_value.type = LNV_VALUE_INT32;
+        pdesc.default_value.u.i = 5;
+        pdesc.min_value = -100.0f;
+        pdesc.max_value = 100.0f;
+        memset(&wdesc, 0, sizeof(wdesc));
+        wdesc.size = (uint32_t)sizeof(wdesc);
+        wdesc.name = "RejBox2138";
+        wdesc.properties = &pdesc;
+        wdesc.property_count = 1u;
+        LNV_REQUIRE(lnv_ui_register_widget(ui, &wdesc, &wid) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_find_property(ui, "rejVal2138", &pid) == LNV_OK);
+        box.id = 0u;
+        LNV_REQUIRE(lnv_node_create(ui, wid, &box) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), box));
+        m.vals[1] = 10;
+        bd.path = "p1";
+        LNV_CHECK_OK(lnv_node_bind(ui, box, pid, &bd, NULL));
+
+        m.next_set_mode = RB_SET_MODIFY_NOTIFY; /* writes 20 -> model stores 21 and notifies */
+        LNV_CHECK_OK(lnv_node_set_int(ui, box, pid, 20));
+        p5_step(ui, 300.0f, 120.0f, 64000000LL);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, pid), 21);
+
+        /* 4. set() fails AND get() fails -> widget keeps its current value (25). */
+        m.next_set_mode = RB_SET_REJECT_ERR;
+        m.fail_get = true;
+        LNV_CHECK_OK(lnv_node_set_int(ui, box, pid, 25));
+        p5_step(ui, 300.0f, 120.0f, 80000000LL);
+        LNV_CHECK_EQ_INT(lnv_node_get_int(ui, box, pid), 25);
+        m.fail_get = false;
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -3266,6 +3367,7 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.write_back_uses_clamped_value", test_binding_write_back_uses_clamped_value},
     {"ui.binding.pending_model_value_not_overwritten_during_flush",
      test_binding_pending_model_value_not_overwritten_during_flush},
+    {"ui.binding.model_reject_or_modify_restores_widget", test_binding_model_reject_or_modify_restores_widget},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 
