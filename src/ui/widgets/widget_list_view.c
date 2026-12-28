@@ -123,6 +123,13 @@ typedef struct LnvUiListViewState_ {
     /* Row motion tracking (RFC-0047; no-op when ui->motion == NULL). */
     double mot_last_scroll;
     bool mot_batch_open;
+
+    /* Sticky group header (RFC-0050 §3). */
+    uint32_t sticky_index;
+    LnvNode sticky_node;
+    LnvRect sticky_rect;
+    bool sticky_active;
+    bool sticky_bad_logged;
 } LnvUiListViewState_;
 
 /* ==== Property Queries ======================================================================= */
@@ -733,12 +740,42 @@ static void lnv_wlv_bind_node_(LnvUi *ui, LnvUiListViewState_ *st, LnvNode node,
     ui->in_layout_depth = saved_lay;
 }
 
+static void lnv_wlv_sticky_clear_node_(LnvUi *ui, LnvNode node)
+{
+    LnvUiNode_ *in = lnv_ui_get_node_(ui, node);
+    if (in != NULL) in->layout_cache.sticky &= (uint8_t)(0xFFu ^ LNV_UI_STICKY_STUCK_);
+}
+
+static LNV_UI_NOINLINE_ uint32_t lnv_wlv_header_of_(const LnvUi *ui, LnvUiListViewState_ *st, uint32_t idx)
+{
+    uint32_t h;
+    if (!st->has_delegate || st->delegate.header_of == NULL || st->model == NULL || idx >= st->cached_count) {
+        return LNV_LIST_NO_INDEX;
+    }
+    ui->self_mut->callback_depth++;
+    st->delegate_depth++;
+    h = st->delegate.header_of(st->model, idx, st->delegate.user);
+    st->delegate_depth--;
+    ui->self_mut->callback_depth--;
+    if (h == LNV_LIST_NO_INDEX) return LNV_LIST_NO_INDEX;
+    if (h > idx || h >= st->cached_count) {
+        if (!st->sticky_bad_logged) {
+            st->sticky_bad_logged = true;
+            LNV_LOG_WARNF(ui->ctx, "ui", "ListView: header_of(%u) returned %u (> index or >= count %u); ignoring",
+                          (unsigned)idx, (unsigned)h, (unsigned)st->cached_count);
+        }
+        return LNV_LIST_NO_INDEX;
+    }
+    return h;
+}
+
 static bool lnv_wlv_recycle_one_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t view_type, LnvNode node,
                                  uint32_t max_pool, bool allow_exit, uint64_t key, bool from_reset)
 {
     LnvNode list_h = st->self_node;
     LnvUiListPoolBucket_ *b;
     uint32_t saved_lay = ui->in_layout_depth;
+    lnv_wlv_sticky_clear_node_(ui, node);
     if (st->has_delegate && st->delegate.unbind_item != NULL) {
         ui->in_layout_depth = 0u;
         ui->callback_depth++;
@@ -779,6 +816,13 @@ static LNV_UI_NOINLINE_ void lnv_wlv_mot_push_(LnvUi *ui, LnvUiListViewState_ *s
         LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
         uint32_t fl = after ? LNV_MOT_ROW_AFTER : 0u;
         if (!after && a->pending_recycle) continue;
+        if (st->sticky_active && a->index == st->sticky_index) {
+            if (after) {
+                a->mot_kept = a->mot_moved = a->mot_from_reset = false;
+                ui->motion->hooks->forget(ui, a->node);
+            }
+            continue;
+        }
         if (after) {
             if (a->mot_kept) fl |= LNV_MOT_ROW_KEPT;
             if (a->mot_moved) fl |= LNV_MOT_ROW_MOVED;
@@ -951,30 +995,40 @@ static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ 
 }
 
 /* Where the list has to be for item `idx` to be shown at `align`. */
-static double lnv_wlv_pos_for_item_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiListViewState_ *st, uint32_t idx,
+static double lnv_wlv_pos_for_item_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiListViewState_ *st, uint32_t idx,
                                     LnvListScrollAlign align)
 {
     LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
     double row_top = lnv_wlv_offset_of_(st, &g, idx / g.cols);
     double row_ext = lnv_wlv_row_extent_(st, &g, idx / g.cols);
     double avail = lnv_wlv_room_(ui, n, st).avail;
+    double pad_top = 0.0;
     double target;
 
+    if (!lnv_wlv_is_horizontal_(ui, n) && !g.grid && st->has_delegate && st->delegate.header_of != NULL &&
+        (align == LNV_LIST_SCROLL_START || align == LNV_LIST_SCROLL_NEAREST)) {
+        uint32_t hdr = lnv_wlv_header_of_(ui, st, idx);
+        if (hdr != LNV_LIST_NO_INDEX && hdr != idx) {
+            double hdr_h = lnv_wlv_row_extent_(st, &g, hdr);
+            if (hdr_h > 0.0 && hdr_h < avail) pad_top = hdr_h;
+        }
+    }
+
     if (align == LNV_LIST_SCROLL_START) {
-        target = row_top;
+        target = row_top - pad_top;
     } else if (align == LNV_LIST_SCROLL_CENTER) {
         target = row_top - 0.5 * (avail - row_ext);
     } else if (align == LNV_LIST_SCROLL_END) {
         target = row_top + row_ext - avail;
     } else {
-        target = lnv_uiscroll_nearest_(st->scroll_pos_d, row_top, row_top + row_ext, avail);
+        target = lnv_uiscroll_nearest_(st->scroll_pos_d, row_top - pad_top, row_top + row_ext - pad_top, avail - pad_top);
     }
     return fmin(fmax(0.0, target), lnv_wlv_max_scroll_(ui, n, st));
 }
 
 static void lnv_wlv_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
 {
-    const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
+    LnvUiListViewState_ *st = (LnvUiListViewState_ *)n->widget_state;
     int axis = lnv_wlv_is_horizontal_(ui, n) ? 0 : 1;
     double max_s = lnv_wlv_max_scroll_(ui, n, st);
     double pos = fmin(st->scroll_pos_d, max_s);
@@ -1239,6 +1293,9 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
     LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
     size_t i;
     lnv_wlv_mot_begin_(ui, n, st, NULL);
+    st->sticky_index = LNV_LIST_NO_INDEX;
+    st->sticky_node.id = 0u;
+    st->sticky_active = false;
     st->goal_index = LNV_LIST_NO_INDEX;
     st->read_anew = true;
 
@@ -1383,6 +1440,7 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         (void)lnv_w_list_ranges_change_(&st->sel_ranges, &st->sel_ranges_tmp, c);
         if (st->primary_index != LNV_LIST_NO_INDEX && st->primary_index >= idx) st->primary_index += cnt;
         if (st->focused_index != LNV_LIST_NO_INDEX && st->focused_index >= idx) st->focused_index += cnt;
+        if (st->sticky_index != LNV_LIST_NO_INDEX && st->sticky_index >= idx) st->sticky_index += cnt;
         if (st->has_anchor && idx <= st->anchor_index) {
             st->anchor_index += cnt;
             lnv_wlv_set_scroll_d_(ui, n, st, st->scroll_pos_d - anchor_was +
@@ -1449,6 +1507,15 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
                 st->late_keys |= LNV_WLV_KEY_FOCUS;
             } else if (st->focused_index >= end_excl) {
                 st->focused_index -= cnt;
+            }
+        }
+        if (st->sticky_index != LNV_LIST_NO_INDEX) {
+            if (st->sticky_index >= idx && st->sticky_index < end_excl) {
+                st->sticky_index = LNV_LIST_NO_INDEX;
+                st->sticky_node.id = 0u;
+                st->sticky_active = false;
+            } else if (st->sticky_index >= end_excl) {
+                st->sticky_index -= cnt;
             }
         }
         if (st->has_anchor) {
@@ -1559,6 +1626,9 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         }
         if (st->focused_index != LNV_LIST_NO_INDEX) {
             st->focused_index = lnv_wlv_map_move_index_(st->focused_index, from, cnt, to);
+        }
+        if (st->sticky_index != LNV_LIST_NO_INDEX) {
+            st->sticky_index = lnv_wlv_map_move_index_(st->sticky_index, from, cnt, to);
         }
         if (use_anchor_for_move && st->has_anchor && st->anchor_index < old_count) {
             double anchor_off_after;
@@ -1782,7 +1852,8 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     LnvThickness ins = lnv_uiscroll_insets_(ui, n);
     double max_s, pos, share = 0.0, overscan, keep_lo, keep_hi, view_lo;
     uint32_t first_row, last_row, first_idx, last_idx, vis_est, pool_cap, idx;
-    bool cut = false, moved;
+    uint32_t top_vis = 0u, sticky_idx = LNV_LIST_NO_INDEX;
+    bool cut = false, moved, use_sticky, extra_sticky;
     size_t i;
 
     st->last_content = content_rect;
@@ -1793,6 +1864,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
 
     if (count == 0u || !st->has_delegate || st->delegate.create_item == NULL || st->model == NULL || vp_main <= 0.0 ||
         vp_cross <= 0.0) {
+        st->sticky_index = LNV_LIST_NO_INDEX;
+        st->sticky_node.id = 0u;
+        st->sticky_active = false;
         lnv_wlv_recycle_all_active_(ui, st, false);
         st->sb_visible = lnv_uisb_wanted_(ui, n, false);
         lnv_wlv_mot_commit_(ui, st, horiz, 1u);
@@ -1853,11 +1927,25 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     pool_cap = vis_est * 2u;
     if (pool_cap < 64u) pool_cap = 64u;
 
+    /* RFC-0050 §3: single-column vertical ListView with header_of keeps the top visible group's header realized. */
+    use_sticky = (!horiz && !g.grid && st->has_delegate && st->delegate.header_of != NULL);
+    if (use_sticky) {
+        double vis_s = fmax(0.0, st->scroll_pos_d + st->over);
+        top_vis = lnv_wlv_row_at_(st, &g, count, vis_s);
+        if (top_vis + 1u < count && lnv_wlv_offset_of_(st, &g, top_vis) + lnv_wlv_row_extent_(st, &g, top_vis) <= vis_s) {
+            top_vis++;
+        }
+        sticky_idx = lnv_wlv_header_of_(ui, st, top_vis);
+    }
+    extra_sticky = (sticky_idx != LNV_LIST_NO_INDEX && sticky_idx < first_idx);
+
     st->in_sync_or_flush = true;
-    /* Pass 1: mark active entries that remain in [first_idx, last_idx] with matching view_type; recycle others. */
+    /* Pass 1: mark active entries that remain in [first_idx, last_idx] (or are the stuck header) with matching view_type. */
     for (i = 0u; i < st->active.count; ++i) {
         LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-        bool in_range = (!a->pending_recycle && a->index >= first_idx && a->index <= last_idx);
+        bool in_range = (!a->pending_recycle &&
+                         ((a->index >= first_idx && a->index <= last_idx) ||
+                          (sticky_idx != LNV_LIST_NO_INDEX && a->index == sticky_idx)));
         uint32_t vt = in_range ? lnv_wlv_model_view_type_(st, a->index) : 0u;
         if (in_range && vt == a->view_type) {
             a->keep = true;
@@ -1874,9 +1962,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         }
     }
 
-    /* Pass 2: build sorted active_tmp for [first_idx, last_idx], reusing kept or pooled nodes (0 allocs when warm). */
+    /* Pass 2: build sorted active_tmp for {sticky_idx} U [first_idx, last_idx], reusing kept or pooled nodes. */
     st->active_tmp.count = 0u;
-    if (lnv_vec_reserve(&st->active_tmp, (size_t)(last_idx - first_idx + 1u)) != LNV_OK) {
+    if (lnv_vec_reserve(&st->active_tmp, (size_t)(last_idx - first_idx + 1u) + (extra_sticky ? 1u : 0u)) != LNV_OK) {
         /* Pass 1 already recycled the entries it did not keep: drop them, or the next frame recycles their
            nodes again and the pool holds them twice. The kept entries stay in index order. */
         size_t w = 0u;
@@ -1893,7 +1981,11 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         return;
     }
 
-    for (idx = first_idx; idx <= last_idx; ++idx) {
+    {
+        uint32_t total_steps = (last_idx - first_idx + 1u) + (extra_sticky ? 1u : 0u);
+        uint32_t step_k;
+        for (step_k = 0u; step_k < total_steps; ++step_k) {
+            idx = (extra_sticky && step_k == 0u) ? sticky_idx : (first_idx + step_k - (extra_sticky ? 1u : 0u));
         LnvUiListActive_ *existing = lnv_wlv_find_active_(st, idx);
         LnvUiListActive_ entry;
         bool need_bind = false;
@@ -1966,7 +2058,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         st->delegate_depth--;
 
         (void)lnv_vec_push(&st->active_tmp, &entry);
-        if (idx == last_idx) break;
+        }
     }
 
     st->needs_rebind_all = false;
@@ -2066,9 +2158,65 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         }
     }
 
+    /* Compute final sticky header placement (including push-out by the next group's header) after Pass 3 measurements. */
+    st->sticky_index = LNV_LIST_NO_INDEX;
+    st->sticky_node.id = 0u;
+    st->sticky_active = false;
+    memset(&st->sticky_rect, 0, sizeof(st->sticky_rect));
+    if (use_sticky) {
+        double vis_s = fmax(0.0, st->scroll_pos_d + st->over);
+        uint32_t top_after = lnv_wlv_row_at_(st, &g, count, vis_s);
+        LnvUiListActive_ *sa;
+        if (top_after + 1u < count && lnv_wlv_offset_of_(st, &g, top_after) + lnv_wlv_row_extent_(st, &g, top_after) <= vis_s) {
+            top_after++;
+        }
+        if (top_after != top_vis) {
+            uint32_t new_hdr = lnv_wlv_header_of_(ui, st, top_after);
+            if (new_hdr != sticky_idx) {
+                if (new_hdr != LNV_LIST_NO_INDEX && lnv_wlv_find_active_(st, new_hdr) == NULL) st->pending_work = true;
+                sticky_idx = new_hdr;
+            }
+        }
+        sa = sticky_idx != LNV_LIST_NO_INDEX ? lnv_wlv_find_active_(st, sticky_idx) : NULL;
+        if (sa != NULL) {
+            double pin_y = (double)(content_rect.y + ins.top);
+            double natural_y = pin_y + lnv_wlv_offset_of_(st, &g, sticky_idx) - st->scroll_pos_d - st->over;
+            double hdr_ext = (double)sa->extent;
+            double placed_y = fmax(natural_y, pin_y);
+            uint32_t next_hdr = LNV_LIST_NO_INDEX, k;
+            for (k = top_after + 1u; k < count && lnv_wlv_offset_of_(st, &g, k) < vis_s + hdr_ext; ++k) {
+                uint32_t hk = lnv_wlv_header_of_(ui, st, k);
+                if (hk != LNV_LIST_NO_INDEX && hk != sticky_idx && hk > sticky_idx) {
+                    next_hdr = hk;
+                    break;
+                }
+            }
+            if (next_hdr != LNV_LIST_NO_INDEX) {
+                double next_y = pin_y + lnv_wlv_offset_of_(st, &g, next_hdr) - st->scroll_pos_d - st->over;
+                placed_y = fmax(natural_y, fmin(pin_y, next_y - hdr_ext));
+            }
+            st->sticky_index = sticky_idx;
+            st->sticky_node = sa->node;
+            st->sticky_rect = lnv_rect(content_rect.x + ins.left, (float)placed_y, (float)g.tile, sa->extent);
+            st->sticky_active = (placed_y > natural_y + 1e-3);
+        }
+    }
+
     for (i = 0u; i < st->active.count; ++i) {
         const LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
-        lnv_widget_arrange_child(self, a->node, lnv_wlv_item_rect_(n, st, &g, horiz, ins, a->index, a->extent));
+        bool is_stuck = (st->sticky_active && a->index == st->sticky_index);
+        LnvRect ir = is_stuck ? st->sticky_rect : lnv_wlv_item_rect_(n, st, &g, horiz, ins, a->index, a->extent);
+        LnvUiNode_ *an;
+        lnv_widget_arrange_child(self, a->node, ir);
+        an = lnv_ui_get_node_(ui, a->node);
+        if (an != NULL) {
+            if (is_stuck) {
+                an->layout_cache.sticky |= (uint8_t)LNV_UI_STICKY_STUCK_;
+                n->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
+            } else {
+                an->layout_cache.sticky &= (uint8_t)(0xFFu ^ LNV_UI_STICKY_STUCK_);
+            }
+        }
     }
 
     lnv_wlv_mot_commit_(ui, st, horiz, g.cols);
@@ -2087,6 +2235,7 @@ static LnvResult lnv_wlv_init_(const LnvWidgetSelf *self)
     st->primary_index = LNV_LIST_NO_INDEX;
     st->focused_index = LNV_LIST_NO_INDEX;
     st->goal_index = LNV_LIST_NO_INDEX;
+    st->sticky_index = LNV_LIST_NO_INDEX;
     st->sel_keys_complete = true;
     lnv_vec_init(&st->active, ui->alloc, sizeof(LnvUiListActive_), LNV_ALIGNOF(LnvUiListActive_));
     lnv_vec_init(&st->active_tmp, ui->alloc, sizeof(LnvUiListActive_), LNV_ALIGNOF(LnvUiListActive_));
@@ -2738,6 +2887,7 @@ static void lnv_wlv_rows_info_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRows_ 
     out->horizontal = lnv_wlv_is_horizontal_(ui, n);
     out->gap = (float)(g.grid ? g.cross_gap : g.gap);
     out->area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h); /* rows are seen in the padding as well */
+    out->sticky_top = st->sticky_active ? (st->sticky_rect.y + st->sticky_rect.h) : 0.0f;
 }
 
 static LnvResult lnv_wlv_rows_selected_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec *out)
@@ -2756,12 +2906,21 @@ static bool lnv_wlv_rows_is_selected_(const LnvUi *ui, const LnvUiNode_ *n, uint
 static uint32_t lnv_wlv_rows_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 point)
 {
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
-    LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
-    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
-    double x = (double)(point.x - st->last_content.x - ins.left), y = (double)(point.y - st->last_content.y - ins.top);
-    bool horiz = lnv_wlv_is_horizontal_(ui, n);
-    double main = (horiz ? x : y) + st->scroll_pos_d, col = floor(((horiz ? y : x) + g.cross_gap * 0.5) / (g.tile + g.cross_gap));
+    LnvUiListGeo_ g;
+    LnvThickness ins;
+    double x, y, main, col;
+    bool horiz;
     uint64_t row;
+    if (st->sticky_active && st->sticky_index < st->cached_count && lnv_rect_contains(st->sticky_rect, point)) {
+        return st->sticky_index;
+    }
+    g = lnv_wlv_geo_(ui, n, st);
+    ins = lnv_uiscroll_insets_(ui, n);
+    x = (double)(point.x - st->last_content.x - ins.left);
+    y = (double)(point.y - st->last_content.y - ins.top);
+    horiz = lnv_wlv_is_horizontal_(ui, n);
+    main = (horiz ? x : y) + st->scroll_pos_d;
+    col = floor(((horiz ? y : x) + g.cross_gap * 0.5) / (g.tile + g.cross_gap));
     if (st->cached_count == 0u || main >= lnv_wlv_total_extent_(st, &g, st->cached_count)) return st->cached_count;
     col = fmin(fmax(col, 0.0), (double)(g.cols - 1u));
     if (!horiz && n->layout_cache.direction == 2u) col = (double)(g.cols - 1u) - col;
@@ -2777,7 +2936,9 @@ static uint32_t lnv_wlv_rows_of_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvN
 static LnvRect lnv_wlv_rows_rect_(const LnvUi *ui, const LnvUiNode_ *n, uint32_t row)
 {
     const LnvUiListViewState_ *st = (const LnvUiListViewState_ *)n->widget_state;
-    LnvUiListGeo_ g = lnv_wlv_geo_(ui, n, st);
+    LnvUiListGeo_ g;
+    if (st->sticky_active && row == st->sticky_index) return st->sticky_rect;
+    g = lnv_wlv_geo_(ui, n, st);
     return lnv_wlv_item_rect_(n, st, &g, lnv_wlv_is_horizontal_(ui, n), lnv_uiscroll_insets_(ui, n), row,
                               (float)lnv_wlv_row_extent_(st, &g, row / g.cols));
 }
@@ -2936,6 +3097,10 @@ static LnvResult lnv_wlv_set_model_(LnvUi *ui, LnvNode list_view, LnvListModel *
     lnv_wlv_sel_drop_(st);
     st->focused_index = LNV_LIST_NO_INDEX;
     st->focused_key = 0u;
+    st->sticky_index = LNV_LIST_NO_INDEX;
+    st->sticky_node.id = 0u;
+    st->sticky_active = false;
+    st->sticky_bad_logged = false;
     st->has_anchor = false;
     st->late_keys = 0u;
     st->scroll_pos_d = 0.0;
@@ -2971,21 +3136,30 @@ static LnvResult lnv_wlv_set_delegate_(LnvUi *ui, LnvNode list_view, const LnvLi
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_list_view_set_delegate: called from a delegate callback of the same list view");
     }
     if (delegate != NULL &&
-        (delegate->size < sizeof(LnvListViewDelegate) || delegate->create_item == NULL || delegate->bind_item == NULL)) {
+        (!LNV_DESC_HAS(delegate, LnvListViewDelegate, user) || delegate->create_item == NULL || delegate->bind_item == NULL)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_set_delegate: invalid delegate");
     }
 
     if (ui->drag != NULL) ui->drag->hooks->rows_unmake(ui, list_view);
     lnv_wlv_mot_clear_(ui, st);
+    st->sticky_index = LNV_LIST_NO_INDEX;
+    st->sticky_node.id = 0u;
+    st->sticky_active = false;
+    st->sticky_bad_logged = false;
     st->delegate_depth++;
     lnv_wlv_recycle_all_active_(ui, st, true);
     lnv_wlv_destroy_all_pools_(ui, st);
     st->delegate_depth--;
+    memset(&st->delegate, 0, sizeof(st->delegate));
     if (delegate != NULL) {
-        st->delegate = *delegate;
+        st->delegate.size = (uint32_t)sizeof(LnvListViewDelegate);
+        st->delegate.create_item = delegate->create_item;
+        st->delegate.bind_item = delegate->bind_item;
+        st->delegate.unbind_item = delegate->unbind_item;
+        st->delegate.user = delegate->user;
+        if (LNV_DESC_HAS(delegate, LnvListViewDelegate, header_of)) st->delegate.header_of = delegate->header_of;
         st->has_delegate = true;
     } else {
-        memset(&st->delegate, 0, sizeof(st->delegate));
         st->has_delegate = false;
     }
     st->needs_rebind_all = true;

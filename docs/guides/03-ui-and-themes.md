@@ -917,4 +917,57 @@ if (cover_rgba != NULL &&
 }
 ```
 
+## 3.13 吸顶（`sticky` 与 `ListView.header_of`）
+
+实验性接口（`RFC-0050`）提供两套吸顶办法：普通滚动页里的 `sticky` / `stickyOffset`，以及虚拟化长列表里的 `LnvListViewDelegate.header_of`。
+
+### 设置页的分组标题（`ScrollView`）
+
+把每一组包在一个 `Column` 里，标题写 `sticky = "top"`（或用 `stickyOffset` 留出顶部距离）。标题在自己的父容器内容区内向下移，滚到该组末尾时自然跟着滑走；需要底部常驻操作条时写 `sticky = "bottom"`：
+
+```c
+LnvNode sv = {0u}, page = {0u}, section = {0u}, title = {0u};
+if (lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_COLUMN, &page) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_COLUMN, &section) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_TEXT, &title) == LNV_OK) {
+    (void)lnv_node_set_enum(ui, title, LNV_PROP_STICKY, LNV_PROP_STICKY_TOP);
+    (void)lnv_node_set_float(ui, title, LNV_PROP_STICKY_OFFSET, 0.0f);
+    (void)lnv_node_append(ui, section, title);
+    (void)lnv_node_append(ui, page, section);
+    (void)lnv_node_append(ui, sv, page);
+}
+```
+
+- 只有距离最近的竖向 `ScrollView` 会吸顶，中间隔着 `ListView`、`ZoomArea` 等其他滚动控件时不生效。
+- 吸顶移动后自动画在同 `zIndex` 兄弟上方并优先命中，键盘焦点滚动时也会避开停住的标题和底栏。
+
+### 联系人列表的分组标题（`ListView`）
+
+长列表里分组标题就是模型中的普通一行（通过 `view_type` 与联系人行区分）。在 `LnvListViewDelegate` 里填上 `header_of`，返回 `index` 所属分组标题的行号（标题本身返回自己，不属于任何分组返回 `LNV_LIST_NO_INDEX`）：
+
+```c
+static uint32_t contact_header_of(const LnvListModel *model, uint32_t index, void *user)
+{
+    const uint32_t *group_starts = (const uint32_t *)user; /* 每组标题所在行号（升序） */
+    (void)model;
+    if (group_starts == NULL) return LNV_LIST_NO_INDEX;
+    /* 示例：按分组起点二分或直接返回所在组标题行号（<= index） */
+    return index >= group_starts[1] ? group_starts[1] : group_starts[0];
+}
+```
+
+```c
+LnvNode contacts = {0u};
+if (lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &contacts) == LNV_OK) {
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    del.header_of = contact_header_of;
+    /* 再填 create_item / bind_item / user 后交给 lnv_list_view_set_delegate */
+    (void)del;
+}
+```
+
+- 停住的标题行始终保留原节点（不会被回收池拿走），选中态、焦点和内部状态都不丢；下一组标题上来时将其平滑顶走，不会重叠。
+- 仅用于单列竖排 `ListView`；横向列表和网格模式（`minTileExtent > 0`）不会调用 `header_of`。
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

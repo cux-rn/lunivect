@@ -1009,10 +1009,451 @@ static void test_sticky_focus_avoids_stuck(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- Stage 3: ListView `header_of` Model & Delegate Helpers (RFC-0050 §3) ------------------- */
+
+typedef struct StListModel_ {
+    LnvListModel base;
+    uint32_t total;
+    uint32_t *group_starts; /* sorted ascending start index of each group */
+    uint32_t group_count;
+    uint32_t group_cap;
+    uint64_t id_base;
+    LnvListModelChangedFn cb;
+    void *cb_user;
+    bool return_bad;
+    uint32_t header_calls;
+    uint32_t bind_calls;
+    uint32_t header_bind_calls;
+    uint32_t hdr0_bind_calls;
+    uint32_t last_bound_header;
+    LnvNode last_header_node;
+    bool variable_heights;
+} StListModel_;
+
+static uint32_t st_lm_find_group_(const StListModel_ *m, uint32_t idx)
+{
+    uint32_t lo = 0u, hi = m->group_count;
+    if (hi == 0u || idx < m->group_starts[0]) return LNV_LIST_NO_INDEX;
+    while (lo + 1u < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (m->group_starts[mid] <= idx) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static uint32_t st_lm_count_(const LnvListModel *lm)
+{
+    return ((const StListModel_ *)lm)->total;
+}
+
+static uint64_t st_lm_key_(const LnvListModel *lm, uint32_t idx)
+{
+    const StListModel_ *m = (const StListModel_ *)lm;
+    return m->id_base + (uint64_t)idx + 1u;
+}
+
+static uint32_t st_lm_vtype_(const LnvListModel *lm, uint32_t idx)
+{
+    const StListModel_ *m = (const StListModel_ *)lm;
+    uint32_t g = st_lm_find_group_(m, idx);
+    return (g != LNV_LIST_NO_INDEX && m->group_starts[g] == idx) ? 1u : 0u;
+}
+
+static LnvResult st_lm_sub_(LnvListModel *lm, LnvListModelChangedFn fn, void *user, uint64_t *tok)
+{
+    StListModel_ *m = (StListModel_ *)lm;
+    m->cb = fn;
+    m->cb_user = user;
+    *tok = 1u;
+    return LNV_OK;
+}
+
+static void st_lm_unsub_(LnvListModel *lm, uint64_t tok)
+{
+    StListModel_ *m = (StListModel_ *)lm;
+    LNV_UNUSED(tok);
+    m->cb = NULL;
+    m->cb_user = NULL;
+}
+
+static const LnvListModelVtbl st_lm_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    st_lm_count_, st_lm_key_, st_lm_vtype_, NULL, st_lm_sub_, st_lm_unsub_
+};
+
+static uint32_t st_lv_header_of_(const LnvListModel *lm, uint32_t index, void *user)
+{
+    StListModel_ *m = (StListModel_ *)user;
+    uint32_t g;
+    LNV_UNUSED(lm);
+    m->header_calls++;
+    if (m->return_bad) {
+        return (index % 2u == 0u) ? (index + 5u) : (m->total + 10u);
+    }
+    g = st_lm_find_group_(m, index);
+    return (g != LNV_LIST_NO_INDEX) ? m->group_starts[g] : LNV_LIST_NO_INDEX;
+}
+
+static LnvResult st_lv_create_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    StListModel_ *m = (StListModel_ *)user;
+    LnvNode p = {0u};
+    LnvResult r = lnv_node_create(ui, LNV_WIDGET_PANEL, &p);
+    if (r != LNV_OK) return r;
+    if (view_type == 1u) {
+        LnvValue red = lnv_value_brush(lnv_paint_solid(lnv_color8(230u, 30u, 30u, 255u)));
+        LNV_CHECK_OK(lnv_node_set(ui, p, LNV_PROP_BACKGROUND, &red));
+        if (m->variable_heights) LNV_CHECK_OK(lnv_node_set_length(ui, p, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    } else {
+        LnvValue green = lnv_value_brush(lnv_paint_solid(lnv_color8(30u, 210u, 40u, 255u)));
+        LNV_CHECK_OK(lnv_node_set(ui, p, LNV_PROP_BACKGROUND, &green));
+        if (m->variable_heights) LNV_CHECK_OK(lnv_node_set_length(ui, p, LNV_PROP_HEIGHT, lnv_length_dp(24.0f)));
+    }
+    *out_node = p;
+    return LNV_OK;
+}
+
+static void st_lv_bind_(LnvUi *ui, LnvNode item_node, const LnvListModel *lm, uint32_t index, void *user)
+{
+    StListModel_ *m = (StListModel_ *)user;
+    LNV_UNUSED(ui);
+    m->bind_calls++;
+    if (st_lm_vtype_(lm, index) == 1u) {
+        m->header_bind_calls++;
+        if (index == 0u) m->hdr0_bind_calls++;
+        m->last_bound_header = index;
+        m->last_header_node = item_node;
+    }
+}
+
+static void st_lm_build_million_(StListModel_ *m, uint32_t total, uint64_t seed)
+{
+    uint64_t rng = seed;
+    uint32_t pos = 0u;
+    memset(m, 0, sizeof(*m));
+    m->base.vtbl = &st_lm_vtbl_;
+    m->total = total;
+    m->group_cap = 8192u;
+    m->group_starts = (uint32_t *)malloc((size_t)m->group_cap * sizeof(uint32_t));
+    LNV_REQUIRE(m->group_starts != NULL);
+    while (pos < total) {
+        if (m->group_count == m->group_cap) {
+            m->group_cap *= 2u;
+            m->group_starts = (uint32_t *)realloc(m->group_starts, (size_t)m->group_cap * sizeof(uint32_t));
+            LNV_REQUIRE(m->group_starts != NULL);
+        }
+        m->group_starts[m->group_count++] = pos;
+        pos += st_rng_u32_(&rng, 1u, 500u);
+    }
+}
+
+static void st_lm_free_(StListModel_ *m)
+{
+    free(m->group_starts);
+    m->group_starts = NULL;
+    m->group_count = 0u;
+}
+
+static LnvNode st_lv_find_row_node_(const LnvUi *ui, LnvNode lv, uint32_t row_idx)
+{
+    const LnvUiNode_ *lvn = lnv_ui_get_node_(ui, lv);
+    LnvNode ch;
+    LnvNode none = {0u};
+    if (lvn == NULL) return none;
+    for (ch = lnv_node_first_child(ui, lv); ch.id != 0u; ch = lnv_node_next_sibling(ui, ch)) {
+        if (lnv_uidrag_rows_list_view_.of_node(ui, lvn, ch) == row_idx) return ch;
+    }
+    return none;
+}
+
+/* ---- Test 5: ListView 1,000,000 Rows Random Scroll, Mutations, Call Budget & Bad Returns ---- */
+
+static void test_sticky_list_random_million(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode lv = {0u};
+    StListModel_ m;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    uint64_t rng = 0x1000000CAFEBABEULL;
+    uint32_t step;
+
+    st_lm_build_million_(&m, 1000000u, 0xA1B2C3D4ULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_list_view(ui) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 25.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, lv, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    st_set_thickness_(ui, lv, LNV_PROP_CONTENT_INSETS, lnv_thickness(0.0f, 10.0f, 0.0f, 0.0f));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), lv));
+
+    del.create_item = st_lv_create_;
+    del.bind_item = st_lv_bind_;
+    del.user = &m;
+    del.header_of = st_lv_header_of_;
+    LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &m.base));
+
+    st_frame_(ui, 260.0f, 220.0f, 1.0f, 100LL * LNV_NS_PER_MS);
+
+    /* 1. Random scroll across 1,000,000 rows: check pinned header identity, non-overlap with next header,
+     *    and header_of call budget <= visible_rows + 2 (200dp / 25dp = 8..9 visible -> <= 11 calls). */
+    for (step = 0u; step < 30u; ++step) {
+        uint32_t target = (step == 0u) ? 0u : st_rng_u32_(&rng, 0u, m.total - 10u);
+        uint32_t g = st_lm_find_group_(&m, target);
+        uint32_t expected_hdr = m.group_starts[g];
+        uint32_t next_hdr = (g + 1u < m.group_count) ? m.group_starts[g + 1u] : LNV_LIST_NO_INDEX;
+        LnvNode hdr_node = {0u}, next_node = {0u};
+        LnvRect hr, nr;
+        LnvValue off_v;
+
+        m.header_calls = 0u;
+        memset(&off_v, 0, sizeof(off_v));
+        off_v.type = LNV_VALUE_POINT;
+        off_v.u.vec2 = lnv_vec2(0.0f, (float)target * 25.0f + 5.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, (int64_t)(120u + step * 16u) * LNV_NS_PER_MS);
+
+        /* Budget: 200dp viewport / 25dp row -> at most 9 visible rows + 2 = 11 calls. */
+        LNV_CHECK(m.header_calls <= 11u);
+
+        /* Sticky header row MUST have a realized child node even if hundreds of rows above `target`. */
+        {
+            float lv_top = lnv_ui_get_node_(ui, lv)->layout_cache.inset.top;
+            hdr_node = st_lv_find_row_node_(ui, lv, expected_hdr);
+            LNV_REQUIRE(hdr_node.id != 0u);
+            hr = lnv_node_bounds(ui, hdr_node);
+            /* Header top is <= lv_top + contentInsets.top (10dp). */
+            LNV_CHECK(hr.y <= lv_top + 10.0f + 1e-2f);
+        }
+        if (next_hdr != LNV_LIST_NO_INDEX && next_hdr < target + 10u) {
+            next_node = st_lv_find_row_node_(ui, lv, next_hdr);
+            if (next_node.id != 0u) {
+                nr = lnv_node_bounds(ui, next_node);
+                LNV_CHECK(hr.y + hr.h <= nr.y + 1e-2f); /* never overlaps next header */
+            }
+        }
+    }
+
+    /* 2. Keep exact same node & zero extra bind_item when header scrolls far out of window and back,
+     *    preserving selection and focus on the stuck header! */
+    {
+        uint32_t g0 = 0u, hdr0 = 0u, g_len = m.group_count > 1u ? m.group_starts[1] : 100u;
+        uint32_t far_row = g_len > 30u ? (g_len - 5u) : (g_len > 2u ? g_len - 1u : 0u);
+        LnvNode h_before, h_mid, h_back;
+        uint32_t h_binds_before;
+        LnvValue off_v;
+        LNV_UNUSED(g0);
+
+        memset(&off_v, 0, sizeof(off_v));
+        off_v.type = LNV_VALUE_POINT;
+        off_v.u.vec2 = lnv_vec2(0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, 700LL * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_list_view_set_selection(ui, lv, &hdr0, 1u));
+        LNV_CHECK_OK(lnv_node_focus(ui, lv, LNV_FOCUS_PROGRAM));
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, 716LL * LNV_NS_PER_MS);
+
+        h_before = st_lv_find_row_node_(ui, lv, hdr0);
+        LNV_REQUIRE(h_before.id != 0u);
+        h_binds_before = m.hdr0_bind_calls;
+
+        /* Scroll far inside group 0 so row 0 is way above overscan, then scroll back to 0. */
+        off_v.u.vec2 = lnv_vec2(0.0f, (float)far_row * 25.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, 732LL * LNV_NS_PER_MS);
+        h_mid = st_lv_find_row_node_(ui, lv, hdr0);
+        LNV_CHECK_EQ_U64(h_mid.id, h_before.id);
+        LNV_CHECK_EQ_U64(m.hdr0_bind_calls, h_binds_before);
+        LNV_CHECK((lnv_ui_get_node_(ui, h_mid)->states & LNV_STATE_SELECTED) != 0u);
+
+        off_v.u.vec2 = lnv_vec2(0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, 748LL * LNV_NS_PER_MS);
+        h_back = st_lv_find_row_node_(ui, lv, hdr0);
+        LNV_CHECK_EQ_U64(h_back.id, h_before.id);
+        LNV_CHECK_EQ_U64(m.hdr0_bind_calls, h_binds_before);
+    }
+
+    /* 3. Model insert/remove updates sticky header cleanly. */
+    {
+        uint32_t i;
+        LnvListChange ch;
+        /* Insert 3 rows at index 0 -> old group 0 shifts to index 3; new rows 0..2 have no group (< group_starts[0]). */
+        for (i = 0u; i < m.group_count; ++i) m.group_starts[i] += 3u;
+        m.total += 3u;
+        memset(&ch, 0, sizeof(ch));
+        ch.kind = LNV_LIST_CHANGE_INSERT;
+        ch.index = 0u;
+        ch.count = 3u;
+        if (m.cb != NULL) m.cb(m.cb_user, &ch);
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, 780LL * LNV_NS_PER_MS);
+
+        /* Remove those 3 rows back. */
+        for (i = 0u; i < m.group_count; ++i) m.group_starts[i] -= 3u;
+        m.total -= 3u;
+        ch.kind = LNV_LIST_CHANGE_REMOVE;
+        if (m.cb != NULL) m.cb(m.cb_user, &ch);
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, 796LL * LNV_NS_PER_MS);
+    }
+
+    /* 4. Invalid header_of returns (> index or >= count) treated as LNV_LIST_NO_INDEX cleanly (logged once). */
+    m.return_bad = true;
+    {
+        LnvValue off_v;
+        memset(&off_v, 0, sizeof(off_v));
+        off_v.type = LNV_VALUE_POINT;
+        off_v.u.vec2 = lnv_vec2(0.0f, 5000.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
+        st_frame_(ui, 260.0f, 220.0f, 1.0f, 820LL * LNV_NS_PER_MS);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+    st_lm_free_(&m);
+}
+
+/* ---- Test 6: ListView Draw/Hit/ScrollTo/Keyboard/Motion/Drop/Semantics/Grid&Horiz Skip ------ */
+
+static void test_sticky_list_scroll_draw_hit_motion_drop_sem(void)
+{
+    StGpuFixture_ f;
+    LnvNode lv = {0u};
+    StListModel_ m;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    uint32_t starts[3] = {0u, 10u, 20u};
+    LnvNode hdr0, row3, hit;
+    LnvRect hr, rr;
+    LnvColor8 px;
+    LnvValue off_v;
+
+    st_gpu_open_(&f);
+    LNV_REQUIRE(lnv_ui_register_widget_list_view(f.ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_enable_motion(f.ui) == LNV_OK);
+
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &st_lm_vtbl_;
+    m.total = 30u;
+    m.group_starts = starts;
+    m.group_count = 3u;
+    m.variable_heights = true; /* headers 32dp (red), items 24dp (green) */
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_WIDTH, lnv_length_dp(128.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(128.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, lv, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), lv));
+
+    /* Old-size delegate (without header_of) must still be accepted for binary compatibility. */
+    {
+        LnvListViewDelegate old_del = lnv_list_view_delegate_default();
+        old_del.size = (uint32_t)offsetof(LnvListViewDelegate, header_of);
+        old_del.create_item = st_lv_create_;
+        old_del.bind_item = st_lv_bind_;
+        old_del.user = &m;
+        LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &old_del));
+    }
+
+    del.create_item = st_lv_create_;
+    del.bind_item = st_lv_bind_;
+    del.user = &m;
+    del.header_of = st_lv_header_of_;
+    LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, &m.base));
+    st_gpu_draw_(&f);
+
+    /* Scroll down 70dp: hdr0 (red, 32dp) sticks at y=0..32 above green rows. Must draw RED and hit hdr0. */
+    memset(&off_v, 0, sizeof(off_v));
+    off_v.type = LNV_VALUE_POINT;
+    off_v.u.vec2 = lnv_vec2(0.0f, 70.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
+    st_gpu_draw_(&f);
+    hdr0 = st_lv_find_row_node_(f.ui, lv, 0u);
+    LNV_REQUIRE(hdr0.id != 0u);
+    px = st_gpu_px_(&f, 40u, 16u);
+    LNV_CHECK(px.r > 190u && px.g < 70u);
+    hit = lnv_ui_hit_test(f.ui, lnv_vec2(40.0f, 16.0f));
+    LNV_CHECK_EQ_U64(hit.id, hdr0.id);
+
+    /* Rule 8: real child order (semantic order) keeps hdr0 first (ascending model index). */
+    LNV_CHECK_EQ_U64(lnv_node_first_child(f.ui, lv).id, hdr0.id);
+
+    /* Rule 5: scroll_to_index(START) on row 3 puts row 3 cleanly BELOW 32dp hdr0; on hdr0 puts hdr0 at top (0). */
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(f.ui, lv, 3u, LNV_LIST_SCROLL_START, false));
+    st_gpu_draw_(&f);
+    st_gpu_draw_(&f);
+    hdr0 = st_lv_find_row_node_(f.ui, lv, 0u);
+    row3 = st_lv_find_row_node_(f.ui, lv, 3u);
+    LNV_REQUIRE(hdr0.id != 0u && row3.id != 0u);
+    hr = lnv_node_bounds(f.ui, hdr0);
+    rr = lnv_node_bounds(f.ui, row3);
+    LNV_CHECK(rr.y >= hr.y + hr.h - 1e-2f);
+
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(f.ui, lv, 10u, LNV_LIST_SCROLL_START, false));
+    st_gpu_draw_(&f);
+    st_gpu_draw_(&f);
+    {
+        LnvNode hdr10 = st_lv_find_row_node_(f.ui, lv, 10u);
+        float lv_top = lnv_ui_get_node_(f.ui, lv)->layout_cache.inset.top;
+        LNV_REQUIRE(hdr10.id != 0u);
+        LNV_CHECK(fabsf(lnv_node_bounds(f.ui, hdr10).y - lv_top) < 1e-2f);
+    }
+
+    /* Rule 6 (RFC-0047 row motion): insert a row below stuck hdr0 -> hdr0 must NOT slide. */
+    off_v.u.vec2 = lnv_vec2(0.0f, 70.0f);
+    LNV_CHECK_OK(lnv_node_set(f.ui, lv, LNV_PROP_SCROLL_OFFSET, &off_v));
+    st_gpu_draw_(&f);
+    {
+        LnvListChange ch;
+        starts[1] += 1u;
+        starts[2] += 1u;
+        m.total += 1u;
+        memset(&ch, 0, sizeof(ch));
+        ch.kind = LNV_LIST_CHANGE_INSERT;
+        ch.index = 2u;
+        ch.count = 1u;
+        if (m.cb != NULL) m.cb(m.cb_user, &ch);
+        st_gpu_draw_(&f);
+        hdr0 = st_lv_find_row_node_(f.ui, lv, 0u);
+        LNV_REQUIRE(hdr0.id != 0u);
+        LNV_CHECK((lnv_ui_get_node_(f.ui, hdr0)->layout.motion_flags & LNV_UI_MOT_ACTIVE) == 0u);
+    }
+
+    /* Rule 7: LnvUiRows_.sticky_top covers stuck header so drag-drop rejects drop on it. */
+    {
+        LnvUiRows_ info;
+        memset(&info, 0, sizeof(info));
+        lnv_uidrag_rows_list_view_.info(f.ui, lnv_ui_get_node_(f.ui, lv), &info);
+        LNV_CHECK(info.sticky_top >= 31.5f);
+    }
+
+    /* Rule 9: Grid (minTileExtent > 0) and horizontal ListView never call header_of. */
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_MIN_TILE_EXTENT, 48.0f));
+    m.header_calls = 0u;
+    st_gpu_draw_(&f);
+    LNV_CHECK_EQ_U64(m.header_calls, 0u);
+
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_MIN_TILE_EXTENT, 0.0f));
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, lv, LNV_PROP_ORIENTATION, 0u)); /* horizontal */
+    m.header_calls = 0u;
+    st_gpu_draw_(&f);
+    LNV_CHECK_EQ_U64(m.header_calls, 0u);
+
+    st_gpu_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.random_oracle", test_sticky_random_oracle},
     {"ui.sticky.draw_hit_zorder_and_oom", test_sticky_draw_hit_zorder_and_oom},
     {"ui.sticky.lifecycle_elastic_binding_and_motion", test_sticky_lifecycle_elastic_binding_and_motion},
     {"ui.sticky.focus_avoids_stuck", test_sticky_focus_avoids_stuck},
+    {"ui.sticky.list_random_million", test_sticky_list_random_million},
+    {"ui.sticky.list_scroll_draw_hit_motion_drop_sem", test_sticky_list_scroll_draw_hit_motion_drop_sem},
 };
 LNV_TEST_SUITE_COUNT(ui_sticky);

@@ -750,6 +750,15 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
             int a;
             if (hooks->child_area != NULL) (void)hooks->child_area(ui, n, &area);
             area = lnv_uiscroll_inside_(area, lnv_uiscroll_insets_(ui, n));
+            if (rows != NULL && !bar) {
+                LnvUiRows_ rinfo;
+                memset(&rinfo, 0, sizeof(rinfo));
+                rows->info(ui, n, &rinfo);
+                if (rinfo.sticky_top > area.y) {
+                    area.h = fmaxf(0.0f, area.y + area.h - rinfo.sticky_top);
+                    area.y = rinfo.sticky_top;
+                }
+            }
             memset(&range, 0, sizeof(range));
             hooks->scroll_range(ui, n, &range);
             push[0] = lnv_uidrag_push_(at.x, area.x, area.w);

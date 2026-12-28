@@ -367,6 +367,7 @@ typedef struct LnvUiRows_ {
     const struct LnvTreeModel *tree; /* a tree: `model` is NULL, and rows are found again by the ids of their nodes, which stay */
     const LnvWtvRow_ *nodes;     /* of a tree, `count` */
     float indent;                /* of a tree, for each level */
+    float sticky_top;            /* bottom edge (node-local DIP) of a stuck header; 0 when none (RFC-0050 §3.7) */
 } LnvUiRows_;
 
 typedef struct LnvUiRowPart_ {   /* of the picture of a row: a node that is not in the tree and shows it */

@@ -2632,6 +2632,8 @@ typedef struct LnvListViewDelegate {
     void (*bind_item)(LnvUi *ui, LnvNode item_node, const LnvListModel *model, uint32_t index, void *user);
     void (*unbind_item)(LnvUi *ui, LnvNode item_node, void *user);          /* optional */
     void *user;
+    /* The header of the group that row `index` is in, or LNV_LIST_NO_INDEX; of a header, itself. Rows above `index` only (RFC-0050 §3). */
+    uint32_t (*header_of)(const LnvListModel *model, uint32_t index, void *user);   /* optional; at the end */
 } LnvListViewDelegate;
 
 LNV_INLINE LnvListViewDelegate lnv_list_view_delegate_default(void)
@@ -2642,6 +2644,7 @@ LNV_INLINE LnvListViewDelegate lnv_list_view_delegate_default(void)
     d.bind_item = NULL;
     d.unbind_item = NULL;
     d.user = NULL;
+    d.header_of = NULL;
     return d;
 }
 
