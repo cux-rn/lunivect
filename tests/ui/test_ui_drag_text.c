@@ -4428,7 +4428,7 @@ static void test_two_go_back(void)
     td_low = &fail;
     f.a.hook = td_low_hook;
     f.a.hook_in = LNV_UI_EVENT_CHANGE;
-    td_drag(&f.a, 3u, &f.b, 0u);
+    td_drag(&f.a, sizeof(text) - 4u, &f.b, 0u);   /* its end is what can be seen */
     LNV_CHECK(lnv_uidrag_get_(f.ui)->owed != NULL && strcmp(td_text(&f.a), "") == 0);
     f.len = 0u;
     td_drag(&f.area, 5u, &f.b, 0u);
@@ -4710,7 +4710,7 @@ static void test_goes_back_and_the_source_changes(void)
         } else {
             td_select(from, 4u, 8u);
         }
-        td_carry(from, 5u, lnv_vec2(500.0f, 20.0f));
+        td_carry(from, i == 2u ? sizeof(text) - 4u : 5u, lnv_vec2(500.0f, 20.0f));   /* of a long text the end can be seen */
         (void)td_over(&g, &h, LNV_DROP_PHASE_OVER, td_at(&g.b, 0u));
         (void)td_over(&g, &h, LNV_DROP_PHASE_DROP, td_at(&g.b, 0u));
         td_low = &fail;
