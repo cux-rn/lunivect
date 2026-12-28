@@ -1064,6 +1064,43 @@ LNV_API LnvResult lnv_platform_app_menu_set_item_state(LnvPlatform *platform, ui
 
 > 2026-12-26 负责人决定（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）：1.0 只做这一节的快照，把界面的结构和位置导出成文字；叠加层和运行时检查器不进 1.0，设计留着。
 
+### 8.0 1.0 里做的部分（Claude，2026-12-28，和下面不一样的以这里为准）
+
+给测试和 AI 用：不看截图就知道界面上有什么、在哪里。
+
+```c
+/* include/lunivect/inspect.h, @stability experimental */
+#define LNV_INSPECT_SNAP_BOUNDS     0x01u
+#define LNV_INSPECT_SNAP_PROPERTIES 0x02u  /* those that are set: by the application, a binding, a style or an animation, not defaults */
+#define LNV_INSPECT_SNAP_SEMANTICS  0x04u
+#define LNV_INSPECT_SNAP_HIDDEN     0x08u
+#define LNV_INSPECT_SNAP_JSON       0x10u  /* else text, one line per node */
+
+LNV_API LnvResult lnv_inspect_snapshot(const LnvUi *ui, LnvViewportId viewport, LnvNode root,
+                                       const LnvInspectSnapshotOpts *opts, LnvStrBuf *out);
+```
+
+- 没有 `LnvInspector` 对象：它的状态都是叠加层要的。`root` 为 0 是整个视口，连同开着的弹出层。`opts` 为 `NULL` 是默认值。
+- `LnvInspectSnapshotOpts`、三个上限、脱敏、超限时的约定照 §8.1、§8.2；`pretty` 只管 JSON。
+- JSON：根是 `{ "viewport", "truncated", "truncate_reason", "children" }`，每个节点是 `{ "class", "name", "label", "value", "bounds": [x, y, w, h], "states": [...], "properties": { … }, "children": [...] }`，没有的不写。
+- 文字格式给人和 AI 看，默认用它，因为短得多。一个节点一行，每深一层缩进两格，字段按固定的次序，没有的不写：
+
+  ```text
+  Column #root 0,0 640x420
+    Button #save "保存" 16,8 80x28 focused default
+    TextField #name = "Lunivect" 104,8 200x28
+    ListView #files 16,48 608x300 rows=1200 visible=0-11
+      ListItem "a.txt" 16,48 608x24 selected
+  ```
+
+  次序：类名，`#名字`，`"读屏的名字"`，`= "值"`，位置（窗口里的 DIP，保留一位小数，整数不写小数点），大小，状态（读屏的状态名，按 `LNV_SEM_FLAG_*` 的次序），控件自己的数。引号里的字按 JSON 转义，超过 80 个字素簇的截断加 `…`。控件自己画出来的部分（表格的格子、停靠空间的标签）没有节点，用读屏的虚拟孩子列出来，没有 `#名字`。
+- 只读：`const LnvUi *`，不触发排版、不改脏位。在回调和绘制里也能调用。界面还没有排过版时返回 `LNV_ERR_PRECONDITION`。
+- 构建开关 `LNV_ENABLE_INSPECT` 照 §8.1，但 `Release` 里也默认 `ON`：它是单独的静态库 `Lunivect::Inspect`，不调用就不链接，关着反而让 AI 在发行版上用不了。威胁模型 T12 防的是监听端口和叠加层，这两样都没有；密码照样脱敏。
+- 代价：库不超过 8 KB，`Lunivect::UI` 最多多 0.3 KB。10,000 个节点不超过 20 毫秒。
+- 测试：每个内建控件一行的参考文字（一个文件，全部控件），密码不出现（用例直接在整个输出里搜），三个上限，分配失败时 `out` 不变，JSON 能被 `lnv_json_*` 读回来，随机的界面不崩。
+
+叠加层、检查和运行时检查器不进 1.0，下面的设计留着。
+
 ### 8.1 模块定位、编译期裁剪、多视口构建依赖与数据安全边界
 
 - **模块目标与依赖**：`Lunivect::Inspect`（`include/lunivect/inspect.h`，`src/inspect/`），在 `tools/checks/modules.json` 中已定义 `"inspect": { "target": "Lunivect::Inspect", "deps": ["ui"] }`。**绝不依赖 `platform` 或 `app`**，同时适用于 Standalone 与 Embedded。
