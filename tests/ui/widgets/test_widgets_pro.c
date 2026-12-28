@@ -21888,6 +21888,263 @@ static void test_pro_table_ctrl_focus_survives_model_move(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static LnvResult ki2237_create_cell_(LnvUi *ui, uint32_t col_id, void *user, LnvNode *out_cell)
+{
+    LnvResult r;
+    LNV_UNUSED(col_id);
+    LNV_UNUSED(user);
+    r = lnv_node_create(ui, LNV_WIDGET_PANEL, out_cell);
+    if (r == LNV_OK) {
+        LnvValue bv = lnv_value_thickness(lnv_thickness_all(0.0f));
+        (void)lnv_node_set_length(ui, *out_cell, LNV_PROP_HEIGHT, lnv_length_dp(21.0f));
+        (void)lnv_node_set(ui, *out_cell, LNV_PROP_BORDER_THICKNESS, &bv);
+    }
+    return r;
+}
+
+static void ki2237_bind_cell_(LnvUi *ui, LnvNode cell, const LnvListModel *model, uint32_t row_index, uint32_t col_id, void *user)
+{
+    LnvNode *cells = (LnvNode *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(model);
+    if (cells != NULL && row_index < 10u && (col_id == 1u || col_id == 2u)) {
+        cells[row_index * 2u + (col_id - 1u)] = cell;
+    }
+}
+
+/* KI-2237: TableView padding must inset header, row fills, selection, rules, cells, click/resize hit-test,
+ * scrollbars, drag/reorder geometry, edge-scroll child_area, and PageDown height identically to TreeView. */
+static void test_pro_table_padding_aligns_header_rows_and_cells(void)
+{
+    static const float k_pads[2] = {0.0f, 9.0f};
+    int pi;
+    for (pi = 0; pi < 2; ++pi) {
+        const float pad = k_pads[pi];
+        const float W = 320.0f, H = 210.0f, HDR = 30.0f, ROW_H = 21.0f;
+        const uint32_t PW = 320u, PH = 210u, PITCH = ((PW * 4u) + 255u) & ~255u;
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        LnvRender2D *r2d = NULL;
+        LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        LnvNode tbl = {0u};
+        LnvNode cells[20];
+        Ki2089Model_ lm;
+        LnvTableCellDelegate cdel = lnv_table_cell_delegate_default();
+        LnvTableColumnDesc cols[2];
+        LnvTableColumnState cstates[2];
+        LnvSemanticInfo si;
+        LnvSemanticId sid;
+        LnvUiRows_ ri;
+        LnvRect cell0_c0, cell0_c1, cell1_c0, rr1, ca;
+        LnvUiScrollBars_ sb;
+        const LnvUiNode_ *tn;
+        const LnvUiClassEntry_ *tcls;
+        uint32_t sel[4], got = 0u, i;
+        int64_t ts = 1000000LL;
+        LnvEvent ev;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+#if !defined(__APPLE__)
+        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+        if (lnv_gpu_device_create(ctx, &gdd, &dev) == LNV_OK && dev != NULL) {
+            if (lnv_render2d_create(dev, NULL, &r2d) != LNV_OK) {
+                lnv_gpu_device_destroy(dev);
+                dev = NULL;
+            }
+        }
+        ud.render2d = r2d;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+        memset(&lm, 0, sizeof(lm));
+        memset(cells, 0, sizeof(cells));
+        lm.base.vtbl = &g_ki2089_vtbl_;
+        for (i = 0u; i < 10u; ++i) lm.keys[i] = (uint64_t)(i + 1u);
+        cdel.create_cell = ki2237_create_cell_;
+        cdel.bind_cell = ki2237_bind_cell_;
+        cdel.user = cells;
+        cols[0] = lnv_table_column_desc_default();
+        cols[0].column_id = 1u; cols[0].title_utf8 = "A"; cols[0].width_dip = 100.0f; cols[0].resizable = true;
+        cols[1] = lnv_table_column_desc_default();
+        cols[1].column_id = 2u; cols[1].title_utf8 = "B"; cols[1].width_dip = 120.0f; cols[1].resizable = true;
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &tbl) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(W)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(H)));
+        LNV_CHECK_OK(lnv_node_set_float(ui, tbl, LNV_PROP_HEADER_HEIGHT, HDR));
+        LNV_CHECK_OK(lnv_node_set_float(ui, tbl, LNV_PROP_ROW_HEIGHT, ROW_H));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, tbl, LNV_PROP_SELECTION_MODE, 1u));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, tbl, LNV_PROP_FOCUSABLE, true));
+        {
+            LnvValue pv = lnv_value_thickness(lnv_thickness_all(pad));
+            LNV_CHECK_OK(lnv_node_set(ui, tbl, LNV_PROP_PADDING, &pv));
+        }
+        LNV_CHECK_OK(lnv_table_view_set_columns(ui, tbl, cols, 2u));
+        LNV_CHECK_OK(lnv_table_view_set_delegate(ui, tbl, &cdel));
+        LNV_CHECK_OK(lnv_table_view_set_model(ui, tbl, &lm.base));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tbl));
+        pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        /* 1. Cell positions vs semantic bounds, reorder rect/area, child_area (clip + edge-scroll), scrollbars. */
+        cell0_c0 = lnv_node_window_bounds(ui, cells[0]);
+        cell0_c1 = lnv_node_window_bounds(ui, cells[1]);
+        cell1_c0 = lnv_node_window_bounds(ui, cells[2]);
+        LNV_CHECK_NEAR(cell0_c0.y, pad + HDR, 0.5f);
+        LNV_CHECK_NEAR(cell1_c0.y, pad + HDR + ROW_H, 0.5f);
+        LNV_CHECK_NEAR(cell0_c0.x, pad + 8.0f, 0.5f);
+        LNV_CHECK_NEAR(cell0_c1.x, pad + 100.0f + 8.0f, 0.5f);
+
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tbl, 2u), &si));
+        LNV_CHECK_NEAR(si.bounds_dip.x, pad, 0.5f);
+        LNV_CHECK_NEAR(si.bounds_dip.y, cell1_c0.y, 0.5f);
+        LNV_CHECK_NEAR(si.bounds_dip.w, W - 2.0f * pad, 0.5f);
+
+        sid = lnv_ui_semantic_hit_test(ui, lnv_vec2(cell0_c0.x + 4.0f, cell0_c0.y + ROW_H - 2.0f));
+        LNV_CHECK(sid.node.id == tbl.id && sid.sub_id == 1u);
+
+        tn = lnv_ui_get_node_(ui, tbl);
+        tcls = lnv_uireg_class_by_slot_(ui, tn->class_slot);
+        memset(&ri, 0, sizeof(ri));
+        lnv_uidrag_rows_table_view_.info(ui, tn, &ri);
+        LNV_CHECK_NEAR(ri.area.x, pad, 0.5f);
+        LNV_CHECK_NEAR(ri.area.y, pad + HDR, 0.5f);
+        rr1 = lnv_uidrag_rows_table_view_.rect(ui, tn, 1u);
+        LNV_CHECK_NEAR(rr1.x, pad, 0.5f);
+        LNV_CHECK_NEAR(rr1.y, cell1_c0.y, 0.5f);
+        LNV_CHECK_NEAR(rr1.w, W - 2.0f * pad, 0.5f);
+        LNV_CHECK_EQ_U64(lnv_uidrag_rows_table_view_.at(ui, tn, lnv_vec2(pad + 10.0f, cell0_c0.y + ROW_H - 2.0f)), 0u);
+
+        LNV_REQUIRE(tcls->hooks != NULL && tcls->hooks->child_area != NULL && tcls->hooks->scroll_bars != NULL);
+        LNV_CHECK(tcls->hooks->child_area(ui, tn, &ca));
+        LNV_CHECK_NEAR(ca.x, pad, 0.5f);
+        LNV_CHECK_NEAR(ca.y, pad + HDR, 0.5f);
+        LNV_CHECK_NEAR(ca.h, H - 2.0f * pad - HDR, 0.5f);
+
+        memset(&sb, 0, sizeof(sb));
+        tcls->hooks->scroll_bars(ui, tn, &sb);
+        LNV_CHECK_NEAR(sb.area[1].x, pad + 1.0f, 0.5f);
+        LNV_CHECK_NEAR(sb.area[1].y, pad + HDR, 0.5f);
+
+        /* 2. Keyboard PageDown visible height: 0 pad -> 180/21 = 8 (row 7); 9 pad -> 162/21 = 7 (row 6). */
+        LNV_CHECK_OK(lnv_node_focus(ui, tbl, LNV_FOCUS_TAB));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.key.key = LNV_KEY_PAGEDOWN;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_table_view_get_selected_rows(ui, tbl, sel, 4u, &got));
+        LNV_CHECK_EQ_U64(got, 1u);
+        LNV_CHECK_EQ_U64(sel[0], pi == 0 ? 7u : 6u);
+
+        /* 3. Clicking the bottom half of row 0's cell selects row 0 (not row 1); row 1 selects row 1. */
+        pro_push_click_(ui, cell0_c0.x + 10.0f, cell0_c0.y + ROW_H - 2.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_table_view_get_selected_rows(ui, tbl, sel, 4u, &got));
+        LNV_CHECK_EQ_U64(got, 1u);
+        LNV_CHECK_EQ_U64(sel[0], 0u);
+        pro_push_click_(ui, cell1_c0.x + 10.0f, cell1_c0.y + ROW_H - 2.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_table_view_get_selected_rows(ui, tbl, sel, 4u, &got));
+        LNV_CHECK_EQ_U64(got, 1u);
+        LNV_CHECK_EQ_U64(sel[0], 1u);
+
+        /* 4. Offscreen draw check: selected row 1 fill aligns with cell1_c0 top/bottom and header col0 edge aligns with cell0_c1 left. */
+        if (dev != NULL && r2d != NULL) {
+            LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+            LnvGpuTexture rt = {0u};
+            LnvGpuBufferDesc bd = lnv_gpu_buffer_desc_default();
+            LnvGpuBuffer rb = {0u};
+            LnvRender2DTarget tgt;
+            LnvCanvas *canvas = NULL;
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuTextureRegion reg;
+            uint8_t *buf = (uint8_t *)malloc((size_t)PITCH * PH);
+            td.width = PW; td.height = PH;
+            td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+            LNV_REQUIRE(buf != NULL);
+            LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &rt));
+            bd.byte_size = (uint64_t)PITCH * PH;
+            bd.usage = LNV_GPU_BUFFER_COPY_DST;
+            bd.memory = LNV_GPU_MEMORY_READBACK;
+            LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &rb));
+            memset(&tgt, 0, sizeof(tgt));
+            tgt.size = (uint32_t)sizeof(tgt);
+            tgt.texture = rt;
+            tgt.content_scale = 1.0f;
+            tgt.load = LNV_GPU_LOAD_CLEAR;
+            tgt.clear_color = lnv_color8(255u, 255u, 255u, 255u);
+            LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+            LNV_CHECK_OK(lnv_render2d_begin(r2d, &tgt, &canvas));
+            LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+            LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+            LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
+            memset(&reg, 0, sizeof(reg)); reg.width = PW; reg.height = PH;
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, PITCH);
+            LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+            LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0u, buf, (size_t)PITCH * PH));
+
+            {
+                /* Sample right of the 220px cell columns (x = pad + 240) so cell panels do not cover row fill. */
+                uint32_t sx = (uint32_t)(pad + 240.0f);
+                const uint8_t *p_r0 = buf + (size_t)((uint32_t)(cell0_c0.y + ROW_H - 5.0f)) * PITCH + (size_t)sx * 4u;
+                const uint8_t *p_r1_top = buf + (size_t)((uint32_t)(cell1_c0.y + 3.0f)) * PITCH + (size_t)sx * 4u;
+                const uint8_t *p_r1_bot = buf + (size_t)((uint32_t)(cell1_c0.y + ROW_H - 4.0f)) * PITCH + (size_t)sx * 4u;
+                LNV_CHECK((int)p_r0[2] <= (int)p_r0[0] + 8);
+                LNV_CHECK((int)p_r1_top[2] > (int)p_r1_top[0] + 12);
+                LNV_CHECK((int)p_r1_bot[2] > (int)p_r1_bot[0] + 12);
+                /* Header col 0 vertical divider at x = pad + 100 - 1 is darker than header fill 6px left. */
+                {
+                    uint32_t hy = (uint32_t)(pad + HDR * 0.5f);
+                    uint32_t sep_x = (uint32_t)(pad + 100.0f - 1.0f);
+                    const uint8_t *p_sep = buf + (size_t)hy * PITCH + (size_t)sep_x * 4u;
+                    const uint8_t *p_hdr = buf + (size_t)hy * PITCH + (size_t)(sep_x - 6u) * 4u;
+                    LNV_CHECK((int)p_sep[0] + (int)p_sep[1] + (int)p_sep[2] + 8 <
+                              (int)p_hdr[0] + (int)p_hdr[1] + (int)p_hdr[2]);
+                }
+            }
+            free(buf);
+            lnv_gpu_buffer_destroy(dev, rb);
+            lnv_gpu_texture_destroy(dev, rt);
+        }
+
+        /* 5. Column resize drag at header column 0 right edge (aligned with cell0_c1 left edge - 8). */
+        {
+            float edge_x = pad + 100.0f;
+            float hy = pad + HDR * 0.5f;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_DOWN; ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+            ev.u.pointer.button = LNV_BUTTON_LEFT; ev.u.pointer.x = edge_x; ev.u.pointer.y = hy;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            ev.type = LNV_EVENT_POINTER_MOVE; ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+            ev.u.pointer.button = LNV_BUTTON_NONE; ev.u.pointer.x = edge_x + 20.0f; ev.u.pointer.y = hy;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            ev.type = LNV_EVENT_POINTER_UP; ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+            ev.u.pointer.button = LNV_BUTTON_LEFT; ev.u.pointer.x = edge_x + 20.0f; ev.u.pointer.y = hy;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            pro_step_frame_(ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+            got = 0u;
+            LNV_CHECK_OK(lnv_table_view_get_column_states(ui, tbl, cstates, 2u, &got));
+            LNV_CHECK_EQ_U64(got, 2u);
+            LNV_CHECK_NEAR(cstates[0].width_dip, 120.0f, 0.5f);
+        }
+
+        LNV_CHECK_OK(lnv_table_view_set_model(ui, tbl, NULL));
+        lnv_ui_destroy(ui);
+        if (r2d != NULL) lnv_render2d_destroy(r2d);
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -22067,5 +22324,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.list_view_padding_visible_with_small_overscan", test_pro_list_view_padding_visible_with_small_overscan},
     {"ui.pro.list_view_set_selection_many_disjoint", test_pro_list_view_set_selection_many_disjoint},
     {"ui.pro.table_ctrl_focus_survives_model_move", test_pro_table_ctrl_focus_survives_model_move},
+    {"ui.pro.table_padding_aligns_header_rows_and_cells", test_pro_table_padding_aligns_header_rows_and_cells},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
