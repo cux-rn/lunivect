@@ -935,7 +935,8 @@ SHADER_PRUNE_PROLOGUE = [
 ]
 
 
-def emit_entry(name, c):
+def emit_entry(name, c, loader=True):
+    """The code of all formats; with `loader` the function that fills in an LnvGpuShaderDesc as well."""
     stage, entry, decls = c["stage"], c["entry"], c["decls"]
     base = f"lnv_shader_{name}_{c_ident(entry)}"
     parts = [f"/* {stage} shader '{entry}' */",
@@ -973,6 +974,8 @@ def emit_entry(name, c):
         parts.append("};")
     bind_ptr = f"{base}_bindings" if decls else "NULL"
     msl_entry_line = [] if c["msl_entry"] == entry else [f'        out->entry_point = "{c["msl_entry"]}";']
+    if not loader:
+        return parts
     wg = c.get("workgroup_size", (0, 0, 0))
     flags_expr = "LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY" if c.get("has_storage_tex") else "0u"
     parts += [
@@ -1131,8 +1134,8 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     return out_path
 
 
-def filter_effect_parts(name, c, passes):
-    """The table of all formats, and the function that returns the LnvFilterEffect."""
+def filter_effect_parts(name, c, passes, function):
+    """The table of all formats, and with `function` the one that returns the LnvFilterEffect."""
     entry, decls = c["entry"], c["decls"]
     base = f"lnv_shader_{name}_{c_ident(entry)}"
     bindings = f"{base}_bindings" if decls else "NULL"
@@ -1157,6 +1160,10 @@ def filter_effect_parts(name, c, passes):
         "    {0u, 0u, 0u, NULL, 0u, NULL, NULL, 0u, NULL, {0u, 0u, 0u}, 0u}   /* the end */",
         "};",
         "",
+    ]
+    if not function:
+        return parts
+    parts += [
         f"/** For lnv_filter_custom(). Every C or C++ file that includes this header has an effect of its own: include it in one. */",
         f"LNV_INLINE const LnvFilterEffect *lnv_filter_effect_{name}(void)",
         "{",
@@ -1203,8 +1210,9 @@ def generate_render2d_filter(spec_path, spec, source, name, out_dir, tools):
         "",
         *SHADER_PRUNE_PROLOGUE,
     ]
-    parts += emit_entry(name, compiled)
-    parts += filter_effect_parts(name, compiled, passes)
+    # A function that nobody calls is an error of clang when headers are part of one large C file.
+    parts += emit_entry(name, compiled, loader=False)
+    parts += filter_effect_parts(name, compiled, passes, function=not spec.get("internal", False))
     parts += ["#undef LNV_SHADER_PRUNE_", f"#endif /* {guard} */"]
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1311,6 +1319,7 @@ def generate(spec_path, out_dir, tools):
             source = (spec_path.parent / one["source"]).resolve()
             if not source.is_file():
                 raise ShaderError(f"{spec_path.name}: source {one['source']} not found")
+            one = {"internal": spec.get("internal", False), **one}   # only the table: src/render2d/effects has its own descriptors
             paths.append(generate_render2d_filter(spec_path, one, source, c_ident(one.get("name", source.stem)), out_dir, tools))
         return paths
     source = (spec_path.parent / spec["source"]).resolve()

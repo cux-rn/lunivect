@@ -1,5 +1,6 @@
 {
   "mode": "render2d_filter",
+  "internal": true,
   "filters": [
     { "source": "fx_directional_blur.hlsl", "passes": 2 },
     { "source": "fx_zoom_blur.hlsl", "passes": 2 },
