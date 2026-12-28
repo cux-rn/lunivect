@@ -6456,6 +6456,29 @@ static void test_system_drag_back_to_same_slot(void)
     }
 }
 
+static void rl_finish_remove_two(RlUi *f)
+{
+    if (f->model.count >= 2u) rl_remove(&f->model, 0u, 2u);
+}
+
+/* KI-2088 #2: mutating the model inside onDragFinish must not corrupt the drop announcement ("Moved to 8 of 6"). */
+static void test_finish_changes_model_announcement(void)
+{
+    int kind;
+    for (kind = 0; kind < 2; ++kind) {
+        RlUi f;
+        if (!rl_open(&f, kind == 0 ? RL_LIST : RL_TABLE, 8u)) return;
+        f.hook[RL_IN_FINISH] = rl_finish_remove_two;
+        rl_lift(&f, 0u);
+        rl_to(&f, rl_at(&f, 7u, 0.75f));
+        f.said[0] = '\0';
+        rl_up(&f, rl_at(&f, 7u, 0.75f));
+        RL_SAID(&f, "Moved to 8 of 8");
+        LNV_CHECK_EQ_U64(f.model.count, 6u);
+        rl_close(&f);
+    }
+}
+
 LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.move_items_random", test_move_items_random},
     {"ui.reorder.move_items_far_apart", test_move_items_far_apart},
@@ -6560,5 +6583,6 @@ LNV_TEST_SUITE(ui_reorder) = {
     {"ui.reorder.list_stuck_on_release", test_list_stuck_on_release},
     {"ui.reorder.random_callbacks_release", test_random_callbacks_release},
     {"ui.reorder.system_drag_back_to_same_slot", test_system_drag_back_to_same_slot},
+    {"ui.reorder.finish_changes_model_announcement", test_finish_changes_model_announcement},
 };
 LNV_TEST_SUITE_COUNT(ui_reorder);

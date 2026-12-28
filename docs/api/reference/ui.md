@@ -3515,7 +3515,9 @@ typedef struct LnvListModelVtbl {
 } LnvListModelVtbl;
 ```
 
-What a view asks its model, at any time on the thread of the UI, also during the layout.
+What a view (`ListView`, `TableView`, `ComboBox`) asks its model, at any time on the thread of the UI, also during layout.
+Query callbacks (`count`, `item_key`, `item_view_type`, `index_of_key`) must not mutate the model or emit change
+notifications; defer model changes to an event handler or the next update.
 `subscribe`: call `fn` when something has really changed, once for each change. A model that calls it each time it is asked
 makes the view ask again, and the UI is drawn for ever.
 @stability stable
@@ -3579,9 +3581,11 @@ Ownership & lifetime rules:
   LNV_ERR_OUT_OF_MEMORY lnv_ui_update returns it, and the next one asks for the item again; after any other error
   the row stays empty until the view is laid out for another reason.
 - `bind_item` (required): binds `model` row `index` into `item_node`. The `ListView` retains ownership of
-  `item_node`; `bind_item` must not destroy or reparent `item_node`.
+  `item_node`; `bind_item` must not destroy or reparent `item_node`, and must not mutate the model or emit model
+  change notifications (defer model changes to an event handler or the next update).
 - `unbind_item` (optional): called before `item_node` is detached into the recycle pool or destroyed so the
-  application can detach bindings or release row-attached resources. Must not destroy or reparent `item_node`.
+  application can detach bindings or release row-attached resources. Must not destroy or reparent `item_node`,
+  mutate the model, or emit model change notifications.
 - `user`: opaque caller context passed to all callbacks; must outlive the delegate registration.
 
 #### `lnv_list_view_delegate_default`
@@ -3626,6 +3630,7 @@ LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const
 ```
 
 Set or clear the item factory/binder delegate of `list_view` (passing NULL destroys pooled items, RFC-0014 §3).
+Each row's root node always fills the full row extent; to align content to one side, wrap it inside a `Row` or `Stack`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (also if the application destroyed `list_view` in
         something that this called), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or LNV_ERR_PRECONDITION (called
         while the same `list_view` gives its rows to the delegate or takes in a change of its model, or during
@@ -5104,8 +5109,9 @@ The pressed control gets POINTER_CANCEL (and onDragEnd after an onDragStart), an
 on. `source` gets onDragFinish exactly once, whatever happens, also if it is destroyed. It has to live as long as the
 drag, which ends with it: for a row of a list that reuses its controls take the list as `source` (LnvUiEvent.current of
 its own onDragPrepare), and put what is to be deleted into `local`.
-A drag ends when the pointer is released, and is cancelled by Escape, by POINTER_CANCEL, when the window loses the
-focus, when the source is destroyed, and by lnv_ui_cancel_drag.
+A drag ends when the pointer button that was down when it started is released (pressing or releasing another button
+does not end it), and is cancelled by Escape, by POINTER_CANCEL, when the window loses the focus, when the source is
+destroyed, and by lnv_ui_cancel_drag.
 Nothing is dropped into itself: controls inside of what is dragged are not asked, as if they were not there. What is
 dragged is `preview` if that is in the tree, inside `source` or around it, and the dragged rows if `source` is a list, a
 tree or a table; without either it is all of `source`, so a board that starts the drags of its cards sets `preview` to
@@ -6109,8 +6115,11 @@ typedef struct LnvTreeModelVtbl {
 } LnvTreeModelVtbl;
 ```
 
-What a tree asks its model, at any time on the thread of the UI, also during the layout. `subscribe`: as in LnvListModelVtbl,
-call `fn` only when something has really changed; a tree whose model does so each time it is asked logs a warning once.
+What a tree asks its model, at any time on the thread of the UI, also during the layout.
+Query callbacks (`child_count`, `child_id`, `has_children`, `item_view_type`) must not mutate the model or emit change
+notifications; defer model changes to an event handler or the next update.
+`subscribe`: as in LnvListModelVtbl, call `fn` only when something has really changed; a tree whose model does so
+each time it is asked logs a warning once.
 @stability experimental
 
 #### `LnvTreeModel`
@@ -6144,6 +6153,8 @@ row index or `LNV_LIST_NO_INDEX`); `onItemActivate` (Enter) passes `LnvListItemE
 flattened visible row index, `key` = `node_id`).
 Errors of `create_item` are treated as those of `LnvListViewDelegate`. If the memory runs out while the model is read again,
 lnv_ui_update returns LNV_ERR_OUT_OF_MEMORY as well, the rows stay as they were, and the next update reads it once more.
+Delegate callbacks (`create_item`, `bind_item`, `unbind_item`) must not mutate the model or emit change notifications;
+defer model changes to an event handler or the next update.
 
 #### `lnv_tree_view_delegate_default`
 
@@ -6336,6 +6347,8 @@ typedef struct LnvTableCellDelegate {
 ```
 
 Cell factory and binding delegate for `TableView`. Errors of `create_cell` are treated as those of `LnvListViewDelegate`.
+Delegate callbacks (`create_cell`, `bind_cell`, `unbind_cell`) must not mutate the model or emit change notifications;
+defer model changes to an event handler or the next update.
 
 #### `lnv_table_cell_delegate_default`
 
@@ -6438,6 +6451,8 @@ LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvLis
 ```
 
 Attach or detach the underlying `LnvListModel` row source (`NULL` clears).
+Model query callbacks must not mutate the model or emit change notifications; defer model changes to an event handler
+or the next update.
 @thread ui-thread
 @ownership Borrows `ui` and `model`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_STALE_HANDLE (also if the

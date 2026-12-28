@@ -250,7 +250,7 @@ static void test_sema_all_types_and_diagnostics(void)
         "          command = cmd \"app.ok\"; onClick = \"onOk\"; when = bind \"ui.ready\"; };\n"
         "        { Image; source = res \"res://icons/app.png\"; accessibleName = \"App Icon\"; };\n"
         "        { Slider; min = -12; max = 12; value = bind { \"eq.band0\", mode = \"twoway\", fallback = 0.0 }; };\n"
-        "        { MenuItem; text = \"File\"; submenu = { Menu; { MenuItem; text = \"Quit\"; command = cmd \"app.quit\"; }; }; };\n"
+        "        { MenuItem; text = \"File\"; submenu = nil; };\n"
         "        { CheckBox; text = \"Enable\"; checked = true; toolTip = nil; };\n"
         "      };\n"
         "    };\n"
@@ -290,6 +290,48 @@ static void test_sema_all_types_and_diagnostics(void)
         LNV_CHECK(d != NULL && d->has_fix && strcmp(d->fix_replacement, "width") == 0);
     }
     lnvl_sema_diag_list_destroy(diags);
+
+    /* LNVL3002 (KI-2176): built-in NodeRef property (MenuItem.submenu) cannot be set inline; nil is allowed. */
+    {
+        static const char k_sub_inline[] =
+            "--! lnvl 1\n{ Menu; { MenuItem; text = \"File\"; submenu = { Menu; { MenuItem; text = \"Quit\"; command = cmd \"app.quit\"; }; }; }; }\n";
+        static const char k_sub_num[] =
+            "--! lnvl 1\n{ Menu; { MenuItem; text = \"File\"; submenu = 5; }; }\n";
+        static const char k_sub_style[] =
+            "--! lnvl 1\n{ Menu; { MenuItem; text = \"File\"; style = { submenu = { Menu; }; }; }; }\n";
+        static const char k_sub_nil[] =
+            "--! lnvl 1\n{ Menu; { MenuItem; text = \"File\"; submenu = nil; }; }\n";
+        const LnvlSemaDiag *d;
+        LNV_CHECK_EQ_INT(run_sema_(k_sub_inline, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(doc == NULL);
+        d = find_diag_code_(diags, "LNVL3002");
+        LNV_CHECK(d != NULL);
+        if (d != NULL) {
+            LNV_CHECK(strstr(d->message, "can only be set in C") != NULL);
+            LNV_CHECK(strstr(d->message, "LnvMenuModel") != NULL);
+        }
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        doc = NULL; diags = NULL;
+
+        LNV_CHECK_EQ_INT(run_sema_(k_sub_num, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3002"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        doc = NULL; diags = NULL;
+
+        LNV_CHECK_EQ_INT(run_sema_(k_sub_style, NULL, &doc, &diags), LNV_ERR_PARSE);
+        LNV_CHECK(has_diag_code_(diags, "LNVL3002"));
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        doc = NULL; diags = NULL;
+
+        LNV_CHECK_EQ_INT(run_sema_(k_sub_nil, NULL, &doc, &diags), LNV_OK);
+        LNV_CHECK(doc != NULL && diags != NULL && diags->error_count == 0u);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+        doc = NULL; diags = NULL;
+    }
 
     /* LNVL3003: type/unit mismatch */
     LNV_CHECK_EQ_INT(run_sema_("--! lnvl 1\n{ Button; width = \"99zz\"; text = \"x\"; }", NULL, &doc, &diags), LNV_ERR_PARSE);

@@ -43,6 +43,7 @@ typedef struct FuzzDrop {
     bool shared;                     /* which show the same text of a model */
     bool shows[2];                   /* and only that: the field, the area */
     bool ours;                       /* the drag that runs is one of fuzz_drop_start, not of selected text */
+    uint32_t begun;                  /* calls of fuzz_drop_start that did begin one */
     uint32_t offered, released;
     uint32_t depth;
     const LnvDropInput *in;          /* what is going on in lnv_ui_drop_input */
@@ -108,6 +109,7 @@ static void fuzz_drop_start(FuzzDrop *f, LnvNode source, uint8_t how)
     LnvUiDragDesc d = lnv_ui_drag_desc_default();
     LnvDataOffer offer = lnv_data_offer_default();
     const bool ours = f->ours;
+    const uint32_t begun = f->begun;
     LnvResult r;
     if ((how & 1u) != 0u) {
         d.local_type = "app/x";
@@ -136,8 +138,11 @@ static void fuzz_drop_start(FuzzDrop *f, LnvNode source, uint8_t how)
     r = lnv_ui_start_drag(f->ui, source, &d);
     if (r != LNV_OK) {
         f->started--;
-        f->ours = ours;
+        /* If somebody began another drag from an event of this one, which was too late then, the other one runs now. */
+        if (f->begun == begun) f->ours = ours;
         if ((how & 8u) != 0u) f->offered--;
+    } else {
+        f->begun++;
     }
 }
 

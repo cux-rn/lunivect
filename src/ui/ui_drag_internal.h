@@ -136,6 +136,7 @@ typedef struct LnvUiDrag_ {
     LnvViewportId viewport;
     uint64_t pointer_id;
     LnvPointerType pointer_type;
+    LnvPointerButton button;     /* button that was down when the drag began (NONE -> LEFT/NONE) */
     LnvVec2 down;
     LnvVec2 at;                  /* the pointer */
     LnvNode long_press;          /* gets onLongPress if the finger is lifted without a move; id 0: nobody */
@@ -179,6 +180,7 @@ typedef struct LnvUiDrag_ {
     bool dead;                   /* cancelled with the button still down: nobody gets the rest of this press */
     LnvViewportId dead_viewport;
     uint64_t dead_pointer;
+    LnvPointerButton dead_button;
 
     /* What is over this UI: its own drag while it is inside, or one of the system. */
     bool over;

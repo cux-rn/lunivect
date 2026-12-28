@@ -925,16 +925,21 @@ LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info)
     if (ui->has_frame && info->clock_generation == ui->frame.clock_generation && info->time_ns < ui->frame.time_ns) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_begin_frame: time_ns must be non-decreasing");
     }
-    if (!ui->has_frame || info->width != ui->frame.width || info->height != ui->frame.height ||
-        info->content_scale != ui->frame.content_scale) {
-        ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+    {
+        const bool scale_changed = (!ui->has_frame && info->content_scale != 1.0f) ||
+                                   (ui->has_frame && info->content_scale != ui->frame.content_scale);
+        if (!ui->has_frame || info->width != ui->frame.width || info->height != ui->frame.height ||
+            info->content_scale != ui->frame.content_scale) {
+            ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+        }
+        if (ui->has_frame && info->clock_generation != ui->frame.clock_generation) {   /* times of the other clock mean nothing any more */
+            LnvUiLate_ *l;
+            for (l = ui->late; l != NULL; l = l->next) l->at_ns = 0;
+        }
+        ui->frame = *info;
+        ui->has_frame = true;
+        if (scale_changed) lnv_uiprop_refresh_borders_for_scale_(ui);
     }
-    if (ui->has_frame && info->clock_generation != ui->frame.clock_generation) {   /* times of the other clock mean nothing any more */
-        LnvUiLate_ *l;
-        for (l = ui->late; l != NULL; l = l->next) l->at_ns = 0;
-    }
-    ui->frame = *info;
-    ui->has_frame = true;
     return LNV_OK;
 }
 
@@ -3161,6 +3166,8 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_viewport_metrics: invalid metrics");
     }
     if (viewport == LNV_VIEWPORT_MAIN) {
+        const bool scale_changed = (!ui->has_frame && metrics->content_scale != 1.0f) ||
+                                   (ui->has_frame && ui->frame.content_scale != metrics->content_scale);
         if (!ui->has_frame || ui->frame.width != metrics->width || ui->frame.height != metrics->height ||
             ui->frame.content_scale != metrics->content_scale) {
             ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
@@ -3172,6 +3179,7 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
         ui->frame.height = metrics->height;
         ui->frame.content_scale = metrics->content_scale;
         ui->has_frame = true;
+        if (scale_changed) lnv_uiprop_refresh_borders_for_scale_(ui);
         return LNV_OK;
     }
     {
@@ -3181,6 +3189,7 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
         }
         if (slot->metrics.width != metrics->width || slot->metrics.height != metrics->height ||
             slot->metrics.content_scale != metrics->content_scale) {
+            const bool scale_changed = slot->metrics.content_scale != metrics->content_scale;
             LnvUiNode_ *rn = lnv_ui_get_node_(ui, slot->root);
             slot->metrics = *metrics;
             slot->metrics.size = (uint32_t)sizeof(LnvUiViewportMetrics);
@@ -3193,6 +3202,7 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
                 rn->dirty |= (uint16_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
             }
             ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+            if (scale_changed) lnv_uiprop_refresh_borders_for_scale_(ui);
         }
     }
     return LNV_OK;

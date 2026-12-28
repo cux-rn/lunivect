@@ -881,7 +881,8 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
     }
 
     if (action == LNV_SEM_ACTION_FOCUS) {
-        return lnv_node_focus(ui, id.node, LNV_FOCUS_PROGRAM);
+        r = lnv_node_focus(ui, id.node, LNV_FOCUS_PROGRAM);
+        return (r == LNV_OK && lnv_ui_get_node_(ui, id.node) == NULL) ? LNV_ERR_STALE_HANDLE : r;
     }
     if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
         return lnv_node_scroll_into_view(ui, id.node, false);

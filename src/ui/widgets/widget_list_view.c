@@ -978,9 +978,16 @@ static void lnv_wlv_set_scroll_d_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewState_ 
 
     /* Update LNV_PROP_SCROLL_OFFSET without re-triggering property_changed loop (0 allocs when slot exists). */
     offset = horiz ? lnv_vec2((float)pos, 0.0f) : lnv_vec2(0.0f, (float)pos);
-    st->syncing_scroll_prop = true;
-    (void)lnv_uiscroll_write_(ui, st->self_node, offset); /* the position in double precision is what counts */
-    st->syncing_scroll_prop = false;
+    {
+        const LnvNode lv_h = st->self_node;
+        const LnvUiNode_ *n2;
+        st->syncing_scroll_prop = true;
+        (void)lnv_uiscroll_write_(ui, lv_h, offset); /* the position in double precision is what counts */
+        n2 = lnv_ui_get_node_(ui, lv_h);
+        if (n2 == NULL || n2->widget_state == NULL) return;
+        st = (LnvUiListViewState_ *)n2->widget_state;
+        st->syncing_scroll_prop = false;
+    }
 
     if (fabs(pos - prev) > 1e-4) {
         LnvNode lv_h = st->self_node;
@@ -1897,28 +1904,33 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     if (pos > max_s) pos = max_s;
     if (pos != st->scroll_pos_d) lnv_wlv_set_scroll_d_(ui, n, st, pos, false);
 
-    /* Rows can be seen where the insets are as well. */
-    view_lo = (double)(horiz ? ins.left : ins.top);
-    overscan = lnv_wlv_overscan_(ui, n, vp_main);
-    keep_lo = st->scroll_pos_d - view_lo - overscan;
-    if (keep_lo < 0.0) keep_lo = 0.0;
-    keep_hi = st->scroll_pos_d - view_lo + vp_main + overscan;
+    /* Rows can be seen where the padding and contentInsets are as well (KI-2084). */
+    {
+        const double pad_lo = (double)(horiz ? content_rect.x : content_rect.y);
+        const double pad_hi = (double)(horiz ? fmaxf(0.0f, n->layout.bounds.w - (content_rect.x + content_rect.w))
+                                             : fmaxf(0.0f, n->layout.bounds.h - (content_rect.y + content_rect.h)));
+        view_lo = (double)(horiz ? ins.left : ins.top);
+        overscan = lnv_wlv_overscan_(ui, n, vp_main);
+        keep_lo = st->scroll_pos_d - view_lo - pad_lo - overscan;
+        if (keep_lo < 0.0) keep_lo = 0.0;
+        keep_hi = st->scroll_pos_d - view_lo + vp_main + pad_hi + overscan;
 
-    first_row = lnv_wlv_row_at_(st, &g, count, keep_lo);
-    last_row = lnv_wlv_row_at_(st, &g, count, keep_hi);
-    /* Include one extra row at trailing edge if partially visible. */
-    if (last_row + 1u < lnv_wlv_rows_(&g, count) && lnv_wlv_offset_of_(st, &g, last_row + 1u) < keep_hi) last_row++;
-    /* Many small items: first those in view, then as many around them as may be. */
-    if (((uint64_t)(last_row - first_row) + 1u) * g.cols > LNV_WLV_ITEMS_AHEAD) {
-        uint32_t view_first = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo);
-        uint32_t view_last = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo + vp_main);
-        uint32_t most = LNV_WLV_ITEMS_MAX / g.cols, ahead = LNV_WLV_ITEMS_AHEAD / g.cols, in_view;
-        if (view_last - view_first >= most) view_last = view_first + most - 1u;
-        in_view = view_last - view_first + 1u;
-        ahead = ahead > in_view ? (ahead - in_view) / 2u : 0u;
-        if (view_first - first_row > ahead) first_row = view_first - ahead;
-        if (last_row - view_last > ahead) last_row = view_last + ahead;
-        cut = true;
+        first_row = lnv_wlv_row_at_(st, &g, count, keep_lo);
+        last_row = lnv_wlv_row_at_(st, &g, count, keep_hi);
+        /* Include one extra row at trailing edge if partially visible. */
+        if (last_row + 1u < lnv_wlv_rows_(&g, count) && lnv_wlv_offset_of_(st, &g, last_row + 1u) < keep_hi) last_row++;
+        /* Many small items: first those in view, then as many around them as may be. */
+        if (((uint64_t)(last_row - first_row) + 1u) * g.cols > LNV_WLV_ITEMS_AHEAD) {
+            uint32_t view_first = lnv_wlv_row_at_(st, &g, count, fmax(0.0, st->scroll_pos_d - view_lo - pad_lo));
+            uint32_t view_last = lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo + vp_main + pad_hi);
+            uint32_t most = LNV_WLV_ITEMS_MAX / g.cols, ahead = LNV_WLV_ITEMS_AHEAD / g.cols, in_view;
+            if (view_last - view_first >= most) view_last = view_first + most - 1u;
+            in_view = view_last - view_first + 1u;
+            ahead = ahead > in_view ? (ahead - in_view) / 2u : 0u;
+            if (view_first - first_row > ahead) first_row = view_first - ahead;
+            if (last_row - view_last > ahead) last_row = view_last + ahead;
+            cut = true;
+        }
     }
     first_idx = first_row * g.cols;
     last_idx = count - first_idx > (last_row - first_row + 1u) * g.cols ? (last_row + 1u) * g.cols - 1u : count - 1u;
@@ -2648,8 +2660,13 @@ static void lnv_wlv_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvUiListViewState_ *st = (LnvUiListViewState_ *)self->state;
     if (n == NULL) return;
-    if (prop == LNV_PROP_SCROLL_OFFSET && !st->syncing_scroll_prop) {
-        const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
+    if (prop == LNV_PROP_SCROLL_OFFSET) {
+        const LnvUiPropEntry_ *p;
+        if (st->syncing_scroll_prop) {
+            st->syncing_scroll_prop = false;
+            return;
+        }
+        p = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
         if (p != NULL) {
             LnvValue v;
             (void)lnv_uiprop_eval_(ui, n, p, &v);
@@ -3248,11 +3265,15 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
         qsort(sorted, count, sizeof(uint32_t), lnv_wlv_u32_cmp_);
         rs = sorted[0];
         re = sorted[0];
+        /* `st->sel_ranges` was just cleared and merged runs are strictly ascending and disjoint: append in O(1) (KI-2083). */
         for (i = 1u; i < count; ++i) {
-            if (sorted[i] <= re + 1u) {
+            if (sorted[i] == re || sorted[i] - re == 1u) {
                 re = sorted[i];
             } else {
-                r = lnv_wlv_sel_insert_range_(st, rs, re);
+                LnvUiListRange_ nr;
+                nr.start = rs;
+                nr.end = re;
+                r = lnv_vec_push(&st->sel_ranges, &nr);
                 if (r != LNV_OK) {
                     lnv_free(ui->alloc, sorted, bytes, LNV_ALIGNOF(uint32_t));
                     return r;
@@ -3261,7 +3282,12 @@ static LnvResult lnv_wlv_set_selection_(LnvUi *ui, LnvNode list_view, const uint
                 re = sorted[i];
             }
         }
-        r = lnv_wlv_sel_insert_range_(st, rs, re);
+        {
+            LnvUiListRange_ nr;
+            nr.start = rs;
+            nr.end = re;
+            r = lnv_vec_push(&st->sel_ranges, &nr);
+        }
         lnv_free(ui->alloc, sorted, bytes, LNV_ALIGNOF(uint32_t));
         if (r != LNV_OK) return r;
         st->primary_index = indices[count - 1u];

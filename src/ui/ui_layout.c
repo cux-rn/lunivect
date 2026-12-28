@@ -1725,18 +1725,28 @@ static LnvMeasureResult lnv_scroll_measure_(const LnvWidgetSelf *self, LnvConstr
     return out;
 }
 
+float lnv_uilay_snap_border_(float bw, float scale)
+{
+    if (!(bw > 0.0f) || !isfinite(bw)) return 0.0f;
+    if (!(scale > 0.0f)) return bw;
+    /* Match Render2D LNV_STROKE_INSIDE (canvas.c): snap positive border width to integer physical pixels >= 1 (KI-2178). */
+    return fmaxf(1.0f, floorf(bw * scale + 0.5f)) / scale;
+}
+
 LnvThickness lnv_uilay_border_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, LNV_PROP_BORDER_THICKNESS);
     LnvThickness out = lnv_thickness(0.0f, 0.0f, 0.0f, 0.0f);
     LnvValue v;
+    float scale;
     if (p == NULL) return out;
     (void)lnv_uiprop_eval_(ui, n, p, &v);
     if (v.type != LNV_VALUE_THICKNESS) return out;
-    out.left = fmaxf(0.0f, v.u.thickness.left);
-    out.top = fmaxf(0.0f, v.u.thickness.top);
-    out.right = fmaxf(0.0f, v.u.thickness.right);
-    out.bottom = fmaxf(0.0f, v.u.thickness.bottom);
+    scale = lnv_ui_effective_content_scale_(ui, n->self_handle);
+    out.left = lnv_uilay_snap_border_(v.u.thickness.left, scale);
+    out.top = lnv_uilay_snap_border_(v.u.thickness.top, scale);
+    out.right = lnv_uilay_snap_border_(v.u.thickness.right, scale);
+    out.bottom = lnv_uilay_snap_border_(v.u.thickness.bottom, scale);
     return out;
 }
 

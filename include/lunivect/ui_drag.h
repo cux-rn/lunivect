@@ -99,8 +99,9 @@ LNV_INLINE LnvUiDragDesc lnv_ui_drag_desc_default(void)
  * on. `source` gets onDragFinish exactly once, whatever happens, also if it is destroyed. It has to live as long as the
  * drag, which ends with it: for a row of a list that reuses its controls take the list as `source` (LnvUiEvent.current of
  * its own onDragPrepare), and put what is to be deleted into `local`.
- * A drag ends when the pointer is released, and is cancelled by Escape, by POINTER_CANCEL, when the window loses the
- * focus, when the source is destroyed, and by lnv_ui_cancel_drag.
+ * A drag ends when the pointer button that was down when it started is released (pressing or releasing another button
+ * does not end it), and is cancelled by Escape, by POINTER_CANCEL, when the window loses the focus, when the source is
+ * destroyed, and by lnv_ui_cancel_drag.
  * Nothing is dropped into itself: controls inside of what is dragged are not asked, as if they were not there. What is
  * dragged is `preview` if that is in the tree, inside `source` or around it, and the dragged rows if `source` is a list, a
  * tree or a table; without either it is all of `source`, so a board that starts the drags of its cards sets `preview` to

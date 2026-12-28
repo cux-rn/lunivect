@@ -4008,6 +4008,77 @@ static void test_layout_random_changes(void)
     free(t);
 }
 
+/* KI-2178: borderThickness snaps to whole physical pixels at every display scale (1.0..2.0), matching Render2D
+ * LNV_STROKE_INSIDE so a child filling a bordered container never paints over the right/bottom border at 1.5x. */
+static void test_layout_border_snaps_to_pixels(void)
+{
+    static const float scales[] = {1.0f, 1.25f, 1.5f, 1.75f, 2.0f};
+    LnvContextDesc cdesc = lnv_context_desc_default();
+    LnvUiDesc udesc = lnv_ui_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root = {0u}, outer = {0u}, inner = {0u};
+    LnvValue v_brd = v_thick(1.0f, 1.0f, 1.0f, 1.0f);
+    LnvValue v_pad = v_thick(0.0f, 0.0f, 0.0f, 0.0f);
+    size_t si;
+    int64_t now = 1000000LL;
+
+    LNV_REQUIRE(lnv_context_create(&cdesc, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &udesc, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_BASIC) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &outer) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &inner) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_BORDER_THICKNESS, &v_brd));
+    LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_PADDING, &v_pad));
+    LNV_CHECK_OK(lnv_node_set_length(ui, inner, LNV_PROP_WIDTH, lnv_length_fill(1.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, inner, LNV_PROP_HEIGHT, lnv_length_fill(1.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, outer, inner));
+    LNV_CHECK_OK(lnv_node_append(ui, root, outer));
+
+    /* Walk 1.0 -> 1.25 -> 1.5 -> 1.75 -> 2.0 -> 1.5 -> 1.0 to verify both initial and dynamic scale updates. */
+    for (si = 0u; si < LNV_ARRAY_COUNT(scales) + 2u; ++si) {
+        const float sc = si < LNV_ARRAY_COUNT(scales) ? scales[si] : (si == LNV_ARRAY_COUNT(scales) ? 1.5f : 1.0f);
+        const float exp_px = fmaxf(1.0f, floorf(1.0f * sc + 0.5f));
+        LnvRect ob, ib;
+        float left_px, right_px, top_px, bottom_px;
+
+        step_frame(ui, now += 16LL * LNV_NS_PER_MS, 200.0f, 100.0f, sc);
+        ob = lnv_node_bounds(ui, outer);
+        ib = lnv_node_bounds(ui, inner);
+        left_px = ib.x * sc;
+        top_px = ib.y * sc;
+        right_px = (ob.w - (ib.x + ib.w)) * sc;
+        bottom_px = (ob.h - (ib.y + ib.h)) * sc;
+        LNV_CHECK_NEAR(left_px, exp_px, 1e-3f);
+        LNV_CHECK_NEAR(top_px, exp_px, 1e-3f);
+        LNV_CHECK_NEAR(right_px, exp_px, 1e-3f);
+        LNV_CHECK_NEAR(bottom_px, exp_px, 1e-3f);
+    }
+
+    /* Non-uniform border (zero on top) plus padding at 1.5x: zero sides stay zero, positive sides snap. */
+    {
+        LnvValue v_nu = v_thick(1.0f, 0.0f, 1.0f, 2.0f);
+        LnvValue v_p = v_thick(2.0f, 2.0f, 2.0f, 2.0f);
+        LnvRect ob, ib;
+        LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_BORDER_THICKNESS, &v_nu));
+        LNV_CHECK_OK(lnv_node_set(ui, outer, LNV_PROP_PADDING, &v_p));
+        step_frame(ui, now += 16LL * LNV_NS_PER_MS, 200.0f, 100.0f, 1.5f);
+        ob = lnv_node_bounds(ui, outer);
+        ib = lnv_node_bounds(ui, inner);
+        /* left: 2*1.5 + snap(1*1.5)=2 -> 5 px; top: 2*1.5 + 0 -> 3 px; right: 5 px; bottom: 3 + snap(2*1.5)=3 -> 6 px. */
+        LNV_CHECK_NEAR(ib.x * 1.5f, 5.0f, 1e-3f);
+        LNV_CHECK_NEAR(ib.y * 1.5f, 3.0f, 1e-3f);
+        LNV_CHECK_NEAR((ob.w - (ib.x + ib.w)) * 1.5f, 5.0f, 1e-3f);
+        LNV_CHECK_NEAR((ob.h - (ib.y + ib.h)) * 1.5f, 6.0f, 1e-3f);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -4057,5 +4128,6 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.definite_size_exceeds_parent", test_layout_definite_size_exceeds_parent},
     {"ui.layout.random_changes", test_layout_random_changes},
     {"ui.layout.random_rtl_mirror", test_layout_random_rtl_mirror},
+    {"ui.layout.border_snaps_to_pixels", test_layout_border_snaps_to_pixels},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);
