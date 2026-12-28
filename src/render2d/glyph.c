@@ -1096,8 +1096,8 @@ static bool r2d_validate_text_layout(LnvCanvas *canvas, const LnvTextLayout *lay
     return true;
 }
 
-static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
-                                          LnvColor8 color)
+static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
+                                          float (*line_dx)(const void *user, uint32_t line), const void *user)
 {
     uint32_t dec_count = lnv_text_layout_decoration_count(layout);
     uint32_t i;
@@ -1117,24 +1117,24 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
         LnvColor8 c8;
         LnvPaint paint;
         LnvRect r;
-        float t_raw, t_draw;
+        float t_raw, t_draw, left = origin.x;
         double line_left;
         LnvTextLine ln;
+        const uint32_t line = lnv_text_layout_decoration_line_(layout, i);
 
         if (!lnv_text_layout_decoration(layout, i, &dec)) continue;
+        if (line_dx != NULL) left += line_dx(user, line);
         c8 = (color.a != 0u) ? color : dec.color;
         paint = lnv_paint_solid(c8);
         r = dec.rect;
-        r.x += origin.x;
+        r.x += left;
         r.y += origin.y;
         if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h) ||
             r.w <= 0.0f || r.h <= 0.0f) continue;
 
         t_raw = (dec.thickness > 0.0f && isfinite(dec.thickness)) ? dec.thickness : r.h;
         t_draw = (t_raw < min_h) ? min_h : t_raw;
-        line_left = lnv_text_layout_line(layout, lnv_text_layout_decoration_line_(layout, i), &ln)
-                        ? ((double)origin.x + (double)ln.x)
-                        : (double)r.x;
+        line_left = lnv_text_layout_line(layout, line, &ln) ? ((double)left + (double)ln.x) : (double)r.x;
 
         if (dec.style == LNV_TEXT_DECORATION_DOUBLE) {
             float y_top = r.y, y_bot;
@@ -1221,11 +1221,17 @@ static void r2d_draw_decorations_internal(LnvCanvas *canvas, const LnvTextLayout
     }
 }
 
+void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
+                                    float (*line_dx)(const void *user, uint32_t line), const void *user)
+{
+    if (!r2d_validate_text_layout(canvas, layout, origin, "lnv_canvas_draw_text_decorations", NULL)) return;
+    r2d_draw_decorations_internal(canvas, layout, origin, color, line_dx, user);
+}
+
 void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin,
                                       LnvColor8 color)
 {
-    if (!r2d_validate_text_layout(canvas, layout, origin, "lnv_canvas_draw_text_decorations", NULL)) return;
-    r2d_draw_decorations_internal(canvas, layout, origin, color);
+    lnv_r2d_draw_text_decorations_(canvas, layout, origin, color, NULL, NULL);
 }
 
 void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin)
@@ -1244,5 +1250,5 @@ void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout,
         }
     }
 
-    r2d_draw_decorations_internal(canvas, layout, origin, lnv_color8(0u, 0u, 0u, 0u));
+    r2d_draw_decorations_internal(canvas, layout, origin, lnv_color8(0u, 0u, 0u, 0u), NULL, NULL);
 }

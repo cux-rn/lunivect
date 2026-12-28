@@ -552,6 +552,33 @@ float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float wid
     return fmaxf(width - ln.width, 0.0f) * part - ln.x; /* a line that is too long begins at the left, and only that one */
 }
 
+void lnv_w_text_shift_rects_(const LnvUiTextCache_ *tc, float width, LnvRect *rects, uint32_t count)
+{
+    LnvTextLine ln;
+    uint32_t line = 0u, i;
+    if (!lnv_text_layout_line(tc->layout, 0u, &ln)) return;
+    for (i = 0u; i < count; ++i) {
+        const float y = rects[i].y + rects[i].h * 0.5f;
+        LnvTextLine below;
+        while (y > ln.baseline + ln.descent + ln.gap * 0.5f && lnv_text_layout_line(tc->layout, line + 1u, &below)) {
+            ln = below;
+            line++;
+        }
+        rects[i].x += lnv_w_text_line_shift_(tc, line, width);
+    }
+}
+
+typedef struct LnvUiTextIn_ {
+    const LnvUiTextCache_ *tc;
+    float width;
+} LnvUiTextIn_;
+
+static float lnv_w_text_line_dx_(const void *user, uint32_t line)
+{
+    const LnvUiTextIn_ *in = (const LnvUiTextIn_ *)user;
+    return lnv_w_text_line_shift_(in->tc, line, in->width);
+}
+
 /* `width`: as in lnv_w_text_line_shift_, or less than 0 to leave the lines where the layout has them. */
 static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin, LnvRect clip_rect,
                              bool should_clip, LnvColor8 color, LnvColor8 dec_color, float width)
@@ -579,8 +606,10 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
 
     if (lnv_text_layout_decoration_count(tc->layout) > 0u) {
         LnvColor8 dcol = (dec_color.a != 0u) ? dec_color : color;
-        float sh = width >= 0.0f ? lnv_w_text_line_shift_(tc, 0u, width) : 0.0f;
-        lnv_canvas_draw_text_decorations(canvas, tc->layout, lnv_vec2(origin.x + sh, origin.y), dcol);
+        LnvUiTextIn_ in;
+        in.tc = tc;
+        in.width = width;
+        lnv_r2d_draw_text_decorations_(canvas, tc->layout, origin, dcol, width >= 0.0f ? lnv_w_text_line_dx_ : NULL, &in);
     }
 
     if (should_clip) {

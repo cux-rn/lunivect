@@ -121,6 +121,8 @@ void lnv_w_text_cache_draw_in_dec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiText
                                    LnvColor8 dec_color);
 /* How far that moves a line to the right of where the layout has it, in a box of `width`. */
 float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float width);
+/* The same for rectangles of the layout, which come line after line (lnv_text_layout_selection_rects). */
+void lnv_w_text_shift_rects_(const LnvUiTextCache_ *tc, float width, LnvRect *rects, uint32_t count);
 
 /* Text.fitMode (text_fit.c). A Text without it has none of this. */
 typedef struct LnvUiTextFit_ {

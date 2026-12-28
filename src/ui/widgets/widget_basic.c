@@ -51,8 +51,8 @@ typedef struct LnvUiTextState_ {
 
 static const LnvUiTextCache_ *lnv_wb_text_shown_cache_(const LnvUiTextState_ *st);
 
-static bool lnv_wb_text_sel_access_(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, bool window_coords,
-                                    void **out_sel, void *out_view, LnvResult *out_err)
+static bool lnv_wb_text_sel_access_(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, void **out_sel,
+                                    void *out_view, LnvResult *out_err)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     LnvUiTextState_ *st;
@@ -61,7 +61,6 @@ static bool lnv_wb_text_sel_access_(LnvUi *ui_mut, const LnvUi *ui, LnvNode node
     LnvValue vp;
     const char *txt = "";
     size_t tlen = 0u;
-    LNV_UNUSED(window_coords);
     if (out_err != NULL) *out_err = LNV_OK;
     st = n != NULL ? (LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT) : NULL;
     if (st == NULL) {
@@ -308,14 +307,18 @@ static const LnvUiTextCache_ *lnv_wb_text_shown_cache_(const LnvUiTextState_ *st
     return st->cache.fitted ? &st->cache.fit->shown : &st->cache;
 }
 
-static const LnvTextLayout *lnv_wb_text_layout_(const LnvUi *ui, const LnvUiNode_ *n, const char **out_text, size_t *out_len)
+static const LnvTextLayout *lnv_wb_text_layout_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiDrawnText_ *out)
 {
     const LnvUiTextState_ *st = (const LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT);
     const LnvUiTextCache_ *tc;
     if (st == NULL) return NULL;
     tc = lnv_wb_text_shown_cache_(st);
     if (tc->layout == NULL) return NULL;
-    *out_text = lnv_uival_str_cstr_(&ui->strings, tc->text_str_id, out_len);
+    out->text = lnv_uival_str_cstr_(&ui->strings, tc->text_str_id, &out->len);
+    if (!st->cache.fitted) {
+        out->shift_rects = lnv_w_text_shift_rects_;
+        out->tc = tc;
+    }
     return tc->layout;
 }
 

@@ -48,7 +48,11 @@ LnvRect *lnv_text_sel_query_rects_(const LnvAllocator *alloc, const LnvTextLayou
 
 uint32_t lnv_text_sel_pos_at_point_(const LnvUiTextSelView_ *v, LnvVec2 pt, LnvTextAffinity *out_aff);
 
+/* Runs handlers: `sel` and the node can be gone afterwards. So can they after the next one. */
 void lnv_text_sel_set_(LnvUi *ui, LnvNode node, LnvUiTextSel_ *sel, uint32_t anchor, uint32_t caret);
+
+/* Nothing is selected, and a button that is still down does not select any more: there is another text, or none to select. */
+void lnv_text_sel_clear_(LnvUi *ui, LnvNode node, LnvUiTextSel_ *sel);
 
 void lnv_text_sel_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, const LnvUiTextSel_ *sel,
                         const LnvTextLayout *layout, const LnvUiTextCache_ *shift_tc, LnvRect cr);

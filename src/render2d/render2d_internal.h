@@ -878,6 +878,10 @@ LnvR2dImageRec_ *lnv_r2d_image_get_(LnvRender2D *r, LnvRender2DImage image);
 bool lnv_r2d_canvas_usable_(LnvCanvas *c);
 bool lnv_r2d_canvas_is_axis_aligned_positive_(const LnvMat3 *m);
 bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
+struct LnvTextLayout;
+/* lnv_canvas_draw_text_decorations for one that moves each line by itself; `line_dx` NULL: none of them. */
+void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const struct LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
+                                    float (*line_dx)(const void *user, uint32_t line), const void *user);
 LnvMat3 lnv_r2d_canvas_phys_transform_(const LnvCanvas *c);
 void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, float pw, float ph,
                                           float u0, float v0, float u1, float v1,

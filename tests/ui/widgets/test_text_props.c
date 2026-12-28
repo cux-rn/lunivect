@@ -2940,6 +2940,146 @@ static void test_tp_selectable_rfc0045(void)
     tp_done_(&e);
 }
 
+/* The text that is being selected changes or can no longer be selected: the button is still down, and that selects nothing more. */
+static void test_tp_select_drag_ends(void)
+{
+    static const char k_long[] = "alpha beta \xE4\xB8\x80\xE4\xB8\x81\xE4\xB8\x83 gamma delta";
+    static const char k_other[] = "ab\xE4\xB8\x80\xE4\xB8\x81";
+    uint32_t round;
+    for (round = 0u; round < 4u; ++round) {
+        TpEnv_ e;
+        LnvNode txt;
+        LnvTextRange rng;
+        LnvRect b;
+        LnvRichTextSpan sp;
+        const bool rich = (round & 1u) != 0u;
+        LNV_REQUIRE(tp_init_(&e, true));
+        LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        memset(&sp, 0, sizeof(sp));
+        sp.text_utf8 = k_long;
+        sp.text_len = (uint32_t)(sizeof(k_long) - 1u);
+        txt = tp_add_(&e, rich ? LNV_WIDGET_RICH_TEXT : LNV_WIDGET_TEXT, LNV_PROP_TEXT, rich ? NULL : k_long);
+        if (rich) LNV_CHECK_OK(lnv_rich_text_set_spans(e.ui, txt, &sp, 1u));
+        LNV_CHECK_OK(lnv_node_set_bool(e.ui, txt, LNV_PROP_SELECTABLE, true));
+        tp_pump_(&e);
+        b = lnv_node_window_bounds(e.ui, txt);
+        tp_send_ptr_(&e, LNV_EVENT_POINTER_DOWN, b.x + 60.0f, b.y + 6.0f, 2u, 0u); /* by words */
+        LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+        LNV_CHECK(rng.start_byte > 0u && rng.end_byte > rng.start_byte);
+        if (round >= 2u) {
+            LNV_CHECK_OK(lnv_node_set_bool(e.ui, txt, LNV_PROP_SELECTABLE, false));
+        } else if (rich) {
+            sp.text_utf8 = k_other;
+            sp.text_len = (uint32_t)(sizeof(k_other) - 1u);
+            LNV_CHECK_OK(lnv_rich_text_set_spans(e.ui, txt, &sp, 1u));
+        } else {
+            LNV_CHECK_OK(lnv_node_set_string(e.ui, txt, LNV_PROP_TEXT, k_other));
+        }
+        tp_pump_(&e);
+        tp_send_ptr_(&e, LNV_EVENT_POINTER_MOVE, b.x + 4.0f, b.y + 6.0f, 0u, 0u);
+        tp_send_ptr_(&e, LNV_EVENT_POINTER_MOVE, b.x + 90.0f, b.y + 6.0f, 0u, 0u);
+        LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+        LNV_CHECK_EQ_INT(rng.start_byte, 0u);
+        LNV_CHECK_EQ_INT(rng.end_byte, 0u);
+        tp_send_ptr_(&e, LNV_EVENT_POINTER_UP, b.x + 90.0f, b.y + 6.0f, 0u, 0u);
+        tp_done_(&e);
+    }
+}
+
+/* A line that is too long begins at the left, the others stay in the middle of the box: each line has its own way to go, and what
+ * is under it, what is selected and what a screen reader is told go the same way (lnv_w_text_line_shift_). */
+static void test_tp_lines_and_what_belongs_to_them(void)
+{
+    static const char k_text[] = "00000000000000000000\n00\n0000";
+    TpEnv_ e;
+    LnvNode txt;
+    LnvUiTextShown_ s;
+    LnvRect b, r[4];
+    uint32_t total = 0u, li;
+    const bool has_gpu = tp_init_ex_(&e, true, true);
+    if (!has_gpu) LNV_REQUIRE(tp_init_(&e, true));
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.col, LNV_PROP_WIDTH, lnv_length_dp(90.0f)));
+    txt = tp_add_(&e, LNV_WIDGET_TEXT, LNV_PROP_TEXT, k_text);
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, txt, LNV_PROP_WIDTH, lnv_length_dp(90.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, txt, LNV_PROP_TEXT_ALIGN, LNV_TEXT_ALIGN_CENTER));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, txt, LNV_PROP_TEXT_WRAP, LNV_TEXT_WRAP_NONE));
+    LNV_CHECK_OK(lnv_node_set_bool(e.ui, txt, LNV_PROP_SELECTABLE, true));
+    tp_pump_(&e);
+    (void)lnv_wb_text_shown_(e.ui, txt, &s);
+    LNV_REQUIRE(s.layout != NULL && s.lines == 3u);
+    b = lnv_node_window_bounds(e.ui, txt);
+
+    /* a screen reader: the second line */
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, lnv_semantic_id_node(txt), 21u, 23u, r, 4u, &total));
+    LNV_CHECK_EQ_INT(total, 1u);
+    {
+        LnvTextLine ln;
+        LNV_REQUIRE(lnv_text_layout_line(s.layout, 1u, &ln));
+        LNV_CHECK_NEAR(r[0].x, b.x + (b.w - ln.width) * 0.5f, 0.02f);
+        LNV_CHECK_NEAR(r[0].w, ln.width, 0.02f);
+        LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(e.ui, lnv_semantic_id_node(txt),
+                                                   lnv_vec2(b.x + b.w * 0.5f + 1.0f, b.y + ln.baseline - 2.0f), &total));
+        LNV_CHECK_EQ_INT(total, 22u);
+    }
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(e.ui, lnv_semantic_id_node(txt), 0u, 20u, r, 4u, &total));
+    LNV_CHECK_EQ_INT(total, 1u);
+    LNV_CHECK_NEAR(r[0].x, b.x, 0.02f);
+
+    /* the mouse: at the left end of the second line, and from there down by the keyboard */
+    {
+        LnvTextLine l1, l2;
+        LnvTextRange rng;
+        float x;
+        LNV_REQUIRE(lnv_text_layout_line(s.layout, 1u, &l1) && lnv_text_layout_line(s.layout, 2u, &l2));
+        x = b.x + (b.w - l1.width) * 0.5f + 1.0f;
+        tp_send_ptr_(&e, LNV_EVENT_POINTER_DOWN, x, b.y + l1.baseline - 2.0f, 1u, 0u);
+        tp_send_ptr_(&e, LNV_EVENT_POINTER_UP, x, b.y + l1.baseline - 2.0f, 0u, 0u);
+        LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+        LNV_CHECK_EQ_INT(rng.start_byte, 21u);
+        tp_send_key_(&e, LNV_KEY_DOWN, LNV_MOD_SHIFT);
+        LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+        LNV_CHECK_EQ_INT(rng.end_byte, 25u); /* the one in the third line that is right below: "00" is in the middle of "0000" */
+        tp_send_key_(&e, LNV_KEY_UP, LNV_MOD_SHIFT);
+        tp_send_key_(&e, LNV_KEY_UP, LNV_MOD_SHIFT); /* the first line begins at the left edge of the box */
+        LNV_CHECK_OK(lnv_ui_text_get_selection(e.ui, txt, &rng));
+        LNV_CHECK_EQ_INT(rng.end_byte, 21u);
+        LNV_CHECK_EQ_INT(rng.start_byte, (uint32_t)((b.w - l1.width) * 0.5f / (l1.width * 0.5f) + 0.5f));
+        LNV_CHECK_OK(lnv_ui_text_set_selection(e.ui, txt, (LnvTextRange){0u, 0u}));
+    }
+
+    if (has_gpu) {
+        uint8_t *px = (uint8_t *)malloc((size_t)TP_SHOT_PITCH_ * TP_SHOT_H_);
+        LnvValue vf = lnv_value_flags(LNV_TEXT_UNDERLINE);
+        LNV_REQUIRE(px != NULL);
+        LNV_CHECK_OK(lnv_node_set(e.ui, txt, LNV_PROP_TEXT_DECORATION, &vf));
+        LNV_CHECK_OK(lnv_node_set_color(e.ui, txt, LNV_PROP_TEXT_DECORATION_COLOR, lnv_color8(255u, 0u, 0u, 255u)));
+        tp_pump_(&e);
+        (void)lnv_wb_text_shown_(e.ui, txt, &s);
+        LNV_REQUIRE(s.layout != NULL);
+        LNV_CHECK(tp_shot_(&e, px));
+        for (li = 0u; li < 3u; ++li) {
+            LnvTextLine ln;
+            float want0, want1;
+            int x0 = -1, x1 = -1, x, y;
+            LNV_REQUIRE(lnv_text_layout_line(s.layout, li, &ln));
+            for (y = (int)(b.y + ln.baseline); y < (int)(b.y + ln.baseline + ln.descent + 2.0f) && y < (int)TP_SHOT_H_; ++y) {
+                for (x = 0; x < (int)TP_SHOT_W_; ++x) {
+                    const uint8_t *q = px + (size_t)y * TP_SHOT_PITCH_ + (size_t)x * 4u;
+                    if (q[0] < 180u || q[1] > 80u || q[2] > 80u) continue;
+                    if (x0 < 0 || x < x0) x0 = x;
+                    if (x > x1) x1 = x;
+                }
+            }
+            want0 = b.x + fmaxf(b.w - ln.width, 0.0f) * 0.5f;
+            want1 = fminf(want0 + ln.width, b.x + b.w);
+            LNV_CHECK_NEAR((float)x0, want0, 1.6f);
+            LNV_CHECK_NEAR((float)(x1 + 1), want1, 1.6f);
+        }
+        free(px);
+    }
+    tp_done_(&e);
+}
+
 LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.letter_spacing_clusters", test_tp_letter_spacing_clusters},
     {"ui.text.letter_spacing_every_widget", test_tp_letter_spacing_every_widget},
@@ -2983,5 +3123,7 @@ LNV_TEST_SUITE(ui_text_props) = {
     {"ui.text.decorations_props", test_tp_decorations_props},
     {"ui.text.justify_rearrange", test_tp_justify_rearrange},
     {"ui.text.selectable_rfc0045", test_tp_selectable_rfc0045},
+    {"ui.text.select_drag_ends", test_tp_select_drag_ends},
+    {"ui.text.lines_and_what_belongs_to_them", test_tp_lines_and_what_belongs_to_them},
 };
 LNV_TEST_SUITE_COUNT(ui_text_props);

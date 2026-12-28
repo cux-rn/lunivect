@@ -266,6 +266,17 @@ typedef struct LnvUiAreaHooks_ {
     uint32_t (*row_at)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 local);    /* 0: none */
 } LnvUiAreaHooks_;
 
+struct LnvUiTextCache_;
+
+/* What LnvUiClassHooks_.text_layout says about its layout. */
+typedef struct LnvUiDrawnText_ {
+    const char *text;
+    size_t len;
+    /* lnv_w_text_shift_rects_, if the lines are not drawn where the layout has them */
+    void (*shift_rects)(const struct LnvUiTextCache_ *tc, float width, LnvRect *rects, uint32_t count);
+    const struct LnvUiTextCache_ *tc;
+} LnvUiDrawnText_;
+
 typedef struct LnvUiClassHooks_ {
     bool clips_children;         /* children are drawn and hit inside the border box only */
     /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
@@ -284,8 +295,8 @@ typedef struct LnvUiClassHooks_ {
     /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */
     void (*scroll_bars)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollBars_ *out);
     /* The layout that is drawn at the origin of the content rectangle, and its text; NULL: accessibility takes the whole
-     * box for the place of any part of the text. */
-    const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, const char **out_text, size_t *out_len);
+     * box for the place of any part of the text. `out` is all zero before. */
+    const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiDrawnText_ *out);
     /* The user has typed something that the `text` property does not have yet. */
     bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
     /* Whether a String property of the widget takes this text, for those that ask before they set it (a binding of a
@@ -1140,8 +1151,8 @@ struct LnvUi {
     LnvResult (*text_area_read_prop_text)(const LnvUi *ui, const LnvUiNode_ *n, LnvValue *out_value);
     bool (*text_area_prop_text_stale)(const LnvUi *ui, const LnvUiNode_ *n);
     /* Text (0) & RichText (1) selection access hooks for lnv_ui_text_{get,set,copy}_selection (RFC-0045 §5). */
-    bool (*text_sel_access[2])(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, bool window_coords,
-                               void **out_sel, void *out_view, LnvResult *out_err);
+    bool (*text_sel_access[2])(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, void **out_sel, void *out_view,
+                               LnvResult *out_err);
 
     /* Safe-area, system-gesture & soft-keyboard insets + IME avoidance (RFC-0025 §4.3, §5.4). */
     LnvUiSafeInsets safe_insets;
@@ -1314,6 +1325,8 @@ extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
 /* false: no layer was left, and the clip is the box around it */
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
+extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
+                                           float (*line_dx)(const void *user, uint32_t line), const void *user);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
 extern LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
                                        const char **out_why);

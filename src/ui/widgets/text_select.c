@@ -66,7 +66,7 @@ static LNV_TS_ONCE_ LnvResult lnv_ts_resolve_(LnvUi *ui_mut, const LnvUi *ui, Ln
         out_view->selectable = lnv_text_sel_prop_selectable_(ui, n, slot == 1u);
         out_view->disabled = (n->states & LNV_STATE_DISABLED) != 0u;
     }
-    if (!ui->text_sel_access[slot](ui_mut, ui, node, ensure_sel, false, &sel_ptr, out_view, &err)) {
+    if (!ui->text_sel_access[slot](ui_mut, ui, node, ensure_sel, &sel_ptr, out_view, &err)) {
         return err != LNV_OK ? err : LNV_ERR_STALE_HANDLE;
     }
     if (out_sel != NULL) *out_sel = (LnvUiTextSel_ *)sel_ptr;
@@ -171,7 +171,6 @@ LNV_TS_ONCE_ LnvRect *lnv_text_sel_query_rects_(const LnvAllocator *alloc, const
 {
     uint32_t rc = lnv_text_layout_selection_rects(layout, s0, s1, stack_buf, stack_cap);
     LnvRect *out = stack_buf;
-    uint32_t i;
     *out_heap = false;
     if (rc > stack_cap) {
         size_t bytes = 0u;
@@ -188,11 +187,7 @@ LNV_TS_ONCE_ LnvRect *lnv_text_sel_query_rects_(const LnvAllocator *alloc, const
         }
     }
     *out_count = rc;
-    if (shift_tc != NULL) {
-        for (i = 0u; i < rc; ++i) {
-            out[i].x += lnv_ts_line_shift_at_y_(layout, shift_tc, box_w, out[i].y + out[i].h * 0.5f);
-        }
-    }
+    if (shift_tc != NULL) lnv_w_text_shift_rects_(shift_tc, box_w, out, rc);
     return out;
 }
 
@@ -223,6 +218,16 @@ LNV_TS_ONCE_ void lnv_text_sel_set_(LnvUi *ui, LnvNode node, LnvUiTextSel_ *sel,
         lnv_uisem_notify_text_sel_(ui, node);
         lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     }
+}
+
+LNV_TS_ONCE_ void lnv_text_sel_clear_(LnvUi *ui, LnvNode node, LnvUiTextSel_ *sel)
+{
+    const bool held = sel->dragging;
+    const uint64_t pointer = sel->drag_pointer_id;
+    sel->dragging = false;
+    sel->has_preferred_x = false;
+    lnv_text_sel_set_(ui, node, sel, 0u, 0u);
+    if (held) (void)lnv_ui_release_pointer(ui, pointer);
 }
 
 LNV_TS_ONCE_ void lnv_text_sel_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas, const LnvUiTextSel_ *sel,
@@ -301,15 +306,18 @@ static LNV_TS_ONCE_ bool lnv_ts_handle_key_(LnvUi *ui, LnvNode node, LnvUiTextSe
         } else if (v->layout != NULL && (up || down)) {
             LnvTextCaret c;
             LnvTextLine ln;
+            const LnvUiTextCache_ *tc = v->line_shift_cache;
+            const float w = v->content_rect.w;
             memset(&c, 0, sizeof(c));
             lnv_text_layout_caret(v->layout, cur, &c);
-            if (!sel->has_preferred_x) {
-                sel->preferred_x = c.primary.x;
+            if (!sel->has_preferred_x) { /* in the box: each line has its own way to go there */
+                sel->preferred_x = c.primary.x + (tc != NULL ? lnv_w_text_line_shift_(tc, c.line, w) : 0.0f);
                 sel->has_preferred_x = true;
             }
             if ((up && c.line > 0u && lnv_text_layout_line(v->layout, c.line - 1u, &ln)) ||
                 (down && lnv_text_layout_line(v->layout, c.line + 1u, &ln))) {
-                (void)lnv_text_layout_hit_test(v->layout, lnv_vec2(sel->preferred_x, ln.baseline), &nxt);
+                const float dx = tc != NULL ? lnv_w_text_line_shift_(tc, up ? c.line - 1u : c.line + 1u, w) : 0.0f;
+                (void)lnv_text_layout_hit_test(v->layout, lnv_vec2(sel->preferred_x - dx, ln.baseline), &nxt);
             } else {
                 nxt.offset = up ? 0u : v->text_len;
                 nxt.affinity = up ? LNV_TEXT_AFFINITY_DOWNSTREAM : LNV_TEXT_AFFINITY_UPSTREAM;
@@ -453,13 +461,13 @@ void lnv_text_sel_prop_changed_cb_(const LnvWidgetSelf *self, LnvPropId prop)
     }
     if (sel != NULL && sel->internal_prop_write) return;
     if (prop == LNV_PROP_SELECTABLE && !v.selectable && sel != NULL) {
-        lnv_text_sel_set_(self->ui, self->node, sel, 0u, 0u);
+        lnv_text_sel_clear_(self->ui, self->node, sel);
     } else if (prop == LNV_PROP_TEXT && sel != NULL) {
         uint64_t nh = v.text_len > 0u ? lnv_hash_bytes(v.text, v.text_len, 1u) : 0u;
         if (v.text_len != sel->text_len_snap || nh != sel->text_hash) {
             sel->text_len_snap = v.text_len;
             sel->text_hash = nh;
-            lnv_text_sel_set_(self->ui, self->node, sel, 0u, 0u);
+            lnv_text_sel_clear_(self->ui, self->node, sel);
         }
     }
     if (sel == NULL && v.selectable && (prop == LNV_PROP_SELECTABLE || v.text_len > 0u)) {
