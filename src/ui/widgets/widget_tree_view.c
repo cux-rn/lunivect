@@ -1093,6 +1093,12 @@ void lnv_wtv_set_max_rows_for_test_(LnvUi *ui, LnvNode node, uint32_t max_rows)
     if (lnv_wtv_resolve_(ui, node, &st, NULL) == LNV_OK && st != NULL) st->max_rows = max_rows;
 }
 
+static void lnv_wtv_focus_only_(LnvUi *ui, LnvNode node, LnvUiTreeViewState_ *st, uint64_t nid)
+{
+    st->primary_selected = nid;
+    lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+}
+
 static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
@@ -1220,7 +1226,9 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 return true;
             }
 
-            if (sel_mode == 2u && shift && st_cur->anchor_node_id != 0ull) {
+            if (sel_mode == 0u) {
+                lnv_wtv_focus_only_(self->ui, self->node, st_cur, target_id);
+            } else if (sel_mode == 2u && shift && st_cur->anchor_node_id != 0ull) {
                 int32_t anc_pos = lnv_wtv_find_visible_(st_cur, st_cur->anchor_node_id);
                 if (anc_pos >= 0) {
                     sel_r = lnv_wtv_select_range_(self->ui, self->node, st_cur, (uint32_t)anc_pos, (uint32_t)pos, target_id);
@@ -1289,16 +1297,15 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
         if (moved) {
             uint64_t tid = st->rows[target_idx].node_id;
-            if (sel_mode == 2u && shift && st->anchor_node_id != 0ull) {
+            if (sel_mode == 0u || (sel_mode == 2u && ctrl)) {
+                lnv_wtv_focus_only_(self->ui, self->node, st, tid);
+            } else if (sel_mode == 2u && shift && st->anchor_node_id != 0ull) {
                 int32_t anc_idx = lnv_wtv_find_visible_(st, st->anchor_node_id);
                 if (anc_idx >= 0) {
                     (void)lnv_wtv_select_range_(self->ui, self->node, st, (uint32_t)anc_idx, (uint32_t)target_idx, tid);
                 } else {
                     (void)lnv_tree_view_select_node(self->ui, self->node, tid, true);
                 }
-            } else if (sel_mode == 2u && ctrl) {
-                st->primary_selected = tid;
-                lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             } else {
                 (void)lnv_tree_view_select_node(self->ui, self->node, tid, true);
             }
@@ -1312,33 +1319,40 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             else (void)lnv_tree_view_select_node(self->ui, self->node, st->rows[idx].node_id, true);
             return true;
         }
-        if (k == LNV_KEY_RIGHT && st->rows[idx].has_children) {
-            if (!st->rows[idx].expanded) {
-                (void)lnv_tree_view_expand(self->ui, self->node, st->rows[idx].node_id);
-            } else if ((uint32_t)idx + 1u < st->row_count && st->rows[idx + 1].depth > st->rows[idx].depth) {
-                uint64_t cid = st->rows[idx + 1].node_id;
-                (void)lnv_tree_view_select_node(self->ui, self->node, cid, true);
-                if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
-                    lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)(idx + 1));
+        if (k == LNV_KEY_RIGHT || k == LNV_KEY_LEFT) {
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            bool open_key = is_rtl ? (k == LNV_KEY_LEFT) : (k == LNV_KEY_RIGHT);
+            if (open_key) {
+                if (st->rows[idx].has_children) {
+                    if (!st->rows[idx].expanded) {
+                        (void)lnv_tree_view_expand(self->ui, self->node, st->rows[idx].node_id);
+                    } else if ((uint32_t)idx + 1u < st->row_count && st->rows[idx + 1].depth > st->rows[idx].depth) {
+                        uint64_t cid = st->rows[idx + 1].node_id;
+                        if (sel_mode == 0u) lnv_wtv_focus_only_(self->ui, self->node, st, cid);
+                        else (void)lnv_tree_view_select_node(self->ui, self->node, cid, true);
+                        if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
+                            lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)(idx + 1));
+                        }
+                    }
+                    return true;
                 }
-            }
-            return true;
-        }
-        if (k == LNV_KEY_LEFT) {
-            if (st->rows[idx].expanded) {
-                (void)lnv_tree_view_collapse(self->ui, self->node, st->rows[idx].node_id);
-            } else if (st->rows[idx].depth > 0u) {
-                int32_t p = idx - 1;
-                while (p >= 0 && st->rows[p].depth >= st->rows[idx].depth) --p;
-                if (p >= 0) {
-                    uint64_t pid = st->rows[p].node_id;
-                    (void)lnv_tree_view_select_node(self->ui, self->node, pid, true);
-                    if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
-                        lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)p);
+            } else {
+                if (st->rows[idx].expanded) {
+                    (void)lnv_tree_view_collapse(self->ui, self->node, st->rows[idx].node_id);
+                } else if (st->rows[idx].depth > 0u) {
+                    int32_t p = idx - 1;
+                    while (p >= 0 && st->rows[p].depth >= st->rows[idx].depth) --p;
+                    if (p >= 0) {
+                        uint64_t pid = st->rows[p].node_id;
+                        if (sel_mode == 0u) lnv_wtv_focus_only_(self->ui, self->node, st, pid);
+                        else (void)lnv_tree_view_select_node(self->ui, self->node, pid, true);
+                        if (lnv_wtv_resolve_(self->ui, self->node, &st, &n) == LNV_OK) {
+                            lnv_wtv_ensure_row_visible_(self->ui, self->node, st, n, (uint32_t)p);
+                        }
                     }
                 }
+                return true;
             }
-            return true;
         }
         if (k == LNV_KEY_RETURN) {
             LnvListItemEventArgs args;
@@ -1506,7 +1520,13 @@ static LnvResult lnv_wtv_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         return lnv_ui_get_node_(self->ui, self->node) != NULL ? LNV_OK : LNV_ERR_STALE_HANDLE;
     }
     if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
-        return lnv_tree_view_select_node(self->ui, self->node, nid, lnv_wtv_selection_mode_(self->ui, n) != 2u);
+        uint32_t sel_mode = lnv_wtv_selection_mode_(self->ui, n);
+        if (sel_mode == 0u) {
+            if (action == LNV_SEM_ACTION_SELECT) return LNV_ERR_PRECONDITION;
+            lnv_wtv_focus_only_(self->ui, self->node, st, nid);
+            return LNV_OK;
+        }
+        return lnv_tree_view_select_node(self->ui, self->node, nid, sel_mode != 2u);
     }
     if (action == LNV_SEM_ACTION_DESELECT) {
         uint64_t dummy = 0ull;
@@ -2087,7 +2107,7 @@ static const LnvUiCallbacksSem_ lnv_cb_tree_view_ = {
 static const LnvUiClassHooks_ lnv_hooks_tree_view_ = {true, NULL, NULL, NULL,
                                                        lnv_wtv_scroll_range_, lnv_wtv_scroll_by_,
                                                        NULL, lnv_wtv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       lnv_wtv_draw_more_};
+                                                       lnv_wtv_draw_more_, NULL};
 
 LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui)
 {

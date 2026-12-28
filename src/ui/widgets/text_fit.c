@@ -23,6 +23,8 @@ static bool lnv_wtf_try_(LnvUi *ui, const LnvUiNode_ *n, LnvUiTextFit_ *f, const
     tp.wrap = wanted->wrap;
     tp.line_height = wanted->line_height;
     tp.overflow = overflow;
+    tp.decoration = wanted->decoration;
+    tp.decoration_style = wanted->decoration_style;
     tp.max_lines = max_lines;
     (void)lnv_w_text_cache_measure_(ui, n, &f->shown, &tp);
     if (f->shown.out_of_memory) {
@@ -94,7 +96,8 @@ static bool lnv_wtf_unchanged_(const LnvUiTextFit_ *f, const LnvUiTextFit_ *now,
            s->text_str_id == wanted->text_str_id && s->family_str_id == wanted->family_str_id &&
            s->lang_str_id == wanted->lang_str_id && s->font_weight == wanted->font_weight &&
            s->font_style == wanted->font_style && s->direction == wanted->direction && s->align == wanted->align &&
-           s->wrap == wanted->wrap && s->fonts_version == wanted->fonts_version &&
+           s->wrap == wanted->wrap && s->decoration == wanted->decoration &&
+           s->decoration_style == wanted->decoration_style && s->fonts_version == wanted->fonts_version &&
            s->line_height == wanted->line_height && lnv_uitext_key_hit_(s->text_key, wanted->text_key);
 }
 
@@ -143,10 +146,10 @@ void lnv_w_text_fit_arrange_(LnvUi *ui, LnvUiNode_ *n, LnvUiTextFit_ *f, const L
             (void)lnv_wtf_try_(ui, n, f, wanted, size, box.x, 0u, wanted->max_lines);
         }
     }
-    if (!f->out_of_memory && f->overflow == 1u && (!f->fits || f->shown.truncated) && f->shown.layout != NULL) {
+    if (!f->out_of_memory && f->overflow != 0u && (!f->fits || f->shown.truncated) && f->shown.layout != NULL) {
         uint32_t lines = wanted->max_lines;
         if (!f->fits && f->mode == LNV_PROP_FIT_MODE_BOTH) lines = lnv_wtf_whole_lines_(f);
-        (void)lnv_wtf_try_(ui, n, f, wanted, size, box.x, 1u, lines);
+        (void)lnv_wtf_try_(ui, n, f, wanted, size, box.x, f->overflow, lines);
     }
     if (f->out_of_memory) {
         f->valid = false;

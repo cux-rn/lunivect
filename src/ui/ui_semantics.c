@@ -2032,15 +2032,15 @@ static const char *lnv_uisem_pick_text_(const LnvSemanticInfo *info, uint32_t *o
 /* The layout of `txt` on the screen and the window position of its origin, if the widget has one to show (LnvUiClassHooks_).
  * Not if `txt` is something else than what is drawn, for example accessibleName. */
 static const LnvTextLayout *lnv_uisem_drawn_layout_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls,
-                                                    const char *txt, uint32_t len, LnvRect *out_rect)
+                                                    const char *txt, uint32_t len, LnvRect *out_rect,
+                                                    LnvUiDrawnText_ *out_drawn)
 {
     const LnvTextLayout *layout;
-    const char *drawn = NULL;
-    size_t drawn_len = 0u;
     LnvRect b;
+    memset(out_drawn, 0, sizeof(*out_drawn));
     if (cls == NULL || cls->hooks == NULL || cls->hooks->text_layout == NULL) return NULL;
-    layout = cls->hooks->text_layout(ui, n, &drawn, &drawn_len);
-    if (layout == NULL || drawn_len != len || memcmp(drawn, txt, len) != 0) return NULL;
+    layout = cls->hooks->text_layout(ui, n, out_drawn);
+    if (layout == NULL || out_drawn->len != len || memcmp(out_drawn->text, txt, len) != 0) return NULL;
     b = lnv_node_window_bounds(ui, n->self_handle);
     *out_rect = lnv_rect(b.x + n->layout_cache.inset.left, b.y + n->layout_cache.inset.top,
                          fmaxf(0.0f, b.w - (n->layout_cache.inset.left + n->layout_cache.inset.right)),
@@ -2049,8 +2049,8 @@ static const LnvTextLayout *lnv_uisem_drawn_layout_(const LnvUi *ui, const LnvUi
 }
 
 /* The rectangles of a part of the text, as far as they are inside `clip`, whose corner is the origin of the layout. */
-static uint32_t lnv_uisem_drawn_rects_(const LnvUi *ui, const LnvTextLayout *layout, LnvRect clip, uint32_t start,
-                                       uint32_t end, LnvRect *out_rects, uint32_t max_rects)
+static uint32_t lnv_uisem_drawn_rects_(const LnvUi *ui, const LnvTextLayout *layout, const LnvUiDrawnText_ *drawn, LnvRect clip,
+                                       uint32_t start, uint32_t end, LnvRect *out_rects, uint32_t max_rects)
 {
     LnvRect few[8];
     LnvRect *rects = few;
@@ -2066,6 +2066,7 @@ static uint32_t lnv_uisem_drawn_rects_(const LnvUi *ui, const LnvTextLayout *lay
             count = cap;
         }
     }
+    if (drawn->shift_rects != NULL) drawn->shift_rects(drawn->tc, clip.w, rects, count);
     for (i = 0u; i < count; ++i) {
         float x0 = fmaxf(clip.x, clip.x + rects[i].x), x1 = fminf(clip.x + clip.w, clip.x + rects[i].x + rects[i].w);
         float y0 = fmaxf(clip.y, clip.y + rects[i].y), y1 = fminf(clip.y + clip.h, clip.y + rects[i].y + rects[i].h);
@@ -2131,7 +2132,8 @@ LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
     }
     if (unit == 0u) {
         LnvRect at;
-        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at);
+        LnvUiDrawnText_ drawn;
+        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at, &drawn);
         LnvTextLine ln;
         uint32_t i;
         for (i = 0u; lnv_text_layout_line(layout, i, &ln); ++i) {
@@ -2220,9 +2222,10 @@ LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
     }
     {
         LnvRect at;
-        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at);
+        LnvUiDrawnText_ drawn;
+        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at, &drawn);
         if (layout != NULL) {
-            *out_total = lnv_uisem_drawn_rects_(ui, layout, at, start_byte, end_byte, out_rects, max_rects);
+            *out_total = lnv_uisem_drawn_rects_(ui, layout, &drawn, at, start_byte, end_byte, out_rects, max_rects);
             return LNV_OK;
         }
     }
@@ -2285,11 +2288,14 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
     }
     {
         LnvRect at;
-        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at);
+        LnvUiDrawnText_ drawn;
+        const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at, &drawn);
         if (layout != NULL) {
             LnvTextPosition pos;
+            LnvRect line = lnv_rect(0.0f, point_dip.y - at.y, 0.0f, 0.0f); /* x: how far the line there has been moved */
+            if (drawn.shift_rects != NULL) drawn.shift_rects(drawn.tc, at.w, &line, 1u);
             memset(&pos, 0, sizeof(pos));
-            (void)lnv_text_layout_hit_test(layout, lnv_vec2(point_dip.x - at.x, point_dip.y - at.y), &pos);
+            (void)lnv_text_layout_hit_test(layout, lnv_vec2(point_dip.x - at.x - line.x, line.y), &pos);
             *out_byte_offset = pos.offset < total_len ? (uint32_t)pos.offset : total_len;
             return LNV_OK;
         }

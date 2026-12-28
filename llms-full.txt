@@ -20,11 +20,11 @@
   - [Module layout](#module-layout) (20 functions, 12 types)
   - [Module media](#module-media) (71 functions, 58 types)
   - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (56 functions, 44 types)
+  - [Module render2d](#module-render2d) (57 functions, 44 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (36 functions, 38 types)
-  - [Module ui](#module-ui) (358 functions, 176 types)
+  - [Module ui](#module-ui) (366 functions, 176 types)
 
 ## Error Codes
 
@@ -111,6 +111,15 @@ Source: `include/lunivect/core/base.h`
   - `accessibleLiveRegion` (`LNV_PROP_ACCESSIBLE_LIVE_REGION`): `Enum` default=`"off"` [values=off/polite/assertive; flags=bindable] — Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5).
   - `dropTypes` (`LNV_PROP_DROP_TYPES`): `String` default=`""` [flags=bindable] — What can be dropped here: up to 32 types separated by commas, the preferred one first, such as "app/track, text/uri-list, image/*". A name that a source of this program gives as local_type hands over the object itself. Empty: not a target. Works after lnv_app_enable_drag_drop. Experimental.
   - `dropActions` (`LNV_PROP_DROP_ACTIONS`): `Flags` default=`["copy", "move"]` [values=copy/move/link; flags=bindable] — What a drop here can do with the content. Experimental.
+  - `enterMotion` (`LNV_PROP_ENTER_MOTION`): `Flags` default=`[]` [values=fade/up/down/left/right/scale/appear; flags=bindable] — Motion when this control enters: fade, up, down, left, right, scale, appear (RFC-0046). Works after lnv_ui_enable_motion. Experimental.
+  - `exitMotion` (`LNV_PROP_EXIT_MOTION`): `Flags` default=`[]` [values=fade/up/down/left/right/scale/appear; flags=bindable] — Motion when this control exits: fade, up, down, left, right, scale; appear is accepted and ignored (RFC-0046). Works after lnv_ui_enable_motion. Experimental.
+  - `moveMotion` (`LNV_PROP_MOVE_MOTION`): `Bool` default=`false` [flags=bindable] — Slide smoothly with a spring when the arranged box changes (RFC-0046). Works after lnv_ui_enable_motion. Experimental.
+  - `motionId` (`LNV_PROP_MOTION_ID`): `String` default=`""` [flags=bindable] — Shared-element identifier: when one control with this ID leaves and another with the same ID enters in the same update, the new one flies from the old box (RFC-0046). Works after lnv_ui_enable_motion. Experimental.
+  - `motionDuration` (`LNV_PROP_MOTION_DURATION`): `Duration` default=`"0ms"` [flags=bindable] — Duration for enter/exit (0ms = 250ms enter, 150ms exit) and spring response for move/shared-element motion (0ms = 350ms) (RFC-0046). Experimental.
+  - `motionDistance` (`LNV_PROP_MOTION_DISTANCE`): `Float` default=`16.0` [min=0.0; flags=bindable] — Travel distance in DIP for directional enter/exit motion (RFC-0046). Experimental.
+  - `motionScale` (`LNV_PROP_MOTION_SCALE`): `Float` default=`0.92` [min=0.0; max=4.0; flags=bindable] — Starting/ending scale factor when the scale motion flag is set (0..4) (RFC-0046). Experimental.
+  - `motionBounce` (`LNV_PROP_MOTION_BOUNCE`): `Float` default=`0.0` [min=0.0; max=1.0; flags=bindable] — Spring bounce for move and shared-element motion (0 = no overshoot, up to 1; damping ratio = 1 - bounce) (RFC-0046). Experimental.
+  - `motionStagger` (`LNV_PROP_MOTION_STAGGER`): `Duration` default=`"0ms"` [flags=bindable] — Set on a parent: the n-th child entering in the same update starts n * motionStagger later, up to 20 steps (RFC-0046). Experimental.
 - Events:
   - `onPinch` (`LNV_UI_EVENT_PINCH`, routing=`tunnelBubble`): Two fingers move apart or together, on a touch screen or a touchpad. Experimental.
   - `onRotate` (`LNV_UI_EVENT_ROTATE`, routing=`tunnelBubble`): Two fingers turn on a touch screen. Experimental.
@@ -428,6 +437,7 @@ Source: `include/lunivect/core/base.h`
 - Summary: Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.
 - Own properties:
   - `selectable` (`LNV_PROP_SELECTABLE`): `Bool` default=`true` [flags=bindable] — Allow text selection and Ctrl/Cmd+C plain-text copy.
+  - `textAlign` (`LNV_PROP_TEXT_ALIGN`): `Enum` default=`"start"` [values=start/end/left/right/center/justify; flags=bindable] — Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center, 5=justify).
 - Events:
   - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when text selection changes.
 - States: `hover`, `focused`, `focusVisible`, `disabled`
@@ -585,14 +595,19 @@ Source: `include/lunivect/core/base.h`
 - Summary: Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.
 - Own properties:
   - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — UTF-8 text content.
-  - `textAlign` (`LNV_PROP_TEXT_ALIGN`): `Enum` default=`"start"` [values=start/end/left/right/center/justify; flags=bindable] — Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center; 5=justify falls back to start until justified layout ships).
+  - `textAlign` (`LNV_PROP_TEXT_ALIGN`): `Enum` default=`"start"` [values=start/end/left/right/center/justify; flags=bindable] — Horizontal text alignment (matches LnvTextAlign: 0=start, 1=end, 2=left, 3=right, 4=center, 5=justify).
   - `textWrap` (`LNV_PROP_TEXT_WRAP`): `Enum` default=`"word"` [values=word/character/none; flags=bindable] — Line wrapping policy (matches LnvTextWrap: 0=word, 1=character, 2=none).
-  - `textOverflow` (`LNV_PROP_TEXT_OVERFLOW`): `Enum` default=`"clip"` [values=clip/ellipsis; flags=bindable] — Overflow handling when text exceeds bounds or maxLines.
+  - `textOverflow` (`LNV_PROP_TEXT_OVERFLOW`): `Enum` default=`"clip"` [values=clip/ellipsis/ellipsisStart/ellipsisMiddle; flags=bindable] — Overflow handling when text exceeds bounds or maxLines (matches LnvTextOverflow: clip, ellipsis, ellipsisStart, ellipsisMiddle).
   - `maxLines` (`LNV_PROP_MAX_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum number of lines (0 = unlimited).
   - `lineHeight` (`LNV_PROP_LINE_HEIGHT`): `Float` default=`0.0` [min=0.0; flags=bindable] — Line height multiplier (0 = font metrics default).
   - `fitMode` (`LNV_PROP_FIT_MODE`): `Enum` default=`"none"` [values=none/width/both; flags=bindable] — Makes the text smaller when it does not fit its box, in steps of 0.5 DIP down to minFontSize; never larger than fontSize. width: lines break only where the text says so, and each must fit the width. both: the text wraps as textWrap says, and must fit the width, the height and maxLines. What still does not fit is cut off as textOverflow says. The size the text asks for in a layout is always the one at fontSize. Experimental.
   - `minFontSize` (`LNV_PROP_MIN_FONT_SIZE`): `Float` default=`8.0` [min=1.0; flags=bindable] — The smallest font size fitMode may use, in DIP. Above fontSize, the text does not become smaller. Experimental.
-  - `selectable` (`LNV_PROP_SELECTABLE`): `Bool` default=`false` [flags=bindable] — Whether the user can select and copy text.
+  - `textDecoration` (`LNV_PROP_TEXT_DECORATION`): `Flags` default=`[]` [values=underline/strikethrough/overline; flags=bindable] — Decoration lines drawn with the text (LnvTextDecorationLine flags). Experimental.
+  - `textDecorationStyle` (`LNV_PROP_TEXT_DECORATION_STYLE`): `Enum` default=`"solid"` [values=solid/dotted/thick/wavy/dashed/double; flags=bindable] — Visual style of text decorations (matches LnvTextDecorationStyle). Experimental.
+  - `textDecorationColor` (`LNV_PROP_TEXT_DECORATION_COLOR`): `Color` default=`"#00000000"` [flags=bindable] — Decoration color (alpha 0 uses the text foreground color; changing color only repaints). Experimental.
+  - `selectable` (`LNV_PROP_SELECTABLE`): `Bool` default=`false` [flags=bindable] — Whether the user can select and copy text. Inside a Button or ListView row, a selectable Text takes the pointer press itself so the button or row is not activated or selected.
+- Events:
+  - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when text selection changes.
 
 ### TextArea (`LNV_WIDGET_TEXT_AREA` = 33)
 - Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
@@ -1957,6 +1972,7 @@ LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMes
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);;
 LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);;
 LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run, LnvVec2 origin);;
+LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color);;
 ```
 
 ### Module render3d
@@ -2088,7 +2104,7 @@ LNV_API uint32_t lnv_text_cell_width(const char *text, size_t len);;
 
 Headers: `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h`
 
-Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvPinchEventArgs`, `LnvRotateEventArgs`, `LnvSwipeEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvScrollContent`, `LnvScrollState`, `LnvZoomEnds`, `LnvZoomContent`, `LnvZoomState`, `LnvGlyphGrid`, `LnvGlyphCell`, `LnvTimerEventArgs`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvCalendarDayFlags`, `LnvCalendarDayFlagsFn`, `LnvTextRange`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
+Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvPinchEventArgs`, `LnvRotateEventArgs`, `LnvSwipeEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvTextRange`, `LnvScrollContent`, `LnvScrollState`, `LnvZoomEnds`, `LnvZoomContent`, `LnvZoomState`, `LnvGlyphGrid`, `LnvGlyphCell`, `LnvTimerEventArgs`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvCalendarDayFlags`, `LnvCalendarDayFlagsFn`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -2156,6 +2172,8 @@ LNV_API float lnv_node_get_float(const LnvUi *ui, LnvNode node, LnvPropId prop);
 LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId prop, size_t *out_len);;
 LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvAnimDesc *desc, LnvAnim *out_anim);;
 LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *to, int64_t duration_ns, LnvEasing easing, LnvAnim *out_anim);;
+LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);;
+LNV_API void lnv_ui_finish_motion(LnvUi *ui);;
 LNV_API LnvStates lnv_node_states(const LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on);;
 LNV_API LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_class);;
@@ -2246,6 +2264,9 @@ LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node, const Lnv
 LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);;
 LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);;
 LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);;
+LNV_API LnvResult lnv_ui_text_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);;
+LNV_API LnvResult lnv_ui_text_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);;
+LNV_API LnvResult lnv_ui_text_copy_selection(LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_scroll_area_set_content(LnvUi *ui, LnvNode node, const LnvScrollContent *content, LnvRect *out_view);;
 LNV_API LnvResult lnv_scroll_area_state(const LnvUi *ui, LnvNode node, LnvScrollState *io_state);;
 LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCanvas *canvas);;
@@ -2358,6 +2379,9 @@ LNV_API LnvResult lnv_dock_space_set_panel_pinned(LnvUi *ui, LnvNode dock, const
 LNV_API LnvResult lnv_dock_space_is_panel_pinned(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_pinned);;
 LNV_API LnvResult lnv_dock_space_set_panel_dirty(LnvUi *ui, LnvNode dock, const char *panel_id, bool dirty);;
 LNV_API LnvResult lnv_dock_space_is_panel_dirty(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_dirty);;
+LNV_API LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *panel_id, const char *title_utf8);;
+LNV_API LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id, char *out_buf, size_t buf_cap, size_t *out_len);;
+LNV_API LnvResult lnv_dock_space_set_panel_icon(LnvUi *ui, LnvNode dock, const char *panel_id, const char *icon_name);;
 LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);;
 LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock, char *out_buf, size_t buf_cap, size_t *out_len);;
 LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json);;

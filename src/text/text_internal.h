@@ -282,8 +282,12 @@ struct LnvTextLayout {
     uint32_t total_glyphs;
 
     LnvTextDecorationRect *decorations;
+    uint32_t *dec_lines;
     uint32_t decoration_count;
 };
+
+/* Owning line index of decoration `index` (used by Render2D for line-left phase alignment). */
+uint32_t lnv_text_layout_decoration_line_(const LnvTextLayout *layout, uint32_t index);
 
 /* ---- Common allocator & error helpers -------------------------------------------------------- */
 void *lnv_text_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);

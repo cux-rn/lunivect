@@ -290,7 +290,6 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
         const uint32_t v_align = cn->layout_cache.v_align;
         LnvConstraints cc = constraints;
         LnvMeasureResult cm;
-        float spare;
         /* A child that does not fill the room must say how large it is: it is placed by that. */
         if (!lnv_w_child_fills_(cn->layout_cache.width, cn->layout_cache.max_width, cn->layout_cache.h_align, center_if_smaller)) {
             cc.min_width = 0.0f;
@@ -301,14 +300,8 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
         cm = lnv_widget_measure_child(self, n->first_child, cc);
         res.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
         res.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
-        res.baseline = cm.baseline;
-        /* Where the child will be, if the widget gets the size that it asks for. */
-        spare = fmaxf(0.0f, res.size.y - cm.size.y);
-        if (v_align == 3u) {
-            res.baseline += spare;
-        } else if (v_align == 2u || (v_align == 0u && center_if_smaller && cn->layout_cache.height.unit != LNV_UNIT_FILL)) {
-            res.baseline += spare * 0.5f;
-        }
+        /* Where the child will be, if the widget gets the size that it asks for (KI-2092). */
+        res.baseline = lnv_uilay_child_baseline_(self->ui, cn, res.size.y, cm.size.y, cm.baseline, center_if_smaller);
     }
     return res;
 }
@@ -418,7 +411,8 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
           tc->lang_str_id == n->inherit_cache.lang_str && tc->font_size == fs &&
           tc->font_weight == n->inherit_cache.font_weight && tc->font_style == n->inherit_cache.font_style &&
           tc->direction == direction && tc->align == p->align && tc->wrap == p->wrap &&
-          tc->overflow == p->overflow && tc->fonts_version == ui->fonts_version &&
+          tc->overflow == p->overflow && tc->decoration == p->decoration &&
+          tc->decoration_style == p->decoration_style && tc->fonts_version == ui->fonts_version &&
           tc->max_lines == p->max_lines && tc->line_height == p->line_height &&
           lnv_uitext_key_hit_(tc->text_key, text_key) &&
           fabsf(tc->max_width - norm_max_w) < 0.01f;
@@ -452,6 +446,8 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->align = p->align;
     tc->wrap = p->wrap;
     tc->overflow = p->overflow;
+    tc->decoration = p->decoration;
+    tc->decoration_style = p->decoration_style;
     tc->fonts_version = ui->fonts_version;
     tc->max_lines = p->max_lines;
     tc->line_height = p->line_height;
@@ -479,6 +475,10 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
 
         lnv_w_text_style_(ui, n, fs, &ext, &style);
         style.font.family = (flen > 0u) ? fam : NULL; /* with font_family_override */
+        style.decoration = p->decoration & (LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH | LNV_TEXT_OVERLINE);
+        style.decoration_style = p->decoration_style <= LNV_TEXT_DECORATION_DOUBLE
+                                     ? p->decoration_style
+                                     : LNV_TEXT_DECORATION_SOLID;
 
         memset(&ld, 0, sizeof(ld));
         ld.size = (uint32_t)sizeof(ld);
@@ -496,6 +496,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         case 2u: ld.align = LNV_TEXT_ALIGN_END; break;
         case 3u: ld.align = LNV_TEXT_ALIGN_LEFT; break;
         case 4u: ld.align = LNV_TEXT_ALIGN_RIGHT; break;
+        case 5u: ld.align = LNV_TEXT_ALIGN_JUSTIFY; break;
         case 0u:
         default: ld.align = LNV_TEXT_ALIGN_START; break;
         }
@@ -505,7 +506,9 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         case 1u:
         default: ld.wrap = LNV_TEXT_WRAP_WORD; break;
         }
-        ld.overflow = (p->overflow == 1u) ? LNV_TEXT_OVERFLOW_ELLIPSIS : LNV_TEXT_OVERFLOW_CLIP;
+        ld.overflow = (p->overflow <= LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE)
+                          ? (LnvTextOverflow)p->overflow
+                          : LNV_TEXT_OVERFLOW_CLIP;
         ld.line_height = p->line_height > 0.0f ? p->line_height : 0.0f;
 
         {
@@ -540,7 +543,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
                 if (lines < 1u) lines = 1u;
             }
             raw_w = norm_max_w;
-        } else if (p->overflow == 1u && norm_max_w > 0.0f && raw_w > norm_max_w) {
+        } else if (p->overflow != 0u && norm_max_w > 0.0f && raw_w > norm_max_w) {
             tc->truncated = true;
             raw_w = norm_max_w;
         }
@@ -582,12 +585,39 @@ float lnv_w_text_line_shift_(const LnvUiTextCache_ *tc, uint32_t line, float wid
     return fmaxf(width - ln.width, 0.0f) * part - ln.x; /* a line that is too long begins at the left, and only that one */
 }
 
+void lnv_w_text_shift_rects_(const LnvUiTextCache_ *tc, float width, LnvRect *rects, uint32_t count)
+{
+    LnvTextLine ln;
+    uint32_t line = 0u, i;
+    if (!lnv_text_layout_line(tc->layout, 0u, &ln)) return;
+    for (i = 0u; i < count; ++i) {
+        const float y = rects[i].y + rects[i].h * 0.5f;
+        LnvTextLine below;
+        while (y > ln.baseline + ln.descent + ln.gap * 0.5f && lnv_text_layout_line(tc->layout, line + 1u, &below)) {
+            ln = below;
+            line++;
+        }
+        rects[i].x += lnv_w_text_line_shift_(tc, line, width);
+    }
+}
+
+typedef struct LnvUiTextIn_ {
+    const LnvUiTextCache_ *tc;
+    float width;
+} LnvUiTextIn_;
+
+static float lnv_w_text_line_dx_(const void *user, uint32_t line)
+{
+    const LnvUiTextIn_ *in = (const LnvUiTextIn_ *)user;
+    return lnv_w_text_line_shift_(in->tc, line, in->width);
+}
+
 /* `width`: as in lnv_w_text_line_shift_, or less than 0 to leave the lines where the layout has them. */
 static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin, LnvRect clip_rect,
-                             bool should_clip, LnvColor8 color, float width)
+                             bool should_clip, LnvColor8 color, LnvColor8 dec_color, float width)
 {
     LnvTextEngine *engine;
-    uint32_t run_count, dec_count, i;
+    uint32_t run_count, i;
 
     if (canvas == NULL || tc == NULL || tc->layout == NULL || color.a == 0u) return;
     engine = lnv_text_layout_engine(tc->layout);
@@ -607,47 +637,12 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
         }
     }
 
-    /* Which line one of these belongs to is not known. lnv_w_text_style_ asks for none. */
-    dec_count = lnv_text_layout_decoration_count(tc->layout);
-    if (dec_count > 0u) {
-        LnvNode no_node = {0u};
-        float scale = (ui != NULL) ? lnv_ui_effective_content_scale_(ui, no_node) : 1.0f;
-        float min_h = 1.0f / (scale > 1e-6f ? scale : 1.0f);
-        LnvPaint paint = lnv_paint_solid(color);
-        for (i = 0u; i < dec_count; ++i) {
-            LnvTextDecorationRect dec;
-            if (lnv_text_layout_decoration(tc->layout, i, &dec)) {
-                LnvRect r = dec.rect;
-                r.x += origin.x;
-                r.y += origin.y;
-                if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) continue;
-                if (r.w <= 0.0f || r.h <= 0.0f) continue;
-                if (r.h < min_h) r.h = min_h;
-                if (dec.style == LNV_TEXT_DECORATION_DOTTED) {
-                    double dot = (double)r.h;
-                    double step = dot * 2.0;
-                    double count_d = ceil((double)r.w / step);
-                    uint32_t dot_count, di;
-                    if (!isfinite(count_d) || count_d <= 0.0) continue;
-                    if (count_d > 4096.0) {
-                        dot_count = 4096u;
-                        step = (double)r.w / (double)dot_count;
-                    } else {
-                        dot_count = (uint32_t)count_d;
-                    }
-                    for (di = 0u; di < dot_count; ++di) {
-                        double dx = (double)r.x + (double)di * step;
-                        double rem = ((double)r.x + (double)r.w) - dx;
-                        double dw;
-                        if (rem <= 0.0) break;
-                        dw = (rem < dot) ? rem : dot;
-                        lnv_canvas_fill_rect(canvas, lnv_rect((float)dx, r.y, (float)dw, r.h), &paint);
-                    }
-                } else {
-                    lnv_canvas_fill_rect(canvas, r, &paint);
-                }
-            }
-        }
+    if (lnv_text_layout_decoration_count(tc->layout) > 0u) {
+        LnvColor8 dcol = (dec_color.a != 0u) ? dec_color : color;
+        LnvUiTextIn_ in;
+        in.tc = tc;
+        in.width = width;
+        lnv_r2d_draw_text_decorations_(canvas, tc->layout, origin, dcol, width >= 0.0f ? lnv_w_text_line_dx_ : NULL, &in);
     }
 
     if (should_clip) {
@@ -658,12 +653,25 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
 void lnv_w_text_cache_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
                             LnvRect clip_rect, bool should_clip, LnvColor8 color)
 {
-    lnv_w_text_draw_(ui, canvas, tc, origin, clip_rect, should_clip, color, -1.0f);
+    lnv_w_text_cache_draw_dec_(ui, canvas, tc, origin, clip_rect, should_clip, color, color);
+}
+
+void lnv_w_text_cache_draw_dec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvVec2 origin,
+                                LnvRect clip_rect, bool should_clip, LnvColor8 color, LnvColor8 dec_color)
+{
+    lnv_w_text_draw_(ui, canvas, tc, origin, clip_rect, should_clip, color, dec_color, -1.0f);
 }
 
 void lnv_w_text_cache_draw_in_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color)
 {
-    lnv_w_text_draw_(ui, canvas, tc, lnv_vec2(box.x, box.y), box, lnv_w_text_too_large_(ui, tc, box), color, box.w);
+    lnv_w_text_cache_draw_in_dec_(ui, canvas, tc, box, color, color);
+}
+
+void lnv_w_text_cache_draw_in_dec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_ *tc, LnvRect box, LnvColor8 color,
+                                   LnvColor8 dec_color)
+{
+    lnv_w_text_draw_(ui, canvas, tc, lnv_vec2(box.x, box.y), box, lnv_w_text_too_large_(ui, tc, box), color, dec_color,
+                     box.w);
 }
 
 /* ==== Crisp Vector Icon Renderer ============================================================= */

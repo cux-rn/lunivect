@@ -243,7 +243,7 @@ LNV_ABI_SIZE_ALIGN(LnvFontVariation, 8u, 4u);
 LNV_ABI_SIZE_ALIGN(LnvFontFeature, 8u, 4u);
 LNV_ABI_SIZE_ALIGN(LnvFontMetrics, 36u, 4u);
 LNV_ABI_SIZE_ALIGN(LnvTextMetrics, 24u, 4u);
-LNV_ABI_SIZE_ALIGN(LnvTextDecorationRect, 24u, 4u);
+LNV_ABI_SIZE_ALIGN(LnvTextDecorationRect, 28u, 4u);
 LNV_ABI_SIZE_ALIGN(LnvTextCaret, 40u, 4u);
 
 /* animation.h (stable base types only; timeline types are experimental) */
@@ -717,7 +717,7 @@ LNV_ABI_SIZE_ALIGN(LnvFileDialogFilter, 16u, 8u);
 /* text.h */
 LNV_ABI_SIZE_ALIGN(LnvFontSource, 24u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvFontQuery, 40u, 8u);
-LNV_ABI_SIZE_ALIGN(LnvTextStyle, 88u, 8u);
+LNV_ABI_SIZE_ALIGN(LnvTextStyle, 96u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvTextStyleRun, 24u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvTextLine, 48u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvGlyphRun, 72u, 8u);

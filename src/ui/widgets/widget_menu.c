@@ -1215,8 +1215,14 @@ static const LnvUiCallbacksShort_ lnv_cb_menu_separator_ = {
     NULL
 };
 
+static bool lnv_wmenu_leave_(const LnvWidgetSelf *self)
+{
+    lnv_wmenu_fini_(self); /* that frees nothing; it closes the menus that hang on this one */
+    return true;
+}
+
 static const LnvUiClassHooks_ lnv_hooks_menu_ = {true, lnv_wmenu_child_area_, lnv_wmenu_post_draw_, NULL,
-                                                  lnv_wmenu_scroll_range_, lnv_wmenu_scroll_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                  lnv_wmenu_scroll_range_, lnv_wmenu_scroll_by_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wmenu_leave_};
 
 LnvResult lnv_ui_register_widget_menu(LnvUi *ui)
 {
@@ -1228,13 +1234,17 @@ LnvResult lnv_ui_register_widget_menu(LnvUi *ui)
 
 LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_item_, &lnv_cb_menu_item_,
-                                             sizeof(LnvUiMenuItemState_), LNV_ALIGNOF(LnvUiMenuItemState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_item_, &lnv_cb_menu_item_,
+                                                    sizeof(LnvUiMenuItemState_), LNV_ALIGNOF(LnvUiMenuItemState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_MENU_ITEM, &lnv_hooks_leave_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_separator_, &lnv_cb_menu_separator_, 0u, 1u);
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_menu_separator_, &lnv_cb_menu_separator_, 0u, 1u);
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_MENU_SEPARATOR, &lnv_hooks_leave_);
+    return r;
 }
 
 /* ==== Public Menu C API (RFC-0014 §5.3) ====================================================== */

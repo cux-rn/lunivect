@@ -228,11 +228,15 @@ typedef struct LnvFontQuery {
 typedef uint32_t LnvTextDecorationLine;
 #define LNV_TEXT_UNDERLINE 0x1u
 #define LNV_TEXT_STRIKETHROUGH 0x2u
+#define LNV_TEXT_OVERLINE 0x4u
 
 typedef uint32_t LnvTextDecorationStyle;
 #define LNV_TEXT_DECORATION_SOLID 0u
 #define LNV_TEXT_DECORATION_DOTTED 1u    /* input method composition */
 #define LNV_TEXT_DECORATION_THICK 2u     /* input method target clause */
+#define LNV_TEXT_DECORATION_WAVY 3u      /* what a spelling checker or a compiler marks */
+#define LNV_TEXT_DECORATION_DASHED 4u
+#define LNV_TEXT_DECORATION_DOUBLE 5u
 
 typedef struct LnvTextStyle {
     LnvFontQuery font;
@@ -245,6 +249,8 @@ typedef struct LnvTextStyle {
     LnvTextDecorationLine decoration;
     LnvTextDecorationStyle decoration_style;
     LnvColor8 decoration_color;      /* alpha 0 = the text color */
+    float decoration_thickness;      /* DIP; 0 = that of the font */
+    float decoration_offset;         /* DIP further away from the text: underline down, overline up; ignored for strikethrough */
 } LnvTextStyle;
 
 #define LNV_FONT_SYNTHETIC_BOLD 0x1u
@@ -316,6 +322,7 @@ typedef uint32_t LnvTextAlign;
 #define LNV_TEXT_ALIGN_LEFT 2u
 #define LNV_TEXT_ALIGN_RIGHT 3u
 #define LNV_TEXT_ALIGN_CENTER 4u
+#define LNV_TEXT_ALIGN_JUSTIFY 5u    /* lines that go on below fill max_width; the others are at the start */
 
 typedef uint32_t LnvTextWrap;
 #define LNV_TEXT_WRAP_WORD 0u        /* UAX #14 opportunities; a word wider than the line breaks at grapheme boundaries */
@@ -328,7 +335,9 @@ typedef uint32_t LnvTextLineBreak;
 
 typedef uint32_t LnvTextOverflow;
 #define LNV_TEXT_OVERFLOW_CLIP 0u
-#define LNV_TEXT_OVERFLOW_ELLIPSIS 1u   /* "…" at the end of the last line kept */
+#define LNV_TEXT_OVERFLOW_ELLIPSIS 1u        /* "…" at the end of the last line kept */
+#define LNV_TEXT_OVERFLOW_ELLIPSIS_START 2u  /* "…" at its start: what is kept is the end of the paragraph */
+#define LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE 3u /* "…" in its middle, between the start of the line and the end of the paragraph */
 
 #define LNV_TEXT_MAX_LAYOUT_BYTES (16u << 20)
 #define LNV_TEXT_MAX_STYLES 65535u
@@ -409,9 +418,10 @@ typedef struct LnvGlyphRun {
 } LnvGlyphRun;
 
 typedef struct LnvTextDecorationRect {
-    LnvRect rect;                    /* DIP, relative to the layout origin */
+    LnvRect rect;                    /* DIP, relative to the layout origin; holds all ink (DOUBLE lines, whole WAVY wave) */
     LnvTextDecorationStyle style;
     LnvColor8 color;
+    float thickness;                 /* DIP, of one line */
 } LnvTextDecorationRect;
 
 /**

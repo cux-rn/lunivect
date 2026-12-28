@@ -143,6 +143,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"tabIndex", LNV_PROP_TAB_INDEX},
     {"text", LNV_PROP_TEXT},
     {"textAlign", LNV_PROP_TEXT_ALIGN},
+    {"textDecoration", LNV_PROP_TEXT_DECORATION},
+    {"textDecorationColor", LNV_PROP_TEXT_DECORATION_COLOR},
+    {"textDecorationStyle", LNV_PROP_TEXT_DECORATION_STYLE},
     {"textOverflow", LNV_PROP_TEXT_OVERFLOW},
     {"textWrap", LNV_PROP_TEXT_WRAP},
     {"tint", LNV_PROP_TINT},
@@ -255,6 +258,15 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"TabView.dirty", LNV_PROP_TAB_VIEW_DIRTY},
     {"TabView.pinned", LNV_PROP_TAB_VIEW_PINNED},
     {"tabSwitchMode", LNV_PROP_TAB_SWITCH_MODE},
+    {"enterMotion", LNV_PROP_ENTER_MOTION},
+    {"exitMotion", LNV_PROP_EXIT_MOTION},
+    {"moveMotion", LNV_PROP_MOVE_MOTION},
+    {"motionId", LNV_PROP_MOTION_ID},
+    {"motionDuration", LNV_PROP_MOTION_DURATION},
+    {"motionDistance", LNV_PROP_MOTION_DISTANCE},
+    {"motionScale", LNV_PROP_MOTION_SCALE},
+    {"motionBounce", LNV_PROP_MOTION_BOUNCE},
+    {"motionStagger", LNV_PROP_MOTION_STAGGER},
 };
 
 /* Events of the UI itself; those that a widget declares in its metadata are in lnv_meta_events_. */
@@ -303,6 +315,14 @@ const LnvUiClassEntry_ *lnv_uireg_class_by_id_(const LnvUi *ui, LnvWidgetClassId
     }
     return NULL;
 }
+
+bool lnv_ui_leaves_as_it_is_(const LnvWidgetSelf *self)
+{
+    (void)self;
+    return true;
+}
+
+const LnvUiClassHooks_ lnv_hooks_leave_ = LNV_UI_LEAVE_HOOKS_(lnv_ui_leaves_as_it_is_);
 
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks)
 {

@@ -28,6 +28,15 @@ Abstract base class for styled controls, adding box model, brush, and inherited 
 | `accessibleLiveRegion` | `LNV_PROP_ACCESSIBLE_LIVE_REGION` | `Enum` | `"off"` | bindable | Accessibility live-region politeness for dynamic content updates (RFC-0017 §2.5). |
 | `dropTypes` | `LNV_PROP_DROP_TYPES` | `String` | `""` | bindable | What can be dropped here: up to 32 types separated by commas, the preferred one first, such as "app/track, text/uri-list, image/*". A name that a source of this program gives as local_type hands over the object itself. Empty: not a target. Works after lnv_app_enable_drag_drop. Experimental. |
 | `dropActions` | `LNV_PROP_DROP_ACTIONS` | `Flags` | `["copy", "move"]` | bindable | What a drop here can do with the content. Experimental. |
+| `enterMotion` | `LNV_PROP_ENTER_MOTION` | `Flags` | `[]` | bindable | Motion when this control enters: fade, up, down, left, right, scale, appear (RFC-0046). Works after lnv_ui_enable_motion. Experimental. |
+| `exitMotion` | `LNV_PROP_EXIT_MOTION` | `Flags` | `[]` | bindable | Motion when this control exits: fade, up, down, left, right, scale; appear is accepted and ignored (RFC-0046). Works after lnv_ui_enable_motion. Experimental. |
+| `moveMotion` | `LNV_PROP_MOVE_MOTION` | `Bool` | `false` | bindable | Slide smoothly with a spring when the arranged box changes (RFC-0046). Works after lnv_ui_enable_motion. Experimental. |
+| `motionId` | `LNV_PROP_MOTION_ID` | `String` | `""` | bindable | Shared-element identifier: when one control with this ID leaves and another with the same ID enters in the same update, the new one flies from the old box (RFC-0046). Works after lnv_ui_enable_motion. Experimental. |
+| `motionDuration` | `LNV_PROP_MOTION_DURATION` | `Duration` | `"0ms"` | bindable | Duration for enter/exit (0ms = 250ms enter, 150ms exit) and spring response for move/shared-element motion (0ms = 350ms) (RFC-0046). Experimental. |
+| `motionDistance` | `LNV_PROP_MOTION_DISTANCE` | `Float` | `16.0` | bindable | Travel distance in DIP for directional enter/exit motion (RFC-0046). Experimental. |
+| `motionScale` | `LNV_PROP_MOTION_SCALE` | `Float` | `0.92` | bindable | Starting/ending scale factor when the scale motion flag is set (0..4) (RFC-0046). Experimental. |
+| `motionBounce` | `LNV_PROP_MOTION_BOUNCE` | `Float` | `0.0` | bindable | Spring bounce for move and shared-element motion (0 = no overshoot, up to 1; damping ratio = 1 - bounce) (RFC-0046). Experimental. |
+| `motionStagger` | `LNV_PROP_MOTION_STAGGER` | `Duration` | `"0ms"` | bindable | Set on a parent: the n-th child entering in the same update starts n * motionStagger later, up to 20 steps (RFC-0046). Experimental. |
 
 ## Events
 

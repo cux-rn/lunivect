@@ -2980,8 +2980,18 @@ static void lnv_wcb_text_commit_(LnvUi *ui, LnvNode node, bool over)
     lnv_wcb_commit_from_open_(ui, node, st, true);
 }
 
+static bool lnv_wcb_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
+    if (st->model != NULL) return false; /* its text comes from there */
+    lnv_ui_late_forget_(self->ui, &st->rows_late);
+    lnv_ui_late_forget_(self->ui, &st->popup_width_late);
+    lnv_wcb_destroy_popup_nodes_(self->ui, st);
+    return true;
+}
+
 static const LnvUiClassHooks_ lnv_hooks_combo_box_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                                       lnv_wcb_text_pending_, NULL, NULL, NULL, lnv_wcb_text_commit_, NULL};
+                                                       lnv_wcb_text_pending_, NULL, NULL, NULL, lnv_wcb_text_commit_, NULL, lnv_wcb_leave_};
 
 LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui)
 {

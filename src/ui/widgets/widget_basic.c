@@ -3,7 +3,7 @@
  * (T2-UI-02 PR 1, RFC-0011 §6, §13).
  * SPDX-License-Identifier: MIT
  */
-#include "widget_common.h"
+#include "text_select.h"
 
 #include <math.h>
 #include <string.h>
@@ -46,7 +46,59 @@ static const LnvUiCallbacksShort_ lnv_cb_window_ = {
 
 typedef struct LnvUiTextState_ {
     LnvUiTextCache_ cache;
+    LnvUiTextSel_ *sel; /* lazily allocated when selectable is used (RFC-0045 §5 #10) */
 } LnvUiTextState_;
+
+static const LnvUiTextCache_ *lnv_wb_text_shown_cache_(const LnvUiTextState_ *st);
+
+static bool lnv_wb_text_sel_access_(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, void **out_sel,
+                                    void *out_view, LnvResult *out_err)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvUiTextState_ *st;
+    const LnvUiTextCache_ *tc;
+    const LnvUiPropEntry_ *pe;
+    LnvValue vp;
+    const char *txt = "";
+    size_t tlen = 0u;
+    if (out_err != NULL) *out_err = LNV_OK;
+    st = n != NULL ? (LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT) : NULL;
+    if (st == NULL) {
+        if (out_err != NULL) *out_err = n == NULL ? LNV_ERR_STALE_HANDLE : LNV_ERR_INVALID_ARGUMENT;
+        return false;
+    }
+    pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_TEXT);
+    if (pe != NULL) {
+        (void)lnv_uiprop_eval_(ui, n, pe, &vp);
+        if (vp.type == LNV_VALUE_STRING && vp.u.str.ptr != NULL) {
+            txt = vp.u.str.ptr;
+            tlen = vp.u.str.len;
+        }
+    }
+    if (ensure_sel && ui_mut != NULL && st->sel == NULL) {
+        st->sel = (LnvUiTextSel_ *)lnv_alloc(ui_mut->alloc, sizeof(LnvUiTextSel_), LNV_ALIGNOF(LnvUiTextSel_));
+        if (st->sel == NULL) {
+            if (out_err != NULL) *out_err = LNV_ERR_OUT_OF_MEMORY;
+            return false;
+        }
+        memset(st->sel, 0, sizeof(*st->sel));
+        st->sel->text_len_snap = tlen;
+        st->sel->text_hash = tlen > 0u ? lnv_hash_bytes(txt, tlen, 1u) : 0u;
+    }
+    if (out_sel != NULL) *out_sel = st->sel;
+    if (out_view != NULL) {
+        LnvUiTextSelView_ *v = (LnvUiTextSelView_ *)out_view;
+        size_t clen = 0u;
+        const char *cs;
+        tc = lnv_wb_text_shown_cache_(st);
+        cs = tc->layout != NULL ? lnv_uival_str_cstr_(&ui->strings, tc->text_str_id, &clen) : NULL;
+        v->layout = (tc->layout != NULL && clen == tlen && (tlen == 0u || memcmp(cs, txt, tlen) == 0)) ? tc->layout : NULL;
+        v->text = txt;
+        v->text_len = tlen;
+        v->line_shift_cache = st->cache.fitted ? NULL : tc;
+    }
+    return true;
+}
 
 /* Takes the LnvUiTextFit_ out of the cache, which has no layout then. NULL if there is none. */
 static LnvUiTextFit_ *lnv_wb_text_take_fit_(LnvUiTextState_ *st)
@@ -73,14 +125,20 @@ static void lnv_wb_text_fini_(const LnvWidgetSelf *self)
     LnvUiTextState_ *st = (LnvUiTextState_ *)self->state;
     LnvUiTextFit_ *fit = st != NULL ? lnv_wb_text_take_fit_(st) : NULL;
     if (fit != NULL) lnv_w_text_fit_destroy_(self->ui, fit);
-    if (st != NULL) lnv_w_text_cache_fini_(self->ui, &st->cache);
+    if (st != NULL) {
+        if (st->sel != NULL) {
+            lnv_free(self->ui->alloc, st->sel, sizeof(LnvUiTextSel_), LNV_ALIGNOF(LnvUiTextSel_));
+            st->sel = NULL;
+        }
+        lnv_w_text_cache_fini_(self->ui, &st->cache);
+    }
 }
 
 static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
 {
     LnvUiTextState_ *st = (LnvUiTextState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    const LnvUiPropEntry_ *p_text, *p_align, *p_wrap, *p_over, *p_ml, *p_lh;
+    const LnvUiPropEntry_ *p_text, *p_align, *p_wrap, *p_over, *p_ml, *p_lh, *p_dec, *p_dstyle;
     LnvValue v;
     LnvUiTextParams_ tp;
     LnvUiTextFit_ *fit;
@@ -106,12 +164,13 @@ static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConst
         if (v.type == LNV_VALUE_ENUM) {
             /* Public LNV_PROP_TEXT_ALIGN uses LnvTextAlign; map to internal tp.align. */
             switch (v.u.bits) {
-            case LNV_TEXT_ALIGN_CENTER: tp.align = 1u; break;
-            case LNV_TEXT_ALIGN_END:    tp.align = 2u; break;
-            case LNV_TEXT_ALIGN_LEFT:   tp.align = 3u; break;
-            case LNV_TEXT_ALIGN_RIGHT:  tp.align = 4u; break;
+            case LNV_TEXT_ALIGN_CENTER:  tp.align = 1u; break;
+            case LNV_TEXT_ALIGN_END:     tp.align = 2u; break;
+            case LNV_TEXT_ALIGN_LEFT:    tp.align = 3u; break;
+            case LNV_TEXT_ALIGN_RIGHT:   tp.align = 4u; break;
+            case LNV_TEXT_ALIGN_JUSTIFY: tp.align = 5u; break;
             case LNV_TEXT_ALIGN_START:
-            default:                    tp.align = 0u; break;
+            default:                     tp.align = 0u; break;
             }
         }
     }
@@ -144,6 +203,20 @@ static LnvMeasureResult lnv_wb_text_measure_(const LnvWidgetSelf *self, LnvConst
     if (p_lh != NULL) {
         (void)lnv_uiprop_eval_(self->ui, n, p_lh, &v);
         if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f) && v.u.f > 0.0f) tp.line_height = v.u.f;
+    }
+    p_dec = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_DECORATION);
+    if (p_dec != NULL) {
+        (void)lnv_uiprop_eval_(self->ui, n, p_dec, &v);
+        if (v.type == LNV_VALUE_FLAGS) {
+            tp.decoration = (uint8_t)(v.u.bits & (LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH | LNV_TEXT_OVERLINE));
+        }
+    }
+    p_dstyle = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_DECORATION_STYLE);
+    if (p_dstyle != NULL) {
+        (void)lnv_uiprop_eval_(self->ui, n, p_dstyle, &v);
+        if (v.type == LNV_VALUE_ENUM && v.u.bits <= LNV_TEXT_DECORATION_DOUBLE) {
+            tp.decoration_style = (uint8_t)v.u.bits;
+        }
     }
     tp.max_width = constraints.max_width;
 
@@ -192,7 +265,34 @@ static void lnv_wb_text_arrange_(const LnvWidgetSelf *self, LnvRect content_rect
     const LnvUiPropEntry_ *pe;
     LnvValue v;
     float min_size = 8.0f;
-    if (st == NULL || n == NULL || !st->cache.fitted) return;
+    if (st == NULL || n == NULL) return;
+    if (!st->cache.fitted) {
+        /* Justified wrapped text must re-layout when arranged to a different width (RFC-0045 §3 #5). */
+        if (st->cache.valid && st->cache.align == 5u && st->cache.wrap != 0u && st->cache.layout != NULL &&
+            content_rect.w > 0.0f && fabsf(st->cache.max_width - content_rect.w) >= 0.01f) {
+            LnvTextMetrics tm;
+            const float px = self->ui->layout_active_scale > 0.0f ? 1.0f / self->ui->layout_active_scale : 1.0f;
+            lnv_text_layout_metrics(st->cache.layout, &tm);
+            if (tm.line_count > 1u || tm.truncated || content_rect.w < st->cache.measured_w - px) {
+                uint32_t saved_id = st->cache.text_str_id;
+                LnvUiTextParams_ tp;
+                lnv_uival_str_retain_(&self->ui->strings, saved_id);
+                memset(&tp, 0, sizeof(tp));
+                tp.text = lnv_uival_str_cstr_(&self->ui->strings, saved_id, &tp.text_len);
+                tp.max_width = content_rect.w;
+                tp.max_lines = st->cache.max_lines;
+                tp.line_height = st->cache.line_height;
+                tp.align = st->cache.align;
+                tp.wrap = st->cache.wrap;
+                tp.overflow = st->cache.overflow;
+                tp.decoration = st->cache.decoration;
+                tp.decoration_style = st->cache.decoration_style;
+                (void)lnv_w_text_cache_measure_(self->ui, n, &st->cache, &tp);
+                lnv_uival_str_release_(&self->ui->strings, saved_id);
+            }
+        }
+        return;
+    }
     pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_MIN_FONT_SIZE);
     if (pe != NULL) {
         (void)lnv_uiprop_eval_(self->ui, n, pe, &v);
@@ -207,12 +307,19 @@ static const LnvUiTextCache_ *lnv_wb_text_shown_cache_(const LnvUiTextState_ *st
     return st->cache.fitted ? &st->cache.fit->shown : &st->cache;
 }
 
-static const LnvTextLayout *lnv_wb_text_layout_(const LnvUi *ui, const LnvUiNode_ *n, const char **out_text, size_t *out_len)
+static const LnvTextLayout *lnv_wb_text_layout_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiDrawnText_ *out)
 {
-    const LnvUiTextState_ *st = (const LnvUiTextState_ *)n->widget_state;
-    if (st == NULL || !st->cache.fitted || st->cache.fit->shown.layout == NULL) return NULL;
-    *out_text = lnv_uival_str_cstr_(&ui->strings, st->cache.fit->shown.text_str_id, out_len);
-    return st->cache.fit->shown.layout;
+    const LnvUiTextState_ *st = (const LnvUiTextState_ *)lnv_ui_builtin_state_(ui, n, LNV_WIDGET_TEXT);
+    const LnvUiTextCache_ *tc;
+    if (st == NULL) return NULL;
+    tc = lnv_wb_text_shown_cache_(st);
+    if (tc->layout == NULL) return NULL;
+    out->text = lnv_uival_str_cstr_(&ui->strings, tc->text_str_id, &out->len);
+    if (!st->cache.fitted) {
+        out->shift_rects = lnv_w_text_shift_rects_;
+        out->tc = tc;
+    }
+    return tc->layout;
 }
 
 bool lnv_wb_text_shown_(const LnvUi *ui, LnvNode node, LnvUiTextShown_ *out)
@@ -251,26 +358,44 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     const LnvUiTextState_ *st = (const LnvUiTextState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     const LnvUiTextCache_ *tc;
+    const LnvUiPropEntry_ *p_dcol;
+    LnvColor8 fg, dcol = lnv_color8(0u, 0u, 0u, 0u);
     LnvRect cr;
     if (st == NULL || n == NULL) return;
     tc = lnv_wb_text_shown_cache_(st);
     if (tc->layout == NULL) return;
     cr = lnv_w_content_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
+    fg = lnv_w_effective_fg_(self->ui, n);
+    p_dcol = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_TEXT_DECORATION_COLOR);
+    if (p_dcol != NULL) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(self->ui, n, p_dcol, &v);
+        if (v.type == LNV_VALUE_COLOR) dcol = v.u.color;
+    }
+    if (st->sel != NULL && st->sel->anchor != st->sel->caret) {
+        bool clip = lnv_w_text_too_large_(self->ui, tc, cr);
+        if (clip) lnv_uidraw_push_clip_rect_(self->ui, canvas, cr);
+        lnv_text_sel_draw_(self->ui, n, canvas, st->sel, tc->layout, st->cache.fitted ? NULL : tc, cr);
+        if (clip) lnv_canvas_pop(canvas);
+    }
     if (st->cache.fitted) { /* laid out in this box: the lines are in their places, where lnv_uisem_drawn_rects_ says */
-        lnv_w_text_cache_draw_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, lnv_w_text_too_large_(self->ui, tc, cr),
-                               lnv_w_effective_fg_(self->ui, n));
+        lnv_w_text_cache_draw_dec_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, lnv_w_text_too_large_(self->ui, tc, cr),
+                                   fg, dcol);
         return;
     }
-    lnv_w_text_cache_draw_in_(self->ui, canvas, tc, cr, lnv_w_effective_fg_(self->ui, n));
+    lnv_w_text_cache_draw_in_dec_(self->ui, canvas, tc, cr, fg, dcol);
 }
 
-static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_wb_text_layout_,
-                                                  NULL, NULL, NULL, NULL, NULL, NULL};
+static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, lnv_text_sel_cursor_cb_, NULL, NULL, NULL, NULL,
+                                                  lnv_wb_text_layout_, NULL, NULL, NULL, NULL, NULL, NULL, lnv_ui_leaves_as_it_is_};
 
-static const LnvUiCallbacksShort_ lnv_cb_text_ = {
-    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, lnv_wb_text_fini_, lnv_wb_text_measure_, lnv_wb_text_arrange_,
-    lnv_wb_text_draw_, NULL, NULL, NULL, NULL
+static const LnvWidgetCallbacks lnv_cb_text_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    NULL, lnv_wb_text_fini_, lnv_wb_text_measure_, lnv_wb_text_arrange_, lnv_wb_text_draw_,
+    lnv_text_sel_event_cb_, NULL, lnv_text_sel_prop_changed_cb_, NULL,
+    NULL, lnv_text_sel_sem_info_cb_, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
 /* ==== Icon (vector glyph tinted by inherited foreground) ===================================== */
@@ -529,17 +654,24 @@ LnvResult lnv_ui_register_widget_text(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_text_, &lnv_cb_text_,
                                                     sizeof(LnvUiTextState_), LNV_ALIGNOF(LnvUiTextState_));
-    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_TEXT, &lnv_hooks_text_);
+    if (r == LNV_OK) {
+        lnv_uireg_set_hooks_(ui, LNV_WIDGET_TEXT, &lnv_hooks_text_);
+        ui->text_sel_access[0] = lnv_wb_text_sel_access_;
+    }
     return r;
 }
 
 LnvResult lnv_ui_register_widget_icon(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_icon_, &lnv_cb_icon_, 0u, 1u);
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_icon_, &lnv_cb_icon_, 0u, 1u);
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_ICON, &lnv_hooks_leave_);
+    return r;
 }
 
 LnvResult lnv_ui_register_widget_button(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_button_, &lnv_cb_button_,
-                                             sizeof(LnvUiButtonState_), LNV_ALIGNOF(LnvUiButtonState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_button_, &lnv_cb_button_,
+                                                    sizeof(LnvUiButtonState_), LNV_ALIGNOF(LnvUiButtonState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_BUTTON, &lnv_hooks_leave_);
+    return r;
 }

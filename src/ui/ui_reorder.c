@@ -404,7 +404,7 @@ bool lnv_uidrag_shares_(const LnvUi *ui, const LnvUiDragPayload_ *p, LnvVec2 pos
     if (hooks != NULL) {
         uint32_t row;
         lnv_ui_begin_read_only_(ui->self_mut);
-        row = lnv_uidrag_row_at_(ui, n, hooks, child, lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, pos)));
+        row = lnv_uidrag_row_at_(ui, n, hooks, child, lnv_uiev_vp_to_local_(ui, n, pos));
         lnv_ui_end_read_only_(ui->self_mut);
         return lnv_uidrag_has_row_(ui, p, n, row);
     }
@@ -473,7 +473,7 @@ void lnv_uidrag_hook_pressed_(LnvUi *ui, const LnvUiPointerTrack_ *tr)
     d->pressed_list.id = 0u;
     if (n == NULL) return;
     lnv_ui_begin_read_only_(ui);
-    at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, tr->down_pos));
+    at = lnv_uiev_vp_to_local_(ui, n, tr->down_pos);
     d->pressed_row = lnv_uidrag_row_pressed_(ui, n, hooks, tr->pressed_node, at);
     d->pressed_list = n->self_handle;
     for (tries = 0u; tries < LNV_UIDRAG_TRIES_; ++tries) {
@@ -555,7 +555,7 @@ LnvResult lnv_uidrag_find_items_(const LnvUi *ui, LnvNode node, LnvNode hit, Lnv
         LnvVec2 at;
         if (cls == NULL) break;
         if (hooks != NULL && lnv_uidrag_is_page_(n, hooks, hit)) hooks = NULL;
-        at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, pos));
+        at = lnv_uiev_vp_to_local_(ui, n, pos);
         if (hooks != NULL) {
             const LnvUiDrag_ *d = lnv_uidrag_get_(ui);
             uint32_t row = LNV_LIST_NO_INDEX, tries, changes;
@@ -612,7 +612,7 @@ LnvNode lnv_uidrag_reorder_list_(LnvUi *ui, LnvNode hit, LnvVec2 pos)
         const LnvUiRowsHooks_ *hooks = lnv_uidrag_rows_(ui, n);
         if (n == NULL) break;
         if (hooks != NULL && lnv_uiev_can_reorder_(ui, n)) {
-            LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, pos));
+            LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, pos);
             if (lnv_uidrag_row_pressed_(ui, n, hooks, hit, at) != LNV_LIST_NO_INDEX) return node;
         }
         node = n->parent;
@@ -1632,6 +1632,7 @@ bool lnv_uidrag_hook_key_(LnvUi *ui, const LnvUiNode_ *n, LnvKey key)
     lines = upright != rows.horizontal; /* to the next row, or line of a grid; in a tree the others go to another level */
     if (rows.tree != NULL) {
         lines = !upright;
+        if (lines && mirrored) forward = !forward;
     } else if (hooks->bar != NULL) {
         if (!lines) return false;
         if (rows.horizontal && mirrored) forward = !forward;

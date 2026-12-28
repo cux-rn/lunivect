@@ -116,6 +116,10 @@ if(NOT ANDROID AND NOT IOS)
         lnv_add_parts_test(core.unused_parts lnv_parts unit/unused_parts_main.c Lunivect::Core core)
         if(TARGET Lunivect::Render2D)
             lnv_add_parts_test(render2d.unused_styles lnv_styles render2d/unused_styles_main.c Lunivect::Render2D render2d)
+            if(TARGET Lunivect::Text)
+                target_compile_definitions(lnv_styles_unused PRIVATE LNV_TEST_WITH_TEXT)
+                target_compile_definitions(lnv_styles_used PRIVATE LNV_TEST_WITH_TEXT)
+            endif()
         endif()
     endif()
 endif()
@@ -1130,6 +1134,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_a11y.c
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
+        ui/test_ui_motion.c
         ui/test_ui_effects.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
@@ -1247,6 +1252,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.effects PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
     set_tests_properties(ui.edge_fade PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.motion COMMAND lnv_ui_tests ui.motion.)
+    set_tests_properties(ui.motion PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.drag COMMAND lnv_ui_tests ui.drag.)
     add_test(NAME ui.reorder COMMAND lnv_ui_tests ui.reorder.)
     add_test(NAME ui.tabs COMMAND lnv_ui_tests ui.tabs.)
@@ -1737,6 +1744,9 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.workbench_page
              COMMAND lnv_gallery_tests app.gallery.workbench_page)
     set_tests_properties(app.gallery.workbench_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.motion_page_smoke
+             COMMAND lnv_gallery_tests app.gallery.motion_page_smoke)
+    set_tests_properties(app.gallery.motion_page_smoke PROPERTIES TIMEOUT 120 LABELS "unit")
     if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
         target_link_libraries(lnv_gallery_tests PRIVATE Lunivect::App)
         target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GALLERY_HAS_APP=1)

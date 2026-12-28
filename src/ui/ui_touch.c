@@ -164,7 +164,6 @@ bool lnv_uitouch_part_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUi
 
 typedef struct LnvUiTouchAim_ {
     LnvViewportId viewport;
-    float pan;       /* ime_pan_y, if it is about the main tree */
     LnvVec2 from;    /* the finger, in the viewport */
     float best;      /* distance of the nearest one so far */
     LnvNode hit;     /* id 0: none so far */
@@ -180,7 +179,6 @@ static void lnv_uitouch_take_aim_(LnvUi *ui, const LnvUiNode_ *n, LnvRect rect, 
     LnvVec2 here = aim->from, o, x, y, d, at;
     LnvNode hit;
     float det, sx, sy, dx, dy, dist;
-    here.y -= aim->pan;
     /* The way back from the node to the viewport: all transforms are affine, so three points say everything. */
     o = lnv_uiev_vp_to_local_(ui, n, here);
     x = lnv_uitouch_sub_(lnv_uiev_vp_to_local_(ui, n, lnv_vec2(here.x + 1.0f, here.y)), o);
@@ -272,8 +270,6 @@ static LnvNode lnv_uitouch_aim_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, 
     }
     if (top == NULL) return hit;
     memset(&aim, 0, sizeof(aim));
-    if (top->self_handle.id == ui->root.id) aim.pan = ui->ime_pan_y;
-    pt.y -= aim.pan;
     for (guard = 0u; n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u; n = lnv_ui_get_node_(ui, n->parent)) {
         const LnvNode nh = n->self_handle;
         local = lnv_uiev_vp_to_local_(ui, n, pt);
@@ -282,6 +278,7 @@ static LnvNode lnv_uitouch_aim_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, 
         n = lnv_ui_get_node_(ui, nh);
         if (n == NULL || n == top) break;
     }
+    if (top->self_handle.id == ui->root.id) pt.y -= ui->ime_pan_y;
     aim.viewport = viewport;
     aim.from = *io_pt;
     aim.best = LNV_UITOUCH_ZONE_;
@@ -559,7 +556,6 @@ static LnvUiTouchOwner_ lnv_uitouch_owner_(const LnvUi *ui, const LnvUiPointerTr
             return none;
         }
     }
-    if (lnv_uiev_is_ancestor_ext_(ui, ui->root, tr->touch.hit)) down.y -= ui->ime_pan_y; /* the keyboard has moved the tree */
     n = lnv_ui_get_node_(ui, tr->touch.hit);
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
         const LnvNode nh = n->self_handle;
@@ -1024,9 +1020,10 @@ void lnv_uitouch_node_left_(LnvUi *ui, LnvNode node, LnvNode old_parent)
         if (tr->touch.pan.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, tr->touch.pan)) lnv_uitouch_drop_(ui, &tr->touch);
         /* Keep tr->touch.hit in the live tree in any mode so two-finger gestures and ancestor scrolling still resolve it. */
         if (tr->touch.hit.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, tr->touch.hit)) tr->touch.hit = old_parent;
-        if (tr->touch.mode == LNV_UITOUCH_WAITS_ && old_parent.id != 0u && tr->pressed &&
+        if (tr->touch.mode == LNV_UITOUCH_WAITS_ && !tr->dragging && old_parent.id != 0u && tr->pressed &&
             lnv_uiev_is_ancestor_ext_(ui, node, tr->capture_node)) {
-            /* A row was made again under the finger: it can still scroll the list, but it is not a click on anything. */
+            /* A row was made again under the finger: it can still scroll the list, but it is not a click on anything. One that has
+             * heard of a drag hears of its end instead. */
             lnv_uiev_clear_pressed_until_(ui, tr->pressed_node, node);
             tr->capture_node = tr->pressed_node = tr->touch.hit = old_parent;
             tr->touch.caught = true;

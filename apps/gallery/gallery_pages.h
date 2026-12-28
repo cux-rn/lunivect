@@ -27,7 +27,8 @@ typedef enum LnvGalleryPageId {
     LNV_GAL_PAGE_OVERLAYS_TABS = 9,
     LNV_GAL_PAGE_PRO_WIDGETS = 10,
     LNV_GAL_PAGE_WORKBENCH = 11,
-    LNV_GAL_PAGE_COUNT = 12
+    LNV_GAL_PAGE_MOTION = 12,
+    LNV_GAL_PAGE_COUNT = 13
 } LnvGalleryPageId;
 
 typedef struct LnvGalleryListModel {
@@ -122,6 +123,20 @@ typedef struct LnvGalleryState {
     LnvNode wb_status_bar;
     LnvCommand wb_cmds[5];
     uint32_t wb_doc_seq;
+    /* Motion showcase handles (T6-FX-10, RFC-0046). */
+    LnvNode mot_task_list;
+    LnvNode mot_add_btn;
+    LnvNode mot_reorder_btn;
+    LnvNode mot_remove_btn;
+    LnvNode mot_dialog_btn;
+    LnvNode mot_dialog;
+    LnvNode mot_tab_btns[3];
+    LnvNode mot_tab_lines[3];
+    LnvNode mot_cover_host;
+    LnvNode mot_cover_toggle_btn;
+    uint32_t mot_next_task_id;
+    uint32_t mot_active_tab;
+    bool mot_detail_open;
 
     LnvRender2DImage sample_image;
     bool owns_sample_image;

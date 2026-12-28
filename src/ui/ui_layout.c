@@ -27,6 +27,10 @@ typedef struct LnvUiScrollViewState_ {
     bool overlay;
 } LnvUiScrollViewState_;
 
+#define LNV_UI_LAY_MEASURED_    0x01u
+#define LNV_UI_LAY_UNBOUNDED_W_ 0x02u /* inner_c.max_width was infinite during last measure */
+#define LNV_UI_LAY_UNBOUNDED_H_ 0x04u /* inner_c.max_height was infinite during last measure */
+
 /* Reserve `n` contiguous slots on a UI-owned monotonic scratch stack (zero per-frame allocs once warmed,
    minimal C stack footprint at max depth 256, OOM propagated via `ui->layout_error`). */
 static bool lnv_lay_scratch_push_n_(LnvUi *ui, LnvVec *vec, size_t n, size_t *out_base)
@@ -98,14 +102,14 @@ static bool lnv_lay_resolve_len_(LnvLength len, float avail, float font_size, fl
     }
 }
 
-static float lnv_lay_min_len_(LnvLength len, float avail, float font_size, float scale)
+static LNV_UI_NOINLINE_ float lnv_lay_min_len_(LnvLength len, float avail, float font_size, float scale)
 {
     float v = 0.0f;
     if (!lnv_lay_resolve_len_(len, avail, font_size, scale, &v)) return 0.0f;
     return v > 0.0f ? v : 0.0f;
 }
 
-static float lnv_lay_max_len_(LnvLength len, float avail, float font_size, float scale)
+static LNV_UI_NOINLINE_ float lnv_lay_max_len_(LnvLength len, float avail, float font_size, float scale)
 {
     float v = INFINITY;
     if (!lnv_lay_resolve_len_(len, avail, font_size, scale, &v)) return INFINITY;
@@ -150,6 +154,14 @@ static float lnv_lay_taken_(const LnvUi *ui, const LnvUiNode_ *n, bool horiz, fl
 static bool lnv_lay_is_rtl_mirror_(const LnvUiNode_ *n)
 {
     return n->layout_cache.direction == 2u && (n->layout_cache.flags & LNV_UI_HOT_FLAG_MIRROR) != 0u;
+}
+
+/* Whether the start of its slot is on the right for `n`: that is about the container. Its own direction is about what is in it. */
+static bool lnv_lay_starts_right_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiNode_ *pn = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
+    if (pn == NULL) return lnv_lay_is_rtl_mirror_(n);
+    return lnv_lay_is_rtl_mirror_(pn) && (n->layout_cache.flags & LNV_UI_HOT_FLAG_MIRROR) != 0u;
 }
 
 static bool lnv_lay_rect_eq_(LnvRect a, LnvRect b)
@@ -286,6 +298,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     float my = m.top + m.bottom;
     LnvConstraints bc;
     float min_w, max_w, min_h, max_h, def_w = 0.0f, def_h = 0.0f;
+    float inner_min_w, inner_max_w, inner_min_h, inner_max_h;
     bool has_w, has_h;
     LnvThickness inset;
     float ix, iy;
@@ -305,7 +318,7 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     if (n->layout_cache.visibility == 2u) {
         n->layout.last_constraints = outer_c;
         n->layout.measured = zero_res;
-        n->layout.has_measured = 1u;
+        n->layout.has_measured = LNV_UI_LAY_MEASURED_;
         n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_MEASURE);
         return zero_res;
     }
@@ -332,17 +345,24 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
 
     if (has_w) {
         float w = lnv_lay_clamp_(fmaxf(0.0f, def_w), min_w, max_w);
+        /* Measure children with the node's own definite size even if it exceeds the parent (RFC-0011 §5.1, KI-2103). */
+        inner_min_w = inner_max_w = w;
         bc.min_width = lnv_lay_clamp_(w, bc.min_width, bc.max_width);
         bc.max_width = bc.min_width;
     } else {
+        inner_min_w = fmaxf(bc.min_width, min_w);
+        inner_max_w = lnv_lay_clamp_(bc.max_width, inner_min_w, max_w);
         bc.min_width = lnv_lay_clamp_(fmaxf(bc.min_width, min_w), 0.0f, bc.max_width);
         if (max_w < bc.max_width) bc.max_width = fmaxf(bc.min_width, max_w);
     }
     if (has_h) {
         float h = lnv_lay_clamp_(fmaxf(0.0f, def_h), min_h, max_h);
+        inner_min_h = inner_max_h = h;
         bc.min_height = lnv_lay_clamp_(h, bc.min_height, bc.max_height);
         bc.max_height = bc.min_height;
     } else {
+        inner_min_h = fmaxf(bc.min_height, min_h);
+        inner_max_h = lnv_lay_clamp_(bc.max_height, inner_min_h, max_h);
         bc.min_height = lnv_lay_clamp_(fmaxf(bc.min_height, min_h), 0.0f, bc.max_height);
         if (max_h < bc.max_height) bc.max_height = fmaxf(bc.min_height, max_h);
     }
@@ -351,10 +371,10 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
     ix = inset.left + inset.right;
     iy = inset.top + inset.bottom;
 
-    inner_c.min_width = fmaxf(0.0f, bc.min_width - ix);
-    inner_c.max_width = isfinite(bc.max_width) ? fmaxf(0.0f, bc.max_width - ix) : INFINITY;
-    inner_c.min_height = fmaxf(0.0f, bc.min_height - iy);
-    inner_c.max_height = isfinite(bc.max_height) ? fmaxf(0.0f, bc.max_height - iy) : INFINITY;
+    inner_c.min_width = fmaxf(0.0f, inner_min_w - ix);
+    inner_c.max_width = isfinite(inner_max_w) ? fmaxf(0.0f, inner_max_w - ix) : INFINITY;
+    inner_c.min_height = fmaxf(0.0f, inner_min_h - iy);
+    inner_c.max_height = isfinite(inner_max_h) ? fmaxf(0.0f, inner_max_h - iy) : INFINITY;
 
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.measure != NULL) {
@@ -388,7 +408,9 @@ static LnvMeasureResult lnv_uilay_measure_node_(LnvUi *ui, LnvUiNode_ *n, LnvCon
 
     n->layout.last_constraints = outer_c;
     n->layout.measured = outer_m;
-    n->layout.has_measured = 1u;
+    n->layout.has_measured = (uint8_t)(LNV_UI_LAY_MEASURED_ |
+                                       (!isfinite(inner_c.max_width) ? LNV_UI_LAY_UNBOUNDED_W_ : 0u) |
+                                       (!isfinite(inner_c.max_height) ? LNV_UI_LAY_UNBOUNDED_H_ : 0u));
     n->dirty = (uint16_t)((n->dirty & (0xFFFFu ^ LNV_UI_DIRTY_MEASURE)) | LNV_UI_DIRTY_ARRANGE);
     return outer_m;
 }
@@ -417,6 +439,8 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     uint8_t ha = n->layout_cache.h_align;
     uint8_t va = n->layout_cache.v_align;
     const bool can_center = stretch_is_center && n->layout.has_measured != 0u;
+    const bool rtl_mirror = lnv_lay_starts_right_(ui, n);
+    const uint8_t arranged = rtl_mirror ? 3u : 1u;
     const bool center_w = can_center && ha == 0u && n->layout_cache.width.unit != LNV_UNIT_FILL;
     const bool center_h = can_center && va == 0u && n->layout_cache.height.unit != LNV_UNIT_FILL;
 
@@ -436,7 +460,7 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
     /* Clean-subtree arrange skip (PR #85 review #5): since parent_win_origin is pixel-snapped and
        window_bounds is summed on query, unchanged local slot_rect keeps exact pixel-snapped bounds!
        What a percentage is of can have changed all the same, because of a sibling (KI-2090): then look at the result. */
-    clean = n->layout.has_arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u && lnv_lay_rect_eq_(slot_rect, n->layout.last_slot);
+    clean = n->layout.has_arranged == arranged && (n->dirty & LNV_UI_DIRTY_ARRANGE) == 0u && lnv_lay_rect_eq_(slot_rect, n->layout.last_slot);
     if (clean && !lnv_lay_has_percent_(n, true) && !lnv_lay_has_percent_(n, false)) return;
 
     if (center_w) ha = 2u;
@@ -477,20 +501,26 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
         bh = lnv_lay_clamp_(desired_bh, min_h, fminf(max_h, avail_h));
     }
 
-    /* Alignment inside avail rect; under RTL + mirror, start/end flip horizontally. */
-    if (lnv_lay_is_rtl_mirror_(n)) {
-        if (ha == 1u) ha = 3u;
-        else if (ha == 3u) ha = 1u;
-    }
-    if (ha == 2u) lx = avail_x + (avail_w - bw) * 0.5f;
-    else if (ha == 3u) lx = avail_x + (avail_w - bw);
-    else lx = avail_x;
+    /* Alignment inside avail rect; under RTL + mirror, start/end (and stretch when not filling) flip horizontally.
+     * Use unclamped slot-minus-margins for alignment offsets so right/bottom/center edges stay symmetric even when
+     * a cramped slot is narrower than the child's horizontal or vertical margins. */
+    {
+        float raw_w = slot_rect.w - (m.left + m.right);
+        float raw_h = slot_rect.h - (m.top + m.bottom);
+        if (rtl_mirror) {
+            if (ha == 0u || ha == 1u) ha = 3u;
+            else if (ha == 3u) ha = 1u;
+        }
+        if (ha == 2u) lx = avail_x + (raw_w - bw) * 0.5f;
+        else if (ha == 3u) lx = avail_x + (raw_w - bw);
+        else lx = avail_x;
 
-    if (va == 2u) ly = avail_y + (avail_h - bh) * 0.5f;
-    else if (va == 3u) ly = avail_y + (avail_h - bh);
-    else ly = avail_y;
-    if (center_w) lx = fmaxf(lx, avail_x);
-    if (center_h) ly = fmaxf(ly, avail_y);
+        if (va == 2u) ly = avail_y + (raw_h - bh) * 0.5f;
+        else if (va == 3u) ly = avail_y + (raw_h - bh);
+        else ly = avail_y;
+        if (center_w) lx = rtl_mirror ? fminf(lx, avail_x + (raw_w - bw)) : fmaxf(lx, avail_x);
+        if (center_h) ly = fmaxf(ly, avail_y);
+    }
 
     /* Physical-pixel edge snapping on both corners (RFC-0011 §5.2). */
     wx0 = parent_win_origin.x + lx;
@@ -506,10 +536,15 @@ static void lnv_uilay_place_node_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, L
 
     bounds = lnv_rect(sx0 - parent_win_origin.x, sy0 - parent_win_origin.y, sx1 - sx0, sy1 - sy0);
     if (clean && lnv_lay_rect_eq_(bounds, n->layout.bounds)) return;
-    n->layout.bounds = bounds;
-    n->layout.last_slot = slot_rect;
-    n->layout.has_arranged = 1u;
-    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
+    {
+        LnvRect prev_b = n->layout.bounds;
+        bool was_arr = n->layout.has_arranged != 0u;
+        n->layout.bounds = bounds;
+        n->layout.last_slot = slot_rect;
+        n->layout.has_arranged = arranged;
+        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_ARRANGE);
+        if (ui->motion != NULL) ui->motion->hooks->on_arrange(ui, n, prev_b, was_arr);
+    }
 
     lnv_lay_node_insets_(ui, n, &inset);
     content_rect = lnv_rect(inset.left, inset.top, fmaxf(0.0f, n->layout.bounds.w - (inset.left + inset.right)),
@@ -857,7 +892,8 @@ static void lnv_lay_flex_arrange_line_(const LnvWidgetSelf *self, size_t base, u
             float mx = rtl_mirror ? (content_rect.x + avail_main - (cursor + cm)) : (content_rect.x + cursor);
             r = lnv_rect(mx, content_rect.y + cp, cm, cs);
         } else {
-            r = lnv_rect(content_rect.x + cp, content_rect.y + cursor, cs, cm);
+            float mx = rtl_mirror ? (content_rect.x + content_rect.w - (cp + cs)) : (content_rect.x + cp);
+            r = lnv_rect(mx, content_rect.y + cursor, cs, cm);
         }
         lnv_uilay_arrange_child_(self, cn_h, r, percent_of, false);
         if (ui->layout_error != LNV_OK) return;
@@ -888,7 +924,7 @@ static void lnv_lay_flex_arrange_(const LnvWidgetSelf *self, LnvRect content_rec
     main_align = lnv_lay_prop_enum_(ui, n, LNV_PROP_MAIN_ALIGN, 0u);
     cross_align = lnv_lay_prop_enum_(ui, n, LNV_PROP_CROSS_ALIGN, 0u);
     wrap = lnv_lay_prop_bool_(ui, n, LNV_PROP_WRAP, false);
-    rtl_mirror = horiz && lnv_lay_is_rtl_mirror_(n);
+    rtl_mirror = lnv_lay_is_rtl_mirror_(n);
     avail_main = horiz ? content_rect.w : content_rect.h;
     avail_cross = horiz ? content_rect.h : content_rect.w;
 
@@ -996,8 +1032,8 @@ static float lnv_lay_shared_group_sync_(LnvUi *ui, uint32_t gid, float measured)
     return measured;
 }
 
-static void lnv_lay_grid_init_tracks_(LnvUi *ui, const LnvGridTrack *specs, uint32_t count, float avail, float font_size,
-                                      float scale, LnvUiGridTrackCalc_ *out)
+static void lnv_lay_grid_init_tracks_(LnvUi *ui, const LnvGridTrack *specs, uint32_t count, float avail, float pct_avail,
+                                      float font_size, float scale, LnvUiGridTrackCalc_ *out)
 {
     uint32_t i;
     for (i = 0u; i < count; ++i) {
@@ -1017,7 +1053,7 @@ static void lnv_lay_grid_init_tracks_(LnvUi *ui, const LnvGridTrack *specs, uint
             out[i].star_weight = specs[i].size.value > 0.0f ? specs[i].size.value : 1.0f;
             out[i].size = specs[i].min_size;
             out[i].open = !isfinite(avail);
-        } else if (lnv_lay_resolve_len_(specs[i].size, avail, font_size, scale, &resolved)) {
+        } else if (lnv_lay_resolve_len_(specs[i].size, pct_avail, font_size, scale, &resolved)) {
             out[i].size = lnv_lay_clamp_(fmaxf(0.0f, resolved), specs[i].min_size, specs[i].max_size);
         } else {
             out[i].is_auto = true;
@@ -1124,14 +1160,19 @@ static void lnv_lay_grid_solve_stars_(LnvUiGridTrackCalc_ *tracks, uint32_t coun
     }
 }
 
-/* The room that a cell is measured with on one axis. Over an open track that is all of the grid, as long as the `need` that
- * comes out fits: so it is not measured again. A percentage always is of that (need = 0). */
-static float lnv_lay_grid_room_(const LnvUiGridTrackCalc_ *tracks, uint32_t start, uint32_t span, float gap, float avail, float need)
+/* The room that a cell is measured with on one axis. Over an open track that is all of the grid (or the
+ * track's own size when its min exceeds the grid, KI-2103), as long as the `need` that comes out fits:
+ * so it is not measured again. A percentage always is of the grid (pct = true, need = 0). */
+static LNV_UI_NOINLINE_ float lnv_lay_grid_room_(const LnvUiGridTrackCalc_ *tracks, uint32_t start, uint32_t span,
+                                                 float gap, float avail, float need, bool pct)
 {
     float size = span > 1u ? gap * (float)(span - 1u) : 0.0f;
     uint32_t i;
     for (i = start; i < start + span; ++i) size += tracks[i].size;
-    return lnv_lay_grid_has_(tracks, start, span, false) && need <= size + 1e-3f ? avail : size;
+    if (lnv_lay_grid_has_(tracks, start, span, false) && need <= size + 1e-3f) {
+        return pct ? avail : fmaxf(avail, size);
+    }
+    return size;
 }
 
 /* The open tracks of one axis get as large as what is in them, then all tracks have their size. */
@@ -1193,6 +1234,9 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
     uint32_t cell_cnt = 0u, i, step;
     float avail_w = do_arrange ? content_rect.w : c.max_width;
     float avail_h = do_arrange ? content_rect.h : c.max_height;
+    /* Percent tracks on an axis measured without an upper bound stay auto during arrange (KI-2102). */
+    float pct_avail_w = (do_arrange && (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_W_) != 0u) ? INFINITY : avail_w;
+    float pct_avail_h = (do_arrange && (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_H_) != 0u) ? INFINITY : avail_h;
     float total_w, total_h;
     LnvNode ch;
 
@@ -1226,9 +1270,9 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
         goto cleanup;
     }
 
-    lnv_lay_grid_init_tracks_(ui, col_specs, col_cnt, avail_w, font_size, scale,
+    lnv_lay_grid_init_tracks_(ui, col_specs, col_cnt, avail_w, pct_avail_w, font_size, scale,
                               LNV_VEC_AT(&ui->layout_grid_tracks, LnvUiGridTrackCalc_, col_base));
-    lnv_lay_grid_init_tracks_(ui, row_specs, row_cnt, avail_h, font_size, scale,
+    lnv_lay_grid_init_tracks_(ui, row_specs, row_cnt, avail_h, pct_avail_h, font_size, scale,
                               LNV_VEC_AT(&ui->layout_grid_tracks, LnvUiGridTrackCalc_, row_base));
 
     /* Collect non-collapsed cells with attached Grid.row/column/rowSpan/columnSpan. */
@@ -1270,12 +1314,14 @@ static void lnv_lay_grid_solve_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvCon
             const LnvUiGridTrackCalc_ *const rows = LNV_VEC_AT(&ui->layout_grid_tracks, LnvUiGridTrackCalc_, row_base);
             const LnvUiNode_ *const cn = lnv_ui_get_node_(ui, ce.node);
             const bool in_col = lnv_lay_grid_has_(cols, ce.col, ce.col_span, false), in_row = lnv_lay_grid_has_(rows, ce.row, ce.row_span, false);
+            const bool pct_x = cn != NULL && lnv_lay_has_percent_(cn, true);
+            const bool pct_y = cn != NULL && lnv_lay_has_percent_(cn, false);
             LnvConstraints cc = {0.0f, avail_w, 0.0f, avail_h};
             LnvMeasureResult cm;
             if (cn == NULL || (step == 0u && !in_col) || (step == 1u && !in_row)) continue;
-            if (step > 0u) cc.max_width = lnv_lay_grid_room_(cols, ce.col, ce.col_span, col_gap, avail_w, ce.width);
-            if (step == 2u) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, in_row && !lnv_lay_has_percent_(cn, false) ? ce.m.size.y : 0.0f);
-            else if (!lnv_lay_grid_has_(rows, ce.row, ce.row_span, true)) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, 0.0f);
+            cc.max_width = lnv_lay_grid_room_(cols, ce.col, ce.col_span, col_gap, avail_w, step > 0u ? ce.width : 0.0f, pct_x);
+            if (step == 2u) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, in_row && !pct_y ? ce.m.size.y : 0.0f, pct_y);
+            else if (!lnv_lay_grid_has_(rows, ce.row, ce.row_span, true) || in_row) cc.max_height = lnv_lay_grid_room_(rows, ce.row, ce.row_span, row_gap, avail_h, 0.0f, pct_y);
             cm = lnv_widget_measure_child(self, ce.node, cc);
             if (ui->layout_error != LNV_OK) goto cleanup;
             LNV_VEC_AT(&ui->layout_grid_cells, LnvUiGridCell_, cell_base + i)->m = cm;
@@ -1343,12 +1389,39 @@ static void lnv_grid_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
 /* ==== 4. Stack Layout (RFC-0011 §5.3) ======================================================== */
 
+LNV_UI_NOINLINE_ float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h,
+                                                 float child_measured_h, float child_baseline, bool center_if_smaller)
+{
+    uint8_t va;
+    float my, avail_h, placed_h, spare;
+    if (isnan(child_baseline) || cn == NULL) return child_baseline;
+    va = cn->layout_cache.v_align;
+    my = cn->layout_cache.margin.top + cn->layout_cache.margin.bottom;
+    avail_h = fmaxf(0.0f, slot_h - my);
+    placed_h = child_measured_h;
+    if (cn->layout_cache.height.unit == LNV_UNIT_FILL) {
+        float scale = lnv_lay_scale_(ui);
+        float fs = cn->inherit_cache.font_size;
+        float min_h = lnv_lay_min_len_(cn->layout_cache.min_height, avail_h, fs, scale);
+        float max_h = lnv_lay_max_len_(cn->layout_cache.max_height, avail_h, fs, scale);
+        placed_h = lnv_lay_clamp_(avail_h, min_h, max_h) + my;
+    }
+    spare = fmaxf(0.0f, slot_h - placed_h);
+    if (va == 3u) return child_baseline + spare;
+    if (va == 2u || (va == 0u && center_if_smaller && cn->layout_cache.height.unit != LNV_UNIT_FILL)) {
+        return child_baseline + spare * 0.5f;
+    }
+    return child_baseline;
+}
+
 static LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvMeasureResult out = {lnv_vec2(0.0f, 0.0f), NAN};
     LnvNode ch;
+    const LnvUiNode_ *bl_node = NULL;
+    float bl_h = 0.0f;
     LnvConstraints cc = {0.0f, c.max_width, 0.0f, c.max_height};
     if (n == NULL) return out;
     ch = n->first_child;
@@ -1359,8 +1432,16 @@ static LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstra
         cm = lnv_widget_measure_child(self, ch, cc);
         if (cm.size.x > out.size.x) out.size.x = cm.size.x;
         if (cm.size.y > out.size.y) out.size.y = cm.size.y;
-        if (isnan(out.baseline) && !isnan(cm.baseline)) out.baseline = cm.baseline;
+        if (isnan(out.baseline) && !isnan(cm.baseline)) {
+            out.baseline = cm.baseline;
+            bl_node = cn;
+            bl_h = cm.size.y;
+        }
         ch = cn->next_sibling;
+    }
+    if (bl_node != NULL) {
+        float slot_h = lnv_lay_clamp_(out.size.y, c.min_height, c.max_height);
+        out.baseline = lnv_uilay_child_baseline_(ui, bl_node, slot_h, bl_h, out.baseline, false);
     }
     return out;
 }
@@ -1430,14 +1511,18 @@ static void lnv_absolute_arrange_(const LnvWidgetSelf *self, LnvRect r)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    /* Percent edges on an axis measured without an upper bound stay unset (0) during arrange (KI-2102). */
+    float edge_w, edge_h;
     LnvNode ch;
     if (n == NULL) return;
+    edge_w = (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_W_) != 0u ? INFINITY : r.w;
+    edge_h = (n->layout.has_measured & LNV_UI_LAY_UNBOUNDED_H_) != 0u ? INFINITY : r.h;
     ch = n->first_child;
     while (ch.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
         if (cn == NULL) break;
         if (cn->layout_cache.visibility != 2u) {
-            const LnvUiAbsoluteEdges_ e = lnv_absolute_edges_(ui, cn, r.w, r.h);
+            const LnvUiAbsoluteEdges_ e = lnv_absolute_edges_(ui, cn, edge_w, edge_h);
             float cx, cy, cw, ch_s;
 
             if (e.has_l && e.has_r) {
@@ -1950,7 +2035,7 @@ LnvResult lnv_ui_register_widget_dock(LnvUi *ui)
     return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_, &lnv_cb_dock_, 0u, 1u);
 }
 static const LnvUiClassHooks_ lnv_hooks_scroll_view_ = {true, lnv_scroll_child_area_, NULL, NULL,
-                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                                                        lnv_scroll_range_, lnv_scroll_by_, NULL, lnv_scroll_bars_, NULL, NULL, NULL, NULL, NULL, NULL, NULL, lnv_ui_leaves_as_it_is_};
 
 LnvResult lnv_ui_register_widget_scroll_view(LnvUi *ui)
 {

@@ -152,14 +152,24 @@ const char *sema_suggest_enum_(const LnvlSchemaProp *p, const char *name, size_t
     return best;
 }
 
-void sema_unknown_widget_(SemaCtx_ *S, LnvlRange span, const char *msg, const char *suggestion)
+void sema_unknown_widget_(SemaCtx_ *S, LnvlRange span, const char *msg, const char *suggestion, bool allow_uses_hint)
 {
-    char hint[256]; /* LnvlSemaDiag.hint has room for the longer of the two with a name of 40 */
+    char hint[256]; /* LnvlSemaDiag.hint (224 B) has room for either hint with a suggestion up to 64 B */
     const bool has_app = lnvl_schema_first_app_widget(S->schema) < S->schema->widget_count;
-    snprintf(hint, sizeof(hint), "%s%.64s%sif it is a widget of the application, %s", suggestion != NULL ? "did you mean '" : "",
-             suggestion != NULL ? suggestion : "", suggestion != NULL ? "'? " : "",
-             has_app ? "register it before lnv_layout_schema_create, or export the file for --widgets again"
-                     : "pass LnvLayoutLoadDesc.schema, or --widgets to layoutc");
+    if (allow_uses_hint && S->uses_unloaded_no_resolver) {
+        snprintf(hint, sizeof(hint),
+                 "%s%.64s%suses files were not loaded without a resource root; pass LnvLayoutLoadDesc.fs, or --res-root to layoutc",
+                 suggestion != NULL ? "did you mean '" : "",
+                 suggestion != NULL ? suggestion : "",
+                 suggestion != NULL ? "'? " : "");
+    } else {
+        snprintf(hint, sizeof(hint), "%s%.64s%sif it is a widget of the application, %s",
+                 suggestion != NULL ? "did you mean '" : "",
+                 suggestion != NULL ? suggestion : "",
+                 suggestion != NULL ? "'? " : "",
+                 has_app ? "register it before lnv_layout_schema_create, or export the file for --widgets again"
+                         : "pass LnvLayoutLoadDesc.schema, or --widgets to layoutc");
+    }
     sema_diag_(S, "LNVL3001", LNVL_SEMA_DIAG_ERROR, span, msg, hint);
 }
 
@@ -2678,7 +2688,7 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                     if (widx < 0) {
                         char msg[224];
                         snprintf(msg, sizeof(msg), "unknown widget '%.*s' in style selector", (int)wl, wp);
-                        sema_unknown_widget_(S, lnvl_field_range(rfv), msg, sema_suggest_widget_(S, wp, wl));
+                        sema_unknown_widget_(S, lnvl_field_range(rfv), msg, sema_suggest_widget_(S, wp, wl), false);
                         if (sel_alloc != NULL) lnv_free(S->alloc, sel_alloc, sel_l + 1u, 1u);
                         continue;
                     }

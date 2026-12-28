@@ -63,6 +63,22 @@ typedef struct LnvMenuModelItem {
     uint32_t reserved1;               /* must be 0 */
 } LnvMenuModelItem;
 
+LNV_INLINE LnvMenuModelItem lnv_menu_model_item_default(void)
+{
+    LnvMenuModelItem d;
+    d.kind = LNV_MENU_MODEL_COMMAND;
+    d.command_name = NULL;
+    d.label_utf8 = NULL;
+    d.role = 0u;
+    d.platform_mask = LNV_MENU_PLAT_ALL;
+    d.children = NULL;
+    d.child_count = 0u;
+    d.flags = 0u;
+    d.reserved0 = 0u;
+    d.reserved1 = 0u;
+    return d;
+}
+
 /**
  * Create a declarative menu model by validating and deep-copying `top_menus`.
  * Top-level items must all be `LNV_MENU_MODEL_SUBMENU`. Validates depth (<=8), total items (<=512),
@@ -502,6 +518,20 @@ typedef struct LnvToolBarItemDesc {
     uint32_t reserved1;           /* must be 0 */
 } LnvToolBarItemDesc;
 
+LNV_INLINE LnvToolBarItemDesc lnv_tool_bar_item_desc_default(void)
+{
+    LnvToolBarItemDesc d;
+    d.kind = LNV_TOOLBAR_ITEM_COMMAND;
+    d.command_name = NULL;
+    d.tooltip_utf8 = NULL;
+    d.custom_node.id = 0u;
+    d.hide_in_overflow = false;
+    d.flags = 0u;
+    d.reserved0 = 0u;
+    d.reserved1 = 0u;
+    return d;
+}
+
 /**
  * Atomically replace all items of `tool_bar`. On error, previous items remain intact and any
  * `custom_node` entries remain caller-owned.
@@ -549,6 +579,28 @@ typedef struct LnvStatusSectionDesc {
     uint32_t reserved0;            /* must be 0 */
     uint32_t reserved1;            /* must be 0 */
 } LnvStatusSectionDesc;
+
+LNV_INLINE LnvStatusSectionDesc lnv_status_section_desc_default(void)
+{
+    LnvStatusSectionDesc d;
+    d.section_id = NULL;
+    d.kind = LNV_STATUS_SECTION_TEXT;
+    d.align = LNV_STATUS_ALIGN_START;
+    d.text_utf8 = NULL;
+    d.command_name = NULL;
+    d.tooltip_utf8 = NULL;
+    d.custom_node.id = 0u;
+    d.min_width_dip = 0.0f;
+    d.max_width_dip = 0.0f;
+    d.flex = 0.0f;
+    d.priority = 0;
+    d.visible = true;
+    d.live_region = false;
+    d.flags = 0u;
+    d.reserved0 = 0u;
+    d.reserved1 = 0u;
+    return d;
+}
 
 /**
  * Atomically configure all sections of `status_bar`. Rejects duplicate `section_id`, non-finite

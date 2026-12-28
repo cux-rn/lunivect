@@ -663,3 +663,195 @@ static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch 
 - **要留住一次拖动**，在 `onDragStart` 里设 `event->handled = true`，外面就不滚动，后面照常收到 `onDragMove` 和 `onDragEnd`。
 - **画布一类从按下就开始画的控件**：写了 `onPointerDown` 的节点和自定义控件类不用等，按下马上收到。以 `ScrollArea` 为基类的除外：它自己就能滚动，手指按下先压着不发，要一按就能拖的地方用 `touch_drag` 说（[怎么自己做控件](07-custom-widgets.md) 7.8）。手指移动后外面要滚动时，它会收到 `onPointerCancel`；不想被打断就在按下时调用 `lnv_node_capture_pointer`。
 - **自定义控件类**在 `event` 里收到 `LNV_UI_EVENT_PINCH` 或 `LNV_UI_EVENT_ROTATE` 的 `BEGIN` 时返回 `true`，就接管这两根手指，不用另外订阅。
+
+## 3.11 文字：省略位置、两端对齐、装饰线与选中
+
+`Text` 控件提供与底层排版一致的省略、对齐和装饰属性，也支持选中复制（`RFC-0045`）：
+
+- **省略位置**：`textOverflow` 支持 `clip`、`ellipsis`、`ellipsisStart`、`ellipsisMiddle`（C 枚举复用 `LNV_TEXT_OVERFLOW_*`）。长文件名与路径常用 `ellipsisMiddle` 配 `maxLines = 1`。
+- **两端对齐**：`Text` 与 `RichText` 均支持 `textAlign = "justify"`（`LNV_TEXT_ALIGN_JUSTIFY`），只拉开自动换行的非末行；控件框宽度变化时自动按最终宽度重新排版。
+- **装饰线**：`Text` 支持 `textDecoration`（`underline`、`strikethrough`、`overline`，对应 `LNV_TEXT_*` 标志）、`textDecorationStyle`（`solid`、`dotted`、`thick`、`wavy`、`dashed`、`double`，对应 `LNV_TEXT_DECORATION_*`）与 `textDecorationColor`（默认透明，用文字前景色；仅改颜色只重画不重排）。
+- **选中与复制**：给 `Text` 设 `selectable = true` 后，支持鼠标拖选、双击选词、三击选段、`Shift` 加点击/方向键/`Home`/`End` 延长选区、`Ctrl/Cmd+A` 全选、`Ctrl/Cmd+C` 复制、`onSelectionChange` 事件以及读屏软件的文本范围查询；与 `RichText` 共用同一套交互逻辑，且不进入 `Tab` 焦点顺序。窗口失去激活或打开右键菜单时选区保留，焦点移到同窗其他控件或文字内容改变时清除。
+- **放进按钮或列表行时**：若内层 `Text` 设了 `selectable = true`，指针按下会由 `Text` 接管，外层按钮或列表行不会被点击或选中。
+- **编程读写与复制选区**：自定义右键菜单里的“复制”可直接调用 `lnv_ui_text_get_selection`、`lnv_ui_text_set_selection`（`{ 0u, UINT32_MAX }` 表示全选）与 `lnv_ui_text_copy_selection`，对 `Text` 和 `RichText` 均适用。
+
+```lnvl
+--! lnvl 1
+{ Column; gap = 8;
+    { Text;
+        text = "projects/assets/textures/hero_albedo_4k.png";
+        maxLines = 1;
+        textOverflow = "ellipsisMiddle";
+        selectable = true;
+    };
+    { Text;
+        text = "Spell check warning";
+        textDecoration = { "underline" };
+        textDecorationStyle = "wavy";
+        textDecorationColor = "#DC3030";
+    };
+    { Text;
+        text = "两端对齐会自动拉开非末行的词间空格与汉字间距，最后一行保持起点对齐。";
+        textAlign = "justify";
+        selectable = true;
+    };
+}
+```
+
+```c
+LnvNode label;
+LnvValue deco;
+LnvTextRange sel;
+if (lnv_node_create(ui, LNV_WIDGET_TEXT, &label) == LNV_OK) {
+    (void)lnv_node_set_string(ui, label, LNV_PROP_TEXT, "build/output/release/app_v1.0.0.zip");
+    (void)lnv_node_set_enum(ui, label, LNV_PROP_TEXT_OVERFLOW, LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE);
+    (void)lnv_node_set_int(ui, label, LNV_PROP_MAX_LINES, 1);
+    (void)lnv_node_set_bool(ui, label, LNV_PROP_SELECTABLE, true);
+    deco = lnv_value_flags(LNV_TEXT_UNDERLINE);
+    (void)lnv_node_set(ui, label, LNV_PROP_TEXT_DECORATION, &deco);
+    (void)lnv_node_set_enum(ui, label, LNV_PROP_TEXT_DECORATION_STYLE, LNV_TEXT_DECORATION_WAVY);
+    (void)lnv_node_set_color(ui, label, LNV_PROP_TEXT_DECORATION_COLOR, lnv_color8(220u, 48u, 48u, 255u));
+    /* 全选并复制，例如响应自定义右键菜单 */
+    sel.start_byte = 0u;
+    sel.end_byte = UINT32_MAX;
+    if (lnv_ui_text_set_selection(ui, label, sel) == LNV_OK &&
+        lnv_ui_text_get_selection(ui, label, &sel) == LNV_OK &&
+        sel.start_byte < sel.end_byte) {
+        (void)lnv_ui_text_copy_selection(ui, label);
+    }
+}
+```
+
+## 3.12 动画：入场、退场、移动与共享元素
+
+框架内置了声明式的入场、退场、位置移动和同名共享元素飞行（`RFC-0046`）。**必须显式调用一次 `lnv_ui_enable_motion(ui)` 才会生效**；不调用时，相关属性照常校验保存但不触发任何动画，**动效引擎代码也不会链接进最终程序，不占体积也没有每帧开销**。若设置了动效属性却忘了调用 `lnv_ui_enable_motion`，首次 `update` 会记录一条警告日志。
+
+| 属性（`Control`） | 说明 |
+| :--- | :--- |
+| `enterMotion` | 入场组合标志：`fade`、`up`、`down`、`left`、`right`、`scale`、`appear`（`appear` 表示即使父节点在同一帧刚出现也播入场）。方向为移动方向，`left`/`right` 不随 RTL 翻转 |
+| `exitMotion` | 退场组合标志：同上（`appear` 允许但无效果）。作用于 `lnv_node_destroy`（含 `when` 变假、`Repeat` 删行）、`visibility` 隐藏/折叠、弹出层关闭以及 `TabView`/`DockSpace` 切走的页；句柄、焦点、事件与绑定在销毁返回时即已断开，只保留画面淡出 |
+| `moveMotion` | 排版后的位置或尺寸改变时用弹簧平滑滑过去，中途改目标保持速度连续（不含视口缩放与滚动平移） |
+| `motionId` | 共享元素标识：同一视口、同一次 `update` 里一个同名节点消失、另一个出现时，新节点画在视口最上层从旧位置连同内容飞到新位置（如封面飞入详情页、标签选中下划线滑动） |
+| `motionDuration` / `motionDistance` / `motionScale` / `motionBounce` | 入场/退场时长或移动弹簧响应时间（默认 `0ms`：入场 250 ms、退场 150 ms、移动 350 ms）、方向行程（默认 16 DIP）、缩放比例（默认 0.92）、弹簧回弹（`0..1`，默认 0 不过冲） |
+| `motionStagger` | 写在**父节点**上：同一帧出现的第 *n* 个子节点晚 `n * motionStagger` 开始（最多 20 份） |
+
+- **减少动画（`LnvSystemPrefs.reduced_motion`）**：开启后，入场与退场仅保留 `fade`（时长上限 150 ms），纯位移/缩放、`moveMotion` 和 `motionId` 共享元素飞行直接落到终点；样式规则里的 `transition` 保留颜色、画刷与 `opacity` 过渡，其余属性立即到位。
+- **截图与测试**：调用 `lnv_ui_finish_motion(ui)` 可立刻把全部进行中的入场、退场、移动和共享元素动画推到终点。
+- **命中与布局**：命中测试和焦点始终按最终布局位置计算，不受动画中间帧位置影响。`ListView`/`TreeView`/`TableView` 回收行节点的增删移动画留待后续批次。
+
+```lnvl
+--! lnvl 1
+{ Column; motionStagger = 40ms;
+    { Repeat; items = bind "tasks"; key = "id";
+        { Row;
+            enterMotion = { "fade", "up" };
+            exitMotion = { "fade" };
+            moveMotion = true;
+            { Text; text = bind "item.title"; };
+        };
+    };
+}
+```
+
+```c
+LnvNode list_box, card;
+LnvValue flags, dur;
+if (lnv_ui_enable_motion(ui) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_COLUMN, &list_box) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_PANEL, &card) == LNV_OK) {
+    /* 写在父节点上：同一帧出现的子节点依次错开 40 ms */
+    memset(&dur, 0, sizeof(dur));
+    dur.type = LNV_VALUE_DURATION;
+    dur.u.duration_ns = 40 * LNV_NS_PER_MS;
+    (void)lnv_node_set(ui, list_box, LNV_PROP_MOTION_STAGGER, &dur);
+
+    /* Flags 位顺序与元数据一致：0=fade, 1=up, 2=down, 3=left, 4=right, 5=scale, 6=appear */
+    flags = lnv_value_flags(0x01u | 0x02u); /* fade | up */
+    (void)lnv_node_set(ui, card, LNV_PROP_ENTER_MOTION, &flags);
+    flags = lnv_value_flags(0x01u); /* fade */
+    (void)lnv_node_set(ui, card, LNV_PROP_EXIT_MOTION, &flags);
+    (void)lnv_node_set_bool(ui, card, LNV_PROP_MOVE_MOTION, true);
+    (void)lnv_node_set_string(ui, card, LNV_PROP_MOTION_ID, "hero-card");
+    (void)lnv_node_set_float(ui, card, LNV_PROP_MOTION_DISTANCE, 20.0f);
+    (void)lnv_node_set_float(ui, card, LNV_PROP_MOTION_SCALE, 0.94f);
+    (void)lnv_node_set_float(ui, card, LNV_PROP_MOTION_BOUNCE, 0.2f);
+    (void)lnv_node_append(ui, list_box, card);
+    /* 截图或确定性测试前立刻结束所有进行中的动效 */
+    lnv_ui_finish_motion(ui);
+}
+```
+
+## 3.13 工作台：`DockSpace`、菜单栏、工具栏与状态栏
+
+桌面工作台控件（`LNV_WIDGETS_PRO`，头文件 `lunivect/ui_pro.h` 与 `lunivect/ui_workbench.h`）的常用约定（`RFC-0028` §8.5）：
+
+- **`DockSpace` 面板标题与图标**：
+  - 初始图标填在 `LnvDockPanelDesc::icon_name`（先用 `lnv_ui_icon_register` 注册；未注册的名字不画图但仍保留图标位；标签窄到放不下图标加 24 DIP 文字时自动隐藏图标；`Ctrl+Tab` MRU 弹层也会显示该图标）。
+  - 运行时可随时调用 `lnv_dock_space_set_panel_title`（例如文件另存后改名；传 `NULL` 或 `""` 清除自定义标题并回退显示 `panel_id`，浮动窗口通过可选的 `LnvUiHostServices::set_floating_window_title` 同步更新标题，标题不写入布局 JSON）、`lnv_dock_space_panel_title`（未设自定义标题时写出空串、长度 0）与 `lnv_dock_space_set_panel_icon`。
+- **三个描述符默认值函数**：构造数组项时不要直接 `memset` 清零，统一使用头文件里的内联助手：
+  - `lnv_menu_model_item_default()`（`LnvMenuModelItem`）
+  - `lnv_tool_bar_item_desc_default()`（`LnvToolBarItemDesc`）
+  - `lnv_status_section_desc_default()`（`LnvStatusSectionDesc`——特别注意：`visible` 默认为 `true`，如果直接清零忘了设 `visible = true`，整段状态栏分区会看不见）
+- **`onTabCloseRequested` 和 `onPanelClose` 是一回事**：`TabView` 的 `onTabCloseRequested`（`LNV_UI_EVENT_TAB_CLOSE_REQUESTED`）与 `DockSpace` 的 `onPanelClose`（`LNV_UI_EVENT_PANEL_CLOSE`）语义完全相同——两者都在用户点击关闭钮、中键或按关闭快捷键时发出请求，**控件不会自动删掉页或面板**，由应用在回调里确认未保存内容后再决定是否销毁页或调用 `lnv_dock_space_remove_panel`。因已有代码在使用，两个事件名都保留。
+
+```c
+#include "lunivect/ui_pro.h"
+#include "lunivect/ui_workbench.h"
+
+LnvNode dock, content, tb, sb;
+LnvDockPanelDesc pd;
+LnvMenuModelItem file_items[1], top_menus[1];
+LnvMenuModel *menu = NULL;
+LnvToolBarItemDesc tb_items[1];
+LnvStatusSectionDesc sb_secs[1];
+char title_buf[128];
+size_t title_len = 0u;
+
+/* 1. DockSpace：面板图标、运行时修改与查询标题 */
+if (lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK &&
+    lnv_node_create(ui, LNV_WIDGET_PANEL, &content) == LNV_OK) {
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "doc-1";
+    pd.title_utf8 = "untitled.txt";
+    pd.icon_name = "file";
+    pd.content = content;
+    if (lnv_dock_space_add_panel(ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f) == LNV_OK) {
+        (void)lnv_dock_space_set_panel_title(ui, dock, "doc-1", "notes.md");
+        (void)lnv_dock_space_set_panel_icon(ui, dock, "doc-1", "edit");
+        if (lnv_dock_space_panel_title(ui, dock, "doc-1", title_buf, sizeof(title_buf), &title_len) == LNV_OK) {
+            LNV_UNUSED(title_buf);
+            LNV_UNUSED(title_len);
+        }
+    }
+}
+
+/* 2. 三个默认值助手（尤其是 StatusBar 的 visible = true） */
+file_items[0] = lnv_menu_model_item_default();
+file_items[0].kind = LNV_MENU_MODEL_COMMAND;
+file_items[0].command_name = "file.save";
+
+top_menus[0] = lnv_menu_model_item_default();
+top_menus[0].kind = LNV_MENU_MODEL_SUBMENU;
+top_menus[0].label_utf8 = "&File";
+top_menus[0].children = file_items;
+top_menus[0].child_count = 1u;
+if (lnv_menu_model_create(ctx, top_menus, 1u, &menu) == LNV_OK) {
+    lnv_menu_model_destroy(menu);
+}
+
+if (lnv_node_create(ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK) {
+    tb_items[0] = lnv_tool_bar_item_desc_default();
+    tb_items[0].command_name = "file.save";
+    (void)lnv_tool_bar_set_items(ui, tb, tb_items, 1u);
+}
+
+if (lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK) {
+    sb_secs[0] = lnv_status_section_desc_default(); /* visible 默认为 true */
+    sb_secs[0].section_id = "encoding";
+    sb_secs[0].text_utf8 = "UTF-8";
+    sb_secs[0].align = LNV_STATUS_ALIGN_END;
+    (void)lnv_status_bar_set_sections(ui, sb, sb_secs, 1u);
+}
+```
+
+下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

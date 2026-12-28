@@ -448,7 +448,7 @@ static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                 LnvUiNode_ *cn = lnv_ui_get_node_(ui, sec->custom_node);
                 if (cn != NULL && cn->parent.id == self->node.id &&
                     (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
-                    cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                    lnv_ui_show_child_(ui, cn, false);
                     lnv_ui_mark_node_dirty_handle_(ui, sec->custom_node,
                                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
@@ -485,7 +485,7 @@ static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             LnvUiNode_ *cn = lnv_ui_get_node_(ui, sec->custom_node);
             if (cn != NULL && cn->parent.id == self->node.id) {
                 if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-                    cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                    lnv_ui_show_child_(ui, cn, true);
                     lnv_ui_mark_node_dirty_handle_(ui, sec->custom_node,
                                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
@@ -840,10 +840,22 @@ static const LnvUiCallbacksSem_ lnv_cb_status_bar_ = {
     lnv_wstb_sem_hit_test_sub_
 };
 
+static bool lnv_wstb_leave_(const LnvWidgetSelf *self)
+{
+    LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
+    if (st->cmd_listener != 0u) lnv_uiev_remove_internal_cmd_listener_(self->ui, st->cmd_listener);
+    st->cmd_listener = 0u;
+    return true;
+}
+
+static const LnvUiClassHooks_ lnv_hooks_status_bar_ = LNV_UI_LEAVE_HOOKS_(lnv_wstb_leave_);
+
 LnvResult lnv_ui_register_widget_status_bar(LnvUi *ui)
 {
-    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_status_bar_, &lnv_cb_status_bar_,
-                                             sizeof(LnvUiStatusBarState_), LNV_ALIGNOF(LnvUiStatusBarState_));
+    LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_status_bar_, &lnv_cb_status_bar_,
+                                                    sizeof(LnvUiStatusBarState_), LNV_ALIGNOF(LnvUiStatusBarState_));
+    if (r == LNV_OK) lnv_uireg_set_hooks_(ui, LNV_WIDGET_STATUS_BAR, &lnv_hooks_status_bar_);
+    return r;
 }
 
 /* ==== Public StatusBar API =================================================================== */

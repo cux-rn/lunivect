@@ -63,8 +63,18 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle)
     if (raw == 0u) return NULL;
     n = (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw);
     if (n == NULL) return NULL;
-    if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u) return NULL;
+    if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u &&
+        (ui->motion == NULL || !ui->motion->draw_exiting || (n->layout.motion_flags & LNV_UI_MOT_EXITING) == 0u)) {
+        return NULL;
+    }
     return n;
+}
+
+void lnv_ui_show_child_(LnvUi *ui, LnvUiNode_ *child, bool show)
+{
+    if (((child->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) == show) return;
+    child->flags ^= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+    if (ui->motion != NULL) ui->motion->hooks->on_visibility(ui, child, (uint8_t)(show ? 1 : 0), (uint8_t)(show ? 0 : 1));
 }
 
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits)
@@ -207,26 +217,8 @@ static void lnv_uitree_mark_destroying_rec_(LnvUi *ui, LnvUiNode_ *n)
     }
 }
 
-static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
+static void lnv_uitree_fini_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiClassEntry_ *cls)
 {
-    uint64_t raw = lnv_ui_decode_handle_(ui, handle.id);
-    LnvUiNode_ *n = raw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw) : NULL;
-    LnvNode child;
-    const LnvUiClassEntry_ *cls;
-    if (n == NULL) return;
-    /* Reclaim children post-order. */
-    child = n->first_child;
-    while (child.id != 0u) {
-        uint64_t craw = lnv_ui_decode_handle_(ui, child.id);
-        LnvUiNode_ *cn = craw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, craw) : NULL;
-        LnvNode next = cn != NULL ? cn->next_sibling : handle;
-        if (cn == NULL) break;
-        lnv_uitree_reclaim_rec_(ui, child);
-        child = next;
-    }
-    /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
-    n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
-    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.fini != NULL) {
         const LnvUiClassEntry_ *level = cls;
         uint32_t skip = n->layout.not_begun;
@@ -247,15 +239,111 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
         lnv_free(ui->alloc, n->widget_state, cls->state_size, cls->state_align);
         n->widget_state = NULL;
     }
-    lnv_wm_canvas_on_node_destroy_(ui, handle);
+}
+
+static void lnv_uitree_strip_node_(LnvUi *ui, LnvUiNode_ *n, bool keep_safe)
+{
+    const LnvUiClassEntry_ *cls;
+    bool keep;
+    /* Not marked yet if the whole UI goes: what a model does when it hears of it in fini must not find this node. */
+    n->flags |= (uint16_t)LNV_UI_NODE_FLAG_DESTROYING;
+    if (keep_safe) n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXITING;
+    if (ui->motion != NULL) ui->motion->hooks->on_node_reclaim(ui, n);
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    keep = keep_safe && cls != NULL && !cls->extends && cls->hooks != NULL && cls->hooks->leave != NULL;
+    if (keep) {
+        LnvWidgetSelf self;
+        lnv_ui_self_(ui, n, cls, LNV_UI_CB_(draw), &self);
+        ui->callback_depth++; /* it may destroy popups */
+        keep = cls->hooks->leave(&self);
+        ui->callback_depth--;
+    }
+    if (keep) {
+        n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXIT_KEEP_STATE;
+    } else {
+        lnv_uitree_fini_node_(ui, n, cls);
+    }
+    lnv_wm_canvas_on_node_destroy_(ui, n->self_handle);
     lnv_uipop_on_node_destroy_(ui, n);
     lnv_uibind_on_node_destroy_(ui, n);
     lnv_uiev_on_node_destroy_(ui, n);
     lnv_uival_str_release_(&ui->strings, n->name_str_id);
     n->name_str_id = 0u;
+}
+
+static void lnv_uitree_release_node_(LnvUi *ui, LnvUiNode_ *n, uint64_t raw)
+{
     lnv_uistyle_free_node_(ui, n);
     lnv_uiprop_node_destroy_(ui, n);
     (void)lnv_handle_table_release(&ui->nodes, raw);
+}
+
+static void lnv_uitree_strip_for_exit_rec_(LnvUi *ui, LnvNode handle)
+{
+    uint64_t raw = lnv_ui_decode_handle_(ui, handle.id);
+    LnvUiNode_ *n = raw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw) : NULL;
+    LnvNode child;
+    if (n == NULL) return;
+    child = n->first_child;
+    while (child.id != 0u) {
+        uint64_t craw = lnv_ui_decode_handle_(ui, child.id);
+        LnvUiNode_ *cn = craw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, craw) : NULL;
+        LnvNode next = cn != NULL ? cn->next_sibling : handle;
+        if (cn == NULL) break;
+        lnv_uitree_strip_for_exit_rec_(ui, child);
+        child = next;
+    }
+    lnv_uitree_strip_node_(ui, n, true);
+}
+
+void lnv_uitree_finish_exit_rec_(LnvUi *ui, LnvNode handle)
+{
+    uint64_t raw = lnv_ui_decode_handle_(ui, handle.id);
+    LnvUiNode_ *n = raw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw) : NULL;
+    LnvNode child;
+    if (n == NULL) return;
+    child = n->first_child;
+    while (child.id != 0u) {
+        uint64_t craw = lnv_ui_decode_handle_(ui, child.id);
+        LnvUiNode_ *cn = craw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, craw) : NULL;
+        LnvNode next = cn != NULL ? cn->next_sibling : handle;
+        if (cn == NULL) break;
+        lnv_uitree_finish_exit_rec_(ui, child);
+        child = next;
+    }
+    if ((n->layout.motion_flags & LNV_UI_MOT_EXIT_KEEP_STATE) != 0u) {
+        lnv_uitree_fini_node_(ui, n, lnv_uireg_class_by_slot_(ui, n->class_slot));
+    }
+    lnv_uitree_release_node_(ui, n, raw);
+}
+
+static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
+{
+    uint64_t raw = lnv_ui_decode_handle_(ui, handle.id);
+    LnvUiNode_ *n = raw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, raw) : NULL;
+    LnvNode child;
+    if (n == NULL) return;
+    if (ui->motion != NULL && (n->layout.motion_flags & LNV_UI_MOT_EXITING) != 0u) {
+        /* Subtree held for exit motion (RFC-0046 §4.1): strip app refs now, release style/props/handle when exit ends. */
+        if (!ui->motion->hooks->on_exit_strip(ui, n, false)) return;
+        ui->callback_depth++; /* `leave` and `fini` can end the exit and destroy others: nothing is reclaimed before this is through */
+        lnv_uitree_strip_for_exit_rec_(ui, handle);
+        ui->callback_depth--;
+        if (!ui->motion->hooks->on_exit_strip(ui, n, true)) lnv_uitree_finish_exit_rec_(ui, handle);
+        return;
+    }
+    /* Reclaim children post-order. */
+    child = n->first_child;
+    while (child.id != 0u) {
+        uint64_t craw = lnv_ui_decode_handle_(ui, child.id);
+        LnvUiNode_ *cn = craw != 0u ? (LnvUiNode_ *)lnv_handle_table_get(&ui->nodes, craw) : NULL;
+        LnvNode next = cn != NULL ? cn->next_sibling : handle;
+        if (cn == NULL) break;
+        lnv_uitree_reclaim_rec_(ui, child);
+        child = next;
+    }
+    lnv_uitree_strip_node_(ui, n, false);
+    lnv_uitree_release_node_(ui, n, raw);
 }
 
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui)
@@ -568,6 +656,9 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_text_input_ex)) {
             ui->host.set_text_input_ex = d.host->set_text_input_ex;
         }
+        if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_floating_window_title)) {
+            ui->host.set_floating_window_title = d.host->set_floating_window_title;
+        }
         ui->has_host = true;
     }
     ui->safe_insets = lnv_ui_safe_insets_default();
@@ -721,6 +812,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uisb_destroy_(ui);
     lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
+    if (ui->motion != NULL) ui->motion->hooks->destroy(ui);
 
     /* Reclaim root subtree, then any detached live nodes. */
     if (ui->root.id != 0u) {
@@ -1032,7 +1124,13 @@ LnvResult lnv_ui_update(LnvUi *ui)
     if ((ui->tree_dirty & ~(LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS)) != 0u) ui->cursor_stale = true;
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
+    if (r == LNV_OK && ui->motion != NULL) ui->motion->hooks->begin_update(ui);
     if (r == LNV_OK) r = lnv_ui_update_styles_(ui);
+    if (ui->motion == NULL && ui->motion_props_used && !ui->motion_logged) {
+        ui->motion_logged = true;
+        lnv_log_write(lnv_context_log_sink(ui->ctx), LNV_LOG_WARN, "ui", NULL, 0,
+                      "motion properties set without calling lnv_ui_enable_motion");
+    }
 
     /* 4b. Move focus out if the focused node became hidden/collapsed/disabled during reconcile (RFC-0011 §7.3). */
     if (r == LNV_OK) {
@@ -1069,6 +1167,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
             }
         }
     }
+    if (r == LNV_OK && ui->motion != NULL) ui->motion->hooks->end_layout(ui);
     /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
        mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11).
        Clear the same bits on active secondary viewports too so idle floating aux windows stop
@@ -1154,6 +1253,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     if (ui->drag != NULL && ui->drag->hooks->needs_frame(ui, &deadline)) return true;
     if (ui->tab_switch != NULL && lnv_uitsw_needs_frame_(ui, &deadline)) return true;
     if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
+    if (ui->motion != NULL && ui->motion->hooks->needs_frame(ui, &deadline)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -1162,6 +1262,12 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     }
     if (out_deadline_ns != NULL) *out_deadline_ns = deadline;
     return false;
+}
+
+void lnv_ui_finish_motion(LnvUi *ui)
+{
+    if (ui == NULL || lnv_ui_check_mutable_(ui, "lnv_ui_finish_motion") != LNV_OK) return;
+    if (ui->motion != NULL) ui->motion->hooks->finish(ui);
 }
 
 void lnv_ui_invalidate(LnvUi *ui)
@@ -1302,6 +1408,10 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     ui->callback_depth++;
     {
         LnvNode old_parent = n->parent;
+        LnvViewportId mot_vp = LNV_VIEWPORT_MAIN;
+        LnvRect mot_local = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        LnvRect mot_win = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        bool mot_was_vis = false;
         /* Mark the entire subtree as tearing down BEFORE unregistering viewports so re-entrant
            destroy_floating_window callbacks cannot register a new viewport inside it (KI-175). */
         {
@@ -1353,12 +1463,23 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         n = lnv_ui_get_node_(ui, node);
         if (n != NULL) {
             old_parent = n->parent;
+            if (ui->motion != NULL && !ui->ui_destroying) {
+                mot_vp = lnv_ui_node_viewport_(ui, node);
+                mot_local = n->layout.bounds;
+                mot_win = lnv_node_window_bounds(ui, node);
+                mot_was_vis = (n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u;
+            }
             lnv_uitree_unlink_(ui, n);
             lnv_uiev_on_node_detach_(ui, n, old_parent);
         }
+        n = lnv_ui_get_node_(ui, node);
+        if (n != NULL) {
+            lnv_uitree_mark_destroying_rec_(ui, n);
+            if (ui->motion != NULL && !ui->ui_destroying) {
+                (void)ui->motion->hooks->on_node_destroy(ui, node, old_parent, mot_vp, mot_local, mot_win, mot_was_vis);
+            }
+        }
     }
-    n = lnv_ui_get_node_(ui, node);
-    if (n != NULL) lnv_uitree_mark_destroying_rec_(ui, n); /* NULL: a callback already destroyed it */
     ui->callback_depth--;
     if (ui->callback_depth > 0u) {
         if (n != NULL && lnv_vec_push(&ui->deferred_destroys, &node) != LNV_OK) ui->deferred_overflow = true;
@@ -1727,6 +1848,10 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     ui->callback_depth++;
     {
         LnvNode old_parent = n->parent;
+        if (ui->motion != NULL && old_parent.id != 0u) {
+            ui->motion->hooks->on_node_detach(ui, n, old_parent, lnv_ui_node_viewport_(ui, node),
+                                              lnv_node_window_bounds(ui, node));
+        }
         if (old_parent.id != 0u) {
             lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
         }
@@ -2566,6 +2691,25 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
     return LNV_OK;
 }
 
+void lnv_ui_viewport_set_title_(LnvUi *ui, LnvViewportId viewport, const char *title_utf8)
+{
+    const LnvUiViewport_ *slot;
+    uint64_t host_win_id;
+    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN || !ui->has_host ||
+        ui->host.set_floating_window_title == NULL) {
+        return;
+    }
+    slot = lnv_ui_viewport_find_(ui, viewport);
+    if (slot == NULL || !slot->has_host_win) return;
+    host_win_id = slot->host_win_id;
+    ui->callback_depth++;
+    ui->host.set_floating_window_title(ui->host.user, host_win_id, title_utf8 != NULL ? title_utf8 : "");
+    ui->callback_depth--;
+    if (ui->callback_depth == 0u && !ui->in_update) {
+        lnv_ui_flush_deferred_destroys_(ui);
+    }
+}
+
 LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host)
 {
     LnvUiViewport_ *slot;
@@ -2592,6 +2736,7 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     }
 
     root_h = slot->root;
+    if (ui->motion != NULL) ui->motion->hooks->on_viewport_destroy(ui, viewport);
     host_win_id = slot->host_win_id;
     has_host_win = slot->has_host_win;
 

@@ -354,7 +354,7 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 | `zIndex` | Int32 | 0 | 只在兄弟之间调整绘制与命中顺序 |
 | `opacity` | Float 0..1（可动画） | 1 | 小于 1 且有子节点时，用 Render2D 的图层做组透明 |
 | `transform`、`transformOrigin` | Transform、Point（单位坐标） | 单位矩阵、(0.5, 0.5) | 只影响绘制和命中，不影响布局 |
-| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入；被按住的控件变成禁用、隐藏或折叠时，取消捕获、发 `POINTER_CANCEL`，拖动中再发 `DRAG_END` |
+| `enabled` | Bool | `true` | `false` 时子树进入 `disabled` 状态，不收输入；被按住的控件变成禁用、隐藏、折叠或从树里取下来时，取消捕获、发 `POINTER_CANCEL`，拖动中再发 `DRAG_END`（销毁节点时不发事件） |
 | `hitTestVisible` | Bool | `true` | |
 | `focusable`、`tabIndex`、`focusScope` | Bool、Int32、Bool | 按类 | §七 |
 | `toolTip` | String | 空 | 非空时，悬停后由 Tooltip 显示 |
@@ -375,7 +375,7 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);   /* last
 - **测量**：自下而上。父节点给子节点约束，`max` 可以是 INFINITY；子节点返回期望尺寸和可选的基线。结果按约束缓存：约束不变、子树不脏时直接返回缓存。
 - **排列**：自上而下，父节点给子节点最终矩形（扣除外边距之后）。
 - **取整**：最终矩形的左上和右下各自在物理像素上取整，`x0 = round(x × s) / s`，右下角同理。所以相邻节点没有缝隙，1 px 的边框清晰。正好在一个像素中间的边（很常见，例如 1.5 倍缩放时四等分）向右、向下，并有 1/64 像素的余地，这样浮点误差不会让两边各取一个（2026-12-25 补，`KI-2096`）。
-- **RTL**：有效方向为 RTL 且 `mirror` 为真时，Row 的主轴、`Column` 的 `crossAlign`（`start` 是右边）、Dock 的左右、Grid 的列顺序都镜像。`hAlign = stretch` 而占不满格子（有 `maxWidth`）的，按 `start` 摆（2026-12-28 补，`KI-2091`、`KI-2118`）。Absolute 的 `left` 和 `right` 不互换。
+- **RTL**：有效方向为 RTL 且 `mirror` 为真时，Row 的主轴、`Column` 的 `crossAlign`（`start` 是右边）、Dock 的左右、Grid 的列顺序都镜像。`hAlign = stretch` 而占不满格子（有 `maxWidth`）的，按 `start` 摆（2026-12-28 补，`KI-2091`、`KI-2118`）。子节点的 `start` 在哪一边看容器的方向和 `mirror`，不看它自己的 `direction`：从左到右的页面里放一块 `direction = rtl` 的内容，那一块仍然在左边。子节点自己写 `mirror = false` 时始终在左边。Absolute 的 `left` 和 `right` 不互换。
 - **单位换算**：
   - `%` 相对父容器在该轴上可用的空间。父容器在该轴上不限（INFINITY）时，按 `auto` 处理。各容器的“可用空间”（2026-12-25 补，`KI-2090`）：
     - 一般是父容器内框的大小，先减去子节点自己的外边距。`Row`、`Column` 的主轴也是，不减去兄弟节点和 `gap`：`50%`、`50%` 加上 `gap` 会超出，要分剩余空间用 `fill`；
@@ -781,7 +781,7 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme); 
 - **过渡**：
   - 样式规则带了 `transition_ns` 时，因为状态变化而改变的有效值，走动画层从旧值过渡到新值。
   - 本地值的变化不触发过渡，要动画请用 §4.4。
-  - 系统开启"减少动画"时，宿主调用 `lnv_anim_driver_set_reduced_motion`，过渡立即完成（RFC-0010）。
+  - 系统开启"减少动画"时，宿主调用 `lnv_anim_driver_set_reduced_motion`；颜色、画刷和不透明度的样式过渡照常运行，其余过渡立即完成（2026-12-28 随 `RFC-0046` §7 修订；此前全部立即完成）。
 - **内置主题**：Light、Dark、High Contrast 由 `metadata/themes/*.json` 生成，与控件元数据走同一条管线（§十三）。
 - **控件的外观变体走主题**（2026-12-09 修订）：
   - 元数据里表示外观变体的枚举属性（例如 Button 的 `variant`：`primary`/`secondary`/`ghost`/`danger`），由控件自己映射成同名样式类：变体改变时，控件去掉旧类、加上新类；默认值不加类；
@@ -838,7 +838,9 @@ LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const L
   2. 模型的 `set` 失败，或者它在 `set` 期间发了通知而 `get` 得到的值和写进去的不同，说明模型不接受：下一次 `update` 把模型的值送回控件。`get` 也失败就维持原样。
   3. `set` 返回 `LNV_ERR_OUT_OF_MEMORY`（或者拼要写的值时没有内存）不算拒绝：在绑定上记一笔，每次 `update` 用控件当时的值再写，直到写成。其间模型自己变了，以模型为准，不再写。
   4. `update` 正在把模型的值送给控件时，控件因此改了另一个属性，而那个属性的绑定也有新值在等：不写回，等着的值随后送到。用户操作引起的改动不受这一条影响。
-  5. 给已有绑定的属性重新绑定：先订阅新的、读到新值并检查类型，都成功了才拆旧的、写属性。中途任何一步失败，旧绑定和属性都不变。拆旧的在前，写属性在后，新模型的值不会写进旧模型。
+  5. 给已有绑定的属性重新绑定：先订阅新的、读到新值并检查类型，再写属性，都成功了才拆旧的。中途任何一步失败，旧绑定和属性都不变。写属性时旧绑定不写回，新模型的值不会写进旧模型。
+  6. 绑定时会调用应用的代码（新模型的 `get`、转换函数、控件的 `property_changed`、旧模型的 `unsubscribe`）。在里面又绑定同一个属性，后绑的留下；在里面解除或者清掉属性，就不再绑定，返回 `LNV_OK`。`unsubscribe` 最后调用，那时属性已经归新绑定，在里面写属性会写进新模型。
+  7. 模型的值送给控件时（包括刚绑定时），控件在 `property_changed` 里改成了别的值（例如限制到范围内），不写回模型：模型里是应用给的值，等用户或程序下一次改属性才写。
 - **转换函数**：`convert` 失败时，这次更新不应用，记一次警告日志，绑定保留。
 - **解除**：`lnv_ui_unsubscribe` 解除绑定；`lnv_node_clear` 同样解除。
 - **线程**：模型在 UI 的属主线程上使用。其他线程上的数据，用 `lnv_ui_post` 送到属主线程再写模型。

@@ -30,6 +30,7 @@
 #define LNV_UI_DIRTY_INHERIT 0x20u
 #define LNV_UI_DIRTY_SUBTREE_STYLE 0x40u
 #define LNV_UI_DIRTY_ALL 0x7Fu
+#define LNV_UI_DIRTY_MOT_MOVED 0x0100u /* pre-update bounds already captured by ui_motion.c this frame */
 
 #define LNV_UI_NODE_FLAG_ROOT 0x01u
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
@@ -268,6 +269,17 @@ typedef struct LnvUiAreaHooks_ {
     uint32_t (*row_at)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 local);    /* 0: none */
 } LnvUiAreaHooks_;
 
+struct LnvUiTextCache_;
+
+/* What LnvUiClassHooks_.text_layout says about its layout. */
+typedef struct LnvUiDrawnText_ {
+    const char *text;
+    size_t len;
+    /* lnv_w_text_shift_rects_, if the lines are not drawn where the layout has them */
+    void (*shift_rects)(const struct LnvUiTextCache_ *tc, float width, LnvRect *rects, uint32_t count);
+    const struct LnvUiTextCache_ *tc;
+} LnvUiDrawnText_;
+
 typedef struct LnvUiClassHooks_ {
     bool clips_children;         /* children are drawn and hit inside the border box only */
     /* The part of the box that children are drawn and hit in, node-local; false: all of it. */
@@ -286,8 +298,8 @@ typedef struct LnvUiClassHooks_ {
     /* Needs the two above. ui_scrollbar.c draws the bars over everything else and handles the pointer on them. */
     void (*scroll_bars)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiScrollBars_ *out);
     /* The layout that is drawn at the origin of the content rectangle, and its text; NULL: accessibility takes the whole
-     * box for the place of any part of the text. */
-    const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, const char **out_text, size_t *out_len);
+     * box for the place of any part of the text. `out` is all zero before. */
+    const LnvTextLayout *(*text_layout)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvUiDrawnText_ *out);
     /* The user has typed something that the `text` property does not have yet. */
     bool (*text_pending)(const LnvUi *ui, const struct LnvUiNode_ *n);
     /* Whether a String property of the widget takes this text, for those that ask before they set it (a binding of a
@@ -305,6 +317,11 @@ typedef struct LnvUiClassHooks_ {
      * the rows fade with what is on them; then with `over` true, above the children and outside of it, for the border. Not called for
      * a class with a `draw` of its own, which replaces all of it. */
     void (*draw_more)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvCanvas *canvas, LnvRect bounds, bool over);
+    /* The node has been destroyed, but is still drawn for as long as its exit takes (RFC-0046 §4.1). True: `fini` comes when
+     * that is over, and until then nothing but what draws is called, which finds all it needs in the node and its state. So
+     * whatever else the widget has in the UI (popups, listeners) ends here, and nothing of the application may be asked again.
+     * False or NULL: `fini` is called right away and the widget draws no more, only its box and its children are seen. */
+    bool (*leave)(const LnvWidgetSelf *self);
 } LnvUiClassHooks_;
 
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
@@ -516,6 +533,7 @@ typedef struct LnvUiStyleSet_ {
 #define LNV_UI_HOT_FLAG_FILTER 0x10u     /* the lists that are in effect are not empty (ui_effects.c) */
 #define LNV_UI_HOT_FLAG_SHADOW 0x20u
 #define LNV_UI_HOT_FLAG_BACKDROP 0x40u
+#define LNV_UI_HOT_FLAG_MOTION 0x80u     /* any motion property is non-default (ui_motion.c, RFC-0046) */
 
 typedef struct LnvUiHotLayout_ {
     LnvLength width;
@@ -546,14 +564,24 @@ typedef struct LnvUiHotInherited_ {
     uint8_t pad_;
 } LnvUiHotInherited_;
 
+#define LNV_UI_MOT_ACTIVE          0x01u /* node has an active motion entry in ui->motion */
+#define LNV_UI_MOT_HAS_EXITS       0x02u /* node has destroyed/exiting children attached under it */
+#define LNV_UI_MOT_IN_EXITS        0x04u /* node is the root of an exit in ui->motion */
+#define LNV_UI_MOT_HIDDEN_BY_FLY   0x08u /* suppressed in place while a shared-element fly draws it on top */
+#define LNV_UI_MOT_EXITING         0x10u /* destroyed node kept alive solely for exit drawing */
+#define LNV_UI_MOT_EXIT_KEEP_STATE 0x20u /* destroyed-but-exiting built-in whose draw/state stays valid */
+#define LNV_UI_MOT_WAS_VISIBLE     0x40u /* visible at end of previous update */
+#define LNV_UI_MOT_REPARENTED      0x80u /* detached since previous update (origin for reparent move/fly) */
+#define LNV_UI_MOT_WALKED          0x80u /* the same bit, inside end_layout when there are none of those left: has had its enter */
+
 typedef struct LnvUiLayoutState_ {
     LnvConstraints last_constraints;
     LnvMeasureResult measured;
     uint8_t has_measured;
-    uint8_t has_arranged;
+    uint8_t has_arranged; /* 0: not yet; else 1, and 2 as well if the start of the slot was on the right */
     uint8_t not_begun;           /* of the classes that the node has the states of, from its own down: `init` has not succeeded, so no
                                   * `fini` (here because here is room) */
-    uint8_t pad_;
+    uint8_t motion_flags;        /* LNV_UI_MOT_* (ui_motion.c; occupies former padding byte, zero size growth) */
     LnvRect bounds;              /* parent-local border box (DIP, pixel-snapped) */
     LnvRect last_slot;           /* last slot_rect passed to arrange (for clean-subtree skip) */
 } LnvUiLayoutState_;
@@ -777,6 +805,45 @@ typedef struct LnvUiDragHead_ {                          /* the part of LnvUiDra
     uint32_t lift_row;                                   /* the one that `rows_of`, a TabView, shows where it is dragged, or
                                                           * LNV_LIST_NO_INDEX */
 } LnvUiDragHead_;
+
+/* What the rest of the UI asks of ui_motion.c. LnvUi has it only after lnv_ui_enable_motion: a program that never
+ * calls that is linked without ui_motion.c (RFC-0046 §9), so nothing else may call ui_motion.c directly. */
+typedef struct LnvUiPopupEntry_ LnvUiPopupEntry_;
+typedef struct LnvUiMotionHooks_ {
+    void (*destroy)(LnvUi *ui);
+    void (*finish)(LnvUi *ui);
+    bool (*needs_frame)(const LnvUi *ui, int64_t *io_deadline_ns);
+    void (*begin_update)(LnvUi *ui);
+    void (*on_arrange)(LnvUi *ui, struct LnvUiNode_ *n, LnvRect prev_bounds, bool was_arranged);
+    void (*end_layout)(LnvUi *ui);
+    void (*on_visibility)(LnvUi *ui, struct LnvUiNode_ *n, uint8_t old_vis, uint8_t new_vis);
+    bool (*on_node_destroy)(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
+                            LnvRect local_bounds, LnvRect win_bounds, bool was_visible);
+    void (*on_node_reclaim)(LnvUi *ui, struct LnvUiNode_ *n);
+    /* Around taking everything but the picture from the root of an exit. Before (`done` false): false if that has been done already.
+     * After: false if the exit has ended in the meantime, because a handler or `fini` has asked for that. */
+    bool (*on_exit_strip)(LnvUi *ui, struct LnvUiNode_ *n, bool done);
+    void (*on_node_detach)(LnvUi *ui, struct LnvUiNode_ *n, LnvNode old_parent, LnvViewportId old_vp, LnvRect win_bounds);
+    void (*on_popup_open)(LnvUi *ui, LnvNode content, LnvViewportId vp);
+    void (*on_popup_close)(LnvUi *ui, const LnvUiPopupEntry_ *pe, struct LnvUiNode_ *cn);
+    void (*on_viewport_destroy)(LnvUi *ui, LnvViewportId vp);
+    bool (*draw_node)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n,
+                      LnvRect *io_box, float *io_opacity, uint32_t *io_pushes);
+    void (*draw_exiting_children)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *parent);
+    void (*draw_viewport_exits)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas, float vp_w, float vp_h);
+    void (*draw_viewport_flies)(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+    void (*on_viewport_drawn)(LnvUi *ui, LnvViewportId viewport);
+} LnvUiMotionHooks_;
+
+typedef struct LnvUiMotionHead_ {
+    const LnvUiMotionHooks_ *hooks;
+    bool draw_exiting;               /* true ONLY while drawing a destroyed-but-exiting subtree (lnv_ui_get_node_) */
+    bool has_vp_exits;               /* true while any closed popup is exiting */
+    bool has_flies;                  /* true while any shared-element fly is active */
+    bool has_unanchored;             /* true while any motion awaits its first drawn frame */
+    LnvNode draw_override_node;      /* live/destroyed exit root drawn via ui_motion.c */
+    LnvRect draw_override_box;
+} LnvUiMotionHead_;
 
 typedef struct LnvUiQueuedEvent_ {
     LnvEvent ev;
@@ -1077,14 +1144,22 @@ struct LnvUi {
     LnvUiPinch_ pinch[2];        /* of the touch screen, of a touchpad */
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
     LnvUiZoomHead_ *zoom;        /* NULL: lnv_scroll_area_set_zoom_content has not been called */
+    LnvUiMotionHead_ *motion;    /* NULL: lnv_ui_enable_motion has not been called (RFC-0046) */
+    bool motion_props_used;      /* any non-default motion property was observed on this UI */
+    bool motion_logged;          /* said once per UI: motion property used without lnv_ui_enable_motion */
 
     /* Data bindings (RFC-0011 §9) */
     LnvHandleTable bindings;     /* payload: LnvUiBindEntry_, tag: LNV_HANDLE_TAG_UI_BINDING_ */
     LnvVec dirty_bindings;       /* LnvSubscription */
     bool bind_overflow;          /* a dirty binding could not be queued (OOM): the next flush pulls all */
     bool bind_flushing;          /* lnv_uibind_flush_ runs, which must not begin again in a handler */
+    uint32_t bind_retry_count;   /* two-way bindings waiting to retry an OOM write-back (KI-2165) */
+    uint32_t bind_retry_gen;     /* monotonic flush generation so a retry runs at most once per update */
     LnvNode binding_apply_node; /* property a binding is writing right now; only its own echo is not written back */
     LnvPropId binding_apply_prop;
+    LnvNode bind_init_node;      /* property whose new binding is doing its initial pull before replacing the old one */
+    LnvPropId bind_init_prop;
+    bool bind_init_cancelled;    /* lnv_node_clear ran for bind_init_(node,prop) during initial pull */
 
     /* Same-surface overlay popups (RFC-0011 §10) */
     LnvVec popups;               /* LnvUiPopupEntry_ (open order, bottom -> top) */
@@ -1145,6 +1220,9 @@ struct LnvUi {
      * Avoids per-keystroke whole-document copies and keeps linker dead-stripping intact. */
     LnvResult (*text_area_read_prop_text)(const LnvUi *ui, const LnvUiNode_ *n, LnvValue *out_value);
     bool (*text_area_prop_text_stale)(const LnvUi *ui, const LnvUiNode_ *n);
+    /* Text (0) & RichText (1) selection access hooks for lnv_ui_text_{get,set,copy}_selection (RFC-0045 §5). */
+    bool (*text_sel_access[2])(LnvUi *ui_mut, const LnvUi *ui, LnvNode node, bool ensure_sel, void **out_sel, void *out_view,
+                               LnvResult *out_err);
 
     /* Safe-area, system-gesture & soft-keyboard insets + IME avoidance (RFC-0025 §4.3, §5.4). */
     LnvUiSafeInsets safe_insets;
@@ -1318,6 +1396,8 @@ extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
 /* false: no layer was left, and the clip is the box around it */
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
+extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
+                                           float (*line_dx)(const void *user, uint32_t line), const void *user);
 extern bool lnv_r2d_has_filters_(void);                            /* false: built with LNV_RENDER2D_FILTERS=OFF */
 extern LnvResult lnv_r2d_filter_check_(LnvRender2D *r, const LnvFilterOp *ops, uint32_t count, uint32_t *out_index,
                                        const char **out_why);
@@ -1332,7 +1412,16 @@ uint64_t lnv_ui_decode_handle_(const LnvUi *ui, uint64_t pub_handle);
 LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
+/* For a widget that shows only some of its children, such as the page of a tab: LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT. The motions
+ * of a child begin with it as with its `visibility`. */
+void lnv_ui_show_child_(LnvUi *ui, LnvUiNode_ *child, bool show);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
+void lnv_uitree_finish_exit_rec_(LnvUi *ui, LnvNode handle);
+/* For classes that need no other hook: a table with `fn` alone. */
+#define LNV_UI_LEAVE_HOOKS_(fn) \
+    {false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, fn}
+bool lnv_ui_leaves_as_it_is_(const LnvWidgetSelf *self); /* `leave` of a widget that has nothing but its state */
+extern const LnvUiClassHooks_ lnv_hooks_leave_;
 /* Re-entrancy rule 4. Begin fails without a UI or on another thread, and then there is no end. End returns `r`; the second
  * one returns LNV_ERR_STALE_HANDLE in place of LNV_OK if `widget` is gone. */
 LnvResult lnv_ui_begin_call_(const LnvUi *ui);
@@ -1347,6 +1436,7 @@ void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, Lnv
 /* Secondary viewports (RFC-0023 §2.7.1; internal creation/destruction paired with DockSpace/tests) */
 LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint,
                                   const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport);
+void lnv_ui_viewport_set_title_(LnvUi *ui, LnvViewportId viewport, const char *title_utf8);
 LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host);
 LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow_existing_vp_root,
                                         uint32_t retiring_slots, const char *title_utf8, LnvRect placement_hint,
@@ -1602,6 +1692,8 @@ void lnv_uilay_arrange_node_ext_(LnvUi *ui, LnvUiNode_ *n, LnvRect slot_rect, Ln
 /* lnv_widget_arrange_child. `percent_of`: the room that percentages in the size of the child are of, where `rect` has been made
  * as large as the child already. `stretch_is_center`: hAlign and vAlign = stretch put the child in the middle, at its own size. */
 void lnv_uilay_arrange_child_(const LnvWidgetSelf *self, LnvNode child, LnvRect rect, LnvVec2 percent_of, bool stretch_is_center);
+LNV_UI_NOINLINE_ float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h,
+                                                 float child_measured_h, float child_baseline, bool center_if_smaller);
 void lnv_ui_apply_ime_avoidance_(LnvUi *ui);
 LnvResult lnv_ui_check_mutable_(const LnvUi *ui, const char *fn);
 /* ui_custom.c: the same, and refuses in a callback that a screen reader asks something as well. `arranged` may do it nevertheless
@@ -1766,7 +1858,7 @@ bool lnv_uiev_dispatch_internal_(LnvUi *ui, LnvNode target, LnvUiEventType type,
 /* The same, but it bubbles no further up than to `last`; id 0: to the root. */
 bool lnv_uiev_dispatch_up_to_(LnvUi *ui, LnvNode target, LnvNode last, LnvUiEventType type, uint32_t routing,
                               int64_t timestamp_ns, bool has_vp_pt, LnvVec2 vp_pt, const LnvEvent *input_ev, const void *args);
-/* From the viewport to `node`, without the shift for the on-screen keyboard (ime_pan_y). */
+/* From the viewport to `node`, including the shift for the on-screen keyboard (ime_pan_y) on the main tree. */
 LnvVec2 lnv_uiev_vp_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 vp_pt);
 void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on);
 void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, LnvVec2 vp_pt, const LnvEvent *in_ev);
@@ -1863,6 +1955,7 @@ bool lnv_uibind_needs_frame_(const LnvUi *ui);
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub);
 void lnv_uibind_on_prop_cleared_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 void lnv_uibind_on_prop_set_(LnvUi *ui, LnvNode node, LnvPropId prop_id, const LnvValue *val);
+void lnv_uibind_mark_write_retry_(LnvUi *ui, LnvNode node, LnvPropId prop_id);
 bool lnv_uibind_has_two_way_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
 /* Asks the model of the binding of LNV_PROP_TEXT of `n`, or else of the ComboBox that `n` is the field of, how long its text is now, whether it
  * has told the UI of a change or not. If that is not `*io_len`, what it was the last time (SIZE_MAX: there was none), the property gets

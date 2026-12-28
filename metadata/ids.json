@@ -238,7 +238,19 @@
     "edgeFade": 183,
     "TabView.dirty": 184,
     "TabView.pinned": 185,
-    "tabSwitchMode": 186
+    "tabSwitchMode": 186,
+    "textDecoration": 187,
+    "textDecorationColor": 188,
+    "textDecorationStyle": 189,
+    "enterMotion": 200,
+    "exitMotion": 201,
+    "moveMotion": 202,
+    "motionId": 203,
+    "motionDuration": 204,
+    "motionDistance": 205,
+    "motionScale": 206,
+    "motionBounce": 207,
+    "motionStagger": 208
   },
   "events": {
     "onChange": 256,

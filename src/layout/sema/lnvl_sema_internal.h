@@ -89,6 +89,7 @@ typedef struct SemaCtx_ {
     LnvlTableView          theme_tokens_tbl;
     uint32_t               theme_tok_cur_idx;
     bool                   in_tr;
+    bool                   uses_unloaded_no_resolver; /* KI-2239: uses skipped without res_resolver */
 
     bool                   oom;
 } SemaCtx_;
@@ -135,8 +136,8 @@ const char *sema_suggest_prop_(const LnvlSchemaTable *sc, int32_t widx, const ch
 const char *sema_suggest_enum_(const LnvlSchemaProp *p, const char *name, size_t len);
 
 /* LNVL3001 for a name that no widget has: the message, then what it could be (`suggestion` may be NULL), and how the widgets of
- * an application get here. */
-void sema_unknown_widget_(SemaCtx_ *S, LnvlRange span, const char *msg, const char *suggestion);
+ * an application (or skipped `uses` components when `allow_uses_hint` is true, KI-2239) get here. */
+void sema_unknown_widget_(SemaCtx_ *S, LnvlRange span, const char *msg, const char *suggestion, bool allow_uses_hint);
 /* LNVL3002 for a property that is there, but of a type that no layout can write; false: it is not one of those. */
 bool sema_refuse_c_only_(SemaCtx_ *S, const LnvlSchemaProp *p, LnvlRange span);
 

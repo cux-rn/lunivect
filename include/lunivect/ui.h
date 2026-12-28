@@ -147,6 +147,9 @@ typedef struct LnvUiHostServices {
     /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
      * @stability experimental */
     LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
+    /* Optional floating-window title update callback (RFC-0028 §8.5; checked via LNV_DESC_HAS).
+     * @stability experimental */
+    void (*set_floating_window_title)(void *user, uint64_t host_win_id, const char *title_utf8);
 } LnvUiHostServices;
 
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
@@ -1717,6 +1720,27 @@ LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, cons
 LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *to,
                                       int64_t duration_ns, LnvEasing easing, LnvAnim *out_anim);
 
+/**
+ * Enable enters, exits, moves, and shared-element flights on `ui` (RFC-0046).
+ * Without this call the motion properties are stored and validated but do nothing, and the motion code is not linked.
+ * Safe to call more than once per UI; subsequent calls return LNV_OK without effect.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Owned by `ui` until lnv_ui_destroy.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);
+
+/**
+ * Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046).
+ * Intended for screenshots and deterministic tests. Safe no-op if `ui` is NULL or motion is not enabled.
+ * @return none.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API void lnv_ui_finish_motion(LnvUi *ui);
+
 /* ==== Styles & Themes (RFC-0011 §8) ========================================================== */
 
 /** @return Default LnvThemeDesc with `size` initialized. @ownership Value return. @thread any-thread @stability stable */
@@ -2305,7 +2329,8 @@ LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);
 /**
  * Query derived accessibility/testing semantics for `node` (RFC-0011 §11).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
- * @ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_update` or node mutation.
+ * @ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_semantics` or
+ *            `lnv_ui_semantic_info` call on the same widget, or the next `lnv_ui_update` or node mutation.
  * @thread owner-thread
  * @stability stable
  */
@@ -2344,7 +2369,9 @@ LNV_API LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui);
  * Caller must set `out_info->size = sizeof(LnvSemanticInfo)` (e.g. via `lnv_semantic_info_init()`).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND (unknown virtual sub_id),
  *         or LNV_ERR_WRONG_THREAD.
- * @ownership Borrowed strings inside `out_info->base` remain valid until the next mutation of `ui`.
+ * @ownership Borrowed strings inside `out_info->base` remain valid until the next `lnv_ui_semantic_info` or
+ *            `lnv_ui_semantics` call on the same widget (including its virtual children), or the next mutation of `ui`;
+ *            copy them before querying another item.
  * @thread owner-thread
  * @stability stable
  */
@@ -2924,6 +2951,43 @@ LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_i
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);
+
+/* ==== Selectable Text & RichText Selection API (T5-REF-12, RFC-0045 §5) ====================== */
+
+typedef struct LnvTextRange {
+    uint32_t start_byte; /* UTF-8 code-point boundary, start_byte <= end_byte <= total_len */
+    uint32_t end_byte;   /* start_byte == end_byte represents a collapsed caret */
+} LnvTextRange;
+
+/**
+ * What is selected in a selectable Text or RichText, in bytes of its plain text; start_byte == end_byte: nothing.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_range`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also for a node of another class), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_text_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
+
+/**
+ * Select text in a Text or RichText, as lnv_text_area_set_selection does in a TextArea: {0, UINT32_MAX} is all of it.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (beyond the text, within a character, start after end, another class),
+ *         LNV_ERR_PRECONDITION (not `selectable`, or layout/draw), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or
+ *         LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_text_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
+
+/**
+ * Put what is selected on the clipboard, as Ctrl+C does. If that is nothing, the clipboard stays as it is.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (another class), LNV_ERR_UNSUPPORTED (the host has no clipboard),
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_text_copy_selection(LnvUi *ui, LnvNode node);
 
 LNV_EXTERN_C_END
 

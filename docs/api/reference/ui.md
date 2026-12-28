@@ -214,6 +214,9 @@ typedef struct LnvUiHostServices {
     /* Optional extended text-input callback (RFC-0025 §5.2; checked via LNV_DESC_HAS).
      * @stability experimental */
     LnvResult (*set_text_input_ex)(void *user, LnvViewportId viewport, const LnvTextInputConfig *cfg);
+    /* Optional floating-window title update callback (RFC-0028 §8.5; checked via LNV_DESC_HAS).
+     * @stability experimental */
+    void (*set_floating_window_title)(void *user, uint64_t host_win_id, const char *title_utf8);
 } LnvUiHostServices;
 ```
 
@@ -2363,6 +2366,33 @@ says, the value of the animation itself is how far they are, 0 to 1.
 @thread owner-thread
 @stability stable
 
+#### `lnv_ui_enable_motion`
+
+```c
+LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);
+```
+
+Enable enters, exits, moves, and shared-element flights on `ui` (RFC-0046).
+Without this call the motion properties are stored and validated but do nothing, and the motion code is not linked.
+Safe to call more than once per UI; subsequent calls return LNV_OK without effect.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Owned by `ui` until lnv_ui_destroy.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_finish_motion`
+
+```c
+LNV_API void lnv_ui_finish_motion(LnvUi *ui);
+```
+
+Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046).
+Intended for screenshots and deterministic tests. Safe no-op if `ui` is NULL or motion is not enabled.
+@return none.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
 ### Styles & Themes (RFC-0011 §8)
 
 #### `lnv_theme_desc_default`
@@ -3123,7 +3153,8 @@ LNV_API LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *
 
 Query derived accessibility/testing semantics for `node` (RFC-0011 §11).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
-@ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_update` or node mutation.
+@ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_semantics` or
+           `lnv_ui_semantic_info` call on the same widget, or the next `lnv_ui_update` or node mutation.
 @thread owner-thread
 @stability stable
 
@@ -3174,7 +3205,9 @@ Query full semantic metadata for `id` (real node or widget-owned virtual child; 
 Caller must set `out_info->size = sizeof(LnvSemanticInfo)` (e.g. via `lnv_semantic_info_init()`).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND (unknown virtual sub_id),
         or LNV_ERR_WRONG_THREAD.
-@ownership Borrowed strings inside `out_info->base` remain valid until the next mutation of `ui`.
+@ownership Borrowed strings inside `out_info->base` remain valid until the next `lnv_ui_semantic_info` or
+           `lnv_ui_semantics` call on the same widget (including its virtual children), or the next mutation of `ui`;
+           copy them before querying another item.
 @thread owner-thread
 @stability stable
 
@@ -3958,6 +3991,56 @@ Select automatic (default) or manual safe-area layout mode on `ui` (RFC-0025 §4
 @thread owner-thread
 @ownership Borrows `ui`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw), or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### Selectable Text & RichText Selection API (T5-REF-12, RFC-0045 §5)
+
+#### `LnvTextRange`
+
+```c
+typedef struct LnvTextRange {
+    uint32_t start_byte; /* UTF-8 code-point boundary, start_byte <= end_byte <= total_len */
+    uint32_t end_byte;   /* start_byte == end_byte represents a collapsed caret */
+} LnvTextRange;
+```
+
+#### `lnv_ui_text_get_selection`
+
+```c
+LNV_API LnvResult lnv_ui_text_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
+```
+
+What is selected in a selectable Text or RichText, in bytes of its plain text; start_byte == end_byte: nothing.
+@thread ui-thread
+@ownership Borrows `ui`; writes `*out_range`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also for a node of another class), LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_ui_text_set_selection`
+
+```c
+LNV_API LnvResult lnv_ui_text_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
+```
+
+Select text in a Text or RichText, as lnv_text_area_set_selection does in a TextArea: {0, UINT32_MAX} is all of it.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (beyond the text, within a character, start after end, another class),
+        LNV_ERR_PRECONDITION (not `selectable`, or layout/draw), LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or
+        LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_ui_text_copy_selection`
+
+```c
+LNV_API LnvResult lnv_ui_text_copy_selection(LnvUi *ui, LnvNode node);
+```
+
+Put what is selected on the clipboard, as Ctrl+C does. If that is nothing, the clipboard stays as it is.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (another class), LNV_ERR_UNSUPPORTED (the host has no clipboard),
+        LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/ui_custom.h`
@@ -5421,15 +5504,6 @@ SPDX-License-Identifier: MIT
 #define LNV_TEXT_AREA_MAX_LINES 1000000u    /* 1,000,000 logical lines hard cap */
 ```
 
-#### `LnvTextRange`
-
-```c
-typedef struct LnvTextRange {
-    uint32_t start_byte; /* UTF-8 code-point boundary, start_byte <= end_byte <= total_len */
-    uint32_t end_byte;   /* start_byte == end_byte represents a collapsed caret */
-} LnvTextRange;
-```
-
 #### `lnv_text_area_set_text`
 
 ```c
@@ -6600,9 +6674,10 @@ typedef struct LnvDockPanelDesc {
     float min_height_dip;
     bool closable;
     bool floatable;
-    /* Tail extensions (RFC-0028 §8.1–8.2, read via LNV_DESC_HAS; @stability experimental). */
+    /* Tail extensions (RFC-0028 §8.1–8.2, §8.5, read via LNV_DESC_HAS; @stability experimental). */
     bool pinned;
     bool dirty;
+    const char *icon_name;  /* Optional icon name (<= LNV_UI_MAX_ICON_NAME_BYTES; NULL = none) */
 } LnvDockPanelDesc;
 ```
 
@@ -6780,6 +6855,60 @@ Query whether `panel_id` in `dock` is marked dirty (RFC-0028 §8.1). Safe to cal
 @thread ui-thread
 @ownership Borrows `ui` and `panel_id`; writes `*out_dirty`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_set_panel_title`
+
+```c
+LNV_API LnvResult lnv_dock_space_set_panel_title(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                 const char *title_utf8);
+```
+
+Update the display title of `panel_id` in `dock` (RFC-0028 §8.5). Passing `NULL` or `""` clears the
+custom title so the tab displays `panel_id` (and `lnv_dock_space_panel_title` returns `""`, length 0).
+Limits match `LnvDockPanelDesc::title_utf8` (`<= LNV_DOCK_MAX_TITLE_BYTES` valid UTF-8). Re-lays out
+the tab bar, updates the floating window title if floating, and notifies assistive technology. Titles
+are not persisted in layout JSON. Returns `LNV_ERR_PRECONDITION` during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui`, `panel_id`, and `title_utf8` (deep-copied on `LNV_OK`; unchanged on failure).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_panel_title`
+
+```c
+LNV_API LnvResult lnv_dock_space_panel_title(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                             char *out_buf, size_t buf_cap, size_t *out_len);
+```
+
+Copy the explicit UTF-8 title of `panel_id` in `dock` into `out_buf` (RFC-0028 §8.5). When no custom
+title is set (`NULL` or `""`), writes `""` with length `0`. Uses the same UTF-8-boundary truncation
+and `LNV_ERR_LIMIT_EXCEEDED` contract as `lnv_dock_space_active_panel`. Safe to call during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui` and `panel_id`; writes caller buffer `out_buf` and optional `*out_len`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_set_panel_icon`
+
+```c
+LNV_API LnvResult lnv_dock_space_set_panel_icon(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                const char *icon_name);
+```
+
+Set or clear (`NULL` / `""`) the leading tab icon name of `panel_id` in `dock` (RFC-0028 §8.5).
+Drawn before the tab title (hidden when the tab cannot fit the icon plus 24 DIP of text) and shown
+in the `Ctrl+Tab` MRU switcher. Accepts valid UTF-8 up to `LNV_UI_MAX_ICON_NAME_BYTES` (128 bytes)
+without control characters; unregistered names draw nothing while still reserving icon space.
+Returns `LNV_ERR_PRECONDITION` during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui`, `panel_id`, and `icon_name` (deep-copied on `LNV_OK`; unchanged on failure).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_NOT_FOUND,
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
         or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
@@ -7016,7 +7145,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_STEP 68u /* Float · Slider, SpinBox */
 #define LNV_PROP_TAB_INDEX 69u /* Int32 · MenuBar, Node */
 #define LNV_PROP_TEXT 70u /* String · Button, CheckBox, ComboBox, MenuItem, RadioButton, Switch, Text, TextArea, TextField, Tooltip */
-#define LNV_PROP_TEXT_ALIGN 71u /* Enum · Text; values: LnvTextAlign */
+#define LNV_PROP_TEXT_ALIGN 71u /* Enum · RichText, Text; values: LnvTextAlign */
 #define LNV_PROP_TEXT_OVERFLOW 72u /* Enum · Text; values: LnvTextOverflow */
 #define LNV_PROP_TEXT_WRAP 73u /* Enum · Text; values: LnvTextWrap */
 #define LNV_PROP_TINT 74u /* Color · Image, VideoView */
@@ -7132,6 +7261,18 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TAB_VIEW_DIRTY 184u /* Bool · TabView */
 #define LNV_PROP_TAB_VIEW_PINNED 185u /* Bool · TabView */
 #define LNV_PROP_TAB_SWITCH_MODE 186u /* Enum · DockSpace, TabView */
+#define LNV_PROP_TEXT_DECORATION 187u /* Flags · Text */
+#define LNV_PROP_TEXT_DECORATION_COLOR 188u /* Color · Text */
+#define LNV_PROP_TEXT_DECORATION_STYLE 189u /* Enum · Text; values: LnvTextDecorationStyle */
+#define LNV_PROP_ENTER_MOTION 200u /* Flags · Control */
+#define LNV_PROP_EXIT_MOTION 201u /* Flags · Control */
+#define LNV_PROP_MOVE_MOTION 202u /* Bool · Control */
+#define LNV_PROP_MOTION_ID 203u /* String · Control */
+#define LNV_PROP_MOTION_DURATION 204u /* Duration · Control */
+#define LNV_PROP_MOTION_DISTANCE 205u /* Float · Control */
+#define LNV_PROP_MOTION_SCALE 206u /* Float · Control */
+#define LNV_PROP_MOTION_BOUNCE 207u /* Float · Control */
+#define LNV_PROP_MOTION_STAGGER 208u /* Duration · Control */
 ```
 
 ### Built-in enum property values
@@ -7928,6 +8069,13 @@ What an item with both `role` and `command_name` does, never more than one of th
 - ABOUT, SETTINGS and items without a role: the command runs.
 An item whose command is not found from the focused node is disabled.
 
+#### `lnv_menu_model_item_default`
+
+```c
+LNV_INLINE LnvMenuModelItem lnv_menu_model_item_default(void)
+;
+```
+
 #### `lnv_menu_model_create`
 
 ```c
@@ -8514,6 +8662,13 @@ typedef struct LnvToolBarItemDesc {
 
 Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
 
+#### `lnv_tool_bar_item_desc_default`
+
+```c
+LNV_INLINE LnvToolBarItemDesc lnv_tool_bar_item_desc_default(void)
+;
+```
+
 #### `lnv_tool_bar_set_items`
 
 ```c
@@ -8585,6 +8740,13 @@ typedef struct LnvStatusSectionDesc {
 ```
 
 Array element (RFC-0021 §3 cat. ③): flags + reserved0/reserved1 must be 0.
+
+#### `lnv_status_section_desc_default`
+
+```c
+LNV_INLINE LnvStatusSectionDesc lnv_status_section_desc_default(void)
+;
+```
 
 #### `lnv_status_bar_set_sections`
 

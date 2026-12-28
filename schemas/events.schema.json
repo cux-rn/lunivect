@@ -245,6 +245,7 @@
         "ListView": "LnvListSelectionEventArgs",
         "RichText": null,
         "TableView": "LnvListSelectionEventArgs",
+        "Text": null,
         "TextArea": null,
         "TreeView": "LnvListSelectionEventArgs"
       },

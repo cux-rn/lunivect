@@ -203,4 +203,46 @@ if (lnv_text_layout_create(te, &ld, &layout) == LNV_OK) {
 - 超过 `96` 物理像素的大字形会自动切换矢量轮廓路径绘制，避免高 DPI 模糊；彩色 Emoji 自动路由到 `RGBA8` 图集（COLRv1 / COLRv0 / CBDT / sbix）。
 - 如需自定义片元特效，可基于 `include/lunivect/shaders/render2d_custom.hlsli` 编写 HLSL 并由 `tools/shaderc` 编译为跨后端着色器头文件；调用生成的 `lnv_r2d_custom_shader_<name>(frags, &desc)` 时请用生成的 `LNV_SHADERC_MAX_FORMATS` 声明 `LnvGpuShaderDesc frags[LNV_SHADERC_MAX_FORMATS]`（当前为 6 种格式：DXBC/DXIL/SPIR-V/MSL/GLSL ES 300/GLSL 330，请勿写死旧长度 4）。
 
+## 2.5 省略位置、两端对齐与装饰线
+
+除句末省略外，`LnvTextLayoutDesc` 还支持开头省略（`LNV_TEXT_OVERFLOW_ELLIPSIS_START`）、中间省略（`LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE`，适合保留长路径/文件名扩展名）以及段落两端对齐（`LNV_TEXT_ALIGN_JUSTIFY`，仅对自动换行的非末行拉开词间空格与汉字/假名/全角标点间距，不拉开拉丁字母或阿拉伯文连写）。
+
+装饰线支持下划线（`LNV_TEXT_UNDERLINE`）、删除线（`LNV_TEXT_STRIKETHROUGH`）和上划线（`LNV_TEXT_OVERLINE`），样式除实线、点线、粗线外还支持波浪线（`LNV_TEXT_DECORATION_WAVY`）、虚线（`LNV_TEXT_DECORATION_DASHED`）和双线（`LNV_TEXT_DECORATION_DOUBLE`），并可在 `LnvTextStyle` 上设置 `decoration_thickness` 与 `decoration_offset`（`0` 使用字体默认粗细；下划线向下偏移、上划线向上偏移，删除线不受偏移影响）。同一行跨段时波浪线和虚线的相位按行左对齐连续绘制；自定义控件若自己画字形，可调用 `lnv_canvas_draw_text_decorations` 复用同一套绘制实现：
+
+```c
+LnvTextStyle style;
+LnvTextLayoutDesc ld;
+LnvTextLayout *layout = NULL;
+memset(&style, 0, sizeof(style));
+style.font.family = "system-ui";
+style.size = 15.0f;
+style.color = lnv_color8(24u, 28u, 36u, 255u);
+style.decoration = LNV_TEXT_UNDERLINE;
+style.decoration_style = LNV_TEXT_DECORATION_WAVY;
+style.decoration_color = lnv_color8(215u, 58u, 73u, 255u);
+style.decoration_thickness = 1.5f;
+style.decoration_offset = 1.0f;
+
+ld = lnv_text_layout_desc_default();
+ld.text = "projects/assets/textures/hero_albedo_4k.png";
+ld.text_len = strlen(ld.text);
+ld.styles = &style;
+ld.style_count = 1u;
+ld.max_width = 220.0f;
+ld.max_lines = 1u;
+ld.wrap = LNV_TEXT_WRAP_NONE;
+ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+/* 段落两端对齐改设 ld.align = LNV_TEXT_ALIGN_JUSTIFY 且保留自动换行 */
+
+if (lnv_text_layout_create(te, &ld, &layout) == LNV_OK) {
+    lnv_canvas_draw_text_layout(canvas, layout, lnv_vec2(24.0f, 24.0f));
+    /* 自绘字形时可只画装饰线；alpha 为 0 表示沿用排版中的装饰线颜色 */
+    lnv_canvas_draw_text_decorations(canvas, layout, lnv_vec2(24.0f, 52.0f), lnv_color8(0u, 0u, 0u, 0u));
+    lnv_text_layout_destroy(layout);
+}
+```
+
+- 当后面还有未显示的段落，或 `max_width == 0` 时，`ELLIPSIS_START` / `ELLIPSIS_MIDDLE` 自动退回句末 `ELLIPSIS`，避免让读者误以为已到全文末尾。
+- 被省掉的文字在光标、命中与选中时作为一个整体落在 `"…"` 上；选中范围覆盖 `"…"` 时复制得到的仍是完整原文。
+
 下一步：[3. UI 控件、主题与无障碍](03-ui-and-themes.md)。

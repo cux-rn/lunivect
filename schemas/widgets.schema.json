@@ -134,7 +134,16 @@
         "fontFeatures",
         "accessibleLiveRegion",
         "dropTypes",
-        "dropActions"
+        "dropActions",
+        "enterMotion",
+        "exitMotion",
+        "moveMotion",
+        "motionId",
+        "motionDuration",
+        "motionDistance",
+        "motionScale",
+        "motionBounce",
+        "motionStagger"
       ],
       "events": [
         "onPinch",
@@ -759,7 +768,8 @@
       "focusable": false,
       "summary": "Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.",
       "properties": [
-        "selectable"
+        "selectable",
+        "textAlign"
       ],
       "events": [
         "onSelectionChange"
@@ -1063,9 +1073,14 @@
         "lineHeight",
         "fitMode",
         "minFontSize",
+        "textDecoration",
+        "textDecorationStyle",
+        "textDecorationColor",
         "selectable"
       ],
-      "events": [],
+      "events": [
+        "onSelectionChange"
+      ],
       "states": []
     },
     "TextArea": {

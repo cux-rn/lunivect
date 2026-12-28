@@ -2039,3 +2039,17 @@ LnvContext as the canvas's Render2D, and `run->face` must belong to a collection
 @ownership Borrows `engine` and `run` (and its glyph/position arrays) for the call.
 @thread owner thread
 @stability stable
+
+#### `lnv_canvas_draw_text_decorations`
+
+```c
+LNV_API void lnv_canvas_draw_text_decorations(LnvCanvas *canvas, const LnvTextLayout *layout,
+                                              LnvVec2 origin, LnvColor8 color);
+```
+
+Draw the decorations of `layout` as lnv_canvas_draw_text_layout does, without the text: for a
+widget that draws the glyph runs itself. `color` with alpha 0: the colours of the layout.
+@return void (errors recorded on canvas).
+@ownership Borrows `layout` for the call.
+@thread same thread as the canvas
+@stability experimental

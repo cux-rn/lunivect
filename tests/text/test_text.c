@@ -5223,6 +5223,1135 @@ static void test_letter_spacing_and_ligatures(void)
     free(ttf);
 }
 
+static void test_decorations_rfc0045(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    size_t sz = 0u;
+    TestFontSpec sp = {"Deco45", 400u, 5u, false, false, false, 800, -200, 0, 700, -150, 0, 0x20u, 0x7Eu};
+    uint8_t *ttf = build_test_ttf(&sp, &sz);
+    LnvTextStyle styles[2];
+    LnvTextStyleRun runs[2];
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *ly = NULL;
+    LnvTextDecorationRect d0, d1, d2;
+    LnvTextLine ln0;
+    LnvGlyphRun gr;
+    LnvFontMetrics fm;
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(styles, 0, sizeof(styles));
+    styles[0].font.family = "Deco45";
+    styles[0].size = 20.0f;
+    styles[0].color = lnv_color8(20u, 30u, 40u, 255u);
+    ld.fonts = col;
+    ld.text = "abcd";
+    ld.text_len = 4u;
+    ld.styles = styles;
+    ld.style_count = 1u;
+
+    /* 1. Validation: unknown bit, unknown style, negative/non-finite thickness, non-finite offset. */
+    styles[0].decoration = 0x8u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration = LNV_TEXT_UNDERLINE;
+    styles[0].decoration_style = 6u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_style = LNV_TEXT_DECORATION_WAVY;
+    styles[0].decoration_thickness = -0.5f;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_thickness = NAN;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_thickness = INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_thickness = 2.0f;
+    styles[0].decoration_offset = NAN;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    styles[0].decoration_offset = -INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+
+    /* 2. All 3 positions (UNDERLINE, STRIKETHROUGH, OVERLINE) with DOUBLE, explicit thickness & offset. */
+    styles[0].decoration = LNV_TEXT_UNDERLINE | LNV_TEXT_STRIKETHROUGH | LNV_TEXT_OVERLINE;
+    styles[0].decoration_style = LNV_TEXT_DECORATION_DOUBLE;
+    styles[0].decoration_thickness = 2.0f;
+    styles[0].decoration_offset = 3.0f;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(ly), 3u);
+    LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &ln0));
+    LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &gr));
+    lnv_font_face_metrics(gr.face, gr.size, &fm);
+
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 0u, &d0)); /* underline */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 1u, &d1)); /* strikethrough */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 2u, &d2)); /* overline */
+    LNV_CHECK_EQ_INT(d0.style, LNV_TEXT_DECORATION_DOUBLE);
+    LNV_CHECK_NEAR(d0.thickness, 2.0f, 0.01f);
+    LNV_CHECK_NEAR(d0.rect.h, 6.0f, 0.01f); /* 3 * thickness */
+    LNV_CHECK_NEAR(d0.rect.y, (ln0.baseline - fm.underline_position) + 3.0f, 0.01f);
+
+    LNV_CHECK_NEAR(d1.thickness, 2.0f, 0.01f);
+    LNV_CHECK_NEAR(d1.rect.h, 6.0f, 0.01f);
+    /* Strikethrough centered on baseline - strikeout_position + 0.5*t, unaffected by offset. */
+    LNV_CHECK_NEAR(d1.rect.y + 0.5f * d1.rect.h, (ln0.baseline - fm.strikeout_position) + 0.5f * 2.0f, 0.01f);
+
+    LNV_CHECK_NEAR(d2.thickness, 2.0f, 0.01f);
+    LNV_CHECK_NEAR(d2.rect.h, 6.0f, 0.01f);
+    /* Overline bottom sits at baseline - ascent - offset, growing upward by 3t. */
+    LNV_CHECK_NEAR(d2.rect.y + d2.rect.h, (ln0.baseline - fm.ascent) - 3.0f, 0.01f);
+    lnv_text_layout_destroy(ly);
+
+    /* 3. WAVY & DASHED dimensions + merging honors thickness equality. */
+    styles[0].decoration = LNV_TEXT_UNDERLINE;
+    styles[0].decoration_style = LNV_TEXT_DECORATION_WAVY;
+    styles[0].decoration_thickness = 1.5f;
+    styles[0].decoration_offset = 0.0f;
+    styles[1] = styles[0];
+    styles[1].decoration_thickness = 2.5f;
+    runs[0].start = 0u; runs[0].end = 2u; runs[0].style = 0u;
+    runs[1].start = 2u; runs[1].end = 4u; runs[1].style = 1u;
+    ld.style_count = 2u;
+    ld.runs = runs;
+    ld.run_count = 2u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(ly), 2u); /* different thickness -> not merged */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 0u, &d0));
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 1u, &d1));
+    LNV_CHECK_NEAR(d0.thickness, 1.5f, 0.01f);
+    LNV_CHECK_NEAR(d0.rect.h, 4.5f, 0.01f);
+    LNV_CHECK_NEAR(d1.thickness, 2.5f, 0.01f);
+    LNV_CHECK_NEAR(d1.rect.h, 7.5f, 0.01f);
+    lnv_text_layout_destroy(ly);
+
+    styles[1].decoration_thickness = 1.5f;
+    styles[0].decoration_style = LNV_TEXT_DECORATION_DASHED;
+    styles[1].decoration_style = LNV_TEXT_DECORATION_DASHED;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_text_layout_decoration_count(ly), 1u); /* identical -> merged */
+    LNV_REQUIRE(lnv_text_layout_decoration(ly, 0u, &d0));
+    LNV_CHECK_NEAR(d0.thickness, 1.5f, 0.01f);
+    LNV_CHECK_NEAR(d0.rect.h, 1.5f, 0.01f);
+    lnv_text_layout_destroy(ly);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+/* Simple independent reference oracle for RFC-0045 §2 on a fixed-advance line of clusters. */
+static void ellipsis_oracle_pick_(const float *adv, const bool *is_space, uint32_t n, float max_w, float ell_w,
+                                  LnvTextOverflow mode, uint32_t *out_p_end, uint32_t *out_s_start)
+{
+    float avail = max_w - ell_w;
+    uint32_t p_end = 0u, s_start = n, i;
+    if (avail <= 0.0f) {
+        *out_p_end = 0u;
+        *out_s_start = n;
+        return;
+    }
+    if (mode == LNV_TEXT_OVERFLOW_ELLIPSIS) {
+        float acc = 0.0f;
+        for (i = 0u; i < n; ++i) {
+            if (acc + adv[i] > avail + 1e-4f) break;
+            acc += adv[i];
+            if (!is_space[i]) p_end = i + 1u;
+        }
+    } else if (mode == LNV_TEXT_OVERFLOW_ELLIPSIS_START) {
+        float acc = 0.0f;
+        for (i = n; i > 0u; --i) {
+            if (acc + adv[i - 1u] > avail + 1e-4f) break;
+            acc += adv[i - 1u];
+            if (!is_space[i - 1u]) s_start = i - 1u;
+        }
+    } else {
+        float half = avail * 0.5f, p_raw = 0.0f, p_used = 0.0f;
+        float s_raw = 0.0f, s_used = 0.0f, rem;
+        for (i = 0u; i < n; ++i) {
+            if (p_raw + adv[i] > half + 1e-4f) break;
+            p_raw += adv[i];
+            if (!is_space[i]) { p_end = i + 1u; p_used = p_raw; }
+        }
+        rem = avail - p_used;
+        for (i = n; i > p_end; --i) {
+            if (s_raw + adv[i - 1u] > rem + 1e-4f) break;
+            s_raw += adv[i - 1u];
+            if (!is_space[i - 1u]) { s_start = i - 1u; s_used = s_raw; }
+        }
+        rem = avail - s_used;
+        p_raw = p_used;
+        for (i = p_end; i < s_start; ++i) {
+            if (p_raw + adv[i] > rem + 1e-4f) break;
+            p_raw += adv[i];
+            if (!is_space[i]) { p_end = i + 1u; p_used = p_raw; }
+        }
+    }
+    *out_p_end = p_end;
+    *out_s_start = s_start;
+}
+
+static void test_ellipsis_placement_and_oracle(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    size_t ttf_sz = 0u;
+    uint8_t *ttf = lnv_build_synth_multiscript_ttf("EllMulti", &ttf_sz);
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *ly = NULL;
+    LnvTextMetrics tm;
+    LnvTextLine ln;
+    uint32_t rng = 0x12345678u;
+    uint32_t round;
+
+    LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = ttf_sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "EllMulti";
+    st.size = 20.0f;
+    st.color = lnv_color8(20u, 20u, 20u, 255u);
+    ld.fonts = col;
+    ld.styles = &st;
+    ld.style_count = 1u;
+
+    /* Measure actual ellipsis width for this font (falls back to "..." = 3 glyphs when U+2026 is absent). */
+    float ell_w = 0.0f;
+    {
+        ld.text = "abcdefgh";
+        ld.text_len = 8u;
+        ld.max_width = 1.0f;
+        ld.wrap = LNV_TEXT_WRAP_NONE;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        ell_w = tm.width;
+        LNV_CHECK(ell_w > 0.0f);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 1. Basic START & MIDDLE on path string; verify omitted byte range and line.end = paragraph end. */
+    {
+        const char *path = "/home/user/projects/lunivect/readme.txt";
+        size_t plen = strlen(path);
+        uint32_t rc;
+        LnvGlyphRun r0, r1, r2;
+        ld.text = path;
+        ld.text_len = plen;
+        ld.max_width = 140.0f;
+        ld.wrap = LNV_TEXT_WRAP_NONE;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_CHECK(tm.truncated);
+        LNV_CHECK(tm.width <= 140.05f);
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &ln));
+        LNV_CHECK_EQ_U64(ln.start, 0u);
+        LNV_CHECK_EQ_U64(ln.end, plen);
+        rc = lnv_text_layout_run_count(ly);
+        LNV_CHECK_EQ_INT(rc, 3u); /* prefix + ellipsis + suffix */
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+        LNV_REQUIRE(lnv_text_layout_run(ly, 1u, &r1));
+        LNV_REQUIRE(lnv_text_layout_run(ly, 2u, &r2));
+        LNV_CHECK_EQ_U64(r0.text_start, 0u);
+        LNV_CHECK(r0.text_end > 0u && r0.text_end == r1.text_start);
+        LNV_CHECK(r1.text_end > r1.text_start && r1.text_end == r2.text_start);
+        LNV_CHECK(r2.text_start < plen && r2.text_end == plen);
+        lnv_text_layout_destroy(ly);
+
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_START;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_CHECK(tm.truncated);
+        LNV_CHECK(tm.width <= 140.05f);
+        LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), 2u); /* ellipsis + suffix */
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+        LNV_REQUIRE(lnv_text_layout_run(ly, 1u, &r1));
+        LNV_CHECK_EQ_U64(r0.text_start, 0u);
+        LNV_CHECK(r0.text_end > 0u && r0.text_end == r1.text_start);
+        LNV_CHECK(r1.text_start < plen && r1.text_end == plen);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 2. Rule 3: hidden following paragraphs or max_width==0 downgrade START/MIDDLE to ELLIPSIS. */
+    {
+        const char *two_p = "First paragraph is long enough\nSecond paragraph";
+        LnvGlyphRun last_r;
+        uint32_t rc;
+        ld.text = two_p;
+        ld.text_len = strlen(two_p);
+        ld.max_width = 140.0f;
+        ld.max_lines = 1u;
+        ld.wrap = LNV_TEXT_WRAP_WORD;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        rc = lnv_text_layout_run_count(ly);
+        LNV_REQUIRE(rc >= 1u);
+        LNV_REQUIRE(lnv_text_layout_run(ly, rc - 1u, &last_r));
+        LNV_CHECK_EQ_U64(last_r.text_start, last_r.text_end);
+        lnv_text_layout_destroy(ly);
+
+        ld.max_width = 0.0f;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_START;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        rc = lnv_text_layout_run_count(ly);
+        LNV_REQUIRE(rc >= 1u);
+        LNV_REQUIRE(lnv_text_layout_run(ly, rc - 1u, &last_r));
+        LNV_CHECK_EQ_U64(last_r.text_start, last_r.text_end);
+        lnv_text_layout_destroy(ly);
+
+        ld.max_width = 140.0f;
+        ld.max_lines = 0u;
+        ld.wrap = LNV_TEXT_WRAP_NONE;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_CHECK_EQ_INT(tm.line_count, 2u);
+        LNV_CHECK(tm.width <= 140.05f);
+        {
+            LnvGlyphRun r1;
+            LNV_REQUIRE(lnv_text_layout_run_count(ly) >= 4u);
+            LNV_REQUIRE(lnv_text_layout_run(ly, 1u, &r1));
+            LNV_CHECK(r1.line == 0u && r1.text_end > r1.text_start);
+        }
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 3. Edge cases: narrower than ellipsis, all spaces, RTL & mixed bidi, combining mark intact. */
+    {
+        LnvGlyphRun gr;
+        ld.text = "abcdefgh";
+        ld.text_len = 8u;
+        ld.max_width = 6.0f;
+        ld.max_lines = 0u;
+        ld.wrap = LNV_TEXT_WRAP_NONE;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), 1u);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &gr));
+        LNV_CHECK_EQ_U64(gr.text_start, 0u);
+        LNV_CHECK_EQ_U64(gr.text_end, 8u);
+        lnv_text_layout_destroy(ly);
+
+        ld.text = "            ";
+        ld.text_len = 12u;
+        ld.max_width = 60.0f;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), 1u);
+        lnv_text_layout_destroy(ly);
+
+        /* Combining acute mark "e\xCC\x81" must never be split by ellipsis. */
+        {
+            const char *comb = "e\xCC\x81" "e\xCC\x81" "e\xCC\x81" "e\xCC\x81" "e\xCC\x81" "e\xCC\x81" "e\xCC\x81" "e\xCC\x81";
+            size_t clen = strlen(comb);
+            uint32_t rc, ri;
+            ld.text = comb;
+            ld.text_len = clen;
+            ld.max_width = ell_w + 35.0f;
+            ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            rc = lnv_text_layout_run_count(ly);
+            for (ri = 0u; ri < rc; ++ri) {
+                LNV_REQUIRE(lnv_text_layout_run(ly, ri, &gr));
+                LNV_CHECK((gr.text_start % 3u) == 0u);
+                LNV_CHECK((gr.text_end % 3u) == 0u);
+            }
+            lnv_text_layout_destroy(ly);
+        }
+
+        /* Pure Hebrew RTL with MIDDLE: ellipsis sits visually between suffix (left) and prefix (right). */
+        {
+            const char *heb = "\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97\xD7\x98\xD7\x99";
+            size_t hlen = strlen(heb);
+            LnvGlyphRun r0, r1, r2;
+            ld.text = heb;
+            ld.text_len = hlen;
+            ld.max_width = ell_w + 56.0f; /* room for ~2 prefix + ellipsis + ~2 suffix */
+            ld.direction = LNV_TEXT_DIRECTION_AUTO;
+            ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), 3u);
+            LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+            LNV_REQUIRE(lnv_text_layout_run(ly, 1u, &r1));
+            LNV_REQUIRE(lnv_text_layout_run(ly, 2u, &r2));
+            LNV_CHECK_EQ_INT(r1.bidi_level, 1u);
+            LNV_CHECK_EQ_U64(r2.text_start, 0u);
+            LNV_CHECK(r2.text_end > 0u && r2.text_end == r1.text_start);
+            LNV_CHECK(r1.text_end > r1.text_start && r1.text_end == r0.text_start);
+            LNV_CHECK(r0.text_end == hlen);
+            lnv_text_layout_destroy(ly);
+        }
+
+        /* Mixed bidi LTR prefix + RTL suffix with MIDDLE: ellipsis gets paragraph level (0). */
+        {
+            const char *mix = "ABCD \xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97";
+            LnvGlyphRun r0, r1, r2;
+            ld.text = mix;
+            ld.text_len = strlen(mix);
+            ld.max_width = ell_w + 68.0f;
+            ld.direction = LNV_TEXT_DIRECTION_LTR;
+            ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), 3u);
+            LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+            LNV_REQUIRE(lnv_text_layout_run(ly, 1u, &r1));
+            LNV_REQUIRE(lnv_text_layout_run(ly, 2u, &r2));
+            LNV_CHECK_EQ_INT(r0.bidi_level, 0u);
+            LNV_CHECK_EQ_INT(r1.bidi_level, 0u);
+            LNV_CHECK_EQ_INT(r2.bidi_level, 1u);
+            LNV_CHECK_EQ_U64(r0.text_end, r1.text_start);
+            LNV_CHECK_EQ_U64(r1.text_end, r2.text_start);
+            lnv_text_layout_destroy(ly);
+        }
+    }
+
+    /* 4. 300-round randomized differential test against the independent oracle (proportional advances!). */
+    {
+        float glyph_adv[128];
+        uint32_t ch;
+        memset(glyph_adv, 0, sizeof(glyph_adv));
+        for (ch = 32u; ch < 127u; ++ch) {
+            char one[2];
+            one[0] = (char)ch;
+            one[1] = '\0';
+            ld.text = one;
+            ld.text_len = 1u;
+            ld.max_width = 0.0f;
+            ld.max_lines = 0u;
+            ld.direction = LNV_TEXT_DIRECTION_LTR;
+            ld.wrap = LNV_TEXT_WRAP_NONE;
+            ld.overflow = LNV_TEXT_OVERFLOW_CLIP;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            lnv_text_layout_metrics(ly, &tm);
+            glyph_adv[ch] = tm.width;
+            lnv_text_layout_destroy(ly);
+        }
+
+        for (round = 0u; round < 300u; ++round) {
+            char buf[64];
+            float adv[64];
+            bool sp[64];
+            float total_w = 0.0f;
+            uint32_t len, ci, p_exp = 0u, s_exp = 0u;
+            float max_w;
+            LnvTextOverflow ov;
+
+            rng = rng * 1664525u + 1013904223u;
+            len = 4u + (rng % 36u);
+            for (ci = 0u; ci < len; ++ci) {
+                rng = rng * 1664525u + 1013904223u;
+                if ((rng % 5u) == 0u) {
+                    buf[ci] = ' ';
+                    sp[ci] = true;
+                } else {
+                    buf[ci] = (char)('a' + (rng % 26u));
+                    sp[ci] = false;
+                }
+                adv[ci] = glyph_adv[(unsigned char)buf[ci]];
+                total_w += adv[ci];
+            }
+            buf[len] = '\0';
+            rng = rng * 1664525u + 1013904223u;
+            ov = 1u + (rng % 3u);
+            rng = rng * 1664525u + 1013904223u;
+            max_w = 6.0f + (float)(rng % (uint32_t)(total_w + 48.0f));
+
+            ld.text = buf;
+            ld.text_len = len;
+            ld.max_width = max_w;
+            ld.max_lines = 0u;
+            ld.direction = LNV_TEXT_DIRECTION_LTR;
+            ld.wrap = LNV_TEXT_WRAP_NONE;
+            ld.overflow = ov;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            lnv_text_layout_metrics(ly, &tm);
+            if (total_w <= max_w + 1e-4f) {
+                LNV_CHECK(!tm.truncated);
+            } else {
+                uint32_t rc = lnv_text_layout_run_count(ly), ri;
+                uint32_t got_p = 0u, got_s = len;
+                LNV_CHECK(tm.truncated);
+                if (max_w >= ell_w) LNV_CHECK(tm.width <= max_w + 0.05f);
+                ellipsis_oracle_pick_(adv, sp, len, max_w, ell_w, ov, &p_exp, &s_exp);
+                if (ov == LNV_TEXT_OVERFLOW_ELLIPSIS) {
+                    LnvGlyphRun gr0;
+                    LNV_REQUIRE(rc >= 1u && rc <= 2u);
+                    LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &gr0));
+                    got_p = (rc == 2u) ? (uint32_t)gr0.text_end : 0u;
+                } else {
+                    /* Identify ellipsis run (covers [p, s]) vs prefix/suffix runs. */
+                    for (ri = 0u; ri < rc; ++ri) {
+                        LnvGlyphRun gr;
+                        LNV_REQUIRE(lnv_text_layout_run(ly, ri, &gr));
+                        if (ri == 0u && rc >= 2u && gr.text_start == 0u &&
+                            !(rc == 2u && s_exp < len && p_exp == 0u)) {
+                            got_p = (uint32_t)gr.text_end;
+                        }
+                        if (ri + 1u == rc && rc >= 2u && gr.text_end == len &&
+                            !(rc == 2u && p_exp > 0u && s_exp == len)) {
+                            got_s = (uint32_t)gr.text_start;
+                        }
+                    }
+                }
+                LNV_CHECK_EQ_INT(got_p, p_exp);
+                LNV_CHECK_EQ_INT(got_s, s_exp);
+            }
+            lnv_text_layout_destroy(ly);
+        }
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+static void test_ellipsis_caret_and_64k(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    size_t ttf_sz = 0u;
+    uint8_t *ttf = lnv_build_synth_multiscript_ttf("EllCaret", &ttf_sz);
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *ly = NULL;
+    float ell_w = 0.0f;
+    uint32_t ci;
+
+    LNV_REQUIRE(ttf != NULL && ttf_sz > 0u);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = ttf_sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "EllCaret";
+    st.size = 20.0f;
+    st.color = lnv_color8(20u, 20u, 20u, 255u);
+    ld.fonts = col;
+    ld.styles = &st;
+    ld.style_count = 1u;
+    ld.wrap = LNV_TEXT_WRAP_NONE;
+
+    {
+        LnvTextMetrics tm;
+        ld.text = "abcdefgh";
+        ld.text_len = 8u;
+        ld.max_width = 1.0f;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        ell_w = tm.width;
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 1. Full 4-function caret/hit_test/move/selection_rects consistency on LTR, RTL, mixed MIDDLE & START. */
+    {
+        static const struct { const char *txt; LnvTextDirection dir; LnvTextOverflow ov; float extra_w; } cases[] = {
+            {"abcdefghijkl", LNV_TEXT_DIRECTION_LTR, LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE, 56.0f},
+            {"abcdefghijkl", LNV_TEXT_DIRECTION_LTR, LNV_TEXT_OVERFLOW_ELLIPSIS_START, 56.0f},
+            {"\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97\xD7\x98\xD7\x99",
+             LNV_TEXT_DIRECTION_RTL, LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE, 56.0f},
+            {"\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97\xD7\x98\xD7\x99",
+             LNV_TEXT_DIRECTION_RTL, LNV_TEXT_OVERFLOW_ELLIPSIS_START, 56.0f},
+            {"ABCD \xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97",
+             LNV_TEXT_DIRECTION_LTR, LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE, 68.0f},
+        };
+        for (ci = 0u; ci < LNV_ARRAY_COUNT(cases); ++ci) {
+            size_t tlen = strlen(cases[ci].txt);
+            LnvTextLine ln;
+            LnvGlyphRun ell_r;
+            bool found_ell = false;
+            uint32_t rc;
+            float ell_x0 = 0.0f, ell_x1 = 0.0f, ell_lead_x = 0.0f;
+            size_t off;
+            LnvTextPosition cur;
+
+            ld.text = cases[ci].txt;
+            ld.text_len = tlen;
+            ld.direction = cases[ci].dir;
+            ld.overflow = cases[ci].ov;
+            ld.max_width = ell_w + cases[ci].extra_w;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &ln));
+            rc = lnv_text_layout_run_count(ly);
+            memset(&ell_r, 0, sizeof(ell_r));
+            /* In MIDDLE: middle run (index 1 of 3); in START: run 0 (LTR) or run rc-1 (RTL). */
+            {
+                uint32_t ell_idx = 0u;
+                if (cases[ci].ov == LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE) {
+                    LNV_REQUIRE(rc == 3u);
+                    ell_idx = 1u;
+                } else {
+                    LNV_REQUIRE(rc == 2u);
+                    ell_idx = (cases[ci].dir == LNV_TEXT_DIRECTION_RTL) ? 1u : 0u;
+                }
+                LNV_REQUIRE(lnv_text_layout_run(ly, ell_idx, &ell_r));
+                LNV_REQUIRE(ell_r.text_end > ell_r.text_start);
+                ell_x0 = ell_r.positions[0].x;
+                ell_x1 = ell_x0 + ell_w;
+                ell_lead_x = ((ell_r.bidi_level & 1u) != 0u) ? ell_x1 : ell_x0;
+                found_ell = true;
+            }
+            LNV_REQUIRE(found_ell);
+
+            /* Walk every grapheme offset 0..tlen. */
+            off = 0u;
+            for (;;) {
+                LnvTextPosition p = {off, LNV_TEXT_AFFINITY_DOWNSTREAM};
+                LnvTextCaret ct;
+                lnv_text_layout_caret(ly, p, &ct);
+                LNV_CHECK(ct.primary.x >= ln.x - 0.5f && ct.primary.x <= ln.x + ln.width + 0.5f);
+                if (off > ell_r.text_start && off < ell_r.text_end) {
+                    LNV_CHECK_NEAR(ct.primary.x, ell_lead_x, 0.25f);
+                }
+                if (off == tlen) break;
+                off = lnv_text_next_grapheme(cases[ci].txt, tlen, off);
+            }
+
+            /* Hit-test leading vs trailing half of ellipsis box. */
+            {
+                LnvTextPosition h_lead, h_trail;
+                float cy = ln.baseline - ln.ascent * 0.5f;
+                bool rtl_ell = (ell_r.bidi_level & 1u) != 0u;
+                float lead_pt = rtl_ell ? (ell_x1 - 2.0f) : (ell_x0 + 2.0f);
+                float trail_pt = rtl_ell ? (ell_x0 + 2.0f) : (ell_x1 - 2.0f);
+                LNV_CHECK(lnv_text_layout_hit_test(ly, lnv_vec2(lead_pt, cy), &h_lead));
+                LNV_CHECK(lnv_text_layout_hit_test(ly, lnv_vec2(trail_pt, cy), &h_trail));
+                LNV_CHECK_EQ_U64(h_lead.offset, ell_r.text_start);
+                LNV_CHECK_EQ_U64(h_trail.offset, ell_r.text_end);
+            }
+
+            /* Selection touching or crossing omitted range highlights the entire ellipsis box. */
+            {
+                LnvRect srects[8];
+                uint32_t sn;
+                size_t mid = lnv_text_next_grapheme(cases[ci].txt, tlen, ell_r.text_start);
+                if (mid < ell_r.text_end) {
+                    sn = lnv_text_layout_selection_rects(ly, ell_r.text_start, mid, srects, 8u);
+                    LNV_CHECK_EQ_INT(sn, 1u);
+                    LNV_CHECK_NEAR(srects[0].x, ell_x0, 0.25f);
+                    LNV_CHECK_NEAR(srects[0].w, ell_w, 0.25f);
+                }
+                sn = lnv_text_layout_selection_rects(ly, 0u, tlen, srects, 8u);
+                LNV_CHECK_EQ_INT(sn, 1u);
+                LNV_CHECK_NEAR(srects[0].w, ln.width, 0.5f);
+            }
+
+            /* Visual MOVE_RIGHT from line start to line end crosses ellipsis in one step and never lands inside it. */
+            cur = lnv_text_layout_move(ly, (LnvTextPosition){0u, LNV_TEXT_AFFINITY_DOWNSTREAM}, LNV_TEXT_MOVE_LINE_START);
+            {
+                uint32_t steps = 0u;
+                LnvTextPosition end_p = lnv_text_layout_move(ly, cur, LNV_TEXT_MOVE_LINE_END);
+                while (steps < 32u) {
+                    LnvTextPosition nxt = lnv_text_layout_move(ly, cur, LNV_TEXT_MOVE_RIGHT);
+                    LNV_CHECK(!(nxt.offset > ell_r.text_start && nxt.offset < ell_r.text_end));
+                    if (nxt.offset == cur.offset && nxt.affinity == cur.affinity) break;
+                    cur = nxt;
+                    steps++;
+                }
+                LNV_CHECK_EQ_U64(cur.offset, end_p.offset);
+                LNV_CHECK(steps <= 10u);
+                while (steps > 0u) {
+                    LnvTextPosition prv = lnv_text_layout_move(ly, cur, LNV_TEXT_MOVE_LEFT);
+                    LNV_CHECK(!(prv.offset > ell_r.text_start && prv.offset < ell_r.text_end));
+                    cur = prv;
+                    steps--;
+                }
+            }
+            lnv_text_layout_destroy(ly);
+        }
+    }
+
+    /* 2. 64 KiB single-line ELLIPSIS_MIDDLE: linear O(n) scan steps, exact prefix/suffix. */
+    {
+        const size_t n64 = 65536u;
+        char *big = (char *)malloc(n64 + 1u);
+        uint64_t steps_end = 0u, steps_mid = 0u;
+        LnvTextMetrics tm;
+        LnvGlyphRun r0, r2;
+        size_t k;
+        LNV_REQUIRE(big != NULL);
+        for (k = 0u; k < n64; ++k) big[k] = (char)('a' + (k % 26u));
+        big[n64] = '\0';
+
+        ld.text = big;
+        ld.text_len = n64;
+        ld.direction = LNV_TEXT_DIRECTION_LTR;
+        ld.max_width = 240.0f;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+        lnv_text_perf_reset_counters_();
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        steps_end = lnv_text_perf_layout_scan_steps_();
+        lnv_text_layout_destroy(ly);
+
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE;
+        lnv_text_perf_reset_counters_();
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        steps_mid = lnv_text_perf_layout_scan_steps_();
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_CHECK(tm.truncated);
+        LNV_CHECK(tm.width <= 240.05f);
+        LNV_CHECK_EQ_INT(lnv_text_layout_run_count(ly), 3u);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+        LNV_REQUIRE(lnv_text_layout_run(ly, 2u, &r2));
+        LNV_CHECK_EQ_U64(r0.text_start, 0u);
+        LNV_CHECK_EQ_U64(r2.text_end, n64);
+        LNV_CHECK(steps_mid <= steps_end * 2u + 1024u);
+        lnv_text_layout_destroy(ly);
+        free(big);
+    }
+
+    /* 3. A long run of what has no place of its own in a bidi line (WS, BN), in front of a letter: still linear. */
+    {
+        static const char *const unit[2] = {" ", "\xE2\x80\x8B"};
+        const uint32_t n = 20000u;
+        uint32_t u;
+        for (u = 0u; u < 2u; ++u) {
+            size_t ul = strlen(unit[u]);
+            char *big = (char *)malloc((size_t)n * ul + 8u);
+            uint32_t k;
+            LNV_REQUIRE(big != NULL);
+            big[0] = 'a';
+            for (k = 0u; k < n; ++k) memcpy(big + 1u + (size_t)k * ul, unit[u], ul);
+            memcpy(big + 1u + (size_t)n * ul, "b\nc", 4u);
+            ld.text = big;
+            ld.text_len = (size_t)n * ul + 4u;
+            ld.wrap = LNV_TEXT_WRAP_NONE;
+            ld.max_width = 0.0f;
+            ld.max_lines = 1u;
+            ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+            lnv_text_perf_reset_counters_();
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            LNV_CHECK(lnv_text_perf_layout_scan_steps_() <= (uint64_t)n * 16u);
+            lnv_text_layout_destroy(ly);
+            free(big);
+        }
+    }
+
+    /* 4. A tab that turns out wider beside the ellipsis than it was in its place: what has no width does not go one by one. */
+    {
+        const uint32_t n = 3000u;
+        char *big = (char *)malloc((size_t)n * 3u + 16u);
+        LnvTextMetrics tm;
+        uint32_t k;
+        size_t at;
+        LNV_REQUIRE(big != NULL);
+        memcpy(big, "aaaaaaa", 7u);
+        at = 7u;
+        for (k = 0u; k < n; ++k, at += 3u) memcpy(big + at, "\xE2\x80\x8B", 3u);
+        memcpy(big + at, "\tb", 2u);
+        ld.text = big;
+        ld.text_len = at + 2u;
+        ld.max_lines = 0u;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS_START;
+        for (ld.max_width = 20.0f; ld.max_width < 90.0f; ld.max_width += 5.0f) {
+            lnv_text_perf_reset_counters_();
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            lnv_text_layout_metrics(ly, &tm);
+            LNV_CHECK(tm.truncated);
+            LNV_CHECK(lnv_text_perf_layout_scan_steps_() <= (uint64_t)n * 16u);
+            lnv_text_layout_destroy(ly);
+        }
+        free(big);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+static void test_justify_rfc0045(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontSource src;
+    LnvFontCollectionDesc fcd;
+    size_t ttf_sz = 0u;
+    uint8_t *ttf = lnv_build_synth_multiscript_ttf("JustMulti", &ttf_sz);
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *ly = NULL, *ly_start = NULL;
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = ttf_sz;
+    fcd = lnv_font_collection_desc_default();
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "JustMulti";
+    st.size = 16.0f;
+    st.color = lnv_color8(20u, 20u, 20u, 255u);
+    ld.fonts = col;
+    ld.styles = &st;
+    ld.style_count = 1u;
+    ld.direction = LNV_TEXT_DIRECTION_LTR;
+    ld.wrap = LNV_TEXT_WRAP_WORD;
+    ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+
+    /* Invalid align enum still rejected. */
+    ld.text = "hello world";
+    ld.text_len = 11u;
+    ld.max_width = 200.0f;
+    ld.align = 6u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+
+    /* 1. Soft-wrapped Latin paragraph: soft-wrapped lines fill max_width (+-0.01), last line stays START,
+     *    hard-break-ended line stays START, caret/hit_test/selection/decoration match expanded positions. */
+    {
+        const char *txt = "alpha beta gamma delta\nhard break line\nlast short";
+        LnvTextMetrics tm;
+        LnvTextLine l0, l1, l2, l3;
+        LnvGlyphRun r0, r0s;
+        LnvTextDecorationRect dec;
+        LnvRect srects[8];
+        uint32_t sc;
+        LnvTextStyle st_u = st;
+        st_u.decoration = LNV_TEXT_UNDERLINE;
+        ld.styles = &st_u;
+        ld.text = txt;
+        ld.text_len = strlen(txt);
+        ld.max_width = 180.0f;
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_START;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_start) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+        ld.styles = &st;
+
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_REQUIRE(tm.line_count == 4u);
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_REQUIRE(lnv_text_layout_line(ly, 1u, &l1));
+        LNV_REQUIRE(lnv_text_layout_line(ly, 2u, &l2));
+        LNV_REQUIRE(lnv_text_layout_line(ly, 3u, &l3));
+
+        /* Line 0 is soft-wrapped -> fills max_width; line 1 ends with \n -> START; last line -> START. */
+        LNV_CHECK_NEAR(l0.x, 0.0f, 0.01f);
+        LNV_CHECK_NEAR(l0.width, 180.0f, 0.01f);
+        LNV_CHECK_NEAR(l1.x, 0.0f, 0.01f);
+        LNV_CHECK(l1.width < 179.0f);
+        LNV_CHECK_NEAR(l2.x, 0.0f, 0.01f);
+        LNV_CHECK(l2.width < 179.0f);
+        LNV_CHECK_NEAR(l3.x, 0.0f, 0.01f);
+        LNV_CHECK(l3.width < 179.0f);
+
+        /* Inside Latin words, inter-letter spacing is unchanged vs START; only spaces grew. */
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+        LNV_REQUIRE(lnv_text_layout_run(ly_start, 0u, &r0s));
+        LNV_REQUIRE(r0.glyph_count == r0s.glyph_count && r0.glyph_count >= 10u);
+        LNV_CHECK_NEAR(r0.positions[1].x - r0.positions[0].x, r0s.positions[1].x - r0s.positions[0].x, 0.01f);
+        LNV_CHECK_NEAR(r0.positions[4].x - r0.positions[3].x, r0s.positions[4].x - r0s.positions[3].x, 0.01f);
+        /* 'b' (index 6, after "alpha ") moved right relative to START. */
+        LNV_CHECK(r0.positions[6].x > r0s.positions[6].x + 1.0f);
+
+        /* Selection rect & underline decoration of line 0 span [0, 180]. */
+        sc = lnv_text_layout_selection_rects(ly, l0.start, l0.end, srects, 8u);
+        LNV_REQUIRE(sc >= 1u);
+        LNV_CHECK_NEAR(srects[0].x, 0.0f, 0.01f);
+        LNV_CHECK_NEAR(srects[0].w, 180.0f, 0.01f);
+        LNV_REQUIRE(lnv_text_layout_decoration(ly, 0u, &dec));
+        LNV_CHECK_NEAR(dec.rect.x, 0.0f, 0.01f);
+        LNV_CHECK_NEAR(dec.rect.w, 180.0f, 0.01f);
+
+        /* Caret & hit_test at right-shifted word ("beta", offset 6) match its stretched x. */
+        {
+            LnvTextCaret c_beta, c_end;
+            LnvTextPosition hp;
+            LnvTextPosition p_beta = {6u, LNV_TEXT_AFFINITY_DOWNSTREAM};
+            LnvTextPosition p_end = {l0.end, LNV_TEXT_AFFINITY_UPSTREAM};
+            lnv_text_layout_caret(ly, p_beta, &c_beta);
+            LNV_CHECK_NEAR(c_beta.primary.x, r0.positions[6].x, 0.02f);
+            lnv_text_layout_caret(ly, p_end, &c_end);
+            LNV_CHECK_NEAR(c_end.primary.x, 180.0f, 0.02f);
+            LNV_REQUIRE(lnv_text_layout_hit_test(ly, lnv_vec2(r0.positions[6].x + 2.0f, l0.baseline), &hp));
+            LNV_CHECK_EQ_U64(hp.offset, 6u);
+        }
+
+        lnv_text_layout_destroy(ly_start);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 2. Consecutive spaces, NBSP (U+00A0), and Ethiopic wordspace (U+1361) all stretch equally. */
+    {
+        const char *txt = "aa  bb  cc dd ee ff gg";
+        LnvTextLine l0;
+        LnvGlyphRun r0;
+        ld.text = txt;
+        ld.text_len = strlen(txt);
+        ld.max_width = 140.0f;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_CHECK_NEAR(l0.width, 140.0f, 0.01f);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+        /* Two consecutive spaces at indices 2 and 3 both got the same expanded advance. */
+        LNV_CHECK_NEAR(r0.positions[3].x - r0.positions[2].x, r0.positions[4].x - r0.positions[3].x, 0.01f);
+        lnv_text_layout_destroy(ly);
+
+        /* NBSP and U+1361 inside a soft-wrapped line. */
+        {
+            const char *txt_sp = "aa\xC2\xA0" "bb\xE1\x8D\xA1" "cc ddddddddd";
+            ld.text = txt_sp;
+            ld.text_len = strlen(txt_sp);
+            ld.max_width = 120.0f;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+            LNV_CHECK_NEAR(l0.width, 120.0f, 0.01f);
+            lnv_text_layout_destroy(ly);
+        }
+    }
+
+    /* 3. Ellipsized line, WRAP_NONE, max_width==0, and single over-wide word all stay START. */
+    {
+        const char *txt = "alpha beta gamma delta epsilon";
+        LnvTextLine l0;
+        ld.text = txt;
+        ld.text_len = strlen(txt);
+        ld.max_width = 140.0f;
+        ld.max_lines = 1u;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_CHECK(l0.width < 139.0f);
+        lnv_text_layout_destroy(ly);
+
+        ld.max_lines = 0u;
+        ld.overflow = LNV_TEXT_OVERFLOW_CLIP;
+        ld.wrap = LNV_TEXT_WRAP_NONE;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_CHECK_NEAR(l0.x, 0.0f, 0.01f);
+        lnv_text_layout_destroy(ly);
+
+        ld.wrap = LNV_TEXT_WRAP_WORD;
+        ld.max_width = 0.0f;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_CHECK_NEAR(l0.x, 0.0f, 0.01f);
+        lnv_text_layout_destroy(ly);
+
+        /* Single over-wide Latin word (no spaces, no CJK) breaks mid-word -> 0 opportunities -> START. */
+        ld.text = "Supercalifragilisticexpialidocious";
+        ld.text_len = strlen(ld.text);
+        ld.max_width = 90.0f;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_CHECK(l0.width < 89.5f);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 4. Tab on a soft-wrapped line: only text AFTER the last tab justifies; runs before tab stay fixed. */
+    {
+        const char *txt = "a b\tc d e f g h i j";
+        LnvTextLine l0;
+        LnvGlyphRun r0, r0s;
+        ld.text = txt;
+        ld.text_len = strlen(txt);
+        ld.max_width = 160.0f;
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_START;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_start) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_CHECK_NEAR(l0.width, 160.0f, 0.01f);
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+        LNV_REQUIRE(lnv_text_layout_run(ly_start, 0u, &r0s));
+        /* "a b" before '\t' did not stretch at all. */
+        LNV_REQUIRE(r0.glyph_count == r0s.glyph_count && r0.glyph_count == 3u);
+        LNV_CHECK_NEAR(r0.positions[2].x, r0s.positions[2].x, 0.01f);
+        lnv_text_layout_destroy(ly_start);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 5. CJK + Latin mixed: CJK-CJK and CJK-Latin expand; space sides do not double-count; Latin-Latin stays fixed. */
+    {
+        /* "文本ab cd 矢量文本矢量文本" */
+        const char *txt = "\xE6\x96\x87\xE6\x9C\xAC" "ab cd " "\xE7\x9F\xA2\xE9\x87\x8F\xE6\x96\x87\xE6\x9C\xAC\xE7\x9F\xA2\xE9\x87\x8F";
+        LnvTextLine l0;
+        LnvGlyphRun r0, r0s;
+        float g_cjk_cjk, g_cjk_lat, g_lat_lat, g_sp, g_lat_sp_base, g_cjk_cjk_base, g_cjk_lat_base, g_sp_base;
+        ld.text = txt;
+        ld.text_len = strlen(txt);
+        ld.max_width = 115.0f;
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_START;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_start) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_CHECK_NEAR(l0.width, 115.0f, 0.01f);
+
+        /* Run 0 is "文本" (2 CJK), Run 1 is "ab cd " (Latin + spaces), Run 2 is CJK.
+         * Check caret deltas directly across runs so run splits don't matter. */
+        {
+            LnvTextCaret c_wen, c_ben, c_a, c_b, c_sp, c_c;
+            LnvTextCaret s_wen, s_ben, s_a, s_b, s_sp, s_c;
+            LnvTextPosition p;
+            p.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+            p.offset = 0u;  lnv_text_layout_caret(ly, p, &c_wen); lnv_text_layout_caret(ly_start, p, &s_wen);
+            p.offset = 3u;  lnv_text_layout_caret(ly, p, &c_ben); lnv_text_layout_caret(ly_start, p, &s_ben);
+            p.offset = 6u;  lnv_text_layout_caret(ly, p, &c_a);   lnv_text_layout_caret(ly_start, p, &s_a);
+            p.offset = 7u;  lnv_text_layout_caret(ly, p, &c_b);   lnv_text_layout_caret(ly_start, p, &s_b);
+            p.offset = 8u;  lnv_text_layout_caret(ly, p, &c_sp);  lnv_text_layout_caret(ly_start, p, &s_sp);
+            p.offset = 9u;  lnv_text_layout_caret(ly, p, &c_c);   lnv_text_layout_caret(ly_start, p, &s_c);
+
+            g_cjk_cjk = (c_ben.primary.x - c_wen.primary.x) - (s_ben.primary.x - s_wen.primary.x);
+            g_cjk_lat = (c_a.primary.x - c_ben.primary.x) - (s_a.primary.x - s_ben.primary.x);
+            g_lat_lat = (c_b.primary.x - c_a.primary.x) - (s_b.primary.x - s_a.primary.x);
+            g_sp = (c_c.primary.x - c_sp.primary.x) - (s_c.primary.x - s_sp.primary.x);
+            g_lat_sp_base = (c_sp.primary.x - c_b.primary.x) - (s_sp.primary.x - s_b.primary.x);
+            g_cjk_cjk_base = g_cjk_cjk;
+            g_cjk_lat_base = g_cjk_lat;
+            g_sp_base = g_sp;
+
+            LNV_CHECK(g_cjk_cjk_base > 0.5f);
+            LNV_CHECK_NEAR(g_cjk_lat_base, g_cjk_cjk_base, 0.02f);
+            LNV_CHECK_NEAR(g_sp_base, g_cjk_cjk_base, 0.02f);
+            LNV_CHECK_NEAR(g_lat_lat, 0.0f, 0.01f);
+            LNV_CHECK_NEAR(g_lat_sp_base, 0.0f, 0.01f);
+        }
+        (void)r0;
+        (void)r0s;
+        lnv_text_layout_destroy(ly_start);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* 6. Arabic RTL paragraph: cursive joins inside Arabic words never stretch; only spaces stretch;
+     *    soft-wrapped line fills [0, max_width]; last RTL line aligns to START (right). */
+    {
+        /* Three Arabic words + fourth on line 2 (using codepoints 0x0627..0x064A in synth font). */
+        const char *ar =
+            "\xD8\xA7\xD8\xA8\xD8\xAA\xD8\xAB "
+            "\xD8\xAC\xD8\xAD\xD8\xAE\xD8\xAF "
+            "\xD8\xB0\xD8\xB1\xD8\xB2\xD8\xB3 "
+            "\xD8\xB4\xD8\xB5\xD8\xB6\xD8\xB7";
+        LnvTextLine l0, l1;
+        LnvGlyphRun r0, r0s;
+        ld.text = ar;
+        ld.text_len = strlen(ar);
+        ld.direction = LNV_TEXT_DIRECTION_RTL;
+        ld.max_width = 130.0f;
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_START;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_start) == LNV_OK);
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &l0));
+        LNV_REQUIRE(lnv_text_layout_line(ly, 1u, &l1));
+        LNV_CHECK_NEAR(l0.x, 0.0f, 0.01f);
+        LNV_CHECK_NEAR(l0.width, 130.0f, 0.01f);
+        /* Last RTL line stays aligned to START (right): x + width == max_width, x > 0. */
+        LNV_CHECK(l1.x > 1.0f);
+        LNV_CHECK_NEAR(l1.x + l1.width, 130.0f, 0.01f);
+
+        /* Inside each 4-letter Arabic word on line 0, letter spacing is identical to START (unbroken cursive). */
+        LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &r0));
+        LNV_REQUIRE(lnv_text_layout_run(ly_start, 0u, &r0s));
+        LNV_REQUIRE(r0.glyph_count == r0s.glyph_count && r0.glyph_count >= 9u);
+        LNV_CHECK_NEAR(r0.positions[1].x - r0.positions[0].x, r0s.positions[1].x - r0s.positions[0].x, 0.01f);
+        LNV_CHECK_NEAR(r0.positions[2].x - r0.positions[1].x, r0s.positions[2].x - r0s.positions[1].x, 0.01f);
+        LNV_CHECK_NEAR(r0.positions[3].x - r0.positions[2].x, r0s.positions[3].x - r0s.positions[2].x, 0.01f);
+        /* The word space between the two Arabic words (glyph 4 -> glyph 5) expanded. */
+        LNV_CHECK((r0.positions[5].x - r0.positions[4].x) > (r0s.positions[5].x - r0s.positions[4].x) + 1.0f);
+
+        lnv_text_layout_destroy(ly_start);
+        lnv_text_layout_destroy(ly);
+    }
+
+    /* What takes no room (U+200B: a line may end here) is not a second place between the same two characters. */
+    {
+        static const char k_plain[] = "\xE4\xB8\x80\xE4\xB8\x81\xE4\xB8\x83\xE4\xB8\x82\xE4\xB8\x83\xE4\xB8\x81\xE4\xB8\x80\xE4\xB8\x82";
+        char marked[sizeof(k_plain) + 6u];
+        LnvTextLine lp, lm;
+        uint32_t k;
+        memcpy(marked, k_plain, 6u);
+        memcpy(marked + 6u, "\xE2\x80\x8B\xE2\x80\x8B", 6u);
+        memcpy(marked + 12u, k_plain + 6u, sizeof(k_plain) - 6u);
+        ld.direction = LNV_TEXT_DIRECTION_LTR;
+        ld.align = LNV_TEXT_ALIGN_JUSTIFY;
+        ld.max_width = 60.0f;
+        ld.text = k_plain;
+        ld.text_len = sizeof(k_plain) - 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly_start) == LNV_OK);
+        ld.text = marked;
+        ld.text_len = sizeof(k_plain) + 5u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_line(ly_start, 0u, &lp));
+        LNV_REQUIRE(lnv_text_layout_line(ly, 0u, &lm));
+        LNV_REQUIRE(lp.end >= 9u && lm.end == lp.end + 6u);
+        LNV_CHECK_NEAR(lp.width, 60.0f, 0.01f);
+        LNV_CHECK_NEAR(lm.width, 60.0f, 0.01f);
+        for (k = 0u; k < lp.end; k += 3u) {
+            LnvTextPosition pos;
+            LnvTextCaret cp, cm;
+            pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+            pos.offset = k;
+            lnv_text_layout_caret(ly_start, pos, &cp);
+            pos.offset = k < 6u ? k : k + 6u;
+            lnv_text_layout_caret(ly, pos, &cm);
+            LNV_CHECK_NEAR(cm.primary.x, cp.primary.x, 0.02f);
+        }
+        lnv_text_layout_destroy(ly_start);
+        lnv_text_layout_destroy(ly);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -5231,7 +6360,11 @@ LNV_TEST_SUITE(text_core) = {
     {"text.boundaries_uax29", test_boundaries_uax29},
     {"text.layout_validate", test_layout_validate},
     {"text.layout_line_height_align_tabs_decorations", test_layout_line_height_align_tabs_decorations},
+    {"text.decorations_rfc0045", test_decorations_rfc0045},
     {"text.layout_wrap_ellipsis_notdef", test_layout_wrap_ellipsis_notdef},
+    {"text.ellipsis_placement_and_oracle", test_ellipsis_placement_and_oracle},
+    {"text.ellipsis_caret_and_64k", test_ellipsis_caret_and_64k},
+    {"text.justify_rfc0045", test_justify_rfc0045},
     {"text.letter_spacing_and_ligatures", test_letter_spacing_and_ligatures},
     {"text.layout_bidi_and_linebreak_modes", test_layout_bidi_and_linebreak_modes},
     {"text.layout_concurrent_tsan", test_layout_concurrent_tsan},

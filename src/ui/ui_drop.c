@@ -29,17 +29,6 @@ bool lnv_uidrag_is_over_(const LnvUi *ui, const LnvUiDrag_ *d)
     return (d->system || !d->under) && lnv_uidrag_in_viewport_(ui, d->over_viewport, d->pos);
 }
 
-LnvVec2 lnv_uidrag_point_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 pos)
-{
-    uint32_t guard = 0u;
-    if (ui->ime_pan_y == 0.0f) return pos;
-    while (n != NULL && n->self_handle.id != ui->root.id && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        n = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
-    }
-    if (n != NULL) pos.y -= ui->ime_pan_y; /* popups and other windows do not move with the main tree */
-    return pos;
-}
-
 /* ==== Types ================================================================================== */
 
 static char lnv_uidrag_lower_(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
@@ -158,7 +147,7 @@ static void lnv_uidrag_tell_leave_(LnvUi *ui, LnvNode node, LnvVec2 pos)
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return;
     (void)lnv_uiev_dispatch_internal_(ui, node, LNV_UI_EVENT_DRAG_LEAVE, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
-                                      own == NULL || !own->by_key, lnv_uidrag_point_(ui, n, pos), NULL, NULL);
+                                      own == NULL || !own->by_key, pos, NULL, NULL);
 }
 
 /* onDragLeave for one of `asks`, which is taken off first. */
@@ -358,7 +347,7 @@ void lnv_uidrag_ask_(LnvUi *ui, LnvUiDrag_ *d, size_t index, LnvDragOverFlags fl
     d->answer = e->proposed;
     d->answer_type = d->offered = e->offered;
     handled = lnv_uiev_dispatch_internal_(ui, node, LNV_UI_EVENT_DRAG_OVER, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
-                                          content == NULL || !content->by_key, lnv_uidrag_point_(ui, n, d->pos), NULL, &a);
+                                          content == NULL || !content->by_key, d->pos, NULL, &a);
     d->asking = 0u;
     if (d->over_serial == serial) {
         e = LNV_VEC_AT(&d->asks, LnvUiDropAsk_, index);
@@ -452,7 +441,7 @@ bool lnv_uidrag_look_(LnvUi *ui, LnvUiDrag_ *d, bool ask)
         bool changed;
         if (n == NULL) continue; /* the entry of a node that is gone goes with the next search */
         memset(&now_at, 0, sizeof(now_at));
-        now_at.at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
+        now_at.at = lnv_uiev_vp_to_local_(ui, n, d->pos);
         if ((i < itself && chain[i].id != d->content->source.id) ||
             !lnv_uidrag_wants_(ui, d, n, e, &now_at) ||
             !lnv_uidrag_place_(ui, d, n, now_at.at, &now_at.place, &now_at.mark, &now_at.own_mark)) {
@@ -691,7 +680,7 @@ LnvUiDropped_ lnv_uidrag_deliver_(LnvUi *ui, LnvUiDrag_ *d, const LnvDropInput *
     d->head.unheard = 0u;
     handlers = lnv_uiev_count_handlers_(ui, ask.node, LNV_UI_EVENT_DROP);
     handled = lnv_uiev_dispatch_internal_(ui, ask.node, LNV_UI_EVENT_DROP, LNV_ROUTING_DIRECT, lnv_uidrag_now_(ui),
-                                          p == NULL || !p->by_key, lnv_uidrag_point_(ui, n, pos), NULL, &a);
+                                          p == NULL || !p->by_key, pos, NULL, &a);
     d->asking = 0u;
     /* Without anybody who takes it nothing has been taken, and the source must not delete its original. */
     if (ask.text && ask.type == ask.offered && !handled) { /* of another type is what the application has asked for */
@@ -754,7 +743,7 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
         else if (d->target.id == cur.id && lnv_uidrag_text_scroll_(ui, n) != NULL) hooks = lnv_uidrag_text_scroll_(ui, n);
         if (hooks != NULL && hooks->scroll_range != NULL && hooks->scroll_by != NULL) {
             LnvRect area = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
-            LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos));
+            LnvVec2 at = lnv_uiev_vp_to_local_(ui, n, d->pos);
             LnvUiScrollRange_ range;
             float push[2], scale = lnv_ui_effective_content_scale_(ui, cur);
             double px = scale > 0.0f ? 1.0 / (double)scale : 1.0;
@@ -828,7 +817,7 @@ void lnv_uidrag_spring_(LnvUi *ui, LnvUiDrag_ *d)
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
         rows = lnv_uidrag_rows_(ui, n);
         if (n == NULL) break;
-        if (rows != NULL && rows->closed != NULL) what = rows->closed(ui, n, lnv_uiev_vp_to_local_(ui, n, lnv_uidrag_point_(ui, n, d->pos)));
+        if (rows != NULL && rows->closed != NULL) what = rows->closed(ui, n, lnv_uiev_vp_to_local_(ui, n, d->pos));
         if (what != 0u) break;
         cur = n->parent;
     }

@@ -217,7 +217,20 @@ static void ct_build_line_boxes(const LnvTextLayout *layout, uint32_t line_idx, 
         float pen_x;
 
         if (run->pub.line > line_idx) break;
-        if (run->is_ellipsis || run->pub.glyph_count == 0u) continue;
+        if (run->is_ellipsis) {
+            if (run->pub.text_end > run->pub.text_start) {
+                CtClusterBox_ bx;
+                bx.b_start = run->pub.text_start;
+                bx.b_end = run->pub.text_end;
+                bx.x0 = run->x_min;
+                bx.x1 = run->x_max;
+                bx.bidi_level = run->pub.bidi_level;
+                bx.rtl = (run->pub.bidi_level & 1u) != 0u;
+                (void)ct_boxlist_push(bl, &bx);
+            }
+            continue;
+        }
+        if (run->pub.glyph_count == 0u) continue;
         rtl = (run->pub.bidi_level & 1u) != 0u;
         g0 = run->glyph_offset;
         ng = run->pub.glyph_count;
@@ -433,6 +446,7 @@ static uint32_t ct_find_visual_slot(const LnvTextLine *ln, const CtBoxList_ *bl,
     uint32_t i;
     int32_t up_slot = -1;
     int32_t down_slot = -1;
+    int32_t inside_slot = -1;
 
     for (i = 0u; i < bl->count; ++i) {
         const CtClusterBox_ *bx = &bl->items[i];
@@ -441,6 +455,9 @@ static uint32_t ct_find_visual_slot(const LnvTextLine *ln, const CtBoxList_ *bl,
         }
         if (bx->b_start == offset) {
             down_slot = bx->rtl ? (int32_t)(i + 1u) : (int32_t)i;
+        }
+        if (bx->b_start < offset && offset < bx->b_end) {
+            inside_slot = bx->rtl ? (int32_t)(i + 1u) : (int32_t)i;
         }
     }
 
@@ -451,6 +468,7 @@ static uint32_t ct_find_visual_slot(const LnvTextLine *ln, const CtBoxList_ *bl,
         if (down_slot >= 0) return (uint32_t)down_slot;
         if (up_slot >= 0) return (uint32_t)up_slot;
     }
+    if (inside_slot >= 0) return (uint32_t)inside_slot;
     /* Fallback: trailing space or empty line -> visual logical end of line */
     return ln->rtl ? 0u : bl->count;
 }
@@ -575,8 +593,8 @@ void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position
     const LnvTextLine *ln;
     float top, h;
     CtBoxList_ bl;
-    bool has_up = false, has_down = false;
-    float x_up = 0.0f, x_down = 0.0f;
+    bool has_up = false, has_down = false, has_inside = false;
+    float x_up = 0.0f, x_down = 0.0f, x_inside = 0.0f;
     float primary_x = 0.0f, secondary_x = 0.0f;
     bool has_secondary = false;
 
@@ -602,6 +620,10 @@ void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position
             x_down = bx->rtl ? bx->x1 : bx->x0;
             has_down = true;
         }
+        if (bx->b_start < off && off < bx->b_end) {
+            x_inside = bx->rtl ? bx->x1 : bx->x0;
+            has_inside = true;
+        }
     }
 
     if (has_up && has_down) {
@@ -622,6 +644,8 @@ void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position
         primary_x = x_up;
     } else if (has_down) {
         primary_x = x_down;
+    } else if (has_inside) {
+        primary_x = x_inside;
     } else if (bl.count > 0u) {
         /* End of line (e.g. after trailing spaces on soft wrap) */
         primary_x = ln->rtl ? bl.items[0].x0 : bl.items[bl.count - 1u].x1;
