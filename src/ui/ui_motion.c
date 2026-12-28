@@ -110,6 +110,7 @@ typedef struct LnvUiMotRowList_ {
 typedef struct LnvUiMotRect_ {
     LnvNode node;
     LnvRect rect;
+    float shift;             /* of rect.y, because of `sticky` */
 } LnvUiMotRect_;
 
 typedef struct LnvUiMotMoveReq_ {
@@ -243,11 +244,12 @@ static bool mot_reduced_(const LnvUi *ui)
     return ui->anim_driver != NULL && lnv_anim_driver_reduced_motion(ui->anim_driver);
 }
 
-static LNV_UI_NOINLINE_ void mot_push_hidden_(LnvUiMotion_ *m, LnvNode node, LnvRect rect)
+static LNV_UI_NOINLINE_ void mot_push_hidden_(const LnvUi *ui, LnvUiMotion_ *m, const LnvUiNode_ *n)
 {
     LnvUiMotRect_ hr;
-    hr.node = node;
-    hr.rect = rect;
+    hr.node = n->self_handle;
+    hr.rect = n->layout.bounds;
+    hr.shift = lnv_uisticky_shift_(ui, n);
     (void)lnv_vec_push(&m->hidden, &hr);
 }
 
@@ -663,8 +665,9 @@ static LNV_UI_NOINLINE_ void mot_sweep_exits_(LnvUi *ui, LnvUiMotion_ *m)
     m->exits.count = kept;
 }
 
+/* `shift`: how much of box.y is because of `sticky`; the node may not know any more. */
 static LNV_UI_NOINLINE_ bool mot_start_exit_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNode_ *n,
-                                             LnvNode parent, LnvViewportId vp, LnvRect box,
+                                             LnvNode parent, LnvViewportId vp, LnvRect box, float shift,
                                              bool is_live, bool is_popup, bool has_scrim, LnvColor8 scrim_col)
 {
     LnvUiMotEfx_ efx;
@@ -679,7 +682,7 @@ static LNV_UI_NOINLINE_ bool mot_start_exit_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNo
     if (idx != UINT32_MAX) {
         LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
         if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
-            box = lnv_rect(e->sp[0].cur, e->sp[1].cur + lnv_uisticky_shift_(ui, n), fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
+            box = lnv_rect(e->sp[0].cur, e->sp[1].cur + shift, fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
         }
         if ((e->kinds & LNV_MOT_K_ENTER) != 0u) { start_p = e->p; from_enter = true; }
         mot_remove_(ui, m, idx);
@@ -1031,6 +1034,7 @@ static LNV_UI_NOINLINE_ void mot_start_move_(LnvUi *ui, LnvUiMotion_ *m, LnvUiNo
         const LnvUiClassEntry_ *pc = pn != NULL ? lnv_uireg_class_by_slot_(ui, pn->class_slot) : NULL;
         if (pc != NULL && pc->hooks != NULL && pc->hooks->scroll_range != NULL) slide = false;
     }
+    if (lnv_uisticky_shift_(ui, n) != 0.0f) slide = false; /* it is stuck now, wherever the layout has put it */
     if (!slide) { /* and a motion that it has is in the coordinates of the place it was in */
         if (idx != UINT32_MAX) {
             LnvUiMotionEntry_ *e = &((LnvUiMotionEntry_ *)m->entries.data)[idx];
@@ -1248,7 +1252,7 @@ static void lnv_uimotion_end_layout_(LnvUi *ui)
             (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u)) {
             const LnvUiNode_ *pn = lnv_ui_get_node_(ui, n->parent);
             if (pn != NULL && mot_visible_now_(ui, pn)) {
-                (void)mot_start_exit_(ui, m, n, n->parent, lnv_ui_node_viewport_(ui, hr->node), hr->rect,
+                (void)mot_start_exit_(ui, m, n, n->parent, lnv_ui_node_viewport_(ui, hr->node), hr->rect, hr->shift,
                                       true, false, false, lnv_color8(0u, 0u, 0u, 0u));
             }
         }
@@ -1311,7 +1315,7 @@ static void lnv_uimotion_on_visibility_(LnvUi *ui, LnvUiNode_ *n, uint8_t old_vi
             mot_collect_fly_out_rec_(ui, m, n, lnv_ui_node_viewport_(ui, n->self_handle),
                                      lnv_node_window_bounds(ui, n->self_handle), false);
         }
-        mot_push_hidden_(m, n->self_handle, n->layout.bounds);
+        mot_push_hidden_(ui, m, n);
     }
 }
 
@@ -1349,7 +1353,7 @@ static bool lnv_uimotion_on_node_destroy_(LnvUi *ui, LnvNode node, LnvNode old_p
         m->head.allow_row_exit = false; /* for this one */
     }
     if (!was_visible || pn == NULL || (pn->flags & (LNV_UI_NODE_FLAG_DESTROYING | LNV_UI_NODE_FLAG_TEARDOWN)) != 0u ||
-        !mot_start_exit_(ui, m, n, old_parent, vp, local_bounds, false, false, false, lnv_color8(0u, 0u, 0u, 0u))) {
+        !mot_start_exit_(ui, m, n, old_parent, vp, local_bounds, local_bounds.y - n->layout.bounds.y, false, false, false, lnv_color8(0u, 0u, 0u, 0u))) {
         return false;
     }
     n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_EXITING;
@@ -1401,7 +1405,7 @@ static void lnv_uimotion_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_p
         lnv_uimotion_forget_(ui, n->self_handle); /* kept for another row of the list */
         return;
     }
-    mot_push_hidden_(m, n->self_handle, n->layout.bounds);
+    mot_push_hidden_(ui, m, n);
     if ((n->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u &&
         (n->layout.motion_flags & LNV_UI_MOT_REPARENTED) == 0u &&
         ((n->layout_cache.flags & LNV_UI_HOT_FLAG_MOTION) != 0u ||
@@ -1411,7 +1415,7 @@ static void lnv_uimotion_on_node_detach_(LnvUi *ui, LnvUiNode_ *n, LnvNode old_p
         rep.node = n->self_handle;
         rep.old_vp = old_vp;
         rep.reparented = 1u;
-        (void)mot_read_active_sp_(m, n, LNV_MOT_K_MOVE, win_bounds, &rep.rect, rep.vel);
+        if (mot_read_active_sp_(m, n, LNV_MOT_K_MOVE, win_bounds, &rep.rect, rep.vel)) rep.rect.y += lnv_uisticky_shift_(ui, n);
         if (lnv_vec_push(&m->moved, &rep) == LNV_OK) n->layout.motion_flags |= (uint8_t)LNV_UI_MOT_REPARENTED;
     }
 }
@@ -1432,7 +1436,7 @@ static void lnv_uimotion_on_popup_close_(LnvUi *ui, const LnvUiPopupEntry_ *pe, 
     if ((cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u) {
         mot_collect_fly_out_rec_(ui, m, cn, pe->viewport, wb, false);
     }
-    mot_push_hidden_(m, pe->content, cn->layout.bounds);
+    mot_push_hidden_(ui, m, cn);
     if ((cn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u && mot_find_exit_(m, cn) == SIZE_MAX) {
         LnvColor8 scrim = lnv_color8(0u, 0u, 0u, 89u);
         bool has_scrim = (pe->flags & LNV_POPUP_SCRIM) != 0u;
@@ -1443,7 +1447,7 @@ static void lnv_uimotion_on_popup_close_(LnvUi *ui, const LnvUiPopupEntry_ *pe, 
                 scrim = tv.u.color;
             }
         }
-        (void)mot_start_exit_(ui, m, cn, cn->parent, pe->viewport, wb, true, true, has_scrim, scrim);
+        (void)mot_start_exit_(ui, m, cn, cn->parent, pe->viewport, wb, 0.0f, true, true, has_scrim, scrim);
     }
 }
 

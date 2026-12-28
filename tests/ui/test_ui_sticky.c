@@ -1902,6 +1902,390 @@ static void test_sticky_list_scroll_draw_hit_motion_drop_sem(void)
     st_gpu_close_(&f);
 }
 
+/* ---- What the Review of Batch 20 Has Found ---------------------------------------------------- */
+
+typedef struct StPage_ {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode sv, col;
+    int64_t now;
+} StPage_;
+
+static LnvNode st_page_add_(StPage_ *t, LnvWidgetClassId widget, LnvNode parent, float height)
+{
+    LnvNode n = {0u};
+    LNV_CHECK_OK(lnv_node_create(t->ui, widget, &n));
+    if (height > 0.0f) LNV_CHECK_OK(lnv_node_set_length(t->ui, n, LNV_PROP_HEIGHT, lnv_length_dp(height)));
+    LNV_CHECK_OK(lnv_node_append(t->ui, parent, n));
+    return n;
+}
+
+static void st_page_stick_(StPage_ *t, LnvNode n, uint32_t mode, float offset)
+{
+    LNV_CHECK_OK(lnv_node_set_enum(t->ui, n, LNV_PROP_STICKY, mode));
+    LNV_CHECK_OK(lnv_node_set_float(t->ui, n, LNV_PROP_STICKY_OFFSET, offset));
+}
+
+static void st_page_open_(StPage_ *t, float height)
+{
+    memset(t, 0, sizeof(*t));
+    LNV_REQUIRE(lnv_context_create(NULL, &t->ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(t->ctx, NULL, &t->ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(t->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_list_view(t->ui) == LNV_OK);
+    t->sv = st_page_add_(t, LNV_WIDGET_SCROLL_VIEW, lnv_ui_root(t->ui), height);
+    t->col = st_page_add_(t, LNV_WIDGET_COLUMN, t->sv, 0.0f);
+}
+
+static void st_page_frame_(StPage_ *t)
+{
+    t->now += 16LL * LNV_NS_PER_MS;
+    st_frame_(t->ui, 400.0f, 400.0f, 1.0f, t->now);
+}
+
+static float st_page_offset_(const StPage_ *t, LnvNode sv)
+{
+    LnvValue v;
+    LNV_CHECK_OK(lnv_node_get(t->ui, sv, LNV_PROP_SCROLL_OFFSET, &v));
+    return v.u.vec2.y;
+}
+
+static float st_page_top_(const StPage_ *t, LnvNode n)
+{
+    return lnv_node_window_bounds(t->ui, n).y;
+}
+
+static void st_page_close_(StPage_ *t)
+{
+    lnv_ui_destroy(t->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(t->ctx), 0u);
+    lnv_context_destroy(t->ctx);
+}
+
+/* A ScrollView in the page scrolls, and then the page does not have to: also if there is something sticky, wherever that is. */
+static void test_sticky_view_in_a_view(void)
+{
+    uint32_t bar, i;
+    for (bar = 0u; bar < 2u; ++bar) {
+        StPage_ t;
+        LnvNode inner, in_col, last = {0u}, foot;
+        st_page_open_(&t, 300.0f);
+        inner = st_page_add_(&t, LNV_WIDGET_SCROLL_VIEW, t.col, 200.0f);
+        in_col = st_page_add_(&t, LNV_WIDGET_COLUMN, inner, 0.0f);
+        for (i = 0u; i < 40u; ++i) last = st_page_add_(&t, LNV_WIDGET_BUTTON, in_col, 40.0f);
+        (void)st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 3000.0f);
+        foot = st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 20.0f);
+        if (bar != 0u) st_page_stick_(&t, foot, LNV_PROP_STICKY_TOP, 0.0f);
+        st_page_frame_(&t);
+        LNV_CHECK(lnv_ui_move_focus(t.ui, LNV_FOCUS_PREV));   /* to the last one */
+        LNV_CHECK_EQ_U64(lnv_ui_focused(t.ui).id, last.id);
+        st_page_frame_(&t);
+        LNV_CHECK(st_page_offset_(&t, inner) == 1400.0f);
+        LNV_CHECK(st_page_offset_(&t, t.sv) == 0.0f);
+        LNV_CHECK(st_page_top_(&t, last) == 160.0f);
+        st_page_close_(&t);
+    }
+}
+
+/* Tab is pressed faster than there are frames. */
+static void test_sticky_tabs_in_one_frame(void)
+{
+    uint32_t bar, i;
+    for (bar = 0u; bar < 2u; ++bar) {
+        StPage_ t;
+        LnvNode b[20];
+        LnvEvent ev;
+        st_page_open_(&t, 200.0f);
+        if (bar != 0u) st_page_stick_(&t, st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 20.0f), LNV_PROP_STICKY_TOP, 0.0f);
+        for (i = 0u; i < 20u; ++i) b[i] = st_page_add_(&t, LNV_WIDGET_BUTTON, t.col, 40.0f);
+        st_page_frame_(&t);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = t.now;
+        ev.u.key.key = LNV_KEY_TAB;
+        for (i = 0u; i < 8u; ++i) LNV_CHECK_OK(lnv_ui_push_event(t.ui, &ev));
+        st_page_frame_(&t);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(t.ui).id, b[7].id);
+        LNV_CHECK(st_page_top_(&t, b[7]) == 160.0f);   /* just far enough, as with one in each frame */
+        st_page_close_(&t);
+    }
+}
+
+static LnvResult st_page_row_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out)
+{
+    LnvNode b = {0u};
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, out));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &b));
+    return lnv_node_append(ui, *out, b);
+}
+
+static void st_page_bind_(LnvUi *ui, LnvNode node, const LnvListModel *lm, uint32_t i, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(node);
+    LNV_UNUSED(lm);
+    LNV_UNUSED(i);
+    LNV_UNUSED(user);
+}
+
+/* The page stays where it is for a row that is beyond the edge of its list, and for what is in another window. */
+static void test_sticky_page_stays(void)
+{
+    StPage_ t;
+    LnvNode list, pane, b[4];
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    LnvUiViewportMetrics vm = lnv_ui_viewport_metrics_default();
+    LnvViewportId second = LNV_VIEWPORT_MAIN;
+    StRows_ *m = (StRows_ *)calloc(1u, sizeof(StRows_));
+    uint32_t i;
+
+    LNV_REQUIRE(m != NULL);
+    m->base.vtbl = &st_rows_vtbl_;
+    m->rng = 7u;
+    for (m->n = 0u; m->n < 60u; ++m->n) m->r[m->n] = st_rows_new_(m);
+    st_page_open_(&t, 300.0f);
+    list = st_page_add_(&t, LNV_WIDGET_LIST_VIEW, t.col, 200.0f);
+    LNV_CHECK_OK(lnv_node_set_float(t.ui, list, LNV_PROP_ITEM_EXTENT, 34.0f));
+    del.create_item = st_page_row_;
+    del.bind_item = st_page_bind_;
+    LNV_CHECK_OK(lnv_list_view_set_delegate(t.ui, list, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(t.ui, list, &m->base));
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 1000.0f);
+    st_page_frame_(&t);
+    st_page_frame_(&t);
+    for (i = 0u; i < 9u; ++i) {
+        LNV_CHECK(lnv_ui_move_focus(t.ui, LNV_FOCUS_NEXT));
+        st_page_frame_(&t);
+        LNV_CHECK(st_page_offset_(&t, t.sv) == 0.0f);
+    }
+    st_page_close_(&t);
+
+    st_page_open_(&t, 200.0f);
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 300.0f);
+    pane = st_page_add_(&t, LNV_WIDGET_COLUMN, t.col, 0.0f);
+    for (i = 0u; i < 4u; ++i) b[i] = st_page_add_(&t, LNV_WIDGET_BUTTON, pane, 100.0f);
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 900.0f);
+    vm.width = 300.0f;
+    vm.height = 500.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(t.ui, pane, "Two", lnv_rect(0.0f, 0.0f, 300.0f, 500.0f), &vm, &second) == LNV_OK);
+    st_page_frame_(&t);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(t.ui, t.sv, lnv_vec2(0.0f, 400.0f), false));
+    LNV_CHECK_OK(lnv_ui_set_active_viewport(t.ui, second));
+    st_page_frame_(&t);
+    for (i = 0u; i < 5u; ++i) {
+        LNV_CHECK(lnv_ui_move_focus(t.ui, LNV_FOCUS_NEXT));
+        st_page_frame_(&t);
+        LNV_CHECK(st_page_offset_(&t, t.sv) == 400.0f);
+    }
+    LNV_CHECK(lnv_ui_focused(t.ui).id == b[0].id || lnv_ui_focused(t.ui).id == b[1].id);
+    st_page_close_(&t);
+    free(m);
+}
+
+/* A header that is being pushed out goes under a bar that is stuck above it: a button in it cannot be seen there. */
+static void test_sticky_header_under_a_bar(void)
+{
+    StPage_ t;
+    LnvNode bar, bar_button, sec, hdr, button, next, below;
+    float y;
+    st_page_open_(&t, 300.0f);
+    bar = st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 40.0f);
+    st_page_stick_(&t, bar, LNV_PROP_STICKY_TOP, 0.0f);
+    bar_button = st_page_add_(&t, LNV_WIDGET_BUTTON, bar, 28.0f);
+    sec = st_page_add_(&t, LNV_WIDGET_COLUMN, t.col, 0.0f);
+    hdr = st_page_add_(&t, LNV_WIDGET_PANEL, sec, 40.0f);
+    st_page_stick_(&t, hdr, LNV_PROP_STICKY_TOP, 40.0f);
+    button = st_page_add_(&t, LNV_WIDGET_BUTTON, hdr, 28.0f);
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, sec, 200.0f);
+    next = st_page_add_(&t, LNV_WIDGET_COLUMN, t.col, 0.0f);
+    below = st_page_add_(&t, LNV_WIDGET_BUTTON, next, 40.0f);
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, next, 900.0f);
+    st_page_frame_(&t);
+    for (y = 190.0f; y <= 290.0f; y += 10.0f) {
+        LNV_CHECK_OK(lnv_scroll_view_scroll_to(t.ui, t.sv, lnv_vec2(0.0f, y), false));
+        st_page_frame_(&t);
+        LNV_CHECK_OK(lnv_node_focus(t.ui, below, LNV_FOCUS_PROGRAM));
+        LNV_CHECK(lnv_ui_move_focus(t.ui, LNV_FOCUS_PREV));
+        LNV_CHECK_EQ_U64(lnv_ui_focused(t.ui).id, button.id);
+        st_page_frame_(&t);
+        LNV_CHECK(st_page_top_(&t, button) >= st_page_top_(&t, bar) + 40.0f);
+        if (y == 190.0f) LNV_CHECK(st_page_offset_(&t, t.sv) == y);   /* it was seen */
+
+        /* But the bar is over the header: for a button in the bar there is nothing to do. */
+        LNV_CHECK_OK(lnv_scroll_view_scroll_to(t.ui, t.sv, lnv_vec2(0.0f, y), false));
+        st_page_frame_(&t);
+        LNV_CHECK(lnv_ui_move_focus(t.ui, LNV_FOCUS_PREV));
+        LNV_CHECK_EQ_U64(lnv_ui_focused(t.ui).id, bar_button.id);
+        LNV_CHECK(st_page_offset_(&t, t.sv) == y);
+    }
+    st_page_close_(&t);
+}
+
+/* Where the only red thing is that a page of 128 by 128 shows. */
+static bool st_red_(const StGpuFixture_ *f, uint32_t *out_from, uint32_t *out_to)
+{
+    uint32_t from, to, y;
+    for (from = 0u; from < ST_RT_H && st_gpu_px_(f, 40u, from).r < 100u; ++from) {}
+    for (to = from; to < ST_RT_H && st_gpu_px_(f, 40u, to).r >= 100u; ++to) {}
+    for (y = to; y < ST_RT_H; ++y) {
+        if (st_gpu_px_(f, 40u, y).r >= 100u) return false;
+    }
+    *out_from = from;
+    *out_to = to;
+    return to > from;
+}
+
+/* What fades out does that where it was seen: a group with its header, and a header that is on its way to another place while it
+ * is stuck. */
+static void test_sticky_fades_where_it_is(void)
+{
+    uint32_t how, slides;
+    for (slides = 0u; slides < 2u; ++slides) {
+        for (how = 0u; how < 3u; ++how) {   /* hidden, collapsed, destroyed */
+            StGpuFixture_ f;
+            LnvNode sv = {0u}, col = {0u}, sec = {0u}, above = {0u}, hdr = {0u}, body = {0u}, rest = {0u}, goes;
+            LnvNode *const parts[4] = {&above, &hdr, &body, &rest};
+            static const float k_heights[4] = {60.0f, 30.0f, 400.0f, 600.0f};
+            LnvValue red = lnv_value_brush(lnv_paint_solid(lnv_color8(240u, 0u, 0u, 255u)));
+            LnvValue fade = lnv_value_flags(1u /* fade */), v;
+            uint32_t i, from = 0u, to = 0u, was = 0u;
+
+            st_gpu_open_(&f);
+            LNV_REQUIRE(lnv_ui_enable_motion(f.ui) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &sec) == LNV_OK);
+            for (i = 0u; i < 4u; ++i) {   /* only the header is seen */
+                LNV_REQUIRE(lnv_node_create(f.ui, i == 1u ? LNV_WIDGET_PANEL : LNV_WIDGET_STACK, parts[i]) == LNV_OK);
+                LNV_CHECK_OK(lnv_node_set_length(f.ui, *parts[i], LNV_PROP_HEIGHT, lnv_length_dp(k_heights[i])));
+                LNV_CHECK_OK(lnv_node_append(f.ui, i == 3u ? col : sec, *parts[i]));
+            }
+            LNV_CHECK_OK(lnv_node_set(f.ui, hdr, LNV_PROP_BACKGROUND, &red));
+            st_set_thickness_(f.ui, hdr, LNV_PROP_BORDER_THICKNESS, lnv_thickness_all(0.0f));
+            LNV_CHECK_OK(lnv_node_insert_before(f.ui, col, sec, rest));
+            LNV_CHECK_OK(lnv_node_append(f.ui, sv, col));
+            LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), sv));
+            LNV_CHECK_OK(lnv_node_set_length(f.ui, sv, LNV_PROP_HEIGHT, lnv_length_dp(128.0f)));
+            LNV_CHECK_OK(lnv_node_set_enum(f.ui, hdr, LNV_PROP_STICKY, LNV_PROP_STICKY_TOP));
+            LNV_CHECK_OK(lnv_node_set_float(f.ui, hdr, LNV_PROP_STICKY_OFFSET, 50.0f));
+            goes = slides != 0u ? hdr : sec;
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_DURATION;
+            v.u.duration_ns = 4000LL * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_node_set(f.ui, goes, LNV_PROP_EXIT_MOTION, &fade));
+            LNV_CHECK_OK(lnv_node_set(f.ui, goes, LNV_PROP_MOTION_DURATION, &v));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, hdr, LNV_PROP_MOVE_MOTION, true));
+            st_gpu_draw_(&f);
+            if (slides != 0u) {   /* it begins to go down by 30 before it is stuck, and is nearly where it was for a long time */
+                LNV_CHECK_OK(lnv_node_set_length(f.ui, above, LNV_PROP_HEIGHT, lnv_length_dp(90.0f)));
+                st_gpu_draw_(&f);
+            }
+            LNV_CHECK_OK(lnv_scroll_view_scroll_to(f.ui, sv, lnv_vec2(0.0f, 200.0f), false));
+            st_gpu_draw_(&f);
+            LNV_CHECK(st_red_(&f, &was, &to));
+            if (slides == 0u) LNV_CHECK(was == 50u && to == 80u);
+            if (how == 2u) lnv_node_destroy(f.ui, goes);
+            else LNV_CHECK_OK(lnv_node_set_enum(f.ui, goes, LNV_PROP_VISIBILITY, how == 0u ? LNV_PROP_VISIBILITY_HIDDEN : LNV_PROP_VISIBILITY_COLLAPSED));
+            for (i = 0u; i < 2u; ++i) {
+                st_gpu_draw_(&f);
+                LNV_CHECK(st_red_(&f, &from, &to));
+                LNV_CHECK(to - from == 30u && from + 2u >= was && from <= was + 2u);
+            }
+            st_gpu_close_(&f);
+        }
+    }
+}
+
+/* What is above a stuck header gets higher: the header is where it was, also if it slides to its places. */
+static void test_sticky_stuck_does_not_slide(void)
+{
+    StPage_ t;
+    LnvNode above, hdr;
+    uint32_t i;
+    st_page_open_(&t, 200.0f);
+    LNV_REQUIRE(lnv_ui_enable_motion(t.ui) == LNV_OK);
+    above = st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 30.0f);
+    hdr = st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 20.0f);
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 900.0f);
+    st_page_stick_(&t, hdr, LNV_PROP_STICKY_TOP, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_bool(t.ui, hdr, LNV_PROP_MOVE_MOTION, true));
+    st_page_frame_(&t);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(t.ui, t.sv, lnv_vec2(0.0f, 200.0f), false));
+    st_page_frame_(&t);
+    LNV_CHECK_OK(lnv_node_set_length(t.ui, above, LNV_PROP_HEIGHT, lnv_length_dp(90.0f)));
+    for (i = 0u; i < 4u; ++i) {
+        st_page_frame_(&t);
+        LNV_CHECK(fabsf(lnv_uimotion_drawn_rect_(t.ui, lnv_ui_get_node_(t.ui, hdr), NULL).y - 200.0f) < 0.01f);
+    }
+    LNV_CHECK_OK(lnv_node_set_length(t.ui, above, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));   /* and now it is not stuck any more */
+    st_page_frame_(&t);
+    LNV_CHECK(fabsf(lnv_uimotion_drawn_rect_(t.ui, lnv_ui_get_node_(t.ui, hdr), NULL).y - 300.0f) < 0.01f);
+    LNV_CHECK_OK(lnv_node_set_length(t.ui, above, LNV_PROP_HEIGHT, lnv_length_dp(340.0f)));   /* so this is a slide */
+    st_page_frame_(&t);
+    LNV_CHECK(lnv_uimotion_drawn_rect_(t.ui, lnv_ui_get_node_(t.ui, hdr), NULL).y < 330.0f);
+    st_page_close_(&t);
+}
+
+/* A stuck header that is taken out and put in again at the same place is where it was: nothing slides. */
+static void test_sticky_put_in_again(void)
+{
+    StPage_ t;
+    LnvNode hdr, body;
+    st_page_open_(&t, 200.0f);
+    LNV_REQUIRE(lnv_ui_enable_motion(t.ui) == LNV_OK);
+    hdr = st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 20.0f);
+    body = st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 900.0f);
+    st_page_stick_(&t, hdr, LNV_PROP_STICKY_TOP, 0.0f);
+    LNV_CHECK_OK(lnv_node_set_bool(t.ui, hdr, LNV_PROP_MOVE_MOTION, true));
+    st_page_frame_(&t);
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(t.ui, t.sv, lnv_vec2(0.0f, 100.0f), false));
+    st_page_frame_(&t);
+    LNV_CHECK_OK(lnv_node_detach(t.ui, hdr));
+    LNV_CHECK_OK(lnv_node_insert_before(t.ui, t.col, hdr, body));
+    st_page_frame_(&t);
+    LNV_CHECK(fabsf(lnv_uimotion_drawn_rect_(t.ui, lnv_ui_get_node_(t.ui, hdr), NULL).y - 100.0f) < 1.0f);
+    st_page_frame_(&t);
+    LNV_CHECK(fabsf(lnv_uimotion_drawn_rect_(t.ui, lnv_ui_get_node_(t.ui, hdr), NULL).y - 100.0f) < 1.0f);
+    st_page_close_(&t);
+}
+
+/* A bar with a text field at the bottom comes up with the keyboard, and the page does not run to its end. */
+static void test_sticky_bar_and_keyboard(void)
+{
+    StPage_ t;
+    LnvNode bar, field;
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    float y;
+    uint32_t i;
+    st_page_open_(&t, 400.0f);
+    (void)st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 3000.0f);
+    bar = st_page_add_(&t, LNV_WIDGET_PANEL, t.col, 44.0f);
+    st_page_stick_(&t, bar, LNV_PROP_STICKY_BOTTOM, 0.0f);
+    field = st_page_add_(&t, LNV_WIDGET_TEXT_FIELD, bar, 0.0f);
+    LNV_CHECK_OK(lnv_ui_set_safe_area_mode(t.ui, LNV_SAFE_AREA_MANUAL));
+    st_page_frame_(&t);
+    LNV_CHECK(st_page_top_(&t, bar) == 356.0f);
+    LNV_CHECK_OK(lnv_node_focus(t.ui, field, LNV_FOCUS_POINTER));
+    st_page_frame_(&t);
+    in.ime.bottom = 160.0f;
+    in.ime_visible = true;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(t.ui, &in));
+    st_page_frame_(&t);
+    LNV_CHECK(st_page_top_(&t, bar) + 44.0f <= 240.0f);
+    y = st_page_offset_(&t, t.sv);
+    LNV_CHECK(y <= 160.0f + 12.0f);
+    for (i = 0u; i < 5u; ++i) st_page_frame_(&t);
+    LNV_CHECK(st_page_offset_(&t, t.sv) == y);
+    in.ime.bottom = 0.0f;
+    in.ime_visible = false;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(t.ui, &in));
+    st_page_frame_(&t);
+    LNV_CHECK(st_page_top_(&t, bar) == 356.0f);
+    st_page_close_(&t);
+}
+
 LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.random_oracle", test_sticky_random_oracle},
     {"ui.sticky.draw_hit_zorder_and_oom", test_sticky_draw_hit_zorder_and_oom},
@@ -1910,6 +2294,14 @@ LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.side_and_pixels", test_sticky_side_and_pixels},
     {"ui.sticky.goes_where_it_is", test_sticky_goes_where_it_is},
     {"ui.sticky.back_to_a_header", test_sticky_back_to_a_header},
+    {"ui.sticky.view_in_a_view", test_sticky_view_in_a_view},
+    {"ui.sticky.tabs_in_one_frame", test_sticky_tabs_in_one_frame},
+    {"ui.sticky.page_stays", test_sticky_page_stays},
+    {"ui.sticky.header_under_a_bar", test_sticky_header_under_a_bar},
+    {"ui.sticky.fades_where_it_is", test_sticky_fades_where_it_is},
+    {"ui.sticky.stuck_does_not_slide", test_sticky_stuck_does_not_slide},
+    {"ui.sticky.put_in_again", test_sticky_put_in_again},
+    {"ui.sticky.bar_and_keyboard", test_sticky_bar_and_keyboard},
     {"ui.sticky.list_random_edits", test_sticky_list_random_edits},
     {"ui.sticky.list_random_million", test_sticky_list_random_million},
     {"ui.sticky.list_scroll_draw_hit_motion_drop_sem", test_sticky_list_scroll_draw_hit_motion_drop_sem},
