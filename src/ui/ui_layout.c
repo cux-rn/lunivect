@@ -1356,12 +1356,39 @@ static void lnv_grid_arrange_(const LnvWidgetSelf *self, LnvRect r)
 
 /* ==== 4. Stack Layout (RFC-0011 §5.3) ======================================================== */
 
+float lnv_uilay_child_baseline_(const LnvUi *ui, const LnvUiNode_ *cn, float slot_h,
+                                float child_measured_h, float child_baseline, bool center_if_smaller)
+{
+    uint8_t va;
+    float my, avail_h, placed_h, spare;
+    if (isnan(child_baseline) || cn == NULL) return child_baseline;
+    va = cn->layout_cache.v_align;
+    my = cn->layout_cache.margin.top + cn->layout_cache.margin.bottom;
+    avail_h = fmaxf(0.0f, slot_h - my);
+    placed_h = child_measured_h;
+    if (cn->layout_cache.height.unit == LNV_UNIT_FILL) {
+        float scale = lnv_lay_scale_(ui);
+        float fs = cn->inherit_cache.font_size;
+        float min_h = lnv_lay_min_len_(cn->layout_cache.min_height, avail_h, fs, scale);
+        float max_h = lnv_lay_max_len_(cn->layout_cache.max_height, avail_h, fs, scale);
+        placed_h = lnv_lay_clamp_(avail_h, min_h, max_h) + my;
+    }
+    spare = fmaxf(0.0f, slot_h - placed_h);
+    if (va == 3u) return child_baseline + spare;
+    if (va == 2u || (va == 0u && center_if_smaller && cn->layout_cache.height.unit != LNV_UNIT_FILL)) {
+        return child_baseline + spare * 0.5f;
+    }
+    return child_baseline;
+}
+
 static LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c)
 {
     LnvUi *ui = self->ui;
     LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
     LnvMeasureResult out = {lnv_vec2(0.0f, 0.0f), NAN};
     LnvNode ch;
+    const LnvUiNode_ *bl_node = NULL;
+    float bl_h = 0.0f;
     LnvConstraints cc = {0.0f, c.max_width, 0.0f, c.max_height};
     if (n == NULL) return out;
     ch = n->first_child;
@@ -1372,8 +1399,16 @@ static LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstra
         cm = lnv_widget_measure_child(self, ch, cc);
         if (cm.size.x > out.size.x) out.size.x = cm.size.x;
         if (cm.size.y > out.size.y) out.size.y = cm.size.y;
-        if (isnan(out.baseline) && !isnan(cm.baseline)) out.baseline = cm.baseline;
+        if (isnan(out.baseline) && !isnan(cm.baseline)) {
+            out.baseline = cm.baseline;
+            bl_node = cn;
+            bl_h = cm.size.y;
+        }
         ch = cn->next_sibling;
+    }
+    if (bl_node != NULL) {
+        float slot_h = lnv_lay_clamp_(out.size.y, c.min_height, c.max_height);
+        out.baseline = lnv_uilay_child_baseline_(ui, bl_node, slot_h, bl_h, out.baseline, false);
     }
     return out;
 }

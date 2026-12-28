@@ -3414,6 +3414,56 @@ static void test_layout_rtl_column_cross_align(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2092: Stack baseline must reflect vAlign offset (center/end), and Panel/Button/Stack
+ * children with height=fill + maxHeight must use their clamped placed height for baseline offset. */
+static void test_layout_stack_and_fill_max_height_baseline(void)
+{
+    static const LnvWidgetClassId boxes[] = {LNV_WIDGET_STACK, LNV_WIDGET_PANEL, LNV_WIDGET_BUTTON};
+    const LnvValue fill = v_len(1.0f, LNV_UNIT_FILL);
+    uint32_t b, va, mode;
+    for (b = 0u; b < LNV_ARRAY_COUNT(boxes); ++b) {
+        /* mode 0: auto height; mode 1: height=fill + maxHeight=50; mode 2 (Stack only): auto-height Stack with 60-tall sibling */
+        uint32_t modes = (boxes[b] == LNV_WIDGET_STACK) ? 3u : 2u;
+        for (mode = 0u; mode < modes; ++mode) {
+            for (va = 0u; va < 4u; ++va) {
+                OneFix f;
+                LnvNode row, beside, tall;
+                LnvRect in, at;
+                one_open(&f, boxes[b], false);
+                LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+                LNV_REQUIRE(lnv_node_create(f.ui, f.leaf, &beside) == LNV_OK);
+                lnv_node_set_user(f.ui, beside, (void *)(uintptr_t)&g_one_leaf);
+                LNV_CHECK_OK(lnv_node_set_enum(f.ui, row, LNV_PROP_CROSS_ALIGN, 4u)); /* baseline */
+                LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), row));
+                LNV_CHECK_OK(lnv_node_append(f.ui, row, f.box));
+                LNV_CHECK_OK(lnv_node_append(f.ui, row, beside));
+                if (mode == 2u) {
+                    tall.id = 0u;
+                    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &tall) == LNV_OK);
+                    LNV_CHECK_OK(lnv_node_set_length(f.ui, tall, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+                    LNV_CHECK_OK(lnv_node_set_length(f.ui, tall, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+                    LNV_CHECK_OK(lnv_node_append(f.ui, f.box, tall));
+                } else {
+                    one_size(&f, false, 100.0f, 60.0f);
+                }
+                LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.child, LNV_PROP_V_ALIGN, va));
+                if (mode == 1u) {
+                    LNV_CHECK_OK(lnv_node_set(f.ui, f.child, LNV_PROP_HEIGHT, &fill));
+                    LNV_CHECK_OK(lnv_node_set_length(f.ui, f.child, LNV_PROP_MAX_HEIGHT, lnv_length_dp(50.0f)));
+                }
+                step_frame(f.ui, 16LL * LNV_NS_PER_MS, 400.0f, 300.0f, 1.0f);
+                in = lnv_node_window_bounds(f.ui, f.child);
+                at = lnv_node_window_bounds(f.ui, beside);
+                if (fabsf(in.y - at.y) > 0.01f) {
+                    lnv_test_failf(__FILE__, __LINE__, "box %u mode %u vAlign %u: child.y=%g beside.y=%g",
+                                   (unsigned)b, (unsigned)mode, (unsigned)va, (double)in.y, (double)at.y);
+                }
+                one_close(&f);
+            }
+        }
+    }
+}
+
 LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.units_box_visibility_snap", test_units_box_visibility_snap},
     {"ui.layout.row_and_column", test_row_and_column},
@@ -3456,6 +3506,7 @@ LNV_TEST_SUITE(ui_layout) = {
     {"ui.layout.one_child_not_measured", test_one_child_not_measured},
     {"ui.layout.rtl_stretch_max_width", test_layout_rtl_stretch_max_width},
     {"ui.layout.rtl_column_cross_align", test_layout_rtl_column_cross_align},
+    {"ui.layout.stack_and_fill_max_height_baseline", test_layout_stack_and_fill_max_height_baseline},
     {"ui.layout.random_rtl_mirror", test_layout_random_rtl_mirror},
 };
 LNV_TEST_SUITE_COUNT(ui_layout);
