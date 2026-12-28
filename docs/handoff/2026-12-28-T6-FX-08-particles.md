@@ -40,4 +40,14 @@
 
 ## 4. 检查
 
-@@CHECKS@@
+三批合在一起、按审查改完以后跑了一遍整套，全部通过：
+
+| 环境 | 跑了什么 |
+|---|---|
+| Windows Release | 界面 1,654 项、绘制 133 项和参考图 123 张（D3D11、D3D12、软件 Vulkan 各一遍）、核心、文字、动画、布局、快照、Gallery、图片 |
+| Windows ASan | 同上，绘制和参考图只跑 D3D11 |
+| Linux GCC Release、Clang ASan+UBSan | 界面 1,541 项（只跑派生类的 327 项）、绘制和参考图（软件 Vulkan、GLES3）、核心、文字、布局、图片 |
+| 仓库检查 | `check_repo.py`、`check_abi.py`、文档示例、用例登记、不用不链接 |
+| 模糊测试（ASan） | `particle_homes` 6 万个输入 |
+
+没有测：Android、iOS。macOS 上的结果写在汇总里；Metal 的参考图还没有，下一个 PR 补。
