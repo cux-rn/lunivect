@@ -3,7 +3,7 @@
 Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long.
 
 - **ID**: `LNV_WIDGET_EFFECT_TEXT` (`52`)
-- **Base**: `Text` · **Registered by**: `LNV_WIDGETS_PRO`
+- **Base**: `Text` · **Registered by**: `lnv_ui_register_widget_effect_text`
 - **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.6`)
 
 ## Properties

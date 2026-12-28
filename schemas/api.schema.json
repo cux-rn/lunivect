@@ -16291,6 +16291,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvTextPaintFn",
+          "header": "lunivect/render2d_text.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvTextDrawDesc",
           "header": "lunivect/render2d_text.h",
           "stability": "experimental"
