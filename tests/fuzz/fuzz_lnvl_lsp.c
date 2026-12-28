@@ -163,6 +163,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 if (n > 0 && (size_t)n < sizeof(req)) {
                     (void)lnvl_lsp_server_handle_message(srv, req, (size_t)n, &sink);
                 }
+                n = snprintf(req, sizeof(req),
+                             "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/colorPresentation\","
+                             "\"params\":{\"textDocument\":{\"uri\":\"file:///f.lnvl\"},"
+                             "\"color\":{\"red\":%g,\"green\":%g,\"blue\":%g,\"alpha\":%g},"
+                             "\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}}}}",
+                             data[1] / 255.0, data[2] / 255.0, data[3] / 255.0, data[4] / 255.0,
+                             (unsigned)line, (unsigned)ch0, (unsigned)line, (unsigned)ch1);
+                if (n > 0 && (size_t)n < sizeof(req)) {
+                    (void)lnvl_lsp_server_handle_message(srv, req, (size_t)n, &sink);
+                }
             }
 
             lnv_strbuf_destroy(&msg);

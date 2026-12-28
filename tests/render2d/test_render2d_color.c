@@ -813,8 +813,9 @@ typedef enum CoWant { CO_SAME, CO_BLACK, CO_GREY, CO_FINITE } CoWant;
 
 static void co_check_steps(SfFx *f, const CoSteps *s, CoWant want, double tolerance, const char *what)
 {
+    CoSteps steps = *s;
     int i, k;
-    LNV_CHECK_OK(co_render(f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 8.0f, lnv_color8(0, 0, 0, 255), co_draw_steps, (void *)s));
+    LNV_CHECK_OK(co_render(f, LNV_GPU_ENCODING_EXTENDED_SRGB, 0.0f, 8.0f, lnv_color8(0, 0, 0, 255), co_draw_steps, &steps));
     for (i = 0; i < CO_PATCHES; ++i) {
         const CoPixel in = co_stored(s->patch[i], 8.0), got = co_at(f, 32 * i + 16, 16);
         bool good = true;
