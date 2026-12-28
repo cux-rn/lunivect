@@ -40,6 +40,8 @@ TARGETS = [
     "image_gif",
     "image_webp",
     "image_apng",
+    "image_color",
+    "icc",
     "clipboard_bmp",
     "clip_html",
     "drop_hdrop",
