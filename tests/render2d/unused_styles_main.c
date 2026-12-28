@@ -53,6 +53,7 @@ int main(int argc, char **argv)
 #endif
 #if defined(LNV_TEST_WITH_UI)
     r += (int)lnv_ui_register_widget_effect_text(NULL);
+    r += (int)lnv_ui_register_widget_animated_image(NULL);
 #endif
     {
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);

@@ -2895,6 +2895,39 @@ LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node,
 LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
                                               const LnvVideoSubtitleCue *cues, uint32_t cue_count);
 
+/* ==== AnimatedImage frame source interface (RFC-0049 §4, experimental) ======================= */
+
+typedef struct LnvUiFrame {
+    const void *pixels;                    /* RGBA8, straight alpha, the whole picture; until the next call */
+    uint32_t row_pitch;                    /* bytes per row; 0 = width * 4 */
+    int64_t duration_ns;                   /* how long this frame is shown */
+    uint32_t dirty_x, dirty_y, dirty_width, dirty_height;
+} LnvUiFrame;
+
+typedef struct LnvUiFrames {
+    uint32_t size;                         /* = sizeof(LnvUiFrames) */
+    void *user;
+    uint32_t width, height;
+    uint32_t loop_count;                   /* 0: for ever */
+    /* LNV_ERR_NOT_FOUND after the last one. `restart`: the first one again. */
+    LnvResult (*next)(void *user, bool restart, LnvUiFrame *out_frame);
+    void (*release)(void *user);           /* optional; called once when the widget no longer needs it */
+} LnvUiFrames;
+
+/**
+ * Attach an animated frame source to an `AnimatedImage` node, or pass NULL to clear it.
+ * Replaces any previous source (calling its `release` once). Fetches frame 0 immediately; if
+ * `frames` is rejected or frame 0 fails, returns an error without calling `frames->release`.
+ *
+ * @thread ui-thread
+ * @ownership Borrows `ui`; on `LNV_OK` takes ownership of `frames->user` until `release` is called.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_LIMIT_EXCEEDED (exceeds `LNV_GPU_TEXTURE_SIZE_LIMIT`), LNV_ERR_OUT_OF_MEMORY,
+ *         or the error returned by `frames->next` on frame 0.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const LnvUiFrames *frames);
+
 /* ==== Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3) ======================= */
 
 typedef uint32_t LnvSafeAreaMode;

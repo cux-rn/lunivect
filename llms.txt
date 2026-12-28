@@ -88,6 +88,7 @@
 - [TreeView](docs/api/widgets/TreeView.md): Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.
 - [VideoView](docs/api/widgets/VideoView.md): Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
 - [Window](docs/api/widgets/Window.md): Top-level window content host supporting title metadata and custom chrome framing.
+- [AnimatedImage](docs/api/widgets/AnimatedImage.md): Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support.
 - [EffectText](docs/api/widgets/EffectText.md): Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long.
 
 ## Examples & Cross-Cutting Architecture
