@@ -564,12 +564,13 @@ typedef struct LnvUiHotInherited_ {
 
 #define LNV_UI_MOT_ACTIVE          0x01u /* node has an active motion entry in ui->motion */
 #define LNV_UI_MOT_HAS_EXITS       0x02u /* node has destroyed/exiting children attached under it */
-#define LNV_UI_MOT_SHOWN           0x04u /* node was shown (arranged and visible) in a previous update */
+#define LNV_UI_MOT_IN_EXITS        0x04u /* node is the root of an exit in ui->motion */
 #define LNV_UI_MOT_HIDDEN_BY_FLY   0x08u /* suppressed in place while a shared-element fly draws it on top */
 #define LNV_UI_MOT_EXITING         0x10u /* destroyed node kept alive solely for exit drawing */
 #define LNV_UI_MOT_EXIT_KEEP_STATE 0x20u /* destroyed-but-exiting built-in whose draw/state stays valid */
 #define LNV_UI_MOT_WAS_VISIBLE     0x40u /* visible at end of previous update */
 #define LNV_UI_MOT_REPARENTED      0x80u /* detached since previous update (origin for reparent move/fly) */
+#define LNV_UI_MOT_WALKED          0x80u /* the same bit, inside end_layout when there are none of those left: has had its enter */
 
 typedef struct LnvUiLayoutState_ {
     LnvConstraints last_constraints;
@@ -1401,6 +1402,9 @@ uint64_t lnv_ui_decode_handle_(const LnvUi *ui, uint64_t pub_handle);
 LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
+/* For a widget that shows only some of its children, such as the page of a tab: LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT. The motions
+ * of a child begin with it as with its `visibility`. */
+void lnv_ui_show_child_(LnvUi *ui, LnvUiNode_ *child, bool show);
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
 void lnv_uitree_finish_exit_rec_(LnvUi *ui, LnvNode handle);
 extern const LnvUiClassHooks_ lnv_hooks_keep_exit_;

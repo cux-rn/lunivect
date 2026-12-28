@@ -70,6 +70,13 @@ LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle)
     return n;
 }
 
+void lnv_ui_show_child_(LnvUi *ui, LnvUiNode_ *child, bool show)
+{
+    if (((child->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) == show) return;
+    child->flags ^= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+    if (ui->motion != NULL) ui->motion->hooks->on_visibility(ui, child, show ? 1u : 0u, show ? 0u : 1u);
+}
+
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits)
 {
     LnvUiNode_ *cur = n;

@@ -555,13 +555,13 @@ static bool lnv_wds_sync_visibility_(LnvUi *ui, LnvUiDockSpaceState_ *st)
         if (cn == NULL) continue;
         if (visible) {
             if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-                cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                lnv_ui_show_child_(ui, cn, true);
                 lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                                 LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
             }
         } else {
             if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
-                cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                lnv_ui_show_child_(ui, cn, false);
                 if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, p->content, ui->focused_node)) {
                     need_refocus = true;
                 }

@@ -434,7 +434,7 @@ static void lnv_wtlb_return_overflow_customs_(LnvUi *ui, LnvNode tb_node, LnvUiT
                     if (ir == LNV_OK) {
                         cn = lnv_ui_get_node_(ui, it->custom_node);
                         if (cn != NULL && it->overflowed) {
-                            cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                            lnv_ui_show_child_(ui, cn, false);
                         }
                     } else if (lnv_ui_get_node_(ui, it->custom_node) != NULL) {
                         /* rv429c 2.3: never leak an orphaned custom node on failed re-insertion. */
@@ -543,7 +543,7 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
                         }
                         pending_sep = false;
                     }
-                    cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                    lnv_ui_show_child_(ui, cn, true);
                     if (lnv_node_detach(ui, it->custom_node) == LNV_OK &&
                         lnv_node_append(ui, menu, it->custom_node) == LNV_OK) {
                         it->in_overflow_menu = true;
@@ -551,7 +551,7 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
                     } else {
                         (void)lnv_node_append(ui, tb_node, it->custom_node);
                         cn = lnv_ui_get_node_(ui, it->custom_node);
-                        if (cn != NULL) cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                        if (cn != NULL) lnv_ui_show_child_(ui, cn, false);
                     }
                 }
             }
@@ -985,7 +985,7 @@ static void lnv_wtlb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                 LnvUiNode_ *cn = lnv_ui_get_node_(ui, it->custom_node);
                 if (cn != NULL && cn->parent.id == self->node.id &&
                     (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
-                    cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                    lnv_ui_show_child_(ui, cn, false);
                     lnv_ui_mark_node_dirty_handle_(ui, it->custom_node,
                                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
@@ -1017,7 +1017,7 @@ static void lnv_wtlb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                     cr.h = fmaxf(0.0f, cr.h - cm * 2.0f);
                 }
                 if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-                    cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                    lnv_ui_show_child_(ui, cn, true);
                     lnv_ui_mark_node_dirty_handle_(ui, it->custom_node,
                                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);

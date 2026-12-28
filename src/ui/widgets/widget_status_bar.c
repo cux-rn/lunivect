@@ -448,7 +448,7 @@ static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                 LnvUiNode_ *cn = lnv_ui_get_node_(ui, sec->custom_node);
                 if (cn != NULL && cn->parent.id == self->node.id &&
                     (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
-                    cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                    lnv_ui_show_child_(ui, cn, false);
                     lnv_ui_mark_node_dirty_handle_(ui, sec->custom_node,
                                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
                 }
@@ -485,7 +485,7 @@ static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             LnvUiNode_ *cn = lnv_ui_get_node_(ui, sec->custom_node);
             if (cn != NULL && cn->parent.id == self->node.id) {
                 if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
-                    cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                    lnv_ui_show_child_(ui, cn, true);
                     lnv_ui_mark_node_dirty_handle_(ui, sec->custom_node,
                                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);

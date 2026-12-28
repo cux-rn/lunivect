@@ -960,7 +960,7 @@ static bool mot_draw_open_(MotDraw_ *f, float scale)
     return true;
 }
 
-static void mot_step_update_(MotDraw_ *f, int64_t dt_ms)
+static void mot_one_update_(MotDraw_ *f, int64_t dt_ms)
 {
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
     f->now_ns += dt_ms * 1000000LL;
@@ -970,6 +970,16 @@ static void mot_step_update_(MotDraw_ *f, int64_t dt_ms)
     fi.time_ns = f->now_ns;
     LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
     LNV_CHECK_OK(lnv_ui_update(f->ui));
+}
+
+/* As a program does it: the frame after the first picture comes soon (test_motion_slow_first_frame has one that does not). */
+static void mot_step_update_(MotDraw_ *f, int64_t dt_ms)
+{
+    if (dt_ms > 16) {
+        mot_one_update_(f, 16);
+        dt_ms -= 16;
+    }
+    mot_one_update_(f, dt_ms);
 }
 
 static void mot_draw_frame_(MotDraw_ *f)
@@ -2197,6 +2207,345 @@ static void test_motion_oom_falls_back_cleanly(void)
     }
 }
 
+/* ==== What the review of batch 16 found ====================================================== */
+
+static uint32_t mot_active_(const MotDraw_ *f, LnvNode n)
+{
+    const LnvUiNode_ *p = lnv_ui_get_node_(f->ui, n);
+    return p != NULL ? (uint32_t)(p->layout.motion_flags & LNV_UI_MOT_ACTIVE) : 0u;
+}
+
+/* A popup that is closed and opened again before the next frame has not gone anywhere: nothing of it may stay behind. */
+static void test_motion_popup_closed_and_opened_at_once(void)
+{
+    MotDraw_ f;
+    LnvPopupDesc pd = lnv_popup_desc_default();
+    LnvValue vf = lnv_value_flags(MOT_FADE), bg;
+    LnvNode pop = {0u};
+    int bright;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_STACK, &pop));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pop, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    bg = lnv_value_brush(lnv_paint_solid(lnv_color8(200u, 0u, 0u, 255u)));
+    LNV_CHECK_OK(lnv_node_set(f.ui, pop, LNV_PROP_BACKGROUND, &bg));
+    bg = lnv_value_brush(lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u)));
+    LNV_CHECK_OK(lnv_node_set(f.ui, lnv_ui_root(f.ui), LNV_PROP_BACKGROUND, &bg));
+    LNV_CHECK_OK(lnv_node_set(f.ui, pop, LNV_PROP_EXIT_MOTION, &vf));
+    pd.placement = LNV_POPUP_CENTER;
+    pd.flags = LNV_POPUP_SCRIM;
+    pd.content = pop;
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    mot_step_and_draw_(&f, 16);
+    bright = (int)mot_px_(&f, 5, 5)[1];
+    LNV_CHECK(bright < 250); /* the scrim */
+
+    lnv_ui_close_popup(f.ui, pop);
+    LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 5, 5)[1], bright); /* one scrim, not two */
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    /* Closed, and its content put into the page at once: drawn there and nowhere else. */
+    lnv_ui_close_popup(f.ui, pop);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, pop));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 5, 5)[0], 200);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 5, 5)[1], 0);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 128, 80)[1], 255);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    mot_draw_close_(&f);
+}
+
+/* The place of a node that flies is in the window, that of one that moves is in its parent. */
+static void test_motion_fly_of_a_node_that_also_moves(void)
+{
+    MotDraw_ f;
+    LnvNode a, host = {0u}, b;
+    int x0, y0, x1, y1, before;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    a = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, a, LNV_PROP_MOTION_ID, "one"));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &host));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host, LNV_PROP_WIDTH, lnv_length_dp(130.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, host, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, host));
+    mot_step_and_draw_(&f, 16);
+
+    lnv_node_destroy(f.ui, a);
+    b = mot_box_(&f, host, 40.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, b, LNV_PROP_MOTION_ID, "one"));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, b, LNV_PROP_MOVE_MOTION, true));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 80);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(x0 > 40 && x0 < 155);
+    before = x0;
+
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, b, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(60.0f)));
+    mot_step_and_draw_(&f, 1);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK(abs(x0 - before) <= 3); /* it goes on from where it is */
+    mot_step_and_draw_(&f, 2000);
+    LNV_CHECK(mot_find_bbox_(&f, 0, &x0, &y0, &x1, &y1));
+    LNV_CHECK_EQ_INT(x0, 180);
+    LNV_CHECK_EQ_INT(y0, 110);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    LNV_CHECK_EQ_U64(mot_active_(&f, b), 0u);
+    mot_draw_close_(&f);
+}
+
+/* What a view scrolls does not slide, also if the application has derived the view. */
+static void test_motion_rows_of_a_derived_class(void)
+{
+    static const char *const bases[2] = {"ScrollView", "ScrollArea"};
+    int i;
+    for (i = 0; i < 2; ++i) {
+        MotDraw_ f;
+        LnvNode view = {0u}, col = {0u};
+        LnvWidgetClassDesc cd = lnv_widget_class_desc_default();
+        LnvWidgetClassId cls = 0u;
+        LnvValue off;
+        if (!mot_draw_open_(&f, 1.0f)) return;
+        memset(&off, 0, sizeof(off));
+        off.type = LNV_VALUE_POINT;
+        off.u.vec2 = lnv_vec2(0.0f, 40.0f);
+        LNV_CHECK_OK(lnv_ui_register_widget_scroll_area(f.ui));
+        cd.name = "MotView";
+        cd.base = bases[i];
+        cd.content = LNV_CONTENT_MULTIPLE;
+        cd.flags = LNV_WIDGET_CLASS_EXTENDS_BASE;
+        LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &cd, &cls));
+        LNV_CHECK_OK(lnv_node_create(f.ui, cls, &view));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.page, view));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col));
+        LNV_CHECK_OK(lnv_node_set_bool(f.ui, col, LNV_PROP_MOVE_MOTION, true));
+        LNV_CHECK_OK(lnv_node_append(f.ui, view, col));
+        (void)mot_box_(&f, col, 0.0f, 0.0f, 60.0f, 200.0f, lnv_color8(0u, 0u, 255u, 255u));
+        mot_step_and_draw_(&f, 16);
+        if (i == 0) LNV_CHECK_OK(lnv_node_set(f.ui, view, LNV_PROP_SCROLL_OFFSET, &off));
+        else LNV_CHECK_OK(lnv_scroll_area_scroll_to(f.ui, view, 0.0, 40.0, false));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK_EQ_U64(mot_active_(&f, col), 0u);
+        mot_draw_close_(&f);
+    }
+}
+
+/* It waits for the first picture, but not for ever: that window may be minimised, and the others would be drawn all the time. */
+static void test_motion_never_drawn_comes_to_its_end(void)
+{
+    MotDraw_ f;
+    LnvValue vf = lnv_value_flags(MOT_FADE);
+    LnvNode a, b;
+    int i;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    a = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, a, LNV_PROP_EXIT_MOTION, &vf));
+    mot_step_and_draw_(&f, 16);
+    lnv_node_destroy(f.ui, a);
+    b = mot_box_(&f, f.page, 50.0f, 10.0f, 20.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_ENTER_MOTION, &vf));
+    mot_step_update_(&f, 16);
+    LNV_CHECK(lnv_ui_needs_frame(f.ui, NULL));
+    for (i = 0; i < 100; ++i) mot_step_update_(&f, 30);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    mot_draw_frame_(&f);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 60, 20)[1], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 20, 20)[0], 0);
+    mot_draw_close_(&f);
+}
+
+/* The frame that builds a page takes long. Its time was taken before that, and the motion must not have run off meanwhile. */
+static void test_motion_slow_first_frame(void)
+{
+    MotDraw_ f;
+    LnvValue vf = lnv_value_flags(MOT_FADE);
+    LnvNode a, b, c;
+    int x;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    a = mot_box_(&f, f.page, 10.0f, 10.0f, 20.0f, 20.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, a, LNV_PROP_EXIT_MOTION, &vf));
+    c = mot_box_(&f, f.page, 10.0f, 100.0f, 20.0f, 20.0f, lnv_color8(0u, 0u, 255u, 255u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, c, LNV_PROP_MOVE_MOTION, true));
+    mot_step_and_draw_(&f, 16);
+
+    lnv_node_destroy(f.ui, a);
+    b = mot_box_(&f, f.page, 50.0f, 10.0f, 20.0f, 20.0f, lnv_color8(0u, 255u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, b, LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, c, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(200.0f)));
+    mot_step_and_draw_(&f, 16);
+    mot_one_update_(&f, 2000);
+    mot_draw_frame_(&f);
+    LNV_CHECK((int)mot_px_(&f, 60, 20)[1] > 0 && (int)mot_px_(&f, 60, 20)[1] < 128);
+    LNV_CHECK((int)mot_px_(&f, 20, 20)[0] > 128 && (int)mot_px_(&f, 20, 20)[0] < 255);
+    for (x = 0; x < (int)MOT_W && mot_px_(&f, x, 110)[2] < 128u; ++x) {
+    }
+    LNV_CHECK(x > 10 && x < 60);
+    mot_step_and_draw_(&f, 2000);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    mot_draw_close_(&f);
+}
+
+typedef struct MotClick_ {
+    LnvNode victim;
+    uint32_t clicks;
+} MotClick_;
+
+static void mot_click_destroys_(LnvUi *ui, const LnvUiEvent *ev, void *user)
+{
+    MotClick_ *mc = (MotClick_ *)user;
+    (void)ev;
+    mc->clicks++;
+    lnv_node_destroy(ui, mc->victim);
+    lnv_ui_finish_motion(ui);
+}
+
+/* In a handler, destroying is only noted down for later. The end of the exit must not come before it. */
+static void test_motion_finished_in_the_handler_that_destroys(void)
+{
+    MotDraw_ f;
+    LnvWidgetClassDesc cd = lnv_widget_class_desc_default();
+    LnvWidgetCallbacks cbs;
+    LnvWidgetClassId cls = 0u;
+    ExitSafetyCtx_ ectx;
+    MotClick_ mc;
+    LnvValue vf = lnv_value_flags(MOT_FADE);
+    LnvNode btn, inner = {0u};
+    LnvEvent ev;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    memset(&ectx, 0, sizeof(ectx));
+    memset(&mc, 0, sizeof(mc));
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.init = exit_custom_init_;
+    cbs.fini = exit_custom_fini_;
+    cd.name = "MotCounted";
+    cd.callbacks = &cbs;
+    cd.state_size = sizeof(void *);
+    cd.user = &ectx;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &cd, &cls));
+    btn = mot_box_(&f, f.page, 10.0f, 10.0f, 40.0f, 40.0f, lnv_color8(255u, 0u, 0u, 255u));
+    mc.victim = mot_box_(&f, f.page, 100.0f, 10.0f, 40.0f, 40.0f, lnv_color8(0u, 255u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set(f.ui, mc.victim, LNV_PROP_EXIT_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_create(f.ui, cls, &inner));
+    LNV_CHECK_OK(lnv_node_append(f.ui, mc.victim, inner));
+    LNV_CHECK_OK(lnv_node_on(f.ui, btn, LNV_UI_EVENT_CLICK, 0u, mot_click_destroys_, &mc, NULL));
+    mot_step_and_draw_(&f, 16);
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.x = 30.0f;
+    ev.u.pointer.y = 30.0f;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_U64(mc.clicks, 1u);
+    LNV_CHECK_EQ_U64(ectx.fini_calls, 1u);
+    LNV_CHECK(!lnv_node_is_valid(f.ui, mc.victim));
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 120, 30)[1], 0);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    mot_draw_close_(&f); /* nothing may be left allocated */
+}
+
+/* A view that shows one page at a time hides the others itself. For the motions that is as if their visibility changed. */
+static void test_motion_pages_of_a_tab_view(void)
+{
+    MotDraw_ f;
+    LnvNode tabs = {0u}, page[2], thing[2];
+    LnvValue vf = lnv_value_flags(MOT_FADE);
+    LnvRect r;
+    int i, x, y, mid;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TAB_VIEW, &tabs));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tabs, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tabs, LNV_PROP_HEIGHT, lnv_length_dp(150.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, tabs));
+    for (i = 0; i < 2; ++i) {
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_ABSOLUTE, &page[i]));
+        LNV_CHECK_OK(lnv_node_append(f.ui, tabs, page[i]));
+        thing[i] = mot_box_(&f, page[i], i == 0 ? 20.0f : 130.0f, 20.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    }
+    LNV_CHECK_OK(lnv_node_set(f.ui, page[1], LNV_PROP_ENTER_MOTION, &vf));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX, 0));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 1000);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+
+    for (i = 0; i < 3; ++i) { /* it fades in each time, not only when it has been laid out for the first time */
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX, 1));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK_EQ_U64(mot_active_(&f, page[1]), 1u);
+        mot_step_and_draw_(&f, 1000);
+        LNV_CHECK_EQ_U64(mot_active_(&f, page[1]), 0u);
+        LNV_CHECK_OK(lnv_node_set_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX, 0));
+        mot_step_and_draw_(&f, 16);
+        LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    }
+
+    /* What both of them have goes over from the one to the other. */
+    r = lnv_node_window_bounds(f.ui, thing[0]);
+    x = (int)(r.x + r.w * 0.5f);
+    y = (int)(r.y + r.h * 0.5f);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, x, y)[0], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, x, y)[1], 0);
+    for (i = 0; i < 2; ++i) LNV_CHECK_OK(lnv_node_set_string(f.ui, thing[i], LNV_PROP_MOTION_ID, "thing"));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, tabs, LNV_PROP_SELECTED_INDEX, 1));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, x, y)[0], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, x, y)[1], 0);
+    mot_step_and_draw_(&f, 80);
+    mid = (int)mot_px_(&f, x + 110, y)[1];
+    LNV_CHECK(mid > 200); /* not there yet: the light page */
+    mot_step_and_draw_(&f, 1000);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, x + 110, y)[0], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, x + 110, y)[1], 0);
+    LNV_CHECK(!lnv_ui_needs_frame(f.ui, NULL));
+    mot_draw_close_(&f);
+}
+
+/* On its way in one container it is put into another one, where it does not slide: into a view, whose rows do not. */
+static void test_motion_moving_into_a_view(void)
+{
+    MotDraw_ f;
+    LnvNode view = {0u}, box;
+
+    if (!mot_draw_open_(&f, 1.0f)) return;
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_SCROLL_VIEW, &view));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(150.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, view, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.page, view));
+    box = mot_box_(&f, f.page, 0.0f, 100.0f, 30.0f, 30.0f, lnv_color8(255u, 0u, 0u, 255u));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, box, LNV_PROP_MOVE_MOTION, true));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, box, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(100.0f)));
+    mot_step_and_draw_(&f, 16);
+    mot_step_and_draw_(&f, 80);
+    LNV_CHECK_EQ_U64(mot_active_(&f, box), 1u);
+    LNV_CHECK_OK(lnv_node_detach(f.ui, box));
+    LNV_CHECK_OK(lnv_node_append(f.ui, view, box));
+    mot_step_and_draw_(&f, 16);
+    LNV_CHECK_EQ_U64(mot_active_(&f, box), 0u);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 165, 35)[0], 255);
+    LNV_CHECK_EQ_INT((int)mot_px_(&f, 165, 35)[1], 0);
+    mot_draw_close_(&f);
+}
+
 LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.skeleton_props_and_enable", test_motion_skeleton_props_and_enable},
     {"ui.motion.random_diff_vs_disabled", test_motion_random_diff_vs_disabled},
@@ -2208,5 +2557,13 @@ LNV_TEST_SUITE(ui_motion) = {
     {"ui.motion.exit_visibility_popup_reversal_and_reduced", test_motion_exit_visibility_popup_reversal_and_reduced},
     {"ui.motion.shared_element_fly", test_motion_shared_element_fly},
     {"ui.motion.oom_falls_back_cleanly", test_motion_oom_falls_back_cleanly},
+    {"ui.motion.popup_closed_and_opened_at_once", test_motion_popup_closed_and_opened_at_once},
+    {"ui.motion.fly_of_a_node_that_also_moves", test_motion_fly_of_a_node_that_also_moves},
+    {"ui.motion.rows_of_a_derived_class", test_motion_rows_of_a_derived_class},
+    {"ui.motion.pages_of_a_tab_view", test_motion_pages_of_a_tab_view},
+    {"ui.motion.moving_into_a_view", test_motion_moving_into_a_view},
+    {"ui.motion.never_drawn_comes_to_its_end", test_motion_never_drawn_comes_to_its_end},
+    {"ui.motion.slow_first_frame", test_motion_slow_first_frame},
+    {"ui.motion.finished_in_the_handler_that_destroys", test_motion_finished_in_the_handler_that_destroys},
 };
 LNV_TEST_SUITE_COUNT(ui_motion);
