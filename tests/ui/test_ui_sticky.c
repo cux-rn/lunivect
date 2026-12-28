@@ -893,9 +893,126 @@ static void test_sticky_lifecycle_elastic_binding_and_motion(void)
     lnv_tracking_allocator_destroy(&track);
 }
 
+/* ---- Test 4: Keyboard Focus Avoids Stuck Top/Bottom Widgets (RFC-0050 §2.7) ----------------- */
+
+static void test_sticky_focus_avoids_stuck(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode sv = {0u}, col = {0u}, sec1 = {0u}, hdr1 = {0u}, btn_in_hdr = {0u}, btn1 = {0u}, pad1 = {0u};
+    LnvNode sec2 = {0u}, hdr2 = {0u}, btn2 = {0u}, pad2 = {0u}, btn_low = {0u}, ftr = {0u};
+    LnvValue off_before, off_after;
+    LnvRect hwb, bwb, fwb;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &sec1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &hdr1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn_in_hdr) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pad1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &sec2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &hdr2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pad2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn_low) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &ftr) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, sv, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, sv, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_OVERLAY));
+
+    /* Section 1: 44dp sticky-top header (containing focusable button), btn1 right below, then 180dp filler. */
+    LNV_CHECK_OK(lnv_node_set_length(ui, hdr1, LNV_PROP_HEIGHT, lnv_length_dp(44.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, hdr1, LNV_PROP_STICKY, LNV_PROP_STICKY_TOP));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn_in_hdr, LNV_PROP_HEIGHT, lnv_length_dp(24.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn1, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pad1, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
+
+    /* Section 2: 20dp sticky-top header, btn2, 160dp filler, btn_low. */
+    LNV_CHECK_OK(lnv_node_set_length(ui, hdr2, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, hdr2, LNV_PROP_STICKY, LNV_PROP_STICKY_TOP));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn2, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pad2, LNV_PROP_HEIGHT, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn_low, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+
+    /* Bottom-sticky footer on outer Column (32dp tall). */
+    LNV_CHECK_OK(lnv_node_set_length(ui, ftr, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, ftr, LNV_PROP_STICKY, LNV_PROP_STICKY_BOTTOM));
+
+    LNV_CHECK_OK(lnv_node_append(ui, hdr1, btn_in_hdr));
+    LNV_CHECK_OK(lnv_node_append(ui, sec1, hdr1));
+    LNV_CHECK_OK(lnv_node_append(ui, sec1, btn1));
+    LNV_CHECK_OK(lnv_node_append(ui, sec1, pad1));
+    LNV_CHECK_OK(lnv_node_append(ui, sec2, hdr2));
+    LNV_CHECK_OK(lnv_node_append(ui, sec2, btn2));
+    LNV_CHECK_OK(lnv_node_append(ui, sec2, pad2));
+    LNV_CHECK_OK(lnv_node_append(ui, sec2, btn_low));
+    LNV_CHECK_OK(lnv_node_append(ui, col, sec1));
+    LNV_CHECK_OK(lnv_node_append(ui, col, sec2));
+    LNV_CHECK_OK(lnv_node_append(ui, col, ftr));
+    LNV_CHECK_OK(lnv_node_append(ui, sv, col));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), sv));
+
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 100LL * LNV_NS_PER_MS);
+
+    /* 1. Scroll down 60dp so btn1 (at y=44..72) is partially hidden under stuck hdr1 (at y=0..44 in view).
+     * Focusing btn_in_hdr (inside stuck hdr1) must NOT scroll at all. */
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(ui, sv, lnv_vec2(0.0f, 60.0f), false));
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 116LL * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &off_before));
+    LNV_CHECK(lnv_ui_move_focus(ui, LNV_FOCUS_NEXT)); /* focuses btn_in_hdr */
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, btn_in_hdr.id);
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 132LL * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &off_after));
+    LNV_CHECK(fabsf(off_after.u.vec2.y - off_before.u.vec2.y) < 1e-3f);
+    LNV_CHECK_OK(lnv_node_scroll_into_view(ui, btn_in_hdr, false));
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 140LL * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(ui, sv, LNV_PROP_SCROLL_OFFSET, &off_after));
+    LNV_CHECK(fabsf(off_after.u.vec2.y - off_before.u.vec2.y) < 1e-3f);
+
+    /* 2. Tab to btn1 (which was covered by stuck hdr1): must scroll so btn1 sits cleanly below hdr1. */
+    LNV_CHECK(lnv_ui_move_focus(ui, LNV_FOCUS_NEXT));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, btn1.id);
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 156LL * LNV_NS_PER_MS);
+    hwb = lnv_node_window_bounds(ui, hdr1);
+    bwb = lnv_node_window_bounds(ui, btn1);
+    LNV_CHECK(bwb.y >= hwb.y + hwb.h - 1e-3f);
+
+    /* 3. Tab down to btn2 then btn_low (below viewport): must stop cleanly ABOVE stuck bottom footer `ftr`! */
+    LNV_CHECK(lnv_ui_move_focus(ui, LNV_FOCUS_NEXT));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, btn2.id);
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 172LL * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_ui_move_focus(ui, LNV_FOCUS_NEXT));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, btn_low.id);
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 188LL * LNV_NS_PER_MS);
+    fwb = lnv_node_window_bounds(ui, ftr);
+    bwb = lnv_node_window_bounds(ui, btn_low);
+    LNV_CHECK(bwb.y + bwb.h <= fwb.y + 1e-3f);
+
+    /* 4. Cross-section taller header: while in sec2 (hdr2 is 20dp), Shift+Tab twice back to btn1 in sec1 (hdr1 is 44dp).
+     * btn1 must end up cleanly BELOW 44dp hdr1, not covered by it! */
+    LNV_CHECK(lnv_ui_move_focus(ui, LNV_FOCUS_PREV)); /* btn2 */
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 204LL * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_ui_move_focus(ui, LNV_FOCUS_PREV)); /* btn1 */
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, btn1.id);
+    st_frame_(ui, 240.0f, 240.0f, 1.0f, 220LL * LNV_NS_PER_MS);
+    hwb = lnv_node_window_bounds(ui, hdr1);
+    bwb = lnv_node_window_bounds(ui, btn1);
+    LNV_CHECK(bwb.y >= hwb.y + hwb.h - 1e-3f);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_sticky) = {
     {"ui.sticky.random_oracle", test_sticky_random_oracle},
     {"ui.sticky.draw_hit_zorder_and_oom", test_sticky_draw_hit_zorder_and_oom},
     {"ui.sticky.lifecycle_elastic_binding_and_motion", test_sticky_lifecycle_elastic_binding_and_motion},
+    {"ui.sticky.focus_avoids_stuck", test_sticky_focus_avoids_stuck},
 };
 LNV_TEST_SUITE_COUNT(ui_sticky);

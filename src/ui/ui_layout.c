@@ -2785,6 +2785,143 @@ static const LnvUiAreaHooks_ *lnv_lay_area_(const LnvUi *ui, const LnvUiNode_ *n
     return cls != NULL && cls->hooks != NULL ? cls->hooks->area : NULL;
 }
 
+static bool lnv_uisticky_is_self_or_anc_(const LnvUi *ui, const LnvUiNode_ *cand,
+                                         const LnvUiNode_ *target, const LnvUiNode_ *stop)
+{
+    const LnvUiNode_ *cur;
+    uint32_t guard = 0u;
+    for (cur = target; cur != NULL && cur != stop && guard++ <= LNV_UI_MAX_DEPTH;
+         cur = lnv_ui_get_node_(ui, cur->parent)) {
+        if (cur == cand) return true;
+    }
+    return false;
+}
+
+/* Compute vertical target scroll offset for `lnv_node_scroll_into_view` while avoiding sticky
+ * top/bottom widgets of `anc` (RFC-0050 §2.7). Returns false if `target` is inside a stuck
+ * widget of `anc` (caller must not scroll `anc`). */
+static LNV_UI_NOINLINE_ bool lnv_uisticky_avoid_scroll_y_(const LnvUi *ui, const LnvUiNode_ *anc,
+                                                          const LnvUiNode_ *target, LnvRect awb,
+                                                          LnvRect vp, LnvRect tb, float cur_y,
+                                                          float most_y, float *out_y)
+{
+    const LnvUiNode_ *cur;
+    uint32_t guard = 0u;
+    float eff_top = vp.y, eff_bot = vp.y + vp.h;
+    float vtop, vbot, cand_y;
+    size_t i;
+
+    /* 1. If `target` is inside a currently stuck widget of `anc`, do not scroll `anc`. */
+    for (cur = target; cur != NULL && cur != anc && guard++ <= LNV_UI_MAX_DEPTH;
+         cur = lnv_ui_get_node_(ui, cur->parent)) {
+        if ((cur->layout_cache.sticky & LNV_UI_STICKY_STUCK_) != 0u) {
+            size_t idx = lnv_uisticky_find_(ui, cur->self_handle.id);
+            if (idx != SIZE_MAX &&
+                LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, idx)->scroll_view.id == anc->self_handle.id) {
+                return false;
+            }
+        }
+    }
+
+    /* 2. Shrink the visible vertical span by widgets currently stuck to `anc`. */
+    for (i = 0u; i < ui->sticky_nodes.count; ++i) {
+        const LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, i);
+        const LnvUiNode_ *sn;
+        LnvRect swb;
+        uint8_t mode;
+        if (e->scroll_view.id != anc->self_handle.id || e->shift_y == 0.0f) continue;
+        sn = lnv_ui_get_node_(ui, e->node);
+        if (sn == NULL || lnv_uisticky_is_self_or_anc_(ui, sn, target, anc)) continue;
+        swb = lnv_uilay_compute_window_bounds_(ui, sn);
+        mode = (uint8_t)(sn->layout_cache.sticky & LNV_UI_STICKY_MODE_MASK_);
+        if (mode == LNV_PROP_STICKY_TOP && swb.y + swb.h > eff_top && swb.y < eff_bot) {
+            eff_top = swb.y + swb.h;
+        } else if (mode == LNV_PROP_STICKY_BOTTOM && swb.y < eff_bot && swb.y + swb.h > eff_top) {
+            eff_bot = swb.y;
+        }
+    }
+
+    vtop = (eff_bot > eff_top) ? eff_top : vp.y;
+    vbot = (eff_bot > eff_top) ? eff_bot : (vp.y + vp.h);
+    cand_y = lnv_lay_clamp_(cur_y + (float)lnv_uiscroll_nearest_(0.0, tb.y - vtop, tb.y + tb.h - vtop, vbot - vtop),
+                            0.0f, most_y);
+
+    /* 3. Cross-section prediction: check whether any sticky widget of `anc` would stick over `target`
+     *    at `cand_y` (e.g. scrolling back into a section whose sticky header is taller than the current one). */
+    if (lnv_lay_prop_enum_(ui, anc, LNV_PROP_SCROLL_Y, 1u) != 0u) {
+        float dy = cand_y - cur_y;
+        float nt_top = tb.y - dy;
+        float nt_bot = tb.y + tb.h - dy;
+        float p_top = vp.y, p_bot = vp.y + vp.h;
+        bool tighter = false;
+
+        for (i = 0u; i < ui->sticky_nodes.count; ++i) {
+            const LnvUiStickyEntry_ *e = LNV_VEC_AT(&ui->sticky_nodes, LnvUiStickyEntry_, i);
+            const LnvUiNode_ *sn = lnv_ui_get_node_(ui, e->node);
+            const LnvUiNode_ *pn;
+            uint32_t depth = 0u;
+            bool vis = false;
+            float parent_win_y = awb.y;
+            float pc_top, pc_bot, orig_top, orig_bot, sticky_off, pred_shift = 0.0f;
+            uint8_t mode;
+            LnvRect base_b;
+
+            if (sn == NULL || lnv_uisticky_owner_(ui, sn, &depth, &vis) != anc || !vis) continue;
+            if (lnv_uisticky_is_self_or_anc_(ui, sn, target, anc)) continue;
+            mode = (uint8_t)(sn->layout_cache.sticky & LNV_UI_STICKY_MODE_MASK_);
+            if (mode == 0u) continue;
+            pn = lnv_ui_get_node_(ui, sn->parent);
+            if (pn == NULL) continue;
+
+            for (cur = pn; cur != NULL && cur != anc; cur = lnv_ui_get_node_(ui, cur->parent)) {
+                parent_win_y += lnv_uisticky_base_bounds_(ui, cur).y;
+            }
+            if (pn == anc) {
+                pc_top = vp.y;
+                pc_bot = vp.y + vp.h;
+            } else {
+                LnvThickness pinset;
+                lnv_lay_node_insets_(ui, pn, &pinset);
+                pc_top = parent_win_y + pinset.top - dy;
+                pc_bot = parent_win_y + pn->layout.bounds.h - pinset.bottom - dy;
+            }
+            base_b = lnv_uisticky_base_bounds_(ui, sn);
+            orig_top = parent_win_y + base_b.y - dy;
+            orig_bot = orig_top + base_b.h;
+            sticky_off = lnv_lay_clamp_(lnv_lay_prop_float_(ui, sn, LNV_PROP_STICKY_OFFSET, 0.0f), 0.0f, 10000.0f);
+            if (mode == LNV_PROP_STICKY_TOP) {
+                float line = vp.y + sticky_off;
+                float max_s = pc_bot - orig_bot;
+                if (max_s > 0.0f) pred_shift = lnv_lay_clamp_(line - orig_top, 0.0f, max_s);
+            } else if (mode == LNV_PROP_STICKY_BOTTOM) {
+                float line = vp.y + vp.h - sticky_off;
+                float max_up = orig_top - pc_top;
+                if (max_up > 0.0f) pred_shift = -lnv_lay_clamp_(orig_bot - line, 0.0f, max_up);
+            }
+            if (pred_shift != 0.0f) {
+                float sw_top = orig_top + pred_shift;
+                float sw_bot = orig_bot + pred_shift;
+                if (sw_bot > nt_top + 1e-3f && sw_top < nt_bot - 1e-3f) {
+                    if (mode == LNV_PROP_STICKY_TOP && sw_bot > p_top) {
+                        p_top = sw_bot;
+                        tighter = true;
+                    } else if (mode == LNV_PROP_STICKY_BOTTOM && sw_top < p_bot) {
+                        p_bot = sw_top;
+                        tighter = true;
+                    }
+                }
+            }
+        }
+        if (tighter && p_bot > p_top) {
+            cand_y = lnv_lay_clamp_(cur_y + (float)lnv_uiscroll_nearest_(0.0, tb.y - p_top, tb.y + tb.h - p_top, p_bot - p_top),
+                                    0.0f, most_y);
+        }
+    }
+
+    *out_y = cand_y;
+    return true;
+}
+
 LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
 {
     LnvUiNode_ *target;
@@ -2814,6 +2951,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             LnvThickness inset;
             LnvRect awb, vp;
             LnvVec2 cur_off, next_off, clamped_off, most = {FLT_MAX, FLT_MAX};
+            bool do_scroll = true;
             lnv_lay_node_insets_(ui, anc, &inset);
             awb = lnv_uilay_compute_window_bounds_(ui, anc);
             vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
@@ -2833,11 +2971,22 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
             /* Where the content is; the property keeps an offset that was in range once, until someone scrolls. */
             cur_off = lnv_scroll_get_offset_(ui, anc);
             cur_off = lnv_vec2(lnv_lay_clamp_(cur_off.x, 0.0f, most.x), lnv_lay_clamp_(cur_off.y, 0.0f, most.y));
+            clamped_off = cur_off;
             next_off.x = cur_off.x + (float)lnv_uiscroll_nearest_(0.0, tb.x - vp.x, tb.x + tb.w - vp.x, vp.w);
-            next_off.y = cur_off.y + (float)lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
-            clamped_off = lnv_vec2(lnv_lay_clamp_(next_off.x, 0.0f, most.x), lnv_lay_clamp_(next_off.y, 0.0f, most.y));
+            clamped_off.x = lnv_lay_clamp_(next_off.x, 0.0f, most.x);
+            if (ui->sticky_nodes.count > 0u) {
+                const LnvUiNode_ *tn = lnv_ui_get_node_(ui, node);
+                if (tn != NULL) {
+                    do_scroll = lnv_uisticky_avoid_scroll_y_(ui, anc, tn, awb, vp, tb, cur_off.y, most.y, &clamped_off.y);
+                } else {
+                    do_scroll = false;
+                }
+            } else {
+                next_off.y = cur_off.y + (float)lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
+                clamped_off.y = lnv_lay_clamp_(next_off.y, 0.0f, most.y);
+            }
 
-            if (clamped_off.x != cur_off.x || clamped_off.y != cur_off.y) {
+            if (do_scroll && (clamped_off.x != cur_off.x || clamped_off.y != cur_off.y)) {
                 r = lnv_scroll_view_scroll_to(ui, anc_h, clamped_off, animate);
                 if (r != LNV_OK) {
                     ui->callback_depth--;
@@ -2846,7 +2995,7 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 }
                 tb.x -= (clamped_off.x - cur_off.x);
                 tb.y -= (clamped_off.y - cur_off.y);
-            } else {
+            } else if (do_scroll) {
                 lnv_uiscroll_stop_(ui, anc_h); /* it is in view now: do not glide on until it is not */
             }
         } else if (anc->layout.has_arranged) {

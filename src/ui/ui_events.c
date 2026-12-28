@@ -3670,6 +3670,13 @@ LnvNode lnv_ui_focused(const LnvUi *ui)
     return lnv_ui_get_node_(ui, ui->focused_node) != NULL ? ui->focused_node : none;
 }
 
+static bool lnv_uiev_focus_and_reveal_(LnvUi *ui, LnvNode h, LnvFocusReason reason)
+{
+    if (lnv_node_focus(ui, h, reason) != LNV_OK) return false;
+    if (ui->focused_node.id == h.id) (void)lnv_node_scroll_into_view(ui, h, false);
+    return true;
+}
+
 bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
 {
     LnvNode scope_h;
@@ -3715,14 +3722,14 @@ bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
         }
         {
             LnvNode next_h = LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, target_idx)->node;
-            return lnv_node_focus(ui, next_h, LNV_FOCUS_TAB) == LNV_OK;
+            return lnv_uiev_focus_and_reveal_(ui, next_h, LNV_FOCUS_TAB);
         }
     }
 
     /* Directional geometric focus move (LEFT / RIGHT / UP / DOWN). */
     if (ui->focused_node.id == 0u) {
         LnvNode first_h = LNV_VEC_AT(&ui->ev_focus_scratch, LnvUiFocusCand_, 0u)->node;
-        return lnv_node_focus(ui, first_h, LNV_FOCUS_ARROW) == LNV_OK;
+        return lnv_uiev_focus_and_reveal_(ui, first_h, LNV_FOCUS_ARROW);
     }
     {
         LnvRect cur_wb = lnv_node_window_bounds(ui, ui->focused_node);
@@ -3765,7 +3772,7 @@ bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move)
             }
         }
         if (best_h.id != 0u) {
-            return lnv_node_focus(ui, best_h, LNV_FOCUS_ARROW) == LNV_OK;
+            return lnv_uiev_focus_and_reveal_(ui, best_h, LNV_FOCUS_ARROW);
         }
     }
     return false;
