@@ -392,10 +392,12 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
 {
     LnvUiTouchTrack_ *t = &tr->touch;
     LnvUiPinch_ *g = &ui->pinch[0];
+    const bool busy = g->target.id != 0u;
+    const bool can_yield = busy && !g->sure && !g->begun[0] && !g->begun[1];
     LnvUiPointerTrack_ *other = NULL;
-    LnvNode both;
-    uint32_t i, guard = 0u;
-    bool asked = false, may = false;
+    LnvNode target = { 0u };
+    uint32_t i;
+    bool asked = false;
 
     memset(t, 0, sizeof(*t));
     t->mode = (uint8_t)mode;
@@ -416,25 +418,32 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
 
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         LnvUiPointerTrack_ *o = &ui->pointers[i];
+        LnvNode both, cur;
+        uint32_t guard = 0u;
+        bool o_asked = false, o_may = false;
         if (!o->active || o == tr || o->pointer_type != LNV_POINTER_TOUCH || o->viewport != tr->viewport) continue;
         o->touch.alone = false;
         t->alone = false;
-        if (o->touch.claimed != LNV_UITOUCH_BY_WIDGET_ && !lnv_uisb_holds_(ui, o->pointer_id)) other = o;
+        if (busy && !can_yield) continue;
+        if (o->touch.claimed == LNV_UITOUCH_BY_WIDGET_ || lnv_uisb_holds_(ui, o->pointer_id)) continue;
+        both = lnv_uitouch_common_(ui, hit, o->touch.hit);
+        cur = both;
+        while (cur.id != 0u && !o_asked && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+            const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+            if (n == NULL) break;
+            o_asked = lnv_uiev_hears_(ui, n, LNV_UITOUCH_TWO_, true);
+            o_may = o_may || lnv_uitouch_is_custom_(ui, n, true) || (ui->zoom != NULL && ui->zoom->hooks->pinches(ui, n));
+            cur = n->parent;
+        }
+        /* An unclaimed, unstarted custom-widget pair yields to a pair with an explicit onPinch/onRotate handler (KI-2151). */
+        if (o_asked || (!busy && !asked && o_may)) {
+            other = o;
+            target = both;
+            asked = o_asked;
+        }
     }
-    if (g->target.id != 0u || other == NULL) return;
-    both = lnv_uitouch_common_(ui, hit, other->touch.hit);
-    g->target = both;
-    while (both.id != 0u && !asked && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        const LnvUiNode_ *n = lnv_ui_get_node_(ui, both);
-        if (n == NULL) break;
-        asked = lnv_uiev_hears_(ui, n, LNV_UITOUCH_TWO_, true);
-        may = may || lnv_uitouch_is_custom_(ui, n, true) || (ui->zoom != NULL && ui->zoom->hooks->pinches(ui, n));
-        both = n->parent;
-    }
-    if (!asked && !may) {
-        g->target.id = 0u;
-        return;
-    }
+    if (other == NULL) return;
+    g->target = target;
     g->viewport = tr->viewport;
     g->ids[0] = other->pointer_id;
     g->ids[1] = tr->pointer_id;

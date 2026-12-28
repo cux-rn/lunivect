@@ -4253,6 +4253,70 @@ static void test_touch_tab_bar_scroll(void)
     }
 }
 
+/* KI-2151: an unclaimed, unstarted custom-widget pair must yield when a new pair has an onPinch/onRotate handler. */
+static void test_touch_unclaimed_custom_pair_yields_to_pinch(void)
+{
+    LnvWidgetClassDesc desc;
+    LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+    LnvWidgetClassId map_id = 0u;
+    LnvNode map, photo;
+    LnvValue mv;
+    void *state = NULL;
+    int turn;
+
+    /* Turn 0: Map does not start/claim pinch -> 3rd finger on child photo forms (2, 3) and pinches photo.
+     * Turn 1: Map already started and claimed pinch -> 3rd finger on photo must NOT steal it. */
+    for (turn = 0; turn < 2; ++turn) {
+        LNV_REQUIRE(tt_open_(600.0f, 300.0f));
+        tt_map_wants_ = (turn == 1);
+        cb.event = tt_map_event_;
+        memset(&desc, 0, sizeof(desc));
+        desc.size = (uint32_t)sizeof(desc);
+        desc.name = "Ki2151Map";
+        desc.content = LNV_CONTENT_MULTIPLE;
+        desc.callbacks = &cb;
+        desc.state_size = sizeof(TtMap_);
+        desc.state_align = LNV_ALIGNOF(TtMap_);
+        LNV_REQUIRE(lnv_ui_register_widget(tt_.ui, &desc, &map_id) == LNV_OK);
+
+        map = tt_node_(map_id, lnv_ui_root(tt_.ui), 600.0f, 300.0f);
+        photo = tt_node_(LNV_WIDGET_PANEL, map, 300.0f, 300.0f);
+        memset(&mv, 0, sizeof(mv));
+        mv.type = LNV_VALUE_THICKNESS;
+        mv.u.thickness = lnv_thickness(300.0f, 0.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(tt_.ui, photo, LNV_PROP_MARGIN, &mv));
+        tt_listen_(photo, LNV_UI_EVENT_PINCH);
+        tt_frame_(0);
+        LNV_REQUIRE(lnv_node_widget_state(tt_.ui, map, map_id, &state) == LNV_OK);
+
+        /* Finger 1 on Map (left), finger 2 on photo (right) -> common ancestor is Map (custom, unasked). */
+        tt_do_(TT_DOWN, 1u, 100.0f, 150.0f, 10 * TT_MS);
+        tt_do_(TT_DOWN, 2u, 400.0f, 150.0f, 10 * TT_MS);
+        if (turn == 1) {
+            /* Start and claim the pinch on Map first. */
+            tt_do_(TT_MOVE, 1u, 60.0f, 150.0f, 10 * TT_MS);
+            LNV_CHECK_EQ_U64(((TtMap_ *)state)->pinches, 1u);
+        }
+        /* Finger 3 lands on photo: pair (2, 3) has photo's onPinch handler. */
+        tt_do_(TT_DOWN, 3u, 500.0f, 150.0f, 10 * TT_MS);
+        tt_do_(TT_MOVE, 3u, 560.0f, 150.0f, 10 * TT_MS);
+        if (turn == 0) {
+            LNV_CHECK(tt_count_(LNV_UI_EVENT_PINCH) >= 1u);
+            LNV_CHECK_EQ_U64(tt_last_(LNV_UI_EVENT_PINCH)->phase, LNV_GESTURE_BEGIN);
+        } else {
+            LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 0u);
+        }
+        tt_do_(TT_UP, 3u, 560.0f, 150.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 2u, 400.0f, 150.0f, 10 * TT_MS);
+        tt_do_(TT_UP, 1u, turn == 1 ? 60.0f : 100.0f, 150.0f, 10 * TT_MS);
+        if (turn == 0) {
+            LNV_CHECK_EQ_U64(tt_last_(LNV_UI_EVENT_PINCH)->phase, LNV_GESTURE_END);
+        }
+        LNV_CHECK_EQ_INT(tt_settle_(), 0);
+        tt_close_();
+    }
+}
+
 LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.drag_scrolls", test_touch_drag_scrolls},
     {"ui.touch.tap_is_a_click", test_touch_tap_is_a_click},
@@ -4317,5 +4381,6 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.pinch_rotate_refuse_one_keeps_other", test_touch_pinch_rotate_refuse_one_keeps_other},
     {"ui.touch.child_removed_moves_touch_hit_to_parent", test_touch_child_removed_moves_touch_hit_to_parent},
     {"ui.touch.tab_bar_scroll", test_touch_tab_bar_scroll},
+    {"ui.touch.unclaimed_custom_pair_yields_to_pinch", test_touch_unclaimed_custom_pair_yields_to_pinch},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);
