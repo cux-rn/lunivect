@@ -62,15 +62,15 @@ static const float PQ_C1 = 0.8359375;
 static const float PQ_C2 = 18.8515625;
 static const float PQ_C3 = 18.6875;
 
-float pq_encode(float nits)
+float2 pq_encode(float2 nits)
 {
-    float y = pow(max(saturate(nits / 10000.0), 1e-12), PQ_M1);
+    float2 y = pow(max(saturate(nits / 10000.0), 1e-12), PQ_M1);
     return pow((PQ_C1 + PQ_C2 * y) / (1.0 + PQ_C3 * y), PQ_M2);
 }
 
-float3 pq_decode(float3 e)
+float4 pq_decode(float4 e)
 {
-    float3 p = pow(max(saturate(e), 1e-12), 1.0 / PQ_M2);
+    float4 p = pow(max(saturate(e), 1e-12), 1.0 / PQ_M2);
     return 10000.0 * pow(max(p - PQ_C1, 0.0) / (PQ_C2 - PQ_C3 * p), 1.0 / PQ_M1);
 }
 
@@ -103,64 +103,43 @@ YuvVSOut vs_yuv(YuvVSIn i, uint vid : SV_VertexID)
     if ((((int)(i.meta.z + 0.5)) >> 9 & 3) != 0)
     {
         float peak = floor(i.meta.w / 256.0);
-        float r = floor(i.tint.x / 65536.0);
-        float g = floor((i.tint.x - r * 65536.0) / 256.0);
-        float b = i.tint.x - r * 65536.0 - g * 256.0;
+        float3 rgb = floor(i.tint.x / float3(65536.0, 256.0, 1.0));
+        rgb -= 256.0 * floor(rgb / 256.0);
+        float2 pq = pq_encode(float2(i.tint.z, peak));
         o.meta_out.y = i.meta.w - peak * 256.0;
-        o.tint = float4(float3(r, g, b) / 255.0 * i.tint.y, i.tint.y);
-        o.light.y = pq_encode(peak);
-        o.light.x = pq_encode(i.tint.z) / o.light.y;
+        o.tint = float4(rgb / 255.0 * i.tint.y, i.tint.y);
+        o.light.y = pq.y;
+        o.light.x = pq.x / pq.y;
         o.light.z = i.tint.w;
     }
     return o;
 }
 
-float srgb_to_linear_ch(float c)
-{
-    return (c <= 0.04045) ? (c / 12.92) : pow(max((c + 0.055) / 1.055, 0.0), 2.4);
-}
-
-float3 srgb_to_linear_signed(float3 c)
+// The curve of sRGB and back, for values below 0 on the other side. `k` picks one of the two parts, in all components at once.
+float3 srgb_to_linear(float3 c)
 {
     float3 a = abs(c);
-    float3 l = float3(srgb_to_linear_ch(a.r), srgb_to_linear_ch(a.g), srgb_to_linear_ch(a.b));
-    return float3(c.r < 0.0 ? -l.r : l.r, c.g < 0.0 ? -l.g : l.g, c.b < 0.0 ? -l.b : l.b);
+    float3 k = step(0.04045001, a);
+    return sign(c) * (a / 12.92 * (1.0 - k) + pow((a + 0.055) / 1.055, 2.4) * k);
 }
 
-float linear_to_srgb_ch(float c)
+float3 linear_to_srgb(float3 c)
 {
-    float a = abs(c);
-    float e = (a <= 0.0031308) ? (a * 12.92) : (1.055 * pow(a, 1.0 / 2.4) - 0.055);
-    return c < 0.0 ? -e : e;
+    float3 a = abs(c);
+    float3 k = step(0.0031308001, a);
+    return sign(c) * (a * 12.92 * (1.0 - k) + (1.055 * pow(max(a, 1e-12), 1.0 / 2.4) - 0.055) * k);
 }
 
-// Light in cd/m2 of a signal from 0 to 1.
+// Light in cd/m2 of an HLG signal from 0 to 1.
 float3 hlg_to_light(float3 e)
 {
-    float3 lo = e * e / 3.0;
-    float3 hi = (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
-    float3 s = float3(e.r <= 0.5 ? lo.r : hi.r, e.g <= 0.5 ? lo.g : hi.g, e.b <= 0.5 ? lo.b : hi.b);
+    float3 k = step(0.50000003, e);
+    float3 s = e * e / 3.0 * (1.0 - k) + (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0 * k;
     float ys = dot(s, float3(0.2627, 0.6780, 0.0593));
     return 1000.0 * pow(max(ys, 1e-12), 0.2) * s;   // the system gamma of a display with 1000 cd/m2 is 1.2
 }
 
-// The tone curve of BT.2390 section 5.4.1 on the largest component; the others keep their ratio to it.
-float3 map_light(float3 light, float peak_ratio, float peak_pq)
-{
-    float m = max(light.r, max(light.g, light.b));
-    float e = min(pq_encode(m) / peak_pq, 1.0);
-    float ks = max(1.5 * peak_ratio - 0.5, 0.0);
-    float3 res = light;
-    if (peak_ratio < 1.0 && e > ks)
-    {
-        float t = (e - ks) / (1.0 - ks);
-        float t2 = t * t;
-        float t3 = t2 * t;
-        float e2 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (3.0 * t2 - 2.0 * t3) * peak_ratio;
-        res = light * (pq_decode(float3(e2 * peak_pq, 0.0, 0.0)).r / m);
-    }
-    return res;
-}
+float max3(float3 c) { return max(c.r, max(c.g, c.b)); }
 
 // 1 = BT.2020, 2 = P3; anything else stays.
 float3 to_srgb_primaries(float3 c, int primaries)
@@ -181,18 +160,37 @@ float3 to_srgb_primaries(float3 c, int primaries)
     return res;
 }
 
-// Linear sRGB as it is stored in the target. One that has only sRGB gets the colours outside of it with less chroma, until the
-// smallest component is 0.
-float3 fit_and_encode(float3 c, int extended)
+// A signal that is not simply that of sRGB as it is stored in the target; `light` is that of YuvVSOut, (1, 1, 1) without HDR.
+// One way for all of them: what is unfolded twice is twice in the program.
+float3 convert(float3 c, int transfer, int primaries, int extended, float3 light)
 {
+    float3 l = srgb_to_linear(c) * light.z;
+    [branch] if (transfer == 2) l = hlg_to_light(c);
+    [branch] if (transfer == 1 || light.x < 1.0)
+    {
+        // The tone curve of BT.2390 section 5.4.1 on the largest component; the others keep their ratio to it.
+        float e = transfer == 1 ? max3(c) : pq_encode(max3(l).xx).x;
+        float ks = max(1.5 * light.x - 0.5, 0.0);
+        float w = max(1.0 - ks, 1e-6);
+        e = min(e / light.y, 1.0);
+        float t = (e - ks) / w;
+        float t2 = t * t;
+        float t3 = t2 * t;
+        float e2 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * w + (3.0 * t2 - 2.0 * t3) * light.x;
+        float4 d = pq_decode(float4(c, e2 * light.y));
+        if (transfer == 1) l = d.rgb;
+        if (light.x < 1.0 && e > ks) l *= d.a / max3(l);
+    }
+    l = to_srgb_primaries(l / light.z, primaries);
     if (extended == 0)
     {
-        float lum = max(dot(c, float3(0.2126, 0.7152, 0.0722)), 0.0);
-        float lo = min(c.r, min(c.g, c.b));
-        if (lo < 0.0) c = lum + (c - lum) * (lum / max(lum - lo, 1e-12));
-        c = saturate(c);
+        // A target that has only sRGB gets the colours outside of it with less chroma, until the smallest component is 0.
+        float lum = max(dot(l, float3(0.2126, 0.7152, 0.0722)), 0.0);
+        float lo = min(l.r, min(l.g, l.b));
+        if (lo < 0.0) l = lum + (l - lum) * (lum / max(lum - lo, 1e-12));
+        l = saturate(l);
     }
-    return float3(linear_to_srgb_ch(c.r), linear_to_srgb_ch(c.g), linear_to_srgb_ch(c.b));
+    return linear_to_srgb(l);
 }
 
 float4 encode_target_color(float4 premul_srgb)
@@ -207,11 +205,7 @@ float4 encode_target_color(float4 premul_srgb)
         }
         else
         {
-            float3 srgb = saturate(premul_srgb.rgb / a);
-            float3 lin = float3(srgb_to_linear_ch(srgb.r),
-                                srgb_to_linear_ch(srgb.g),
-                                srgb_to_linear_ch(srgb.b));
-            res = float4(lin * a, a);
+            res = float4(srgb_to_linear(saturate(premul_srgb.rgb / a)) * a, a);
         }
     }
     return res;
@@ -378,19 +372,15 @@ float4 ps_yuv(YuvVSOut i) : SV_Target
     float2 uc = clamp(i.uv_c, i.uv_c_clamp.xy, i.uv_c_clamp.zw);
 
     float4 color;
+    float3 rgb;
+    float a = 1.0;
     if (layout == 7)
     {
         // LNV_YUV_LAYOUT_RGBA8 passthrough
         color = sample_p0(uy, is_nearest);
-        [branch] if (transfer == 3)
-        {
-            // A picture in extended sRGB, premultiplied, that is brighter than the target.
-            float a = clamp(color.a, 0.0, 1.0);
-            float3 light = srgb_to_linear_signed(color.rgb / max(a, 1e-6)) * i.light.z;
-            color = float4(fit_and_encode(map_light(light, i.light.x, i.light.y) / i.light.z, extended) * a, a);
-        }
+        if (transfer == 3) a = saturate(color.a);   // a picture in extended sRGB, premultiplied, that is brighter than the target
+        rgb = color.rgb / max(a, 1e-6);
         if (already_linear != 0) color.a = min(color.a, 1.0);   // as in render2d.hlsl (KI-309)
-        color *= i.tint;
     }
     else
     {
@@ -454,7 +444,6 @@ float4 ps_yuv(YuvVSOut i) : SV_Target
             }
         }
 
-        float3 rgb;
         if (matrix_id == 1)
         {
             // ITU-R BT.601 (Kr = 0.299, Kb = 0.114)
@@ -477,24 +466,13 @@ float4 ps_yuv(YuvVSOut i) : SV_Target
                          Y + 1.855600 * Cb);
         }
         rgb = saturate(rgb);
-        [branch] if (transfer + primaries != 0)
-        {
-            float3 lin;
-            if (transfer == 0)
-            {
-                lin = srgb_to_linear_signed(rgb);
-            }
-            else
-            {
-                float3 light;
-                if (transfer == 1) { light = pq_decode(rgb); }
-                else               { light = hlg_to_light(rgb); }
-                lin = map_light(light, i.light.x, i.light.y) / i.light.z;
-            }
-            rgb = fit_and_encode(to_srgb_primaries(lin, primaries), extended);
-        }
-        color = float4(rgb, 1.0) * i.tint;
+        color = float4(rgb, 1.0);
     }
+    [branch] if (transfer + primaries != 0)
+    {
+        color = float4(convert(rgb, transfer, primaries, extended, i.light) * a, a);
+    }
+    color *= i.tint;
 
     if (clip_idx > 0)
     {
