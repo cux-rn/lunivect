@@ -199,19 +199,19 @@ static void lnv_mc_round_(const LnvMcCell_ *cells, uint32_t used, LnvMcCluster_ 
     memset(sums, 0, sizeof(sums));
     for (j = 0u; j < k; ++j) clusters[j].count = 0u;
     for (i = 0u; i < used; ++i) {
-        uint32_t near = 0u;
+        uint32_t own = 0u;
         int64_t d = lnv_mc_dist2_(cells[i].at, clusters[0].at);
         for (j = 1u; j < k; ++j) {
             const int64_t e = lnv_mc_dist2_(cells[i].at, clusters[j].at);
             if (e < d) {
                 d = e;
-                near = j;
+                own = j;
             }
         }
-        clusters[near].count += cells[i].count;
-        sums[near][0] += (int64_t)cells[i].at.l * cells[i].count;
-        sums[near][1] += (int64_t)cells[i].at.a * cells[i].count;
-        sums[near][2] += (int64_t)cells[i].at.b * cells[i].count;
+        clusters[own].count += cells[i].count;
+        sums[own][0] += (int64_t)cells[i].at.l * cells[i].count;
+        sums[own][1] += (int64_t)cells[i].at.a * cells[i].count;
+        sums[own][2] += (int64_t)cells[i].at.b * cells[i].count;
     }
     for (j = 0u; j < k; ++j) {
         if (clusters[j].count == 0u) continue;

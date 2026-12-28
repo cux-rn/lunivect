@@ -9,6 +9,11 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Moving images, WebP and colours of a picture (`T6-FX-11`, `T6-PAR-06`, RFC-0049, experimental):
+  - `lnv_image_detect` and `lnv_image_info` know GIF and WebP. To decode them, put `lnv_image_codec_gif()` or `lnv_image_codec_webp()` in the new members `codecs`, `codec_count` of `LnvImageDecodeDesc` and `LnvImageProviderDesc`; without that they say `LNV_ERR_UNSUPPORTED` and name the codec, and nothing of it is in the program.
+  - Added `LnvImageAnimation`: the frames of a GIF, APNG or WebP one after the other, put together, with their times and what has changed.
+  - Added the widget `AnimatedImage` (ID 53, derived from `Image`) with `playing` (218), `playbackSpeed` (219) and `onFinish`. Register it with `lnv_ui_register_widget_animated_image`; give it an animation with `lnv_animated_image_set` from `lunivect/image_ui.h`, or frames of your own with `lnv_animated_image_set_frames`. It stands still while it is not drawn, and at the first frame if there is to be less motion.
+  - Added `lnv_image_main_colors` and `lnv_image_accent_color`, for a theme that goes with a cover.
 - Text effects (`T6-FX-07`, RFC-0048, experimental):
   - Added `lnv_canvas_draw_text_layout_ex` with `LnvTextDrawDesc`: one paint for the whole text (`fill`), anything the application paints seen through the letters (`paint`), outlines (`outline`, `outline_width`), and a function that moves, scales, turns or fades each piece (`change`, `LnvGlyphPiece`, `LnvGlyphChange`); `lnv_text_layout_piece_count` and `lnv_text_layout_piece` tell what the pieces are (ligatures, joined scripts and emoji sequences are not torn apart). Outlines are kept in the glyph atlas like letters.
   - Added the widget `EffectText` (ID 52, derived from `Text`): `textPaint` (209), `textOutlineWidth` (210), `textOutlineColor` (211), `textReveal` (212) with `textRevealMode` (213) `type`/`fade`/`rise`/`wipe`, `textRestColor` (214), `marquee` (215), `marqueeSpeed` (216), `marqueeGap` (217). Register it with `lnv_ui_register_widget_effect_text`; it is not one of `LNV_WIDGETS_PRO`, so that a program without it does not get larger.

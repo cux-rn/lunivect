@@ -30,7 +30,7 @@ LNV_API const LnvImageCodec *lnv_image_codec_webp(void);
 ```
 
 - `LnvImageDecodeDesc` 和 `LnvImageProviderDesc` 末尾各加 `const LnvImageCodec *const *codecs; uint32_t codec_count;`（默认空；最多 8 个；数组在提供者活着的时候一直有效）。没有给的格式返回 `LNV_ERR_UNSUPPORTED`，`lnv_context_last_error` 里写明要加哪一个：`GIF: pass lnv_image_codec_gif() in codecs`。
-- `lnv_image_detect` 认得四种格式，不需要解码器。`lnv_image_info` 对 GIF 和 WebP 自己读文件头（宽、高、有没有透明），也不需要解码器。
+- `lnv_image_detect` 认得四种格式，不需要解码器。`lnv_image_info` 对 GIF 和 WebP 自己读文件（宽、高、有没有透明），也不需要解码器。GIF 要走到第一帧：第一帧比声明的画面大时，画面跟着变大，和浏览器一样。`has_alpha` 说的是会不会出现透明，会动的 WebP 和多于一帧的 APNG 都算会。
 - `lnv_image_decode` 对会动的图给第一帧（合成好的）。
 - 解码用 Wuffs（已经在 `third_party`），每个解码器一个 `.c`，各自把需要的模块编进去；Wuffs 的基础部分会重复几份，量出来写进交接。
 
@@ -57,7 +57,7 @@ typedef struct LnvImageAnimationInfo {
 } LnvImageAnimationInfo;
 
 typedef struct LnvImageFrame {
-    const uint8_t *pixels;            /* RGBA8, the whole picture; until the next call */
+    const uint8_t *pixels;            /* RGBA8, the whole picture; until there is another frame, or an error */
     uint32_t stride;
     uint32_t index;                   /* from 0 */
     int64_t duration_ns;              /* how long it is shown */
@@ -79,7 +79,7 @@ LNV_API LnvResult lnv_image_animation_rewind(LnvImageAnimation *animation);
 - 每一帧都是合成好的整张图：处理方式（留着、清成透明、恢复前一帧）和混合方式（盖上去、叠加）在里面做。只有遇到“恢复前一帧”时才多分配一张图。
 - 时长：GIF 写 0 或 10 毫秒的，按 100 毫秒算，和浏览器一样；别的格式写 0 的也一样。上限 10 分钟。
 - 播放次数：GIF 没有循环扩展的是 1 次；`NETSCAPE2.0` 写 n 的是 n + 1 次，写 0 是一直播；APNG 和 WebP 写几次就是几次。
-- 坏文件：第一帧就坏，`create` 失败。后面的帧坏了，`next` 返回 `LNV_ERR_INVALID_DATA`，之后和播完一样，可以 `rewind`。数据截断的最后一帧不给出来。
+- 坏文件：缺的地方是透明或者画面原来的内容，不会是没有初始化的内存。第一帧就坏，`create` 失败。后面的帧坏了，`next` 返回 `LNV_ERR_INVALID_DATA`，之后和播完一样，可以 `rewind`。数据截断的最后一帧不给出来。
 - 动的 WebP：Wuffs 只认不动的，所以自己读 `VP8X`、`ANIM`、`ANMF`，每个 `ANMF` 里的 `ALPH` / `VP8 ` / `VP8L` 拼上文件头交给 Wuffs。帧的位置和大小先核对，再分配。
 - 一帧的代价不超过整张图一次复制加一次解码；没有后台线程，要在别的线程解就自己开任务。
 
@@ -141,14 +141,26 @@ LNV_API bool lnv_image_accent_color(const LnvImageColor *colors, uint32_t count,
 ```
 
 - 输入是不预乘的 RGBA8。透明度不到一半的像素不算；一个都不剩，数目是 0。
-- 做法：隔几个取一个，最多 128 × 128 个点；在 Oklab 里先按 5 位量化成格子，从最多的格子开始选种子，种子之间至少隔 0.12，再做 8 轮聚类；隔得比 0.08 近的两类合并。`max_colors` 是 1–16。不用随机数，不用会随机器不同的浮点捷径：结果按 8 位取整后五个平台一样。
+- 做法：隔几个取一个，最多 128 × 128 个点；在 Oklab 里先按 5 位量化成格子（灰色在格子中间，不在两格的边上），从最多的格子开始选种子，种子之间至少隔 0.12，再做 8 轮聚类；隔得比 0.08 近的两类合并。`max_colors` 是 1–16。不用随机数。只有把颜色换成 Oklab 和换回来用浮点数，中间全部用 1/65536 的整数算，所以五个平台的结果一样。
+- 用大约 80 KB 栈，不分配内存。自己开的线程栈很小（例如 musl 的 128 KB）时要留出来。
 - `lnv_image_accent_color`：按 `彩度 × sqrt(share)` 挑，明度往里调到和背景的对比度够 3:1，彩度和色相不变。结果直接给 `LnvBuiltinThemeOptions.accent`。
-- 代价：1024 × 1024 的图不超过 1 毫秒。3 KB。不链接任何解码器。
+- 代价：1024 × 1024 的图 0.6 毫秒。不链接任何解码器。
 
 ## 6. 代价
 
-- 只用 PNG、JPEG 的程序：不变（`render2d.unused_styles` 那样看着链接表，新的 `image.unused_codecs`）。
-- `lnv_image_codec_gif`：15 KB；`lnv_image_codec_webp`：60 KB（VP8 和 VP8L 占大部分）；`LnvImageAnimation` 和 APNG：6 KB；`AnimatedImage`：4 KB。先量 Wuffs 那部分，超过了就写实际的数，不砍功能。
+- 只用 PNG、JPEG 的程序：不变（1.0 之前的库和现在的一样，228,352 字节；`image.unused_codecs` 看着链接表）。
+- 用到才多出来的（Windows x64，Release，整个程序的差）：
+
+| | 多出 | 原来估的 |
+|---|---|---|
+| `lnv_image_codec_gif` | 24 KB | 15 KB |
+| `lnv_image_codec_webp` | 92 KB | 60 KB |
+| 两个都要 | 115 KB | 75 KB |
+| `LnvImageAnimation`，含 APNG | 14 KB | 6 KB |
+| `lnv_image_main_colors`、`lnv_image_accent_color` | 8 KB | 3 KB |
+| 控件 `AnimatedImage` | @@WIDGET@@ KB | 4 KB |
+
+  GIF 和 WebP 大部分是 Wuffs 的解码器，里面有 VP8 和 VP8L 两套。估得低了，功能不砍。
 - 256 × 256 的 GIF 一帧不超过 0.5 毫秒。
 
 ## 7. 不做设计令牌导入
