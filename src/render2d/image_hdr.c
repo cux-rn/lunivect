@@ -48,6 +48,7 @@ LnvResult lnv_render2d_image_create_hdr(LnvRender2D *r, const LnvRender2DImageDe
     if (res != LNV_OK) return res;
     rec = lnv_r2d_image_get_(r, *out_image);
     LNV_ASSERT(rec != NULL);
+    if (rec == NULL) return LNV_ERR_STALE_HANDLE; /* it has just been made: this is for the compiler */
     rec->max_light = max_light;
     rec->draw_hdr = r2d_draw_hdr_image;
     return LNV_OK;
