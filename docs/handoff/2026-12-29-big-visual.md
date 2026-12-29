@@ -120,3 +120,19 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - 要架构师画的参考图：GLES3、GL33、Metal 的 `r2d_wide_100`、`ui_wide_accent`，Metal 的 `gallery_color_100`。
 - 要架构师跑的用例：`gpu.{d3d11,d3d12,vulkan}.swapchain_color_space`（隐藏窗口）、`conformance.app.color`（小窗口）。
 - `examples/color-demo`、`apps/gallery` 没有启动过；真的广色域屏、HDR 屏上未测试。Metal、GLES3、GL33、macOS、Android、iOS 上未测试。
+
+## 11. SVG 图标和插图（RFC-0056，四批）
+
+`lnv_add_svg(my-app HEADER icons.h PREFIX app_icon_ FILES ${icons})` 把一个文件夹的 `.svg` 编进程序；运行时读用户给的文件用 `lnv_svg_load`，要链接 `Lunivect::Ext::Svg`（`LNV_ENABLE_SVG`，默认关）。指南 §3.21 有三条完整的路。
+
+- 三层：`src/ext/svg/`（读取，只用 Core，`tools/svgc` 直接编它的源文件）→ 一段 LNVD 数据 → `src/render2d/drawing*.c`（检查一次，以后播放时相信它）。内部函数一律 `lnv_svg_*_`，`tools/checks/check_svg_symbols.py` 守住不引用文件、网络、进程的函数。
+- 拉伸的渐变、虚线、蒙版要各自的着色器，分成三个部分（`lnv_drawing_part_fills`、`_strokes`、`_masks`）；`svgc` 按文件里有什么写进生成的代码，`lnv_svg_load` 三个都带。
+- 统计（RFC §10）：真实的插图里 `pattern`、`marker`、`mix-blend-mode`、渐变焦点都不到 2%，第一版不做，遇到时报告省略。
+- 和 resvg 0.50.0 对照：`tests/golden/ref/resvg/` 的期望图由 `tools/golden/resvg_refs.py` 生成。1372 个真实文件的墨量比中位数 0.9985，还不准的地方在 RFC §13。
+- 对照时发现画布和上传的四个错，和 SVG 没有关系的程序也会碰到：KI-2246、2247、2248、2249，都修了。`r2d_v2_*` 因此变了，D3D11、D3D12、软件 Vulkan 重画过。
+- 画布记录路径快了 25% 到 35%。一屏 200 个图标仍要每帧 6 到 7.5 毫秒 CPU，画布没有能命中的缓存：`TD-035`。
+- 体积（RFC §7）：不用图的界面程序多 8 KB，其中 7.6 是上面三个修正；用图标的多 19 KB；读取模块 78 KB（目标 22，按体积优化过），加上着色器，运行时读文件的程序一共多 530 KB。
+- fuzz：`fuzz_svg`、`fuzz_drawing`、`fuzz_r2d_path` 在 WSL 里 ASan + UBSan 各 10 分钟以上，没有发现。
+- 画廊的“SVG”一页、`examples/svg-demo` 只编译，没有启动过；画廊那一页由离屏用例画过参考图。
+- 要架构师画的参考图：GLES3、Metal 的 `r2d_v2_*`，Metal 的 `gallery_svg_100`、`gallery_svg_dark_125`。`golden.*.svg_resvg` 在 GLES3、GL33、Metal 上没有跑过；它和 resvg 的图比，不用重画。
+- macOS、Android、iOS、Linux 的窗口上未测试。

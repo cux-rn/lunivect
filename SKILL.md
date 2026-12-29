@@ -953,6 +953,7 @@ ctest --test-dir build --output-on-failure      # the tests that you have writte
 - Then look at the pictures in the light, the dark and the high contrast theme, at 100 % and 150 %.
 - When a call fails, print `lnv_context_last_error(ctx)`: it says which argument, property or class is wrong, and what is allowed.
 - *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
+- *(Icons and pictures from `.svg` files)*: in `CMakeLists.txt`, after `add_executable`: `lnv_add_svg(my-app HEADER icons.h PREFIX app_icon_ FILES ${icons})`. `icons.h` then has a function for each file that makes an `LnvDrawing`; give it to `lnv_ui_icon_register_drawing` (then its name works as `iconName`) or `lnv_render2d_image_from_drawing` (for `Image`). Icons that are black instead of `currentColor` need `CURRENT black`. The build stops at what Lunivect does not draw and names file and line: change the file, or add `ALLOW text`. Do not load icons at run time with `lnv_svg_load`: that is for files of the user and costs about 530 KB. Complete examples: `docs/guides/03-ui-and-themes.md` §3.21.
 - *(Which widgets are registered by which `LNV_WIDGETS_*`)*: see the column "Registered by" in section 9. A widget with a function of its own there is in none of the groups.
 
 ### 6.2 In the repository of Lunivect (for changes to Lunivect itself)
