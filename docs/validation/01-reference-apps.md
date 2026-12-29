@@ -9,8 +9,8 @@
 | Lunivect Studio | 独立项目，Layout v1 冻结之后开工（2026-12-06 调整，不再是 Phase 3 的验证项目） | 复杂应用开发能力、文档模型、DockSpace、CodeEditor |
 | Lunivect Rhythm | Phase 4 | 低延迟输入、音频时钟、批处理、帧时间稳定、高刷新率 |
 | Opus 播放器（独立项目，现基于 Qt6，迁移到 Lunivect） | Phase 3 开始，Phase 4 完成（2026-12-06 调整，见 DECISIONS.md） | Hi-Fi、变速变调、DSP、波形/频谱、曲库、长稳 |
-| Lunivect Binary Viewer | Phase 5 | 虚拟化表格、树、HexView、反汇编视图、控制流图、大文件 |
-| Lunivect Model Viewer | Phase 6 | 3D 网格、相机、材质、光照、Viewport3D 嵌入 |
+| Lunivect Binary Viewer（不做，见 `TASKS.md` 的 `T5-VAL-01`） | Phase 5 | 虚拟化表格、树、HexView、反汇编视图、控制流图、大文件 |
+| `examples/model-viewer`（一个例子，不是单独的应用；负责人 2026-12-24、2026-12-26 决定不替用户做软件） | Phase 6 | 3D 网格、相机、材质、光照、Viewport3D 嵌入 |
 
 ## 1. Gallery
 
@@ -59,9 +59,9 @@ Opus 当前用 Qt6 开发。作为验证项目，Phase 3 开始把它迁移到 L
 | 工作区 | DockSpace 多面板布局保存/恢复；多窗口 |
 | 定位 | 这是 UI 框架验证项目，不承诺成为完整逆向工具 |
 
-## 5. Lunivect Model Viewer
+## 5. `examples/model-viewer`
 
-见 Renderer3D 文档 §6。
+把 `.glb`、`.obj` 拖进窗口看：转动、播放动画、切换背景、面数和帧时间。验收：打开损坏的文件照文件说错在哪里，不崩；三维的速度由 `B-R3D-MODEL`、`B-R3D-VOXEL` 量（`docs/performance/01-budget.md` §5.3）。
 
 ## 6. Studio
 

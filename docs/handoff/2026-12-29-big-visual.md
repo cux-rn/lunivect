@@ -161,7 +161,8 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - 离开视野两秒、窗口最小化：放掉纹理。大小在变时先拉伸旧的一张。
 - 参考图 `v3d_plain_100`、`v3d_plain_125`、`v3d_layers_100` 和画廊的 `gallery_3d_100`：D3D11、D3D12（画廊没有 D3D12）、软件 Vulkan 画过。**GLES3、GL33、Metal 的要架构师画**。
 - 体积在 RFC-0024 §5.9。
-- 故意改坏 31 处，用例发现 28 处；剩下的两处是等价的改动，一处（新建纹理以后画失败才漏一张纹理）没有用例。
+- 故意改坏 31 处，用例发现 29 处；剩下的两处是等价的改动。所有用例关掉设备时都查有没有漏掉的显卡资源。
+- 静止两秒以后，把画的时候用的中间纹理也放掉（多重采样、深度、辉光、级联阴影），只留画好的那一张；再动时重建（RFC-0024 §5.5）。
 - `examples/model-viewer` 只编译，没有启动过。真的手机、触摸屏、DockSpace 里拖动时的样子未测试。
 
 ## 14. 三维的基准，和它查出来的错（`T6-VAL-01`）
@@ -179,8 +180,44 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - 桌面上顺手记的：200 个图标加一块玻璃时每帧 8 个绘制目标、2.4 MB 中间纹理；另外四个场景里 Render2D 只有 1 个、没有中间纹理（3D 视图自己的目标不在内）。给 `T6-REF-02` 用。
 - 顺手修了 `KI-2251`：进度很小时进度条露在圆角轨道外面。
 
-## 16. 动画状态机：只有设计（`T6-PAR-10`）
+## 16. 动画状态机（`T6-PAR-10`，RFC-0058）
 
-- `docs/rfc/0058-animation-state-machine.md`，草案，等架构师审。没有写代码。
-- 里面的 C 接口和 C 例子编译过，布局例子用现在的 `layoutc check` 读过：除了还没有的 `machine` 和 `scale` 等新属性，别的都认识。§4.1 打断时的曲线用脚本算过九条预设曲线。§10 的体积和速度是目标，不是量出来的。
-- §14 有五个问题要定，每个附了建议。
+一个控件写下几个状态、每个状态里各节点的属性、怎么从一个走到另一个；应用只说“现在怎样、发生了什么”。指南 §3.23，设计 `docs/rfc/0058-animation-state-machine.md`（Accepted，做的时候改过的地方都写在里面）。
+
+- 四批：`Node` 的 `translateX`、`translateY`、`rotate`、`scale`；C 接口 `lunivect/ui_machine.h`；布局文件里的 `machine`；检查器、画廊“动效”页的一张卡片、例子 `examples/machine-demo`。
+- 打断时从画面上的位置和速度接着走。换状态时目标没变的属性照原来的时间走完。跟着手指的，松手时用最近一小段时间的速度（和触摸滚动同一份代码），停住再松手是 0。
+- 1000 个状态机同时在动，每次更新 0.55–0.68 毫秒（Release，R1）。
+- 体积比估计的大（RFC-0058 §10 写了原因）：C 里用 20.5–34.5 KB；读 `.lnvlb` 的程序都多 19 KB；读文本布局的都多 46 KB。
+- 已知的小边界：一个节点后来被移到别的父节点下面，又被那边的状态机写同一个属性时，不会报错，后更新的生效；跟着输入走又写了延迟的弹簧，等的时候带着原来的差跟着输入动。
+- 例子没有启动过；触摸屏、手机、Metal、GLES3 上未测试。
+
+## 17. 合并前要在别处跑的
+
+这些在写代码的机器上不能跑（会开窗口、没有那个系统），或者那时负责人在用电脑。
+
+**真窗口（Windows，会开隐藏的或很小的窗口）**，在 `b-ho` 里：
+
+| 命令 | 看什么 |
+|---|---|
+| `ctest -R "^gpu\.(d3d11\|d3d12\|vulkan)$"` | 含 `gpu.<后端>.swapchain_color_space`，没有跑过 |
+| `lnv_app_tests --filter conformance.app.color`、`--filter conformance.app.material` | 没有跑过 |
+| `ctest -R "^(platform\.window_material\|platform\.window_color\|conformance\.platform\|conformance\.app)$"` | 窗口颜色和材质的整套 |
+| `lnv_gallery_tests --filter app.gallery.multi_window_10` | 十个窗口 |
+| `bench-frame-parts --window --backend d3d11`，再 `d3d12`；加 `--stall 50` 各再跑一遍 | Present 的 P99 不到 1.5 毫秒（§15）。会依次开五个窗口，负责人方便时跑 |
+
+**参考图**：用 `python tools/golden/update.py <构建目录> <用例前缀…>` 画，画完逐张看。画廊的用 `LNV_GOLDEN_UPDATE=1 lnv_gallery_tests app.gallery.golden.metal`。
+
+| 后端 | 没有的 | 要重画的 |
+|---|---|---|
+| GLES3（Linux 上的 GL 3.3 用同一套；`LNV_TEST_GLES3_REQUIRED=1`） | `r2d_wide_100`、`ui_glass_dark_100`、`ui_glass_light_125`、`ui_machine_release_100`、`ui_machine_states_125`、`ui_wide_accent`、`v3d_layers_100`、`v3d_plain_100`、`v3d_plain_125` | `r2d_v2_100`、`_125`、`_150`、`_200`（KI-2246、KI-2248 改了描边） |
+| Metal（`macos-clang-debug`） | 上面九张，加 `ui_tilt_light_125`、`gallery_3d_100`、`gallery_color_100`、`gallery_motion_100`、`gallery_svg_100`、`gallery_svg_dark_125` | 同上四张 |
+
+`golden.gles3.svg_resvg`、`golden.metal.svg_resvg` 和 resvg 的图比，不用画，但是没有跑过。
+
+**macOS**：整套 `ctest --preset macos-clang-debug`。这个分支加的着色器（广色域的画布和输出、视频的色调映射、玻璃的 `legible` 和 `magnify`）在 Metal 上只生成过。硬件解码：`hvcC` 认出 10 位以后会改要 10 位输出，没有试过。
+
+**Linux**：整套 `ctest --preset linux-gcc-release`、`linux-clang-debug`、`linux-clang-asan`、`linux-clang-tsan`（窗口用例在 Xvfb 和 Weston 里各一次，和 CI 一样）。
+
+**Android**：交叉编译 `android-arm64-debug`；真机上的 `Viewport3D` 触摸、液态玻璃和滤镜的速度归大段二。
+
+**看样子**（负责人）：`accept\color-demo.exe`、`svg-demo.exe`、`model-viewer.exe`、`machine-demo.exe`，都只编译，没有启动过。

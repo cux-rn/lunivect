@@ -20,13 +20,13 @@
 | Qt GUI | 窗口、显示、事件、输入法、剪贴板、拖放、字体排版与 2D/3D 图形抽象 | implemented | `LnvPlatform`, `LnvRender2D`, `LnvTextEngine`, `LnvGpuDevice`, `LnvImage` | 窗口/剪贴板/拖放/DPI/排版已具骨架；桌面与移动端细项见 §3 与 §7 |
 | Qt Network | HTTP/HTTPS、TCP/UDP、TLS、代理与下载 | planned | `T7-PAR-01` | 1.0 之后，可选 `Ext::Net`（默认关）：走系统协议栈（WinHTTP/NSURLSession/Android/动态 libcurl），不内置 TLS；需 RFC+ADR |
 | Qt Qml | 声明式语言解析、编译、表达式绑定与运行时 | implemented | `LnvLayoutDoc`, `LnvLayoutInstance`, `lnv_layout_apply_patch` | 对应 `.lnvl` / `.lnvlb` 布局与字节码绑定运行时（`RFC-0015`） |
-| Qt Qml Core | 声明式层面的基础设置、标准路径与工具类型 | planned | `T5-WB-05` | 声明式设置存储由 `RFC-0028` `LnvSettings` 覆盖 |
+| Qt Qml Core | 声明式层面的基础设置、标准路径与工具类型 | implemented | `LnvSettings` | 设置存储 `LnvSettings`（`T5-WB-05`，`RFC-0028`） |
 | Qt Qml Models | 声明式列表/表格/树数据模型 | implemented | `LnvListModel`, `LnvTreeModel`, `LnvPropertySource` | 支持百万行虚拟化与后台排序 |
 | Qt Qml WorkerScript | 声明式后台脚本线程 | n/a | — | 核心不内置脚本虚拟机（`RFC-0028` §0.3）；后台计算使用 `LnvJobPool`（可选 `Ext::Script` 见 `T5-REF-04`，不进 1.0） |
 | Qt Quick | 硬件加速 2D 场景图、图元、动画、粒子与效果 | implemented | `LnvCanvas`, `LnvAnimDriver`, `LnvStoryboard` | 特效、背景模糊、2D 粒子与 3D 图层见 §5（`RFC-0029` 已 Accepted） |
 | Qt Quick Controls | 跨平台控件集合（按钮、输入、列表、菜单、弹窗、停靠等） | implemented | `LNV_WIDGET_BUTTON`, `LNV_WIDGET_TEXT_AREA`, `LNV_WIDGET_COMBO_BOX`, `LNV_WIDGET_DOCK_SPACE` | 31+ 内置控件；缺工具栏/菜单栏/状态栏等（见 `T5-WB-*`） |
 | Qt Quick Dialogs | 原生文件/颜色/字体/消息对话框 | implemented | `lnv_platform_show_file_dialog`, `LNV_WIDGET_DIALOG` | 原生文件框已接入；颜色/字体选择器 1.0 见 `T5-PAR-08` |
-| Qt Quick Layouts | 流式、网格、栈与锚定布局 | implemented | `LNV_WIDGET_ROW`, `LNV_WIDGET_COLUMN`, `LNV_WIDGET_GRID`, `LNV_WIDGET_STACK`, `LNV_WIDGET_DOCK` | 欠缺 `sticky` 吸顶定位（见 §5，`T6-PAR-05`） |
+| Qt Quick Layouts | 流式、网格、栈与锚定布局 | implemented | `LNV_WIDGET_ROW`, `LNV_WIDGET_COLUMN`, `LNV_WIDGET_GRID`, `LNV_WIDGET_STACK`, `LNV_WIDGET_DOCK` | `ScrollView` 里的吸顶是 `sticky`、`stickyOffset`（`RFC-0050`） |
 | Qt Quick Test | 声明式 UI 自动化测试框架 | implemented | `lnv_ui_semantic_action_ex`, `lnv_layout_apply_patch` | 以 C 单元测试、语义树驱动与五后端 Golden 替代 |
 | Qt Test | 单元测试与基准测试框架 | implemented | `LnvTrackingAllocator`, `LnvDiagCounter` | 仓库自建单测、ASan/UBSan/TSan 与基准工具链 |
 | Qt Widgets | 经典桌面重型控件与工作台体系（主窗口、表格、树、属性面板、停靠等） | implemented | `LNV_WIDGET_TABLE_VIEW`, `LNV_WIDGET_TREE_VIEW`, `LNV_WIDGET_PROPERTY_GRID`, `LNV_WIDGET_DOCK_SPACE` | 菜单栏/工具栏/状态栏/命令面板等细项见 §4 |
@@ -47,7 +47,7 @@
 | `QDirIterator` / `QFileInfo` / `QFileSystemWatcher` | 目录枚举、元信息查询与文件变化监听 | implemented | `lnv_dir_open`、`lnv_fs_stat`、`LnvFsWatch` | 种类、大小、修改时间、隐藏、只读、链接、是否同一文件；递归和过滤由应用在循环里做（`RFC-0039` §4.4、§11）。路径的各部分、拼接、化简和相对路径已实现（`lnv_file_path_*`，对应 `QFileInfo::fileName`、`suffix`、`QDir::filePath`、`cleanPath`、`relativeFilePath`、`toNativeSeparators`）；文件监听已实现（`LnvFsWatch`，`RFC-0035`） |
 | `QStandardPaths` / `QFile::moveToTrash` | 常用文件夹与回收站 | implemented | `lnv_folder_path`, `lnv_move_to_trash` | 12 个文件夹，返回一个路径，不列出全部候选；移到回收站不返回新位置；Flatpak、Snap 里返回不支持（`KI-2056`）；未在 macOS、iOS 上测试 |
 | `QCollator` | 按语言排序与自然数字排序 | implemented | `lnv_collator_compare`、`lnv_collator_sort`、`lnv_str_cmp_natural` | 用系统的排序函数，数字默认按大小；给次序和名次，不公开排序键；没有“忽略大小写”“忽略标点”（那是查找用的）。Linux 上没有装的语言按码位和数字排；未在 macOS、iOS、Android 上测试（`RFC-0042` §7） |
-| `QSettings` | 分层持久化应用配置 | planned | `T5-WB-05` | `RFC-0028` 已定案三层原子写入 `LnvSettings` |
+| `QSettings` | 分层持久化应用配置 | implemented | `lnv_settings_create`, `LnvSettings` | 三层设置、原子写入（`T5-WB-05`，`RFC-0028`） |
 | `QRegularExpression` | 正则表达式匹配与替换 | planned | `T5-PAR-02` | 1.0 之后，可选 `Ext::Regex`（默认关）：线性时间引擎防灾难性回溯，先写 ADR 比较自研与现成库；`CodeEditor` 正则查找仍按 `RFC-0023` Rev6 放 1.x |
 | `QJsonDocument` / `QJsonObject` | 公共 JSON 解析与序列化 API | implemented | `lnv_json_parse`, `lnv_json_find`, `LnvJsonWriter` | 读成只读的树（行列号、注释与结尾逗号可选、64 位整数不丢位），流式写出；没有可以就地修改的树，改文件用 `lnv_json_write_value` 边抄边改（`RFC-0039` §3） |
 | `QCborValue` / `QXmlStreamReader` | CBOR 与流式 XML 解析 | n/a | — | 1.0 使用 `.lnvlb` 与 JSON，非必要不引入额外序列化格式（`Ext::Svg` 自带内部 XML 解析或 Expat） |
@@ -72,12 +72,12 @@
 | `QAccessible` | 跨平台屏幕阅读器与语义树 | planned | `T7-A11Y-01` | Windows UIA 已落地（`lnv_a11y_win32_create`）；macOS/iOS/Android 待 `T7-A11Y-01` |
 | `QStyleHints` | 深浅色、高对比度、减少动画与强调色 | implemented | `LnvSystemPrefs`, `LNV_SYS_PREF_REDUCED_MOTION_KNOWN` | 缺少减少透明效果位（见 `T6-PAR-04` / `RFC-0029`） |
 | `QPainter` | 2D 填色、描边、渐变、圆角、阴影、裁剪与图层 | implemented | `LnvCanvas`, `lnv_canvas_fill_rounded_rect`, `lnv_canvas_draw_box_shadow`, `lnv_canvas_push_layer` | 特效/混合/模糊见 §5 |
-| `QPainterPath` / `QPainterPathStroker` | 矢量路径数据、布尔运算、偏移与描边转轮廓 | planned | `T6-PAR-01` | `RFC-0029` 已 Accepted（§2.3 路径运算，优先自研） |
+| `QPainterPath` / `QPainterPathStroker` | 矢量路径数据、布尔运算、偏移与描边转轮廓 | implemented | `lnv_path_boolean`, `lnv_path_offset`, `lnv_path_stroke_to_outline` | `T6-FX-02`（`RFC-0029` §2.3），自己写的 |
 | `QBrush`（纹理图案填充） | 将图像作为平铺与可变换填充画刷 | implemented | `lnv_canvas_fill_shape`、`LnvCanvasPaint`（`LNV_PAINT_PATTERN`、`transform`、`tile_x`/`tile_y`）、`lnv_canvas_draw_mesh_gradient` | 另有菱形渐变、网格渐变和抖动；没有 mipmap，缩小一半以上会有锯齿 |
 | `QPen`（虚线 / 修剪 / 四边独立） | 虚线偏移、路径修剪与梯度描边 | implemented | `lnv_canvas_stroke_shape`、`LnvCanvasStroke`、`lnv_canvas_draw_border` | 圆弧、直线、折线和路径只能居中描边，内外侧先用 `lnv_path_stroke_to_outline`；没有箭头等端点装饰；控件还没有四边边框的属性 |
-| `QColorSpace` / 感知色彩空间 | ICC 色彩管理、Display P3/Rec.2020、Oklab/OKLCH 与 HDR | planned | `T6-PAR-01`, `T6-REF-01` | 1.0 核心：Oklab/OKLCH 归 `RFC-0029`；ICC/Display P3/HDR 输出另开色彩管理 RFC（`T6-RFC-04`），CMYK 软打样放 1.x |
+| `QColorSpace` / 感知色彩空间 | ICC 色彩管理、Display P3/Rec.2020、Oklab/OKLCH 与 HDR | implemented | `lnv_image_color_info`, `lnv_window_color_auto` | Oklab/OKLCH 是 `T6-FX-01`；ICC（矩阵和灰度的）、Display P3、HDR 是 `RFC-0055`（`T6-REF-01`），Windows 的窗口已做，Metal/Android/Wayland 的窗口归大段二；查找表的 ICC 不做，CMYK 软打样 1.x |
 | `QImage` / `QImageReader`（静态） | PNG/JPEG 头探测、解码与预乘转换 | implemented | `LnvImage`, `lnv_image_info`, `lnv_image_decode`, `lnv_image_premultiply_rgba8` | APNG 仅解首帧；WebP/TIFF/BMP/ICO/TGA 与动图见 `T6-PAR-06` |
-| `QMovie`（GIF / APNG / 动画 WebP） | 多帧动图增量解码与播放 | planned | `T6-PAR-06` | 1.0 可选构建开关（`RFC-0029` §9.2，纯 C17 归 `Lunivect::Image`） |
+| `QMovie`（GIF / APNG / 动画 WebP） | 多帧动图增量解码与播放 | implemented | `lnv_image_animation_create` | GIF、APNG、WebP，控件 `AnimatedImage`（`T6-FX-11`，`RFC-0049`）；用到才链接 |
 | `QFont` / `QFontDatabase` / `QTextLayout` | 系统字体匹配、回退、HarfBuzz 排版、双向文本与装饰 | implemented | `LnvTextEngine`, `LnvFontCollection`, `LnvTextLayout`, `lnv_text_glyph_outline`, `LNV_PROP_LETTER_SPACING`, `LNV_PROP_FONT_FEATURES`, `LNV_TEXT_OVERFLOW_ELLIPSIS_MIDDLE`, `LNV_TEXT_ALIGN_JUSTIFY`, `LNV_TEXT_DECORATION_WAVY`, `lnv_canvas_draw_text_decorations`, `lnv_ui_text_copy_selection` | 控件的字距、OpenType 特性和自动缩字号见 `RFC-0038`；开头/中间省略、两端对齐、上划线与波浪/虚线/双线装饰及 `Text`/`RichText` 选中复制已实现（`T5-REF-12`、`RFC-0045`，`implemented (untested on macOS, Android, iOS)`）；描边字、渐变字与逐字形动画（`T6-FX-07` 其余部分）尚未实现 |
 | `QTextDocument`（富文本编辑） | 可编辑富文本段落、分页排版与格式模型 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后，可选 `Ext::Document`（默认关）：可编辑的段落与格式；分页排版（`T5-REF-10`）等有项目需要时再做；需 RFC |
 | `QRhi` / 后端抽象 | D3D11/D3D12/Vulkan/Metal/GLES3 统一渲染接口 | implemented | `LnvGpuDevice`, `LnvGpuCommandBuffer`, `LnvGpuPipeline`, `LnvGpuComputePipeline` | GLES3 嵌入接口 `gpu_gles3.h` 已合入；`examples/embed-gles3` 待 `T7-GPU-01` |
@@ -107,7 +107,7 @@
 | `QDockWidget` / 停靠布局系统 | 多面板停靠、拆分、浮动窗与布局 JSON 持久化 | implemented | `LNV_WIDGET_DOCK_SPACE`, `lnv_dock_space_float_panel`, `lnv_dock_space_save_layout`, `lnv_dock_space_set_panel_pinned`, `lnv_dock_space_set_panel_dirty`, `lnv_dock_space_set_panel_title`, `lnv_dock_space_panel_title`, `lnv_dock_space_set_panel_icon` | 支持跨屏 DPI、原子回滚、面板固定/未保存标记、运行时标题与图标更新（`RFC-0028` §8.5，`untested on macOS, Android, iOS`）、布局 JSON `"pinned"` 持久化与默认 MRU `Ctrl+Tab` 跨浮窗切换（`T5-WB-06`） |
 | `QDialog` / `QMenu` / `QToolTip` / Toast | 模态对话框、弹出/右键菜单、提示与轻通知 | implemented | `LNV_WIDGET_DIALOG`, `LNV_WIDGET_MENU`, `LNV_WIDGET_MENU_ITEM`, `LNV_WIDGET_TOOLTIP`, `LNV_WIDGET_TOAST` | — |
 | `QMenuBar` / `QToolBar` / `QStatusBar` / `QAction` | 工作台菜单栏、工具栏、状态栏与统一命令源 | implemented | `LNV_WIDGET_MENU_BAR`, `LNV_WIDGET_TOOL_BAR`, `LNV_WIDGET_STATUS_BAR`, `LnvMenuModel`, `lnv_menu_model_item_default`, `lnv_tool_bar_item_desc_default`, `lnv_status_section_desc_default` | `RFC-0028` 已实现（`T5-WB-01`–`03` 及 §8.5 默认值助手）；macOS 自动桥接 `NSMenu`（§8.5 助手与读屏软件 `untested on macOS, Android, iOS`） |
-| `QShortcut` / 命令面板 | 可配置多键位、两段连按与模糊命令面板 | planned | `T5-WB-04` | `RFC-0028` 已定案 `LnvKeymap` 与 `CommandPalette` |
+| `QShortcut` / 命令面板 | 可配置多键位、两段连按与模糊命令面板 | implemented | `lnv_command_palette_open` | 两段连按的键位和 `CommandPalette`（`T5-WB-01`、`T5-WB-04`，`RFC-0028`） |
 | `QCalendarWidget` / `QDateTimeEdit` | 日历与日期时间选择器 | implemented | `LNV_WIDGET_CALENDAR`, `LNV_WIDGET_DATE_TIME_PICKER`, `lnv_app_set_date_language`, `lnv_date_time_format` | 自己的控件，不用系统对话框（`RFC-0041`）；按语言的写法；只有公历，没有时区。未在 macOS、iOS 上测试 |
 | `QColorDialog` / `QFontDialog` / `QFontComboBox` | 可视化颜色与字体选择 | implemented | `LNV_WIDGET_COLOR_PICKER`, `LNV_WIDGET_COLOR_WELL`, `LNV_WIDGET_FONT_PICKER`, `lnv_font_family_list_create` | 自己的控件，不用系统对话框（`RFC-0041`）：放进自己的 `Dialog` 就是对话框；屏幕取色和 CMYK 没有；`FontPicker` 只选字族，字号和粗细用别的控件。未在 macOS、iOS 上测试 |
 | `QWizard` / `QMdiArea` | 多步向导与传统文档内多子窗 | n/a | — | 现代工作台采用 `DockSpace` + `TabView`，不引入 MDI 子窗套娃 |
@@ -120,12 +120,12 @@
 | Qt 6 模块/类 | 定位说明 | 状态 | 依据 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | 基础补间、弹簧与时间轴编排 | 缓动、阻尼弹簧、关键帧与串并行时间轴 | implemented | `LnvEasing`, `LnvSpringParams`, `LnvTimeline`, `LnvStoryboard` | 含 `steps` 缓动与 `retarget` |
-| `MultiEffect`（图层模糊/阴影/发光/颜色矩阵/蒙版） | 高斯/Kawase 模糊、内外阴影、发光、4×5 矩阵、亮度蒙版与色调 | planned | `T6-FX-03`、`T6-FX-10a` 已有大部分：`LnvCanvasLayer::filters`；控件上是 `Node.filter`、`Control.boxShadow`，可以动画；大范围辉光是 `LNV_FILTER_BLOOM`（`T6-FX-04a`） | 亮度蒙版还没有 |
-| 背景滤镜与玻璃材质 | 延迟切分背景模糊、毛玻璃、液态玻璃与原生窗口材质 | planned | `T6-FX-05`、`T6-FX-10a` 已有大部分：`lnv_canvas_draw_backdrop`、`lnv_canvas_draw_glass`；控件上是 `Control.backdropFilter` | 液态玻璃控件（`T6-FX-10`）、原生窗口材质与透明交换链（`T6-FX-09`、`RFC-0030`）还没有 |
-| `Bloom` / 辉光与内置效果库 | 选择性/阈值辉光、暗角、色差、像素化、波浪、故障风、扫描线等 | planned | `T6-PAR-03` | `RFC-0029` 已 Accepted（§3.4、§3.6，内置效果预设默认关） |
+| `MultiEffect`（图层模糊/阴影/发光/颜色矩阵/蒙版） | 高斯/Kawase 模糊、内外阴影、发光、4×5 矩阵、亮度蒙版与色调 | implemented | `lnv_effect_luminance_to_alpha`, `lnv_effect_bevel` | `T6-FX-03`、`T6-FX-10a`：`LnvCanvasLayer::filters`；控件上是 `Node.filter`、`Control.boxShadow`，可以动画；大范围辉光是 `LNV_FILTER_BLOOM`（`T6-FX-04a`）；亮度蒙版见指南 02 §2.7 |
+| 背景滤镜与玻璃材质 | 延迟切分背景模糊、毛玻璃、液态玻璃与原生窗口材质 | implemented | `lnv_canvas_draw_backdrop`, `lnv_canvas_draw_glass`, `lnv_glass_view_set_glass` | `T6-FX-05`、`T6-FX-10a`、`RFC-0054`；控件上是 `Control.backdropFilter` 和 `GlassView`；原生窗口材质只有 Windows（`T6-FX-09`） |
+| `Bloom` / 辉光与内置效果库 | 选择性/阈值辉光、暗角、色差、像素化、波浪、故障风、扫描线等 | implemented | `lnv_effect_vignette`, `lnv_effect_glitch`, `lnv_effect_pixelate` | 二十种内置效果和自己写的滤镜（`RFC-0052`，`T6-FX-04b`） |
 | `Blend` / 完整混合模式与 Porter-Duff | 全部 W3C/Photoshop 混合与合成模式 | implemented | `lnv_canvas_push_blend_layer`（36 种） | 只在图层上，控件没有混合属性；没有 Photoshop 的 `Dissolve` |
-| `Qt Quick Particles` | 2D UI 粒子发射、力场、图片/文字 alpha 发射与精灵动画 | planned | `T6-PAR-05` | `RFC-0029` 已 Accepted（§6.2，默认关） |
-| `PathAnimation` / `SmoothedAnimation` / `Animator` | 沿路径运动、限速追踪、FLIP、退场保留、共享元素与渲染线程动画 | planned | `T6-PAR-05` | 控件的入场、退场保留、弹簧移动、同名共享元素飞过去与父节点错开（`lnv_ui_enable_motion`、`lnv_ui_finish_motion`、`enterMotion`–`motionStagger`，`RFC-0046`）已实现（`implemented (untested on macOS, Android, iOS)`，不启用不链接）；虚拟化行动画、沿路径运动、液态玻璃控件、吸顶与渲染线程动画（`T6-RFC-05`）仍未实现 |
+| `Qt Quick Particles` | 2D UI 粒子发射、力场、图片/文字 alpha 发射与精灵动画 | implemented | `lnv_particles_create` | `RFC-0051`，控件 `ParticleView`；不登记不链接 |
+| `PathAnimation` / `SmoothedAnimation` / `Animator` | 沿路径运动、限速追踪、FLIP、退场保留、共享元素与渲染线程动画 | implemented | `lnv_ui_enable_motion`, `lnv_node_set_machine`, `lnv_path_measure_sample` | 入场、退场保留、弹簧移动、共享元素（`RFC-0046`）、行动画（`RFC-0047`）、吸顶（`RFC-0050`）、状态机里跟着输入走和接住速度的弹簧（`RFC-0058`）；沿路径运动没有单独的属性，按弧长取点再写 `translateX`、`translateY`；渲染线程动画量过，1.0 不做（`RFC-0057`） |
 | `Qt Quick Effect Maker` | 可视化节点图效果编辑器工具 | n/a | — | 推迟至 1.x（`RFC-0029` OQ-6 #48 定案，Studio 可选工具 `T6-PAR-07`） |
 
 ---
@@ -150,13 +150,13 @@
 | Qt PDF | PDF 文档解析与页面渲染 | planned | `T5-PAR-09` | 不进 1.0，有项目需要时再做；可选 `Ext::PdfView`：先写 ADR 对比 PDFium（BSD-3，体积大）与系统渲染器（Windows.Data.Pdf/PDFKit/Android PdfRenderer），并说明 Linux 兜底 |
 | Qt Positioning | GPS 与地理定位 | n/a | — | 移动设备定位服务，按需由应用/插件接平台 API |
 | Qt Sensors | 加速度计/陀螺仪等传感器 | planned | `T7-PAR-03` | 不进 1.0，有项目需要时再做；移动端加速度计、陀螺仪（供视差与全息效果使用）；需 RFC |
-| Qt Quick 3D | PBR 材质、阴影、IBL、蒙皮、变形目标、后处理、粒子与 glTF 导入 | implemented | `LnvRender3D`, `LnvScene3D`, `lnv_model_import_gltf_memory` | 3D 嵌入 UI 控件与基准待 `T6-VAL-01`（及 `RFC-0029` §6.1） |
+| Qt Quick 3D | PBR 材质、阴影、IBL、蒙皮、变形目标、后处理、粒子与 glTF 导入 | implemented | `LnvRender3D`, `LnvScene3D`, `lnv_model_import_gltf_memory` | 嵌进界面是 `Viewport3D`（`T6-VAL-01`） |
 | Qt Remote Objects | 跨进程对象状态同步 | n/a | — | 应用架构层协议，非 UI 框架 |
-| Qt Scxml / Qt State Machine | 通用层次动画状态机 | planned | `T6-PAR-10` | 1.0（`RFC-0029` OQ-5 #70 已定案；设计在 `RFC-0058`，草案） |
+| Qt Scxml / Qt State Machine | 通用层次动画状态机 | implemented | `lnv_node_set_machine` | `RFC-0058`（`T6-PAR-10`）：管动画的状态机，不是通用的层次状态图（没有子状态和并行区）；布局文件里是 `machine` |
 | Qt SerialPort / Qt SerialBus | 串口与 CAN/Modbus 工业总线 | n/a | — | 嵌入式/工控通信库，非 UI 框架 |
 | Qt ShaderTools | 离线/跨后端着色器编译与反射（HLSL→SPIR-V/DXIL/MSL/GLSL） | implemented | `LnvGpuShaderDesc`, `LnvRender2DShader` | 由 `tools/shaderc/shaderc.py` 承担，CI 校验生成物 |
 | Qt SQL | SQLite/PostgreSQL 等数据库抽象 | n/a | — | 数据持久化层，应用层直接选用 SQLite 等轻量库 |
-| Qt Svg | 静态 SVG 解析与矢量绘制 | planned | `T6-PAR-11` | `RFC-0029` §9.5 边界已定，1.0 可选 `Ext::Svg`（另开独立 RFC，XML 不用 `libxml2`） |
+| Qt Svg | 静态 SVG 解析与矢量绘制 | implemented | `lnv_svg_load`, `lnv_canvas_draw_drawing` | `RFC-0056`（`T6-PAR-11`）：离线 `svgc` 或运行时的 `Ext::Svg`（默认关）；没有文字、滤镜和动画 |
 | Qt Tools / LinguistTools | 元数据生成、布局编译器、API 参考与国际化工具链 | implemented | `LnvLayoutLoadDesc`, `lnv_ui_register_builtin_widgets` | 对应 `tools/metagen/`、`layoutc`、`tools/docs/` |
 | Qt Virtual Keyboard | 内嵌软键盘控件（非系统 IME） | n/a | — | 桌面/移动依赖系统原生 IME，不自研内置软键盘 |
 | Qt Wayland Compositor | 编写 Wayland 合成器服务端 | n/a | — | Lunivect 是客户端应用框架，非合成器 |
@@ -176,8 +176,8 @@
 2. `T5-PAR-03`：公开 JSON 读写 API（`RFC-0039`，已实现）。
 3. `T5-PAR-04`：URL 解析（RFC 3986）与 MIME 类型识别（`RFC-0039`）。
 4. `T5-REF-07`、`T5-PAR-10`（`RFC-0042`）：全局热键（Windows、X11、macOS 已实现；Wayland 不进 1.0）、托盘点击事件（不进 1.0）、按语言排序（已实现）。
-5. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（ICC、Display P3、HDR 输出，另写 RFC）。
-6. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：`RFC-0029` 范围与架构（已 Accepted），含动画状态机（1.0）。
+5. `T6-REF-01` / `T6-RFC-04`：色彩管理 1.0（`RFC-0055`；Windows 已实现，其余系统的窗口归大段二）。
+6. `T6-PAR-01`–`T6-PAR-06`、`T6-PAR-10`：已实现（`implemented (untested on macOS, Android, iOS)`），窗口材质在 macOS、Linux 上除外。
 7. `T6-REF-02`：`Render2D`/`Render3D` **内部** Render Graph（不对外公开 API）。
 8. `T5-PAR-07`、`T5-PAR-08`：日期和时间、颜色与字体的选择（`RFC-0041`，自己的控件，已实现）。
 9. `T5-REF-12`、`T5-REF-13`：开头/中间省略、两端对齐、装饰线扩展与可选择 `Text`（`T5-REF-12`，`RFC-0045`，`implemented (untested on macOS, Android, iOS)`）；Wayland `wp_fractional_scale_v1` & COLRv1 & GLES3 `EXT_clip_control` 核查（`T5-REF-13`）。NFC/NFD 规范化和 Apple Audio Workgroup（`T5-REF-14`）不进 1.0。
