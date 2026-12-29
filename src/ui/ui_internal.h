@@ -1651,6 +1651,8 @@ bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box
  * these, or a deep tree would lose the whole frame (KI-2012). */
 void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
+/* The filled part of a bar with round ends: the first (`right`: the last) `len` DIP of `track`, with ends of `radius`. */
+void lnv_uidraw_bar_part_(LnvUi *ui, LnvCanvas *canvas, LnvRect track, float radius, bool right, float len, const LnvPaint *paint);
 /* The paint of a colour or a brush; false: nothing to be seen. */
 bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint);
 /* borderThickness, snapped to whole physical pixels (matching Render2D LNV_STROKE_INSIDE), and 0 for what is negative. */

@@ -571,20 +571,19 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             float px = is_rtl ? (r.x + r.w - LNV_WSB_PAD_X - prog_w) : (r.x + LNV_WSB_PAD_X);
             float py = r.y + (r.h - LNV_WSB_PROG_H) * 0.5f;
             float fill_w = sec->indeterminate ? (prog_w * 0.35f) : (prog_w * sec->progress_val);
-            float fx;
+            float phase = 0.0f;
             if (sec->indeterminate) {
                 /* NB12: smooth ping-pong animation driven by frame time_ns. */
                 double sec_t = (double)(ui->has_frame ? ui->frame.time_ns : 0) / 1.0e9;
-                float phase = (float)(0.5 + 0.5 * sin(sec_t * 3.14159265 * 1.4));
-                fx = px + phase * (prog_w - fill_w);
-            } else {
-                fx = is_rtl ? (px + prog_w - fill_w) : px;
+                phase = (float)(0.5 + 0.5 * sin(sec_t * 3.14159265 * 1.4));
             }
             if (prog_w > 0.5f) {
                 lnv_canvas_fill_rounded_rect(canvas, lnv_rect(px, py, prog_w, LNV_WSB_PROG_H),
                                              lnv_corner_radii(3.0f), &p_track);
-                if (fill_w > 0.5f) {
-                    lnv_canvas_fill_rounded_rect(canvas, lnv_rect(fx, py, fill_w, LNV_WSB_PROG_H),
+                if (fill_w > 0.5f && !sec->indeterminate) {
+                    lnv_uidraw_bar_part_(ui, canvas, lnv_rect(px, py, prog_w, LNV_WSB_PROG_H), 3.0f, is_rtl, fill_w, &p_accent);
+                } else if (fill_w > 0.5f) {
+                    lnv_canvas_fill_rounded_rect(canvas, lnv_rect(px + phase * (prog_w - fill_w), py, fill_w, LNV_WSB_PROG_H),
                                                  lnv_corner_radii(3.0f), &p_accent);
                 }
             }

@@ -47,6 +47,16 @@ void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect)
     lnv_uidraw_push_clip_(ui, canvas, rect, lnv_corner_radii(0.0f));
 }
 
+void lnv_uidraw_bar_part_(LnvUi *ui, LnvCanvas *canvas, LnvRect track, float radius, bool right, float len, const LnvPaint *paint)
+{
+    const LnvCornerRadii round = lnv_corner_radii(radius);
+    const bool begun = len < 2.0f * radius;   /* too short for both ends: it comes out of the end of the track */
+    const float w = begun ? 2.0f * radius : len;
+    if (begun) lnv_uidraw_push_clip_(ui, canvas, track, round);
+    lnv_canvas_fill_rounded_rect(canvas, lnv_rect(right ? track.x + track.w - len : track.x + len - w, track.y, w, track.h), round, paint);
+    if (begun) lnv_canvas_pop(canvas);
+}
+
 static bool lnv_uidraw_fades_(LnvInsets fade)
 {
     return fade.left > 0.0f || fade.top > 0.0f || fade.right > 0.0f || fade.bottom > 0.0f;

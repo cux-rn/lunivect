@@ -3399,6 +3399,79 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2251: a ProgressBar that has only just begun stays inside of its round track. No reference picture: without a value nothing
+ * but the track differs from the background, and with one nothing else may differ either. */
+static void ui_g_run_progress_begun(LnvGpuBackend backend)
+{
+    enum { W = 128, H = 64 };
+    static const float begun[3] = {1.0f, 3.0f, 12.0f};   /* of 100 DIP; the track is 20 high */
+    static unsigned char empty[W * H * 4], rgba[W * H * 4];
+    const size_t row_bytes = 512u, total_bytes = row_bytes * (size_t)H;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTexture tex = {0u};
+    LnvGpuBuffer readback = {0u};
+    uint32_t rtl, k, i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gd.backend = backend;
+    gd.flags = ui_g_device_flags(backend);
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = W;
+    td.height = H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)total_bytes;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &readback) == LNV_OK);
+    for (rtl = 0u; rtl < 2u; ++rtl) {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        LnvNode page, bar;
+        ud.render2d = r2d;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, rtl + 1u));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &page) == LNV_OK && lnv_node_append(ui, lnv_ui_root(ui), page) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &bar) == LNV_OK && lnv_node_append(ui, page, bar) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(14.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(22.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, 16 * LNV_NS_PER_MS, empty);
+        for (k = 0u; k < 3u; ++k) {
+            uint32_t drawn = 0u, outside = 0u;
+            LNV_CHECK_OK(lnv_node_set_float(ui, bar, LNV_PROP_VALUE, begun[k]));
+            ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, (int64_t)(k + 2u) * 16 * LNV_NS_PER_MS, rgba);
+            for (i = 0u; i < (uint32_t)(W * H); ++i) {
+                const unsigned char *was = empty + (size_t)i * 4u, *is = rgba + (size_t)i * 4u;
+                if (memcmp(was, is, 4u) == 0) continue;
+                ++drawn;
+                if (memcmp(was, empty, 4u) == 0) ++outside;   /* the background, as in the corner of the picture */
+            }
+            LNV_CHECK_EQ_U64(outside, 0u);
+            LNV_CHECK(drawn >= 8u);
+        }
+        lnv_ui_destroy(ui);
+    }
+    lnv_gpu_buffer_destroy(dev, readback);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void ui_g_make_dock_pane_(LnvUi *ui, const char *heading, const char *body, LnvColor8 bg_col, LnvNode *out_box)
 {
     LnvNode box, col, t1, t2;
@@ -7795,6 +7868,7 @@ static void test_golden_ui_d3d11_rich_text(void) { ui_g_run_rich_text_scene(LNV_
 static void test_golden_ui_d3d11_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_scrollbars_light(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_D3D11, 0u); }
+static void test_golden_ui_d3d11_progress_begun(void) { ui_g_run_progress_begun(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_scrollbars_dark(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_D3D11, 1u); }
 static void test_golden_ui_d3d11_cover_wall_light(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_D3D11, 0u); }
 static void test_golden_ui_d3d11_cover_wall_dark(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_D3D11, 1u); }
@@ -7889,6 +7963,7 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_t5_06_100", test_golden_ui_d3d11_t5_06},
     {"golden.d3d11.ui_t5_08_icons_regression", test_golden_ui_d3d11_t5_08_icons},
     {"golden.d3d11.ui_scrollbars_light", test_golden_ui_d3d11_scrollbars_light},
+    {"golden.d3d11.ui_progress_begun", test_golden_ui_d3d11_progress_begun},
     {"golden.d3d11.ui_scrollbars_dark_rtl", test_golden_ui_d3d11_scrollbars_dark},
     {"golden.d3d11.ui_cover_wall_light", test_golden_ui_d3d11_cover_wall_light},
     {"golden.d3d11.ui_cover_wall_dark_rtl", test_golden_ui_d3d11_cover_wall_dark},
@@ -8175,6 +8250,7 @@ static void test_golden_ui_vulkan_rich_text(void) { ui_g_run_rich_text_scene(LNV
 static void test_golden_ui_vulkan_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_scrollbars_light(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
+static void test_golden_ui_vulkan_progress_begun(void) { ui_g_run_progress_begun(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_scrollbars_dark(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_VULKAN, 1u); }
 static void test_golden_ui_vulkan_cover_wall_light(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
 static void test_golden_ui_vulkan_cover_wall_dark(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_VULKAN, 1u); }
@@ -8269,6 +8345,7 @@ LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_t5_06_100", test_golden_ui_vulkan_t5_06},
     {"golden.vulkan.ui_t5_08_icons_regression", test_golden_ui_vulkan_t5_08_icons},
     {"golden.vulkan.ui_scrollbars_light", test_golden_ui_vulkan_scrollbars_light},
+    {"golden.vulkan.ui_progress_begun", test_golden_ui_vulkan_progress_begun},
     {"golden.vulkan.ui_scrollbars_dark_rtl", test_golden_ui_vulkan_scrollbars_dark},
     {"golden.vulkan.ui_cover_wall_light", test_golden_ui_vulkan_cover_wall_light},
     {"golden.vulkan.ui_cover_wall_dark_rtl", test_golden_ui_vulkan_cover_wall_dark},

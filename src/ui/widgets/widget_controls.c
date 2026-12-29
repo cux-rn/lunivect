@@ -903,10 +903,7 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         } else {
             float frac = (hi > lo) ? lnv_wc_clampf_((val - lo) / (hi - lo), 0.0f, 1.0f) : 0.0f;
             float fw = tr.w * frac;
-            if (fw > 0.5f) {
-                LnvRect fr = rtl ? lnv_rect(tr.x + tr.w - fw, tr.y, fw, tr.h) : lnv_rect(tr.x, tr.y, fw, tr.h);
-                lnv_canvas_fill_rounded_rect(canvas, fr, lnv_corner_radii(fminf(rad, fw * 0.5f)), &fp);
-            }
+            if (fw > 0.5f) lnv_uidraw_bar_part_(self->ui, canvas, tr, rad, rtl, fw, &fp);
         }
     }
 }
