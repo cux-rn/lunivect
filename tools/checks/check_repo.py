@@ -76,7 +76,7 @@ SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__", "
 # files directly in third_party/ (manifest, CMake, glue) are ours and are checked here.
 VENDOR_ROOT = "third_party"
 TEXT_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm", ".cmake", ".txt", ".md", ".json", ".yml", ".yaml",
-                 ".py", ".svg", ".in", ".ebnf", ".lnvl", ".bat", ".cmd", ".sh", ".toml", ""}
+                 ".py", ".svg", ".in", ".ebnf", ".lnvl", ".bat", ".cmd", ".sh", ".toml", ".hlsl", ".hlsli", ""}
 CODE_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm"}
 OS_HEADERS = re.compile(r'#\s*include\s*[<"](windows\.h|pthread\.h|unistd\.h|sys/[^>"]+|dlfcn\.h|X11/[^>"]+|'
                         r'wayland-[^>"]+|android/[^>"]+|Cocoa/[^>"]+|AppKit/[^>"]+)[>"]')
@@ -958,6 +958,17 @@ _DECISION_ENTRY_DATE_RE = re.compile(r"^\s*-\s+(\d{4}-\d{2}-\d{2})\s*·")
 _DECISION_FIRST_LINE_RE = re.compile(r"^(?:-\s+)?\d{4}-\d{2}-\d{2}\s*·\s*[^·：:]+\s*[·：:]\s*\S")
 
 
+_HLSL_VARIABLE_COMPONENT = re.compile(r"\]\s*\[(?!\s*\d+u?\s*\])")
+
+
+def check_hlsl_components(rel_str, text, errors):
+    """The GLES driver of an Adreno 650 reads 0 when a component of a uniform is picked by a variable (KI-2254)."""
+    code = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    for lineno, line in enumerate(code.splitlines(), 1):
+        if _HLSL_VARIABLE_COMPONENT.search(line.split("//", 1)[0]):
+            errors.append(f"{rel_str}:{lineno}: a component picked by a variable; take the whole float4 and choose with '?:' (KI-2254)")
+
+
 def check_decisions(root, errors):
     """Rule 19: validate docs/decisions/*.md format and forbid DECISIONS.md entries >= 2026-12-23."""
     decisions_md = root / "DECISIONS.md"
@@ -1046,6 +1057,9 @@ def run_checks(root, allow_missing_configs=False):
             if CONFLICT_MARKER.match(line):
                 errors.append(f"{rel(path)}:{lineno}: unresolved merge conflict marker")
 
+        if suffix in {".hlsl", ".hlsli"}:
+            check_hlsl_components(rel(path), text, errors)
+
         if suffix == ".md":
             check_markdown_links(root, path, rel(path), lines, errors)
             if is_doc_api_checked_path(parts):
@@ -1059,7 +1073,7 @@ def run_checks(root, allow_missing_configs=False):
                     if matches and not all(TODO_OK.match(line, m.start()) for m in matches):
                         errors.append(f"{rel(path)}:{lineno}: TODO/FIXME without task id, use TODO(T<phase>-<AREA>-<n>)")
 
-        owner, subdir = owner_of(parts)
+        owner, subdir = owner_of(parts) if suffix not in {".hlsl", ".hlsli"} else (None, None)
         bridge_name = None
         if len(parts) == 3 and parts[0] == "include" and parts[1] == "lunivect":
             stem = parts[2][:-2] if parts[2].endswith(".h") else parts[2]

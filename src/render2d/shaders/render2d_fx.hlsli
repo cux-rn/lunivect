@@ -121,7 +121,10 @@ float4 fx_gradient(int st, float2 p, int kind)
     [loop]
     for (int i = 1; i < count; ++i)
     {
-        float o1 = fx_style[stops + (i >> 2)][i & 3];
+        // Not `[i & 3]`: the GLES driver of an Adreno 650 reads 0 when a component of a uniform is picked by a variable.
+        float4 four = fx_style[stops + (i >> 2)];
+        float2 two = ((i & 2) != 0) ? four.zw : four.xy;
+        float o1 = ((i & 1) != 0) ? two.y : two.x;
         if (t >= o0)
         {
             float f = (o1 > o0) ? saturate((t - o0) / (o1 - o0)) : 1.0;

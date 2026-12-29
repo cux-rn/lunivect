@@ -10,7 +10,9 @@ float4 lnv_filter(LnvFilterInput i)
     {
         float2 at = float2((float)((uint)k % 3u) - 1.0, (float)((uint)k / 3u) - 1.0) / i.px;
         float4 n = lnv_source(i.pos + at);
-        sum += lnv_param[(uint)k / 4u][(uint)k % 4u] * (n.rgb + here * (1.0 - n.a));
+        float4 four = lnv_param[(uint)k / 4u];   // a component is not picked by a variable: some GLES drivers read 0 then
+        float2 two = (((uint)k & 2u) != 0u) ? four.zw : four.xy;
+        sum += ((((uint)k & 1u) != 0u) ? two.y : two.x) * (n.rgb + here * (1.0 - n.a));
     }
     here *= lnv_f_size_.w;   // 1: colours may lie outside of 0..1 (RFC-0055 §6). They do not get further outside than they were
     sum = clamp(sum, min(here.r, min(here.g, min(here.b, 0.0))), max(here.r, max(here.g, max(here.b, 1.0))));

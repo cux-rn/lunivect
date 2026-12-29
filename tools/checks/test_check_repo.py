@@ -768,6 +768,16 @@ class CheckRepoTest(unittest.TestCase):
 
     # ---- check 20: a property is set with its own type (KI-2044) -------------------------------
 
+    def test_hlsl_components(self):
+        head = "// SPDX-License-Identifier: MIT\n"
+        self.t.write("src/core/ok.hlsl", head + "// not [i >> 2][i & 3]\nfloat a = v[i >> 2].x + w[j][0] + w[j][ 3u ] + u[k[i]];\n/* a[i]\n [j] */\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("src/core/bad.hlsli", head + "float a = v[i >> 2][i & 3];\nfloat b = v[0] [j];\n")
+        found = self.t.errors()
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("bad.hlsli:2: a component picked by a variable", found[0])
+        self.assertIn("bad.hlsli:3: a component picked by a variable", found[1])
+
     def test_property_types(self):
         mods = json.loads(json.dumps(MODULES))
         mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
