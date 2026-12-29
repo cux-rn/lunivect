@@ -14,7 +14,6 @@
 #define LNV_WSB_GAP             6.0f
 #define LNV_WSB_PROG_W          72.0f
 #define LNV_WSB_PROG_H          8.0f
-#define LNV_WSB_ANIM_TICK_NS    33000000LL
 
 typedef struct LnvWsbSection_ {
     char *id;
@@ -56,7 +55,7 @@ typedef struct LnvUiStatusBarState_ {
     LnvCommandListenerId cmd_listener;
     int32_t hovered_idx;
     int32_t pressed_idx;
-    bool anim_timer_pending;
+    LnvUiTicker_ ticker;
 } LnvUiStatusBarState_;
 
 /* ==== Helpers ================================================================================ */
@@ -311,6 +310,7 @@ static LnvResult lnv_wstb_init_(const LnvWidgetSelf *self)
     memset(st, 0, sizeof(*st));
     st->hovered_idx = -1;
     st->pressed_idx = -1;
+    lnv_w_ticker_init_(&st->ticker, self);
     /* NB8: internal listener does NOT consume any of the app's 64 listener slots. */
     r = lnv_uiev_add_internal_cmd_listener_(self->ui, lnv_wstb_on_cmd_change_,
                                             (void *)(uintptr_t)self->node.id, &st->cmd_listener);
@@ -322,6 +322,7 @@ static void lnv_wstb_fini_(const LnvWidgetSelf *self)
 {
     LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
     if (st == NULL) return;
+    lnv_ui_late_forget_(self->ui, &st->ticker.late);
     if (st->cmd_listener != 0u) {
         lnv_uiev_remove_internal_cmd_listener_(self->ui, st->cmd_listener);
         st->cmd_listener = 0u;
@@ -470,14 +471,6 @@ static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             }
         }
     }
-
-    /* NB12 & rv429b NB4: schedule indeterminate progress animation timer only while effectively visible & active. */
-    if (lnv_wstb_has_active_indeterminate_(st) && !st->anim_timer_pending &&
-        lnv_w_shown_(ui, self->node, content_rect.w, content_rect.h)) {
-        st->anim_timer_pending = true;
-        lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
-                                                            LNV_WSB_ANIM_TICK_NS));
-    }
 }
 
 static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
@@ -492,13 +485,7 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     bool is_rtl;
 
     if (n == NULL || st == NULL) return;
-    /* rv429c 2.1: start indeterminate progress animation timer in draw_ too, because reaching draw_
-     * proves the StatusBar is effectively visible again even after a parent hide/collapse/detach. */
-    if (lnv_wstb_has_active_indeterminate_(st) && !st->anim_timer_pending) {
-        st->anim_timer_pending = true;
-        lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
-                                                            LNV_WSB_ANIM_TICK_NS));
-    }
+    if (lnv_wstb_has_active_indeterminate_(st)) lnv_ui_late_(ui, &st->ticker.late);
     scale = lnv_ui_effective_content_scale_(ui, self->node);
     is_rtl = (n->layout_cache.direction == 2u);
 
@@ -564,8 +551,9 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
                 if (fill_w > 0.5f && !sec->indeterminate) {
                     lnv_uidraw_bar_part_(ui, canvas, lnv_rect(px, py, prog_w, LNV_WSB_PROG_H), 3.0f, is_rtl, fill_w, &p_accent);
                 } else if (fill_w > 0.5f) {
-                    lnv_canvas_fill_rounded_rect(canvas, lnv_rect(px + phase * (prog_w - fill_w), py, fill_w, LNV_WSB_PROG_H),
-                                                 lnv_corner_radii(3.0f), &p_accent);
+                    const float x0 = lnv_w_snap_px_(px, scale), x1 = lnv_w_snap_px_(px + prog_w, scale);   /* of the track */
+                    lnv_w_fill_moving_(ui, self->node, canvas, lnv_rect(x0 + phase * (x1 - x0 - fill_w), py, fill_w, LNV_WSB_PROG_H),
+                                       lnv_corner_radii(3.0f), &p_accent);
                 }
             }
             if (sec->display_label[0] != '\0') {
@@ -627,18 +615,6 @@ static bool lnv_wstb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
     if (st == NULL || event == NULL) return false;
 
-    if (event->type == LNV_UI_EVENT_TIMER) {
-        const LnvUiNode_ *sn = lnv_ui_get_node_(ui, self->node);
-        st->anim_timer_pending = false;
-        if (sn != NULL && lnv_wstb_has_active_indeterminate_(st) &&
-            lnv_w_shown_(ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
-            lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
-            st->anim_timer_pending = true;
-            lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
-                                                                LNV_WSB_ANIM_TICK_NS));
-        }
-        return true;
-    }
     if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
         int32_t hit = lnv_wstb_hit_section_(st, event->position, true);
         if (hit != st->hovered_idx) {
@@ -790,20 +766,6 @@ static uint32_t lnv_wstb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 lo
     return (hit >= 0) ? ((uint32_t)hit + 1u) : 0u;
 }
 
-static void lnv_wstb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
-{
-    LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
-    const LnvUiNode_ *sn = lnv_ui_get_node_(self->ui, self->node);
-    if (st == NULL || sn == NULL) return;
-    if (prop == LNV_PROP_VISIBILITY && lnv_wstb_has_active_indeterminate_(st) &&
-        !st->anim_timer_pending &&
-        lnv_w_shown_(self->ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
-        st->anim_timer_pending = true;
-        lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->has_frame ? self->ui->frame.time_ns : 0,
-                                                            LNV_WSB_ANIM_TICK_NS));
-    }
-}
-
 static const LnvUiCallbacksSem_ lnv_cb_status_bar_ = {
     (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wstb_init_,
@@ -813,7 +775,7 @@ static const LnvUiCallbacksSem_ lnv_cb_status_bar_ = {
     lnv_wstb_draw_,
     lnv_wstb_event_,
     lnv_wstb_semantics_,
-    lnv_wstb_prop_changed_,
+    NULL,
     NULL,
     lnv_wstb_sem_virtual_children_,
     lnv_wstb_sem_info_,

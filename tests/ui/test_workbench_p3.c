@@ -3500,6 +3500,24 @@ static void test_rv429c_overflow_custom_focus_lost_reentrancy(void)
     }
 }
 
+static void wb3_draw_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui, LnvGpuTexture rt, int64_t t_ns)
+{
+    LnvRender2DTarget tgt;
+    LnvCanvas *cv = NULL;
+    if (lnv_gpu_begin_frame(dev, NULL) != LNV_OK) return;
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.size = (uint32_t)sizeof(tgt);
+    tgt.texture = rt;
+    tgt.load = LNV_GPU_LOAD_CLEAR;
+    tgt.content_scale = 1.0f;
+    tgt.time_ns = t_ns;
+    if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
+        LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
+        (void)lnv_render2d_end(r2d, cv, NULL);
+    }
+    (void)lnv_gpu_end_frame(dev);
+}
+
 /* rv429c 2.1 / mut #3: StatusBar indeterminate progress resumes animation after parent hide/collapse/detach. */
 static void test_rv429c_sb_parent_hide_restore_anim(void)
 {
@@ -3553,21 +3571,10 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         fi.width = 400.0f; fi.height = 100.0f; fi.content_scale = 1.0f;
         /* Hide parent / collapse parent / detach parent and drain pending tick. */
         for (k = 0u; k < 2u; ++k) {
-            LnvRender2DTarget tgt;
-            LnvCanvas *cv = NULL;
             t_ns += 16 * LNV_NS_PER_MS; fi.time_ns = t_ns;
             LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
             LNV_CHECK_OK(lnv_ui_update(ui));
-            if (lnv_gpu_begin_frame(dev, NULL) == LNV_OK) {
-                memset(&tgt, 0, sizeof(tgt));
-                tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.load = LNV_GPU_LOAD_CLEAR;
-                tgt.content_scale = 1.0f; tgt.time_ns = t_ns;
-                if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
-                    LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
-                    (void)lnv_render2d_end(r2d, cv, NULL);
-                }
-                (void)lnv_gpu_end_frame(dev);
-            }
+            wb3_draw_(dev, r2d, ui, rt, t_ns);
             if (k == 0u) {
                 if (mode == 0) LNV_CHECK_OK(lnv_node_set_enum(ui, parent, LNV_PROP_VISIBILITY, 1u));
                 else if (mode == 1) LNV_CHECK_OK(lnv_node_set_enum(ui, parent, LNV_PROP_VISIBILITY, 2u));
@@ -3584,18 +3591,7 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         t_ns += 16 * LNV_NS_PER_MS; fi.time_ns = t_ns;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
-        if (lnv_gpu_begin_frame(dev, NULL) == LNV_OK) {
-            LnvRender2DTarget tgt;
-            LnvCanvas *cv = NULL;
-            memset(&tgt, 0, sizeof(tgt));
-            tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.load = LNV_GPU_LOAD_CLEAR;
-            tgt.content_scale = 1.0f; tgt.time_ns = t_ns;
-            if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
-                LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
-                (void)lnv_render2d_end(r2d, cv, NULL);
-            }
-            (void)lnv_gpu_end_frame(dev);
-        }
+        wb3_draw_(dev, r2d, ui, rt, t_ns);
         for (k = 0u; k < 20u; ++k) {
             int64_t dl = INT64_MAX;
             t_ns += 16 * LNV_NS_PER_MS;
@@ -3604,9 +3600,10 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
                 fi.time_ns = t_ns;
                 LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
                 LNV_CHECK_OK(lnv_ui_update(ui));
+                wb3_draw_(dev, r2d, ui, rt, t_ns);
             }
         }
-        LNV_CHECK(wakes >= 3u);
+        LNV_CHECK_EQ_U64(wakes, 20u);   /* every frame (KI-2253) */
 
         lnv_gpu_texture_destroy(dev, rt);
         lnv_ui_destroy(ui);

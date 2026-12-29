@@ -5713,6 +5713,91 @@ static void ui_g_wide_content_(LnvContext *ctx, LnvUi *ui, LnvNode page, LnvThem
     }
 }
 
+/* KI-2253: at 165 frames per second every frame of what moves is another picture: the knob of a Switch, and the parts without a known
+ * end of a ProgressBar and a StatusBar. No reference picture: only one frame is compared with the one before. */
+static void ui_g_run_every_frame(LnvGpuBackend backend)
+{
+    enum { W = 128, H = 96 };
+    static unsigned char was[W * H * 4], is[W * H * 4];
+    static const uint32_t top[4] = {0u, 32u, 64u, 96u};   /* one under the other */
+    const size_t row_bytes = 512u, total_bytes = row_bytes * (size_t)H;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvStatusSectionDesc sd;
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTexture tex = {0u};
+    LnvGpuBuffer readback = {0u};
+    LnvUi *ui = NULL;
+    LnvNode page, sw, bar, status;
+    LnvEvent ev;
+    int64_t t = 0;
+    uint32_t frame, k;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gd.backend = backend;
+    gd.flags = ui_g_device_flags(backend);
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = W;
+    td.height = H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)total_bytes;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &readback) == LNV_OK);
+    ud.render2d = r2d;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &page) == LNV_OK && lnv_node_append(ui, lnv_ui_root(ui), page) == LNV_OK);
+    sw = ui_g_glass_box_(ui, page, LNV_WIDGET_SWITCH, lnv_rect(8.0f, 4.0f, 60.0f, 24.0f), 0.0f);
+    bar = ui_g_glass_box_(ui, page, LNV_WIDGET_PROGRESS_BAR, lnv_rect(8.0f, 40.0f, 112.0f, 12.0f), 0.0f);
+    status = ui_g_glass_box_(ui, page, LNV_WIDGET_STATUS_BAR, lnv_rect(0.0f, 66.0f, 128.0f, 28.0f), 0.0f);
+    memset(&sd, 0, sizeof(sd));
+    sd.section_id = "p";
+    sd.kind = LNV_STATUS_SECTION_PROGRESS;
+    sd.visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(ui, status, &sd, 1u));
+    LNV_CHECK_OK(lnv_status_bar_set_progress(ui, status, "p", 0.0f, true, true));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, bar, LNV_PROP_INDETERMINATE, true));
+    for (frame = 0u; frame < 24u; ++frame) {
+        t += 1000000000LL / 165LL;
+        if (frame == 3u) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_DOWN;
+            ev.timestamp_ns = t;
+            ev.u.pointer.x = 24.0f;
+            ev.u.pointer.y = 16.0f;
+            ev.u.pointer.button = LNV_BUTTON_LEFT;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            ev.type = LNV_EVENT_POINTER_UP;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        }
+        ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, t, is);
+        LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+        for (k = frame < 5u ? 1u : 0u; k < 3u && frame > 0u; ++k) {   /* the click was in frame 3, the knob is there after 20 more */
+            LNV_CHECK(memcmp(was + (size_t)top[k] * row_bytes, is + (size_t)top[k] * row_bytes, (size_t)(top[k + 1u] - top[k]) * row_bytes) != 0);
+        }
+        memcpy(was, is, sizeof(was));
+    }
+    LNV_CHECK(lnv_node_get_bool(ui, sw, LNV_PROP_CHECKED));
+    lnv_ui_destroy(ui);
+    lnv_gpu_buffer_destroy(dev, readback);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 /* KI-2252: with less motion a bar without a known end keeps its part in the middle and only goes faint and strong again. With
  * a value, without one, that disabled, and the two sections of a status bar. */
 static void ui_g_calm_content_(LnvUi *ui, LnvNode page)
@@ -7898,6 +7983,7 @@ static void test_golden_ui_d3d11_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_
 static void test_golden_ui_d3d11_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_scrollbars_light(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_D3D11, 0u); }
 static void test_golden_ui_d3d11_progress_begun(void) { ui_g_run_progress_begun(LNV_GPU_BACKEND_D3D11); }
+static void test_golden_ui_d3d11_every_frame(void) { ui_g_run_every_frame(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_scrollbars_dark(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_D3D11, 1u); }
 static void test_golden_ui_d3d11_cover_wall_light(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_D3D11, 0u); }
 static void test_golden_ui_d3d11_cover_wall_dark(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_D3D11, 1u); }
@@ -7994,6 +8080,7 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_t5_08_icons_regression", test_golden_ui_d3d11_t5_08_icons},
     {"golden.d3d11.ui_scrollbars_light", test_golden_ui_d3d11_scrollbars_light},
     {"golden.d3d11.ui_progress_begun", test_golden_ui_d3d11_progress_begun},
+    {"golden.d3d11.ui_every_frame", test_golden_ui_d3d11_every_frame},
     {"golden.d3d11.ui_scrollbars_dark_rtl", test_golden_ui_d3d11_scrollbars_dark},
     {"golden.d3d11.ui_cover_wall_light", test_golden_ui_d3d11_cover_wall_light},
     {"golden.d3d11.ui_cover_wall_dark_rtl", test_golden_ui_d3d11_cover_wall_dark},
@@ -8284,6 +8371,7 @@ static void test_golden_ui_vulkan_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU
 static void test_golden_ui_vulkan_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_scrollbars_light(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
 static void test_golden_ui_vulkan_progress_begun(void) { ui_g_run_progress_begun(LNV_GPU_BACKEND_VULKAN); }
+static void test_golden_ui_vulkan_every_frame(void) { ui_g_run_every_frame(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_scrollbars_dark(void) { ui_g_run_scrollbars_scene(LNV_GPU_BACKEND_VULKAN, 1u); }
 static void test_golden_ui_vulkan_cover_wall_light(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
 static void test_golden_ui_vulkan_cover_wall_dark(void) { ui_g_run_cover_wall_scene(LNV_GPU_BACKEND_VULKAN, 1u); }
@@ -8380,6 +8468,7 @@ LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_t5_08_icons_regression", test_golden_ui_vulkan_t5_08_icons},
     {"golden.vulkan.ui_scrollbars_light", test_golden_ui_vulkan_scrollbars_light},
     {"golden.vulkan.ui_progress_begun", test_golden_ui_vulkan_progress_begun},
+    {"golden.vulkan.ui_every_frame", test_golden_ui_vulkan_every_frame},
     {"golden.vulkan.ui_scrollbars_dark_rtl", test_golden_ui_vulkan_scrollbars_dark},
     {"golden.vulkan.ui_cover_wall_light", test_golden_ui_vulkan_cover_wall_light},
     {"golden.vulkan.ui_cover_wall_dark_rtl", test_golden_ui_vulkan_cover_wall_dark},

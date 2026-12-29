@@ -141,28 +141,28 @@ LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale)
     return lnv_color8(c.r, c.g, c.b, lnv_w_clamp_u8_((float)c.a * alpha_scale));
 }
 
-bool lnv_w_shown_(const LnvUi *ui, LnvNode node, float w, float h)
+static void lnv_w_ticker_late_(void *user)
 {
-    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
-    uint32_t guard = 0u;
-    LnvViewportId vp;
-    if (cur == NULL || w <= 0.5f || h <= 0.5f) return false;
-    vp = lnv_ui_node_viewport_(ui, node);
-    if (vp == LNV_VIEWPORT_MAIN) {
-        if (!ui->has_frame || ui->frame.width <= 0.5f || ui->frame.height <= 0.5f) return false;
-    } else {
-        const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, vp);
-        if (slot == NULL || slot->metrics.width <= 0.5f || slot->metrics.height <= 0.5f) return false;
-    }
-    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        if (cur->layout_cache.visibility != 0u ||
-            (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return false;
-        if (cur->self_handle.id == ui->root.id ||
-            (cur->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return true;
-        if (cur->parent.id == 0u) return false;
-        cur = lnv_ui_get_node_(ui, cur->parent);
-    }
-    return false;
+    const LnvUiTicker_ *t = (const LnvUiTicker_ *)user;
+    lnv_ui_mark_node_dirty_handle_(t->ui, t->node, LNV_UI_DIRTY_RENDER);
+}
+
+void lnv_w_ticker_init_(LnvUiTicker_ *t, const LnvWidgetSelf *self)
+{
+    t->ui = self->ui;
+    t->node = self->node;
+    t->late.run = lnv_w_ticker_late_;
+    t->late.user = t;
+}
+
+void lnv_w_fill_moving_(const LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect r, LnvCornerRadii radii, const LnvPaint *paint)
+{
+    const float scale = lnv_ui_effective_content_scale_(ui, node), y = lnv_w_snap_px_(r.y, scale);
+    r.h = lnv_w_snap_px_(r.y + r.h, scale) - y;
+    r.y = y;
+    lnv_canvas_push_snapping(canvas, false);
+    lnv_canvas_fill_rounded_rect(canvas, r, radii, paint);
+    lnv_canvas_pop(canvas);
 }
 
 bool lnv_w_progress_calm_(const LnvUi *ui, float *out_alpha)
