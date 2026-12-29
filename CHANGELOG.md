@@ -53,7 +53,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Added `lnv_platform_window_set_material`, `LnvPlatformCapsEx.window_materials` and `lnv_ui_set_window_ground` for applications without `lnv_app`.
   - Added `examples/material-demo`.
 - 3D in the user interface (`T6-VAL-01`, RFC-0024 section 5, experimental):
-  - Added the widget `Viewport3D` (ID 58) with `controller` (230), `renderMode` (231) and `msaaSamples` (232), and `lunivect/ext/viewport3d.h` in the new library `Lunivect::Ext::Viewport3D` (`LNV_ENABLE_VIEWPORT3D`): a view of an `LnvScene3D` that is turned, moved and zoomed with the mouse, a touchpad, fingers and keys. It draws only when something has changed, and holds no texture while it is out of view. Register it with `lnv_ui_register_widget_viewport3d`.
+  - Added the widget `Viewport3D` (ID 58) with `controller` (230), `renderMode` (231) and `msaaSamples` (232), and `lunivect/ext/viewport3d.h` in the new library `Lunivect::Ext::Viewport3D` (`LNV_ENABLE_VIEWPORT3D`): a view of an `LnvScene3D` that is turned, moved and zoomed with the mouse, a touchpad, fingers and keys. It draws only when something has changed, keeps nothing but the finished picture once it has been still for two seconds, and holds no texture while it is out of view. Register it with `lnv_ui_register_widget_viewport3d`.
   - Added the last member `prepare` of `LnvWidgetCallbacks` with `LnvWidgetPrepare`: the place where a widget of an application renders its own picture on the GPU, before the UI is drawn. It is also told when nobody has seen the widget for two seconds.
   - Added `lnv_s3d_is_playing` and `lnv_s3d_bounds`.
   - A picture of Render3D with a transparent background comes out premultiplied, tone-mapped by the colour itself, so that it can be drawn with `lnv_canvas_draw_texture`. Opaque pictures are as before.
@@ -96,7 +96,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Whatever changes, at whatever moment: a property goes on from what it shows, with the speed that it has, also when it has followed the pointer. A property that goes to the same in both states is not disturbed.
   - `lnv_inspect_snapshot` with `LNV_INSPECT_SNAP_PROPERTIES` says in which state a machine is, for how long and by what, which properties are on their way, and what the inputs are.
   - Added `examples/machine-demo` (a play button, pull to refresh, a like, a button that sends) and a card in the gallery.
-  - A program that uses none of it does not contain the code.
+  - A program that does not call `lnv_ui_enable_machines` does not contain the machines. Reading layouts got larger for everyone, because a file may have one: 19 KB with `.lnvlb`, 46 KB with `.lnvl` text.
 - Every node can be moved, turned and scaled without a layout (`T6-PAR-10`, RFC-0058 section 9, experimental):
   - Added the properties `translateX` (233), `translateY` (234), `rotate` (235, degrees) and `scale` (236) of `Node`, all of them `Float`: they can be bound, set by a style and animated each for itself. They are applied around `transform`, about `transformOrigin`. A custom widget class that registers one of these names with another type fails to register: rename it. If it is a `Float`, it now moves the widget as well.
 - UI enter, exit, move, and shared-element motions (`T6-FX-10`, RFC-0046):

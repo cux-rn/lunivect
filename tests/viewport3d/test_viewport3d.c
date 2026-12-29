@@ -6,6 +6,7 @@
  * scene is drawn and when it is not, and who may go first. How often it is drawn is counted with a render hook.
  */
 #include "../../src/ext/viewport3d/viewport3d_internal.h"
+#include "../../src/render3d/r3d_internal.h"
 #include "../../src/ui/ui_internal.h"
 #include "../ui/ui_gpu.h"
 #include "lnv_test.h"
@@ -43,9 +44,18 @@ typedef struct VtFx_ {
     LnvS3dNode box;               /* from -1 to 1 */
     uint32_t drawn;               /* times the scene was drawn in `view` */
     uint32_t buttons;             /* held */
+    LnvLogSink sink;
 } VtFx_;
 
 static VtFx_ vt;
+static uint32_t vt_leaks;         /* what the device had to clean up when it went */
+
+static void vt_log(void *user, const LnvLogRecord *rec)
+{
+    LNV_UNUSED(user);
+    if (strstr(rec->message, "leak:") != NULL) ++vt_leaks;
+}
+
 
 static LnvValue vt_len(float dip) { LnvValue v; memset(&v, 0, sizeof(v)); v.type = LNV_VALUE_LENGTH; v.u.length.value = dip; v.u.length.unit = LNV_UNIT_DP; return v; }
 static LnvValue vt_enum(uint32_t e) { LnvValue v; memset(&v, 0, sizeof(v)); v.type = LNV_VALUE_ENUM; v.u.bits = e; return v; }
@@ -117,6 +127,10 @@ static bool vt_open_scaled(float scale)
     vt.scale = scale;
     LNV_CHECK_OK(lnv_tracking_allocator_init(&vt.track, NULL));
     xd.allocator = &vt.track.iface;
+    vt.sink = lnv_log_sink_init();
+    vt.sink.write = vt_log;
+    vt.sink.min_level = LNV_LOG_ERROR;
+    xd.log = &vt.sink;
     if (lnv_context_create(&xd, &vt.ctx) != LNV_OK) return false;
     if (lnv_gpu_device_create(vt.ctx, &dd, &vt.dev) != LNV_OK || lnv_render2d_create(vt.dev, NULL, &vt.r2d) != LNV_OK) return false;
     if (lnv_r3d_create(vt.dev, NULL, &vt.r3d) != LNV_OK || lnv_s3d_create(vt.r3d, NULL, &vt.scene) != LNV_OK) return false;
@@ -162,7 +176,9 @@ static void vt_close(void)
     if (vt.rb.id != 0u) lnv_gpu_buffer_destroy(vt.dev, vt.rb);
     if (vt.tex.id != 0u) lnv_gpu_texture_destroy(vt.dev, vt.tex);
     if (vt.r2d != NULL) lnv_render2d_destroy(vt.r2d);
+    vt_leaks = 0u;
     if (vt.dev != NULL) lnv_gpu_device_destroy(vt.dev);
+    LNV_CHECK_EQ_U64(vt_leaks, 0u);
     if (vt.ctx != NULL) lnv_context_destroy(vt.ctx);
     lnv_tracking_allocator_stats(&vt.track, &stats);
     LNV_CHECK_EQ_U64(stats.live_count, 0u);
@@ -1197,6 +1213,134 @@ static void test_v3d_out_of_view(void)
     vt_close();
 }
 
+/* Has Render3D what a picture that is `w` wide is made in? */
+static bool vt_has_targets(uint32_t w)
+{
+    uint32_t i;
+    bool has = vt.r3d->rt.w == w && vt.r3d->rt.hdr_color.id != 0u;
+    for (i = 0u; i < LNV_R3D_PARKED_TARGETS_; ++i) has = has || (vt.r3d->parked[i].w == w && vt.r3d->parked[i].hdr_color.id != 0u);
+    return has;
+}
+
+/* In view, and nothing moves: after two seconds only the picture itself is left, without another frame, and the next one is right. */
+static void test_v3d_rests(void)
+{
+    const LnvViewport3DState_ *st;
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvS3dNode at;
+    LnvViewport3DOrbit o;
+    uint64_t picture;
+    int64_t due = 0;
+    if (!vt_open()) { vt_close(); return; }
+    sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+    sun.cast_shadows = true;
+    LNV_CHECK_OK(lnv_s3d_node_create(vt.scene, (LnvS3dNode){0}, "sun", &at));
+    LNV_CHECK_OK(lnv_s3d_node_set_light(vt.scene, at, &sun));
+    vt_frame(0);
+    st = vt_state(vt.view);
+    picture = st->texture.id;
+    LNV_CHECK(vt_has_targets(200u) && vt.r3d->csm_depth.id != 0u && picture != 0u);
+    LNV_CHECK(!lnv_ui_needs_frame(vt.ui, &due) && due <= vt.now_ns + 2000 * VT_MS);
+    LNV_CHECK_OK(vt_update(1900));
+    LNV_CHECK(vt_has_targets(200u));
+    LNV_CHECK_OK(vt_update(110));
+    LNV_CHECK(!vt_has_targets(200u) && vt.r3d->csm_depth.id == 0u);
+    LNV_CHECK(!lnv_ui_needs_frame(vt.ui, &due) && due == INT64_MAX);
+    vt_frame(16);                                                    /* somebody else wants one */
+    LNV_CHECK(vt.drawn == 1u && st->texture.id == picture && vt_red(120, 60));
+    LNV_CHECK(!vt_has_targets(200u));
+
+    o = vt_orbit();
+    o.yaw_rad += 1.0f;
+    LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, vt.view, &o, false));
+    vt_frame(16);
+    LNV_CHECK(vt.drawn == 2u && st->texture.id == picture && vt_red(120, 60));
+    LNV_CHECK(vt_has_targets(200u) && vt.r3d->csm_depth.id != 0u);
+    o.yaw_rad += 1.0f;
+    LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, vt.view, &o, false));
+    vt_frame(16);                                                    /* in the same targets, with the same shadow map */
+    LNV_CHECK(vt.drawn == 3u && vt_red(120, 60));
+    LNV_CHECK_OK(vt_update(2010));                                   /* and again */
+    LNV_CHECK(!vt_has_targets(200u) && vt.r3d->csm_depth.id == 0u);
+    LNV_CHECK_OK(vt_draw());
+    vt_close();
+}
+
+/* One that is drawn again and again keeps what it is made in. */
+static void test_v3d_rests_not_while_it_moves(void)
+{
+    uint64_t made;
+    LnvViewport3DOrbit o;
+    int i;
+    if (!vt_open()) { vt_close(); return; }
+    vt_frame(0);
+    made = vt.r3d->rt.hdr_color.id;
+    for (i = 0; i < 50; ++i) {                                       /* five seconds */
+        o = vt_orbit();
+        o.yaw_rad += 0.01f;
+        LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, vt.view, &o, false));
+        vt_frame(100);
+        LNV_CHECK_EQ_U64(vt.r3d->rt.hdr_color.id, made);
+    }
+    LNV_CHECK_OK(vt_update(1950));
+    LNV_CHECK(vt_has_targets(200u));
+    LNV_CHECK_OK(vt_update(60));
+    LNV_CHECK(!vt_has_targets(200u));
+    /* A size that is about to be right, and then the rest: neither forgets the other. */
+    vt_place(vt.view, lnv_rect(20.0f, 10.0f, 160.0f, 100.0f));
+    vt_frame(16);
+    vt_place(vt.view, lnv_rect(20.0f, 10.0f, 120.0f, 100.0f));
+    vt_frame(16);
+    LNV_CHECK(vt_state(vt.view)->w == 160u);
+    LNV_CHECK(vt_settle() <= 8);
+    LNV_CHECK(vt_state(vt.view)->w == 120u && vt_red(80, 60));
+    for (i = 0; i < (int)LNV_R3D_PARKED_TARGETS_; ++i) vt.r3d->parked[i].used_ns -= LNV_R3D_TARGETS_KEPT_NS_;   /* that goes by the clock on the wall */
+    LNV_CHECK_OK(vt_update(2010));
+    LNV_CHECK(!vt_has_targets(120u) && !vt_has_targets(160u));
+    LNV_CHECK_OK(vt_draw());
+    vt_close();
+}
+
+/* Two views of one size are drawn in the same set: it stays as long as one of them is drawn, whichever goes to rest or goes away. */
+static void test_v3d_rests_with_another(void)
+{
+    LnvNode second, third;
+    LnvViewport3DOrbit o;
+    int i;
+    if (!vt_open()) { vt_close(); return; }
+    vt_place(vt.view, lnv_rect(0.0f, 0.0f, 100.0f, 80.0f));
+    second = vt_add(vt.page, LNV_WIDGET_VIEWPORT3D, lnv_rect(110.0f, 0.0f, 100.0f, 80.0f));
+    third = vt_add(vt.page, LNV_WIDGET_VIEWPORT3D, lnv_rect(110.0f, 90.0f, 60.0f, 60.0f));
+    LNV_CHECK_OK(lnv_viewport3d_bind(vt.ui, second, vt.scene, (LnvS3dNode){0}));
+    LNV_CHECK_OK(lnv_viewport3d_bind(vt.ui, third, vt.scene, (LnvS3dNode){0}));
+    vt_frame(0);
+    LNV_CHECK(vt_has_targets(100u) && vt_has_targets(60u));
+    for (i = 0; i < 25; ++i) {                                       /* only the second */
+        LNV_CHECK_OK(lnv_viewport3d_get_orbit(vt.ui, second, &o));
+        o.yaw_rad += 0.01f;
+        LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, second, &o, false));
+        LNV_CHECK_OK(vt_update(100));                                /* in one of these the others go to rest */
+        LNV_CHECK(vt_has_targets(100u));
+        LNV_CHECK_OK(vt_draw());
+    }
+    LNV_CHECK(!vt_has_targets(60u));
+    lnv_node_destroy(vt.ui, vt.view);                                /* it was not the last that was drawn */
+    LNV_CHECK_OK(vt_update(16));
+    LNV_CHECK(vt_has_targets(100u));
+    LNV_CHECK_OK(vt_update(2000));
+    LNV_CHECK(!vt_has_targets(100u));
+    LNV_CHECK_OK(vt_draw());
+    LNV_CHECK(vt_red(160, 40));
+    /* The scene goes and Render3D stays: nothing is left behind. */
+    lnv_viewport3d_invalidate(vt.ui, second);
+    vt_frame(16);
+    LNV_CHECK(vt_has_targets(100u));
+    lnv_s3d_destroy(vt.scene);
+    vt.scene = NULL;
+    LNV_CHECK(!vt_has_targets(100u));
+    vt_close();
+}
+
 static void test_v3d_lost_device(void)
 {
     if (!vt_open()) { vt_close(); return; }
@@ -1384,6 +1528,10 @@ static void test_v3d_cannot_be_drawn(void)
     LNV_CHECK(vt_state(vt.view)->failed);
     LNV_CHECK(vt_red(120, 60));
     LNV_CHECK_EQ_INT(vt_settle(), 0);                                /* and it is not tried for ever */
+    vt_place(vt.view, lnv_rect(20.0f, 10.0f, 160.0f, 100.0f));       /* a texture of the new size, and nothing gets into it */
+    vt_frame(200);
+    LNV_CHECK(vt_state(vt.view)->failed && vt_state(vt.view)->w == 200u);
+    vt_place(vt.view, lnv_rect(20.0f, 10.0f, 200.0f, 100.0f));
     LNV_CHECK_OK(lnv_viewport3d_bind(vt.ui, vt.view, vt.scene, (LnvS3dNode){0}));
     cfg.post.exposure = 0.9f;
     LNV_CHECK_OK(lnv_viewport3d_set_config(vt.ui, vt.view, &cfg));
@@ -1557,6 +1705,9 @@ const LnvTestCase lnv_suite_viewport3d[] = {
     {"ext.viewport3d.corners", test_v3d_corners},
     {"ext.viewport3d.ray", test_v3d_ray},
     {"ext.viewport3d.out_of_view", test_v3d_out_of_view},
+    {"ext.viewport3d.rests", test_v3d_rests},
+    {"ext.viewport3d.rests_not_while_it_moves", test_v3d_rests_not_while_it_moves},
+    {"ext.viewport3d.rests_with_another", test_v3d_rests_with_another},
     {"ext.viewport3d.lost_device", test_v3d_lost_device},
     {"ext.viewport3d.scene_goes_first", test_v3d_scene_goes_first},
     {"ext.viewport3d.errors", test_v3d_errors},

@@ -72,6 +72,9 @@ typedef struct LnvViewport3DState_ {
     uint64_t generation;         /* of the device, when it was drawn */
     int64_t made_ns;
     LnvUiLate_ late;             /* for a texture of the new size */
+    LnvUiLate_ idle;             /* to let go of what the picture was made in, while the picture stays */
+    int64_t drawn_ns;
+    uint64_t stamp;              /* of the last frame, in LnvRender3D; 0: that is gone */
     bool dirty;                  /* it has to be drawn again */
     bool inside;                 /* `prepare` runs: that asks for the next frame by itself */
     bool failed;                 /* and it is in the log */

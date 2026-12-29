@@ -25,6 +25,7 @@
 #define LNV_V3D_GLIDE_END 6.0f                         /* DIP per second: too slow to be seen */
 #define LNV_V3D_STALE_NS (250 * LNV_NS_PER_MS)         /* without a frame for so long nobody sees a glide end */
 #define LNV_V3D_RESIZE_NS (100 * LNV_NS_PER_MS)        /* no new texture before that */
+#define LNV_V3D_IDLE_NS (2000 * LNV_NS_PER_MS)         /* not drawn again for so long: only the picture stays */
 #define LNV_V3D_UNSEEN INT64_MIN                       /* the first frame of a movement is yet to come */
 #define LNV_V3D_FIT_ROOM 1.05f
 #define LNV_V3D_KEY_KP_MINUS LNV_KEY_FROM_SCANCODE(86u)
@@ -32,7 +33,8 @@
 
 LnvRender3D *lnv_s3d_get_r3d_(const LnvScene3D *scene);
 LnvGpuDevice *lnv_r3d_get_device_(const LnvRender3D *r3d);
-void lnv_r3d_release_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa);
+uint64_t lnv_r3d_last_stamp_(const LnvRender3D *r3d);
+void lnv_r3d_release_targets_(LnvRender3D *r3d, uint64_t stamp);
 LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r2d);
 
 static float lnv_v3d_clamp_(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -261,13 +263,29 @@ static bool lnv_v3d_step_(LnvViewport3DState_ *v, int64_t now)
 
 /* ==== Picture ================================================================================ */
 
+/* What Render3D has made the last picture in is many times as large as the picture. */
+static void lnv_v3d_rest_(LnvViewport3DState_ *v)
+{
+    if (v->scene != NULL && v->stamp != 0u) lnv_r3d_release_targets_(lnv_s3d_get_r3d_(v->scene), v->stamp);
+    v->stamp = 0u;
+}
+
 static void lnv_v3d_drop_(LnvViewport3DState_ *v)
 {
     lnv_ui_late_forget_(v->ui, &v->late);
+    lnv_ui_late_forget_(v->ui, &v->idle);
+    lnv_v3d_rest_(v);
     if (v->texture.id == 0u) return;
     lnv_gpu_texture_destroy(v->device, v->texture);
     v->texture.id = 0u;
-    if (v->scene != NULL) lnv_r3d_release_targets_(lnv_s3d_get_r3d_(v->scene), v->w, v->h, v->msaa);
+}
+
+static void lnv_v3d_idle_(void *user)
+{
+    LnvViewport3DState_ *v = (LnvViewport3DState_ *)user;
+    const int64_t since = lnv_ui_time_ns(v->ui) - v->drawn_ns;
+    if (since >= 0 && since < LNV_V3D_IDLE_NS) lnv_ui_late_at_(v->ui, &v->idle, v->drawn_ns + LNV_V3D_IDLE_NS);
+    else lnv_v3d_rest_(v);
 }
 
 static void lnv_v3d_late_(void *user)
@@ -284,6 +302,7 @@ static LnvResult lnv_v3d_render_(LnvViewport3DState_ *v, LnvGpuTexture texture, 
     LnvR3dFrame *frame = NULL;
     LnvR3dCamera camera;
     LnvResult r, done;
+    uint64_t stamp;
 
     lnv_v3d_camera_(v, &camera);
     target.color_texture = texture;
@@ -303,7 +322,14 @@ static LnvResult lnv_v3d_render_(LnvViewport3DState_ *v, LnvGpuTexture texture, 
     if (r == LNV_OK) {
         r = lnv_s3d_submit(v->scene, frame);
         if (r == LNV_OK && v->hook != NULL) v->hook(frame, v->hook_user);   /* the scene may be gone now */
+        stamp = lnv_r3d_last_stamp_(r3d);
         done = lnv_r3d_end(r3d, frame, cmd);
+        if (lnv_r3d_last_stamp_(r3d) != stamp) {                      /* else it has not come so far */
+            v->stamp = lnv_r3d_last_stamp_(r3d);
+            v->drawn_ns = now;
+            lnv_ui_late_at_(v->ui, &v->idle, now + LNV_V3D_IDLE_NS);  /* if it waits already, that asks again */
+            if (v->scene == NULL) lnv_r3d_release_targets_(r3d, v->stamp);
+        }
         if (r == LNV_OK) r = done;
     }
     done = lnv_gpu_submit(v->device, cmd);
@@ -650,6 +676,7 @@ static void lnv_v3d_changed_(void *user)
 static void lnv_v3d_gone_(void *user)
 {
     LnvViewport3DState_ *v = (LnvViewport3DState_ *)user;
+    lnv_v3d_rest_(v);
     v->scene = NULL;
     v->camera.id = 0u;
     lnv_v3d_ask_(v);
@@ -665,6 +692,8 @@ static LnvResult lnv_v3d_init_(const LnvWidgetSelf *self)
     v->watch.user = v;
     v->late.run = lnv_v3d_late_;
     v->late.user = v;
+    v->idle.run = lnv_v3d_idle_;
+    v->idle.user = v;
     v->config = lnv_viewport3d_config_init();
     v->lens = lnv_r3d_camera_init();
     v->lens.fov_y_rad = LNV_V3D_PI / 4.0f;
@@ -754,9 +783,7 @@ LnvResult lnv_viewport3d_bind(LnvUi *ui, LnvNode node, LnvScene3D *scene_or_null
     }
     if (v->scene != scene_or_null) {
         LnvScene3D *was = v->scene;
-        if (was != NULL && v->texture.id != 0u && (scene_or_null == NULL || lnv_s3d_get_r3d_(was) != lnv_s3d_get_r3d_(scene_or_null))) {
-            lnv_r3d_release_targets_(lnv_s3d_get_r3d_(was), v->w, v->h, v->msaa);
-        }
+        if (was != NULL && (scene_or_null == NULL || lnv_s3d_get_r3d_(was) != lnv_s3d_get_r3d_(scene_or_null))) lnv_v3d_rest_(v);
         lnv_watch_remove_(&v->watch);
         v->scene = scene_or_null;
         if (scene_or_null != NULL) lnv_s3d_watch_(scene_or_null, &v->watch);

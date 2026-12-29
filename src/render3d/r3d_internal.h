@@ -419,6 +419,7 @@ typedef struct LnvR3dTargets_ {
     uint32_t h;
     uint32_t msaa;
     int64_t used_ns;              /* lnv_time_now_ns of the last frame that was made in it */
+    uint64_t stamp;               /* and which one that was: LnvRender3D::frames */
     LnvGpuTexture hdr_color;      /* 1x resolved HDR/SDR color texture (SAMPLED | RENDER_TARGET) */
     LnvGpuTexture hdr_msaa_color; /* MSAA color attachment when msaa > 1 */
     LnvGpuTexture depth_tex;      /* depth attachment matching msaa */
@@ -499,6 +500,7 @@ struct LnvRender3D {
     bool csm_dummy_dirty;
     LnvGpuTexture csm_depth;       /* 2D_ARRAY (size x size x cascades) or 2D 2x2 atlas ((tile*2) x (tile*2)) */
     uint32_t csm_cascades;
+    uint64_t csm_stamp;            /* the last frame with shadows; goes with the set of that one */
 
     /* Cached IBL baking pipelines */
     LnvGpuPipeline pipe_brdf_lut;
@@ -513,6 +515,7 @@ struct LnvRender3D {
 
     /* What a picture is made in before it is tone-mapped into the target. `rt` is the set of the last frame. Two more are kept for the
      * other sizes that are drawn in turn (several views); see lnv_r3d_ensure_targets_ for how long. */
+    uint64_t frames;
     LnvR3dTargets_ rt;
     LnvR3dTargets_ parked[LNV_R3D_PARKED_TARGETS_];
 
@@ -543,8 +546,10 @@ void lnv_r3d_pack_skin_joints_3x4_(const LnvMat4 *joints, uint32_t count, float 
 
 /* ---- Internal core helpers (r3d_core.c) ------------------------------------------------------ */
 LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa);
-/* For Ext::Viewport3D, which lets go of its texture: the set of that size goes too, and those that nobody has used for two seconds. */
-void lnv_r3d_release_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa);
+/* For Ext::Viewport3D. Which frame was the last; and that this one is over and done with for whoever has drawn it: what it was made in goes,
+ * unless somebody has drawn in the same set since, and so do sets that nobody has used for two seconds. `stamp` 0: only these. */
+uint64_t lnv_r3d_last_stamp_(const LnvRender3D *r3d);
+void lnv_r3d_release_targets_(LnvRender3D *r3d, uint64_t stamp);
 uint32_t lnv_r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req); /* what `msaa_samples` of a target comes to */
 /* For Scene3D: `watch` is told of changes until lnv_watch_remove_, or until `r3d` is gone. */
 void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch);
@@ -562,6 +567,7 @@ void lnv_r3d_ibl_shutdown_(LnvRender3D *r3d);
 void lnv_r3d_ibl_mark_dirty_(LnvRender3D *r3d);
 LnvResult lnv_r3d_ibl_ensure_ready_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd);
 LnvResult lnv_r3d_csm_ensure_target_(LnvRender3D *r3d, uint32_t cascades);
+void lnv_r3d_csm_free_target_(LnvRender3D *r3d);
 LnvResult lnv_r3d_get_shadow_pipeline_(LnvRender3D *r3d, const LnvR3dShadowPipeKey_ *key, LnvGpuPipeline *out_pipe);
 LnvResult lnv_r3d_get_skybox_pipeline_(LnvRender3D *r3d, const LnvR3dSkyboxPipeKey_ *key, LnvGpuPipeline *out_pipe);
 void lnv_r3d_compute_csm_(const LnvR3dCamera *cam, float aspect, LnvVec3 light_dir,

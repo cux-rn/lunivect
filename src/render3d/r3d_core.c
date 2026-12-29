@@ -280,6 +280,7 @@ static LnvResult r3d_create_shaders_and_samplers_(LnvRender3D *r3d)
 
 static void r3d_targets_free_(LnvRender3D *r3d, LnvR3dTargets_ *t)
 {
+    if (t->stamp != 0u && t->stamp == r3d->csm_stamp) lnv_r3d_csm_free_target_(r3d);
     lnv_gpu_texture_destroy(r3d->device, t->hdr_color);
     lnv_gpu_texture_destroy(r3d->device, t->hdr_msaa_color);
     lnv_gpu_texture_destroy(r3d->device, t->depth_tex);
@@ -289,15 +290,16 @@ static void r3d_targets_free_(LnvRender3D *r3d, LnvR3dTargets_ *t)
     memset(t, 0, sizeof(*t));
 }
 
-void lnv_r3d_release_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa)
+uint64_t lnv_r3d_last_stamp_(const LnvRender3D *r3d) { return r3d->rt.stamp; }
+
+void lnv_r3d_release_targets_(LnvRender3D *r3d, uint64_t stamp)
 {
     int64_t now = lnv_time_now_ns();
     uint32_t i;
-    msaa = lnv_r3d_pick_msaa_(r3d, msaa);
     for (i = 0u; i <= LNV_R3D_PARKED_TARGETS_; ++i) {
         LnvR3dTargets_ *t = i == 0u ? &r3d->rt : &r3d->parked[i - 1u];
         if (t->w == 0u) continue;
-        if ((t->w == w && t->h == h && t->msaa == msaa) || now - t->used_ns > LNV_R3D_TARGETS_KEPT_NS_) r3d_targets_free_(r3d, t);
+        if (t->stamp == stamp || now - t->used_ns > LNV_R3D_TARGETS_KEPT_NS_) r3d_targets_free_(r3d, t);
     }
 }
 
@@ -331,6 +333,7 @@ LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint
         if (r3d->parked[i].w != 0u && now - r3d->parked[i].used_ns > LNV_R3D_TARGETS_KEPT_NS_) r3d_targets_free_(r3d, &r3d->parked[i]);
     }
     r3d->rt.used_ns = now;
+    r3d->rt.stamp = ++r3d->frames;
     if (r3d->rt.w != 0u) return LNV_OK;
 
     memset(&td, 0, sizeof(td));

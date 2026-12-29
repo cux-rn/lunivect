@@ -3235,9 +3235,11 @@ static void test_r3d_targets_of_several_sizes(void)
     LNV_CHECK_EQ_U64(f.r3d->parked[0].w + f.r3d->parked[1].w, 32u);
 
     /* A view that lets go takes its size along, and the rest stays. The next frame makes it again. */
-    lnv_r3d_release_targets_(f.r3d, 48u, 48u, 4u);
+    lnv_r3d_release_targets_(f.r3d, 0u);
     LNV_CHECK_EQ_U64(f.r3d->rt.w, 48u);
-    lnv_r3d_release_targets_(f.r3d, 48u, 48u, 1u);
+    lnv_r3d_release_targets_(f.r3d, lnv_r3d_last_stamp_(f.r3d) - 1u); /* somebody else has drawn in it since */
+    LNV_CHECK_EQ_U64(f.r3d->rt.w, 48u);
+    lnv_r3d_release_targets_(f.r3d, lnv_r3d_last_stamp_(f.r3d));
     LNV_CHECK_EQ_U64(f.r3d->rt.w, 0u);
     LNV_CHECK_EQ_U64(f.r3d->rt.hdr_color.id, 0u);
     LNV_CHECK_EQ_U64(f.r3d->parked[0].w + f.r3d->parked[1].w, 32u);
