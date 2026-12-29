@@ -1592,6 +1592,12 @@ if(TARGET Lunivect::Ext::Svg)
         find_program(LNV_SYMBOL_TOOL dumpbin HINTS "${_lnv_link_dir}")
     else()
         set(LNV_SYMBOL_TOOL "${CMAKE_NM}")
+        if(CMAKE_C_COMPILER_AR MATCHES "gcc-ar")   # nm by itself sees nothing in the objects of -flto
+            string(REPLACE "gcc-ar" "gcc-nm" _lnv_gcc_nm "${CMAKE_C_COMPILER_AR}")
+            if(EXISTS "${_lnv_gcc_nm}")
+                set(LNV_SYMBOL_TOOL "${_lnv_gcc_nm}")
+            endif()
+        endif()
     endif()
     if(Python3_Interpreter_FOUND AND LNV_SYMBOL_TOOL AND NOT ANDROID AND NOT IOS)
         add_test(NAME ext.svg.no_files COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_svg_symbols.py"
@@ -2022,6 +2028,8 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.motion_page_smoke
              COMMAND lnv_gallery_tests app.gallery.motion_page_smoke)
     set_tests_properties(app.gallery.motion_page_smoke PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.motion_machines COMMAND lnv_gallery_tests app.gallery.motion_machines)
+    set_tests_properties(app.gallery.motion_machines PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME app.gallery.color_page COMMAND lnv_gallery_tests app.gallery.color_page)
     set_tests_properties(app.gallery.color_page PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME app.gallery.svg_page COMMAND lnv_gallery_tests app.gallery.svg_page)

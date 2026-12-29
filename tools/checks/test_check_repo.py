@@ -708,6 +708,13 @@ class CheckRepoTest(unittest.TestCase):
         self.assertGreater(result.testsRun, 0)
         self.assertTrue(result.wasSuccessful(), f"test_check_unused_parts failed: {result.errors + result.failures}")
 
+    def test_svg_symbols_suite(self):
+        import test_check_svg_symbols
+        result = unittest.TestResult()
+        unittest.defaultTestLoader.loadTestsFromModule(test_check_svg_symbols).run(result)
+        self.assertGreater(result.testsRun, 0)
+        self.assertTrue(result.wasSuccessful(), f"test_check_svg_symbols failed: {result.errors + result.failures}")
+
     # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
     def test_decisions_split_rule(self):

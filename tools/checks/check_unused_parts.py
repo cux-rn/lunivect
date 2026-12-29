@@ -113,11 +113,12 @@ def check(unused, used, parts=None):
     for name, text in (("the program without them", unused), ("the program with them", used)):
         if not re.search(r"\b_?lnv_version\b", text):
             errors.append(f"{name}: lnv_version is not in the map; is this the right file?")
+    without, with_all = in_program(unused), in_program(used)     # a map has some 15 MB
     for part, pattern in parts.items():
-        found = re.search(pattern, in_program(unused))
+        found = re.search(pattern, without)
         if found:
             errors.append(f"{part}: '{found.group(0)}' is linked into a program that does not use it")
-        if not re.search(pattern, in_program(used)):
+        if not re.search(pattern, with_all):
             errors.append(f"{part}: not found in the program that uses it; the check cannot see it")
     return errors
 
