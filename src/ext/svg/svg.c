@@ -10,10 +10,10 @@
 static const char *const k_left_names_[] = {
     "text is not drawn (turn it into outlines)", "a filter is left out", "an image is not drawn", "something outside of the file is not read",
     "an animation is left out", "a script is left out", "a pattern is not drawn", "markers are not drawn", "a rule or a value is not read",
-    "a gradient is not exact", "a way to blend or to paint is left out", "something is wrong"
+    "a gradient is not exact", "a way to blend or to paint is left out", "wrong, too large or not there"
 };
 
-bool svg_fail(SvgDoc *d, LnvResult result, const char *what, uint32_t at)
+bool lnv_svg_fail_(SvgDoc *d, LnvResult result, const char *what, uint32_t at)
 {
     if (d->result != LNV_OK) return false;
     d->result = result;
@@ -38,7 +38,14 @@ static void sm_message_(SvgDoc *d, const char *what, SvgSlice about)
     (void)snprintf(d->report.message, sizeof(d->report.message), n != 0u ? "%s: %s" : "%s", what, piece);
 }
 
-void svg_note(SvgDoc *d, uint32_t el, uint32_t left, SvgSlice about)
+SvgSlice lnv_svg_begin_(const SvgDoc *d, uint32_t el)
+{
+    SvgSlice s = svg_slice(svg_el(d, el)->at, 1u);
+    while (strchr(" \t\r\n/>", d->text[s.at + s.len]) == NULL) ++s.len;       /* a 0 is behind the text, and strchr finds that, too */
+    return s;
+}
+
+void lnv_svg_note_(SvgDoc *d, uint32_t el, uint32_t left, SvgSlice about)
 {
     uint32_t kind = 0u;
     if (d->result != LNV_OK) return;
@@ -57,34 +64,34 @@ void svg_note(SvgDoc *d, uint32_t el, uint32_t left, SvgSlice about)
     }
 }
 
-void *svg_add(SvgDoc *d, LnvVec *v, size_t n)
+void *lnv_svg_add_(SvgDoc *d, LnvVec *v, size_t n)
 {
     const size_t first = v->count;
     LnvResult r;
     if (d->result != LNV_OK) return NULL;
     r = lnv_vec_resize(v, first + n);
     if (r != LNV_OK) {
-        (void)svg_fail(d, r, "there is no memory left", SVG_NONE);
+        (void)lnv_svg_fail_(d, r, "there is no memory left", SVG_NONE);
         return NULL;
     }
     return (unsigned char *)v->data + first * v->elem_size;
 }
 
-void *svg_keep(SvgDoc *d, LnvVec *v, size_t n)
+void *lnv_svg_keep_(SvgDoc *d, LnvVec *v, size_t n)
 {
     d->memory += n * v->elem_size;
     if (d->memory > d->max_memory) {
-        (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "so much is not in a picture of this size", SVG_NONE);
+        (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "reading it takes more than eight times its size and 1 MiB of memory", SVG_NONE);
         return NULL;
     }
-    return svg_add(d, v, n);
+    return lnv_svg_add_(d, v, n);
 }
 
-bool svg_step(SvgDoc *d, uint32_t el)
+bool lnv_svg_step_(SvgDoc *d, uint32_t el)
 {
     if (d->result != LNV_OK) return false;
     if (++d->steps <= d->limits.max_drawn) return true;
-    return svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "with every <use> there is more to draw than LnvSvgLimits::max_drawn", svg_el(d, el)->at);
+    return lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "with every <use> there is more to draw than LnvSvgLimits::max_drawn", svg_el(d, el)->at);
 }
 
 /* From 1; columns in bytes. */
@@ -150,7 +157,7 @@ static LnvResult sm_run_(SvgDoc *d, const LnvSvgDesc *desc, uint8_t **out_data, 
 {
     uint32_t i;
     if (desc->data_size > d->limits.max_bytes) {
-        (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "the file is larger than LnvSvgLimits::max_bytes", SVG_NONE);
+        (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "the file is larger than LnvSvgLimits::max_bytes", SVG_NONE);
         return d->result;
     }
     d->size = (uint32_t)desc->data_size;
@@ -160,19 +167,19 @@ static LnvResult sm_run_(SvgDoc *d, const LnvSvgDesc *desc, uint8_t **out_data, 
     for (i = 0u; i < LNV_ARRAY_COUNT(d->kind_at); ++i) d->kind_at[i] = SVG_NONE;
     d->text = (char *)lnv_alloc(d->alloc, (size_t)d->size + 1u, 1u);
     if (d->text == NULL) {
-        (void)svg_fail(d, LNV_ERR_OUT_OF_MEMORY, "there is no memory left", SVG_NONE);
+        (void)lnv_svg_fail_(d, LNV_ERR_OUT_OF_MEMORY, "there is no memory left", SVG_NONE);
         return d->result;
     }
     memcpy(d->text, desc->data, d->size);
     d->text[d->size] = '\0';
-    svg_doc_read(d);
-    if (d->result == LNV_OK) svg_draw(d);
+    lnv_svg_doc_read_(d);
+    if (d->result == LNV_OK) lnv_svg_draw_(d);
     if (d->result == LNV_OK && (desc->flags & LNV_SVG_STRICT) != 0u && d->report.left_out != 0u) {
         d->result = LNV_ERR_UNSUPPORTED;
         d->error = NULL;               /* what is in the report says it */
         d->error_at = d->note_at;
     }
-    if (d->result == LNV_OK) svg_write(d, out_data, out_size);
+    if (d->result == LNV_OK) lnv_svg_write_(d, out_data, out_size);
     return d->result;
 }
 
@@ -203,7 +210,7 @@ LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out
     SVG_VEC_(els, SvgEl);
     SVG_VEC_(attrs, SvgAttr);
     SVG_VEC_(ids, uint32_t);
-    svg_css_init(&d);
+    lnv_svg_css_init_(&d);
     all[n++] = &d.rules;
     all[n++] = &d.parts;
     all[n++] = &d.decls;

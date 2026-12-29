@@ -15,6 +15,7 @@
   - [Module core](#module-core) (380 functions, 177 types)
   - [Module drawing](#module-drawing) (9 functions, 5 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
+  - [Module ext_svg](#module-ext_svg) (3 functions, 4 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (111 functions, 104 types)
   - [Module image](#module-image) (32 functions, 29 types)
@@ -1522,6 +1523,18 @@ LNV_API LnvResult lnv_model_import_gltf_fs(LnvScene3D *scene, const LnvFileSyste
 LNV_API LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_t byte_len, const LnvFileSystem *external_fs, const char *base_dir, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
 LNV_API LnvResult lnv_model_import_obj_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
 LNV_API LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
+```
+
+### Module ext_svg
+
+Headers: `lunivect/ext/svg.h`
+
+Types: `LnvSvgLimits`, `LnvSvgFlags`, `LnvSvgReport`, `LnvSvgDesc`
+
+```c
+LNV_API bool lnv_svg_detect(const void *data, size_t size);;
+LNV_API LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out_data, size_t *out_size, LnvSvgReport *report);;
+LNV_API LnvResult lnv_svg_load(LnvContext *ctx, const LnvSvgDesc *desc, LnvDrawing **out_drawing, LnvSvgReport *report);;
 ```
 
 ### Module game2d

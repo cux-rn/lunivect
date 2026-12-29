@@ -108,25 +108,31 @@ static void sc_declarations_(SvgDoc *d, uint32_t el, uint32_t from, uint32_t end
     while (from < end && d->result == LNV_OK) {
         const uint32_t stop = sc_until_(d, from, end, ";");
         const uint32_t colon = sc_until_(d, from, stop, ":");
-        const SvgSlice name = svg_trim(d, svg_slice(from, colon - from));
-        uint32_t id;
+        const SvgSlice name = lnv_svg_trim_(d, svg_slice(from, colon - from));
+        uint32_t id, i;
         from = stop + 1u;
         if (colon == stop) continue;
         if (name.len > 2u && d->text[name.at] == '-' && d->text[name.at + 1u] == '-') {
             d->own_variables = true;
             continue;
         }
-        id = svg_attr_name(d->text + name.at, name.len);
+        for (i = 0u; i < name.len; ++i) {          /* in CSS, FILL is fill */
+            char *c = d->text + name.at + i;
+            if (*c >= 'A' && *c <= 'Z') *c = (char)(*c | 0x20);
+        }
+        id = lnv_svg_attr_name_(d->text + name.at, name.len);
         if (id == SVG_A_D) {
-            svg_note(d, el, LNV_SVG_LEFT_STYLE, name);
+            lnv_svg_note_(d, el, LNV_SVG_LEFT_STYLE, name);
         } else if (sc_property_(id)) {
-            SvgSlice value = svg_trim(d, svg_slice(colon + 1u, stop - colon - 1u));
-            SvgDecl_ *decl = (SvgDecl_ *)svg_add(d, &d->decls, 1u);
+            SvgSlice value = lnv_svg_trim_(d, svg_slice(colon + 1u, stop - colon - 1u));
+            SvgDecl_ *decl;
+            if (value.len == 0u) continue;
+            decl = (SvgDecl_ *)lnv_svg_add_(d, &d->decls, 1u);
             if (decl == NULL) return;
-            if (value.len > 9u && svg_same(d, svg_slice(value.at + value.len - 9u, 9u), "important")) {
-                const SvgSlice before = svg_trim(d, svg_slice(value.at, value.len - 9u));
+            if (value.len > 9u && lnv_svg_same_(d, svg_slice(value.at + value.len - 9u, 9u), "important")) {
+                const SvgSlice before = lnv_svg_trim_(d, svg_slice(value.at, value.len - 9u));
                 if (before.len != 0u && d->text[before.at + before.len - 1u] == '!') {
-                    value = svg_trim(d, svg_slice(before.at, before.len - 1u));
+                    value = lnv_svg_trim_(d, svg_slice(before.at, before.len - 1u));
                     decl->important = SVG_WEIGHT_IMPORTANT_;
                 }
             }
@@ -158,7 +164,7 @@ static bool sc_selector_(SvgDoc *d, SvgSlice s, uint32_t decl, uint32_t decls)
         while (i < s.len && sc_ident_(d->text[s.at + i])) ++i;
         name.len = s.at + i - name.at;
         if (name.len == 0u) goto unknown;
-        part = (SvgPart_ *)svg_keep(d, &d->parts, 1u);
+        part = (SvgPart_ *)lnv_svg_keep_(d, &d->parts, 1u);
         if (part == NULL) return true;
         part->kind = kind;
         part->name = name;
@@ -169,10 +175,10 @@ static bool sc_selector_(SvgDoc *d, SvgSlice s, uint32_t decl, uint32_t decls)
         else if (kind == SVG_PART_CLASS_ && (weight & 0x03FC0000u) != 0x03FC0000u) weight += SVG_WEIGHT_CLASS_;
     }
     if (d->rules.count == SVG_MAX_RULES) {
-        (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "too many rules in <style>", s.at);
+        (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "too many rules in <style>", s.at);
         return true;
     }
-    rule = (SvgRule_ *)svg_keep(d, &d->rules, 1u);
+    rule = (SvgRule_ *)lnv_svg_keep_(d, &d->rules, 1u);
     if (rule == NULL) return true;
     rule->part = (uint32_t)first;
     rule->parts = (uint32_t)(d->parts.count - first);
@@ -185,20 +191,20 @@ unknown:
     return false;
 }
 
-void svg_css_init(SvgDoc *d)
+void lnv_svg_css_init_(SvgDoc *d)
 {
     lnv_vec_init(&d->rules, d->alloc, sizeof(SvgRule_), LNV_ALIGNOF(SvgRule_));
     lnv_vec_init(&d->parts, d->alloc, sizeof(SvgPart_), LNV_ALIGNOF(SvgPart_));
     lnv_vec_init(&d->decls, d->alloc, sizeof(SvgDecl_), LNV_ALIGNOF(SvgDecl_));
 }
 
-void svg_css_sheet(SvgDoc *d, SvgSlice text)
+void lnv_svg_css_sheet_(SvgDoc *d, SvgSlice text)
 {
     const uint32_t end = text.at + text.len;
     uint32_t at = text.at;
     d->style_bytes += text.len;
     if (d->style_bytes > SVG_MAX_STYLE_BYTES) {
-        (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "there is too much in <style>", text.at);
+        (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "there is too much in <style>", text.at);
         return;
     }
     sc_blank_comments_(d, text);
@@ -211,14 +217,15 @@ void svg_css_sheet(SvgDoc *d, SvgSlice text)
             SvgSlice name = svg_slice(at, 1u);
             close = brace < end && d->text[brace] == '{' ? sc_until_(d, brace + 1u, end, "}") : brace;
             while (name.at + name.len < end && sc_ident_(d->text[name.at + name.len])) ++name.len;
-            if (svg_word(d, name, "@keyframes @-webkit-keyframes ", SVG_NONE) != SVG_NONE) svg_note(d, 0u, LNV_SVG_LEFT_ANIMATION, name);
+            if (lnv_svg_word_(d, name, "@keyframes @-webkit-keyframes ", SVG_NONE) != SVG_NONE) lnv_svg_note_(d, 0u, LNV_SVG_LEFT_ANIMATION, name);
+            else if (lnv_svg_same_(d, name, "@import")) lnv_svg_note_(d, 0u, LNV_SVG_LEFT_EXTERNAL, svg_slice(at, close - at));
             /* @font-face is about text, and that is noted where it stands. */
-            else if (svg_word(d, name, "@font-face @charset @namespace ", SVG_NONE) == SVG_NONE) svg_note(d, 0u, LNV_SVG_LEFT_STYLE, name);
+            else if (lnv_svg_word_(d, name, "@font-face @charset @namespace ", SVG_NONE) == SVG_NONE) lnv_svg_note_(d, 0u, LNV_SVG_LEFT_STYLE, name);
             at = close;
             continue;
         }
         if (brace == end) {
-            svg_note(d, 0u, LNV_SVG_LEFT_STYLE, svg_slice(at, end - at));
+            lnv_svg_note_(d, 0u, LNV_SVG_LEFT_STYLE, svg_slice(at, end - at));
             return;
         }
         close = sc_until_(d, brace + 1u, end, "}");
@@ -227,8 +234,8 @@ void svg_css_sheet(SvgDoc *d, SvgSlice text)
         decls = (uint32_t)d->decls.count - decl;
         while (decls != 0u && at < brace && d->result == LNV_OK) {   /* nothing in it that is known: then the selector does not matter */
             const uint32_t comma = sc_until_(d, at, brace, ",");
-            const SvgSlice selector = svg_trim(d, svg_slice(at, comma - at));
-            if (!sc_selector_(d, selector, decl, decls)) svg_note(d, 0u, LNV_SVG_LEFT_STYLE, selector.len != 0u ? selector : svg_slice(at, 0u));
+            const SvgSlice selector = lnv_svg_trim_(d, svg_slice(at, comma - at));
+            if (!sc_selector_(d, selector, decl, decls)) lnv_svg_note_(d, 0u, LNV_SVG_LEFT_STYLE, selector.len != 0u ? selector : svg_slice(at, 0u));
             at = comma + 1u;
         }
         at = close;
@@ -304,7 +311,7 @@ static void sc_describe_(SvgDoc *d, uint32_t el, SvgWinner_ *w)
         while (at < end && !sc_blank_(d->text[at])) ++at;
         one.len = at - one.at;
         if (w->class_count == SVG_MAX_CLASSES) {
-            svg_note(d, el, LNV_SVG_LEFT_STYLE, one);
+            lnv_svg_note_(d, el, LNV_SVG_LEFT_STYLE, one);
             return;
         }
         w->classes[w->class_count] = one;
@@ -312,7 +319,7 @@ static void sc_describe_(SvgDoc *d, uint32_t el, SvgWinner_ *w)
     }
 }
 
-void svg_css_apply(SvgDoc *d)
+void lnv_svg_css_apply_(SvgDoc *d)
 {
     const uint32_t rules = (uint32_t)d->rules.count;
     SvgWinner_ w;
@@ -320,7 +327,7 @@ void svg_css_apply(SvgDoc *d)
     for (el = 1u; el < d->els.count && d->result == LNV_OK; ++el) {
         const SvgEl e = *svg_el(d, el);
         SvgSlice style = {0u, 0u};
-        const bool styled = svg_find(d, el, SVG_A_STYLE, &style);
+        const bool styled = lnv_svg_find_(d, el, SVG_A_STYLE, &style);
         uint32_t count = 0u;
         if (!styled && rules == 0u) continue;
         memset(&w, 0, sizeof(w));
@@ -332,7 +339,7 @@ void svg_css_apply(SvgDoc *d)
             sc_describe_(d, el, &w);
             d->matches += rules * (1u + w.class_count);
             if (d->matches > SVG_MAX_MATCHES) {
-                (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "too many rules in <style> for so many elements", e.at);
+                (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "too many rules in <style> for so many elements", e.at);
                 return;
             }
             for (i = 0u; i < rules; ++i) {
@@ -351,7 +358,7 @@ void svg_css_apply(SvgDoc *d)
         for (i = 0u; i < SVG_A_COUNT; ++i) count += w.weight[i] != 0u ? 1u : 0u;
         if (count != 0u) {
             const uint32_t first = (uint32_t)d->attrs.count;
-            SvgAttr *out = (SvgAttr *)svg_keep(d, &d->attrs, count);
+            SvgAttr *out = (SvgAttr *)lnv_svg_keep_(d, &d->attrs, count);
             if (out == NULL) return;
             for (i = 0u; i < SVG_A_COUNT; ++i) {
                 if (w.weight[i] == 0u) continue;

@@ -8168,6 +8168,133 @@
       ],
       "constants": []
     },
+    "ext_svg": {
+      "headers": [
+        "lunivect/ext/svg.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_svg_detect",
+          "header": "lunivect/ext/svg.h",
+          "signature": "LNV_API bool lnv_svg_detect(const void *data, size_t size);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_svg_compile",
+          "header": "lunivect/ext/svg.h",
+          "signature": "LNV_API LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out_data, size_t *out_size, LnvSvgReport *report);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_svg_load",
+          "header": "lunivect/ext/svg.h",
+          "signature": "LNV_API LnvResult lnv_svg_load(LnvContext *ctx, const LnvSvgDesc *desc, LnvDrawing **out_drawing, LnvSvgReport *report);",
+          "stability": "experimental"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvSvgLimits",
+          "header": "lunivect/ext/svg.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSvgFlags",
+          "header": "lunivect/ext/svg.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSvgReport",
+          "header": "lunivect/ext/svg.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSvgDesc",
+          "header": "lunivect/ext/svg.h",
+          "stability": "experimental"
+        }
+      ],
+      "constants": [
+        {
+          "name": "LNV_SVG_STRICT",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_TEXT",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x001u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_FILTER",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x002u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_IMAGE",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x004u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_EXTERNAL",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x008u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_ANIMATION",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x010u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_SCRIPT",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x020u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_PATTERN",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x040u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_MARKER",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x080u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_STYLE",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x100u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_GRADIENT",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x200u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_BLEND",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x400u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SVG_LEFT_BROKEN",
+          "header": "lunivect/ext/svg.h",
+          "value": "0x800u",
+          "stability": "experimental"
+        }
+      ]
+    },
     "game2d": {
       "headers": [
         "lunivect/game2d.h"

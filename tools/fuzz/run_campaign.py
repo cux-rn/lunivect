@@ -54,6 +54,7 @@ TARGETS = [
     "cube_lut",
     "particle_homes",
     "drawing",
+    "svg",
     "font",
     "text_layout",
     "android_fonts_xml",

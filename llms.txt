@@ -23,6 +23,7 @@
 - [core](docs/api/reference/core.md): Public C API reference for `core`.
 - [drawing](docs/api/reference/drawing.md): Public C API reference for `drawing`.
 - [ext_model_import](docs/api/reference/ext_model_import.md): Public C API reference for `ext_model_import`.
+- [ext_svg](docs/api/reference/ext_svg.md): Public C API reference for `ext_svg`.
 - [game2d](docs/api/reference/game2d.md): Public C API reference for `game2d`.
 - [gpu](docs/api/reference/gpu.md): Public C API reference for `gpu`.
 - [image](docs/api/reference/image.md): Public C API reference for `image`.

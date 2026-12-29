@@ -266,7 +266,7 @@ static SvgXmlToken sx_text_(SvgXml *x)
     return SVG_XML_TEXT;
 }
 
-SvgXmlToken svg_xml_next(SvgXml *x)
+SvgXmlToken lnv_svg_xml_next_(SvgXml *x)
 {
     if (x->result != LNV_OK) return SVG_XML_ERROR;
     if (x->closing) {              /* <a/> */
@@ -279,7 +279,7 @@ SvgXmlToken svg_xml_next(SvgXml *x)
         SvgXmlToken token;
         uint32_t end;
         if (begin == x->len) {
-            if (x->depth != 0u) return sx_fail_(x, LNV_ERR_INVALID_DATA, "an element is not closed", x->open[x->depth - 1u].at);
+            if (x->depth != 0u) return sx_fail_(x, LNV_ERR_INVALID_DATA, "an element is not closed", x->open[x->depth - 1u].at - 1u);
             return x->rooted ? SVG_XML_END : sx_fail_(x, LNV_ERR_INVALID_DATA, "there is no element", begin);
         }
         if (x->s[begin] != '<') {
@@ -340,7 +340,7 @@ static bool sx_says_utf8_(SvgXml *x)
     return false;
 }
 
-LnvResult svg_xml_init(SvgXml *x, char *s, uint32_t len)
+LnvResult lnv_svg_xml_init_(SvgXml *x, char *s, uint32_t len)
 {
     size_t bad = 0u;
     uint32_t i;

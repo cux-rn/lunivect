@@ -81,24 +81,24 @@ static const SvgGradient *sp_stops_(SvgWalk *w, uint32_t el)
     float at = 0.0f;
     if (svg_el(d, el)->cache != 0u) return LNV_VEC_AT(&d->gradients, SvgGradient, svg_el(d, el)->cache - 1u);
     memset(&style, 0, sizeof(style));
-    svg_style_of(w, el, &style);
+    lnv_svg_style_of_(w, el, &style);
     for (child = svg_el(d, el)->child; child != 0u; child = svg_el(d, child)->next) {
         SvgStyle own = style;
         SvgColor c;
         float offset = 0.0f, alpha = 1.0f;
         if (svg_el(d, child)->tag != SVG_E_STOP) continue;
         if (n == SVG_MAX_STOPS) {
-            svg_note(d, el, LNV_SVG_LEFT_GRADIENT, svg_slice(svg_el(d, child)->at, 0u));
+            lnv_svg_note_(d, el, LNV_SVG_LEFT_GRADIENT, lnv_svg_begin_(d, child));
             break;
         }
-        if (!svg_step(d, child)) break;
-        svg_load(w, child);
-        svg_style_read(w, &own);
+        if (!lnv_svg_step_(d, child)) break;
+        lnv_svg_values_(w, child);
+        lnv_svg_style_read_(w, &own);
         memset(&c, 0, sizeof(c));
         c.alpha = 1.0f;
-        if (svg_has(w, SVG_A_OFFSET) && !svg_share(d, w->p[SVG_A_OFFSET], &offset)) svg_unread(w, SVG_A_OFFSET);
-        if (svg_has(w, SVG_A_STOP_OPACITY) && !svg_share(d, w->p[SVG_A_STOP_OPACITY], &alpha)) svg_unread(w, SVG_A_STOP_OPACITY);
-        if (svg_has(w, SVG_A_STOP_COLOR) && !svg_color(d, w->p[SVG_A_STOP_COLOR], &c)) svg_unread(w, SVG_A_STOP_COLOR);
+        if (svg_has(w, SVG_A_OFFSET) && !lnv_svg_share_(d, w->p[SVG_A_OFFSET], &offset)) lnv_svg_unread_(w, SVG_A_OFFSET);
+        if (svg_has(w, SVG_A_STOP_OPACITY) && !lnv_svg_share_(d, w->p[SVG_A_STOP_OPACITY], &alpha)) lnv_svg_unread_(w, SVG_A_STOP_OPACITY);
+        if (svg_has(w, SVG_A_STOP_COLOR) && !lnv_svg_color_(d, w->p[SVG_A_STOP_COLOR], &c)) lnv_svg_unread_(w, SVG_A_STOP_COLOR);
         if (c.current) c = own.color;
         at = lnv_maxf(at, offset);         /* never before the one before it */
         s[n].offset = at;
@@ -106,11 +106,11 @@ static const SvgGradient *sp_stops_(SvgWalk *w, uint32_t el)
         s[n].current = c.current;
         memcpy(s[n++].rgb, c.rgb, 3u);
     }
-    if (n > LNV_CANVAS_MAX_GRADIENT_STOPS) svg_note(d, el, LNV_SVG_LEFT_GRADIENT, svg_slice(svg_el(d, el)->at, 0u));
+    if (n > LNV_CANVAS_MAX_GRADIENT_STOPS) lnv_svg_note_(d, el, LNV_SVG_LEFT_GRADIENT, lnv_svg_begin_(d, el));
     n = sp_fill_in_(s, sp_thin_out_(s, n));
-    svg_load(w, back);
-    out = (SvgGradient *)svg_add(d, &d->gradients, 1u);
-    kept = (SvgStop *)svg_add(d, &d->stops, n);
+    lnv_svg_values_(w, back);
+    out = (SvgGradient *)lnv_svg_add_(d, &d->gradients, 1u);
+    kept = (SvgStop *)lnv_svg_add_(d, &d->stops, n);
     if (out == NULL || (kept == NULL && n != 0u) || d->result != LNV_OK) return NULL;
     if (n != 0u) memcpy(kept, s, n * sizeof(*s));
     out->stop = (uint32_t)d->stops.count - n;
@@ -126,7 +126,7 @@ static bool sp_find_(const SvgDoc *d, const uint32_t *chain, uint32_t n, uint32_
 {
     uint32_t i;
     for (i = 0u; i < n; ++i) {
-        if (svg_find(d, chain[i], id, out) && svg_trim(d, *out).len != 0u) return true;
+        if (lnv_svg_find_(d, chain[i], id, out) && lnv_svg_trim_(d, *out).len != 0u) return true;
     }
     return false;
 }
@@ -137,8 +137,8 @@ static double sp_length_(SvgWalk *w, const uint32_t *chain, uint32_t n, uint32_t
     double v;
     if (!sp_find_(w->d, chain, n, id, &s)) return normal;
     all = s;
-    if (svg_length(w->d, &s, whole, &v) && svg_trim(w->d, s).len == 0u) return v;
-    svg_note(w->d, chain[0], LNV_SVG_LEFT_STYLE, all);
+    if (lnv_svg_length_(w->d, &s, whole, &v) && lnv_svg_trim_(w->d, s).len == 0u) return v;
+    lnv_svg_note_(w->d, chain[0], LNV_SVG_LEFT_STYLE, all);
     return normal;
 }
 
@@ -168,7 +168,7 @@ static bool sp_gradient_(SvgWalk *w, uint32_t target, const SvgShape *shape, Svg
     const SvgGradient *stops;
     SvgGradient g;
     SvgGradient *out;
-    SvgXf m = svg_xf_make(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    SvgXf m = lnv_svg_xf_make_(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
     SvgSlice s;
     double x_whole = vw, y_whole = vh, r_whole = sqrt((vw * vw + vh * vh) / 2.0);
     bool boxed = true;
@@ -176,12 +176,12 @@ static bool sp_gradient_(SvgWalk *w, uint32_t target, const SvgShape *shape, Svg
     for (;;) {
         uint32_t next;
         chain[n++] = target;
-        if (!svg_find(d, target, SVG_A_HREF, &s) && !svg_find(d, target, SVG_A_XLINK_HREF, &s)) break;
-        next = svg_target(d, target, s);
+        if (!lnv_svg_find_(d, target, SVG_A_HREF, &s) && !lnv_svg_find_(d, target, SVG_A_XLINK_HREF, &s)) break;
+        next = lnv_svg_target_(d, target, s);
         if (next == 0u || (svg_el(d, next)->tag != SVG_E_LINEAR && svg_el(d, next)->tag != SVG_E_RADIAL)) break;
         for (i = 0u; i < n && chain[i] != next; ++i) {}
         if (i < n || n > SVG_MAX_HREFS) {
-            svg_note(d, target, LNV_SVG_LEFT_BROKEN, s);
+            lnv_svg_note_(d, target, LNV_SVG_LEFT_BROKEN, s);
             break;
         }
         target = next;
@@ -201,23 +201,23 @@ static bool sp_gradient_(SvgWalk *w, uint32_t target, const SvgShape *shape, Svg
     last = *LNV_VEC_AT(&d->stops, SvgStop, g.stop + g.stops - 1u);
     if (g.stops == 1u) return sp_solid_(op, &last);
 
-    if (sp_find_(d, chain, n, SVG_A_GRADIENT_UNITS, &s)) boxed = !svg_same(d, s, "userspaceonuse");
+    if (sp_find_(d, chain, n, SVG_A_GRADIENT_UNITS, &s)) boxed = !lnv_svg_same_(d, s, "userspaceonuse");
     if (boxed) {
         const double wide = (double)shape->box.x1 - (double)shape->box.x0, high = (double)shape->box.y1 - (double)shape->box.y0;
         if (!(wide > 0.0) || !(high > 0.0)) return false;            /* SVG 2 §8.11: then it is not applied */
-        m = svg_xf_make(wide, 0.0, 0.0, high, (double)shape->box.x0, (double)shape->box.y0);
+        m = lnv_svg_xf_make_(wide, 0.0, 0.0, high, (double)shape->box.x0, (double)shape->box.y0);
         x_whole = y_whole = r_whole = 1.0;
     }
     if (sp_find_(d, chain, n, SVG_A_GRADIENT_TRANSFORM, &s)) {
         SvgXf own;
-        if (svg_transform(d, s, &own)) m = svg_xf_mul(&m, &own);
-        else svg_note(d, chain[0], LNV_SVG_LEFT_STYLE, s);
+        if (lnv_svg_transform_(d, s, &own)) m = lnv_svg_xf_mul_(&m, &own);
+        else lnv_svg_note_(d, chain[0], LNV_SVG_LEFT_STYLE, s);
     }
     if (sp_find_(d, chain, n, SVG_A_SPREAD, &s)) {
-        g.spread = svg_word(d, s, "pad repeat reflect ", SVG_NONE);
+        g.spread = lnv_svg_word_(d, s, "pad repeat reflect ", SVG_NONE);
         if (g.spread == SVG_NONE) {
             g.spread = LNV_GRADIENT_PAD;
-            svg_note(d, chain[0], LNV_SVG_LEFT_STYLE, s);
+            lnv_svg_note_(d, chain[0], LNV_SVG_LEFT_STYLE, s);
         }
     }
     if (!(fabs(m.m[0] * m.m[3] - m.m[1] * m.m[2]) > 0.0)) return sp_solid_(op, &last);
@@ -244,12 +244,12 @@ static bool sp_gradient_(SvgWalk *w, uint32_t target, const SvgShape *shape, Svg
         const double cx = sp_length_(w, chain, n, SVG_A_CX, x_whole, 0.5 * x_whole), cy = sp_length_(w, chain, n, SVG_A_CY, y_whole, 0.5 * y_whole);
         const double r = sp_length_(w, chain, n, SVG_A_R, r_whole, 0.5 * r_whole);
         const double fx = sp_length_(w, chain, n, SVG_A_FX, x_whole, cx), fy = sp_length_(w, chain, n, SVG_A_FY, y_whole, cy);
-        const SvgXf in = svg_xf_make(r, 0.0, 0.0, r, cx, cy);
+        const SvgXf in = lnv_svg_xf_make_(r, 0.0, 0.0, r, cx, cy);
         const double *q = m.m;
         double size, off;
         if (!(r > 0.0)) return sp_solid_(op, &last);
-        if (fabs(fx - cx) + fabs(fy - cy) > 1e-3 * r) svg_note(d, chain[0], LNV_SVG_LEFT_GRADIENT, svg_slice(svg_el(d, chain[0])->at, 0u));
-        m = svg_xf_mul(&m, &in);           /* from a circle around (0, 0) with the radius 1 */
+        if (fabs(fx - cx) + fabs(fy - cy) > 1e-3 * r) lnv_svg_note_(d, chain[0], LNV_SVG_LEFT_GRADIENT, lnv_svg_begin_(d, chain[0]));
+        m = lnv_svg_xf_mul_(&m, &in);      /* from a circle around (0, 0) with the radius 1 */
         size = q[0] * q[0] + q[1] * q[1];
         off = fabs(size - q[2] * q[2] - q[3] * q[3]) + fabs(q[0] * q[2] + q[1] * q[3]);
         op->paint = LNV_LNVD_PAINT_RADIAL;
@@ -264,20 +264,20 @@ static bool sp_gradient_(SvgWalk *w, uint32_t target, const SvgShape *shape, Svg
         }
     }
     if (!sp_fits_(g.v, 9u)) {
-        svg_note(d, w->el, LNV_SVG_LEFT_BROKEN, svg_slice(svg_el(d, chain[0])->at, 0u));
+        lnv_svg_note_(d, w->el, LNV_SVG_LEFT_BROKEN, lnv_svg_begin_(d, chain[0]));
         return false;
     }
-    out = (SvgGradient *)svg_add(d, &d->gradients, 1u);
+    out = (SvgGradient *)lnv_svg_add_(d, &d->gradients, 1u);
     if (out == NULL) return false;
     *out = g;
     op->gradient = (uint32_t)d->gradients.count - 1u;
     return true;
 }
 
-bool svg_paint_server(SvgWalk *w, const SvgStyle *st, const SvgPaintStyle *paint, const SvgShape *shape, SvgOp *op)
+bool lnv_svg_paint_server_(SvgWalk *w, const SvgStyle *st, const SvgPaintStyle *paint, const SvgShape *shape, SvgOp *op)
 {
     SvgDoc *d = w->d;
-    const uint32_t target = svg_target(d, w->el, paint->ref);
+    const uint32_t target = lnv_svg_target_(d, w->el, paint->ref);
     const uint32_t tag = target != 0u ? svg_el(d, target)->tag : SVG_E_OTHER;
     SvgColor c = paint->color;
     if (tag == SVG_E_LINEAR || tag == SVG_E_RADIAL) {
@@ -285,7 +285,7 @@ bool svg_paint_server(SvgWalk *w, const SvgStyle *st, const SvgPaintStyle *paint
         w->view_h = st->view_h;
         return sp_gradient_(w, target, shape, op);
     }
-    if (target != 0u) svg_note(d, w->el, tag == SVG_E_PATTERN ? LNV_SVG_LEFT_PATTERN : LNV_SVG_LEFT_BROKEN, paint->ref);
+    if (target != 0u) lnv_svg_note_(d, w->el, tag == SVG_E_PATTERN ? LNV_SVG_LEFT_PATTERN : LNV_SVG_LEFT_BROKEN, paint->ref);
     if (paint->fallback == SVG_PAINT_NONE) return false;
     if (c.current) c = st->color;
     op->paint = c.current ? LNV_LNVD_PAINT_CURRENT : LNV_LNVD_PAINT_COLOR;

@@ -1464,6 +1464,36 @@ if(TARGET Lunivect::Ext::ModelImport)
     set_tests_properties(ext.model_import PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
+if(TARGET Lunivect::Ext::Svg)
+    add_executable(lnv_svg_tests
+        unit/lnv_test_runner.c
+        ext/svg_test_main.c
+        ext/test_svg.c
+        ext/test_svg_paint.c
+        ext/test_svg_files.c)
+    target_include_directories(lnv_svg_tests PRIVATE unit ext)
+    target_link_libraries(lnv_svg_tests PRIVATE Lunivect::Ext::Svg)
+    if(WIN32)
+        target_compile_definitions(lnv_svg_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    lnv_apply_defaults(lnv_svg_tests)
+    add_test(NAME ext.svg COMMAND lnv_svg_tests ext.svg.)
+    set_tests_properties(ext.svg PROPERTIES TIMEOUT 120 LABELS "unit")
+    # It reads what strangers have made: nothing in it can open a file, a connection or a program.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(MSVC)
+        get_filename_component(_lnv_link_dir "${CMAKE_LINKER}" DIRECTORY)
+        find_program(LNV_SYMBOL_TOOL dumpbin HINTS "${_lnv_link_dir}")
+    else()
+        set(LNV_SYMBOL_TOOL "${CMAKE_NM}")
+    endif()
+    if(Python3_Interpreter_FOUND AND LNV_SYMBOL_TOOL AND NOT ANDROID AND NOT IOS)
+        add_test(NAME ext.svg.no_files COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_svg_symbols.py"
+            --library $<TARGET_FILE:lunivect_ext_svg> --nm "${LNV_SYMBOL_TOOL}")
+        set_tests_properties(ext.svg.no_files PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
+endif()
+
 if(TARGET Lunivect::Inspect)
     add_executable(lnv_inspect_tests
         inspect/inspect_main.c
@@ -1767,6 +1797,10 @@ if(TARGET Lunivect::Render2D)
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
     set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
     set(LNV_FUZZ_LIB_particle_homes Lunivect::Render2D)
+endif()
+if(TARGET Lunivect::Ext::Svg)
+    list(APPEND LNV_FUZZ_TARGETS svg)                                       # T6-PAR-11
+    set(LNV_FUZZ_LIB_svg Lunivect::Ext::Svg)
 endif()
 if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01

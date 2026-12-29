@@ -16,6 +16,9 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#if defined(_MSC_VER)
+#include <crtdbg.h>
+#endif
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -259,6 +262,11 @@ int main(int argc, char **argv)
 #if defined(_WIN32) && defined(_MSC_VER)
     /* Prevent MSVC Debug CRT from popping a blocking modal dialog on abort(). */
     _set_abort_behavior(0u, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    /* Nor on an assertion of the CRT, e.g. for a block that is not from its heap. */
+    (void)_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    (void)_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
     for (i = 1; i < argc; ++i) {
         int rc;

@@ -27,7 +27,7 @@ static uint32_t so_float_(float f)
 
 static void so_word_(SvgOut_ *o, uint32_t v)
 {
-    uint32_t *w = (uint32_t *)svg_add(o->d, &o->commands, 1u);
+    uint32_t *w = (uint32_t *)lnv_svg_add_(o->d, &o->commands, 1u);
     if (w != NULL) *w = v;
 }
 
@@ -59,14 +59,14 @@ static void so_path_(SvgOut_ *o, uint32_t index)
         void *verbs, *points;
         p->out_verb = (uint32_t)o->verbs.count + 1u;
         p->out_point = (uint32_t)o->points.count + 1u;
-        verbs = svg_add(d, &o->verbs, p->verbs);
-        points = svg_add(d, &o->points, p->points);
+        verbs = lnv_svg_add_(d, &o->verbs, p->verbs);
+        points = lnv_svg_add_(d, &o->points, p->points);
         if (verbs == NULL || points == NULL) return;
         memcpy(verbs, (const LnvPathVerb *)d->verbs.data + p->verb, p->verbs);
         memcpy(points, (const LnvVec2 *)d->points.data + p->point, p->points * sizeof(LnvVec2));
     }
     o->walk += p->verbs + p->points;
-    if (o->walk > LNV_LNVD_MAX_WALK) (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "with every <use> there are too many points to draw", SVG_NONE);
+    if (o->walk > LNV_LNVD_MAX_WALK) (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "with every <use> there are too many points to draw", SVG_NONE);
     so_word_(o, p->out_verb - 1u);
     so_word_(o, p->verbs);
     so_word_(o, p->out_point - 1u);
@@ -96,10 +96,10 @@ static uint32_t so_stops_(SvgOut_ *o, const SvgGradient *g, float alpha, uint32_
     key = lnv_hash_bytes(s, bytes, g->stops);
     if (lnv_hashmap_u64_get(&o->runs, key, &at) && at + g->stops <= o->stops.count && memcmp((const LnvGradientStop *)o->stops.data + at, s, bytes) == 0) return (uint32_t)at;
     at = o->stops.count;
-    out = svg_add(d, &o->stops, g->stops);
+    out = lnv_svg_add_(d, &o->stops, g->stops);
     if (out == NULL) return 0u;
     memcpy(out, s, bytes);
-    if (lnv_hashmap_u64_set(&o->runs, key, at) != LNV_OK) (void)svg_fail(d, LNV_ERR_OUT_OF_MEMORY, "there is no memory left", SVG_NONE);
+    if (lnv_hashmap_u64_set(&o->runs, key, at) != LNV_OK) (void)lnv_svg_fail_(d, LNV_ERR_OUT_OF_MEMORY, "there is no memory left", SVG_NONE);
     return (uint32_t)at;
 }
 
@@ -137,7 +137,7 @@ static void so_stroke_(SvgOut_ *o, uint32_t index)
     if (s->out_dash == 0u) {
         float *out;
         s->out_dash = (uint32_t)o->dashes.count + 1u;
-        out = (float *)svg_add(d, &o->dashes, s->dashes);
+        out = (float *)lnv_svg_add_(d, &o->dashes, s->dashes);
         if (out == NULL) return;
         memcpy(out, (const float *)d->dashes.data + s->dash, s->dashes * sizeof(float));
     }
@@ -221,12 +221,12 @@ static uint8_t *so_join_(SvgOut_ *o, size_t *out_size)
     for (i = 0u; i < 5u; ++i) size += parts[i]->count * parts[i]->elem_size;
     size = (size + 3u) & ~(size_t)3u;
     if (size > LNV_LNVD_MAX_SIZE) {
-        (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "the drawing gets too large", SVG_NONE);
+        (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "the drawing gets too large", SVG_NONE);
         return NULL;
     }
     data = (uint8_t *)lnv_alloc(d->alloc, size, 4u);
     if (data == NULL) {
-        (void)svg_fail(d, LNV_ERR_OUT_OF_MEMORY, "there is no memory left", SVG_NONE);
+        (void)lnv_svg_fail_(d, LNV_ERR_OUT_OF_MEMORY, "there is no memory left", SVG_NONE);
         return NULL;
     }
     memset(head, 0, sizeof(head));
@@ -252,7 +252,7 @@ static uint8_t *so_join_(SvgOut_ *o, size_t *out_size)
     return data;
 }
 
-void svg_write(SvgDoc *d, uint8_t **out_data, size_t *out_size)
+void lnv_svg_write_(SvgDoc *d, uint8_t **out_data, size_t *out_size)
 {
     SvgOut_ o;
     size_t i;

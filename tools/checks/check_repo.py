@@ -140,6 +140,8 @@ ALLOWED_INTERNAL_INCLUDES = {
     # Accepted RFC-0043 §9.5: the Layout runtime asks the UI which classes are registered, one after the other. Layout depends on
     # UI already; the header has only that.
     ("layout", "src/ui/ui_class_list.h"),
+    # Accepted RFC-0056 §2.3: the data of a drawing, which Ext::Svg writes and Render2D reads. Only numbers, no functions.
+    ("ext", "src/render2d/drawing_internal.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).

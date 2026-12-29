@@ -47,7 +47,7 @@ typedef struct SvgXml {
 } SvgXml;
 
 /* `s` may be changed. Checks that it is UTF-8 without characters that XML does not have, and what it says about its encoding: result. */
-LnvResult svg_xml_init(SvgXml *x, char *s, uint32_t len);
-SvgXmlToken svg_xml_next(SvgXml *x);
+LnvResult lnv_svg_xml_init_(SvgXml *x, char *s, uint32_t len);
+SvgXmlToken lnv_svg_xml_next_(SvgXml *x);
 
 #endif /* LNV_EXT_SVG_XML_H */

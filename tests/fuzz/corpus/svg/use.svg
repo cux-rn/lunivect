@@ -1,0 +1,1 @@
+<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'><symbol id='s' viewBox='0 0 9 9' preserveAspectRatio='xMaxYMin slice'><circle cx='4' cy='4' r='3'/></symbol><g id='g'><use xlink:href='#s' width='20' height='9'/><use href='#g'/></g><use href='#g' x='50%' transform='rotate(20) skewX(3)'/></svg>

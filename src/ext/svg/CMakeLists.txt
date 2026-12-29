@@ -18,7 +18,6 @@ set(LNV_SVG_SOURCES ${LNV_SVG_SOURCES} PARENT_SCOPE) # also compiled into liblun
 
 function(lnv_svg_setup target)
     target_compile_definitions(${target} PUBLIC LNV_HAS_SVG=1)
-    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src") # render2d/drawing_internal.h: the format
     if(NOT WIN32 AND NOT APPLE)
         target_link_libraries(${target} PRIVATE m)
     endif()

@@ -13,7 +13,8 @@
 #include <string.h>
 
 #define SVG_MAX_LINES 131072u          /* of one path; more are not looked at */
-#define SVG_MAX_PAIRS 4000000u         /* more: then the path is replaced without knowing */
+#define SVG_MAX_PAIRS 16000000u        /* lines of one path that are compared; more: it is left as it is */
+#define SVG_MAX_TANGLE 65536u          /* SvgDoc::tangle; a file of a few kilobytes can have lines that cross millions of times */
 #define SVG_MAX_GROUPED 512u           /* outlines; more are one group */
 #define SVG_TIDY_SIZE 16384.0          /* lnv_path_boolean knows places 1/1024 apart: a path gets this large for it */
 
@@ -49,7 +50,7 @@ static void st_line_(SvgLines_ *k, LnvVec2 to)
         k->many = true;
         return;
     }
-    line = (SvgLine_ *)svg_add(k->d, &k->all, 1u);
+    line = (SvgLine_ *)lnv_svg_add_(k->d, &k->all, 1u);
     if (line == NULL) return;
     line->a = k->at;
     line->b = to;
@@ -59,14 +60,14 @@ static void st_line_(SvgLines_ *k, LnvVec2 to)
     box.x1 = lnv_maxf(k->at.x, to.x);
     box.y1 = lnv_maxf(k->at.y, to.y);
     o = st_outline_(&k->outlines, line->outline);
-    svg_box_add(&o->box, box);
+    lnv_svg_box_add_(&o->box, box);
     o->last = (uint32_t)k->all.count - 1u;
     k->at = to;
 }
 
 static void st_begin_(SvgLines_ *k, uint32_t verb, uint32_t point, LnvVec2 at)
 {
-    SvgOutline_ *o = (SvgOutline_ *)svg_add(k->d, &k->outlines, 1u);
+    SvgOutline_ *o = (SvgOutline_ *)lnv_svg_add_(k->d, &k->outlines, 1u);
     if (o == NULL) return;
     o->verb = verb;
     o->point = point;
@@ -186,40 +187,46 @@ static void st_group_(LnvVec *outlines)
     }
 }
 
-/* Finds the groups in which two lines meet that are not neighbours. False: there are none. */
-static bool st_look_(SvgDoc *d, const LnvVec *lines, LnvVec *outlines, bool down)
+/* Finds the groups in which two lines meet that are not neighbours. False: there are none. `too_much`: to replace them would take
+ * too long. */
+static bool st_look_(SvgDoc *d, const LnvVec *lines, LnvVec *outlines, bool down, bool *too_much)
 {
     SvgSweep_ sweep;
     LnvVec order;
     uint32_t *o;
     const uint32_t n = (uint32_t)lines->count;
-    uint32_t i, k, pairs = 0u;
+    const uint32_t room = SVG_MAX_TANGLE - d->tangle;
+    uint32_t i, k, pairs = 0u, tangle = 0u;
     bool found = false;
     st_group_(outlines);
     sweep.lines = (const SvgLine_ *)lines->data;
     sweep.down = down;
     lnv_vec_init(&order, d->alloc, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-    o = (uint32_t *)svg_add(d, &order, n);
+    o = (uint32_t *)lnv_svg_add_(d, &order, n);
     for (i = 0u; i < n && o != NULL; ++i) o[i] = i;
-    if (o != NULL) svg_sort(o, n, st_before_, &sweep);
-    for (i = 0u; i < n && o != NULL && pairs <= SVG_MAX_PAIRS; ++i) {
+    if (o != NULL) lnv_svg_sort_(o, n, st_before_, &sweep);
+    for (i = 0u; i < n && o != NULL && pairs <= SVG_MAX_PAIRS && tangle <= room; ++i) {
         const SvgLine_ *p = &sweep.lines[o[i]];
         const SvgOutline_ *own = st_outline_(outlines, p->outline);
         SvgOutline_ *group = st_outline_(outlines, own->group);
         const float end = st_high_(&sweep, o[i]);
-        for (k = i + 1u; k < n && !group->crosses; ++k) {
+        for (k = i + 1u; k < n && tangle <= room; ++k) {
             const uint32_t a = o[i] < o[k] ? o[i] : o[k], b = o[i] < o[k] ? o[k] : o[i];
             const SvgLine_ *q = &sweep.lines[o[k]];
             if (st_low_(&sweep, o[k]) > end) break;
             if (++pairs > SVG_MAX_PAIRS) break;
             if (p->outline == q->outline && (b == a + 1u || (a == own->first && b == own->last))) continue;
-            if (st_meet_(p, q)) group->crosses = found = true;
+            if (!st_meet_(p, q)) continue;
+            group->crosses = found = true;
+            ++tangle;
         }
     }
-    if (pairs > SVG_MAX_PAIRS) {
-        found = true;
-        for (i = 0u; i < outlines->count; ++i) st_outline_(outlines, i)->crosses = true;
+    for (i = 0u; i < outlines->count && found; ++i) {
+        const SvgOutline_ *own = st_outline_(outlines, i);
+        if (st_outline_(outlines, own->group)->crosses && own->last >= own->first) tangle += own->last - own->first + 1u;
     }
+    *too_much = pairs > SVG_MAX_PAIRS || tangle > room;
+    if (found && !*too_much) d->tangle += tangle;
     lnv_vec_destroy(&order);
     d->work = pairs < SVG_MAX_WORK - d->work ? d->work + pairs : SVG_MAX_WORK;
     return found;
@@ -241,11 +248,11 @@ static void st_copy_(SvgDoc *d, SvgPen *pen, const LnvPathVerb *verbs, uint32_t 
             v[k * 2u] = (double)q->x * scale + dx;
             v[k * 2u + 1u] = (double)q->y * scale + dy;
         }
-        if (verbs[i] == LNV_PATH_MOVE_TO) svg_pen_move(pen, v[0], v[1]);
-        else if (verbs[i] == LNV_PATH_LINE_TO) svg_pen_line(d, pen, v[0], v[1]);
-        else if (verbs[i] == LNV_PATH_QUAD_TO) svg_pen_quad(d, pen, v[0], v[1], v[2], v[3]);
-        else if (verbs[i] == LNV_PATH_CUBIC_TO) svg_pen_cubic(d, pen, v[0], v[1], v[2], v[3], v[4], v[5]);
-        else svg_pen_close(d, pen);
+        if (verbs[i] == LNV_PATH_MOVE_TO) lnv_svg_pen_move_(pen, v[0], v[1]);
+        else if (verbs[i] == LNV_PATH_LINE_TO) lnv_svg_pen_line_(d, pen, v[0], v[1]);
+        else if (verbs[i] == LNV_PATH_QUAD_TO) lnv_svg_pen_quad_(d, pen, v[0], v[1], v[2], v[3]);
+        else if (verbs[i] == LNV_PATH_CUBIC_TO) lnv_svg_pen_cubic_(d, pen, v[0], v[1], v[2], v[3], v[4], v[5]);
+        else lnv_svg_pen_close_(d, pen);
     }
 }
 
@@ -285,7 +292,7 @@ static uint32_t st_replace_(SvgDoc *d, uint32_t el, uint32_t index, uint32_t rul
     SvgPen pen;
     uint32_t made = 0u;
     LnvResult r;
-    svg_pen_begin(d, &pen);
+    lnv_svg_pen_begin_(d, &pen);
     st_copy_some_(d, &pen, &path, outlines, true, scale, -mx * scale, -my * scale);
     if (d->result != LNV_OK) return 0u;
     data.verbs = (const LnvPathVerb *)d->verbs.data + pen.path.verb;
@@ -297,16 +304,16 @@ static uint32_t st_replace_(SvgDoc *d, uint32_t el, uint32_t index, uint32_t rul
     d->verbs.count = pen.path.verb;        /* that was only for this */
     d->points.count = pen.path.point;
     if (r == LNV_ERR_OUT_OF_MEMORY) {
-        (void)svg_fail(d, r, "there is no memory left", SVG_NONE);
+        (void)lnv_svg_fail_(d, r, "there is no memory left", SVG_NONE);
     } else {
         if (r == LNV_OK) {
-            svg_pen_begin(d, &pen);
+            lnv_svg_pen_begin_(d, &pen);
             st_copy_(d, &pen, out.verbs, out.verb_count, out.points, 1.0 / scale, mx, my);
             st_copy_some_(d, &pen, &path, outlines, false, 1.0, 0.0, 0.0);
-            made = svg_pen_end(d, &pen);
+            made = lnv_svg_pen_end_(d, &pen);
         }
         if (r != LNV_OK || pen.bad) {
-            svg_note(d, el, LNV_SVG_LEFT_BROKEN, svg_slice(svg_el(d, el)->at, 0u));
+            lnv_svg_note_(d, el, LNV_SVG_LEFT_BROKEN, lnv_svg_begin_(d, el));
             made = index;                  /* as it is: some of it is right */
         }
     }
@@ -314,7 +321,7 @@ static uint32_t st_replace_(SvgDoc *d, uint32_t el, uint32_t index, uint32_t rul
     return made;
 }
 
-uint32_t svg_tidy(SvgDoc *d, uint32_t el, uint32_t index, uint32_t rule, const SvgXf *xf)
+uint32_t lnv_svg_tidy_(SvgDoc *d, uint32_t el, uint32_t index, uint32_t rule, const SvgXf *xf)
 {
     const SvgPath path = *LNV_VEC_AT(&d->paths, SvgPath, index - 1u);
     const double wide = (double)path.box.x1 - (double)path.box.x0, high = (double)path.box.y1 - (double)path.box.y0, large = fmax(wide, high);
@@ -330,8 +337,8 @@ uint32_t svg_tidy(SvgDoc *d, uint32_t el, uint32_t index, uint32_t rule, const S
     lnv_vec_init(&k.all, d->alloc, sizeof(SvgLine_), LNV_ALIGNOF(SvgLine_));
     lnv_vec_init(&k.outlines, d->alloc, sizeof(SvgOutline_), LNV_ALIGNOF(SvgOutline_));
     st_flatten_(&k, &path, fmin(fmax(off / 2.0, large / 4096.0), large / 128.0));
-    if (k.many) svg_note(d, el, LNV_SVG_LEFT_BROKEN, svg_slice(svg_el(d, el)->at, 0u));
-    else if (d->result == LNV_OK && st_look_(d, &k.all, &k.outlines, high > wide)) made = st_replace_(d, el, index, rule, &k.outlines, off);
+    if (d->result == LNV_OK && !k.many && st_look_(d, &k.all, &k.outlines, high > wide, &k.many) && !k.many) made = st_replace_(d, el, index, rule, &k.outlines, off);
+    if (k.many) lnv_svg_note_(d, el, LNV_SVG_LEFT_BROKEN, lnv_svg_begin_(d, el));
     lnv_vec_destroy(&k.all);
     lnv_vec_destroy(&k.outlines);
     if (d->result != LNV_OK) return 0u;

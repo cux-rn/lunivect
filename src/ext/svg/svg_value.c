@@ -70,14 +70,14 @@ static void sv_blanks_(const SvgDoc *d, SvgSlice *s)
     while (s->len != 0u && sv_blank_(d->text[s->at])) sv_skip_(s, 1u);
 }
 
-SvgSlice svg_trim(const SvgDoc *d, SvgSlice s)
+SvgSlice lnv_svg_trim_(const SvgDoc *d, SvgSlice s)
 {
     sv_blanks_(d, &s);
     while (s.len != 0u && sv_blank_(d->text[s.at + s.len - 1u])) --s.len;
     return s;
 }
 
-void svg_commas(const SvgDoc *d, SvgSlice *s)
+void lnv_svg_commas_(const SvgDoc *d, SvgSlice *s)
 {
     sv_blanks_(d, s);
     if (s->len != 0u && d->text[s->at] == ',') {
@@ -99,16 +99,16 @@ static bool sv_take_(const SvgDoc *d, SvgSlice *s, const char *lower)
     return true;
 }
 
-bool svg_same(const SvgDoc *d, SvgSlice s, const char *lower)
+bool lnv_svg_same_(const SvgDoc *d, SvgSlice s, const char *lower)
 {
-    s = svg_trim(d, s);
+    s = lnv_svg_trim_(d, s);
     return sv_take_(d, &s, lower) && s.len == 0u;
 }
 
-uint32_t svg_word(const SvgDoc *d, SvgSlice s, const char *words, uint32_t none)
+uint32_t lnv_svg_word_(const SvgDoc *d, SvgSlice s, const char *words, uint32_t none)
 {
     uint32_t index;
-    s = svg_trim(d, s);
+    s = lnv_svg_trim_(d, s);
     for (index = 0u; *words != '\0'; ++index) {
         const uint32_t n = (uint32_t)(strchr(words, ' ') - words);
         uint32_t i = 0u;
@@ -121,7 +121,7 @@ uint32_t svg_word(const SvgDoc *d, SvgSlice s, const char *words, uint32_t none)
 
 /* ==== Numbers and lengths ====================================================================== */
 
-bool svg_number(const SvgDoc *d, SvgSlice *s, double *out)
+bool lnv_svg_number_(const SvgDoc *d, SvgSlice *s, double *out)
 {
     size_t n = 0u;
     const char *p;
@@ -135,12 +135,12 @@ bool svg_number(const SvgDoc *d, SvgSlice *s, double *out)
     return true;
 }
 
-bool svg_length(const SvgDoc *d, SvgSlice *s, double whole, double *out)
+bool lnv_svg_length_(const SvgDoc *d, SvgSlice *s, double whole, double *out)
 {
     static const char *const units[] = {"px", "pt", "pc", "mm", "cm", "in", "em", "rem", "ex"};
     static const double sizes[] = {1.0, 96.0 / 72.0, 16.0, 96.0 / 25.4, 96.0 / 2.54, 96.0, 16.0, 16.0, 8.0};
     uint32_t i;
-    if (!svg_number(d, s, out)) return false;
+    if (!lnv_svg_number_(d, s, out)) return false;
     if (sv_take_(d, s, "%")) {
         *out *= whole / 100.0;
         return true;
@@ -155,10 +155,10 @@ bool svg_length(const SvgDoc *d, SvgSlice *s, double whole, double *out)
     return false;
 }
 
-bool svg_share(const SvgDoc *d, SvgSlice s, float *out)
+bool lnv_svg_share_(const SvgDoc *d, SvgSlice s, float *out)
 {
     double v;
-    if (!svg_number(d, &s, &v)) return false;
+    if (!lnv_svg_number_(d, &s, &v)) return false;
     if (sv_take_(d, &s, "%")) v /= 100.0;
     sv_blanks_(d, &s);
     if (s.len != 0u) return false;
@@ -208,14 +208,27 @@ static double sv_hue_(double h, double s, double l, double n)
     return l - a * (least < -1.0 ? -1.0 : least > 1.0 ? 1.0 : least);
 }
 
+/* The unit of an angle: `v` becomes degrees. */
+static void sv_angle_(const SvgDoc *d, SvgSlice *s, double *v)
+{
+    static const char *const units[] = {"deg", "grad", "rad", "turn"};
+    static const double sizes[] = {1.0, 0.9, 180.0 / SVG_PI, 360.0};
+    uint32_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(units); ++i) {
+        if (!sv_take_(d, s, units[i])) continue;
+        *v *= sizes[i];
+        return;
+    }
+}
+
 /* What stands behind `rgb(`, `hsl(` and the two with an a. */
 static bool sv_function_(const SvgDoc *d, SvgSlice s, bool hsl, SvgColor *out)
 {
     double v[4] = {0.0, 0.0, 0.0, 1.0};
     uint32_t n = 0u, i;
     for (;;) {
-        if (n == 4u || !svg_number(d, &s, &v[n])) return false;
-        if (hsl && n == 0u) (void)sv_take_(d, &s, "deg");
+        if (n == 4u || !lnv_svg_number_(d, &s, &v[n])) return false;
+        if (hsl && n == 0u) sv_angle_(d, &s, &v[n]);
         else if (sv_take_(d, &s, "%")) v[n] /= 100.0;
         else if (n < 3u) v[n] /= hsl ? 100.0 : 255.0;
         ++n;
@@ -237,24 +250,24 @@ static bool sv_function_(const SvgDoc *d, SvgSlice s, bool hsl, SvgColor *out)
     return true;
 }
 
-bool svg_color(const SvgDoc *d, SvgSlice s, SvgColor *out)
+bool lnv_svg_color_(const SvgDoc *d, SvgSlice s, SvgColor *out)
 {
     uint32_t i;
-    s = svg_trim(d, s);
+    s = lnv_svg_trim_(d, s);
     memset(out, 0, sizeof(*out));
     out->alpha = 1.0f;
     if (sv_take_(d, &s, "#")) return sv_hex_(d, s, out);
     if (sv_take_(d, &s, "rgba(") || sv_take_(d, &s, "rgb(")) return sv_function_(d, s, false, out);
     if (sv_take_(d, &s, "hsla(") || sv_take_(d, &s, "hsl(")) return sv_function_(d, s, true, out);
-    if (svg_same(d, s, "currentcolor")) {
+    if (lnv_svg_same_(d, s, "currentcolor")) {
         out->current = true;
         return true;
     }
-    if (svg_same(d, s, "transparent")) {
+    if (lnv_svg_same_(d, s, "transparent")) {
         out->alpha = 0.0f;
         return true;
     }
-    i = svg_word(d, s, k_color_names_, SVG_NONE);
+    i = lnv_svg_word_(d, s, k_color_names_, SVG_NONE);
     if (i == SVG_NONE) return false;
     memcpy(out->rgb, k_color_values_[i], 3u);
     return true;
@@ -262,7 +275,7 @@ bool svg_color(const SvgDoc *d, SvgSlice s, SvgColor *out)
 
 /* ==== Transforms and boxes ==================================================================== */
 
-SvgXf svg_xf_make(double a, double b, double c, double dd, double e, double f)
+SvgXf lnv_svg_xf_make_(double a, double b, double c, double dd, double e, double f)
 {
     SvgXf xf;
     xf.m[0] = a;
@@ -274,14 +287,14 @@ SvgXf svg_xf_make(double a, double b, double c, double dd, double e, double f)
     return xf;
 }
 
-SvgXf svg_xf_mul(const SvgXf *o, const SvgXf *i)
+SvgXf lnv_svg_xf_mul_(const SvgXf *o, const SvgXf *i)
 {
     const double *p = o->m, *q = i->m;
-    return svg_xf_make(p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3],
+    return lnv_svg_xf_make_(p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3],
                        p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]);
 }
 
-LnvVec2 svg_xf_point(const SvgXf *xf, double x, double y)
+LnvVec2 lnv_svg_xf_point_(const SvgXf *xf, double x, double y)
 {
     LnvVec2 v;
     v.x = (float)(xf->m[0] * x + xf->m[2] * y + xf->m[4]);
@@ -289,7 +302,7 @@ LnvVec2 svg_xf_point(const SvgXf *xf, double x, double y)
     return v;
 }
 
-bool svg_xf_fits(const SvgXf *xf)
+bool lnv_svg_xf_fits_(const SvgXf *xf)
 {
     uint32_t i;
     for (i = 0u; i < 6u; ++i) {
@@ -298,7 +311,7 @@ bool svg_xf_fits(const SvgXf *xf)
     return true;
 }
 
-void svg_box_add(SvgBox *b, SvgBox more)
+void lnv_svg_box_add_(SvgBox *b, SvgBox more)
 {
     if (more.x0 > more.x1 || more.y0 > more.y1) return;
     b->x0 = lnv_minf(b->x0, more.x0);
@@ -307,7 +320,7 @@ void svg_box_add(SvgBox *b, SvgBox more)
     b->y1 = lnv_maxf(b->y1, more.y1);
 }
 
-SvgBox svg_box_common(SvgBox a, SvgBox b)
+SvgBox lnv_svg_box_common_(SvgBox a, SvgBox b)
 {
     a.x0 = lnv_maxf(a.x0, b.x0);
     a.y0 = lnv_maxf(a.y0, b.y0);
@@ -321,26 +334,26 @@ static void sv_box_point_(SvgBox *b, LnvVec2 p)
     SvgBox one;
     one.x0 = one.x1 = p.x;
     one.y0 = one.y1 = p.y;
-    svg_box_add(b, one);
+    lnv_svg_box_add_(b, one);
 }
 
-SvgBox svg_xf_box(const SvgXf *xf, SvgBox box)
+SvgBox lnv_svg_xf_box_(const SvgXf *xf, SvgBox box)
 {
     SvgBox out = svg_box_none();
     if (box.x0 > box.x1) return out;
-    sv_box_point_(&out, svg_xf_point(xf, (double)box.x0, (double)box.y0));
-    sv_box_point_(&out, svg_xf_point(xf, (double)box.x1, (double)box.y0));
-    sv_box_point_(&out, svg_xf_point(xf, (double)box.x0, (double)box.y1));
-    sv_box_point_(&out, svg_xf_point(xf, (double)box.x1, (double)box.y1));
+    sv_box_point_(&out, lnv_svg_xf_point_(xf, (double)box.x0, (double)box.y0));
+    sv_box_point_(&out, lnv_svg_xf_point_(xf, (double)box.x1, (double)box.y0));
+    sv_box_point_(&out, lnv_svg_xf_point_(xf, (double)box.x0, (double)box.y1));
+    sv_box_point_(&out, lnv_svg_xf_point_(xf, (double)box.x1, (double)box.y1));
     return out;
 }
 
-bool svg_transform(const SvgDoc *d, SvgSlice s, SvgXf *out)
+bool lnv_svg_transform_(const SvgDoc *d, SvgSlice s, SvgXf *out)
 {
     static const uint8_t least[] = {6u, 1u, 1u, 1u, 1u, 1u}, most[] = {6u, 2u, 2u, 3u, 1u, 1u};
-    SvgXf all = svg_xf_make(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-    s = svg_trim(d, s);
-    if (svg_same(d, s, "none")) s.len = 0u;
+    SvgXf all = lnv_svg_xf_make_(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    s = lnv_svg_trim_(d, s);
+    if (lnv_svg_same_(d, s, "none")) s.len = 0u;
     while (s.len != 0u) {
         double v[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         SvgSlice name = s;
@@ -349,35 +362,35 @@ bool svg_transform(const SvgDoc *d, SvgSlice s, SvgXf *out)
         const char *open = (const char *)memchr(d->text + s.at, '(', s.len);
         if (open == NULL) return false;
         name.len = (uint32_t)(open - (d->text + s.at));
-        kind = svg_word(d, name, "matrix translate scale rotate skewx skewy ", SVG_NONE);
+        kind = lnv_svg_word_(d, name, "matrix translate scale rotate skewx skewy ", SVG_NONE);
         if (kind == SVG_NONE) return false;
         sv_skip_(&s, name.len + 1u);
         for (;;) {
             sv_blanks_(d, &s);
             if (sv_take_(d, &s, ")")) break;
-            if (n == most[kind] || !svg_number(d, &s, &v[n])) return false;
+            if (n == most[kind] || !lnv_svg_number_(d, &s, &v[n])) return false;
             if (kind == 1u || (kind == 3u && n != 0u)) (void)sv_take_(d, &s, "px");
-            if (kind == 3u || kind >= 4u) (void)sv_take_(d, &s, "deg");
+            if (kind >= 4u || (kind == 3u && n == 0u)) sv_angle_(d, &s, &v[n]);
             ++n;
-            svg_commas(d, &s);
+            lnv_svg_commas_(d, &s);
         }
         if (n < least[kind] || (kind == 3u && n == 2u)) return false;
         if (kind == 0u) {
-            one = svg_xf_make(v[0], v[1], v[2], v[3], v[4], v[5]);
+            one = lnv_svg_xf_make_(v[0], v[1], v[2], v[3], v[4], v[5]);
         } else if (kind == 1u) {
-            one = svg_xf_make(1.0, 0.0, 0.0, 1.0, v[0], v[1]);
+            one = lnv_svg_xf_make_(1.0, 0.0, 0.0, 1.0, v[0], v[1]);
         } else if (kind == 2u) {
-            one = svg_xf_make(v[0], 0.0, 0.0, n == 1u ? v[0] : v[1], 0.0, 0.0);
+            one = lnv_svg_xf_make_(v[0], 0.0, 0.0, n == 1u ? v[0] : v[1], 0.0, 0.0);
         } else if (kind == 3u) {
             const double turn = fmod(v[0], 360.0) * (SVG_PI / 180.0);
             const double co = cos(turn), si = sin(turn);
-            one = svg_xf_make(co, si, -si, co, v[1] - co * v[1] + si * v[2], v[2] - si * v[1] - co * v[2]);
+            one = lnv_svg_xf_make_(co, si, -si, co, v[1] - co * v[1] + si * v[2], v[2] - si * v[1] - co * v[2]);
         } else {
             const double lean = tan(fmod(v[0], 180.0) * (SVG_PI / 180.0));
-            one = svg_xf_make(1.0, kind == 5u ? lean : 0.0, kind == 4u ? lean : 0.0, 1.0, 0.0, 0.0);
+            one = lnv_svg_xf_make_(1.0, kind == 5u ? lean : 0.0, kind == 4u ? lean : 0.0, 1.0, 0.0, 0.0);
         }
-        all = svg_xf_mul(&all, &one);
-        svg_commas(d, &s);
+        all = lnv_svg_xf_mul_(&all, &one);
+        lnv_svg_commas_(d, &s);
     }
     *out = all;
     return true;
@@ -385,7 +398,7 @@ bool svg_transform(const SvgDoc *d, SvgSlice s, SvgXf *out)
 
 /* ==== Paths =================================================================================== */
 
-void svg_pen_begin(SvgDoc *d, SvgPen *p)
+void lnv_svg_pen_begin_(SvgDoc *d, SvgPen *p)
 {
     memset(p, 0, sizeof(*p));
     p->path.verb = (uint32_t)d->verbs.count;
@@ -405,15 +418,15 @@ static void sv_put_(SvgDoc *d, SvgPen *p, LnvPathVerb verb, const double *xy, ui
     if (p->path.points + n > SVG_MAX_PATH_POINTS || p->path.verbs >= SVG_MAX_PATH_POINTS) p->bad = true;
     if (p->bad || d->result != LNV_OK) return;
     if (d->points.count + n > d->limits.max_points || d->verbs.count >= (size_t)d->limits.max_points * 2u) {
-        (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "there are more points than LnvSvgLimits::max_points", SVG_NONE);
+        (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "there are more points than LnvSvgLimits::max_points", SVG_NONE);
         return;
     }
-    v = (LnvPathVerb *)svg_add(d, &d->verbs, 1u);
+    v = (LnvPathVerb *)lnv_svg_add_(d, &d->verbs, 1u);
     if (v == NULL) return;
     *v = verb;
     p->path.verbs++;
     if (n == 0u) return;
-    points = (LnvVec2 *)svg_add(d, &d->points, n);
+    points = (LnvVec2 *)lnv_svg_add_(d, &d->points, n);
     if (points == NULL) return;
     for (i = 0u; i < n; ++i) {
         points[i].x = (float)xy[i * 2u];
@@ -439,7 +452,7 @@ static void sv_at_(SvgPen *p, double x, double y)
     p->y = y;
 }
 
-void svg_pen_move(SvgPen *p, double x, double y)
+void lnv_svg_pen_move_(SvgPen *p, double x, double y)
 {
     sv_at_(p, x, y);
     p->sx = x;
@@ -447,7 +460,7 @@ void svg_pen_move(SvgPen *p, double x, double y)
     p->open = false;
 }
 
-void svg_pen_line(SvgDoc *d, SvgPen *p, double x, double y)
+void lnv_svg_pen_line_(SvgDoc *d, SvgPen *p, double x, double y)
 {
     double to[2];
     sv_begin_(d, p);
@@ -489,7 +502,7 @@ static void sv_curve_box_(SvgBox *box, const double *v)
     }
 }
 
-void svg_pen_cubic(SvgDoc *d, SvgPen *p, double ax, double ay, double bx, double by, double x, double y)
+void lnv_svg_pen_cubic_(SvgDoc *d, SvgPen *p, double ax, double ay, double bx, double by, double x, double y)
 {
     double v[8];
     sv_begin_(d, p);
@@ -506,7 +519,7 @@ void svg_pen_cubic(SvgDoc *d, SvgPen *p, double ax, double ay, double bx, double
     sv_at_(p, x, y);
 }
 
-void svg_pen_quad(SvgDoc *d, SvgPen *p, double cx, double cy, double x, double y)
+void lnv_svg_pen_quad_(SvgDoc *d, SvgPen *p, double cx, double cy, double x, double y)
 {
     double v[8];
     sv_begin_(d, p);
@@ -528,7 +541,7 @@ void svg_pen_quad(SvgDoc *d, SvgPen *p, double cx, double cy, double x, double y
 }
 
 /* SVG 2 §B.2.4 and §B.2.5: from the two ends to the center, and then a cubic for at most a quarter of the ellipse each. */
-void svg_pen_arc(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees, bool large, bool sweep, double x, double y)
+void lnv_svg_pen_arc_(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees, bool large, bool sweep, double x, double y)
 {
     const double turn = fmod(degrees, 360.0) * (SVG_PI / 180.0), co = cos(turn), si = sin(turn);
     const double hx = (p->x - x) / 2.0, hy = (p->y - y) / 2.0;
@@ -539,7 +552,7 @@ void svg_pen_arc(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees, boo
     rx = fabs(rx);
     ry = fabs(ry);
     if (!(rx > 1e-9) || !(ry > 1e-9) || !(rx <= (double)LNV_LNVD_MAX_COORD) || !(ry <= (double)LNV_LNVD_MAX_COORD) || !(fabs(x) + fabs(y) < 1e9)) {
-        svg_pen_line(d, p, x, y);
+        lnv_svg_pen_line_(d, p, x, y);
         return;
     }
     over = (px * px) / (rx * rx) + (py * py) / (ry * ry);
@@ -560,29 +573,29 @@ void svg_pen_arc(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees, boo
     step = whole / (double)n;
     k = 4.0 / 3.0 * tan(step / 4.0);
     {
-        const SvgXf to = svg_xf_make(co * rx, si * rx, -si * ry, co * ry, co * cx - si * cy + (p->x + x) / 2.0, si * cx + co * cy + (p->y + y) / 2.0);
+        const SvgXf to = lnv_svg_xf_make_(co * rx, si * rx, -si * ry, co * ry, co * cx - si * cy + (p->x + x) / 2.0, si * cx + co * cy + (p->y + y) / 2.0);
         const double *m = to.m;
         for (i = 0u; i < n; ++i) {
             const double a = first + step * (double)i, b = a + step;
             const double ux = cos(a) - k * sin(a), uy = sin(a) + k * cos(a), vx = cos(b) + k * sin(b), vy = sin(b) - k * cos(b);
             const bool last = i + 1u == n;
-            svg_pen_cubic(d, p, m[0] * ux + m[2] * uy + m[4], m[1] * ux + m[3] * uy + m[5], m[0] * vx + m[2] * vy + m[4], m[1] * vx + m[3] * vy + m[5],
+            lnv_svg_pen_cubic_(d, p, m[0] * ux + m[2] * uy + m[4], m[1] * ux + m[3] * uy + m[5], m[0] * vx + m[2] * vy + m[4], m[1] * vx + m[3] * vy + m[5],
                           last ? x : m[0] * cos(b) + m[2] * sin(b) + m[4], last ? y : m[1] * cos(b) + m[3] * sin(b) + m[5]);
         }
     }
 }
 
-void svg_pen_close(SvgDoc *d, SvgPen *p)
+void lnv_svg_pen_close_(SvgDoc *d, SvgPen *p)
 {
     if (!p->open) return;
     sv_put_(d, p, LNV_PATH_CLOSE, NULL, 0u);
-    svg_pen_move(p, p->sx, p->sy);
+    lnv_svg_pen_move_(p, p->sx, p->sy);
 }
 
-uint32_t svg_pen_end(SvgDoc *d, SvgPen *p)
+uint32_t lnv_svg_pen_end_(SvgDoc *d, SvgPen *p)
 {
     SvgPath *out = NULL;
-    if (d->result == LNV_OK && !p->bad && p->path.verbs != 0u) out = (SvgPath *)svg_add(d, &d->paths, 1u);
+    if (d->result == LNV_OK && !p->bad && p->path.verbs != 0u) out = (SvgPath *)lnv_svg_add_(d, &d->paths, 1u);
     if (out == NULL) {
         d->verbs.count = p->path.verb;
         d->points.count = p->path.point;
@@ -592,7 +605,7 @@ uint32_t svg_pen_end(SvgDoc *d, SvgPen *p)
     return (uint32_t)d->paths.count;
 }
 
-bool svg_path_data(SvgDoc *d, SvgPen *p, SvgSlice s)
+bool lnv_svg_path_data_(SvgDoc *d, SvgPen *p, SvgSlice s)
 {
     static const char commands[] = "mlhvcsqtaz";
     static const uint8_t numbers[] = {2u, 2u, 1u, 1u, 6u, 4u, 4u, 2u, 7u, 0u};
@@ -605,7 +618,7 @@ bool svg_path_data(SvgDoc *d, SvgPen *p, SvgSlice s)
         const char *found;
         char c;
         uint32_t i, n;
-        svg_commas(d, &s);
+        lnv_svg_commas_(d, &s);
         if (s.len == 0u) return true;
         if (d->result != LNV_OK || p->bad) return true;
         c = sv_low_(d->text[s.at]);
@@ -622,13 +635,13 @@ bool svg_path_data(SvgDoc *d, SvgPen *p, SvgSlice s)
         }
         n = numbers[found - commands];
         for (i = 0u; i < n; ++i) {
-            if (i != 0u) svg_commas(d, &s);
+            if (i != 0u) lnv_svg_commas_(d, &s);
             if (kind == 'a' && (i == 3u || i == 4u)) {   /* "a1 1 0 01 5 5": the flags need nothing between them */
                 sv_blanks_(d, &s);
                 if (s.len == 0u || (d->text[s.at] != '0' && d->text[s.at] != '1')) return false;
                 v[i] = d->text[s.at] == '1' ? 1.0 : 0.0;
                 sv_skip_(&s, 1u);
-            } else if (!svg_number(d, &s, &v[i])) {
+            } else if (!lnv_svg_number_(d, &s, &v[i])) {
                 return false;
             }
         }
@@ -643,35 +656,35 @@ bool svg_path_data(SvgDoc *d, SvgPen *p, SvgSlice s)
             }
         }
         if (kind == 'm') {
-            svg_pen_move(p, v[0], v[1]);
+            lnv_svg_pen_move_(p, v[0], v[1]);
         } else if (kind == 'l') {
-            svg_pen_line(d, p, v[0], v[1]);
+            lnv_svg_pen_line_(d, p, v[0], v[1]);
         } else if (kind == 'h') {
-            svg_pen_line(d, p, v[0], y);
+            lnv_svg_pen_line_(d, p, v[0], y);
         } else if (kind == 'v') {
-            svg_pen_line(d, p, x, v[0]);
+            lnv_svg_pen_line_(d, p, x, v[0]);
         } else if (kind == 'c') {
-            svg_pen_cubic(d, p, v[0], v[1], v[2], v[3], v[4], v[5]);
+            lnv_svg_pen_cubic_(d, p, v[0], v[1], v[2], v[3], v[4], v[5]);
             hx = v[2];
             hy = v[3];
         } else if (kind == 's') {
             const bool smooth = last == 'c' || last == 's';
-            svg_pen_cubic(d, p, smooth ? 2.0 * x - hx : x, smooth ? 2.0 * y - hy : y, v[0], v[1], v[2], v[3]);
+            lnv_svg_pen_cubic_(d, p, smooth ? 2.0 * x - hx : x, smooth ? 2.0 * y - hy : y, v[0], v[1], v[2], v[3]);
             hx = v[0];
             hy = v[1];
         } else if (kind == 'q') {
-            svg_pen_quad(d, p, v[0], v[1], v[2], v[3]);
+            lnv_svg_pen_quad_(d, p, v[0], v[1], v[2], v[3]);
             hx = v[0];
             hy = v[1];
         } else if (kind == 't') {
             const bool smooth = last == 'q' || last == 't';
             hx = smooth ? 2.0 * x - hx : x;
             hy = smooth ? 2.0 * y - hy : y;
-            svg_pen_quad(d, p, hx, hy, v[0], v[1]);
+            lnv_svg_pen_quad_(d, p, hx, hy, v[0], v[1]);
         } else if (kind == 'a') {
-            svg_pen_arc(d, p, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0, v[5], v[6]);
+            lnv_svg_pen_arc_(d, p, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0, v[5], v[6]);
         } else {
-            svg_pen_close(d, p);
+            lnv_svg_pen_close_(d, p);
         }
         last = kind;
     }

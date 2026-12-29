@@ -1,5 +1,6 @@
 /*
  * Lunivect Ext::Svg - how the parts of it work together (RFC-0056 §3.3).
+ * SPDX-License-Identifier: MIT
  *
  * svg_doc.c     the file -> elements and their attributes, in arrays (SvgEl, SvgAttr); what <use> and gradients refer to by id
  * svg_css.c     <style> and style="..." -> each element has the one value of every property that wins
@@ -12,16 +13,15 @@
  * svg.c         the public functions
  *
  * The file may be anything. So everything that is taken from it is checked where it is read; nothing calls itself; everything that
- * can be repeated by reference (<use>) is counted (svg_step).
- * SPDX-License-Identifier: MIT
+ * can be repeated by reference (<use>) is counted (lnv_svg_step_).
  */
 #ifndef LNV_EXT_SVG_INTERNAL_H
 #define LNV_EXT_SVG_INTERNAL_H
 
+#include "../../render2d/drawing_internal.h"   /* the format */
 #include "svg_xml.h"
 
 #include "lunivect/ext/svg.h"
-#include "render2d/drawing_internal.h"
 
 #define SVG_MAX_USE_DEPTH 16u
 #define SVG_MAX_HREFS 8u              /* gradients that take from gradients */
@@ -90,14 +90,14 @@ typedef struct SvgPath {
     uint32_t verb, verbs, point, points;
     SvgBox box;                        /* of the points on the curves, not of the control points */
     uint32_t tidy[2];                  /* for each fill rule: index + 1 of the path to fill instead of it (svg_tidy.c), or of itself */
-    uint32_t out_verb, out_point;      /* svg_write: + 1 */
+    uint32_t out_verb, out_point; /* lnv_svg_write_: + 1 */
 } SvgPath;
 
 typedef struct SvgStroke {
     float width, miter, offset;
     uint32_t dash, dashes;             /* in SvgDoc::dashes */
     uint8_t cap, join;
-    uint32_t out_dash;                 /* svg_write: + 1 */
+    uint32_t out_dash;            /* lnv_svg_write_: + 1 */
 } SvgStroke;
 
 typedef struct SvgStop {
@@ -154,20 +154,22 @@ typedef struct SvgDoc {
     LnvVec paths, strokes, xfs, ops;   /* SvgPath, SvgStroke, SvgXf, SvgOp */
     LnvVec stops, gradients;           /* SvgStop, SvgGradient */
     uint32_t work;                     /* what else can be repeated: operations of groups in groups, pairs of lines */
+    uint32_t tangle;                   /* crossings and lines of the paths that were replaced */
     float width, height;
     SvgBox world;                      /* the drawing and a bit around it: nobody sees what is behind that */
 } SvgDoc;
 
 /* All of these: after an error (SvgDoc::result) nothing is done, and false or NULL comes back. */
-bool svg_fail(SvgDoc *d, LnvResult result, const char *what, uint32_t at);
+bool lnv_svg_fail_(SvgDoc *d, LnvResult result, const char *what, uint32_t at);
 /* Something is left out. `el`: counted once for each kind (0: always); `about`: a piece of the file for the message. */
-void svg_note(SvgDoc *d, uint32_t el, uint32_t left, SvgSlice about);
+void lnv_svg_note_(SvgDoc *d, uint32_t el, uint32_t left, SvgSlice about);
+SvgSlice lnv_svg_begin_(const SvgDoc *d, uint32_t el); /* `<rect`: where it is, and what */
 /* `n` more elements at the end, zeroed. */
-void *svg_add(SvgDoc *d, LnvVec *v, size_t n);
+void *lnv_svg_add_(SvgDoc *d, LnvVec *v, size_t n);
 /* The same for what is made of the file: counted. */
-void *svg_keep(SvgDoc *d, LnvVec *v, size_t n);
+void *lnv_svg_keep_(SvgDoc *d, LnvVec *v, size_t n);
 /* One more element on the way through the picture. */
-bool svg_step(SvgDoc *d, uint32_t el);
+bool lnv_svg_step_(SvgDoc *d, uint32_t el);
 
 LNV_INLINE SvgEl *svg_el(const SvgDoc *d, uint32_t index) { return LNV_VEC_AT(&d->els, SvgEl, index); }
 LNV_INLINE SvgSlice svg_slice(uint32_t at, uint32_t len)
@@ -180,42 +182,42 @@ LNV_INLINE SvgSlice svg_slice(uint32_t at, uint32_t len)
 
 /* svg_doc.c */
 typedef bool (*SvgBefore)(const void *user, uint32_t a, uint32_t b);
-void svg_sort(uint32_t *v, size_t n, SvgBefore before, const void *user);
-void svg_doc_read(SvgDoc *d);
+void lnv_svg_sort_(uint32_t *v, size_t n, SvgBefore before, const void *user);
+void lnv_svg_doc_read_(SvgDoc *d);
 /* SVG_A_*, SVG_A_COUNT if there is no such name. */
-uint32_t svg_attr_name(const char *s, uint32_t len);
-uint32_t svg_element_name(const char *s, uint32_t len);
-bool svg_find(const SvgDoc *d, uint32_t el, uint32_t attr, SvgSlice *out);
+uint32_t lnv_svg_attr_name_(const char *s, uint32_t len);
+uint32_t lnv_svg_element_name_(const char *s, uint32_t len);
+bool lnv_svg_find_(const SvgDoc *d, uint32_t el, uint32_t attr, SvgSlice *out);
 /* The element that `ref` ("#id") means; 0 and a note for `el` if there is none. */
-uint32_t svg_target(SvgDoc *d, uint32_t el, SvgSlice ref);
+uint32_t lnv_svg_target_(SvgDoc *d, uint32_t el, SvgSlice ref);
 
 /* svg_css.c */
-void svg_css_init(SvgDoc *d);
-void svg_css_sheet(SvgDoc *d, SvgSlice text);
-void svg_css_apply(SvgDoc *d);        /* once, after the last sheet */
+void lnv_svg_css_init_(SvgDoc *d);
+void lnv_svg_css_sheet_(SvgDoc *d, SvgSlice text);
+void lnv_svg_css_apply_(SvgDoc *d);   /* once, after the last sheet */
 
 /* svg_value.c. The functions that read take a piece of text and move its beginning behind what they have read. */
-SvgSlice svg_trim(const SvgDoc *d, SvgSlice s);
-bool svg_same(const SvgDoc *d, SvgSlice s, const char *lower);                      /* in any case */
-uint32_t svg_word(const SvgDoc *d, SvgSlice s, const char *words, uint32_t none);   /* which of "a b c "; `none` if it is another */
-void svg_commas(const SvgDoc *d, SvgSlice *s);                                      /* blanks, and one comma */
-bool svg_number(const SvgDoc *d, SvgSlice *s, double *out);
-bool svg_length(const SvgDoc *d, SvgSlice *s, double whole, double *out);           /* `whole`: what 100% is */
-bool svg_share(const SvgDoc *d, SvgSlice s, float *out);                            /* 0..1, or percent */
+SvgSlice lnv_svg_trim_(const SvgDoc *d, SvgSlice s);
+bool lnv_svg_same_(const SvgDoc *d, SvgSlice s, const char *lower);                 /* in any case */
+uint32_t lnv_svg_word_(const SvgDoc *d, SvgSlice s, const char *words, uint32_t none); /* which of "a b c "; `none` if it is another */
+void lnv_svg_commas_(const SvgDoc *d, SvgSlice *s);                                 /* blanks, and one comma */
+bool lnv_svg_number_(const SvgDoc *d, SvgSlice *s, double *out);
+bool lnv_svg_length_(const SvgDoc *d, SvgSlice *s, double whole, double *out);      /* `whole`: what 100% is */
+bool lnv_svg_share_(const SvgDoc *d, SvgSlice s, float *out);                       /* 0..1, or percent */
 typedef struct SvgColor {
     uint8_t rgb[3];
     bool current;                      /* the color that the application gives */
     float alpha;
 } SvgColor;
-bool svg_color(const SvgDoc *d, SvgSlice s, SvgColor *out);
-bool svg_transform(const SvgDoc *d, SvgSlice s, SvgXf *out);
-SvgXf svg_xf_mul(const SvgXf *outer, const SvgXf *inner);
-SvgXf svg_xf_make(double a, double b, double c, double dd, double e, double f);
-LnvVec2 svg_xf_point(const SvgXf *xf, double x, double y);
-bool svg_xf_fits(const SvgXf *xf);                                                  /* numbers that LNVD takes */
-SvgBox svg_xf_box(const SvgXf *xf, SvgBox box);
-void svg_box_add(SvgBox *box, SvgBox more);
-SvgBox svg_box_common(SvgBox a, SvgBox b);                                          /* svg_box_none if there is nothing */
+bool lnv_svg_color_(const SvgDoc *d, SvgSlice s, SvgColor *out);
+bool lnv_svg_transform_(const SvgDoc *d, SvgSlice s, SvgXf *out);
+SvgXf lnv_svg_xf_mul_(const SvgXf *outer, const SvgXf *inner);
+SvgXf lnv_svg_xf_make_(double a, double b, double c, double dd, double e, double f);
+LnvVec2 lnv_svg_xf_point_(const SvgXf *xf, double x, double y);
+bool lnv_svg_xf_fits_(const SvgXf *xf);                                             /* numbers that LNVD takes */
+SvgBox lnv_svg_xf_box_(const SvgXf *xf, SvgBox box);
+void lnv_svg_box_add_(SvgBox *box, SvgBox more);
+SvgBox lnv_svg_box_common_(SvgBox a, SvgBox b);                                     /* svg_box_none if there is nothing */
 LNV_INLINE SvgBox svg_box_none(void)
 {
     SvgBox b;
@@ -232,17 +234,17 @@ typedef struct SvgPen {
     bool open;                         /* a move is written for it */
     bool bad;                          /* a number is too large, or there are too many points */
 } SvgPen;
-void svg_pen_begin(SvgDoc *d, SvgPen *p);
-void svg_pen_move(SvgPen *p, double x, double y);
-void svg_pen_line(SvgDoc *d, SvgPen *p, double x, double y);
-void svg_pen_quad(SvgDoc *d, SvgPen *p, double cx, double cy, double x, double y);
-void svg_pen_cubic(SvgDoc *d, SvgPen *p, double ax, double ay, double bx, double by, double x, double y);
-void svg_pen_arc(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees, bool large, bool sweep, double x, double y);
-void svg_pen_close(SvgDoc *d, SvgPen *p);
+void lnv_svg_pen_begin_(SvgDoc *d, SvgPen *p);
+void lnv_svg_pen_move_(SvgPen *p, double x, double y);
+void lnv_svg_pen_line_(SvgDoc *d, SvgPen *p, double x, double y);
+void lnv_svg_pen_quad_(SvgDoc *d, SvgPen *p, double cx, double cy, double x, double y);
+void lnv_svg_pen_cubic_(SvgDoc *d, SvgPen *p, double ax, double ay, double bx, double by, double x, double y);
+void lnv_svg_pen_arc_(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees, bool large, bool sweep, double x, double y);
+void lnv_svg_pen_close_(SvgDoc *d, SvgPen *p);
 /* Index + 1 of the path; 0: nothing in it (or `bad`, and everything is taken back). */
-uint32_t svg_pen_end(SvgDoc *d, SvgPen *p);
+uint32_t lnv_svg_pen_end_(SvgDoc *d, SvgPen *p);
 /* The attribute `d`. False: it is wrong somewhere; what is before that is in the path. */
-bool svg_path_data(SvgDoc *d, SvgPen *p, SvgSlice s);
+bool lnv_svg_path_data_(SvgDoc *d, SvgPen *p, SvgSlice s);
 
 /* ---- The walk ---- */
 
@@ -317,32 +319,32 @@ typedef struct SvgShape {
 } SvgShape;
 
 /* svg_draw.c */
-void svg_draw(SvgDoc *d);
-void svg_load(SvgWalk *w, uint32_t el);                         /* SvgWalk::p */
-void svg_unread(SvgWalk *w, uint32_t id);                       /* note that the value of it is not understood */
-double svg_len(SvgWalk *w, uint32_t id, double whole, double normal);
-bool svg_url(const SvgDoc *d, SvgSlice *s, SvgSlice *ref);      /* url(#a) at the beginning */
-void svg_style_read(SvgWalk *w, SvgStyle *st);
+void lnv_svg_draw_(SvgDoc *d);
+void lnv_svg_values_(SvgWalk *w, uint32_t el);                  /* SvgWalk::p */
+void lnv_svg_unread_(SvgWalk *w, uint32_t id);                  /* note that the value of it is not understood */
+double lnv_svg_len_(SvgWalk *w, uint32_t id, double whole, double normal);
+bool lnv_svg_url_(const SvgDoc *d, SvgSlice *s, SvgSlice *ref); /* url(#a) at the beginning */
+void lnv_svg_style_read_(SvgWalk *w, SvgStyle *st);
 /* The style of `el` where it stands in the file, whoever refers to it. SvgWalk::p is that of `el` then. */
-void svg_style_of(SvgWalk *w, uint32_t el, SvgStyle *st);
-SvgXf svg_element_xf(SvgWalk *w, uint32_t id, const SvgXf *outer);   /* outer * the attribute */
-bool svg_shape(SvgWalk *w, const SvgStyle *st, uint32_t tag, bool shared, SvgShape *out);
-uint32_t svg_outline(SvgDoc *d, SvgShape *s);                   /* SvgShape::path */
-uint32_t svg_xf_keep(SvgDoc *d, const SvgXf *xf);
-SvgFrame *svg_push(SvgWalk *w);                                 /* a copy of the top one, without its groups */
+void lnv_svg_style_of_(SvgWalk *w, uint32_t el, SvgStyle *st);
+SvgXf lnv_svg_element_xf_(SvgWalk *w, uint32_t id, const SvgXf *outer); /* outer * the attribute */
+bool lnv_svg_shape_(SvgWalk *w, const SvgStyle *st, uint32_t tag, bool shared, SvgShape *out);
+uint32_t lnv_svg_outline_(SvgDoc *d, SvgShape *s);              /* SvgShape::path */
+uint32_t lnv_svg_xf_keep_(SvgDoc *d, const SvgXf *xf);
+SvgFrame *lnv_svg_push_(SvgWalk *w);                            /* a copy of the top one, without its groups */
 
 /* svg_group.c: clip-path, mask, opacity, the edges of a view */
 /* What SvgWalk::p says about it: places for the commands. `view`: x y w h that it is cut to, or NULL. False: nothing of it is seen. */
-bool svg_open_groups(SvgWalk *w, SvgFrame *f, const double *view, float opacity);
-void svg_leave(SvgWalk *w);                                     /* the top frame has no more children */
+bool lnv_svg_open_groups_(SvgWalk *w, SvgFrame *f, const double *view, float opacity);
+void lnv_svg_leave_(SvgWalk *w);                                /* the top frame has no more children */
 
 /* svg_paint.c: false: draw nothing */
-bool svg_paint_server(SvgWalk *w, const SvgStyle *st, const SvgPaintStyle *paint, const SvgShape *shape, SvgOp *op);
+bool lnv_svg_paint_server_(SvgWalk *w, const SvgStyle *st, const SvgPaintStyle *paint, const SvgShape *shape, SvgOp *op);
 
 /* svg_tidy.c: index + 1 of a path that can be filled with the same rule; 0: it has no area */
-uint32_t svg_tidy(SvgDoc *d, uint32_t el, uint32_t path, uint32_t rule, const SvgXf *xf);
+uint32_t lnv_svg_tidy_(SvgDoc *d, uint32_t el, uint32_t path, uint32_t rule, const SvgXf *xf);
 
 /* svg_write.c */
-void svg_write(SvgDoc *d, uint8_t **out_data, size_t *out_size);
+void lnv_svg_write_(SvgDoc *d, uint8_t **out_data, size_t *out_size);
 
 #endif /* LNV_EXT_SVG_INTERNAL_H */

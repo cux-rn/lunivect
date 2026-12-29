@@ -11,6 +11,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [render3d](render3d.md) | `render3d.h` | 30 |
 | [scene3d](scene3d.md) | `scene3d.h` | 32 |
 | [ext_model_import](ext_model_import.md) | `ext/model_import.h` | 5 |
+| [ext_svg](ext_svg.md) | `ext/svg.h` | 3 |
 | [text](text.md) | `text.h` | 38 |
 | [animation](animation.md) | `animation.h` | 59 |
 | [audio](audio.md) | `audio.h` | 46 |

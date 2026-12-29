@@ -8,6 +8,7 @@
 
 #include "lunivect/core.h"
 
+#include <stdio.h>
 #include <string.h>
 
 typedef struct LnvdText {

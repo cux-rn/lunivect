@@ -36,7 +36,7 @@ static const SvgElementName_ k_element_names_[] = {
     {"animateTransform", SVG_E_ANIMATE}, {"animateColor", SVG_E_ANIMATE}, {"set", SVG_E_ANIMATE}, {"script", SVG_E_SCRIPT}
 };
 
-uint32_t svg_attr_name(const char *s, uint32_t len)
+uint32_t lnv_svg_attr_name_(const char *s, uint32_t len)
 {
     uint32_t lo = 0u, hi = SVG_A_NAMED;
     while (lo < hi) {
@@ -51,7 +51,7 @@ uint32_t svg_attr_name(const char *s, uint32_t len)
     return SVG_A_COUNT;
 }
 
-uint32_t svg_element_name(const char *s, uint32_t len)
+uint32_t lnv_svg_element_name_(const char *s, uint32_t len)
 {
     uint32_t i;
     for (i = 0u; i < LNV_ARRAY_COUNT(k_element_names_); ++i) {
@@ -66,7 +66,7 @@ uint32_t svg_element_name(const char *s, uint32_t len)
 static SvgSlice sd_id_(const SvgDoc *d, uint32_t el)
 {
     SvgSlice id = {0u, 0u};
-    (void)svg_find(d, el, SVG_A_ID, &id);
+    (void)lnv_svg_find_(d, el, SVG_A_ID, &id);
     return id;
 }
 
@@ -85,7 +85,7 @@ static bool sd_before_(const void *user, uint32_t a, uint32_t b)
 }
 
 /* Heap sort: no order makes it slow, which cannot be said of qsort. */
-void svg_sort(uint32_t *v, size_t n, SvgBefore before, const void *user)
+void lnv_svg_sort_(uint32_t *v, size_t n, SvgBefore before, const void *user)
 {
     size_t start = n / 2u;
     while (n > 1u) {
@@ -113,14 +113,14 @@ void svg_sort(uint32_t *v, size_t n, SvgBefore before, const void *user)
     }
 }
 
-uint32_t svg_target(SvgDoc *d, uint32_t el, SvgSlice ref)
+uint32_t lnv_svg_target_(SvgDoc *d, uint32_t el, SvgSlice ref)
 {
     const uint32_t *ids = (const uint32_t *)d->ids.data;
     size_t lo = 0u, hi = d->ids.count;
     SvgSlice id;
-    ref = svg_trim(d, ref);
+    ref = lnv_svg_trim_(d, ref);
     if (ref.len == 0u || d->text[ref.at] != '#') {
-        svg_note(d, el, ref.len == 0u ? LNV_SVG_LEFT_BROKEN : LNV_SVG_LEFT_EXTERNAL, ref);
+        lnv_svg_note_(d, el, ref.len == 0u ? LNV_SVG_LEFT_BROKEN : LNV_SVG_LEFT_EXTERNAL, ref);
         return 0u;
     }
     id = svg_slice(ref.at + 1u, ref.len - 1u);
@@ -130,11 +130,11 @@ uint32_t svg_target(SvgDoc *d, uint32_t el, SvgSlice ref)
         else hi = mid;
     }
     if (lo < d->ids.count && sd_order_ids_(d, sd_id_(d, ids[lo]), id) == 0) return ids[lo];
-    svg_note(d, el, LNV_SVG_LEFT_BROKEN, ref);
+    lnv_svg_note_(d, el, LNV_SVG_LEFT_BROKEN, ref);
     return 0u;
 }
 
-bool svg_find(const SvgDoc *d, uint32_t el, uint32_t attr, SvgSlice *out)
+bool lnv_svg_find_(const SvgDoc *d, uint32_t el, uint32_t attr, SvgSlice *out)
 {
     const SvgEl *e = svg_el(d, el);
     const SvgAttr *a = (const SvgAttr *)d->attrs.data + e->attr;
@@ -205,7 +205,7 @@ static void sd_declare_(SvgDoc *d, SvgReader_ *r)
             prefix = svg_slice(a->name.at + 6u, a->name.len - 6u);
         }
         if (r->ns_count == SVG_MAX_NAMESPACES) {
-            (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "too many namespaces", a->name.at);
+            (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "too many namespaces", a->name.at);
             return;
         }
         ns = &r->ns[r->ns_count++];
@@ -232,10 +232,10 @@ static void sd_attributes_(SvgDoc *d, const SvgReader_ *r, uint32_t el)
         uint32_t id = SVG_A_COUNT;
         SvgAttr *out;
         if (sd_is_(d, a->name, "xmlns")) continue;
-        if (!prefixed || kind == SVG_NS_SVG_) id = svg_attr_name(d->text + name.at, name.len);
+        if (!prefixed || kind == SVG_NS_SVG_) id = lnv_svg_attr_name_(d->text + name.at, name.len);
         else if (kind == SVG_NS_XLINK_ && sd_is_(d, name, "href")) id = SVG_A_XLINK_HREF;
         if (id == SVG_A_COUNT) {
-            if (!prefixed && name.len > 2u && d->text[name.at] == 'o' && d->text[name.at + 1u] == 'n') svg_note(d, el, LNV_SVG_LEFT_SCRIPT, name);
+            if (!prefixed && name.len > 2u && d->text[name.at] == 'o' && d->text[name.at + 1u] == 'n') lnv_svg_note_(d, el, LNV_SVG_LEFT_SCRIPT, name);
             continue;
         }
         if (id == SVG_A_REQUIRED_EXTENSIONS || id == SVG_A_REQUIRED_FEATURES || id == SVG_A_SYSTEM_LANGUAGE) {
@@ -243,16 +243,16 @@ static void sd_attributes_(SvgDoc *d, const SvgReader_ *r, uint32_t el)
             continue;
         }
         if (a->broken) {
-            svg_note(d, el, LNV_SVG_LEFT_STYLE, a->name);
+            lnv_svg_note_(d, el, LNV_SVG_LEFT_STYLE, a->name);
             continue;
         }
-        out = (SvgAttr *)svg_keep(d, &d->attrs, 1u);
+        out = (SvgAttr *)lnv_svg_keep_(d, &d->attrs, 1u);
         if (out == NULL) return;
         out->at = a->value.at;
         out->id_len = id << 24 | a->value.len;
         svg_el(d, el)->attrs++;
         if (id == SVG_A_ID && a->value.len != 0u) {
-            uint32_t *index = (uint32_t *)svg_keep(d, &d->ids, 1u);
+            uint32_t *index = (uint32_t *)lnv_svg_keep_(d, &d->ids, 1u);
             if (index != NULL) *index = el;
         }
     }
@@ -266,7 +266,7 @@ static void sd_open_(SvgDoc *d, SvgReader_ *r)
     uint32_t index, tag;
     SvgEl *e;
     if (++r->elements > d->limits.max_elements) {
-        (void)svg_fail(d, LNV_ERR_LIMIT_EXCEEDED, "there are more elements than LnvSvgLimits::max_elements", at);
+        (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "there are more elements than LnvSvgLimits::max_elements", at);
         return;
     }
     if (r->skip != 0u) {
@@ -275,9 +275,9 @@ static void sd_open_(SvgDoc *d, SvgReader_ *r)
     }
     sd_declare_(d, r);
     if (d->result != LNV_OK) return;
-    tag = sd_namespace_(d, r, &name) == SVG_NS_SVG_ ? svg_element_name(d->text + name.at, name.len) : SVG_E_OTHER;
+    tag = sd_namespace_(d, r, &name) == SVG_NS_SVG_ ? lnv_svg_element_name_(d->text + name.at, name.len) : SVG_E_OTHER;
     if (parent == 0u && tag != SVG_E_SVG) {
-        (void)svg_fail(d, LNV_ERR_INVALID_DATA, "the outermost element is not <svg>", at);
+        (void)lnv_svg_fail_(d, LNV_ERR_INVALID_DATA, "the outermost element is not <svg>", at);
         return;
     }
     if (parent != 0u) {
@@ -285,14 +285,14 @@ static void sd_open_(SvgDoc *d, SvgReader_ *r)
         if (outer == SVG_E_TEXT || outer == SVG_E_IMAGE || outer == SVG_E_PATTERN || outer == SVG_E_STYLE) tag = SVG_E_OTHER;
     }
     if (tag == SVG_E_ANIMATE || tag == SVG_E_SCRIPT) {
-        svg_note(d, 0u, tag == SVG_E_ANIMATE ? LNV_SVG_LEFT_ANIMATION : LNV_SVG_LEFT_SCRIPT, svg_slice(at, r->xml.name.len + 1u));
+        lnv_svg_note_(d, 0u, tag == SVG_E_ANIMATE ? LNV_SVG_LEFT_ANIMATION : LNV_SVG_LEFT_SCRIPT, svg_slice(at, r->xml.name.len + 1u));
         tag = SVG_E_OTHER;
     }
     if (tag == SVG_E_OTHER) {
         r->skip = 1u;
         return;
     }
-    e = (SvgEl *)svg_keep(d, &d->els, 1u);
+    e = (SvgEl *)lnv_svg_keep_(d, &d->els, 1u);
     if (e == NULL) return;
     index = (uint32_t)d->els.count - 1u;
     e->at = at;
@@ -314,7 +314,7 @@ static void sd_text_(SvgDoc *d, SvgReader_ *r)
     SvgEl *e = svg_el(d, r->cur);
     const SvgSlice s = r->xml.text;
     if (e->tag == SVG_E_TEXT) {
-        if (svg_trim(d, s).len != 0u) e->flags |= SVG_EL_FULL;
+        if (lnv_svg_trim_(d, s).len != 0u) e->flags |= SVG_EL_FULL;
     } else if (e->tag == SVG_E_STYLE && r->skip == 0u) {
         /* A comment or the beginning of <![CDATA[ between two pieces becomes blanks: then the sheet is one piece, and what stands where
          * in the file can still be said. */
@@ -331,27 +331,27 @@ static void sd_close_(SvgDoc *d, SvgReader_ *r)
         --r->skip;
         return;
     }
-    if (r->sheet != SVG_NONE) svg_css_sheet(d, svg_slice(r->sheet, r->sheet_end - r->sheet));
+    if (r->sheet != SVG_NONE) lnv_svg_css_sheet_(d, svg_slice(r->sheet, r->sheet_end - r->sheet));
     r->sheet = SVG_NONE;
     r->cur = svg_el(d, r->cur)->parent;
 }
 
-void svg_doc_read(SvgDoc *d)
+void lnv_svg_doc_read_(SvgDoc *d)
 {
     SvgReader_ r;
     memset(&r, 0, sizeof(r));
     r.sheet = SVG_NONE;
-    (void)svg_keep(d, &d->els, 1u);    /* element 0 */
-    if (svg_xml_init(&r.xml, d->text, d->size) != LNV_OK) (void)svg_fail(d, r.xml.result, r.xml.message, r.xml.error_at);
+    (void)lnv_svg_keep_(d, &d->els, 1u); /* element 0 */
+    if (lnv_svg_xml_init_(&r.xml, d->text, d->size) != LNV_OK) (void)lnv_svg_fail_(d, r.xml.result, r.xml.message, r.xml.error_at);
     while (d->result == LNV_OK) {
-        const SvgXmlToken token = svg_xml_next(&r.xml);
-        if (token == SVG_XML_ERROR) (void)svg_fail(d, r.xml.result, r.xml.message, r.xml.error_at);
+        const SvgXmlToken token = lnv_svg_xml_next_(&r.xml);
+        if (token == SVG_XML_ERROR) (void)lnv_svg_fail_(d, r.xml.result, r.xml.message, r.xml.error_at);
         else if (token == SVG_XML_OPEN) sd_open_(d, &r);
         else if (token == SVG_XML_CLOSE) sd_close_(d, &r);
         else if (token == SVG_XML_TEXT) sd_text_(d, &r);
         else break;
     }
     if (d->result != LNV_OK) return;
-    svg_sort((uint32_t *)d->ids.data, d->ids.count, sd_before_, d);
-    svg_css_apply(d);
+    lnv_svg_sort_((uint32_t *)d->ids.data, d->ids.count, sd_before_, d);
+    lnv_svg_css_apply_(d);
 }
