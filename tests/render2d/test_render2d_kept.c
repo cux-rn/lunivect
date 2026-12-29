@@ -179,8 +179,8 @@ static void kp_draw(LnvCanvas *c, void *user)
         kp_icon(c, 1);
         lnv_canvas_pop(c);
         lnv_canvas_pop(c);
-        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(122.0f, 94.0f, 11.0f, 11.0f), lnv_corner_radii(5.5f));
-        kp_push(c, lnv_mat3_translate(119.6f, 91.7f));                    /* on the edge of the clip, too, where it crosses itself */
+        lnv_canvas_push_clip_rounded_rect(c, lnv_rect(127.3f, 94.0f, 11.0f, 11.0f), lnv_corner_radii(5.5f));
+        kp_push(c, lnv_mat3_translate(119.6f, 91.7f));                    /* the edge goes through where it crosses itself */
         kp_icon(c, 6);
         lnv_canvas_pop(c);
         lnv_canvas_pop(c);
