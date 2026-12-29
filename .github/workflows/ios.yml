@@ -1,0 +1,116 @@
+# iOS: the libraries and the test programs for the iPhone and the iPad, the tests in the simulator, and the test app (T7-IOS-01).
+# Not part of pull requests, for the reason in macos.yml: GitHub's macOS machines often cannot be had for hours, and one that never
+# came used to hold every merge (docs/decisions/2026-12-23-macos-not-on-pull-requests.md). Runs weekly on main; start it by hand on a
+# branch that changes code for iOS and before a release: gh workflow run ios.yml --ref <branch>
+# Nothing here is signed with a certificate, and there is none in this repository.
+# SPDX-License-Identifier: MIT
+name: iOS
+
+on:
+  schedule:
+    - cron: '10 20 * * 6'
+  workflow_dispatch:
+  push:
+    branches: [claude/ios-ci]     # while the port is being written; goes when it is done
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  device:
+    name: iOS device build (arm64)
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake --preset ios-arm64-release -DLNV_WARNINGS_AS_ERRORS=ON 2>&1 | tee configure-device.log
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build --preset ios-arm64-release -- -k 0 2>&1 | tee build-device.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-device-logs
+          path: |
+            configure-device.log
+            build-device.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  simulator:
+    name: iOS simulator build and tests (arm64)
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list devices available
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake --preset ios-sim-arm64-debug -DLNV_WARNINGS_AS_ERRORS=ON 2>&1 | tee configure-simulator.log
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build --preset ios-sim-arm64-debug -- -k 0 2>&1 | tee build-simulator.log
+      - name: Start a simulator
+        if: success() || failure()
+        run: python3 tools/ios/simulators.py boot iphone >> "$GITHUB_ENV"
+      - name: Test
+        if: success() || failure()
+        env:
+          LNV_TEST_TIMESTAMPS_OPTIONAL: "1"
+        run: |
+          set -o pipefail
+          ctest --preset ios-sim-arm64-debug --output-on-failure -LE 'conformance|golden' 2>&1 | tee tests-simulator.log
+      - name: Golden images (for the record; the references are of a Mac)
+        if: success() || failure()
+        continue-on-error: true
+        env:
+          LNV_GOLDEN_KEEP: "1"
+        run: ctest --preset ios-sim-arm64-debug --output-on-failure -L golden 2>&1 | tee golden-simulator.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-simulator-logs
+          path: |
+            configure-simulator.log
+            build-simulator.log
+            tests-simulator.log
+            golden-simulator.log
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Upload Golden images
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-simulator-golden
+          path: build/ios-sim-arm64-debug/golden-out/
+          retention-days: 7
+          if-no-files-found: ignore

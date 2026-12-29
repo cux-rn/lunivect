@@ -95,7 +95,7 @@ endfunction()
 #   it is there. READS_LAYOUTS: the program reads .lnvl, and with that has what checks a date in it. Only builds that remove
 #   unused functions can tell.
 function(lnv_test_drag_zero_link target)
-    if(NOT LNV_BUILD_TESTS OR NOT LNV_DEAD_STRIP OR ANDROID OR LNV_SANITIZE OR NOT CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
+    if(NOT LNV_BUILD_TESTS OR NOT LNV_DEAD_STRIP OR ANDROID OR IOS OR LNV_SANITIZE OR NOT CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
         return()
     endif()
     find_package(Python3 COMPONENTS Interpreter)

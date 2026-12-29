@@ -19,7 +19,8 @@
  *  - Frame completion (RFC-0006): retains the last MTLCommandBuffer committed for each frame and
  *    polls cmd.status on the owner thread (no completion blocks).
  *  - GPU timing SPI is left NULL (KI-038): caps.timestamp_queries is false.
- *  - Swapchains use LNV_NATIVE_SURFACE_COCOA (NSView + optional CAMetalLayer) with owner-thread
+ *  - On iOS swapchains use LNV_NATIVE_SURFACE_UIKIT, a UIView whose layer is a CAMetalLayer; on macOS
+ *    LNV_NATIVE_SURFACE_COCOA (NSView + optional CAMetalLayer) with owner-thread
  *    in-flight present pacing in swapchain_wait (no completion blocks).
  */
 #include "../common/gpu_internal.h"
@@ -47,6 +48,17 @@
 - (void)setLayer:(CALayer *)layer;
 - (id<LnvMtlCocoaWindow_>)window;
 @end
+#else
+/* The same for UIKit. A UIView has the layer that its class says, for good: the view that shows Lunivect has a CAMetalLayer. */
+@protocol LnvMtlUIView_ <NSObject>
+- (CALayer *)layer;
+@end
+#endif
+
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+#  define LNV_MTL_SURFACE_KIND_ LNV_NATIVE_SURFACE_COCOA
+#else
+#  define LNV_MTL_SURFACE_KIND_ LNV_NATIVE_SURFACE_UIKIT
 #endif
 
 #include <float.h>
@@ -723,6 +735,9 @@ static bool lnv_mtl_device_supported_(id<MTLDevice> dev)
 {
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
     return [dev supportsFamily:MTLGPUFamilyMac2] ? true : false;
+#elif defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+    LNV_UNUSED(dev);                 /* it answers for less than the graphics processor of the Mac behind it can do */
+    return true;
 #else
     return [dev supportsFamily:MTLGPUFamilyApple4] ? true : false;
 #endif
@@ -2072,7 +2087,7 @@ static LnvResult lnv_mtl_wait_frame(void *self, uint64_t frame)
     }
 }
 
-/* ==== Swapchains (Cocoa: NSView + CAMetalLayer) ================================================== */
+/* ==== Swapchains (Cocoa: NSView + CAMetalLayer; UIKit: UIView + CAMetalLayer) ==================== */
 
 static void lnv_mtl_swapchain_drain_(LnvMtl_ *d, LnvMtlSwapchain_ *s)
 {
@@ -2115,9 +2130,9 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         id<LnvMtlCocoaView_> attached_view = nil;
 #endif
-        if (desc->surface.kind != LNV_NATIVE_SURFACE_COCOA) {
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "Metal: swapchains need a cocoa surface, not %s",
+        if (desc->surface.kind != LNV_MTL_SURFACE_KIND_) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: swapchains need a %s surface, not %s",
+                                    lnv_native_surface_kind_name(LNV_MTL_SURFACE_KIND_),
                                     lnv_native_surface_kind_name(desc->surface.kind));
         }
         if (!lnv_mtl_swapchain_format_ok_(chosen)) {
@@ -2165,8 +2180,23 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
                 attached_view = view;
             }
 #else
-            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
-                                    "Metal: cocoa swapchains are macOS only");
+            Class uiview_cls;
+            id raw_view = (id)desc->surface.window;
+            CALayer *own;
+            if (![NSThread isMainThread]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_PRECONDITION,
+                                        "Metal: a swapchain for a UIView alone is made on the main thread (pass surface.layer off the main thread)");
+            }
+            uiview_cls = NSClassFromString(@"UIView");
+            if (raw_view == nil || uiview_cls == Nil || ![raw_view isKindOfClass:uiview_cls]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT, "Metal: uikit surface.window must be a UIView");
+            }
+            own = [(id<LnvMtlUIView_>)raw_view layer];
+            if (own == nil || ![own isKindOfClass:[CAMetalLayer class]]) {
+                return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                        "Metal: the layer of the UIView is not a CAMetalLayer (say so in +layerClass, or pass surface.layer)");
+            }
+            layer = [(CAMetalLayer *)own retain];
 #endif
         }
 

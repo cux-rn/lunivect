@@ -356,7 +356,11 @@ if(TARGET Lunivect::GPU)
         target_sources(lnv_gpu_tests PRIVATE gpu/test_metal.m)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_METAL=1)
         # test_metal.m creates an NSWindow/NSView to test the Cocoa swapchain (ADR-0012: GPU library itself does not link AppKit).
-        target_link_libraries(lnv_gpu_tests PRIVATE "-framework AppKit")
+        if(IOS)
+            target_link_libraries(lnv_gpu_tests PRIVATE "-framework UIKit" "-framework CoreGraphics")
+        else()
+            target_link_libraries(lnv_gpu_tests PRIVATE "-framework AppKit")
+        endif()
         list(APPEND _lnv_gpu_suites metal)
     endif()
     # Golden images (T1-GPU-05): one reference set per backend under golden/ref/<backend>/.
@@ -528,7 +532,7 @@ if(TARGET Lunivect::GPU)
         set_tests_properties(gpu.${suite} PROPERTIES TIMEOUT 300 LABELS "unit")
     endforeach()
 
-    if(APPLE)
+    if(APPLE AND NOT IOS)
         # Metal capability probe (T2-MTL-01 PR 1, ADR-0012): inspects Metal device, CAMetalLayer
         # drawable creation, and stage-boundary timestamp counter sampling on macOS runners.
         add_executable(lnv_metal_probe gpu/metal_probe.m)
@@ -963,7 +967,7 @@ if(TARGET Lunivect::Media)
     # Optional dynamic FFmpeg ABI 59/57, 61/59, and mismatch-rejection tests (T4S-TEST-01, ADR-0008 §5).
     # Compiles src/media/media_video_ffmpeg.c with LNV_MEDIA_HAS_FFMPEG=1 (runtime dlopen/LoadLibraryExW
     # only; never statically links FFmpeg) against isolated mock shared libraries per ABI pair.
-    if(NOT ANDROID)
+    if(NOT ANDROID AND NOT IOS)
         function(lnv_add_mock_ffmpeg_lib target out_dir role file_major reported_major)
             # Use MODULE (not SHARED) so mock libraries use CMAKE_MODULE_LINKER_FLAGS and never
             # inherit CI's CMAKE_SHARED_LINKER_FLAGS (/MAP:lunivect.map / -Wl,-Map=lunivect.map).
@@ -1580,7 +1584,7 @@ if(TARGET Lunivect::Ext::Svg)
     if(WIN32)
         target_compile_definitions(lnv_svg_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
-    if(TARGET svgc OR LNV_SVGC)
+    if((TARGET svgc OR LNV_SVGC) AND NOT ANDROID)      # its files are not on the device
         set(_lnv_svg_files ../apps/gallery/svg/landscape.svg ../apps/gallery/svg/icons/star.svg ../apps/gallery/svg/icons/arrow-left.svg)
         lnv_add_svg(lnv_svg_tests HEADER made_icons.h PREFIX made_ FILES ${_lnv_svg_files})
         target_sources(lnv_svg_tests PRIVATE ext/test_svgc.c)
@@ -2007,7 +2011,7 @@ if(TARGET Lunivect::Ext::ModelImport)
 endif()
 
 # ---- Gallery v1 offscreen page Goldens & 10-window stress test (T2-GAL-01) -----------------
-if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
+if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID AND NOT IOS)
     add_executable(lnv_gallery_tests
         apps/test_gallery.c
         golden/golden.c
@@ -2068,7 +2072,7 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
 endif()
 
 # ---- Player Demo headless functional & offscreen Golden tests (T3-VAL-01) ------------------
-if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
+if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID AND NOT IOS)
     add_executable(lnv_player_demo_tests
         apps/test_player_demo.c
         golden/golden.c
@@ -2106,7 +2110,7 @@ if(TARGET lunivect_player_demo_core AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_
 endif()
 
 # ---- Lunivect Rhythm validation app tests & Goldens (T4-VAL-02) -----------------------------
-if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
+if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID AND NOT IOS)
     add_executable(lnv_rhythm_tests
         apps/test_rhythm.c
         golden/golden.c
@@ -2144,7 +2148,7 @@ if(TARGET lunivect_rhythm_core AND TARGET Lunivect::Platform AND NOT ANDROID)
 endif()
 
 # ---- Compile & link every C example and layoutc-check every .lnvl pattern in SKILL.md (T2-AI-01, T3-AI-02) --
-if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND NOT IOS AND EXISTS "${PROJECT_SOURCE_DIR}/SKILL.md")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         set(_lnv_skill_dir "${CMAKE_CURRENT_BINARY_DIR}/skill_examples")
@@ -2189,7 +2193,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
 endif()
 
 # ---- Compile-only check (C17 + C++17) of every ```c snippet in docs/guides/*.md (T4S-DOC-01) --
-if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID AND NOT IOS
    AND EXISTS "${PROJECT_SOURCE_DIR}/docs/guides")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
@@ -2254,7 +2258,7 @@ if(TARGET Lunivect::Layout AND TARGET layoutc AND NOT ANDROID AND EXISTS "${PROJ
 endif()
 
 # ---- Reproducible SDK release packager self-test (T4S-SDK-01, ADR-0018 §4.2-4.3) ------------
-if(NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_package_sdk.py")
+if(NOT ANDROID AND NOT IOS AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_package_sdk.py")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME sdk.package.self_test

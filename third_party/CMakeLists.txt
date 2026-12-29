@@ -57,7 +57,7 @@ endif()
 # module), SDL_GPU and SDL_Render are not used (Lunivect has its own RHI), and gamepads, haptics,
 # sensors and cameras are off until a module needs them. Android and iOS get their own backends
 # (11-cross-platform §3), so SDL is not built there.
-if(WIN32 OR APPLE OR (UNIX AND NOT ANDROID))
+if(WIN32 OR (APPLE AND NOT IOS) OR (UNIX AND NOT APPLE AND NOT ANDROID))
     set(_lnv_sdl_default ON)
 else()
     set(_lnv_sdl_default OFF)

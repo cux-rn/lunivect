@@ -13,7 +13,8 @@
 #            something that Lunivect does not draw, and says where it is.
 #
 # The program svgc does it while the project is built. When that is for another system (Android, iOS), svgc has to be one for this
-# computer: build or install Lunivect here, too, and configure with -DLNV_SVGC=<path to svgc>.
+# computer. LNV_HOST_TOOLS=ON builds that, too (LunivectHostTools.cmake); or build or install Lunivect here and configure with
+# -DLNV_SVGC=<path to svgc>.
 function(lnv_add_svg target)
     cmake_parse_arguments(PARSE_ARGV 1 arg "" "HEADER;PREFIX;CURRENT" "FILES;ALLOW")
     if(NOT TARGET ${target})
@@ -31,7 +32,7 @@ function(lnv_add_svg target)
         set(tool "${LNV_SVGC}")
     elseif(CMAKE_CROSSCOMPILING)
         message(FATAL_ERROR "lnv_add_svg(${target}): this is built for another system, so it needs the svgc of a Lunivect that was built "
-                            "for this computer: configure with -DLNV_SVGC=<path to svgc>")
+                            "for this computer: configure with -DLNV_HOST_TOOLS=ON or with -DLNV_SVGC=<path to svgc>")
     elseif(TARGET svgc)
         set(tool svgc)
     else()

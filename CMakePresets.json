@@ -105,6 +105,24 @@
       "displayName": "Android arm64-v8a Release (cross; needs ANDROID_NDK_HOME, NDK r30)",
       "description": "Also builds liblunivect.so (LNV_BUILD_SHARED). ctest runs the tests on the attached device through tools/android/adb_run.py.",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "LNV_BUILD_SHARED": "ON" }
+    },
+    {
+      "name": "ios-arm64-release",
+      "displayName": "iOS arm64 Release (cross; needs a Mac with Xcode)",
+      "description": "For iPhone and iPad. Static libraries; nothing is signed. The test programs are compiled and linked, not run.",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release", "CMAKE_SYSTEM_NAME": "iOS", "CMAKE_SYSTEM_PROCESSOR": "arm64",
+        "CMAKE_OSX_SYSROOT": "iphoneos", "CMAKE_OSX_ARCHITECTURES": "arm64", "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "LNV_BUILD_APPS": "OFF", "LNV_BUILD_BENCHMARKS": "OFF"
+      }
+    },
+    {
+      "name": "ios-sim-arm64-debug",
+      "inherits": "ios-arm64-release",
+      "displayName": "iOS simulator arm64 Debug (cross; needs a Mac with Xcode)",
+      "description": "ctest runs the tests in the simulator that is running, through tools/ios/sim_run.py (LNV_IOS_SIMULATOR picks one).",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_OSX_SYSROOT": "iphonesimulator" }
     }
   ],
   "buildPresets": [
@@ -120,7 +138,9 @@
     { "name": "macos-clang-debug", "configurePreset": "macos-clang-debug" },
     { "name": "macos-clang-release", "configurePreset": "macos-clang-release" },
     { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug" },
-    { "name": "android-arm64-release", "configurePreset": "android-arm64-release" }
+    { "name": "android-arm64-release", "configurePreset": "android-arm64-release" },
+    { "name": "ios-arm64-release", "configurePreset": "ios-arm64-release" },
+    { "name": "ios-sim-arm64-debug", "configurePreset": "ios-sim-arm64-debug" }
   ],
   "testPresets": [
     { "name": "win-msvc-debug", "configurePreset": "win-msvc-debug", "output": { "outputOnFailure": true } },
@@ -135,6 +155,7 @@
     { "name": "macos-clang-debug", "configurePreset": "macos-clang-debug", "output": { "outputOnFailure": true } },
     { "name": "macos-clang-release", "configurePreset": "macos-clang-release", "output": { "outputOnFailure": true } },
     { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug", "output": { "outputOnFailure": true } },
-    { "name": "android-arm64-release", "configurePreset": "android-arm64-release", "output": { "outputOnFailure": true } }
+    { "name": "android-arm64-release", "configurePreset": "android-arm64-release", "output": { "outputOnFailure": true } },
+    { "name": "ios-sim-arm64-debug", "configurePreset": "ios-sim-arm64-debug", "output": { "outputOnFailure": true } }
   ]
 }

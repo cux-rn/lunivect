@@ -359,7 +359,7 @@ static void test_dir_exact_names(void)
     (void)remove(path);
 }
 
-#if defined(LNV_PLATFORM_APPLE)
+#if defined(LNV_PLATFORM_MACOS)
 /* Cold-cache APFS case-sensitivity test (T4S-MAC-02): create a case-insensitive APFS disk image
  * via hdiutil, populate files, detach to evict every vnode/name-cache entry, re-attach, and
  * perform the VERY FIRST lookup with wrong casing. Must return LNV_ERR_NOT_FOUND. */
@@ -921,7 +921,7 @@ LNV_TEST_SUITE(fs) = {
 #endif
     {"fs.file_view", test_file_view},
     {"fs.dir_exact_names", test_dir_exact_names},
-#if defined(LNV_PLATFORM_APPLE)
+#if defined(LNV_PLATFORM_MACOS)
     {"fs.dir_exact_names_apfs_cold_cache", test_dir_exact_names_apfs_cold_cache},
 #endif
     {"fs.seek", test_fs_seek},
