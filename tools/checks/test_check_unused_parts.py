@@ -102,7 +102,7 @@ RENDER2D_NAMES = ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fi
                   "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text", "lnv_filter_custom", "lnv_effect_wave",
                   "lnv_canvas_push_warp_layer", "lnv_render2d_image_create_hdr", "lnv_r2d_yuv_begin_", "lnv_drawing_create")
 UI_NAMES = RENDER2D_NAMES + tuple(f"lnv_ui_register_widget_{n}" for n in (
-    "effect_text", "animated_image", "particle_view", "tilt_view", "mirror_view", "glass_view")) + ("lnv_ui_prepare_use_",)
+    "effect_text", "animated_image", "particle_view", "tilt_view", "mirror_view", "glass_view")) + ("lnv_ui_enable_machines", "lnv_ui_prepare_use_")
 
 
 class TestCheckUnusedParts(unittest.TestCase):
