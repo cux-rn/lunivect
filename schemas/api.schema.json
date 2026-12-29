@@ -22558,6 +22558,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvWidgetPrepare",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvWidgetCallbacks",
           "header": "lunivect/ui.h",
           "stability": "stable"

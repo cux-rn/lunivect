@@ -248,6 +248,7 @@ static const LnvWidgetCallbacks lnv_cb_tilt_view_ = {
     lnv_wtilt_event_, NULL, lnv_wtilt_prop_changed_, NULL,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui)

@@ -428,6 +428,7 @@ static const LnvWidgetCallbacks lnv_cb_glass_view_ = {
     lnv_wglass_event_, NULL, lnv_wglass_prop_changed_, lnv_wglass_hit_test_,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui)

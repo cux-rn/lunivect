@@ -1088,6 +1088,8 @@ struct LnvUi {
     struct LnvUiMirrorViewState_ *mirrors; /* all of them (widget_mirror_view.c) */
     void (*mirrors_check)(LnvUi *ui);      /* after a layout, if there has been one */
     LnvNode mirror_shows;        /* the source of the MirrorView that is being drawn, the innermost one */
+    LnvVec prepared;             /* LnvUiPrepared_: the nodes whose class has `prepare` (ui_prepare.c) */
+    LnvUiLate_ prepare_late;     /* some have not been in view for a while */
     LnvNode draw_plain;          /* lnv_uidraw_node_rec_ draws this one at (0, 0), without its transform, opacity and motion */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     bool clip_logged;            /* said once per UI: no layer is left for a clip (lnv_uidraw_push_clip_) */
@@ -1630,6 +1632,12 @@ void lnv_uifx_opaque_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
+/* ui_prepare.c: `prepare` of the widgets. For a node that is being created; before a viewport is drawn; for LnvApp when nobody can see
+ * the window of the viewport, such as a minimized one. */
+void lnv_ui_prepare_init_(LnvUi *ui);
+LnvResult lnv_ui_prepare_add_(LnvUi *ui, LnvNode node);
+void lnv_ui_prepare_(LnvUi *ui, LnvViewportId viewport, LnvNode root, float w, float h, float scale);
+void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf);   /* if it lay in `box` */
 /* Always one clip to pop. A round clip, or any in a rotated subtree, takes a layer inside of another such clip. If the
  * canvas has none left, the clip is the upright box around it, which is said once per UI: everything in src/ui clips with

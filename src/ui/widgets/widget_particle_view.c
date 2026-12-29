@@ -174,6 +174,7 @@ static const LnvWidgetCallbacks lnv_cb_particle_view_ = {
     NULL, NULL, lnv_wpv_prop_changed_, NULL,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 /* ---- Public API ----------------------------------------------------------------------------- */

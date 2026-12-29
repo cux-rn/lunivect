@@ -1356,6 +1356,31 @@ typedef struct LnvDragItems LnvDragItems; /* ui_drag.h */
 typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
 ```
 
+#### `LnvWidgetPrepare`
+
+```c
+typedef struct LnvWidgetPrepare {
+    uint32_t size;
+    bool in_view;
+    LnvGpuDevice *device;             /* that the UI is drawn with */
+    LnvRect bounds;                   /* as `draw` gets it: node-local DIP */
+    float content_scale;              /* pixels per DIP; a texture of bounds.w * content_scale pixels is as sharp as the window */
+} LnvWidgetPrepare;
+```
+
+What `prepare` of LnvWidgetCallbacks gets.
+
+lnv_ui_draw and lnv_ui_draw_viewport call `prepare` before they draw anything: once for each node that can be seen, that is one with
+a place, not hidden, not cut off by what it is in, and inside of the window. A GPU frame is open. The widget takes a command buffer
+of its own and submits it (lnv_gpu_acquire_command_buffer, lnv_gpu_submit): that comes before the picture of the window, whoever
+draws it. As in `draw` nothing in the UI may be changed; for another frame call lnv_node_invalidate_render.
+
+When the node has not been in view for two seconds, or at once when the window of an LnvApp is minimized, there is one call with
+`in_view` false. Destroy then what takes much memory and can be made again. There may be no open frame, so nothing can be drawn.
+Before that, while it is only out of view for a moment, there is no call.
+
+After a lost device the contents of textures are gone: compare lnv_gpu_device_generation with what it was when they were drawn.
+
 #### `LnvWidgetCallbacks`
 
 ```c
@@ -1410,6 +1435,9 @@ typedef struct LnvWidgetCallbacks {
     /* The row that a screen reader is at while the widget has the focus, such as that of the caret; UINT64_MAX = none. It may be
      * out of view: then the reader is at the widget itself. */
     uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
+    /* Optional (RFC-0024 §5.3; checked via LNV_DESC_HAS): the moment before the UI is drawn, for a widget that renders by itself into
+     * a texture, which `draw` then puts in place. LnvWidgetPrepare says the rest. */
+    void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 } LnvWidgetCallbacks;
 ```
 

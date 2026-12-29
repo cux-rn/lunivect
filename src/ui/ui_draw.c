@@ -391,6 +391,8 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
     ui->draw_active_viewport = viewport;
     ui->draw_active_root = root_h;
     ui->draw_active_scale = vp_scale;
+    if (slot != NULL) slot->dirty &= ~(uint32_t)LNV_UI_DIRTY_RENDER;   /* before: what is asked for in here stays */
+    if (ui->prepared.count > 0u) lnv_ui_prepare_(ui, viewport, root_h, vp_w, vp_h, vp_scale);
 
     root = lnv_ui_get_node_(ui, root_h);
     if (root != NULL) {
@@ -437,9 +439,6 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
     ui->draw_active_viewport = LNV_VIEWPORT_MAIN;
     ui->draw_active_root.id = 0u;
     ui->draw_active_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
-    if (slot != NULL) {
-        slot->dirty &= ~(uint32_t)LNV_UI_DIRTY_RENDER;
-    }
     return lnv_canvas_error(canvas);
 }
 

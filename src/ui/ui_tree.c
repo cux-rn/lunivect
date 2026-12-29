@@ -443,6 +443,10 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
     n->dirty = LNV_UI_DIRTY_ALL;
     lnv_uiprop_node_init_(ui, n);
 
+    if (cls->resolved_cb.prepare != NULL && lnv_ui_prepare_add_(ui, created) != LNV_OK) {
+        (void)lnv_handle_table_release(&ui->nodes, raw);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
     if (cls->state_size > 0u) {
         n->widget_state = lnv_alloc(ui->alloc, cls->state_size, cls->state_align);
         if (n->widget_state == NULL) {
@@ -693,6 +697,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->canvas_draws, alloc, sizeof(LnvUiCanvasDrawEntry_), LNV_ALIGNOF(LnvUiCanvasDrawEntry_));
     lnv_vec_init(&ui->list_views, alloc, sizeof(LnvNode), LNV_ALIGNOF(LnvNode));
     lnv_vec_init(&ui->sticky_nodes, alloc, sizeof(LnvUiStickyEntry_), LNV_ALIGNOF(LnvUiStickyEntry_));
+    lnv_ui_prepare_init_(ui);
     lnv_vec_init(&ui->split_scratch, alloc, 1u, 8u);
     lnv_uiscroll_init_(ui);
     lnv_uisb_init_(ui);
@@ -746,6 +751,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uival_pool_destroy_(&ui->strings);
         lnv_vec_destroy(&ui->split_scratch);
         lnv_vec_destroy(&ui->sticky_nodes);
+        lnv_vec_destroy(&ui->prepared);
         lnv_vec_destroy(&ui->list_views);
         lnv_vec_destroy(&ui->canvas_draws);
         lnv_vec_destroy(&ui->widget_node_scratch);
@@ -867,6 +873,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uival_pool_destroy_(&ui->strings);
     lnv_vec_destroy(&ui->split_scratch);
     lnv_vec_destroy(&ui->sticky_nodes);
+    lnv_vec_destroy(&ui->prepared);
     lnv_vec_destroy(&ui->list_views);
     lnv_vec_destroy(&ui->canvas_draws);
     lnv_vec_destroy(&ui->widget_node_scratch);

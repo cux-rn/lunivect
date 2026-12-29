@@ -167,6 +167,7 @@ static const LnvWidgetCallbacks lnv_cb_mirror_view_ = {
     NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 LnvResult lnv_ui_register_widget_mirror_view(LnvUi *ui)

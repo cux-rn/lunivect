@@ -39,6 +39,7 @@ void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
+void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
@@ -223,6 +224,16 @@ static bool lnv_app_quitting_(LnvApp *app)
 static void lnv_app_set_quit_(LnvApp *app)
 {
     lnv_atomic_store_u32(&app->quit, 1u, LNV_ORDER_RELEASE);
+}
+
+/* Nobody can see the window now: widgets that render by themselves let go of their textures. */
+static void lnv_app_out_of_view_(const LnvWindow *w)
+{
+    if (w->is_floating_aux) {
+        if (w->owner_window != NULL && !w->owner_window->dead) lnv_ui_out_of_view_(w->owner_window->ui, w->viewport_id);
+    } else {
+        lnv_ui_out_of_view_(w->ui, LNV_VIEWPORT_MAIN);
+    }
 }
 
 static LnvWindow *lnv_app_find_(const LnvApp *app, uint32_t id)
@@ -1895,11 +1906,15 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             break;
         case LNV_EVENT_WINDOW_HIDDEN:
             w->visible = false;
+            lnv_app_out_of_view_(w);
             if (!w->is_floating_aux) {
                 lnv_app_hide_owner_floating_(app, w);
             }
             break;
-        case LNV_EVENT_WINDOW_MINIMIZED: w->minimized = true; break;
+        case LNV_EVENT_WINDOW_MINIMIZED:
+            w->minimized = true;
+            lnv_app_out_of_view_(w);
+            break;
         case LNV_EVENT_WINDOW_RESTORED:
         case LNV_EVENT_WINDOW_MAXIMIZED:
             w->minimized = false;
@@ -2042,7 +2057,11 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         return;
     }
     if (ev->type == LNV_EVENT_WILL_ENTER_BACKGROUND) {
+        const LnvWindow *it;
         app->backgrounded = true;
+        for (it = app->windows; it != NULL; it = it->next) {
+            if (!it->dead) lnv_app_out_of_view_(it);
+        }
         if (app->device != NULL && !app->lost) (void)lnv_gpu_wait_idle(app->device);
     } else if (ev->type == LNV_EVENT_DID_ENTER_FOREGROUND) {
         LnvWindow *it;

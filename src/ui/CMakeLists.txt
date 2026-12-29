@@ -23,6 +23,7 @@ set(LNV_UI_SOURCES
     ui_popup.c
     ui_semantics.c
     ui_draw.c
+    ui_prepare.c
     ui_motion.c
     ui_drag.c
     ui_drop.c

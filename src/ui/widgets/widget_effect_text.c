@@ -409,6 +409,7 @@ static const LnvWidgetCallbacks lnv_cb_effect_text_ = {
     lnv_wet_event_, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 LnvResult lnv_ui_register_widget_effect_text(LnvUi *ui)

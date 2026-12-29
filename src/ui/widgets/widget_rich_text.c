@@ -826,6 +826,7 @@ static const LnvWidgetCallbacks lnv_cb_rich_text_ = {
     lnv_wrt_sem_virtual_children_, lnv_wrt_sem_info_, lnv_wrt_sem_action_,
     lnv_wrt_sem_focused_sub_, lnv_wrt_sem_hit_test_sub_,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 static LnvSystemCursor lnv_wrt_cursor_(const LnvUi *ui, const LnvUiNode_ *n)

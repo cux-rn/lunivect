@@ -420,6 +420,7 @@ static const LnvWidgetCallbacks lnv_cb_text_ = {
     lnv_text_sel_event_cb_, NULL, lnv_text_sel_prop_changed_cb_, NULL,
     NULL, lnv_text_sel_sem_info_cb_, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 /* ==== Icon (vector glyph tinted by inherited foreground) ===================================== */
