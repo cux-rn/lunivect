@@ -179,6 +179,7 @@ static void test_detect(void)
     } rows[] = {
         {"<svg>", true}, {"<svg/>", true}, {" \r\n\t<svg xmlns=''", true}, {"\xEF\xBB\xBF<svg ", true}, {"<s:svg ", true},
         {"<?xml version='1.0'?><!-- <html> --><!DOCTYPE svg><svg>", true}, {"<!DOCTYPE svg [ <!ENTITY a '>'> ]>\n<svg>", true},
+        {"<!DOCTYPE svg [ <!ENTITY a ']>'> <!-- ]> --> ] ><svg>", true}, {"<!DOCTYPE svg [ > <svg>", false}, {"<!DOCTYPE svg [ '<svg>", false},
         {"", false}, {"<", false}, {"<svg", false}, {"<svgx>", false}, {"<xsvg>", false}, {"<html><svg>", false}, {"svg", false}, {"<!-- <svg> ", false},
         {"<?xml", false}, {"\x89PNG\r\n\x1a\n", false}, {"{\"a\":1}", false},
     };

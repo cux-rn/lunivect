@@ -1,5 +1,5 @@
 /*
- * Lunivect Ext::Svg - lnv_svg_detect and lnv_svg_compile, and what the other parts need: memory with limits, errors, notes.
+ * Lunivect Ext::Svg - lnv_svg_compile, and what the other parts need: memory with limits, errors, notes.
  * SPDX-License-Identifier: MIT
  */
 #include "svg_internal.h"
@@ -110,43 +110,6 @@ static void sm_place_(const SvgDoc *d, uint32_t at, uint32_t *line, uint32_t *co
     *column = at - begin + 1u;
 }
 
-/* The next byte of the file that is not blank, behind <?...?>, <!--...--> and <!DOCTYPE...>. */
-bool lnv_svg_detect(const void *data, size_t size)
-{
-    const char *s = (const char *)data;
-    size_t at = 0u;
-    if (data == NULL) return false;
-    if (size >= 3u && memcmp(s, "\xEF\xBB\xBF", 3u) == 0) at = 3u;
-    for (;;) {
-        const char *close = ">";
-        size_t n;
-        while (at < size && (s[at] == ' ' || s[at] == '\t' || s[at] == '\n' || s[at] == '\r')) ++at;
-        if (at + 4u >= size || s[at] != '<') return false;
-        if (s[at + 1u] == '?') close = "?>";
-        else if (memcmp(s + at, "<!--", 4u) == 0) close = "-->";
-        else if (s[at + 1u] != '!') break;
-        n = strlen(close);
-        if (s[at + 1u] == '!' && n == 1u) {   /* <!DOCTYPE svg [ ... ]>: a > in the brackets is not the end */
-            const char *bracket = (const char *)memchr(s + at, '[', size - at);
-            const char *end = (const char *)memchr(s + at, '>', size - at);
-            if (bracket != NULL && end != NULL && bracket < end) {
-                at = (size_t)(bracket - s);
-                close = "]>";
-                n = 2u;
-            }
-        }
-        while (at + n <= size && memcmp(s + at, close, n) != 0) ++at;
-        if (at + n > size) return false;
-        at += n;
-    }
-    {
-        size_t end = ++at;
-        while (end < size && s[end] != ' ' && s[end] != '\t' && s[end] != '\n' && s[end] != '\r' && s[end] != '>' && s[end] != '/') ++end;
-        if (end == size) return false;
-        return end - at >= 3u && memcmp(s + end - 3u, "svg", 3u) == 0 && (end - at == 3u || s[end - 4u] == ':');
-    }
-}
-
 static uint32_t sm_limit_(uint32_t wanted, uint32_t normal)
 {
     if (wanted == 0u) return normal;
@@ -170,7 +133,7 @@ static LnvResult sm_run_(SvgDoc *d, const LnvSvgDesc *desc, uint8_t **out_data, 
         (void)lnv_svg_fail_(d, LNV_ERR_OUT_OF_MEMORY, "there is no memory left", SVG_NONE);
         return d->result;
     }
-    memcpy(d->text, desc->data, d->size);
+    if (d->size != 0u) memcpy(d->text, desc->data, d->size);
     d->text[d->size] = '\0';
     lnv_svg_doc_read_(d);
     if (d->result == LNV_OK) lnv_svg_draw_(d);

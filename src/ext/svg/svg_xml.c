@@ -5,6 +5,8 @@
  */
 #include "svg_xml.h"
 
+#include "lunivect/ext/svg.h"
+
 #include <string.h>
 
 static SvgXmlToken sx_fail_(SvgXml *x, LnvResult result, const char *message, uint32_t at)
@@ -34,23 +36,23 @@ static bool sx_name_char_(char c, bool first)
     return !first && ((u >= '0' && u <= '9') || u == '-' || u == '.');
 }
 
-static bool sx_is_(const SvgXml *x, uint32_t at, const char *what)
+static bool sx_is_(const char *s, uint32_t len, uint32_t at, const char *what)
 {
     const size_t n = strlen(what);
-    return n <= x->len - at && memcmp(x->s + at, what, n) == 0;
+    return n <= len - at && memcmp(s + at, what, n) == 0;
 }
 
 /* Where `what` begins at or after `from`; len: nowhere. */
-static uint32_t sx_find_(const SvgXml *x, uint32_t from, const char *what)
+static uint32_t sx_find_(const char *s, uint32_t len, uint32_t from, const char *what)
 {
-    while (from < x->len) {
-        const char *p = (const char *)memchr(x->s + from, what[0], x->len - from);
+    while (from < len) {
+        const char *p = (const char *)memchr(s + from, what[0], len - from);
         if (p == NULL) break;
-        from = (uint32_t)(p - x->s);
-        if (sx_is_(x, from, what)) return from;
+        from = (uint32_t)(p - s);
+        if (sx_is_(s, len, from, what)) return from;
         ++from;
     }
-    return x->len;
+    return len;
 }
 
 static void sx_skip_blanks_(SvgXml *x)
@@ -143,34 +145,61 @@ static bool sx_decode_(SvgXml *x, SvgSlice *v, bool *broken)
     return true;
 }
 
-/* <!DOCTYPE ... [ ... ]>: over all of it. Quotes, comments and <?...?> may have any brackets in them. */
-static bool sx_doctype_(SvgXml *x)
+/* The byte after <!DOCTYPE ... [ ... ]>, which begins at `at`; 0: it does not end. Quotes, comments and <?...?> may have any brackets in
+ * them. */
+static uint32_t sx_doctype_(const char *s, uint32_t len, uint32_t at)
 {
-    const uint32_t begin = x->pos;
     bool inside = false;
-    x->pos += 9u;
-    while (x->pos < x->len) {
-        const char c = x->s[x->pos];
-        uint32_t end = x->pos;
+    at += 9u;
+    while (at < len) {
+        const char c = s[at];
+        uint32_t end = at;
         if (c == '"' || c == '\'') {
-            const char *p = (const char *)memchr(x->s + x->pos + 1u, c, x->len - x->pos - 1u);
-            end = p != NULL ? (uint32_t)(p - x->s) : x->len;
-        } else if (sx_is_(x, x->pos, "<!--")) {
-            end = sx_find_(x, x->pos + 4u, "-->");
-        } else if (sx_is_(x, x->pos, "<?")) {
-            end = sx_find_(x, x->pos + 2u, "?>");
+            const char *p = (const char *)memchr(s + at + 1u, c, len - at - 1u);
+            end = p != NULL ? (uint32_t)(p - s) : len;
+        } else if (sx_is_(s, len, at, "<!--")) {
+            end = sx_find_(s, len, at + 4u, "-->");
+        } else if (sx_is_(s, len, at, "<?")) {
+            end = sx_find_(s, len, at + 2u, "?>");
         } else if (c == '[') {
             inside = true;
         } else if (c == ']') {
             inside = false;
         } else if (c == '>' && !inside) {
-            x->pos++;
-            return true;
+            return at + 1u;
         }
-        if (end == x->len) break;
-        x->pos = end + 1u;
+        if (end == len) break;
+        at = end + 1u;
     }
-    return sx_bad_(x, LNV_ERR_INVALID_DATA, "<!DOCTYPE does not end", begin);
+    return 0u;
+}
+
+bool lnv_svg_detect(const void *data, size_t size)
+{
+    const char *s = (const char *)data;
+    const uint32_t len = size < INT32_MAX ? (uint32_t)size : (uint32_t)INT32_MAX;
+    uint32_t at = 0u, name;
+    if (data == NULL) return false;
+    if (sx_is_(s, len, 0u, "\xEF\xBB\xBF")) at = 3u;
+    for (;;) {
+        while (at < len && sx_blank_(s[at])) ++at;
+        if (sx_is_(s, len, at, "<!DOCTYPE")) {
+            at = sx_doctype_(s, len, at);
+            if (at == 0u) return false;
+        } else if (sx_is_(s, len, at, "<!--") || sx_is_(s, len, at, "<?")) {
+            const char *close = s[at + 1u] == '?' ? "?>" : "-->";
+            at = sx_find_(s, len, at + 2u, close);
+            if (at == len) return false;
+            at += (uint32_t)strlen(close);
+        } else {
+            break;
+        }
+    }
+    if (at == len || s[at] != '<') return false;
+    name = ++at;
+    while (at < len && !sx_blank_(s[at]) && s[at] != '>' && s[at] != '/') ++at;
+    if (at == len || at - name < 3u) return false;
+    return memcmp(s + at - 3u, "svg", 3u) == 0 && (at - name == 3u || s[at - 4u] == ':');
 }
 
 static bool sx_attribute_(SvgXml *x)
@@ -220,7 +249,7 @@ static SvgXmlToken sx_open_(SvgXml *x)
             x->pos++;
             break;
         }
-        if (sx_is_(x, x->pos, "/>")) {
+        if (sx_is_(x->s, x->len, x->pos, "/>")) {
             x->pos += 2u;
             x->closing = true;
             break;
@@ -287,29 +316,30 @@ SvgXmlToken lnv_svg_xml_next_(SvgXml *x)
             if (token == SVG_XML_ERROR || x->depth != 0u) return token;
             continue;
         }
-        if (sx_is_(x, begin, "</")) {
+        if (sx_is_(x->s, x->len, begin, "</")) {
             token = sx_close_(x);
             if (token == SVG_XML_CLOSE) --x->depth;
             return token;
         }
-        if (sx_is_(x, begin, "<!--")) {
-            end = sx_find_(x, begin + 4u, "-->");
+        if (sx_is_(x->s, x->len, begin, "<!--")) {
+            end = sx_find_(x->s, x->len, begin + 4u, "-->");
             if (end == x->len) return sx_fail_(x, LNV_ERR_INVALID_DATA, "a comment does not end", begin);
             x->pos = end + 3u;
-        } else if (sx_is_(x, begin, "<?")) {
-            end = sx_find_(x, begin + 2u, "?>");
+        } else if (sx_is_(x->s, x->len, begin, "<?")) {
+            end = sx_find_(x->s, x->len, begin + 2u, "?>");
             if (end == x->len) return sx_fail_(x, LNV_ERR_INVALID_DATA, "<? does not end", begin);
             x->pos = end + 2u;
-        } else if (sx_is_(x, begin, "<![CDATA[") && x->depth != 0u) {
-            end = sx_find_(x, begin + 9u, "]]>");
+        } else if (sx_is_(x->s, x->len, begin, "<![CDATA[") && x->depth != 0u) {
+            end = sx_find_(x->s, x->len, begin + 9u, "]]>");
             if (end == x->len) return sx_fail_(x, LNV_ERR_INVALID_DATA, "<![CDATA[ does not end", begin);
             x->text.at = begin + 9u;
             x->text.len = end - x->text.at;
             x->pos = end + 3u;
             return SVG_XML_TEXT;
-        } else if (sx_is_(x, begin, "<!DOCTYPE") && !x->rooted && !x->doctype) {
+        } else if (sx_is_(x->s, x->len, begin, "<!DOCTYPE") && !x->rooted && !x->doctype) {
             x->doctype = true;
-            if (!sx_doctype_(x)) return SVG_XML_ERROR;
+            x->pos = sx_doctype_(x->s, x->len, begin);
+            if (x->pos == 0u) return sx_fail_(x, LNV_ERR_INVALID_DATA, "<!DOCTYPE does not end", begin);
         } else {
             return sx_open_(x);
         }
@@ -322,9 +352,9 @@ static bool sx_says_utf8_(SvgXml *x)
     static const char *const names[] = {"utf-8", "utf8", "us-ascii", "ascii"};
     uint32_t end, at, i;
     char quote;
-    if (!sx_is_(x, x->pos, "<?xml") || x->len - x->pos == 5u || !sx_blank_(x->s[x->pos + 5u])) return true;
-    end = sx_find_(x, x->pos, "?>");
-    at = sx_find_(x, x->pos, "encoding");
+    if (!sx_is_(x->s, x->len, x->pos, "<?xml") || x->len - x->pos == 5u || !sx_blank_(x->s[x->pos + 5u])) return true;
+    end = sx_find_(x->s, x->len, x->pos, "?>");
+    at = sx_find_(x->s, x->len, x->pos, "encoding");
     if (at >= end) return true;
     at += 8u;
     while (at < end && (sx_blank_(x->s[at]) || x->s[at] == '=')) ++at;
@@ -359,7 +389,7 @@ LnvResult lnv_svg_xml_init_(SvgXml *x, char *s, uint32_t len)
             return x->result;
         }
     }
-    if (sx_is_(x, 0u, "\xEF\xBB\xBF")) x->pos = 3u;
+    if (sx_is_(x->s, x->len, 0u, "\xEF\xBB\xBF")) x->pos = 3u;
     for (i = 0u; i < len; ++i) {
         const unsigned char c = (unsigned char)s[i];
         if (c >= 0x80u) ascii = false;
