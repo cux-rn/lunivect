@@ -633,4 +633,6 @@ DEFINE_KEPT_SUITE(metal, LNV_GPU_BACKEND_METAL)
 #if defined(LNV_TEST_GLES3)
 DEFINE_KEPT_SUITE(gles3, LNV_GPU_BACKEND_GLES3)
 #endif
+#else
+typedef int kp_nothing_to_test;   /* a file must not be empty */
 #endif

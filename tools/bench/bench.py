@@ -1490,6 +1490,66 @@ def suite_media_video(prog, raw_dir, quick):
 
 # ==== Report ====================================================================================
 
+RENDER3D_METHODS = {
+    "model": ("B-R3D-MODEL", "Viewport3D as large as the picture in a UI with some panels: 100 rings of 5,000 triangles in 5 PBR materials, "
+              "a sky as light, a sun with one shadow cascade of 2048 pixels, tone mapping, 4 samples; the camera turns in every frame"),
+    "voxel": ("B-R3D-VOXEL", "fixed landscape of 16 x 16 chunks of 16 x 16 columns up to 128 blocks high, one mesh per chunk with the faces "
+              "that touch the air, one 64 x 64 texture, a sun with two shadow cascades of 2048 pixels, sky, fog and FXAA drawn with Render3D, "
+              "and a HUD drawn with Render2D; the camera flies along one side. Nothing is loaded or built while it runs"),
+}
+
+
+def suite_render3d(prog, raw_dir, quick, scene, width=2560, height=1440, backend=None):
+    suite_id, scene_text = RENDER3D_METHODS[scene]
+    frames, warmup, seconds = (20, 5, 2) if quick else (2000, 60, 8)
+    out_csv = raw_dir / f"bench-render3d-{scene}.csv"
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    shown = ["--scene", scene, "--width", str(width), "--height", str(height), "--frames", str(frames), "--warmup", str(warmup),
+             "--seconds", str(seconds)] + (["--backend", backend] if backend else [])
+    res = subprocess.run(prog.args(*shown, "--csv", str(out_csv)), capture_output=True, text=True, timeout=60)
+    if res.returncode != 0 or not out_csv.exists():
+        raise BenchError(f"bench-render3d failed (exit {res.returncode}): {res.stdout[-300:]} {res.stderr[-300:]}")
+    with open(out_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        raise BenchError("bench-render3d wrote no samples")
+    raw_rel = f"{raw_dir.name}/{out_csv.name}"
+    frame_ms = [float(r["frame_ms"]) for r in rows]
+    gpu_ms = [float(r["gpu_ms"]) for r in rows if float(r["gpu_ms"]) >= 0.0]
+    frame_metric = {"name": "frame_ms", "unit": "ms", "stats": stats(frame_ms), "raw": raw_rel,
+                    "source": "bench-render3d --csv: from the end of one frame to the end of the next, two on their way, no screen to wait for"}
+    warning = detect_env_interference(frame_ms)
+    if warning:
+        frame_metric["note"] = warning
+    metrics = [frame_metric,
+               {"name": "cpu_ms", "unit": "ms", "stats": stats([float(r["cpu_ms"]) for r in rows]), "raw": raw_rel,
+                "source": "bench-render3d --csv: recording and handing over one frame, without waiting for the GPU"}]
+    if gpu_ms:
+        metrics.append({"name": "gpu_time_ms", "unit": "ms", "stats": stats(gpu_ms), "raw": raw_rel,
+                        "source": "bench-render3d --csv: RHI timestamp queries (lnv_gpu_frame_timing)"})
+    else:
+        metrics.append({"name": "gpu_time_ms", "not_measured": "RHI timestamp queries unavailable on this device/backend"})
+    for name, column, what in (("draw_calls", "draw_calls", "of the picture"), ("shadow_draw_calls", "shadow_draw_calls", "of the shadow maps"),
+                               ("triangles", "triangles", "of the picture, without those of the shadow maps")):
+        metrics.append({"name": name, "unit": "count", "value": max(int(r[column]) for r in rows),
+                        "source": f"max LnvR3dStats::{column} per frame, {what}"})
+    metrics.append({"name": "steady_state_heap_allocs", "unit": "count", "value": sum(int(r["alloc_delta"]) for r in rows),
+                    "source": "LnvTrackingAllocator allocations in all measured frames (01-budget section 5: 0)"})
+    vram = parse_vram_info((res.stdout or "").splitlines())
+    if vram is not None:
+        metrics.append({"name": "video_memory_local_mib", "unit": "MiB", "value": round(vram["local_usage_mib"], 3),
+                        "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL), no swap chain"})
+    else:
+        metrics.append({"name": "video_memory_local_mib", "not_measured": "DXGI QueryVideoMemoryInfo is Windows-only or not reported"})
+    if scene == "voxel":
+        metrics.append({"name": "chunk_update_ms", "not_measured": "the landscape is fixed; building and loading chunks is the game's own"})
+    return [{"id": suite_id,
+             "subject": {"program": f"bench-render3d ({scene})", "path": prog.path.name, "arguments": shown},
+             "method": f"offscreen {width}x{height} RGBA8_UNORM target: {scene_text}. {warmup} warm-up frames, then {len(rows)} measured ones "
+                       f"(at most {frames} or {seconds} s)",
+             "metrics": metrics}]
+
+
 def device_slug(env):
     gpus = env["hardware"].get("gpus", {}).get("value") or []
     real = [g for g in gpus if not re.search(r"virtual|mumu|todesk|gameviewer|basic render", g, re.I)]
@@ -1554,7 +1614,7 @@ def main(argv=None):
     ap.add_argument("--sanitize-report", nargs="+", type=pathlib.Path,
                     help="anonymize virtual display adapters in existing report JSON file(s) and re-render .md")
     ap.add_argument("--suites", default="size,start,mem,frames",
-                    help="size,start,mem (with idle),frames,render2d,gallery,list1m,layoutparse,audiodsp,lspinc,g2drhythm,mediavideo")
+                    help="size,start,mem (with idle),frames,render2d,gallery,list1m,layoutparse,audiodsp,lspinc,g2drhythm,mediavideo,r3dmodel,r3dvoxel")
     ap.add_argument("--quick", action="store_true", help="short durations (self-test only)")
     ap.add_argument("--software", action="store_true", help="WARP/lavapipe instead of the hardware GPU")
     ap.add_argument("--presentmon", type=pathlib.Path)
@@ -1568,6 +1628,13 @@ def main(argv=None):
     ap.add_argument("--bench-lsp-inc", type=pathlib.Path, help="override bench-lsp-inc path (self-test)")
     ap.add_argument("--bench-g2d-rhythm", type=pathlib.Path, help="override bench-g2d-rhythm path (self-test)")
     ap.add_argument("--bench-media-video", type=pathlib.Path, help="override bench-media-video path (self-test)")
+    ap.add_argument("--bench-render3d", type=pathlib.Path, help="override bench-render3d path (self-test)")
+    ap.add_argument("--render3d-width", type=int, default=2560, help="target width of r3dmodel and r3dvoxel in px (default 2560)")
+    ap.add_argument("--render3d-height", type=int, default=1440, help="target height of r3dmodel and r3dvoxel in px (default 1440)")
+    ap.add_argument("--render3d-backend", choices=("d3d11", "d3d12", "vulkan", "metal", "gles3"),
+                    help="backend of r3dmodel and r3dvoxel (default: the platform's)")
+    ap.add_argument("--quiet-file", type=pathlib.Path, default=os.environ.get("LNV_BENCH_QUIET_FILE"),
+                    help="measure nothing while this file exists: somebody is using the computer (default: $LNV_BENCH_QUIET_FILE)")
     ap.add_argument("--list1m-rows", type=int, default=1000000, help="row count for list1m suite (default 1000000)")
     ap.add_argument("--gallery-page", default="overview", help="Gallery page slug for gallery suite (default overview)")
     ap.add_argument("--gallery-width", type=int, default=1920, help="Gallery target width in px (default 1920)")
@@ -1587,6 +1654,9 @@ def main(argv=None):
             md_path.write_text(render_md(report), encoding="utf-8", newline="\n")
             print(f"bench: sanitized {jp} and {md_path}" + (f" ({note})" if note else " (valid against the schema)"))
         return 0
+    if a.quiet_file and pathlib.Path(a.quiet_file).exists():
+        print("bench: nothing measured: the quiet file is there, somebody is using this computer", file=sys.stderr)
+        return 3
     if a.build_dir is None or a.out is None:
         ap.error("--build-dir and --out are required unless --sanitize-report is given")
     try:
@@ -1599,6 +1669,7 @@ def main(argv=None):
     VALID_SUITES = {
         "size", "start", "mem", "frames", "render2d", "gallery",
         "list1m", "layoutparse", "audiodsp", "lspinc", "g2drhythm", "mediavideo",
+        "r3dmodel", "r3dvoxel",
     }
     chosen = {s.strip() for s in a.suites.split(",") if s.strip()}
     unknown_suites = sorted(chosen - VALID_SUITES)
@@ -1682,6 +1753,13 @@ def main(argv=None):
             print(f"bench: {mv_path} not found (build benchmarks)", file=sys.stderr)
             return 1
         mvid_prog = Program("bench-media-video", pathlib.Path(mv_path), r"^B-MEDIA-VIDEO", extra)
+    r3d_prog = None
+    if chosen & {"r3dmodel", "r3dvoxel"}:
+        r3_path = a.bench_render3d or build / "benchmarks" / f"bench-render3d{EXE}"
+        if not pathlib.Path(r3_path).exists():
+            print(f"bench: {r3_path} not found (build benchmarks)", file=sys.stderr)
+            return 1
+        r3d_prog = Program("bench-render3d", pathlib.Path(r3_path), r"^bench-render3d:", extra)
     try:
         env = environment(build, psutil, a.keep_process_names)
         if chosen == {"render2d"}:
@@ -1707,6 +1785,15 @@ def main(argv=None):
                           "frames_in_flight": nm("headless (no GPU)"),
                           "window": val("headless, 1280x720 DIP (ListView) / offline", "Phase 3 suite defaults")}
             tag = "list1m" if chosen == {"list1m"} else "phase3"
+        elif chosen <= {"r3dmodel", "r3dvoxel"}:
+            default_backend = "D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan")
+            env["run"] = {"backend": val(a.render3d_backend.upper(), "--render3d-backend") if a.render3d_backend
+                          else val(default_backend, "default backend of bench-render3d"),
+                          "rasterizer": val("software (WARP/lavapipe)" if a.software else "hardware", "--software flag"),
+                          "present_mode": nm("offscreen render target (no swapchain)"),
+                          "frames_in_flight": val(2, "LnvGpuDeviceDesc default"),
+                          "window": val(f"offscreen, {a.render3d_width}x{a.render3d_height} px", "bench-render3d target")}
+            tag = "render3d" + (f"-{a.render3d_backend}" if a.render3d_backend else "")
         elif chosen <= {"lspinc", "g2drhythm", "mediavideo"}:
             env["run"] = {"backend": val("D3D11" if os.name == "nt" else ("Metal" if sys.platform == "darwin" else "Vulkan"),
                                          "default offscreen backend of Phase 4 suites (B-LSP-INC is CPU-only)"),
@@ -1758,12 +1845,15 @@ def main(argv=None):
             suites += suite_g2d_rhythm(g2d_prog, raw_dir, a.quick)
         if "mediavideo" in chosen:
             suites += suite_media_video(mvid_prog, raw_dir, a.quick)
+        for scene in ("model", "voxel"):
+            if f"r3d{scene}" in chosen:
+                suites += suite_render3d(r3d_prog, raw_dir, a.quick, scene, a.render3d_width, a.render3d_height, a.render3d_backend)
         def _sanitize_cli_args(raw_args):
             path_flags = {
                 "--build-dir", "--out", "--hello-quad", "--baseline", "--presentmon",
                 "--bench-render2d", "--bench-gallery-ui", "--bench-list-1m",
                 "--bench-layout-parse", "--bench-audio-dsp", "--bench-lsp-inc",
-                "--bench-g2d-rhythm", "--bench-media-video",
+                "--bench-g2d-rhythm", "--bench-media-video", "--bench-render3d", "--quiet-file",
             }
             sanitized = []
             redact_next = False

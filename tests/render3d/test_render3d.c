@@ -90,6 +90,7 @@ static uint32_t r3d_list_backends_(LnvGpuBackend out[5])
 {
     uint32_t n = 0u;
     (void)r3d_test_backends_;
+    LNV_UNUSED(out);   /* without any backend */
 #if defined(LNV_TEST_R3D_D3D11)
     out[n++] = LNV_GPU_BACKEND_D3D11;
 #endif

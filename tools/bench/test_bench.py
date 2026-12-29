@@ -6,7 +6,9 @@ against a fake program (no GPU, no window), so it runs in CI's Repository checks
 Run: python tools/bench/test_bench.py   (needs psutil and jsonschema)
 SPDX-License-Identifier: MIT
 """
+import contextlib
 import copy
+import io
 import json
 import pathlib
 import sys
@@ -425,6 +427,47 @@ class SuitesTest(unittest.TestCase):
         self.assertEqual(ids, ["B-LAYOUT-PARSE", "B-AUDIO-DSP"])
         ad_metrics = {m["name"]: m for m in suites[1]["metrics"]}
         self.assertEqual(ad_metrics["rt_callback_heap_allocs"]["value"], 0)
+
+    def test_render3d_suites(self):
+        script = self.dir / "mock_render3d.py"
+        script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "gpu = '-1.0' if 'voxel' in sys.argv else '2.5'\n"
+            "csv_p.write_text('frame,frame_ms,cpu_ms,gpu_ms,draw_calls,shadow_draw_calls,triangles,alloc_delta\\n'\n"
+            "  + ''.join(f'{i},3.{i},0.5,{gpu},{5 + i},1,500000,{i // 2}\\n' for i in range(3)), encoding='utf-8')\n"
+            "print('bench-render3d: ' + ' '.join(sys.argv[1:]))\n",
+            encoding="utf-8",
+        )
+        prog = bench.Program("bench-render3d", pathlib.Path(sys.executable), r"^bench-render3d:", prefix=[str(script)])
+        suites = [bench.suite_render3d(prog, self.dir / "raw_r3d", True, s, 640, 360, "d3d12")[0] for s in ("model", "voxel")]
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        self.assertEqual([s["id"] for s in suites], ["B-R3D-MODEL", "B-R3D-VOXEL"])
+        self.assertEqual(suites[0]["subject"]["arguments"][-2:], ["--backend", "d3d12"])
+        self.assertIn("640x360", suites[0]["method"])
+        model, voxel = ({m["name"]: m for m in s["metrics"]} for s in suites)
+        self.assertAlmostEqual(model["frame_ms"]["stats"]["p50"], 3.1)
+        self.assertEqual((model["draw_calls"]["value"], model["steady_state_heap_allocs"]["value"]), (7, 1))
+        self.assertAlmostEqual(model["gpu_time_ms"]["stats"]["p50"], 2.5)
+        self.assertIn("not_measured", voxel["gpu_time_ms"])
+        self.assertIn("not_measured", voxel["chunk_update_ms"])
+        script.write_text("import sys\nsys.exit('no device')\n", encoding="utf-8")
+        with self.assertRaises(bench.BenchError):
+            bench.suite_render3d(prog, self.dir / "raw_none", True, "model")
+
+    def test_nothing_is_measured_while_the_quiet_file_is_there(self):
+        quiet = self.dir / "quiet"
+        args = ["--build-dir", str(self.dir), "--out", str(self.dir / "out"), "--suites", "r3dmodel", "--quiet-file", str(quiet)]
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(bench.main(args), 1)   # the program is not there
+        self.assertIn("bench-render3d", err.getvalue())
+        quiet.write_text("", encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(bench.main(args), 3)
+        self.assertIn("quiet file", err.getvalue())
+        self.assertFalse((self.dir / "out").exists())
 
     def test_phase4_lsp_g2d_media_suites_validate_against_schema(self):
         lsp_script = self.dir / "mock_lsp_inc.py"
