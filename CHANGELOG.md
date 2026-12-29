@@ -10,7 +10,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 ### Compatibility
 
 - SVG icons and pictures (`T6-PAR-11`, RFC-0056, ADR-0023, experimental):
-  - Added `lunivect/drawing.h`: `LnvDrawing`, a picture of shapes that is sharp at any size and has no pixels, with `lnv_drawing_create`, `lnv_canvas_draw_drawing` and `lnv_render2d_image_from_drawing` for whatever takes an image. Its data comes from an `.svg` file.
+  - Added `lunivect/drawing.h`: `LnvDrawing`, a picture of shapes that is sharp at any size and has no pixels, with `lnv_drawing_create`, `lnv_canvas_draw_drawing` and `lnv_render2d_image_from_drawing` for whatever takes an image. Its data comes from an `.svg` file. Pictures with stretched gradients, with dashes or with masks need `lnv_drawing_part_fills`, `_strokes` or `_masks`, each with shaders of its own, so that a program has only those that its pictures use; `svgc` writes them down.
   - Added the tool `svgc` and the CMake function `lnv_add_svg`: `.svg` files become a part of the program while it is built, without a reader for XML in it. The build stops at what Lunivect does not draw (text, filters, patterns, markers ...) and says in which line; `ALLOW` lets it pass.
   - Added `lnv_ui_icon_register_drawing`, `LNV_ICON_DRAWING` and `LNV_ICON_FLAG_RECOLOR`: a drawing under the name of an icon. `currentColor` in it follows the text, other colours stay.
   - Added `Lunivect::Ext::Svg` (`lunivect/ext/svg.h`, `LNV_ENABLE_SVG`, off by default): `lnv_svg_load` reads a file while the program runs, and `LnvSvgReport` says what was left out and in which line. It opens no file and no connection, expands no entities, and has limits for everything; fuzzed.
