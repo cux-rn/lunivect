@@ -596,7 +596,8 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
     }
 
     if (base_ct != NULL) {
-#if defined(__MAC_10_15) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && (__MAC_OS_X_VERSION_MIN_REQUIRED >= 101500)
+#if (defined(__MAC_10_15) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && (__MAC_OS_X_VERSION_MIN_REQUIRED >= 101500)) || \
+    (defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED >= 130000))
         fb_ct = CTFontCreateForStringWithLanguage(base_ct, cf_str, CFRangeMake(0, (CFIndex)u16_len), cf_lang);
 #else
         fb_ct = CTFontCreateForString(base_ct, cf_str, CFRangeMake(0, (CFIndex)u16_len));

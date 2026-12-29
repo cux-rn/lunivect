@@ -370,6 +370,10 @@ static LnvResult lnv_ma_engine_init_(LnvAudioEngine *engine)
     cfg = ma_context_config_init();
     cfg.allocationCallbacks = me->alloc_cb;
     cfg.threadPriority = ma_thread_priority_realtime;
+#if defined(LNV_PLATFORM_IOS)
+    /* By itself it would ask for the microphone too (AVAudioSessionCategoryPlayAndRecord). The category stays the application's. */
+    cfg.coreaudio.sessionCategory = ma_ios_session_category_none;
+#endif
 
     if (engine->force_null_backend) {
         ma_backend backends[1] = { ma_backend_null };

@@ -15,6 +15,11 @@ set(LNV_AUDIO_SOURCES
 list(TRANSFORM LNV_AUDIO_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_AUDIO_SOURCES ${LNV_AUDIO_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
+if(IOS)
+    # miniaudio speaks to AVAudioSession there, which is Objective-C.
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/backend_miniaudio.c" PROPERTIES COMPILE_OPTIONS "-x;objective-c")
+endif()
+
 # Signalsmith Stretch is compiled in its own static archive (like lnv_vma / lnv_harfbuzz) so
 # LINKER:--exclude-libs,ALL hides libstdc++'s explicit default-visibility std::vector template
 # instantiations when linking liblunivect.so under GCC Release (shared.exports stays pure LNV_API).
@@ -45,6 +50,9 @@ function(lnv_audio_setup target)
     endif()
     if(APPLE)
         target_link_libraries(${target} PRIVATE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+        if(IOS)
+            target_link_libraries(${target} PRIVATE "-framework AVFoundation" "-framework Foundation" "-lobjc")
+        endif()
     elseif(UNIX AND NOT ANDROID)
         find_package(Threads REQUIRED)
         target_link_libraries(${target} PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)

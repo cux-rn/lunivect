@@ -727,7 +727,8 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
         c->dedicated_video_memory = (uint64_t)d->device.recommendedMaxWorkingSetSize;
     }
 #else
-    c->shared_system_memory = (uint64_t)d->device.recommendedMaxWorkingSetSize;
+    if (@available(iOS 16.0, *)) c->shared_system_memory = (uint64_t)d->device.recommendedMaxWorkingSetSize;
+    else c->shared_system_memory = (uint64_t)[NSProcessInfo processInfo].physicalMemory;   /* one memory for both */
 #endif
 }
 
@@ -2385,6 +2386,7 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
             LNV_MTL_RELEASE(s->drawable);
             return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: commandBuffer returned nil on present");
         }
+#if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)   /* its MTLDrawable does not say when it was shown */
         if (s->feedback_enabled && s->feedback_box != nil) {
             uint64_t present_id = s->next_feedback_present++;
             /* Under MRC, Block_copy retains captured ObjC objects automatically and releases on block dealloc. */
@@ -2423,6 +2425,7 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
                 [box pushPresent:present_id displayNs:display_ns flags:flags];
             }];
         }
+#endif
         [cb presentDrawable:s->drawable];
         [cb commit];
         s->back.texture = nil;
@@ -2453,6 +2456,9 @@ static LnvResult lnv_mtl_swapchain_set_present_feedback(void *self, LnvGpuNative
 {
     LnvMtl_ *d = lnv_mtl_(self);
     LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+    if (enabled) return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: the iOS simulator does not say when a frame was shown");
+#endif
     @autoreleasepool {
         if (!enabled) {
             s->feedback_enabled = false;
