@@ -342,6 +342,31 @@ if(TARGET Lunivect::Ext::Viewport3D AND (LNV_GPU_D3D11 OR LNV_GPU_D3D12 OR LNV_G
     endif()
 endif()
 
+# The parts of one frame of an application: what a render thread could take off the UI thread (T6-RFC-05, RFC-0057).
+if(TARGET lunivect_gallery_ui AND TARGET Lunivect::Ext::Viewport3D AND TARGET Lunivect::App AND NOT ANDROID AND NOT IOS AND
+   (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
+    add_executable(bench-frame-parts app/bench_frame_parts.c)
+    target_include_directories(bench-frame-parts PRIVATE "${PROJECT_SOURCE_DIR}/src/render2d")   # the pool of layer textures
+    target_link_libraries(bench-frame-parts PRIVATE lunivect_gallery_ui Lunivect::Ext::Viewport3D Lunivect::App Lunivect::UI Lunivect::Render2D
+                          Lunivect::Text)
+    target_compile_definitions(bench-frame-parts PRIVATE
+        LNV_BENCH_FONT_PATH="${PROJECT_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(WIN32)
+        target_compile_definitions(bench-frame-parts PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT APPLE)
+        target_link_libraries(bench-frame-parts PRIVATE m)
+    endif()
+    lnv_apply_defaults(bench-frame-parts)
+    if(LNV_BUILD_TESTS)
+        set(_args --width 640 --height 480 --scale 1 --seconds 0.03)
+        if(NOT APPLE)
+            list(APPEND _args --software)
+        endif()
+        add_test(NAME bench.frame_parts COMMAND bench-frame-parts ${_args})
+        set_tests_properties(bench.frame_parts PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # Phase 4 Game2D 240 Hz high-density rhythm frame time & steady-state alloc benchmark (T4-BENCH-04 / B-G2D-RHYTHM).
 if(TARGET Lunivect::Game2D AND TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID)
     add_executable(bench-g2d-rhythm game2d/bench_g2d_rhythm.c)

@@ -457,6 +457,38 @@ class SuitesTest(unittest.TestCase):
         with self.assertRaises(bench.BenchError):
             bench.suite_render3d(prog, self.dir / "raw_none", True, "model")
 
+    def test_frame_parts_suite(self):
+        script = self.dir / "mock_parts.py"
+        script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "stall = '--stall' in sys.argv\n"
+            "rows = ['scene,frame,ui_ms,record_ms,translate_ms,submit_ms,gpu_ms,gap_ms,targets,layer_mb,stalled']\n"
+            "for s in ('home', 'table', 'icons', 'video', 'view3d'):\n"
+            "    for i in range(3):\n"
+            "        held = stall and i == 1 and s != 'video'\n"
+            "        rows.append(f'{s},{i},0.1,0.2,0.4,0.8,{-1.0 if s == \"table\" else 2.0},{57.5 if held else 6.9},{i + 1},2.5,{int(held)}')\n"
+            "csv_p.write_text('\\n'.join(rows) + '\\n', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        prog = bench.Program("bench-frame-parts", pathlib.Path(sys.executable), r"^home: ", prefix=[str(script)])
+        suites = bench.suite_frame_parts(prog, self.dir / "raw_parts", True, 640, 480, "d3d12")
+        report = copy.deepcopy(minimal_report())
+        report["suites"] = suites
+        jsonschema.validate(report, SCHEMA)
+        self.assertEqual([s["id"] for s in suites], ["B-FRAME-PARTS-" + n for n in ("HOME", "TABLE", "ICONS", "VIDEO", "VIEW3D")])
+        home, table, _, video, _ = ({m["name"]: m for m in s["metrics"]} for s in suites)
+        self.assertAlmostEqual(home["translate_submit_ms"]["stats"]["p50"], 1.2)
+        self.assertAlmostEqual(home["cpu_ms"]["stats"]["p50"], 1.5)
+        self.assertEqual((home["render_targets"]["value"], home["layer_textures_mib"]["value"]), (3, 2.5))
+        self.assertAlmostEqual(home["gap_after_stall_ms"]["stats"]["p50"], 57.5)
+        self.assertIn("not_measured", table["gpu_time_ms"])
+        self.assertIn("not_measured", video["gap_after_stall_ms"])
+        self.assertIn("not_measured", home["display_wait_ms"])
+        script.write_text("import sys\nsys.exit('no device')\n", encoding="utf-8")
+        with self.assertRaises(bench.BenchError):
+            bench.suite_frame_parts(prog, self.dir / "raw_no_parts", True)
+
     def test_nothing_is_measured_while_the_quiet_file_is_there(self):
         quiet = self.dir / "quiet"
         args = ["--build-dir", str(self.dir), "--out", str(self.dir / "out"), "--suites", "r3dmodel", "--quiet-file", str(quiet)]
