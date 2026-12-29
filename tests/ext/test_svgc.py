@@ -73,6 +73,8 @@ def build(tool, tmp):
     assert code == 1 and "svg_arrow_left_1" in err and "Arrow-Left (1).svg would have the same name" in err, err
     code, _, err = run(tool, "build", put("！.svg", DOT), "-o", c, "--header", h)
     assert code == 1 and "no letter or digit" in err, err
+    code, _, err = run(tool, "build", tmp / ("a" * 201 + ".svg"), "-o", c, "--header", h)
+    assert code == 1 and "too long" in err, err
     for prefix in ("", "3d_", "a-b"):
         assert run(tool, "build", a, "-o", c, "--header", h, "--prefix", prefix)[0] == 2, prefix
     assert (c.read_bytes(), h.read_bytes()) == first              # an error leaves the files alone
@@ -90,6 +92,8 @@ def build(tool, tmp):
     broken = put("broken.svg", HEAD + "\n  <g></svg>")
     code, _, err = run(tool, "build", broken, "-o", c, "--header", h, "--allow", "all")
     assert code == 1 and err.startswith(f"{broken}:2:6: error: "), err
+    code, _, err = run(tool, "build", broken, bad, "-o", c, "--header", h)      # all that is wrong at once
+    assert code == 1 and f"{broken}:2:6: error: " in err and f"{bad}:2: error: text: " in err, err
 
     # parts are named where a picture needs them
     both = put("both.svg", HEAD + '<mask id="m"><rect width="9" height="9" fill="#000"/></mask><path d="M0 0h9" stroke="#000" stroke-dasharray="1 2"/>'
@@ -113,6 +117,7 @@ def build(tool, tmp):
         assert code == 2 and "this is not a color" in err, err
     stops = put("stops.svg", HEAD + '<linearGradient id="g"><stop stop-color="#000"/><stop offset="1" stop-color="red"/></linearGradient><rect width="9" height="9" fill="url(#g)"/></svg>')
     assert run(tool, "build", stops, "-o", c, "--header", h, "--current", "black") == (0, "", "")
+    assert words(c.read_text(encoding="ascii"), "svg_stops")[5] == 1      # something in it is currentColor
 
     # one file for lnv_drawing_create, and what is in it
     lnvd = tmp / "a.lnvd"
@@ -122,8 +127,8 @@ def build(tool, tmp):
     assert run(tool, "build", a, b, "-o", lnvd)[0] == 2 and lnvd.read_bytes() == raw
     code, out, _ = run(tool, "info", lnvd, both)
     lines = out.splitlines()
-    assert code == 0 and lines[0].split(": ", 1)[1] == lines[1].split(": ", 1)[1] == f"24 x 24, {len(raw)} bytes, 5 commands, 10 points, 0 gradient stops, needs strokes, needs masks" \
-        or "needs strokes, needs masks" in lines[0], out
+    said = [line.split(": ", 1)[1] for line in lines]
+    assert code == 0 and said[0] == said[1] and said[0].startswith(f"24 x 24, {len(raw)} bytes, ") and said[0].endswith(", needs strokes, needs masks"), out
     for wrong in (b"", raw[:63], raw[:-4], b"X" + raw[1:]):
         assert run(tool, "info", put("wrong.lnvd", wrong))[0] == 1
     put("words.lnvd", raw[:64] + b"\xff" * (len(raw) - 64))      # a file may say anything
@@ -136,7 +141,7 @@ def build(tool, tmp):
     assert run(tool, "check", a) == (0, "1 files: 1 whole, 0 with something left out, 0 not read\n", "")
 
     # called in a wrong way
-    for args in ((), ("nothing",), ("build",), ("build", a), ("build", a, "-o", c), ("build", a, "-o"), ("build", "--what", a), ("check",), ("check", "--allow", "all", a), ("build", f"@{tmp / 'none'}")):
+    for args in ((), ("nothing",), ("build",), ("build", a), ("build", a, "-o", c), ("build", a, "-o"), ("build", a, "--allow"), ("build", a, "--header", h), ("build", "--what", a), ("check",), ("check", "--allow", "all", a), ("build", f"@{tmp / 'none'}")):
         assert run(tool, *args)[0] == 2, args
     code, _, err = run(tool, "build", tmp / "none.svg", "-o", c, "--header", h)
     assert code == 1 and "there is no such file" in err
