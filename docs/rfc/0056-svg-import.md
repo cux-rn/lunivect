@@ -272,7 +272,7 @@ LnvResult app_icon_home(LnvContext *ctx, LnvDrawing **out_drawing);
 - 名字从文件名来：小写，不是字母数字的变成 `_`，连着几个只变一个；重名是错误。`--prefix` 不写就是 `svg_`，不能是空的，所以数字开头的文件名也没有问题。
 - 头文件里还有一个列出全部图标的宏，名字是前缀大写加 `LIST`：`#define APP_ICON_LIST(X) X("arrow-left", app_icon_arrow_left) …`。注册一套图标是一个循环，不用一个个写。
 - `@清单.txt` 代替文件名：一行一个路径。一千个图标的命令行放不下。
-- 返回 0；有一张不完整或读不了是 1；用法不对是 2。错误写成 `文件:行:列: error: 种类: 说明`，编辑器能点。
+- 返回 0；有一张不完整或读不了是 1；用法不对是 2。错误写成 `文件:行: error: 种类: 说明`（读不了的文件还有列），编辑器能点。
 - 输出只由输入决定，同样的文件编出同样的字节。
 - CMake：`lnv_add_svg(<目标> FILES a.svg b.svg PREFIX app_icon_ HEADER icons.h [CURRENT black] [ALLOW ...])`，交叉编译时用 `-DLNV_SVGC=<路径>` 指给它一个本机的 `svgc`。画廊要编到 Android、iOS，所以生成的文件存进仓库，由 `tests/ext/test_svgc.py` 核对是不是最新。
 - `svgc` 只链接 Core，自己编解析器的源文件，和 `LNV_ENABLE_SVG` 开没开无关。

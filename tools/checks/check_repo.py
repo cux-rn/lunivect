@@ -518,8 +518,8 @@ def check_markdown_links(root, path, rel_str, lines, errors):
 
 
 def collect_public_header_identifiers(root, errors=None, allow_missing=False):
-    """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h, and in the .hlsli for the shaders of
-    applications."""
+    """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h, in the .hlsli for the shaders of
+    applications, and the functions of the CMake files that applications include."""
     inc_dir = root / "include"
     if not inc_dir.is_dir():
         if errors is not None and not allow_missing:
@@ -535,6 +535,9 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     shaderc_py = root / "tools" / "shaderc" / "shaderc.py"
     if shaderc_py.is_file():
         idents.update(re.findall(r"#define\s+(LNV_SHADERC_[A-Z0-9_]+)\b", shaderc_py.read_text(encoding="utf-8", errors="replace")))
+    svg_cmake = root / "cmake" / "LunivectSvg.cmake"        # installed: its function is for applications, too
+    if svg_cmake.is_file():
+        idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", svg_cmake.read_text(encoding="utf-8", errors="replace"), re.M))
     return idents
 
 

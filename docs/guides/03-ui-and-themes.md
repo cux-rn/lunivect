@@ -1557,11 +1557,10 @@ static LnvResult add_icons(LnvContext *ctx, LnvUi *ui)
 建好界面后叫一次。以后凡是写图标名字的地方都能用：`Icon`、`MenuItem`、`TabView`、停靠面板。名字和内置图标一样时，用你的。
 
 ```lnvl
-return Window {
-    { Row; gap = 8;
-        { Icon; iconName = "arrow-left"; iconSize = 20 };
-        { Button; accessibleName = "Delete"; { Icon; iconName = "trash"; iconSize = 16 } };
-    };
+--! lnvl 1
+{ Row; gap = 8;
+    { Icon; iconName = "arrow-left"; iconSize = 20 };
+    { Button; accessibleName = "Delete"; { Icon; iconName = "trash"; iconSize = 16 } };
 }
 ```
 
@@ -1570,7 +1569,7 @@ return Window {
 **编译停下来了**：有 Lunivect 画不了的东西时，编译会停，并说明文件、行号和是什么：
 
 ```text
-icons/badge.svg:7:3: error: text: <text>: turn it into outlines in the drawing program
+icons/badge.svg:3: error: text: text is not drawn; turn it into outlines in the drawing program (Inkscape: Path > Object to Path)
 ```
 
 照它说的改文件。如果画出来少了这一处也没关系，加 `ALLOW text`。只想看看一批文件行不行，用命令行：`svgc check icons/a.svg icons/b.svg`。
@@ -1587,6 +1586,7 @@ lnv_add_svg(my-app HEADER pictures.h PREFIX app_picture_ FILES art/landscape.svg
 
 ```c
 #include "lunivect/drawing.h"
+#include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
 #include "pictures.h"
 

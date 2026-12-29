@@ -418,6 +418,15 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("docs/guides/own_filter.md:1: unknown API identifier 'lnv_not_there'")
         (self.t.root / "docs/guides/own_filter.md").unlink()
 
+        # So is the function that compiles .svg files, but not what its file only talks about.
+        self.t.write("docs/guides/icons.md", "`lnv_add_svg(my-app)`\n")
+        self.assertFlags("docs/guides/icons.md:1: unknown API identifier 'lnv_add_svg'")
+        self.t.write("cmake/LunivectSvg.cmake", "# lnv_not_there\nfunction(lnv_add_svg target)\nendfunction()\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("docs/guides/icons.md", "`lnv_not_there`\n")
+        self.assertFlags("docs/guides/icons.md:1: unknown API identifier 'lnv_not_there'")
+        (self.t.root / "docs/guides/icons.md").unlink()
+
         # Unknown identifier in 1.0 column of migration table is caught (only 0.x column is exempt).
         self.t.write(
             "docs/migration/bad.md",
