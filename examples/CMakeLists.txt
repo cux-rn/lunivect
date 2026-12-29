@@ -155,6 +155,16 @@ if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static AND NOT ANDROID)
     lnv_apply_defaults(color-demo)
 endif()
 
+# svg-demo: SVG files that are dropped on the window, and what was left out of them (RFC-0056). For looking at; not a test.
+if(TARGET Lunivect::App AND TARGET Lunivect::Ext::Svg AND TARGET SDL3::SDL3-static AND NOT ANDROID)
+    add_executable(svg-demo svg-demo/main.c)
+    target_link_libraries(svg-demo PRIVATE Lunivect::App Lunivect::Ext::Svg)
+    if(NOT WIN32)
+        target_link_libraries(svg-demo PRIVATE m)
+    endif()
+    lnv_apply_defaults(svg-demo)
+endif()
+
 # layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
 if(TARGET Lunivect::Layout)
     add_executable(layout-demo layout-demo/main.c)
