@@ -50,13 +50,14 @@ static void ms_check_(const MsCase_ *c, uint32_t index)
                 (c->at == NULL || strncmp(c->text + d->offset, c->at, strlen(c->at)) == 0);
     }
     /* One mistake is one message. */
-    if (!found || (c->code != NULL && count != 1u)) {
+    found = found && (c->code == NULL || count == 1u);
+    if (!found) {
         printf("      case %u, for %s '%s':\n", (unsigned)index, c->code != NULL ? c->code : "nothing", c->says != NULL ? c->says : "");
         for (i = 0u; i < count; ++i) {
             printf("        %s: %s (%s) at '%.24s'\n", diags->items[i].code, diags->items[i].message, diags->items[i].hint, c->text + diags->items[i].offset);
         }
-        LNV_CHECK(!"the diagnostics are other ones");
     }
+    LNV_CHECK(found);
     LNV_CHECK_EQ_INT(r, c->code != NULL && c->code[4] == '3' ? LNV_ERR_PARSE : LNV_OK);
     lnvl_sema_diag_list_destroy(diags);
     lnvl_sema_doc_destroy(doc);
