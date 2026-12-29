@@ -38,6 +38,7 @@
 #endif
 #if defined(LNV_HAS_UI)
 #  include "lunivect/ui.h"
+#  include "lunivect/ui_machine.h"
 #  include "lunivect/ui_pro.h"
 #endif
 #if defined(LNV_HAS_INSPECT)

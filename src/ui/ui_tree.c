@@ -277,6 +277,7 @@ static void lnv_uitree_strip_node_(LnvUi *ui, LnvUiNode_ *n, bool keep_safe)
 static void lnv_uitree_release_node_(LnvUi *ui, LnvUiNode_ *n, uint64_t raw)
 {
     lnv_uistyle_free_node_(ui, n);
+    if (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE && ui->machines != NULL) ui->machines->hooks->node_release(ui, n);
     lnv_uiprop_node_destroy_(ui, n);
     (void)lnv_handle_table_release(&ui->nodes, raw);
 }
@@ -822,6 +823,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uisb_destroy_(ui);
     lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
+    if (ui->machines != NULL) ui->machines->hooks->destroy(ui);
     if (ui->motion != NULL) ui->motion->hooks->destroy(ui);
 
     /* Reclaim root subtree, then any detached live nodes. */
@@ -1148,6 +1150,10 @@ LnvResult lnv_ui_update(LnvUi *ui)
         lnv_uiscroll_step_(ui);
         if (ui->zoom != NULL) ui->zoom->hooks->step(ui);
     }
+    if (r == LNV_OK && ui->machines != NULL) { /* after everything that can tell them something, before the styles */
+        const LnvResult told = ui->machines->hooks->step(ui);
+        if (told != LNV_OK) bound = told;
+    }
 
     if ((ui->tree_dirty & ~(LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS)) != 0u) ui->cursor_stale = true;
 
@@ -1291,6 +1297,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     if (ui->tab_switch != NULL && lnv_uitsw_needs_frame_(ui, &deadline)) return true;
     if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
     if (ui->motion != NULL && ui->motion->hooks->needs_frame(ui, &deadline)) return true;
+    if (ui->machines != NULL && ui->machines->hooks->needs_frame(ui, &deadline)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -1305,6 +1312,7 @@ void lnv_ui_finish_motion(LnvUi *ui)
 {
     if (ui == NULL || lnv_ui_check_mutable_(ui, "lnv_ui_finish_motion") != LNV_OK) return;
     if (ui->motion != NULL) ui->motion->hooks->finish(ui);
+    if (ui->machines != NULL) ui->machines->hooks->finish(ui);
 }
 
 void lnv_ui_invalidate(LnvUi *ui)
@@ -1708,6 +1716,7 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
         pn->last_child = child;
     }
     pn->child_count++;
+    if (ui->machines != NULL) ui->machines->find = true;
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, parent);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
@@ -1783,6 +1792,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
     }
     pn->last_child = child;
     pn->child_count++;
+    if (ui->machines != NULL) ui->machines->find = true;
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     cn->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
@@ -2017,6 +2027,7 @@ LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name)
     }
     lnv_uival_str_release_(&ui->strings, n->name_str_id);
     n->name_str_id = new_id;
+    if (ui->machines != NULL) ui->machines->find = true;
     return LNV_OK;
 }
 

@@ -698,11 +698,16 @@ typedef struct LnvUiTouchSample_ {
     LnvVec2 at;
 } LnvUiTouchSample_;
 
+/* Where something was in the last moments, a finger or an input that a state machine follows; all 0 to begin with. */
+typedef struct LnvUiSpeed_ {
+    LnvUiTouchSample_ samples[LNV_UI_TOUCH_SAMPLES];
+    uint32_t count;
+} LnvUiSpeed_;
+
 typedef struct LnvUiTouchTrack_ {
     uint8_t mode;               /* LNV_UITOUCH_* */
     uint8_t axis;               /* PANS: 0 x, 1 y, 2 both */
     uint8_t claimed;            /* a drag that nothing scrolls with: LNV_UITOUCH_BY_*, 0: nobody follows it */
-    uint8_t count;              /* of `samples` */
     bool alone;                 /* no other finger has been down with it */
     bool caught;                /* the press has stopped content that was gliding, or what was pressed is gone: never a click */
     bool leaving;               /* the controls are hearing that it scrolls or pinches now: what they release is not theirs */
@@ -711,7 +716,7 @@ typedef struct LnvUiTouchTrack_ {
     LnvNode dismissed;          /* WAITS: popup_dismiss_anchor for POINTER_DOWN */
     LnvVec2 shift;              /* from the finger to the small control beside it that is meant */
     float pressure;
-    LnvUiTouchSample_ samples[LNV_UI_TOUCH_SAMPLES];
+    LnvUiSpeed_ speed;
 } LnvUiTouchTrack_;
 
 /* PINCH and ROTATE of two fingers, or of a touchpad. */
@@ -909,6 +914,28 @@ typedef struct LnvUiMotionHead_ {
     LnvNode draw_top_node;           /* single MOVE row currently being drawn in top pass */
     LnvRect draw_override_box;
 } LnvUiMotionHead_;
+
+/* State machines (ui_machine.c, RFC-0058). A value of theirs is a slot that hangs at the end of the animation slots of its node, with this
+ * bit in its number, so that whoever looks for an animation stops there. */
+#define LNV_UI_MACHINE_SLOT_ 0x80000000u
+
+typedef struct LnvUiMachineHooks_ {
+    void (*destroy)(LnvUi *ui);
+    LnvResult (*step)(LnvUi *ui);
+    bool (*needs_frame)(const LnvUi *ui, int64_t *io_deadline_ns);
+    void (*finish)(LnvUi *ui);
+    const LnvUiStoredVal_ *(*value)(const LnvUi *ui, uint32_t slot, LnvPropId prop); /* `slot`: the first of the node */
+    void (*states)(LnvUi *ui, const struct LnvUiNode_ *n);                           /* n->states has changed */
+    void (*node_gone)(LnvUi *ui, struct LnvUiNode_ *n);     /* it is being destroyed; what it shows stays until it has left */
+    void (*node_release)(LnvUi *ui, struct LnvUiNode_ *n);  /* now nobody draws it any more */
+    /* The style below a machine has changed and wants to go from what is shown to its new value. True: the machine sees to it. */
+    bool (*restyle)(LnvUi *ui, struct LnvUiNode_ *n, const LnvUiPropEntry_ *pe, int64_t duration_ns, const LnvEasing *easing);
+} LnvUiMachineHooks_;
+
+typedef struct LnvUiMachineHead_ {
+    const LnvUiMachineHooks_ *hooks;
+    bool find;                       /* nodes have been added or named: targets that were not there may be now */
+} LnvUiMachineHead_;
 
 typedef struct LnvUiQueuedEvent_ {
     LnvEvent ev;
@@ -1231,6 +1258,7 @@ struct LnvUi {
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
     LnvUiZoomHead_ *zoom;        /* NULL: lnv_scroll_area_set_zoom_content has not been called */
     LnvUiMotionHead_ *motion;    /* NULL: lnv_ui_enable_motion has not been called (RFC-0046) */
+    LnvUiMachineHead_ *machines; /* NULL: neither lnv_ui_enable_machines nor lnv_node_set_machine has been called (RFC-0058) */
     bool motion_props_used;      /* any non-default motion property was observed on this UI */
     bool motion_logged;          /* said once per UI: motion property used without lnv_ui_enable_motion */
 
@@ -1610,6 +1638,21 @@ void lnv_uival_from_anim_(LnvValueType prop_type, LnvLengthUnit unit, const LnvA
 bool lnv_uival_utf8_valid_(const char *s, size_t len);
 LnvResult lnv_uival_validate_raw_(const LnvValue *val);
 
+/* A copy of a value that needs no LnvUi: themes and state machines keep theirs so (ui_theme.c). LNV_ERR_INVALID_ARGUMENT: it is not one. */
+typedef struct LnvThemeOwnedVal_ {
+    LnvValue val;
+    char *str_buf;
+    size_t str_cap;
+    const LnvGradientStop *stops;   /* those of val.u.brush, if they are its own */
+    LnvGridTrack *tracks;
+    char **track_groups;
+    uint32_t track_count;
+    void *list;                  /* LnvUiShadow or LnvFilterOp, val.u.*.count of them */
+    size_t list_bytes;
+} LnvThemeOwnedVal_;
+LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *src, LnvThemeOwnedVal_ *dst);
+void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov);
+
 /* ui_effects.c */
 LnvResult lnv_uifx_validate_(const LnvUi *ui, const LnvValue *val);   /* SHADOWS or FILTERS; `ui` may be NULL */
 bool lnv_uifx_equals_(const LnvValue *a, const LnvValue *b);          /* two lists of the same type */
@@ -1762,6 +1805,8 @@ const LnvUiStylePropEntry_ *lnv_uistyle_set_find_(const LnvUiStyleSet_ *ss, LnvP
 bool lnv_uiprop_has_own_(const LnvUiNode_ *n, LnvPropId prop_id);
 bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 LnvValueSource lnv_uiprop_eval_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value);
+/* Below what animations and state machines do to `n` itself; an inherited value is that of the ancestors as they are shown. */
+LnvValueSource lnv_uiprop_eval_below_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value);
 LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
                                      LnvValue *out_value);
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
@@ -1784,7 +1829,14 @@ LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui);
 LnvResult lnv_uianim_init_(LnvUi *ui);
 void lnv_uianim_destroy_(LnvUi *ui);
 void lnv_uianim_cancel_for_node_(LnvUi *ui, LnvNode node);
-const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPropId prop_id);
+const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, LnvValueSource *out_source);
+/* lnv_node_animate has this property: a transition or a state machine must not show anything. */
+bool lnv_uianim_type_matches_(LnvValueType prop_type, LnvAnimValueType anim_type);
+bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
+/* The value that is there goes, for the event about it: before it is replaced, and an animation may free it. */
+void lnv_uianim_record_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe);
+bool lnv_uianim_wide_ends_(const LnvValue *from, const LnvValue *to, const LnvAnimValue *av_from, const LnvAnimValue *av_to, LnvUiWideEnds_ *out);
+void lnv_uianim_widen_(const LnvUiWideEnds_ *wide, LnvColor c, LnvValue *val);
 void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
                                   const LnvValue *from_val, const LnvValue *to_val,
                                   int64_t duration_ns, LnvEasing easing);
@@ -1921,6 +1973,10 @@ void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas);
 void lnv_uisb_step_(LnvUi *ui);
 bool lnv_uisb_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns);
 
+/* ui_touch.c: how fast something is moved. Samples that are less than 14 ms apart replace each other; the speed is that of the last
+ * 100 ms before the last sample, per second. */
+void lnv_uispeed_add_(LnvUiSpeed_ *t, int64_t time_ns, LnvVec2 at);
+LnvVec2 lnv_uispeed_now_(const LnvUiSpeed_ *t);
 /* ui_touch.c (RFC-0025 §8): fingers only. After each of these but `find` handlers may have run: look the pointer up again. */
 /* A finger comes down on *io_hit, or beside a small control, which then takes the place of it and *io_pt. Stops what glides
  * there: *out_held. Returns LNV_UITOUCH_TOLD_, _WAITS_ or _SPENT_. */

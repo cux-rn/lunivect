@@ -166,7 +166,8 @@
         "onDragOver",
         "onDragLeave",
         "onDrop",
-        "onDragFinish"
+        "onDragFinish",
+        "onMachineChanged"
       ],
       "states": []
     },

@@ -46,6 +46,7 @@
     { "name": "onDragOver", "args": "LnvDragOverEventArgs", "routing": "direct", "doc": "Something with a type in dropTypes is dragged over this control; lnv_ui_drop_accept can refuse it or change the action. Experimental." },
     { "name": "onDragLeave", "args": null, "routing": "direct", "doc": "The drag has left this control or was cancelled. Experimental." },
     { "name": "onDrop", "args": "LnvDropEventArgs", "routing": "direct", "doc": "Released over this control: add the content. Experimental." },
-    { "name": "onDragFinish", "args": "LnvDragFinishEventArgs", "routing": "direct", "doc": "The drag that this control has started is over; delete the original if remove_source is true. Experimental." }
+    { "name": "onDragFinish", "args": "LnvDragFinishEventArgs", "routing": "direct", "doc": "The drag that this control has started is over; delete the original if remove_source is true. Experimental." },
+    { "name": "onMachineChanged", "args": "LnvMachineChangedEventArgs", "routing": "direct", "doc": "The state machine of this node has gone to another state (ui_machine.h); one event for each transition. Experimental." }
   ]
 }

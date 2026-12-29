@@ -87,6 +87,7 @@ static LnvResult schema_add_props_(LnvlAppSchema *app, const LnvUi *ui, const Ln
         if ((info.flags & LNV_PROP_INHERITS) != 0u) p.flags |= LNVL_PROP_FLAG_INHERITS;
         if ((info.flags & LNV_PROP_BINDABLE) != 0u) p.flags |= LNVL_PROP_FLAG_BINDABLE;
         if ((info.flags & LNV_PROP_ANIMATABLE) != 0u) p.flags |= LNVL_PROP_FLAG_ANIMATABLE;
+        if ((info.flags & LNV_PROP_AFFECTS_MEASURE) != 0u) p.flags |= LNVL_PROP_FLAG_MEASURE;
         if (info.type == LNV_VALUE_INT32 || info.type == LNV_VALUE_FLOAT) {
             p.has_min = isfinite(info.min_value) != 0;
             p.has_max = isfinite(info.max_value) != 0;

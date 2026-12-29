@@ -430,6 +430,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_DRAG_LEAVE 34u /* only the node itself */
 #define LNV_UI_EVENT_DROP 35u /* only the node itself; args: LnvDropEventArgs */
 #define LNV_UI_EVENT_DRAG_FINISH 36u /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_MACHINE_CHANGED 37u /* only the node itself; args: LnvMachineChangedEventArgs */
 #define LNV_UI_EVENT_CHANGE 256u /* bubbles */
 #define LNV_UI_EVENT_SUBMIT 257u /* bubbles */
 #define LNV_UI_EVENT_VALUE_COMMITTED 258u /* bubbles */

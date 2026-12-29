@@ -1517,6 +1517,7 @@ const LnvMetaEvent_ lnv_meta_events_[] = {
     { "onDragLeave", LNV_UI_EVENT_DRAG_LEAVE, LNV_ROUTING_DIRECT },
     { "onDrop", LNV_UI_EVENT_DROP, LNV_ROUTING_DIRECT },
     { "onDragFinish", LNV_UI_EVENT_DRAG_FINISH, LNV_ROUTING_DIRECT },
+    { "onMachineChanged", LNV_UI_EVENT_MACHINE_CHANGED, LNV_ROUTING_DIRECT },
     { "onChange", LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE },
     { "onSubmit", LNV_UI_EVENT_SUBMIT, LNV_ROUTING_BUBBLE },
     { "onValueCommitted", LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE },
@@ -1535,4 +1536,4 @@ const LnvMetaEvent_ lnv_meta_events_[] = {
     { "onColumnStateChange", LNV_UI_EVENT_COLUMN_STATE_CHANGE, LNV_ROUTING_BUBBLE },
     { "onFinish", LNV_UI_EVENT_FINISH, LNV_ROUTING_DIRECT },
 };
-const uint32_t lnv_meta_event_count_ = 27u;
+const uint32_t lnv_meta_event_count_ = 28u;

@@ -760,6 +760,7 @@ CORE_EVENT_IDS = {
     "onDragLeave": 34,
     "onDrop": 35,
     "onDragFinish": 36,
+    "onMachineChanged": 37,
 }
 WIDGET_EVENT_ID_BASE = 256
 
@@ -1882,6 +1883,8 @@ def gen_layout_schema_tables_c(model):
                 fl.append("LNVL_PROP_FLAG_BINDABLE")
             if p.get("animatable"):
                 fl.append("LNVL_PROP_FLAG_ANIMATABLE")
+            if "measure" in (p.get("affects") or []):
+                fl.append("LNVL_PROP_FLAG_MEASURE")
             if p.get("deprecated"):
                 fl.append("LNVL_PROP_FLAG_DEPRECATED")
             fexpr = " | ".join(fl) if fl else "0u"

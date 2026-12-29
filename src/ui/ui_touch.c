@@ -76,7 +76,7 @@ static double lnv_uitouch_ms_(int64_t from, int64_t to)
     return ((double)to - (double)from) * LNV_UITOUCH_MS_;
 }
 
-static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_sample_(LnvUiTouchTrack_ *t, int64_t time_ns, LnvVec2 at)
+LNV_UITOUCH_NOINLINE_ void lnv_uispeed_add_(LnvUiSpeed_ *t, int64_t time_ns, LnvVec2 at)
 {
     uint32_t n = t->count;
     if (n > 0u && time_ns < t->samples[n - 1u].time_ns) time_ns = t->samples[n - 1u].time_ns;
@@ -88,11 +88,10 @@ static LNV_UITOUCH_NOINLINE_ void lnv_uitouch_sample_(LnvUiTouchTrack_ *t, int64
     }
     t->samples[n].time_ns = time_ns;
     t->samples[n].at = at;
-    t->count = (uint8_t)(n + 1u);
+    t->count = n + 1u;
 }
 
-/* DIP per second, in the viewport. */
-static LnvVec2 lnv_uitouch_speed_(const LnvUiTouchTrack_ *t)
+LnvVec2 lnv_uispeed_now_(const LnvUiSpeed_ *t)
 {
     const LnvUiTouchSample_ *last, *s;
     float per_s;
@@ -426,7 +425,7 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
     t->pan = held;
     t->shift = shift;
     t->dismissed = ui->popup_dismiss_anchor;
-    lnv_uitouch_sample_(t, tr->down_time_ns, tr->down_pos);
+    lnv_uispeed_add_(&t->speed, tr->down_time_ns, tr->down_pos);
     if (t->caught) tr->long_press_deadline_ns = INT64_MAX;
     if (mode == LNV_UITOUCH_SPENT_) {
         tr->pressed = false;
@@ -702,7 +701,7 @@ bool lnv_uitouch_move_(LnvUi *ui, LnvUiPointerTrack_ *tr, const LnvEvent *ev)
     const LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y), d = lnv_uitouch_sub_(pt, tr->down_pos), was = tr->last_pos;
     const float dist = sqrtf(d.x * d.x + d.y * d.y);
     if (!isfinite(dist)) return true;
-    lnv_uitouch_sample_(t, ev->timestamp_ns, pt);
+    lnv_uispeed_add_(&t->speed, ev->timestamp_ns, pt);
     /* Something is dragged by now, with another finger or the mouse: that scrolls at the edges, and only that. */
     if (t->mode == LNV_UITOUCH_PANS_ && ui->drag != NULL && ui->drag->has_pointer) lnv_uitouch_drop_(ui, t);
     if (t->mode == LNV_UITOUCH_PANS_ || t->mode == LNV_UITOUCH_SPENT_) {
@@ -754,13 +753,13 @@ void lnv_uitouch_keep_(LnvUi *ui, uint64_t id)
 /* The way of `tr` was a swipe. */
 static bool lnv_uitouch_swiped_(const LnvUiPointerTrack_ *tr, LnvSwipeEventArgs *out)
 {
-    const LnvVec2 d = lnv_uitouch_sub_(tr->last_pos, tr->down_pos), v = lnv_uitouch_speed_(&tr->touch);
+    const LnvVec2 d = lnv_uitouch_sub_(tr->last_pos, tr->down_pos), v = lnv_uispeed_now_(&tr->touch.speed);
     const float ax = fabsf(d.x), ay = fabsf(d.y), along = fmaxf(ax, ay);
     const bool flat = ax >= ay;
     if (!tr->dragging || !tr->touch.alone || tr->touch.claimed != 0u || tr->long_pressed ||
         !(sqrtf(ax * ax + ay * ay) >= LNV_UITOUCH_SWIPE_DIP_) || !(along >= LNV_UITOUCH_SWIPE_SHARE_ * (ax + ay)) ||
         !(sqrtf(v.x * v.x + v.y * v.y) >= LNV_UITOUCH_SWIPE_SPEED_) || !((flat ? v.x * d.x : v.y * d.y) > 0.0f) ||
-        lnv_uitouch_ms_(tr->down_time_ns, tr->touch.samples[tr->touch.count - 1u].time_ns) > LNV_UITOUCH_SWIPE_MS_) {
+        lnv_uitouch_ms_(tr->down_time_ns, tr->touch.speed.samples[tr->touch.speed.count - 1u].time_ns) > LNV_UITOUCH_SWIPE_MS_) {
         return false;
     }
     out->direction = flat ? (d.x < 0.0f ? LNV_SWIPE_LEFT : LNV_SWIPE_RIGHT) : (d.y < 0.0f ? LNV_SWIPE_UP : LNV_SWIPE_DOWN);
@@ -790,12 +789,12 @@ bool lnv_uitouch_up_(LnvUi *ui, LnvViewportId viewport, LnvEvent *ev, LnvSwipeEv
         if (tr == NULL) return true;
     }
     t = &tr->touch;
-    lnv_uitouch_sample_(t, ev->timestamp_ns, tr->last_pos);
+    lnv_uispeed_add_(&t->speed, ev->timestamp_ns, tr->last_pos);
     if (t->mode == LNV_UITOUCH_PANS_) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, t->pan);
         const LnvNode pan = t->pan;
         if (n != NULL) {
-            LnvVec2 by = lnv_uitouch_way_(ui, n, t, lnv_vec2(0.0f, 0.0f), lnv_uitouch_speed_(t));
+            LnvVec2 by = lnv_uitouch_way_(ui, n, t, lnv_vec2(0.0f, 0.0f), lnv_uispeed_now_(&t->speed));
             by.x = fminf(fmaxf(by.x, -LNV_UITOUCH_SPEED_MAX_), LNV_UITOUCH_SPEED_MAX_);
             by.y = fminf(fmaxf(by.y, -LNV_UITOUCH_SPEED_MAX_), LNV_UITOUCH_SPEED_MAX_);
             t->pan.id = 0u;

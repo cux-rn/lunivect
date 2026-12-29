@@ -16,6 +16,7 @@
 #endif
 #if defined(LNV_TEST_WITH_UI)
 #include "lunivect/ui.h"
+#include "lunivect/ui_machine.h"
 #include "lunivect/ui_widgets.h"
 #include "lunivect/ui_workbench.h"
 #endif
@@ -70,6 +71,7 @@ int main(int argc, char **argv)
     r += (int)lnv_ui_register_widget(NULL, NULL, NULL);
     {
         const LnvNode none = {0u};
+        r += (int)lnv_node_set_machine(NULL, none, NULL);
         r += (int)lnv_video_view_set_frame(NULL, none, NULL, 0u, 0u);
     }
 #endif

@@ -105,6 +105,7 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_DRAG_LEAVE 34u        /* only the node itself */
 #define LNV_UI_EVENT_DROP 35u              /* only the node itself; args: LnvDropEventArgs */
 #define LNV_UI_EVENT_DRAG_FINISH 36u       /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_MACHINE_CHANGED 37u   /* only the node itself; args: LnvMachineChangedEventArgs */
 
 /* ==== Secondary Viewports & Host Services (RFC-0011 §12, RFC-0023 §2.7.1) ==================== */
 
@@ -429,6 +430,7 @@ typedef uint32_t LnvValueSource;
 #define LNV_SOURCE_LOCAL 5u
 #define LNV_SOURCE_BINDING 6u
 #define LNV_SOURCE_ANIMATION 7u
+#define LNV_SOURCE_MACHINE 8u         /* a state machine (ui_machine.h): above LNV_SOURCE_BINDING, below LNV_SOURCE_ANIMATION */
 
 /* ==== Layout, Semantics, Events, States & Theme Shared Types (RFC-0011 §5–§11) =============== */
 
@@ -1785,7 +1787,8 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);
 
 /**
- * Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046).
+ * Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046), and whatever a state
+ * machine moves (RFC-0058); no state changes by this.
  * Intended for screenshots and deterministic tests. Safe no-op if `ui` is NULL or motion is not enabled.
  * @return none.
  * @ownership Borrows `ui`.

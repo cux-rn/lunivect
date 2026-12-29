@@ -62,6 +62,7 @@ TARGETS = [
     "text_area",
     "dock_layout",
     "keymap_json",
+    "machine",
     "drop_types",
     "ui_drop_input",
     "layout_syntax",

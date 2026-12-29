@@ -312,6 +312,7 @@
     "onDragOver": 33,
     "onDragPrepare": 32,
     "onDrop": 35,
+    "onMachineChanged": 37,
     "onPinch": 27,
     "onRotate": 28,
     "onSwipe": 29

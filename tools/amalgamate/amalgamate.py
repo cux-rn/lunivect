@@ -56,7 +56,7 @@ PUBLIC = {
     "animation": ["include/lunivect/animation.h"],
     "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h", "include/lunivect/ui_workbench.h",
            "include/lunivect/ui_drag.h", "include/lunivect/ui_custom.h", "include/lunivect/ui_pickers.h",
-           "include/lunivect/image_ui.h"],
+           "include/lunivect/ui_machine.h", "include/lunivect/image_ui.h"],
     "inspect": ["include/lunivect/inspect.h"],
     "layout": ["include/lunivect/layout.h"],
     "app": ["include/lunivect/app.h"],

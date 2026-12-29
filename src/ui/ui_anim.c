@@ -8,7 +8,7 @@
 #include <limits.h>
 #include <string.h>
 
-static bool lnv_uianim_type_matches_(LnvValueType prop_type, LnvAnimValueType anim_type)
+bool lnv_uianim_type_matches_(LnvValueType prop_type, LnvAnimValueType anim_type)
 {
     switch (prop_type) {
     case LNV_VALUE_FLOAT:
@@ -80,7 +80,7 @@ static void lnv_uianim_unlink_slot_(LnvUi *ui, uint32_t slot_idx)
     if (n != NULL) {
         uint32_t *link = &n->first_anim_slot;
         uint32_t guard = 0u;
-        while (*link != LNV_UI_ANIM_SLOT_NONE && guard++ <= (uint32_t)ui->anim_slots.count) {
+        while (*link < ui->anim_slots.count && guard++ <= (uint32_t)ui->anim_slots.count) {
             if (*link == slot_idx) {
                 *link = target->next_node_slot;
                 break;
@@ -107,8 +107,8 @@ static bool lnv_uianim_is_wide_(const LnvValue *v)
 }
 
 /* False: neither end is outside of sRGB. `av` is what lnv_uival_to_anim_ made of the two. */
-static bool lnv_uianim_wide_ends_(const LnvValue *from, const LnvValue *to, const LnvAnimValue *av_from, const LnvAnimValue *av_to,
-                                  LnvUiWideEnds_ *out)
+bool lnv_uianim_wide_ends_(const LnvValue *from, const LnvValue *to, const LnvAnimValue *av_from, const LnvAnimValue *av_to,
+                           LnvUiWideEnds_ *out)
 {
     const LnvColor8 none = lnv_color8(0u, 0u, 0u, 0u);
     if (!lnv_uianim_is_wide_(from) && !lnv_uianim_is_wide_(to)) return false;
@@ -120,19 +120,20 @@ static bool lnv_uianim_wide_ends_(const LnvValue *from, const LnvValue *to, cons
 }
 
 /* The color `c` of an animation that is not to be cut off to sRGB: in `val`, which has it cut off. The nearest color goes along between
- * those of the ends, so that nothing jumps when the animation is over; to search for it would be too much for every frame. */
-static void lnv_uianim_widen_(const LnvUiAnimSlot_ *slot, LnvColor c, LnvValue *val)
+ * those of the ends, so that nothing jumps when the animation is over; to search for it would be too much for every frame. `wide`: NULL
+ * if both ends are within sRGB. */
+void lnv_uianim_widen_(const LnvUiWideEnds_ *wide, LnvColor c, LnvValue *val)
 {
     LnvValue out;
     const LnvColor8 cut = lnv_uival_color8_(val, lnv_color8(0u, 0u, 0u, 0u));
     out.type = LNV_VALUE_COLOR_WIDE;
     out.u.wide.color = c;
     out.u.wide.nearest = cut;
-    if (slot->has_wide) {
-        const LnvColor *a = &slot->wide.at[0], *b = &slot->wide.at[1];
+    if (wide != NULL) {
+        const LnvColor *a = &wide->at[0], *b = &wide->at[1];
         const float r = b->r - a->r, g = b->g - a->g, bl = b->b - a->b, all = r * r + g * g + bl * bl;
         float t = all > 0.0f ? ((c.r - a->r) * r + (c.g - a->g) * g + (c.b - a->b) * bl) / all : 1.0f;
-        const LnvColor8 x = slot->wide.near8[0], y = slot->wide.near8[1];
+        const LnvColor8 x = wide->near8[0], y = wide->near8[1];
         t = lnv_clampf(t, 0.0f, 1.0f);
         out.u.wide.nearest.r = (uint8_t)((float)x.r + ((float)y.r - (float)x.r) * t + 0.5f);
         out.u.wide.nearest.g = (uint8_t)((float)x.g + ((float)y.g - (float)x.g) * t + 0.5f);
@@ -155,16 +156,14 @@ static LnvValue lnv_uianim_value_at_(const LnvUiAnimSlot_ *slot, const LnvUiProp
         if (val.u.f < pe->min_value) val.u.f = pe->min_value;
         if (val.u.f > pe->max_value) val.u.f = pe->max_value;
     }
-    if (av->type == LNV_ANIM_VALUE_COLOR) lnv_uianim_widen_(slot, av->v.color, &val);
+    if (av->type == LNV_ANIM_VALUE_COLOR) lnv_uianim_widen_(slot->has_wide ? &slot->wide : NULL, av->v.color, &val);
     return val;
 }
 
-const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPropId prop_id)
+const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, LnvValueSource *out_source)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    uint32_t idx;
-    if (n == NULL) return NULL;
-    idx = n->first_anim_slot;
+    uint32_t idx = n->first_anim_slot;
+    *out_source = LNV_SOURCE_ANIMATION;
     while (idx != LNV_UI_ANIM_SLOT_NONE && idx < ui->anim_slots.count) {
         const LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, idx);
         if ((s->active || s->holding) && s->has_val && s->prop_id == prop_id) {
@@ -172,11 +171,12 @@ const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPr
         }
         idx = s->next_node_slot;
     }
-    return NULL;
+    if (idx == LNV_UI_ANIM_SLOT_NONE || ui->machines == NULL) return NULL;
+    *out_source = LNV_SOURCE_MACHINE;
+    return ui->machines->hooks->value(ui, idx, prop_id);
 }
 
-/* The value that is there goes, for the event about it: before it is replaced, and an animation may free it. */
-static void lnv_uianim_record_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe)
+void lnv_uianim_record_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe)
 {
     LnvValue cur;
     if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) == 0u) return;
@@ -470,6 +470,10 @@ void lnv_uianim_cancel_for_node_(LnvUi *ui, LnvNode node)
         if (was_active && ah.id != 0u) lnv_anim_destroy(ui->anim_driver, ah);
         idx = next;
     }
+    if (idx != LNV_UI_ANIM_SLOT_NONE && ui->machines != NULL) {
+        n->first_anim_slot = idx;
+        ui->machines->hooks->node_gone(ui, n);
+    }
 }
 
 LnvResult lnv_uianim_step_(LnvUi *ui)
@@ -542,12 +546,9 @@ void lnv_uianim_cancel_prop_(LnvUi *ui, LnvNode node, LnvPropId prop_id)
     lnv_uianim_cancel_matching_(ui, node, prop_id, false, true);
 }
 
-static bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, LnvNode node, LnvPropId prop_id)
+bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id)
 {
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    uint32_t idx;
-    if (n == NULL) return false;
-    idx = n->first_anim_slot;
+    uint32_t idx = n->first_anim_slot;
     while (idx != LNV_UI_ANIM_SLOT_NONE && idx < ui->anim_slots.count) {
         const LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, idx);
         if (!s->is_transition && s->prop_id == prop_id) {
@@ -686,7 +687,8 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 
     if (ui->anim_driver == NULL || duration_ns <= 0) return;
     /* Never clobber an explicit user animation started via lnv_node_animate. */
-    if (lnv_uianim_has_explicit_anim_(ui, n->self_handle, pe->id)) return;
+    if (lnv_uianim_has_explicit_anim_(ui, n, pe->id)) return;
+    if (ui->machines != NULL && ui->machines->hooks->restyle(ui, n, pe, duration_ns, &easing)) return;
     /* Under reduced motion, color, brush, and opacity transitions keep running; all others snap (RFC-0046 §7). */
     if (!keep_reduced && lnv_anim_driver_reduced_motion(ui->anim_driver)) {
         lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);

@@ -19982,6 +19982,7 @@
         "lunivect/ui.h",
         "lunivect/ui_custom.h",
         "lunivect/ui_drag.h",
+        "lunivect/ui_machine.h",
         "lunivect/ui_pickers.h",
         "lunivect/ui_pro.h",
         "lunivect/ui_widgets.h",
@@ -21252,6 +21253,78 @@
           "name": "lnv_ui_draw_drag_image",
           "header": "lunivect/ui_drag.h",
           "signature": "LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size, LnvVec2 *out_hotspot);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_machine_create",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_machine_create(LnvContext *ctx, const LnvMachineDesc *desc, LnvMachine **out_machine);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_machine_retain",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API void lnv_machine_retain(LnvMachine *machine);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_machine_release",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API void lnv_machine_release(LnvMachine *machine);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_enable_machines",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_ui_enable_machines(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_set_machine",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_machine_set",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_node_machine_set(LnvUi *ui, LnvNode node, const char *input, const LnvValue *value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_machine_set_bool",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_node_machine_set_bool(LnvUi *ui, LnvNode node, const char *input, bool value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_machine_set_number",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_node_machine_set_number(LnvUi *ui, LnvNode node, const char *input, float value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_machine_fire",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_node_machine_fire(LnvUi *ui, LnvNode node, const char *trigger);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_machine_go",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_node_machine_go(LnvUi *ui, LnvNode node, const char *state);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_machine_settle",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API LnvResult lnv_node_machine_settle(LnvUi *ui, LnvNode node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_node_machine_state",
+          "header": "lunivect/ui_machine.h",
+          "signature": "LNV_API const char *lnv_node_machine_state(const LnvUi *ui, LnvNode node);",
           "stability": "experimental"
         },
         {
@@ -22893,6 +22966,66 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvMachine",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineInput",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineSetter",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineTrack",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineState",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineTiming",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachinePropertyTiming",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineOp",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineTest",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineTransition",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineDesc",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvMachineChangedEventArgs",
+          "header": "lunivect/ui_machine.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvCalendarDayFlags",
           "header": "lunivect/ui_pickers.h",
           "stability": "experimental"
@@ -23474,6 +23607,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_EVENT_MACHINE_CHANGED",
+          "header": "lunivect/ui.h",
+          "value": "37u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_VIEWPORT_MAIN",
           "header": "lunivect/ui.h",
           "value": "0ull",
@@ -23771,6 +23910,12 @@
           "name": "LNV_SOURCE_ANIMATION",
           "header": "lunivect/ui.h",
           "value": "7u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_SOURCE_MACHINE",
+          "header": "lunivect/ui.h",
+          "value": "8u",
           "stability": "stable"
         },
         {
@@ -25175,6 +25320,96 @@
           "name": "LNV_DRAG_OVER_DWELL",
           "header": "lunivect/ui_drag.h",
           "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_MAX_STATES",
+          "header": "lunivect/ui_machine.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_MAX_TRANSITIONS",
+          "header": "lunivect/ui_machine.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_MAX_INPUTS",
+          "header": "lunivect/ui_machine.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_MAX_PARTS",
+          "header": "lunivect/ui_machine.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_MAX_TESTS",
+          "header": "lunivect/ui_machine.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_MAX_HOPS",
+          "header": "lunivect/ui_machine.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_MAX_FIRED",
+          "header": "lunivect/ui_machine.h",
+          "value": "16u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_AFTER_TRACKS",
+          "header": "lunivect/ui_machine.h",
+          "value": "(-1LL)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_ONLY_GO",
+          "header": "lunivect/ui_machine.h",
+          "value": "(-2LL)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_EQ",
+          "header": "lunivect/ui_machine.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_NE",
+          "header": "lunivect/ui_machine.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_LT",
+          "header": "lunivect/ui_machine.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_LE",
+          "header": "lunivect/ui_machine.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_GT",
+          "header": "lunivect/ui_machine.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_MACHINE_GE",
+          "header": "lunivect/ui_machine.h",
+          "value": "5u",
           "stability": "experimental"
         },
         {
@@ -27857,6 +28092,12 @@
           "name": "LNV_UI_EVENT_DRAG_FINISH",
           "header": "lunivect/ui_widgets.h",
           "value": "36u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_MACHINE_CHANGED",
+          "header": "lunivect/ui_widgets.h",
+          "value": "37u",
           "stability": "stable"
         },
         {

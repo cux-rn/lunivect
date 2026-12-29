@@ -339,6 +339,7 @@ void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool 
             next = on ? (prev | bits) : (prev & ~bits);
         }
         n->states = next;
+        if (ui->machines != NULL) ui->machines->hooks->states(ui, n);
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
         if (had_old) {
             lnv_uisem_notify_state_from_old_(ui, node_h, true, old_sem);

@@ -116,14 +116,15 @@ bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUi
     return false;
 }
 
-/* Look up non-inherited layers on a single node: ANIMATION > LOCAL/BINDING > STYLE_SET. */
+/* Look up non-inherited layers on a single node: ANIMATION > MACHINE > LOCAL/BINDING > STYLE_SET. */
 static const LnvUiStoredVal_ *lnv_uiprop_find_non_inherited_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id,
                                                              bool include_anim, LnvValueSource *out_source)
 {
     if (include_anim && n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE) {
-        const LnvUiStoredVal_ *av = lnv_uianim_find_val_(ui, n->self_handle, prop_id);
+        LnvValueSource moved_by;
+        const LnvUiStoredVal_ *av = lnv_uianim_find_val_(ui, n, prop_id, &moved_by);
         if (av != NULL) {
-            if (out_source != NULL) *out_source = LNV_SOURCE_ANIMATION;
+            if (out_source != NULL) *out_source = moved_by;
             return av;
         }
     }
@@ -145,10 +146,10 @@ static const LnvUiStoredVal_ *lnv_uiprop_find_non_inherited_(const LnvUi *ui, co
 }
 
 static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
-                                         bool include_anim, LnvValue *out_value, LnvValueSource *out_source)
+                                         bool own_anim, bool include_anim, LnvValue *out_value, LnvValueSource *out_source)
 {
     LnvValueSource src = LNV_SOURCE_DEFAULT;
-    const LnvUiStoredVal_ *sv = lnv_uiprop_find_non_inherited_(ui, n, prop->id, include_anim, &src);
+    const LnvUiStoredVal_ *sv = lnv_uiprop_find_non_inherited_(ui, n, prop->id, own_anim, &src);
     if (sv != NULL) {
         if (out_source != NULL) *out_source = src;
         lnv_uival_materialize_(ui, sv, out_value);
@@ -202,7 +203,14 @@ static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, c
 LnvValueSource lnv_uiprop_eval_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value)
 {
     LnvValueSource src = LNV_SOURCE_DEFAULT;
-    lnv_uiprop_get_effective_ex_(ui, n, prop, true, out_value, &src);
+    lnv_uiprop_get_effective_ex_(ui, n, prop, true, true, out_value, &src);
+    return src;
+}
+
+LnvValueSource lnv_uiprop_eval_below_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value)
+{
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    lnv_uiprop_get_effective_ex_(ui, n, prop, false, true, out_value, &src);
     return src;
 }
 
@@ -210,7 +218,7 @@ LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const
                                      LnvValue *out_value)
 {
     LnvValueSource src = LNV_SOURCE_DEFAULT;
-    lnv_uiprop_get_effective_ex_(ui, n, prop, false, out_value, &src);
+    lnv_uiprop_get_effective_ex_(ui, n, prop, false, false, out_value, &src);
     return src;
 }
 
@@ -1250,7 +1258,7 @@ LnvValueSource lnv_node_value_source(const LnvUi *ui, LnvNode node, LnvPropId pr
     if (n == NULL) return LNV_SOURCE_DEFAULT;
     pe = lnv_uireg_prop_by_id_(ui, prop);
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return LNV_SOURCE_DEFAULT;
-    lnv_uiprop_get_effective_ex_(ui, n, pe, true, &dummy, &src);
+    lnv_uiprop_get_effective_ex_(ui, n, pe, true, true, &dummy, &src);
     return src;
 }
 

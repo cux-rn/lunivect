@@ -87,6 +87,7 @@ typedef uint8_t LnvlLengthUnit;
 #define LNVL_PROP_FLAG_ANIMATABLE 0x08u
 #define LNVL_PROP_FLAG_DEPRECATED 0x10u
 #define LNVL_PROP_FLAG_C_ONLY     0x20u   /* a layout has no way to write its value; it is here to say so */
+#define LNVL_PROP_FLAG_MEASURE    0x40u   /* another value means another layout */
 
 typedef struct LnvlSchemaProp {
     const char        *name;             /* e.g. "width", "Grid.row" */

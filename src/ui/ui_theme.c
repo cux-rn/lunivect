@@ -18,18 +18,6 @@
 
 /* ==== Immutable LnvTheme Storage (Any-Thread, Self-Owned Memory) ============================= */
 
-typedef struct LnvThemeOwnedVal_ {
-    LnvValue val;
-    char *str_buf;
-    size_t str_cap;
-    const LnvGradientStop *stops;   /* those of val.u.brush, if they are its own */
-    LnvGridTrack *tracks;
-    char **track_groups;
-    uint32_t track_count;
-    void *list;                  /* LnvUiShadow or LnvFilterOp, val.u.*.count of them */
-    size_t list_bytes;
-} LnvThemeOwnedVal_;
-
 typedef struct LnvThemeOwnedToken_ {
     char *name;
     uint64_t hash;
@@ -175,7 +163,7 @@ static LnvValue lnv_theme_make_brush_(LnvPaint p)
 
 /* ==== Self-Contained Value Deep Copy for LnvTheme ============================================ */
 
-static void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov)
+void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov)
 {
     uint32_t i;
     if (ov->str_buf != NULL) {
@@ -207,7 +195,7 @@ static void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov
     memset(&ov->val, 0, sizeof(ov->val));
 }
 
-static LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *src, LnvThemeOwnedVal_ *dst)
+LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *src, LnvThemeOwnedVal_ *dst)
 {
     LnvResult r;
     uint32_t i;
@@ -1617,6 +1605,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         n = lnv_ui_get_node_(ui, self_h);
         if (n == NULL) goto release_inh;
         n->states = (n->states & ~LNV_STATE_DISABLED) | desired_disabled_bit;
+        if (ui->machines != NULL) ui->machines->hooks->states(ui, n);
         n->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT); /* for the children, should this fail */
         need_style = (eff_theme != NULL);
         child_cascade = true;
@@ -1648,6 +1637,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
                 if (n == NULL) goto release_inh;
                 eff_disabled = new_eff_disabled;
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
+                if (ui->machines != NULL) ui->machines->hooks->states(ui, n);
                 n->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT);
                 child_cascade = true;
                 if (had_old) {
@@ -2048,6 +2038,7 @@ LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on)
             next = on ? (n->states | states) : (n->states & ~states);
         }
         n->states = next;
+        if (ui->machines != NULL) ui->machines->hooks->states(ui, n);
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
         if (had_old) {
             lnv_uisem_notify_state_from_old_(ui, node, true, old_sem);
