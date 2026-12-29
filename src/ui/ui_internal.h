@@ -1582,6 +1582,7 @@ void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ 
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
+void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport); /* nobody can see the window of the viewport, such as a minimized one */
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
@@ -1690,8 +1691,6 @@ typedef struct LnvUiPrepareHooks_ {
     void (*out_of_view)(LnvUi *ui, LnvViewportId viewport);
 } LnvUiPrepareHooks_;
 void lnv_ui_prepare_use_(LnvUi *ui);
-/* ui_draw.c, for LnvApp: nobody can see the window of the viewport, such as a minimized one. */
-void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf);   /* if it lay in `box` */
 /* Always one clip to pop. A round clip, or any in a rotated subtree, takes a layer inside of another such clip. If the
  * canvas has none left, the clip is the upright box around it, which is said once per UI: everything in src/ui clips with

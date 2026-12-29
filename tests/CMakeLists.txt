@@ -529,7 +529,7 @@ endif()
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
-        ${name}_together.${suite} ${name}_effects.${suite} ${name}_warp.${suite} ${name}_color.${suite} ${name}_drawing.${suite} ${name}_kept.${suite})
+        ${name}_together.${suite} ${name}_effects.${suite} ${name}_warp.${suite} ${name}_color.${suite} ${name}_drawing.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
     # RFC-0029 section 5
     add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke ${_prefix}.style_curves)
@@ -541,7 +541,10 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_warp.${suite} COMMAND ${target} ${_prefix}.warp)   # RFC-0053
     add_test(NAME ${name}_color.${suite} COMMAND ${target} ${_prefix}.color)   # RFC-0055
     add_test(NAME ${name}_drawing.${suite} COMMAND ${target} ${_prefix}.drawing)   # RFC-0056
-    add_test(NAME ${name}_kept.${suite} COMMAND ${target} ${_prefix}.kept)
+    if(NOT name MATCHES "^amal") # looks into Render2D
+        add_test(NAME ${name}_kept.${suite} COMMAND ${target} ${_prefix}.kept)
+        list(APPEND _entries ${name}_kept.${suite})
+    endif()
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
              --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together

@@ -13,7 +13,7 @@ int main(int argc, char **argv)
     LnvDrawing *drawing = NULL;
     LnvRender2D *r2d = NULL;
     LnvCanvas *c = NULL;
-    int r;
+    int r = lnv_version() == 0u; /* the check looks for it, to know that it reads the right map */
     LNV_UNUSED(argv);
 #if defined(LNV_TEST_USE_ALL_PARTS)
     const LnvDrawingPart *parts[3];
@@ -28,7 +28,7 @@ int main(int argc, char **argv)
     desc.parts = parts;
     desc.part_count = 1u;
 #endif
-    r = (int)lnv_render2d_create(NULL, NULL, &r2d);
+    r += (int)lnv_render2d_create(NULL, NULL, &r2d);
     r += (int)lnv_render2d_begin(r2d, NULL, &c);
     r += (int)lnv_drawing_create(NULL, &desc, &drawing);
     lnv_canvas_draw_drawing(c, drawing, lnv_rect(0.0f, 0.0f, (float)argc, 1.0f), NULL);
