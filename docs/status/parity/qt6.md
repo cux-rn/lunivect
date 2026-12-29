@@ -152,7 +152,7 @@
 | Qt Sensors | 加速度计/陀螺仪等传感器 | planned | `T7-PAR-03` | 不进 1.0，有项目需要时再做；移动端加速度计、陀螺仪（供视差与全息效果使用）；需 RFC |
 | Qt Quick 3D | PBR 材质、阴影、IBL、蒙皮、变形目标、后处理、粒子与 glTF 导入 | implemented | `LnvRender3D`, `LnvScene3D`, `lnv_model_import_gltf_memory` | 3D 嵌入 UI 控件与基准待 `T6-VAL-01`（及 `RFC-0029` §6.1） |
 | Qt Remote Objects | 跨进程对象状态同步 | n/a | — | 应用架构层协议，非 UI 框架 |
-| Qt Scxml / Qt State Machine | 通用层次动画状态机 | planned | `T6-PAR-10` | 1.0（`RFC-0029` OQ-5 #70 已定案；排在 §8 过渡之后，精确 API 届时另定稿） |
+| Qt Scxml / Qt State Machine | 通用层次动画状态机 | planned | `T6-PAR-10` | 1.0（`RFC-0029` OQ-5 #70 已定案；设计在 `RFC-0058`，草案） |
 | Qt SerialPort / Qt SerialBus | 串口与 CAN/Modbus 工业总线 | n/a | — | 嵌入式/工控通信库，非 UI 框架 |
 | Qt ShaderTools | 离线/跨后端着色器编译与反射（HLSL→SPIR-V/DXIL/MSL/GLSL） | implemented | `LnvGpuShaderDesc`, `LnvRender2DShader` | 由 `tools/shaderc/shaderc.py` 承担，CI 校验生成物 |
 | Qt SQL | SQLite/PostgreSQL 等数据库抽象 | n/a | — | 数据持久化层，应用层直接选用 SQLite 等轻量库 |
