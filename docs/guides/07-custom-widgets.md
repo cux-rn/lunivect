@@ -1814,7 +1814,7 @@ static LnvResult engine_register(LnvUi *ui)
 - **应用不用做什么**：`LnvApp`、自己写的循环、嵌进别人的程序，只要调 `lnv_ui_draw`（或 `lnv_ui_draw_viewport`），`prepare` 就会来，在弹出层和浮动窗口里也一样。
 - 看得见的控件每画一帧来一次，所以**先看要不要重画**：内容变了，自己把 `fresh` 设成 false，再调 `lnv_node_invalidate_render`。
 - 一直在动的，在 `prepare` 的最后调 `lnv_node_invalidate_render` 要下一帧。`draw` 里不要这样做。
-- 滚出去、标签页没选中、折叠起来满两秒，`in_view` 是 false 的来一次；窗口最小化时马上来。这时没有打开的帧，只放掉占显存的东西。之后又看得见时照常来，重新建。
+- 滚出去、标签页没选中、折叠起来满两秒，`in_view` 是 false 的来一次；窗口最小化时马上来。这时没有打开的帧，只放掉占显存的东西。之后又看得见时照常来，重新建。`MirrorView` 照着它不算看得见：原来的那个滚出去以后，镜子里停在最后一次的画面，放掉以后是空的。
 - 和 `draw` 一样不能改界面；`bounds` 和 `draw` 里的一样，乘 `content_scale` 就是像素。
 - 显卡重置以后纹理还在，里面的画没了，所以要比 `lnv_gpu_device_generation`。着色器和管线不用管，缓冲和贴图的内容要自己再传一遍（[第 6 章](06-embedding.md)）。
 - 纹理里的颜色按 sRGB 存、乘过 alpha，就和界面别的颜色一致；宽颜色的窗口里也是。

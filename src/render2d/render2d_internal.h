@@ -923,6 +923,7 @@ typedef struct LnvR2dKept_ {
     uint32_t cap, used, unused, live;
     size_t bytes;
     uint64_t device_gen;
+    uint64_t looked;           /* the last frame in which `begin` has looked at all of them; + 1 */
     bool has_page, give_up;    /* a layer of the atlas; text needs it */
     bool closed;               /* the sheet behind `sheet` is only waited for */
     uint8_t page_array;

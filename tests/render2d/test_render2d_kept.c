@@ -415,6 +415,73 @@ static void run_kept_many(LnvGpuBackend backend)
     kp_destroy(&k);
 }
 
+/* The next sheet is full of what the GPU still draws: what comes then waits as it is, and is on the sheet as soon as that is free. */
+static void run_kept_waits(LnvGpuBackend backend)
+{
+    LnvRender2DDesc d = lnv_render2d_desc_default();
+    KpScene s = {{0.0f, 0.0f}, 1.0f, 0, 8, false};
+    KpFx k;
+    uint32_t i, meshes = 0u, some;
+    int n;
+    d.atlas_page_size = 256u;    /* about 40 icons on a sheet */
+    if (!kp_init(&k, backend, LNV_GPU_FORMAT_RGBA8_UNORM, &d)) return;
+    (void)kp_expect(&k, 1.0f, &s);
+    for (n = 0; n < 3; ++n) (void)kp_frame(&k, 1.0f, &s, "few");
+    LNV_CHECK(k.f.r2d->kept->has_page && k.f.r2d->kept->sheet == 0u);
+    k.f.r2d->kept->sheets[1].frame = UINT64_MAX;
+    s.count = 96;
+    (void)kp_expect(&k, 1.0f, &s);
+    for (n = 0; n < 4; ++n) some = kp_frame(&k, 1.0f, &s, "no sheet is free");
+    LNV_CHECK(some > 0u);
+    for (i = 0u; i < k.f.r2d->kept->used; ++i) meshes += k.f.r2d->kept->shapes[i].state == LNV_R2D_SHAPE_MESH ? 1u : 0u;
+    LNV_CHECK_EQ_U64(meshes, 0u);
+    k.f.r2d->kept->sheets[1].frame = 0u;
+    for (n = 0; n < 2; ++n) (void)kp_frame(&k, 1.0f, &s, "it is free");
+    LNV_CHECK_EQ_U64(kp_triangles(k.f.r2d), 0u);
+    kp_destroy(&k);
+}
+
+static void kp_canvas(KpFx *k)
+{
+    LnvRender2DTarget rt;
+    LnvCanvas *c = NULL;
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = k->f.rt;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_render2d_begin(k->f.r2d, &rt, &c));
+    LNV_CHECK_OK(lnv_render2d_end(k->f.r2d, c, NULL));
+}
+
+/* What has not come for a while is looked for once in a frame, however many canvases that has. */
+static void run_kept_once(LnvGpuBackend backend)
+{
+    KpScene s = {{0.0f, 0.0f}, 1.0f, 0, 16, false};
+    KpFx k;
+    uint32_t i, live;
+    int n;
+    if (!kp_init(&k, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL)) return;
+    (void)kp_expect(&k, 1.0f, &s);
+    for (n = 0; n < 12; ++n) (void)kp_frame(&k, 1.0f, &s, "icons");
+    s.first = 100;
+    s.count = 1;
+    (void)kp_expect(&k, 1.0f, &s);
+    (void)kp_frame(&k, 1.0f, &s, "another one");
+    live = k.f.r2d->kept->live;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(k.f.dev, NULL));
+    kp_canvas(&k);
+    for (i = 0u; i < k.f.r2d->kept->used; ++i) k.f.r2d->kept->shapes[i].frame = 1u;
+    kp_canvas(&k);
+    LNV_CHECK_EQ_U64(k.f.r2d->kept->live, live);
+    LNV_CHECK_OK(lnv_gpu_end_frame(k.f.dev));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(k.f.dev, NULL));
+    kp_canvas(&k);
+    LNV_CHECK_EQ_U64(k.f.r2d->kept->live, live - 1u);
+    LNV_CHECK_OK(lnv_gpu_end_frame(k.f.dev));
+    kp_destroy(&k);
+}
+
 typedef struct KpText {
     KpScene s;
     int slots;            /* that text asks for */
@@ -601,6 +668,8 @@ static void run_kept_limit(LnvGpuBackend backend)
     static void kp_##name##_changes(void) { run_kept_changes(backend_enum); }                        \
     static void kp_##name##_windows(void) { run_kept_windows(backend_enum); }                        \
     static void kp_##name##_many(void) { run_kept_many(backend_enum); }                              \
+    static void kp_##name##_waits(void) { run_kept_waits(backend_enum); }                            \
+    static void kp_##name##_once(void) { run_kept_once(backend_enum); }                              \
     static void kp_##name##_text_first(void) { run_kept_text_first(backend_enum); }                  \
     static void kp_##name##_same_key(void) { run_kept_same_key(backend_enum); }                      \
     static void kp_##name##_memory(void) { run_kept_memory(backend_enum); }                          \
@@ -611,6 +680,8 @@ static void run_kept_limit(LnvGpuBackend backend)
         {"render2d." #name ".kept_changes", kp_##name##_changes},                                    \
         {"render2d." #name ".kept_windows", kp_##name##_windows},                                    \
         {"render2d." #name ".kept_many", kp_##name##_many},                                          \
+        {"render2d." #name ".kept_waits", kp_##name##_waits},                                        \
+        {"render2d." #name ".kept_once", kp_##name##_once},                                          \
         {"render2d." #name ".kept_text_first", kp_##name##_text_first},                              \
         {"render2d." #name ".kept_same_key", kp_##name##_same_key},                                  \
         {"render2d." #name ".kept_memory", kp_##name##_memory},                                      \

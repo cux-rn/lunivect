@@ -995,7 +995,8 @@ typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
  *
  * When the node has not been in view for two seconds, or at once when the window of an LnvApp is minimized, there is one call with
  * `in_view` false. Destroy then what takes much memory and can be made again. There may be no open frame, so nothing can be drawn.
- * Before that, while it is only out of view for a moment, there is no call.
+ * Before that, while it is only out of view for a moment, there is no call. A MirrorView that shows the node does not count: while the
+ * node itself is out of view, what the mirror shows is what `draw` still has, the last picture or none.
  *
  * After a lost device the contents of textures are gone: compare lnv_gpu_device_generation with what it was when they were drawn.
  */

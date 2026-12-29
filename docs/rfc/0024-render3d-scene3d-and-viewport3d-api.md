@@ -814,7 +814,7 @@ typedef struct LnvWidgetPrepare {
 void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 ```
 
-1. `lnv_ui_draw`、`lnv_ui_draw_viewport` 一开始叫它，每个节点每次最多一次，只叫看得见的：排过版、可见、没有被父节点收起、和上级的裁剪框、窗口有交集。画布这时只是在记录，通道到 `lnv_render2d_end` 才打开，所以 `LnvApp`、自己写的循环、嵌入进别人程序的三种用法都不用改。
+1. `lnv_ui_draw`、`lnv_ui_draw_viewport` 一开始叫它，每个节点每次最多一次，只叫看得见的：排过版、可见、没有被父节点收起、和上级的裁剪框、窗口有交集。`MirrorView` 照着一个控件不算看得见它（5.10 第 13 条）。画布这时只是在记录，通道到 `lnv_render2d_end` 才打开，所以 `LnvApp`、自己写的循环、嵌入进别人程序的三种用法都不用改。
 2. 它自己取命令缓冲、提交（`lnv_gpu_acquire_command_buffer`、`lnv_gpu_submit`）。提交的东西在画窗口的命令之前执行。不要在窗口的那个命令缓冲里也写同一张纹理：那个后执行，先记录。
 3. 能做的事和 `draw` 一样：不能改界面；要下一帧就设定时器，或者 `lnv_node_invalidate_render`。
 4. 离开视野两秒后叫一次 `in_view = false`，窗口最小化（`LnvApp`）时马上叫；这时可能没有打开的 GPU 帧，只能放掉东西。再看得见时又是 `in_view = true`。自己写循环的程序最小化时不会叫，内存留着。
@@ -898,6 +898,7 @@ void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 
 ---
 
+13. `MirrorView` 照的 `Viewport3D` 自己不在视野里时，镜子里是它最后一次的画面，两秒以后（或者从来没有看见过时）是空的：`prepare` 只叫看得见的节点。要一直照着，就让原来的那个留在视野里。
 ## 6. 线程模型、生命周期、设备丢失与错误码
 
 1. **线程归属（`08-threading.md`）**：

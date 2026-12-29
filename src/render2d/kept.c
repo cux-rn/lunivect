@@ -93,6 +93,8 @@ static void r2d_kept_begin(LnvRender2D *r)
     const bool lost = k->device_gen != r->device_gen;   /* what was on that device is gone */
     const bool full = k->live > R2D_KEPT_MOST / 2u || k->bytes > LNV_R2D_KEPT_BYTES / 2u;
     uint32_t i;
+    if (k->looked == now + 1u && !lost && !k->give_up) return;   /* for another canvas of this frame */
+    k->looked = now + 1u;
     for (i = 0u; i < k->used; ++i) {
         const LnvR2dKeptShape_ *e = &k->shapes[i];
         const bool sprite = e->state == LNV_R2D_SHAPE_SPRITE;   /* it stays for as long as its sheet does */
@@ -188,16 +190,19 @@ bool lnv_r2d_kept_fits_(const LnvRender2D *r, size_t bytes)
 /* ---- Pixels in the atlas ---------------------------------------------------------------------- */
 
 /* The layer is cut into four sheets, which are filled one after the other. When the last one is full the oldest is closed: nothing on it is
- * drawn any more, and when the GPU is done with it it begins anew. What was on it and still comes is put on the new one. */
-static bool r2d_sheet_room(LnvRender2D *r, uint32_t w, uint32_t h, uint16_t *out_x, uint16_t *out_y)
+ * drawn any more, and when the GPU is done with it it begins anew. What was on it and still comes is put on the new one.
+ * LNV_ERR_BUSY: that takes a few frames. LNV_ERR_LIMIT_EXCEEDED: it is too large, or text needs the layer, which is for long. */
+static LnvResult r2d_sheet_room(LnvRender2D *r, uint32_t w, uint32_t h, uint16_t *out_x, uint16_t *out_y)
 {
     LnvR2dKept_ *k = r->kept;
     const uint32_t side = r->atlas_page_size / 2u;
     LnvR2dSheet_ *s = &k->sheets[k->sheet];
     uint32_t i, next = (k->sheet + 1u) % LNV_R2D_SHEETS;
-    if (k->give_up || w > side || h > side) return false;
+    if (k->give_up || w > side || h > side) return LNV_ERR_LIMIT_EXCEEDED;
     if (!k->has_page) {
-        if (lnv_gpu_current_frame(r->device) < k->page_after || !lnv_r2d_atlas_take_page_(r, &k->page_array, &k->page_layer)) return false;
+        if (lnv_gpu_current_frame(r->device) < k->page_after || !lnv_r2d_atlas_take_page_(r, &k->page_array, &k->page_layer)) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
         k->has_page = true;
         k->sheet = 0u;
         k->closed = false;
@@ -212,7 +217,7 @@ static bool r2d_sheet_room(LnvRender2D *r, uint32_t w, uint32_t h, uint16_t *out
             k->closed = true;
         }
         s = &k->sheets[next];
-        if (s->frame > lnv_gpu_completed_frame(r->device)) return false;
+        if (s->frame > lnv_gpu_completed_frame(r->device)) return LNV_ERR_BUSY;
         memset(s, 0, sizeof(*s));
         k->sheet = next;
         k->closed = false;
@@ -224,7 +229,7 @@ static bool r2d_sheet_room(LnvRender2D *r, uint32_t w, uint32_t h, uint16_t *out
     *out_y = (uint16_t)((k->sheet >> 1) * side + s->y);
     s->x += w;
     if (h > s->high) s->high = h;
-    return true;
+    return LNV_OK;
 }
 
 /* A triangle the way a GPU draws it: its corners are rounded to 1/256 of a pixel, the middle of a pixel decides, and one that lies on an
@@ -294,10 +299,12 @@ static LnvResult r2d_make_sprite(LnvRender2D *r, LnvR2dKeep_ *keep, const LnvR2d
     size_t bytes;
     float *acc;
     bool twice = false;
+    LnvResult res;
     if (!(wide * high <= R2D_SPRITE_MOST)) return LNV_ERR_LIMIT_EXCEEDED;
     w = (uint32_t)wide;
     h = (uint32_t)high;
-    if (!r2d_sheet_room(r, w + 2u, h + 2u, &e->x, &e->y)) return LNV_ERR_LIMIT_EXCEEDED;
+    res = r2d_sheet_room(r, w + 2u, h + 2u, &e->x, &e->y);
+    if (res != LNV_OK) return res;
     acc = (float *)lnv_arena_alloc(&r->frame_arena, (size_t)w * h * sizeof(float), LNV_R2D_ALIGNOF(float));
     bytes = (size_t)(w + 2u) * (h + 2u);
     pixels = (uint8_t *)lnv_r2d_alloc_zero_(r->alloc, bytes, 16u);
@@ -407,7 +414,7 @@ bool lnv_r2d_keep_path_(LnvRender2D *r, LnvR2dKeep_ *k, const LnvPathData *path,
     }
     if (!lnv_r2d_kept_fits_(r, at)) return false;
     if ((h->kind & R2D_SHAPE_PLAIN) != 0u) res = r2d_make_sprite(r, k, mesh);
-    if (res == LNV_ERR_OUT_OF_MEMORY) return false;
+    if (res == LNV_ERR_OUT_OF_MEMORY || res == LNV_ERR_BUSY) return false;   /* the next frame asks again */
     if (res != LNV_OK) {
         if ((size_t)mesh->tri_count > (LNV_R2D_KEPT_BYTES / 8u) / (3u * sizeof(*v))) {
             e->state = LNV_R2D_SHAPE_NEVER;
