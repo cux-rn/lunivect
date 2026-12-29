@@ -522,7 +522,7 @@ static bool mach_value_(Mach_ *M, LnvlValueView v, const LnvlSchemaProp *prop, u
         return true;
     }
     memset(&input, 0, sizeof(input));
-    input.kind = prop != NULL ? LNVL_MACH_INPUT_VALUE : LNVL_MACH_INPUT_CONDITION;
+    input.kind = (uint8_t)(prop != NULL ? LNVL_MACH_INPUT_VALUE : LNVL_MACH_INPUT_CONDITION);
     input.is_bind = is_bind ? 1u : 0u;
     input.val_or_bcod = idx;
     if (prop != NULL && !sema_intern_sym_(S, LNVL_SYM_PROP, prop->name, strlen(prop->name), prop->value_type,
