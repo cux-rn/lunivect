@@ -810,7 +810,28 @@ static double fp_from(const LnvFrameStats *a, uint32_t k)
     return (double)ns * 1e-6;
 }
 
-static void fp_window_report(const Fp *fp, const char *scene)
+/* The parts of frame `i` (1 or more) with a window: input and update, record, submit, present; the wait, and the time since the last picture. */
+static double fp_window_part(uint32_t i, uint32_t k)
+{
+    const LnvFrameStats *a = &fp_stats[i], *last = &fp_stats[i - 1u];
+    return k < 4u ? fp_from(a, k) : (double)((k == 4u ? a->t_wait_end_ns : a->t_present_end_ns) - last->t_present_end_ns) * 1e-6;
+}
+
+static bool fp_window_csv(const char *path, const char *scene, uint32_t skip, uint32_t n, bool append)
+{
+    FILE *f = fopen(path, append ? "ab" : "wb");
+    uint32_t i, k;
+    if (f == NULL) return false;
+    if (!append) fprintf(f, "scene,frame,update_ms,record_ms,submit_ms,present_ms,wait_ms,gap_ms\n");
+    for (i = skip + 1u; i < n; ++i) {
+        fprintf(f, "%s,%u", scene, (unsigned)(i - skip - 1u));
+        for (k = 0u; k < 6u; ++k) fprintf(f, ",%.4f", fp_window_part(i, k));
+        fprintf(f, "\n");
+    }
+    return fclose(f) == 0;
+}
+
+static void fp_window_report(const Fp *fp, const char *scene, bool append)
 {
     static const char *const names[6] = {"input + update", "record (ui, translate)", "submit", "present", "wait for the display", "from picture to picture"};
     const uint32_t n = lnv_app_frame_stats(fp->app, fp_stats, (uint32_t)FP_MAX_FRAMES), skip = n < 60u ? n : 60u;
@@ -818,17 +839,14 @@ static void fp_window_report(const Fp *fp, const char *scene)
     printf("%s, in a window: %u frames\n", scene, (unsigned)(n - skip));
     for (k = 0u; k < 6u; ++k) {
         uint32_t count = 0u;
-        for (i = skip + 1u; i < n; ++i) {
-            const LnvFrameStats *a = &fp_stats[i], *last = &fp_stats[i - 1u];
-            if (k < 4u) fp_sorted[count++] = fp_from(a, k);
-            else fp_sorted[count++] = (double)((k == 4u ? a->t_wait_end_ns : a->t_present_end_ns) - last->t_present_end_ns) * 1e-6;
-        }
+        for (i = skip + 1u; i < n; ++i) fp_sorted[count++] = fp_window_part(i, k);
         qsort(fp_sorted, count, sizeof(double), fp_compare);
         printf("  %-24s P50 %8.3f  P95 %8.3f  P99 %8.3f  max %8.3f ms\n", names[k], fp_at(count, 0.5), fp_at(count, 0.95), fp_at(count, 0.99), fp_at(count, 1.0));
     }
+    if (fp->opt->csv != NULL && !fp_window_csv(fp->opt->csv, scene, skip, n, append)) (void)fp_ok(LNV_ERR_IO, "the CSV file");
 }
 
-static void fp_window(Fp *fp, const FpScene *s)
+static void fp_window(Fp *fp, const FpScene *s, bool append)
 {
     const FpOpts *opt = fp->opt;
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
@@ -853,7 +871,7 @@ static void fp_window(Fp *fp, const FpScene *s)
         fp_scene_make(fp, s);
         (void)fp_ok(lnv_ui_post(fp->ui, fp_window_step, fp), "the first step");
         if (fp_result == LNV_OK) (void)fp_ok(lnv_app_run(fp->app), "the app");
-        if (fp_result == LNV_OK) fp_window_report(fp, s->name);
+        if (fp_result == LNV_OK) fp_window_report(fp, s->name, append);
         lnv_window_destroy(win);
     }
     fp_scene_destroy(fp);
@@ -925,7 +943,7 @@ int main(int argc, char **argv)
         fp.w = (float)opt.width / opt.scale;
         fp.h = (float)opt.height / opt.scale;
         if (!fp_ok(lnv_context_create(NULL, &fp.ctx), "the context")) break;
-        if (opt.window) fp_window(&fp, s);
+        if (opt.window) fp_window(&fp, s, ran != 0u);
         else fp_offscreen(&fp, s, ran != 0u);
         if (fp_result != LNV_OK) fprintf(stderr, "bench-frame-parts: %s: %s: %s (%s)\n", s->name, fp_where, lnv_result_name(fp_result), lnv_context_last_error(fp.ctx));
         lnv_context_destroy(fp.ctx);

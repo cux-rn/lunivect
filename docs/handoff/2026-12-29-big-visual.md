@@ -176,7 +176,7 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 
 - 结论和数字在 `docs/rfc/0057-render-thread.md`。能搬走的“翻译 + 提交”P99 最多 0.59 毫秒，是 144 Hz 一帧的 8.5 %，标准是三成；8640 帧没有一帧掉。界面线程卡住 50 毫秒时画面停 58 毫秒左右，只搬翻译和提交救不了它。
 - 程序是 `bench-frame-parts`，`bench.py --suites frameparts`；`--picture` 存下最后一帧。
-- **没量的**：真窗口里的 Present，要架构师跑 `bench-frame-parts --window --backend d3d11` 和 `d3d12`（会依次开五个窗口，每个 7 秒；`--stall 50` 再跑一遍可看卡住时）。P99 超过 1.5 毫秒才会改变结论。两块刷新率不同的屏幕、手机未测。
+- 真窗口里的 Present 架构师 2026-12-30 量过（165 Hz）：D3D11 的 P99 最多 0.14 毫秒；D3D12 的 1.65–2.70，约 3 % 的帧里 `IDXGISwapChain::Present` 自己花 2 毫秒，过了事先写的标准。仍然不做，是架构师看了数字以后定的，理由在 RFC-0057 §3。原始输出 `reports/2026-12-30-frameparts-window/`。`bench-frame-parts --window --csv <文件>` 以前什么都不写，现在写（这一处只编译过，没有开窗口试）。两块刷新率不同的屏幕、手机未测。
 - 桌面上顺手记的：200 个图标加一块玻璃时每帧 8 个绘制目标、2.4 MB 中间纹理；另外四个场景里 Render2D 只有 1 个、没有中间纹理（3D 视图自己的目标不在内）。给 `T6-REF-02` 用。
 - 顺手修了 `KI-2251`：进度很小时进度条露在圆角轨道外面。
 
@@ -191,33 +191,32 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - 已知的小边界：一个节点后来被移到别的父节点下面，又被那边的状态机写同一个属性时，不会报错，后更新的生效；跟着输入走又写了延迟的弹簧，等的时候带着原来的差跟着输入动。
 - 负责人 2026-12-30 在 Windows 11 上看过 `examples/machine-demo`：四样都正常。那次提的意见改了：减少动画时表示“正在进行”的圆环照转。触摸屏、手机、Metal、GLES3 上未测试。
 
-## 17. 合并前要在别处跑的
+## 17. 在别处跑过的，和合并前还要跑的
 
-这些在写代码的机器上不能跑（会开窗口、没有那个系统），或者那时负责人在用电脑。
+下面都是架构师 2026-12-30 跑的；之后的提交只在写代码的 Windows 机器上跑过相关的用例。
 
-**真窗口（Windows，会开隐藏的或很小的窗口）**，在 `b-ho` 里：
+**跑过的**
 
-| 命令 | 看什么 |
-|---|---|
-| `ctest -R "^gpu\.(d3d11\|d3d12\|vulkan)$"` | 含 `gpu.<后端>.swapchain_color_space`，没有跑过 |
-| `lnv_app_tests --filter conformance.app.color`、`--filter conformance.app.material` | 没有跑过 |
-| `ctest -R "^(platform\.window_material\|platform\.window_color\|conformance\.platform\|conformance\.app)$"` | 窗口颜色和材质的整套 |
-| `lnv_gallery_tests --filter app.gallery.multi_window_10` | 十个窗口 |
-| `bench-frame-parts --window --backend d3d11`，再 `d3d12`；加 `--stall 50` 各再跑一遍 | Present 的 P99 不到 1.5 毫秒（§15）。会依次开五个窗口，负责人方便时跑 |
-
-**参考图**：用 `python tools/golden/update.py <构建目录> <用例前缀…>` 画，画完逐张看。画廊的用 `LNV_GOLDEN_UPDATE=1 lnv_gallery_tests app.gallery.golden.metal`。
-
-| 后端 | 没有的 | 要重画的 |
+| 哪里 | 提交 | 结果 |
 |---|---|---|
-| GLES3（Linux 上的 GL 3.3 用同一套；`LNV_TEST_GLES3_REQUIRED=1`） | `r2d_wide_100`、`ui_glass_dark_100`、`ui_glass_light_125`、`ui_machine_release_100`、`ui_machine_states_125`、`ui_wide_accent`、`v3d_layers_100`、`v3d_plain_100`、`v3d_plain_125` | `r2d_v2_100`、`_125`、`_150`、`_200`（KI-2246、KI-2248 改了描边） |
-| Metal（`macos-clang-debug`） | 上面九张，加 `ui_tilt_light_125`、`gallery_3d_100`、`gallery_color_100`、`gallery_motion_100`、`gallery_svg_100`、`gallery_svg_dark_125` | 同上四张 |
+| Windows，真的显示器 | `4b376a05c` | `gpu.d3d11.`、`gpu.d3d12.` 整组（含 `swapchain_color_space`）、`conformance.app.color`、`conformance.app.material`、`platform.window_material`、`platform.window_color`：0 失败。真窗口的 Present 见 §15 |
+| Linux（WSL2，lavapipe；GCC release，Clang debug、ASan、TSan；X11、Wayland、GLES3 开窗口、MPRIS、SDK 安装） | `4df2eb804` | 查出的都改了，**改完以后还没有重跑**：3D 视图的采样数、释放后读一次、空指针取下标、KI-2143、SVG 的符号检查、两处测试里次序不定的随机数、三条没有登记的用例。没有我们的数据竞争 |
+| macOS | `177b07468`，警告不当错误 | 查出的都改了，**改完以后还没有重跑**：编辑器里 `machine` 误报 `LNVL3015`、没有用到的函数（界面参考图漏了后端）、`app.window_color` 的假设备 |
+| Android 平板（Adreno 650，Android 13，只有 GLES 3） | `037318a0c` | KI-2254 改了，架构师在平板上试过；KI-2255 登记了，没有改；测试自己的问题改了，**改完以后还没有重跑** |
+| Android 手机（Adreno 750，Android 16，Vulkan 和 GLES 3） | `037318a0c` | 同上，除了那两条 |
 
-`golden.gles3.svg_resvg`、`golden.metal.svg_resvg` 和 resvg 的图比，不用画，但是没有跑过。
+两台安卓上还有几张画面和参考图差 1 到 4 级颜色：`warp_turned`、`kept_shapes_linear`、`effects_own_linear`、`text_ex_aligned_and_marks`、`r2d_effects_100`、`ui_text_area_wrap_sel`；`ui_text_effects_dark_125` 里有一行字正好落在半个像素上，取整到了另一边。都是芯片的浮点不同，看不出来，容差不改。`ui.text.drawn_in_every_widget` 的 `VideoView` 多半也是（桌面上那里差 1 级，两个像素），用例现在会说出差多少、在哪里，下次在手机上跑时看一眼。
 
-**macOS**：整套 `ctest --preset macos-clang-debug`。这个分支加的着色器（广色域的画布和输出、视频的色调映射、玻璃的 `legible` 和 `magnify`）在 Metal 上只生成过。硬件解码：`hvcC` 认出 10 位以后会改要 10 位输出，没有试过。
+参考图：GLES3 的 14 张、Metal 的 20 张都收了，和 Vulkan 的比过，差超过 2 级的像素最多 9 个（`ui_tilt_light_125`）。这一段新加的图里只缺一张：GLES3 的 `ui_progress_calm_125`（那次跑 Linux 以后才加的）。
 
-**Linux**：整套 `ctest --preset linux-gcc-release`、`linux-clang-debug`、`linux-clang-asan`、`linux-clang-tsan`（窗口用例在 Xvfb 和 Weston 里各一次，和 CI 一样）。
+**合并前还要跑的**
 
-**Android**：交叉编译 `android-arm64-debug`；真机上的 `Viewport3D` 触摸、液态玻璃和滤镜的速度归大段二。
+| 哪里 | 命令 |
+|---|---|
+| Windows，会开窗口 | `ctest -R "^gpu\.vulkan$"`、`ctest -R "^(conformance\.platform\|conformance\.app)$"`、`lnv_gallery_tests --filter app.gallery.multi_window_10` |
+| Linux | 整套 `ctest --preset linux-gcc-release`、`linux-clang-debug`、`linux-clang-asan`、`linux-clang-tsan`（窗口用例在 Xvfb 和 Weston 里各一次，和 CI 一样） |
+| macOS | 整套 `ctest --preset macos-clang-debug`、`macos-clang-release`。`golden.metal.ui_progress_begun`、`golden.metal.ui_every_frame` 是新加的，没有跑过。硬件解码 10 位输出没有试过 |
+| GLES3 | 先画参考图 `ui_progress_calm_125`（`python tools/golden/update.py <构建目录> golden.gles3.ui_progress_calm`，要 `LNV_TEST_GLES3_REQUIRED=1`）；`golden.gles3.ui_progress_begun`、`golden.gles3.ui_every_frame` 是新加的，没有跑过 |
+| Android | 两台整套。`Viewport3D` 的触摸、液态玻璃和滤镜的速度归大段二 |
 
-**看样子**（负责人）：`accept\color-demo.exe`、`svg-demo.exe`、`model-viewer.exe`、`machine-demo.exe`，都只编译，没有启动过。
+**看样子**（负责人）：`accept\model-viewer.exe`、`machine-demo.exe` 2026-12-30 看过，提的意见都改了。`color-demo.exe`、`svg-demo.exe` 只编译过，没有启动过。
