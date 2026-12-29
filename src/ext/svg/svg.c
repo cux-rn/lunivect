@@ -74,7 +74,7 @@ void *lnv_svg_add_(SvgDoc *d, LnvVec *v, size_t n)
         (void)lnv_svg_fail_(d, r, "there is no memory left", SVG_NONE);
         return NULL;
     }
-    return (unsigned char *)v->data + first * v->elem_size;
+    return v->data != NULL ? (unsigned char *)v->data + first * v->elem_size : NULL; /* none of none has no address */
 }
 
 void *lnv_svg_keep_(SvgDoc *d, LnvVec *v, size_t n)
