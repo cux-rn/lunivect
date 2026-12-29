@@ -1,0 +1,453 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "<redacted>/b-hor",
+   "--out",
+   "<redacted>/bench3d",
+   "--suites",
+   "r3dmodel,r3dvoxel",
+   "--render3d-backend",
+   "d3d11"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-29T10:13:03Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2147)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Teclast CoolFlash (unspecified)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2147)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2302.0%",
+     "(other) 10.3%",
+     "System 8.5%",
+     "msedgewebview2.exe 6.8%",
+     "(other) 5.1%",
+     "(other) 4.3%",
+     "WmiPrvSE.exe 4.3%",
+     "svchost.exe 3.4%",
+     "dwm.exe 2.6%",
+     "msedgewebview2.exe 2.6%",
+     "(other) 1.7%",
+     "(other) 1.7%",
+     "(other) 1.7%",
+     "(other) 1.7%",
+     "(other) 0.9%",
+     "(other) 0.9%",
+     "NVDisplay.Container.exe 0.9%",
+     "(other) 0.9%",
+     "(other) 0.9%",
+     "(other) 0.9%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "31128a29fff9fc16eecdafd8d689171fbbfab9f0",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "audio",
+     "core",
+     "game2d",
+     "gpu",
+     "image",
+     "inspect",
+     "layout",
+     "media",
+     "model_import",
+     "platform",
+     "render2d",
+     "render3d",
+     "scene3d",
+     "svg",
+     "text",
+     "ui",
+     "viewport3d"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "--render3d-backend"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "not_measured": "offscreen render target (no swapchain)"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "offscreen, 2560x1440 px",
+    "source": "bench-render3d target"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-R3D-MODEL",
+   "subject": {
+    "program": "bench-render3d (model)",
+    "path": "bench-render3d.exe",
+    "arguments": [
+     "--scene",
+     "model",
+     "--width",
+     "2560",
+     "--height",
+     "1440",
+     "--frames",
+     "2000",
+     "--warmup",
+     "60",
+     "--seconds",
+     "8",
+     "--backend",
+     "d3d11"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target: Viewport3D as large as the picture in a UI with some panels: 100 rings of 5,000 triangles in 5 PBR materials, a sky as light, a sun with one shadow cascade of 2048 pixels, tone mapping, 4 samples; the camera turns in every frame. 60 warm-up frames, then 2000 measured ones (at most 2000 or 8 s)",
+   "metrics": [
+    {
+     "name": "frame_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 2000,
+      "min": 0.8301,
+      "p50": 1.09215,
+      "p95": 1.27651,
+      "p99": 1.382328,
+      "max": 1.5841,
+      "mean": 1.107926,
+      "stdev": 0.087021,
+      "p50_ci95": [
+       1.0892,
+       1.094951
+      ]
+     },
+     "raw": "2026-12-29-render3d-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-31128a29fff9/bench-render3d-model.csv",
+     "source": "bench-render3d --csv: from the end of one frame to the end of the next, two on their way, no screen to wait for"
+    },
+    {
+     "name": "cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 2000,
+      "min": 0.0791,
+      "p50": 0.1379,
+      "p95": 0.236645,
+      "p99": 0.303809,
+      "max": 0.4321,
+      "mean": 0.14988,
+      "stdev": 0.045641,
+      "p50_ci95": [
+       0.1353,
+       0.139554
+      ]
+     },
+     "raw": "2026-12-29-render3d-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-31128a29fff9/bench-render3d-model.csv",
+     "source": "bench-render3d --csv: recording and handing over one frame, without waiting for the GPU"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 2000,
+      "min": 1.062592,
+      "p50": 1.081264,
+      "p95": 1.273907,
+      "p99": 1.318922,
+      "max": 1.4848,
+      "mean": 1.100525,
+      "stdev": 0.058736,
+      "p50_ci95": [
+       1.08032,
+       1.081344
+      ]
+     },
+     "raw": "2026-12-29-render3d-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-31128a29fff9/bench-render3d-model.csv",
+     "source": "bench-render3d --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "draw_calls",
+     "unit": "count",
+     "value": 5,
+     "source": "max LnvR3dStats::draw_calls per frame, of the picture"
+    },
+    {
+     "name": "shadow_draw_calls",
+     "unit": "count",
+     "value": 1,
+     "source": "max LnvR3dStats::shadow_draw_calls per frame, of the shadow maps"
+    },
+    {
+     "name": "triangles",
+     "unit": "count",
+     "value": 500000,
+     "source": "max LnvR3dStats::triangles per frame, of the picture, without those of the shadow maps"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 0,
+     "source": "LnvTrackingAllocator allocations in all measured frames (01-budget section 5: 0)"
+    },
+    {
+     "name": "video_memory_local_mib",
+     "unit": "MiB",
+     "value": 260.914,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL), no swap chain"
+    }
+   ]
+  },
+  {
+   "id": "B-R3D-VOXEL",
+   "subject": {
+    "program": "bench-render3d (voxel)",
+    "path": "bench-render3d.exe",
+    "arguments": [
+     "--scene",
+     "voxel",
+     "--width",
+     "2560",
+     "--height",
+     "1440",
+     "--frames",
+     "2000",
+     "--warmup",
+     "60",
+     "--seconds",
+     "8",
+     "--backend",
+     "d3d11"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target: fixed landscape of 16 x 16 chunks of 16 x 16 columns up to 128 blocks high, one mesh per chunk with the faces that touch the air, one 64 x 64 texture, a sun with two shadow cascades of 2048 pixels, sky, fog and FXAA drawn with Render3D, and a HUD drawn with Render2D; the camera flies along one side. Nothing is loaded or built while it runs. 60 warm-up frames, then 2000 measured ones (at most 2000 or 8 s)",
+   "metrics": [
+    {
+     "name": "frame_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 2000,
+      "min": 0.6214,
+      "p50": 1.01895,
+      "p95": 1.252285,
+      "p99": 1.416145,
+      "max": 2.2045,
+      "mean": 1.035661,
+      "stdev": 0.122333,
+      "p50_ci95": [
+       1.015,
+       1.023251
+      ]
+     },
+     "raw": "2026-12-29-render3d-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-31128a29fff9/bench-render3d-voxel.csv",
+     "source": "bench-render3d --csv: from the end of one frame to the end of the next, two on their way, no screen to wait for"
+    },
+    {
+     "name": "cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 2000,
+      "min": 0.4966,
+      "p50": 0.6154,
+      "p95": 0.775625,
+      "p99": 0.919001,
+      "max": 1.5671,
+      "mean": 0.63348,
+      "stdev": 0.090209,
+      "p50_ci95": [
+       0.6118,
+       0.619251
+      ]
+     },
+     "raw": "2026-12-29-render3d-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-31128a29fff9/bench-render3d-voxel.csv",
+     "source": "bench-render3d --csv: recording and handing over one frame, without waiting for the GPU"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 2000,
+      "min": 0.968704,
+      "p50": 1.014528,
+      "p95": 1.182763,
+      "p99": 1.258443,
+      "max": 1.358848,
+      "mean": 1.025831,
+      "stdev": 0.058655,
+      "p50_ci95": [
+       1.012736,
+       1.016609
+      ]
+     },
+     "raw": "2026-12-29-render3d-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-31128a29fff9/bench-render3d-voxel.csv",
+     "source": "bench-render3d --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "draw_calls",
+     "unit": "count",
+     "value": 256,
+     "source": "max LnvR3dStats::draw_calls per frame, of the picture"
+    },
+    {
+     "name": "shadow_draw_calls",
+     "unit": "count",
+     "value": 274,
+     "source": "max LnvR3dStats::shadow_draw_calls per frame, of the shadow maps"
+    },
+    {
+     "name": "triangles",
+     "unit": "count",
+     "value": 224420,
+     "source": "max LnvR3dStats::triangles per frame, of the picture, without those of the shadow maps"
+    },
+    {
+     "name": "steady_state_heap_allocs",
+     "unit": "count",
+     "value": 1,
+     "source": "LnvTrackingAllocator allocations in all measured frames (01-budget section 5: 0)"
+    },
+    {
+     "name": "video_memory_local_mib",
+     "unit": "MiB",
+     "value": 163.477,
+     "source": "DXGI IDXGIAdapter3::QueryVideoMemoryInfo (DXGI_MEMORY_SEGMENT_GROUP_LOCAL), no swap chain"
+    },
+    {
+     "name": "chunk_update_ms",
+     "not_measured": "the landscape is fixed; building and loading chunks is the game's own"
+    }
+   ]
+  }
+ ]
+}

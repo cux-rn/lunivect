@@ -432,7 +432,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：控件的四后端 Golden 通过，例子能编译；`B-R3D-MODEL` 与 `B-R3D-VOXEL` 纳入 `bench.py` 且自测通过；DockSpace 内拖拽缩放无闪烁。
 - **测试要求**：`Viewport3D` 交互/大小在变/多视口共享/场景先销毁测试与四后端 Golden、基准报告 Schema 校验。
 - **需负责人亲自做的部分**：① Khronos glTF 示例模型集与参考查看器人工目视对比；② R1 与 R2 设备上实测 `B-R3D-MODEL` 与 `B-R3D-VOXEL` 并审批预算定稿（并入 `TR-VAL-01`）。
-- **尺寸**：M · **状态**：`in progress`
+- **尺寸**：M · **状态**：`implemented (untested on macOS, Android, iOS)`
 
 ---
 

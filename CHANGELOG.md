@@ -59,6 +59,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - A renderer keeps the textures of three sizes: views of different sizes no longer make them again in every frame.
   - A second finger on a control that turns with one finger begins a pinch.
   - What asks for another frame while a floating window is drawn is no longer forgotten.
+  - Added `bench-render3d` and the suites `r3dmodel` and `r3dvoxel` of `tools/bench/bench.py`, which has the new option `--quiet-file`.
   - Added `examples/model-viewer`: a `.glb`, `.gltf` or `.obj` file that is dropped into the window.
 - Popups, the window of the input method and screen readers now also follow the `transform` of a control and of what it is in; until now they used the place without it.
 - Fixes that change what is seen or heard of existing programs (KI-2069, 2081, 2116, 2151, 2176, 2178, 2230, 2237):

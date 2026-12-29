@@ -54,6 +54,8 @@
 | B-RHYTHM | 音游 | 5 分钟高密度谱面自动演奏 | 帧时间、掉帧、判定时间误差 |
 | B-SOAK | 长稳 | Studio/播放器 8–72 小时 | 工作集斜率、句柄、GPU 对象、欠载 |
 | B-EMBED | 嵌入开销 | D3D11 宿主中叠加 UI 与不叠加的差值 | 额外 CPU/GPU 时间 |
+| B-R3D-MODEL | 三维视图 | `bench-render3d --scene model`：`Viewport3D` 铺满画面，50 万三角形、100 个实例、5 种材质、天空光、一级阴影，镜头一直转 | 一帧的时间、CPU、GPU、绘制调用、显存、分配次数 |
+| B-R3D-VOXEL | 方块世界 | `bench-render3d --scene voxel`：256 个区块的固定地形、两级阴影、天空、雾、FXAA，上面用 Render2D 画 HUD，镜头一直飞 | 同上 |
 
 ## 5. 报告格式
 

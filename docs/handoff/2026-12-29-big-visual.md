@@ -163,3 +163,10 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - 体积在 RFC-0024 §5.9。
 - 故意改坏 31 处，用例发现 28 处；剩下的两处是等价的改动，一处（新建纹理以后画失败才漏一张纹理）没有用例。
 - `examples/model-viewer` 只编译，没有启动过。真的手机、触摸屏、DockSpace 里拖动时的样子未测试。
+
+## 14. 三维的基准，和它查出来的错（`T6-VAL-01`）
+
+- `bench-render3d` 画两个自己生成的场景；`bench.py --suites r3dmodel,r3dvoxel`，每项最多 8 秒。`--quiet-file`（或环境变量 `LNV_BENCH_QUIET_FILE`）指的文件存在时什么都不量，返回 3。`--picture` 存下最后一帧，看得见量的是什么。
+- R1、2560 × 1440：两个场景每帧 P99 都在 1.5 毫秒以内（`docs/performance/01-budget.md` §5.3）。核显、手机、Metal 未测。
+- **查出一个错**：`Viewport3D` 在 Release 里可能一帧都不画。它拿没有填 `size` 的结构去问显卡的能力，答案看栈上碰巧有什么；MSVC 的 Debug 会把栈填成能用的值，所以测试全过。已修。`check_repo.py` 第 22 条看着这种写法，另外两个测试文件里也查到同样的。
+- 因此这一轮在 Release 里也跑了：界面 1719 项、Render2D 568 项、图片 67 项、参考图 403 项、三维 61 项，0 失败。以后每一节做完都在 Release 里跑一遍相关的测试。
