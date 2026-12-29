@@ -24,6 +24,7 @@
 - [drawing](docs/api/reference/drawing.md): Public C API reference for `drawing`.
 - [ext_model_import](docs/api/reference/ext_model_import.md): Public C API reference for `ext_model_import`.
 - [ext_svg](docs/api/reference/ext_svg.md): Public C API reference for `ext_svg`.
+- [ext_viewport3d](docs/api/reference/ext_viewport3d.md): Public C API reference for `ext_viewport3d`.
 - [game2d](docs/api/reference/game2d.md): Public C API reference for `game2d`.
 - [gpu](docs/api/reference/gpu.md): Public C API reference for `gpu`.
 - [image](docs/api/reference/image.md): Public C API reference for `image`.
@@ -93,6 +94,7 @@
 - [Tooltip](docs/api/widgets/Tooltip.md): Transient non-focusable overlay label displaying explanatory text near a hovered target.
 - [TreeView](docs/api/widgets/TreeView.md): Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.
 - [VideoView](docs/api/widgets/VideoView.md): Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay.
+- [Viewport3D](docs/api/widgets/Viewport3D.md): A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).
 - [Window](docs/api/widgets/Window.md): Top-level window content host supporting title metadata and custom chrome framing.
 - [AnimatedImage](docs/api/widgets/AnimatedImage.md): Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support.
 - [EffectText](docs/api/widgets/EffectText.md): Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long.

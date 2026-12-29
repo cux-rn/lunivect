@@ -1345,6 +1345,26 @@ const LnvMetaClassDesc_ lnv_meta_widget_video_view_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_viewport3d_controller_vals_[] = { "none", "orbit", "panZoom" };
+static const char *const lnv_meta_viewport3d_render_mode_vals_[] = { "onDemand", "continuous" };
+static const LnvPropertyDesc lnv_meta_viewport3d_props_[] = {
+    { "controller", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_viewport3d_controller_vals_, 3u, -INFINITY, INFINITY },
+    { "renderMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_viewport3d_render_mode_vals_, 2u, -INFINITY, INFINITY },
+    { "msaaSamples", LNV_VALUE_INT32, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, 8.0f },
+};
+const LnvMetaClassDesc_ lnv_meta_widget_viewport3d_ = {
+    (uint32_t)sizeof(LnvMetaClassDesc_),
+    "Viewport3D",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_viewport3d_props_, 3u,
+    NULL, 0u,
+    0u,
+    LNV_ROLE_GRAPH,
+    true,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_window_props_[] = {
     { "title", LNV_VALUE_STRING, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
 };
@@ -1463,11 +1483,12 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
     { LNV_WIDGET_TREE_VIEW, &lnv_meta_widget_tree_view_ },
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
+    { LNV_WIDGET_VIEWPORT3D, &lnv_meta_widget_viewport3d_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
     { LNV_WIDGET_ANIMATED_IMAGE, &lnv_meta_widget_animated_image_ },
     { LNV_WIDGET_EFFECT_TEXT, &lnv_meta_widget_effect_text_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 57u;
+const uint32_t lnv_meta_builtin_widget_count_ = 58u;
 
 #ifndef LNV_META_EVENT_DEFINED_
 #define LNV_META_EVENT_DEFINED_

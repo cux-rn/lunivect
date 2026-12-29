@@ -73,6 +73,7 @@ foreach(_lnv_comp IN ITEMS
         Scene3D
         ExtModelImport
         ExtSvg
+        ExtViewport3D
         Lunivect)
     if(TARGET Lunivect::${_lnv_comp})
         set(Lunivect_${_lnv_comp}_FOUND TRUE)
@@ -85,6 +86,9 @@ if(TARGET Lunivect::ExtModelImport AND NOT TARGET Lunivect::Ext::ModelImport)
 endif()
 if(TARGET Lunivect::ExtSvg AND NOT TARGET Lunivect::Ext::Svg)
     add_library(Lunivect::Ext::Svg ALIAS Lunivect::ExtSvg)
+endif()
+if(TARGET Lunivect::ExtViewport3D AND NOT TARGET Lunivect::Ext::Viewport3D)
+    add_library(Lunivect::Ext::Viewport3D ALIAS Lunivect::ExtViewport3D)
 endif()
 unset(_lnv_comp)
 

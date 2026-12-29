@@ -469,6 +469,7 @@ typedef struct LnvUiClassEntry_ {
     bool focusable;
     bool uses_builtin_strs;
     bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
+    bool pinches;                /* `event` takes a pinch, also when one of the fingers drags it already */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
     /* The UI has other fonts, and the program can free those from before after the next lnv_ui_update; NULL: none. For a widget
@@ -1291,7 +1292,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 24u
+#define LNV_UI_BUILTIN_STR_COUNT_ 26u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1409,6 +1410,7 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_particle_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tilt_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_glass_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_viewport3d_; /* registered by Ext::Viewport3D */
 extern const LnvMetaClassDesc_ lnv_meta_widget_mirror_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
@@ -1708,6 +1710,7 @@ void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ 
 void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
                                bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
+void lnv_uireg_set_pinches_(LnvUi *ui, LnvWidgetClassId id);
 /* For touch_part: a widget that is only around other things; one that follows a finger sideways. */
 bool lnv_uitouch_no_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
 bool lnv_uitouch_part_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);

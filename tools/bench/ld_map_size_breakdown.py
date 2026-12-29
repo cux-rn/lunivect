@@ -42,6 +42,8 @@ MODULE_ORDER = [
     "Lunivect::Render3D",
     "Lunivect::Scene3D",
     "Lunivect::ModelImport",
+    "Lunivect::Ext::Svg",
+    "Lunivect::Ext::Viewport3D",
     "Lunivect::Game2D",
     "Lunivect::Media",
     "Lunivect::Audio",
@@ -169,6 +171,10 @@ def classify_object(in_sec: str, obj_path: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Scene3D", None
     if "src/ext/model_import/" in low or "src/model_import/" in low or "lunivect_model_import" in arch_l:
         return "Lunivect::ModelImport", None
+    if "src/ext/svg/" in low or "lunivect_ext_svg" in arch_l:
+        return "Lunivect::Ext::Svg", None
+    if "src/ext/viewport3d/" in low or "lunivect_ext_viewport3d" in arch_l:
+        return "Lunivect::Ext::Viewport3D", None
     if "src/game2d/" in low or "lunivect_game2d" in arch_l:
         return "Lunivect::Game2D", None
     if "src/media/" in low or "lunivect_media" in arch_l:

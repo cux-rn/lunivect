@@ -59,6 +59,7 @@
     "Tooltip",
     "TreeView",
     "VideoView",
+    "Viewport3D",
     "Window",
     "AnimatedImage",
     "EffectText"
@@ -1335,6 +1336,22 @@
         "subtitleColor",
         "subtitleBackground",
         "subtitleMarginBottom"
+      ],
+      "events": [],
+      "states": []
+    },
+    "Viewport3D": {
+      "id": 58,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": true,
+      "summary": "A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).",
+      "properties": [
+        "controller",
+        "renderMode",
+        "msaaSamples"
       ],
       "events": [],
       "states": []

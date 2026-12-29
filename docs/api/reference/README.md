@@ -12,13 +12,14 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [scene3d](scene3d.md) | `scene3d.h` | 34 |
 | [ext_model_import](ext_model_import.md) | `ext/model_import.h` | 5 |
 | [ext_svg](ext_svg.md) | `ext/svg.h` | 3 |
+| [ext_viewport3d](ext_viewport3d.md) | `ext/viewport3d.h` | 9 |
 | [text](text.md) | `text.h` | 38 |
 | [animation](animation.md) | `animation.h` | 59 |
 | [audio](audio.md) | `audio.h` | 46 |
 | [media](media.md) | `media.h`, `media_ui.h` | 72 |
 | [platform](platform.md) | `collate.h`, `folders.h`, `fs_watch.h`, `hotkeys.h`, `media_controls.h`, `platform.h`, `platform_android.h` | 127 |
 | [image](image.md) | `image.h`, `image_provider.h`, `image_ui.h` | 32 |
-| [ui](ui.md) | `ui.h`, `ui_custom.h`, `ui_drag.h`, `ui_pickers.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 381 |
+| [ui](ui.md) | `ui.h`, `ui_custom.h`, `ui_drag.h`, `ui_pickers.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 382 |
 | [inspect](inspect.md) | `inspect.h` | 1 |
 | [layout](layout.md) | `layout.h` | 20 |
 | [app](app.md) | `app.h` | 42 |

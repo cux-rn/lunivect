@@ -1537,7 +1537,7 @@ The class goes on where its base class ends: both have their own state, each cal
 written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
 and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
 built-in ones without a state, and for AnimatedImage, Button, EffectText, GlassView, ListView, MirrorView, ParticleView,
-ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView.
+ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView, TreeView and Viewport3D.
 Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
 one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
 even that way: put one inside of the widget.
@@ -3506,6 +3506,13 @@ Document tabs (RFC-0028 §8.1): appended to accessible description
 ```
 
 Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4)
+
+```c
+#define LNV_UI_STR_VIEW_TURNS    24u /* "The arrow keys turn it" — `controller` is orbit */
+#define LNV_UI_STR_VIEW_MOVES    25u /* "The arrow keys move it" — panZoom */
+```
+
+Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no other
 
 ```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
@@ -7300,6 +7307,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TILT_VIEW 55u
 #define LNV_WIDGET_MIRROR_VIEW 56u
 #define LNV_WIDGET_GLASS_VIEW 57u
+#define LNV_WIDGET_VIEWPORT3D 58u
 ```
 
 ### Built-in property IDs
@@ -7524,6 +7532,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_GLASS_MERGE 227u /* Float · GlassView */
 #define LNV_PROP_GLASS_STYLE 228u /* Enum · GlassView */
 #define LNV_PROP_GLASS_POINTER_LIGHT 229u /* Bool · GlassView */
+#define LNV_PROP_CONTROLLER 230u /* Enum · Viewport3D */
+#define LNV_PROP_RENDER_MODE 231u /* Enum · Viewport3D */
+#define LNV_PROP_MSAA_SAMPLES 232u /* Int32 · Viewport3D */
 ```
 
 ### Built-in enum property values
@@ -7537,6 +7548,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ACCESSIBLE_HIDDEN_NONE 0u
 #define LNV_PROP_ACCESSIBLE_HIDDEN_SELF 1u
 #define LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE 2u
+#define LNV_PROP_CONTROLLER_NONE 0u
+#define LNV_PROP_CONTROLLER_ORBIT 1u
+#define LNV_PROP_CONTROLLER_PAN_ZOOM 2u
 #define LNV_PROP_CROSS_ALIGN_STRETCH 0u
 #define LNV_PROP_CROSS_ALIGN_START 1u
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u
@@ -7586,6 +7600,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
 #define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
+#define LNV_PROP_RENDER_MODE_ON_DEMAND 0u
+#define LNV_PROP_RENDER_MODE_CONTINUOUS 1u
 #define LNV_PROP_SCROLL_BAR_STYLE_AUTO 0u
 #define LNV_PROP_SCROLL_BAR_STYLE_CLASSIC 1u
 #define LNV_PROP_SCROLL_BAR_STYLE_OVERLAY 2u
@@ -8277,6 +8293,18 @@ LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);
 ```
 
 Register the built-in `VideoView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_viewport3d`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui);
+```
+
+Register the built-in `Viewport3D` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.

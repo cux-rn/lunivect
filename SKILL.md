@@ -1067,6 +1067,7 @@ python tools/checks/check_repo.py
 | `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
 | `TreeView` | `LNV_WIDGET_TREE_VIEW` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
+| `Viewport3D` | `LNV_WIDGET_VIEWPORT3D` | `Control` | `lnv_ui_register_widget_viewport3d` | `display` | `none` | yes | A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D). |
 | `Window` | `LNV_WIDGET_WINDOW` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
 | `AnimatedImage` | `LNV_WIDGET_ANIMATED_IMAGE` | `Image` | `lnv_ui_register_widget_animated_image` | `display` | `none` | no | Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support. |
 | `EffectText` | `LNV_WIDGET_EFFECT_TEXT` | `Text` | `lnv_ui_register_widget_effect_text` | `display` | `none` | no | Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long. |
@@ -1143,6 +1144,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `drawing` | `lunivect/drawing.h` | 10 | 5 |
 | `ext_model_import` | `lunivect/ext/model_import.h` | 5 | 2 |
 | `ext_svg` | `lunivect/ext/svg.h` | 3 | 4 |
+| `ext_viewport3d` | `lunivect/ext/viewport3d.h` | 9 | 3 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 111 | 104 |
 | `image` | `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h` | 32 | 29 |
@@ -1154,4 +1156,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 34 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 381 | 179 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 382 | 179 |

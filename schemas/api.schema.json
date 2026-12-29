@@ -8301,6 +8301,85 @@
         }
       ]
     },
+    "ext_viewport3d": {
+      "headers": [
+        "lunivect/ext/viewport3d.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_viewport3d_bind",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_bind(LnvUi *ui, LnvNode node, LnvScene3D *scene_or_null, LnvS3dNode camera_or_zero);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_set_config",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_set_config(LnvUi *ui, LnvNode node, const LnvViewport3DConfig *config);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_set_render_hook",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_set_render_hook(LnvUi *ui, LnvNode node, LnvViewport3DRenderHook hook_or_null, void *user);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_invalidate",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_invalidate(LnvUi *ui, LnvNode node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_set_orbit",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_set_orbit(LnvUi *ui, LnvNode node, const LnvViewport3DOrbit *orbit, bool animate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_get_orbit",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_get_orbit(const LnvUi *ui, LnvNode node, LnvViewport3DOrbit *out_orbit);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_set_camera",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_set_camera(LnvUi *ui, LnvNode node, const LnvR3dCamera *camera);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_get_camera",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_get_camera(const LnvUi *ui, LnvNode node, LnvR3dCamera *out_camera);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_viewport3d_fit_bounds",
+          "header": "lunivect/ext/viewport3d.h",
+          "signature": "LNV_API LnvResult lnv_viewport3d_fit_bounds(LnvUi *ui, LnvNode node, LnvR3dBounds world_bounds, bool animate);",
+          "stability": "experimental"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvViewport3DOrbit",
+          "header": "lunivect/ext/viewport3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvViewport3DRenderHook",
+          "header": "lunivect/ext/viewport3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvViewport3DConfig",
+          "header": "lunivect/ext/viewport3d.h",
+          "stability": "experimental"
+        }
+      ],
+      "constants": []
+    },
     "game2d": {
       "headers": [
         "lunivect/game2d.h"
@@ -21938,6 +22017,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_ui_register_widget_viewport3d",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_window",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);",
@@ -24721,6 +24806,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_VIEW_TURNS",
+          "header": "lunivect/ui.h",
+          "value": "24u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_VIEW_MOVES",
+          "header": "lunivect/ui.h",
+          "value": "25u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
@@ -25678,6 +25775,12 @@
           "name": "LNV_WIDGET_GLASS_VIEW",
           "header": "lunivect/ui_widgets.h",
           "value": "57u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_VIEWPORT3D",
+          "header": "lunivect/ui_widgets.h",
+          "value": "58u",
           "stability": "stable"
         },
         {
@@ -26995,6 +27098,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_CONTROLLER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "230u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_RENDER_MODE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "231u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MSAA_SAMPLES",
+          "header": "lunivect/ui_widgets.h",
+          "value": "232u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -27038,6 +27159,24 @@
         },
         {
           "name": "LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CONTROLLER_NONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CONTROLLER_ORBIT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_CONTROLLER_PAN_ZOOM",
           "header": "lunivect/ui_widgets.h",
           "value": "2u",
           "stability": "stable"
@@ -27334,6 +27473,18 @@
           "name": "LNV_PROP_PLACEMENT_BOTTOM_CENTER",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_RENDER_MODE_ON_DEMAND",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_RENDER_MODE_CONTINUOUS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
           "stability": "stable"
         },
         {

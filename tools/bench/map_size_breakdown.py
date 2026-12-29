@@ -47,6 +47,8 @@ MODULE_ORDER = [
     "Lunivect::Render3D",
     "Lunivect::Scene3D",
     "Lunivect::ModelImport",
+    "Lunivect::Ext::Svg",
+    "Lunivect::Ext::Viewport3D",
     "Lunivect::Game2D",
     "Lunivect::Media",
     "Lunivect::Audio",
@@ -66,6 +68,8 @@ MODULE_ORDER = [
 
 _DIR_TO_MODULE: Dict[str, str] = {
     "ext/model_import": "Lunivect::ModelImport",
+    "ext/svg": "Lunivect::Ext::Svg",
+    "ext/viewport3d": "Lunivect::Ext::Viewport3D",
     "gpu/vulkan": "GPU: Vulkan (vulkan.c + volk + VMA)",
     "gpu/d3d12": "GPU: D3D12",
     "gpu/gles3": "GPU: GLES3",
@@ -259,6 +263,10 @@ def classify_symbol(sym_name: str, obj_spec: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Scene3D", None
     if lib_l == "lunivect_model_import":
         return "Lunivect::ModelImport", None
+    if lib_l == "lunivect_ext_svg":
+        return "Lunivect::Ext::Svg", None
+    if lib_l == "lunivect_ext_viewport3d":
+        return "Lunivect::Ext::Viewport3D", None
     if lib_l == "lunivect_game2d":
         return "Lunivect::Game2D", None
     if lib_l == "lunivect_media":

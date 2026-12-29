@@ -74,6 +74,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"TiltView", LNV_WIDGET_TILT_VIEW},
     {"MirrorView", LNV_WIDGET_MIRROR_VIEW},
     {"GlassView", LNV_WIDGET_GLASS_VIEW},
+    {"Viewport3D", LNV_WIDGET_VIEWPORT3D},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -290,6 +291,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"glassMerge", LNV_PROP_GLASS_MERGE},
     {"glassStyle", LNV_PROP_GLASS_STYLE},
     {"glassPointerLight", LNV_PROP_GLASS_POINTER_LIGHT},
+    {"controller", LNV_PROP_CONTROLLER},
+    {"renderMode", LNV_PROP_RENDER_MODE},
+    {"msaaSamples", LNV_PROP_MSAA_SAMPLES},
     {"rotateX", LNV_PROP_ROTATE_X},
     {"rotateY", LNV_PROP_ROTATE_Y},
     {"perspective", LNV_PROP_PERSPECTIVE},
@@ -380,6 +384,12 @@ void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
 {
     const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
     if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->touch_part = touch_part;
+}
+
+void lnv_uireg_set_pinches_(LnvUi *ui, LnvWidgetClassId id)
+{
+    const LnvUiClassEntry_ *c = lnv_uireg_class_by_id_(ui, id);
+    if (c != NULL) (*LNV_VEC_AT(&ui->classes, LnvUiClassEntry_ *, c->slot))->pinches = true;
 }
 
 const LnvUiClassEntry_ *lnv_uireg_class_by_slot_(const LnvUi *ui, uint32_t slot)
@@ -1019,6 +1029,7 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
         cls.hooks = base->hooks;
         cls.fonts_changed = base->fonts_changed;
         cls.touch_part = base->touch_part;
+        cls.pinches = base->pinches;
         cls.project = base->project;
         cls.ground = base->ground;
         cls.uses_builtin_strs = base->uses_builtin_strs;
@@ -1198,6 +1209,7 @@ static bool lnv_uireg_is_open_(LnvWidgetClassId id)
     case LNV_WIDGET_MIRROR_VIEW:
     case LNV_WIDGET_GLASS_VIEW:
     case LNV_WIDGET_TREE_VIEW:
+    case LNV_WIDGET_VIEWPORT3D:
         return true;
     default:
         return id >= LNV_UI_CUSTOM_ID_FIRST;
@@ -1228,13 +1240,14 @@ static LnvResult lnv_uireg_extend_(LnvUi *ui, const LnvWidgetClassDesc *desc, co
         if (base->state_size > 0u && !lnv_uireg_is_open_(base->id)) {
             return lnv_uireg_refuse_(ui, LNV_ERR_INVALID_ARGUMENT, desc->name,
                                      "cannot extend '%s'. Of the built-in classes with a state only AnimatedImage, Button, EffectText, "
-                                     "GlassView, ListView, MirrorView, ParticleView, ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView can be extended. Put a %s inside "
+                                     "GlassView, ListView, MirrorView, ParticleView, ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView, TreeView and Viewport3D can be extended. Put a %s inside "
                                      "of the widget instead", base->name, base->name);
         }
         if (base->state_size > 0u) cls->kind = base->kind;
         cls->hooks = base->hooks;
         cls->fonts_changed = base->fonts_changed;
         cls->touch_part = base->touch_part;
+        cls->pinches = base->pinches;
         cls->project = base->project;
         cls->ground = base->ground;
         cls->uses_builtin_strs = base->uses_builtin_strs;

@@ -1135,7 +1135,7 @@ typedef struct LnvEventDesc {
  * written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
  * and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
  * built-in ones without a state, and for AnimatedImage, Button, EffectText, GlassView, ListView, MirrorView, ParticleView,
- * ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView and TreeView.
+ * ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView, TreeView and Viewport3D.
  * Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
  * one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
  * even that way: put one inside of the widget. */
@@ -2600,6 +2600,9 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_TAB_PINNED    22u /* "pinned"     — pinned tab state */
 /* Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4) */
 #define LNV_UI_STR_TAB_POSITION  23u /* "{0} of {1}" — its place in the list, how many there are */
+/* Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no other */
+#define LNV_UI_STR_VIEW_TURNS    24u /* "The arrow keys turn it" — `controller` is orbit */
+#define LNV_UI_STR_VIEW_MOVES    25u /* "The arrow keys move it" — panZoom */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

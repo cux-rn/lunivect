@@ -461,7 +461,7 @@ def find_experimental_only_widget_constants(root, const_names):
         stab = d.get("stability", "stable")
         wname = d.get("name", "")
         if wname:
-            wmacro = "LNV_WIDGET_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", wname).upper()
+            wmacro = "LNV_WIDGET_" + re.sub(r"([a-z]|[0-9](?!D(?![a-z])))([A-Z])", r"\1_\2", wname).upper()
             owners.setdefault(wmacro, set()).add(stab)
         sem = d.get("semantics") or {}
         if sem.get("role"):
@@ -473,10 +473,10 @@ def find_experimental_only_widget_constants(root, const_names):
             pname = prop.get("name", "")
             if not pname:
                 continue
-            pmacro = "LNV_PROP_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", pname).upper()
+            pmacro = "LNV_PROP_" + re.sub(r"([a-z]|[0-9](?!D(?![a-z])))([A-Z])", r"\1_\2", pname).upper()
             owners.setdefault(pmacro, set()).add(stab)
             for v in prop.get("values", []):
-                vmacro = pmacro + "_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", v).upper()
+                vmacro = pmacro + "_" + re.sub(r"([a-z]|[0-9](?!D(?![a-z])))([A-Z])", r"\1_\2", v).upper()
                 owners.setdefault(vmacro, set()).add(stab)
         for ev in d.get("events", []):
             ename = ev.get("name", "")
@@ -484,7 +484,7 @@ def find_experimental_only_widget_constants(root, const_names):
                 continue
             if ename.startswith("on") and len(ename) > 2 and ename[2].isupper():
                 ename = ename[2:]
-            emacro = "LNV_UI_EVENT_" + re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", ename).upper()
+            emacro = "LNV_UI_EVENT_" + re.sub(r"([a-z]|[0-9](?!D(?![a-z])))([A-Z])", r"\1_\2", ename).upper()
             owners.setdefault(emacro, set()).add(stab)
     return sorted(k for k in const_names if k in owners and "stable" not in owners[k])
 

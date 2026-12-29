@@ -67,5 +67,8 @@
 #if defined(LNV_HAS_SVG)
 #  include "lunivect/ext/svg.h"
 #endif
+#if defined(LNV_HAS_VIEWPORT3D)
+#  include "lunivect/ext/viewport3d.h"
+#endif
 
 #endif /* LUNIVECT_H */

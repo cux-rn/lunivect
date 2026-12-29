@@ -56,7 +56,8 @@
     "ParticleView": 54,
     "TiltView": 55,
     "MirrorView": 56,
-    "GlassView": 57
+    "GlassView": 57,
+    "Viewport3D": 58
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -277,7 +278,10 @@
     "glassGroup": 226,
     "glassMerge": 227,
     "glassStyle": 228,
-    "glassPointerLight": 229
+    "glassPointerLight": 229,
+    "controller": 230,
+    "renderMode": 231,
+    "msaaSamples": 232
   },
   "events": {
     "onChange": 256,

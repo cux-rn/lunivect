@@ -17,6 +17,7 @@
     "render3d":         { "target": "Lunivect::Render3D",         "deps": ["gpu"] },
     "scene3d":          { "target": "Lunivect::Scene3D",          "deps": ["render3d", "animation"] },
     "ext_model_import": { "target": "Lunivect::Ext::ModelImport", "deps": ["scene3d"], "optional": ["image"] },
+    "ext_viewport3d":   { "target": "Lunivect::Ext::Viewport3D",  "deps": ["ui", "scene3d"] },
     "ext_svg":          { "target": "Lunivect::Ext::Svg",         "deps": ["render2d"] },
     "inspect":          { "target": "Lunivect::Inspect",          "deps": ["ui"] }
   }

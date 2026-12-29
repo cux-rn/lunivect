@@ -16,6 +16,7 @@
   - [Module drawing](#module-drawing) (10 functions, 5 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module ext_svg](#module-ext_svg) (3 functions, 4 types)
+  - [Module ext_viewport3d](#module-ext_viewport3d) (9 functions, 3 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (111 functions, 104 types)
   - [Module image](#module-image) (32 functions, 29 types)
@@ -27,7 +28,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (34 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (381 functions, 179 types)
+  - [Module ui](#module-ui) (382 functions, 179 types)
 
 ## Error Codes
 
@@ -752,6 +753,14 @@ Source: `include/lunivect/core/base.h`
   - `subtitleColor` (`LNV_PROP_SUBTITLE_COLOR`): `Color` default=`"#FFFFFFFF"` [flags=bindable] — Default subtitle foreground color (overridable by cue inline color spans).
   - `subtitleBackground` (`LNV_PROP_SUBTITLE_BACKGROUND`): `Color` default=`"#000000B3"` [flags=bindable] — Rounded pill background color behind subtitle cues (alpha 0 disables).
   - `subtitleMarginBottom` (`LNV_PROP_SUBTITLE_MARGIN_BOTTOM`): `Float` default=`24.0` [min=0.0; max=256.0; flags=bindable] — Default bottom margin in DIP for cues without an explicit line percentage.
+
+### Viewport3D (`LNV_WIDGET_VIEWPORT3D` = 58)
+- Base: `Control` | Category: `display` | Content: `none` | Focusable: `true` | Abstract: `false`
+- Summary: A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).
+- Own properties:
+  - `controller` (`LNV_PROP_CONTROLLER`): `Enum` default=`"orbit"` [values=none/orbit/panZoom; flags=bindable] — What a drag, the wheel, two fingers and the keys do with the camera. orbit: turn around what is looked at; panZoom: move and zoom only; none: the application moves the camera. Experimental.
+  - `renderMode` (`LNV_PROP_RENDER_MODE`): `Enum` default=`"onDemand"` [values=onDemand/continuous; flags=bindable] — onDemand: the scene is drawn when something in it, the camera or the size has changed; continuous: in every frame while it is in view, for shaders that change with time. Experimental.
+  - `msaaSamples` (`LNV_PROP_MSAA_SAMPLES`): `Int32` default=`0` [min=0; max=8; flags=bindable] — Samples for smooth edges: 1, 2, 4 or 8, as far as the device can; 0: LnvR3dDesc.default_msaa_samples. Experimental.
 
 ### Window (`LNV_WIDGET_WINDOW` = 24)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `false` | Abstract: `false`
@@ -1536,6 +1545,24 @@ Types: `LnvSvgLimits`, `LnvSvgFlags`, `LnvSvgReport`, `LnvSvgDesc`
 LNV_API bool lnv_svg_detect(const void *data, size_t size);;
 LNV_API LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out_data, size_t *out_size, LnvSvgReport *report);;
 LNV_API LnvResult lnv_svg_load(LnvContext *ctx, const LnvSvgDesc *desc, LnvDrawing **out_drawing, LnvSvgReport *report);;
+```
+
+### Module ext_viewport3d
+
+Headers: `lunivect/ext/viewport3d.h`
+
+Types: `LnvViewport3DOrbit`, `LnvViewport3DRenderHook`, `LnvViewport3DConfig`
+
+```c
+LNV_API LnvResult lnv_viewport3d_bind(LnvUi *ui, LnvNode node, LnvScene3D *scene_or_null, LnvS3dNode camera_or_zero);;
+LNV_API LnvResult lnv_viewport3d_set_config(LnvUi *ui, LnvNode node, const LnvViewport3DConfig *config);;
+LNV_API LnvResult lnv_viewport3d_set_render_hook(LnvUi *ui, LnvNode node, LnvViewport3DRenderHook hook_or_null, void *user);;
+LNV_API LnvResult lnv_viewport3d_invalidate(LnvUi *ui, LnvNode node);;
+LNV_API LnvResult lnv_viewport3d_set_orbit(LnvUi *ui, LnvNode node, const LnvViewport3DOrbit *orbit, bool animate);;
+LNV_API LnvResult lnv_viewport3d_get_orbit(const LnvUi *ui, LnvNode node, LnvViewport3DOrbit *out_orbit);;
+LNV_API LnvResult lnv_viewport3d_set_camera(LnvUi *ui, LnvNode node, const LnvR3dCamera *camera);;
+LNV_API LnvResult lnv_viewport3d_get_camera(const LnvUi *ui, LnvNode node, LnvR3dCamera *out_camera);;
+LNV_API LnvResult lnv_viewport3d_fit_bounds(LnvUi *ui, LnvNode node, LnvR3dBounds world_bounds, bool animate);;
 ```
 
 ### Module game2d
@@ -2633,6 +2660,7 @@ LNV_API LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_animated_image(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_effect_text(LnvUi *ui);;

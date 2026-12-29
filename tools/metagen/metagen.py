@@ -173,10 +173,10 @@ BEZIER_RE = re.compile(
 
 
 def to_snake(name):
-    """CamelCase / PascalCase / Dotted.name -> LOWER_SNAKE (or lower_snake)."""
+    """CamelCase / PascalCase / Dotted.name -> LOWER_SNAKE (or lower_snake). "3D" stays in one piece: Viewport3D -> viewport3d."""
     s = name.replace(".", "_")
     s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
-    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    s = re.sub(r"([a-z]|[0-9](?!D(?![a-z])))([A-Z])", r"\1_\2", s)
     return s.lower()
 
 

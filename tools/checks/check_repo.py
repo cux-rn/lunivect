@@ -147,6 +147,11 @@ ALLOWED_INTERNAL_INCLUDES = {
     ("render3d", "src/core/watch.h"),
     ("scene3d", "src/core/watch.h"),
     ("ext", "src/core/watch.h"),
+    # Accepted RFC-0024 §5.1 (revision of 2026-12-29): Viewport3D is one of the built-in widgets, with a fixed number, but in a module of
+    # its own because it needs Scene3D. It is written as the widgets in src/ui/widgets are, and asks a scene for its notices and cameras.
+    ("ext", "src/ui/widgets/widget_common.h"),
+    ("ext", "src/ui/ui_late.h"),
+    ("ext", "src/scene3d/s3d_internal.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).
@@ -758,7 +763,7 @@ _DESC_DEFAULT_ALLOWLIST = {"LnvWidgetClassDesc"}
 def _camel_to_snake_desc(name):
     s = name.replace("D3D11", "D3d11").replace("D3D12", "D3d12").replace("Render2D", "Render2d")
     s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
-    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    s = re.sub(r"([a-z]|[0-9](?!D(?![a-z])))([A-Z])", r"\1_\2", s)
     return s.lower()
 
 

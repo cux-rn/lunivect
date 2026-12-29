@@ -75,6 +75,8 @@ static const char *const lnvl_enum_tree_view_scroll_bar_style_[] = { "auto", "cl
 static const char *const lnvl_enum_tree_view_drop_places_[] = { "before", "on", "both" };
 static const char *const lnvl_enum_video_view_fit_[] = { "contain", "cover", "fill", "none", "scaleDown" };
 static const char *const lnvl_enum_video_view_sampling_[] = { "linear", "nearest" };
+static const char *const lnvl_enum_viewport3d_controller_[] = { "none", "orbit", "panZoom" };
+static const char *const lnvl_enum_viewport3d_render_mode_[] = { "onDemand", "continuous" };
 static const char *const lnvl_enum_effect_text_text_reveal_mode_[] = { "type", "fade", "rise", "wipe" };
 
 static const LnvlSchemaProp lnvl_schema_props_[] = {
@@ -388,18 +390,21 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "subtitleColor", 118u, 53u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "subtitleBackground", 119u, 53u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "subtitleMarginBottom", 120u, 53u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, true, 0, 256, NULL, 0u },
-    { "title", 75u, 54u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "playing", 218u, 55u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "playbackSpeed", 219u, 55u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, true, 0.10000000000000001, 10, NULL, 0u },
-    { "textPaint", 209u, 56u, LNVL_VTYPE_BRUSH, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "textOutlineWidth", 210u, 56u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, true, false, 0, 0.0, NULL, 0u },
-    { "textOutlineColor", 211u, 56u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "textReveal", 212u, 56u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, true, true, 0, 1, NULL, 0u },
-    { "textRevealMode", 213u, 56u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_effect_text_text_reveal_mode_, 4u },
-    { "textRestColor", 214u, 56u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "marquee", 215u, 56u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
-    { "marqueeSpeed", 216u, 56u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
-    { "marqueeGap", 217u, 56u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
+    { "controller", 230u, 54u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_viewport3d_controller_, 3u },
+    { "renderMode", 231u, 54u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_viewport3d_render_mode_, 2u },
+    { "msaaSamples", 232u, 54u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, true, true, 0, 8, NULL, 0u },
+    { "title", 75u, 55u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "playing", 218u, 56u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "playbackSpeed", 219u, 56u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, true, 0.10000000000000001, 10, NULL, 0u },
+    { "textPaint", 209u, 57u, LNVL_VTYPE_BRUSH, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "textOutlineWidth", 210u, 57u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, true, false, 0, 0.0, NULL, 0u },
+    { "textOutlineColor", 211u, 57u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "textReveal", 212u, 57u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, true, true, 0, 1, NULL, 0u },
+    { "textRevealMode", 213u, 57u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_effect_text_text_reveal_mode_, 4u },
+    { "textRestColor", 214u, 57u, LNVL_VTYPE_COLOR, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "marquee", 215u, 57u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "marqueeSpeed", 216u, 57u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
+    { "marqueeGap", 217u, 57u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
 };
 
 static const LnvlSchemaEvent lnvl_schema_events_[] = {
@@ -464,7 +469,7 @@ static const LnvlSchemaEvent lnvl_schema_events_[] = {
     { "onSelectionChange", 261u, 52u, 1u },
     { "onItemActivate", 259u, 52u, 1u },
     { "onScroll", 20u, 52u, 1u },
-    { "onFinish", 272u, 55u, 0u },
+    { "onFinish", 272u, 56u, 0u },
 };
 
 static const char *const lnvl_schema_states_[] = {
@@ -672,9 +677,10 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 290u, 1u, 58u, 0u, 143u, 0u },
     { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 291u, 11u, 58u, 3u, 143u, 4u },
     { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 302u, 8u, 61u, 0u, 147u, 0u },
-    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 310u, 1u, 61u, 0u, 147u, 0u },
-    { "AnimatedImage", 53u, 22, LNVL_CONTENT_NONE, false, false, 311u, 2u, 61u, 1u, 147u, 0u },
-    { "EffectText", 52u, 45, LNVL_CONTENT_NONE, false, false, 313u, 9u, 62u, 0u, 147u, 0u },
+    { "Viewport3D", 58u, 1, LNVL_CONTENT_NONE, false, true, 310u, 3u, 61u, 0u, 147u, 0u },
+    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 313u, 1u, 61u, 0u, 147u, 0u },
+    { "AnimatedImage", 53u, 22, LNVL_CONTENT_NONE, false, false, 314u, 2u, 61u, 1u, 147u, 0u },
+    { "EffectText", 52u, 45, LNVL_CONTENT_NONE, false, false, 316u, 9u, 62u, 0u, 147u, 0u },
 };
 
 static const LnvlSchemaToken lnvl_schema_tokens_[] = {
@@ -727,11 +733,11 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x6FAAAC0877F56B25ULL,
+    0x9431F86566E97B8BULL,
     lnvl_schema_widgets_,
-    57u,
+    58u,
     lnvl_schema_props_,
-    322u,
+    325u,
     lnvl_schema_events_,
     62u,
     lnvl_schema_states_,

@@ -67,6 +67,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Tooltip](Tooltip.md) | `23` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
 | [TreeView](TreeView.md) | `39` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | [VideoView](VideoView.md) | `32` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
+| [Viewport3D](Viewport3D.md) | `58` | `Control` | `lnv_ui_register_widget_viewport3d` | `display` | `none` | A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D). |
 | [Window](Window.md) | `24` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | Top-level window content host supporting title metadata and custom chrome framing. |
 | [AnimatedImage](AnimatedImage.md) | `53` | `Image` | `lnv_ui_register_widget_animated_image` | `display` | `none` | Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support. |
 | [EffectText](EffectText.md) | `52` | `Text` | `lnv_ui_register_widget_effect_text` | `display` | `none` | Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long. |

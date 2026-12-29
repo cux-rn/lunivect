@@ -40,6 +40,8 @@ MODULE_ORDER = [
     "Lunivect::Render3D",
     "Lunivect::Scene3D",
     "Lunivect::ModelImport",
+    "Lunivect::Ext::Svg",
+    "Lunivect::Ext::Viewport3D",
     "Lunivect::Game2D",
     "Lunivect::Media",
     "Lunivect::Audio",
@@ -120,6 +122,10 @@ def classify_symbol(sym_name: str) -> Tuple[str, Optional[str]]:
         return "Lunivect::Scene3D", None
     if low.startswith(("lnv_model_import_", "lnv_mi_")):
         return "Lunivect::ModelImport", None
+    if low.startswith("lnv_svg_"):
+        return "Lunivect::Ext::Svg", None
+    if low.startswith(("lnv_viewport3d_", "lnv_v3d_")):
+        return "Lunivect::Ext::Viewport3D", None
     if low.startswith("lnv_g2d_"):
         return "Lunivect::Game2D", None
     if low.startswith("lnv_media_"):

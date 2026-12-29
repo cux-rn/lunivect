@@ -149,6 +149,9 @@
 #  include "../../src/ui/widgets/widget_animated_image.c"
 #  include "../../src/ui/widgets/widget_particle_view.c"
 #endif
+#if defined(LNV_UNITY_VIEWPORT3D)
+#  include "../../src/ext/viewport3d/viewport3d.c"
+#endif
 #if defined(LNV_UNITY_INSPECT)
 #  include "../../src/inspect/inspect.c"
 #endif

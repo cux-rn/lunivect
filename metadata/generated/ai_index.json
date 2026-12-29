@@ -1046,6 +1046,21 @@
       "events": []
     },
     {
+      "name": "Viewport3D",
+      "id": 58,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).",
+      "properties": [
+        "controller",
+        "renderMode",
+        "msaaSamples"
+      ],
+      "events": []
+    },
+    {
       "name": "Window",
       "id": 24,
       "base": "Control",
