@@ -1265,7 +1265,7 @@ struct LnvUi {
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
     LnvUiZoomHead_ *zoom;        /* NULL: lnv_scroll_area_set_zoom_content has not been called */
     LnvUiMotionHead_ *motion;    /* NULL: lnv_ui_enable_motion has not been called (RFC-0046) */
-    LnvUiMachineHead_ *machines; /* NULL: neither lnv_ui_enable_machines nor lnv_node_set_machine has been called (RFC-0058) */
+    LnvUiMachineHead_ *machines; /* NULL: neither lnv_layout_enable_machines nor lnv_node_set_machine has been called (RFC-0058) */
     bool motion_props_used;      /* any non-default motion property was observed on this UI */
     bool motion_logged;          /* said once per UI: motion property used without lnv_ui_enable_motion */
 

@@ -1,6 +1,6 @@
 /*
- * What a layout needs of the state machines (RFC-0058 section 7). It goes through a table that only lnv_ui_enable_machines knows of, so
- * that a program with layouts and without state machines has none of ui_machine.c.
+ * What a layout needs of the state machines (RFC-0058 section 7). It goes through a table that only lnv_ui_enable_machines_ knows of,
+ * and of that only lnv_layout_enable_machines and lnv_node_set_machine, so that a program without them has none of ui_machine.c.
  * SPDX-License-Identifier: MIT
  */
 #ifndef LUNIVECT_UI_MACHINE_LAYOUT_H
@@ -27,7 +27,9 @@ typedef struct LnvUiMachineBridge_ {
     const char *(*state)(const LnvUi *ui, LnvNode node);
 } LnvUiMachineBridge_;
 
-/* NULL: lnv_ui_enable_machines has not been called. */
+/* Nodes of `ui` can have machines from now on. LNV_OK if they could already. */
+LnvResult lnv_ui_enable_machines_(LnvUi *ui);
+/* NULL: that has not been called. */
 const LnvUiMachineBridge_ *lnv_ui_machine_bridge_(const LnvUi *ui);
 
 #endif /* LUNIVECT_UI_MACHINE_LAYOUT_H */

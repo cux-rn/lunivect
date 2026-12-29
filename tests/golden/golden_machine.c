@@ -349,7 +349,7 @@ static void sm_g_run(LnvGpuBackend backend, uint32_t mode)
     ud.render2d = g.r2d;
     LNV_REQUIRE(lnv_ui_create(g.ctx, &ud, &g.ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(g.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
-    LNV_REQUIRE(lnv_ui_enable_machines(g.ui) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_enable_machines(g.ui) == LNV_OK);
     LNV_REQUIRE(lnv_theme_create_builtin(g.ctx, modes[mode].theme, NULL, &theme) == LNV_OK);
     LNV_CHECK_OK(lnv_ui_set_theme(g.ui, theme));
     lnv_theme_release(theme);

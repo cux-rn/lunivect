@@ -11,6 +11,7 @@
 #include "lunivect/ui.h"
 #include "lunivect/ui_machine.h"
 #include "lunivect/ui_pro.h"
+#include "layout_internal.h"
 #include "lnvl_binary.h"
 #include "lnvl_schema.h"
 #include "lnvl_sema.h"
@@ -173,7 +174,7 @@ static bool lm_open_(LmFx_ *f, bool enable)
         lnv_ui_register_builtin_widgets(f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) != LNV_OK || lnv_store_create(f->data_ctx, NULL, &f->data) != LNV_OK) {
         return false;
     }
-    if (enable) LNV_CHECK_OK(lnv_ui_enable_machines(f->ui));
+    if (enable) LNV_CHECK_OK(lnv_layout_enable_machines(f->ui));
     return true;
 }
 
@@ -1190,19 +1191,87 @@ static void test_lm_handlers(void)
 
 /* ==== What Can Go Wrong ====================================================================== */
 
+/* What a program finds that has never called lnv_layout_enable_machines: `lnv_layout_machine_ops_` says which code there is, and this
+ * program has had it since another test. */
 static void test_lm_not_enabled(void)
 {
-    static const char UI[] = LM_BOX("machine = { states = { on = { [\"p.opacity\"] = 1; }; }; };");
+    static const char PLAIN[] = "--! lnvl 1\n{ Panel; id = \"p\"; opacity = 0.5; }";
+    static const char UI[] = "--! lnvl 1\n{ Panel; id = \"p\";\n  machine = { states = { on = { [\"self.opacity\"] = 1; }; }; };\n}";
+    void *code = lnv_atomic_load_ptr(&lnv_layout_machine_ops_, LNV_ORDER_ACQUIRE);
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiag d;
+    uint8_t *bytes = NULL;
+    size_t len = 0u;
     LmFx_ f;
+    LNV_REQUIRE(lm_encode_(UI, &bytes, &len) == LNV_OK);
     LNV_REQUIRE(lm_open_(&f, false));
+    lnv_atomic_store_ptr(&lnv_layout_machine_ops_, NULL, LNV_ORDER_RELEASE);
+
+    LNV_CHECK_EQ_INT(lnv_layout_load_text(f.ctx, UI, sizeof(UI) - 1u, NULL, &doc, &diags), LNV_ERR_PARSE);
+    memset(&d, 0, sizeof(d));
+    LNV_CHECK(doc == NULL && lnv_layout_diag_count(diags) == 1u && lnv_layout_diag_get(diags, 0u, &d) == LNV_OK);
+    LNV_CHECK(d.code != NULL && strcmp(d.code, "LNVL3015") == 0 && d.line == 3u);
+    LNV_CHECK(d.hint != NULL && strstr(d.hint, "lnv_layout_enable_machines") != NULL && strstr(d.hint, "before") != NULL);
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+    LNV_CHECK_EQ_INT(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &doc, &diags), LNV_ERR_PRECONDITION);
+    memset(&d, 0, sizeof(d));
+    LNV_CHECK(doc == NULL && lnv_layout_diag_count(diags) == 1u && lnv_layout_diag_get(diags, 0u, &d) == LNV_OK);
+    LNV_CHECK(d.message != NULL && strstr(d.message, "lnv_layout_enable_machines") != NULL && strstr(d.message, "before") != NULL);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_CHECK_EQ_INT(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &doc, NULL), LNV_ERR_PRECONDITION);   /* and for who does not ask */
+    LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_layout_enable_machines") != NULL);
+
+    /* Everything else goes on without that code: build, another model, another text, away with it. */
+    LNV_REQUIRE(lm_load_(&f, PLAIN, &f.doc) == LNV_OK && lm_put_(&f) == LNV_OK);
+    LNV_CHECK_OK(lnv_layout_instance_set_model(f.inst, lnv_store_model(f.data)));
+    LNV_CHECK(lm_reload_(&f, "--! lnvl 1\n{ Panel; id = \"p\"; opacity = 0.25; { Panel; }; }"));
+    LM_NEAR(lm_get_(&f, "p", LNV_PROP_OPACITY), 0.25f);
+    LNV_CHECK_EQ_INT(lm_load_(&f, UI, &doc), LNV_ERR_PARSE);
+    lnv_layout_instance_destroy(f.inst);
+    f.inst = NULL;
+    lnv_layout_doc_release(f.doc);
+    f.doc = NULL;
+
+    LNV_CHECK_OK(lnv_layout_enable_machines_binary(f.ui));   /* only the compiled ones, */
+    LNV_CHECK_EQ_INT(lm_load_(&f, UI, &doc), LNV_ERR_PARSE);
+    LNV_REQUIRE(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &f.doc, NULL) == LNV_OK);
+    LNV_CHECK_OK(lm_put_(&f));
+    LM_NEAR(lm_get_(&f, "p", LNV_PROP_OPACITY), 1.0f);
+    lnv_layout_instance_destroy(f.inst);
+    f.inst = NULL;
+    lnv_layout_doc_release(f.doc);
+    f.doc = NULL;
+    LNV_CHECK_OK(lnv_layout_enable_machines(f.ui));          /* all, */
+    LNV_CHECK_OK(lnv_layout_enable_machines_binary(f.ui));   /* and it does not get less again */
+    LNV_REQUIRE(lm_load_(&f, UI, &f.doc) == LNV_OK);
+    LNV_CHECK_OK(lm_put_(&f));
+    LM_NEAR(lm_get_(&f, "p", LNV_PROP_OPACITY), 1.0f);
+    LNV_CHECK_OK(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &doc, NULL));
+    lnv_layout_doc_release(doc);
+    LNV_CHECK_EQ_INT(lnv_layout_enable_machines(NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_layout_enable_machines_binary(NULL), LNV_ERR_INVALID_ARGUMENT);
+    if (code != NULL) lnv_atomic_store_ptr(&lnv_layout_machine_ops_, code, LNV_ORDER_RELEASE);
+    lnv_free(lnv_default_allocator(), bytes, len, 1u);
+    lm_close_(&f);
+}
+
+/* Each UI has its own: that another one has them helps only to load. */
+static void test_lm_not_enabled_in_this_ui(void)
+{
+    static const char UI[] = LM_BOX("machine = { states = { on = { [\"p.opacity\"] = 1; }; }; };");
+    LmFx_ f, other;
+    LNV_REQUIRE(lm_open_(&other, true) && lm_open_(&f, false));
     LNV_REQUIRE(lm_load_(&f, UI, &f.doc) == LNV_OK);
     LNV_CHECK_EQ_INT(lm_put_(&f), LNV_ERR_PRECONDITION);
-    LNV_CHECK(strstr(f.error, "lnv_ui_enable_machines") != NULL);
+    LNV_CHECK(strstr(f.error, "lnv_layout_enable_machines") != NULL);
     LNV_CHECK_EQ_INT(lnv_node_child_count(f.ui, lnv_ui_root(f.ui)), 0);
-    LNV_CHECK_OK(lnv_ui_enable_machines(f.ui));
+    LNV_CHECK_OK(lnv_layout_enable_machines(f.ui));
     LNV_CHECK_OK(lm_put_(&f));
     LM_NEAR(lm_get_(&f, "p", LNV_PROP_OPACITY), 1.0f);
     lm_close_(&f);
+    lm_close_(&other);
 }
 
 /* The application may put its own machine on the node: the layout lets it. */
@@ -1555,7 +1624,7 @@ static void test_lm_two_uis(void)
     g.ui = NULL;
     LNV_REQUIRE(lnv_ui_create(f.ctx, NULL, &g.ui) == LNV_OK);
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(g.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
-    LNV_CHECK_OK(lnv_ui_enable_machines(g.ui));
+    LNV_CHECK_OK(lnv_layout_enable_machines(g.ui));
     for (i = 0u; i < 2u; ++i) {
         LnvWidgetClassDesc cd;
         LnvPropertyDesc pd[2];
@@ -1643,6 +1712,7 @@ LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.values", test_lm_values },
     { "layout.runtime.machine.handlers", test_lm_handlers },
     { "layout.runtime.machine.not_enabled", test_lm_not_enabled },
+    { "layout.runtime.machine.not_enabled_in_this_ui", test_lm_not_enabled_in_this_ui },
     { "layout.runtime.machine.the_application_takes_over", test_lm_the_application_takes_over },
     { "layout.runtime.machine.changed_file", test_lm_changed_file },
     { "layout.runtime.machine.exchanged_inputs", test_lm_exchanged_inputs },

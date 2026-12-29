@@ -21,14 +21,14 @@
   - [Module gpu](#module-gpu) (111 functions, 104 types)
   - [Module image](#module-image) (32 functions, 29 types)
   - [Module inspect](#module-inspect) (1 functions, 2 types)
-  - [Module layout](#module-layout) (20 functions, 12 types)
+  - [Module layout](#module-layout) (22 functions, 12 types)
   - [Module media](#module-media) (72 functions, 58 types)
   - [Module platform](#module-platform) (127 functions, 68 types)
   - [Module render2d](#module-render2d) (105 functions, 58 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (34 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (394 functions, 191 types)
+  - [Module ui](#module-ui) (393 functions, 191 types)
 
 ## Error Codes
 
@@ -1852,6 +1852,8 @@ LNV_API void lnv_layout_doc_retain(LnvLayoutDoc *doc);;
 LNV_API void lnv_layout_doc_release(LnvLayoutDoc *doc);;
 LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);;
 LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme);;
+LNV_API LnvResult lnv_layout_enable_machines(LnvUi *ui);;
+LNV_API LnvResult lnv_layout_enable_machines_binary(LnvUi *ui);;
 LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const LnvLayoutInstantiateDesc *desc, LnvLayoutInstance **out_instance);;
 LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);;
 LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);;
@@ -2541,7 +2543,6 @@ LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *
 LNV_API LnvResult lnv_machine_create(LnvContext *ctx, const LnvMachineDesc *desc, LnvMachine **out_machine);;
 LNV_API void lnv_machine_retain(LnvMachine *machine);;
 LNV_API void lnv_machine_release(LnvMachine *machine);;
-LNV_API LnvResult lnv_ui_enable_machines(LnvUi *ui);;
 LNV_API LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine);;
 LNV_API LnvResult lnv_node_machine_set(LnvUi *ui, LnvNode node, const char *input, const LnvValue *value);;
 LNV_API LnvResult lnv_node_machine_set_bool(LnvUi *ui, LnvNode node, const char *input, bool value);;

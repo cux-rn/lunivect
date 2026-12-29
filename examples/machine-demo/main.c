@@ -251,7 +251,7 @@ static LnvResult demo_build(void)
     LnvLayoutDiagList *diags = NULL;
     uint32_t i;
     LnvResult r = demo_icons();
-    if (r == LNV_OK) r = lnv_ui_enable_machines(demo.ui); /* once, before a layout with a machine in it */
+    if (r == LNV_OK) r = lnv_layout_enable_machines(demo.ui); /* once, before a layout with a machine in it is loaded */
     for (i = 0u; i < LNV_ARRAY_COUNT(handlers) && r == LNV_OK; ++i) r = lnv_ui_register_handler(demo.ui, handlers[i].name, handlers[i].fn, NULL);
     if (r == LNV_OK) r = lnv_store_create(demo.ctx, NULL, &demo.store);
     if (r != LNV_OK) return r;

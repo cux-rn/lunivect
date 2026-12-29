@@ -1156,7 +1156,7 @@ static bool dec_mach_go_(MachRd_ *M, const LnvlSemaMachine *m)
     return dec_part_timings_(M, &g.part_start, &g.part_count) && mrd_kept_(M, lnvl_sema_doc_push_mach_go_(M->doc, &g));
 }
 
-static bool dec_mach_(MachRd_ *M)
+bool lnvl_binary_machines_(MachRd_ *M)
 {
     LnvlSemaDoc *doc = M->doc;
     uint32_t count = 0u, i, j;
@@ -1206,6 +1206,12 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                              const LnvAllocator *alloc,
                              LnvlSemaDoc **out_doc,
                              char *out_err_buf, size_t err_cap)
+{
+    return lnvl_binary_decode_with_(bytes, len, alloc, lnvl_binary_machines_, out_doc, out_err_buf, err_cap);
+}
+
+LnvResult lnvl_binary_decode_with_(const void *bytes, size_t len, const LnvAllocator *alloc, LnvlBinaryMachineFn_ machines_or_null,
+                                   LnvlSemaDoc **out_doc, char *out_err_buf, size_t err_cap)
 {
     const uint8_t *raw = (const uint8_t *)bytes;
     BinRd_ R;
@@ -1931,12 +1937,17 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
 
     if (idx_mach >= 0) {
         MachRd_ mr;
+        if (machines_or_null == NULL) {
+            set_err_(out_err_buf, err_cap, "the layout has a state machine: call lnv_layout_enable_machines(ui) once, before it is loaded");
+            res = LNV_ERR_PRECONDITION;
+            goto fail;
+        }
         memset(&mr, 0, sizeof(mr));
         mr.R.data = raw + secs[idx_mach].offset;
         mr.R.len = secs[idx_mach].size;
         mr.doc = doc;
         mr.res = &res;
-        if (!dec_mach_(&mr)) goto fail;
+        if (!machines_or_null(&mr)) goto fail;
     }
 
     /* Cross-section index validation: VALP(NODE/TR) & COMP(template_root_node) */

@@ -102,7 +102,7 @@ RENDER2D_NAMES = ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fi
                   "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text", "lnv_filter_custom", "lnv_effect_wave",
                   "lnv_canvas_push_warp_layer", "lnv_render2d_image_create_hdr", "lnv_r2d_yuv_begin_", "lnv_drawing_create")
 UI_NAMES = RENDER2D_NAMES + tuple(f"lnv_ui_register_widget_{n}" for n in (
-    "effect_text", "animated_image", "particle_view", "tilt_view", "mirror_view", "glass_view")) + ("lnv_ui_enable_machines", "lnv_ui_prepare_use_")
+    "effect_text", "animated_image", "particle_view", "tilt_view", "mirror_view", "glass_view")) + ("lnv_ui_enable_machines_", "lnv_ui_prepare_use_")
 
 
 class TestCheckUnusedParts(unittest.TestCase):
@@ -137,6 +137,19 @@ class TestCheckUnusedParts(unittest.TestCase):
         self.assertEqual(guard.check(fills, used, guard.ALL_PARTS["drawing_fills"]), [])
         self.assertEqual(len(guard.check(used, used, guard.ALL_PARTS["drawing_fills"])), 2)
         self.assertTrue(any("fills with patterns" in e for e in guard.check(fills, used, guard.ALL_PARTS["drawing"])))
+
+    def test_parts_of_layouts(self) -> None:
+        """A program that has not enabled the state machines, and one that has only compiled layouts."""
+        def line(name):
+            return f" 0001:00000100       {name}             0000000140001100 f   x.c.obj\n"
+        without = MSVC_UNUSED + line("lnvl_sema_analyze_with_") + line("lnvl_binary_decode_with_") + line("lnv_ui_machine_bridge_")
+        machines = line("lnv_ui_enable_machines_") + line("lnvl_binary_machines_")
+        both = without + machines + line("sema_parse_machine_")
+        parts, binary = guard.FUNCTION_PARTS["layout"], guard.FUNCTION_PARTS["layout_binary"]
+        self.assertEqual(guard.check(without, both, parts), [])
+        self.assertEqual(len(guard.check(both, both, parts)), 3)
+        self.assertEqual(guard.check(MSVC_UNUSED + machines, both, binary), [])
+        self.assertEqual(len(guard.check(both, both, binary)), 1)
 
     def test_parts_of_3d(self) -> None:
         def line(name):

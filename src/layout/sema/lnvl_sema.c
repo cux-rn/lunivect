@@ -2217,7 +2217,10 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
             if (sn.kind == LNVL_SNODE_COMPONENT_REF) {
                 sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, "the use of a component cannot have a state machine",
                            "write it into the component, or on a container around it");
-            } else if (!sema_parse_machine_(S, node, nidx, fval, scope, &sn.machine_idx)) {
+            } else if (S->machine == NULL) {
+                sema_diag_(S, "LNVL3015", LNVL_SEMA_DIAG_ERROR, frange, "this program has not enabled state machines",
+                           "call lnv_layout_enable_machines(ui) once, before the layout is loaded");
+            } else if (!S->machine(S, node, nidx, fval, scope, &sn.machine_idx)) {
                 break;
             }
             continue;
@@ -2793,6 +2796,12 @@ LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
                             const LnvlSemaOptions *opts,
                             LnvlSemaDoc **out_doc, LnvlSemaDiagList **out_diags)
 {
+    return lnvl_sema_analyze_with_(alloc, cst, opts, sema_parse_machine_, out_doc, out_diags);
+}
+
+LnvResult lnvl_sema_analyze_with_(const LnvAllocator *alloc, const LnvlCst *cst, const LnvlSemaOptions *opts,
+                                  LnvlSemaMachineFn_ machine_or_null, LnvlSemaDoc **out_doc, LnvlSemaDiagList **out_diags)
+{
     SemaCtx_ S;
     LnvlNodeView root;
     LnvlStr rtype;
@@ -2806,6 +2815,7 @@ LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
     memset(&S, 0, sizeof(S));
     S.alloc = alloc;
     S.opts = opts;
+    S.machine = machine_or_null;
     S.schema = (opts != NULL && opts->schema != NULL) ? opts->schema : lnvl_builtin_schema();
     S.cur_file = (opts != NULL && opts->source_name != NULL) ? opts->source_name : "<memory>";
     S.cur_cst = cst;

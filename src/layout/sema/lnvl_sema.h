@@ -616,6 +616,19 @@ bool lnvl_sema_color(const char *s, size_t len, uint8_t out_rgba[4]);
 /* Validate a `res://` URI using core `lnv_res_uri_to_path` (RFC-0015 §2.3, LNVL5001). */
 bool lnvl_sema_validate_res_uri(const char *uri, size_t uri_len, char *out_rel_path, size_t rel_cap);
 
+struct SemaCtx_;
+struct SemaScope_;
+/* What reads the field `machine` of `node`. `*out_machine` is LNVL_SEMA_MACH_NONE if it has errors. False: no memory. */
+typedef bool (*LnvlSemaMachineFn_)(struct SemaCtx_ *S, LnvlNodeView node, uint32_t node_idx, LnvlValueView v,
+                                   const struct SemaScope_ *scope, uint32_t *out_machine);
+bool sema_parse_machine_(struct SemaCtx_ *S, LnvlNodeView node, uint32_t node_idx, LnvlValueView v,
+                         const struct SemaScope_ *scope, uint32_t *out_machine);   /* lnvl_sema_machine.c */
+
+/* As lnvl_sema_analyze, but `machine_or_null` reads the state machines; NULL: they are an error that says what the program has
+ * to call. So a program that loads layouts has the code for them only if it asks for it. */
+LnvResult lnvl_sema_analyze_with_(const LnvAllocator *alloc, const LnvlCst *cst, const LnvlSemaOptions *opts,
+                                  LnvlSemaMachineFn_ machine_or_null, LnvlSemaDoc **out_doc, LnvlSemaDiagList **out_diags);
+
 /* Analyze a parsed CST into a compiled LnvlSemaDoc.
  * On syntax/semantic errors: returns LNV_ERR_PARSE (or LNV_ERR_LIMIT_EXCEEDED / OOM), *out_doc = NULL,
  * and populates *out_diags (if non-NULL). On success: *out_doc is owned by caller, *out_diags carries

@@ -5812,18 +5812,6 @@ LNV_API void lnv_machine_release(LnvMachine *machine);
 
 @return None. @ownership Releases a reference; NULL is a no-op. @thread any-thread @stability experimental
 
-#### `lnv_ui_enable_machines`
-
-```c
-LNV_API LnvResult lnv_ui_enable_machines(LnvUi *ui);
-```
-
-Let layouts of `ui` have machines. lnv_node_set_machine does it as well; a program that uses neither does not contain the code.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
-@ownership Owned by `ui` until lnv_ui_destroy.
-@thread owner-thread
-@stability experimental
-
 #### `lnv_node_set_machine`
 
 ```c

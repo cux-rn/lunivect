@@ -62,7 +62,7 @@ UI_PARTS["ParticleView"] = r"\b_?lnv_ui_register_widget_particle_view\b"
 UI_PARTS["TiltView"] = r"\b_?lnv_ui_register_widget_tilt_view\b"
 UI_PARTS["MirrorView"] = r"\b_?lnv_ui_register_widget_mirror_view\b"
 UI_PARTS["GlassView"] = r"\b_?lnv_ui_register_widget_glass_view\b"
-UI_PARTS["state machines"] = r"\b_?lnv_(?:ui_enable_machines|node_set_machine|uima_\w+|mchd_\w+)\b"
+UI_PARTS["state machines"] = r"\b_?lnv_(?:ui_enable_machines_|node_set_machine|uima_\w+|mchd_\w+)\b"
 IMAGE_PARTS = {
     "GIF codec": r"\b_?lnv_image_codec_gif\b",
     "WebP codec": r"\b_?lnv_image_codec_webp\b",
@@ -82,9 +82,18 @@ VIEWPORT3D_PARTS = {
 VIEWPORT3D_CONTROL_PARTS = {"Viewport3D": VIEWPORT3D_PARTS["Viewport3D"], "the user interface": r"\b_?lnv_ui_(?:create|draw|register_\w+)\b"}
 # In a Debug build a file of the library is in the program as a whole or not at all, and these are called from a file that every program
 # has: only a build that leaves out single functions is without them (--functions=1). `prepare` is for classes that a program registers
-# itself, and for Viewport3D.
-FUNCTION_PARTS = {"ui": {"prepare": r"\b_?lnv_ui_prepare_use_\b"}}
-ALL_PARTS = {"viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
+# itself, and for Viewport3D. The two halves of a layout are one file each as well: what a layout has only with a state machine goes
+# with lnv_layout_enable_machines, and what checks its text is not in a program with only compiled ones (RFC-0058 section 10).
+FUNCTION_PARTS = {
+    "ui": {"prepare": r"\b_?lnv_ui_prepare_use_\b"},
+    "layout": {
+        "state machines": r"\b_?lnv_(?:ui_enable_machines_|uima_\w+|mchd_\w+)\b",
+        "state machines in the text of a layout": r"\b_?(?:sema_parse_machine_|lnvl_sema_doc_push_mach\w+)\b",
+        "state machines in a compiled layout": r"\b_?lnvl_binary_machines_\b",
+    },
+    "layout_binary": {"the checker of layouts": r"\b_?(?:lnvl_sema_analyze_with_|sema_parse_(?:machine|typed_value|style_block)_|lnvl_bind_compile)\b"},
+}
+ALL_PARTS = {"layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
              "drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 
@@ -124,7 +133,9 @@ def main(argv=None):
     errors = check(a.unused_map.read_text(encoding="utf-8", errors="replace"), a.used_map.read_text(encoding="utf-8", errors="replace"), parts)
     for e in errors:
         print(f"check_unused_parts: {e}", file=sys.stderr)
-    if not errors:
+    if not errors and not parts:
+        print("check_unused_parts: this build does not leave out single functions, so there is nothing to see")
+    elif not errors:
         print(f"check_unused_parts: {len(parts)} parts stay out of a program that does not use them")
     return 1 if errors else 0
 

@@ -1549,7 +1549,7 @@ static LnvResult lnv_uima_give_(LnvUi *ui, LnvNode node, LnvMachine *machine, co
     if (machine != NULL && machine->ctx != ui->ctx) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_set_machine: the machine is of another LnvContext");
     }
-    if (machine != NULL) r = lnv_ui_enable_machines(ui);
+    if (machine != NULL) r = lnv_ui_enable_machines_(ui);
     if (r != LNV_OK || ui->machines == NULL) return r;
     ms = lnv_uima_all_(ui);
     old = lnv_uima_of_(ui, n);
@@ -1794,15 +1794,15 @@ static const LnvUiMachineBridge_ lnv_uima_bridge_ = {
     lnv_node_machine_state,
 };
 
-LnvResult lnv_ui_enable_machines(LnvUi *ui)
+LnvResult lnv_ui_enable_machines_(LnvUi *ui)
 {
     LnvUiMachines_ *ms;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_enable_machines");
+    r = lnv_ui_enter_(ui, "lnv_layout_enable_machines");
     if (r != LNV_OK || ui->machines != NULL) return r;
     ms = (LnvUiMachines_ *)lnv_alloc(ui->alloc, sizeof(*ms), LNV_ALIGNOF(LnvUiMachines_));
-    if (ms == NULL) return lnv_ui_fail_(ui, LNV_ERR_OUT_OF_MEMORY, "lnv_ui_enable_machines: out of memory");
+    if (ms == NULL) return lnv_ui_fail_(ui, LNV_ERR_OUT_OF_MEMORY, "no memory for the state machines");
     memset(ms, 0, sizeof(*ms));
     ms->head.hooks = &lnv_uima_hooks_;
     ms->head.bridge = &lnv_uima_bridge_;

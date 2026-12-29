@@ -40,6 +40,25 @@ typedef struct LnvLayoutMachines_ {
     uint32_t                   count;
 } LnvLayoutMachines_;
 
+struct LnvLayoutInstance;
+struct LnvLayoutInstNode_;
+/* What only a layout with a state machine needs. lnv_layout_enable_machines(_binary) puts it into lnv_layout_machine_ops_, and nothing
+ * else refers to it, so a program that does not call that has none of this. A document that has a machine was loaded with it. */
+typedef struct LnvLayoutMachineOps_ {
+    LnvlSemaMachineFn_ parse;     /* NULL: only from .lnvlb files */
+    LnvlBinaryMachineFn_ decode;
+    /* The machine that the document has for `in`, in `state` or where it begins; its targets are there. */
+    LnvResult (*attach)(struct LnvLayoutInstance *inst, struct LnvLayoutInstNode_ *in, const char *state);
+    LnvResult (*patch)(struct LnvLayoutInstance *inst, struct LnvLayoutInstNode_ *in);
+    void (*detach)(struct LnvLayoutInstance *inst, struct LnvLayoutInstNode_ *in, bool goes);
+    LnvResult (*settle)(struct LnvLayoutInstance *inst, struct LnvLayoutInstNode_ *in);   /* and all below it */
+} LnvLayoutMachineOps_;
+extern LnvAtomicPtr lnv_layout_machine_ops_;   /* a const LnvLayoutMachineOps_: which code there is, so it never gets less */
+LNV_INLINE const LnvLayoutMachineOps_ *lnv_layout_machine_code_(void)
+{
+    return (const LnvLayoutMachineOps_ *)lnv_atomic_load_ptr(&lnv_layout_machine_ops_, LNV_ORDER_ACQUIRE);
+}
+
 struct LnvLayoutDoc {
     LnvContext         *ctx;
     const LnvAllocator *alloc;

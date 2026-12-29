@@ -253,7 +253,8 @@ Validate and load a compiled `.lnvlb` binary buffer into an immutable `LnvLayout
 Verifies magic, format version, section bounds/overlaps, full-file CRC32C, UTF-8, and bytecode.
 Ignores `desc->fs` because `.lnvlb` statically links all `uses` imports at compile time.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_UNSUPPORTED,
-        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_PRECONDITION (it has a state machine, and
+        lnv_layout_enable_machines has not been called).
 @ownership Caller owns 1 reference to `*out_doc` and `*out_diags`.
 @thread any-thread
 @stability stable
@@ -388,6 +389,32 @@ typedef struct LnvLayoutPatchStats {
     uint32_t properties_updated;
 } LnvLayoutPatchStats;
 ```
+
+#### `lnv_layout_enable_machines`
+
+```c
+LNV_API LnvResult lnv_layout_enable_machines(LnvUi *ui);
+```
+
+Let layouts of `ui` have state machines, the field `machine` of a node (RFC-0058). Call it once, before the first layout with one
+is loaded: without it, loading such a layout is an error that says so. A program that never calls it does not contain the code.
+@return LNV_OK (also if they are enabled already), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Owned by `ui` until lnv_ui_destroy.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_layout_enable_machines_binary`
+
+```c
+LNV_API LnvResult lnv_layout_enable_machines_binary(LnvUi *ui);
+```
+
+The same for a program that loads only compiled layouts (lnv_layout_load_binary), about 125 KB smaller: the machine in the text of a
+layout stays an error.
+@return As lnv_layout_enable_machines.
+@ownership Owned by `ui` until lnv_ui_destroy.
+@thread owner-thread
+@stability experimental
 
 #### `lnv_layout_instantiate`
 

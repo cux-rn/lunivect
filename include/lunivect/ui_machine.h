@@ -206,15 +206,6 @@ LNV_API void lnv_machine_retain(LnvMachine *machine);
 LNV_API void lnv_machine_release(LnvMachine *machine);
 
 /**
- * Let layouts of `ui` have machines. lnv_node_set_machine does it as well; a program that uses neither does not contain the code.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
- * @ownership Owned by `ui` until lnv_ui_destroy.
- * @thread owner-thread
- * @stability experimental
- */
-LNV_API LnvResult lnv_ui_enable_machines(LnvUi *ui);
-
-/**
  * Give `node` a machine, in the place of the one it has; NULL takes it away, and all properties have their own values again.
  * It begins in the initial state. The next update takes the transitions that are possible and shows the result at once.
  * If a target comes later and cannot have the property, or another machine has it, the log says so and only that property is left out,

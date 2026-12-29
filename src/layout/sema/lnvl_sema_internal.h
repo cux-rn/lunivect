@@ -46,6 +46,7 @@ typedef struct SemaCtx_ {
     const LnvlSemaOptions *opts;
     LnvlSemaDoc           *doc;
     LnvlSemaDiagList      *diags;
+    LnvlSemaMachineFn_     machine;      /* NULL: this program does without state machines */
     SemaStrHash_           str_hash;
     SemaStrHash_           sym_hash;
     const char            *cur_file;
@@ -162,9 +163,6 @@ bool sema_parse_selector_(const char *sel, size_t len, const char **out_w, size_
 /* The value of `onClick` and the like: a name, or cmd "...". False: it is neither, and that has been said. */
 bool sema_parse_handler_(SemaCtx_ *S, LnvlValueView v, uint32_t *out_name, uint8_t *out_is_cmd);
 
-/* The field `machine` of `node` (lnvl_sema_machine.c). `*out_machine` is LNVL_SEMA_MACH_NONE if it has errors. False: no memory. */
-bool sema_parse_machine_(SemaCtx_ *S, LnvlNodeView node, uint32_t node_idx, LnvlValueView v, const SemaScope_ *scope,
-                         uint32_t *out_machine);
 
 /* Node analyzer entry (used by NODE-typed slot properties like MenuItem.submenu) */
 bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,

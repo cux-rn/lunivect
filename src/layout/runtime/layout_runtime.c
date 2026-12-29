@@ -220,7 +220,6 @@ static LnvResult inst_build_node_(LnvLayoutInstance *inst, const LnvLayoutDoc *d
 static LnvResult repeat_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *rep_node);
 static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh_node);
 static LnvResult style_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *w_node);
-static void inst_machine_detach_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, bool goes);
 static LnvResult inst_rebind_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in);
 static void inst_unsub_model_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in);
 static void layout_emit_prop_diag_(LnvLayoutInstance *inst, LnvNode ui_node, LnvPropId pid, LnvResult err, const char *msg);
@@ -3186,7 +3185,7 @@ static void inst_node_destroy_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, 
     in->first_child = NULL;
     in->last_child = NULL;
 
-    inst_machine_detach_(inst, in, true);
+    if (in->machine != NULL) lnv_layout_machine_code_()->detach(inst, in, true);
     inst_node_clear_bindings_(inst, in, false);
     inst_node_clear_events_(inst, in);
 
@@ -3716,8 +3715,8 @@ static LnvResult inst_machine_attach_(LnvLayoutInstance *inst, LnvLayoutInstNode
     uint32_t i;
     LnvResult r;
     if (idx == UINT32_MAX) return LNV_OK;
-    if (bridge == NULL) {
-        return lnv_context_fail(inst->ctx, LNV_ERR_PRECONDITION, "the layout '%s' has a state machine: call lnv_ui_enable_machines(ui) once before it is instantiated",
+    if (bridge == NULL) {   /* it was loaded for another one */
+        return lnv_context_fail(inst->ctx, LNV_ERR_PRECONDITION, "the layout '%s' has a state machine: call lnv_layout_enable_machines(ui) for this UI, too, before it is instantiated",
                                 doc->source_name != NULL ? doc->source_name : "<memory>");
     }
     sm = &sd->machines[idx];
@@ -3790,6 +3789,29 @@ static LnvResult inst_settle_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *i
         const LnvResult cr = inst_settle_rec_(inst, c);
         if (r == LNV_OK) r = cr;
     }
+    return r;
+}
+
+/* Two of them, because what reads the text needs the rest of the checker, and a program with only .lnvlb files has none of that. */
+static const LnvLayoutMachineOps_ inst_machine_ops_ = {
+    sema_parse_machine_, lnvl_binary_machines_, inst_machine_attach_, inst_machine_patch_, inst_machine_detach_, inst_settle_rec_,
+};
+static const LnvLayoutMachineOps_ inst_machine_ops_binary_ = {
+    NULL, lnvl_binary_machines_, inst_machine_attach_, inst_machine_patch_, inst_machine_detach_, inst_settle_rec_,
+};
+
+LnvResult lnv_layout_enable_machines(LnvUi *ui)
+{
+    const LnvResult r = lnv_ui_enable_machines_(ui);
+    if (r == LNV_OK) lnv_atomic_store_ptr(&lnv_layout_machine_ops_, (void *)(uintptr_t)&inst_machine_ops_, LNV_ORDER_RELEASE);
+    return r;
+}
+
+LnvResult lnv_layout_enable_machines_binary(LnvUi *ui)
+{
+    const LnvResult r = lnv_ui_enable_machines_(ui);
+    void *none = NULL;   /* the other one has all of this */
+    if (r == LNV_OK) (void)lnv_atomic_cas_ptr(&lnv_layout_machine_ops_, &none, (void *)(uintptr_t)&inst_machine_ops_binary_, LNV_ORDER_ACQ_REL);
     return r;
 }
 
@@ -4623,7 +4645,9 @@ static LnvResult inst_build_widget_node_(LnvLayoutInstance *inst, const LnvLayou
     bctx.parent_in = in;
     bctx.stats = stats;
     r = inst_walk_widget_children_(inst, doc, sema_idx, scope, inst_build_child_cb_, &bctx);
-    if (r == LNV_OK) r = inst_machine_attach_(inst, in, NULL); /* its targets are there now */
+    if (r == LNV_OK && doc->sema->nodes[sema_idx].machine_idx != UINT32_MAX) {
+        r = lnv_layout_machine_code_()->attach(inst, in, NULL); /* its targets are there now */
+    }
     if (r != LNV_OK) {
         inst_node_destroy_(inst, in, true);
         return r;
@@ -4893,7 +4917,9 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
                 old_in->param_frames = new_frames;
                 frame_list_free_(inst->alloc, old_frames);
             }
-            r = inst_machine_patch_(inst, old_in);
+            if (old_in->machine != NULL || old_in->source_doc->sema->nodes[old_in->sema_node_idx].machine_idx != UINT32_MAX) {
+                r = lnv_layout_machine_code_()->patch(inst, old_in);
+            }
             goto patch_done;
 
         patch_fail:
@@ -5440,7 +5466,8 @@ LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model
         sync_queue_drain_(inst);
     }
     if (!inst->destroying && !inst->destroy_pending) {
-        const LnvResult settled = inst_settle_rec_(inst, inst->root);
+        const LnvLayoutMachineOps_ *machines = lnv_layout_machine_code_();
+        const LnvResult settled = machines != NULL ? machines->settle(inst, inst->root) : LNV_OK;
         if (r == LNV_OK) r = settled;
     }
     inst->struct_sync_active = false;

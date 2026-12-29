@@ -12719,6 +12719,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_layout_enable_machines",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_enable_machines(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_layout_enable_machines_binary",
+          "header": "lunivect/layout.h",
+          "signature": "LNV_API LnvResult lnv_layout_enable_machines_binary(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_layout_instantiate",
           "header": "lunivect/layout.h",
           "signature": "LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const LnvLayoutInstantiateDesc *desc, LnvLayoutInstance **out_instance);",
@@ -21271,12 +21283,6 @@
           "name": "lnv_machine_release",
           "header": "lunivect/ui_machine.h",
           "signature": "LNV_API void lnv_machine_release(LnvMachine *machine);",
-          "stability": "experimental"
-        },
-        {
-          "name": "lnv_ui_enable_machines",
-          "header": "lunivect/ui_machine.h",
-          "signature": "LNV_API LnvResult lnv_ui_enable_machines(LnvUi *ui);",
           "stability": "experimental"
         },
         {

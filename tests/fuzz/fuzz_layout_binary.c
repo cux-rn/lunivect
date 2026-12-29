@@ -51,7 +51,7 @@ static void ensure_init_(void)
     if (lnv_context_create(&cd, &g_ctx) != LNV_OK) return;
     if (lnv_ui_create(g_ctx, NULL, &g_ui) != LNV_OK) return;
     (void)lnv_ui_register_builtin_widgets(g_ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED);
-    (void)lnv_ui_enable_machines(g_ui);
+    (void)lnv_layout_enable_machines(g_ui);
     if (lnv_store_create(g_ctx, NULL, &g_st) != LNV_OK) return;
     memset(&v, 0, sizeof(v));
     v.type = LNV_VALUE_INT32;

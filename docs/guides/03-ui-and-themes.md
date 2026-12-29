@@ -1884,7 +1884,7 @@ static bool model3d_ray(LnvUi *ui, LnvNode view, LnvVec2 at, LnvVec3 *out_from, 
 
 ### 一个播放按钮
 
-程序里先叫一次 `lnv_ui_enable_machines(ui)`，然后在布局里任何节点上写 `machine`：
+程序里先叫一次 `lnv_layout_enable_machines(ui)`，要在载入布局之前（只读编译好的 `.lnvlb` 的程序叫 `lnv_layout_enable_machines_binary(ui)`，小 125 KB）。然后在布局里任何节点上写 `machine`：
 
 ```lnvl
 --! lnvl 1
@@ -2087,8 +2087,8 @@ machine: busy, for 208 ms, from armed by condition; moving: list.translateY, rin
 
 布局里的输入按出现的次序编号：`#0 pull.distance` 是一个绑定现在的值；`#1 to armed [pull.held]` 是去 `armed` 的那条 `when` 现在成不成立，方括号里是它看的第一个路径。写在 C 里的就是你给的名字。带上 `LNV_INSPECT_SNAP_JSON` 是一个 `machine` 对象，工具好读。
 
-- 布局里有 `machine`，`lnv_layout_instantiate` 返回 `LNV_ERR_PRECONDITION`：忘了 `lnv_ui_enable_machines(ui)`。
+- 载入布局时报 `LNVL3015`，或者 `.lnvlb` 返回 `LNV_ERR_PRECONDITION`：忘了在载入之前叫 `lnv_layout_enable_machines(ui)`。有几个 `LnvUi` 就各叫一次，漏了的那个在 `lnv_layout_instantiate` 时报。
 - 一直停在 `initial`：看 `inputs`，多半是模型里的路径和绑定写的不一样。
 - 直接跳过去、不动：这一段的时长是 0，或者开着减少动画，或者节点还没有显示过。
 
-代价：不叫 `lnv_ui_enable_machines` 的程序不带它的代码；叫了多 37 KB。一千个同时在动的状态机，每帧约 0.6 毫秒。
+代价：没有打开的程序不带它的代码。C 里用多 37 KB；布局里用，只读 `.lnvlb` 多 54 KB，读文本多 87 KB。一千个同时在动的状态机，每帧约 0.6 毫秒。

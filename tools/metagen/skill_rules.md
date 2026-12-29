@@ -593,7 +593,7 @@ For anything with more than two looks, where several properties move together or
 }
 ```
 
-- Call `lnv_ui_enable_machines(ui)` once, before the layout is instantiated.
+- Call `lnv_layout_enable_machines(ui)` once, before the layout is loaded (`lnv_layout_enable_machines_binary(ui)` if the program loads only `.lnvlb` files).
 - Write the ordinary look on the nodes; a state has only what differs. Keys are `["id.property"]` for a node inside this one, `["self.property"]` for the node itself.
 - Transitions are read from top to bottom. If the look follows from data alone, write only `to` (no `from`), with one entry without conditions at the end. Write `from` where the way matters.
 - Conditions: `when` (bind), `on = "name"` (`lnv_node_machine_fire`), `is = ":pressed"`, `after = <ms>` or `after = "played"`.

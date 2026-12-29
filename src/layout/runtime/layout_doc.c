@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 
+LnvAtomicPtr lnv_layout_machine_ops_;
+
 /* ==== Diagnostics Public API (RFC-0015 §6.1) ================================================= */
 
 uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list)
@@ -321,6 +323,7 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
                                LnvLayoutDoc **out_doc,
                                LnvLayoutDiagList **out_diags)
 {
+    const LnvLayoutMachineOps_ *machines = lnv_layout_machine_code_();
     const LnvAllocator *alloc;
     uint32_t pflags = LNVL_PARSE_DEFAULT;
     const char *src_name = "<memory>";
@@ -377,7 +380,7 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
         sopts.res_resolver = &rres;
     }
 
-    r = lnvl_sema_analyze(alloc, cst, &sopts, &sema, &sdiags);
+    r = lnvl_sema_analyze_with_(alloc, cst, &sopts, machines != NULL ? machines->parse : NULL, &sema, &sdiags);
     if (out_diags != NULL && sdiags != NULL) {
         *out_diags = wrap_sema_diags_(ctx, sdiags);
     } else if (sdiags != NULL) {
@@ -433,6 +436,7 @@ LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
     const char *src_name = "<memory>";
     LnvlSemaDoc *sema = NULL;
     LnvLayoutDoc *doc = NULL;
+    const LnvLayoutMachineOps_ *machines = lnv_layout_machine_code_();
     char err_buf[224];
     LnvResult r;
 
@@ -455,7 +459,8 @@ LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
 
     alloc = lnv_context_allocator(ctx);
     err_buf[0] = '\0';
-    r = lnvl_binary_decode(bytes, len, alloc, &sema, err_buf, sizeof(err_buf));
+    r = lnvl_binary_decode_with_(bytes, len, alloc, machines != NULL ? machines->decode : NULL, &sema, err_buf, sizeof(err_buf));
+    if (r == LNV_ERR_PRECONDITION) (void)lnv_context_fail(ctx, r, "%s: %s", src_name, err_buf);
     if (r != LNV_OK || sema == NULL) {
         if (out_diags != NULL) {
             *out_diags = make_single_diag_(ctx,

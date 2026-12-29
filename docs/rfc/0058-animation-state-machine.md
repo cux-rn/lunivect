@@ -247,7 +247,19 @@
 - 应用用 `lnv_node_set_machine` 给这个节点换上自己的状态机以后，布局里的那个就放手，绑定不再往里写。
 - 这个界面不认识的属性或值（控件没有登记、应用的属性没有注册），`lnv_layout_instantiate` 返回错误，不跳过：少一个目标的状态机看上去就是坏的。
 
-程序里要叫一次 `lnv_ui_enable_machines(ui)`。没有叫而布局里有 `machine`，`lnv_layout_instantiate` 返回 `LNV_ERR_PRECONDITION`，错误里写着要叫什么：不能只记一条日志，状态机没有跑的播放按钮是一片空白。
+程序里要先叫一次，在载入第一个带 `machine` 的布局之前（2026-12-30 改：原来是 `lnv_ui_enable_machines`，它只管界面那一半，读布局的程序不用状态机也带着另一半）：
+
+```c
+/* layout.h */
+LNV_API LnvResult lnv_layout_enable_machines(LnvUi *ui);          /* 文本的和编译好的布局 */
+LNV_API LnvResult lnv_layout_enable_machines_binary(LnvUi *ui);   /* 只有编译好的：不带检查文本的那一半，小约 125 KB */
+```
+
+- 没有叫就载入带 `machine` 的布局：文本给 `LNVL3015`（错误，在 `machine` 那一行），`.lnvlb` 返回 `LNV_ERR_PRECONDITION`，诊断和 `lnv_context_last_error` 里都写着要叫哪个函数、在载入之前叫。不跳过：状态机没有跑的播放按钮是一片空白。
+- 每个 `LnvUi` 各叫一次。别的界面叫过、这个没有，载入会成功，`lnv_layout_instantiate` 返回 `LNV_ERR_PRECONDITION`，错误里写明是这个界面。
+- C 里的 `lnv_node_set_machine` 自己会打开，不用叫。
+- 怎么接上：载入函数只有 `LnvContext`，所以布局库里有一个原子指针 `lnv_layout_machine_ops_`，指向一张常量函数表（检查、解码、放上、换掉、拿走、到位）。它只表示“这些代码在程序里”，设上以后只会变多。只有上面两个函数引用这两张表，所以不叫的程序里没有它们。分成两个，是因为检查文本里的 `machine` 要用检查器的其余部分，只读 `.lnvlb` 的程序本来没有；放在一张表里它会多带 126 KB。
+- `layoutc`、语言服务、模糊测试直接用 `lnvl_sema_analyze`、`lnvl_binary_decode`，总是认得 `machine`。
 
 热重载：新的描述里有同名的状态就留在那里，没有就回到 `initial`，都是马上到位。
 
@@ -260,6 +272,7 @@
 | `LNVL3012` | 错误 | 键不是 `id.属性`；下面没有这个 `id`；给没有一个状态写到的属性写了时间。属性不存在、值不对用现有的 `LNVL3002`、`LNVL3003`、`LNVL3004` |
 | `LNVL3013` | 错误 | 永远轮不到：前面有一条同一个 `from`（或不写 `from`）又没有任何条件的。没有条件的转换绕成一圈 |
 | `LNVL3014` | 错误 | 同一个组件里两个状态机写了同一个节点的同一个属性 |
+| `LNVL3015` | 错误 | 只在运行时：程序没有叫 `lnv_layout_enable_machines`。`layoutc` 和编辑器里不会有 |
 | `LNVL6008` | 警告 | 走不到的状态：从 `initial` 出发，沿着转换到不了 |
 | `LNVL6009` | 提示 | 到得了、却一条出口都没有的状态 |
 | `LNVL6010` | 警告 | a 到 b 和 b 到 a 的 `when` 写得一模一样，都没有别的条件：成立时会来回跳，靠 8 步的上限停下 |
@@ -457,15 +470,6 @@ LNV_API void lnv_machine_retain(LnvMachine *machine);
 LNV_API void lnv_machine_release(LnvMachine *machine);
 
 /**
- * Let layouts of `ui` have machines. lnv_node_set_machine does it as well; a program that uses neither does not contain the code.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
- * @ownership Owned by `ui` until lnv_ui_destroy.
- * @thread owner-thread
- * @stability experimental
- */
-LNV_API LnvResult lnv_ui_enable_machines(LnvUi *ui);
-
-/**
  * Give `node` a machine, in the place of the one it has; NULL takes it away, and all properties have their own values again.
  * It begins in the initial state. The next update takes the transitions that are possible and shows the result at once.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a property that the class of the target does not have, or a value it cannot have),
@@ -639,11 +643,12 @@ CSS 后来补上 `translate`、`rotate`、`scale`，也是同样的原因。不�
 | 程序 | 目标 | 实际 |
 |---|---|---|
 | 不用状态机的界面程序 | 1 KB 以内（四个属性、动画槽多一种、几处空指针判断） | 2.0 KB：四个属性 1.5，状态机 0.5 |
-| C 里用 | 再 12 KB 以内 | 36.9 KB：叫了 `lnv_ui_enable_machines` 就有 34.8（布局文件里的 `machine` 从那里找到其余的函数，所以分不开；检查器占 0.4），再叫全部函数 36.9。压过一次（两个文件按 `/Os` 编，原来 46.6）。估计的依据错了：`ui_motion.c` 链进程序里实际是 34 KB，不是 16.5 KB。其中描述的检查和复制占 9，速度接得上的那一套（§4.1）占 8 |
-| 布局里用，只读 `.lnvlb` | 再 1.5 KB 以内 | 19 KB，不用状态机的布局程序也有。运行时 10（把文件里的描述变成 `LnvMachineDesc`、绑定、热重载、事件），解码和逐项查范围 5.4，其余是对齐。估计时只算了解码，而且把它算小了：`MACH` 段有七种记录，每一种都要查范围，不能相信文件 |
-| 布局里用，运行时读文本 | 再 5 KB 以内。读文本而不用状态机的程序也有这 5 KB：语法检查按名字查表，拆不开 | 46 KB，其中检查 32。压过一次（检查那个文件按 `/Os` 编，原来 53）。估计时当成“多几张表”，实际上键的 `id` 要在节点下面找、值要按那个控件的属性查、时间要一层层继承、转换要看先后和绕圈，七种诊断各有自己的话 |
+| 不用状态机、会读布局的程序，再多 | 只读 `.lnvlb` 3 KB 以内，读文本 5 KB 以内（review-07） | 1.5 KB 和 0.5 KB。原来是 19 KB 和 46 KB：检查、解码、运行时跟着载入函数走，用不用都在 |
+| C 里用 | 再 12 KB 以内 | 37 KB。压过一次（两个文件按 `/Os` 编，原来 46.6）。估计的依据错了：`ui_motion.c` 链进程序里实际是 34 KB，不是 16.5 KB。其中描述的检查和复制占 9，速度接得上的那一套（§4.1）占 8 |
+| 布局里用，只读 `.lnvlb`（`lnv_layout_enable_machines_binary`） | 和 C 里用的一起算 | 54 KB：界面那一半 33，运行时 11（把文件里的描述变成 `LnvMachineDesc`、绑定、热重载、事件），解码和逐项查范围 5.5，其余是用到的颜色、日期。`MACH` 段有七种记录，每一种都要查范围，不能相信文件 |
+| 布局里用，运行时读文本（`lnv_layout_enable_machines`） | 同上 | 87 KB：比上一行多的是检查器 33。压过一次（检查那个文件按 `/Os` 编，原来 40）。键的 `id` 要在节点下面找、值要按那个控件的属性查、时间要一层层继承、转换要看先后和绕圈，诊断各有自己的话 |
 
-- 用函数表接上，和入场退场一样：只有 `lnv_ui_enable_machines` 和 `lnv_node_set_machine` 引用它。布局的运行时也只经过一张这样的表（内部头 `src/ui/ui_machine_layout.h`），所以用布局而不用状态机的程序不带它。`check_unused_parts.py` 加正反两条。
+- 用函数表接上，和入场退场一样：只有 `lnv_node_set_machine` 和两个 `lnv_layout_enable_machines` 引用它。布局的运行时经过另一张表（§7）。`check_unused_parts.py` 看着：`ui.unused_styles`、`layout.unused_machines`（读布局而没有打开的程序里一个都没有）、`layout.unused_checker`（只读 `.lnvlb` 的状态机不带检查器），每条都有正反两个程序；后两条只在按函数丢掉没用代码的编译里有意思（Release）。
 - **不动时**：每帧花 0，不重画，`lnv_ui_needs_frame` 为假；有 `after` 在等时给出那个时刻。节点的结构不变大：状态机的值在自己的一张表里，挂在节点现有的动画槽链表的末尾，所以别的动画查找时不会多看一眼。
 - **在动时**：一个属性 304 字节（盖住值的 96、怎么走的 208），走到位就还回去 208，状态不写它了再还 96；还回去的留着给下一个用。1000 个状态机各三个属性同时在动，一帧 0.55 到 0.68 毫秒（中位数；最慢的 5 % 到 1.4），全部换状态的那一帧 0.8 到 0.95 毫秒；同样的 3000 个属性用 `lnv_node_animate_to` 是 5.2 到 6.1 毫秒。稳态不分配。
 - 上限写在 §8 的宏里，超过时创建失败，写明是哪一个。

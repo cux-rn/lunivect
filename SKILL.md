@@ -593,7 +593,7 @@ For anything with more than two looks, where several properties move together or
 }
 ```
 
-- Call `lnv_ui_enable_machines(ui)` once, before the layout is instantiated.
+- Call `lnv_layout_enable_machines(ui)` once, before the layout is loaded (`lnv_layout_enable_machines_binary(ui)` if the program loads only `.lnvlb` files).
 - Write the ordinary look on the nodes; a state has only what differs. Keys are `["id.property"]` for a node inside this one, `["self.property"]` for the node itself.
 - Transitions are read from top to bottom. If the look follows from data alone, write only `to` (no `from`), with one entry without conditions at the end. Write `from` where the way matters.
 - Conditions: `when` (bind), `on = "name"` (`lnv_node_machine_fire`), `is = ":pressed"`, `after = <ms>` or `after = "played"`.
@@ -1189,11 +1189,11 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 111 | 104 |
 | `image` | `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h` | 32 | 29 |
 | `inspect` | `lunivect/inspect.h` | 1 | 2 |
-| `layout` | `lunivect/layout.h` | 20 | 12 |
+| `layout` | `lunivect/layout.h` | 22 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 72 | 58 |
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 127 | 68 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 105 | 58 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 34 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_machine.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 394 | 191 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_machine.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 393 | 191 |

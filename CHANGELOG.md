@@ -98,7 +98,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Whatever changes, at whatever moment: a property goes on from what it shows, with the speed that it has, also when it has followed the pointer. A property that goes to the same in both states is not disturbed.
   - `lnv_inspect_snapshot` with `LNV_INSPECT_SNAP_PROPERTIES` says in which state a machine is, for how long and by what, which properties are on their way, and what the inputs are.
   - Added `examples/machine-demo` (a play button, pull to refresh, a like, a button that sends) and a card in the gallery.
-  - A program that does not call `lnv_ui_enable_machines` does not contain the machines (37 KB). Reading layouts got larger for everyone, because a file may have one: 19 KB with `.lnvlb`, 46 KB with `.lnvl` text.
+  - Call `lnv_layout_enable_machines` before a layout with a `machine` is loaded, or `lnv_layout_enable_machines_binary` if a program has only compiled layouts; loading it without is an error that says so (`LNVL3015`). A program that calls neither does not contain the machines. They are 37 KB in C, 54 KB with `.lnvlb`, 87 KB with `.lnvl` text.
 - Every node can be moved, turned and scaled without a layout (`T6-PAR-10`, RFC-0058 section 9, experimental):
   - Added the properties `translateX` (233), `translateY` (234), `rotate` (235, degrees) and `scale` (236) of `Node`, all of them `Float`: they can be bound, set by a style and animated each for itself. They are applied around `transform`, about `transformOrigin`. A custom widget class that registers one of these names with another type fails to register: rename it. If it is a `Float`, it now moves the widget as well.
 - UI enter, exit, move, and shared-element motions (`T6-FX-10`, RFC-0046):
