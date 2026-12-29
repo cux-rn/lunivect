@@ -3893,7 +3893,7 @@ static void run_glass_optics(LnvGpuBackend backend)
 
 static void run_glass_merge(LnvGpuBackend backend)
 {
-    LnvGlassShape s[LNV_CANVAS_MAX_GLASS_SHAPES];
+    LnvGlassShape s[LNV_CANVAS_MAX_GLASS_SHAPES] = {{{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}}};
     GlDraw t = gl_default(s, 3u);
     FtFx f;
     int gap;
@@ -3935,7 +3935,7 @@ static void run_glass_merge(LnvGpuBackend backend)
 
 static void run_glass_transform(LnvGpuBackend backend)
 {
-    LnvGlassShape s[2];
+    LnvGlassShape s[2] = {{{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}}};
     GlDraw t = gl_default(s, 1u);
     FtFx f;
     if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
