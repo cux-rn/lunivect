@@ -219,16 +219,23 @@ SvgXf lnv_svg_element_xf_(SvgWalk *w, uint32_t id, const SvgXf *outer)
         lnv_svg_unread_(w, id);
         return *outer;
     }
-    if (id == SVG_A_TRANSFORM && svg_has(w, SVG_A_TRANSFORM_ORIGIN)) {
-        SvgSlice s = w->p[SVG_A_TRANSFORM_ORIGIN];
+    if (id == SVG_A_TRANSFORM && (w->el == 1u || svg_has(w, SVG_A_TRANSFORM_ORIGIN))) {
         double x = 0.0, y = 0.0;
-        const bool two = memchr(w->d->text + s.at, '%', s.len) == NULL && lnv_svg_length_(w->d, &s, 0.0, &x) && lnv_svg_length_(w->d, &s, 0.0, &y);
-        if (two && lnv_svg_trim_(w->d, s).len == 0u) {
+        if (svg_has(w, SVG_A_TRANSFORM_ORIGIN)) {
+            SvgSlice s = w->p[SVG_A_TRANSFORM_ORIGIN];
+            const bool two = memchr(w->d->text + s.at, '%', s.len) == NULL && lnv_svg_length_(w->d, &s, 0.0, &x) && lnv_svg_length_(w->d, &s, 0.0, &y);
+            if (!two || lnv_svg_trim_(w->d, s).len != 0u) {
+                lnv_svg_unread_(w, SVG_A_TRANSFORM_ORIGIN);
+                x = y = 0.0;
+            }
+        } else {            /* the whole picture is a box of CSS, and turns about its middle */
+            x = 0.5 * (double)w->d->width;
+            y = 0.5 * (double)w->d->height;
+        }
+        if (x != 0.0 || y != 0.0) {
             const SvgXf there = lnv_svg_xf_make_(1.0, 0.0, 0.0, 1.0, x, y), back = lnv_svg_xf_make_(1.0, 0.0, 0.0, 1.0, -x, -y);
             own = lnv_svg_xf_mul_(&there, &own);
             own = lnv_svg_xf_mul_(&own, &back);
-        } else {
-            lnv_svg_unread_(w, SVG_A_TRANSFORM_ORIGIN);
         }
     }
     all = lnv_svg_xf_mul_(outer, &own);

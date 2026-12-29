@@ -64,7 +64,7 @@ static void test_path_data(void)
         {"M1 1T5 5", "stroke M1,1 Q1,1 5,5", 0u},
         {"M1 1q1 2 3 4", "stroke M1,1 Q2,3 4,5", 0u},
         {"M0 0L5 5zL9 0", "stroke M0,0 L5,5 Z M0,0 L9,0", 0u},             /* goes on where the closed one began */
-        {"M0 0zM1 1L2 2", "stroke M1,1 L2,2", 0u},              /* no length and flat ends: nothing */
+        {"M0 0zM1 1L2 2", "stroke M0,0 L0,0 M1,1 L2,2", 0u},    /* no length: a dot, if the ends are not flat */
         {"M0 0M1 1M2 2L3 3", "stroke M2,2 L3,3", 0u},
         {"M10 0A10 10 0 0 1 20 10", "stroke M10,0 C15.5228,0 20,4.4772 20,10", 0u},
         {"M10 0a10 10 0 0110 10", "stroke M10,0 C15.5228,0 20,4.4772 20,10", 0u},                    /* flags without a blank */
@@ -141,6 +141,10 @@ static void test_strokes(void)
             {"<path d='M0 0h9v9z' fill='red' stroke='#00f' paint-order='markers fill'/>",
              "fill M0,0 L9,0 L9,9 Z #ff0000\nstroke M0,0 L9,0 L9,9 Z | 1 butt miter 4 #0000ff\n", 0u},
             {"<path d='M0 0h9v9z' fill-rule='evenodd'/>", "fill M0,0 L9,0 L9,9 Z evenodd #000000\n", 0u},
+            /* An outline that goes nowhere is a dot where the ends are round, which a closed one has not: resvg and browsers agree. */
+            {"<path d='M4 4z' fill='none' stroke='#00f' stroke-linecap='round'/>", "stroke M4,4 L4,4 | 1 round miter 4 #0000ff\n", 0u},
+            {"<path d='M4 4h0zzl5 0' fill='none' stroke='#00f' stroke-linecap='round'/>", "stroke M4,4 L4,4 M4,4 L9,4 | 1 round miter 4 #0000ff\n", 0u},
+            {"<path d='M4 4M5 5' fill='none' stroke='#00f' stroke-linecap='round'/>", "", 0u},
         };
         svg_rows(both, LNV_ARRAY_COUNT(both));
     }
@@ -256,6 +260,9 @@ static void test_natural_size(void)
         {"width='80'", "80x150\nrect 0 0 10 10 #000000\n", 0u},
         {"viewBox='-5 -5 40 20'", "40x20\ntransform 1 0 0 1 5 5\nrect 0 0 10 10 #000000\npop\n", 0u},
         {"viewBox='-5,-5,40,20'", "40x20\ntransform 1 0 0 1 5 5\nrect 0 0 10 10 #000000\npop\n", 0u},
+        {"viewBox='0 0 40 20' transform='rotate(90)'", "40x20\ntransform 0 1 -1 0 30 -10\nrect 0 0 10 10 #000000\npop\n", 0u},     /* about its middle */
+        {"viewBox='0 0 40 20' width='80' transform='scale(-1 1)'", "80x40\ntransform -2 0 0 2 80 0\nrect 0 0 10 10 #000000\npop\n", 0u},
+        {"viewBox='0 0 40 20' transform-origin='0 0' transform='scale(2)'", "40x20\ntransform 2 0 0 2 0 0\nrect 0 0 10 10 #000000\npop\n", 0u},
         {"viewBox='0 0 40'", "300x150\nrect 0 0 10 10 #000000\n", LNV_SVG_LEFT_STYLE},
         {"viewBox='0 0 0 20'", "300x150\n", 0u},                /* nothing is drawn */
         {"width='0' height='20'", NULL, 0u},

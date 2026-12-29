@@ -414,6 +414,7 @@ static void sv_put_(SvgDoc *d, SvgPen *p, LnvPathVerb verb, const double *xy, ui
     uint32_t i;
     for (i = 0u; i < n * 2u; ++i) {
         if (!(fabs(xy[i]) <= (double)LNV_LNVD_MAX_COORD)) p->bad = true;
+        if (xy[i] != ((i & 1u) == 0u ? p->sx : p->sy)) p->moved = true;
     }
     if (p->path.points + n > SVG_MAX_PATH_POINTS || p->path.verbs >= SVG_MAX_PATH_POINTS) p->bad = true;
     if (p->bad || d->result != LNV_OK) return;
@@ -442,6 +443,7 @@ static void sv_begin_(SvgDoc *d, SvgPen *p)
     if (p->open) return;
     at[0] = p->sx = p->x;
     at[1] = p->sy = p->y;
+    p->moved = false;
     p->open = true;
     sv_put_(d, p, LNV_PATH_MOVE_TO, at, 1u);
 }
@@ -588,7 +590,7 @@ void lnv_svg_pen_arc_(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees
 void lnv_svg_pen_close_(SvgDoc *d, SvgPen *p)
 {
     if (!p->open) return;
-    sv_put_(d, p, LNV_PATH_CLOSE, NULL, 0u);
+    if (p->moved) sv_put_(d, p, LNV_PATH_CLOSE, NULL, 0u);      /* else it is a dot, if the ends of the line are round or square */
     lnv_svg_pen_move_(p, p->sx, p->sy);
 }
 
@@ -684,6 +686,7 @@ bool lnv_svg_path_data_(SvgDoc *d, SvgPen *p, SvgSlice s)
         } else if (kind == 'a') {
             lnv_svg_pen_arc_(d, p, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0, v[5], v[6]);
         } else {
+            if (last == 'm') lnv_svg_pen_line_(d, p, x, y);
             lnv_svg_pen_close_(d, p);
         }
         last = kind;

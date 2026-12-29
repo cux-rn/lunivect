@@ -232,6 +232,7 @@ typedef struct SvgPen {
     double x, y;                       /* where it is */
     double sx, sy;                     /* where this outline began */
     bool open;                         /* a move is written for it */
+    bool moved;                        /* and it has been anywhere else */
     bool bad;                          /* a number is too large, or there are too many points */
 } SvgPen;
 void lnv_svg_pen_begin_(SvgDoc *d, SvgPen *p);
