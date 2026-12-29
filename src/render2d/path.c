@@ -58,6 +58,7 @@ typedef struct R2dTriBuf_ {
     float min_px, min_py, max_px, max_py;
     bool has_bounds;
     bool overflowed;
+    double folded;            /* square pixels of triangles that have folded over */
 } R2dTriBuf_;
 
 typedef struct R2dContour_ {
@@ -493,7 +494,8 @@ static bool r2d_point_in_tri(R2dPt_ a, R2dPt_ b, R2dPt_ c, R2dPt_ p)
            r2d_cross2(c.px, c.py, a.px, a.py, p.px, p.py) >= 0.0;
 }
 
-static R2dEarNode_ *r2d_ring_from_pts(LnvArena *arena, const R2dPt_ *pts, uint32_t n)
+/* `inset`: of the points half a pixel inside of the outline. */
+static R2dEarNode_ *r2d_ring_from_pts(LnvArena *arena, const R2dPt_ *pts, uint32_t n, bool inset)
 {
     R2dEarNode_ *nodes;
     size_t bytes = 0u;
@@ -503,6 +505,10 @@ static R2dEarNode_ *r2d_ring_from_pts(LnvArena *arena, const R2dPt_ *pts, uint32
     if (nodes == NULL) return NULL;
     for (i = 0u; i < n; ++i) {
         nodes[i].pt = pts[i];
+        if (inset) {
+            nodes[i].pt.px = pts[i].in_px;
+            nodes[i].pt.py = pts[i].in_py;
+        }
         nodes[i].prev = &nodes[(i == 0u) ? (n - 1u) : (i - 1u)];
         nodes[i].next = &nodes[(i + 1u == n) ? 0u : (i + 1u)];
         nodes[i].z = 0;
@@ -538,6 +544,28 @@ static bool r2d_locally_inside(const R2dEarNode_ *v, R2dPt_ p)
     /* Reflex vertex: exterior is left of both edges, so interior is the complement. */
     return r2d_cross2(v->prev->pt.px, v->prev->pt.py, v->pt.px, v->pt.py, p.px, p.py) >= 0.0 ||
            r2d_cross2(v->pt.px, v->pt.py, v->next->pt.px, v->next->pt.py, p.px, p.py) >= 0.0;
+}
+
+/* [KI-2247] Every bridge that ends in a vertex splits it into two nodes, each with a part of its angle. The next bridge to the same place has
+ * to end in the one that has `p` in its part; in another one it would cross the bridges that are there. */
+static R2dEarNode_ *r2d_node_towards(R2dEarNode_ *v, R2dPt_ p)
+{
+    R2dEarNode_ *best = v, *cur = v;
+    double most = -1.0;
+    do {
+        if (cur->pt.px == v->pt.px && cur->pt.py == v->pt.py) {
+            const double before = r2d_cross2(cur->prev->pt.px, cur->prev->pt.py, cur->pt.px, cur->pt.py, p.px, p.py);
+            const double after = r2d_cross2(cur->pt.px, cur->pt.py, cur->next->pt.px, cur->next->pt.py, p.px, p.py);
+            const double turn = r2d_cross2(cur->prev->pt.px, cur->prev->pt.py, cur->pt.px, cur->pt.py, cur->next->pt.px, cur->next->pt.py);
+            const double inside = turn >= 0.0 ? fmin(before, after) : fmax(before, after);     /* > 0: in it, 0: at its edge */
+            if (inside > most) {
+                most = inside;
+                best = cur;
+            }
+        }
+        cur = cur->next;
+    } while (cur != v);
+    return best;
 }
 
 /* Find mutually visible vertex on `outer` from rightmost hole vertex `hole_m` (Eberly +X ray). */
@@ -579,7 +607,7 @@ static R2dEarNode_ *r2d_find_hole_bridge(R2dEarNode_ *outer, R2dEarNode_ *hole_m
 
     /* If the ray hit a vertex directly, check if it's already visible; else test reflex vertices in (M, I, E). */
     if (best_node->pt.px == best_ix && best_node->pt.py == my) {
-        return best_node;
+        return r2d_node_towards(best_node, hole_m->pt);
     }
 
     {
@@ -618,7 +646,7 @@ static R2dEarNode_ *r2d_find_hole_bridge(R2dEarNode_ *outer, R2dEarNode_ *hole_m
                 cur = cur->next;
             } while (cur != outer);
         }
-        return visible;
+        return r2d_node_towards(visible, m_pt);
     }
 }
 
@@ -886,6 +914,7 @@ static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c, 
         double geom_area = r2d_cross2(a.px, a.py, b.px, b.py, c.px, c.py);
         /* If 0.5-px AA inward shift inverted a sub-pixel sliver relative to its geometric winding,
          * skip the inverted interior triangle; the centered AA fringe still covers the sliver. */
+        if (area < 0.0) tb->folded -= 0.5 * area;
         if (geom_area > 1e-12 && area < 0.0) {
             return true;
         }
@@ -900,7 +929,8 @@ static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c, 
     return r2d_tribuf_emit(tb, va, vb, vc);
 }
 
-static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, bool use_inset)
+/* `gave_up` != NULL: it only takes ears, and sets this if there are none in what is left. */
+static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, bool use_inset, bool *gave_up)
 {
     R2dEarNode_ *stop;
     uint32_t pass = 0u;
@@ -953,6 +983,7 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
         R2dEarNode_ *next = ear->next;
 
         if (count == 3u) {
+            if (gave_up != NULL && r2d_cross2(prev->pt.px, prev->pt.py, ear->pt.px, ear->pt.py, next->pt.px, next->pt.py) < -1e-6) *gave_up = true;
             return r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt, use_inset);
         }
 
@@ -985,6 +1016,7 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
                                                cur->pt.px, cur->pt.py, cn->pt.px, cn->pt.py);
                     if (fabs(c_area) <= 1e-9 || r2d_pts_equal(cur->pt, cn->pt, 1e-12)) {
                         R2dEarNode_ *cp = cur->prev;
+                        if (use_inset) tb->folded += 0.5 * fabs(r2d_cross2(cp->pt.in_px, cp->pt.in_py, cur->pt.in_px, cur->pt.in_py, cn->pt.in_px, cn->pt.in_py));
                         if (use_grid) r2d_grid_remove(&grid, cur);
                         r2d_remove_node(cur);
                         if (use_grid) {
@@ -1012,6 +1044,10 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
                 R2dEarNode_ *cur = ear;
                 uint32_t steps = count;
                 R2dEarNode_ *bp, *bn;
+                if (gave_up != NULL) {
+                    *gave_up = true;
+                    return true;
+                }
                 while (steps > 0u) {
                     double a = r2d_cross2(cur->prev->pt.px, cur->prev->pt.py,
                                           cur->pt.px, cur->pt.py, cur->next->pt.px, cur->next->pt.py);
@@ -1043,6 +1079,63 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
             }
         }
     }
+    return true;
+}
+
+/* Of a ring with more points the triangles are not chosen again: that would take milliseconds. */
+#define R2D_SECOND_LOOK 8192u
+
+/* One ring of an outline and its holes: each hole, the rightmost first (Eberly), gets a bridge to what is there. NULL: no memory. */
+static R2dEarNode_ *r2d_joined_ring(LnvArena *arena, const R2dContour_ *contours, uint32_t outer, const uint32_t *hole_ids, uint32_t hole_count, bool inset, uint32_t *out_count)
+{
+    R2dEarNode_ *ring = r2d_ring_from_pts(arena, contours[outer].pts, contours[outer].count, inset);
+    R2dEarNode_ **right = hole_count == 0u ? NULL : (R2dEarNode_ **)lnv_arena_alloc(arena, (size_t)hole_count * sizeof(R2dEarNode_ *), LNV_R2D_ALIGNOF(R2dEarNode_ *));
+    uint32_t h;
+    if (ring == NULL || (hole_count != 0u && right == NULL)) return NULL;
+    *out_count = contours[outer].count;
+    for (h = 0u; h < hole_count; ++h) {
+        const R2dContour_ *hole = &contours[hole_ids[h]];
+        R2dEarNode_ *node = r2d_ring_from_pts(arena, hole->pts, hole->count, inset);
+        uint32_t k = h;
+        if (node == NULL) return NULL;
+        node = r2d_find_rightmost(node);
+        for (; k > 0u && right[k - 1u]->pt.px < node->pt.px; --k) right[k] = right[k - 1u];
+        right[k] = node;
+        *out_count += hole->count + 2u;
+    }
+    for (h = 0u; h < hole_count; ++h) {
+        if (!r2d_splice_hole(arena, r2d_find_hole_bridge(ring, right[h]), right[h])) return NULL;
+    }
+    return ring;
+}
+
+/* The inside of a shape. With smooth edges, the triangles are chosen between the points of the outline and drawn between those half a pixel
+ * inside. A triangle with less than a pixel of height, as between two holes with the same upper edge, may fold over by that, and is then in
+ * the way of its neighbours: not to be seen, unless the paint is translucent (KI-2247). Then the triangles are chosen again, between the
+ * points inside. Where a part of the shape is thinner than a pixel, these cross each other, and the first triangles stay. */
+static bool r2d_fill_inside(R2dTriBuf_ *tb, const R2dContour_ *contours, uint32_t outer, const uint32_t *hole_ids, uint32_t hole_count, bool smooth)
+{
+    const uint32_t before = tb->tri_count;
+    uint32_t count = 0u, first;
+    bool gave_up = false;
+    R2dEarNode_ *ring = r2d_joined_ring(tb->arena, contours, outer, hole_ids, hole_count, false, &count);
+    tb->folded = 0.0;
+    if (ring == NULL || !r2d_earclip_ring(tb, ring, count, smooth, NULL)) return false;
+    if (tb->folded < 1.0 || count > R2D_SECOND_LOOK) return true;
+    first = tb->tri_count;
+    ring = r2d_joined_ring(tb->arena, contours, outer, hole_ids, hole_count, true, &count);
+    if (ring == NULL) return false;
+    if (!r2d_earclip_ring(tb, ring, count, false, &gave_up)) {
+        if (!tb->overflowed) return false;
+        tb->overflowed = false;
+        gave_up = true;
+    }
+    if (gave_up) {
+        tb->tri_count = first;
+        return true;
+    }
+    tb->tri_count = before + (tb->tri_count - first);
+    memmove(&tb->verts[(size_t)before * 3u], &tb->verts[(size_t)first * 3u], (size_t)(tb->tri_count - before) * 3u * sizeof(tb->verts[0]));
     return true;
 }
 
@@ -1372,8 +1465,6 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
 
     /* For each OUTER contour, gather its direct holes, bridge rightmost-first, ear-clip, and emit AA fringe. */
     for (i = 0u; i < c_count; ++i) {
-        R2dEarNode_ *outer_ring;
-        uint32_t total_verts;
         uint32_t *hole_ids = NULL;
         uint32_t hole_count = 0u;
         uint32_t h;
@@ -1394,10 +1485,6 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
             }
         }
 
-        outer_ring = r2d_ring_from_pts(arena, contours[i].pts, contours[i].count);
-        if (outer_ring == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        total_verts = contours[i].count;
-
         if (hole_count > 0u) {
             uint32_t idx = 0u;
             hole_ids = (uint32_t *)lnv_arena_alloc(arena, (size_t)hole_count * sizeof(uint32_t),
@@ -1415,30 +1502,9 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
                     }
                 }
             }
-            /* Sort holes by rightmost max_x descending (Eberly guarantee). */
-            for (h = 1u; h < hole_count; ++h) {
-                uint32_t key = hole_ids[h];
-                int32_t k = (int32_t)h - 1;
-                while (k >= 0 && contours[hole_ids[k]].max_x < contours[key].max_x) {
-                    hole_ids[k + 1] = hole_ids[k];
-                    --k;
-                }
-                hole_ids[k + 1] = key;
-            }
-            for (h = 0u; h < hole_count; ++h) {
-                R2dContour_ *hc = &contours[hole_ids[h]];
-                R2dEarNode_ *h_ring = r2d_ring_from_pts(arena, hc->pts, hc->count);
-                R2dEarNode_ *h_right;
-                R2dEarNode_ *bridge_v;
-                if (h_ring == NULL) return LNV_ERR_OUT_OF_MEMORY;
-                h_right = r2d_find_rightmost(h_ring);
-                bridge_v = r2d_find_hole_bridge(outer_ring, h_right);
-                if (!r2d_splice_hole(arena, bridge_v, h_right)) return LNV_ERR_OUT_OF_MEMORY;
-                total_verts += hc->count + 2u;
-            }
         }
 
-        if (!r2d_earclip_ring(&tb, outer_ring, total_verts, emit_aa_fringe)) {
+        if (!r2d_fill_inside(&tb, contours, i, hole_ids, hole_count, emit_aa_fringe)) {
             return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
         }
 
