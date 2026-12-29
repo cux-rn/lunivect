@@ -930,9 +930,19 @@ static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c, 
     return r2d_tribuf_emit(tb, va, vb, vc);
 }
 
-/* `gave_up` != NULL: it only takes ears, and sets this if there are none in what is left. */
+#define R2D_WASTED 524288u             /* looks for an ear all around a ring that has none: these, */
+#define R2D_WASTED_EACH 4u             /* and as many for each point */
+
+/* `gave_up` != NULL: it only takes ears, and sets this if there are none in what is left.
+ *
+ * An outline that does not cross itself always has an ear. In one that crosses itself thousands of times there is hardly any, and to go
+ * around in vain for each point takes minutes (KI-2250). Its triangles are wrong in any case (RFC-0007 section 7): after `enough` of that the
+ * points are taken as they come. */
 static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, bool use_inset, bool *gave_up)
 {
+    const uint64_t enough = R2D_WASTED + (uint64_t)count * R2D_WASTED_EACH;
+    uint64_t wasted = 0u;
+    bool any = false;
     R2dEarNode_ *stop;
     uint32_t pass = 0u;
     R2dReflexGrid_ grid;
@@ -988,7 +998,7 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
             return r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt, use_inset);
         }
 
-        if (use_grid ? r2d_is_ear_grid(ear, &grid) : r2d_is_ear(ear)) {
+        if (any || (use_grid ? r2d_is_ear_grid(ear, &grid) : r2d_is_ear(ear))) {
             if (!r2d_emit_interior_tri(tb, prev->pt, ear->pt, next->pt, use_inset)) return false;
             if (use_grid) r2d_grid_remove(&grid, ear);
             r2d_remove_node(ear);
@@ -1075,6 +1085,9 @@ static bool r2d_earclip_ring(R2dTriBuf_ *tb, R2dEarNode_ *ear, uint32_t count, b
                 }
                 ear = bn;
                 stop = ear;
+                wasted += (uint64_t)count * 2u;
+                any = wasted > enough;
+                if (any) use_grid = false;
                 count--;
                 pass = 0u;
             }
@@ -1505,11 +1518,17 @@ static LnvResult r2d_cover_mesh(R2dTriBuf_ *tb, const R2dPtBuf_ *pb, const R2dSu
     return res;
 }
 
-/* Square pixels of the box around the points of a path. */
+/* Square pixels of the box around a path. What says that an outline is small has to be right: the pixels of the box are gone through. */
 static double r2d_box_area(const LnvPathData *path, const LnvMat3 *mp)
 {
     double x0 = DBL_MAX, y0 = DBL_MAX, x1 = -DBL_MAX, y1 = -DBL_MAX;
     uint32_t i;
+    for (i = 0u; i < path->verb_count; ++i) {      /* r2d_flatten_verbs begins at 0, 0 where there is no MOVE_TO */
+        if (path->verbs[i] != LNV_PATH_MOVE_TO && path->verbs[i] != LNV_PATH_CLOSE && (i == 0u || path->verbs[i - 1u] == LNV_PATH_CLOSE)) {
+            x0 = y0 = x1 = y1 = 0.0;
+            break;
+        }
+    }
     for (i = 0u; i < path->point_count; ++i) {
         const double x = (double)path->points[i].x, y = (double)path->points[i].y;
         const double px = (double)mp->m[0] * x + (double)mp->m[3] * y, py = (double)mp->m[1] * x + (double)mp->m[4] * y;
@@ -1519,6 +1538,25 @@ static double r2d_box_area(const LnvPathData *path, const LnvMat3 *mp)
         y1 = fmax(y1, py);
     }
     return (x1 - x0 + 1.0) * (y1 - y0 + 1.0);
+}
+
+/* r2d_cover takes a step for each row that a line crosses, and looks at each line once for every R2D_COVER_ROWS rows. That is little for what
+ * people draw. Thousands of lines that go up and down through a high shape are done sooner as triangles (KI-2250). */
+static bool r2d_cover_pays(const R2dPtBuf_ *pb, const R2dSubBuf_ *sb)
+{
+    double steps = 0.0, lines = 0.0, y0 = DBL_MAX, y1 = -DBL_MAX;
+    uint32_t i, k;
+    for (i = 0u; i < sb->count; ++i) {
+        const R2dPt_ *p = &pb->data[sb->data[i].first];
+        const uint32_t n = sb->data[i].count;
+        for (k = 0u; k < n; ++k) {
+            steps += fabs(p[k + 1u == n ? 0u : k + 1u].py - p[k].py);
+            y0 = r2d_min(y0, p[k].py);
+            y1 = r2d_max(y1, p[k].py);
+        }
+        lines += (double)n;
+    }
+    return steps + lines * (y1 - y0) / (double)R2D_COVER_ROWS <= 131072.0 + 512.0 * lines;
 }
 
 /* A contour that is thinner than a pixel, or on average so thin that a part of it will be. */
@@ -1567,6 +1605,7 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
     res = r2d_flatten_path(arena, path, phys_from_dip, tb.thin ? 0.4 * tol_px : tol_px, &pb, &sb);
     if (res != LNV_OK) return res;
     if (sb.count == 0u) return LNV_OK;
+    if (tb.cover && !r2d_cover_pays(&pb, &sb)) tb.cover = tb.thin = false;
     if (tb.thin) return r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
 
     contours = (R2dContour_ *)lnv_arena_alloc(arena, (size_t)sb.count * sizeof(R2dContour_),

@@ -2276,6 +2276,75 @@ static void run_path_tessellation_properties(void)
         }
     }
 
+    /* 11. Outlines that nobody has begun start at 0, 0: with it they are large, however small the box around the points is. Drawn by coverage
+     * they took minutes when the points were far away (fuzzing). */
+    {
+        static const LnvPathVerb verbs[2][5] = {{LNV_PATH_LINE_TO, LNV_PATH_LINE_TO},
+                                                {LNV_PATH_MOVE_TO, LNV_PATH_CLOSE, LNV_PATH_CLOSE, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO}};
+        static const LnvVec2 pts[3] = {{2000, 2000}, {2000, 2000}, {2004, 2000}};
+        const LnvMat3 at = lnv_mat3_translate(7.0f, 0.0f);
+        const LnvPathData paths[2] = {{verbs[0], 2u, pts + 1, 2u}, {verbs[1], 5u, pts, 3u}};
+        uint32_t i;
+        for (i = 0u; i < 2u; ++i) {
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_fill_here_(&arena, &paths[i], LNV_FILL_NONZERO, &at, &m), LNV_OK);
+            LNV_CHECK(m.tri_count != 0u && m.tri_count < 32u);
+        }
+    }
+
+    /* 12. [KI-2250] Lines that cross each other thousands of times end soon, too: by coverage only where that is quicker, and the choice of
+     * triangles stops looking for the best ones. Without that the last two take a minute and more. */
+    {
+        static LnvVec2 pts[16000];
+        static LnvPathVerb verbs[16000];
+        static const struct { uint32_t count; float height; bool covered; } rows[] = {
+            {4000u, 32000.0f, false}, {4u, 32000.0f, true}, {100u, 500.0f, true}, {4000u, 30.0f, true}, {16000u, 70000.0f, false}, {16000u, 0.0f, false}};
+        const LnvMat3 at = lnv_mat3_identity();
+        uint32_t i, k, seed = 7u;
+        for (i = 0u; i < LNV_ARRAY_COUNT(rows); ++i) {
+            const uint32_t n = rows[i].count;
+            const LnvPathData p = {verbs, n, pts, n};
+            bool whole = true;
+            for (k = 0u; k < n; ++k) {
+                verbs[k] = k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+                pts[k] = lnv_vec2(k == 0u || k == n - 1u ? 0.0f : 0.5f + (float)(k & 1u) * 0.4f, (k & 2u) != 0u ? rows[i].height : 0.0f);
+                seed = seed * 1664525u + 1013904223u;
+                if (rows[i].height == 0.0f) pts[k] = lnv_vec2((float)(seed >> 21), (float)(seed >> 10 & 2047u));      /* anywhere */
+            }
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_fill_here_(&arena, &p, LNV_FILL_NONZERO, &at, &m), LNV_OK);
+            for (k = 0u; k < m.tri_count * 3u && whole; ++k) whole = m.verts[k].px == floorf(m.verts[k].px) && m.verts[k].py == floorf(m.verts[k].py);
+            if (whole != rows[i].covered || m.tri_count == 0u) lnv_test_failf(__FILE__, __LINE__, "shape %u: %u triangles, %s", (unsigned)i, m.tri_count, whole ? "whole pixels" : "a mesh");
+        }
+    }
+
+    /* 13. A spiral does not cross itself, but nearly every point has to be looked at hundreds of times until it is an ear. Its triangles lie side
+     * by side: their areas add up to that of the shape. */
+    {
+        static LnvVec2 pts[4000];
+        static LnvPathVerb verbs[4000];
+        const LnvPathData p = {verbs, 4000u, pts, 4000u};
+        const LnvMat3 at = lnv_mat3_identity();
+        double exact = 0.0, sum = 0.0;
+        uint32_t k;
+        for (k = 0u; k < 4000u; ++k) {
+            const double turn = (double)(k < 2000u ? k : 3999u - k), r = 100.0 + turn * 0.05 + (k < 2000u ? 0.0 : 3.0);
+            verbs[k] = k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            pts[k] = lnv_vec2((float)(cos(turn * 0.05) * r), (float)(sin(turn * 0.05) * r));
+        }
+        for (k = 0u; k < 4000u; ++k) {
+            const LnvVec2 a = pts[k], b = pts[(k + 1u) % 4000u];
+            exact += 0.5 * ((double)a.x * (double)b.y - (double)b.x * (double)a.y);
+        }
+        lnv_arena_reset(&arena);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &at, false, &m), LNV_OK);
+        for (k = 0u; k < m.tri_count; ++k) {
+            const LnvR2dTessVert_ *v = &m.verts[k * 3u];
+            sum += 0.5 * fabs(((double)v[1].px - (double)v[0].px) * ((double)v[2].py - (double)v[0].py) - ((double)v[2].px - (double)v[0].px) * ((double)v[1].py - (double)v[0].py));
+        }
+        LNV_CHECK(fabs(sum - fabs(exact)) < 1.0);
+    }
+
     lnv_arena_destroy(&arena2);
     lnv_arena_destroy(&arena);
 }

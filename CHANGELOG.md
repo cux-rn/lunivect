@@ -18,6 +18,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Filled paths (all of these are seen without SVG, too):
   - Fixed: small and thin shapes were too heavy, a filled icon of 16 pixels by 7 % to 40 %. They are filled by the part of each pixel that they cover (KI-2248). Icons and thin shapes look a little lighter than before.
   - Fixed: edges got thicker towards a sharp corner (KI-2246), and some holes were not cut out, or had a dark line (KI-2247).
+  - Fixed: a path that crosses itself thousands of times took minutes for a frame (KI-2250).
 - Fixed: pictures that waited for their upload in a frame without memory stayed empty for ever (KI-2249).
 - Colours (`T6-RFC-04`, `T6-REF-01`, RFC-0055, experimental):
   - Changes what is seen of existing programs: HDR video (PQ, HLG) is mapped to what the window can show with the tone curve of ITU-R BT.2390 (until now it was drawn as if it were sRGB, grey and flat), and video that says that it has the primaries of BT.2020 or P3 is converted to sRGB. Video of 10 bits is decoded to 10 bits on Windows (P010); without a matrix in the file, PQ, HLG and BT.2020 imply the one of BT.2020.
