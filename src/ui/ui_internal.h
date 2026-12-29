@@ -932,8 +932,11 @@ typedef struct LnvUiMachineHooks_ {
     bool (*restyle)(LnvUi *ui, struct LnvUiNode_ *n, const LnvUiPropEntry_ *pe, int64_t duration_ns, const LnvEasing *easing);
 } LnvUiMachineHooks_;
 
+struct LnvUiMachineBridge_;          /* ui_machine_layout.h */
+
 typedef struct LnvUiMachineHead_ {
     const LnvUiMachineHooks_ *hooks;
+    const struct LnvUiMachineBridge_ *bridge;
     bool find;                       /* nodes have been added or named: targets that were not there may be now */
 } LnvUiMachineHead_;
 

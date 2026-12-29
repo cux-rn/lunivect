@@ -2219,10 +2219,10 @@ bool sema_parse_typed_value_(SemaCtx_ *S, LnvlValueView v, uint8_t expected_vtyp
 
 /* ==== Selector Parser & StyleSheet / Theme / Inline Style Analysis =========================== */
 
-static bool sema_parse_selector_(const char *sel, size_t len,
-                                 const char **out_w, size_t *out_wlen,
-                                 const char **out_c, size_t *out_clen,
-                                 uint32_t *out_state_mask)
+bool sema_parse_selector_(const char *sel, size_t len,
+                          const char **out_w, size_t *out_wlen,
+                          const char **out_c, size_t *out_clen,
+                          uint32_t *out_state_mask)
 {
     static const struct { const char *n; uint32_t bit; } K_STATES[] = {
         { "hover",        0x01u },

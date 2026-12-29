@@ -537,6 +537,16 @@ void lnvl_sema_doc_destroy(LnvlSemaDoc *doc)
     if (doc->style_rules != NULL) lnv_free(al, doc->style_rules, (size_t)doc->style_rule_cap * sizeof(LnvlSemaStyleRule), LNV_ALIGNOF(LnvlSemaStyleRule));
     if (doc->style_setters != NULL) lnv_free(al, doc->style_setters, (size_t)doc->style_setter_cap * sizeof(LnvlSemaStyleSetter), LNV_ALIGNOF(LnvlSemaStyleSetter));
     if (doc->style_transitions != NULL) lnv_free(al, doc->style_transitions, (size_t)doc->style_transition_cap * sizeof(LnvlSemaTransition), LNV_ALIGNOF(LnvlSemaTransition));
+    if (doc->machines != NULL) lnv_free(al, doc->machines, (size_t)doc->machine_cap * sizeof(LnvlSemaMachine), LNV_ALIGNOF(LnvlSemaMachine));
+    if (doc->mach_states != NULL) lnv_free(al, doc->mach_states, (size_t)doc->mach_state_cap * sizeof(LnvlSemaMachState), LNV_ALIGNOF(LnvlSemaMachState));
+    if (doc->mach_sets != NULL) lnv_free(al, doc->mach_sets, (size_t)doc->mach_set_cap * sizeof(LnvlSemaMachSet), LNV_ALIGNOF(LnvlSemaMachSet));
+    if (doc->mach_plays != NULL) lnv_free(al, doc->mach_plays, (size_t)doc->mach_play_cap * sizeof(LnvlSemaMachPlay), LNV_ALIGNOF(LnvlSemaMachPlay));
+    if (doc->mach_keys != NULL) lnv_free(al, doc->mach_keys, (size_t)doc->mach_key_cap * sizeof(LnvlSemaMachKey), LNV_ALIGNOF(LnvlSemaMachKey));
+    if (doc->mach_gos != NULL) lnv_free(al, doc->mach_gos, (size_t)doc->mach_go_cap * sizeof(LnvlSemaMachGo), LNV_ALIGNOF(LnvlSemaMachGo));
+    if (doc->mach_inputs != NULL) lnv_free(al, doc->mach_inputs, (size_t)doc->mach_input_cap * sizeof(LnvlSemaMachInput), LNV_ALIGNOF(LnvlSemaMachInput));
+    if (doc->mach_part_timings != NULL) {
+        lnv_free(al, doc->mach_part_timings, (size_t)doc->mach_part_timing_cap * sizeof(LnvlSemaMachPartTiming), LNV_ALIGNOF(LnvlSemaMachPartTiming));
+    }
     if (doc->res_uris != NULL) lnv_free(al, doc->res_uris, (size_t)doc->res_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     lnv_free(al, doc, sizeof(*doc), LNV_ALIGNOF(LnvlSemaDoc));
 }
@@ -1314,6 +1324,46 @@ static bool sema_check_handler_allowed_(const SemaCtx_ *S, const char *name, siz
     return false;
 }
 
+bool sema_parse_handler_(SemaCtx_ *S, LnvlValueView v, uint32_t *out_name, uint8_t *out_is_cmd)
+{
+    char *s = NULL;
+    size_t len = 0u;
+    bool ok;
+    *out_name = 0u;
+    *out_is_cmd = 0u;
+    if (lnvl_value_kind(v) == LNVL_VAL_STRING) {
+        if (!sema_decode_str_view_(S, v, &s, &len) || len == 0u || len > 128u) {
+            if (s != NULL) lnv_free(S->alloc, s, len + 1u, 1u);
+            sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(v),
+                       "event handler must be a non-empty identifier string or cmd \"...\"", NULL);
+            return false;
+        }
+        if (!sema_check_handler_allowed_(S, s, len)) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "event handler '%.*s' is not declared in --handlers", (int)len, s);
+            sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(v), msg, NULL);
+            lnv_free(S->alloc, s, len + 1u, 1u);
+            return false;
+        }
+    } else if (lnvl_value_kind(v) == LNVL_VAL_INTRINSIC
+               && lnvl_intrinsic_kind(lnvl_value_as_intrinsic(v)) == LNVL_INTRINSIC_CMD
+               && lnvl_intrinsic_arg_count(lnvl_value_as_intrinsic(v)) == 1u) {
+        if (!sema_decode_str_view_(S, lnvl_intrinsic_arg(lnvl_value_as_intrinsic(v), 0u), &s, &len) || len == 0u) {
+            if (s != NULL) lnv_free(S->alloc, s, len + 1u, 1u);
+            sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(v), "cmd expects non-empty name", NULL);
+            return false;
+        }
+        *out_is_cmd = 1u;
+    } else {
+        sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(v),
+                   "event field expects handler name string or cmd \"...\"", NULL);
+        return false;
+    }
+    ok = sema_intern_(S, s, len, out_name);
+    lnv_free(S->alloc, s, len + 1u, 1u);
+    return ok;
+}
+
 /* ==== Incremental Diagnostics Cache Data Structures ========================================== */
 
 typedef struct SemaIncIdRef_ {
@@ -1836,6 +1886,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
     sn.sym_widget = UINT32_MAX;
     sn.repeat_items_bcod = UINT32_MAX;
     sn.inline_style_idx = UINT32_MAX;
+    sn.machine_idx = UINT32_MAX;
     sn.src_off = nrange.offset;
     sn.src_len = nrange.length;
     sn.src_file_str = S->cur_file_str;
@@ -2162,6 +2213,16 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
             continue;
         }
 
+        if (!brk && raw_key.len == 7u && memcmp(raw_key.data, "machine", 7) == 0) {
+            if (sn.kind == LNVL_SNODE_COMPONENT_REF) {
+                sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, "the use of a component cannot have a state machine",
+                           "write it into the component, or on a container around it");
+            } else if (!sema_parse_machine_(S, node, nidx, fval, scope, &sn.machine_idx)) {
+                break;
+            }
+            continue;
+        }
+
         /* Component invocation parameters */
         if (sn.kind == LNVL_SNODE_COMPONENT_REF && !brk) {
             const LnvlSemaComp *comp = &S->doc->comps[cidx];
@@ -2269,46 +2330,16 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 const LnvlSchemaEvent *em = &S->schema->events[eidx];
                 uint32_t esym = 0u, tstr = 0u;
                 uint8_t is_cmd = 0u;
-                if (lnvl_value_kind(fval) == LNVL_VAL_STRING) {
-                    char *hs = NULL; size_t hl = 0u;
-                    if (!sema_decode_str_view_(S, fval, &hs, &hl) || hl == 0u || hl > 128u) {
-                        if (hs != NULL) lnv_free(S->alloc, hs, hl + 1u, 1u);
-                        sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
-                                   "event handler must be a non-empty identifier string or cmd \"...\"", NULL);
-                        continue;
-                    }
-                    if (!sema_check_handler_allowed_(S, hs, hl)) {
-                        char msg[224];
-                        snprintf(msg, sizeof(msg), "event handler '%.*s' is not declared in --handlers", (int)hl, hs);
-                        sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), msg, NULL);
-                        lnv_free(S->alloc, hs, hl + 1u, 1u);
-                        continue;
-                    }
-                    (void)sema_intern_(S, hs, hl, &tstr);
-                    lnv_free(S->alloc, hs, hl + 1u, 1u);
-                } else if (lnvl_value_kind(fval) == LNVL_VAL_INTRINSIC
-                           && lnvl_intrinsic_kind(lnvl_value_as_intrinsic(fval)) == LNVL_INTRINSIC_CMD
-                           && lnvl_intrinsic_arg_count(lnvl_value_as_intrinsic(fval)) == 1u) {
-                    char *cs = NULL; size_t cl = 0u;
-                    if (!sema_decode_str_view_(S, lnvl_intrinsic_arg(lnvl_value_as_intrinsic(fval), 0u), &cs, &cl) || cl == 0u) {
-                        if (cs != NULL) lnv_free(S->alloc, cs, cl + 1u, 1u);
-                        sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval), "cmd expects non-empty name", NULL);
-                        continue;
-                    }
-                    (void)sema_intern_(S, cs, cl, &tstr);
-                    lnv_free(S->alloc, cs, cl + 1u, 1u);
-                    is_cmd = 1u;
-                    /* LNVL6005: suggest `command = cmd "..."` on controls that declare a `command` property */
-                    if ((S->opts == NULL || !S->opts->disable_lint)
-                        && widx >= 0 && sema_find_prop_for_widget_(S->schema, widx, "command", 7u) >= 0) {
-                        sema_diag_(S, "LNVL6005", LNVL_SEMA_DIAG_HINT, frange,
-                                   "prefer setting command = cmd \"...\" directly instead of onClick = cmd \"...\"",
-                                   "command property automatically syncs disabled state and shortcut hint");
-                    }
-                } else {
-                    sema_diag_(S, "LNVL3008", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(fval),
-                               "event field expects handler name string or cmd \"...\"", NULL);
+                if (!sema_parse_handler_(S, fval, &tstr, &is_cmd)) {
+                    if (S->oom) break;
                     continue;
+                }
+                /* LNVL6005: suggest `command = cmd "..."` on controls that declare a `command` property */
+                if (is_cmd != 0u && (S->opts == NULL || !S->opts->disable_lint)
+                    && widx >= 0 && sema_find_prop_for_widget_(S->schema, widx, "command", 7u) >= 0) {
+                    sema_diag_(S, "LNVL6005", LNVL_SEMA_DIAG_HINT, frange,
+                               "prefer setting command = cmd \"...\" directly instead of onClick = cmd \"...\"",
+                               "command property automatically syncs disabled state and shortcut hint");
                 }
                 if (sema_intern_sym_(S, LNVL_SYM_EVENT, em->name, strlen(em->name), LNVL_VTYPE_NONE, false, &esym)) {
                     local_events[local_event_cnt].sym_event = esym;

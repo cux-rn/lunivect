@@ -783,44 +783,20 @@ static void test_ide_features(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
-/* Inside of shadows and filters: the keys and names that fit there, and never a widget. `|` is the cursor. */
-static void test_effects_completion(void)
+typedef struct CompletionCase_ {
+    const char *text;                    /* `|` is the cursor */
+    const char *yes[3];
+    const char *no[4];
+    int count;                           /* of all labels; -1: any number */
+} CompletionCase_;
+
+static void run_completions_(const CompletionCase_ *cases, size_t case_count)
 {
-    static const struct {
-        const char *text;
-        const char *yes[3];
-        const char *no[4];
-        int count;            /* of all labels; -1: any number */
-    } cases[] = {
-        {"{ Panel; boxShadow = { { | } }; }", {"x", "color", "inset"}, {"sigma", "type", "Button", "id"}, 6},
-        {"{ Panel; boxShadow = { { y = 4, bl| } }; }", {"blur", NULL, NULL}, {"x", "Button", NULL, NULL}, 1},
-        {"{ Panel; boxShadow = { { y = 4, color = \"#000\", inset = | } }; }", {"true", "false", NULL}, {"x", "bind", NULL, NULL}, 2},
-        {"{ Panel; boxShadow = { { y = | } }; }", {NULL, NULL, NULL}, {"x", "theme", "Button", NULL}, 0},
-        {"{ Panel; boxShadow = { | }; }", {NULL, NULL, NULL}, {"x", "Button", NULL, NULL}, 0},
-        {"{ Panel; boxShadow = { {", {NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, -1},
-        {"{ Panel; boxShadow = { { |", {"x", "color", "inset"}, {"Button", NULL, NULL, NULL}, 6},
-        {"{ Panel; boxShadow = { { y = 4 }, { sp|", {"spread", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
-        {"{ Panel; boxShadow = |; }", {"theme", NULL, NULL}, {"x", NULL, NULL, NULL}, -1},
-        {"{ Panel; filter = { { | } }; }", {"type", NULL, NULL}, {"sigma", "Button", NULL, NULL}, 1},
-        {"{ Panel; filter = { { type = \"|\" } }; }", {"blur", "noise", "bloom"}, {"x", "Button", NULL, NULL}, 10},
-        {"{ Panel; filter = { { type = \"in|\" } }; }", {"innerShadow", NULL, NULL}, {"blur", NULL, NULL, NULL}, 1},
-        {"{ Panel; backdropFilter = { { type = \"blur\", | } }; }", {"sigma", NULL, NULL}, {"type", "amount", NULL, NULL}, 1},
-        {"{ Panel; backdropFilter = { { type = \"blur\", sigma = 3 }, { type = 'noise', | } }; }", {"seed", "size", "color"},
-         {"sigma", NULL, NULL, NULL}, 4},
-        {"{ Panel; filter = { { type = \"noise\", color = t| } }; }", {"true", NULL, NULL}, {"false", NULL, NULL, NULL}, 1},
-        {"{ Panel; filter = { { type = \"bloom\", radius = 4, | } }; }", {"intensity", "softKnee", "tint"}, {"color", NULL, NULL, NULL}, 5},
-        {"{ Panel; filter = { { type = \"matrix\", m = { 1, | } } }; }", {NULL, NULL, NULL}, {"m", "Button", NULL, NULL}, 0},
-        {"{ Panel; boxShadow = { { inset = { | } } }; }", {NULL, NULL, NULL}, {"true", NULL, NULL, NULL}, 0},
-        {"{ Theme; rules = { [\"Panel\"] = { boxShadow = { { co| } } } }; }", {"color", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
-        /* Not in one any more. */
-        {"{ Panel; boxShadow = { { y = 4 } }; | }", {"width", "id", "filter"}, {"spread", NULL, NULL, NULL}, -1},
-        {"{ Column; boxShadow = { { y = 4 } }; { |", {"Button", NULL, NULL}, {"spread", NULL, NULL, NULL}, -1},
-    };
     LnvTrackingAllocator tr;
     LnvAllocStats st;
     size_t i, k;
     lnv_tracking_allocator_init(&tr, NULL);
-    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    for (i = 0u; i < case_count; i++) {
         const LnvAllocator *al = &tr.iface;
         const char *bar = strchr(cases[i].text, '|');
         const size_t at = bar != NULL ? (size_t)(bar - cases[i].text) : strlen(cases[i].text);
@@ -874,6 +850,164 @@ static void test_effects_completion(void)
         lnv_strbuf_destroy(&text);
         lnv_strbuf_destroy(&out_buf);
     }
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* Inside of shadows and filters: the keys and names that fit there, and never a widget. `|` is the cursor. */
+static void test_effects_completion(void)
+{
+    static const CompletionCase_ cases[] = {
+        {"{ Panel; boxShadow = { { | } }; }", {"x", "color", "inset"}, {"sigma", "type", "Button", "id"}, 6},
+        {"{ Panel; boxShadow = { { y = 4, bl| } }; }", {"blur", NULL, NULL}, {"x", "Button", NULL, NULL}, 1},
+        {"{ Panel; boxShadow = { { y = 4, color = \"#000\", inset = | } }; }", {"true", "false", NULL}, {"x", "bind", NULL, NULL}, 2},
+        {"{ Panel; boxShadow = { { y = | } }; }", {NULL, NULL, NULL}, {"x", "theme", "Button", NULL}, 0},
+        {"{ Panel; boxShadow = { | }; }", {NULL, NULL, NULL}, {"x", "Button", NULL, NULL}, 0},
+        {"{ Panel; boxShadow = { {", {NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, -1},
+        {"{ Panel; boxShadow = { { |", {"x", "color", "inset"}, {"Button", NULL, NULL, NULL}, 6},
+        {"{ Panel; boxShadow = { { y = 4 }, { sp|", {"spread", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
+        {"{ Panel; boxShadow = |; }", {"theme", NULL, NULL}, {"x", NULL, NULL, NULL}, -1},
+        {"{ Panel; filter = { { | } }; }", {"type", NULL, NULL}, {"sigma", "Button", NULL, NULL}, 1},
+        {"{ Panel; filter = { { type = \"|\" } }; }", {"blur", "noise", "bloom"}, {"x", "Button", NULL, NULL}, 10},
+        {"{ Panel; filter = { { type = \"in|\" } }; }", {"innerShadow", NULL, NULL}, {"blur", NULL, NULL, NULL}, 1},
+        {"{ Panel; backdropFilter = { { type = \"blur\", | } }; }", {"sigma", NULL, NULL}, {"type", "amount", NULL, NULL}, 1},
+        {"{ Panel; backdropFilter = { { type = \"blur\", sigma = 3 }, { type = 'noise', | } }; }", {"seed", "size", "color"},
+         {"sigma", NULL, NULL, NULL}, 4},
+        {"{ Panel; filter = { { type = \"noise\", color = t| } }; }", {"true", NULL, NULL}, {"false", NULL, NULL, NULL}, 1},
+        {"{ Panel; filter = { { type = \"bloom\", radius = 4, | } }; }", {"intensity", "softKnee", "tint"}, {"color", NULL, NULL, NULL}, 5},
+        {"{ Panel; filter = { { type = \"matrix\", m = { 1, | } } }; }", {NULL, NULL, NULL}, {"m", "Button", NULL, NULL}, 0},
+        {"{ Panel; boxShadow = { { inset = { | } } }; }", {NULL, NULL, NULL}, {"true", NULL, NULL, NULL}, 0},
+        {"{ Theme; rules = { [\"Panel\"] = { boxShadow = { { co| } } } }; }", {"color", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
+        /* Not in one any more. */
+        {"{ Column; { Panel; id = \"p\" }; machine = { states = { a = { [\"p.boxShadow\"] = { { | } } } } } }", {"x", "color", "inset"}, {"type", "duration", NULL, NULL}, 6},
+        {"{ Panel; boxShadow = { { y = 4 } }; | }", {"width", "id", "filter"}, {"spread", NULL, NULL, NULL}, -1},
+        {"{ Column; boxShadow = { { y = 4 } }; { |", {"Button", NULL, NULL}, {"spread", NULL, NULL, NULL}, -1},
+    };
+    run_completions_(cases, LNV_ARRAY_COUNT(cases));
+}
+
+/* Inside of a state machine: its fields, the names of its states, and the nodes that it can reach with what they have. */
+static void test_machine_completion(void)
+{
+#define M_PAGE(REST) "{ Column; id = \"page\"; { Panel; id = \"panel\"; { Slider; id = \"slide\" } }; { Text; id = \"title\" }; machine = { " REST
+#define M_TWO "states = { shut = {}; [\"wide open\"] = {}; }; "
+    static const CompletionCase_ cases[] = {
+        {M_PAGE("| } }"), {"states", "transitions", "timing"}, {"Button", "width", "duration", NULL}, 4},
+        {M_PAGE("|"), {"states", "initial", NULL}, {"Button", NULL, NULL, NULL}, 4},
+        {M_PAGE(M_TWO "initial = \"|\"; } }"), {"shut", "wide open", NULL}, {"states", NULL, NULL, NULL}, 2},
+        {M_PAGE(M_TWO "transitions = { { from = \"|\"; } } } }"), {"shut", "wide open", NULL}, {NULL, NULL, NULL, NULL}, 2},
+        {M_PAGE(M_TWO "transitions = { { from = { \"shut\", \"w|\" } } } } }"), {"wide open", NULL, NULL}, {"shut", NULL, NULL, NULL}, 1},
+        {M_PAGE(M_TWO "transitions = { { to = \"s|"), {"shut", NULL, NULL}, {NULL, NULL, NULL, NULL}, 1},
+        {M_PAGE(M_TWO "transitions = { { on = \"|\"; } } } }"), {NULL, NULL, NULL}, {"shut", NULL, NULL, NULL}, 0},
+        {M_PAGE("states = { shut = {}; }; transitions = { { to = \"|\" } } }; }"), {"shut", NULL, NULL}, {NULL, NULL, NULL, NULL}, 1},
+        {M_PAGE("transitions = { { | } } } }"), {"from", "after", "panel."}, {"ratio", "page.", "Button", NULL}, 14},
+        {M_PAGE("transitions = { { after = \"|\" } } } }"), {"played", NULL, NULL}, {NULL, NULL, NULL, NULL}, 1},
+        {M_PAGE("transitions = { { is = \":hover:p|\" } } } }"), {"pressed", NULL, NULL}, {"hover", NULL, NULL, NULL}, 1},
+        {M_PAGE("transitions = { { when = | } } } }"), {"bind", "param", NULL}, {"theme", "Button", NULL, NULL}, 2},
+        {M_PAGE("states = { shut = { | } } } }"), {"onEnter", "play", "title."}, {"page.", "width", "Button", NULL}, 7},
+        {M_PAGE("states = { shut = { [\"|\"] = 1 } } } }"), {"self.", "panel.", "slide."}, {"play", "page.", NULL, NULL}, 4},
+        {M_PAGE("states = { shut = { [\"panel.opa|\"] = 1 } } } }"), {"panel.opacity", NULL, NULL}, {"title.opacity", NULL, NULL, NULL}, 1},
+        {M_PAGE("states = { shut = { [\"slide.v|\"] = 1 } } } }"), {"slide.visibility", NULL, NULL}, {"slide.value", NULL, NULL, NULL}, -1},
+        {M_PAGE("states = { shut = { [\"title.te|\"] = 1 } } } }"), {"title.text", "title.textAlign", NULL}, {NULL, NULL, NULL, NULL}, -1},
+        {M_PAGE("states = { shut = { [\"panel.visibility\"] = \"|\" } } } }"), {"hidden", "collapsed", NULL}, {"bind", "shut", NULL, NULL}, -1},
+        {M_PAGE("states = { shut = { [\"panel.opacity\"] = | } } } }"), {"bind", "theme", "param"}, {"Button", NULL, NULL, NULL}, 4},
+        {M_PAGE("states = { shut = { play = { { | } } } } } }"), {"times", "loop", "self."}, {"spring", "onEnter", NULL, NULL}, 9},
+        {M_PAGE("states = { shut = { play = { { [\"panel.v|\"] = {} } } } } } }"), {NULL, NULL, NULL}, {"panel.visibility", NULL, NULL, NULL}, 0},
+        {M_PAGE("timing = { [\"panel.scale\"] = { spring = { | } } } } }"), {"ratio", "stiffness", NULL}, {"duration", NULL, NULL, NULL}, 2},
+        {M_PAGE("timing = { [\"panel.scale\"] = { | } } } }"), {"spring", "delay", NULL}, {"panel.", NULL, NULL, NULL}, 4},
+        {M_PAGE("timing = { easing = \"ease|\" } } }"), {"ease", "easeInOut", NULL}, {"linear", NULL, NULL, NULL}, 4},
+        /* Two machines: the one that the cursor is in. */
+        {"{ Column; { Panel; machine = { states = { inner = {}; }; }; }; machine = { states = { outer = {}; }; initial = \"|\"; }; }", {"outer", NULL, NULL}, {"inner", NULL, NULL, NULL}, 1},
+        /* Not in one any more. */
+        {M_PAGE("}; | }"), {"width", "machine", NULL}, {"states", NULL, NULL, NULL}, -1},
+    };
+    run_completions_(cases, LNV_ARRAY_COUNT(cases));
+}
+
+/* From the name of a state to the state, from ["panel.opacity"] to the panel, and a new name for the panel in all of them. */
+static void test_machine_places(void)
+{
+    static const char TEXT[] =
+        "--! lnvl 1\n"
+        "{ Column; { Panel; id = \"open\" }; { Text; id = \"t\" };\n"
+        "machine = { initial = \"shut\"; states = { shut = {}; open = { [\"open.opacity\"] = 1; play = { { [\"open.scale\"] = { 0, 1 }; duration = 9 } } } };\n"
+        "transitions = { { from = \"open\"; to = \"shut\"; [\"open.opacity\"] = { delay = 1 } } } } }\n";
+    static const struct {
+        const char *at;                  /* the cursor is in the first of these */
+        const char *line_start;          /* of where it leads to; NULL: nowhere */
+        const char *name;
+    } places[] = {
+        {"\"shut\"; states", "machine = ", "shut = {}"},
+        {"\"open\"; to", "machine = ", "open = { ["},
+        {"\"open.opacity\"] = 1", "{ Column", "open\" }"},
+        {"\"open.scale", "{ Column", "open\" }"},
+    };
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf msg, out_buf;
+    LnvlRpcWriter wr;
+    LnvJsonDoc *resp = NULL;
+    const char *init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                           "\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}";
+    size_t i;
+    lnv_tracking_allocator_init(&tr, NULL);
+    lnv_strbuf_init(&msg, &tr.iface);
+    lnv_strbuf_init(&out_buf, &tr.iface);
+    wr = lnvl_rpc_strbuf_writer(&out_buf);
+    LNV_REQUIRE(lnvl_lsp_server_create(&tr.iface, &srv) == LNV_OK);
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, init_req, strlen(init_req), &wr));
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+                                              "\"uri\":\"file:///app/a.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
+    LNV_CHECK_OK(append_json_string_(&msg, TEXT, (uint32_t)strlen(TEXT)));
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+    for (i = 0u; i < LNV_ARRAY_COUNT(places); ++i) {
+        const char *at = strstr(TEXT, places[i].at) + 2, *line = at, *to = strstr(strstr(TEXT, places[i].line_start), places[i].name), *to_line = to;
+        const LnvJsonValue *start;
+        int64_t got_line = -1, got_col = -1, want_line = 0;
+        const char *p;
+        uint32_t row = 0u;
+        while (line[-1] != '\n') line--;
+        while (to_line[-1] != '\n') to_line--;
+        for (p = TEXT; p < at; ++p) row += *p == '\n';
+        for (p = TEXT; p < to; ++p) want_line += *p == '\n';
+        lnv_strbuf_clear(&msg);
+        LNV_CHECK_OK(lnv_strbuf_appendf(&msg, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{"
+                                              "\"uri\":\"file:///app/a.lnvl\"},\"position\":{\"line\":%u,\"character\":%u}}}", (unsigned)row, (unsigned)(at - line)));
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+        LNV_REQUIRE(extract_last_frame_(&tr.iface, &out_buf, &resp, NULL));
+        start = lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "range"), "start");
+        (void)lnv_json_get_i64(lnv_json_find(start, "line"), &got_line);
+        (void)lnv_json_get_i64(lnv_json_find(start, "character"), &got_col);
+        if (got_line != want_line || got_col != (int64_t)(to - to_line)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: leads to %d:%d, not %d:%d", places[i].at, (int)got_line, (int)got_col, (int)want_line, (int)(to - to_line));
+        }
+        lnv_json_doc_destroy(resp);
+    }
+    /* The panel: where it is, and three times in the machine; not the state that is called the same. */
+    for (i = 0u; i < 2u; ++i) {
+        const char *at = strstr(TEXT, i == 0u ? "\"open\" }" : "\"open.scale") + 2, *line = at, *p;
+        const LnvJsonValue *edits;
+        uint32_t row = 0u;
+        while (line[-1] != '\n') line--;
+        for (p = TEXT; p < at; ++p) row += *p == '\n';
+        lnv_strbuf_clear(&msg);
+        LNV_CHECK_OK(lnv_strbuf_appendf(&msg, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{"
+                                              "\"uri\":\"file:///app/a.lnvl\"},\"position\":{\"line\":%u,\"character\":%u},\"newName\":\"door\"}}",
+                                        (unsigned)row, (unsigned)(at - line)));
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+        LNV_REQUIRE(extract_last_frame_(&tr.iface, &out_buf, &resp, NULL));
+        edits = lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "changes"), "file:///app/a.lnvl");
+        LNV_CHECK_EQ_INT(edits != NULL ? lnv_json_count(edits) : 0u, 4u);
+        lnv_json_doc_destroy(resp);
+    }
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&msg);
+    lnv_strbuf_destroy(&out_buf);
     lnv_tracking_allocator_stats(&tr, &st);
     LNV_CHECK_EQ_U64(st.live_count, 0u);
     lnv_tracking_allocator_destroy(&tr);
@@ -1537,6 +1671,8 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.ide_features",      test_ide_features },
     { "layout.lsp.exit_codes",        test_server_exit_codes },
     { "layout.lsp.effects_completion", test_effects_completion },
+    { "layout.lsp.machine_completion", test_machine_completion },
+    { "layout.lsp.machine_places", test_machine_places },
     { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
     { "layout.lsp.qa_definition_relative_uri_bounds", test_qa_definition_relative_uri_bounds },
     { "layout.lsp.cut_message",       test_cut_message },

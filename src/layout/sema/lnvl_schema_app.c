@@ -61,7 +61,7 @@ const char *lnvl_name_problem(LnvlNameKind kind, const char *name, size_t len)
         return name_is_in_(name, len, "Repeat\0Slot\0Library\0Component\0StyleSheet\0Theme\0") ? taken : NULL;
     }
     if (name_is_event_(name, len)) return "a layout takes it for an event";
-    return name_is_in_(name, len, "id\0class\0when\0style\0dataContext\0") ? taken : NULL;
+    return name_is_in_(name, len, "id\0class\0when\0style\0dataContext\0machine\0") ? taken : NULL;
 }
 
 /* ==== Hash =================================================================================== */

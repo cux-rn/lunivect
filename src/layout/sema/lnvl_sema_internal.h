@@ -157,6 +157,15 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
 bool sema_parse_inline_style_table_(SemaCtx_ *S, LnvlTableView tbl, int32_t widget_idx,
                                     const SemaScope_ *scope, uint32_t *out_style_idx);
 
+bool sema_parse_selector_(const char *sel, size_t len, const char **out_w, size_t *out_wlen,
+                          const char **out_c, size_t *out_clen, uint32_t *out_state_mask);
+/* The value of `onClick` and the like: a name, or cmd "...". False: it is neither, and that has been said. */
+bool sema_parse_handler_(SemaCtx_ *S, LnvlValueView v, uint32_t *out_name, uint8_t *out_is_cmd);
+
+/* The field `machine` of `node` (lnvl_sema_machine.c). `*out_machine` is LNVL_SEMA_MACH_NONE if it has errors. False: no memory. */
+bool sema_parse_machine_(SemaCtx_ *S, LnvlNodeView node, uint32_t node_idx, LnvlValueView v, const SemaScope_ *scope,
+                         uint32_t *out_machine);
+
 /* Node analyzer entry (used by NODE-typed slot properties like MenuItem.submenu) */
 bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                            SemaScope_ *scope, uint32_t *out_node_idx);

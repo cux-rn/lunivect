@@ -99,6 +99,19 @@ static const char *const k_templates[] = {
     "  { Row; gap = ; { Text; text = \"A\"; }; };\n"
     "  { Row; gap = 8; { Text; text = \"B\"; }; };\n"
     "}\n",
+    /* 7: state machines, one below the other (RFC-0058) */
+    "--! lnvl 1\n"
+    "{ Column; id = \"page\";\n"
+    "  { Panel; id = \"p\"; opacity = 0; { Text; id = \"t\"; };\n"
+    "    machine = { states = { off = {}; on = { [\"t.opacity\"] = 0.5; onEnter = \"seen\"; }; };\n"
+    "                transitions = { { to = \"on\"; when = bind \"m.on\"; }; { to = \"off\"; }; }; };\n"
+    "  };\n"
+    "  machine = { initial = \"rest\";\n"
+    "    states = { rest = { [\"p.opacity\"] = 1; }; busy = { [\"p.scale\"] = bind \"m.size\"; [\"self.background\"] = \"#336699\";\n"
+    "                play = { { [\"p.rotate\"] = { 0, 20, 0 }; duration = 300; times = 2; }; }; }; };\n"
+    "    transitions = { { from = \"rest\"; to = \"busy\"; on = \"go\"; is = \":hover\"; }; { from = \"busy\"; to = \"rest\"; after = \"played\"; }; };\n"
+    "    timing = { duration = 160; easing = \"easeOut\"; [\"p.scale\"] = { spring = { ratio = 0.8; }; }; }; };\n"
+    "}\n"
 };
 
 /* The same with widgets of the application, for the odd templates above. */
@@ -288,10 +301,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     al = &trk.iface;
     with_app = (data[0] & 0x40u) != 0u;
 
-    /* Select either one of the curated templates (0..6) or raw fuzz bytes (7). */
+    /* Select one of the curated templates (0..6, or the last one with the three bits above) or raw fuzz bytes (7). */
     {
         uint8_t sel = (uint8_t)(data[0] & 7u);
-        if (sel < (uint8_t)(sizeof(k_templates) / sizeof(k_templates[0]))) {
+        if (sel != 7u) {
+            if ((data[0] & 0x38u) == 0x38u) sel = (uint8_t)(sizeof(k_templates) / sizeof(k_templates[0]) - 1u);
             init_src = with_app && (sel & 1u) != 0u ? k_app_templates[(sel >> 1u) & 1u] : k_templates[sel];
             init_len = strlen(init_src);
             pos = 1u;

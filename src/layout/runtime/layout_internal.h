@@ -10,6 +10,7 @@
 #include "../sema/lnvl_sema.h"
 #include "../syntax/lnvl_syntax.h"
 #include "../../ui/ui_late.h"
+#include "../../ui/ui_machine_layout.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -31,11 +32,20 @@ struct LnvLayoutSchema {
     LnvlAppSchema       app;
 };
 
+/* What the UI has made of the state machines of a document, for all nodes that have one: made[i] is that of LnvlSemaDoc::machines[i],
+ * NULL until somebody needs it, or if every instance needs its own. */
+typedef struct LnvLayoutMachines_ {
+    const LnvUiMachineBridge_ *bridge;
+    LnvMachine               **made;
+    uint32_t                   count;
+} LnvLayoutMachines_;
+
 struct LnvLayoutDoc {
     LnvContext         *ctx;
     const LnvAllocator *alloc;
     LnvAtomicU32        refcount;
     LnvlSemaDoc        *sema;
+    LnvLayoutMachines_ *machines; /* NULL if there are none */
     LnvLayoutSchema    *schema;   /* what sema->schema belongs to; NULL: only built-in widgets */
     LnvlCst            *kept_cst; /* non-NULL only if LNV_LAYOUT_LOAD_KEEP_CST */
     char               *source_name;
@@ -179,6 +189,7 @@ extern LnvResult lnv_ui_mutable_(LnvUi *ui, const char *what);
 extern LnvResult lnv_ui_binding_refresh_(LnvUi *ui, LnvSubscription binding);
 extern bool lnv_ui_text_is_being_edited_(const LnvUi *ui, LnvNode node);
 extern bool lnv_ui_text_was_typed_(const LnvUi *ui, LnvNode node, LnvPropId prop);
+extern bool lnv_uival_to_anim_(const LnvValue *src, LnvAnimValue *out_anim, LnvLengthUnit *out_unit);
 extern LnvResult lnv_ui_prop_as_set_(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out);
 
 #endif /* LUNIVECT_LAYOUT_RUNTIME_INTERNAL_H */

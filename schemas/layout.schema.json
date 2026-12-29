@@ -1191,6 +1191,34 @@
         "style": {
           "$ref": "#/$defs/Intrinsic"
         },
+        "machine": {
+          "type": "object",
+          "required": [
+            "states"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "initial": {
+              "type": "string"
+            },
+            "states": {
+              "type": "object",
+              "minProperties": 1
+            },
+            "transitions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "to"
+                ]
+              }
+            },
+            "timing": {
+              "type": "object"
+            }
+          }
+        },
         "uses": {
           "type": "array",
           "items": {

@@ -9,6 +9,7 @@
  * Handlers of the application run whenever a property changes: after lnv_uima_show_ and lnv_uima_drop_ look everything up again.
  */
 #include "ui_machine_internal.h"
+#include "ui_machine_layout.h"
 #include "../animation/anim_peek.h"
 
 #include <math.h>
@@ -88,6 +89,9 @@ typedef struct LnvUiMachine_ {
     bool stopped, told;                  /* more than LNV_MACHINE_MAX_HOPS; and that has been said */
     bool running, dead;
     uint32_t missing;                    /* parts whose node is not there */
+    bool laid_out;                       /* a layout has it: `find` says what a target is, and NULL that there is none any more */
+    LnvNode (*find)(void *user, const char *target);
+    void *find_user;
     LnvUiMaInput_ *inputs;
     LnvUiMaPart_ *parts;
     struct LnvUiMachine_ *next_dead;
@@ -321,6 +325,14 @@ static bool lnv_uima_take_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uin
 
 /* ==== Values ================================================================================= */
 
+/* What `state` says of the property: a number into LnvMachine::sets, or LNV_MACHINE_NONE_, also if its input has no value yet. */
+static uint32_t lnv_uima_set_of_(const LnvUiMachine_ *in, uint32_t state, uint32_t part)
+{
+    const uint32_t set = lnv_machine_cell_(in->m, state, part)->set;
+    const uint32_t i = set != LNV_MACHINE_NONE_ ? in->m->sets[set].input : LNV_MACHINE_NONE_;
+    return i != LNV_MACHINE_NONE_ && in->inputs[i].val.type == LNV_VALUE_NONE ? LNV_MACHINE_NONE_ : set;
+}
+
 /* What an input or an animation gives, as a value that the property can have. */
 static void lnv_uima_fit_(const LnvUiPropEntry_ *pe, LnvValue *v)
 {
@@ -355,7 +367,7 @@ static void lnv_uima_fit_(const LnvUiPropEntry_ *pe, LnvValue *v)
 /* What the property goes to when no track plays: what the state says, or its own value. */
 static void lnv_uima_goal_(const LnvUi *ui, const LnvUiMachine_ *in, uint32_t part, const LnvUiNode_ *n, LnvValue *out)
 {
-    const uint32_t set = lnv_machine_cell_(in->m, in->state, part)->set;
+    const uint32_t set = lnv_uima_set_of_(in, in->state, part);
     const LnvMachineSet_ *s = set != LNV_MACHINE_NONE_ ? &in->m->sets[set] : NULL;
     if (s == NULL) {
         (void)lnv_uiprop_eval_below_(ui, n, in->parts[part].pe, out);
@@ -376,6 +388,15 @@ static bool lnv_uima_track_at_(const LnvMachineTrk_ *t, int64_t since_ns, LnvAni
 }
 
 static bool lnv_uima_endless_(const LnvMachineTrk_ *t) { return t->repeat_count == LNV_ANIM_REPEAT_INFINITE; }
+
+/* The keyframes of `mv` are over at `now`: since *end. */
+static bool lnv_uima_played_(const LnvUiMaMove_ *mv, int64_t now, int64_t *end)
+{
+    const LnvMachineTrk_ *t = mv != NULL ? mv->track : NULL;
+    if (t == NULL || lnv_uima_endless_(t) || now < mv->track_ns || (now - mv->track_ns) / t->duration_ns <= (int64_t)t->repeat_count) return false;
+    *end = mv->track_ns + ((int64_t)t->repeat_count + 1) * t->duration_ns;
+    return true;
+}
 
 /* How much of the way is left at `now`; true: nothing. */
 static bool lnv_uima_left_(const LnvUiMaMove_ *mv, int64_t now, float d[6])
@@ -534,7 +555,7 @@ static void lnv_uima_place_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, ui
     if (n == NULL) return;
     p->again = false;
     if (track != NULL && !lnv_uima_endless_(track)) track = NULL;
-    if (track == NULL && lnv_machine_cell_(in->m, in->state, part)->set == LNV_MACHINE_NONE_) {
+    if (track == NULL && lnv_uima_set_of_(in, in->state, part) == LNV_MACHINE_NONE_) {
         if (p->slot != LNV_UIMA_NONE_) lnv_uima_drop_(ui, ms, p->slot);
         return;
     }
@@ -562,7 +583,8 @@ static void lnv_uima_place_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, ui
     lnv_uima_show_(ui, ms, p->slot, &goal, NULL, 0.0f);
 }
 
-/* The way from what the slot of `part` shows to where it goes in this state, which was `was` before. False: it is there already. */
+/* The way from what the slot of `part` shows to where it goes in this state, which was `was` before. False: it is there already.
+ * After keyframes it begins with the last one, whatever the last picture was, and stands still there. */
 static bool lnv_uima_aim_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uint32_t part, const LnvUiNode_ *n, uint32_t was,
                           const LnvMachineTiming *tm, const LnvMachineTrk_ *track, LnvUiMaMove_ *way)
 {
@@ -570,14 +592,21 @@ static bool lnv_uima_aim_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uint
     LnvUiMaSlot_ *s = lnv_uima_slot_(ms, in->parts[part].slot);
     const LnvUiMaMove_ *mv = lnv_uima_moving_(ms, in->parts[part].slot);
     const int64_t now = lnv_uima_now_(ui);
-    float from[6], to[6], speed[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    int64_t end = 0;
+    const bool played = lnv_uima_played_(mv, now, &end);
+    float from[6], to[6], left[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}, speed[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     LnvLengthUnit unit = LNV_UNIT_DP, to_unit = LNV_UNIT_DP;
     LnvAnimValue a, b;
     LnvValue shown, goal;
-    bool numbers, moves = mv != NULL && lnv_uima_speed_(mv, ms->last_ns, speed), any = false;
+    bool numbers, moves = mv != NULL && !played && lnv_uima_speed_(mv, ms->last_ns, speed), any = false;
     uint32_t k;
 
     lnv_uival_materialize_(ui, &s->val, &shown);
+    if (played) {
+        (void)lnv_uima_track_at_(mv->track, now - mv->track_ns, &a);
+        lnv_uival_from_anim_(pe->type, LNV_UNIT_DP, &a, &shown);
+        if (lnv_uima_left_(mv, end, left)) memset(left, 0, sizeof(left));
+    }
     if (mv == NULL || mv->track == NULL) {
         const LnvVec2 v = lnv_uima_input_speed_(ui, in, lnv_machine_cell_(in->m, was, part)->set);
         speed[0] += v.x;
@@ -600,7 +629,8 @@ static bool lnv_uima_aim_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uint
         way->duration_ns = tm->use_spring ? LNV_UIMA_LESS_NS_ : lnv_uima_min_(tm->duration_ns, LNV_UIMA_LESS_NS_);
         way->kind = LNV_UIMA_CURVE_;
     }
-    way->start_ns = !moves ? now + tm->delay_ns : now - ms->last_ns <= LNV_UIMA_GAP_NS_ ? ms->last_ns : now;
+    if (played && was == in->state) way->start_ns = now - end <= LNV_UIMA_GAP_NS_ ? end : now;
+    else way->start_ns = !moves ? now + tm->delay_ns : now - ms->last_ns <= LNV_UIMA_GAP_NS_ ? ms->last_ns : now;
 
     numbers = lnv_uival_to_anim_(&shown, &a, &unit);
     if (track != NULL) {
@@ -622,7 +652,7 @@ static bool lnv_uima_aim_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uint
         lnv_anim_value_to_channels_(&a, LNV_ANIM_COLOR_OKLAB, from);
         lnv_anim_value_to_channels_(&b, LNV_ANIM_COLOR_OKLAB, to);
         for (k = 0u; k < 6u; ++k) {
-            way->d0[k] = from[k] - to[k];
+            way->d0[k] = from[k] + left[k] - to[k];
             if (way->kind == LNV_UIMA_SPRING_ && (moves || tm->delay_ns == 0)) { /* it may be only the goal that moves */
                 way->v0[k] = speed[k];
             } else if (moves) {
@@ -886,7 +916,7 @@ static uint32_t lnv_uima_walk_(const LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine
 static bool lnv_uima_same_(const LnvUi *ui, const LnvUiMachines_ *ms, const LnvUiMachine_ *in, uint32_t part, uint32_t was)
 {
     const LnvUiMaMove_ *mv = lnv_uima_moving_(ms, in->parts[part].slot);
-    const uint32_t a = lnv_machine_cell_(in->m, was, part)->set, b = lnv_machine_cell_(in->m, in->state, part)->set;
+    const uint32_t a = lnv_uima_set_of_(in, was, part), b = lnv_uima_set_of_(in, in->state, part);
     if ((mv != NULL && mv->track != NULL) || lnv_uima_track_of_(ui, in, part) != NULL) return false;
     if (a == b) return true;
     if (a == LNV_MACHINE_NONE_ || b == LNV_MACHINE_NONE_ || in->m->sets[a].input != in->m->sets[b].input) return false;
@@ -918,7 +948,7 @@ static LnvResult lnv_uima_run_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in,
     }
     for (k = 0u; k < m->part_count && !in->dead; ++k) {
         const LnvUiMaPart_ *p = &in->parts[k];
-        const uint32_t set = lnv_machine_cell_(m, in->state, k)->set;
+        const uint32_t set = lnv_uima_set_of_(in, in->state, k);
         if (p->node.id == 0u) continue;
         if (at_once || p->again) {
             lnv_uima_place_(ui, ms, in, k, hops > 0u);
@@ -1007,9 +1037,9 @@ static LnvResult lnv_uima_meet_(LnvUi *ui, LnvUiMachine_ *in, uint32_t part, Lnv
         const LnvMachineCell_ *c = lnv_machine_cell_(m, i, part);
         const LnvMachineSet_ *s = c->set != LNV_MACHINE_NONE_ ? &m->sets[c->set] : NULL;
         const bool given = s != NULL && s->input != LNV_MACHINE_NONE_;
-        const LnvValue *v = s == NULL ? NULL : given ? &m->inputs[s->input].initial.val : &s->value.val;
+        const LnvValue *v = s == NULL || (given && in->laid_out) ? NULL : given ? &m->inputs[s->input].initial.val : &s->value.val;
         /* A number of an input is brought into the range that the property has. */
-        const bool number = given && v->type == LNV_VALUE_FLOAT && (pe->type == LNV_VALUE_FLOAT || pe->type == LNV_VALUE_LENGTH);
+        const bool number = given && v != NULL && v->type == LNV_VALUE_FLOAT && (pe->type == LNV_VALUE_FLOAT || pe->type == LNV_VALUE_LENGTH);
         const LnvResult r = v != NULL && !number ? lnv_uival_validate_(ui, pe, v) : LNV_OK;
         if (r != LNV_OK) return lnv_uival_refuse_(ui, r, "a state machine: the value", pe, v);
         if (c->track != LNV_MACHINE_NONE_ && ((pe->flags & LNV_PROP_ANIMATABLE) == 0u ||
@@ -1035,7 +1065,11 @@ static LnvResult lnv_uima_meet_(LnvUi *ui, LnvUiMachine_ *in, uint32_t part, Lnv
 
 static LnvNode lnv_uima_find_(const LnvUi *ui, const LnvUiMachine_ *in, uint32_t part)
 {
-    return in->m->parts[part].target != NULL ? lnv_ui_find(ui, in->node, in->m->parts[part].target) : in->node;
+    const LnvNode none = {0u};
+    const char *target = in->m->parts[part].target;
+    if (target == NULL) return in->node;
+    if (in->laid_out) return in->find != NULL ? in->find(in->find_user, target) : none;
+    return lnv_ui_find(ui, in->node, target);
 }
 
 /* Nodes that were not there before: they are as the state wants them, at once. */
@@ -1169,7 +1203,7 @@ static bool lnv_uima_restyle_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         LnvUiMaMove_ *mv = lnv_uima_moving_(ms, at), way;
         LnvMachineTiming tm = lnv_machine_timing(duration_ns, LNV_EASE_LINEAR);
         /* Only what is on its way to its own value has anything to do with the style. No handler may run here. */
-        if (in == NULL || mv == NULL || mv->track != NULL || lnv_machine_cell_(in->m, in->state, s->part)->set != LNV_MACHINE_NONE_) return true;
+        if (in == NULL || mv == NULL || mv->track != NULL || lnv_uima_set_of_(in, in->state, s->part) != LNV_MACHINE_NONE_) return true;
         tm.easing = *easing;
         (void)lnv_uima_aim_(ui, ms, in, s->part, n, in->state, &tm, NULL, &way);
         way.timing = &in->m->timing;
@@ -1348,34 +1382,10 @@ static const LnvUiMachineHooks_ lnv_uima_hooks_ = {
 
 /* ==== Functions of the application =========================================================== */
 
-LnvResult lnv_ui_enable_machines(LnvUi *ui)
-{
-    LnvUiMachines_ *ms;
-    LnvResult r;
-    LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_enable_machines");
-    if (r != LNV_OK || ui->machines != NULL) return r;
-    ms = (LnvUiMachines_ *)lnv_alloc(ui->alloc, sizeof(*ms), LNV_ALIGNOF(LnvUiMachines_));
-    if (ms == NULL) return lnv_ui_fail_(ui, LNV_ERR_OUT_OF_MEMORY, "lnv_ui_enable_machines: out of memory");
-    memset(ms, 0, sizeof(*ms));
-    ms->head.hooks = &lnv_uima_hooks_;
-    lnv_vec_init(&ms->slots, ui->alloc, sizeof(LnvUiMaSlot_), LNV_ALIGNOF(LnvUiMaSlot_));
-    lnv_vec_init(&ms->moves, ui->alloc, sizeof(LnvUiMaMove_), LNV_ALIGNOF(LnvUiMaMove_));
-    lnv_vec_init(&ms->entries, ui->alloc, sizeof(LnvUiMaEntry_), LNV_ALIGNOF(LnvUiMaEntry_));
-    lnv_vec_init(&ms->events, ui->alloc, sizeof(LnvUiMaEvent_), LNV_ALIGNOF(LnvUiMaEvent_));
-    lnv_vec_init(&ms->sent, ui->alloc, sizeof(LnvUiMaEvent_), LNV_ALIGNOF(LnvUiMaEvent_));
-    ms->free_slot = LNV_UIMA_NONE_;
-    ms->due_ns = INT64_MAX;
-    ms->less = ui->less_motion;
-    ui->machines = &ms->head;
-    lnv_uima_sync_(ui, ms);
-    return LNV_OK;
-}
-
 static size_t lnv_uima_up_(size_t bytes, size_t align) { return (bytes + align - 1u) / align * align; }
 
 /* A machine for `node`, which nobody knows of yet. NULL: no memory. */
-static LnvUiMachine_ *lnv_uima_make_(LnvUi *ui, LnvNode node, LnvMachine *m)
+static LnvUiMachine_ *lnv_uima_make_(LnvUi *ui, LnvNode node, LnvMachine *m, const LnvUiMachineGiven_ *given)
 {
     uint64_t follows = 0u;
     uint32_t k, speeds = 0u;
@@ -1401,11 +1411,20 @@ static LnvUiMachine_ *lnv_uima_make_(LnvUi *ui, LnvNode node, LnvMachine *m)
     in->go = LNV_MACHINE_NONE_;
     in->entered_ns = lnv_uima_now_(ui);
     in->first = true;
+    if (given != NULL) {
+        in->laid_out = true;
+        in->find = given->find;
+        in->find_user = given->user;
+        for (k = 0u; given->state != NULL && k < m->state_count; ++k) {
+            if (strcmp(m->states[k].name, given->state) == 0) in->state = (uint16_t)k;
+        }
+    }
     for (k = 0u; k < m->part_count; ++k) in->parts[k].slot = LNV_UIMA_NONE_;
     lnv_machine_retain(m);
     for (k = 0u; k < m->input_count; ++k) {
         if ((follows >> k & 1u) != 0u) in->inputs[k].speed = speed++;
-        if (!m->inputs[k].trigger && lnv_uival_copy_in_(ui, &m->inputs[k].initial.val, &in->inputs[k].val) != LNV_OK) {
+        if (m->inputs[k].trigger || (given != NULL && (given->empty >> k & 1u) != 0u)) continue;
+        if (lnv_uival_copy_in_(ui, &m->inputs[k].initial.val, &in->inputs[k].val) != LNV_OK) {
             lnv_uima_free_(ui, in);
             return NULL;
         }
@@ -1428,7 +1447,8 @@ static void lnv_uima_close_up_(LnvUiMachines_ *ms)
     ms->holes = 0u;
 }
 
-LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine)
+/* `given`: from a layout. */
+static LnvResult lnv_uima_give_(LnvUi *ui, LnvNode node, LnvMachine *machine, const LnvUiMachineGiven_ *given)
 {
     LnvUiMachines_ *ms;
     LnvUiMachine_ *in, *old;
@@ -1454,12 +1474,16 @@ LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine)
         return LNV_OK;
     }
     lnv_uima_sync_(ui, ms);
-    in = lnv_uima_make_(ui, node, machine);
+    in = lnv_uima_make_(ui, node, machine, given);
     if (in == NULL) return lnv_ui_fail_(ui, LNV_ERR_OUT_OF_MEMORY, "lnv_node_set_machine: out of memory");
     for (k = 0u; k < machine->part_count && r == LNV_OK; ++k) {
         const LnvNode target = lnv_uima_find_(ui, in, k);
-        if (target.id == 0u) in->missing++;
-        else r = lnv_uima_meet_(ui, in, k, target, old);
+        if (target.id == 0u) {
+            in->missing++;
+        } else if ((r = lnv_uima_meet_(ui, in, k, target, old)) != LNV_OK && given != NULL && given->late) {
+            in->parts[k].refused = true; /* the log has why */
+            r = LNV_OK;
+        }
     }
     lnv_uima_close_up_(ms);
     if (r == LNV_OK && (lnv_vec_reserve(&ms->entries, ms->entries.count + 1u) != LNV_OK ||
@@ -1498,6 +1522,8 @@ LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine)
     return r;
 }
 
+LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine) { return lnv_uima_give_(ui, node, machine, NULL); }
+
 /* The machine of `node`. The reasons why there is none are the same for all functions below. */
 static LnvResult lnv_uima_get_(LnvUi *ui, LnvNode node, const char *fn, LnvUiMachine_ **out)
 {
@@ -1527,36 +1553,39 @@ static LnvResult lnv_uima_input_(LnvUi *ui, const LnvUiMachine_ *in, const char 
     return LNV_OK;
 }
 
-LnvResult lnv_node_machine_set(LnvUi *ui, LnvNode node, const char *input, const LnvValue *value)
+static bool lnv_uima_takes_(const LnvUiMachine_ *in, LnvValueType type, LnvValueType given)
 {
-    LnvUiMachine_ *in = NULL;
-    const LnvMachine *m;
+    if (given == type || (type == LNV_VALUE_COLOR && given == LNV_VALUE_COLOR_WIDE) || (type == LNV_VALUE_COLOR_WIDE && given == LNV_VALUE_COLOR)) return true;
+    return in->laid_out && type == LNV_VALUE_BRUSH && given == LNV_VALUE_COLOR_WIDE; /* it was made for the property */
+}
+
+/* The input `i` has the value from now on. */
+static LnvResult lnv_uima_say_(LnvUi *ui, LnvUiMachine_ *in, uint32_t i, const LnvValue *value)
+{
+    const LnvMachine *m = in->m;
+    const char *name = m->inputs[i].name;
+    const LnvValueType type = m->inputs[i].initial.val.type;
     LnvUiStoredVal_ fresh;
     LnvValue was;
-    uint32_t i = 0u, k, s;
-    LnvResult r = lnv_uima_get_(ui, node, "lnv_node_machine_set", &in);
-    LnvValueType type;
-    if (r != LNV_OK) return r;
-    LNV_VERIFY_ARG(value != NULL);
-    r = lnv_uima_input_(ui, in, input, "lnv_node_machine_set", false, &i);
-    if (r != LNV_OK) return r;
-    m = in->m;
-    type = m->inputs[i].initial.val.type;
-    if (value->type != type && !((type == LNV_VALUE_COLOR && value->type == LNV_VALUE_COLOR_WIDE) || (type == LNV_VALUE_COLOR_WIDE && value->type == LNV_VALUE_COLOR))) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_machine_set: the input '%s' has the type %u, not %u (LNV_VALUE_*)", input,
-                            (unsigned)type, (unsigned)value->type);
+    uint32_t k, s;
+    LnvResult r;
+    if (!lnv_uima_takes_(in, type, value->type)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "the input '%s' of the state machine of '%s' has the type %u, not %u (LNV_VALUE_*)", name,
+                            lnv_uima_name_(ui, in->node), (unsigned)type, (unsigned)value->type);
     }
     r = lnv_uival_validate_raw_(value);
-    if (r != LNV_OK) return lnv_ui_fail_(ui, r, "lnv_node_machine_set: that is not a value for '%s'", input);
+    if (r != LNV_OK) return lnv_ui_fail_(ui, r, "that is not a value for the input '%s' of the state machine of '%s'", name, lnv_uima_name_(ui, in->node));
     lnv_uival_materialize_(ui, &in->inputs[i].val, &was);
     if (lnv_uival_pub_equals_(&was, value)) return LNV_OK;
     for (s = 0u; s < m->state_count && type != LNV_VALUE_FLOAT; ++s) { /* a number is brought into the range */
         for (k = 0u; k < m->part_count; ++k) {
             const uint32_t set = lnv_machine_cell_(m, s, k)->set;
             const LnvUiPropEntry_ *pe = in->parts[k].pe;
+            LnvValue v = *value;
             if (set == LNV_MACHINE_NONE_ || m->sets[set].input != i || pe == NULL) continue;
-            r = lnv_uival_validate_(ui, pe, value);
-            if (r != LNV_OK) return lnv_uival_refuse_(ui, r, "lnv_node_machine_set: the value", pe, value);
+            if (in->laid_out) lnv_uima_fit_(pe, &v); /* `bind` can only give a number to a Length */
+            r = lnv_uival_validate_(ui, pe, &v);
+            if (r != LNV_OK) return lnv_uival_refuse_(ui, r, "an input of a state machine: the value", pe, &v);
         }
     }
     memset(&fresh, 0, sizeof(fresh));
@@ -1567,6 +1596,17 @@ LnvResult lnv_node_machine_set(LnvUi *ui, LnvNode node, const char *input, const
     in->inputs[i].changed = true;
     lnv_uima_wake_(lnv_uima_all_(ui), in);
     return LNV_OK;
+}
+
+LnvResult lnv_node_machine_set(LnvUi *ui, LnvNode node, const char *input, const LnvValue *value)
+{
+    LnvUiMachine_ *in = NULL;
+    uint32_t i = 0u;
+    LnvResult r = lnv_uima_get_(ui, node, "lnv_node_machine_set", &in);
+    if (r != LNV_OK) return r;
+    LNV_VERIFY_ARG(value != NULL);
+    r = lnv_uima_input_(ui, in, input, "lnv_node_machine_set", false, &i);
+    return r == LNV_OK ? lnv_uima_say_(ui, in, i, value) : r;
 }
 
 LnvResult lnv_node_machine_set_bool(LnvUi *ui, LnvNode node, const char *input, bool value)
@@ -1640,4 +1680,55 @@ const char *lnv_node_machine_state(const LnvUi *ui, LnvNode node)
     n = lnv_ui_get_node_(ui, node);
     in = n != NULL ? lnv_uima_of_(ui, n) : NULL;
     return in != NULL ? in->m->states[in->state].name : NULL;
+}
+
+/* ==== Layouts ================================================================================ */
+
+static LnvUiMachine_ *lnv_uima_at_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    return n != NULL ? lnv_uima_of_(ui, n) : NULL;
+}
+
+static LnvResult lnv_uima_bridge_input_(LnvUi *ui, LnvNode node, uint32_t input, const LnvValue *value)
+{
+    LnvUiMachine_ *in = lnv_uima_at_(ui, node);
+    if (in == NULL || !in->laid_out) return LNV_ERR_NOT_FOUND; /* the application has put its own here since */
+    return input < in->m->input_count && !in->m->inputs[input].trigger ? lnv_uima_say_(ui, in, input, value) : LNV_ERR_NOT_FOUND;
+}
+
+static void lnv_uima_bridge_forget_(LnvUi *ui, LnvNode node)
+{
+    LnvUiMachine_ *in = lnv_uima_at_(ui, node);
+    if (in != NULL) in->find = NULL;
+}
+
+static const LnvUiMachineBridge_ lnv_uima_bridge_ = {
+    lnv_machine_create, lnv_machine_release, lnv_uima_give_, lnv_uima_bridge_input_, lnv_uima_bridge_forget_, lnv_node_machine_settle,
+    lnv_node_machine_state,
+};
+
+LnvResult lnv_ui_enable_machines(LnvUi *ui)
+{
+    LnvUiMachines_ *ms;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_enter_(ui, "lnv_ui_enable_machines");
+    if (r != LNV_OK || ui->machines != NULL) return r;
+    ms = (LnvUiMachines_ *)lnv_alloc(ui->alloc, sizeof(*ms), LNV_ALIGNOF(LnvUiMachines_));
+    if (ms == NULL) return lnv_ui_fail_(ui, LNV_ERR_OUT_OF_MEMORY, "lnv_ui_enable_machines: out of memory");
+    memset(ms, 0, sizeof(*ms));
+    ms->head.hooks = &lnv_uima_hooks_;
+    ms->head.bridge = &lnv_uima_bridge_;
+    lnv_vec_init(&ms->slots, ui->alloc, sizeof(LnvUiMaSlot_), LNV_ALIGNOF(LnvUiMaSlot_));
+    lnv_vec_init(&ms->moves, ui->alloc, sizeof(LnvUiMaMove_), LNV_ALIGNOF(LnvUiMaMove_));
+    lnv_vec_init(&ms->entries, ui->alloc, sizeof(LnvUiMaEntry_), LNV_ALIGNOF(LnvUiMaEntry_));
+    lnv_vec_init(&ms->events, ui->alloc, sizeof(LnvUiMaEvent_), LNV_ALIGNOF(LnvUiMaEvent_));
+    lnv_vec_init(&ms->sent, ui->alloc, sizeof(LnvUiMaEvent_), LNV_ALIGNOF(LnvUiMaEvent_));
+    ms->free_slot = LNV_UIMA_NONE_;
+    ms->due_ns = INT64_MAX;
+    ms->less = ui->less_motion;
+    ui->machines = &ms->head;
+    lnv_uima_sync_(ui, ms);
+    return LNV_OK;
 }

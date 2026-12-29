@@ -131,7 +131,7 @@ fail:
 }
 ```
 
-## 3. Declarative Layout v1 (`.lnvl`) Syntax Essentials & 10 UI Patterns
+## 3. Declarative Layout v1 (`.lnvl`) Syntax Essentials & 11 UI Patterns
 
 Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime-Lua data subset** compiled by `layoutc` into `.lnvlb` or loaded directly at runtime via `Lunivect::Layout`:
 
@@ -561,6 +561,44 @@ Component parameters accept constants, `bind` (`oneway` / `twoway` / `onetime`),
     };
 }
 ```
+
+### `.lnvl` Pattern 11: Several Looks, Animated Between (`machine`)
+
+For anything with more than two looks, where several properties move together or a move can be interrupted: play/pause/loading/failed, pull to refresh, like, submit. Do not write timers, completion callbacks or `lnv_node_animate_to` chains for these.
+
+```lnvl
+--! lnvl 1
+{ Button; id = "send"; width = 120; height = 44; padding = 0; accessibleName = "Send"; onClick = "onSend";
+    { Stack; width = "fill"; height = 24;
+        { Text; id = "label"; text = "Send"; hAlign = "center"; };
+        { Icon; id = "tick"; iconName = "check"; iconSize = 24; hAlign = "center"; opacity = 0; scale = 0.5; };
+    };
+    machine = {
+        states = {
+            idle    = {};
+            sending = { ["label.opacity"] = 0.4; };
+            done    = { ["label.opacity"] = 0; ["tick.opacity"] = 1; ["tick.scale"] = 1; };
+            failed  = { ["self.background"] = theme "color.danger";
+                        play = { { ["self.translateX"] = { 0, -6, 6, -3, 3, 0 }; duration = 400; }; }; };
+        };
+        transitions = {
+            { from = { "idle", "failed" }; to = "sending"; when = bind "form.sending"; };
+            { from = "sending"; to = "failed"; when = bind "form.error ~= ''"; };
+            { from = "sending"; to = "done"; when = bind "not form.sending"; };
+            { from = "done"; to = "idle"; after = 1200; };
+            { from = "failed"; to = "idle"; after = "played"; };
+        };
+        timing = { duration = 160; easing = "easeOut"; ["tick.scale"] = { spring = { ratio = 0.7; stiffness = 400; }; }; };
+    };
+}
+```
+
+- Call `lnv_ui_enable_machines(ui)` once, before the layout is instantiated.
+- Write the ordinary look on the nodes; a state has only what differs. Keys are `["id.property"]` for a node inside this one, `["self.property"]` for the node itself.
+- Transitions are read from top to bottom. If the look follows from data alone, write only `to` (no `from`), with one entry without conditions at the end. Write `from` where the way matters.
+- Conditions: `when` (bind), `on = "name"` (`lnv_node_machine_fire`), `is = ":pressed"`, `after = <ms>` or `after = "played"`.
+- A property bound in a state follows its input without animation and keeps its speed when the state is left: use a `spring` for what a finger drags.
+- In C the same is `LnvMachineDesc` with `lnv_node_set_machine`, and `lnv_node_machine_go(ui, node, "state")` if the application decides. Guide: `docs/guides/03-ui-and-themes.md` §3.23.
 
 ## 4. Common C17 API Patterns (UI, Layout Runtime, Audio & Media)
 

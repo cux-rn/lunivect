@@ -284,6 +284,7 @@ typedef struct LnvlSemaNode {
     uint32_t         repeat_items_bcod; /* UINT32_MAX unless REPEAT */
     uint32_t         repeat_key_str;    /* 0 if none */
     uint32_t         inline_style_idx;  /* UINT32_MAX if none */
+    uint32_t         machine_idx;       /* in LnvlSemaDoc::machines; UINT32_MAX if none */
     /* Debug metadata (stripped when --strip-debug) */
     uint32_t         src_file_str;
     uint32_t         src_off;
@@ -347,6 +348,98 @@ typedef struct LnvlSemaStyleBlock {
     uint32_t rule_start;
     uint32_t rule_count;
 } LnvlSemaStyleBlock;
+
+/* ==== State machines (RFC-0058 section 7) ====
+ * What a layout can write is what lnv_machine_create takes, so the limits are those of ui_machine.h. */
+#define LNVL_SEMA_MAX_MACH_STATES   64u
+#define LNVL_SEMA_MAX_MACH_GOS      256u
+#define LNVL_SEMA_MAX_MACH_INPUTS   64u
+#define LNVL_SEMA_MAX_MACH_PARTS    1024u    /* values, keyframe lists and timings of properties, all together */
+#define LNVL_SEMA_MAX_MACH_KEYS     1024u    /* in one list */
+#define LNVL_SEMA_MAX_MACH_ALL_KEYS 16384u   /* of one machine */
+#define LNVL_SEMA_MACH_NONE         UINT32_MAX
+#define LNVL_SEMA_MACH_PLAYED       (-1LL)   /* LnvlSemaMachGo::after_ns */
+#define LNVL_SEMA_MACH_NEVER        (-2LL)   /* the same: `when = false` */
+
+typedef struct LnvlSemaMachTiming {
+    int64_t  delay_ns, duration_ns;
+    uint8_t  use_spring;
+    uint8_t  ease_kind, step_jump;
+    uint32_t step_count;
+    float    bezier[4];
+    float    ratio, stiffness;       /* of the spring */
+} LnvlSemaMachTiming;
+
+/* target_str: 0 = the node that has the machine. */
+typedef struct LnvlSemaMachPartTiming {
+    uint32_t           target_str, sym_prop;
+    LnvlSemaMachTiming timing;
+} LnvlSemaMachPartTiming;
+
+/* Whatever is not a constant is an input of the machine: the same words are the same one. */
+#define LNVL_MACH_INPUT_VALUE     0u         /* of sym_prop */
+#define LNVL_MACH_INPUT_CONDITION 1u         /* `when` */
+#define LNVL_MACH_INPUT_TRIGGER   2u         /* val_or_bcod is its name */
+typedef struct LnvlSemaMachInput {
+    uint8_t  kind;
+    uint8_t  is_bind;                        /* val_or_bcod: 0 = in vals (theme, tr, param), 1 = in bcods */
+    uint32_t sym_prop;
+    uint32_t val_or_bcod;
+} LnvlSemaMachInput;
+
+typedef struct LnvlSemaMachSet {
+    uint32_t target_str, sym_prop;
+    uint32_t input;                          /* of the machine; LNVL_SEMA_MACH_NONE: val_idx */
+    uint32_t val_idx;
+} LnvlSemaMachSet;
+
+typedef struct LnvlSemaMachKey {
+    float    at;
+    uint32_t val_idx;
+} LnvlSemaMachKey;
+
+typedef struct LnvlSemaMachPlay {
+    uint32_t target_str, sym_prop;
+    uint32_t key_start, key_count;
+    uint32_t times;                          /* 0 = without end */
+    int64_t  delay_ns, duration_ns;
+    uint8_t  ease_kind, step_jump;           /* from each keyframe to the next */
+    uint32_t step_count;
+    float    bezier[4];
+} LnvlSemaMachPlay;
+
+typedef struct LnvlSemaMachState {
+    uint32_t name_str;
+    uint32_t enter_str, leave_str;           /* 0 = none */
+    uint8_t  enter_is_cmd, leave_is_cmd;
+    uint32_t set_start, set_count;
+    uint32_t play_start, play_count;
+} LnvlSemaMachState;
+
+typedef struct LnvlSemaMachGo {
+    uint32_t           from;                 /* LNVL_SEMA_MACH_NONE = any */
+    uint32_t           to;
+    uint32_t           on_input, when_input; /* of the machine; LNVL_SEMA_MACH_NONE = none */
+    uint32_t           states;               /* LNV_STATE_* */
+    int64_t            after_ns;
+    uint8_t            has_timing;
+    LnvlSemaMachTiming timing;
+    uint32_t           part_start, part_count;
+} LnvlSemaMachGo;
+
+/* States, transitions and inputs are numbered from 0 in each machine; the starts are those in the arrays of the document. */
+typedef struct LnvlSemaMachine {
+    uint32_t           node_idx;
+    uint32_t           initial;
+    uint32_t           state_start, state_count;
+    uint32_t           go_start, go_count;
+    uint32_t           input_start, input_count;
+    LnvlSemaMachTiming timing;
+    uint32_t           part_start, part_count;
+} LnvlSemaMachine;
+
+/* `prop` of the widget is what the user changes, so no state may write it; widx < 0: any widget. As lnv_uima_is_the_users_. */
+bool lnvl_sema_is_the_users_(const LnvlSchemaTable *sc, int32_t widx, const char *prop);
 
 typedef struct LnvlSemaDoc {
     const LnvAllocator   *alloc;
@@ -453,6 +546,38 @@ typedef struct LnvlSemaDoc {
     uint32_t              style_transition_count;
     uint32_t              style_transition_cap;
 
+    LnvlSemaMachine      *machines;
+    uint32_t              machine_count;
+    uint32_t              machine_cap;
+
+    LnvlSemaMachState    *mach_states;
+    uint32_t              mach_state_count;
+    uint32_t              mach_state_cap;
+
+    LnvlSemaMachSet      *mach_sets;
+    uint32_t              mach_set_count;
+    uint32_t              mach_set_cap;
+
+    LnvlSemaMachPlay     *mach_plays;
+    uint32_t              mach_play_count;
+    uint32_t              mach_play_cap;
+
+    LnvlSemaMachKey      *mach_keys;
+    uint32_t              mach_key_count;
+    uint32_t              mach_key_cap;
+
+    LnvlSemaMachGo       *mach_gos;
+    uint32_t              mach_go_count;
+    uint32_t              mach_go_cap;
+
+    LnvlSemaMachInput    *mach_inputs;
+    uint32_t              mach_input_count;
+    uint32_t              mach_input_cap;
+
+    LnvlSemaMachPartTiming *mach_part_timings;
+    uint32_t              mach_part_timing_count;
+    uint32_t              mach_part_timing_cap;
+
     uint32_t             *res_uris; /* string pool indices of unique res:// URIs */
     uint32_t              res_count;
     uint32_t              res_cap;
@@ -515,6 +640,16 @@ LnvResult          lnvl_sema_analyze_incremental(const LnvAllocator *alloc, cons
 /* Internal allocation helper shared with binary decoder. */
 LnvlSemaDoc *lnvl_sema_doc_new_(const LnvAllocator *alloc);
 bool lnvl_sema_doc_intern_str_(LnvlSemaDoc *doc, const char *s, size_t len, uint32_t *out_idx);
+
+/* One more of them (lnvl_sema_machine.c). False: no memory. */
+bool lnvl_sema_doc_push_machine_(LnvlSemaDoc *doc, const LnvlSemaMachine *item);
+bool lnvl_sema_doc_push_mach_state_(LnvlSemaDoc *doc, const LnvlSemaMachState *item);
+bool lnvl_sema_doc_push_mach_set_(LnvlSemaDoc *doc, const LnvlSemaMachSet *item);
+bool lnvl_sema_doc_push_mach_play_(LnvlSemaDoc *doc, const LnvlSemaMachPlay *item);
+bool lnvl_sema_doc_push_mach_key_(LnvlSemaDoc *doc, const LnvlSemaMachKey *item);
+bool lnvl_sema_doc_push_mach_go_(LnvlSemaDoc *doc, const LnvlSemaMachGo *item);
+bool lnvl_sema_doc_push_mach_input_(LnvlSemaDoc *doc, const LnvlSemaMachInput *item);
+bool lnvl_sema_doc_push_mach_part_timing_(LnvlSemaDoc *doc, const LnvlSemaMachPartTiming *item);
 
 LNV_EXTERN_C_END
 

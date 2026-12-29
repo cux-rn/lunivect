@@ -234,6 +234,18 @@ static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept
         doc->source_name[n] = '\0';
         doc->source_name_bytes = n + 1u;
     }
+    if (sema->machine_count > 0u) { /* less than there are nodes: no overflow */
+        const size_t bytes = sizeof(LnvLayoutMachines_) + (size_t)sema->machine_count * sizeof(LnvMachine *);
+        doc->machines = (LnvLayoutMachines_ *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvLayoutMachines_));
+        if (doc->machines == NULL) {
+            if (doc->source_name != NULL) lnv_free(alloc, doc->source_name, doc->source_name_bytes, 1u);
+            lnv_free(alloc, doc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
+            return NULL;
+        }
+        memset(doc->machines, 0, bytes);
+        doc->machines->made = (LnvMachine **)(void *)(doc->machines + 1);
+        doc->machines->count = sema->machine_count;
+    }
     if (schema != NULL) {
         lnv_layout_schema_retain(schema);
         doc->schema = schema;
@@ -282,6 +294,14 @@ void lnv_layout_doc_release(LnvLayoutDoc *doc)
         lnv_free(alloc, doc->source_name, doc->source_name_bytes, 1u);
         doc->source_name = NULL;
         doc->source_name_bytes = 0u;
+    }
+    if (doc->machines != NULL) {
+        const uint32_t count = doc->machines->count;
+        uint32_t i;
+        for (i = 0u; i < count; ++i) {
+            if (doc->machines->made[i] != NULL) doc->machines->bridge->release(doc->machines->made[i]);
+        }
+        lnv_free(alloc, doc->machines, sizeof(LnvLayoutMachines_) + (size_t)count * sizeof(LnvMachine *), LNV_ALIGNOF(LnvLayoutMachines_));
     }
     if (doc->kept_cst != NULL) lnvl_cst_destroy(doc->kept_cst);
     if (doc->sema != NULL) lnvl_sema_doc_destroy(doc->sema);

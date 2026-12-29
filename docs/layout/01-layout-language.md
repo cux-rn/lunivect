@@ -151,6 +151,7 @@ Lua 关键字（`and break do else elseif end false for function goto if in loca
 | `Component` | 定义可复用组件：`name`、`params = { title = "String", count = "Int32" }`、唯一子节点为模板；参数最多 64 个；调用处传参支持常量、单向/双向/一次性 `bind`、外层 `param` 与 `tr(...)`（RFC-0044） |
 | `StyleSheet` | `rules = { ["Button.primary:hover"] = { background = theme "color.accentHover" } }` |
 | `Theme` | `name`、`base`、`tokens = { ["color.accent"] = "#7C3AED", ["radius.sm"] = 6 }` |
+| `machine = { … }` | 任意节点的动画状态机（`RFC-0058`）：`states` 里是每个状态下哪些属性是什么（`["id.属性"] = 值`），`transitions` 是什么时候换，`timing` 是怎么动。写法见[指南 3.23](../guides/03-ui-and-themes.md#323-动画状态机播放按钮下拉刷新)，字段和诊断见 `RFC-0058` §7.3、§7.4 |
 | `when = …` | 任意节点的结构性条件：支持布尔常量、`bind "..."` 或 `param "x"`（按参数真假判断，缺省/无值时为假）；为假时节点及其子树不实例化（区别于 `visibility = "hidden"`，它只是看不见，还占着位置） |
 
 #### 组件参数绑定（RFC-0044）

@@ -412,6 +412,13 @@ if(TARGET Lunivect::GPU)
                 target_link_libraries(${target} PRIVATE Lunivect::Ext::Viewport3D)
             endif()
         endif()
+        if(TARGET Lunivect::Layout)
+            target_sources(${target} PRIVATE golden/golden_machine.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_MACHINE=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Layout)
+            endif()
+        endif()
         if(TARGET Lunivect::Ext::Svg)
             target_sources(${target} PRIVATE golden/golden_svg.c)
             target_compile_definitions(${target} PRIVATE LNV_GOLDEN_SVG=1)
@@ -1073,6 +1080,7 @@ if(TARGET Lunivect::LayoutSyntax)
     add_executable(lnv_layout_sema_tests
         layout/layout_sema_main.c
         layout/test_layout_sema.c
+        layout/test_layout_machine_sema.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_sema_tests PRIVATE unit)
     target_link_libraries(lnv_layout_sema_tests PRIVATE Lunivect::LayoutSyntax)
@@ -1133,6 +1141,7 @@ if(TARGET Lunivect::Layout)
         layout/layout_runtime_main.c
         layout/test_layout_runtime.c
         layout/test_layout_param_binding.c
+        layout/test_layout_machine.c
         layout/test_layout_text.c
         layout/test_layout_widgets.c
         unit/lnv_test_runner.c)

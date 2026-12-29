@@ -4,6 +4,7 @@
  */
 #include "ui_internal.h"
 #include "ui_late.h"
+#include "ui_machine_layout.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -1007,6 +1008,8 @@ void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
 {
     lnv_ui_late_at_(ui, late, 0);
 }
+
+const LnvUiMachineBridge_ *lnv_ui_machine_bridge_(const LnvUi *ui) { return ui->machines != NULL ? ui->machines->bridge : NULL; }
 
 bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late)
 {

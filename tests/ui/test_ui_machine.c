@@ -1335,6 +1335,20 @@ static void test_sm_tracks(void)
     sm_step(&f, 60);
     LNV_CHECK(sm_get(&f, c.a, LNV_PROP_TRANSLATE_X) == 60.0f && sm_deadline(&f) == INT64_MAX);
     SM_SAID(&seen, "rest>shake ");
+    /* a picture that comes late begins with the last keyframe too, and at the time that it was over */
+    sm_jump(&f, c.card, "rest");
+    LNV_CHECK_OK(lnv_node_machine_settle(f.ui, c.card));
+    sm_jump(&f, c.card, "shake");
+    sm_step(&f, 16);
+    sm_step(&f, 70); /* 40 */
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_TRANSLATE_X), 40.0f, 0.01f);
+    sm_step(&f, 150);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_TRANSLATE_X), 20.0f, 0.01f);
+    sm_step(&f, 50);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_TRANSLATE_X), 40.0f, 1.0f);
+    sm_step(&f, 50);
+    LNV_CHECK(sm_get(&f, c.a, LNV_PROP_TRANSLATE_X) == 60.0f);
+    SM_SAID(&seen, "shake>rest rest>shake ");
     /* `after` its tracks, together with a trigger */
     sm_fire(&f, c.card, "again");
     sm_step(&f, 16);

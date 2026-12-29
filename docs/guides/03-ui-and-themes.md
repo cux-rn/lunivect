@@ -1873,3 +1873,220 @@ static bool model3d_ray(LnvUi *ui, LnvNode view, LnvVec2 at, LnvVec3 *out_from, 
 - 一个场景可以同时给几个 `Viewport3D`，各有各的镜头。场景先没了也行，画面就空了。
 - 灯照得再亮也压到屏幕的白以内；HDR 窗口里没有更亮的三维高光。
 - 显卡重置后它自己再画；场景里的网格要带 `LNV_R3D_MESH_RETAIN_CPU_COPY` 才回得来，贴图和环境要应用自己再建（`examples/model-viewer` 的 `on_event`）。
+
+## 3.23 动画状态机：播放按钮、下拉刷新
+
+实验性接口（`RFC-0058`，`lunivect/ui_machine.h`）。
+
+一样东西有几种样子、换的时候好几处一起动、而且随时会被打断，就用它：播放按钮（暂停、播放、载入中、出错）、下拉刷新、点赞、提交按钮。写下**每个状态的样子、什么时候换、怎么动**，其余框架管：从正显示着的样子接着动，中途改主意不闪、不跳，速度接得上；该等的等，等完了自己走下一步。
+
+只是鼠标移上去变个颜色，用样式里的 `:hover` 和 `transition`（3.2）；出现和消失用入场、退场，只动一次的用 `lnv_node_animate_to`（3.12）。
+
+### 一个播放按钮
+
+程序里先叫一次 `lnv_ui_enable_machines(ui)`，然后在布局里任何节点上写 `machine`：
+
+```lnvl
+--! lnvl 1
+{ Button; id = "play"; width = 48; height = 48; padding = 0; accessibleName = "Play or pause"; onClick = "togglePlay";
+    { Stack; width = 24; height = 24;
+        { Icon; id = "go"; iconName = "app.play"; iconSize = 24; opacity = 0; scale = 0.6; };
+        { Icon; id = "pause"; iconName = "app.pause"; iconSize = 24; opacity = 0; scale = 0.6; };
+    };
+    machine = {
+        states = {
+            paused  = { ["go.opacity"] = 1; ["go.scale"] = 1; };
+            playing = { ["pause.opacity"] = 1; ["pause.scale"] = 1; };
+        };
+        transitions = {
+            { to = "playing"; when = bind "player.playing"; };
+            { to = "paused"; };
+        };
+        timing = { duration = 160; easing = "easeOut"; };
+    };
+}
+```
+
+- 节点上写的是**平时的样子**，这里两个图标都看不见。状态里只写和平时不同的：`["go.opacity"] = 1` 是“`id` 叫 `go` 的那个，`opacity` 是 1”。`id` 在这个节点里面找；节点自己写 `["self.background"]`。
+- 第一个状态就是开始时的，要别的写 `initial = "playing"`。
+- `transitions` 从上往下看，第一条成立的就走。`{ to = "paused"; }` 没有条件，意思是“都不是就回到这里”。
+- 应用只管数据：把模型里的 `player.playing` 改成真，图标就换。没有别的代码。
+- 图标 `app.play`、`app.pause` 是应用自己登记的（3.21）。
+
+刚显示出来时直接就是那个样子，不动；列表的行换了内容也一样，滚动时不会一路闪过去。
+
+### 载入慢才转圈，出错抖一下
+
+再加两个状态，数据换成一个字符串：
+
+```lnvl
+--! lnvl 1
+{ Button; id = "play"; width = 48; height = 48; padding = 0; accessibleName = "Play or pause"; onClick = "togglePlay";
+    { Stack; width = 24; height = 24;
+        { Icon; id = "go"; iconName = "app.play"; iconSize = 24; opacity = 0; scale = 0.6; };
+        { Icon; id = "pause"; iconName = "app.pause"; iconSize = 24; opacity = 0; scale = 0.6; };
+        { Icon; id = "wrong"; iconName = "warning"; iconSize = 24; opacity = 0; };
+        { Icon; id = "ring"; iconName = "app.ring"; iconSize = 24; opacity = 0; };
+    };
+    machine = {
+        initial = "paused";
+        states = {
+            paused  = { ["go.opacity"] = 1; ["go.scale"] = 1; };
+            playing = { ["pause.opacity"] = 1; ["pause.scale"] = 1; };
+            loading = { ["ring.opacity"] = 1;
+                        play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; }; }; };
+            failed  = { ["wrong.opacity"] = 1;
+                        play = { { ["wrong.translateX"] = { 0, -6, 6, -4, 4, 0 }; duration = 400; }; }; };
+        };
+        transitions = {
+            { to = "failed"; when = bind "player.status == 'failed'"; };
+            { to = "loading"; when = bind "player.status == 'loading'"; };
+            { to = "playing"; when = bind "player.status == 'playing'"; };
+            { to = "paused"; };
+        };
+        timing = { duration = 160; easing = "easeOut"; ["ring.opacity"] = { delay = 150; }; };
+    };
+}
+```
+
+- `play` 是进状态时放的一段关键帧：几个值平均分（要自己定时刻，写 `{ { at = 0; value = 0 }; { at = 0.3; value = -6 }; { at = 1; value = 0 } }`），放一次；`times = 3` 放三次，`loop = true` 一直放。转圈要的是 `linear`，不然每圈都会顿一下。
+- 给一个属性单独写时间：`["ring.opacity"] = { delay = 150; }`，没写的（时长、缓动）照外面的。载入在 150 毫秒以内完成，圈根本不会出现。
+- **跟着数据走的，每条只写 `to`**，不写 `from`：现在是什么数据就是什么样子，从哪里来都对，漏不掉。
+
+### 跟着手指：下拉刷新
+
+“松手以后去哪”要看松手前在哪，这种才写 `from`。跟着手指的那个属性，值是绑定：在这个状态里它直接跟着，不加动画；松手离开这个状态时，从那一刻的位置、带着那一刻的速度接着走。
+
+```lnvl
+--! lnvl 1
+{ Stack; id = "pull"; height = 240; clip = true;
+    { Icon; id = "arrow"; iconName = "chevron-down"; iconSize = 24; hAlign = "center"; vAlign = "start"; margin = { 0, 16, 0, 0 }; opacity = 0; };
+    { Icon; id = "ring"; iconName = "app.ring"; iconSize = 24; hAlign = "center"; vAlign = "start"; margin = { 0, 16, 0, 0 }; opacity = 0; };
+    { Column; id = "list"; width = "fill"; height = "fill"; background = theme "color.surface";
+        { Text; text = "Pull me down"; };
+    };
+    machine = {
+        initial = "rest";
+        states = {
+            rest    = {};
+            pulling = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; };
+            armed   = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; ["arrow.rotate"] = 180; };
+            busy    = { ["list.translateY"] = 56; ["ring.opacity"] = 1; onEnter = "refresh";
+                        play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; }; }; };
+        };
+        transitions = {
+            { from = { "rest", "pulling" }; to = "armed"; when = bind "pull.held and pull.distance > 64"; };
+            { from = { "rest", "armed" }; to = "pulling"; when = bind "pull.held and pull.distance <= 64"; };
+            { from = "armed"; to = "busy"; when = bind "not pull.held"; };
+            { from = "pulling"; to = "rest"; when = bind "not pull.held"; };
+            { from = "busy"; to = "rest"; on = "refreshed"; };
+        };
+        timing = { duration = 200; ["list.translateY"] = { spring = { ratio = 0.9; stiffness = 320; }; }; };
+    };
+}
+```
+
+应用把手指的位置写进模型，刷新完了说一声 `lnv_node_machine_fire(ui, node, "refreshed")`：
+
+```c
+#include "lunivect/ui.h"
+#include "lunivect/ui_machine.h"
+
+typedef struct Pull {
+    LnvStore *store;
+    LnvNode node;      /* the Stack with the machine */
+    float from_y;
+    bool held;
+} Pull;
+
+static void pull_say(Pull *p, const char *path, LnvValue v) { (void)lnv_store_set(p->store, path, &v); }
+
+/* lnv_node_on(ui, node, LNV_UI_EVENT_POINTER_DOWN, 0u, on_pull, &pull, NULL), and the same for _MOVE, _UP and _CANCEL */
+static void on_pull(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    Pull *p = (Pull *)user;
+    const float y = e->input != NULL ? e->input->u.pointer.y : 0.0f;
+    if (e->type == LNV_UI_EVENT_POINTER_DOWN && e->input != NULL && lnv_node_capture_pointer(ui, p->node, e->input->u.pointer.pointer_id) == LNV_OK) {
+        p->held = true;
+        p->from_y = y;
+    } else if (e->type == LNV_UI_EVENT_POINTER_UP || e->type == LNV_UI_EVENT_POINTER_CANCEL) {
+        p->held = false;
+    }
+    pull_say(p, "pull.held", lnv_value_bool(p->held));
+    if (p->held) pull_say(p, "pull.distance", lnv_value_float(y > p->from_y ? 0.6f * (y - p->from_y) : 0.0f));
+}
+```
+
+- `onEnter = "refresh"` 叫 `lnv_ui_register_handler` 登记的处理函数，和 `onClick` 一样；也有 `onLeave`，也能写 `cmd "app.refresh"`。
+- `on = "refreshed"` 等的就是那一声：发生了一下，不是一直成立的事。没有转换要它就当没说过。
+- 弹簧 `ratio` 是 1 时不来回晃，越小越晃；`stiffness` 越大越快。跟手的东西松手以后用弹簧，曲线接不住速度。
+
+### 换的条件和时间
+
+一条转换里写了的条件要**都**成立：
+
+| 写法 | 什么时候成立 |
+|---|---|
+| `when = bind "…"` | 表达式为真。也可以是 `param "x"` |
+| `on = "名字"` | 应用叫了 `lnv_node_machine_fire(ui, node, "名字")` |
+| `is = ":pressed"` | 节点自己正被按着；`:hover`、`:focused`、`:disabled` 等等，和样式里一样，连着写是都要 |
+| `after = 600` | 在这个状态里待满 600 毫秒 |
+| `after = "played"` | 这个状态的关键帧放完了 |
+
+时间写在 `timing` 里是全部转换的；写在一条转换里只管那一条；`["id.属性"] = { … }` 只管一个属性。什么都没写是 200 毫秒、`standard`。例子：抖完以后自己回去是 `{ from = "failed"; to = "idle"; after = "played"; }`。
+
+写错了编译时就说：没有这个状态、没有这个 `id`、永远轮不到的转换、走不到的状态、两个状态机抢同一个属性。会动的是 `width`、`height` 这种每帧都要重新排版的，也会提醒一句：换成 `scale`、`translateX`、`translateY`、`rotate`，或者用 `moveMotion`。编辑器里能补全状态名和 `id.属性`，能从 `to` 跳到状态。
+
+### 写在 C 里
+
+不用布局文件时，描述是一份常量，可以给任意多个节点用。不写 `transitions`，由应用说去哪个状态，也很常见。这里的按钮里面有两个图标，名字是 `go` 和 `pause`，平时的 `opacity` 都是 0：
+
+```c
+#include "lunivect/ui.h"
+#include "lunivect/ui_machine.h"
+
+static LnvResult play_machine(LnvContext *ctx, LnvMachine **out)
+{
+    const LnvValue one = lnv_value_float(1.0f);
+    const LnvMachineSetter paused[] = {{"go", "opacity", one, NULL}, {"go", "scale", one, NULL}};
+    const LnvMachineSetter playing[] = {{"pause", "opacity", one, NULL}, {"pause", "scale", one, NULL}};
+    const LnvMachineState states[] = {{"paused", paused, 2u, NULL, 0u}, {"playing", playing, 2u, NULL, 0u}};
+    LnvMachineDesc d = lnv_machine_desc_default();
+    d.states = states;
+    d.state_count = 2u;
+    d.timing = lnv_machine_timing(160 * LNV_NS_PER_MS, LNV_EASE_EASE_OUT);
+    return lnv_machine_create(ctx, &d, out);
+}
+
+static LnvResult play_use(LnvUi *ui, LnvNode button, LnvMachine *machine, bool playing)
+{
+    LnvResult r = lnv_node_set_machine(ui, button, machine); /* once; it is where it begins at once */
+    if (r == LNV_OK) r = lnv_node_machine_go(ui, button, playing ? "playing" : "paused"); /* whenever it has changed */
+    return r;
+}
+```
+
+条件、输入、关键帧在 C 里也都有，完整的下拉刷新见 `RFC-0058` §8.2。换状态时节点收到 `LNV_UI_EVENT_MACHINE_CHANGED`，参数里有从哪里到哪里。
+
+### 和别的一起用
+
+- **谁说了算**：`lnv_node_animate` 的动画 ＞ 状态机 ＞ 样式的过渡 ＞ 应用设的值和绑定 ＞ 样式。状态里没有写的属性，状态机不碰。
+- 一个节点的一个属性只能归一个状态机。用户自己会改的（`Slider.value`、输入框的 `text`、`checked`）状态里不能写，写了用户就改不动了。
+- **减少动画**：颜色、画刷、不透明度照常变，最多 150 毫秒；别的直接到终点，关键帧不放。你写的延迟和 `after` 照等。不用自己判断。
+- 条件互相矛盾、来回换个不停时，一次更新最多走 8 步，然后停在那里，日志里写是哪两个状态。
+- 看不见的不花时间：节点藏起来，或者窗口最小化时，状态照走，值直接到位。
+- 换主题以后，布局里的 `theme "…"` 要重新应用布局（`lnv_layout_apply_patch`）才更新，状态里的也一样。状态会留着。
+
+### 不动，或者动得不对
+
+`lnv_inspect_snapshot` 带上 `LNV_INSPECT_SNAP_PROPERTIES`，有状态机的节点后面会写着它在哪个状态、待了多久、怎么来的、哪些属性还在动、输入现在是什么：
+
+```text
+machine: busy, for 1240 ms, from armed by condition; moving: list.translateY; inputs: pull.held=false
+```
+
+- 布局里有 `machine`，`lnv_layout_instantiate` 返回 `LNV_ERR_PRECONDITION`：忘了 `lnv_ui_enable_machines(ui)`。
+- 一直停在 `initial`：看 `inputs`，多半是模型里的路径和绑定写的不一样。
+- 直接跳过去、不动：这一段的时长是 0，或者开着减少动画，或者节点还没有显示过。
+
+代价：不用状态机的程序不带它的代码；用了多 20 到 35 KB。一千个同时在动的状态机，每帧约 0.6 毫秒。

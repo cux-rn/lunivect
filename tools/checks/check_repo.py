@@ -140,6 +140,9 @@ ALLOWED_INTERNAL_INCLUDES = {
     # reader that lnv_date_time_format has.
     ("platform", "src/core/date_pattern.h"),
     ("ui", "src/core/date_pattern.h"),
+    # Accepted RFC-0058 §10: the Layout runtime gives a node the machine that a document has for it, through the table of functions that
+    # only lnv_ui_enable_machines puts there. Layout depends on UI already; the header has only that table.
+    ("layout", "src/ui/ui_machine_layout.h"),
     # Accepted RFC-0043 §9.5: the Layout runtime asks the UI which classes are registered, one after the other. Layout depends on
     # UI already; the header has only that.
     ("layout", "src/ui/ui_class_list.h"),
