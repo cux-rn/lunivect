@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The pictures that Ext::Svg is compared with (RFC-0056 §9): each tests/golden/ref/resvg/*.svg, drawn by resvg on white.
+"""The pictures that Ext::Svg is compared with (RFC-0056 §9): each tests/golden/ref/resvg/*.svg, drawn by resvg on white, eight times
+as large, and then the average of each 8 x 8 pixels: at its own size, resvg measures an edge in quarters of a pixel only.
 
     python tools/golden/resvg_refs.py --resvg PATH [--check]
 
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tools" / "brand"))
 import export  # noqa: E402  (its PNG reader)
 
 VERSION = "0.50.0"
+ZOOM = 8
 
 
 def chunk(kind, data):
@@ -31,6 +33,21 @@ def chunk(kind, data):
 def stored(width, height, lines):
     rows = b"".join(b"\0" + line for line in lines)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 0)) + chunk(b"IEND", b"")
+
+
+def smaller(width, height, rows):
+    """The average of each ZOOM x ZOOM pixels; no pixel has alpha."""
+    if width % ZOOM or height % ZOOM:
+        sys.exit("the size is no multiple of ZOOM")
+    out, step, count = [], 4 * ZOOM, ZOOM * ZOOM
+    for y in range(0, height, ZOOM):
+        block = rows[y:y + ZOOM]
+        line = bytearray(width // ZOOM * 4)
+        for i in range(len(line)):
+            at = i // 4 * step + i % 4
+            line[i] = (sum(sum(row[at:at + step:4]) for row in block) + count // 2) // count
+        out.append(bytes(line))
+    return width // ZOOM, height // ZOOM, out
 
 
 def main():
@@ -46,8 +63,8 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         for svg in files:
             png = pathlib.Path(folder) / "out.png"
-            subprocess.run([args.resvg, "--background", "white", str(svg), str(png)], check=True)
-            width, height, rows = export.png_rgba(png.read_bytes())
+            subprocess.run([args.resvg, "--background", "white", "--zoom", str(ZOOM), str(svg), str(png)], check=True)
+            width, height, rows = smaller(*export.png_rgba(png.read_bytes()))
             data, target = stored(width, height, rows), svg.with_suffix(".png")
             if args.check:
                 if not target.is_file() or target.read_bytes() != data:
