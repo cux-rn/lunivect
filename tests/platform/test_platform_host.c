@@ -8194,6 +8194,29 @@ static void test_host_ki1111_si_wake_outside_lock(void)
 #endif
 }
 
+/* KI-2143: SDL's clock on Linux does not run at the speed of ours. Here it is 0.3 % fast, as in a virtual machine, for ten hours. */
+static void test_host_event_time(void)
+{
+    const int64_t start = 5000 * LNV_NS_PER_MS, stamp_start = 77 * LNV_NS_PER_MS;
+    int64_t last = 0, i, t;
+    for (i = 0; i < 36000; ++i) {
+        const int64_t past = i * 1000 * LNV_NS_PER_MS;                 /* events of 40, 20 and 20 ms ago */
+        const int64_t now = start + past, stamped = stamp_start + past + past / 1000 * 3;
+        const int64_t t40 = lnv_platform_event_time_(now, stamped, stamped - 40 * LNV_NS_PER_MS, &last);
+        const int64_t t20 = lnv_platform_event_time_(now, stamped, stamped - 20 * LNV_NS_PER_MS, &last);
+        if (t40 != now - 40 * LNV_NS_PER_MS || t20 != now - 20 * LNV_NS_PER_MS) break;
+        if (lnv_platform_event_time_(now, stamped, stamped - 20 * LNV_NS_PER_MS, &last) != t20) break;
+    }
+    LNV_CHECK_EQ_INT(i, 36000);
+    last = 0;
+    t = lnv_platform_event_time_(1000, 500, 400, &last);
+    LNV_CHECK_EQ_INT(t, 900);
+    LNV_CHECK_EQ_INT(lnv_platform_event_time_(1000, 500, 300, &last), 900);      /* older than the one before it */
+    LNV_CHECK_EQ_INT(lnv_platform_event_time_(1010, 510, 600, &last), 1010);     /* from the future */
+    LNV_CHECK_EQ_INT(lnv_platform_event_time_(1020, 520, 0, &last), 1020);       /* not stamped */
+    LNV_CHECK_EQ_INT(lnv_platform_event_time_(1015, 530, 529, &last), 1015);     /* and never later than now */
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -8242,6 +8265,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.media_controls", test_host_media_controls},
     {"platform.host.wheel_units", test_host_wheel_units},
     {"platform.host.pinch_scale", test_host_pinch_scale},
+    {"platform.host.event_time", test_host_event_time},
     {"platform.host.ki1111_si_wake_outside_lock", test_host_ki1111_si_wake_outside_lock},
 #if defined(__linux__) && !defined(__ANDROID__) && defined(LNV_TEST_PLATFORM_SDL3)
     {"platform.host.linux_fake_dbus_sysprefs", test_host_linux_fake_dbus_sysprefs},

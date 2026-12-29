@@ -421,6 +421,10 @@ typedef struct LnvWheelUnits_ {
     float precise;                     /* of a precise device; 0 = like a notch */
 } LnvWheelUnits_;
 #define LNV_WHEEL_LINE_DIP 16.0f
+/* When an event came, on the clock of lnv_time_now_ns, which says `now`. A backend's events are stamped by another clock, which says
+ * `stamped_now` now and said `stamped` then (0: not known, so now). The two need not run at the same speed. Never later than now, and
+ * not before the event before it: `last` is the caller's, 0 at first. */
+int64_t lnv_platform_event_time_(int64_t now, int64_t stamped_now, int64_t stamped, int64_t *last);
 /* Fill in wheel_unit_dip and wheel_flags from wheel_x, wheel_y and the event's time. `last_precise_ns` is the caller's,
  * 0 at first. */
 void lnv_platform_measure_wheel_(LnvEvent *ev, const LnvWheelUnits_ *units, int64_t *last_precise_ns);

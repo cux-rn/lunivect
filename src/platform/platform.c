@@ -260,6 +260,15 @@ void lnv_platform_host_cb_leave_(LnvPlatform *p)
     }
 }
 
+int64_t lnv_platform_event_time_(int64_t now, int64_t stamped_now, int64_t stamped, int64_t *last)
+{
+    int64_t t = now;
+    if (stamped > 0 && stamped < stamped_now) t -= stamped_now - stamped;
+    if (t < *last) t = *last < now ? *last : now;
+    *last = t;
+    return t;
+}
+
 /* ==== Cross-window IME coordination (RFC-0026 §2.3) =========================================== */
 
 static int64_t lnv_platform_now_ns_(const LnvPlatform *p)

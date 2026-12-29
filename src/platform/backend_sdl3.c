@@ -6,8 +6,9 @@
  * Coordinates: SDL's window coordinates are pixels on Windows and X11 and points on macOS; its
  * "display scale" is pixels per DIP and its "pixel density" pixels per window coordinate, so
  * window coordinates per DIP = display scale / pixel density.
- * Timestamps: SDL stamps events with SDL_GetTicksNS when it receives them; an offset measured at
- * start-up maps them onto lnv_time_now_ns (LNV_EVENT_TIME_RECEIVED).
+ * Timestamps: SDL stamps events with SDL_GetTicksNS when it receives them; how old an event is by
+ * that clock, taken from lnv_time_now_ns, is its time (LNV_EVENT_TIME_RECEIVED). The two clocks do
+ * not run at the same speed on Linux, so an offset measured once would not stay right (KI-2143).
  * File dialogs: SDL may call back on another thread, so the callback only packs the result and
  * posts it as an SDL event; the platform thread turns it into LNV_EVENT_FILE_DIALOG.
  */
@@ -81,7 +82,7 @@ typedef struct LnvSdlClipSnapshot_ LnvSdlClipSnapshot_;
 typedef struct LnvSdl_ {
     Uint32 wake_type;                  /* SDL event type posted by lnv_platform_wake */
     Uint32 dialog_type;                /* SDL event type carrying a dialog result */
-    int64_t clock_offset;              /* lnv_time_now_ns - SDL_GetTicksNS */
+    int64_t last_event_ns;             /* the time of the last event, on the clock of lnv_time_now_ns */
     SDL_Cursor *cursors[LNV_CURSOR_COUNT];
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
@@ -265,12 +266,8 @@ static LnvResult lnv_sdl_apply_size_limits_(LnvPlatform *p, LnvPlatformWindow *w
 
 static int64_t lnv_sdl_time_(LnvPlatform *p, Uint64 sdl_ns)
 {
-    return sdl_ns != 0 ? (int64_t)sdl_ns + lnv_sdl_(p)->clock_offset : lnv_time_now_ns();
-}
-
-static int64_t lnv_sdl_now_ns_(const LnvPlatform *p)
-{
-    return (int64_t)SDL_GetTicksNS() + lnv_sdl_const_(p)->clock_offset;
+    const int64_t sdl_now = (int64_t)SDL_GetTicksNS();   /* this one first: the event can only seem younger, not later than now */
+    return lnv_platform_event_time_(lnv_time_now_ns(), sdl_now, (int64_t)sdl_ns, &lnv_sdl_(p)->last_event_ns);
 }
 
 static int lnv_sdl_clamp_coord_i32_(double v)
@@ -3732,7 +3729,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_coord_frame,
     lnv_sdl_display_info_ex,
     lnv_sdl_update_text_input_area,
-    lnv_sdl_now_ns_,
+    NULL,   /* now_ns: events are on the clock of lnv_time_now_ns */
     lnv_sdl_clipboard_set_data,
     lnv_sdl_clipboard_get_data,
     lnv_sdl_clipboard_has_format,
@@ -3847,7 +3844,6 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
 #endif
     s->wake_type = first;
     s->dialog_type = first + 1u;
-    s->clock_offset = lnv_time_now_ns() - (int64_t)SDL_GetTicksNS();
     s->pen_pressure = 1.0f;
     p->be = &lnv_sdl_iface_;
     p->be_state = s;
