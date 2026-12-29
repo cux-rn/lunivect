@@ -145,30 +145,6 @@ static int32_t lnv_wstb_find_section_(const LnvUiStatusBarState_ *st, const char
     return -1;
 }
 
-static bool lnv_wstb_is_effectively_visible_(const LnvUi *ui, LnvNode node, float w, float h)
-{
-    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
-    uint32_t guard = 0u;
-    LnvViewportId vp;
-    if (cur == NULL || w <= 0.5f || h <= 0.5f) return false;
-    vp = lnv_ui_node_viewport_(ui, node);
-    if (vp == LNV_VIEWPORT_MAIN) {
-        if (!ui->has_frame || ui->frame.width <= 0.5f || ui->frame.height <= 0.5f) return false;
-    } else {
-        const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, vp);
-        if (slot == NULL || slot->metrics.width <= 0.5f || slot->metrics.height <= 0.5f) return false;
-    }
-    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        if (cur->layout_cache.visibility != 0u ||
-            (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return false;
-        if (cur->self_handle.id == ui->root.id ||
-            (cur->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return true;
-        if (cur->parent.id == 0u) return false;
-        cur = lnv_ui_get_node_(ui, cur->parent);
-    }
-    return false;
-}
-
 static bool lnv_wstb_has_active_indeterminate_(const LnvUiStatusBarState_ *st)
 {
     uint32_t i;
@@ -497,7 +473,7 @@ static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
 
     /* NB12 & rv429b NB4: schedule indeterminate progress animation timer only while effectively visible & active. */
     if (lnv_wstb_has_active_indeterminate_(st) && !st->anim_timer_pending &&
-        lnv_wstb_is_effectively_visible_(ui, self->node, content_rect.w, content_rect.h)) {
+        lnv_w_shown_(ui, self->node, content_rect.w, content_rect.h)) {
         st->anim_timer_pending = true;
         lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
                                                             LNV_WSB_ANIM_TICK_NS));
@@ -571,11 +547,16 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             float px = is_rtl ? (r.x + r.w - LNV_WSB_PAD_X - prog_w) : (r.x + LNV_WSB_PAD_X);
             float py = r.y + (r.h - LNV_WSB_PROG_H) * 0.5f;
             float fill_w = sec->indeterminate ? (prog_w * 0.35f) : (prog_w * sec->progress_val);
-            float phase = 0.0f;
+            float phase = 0.0f, calm;
+            p_accent = lnv_paint_solid(accent);
             if (sec->indeterminate) {
                 /* NB12: smooth ping-pong animation driven by frame time_ns. */
                 double sec_t = (double)(ui->has_frame ? ui->frame.time_ns : 0) / 1.0e9;
                 phase = (float)(0.5 + 0.5 * sin(sec_t * 3.14159265 * 1.4));
+                if (lnv_w_progress_calm_(ui, &calm)) {
+                    phase = 0.5f;
+                    p_accent = lnv_paint_solid(lnv_w_color_with_alpha_(accent, calm));
+                }
             }
             if (prog_w > 0.5f) {
                 lnv_canvas_fill_rounded_rect(canvas, lnv_rect(px, py, prog_w, LNV_WSB_PROG_H),
@@ -650,7 +631,7 @@ static bool lnv_wstb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         const LnvUiNode_ *sn = lnv_ui_get_node_(ui, self->node);
         st->anim_timer_pending = false;
         if (sn != NULL && lnv_wstb_has_active_indeterminate_(st) &&
-            lnv_wstb_is_effectively_visible_(ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
+            lnv_w_shown_(ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
             lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
             st->anim_timer_pending = true;
             lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
@@ -816,7 +797,7 @@ static void lnv_wstb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     if (st == NULL || sn == NULL) return;
     if (prop == LNV_PROP_VISIBILITY && lnv_wstb_has_active_indeterminate_(st) &&
         !st->anim_timer_pending &&
-        lnv_wstb_is_effectively_visible_(self->ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
+        lnv_w_shown_(self->ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
         st->anim_timer_pending = true;
         lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->has_frame ? self->ui->frame.time_ns : 0,
                                                             LNV_WSB_ANIM_TICK_NS));

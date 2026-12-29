@@ -350,7 +350,7 @@ static void test_switch_and_progressbar_and_idle(void)
     LNV_CHECK_EQ_U64(spy.changes, 2u);
     wc_step(ui, 400.0f, 300.0f, 400 * LNV_NS_PER_MS);
 
-    /* Indeterminate ProgressBar requests timed repaints, and stops when disabled or reduced_motion! */
+    /* Indeterminate ProgressBar requests timed repaints, and stops when it has a value again. */
     LNV_CHECK_OK(lnv_node_set_bool(ui, pb, LNV_PROP_INDETERMINATE, true));
     wc_step(ui, 400.0f, 300.0f, 416 * LNV_NS_PER_MS);
     (void)lnv_ui_needs_frame(ui, &deadline);
@@ -361,6 +361,54 @@ static void test_switch_and_progressbar_and_idle(void)
     LNV_CHECK(!lnv_ui_needs_frame(ui, &deadline));
     LNV_CHECK(deadline == INT64_MAX);
 
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static bool wc_wakes(LnvUi *ui, int64_t *t_ns)
+{
+    int64_t deadline = INT64_MAX;
+    *t_ns += 100 * LNV_NS_PER_MS;
+    wc_step(ui, 400.0f, 300.0f, *t_ns);   /* what was asked for before comes now */
+    *t_ns += 100 * LNV_NS_PER_MS;
+    wc_step(ui, 400.0f, 300.0f, *t_ns);
+    return lnv_ui_needs_frame(ui, &deadline) || deadline != INT64_MAX;
+}
+
+/* KI-2252: with less motion a bar without a known end still says that something is going on, so it goes on asking for frames;
+ * nobody sees it, no frames. */
+static void test_progressbar_reduced_motion(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode col, pb;
+    int64_t t = 0;
+    uint32_t k;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_widget_progress_bar(ui) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK && lnv_node_append(ui, lnv_ui_root(ui), col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &pb) == LNV_OK && lnv_node_append(ui, col, pb) == LNV_OK);
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true);
+    LNV_CHECK(!wc_wakes(ui, &t));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pb, LNV_PROP_INDETERMINATE, true));
+    LNV_CHECK(wc_wakes(ui, &t));
+    LNV_CHECK(wc_wakes(ui, &t));
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), false);   /* changed while it is going on */
+    LNV_CHECK(wc_wakes(ui, &t));
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true);
+    LNV_CHECK(wc_wakes(ui, &t));
+    for (k = 0u; k < 4u; ++k) {   /* itself and what it is in, hidden and collapsed */
+        const LnvNode n = k < 2u ? pb : col;
+        LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_VISIBILITY, 1u + k % 2u));
+        LNV_CHECK(!wc_wakes(ui, &t));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, n, LNV_PROP_VISIBILITY, 0u));
+        if (k < 2u) LNV_CHECK(wc_wakes(ui, &t));   /* the others are asked by the drawing */
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pb, LNV_PROP_INDETERMINATE, false));
+    LNV_CHECK(!wc_wakes(ui, &t));
     lnv_ui_destroy(ui);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
@@ -860,6 +908,7 @@ LNV_TEST_SUITE(ui_widgets_controls) = {
     {"ui.widgets.controls.checkbox_tristate_and_semantics", test_checkbox_tristate_and_semantics},
     {"ui.widgets.controls.radiobutton_groups_and_keyboard", test_radiobutton_groups_and_keyboard},
     {"ui.widgets.controls.switch_and_progressbar_and_idle", test_switch_and_progressbar_and_idle},
+    {"ui.widgets.controls.progressbar_reduced_motion", test_progressbar_reduced_motion},
     {"ui.widgets.controls.slider_drag_keys_step_rtl_and_zero_alloc", test_slider_drag_keys_step_rtl_and_zero_alloc},
     {"ui.widgets.controls.slider_second_finger_commits", test_slider_second_finger_commits},
     {"ui.widgets.controls.tooltip_widget_and_hover_popup", test_tooltip_widget_and_hover_popup},

@@ -5713,9 +5713,34 @@ static void ui_g_wide_content_(LnvContext *ctx, LnvUi *ui, LnvNode page, LnvThem
     }
 }
 
+/* KI-2252: with less motion a bar without a known end keeps its part in the middle and only goes faint and strong again. With
+ * a value, without one, that disabled, and the two sections of a status bar. */
+static void ui_g_calm_content_(LnvUi *ui, LnvNode page)
+{
+    LnvStatusSectionDesc sd[2];
+    LnvNode n;
+    uint32_t k;
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true);
+    for (k = 0u; k < 3u; ++k) {
+        n = ui_g_glass_box_(ui, page, LNV_WIDGET_PROGRESS_BAR, lnv_rect(20.0f, 16.0f + 24.0f * (float)k, 280.0f, 12.0f), 6.0f);
+        LNV_CHECK_OK(lnv_node_set_float(ui, n, LNV_PROP_VALUE, 35.0f));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_INDETERMINATE, k != 0u));
+        LNV_CHECK_OK(lnv_node_set_bool(ui, n, LNV_PROP_ENABLED, k != 2u));
+    }
+    n = ui_g_glass_box_(ui, page, LNV_WIDGET_STATUS_BAR, lnv_rect(0.0f, 100.0f, 320.0f, 28.0f), 0.0f);
+    memset(sd, 0, sizeof(sd));
+    sd[0].section_id = "copy";
+    sd[1].section_id = "scan";
+    sd[0].kind = sd[1].kind = LNV_STATUS_SECTION_PROGRESS;
+    sd[0].visible = sd[1].visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(ui, n, sd, 2u));
+    LNV_CHECK_OK(lnv_status_bar_set_progress(ui, n, "copy", 0.35f, false, true));
+    LNV_CHECK_OK(lnv_status_bar_set_progress(ui, n, "scan", 0.0f, true, true));
+}
+
 static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
 {
-    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[44] = {
+    static const struct { const char *name; uint32_t w, h; float scale; LnvBuiltinTheme theme; bool reduced; } modes[45] = {
         {"ui_effects_light_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_effects_dark_150", 600u, 444u, 1.5f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_effects_reduced_100", 400u, 296u, 1.0f, LNV_BUILTIN_THEME_DARK, true},
@@ -5760,6 +5785,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         {"ui_glass_light_125", 600u, 400u, 1.25f, LNV_BUILTIN_THEME_LIGHT, false},
         {"ui_glass_dark_100", 480u, 320u, 1.0f, LNV_BUILTIN_THEME_DARK, false},
         {"ui_wide_accent", 320u, 200u, 1.0f, LNV_BUILTIN_THEME_DARK, false},
+        {"ui_progress_calm_125", 400u, 170u, 1.25f, LNV_BUILTIN_THEME_LIGHT, false},
     };
     const uint32_t w = modes[mode].w, h = modes[mode].h;
     const bool drags = (mode >= 5u && mode < 11u) || (mode >= 25u && mode < 29u) || mode == 33u || mode == 34u;
@@ -5886,6 +5912,8 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
         ui_g_glass_content_(ui, page);
     } else if (wide) {
         ui_g_wide_content_(ctx, ui, page, theme);
+    } else if (mode == 44u) {
+        ui_g_calm_content_(ui, page);
     } else if (mode >= 23u && !drags) {
         LNV_REQUIRE(lnv_ui_register_widget_font_picker(ui) == LNV_OK);
         LNV_CHECK_OK(lnv_node_set_string(ui, lnv_ui_root(ui), LNV_PROP_FONT_FAMILY, "IBM Plex Sans"));
@@ -5925,6 +5953,7 @@ static void ui_g_run_effects_scene(LnvGpuBackend backend, uint32_t mode)
     for (frame = 1; frame <= (drags || mode == 23u || mode == 24u ? 5 : mode < 5u ? 2 : 3); ++frame) {
         now = frame * 16 * LNV_NS_PER_MS + (frame > 2 ? 600 * LNV_NS_PER_MS : 0); /* a finger has to rest first */
         if (mode == 36u && frame == 3) now += 1700 * LNV_NS_PER_MS; /* and the line that runs */
+        if (mode == 44u && frame == 3) now = 1250 * LNV_NS_PER_MS;  /* on the way back from the faintest */
         if (mode >= 15u && mode < 19u && frame == 2) ui_g_date_time_keys_(ui, box, now);
         if (mode >= 19u && mode < 23u && frame == 2) ui_g_color_keys_(ui, box, now);
         if (mode >= 11u && mode < 15u && frame == 2) ui_g_calendar_clicks_(ui, calendars, now);
@@ -7921,6 +7950,7 @@ static void test_golden_ui_d3d11_tilt(void) { ui_g_run_effects_scene(LNV_GPU_BAC
 static void test_golden_ui_d3d11_glass_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 41u); }
 static void test_golden_ui_d3d11_glass_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 42u); }
 static void test_golden_ui_d3d11_wide(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 43u); }
+static void test_golden_ui_d3d11_progress_calm(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D11, 44u); }
 static void test_golden_ui_d3d11_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D11, 0u); }
@@ -8016,6 +8046,7 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_glass_light_125", test_golden_ui_d3d11_glass_light},
     {"golden.d3d11.ui_glass_dark_100", test_golden_ui_d3d11_glass_dark},
     {"golden.d3d11.ui_wide_accent", test_golden_ui_d3d11_wide},
+    {"golden.d3d11.ui_progress_calm_125", test_golden_ui_d3d11_progress_calm},
     {"golden.d3d11.ui_dock_space_100", test_golden_ui_d3d11_dock_space},
     {"golden.d3d11.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d11_ta_light},
     {"golden.d3d11.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d11_ta_dark},
@@ -8112,6 +8143,7 @@ static void test_golden_ui_d3d12_tilt(void) { ui_g_run_effects_scene(LNV_GPU_BAC
 static void test_golden_ui_d3d12_glass_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 41u); }
 static void test_golden_ui_d3d12_glass_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 42u); }
 static void test_golden_ui_d3d12_wide(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 43u); }
+static void test_golden_ui_d3d12_progress_calm(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 44u); }
 static void test_golden_ui_d3d12_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D12, 0u); }
@@ -8206,6 +8238,7 @@ LNV_TEST_SUITE(golden_ui_d3d12) = {
     {"golden.d3d12.ui_glass_light_125", test_golden_ui_d3d12_glass_light},
     {"golden.d3d12.ui_glass_dark_100", test_golden_ui_d3d12_glass_dark},
     {"golden.d3d12.ui_wide_accent", test_golden_ui_d3d12_wide},
+    {"golden.d3d12.ui_progress_calm_125", test_golden_ui_d3d12_progress_calm},
     {"golden.d3d12.ui_dock_space_100", test_golden_ui_d3d12_dock_space},
     {"golden.d3d12.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d12_ta_light},
     {"golden.d3d12.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d12_ta_dark},
@@ -8303,6 +8336,7 @@ static void test_golden_ui_vulkan_tilt(void) { ui_g_run_effects_scene(LNV_GPU_BA
 static void test_golden_ui_vulkan_glass_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 41u); }
 static void test_golden_ui_vulkan_glass_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 42u); }
 static void test_golden_ui_vulkan_wide(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 43u); }
+static void test_golden_ui_vulkan_progress_calm(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_VULKAN, 44u); }
 static void test_golden_ui_vulkan_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_VULKAN, 0u); }
@@ -8398,6 +8432,7 @@ LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_glass_light_125", test_golden_ui_vulkan_glass_light},
     {"golden.vulkan.ui_glass_dark_100", test_golden_ui_vulkan_glass_dark},
     {"golden.vulkan.ui_wide_accent", test_golden_ui_vulkan_wide},
+    {"golden.vulkan.ui_progress_calm_125", test_golden_ui_vulkan_progress_calm},
     {"golden.vulkan.ui_dock_space_100", test_golden_ui_vulkan_dock_space},
     {"golden.vulkan.ui_text_area_wrap_sel_light_100", test_golden_ui_vulkan_ta_light},
     {"golden.vulkan.ui_text_area_wrap_sel_dark_100", test_golden_ui_vulkan_ta_dark},
@@ -8494,6 +8529,7 @@ static void test_golden_ui_metal_tilt(void) { ui_g_run_effects_scene(LNV_GPU_BAC
 static void test_golden_ui_metal_glass_light(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 41u); }
 static void test_golden_ui_metal_glass_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 42u); }
 static void test_golden_ui_metal_wide(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 43u); }
+static void test_golden_ui_metal_progress_calm(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 44u); }
 static void test_golden_ui_metal_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_METAL, 0u); }
@@ -8588,6 +8624,7 @@ LNV_TEST_SUITE(golden_ui_metal) = {
     {"golden.metal.ui_glass_light_125", test_golden_ui_metal_glass_light},
     {"golden.metal.ui_glass_dark_100", test_golden_ui_metal_glass_dark},
     {"golden.metal.ui_wide_accent", test_golden_ui_metal_wide},
+    {"golden.metal.ui_progress_calm_125", test_golden_ui_metal_progress_calm},
     {"golden.metal.ui_dock_space_100", test_golden_ui_metal_dock_space},
     {"golden.metal.ui_text_area_wrap_sel_light_100", test_golden_ui_metal_ta_light},
     {"golden.metal.ui_text_area_wrap_sel_dark_100", test_golden_ui_metal_ta_dark},
@@ -8711,6 +8748,7 @@ static void test_golden_ui_gles3_tilt(void) { if (!ui_g_gles3_skip_("ui_tilt_lig
 static void test_golden_ui_gles3_glass_light(void) { if (!ui_g_gles3_skip_("ui_glass_light_125")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 41u); }
 static void test_golden_ui_gles3_glass_dark(void) { if (!ui_g_gles3_skip_("ui_glass_dark_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 42u); }
 static void test_golden_ui_gles3_wide(void) { if (!ui_g_gles3_skip_("ui_wide_accent")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 43u); }
+static void test_golden_ui_gles3_progress_calm(void) { if (!ui_g_gles3_skip_("ui_progress_calm_125")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 44u); }
 static void test_golden_ui_gles3_t5_08_icons(void) { if (!ui_g_gles3_skip_("ui_t5_08_icons_regression")) ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_dock_space(void) { if (!ui_g_gles3_skip_("ui_dock_space_100")) ui_g_run_dock_space_scene(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_ta_light(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_light_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 0u); }
@@ -8805,6 +8843,7 @@ LNV_TEST_SUITE(golden_ui_gles3) = {
     {"golden.gles3.ui_glass_light_125", test_golden_ui_gles3_glass_light},
     {"golden.gles3.ui_glass_dark_100", test_golden_ui_gles3_glass_dark},
     {"golden.gles3.ui_wide_accent", test_golden_ui_gles3_wide},
+    {"golden.gles3.ui_progress_calm_125", test_golden_ui_gles3_progress_calm},
     {"golden.gles3.ui_dock_space_100", test_golden_ui_gles3_dock_space},
     {"golden.gles3.ui_text_area_wrap_sel_light_100", test_golden_ui_gles3_ta_light},
     {"golden.gles3.ui_text_area_wrap_sel_dark_100", test_golden_ui_gles3_ta_dark},

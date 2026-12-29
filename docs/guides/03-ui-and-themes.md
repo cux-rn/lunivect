@@ -732,7 +732,7 @@ if (lnv_node_create(ui, LNV_WIDGET_TEXT, &label) == LNV_OK) {
 | `motionDuration` / `motionDistance` / `motionScale` / `motionBounce` | 入场/退场时长或移动弹簧响应时间（默认 `0ms`：入场 250 ms、退场 150 ms、移动 350 ms）、方向行程（默认 16 DIP）、缩放比例（默认 0.92）、弹簧回弹（`0..1`，默认 0 不过冲） |
 | `motionStagger` | 写在**父节点**上：同一帧出现的第 *n* 个子节点晚 `n * motionStagger` 开始（最多 20 份） |
 
-- **减少动画（`LnvSystemPrefs.reduced_motion`）**：开启后，入场与退场仅保留 `fade`（时长上限 150 ms），纯位移/缩放、`moveMotion` 和 `motionId` 共享元素飞行直接落到终点；样式规则里的 `transition` 保留颜色、画刷与 `opacity` 过渡，其余属性立即到位。
+- **减少动画（`LnvSystemPrefs.reduced_motion`）**：开启后，入场与退场仅保留 `fade`（时长上限 150 ms），纯位移/缩放、`moveMotion` 和 `motionId` 共享元素飞行直接落到终点；样式规则里的 `transition` 保留颜色、画刷与 `opacity` 过渡，其余属性立即到位。`ProgressBar` 和 `StatusBar` 里不知道进度的那一截不再来回跑，留在中间慢慢变淡变浓（2 秒一轮），看得出还在进行。
 - **截图与测试**：调用 `lnv_ui_finish_motion(ui)` 可立刻把全部进行中的入场、退场、移动和共享元素动画推到终点。
 - **命中与布局**：命中测试和焦点始终按最终布局位置计算，不受动画中间帧位置影响。`ListView`/`TreeView`/`TableView` 回收行节点的增删移动画留待后续批次。
 

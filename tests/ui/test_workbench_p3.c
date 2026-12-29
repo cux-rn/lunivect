@@ -3503,8 +3503,10 @@ static void test_rv429c_overflow_custom_focus_lost_reentrancy(void)
 /* rv429c 2.1 / mut #3: StatusBar indeterminate progress resumes animation after parent hide/collapse/detach. */
 static void test_rv429c_sb_parent_hide_restore_anim(void)
 {
-    int mode;
-    for (mode = 0; mode < 3; ++mode) {
+    int run;
+    for (run = 0; run < 6; ++run) {
+        const int mode = run % 3;
+        const bool bar = run >= 3;   /* the same for a ProgressBar (KI-2252) */
         Wb3Env_ e;
         LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
         LnvGpuDevice *dev = NULL;
@@ -3531,13 +3533,17 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
                                                         LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
         LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &parent) == LNV_OK);
-        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, bar ? LNV_WIDGET_PROGRESS_BAR : LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
         LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), parent));
         LNV_CHECK_OK(lnv_node_append(ui, parent, sb));
         memset(&sd, 0, sizeof(sd));
         sd.section_id = "p"; sd.kind = LNV_STATUS_SECTION_PROGRESS; sd.visible = true;
-        LNV_CHECK_OK(lnv_status_bar_set_sections(ui, sb, &sd, 1u));
-        LNV_CHECK_OK(lnv_status_bar_set_progress(ui, sb, "p", 0.0f, true, true));
+        if (bar) {
+            LNV_CHECK_OK(lnv_node_set_bool(ui, sb, LNV_PROP_INDETERMINATE, true));
+        } else {
+            LNV_CHECK_OK(lnv_status_bar_set_sections(ui, sb, &sd, 1u));
+            LNV_CHECK_OK(lnv_status_bar_set_progress(ui, sb, "p", 0.0f, true, true));
+        }
 
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td); td.width = 400u; td.height = 100u;

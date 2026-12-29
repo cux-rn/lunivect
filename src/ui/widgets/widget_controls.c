@@ -805,7 +805,7 @@ static void lnv_wc_pb_maybe_arm_timer_(const LnvWidgetSelf *self)
     bool indet;
     if (st == NULL || n == NULL) return;
     indet = lnv_wc_bool_prop_(self->ui, n, LNV_PROP_INDETERMINATE, false);
-    if (indet && n->layout_cache.visibility == 0u && !lnv_wc_reduced_motion_(self->ui)) {
+    if (indet && n->layout_cache.visibility == 0u) {
         int64_t base = self->ui->has_frame ? self->ui->frame.time_ns : 0;
         st->timer_active = true;
         lnv_widget_request_timer(self, lnv_ui_deadline_add_(base, 16LL * LNV_NS_PER_MS));
@@ -826,7 +826,7 @@ static bool lnv_wc_pb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     if (event->type == LNV_UI_EVENT_TIMER) {
         LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
         if (n != NULL && lnv_wc_bool_prop_(self->ui, n, LNV_PROP_INDETERMINATE, false) &&
-            n->layout_cache.visibility == 0u && !lnv_wc_reduced_motion_(self->ui)) {
+            lnv_w_shown_(self->ui, self->node, n->layout.bounds.w, n->layout.bounds.h)) {
             lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
             lnv_wc_pb_maybe_arm_timer_(self);
         } else if (self->state != NULL) {
@@ -888,8 +888,13 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         if (indet) {
             float bar_w = tr.w * 0.35f;
             float phase = 0.5f;
-            float bx;
-            if (!lnv_wc_reduced_motion_(self->ui) && self->ui->has_frame) {
+            float bx, calm;
+            const LnvUiProgressState_ *st = (const LnvUiProgressState_ *)self->state;
+            /* Drawn, so it is shown: it may have stopped while something above it was not. */
+            if (st != NULL && !st->timer_active) lnv_wc_pb_maybe_arm_timer_(self);
+            if (lnv_w_progress_calm_(self->ui, &calm)) {
+                fp = lnv_paint_solid(lnv_w_color_with_alpha_(fill, disabled ? 0.5f * calm : calm));
+            } else if (self->ui->has_frame) {
                 int64_t period = 1500LL * LNV_NS_PER_MS;
                 int64_t mod = self->ui->frame.time_ns % period;
                 if (mod < 0) mod += period;

@@ -141,6 +141,41 @@ LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale)
     return lnv_color8(c.r, c.g, c.b, lnv_w_clamp_u8_((float)c.a * alpha_scale));
 }
 
+bool lnv_w_shown_(const LnvUi *ui, LnvNode node, float w, float h)
+{
+    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
+    uint32_t guard = 0u;
+    LnvViewportId vp;
+    if (cur == NULL || w <= 0.5f || h <= 0.5f) return false;
+    vp = lnv_ui_node_viewport_(ui, node);
+    if (vp == LNV_VIEWPORT_MAIN) {
+        if (!ui->has_frame || ui->frame.width <= 0.5f || ui->frame.height <= 0.5f) return false;
+    } else {
+        const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, vp);
+        if (slot == NULL || slot->metrics.width <= 0.5f || slot->metrics.height <= 0.5f) return false;
+    }
+    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        if (cur->layout_cache.visibility != 0u ||
+            (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return false;
+        if (cur->self_handle.id == ui->root.id ||
+            (cur->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return true;
+        if (cur->parent.id == 0u) return false;
+        cur = lnv_ui_get_node_(ui, cur->parent);
+    }
+    return false;
+}
+
+bool lnv_w_progress_calm_(const LnvUi *ui, float *out_alpha)
+{
+    const int64_t round_ns = 2000LL * LNV_NS_PER_MS;
+    int64_t at = ui->has_frame ? ui->frame.time_ns % round_ns : 0;
+    *out_alpha = 1.0f;
+    if (ui->anim_driver == NULL || !lnv_anim_driver_reduced_motion(ui->anim_driver)) return false;
+    if (at < 0) at += round_ns;
+    *out_alpha = 0.675f + 0.325f * cosf((float)at / (float)round_ns * 6.2831853f);
+    return true;
+}
+
 LnvColor8 lnv_w_on_fill_(const LnvUi *ui, const LnvUiNode_ *n, LnvColor8 fg, LnvColor8 fill)
 {
     if (lnv_color_contrast_ratio(fg, fill) >= 3.0f) return fg;
