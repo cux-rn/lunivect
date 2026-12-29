@@ -1663,6 +1663,49 @@ static void test_wide_colors(void)
     ws_close_(&w);
 }
 
+/* The server looks only at what has changed since the last time: it has to know the same things as a whole check. */
+static void test_machine_edits(void)
+{
+    static const char text[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Text; text = \"a\"; };\n"
+        "  { Button; { Text; id = \"go\"; opacity = 0; };\n"
+        "    machine = { initial = \"off\"; states = { off = {}; on = { [\"go.opacity\"] = 1; }; };\n"
+        "                transitions = { { to = \"on\"; when = bind \"on\"; }; { to = \"off\"; }; }; };\n"
+        "  };\n"
+        "}\n";
+    static const struct {
+        uint32_t line, from, to;
+        const char *put, *code;                       /* what is said then; NULL: nothing */
+    } edits[] = {
+        {2u, 18u, 19u, "b", NULL},                    /* beside the machine */
+        {3u, 41u, 42u, "1", NULL},                    /* a widget that it moves */
+        {4u, 78u, 79u, "0", NULL},                    /* in it */
+        {4u, 27u, 30u, "of", "LNVL"},                 /* no such state */
+        {4u, 27u, 29u, "off", NULL},
+        {3u, 26u, 28u, "gone", "LNVL"},               /* the widget has another name now */
+        {3u, 26u, 30u, "go", NULL},
+    };
+    WidgetSrv_ w;
+    char msg[512];
+    uint32_t i;
+    ws_open_(&w);
+    (void)ws_say_(&w, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    (void)ws_say_(&w, "{\"method\":\"initialized\",\"params\":{}}");
+    LNV_CHECK(strstr(ws_text_(&w, text), "\"diagnostics\":[]") != NULL);
+    for (i = 0u; i < LNV_ARRAY_COUNT(edits); ++i) {
+        const char *a;
+        snprintf(msg, sizeof(msg), "{\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\",\"version\":%u},"
+                 "\"contentChanges\":[{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}},\"text\":\"%s\"}]}}",
+                 (unsigned)i + 2u, (unsigned)edits[i].line, (unsigned)edits[i].from, (unsigned)edits[i].line, (unsigned)edits[i].to, edits[i].put);
+        a = ws_say_(&w, msg);
+        if ((strstr(a, "\"diagnostics\":[]") != NULL) != (edits[i].code == NULL)) lnv_test_failf(__FILE__, __LINE__, "edit %u: %.900s", (unsigned)i, a);
+        LNV_CHECK(strstr(a, "LNVL3015") == NULL);
+    }
+    ws_close_(&w);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -1674,6 +1717,7 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.effects_completion", test_effects_completion },
     { "layout.lsp.machine_completion", test_machine_completion },
     { "layout.lsp.machine_places", test_machine_places },
+    { "layout.lsp.machine_edits", test_machine_edits },
     { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
     { "layout.lsp.qa_definition_relative_uri_bounds", test_qa_definition_relative_uri_bounds },
     { "layout.lsp.cut_message",       test_cut_message },

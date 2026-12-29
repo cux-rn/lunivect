@@ -1256,6 +1256,15 @@ static void test_incremental_sema_cache_equivalence(void)
         /* 7: syntax error then recover cleanly */
         "--! lnvl 1\n{ Column; { Row; gap = ; }; }\n",
         "--! lnvl 1\n{ Column; { Row; gap = 5; { Text; text = \"Recovered\"; }; }; }\n",
+        /* 9: a state machine, then something beside it, in it, and in what it moves */
+        "--! lnvl 1\n{ Column; { Text; text = \"a\"; }; { Row; { Text; id = \"go\"; };\n"
+        "  machine = { initial = \"off\"; states = { off = {}; on = { [\"go.opacity\"] = 0.5; }; }; transitions = { { to = \"on\"; when = bind \"on\"; }; { to = \"off\"; }; }; }; }; }\n",
+        "--! lnvl 1\n{ Column; { Text; text = \"b\"; }; { Row; { Text; id = \"go\"; };\n"
+        "  machine = { initial = \"off\"; states = { off = {}; on = { [\"go.opacity\"] = 0.5; }; }; transitions = { { to = \"on\"; when = bind \"on\"; }; { to = \"off\"; }; }; }; }; }\n",
+        "--! lnvl 1\n{ Column; { Text; text = \"b\"; }; { Row; { Text; id = \"go\"; };\n"
+        "  machine = { initial = \"of\"; states = { off = {}; on = { [\"go.opacity\"] = 0.5; }; }; transitions = { { to = \"on\"; when = bind \"on\"; }; { to = \"off\"; }; }; }; }; }\n",
+        "--! lnvl 1\n{ Column; { Text; text = \"b\"; }; { Row; { Text; id = \"gone\"; };\n"
+        "  machine = { initial = \"off\"; states = { off = {}; on = { [\"go.opacity\"] = 0.5; }; }; transitions = { { to = \"on\"; when = bind \"on\"; }; { to = \"off\"; }; }; }; }; }\n",
     };
 
     LNV_REQUIRE(lnv_tracking_allocator_init(&trk, NULL) == LNV_OK);

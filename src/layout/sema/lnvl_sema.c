@@ -2792,6 +2792,21 @@ static void sema_run_lint_(SemaCtx_ *S)
 
 /* ==== Public Semantic Analysis Entry Point =================================================== */
 
+/* What every check begins with, a whole one and one of what has changed: they have to say the same. */
+static void sema_begin_(SemaCtx_ *S, const LnvAllocator *alloc, const LnvlCst *cst, const LnvlSemaOptions *opts,
+                        LnvlSemaMachineFn_ machine_or_null)
+{
+    memset(S, 0, sizeof(*S));
+    S->alloc = alloc;
+    S->opts = opts;
+    S->machine = machine_or_null;
+    S->schema = (opts != NULL && opts->schema != NULL) ? opts->schema : lnvl_builtin_schema();
+    S->cur_file = (opts != NULL && opts->source_name != NULL) ? opts->source_name : "<memory>";
+    S->cur_cst = cst;
+    S->diags = sema_diag_list_new_(alloc);
+    S->doc = lnvl_sema_doc_new_(alloc);
+}
+
 LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
                             const LnvlSemaOptions *opts,
                             LnvlSemaDoc **out_doc, LnvlSemaDiagList **out_diags)
@@ -2812,16 +2827,7 @@ LnvResult lnvl_sema_analyze_with_(const LnvAllocator *alloc, const LnvlCst *cst,
     if (out_diags != NULL) *out_diags = NULL;
     if (alloc == NULL || cst == NULL) return LNV_ERR_INVALID_ARGUMENT;
 
-    memset(&S, 0, sizeof(S));
-    S.alloc = alloc;
-    S.opts = opts;
-    S.machine = machine_or_null;
-    S.schema = (opts != NULL && opts->schema != NULL) ? opts->schema : lnvl_builtin_schema();
-    S.cur_file = (opts != NULL && opts->source_name != NULL) ? opts->source_name : "<memory>";
-    S.cur_cst = cst;
-
-    S.diags = sema_diag_list_new_(alloc);
-    S.doc = lnvl_sema_doc_new_(alloc);
+    sema_begin_(&S, alloc, cst, opts, machine_or_null);
     if (S.diags == NULL || S.doc == NULL) {
         if (S.diags != NULL) lnvl_sema_diag_list_destroy(S.diags);
         if (S.doc != NULL) lnvl_sema_doc_destroy(S.doc);
@@ -3060,15 +3066,8 @@ LnvResult lnvl_sema_analyze_incremental(const LnvAllocator *alloc, const LnvlCst
         cache->valid = false;
     }
 
-    memset(&S, 0, sizeof(S));
-    S.alloc = alloc;
-    S.opts = opts;
-    S.schema = schema;
-    S.cur_file = src_name;
-    S.cur_cst = cst;
-    S.diags = sema_diag_list_new_(alloc);
+    sema_begin_(&S, alloc, cst, opts, sema_parse_machine_);
     S.inc_lint_diags = sema_diag_list_new_(alloc);
-    S.doc = lnvl_sema_doc_new_(alloc);
     S.inc_old = cache->valid ? cache->table : NULL;
     S.inc_new = sema_inc_table_new_(alloc, (S.inc_old != NULL && S.inc_old->entry_count > 32u)
                                                ? S.inc_old->entry_count : 64u);

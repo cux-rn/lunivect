@@ -1228,10 +1228,12 @@ static bool mach_always_(const LnvlSemaMachGo *g) { return g->states == 0u && g-
 /* As lnv_mchd_order_ (ui_machine_desc.c). */
 static void mach_order_(Mach_ *M, const LnvVec *info)
 {
-    const LnvlSemaMachGo *gos = &M->S->doc->mach_gos[M->m.go_start];
     const LnvlSemaDoc *doc = M->S->doc;
+    const LnvlSemaMachGo *gos;
     char msg[256];
     uint32_t i, k = 0u, at, steps;
+    if (M->m.go_count == 0u) return;                                 /* the array may not be there */
+    gos = &doc->mach_gos[M->m.go_start];
     for (i = 0u; i < M->m.go_count; ++i) {
         if (gos[i].after_ns == LNVL_SEMA_MACH_NEVER) continue;
         for (k = 0u; k < i; ++k) {
@@ -1264,10 +1266,12 @@ static void mach_order_(Mach_ *M, const LnvVec *info)
 static void mach_hints_(Mach_ *M, const LnvVec *info, LnvlRange whole)
 {
     const LnvlSemaDoc *doc = M->S->doc;
-    const LnvlSemaMachGo *gos = &doc->mach_gos[M->m.go_start];
+    const LnvlSemaMachGo *gos;
     uint64_t here = 1ull << M->m.initial, before = 0u, leaves = 0u;
     char msg[256];
     uint32_t i, k;
+    if (M->m.go_count == 0u) return;                                 /* without one a state is only gone to from code */
+    gos = &doc->mach_gos[M->m.go_start];
     while (here != before) {
         before = here;
         for (i = 0u; i < M->m.go_count; ++i) {
@@ -1278,7 +1282,7 @@ static void mach_hints_(Mach_ *M, const LnvVec *info, LnvlRange whole)
         if (gos[i].after_ns == LNVL_SEMA_MACH_NEVER) continue;
         leaves |= gos[i].from != MACH_NONE_ ? 1ull << gos[i].from : ~(1ull << gos[i].to);
     }
-    for (i = 0u; i < M->m.state_count && M->m.go_count > 0u; ++i) {
+    for (i = 0u; i < M->m.state_count; ++i) {
         const char *name = doc->strings[doc->mach_states[M->m.state_start + i].name_str];
         if ((here >> i & 1u) == 0u) {
             snprintf(msg, sizeof(msg), "no transition leads to the state '%s'", name);
