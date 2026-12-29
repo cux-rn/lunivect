@@ -1,0 +1,1207 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "<redacted>/b-hor",
+   "--out",
+   "<redacted>/reports",
+   "--suites",
+   "frameparts",
+   "--render3d-backend",
+   "d3d11"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-29T10:33:35Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2147)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Teclast CoolFlash (unspecified)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2147)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 2285.1%",
+     "(other) 13.8%",
+     "svchost.exe 12.1%",
+     "(other) 9.5%",
+     "svchost.exe 6.9%",
+     "svchost.exe 6.0%",
+     "(other) 4.3%",
+     "(other) 4.3%",
+     "System 4.3%",
+     "msedgewebview2.exe 3.5%",
+     "WmiPrvSE.exe 3.4%",
+     "msedgewebview2.exe 3.4%",
+     "(other) 0.9%",
+     "(other) 0.9%",
+     "WmiPrvSE.exe 0.9%",
+     "(other) 0.9%",
+     "(other) 0.9%",
+     "csrss.exe 0.9%",
+     "dwm.exe 0.9%",
+     "(other) 0.9%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "29fbae166747f9acdec00c0762b51955d2325a74",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "audio",
+     "core",
+     "game2d",
+     "gpu",
+     "image",
+     "inspect",
+     "layout",
+     "media",
+     "model_import",
+     "platform",
+     "render2d",
+     "render3d",
+     "scene3d",
+     "svg",
+     "text",
+     "ui",
+     "viewport3d"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "--render3d-backend"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "not_measured": "offscreen render target (no swapchain)"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "offscreen, 2560x1440 px",
+    "source": "bench-frame-parts target"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-FRAME-PARTS-HOME",
+   "subject": {
+    "program": "bench-frame-parts (home)",
+    "path": "bench-frame-parts.exe",
+    "arguments": [
+     "--width",
+     "2560",
+     "--height",
+     "1440",
+     "--scale",
+     "1.5",
+     "--seconds",
+     "6",
+     "--backend",
+     "d3d11"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target at 1.5: first page of the gallery with 30 more cards, scrolling. A frame is started every 1/144 s, in the order of LnvApp; 90 warm-up frames, then 864 measured ones",
+   "metrics": [
+    {
+     "name": "ui_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0206,
+      "p50": 0.04715,
+      "p95": 0.079165,
+      "p99": 0.105717,
+      "max": 0.1659,
+      "mean": 0.050329,
+      "stdev": 0.016955,
+      "p50_ci95": [
+       0.0458,
+       0.048551
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: event, changes of the application, lnv_ui_begin_frame and lnv_ui_update"
+    },
+    {
+     "name": "record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.171,
+      "p50": 0.3323,
+      "p95": 0.52764,
+      "p99": 0.652659,
+      "max": 0.7346,
+      "mean": 0.343653,
+      "stdev": 0.105337,
+      "p50_ci95": [
+       0.323499,
+       0.340559
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_ui_draw; with a Viewport3D also recording and submitting its picture"
+    },
+    {
+     "name": "translate_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0216,
+      "p50": 0.04495,
+      "p95": 0.073885,
+      "p99": 0.089648,
+      "max": 0.2089,
+      "mean": 0.047157,
+      "stdev": 0.016422,
+      "p50_ci95": [
+       0.044,
+       0.046201
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_render2d_end"
+    },
+    {
+     "name": "submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0912,
+      "p50": 0.2009,
+      "p95": 0.37064,
+      "p99": 0.427094,
+      "max": 0.5353,
+      "mean": 0.22269,
+      "stdev": 0.078764,
+      "p50_ci95": [
+       0.195046,
+       0.209306
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_gpu_submit and lnv_gpu_end_frame"
+    },
+    {
+     "name": "translate_submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.1164,
+      "p50": 0.24855,
+      "p95": 0.43681,
+      "p99": 0.503554,
+      "max": 0.6252,
+      "mean": 0.269847,
+      "stdev": 0.091122,
+      "p50_ci95": [
+       0.240398,
+       0.255054
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: what a render thread would take off the UI thread"
+    },
+    {
+     "name": "cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.3188,
+      "p50": 0.6315,
+      "p95": 1.019635,
+      "p99": 1.205243,
+      "max": 1.4276,
+      "mean": 0.663829,
+      "stdev": 0.196104,
+      "p50_ci95": [
+       0.613744,
+       0.654161
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: all four parts"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 863,
+      "min": 0.2703,
+      "p50": 1.0404,
+      "p95": 2.0859,
+      "p99": 2.498842,
+      "max": 2.7556,
+      "mean": 1.00228,
+      "stdev": 0.573366,
+      "p50_ci95": [
+       0.9841,
+       1.0639
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "render_targets",
+     "unit": "count",
+     "value": 1,
+     "source": "1 + LnvRender2DStats::layers + ::filter_passes, max per frame; without the passes of a Viewport3D"
+    },
+    {
+     "name": "layer_textures_mib",
+     "unit": "MiB",
+     "value": 0.0,
+     "source": "temporary textures of Render2D used in a frame, max per frame"
+    },
+    {
+     "name": "gap_after_stall_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 12,
+      "min": 57.6481,
+      "p50": 58.2132,
+      "p95": 58.84461,
+      "p99": 58.874442,
+      "max": 58.8819,
+      "mean": 58.243342,
+      "stdev": 0.384069,
+      "p50_ci95": [
+       57.91535,
+       58.4674
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts-stall.csv",
+     "source": "bench-frame-parts --stall 50 --csv: between two frames handed over, with 50 ms of sleep on the UI thread in between"
+    },
+    {
+     "name": "display_wait_ms",
+     "not_measured": "offscreen: there is nothing to present (bench-frame-parts --window measures it)"
+    }
+   ]
+  },
+  {
+   "id": "B-FRAME-PARTS-TABLE",
+   "subject": {
+    "program": "bench-frame-parts (table)",
+    "path": "bench-frame-parts.exe",
+    "arguments": [
+     "--width",
+     "2560",
+     "--height",
+     "1440",
+     "--scale",
+     "1.5",
+     "--seconds",
+     "6",
+     "--backend",
+     "d3d11"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target at 1.5: TableView of 10,000 rows and 6 columns, scrolling. A frame is started every 1/144 s, in the order of LnvApp; 90 warm-up frames, then 864 measured ones",
+   "metrics": [
+    {
+     "name": "ui_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0585,
+      "p50": 0.14535,
+      "p95": 0.29148,
+      "p99": 0.358011,
+      "max": 0.5281,
+      "mean": 0.161358,
+      "stdev": 0.064287,
+      "p50_ci95": [
+       0.13965,
+       0.1505
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: event, changes of the application, lnv_ui_begin_frame and lnv_ui_update"
+    },
+    {
+     "name": "record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.1274,
+      "p50": 0.2505,
+      "p95": 0.3993,
+      "p99": 0.481594,
+      "max": 0.567,
+      "mean": 0.257768,
+      "stdev": 0.078554,
+      "p50_ci95": [
+       0.241849,
+       0.255451
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_ui_draw; with a Viewport3D also recording and submitting its picture"
+    },
+    {
+     "name": "translate_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0196,
+      "p50": 0.04115,
+      "p95": 0.067385,
+      "p99": 0.08227,
+      "max": 0.1947,
+      "mean": 0.042968,
+      "stdev": 0.014018,
+      "p50_ci95": [
+       0.0402,
+       0.0426
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_render2d_end"
+    },
+    {
+     "name": "submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0938,
+      "p50": 0.19465,
+      "p95": 0.349025,
+      "p99": 0.424004,
+      "max": 0.51,
+      "mean": 0.216098,
+      "stdev": 0.073074,
+      "p50_ci95": [
+       0.18955,
+       0.199851
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_gpu_submit and lnv_gpu_end_frame"
+    },
+    {
+     "name": "translate_submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.1156,
+      "p50": 0.2359,
+      "p95": 0.41782,
+      "p99": 0.489903,
+      "max": 0.5655,
+      "mean": 0.259066,
+      "stdev": 0.084011,
+      "p50_ci95": [
+       0.22975,
+       0.243751
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: what a render thread would take off the UI thread"
+    },
+    {
+     "name": "cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.33,
+      "p50": 0.636,
+      "p95": 1.055585,
+      "p99": 1.227122,
+      "max": 1.5016,
+      "mean": 0.678192,
+      "stdev": 0.201035,
+      "p50_ci95": [
+       0.621595,
+       0.656465
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: all four parts"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 863,
+      "min": 0.4055,
+      "p50": 1.2595,
+      "p95": 2.24429,
+      "p99": 2.471598,
+      "max": 2.901,
+      "mean": 1.183458,
+      "stdev": 0.600618,
+      "p50_ci95": [
+       1.239,
+       1.3476
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "render_targets",
+     "unit": "count",
+     "value": 1,
+     "source": "1 + LnvRender2DStats::layers + ::filter_passes, max per frame; without the passes of a Viewport3D"
+    },
+    {
+     "name": "layer_textures_mib",
+     "unit": "MiB",
+     "value": 0.0,
+     "source": "temporary textures of Render2D used in a frame, max per frame"
+    },
+    {
+     "name": "gap_after_stall_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 12,
+      "min": 57.1796,
+      "p50": 57.9375,
+      "p95": 61.66885,
+      "p99": 64.73609,
+      "max": 65.5029,
+      "mean": 58.520492,
+      "stdev": 2.23426,
+      "p50_ci95": [
+       57.5946,
+       58.3236
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts-stall.csv",
+     "source": "bench-frame-parts --stall 50 --csv: between two frames handed over, with 50 ms of sleep on the UI thread in between"
+    },
+    {
+     "name": "display_wait_ms",
+     "not_measured": "offscreen: there is nothing to present (bench-frame-parts --window measures it)"
+    }
+   ]
+  },
+  {
+   "id": "B-FRAME-PARTS-ICONS",
+   "subject": {
+    "program": "bench-frame-parts (icons)",
+    "path": "bench-frame-parts.exe",
+    "arguments": [
+     "--width",
+     "2560",
+     "--height",
+     "1440",
+     "--scale",
+     "1.5",
+     "--seconds",
+     "6",
+     "--backend",
+     "d3d11"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target at 1.5: 200 icons of 24 DIP that scroll below a GlassView with five buttons. A frame is started every 1/144 s, in the order of LnvApp; 90 warm-up frames, then 864 measured ones",
+   "metrics": [
+    {
+     "name": "ui_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.032,
+      "p50": 0.077,
+      "p95": 0.12774,
+      "p99": 0.166351,
+      "max": 0.2038,
+      "mean": 0.081614,
+      "stdev": 0.024946,
+      "p50_ci95": [
+       0.075,
+       0.078601
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: event, changes of the application, lnv_ui_begin_frame and lnv_ui_update"
+    },
+    {
+     "name": "record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0897,
+      "p50": 0.19915,
+      "p95": 0.328035,
+      "p99": 0.402644,
+      "max": 0.5121,
+      "mean": 0.205222,
+      "stdev": 0.066058,
+      "p50_ci95": [
+       0.193298,
+       0.2041
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_ui_draw; with a Viewport3D also recording and submitting its picture"
+    },
+    {
+     "name": "translate_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0183,
+      "p50": 0.0423,
+      "p95": 0.071885,
+      "p99": 0.086748,
+      "max": 0.1165,
+      "mean": 0.044385,
+      "stdev": 0.014541,
+      "p50_ci95": [
+       0.0415,
+       0.043801
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_render2d_end"
+    },
+    {
+     "name": "submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.087,
+      "p50": 0.2679,
+      "p95": 0.429165,
+      "p99": 0.505352,
+      "max": 0.6471,
+      "mean": 0.268792,
+      "stdev": 0.089845,
+      "p50_ci95": [
+       0.262549,
+       0.274501
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_gpu_submit and lnv_gpu_end_frame"
+    },
+    {
+     "name": "translate_submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.1087,
+      "p50": 0.31035,
+      "p95": 0.49692,
+      "p99": 0.589176,
+      "max": 0.7012,
+      "mean": 0.313177,
+      "stdev": 0.102539,
+      "p50_ci95": [
+       0.3034,
+       0.317952
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: what a render thread would take off the UI thread"
+    },
+    {
+     "name": "cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.2429,
+      "p50": 0.58775,
+      "p95": 0.932025,
+      "p99": 1.119574,
+      "max": 1.2218,
+      "mean": 0.600013,
+      "stdev": 0.183149,
+      "p50_ci95": [
+       0.573644,
+       0.598705
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: all four parts"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 863,
+      "min": 0.2857,
+      "p50": 0.9974,
+      "p95": 2.00075,
+      "p99": 2.44365,
+      "max": 2.9901,
+      "mean": 0.942114,
+      "stdev": 0.565531,
+      "p50_ci95": [
+       0.9728,
+       1.0455
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "render_targets",
+     "unit": "count",
+     "value": 8,
+     "source": "1 + LnvRender2DStats::layers + ::filter_passes, max per frame; without the passes of a Viewport3D"
+    },
+    {
+     "name": "layer_textures_mib",
+     "unit": "MiB",
+     "value": 2.375,
+     "source": "temporary textures of Render2D used in a frame, max per frame"
+    },
+    {
+     "name": "gap_after_stall_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 12,
+      "min": 56.6139,
+      "p50": 57.55225,
+      "p95": 58.12249,
+      "p99": 58.136658,
+      "max": 58.1402,
+      "mean": 57.491842,
+      "stdev": 0.496922,
+      "p50_ci95": [
+       57.15175,
+       57.89675
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts-stall.csv",
+     "source": "bench-frame-parts --stall 50 --csv: between two frames handed over, with 50 ms of sleep on the UI thread in between"
+    },
+    {
+     "name": "display_wait_ms",
+     "not_measured": "offscreen: there is nothing to present (bench-frame-parts --window measures it)"
+    }
+   ]
+  },
+  {
+   "id": "B-FRAME-PARTS-VIDEO",
+   "subject": {
+    "program": "bench-frame-parts (video)",
+    "path": "bench-frame-parts.exe",
+    "arguments": [
+     "--width",
+     "2560",
+     "--height",
+     "1440",
+     "--scale",
+     "1.5",
+     "--seconds",
+     "6",
+     "--backend",
+     "d3d11"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target at 1.5: NV12 pictures of 1920x1080 that are in textures already, shown by a VideoView, with a bar of controls above them. A frame is started every 1/144 s, in the order of LnvApp; 90 warm-up frames, then 864 measured ones",
+   "metrics": [
+    {
+     "name": "ui_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0062,
+      "p50": 0.01695,
+      "p95": 0.03467,
+      "p99": 0.045429,
+      "max": 0.0832,
+      "mean": 0.018705,
+      "stdev": 0.007734,
+      "p50_ci95": [
+       0.0166,
+       0.0176
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: event, changes of the application, lnv_ui_begin_frame and lnv_ui_update"
+    },
+    {
+     "name": "record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0143,
+      "p50": 0.03555,
+      "p95": 0.05948,
+      "p99": 0.07617,
+      "max": 0.1102,
+      "mean": 0.03717,
+      "stdev": 0.012681,
+      "p50_ci95": [
+       0.0347,
+       0.0366
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_ui_draw; with a Viewport3D also recording and submitting its picture"
+    },
+    {
+     "name": "translate_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0045,
+      "p50": 0.0108,
+      "p95": 0.018655,
+      "p99": 0.022433,
+      "max": 0.0313,
+      "mean": 0.011284,
+      "stdev": 0.003928,
+      "p50_ci95": [
+       0.01055,
+       0.0111
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_render2d_end"
+    },
+    {
+     "name": "submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0746,
+      "p50": 0.2132,
+      "p95": 0.392785,
+      "p99": 0.433262,
+      "max": 0.4765,
+      "mean": 0.229963,
+      "stdev": 0.080396,
+      "p50_ci95": [
+       0.20845,
+       0.217902
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_gpu_submit and lnv_gpu_end_frame"
+    },
+    {
+     "name": "translate_submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0797,
+      "p50": 0.2244,
+      "p95": 0.41034,
+      "p99": 0.458111,
+      "max": 0.4959,
+      "mean": 0.241246,
+      "stdev": 0.083623,
+      "p50_ci95": [
+       0.219449,
+       0.2296
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: what a render thread would take off the UI thread"
+    },
+    {
+     "name": "cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.1033,
+      "p50": 0.2758,
+      "p95": 0.4905,
+      "p99": 0.544803,
+      "max": 0.6137,
+      "mean": 0.297121,
+      "stdev": 0.096443,
+      "p50_ci95": [
+       0.26915,
+       0.282951
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: all four parts"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 863,
+      "min": 0.2857,
+      "p50": 0.9564,
+      "p95": 1.9077,
+      "p99": 2.404736,
+      "max": 2.7628,
+      "mean": 0.910899,
+      "stdev": 0.559173,
+      "p50_ci95": [
+       0.9144,
+       1.0035
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "render_targets",
+     "unit": "count",
+     "value": 1,
+     "source": "1 + LnvRender2DStats::layers + ::filter_passes, max per frame; without the passes of a Viewport3D"
+    },
+    {
+     "name": "layer_textures_mib",
+     "unit": "MiB",
+     "value": 0.0,
+     "source": "temporary textures of Render2D used in a frame, max per frame"
+    },
+    {
+     "name": "gap_after_stall_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 12,
+      "min": 56.9956,
+      "p50": 57.513,
+      "p95": 58.14166,
+      "p99": 58.166652,
+      "max": 58.1729,
+      "mean": 57.519217,
+      "stdev": 0.397453,
+      "p50_ci95": [
+       57.1721,
+       57.7911
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts-stall.csv",
+     "source": "bench-frame-parts --stall 50 --csv: between two frames handed over, with 50 ms of sleep on the UI thread in between"
+    },
+    {
+     "name": "display_wait_ms",
+     "not_measured": "offscreen: there is nothing to present (bench-frame-parts --window measures it)"
+    }
+   ]
+  },
+  {
+   "id": "B-FRAME-PARTS-VIEW3D",
+   "subject": {
+    "program": "bench-frame-parts (view3d)",
+    "path": "bench-frame-parts.exe",
+    "arguments": [
+     "--width",
+     "2560",
+     "--height",
+     "1440",
+     "--scale",
+     "1.5",
+     "--seconds",
+     "6",
+     "--backend",
+     "d3d11"
+    ]
+   },
+   "method": "offscreen 2560x1440 RGBA8_UNORM target at 1.5: Viewport3D with 36 rings of 4,608 triangles, one light with shadows and a camera that goes round, beside a column of text. A frame is started every 1/144 s, in the order of LnvApp; 90 warm-up frames, then 864 measured ones",
+   "metrics": [
+    {
+     "name": "ui_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0059,
+      "p50": 0.016,
+      "p95": 0.0367,
+      "p99": 0.04367,
+      "max": 0.1247,
+      "mean": 0.018243,
+      "stdev": 0.008705,
+      "p50_ci95": [
+       0.0154,
+       0.01635
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: event, changes of the application, lnv_ui_begin_frame and lnv_ui_update"
+    },
+    {
+     "name": "record_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0493,
+      "p50": 0.11475,
+      "p95": 0.19974,
+      "p99": 0.249388,
+      "max": 0.346,
+      "mean": 0.121078,
+      "stdev": 0.040407,
+      "p50_ci95": [
+       0.113,
+       0.118151
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_ui_draw; with a Viewport3D also recording and submitting its picture"
+    },
+    {
+     "name": "translate_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0047,
+      "p50": 0.0113,
+      "p95": 0.019185,
+      "p99": 0.024211,
+      "max": 0.0572,
+      "mean": 0.011817,
+      "stdev": 0.004235,
+      "p50_ci95": [
+       0.0111,
+       0.0116
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_render2d_end"
+    },
+    {
+     "name": "submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0753,
+      "p50": 0.2697,
+      "p95": 0.43628,
+      "p99": 0.515774,
+      "max": 0.6048,
+      "mean": 0.277511,
+      "stdev": 0.087644,
+      "p50_ci95": [
+       0.264697,
+       0.275303
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: lnv_gpu_submit and lnv_gpu_end_frame"
+    },
+    {
+     "name": "translate_submit_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.0807,
+      "p50": 0.28135,
+      "p95": 0.454325,
+      "p99": 0.53879,
+      "max": 0.6252,
+      "mean": 0.289328,
+      "stdev": 0.091231,
+      "p50_ci95": [
+       0.275349,
+       0.287
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: what a render thread would take off the UI thread"
+    },
+    {
+     "name": "cpu_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 864,
+      "min": 0.171,
+      "p50": 0.4115,
+      "p95": 0.665185,
+      "p99": 0.809163,
+      "max": 0.9346,
+      "mean": 0.428649,
+      "stdev": 0.129782,
+      "p50_ci95": [
+       0.405349,
+       0.421704
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: all four parts"
+    },
+    {
+     "name": "gpu_time_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 863,
+      "min": 0.6543,
+      "p50": 1.3599,
+      "p95": 2.81118,
+      "p99": 3.393058,
+      "max": 4.0817,
+      "mean": 1.610838,
+      "stdev": 0.707197,
+      "p50_ci95": [
+       1.3435,
+       1.7265
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts.csv",
+     "source": "bench-frame-parts --csv: RHI timestamp queries (lnv_gpu_frame_timing)"
+    },
+    {
+     "name": "render_targets",
+     "unit": "count",
+     "value": 1,
+     "source": "1 + LnvRender2DStats::layers + ::filter_passes, max per frame; without the passes of a Viewport3D"
+    },
+    {
+     "name": "layer_textures_mib",
+     "unit": "MiB",
+     "value": 0.0,
+     "source": "temporary textures of Render2D used in a frame, max per frame"
+    },
+    {
+     "name": "gap_after_stall_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 12,
+      "min": 57.1204,
+      "p50": 57.68645,
+      "p95": 57.9342,
+      "p99": 57.97908,
+      "max": 57.9903,
+      "mean": 57.649358,
+      "stdev": 0.234407,
+      "p50_ci95": [
+       57.50625,
+       57.79965
+      ]
+     },
+     "raw": "2026-12-29-frameparts-d3d11-nvidia-geforce-rtx-4070-laptop-gpu-29fbae166747/bench-frame-parts-stall.csv",
+     "source": "bench-frame-parts --stall 50 --csv: between two frames handed over, with 50 ms of sleep on the UI thread in between"
+    },
+    {
+     "name": "display_wait_ms",
+     "not_measured": "offscreen: there is nothing to present (bench-frame-parts --window measures it)"
+    }
+   ]
+  }
+ ]
+}

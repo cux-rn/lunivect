@@ -297,7 +297,7 @@
 | T6-VAL-01 | `Viewport3D`、例子 `examples/model-viewer` 与 3D 性能基准（`B-R3D-MODEL`、`B-R3D-VOXEL`）（`RFC-0024` §5，2026-12-29 收窄） | T6-S3D-01, T5-UI-07 | implemented (untested on macOS, Android, iOS)，2026-12-29：控件、`prepare` 回调、例子、两项基准（R1 实测在 `01-budget.md` §5.3；核显、手机未测）；例子没有启动过；GLES3、GL33、Metal 的参考图没有画，见 `docs/handoff/2026-12-29-big-visual.md` §13 |
 | T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | done (CI)（`RFC-0029` Accepted，PR #378、#382、#392） |
 | T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | `docs/rfc/0055-color-management.md`（Accepted，2026-12-29，分支 `claude/big-visual`，还没有 PR） |
-| T6-RFC-05 | 渲染线程 RFC（目标 1.0；先在 Windows D3D11 与 Adreno 650 GLES3 做原型测量收益与风险，须覆盖“渲染线程动画 + 逐帧回调混用”刷新率减半场景；`RFC-0029` OQ-6 #47） | T6-RFC-03 | not started |
+| T6-RFC-05 | 渲染线程 RFC（`RFC-0029` OQ-6 #47；架构师 2026-12-29 改成先量，达不到标准就不做原型） | T6-RFC-03 | done：`docs/rfc/0057-render-thread.md`，结论 **1.0 不做**（能搬走的最多占一帧的 8.5 %，没有场景掉帧；2026-12-29，分支 `claude/big-visual`，还没有 PR）。真窗口里的 Present 和手机未测 |
 | T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | done (CI)（Neon，PR #386，2026-12-22） |
 | T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | done (CI)（Neon，PR #392、#397，2026-12-22；扫描后的修正在待审分支） |
 | T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | in progress（Claude；第 1、2 部分 PR #406、#417 已合入；渐进模糊、方向与缩放模糊、置换、卷积、斜面和浮雕 implemented (untested on macOS, Android, iOS)（`RFC-0052`，第 23 批）；图层样式和蒙版用已有的拼，写在 `docs/guides/02-render2d-and-text.md` §2.7） |
@@ -367,7 +367,7 @@
 | T6-PAR-07 | Studio 可视化效果节点编辑器（Qt Quick Effect Maker，`RFC-0029` OQ-6 #48） | T6-PAR-03 | not started（1.x · 可选 Studio 工具） |
 | T6-PAR-08 | `Ext::Charts` 2D 图表（折线/柱状/面积/散点/实时滚动曲线；3D 图表 1.x） | T6-R3D-01 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Charts` 默认关 · 需要 RFC） |
 | T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放、离线编译与 `fuzz_lottie`（`RFC-0029` §9.4） | T6-PAR-02, T6-PAR-03 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Lottie` 默认关 · 精确 API 随 `T6-FX-12` 文档 PR 定稿） |
-| T6-PAR-10 | 通用动画状态机（Qt State Machine / QML States，`RFC-0029` OQ-5 #70） | T6-PAR-05 | not started（1.0 · `Animation`/`UI` · 排在 §8 过渡之后，精确 API 届时另定稿） |
+| T6-PAR-10 | 通用动画状态机（Qt State Machine / QML States，`RFC-0029` OQ-5 #70） | T6-PAR-05 | not started（负责人 2026-12-29 确认留在 1.0，设计在 `RFC-0058`（草案），并进大段一） |
 | T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（XML 不用 `libxml2`，自研或 Expat） | T6-PAR-01 | in progress（Claude，分支 `claude/big-visual`，2026-12-29：RFC-0056 四批都写完并在 Windows 上测过，等审查和全套 CI；untested on Metal、GLES3、GL33 · 1.0 · 可选 `Ext::Svg` 默认关 · 设计：`docs/rfc/0056-svg-import.md`、`docs/adr/0023-xml-for-svg.md`） |
 | T7-PAR-01 | `Ext::Net` HTTP(S)/WebSocket 客户端、TCP/UDP 与代理（走系统协议栈/动态 libcurl，不内置 TLS） | — | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Net` 默认关 · 需要 RFC + ADR） |
 | T7-PAR-02 | `Ext::Capture` 摄像头/麦克风采集与屏幕录制（WGC/ScreenCaptureKit/PipeWire portal；HDR FP16 scRGB + BT.2390，Wayland 遮罩依赖 `wlr-layer-shell`） | T7-AND-01, T7-IOS-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Capture` 默认关 · 需要 RFC） |
@@ -383,7 +383,7 @@
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
 | T5-REF-05 | （6/8）文档级 CoW 增量状态树与 WAL 自动崩溃恢复（归领域/应用层） | — | not started（不进 1.0 · 应用层按需） |
 | T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | in progress (Claude)，2026-12-29 起，分支 `claude/big-visual`（1.0 · 核心 · 设计：`docs/rfc/0055-color-management.md`，分六批，见它的 §12；第 4 批视频、第 1 批画布、第 2 批 Windows 窗口、第 3 批图片、第 5 批界面和布局写完，第 6 批在大段二） |
-| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | not started（1.0 · `Render2D`/`Render3D` 内部实现） |
+| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | not started（1.0 · `Render2D`/`Render3D` 内部实现；负责人 2026-12-29 确认留在 1.0；排在大段二；先在 Adreno 650、Adreno 750 和 iPhone、iPad 上量临时纹理占用和绘制目标切换次数，再写设计） |
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |

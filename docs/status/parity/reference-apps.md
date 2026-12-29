@@ -91,7 +91,7 @@
 | Render3D GLES3 Reversed-Z | `Render3D` / `GPU`（1.0，`T5-REF-13`） | 依赖 `EXT_clip_control`，无则退回标准深度；新增能力位并在 Adreno 650 实机核验 |
 | Apple Audio Workgroup | `Audio`（不进 1.0，`T5-REF-14`） | macOS/iOS 音频工作线程调用 `os_workgroup_join`，避免调度至能效核导致爆音（同步在 `RFC-0031` 注明） |
 | 色彩管理 RFC 输入 | `T6-RFC-04`（1.0） | 纳入 Wayland `color-management-v1`、Windows scRGB `1.0 = 80 nits`、FP16 scRGB 与 10-bit PQ 交换链取舍与 `> 1.0` 发光语义、同画布可切换线性光/sRGB 混合 |
-| 渲染线程 RFC 输入 | `T6-RFC-05`（1.0） | 纳入显式帧调度原语（DXGI 可等待交换链、`CAMetalDisplayLink`、`wp_presentation`） |
+| 渲染线程 RFC 输入 | `T6-RFC-05`（1.0） | 纳入显式帧调度原语（DXGI 可等待交换链、`CAMetalDisplayLink`、`wp_presentation`）。已量，1.0 不做渲染线程（`RFC-0057`） |
 | 音画同步预算 | `Media`（1.0 性能预算） | 采用 ITU-R BT.1359 口径：可察觉阈值音频超前 45 ms / 滞后 125 ms；制作链路要求 `<=` 半帧 |
 | `Ext::Capture` HDR 与遮罩窗 | `Ext::Capture`（1.0 低优） | HDR 截屏以 FP16 scRGB 捕获后按 BT.2390 色调映射至 SDR；Wayland 贴图/遮罩窗依赖 `wlr-layer-shell` |
 | `Ext::Pdf` 无障碍 | `Ext::Pdf`（1.0 之后，可选） | 导出 Tagged PDF / PDF/UA 结构树 |
