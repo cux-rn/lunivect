@@ -2091,4 +2091,4 @@ machine: busy, for 208 ms, from armed by condition; moving: list.translateY, rin
 - 一直停在 `initial`：看 `inputs`，多半是模型里的路径和绑定写的不一样。
 - 直接跳过去、不动：这一段的时长是 0，或者开着减少动画，或者节点还没有显示过。
 
-代价：不用状态机的程序不带它的代码；用了多 20 到 35 KB。一千个同时在动的状态机，每帧约 0.6 毫秒。
+代价：不叫 `lnv_ui_enable_machines` 的程序不带它的代码；叫了多 37 KB。一千个同时在动的状态机，每帧约 0.6 毫秒。
