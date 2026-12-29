@@ -749,11 +749,12 @@ LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui)
 
 /* ==== Public API ============================================================================= */
 
-/* The view behind `node`; `change`: something is going to be changed. */
+/* The view behind `node`, or NULL in `*out` and why; `change`: something is going to be changed. */
 static LnvResult lnv_v3d_of_(const LnvUi *ui, LnvNode node, bool change, const char *fn, LnvViewport3DState_ **out)
 {
     const LnvUiNode_ *n;
     LnvResult r;
+    *out = NULL;
     LNV_VERIFY_ARG(ui != NULL);
     r = change ? lnv_ui_check_mutable_(ui, fn) : lnv_ui_enter_(ui, fn);
     if (r != LNV_OK) return r;
@@ -768,7 +769,7 @@ LnvResult lnv_viewport3d_bind(LnvUi *ui, LnvNode node, LnvScene3D *scene_or_null
     static const char fn[] = "lnv_viewport3d_bind";
     LnvViewport3DState_ *v;
     LnvResult r = lnv_v3d_of_(ui, node, true, fn, &v);
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     if (scene_or_null != NULL) {
         r = lnv_s3d_check_thread_(scene_or_null);
         if (r != LNV_OK) return lnv_ui_fail_(ui, r, "%s: the scene belongs to another thread", fn);
@@ -802,7 +803,7 @@ LnvResult lnv_viewport3d_set_config(LnvUi *ui, LnvNode node, const LnvViewport3D
     static const char fn[] = "lnv_viewport3d_set_config";
     LnvViewport3DState_ *v;
     LnvResult r = lnv_v3d_of_(ui, node, true, fn, &v);
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     if (config == NULL || !LNV_DESC_HAS(config, LnvViewport3DConfig, post)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: begin with lnv_viewport3d_config_init()", fn);
     }
@@ -816,7 +817,7 @@ LnvResult lnv_viewport3d_set_render_hook(LnvUi *ui, LnvNode node, LnvViewport3DR
 {
     LnvViewport3DState_ *v;
     LnvResult r = lnv_v3d_of_(ui, node, true, "lnv_viewport3d_set_render_hook", &v);
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     v->hook = hook_or_null;
     v->hook_user = user;
     lnv_v3d_ask_(v);
@@ -827,7 +828,7 @@ LnvResult lnv_viewport3d_invalidate(LnvUi *ui, LnvNode node)
 {
     LnvViewport3DState_ *v;
     LnvResult r = lnv_v3d_of_(ui, node, true, "lnv_viewport3d_invalidate", &v);
-    if (r == LNV_OK) lnv_v3d_ask_(v);
+    if (v != NULL) lnv_v3d_ask_(v);
     return r;
 }
 
@@ -838,7 +839,7 @@ LnvResult lnv_viewport3d_set_orbit(LnvUi *ui, LnvNode node, const LnvViewport3DO
     LnvV3dPose_ p;
     LnvResult r = lnv_v3d_of_(ui, node, true, fn, &v);
     float lo, hi;
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     if (orbit == NULL || !lnv_v3d_finite3_(orbit->target) || !isfinite(orbit->distance) || !(orbit->distance > 0.0f) || !isfinite(orbit->yaw_rad) ||
         !isfinite(orbit->pitch_rad) || isnan(orbit->min_distance) || isnan(orbit->max_distance) ||
         (orbit->min_distance > 0.0f && orbit->max_distance > 0.0f && orbit->max_distance < orbit->min_distance)) {
@@ -864,7 +865,7 @@ LnvResult lnv_viewport3d_get_orbit(const LnvUi *ui, LnvNode node, LnvViewport3DO
     static const char fn[] = "lnv_viewport3d_get_orbit";
     LnvViewport3DState_ *v;
     LnvResult r = lnv_v3d_of_(ui, node, false, fn, &v);
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     LNV_VERIFY_ARG(out_orbit != NULL);
     out_orbit->target = v->pose.target;
     out_orbit->distance = v->pose.distance;
@@ -885,7 +886,7 @@ LnvResult lnv_viewport3d_set_camera(LnvUi *ui, LnvNode node, const LnvR3dCamera 
     int i;
     bool ok = true;
     LnvResult r = lnv_v3d_of_(ui, node, true, fn, &v);
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     if (camera == NULL || !LNV_DESC_HAS(camera, LnvR3dCamera, z_far)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: begin with lnv_r3d_camera_init()", fn);
     }
@@ -924,7 +925,7 @@ LnvResult lnv_viewport3d_get_camera(const LnvUi *ui, LnvNode node, LnvR3dCamera 
     static const char fn[] = "lnv_viewport3d_get_camera";
     LnvViewport3DState_ *v;
     LnvResult r = lnv_v3d_of_(ui, node, false, fn, &v);
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     LNV_VERIFY_ARG(out_camera != NULL);
     lnv_v3d_camera_(v, out_camera);
     if (!(out_camera->aspect > 0.0f)) {
@@ -940,7 +941,7 @@ LnvResult lnv_viewport3d_fit_bounds(LnvUi *ui, LnvNode node, LnvR3dBounds world_
     LnvViewport3DState_ *v;
     LnvV3dPose_ p;
     LnvResult r = lnv_v3d_of_(ui, node, true, fn, &v);
-    if (r != LNV_OK) return r;
+    if (v == NULL) return r;
     if (!lnv_v3d_finite3_(world_bounds.min) || !lnv_v3d_finite3_(world_bounds.max) || world_bounds.max.x < world_bounds.min.x ||
         world_bounds.max.y < world_bounds.min.y || world_bounds.max.z < world_bounds.min.z) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "%s: not a box", fn);

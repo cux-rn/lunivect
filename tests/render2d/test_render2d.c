@@ -2181,7 +2181,7 @@ static void run_path_tessellation_properties(void)
                 pts[n++] = lnv_vec2(0, 0), pts[n++] = lnv_vec2(100, 0), pts[n++] = lnv_vec2(100, 100), pts[n++] = lnv_vec2(0, 100);
                 exact = 10000.0;
             }
-            for (k = 0u; k < n; ++k) verbs[v++] = k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            for (k = 0u; k < n; ++k) verbs[v++] = (LnvPathVerb)(k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
             verbs[v++] = LNV_PATH_CLOSE;
             for (cell = 0u; cell < 9u; ++cell) {       /* 3 x 3 cells of 26 x 26, each with at most one hole */
                 uint32_t r[5];
@@ -2204,7 +2204,7 @@ static void run_path_tessellation_properties(void)
                     pts[n++] = lnv_vec2(mx, y0), pts[n++] = lnv_vec2(x0, my), pts[n++] = lnv_vec2(mx, y1), pts[n++] = lnv_vec2(x1, my);
                     exact -= 0.5 * ((double)x1 - (double)x0) * ((double)y1 - (double)y0);
                 }
-                for (; k < n; ++k) verbs[v++] = (n - k) == 4u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+                for (; k < n; ++k) verbs[v++] = (LnvPathVerb)((n - k) == 4u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
                 verbs[v++] = LNV_PATH_CLOSE;
             }
             memset(&p, 0, sizeof(p));
@@ -2251,7 +2251,7 @@ static void run_path_tessellation_properties(void)
             LnvPathData p = {verbs, rows[i].count, rows[i].pts, rows[i].count};
             double covered = 0.0;
             uint32_t twice = 0u;
-            for (k = 0u; k < rows[i].count; ++k) verbs[k] = (rows[i].starts >> k & 1u) != 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            for (k = 0u; k < rows[i].count; ++k) verbs[k] = (LnvPathVerb)((rows[i].starts >> k & 1u) != 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
             memset(seen, 0, sizeof(seen));
             lnv_arena_reset(&arena);
             LNV_CHECK_EQ_INT(lnv_r2d_path_fill_here_(&arena, &p, rows[i].rule, &at, &m), LNV_OK);
@@ -2306,7 +2306,7 @@ static void run_path_tessellation_properties(void)
             const LnvPathData p = {verbs, n, pts, n};
             bool whole = true;
             for (k = 0u; k < n; ++k) {
-                verbs[k] = k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+                verbs[k] = (LnvPathVerb)(k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
                 pts[k] = lnv_vec2(k == 0u || k == n - 1u ? 0.0f : 0.5f + (float)(k & 1u) * 0.4f, (k & 2u) != 0u ? rows[i].height : 0.0f);
                 seed = seed * 1664525u + 1013904223u;
                 if (rows[i].height == 0.0f) pts[k] = lnv_vec2((float)(seed >> 21), (float)(seed >> 10 & 2047u));      /* anywhere */
@@ -2329,7 +2329,7 @@ static void run_path_tessellation_properties(void)
         uint32_t k;
         for (k = 0u; k < 4000u; ++k) {
             const double turn = (double)(k < 2000u ? k : 3999u - k), r = 100.0 + turn * 0.05 + (k < 2000u ? 0.0 : 3.0);
-            verbs[k] = k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            verbs[k] = (LnvPathVerb)(k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
             pts[k] = lnv_vec2((float)(cos(turn * 0.05) * r), (float)(sin(turn * 0.05) * r));
         }
         for (k = 0u; k < 4000u; ++k) {

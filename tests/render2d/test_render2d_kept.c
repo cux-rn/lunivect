@@ -48,7 +48,7 @@ static void kp_star(KpPath *p, float x, float y, float r, int corners, int step)
     for (i = 0; i < corners; ++i) {
         const double a = 6.283185307179586 * (double)(i * step) / (double)corners;
         const float at[2] = {x + r * (float)sin(a), y - r * (float)cos(a)};
-        kp_add(p, i == 0 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO, 1u, at);
+        kp_add(p, (LnvPathVerb)(i == 0 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO), 1u, at);
     }
     kp_add(p, LNV_PATH_CLOSE, 0u, NULL);
 }
@@ -629,7 +629,7 @@ static void kp_draw_large(LnvCanvas *c, void *user)
     for (n = first; n < first + 24; ++n) {
         for (i = 0; i < 4096; ++i) {
             const double a = 6.283185307179586 * (double)i / 4096.0, r = 40.0 + 12.0 * sin(a * (double)(150 + n));
-            verbs[i] = i == 0 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            verbs[i] = (LnvPathVerb)(i == 0 ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
             points[i] = lnv_vec2((float)(80.0 + r * cos(a)), (float)(60.0 + r * sin(a)));
         }
         verbs[4096] = LNV_PATH_CLOSE;

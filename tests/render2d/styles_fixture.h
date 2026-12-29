@@ -159,7 +159,7 @@ static bool sf_init(SfFx *f, LnvGpuBackend backend, LnvGpuFormat fmt)
 
 typedef void (*SfDraw)(LnvCanvas *c, void *user);
 
-static LnvResult sf_render(SfFx *f, float scale, LnvColor8 clear, SfDraw draw, void *user)
+LNV_INLINE LnvResult sf_render(SfFx *f, float scale, LnvColor8 clear, SfDraw draw, void *user)
 {
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
