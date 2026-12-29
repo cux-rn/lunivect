@@ -44,6 +44,8 @@ Memory Configuration
  .text.lnv_version
                 0x0000000000001139        0x6 liblunivect_core.a(base.c.o)
  .text          0x000000000000113f        0x0 liblunivect_core.a(json_read.c.o)
+ .rodata.lnv_json_parse.str1.1
+                0x00000000000ff75c       0xad liblunivect_core.a(json_read.c.o)
 """
 GNU_USED = GNU_UNUSED + """\
  .text.lnv_json_parse
