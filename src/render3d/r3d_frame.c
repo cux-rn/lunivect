@@ -14,7 +14,7 @@ static void r3d_frame_fail_(LnvR3dFrame *f, LnvResult err, const char *msg)
     }
 }
 
-static uint32_t r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req)
+uint32_t lnv_r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req)
 {
     uint32_t s = req != 0u ? req : r3d->desc.default_msaa_samples;
     if (s == 0u) s = 1u;
@@ -161,7 +161,7 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
     f->vp_y = vy;
     f->vp_w = vw;
     f->vp_h = vh;
-    f->msaa_samples = r3d_pick_msaa_(r3d, target->msaa_samples);
+    f->msaa_samples = lnv_r3d_pick_msaa_(r3d, target->msaa_samples);
 
     aspect = (camera->aspect > 0.0f) ? camera->aspect : ((float)vw / (float)vh);
     proj = lnv_r3d_proj_matrix_(camera, aspect, r3d->caps.reverse_z_active);

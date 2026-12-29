@@ -10,10 +10,10 @@ extern "C" {
 #endif
 extern LnvContext *lnv_r3d_get_context_(const LnvRender3D *r3d);
 extern LnvGpuDevice *lnv_r3d_get_device_(const LnvRender3D *r3d);
-extern void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch);
 #ifdef __cplusplus
 }
 #endif
+extern void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch);
 
 LnvResult lnv_s3d_check_thread_(const LnvScene3D *scene)
 {
@@ -1086,6 +1086,19 @@ LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame)
     return LNV_OK;
 }
 
+LnvResult lnv_s3d_camera_(LnvScene3D *scene, LnvS3dNode camera_node, LnvR3dCamera *out_camera)
+{
+    const LnvS3dNode_ *cn;
+    LnvMat4 inv_v;
+    LnvResult r = lnv_s3d_flush_transforms_(scene);
+    if (r != LNV_OK) return r;
+    cn = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, camera_node.id);
+    if (cn == NULL) return LNV_ERR_STALE_HANDLE;
+    *out_camera = cn->has_camera ? cn->camera : lnv_r3d_camera_init();
+    if (s3d_mat4_invert_(&cn->world_matrix, &inv_v)) out_camera->view = inv_v;
+    return LNV_OK;
+}
+
 LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNode camera_node_or_zero,
                          const LnvR3dCamera *override_camera, LnvGpuCommandBuffer *cmd)
 {
@@ -1101,15 +1114,9 @@ LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNo
     if (override_camera != NULL) {
         cam = *override_camera;
     } else if (camera_node_or_zero.id != 0u) {
-        const LnvS3dNode_ *cn = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, camera_node_or_zero.id);
-        LnvMat4 inv_v;
-        if (cn == NULL) {
-            return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_render: stale camera node");
-        }
-        cam = cn->has_camera ? cn->camera : lnv_r3d_camera_init();
-        if (s3d_mat4_invert_(&cn->world_matrix, &inv_v)) {
-            cam.view = inv_v;
-        }
+        r = lnv_s3d_camera_(scene, camera_node_or_zero, &cam);
+        if (r == LNV_ERR_STALE_HANDLE) return lnv_context_fail(scene->ctx, r, "lnv_s3d_render: stale camera node");
+        if (r != LNV_OK) return r;
     } else {
         return lnv_context_fail(scene->ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "lnv_s3d_render: requires camera_node_or_zero or override_camera");

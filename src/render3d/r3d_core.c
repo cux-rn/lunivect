@@ -293,6 +293,7 @@ void lnv_r3d_release_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t
 {
     int64_t now = lnv_time_now_ns();
     uint32_t i;
+    msaa = lnv_r3d_pick_msaa_(r3d, msaa);
     for (i = 0u; i <= LNV_R3D_PARKED_TARGETS_; ++i) {
         LnvR3dTargets_ *t = i == 0u ? &r3d->rt : &r3d->parked[i - 1u];
         if (t->w == 0u) continue;
@@ -869,17 +870,17 @@ void lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader)
 }
 
 /* Internal cross-module accessors for Lunivect::Scene3D (not exported as LNV_API). */
+void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch)
+{
+    lnv_watch_add_(&r3d->watching, watch);
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 LnvContext *lnv_r3d_get_context_(const LnvRender3D *r3d)
 {
     return r3d != NULL ? r3d->ctx : NULL;
-}
-
-void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch)
-{
-    lnv_watch_add_(&r3d->watching, watch);
 }
 
 LnvGpuDevice *lnv_r3d_get_device_(const LnvRender3D *r3d)

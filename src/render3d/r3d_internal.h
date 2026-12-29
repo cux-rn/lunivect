@@ -545,6 +545,7 @@ void lnv_r3d_pack_skin_joints_3x4_(const LnvMat4 *joints, uint32_t count, float 
 LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa);
 /* For Ext::Viewport3D, which lets go of its texture: the set of that size goes too, and those that nobody has used for two seconds. */
 void lnv_r3d_release_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa);
+uint32_t lnv_r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req); /* what `msaa_samples` of a target comes to */
 /* For Scene3D: `watch` is told of changes until lnv_watch_remove_, or until `r3d` is gone. */
 void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch);
 LnvResult lnv_r3d_get_pbr_pipeline_(LnvRender3D *r3d, const LnvR3dPipeKey_ *key, LnvGpuPipeline *out_pipe);

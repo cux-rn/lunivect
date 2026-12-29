@@ -155,6 +155,8 @@ LnvQuat lnv_s3d_quat_normalize_safe_(LnvQuat q);
 
 /* For Ext::Viewport3D: `watch` is told of changes until lnv_watch_remove_, or until the scene is gone. */
 void lnv_s3d_watch_(LnvScene3D *scene, LnvWatch_ *watch);
+/* The camera of a node, seen from where the node is; the default one if it has none. LNV_ERR_STALE_HANDLE: the node is gone. */
+LnvResult lnv_s3d_camera_(LnvScene3D *scene, LnvS3dNode camera_node, LnvR3dCamera *out_camera);
 
 void lnv_s3d_clip_free_payload_(LnvScene3D *scene, LnvS3dClip_ *c);
 LnvResult lnv_s3d_apply_playing_clips_(LnvScene3D *scene, double dt_sec, bool use_clock,
