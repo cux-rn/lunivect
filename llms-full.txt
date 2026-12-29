@@ -760,7 +760,7 @@ Source: `include/lunivect/core/base.h`
 - Own properties:
   - `controller` (`LNV_PROP_CONTROLLER`): `Enum` default=`"orbit"` [values=none/orbit/panZoom; flags=bindable] — What a drag, the wheel, two fingers and the keys do with the camera. orbit: turn around what is looked at; panZoom: move and zoom only; none: the application moves the camera. Experimental.
   - `renderMode` (`LNV_PROP_RENDER_MODE`): `Enum` default=`"onDemand"` [values=onDemand/continuous; flags=bindable] — onDemand: the scene is drawn when something in it, the camera or the size has changed; continuous: in every frame while it is in view, for shaders that change with time. Experimental.
-  - `msaaSamples` (`LNV_PROP_MSAA_SAMPLES`): `Int32` default=`0` [min=0; max=8; flags=bindable] — Samples for smooth edges: 1, 2, 4 or 8, as far as the device can; 0: LnvR3dDesc.default_msaa_samples. Experimental.
+  - `msaaSamples` (`LNV_PROP_MSAA_SAMPLES`): `Int32` default=`4` [min=0; max=8; flags=bindable] — Samples for smooth edges: 1, 2, 4 or 8, or as many as the device can; 0: LnvR3dDesc.default_msaa_samples. Experimental.
 
 ### Window (`LNV_WIDGET_WINDOW` = 24)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `false` | Abstract: `false`

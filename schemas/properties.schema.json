@@ -2164,7 +2164,7 @@
       "id": 232,
       "owner": "Viewport3D",
       "type": "Int32",
-      "default": 0,
+      "default": 4,
       "attached": false,
       "inherits": false,
       "bindable": true,

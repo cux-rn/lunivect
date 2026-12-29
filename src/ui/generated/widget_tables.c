@@ -1350,7 +1350,7 @@ static const char *const lnv_meta_viewport3d_render_mode_vals_[] = { "onDemand",
 static const LnvPropertyDesc lnv_meta_viewport3d_props_[] = {
     { "controller", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_viewport3d_controller_vals_, 3u, -INFINITY, INFINITY },
     { "renderMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_viewport3d_render_mode_vals_, 2u, -INFINITY, INFINITY },
-    { "msaaSamples", LNV_VALUE_INT32, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, 8.0f },
+    { "msaaSamples", LNV_VALUE_INT32, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(4), NULL, 0u, 0.0f, 8.0f },
 };
 const LnvMetaClassDesc_ lnv_meta_widget_viewport3d_ = {
     (uint32_t)sizeof(LnvMetaClassDesc_),
