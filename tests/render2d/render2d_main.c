@@ -13,6 +13,7 @@ LNV_DECLARE_SUITE(render2d_particles)
 LNV_DECLARE_SUITE(render2d_d3d11)
 LNV_DECLARE_SUITE(render2d_filters_d3d11)
 LNV_DECLARE_SUITE(render2d_strokes_d3d11)
+LNV_DECLARE_SUITE(render2d_kept_d3d11)
 LNV_DECLARE_SUITE(render2d_fills_d3d11)
 LNV_DECLARE_SUITE(render2d_mesh_d3d11)
 LNV_DECLARE_SUITE(render2d_blend_d3d11)
@@ -30,6 +31,7 @@ LNV_DECLARE_SUITE(render2d_drawing_d3d11)
 LNV_DECLARE_SUITE(render2d_d3d12)
 LNV_DECLARE_SUITE(render2d_filters_d3d12)
 LNV_DECLARE_SUITE(render2d_strokes_d3d12)
+LNV_DECLARE_SUITE(render2d_kept_d3d12)
 LNV_DECLARE_SUITE(render2d_fills_d3d12)
 LNV_DECLARE_SUITE(render2d_mesh_d3d12)
 LNV_DECLARE_SUITE(render2d_blend_d3d12)
@@ -47,6 +49,7 @@ LNV_DECLARE_SUITE(render2d_drawing_d3d12)
 LNV_DECLARE_SUITE(render2d_vulkan)
 LNV_DECLARE_SUITE(render2d_filters_vulkan)
 LNV_DECLARE_SUITE(render2d_strokes_vulkan)
+LNV_DECLARE_SUITE(render2d_kept_vulkan)
 LNV_DECLARE_SUITE(render2d_fills_vulkan)
 LNV_DECLARE_SUITE(render2d_mesh_vulkan)
 LNV_DECLARE_SUITE(render2d_blend_vulkan)
@@ -64,6 +67,7 @@ LNV_DECLARE_SUITE(render2d_drawing_vulkan)
 LNV_DECLARE_SUITE(render2d_metal)
 LNV_DECLARE_SUITE(render2d_filters_metal)
 LNV_DECLARE_SUITE(render2d_strokes_metal)
+LNV_DECLARE_SUITE(render2d_kept_metal)
 LNV_DECLARE_SUITE(render2d_fills_metal)
 LNV_DECLARE_SUITE(render2d_mesh_metal)
 LNV_DECLARE_SUITE(render2d_blend_metal)
@@ -80,6 +84,7 @@ LNV_DECLARE_SUITE(render2d_drawing_metal)
 #if defined(LNV_TEST_GLES3)
 LNV_DECLARE_SUITE(render2d_filters_gles3)
 LNV_DECLARE_SUITE(render2d_strokes_gles3)
+LNV_DECLARE_SUITE(render2d_kept_gles3)
 LNV_DECLARE_SUITE(render2d_fills_gles3)
 LNV_DECLARE_SUITE(render2d_mesh_gles3)
 LNV_DECLARE_SUITE(render2d_blend_gles3)
@@ -104,6 +109,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(render2d_d3d11),
     LNV_SUITE_REF(render2d_filters_d3d11),
     LNV_SUITE_REF(render2d_strokes_d3d11),
+    LNV_SUITE_REF(render2d_kept_d3d11),
     LNV_SUITE_REF(render2d_fills_d3d11),
     LNV_SUITE_REF(render2d_mesh_d3d11),
     LNV_SUITE_REF(render2d_blend_d3d11),
@@ -121,6 +127,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(render2d_d3d12),
     LNV_SUITE_REF(render2d_filters_d3d12),
     LNV_SUITE_REF(render2d_strokes_d3d12),
+    LNV_SUITE_REF(render2d_kept_d3d12),
     LNV_SUITE_REF(render2d_fills_d3d12),
     LNV_SUITE_REF(render2d_mesh_d3d12),
     LNV_SUITE_REF(render2d_blend_d3d12),
@@ -138,6 +145,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(render2d_vulkan),
     LNV_SUITE_REF(render2d_filters_vulkan),
     LNV_SUITE_REF(render2d_strokes_vulkan),
+    LNV_SUITE_REF(render2d_kept_vulkan),
     LNV_SUITE_REF(render2d_fills_vulkan),
     LNV_SUITE_REF(render2d_mesh_vulkan),
     LNV_SUITE_REF(render2d_blend_vulkan),
@@ -155,6 +163,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(render2d_metal),
     LNV_SUITE_REF(render2d_filters_metal),
     LNV_SUITE_REF(render2d_strokes_metal),
+    LNV_SUITE_REF(render2d_kept_metal),
     LNV_SUITE_REF(render2d_fills_metal),
     LNV_SUITE_REF(render2d_mesh_metal),
     LNV_SUITE_REF(render2d_blend_metal),
@@ -171,6 +180,7 @@ static const LnvTestSuiteRef g_suites[] = {
 #if defined(LNV_TEST_GLES3)
     LNV_SUITE_REF(render2d_filters_gles3),
     LNV_SUITE_REF(render2d_strokes_gles3),
+    LNV_SUITE_REF(render2d_kept_gles3),
     LNV_SUITE_REF(render2d_fills_gles3),
     LNV_SUITE_REF(render2d_mesh_gles3),
     LNV_SUITE_REF(render2d_blend_gles3),

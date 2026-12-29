@@ -604,6 +604,8 @@ LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint32_t fmt_idx, uint
         if (err != LNV_OK) return err;
     }
 
+    /* Text comes before shapes, which have a layer to themselves (kept.c). */
+    if (fmt_idx == LNV_R2D_ATLAS_FMT_A8 && r->kept != NULL) r->kept->give_up = r->kept->has_page;
     return LNV_ERR_LIMIT_EXCEEDED;
 }
 
@@ -1154,9 +1156,59 @@ LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen)
     return LNV_OK;
 }
 
-LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_bytes)
+bool lnv_r2d_atlas_take_page_(LnvRender2D *r, uint8_t *out_arr, uint16_t *out_layer)
 {
-    uint32_t i;
+    LnvR2dAtlasPool_ *pool = &r->atlases[LNV_R2D_ATLAS_FMT_A8];
+    uint32_t a, l;
+    if (r2d_atlas_total_pages(r, LNV_R2D_ATLAS_FMT_A8) < 4u) return false;   /* text and pictures need them */
+    for (a = 0u; a < r->atlas_max_arrays; ++a) {
+        if (a == pool->array_count && r2d_atlas_create_array(r, LNV_RENDER2D_IMAGE_A8, a) != LNV_OK) return false;
+        for (l = 0u; l < pool->arrays[a].layer_count; ++l) {
+            LnvR2dAtlasPage_ *p = &pool->arrays[a].pages[l];
+            if (p->initialized) continue;
+            p->initialized = true;   /* like a page of pictures that has no space left */
+            p->free_count = 0u;
+            p->live_allocs = 1u;
+            pool->layers_used++;
+            *out_arr = (uint8_t)a;
+            *out_layer = (uint16_t)l;
+            return true;
+        }
+    }
+    return false;
+}
+
+void lnv_r2d_atlas_give_page_(LnvRender2D *r, uint8_t arr, uint16_t layer)
+{
+    LnvR2dAtlasPool_ *pool = &r->atlases[LNV_R2D_ATLAS_FMT_A8];
+    pool->arrays[arr].pages[layer].initialized = false;
+    pool->arrays[arr].pages[layer].live_allocs = 0u;
+    pool->layers_used--;
+}
+
+LnvResult lnv_r2d_atlas_send_shape_(LnvRender2D *r, uint8_t arr, uint16_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *pixels, size_t bytes)
+{
+    LnvR2dPendingUpload_ u;
+    LnvResult res;
+    memset(&u, 0, sizeof(u));
+    u.queued_gen = r->device_gen;
+    u.tex = r->atlases[LNV_R2D_ATLAS_FMT_A8].arrays[arr].tex;
+    u.layer = layer;
+    u.dst_x = x;
+    u.dst_y = y;
+    u.width = w;
+    u.height = h;
+    u.row_pitch = w;
+    u.pixels = pixels;
+    u.byte_size = bytes;
+    res = r2d_enqueue_upload(r, &u);
+    if (res != LNV_OK) lnv_free(r->alloc, pixels, bytes, 16u);
+    return res;
+}
+
+LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, bool shapes, uint64_t *out_upload_bytes)
+{
+    uint32_t i, left = 0u;
     uint64_t total = 0u;
     LnvResult res = LNV_OK;
 
@@ -1164,6 +1216,10 @@ LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_byte
         LnvR2dPendingUpload_ *u = &r->pending_uploads[i];
         LnvGpuTextureRegion reg;
         LnvResult one;
+        if (shapes && u->image_id != 0u) {
+            r->pending_uploads[left++] = *u;
+            continue;
+        }
         memset(&reg, 0, sizeof(reg));
         reg.x = u->dst_x;
         reg.y = u->dst_y;
@@ -1179,8 +1235,10 @@ LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_byte
         else if (res == LNV_OK) res = one;
         r2d_free_upload_node(r, u);
     }
-    r->pending_upload_count -= i;
-    if (i != 0u && r->pending_upload_count != 0u) memmove(r->pending_uploads, r->pending_uploads + i, (size_t)r->pending_upload_count * sizeof(r->pending_uploads[0]));
+    if (i != left && i != r->pending_upload_count) {
+        memmove(r->pending_uploads + left, r->pending_uploads + i, (size_t)(r->pending_upload_count - i) * sizeof(r->pending_uploads[0]));
+    }
+    r->pending_upload_count -= i - left;
     if (out_upload_bytes != NULL) *out_upload_bytes += total;
     return res;
 }

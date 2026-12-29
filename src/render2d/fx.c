@@ -27,14 +27,12 @@ static void r2d_fx_begin(LnvRender2D *r)
     LnvR2dFx_ *fx = r->fx;
     fx->table_rows = 0u;
     fx->last_rows = 0u;
-    if (fx->cache_begin != NULL) fx->cache_begin(r);
 }
 
 static void r2d_fx_destroy(LnvRender2D *r)
 {
     LnvR2dFx_ *fx = r->fx;
     uint32_t i;
-    if (fx->cache_destroy != NULL) fx->cache_destroy(r);
     for (i = 0u; i < LNV_R2D_FX_SHADER_COUNT; ++i) {
         lnv_r2d_shader_release_gpu_(r, &fx->shaders[i]);
         if (fx->shaders[i].vs.id != 0u) lnv_gpu_shader_destroy(r->device, fx->shaders[i].vs);

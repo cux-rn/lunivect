@@ -19,7 +19,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Fixed: small and thin shapes were too heavy, a filled icon of 16 pixels by 7 % to 40 %. They are filled by the part of each pixel that they cover (KI-2248). Icons and thin shapes look a little lighter than before.
   - Fixed: edges got thicker towards a sharp corner (KI-2246), and some holes were not cut out, or had a dark line (KI-2247).
   - Fixed: a path that crosses itself thousands of times took minutes for a frame (KI-2250).
+- Icons and other paths that stay as they are cost next to nothing from the second frame on: small ones become pixels in the atlas of the letters, the triangles of large ones are kept. 200 icons take 0.14 to 0.41 ms of CPU time in a frame instead of 2 to 7. Nothing to do for it; it works for `lnv_canvas_fill_path`, `lnv_canvas_stroke_path`, SVG and built-in icons.
 - Fixed: pictures that waited for their upload in a frame without memory stayed empty for ever (KI-2249).
+- Fixed: Direct3D 12 crashed when there was no memory while a texture or a buffer was created; it returns `LNV_ERR_OUT_OF_MEMORY` now (KI-303).
 - Colours (`T6-RFC-04`, `T6-REF-01`, RFC-0055, experimental):
   - Changes what is seen of existing programs: HDR video (PQ, HLG) is mapped to what the window can show with the tone curve of ITU-R BT.2390 (until now it was drawn as if it were sRGB, grey and flat), and video that says that it has the primaries of BT.2020 or P3 is converted to sRGB. Video of 10 bits is decoded to 10 bits on Windows (P010); without a matrix in the file, PQ, HLG and BT.2020 imply the one of BT.2020.
   - Added `LnvGpuYuvFrame.primaries` and `.hdr` (`LnvColorPrimaries`, `LnvHdrMetadata`), and `lnv_media_video_frame_hdr`: read from the `colr`, `mdcv` and `clli` boxes of an MP4, from AV1 streams and from Media Foundation. The player and `VideoView` need nothing from the application.

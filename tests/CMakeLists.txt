@@ -358,6 +358,8 @@ if(TARGET Lunivect::GPU)
             endif()
             if(NOT library STREQUAL "Lunivect::Lunivect")
                 target_link_libraries(${target} PRIVATE Lunivect::Render2D)
+                target_include_directories(${target} PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
+                target_compile_definitions(${target} PRIVATE LNV_GOLDEN_HAS_RENDER2D_INTERNAL=1)
             endif()
         endif()
         if(TARGET Lunivect::UI)
@@ -443,7 +445,10 @@ if(TARGET Lunivect::GPU)
                     set(_wide ON)
                     add_test(NAME golden.wide COMMAND ${target} golden.${_backend}.)
                     set_tests_properties(golden.wide PROPERTIES ENVIRONMENT "LNV_GOLDEN_WIDE=1")
-                    list(APPEND _entries golden.wide)
+                    # And as every frame but the first draws them in a window: small shapes from the atlas, others from kept triangles.
+                    add_test(NAME golden.kept COMMAND ${target} golden.${_backend}.)
+                    set_tests_properties(golden.kept PROPERTIES ENVIRONMENT "LNV_GOLDEN_KEPT=1")
+                    list(APPEND _entries golden.wide golden.kept)
                 endif()
                 set_tests_properties(${_entries} PROPERTIES TIMEOUT 600)
                 list(APPEND _tests ${_entries})
@@ -504,7 +509,7 @@ endif()
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
-        ${name}_together.${suite} ${name}_effects.${suite} ${name}_warp.${suite} ${name}_color.${suite} ${name}_drawing.${suite})
+        ${name}_together.${suite} ${name}_effects.${suite} ${name}_warp.${suite} ${name}_color.${suite} ${name}_drawing.${suite} ${name}_kept.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
     # RFC-0029 section 5
     add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke ${_prefix}.style_curves)
@@ -516,10 +521,12 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_warp.${suite} COMMAND ${target} ${_prefix}.warp)   # RFC-0053
     add_test(NAME ${name}_color.${suite} COMMAND ${target} ${_prefix}.color)   # RFC-0055
     add_test(NAME ${name}_drawing.${suite} COMMAND ${target} ${_prefix}.drawing)   # RFC-0056
+    add_test(NAME ${name}_kept.${suite} COMMAND ${target} ${_prefix}.kept)
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
              --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
-             --skip=${_prefix}.effects --skip=${_prefix}.warp --skip=${_prefix}.color --skip=${_prefix}.drawing --skip=${_prefix}.far_corners)
+             --skip=${_prefix}.effects --skip=${_prefix}.warp --skip=${_prefix}.color --skip=${_prefix}.drawing --skip=${_prefix}.kept
+             --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
@@ -545,6 +552,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_mesh.c
         render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
+        render2d/test_render2d_kept.c
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
         render2d/test_render2d_particles.c

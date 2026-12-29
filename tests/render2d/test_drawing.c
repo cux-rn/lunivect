@@ -393,7 +393,7 @@ static void run_drawing_commands(LnvGpuBackend backend)
             s.drawing = drawing;
             dr_render(&f, &s);
             snprintf(what, sizeof(what), "%s, size %u", k_scenes[i].name, (unsigned)j);
-            sf_expect_same(&f, want, what);
+            sf_expect_kept(&f, want, what);   /* the second time they are drawn from the atlas (kept.c) */
             free(want);
         }
         lnv_drawing_release(drawing);
@@ -557,12 +557,12 @@ static void run_drawing_places(LnvGpuBackend backend)
     want = dr_keep(&f);
     s.dst = lnv_rect(20.4f, 19.6f, 60.0f, 40.0f);
     dr_render(&f, &s);
-    (void)sf_expect_near(&f, want, "the corner between two pixels", 1);
+    sf_expect_kept(&f, want, "the corner between two pixels");
     half = dr_matrix(0.5f, 0.0f, 0.0f, 0.5f, 10.3f, 9.8f);    /* as 125 % and the like */
     s.around = &half;
     s.dst = lnv_rect(20.0f, 20.0f, 120.0f, 80.0f);
     dr_render(&f, &s);
-    (void)sf_expect_near(&f, want, "the corner between two pixels, scaled", 1);
+    sf_expect_kept(&f, want, "the corner between two pixels, scaled");
     s.no_snapping = true;
     dr_render(&f, &s);
     LNV_CHECK(memcmp(want, f.px, (size_t)SF_PITCH * SF_H) != 0);   /* not while the canvas does not snap */

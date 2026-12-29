@@ -289,6 +289,7 @@ done:
 /* ---- comparison ----------------------------------------------------------------------------------------- */
 
 bool golden_wide_on(void) { return golden_env_on("LNV_GOLDEN_WIDE"); }
+bool golden_kept_on(void) { return golden_env_on("LNV_GOLDEN_KEPT"); }
 
 /*
  * Scenes where the target of eight bits is the less exact one, by more than the usual share. It rounds after every pass, and these filters
@@ -381,8 +382,8 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
     uint32_t rw = 0, rh = 0;
     GoldenStats s;
     (void)snprintf(ref_path, sizeof(ref_path), "%s/%s/%s.png", golden_ref_dir(), backend, name);
-    (void)snprintf(sub, sizeof(sub), "%s%s", backend, golden_wide_on() ? "-wide" : "");
-    if (golden_env_on("LNV_GOLDEN_UPDATE") && !golden_wide_on()) {
+    (void)snprintf(sub, sizeof(sub), "%s%s", backend, golden_wide_on() ? "-wide" : golden_kept_on() ? "-kept" : "");
+    if (golden_env_on("LNV_GOLDEN_UPDATE") && !golden_wide_on() && !golden_kept_on()) {
         if (!golden_png_write(ref_path, rgba, w, h)) {
             (void)snprintf(msg, msg_cap, "cannot write reference %s", ref_path);
             return false;

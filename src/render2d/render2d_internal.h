@@ -661,6 +661,7 @@ struct LnvRender2D {
     LnvResult (*yuv_pipeline)(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe);   /* set by the first
                                            video that is recorded; programs without one are linked without yuv.c */
     struct LnvR2dFx_ *fx;               /* fx.c: created on first use */
+    struct LnvR2dKept_ *kept;           /* kept.c: created on first use */
     struct LnvR2dOutput_ *output;       /* output.c: created on first use */
     void (*output_destroy)(LnvRender2D *r);
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
@@ -669,6 +670,7 @@ struct LnvRender2D {
     LnvR2dEffectRec_ *effects; /* of LNV_FILTER_CUSTOM; as many as the program has, they are static data */
     uint32_t effect_count, effect_cap;
     bool bloom_8bit;           /* tests: as if the device could not draw into RGBA16_FLOAT */
+    bool keep_at_once;         /* tests: shapes are kept, and drawn from what is kept, from the first time on */
 
     /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */
     LnvHandleTable shaders;
@@ -873,6 +875,100 @@ typedef uint32_t LnvR2dFxShader_;
 #define LNV_R2D_FX_WARP 7u
 #define LNV_R2D_FX_SHADER_COUNT 8u
 
+/* ---- What is kept of shapes from one frame to the next (kept.c) ------------------------------- */
+
+#define LNV_R2D_KEPT_BYTES (8u << 20)
+#define LNV_R2D_SHEETS 4u
+
+typedef struct LnvR2dShapeKey_ {
+    uint64_t a, b;
+} LnvR2dShapeKey_;
+
+typedef enum LnvR2dShapeState_ {
+    LNV_R2D_SHAPE_NONE = 0,    /* the entry is free */
+    LNV_R2D_SHAPE_SEEN,        /* nothing is kept yet */
+    LNV_R2D_SHAPE_NEVER,       /* nor will be: it is too large, or there was no memory on the GPU */
+    LNV_R2D_SHAPE_SPRITE,      /* pixels in the atlas */
+    LNV_R2D_SHAPE_MESH,        /* triangles */
+    LNV_R2D_SHAPE_BUFFER       /* instances of a line (stroke.c) */
+} LnvR2dShapeState_;
+
+typedef struct LnvR2dKeptShape_ {
+    LnvR2dShapeKey_ key;
+    uint64_t frame;            /* that it came in last */
+    uint32_t next;             /* in its bucket, or of the free ones; + 1 */
+    uint8_t state;             /* LnvR2dShapeState_ */
+    uint8_t sheet;             /* SPRITE */
+    uint16_t x, y, w, h;       /* SPRITE: where it is in the atlas; around it is a pixel of nothing */
+    float left, top;           /* SPRITE: where it is drawn, from the whole pixels of the translation */
+    uint32_t count;            /* MESH: triangles, BUFFER: instances */
+    float box[4];              /* MESH, BUFFER */
+    void *mem;                 /* SPRITE, MESH */
+    size_t bytes;              /* of `mem` or `buffer` */
+    LnvGpuBuffer buffer;       /* BUFFER */
+    double total;              /* BUFFER */
+} LnvR2dKeptShape_;
+
+typedef struct LnvR2dSheet_ {
+    uint64_t frame;            /* that something of it was drawn in last */
+    uint32_t x, y, high;       /* where the next one goes, and how high its row is */
+} LnvR2dSheet_;
+
+typedef struct LnvR2dKept_ {
+    /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
+    void (*begin)(LnvRender2D *r);
+    void (*destroy)(LnvRender2D *r);
+    LnvR2dKeptShape_ *shapes;
+    uint32_t *buckets;         /* as many as entries; + 1 */
+    uint32_t cap, used, unused, live;
+    size_t bytes;
+    uint64_t device_gen;
+    bool has_page, give_up;    /* a layer of the atlas; text needs it */
+    bool closed;               /* the sheet behind `sheet` is only waited for */
+    uint8_t page_array;
+    uint16_t page_layer;
+    uint32_t sheet;
+    uint64_t page_after;       /* the first frame in which a layer may be asked for again */
+    LnvR2dSheet_ sheets[LNV_R2D_SHEETS];
+} LnvR2dKept_;
+
+/* No padding: it is hashed and compared as bytes. */
+typedef struct LnvR2dShapeHead_ {
+    float m[6];                /* the translation without its whole pixels */
+    float width, miter;
+    uint32_t kind, verbs, points;
+} LnvR2dShapeHead_;
+
+typedef enum LnvR2dInk_ {
+    LNV_R2D_INK_FADES,         /* a gradient */
+    LNV_R2D_INK_COVERS,        /* one colour that hides what is below: it makes no difference how often it is drawn */
+    LNV_R2D_INK_THROUGH        /* one colour */
+} LnvR2dInk_;
+
+typedef struct LnvR2dKeep_ {
+    LnvR2dKeptShape_ *shape;   /* NULL: nothing can be kept. Only until the next path */
+    bool again;                /* it came in an earlier frame */
+    double at[2];              /* whole pixels */
+    LnvR2dShapeHead_ head;
+} LnvR2dKeep_;
+
+void lnv_r2d_key_add_(LnvR2dShapeKey_ *h, const void *data, size_t size);
+/* The entry of a key if there is one. Whoever draws it sets its frame. */
+LnvR2dKeptShape_ *lnv_r2d_kept_get_(LnvRender2D *r, const LnvR2dShapeKey_ *key);
+/* The entry of a key, a new one if there is none. *out_before: the frame that it came in before, 0 if it is new. NULL: no memory, or too
+ * many come in one frame. */
+LnvR2dKeptShape_ *lnv_r2d_kept_find_(LnvRender2D *r, const LnvR2dShapeKey_ *key, uint64_t *out_before);
+/* Afterwards the entry has `bytes`, and so does r->kept. */
+bool lnv_r2d_kept_fits_(const LnvRender2D *r, size_t bytes);
+/* True: out->shape has the pixels (SPRITE) or the triangles (MESH). */
+bool lnv_r2d_kept_path_(LnvRender2D *r, const LnvPathData *path, LnvFillRule rule, const LnvStroke *stroke, LnvR2dInk_ ink, const LnvMat3 *mp,
+                        LnvR2dKeep_ *out);
+void lnv_r2d_kept_mesh_(const LnvR2dKeep_ *k, LnvR2dTessMesh_ *out_mesh);   /* from the whole pixels k->at */
+/* lnv_canvas_fill_path. `triangles`: also a small one, for a caller that changes what has been recorded. */
+void lnv_r2d_fill_path_(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint, bool triangles);
+/* Keeps the path if it came in an earlier frame. True: draw what is kept now, it has pixels. False: draw the mesh, kept or not. */
+bool lnv_r2d_keep_path_(LnvRender2D *r, LnvR2dKeep_ *k, const LnvPathData *path, const LnvR2dTessMesh_ *mesh);
+
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
     void (*begin)(LnvRender2D *r);
@@ -886,10 +982,6 @@ typedef struct LnvR2dFx_ {
     uint32_t table_rows;
     uint32_t last_at, last_rows;
     float last[LNV_R2D_FX_MAX_ROWS][4];
-    /* Geometry of long paths that is kept (stroke.c). */
-    struct LnvR2dStrokeCache_ *cache;
-    void (*cache_begin)(LnvRender2D *r);
-    void (*cache_destroy)(LnvRender2D *r);
 } LnvR2dFx_;
 
 /* Everything below reports its errors on the canvas and then returns NULL or false. */
@@ -953,7 +1045,13 @@ void lnv_r2d_atlas_destroy_(LnvRender2D *r);
 void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r);
 void lnv_r2d_atlas_flush_dedicated_destroys_(LnvRender2D *r);
 LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen);
-LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_bytes);
+/* `shapes`: only what lnv_r2d_atlas_send_shape_ has left. */
+LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, bool shapes, uint64_t *out_upload_bytes);
+/* A layer of the A8 atlas for kept.c, which looks after it alone. False if there is none to spare. */
+bool lnv_r2d_atlas_take_page_(LnvRender2D *r, uint8_t *out_arr, uint16_t *out_layer);
+void lnv_r2d_atlas_give_page_(LnvRender2D *r, uint8_t arr, uint16_t layer);
+/* Takes `pixels`, which r->alloc has allocated with an alignment of 16, also when it fails. They are sent at the end of the canvas. */
+LnvResult lnv_r2d_atlas_send_shape_(LnvRender2D *r, uint8_t arr, uint16_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *pixels, size_t bytes);
 LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint32_t fmt_idx, uint16_t rw, uint16_t rh,
                                           uint8_t *out_arr, uint16_t *out_layer,
                                           uint16_t *out_x, uint16_t *out_y, uint32_t *out_gen,

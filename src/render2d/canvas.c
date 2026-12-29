@@ -393,7 +393,8 @@ static void r2d_fail_path(LnvCanvas *c, LnvResult res, const char *fn)
 /* At most this many vertices in one item, so that the items can be uploaded in several parts. */
 #define R2D_ITEM_VERTS (3u << 18)
 
-static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const LnvPaint *paint,
+/* The mesh is moved by `at`. */
+static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const float at[2], const LnvPaint *paint,
                                uint32_t target_pass, const uint32_t scissor[4], uint32_t clip_chunk,
                                uint32_t clip_index, uint64_t mask_tex_id, LnvCanvasBlend blend, float opacity)
 {
@@ -433,8 +434,8 @@ static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const 
     for (k = 0u; k < vcount; ++k) {
         const LnvR2dTessVert_ *tv = &mesh->verts[k];
         LnvR2dPathVertex_ *pv = &pverts[k];
-        pv->pos[0] = tv->px;
-        pv->pos[1] = tv->py;
+        pv->pos[0] = tv->px + at[0];
+        pv->pos[1] = tv->py + at[1];
         pv->pos[2] = tv->dx;
         pv->pos[3] = tv->dy;
         pv->paint0[0] = paint_inst.paint0[0];
@@ -470,6 +471,29 @@ static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const 
             return;
         }
     }
+}
+
+/* Pixels of the A8 atlas on whole pixels of the target; everything but the colour. */
+static void r2d_a8_quad(LnvR2dInstance_ *inst, float px, float py, float pw, float ph, float u0, float v0, float u1, float v1,
+                        uint8_t array_idx, uint16_t layer_idx)
+{
+    memset(inst, 0, sizeof(*inst));
+    inst->xform_m[0] = 1.0f;
+    inst->xform_m[3] = 1.0f;
+    inst->xform_t_size[0] = px + pw * 0.5f;
+    inst->xform_t_size[1] = py + ph * 0.5f;
+    inst->xform_t_size[2] = pw * 0.5f;
+    inst->xform_t_size[3] = ph * 0.5f;
+    inst->quad[2] = pw * 0.5f + 1.5f;
+    inst->quad[3] = ph * 0.5f + 1.5f;
+    inst->paint1[2] = 1.0f;
+    inst->params[0] = u0;
+    inst->params[1] = v0;
+    inst->params[2] = u1;
+    inst->params[3] = v1;
+    inst->extra[1] = (float)layer_idx;
+    inst->meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
+    inst->meta[2] = (float)((array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN);
 }
 
 static void r2d_emit_item(LnvCanvas *c, const LnvR2dInstance_ *inst)
@@ -1027,6 +1051,7 @@ static void r2d_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     uint32_t mask_scissor[4];
     uint32_t k;
     LnvPaint white;
+    const float nowhere[2] = {0.0f, 0.0f};
     LnvR2dClipEntry_ new_ce;
     LnvResult res;
     uint32_t failed = c->failed;
@@ -1119,7 +1144,7 @@ static void r2d_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     mask_scissor[2] = pw;
     mask_scissor[3] = ph;
     white = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
-    r2d_emit_path_mesh(c, &mesh, &white, mask_pass, mask_scissor, m_chunk, m_idx,
+    r2d_emit_path_mesh(c, &mesh, nowhere, &white, mask_pass, mask_scissor, m_chunk, m_idx,
                        c->has_mask_clip ? c->mask_tex_id : 0u, LNV_CANVAS_BLEND_NORMAL, 1.0f);
     if (c->failed != failed) {
         lnv_r2d_pass_discard_empty_(c->r2d, mask_pass);
@@ -2228,10 +2253,59 @@ void lnv_canvas_stroke_polyline(LnvCanvas *c, const LnvVec2 *points, uint32_t co
 
 /* ---- Vector paths (T2-R2D-02, RFC-0007 §7) --------------------------------------------------- */
 
+static LnvR2dInk_ r2d_ink_of(LnvCanvas *c, const LnvPaint *paint)
+{
+    float color[4];
+    if (LNV_R2D_PAINT_KIND_(paint) != LNV_PAINT_SOLID) return LNV_R2D_INK_FADES;
+    lnv_r2d_paint_color_(c, paint, LNV_R2D_PAINT_ITSELF_, c->opacity, color);
+    return color[3] < 1.0f || c->blend != LNV_CANVAS_BLEND_NORMAL || c->clip_index != 0u || c->has_mask_clip ? LNV_R2D_INK_THROUGH : LNV_R2D_INK_COVERS;
+}
+
+static void r2d_emit_here(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, float x, float y, const LnvPaint *paint)
+{
+    const float at[2] = {x, y};
+    if (c->has_mask_clip) c->mask_used = true;
+    r2d_emit_path_mesh(c, mesh, at, paint, c->current_pass, c->scissor, c->clip_chunk, c->clip_index,
+                       c->has_mask_clip ? c->mask_tex_id : 0u, c->blend, c->opacity);
+}
+
+/* Draw what kept.c has of a path. */
+static void r2d_emit_kept(LnvCanvas *c, const LnvR2dKeep_ *keep, const LnvPaint *paint)
+{
+    const LnvR2dKeptShape_ *e = keep->shape;
+    const float x = (float)keep->at[0], y = (float)keep->at[1], inv = 1.0f / (float)c->r2d->atlas_page_size;
+    const LnvR2dKept_ *k = c->r2d->kept;
+    LnvR2dInstance_ inst;
+    if (e->state == LNV_R2D_SHAPE_MESH) {
+        LnvR2dTessMesh_ mesh;
+        lnv_r2d_kept_mesh_(keep, &mesh);
+        r2d_emit_here(c, &mesh, x, y, paint);
+        return;
+    }
+    r2d_a8_quad(&inst, x + e->left, y + e->top, (float)e->w, (float)e->h, (float)e->x * inv, (float)e->y * inv, (float)(e->x + e->w) * inv,
+                (float)(e->y + e->h) * inv, k->page_array, k->page_layer);
+    inst.meta[2] = (float)(k->page_array == 0u ? LNV_R2D_TEX_A8_0_NEAREST : LNV_R2D_TEX_A8_1_NEAREST);
+    lnv_r2d_paint_color_(c, paint, LNV_R2D_PAINT_ITSELF_, c->opacity, inst.paint0);
+    r2d_emit_item_tex(c, &inst, 0u);
+}
+
+static void r2d_emit_new(LnvCanvas *c, LnvR2dKeep_ *keep, const LnvPathData *path, const LnvR2dTessMesh_ *mesh, const LnvPaint *paint)
+{
+    if (mesh->tri_count == 0u) return;
+    if (lnv_r2d_keep_path_(c->r2d, keep, path, mesh)) r2d_emit_kept(c, keep, paint);
+    else r2d_emit_here(c, mesh, 0.0f, 0.0f, paint);
+}
+
 void lnv_canvas_fill_path(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint)
+{
+    lnv_r2d_fill_path_(c, path, rule, paint, false);
+}
+
+void lnv_r2d_fill_path_(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint, bool triangles)
 {
     LnvMat3 mp;
     LnvR2dTessMesh_ mesh;
+    LnvR2dKeep_ keep;
     LnvResult res;
 
     if (!r2d_usable(c)) return;
@@ -2244,21 +2318,23 @@ void lnv_canvas_fill_path(LnvCanvas *c, const LnvPathData *path, LnvFillRule rul
     if (c->scissor_empty || c->opacity <= 0.0f || path->verb_count == 0u || path->point_count == 0u) return;
 
     mp = r2d_phys_transform(c);
+    if (lnv_r2d_kept_path_(c->r2d, path, rule, NULL, triangles ? LNV_R2D_INK_FADES : r2d_ink_of(c, paint), &mp, &keep)) {
+        r2d_emit_kept(c, &keep, paint);
+        return;
+    }
     res = lnv_r2d_path_fill_here_(&c->r2d->frame_arena, path, rule, &mp, &mesh);
     if (res != LNV_OK) {
         r2d_fail_path(c, res, "lnv_canvas_fill_path");
         return;
     }
-    if (mesh.tri_count == 0u) return;
-    if (c->has_mask_clip) c->mask_used = true;
-    r2d_emit_path_mesh(c, &mesh, paint, c->current_pass, c->scissor, c->clip_chunk, c->clip_index,
-                       c->has_mask_clip ? c->mask_tex_id : 0u, c->blend, c->opacity);
+    r2d_emit_new(c, &keep, path, &mesh, paint);
 }
 
 void lnv_canvas_stroke_path(LnvCanvas *c, const LnvPathData *path, const LnvStroke *stroke, const LnvPaint *paint)
 {
     LnvMat3 mp;
     LnvR2dTessMesh_ mesh;
+    LnvR2dKeep_ keep;
     LnvResult res;
 
     if (!r2d_usable(c)) return;
@@ -2268,16 +2344,17 @@ void lnv_canvas_stroke_path(LnvCanvas *c, const LnvPathData *path, const LnvStro
     if (c->scissor_empty || c->opacity <= 0.0f || path->verb_count == 0u || path->point_count == 0u) return;
 
     mp = r2d_phys_transform(c);
+    if (lnv_r2d_kept_path_(c->r2d, path, LNV_FILL_NONZERO, stroke, r2d_ink_of(c, paint), &mp, &keep)) {
+        r2d_emit_kept(c, &keep, paint);
+        return;
+    }
     if (r2d_stroke_pieces(c, path, stroke, paint, &mp)) return;
     res = lnv_r2d_path_tessellate_stroke_(&c->r2d->frame_arena, path, stroke, &mp, true, &mesh);
     if (res != LNV_OK) {
         r2d_fail_path(c, res, "lnv_canvas_stroke_path");
         return;
     }
-    if (mesh.tri_count == 0u) return;
-    if (c->has_mask_clip) c->mask_used = true;
-    r2d_emit_path_mesh(c, &mesh, paint, c->current_pass, c->scissor, c->clip_chunk, c->clip_index,
-                       c->has_mask_clip ? c->mask_tex_id : 0u, c->blend, c->opacity);
+    r2d_emit_new(c, &keep, path, &mesh, paint);
 }
 
 /* ---- Custom fragment shaders (T2-R2D-02, RFC-0007 §7) ---------------------------------------- */
@@ -2845,29 +2922,9 @@ void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, floa
                                           uint8_t array_idx, uint16_t layer_idx, bool is_rgba, LnvColor8 color)
 {
     LnvR2dInstance_ inst;
-    uint32_t tex_src;
     if (pw <= 0.0f || ph <= 0.0f || c->scissor_empty) return;
 
-    memset(&inst, 0, sizeof(inst));
-    inst.xform_m[0] = 1.0f;
-    inst.xform_m[1] = 0.0f;
-    inst.xform_m[2] = 0.0f;
-    inst.xform_m[3] = 1.0f;
-    inst.xform_t_size[0] = px + pw * 0.5f;
-    inst.xform_t_size[1] = py + ph * 0.5f;
-    inst.xform_t_size[2] = pw * 0.5f;
-    inst.xform_t_size[3] = ph * 0.5f;
-    inst.quad[0] = 0.0f;
-    inst.quad[1] = 0.0f;
-    inst.quad[2] = pw * 0.5f + 1.5f;
-    inst.quad[3] = ph * 0.5f + 1.5f;
-    inst.paint1[2] = 1.0f;
-
-    inst.params[0] = u0;
-    inst.params[1] = v0;
-    inst.params[2] = u1;
-    inst.params[3] = v1;
-    inst.extra[1] = (float)layer_idx;
+    r2d_a8_quad(&inst, px, py, pw, ph, u0, v0, u1, v1, array_idx, layer_idx);
     if (is_rgba) {
         /* RFC-0008 §8: color glyphs modulate alpha only (no RGB tint, no text contrast curve). */
         float a = ((float)color.a / 255.0f) * c->opacity;
@@ -2875,16 +2932,12 @@ void lnv_r2d_canvas_emit_glyph_quad_phys_(LnvCanvas *c, float px, float py, floa
         inst.paint0[1] = a;
         inst.paint0[2] = a;
         inst.paint0[3] = a;
-        tex_src = (array_idx == 0u) ? LNV_R2D_TEX_RGBA_0_LIN : LNV_R2D_TEX_RGBA_1_LIN;
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
-        inst.meta[1] = 0.0f;
+        inst.meta[2] = (float)((array_idx == 0u) ? LNV_R2D_TEX_RGBA_0_LIN : LNV_R2D_TEX_RGBA_1_LIN);
     } else {
         r2d_ink_color(c, color, inst.paint0);
-        tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
-        inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
         inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
     }
-    inst.meta[2] = (float)tex_src;
     r2d_emit_item_tex(c, &inst, 0u);
 }
 

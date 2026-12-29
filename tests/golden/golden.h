@@ -32,6 +32,8 @@ bool golden_png_read(const char *path, unsigned char **out_rgba, uint32_t *out_w
 
 /* LNV_GOLDEN_WIDE=1, see golden_wide.h. Output goes to <backend>-wide then. */
 bool golden_wide_on(void);
+/* LNV_GOLDEN_KEPT=1, see golden_wide.h. Output goes to <backend>-kept then. */
+bool golden_kept_on(void);
 
 GoldenStats golden_compare(const unsigned char *a, const unsigned char *b, uint32_t w, uint32_t h);
 /* Differing pixels red, others the reference dimmed to a third (opaque). */

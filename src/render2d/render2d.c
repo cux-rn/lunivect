@@ -1328,6 +1328,7 @@ void lnv_render2d_destroy(LnvRender2D *r)
     if (r == NULL) return;
     alloc = r->alloc;
 
+    if (r->kept != NULL) r->kept->destroy(r);
     if (r->fx != NULL) r->fx->destroy(r);
     if (r->output != NULL) r->output_destroy(r);
     lnv_r2d_atlas_destroy_(r);
@@ -1491,7 +1492,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
 
     /* Flush image uploads queued outside or inside GPU frames (RFC-0007 §5). */
     r->pending_upload_bytes_for_pass = 0u;
-    res = lnv_r2d_atlas_flush_uploads_(r, &r->pending_upload_bytes_for_pass);
+    res = lnv_r2d_atlas_flush_uploads_(r, false, &r->pending_upload_bytes_for_pass);
     if (res != LNV_OK) return res;
 
     lnv_arena_reset(&r->frame_arena);
@@ -1506,6 +1507,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->pass_glyph_hits = 0u;
     r->pass_glyph_misses = 0u;
     r->pass_glyph_paths = 0u;
+    if (r->kept != NULL) r->kept->begin(r);
     if (r->fx != NULL) r->fx->begin(r);
 
     res = r2d_ensure_pass_cap(r, 1u);
@@ -2070,6 +2072,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
 
     /* Batch-upload all newly rasterized glyph pages once before recording any render pass. */
     res = lnv_r2d_atlas_flush_glyph_pages_(r, &stats.upload_bytes);
+    if (res == LNV_OK) res = lnv_r2d_atlas_flush_uploads_(r, true, &stats.upload_bytes);
     if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
     stats.atlas_layers_used[0] = r->atlases[LNV_R2D_ATLAS_FMT_A8].layers_used;
     stats.atlas_layers_used[1] = r->atlases[LNV_R2D_ATLAS_FMT_RGBA8].layers_used;

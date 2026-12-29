@@ -9,7 +9,7 @@
 
 static const char r2d_fill_fn[] = "lnv_canvas_fill_shape";
 
-static void r2d_fill_plain(LnvCanvas *c, const LnvCanvasShape *shape, const LnvPaint *paint)
+static void r2d_fill_plain(LnvCanvas *c, const LnvCanvasShape *shape, const LnvPaint *paint, bool triangles)
 {
     switch (shape->kind) {
     case LNV_CANVAS_SHAPE_RECT:
@@ -22,7 +22,7 @@ static void r2d_fill_plain(LnvCanvas *c, const LnvCanvasShape *shape, const LnvP
         lnv_canvas_fill_ellipse(c, shape->rect, paint);
         break;
     default:
-        lnv_canvas_fill_path(c, shape->path, shape->fill_rule, paint);
+        lnv_r2d_fill_path_(c, shape->path, shape->fill_rule, paint, triangles);
         break;
     }
 }
@@ -53,7 +53,7 @@ void lnv_canvas_fill_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvC
     if (!draw) return;
     plain = lnv_r2d_fx_plain_paint_(paint);
     if (plain != NULL) {
-        r2d_fill_plain(c, shape, plain);
+        r2d_fill_plain(c, shape, plain, false);
         return;
     }
 
@@ -70,7 +70,7 @@ void lnv_canvas_fill_shape(LnvCanvas *c, const LnvCanvasShape *shape, const LnvC
 
     at = r->item_count;
     any = lnv_paint_solid(lnv_color8(255u, 255u, 255u, 255u));
-    r2d_fill_plain(c, shape, &any);
+    r2d_fill_plain(c, shape, &any, true);
     if (r->item_count == at) return;   /* nothing of it is visible, or it has failed */
     item = &r->items[at];
     if (!lnv_r2d_fx_style_(c, &style, r2d_fill_fn, item, &index)) return;

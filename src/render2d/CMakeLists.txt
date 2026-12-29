@@ -40,6 +40,7 @@ set(LNV_RENDER2D_SOURCES
     filter.c
     filter_custom.c
     fx.c
+    kept.c
     mesh.c
     output.c
     particles.c
