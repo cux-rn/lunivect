@@ -80,12 +80,6 @@ typedef struct GsSheet {
     unsigned char *want;    /* like SfFx::px */
 } GsSheet;
 
-static const char *gs_folder(void)
-{
-    const char *v = getenv("LNV_GOLDEN_REF_DIR");
-    return v != NULL && v[0] != '\0' ? v : LNV_GOLDEN_REF_DIR;
-}
-
 static LnvRect gs_place(int i, float w, float h) { return lnv_rect((float)(i % GS_COLUMNS * GS_TILE), (float)(i / GS_COLUMNS * GS_TILE), w, h); }
 
 static void gs_draw(LnvCanvas *c, void *user)
@@ -111,7 +105,7 @@ static bool gs_load(const SfFx *f, GsSheet *s, int i)
     size_t size = 0u;
     const LnvRect at = gs_place(i, 0.0f, 0.0f);
     LnvResult r;
-    (void)snprintf(path, sizeof(path), "%s/resvg/%s.svg", gs_folder(), gs_pictures[i].name);
+    (void)snprintf(path, sizeof(path), "%s/resvg/%s.svg", LNV_GOLDEN_REF_DIR, gs_pictures[i].name);
     r = lnv_fs_read_all(lnv_native_file_system(), path, NULL, 1u << 20, &file, &size);
     if (r != LNV_OK) {
         lnv_test_failf(__FILE__, __LINE__, "%s: %s", path, lnv_result_name(r));
@@ -125,7 +119,7 @@ static bool gs_load(const SfFx *f, GsSheet *s, int i)
         lnv_test_failf(__FILE__, __LINE__, "%s: %s, %s", path, lnv_result_name(r), report.message);
         return false;
     }
-    (void)snprintf(path, sizeof(path), "%s/resvg/%s.png", gs_folder(), gs_pictures[i].name);
+    (void)snprintf(path, sizeof(path), "%s/resvg/%s.png", LNV_GOLDEN_REF_DIR, gs_pictures[i].name);
     if (!golden_png_read(path, &rgba, &w, &h, err, sizeof(err)) || w > GS_TILE || h > GS_TILE) {
         lnv_test_failf(__FILE__, __LINE__, "%s: %s", path, rgba == NULL ? err : "larger than a tile");
         free(rgba);
@@ -203,16 +197,11 @@ static void gs_run(LnvGpuBackend backend, const char *backend_name)
         }
         lnv_drawing_release(s.drawings[i]);
     }
-    if (getenv("LNV_GOLDEN_KEEP") != NULL) {        /* one below the other: ours, resvg's */
+    if (getenv("LNV_GOLDEN_KEEP") != NULL) {
         char name[96];
-        FILE *o;
-        (void)snprintf(name, sizeof(name), "svg-resvg-%s.rgba", backend_name);
-        o = fopen(name, "wb");
-        if (o != NULL) {
-            fwrite(f.px, SF_PITCH, SF_H, o);
-            fwrite(s.want, SF_PITCH, SF_H, o);
-            fclose(o);
-        }
+        (void)snprintf(name, sizeof(name), "svg-%s.rgba", backend_name);
+        LNV_CHECK_OK(lnv_fs_write_all(name, f.px, (size_t)SF_PITCH * SF_H, LNV_FS_REPLACE));
+        LNV_CHECK_OK(lnv_fs_write_all("svg-resvg.rgba", s.want, (size_t)SF_PITCH * SF_H, LNV_FS_REPLACE));
     }
     free(s.want);
     sf_destroy(&f);
