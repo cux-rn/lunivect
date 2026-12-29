@@ -561,6 +561,13 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_HAS_IMAGE=1)
     endif()
+    if(NOT ANDROID)      # the files are not on the device
+        set(_lnv_drawing_corpus "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/drawing")
+        file(GLOB _lnv_drawing_files RELATIVE "${_lnv_drawing_corpus}" CONFIGURE_DEPENDS "${_lnv_drawing_corpus}/*.lnvd")
+        list(JOIN _lnv_drawing_files "," _lnv_drawing_files)
+        target_compile_definitions(lnv_render2d_tests PRIVATE
+            LNV_DRAWING_CORPUS_DIR="${_lnv_drawing_corpus}" LNV_DRAWING_CORPUS_FILES="${_lnv_drawing_files},")
+    endif()
     target_link_libraries(lnv_render2d_tests PRIVATE Lunivect::Render2D)
     if(WIN32)
         target_compile_definitions(lnv_render2d_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

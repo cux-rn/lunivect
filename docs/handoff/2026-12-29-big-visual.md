@@ -48,8 +48,8 @@
 
 - 系统调用在 `src/platform/window_material_win32.c`，走一张函数表，测试换成自己的；深浅、高对比度和被拒绝时怎么办在 `src/app/window_material.c`。
 - 跑过的：`material.window`、`material.win32`、`material.theme`、`ui.glass.window_ground`，故意改坏 7 处都能发现；都不开窗口。
-- **没有跑过的**：`conformance.app.material`（隐藏的真窗口）；`backend_sdl3.c` 里换边框样式（`lnv_sdl_win32_give_frame_`）和系统切换深浅后改回来的两段，只编译过；拖动大小时的闪烁没有量。
-- **没有人看过样子**。`examples/material-demo` 的界面离屏画出来检查过（用透明的底代替材质），程序本身没有启动过。要看的东西写在每个窗口里。
+- **没有跑过的**：`conformance.app.material`（隐藏的真窗口）；`backend_sdl3.c` 里换边框样式（`lnv_sdl_win32_give_frame_`）和系统切换深浅后改回来的两段，只编译过；拖动大小时的闪烁没有量，负责人用眼睛看过，没有闪。
+- **负责人看过样子**（2026-12-29，Windows 11，`examples/material-demo`），回复“都正常”：窗口 1、2 淡淡透出壁纸，窗口 3 透出后面的东西而且是模糊的；快速拖动边框不闪黑、不露出桌面；切换深浅后文字看得清，1–3 的标题栏跟着变。未在 Windows 10、多显示器、系统关掉透明效果时测试。
 - 两个新文件 2.4 KB，超过 RFC 的 1.5 KB。
 
 ## 4. 两份设计：色彩管理、SVG 导入（只有文档，没有代码）

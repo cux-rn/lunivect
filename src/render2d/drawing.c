@@ -81,9 +81,9 @@ static LnvResult lnvd_check_path_(LnvdCheck_ *k, const uint32_t *w)
     LnvPathData path;
     uint32_t i;
     if (w[1] == 0u || !lnvd_inside_(w[0], w[1], k->verbs) || !lnvd_inside_(w[2], w[3], k->points)) return lnvd_bad_(k, "a path that is not there");
-    if (w[3] > LNV_CANVAS_MAX_PATH_POINTS) {
-        return lnv_context_fail(k->d->ctx, LNV_ERR_LIMIT_EXCEEDED, "lnv_drawing_create: a path with %u points (at most %u)", (unsigned)w[3],
-                                (unsigned)LNV_CANVAS_MAX_PATH_POINTS);
+    if (w[3] > LNV_CANVAS_MAX_PATH_POINTS || w[1] > LNV_CANVAS_MAX_PATH_POINTS * 2u) {   /* the canvas takes no more of either */
+        return lnv_context_fail(k->d->ctx, LNV_ERR_LIMIT_EXCEEDED, "lnv_drawing_create: a path with %u points and %u verbs (at most %u points)", (unsigned)w[3],
+                                (unsigned)w[1], (unsigned)LNV_CANVAS_MAX_PATH_POINTS);
     }
     /* Before the path is read: a few bytes can name a large path many thousand times */
     if (w[1] > LNV_LNVD_MAX_WALK - k->walk || w[3] > LNV_LNVD_MAX_WALK - k->walk - w[1]) {
@@ -137,7 +137,7 @@ static LnvResult lnvd_check_paint_(LnvdCheck_ *k, const uint32_t *w, uint32_t pa
     }
     if (w[3] != 0u) k->current = true;
     if (w[0] == LNV_LNVD_PAINT_LINEAR) return lnvd_numbers_(w + 4, 4u, -LNV_LNVD_MAX_COORD) ? LNV_OK : lnvd_bad_(k, "a wrong number");
-    if (!lnvd_numbers_(w + 4, 2u, -LNV_LNVD_MAX_COORD) || !lnvd_numbers_(w + 6, 1u, 0.0f) || !lnvd_numbers_(w + 7, 6u, -LNV_LNVD_MAX_COORD)) {
+    if (!lnvd_numbers_(w + 4, 3u, -LNV_LNVD_MAX_COORD) || !(lnvd_float_(w[6]) > 0.0f) || !lnvd_numbers_(w + 7, 6u, -LNV_LNVD_MAX_COORD)) {
         return lnvd_bad_(k, "a wrong number");
     }
     if (!lnvd_is_identity_(w + 7)) k->needs |= part;

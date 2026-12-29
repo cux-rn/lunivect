@@ -892,6 +892,8 @@ static const DrBad k_bad[] = {
     {DW_RECT, 8u, F_NAN, LNV_ERR_INVALID_DATA, "rectangle"},
     {DW_RECT, 13u, F_NAN, LNV_ERR_INVALID_DATA, "number"},                              /* cx */
     {DW_RECT, 15u, F_MINUS, LNV_ERR_INVALID_DATA, "number"},                            /* radius */
+    {DW_RECT, 15u, 0u, LNV_ERR_INVALID_DATA, "number"},                                 /* ... of nothing: the canvas has no such gradient */
+    {DW_RECT, 15u, 0x80000000u, LNV_ERR_INVALID_DATA, "number"},                        /* -0 */
     {DW_RECT, 16u, F_NAN, LNV_ERR_INVALID_DATA, "number"},                              /* the transform of the gradient */
     {DW_RECT, 21u, F_FAR, LNV_ERR_INVALID_DATA, "number"},
     {DW_ELLIPSE, 4u, F_MINUS, LNV_ERR_INVALID_DATA, "rectangle"},
@@ -1189,8 +1191,85 @@ static void test_drawing_nesting(void)
         }
         dw_free(&d);
     }
+
+    /* One path with as many verbs as the canvas takes, and with one more; CLOSE is a verb without a point */
+    for (i = 0u; i < 2u; ++i) {
+        const uint32_t verbs = (uint32_t)LNV_CANVAS_MAX_PATH_POINTS * 2u + i, size = (64u + 8u + 32u + verbs + 3u) & ~3u;
+        uint8_t *big = (uint8_t *)calloc(1u, size);
+        DwPath p = {{0u, 1u, 0u, 1u}};
+        LNV_REQUIRE(big != NULL);
+        dw_init(&d, 120.0f, 80.0f);
+        d.verbs[0] = (uint8_t)LNV_PATH_MOVE_TO;
+        d.points[0].x = d.points[0].y = 1.0f;
+        d.n_verbs = d.n_points = 1u;
+        dw_fill(&d, p, LNV_FILL_NONZERO, &black, 0u, NULL);
+        dw_finish(&d);
+        memcpy(big, d.bytes, 64u + 8u + 32u);
+        memcpy(big + 8, &size, 4u);
+        memcpy(big + 32, &verbs, 4u);
+        memcpy(big + 64 + 8 + 8, &verbs, 4u);                       /* the second word of the path */
+        memset(big + 64 + 8 + 32, LNV_PATH_CLOSE, verbs);
+        big[64 + 8 + 32] = (uint8_t)LNV_PATH_MOVE_TO;
+        LNV_CHECK_EQ_INT(dw_create(c.ctx, big, size, true, &drawing), i == 0u ? LNV_OK : LNV_ERR_LIMIT_EXCEEDED);
+        lnv_drawing_release(drawing);
+        drawing = NULL;
+        free(big);
+        dw_free(&d);
+    }
     dr_ctx_destroy(&c);
 }
+
+/* ==== The files the fuzzer begins with ======================================================== */
+
+#if defined(LNV_DRAWING_CORPUS_DIR)
+/* fuzz_drawing.c plays them on a canvas of its own that only looks at what it is given. The real one has to take everything too: what
+ * it refuses it would refuse again in every frame, and say so each time. */
+static void run_drawing_corpus(LnvGpuBackend backend)
+{
+    static const char k_names[] = LNV_DRAWING_CORPUS_FILES;      /* "a.lnvd,b.lnvd," */
+    static const LnvRect k_dst[] = {{20.0f, 20.0f, 120.0f, 80.0f}, {3.0f, 2.0f, 60.0f, 90.0f}, {-200.0f, -110.0f, 480.0f, 320.0f}};
+    const char *name = k_names;
+    uint32_t drawn = 0u;
+    SfFx f;
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    while (*name != '\0') {
+        static uint8_t bytes[65536];
+        const char *end = strchr(name, ',');
+        LnvDrawing *drawing = NULL;
+        char path[1024];
+        FILE *file;
+        size_t size;
+        LNV_REQUIRE(end != NULL);
+        snprintf(path, sizeof(path), "%s/%.*s", LNV_DRAWING_CORPUS_DIR, (int)(end - name), name);
+        name = end + 1;
+        file = fopen(path, "rb");
+        LNV_REQUIRE(file != NULL);
+        size = fread(bytes, 1u, sizeof(bytes), file);
+        (void)fclose(file);
+        if (dw_create(f.ctx, bytes, size, false, &drawing) == LNV_OK) {
+            uint32_t j;
+            for (j = 0u; j < 3u; ++j) {
+                LnvRender2DStats stats;
+                DrShow s;
+                LnvResult r;
+                memset(&s, 0, sizeof(s));
+                s.dst = k_dst[j];
+                s.drawing = drawing;
+                r = sf_render(&f, 1.0f, k_paper, dr_show, &s);
+                lnv_render2d_stats(f.r2d, &stats);
+                if (r != LNV_OK || stats.dropped_commands != 0u) {
+                    lnv_test_failf(__FILE__, __LINE__, "%s, size %u: %s, %u commands dropped: %s", path, (unsigned)j, lnv_result_name(r),
+                                   (unsigned)stats.dropped_commands, lnv_context_last_error(f.ctx));
+                }
+            }
+            lnv_drawing_release(drawing);
+            drawn++;
+        }
+    }
+    LNV_CHECK(drawn >= 8u);         /* most of them are drawings */
+    sf_destroy(&f);
+}
+#endif
 
 /* ==== Suites ================================================================================== */
 
@@ -1200,16 +1279,26 @@ LNV_TEST_SUITE(render2d_drawing) = {
 };
 LNV_TEST_SUITE_COUNT(render2d_drawing);
 
+#if defined(LNV_DRAWING_CORPUS_DIR)
+#define DR_CORPUS(name, backend_enum) static void dr_##name##_corpus(void) { run_drawing_corpus(backend_enum); }
+#define DR_CORPUS_CASE(name) {"render2d." #name ".drawing_corpus", dr_##name##_corpus},
+#else
+#define DR_CORPUS(name, backend_enum)
+#define DR_CORPUS_CASE(name)
+#endif
+
 #define DEFINE_DRAWING_SUITE(name, backend_enum)                                   \
     static void dr_##name##_commands(void) { run_drawing_commands(backend_enum); } \
     static void dr_##name##_colors(void) { run_drawing_colors(backend_enum); }     \
     static void dr_##name##_places(void) { run_drawing_places(backend_enum); }     \
     static void dr_##name##_images(void) { run_drawing_images(backend_enum); }     \
+    DR_CORPUS(name, backend_enum)                                                  \
     LNV_TEST_SUITE(render2d_drawing_##name) = {                                    \
         {"render2d." #name ".drawing_commands", dr_##name##_commands},             \
         {"render2d." #name ".drawing_colors", dr_##name##_colors},                 \
         {"render2d." #name ".drawing_places", dr_##name##_places},                 \
         {"render2d." #name ".drawing_images", dr_##name##_images},                 \
+        DR_CORPUS_CASE(name)                                                       \
     };                                                                             \
     LNV_TEST_SUITE_COUNT(render2d_drawing_##name);
 

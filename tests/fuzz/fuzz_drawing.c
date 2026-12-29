@@ -23,7 +23,8 @@ static uint32_t g_deepest, g_most_layers;
 static uint64_t g_walk;
 static volatile float g_sink;     /* so that all of it is really read */
 
-/* ---- The canvas ---- */
+/* ---- The canvas: whatever the real one refuses is refused here too (r2d_validate_* in canvas.c, lnv_r2d_check_* in fx.c, stroke.c).
+ * How far away something is in pixels is not looked at: that depends on how large it is drawn. ---- */
 
 static void fz_number_(float v)
 {
@@ -46,7 +47,8 @@ static void fz_matrix_(const LnvMat3 *m)
 static void fz_path_(const LnvPathData *p)
 {
     uint32_t i;
-    FZ_REQUIRE(p->verb_count > 0u && p->point_count <= LNV_CANVAS_MAX_PATH_POINTS && lnv_path_validate(p) == LNV_OK && p->verbs[0] == LNV_PATH_MOVE_TO);
+    FZ_REQUIRE(p->verb_count > 0u && p->point_count <= LNV_CANVAS_MAX_PATH_POINTS && p->verb_count <= LNV_CANVAS_MAX_PATH_POINTS * 2u);
+    FZ_REQUIRE(lnv_path_validate(p) == LNV_OK && p->verbs[0] == LNV_PATH_MOVE_TO);
     for (i = 0u; i < p->point_count; ++i) {
         fz_number_(p->points[i].x);
         fz_number_(p->points[i].y);
@@ -59,7 +61,8 @@ static void fz_paint_(const LnvPaint *p)
     float last = 0.0f;
     FZ_REQUIRE(p->kind <= LNV_PAINT_RADIAL_GRADIENT);
     if (p->kind == LNV_PAINT_SOLID) return;
-    FZ_REQUIRE(p->stop_count >= 2u && p->stop_count <= LNV_CANVAS_MAX_GRADIENT_STOPS && p->spread <= LNV_GRADIENT_REFLECT && p->radius >= 0.0f);
+    FZ_REQUIRE(p->stops != NULL && p->stop_count >= 2u && p->stop_count <= LNV_CANVAS_MAX_GRADIENT_STOPS && p->spread <= LNV_GRADIENT_REFLECT);
+    if (p->kind == LNV_PAINT_RADIAL_GRADIENT) FZ_REQUIRE(p->radius > 0.0f);
     fz_number_(p->p0.x + p->p0.y + p->p1.x + p->p1.y + p->radius);
     for (i = 0u; i < p->stop_count; ++i) {
         FZ_REQUIRE(p->stops[i].offset >= last && p->stops[i].offset <= 1.0f);
@@ -68,7 +71,8 @@ static void fz_paint_(const LnvPaint *p)
 }
 static void fz_line_(const LnvStroke *s)
 {
-    FZ_REQUIRE(s->width > 0.0f && s->cap <= LNV_STROKE_CAP_SQUARE && s->join <= LNV_STROKE_JOIN_BEVEL && s->miter_limit >= 0.0f);
+    FZ_REQUIRE(s->width > 0.0f && s->align <= LNV_STROKE_OUTSIDE && s->cap <= LNV_STROKE_CAP_SQUARE && s->join <= LNV_STROKE_JOIN_BEVEL &&
+               s->miter_limit >= 0.0f);
     fz_number_(s->width + s->miter_limit);
 }
 
@@ -83,6 +87,7 @@ static void fz_push_(LnvCanvas *c, bool layer)
 }
 static void fz_layer_(LnvCanvas *c, const LnvCanvasLayer *l)
 {
+    FZ_REQUIRE(LNV_DESC_HAS(l, LnvCanvasLayer, filter_count) && (l->filter_count == 0u || l->filters != NULL));
     fz_rect_(l->bounds);
     FZ_REQUIRE(l->opacity >= 0.0f && l->opacity <= 1.0f);
     fz_push_(c, true);
@@ -169,8 +174,15 @@ void lnv_canvas_fill_ellipse(LnvCanvas *c, LnvRect r, const LnvPaint *paint)
 }
 static void fz_shape_(const LnvCanvasShape *s, const LnvCanvasPaint *p)
 {
-    if (s->kind == LNV_CANVAS_SHAPE_PATH) fz_path_(s->path);
-    else fz_rect_(s->rect);
+    FZ_REQUIRE(LNV_DESC_HAS(s, LnvCanvasShape, fill_rule) && LNV_DESC_HAS(p, LnvCanvasPaint, sampling) && (p->flags & ~LNV_CANVAS_PAINT_NO_DITHER) == 0u);
+    FZ_REQUIRE(s->kind == LNV_CANVAS_SHAPE_PATH || s->kind == LNV_CANVAS_SHAPE_ROUNDED_RECT || s->kind == LNV_CANVAS_SHAPE_ELLIPSE);
+    if (s->kind == LNV_CANVAS_SHAPE_PATH) {
+        FZ_REQUIRE(s->fill_rule <= LNV_FILL_EVEN_ODD);
+        fz_path_(s->path);
+    } else {
+        fz_rect_(s->rect);
+        fz_number_(s->radii.top_left + s->radii.top_right + s->radii.bottom_right + s->radii.bottom_left);
+    }
     fz_matrix_(&p->transform);
     fz_paint_(&p->paint);
 }
@@ -185,9 +197,11 @@ void lnv_canvas_stroke_shape(LnvCanvas *c, const LnvCanvasShape *s, const LnvCan
     uint32_t i;
     LNV_UNUSED(c);
     fz_shape_(s, p);
+    FZ_REQUIRE(LNV_DESC_HAS(line, LnvCanvasStroke, trim_offset) && (line->flags & ~LNV_CANVAS_STROKE_FIT_DASHES) == 0u);
     fz_line_(&line->stroke);
-    fz_number_(line->dash_offset);
-    FZ_REQUIRE(line->dash_count <= LNV_CANVAS_MAX_DASHES);
+    FZ_REQUIRE(line->stroke.align == LNV_STROKE_CENTER || s->kind != LNV_CANVAS_SHAPE_PATH);
+    fz_number_(line->dash_offset + line->trim_start + line->trim_end + line->trim_offset);
+    FZ_REQUIRE(line->dash_count <= LNV_CANVAS_MAX_DASHES && (line->dash_count == 0u || line->dashes != NULL));
     for (i = 0u; i < line->dash_count; ++i) {
         FZ_REQUIRE(line->dashes[i] >= 0.0f);
         sum += line->dashes[i];
