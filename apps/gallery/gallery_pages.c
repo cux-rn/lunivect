@@ -11,6 +11,7 @@
 #if defined(LNV_HAS_VIEWPORT3D)
 #  include "lunivect/ext/viewport3d.h"
 #endif
+#include "lunivect/ui_machine.h"
 #include "lunivect/ui_pickers.h"
 
 #include <math.h>
@@ -2323,6 +2324,8 @@ static void gal_cleanup_motion(LnvGalleryState *st)
     st->mot_dialog_btn.id = 0u;
     st->mot_cover_host.id = 0u;
     st->mot_cover_toggle_btn.id = 0u;
+    st->mot_play_btn.id = st->mot_fail_btn.id = st->mot_state_text.id = st->mot_track.id = 0u;
+    st->mot_dragging = false;
     for (i = 0u; i < 3u; ++i) {
         st->mot_tab_btns[i].id = 0u;
         st->mot_tab_lines[i].id = 0u;
@@ -2442,6 +2445,263 @@ static void gal_on_mot_click(LnvUi *ui, LnvUiEvent *ev, void *user)
     }
 }
 
+/* ---- State machines (T6-PAR-10, RFC-0058) ---- */
+
+static LnvResult gal_mot_icon(LnvUi *ui, const char *name, const LnvPathVerb *verbs, uint32_t verb_count, const LnvVec2 *points, uint32_t point_count,
+                              float stroke)
+{
+    LnvPathData path;
+    LnvIconDesc d;
+    memset(&d, 0, sizeof(d));
+    path.verbs = verbs;
+    path.verb_count = verb_count;
+    path.points = points;
+    path.point_count = point_count;
+    d.size = (uint32_t)sizeof(d);
+    d.kind = LNV_ICON_VECTOR;
+    d.flags = stroke > 0.0f ? LNV_ICON_FLAG_STROKE : 0u;
+    d.path = &path;
+    d.viewbox_width = d.viewbox_height = 24.0f;
+    d.stroke_width = stroke;
+    return lnv_ui_icon_register(ui, name, &d);
+}
+
+static LnvResult gal_mot_icons(LnvUi *ui)
+{
+    static const LnvPathVerb play_v[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+    static const LnvVec2 play_p[] = {{7.0f, 4.5f}, {20.0f, 12.0f}, {7.0f, 19.5f}};
+    static const LnvPathVerb pause_v[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO};
+    static const LnvVec2 pause_p[] = {{8.5f, 6.0f}, {8.5f, 18.0f}, {15.5f, 6.0f}, {15.5f, 18.0f}};
+    /* three quarters of a circle */
+    static const LnvPathVerb ring_v[] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CUBIC_TO};
+    static const LnvVec2 ring_p[] = {{12.0f, 3.0f}, {16.97f, 3.0f}, {21.0f, 7.03f}, {21.0f, 12.0f}, {21.0f, 16.97f},
+                                     {16.97f, 21.0f}, {12.0f, 21.0f}, {7.03f, 21.0f}, {3.0f, 16.97f}, {3.0f, 12.0f}};
+    LnvResult r = gal_mot_icon(ui, "gal-play", play_v, 4u, play_p, 3u, 0.0f);
+    if (r == LNV_OK) r = gal_mot_icon(ui, "gal-pause", pause_v, 4u, pause_p, 4u, 3.0f);
+    if (r == LNV_OK) r = gal_mot_icon(ui, "gal-ring", ring_v, 4u, ring_p, 10u, 2.5f);
+    return r;
+}
+
+/* Paused, loading for 900 ms, playing, or failed: what each looks like, and what leads from one to the other. */
+static LnvResult gal_mot_play_machine(LnvUi *ui, LnvNode node)
+{
+    const LnvValue one = lnv_value_float(1.0f);
+    const LnvMachineSetter paused[] = {{"go", "opacity", one, NULL}, {"go", "scale", one, NULL}};
+    const LnvMachineSetter playing[] = {{"pause", "opacity", one, NULL}, {"pause", "scale", one, NULL}};
+    const LnvMachineSetter loading[] = {{"ring", "opacity", one, NULL}};
+    const LnvMachineSetter failed[] = {{"wrong", "opacity", one, NULL}};
+    const LnvKeyframe turn[] = {{0.0f, lnv_anim_value_f32(0.0f), lnv_easing_preset(LNV_EASE_LINEAR)}, {1.0f, lnv_anim_value_f32(360.0f), lnv_easing_preset(LNV_EASE_LINEAR)}};
+    const LnvKeyframe shake[] = {{0.0f, lnv_anim_value_f32(0.0f), lnv_easing_preset(LNV_EASE_STANDARD)},  {0.25f, lnv_anim_value_f32(-6.0f), lnv_easing_preset(LNV_EASE_STANDARD)},
+                                 {0.5f, lnv_anim_value_f32(6.0f), lnv_easing_preset(LNV_EASE_STANDARD)},  {0.75f, lnv_anim_value_f32(-4.0f), lnv_easing_preset(LNV_EASE_STANDARD)},
+                                 {1.0f, lnv_anim_value_f32(0.0f), lnv_easing_preset(LNV_EASE_STANDARD)}};
+    LnvMachineTrack turns, shakes;
+    LnvMachineState states[4];
+    LnvMachineTransition ways[7];
+    LnvMachineInput inputs[2];
+    LnvMachinePropertyTiming late;
+    LnvMachineDesc d = lnv_machine_desc_default();
+    LnvMachine *m = NULL;
+    LnvResult r;
+    static const struct { const char *from, *to, *on; int64_t after_ms; } k_ways[7] = {
+        {"paused", "loading", "press", 0},  {"loading", "paused", "press", 0}, {"loading", "failed", "fail", 0}, {"loading", "playing", NULL, 900},
+        {"playing", "paused", "press", 0},  {"failed", "loading", "press", 0}, {"failed", "paused", NULL, 1500}};
+    uint32_t i;
+    memset(&turns, 0, sizeof(turns));
+    memset(&shakes, 0, sizeof(shakes));
+    memset(states, 0, sizeof(states));
+    memset(ways, 0, sizeof(ways));
+    memset(inputs, 0, sizeof(inputs));
+    memset(&late, 0, sizeof(late));
+    turns.target = "ring";
+    turns.property = "rotate";
+    turns.keyframes = turn;
+    turns.keyframe_count = 2u;
+    turns.duration_ns = 900 * LNV_NS_PER_MS;
+    turns.repeat_count = LNV_ANIM_REPEAT_INFINITE;
+    shakes.target = "wrong";
+    shakes.property = "translateX";
+    shakes.keyframes = shake;
+    shakes.keyframe_count = 5u;
+    shakes.duration_ns = 400 * LNV_NS_PER_MS;
+    states[0].name = "paused";
+    states[0].setters = paused;
+    states[0].setter_count = 2u;
+    states[1].name = "loading";
+    states[1].setters = loading;
+    states[1].setter_count = 1u;
+    states[1].tracks = &turns;
+    states[1].track_count = 1u;
+    states[2].name = "playing";
+    states[2].setters = playing;
+    states[2].setter_count = 2u;
+    states[3].name = "failed";
+    states[3].setters = failed;
+    states[3].setter_count = 1u;
+    states[3].tracks = &shakes;
+    states[3].track_count = 1u;
+    for (i = 0u; i < 7u; ++i) {
+        ways[i].from = k_ways[i].from;
+        ways[i].to = k_ways[i].to;
+        ways[i].trigger = k_ways[i].on;
+        ways[i].after_ns = k_ways[i].after_ms * LNV_NS_PER_MS;
+    }
+    inputs[0].name = "press";
+    inputs[0].trigger = true;
+    inputs[1].name = "fail";
+    inputs[1].trigger = true;
+    late.target = "ring";                                /* what is loaded within 150 ms never shows it */
+    late.property = "opacity";
+    late.timing = lnv_machine_timing(160 * LNV_NS_PER_MS, LNV_EASE_EASE_OUT);
+    late.timing.delay_ns = 150 * LNV_NS_PER_MS;
+    d.states = states;
+    d.state_count = 4u;
+    d.transitions = ways;
+    d.transition_count = 7u;
+    d.inputs = inputs;
+    d.input_count = 2u;
+    d.timing = lnv_machine_timing(160 * LNV_NS_PER_MS, LNV_EASE_EASE_OUT);
+    d.property_timings = &late;
+    d.property_timing_count = 1u;
+    r = lnv_machine_create(lnv_ui_context(ui), &d, &m);
+    if (r == LNV_OK) r = lnv_node_set_machine(ui, node, m);
+    lnv_machine_release(m);
+    return r;
+}
+
+/* `puck` is where the pointer is while it is held; let go, it goes back with the speed that it had. */
+static LnvResult gal_mot_drag_machine(LnvUi *ui, LnvNode node)
+{
+    const LnvMachineSetter follows[] = {{"puck", "translateX", lnv_value_float(0.0f), "x"}, {"puck", "scale", lnv_value_float(1.25f), NULL}};
+    LnvMachineState states[2];
+    LnvMachineTransition ways[2];
+    LnvMachineInput inputs[2];
+    LnvMachineTest held, free_;
+    LnvMachineDesc d = lnv_machine_desc_default();
+    LnvMachine *m = NULL;
+    LnvResult r;
+    memset(states, 0, sizeof(states));
+    memset(ways, 0, sizeof(ways));
+    memset(inputs, 0, sizeof(inputs));
+    inputs[0].name = "x";
+    inputs[0].initial = lnv_value_float(0.0f);
+    inputs[1].name = "held";
+    inputs[1].initial = lnv_value_bool(false);
+    held.input = free_.input = "held";
+    held.op = free_.op = LNV_MACHINE_EQ;
+    held.number = 1.0f;
+    free_.number = 0.0f;
+    states[0].name = "rest";
+    states[1].name = "held";
+    states[1].setters = follows;
+    states[1].setter_count = 2u;
+    ways[0].from = "rest";
+    ways[0].to = "held";
+    ways[0].tests = &held;
+    ways[1].from = "held";
+    ways[1].to = "rest";
+    ways[1].tests = &free_;
+    ways[0].test_count = ways[1].test_count = 1u;
+    d.states = states;
+    d.transitions = ways;
+    d.inputs = inputs;
+    d.state_count = d.transition_count = d.input_count = 2u;
+    d.timing.use_spring = true;
+    d.timing.spring = lnv_spring_from_ratio(0.35f, 260.0f);
+    r = lnv_machine_create(lnv_ui_context(ui), &d, &m);
+    if (r == LNV_OK) r = lnv_node_set_machine(ui, node, m);
+    lnv_machine_release(m);
+    return r;
+}
+
+static void gal_on_mot_machine(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    if (ev->type == LNV_UI_EVENT_MACHINE_CHANGED) {
+        (void)lnv_node_set_string(ui, st->mot_state_text, LNV_PROP_TEXT, ((const LnvMachineChangedEventArgs *)ev->args)->to);
+    } else if (ev->type == LNV_UI_EVENT_CLICK) {
+        (void)lnv_node_machine_fire(ui, st->mot_play_btn, ev->current.id == st->mot_fail_btn.id ? "fail" : "press");
+    } else if (ev->input != NULL && ev->type == LNV_UI_EVENT_POINTER_DOWN) {
+        st->mot_dragging = lnv_node_capture_pointer(ui, st->mot_track, ev->input->u.pointer.pointer_id) == LNV_OK;
+        st->mot_drag_x = ev->input->u.pointer.x;
+        (void)lnv_node_machine_set_number(ui, st->mot_track, "x", 0.0f);
+        (void)lnv_node_machine_set_bool(ui, st->mot_track, "held", st->mot_dragging);
+    } else if (ev->input != NULL && ev->type == LNV_UI_EVENT_POINTER_MOVE) {
+        if (st->mot_dragging) (void)lnv_node_machine_set_number(ui, st->mot_track, "x", ev->input->u.pointer.x - st->mot_drag_x);
+    } else {
+        st->mot_dragging = false;
+        (void)lnv_node_machine_set_bool(ui, st->mot_track, "held", false);
+    }
+}
+
+static LnvNode gal_mot_machine_icon(LnvUi *ui, const char *name, const char *icon, float scale)
+{
+    LnvNode n = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_ICON, &n) != LNV_OK) return n;
+    (void)lnv_node_set_name(ui, n, name);
+    (void)lnv_node_set_string(ui, n, LNV_PROP_ICON_NAME, icon);
+    (void)lnv_node_set_float(ui, n, LNV_PROP_ICON_SIZE, 24.0f);
+    (void)lnv_node_set_float(ui, n, LNV_PROP_OPACITY, 0.0f);
+    (void)lnv_node_set_float(ui, n, LNV_PROP_SCALE, scale);
+    return n;
+}
+
+static void gal_build_machines(LnvGalleryState *st, LnvNode page)
+{
+    static const uint32_t pointer[] = {LNV_UI_EVENT_POINTER_DOWN, LNV_UI_EVENT_POINTER_MOVE, LNV_UI_EVENT_POINTER_UP, LNV_UI_EVENT_POINTER_CANCEL};
+    LnvUi *ui = st->ui;
+    LnvNode body = {0u}, row = {0u}, face = {0u}, puck = {0u};
+    const LnvColor8 accent = (st->accent_color.a != 0u) ? st->accent_color : lnv_color8(47u, 111u, 235u, 255u);
+    uint32_t i;
+    if (gal_mot_icons(ui) != LNV_OK) return;
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "State machines: click again while it loads; drag the dot and let go", &body));
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) != LNV_OK) return;
+    (void)lnv_node_append(ui, body, row);
+    (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 12.0f);
+    (void)lnv_node_set_enum(ui, row, LNV_PROP_CROSS_ALIGN, LNV_PROP_CROSS_ALIGN_CENTER);
+
+    st->mot_play_btn = gal_make_mot_btn(ui, "", 1u);
+    (void)lnv_node_set_string(ui, st->mot_play_btn, LNV_PROP_ACCESSIBLE_NAME, "Play or pause");
+    if (lnv_node_create(ui, LNV_WIDGET_STACK, &face) == LNV_OK) {
+        (void)lnv_node_set_length(ui, face, LNV_PROP_WIDTH, lnv_length_dp(24.0f));
+        (void)lnv_node_set_length(ui, face, LNV_PROP_HEIGHT, lnv_length_dp(24.0f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "go", "gal-play", 0.6f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "pause", "gal-pause", 0.6f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "wrong", "warning", 1.0f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "ring", "gal-ring", 1.0f));
+        (void)lnv_node_append(ui, st->mot_play_btn, face);
+    }
+    (void)lnv_node_append(ui, row, st->mot_play_btn);
+    st->mot_fail_btn = gal_make_mot_btn(ui, "Fail to load", 1u);
+    (void)lnv_node_append(ui, row, st->mot_fail_btn);
+    st->mot_state_text = gal_make_text(ui, "paused", 13.0f);
+    (void)lnv_node_set_length(ui, st->mot_state_text, LNV_PROP_WIDTH, lnv_length_dp(64.0f));
+    (void)lnv_node_append(ui, row, st->mot_state_text);
+
+    if (lnv_node_create(ui, LNV_WIDGET_STACK, &st->mot_track) == LNV_OK) {
+        (void)lnv_node_set_length(ui, st->mot_track, LNV_PROP_WIDTH, lnv_length_fill(1.0f));
+        (void)lnv_node_set_length(ui, st->mot_track, LNV_PROP_HEIGHT, lnv_length_dp(40.0f));
+        gal_set_bg(ui, st->mot_track, lnv_color8(148u, 163u, 184u, 48u));
+        gal_set_border(ui, st->mot_track, lnv_color8(148u, 163u, 184u, 96u), 1.0f, 20.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &puck) == LNV_OK) {
+            (void)lnv_node_set_name(ui, puck, "puck");
+            (void)lnv_node_set_length(ui, puck, LNV_PROP_WIDTH, lnv_length_dp(24.0f));
+            (void)lnv_node_set_length(ui, puck, LNV_PROP_HEIGHT, lnv_length_dp(24.0f));
+            (void)lnv_node_set_enum(ui, puck, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_CENTER);
+            (void)lnv_node_set_enum(ui, puck, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_CENTER);
+            gal_set_bg(ui, puck, accent);
+            gal_set_border(ui, puck, accent, 0.0f, 12.0f);
+            (void)lnv_node_append(ui, st->mot_track, puck);
+        }
+        (void)lnv_node_append(ui, row, st->mot_track);
+        (void)gal_mot_drag_machine(ui, st->mot_track);
+        for (i = 0u; i < LNV_ARRAY_COUNT(pointer); ++i) (void)lnv_node_on(ui, st->mot_track, pointer[i], 0u, gal_on_mot_machine, st, NULL);
+    }
+    (void)gal_mot_play_machine(ui, st->mot_play_btn);
+    (void)lnv_node_on(ui, st->mot_play_btn, LNV_UI_EVENT_MACHINE_CHANGED, 0u, gal_on_mot_machine, st, NULL);
+    (void)lnv_node_on(ui, st->mot_play_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_machine, st, NULL);
+    (void)lnv_node_on(ui, st->mot_fail_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_machine, st, NULL);
+}
+
 static void gal_build_motion_page(LnvGalleryState *st, LnvNode parent)
 {
     static const char *const k_tabs[3] = {"Overview", "Details", "Activity"};
@@ -2527,6 +2787,7 @@ static void gal_build_motion_page(LnvGalleryState *st, LnvNode parent)
     }
 
     (void)lnv_node_append(ui, parent, top_row);
+    gal_build_machines(st, parent);
 }
 
 /* ==== Colors beyond sRGB, and brighter than white (T6-REF-01, RFC-0055) ========================= */

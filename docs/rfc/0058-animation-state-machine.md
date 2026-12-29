@@ -641,8 +641,14 @@ CSS 后来补上 `translate`、`rotate`、`scale`，也是同样的原因。不�
 `lnv_inspect_snapshot` 带 `LNV_INSPECT_SNAP_PROPERTIES` 时，有状态机的节点多一行（JSON 里是 `machine` 对象）：
 
 ```
-machine: busy, for 1240 ms, from armed by condition; moving: list.translateY, ring.opacity; inputs: distance=71 held=false
+machine: busy, for 1240 ms, from armed by condition; moving: list.translateY, ring.opacity; inputs: distance=71, held=false
 ```
+
+怎么来的是四种：`by condition`、`by trigger <名字>`、`by time`、`by go`（应用叫了 `lnv_node_machine_go`）；还在开始的状态就没有 `from`。节点自己的属性写 `self.opacity`。`moving` 是正在走向目标、或者正在放关键帧的，已经跟上输入、只是跟着它走的不算。触发器没有值，不列。
+
+布局里的输入没有名字，写编号和路径：`#0 pull.distance=71`；条件写它通向哪里：`#1 to armed [pull.held]=true`，方括号里是表达式看的第一个路径。只写路径不行：同一个 `player.status` 会出现三次，看不出哪个是哪个。
+
+JSON：`"machine": {"state", "ms", "from", "by", "trigger", "stopped", "moving": [{"target", "property"}], "inputs": {名字: 值}}`，没有的不写；`moving` 里节点自己的没有 `target`。
 
 停在第 8 步的多写 `stopped: 8 transitions in one update (a <-> b)`。属性的来源多一种 `machine`。画廊、Studio 里画状态图不在这次。
 

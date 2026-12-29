@@ -4,6 +4,9 @@
  */
 #include "lnv_test.h"
 #include "lunivect/core.h"
+#if defined(LNV_TEST_INSPECT)
+#  include "lunivect/inspect.h"
+#endif
 #include "lunivect/layout.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_machine.h"
@@ -254,12 +257,6 @@ static LnvResult lm_put_(LmFx_ *f)
     d.on_eval_error = lm_told_;
     d.user = f;
     return lnv_layout_instantiate(f->ui, f->doc, &d, &f->inst);
-}
-
-/* `text` is in the tree afterwards. */
-static bool lm_show_(LmFx_ *f, const char *text)
-{
-    return lm_open_(f, true) && lm_load_(f, text, &f->doc) == LNV_OK && lm_put_(f) == LNV_OK;
 }
 
 static bool lm_reload_(LmFx_ *f, const char *text)
@@ -528,6 +525,40 @@ static void test_lm_pull_to_refresh(void)
     LNV_CHECK_EQ_INT(f.errors, 0);
     lm_close_(&f);
 }
+
+#if defined(LNV_TEST_INSPECT)
+/* What the inspector calls the inputs that a layout has made: the path of a value, and where a condition leads. */
+static void test_lm_inspector(void)
+{
+    static const char want[] =
+        "machine: armed, for 0 ms, from rest by condition; moving: list.translateY, arrow.opacity, arrow.rotate; "   /* the list was not at 70 */
+        "inputs: #0 pull.distance=70, #1 to armed [pull.held]=true, #2 to pulling [pull.held]=false, #3 to busy [pull.held]=false\n";
+    LmFx_ f;
+    LmHook_ refresh = { &f, "refresh" };
+    LnvInspectSnapshotOpts opts = lnv_inspect_snapshot_opts_default();
+    LnvStrBuf sb;
+    const char *at;
+    LNV_REQUIRE(lm_open_(&f, true));
+    LNV_CHECK_OK(lnv_ui_register_handler(f.ui, "refresh", lm_handler_, &refresh));
+    lm_flag_(&f, "pull.held", false);
+    lm_num_(&f, "pull.distance", 0.0f);
+    LNV_REQUIRE(lm_load_(&f, LM_PULL, &f.doc) == LNV_OK);
+    LNV_REQUIRE(lm_put_(&f) == LNV_OK);
+    lm_step_(&f, 16);
+    lm_flag_(&f, "pull.held", true);
+    lm_num_(&f, "pull.distance", 70.0f);
+    lm_step_(&f, 16);
+    opts.flags = LNV_INSPECT_SNAP_PROPERTIES;
+    lnv_strbuf_init(&sb, lnv_default_allocator());
+    LNV_CHECK_OK(lnv_inspect_snapshot(f.ui, LNV_VIEWPORT_MAIN, lm_at_(&f, ""), &opts, &sb));
+    at = strstr(lnv_strbuf_cstr(&sb), "machine: ");
+    LNV_REQUIRE(at != NULL);
+    if (strncmp(at, want, sizeof(want) - 1u) != 0) printf("  %.*s\n", (int)strcspn(at, "\n"), at);
+    LNV_CHECK(strncmp(at, want, sizeof(want) - 1u) == 0);
+    lnv_strbuf_destroy(&sb);
+    lm_close_(&f);
+}
+#endif
 
 static LnvResult lm_encode_(const char *text, uint8_t **out, size_t *out_len)
 {
@@ -1440,6 +1471,9 @@ LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.play_button", test_lm_play_button },
     { "layout.runtime.machine.pull_to_refresh", test_lm_pull_to_refresh },
     { "layout.runtime.machine.binary_moves_the_same", test_lm_binary_moves_the_same },
+#if defined(LNV_TEST_INSPECT)
+    { "layout.runtime.machine.inspector", test_lm_inspector },
+#endif
     { "layout.runtime.machine.targets", test_lm_targets },
     { "layout.runtime.machine.rows", test_lm_rows },
     { "layout.runtime.machine.clash", test_lm_clash },

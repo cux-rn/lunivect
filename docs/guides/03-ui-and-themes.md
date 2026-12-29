@@ -2082,8 +2082,10 @@ static LnvResult play_use(LnvUi *ui, LnvNode button, LnvMachine *machine, bool p
 `lnv_inspect_snapshot` 带上 `LNV_INSPECT_SNAP_PROPERTIES`，有状态机的节点后面会写着它在哪个状态、待了多久、怎么来的、哪些属性还在动、输入现在是什么：
 
 ```text
-machine: busy, for 1240 ms, from armed by condition; moving: list.translateY; inputs: pull.held=false
+machine: busy, for 208 ms, from armed by condition; moving: list.translateY, ring.opacity, ring.rotate; inputs: #0 pull.distance=71, #1 to armed [pull.held]=false, #2 to pulling [pull.held]=false, #3 to busy [pull.held]=true
 ```
+
+布局里的输入按出现的次序编号：`#0 pull.distance` 是一个绑定现在的值；`#1 to armed [pull.held]` 是去 `armed` 的那条 `when` 现在成不成立，方括号里是它看的第一个路径。写在 C 里的就是你给的名字。带上 `LNV_INSPECT_SNAP_JSON` 是一个 `machine` 对象，工具好读。
 
 - 布局里有 `machine`，`lnv_layout_instantiate` 返回 `LNV_ERR_PRECONDITION`：忘了 `lnv_ui_enable_machines(ui)`。
 - 一直停在 `initial`：看 `inputs`，多半是模型里的路径和绑定写的不一样。

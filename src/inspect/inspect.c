@@ -4,6 +4,7 @@
  */
 #include "lunivect/inspect.h"
 #include "lunivect/text.h"
+#include "lunivect/ui_machine.h"
 #include "../ui/ui_class_list.h"
 #include "../ui/ui_inspect_bridge.h"
 
@@ -540,6 +541,104 @@ static LNV_INSP_NOINLINE_ void lnv_insp_visible_range_(LnvInspWriter_ *w)
 
 /* ---- Text & JSON Node Emitters -------------------------------------------------------------- */
 
+/* The state machine of the node, if it has one (RFC-0058 section 11). */
+static LNV_INSP_NOINLINE_ void lnv_insp_emit_machine_(LnvInspWriter_ *w)
+{
+    static const char *const k_by[5] = {"", "condition", "trigger", "time", "go"};
+    LnvUiInspectMachine_ m;
+    LnvPropertyInfo none;
+    uint32_t i, pass, parts, inputs, fi = (w->em.depth + 1u) * 4u + 2u;
+    if (!lnv_ui_inspect_machine_(w->ui, w->em.node, 0u, &m)) return;
+    memset(&none, 0, sizeof(none));     /* an input has only a type */
+    parts = m.part_count;
+    inputs = m.input_count;
+    if (w->json) {
+        lnv_insp_jkey_(w, fi, "machine", true);
+        lnv_insp_jopen_(w, '{', true);
+        lnv_insp_jstr_(w, fi + 2u, "state", m.state, false);
+        lnv_insp_jkey_(w, fi + 2u, "ms", true);
+        lnv_insp_put_i64_(w, m.since_ns / 1000000LL);
+        if (m.from != NULL) {
+            lnv_insp_jstr_(w, fi + 2u, "from", m.from, true);
+            lnv_insp_jstr_(w, fi + 2u, "by", k_by[m.how], true);
+        }
+        if (m.trigger != NULL) lnv_insp_jstr_(w, fi + 2u, "trigger", m.trigger, true);
+        if (m.stopped) {
+            lnv_insp_jkey_(w, fi + 2u, "stopped", true);
+            lnv_insp_put_s_(w, "true");
+        }
+    } else {
+        lnv_insp_put_c_(w, '\n');
+        lnv_insp_indent_(w, w->em.depth * 2u + 2u);
+        lnv_insp_put_s_(w, "machine: ");
+        lnv_insp_put_s_(w, m.state);
+        lnv_insp_put_s_(w, ", for ");
+        lnv_insp_put_i64_(w, m.since_ns / 1000000LL);
+        lnv_insp_put_s_(w, " ms");
+        if (m.from != NULL) {
+            lnv_insp_put_s_(w, ", from ");
+            lnv_insp_put_s_(w, m.from);
+            lnv_insp_put_s_(w, " by ");
+            lnv_insp_put_s_(w, k_by[m.how]);
+        }
+        if (m.trigger != NULL) {
+            lnv_insp_put_c_(w, ' ');
+            lnv_insp_put_s_(w, m.trigger);
+        }
+        if (m.stopped && m.from != NULL) {
+            lnv_insp_put_kv_u64_(w, "; stopped: ", LNV_MACHINE_MAX_HOPS);
+            lnv_insp_put_s_(w, " transitions in one update (");
+            lnv_insp_put_s_(w, m.from);
+            lnv_insp_put_s_(w, " <-> ");
+            lnv_insp_put_s_(w, m.state);
+            lnv_insp_put_c_(w, ')');
+        }
+    }
+    for (pass = 0u; pass < 2u; ++pass) {
+        const char *key = pass == 0u ? "moving" : "inputs";
+        bool first = true;
+        for (i = 0u; i < (pass == 0u ? parts : inputs) && w->err == LNV_OK; ++i) {
+            (void)lnv_ui_inspect_machine_(w->ui, w->em.node, i, &m);
+            if ((pass == 0u ? m.property : m.input) == NULL) continue;
+            if (w->json) {
+                if (first) {
+                    lnv_insp_jkey_(w, fi + 2u, key, true);
+                    lnv_insp_jopen_(w, pass == 0u ? '[' : '{', true);
+                }
+                if (pass == 0u) {
+                    lnv_insp_jcomma_(w, fi + 4u, !first);
+                    lnv_insp_jopen_(w, '{', true);
+                    if (m.target != NULL) lnv_insp_jstr_(w, fi + 6u, "target", m.target, false);
+                    lnv_insp_jstr_(w, fi + 6u, "property", m.property, m.target != NULL);
+                    lnv_insp_jclose_(w, fi + 4u, '}', true);
+                } else {
+                    lnv_insp_jkey_(w, fi + 4u, m.input, !first);
+                }
+            } else {
+                if (first) {
+                    lnv_insp_put_s_(w, "; ");
+                    lnv_insp_put_s_(w, key);
+                    lnv_insp_put_s_(w, ": ");
+                } else {
+                    lnv_insp_put_s_(w, ", ");
+                }
+                if (pass == 0u) {
+                    lnv_insp_put_s_(w, m.target != NULL ? m.target : "self");
+                    lnv_insp_put_c_(w, '.');
+                    lnv_insp_put_s_(w, m.property);
+                } else {
+                    lnv_insp_put_s_(w, m.input);
+                    lnv_insp_put_c_(w, '=');
+                }
+            }
+            if (pass != 0u) lnv_insp_put_prop_val_(w, &none, &m.value);
+            first = false;
+        }
+        if (w->json && !first) lnv_insp_jclose_(w, fi + 2u, pass == 0u ? ']' : '}', true);
+    }
+    if (w->json) lnv_insp_jclose_(w, fi, '}', true);
+}
+
 static LNV_INSP_NOINLINE_ void lnv_insp_emit_text_(LnvInspWriter_ *w)
 {
     bool want_sem = (w->opts.flags & LNV_INSPECT_SNAP_SEMANTICS) != 0u && w->em.have_sem;
@@ -583,7 +682,10 @@ static LNV_INSP_NOINLINE_ void lnv_insp_emit_text_(LnvInspWriter_ *w)
             lnv_insp_put_num_(w, w->sem.base.value, 1000u);
         }
     }
-    if (w->em.node.id != 0u && (w->opts.flags & LNV_INSPECT_SNAP_PROPERTIES) != 0u) lnv_insp_emit_props_(w);
+    if (w->em.node.id != 0u && (w->opts.flags & LNV_INSPECT_SNAP_PROPERTIES) != 0u) {
+        lnv_insp_emit_props_(w);
+        lnv_insp_emit_machine_(w);
+    }
     lnv_insp_put_c_(w, '\n');
 }
 
@@ -614,7 +716,10 @@ static LNV_INSP_NOINLINE_ void lnv_insp_emit_json_(LnvInspWriter_ *w, bool *io_f
         lnv_insp_put_floats_(w, &w->em.bounds.x, 4u, 10u, w->opts.pretty);
     }
     if (want_sem) lnv_insp_emit_states_(w);
-    if (w->em.node.id != 0u && (w->opts.flags & LNV_INSPECT_SNAP_PROPERTIES) != 0u) lnv_insp_emit_props_(w);
+    if (w->em.node.id != 0u && (w->opts.flags & LNV_INSPECT_SNAP_PROPERTIES) != 0u) {
+        lnv_insp_emit_props_(w);
+        lnv_insp_emit_machine_(w);
+    }
 }
 
 /* ---- Recursive Tree Walk -------------------------------------------------------------------- */

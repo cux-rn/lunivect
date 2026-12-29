@@ -919,6 +919,9 @@ typedef struct LnvUiMotionHead_ {
  * bit in its number, so that whoever looks for an animation stops there. */
 #define LNV_UI_MACHINE_SLOT_ 0x80000000u
 
+struct LnvUiMachineBridge_;          /* ui_machine_layout.h */
+struct LnvUiInspectMachine_;
+
 typedef struct LnvUiMachineHooks_ {
     void (*destroy)(LnvUi *ui);
     LnvResult (*step)(LnvUi *ui);
@@ -930,9 +933,8 @@ typedef struct LnvUiMachineHooks_ {
     void (*node_release)(LnvUi *ui, struct LnvUiNode_ *n);  /* now nobody draws it any more */
     /* The style below a machine has changed and wants to go from what is shown to its new value. True: the machine sees to it. */
     bool (*restyle)(LnvUi *ui, struct LnvUiNode_ *n, const LnvUiPropEntry_ *pe, int64_t duration_ns, const LnvEasing *easing);
+    bool (*inspect)(const LnvUi *ui, LnvNode node, uint32_t index, struct LnvUiInspectMachine_ *out);   /* ui_inspect_bridge.h */
 } LnvUiMachineHooks_;
-
-struct LnvUiMachineBridge_;          /* ui_machine_layout.h */
 
 typedef struct LnvUiMachineHead_ {
     const LnvUiMachineHooks_ *hooks;

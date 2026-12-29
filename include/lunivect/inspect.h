@@ -13,7 +13,7 @@ LNV_EXTERN_C_BEGIN
 
 typedef uint32_t LnvInspectSnapshotFlags;
 #define LNV_INSPECT_SNAP_BOUNDS     0x01u /* viewport-space DIP bounds (x, y, w, h) */
-#define LNV_INSPECT_SNAP_PROPERTIES 0x02u /* properties that are set (style, local, binding, animation; not defaults) */
+#define LNV_INSPECT_SNAP_PROPERTIES 0x02u /* properties that are set (style, local, binding, animation; not defaults), and what a state machine is doing */
 #define LNV_INSPECT_SNAP_SEMANTICS  0x04u /* accessible label, value, states, and widget metrics (passwords redacted) */
 #define LNV_INSPECT_SNAP_HIDDEN     0x08u /* include hidden/collapsed nodes and parent-hidden pages */
 #define LNV_INSPECT_SNAP_JSON       0x10u /* emit JSON instead of the default one-line-per-node text format */

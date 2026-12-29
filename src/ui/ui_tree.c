@@ -3357,6 +3357,12 @@ uint8_t lnv_ui_inspect_node_flags_(const LnvUi *ui, LnvNode node)
     return fl;
 }
 
+bool lnv_ui_inspect_machine_(const LnvUi *ui, LnvNode node, uint32_t index, LnvUiInspectMachine_ *out)
+{
+    memset(out, 0, sizeof(*out));
+    return ui->machines != NULL && ui->machines->hooks->inspect(ui, node, index, out);
+}
+
 LnvNode lnv_ui_inspect_popup_at_(const LnvUi *ui, LnvViewportId viewport, uint32_t index)
 {
     LnvNode none;

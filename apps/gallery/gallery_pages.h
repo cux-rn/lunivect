@@ -142,6 +142,9 @@ typedef struct LnvGalleryState {
     LnvNode mot_tab_lines[3];
     LnvNode mot_cover_host;
     LnvNode mot_cover_toggle_btn;
+    LnvNode mot_play_btn, mot_fail_btn, mot_state_text, mot_track; /* what is a state machine each: the button and the track */
+    float mot_drag_x;
+    bool mot_dragging;
     uint32_t mot_next_task_id;
     uint32_t mot_active_tab;
     bool mot_detail_open;

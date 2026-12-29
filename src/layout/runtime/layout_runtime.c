@@ -3397,13 +3397,15 @@ static const LnvMachinePropertyTiming *maker_part_timings_(MachineMaker_ *k, uin
     return list;
 }
 
-/* The names are for people: "#3 pull.distance" in the inspector and in the log. */
+/* The names are for people, in the inspector and in the log: "#3 pull.distance", and for a condition "#4 to armed [pull.held]" - where it
+ * leads and the first path that it looks at. */
 static void maker_input_(MachineMaker_ *k, uint32_t i, LnvMachineInput *out)
 {
     const LnvlSemaDoc *sd = k->sd;
     const LnvlSemaMachInput *si = &sd->mach_inputs[k->sm->input_start + i];
-    const char *path = "";
+    const char *path = "", *to = NULL;
     char *name;
+    uint32_t g;
     if (si->kind == LNVL_MACH_INPUT_TRIGGER) {
         out->name = sd->strings[si->val_or_bcod];
         out->trigger = true;
@@ -3411,9 +3413,15 @@ static void maker_input_(MachineMaker_ *k, uint32_t i, LnvMachineInput *out)
     }
     if (si->is_bind != 0u && sd->bcods[si->val_or_bcod].dep_count > 0u) path = sd->strings[sd->u32_pool[sd->bcods[si->val_or_bcod].dep_start]];
     if (strlen(path) > 100u) path = "";
-    out->name = name = MAKER_NEW_(k, char, 116u);
+    for (g = 0u; to == NULL && si->kind == LNVL_MACH_INPUT_CONDITION && g < k->sm->go_count; ++g) {
+        const LnvlSemaMachGo *go = &sd->mach_gos[k->sm->go_start + g];
+        if (go->when_input == i) to = sd->strings[sd->mach_states[k->sm->state_start + go->to].name_str];
+    }
+    if (to != NULL && strlen(to) > 100u) to = NULL;
+    out->name = name = MAKER_NEW_(k, char, 224u);
     if (name == NULL) return;
-    snprintf(name, 116u, path[0] != '\0' ? "#%u %s" : "#%u", (unsigned)i, path);
+    if (to != NULL) snprintf(name, 224u, path[0] != '\0' ? "#%u to %s [%s]" : "#%u to %s", (unsigned)i, to, path);
+    else snprintf(name, 224u, path[0] != '\0' ? "#%u %s" : "#%u", (unsigned)i, path);
     if (si->kind == LNVL_MACH_INPUT_CONDITION) {
         out->initial = lnv_value_bool(false);
     } else { /* for its type; the value comes with the binding */

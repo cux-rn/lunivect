@@ -8,6 +8,7 @@
  *
  * Handlers of the application run whenever a property changes: after lnv_uima_show_ and lnv_uima_drop_ look everything up again.
  */
+#include "ui_inspect_bridge.h"
 #include "ui_machine_internal.h"
 #include "ui_machine_layout.h"
 #include "../animation/anim_peek.h"
@@ -83,6 +84,8 @@ typedef struct LnvUiMachine_ {
     size_t bytes;
     int64_t entered_ns;
     uint16_t state, go;
+    uint16_t was, by;                    /* for the inspector: the last transition, and the trigger that it has taken */
+    uint8_t how;
     uint16_t fired[LNV_MACHINE_MAX_FIRED];
     uint8_t fired_count;
     bool first;                          /* it has not run yet: what it shows first is there at once */
@@ -842,7 +845,7 @@ static const LnvMachineTr_ *lnv_uima_next_(const LnvUi *ui, const LnvUiMachine_ 
 }
 
 /* There is room for the event. */
-static void lnv_uima_hop_(const LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uint32_t to, uint32_t trigger)
+static void lnv_uima_hop_(const LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uint32_t to, uint32_t trigger, uint8_t how)
 {
     LnvUiMaEvent_ e;
     memset(&e, 0, sizeof(e));
@@ -853,6 +856,9 @@ static void lnv_uima_hop_(const LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in
     e.trigger = (uint16_t)trigger;
     lnv_machine_retain(e.m);
     if (lnv_vec_push(&ms->events, &e) != LNV_OK) lnv_machine_release(e.m);
+    in->was = in->state;
+    in->by = (uint16_t)trigger;
+    in->how = how;
     in->state = (uint16_t)to;
     in->entered_ns = lnv_uima_now_(ui);
 }
@@ -871,7 +877,7 @@ static uint32_t lnv_uima_walk_(const LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine
             const LnvMachineTr_ *t = &m->transitions[i];
             if (t->to == in->go && (t->from == LNV_MACHINE_NONE_ || t->from == before)) *out_by = t;
         }
-        lnv_uima_hop_(ui, ms, in, in->go, LNV_MACHINE_NONE_);
+        lnv_uima_hop_(ui, ms, in, in->go, LNV_MACHINE_NONE_, LNV_UI_INSP_GO_);
         hops++;
     }
     in->go = LNV_MACHINE_NONE_;
@@ -888,7 +894,7 @@ static uint32_t lnv_uima_walk_(const LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine
                 stop = true;
                 break;
             } else {
-                lnv_uima_hop_(ui, ms, in, t->to, trigger);
+                lnv_uima_hop_(ui, ms, in, t->to, trigger, trigger != LNV_MACHINE_NONE_ ? LNV_UI_INSP_TRIGGER_ : t->after_ns != 0 ? LNV_UI_INSP_TIME_ : LNV_UI_INSP_CONDITION_);
                 *out_by = t;
                 hops++;
             }
@@ -1375,9 +1381,35 @@ static void lnv_uima_destroy_(LnvUi *ui)
     lnv_free(ui->alloc, ms, sizeof(*ms), LNV_ALIGNOF(LnvUiMachines_));
 }
 
+static bool lnv_uima_inspect_(const LnvUi *ui, LnvNode node, uint32_t index, struct LnvUiInspectMachine_ *out)
+{
+    const LnvUiMachines_ *ms = lnv_uima_all_(ui);
+    const LnvUiMachine_ *in = lnv_uima_of_(ui, lnv_ui_get_node_(ui, node));
+    const LnvMachine *m;
+    if (in == NULL) return false;
+    m = in->m;
+    out->state = m->states[in->state].name;
+    out->how = in->how;
+    if (in->how != LNV_UI_INSP_BEGIN_) out->from = m->states[in->was].name;
+    if (in->how == LNV_UI_INSP_TRIGGER_) out->trigger = m->inputs[in->by].name;
+    out->stopped = in->stopped;
+    out->since_ns = lnv_uima_now_(ui) - in->entered_ns;
+    out->part_count = m->part_count;
+    out->input_count = m->input_count;
+    if (index < m->part_count && lnv_uima_moving_(ms, in->parts[index].slot) != NULL) {
+        out->target = m->parts[index].target;
+        out->property = m->parts[index].property;
+    }
+    if (index < m->input_count && !m->inputs[index].trigger) {
+        out->input = m->inputs[index].name;
+        lnv_uival_materialize_(ui, &in->inputs[index].val, &out->value);
+    }
+    return true;
+}
+
 static const LnvUiMachineHooks_ lnv_uima_hooks_ = {
     lnv_uima_destroy_, lnv_uima_step_, lnv_uima_needs_frame_, lnv_uima_finish_, lnv_uima_value_, lnv_uima_states_,
-    lnv_uima_node_gone_, lnv_uima_node_release_, lnv_uima_restyle_,
+    lnv_uima_node_gone_, lnv_uima_node_release_, lnv_uima_restyle_, lnv_uima_inspect_,
 };
 
 /* ==== Functions of the application =========================================================== */

@@ -6,6 +6,7 @@
 #include "gallery_pages.h"
 #include "golden.h"
 #include "lnv_test.h"
+#include "lunivect/ui_machine.h"
 #include "test_synth_font.h"
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
@@ -79,6 +80,7 @@ static const GalGoldenCase g_gal_golden_cases[] = {
      1u, false, 0u},
     {"gallery_overlays_dialog_dark_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f,
      false, 2u, false, 0u},
+    {"gallery_motion_100", LNV_GAL_PAGE_MOTION, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_color_100", LNV_GAL_PAGE_COLOR, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_svg_100", LNV_GAL_PAGE_SVG, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_svg_dark_125", LNV_GAL_PAGE_SVG, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, 1.25f, false, 0u, false, 4u},
@@ -1625,6 +1627,119 @@ static void test_gallery_3d_page(void)
     lnv_context_destroy(ctx);
 }
 
+static void gal_mot_frame(LnvUi *ui, LnvUiFrameInfo *fi, int64_t ms)
+{
+    fi->time_ns += ms * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void gal_mot_pointer(LnvUi *ui, const LnvUiFrameInfo *fi, LnvEventType type, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = fi->time_ns;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+}
+
+/* The button with four states and the dot that follows the pointer, each of them a state machine. */
+static void test_gallery_motion_machines(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions go;
+    LnvGalleryState gal;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvNode puck;
+    LnvRect play, fail, track;
+    LnvValue v;
+    float x, last;
+    int i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    memset(&go, 0, sizeof(go));
+    go.initial_page = LNV_GAL_PAGE_MOTION;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &go, &gal) == LNV_OK);
+    fi.width = 960.0f;
+    fi.height = 640.0f;
+    fi.content_scale = 1.0f;
+    gal_mot_frame(ui, &fi, 16);
+    play = lnv_node_window_bounds(ui, gal.mot_play_btn);
+    fail = lnv_node_window_bounds(ui, gal.mot_fail_btn);
+    track = lnv_node_window_bounds(ui, gal.mot_track);
+    LNV_REQUIRE(play.w > 0.0f && fail.w > 0.0f && track.w > 0.0f);
+    LNV_CHECK(strcmp(lnv_node_machine_state(ui, gal.mot_play_btn), "paused") == 0);
+
+#define GAL_CLICK(r) \
+    do { \
+        gal_mot_pointer(ui, &fi, LNV_EVENT_POINTER_DOWN, (r).x + (r).w * 0.5f, (r).y + (r).h * 0.5f); \
+        gal_mot_pointer(ui, &fi, LNV_EVENT_POINTER_UP, (r).x + (r).w * 0.5f, (r).y + (r).h * 0.5f); \
+        gal_mot_frame(ui, &fi, 16); \
+    } while (0)
+#define GAL_STATE(name) \
+    do { \
+        gal_mot_frame(ui, &fi, 0); \
+        LNV_CHECK(strcmp(lnv_node_machine_state(ui, gal.mot_play_btn), name) == 0); \
+        LNV_CHECK(strcmp(lnv_node_get_string(ui, gal.mot_state_text, LNV_PROP_TEXT, NULL), name) == 0); \
+    } while (0)
+    GAL_CLICK(fail); /* it does not load: nothing happens */
+    GAL_STATE("paused");
+    GAL_CLICK(play);
+    GAL_STATE("loading");
+    GAL_CLICK(play);
+    GAL_STATE("paused");
+    GAL_CLICK(play);
+    gal_mot_frame(ui, &fi, 950);
+    GAL_STATE("playing");
+    GAL_CLICK(play);
+    GAL_STATE("paused");
+    GAL_CLICK(play);
+    GAL_CLICK(fail);
+    GAL_STATE("failed");
+    gal_mot_frame(ui, &fi, 1550);
+    GAL_STATE("paused");
+#undef GAL_CLICK
+#undef GAL_STATE
+
+    puck = lnv_ui_find(ui, gal.mot_track, "puck");
+    x = track.x + track.w * 0.5f;
+    gal_mot_pointer(ui, &fi, LNV_EVENT_POINTER_DOWN, x, track.y + 20.0f);
+    gal_mot_frame(ui, &fi, 16);
+    for (i = 1; i <= 6; ++i) {
+        gal_mot_pointer(ui, &fi, LNV_EVENT_POINTER_MOVE, x + 10.0f * (float)i, track.y + 20.0f);
+        gal_mot_frame(ui, &fi, 16);
+    }
+    LNV_CHECK_OK(lnv_node_get(ui, puck, LNV_PROP_TRANSLATE_X, &v));
+    LNV_CHECK_NEAR(v.u.f, 60.0f, 0.001f);
+    gal_mot_pointer(ui, &fi, LNV_EVENT_POINTER_UP, x + 60.0f, track.y + 20.0f);
+    gal_mot_frame(ui, &fi, 16);
+    gal_mot_frame(ui, &fi, 16);
+    LNV_CHECK_OK(lnv_node_get(ui, puck, LNV_PROP_TRANSLATE_X, &v));
+    last = v.u.f;
+    LNV_CHECK(last > 60.0f); /* on with the speed of the hand, before it comes back */
+    for (i = 0; i < 200; ++i) gal_mot_frame(ui, &fi, 16);
+    LNV_CHECK_OK(lnv_node_get(ui, puck, LNV_PROP_TRANSLATE_X, &v));
+    LNV_CHECK(v.u.f == 0.0f);
+
+    LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_OVERVIEW));
+    LNV_CHECK(gal.mot_play_btn.id == 0u && gal.mot_track.id == 0u);
+    LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_MOTION));
+    LNV_CHECK(gal.mot_play_btn.id != 0u);
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void test_gallery_motion_page_smoke(void)
 {
     LnvContext *ctx = NULL;
@@ -1714,6 +1829,7 @@ LNV_TEST_SUITE(gallery_all) = {
     {"app.gallery.header_nav_and_accent_polish", test_gallery_header_nav_and_accent_polish},
     {"app.gallery.workbench_page", test_gallery_workbench_page},
     {"app.gallery.motion_page_smoke", test_gallery_motion_page_smoke},
+    {"app.gallery.motion_machines", test_gallery_motion_machines},
     {"app.gallery.color_page", test_gallery_color_page},
     {"app.gallery.3d_page", test_gallery_3d_page},
     {"app.gallery.svg_page", test_gallery_svg_page},

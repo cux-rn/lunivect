@@ -175,6 +175,25 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Ext::Viewport3D AND TARGET Lunivect
     lnv_apply_defaults(model-viewer)
 endif()
 
+# machine-demo: a play button, pull to refresh, a like and a submit button, each a state machine in a layout (RFC-0058). For looking at;
+# not a test. The layout is in the program: embed.cmake writes it as an array.
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET SDL3::SDL3-static AND NOT ANDROID)
+    set(_machine_demo "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo")
+    set(_machine_inc "${CMAKE_CURRENT_BINARY_DIR}/machine-demo-gen/machine-demo.lnvl.inc")
+    add_custom_command(OUTPUT "${_machine_inc}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/machine-demo-gen"
+        COMMAND "${CMAKE_COMMAND}" "-DIN=${_machine_demo}/machine-demo.lnvl" "-DOUT=${_machine_inc}" -P "${_machine_demo}/embed.cmake"
+        DEPENDS "${_machine_demo}/machine-demo.lnvl" "${_machine_demo}/embed.cmake"
+        VERBATIM)
+    add_executable(machine-demo machine-demo/main.c "${_machine_inc}")
+    target_include_directories(machine-demo PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/machine-demo-gen")
+    target_link_libraries(machine-demo PRIVATE Lunivect::App Lunivect::Layout)
+    if(NOT WIN32)
+        target_link_libraries(machine-demo PRIVATE m)
+    endif()
+    lnv_apply_defaults(machine-demo)
+endif()
+
 # layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
 if(TARGET Lunivect::Layout)
     add_executable(layout-demo layout-demo/main.c)
