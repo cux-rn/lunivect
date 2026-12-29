@@ -1,0 +1,255 @@
+/*
+ * The device-test on iOS: see device.h. Manual reference counting, as in src/platform/backend_ios.m (ADR-0012).
+ * SPDX-License-Identifier: MIT
+ */
+#include "device.h"
+
+#include "lunivect/folders.h"
+
+#import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIKit.h>
+
+#include <execinfo.h>
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+static UIView *dt_view(const LnvPlatformWindow *window)
+{
+    LnvNativeSurface s;
+    memset(&s, 0, sizeof(s));
+    if (lnv_platform_window_native_surface(window, &s) != LNV_OK || s.kind != LNV_NATIVE_SURFACE_UIKIT) return nil;
+    return (UIView *)s.window;
+}
+
+static void dt_copy(char *out, size_t cap, NSString *text)
+{
+    if (text == nil || ![text getCString:out maxLength:cap encoding:NSUTF8StringEncoding]) out[0] = '\0';
+}
+
+/* ==== What it is ============================================================================== */
+
+void dt_device_read(DtDevice *out)
+{
+    UIScreen *screen = [UIScreen mainScreen];
+    NSProcessInfo *process = [NSProcessInfo processInfo];
+    UIDevice *device = [UIDevice currentDevice];             /* its `name` is what the user has called it: not that */
+    const char *simulated = getenv("SIMULATOR_MODEL_IDENTIFIER");
+    struct utsname u;                                         /* neither is u.nodename */
+    memset(out, 0, sizeof(*out));
+    if (simulated != NULL) {
+        dt_copy(out->model, sizeof(out->model), [NSString stringWithFormat:@"%s（模拟器）", simulated]);
+    } else if (uname(&u) == 0) {
+        dt_copy(out->model, sizeof(out->model), [NSString stringWithUTF8String:u.machine]);
+    }
+    dt_copy(out->system, sizeof(out->system), [NSString stringWithFormat:@"%@ %@", device.systemName, device.systemVersion]);
+    dt_copy(out->gamut, sizeof(out->gamut), screen.traitCollection.displayGamut == UIDisplayGamutP3 ? @"P3" : @"sRGB");
+    dt_copy(out->build, sizeof(out->build), [[NSBundle mainBundle] objectForInfoDictionaryKey:@"LNVCommit"]);
+    out->pixel_w = (uint32_t)screen.nativeBounds.size.width;
+    out->pixel_h = (uint32_t)screen.nativeBounds.size.height;
+    out->scale = (float)screen.nativeScale;
+    out->max_fps = (uint32_t)screen.maximumFramesPerSecond;
+    if (@available(iOS 16.0, *)) out->headroom = (float)screen.potentialEDRHeadroom;
+    out->low_power = process.lowPowerModeEnabled;
+    switch (process.thermalState) {
+    case NSProcessInfoThermalStateNominal: dt_copy(out->heat, sizeof(out->heat), @"正常"); break;
+    case NSProcessInfoThermalStateFair: dt_copy(out->heat, sizeof(out->heat), @"微热"); break;
+    case NSProcessInfoThermalStateSerious: dt_copy(out->heat, sizeof(out->heat), @"热"); break;
+    default: dt_copy(out->heat, sizeof(out->heat), @"过热"); break;
+    }
+}
+
+LnvResult dt_device_documents(LnvStrBuf *out)
+{
+    return lnv_folder_path(NULL, LNV_FOLDER_DOCUMENTS, NULL, out);
+}
+
+LnvResult dt_device_share(const LnvPlatformWindow *window, const char *path)
+{
+    UIView *view = dt_view(window);
+    UIViewController *from = view.window.rootViewController;
+    UIActivityViewController *sheet;
+    NSURL *file = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    if (from == nil) return LNV_ERR_UNSUPPORTED;
+    if (from.presentedViewController != nil) return LNV_OK;  /* pressed twice */
+    sheet = [[UIActivityViewController alloc] initWithActivityItems:[NSArray arrayWithObject:file] applicationActivities:nil];
+    /* On an iPad it hangs at a place of the view, and the system throws without one. */
+    sheet.popoverPresentationController.sourceView = view;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds), 1.0, 1.0);
+    sheet.popoverPresentationController.permittedArrowDirections = 0;
+    [from presentViewController:sheet animated:YES completion:nil];
+    [sheet release];
+    return LNV_OK;
+}
+
+/* ==== When it crashes ========================================================================= */
+
+static int g_dt_fd = -1;
+static intptr_t g_dt_slide;
+
+static void dt_put(const char *text) { (void)!write(g_dt_fd, text, strlen(text)); }
+
+static void dt_put_hex(uintptr_t v)
+{
+    char text[20];
+    uint32_t i = sizeof(text) - 1u;
+    text[i] = '\0';
+    do {
+        text[--i] = "0123456789abcdef"[v & 15u];
+        v >>= 4u;
+    } while (v != 0u);
+    dt_put(" 0x");
+    dt_put(text + i);
+}
+
+/* Only write(): the program is broken. The addresses are as in the file of the program: `atos -o device-test.dSYM <address>` names them. */
+static void dt_on_signal(int number)
+{
+    void *at[40];
+    char digits[3];
+    int i, n;
+    digits[0] = (char)('0' + number / 10 % 10);
+    digits[1] = (char)('0' + number % 10);
+    digits[2] = '\0';
+    dt_put("\n崩溃：信号 ");
+    dt_put(digits);
+    n = backtrace(at, 40);
+    for (i = 0; i < n; ++i) dt_put_hex((uintptr_t)at[i] - (uintptr_t)g_dt_slide);
+    dt_put("\n");
+    (void)raise(number);                                     /* the handler is gone (SA_RESETHAND): now it ends, and iOS writes its own report */
+}
+
+static void dt_on_exception(NSException *e)
+{
+    dt_put("\n崩溃：");
+    dt_put(e.name.UTF8String != NULL ? e.name.UTF8String : "?");
+    dt_put("：");
+    dt_put(e.reason.UTF8String != NULL ? e.reason.UTF8String : "?");
+    for (NSNumber *n in e.callStackReturnAddresses) dt_put_hex((uintptr_t)n.unsignedLongLongValue - (uintptr_t)g_dt_slide);
+    dt_put("\n");
+}
+
+void dt_device_catch_crashes(const char *path)
+{
+    static const int numbers[] = {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGTRAP, SIGFPE, SIGSYS};
+    static unsigned char other_stack[64u * 1024u];           /* the own one may be what is full */
+    stack_t st;
+    struct sigaction a;
+    size_t i;
+    g_dt_fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (g_dt_fd < 0) return;
+    g_dt_slide = _dyld_get_image_vmaddr_slide(0);
+    memset(&st, 0, sizeof(st));
+    st.ss_sp = other_stack;
+    st.ss_size = sizeof(other_stack);
+    (void)sigaltstack(&st, NULL);
+    memset(&a, 0, sizeof(a));
+    a.sa_handler = dt_on_signal;
+    a.sa_flags = (int)SA_RESETHAND | SA_ONSTACK;
+    (void)sigemptyset(&a.sa_mask);
+    for (i = 0u; i < sizeof(numbers) / sizeof(numbers[0]); ++i) (void)sigaction(numbers[i], &a, NULL);
+    NSSetUncaughtExceptionHandler(dt_on_exception);
+}
+
+/* ==== For --self-test ========================================================================= */
+
+LnvResult dt_device_turn(const LnvPlatformWindow *window, bool landscape)
+{
+    UIWindowScene *scene = dt_view(window).window.windowScene;
+    if (scene == nil) return LNV_ERR_UNSUPPORTED;
+    if (@available(iOS 16.0, *)) {
+        UIWindowSceneGeometryPreferencesIOS *to = [[UIWindowSceneGeometryPreferencesIOS alloc]
+            initWithInterfaceOrientations:landscape ? UIInterfaceOrientationMaskLandscapeRight : UIInterfaceOrientationMaskPortrait];
+        [scene requestGeometryUpdateWithPreferences:to errorHandler:^(NSError *error) {
+            fprintf(stderr, "the window is not turned: %s\n", error.localizedDescription.UTF8String);
+        }];
+        [to release];
+        return LNV_OK;
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
+/* A finger that is nowhere: what a view asks a UITouch for is answered here. */
+@interface DtTouch : UITouch {
+@public
+    CGPoint _at;
+    NSTimeInterval _when;
+    UITouchPhase _how;
+}
+@end
+@implementation DtTouch
+- (CGPoint)locationInView:(UIView *)view { LNV_UNUSED(view); return _at; }
+- (CGPoint)preciseLocationInView:(UIView *)view { LNV_UNUSED(view); return _at; }
+- (NSTimeInterval)timestamp { return _when; }
+- (UITouchPhase)phase { return _how; }
+- (UITouchType)type { return UITouchTypeDirect; }
+- (CGFloat)force { return 0.0; }
+- (CGFloat)maximumPossibleForce { return 0.0; }
+@end
+
+@interface DtTouchEvent : UIEvent {
+@public
+    NSArray<NSArray<UITouch *> *> *_places;                  /* of finger i; borrowed */
+    NSArray<UITouch *> *_fingers;
+}
+@end
+@implementation DtTouchEvent
+- (NSArray<UITouch *> *)coalescedTouchesForTouch:(UITouch *)touch
+{
+    const NSUInteger i = [_fingers indexOfObjectIdenticalTo:touch];
+    return i != NSNotFound && i < _places.count ? [_places objectAtIndex:i] : nil;
+}
+- (UIKeyModifierFlags)modifierFlags { return 0; }
+- (UIEventButtonMask)buttonMask { return 0; }
+@end
+
+LnvResult dt_device_touch(const LnvPlatformWindow *window, uint32_t what, const LnvVec2 *at, uint32_t count)
+{
+    static DtTouch *finger[DT_TOUCHES];
+    static NSTimeInterval clock;
+    UIView *view = dt_view(window);
+    NSMutableArray *fingers = [NSMutableArray array], *places = [NSMutableArray array];
+    DtTouchEvent *event;
+    uint32_t i, k;
+    if (view == nil || count == 0u || count > DT_TOUCHES) return LNV_ERR_UNSUPPORTED;
+    /* A movement of a third of a second that has just been: everything of it is told at once. */
+    if (what == DT_TOUCH_DOWN) clock = CACurrentMediaTime() - 0.4;
+    for (i = 0u; i < count; ++i) {
+        NSMutableArray *all = [NSMutableArray array];
+        CGPoint before;
+        if (finger[i] == nil) finger[i] = [[DtTouch alloc] init];
+        before = finger[i]->_at;
+        if (what == DT_TOUCH_MOVE) {
+            for (k = 1u; k <= 4u; ++k) {
+                DtTouch *place = [[DtTouch alloc] init];
+                place->_at = CGPointMake(before.x + (at[i].x - before.x) * k / 4.0, before.y + (at[i].y - before.y) * k / 4.0);
+                place->_when = clock + k / 240.0;
+                place->_how = UITouchPhaseMoved;
+                [all addObject:place];
+                [place release];
+            }
+        }
+        finger[i]->_at = CGPointMake(at[i].x, at[i].y);
+        finger[i]->_when = clock + (what == DT_TOUCH_DOWN ? 0.0 : 4.0 / 240.0);
+        finger[i]->_how = what == DT_TOUCH_DOWN ? UITouchPhaseBegan : what == DT_TOUCH_MOVE ? UITouchPhaseMoved
+                          : what == DT_TOUCH_UP ? UITouchPhaseEnded : UITouchPhaseCancelled;
+        [fingers addObject:finger[i]];
+        [places addObject:all];
+    }
+    if (what != DT_TOUCH_DOWN) clock += 4.0 / 240.0;
+    event = [[DtTouchEvent alloc] init];
+    event->_places = places;
+    event->_fingers = fingers;
+    switch (what) {
+    case DT_TOUCH_DOWN: [view touchesBegan:[NSSet setWithArray:fingers] withEvent:event]; break;
+    case DT_TOUCH_MOVE: [view touchesMoved:[NSSet setWithArray:fingers] withEvent:event]; break;
+    case DT_TOUCH_UP: [view touchesEnded:[NSSet setWithArray:fingers] withEvent:event]; break;
+    default: [view touchesCancelled:[NSSet setWithArray:fingers] withEvent:event]; break;
+    }
+    [event release];
+    return LNV_OK;
+}

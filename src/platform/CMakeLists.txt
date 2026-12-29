@@ -23,13 +23,14 @@ set(LNV_PLATFORM_SOURCES
     collate.c
     raw_input.c
     window_color.c
+    mobile_window.c
     backend_host.c)
 if(WIN32)
     list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c win32_formats.c win32_ole.c clipboard_win32.c clipboard_offer_win32.c drop_in_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c trash_win32.c)
 elseif(ANDROID)
     list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c date_style_android.c collate_android.c fs_watch_stub.c)
 elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c)
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c backend_ios.m)
 elseif(APPLE)
     list(APPEND LNV_PLATFORM_SOURCES fs_watch_macos.c trash_macos.c)
 elseif(UNIX)
@@ -65,7 +66,8 @@ function(lnv_platform_setup target sdl_link)
     elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
         target_link_libraries(${target} PRIVATE "-framework CoreServices" "-framework CoreFoundation" "-framework Foundation" "-lobjc")
     elseif(APPLE)
-        target_link_libraries(${target} PRIVATE "-framework CoreFoundation")
+        target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_IOS=1)
+        target_link_libraries(${target} PRIVATE "-framework CoreFoundation" "-framework Foundation" "-framework QuartzCore" "-framework UIKit" "-lobjc")
     endif()
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)

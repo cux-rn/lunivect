@@ -89,8 +89,13 @@ static void test_form(void)
 #if defined(__ANDROID__)
         LNV_CHECK_EQ_INT(r, folder <= LNV_FOLDER_TEMP ? LNV_ERR_INVALID_ARGUMENT : LNV_ERR_UNSUPPORTED);
 #else
+#  if defined(LNV_PLATFORM_IOS)
+        const bool none = folder == LNV_FOLDER_DESKTOP || (folder >= LNV_FOLDER_DOWNLOADS && folder <= LNV_FOLDER_VIDEOS);
+        LNV_CHECK_EQ_INT(r, none ? LNV_ERR_UNSUPPORTED : LNV_OK);
+#  else
         const bool of_user = folder > LNV_FOLDER_HOME && folder < LNV_FOLDER_PROGRAM;
         if (r != LNV_OK && !(of_user && r == LNV_ERR_NOT_FOUND)) lnv_test_failf(__FILE__, __LINE__, "folder %u: %s", (unsigned)folder, lnv_result_name(r));
+#  endif
 #endif
         if (r != LNV_OK) {
             LNV_CHECK(dir_is(&out, ""));
@@ -207,8 +212,11 @@ static void test_in_home(void)
 {
     static const struct { LnvFolder folder; const char *behind; } rows[] = {
         {LNV_FOLDER_CONFIG, "/Library/Application Support/" APP}, {LNV_FOLDER_DATA, "/Library/Application Support/" APP}, {LNV_FOLDER_CACHE, "/Library/Caches/" APP},
-        {LNV_FOLDER_HOME, ""}, {LNV_FOLDER_DESKTOP, "/Desktop"}, {LNV_FOLDER_DOCUMENTS, "/Documents"}, {LNV_FOLDER_DOWNLOADS, "/Downloads"},
-        {LNV_FOLDER_MUSIC, "/Music"}, {LNV_FOLDER_PICTURES, "/Pictures"}, {LNV_FOLDER_VIDEOS, "/Movies"}};
+#  if !defined(LNV_PLATFORM_IOS)
+        {LNV_FOLDER_DESKTOP, "/Desktop"}, {LNV_FOLDER_DOWNLOADS, "/Downloads"},
+        {LNV_FOLDER_MUSIC, "/Music"}, {LNV_FOLDER_PICTURES, "/Pictures"}, {LNV_FOLDER_VIDEOS, "/Movies"},
+#  endif
+        {LNV_FOLDER_HOME, ""}, {LNV_FOLDER_DOCUMENTS, "/Documents"}};
     LnvStrBuf home, out;
     size_t i;
     lnv_strbuf_init(&home, NULL);

@@ -11,6 +11,7 @@ LNV_DECLARE_SUITE(app_menu)
 LNV_DECLARE_SUITE(app_menu_windows)
 LNV_DECLARE_SUITE(app_material)
 LNV_DECLARE_SUITE(app_color)
+LNV_DECLARE_SUITE(app_ios)
 
 static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(app),
@@ -19,6 +20,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(app_menu_windows),
     LNV_SUITE_REF(app_material),
     LNV_SUITE_REF(app_color),
+    LNV_SUITE_REF(app_ios),
 };
 
 int main(int argc, char **argv)

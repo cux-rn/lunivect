@@ -649,6 +649,7 @@ void lnv_platform_window_bump_focus_edit_gen_(LnvPlatformWindow *window);
 uint64_t lnv_platform_window_focus_edit_gen_(const LnvPlatformWindow *window);
 bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t *out_gen);
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform);
+LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);   /* never AUTO */
 bool lnv_platform_in_callback_(const LnvPlatform *p);   /* it cannot be destroyed now */
 bool lnv_platform_in_drag_(const LnvPlatform *p);       /* Windows runs DoDragDrop, and waits for everything that we do in there */
 /* Internal quiet probe for LnvApp startup (not LNV_API): returns true when a window-independent
@@ -809,6 +810,9 @@ LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_ANDROID)
 typedef void (*LnvAndroidMainFn_)(void *game_activity, const void *saved_state, size_t saved_state_size);
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
+#endif
+#if defined(LNV_PLATFORM_HAS_IOS)
+LnvResult lnv_platform_ios_init_(LnvPlatform *p);
 #endif
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);

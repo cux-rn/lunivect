@@ -139,7 +139,7 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
 - **Node syntax**: `{ WidgetType; prop = value; onClick = "handlerName"; { ChildType; ... }; }` (semicolons or commas separate items).
 - **Attached properties**: Use bracketed string keys: `["Grid.row"] = 0`, `["Grid.column"] = 1`, `["Dock.side"] = "top"`, `["SplitView.size"] = 260`, `["TabView.title"] = "Audio"`.
 - **Length units**: bare number (`24` = `24dp`), `"120dp"`, `"100%"`, `"16px"`, `"1.5em"`, `"auto"`, `"wrap"`, `"fill"`.
-- **Thickness / CornerRadii**: number (`8`), 2-tuple (`{ 8, 12 }` = vertical/horizontal), 4-tuple (`{ top, right, bottom, left }`), or named table (`{ left = 8, top = 4, right = 8, bottom = 4 }`).
+- **Thickness / CornerRadii**: number (`8`), 2-tuple (`{ 8, 12 }` = horizontal/vertical), 4-tuple (`{ left, top, right, bottom }`), or named table (`{ left = 8, top = 4, right = 8, bottom = 4 }`).
 - **Colors**: `"#RGB"`, `"#RGBA"`, `"#RRGGBB"`, `"#RRGGBBAA"`, or `{ r, g, b, a }` (`0..255`). Colors beyond sRGB: `"color(display-p3 1 0.45 0.1)"`, `"oklch(0.72 0.19 45)"`, with ` / 0.5` for the alpha; plain numbers only. An ordinary window shows the nearest sRGB color.
 - **7 Intrinsics**:
   - `bind "expr"` or `bind { "expr", mode = "twoway", fallback = "N/A" }` — reactive bytecode binding (whitelisted pure functions: `if`, `fmt`, `len`, `upper`, `lower`, `trim`, `clamp`, `min`, `max`, `round`, `floor`, `ceil`, `time`, `bytes`; operators: `+ - * / % == != < <= > >= and or not ..`; paths up to 16 segments / 256 B; at most 1 dynamic subscript `tracks[idx].title`).
@@ -1191,7 +1191,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `inspect` | `lunivect/inspect.h` | 1 | 2 |
 | `layout` | `lunivect/layout.h` | 22 | 12 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 72 | 58 |
-| `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 127 | 68 |
+| `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`, `lunivect/platform_ios.h` | 128 | 70 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 105 | 58 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 34 | 13 |

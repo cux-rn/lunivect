@@ -1,0 +1,52 @@
+/*
+ * What only the system knows, and what only the system can do. device_ios.m does it; device_other.c is for every other system, where the
+ * program is there to be compiled and to look at.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_EXAMPLE_DEVICE_TEST_DEVICE_H
+#define LUNIVECT_EXAMPLE_DEVICE_TEST_DEVICE_H
+
+#include "lunivect/core.h"
+#include "lunivect/platform.h"
+
+LNV_EXTERN_C_BEGIN
+
+/* The kind of device, never this one: no name, no number of it, nothing of the network (the report goes to other people). */
+typedef struct DtDevice {
+    char model[64];              /* "iPhone17,1"; "" where it is not known */
+    char system[64];             /* "iOS 26.1" */
+    char gamut[32];              /* "P3", "sRGB" */
+    char build[48];              /* which build of this program it is: the commit */
+    char heat[16];               /* how warm it is: it slows down when it is */
+    uint32_t pixel_w, pixel_h;   /* of the screen as it is built in */
+    float scale;
+    uint32_t max_fps;            /* 0: not known */
+    float headroom;              /* how many times as bright as white it can be at most; 0: not known */
+    bool low_power;              /* the user has turned it on: the display is at 60 then */
+} DtDevice;
+
+void dt_device_read(DtDevice *out);
+/* The folder that the user sees. */
+LnvResult dt_device_documents(LnvStrBuf *out);
+/* The system's sheet for sending a file. What the user does with it is not told. */
+LnvResult dt_device_share(const LnvPlatformWindow *window, const char *path);
+/* From now on a crash writes what is known of it into the file `path`. */
+void dt_device_catch_crashes(const char *path);
+
+/* ==== For --self-test ========================================================================= */
+
+/* Turn the window; it takes a moment. LNV_ERR_UNSUPPORTED: this system cannot. */
+LnvResult dt_device_turn(const LnvPlatformWindow *window, bool landscape);
+#define DT_TOUCH_DOWN 0u
+#define DT_TOUCH_MOVE 1u
+#define DT_TOUCH_UP 2u
+#define DT_TOUCH_CANCEL 3u
+#define DT_TOUCHES 2u
+/*
+ * Fingers of the system's on the window, as UIKit gives them to its view. Finger i is at at[i], in DIP of the window. A move has four
+ * places for each finger, on the way from where it was: a display of 60 with a sensor of 240 does that.
+ */
+LnvResult dt_device_touch(const LnvPlatformWindow *window, uint32_t what, const LnvVec2 *at, uint32_t count);
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_EXAMPLE_DEVICE_TEST_DEVICE_H */

@@ -1,0 +1,37 @@
+/*
+ * The device-test on a system that is not a phone: the pages can be looked at, and what only a phone has says so. See device.h.
+ * SPDX-License-Identifier: MIT
+ */
+#include "device.h"
+
+#include <string.h>
+
+void dt_device_read(DtDevice *out) { memset(out, 0, sizeof(*out)); }
+
+/* Where the program was started: there is no folder that belongs to it. */
+LnvResult dt_device_documents(LnvStrBuf *out) { return lnv_strbuf_append_cstr(out, "."); }
+
+LnvResult dt_device_share(const LnvPlatformWindow *window, const char *path)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+void dt_device_catch_crashes(const char *path) { LNV_UNUSED(path); }
+
+LnvResult dt_device_turn(const LnvPlatformWindow *window, bool landscape)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(landscape);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult dt_device_touch(const LnvPlatformWindow *window, uint32_t what, const LnvVec2 *at, uint32_t count)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(what);
+    LNV_UNUSED(at);
+    LNV_UNUSED(count);
+    return LNV_ERR_UNSUPPORTED;
+}

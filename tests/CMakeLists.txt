@@ -701,7 +701,7 @@ endif()
 if(TARGET Lunivect::Platform)
     add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
         platform/test_clip_formats.c platform/test_clip_offer.c
-        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c platform/test_window_color.c unit/files_fixture.c
+        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c platform/test_window_color.c platform/test_mobile_window.c unit/files_fixture.c
         unit/lnv_test_runner.c unit/no_drag_win32.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
@@ -745,6 +745,8 @@ if(TARGET Lunivect::Platform)
     set_tests_properties(platform.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME platform.window_color COMMAND lnv_platform_tests color.)
     set_tests_properties(platform.window_color PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME platform.mobile COMMAND lnv_platform_tests mobile.)
+    set_tests_properties(platform.mobile PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME platform.collate COMMAND lnv_platform_tests platform.collate.)
     set_tests_properties(platform.collate PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.hotkeys COMMAND lnv_platform_tests platform.hotkeys.)
@@ -1214,7 +1216,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c gpu/test_backend.c
+        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c app/test_app_ios.c gpu/test_backend.c
         unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
@@ -1238,6 +1240,8 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.window_color COMMAND lnv_app_tests color.)   # no window
     set_tests_properties(app.window_color PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.ios COMMAND lnv_app_tests app.ios.)   # no window, on every system
+    set_tests_properties(app.ios PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
     set_tests_properties(app.single_instance PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
@@ -1723,6 +1727,10 @@ if(TARGET lnv_miniaudio)
     endif()
     if(APPLE)
         target_link_libraries(lnv_deps_audio_tests PRIVATE "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+        if(IOS)
+            set_source_files_properties(deps/test_audio_deps.c PROPERTIES COMPILE_OPTIONS "-x;objective-c")
+            target_link_libraries(lnv_deps_audio_tests PRIVATE "-framework AVFoundation" "-framework Foundation" "-lobjc")
+        endif()
     elseif(UNIX AND NOT ANDROID)
         find_package(Threads REQUIRED)
         target_link_libraries(lnv_deps_audio_tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
@@ -1841,7 +1849,8 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_text.h")
     endif()
     if(LNV_ENABLE_APP)
-        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/app.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/platform_ios.h")
     endif()
     if(LNV_ENABLE_UI)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui.h")

@@ -49,10 +49,11 @@ typedef struct LnvClipboardItem {
 } LnvClipboardItem;
 
 typedef uint32_t LnvPlatformBackend;
-#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, Android on Android, otherwise host */
+#define LNV_PLATFORM_BACKEND_AUTO 0u   /* SDL3 where it is built, Android on Android, iOS on iOS, otherwise host */
 #define LNV_PLATFORM_BACKEND_SDL3 1u
 #define LNV_PLATFORM_BACKEND_HOST 2u
 #define LNV_PLATFORM_BACKEND_ANDROID 3u /* AGDK GameActivity + GameTextInput (RFC-0025 §2.1) */
+#define LNV_PLATFORM_BACKEND_IOS 4u     /* UIKit + CAMetalLayer, in a program that starts with lnv_ios_main (RFC-0025 §2.1, §3.1.2) */
 
 /* LnvSystemCursor and LnvWindowHit are defined in lunivect/core/event.h (included via core.h). */
 

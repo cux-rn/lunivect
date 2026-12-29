@@ -691,6 +691,8 @@ class CheckRepoTest(unittest.TestCase):
     def test_ext_modules(self):
         # Each header and each folder below ext/ is a module of its own.
         self.assertEqual(check_repo.header_module("ext/model_import.h"), "ext_model_import")
+        self.assertEqual(check_repo.header_module("platform_ios.h"), "app")
+        self.assertEqual(check_repo.header_module("platform_android.h"), "platform")
         self.assertEqual(check_repo.owner_of(("include", "lunivect", "ext", "model_import.h")), ("ext_model_import", None))
         self.assertEqual(check_repo.owner_of(("src", "ext", "unknown_sub", "foo.c")), ("ext_unknown_sub", None))
 

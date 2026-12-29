@@ -9,6 +9,12 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- iOS (`T7-IOS-01`, RFC-0025, experimental; runs in the simulator, not tried on a device):
+  - Added `lnv_ios_main` in `lunivect/platform_ios.h`, and the backend behind it: a window with a `CAMetalLayer`, touches with all the points that the display has skipped, safe area, rotation, split view, back and foreground, memory warnings. Nothing is drawn while nothing changes. `docs/guides/08-ios.md` shows a whole program.
+  - Not there yet: typing, clipboard, files, haptics, sound sessions, VoiceOver. These functions return `LNV_ERR_UNSUPPORTED`.
+  - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
+- Android: `LnvDisplayInfo.usable_bounds` leaves out the safe area, as documented, and a window that is created while the application has the focus gets `LNV_EVENT_WINDOW_FOCUS_GAINED`.
+- `SKILL.md`: the order of the four numbers of a `Thickness` was wrong; it is left, top, right, bottom.
 - SVG icons and pictures (`T6-PAR-11`, RFC-0056, ADR-0023, experimental):
   - Added `lunivect/drawing.h`: `LnvDrawing`, a picture of shapes that is sharp at any size and has no pixels, with `lnv_drawing_create`, `lnv_canvas_draw_drawing` and `lnv_render2d_image_from_drawing` for whatever takes an image. Its data comes from an `.svg` file. Pictures with stretched gradients, with dashes or with masks need `lnv_drawing_part_fills`, `_strokes` or `_masks`, each with shaders of its own, so that a program has only those that its pictures use; `svgc` writes them down.
   - Added the tool `svgc` and the CMake function `lnv_add_svg`: `.svg` files become a part of the program while it is built, without a reader for XML in it. The build stops at what Lunivect does not draw (text, filters, patterns, markers ...) and says in which line; `ALLOW` lets it pass.

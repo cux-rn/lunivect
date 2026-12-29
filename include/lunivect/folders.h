@@ -33,7 +33,8 @@ typedef uint32_t LnvFolder;
  * Path of a well-known folder: absolute, with '/', none at the end. The folder may not exist yet; before writing to
  * CONFIG, DATA or CACHE call lnv_fs_make_dir with LNV_FS_PARENTS | LNV_FS_PRIVATE.
  * Linux: DESKTOP to VIDEOS are what the user has set in user-dirs.dirs. Android has CONFIG, DATA, CACHE and TEMP only;
- * use a file dialog for the files of the user.
+ * use a file dialog for the files of the user. iOS has those, PROGRAM, and HOME and DOCUMENTS of the application alone: the
+ * user sees DOCUMENTS in "Files" if the Info.plist allows it (UIFileSharingEnabled, LSSupportsOpeningDocumentsInPlace).
  * @thread any-thread (Android: platform-thread)
  * @param platform Needed on Android only; may be NULL elsewhere.
  * @param app_id   As in LnvSingleInstanceDesc ("com.example.player"): 1 to 128 letters, digits, '.', '_' and '-', no '.' at

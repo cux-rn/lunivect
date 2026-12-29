@@ -257,6 +257,14 @@ typedef struct LnvAudioRouteEventData {
                                  LnvIosInitFn init_fn, LnvIosShutdownFn shutdown_fn, void *user);
   ```
 - **`lnv_app_run` 在 iOS 上的行为**：在 iOS 平台上调用 `lnv_app_run(app)` **直接返回 `LNV_ERR_UNSUPPORTED`**，并通过 `lnv_context_last_error` 说明原因（UIKit 拥有主 RunLoop，在主线程阻塞循环会饿死 UIKit 事件并触发 iOS Watchdog 强杀 `0x8badf00d`；请改用 `lnv_ios_main` 或由 `CADisplayLink` / RunLoop 驱动非阻塞 `lnv_app_poll`）。
+- **2026-12-30 修订（`T7-IOS-01` 第一段写代码时定的）**：
+  1. **`init_fn` 在程序第一次到前台时才调用**，不在 `didFinishLaunching` 里：系统可以把程序直接在后台启动（例如预热），那时提交 GPU 命令会被杀掉。`*out_app` 之前没有任何 Lunivect 对象，所以应用察觉不到差别。
+  2. `Info.plist` 里有 `UIApplicationSceneManifest` 时用场景（`UIScene`），没有时用旧的应用级回调；两条路调用同一套函数。模板和 `examples/device-test` 都带场景，因为新的系统要求它。
+  3. 一次启动只有一个视图和一个 `CAMetalLayer`，它们活到进程结束。窗口创建时发 `SURFACE_CREATED` → `WINDOW_RESIZED` → `INSETS_CHANGED`；iOS 上**不会**有 `SURFACE_DESTROYED`，§3.3 的无表面期只在 Android 上出现。
+  4. `lnv_app_quit` 或最后一个窗口关掉以后调用 `shutdown_fn`，然后 `exit(0)`；`init_fn` 失败时写一条日志，然后 `exit(1)`。
+  5. 在后台完全不调用 `lnv_app_poll`；`lnv_ui_post` 投递的任务等到回前台再跑。
+  6. **帧节拍**：没有事做 100 毫秒以后停掉 `CADisplayLink`，下一个到期的定时器交给 `CFRunLoopTimer`，`lnv_platform_wake` 走 `CFRunLoopSource`。20 毫秒以内就到期的不停，免得来回开关。
+  7. 和 Android 共用的部分（事件次序、安全区合并、手指编号、触摸点排队）在 `src/platform/mobile_window.c`，纯 C，桌面上测（`mobile.*`、`app.ios.*`）。因此 Android 也有两处跟着变：应用已经有焦点时新建的窗口马上收到 `WINDOW_FOCUS_GAINED`；`display_info` 的 `usable_bounds` 照 §9 扣掉安全区。
 
 #### 3.1.3 TalkBack 无障碍线程桥接（不可变语义快照）
 
@@ -277,7 +285,7 @@ Android 的 `onPause` / iOS 的 `applicationWillResignActive` 表示窗口失焦
 | Android `onPause` / iOS `willResignActive` | **仅 `LNV_EVENT_WINDOW_FOCUS_LOST`** | **保持渲染与帧节拍**（窗口仍可见，如分屏/通知栏/权限弹窗），不发后台事件，不销毁交换链 |
 | Android `onStop` / iOS `didEnterBackground` | `LNV_EVENT_WILL_ENTER_BACKGROUND` → `LNV_EVENT_DID_ENTER_BACKGROUND`（Android Java 主线程最长同步等待 2 s） | 停止提交新 GPU 帧，在回调返回前完成 `lnv_gpu_wait_idle` 排空在途 GPU 工作（iOS 强制避免后台提交 Metal 崩溃）；暂停 `AChoreographer` / `CADisplayLink`；通知应用保存状态 |
 | Android `onStart` / iOS `willEnterForeground` | `LNV_EVENT_WILL_ENTER_FOREGROUND` | 准备恢复前台状态（待表面就绪后恢复呈现） |
-| Android `onResume` / iOS `didBecomeActive` | 若此前在后台先发 `LNV_EVENT_DID_ENTER_FOREGROUND`，随后发 `LNV_EVENT_WINDOW_FOCUS_GAINED` | 恢复活动焦点与按需帧节拍 |
+| Android `onResume` / iOS `didBecomeActive` | 若此前在后台先发 `LNV_EVENT_DID_ENTER_FOREGROUND`，随后发 `LNV_EVENT_WINDOW_FOCUS_GAINED`（iOS 上 `DID_ENTER_FOREGROUND` 在 `willEnterForeground` 之后的第一次显示回调就发，不等 `didBecomeActive`：来电或控制中心盖着时窗口已经看得见，2026-12-30） | 恢复活动焦点与按需帧节拍 |
 | Android `onTrimMemory` / iOS `didReceiveMemoryWarning` | `LNV_EVENT_LOW_MEMORY` | `LnvTextEngine` / `LnvRender2D` 可选清理可重建字形/临时缓存；应用收到通知释放可再生资产 |
 
 ### 3.3 `SURFACE_DESTROYED` 无表面窗口期各 API 返回值精确契约
@@ -992,6 +1000,8 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 ---
 
 ## 9. 既有 `platform.h` 全部函数移动端行为表
+
+iOS 一列是做完以后的样子。第一段（2026-12-30）还没有的：文字输入、剪贴板、文件对话框、触觉、锁定方向、全屏、保持唤醒、`open_url`、系统偏好，它们现在返回 `LNV_ERR_UNSUPPORTED`，能力位是 `false`，做到哪里见 `docs/status/feature-matrix.md`。
 
 下表穷举 `include/lunivect/platform.h`（含 `RFC-0026` 已定案桌面集成函数）在 Android 与 iOS 上的确定性行为（`正常` = 按契约工作；`空操作 LNV_OK` = 无副作用返回 `LNV_OK`；`UNSUPPORTED` = 返回 `LNV_ERR_UNSUPPORTED`）：
 

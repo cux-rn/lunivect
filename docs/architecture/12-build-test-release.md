@@ -105,6 +105,16 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
   - 只有 arm64-v8a 一种构建。x86_64 模拟器（如 MuMu）要通过 arm64 转译运行：转译后互斥锁不互斥，也没有 Vulkan 设备，结果只作参考（KI-023），验收以真机为准。
   - CI 只交叉编译，并在主机上运行 `shared.exports`；设备测试由开发者在本机运行（KI-010）。
 
+### 1.6 iOS（T7-IOS-01）
+
+- **预设**：`ios-arm64-release`（真机）、`ios-sim-arm64-debug`（Apple 芯片的 Mac 上的模拟器）。Ninja、静态库、最低 iOS 15.0。只能在 macOS 上配置，需要 Xcode。
+- **给本机用的工具**：`svgc`、`layoutc` 这些编译期工具要在编译的机器上运行。交叉编译时由 `cmake/LunivectHostTools.cmake` 另配置一棵本机的树来编它们（`LNV_HOST_TOOLS`，默认开），Android 和 iOS 用同一种办法；已经有现成的可以用 `LNV_SVGC`、`LNV_LAYOUTC` 指过去。
+- **测试**：`ctest --preset ios-sim-arm64-debug`。CTest 通过 `CMAKE_CROSSCOMPILING_EMULATOR` 调用 `tools/ios/sim_run.py`，它用 `xcrun simctl spawn` 在开着的模拟器里运行程序，返回退出码。先开模拟器：`python3 tools/ios/simulators.py boot iphone`，把它打印的 `LNV_IOS_SIMULATOR=…` 放进环境变量。
+  - `simctl spawn` 的进程没有 UIKit 的窗口，所以真窗口由 `examples/device-test --self-test` 检查：`tools/ios/device_test.py` 装上它、逐页截图、切到别的 App 再回来。
+  - Metal 参考图在模拟器上跑一遍，只作记录：参考图是在 Mac 上画的。
+- **安装包**：`tools/ios/package_app.py` 从编好的程序和 `Info.plist` 做出 `.app` 和 `.ipa`，并检查平台、架构、链接的库、文件清单、大小。**不用证书**，只有 `codesign --sign -` 的临时签名；装到真机之前要自己重新签名。
+- **CI**：`.github/workflows/ios.yml`，每周一次加手动，不在 PR 的检查里，理由同 `macos.yml`。
+
 ## 2. 测试体系
 
 | 类型 | 位置 | 运行时机 | 说明 |

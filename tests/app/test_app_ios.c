@@ -1,0 +1,291 @@
+/*
+ * Tests: what lnv_ios_main does with the application (T7-IOS-01, RFC-0025 sections 3.1.2, 3.2 and 8.4), without iOS: the three functions
+ * that UIKit's side calls, on the host backend with the window of a phone and the simulated GPU of tests/gpu. No window opens.
+ * SPDX-License-Identifier: MIT
+ */
+#include "lnv_test.h"
+
+#include "app_internal.h"
+#include "app_ios.h"
+#include "../platform/mobile_window.h"
+#include "../gpu/test_backend.h"
+
+#include <string.h>
+
+typedef struct AiFx_ {
+    LnvContext *ctx;
+    LnvLogSink sink;
+    char log[2048];
+    size_t log_len;
+    TestBackend tb;
+    LnvPlatformBackendIface be;
+    const LnvPlatformBackendIface *host;
+    LnvPlatform *platform;
+    LnvMobileShell_ shell;
+    LnvWindow *w;
+    uint32_t frames;
+    uint32_t backgrounds;                /* WILL_ENTER_BACKGROUND that the application has seen */
+    uint32_t stops;
+    LnvApp *stopped;
+    LnvResult made;                      /* what the init function returns */
+    bool no_app;
+} AiFx_;
+
+static AiFx_ ai_;
+
+static void ai_log_(void *user, const LnvLogRecord *rec)
+{
+    AiFx_ *f = (AiFx_ *)user;
+    if (f->log_len + rec->message_len + 2u > sizeof(f->log)) return;
+    memcpy(f->log + f->log_len, rec->message, rec->message_len);
+    f->log_len += rec->message_len;
+    f->log[f->log_len++] = '\n';
+    f->log[f->log_len] = '\0';
+}
+
+static LnvResult ai_window_create_(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
+{
+    LnvPlatformWindowDesc d = *desc;
+    LnvResult r = lnv_mobile_can_open_(p, &ai_.shell, desc);
+    if (r != LNV_OK) return r;
+    d.host_surface.kind = LNV_NATIVE_SURFACE_UIKIT;
+    d.host_surface.window = &ai_;
+    r = ai_.host->window_create(p, w, &d);
+    if (r == LNV_OK) lnv_mobile_attach_(p, &ai_.shell, w, lnv_time_now_ns());
+    return r;
+}
+
+static LnvResult ai_window_show_(LnvPlatform *p, LnvPlatformWindow *w, bool show)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(w);
+    return show ? LNV_OK : LNV_ERR_UNSUPPORTED;
+}
+
+static void ai_window_destroy_(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    lnv_mobile_detach_(&ai_.shell);
+    ai_.host->window_destroy(p, w);
+}
+
+static LnvResult ai_create_platform_(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out)
+{
+    LnvPlatformDesc d = *desc;
+    LnvResult r;
+    d.backend = LNV_PLATFORM_BACKEND_HOST;
+    r = lnv_platform_create(ctx, &d, out);
+    if (r != LNV_OK) return r;
+    ai_.platform = *out;
+    ai_.host = (*out)->be;
+    ai_.be = *ai_.host;
+    ai_.be.window_create = ai_window_create_;
+    ai_.be.window_destroy = ai_window_destroy_;
+    ai_.be.window_show = ai_window_show_;
+    (*out)->be = &ai_.be;
+    (*out)->kind = LNV_PLATFORM_BACKEND_IOS;
+    return LNV_OK;
+}
+
+static LnvResult ai_create_device_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out)
+{
+    LNV_UNUSED(desc);
+    return lnv_gpu_device_create_custom(ctx, NULL, &ai_.tb.iface, &ai_.tb, out);
+}
+
+static bool ai_frame_(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    LNV_UNUSED(app);
+    LNV_UNUSED(fr);
+    ((AiFx_ *)user)->frames++;
+    return false;
+}
+
+static bool ai_event_(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    LNV_UNUSED(app);
+    if (ev->type == LNV_EVENT_WILL_ENTER_BACKGROUND) ((AiFx_ *)user)->backgrounds++;
+    return false;
+}
+
+static LnvResult ai_make_(void *user, LnvApp **out_app)
+{
+    AiFx_ *f = (AiFx_ *)user;
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvResult r;
+    if (f->made != LNV_OK || f->no_app) return f->made;
+    ad.app_name = "phone";
+    ad.callbacks.user = f;
+    ad.callbacks.frame = ai_frame_;
+    ad.callbacks.event = ai_event_;
+    r = lnv_app_create(f->ctx, &ad, out_app);
+    if (r != LNV_OK) return r;
+    wd.title = "phone";
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    return lnv_window_create(*out_app, &wd, &f->w);
+}
+
+static void ai_stop_(void *user, LnvApp *app)
+{
+    AiFx_ *f = (AiFx_ *)user;
+    f->stops++;
+    f->stopped = app;
+    lnv_app_destroy(app);
+}
+
+static bool ai_open_(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppPresentHooksForTest_ hooks;
+    memset(&ai_, 0, sizeof(ai_));
+    memset(&hooks, 0, sizeof(hooks));
+    ai_.sink = lnv_log_sink_init();
+    ai_.sink.write = ai_log_;
+    ai_.sink.user = &ai_;
+    ai_.sink.min_level = LNV_LOG_WARN;
+    cd.log = &ai_.sink;
+    if (lnv_context_create(&cd, &ai_.ctx) != LNV_OK) return false;
+    tb_init(&ai_.tb, false);
+#if defined(__APPLE__)
+    ai_.tb.caps.shader_format = LNV_GPU_SHADER_MSL;
+#endif
+    ai_.shell.os = "iOS";
+    lnv_mobile_set_metrics_(&ai_.shell, 1290, 2796, 3.0f);
+    hooks.create_platform = ai_create_platform_;
+    hooks.create_device = ai_create_device_;
+    lnv_app_set_present_hooks_for_test_(&hooks);
+    return true;
+}
+
+static void ai_close_(void)
+{
+    LNV_CHECK_EQ_U64(ai_.tb.live[LNV_GPU_OBJECT_TEXTURE], 0u);
+    LNV_CHECK_EQ_U64(ai_.tb.use_after_free, 0u);
+    tb_free(&ai_.tb);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ai_.ctx), 0u);
+    lnv_context_destroy(ai_.ctx);
+    lnv_app_set_present_hooks_for_test_(NULL);
+}
+
+static LnvAppIos_ ai_main_(LnvIosShutdownFn stop)
+{
+    LnvAppIos_ m;
+    memset(&m, 0, sizeof(m));
+    m.init_fn = ai_make_;
+    m.shutdown_fn = stop;
+    m.user = &ai_;
+    return m;
+}
+
+static void test_app_ios_args(void)
+{
+    char *argv[1] = {NULL};
+    LNV_CHECK_EQ_INT(lnv_ios_main(0, argv, NULL, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+#if !defined(LNV_PLATFORM_IOS)
+    LNV_CHECK_EQ_INT(lnv_ios_main(0, argv, ai_make_, ai_stop_, &ai_), LNV_ERR_UNSUPPORTED);
+#endif
+}
+
+/* It is drawn, then left alone until something happens, and not drawn at all while nobody can see it. */
+static void test_app_ios_turns(void)
+{
+    LnvAppIos_ m;
+    int64_t next = -1;
+    uint32_t i, frames, submits;
+    LNV_REQUIRE(ai_open_());
+    m = ai_main_(ai_stop_);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    LNV_REQUIRE(m.app != NULL);
+    LNV_CHECK_EQ_INT(ai_.shell.window != NULL ? ai_.shell.window->width : 0, 430);
+
+    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(ai_.frames >= 1u);
+    LNV_CHECK(next == INT64_MAX);
+    frames = ai_.frames;
+    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK_EQ_U64(ai_.frames, frames);
+    lnv_window_request_frame(ai_.w);
+    LNV_CHECK_EQ_INT(lnv_app_next_look_(m.app, lnv_time_now_ns()), 0);
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
+
+    /* A window with a rate of its own is looked at when its next frame is due. */
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(ai_.w, LNV_FRAME_RATE_CAP_FIXED, 4.0f));
+    lnv_window_set_frame_mode(ai_.w, LNV_FRAME_CONTINUOUS);
+    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(next > lnv_time_now_ns() && next < lnv_time_now_ns() + 300 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(ai_.w, LNV_FRAME_RATE_CAP_NONE, 0.0f));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK_EQ_INT(next, 0);
+
+    /* The background: the application hears of it, the GPU gets nothing more. */
+    lnv_mobile_background_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK_EQ_U64(ai_.backgrounds, 1u);
+    LNV_CHECK(next == INT64_MAX);
+    frames = ai_.frames;
+    submits = ai_.tb.executes;
+    lnv_window_request_frame(ai_.w);
+    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK_EQ_U64(ai_.frames, frames);
+    LNV_CHECK_EQ_U64(ai_.tb.executes, submits);
+    LNV_CHECK(next == INT64_MAX);
+    lnv_mobile_foreground_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(ai_.frames > frames);
+    LNV_CHECK_EQ_INT(next, 0);
+
+    /* Turned: the same turn that hears of the size draws it. */
+    frames = ai_.frames;
+    lnv_window_set_frame_mode(ai_.w, LNV_FRAME_ON_DEMAND);
+    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    frames = ai_.frames;
+    lnv_mobile_configured_(ai_.platform, &ai_.shell, 2796, 1290, 3.0f, lnv_time_now_ns());
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
+
+    LNV_CHECK_EQ_INT(lnv_app_run(m.app), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(strstr(ai_.log, "lnv_ios_main") != NULL);
+    lnv_app_quit(m.app);
+    LNV_CHECK(!lnv_app_ios_turn_(&m, &next));
+    {
+        LnvApp *app = m.app;
+        lnv_window_destroy(ai_.w);
+        lnv_app_ios_stop_(&m);
+        LNV_CHECK_EQ_U64(ai_.stops, 1u);
+        LNV_CHECK(ai_.stopped == app && m.app == NULL);
+    }
+    ai_close_();
+}
+
+static void test_app_ios_ends(void)
+{
+    LnvAppIos_ m;
+    int64_t next = 0;
+    LNV_REQUIRE(ai_open_());
+    m = ai_main_(NULL);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    lnv_window_destroy(ai_.w);                   /* the last window: as lnv_app_run */
+    LNV_CHECK(!lnv_app_ios_turn_(&m, &next));
+    lnv_app_ios_stop_(&m);                       /* no function of the application's: destroyed all the same */
+    LNV_CHECK(m.app == NULL);
+    ai_close_();
+
+    LNV_REQUIRE(ai_open_());
+    ai_.made = LNV_ERR_IO;
+    m = ai_main_(ai_stop_);
+    LNV_CHECK(!lnv_app_ios_start_(&m));
+    ai_.made = LNV_OK;
+    ai_.no_app = true;
+    LNV_CHECK(!lnv_app_ios_start_(&m));
+    LNV_CHECK_EQ_U64(ai_.stops, 0u);
+    ai_close_();
+}
+
+LNV_TEST_SUITE(app_ios) = {
+    {"app.ios.args", test_app_ios_args},
+    {"app.ios.turns", test_app_ios_turns},
+    {"app.ios.ends", test_app_ios_ends},
+};
+LNV_TEST_SUITE_COUNT(app_ios);

@@ -295,6 +295,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
                 "${_amal_full}/backends/lunivect_platform_hotkeys_macos.c")
         endif()
     endif()
+    if(IOS)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_ios.m")
+    endif()
     if(WIN32)
         list(APPEND _amal_full_backends
             "${_amal_full}/backends/lunivect_text_win.cpp"
@@ -323,7 +326,14 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         "${_amal_full}/third_party/lnv_speexdsp_compat/speex"
         "${_amal_full}/third_party/kissfft")
     if(NOT MSVC)
-        set_source_files_properties("${_amal_full_c}" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+        set(_amal_full_flags "-ffp-contract=off")
+        if(IOS)
+            list(APPEND _amal_full_flags "-x" "objective-c")   # miniaudio speaks to AVAudioSession there
+        endif()
+        set_source_files_properties("${_amal_full_c}" PROPERTIES COMPILE_OPTIONS "${_amal_full_flags}")
+    endif()
+    if(IOS)
+        target_compile_definitions(lnv_amal_full PRIVATE LNV_PLATFORM_HAS_IOS=1)
     endif()
     target_link_libraries(lnv_amal_full PUBLIC lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
     if(TARGET SDL3::SDL3-static)
@@ -336,6 +346,11 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     endif()
     if(WIN32)
         target_link_libraries(lnv_amal_full PUBLIC d3d11 dxgi dxguid dwrite comctl32 dwmapi gdi32 ole32 oleaut32 uuid)
+    elseif(IOS)
+        target_link_libraries(lnv_amal_full PUBLIC
+            "-framework UIKit" "-framework AVFoundation"
+            "-framework Metal" "-framework QuartzCore" "-framework Foundation"
+            "-framework CoreFoundation" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     elseif(APPLE)
         target_link_libraries(lnv_amal_full PUBLIC
             "-framework AppKit" "-framework Carbon" "-weak_framework UniformTypeIdentifiers"
@@ -359,6 +374,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     file(WRITE "${_amal_full_cpp_wrap}.in"
         "// Generated: compiles the `full` amalgamation lunivect.c as C++17.\n#include \"${_amal_full_c}\"\n")
     configure_file("${_amal_full_cpp_wrap}.in" "${_amal_full_cpp_wrap}" COPYONLY)
+    if(IOS)
+        set_source_files_properties("${_amal_full_cpp_wrap}" PROPERTIES COMPILE_OPTIONS "-x;objective-c++")
+    endif()
     add_library(lnv_amal_full_cpp OBJECT "${_amal_full_cpp_wrap}")
     add_dependencies(lnv_amal_full_cpp lnv_amal_full_generate)
     target_include_directories(lnv_amal_full_cpp PRIVATE "${_amal_full}")

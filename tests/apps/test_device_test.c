@@ -1,0 +1,619 @@
+/*
+ * examples/device-test: what it writes down, and its pages at the sizes of an iPhone and an iPad (T7-IOS-01). The program itself is
+ * for a real device; this is what can be wrong before that.
+ * SPDX-License-Identifier: MIT
+ */
+#include "files_fixture.h"
+#include "golden.h"
+#include "lnv_test.h"
+#include "pages.h"
+#include "report.h"
+
+#include "lunivect/core/files.h"
+#include "lunivect/render2d_text.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* ==== The file =============================================================================== */
+
+/* The report is open while it is read, which lnv_fs_read_all does not do on Windows. */
+static char *read_text(const char *path, size_t *out_len)
+{
+    static char text[DT_REPORT_MAX_BYTES];
+    FILE *f = fopen(path, "rb");
+    size_t len = 0u;
+    if (f != NULL) {
+        len = fread(text, 1u, sizeof(text) - 1u, f);
+        (void)fclose(f);
+    } else {
+        lnv_test_failf(__FILE__, __LINE__, "%s cannot be read", path);
+    }
+    text[len] = '\0';
+    *out_len = len;
+    return text;                 /* good until the next call */
+}
+
+static void test_kept(void)
+{
+    FilesFolder f;
+    char file[600], old[600];
+    DtReport r;
+    char *text;
+    size_t len;
+    LNV_REQUIRE(files_folder_begin(&f, "device_test"));
+    (void)snprintf(file, sizeof(file), "%s", files_in(&f, DT_REPORT_NAME));
+    (void)snprintf(old, sizeof(old), "%s", files_in(&f, DT_REPORT_OLD_NAME));
+    LNV_CHECK(!files_exists(old));
+
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), f.path) == LNV_OK);
+    LNV_CHECK_EQ_U64(r.run, 1u);
+    LNV_CHECK(!r.broke_off);
+    dt_report_mark(&r, DT_MARK_ACTIVE);
+    dt_report_line(&r, "%s %d\nx", "一行", 7);
+    /* It is there although nothing has been closed: that is what a crash leaves. */
+    text = read_text(file, &len);
+    LNV_CHECK(strstr(text, "一行 7 x\n") != NULL);
+    LNV_CHECK(strncmp(text, "==== 第 1 次打开 20", strlen("==== 第 1 次打开 20")) == 0);
+    dt_report_close(&r);
+
+    /* The next run knows, keeps what was there, and counts on. */
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), f.path) == LNV_OK);
+    LNV_CHECK_EQ_U64(r.run, 2u);
+    LNV_CHECK(r.broke_off);
+    dt_report_mark(&r, DT_MARK_ACTIVE);
+    dt_report_mark(&r, DT_MARK_BACKGROUND);
+    dt_report_close(&r);
+    text = read_text(file, &len);
+    LNV_CHECK(strstr(text, "一行 7 x\n") != NULL);
+    LNV_CHECK(strstr(text, "没有正常结束\n") != NULL);
+
+    /* Ended while it was in the background: that is not a crash. Neither is an end of its own. */
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), f.path) == LNV_OK);
+    LNV_CHECK_EQ_U64(r.run, 3u);
+    LNV_CHECK(!r.broke_off);
+    dt_report_mark(&r, DT_MARK_ACTIVE);
+    dt_report_mark(&r, DT_MARK_END);
+    dt_report_close(&r);
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), f.path) == LNV_OK);
+    LNV_CHECK(!r.broke_off);
+    dt_report_close(&r);
+    dt_report_line(&r, "after the end");     /* does nothing */
+    /* It broke off before it was ever in the foreground: that counts too. */
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), f.path) == LNV_OK);
+    LNV_CHECK(r.broke_off);
+    dt_report_close(&r);
+    files_folder_end(&f);
+}
+
+static void test_long(void)
+{
+    static char big[DT_REPORT_MAX_BYTES + 16u];
+    char line[1300];
+    FilesFolder f;
+    char file[600], old[600];
+    DtReport r;
+    LnvFileInfo info;
+    char *text, *end;
+    size_t len, i;
+    LNV_REQUIRE(files_folder_begin(&f, "device_test"));
+    (void)snprintf(file, sizeof(file), "%s", files_in(&f, DT_REPORT_NAME));
+    (void)snprintf(old, sizeof(old), "%s", files_in(&f, DT_REPORT_OLD_NAME));
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), f.path) == LNV_OK);
+    for (i = 0u; i + 3u < sizeof(line); i += 3u) memcpy(line + i, "长", 3u);
+    line[i] = '\0';
+    dt_report_line(&r, "%s", line);
+    dt_report_line(&r, "next");
+    dt_report_close(&r);
+    text = read_text(file, &len);
+    LNV_CHECK(lnv_utf8_validate(text, len, NULL));                    /* cut between letters */
+    end = strstr(text, "长");
+    LNV_REQUIRE(end != NULL && strchr(end, '\n') != NULL);
+    LNV_CHECK(strchr(end, '\n') - end <= 400 && strchr(end, '\n') - end > 390);
+    LNV_CHECK(strstr(text, "  next\n") != NULL);
+
+    /* A file that has grown too large is put aside, not thrown away. */
+    memset(big, 'a', sizeof(big));
+    big[sizeof(big) - 1u] = '\n';
+    LNV_CHECK(lnv_fs_write_all(file, big, sizeof(big), LNV_FS_REPLACE) == LNV_OK);
+    LNV_REQUIRE(dt_report_open(&r, lnv_default_allocator(), f.path) == LNV_OK);
+    LNV_CHECK_EQ_U64(r.run, 1u);
+    dt_report_close(&r);
+    info = lnv_file_info_default();
+    LNV_CHECK(lnv_fs_stat(old, 0u, &info) == LNV_OK);
+    LNV_CHECK_EQ_U64(info.byte_size, sizeof(big));
+    text = read_text(file, &len);
+    LNV_CHECK(len < 200u);
+
+    /* A folder that is not there. */
+    LNV_CHECK(snprintf(line, sizeof(line), "%s/none/none", f.path) > 0);
+    LNV_CHECK(dt_report_open(&r, lnv_default_allocator(), line) == LNV_ERR_IO);
+    dt_report_line(&r, "does nothing");
+    dt_report_close(&r);
+    files_folder_end(&f);
+}
+
+/* ==== Frames ================================================================================== */
+
+static void test_frames(void)
+{
+    DtFrames f;
+    int64_t t = 5000000000;
+    uint32_t i;
+    dt_frames_begin(&f, 120u);
+    LNV_CHECK(dt_frames_per_second(&f) == 0.0f && !dt_frames_full_speed(&f));
+    /* Half a second at 60 while the display gets faster: not counted. */
+    for (i = 0u; i < 30u; ++i) dt_frames_add(&f, t += 16666667);
+    LNV_CHECK_EQ_U64(f.count, 0u);
+    for (i = 0u; i < 240u; ++i) dt_frames_add(&f, t += 8333333);
+    LNV_CHECK(f.count > 235u && f.late <= 1u);
+    LNV_CHECK_NEAR(dt_frames_per_second(&f), 120.0, 1.0);
+    LNV_CHECK(dt_frames_full_speed(&f));
+    dt_frames_add(&f, t);                                      /* told twice */
+    dt_frames_add(&f, t - 1000000);                            /* late news */
+    LNV_CHECK_NEAR(dt_frames_per_second(&f), 120.0, 1.0);
+    /* One that took three periods. */
+    i = f.late;
+    dt_frames_add(&f, t += 25000000);
+    LNV_CHECK_EQ_U64(f.late, i + 1u);
+    LNV_CHECK_EQ_INT(f.worst_ns, 25000000);
+    LNV_CHECK(dt_frames_full_speed(&f));                       /* one of hundreds */
+
+    /* A display of 120 that gives 60, as an iPhone does without the key in the Info.plist or in low power mode. */
+    dt_frames_begin(&f, 120u);
+    for (i = 0u; i < 200u; ++i) dt_frames_add(&f, t += 16666667);
+    LNV_CHECK_NEAR(dt_frames_per_second(&f), 60.0, 0.5);
+    LNV_CHECK(!dt_frames_full_speed(&f) && f.late == f.count);
+    dt_frames_begin(&f, 60u);
+    for (i = 0u; i < 200u; ++i) dt_frames_add(&f, t += 16666667);
+    LNV_CHECK(dt_frames_full_speed(&f) && f.late == 0u);
+}
+
+/* ==== Fingers ================================================================================= */
+
+static void test_fingers(void)
+{
+    static DtFingers f;
+    LnvVec2 at;
+    uint32_t i;
+    memset(&f, 0, sizeof(f));
+    LNV_CHECK_EQ_U64(dt_fingers_down(&f, 100u, lnv_vec2(1.0f, 2.0f)), 1u);
+    LNV_CHECK_EQ_U64(dt_fingers_down(&f, 200u, lnv_vec2(3.0f, 4.0f)), 2u);
+    LNV_CHECK_EQ_U64(dt_fingers_move(&f, 200u, lnv_vec2(5.0f, 6.0f)), 2u);
+    LNV_CHECK_EQ_U64(dt_fingers_move(&f, 300u, lnv_vec2(5.0f, 6.0f)), 0u);
+    LNV_CHECK_EQ_U64(f.finger[1].count, 2u);
+    at = dt_finger_place(&f.finger[1], 0u);
+    LNV_CHECK(at.x == 3.0f && at.y == 4.0f);
+    at = dt_finger_place(&f.finger[1], 1u);
+    LNV_CHECK(at.x == 5.0f && at.y == 6.0f);
+    LNV_CHECK_EQ_U64(dt_fingers_up(&f, 100u, false), 1u);
+    LNV_CHECK_EQ_U64(dt_fingers_up(&f, 100u, false), 0u);
+    LNV_CHECK_EQ_U64(f.finger[0].count, 1u);                   /* seen until the number is used again */
+    LNV_CHECK_EQ_U64(dt_fingers_down(&f, 400u, lnv_vec2(0.0f, 0.0f)), 1u);
+    LNV_CHECK_EQ_U64(f.down, 2u);
+    LNV_CHECK_EQ_U64(dt_fingers_down(&f, 400u, lnv_vec2(9.0f, 0.0f)), 1u);  /* its end was lost */
+    LNV_CHECK_EQ_U64(f.down, 2u);
+    LNV_CHECK_EQ_U64(dt_fingers_up(&f, 400u, true), 1u);
+    LNV_CHECK_EQ_U64(f.cancelled, 1u);
+    LNV_CHECK_EQ_U64(f.most, 2u);
+    /* A long trail forgets its beginning. */
+    for (i = 0u; i < DT_TRAIL + 5u; ++i) LNV_CHECK_EQ_U64(dt_fingers_move(&f, 200u, lnv_vec2((float)i, 0.0f)), 2u);
+    LNV_CHECK_EQ_U64(f.finger[1].count, DT_TRAIL);
+    LNV_CHECK(dt_finger_place(&f.finger[1], 0u).x == 5.0f);
+    LNV_CHECK(dt_finger_place(&f.finger[1], DT_TRAIL - 1u).x == (float)(DT_TRAIL + 4u));
+    /* More hands than numbers. */
+    for (i = 0u; i < DT_FINGERS - 1u; ++i) LNV_CHECK(dt_fingers_down(&f, 1000u + i, lnv_vec2(0.0f, 0.0f)) != 0u);
+    LNV_CHECK_EQ_U64(dt_fingers_down(&f, 2000u, lnv_vec2(0.0f, 0.0f)), 0u);
+    LNV_CHECK_EQ_U64(f.most, DT_FINGERS);
+}
+
+/* ==== The pages =============================================================================== */
+
+typedef struct Fix {
+    LnvContext *ctx;
+    LnvGpuDevice *dev;           /* NULL: nothing is drawn */
+    LnvRender2D *r2d;
+    LnvTextEngine *te;
+    LnvUi *ui;
+    FilesFolder folder;
+    DtReport report;
+    DtPages pages;
+    float w, h, scale;
+    LnvUiSafeInsets safe;
+    int64_t now;
+    uint32_t opened;
+} Fix;
+
+static void on_opened(void *user, uint32_t page) { ((Fix *)user)->opened = page; }
+static const char *on_shared(void *user) { LNV_UNUSED(user); return "已经导出"; }
+
+static void fix_frame(Fix *f)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    f->now += 16 * LNV_NS_PER_MS;
+    fi.width = f->w;
+    fi.height = f->h;
+    fi.content_scale = f->scale;
+    fi.time_ns = f->now;
+    LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f->ui));
+}
+
+static void fix_size(Fix *f, float w, float h, float scale, LnvThickness safe)
+{
+    f->w = w;
+    f->h = h;
+    f->scale = scale;
+    f->safe = lnv_ui_safe_insets_default();
+    f->safe.safe = safe;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(f->ui, &f->safe));
+    dt_pages_set_window(&f->pages, w, h, (uint32_t)(w * scale), (uint32_t)(h * scale), scale, safe);
+}
+
+static void fix_begin(Fix *f, bool draws)
+{
+    DtDevice d;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    memset(f, 0, sizeof(*f));
+    LNV_REQUIRE(files_folder_begin(&f->folder, "device_pages"));
+    LNV_REQUIRE(dt_report_open(&f->report, lnv_default_allocator(), f->folder.path) == LNV_OK);
+    LNV_REQUIRE(lnv_context_create(NULL, &f->ctx) == LNV_OK);
+    if (draws) {
+        LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+        gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        LNV_REQUIRE(lnv_gpu_device_create(f->ctx, &gd, &f->dev) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_create(f->dev, NULL, &f->r2d) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_text_engine_create(f->ctx, NULL, &f->te) == LNV_OK);
+    ud.render2d = f->r2d;
+    ud.text = f->te;
+    LNV_REQUIRE(lnv_ui_create(f->ctx, &ud, &f->ui) == LNV_OK);
+    LNV_REQUIRE(dt_pages_create(f->ctx, f->ui, &f->report, &f->pages) == LNV_OK);
+    f->pages.opened = on_opened;
+    f->pages.share = on_shared;
+    f->pages.user = f;
+    memset(&d, 0, sizeof(d));
+    (void)snprintf(d.model, sizeof(d.model), "%s", "iPhone18,1");
+    (void)snprintf(d.system, sizeof(d.system), "%s", "iOS 26.1");
+    (void)snprintf(d.gamut, sizeof(d.gamut), "%s", "P3");
+    (void)snprintf(d.heat, sizeof(d.heat), "%s", "正常");
+    d.pixel_w = 1206u;
+    d.pixel_h = 2622u;
+    d.scale = 3.0f;
+    d.max_fps = 120u;
+    d.headroom = 8.0f;
+    dt_pages_set_device(&f->pages, &d, "Apple A19 GPU", true);
+    dt_pages_set_start(&f->pages, 312 * LNV_NS_PER_MS);
+    fix_size(f, 402.0f, 874.0f, 3.0f, lnv_thickness(0.0f, 62.0f, 0.0f, 34.0f));
+}
+
+static void fix_end(Fix *f)
+{
+    dt_pages_destroy(&f->pages);
+    lnv_ui_destroy(f->ui);
+    lnv_text_engine_destroy(f->te);
+    if (f->r2d != NULL) lnv_render2d_destroy(f->r2d);
+    if (f->dev != NULL) lnv_gpu_device_destroy(f->dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(f->ctx), 0u);
+    lnv_context_destroy(f->ctx);
+    dt_report_close(&f->report);
+    files_folder_end(&f->folder);
+}
+
+static LnvNode find(const Fix *f, const char *name)
+{
+    const LnvNode n = lnv_ui_find(f->ui, lnv_ui_root(f->ui), name);
+    if (n.id == 0u) lnv_test_failf(__FILE__, __LINE__, "there is no %s", name);
+    return n;
+}
+
+static void finger(Fix *f, LnvEventType type, uint64_t id, float x, float y)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = f->now;
+    ev.u.pointer.pointer_type = LNV_POINTER_TOUCH;
+    ev.u.pointer.pointer_id = id;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    ev.u.pointer.button = type == LNV_EVENT_POINTER_MOVE ? 0u : LNV_BUTTON_LEFT;
+    ev.u.pointer.pressure = 1.0f;
+    ev.u.pointer.clicks = 1u;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+}
+
+static void tap(Fix *f, const char *name)
+{
+    const LnvRect b = lnv_node_window_bounds(f->ui, find(f, name));
+    finger(f, LNV_EVENT_POINTER_DOWN, 9000u, b.x + b.w * 0.5f, b.y + b.h * 0.5f);
+    fix_frame(f);
+    finger(f, LNV_EVENT_POINTER_UP, 9000u, b.x + b.w * 0.5f, b.y + b.h * 0.5f);
+    fix_frame(f);
+}
+
+/* Nothing is wider than the window and the things to touch are large enough, from the smallest iPhone to a third of an iPad. */
+static void test_fits(void)
+{
+    static const struct {
+        float w, h, scale;
+        LnvThickness safe;
+    } sizes[] = {
+        {320.0f, 568.0f, 2.0f, {0.0f, 20.0f, 0.0f, 0.0f}},      {402.0f, 874.0f, 3.0f, {0.0f, 62.0f, 0.0f, 34.0f}},
+        {874.0f, 402.0f, 3.0f, {62.0f, 0.0f, 62.0f, 21.0f}},    {1024.0f, 1366.0f, 2.0f, {0.0f, 24.0f, 0.0f, 20.0f}},
+        {320.0f, 1366.0f, 2.0f, {0.0f, 24.0f, 0.0f, 20.0f}},
+    };
+    static const char *const widgets[] = {"bar", "title", "strip", "pad", "zoom", "list", "share", "log"};
+    static const uint32_t page_of[] = {5u, 5u, 1u, 2u, 2u, 2u, 4u, 3u};
+    Fix f;
+    uint32_t i, k, p;
+    fix_begin(&f, false);
+    for (i = 0u; i < LNV_ARRAY_COUNT(sizes); ++i) {
+        fix_size(&f, sizes[i].w, sizes[i].h, sizes[i].scale, sizes[i].safe);
+        for (p = 0u; p < DT_PAGE_COUNT; ++p) {
+            dt_pages_open(&f.pages, p);
+            fix_frame(&f);
+            fix_frame(&f);
+            for (k = 0u; k < LNV_ARRAY_COUNT(widgets); ++k) {
+                const LnvRect b = lnv_node_window_bounds(f.ui, find(&f, widgets[k]));
+                if (page_of[k] != p && page_of[k] != 5u) continue;
+                if (b.x < sizes[i].safe.left - 0.01f || b.x + b.w > sizes[i].w - sizes[i].safe.right + 0.01f || b.w < 80.0f) {
+                    lnv_test_failf(__FILE__, __LINE__, "%s at %gx%g: x %g, width %g", widgets[k], (double)sizes[i].w, (double)sizes[i].h, (double)b.x, (double)b.w);
+                }
+            }
+            LNV_CHECK(lnv_node_window_bounds(f.ui, find(&f, "title")).y >= sizes[i].safe.top);
+            {
+                const LnvRect bar = lnv_node_window_bounds(f.ui, find(&f, "bar"));
+                LNV_CHECK_NEAR(bar.y + bar.h, sizes[i].h - sizes[i].safe.bottom, 0.5);
+            }
+        }
+        dt_pages_open(&f.pages, DT_PAGE_TOUCH);
+        fix_frame(&f);
+        fix_frame(&f);
+        LNV_CHECK(lnv_node_window_bounds(f.ui, f.pages.pad).h >= 79.9f);
+        LNV_CHECK(lnv_node_window_bounds(f.ui, f.pages.zoom).h >= 60.0f);
+        {
+            const LnvRect list = lnv_node_window_bounds(f.ui, find(&f, "list")), bar = lnv_node_window_bounds(f.ui, find(&f, "bar"));
+            const LnvRect pad = lnv_node_window_bounds(f.ui, f.pages.pad);
+            if (pad.y + pad.h > list.y - 10.0f) {
+                lnv_test_failf(__FILE__, __LINE__, "at %gx%g the pad ends at %g, the list begins at %g", (double)sizes[i].w, (double)sizes[i].h,
+                               (double)(pad.y + pad.h), (double)list.y);
+            }
+            if (list.y + list.h > bar.y + 0.5f) {
+                lnv_test_failf(__FILE__, __LINE__, "at %gx%g the list ends at %g, the bar begins at %g", (double)sizes[i].w, (double)sizes[i].h,
+                               (double)(list.y + list.h), (double)bar.y);
+            }
+        }
+    }
+    fix_end(&f);
+}
+
+static void test_use(void)
+{
+    Fix f;
+    LnvRect pad, zoom;
+    uint32_t i;
+    char *text;
+    size_t len;
+    const char *shown;
+    fix_begin(&f, false);
+    fix_frame(&f);
+    LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DEVICE);
+    LNV_CHECK(!dt_pages_moves(&f.pages));
+
+    /* Drawing: a frame each 8.3 ms for six seconds. */
+    tap(&f, "tab1");
+    LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DRAW);
+    LNV_CHECK_EQ_U64(f.opened, DT_PAGE_DRAW);
+    LNV_CHECK(dt_pages_moves(&f.pages));
+    for (i = 0u; i < 720u; ++i) dt_pages_frame(&f.pages, 1000000000 + (int64_t)i * 8333333, true);
+    fix_frame(&f);
+    LNV_CHECK_EQ_U64(f.pages.frames_runs, 1u);
+    shown = lnv_node_get_string(f.ui, find(&f, "frames"), LNV_PROP_TEXT, NULL);
+    LNV_CHECK(shown != NULL && strstr(shown, "120.0 帧") != NULL && strstr(shown, "到了最高") != NULL);
+    tap(&f, "again");
+    LNV_CHECK(!f.pages.frames_done && f.pages.frames.count == 0u);
+
+    /* Two fingers on the pad, and one that the system takes away. */
+    tap(&f, "tab2");
+    fix_frame(&f);
+    pad = lnv_node_window_bounds(f.ui, f.pages.pad);
+    finger(&f, LNV_EVENT_POINTER_DOWN, 1u, pad.x + 20.0f, pad.y + 30.0f);
+    finger(&f, LNV_EVENT_POINTER_DOWN, 2u, pad.x + 120.0f, pad.y + 30.0f);
+    for (i = 1u; i <= 10u; ++i) {
+        finger(&f, LNV_EVENT_POINTER_MOVE, 1u, pad.x + 20.0f, pad.y + 30.0f + 4.0f * (float)i);
+        finger(&f, LNV_EVENT_POINTER_MOVE, 2u, pad.x + 120.0f, pad.y - 40.0f * (float)i);    /* out of the pad: it has them */
+        fix_frame(&f);
+    }
+    LNV_CHECK_EQ_U64(f.pages.fingers.most, 2u);
+    LNV_CHECK_EQ_U64(f.pages.fingers.finger[0].count, 11u);
+    LNV_CHECK_EQ_U64(f.pages.fingers.finger[1].count, 11u);
+    LNV_CHECK_NEAR(dt_finger_place(&f.pages.fingers.finger[0], 0u).x, 20.0, 0.1);
+    LNV_CHECK_NEAR(dt_finger_place(&f.pages.fingers.finger[0], 10u).y, 70.0, 0.1);
+    finger(&f, LNV_EVENT_POINTER_UP, 1u, pad.x + 20.0f, pad.y + 70.0f);
+    finger(&f, LNV_EVENT_POINTER_CANCEL, 2u, pad.x + 120.0f, pad.y);
+    fix_frame(&f);
+    LNV_CHECK_EQ_U64(f.pages.fingers.down, 0u);
+    LNV_CHECK_EQ_U64(f.pages.fingers.cancelled, 1u);
+
+    /* Apart on the picture: about three times as far. */
+    zoom = lnv_node_window_bounds(f.ui, f.pages.zoom);
+    finger(&f, LNV_EVENT_POINTER_DOWN, 3u, zoom.x + zoom.w * 0.5f - 20.0f, zoom.y + zoom.h * 0.5f);
+    finger(&f, LNV_EVENT_POINTER_DOWN, 4u, zoom.x + zoom.w * 0.5f + 20.0f, zoom.y + zoom.h * 0.5f);
+    fix_frame(&f);
+    for (i = 1u; i <= 10u; ++i) {
+        finger(&f, LNV_EVENT_POINTER_MOVE, 3u, zoom.x + zoom.w * 0.5f - 20.0f - 4.0f * (float)i, zoom.y + zoom.h * 0.5f);
+        finger(&f, LNV_EVENT_POINTER_MOVE, 4u, zoom.x + zoom.w * 0.5f + 20.0f + 4.0f * (float)i, zoom.y + zoom.h * 0.5f);
+        fix_frame(&f);
+    }
+    finger(&f, LNV_EVENT_POINTER_UP, 3u, zoom.x + zoom.w * 0.5f - 60.0f, zoom.y + zoom.h * 0.5f);
+    finger(&f, LNV_EVENT_POINTER_UP, 4u, zoom.x + zoom.w * 0.5f + 60.0f, zoom.y + zoom.h * 0.5f);
+    fix_frame(&f);
+    LNV_CHECK_EQ_U64(f.pages.pinches, 1u);
+    LNV_CHECK_NEAR(f.pages.zoom_scale, 2.4, 0.6);
+
+    /* The list goes where the finger goes. */
+    {
+        const LnvRect list = lnv_node_window_bounds(f.ui, find(&f, "list"));
+        LnvRect rows = lnv_node_window_bounds(f.ui, find(&f, "rows"));
+        const float before = rows.y;
+        finger(&f, LNV_EVENT_POINTER_DOWN, 5u, list.x + 40.0f, list.y + list.h - 10.0f);
+        for (i = 1u; i <= 10u; ++i) {
+            finger(&f, LNV_EVENT_POINTER_MOVE, 5u, list.x + 40.0f, list.y + list.h - 10.0f - 8.0f * (float)i);
+            fix_frame(&f);
+        }
+        finger(&f, LNV_EVENT_POINTER_UP, 5u, list.x + 40.0f, list.y);
+        for (i = 0u; i < 10u; ++i) fix_frame(&f);
+        rows = lnv_node_window_bounds(f.ui, find(&f, "rows"));
+        LNV_CHECK(rows.y < before - 60.0f);
+    }
+
+    /* What has happened: the newest first, and only so many. */
+    tap(&f, "tab3");
+    for (i = 0u; i < DT_LOG_LINES + 3u; ++i) dt_pages_log(&f.pages, "事件 %u", i);
+    dt_pages_done(&f.pages, DT_STEP_LEFT);
+    fix_frame(&f);
+    shown = lnv_node_get_string(f.ui, find(&f, "log"), LNV_PROP_TEXT, NULL);
+    LNV_REQUIRE(shown != NULL);
+    LNV_CHECK(strncmp(shown, "事件 16\n事件 15\n", strlen("事件 16\n事件 15\n")) == 0);
+    LNV_CHECK(strstr(shown, "事件 3") != NULL && strstr(shown, "事件 2") == NULL);
+
+    tap(&f, "tab4");
+    tap(&f, "share");
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    LNV_CHECK(strstr(text, "iPhone18,1") != NULL && strstr(text, "Apple A19 GPU") != NULL);
+    LNV_CHECK(strstr(text, "量帧 5 秒（屏幕给的时间）") != NULL);
+    LNV_CHECK(strstr(text, "触摸：2 号被系统取消") != NULL && strstr(text, "双指缩放") != NULL);
+    LNV_CHECK(strstr(text, "事件 0\n") != NULL);
+    LNV_CHECK(strstr(text, "device-test.lnvl:") == NULL);      /* the layout has nothing to say */
+    fix_end(&f);
+}
+
+#if defined(LNV_DEVICE_TEST_DRAWS)
+/* The pages as pictures in <build>/golden-out/device-test, with the fonts of this computer: to look at, and not empty. */
+static void picture(Fix *f, const char *name)
+{
+    const uint32_t w = (uint32_t)(f->w * f->scale), h = (uint32_t)(f->h * f->scale);
+    const size_t row = (((size_t)w * 4u) + 255u) & ~(size_t)255u;
+    LnvGpuTexture tex = {0u};
+    LnvGpuBuffer back = {0u};
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTextureRegion region;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    unsigned char *raw, *rgba;
+    char path[900];
+    uint32_t y, i, dark = 0u;
+    fix_frame(f);
+    fix_frame(f);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = w;
+    td.height = h;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f->dev, &td, NULL, &tex) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)row * h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f->dev, &bd, NULL, &back) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(f->dev, NULL) == LNV_OK);
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(248u, 249u, 251u, 255u);
+    rt.content_scale = f->scale;
+    rt.time_ns = f->now;
+    LNV_REQUIRE(lnv_render2d_begin(f->r2d, &rt, &canvas) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(f->ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(f->r2d, canvas, NULL));
+    memset(&region, 0, sizeof(region));
+    region.width = w;
+    region.height = h;
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &region, back, 0u, (uint32_t)row);
+    LNV_REQUIRE(lnv_gpu_submit(f->dev, cmd) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(f->dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(f->dev) == LNV_OK);
+    raw = (unsigned char *)malloc(row * h);
+    rgba = (unsigned char *)malloc((size_t)w * h * 4u);
+    LNV_REQUIRE(raw != NULL && rgba != NULL);
+    LNV_REQUIRE(lnv_gpu_buffer_read(f->dev, back, 0u, raw, (uint64_t)row * h) == LNV_OK);
+    for (y = 0u; y < h; ++y) memcpy(rgba + (size_t)y * w * 4u, raw + (size_t)y * row, (size_t)w * 4u);
+    for (i = 0u; i < w * h; ++i) dark += rgba[i * 4u] < 100u ? 1u : 0u;
+    LNV_CHECK(dark > w * h / 400u);
+    golden_prepare_out_dir("device-test");
+    {
+        char relative[96];
+        (void)snprintf(relative, sizeof(relative), "device-test/%s.png", name);
+        LNV_REQUIRE(golden_out_path(path, sizeof(path), relative));
+    }
+    LNV_CHECK(golden_png_write(path, rgba, w, h));
+    free(raw);
+    free(rgba);
+    lnv_gpu_buffer_destroy(f->dev, back);
+    lnv_gpu_texture_destroy(f->dev, tex);
+}
+
+static void test_pictures(void)
+{
+    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "life", "result"};
+    Fix f;
+    uint32_t i, k;
+    char text[64];
+    fix_begin(&f, true);
+    dt_pages_log(&f.pages, "离开");
+    dt_pages_log(&f.pages, "回来，离开了 %.1f 秒", 4.2);
+    dt_pages_log(&f.pages, "回来后第一帧 %.0f 毫秒", 21.0);
+    dt_pages_done(&f.pages, DT_STEP_LEFT);
+    for (i = 0u; i < 40u; ++i) {
+        for (k = 0u; k < 2u; ++k) {
+            const LnvVec2 at = lnv_vec2(60.0f + 170.0f * (float)k + 2.0f * (float)i, 180.0f - 2.0f * (float)i + (float)((i * i) % 7u));
+            if (i == 0u) (void)dt_fingers_down(&f.pages.fingers, k + 1u, at);
+            else (void)dt_fingers_move(&f.pages.fingers, k + 1u, at);
+        }
+    }
+    for (i = 0u; i < 4u; ++i) {
+        if (i == 1u) fix_size(&f, 874.0f, 402.0f, 2.0f, lnv_thickness(62.0f, 0.0f, 62.0f, 21.0f));
+        if (i == 2u) fix_size(&f, 820.0f, 1180.0f, 2.0f, lnv_thickness(0.0f, 24.0f, 0.0f, 20.0f));
+        if (i == 3u) fix_size(&f, 320.0f, 568.0f, 2.0f, lnv_thickness(0.0f, 20.0f, 0.0f, 0.0f));
+        for (k = 0u; k < DT_PAGE_COUNT; ++k) {
+            static const char *const size[4] = {"phone", "turned", "pad", "small"};
+            dt_pages_open(&f.pages, k);
+            if (k == DT_PAGE_DRAW) {
+                uint32_t n;
+                for (n = 0u; n < 200u; ++n) dt_pages_frame(&f.pages, 1000000000 + (int64_t)n * 8333333, true);
+            }
+            (void)snprintf(text, sizeof(text), "%s-%u-%s", size[i], k + 1u, name[k]);
+            picture(&f, text);
+        }
+    }
+    fix_end(&f);
+}
+#endif
+
+LNV_TEST_SUITE(device_test) = {
+    {"device_test.kept", test_kept},
+    {"device_test.long", test_long},
+    {"device_test.frames", test_frames},
+    {"device_test.fingers", test_fingers},
+    {"device_test.fits", test_fits},
+    {"device_test.use", test_use},
+#if defined(LNV_DEVICE_TEST_DRAWS)
+    {"device_test.pictures", test_pictures},
+#endif
+};
+LNV_TEST_SUITE_COUNT(device_test);
+
+int main(int argc, char **argv)
+{
+    const LnvTestSuiteRef suites[] = {
+        LNV_SUITE_REF(device_test),
+    };
+    return lnv_test_run(suites, 1u, argc, argv);
+}

@@ -61,6 +61,7 @@ bool lnv_platform_try_native_display_(const LnvPlatform *platform, LnvNativeSurf
 bool lnv_platform_in_callback_(const LnvPlatform *p);
 bool lnv_platform_in_drag_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
+LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #if defined(_WIN32)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
@@ -2740,6 +2741,45 @@ static void lnv_app_live_resize_(void *user, LnvPlatform *platform, uint32_t win
 
 /* ==== Main loop ================================================================================== */
 
+/* How long there is nothing to do, if no window wants a frame: until something of the UI, of a window's rate or of a lost device is due.
+ * -1: until somebody comes. */
+static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
+{
+    const LnvWindow *w;
+    int64_t timeout = -1;
+    int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, now_ns);
+    if (ui_dl < INT64_MAX) {
+        timeout = ui_dl - now_ns;
+        if (timeout < 0) timeout = 0;
+    }
+    for (w = app->windows; w != NULL; w = w->next) {
+        if (w->dead) continue;
+        if (w->cap_deferred && w->cap_wake_ns > 0) {
+            int64_t cap_t = w->cap_wake_ns - now_ns;
+            if (cap_t < 0) cap_t = 0;
+            if (timeout < 0 || cap_t < timeout) timeout = cap_t;
+        }
+        if (w->color != NULL && w->color->off_ns != 0) {
+            const int64_t off_t = w->color->off_ns > now_ns ? w->color->off_ns - now_ns : 0;
+            if (timeout < 0 || off_t < timeout) timeout = off_t;
+        }
+        if (w->present_cb != NULL && w->present_q.count > 0u) {
+            int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, now_ns);
+            if (p_dl < INT64_MAX) {
+                int64_t p_t = p_dl - now_ns;
+                if (p_t < 0) p_t = 0;
+                if (timeout < 0 || p_t < timeout) timeout = p_t;
+            }
+        }
+    }
+    if (app->lost) {
+        int64_t rec_t = app->next_recovery_ns - now_ns;
+        if (rec_t < 0) rec_t = 0;
+        if (timeout < 0 || rec_t < timeout) timeout = rec_t;
+    }
+    return timeout;
+}
+
 static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
 {
     LnvWindow *w;
@@ -2799,37 +2839,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     }
     t_wait_end = lnv_time_now_ns();
     if (!want && may_sleep && app->windows != NULL && !lnv_app_quitting_(app) && app->fatal == LNV_OK) {
-        int64_t timeout = -1;
-        int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, t_wait_end);
-        if (ui_dl < INT64_MAX) {
-            timeout = ui_dl - t_wait_end;
-            if (timeout < 0) timeout = 0;
-        }
-        for (w = app->windows; w != NULL; w = w->next) {
-            if (w->dead) continue;
-            if (w->cap_deferred && w->cap_wake_ns > 0) {
-                int64_t cap_t = w->cap_wake_ns - t_wait_end;
-                if (cap_t < 0) cap_t = 0;
-                if (timeout < 0 || cap_t < timeout) timeout = cap_t;
-            }
-            if (w->color != NULL && w->color->off_ns != 0) {
-                const int64_t off_t = w->color->off_ns > t_wait_end ? w->color->off_ns - t_wait_end : 0;
-                if (timeout < 0 || off_t < timeout) timeout = off_t;
-            }
-            if (w->present_cb != NULL && w->present_q.count > 0u) {
-                int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, t_wait_end);
-                if (p_dl < INT64_MAX) {
-                    int64_t p_t = p_dl - t_wait_end;
-                    if (p_t < 0) p_t = 0;
-                    if (timeout < 0 || p_t < timeout) timeout = p_t;
-                }
-            }
-        }
-        if (app->lost) {
-            int64_t rec_t = app->next_recovery_ns - t_wait_end;
-            if (rec_t < 0) rec_t = 0;
-            if (timeout < 0 || rec_t < timeout) timeout = rec_t;
-        }
+        const int64_t timeout = lnv_app_idle_timeout_(app, t_wait_end);
         if (g_app_present_hooks_for_test_.on_wait_event != NULL) {
             g_app_present_hooks_for_test_.on_wait_event(timeout);
         }
@@ -2923,12 +2933,35 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     return app->fatal;
 }
 
+bool lnv_app_has_windows_(const LnvApp *app)
+{
+    return app->windows != NULL;
+}
+
+int64_t lnv_app_next_look_(const LnvApp *app, int64_t now_ns)
+{
+    const LnvWindow *w;
+    int64_t timeout;
+    if (!app->lost && app->fatal == LNV_OK) {
+        for (w = app->windows; w != NULL; w = w->next) {
+            if (!w->cap_deferred && lnv_app_wants_frame_(w, now_ns)) return 0;
+        }
+    }
+    timeout = lnv_app_idle_timeout_(app, now_ns);
+    return timeout < 0 ? INT64_MAX : timeout == 0 ? 0 : now_ns + timeout;
+}
+
 LnvResult lnv_app_run(LnvApp *app)
 {
     LnvResult r;
     LNV_VERIFY_ARG(app != NULL);
     r = lnv_app_enter_(app, "lnv_app_run");
     if (r != LNV_OK) return r;
+    if (lnv_platform_kind_(app->platform) == LNV_PLATFORM_BACKEND_IOS) {
+        /* UIKit has the thread: a loop here would keep the touches from it, and iOS ends a program that does not answer. */
+        return lnv_context_fail(app->ctx, LNV_ERR_UNSUPPORTED,
+                                "lnv_app_run: on iOS the run loop is UIKit's; start the program with lnv_ios_main, which calls lnv_app_poll");
+    }
     if (lnv_app_busy_(app)) return lnv_context_fail(app->ctx, LNV_ERR_PRECONDITION, "lnv_app_run: called from inside a callback");
     if (app->fatal != LNV_OK) return app->fatal;
     lnv_app_reap_(app);

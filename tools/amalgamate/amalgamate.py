@@ -59,7 +59,7 @@ PUBLIC = {
            "include/lunivect/ui_machine.h", "include/lunivect/image_ui.h"],
     "inspect": ["include/lunivect/inspect.h"],
     "layout": ["include/lunivect/layout.h"],
-    "app": ["include/lunivect/app.h"],
+    "app": ["include/lunivect/app.h", "include/lunivect/platform_ios.h"],
     "audio": ["include/lunivect/audio.h"],
 }
 
@@ -139,6 +139,13 @@ EXTRA_BACKENDS = [
         "source": "src/platform/hotkeys_macos.c",
         "guard": "defined(__APPLE__) && defined(LNV_PLATFORM_HAS_SDL3)",
         "desc": "macOS global hotkeys (Carbon); compile alongside backends/lunivect_platform_sdl3.c on macOS and link Carbon",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios.m",
+        "source": "src/platform/backend_ios.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS backend (Objective-C, -fno-objc-arc); compile with LNV_PLATFORM_HAS_IOS defined for it and lunivect.c, and link UIKit, QuartzCore, Foundation",
     },
     {
         "module": "text",
@@ -516,7 +523,8 @@ def generate(profile, out_root, commit):
         notes += ("  - Audio (miniaudio, SpeexDSP, KISS FFT): add SYSTEM include directories third_party/miniaudio,\n"
                   "    third_party/speexdsp/include, third_party/speexdsp/libspeexdsp, third_party/lnv_speexdsp_compat,\n"
                   "    third_party/lnv_speexdsp_compat/speex, third_party/kissfft.\n"
-                  "    macOS: link -framework CoreFoundation -framework CoreAudio -framework AudioToolbox.\n")
+                  "    macOS: link -framework CoreFoundation -framework CoreAudio -framework AudioToolbox.\n"
+                  "    iOS: the same and -framework AVFoundation, and compile lunivect.c as Objective-C (-x objective-c).\n")
     write(dest / "AMALGAMATION.txt", notes)
     return dest
 

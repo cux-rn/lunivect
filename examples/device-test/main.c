@@ -1,0 +1,505 @@
+/*
+ * device-test: what a phone or a tablet does with Lunivect (T7-IOS-01, RFC-0025 §13). Five pages that say what to do and what to look
+ * at, and a text file with what has been measured, for people who have the device but no computer with it.
+ * SPDX-License-Identifier: MIT
+ *
+ *   --self-test   go through all pages without anybody, write down what is wrong, and end
+ *   --hold        with it: wait on each page until the file go-<page> is in the folder of the report (tools/ios/device_test.py takes a
+ *                 picture then), and wait at "away" until the program has been in the background
+ *
+ * On iOS it is an application of its own (Info.plist, tools/ios/package_app.py); elsewhere an ordinary program.
+ */
+#include "lunivect/app.h"
+#include "lunivect/core/file_path.h"
+#include "lunivect/core/files.h"
+#include "lunivect/core/thread.h"
+#include "lunivect/platform_ios.h"
+
+#include "device.h"
+#include "pages.h"
+#include "report.h"
+
+#include <stdio.h>
+#include <string.h>
+
+typedef struct Dt {
+    LnvContext *ctx;
+    LnvApp *app;
+    LnvWindow *win;
+    LnvUi *ui;
+    LnvLogSink sink;
+    LnvStrBuf folder;
+    DtReport report;
+    DtPages pages;
+    bool pages_made;
+    int64_t main_ns;             /* main() was called */
+    bool first_shown;
+    int64_t back_ns;             /* it comes back, and nothing has been shown yet; 0: no */
+    int64_t left_ns;             /* it went away; 0: it is here */
+    uint32_t returns;
+    float width, height;         /* DIP */
+    uint32_t pixel_w, pixel_h;
+    float scale;
+    uint32_t turns;
+    uint32_t frames_runs;
+
+    bool self_test, hold;
+    LnvThread *thread;
+    LnvSemaphore stepped;
+    uint32_t step, wait_ms, waited_ms, problems;
+    uint64_t frames_before;
+} Dt;
+
+static Dt dt;
+
+/* ==== What Lunivect has to say =============================================================== */
+
+static void dt_on_log(void *user, const LnvLogRecord *record)
+{
+    LNV_UNUSED(user);
+    fprintf(stderr, "[%s] %s\n", record->module, record->message);
+    dt_report_line(&dt.report, "%s %s：%s", record->level >= LNV_LOG_ERROR ? "错误" : "警告", record->module, record->message);
+}
+
+/* ==== Frames ================================================================================= */
+
+static void dt_tell_costs(void)
+{
+    static LnvFrameStats stats[300];
+    const uint32_t n = lnv_app_frame_stats(dt.app, stats, LNV_ARRAY_COUNT(stats));
+    int64_t record = 0, submit = 0, gpu = 0;
+    uint32_t i, timed = 0u;
+    DtDevice now;
+    if (n == 0u) return;
+    for (i = 0u; i < n; ++i) {
+        record += stats[i].t_record_end_ns - stats[i].t_record_begin_ns;
+        submit += stats[i].t_submit_end_ns - stats[i].t_record_end_ns;
+        if (stats[i].gpu_time_ns >= 0) {
+            gpu += stats[i].gpu_time_ns;
+            timed += 1u;
+        }
+    }
+    dt_device_read(&now);
+    dt_report_line(&dt.report, "最近 %u 帧每帧平均：画 %.2f 毫秒，提交 %.2f 毫秒，显卡 %.2f 毫秒（量到 %u 帧）；温度 %s，低电量模式%s", n,
+                   (double)record / n / 1e6, (double)submit / n / 1e6, timed > 0u ? (double)gpu / timed / 1e6 : 0.0, timed, now.heat,
+                   now.low_power ? "开" : "关");
+}
+
+static void dt_on_shown(const LnvPresentInfo *info, void *user)
+{
+    const bool real = (info->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u;
+    const int64_t shown = real ? info->actual_display_ns : info->t_submit_end_ns;
+    LNV_UNUSED(user);
+    if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) return;
+    if (!dt.first_shown) {
+        dt.first_shown = true;
+        dt_pages_set_start(&dt.pages, shown - dt.main_ns);
+    }
+    if (dt.back_ns != 0 && shown > dt.back_ns) {
+        dt_pages_log(&dt.pages, "回来后第一帧 %.0f 毫秒", (double)(shown - dt.back_ns) / 1e6);
+        dt.back_ns = 0;
+    }
+    dt_pages_frame(&dt.pages, shown, real);
+    if (dt.pages.frames_runs != dt.frames_runs) {
+        dt.frames_runs = dt.pages.frames_runs;
+        dt_tell_costs();
+    }
+}
+
+static void dt_on_page(void *user, uint32_t page)
+{
+    LNV_UNUSED(user);
+    dt_report_line(&dt.report, "打开第 %u 页", page + 1u);
+    lnv_window_set_frame_mode(dt.win, dt_pages_moves(&dt.pages) ? LNV_FRAME_CONTINUOUS : LNV_FRAME_ON_DEMAND);
+}
+
+/* ==== Events ================================================================================= */
+
+static void dt_look_at_window(void)
+{
+    LnvWindowInsets in;
+    memset(&in, 0, sizeof(in));
+    in.size = (uint32_t)sizeof(in);
+    (void)lnv_platform_window_get_insets(lnv_window_platform(dt.win), &in);
+    dt_pages_set_window(&dt.pages, dt.width, dt.height, dt.pixel_w, dt.pixel_h, dt.scale,
+                        lnv_thickness(in.safe_left, in.safe_top, in.safe_right, in.safe_bottom));
+}
+
+static void dt_on_resized(const LnvWindowEventData *w)
+{
+    const float before_w = dt.width, before_h = dt.height;
+    dt.width = (float)w->width;
+    dt.height = (float)w->height;
+    dt.pixel_w = (uint32_t)w->pixel_width;
+    dt.pixel_h = (uint32_t)w->pixel_height;
+    if (before_w > 0.0f && (before_w != dt.width || before_h != dt.height)) {
+        dt_pages_log(&dt.pages, "大小变成 %.4g × %.4g", (double)dt.width, (double)dt.height);
+        if ((before_w > before_h) != (dt.width > dt.height)) {
+            dt.turns += 1u;
+            if (dt.turns >= 2u) dt_pages_done(&dt.pages, DT_STEP_TURNED);
+        } else {
+            dt_pages_done(&dt.pages, DT_STEP_SPLIT);
+        }
+    }
+    dt_look_at_window();
+}
+
+static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(app);
+    if (!dt.pages_made) return false;
+    switch (ev->type) {
+    case LNV_EVENT_WILL_ENTER_BACKGROUND:
+        dt.left_ns = ev->timestamp_ns;
+        dt_pages_log(&dt.pages, "离开");
+        dt_report_mark(&dt.report, DT_MARK_BACKGROUND);
+        break;
+    case LNV_EVENT_WILL_ENTER_FOREGROUND:
+        dt.back_ns = ev->timestamp_ns;
+        dt_report_mark(&dt.report, DT_MARK_ACTIVE);
+        if (dt.left_ns != 0) {
+            dt.returns += 1u;
+            dt_pages_log(&dt.pages, "回来，离开了 %.1f 秒", (double)(dt.back_ns - dt.left_ns) / 1e9);
+            dt_pages_done(&dt.pages, dt.returns == 1u ? DT_STEP_LEFT : DT_STEP_LOCKED);
+        }
+        dt.left_ns = 0;
+        break;
+    case LNV_EVENT_DID_ENTER_BACKGROUND: dt_report_line(&dt.report, "已经在后台"); break;
+    case LNV_EVENT_DID_ENTER_FOREGROUND: dt_report_line(&dt.report, "已经在前台"); break;
+    case LNV_EVENT_WINDOW_FOCUS_GAINED: dt_pages_log(&dt.pages, "可以操作了"); break;
+    case LNV_EVENT_WINDOW_FOCUS_LOST: dt_pages_log(&dt.pages, "暂时不能操作"); break;
+    case LNV_EVENT_SURFACE_CREATED: dt_report_line(&dt.report, "画面的表面建好"); break;
+    case LNV_EVENT_SURFACE_DESTROYED: dt_pages_log(&dt.pages, "画面的表面没了"); break;
+    case LNV_EVENT_WINDOW_SCALE_CHANGED: dt.scale = ev->u.window.scale; break;
+    case LNV_EVENT_WINDOW_RESIZED: dt_on_resized(&ev->u.window); break;
+    case LNV_EVENT_INSETS_CHANGED: dt_look_at_window(); break;
+    case LNV_EVENT_THEME_CHANGED: dt_pages_log(&dt.pages, "系统换了深浅色"); break;
+    case LNV_EVENT_LOW_MEMORY: dt_pages_log(&dt.pages, "系统说内存不够"); break;
+    case LNV_EVENT_GPU_DEVICE_LOST: dt_pages_log(&dt.pages, "显卡设备丢失"); break;
+    case LNV_EVENT_GPU_DEVICE_RESTORED: dt_pages_log(&dt.pages, "显卡设备恢复"); break;
+    case LNV_EVENT_TERMINATING: dt_report_mark(&dt.report, DT_MARK_END); break;
+    default: break;
+    }
+    return false;
+}
+
+static const char *dt_on_share(void *user)
+{
+    LnvResult r;
+    LNV_UNUSED(user);
+    dt_report_line(&dt.report, "导出");
+    r = dt_device_share(lnv_window_platform(dt.win), lnv_strbuf_cstr(&dt.report.path));
+    if (r == LNV_OK) return "";
+    dt_report_line(&dt.report, "导出失败：%s", lnv_result_name(r));
+    return "这里没有分享面板。文件在上面说的文件夹里。";
+}
+
+/* ==== --self-test ============================================================================ */
+
+static void dt_say(const char *what, const char *name)
+{
+    printf("DEVICE-TEST %s %s\n", what, name);
+    (void)fflush(stdout);
+}
+
+static void dt_expect(bool good, const char *what)
+{
+    dt_report_line(&dt.report, "自检：%s：%s", what, good ? "对" : "不对");
+    if (good) return;
+    dt.problems += 1u;
+    dt_say("problem", what);
+}
+
+/* The picture `name` can be taken. Once more in 200 ms if nobody has said yet that it has been. */
+static bool dt_shot(const char *name)
+{
+    LnvStrBuf go;
+    LnvFileInfo info = lnv_file_info_default();
+    bool there = true;
+    if (!dt.hold) return true;
+    if (dt.waited_ms == 0u) dt_say("shot", name);
+    lnv_strbuf_init(&go, lnv_context_allocator(dt.ctx));
+    if (lnv_strbuf_appendf(&go, "%s/go-%s", lnv_strbuf_cstr(&dt.folder), name) == LNV_OK) there = lnv_fs_stat(lnv_strbuf_cstr(&go), 0u, &info) == LNV_OK;
+    lnv_strbuf_destroy(&go);
+    if (there || dt.waited_ms >= 60000u) return true;
+    dt.wait_ms = 200u;
+    dt.waited_ms += 200u;
+    return false;
+}
+
+static LnvVec2 dt_in(LnvNode node, float x, float y)
+{
+    const LnvRect b = lnv_node_window_bounds(dt.ui, node);
+    return lnv_vec2(b.x + b.w * x, b.y + b.h * y);
+}
+
+static void dt_touches(uint32_t part)
+{
+    const LnvPlatformWindow *w = lnv_window_platform(dt.win);
+    LnvVec2 at[DT_TOUCHES];
+    const LnvNode list = lnv_ui_find(dt.ui, lnv_ui_root(dt.ui), "list");
+    uint32_t i;
+    LnvResult r = LNV_OK;
+    if (part == 0u) {                         /* two on the pad, and they stay there for the picture */
+        at[0] = dt_in(dt.pages.pad, 0.15f, 0.8f);
+        at[1] = dt_in(dt.pages.pad, 0.85f, 0.8f);
+        r = dt_device_touch(w, DT_TOUCH_DOWN, at, 2u);
+        for (i = 1u; i <= 20u && r == LNV_OK; ++i) {
+            at[0] = dt_in(dt.pages.pad, 0.15f + 0.01f * (float)i, 0.8f - 0.02f * (float)i);
+            at[1] = dt_in(dt.pages.pad, 0.85f - 0.01f * (float)i, 0.8f - 0.02f * (float)i);
+            r = dt_device_touch(w, DT_TOUCH_MOVE, at, 2u);
+        }
+        dt_expect(r == LNV_OK, "把两根手指放上去");
+    } else if (part == 1u) {                  /* one is lifted, one taken away by the system */
+        at[0] = dt_in(dt.pages.pad, 0.35f, 0.4f);
+        at[1] = dt_in(dt.pages.pad, 0.65f, 0.4f);
+        dt_expect(dt.pages.fingers.most == 2u && dt.pages.fingers.down == 2u, "两根手指都到了");
+        dt_expect(dt.pages.fingers.finger[0].count > 60u, "一帧里的四个位置都到了");
+        (void)dt_device_touch(w, DT_TOUCH_CANCEL, at, 2u);
+    } else if (part == 2u) {                  /* apart, on the picture */
+        at[0] = dt_in(dt.pages.zoom, 0.45f, 0.5f);
+        at[1] = dt_in(dt.pages.zoom, 0.55f, 0.5f);
+        dt_expect(dt.pages.fingers.down == 0u && dt.pages.fingers.cancelled == 2u, "取消以后没有手指留下");
+        (void)dt_device_touch(w, DT_TOUCH_DOWN, at, 2u);
+        for (i = 1u; i <= 20u; ++i) {
+            at[0] = dt_in(dt.pages.zoom, 0.45f - 0.015f * (float)i, 0.5f - 0.01f * (float)i);
+            at[1] = dt_in(dt.pages.zoom, 0.55f + 0.015f * (float)i, 0.5f + 0.01f * (float)i);
+            (void)dt_device_touch(w, DT_TOUCH_MOVE, at, 2u);
+        }
+        (void)dt_device_touch(w, DT_TOUCH_UP, at, 2u);
+    } else {                                  /* the list, and it goes on by itself */
+        dt_expect(dt.pages.pinches == 1u && dt.pages.zoom_scale > 1.5f, "双指放大");
+        at[0] = dt_in(list, 0.5f, 0.9f);
+        (void)dt_device_touch(w, DT_TOUCH_DOWN, at, 1u);
+        for (i = 1u; i <= 10u; ++i) {
+            at[0] = dt_in(list, 0.5f, 0.9f - 0.07f * (float)i);
+            (void)dt_device_touch(w, DT_TOUCH_MOVE, at, 1u);
+        }
+        (void)dt_device_touch(w, DT_TOUCH_UP, at, 1u);
+    }
+}
+
+/* One step after the other. It says in wait_ms how long nothing is asked before the next one. False: that was the last. */
+static bool dt_next_step(void)
+{
+    const LnvPlatformWindow *w = lnv_window_platform(dt.win);
+    LnvAppCounters counters;
+    bool stays = false;
+    dt.wait_ms = 100u;
+    lnv_app_counters(dt.app, &counters);
+    switch (dt.step) {
+    case 0u: dt.wait_ms = 1000u; break;                       /* the system's animation of opening it is over */
+    case 1u: stays = !dt_shot("device"); break;
+    case 2u: dt.wait_ms = 500u; break;
+    case 3u:
+        dt.frames_before = counters.frames;
+        dt.wait_ms = 1500u;
+        break;
+    case 4u:
+        dt_expect(dt.first_shown, "画出了第一帧");
+        dt_expect(counters.frames == dt.frames_before, "静止时一帧都不画");
+        dt_pages_open(&dt.pages, DT_PAGE_DRAW);
+        dt.wait_ms = 6500u;
+        break;
+    case 5u:
+        dt_expect(dt.pages.frames_done, "动画一直在画");
+        stays = !dt_shot("draw");
+        break;
+    case 6u:
+        dt_pages_open(&dt.pages, DT_PAGE_TOUCH);
+        dt.wait_ms = 500u;
+        break;
+    case 7u: dt_touches(0u); dt.wait_ms = 300u; break;
+    case 8u: stays = !dt_shot("touch"); break;
+    case 9u: dt_touches(1u); dt.wait_ms = 300u; break;
+    case 10u: dt_touches(2u); dt.wait_ms = 300u; break;
+    case 11u: dt_touches(3u); dt.wait_ms = 1500u; break;
+    case 12u: stays = !dt_shot("touched"); break;
+    case 13u:
+        dt_pages_open(&dt.pages, DT_PAGE_LIFE);
+        if (dt_device_turn(w, dt.width < dt.height) == LNV_OK) dt.wait_ms = 2000u;
+        break;
+    case 14u:
+        dt_expect(dt.turns == 1u, "转过来");
+        stays = !dt_shot("turned");
+        break;
+    case 15u:
+        if (dt_device_turn(w, dt.width < dt.height) == LNV_OK) dt.wait_ms = 2000u;
+        break;
+    case 16u:
+        dt_expect(dt.pages.step[DT_STEP_TURNED], "转回去");
+        if (dt.hold) dt_say("away", "now");
+        break;
+    case 17u:                                                  /* tools/ios/device_test.py opens another program, then this one */
+        if (dt.hold && dt.returns == 0u && dt.waited_ms < 60000u) {
+            stays = true;
+            dt.waited_ms += 200u;
+            dt.wait_ms = 200u;
+        } else {
+            dt.wait_ms = 1500u;
+        }
+        break;
+    case 18u:
+        if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
+        stays = !dt_shot("life");
+        break;
+    case 19u:
+        dt_pages_open(&dt.pages, DT_PAGE_RESULT);
+        dt.wait_ms = 500u;
+        break;
+    case 20u: stays = !dt_shot("result"); break;
+    default: {
+        char text[48];
+        if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';
+        dt_report_line(&dt.report, "自检结束：%u 处不对", dt.problems);
+        dt_say("done", text);
+        lnv_app_quit(dt.app);
+        return false;
+    }
+    }
+    if (!stays) {
+        dt.step += 1u;
+        dt.waited_ms = 0u;
+    }
+    return true;
+}
+
+static void dt_step_on_ui(LnvUi *ui, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(user);
+    if (!dt_next_step()) dt.wait_ms = 0u;
+    lnv_semaphore_post(&dt.stepped, 1u);
+}
+
+/* Waits where the program itself must not: while nothing changes it sleeps, and that is one of the things to look at. */
+static void dt_step_thread(void *user)
+{
+    LNV_UNUSED(user);
+    do {
+        lnv_sleep_ns((int64_t)(dt.wait_ms + 1u) * LNV_NS_PER_MS);
+        if (lnv_ui_post(dt.ui, dt_step_on_ui, NULL) != LNV_OK) return;
+        lnv_semaphore_wait(&dt.stepped);
+    } while (dt.wait_ms != 0u);
+}
+
+/* ==== The program ============================================================================ */
+
+/* What the window has now; from here on events tell. */
+static void dt_first_size(void)
+{
+    const LnvPlatformWindow *w = lnv_window_platform(dt.win);
+    int32_t width = 0, height = 0, pixel_w = 0, pixel_h = 0;
+    lnv_platform_window_size(w, &width, &height);
+    lnv_platform_window_pixel_size(w, &pixel_w, &pixel_h);
+    dt.width = (float)width;
+    dt.height = (float)height;
+    dt.pixel_w = (uint32_t)pixel_w;
+    dt.pixel_h = (uint32_t)pixel_h;
+    dt.scale = lnv_platform_window_content_scale(w);
+    dt_look_at_window();
+}
+
+static LnvResult dt_make(void *user, LnvApp **out_app)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvAppDesc ad = lnv_app_desc_default();
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvGpuCaps caps;
+    DtDevice device;
+    LnvResult r;
+    LNV_UNUSED(user);
+    lnv_strbuf_init(&dt.folder, lnv_default_allocator());
+    if (dt_device_documents(&dt.folder) == LNV_OK) {
+        (void)dt_report_open(&dt.report, lnv_default_allocator(), lnv_strbuf_cstr(&dt.folder));
+        dt_device_catch_crashes(lnv_strbuf_cstr(&dt.report.path));
+    }
+    dt_report_mark(&dt.report, DT_MARK_ACTIVE);
+    dt.sink = lnv_log_sink_init();
+    dt.sink.write = dt_on_log;
+    dt.sink.min_level = LNV_LOG_WARN;
+    cd.log = &dt.sink;
+    r = lnv_context_create(&cd, &dt.ctx);
+    if (r != LNV_OK) return r;
+    ad.app_name = "Lunivect Test";
+    ad.callbacks.event = dt_on_event;
+    r = lnv_app_create(dt.ctx, &ad, &dt.app);
+    if (r == LNV_OK) {
+        wd.title = "Lunivect Test";
+        wd.width = 430;
+        wd.height = 880;
+        wd.min_width = 320;
+        wd.min_height = 320;
+        wd.ui = true;
+        r = lnv_window_create(dt.app, &wd, &dt.win);
+    }
+    if (r == LNV_OK) {
+        dt.ui = lnv_window_ui(dt.win);
+        r = dt_pages_create(dt.ctx, dt.ui, &dt.report, &dt.pages);
+    }
+    if (r == LNV_OK) r = lnv_window_set_present_callback(dt.win, dt_on_shown, NULL);
+    if (r != LNV_OK) {
+        dt_report_line(&dt.report, "开不起来：%s：%s", lnv_result_name(r), lnv_context_last_error(dt.ctx));
+        return r;
+    }
+    dt.pages.opened = dt_on_page;
+    dt.pages.share = dt_on_share;
+    dt.pages_made = true;
+    memset(&caps, 0, sizeof(caps));
+    caps.size = (uint32_t)sizeof(caps);
+    (void)lnv_gpu_device_caps(lnv_app_device(dt.app), &caps);
+    dt_device_read(&device);
+    dt_report_line(&dt.report, "构建 %s", device.build);
+    dt_pages_set_device(&dt.pages, &device, caps.device_name, dt.report.broke_off);
+    dt_first_size();
+    if (dt.self_test) {
+        dt.wait_ms = 100u;
+        r = lnv_semaphore_init(&dt.stepped, 0u);
+        if (r == LNV_OK) r = lnv_thread_create(lnv_default_allocator(), dt_step_thread, NULL, "self-test", &dt.thread);
+    }
+    if (r == LNV_OK) *out_app = dt.app;
+    return r;
+}
+
+static void dt_end(void *user, LnvApp *app)
+{
+    LNV_UNUSED(user);
+    dt_report_mark(&dt.report, DT_MARK_END);
+    dt.pages_made = false;
+    if (dt.thread != NULL) {
+        dt.wait_ms = 0u;                                       /* closed in the middle: it stops after what it waits for */
+        lnv_semaphore_post(&dt.stepped, 1u);
+        lnv_thread_join(dt.thread);
+        lnv_semaphore_destroy(&dt.stepped);
+    }
+    dt_pages_destroy(&dt.pages);
+    lnv_window_destroy(dt.win);
+    lnv_app_destroy(app);
+    lnv_context_destroy(dt.ctx);
+    dt_report_close(&dt.report);
+    lnv_strbuf_destroy(&dt.folder);
+}
+
+int main(int argc, char **argv)
+{
+    int i;
+#if !defined(LNV_PLATFORM_IOS)
+    LnvApp *app = NULL;
+    LnvResult r;
+#endif
+    dt.main_ns = lnv_time_now_ns();
+    for (i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--self-test") == 0) dt.self_test = true;
+        if (strcmp(argv[i], "--hold") == 0) dt.hold = true;
+    }
+#if defined(LNV_PLATFORM_IOS)
+    return lnv_ios_main(argc, argv, dt_make, dt_end, NULL) == LNV_OK ? 0 : 1;
+#else
+    r = dt_make(NULL, &app);
+    if (r != LNV_OK) return 1;
+    r = lnv_app_run(app);
+    dt_end(NULL, app);
+    return r == LNV_OK && dt.problems == 0u ? 0 : 1;
+#endif
+}

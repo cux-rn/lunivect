@@ -757,6 +757,8 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     if (d.backend == LNV_PLATFORM_BACKEND_AUTO) {
 #if defined(LNV_PLATFORM_HAS_ANDROID)
         d.backend = LNV_PLATFORM_BACKEND_ANDROID;
+#elif defined(LNV_PLATFORM_HAS_IOS)
+        d.backend = LNV_PLATFORM_BACKEND_IOS;
 #elif defined(LNV_PLATFORM_HAS_SDL3)
         d.backend = LNV_PLATFORM_BACKEND_SDL3;
 #else
@@ -765,7 +767,8 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     }
     if (d.backend != LNV_PLATFORM_BACKEND_SDL3 &&
         d.backend != LNV_PLATFORM_BACKEND_HOST &&
-        d.backend != LNV_PLATFORM_BACKEND_ANDROID) {
+        d.backend != LNV_PLATFORM_BACKEND_ANDROID &&
+        d.backend != LNV_PLATFORM_BACKEND_IOS) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: unknown backend %u", fn, (unsigned)d.backend);
     }
 #if !defined(LNV_PLATFORM_HAS_SDL3)
@@ -777,6 +780,11 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     if (d.backend == LNV_PLATFORM_BACKEND_ANDROID) {
         return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED,
                                 "%s: the Android backend is not built here (LNV_PLATFORM_ANDROID)", fn);
+    }
+#endif
+#if !defined(LNV_PLATFORM_HAS_IOS)
+    if (d.backend == LNV_PLATFORM_BACKEND_IOS) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: the iOS backend is not built here", fn);
     }
 #endif
     if (d.host != NULL && d.backend != LNV_PLATFORM_BACKEND_HOST) {
@@ -866,6 +874,10 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
 #endif
 #if defined(LNV_PLATFORM_HAS_ANDROID)
     if (d.backend == LNV_PLATFORM_BACKEND_ANDROID) r = lnv_platform_android_init_(p, &d);
+    else
+#endif
+#if defined(LNV_PLATFORM_HAS_IOS)
+    if (d.backend == LNV_PLATFORM_BACKEND_IOS) r = lnv_platform_ios_init_(p);
     else
 #endif
         r = lnv_platform_host_init_(p);
@@ -1134,6 +1146,11 @@ bool lnv_platform_last_app_menu_focus_gen_(const LnvPlatform *platform, uint64_t
     if (platform == NULL || !platform->has_last_app_menu_focus_gen) return false;
     if (out_gen != NULL) *out_gen = platform->last_app_menu_focus_gen;
     return true;
+}
+
+LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p)
+{
+    return p->kind;
 }
 
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform)
@@ -1419,7 +1436,7 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
     *out_surface = window->surface;
     if (!lnv_native_surface_is_valid(out_surface)) {
         memset(out_surface, 0, sizeof(*out_surface));
-        if (window->platform->kind == LNV_PLATFORM_BACKEND_ANDROID) {
+        if (window->platform->kind == LNV_PLATFORM_BACKEND_ANDROID || window->platform->kind == LNV_PLATFORM_BACKEND_IOS) {
             return lnv_platform_fail_(window->platform, LNV_ERR_BUSY,
                                       "lnv_platform_window_native_surface: window %u surface temporarily unavailable",
                                       (unsigned)window->id);

@@ -14504,7 +14504,8 @@
         "lunivect/hotkeys.h",
         "lunivect/media_controls.h",
         "lunivect/platform.h",
-        "lunivect/platform_android.h"
+        "lunivect/platform_android.h",
+        "lunivect/platform_ios.h"
       ],
       "functions": [
         {
@@ -15268,6 +15269,12 @@
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const void *saved_state, size_t saved_state_size, const LnvAndroidAgdkOps *ops, void (*main_fn)(void *game_activity, const void *saved_state, size_t saved_state_size));",
           "stability": "experimental"
+        },
+        {
+          "name": "lnv_ios_main",
+          "header": "lunivect/platform_ios.h",
+          "signature": "LNV_API LnvResult lnv_ios_main(int argc, char **argv, LnvIosInitFn init_fn, LnvIosShutdownFn shutdown_fn, void *user);",
+          "stability": "experimental"
         }
       ],
       "types": [
@@ -15610,6 +15617,16 @@
           "name": "LnvAndroidAgdkOps",
           "header": "lunivect/platform_android.h",
           "stability": "experimental"
+        },
+        {
+          "name": "LnvIosInitFn",
+          "header": "lunivect/platform_ios.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvIosShutdownFn",
+          "header": "lunivect/platform_ios.h",
+          "stability": "experimental"
         }
       ],
       "constants": [
@@ -15911,6 +15928,12 @@
           "name": "LNV_PLATFORM_BACKEND_ANDROID",
           "header": "lunivect/platform.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PLATFORM_BACKEND_IOS",
+          "header": "lunivect/platform.h",
+          "value": "4u",
           "stability": "stable"
         },
         {
