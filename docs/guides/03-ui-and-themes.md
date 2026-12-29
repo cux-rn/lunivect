@@ -629,7 +629,6 @@ static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch 
 {
     const LnvPinchEventArgs *a = (const LnvPinchEventArgs *)event->args;
     PhotoView *v = (PhotoView *)user;
-    LnvValue m;
     float by;
     if (a->phase == LNV_GESTURE_BEGIN) v->center = a->center;
     by = v->scale * a->scale; /* `scale` 是和上一次相比，`total_scale` 是和开始时相比 */
@@ -638,10 +637,9 @@ static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch 
     v->y = a->center.y - (v->center.y - v->y) * by;
     v->scale *= by;
     v->center = a->center;
-    memset(&m, 0, sizeof(m));
-    m.type = LNV_VALUE_TRANSFORM;
-    m.u.transform = lnv_mat3_mul(lnv_mat3_translate(v->x, v->y), lnv_mat3_scale(v->scale, v->scale));
-    (void)lnv_node_set(ui, v->image, LNV_PROP_TRANSFORM, &m);
+    (void)lnv_node_set_float(ui, v->image, LNV_PROP_TRANSLATE_X, v->x);
+    (void)lnv_node_set_float(ui, v->image, LNV_PROP_TRANSLATE_Y, v->y);
+    (void)lnv_node_set_float(ui, v->image, LNV_PROP_SCALE, v->scale);
 }
 ```
 
@@ -740,7 +738,7 @@ if (lnv_node_create(ui, LNV_WIDGET_TEXT, &label) == LNV_OK) {
 
 ```lnvl
 --! lnvl 1
-{ Column; motionStagger = 40ms;
+{ Column; motionStagger = 40;
     { Repeat; items = bind "tasks"; key = "id";
         { Row;
             enterMotion = { "fade", "up" };
@@ -779,6 +777,35 @@ if (lnv_ui_enable_motion(ui) == LNV_OK &&
     lnv_ui_finish_motion(ui);
 }
 ```
+
+### 移动、转、放大，不重新排版
+
+每个节点都有 `translateX`、`translateY`（DIP）、`rotate`（度，顺时针）、`scale`（倍数），都是数，能绑定、能写进样式、能动画。它们只改画在哪里，旁边的东西不动，也不重新排版，所以每帧变也便宜；点击和读屏跟着画面走。
+
+```lnvl
+--! lnvl 1
+{ Theme;
+    name = "Cards";
+    base = "light";
+    rules = {
+        ["Panel.card"] = { translateY = 0, scale = 1, transition = { duration = 160, easing = "easeOut" } },
+        ["Panel.card:hover"] = { translateY = -4, scale = 1.02, transition = { duration = 120, easing = "easeOut" } },
+    };
+}
+```
+
+```c
+static void spin(LnvUi *ui, LnvNode icon) /* 转一圈半：rotate 是数，不会像矩阵那样抄近路 */
+{
+    const LnvValue turned = lnv_value_float(540.0f);
+    (void)lnv_node_animate_to(ui, icon, LNV_PROP_ROTATE, &turned, 600 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_STANDARD), NULL);
+    (void)lnv_node_set(ui, icon, LNV_PROP_ROTATE, &turned); /* 放完以后留在那里；要写在后面，写在前面就不动了 */
+}
+```
+
+- 次序固定：先平移，再旋转，再缩放，最里面是 `transform`，都绕 `transformOrigin`（默认正中）。要斜切、两个方向不同的缩放，才用 `transform`。
+- 从右到左的界面里 `translateX` 也是正数向右。
+- 要改变占的地方，用 `width`、`margin` 和 `moveMotion`。
 
 ## 3.13 工作台：`DockSpace`、菜单栏、工具栏与状态栏
 
@@ -1225,7 +1252,7 @@ if (lnv_node_create(ui, LNV_WIDGET_GLASS_VIEW, &card) == LNV_OK) {
 - 转了角度的、半透明的、在 `ScrollView` 或者 `TiltView` 里面的、自己有 `filter` 的，各画各的，不连。正在渐显和渐隐的也是，播完就连上。
 - 一次最多连 8 块，更多的每 8 块一组。
 
-按下时变大、松手弹回来，在主题里写过渡。按下里面的按钮时，外面的 `GlassView` 也是按下的状态：
+按下时变大、松手变回来，在主题里写过渡。按下里面的按钮时，外面的 `GlassView` 也是按下的状态：
 
 ```lnvl
 --! lnvl 1
@@ -1234,11 +1261,11 @@ if (lnv_node_create(ui, LNV_WIDGET_GLASS_VIEW, &card) == LNV_OK) {
     base = "light";
     rules = {
         ["GlassView.key"] = {
-            transform = { scale = { 1, 1 } },
+            scale = 1,
             transition = { duration = 160, easing = "easeOut" },
         },
         ["GlassView.key:pressed"] = {
-            transform = { scale = { 1.12, 1.12 } },
+            scale = 1.12,
             transition = { duration = 90, easing = "easeOut" },
         },
     };

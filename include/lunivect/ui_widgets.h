@@ -299,6 +299,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_CONTROLLER 230u /* Enum · Viewport3D */
 #define LNV_PROP_RENDER_MODE 231u /* Enum · Viewport3D */
 #define LNV_PROP_MSAA_SAMPLES 232u /* Int32 · Viewport3D */
+#define LNV_PROP_TRANSLATE_X 233u /* Float · Node */
+#define LNV_PROP_TRANSLATE_Y 234u /* Float · Node */
+#define LNV_PROP_ROTATE 235u /* Float · Node */
+#define LNV_PROP_SCALE 236u /* Float · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

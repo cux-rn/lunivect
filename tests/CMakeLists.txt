@@ -1249,6 +1249,7 @@ if(TARGET Lunivect::UI)
         ui/test_ui_particles.c
         ui/test_ui_tilt.c
         ui/test_ui_glass.c
+        ui/test_ui_machine.c
         ui/test_ui_prepare.c
         ui/test_ui_wide_color.c
         ui/test_ui_drawing.c
@@ -1380,7 +1381,8 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.glass COMMAND lnv_ui_tests ui.glass.)
     add_test(NAME ui.wide_color COMMAND lnv_ui_tests ui.wide_color.)
     add_test(NAME ui.prepare COMMAND lnv_ui_tests ui.prepare.)
-    set_tests_properties(ui.particles ui.tilt ui.glass ui.wide_color ui.prepare PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.move COMMAND lnv_ui_tests ui.move.)
+    set_tests_properties(ui.particles ui.tilt ui.glass ui.wide_color ui.prepare ui.move PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.sticky COMMAND lnv_ui_tests ui.sticky.)
     set_tests_properties(ui.sticky PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)

@@ -140,42 +140,13 @@ static LnvUiCmdEntry_ *lnv_uiev_get_cmd_(const LnvUi *ui, LnvCommand h)
 
 /* ==== Transform & Geometry Helpers =========================================================== */
 
-static bool lnv_uiev_node_has_transform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_m, LnvVec2 *out_origin)
-{
-    const LnvUiPropEntry_ *pt;
-    LnvValue v;
-    if (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL) {
-        return false;
-    }
-    pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
-    if (pt == NULL || !lnv_uiprop_is_applicable_(ui, n, pt)) return false;
-    (void)lnv_uiprop_eval_(ui, n, pt, &v);
-    if (v.type != LNV_VALUE_TRANSFORM) return false;
-    /* Fast identity check. */
-    if (v.u.transform.m[0] == 1.0f && v.u.transform.m[1] == 0.0f && v.u.transform.m[3] == 0.0f &&
-        v.u.transform.m[4] == 1.0f && v.u.transform.m[6] == 0.0f && v.u.transform.m[7] == 0.0f) {
-        return false;
-    }
-    *out_m = v.u.transform;
-    *out_origin = lnv_vec2(0.5f, 0.5f);
-    {
-        const LnvUiPropEntry_ *po = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM_ORIGIN);
-        if (po != NULL && lnv_uiprop_is_applicable_(ui, n, po)) {
-            LnvValue ov;
-            (void)lnv_uiprop_eval_(ui, n, po, &ov);
-            if (ov.type == LNV_VALUE_POINT) *out_origin = ov.u.vec2;
-        }
-    }
-    return true;
-}
-
-/* Invert node-local 2D affine transform around transformOrigin * bounds.size. */
+/* Invert what lnv_uiprop_own_xform_ gives around transformOrigin * bounds.size. */
 bool lnv_uiev_inv_transform_pt_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, LnvVec2 *out_local)
 {
     LnvVec2 rel = lnv_vec2(parent_pt.x - n->layout.bounds.x, parent_pt.y - n->layout.bounds.y);
     LnvMat3 m;
     LnvVec2 orig;
-    if (!lnv_uiev_node_has_transform_(ui, n, &m, &orig)) {
+    if (!lnv_uiprop_own_xform_(ui, n, &m, &orig)) {
         *out_local = rel;
         return true;
     }
@@ -227,7 +198,7 @@ LnvRect lnv_uiev_seen_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect r)
         const LnvUiNode_ *pn = NULL;
         LnvMat3 m;
         LnvVec2 o;
-        if (lnv_uiev_node_has_transform_(ui, n, &m, &o)) {
+        if (lnv_uiprop_own_xform_(ui, n, &m, &o)) {
             o = lnv_vec2(o.x * n->layout.bounds.w, o.y * n->layout.bounds.h);
             for (i = 0u; i < 4u; ++i) p[i] = lnv_vec2_add(lnv_mat3_transform_point(m, lnv_vec2_sub(p[i], o)), o);
             moved = true;

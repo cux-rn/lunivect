@@ -568,6 +568,7 @@ typedef struct LnvUiHotLayout_ {
 } LnvUiHotLayout_;
 
 #define LNV_UI_INHERIT_FLAG_BORDER_ 0x01u /* node has non-zero borderThickness; layout_cache.inset is scale-snapped */
+#define LNV_UI_INHERIT_FLAG_MOVED_ 0x02u  /* translateX, translateY, rotate or scale has a value in some layer */
 
 typedef struct LnvUiHotInherited_ {
     LnvColor8 foreground;
@@ -1634,6 +1635,9 @@ void lnv_uifx_opaque_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
+/* What turns or moves the node itself, about `out_origin` (a share of its size): translateX, translateY, rotate, scale, and `transform`
+ * inside of these. False: nothing, and the two are not set. (ui_props.c) */
+bool lnv_uiprop_own_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_m, LnvVec2 *out_origin);
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
 /* ui_prepare.c: `prepare` of the widgets. None of the built-in ones has it, so only what registers a class of its own, or one that
  * does, calls lnv_ui_prepare_use_ and brings the file into the program. */

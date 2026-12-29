@@ -153,12 +153,14 @@
     "pointerTilt",
     "readOnly",
     "renderMode",
+    "rotate",
     "rotateX",
     "rotateY",
     "rowGap",
     "rowHeight",
     "rows",
     "sampling",
+    "scale",
     "scrollBarStyle",
     "scrollBarVisibility",
     "scrollOffset",
@@ -216,6 +218,8 @@
     "toolTip",
     "transform",
     "transformOrigin",
+    "translateX",
+    "translateY",
     "vAlign",
     "value",
     "variant",
@@ -2442,6 +2446,19 @@
         "continuous"
       ]
     },
+    "rotate": {
+      "id": 235,
+      "owner": "Node",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
+    },
     "rotateX": {
       "id": 222,
       "owner": "TiltView",
@@ -2530,6 +2547,19 @@
       "values": [
         "linear",
         "nearest"
+      ]
+    },
+    "scale": {
+      "id": 236,
+      "owner": "Node",
+      "type": "Float",
+      "default": 1.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
       ]
     },
     "scrollBarStyle": {
@@ -3432,6 +3462,32 @@
         0.5,
         0.5
       ],
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
+    },
+    "translateX": {
+      "id": 233,
+      "owner": "Node",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
+    },
+    "translateY": {
+      "id": 234,
+      "owner": "Node",
+      "type": "Float",
+      "default": 0.0,
       "attached": false,
       "inherits": false,
       "bindable": true,

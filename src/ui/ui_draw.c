@@ -91,31 +91,15 @@ static bool lnv_uidraw_push_child_area_(LnvUi *ui, LnvCanvas *canvas, const LnvU
 
 bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf)
 {
-    const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
-    LnvValue tv;
-    *out_xf = lnv_mat3_translate(box.x, box.y);
-    if (pt == NULL || (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL)) {
+    LnvMat3 own;
+    LnvVec2 o;
+    if (!lnv_uiprop_own_xform_(ui, n, &own, &o)) {
+        *out_xf = lnv_mat3_translate(box.x, box.y);
         return false;
     }
-    (void)lnv_uiprop_eval_(ui, n, pt, &tv);
-    if (tv.type == LNV_VALUE_TRANSFORM &&
-        !(tv.u.transform.m[0] == 1.0f && tv.u.transform.m[1] == 0.0f && tv.u.transform.m[3] == 0.0f &&
-          tv.u.transform.m[4] == 1.0f && tv.u.transform.m[6] == 0.0f && tv.u.transform.m[7] == 0.0f)) {
-        LnvVec2 orig = lnv_vec2(0.5f, 0.5f);
-        const LnvUiPropEntry_ *porg = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM_ORIGIN);
-        float ox, oy;
-        if (porg != NULL) {
-            LnvValue ogv;
-            (void)lnv_uiprop_eval_(ui, n, porg, &ogv);
-            if (ogv.type == LNV_VALUE_POINT) orig = ogv.u.vec2;
-        }
-        ox = orig.x * box.w;
-        oy = orig.y * box.h;
-        *out_xf = lnv_mat3_mul(lnv_mat3_translate(box.x + ox, box.y + oy),
-                               lnv_mat3_mul(tv.u.transform, lnv_mat3_translate(-ox, -oy)));
-        return true;
-    }
-    return false;
+    o = lnv_vec2(o.x * box.w, o.y * box.h);
+    *out_xf = lnv_mat3_mul(lnv_mat3_translate(box.x + o.x, box.y + o.y), lnv_mat3_mul(own, lnv_mat3_translate(-o.x, -o.y)));
+    return true;
 }
 
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)

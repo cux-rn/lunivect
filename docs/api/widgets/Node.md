@@ -27,6 +27,10 @@ Abstract base class of every UI node, providing layout, visibility, transform, i
 | `opacity` | `LNV_PROP_OPACITY` | `Float` | `1.0` | bindable, animatable | Group opacity in [0, 1]. |
 | `transform` | `LNV_PROP_TRANSFORM` | `Transform2D` | `[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]` | bindable, animatable | Render and hit-test transform (does not affect layout). |
 | `transformOrigin` | `LNV_PROP_TRANSFORM_ORIGIN` | `Point` | `[0.5, 0.5]` | bindable, animatable | Normalized origin (0..1) of the render transform. |
+| `translateX` | `LNV_PROP_TRANSLATE_X` | `Float` | `0.0` | bindable, animatable | Drawn so many DIP further right, without a layout. The order is translateX and translateY, rotate, scale, transform; all of them about transformOrigin. Experimental. |
+| `translateY` | `LNV_PROP_TRANSLATE_Y` | `Float` | `0.0` | bindable, animatable | Drawn so many DIP further down, without a layout. Experimental. |
+| `rotate` | `LNV_PROP_ROTATE` | `Float` | `0.0` | bindable, animatable | Degrees, clockwise, about transformOrigin; more than 360 goes round more than once. Experimental. |
+| `scale` | `LNV_PROP_SCALE` | `Float` | `1.0` | bindable, animatable | Drawn so many times as large about transformOrigin, without a layout. Experimental. |
 | `filter` | `LNV_PROP_FILTER` | `Filters` | `[]` | animatable | Filters applied to this node and its children as one picture. Drawing further than 16 DIP outside of the visible border boxes is cut off. At most 6 of them take effect inside of each other; layers that the application has opened and round clips inside of each other count as well. Experimental. |
 | `enabled` | `LNV_PROP_ENABLED` | `Bool` | `true` | bindable | When false, disables this subtree and sets LNV_STATE_DISABLED. |
 | `hitTestVisible` | `LNV_PROP_HIT_TEST_VISIBLE` | `Bool` | `true` | bindable | Whether pointer hit testing considers this node. |

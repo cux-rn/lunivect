@@ -233,7 +233,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 - `flags`：变了要重新量写 `LNV_PROP_AFFECTS_MEASURE`，只要重画写 `LNV_PROP_AFFECTS_RENDER`，读屏的内容会变写 `LNV_PROP_AFFECTS_SEMANTICS`；要能绑定写 `LNV_PROP_BINDABLE`，能做动画写 `LNV_PROP_ANIMATABLE`；子节点继承写 `LNV_PROP_INHERITS`。
 - 清零的字段都有合理的默认：没有范围，默认值是这个类型的零值。
-- **和内置属性或事件同名时，得到的就是内置的那个**，用现成的编号，例如 `LNV_PROP_VALUE`、`LNV_PROP_READ_ONLY`、`LNV_UI_EVENT_SELECTION_CHANGE`。类型、枚举的名字、事件的路由必须和内置的一致，否则登记失败。内置的属性见[控件目录](../api/widgets/README.md)。
+- **和内置属性或事件同名时，得到的就是内置的那个**，用现成的编号，例如 `LNV_PROP_VALUE`、`LNV_PROP_READ_ONLY`、`LNV_UI_EVENT_SELECTION_CHANGE`。类型、枚举的名字、事件的路由必须和内置的一致，否则登记失败。内置的属性见[控件目录](../api/widgets/README.md)。每个节点都有的那些要特别留意：自己的控件登记一个 `Float` 的 `scale`，改它的时候**整个控件会跟着放大**（`translateX`、`translateY`、`rotate`、`opacity` 同理）；要另有意思，换个名字，例如 `zoomLevel`。
 - 字符串的值是 `LnvStr`：指针加长度，后面**不一定有 0**。
 - 不要取名 `id`、`class`、`when`、`style`、`dataContext`、`model`、`uses`、`transition`，布局语言用掉了。
 - 没有 64 位整数的属性。数据的长度这类东西，和数据回调一起用自己的 C 函数设。

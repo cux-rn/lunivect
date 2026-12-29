@@ -27116,6 +27116,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_TRANSLATE_X",
+          "header": "lunivect/ui_widgets.h",
+          "value": "233u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TRANSLATE_Y",
+          "header": "lunivect/ui_widgets.h",
+          "value": "234u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ROTATE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "235u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SCALE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "236u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
