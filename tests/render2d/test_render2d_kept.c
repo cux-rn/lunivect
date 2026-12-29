@@ -4,8 +4,8 @@
  *
  * The reference is the same scene on a canvas that has not seen it before.
  */
-#include "styles_fixture.h"
 #if defined(LNV_TEST_RENDER2D_INTERNAL)
+#include "styles_fixture.h"
 #  include "render2d_internal.h"
 
 typedef struct KpPath {
@@ -532,7 +532,7 @@ static void run_kept_memory(LnvGpuBackend backend)
             if (r == LNV_OK && (stage == 0 || now == best)) break;
             without += r == LNV_OK;
         }
-        LNV_CHECK(i < 160 && failed > 0);
+        LNV_CHECK(i < 160 && (failed > 0 || sf_failure_step(backend, 9) > 1));      /* not each of them is tried with every device */
         if (stage == 1) LNV_CHECK(without > 3);
     }
     /* What was on the device is lost with it. */
