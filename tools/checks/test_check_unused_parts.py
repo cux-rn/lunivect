@@ -117,10 +117,19 @@ class TestCheckUnusedParts(unittest.TestCase):
              "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves",
              "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count", "lnv_particles_create", "lnv_particle_homes_from_path",
              "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text", "lnv_filter_custom", "lnv_effect_wave",
-             "lnv_canvas_push_warp_layer")))
+             "lnv_canvas_push_warp_layer", "lnv_render2d_image_create_hdr", "lnv_r2d_yuv_begin_", "lnv_drawing_create")))
         self.assertEqual(guard.check(MSVC_UNUSED, used, parts), [])
         self.assertEqual(len(guard.check(used, used, parts)), len(parts))
         self.assertEqual(len(guard.check(MSVC_UNUSED, MSVC_UNUSED, parts)), len(parts))
+
+    def test_parts_of_drawings(self) -> None:
+        """A picture with a stretched gradient may have the shader for such fills, but not the one for dashes, or the blend modes."""
+        fills = MSVC_UNUSED + " 0001:00000001  lnv_canvas_fill_shape  0000000140001000 f  x.obj\n"
+        used = fills + "".join(f" 0001:0000100{i}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(
+            ("lnv_canvas_stroke_shape", "lnv_canvas_push_blend_layer")))
+        self.assertEqual(guard.check(fills, used, guard.ALL_PARTS["drawing_fills"]), [])
+        self.assertEqual(len(guard.check(used, used, guard.ALL_PARTS["drawing_fills"])), 2)
+        self.assertTrue(any("fills with patterns" in e for e in guard.check(fills, used, guard.ALL_PARTS["drawing"])))
 
     def test_text_effects_without_the_public_function(self) -> None:
         """EffectText calls what is behind lnv_canvas_draw_text_layout_ex: if Text did so as well, every program would have it."""

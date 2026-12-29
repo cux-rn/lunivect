@@ -201,6 +201,7 @@
         "docs/api/widgets/EffectText.md",
         "docs/api/widgets/AnimatedImage.md",
         "docs/api/widgets/FontPicker.md",
+        "docs/api/widgets/GlassView.md",
         "docs/api/widgets/Grid.md",
         "docs/api/widgets/Icon.md",
         "docs/api/widgets/Image.md",

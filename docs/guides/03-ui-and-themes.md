@@ -1687,6 +1687,6 @@ static LnvResult open_svg(LnvContext *ctx, const void *file, size_t size, LnvDra
 - 半透明的前景色是逐个形状乘的：图标自己有两处重叠时，重叠的地方深一点。要整个图标一起变淡，用节点的 `opacity`。
 - 100 KB 的插图每重画一次约 1 到 3 毫秒；几万个点的地图、等高线会到几十毫秒，这种图先导出成位图再用。
 
-例子：[`examples/svg-demo/main.c`](../../examples/svg-demo/main.c)，把文件拖进窗口看它画成什么样、少了什么；画廊的 `SVG` 一页，图标在 [`apps/gallery/svg/`](../../apps/gallery/svg/)。
+例子：[`examples/svg-demo/main.c`](../../examples/svg-demo/main.c)，把文件拖进窗口看它画成什么样、少了什么；画廊的 `SVG` 一页，它的图标在源码仓库（repository）的 `apps/gallery/svg/`。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。
