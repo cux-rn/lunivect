@@ -321,7 +321,7 @@ static void limit_end(Limit *l, LnvResult want, const char *about)
     desc.data_size = strlen(lnv_strbuf_cstr(&l->b));
     desc.limits = l->limits;
     r = lnv_svg_load(l->ctx, &desc, &drawing, &report);
-    if (r != want || strstr(report.message, about) == NULL) lnv_test_failf(__FILE__, __LINE__, "%d, \"%s\" and not %d, \"%s\"", (int)r, report.message, (int)want, about);
+    if (r != want || strstr(report.message, about) == NULL) lnv_test_failf(__FILE__, __LINE__, "%.200s\n  gives %d, \"%s\" and not %d, \"%s\"", lnv_strbuf_cstr(&l->b), (int)r, report.message, (int)want, about);
     lnv_drawing_release(drawing);
     lnv_strbuf_destroy(&l->b);
     lnv_context_destroy(l->ctx);
@@ -393,6 +393,171 @@ static void test_limits(void)
     l.limits.max_elements = 0xFFFFFFFFu;
     limit_times(&l, "<g/>", 65536u);
     limit_end(&l, LNV_ERR_LIMIT_EXCEEDED, "max_elements");
+}
+
+/* What has the id a0 100 times, with <use> in <use>: 221 elements, so that max_drawn = 1000 is far away. `before`, `piece` so often,
+ * `after`: more attributes of the outermost <use>, that all of them inherit. */
+static void repeat_end(Limit *l, const char *before, const char *piece, uint32_t pieces, const char *after, LnvResult want, const char *about)
+{
+    uint32_t i, k;
+    for (i = 1u; i <= 2u; ++i) {
+        (void)lnv_strbuf_appendf(&l->b, "<g id='a%u'>", (unsigned)i);
+        for (k = 0u; k < 10u; ++k) (void)lnv_strbuf_appendf(&l->b, "<use href='#a%u'/>", (unsigned)(i - 1u));
+        limit_times(l, "</g>", 1u);
+    }
+    limit_times(l, "</defs><use href='#a2'", 1u);
+    limit_times(l, before, 1u);
+    limit_times(l, piece, pieces);
+    limit_times(l, after, 1u);
+    limit_times(l, "/>", 1u);
+    l->limits.max_drawn = 1000u;
+    limit_end(l, want, about);
+}
+
+/* Files within every limit in which something long is read again and again. What is counted is the reading: no test looks at a clock. */
+static void test_repeated_reading(void)
+{
+    static const struct {
+        const char *before, *piece, *after;
+    } k_rows[] = {
+        {"<rect id='a0' width='1' height='1' transform='", "translate(0)", "'/>"},
+        {"<rect id='a0' width='1' height='1' paint-order='", "xxxxxxxxxxxx", "'/>"},
+        {"<rect id='a0' width='1' height='1' stroke='red' stroke-dasharray='1", "            ", "2'/>"},
+        {"<linearGradient id='g' gradientTransform='", "translate(0)", "'><stop/><stop offset='1'/></linearGradient><rect id='a0' width='1' height='1' fill='url(#g)'/>"},
+        {"<clipPath id='c'><path d='M0 0h1v1", "            ", "z'/></clipPath><rect id='a0' width='1' height='1' clip-path='url(#c)'/>"},
+        {"<clipPath id='c'><polygon points='0 0 1 0", "            ", "1 1'/></clipPath><rect id='a0' width='1' height='1' clip-path='url(#c)'/>"},
+        {"<path id='s' d='M0 0h1v1", "            ", "z'/><clipPath id='c'><use href='#s'/></clipPath><rect id='a0' width='1' height='1' clip-path='url(#c)'/>"},
+    }, k_inherited[] = {
+        {" stroke='red' stroke-dasharray='1", "            ", "2'"},
+        {" fill='url(#", "aaaaaaaaaaaa", ")'"},
+    };
+    static const char k_often[] = "it takes too long";
+    Limit l;
+    uint32_t i, k;
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_inherited); ++i) {
+        for (k = 0u; k < 2u; ++k) {
+            LNV_REQUIRE(limit_begin(&l));
+            limit_times(&l, "<defs><rect id='a0' width='1' height='1'/>", 1u);
+            repeat_end(&l, k_inherited[i].before, k_inherited[i].piece, k == 0u ? 3500u : 800u, k_inherited[i].after, k == 0u ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK,
+                       k == 0u ? k_often : "");
+        }
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_rows); ++i) {
+        for (k = 0u; k < 2u; ++k) {                  /* 100 times 42000 characters, and 100 times 9600 */
+            LNV_REQUIRE(limit_begin(&l));
+            limit_times(&l, "<defs>", 1u);
+            limit_times(&l, k_rows[i].before, 1u);
+            limit_times(&l, k_rows[i].piece, k == 0u ? 3500u : 800u);
+            limit_times(&l, k_rows[i].after, 1u);
+            repeat_end(&l, "", "", 0u, "", k == 0u ? LNV_ERR_LIMIT_EXCEEDED : LNV_OK, k == 0u ? k_often : "");
+        }
+    }
+    /* The outline of a shape is read once: a long one may be used often */
+    LNV_REQUIRE(limit_begin(&l));
+    limit_times(&l, "<defs><path id='a0' d='M0 0h1v1", 1u);
+    limit_times(&l, "            ", 3500u);
+    limit_times(&l, "z'/>", 1u);
+    repeat_end(&l, "", "", 0u, "", LNV_OK, "");
+
+    /* <style>: one group of declarations for many selectors, and one selector of many parts */
+    for (k = 0u; k < 3u; ++k) {
+        LNV_REQUIRE(limit_begin(&l));
+        limit_times(&l, "<style>", 1u);
+        if (k == 0u) {
+            limit_times(&l, "*,", 999u);
+            limit_times(&l, "*{", 1u);
+            limit_times(&l, "r:1;", 10000u);
+        } else {
+            limit_times(&l, k == 1u ? ".a" : "g", 1u);
+            limit_times(&l, ".a", 20000u);
+            limit_times(&l, "{r:1", 1u);
+        }
+        limit_times(&l, "}</style>", 1u);
+        limit_times(&l, "<g class='a'/>", k == 0u ? 100u : 10000u);
+        limit_end(&l, LNV_ERR_LIMIT_EXCEEDED, "too many rules in <style>");
+    }
+    /* Lines close to each other in many paths: when there have been enough pairs the rest stays as it is */
+    {
+        LnvSvgReport report = lnv_svg_report_init();
+        LNV_REQUIRE(limit_begin(&l));
+        for (i = 0u; i < 20u; ++i) {
+            limit_times(&l, "<path d='M0 0", 1u);
+            limit_times(&l, "h9v.001h-9v.001", 1000u);
+            limit_times(&l, "'/>", 1u);
+        }
+        limit_times(&l, "</svg>", 1u);
+        LNV_CHECK_EQ_INT(load(l.ctx, lnv_strbuf_cstr(&l.b), strlen(lnv_strbuf_cstr(&l.b)), 0u, &report), LNV_OK);
+        LNV_CHECK(report.left_out == LNV_SVG_LEFT_BROKEN && report.count < 20u);
+        lnv_strbuf_destroy(&l.b);
+        lnv_context_destroy(l.ctx);
+    }
+}
+
+/* Numbers from everywhere, at every place where there can be one: what comes out is always something that lnv_drawing_create takes. */
+static void test_extreme_numbers(void)
+{
+    static const char *const k_numbers[] = {"0", "-1", "1e-300", "-1e-45", "1048576", "1048577", "-1e10", "1e10", "3e38", "1e39", "-1e300", "1e300", "1e999", "-1e999", "1e10%"};
+    static const char *const k_bodies[] = {
+        "<rect x='#' y='2' width='30' height='20' stroke='red'/>",
+        "<rect width='#' height='20' rx='#' stroke='red'/>",
+        "<rect width='30' height='20' rx='3' ry='#' stroke='red' stroke-width='#'/>",
+        "<circle cx='#' cy='20' r='9' stroke='red'/>",
+        "<ellipse cx='20' cy='20' rx='#' ry='5' stroke='red'/>",
+        "<line x1='#' y1='0' x2='9' y2='#' stroke='red'/>",
+        "<polygon points='0,0 9,# #,9' stroke='red'/>",
+        "<path d='M# 0A1 1 0 0 0 5 5L9 9z' stroke='red'/>",
+        "<path d='M0 0A# 1 # 0 1 5 #L9 9z' stroke='red'/>",
+        "<path d='M0 0A9 9 0 1 1 # 0L9 9z' stroke='red'/>",
+        "<path d='M0 0C# 1 2 # 9 9S3 # 9 0Q# 9 0 9' stroke='red'/>",
+        "<path d='M0 0l# 1h#v#z' stroke='red'/>",
+        "<path d='M0 0L90 9' stroke='red' stroke-dasharray='1 2' stroke-dashoffset='#'/>",
+        "<path d='M0 0L90 9' stroke='red' stroke-dasharray='1048576 1000000 1048576' stroke-dashoffset='#'/>",
+        "<path d='M0 0L90 9' stroke='red' stroke-dasharray='#' stroke-dashoffset='2000000'/>",
+        "<path d='M0 0L90 9L0 9' fill='none' stroke='red' stroke-miterlimit='#' stroke-opacity='#'/>",
+        "<g transform='translate(#)'><rect width='30' height='20' stroke='red'/></g>",
+        "<g transform='scale(#)'><rect width='30' height='20' stroke='red'/></g>",
+        "<g transform='rotate(#)'><path d='M0 0L90 9L0 9' stroke='red'/></g>",
+        "<g transform='scale(1e5)'><g transform='scale(#)'><path d='M0 0L90 9L0 9' stroke='red'/></g></g>",
+        "<g transform='matrix(1 # # 1 0 0) skewX(#)' opacity='.5'><rect width='30' height='20'/><rect width='20' height='30'/></g>",
+        "<linearGradient id='g' x1='#' x2='1'><stop offset='#' stop-color='red'/><stop offset='1'/></linearGradient><rect width='30' height='20' fill='url(#g)' stroke='url(#g)'/>",
+        "<linearGradient id='g' gradientUnits='userSpaceOnUse' x1='#' x2='9' gradientTransform='scale(#)'><stop stop-color='red'/><stop offset='1'/></linearGradient><rect width='30' height='20' fill='url(#g)'/>",
+        "<radialGradient id='g' r='#' fx='#'><stop stop-color='red'/><stop offset='1'/></radialGradient><rect width='30' height='20' fill='url(#g)' stroke='url(#g)'/>",
+        "<radialGradient id='g' gradientUnits='userSpaceOnUse' cx='#' cy='1' r='9' gradientTransform='matrix(1 0 # 1 0 #)'><stop stop-color='red'/><stop offset='1'/></radialGradient><rect width='30' height='20' fill='url(#g)'/>",
+        "<clipPath id='c'><rect x='#' width='9' height='9'/><circle r='#'/></clipPath><rect width='30' height='20' clip-path='url(#c)'/>",
+        "<mask id='m' x='#' width='#'><rect width='9' height='9' fill='#fff'/></mask><rect width='30' height='20' mask='url(#m)'/>",
+        "<symbol id='s' viewBox='0 0 # 9'><rect width='9' height='9'/></symbol><use href='#s' x='#' width='#' height='9'/>",
+        "<svg x='#' width='#' height='9' viewBox='# 0 9 9'><rect width='9' height='9' stroke='red'/></svg>",
+    };
+    LnvContext *ctx = NULL;
+    uint32_t i, k, drawn = 0u;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_bodies); ++i) {
+        for (k = 0u; k < LNV_ARRAY_COUNT(k_numbers); ++k) {
+            LnvSvgDesc desc = lnv_svg_desc_default();
+            LnvSvgReport report = lnv_svg_report_init();
+            LnvDrawing *drawing = NULL;
+            const char *s;
+            LnvStrBuf b;
+            LnvResult r;
+            lnv_strbuf_init(&b, lnv_context_allocator(ctx));
+            (void)lnv_strbuf_append_cstr(&b, SVG);
+            for (s = k_bodies[i]; *s != '\0'; ++s) {
+                const bool name = s[0] == '#' && ((s[1] >= 'a' && s[1] <= 'z') || s[1] == 'f');      /* #g, #fff */
+                if (*s == '#' && !name) (void)lnv_strbuf_append_cstr(&b, k_numbers[k]);
+                else (void)lnv_strbuf_append_char(&b, *s);
+            }
+            (void)lnv_strbuf_append_cstr(&b, "</svg>");
+            desc.data = lnv_strbuf_cstr(&b);
+            desc.data_size = strlen(lnv_strbuf_cstr(&b));
+            r = lnv_svg_load(ctx, &desc, &drawing, &report);     /* reads it, and gives the result to lnv_drawing_create */
+            if (r != LNV_OK) lnv_test_failf(__FILE__, __LINE__, "%s\n  %s: %s", lnv_strbuf_cstr(&b), lnv_result_name(r), lnv_context_last_error(ctx));
+            else drawn++;
+            lnv_drawing_release(drawing);
+            lnv_strbuf_destroy(&b);
+        }
+    }
+    LNV_CHECK_EQ_INT(drawn, LNV_ARRAY_COUNT(k_bodies) * LNV_ARRAY_COUNT(k_numbers));
+    lnv_context_destroy(ctx);
 }
 
 /* Small files that would become very much. */
@@ -476,5 +641,7 @@ LNV_TEST_SUITE(svg_files) = {
     {"ext.svg.report", test_report},
     {"ext.svg.limits", test_limits},
     {"ext.svg.bombs", test_bombs},
+    {"ext.svg.repeated_reading", test_repeated_reading},
+    {"ext.svg.extreme_numbers", test_extreme_numbers},
 };
 LNV_TEST_SUITE_COUNT(svg_files);

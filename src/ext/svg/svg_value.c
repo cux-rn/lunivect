@@ -553,7 +553,7 @@ void lnv_svg_pen_arc_(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees
     if (p->x == x && p->y == y) return;
     rx = fabs(rx);
     ry = fabs(ry);
-    if (!(rx > 1e-9) || !(ry > 1e-9) || !(rx <= (double)LNV_LNVD_MAX_COORD) || !(ry <= (double)LNV_LNVD_MAX_COORD) || !(fabs(x) + fabs(y) < 1e9)) {
+    if (!(rx > 1e-9) || !(ry > 1e-9) || !(rx <= (double)LNV_LNVD_MAX_COORD) || !(ry <= (double)LNV_LNVD_MAX_COORD) || !(fabs(x) + fabs(y) < 1e9) || !(fabs(p->x) + fabs(p->y) < 1e9)) {
         lnv_svg_pen_line_(d, p, x, y);
         return;
     }
@@ -570,8 +570,13 @@ void lnv_svg_pen_arc_(SvgDoc *d, SvgPen *p, double rx, double ry, double degrees
     whole = atan2((-py - cy) / ry, (-px - cx) / rx) - first;
     if (sweep && whole < 0.0) whole += 2.0 * SVG_PI;
     if (!sweep && whole > 0.0) whole -= 2.0 * SVG_PI;
+    if (!(fabs(whole) < 7.0)) {        /* not a number: ends so close to each other that the square of the distance is 0 */
+        lnv_svg_pen_line_(d, p, x, y);
+        return;
+    }
     n = (uint32_t)ceil(fabs(whole) / (SVG_PI / 2.0) - 1e-6);
     if (n == 0u) n = 1u;
+    if (n > 4u) n = 4u;
     step = whole / (double)n;
     k = 4.0 / 3.0 * tan(step / 4.0);
     {

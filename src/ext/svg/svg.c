@@ -94,6 +94,17 @@ bool lnv_svg_step_(SvgDoc *d, uint32_t el)
     return lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "with every <use> there is more to draw than LnvSvgLimits::max_drawn", svg_el(d, el)->at);
 }
 
+bool lnv_svg_work_(SvgDoc *d, uint32_t more)
+{
+    const uint32_t most = d->limits.max_drawn * SVG_WORK_OF_ONE;     /* at most 2^30: sm_limit_ */
+    if (d->result != LNV_OK) return false;
+    if (more <= most - d->work) {
+        d->work += more;
+        return true;
+    }
+    return lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "it takes too long: too much of it is used too often", SVG_NONE);
+}
+
 /* From 1; columns in bytes. */
 static void sm_place_(const SvgDoc *d, uint32_t at, uint32_t *line, uint32_t *column)
 {

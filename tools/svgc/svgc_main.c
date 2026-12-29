@@ -386,7 +386,7 @@ static void sc_put_source_(const ScRun *run, ScText *b)
     uint32_t i;
     size_t k;
     sc_puts_(b, "/* Made by svgc. Do not edit: change the .svg files. */\n#include \"");
-    sc_put_name_(b, sc_base_(run->header), true);
+    sc_puts_(b, sc_base_(run->header));      /* sc_check_header_ */
     sc_puts_(b, "\"\n");
     for (i = 0u; i < run->files.count; ++i) {
         const ScFile *f = LNV_VEC_AT(&run->files, ScFile, i);
@@ -408,6 +408,18 @@ static void sc_put_source_(const ScRun *run, ScText *b)
 
 /* ==== The commands ============================================================================ */
 
+/* The name of the header goes into an #include, where nothing can be escaped. lnv_add_svg has the same rule. */
+static bool sc_check_header_(const char *path)
+{
+    const char *name = sc_base_(path), *s;
+    bool right = strlen(name) > 2u && sc_ends_(name, ".h");
+    for (s = name; *s != '\0'; ++s) {
+        if (!sc_letter_(*s) && *s != '_' && *s != '.' && *s != '-') right = false;
+    }
+    if (!right) fprintf(stderr, "svgc build: --header %s: a name like icons.h, of A-Z a-z 0-9 _ . -\n", path);
+    return right;
+}
+
 static int sc_build_(ScRun *run)
 {
     const bool one = run->out != NULL && sc_ends_(run->out, ".lnvd");
@@ -418,6 +430,7 @@ static int sc_build_(ScRun *run)
         fprintf(stderr, "svgc build: it needs .svg files, -o icons.c and --header icons.h; or one .svg file and -o picture.lnvd\n");
         return SC_USAGE;
     }
+    if (run->header != NULL && !sc_check_header_(run->header)) return SC_USAGE;
     if (run->current != NULL && !sc_read_color_(run)) return SC_USAGE;
     run->recolor = run->current != NULL;
     if (!one && !sc_name_all_(run)) return SC_LEFT_OUT;

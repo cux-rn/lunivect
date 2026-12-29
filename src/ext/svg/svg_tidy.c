@@ -14,6 +14,8 @@
 
 #define SVG_MAX_LINES 131072u          /* of one path; more are not looked at */
 #define SVG_MAX_PAIRS 16000000u        /* lines of one path that are compared; more: it is left as it is */
+#define SVG_MAX_ALL_PAIRS 256000000u   /* SvgDoc::pairs, of all paths */
+#define SVG_FEW_PAIRS 1024u            /* a path may always have so many: after a few that took everything the simple ones are still right */
 #define SVG_MAX_TANGLE 65536u          /* SvgDoc::tangle; a file of a few kilobytes can have lines that cross millions of times */
 #define SVG_MAX_GROUPED 512u           /* outlines; more are one group */
 #define SVG_TIDY_SIZE 16384.0          /* lnv_path_boolean knows places 1/1024 apart: a path gets this large for it */
@@ -205,6 +207,7 @@ static bool st_look_(SvgDoc *d, const LnvVec *lines, LnvVec *outlines, bool down
     uint32_t *o;
     const uint32_t n = (uint32_t)lines->count;
     const uint32_t room = SVG_MAX_TANGLE - d->tangle;
+    const uint32_t left = SVG_MAX_ALL_PAIRS - d->pairs, most = left < SVG_FEW_PAIRS ? SVG_FEW_PAIRS : left < SVG_MAX_PAIRS ? left : SVG_MAX_PAIRS;
     uint32_t i, k, pairs = 0u, tangle = 0u;
     bool found = false;
     st_group_(outlines);
@@ -214,7 +217,7 @@ static bool st_look_(SvgDoc *d, const LnvVec *lines, LnvVec *outlines, bool down
     o = (uint32_t *)lnv_svg_add_(d, &order, n);
     for (i = 0u; i < n && o != NULL; ++i) o[i] = i;
     if (o != NULL) lnv_svg_sort_(o, n, st_before_, &sweep);
-    for (i = 0u; i < n && o != NULL && pairs <= SVG_MAX_PAIRS && tangle <= room; ++i) {
+    for (i = 0u; i < n && o != NULL && pairs <= most && tangle <= room; ++i) {
         const SvgLine_ *p = &sweep.lines[o[i]];
         const SvgOutline_ *own = st_outline_(outlines, p->outline);
         SvgOutline_ *group = st_outline_(outlines, own->group);
@@ -223,7 +226,7 @@ static bool st_look_(SvgDoc *d, const LnvVec *lines, LnvVec *outlines, bool down
             const uint32_t a = o[i] < o[k] ? o[i] : o[k], b = o[i] < o[k] ? o[k] : o[i];
             const SvgLine_ *q = &sweep.lines[o[k]];
             if (st_low_(&sweep, o[k]) > end) break;
-            if (++pairs > SVG_MAX_PAIRS) break;
+            if (++pairs > most) break;
             if (p->outline == q->outline && (b == a + 1u || (a == own->first && b == own->last))) continue;
             if (!st_meet_(p, q) || (p->outline != q->outline && st_beside_(outlines, p->outline, q->outline))) continue;
             group->crosses = found = true;
@@ -234,10 +237,10 @@ static bool st_look_(SvgDoc *d, const LnvVec *lines, LnvVec *outlines, bool down
         const SvgOutline_ *own = st_outline_(outlines, i);
         if (st_outline_(outlines, own->group)->crosses && own->last >= own->first) tangle += own->last - own->first + 1u;
     }
-    *too_much = pairs > SVG_MAX_PAIRS || tangle > room;
+    *too_much = pairs > most || tangle > room;
     if (found && !*too_much) d->tangle += tangle;
     lnv_vec_destroy(&order);
-    d->work = pairs < SVG_MAX_WORK - d->work ? d->work + pairs : SVG_MAX_WORK;
+    d->pairs = pairs < left ? d->pairs + pairs : SVG_MAX_ALL_PAIRS;
     return found;
 }
 

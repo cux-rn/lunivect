@@ -40,17 +40,21 @@ static bool sw_inherited_(uint32_t id)
     }
 }
 
+/* The outline is not counted here: sw_read_path_ does that, when it is read. */
 void lnv_svg_values_(SvgWalk *w, uint32_t el)
 {
     const SvgDoc *d = w->d;
     const SvgEl *e = svg_el(d, el);
-    uint32_t i;
+    uint32_t i, letters = 0u;
     w->el = el;
     for (i = 0u; i < SVG_A_COUNT; ++i) w->p[i] = svg_slice(SVG_NONE, 0u);
     for (i = 0u; i < e->attrs; ++i) {
-        const SvgAttr *a = (const SvgAttr *)d->attrs.data + e->attr + i;
+        SvgAttr *a = (SvgAttr *)d->attrs.data + e->attr + i;
         const uint32_t id = a->id_len >> 24;
         SvgSlice s = lnv_svg_trim_(d, svg_slice(a->at, a->id_len & 0xFFFFFFu));
+        a->at = s.at;                      /* the next time there are no blanks to go over, of the outline neither */
+        a->id_len = id << 24 | s.len;
+        if (id != SVG_A_D && id != SVG_A_POINTS) letters += s.len;      /* together at most the file */
         if (s.len == 0u) continue;
         if (d->text[s.at] == 'v') s = sw_variable_(w, s);
         if (s.at != SVG_NONE && d->text[s.at] == 'i' && lnv_svg_same_(d, s, "inherit")) {
@@ -59,6 +63,7 @@ void lnv_svg_values_(SvgWalk *w, uint32_t el)
         }
         w->p[id] = s;
     }
+    (void)lnv_svg_work_(w->d, letters);
 }
 
 void lnv_svg_unread_(SvgWalk *w, uint32_t id)
@@ -159,7 +164,7 @@ void lnv_svg_style_read_(SvgWalk *w, SvgStyle *st)
     wide = lnv_svg_len_(w, SVG_A_STROKE_WIDTH, across, (double)st->width);
     if (wide >= 0.0) st->width = (float)wide;
     else lnv_svg_unread_(w, SVG_A_STROKE_WIDTH);
-    st->dash_offset = (float)lnv_svg_len_(w, SVG_A_DASH_OFFSET, across, (double)st->dash_offset);
+    st->dash_offset = lnv_svg_len_(w, SVG_A_DASH_OFFSET, across, st->dash_offset);
     if (svg_has(w, SVG_A_MITER)) {
         SvgSlice s = w->p[SVG_A_MITER];
         double v;
@@ -315,7 +320,7 @@ static void sw_read_path_(SvgWalk *w, SvgPen *p, uint32_t tag)
     SvgDoc *d = w->d;
     SvgSlice s = w->p[id];
     bool right = true;
-    if (!svg_has(w, id)) return;
+    if (!svg_has(w, id) || !lnv_svg_work_(d, s.len * 4u)) return;      /* numbers, and points of them: slower than words */
     if (tag == SVG_E_PATH) {
         if (!lnv_svg_same_(d, s, "none")) right = lnv_svg_path_data_(d, p, s);
     } else {
@@ -418,15 +423,17 @@ uint32_t lnv_svg_xf_keep_(SvgDoc *d, const SvgXf *xf)
     return (uint32_t)d->xfs.count - 1u;
 }
 
-/* The lengths of the dashes at the end of SvgDoc::dashes; 0: a line without gaps. */
-static uint32_t sw_dashes_(SvgWalk *w, const SvgStyle *st)
+/* The lengths of the dashes at the end of SvgDoc::dashes; 0: a line without gaps. `offset`: where in them the line begins, in the range
+ * that the data can have. */
+static uint32_t sw_dashes_(SvgWalk *w, const SvgStyle *st, float *offset)
 {
     SvgDoc *d = w->d;
     const size_t first = d->dashes.count;
     SvgSlice s = st->dashes;
     double sum = 0.0;
+    double at = st->dash_offset;
     uint32_t n = 0u, i;
-    if (s.len == 0u) return 0u;
+    if (s.len == 0u || !lnv_svg_work_(d, s.len)) return 0u;      /* it may be that of a <g> around many lines */
     for (;;) {
         double v;
         float *out;
@@ -456,7 +463,17 @@ static uint32_t sw_dashes_(SvgWalk *w, const SvgStyle *st)
         if (out == NULL) return 0u;
         for (i = 0u; i < n; ++i) out[i] = LNV_VEC_AT(&d->dashes, float, first)[i];
         n *= 2u;
+        sum *= 2.0;
     }
+    if (!sw_fits_(at)) {               /* the dashes come again and again: from the middle, half of them in either direction */
+        at = fmod(at, sum);
+        if (fabs(at) > sum / 2.0) at += at > 0.0 ? -sum : sum;
+        if (!sw_fits_(at)) {           /* not a number, or dashes that are longer than any picture */
+            lnv_svg_note_(d, w->el, LNV_SVG_LEFT_STYLE, st->dashes);
+            at = 0.0;
+        }
+    }
+    *offset = (float)at;
     return n;
 }
 
@@ -471,8 +488,7 @@ static uint32_t sw_stroke_(SvgWalk *w, const SvgStyle *st)
     s.cap = st->cap;
     s.join = st->join;
     s.dash = (uint32_t)d->dashes.count;
-    s.dashes = sw_dashes_(w, st);
-    if (s.dashes != 0u) s.offset = st->dash_offset;
+    s.dashes = sw_dashes_(w, st, &s.offset);
     if (d->strokes.count != 0u) {
         const SvgStroke *last = LNV_VEC_AT(&d->strokes, SvgStroke, d->strokes.count - 1u);
         if (last->width == s.width && last->miter == s.miter && last->cap == s.cap && last->join == s.join && last->dashes == s.dashes && last->offset == s.offset) {

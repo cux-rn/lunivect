@@ -122,11 +122,11 @@ static const SvgGradient *sp_stops_(SvgWalk *w, uint32_t el)
 /* ==== Where it is ============================================================================= */
 
 /* The attribute `id` of the first of the gradients that has it. */
-static bool sp_find_(const SvgDoc *d, const uint32_t *chain, uint32_t n, uint32_t id, SvgSlice *out)
+static bool sp_find_(SvgDoc *d, const uint32_t *chain, uint32_t n, uint32_t id, SvgSlice *out)
 {
     uint32_t i;
-    for (i = 0u; i < n; ++i) {
-        if (lnv_svg_find_(d, chain[i], id, out) && lnv_svg_trim_(d, *out).len != 0u) return true;
+    for (i = 0u; i < n; ++i) {             /* and whoever asked reads it: for every shape that is painted with it */
+        if (lnv_svg_find_(d, chain[i], id, out) && lnv_svg_work_(d, out->len) && lnv_svg_trim_(d, *out).len != 0u) return true;
     }
     return false;
 }
@@ -258,6 +258,7 @@ static bool sp_gradient_(SvgWalk *w, uint32_t target, const SvgShape *shape, Svg
             g.v[1] = (float)q[5];
             g.v[2] = (float)sqrt(size);
             g.v[3] = g.v[6] = 1.0f;
+            if (!(g.v[2] > 0.0f)) return sp_solid_(op, &last);       /* it was something before it was a float */
         } else {
             g.v[2] = 1.0f;
             for (i = 0u; i < 6u; ++i) g.v[3u + i] = (float)q[i];

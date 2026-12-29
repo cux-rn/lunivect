@@ -275,20 +275,24 @@ static bool sc_equal_(const SvgDoc *d, SvgSlice a, SvgSlice b)
     return a.len == b.len && memcmp(d->text + a.at, d->text + b.at, a.len) == 0;
 }
 
-static bool sc_matches_(const SvgDoc *d, const SvgWinner_ *w, const SvgRule_ *rule)
+static bool sc_matches_(SvgDoc *d, const SvgWinner_ *w, const SvgRule_ *rule)
 {
     uint32_t i, k;
+    ++d->matches;
     for (i = 0u; i < rule->parts; ++i) {   /* none: `*` */
         const SvgPart_ *part = LNV_VEC_AT(&d->parts, SvgPart_, rule->part + i);
         if (part->kind == SVG_PART_CLASS_) {
+            d->matches += w->class_count;
             for (k = 0u; k < w->class_count; ++k) {
                 if (w->hashes[k] == part->hash && sc_equal_(d, w->classes[k], part->name)) break;
             }
             if (k == w->class_count) return false;
-        } else if (!sc_equal_(d, part->kind == SVG_PART_ID_ ? w->id : w->name, part->name)) {
-            return false;
+        } else {
+            ++d->matches;
+            if (!sc_equal_(d, part->kind == SVG_PART_ID_ ? w->id : w->name, part->name)) return false;
         }
     }
+    d->matches += rule->decls;             /* all of them are said to it */
     return true;
 }
 
@@ -339,14 +343,13 @@ void lnv_svg_css_apply_(SvgDoc *d)
         }
         if (rules != 0u) {
             sc_describe_(d, el, &w);
-            d->matches += rules * (1u + w.class_count);
-            if (d->matches > SVG_MAX_MATCHES) {
-                (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "too many rules in <style> for so many elements", e.at);
-                return;
-            }
             for (i = 0u; i < rules; ++i) {
                 const SvgRule_ *rule = (const SvgRule_ *)d->rules.data + i;
                 if (sc_matches_(d, &w, rule)) sc_say_all_(d, &w, rule->decl, rule->decls, rule->weight);
+                if (d->matches > SVG_MAX_MATCHES) {       /* one rule adds at most what is in SVG_MAX_STYLE_BYTES, times the classes */
+                    (void)lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "too many rules in <style> for so many elements", e.at);
+                    return;
+                }
             }
         }
         if (styled) {

@@ -17,16 +17,6 @@ static bool sg_paints_(uint8_t op)
     return op >= LNV_LNVD_FILL_PATH;
 }
 
-static bool sg_work_(SvgDoc *d, uint32_t more)
-{
-    if (d->result != LNV_OK) return false;
-    if (more <= SVG_MAX_WORK - d->work) {
-        d->work += more;
-        return true;
-    }
-    return lnv_svg_fail_(d, LNV_ERR_LIMIT_EXCEEDED, "too many groups in groups", SVG_NONE);
-}
-
 /* The next thing after `at` that is on the same level as it: what is in a mask is no part of the picture. `into`: a layer is not one
  * thing, but what is in it. */
 static uint32_t sg_next_(const SvgDoc *d, uint32_t at, bool into)
@@ -45,7 +35,7 @@ static SvgBox sg_box_(SvgDoc *d, uint32_t from)
 {
     SvgBox box = svg_box_none();
     uint32_t i;
-    if (!sg_work_(d, (uint32_t)d->ops.count - from)) return box;
+    if (!lnv_svg_work_(d, (uint32_t)d->ops.count - from)) return box;
     for (i = from; i < d->ops.count; i = sg_next_(d, i, false)) {
         if (sg_unit_(svg_op(d, i)->op)) lnv_svg_box_add_(&box, svg_op(d, i)->box);
     }
@@ -62,7 +52,7 @@ static bool sg_meet_(SvgBox a, SvgBox b)
 static void sg_cut_(SvgDoc *d, uint32_t from, SvgBox box)
 {
     uint32_t i;
-    if (!sg_work_(d, (uint32_t)d->ops.count - from)) return;
+    if (!lnv_svg_work_(d, (uint32_t)d->ops.count - from)) return;
     for (i = from; i < d->ops.count; i = sg_next_(d, i, true)) {
         SvgOp *op = svg_op(d, i);
         if (sg_unit_(op->op) || op->op == LNV_LNVD_MASKED) op->box = lnv_svg_box_common_(op->box, box);
@@ -79,7 +69,7 @@ static SvgBox sg_user_box_(SvgDoc *d, uint32_t from, const SvgXf *xf)
     const SvgXf back = lnv_svg_xf_make_(m[3] / det, -m[1] / det, -m[2] / det, m[0] / det, (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det);
     SvgBox box = svg_box_none();
     uint32_t i;
-    if (!sg_work_(d, (uint32_t)d->ops.count - from)) return box;
+    if (!lnv_svg_work_(d, (uint32_t)d->ops.count - from)) return box;
     for (i = from; i < d->ops.count; i = sg_next_(d, i, true)) {
         const SvgOp *op = svg_op(d, i);
         SvgXf to;
@@ -99,7 +89,7 @@ static SvgBox sg_user_box_(SvgDoc *d, uint32_t from, const SvgXf *xf)
                 const uint32_t steps = 16u;
                 LnvVec2 last = {0.0f, 0.0f};
                 uint32_t k, s;
-                if (!sg_work_(d, path->points * steps)) return box;
+                if (!lnv_svg_work_(d, path->points * steps)) return box;
                 for (k = 0u; k < path->verbs; ++k) {
                     const uint32_t n = verb[k] == LNV_PATH_CLOSE ? 0u : verb[k] == LNV_PATH_CUBIC_TO ? 3u : verb[k] == LNV_PATH_QUAD_TO ? 2u : 1u;
                     for (s = n < 2u ? steps : 1u; s <= steps && n != 0u; ++s) {
@@ -344,7 +334,7 @@ static void sg_fade_(SvgWalk *w, SvgFrame *f, uint32_t at, float alpha, uint32_t
     SvgBox boxes[SVG_MAX_UNITS];
     uint32_t n = 0u, i, k;
     bool apart = true;
-    if (!sg_work_(d, (uint32_t)d->ops.count - at)) return;
+    if (!lnv_svg_work_(d, (uint32_t)d->ops.count - at)) return;
     for (i = at + 1u; i < d->ops.count && apart; i = sg_next_(d, i, false)) {
         if (!sg_unit_(svg_op(d, i)->op)) continue;
         if (n == SVG_MAX_UNITS || sg_crosses_(d, svg_op(d, i))) {
@@ -622,7 +612,7 @@ bool lnv_svg_open_groups_(SvgWalk *w, SvgFrame *f, const double *view, float opa
                 break;
             }
             sg_group_(w, f, SVG_GROUP_CLIP, clip, 1.0f);
-            if (!lnv_svg_find_(d, clip, SVG_A_CLIP_PATH, &s)) break;
+            if (!lnv_svg_find_(d, clip, SVG_A_CLIP_PATH, &s) || !lnv_svg_work_(d, s.len)) break;
             clip = sg_reference_(w, SVG_E_CLIP_PATH, s, &wrong);
         }
     }

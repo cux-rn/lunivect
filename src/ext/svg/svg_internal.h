@@ -27,9 +27,10 @@
 #define SVG_MAX_HREFS 8u              /* gradients that take from gradients */
 #define SVG_MAX_STYLE_BYTES 65536u
 #define SVG_MAX_RULES 1024u
-#define SVG_MAX_MATCHES 16000000u     /* rules looked at for elements */
+#define SVG_MAX_MATCHES 16000000u     /* SvgDoc::matches */
 #define SVG_MAX_PATH_POINTS 65536u    /* LNV_CANVAS_MAX_PATH_POINTS */
-#define SVG_MAX_WORK 256000000u       /* SvgDoc::work */
+#define SVG_WORK_OF_ONE 4096u         /* SvgDoc::work is at most so much for each of LnvSvgLimits::max_drawn: the most that a real
+                                       * file of 11000 needed was a tenth of that, and the next one 1/300 */
 #define SVG_NONE 0xFFFFFFFFu
 
 /* ---- Names. The order is that of the tables in svg_doc.c, and there that of the bytes. ---- */
@@ -150,14 +151,16 @@ typedef struct SvgDoc {
     LnvVec els, attrs;                 /* SvgEl, SvgAttr */
     LnvVec ids;                        /* uint32_t: elements that have an id, in the order of the ids */
     LnvVec rules, parts, decls;        /* svg_css.c */
-    uint32_t style_bytes, matches;
+    uint32_t style_bytes;
+    uint32_t matches;                  /* parts of selectors looked at for elements, and declarations that were said to them */
     bool own_variables;                /* there is a `--name: value` somewhere */
 
     uint32_t steps;                    /* elements on the way */
     LnvVec points, verbs, dashes;      /* LnvVec2, LnvPathVerb, float */
     LnvVec paths, strokes, xfs, ops;   /* SvgPath, SvgStroke, SvgXf, SvgOp */
     LnvVec stops, gradients;           /* SvgStop, SvgGradient */
-    uint32_t work;                     /* what else can be repeated: operations of groups in groups, pairs of lines */
+    uint32_t work;                     /* what else can be repeated: letters that are read, operations of groups in groups */
+    uint32_t pairs;                    /* of lines, that were compared (svg_tidy.c) */
     uint32_t tangle;                   /* crossings and lines of the paths that were replaced */
     float width, height;
     SvgEdit edit;                      /* may be NULL */
@@ -179,6 +182,9 @@ void *lnv_svg_add_(SvgDoc *d, LnvVec *v, size_t n);
 void *lnv_svg_keep_(SvgDoc *d, LnvVec *v, size_t n);
 /* One more element on the way through the picture. */
 bool lnv_svg_step_(SvgDoc *d, uint32_t el);
+/* Whoever reads letters, or goes over something that is there, once for each time that it is used, says how much that is, before.
+ * Without it a <use> in <use> of an attribute of 200 KB takes a quarter of a minute. */
+bool lnv_svg_work_(SvgDoc *d, uint32_t more);
 
 LNV_INLINE SvgEl *svg_el(const SvgDoc *d, uint32_t index) { return LNV_VEC_AT(&d->els, SvgEl, index); }
 LNV_INLINE SvgSlice svg_slice(uint32_t at, uint32_t len)
@@ -271,7 +277,8 @@ typedef struct SvgPaintStyle {
 typedef struct SvgStyle {
     SvgPaintStyle fill, stroke;
     SvgColor color;
-    float fill_opacity, stroke_opacity, width, miter, dash_offset;
+    float fill_opacity, stroke_opacity, width, miter;
+    double dash_offset;
     SvgSlice dashes, marker;           /* len 0: none */
     uint8_t cap, join, fill_rule, clip_rule;
     bool hidden, stroke_first;

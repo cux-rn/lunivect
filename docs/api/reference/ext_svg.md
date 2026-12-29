@@ -17,7 +17,8 @@ SPDX-License-Identifier: MIT
 typedef struct LnvSvgLimits {
     uint32_t max_bytes;                   /* 0 = 4 MiB */
     uint32_t max_elements;                /* 0 = 16384 */
-    uint32_t max_drawn;                   /* 0 = 65536: elements on the way through the picture, those of <use> as often as it is used */
+    uint32_t max_drawn;                   /* 0 = 65536: elements on the way through the picture, those of <use> as often as it is used.
+                                           * It also limits what is read again for each of them: 4096 characters times this number */
     uint32_t max_points;                  /* 0 = 262144: of all paths */
 } LnvSvgLimits;
 ```

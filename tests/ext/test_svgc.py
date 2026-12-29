@@ -141,6 +141,15 @@ def build(tool, tmp):
     assert run(tool, "check", a) == (0, "1 files: 1 whole, 0 with something left out, 0 not read\n", "")
 
     # called in a wrong way
+    # The name of the header is written into #include "...", where nothing can be escaped: what cannot stand there is refused, not replaced
+    for name in ("图标.h", "a b.h", 'my"icons.h', "a+b.h", "icons.hpp", ".h", "icons"):
+        if name == 'my"icons.h' and sys.platform == "win32":
+            continue
+        code, _, err = run(tool, "build", a, "-o", c, "--header", tmp / name)
+        assert code == 2 and "--header" in err and "A-Z a-z 0-9 _ . -" in err and not (tmp / name).exists(), (name, err)
+    folder = tmp / "文件夹 1"
+    folder.mkdir()
+    assert run(tool, "build", a, "-o", c, "--header", folder / "My-icons_2.v1.h") == (0, "", "")      # the folder does not matter
     for args in ((), ("nothing",), ("build",), ("build", a), ("build", a, "-o", c), ("build", a, "-o"), ("build", a, "--allow"), ("build", a, "--header", h), ("build", "--what", a), ("check",), ("check", "--allow", "all", a), ("build", f"@{tmp / 'none'}")):
         assert run(tool, *args)[0] == 2, args
     code, _, err = run(tool, "build", tmp / "none.svg", "-o", c, "--header", h)

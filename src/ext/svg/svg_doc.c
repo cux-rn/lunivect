@@ -118,6 +118,7 @@ uint32_t lnv_svg_target_(SvgDoc *d, uint32_t el, SvgSlice ref)
     const uint32_t *ids = (const uint32_t *)d->ids.data;
     size_t lo = 0u, hi = d->ids.count;
     SvgSlice id;
+    if (!lnv_svg_work_(d, ref.len)) return 0u;       /* it may be the paint of a <g> around many shapes */
     ref = lnv_svg_trim_(d, ref);
     if (ref.len == 0u || d->text[ref.at] != '#') {
         lnv_svg_note_(d, el, ref.len == 0u ? LNV_SVG_LEFT_BROKEN : LNV_SVG_LEFT_EXTERNAL, ref);
