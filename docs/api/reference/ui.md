@@ -5608,7 +5608,8 @@ What the application tells the machine.
 
 ```c
 typedef struct LnvMachineSetter {
-    const char *target;                  /* id below the node, as for lnv_ui_find ("row/icon"); NULL = the node itself */
+    const char *target;                  /* id below the node, as for lnv_ui_find ("row/icon"); NULL = the node itself. One that is not there
+                                          * yet, or that has been destroyed, is looked for again when nodes come */
     const char *property;
     LnvValue value;                      /* if `input` is NULL */
     const char *input;                   /* the value of this input, whenever it changes; a Float also for a Length, in DIP */
@@ -5829,6 +5830,8 @@ LNV_API LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *mach
 
 Give `node` a machine, in the place of the one it has; NULL takes it away, and all properties have their own values again.
 It begins in the initial state. The next update takes the transitions that are possible and shows the result at once.
+If a target comes later and cannot have the property, or another machine has it, the log says so and only that property is left out,
+until another node has the name.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a property that the class of the target does not have, or a value it cannot have),
         LNV_ERR_ALREADY_EXISTS (another machine sets the same property of the same node), LNV_ERR_STALE_HANDLE,
         LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY. Nothing has changed after an error.

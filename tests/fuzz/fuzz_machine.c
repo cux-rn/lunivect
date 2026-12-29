@@ -51,6 +51,7 @@ typedef struct FzmDesc_ {
     LnvMachineInput in[FZM_INPUTS];
     LnvUiShadow shadows[2];
     LnvMachineDesc d;
+    bool names;                          /* the input i2 has one of some names, and `visibility` follows it */
 } FzmDesc_;
 
 typedef struct FzmRun_ {
@@ -118,10 +119,11 @@ static LnvMachineTiming fzm_timing(FzmIn_ *in)
     return t;
 }
 
-static void fzm_describe(FzmDesc_ *x, FzmIn_ *in)
+static void fzm_describe(FzmDesc_ *x, FzmIn_ *in, bool names)
 {
     uint32_t i, k, prop;
     memset(x, 0, sizeof(*x));
+    x->names = names;
     x->shadows[0].blur = 4.0f;
     x->shadows[0].color = lnv_color8(0u, 0u, 0u, 255u);
     x->shadows[1].blur = 9.0f;
@@ -139,6 +141,7 @@ static void fzm_describe(FzmDesc_ *x, FzmIn_ *in)
         x->in[i].name = fzm_input(i);
         x->in[i].trigger = i >= 4u;
         x->in[i].initial = i == 0u ? lnv_value_bool(false) : i == 3u ? fzm_value(x, 4u, fzm_byte(in)) : lnv_value_float((float)(fzm_byte(in) % 8u));
+        if (i == 2u && x->names) x->in[i].initial = lnv_value_enum(fzm_byte(in) % 3u);
     }
     for (i = 0u; i < x->d.state_count; ++i) {
         const uint32_t b = fzm_byte(in);
@@ -156,7 +159,7 @@ static void fzm_describe(FzmDesc_ *x, FzmIn_ *in)
             x->setters[i][k].target = fzm_target(c);
             x->setters[i][k].property = fzm_props[prop];
             x->setters[i][k].value = fzm_value(x, prop, fzm_byte(in));
-            if (c >= 200u) x->setters[i][k].input = fzm_input(prop == 4u ? 3u : 1u + (c & 1u));
+            if (c >= 200u) x->setters[i][k].input = fzm_input(prop == 4u ? 3u : !names ? 1u + (c & 1u) : prop == 5u ? 2u : 1u);
         }
         s->setter_count = k;
         for (k = 0u; k < s->track_count; ++k) {
@@ -243,7 +246,36 @@ static void fzm_look(FzmRun_ *r)
         fzm_note(r, &v.u.length.value, sizeof(float));
         if (lnv_node_get(r->ui, r->n[i], LNV_PROP_BOX_SHADOW, &v) != LNV_OK) abort();
         if (v.type == LNV_VALUE_SHADOWS && v.u.shadows.count > 0u && !isfinite(v.u.shadows.items[0].blur)) abort();
-        if (lnv_node_get(r->ui, r->n[i], LNV_PROP_BACKGROUND, &v) != LNV_OK) abort();
+        for (k = 0u; k < 10u; ++k) {
+            LnvPropertyInfo info;
+            LnvPropId id = 0u;
+            if (lnv_ui_find_property(r->ui, fzm_props[k], &id) != LNV_OK || lnv_ui_property_info(r->ui, id, &info) != LNV_OK) abort();
+            if (lnv_node_get(r->ui, r->n[i], id, &v) != LNV_OK || v.type != info.type) abort();
+            if (v.type == LNV_VALUE_ENUM && v.u.bits >= info.value_name_count) abort();
+        }
+    }
+}
+
+/* Whatever has gone and come since: the properties of the nodes that are there now belong to the machine whose state sets them. */
+static void fzm_have(const FzmRun_ *r, const FzmDesc_ *x)
+{
+    const char *state = lnv_node_is_valid(r->ui, r->n[0]) ? lnv_node_machine_state(r->ui, r->n[0]) : NULL;
+    uint32_t i, k;
+    for (i = 0u; state != NULL && i < x->d.state_count; ++i) {
+        for (k = 0u; k < x->states[i].setter_count; ++k) {
+            if (x->setters[i][k].target != NULL && strcmp(x->setters[i][k].target, "c") == 0) return; /* two names for one node */
+        }
+        for (k = 0u; k < x->states[i].track_count; ++k) {
+            if (x->tracks[i][k].target != NULL && strcmp(x->tracks[i][k].target, "c") == 0) return;
+        }
+    }
+    for (i = 0u; state != NULL && strcmp(x->states[i].name, state) != 0; ++i) {}
+    for (k = 0u; state != NULL && k < x->states[i].setter_count; ++k) {
+        const char *target = x->setters[i][k].target;
+        const LnvNode n = target != NULL ? lnv_ui_find(r->ui, r->n[0], target) : r->n[0];
+        LnvPropId id = 0u;
+        if (n.id == 0u) continue;
+        if (lnv_ui_find_property(r->ui, x->setters[i][k].property, &id) != LNV_OK || lnv_node_value_source(r->ui, n, id) != LNV_SOURCE_MACHINE) abort();
     }
 }
 
@@ -290,7 +322,7 @@ static bool fzm_run(const uint8_t *data, size_t size, FzmRun_ *r, LnvTrackingAll
     if (lnv_node_on(r->ui, r->n[0], LNV_UI_EVENT_MACHINE_CHANGED, 0u, fzm_changed, r, NULL) != LNV_OK) abort();
     lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(r->ui), (flags & 2u) != 0u);
     fi.width = fi.height = 200.0f;
-    fzm_describe(&x, &in);
+    fzm_describe(&x, &in, (flags & 16u) != 0u);
     if ((flags & 1u) != 0u) lnv_tracking_allocator_fail_after(trk, (int64_t)fzm_byte(&in));
     if (lnv_machine_create(r->ctx, &x.d, &m) == LNV_OK) {
         (void)lnv_node_set_machine(r->ui, r->n[0], m);
@@ -306,7 +338,11 @@ static bool fzm_run(const uint8_t *data, size_t size, FzmRun_ *r, LnvTrackingAll
         switch (b & 15u) {
         case 0u: (void)lnv_node_machine_set_bool(r->ui, n, "i0", (b & 16u) != 0u); break;
         case 1u: (void)lnv_node_machine_set_number(r->ui, n, "i1", (float)((b >> 4) & 7u)); break;
-        case 2u: (void)lnv_node_machine_set_number(r->ui, n, "i2", (float)fzm_byte(&in) * 0.5f); break;
+        case 2u: {
+            const LnvValue v = x.names ? lnv_value_enum(fzm_byte(&in) % 5u) : lnv_value_float((float)fzm_byte(&in) * 0.5f);
+            (void)lnv_node_machine_set(r->ui, n, "i2", &v); /* there are only three names */
+            break;
+        }
         case 3u: {
             const LnvValue v = fzm_value(&x, 4u, fzm_byte(&in));
             (void)lnv_node_machine_set(r->ui, n, "i3", &v);
@@ -321,10 +357,14 @@ static bool fzm_run(const uint8_t *data, size_t size, FzmRun_ *r, LnvTrackingAll
             break;
         case 8u: (void)lnv_node_set_state(r->ui, n, LNV_STATE_CHECKED, (b & 16u) != 0u); break;
         case 9u: lnv_ui_finish_motion(r->ui); break;
-        case 10u:
-            if ((b & 16u) == 0u) lnv_node_destroy(r->ui, r->n[1u + (b >> 5) % 3u]);
-            else if (lnv_node_is_valid(r->ui, r->n[0]) && !lnv_node_is_valid(r->ui, r->n[2])) r->n[2] = fzm_add(r, r->n[0], "b");
+        case 10u: {
+            static const char *const names[3] = {"a", "b", "c"};
+            const uint32_t which = 1u + (b >> 5) % 3u;
+            const LnvNode parent = r->n[which == 3u ? 1u : 0u];
+            if ((b & 16u) == 0u) lnv_node_destroy(r->ui, r->n[which]);
+            else if (lnv_node_is_valid(r->ui, parent) && !lnv_node_is_valid(r->ui, r->n[which])) r->n[which] = fzm_add(r, parent, names[which - 1u]);
             break;
+        }
         case 11u: (void)lnv_node_set_enum(r->ui, r->n[(b >> 4) & 3u], LNV_PROP_VISIBILITY, (b >> 6) % 3u); break;
         case 12u: {
             const LnvValue v = lnv_value_float((float)(b >> 4) * 0.0625f);
@@ -346,6 +386,17 @@ static bool fzm_run(const uint8_t *data, size_t size, FzmRun_ *r, LnvTrackingAll
         }
     }
     lnv_tracking_allocator_fail_after(trk, -1);
+    if ((flags & 9u) == 0u) { /* one machine, and there has always been memory */
+        for (step = 0u; step < 2u; ++step) {
+            fi.time_ns += 16 * LNV_NS_PER_MS;
+            r->events = 0u;
+            r->most += LNV_MACHINE_MAX_HOPS;
+            if (lnv_ui_begin_frame(r->ui, &fi) != LNV_OK || lnv_ui_update(r->ui) != LNV_OK) abort();
+            r->most = 0u;
+        }
+        fzm_look(r);
+        fzm_have(r, &x);
+    }
     lnv_ui_destroy(r->ui);
     lnv_context_destroy(r->ctx);
     lnv_tracking_allocator_stats(trk, &st);

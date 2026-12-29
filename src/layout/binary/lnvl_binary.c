@@ -1129,6 +1129,8 @@ static bool dec_mach_state_(MachRd_ *M, const LnvlSemaMachine *m)
         if (!dec_part_(M, &e.target_str, &e.sym_prop) || !br_u32_(&M->R, &e.input) || !br_u32_(&M->R, &e.val_idx)) return false;
         if (e.val_idx >= doc->val_count && e.input == LNVL_SEMA_MACH_NONE) return false;
         if (!mach_input_ok_(doc, m, e.input, LNVL_MACH_INPUT_VALUE)) return false;
+        if (e.input != LNVL_SEMA_MACH_NONE &&
+            doc->syms[e.sym_prop].vtype != doc->syms[doc->mach_inputs[m->input_start + e.input].sym_prop].vtype) return false; /* not its value */
         if (!mrd_kept_(M, lnvl_sema_doc_push_mach_set_(doc, &e))) return false;
     }
     if (!br_u32_(&M->R, &s.play_count) || s.play_count > LNVL_SEMA_MAX_MACH_PARTS) return false;

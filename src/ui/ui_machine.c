@@ -69,9 +69,9 @@ typedef struct LnvUiMaInput_ {
 
 typedef struct LnvUiMaPart_ {
     LnvNode node;                        /* id 0: not there */
-    const LnvUiPropEntry_ *pe;
+    LnvNode refused;                     /* that one cannot have it, and that has been said; another one is asked again */
+    const LnvUiPropEntry_ *pe;           /* NULL: nobody has registered it yet */
     uint32_t slot;                       /* LNV_UIMA_NONE_: the property has its own value */
-    bool refused;                        /* it came later and cannot be had; that has been said */
     bool seen;                           /* before the state changed */
     bool again;                          /* there was no memory for its value */
 } LnvUiMaPart_;
@@ -1012,11 +1012,57 @@ static const LnvUiMachine_ *lnv_uima_rival_(const LnvUi *ui, const LnvUiMachine_
     while (n != NULL && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiMachine_ *other = lnv_uima_of_(ui, n);
         for (k = 0u; other != NULL && other != in && other != gone && k < other->m->part_count; ++k) {
-            if (other->parts[k].node.id == node.id && other->parts[k].pe == pe && !other->parts[k].refused) return other;
+            if (other->parts[k].node.id == node.id && other->parts[k].pe == pe) return other;
         }
         n = lnv_ui_get_node_(ui, n->parent);
     }
     return NULL;
+}
+
+/* An input of this type gives values that the property can have. */
+static bool lnv_uima_follows_(const LnvUiPropEntry_ *pe, LnvValueType type)
+{
+    return type == pe->type || (type == LNV_VALUE_FLOAT && pe->type == LNV_VALUE_LENGTH) ||
+           (type == LNV_VALUE_COLOR_WIDE && (pe->type == LNV_VALUE_COLOR || pe->type == LNV_VALUE_BRUSH));
+}
+
+/* Whether the property can have `io_v` of an input. Numbers, and all that a layout gives, are brought into its range. */
+static LnvResult lnv_uima_bears_(const LnvUi *ui, const LnvUiMachine_ *in, const LnvUiPropEntry_ *pe, LnvValue *io_v)
+{
+    if (in->laid_out || io_v->type == LNV_VALUE_FLOAT) lnv_uima_fit_(pe, io_v);
+    return lnv_uival_validate_(ui, pe, io_v);
+}
+
+/* Whether the property can have what the states say, and what their inputs have now. The node has nothing to do with it. */
+static LnvResult lnv_uima_suits_(LnvUi *ui, const LnvUiMachine_ *in, uint32_t part, const LnvUiPropEntry_ *pe)
+{
+    const LnvMachine *m = in->m;
+    uint32_t i;
+    for (i = 0u; i < m->state_count; ++i) {
+        const LnvMachineCell_ *c = lnv_machine_cell_(m, i, part);
+        const LnvMachineSet_ *s = c->set != LNV_MACHINE_NONE_ ? &m->sets[c->set] : NULL;
+        LnvResult r = LNV_OK;
+        LnvValue v;
+        if (s != NULL && s->input != LNV_MACHINE_NONE_) {
+            lnv_uival_materialize_(ui, &in->inputs[s->input].val, &v);
+            if (!lnv_uima_follows_(pe, m->inputs[s->input].initial.val.type)) {
+                v = m->inputs[s->input].initial.val;
+                r = LNV_ERR_INVALID_ARGUMENT;
+            } else if (v.type != LNV_VALUE_NONE) {
+                r = lnv_uima_bears_(ui, in, pe, &v);
+            }
+        } else if (s != NULL) {
+            v = s->value.val;
+            r = lnv_uival_validate_(ui, pe, &v);
+        }
+        if (r != LNV_OK) return lnv_uival_refuse_(ui, r, "a state machine: the value", pe, &v);
+        if (c->track != LNV_MACHINE_NONE_ && ((pe->flags & LNV_PROP_ANIMATABLE) == 0u ||
+                                              !lnv_uianim_type_matches_(pe->type, m->tracks[c->track].track.keyframes[0].value.type))) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "a state machine: the keyframes of '%s' of '%s' have another type, or it cannot move",
+                                m->parts[part].property, m->parts[part].target != NULL ? m->parts[part].target : lnv_uima_name_(ui, in->node));
+        }
+    }
+    return LNV_OK;
 }
 
 /* `node` is what `part` means. An error says why it cannot be had. */
@@ -1025,11 +1071,15 @@ static LnvResult lnv_uima_meet_(LnvUi *ui, LnvUiMachine_ *in, uint32_t part, Lnv
     const LnvMachine *m = in->m;
     const char *name = m->parts[part].property;
     const char *target = m->parts[part].target != NULL ? m->parts[part].target : lnv_uima_name_(ui, node);
-    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_name_(ui, name);
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiPropEntry_ *pe = in->parts[part].pe != NULL ? in->parts[part].pe : lnv_uireg_prop_by_name_(ui, name);
     const LnvUiMachine_ *rival;
+    LnvResult r;
     uint32_t i;
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (m->parts[part].target != NULL) n->inherit_cache.flags_ |= LNV_UI_INHERIT_FLAG_TARGET_;
+    in->parts[part].refused = node; /* until everything below is right */
+    in->parts[part].pe = pe;
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
         const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "a state machine sets '%s' of '%s', but a %s has no such property", name, target,
@@ -1039,21 +1089,8 @@ static LnvResult lnv_uima_meet_(LnvUi *ui, LnvUiMachine_ *in, uint32_t part, Lnv
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "a state machine sets '%s' of '%s', which the control changes itself: the user could not",
                             name, target);
     }
-    for (i = 0u; i < m->state_count; ++i) {
-        const LnvMachineCell_ *c = lnv_machine_cell_(m, i, part);
-        const LnvMachineSet_ *s = c->set != LNV_MACHINE_NONE_ ? &m->sets[c->set] : NULL;
-        const bool given = s != NULL && s->input != LNV_MACHINE_NONE_;
-        const LnvValue *v = s == NULL || (given && in->laid_out) ? NULL : given ? &m->inputs[s->input].initial.val : &s->value.val;
-        /* A number of an input is brought into the range that the property has. */
-        const bool number = given && v != NULL && v->type == LNV_VALUE_FLOAT && (pe->type == LNV_VALUE_FLOAT || pe->type == LNV_VALUE_LENGTH);
-        const LnvResult r = v != NULL && !number ? lnv_uival_validate_(ui, pe, v) : LNV_OK;
-        if (r != LNV_OK) return lnv_uival_refuse_(ui, r, "a state machine: the value", pe, v);
-        if (c->track != LNV_MACHINE_NONE_ && ((pe->flags & LNV_PROP_ANIMATABLE) == 0u ||
-                                              !lnv_uianim_type_matches_(pe->type, m->tracks[c->track].track.keyframes[0].value.type))) {
-            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "a state machine: the keyframes of '%s' of '%s' have another type, or it cannot move",
-                                name, target);
-        }
-    }
+    r = lnv_uima_suits_(ui, in, part, pe);
+    if (r != LNV_OK) return r;
     for (i = 0u; i < m->part_count; ++i) {
         if (i != part && in->parts[i].node.id == node.id && in->parts[i].pe == pe) {
             return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "a state machine has two names for '%s' of '%s'", name, target);
@@ -1065,7 +1102,7 @@ static LnvResult lnv_uima_meet_(LnvUi *ui, LnvUiMachine_ *in, uint32_t part, Lnv
                             target, lnv_uima_name_(ui, rival->node), lnv_uima_name_(ui, in->node));
     }
     in->parts[part].node = node;
-    in->parts[part].pe = pe;
+    in->parts[part].refused.id = 0u;
     return LNV_OK;
 }
 
@@ -1078,6 +1115,19 @@ static LnvNode lnv_uima_find_(const LnvUi *ui, const LnvUiMachine_ *in, uint32_t
     return lnv_ui_find(ui, in->node, target);
 }
 
+/* Targets that have been destroyed while the state said nothing of them, so that no slot of theirs has told it. */
+static void lnv_uima_lost_(const LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in)
+{
+    uint32_t k;
+    for (k = 0u; k < in->m->part_count; ++k) {
+        LnvUiMaPart_ *p = &in->parts[k];
+        if (p->node.id == 0u || p->slot != LNV_UIMA_NONE_ || lnv_ui_get_node_(ui, p->node) != NULL) continue;
+        p->node.id = 0u;
+        in->missing++;
+        ms->missing++;
+    }
+}
+
 /* Nodes that were not there before: they are as the state wants them, at once. */
 static void lnv_uima_look_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in)
 {
@@ -1085,13 +1135,12 @@ static void lnv_uima_look_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in)
     for (k = 0u; k < in->m->part_count && !in->dead && in->missing > 0u; ++k) {
         LnvUiMaPart_ *p = &in->parts[k];
         LnvNode node;
-        if (p->node.id != 0u || p->refused) continue;
+        if (p->node.id != 0u) continue;
         node = lnv_uima_find_(ui, in, k);
-        if (node.id == 0u) continue;
+        if (node.id == 0u || node.id == p->refused.id || lnv_uima_meet_(ui, in, k, node, NULL) != LNV_OK) continue; /* the log has why */
         in->missing--;
         ms->missing--;
-        if (lnv_uima_meet_(ui, in, k, node, NULL) == LNV_OK) lnv_uima_place_(ui, ms, in, k, true);
-        else p->refused = true; /* the log has why */
+        lnv_uima_place_(ui, ms, in, k, true);
     }
 }
 
@@ -1284,13 +1333,15 @@ static LnvResult lnv_uima_step_(LnvUi *ui)
             if (lnv_uima_slot_(ms, i)->let_go) lnv_uima_drop_(ui, ms, i);
         }
     }
-    if (ms->head.find && ms->missing > 0u) {
-        for (i = 0u; i < count; ++i) {
+    if (ms->head.find) { /* without a new node nobody asks for one that has gone */
+        const bool gone = ms->head.gone;
+        ms->head.find = ms->head.gone = false; /* first: handlers run */
+        for (i = 0u; i < count && (gone || ms->missing > 0u); ++i) {
             LnvUiMachine_ *in = lnv_uima_entry_(ms, i)->in;
+            if (in != NULL && gone) lnv_uima_lost_(ui, ms, in);
             if (in != NULL && in->missing > 0u) lnv_uima_look_(ui, ms, in);
         }
     }
-    ms->head.find = false;
     if (ms->less != ui->less_motion) { /* tracks without an end begin again, or end */
         ms->less = ui->less_motion;
         for (i = 0u; i < count; ++i) {
@@ -1334,7 +1385,7 @@ static bool lnv_uima_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns)
     const LnvUiMachines_ *ms = lnv_uima_all_(ui);
     int64_t next = ms->due_ns;
     size_t i;
-    if (ms->pending || ms->events.count > 0u || ms->letting_go || (ms->head.find && ms->missing > 0u)) return true;
+    if (ms->pending || ms->events.count > 0u || ms->letting_go || (ms->head.find && (ms->missing > 0u || ms->head.gone))) return true;
     for (i = 0u; i < ms->moves.count; ++i) {
         const LnvUiMaMove_ *mv = lnv_uima_move_(ms, (uint32_t)i);
         if (mv->kind == LNV_UIMA_WAIT_) {
@@ -1510,12 +1561,13 @@ static LnvResult lnv_uima_give_(LnvUi *ui, LnvNode node, LnvMachine *machine, co
     if (in == NULL) return lnv_ui_fail_(ui, LNV_ERR_OUT_OF_MEMORY, "lnv_node_set_machine: out of memory");
     for (k = 0u; k < machine->part_count && r == LNV_OK; ++k) {
         const LnvNode target = lnv_uima_find_(ui, in, k);
-        if (target.id == 0u) {
-            in->missing++;
-        } else if ((r = lnv_uima_meet_(ui, in, k, target, old)) != LNV_OK && given != NULL && given->late) {
-            in->parts[k].refused = true; /* the log has why */
-            r = LNV_OK;
-        }
+        const bool late = given != NULL && given->late;
+        LnvUiMaPart_ *p = &in->parts[k];
+        p->pe = lnv_uireg_prop_by_name_(ui, machine->parts[k].property);
+        if (target.id != 0u) r = lnv_uima_meet_(ui, in, k, target, old);
+        else if (!late && p->pe != NULL) r = lnv_uima_suits_(ui, in, k, p->pe); /* a mistake is one now, and not when the node comes */
+        if (late) r = LNV_OK; /* the log has why */
+        if (p->node.id == 0u) in->missing++;
     }
     lnv_uima_close_up_(ms);
     if (r == LNV_OK && (lnv_vec_reserve(&ms->entries, ms->entries.count + 1u) != LNV_OK ||
@@ -1614,9 +1666,8 @@ static LnvResult lnv_uima_say_(LnvUi *ui, LnvUiMachine_ *in, uint32_t i, const L
             const uint32_t set = lnv_machine_cell_(m, s, k)->set;
             const LnvUiPropEntry_ *pe = in->parts[k].pe;
             LnvValue v = *value;
-            if (set == LNV_MACHINE_NONE_ || m->sets[set].input != i || pe == NULL) continue;
-            if (in->laid_out) lnv_uima_fit_(pe, &v); /* `bind` can only give a number to a Length */
-            r = lnv_uival_validate_(ui, pe, &v);
+            if (set == LNV_MACHINE_NONE_ || m->sets[set].input != i || pe == NULL || !lnv_uima_follows_(pe, type)) continue;
+            r = lnv_uima_bears_(ui, in, pe, &v);
             if (r != LNV_OK) return lnv_uival_refuse_(ui, r, "an input of a state machine: the value", pe, &v);
         }
     }
@@ -1696,6 +1747,7 @@ LnvResult lnv_node_machine_settle(LnvUi *ui, LnvNode node)
     lnv_uima_sync_(ui, ms);
     ms->full = false;
     lnv_uima_enter_(ui, ms);
+    if (ms->head.gone) lnv_uima_lost_(ui, ms, in);
     if (in->missing > 0u) lnv_uima_look_(ui, ms, in);
     if (!in->dead) r = lnv_uima_run_(ui, ms, in, true);
     if (r == LNV_OK && ms->full) r = LNV_ERR_OUT_OF_MEMORY;

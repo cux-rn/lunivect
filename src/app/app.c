@@ -1914,6 +1914,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         case LNV_EVENT_WINDOW_MINIMIZED:
             w->minimized = true;
             lnv_app_out_of_view_(w);
+            if (app->device != NULL && !app->lost) (void)lnv_gpu_wait_idle(app->device); /* what has been let go is gone now: no frame comes */
             break;
         case LNV_EVENT_WINDOW_RESTORED:
         case LNV_EVENT_WINDOW_MAXIMIZED:

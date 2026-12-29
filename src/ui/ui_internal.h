@@ -569,6 +569,7 @@ typedef struct LnvUiHotLayout_ {
 
 #define LNV_UI_INHERIT_FLAG_BORDER_ 0x01u /* node has non-zero borderThickness; layout_cache.inset is scale-snapped */
 #define LNV_UI_INHERIT_FLAG_MOVED_ 0x02u  /* translateX, translateY, rotate or scale has a value in some layer */
+#define LNV_UI_INHERIT_FLAG_TARGET_ 0x04u /* a state machine knows it: it looks for another one when this one goes (here because here is room) */
 
 typedef struct LnvUiHotInherited_ {
     LnvColor8 foreground;
@@ -940,6 +941,7 @@ typedef struct LnvUiMachineHead_ {
     const LnvUiMachineHooks_ *hooks;
     const struct LnvUiMachineBridge_ *bridge;
     bool find;                       /* nodes have been added or named: targets that were not there may be now */
+    bool gone;                       /* a node with LNV_UI_INHERIT_FLAG_TARGET_ has been destroyed */
 } LnvUiMachineHead_;
 
 typedef struct LnvUiQueuedEvent_ {

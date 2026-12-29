@@ -470,6 +470,7 @@ void lnv_uianim_cancel_for_node_(LnvUi *ui, LnvNode node)
         if (was_active && ah.id != 0u) lnv_anim_destroy(ui->anim_driver, ah);
         idx = next;
     }
+    if (ui->machines != NULL && (n->inherit_cache.flags_ & LNV_UI_INHERIT_FLAG_TARGET_) != 0u) ui->machines->gone = true;
     if (idx != LNV_UI_ANIM_SLOT_NONE && ui->machines != NULL) {
         n->first_anim_slot = idx;
         ui->machines->hooks->node_gone(ui, n);

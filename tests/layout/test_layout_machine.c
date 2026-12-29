@@ -777,6 +777,73 @@ static void test_lm_rows(void)
     lm_close_(&f);
 }
 
+/* What `when` takes away and brings back while the state says nothing of it: the machine finds the one that is there now. */
+static void test_lm_comes_back(void)
+{
+    static const char UI[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Text; id = \"late\"; when = bind \"m.late\"; opacity = 0.5; };\n"
+        "  machine = { states = { off = {}; on = { [\"late.opacity\"] = 1; }; };\n"
+        "              transitions = { { to = \"on\"; when = bind \"m.on\"; }; { to = \"off\"; }; }; timing = { duration = 0; }; };\n"
+        "}\n";
+    static const char ROWS[] =
+        "--! lnvl 1\n"
+        "{ Column; { Repeat; items = bind \"rows\"; key = \"id\";\n"
+        "  { Row; { Text; id = \"t\"; when = bind \"item.on\"; opacity = 0.5; };\n"
+        "    machine = { states = { off = {}; on = { [\"t.opacity\"] = 1; }; }; timing = { duration = 0; }; };\n"
+        "  };\n"
+        "}; }\n";
+    LmFx_ f;
+    LmRows_ rows;
+    LnvNode row;
+    LnvValue v;
+    int round;
+    LNV_REQUIRE(lm_open_(&f, true));
+    lm_flag_(&f, "m.on", false);
+    lm_flag_(&f, "m.late", true);
+    LNV_REQUIRE(lm_load_(&f, UI, &f.doc) == LNV_OK);
+    LNV_REQUIRE(lm_put_(&f) == LNV_OK);
+    lm_step_(&f, 16);
+    for (round = 0; round < 3; ++round) { /* from the second time on it has been on before; the last time in one frame */
+        lm_flag_(&f, "m.late", false);
+        if (round < 2) lm_step_(&f, 16);
+        lm_flag_(&f, "m.late", true);
+        lm_step_(&f, 16);
+        LM_NEAR(lm_get_(&f, "late", LNV_PROP_OPACITY), 0.5f);
+        lm_flag_(&f, "m.on", true);
+        lm_step_(&f, 16);
+        LM_NEAR(lm_get_(&f, "late", LNV_PROP_OPACITY), 1.0f);
+        lm_flag_(&f, "m.on", false);
+        lm_step_(&f, 16);
+        LM_NEAR(lm_get_(&f, "late", LNV_PROP_OPACITY), 0.5f);
+    }
+    LNV_CHECK_EQ_INT(f.errors, 0);
+    lm_close_(&f);
+
+    memset(&rows, 0, sizeof(rows));
+    rows.base.vtbl = &LM_ROWS_VTBL;
+    rows.rows = "a1b1";
+    LNV_REQUIRE(lm_open_(&f, true));
+    f.model = &rows.base;
+    LNV_REQUIRE(lm_load_(&f, ROWS, &f.doc) == LNV_OK);
+    LNV_REQUIRE(lm_put_(&f) == LNV_OK);
+    lm_step_(&f, 16);
+    lm_rows_become_(&rows, "a1b0", "rows[1].on");
+    lm_step_(&f, 16);
+    lm_rows_become_(&rows, "a1b1", "rows[1].on");
+    lm_step_(&f, 16);
+    row = lnv_node_first_child(f.ui, lm_at_(&f, ""));
+    LNV_CHECK_OK(lnv_node_machine_go(f.ui, lnv_node_next_sibling(f.ui, row), "on"));
+    lm_step_(&f, 16);
+    LNV_CHECK_OK(lnv_node_get(f.ui, lnv_node_first_child(f.ui, row), LNV_PROP_OPACITY, &v));
+    LM_NEAR(v.u.f, 0.5f);
+    LNV_CHECK_OK(lnv_node_get(f.ui, lnv_node_first_child(f.ui, lnv_node_next_sibling(f.ui, row)), LNV_PROP_OPACITY, &v));
+    LM_NEAR(v.u.f, 1.0f);
+    LNV_CHECK_EQ_INT(f.errors, 0);
+    lm_close_(&f);
+}
+
 /* ==== Two for One Property =================================================================== */
 
 static const char LM_TWO_LIB[] =
@@ -1312,6 +1379,67 @@ static void test_lm_changed_file(void)
     lnv_free(lnv_default_allocator(), bin, len, 1u);
 }
 
+/* The value of one property for another one, which has another type: no compiler writes that, so nobody reads it. */
+static void test_lm_exchanged_inputs(void)
+{
+    static const char UI[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Column; id = \"late\"; when = bind \"m.late\"; };\n"
+        "  machine = { states = { on = { [\"late.background\"] = bind \"m.color\"; [\"late.width\"] = bind \"m.w\"; [\"late.height\"] = bind \"m.h\"; }; }; };\n"
+        "}\n";
+    static const char *const NAMES[] = { "background", "width", "height" };
+    const LnvAllocator *al = lnv_default_allocator();
+    uint32_t round, i, k;
+    for (round = 0u; round < 3u; ++round) { /* as it was; two lengths; a length and a color */
+        LmFx_ f;
+        LnvlCst *cst = NULL;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        uint8_t *bytes = NULL;
+        size_t len = 0u;
+        uint32_t set[3] = { 0u, 0u, 0u }, input;
+        const LnvValue color = lnv_value_color(lnv_color8(1u, 2u, 3u, 255u));
+        LNV_REQUIRE(lnvl_parse(al, UI, strlen(UI), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+        LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &doc, &diags) == LNV_OK && doc != NULL);
+        LNV_REQUIRE(doc->mach_set_count == 3u);
+        for (i = 0u; i < 3u; ++i) {
+            for (k = 0u; k < 3u; ++k) {
+                if (strcmp(doc->strings[doc->syms[doc->mach_sets[i].sym_prop].name_str], NAMES[k]) == 0) set[k] = i;
+            }
+        }
+        if (round > 0u) {
+            k = round == 1u ? set[2] : set[0];
+            input = doc->mach_sets[set[1]].input;
+            doc->mach_sets[set[1]].input = doc->mach_sets[k].input;
+            doc->mach_sets[k].input = input;
+        }
+        LNV_REQUIRE(lnvl_binary_encode(doc, false, al, &bytes, &len) == LNV_OK);
+        LNV_REQUIRE(lm_open_(&f, true));
+        LNV_CHECK_OK(lnv_store_set(f.data, "m.color", &color));
+        lm_num_(&f, "m.w", 12.0f);
+        lm_num_(&f, "m.h", 24.0f);
+        lm_flag_(&f, "m.late", false);
+        if (round == 2u) {
+            LNV_CHECK_EQ_INT(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &f.doc, NULL), LNV_ERR_INVALID_DATA);
+        } else {
+            LNV_REQUIRE(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &f.doc, NULL) == LNV_OK);
+            LNV_REQUIRE(lm_put_(&f) == LNV_OK);
+            lm_step_(&f, 16);
+            lm_flag_(&f, "m.late", true);
+            lm_step_(&f, 16);
+            LM_NEAR(lm_get_(&f, "late", LNV_PROP_WIDTH), round == 0u ? 12.0f : 24.0f);
+            LM_NEAR(lm_get_(&f, "late", LNV_PROP_HEIGHT), round == 0u ? 24.0f : 12.0f);
+            LNV_CHECK_EQ_INT(f.errors, 0);
+        }
+        lm_close_(&f);
+        lnv_free(al, bytes, len, 1u);
+        lnvl_sema_diag_list_destroy(diags);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_cst_destroy(cst);
+    }
+}
+
 /* What the control changes itself no state can have. The compiler says so before the program runs, for the same properties. */
 static void test_lm_what_the_user_changes(void)
 {
@@ -1476,6 +1604,7 @@ LNV_TEST_SUITE(layout_machine) = {
 #endif
     { "layout.runtime.machine.targets", test_lm_targets },
     { "layout.runtime.machine.rows", test_lm_rows },
+    { "layout.runtime.machine.comes_back", test_lm_comes_back },
     { "layout.runtime.machine.clash", test_lm_clash },
     { "layout.runtime.machine.reload", test_lm_reload },
     { "layout.runtime.machine.other_model", test_lm_other_model },
@@ -1484,6 +1613,7 @@ LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.not_enabled", test_lm_not_enabled },
     { "layout.runtime.machine.the_application_takes_over", test_lm_the_application_takes_over },
     { "layout.runtime.machine.changed_file", test_lm_changed_file },
+    { "layout.runtime.machine.exchanged_inputs", test_lm_exchanged_inputs },
     { "layout.runtime.machine.what_the_user_changes", test_lm_what_the_user_changes },
     { "layout.runtime.machine.two_uis", test_lm_two_uis },
     { "layout.runtime.machine.no_such_property", test_lm_no_such_property },

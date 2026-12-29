@@ -4,6 +4,7 @@
  */
 #include "ui_internal.h"
 #include "ui_gpu.h"
+#include "ui_machine_layout.h"
 #include "lunivect/ui_machine.h"
 #include "lnv_test.h"
 
@@ -1672,6 +1673,232 @@ static void test_sm_later(void)
     sm_close(&f);
 }
 
+static LnvNode sm_late(SmFx_ *f, const SmCard_ *c, LnvWidgetClassId cls)
+{
+    const LnvNode n = sm_add(f, c->card, cls, lnv_rect(60.0f, 60.0f, 40.0f, 10.0f));
+    LNV_CHECK_OK(lnv_node_set_name(f->ui, n, "late"));
+    return n;
+}
+
+static LnvNode sm_doomed;
+
+static void sm_ends(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (prop == LNV_PROP_OPACITY) lnv_node_destroy(self->ui, sm_doomed);
+}
+
+/* A target goes while the machine says nothing of it, so that nothing of the machine is on that node, and another one comes. */
+static void test_sm_replaced(void)
+{
+    const LnvMachineTest up = {"up", LNV_MACHINE_EQ, 1.0f};
+    int how;
+    for (how = 0; how < 6; ++how) {
+        SmFx_ f;
+        SmDesc_ b;
+        SmCard_ c;
+        LnvNode late;
+        LnvMachineSetter on = sm_sets("late", "opacity", 0.5f), old = sm_sets("killer", "opacity", 0.25f);
+        const bool ok = sm_open(&f, false);
+        LNV_REQUIRE(ok);
+        c = sm_card(&f);
+        late = sm_late(&f, &c, LNV_WIDGET_ABSOLUTE);
+        if (how == 5) { /* the machine before this one lets go of a widget that ends the target then, which has been found already */
+            LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+            LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+            LnvWidgetClassId cls = 0u;
+            cb.property_changed = sm_ends;
+            d.name = "SmKiller";
+            d.callbacks = &cb;
+            LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cls));
+            LNV_CHECK_OK(lnv_node_set_name(f.ui, sm_add(&f, c.card, cls, lnv_rect(0.0f, 0.0f, 5.0f, 5.0f)), "killer"));
+            sm_doomed.id = 0u;
+            sm_begin(&b, 0);
+            sm_state(&b, "s", &old, 1u);
+            sm_give(&f, c.card, &b);
+            sm_step(&f, 16);
+            sm_doomed = late;
+        }
+        sm_begin(&b, 0);
+        sm_input(&b, "up", lnv_value_bool(false));
+        sm_state(&b, "off", NULL, 0u);
+        sm_state(&b, "on", &on, 1u);
+        sm_go(&b, lnv_machine_when("off", "on", &up, 1u));
+        sm_give(&f, c.card, &b);
+        LNV_CHECK(lnv_node_is_valid(f.ui, late) == (how != 5));
+        sm_step(&f, 16);
+        if (how == 1 || how == 3) {
+            sm_jump(&f, c.card, "on");
+            sm_step(&f, 16);
+            LNV_CHECK(sm_get(&f, late, LNV_PROP_OPACITY) == 0.5f);
+        }
+        if (how == 1) {
+            sm_jump(&f, c.card, "off");
+            sm_step(&f, 16);
+            LNV_CHECK(sm_get(&f, late, LNV_PROP_OPACITY) == 1.0f);
+        }
+        if (how != 5) lnv_node_destroy(f.ui, late);
+        if (how < 2) { /* 2, 3 and 4: another one in the same frame */
+            sm_step(&f, 16);
+            LNV_CHECK(sm_deadline(&f) == INT64_MAX);
+        }
+        late = sm_late(&f, &c, LNV_WIDGET_ABSOLUTE);
+        LNV_CHECK(sm_deadline(&f) == 0);
+        if (how == 4) {
+            sm_flag(&f, c.card, "up", true);
+            LNV_CHECK_OK(lnv_node_machine_settle(f.ui, c.card));
+        } else {
+            sm_step(&f, 16);
+            LNV_CHECK(sm_get(&f, late, LNV_PROP_OPACITY) == (how == 3 ? 0.5f : 1.0f));
+            sm_jump(&f, c.card, "on");
+            sm_step(&f, 16);
+        }
+        LNV_CHECK(sm_get(&f, late, LNV_PROP_OPACITY) == 0.5f);
+        sm_step(&f, 16);
+        LNV_CHECK(sm_deadline(&f) == INT64_MAX && f.errors == 0u);
+        sm_close(&f);
+    }
+}
+
+static LnvValue sm_prop(const SmFx_ *f, LnvNode n, LnvPropId id)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f->ui, n, id, &v));
+    return v;
+}
+
+static LnvNode sm_there; /* what a layout finds */
+
+static LnvNode sm_find(void *user, const char *target)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(target);
+    return sm_there;
+}
+
+/* What the machine says of a node that is not there is right when the node comes, or it is not said at all. */
+static void test_sm_absent(void)
+{
+    static const char *const KINDS[] = {"one", "two"};
+    SmFx_ f;
+    SmDesc_ b;
+    SmCard_ c;
+    LnvNode late;
+    LnvMachine *m;
+    LnvMachineSetter s[2];
+    LnvValue v = lnv_value_enum(999u);
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    LnvWidgetClassId cls = 0u;
+    LnvPropertyDesc p;
+    LnvPropId id = 0u;
+    LnvUiMachineGiven_ g;
+    const LnvUiMachineBridge_ *br;
+    const bool ok = sm_open(&f, false);
+    LNV_REQUIRE(ok);
+    c = sm_card(&f);
+    /* an input: the mistake is one at once, as it is with the node there */
+    s[0] = sm_follows("late", "hAlign", "h");
+    sm_begin(&b, 0);
+    sm_input(&b, "h", v);
+    sm_state(&b, "s", s, 1u);
+    m = sm_make(&f, &b);
+    LNV_CHECK_EQ_INT((int)lnv_node_set_machine(f.ui, c.card, m), LNV_ERR_INVALID_ARGUMENT);
+    lnv_machine_release(m);
+    b.in[0].initial = lnv_value_enum(1u);
+    sm_give(&f, c.card, &b);
+    sm_step(&f, 16);
+    LNV_CHECK_EQ_INT((int)lnv_node_machine_set(f.ui, c.card, "h", &v), LNV_ERR_INVALID_ARGUMENT);
+    v = lnv_value_enum(2u);
+    LNV_CHECK_OK(lnv_node_machine_set(f.ui, c.card, "h", &v));
+    late = sm_late(&f, &c, LNV_WIDGET_ABSOLUTE);
+    sm_step(&f, 16);
+    LNV_CHECK(sm_prop(&f, late, LNV_PROP_H_ALIGN).u.bits == 2u);
+    lnv_node_destroy(f.ui, late);
+
+    /* a node that cannot have it, and then one that can */
+    s[0] = sm_sets("late", "gap", 7.0f);
+    s[1] = sm_sets("late", "opacity", 0.5f);
+    sm_begin(&b, 0);
+    sm_state(&b, "s", s, 2u);
+    sm_give(&f, c.card, &b);
+    sm_step(&f, 16);
+    f.errors = 0u;
+    late = sm_late(&f, &c, LNV_WIDGET_ABSOLUTE);
+    sm_step(&f, 16);
+    LNV_CHECK(sm_get(&f, late, LNV_PROP_OPACITY) == 0.5f);
+    LNV_CHECK_EQ_INT((int)f.errors, 1);
+    LNV_CHECK_OK(lnv_node_set_name(f.ui, late, "late")); /* that one has been asked */
+    sm_step(&f, 16);
+    LNV_CHECK_EQ_INT((int)f.errors, 1);
+    LNV_CHECK(sm_deadline(&f) == INT64_MAX);
+    lnv_node_destroy(f.ui, late);
+    late = sm_late(&f, &c, LNV_WIDGET_COLUMN);
+    sm_step(&f, 16);
+    LNV_CHECK(sm_get(&f, late, LNV_PROP_GAP) == 7.0f && sm_get(&f, late, LNV_PROP_OPACITY) == 0.5f);
+    LNV_CHECK_EQ_INT((int)f.errors, 1);
+    lnv_node_destroy(f.ui, late);
+
+    /* a property that nobody knew of when the input got its value */
+    s[0] = sm_follows("late", "smKind", "k");
+    sm_begin(&b, 0);
+    sm_input(&b, "k", lnv_value_enum(0u));
+    sm_state(&b, "s", s, 1u);
+    sm_give(&f, c.card, &b);
+    v = lnv_value_enum(5u);
+    LNV_CHECK_OK(lnv_node_machine_set(f.ui, c.card, "k", &v));
+    memset(&p, 0, sizeof(p));
+    p.name = "smKind";
+    p.type = LNV_VALUE_ENUM;
+    p.value_names = KINDS;
+    p.value_name_count = 2u;
+    d.name = "SmLate";
+    d.properties = &p;
+    d.property_count = 1u;
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &d, &cls));
+    LNV_CHECK_OK(lnv_ui_find_property(f.ui, "smKind", &id));
+    f.errors = 0u;
+    late = sm_late(&f, &c, cls);
+    sm_step(&f, 16);
+    LNV_CHECK(sm_prop(&f, late, id).u.bits == 0u);
+    LNV_CHECK_EQ_INT((int)f.errors, 1);
+    v = lnv_value_enum(1u);
+    LNV_CHECK_OK(lnv_node_machine_set(f.ui, c.card, "k", &v));
+    lnv_node_destroy(f.ui, late);
+    late = sm_late(&f, &c, cls);
+    sm_step(&f, 16);
+    LNV_CHECK(sm_prop(&f, late, id).u.bits == 1u);
+    LNV_CHECK_EQ_INT((int)f.errors, 1);
+    lnv_node_destroy(f.ui, late);
+
+    /* what a layout could say, if its file has been changed: an input of one type, a property of another */
+    br = lnv_ui_machine_bridge_(f.ui);
+    LNV_REQUIRE(br != NULL);
+    s[0] = sm_follows("late", "background", "h");
+    s[1] = sm_follows("late", "width", "h");
+    sm_begin(&b, 0);
+    sm_input(&b, "h", sm_len(4.0f));
+    sm_state(&b, "s", s, 2u);
+    memset(&g, 0, sizeof(g));
+    sm_there.id = 0u;
+    g.find = sm_find;
+    g.empty = 1u;
+    m = sm_make(&f, &b);
+    LNV_CHECK_EQ_INT((int)br->set(f.ui, c.card, m, &g), LNV_ERR_INVALID_ARGUMENT);
+    g.late = true;
+    LNV_CHECK_OK(br->set(f.ui, c.card, m, &g));
+    lnv_machine_release(m);
+    v = sm_len(12.0f);
+    LNV_CHECK_OK(br->input(f.ui, c.card, 0u, &v)); /* for the other property it is one */
+    f.errors = 0u;
+    sm_there = sm_late(&f, &c, LNV_WIDGET_ABSOLUTE);
+    sm_step(&f, 16);
+    v = sm_prop(&f, sm_there, LNV_PROP_BACKGROUND);
+    LNV_CHECK_EQ_INT((int)v.type, LNV_VALUE_BRUSH);
+    LNV_CHECK(sm_prop(&f, sm_there, LNV_PROP_WIDTH).u.length.value == 12.0f);
+    LNV_CHECK_EQ_INT((int)f.errors, 1);
+    sm_close(&f);
+}
+
 typedef struct SmAct_ {
     SmFx_ *f;
     SmCard_ c;
@@ -2730,6 +2957,8 @@ LNV_TEST_SUITE(ui_machine) = {
     {"ui.machine.clash", test_sm_clash},
     {"ui.machine.first", test_sm_first},
     {"ui.machine.later", test_sm_later},
+    {"ui.machine.replaced", test_sm_replaced},
+    {"ui.machine.absent", test_sm_absent},
     {"ui.machine.life", test_sm_life},
     {"ui.machine.leaving", test_sm_leaving},
     {"ui.machine.hidden", test_sm_hidden},
