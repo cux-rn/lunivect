@@ -1163,19 +1163,24 @@ LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_byte
     for (i = 0u; i < r->pending_upload_count; ++i) {
         LnvR2dPendingUpload_ *u = &r->pending_uploads[i];
         LnvGpuTextureRegion reg;
+        LnvResult one;
         memset(&reg, 0, sizeof(reg));
         reg.x = u->dst_x;
         reg.y = u->dst_y;
         reg.width = u->width;
         reg.height = u->height;
         reg.layer = u->layer;
-        if (res == LNV_OK) {
-            res = lnv_gpu_texture_update(r->device, u->tex, &reg, u->pixels, u->row_pitch);
-            if (res == LNV_OK) total += (uint64_t)u->byte_size;
+        one = lnv_gpu_texture_update(r->device, u->tex, &reg, u->pixels, u->row_pitch);
+        if (one == LNV_ERR_OUT_OF_MEMORY) {   /* nobody has these pixels but us: the next frame sends them, and the rest (KI-2249) */
+            res = one;
+            break;
         }
+        if (one == LNV_OK) total += (uint64_t)u->byte_size;
+        else if (res == LNV_OK) res = one;
         r2d_free_upload_node(r, u);
     }
-    r->pending_upload_count = 0u;
+    r->pending_upload_count -= i;
+    if (i != 0u && r->pending_upload_count != 0u) memmove(r->pending_uploads, r->pending_uploads + i, (size_t)r->pending_upload_count * sizeof(r->pending_uploads[0]));
     if (out_upload_bytes != NULL) *out_upload_bytes += total;
     return res;
 }
