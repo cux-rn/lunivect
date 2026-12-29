@@ -404,6 +404,7 @@ typedef struct LnvlSemaMachPlay {
     uint32_t times;                          /* 0 = without end */
     int64_t  delay_ns, duration_ns;
     uint8_t  ease_kind, step_jump;           /* from each keyframe to the next */
+    uint8_t  essential;                      /* plays with reduced motion too */
     uint32_t step_count;
     float    bezier[4];
 } LnvlSemaMachPlay;

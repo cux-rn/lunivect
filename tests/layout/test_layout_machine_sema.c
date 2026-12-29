@@ -110,6 +110,7 @@ static const MsCase_ MS_MISTAKES[] = {
     { MS_TWO("play = { { [\"p.scale\"] = { 1, 2 }; [\"p.rotate\"] = { 1, 2 }; duration = 100; }; }", "", ""), "LNVL3003", "moves one property", NULL },
     { MS_TWO("play = { { [\"p.scale\"] = { 1, 2 }; duration = 100; }; { [\"p.scale\"] = { 1, 2 }; duration = 100; }; }", "", ""), "LNVL3012", "plays the property already", NULL },
     { MS_TWO("play = { { [\"p.scale\"] = { 1, 2 }; duration = 100; times = 0; }; }", "", ""), "LNVL3003", "loop = true plays without end", "0" },
+    { MS_TWO("play = { { [\"p.scale\"] = { 1, 2 }; duration = 100; essential = 1; }; }", "", ""), "LNVL3003", "essential is true or false", "1" },
     { MS_TWO("play = { { [\"p.scale\"] = { 1, 2 }; duration = 100; times = 2; loop = true; }; }", "", ""), "LNVL3003", "either times or loop", NULL },
     { MS_TWO("play = { { [\"p.scale\"] = { 1, { at = 0.7; value = 2; }, { at = 0.3; value = 2; }, 1 }; duration = 100; }; }", "", ""), "LNVL3003", "at", NULL },
     { MS_TWO("play = { { [\"p.scale\"] = { 1, { at = 0.5; value = 2; }, 1 }; duration = 100; }; }", "", ""), "LNVL3003", "keyframes are a list", "1," },
@@ -177,7 +178,7 @@ static const char MS_ALL[] = MS_PAGE(
     "{ initial = \"two\";\n"
     "  states = { one = { [\"p.opacity\"] = bind \"m.much\"; [\"t.text\"] = tr \"hello\"; onEnter = \"in\"; onLeave = cmd \"app.out\"; };\n"
     "             two = { [\"p.background\"] = \"#336699\"; play = { { [\"p.scale\"] = { { at = 0; value = 1; }, { at = 0.2; value = 1.2; }, { at = 1; value = 1; } }; duration = 300; times = 2; easing = \"easeIn\"; };\n"
-    "                                                             { [\"p.rotate\"] = { 0, 360 }; duration = 900; loop = true; delay = 5; }; }; }; };\n"
+    "                                                             { [\"p.rotate\"] = { 0, 360 }; duration = 900; loop = true; delay = 5; essential = true; }; }; }; };\n"
     "  transitions = { { from = \"one\"; to = \"two\"; when = bind \"m.on and m.much > 1\"; is = \":hover\"; duration = 70; [\"p.opacity\"] = { delay = 9; }; };\n"
     "                  { from = \"two\"; to = \"one\"; on = \"back\"; after = \"played\"; }; { from = \"two\"; to = \"one\"; after = 600; }; };\n"
     "  timing = { spring = { ratio = 0.7; stiffness = 150; }; [\"p.scale\"] = { duration = 40; easing = { cubicBezier = { 0.1, 0.2, 0.3, 1 } }; }; };\n"
@@ -229,12 +230,13 @@ static bool ms_sound_(const LnvlSemaDoc *d)
             const LnvlSemaMachState *s = &d->mach_states[sm->state_start + i];
             for (k = 0u; k < s->play_count; ++k) {
                 const LnvlSemaMachPlay *p = &d->mach_plays[s->play_start + k];
-                if (!ms_time_ok_(p->delay_ns) || !ms_time_ok_(p->duration_ns) || p->duration_ns == 0 || p->key_count < 2u) return false;
+                if (!ms_time_ok_(p->delay_ns) || !ms_time_ok_(p->duration_ns) || p->duration_ns == 0 || p->key_count < 2u || p->essential > 1u) return false;
             }
             for (k = 0u; k < s->set_count; ++k) {
                 const LnvlSemaMachSet *e = &d->mach_sets[s->set_start + k];
                 if (e->input != LNVL_SEMA_MACH_NONE &&
-                    (e->input >= sm->input_count || d->mach_inputs[sm->input_start + e->input].kind != LNVL_MACH_INPUT_VALUE)) return false;
+                    (e->input >= sm->input_count || d->mach_inputs[sm->input_start + e->input].kind != LNVL_MACH_INPUT_VALUE ||
+                     d->syms[d->mach_inputs[sm->input_start + e->input].sym_prop].vtype != d->syms[e->sym_prop].vtype)) return false;
             }
         }
         for (i = 0u; i < sm->go_count; ++i) {

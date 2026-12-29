@@ -1061,7 +1061,7 @@ static LnvResult complete_machine_(const LnvAllocator *alloc, const LnvlSchemaTa
 {
     static const char *const MACHINE[] = { "initial", "states", "transitions", "timing", NULL };
     static const char *const STATE[] = { "onEnter", "onLeave", "play", NULL };
-    static const char *const PLAY[] = { "duration", "easing", "delay", "times", "loop", NULL };
+    static const char *const PLAY[] = { "duration", "easing", "delay", "times", "loop", "essential", NULL };
     static const char *const GO[] = { "from", "to", "when", "on", "is", "after", "duration", "easing", "delay", "spring", NULL };
     static const char *const TIMING[] = { "duration", "easing", "delay", "spring", NULL };
     static const char *const SPRING[] = { "ratio", "stiffness", NULL };
@@ -1116,7 +1116,7 @@ static LnvResult complete_machine_(const LnvAllocator *alloc, const LnvlSchemaTa
         uint32_t len = 0u, off = 0u;
         if (str_is_(key, "easing")) return offer_(b, emitted, EASINGS, 20, "Easing", pref, pref_len);
         if (str_is_(key, "after")) return offer_(b, emitted, PLAYED, 20, "when the keyframes are over", pref, pref_len);
-        if (str_is_(key, "loop")) return offer_(b, emitted, BOOLS, 14, "Bool", pref, pref_len);
+        if (str_is_(key, "loop") || str_is_(key, "essential")) return offer_(b, emitted, BOOLS, 14, "Bool", pref, pref_len);
         if (str_is_(key, "when")) return offer_(b, emitted, GIVEN, 3, "Bool", pref, pref_len);
         if (str_is_(key, "is")) return offer_(b, emitted, IS, 20, "State of the node", pref, pref_len);
         if (str_is_(key, "onEnter") || str_is_(key, "onLeave")) return quoted ? LNV_OK : offer_(b, emitted, COMMAND, 3, "Command", pref, pref_len);

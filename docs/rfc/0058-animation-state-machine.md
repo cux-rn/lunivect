@@ -137,7 +137,13 @@
 
 ## 6. 减少动画
 
-系统要求减少动画时，和样式过渡、入场退场一样（`RFC-0046` §7）：颜色、画刷、不透明度照常变，最多 150 毫秒（弹簧换成 150 毫秒的 `standard`），写了的延迟照等，因为“不到 150 毫秒不显示转圈”不是动画。其余的属性直接到终点，不等延迟。关键帧一律不放：放一次的算放完，一直循环的停在状态写的值。事件照发，次序不变；写了多少毫秒的 `after` 照等，“发送成功停 1.2 秒”是给人看字的。`after = "played"` 马上成立。
+系统要求减少动画时，和样式过渡、入场退场一样（`RFC-0046` §7）：颜色、画刷、不透明度照常变，最多 150 毫秒（弹簧换成 150 毫秒的 `standard`），写了的延迟照等，因为“不到 150 毫秒不显示转圈”不是动画。其余的属性直接到终点，不等延迟。关键帧不放：放一次的算放完，一直循环的停在状态写的值。事件照发，次序不变；写了多少毫秒的 `after` 照等，“发送成功停 1.2 秒”是给人看字的。`after = "played"` 马上成立。
+
+**写了 `essential` 的关键帧照放**（`LnvMachineTrack::essential`，布局里 `play` 的一项写 `essential = true`；2026-12-30 改）：和平时一样，包括循环。转圈在说“还在做”，停住就成了“死了”；原来一律不放，负责人看演示时就以为卡住了。只有写的人知道哪一段是在说事情，所以由他写明，默认不放。
+
+- 从状态的值走到第一帧的那一段是另一个动作，不是不透明度和颜色的就直接到第一帧。
+- `after = "played"` 只等写了 `essential` 的那几条。
+- 开着时切换：这样的关键帧接着放，不从头来；别的停下，或者从头放起。`after = "played"` 按切换后的算法从进状态时算起。
 
 ## 7. 写在布局里
 
@@ -220,7 +226,7 @@
 | `initial` | 从哪个状态开始。不写是 `states` 里的第一个 |
 | `states` | 名字 = 表。表里带点的键是 `["id.属性"] = 值`，值和写在节点上时一样，也能用 `bind`、`param`、`theme`、`tr`。节点自己写 `["self.属性"]`。`id` 在同一个组件里、这个节点下面 |
 | 状态里的 `onEnter`、`onLeave` | 处理函数的名字，或 `cmd "…"`。参数是 `LnvMachineChangedEventArgs` |
-| 状态里的 `play` | 关键帧的列表。每项：`["id.属性"] = { 值, 值, … }` 平均分，或 `{ { at = 0, value = … }, … }`；`duration` 必填；`delay`、`easing`（每两帧之间）；`times = 3` 或 `loop = true` |
+| 状态里的 `play` | 关键帧的列表。每项：`["id.属性"] = { 值, 值, … }` 平均分，或 `{ { at = 0, value = … }, … }`；`duration` 必填；`delay`、`easing`（每两帧之间）；`times = 3` 或 `loop = true`；`essential = true`：减少动画时也放（§6） |
 | `transitions` | 列表，从上到下看。`to` 必填；`from` 是一个名字或几个 |
 | 转换的条件 | `when` 是 `bind`、`param` 或布尔；`on = "名字"` 是触发；`is = ":pressed:hover"` 是节点自己的交互状态，写法同样式的选择器；`after` 是毫秒，或 `"played"`：这个状态的关键帧放完了，一直循环的不算，没有要等的就马上成立。写了的都要成立 |
 | 转换的时间 | `duration`、`easing`、`delay`、`spring = { ratio = 0.9; stiffness = 320 }`；单个属性 `["id.属性"] = { … }` |
@@ -302,6 +308,7 @@ typedef struct LnvMachineTrack {
     int64_t offset_ns;
     int64_t duration_ns;                 /* of one round, > 0 */
     uint32_t repeat_count;               /* 0 = once; LNV_ANIM_REPEAT_INFINITE = as long as the state is there */
+    bool essential;                      /* plays with reduced motion too (section 6) */
 } LnvMachineTrack;
 
 typedef struct LnvMachineState {

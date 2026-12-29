@@ -598,6 +598,7 @@ For anything with more than two looks, where several properties move together or
 - Transitions are read from top to bottom. If the look follows from data alone, write only `to` (no `from`), with one entry without conditions at the end. Write `from` where the way matters.
 - Conditions: `when` (bind), `on = "name"` (`lnv_node_machine_fire`), `is = ":pressed"`, `after = <ms>` or `after = "played"`.
 - A property bound in a state follows its input without animation and keeps its speed when the state is left: use a `spring` for what a finger drags.
+- `essential = true` in an item of `play`: it plays with reduced motion too. Only for a small sign that says "still at work" (a turning ring); never for a shake or a bounce.
 - In C the same is `LnvMachineDesc` with `lnv_node_set_machine`, and `lnv_node_machine_go(ui, node, "state")` if the application decides. Guide: `docs/guides/03-ui-and-themes.md` §3.23.
 
 ## 4. Common C17 API Patterns (UI, Layout Runtime, Audio & Media)

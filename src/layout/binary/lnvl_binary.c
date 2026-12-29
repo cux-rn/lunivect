@@ -635,6 +635,7 @@ static void enc_mach_(const LnvlSemaDoc *doc, BinBuf_ *B)
                 bb_i64_(B, p->delay_ns);
                 bb_i64_(B, p->duration_ns);
                 enc_ease_(B, p->ease_kind, p->step_jump, p->step_count, p->bezier);
+                bb_u8_(B, p->essential);
                 bb_u32_(B, p->key_count);
                 for (q = 0u; q < p->key_count; q++) {
                     bb_f32_(B, doc->mach_keys[p->key_start + q].at);
@@ -1099,6 +1100,7 @@ static bool dec_mach_play_(MachRd_ *M)
     p.key_start = doc->mach_key_count;
     if (!dec_part_(M, &p.target_str, &p.sym_prop) || !br_u32_(&M->R, &p.times) || p.times > 1000000u || !dec_time_(&M->R, &p.delay_ns) ||
         !dec_time_(&M->R, &p.duration_ns) || p.duration_ns == 0 || !dec_ease_(&M->R, &p.ease_kind, &p.step_jump, &p.step_count, p.bezier) ||
+        !br_u8_(&M->R, &p.essential) || p.essential > 1u ||
         !br_u32_(&M->R, &p.key_count) || p.key_count < 2u || p.key_count > LNVL_SEMA_MAX_MACH_KEYS) return false;
     M->keys += p.key_count;
     if (M->keys > LNVL_SEMA_MAX_MACH_ALL_KEYS) return false;

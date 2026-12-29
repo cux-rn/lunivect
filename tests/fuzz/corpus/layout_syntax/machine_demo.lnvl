@@ -27,7 +27,7 @@
                     paused  = { ["go.opacity"] = 1; ["go.scale"] = 1; };
                     playing = { ["pause.opacity"] = 1; ["pause.scale"] = 1; };
                     loading = { ["ring.opacity"] = 1;
-                                play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; }; }; };
+                                play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; essential = true; }; }; };
                     failed  = { ["wrong.opacity"] = 1;
                                 play = { { ["wrong.translateX"] = { 0, -6, 6, -4, 4, 0 }; duration = 400; }; }; };
                 };
@@ -72,7 +72,7 @@
                     pulling = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; };
                     armed   = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; ["arrow.rotate"] = 180; };
                     busy    = { ["list.translateY"] = 56; ["busy.opacity"] = 1; onEnter = "onRefresh";
-                                play = { { ["busy.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; }; }; };
+                                play = { { ["busy.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; essential = true; }; }; };
                     done    = { ["list.translateY"] = 56; ["tick.opacity"] = 1; };
                 };
                 transitions = {
@@ -131,7 +131,7 @@
                 states = {
                     idle    = {};
                     sending = { ["ask.opacity"] = 0; ["going.opacity"] = 1; onEnter = "onSending";
-                                play = { { ["going.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; }; }; };
+                                play = { { ["going.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; essential = true; }; }; };
                     done    = { ["self.background"] = "#2E9E5B"; ["ask.opacity"] = 0; ["sent.opacity"] = 1; ["sent.scale"] = 1; };
                     failed  = { ["self.background"] = theme "color.danger"; ["ask.opacity"] = 0; ["again.opacity"] = 1;
                                 play = { { ["self.translateX"] = { 0, -8, 8, -5, 5, 0 }; duration = 420; }; }; };

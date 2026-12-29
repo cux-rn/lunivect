@@ -2164,6 +2164,103 @@ static void test_sm_less(void)
     sm_close(&f);
 }
 
+/* A track that says "still at work" plays with reduced motion too, and only that one. */
+static void test_sm_essential(void)
+{
+    SmFx_ f;
+    SmDesc_ b;
+    SmSeen_ seen;
+    SmCard_ c;
+    LnvAnimDriver *driver;
+    LnvMachineSetter idle = sm_sets("a", "rotate", 40.0f);
+    LnvKeyframe turn[2], move[2];
+    LnvMachineTrack busy[2], shake[2];
+    const bool ok = sm_open(&f, false);
+    LNV_REQUIRE(ok);
+    c = sm_card(&f);
+    driver = lnv_ui_anim_driver(f.ui);
+    turn[0] = sm_key(0.0f, 0.0f);
+    turn[1] = sm_key(1.0f, 100.0f);
+    move[0] = sm_key(0.0f, 10.0f);
+    move[1] = sm_key(1.0f, 20.0f);
+    busy[0] = sm_track("a", "rotate", turn, 2u, 100, LNV_ANIM_REPEAT_INFINITE);
+    busy[0].essential = true;
+    busy[1] = sm_track("b", "rotate", turn, 2u, 100, LNV_ANIM_REPEAT_INFINITE);
+    shake[0] = sm_track("a", "translateX", move, 2u, 60, 0u);
+    shake[0].essential = true;
+    shake[1] = sm_track("b", "translateX", move, 2u, 200, 0u);
+    sm_begin(&b, 0);
+    sm_state(&b, "idle", &idle, 1u);
+    sm_state(&b, "busy", NULL, 0u);
+    b.states[1].tracks = busy;
+    b.states[1].track_count = 2u;
+    sm_state(&b, "shake", NULL, 0u);
+    b.states[2].tracks = shake;
+    b.states[2].track_count = 2u;
+    sm_state(&b, "done", NULL, 0u);
+    sm_go(&b, lnv_machine_after("shake", "done", LNV_MACHINE_AFTER_TRACKS));
+    b.d.timing = lnv_machine_timing(400 * SM_MS, LNV_EASE_LINEAR);
+    sm_give(&f, c.card, &b);
+    lnv_anim_driver_set_reduced_motion(driver, true);
+    sm_step(&f, 16);
+    sm_step(&f, 16);
+    sm_jump(&f, c.card, "busy");
+    sm_step(&f, 16);
+    LNV_CHECK(sm_get(&f, c.a, LNV_PROP_ROTATE) == 0.0f); /* no way from 40 to there: that would be a motion of its own */
+    sm_step(&f, 25);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_ROTATE), 25.0f, 0.01f);
+    LNV_CHECK(sm_get(&f, c.b, LNV_PROP_ROTATE) == 0.0f && sm_deadline(&f) == 0);
+    sm_step(&f, 125);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_ROTATE), 50.0f, 0.01f);
+    /* both directions while it plays: this one goes on, the other one begins, and stops */
+    lnv_anim_driver_set_reduced_motion(driver, false);
+    sm_step(&f, 10);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_ROTATE), 60.0f, 0.01f);
+    sm_step(&f, 20);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_ROTATE), 80.0f, 0.01f);
+    LNV_CHECK_NEAR(sm_get(&f, c.b, LNV_PROP_ROTATE), 20.0f, 0.01f);
+    lnv_anim_driver_set_reduced_motion(driver, true);
+    sm_step(&f, 10);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_ROTATE), 90.0f, 0.01f);
+    sm_watch(&f, c.card, &seen);
+    LNV_CHECK(sm_get(&f, c.b, LNV_PROP_ROTATE) == 0.0f);
+    sm_jump(&f, c.card, "idle");
+    sm_step(&f, 16);
+    LNV_CHECK(sm_get(&f, c.a, LNV_PROP_ROTATE) == 40.0f && sm_deadline(&f) == INT64_MAX);
+    /* "when the tracks are over": those that play */
+    sm_jump(&f, c.card, "shake");
+    sm_step(&f, 16);
+    sm_step(&f, 30);
+    LNV_CHECK_NEAR(sm_get(&f, c.a, LNV_PROP_TRANSLATE_X), 15.0f, 0.01f);
+    LNV_CHECK(sm_get(&f, c.b, LNV_PROP_TRANSLATE_X) == 0.0f);
+    SM_SAID(&seen, "busy>idle idle>shake ");
+    sm_step(&f, 29);
+    SM_SAID(&seen, "");
+    sm_step(&f, 1);
+    SM_SAID(&seen, "shake>done ");
+    LNV_CHECK(sm_get(&f, c.a, LNV_PROP_TRANSLATE_X) == 0.0f);
+    /* half way: with less motion the long one does not count any more, and without it does */
+    sm_jump(&f, c.card, "shake");
+    lnv_anim_driver_set_reduced_motion(driver, false);
+    sm_step(&f, 16);
+    sm_step(&f, 100);
+    SM_SAID(&seen, "done>shake ");
+    lnv_anim_driver_set_reduced_motion(driver, true);
+    sm_step(&f, 1);
+    SM_SAID(&seen, "shake>done ");
+    sm_jump(&f, c.card, "shake");
+    sm_step(&f, 16);
+    sm_step(&f, 30);
+    lnv_anim_driver_set_reduced_motion(driver, false);
+    sm_step(&f, 100);
+    SM_SAID(&seen, "done>shake ");
+    sm_step(&f, 70);
+    SM_SAID(&seen, "shake>done ");
+    sm_step(&f, 500);
+    LNV_CHECK(sm_deadline(&f) == INT64_MAX);
+    sm_close(&f);
+}
+
 static void test_sm_settle(void)
 {
     SmFx_ f;
@@ -2963,6 +3060,7 @@ LNV_TEST_SUITE(ui_machine) = {
     {"ui.machine.leaving", test_sm_leaving},
     {"ui.machine.hidden", test_sm_hidden},
     {"ui.machine.less", test_sm_less},
+    {"ui.machine.essential", test_sm_essential},
     {"ui.machine.settle", test_sm_settle},
     {"ui.machine.kinds", test_sm_kinds},
     {"ui.machine.inputs", test_sm_inputs},

@@ -1934,7 +1934,7 @@ static bool model3d_ray(LnvUi *ui, LnvNode view, LnvVec2 at, LnvVec3 *out_from, 
             paused  = { ["go.opacity"] = 1; ["go.scale"] = 1; };
             playing = { ["pause.opacity"] = 1; ["pause.scale"] = 1; };
             loading = { ["ring.opacity"] = 1;
-                        play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; }; }; };
+                        play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; essential = true; }; }; };
             failed  = { ["wrong.opacity"] = 1;
                         play = { { ["wrong.translateX"] = { 0, -6, 6, -4, 4, 0 }; duration = 400; }; }; };
         };
@@ -1972,7 +1972,7 @@ static bool model3d_ray(LnvUi *ui, LnvNode view, LnvVec2 at, LnvVec3 *out_from, 
             pulling = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; };
             armed   = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; ["arrow.rotate"] = 180; };
             busy    = { ["list.translateY"] = 56; ["ring.opacity"] = 1; onEnter = "refresh";
-                        play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; }; }; };
+                        play = { { ["ring.rotate"] = { 0, 360 }; duration = 900; easing = "linear"; loop = true; essential = true; }; }; };
         };
         transitions = {
             { from = { "rest", "pulling" }; to = "armed"; when = bind "pull.held and pull.distance > 64"; };
@@ -2072,7 +2072,7 @@ static LnvResult play_use(LnvUi *ui, LnvNode button, LnvMachine *machine, bool p
 
 - **谁说了算**：`lnv_node_animate` 的动画 ＞ 状态机 ＞ 样式的过渡 ＞ 应用设的值和绑定 ＞ 样式。状态里没有写的属性，状态机不碰。
 - 一个节点的一个属性只能归一个状态机。用户自己会改的（`Slider.value`、输入框的 `text`、`checked`）状态里不能写，写了用户就改不动了。
-- **减少动画**：颜色、画刷、不透明度照常变，最多 150 毫秒；别的直接到终点，关键帧不放。你写的延迟和 `after` 照等。不用自己判断。
+- **减少动画**：颜色、画刷、不透明度照常变，最多 150 毫秒；别的直接到终点，关键帧不放。你写的延迟和 `after` 照等。不用自己判断。只有一样要你写明：说明“正在进行”的小图标（转圈）在 `play` 的那一项里写 `essential = true`，它就照放，不然停住的圆环看着像卡死了。抖动、弹一下这些装饰不要写。
 - 条件互相矛盾、来回换个不停时，一次更新最多走 8 步，然后停在那里，日志里写是哪两个状态。
 - 看不见的不花时间：节点藏起来，或者窗口最小化时，状态照走，值直接到位。
 - 换主题以后，布局里的 `theme "…"` 要重新应用布局（`lnv_layout_apply_patch`）才更新，状态里的也一样。状态会留着。

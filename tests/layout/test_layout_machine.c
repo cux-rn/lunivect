@@ -603,6 +603,37 @@ static void test_lm_binary_moves_the_same(void)
     lnv_free(lnv_default_allocator(), bytes, len, 1u);
 }
 
+/* With reduced motion the ring still says that something is going on; what is only pretty stands still. The .lnvlb says the same. */
+static void test_lm_essential(void)
+{
+    static const char UI[] =
+        "--! lnvl 1\n"
+        "{ Column; { Panel; id = \"ring\"; }; { Panel; id = \"star\"; };\n"
+        "  machine = { states = { on = { play = {\n"
+        "    { [\"ring.rotate\"] = { 0, 100 }; duration = 100; easing = \"linear\"; loop = true; essential = true; };\n"
+        "    { [\"star.rotate\"] = { 0, 100 }; duration = 100; easing = \"linear\"; loop = true; essential = false; }; }; }; }; };\n"
+        "}\n";
+    uint8_t *bytes = NULL;
+    size_t len = 0u;
+    int way;
+    LNV_REQUIRE(lm_encode_(UI, &bytes, &len) == LNV_OK);
+    for (way = 0; way < 2; ++way) {
+        LmFx_ f;
+        LNV_REQUIRE(lm_open_(&f, true));
+        lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(f.ui), true);
+        if (way == 0) LNV_REQUIRE(lm_load_(&f, UI, &f.doc) == LNV_OK);
+        else LNV_REQUIRE(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &f.doc, NULL) == LNV_OK);
+        lm_step_(&f, 16);
+        LNV_REQUIRE(lm_put_(&f) == LNV_OK);
+        lm_step_(&f, 16);
+        lm_step_(&f, 25);
+        LM_NEAR(lm_get_(&f, "ring", LNV_PROP_ROTATE), 25.0f);
+        LM_NEAR(lm_get_(&f, "star", LNV_PROP_ROTATE), 0.0f);
+        lm_close_(&f);
+    }
+    lnv_free(lnv_default_allocator(), bytes, len, 1u);
+}
+
 /* ==== Which Node It Means ==================================================================== */
 
 /* An id counts in the component that it is written in, for the machine as for the reader. */
@@ -1599,6 +1630,7 @@ LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.play_button", test_lm_play_button },
     { "layout.runtime.machine.pull_to_refresh", test_lm_pull_to_refresh },
     { "layout.runtime.machine.binary_moves_the_same", test_lm_binary_moves_the_same },
+    { "layout.runtime.machine.essential", test_lm_essential },
 #if defined(LNV_TEST_INSPECT)
     { "layout.runtime.machine.inspector", test_lm_inspector },
 #endif

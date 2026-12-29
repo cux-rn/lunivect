@@ -31,6 +31,7 @@ typedef struct LnvMachineTrk_ {
     LnvAnimTrack track;
     int64_t offset_ns, duration_ns;
     uint32_t repeat_count;
+    bool essential;
 } LnvMachineTrk_;
 
 /* What a state does with a part. */
@@ -41,7 +42,7 @@ typedef struct LnvMachineCell_ {
 typedef struct LnvMachineSt_ {
     const char *name;
     uint64_t follows;                    /* bit i: a setter has input i, and it can have a speed */
-    int64_t played_ns;                   /* until its tracks are over; those without an end do not count */
+    int64_t played_ns[2];                /* until its tracks are over; those without an end do not count. [1]: with reduced motion */
 } LnvMachineSt_;
 
 typedef struct LnvMachineIn_ {

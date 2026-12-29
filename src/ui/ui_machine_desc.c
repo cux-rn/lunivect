@@ -225,10 +225,13 @@ static LnvResult lnv_mchd_track_(LnvMachine *m, uint32_t state, const LnvMachine
     o->offset_ns = t->offset_ns;
     o->duration_ns = t->duration_ns;
     o->repeat_count = t->repeat_count;
+    o->essential = t->essential;
     if (t->repeat_count != LNV_ANIM_REPEAT_INFINITE) {
         const int64_t rounds = (int64_t)t->repeat_count + 1, most = INT64_MAX / 4;
         const int64_t all = t->offset_ns + (t->duration_ns > most / rounds ? most : t->duration_ns * rounds);
-        if (all > m->states[state].played_ns) m->states[state].played_ns = all;
+        int64_t *const played = m->states[state].played_ns;
+        if (all > played[0]) played[0] = all;
+        if (t->essential && all > played[1]) played[1] = all;
     }
     cell->track = (uint16_t)m->track_count++;
     return LNV_OK;

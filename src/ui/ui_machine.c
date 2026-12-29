@@ -522,7 +522,7 @@ static bool lnv_uima_seen_(const LnvUi *ui, const LnvUiNode_ *n, bool itself)
 static const LnvMachineTrk_ *lnv_uima_track_of_(const LnvUi *ui, const LnvUiMachine_ *in, uint32_t part)
 {
     const uint32_t t = lnv_machine_cell_(in->m, in->state, part)->track;
-    return t != LNV_MACHINE_NONE_ && !ui->less_motion ? &in->m->tracks[t] : NULL;
+    return t != LNV_MACHINE_NONE_ && (!ui->less_motion || in->m->tracks[t].essential) ? &in->m->tracks[t] : NULL;
 }
 
 static LnvUiMaMove_ *lnv_uima_moving_(const LnvUiMachines_ *ms, uint32_t slot)
@@ -683,6 +683,7 @@ static bool lnv_uima_aim_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, uint
         }
     }
     if (any && way->kind == LNV_UIMA_CURVE_ && way->duration_ns == 0 && way->start_ns <= now) any = false;
+    if (ui->less_motion && !lnv_uima_keeps_(pe)) any = false; /* an essential track: there is no way to its beginning */
     if (!any) {
         lnv_uifx_anim_free_(ui, way->lists);
         way->lists = NULL;
@@ -698,7 +699,7 @@ static void lnv_uima_begin_(LnvUi *ui, LnvUiMachines_ *ms, LnvUiMachine_ *in, ui
     const LnvMachineTrk_ *track = enter ? lnv_uima_track_of_(ui, in, part) : NULL;
     LnvUiMaMove_ way;
     if (n == NULL) return;
-    if (p->seen && (!ui->less_motion || lnv_uima_keeps_(p->pe))) {
+    if (p->seen && (!ui->less_motion || track != NULL || lnv_uima_keeps_(p->pe))) {
         if (!lnv_uima_take_(ui, ms, in, part, n)) return;
         if ((lnv_uima_aim_(ui, ms, in, part, n, was, tm, track, &way) || track != NULL)) {
             if (lnv_uima_set_way_(ui, ms, &way)) return;
@@ -722,7 +723,7 @@ static void lnv_uima_advance_(LnvUi *ui, LnvUiMachines_ *ms, uint32_t slot, int6
     uint32_t k;
     bool over;
     if (mv == NULL || in == NULL || n == NULL) return;
-    if (ui->less_motion && (mv->track != NULL || !lnv_uima_keeps_(s->pe))) {
+    if (ui->less_motion && !(mv->track != NULL ? mv->track->essential : lnv_uima_keeps_(s->pe))) {
         lnv_uima_place_(ui, ms, in, part, false);
         return;
     }
@@ -831,7 +832,7 @@ static const LnvMachineTr_ *lnv_uima_next_(const LnvUi *ui, const LnvUiMachine_ 
     uint32_t i, k;
     for (i = 0u; i < m->transition_count; ++i) {
         const LnvMachineTr_ *t = &m->transitions[i];
-        const int64_t wait = t->after_ns == LNV_MACHINE_AFTER_TRACKS ? (ui->less_motion ? 0 : m->states[in->state].played_ns) : t->after_ns;
+        const int64_t wait = t->after_ns == LNV_MACHINE_AFTER_TRACKS ? m->states[in->state].played_ns[ui->less_motion ? 1 : 0] : t->after_ns;
         if (t->after_ns == LNV_MACHINE_ONLY_GO || t->trigger != trigger || (t->from != LNV_MACHINE_NONE_ && t->from != in->state) ||
             (states & t->states) != t->states) {
             continue;
@@ -1342,13 +1343,14 @@ static LnvResult lnv_uima_step_(LnvUi *ui)
             if (in != NULL && in->missing > 0u) lnv_uima_look_(ui, ms, in);
         }
     }
-    if (ms->less != ui->less_motion) { /* tracks without an end begin again, or end */
+    if (ms->less != ui->less_motion) { /* tracks without an end begin again, or end; the essential ones go on */
         ms->less = ui->less_motion;
         for (i = 0u; i < count; ++i) {
             LnvUiMachine_ *in = lnv_uima_entry_(ms, i)->in;
             for (k = 0u; in != NULL && k < in->m->part_count && !in->dead; ++k) {
                 const uint32_t t = lnv_machine_cell_(in->m, in->state, k)->track;
-                if (t != LNV_MACHINE_NONE_ && lnv_uima_endless_(&in->m->tracks[t])) lnv_uima_place_(ui, ms, in, k, true);
+                const LnvMachineTrk_ *trk = t != LNV_MACHINE_NONE_ ? &in->m->tracks[t] : NULL;
+                if (trk != NULL && lnv_uima_endless_(trk) && !trk->essential) lnv_uima_place_(ui, ms, in, k, true);
             }
             if (in != NULL && !in->dead) lnv_uima_wake_(ms, in); /* `after` the tracks */
         }

@@ -173,6 +173,7 @@ static void fzm_describe(FzmDesc_ *x, FzmIn_ *in, bool names)
             t->duration_ns = (int64_t)(e == 1u ? 0u : 1u + (e & 31u)) * 10 * LNV_NS_PER_MS;
             t->offset_ns = (int64_t)(e >> 5) * 10 * LNV_NS_PER_MS;
             t->repeat_count = (c & 64u) != 0u ? LNV_ANIM_REPEAT_INFINITE : e % 3u;
+            t->essential = (c & 32u) != 0u;
             for (prop = 0u; prop < t->keyframe_count; ++prop) {
                 x->keys[i][k][prop].time_norm = (float)prop / (float)(t->keyframe_count - 1u);
                 x->keys[i][k][prop].value = lnv_anim_value_f32((float)(fzm_byte(in) & 3u) * 0.3f);

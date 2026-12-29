@@ -5629,6 +5629,8 @@ typedef struct LnvMachineTrack {
     int64_t offset_ns;
     int64_t duration_ns;                 /* of one round, > 0 */
     uint32_t repeat_count;               /* 0 = once; LNV_ANIM_REPEAT_INFINITE = as long as the state is there */
+    bool essential;                      /* plays with reduced motion too: only for a small sign that says "still at work", which would
+                                          * say "stuck" if it stood still. Without it a track does not play then */
 } LnvMachineTrack;
 ```
 

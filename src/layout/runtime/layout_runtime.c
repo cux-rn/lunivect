@@ -3443,6 +3443,7 @@ static void maker_play_(MachineMaker_ *k, const LnvlSemaMachPlay *p, LnvMachineT
     out->offset_ns = p->delay_ns;
     out->duration_ns = p->duration_ns;
     out->repeat_count = p->times == 0u ? LNV_ANIM_REPEAT_INFINITE : p->times - 1u;
+    out->essential = p->essential != 0u;
     for (i = 0u; keys != NULL && i < p->key_count && k->r == LNV_OK; ++i) {
         const LnvlSemaMachKey *key = &k->sd->mach_keys[p->key_start + i];
         LnvLengthUnit unit = LNV_UNIT_DP;

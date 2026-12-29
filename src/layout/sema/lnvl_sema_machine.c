@@ -834,15 +834,18 @@ static bool mach_play_(Mach_ *M, LnvlValueView v, uint32_t state)
             } else {
                 play.times = (uint32_t)n;
             }
-        } else if (mach_is_(key, "loop")) {
+        } else if (mach_is_(key, "loop") || mach_is_(key, "essential")) {
+            const bool loop = mach_is_(key, "loop");
             if (lnvl_value_kind(fv) != LNVL_VAL_BOOL) {
-                mach_error_(M, "LNVL3003", lnvl_value_range(fv), "loop is true or false", NULL);
+                mach_error_(M, "LNVL3003", lnvl_value_range(fv), loop ? "loop is true or false" : "essential is true or false", NULL);
                 ok = false;
-            } else {
+            } else if (loop) {
                 endless = lnvl_value_bool(fv);
+            } else {
+                play.essential = lnvl_value_bool(fv) ? 1u : 0u;
             }
         } else if (mach_is_(key, "spring") || !mach_timing_field_(M, key, fv, &d)) {
-            mach_unknown_(M, at, key, "`play`", "[\"id.property\"], duration, easing, delay, times or loop");
+            mach_unknown_(M, at, key, "`play`", "[\"id.property\"], duration, easing, delay, times, loop or essential");
             ok = false;
         }
         if (M->S->oom) return false;
