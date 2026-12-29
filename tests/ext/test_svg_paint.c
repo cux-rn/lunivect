@@ -223,6 +223,8 @@ static void test_masks(void)
          "clip-rect 5 6 20 30\nmasked 5 6 20 30\nrect 0 0 50 50 #000000\nmask bright\nrect 0 0 99 99 #ffffff\npop\npop\n", 0u},
         {"<mask id='m' maskContentUnits='objectBoundingBox'><path d='M0 0h1v1z' fill='#fff'/></mask><rect x='10' y='10' width='40' height='20' mask='url(#m)'/>",
          "masked 10 10 40 20\nrect 10 10 40 20 #000000\nmask bright\ntransform 40 0 0 20 10 10\nfill M0,0 L1,0 L1,1 Z #ffffff\npop\npop\n", 0u},
+        {"<mask id='m'><rect width='99' height='99' fill='#fff'/></mask><rect x='10' y='10' width='40' height='20' stroke='red' stroke-width='20' mask='url(#m)'/>",
+         "clip-rect 6 8 48 24\nmasked 6 8 48 24\nrect 10 10 40 20 #000000\nstroke M10,10 L50,10 L50,30 L10,30 Z | 20 butt miter 4 #ff0000\nmask bright\nrect 0 0 99 99 #ffffff\npop\npop\n", 0u},
         {"<mask id='m'/><g mask='url(#m)'>" UNDER "</g>", "", 0u},
         {"<g mask='url(#m)'>" UNDER "</g>", "", LNV_SVG_LEFT_BROKEN},
         {"<g mask='none'>" UNDER "</g>", "rect 0 0 50 50 #000000\n", 0u},
@@ -264,6 +266,29 @@ static void test_deep_groups(void)
     LNV_CHECK_EQ_INT(layers, 6);
     lnv_free(lnv_context_allocator(ctx), data, n, 4u);
     lnv_strbuf_destroy(&got);
+
+    /* Six masks in each other are too many layers, seven outlines as well, and forty rectangles too many open commands. */
+    for (i = 0u; i < 3u; ++i) {
+        const size_t count = i == 0u ? 6u : i == 1u ? 7u : 40u;
+        size_t k;
+        LnvStrBuf file;
+        lnv_strbuf_init(&file, lnv_context_allocator(ctx));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&file, "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'>"));
+        for (k = 0u; k < count; ++k) {
+            LNV_CHECK_OK(i == 0u   ? lnv_strbuf_appendf(&file, "<mask id='m%u'><circle cx='9' cy='9' r='%u' fill='#fff'/></mask><g mask='url(#m%u)'>", (unsigned)k, 60u + (unsigned)k, (unsigned)k)
+                         : i == 1u ? lnv_strbuf_appendf(&file, "<clipPath id='m%u'><circle cx='9' cy='9' r='%u'/></clipPath><g clip-path='url(#m%u)'>", (unsigned)k, 9u + (unsigned)k, (unsigned)k)
+                                   : lnv_strbuf_appendf(&file, "<clipPath id='m%u'><rect width='%u' height='9'/></clipPath><g clip-path='url(#m%u)'>", (unsigned)k, 9u + (unsigned)k, (unsigned)k));
+        }
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&file, UNDER));
+        for (k = 0u; k < count; ++k) LNV_CHECK_OK(lnv_strbuf_append_cstr(&file, "</g>"));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&file, "</svg>"));
+        desc.data = lnv_strbuf_cstr(&file);
+        desc.data_size = strlen(lnv_strbuf_cstr(&file));
+        LNV_CHECK_OK(lnv_svg_compile(ctx, &desc, &data, &n, &report));
+        LNV_CHECK_EQ_INT(report.left_out, LNV_SVG_LEFT_BLEND);
+        lnv_free(lnv_context_allocator(ctx), data, n, 4u);
+        lnv_strbuf_destroy(&file);
+    }
 
     /* 64 elements in each other at most: 40 transforms and clips fit, because only one transform is open at a time */
     body[0] = '\0';

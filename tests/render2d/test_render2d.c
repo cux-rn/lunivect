@@ -2236,6 +2236,8 @@ static void run_path_tessellation_properties(void)
             {{{5, 5}, {25, 25}, {25, 5}, {5, 25}}, 1u, 4u, LNV_FILL_NONZERO, 200.0},                                                  /* a bow tie: its two halves turn in opposite directions */
             {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {15, 15}, {35, 15}, {35, 35}, {15, 35}}, 0x11u, 8u, LNV_FILL_NONZERO, 700.0},       /* two squares: together, */
             {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {15, 15}, {35, 15}, {35, 35}, {15, 35}}, 0x11u, 8u, LNV_FILL_EVEN_ODD, 600.0},      /* and without what they share */
+            {{{5, 5}, {25.5f, 5}, {25.5f, 25}, {5, 25}, {25, 5}, {40, 5}, {40, 25}, {25, 25}}, 0x11u, 8u, LNV_FILL_EVEN_ODD, 690.0},  /* they share half a pixel */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {5, 5}, {25, 5}, {25, 25}, {5, 25}, {5, 5}, {25, 5}, {25, 25}, {5, 25}}, 0x111u, 12u, LNV_FILL_EVEN_ODD, 400.0},  /* three times the same */
             {{{5.5f, 5.5f}, {15.5f, 5.5f}, {15.5f, 15.5f}, {5.5f, 15.5f}}, 1u, 4u, LNV_FILL_NONZERO, 100.0},
             {{{-9.5f, -8}, {10.5f, -8}, {10.5f, 12}, {-9.5f, 12}}, 1u, 4u, LNV_FILL_NONZERO, 400.0},                                  /* left of 0 */
             {{{3, 2}, {4, 2}, {4, 3}, {3, 3}}, 1u, 4u, LNV_FILL_NONZERO, 1.0},                                                        /* one pixel */

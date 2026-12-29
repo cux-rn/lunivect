@@ -375,6 +375,8 @@ static void test_styles(void)
         {"<rect width='1' height='1' fill='red' style='fill:'/>", "#ff0000", 0u},
         {"<rect width='1' height='1' style='fill:red;;fill-rule'/>", "#ff0000", 0u},
         {"<rect width='1' height='1' style='-x-foo:1;fill:red'/>", "#ff0000", 0u},
+        {"<rect width='1' height='1' style='fill:red;fill:blue'/>", "#0000ff", 0u},                                          /* the later one */
+        {"<style>rect{fill:red;fill:blue}</style><rect width='1' height='1'/>", "#0000ff", 0u},
         /* what is not read */
         {"<style>g rect{fill:red}</style><rect width='1' height='1'/>", "#000000", LNV_SVG_LEFT_STYLE},
         {"<style>rect:hover{fill:red}</style><rect width='1' height='1'/>", "#000000", LNV_SVG_LEFT_STYLE},
