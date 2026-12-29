@@ -1110,6 +1110,33 @@ static void r2d_vertex_aa_miter(const R2dPt_ *pts, uint32_t n, uint32_t idx,
     }
 }
 
+/* tan(turn / 2) of a convex corner: how far along each of its edges the lines beside them meet, for lines one pixel away. 0: not convex. */
+static double r2d_corner_reach(const R2dPt_ *pts, uint32_t n, uint32_t idx)
+{
+    const R2dPt_ *p = &pts[idx == 0u ? n - 1u : idx - 1u], *a = &pts[idx], *q = &pts[idx + 1u == n ? 0u : idx + 1u];
+    const double ux = a->px - p->px, uy = a->py - p->py, vx = q->px - a->px, vy = q->py - a->py;
+    const double turn = ux * vy - uy * vx, straight = hypot(ux, uy) * hypot(vx, vy) + ux * vx + uy * vy;
+    if (!(turn > 0.0)) return 0.0;
+    return turn < 1e6 * straight ? turn / straight : 1e6;
+}
+
+/* [KI-2246] At a convex corner of less than 90 degrees, r2d_vertex_aa_miter goes less far than to where the lines half a pixel inside of its
+ * edges meet. With that alone the inner lines come closer to the edges all the way to such a corner, and the shape gets bolder towards it.
+ * Here they are parallel, unless an edge is too short for the corners at both ends of it: then they share it. */
+static void r2d_sharp_inset(const R2dPt_ *pts, uint32_t n, uint32_t idx, double inset_h, double *mx, double *my)
+{
+    const uint32_t prev = idx == 0u ? n - 1u : idx - 1u, next = idx + 1u == n ? 0u : idx + 1u;
+    const double own = r2d_corner_reach(pts, n, idx), len = hypot(*mx, *my);
+    const double before = hypot(pts[idx].px - pts[prev].px, pts[idx].py - pts[prev].py), after = hypot(pts[next].px - pts[idx].px, pts[next].py - pts[idx].py);
+    double part = 1.0, k;
+    if (!(own > 0.0 && len > 1e-6)) return;
+    part = fmin(part, before / (inset_h * (own + r2d_corner_reach(pts, n, prev))));
+    part = fmin(part, after / (inset_h * (own + r2d_corner_reach(pts, n, next))));
+    k = 1.0 + part * (hypot(1.0, own) / len - 1.0);
+    *mx *= k;
+    *my *= k;
+}
+
 static void r2d_compute_contour_aa_offsets(R2dContour_ *c, bool emit_aa_fringe)
 {
     uint32_t i;
@@ -1131,6 +1158,7 @@ static void r2d_compute_contour_aa_offsets(R2dContour_ *c, bool emit_aa_fringe)
         double mx, my, pnx, pny, cnx, cny;
         bool bevel;
         r2d_vertex_aa_miter(c->pts, c->count, i, &mx, &my, &bevel, &pnx, &pny, &cnx, &cny);
+        if (bevel && inset_h > 0.0) r2d_sharp_inset(c->pts, c->count, i, inset_h, &mx, &my);
         c->pts[i].in_px = c->pts[i].px - inset_h * mx;
         c->pts[i].in_py = c->pts[i].py - inset_h * my;
     }

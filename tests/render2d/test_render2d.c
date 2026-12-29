@@ -2111,6 +2111,48 @@ static void run_path_tessellation_properties(void)
         LNV_CHECK_EQ_INT(far_away, 0u);
     }
 
+    /* 8. [KI-2246] A corner of less than 90 degrees made its two edges bolder, up to 0.4 pixels at the corner. All of the coverage together
+     * is the area of the shape. */
+    {
+        static const LnvVec2 shapes[][10] = {
+            {{50, 5}, {60.9556f, 39}, {97, 39}, {67.8715f, 60.4631f}, {79, 95}, {50, 73.6316f}, {21, 95}, {32.1285f, 60.4631f}, {3, 39}, {39.0444f, 39}},
+            {{9, 41}, {25, 9}, {41, 41}},
+            {{10, 10}, {90, 13}, {10, 16}},                    /* a needle */
+            {{10, 10}, {90, 10}, {50, 14}},                    /* sharp at both ends of one edge */
+            {{10, 10}, {18, 10}, {14, 24}, {13, 24}},          /* and at the ends of a short one */
+            {{10, 10}, {40, 10}, {40, 50}, {25, 20}, {10, 50}},/* a sharp notch between two of them */
+            {{10.3f, 10.2f}, {13.1f, 16.9f}, {8.2f, 16.4f}},   /* small */
+        };
+        static const uint32_t counts[] = {10u, 3u, 3u, 3u, 4u, 5u, 3u};
+        LnvPathVerb verbs[11];
+        size_t i;
+        uint32_t k;
+        verbs[0] = LNV_PATH_MOVE_TO;
+        for (k = 1u; k < 10u; ++k) verbs[k] = LNV_PATH_LINE_TO;
+        for (i = 0u; i < LNV_ARRAY_COUNT(shapes); ++i) {
+            const LnvPathData p = {verbs, counts[i], shapes[i], counts[i]};
+            double exact = 0.0, around = 0.0, covered = 0.0;
+            for (k = 0u; k < counts[i]; ++k) {
+                const LnvVec2 a = shapes[i][k], b = shapes[i][(k + 1u) % counts[i]];
+                exact += 0.5 * ((double)a.x * (double)b.y - (double)a.y * (double)b.x);
+                around += hypot((double)b.x - (double)a.x, (double)b.y - (double)a.y);
+            }
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+            (void)r2d_mesh_interior_area_and_check(&m, &itris);
+            for (k = 0u; k < m.tri_count; ++k) {
+                const LnvR2dTessVert_ *v = &m.verts[k * 3u];
+                const double c2 = ((double)v[1].px - (double)v[0].px) * ((double)v[2].py - (double)v[0].py) -
+                                  ((double)v[1].py - (double)v[0].py) * ((double)v[2].px - (double)v[0].px);
+                covered += fabs(c2) / 6.0 * ((double)v[0].cov + (double)v[1].cov + (double)v[2].cov);
+            }
+            if (fabs(covered - fabs(exact)) > 0.02 * around) {
+                lnv_test_failf(__FILE__, __LINE__, "shape %u: %.2f square pixels instead of %.2f, %+.3f pixels at each edge", (unsigned)i, covered, fabs(exact),
+                               (covered - fabs(exact)) / around);
+            }
+        }
+    }
+
     lnv_arena_destroy(&arena2);
     lnv_arena_destroy(&arena);
 }
