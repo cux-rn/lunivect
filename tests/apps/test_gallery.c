@@ -82,6 +82,9 @@ static const GalGoldenCase g_gal_golden_cases[] = {
     {"gallery_color_100", LNV_GAL_PAGE_COLOR, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_svg_100", LNV_GAL_PAGE_SVG, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_svg_dark_125", LNV_GAL_PAGE_SVG, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, 1.25f, false, 0u, false, 4u},
+#if defined(LNV_HAS_VIEWPORT3D)
+    {"gallery_3d_100", LNV_GAL_PAGE_3D, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+#endif
     /* T5-UI-08 Part 3: IDE Pro Widgets across Light/Dark, 150% DPI, and RTL with long-name ellipsis + footer. */
     {"gallery_workbench_100", LNV_GAL_PAGE_WORKBENCH, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_pro_light_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
@@ -179,6 +182,7 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
     go.initial_page = LNV_GAL_PAGE_OVERVIEW;
     go.initial_theme = LNV_BUILTIN_THEME_LIGHT;
     go.initial_density = LNV_DENSITY_REGULAR;
+    go.device = dev;
     LNV_REQUIRE(lnv_gallery_init(ctx, ui, r2d, &go, &gal) == LNV_OK);
     LNV_CHECK_OK(lnv_node_set_string(ui, lnv_ui_root(ui), LNV_PROP_FONT_FAMILY, "IBM Plex Sans"));
 
@@ -1567,6 +1571,60 @@ static void test_gallery_svg_page(void)
     lnv_context_destroy(ctx);
 }
 
+/* Without a device the page of the 3D scene says so; with one the button makes the ring turn, and leaving the page lets go of it all. */
+static void test_gallery_3d_page(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGalleryOptions go;
+    LnvGalleryState gal;
+    int with;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    for (with = 0; with < 2; ++with) {
+        LnvGpuDevice *dev = NULL;
+        gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+        if (with == 1 && lnv_gpu_device_create(ctx, &gd, &dev) != LNV_OK) break;
+        LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        memset(&go, 0, sizeof(go));
+        LNV_REQUIRE(lnv_gallery_parse_page("3d", &go.initial_page));
+        LNV_CHECK_EQ_INT(go.initial_page, LNV_GAL_PAGE_3D);
+        go.device = dev;
+        LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &go, &gal) == LNV_OK);
+#if defined(LNV_HAS_VIEWPORT3D)
+        LNV_CHECK_EQ_INT(gal.scene3d != NULL, with == 1);
+        LNV_CHECK_EQ_INT(gal.v3d_view.id != 0u, with == 1);
+        if (with == 1) {
+            LnvClickEventArgs click;
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            const char *text = NULL;
+            memset(&click, 0, sizeof(click));
+            click.button = LNV_BUTTON_LEFT;
+            fi.width = 960.0f; fi.height = 900.0f; fi.content_scale = 1.0f; fi.time_ns = 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_OK(lnv_ui_dispatch(ui, gal.v3d_spin, LNV_UI_EVENT_CLICK, &click));
+            text = lnv_node_get_string(ui, gal.v3d_spin, LNV_PROP_TEXT, NULL);
+            LNV_CHECK(text != NULL && strcmp(text, "Stop") == 0);
+            LNV_CHECK_OK(lnv_ui_dispatch(ui, gal.v3d_spin, LNV_UI_EVENT_CLICK, &click));
+            text = lnv_node_get_string(ui, gal.v3d_spin, LNV_PROP_TEXT, NULL);
+            LNV_CHECK(text != NULL && strcmp(text, "Turn the ring") == 0);
+        }
+#endif
+        LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_OVERVIEW));
+        LNV_CHECK(gal.scene3d == NULL && gal.v3d_view.id == 0u && gal.v3d_spin.id == 0u);
+        LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_3D));
+        lnv_gallery_fini(&gal);
+        LNV_CHECK(gal.scene3d == NULL);
+        lnv_ui_destroy(ui);
+        lnv_gpu_device_destroy(dev);
+    }
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void test_gallery_motion_page_smoke(void)
 {
     LnvContext *ctx = NULL;
@@ -1657,6 +1715,7 @@ LNV_TEST_SUITE(gallery_all) = {
     {"app.gallery.workbench_page", test_gallery_workbench_page},
     {"app.gallery.motion_page_smoke", test_gallery_motion_page_smoke},
     {"app.gallery.color_page", test_gallery_color_page},
+    {"app.gallery.3d_page", test_gallery_3d_page},
     {"app.gallery.svg_page", test_gallery_svg_page},
 #if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
     {"app.gallery.pro_widgets_rtl_text_alignment", test_gallery_pro_widgets_rtl_text_alignment},

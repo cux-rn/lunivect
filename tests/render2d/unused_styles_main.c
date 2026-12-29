@@ -67,6 +67,7 @@ int main(int argc, char **argv)
     r += (int)lnv_ui_register_widget_tilt_view(NULL);
     r += (int)lnv_ui_register_widget_glass_view(NULL);
     r += (int)lnv_ui_register_widget_mirror_view(NULL);
+    r += (int)lnv_ui_register_widget(NULL, NULL, NULL);
     {
         const LnvNode none = {0u};
         r += (int)lnv_video_view_set_frame(NULL, none, NULL, 0u, 0u);

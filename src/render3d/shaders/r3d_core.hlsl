@@ -841,15 +841,31 @@ float4 ps_tonemap(PostVSOut i) : SV_Target
     float a = saturate(hdr.a);
     float3 body = max(hdr.rgb, 0.0);
     // The picture is premultiplied. Tone mapping is not linear, so it is for the colour itself; the glow over what is transparent is
-    // light that is added there.
+    // light that is added there. A loop, so that r3d_grade is in the shader once: the colour, then the glow, then black.
     bool see_through = a < 0.998;
     if (see_through) body /= max(a, 1e-4);
-    float3 col = r3d_grade((body + max(bloom, 0.0)) * post0.y);
-    if (see_through)
+    float3 light = (body + max(bloom, 0.0)) * post0.y;
+    float3 col = float3(0.0, 0.0, 0.0);
+    float3 glow = float3(0.0, 0.0, 0.0);
+    int rounds = (see_through && post1.y > 0.0) ? 3 : 1;
+    [loop] for (int k = 0; k < rounds; ++k)
     {
-        float3 none = float3(0.0, 0.0, 0.0);
-        float3 glow = (post1.y > 0.0) ? max(r3d_grade(max(bloom, 0.0) * post0.y) - r3d_grade(none), 0.0) : none;
-        col = min(col * a + glow * (1.0 - a), 1.0);
+        float3 g = r3d_grade(light);
+        if (k == 0)
+        {
+            col = g;
+            light = max(bloom, 0.0) * post0.y;
+        }
+        else if (k == 1)
+        {
+            glow = g;
+            light = float3(0.0, 0.0, 0.0);
+        }
+        else
+        {
+            glow = max(glow - g, 0.0);
+        }
     }
+    if (see_through) col = min(col * a + glow * (1.0 - a), 1.0);
     return float4(col, a);
 }

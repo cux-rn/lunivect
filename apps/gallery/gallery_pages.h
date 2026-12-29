@@ -30,7 +30,8 @@ typedef enum LnvGalleryPageId {
     LNV_GAL_PAGE_MOTION = 12,
     LNV_GAL_PAGE_COLOR = 13,
     LNV_GAL_PAGE_SVG = 14,
-    LNV_GAL_PAGE_COUNT = 15
+    LNV_GAL_PAGE_3D = 15,
+    LNV_GAL_PAGE_COUNT = 16
 } LnvGalleryPageId;
 
 typedef struct LnvGalleryListModel {
@@ -74,6 +75,7 @@ typedef struct LnvGalleryOptions {
     LnvGalleryNewWindowFn on_new_window;
     LnvGalleryColorStateFn color_state;   /* NULL: the page of the colors says that nobody told it */
     void *callback_user;
+    LnvGpuDevice *device;                 /* of the UI, for the 3D page; NULL: the page says that there is none */
 } LnvGalleryOptions;
 
 typedef struct LnvGalleryState {
@@ -151,6 +153,10 @@ typedef struct LnvGalleryState {
     /* Page of the SVG icons and pictures (T6-PAR-11, RFC-0056). */
     LnvNode svg_view, svg_picture, svg_slider, svg_readout;
     LnvRender2DImage svg_image;
+
+    /* Page of a 3D scene in the UI (T6-VAL-01, RFC-0024). */
+    LnvNode v3d_view, v3d_flat, v3d_spin;
+    struct GalScene3D *scene3d;
 
     LnvRender2DImage sample_image;
     bool owns_sample_image;

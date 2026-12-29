@@ -711,6 +711,7 @@ LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui)
     r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_viewport3d_, &lnv_cb_viewport3d_, sizeof(LnvViewport3DState_),
                                           LNV_ALIGNOF(LnvViewport3DState_));
     if (r == LNV_OK) {
+        lnv_ui_prepare_use_(ui);
         lnv_uireg_set_hooks_(ui, LNV_WIDGET_VIEWPORT3D, &lnv_hooks_leave_);
         lnv_uireg_set_pinches_(ui, LNV_WIDGET_VIEWPORT3D);
     }

@@ -49,7 +49,7 @@ Counts and statuses below are derived from [metadata/widgets/](metadata/widgets/
 - **Desktop workbench controls & infra (`RFC-0028`)**: `MenuBar`, `ToolBar`, `StatusBar`, `CommandPalette`, two-chord keybindings, layered settings store, and document tab dirty/pin/MRU switching (`not started`); the document undo stack `LnvUndoStack` is merged (`T5-WB-05` `in progress`).
 - **`DockSpace` completion (`T5-UI-07`)**: pointer drag tear-off, cross-window dock guides/dock-back, and secondary floating-window UIA (`not started`; layout tree, JSON serialization, and floating-window restore are done).
 - **Pro widget completion (`T5-UI-05`)**: completion PRs for `TextArea`, `ComboBox`, `Toast`, `RichText`, and `SpinBox` are merged; the reopened known issues `KI-280`–`KI-282` are not yet closed (`in progress`).
-- **Pro Extensions & Validation Apps**: `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
+- **Pro Extensions & Validation Apps**: `apps/binary-viewer` (`not started`).
 - **Phase 7 (Compatibility & Mobile)**: OpenGL ES 3.0 / desktop OpenGL 3.3 backend (`in progress`: Render2D, Render3D/Scene3D/UI Golden, `AUTO` fallback, and the `gpu_gles3.h` embedding API are merged; `examples/embed-gles3` and Android external video texture import remain), Android (`GameActivity`) platform layer (`in progress`: lifecycle, IME mirror, insets, orientation, haptics, and system fonts are merged), iOS (`UIKit`), multi-touch gestures, non-Windows accessibility bridges (macOS/iOS/Android), and Windows ARM64 (`not started`).
 - **Phase R (1.0 Release)**: full 1.0 API/ABI freeze across new modules, full fuzz/security closure, and hardware/interactive acceptance (`not started`).
 

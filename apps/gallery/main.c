@@ -141,6 +141,7 @@ static bool gal_app_open_window(GalAppCtx *ga, LnvGalleryPageId page)
     go.on_new_window = gal_app_on_new_window;
     go.color_state = gal_app_color_state;
     go.callback_user = ga;
+    go.device = lnv_app_device(ga->app);
 
     ga->slots[idx].win = win;
     r = lnv_gallery_init(ga->ctx, lnv_window_ui(win), lnv_app_render2d(ga->app), &go, &ga->slots[idx].gallery);

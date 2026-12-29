@@ -109,6 +109,7 @@ if(NOT ANDROID AND NOT IOS)
             target_compile_definitions(${prefix}_used PRIVATE LNV_TEST_USE_ALL_PARTS)
             add_test(NAME ${name}
                 COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py" --of ${parts}
+                        "--functions=$<AND:$<BOOL:${LNV_DEAD_STRIP}>,$<NOT:$<CONFIG:Debug>>>"
                         --unused-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_unused.map"
                         --used-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_used.map")
             set_tests_properties(${name} PROPERTIES TIMEOUT 60 LABELS "unit")
@@ -132,6 +133,12 @@ if(NOT ANDROID AND NOT IOS)
                 target_compile_definitions(lnv_ui_styles_unused PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
                 target_compile_definitions(lnv_ui_styles_used PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
             endif()
+        endif()
+        if(TARGET Lunivect::Ext::Viewport3D)
+            # 3D is not in a program with all built-in widgets, and the control is not in one that only draws a scene.
+            lnv_add_parts_test(ext.viewport3d.unused lnv_v3d_parts viewport3d/unused_viewport3d_main.c Lunivect::Ext::Viewport3D viewport3d)
+            lnv_add_parts_test(ext.viewport3d.unused_control lnv_v3d_scene viewport3d/unused_viewport3d_main.c Lunivect::Ext::Viewport3D viewport3d_control)
+            target_compile_definitions(lnv_v3d_scene_unused PRIVATE LNV_TEST_USE_SCENE)
         endif()
     endif()
 endif()
@@ -1993,6 +2000,8 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     set_tests_properties(app.gallery.color_page PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME app.gallery.svg_page COMMAND lnv_gallery_tests app.gallery.svg_page)
     set_tests_properties(app.gallery.svg_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.3d_page COMMAND lnv_gallery_tests app.gallery.3d_page)
+    set_tests_properties(app.gallery.3d_page PROPERTIES TIMEOUT 120 LABELS "unit")
     if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
         target_link_libraries(lnv_gallery_tests PRIVATE Lunivect::App)
         target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GALLERY_HAS_APP=1)

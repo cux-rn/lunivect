@@ -1690,3 +1690,159 @@ static LnvResult open_svg(LnvContext *ctx, const void *file, size_t size, LnvDra
 例子：[`examples/svg-demo/main.c`](../../examples/svg-demo/main.c)，把文件拖进窗口看它画成什么样、少了什么；画廊的 `SVG` 一页，它的图标在源码仓库（repository）的 `apps/gallery/svg/`。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。
+
+## 3.22 三维画面（`Viewport3D`）
+
+实验性接口（`RFC-0024` §5）。在 `Lunivect::Ext::Viewport3D` 里，单独登记；不用它的程序里没有它，也没有 3D 的那几个模块。
+
+![一个亮着的场景，和叠在界面里的半透明的同一个场景](images/ui-viewport3d.png)
+
+`Viewport3D` 把一个 `Scene3D` 的场景放进界面：像别的控件一样排、裁圆角、变透明，上面能盖按钮。场景变了它自己重画，**不变就不画**，也不要帧。看物体的转动、平移、远近它都做好了。
+
+### 放一个模型
+
+```cmake
+target_link_libraries(my_app PRIVATE Lunivect::App Lunivect::Ext::Viewport3D Lunivect::Ext::ModelImport)
+```
+
+```c
+#include "lunivect/app.h"
+#include "lunivect/ext/model_import.h"
+#include "lunivect/ext/viewport3d.h"
+#include "lunivect/ui_widgets.h"
+
+typedef struct Model3D {
+    LnvRender3D *r3d;
+    LnvScene3D *scene;
+    LnvS3dAsset asset;
+} Model3D;
+
+static LnvResult model3d_show(LnvApp *app, LnvUi *ui, LnvNode parent, const LnvFileSystem *files, Model3D *m)
+{
+    LnvModelImportOptions how = lnv_model_import_options_init();
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvS3dNode root = {0u}; /* no node */
+    LnvS3dNode lamp = {0u};
+    LnvNode view = {0u};
+    LnvResult r = lnv_ui_register_widget_viewport3d(ui);
+    if (r == LNV_OK) r = lnv_r3d_create(lnv_app_device(app), NULL, &m->r3d);
+    if (r == LNV_OK) r = lnv_s3d_create(m->r3d, NULL, &m->scene);
+    how.retain_mesh_cpu_copy = true; /* survives a reset of the graphics card */
+    if (r == LNV_OK) r = lnv_model_import_fs(m->scene, files, "models/chair.glb", &how, &m->asset, NULL);
+    sun.direction = lnv_vec3(-0.45f, -0.8f, -0.4f);
+    sun.intensity = 3.0f;
+    sun.cast_shadows = true;
+    if (r == LNV_OK) r = lnv_s3d_node_create(m->scene, root, "sun", &lamp);
+    if (r == LNV_OK) r = lnv_s3d_node_set_light(m->scene, lamp, &sun);
+
+    if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_VIEWPORT3D, &view);
+    if (r == LNV_OK) r = lnv_node_set_length(ui, view, LNV_PROP_HEIGHT, lnv_length_dp(360.0f));
+    if (r == LNV_OK) r = lnv_node_set_string(ui, view, LNV_PROP_ACCESSIBLE_NAME, "Chair");
+    if (r == LNV_OK) r = lnv_node_append(ui, parent, view);
+    if (r == LNV_OK) r = lnv_viewport3d_bind(ui, view, m->scene, root); /* no node: the view has a camera of its own */
+    return r;
+}
+
+/* Before the app is destroyed. The window may be there still. */
+static void model3d_end(Model3D *m)
+{
+    lnv_s3d_destroy(m->scene);
+    lnv_r3d_destroy(m->r3d);
+}
+```
+
+- **给它大小**。它和图片不一样，自己没有大小：写 `height`，或者放在会拉伸的容器里。
+- **给它灯**。没有灯时只有很弱的环境光，东西几乎是黑的。一个平行光就够看；金属要好看，再在 `lnv_viewport3d_set_config` 里给一个环境（`lnv_r3d_env_create_procedural_sky` 最省事）。
+- 第一次有东西时，它自己退到能看全的地方，从右上方看。换了模型要再看全，调 `lnv_viewport3d_fit_bounds`。
+- 用户拖进来的文件：文件系统用 `lnv_dir_file_system_create` 限在模型自己的文件夹里，这样 `.gltf` 旁边的 `.bin` 和贴图读得到，别处的读不到。整个例子在 `examples/model-viewer`：拖文件、换背景、播放动画、出错时说什么。
+
+放在布局文件里也一样，场景还是用 `lnv_viewport3d_bind` 交给它：
+
+```lnvl
+--! lnvl 1
+{ Stack; height = 360;
+    { Viewport3D; id = "chair"; cornerRadius = 16; background = "#1C1F26"; accessibleName = "Chair" };
+    { Button; text = "Buy"; hAlign = "end"; vAlign = "end"; margin = 12 };
+}
+```
+
+`Viewport3D` 里面不能放孩子，要叠东西就像上面那样放进 `Stack`。没写 `background` 时后面的界面透出来。
+
+### 用户能做什么
+
+| | `controller = "orbit"`（默认） | `"panZoom"` |
+|---|---|---|
+| 左键拖，一根手指拖 | 绕着看的地方转 | 平移 |
+| 右键、中键、Shift+左键拖 | 平移 | 平移 |
+| 滚轮、触摸板、两根手指 | 远近，对着中间 | 远近，指着的地方不动 |
+| 方向键 | 转（按住 Shift 是平移） | 平移 |
+| `+` `-` | 远近 | 远近 |
+| 双击、`Home` | 回到开始的样子 | 回到开始的样子 |
+
+- `"none"`：什么都不做，一根手指归外面的滚动。镜头自己移动的游戏用这个，每次用 `lnv_viewport3d_set_camera` 交镜头。
+- 松手以后会滑一小段；用户打开“减少动画”时没有，键盘和滚轮也一步到位。
+- **右键菜单**：右键没有拖动就松开时，来的是 `LNV_UI_EVENT_CLICK`，`LnvClickEventArgs.button` 是 `LNV_BUTTON_RIGHT`。在那里开菜单；按下时就开的话，用户没法用右键平移。
+- 触屏上它在 `ScrollView` 里时，一根手指在它上面归它。它占满整屏宽时，旁边留一条能滚的地方，或者用 `"none"`，点开再转。
+- 读屏软件念 `accessibleName`，再说可以用方向键转。没有名字的三维画面，看不见的人不知道是什么。
+
+### 什么时候会重画
+
+节点、材质、灯、网格变了，镜头动了，大小变了，有动画在播。这些它自己都知道，**不用调什么**。只有两样要 `lnv_viewport3d_invalidate`：`lnv_viewport3d_set_render_hook` 里自己画的东西，和直接写进贴图里的新内容。
+
+动画用界面的时钟播，它就负责一步步往前走，看不见时停，回来接着；不要再自己调 `lnv_s3d_update`：
+
+```c
+#include "lunivect/scene3d.h"
+
+static void model3d_play(LnvScene3D *scene, LnvS3dAsset asset)
+{
+    LnvS3dClipPlayDesc how = lnv_s3d_clip_play_desc_init();
+    LnvS3dClip clip;
+    how.clock = LNV_ANIM_CLOCK_UI;
+    how.loop = true;
+    if (lnv_s3d_asset_clip_at(scene, asset, 0u, &clip) == LNV_OK) (void)lnv_s3d_clip_play(scene, clip, &how);
+}
+```
+
+自己另有时钟的（跟着声音走、能暂停的游戏）照旧用别的时钟和 `lnv_s3d_update`，画面一样会跟着变。`renderMode = "continuous"` 是每帧都画，一般用不着。
+
+### 点到了什么
+
+`lnv_viewport3d_get_camera` 给出现在这张画面的镜头。用它把鼠标的位置变成一条射线，或者把一个三维的点变成界面里的位置，给它挂一个标签：
+
+```c
+#include "lunivect/ext/viewport3d.h"
+#include "lunivect/ui_widgets.h"
+
+#include <math.h>
+
+static bool model3d_ray(LnvUi *ui, LnvNode view, LnvVec2 at, LnvVec3 *out_from, LnvVec3 *out_way)
+{
+    LnvR3dCamera c;
+    const LnvRect box = lnv_node_bounds(ui, view);
+    LnvVec3 d;
+    float tall;
+    int i;
+    if (!(box.h > 0.0f) || lnv_viewport3d_get_camera(ui, view, &c) != LNV_OK) return false;
+    tall = tanf(c.fov_y_rad * 0.5f);
+    d = lnv_vec3((2.0f * at.x / box.w - 1.0f) * tall * c.aspect, (1.0f - 2.0f * at.y / box.h) * tall, -1.0f);
+    for (i = 0; i < 3; ++i) { /* `view` turns and moves; its transpose turns back */
+        const float *m = &c.view.m[i * 4];
+        const float way = m[0] * d.x + m[1] * d.y + m[2] * d.z, from = -(m[0] * c.view.m[12] + m[1] * c.view.m[13] + m[2] * c.view.m[14]);
+        if (i == 0) { out_way->x = way; out_from->x = from; }
+        else if (i == 1) { out_way->y = way; out_from->y = from; }
+        else { out_way->z = way; out_from->z = from; }
+    }
+    return true;
+}
+```
+
+`at` 是控件里的位置，事件的 `position` 就是；控件有内边距或边框时先减掉。这是有透视的镜头的写法。求射线和三角形的交点要自己写。
+
+### 代价和限制
+
+- 画面先画在一张和控件一样大的图里（`msaaSamples` 4 时另有几张四倍的，同样大小的几个视图合用）。滚出视野、标签页没选中、折叠起来两秒以后放掉，窗口最小化时马上放掉；回来重画一次。
+- 边缘默认每像素取 4 个样本；`msaaSamples = 1` 省显存，8 更细，机器做不到时自动降。
+- 一个场景可以同时给几个 `Viewport3D`，各有各的镜头。场景先没了也行，画面就空了。
+- 灯照得再亮也压到屏幕的白以内；HDR 窗口里没有更亮的三维高光。
+- 显卡重置后它自己再画；场景里的网格要带 `LNV_R3D_MESH_RETAIN_CPU_COPY` 才回得来，贴图和环境要应用自己再建（`examples/model-viewer` 的 `on_event`）。

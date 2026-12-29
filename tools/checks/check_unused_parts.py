@@ -5,7 +5,7 @@ Reads the link maps of two small programs (tests/unit/unused_parts_main.c for Co
 Render2D and, with all built-in widgets, for UI): one that uses nothing of these parts, and one that uses all of them. The second one proves that the names are
 found if they are there.
 
-    check_unused_parts.py [--of core|render2d|ui] --unused-map MAP --used-map MAP
+    check_unused_parts.py [--of core|render2d|ui|viewport3d|...] [--functions=1] --unused-map MAP --used-map MAP
 
 SPDX-License-Identifier: MIT
 """
@@ -72,7 +72,19 @@ IMAGE_PARTS = {
 DRAWING_PARTS = {name: RENDER2D_PARTS[name] for name in ("styles of RFC-0029 section 5", "strokes with dashes", "fills with patterns",
                                                          "blend modes with a shader", "ready-made effects")}
 DRAWING_FILLS_PARTS = {name: RENDER2D_PARTS[name] for name in ("strokes with dashes", "blend modes with a shader")}
-ALL_PARTS = {"drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
+# A program with all built-in widgets and no 3D, and one that draws a scene without a user interface (RFC-0024 section 5).
+VIEWPORT3D_PARTS = {
+    "Viewport3D": r"\b_?lnv_(?:ui_register_widget_viewport3d|viewport3d_\w+)\b",
+    "Scene3D": r"\b_?lnv_s3d_\w+",
+    "Render3D": r"\b_?lnv_r3d_\w+",
+}
+VIEWPORT3D_CONTROL_PARTS = {"Viewport3D": VIEWPORT3D_PARTS["Viewport3D"], "the user interface": r"\b_?lnv_ui_(?:create|draw|register_\w+)\b"}
+# In a Debug build a file of the library is in the program as a whole or not at all, and these are called from a file that every program
+# has: only a build that leaves out single functions is without them (--functions=1). `prepare` is for classes that a program registers
+# itself, and for Viewport3D.
+FUNCTION_PARTS = {"ui": {"prepare": r"\b_?lnv_ui_prepare_use_\b"}}
+ALL_PARTS = {"viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
+             "drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 
 def in_program(map_text):
@@ -103,10 +115,11 @@ def check(unused, used, parts=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--of", choices=sorted(ALL_PARTS), default="core")
+    ap.add_argument("--functions", type=int, choices=(0, 1), default=0, help="1: the build leaves out single functions")
     ap.add_argument("--unused-map", type=pathlib.Path, required=True)
     ap.add_argument("--used-map", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
-    parts = ALL_PARTS[a.of]
+    parts = {**ALL_PARTS[a.of], **(FUNCTION_PARTS.get(a.of, {}) if a.functions else {})}
     errors = check(a.unused_map.read_text(encoding="utf-8", errors="replace"), a.used_map.read_text(encoding="utf-8", errors="replace"), parts)
     for e in errors:
         print(f"check_unused_parts: {e}", file=sys.stderr)

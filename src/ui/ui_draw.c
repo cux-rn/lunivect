@@ -350,6 +350,11 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     }
 }
 
+void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport)
+{
+    if (ui != NULL && ui->render2d != NULL && !ui->in_draw && ui->prepared.count > 0u) ui->prepare->out_of_view(ui, viewport);
+}
+
 LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas)
 {
     const LnvUiNode_ *root;
@@ -392,7 +397,7 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
     ui->draw_active_root = root_h;
     ui->draw_active_scale = vp_scale;
     if (slot != NULL) slot->dirty &= ~(uint32_t)LNV_UI_DIRTY_RENDER;   /* before: what is asked for in here stays */
-    if (ui->prepared.count > 0u) lnv_ui_prepare_(ui, viewport, root_h, vp_w, vp_h, vp_scale);
+    if (ui->prepared.count > 0u) ui->prepare->before_draw(ui, viewport, root_h, vp_w, vp_h, vp_scale);
 
     root = lnv_ui_get_node_(ui, root_h);
     if (root != NULL) {

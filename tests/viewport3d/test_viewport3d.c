@@ -777,6 +777,39 @@ static void vt_menu(LnvUi *ui, LnvUiEvent *event, void *user)
 }
 
 /* The right button moves the view, and only if it did not the application hears a click: there it opens its menu. */
+/* What docs/guides/03-ui-and-themes.md §3.22 says about finding what is under the mouse. */
+static void test_v3d_ray(void)
+{
+    LnvViewport3DOrbit o;
+    const LnvVec2 at = {40.0f, 30.0f};                               /* in the view */
+    LnvR3dCamera c;
+    LnvVec3 d, from, way, p;
+    LnvVec2 back;
+    float tall, *f = &from.x, *w = &way.x;
+    int i;
+    if (!vt_open()) { vt_close(); return; }
+    vt_frame(0);
+    o = vt_orbit();
+    o.target = lnv_vec3(0.3f, -0.2f, 0.7f);
+    o.yaw_rad = 2.0f;
+    LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, vt.view, &o, false));
+    vt_frame(16);
+    LNV_CHECK_OK(lnv_viewport3d_get_camera(vt.ui, vt.view, &c));
+    tall = tanf(c.fov_y_rad * 0.5f);
+    d = lnv_vec3((2.0f * at.x / 200.0f - 1.0f) * tall * c.aspect, (1.0f - 2.0f * at.y / 100.0f) * tall, -1.0f);
+    for (i = 0; i < 3; ++i) {
+        const float *m = &c.view.m[i * 4];
+        w[i] = m[0] * d.x + m[1] * d.y + m[2] * d.z;
+        f[i] = -(m[0] * c.view.m[12] + m[1] * c.view.m[13] + m[2] * c.view.m[14]);
+    }
+    LNV_CHECK_NEAR(lnv_vec3_length(lnv_vec3_sub(o.target, from)), o.distance, 1e-3f);
+    p = lnv_vec3_add(from, lnv_vec3_scale(way, 3.0f));
+    back = vt_project(p);
+    LNV_CHECK_NEAR(back.x, at.x, 0.05f);
+    LNV_CHECK_NEAR(back.y, at.y, 0.05f);
+    vt_close();
+}
+
 static void test_v3d_right_click(void)
 {
     LnvSubscription sub;
@@ -946,6 +979,14 @@ static void test_v3d_only_when_something_changes(void)
     vt_frame(16);
     LNV_CHECK_EQ_U64(vt.drawn, 3u);
     LNV_CHECK(!vt_red(120, 60) && !vt_bare(120, 60));                /* green */
+    td.base_color_factor.r = 1.0f;
+    td.base_color_factor.g = 0.0f;
+    LNV_CHECK_OK(lnv_r3d_material_update(vt.r3d, vt.mat, &td));      /* and the second time */
+    LNV_CHECK(lnv_ui_needs_frame(vt.ui, &due));
+    vt_frame(16);
+    LNV_CHECK_EQ_U64(vt.drawn, 4u);
+    LNV_CHECK(vt_red(120, 60));
+    vt.drawn = 3u;
 
     LNV_CHECK_OK(lnv_viewport3d_invalidate(vt.ui, vt.view));
     vt_frame(16);
@@ -1089,6 +1130,45 @@ static void test_v3d_pixels(void)
     vt_frame(16);
     LNV_CHECK_EQ_U64(vt_state(vt.view)->msaa, 4u);
     LNV_CHECK(!vt_state(vt.view)->failed);
+    vt_close();
+}
+
+/* The corners of the picture are cut as those of the view; within a padding they are that much less round. And a picture of before that is
+ * stretched to another height keeps its shape. */
+static void test_v3d_corners(void)
+{
+    LnvViewport3DOrbit o;
+    LnvValue v;
+    float x = 0.0f, y = 0.0f, was;
+    uint32_t reds;
+    if (!vt_open()) { vt_close(); return; }
+    vt_place(vt.view, lnv_rect(20.0f, 10.0f, 100.0f, 100.0f));
+    vt_frame(0);
+    reds = vt_reds(&was, &y);
+    vt_place(vt.view, lnv_rect(20.0f, 10.0f, 200.0f, 100.0f));       /* wider only: the box is as large as before */
+    vt_frame(16);
+    LNV_CHECK_EQ_U64(vt_state(vt.view)->w, 100u);
+    LNV_CHECK_NEAR((float)vt_reds(&x, &y), (float)reds, (float)reds * 0.03f);
+    LNV_CHECK_NEAR(x, was + 50.0f, 0.5f);
+
+    o = vt_orbit();
+    o.distance = 1.2f;                                               /* nothing but the box */
+    o.yaw_rad = o.pitch_rad = 0.0f;
+    LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, vt.view, &o, false));
+    vt_frame(200);
+    LNV_CHECK(vt_red(21, 11) && vt_red(218, 108));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_CORNER_RADII;
+    v.u.radii = lnv_corner_radii(20.0f);
+    vt_set(vt.view, LNV_PROP_CORNER_RADIUS, v);
+    vt_frame(16);
+    LNV_CHECK(vt_bare(23, 13) && vt_bare(216, 106) && vt_bare(216, 13) && vt_bare(23, 106));
+    LNV_CHECK(vt_red(30, 20) && vt_red(40, 11));
+    v.type = LNV_VALUE_THICKNESS;
+    v.u.thickness = lnv_thickness_all(10.0f);
+    vt_set(vt.view, LNV_PROP_PADDING, v);
+    vt_frame(200);
+    LNV_CHECK(vt_bare(31, 21) && vt_red(34, 24));                    /* 10 round, not 20 */
     vt_close();
 }
 
@@ -1474,6 +1554,8 @@ const LnvTestCase lnv_suite_viewport3d[] = {
     {"ext.viewport3d.two_views", test_v3d_two_views},
     {"ext.viewport3d.another_size", test_v3d_another_size},
     {"ext.viewport3d.pixels", test_v3d_pixels},
+    {"ext.viewport3d.corners", test_v3d_corners},
+    {"ext.viewport3d.ray", test_v3d_ray},
     {"ext.viewport3d.out_of_view", test_v3d_out_of_view},
     {"ext.viewport3d.lost_device", test_v3d_lost_device},
     {"ext.viewport3d.scene_goes_first", test_v3d_scene_goes_first},

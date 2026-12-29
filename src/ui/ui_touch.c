@@ -65,7 +65,7 @@ static LNV_UITOUCH_NOINLINE_ bool lnv_uitouch_is_custom_(const LnvUi *ui, const 
 /* A control of ours that takes one. */
 static bool lnv_uitouch_pinches_(const LnvUi *ui, const LnvUiNode_ *n)
 {
-    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uireg_class_by_slot_(ui, n->class_slot) : NULL;
+    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     return cls != NULL && cls->pinches;
 }
 
@@ -444,12 +444,8 @@ void lnv_uitouch_begin_(LnvUi *ui, LnvUiPointerTrack_ *tr, uint32_t mode, LnvNod
         o->touch.alone = false;
         t->alone = false;
         if (busy && !can_yield) continue;
-        if (lnv_uisb_holds_(ui, o->pointer_id)) continue;
+        if (o->touch.claimed == LNV_UITOUCH_BY_WIDGET_ || lnv_uisb_holds_(ui, o->pointer_id)) continue;
         both = lnv_uitouch_common_(ui, hit, o->touch.hit);
-        if (o->touch.claimed == LNV_UITOUCH_BY_WIDGET_ &&
-            (both.id != o->touch.hit.id || !lnv_uitouch_pinches_(ui, lnv_ui_get_node_(ui, both)))) {
-            continue;
-        }
         cur = both;
         while (cur.id != 0u && !o_asked && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
             const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);

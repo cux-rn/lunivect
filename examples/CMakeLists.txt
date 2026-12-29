@@ -165,6 +165,16 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Ext::Svg AND TARGET SDL3::SDL3-stat
     lnv_apply_defaults(svg-demo)
 endif()
 
+# model-viewer: a glTF or OBJ file that is dropped on the window, in a Viewport3D (RFC-0024). For looking at; not a test.
+if(TARGET Lunivect::App AND TARGET Lunivect::Ext::Viewport3D AND TARGET Lunivect::Ext::ModelImport AND TARGET SDL3::SDL3-static AND NOT ANDROID)
+    add_executable(model-viewer model-viewer/main.c)
+    target_link_libraries(model-viewer PRIVATE Lunivect::App Lunivect::Ext::Viewport3D Lunivect::Ext::ModelImport)
+    if(NOT WIN32)
+        target_link_libraries(model-viewer PRIVATE m)
+    endif()
+    lnv_apply_defaults(model-viewer)
+endif()
+
 # layout-demo: Layout v1 dual-path (.lnvl + .lnvlb) loader, bindings, and hot reload (T3-LAY-03).
 if(TARGET Lunivect::Layout)
     add_executable(layout-demo layout-demo/main.c)

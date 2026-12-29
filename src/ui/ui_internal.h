@@ -469,7 +469,7 @@ typedef struct LnvUiClassEntry_ {
     bool focusable;
     bool uses_builtin_strs;
     bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
-    bool pinches;                /* `event` takes a pinch, also when one of the fingers drags it already */
+    bool pinches;                /* a class of ours whose `event` takes a pinch */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
     /* The UI has other fonts, and the program can free those from before after the next lnv_ui_update; NULL: none. For a widget
@@ -1089,6 +1089,7 @@ struct LnvUi {
     struct LnvUiMirrorViewState_ *mirrors; /* all of them (widget_mirror_view.c) */
     void (*mirrors_check)(LnvUi *ui);      /* after a layout, if there has been one */
     LnvNode mirror_shows;        /* the source of the MirrorView that is being drawn, the innermost one */
+    const struct LnvUiPrepareHooks_ *prepare; /* NULL: no class can have `prepare`, and the program is without ui_prepare.c */
     LnvVec prepared;             /* LnvUiPrepared_: the nodes whose class has `prepare` (ui_prepare.c) */
     LnvUiLate_ prepare_late;     /* some have not been in view for a while */
     LnvNode draw_plain;          /* lnv_uidraw_node_rec_ draws this one at (0, 0), without its transform, opacity and motion */
@@ -1634,11 +1635,15 @@ void lnv_uifx_opaque_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
-/* ui_prepare.c: `prepare` of the widgets. For a node that is being created; before a viewport is drawn; for LnvApp when nobody can see
- * the window of the viewport, such as a minimized one. */
-void lnv_ui_prepare_init_(LnvUi *ui);
-LnvResult lnv_ui_prepare_add_(LnvUi *ui, LnvNode node);
-void lnv_ui_prepare_(LnvUi *ui, LnvViewportId viewport, LnvNode root, float w, float h, float scale);
+/* ui_prepare.c: `prepare` of the widgets. None of the built-in ones has it, so only what registers a class of its own, or one that
+ * does, calls lnv_ui_prepare_use_ and brings the file into the program. */
+typedef struct LnvUiPrepareHooks_ {
+    LnvResult (*add)(LnvUi *ui, LnvNode node);   /* a node that is being created */
+    void (*before_draw)(LnvUi *ui, LnvViewportId viewport, LnvNode root, float w, float h, float scale);
+    void (*out_of_view)(LnvUi *ui, LnvViewportId viewport);
+} LnvUiPrepareHooks_;
+void lnv_ui_prepare_use_(LnvUi *ui);
+/* ui_draw.c, for LnvApp: nobody can see the window of the viewport, such as a minimized one. */
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf);   /* if it lay in `box` */
 /* Always one clip to pop. A round clip, or any in a rotated subtree, takes a layer inside of another such clip. If the

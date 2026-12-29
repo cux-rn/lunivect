@@ -9,7 +9,7 @@
 /* So long after it was last in view a widget is told that nobody looks at it. */
 #define LNV_UIPRE_KEEPS_NS_ 2000000000ll
 
-/* A node whose class has `prepare`. One that is gone stays until lnv_ui_prepare_add_ needs its place. */
+/* A node whose class has `prepare`. One that is gone stays until lnv_uipre_add_ needs its place. */
 typedef struct LnvUiPrepared_ {
     LnvNode node;
     int64_t seen_ns;     /* when it was last in view */
@@ -56,14 +56,7 @@ static void lnv_uipre_late_(void *user)
     if (next != INT64_MAX) lnv_ui_late_at_(ui, &ui->prepare_late, next);
 }
 
-void lnv_ui_prepare_init_(LnvUi *ui)
-{
-    lnv_vec_init(&ui->prepared, ui->alloc, sizeof(LnvUiPrepared_), LNV_ALIGNOF(LnvUiPrepared_));
-    ui->prepare_late.run = lnv_uipre_late_;
-    ui->prepare_late.user = ui;
-}
-
-LnvResult lnv_ui_prepare_add_(LnvUi *ui, LnvNode node)
+static LnvResult lnv_uipre_add_(LnvUi *ui, LnvNode node)
 {
     LnvUiPrepared_ p;
     if (ui->prepared.count == ui->prepared.capacity) {
@@ -129,7 +122,7 @@ static bool lnv_uipre_in_view_(const LnvUi *ui, const LnvUiNode_ *n, LnvViewport
     return r.w > 0.0f && r.h > 0.0f;
 }
 
-void lnv_ui_prepare_(LnvUi *ui, LnvViewportId viewport, LnvNode root, float w, float h, float scale)
+static void lnv_uipre_before_draw_(LnvUi *ui, LnvViewportId viewport, LnvNode root, float w, float h, float scale)
 {
     size_t i;
     for (i = 0u; i < ui->prepared.count; ++i) {
@@ -146,12 +139,22 @@ void lnv_ui_prepare_(LnvUi *ui, LnvViewportId viewport, LnvNode root, float w, f
     }
 }
 
-void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport)
+static void lnv_uipre_out_of_view_(LnvUi *ui, LnvViewportId viewport)
 {
     size_t i;
-    if (ui == NULL || ui->render2d == NULL || ui->in_draw) return;
     for (i = 0u; i < ui->prepared.count; ++i) {
         LnvUiPrepared_ *p = lnv_uipre_at_(ui, i);
         if (p->holds && lnv_ui_node_viewport_(ui, p->node) == viewport) lnv_uipre_tell_(ui, p, false, ui->draw_active_scale);
     }
+}
+
+static const LnvUiPrepareHooks_ lnv_uipre_hooks_ = {lnv_uipre_add_, lnv_uipre_before_draw_, lnv_uipre_out_of_view_};
+
+void lnv_ui_prepare_use_(LnvUi *ui)
+{
+    if (ui->prepare != NULL) return;
+    ui->prepare = &lnv_uipre_hooks_;
+    lnv_vec_init(&ui->prepared, ui->alloc, sizeof(LnvUiPrepared_), LNV_ALIGNOF(LnvUiPrepared_));
+    ui->prepare_late.run = lnv_uipre_late_;
+    ui->prepare_late.user = ui;
 }

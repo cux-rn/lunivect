@@ -739,7 +739,7 @@ LNV_API LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs
 |---|---|---|---|
 | `controller` | 枚举 `none`、`orbit`、`panZoom` | `orbit` | 谁动相机。`none`：应用自己（第一人称移动就这样写，用 `lnv_viewport3d_set_camera`） |
 | `renderMode` | 枚举 `onDemand`、`continuous` | `onDemand` | `continuous`：看得见时每一帧都画，给随时间变化的自定义着色器用 |
-| `msaaSamples` | 整数 0、1、2、4、8 | 0 | 0：按 `LnvR3dDesc` 的默认 |
+| `msaaSamples` | 整数 0、1、2、4、8 | 4 | 机器做不到时取做得到的；0：按 `LnvR3dDesc` 的默认 |
 
 背景用 `Control` 本来的 `background`：3D 画在透明的纹理上，下面就是控件自己的背景，纯色、渐变、图片、宽颜色、主题令牌、过渡、绑定都现成。没有写时透出后面的界面。默认可以拿焦点。读屏角色 `LNV_ROLE_GRAPH`，名字是 `accessibleName`；没有写 `accessibleDescription` 而控制器会动相机时，描述说“可以用方向键转动”。
 
@@ -853,7 +853,7 @@ void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 - “开始的样子”是最近一次 `fit_bounds`、`set_orbit`、`set_camera` 或自动对准之后的相机。没有人动过相机时，视图大小变了会重新对准，整个模型一直看得见。
 - 松手后按松手时的速度滑一小段（时间常数 0.15 秒），再按下就停；`animate` 的移动 0.25 秒。减少动画时两样都没有。
 - 触屏上单指的拖动归视图（`touch_drag`），外面的滚动条区不动；`none` 时归外面。
-- 右键没有拖动就松开，照常出右键菜单。
+- 右键没有拖动就松开：应用收到 `CLICK`，`LnvClickEventArgs.button` 是右键，在那里开菜单。按下的那一刻归视图，否则没法用右键平移。
 - 相机节点（`bind` 的最后一个参数）不归控制器动。
 
 ### 5.7 生命周期
@@ -872,11 +872,29 @@ void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 
 ### 5.9 体积（Release，x64）
 
-| 量什么 | 目标 |
-|---|---|
-| 不用它的界面程序（`hello-ui`） | 1 KB 以内（5.3 的判断、列表、可见性） |
-| 控件本身 | 12 KB 以内 |
-| 有 3D 场景、不用视图的程序 | 1 KB 以内（通知） |
+| 量什么 | 目标 | 实际（2026-12-29，MSVC） |
+|---|---|---|
+| 不用它的界面程序（`hello-ui`） | 1 KB 以内 | 1.0 KB |
+| 登记自己的控件类的程序 | — | 再多 3.4 KB：5.3 的列表、可见性、两秒的规则，用到才链接 |
+| 控件本身 | 12 KB 以内 | 14.9 KB；和它一起进来的还有场景的动画 6 KB、画布的 `draw_texture` 1.5 KB（已经用到的不再多） |
+| 有 3D 场景、不用视图的程序 | 1 KB 以内 | 3.5 KB：通知 0.6，几种尺寸的纹理 1，透明背景的色调映射 2（着色器，三种格式各一份）。第一版是 10.7，着色器里同一段调色被展开了三次，改成循环 |
+
+控件超出的部分是手势、按键、动画和相机换算，找不到单独一大块可以拿掉的；只有用它的程序才付。
+
+### 5.10 做的时候和上面不同的地方，和补定下来的
+
+1. `msaaSamples` 默认 4，不是 0。`LnvR3dDesc` 的默认是每像素一个样本，照它画出来边缘是锯齿；视图只在变了时画，多出来的代价小。
+2. 双指要成对，`ui_touch.c` 从前只认应用自己的类和缩放区。登记类时多一个内部标记 `lnv_uireg_set_pinches_`，有它的内建控件也算；一根手指已经在转时放下第二根，就改成张合和平移。别的控件不变。
+3. 开始的样子：透视镜头竖直 45°；`orbit`、`none` 从右 30°、上 20° 看，`panZoom` 从正面看。`set_orbit`、`fit_bounds` 保留镜头。
+4. 滚轮一格 1.15 倍，和按键一样走 0.25 秒的动画，连着滚时从要去的地方接着算；触摸板和手指直接跟手。到了最近最远处，滚轮仍归视图，不让外面忽然滚起来。
+5. Ctrl（Command）、Alt 加方向键不归视图。`=` 和 `+` 是一个键，不用按 Shift；数字键盘的也行。
+6. `set_camera` 给的镜头有滚转时照画；用户一动手，滚转就没有了。双击和 `Home` 回来时连镜头和滚转一起回来。正交镜头的远近改的是宽度。
+7. 相机节点被删了，视图用自己的相机接着画，不变空。
+8. 有内边距和边框时画在它们里面，圆角跟着变小。
+9. 没有子节点。要叠东西，和它一起放进 `Stack`。
+10. 应用的类可以从它派生（`RFC-0043`）。
+11. 多了两条内建的字：`LNV_UI_STR_VIEW_TURNS`、`LNV_UI_STR_VIEW_MOVES`，给读屏软件。
+12. `prepare` 的实现（`ui_prepare.c`）和拖放一样挂在一张函数表上，由 `lnv_ui_register_widget` 和 `Viewport3D` 的登记函数装上。只用内建控件的程序里没有它；`check_unused_parts.py --functions=1` 看着，另有 `ext.viewport3d.unused`、`ext.viewport3d.unused_control` 看着 3D 和控件。
 
 ---
 

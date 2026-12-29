@@ -1567,6 +1567,7 @@ LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvW
     if (d.base == NULL) d.base = "Control";
     r = lnv_uireg_add_class_(ui, &d, desc->callbacks, &cls, &mark, lnv_uireg_fill_in_);
     if (r != LNV_OK) return r;
+    lnv_ui_prepare_use_(ui);
     ui->custom_widget_count++;
     if (cls.default_rules != NULL) ui->default_rules += desc->default_rule_count;
     if (out_widget != NULL) *out_widget = cls.id;

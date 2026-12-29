@@ -51,6 +51,15 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Added `LnvWindowDesc.material`, `lnv_window_set_material` and `lnv_window_material`: Mica, Mica Alt or Acrylic as the ground of a window, light or dark like the theme. Elsewhere the window is an ordinary one.
   - Added `lnv_platform_window_set_material`, `LnvPlatformCapsEx.window_materials` and `lnv_ui_set_window_ground` for applications without `lnv_app`.
   - Added `examples/material-demo`.
+- 3D in the user interface (`T6-VAL-01`, RFC-0024 section 5, experimental):
+  - Added the widget `Viewport3D` (ID 58) with `controller` (230), `renderMode` (231) and `msaaSamples` (232), and `lunivect/ext/viewport3d.h` in the new library `Lunivect::Ext::Viewport3D` (`LNV_ENABLE_VIEWPORT3D`): a view of an `LnvScene3D` that is turned, moved and zoomed with the mouse, a touchpad, fingers and keys. It draws only when something has changed, and holds no texture while it is out of view. Register it with `lnv_ui_register_widget_viewport3d`.
+  - Added the last member `prepare` of `LnvWidgetCallbacks` with `LnvWidgetPrepare`: the place where a widget of an application renders its own picture on the GPU, before the UI is drawn. It is also told when nobody has seen the widget for two seconds.
+  - Added `lnv_s3d_is_playing` and `lnv_s3d_bounds`.
+  - A picture of Render3D with a transparent background comes out premultiplied, tone-mapped by the colour itself, so that it can be drawn with `lnv_canvas_draw_texture`. Opaque pictures are as before.
+  - A renderer keeps the textures of three sizes: views of different sizes no longer make them again in every frame.
+  - A second finger on a control that turns with one finger begins a pinch.
+  - What asks for another frame while a floating window is drawn is no longer forgotten.
+  - Added `examples/model-viewer`: a `.glb`, `.gltf` or `.obj` file that is dropped into the window.
 - Popups, the window of the input method and screen readers now also follow the `transform` of a control and of what it is in; until now they used the place without it.
 - Fixes that change what is seen or heard of existing programs (KI-2069, 2081, 2116, 2151, 2176, 2178, 2230, 2237):
   - Borders take up whole pixels in the layout as well: at 125 and 150 % what is in a control with a border moves by up to a pixel.

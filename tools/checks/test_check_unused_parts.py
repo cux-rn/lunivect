@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for tools/checks/check_unused_parts.py (T5-PAR-03)."""
+import contextlib
+import io
 import pathlib
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -93,6 +96,15 @@ APPLE_USED = """\
 """ + APPLE_UNUSED
 
 
+RENDER2D_NAMES = ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fill_shape", "lnv_canvas_draw_mesh_gradient",
+                  "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves",
+                  "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count", "lnv_particles_create", "lnv_particle_homes_from_path",
+                  "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text", "lnv_filter_custom", "lnv_effect_wave",
+                  "lnv_canvas_push_warp_layer", "lnv_render2d_image_create_hdr", "lnv_r2d_yuv_begin_", "lnv_drawing_create")
+UI_NAMES = RENDER2D_NAMES + tuple(f"lnv_ui_register_widget_{n}" for n in (
+    "effect_text", "animated_image", "particle_view", "tilt_view", "mirror_view", "glass_view")) + ("lnv_ui_prepare_use_",)
+
+
 class TestCheckUnusedParts(unittest.TestCase):
     def test_parts_that_stay_out(self) -> None:
         for unused, used in ((MSVC_UNUSED, MSVC_USED), (GNU_UNUSED, GNU_USED), (APPLE_UNUSED, APPLE_USED)):
@@ -112,12 +124,7 @@ class TestCheckUnusedParts(unittest.TestCase):
 
     def test_parts_of_render2d(self) -> None:
         parts = guard.ALL_PARTS["render2d"]
-        used = MSVC_UNUSED + "".join(f" 0001:0000{i:04x}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(
-            ("lnv_r2d_fx_paint_", "lnv_canvas_stroke_shape", "lnv_canvas_fill_shape", "lnv_canvas_draw_mesh_gradient",
-             "lnv_canvas_push_blend_layer", "lnv_canvas_draw_border", "lnv_canvas_push_edge_fade", "lnv_canvas_stroke_curves",
-             "lnv_canvas_draw_text_layout_ex", "lnv_text_layout_piece_count", "lnv_particles_create", "lnv_particle_homes_from_path",
-             "lnv_particle_homes_from_pixels", "lnv_particle_homes_from_text", "lnv_filter_custom", "lnv_effect_wave",
-             "lnv_canvas_push_warp_layer", "lnv_render2d_image_create_hdr", "lnv_r2d_yuv_begin_", "lnv_drawing_create")))
+        used = MSVC_UNUSED + "".join(f" 0001:0000{i:04x}  {name}  0000000140001000 f  x.obj\n" for i, name in enumerate(RENDER2D_NAMES))
         self.assertEqual(guard.check(MSVC_UNUSED, used, parts), [])
         self.assertEqual(len(guard.check(used, used, parts)), len(parts))
         self.assertEqual(len(guard.check(MSVC_UNUSED, MSVC_UNUSED, parts)), len(parts))
@@ -130,6 +137,29 @@ class TestCheckUnusedParts(unittest.TestCase):
         self.assertEqual(guard.check(fills, used, guard.ALL_PARTS["drawing_fills"]), [])
         self.assertEqual(len(guard.check(used, used, guard.ALL_PARTS["drawing_fills"])), 2)
         self.assertTrue(any("fills with patterns" in e for e in guard.check(fills, used, guard.ALL_PARTS["drawing"])))
+
+    def test_parts_of_3d(self) -> None:
+        def line(name):
+            return f" 0001:00000100       {name}             0000000140001100 f   x.c.obj\n"
+        widgets = MSVC_UNUSED + line("lnv_ui_create")
+        scene = MSVC_UNUSED + line("lnv_s3d_create") + line("lnv_r3d_create")
+        both = widgets + scene + line("lnv_ui_register_widget_viewport3d")
+        self.assertEqual(guard.check(widgets, both, guard.ALL_PARTS["viewport3d"]), [])
+        self.assertEqual(guard.check(scene, both, guard.ALL_PARTS["viewport3d_control"]), [])
+        self.assertEqual(len(guard.check(both, both, guard.ALL_PARTS["viewport3d"])), 3)
+        self.assertEqual(len(guard.check(both, both, guard.ALL_PARTS["viewport3d_control"])), 2)
+
+    def test_single_functions(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            used = "".join(f" 0001:00000100       {n}  0000000140001100 f   x.c.obj\n" for n in UI_NAMES)
+            u, w = pathlib.Path(folder, "unused.map"), pathlib.Path(folder, "used.map")
+            u.write_text(MSVC_UNUSED + " 0001:00000200       lnv_ui_prepare_use_  0000000140001200 f   ui.c.obj\n", encoding="utf-8")
+            w.write_text(MSVC_UNUSED + used, encoding="utf-8")
+            args = ["--of", "ui", "--unused-map", str(u), "--used-map", str(w)]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(guard.main(args), 0)
+                self.assertEqual(guard.main(args + ["--functions=1"]), 1)
+            self.assertIn("lnv_ui_prepare_use_", err.getvalue())
 
     def test_text_effects_without_the_public_function(self) -> None:
         """EffectText calls what is behind lnv_canvas_draw_text_layout_ex: if Text did so as well, every program would have it."""
