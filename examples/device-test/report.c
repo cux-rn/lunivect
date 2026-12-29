@@ -2,6 +2,9 @@
  * What the device-test writes down: see report.h.
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_GNU_SOURCE)
+#    define _GNU_SOURCE 1    /* fdopen, O_CLOEXEC */
+#endif
 #include "report.h"
 
 #include "lunivect/core/date.h"

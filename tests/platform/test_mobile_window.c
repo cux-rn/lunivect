@@ -472,7 +472,7 @@ static void test_pointer(void)
 static void test_touch_ids(void)
 {
     LnvMobileTouches_ t;
-    char keys[LNV_MOBILE_TOUCHES_ + 1u];
+    static const char keys[LNV_MOBILE_TOUCHES_ + 1u] = {0};
     uint32_t i;
     memset(&t, 0, sizeof(t));
     LNV_CHECK_EQ_INT(lnv_mobile_touch_down_(&t, &keys[0]), 1);

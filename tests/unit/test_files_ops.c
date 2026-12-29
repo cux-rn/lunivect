@@ -846,8 +846,8 @@ static void test_rename_old_ways(void)
         }
         LNV_CHECK_EQ_INT(creates, 2);
     }
-    /* All temporary names are taken. */
-    {
+    /* All temporary names are taken. Without hard links none is needed. */
+    if (files_can_hard_link(f.path)) {
         char temp[LNV_OS_TEMP_CHARS_];
         unsigned long n;
         int i;

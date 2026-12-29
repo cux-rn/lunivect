@@ -2760,8 +2760,8 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
             if (timeout < 0 || cap_t < timeout) timeout = cap_t;
         }
         if (w->color != NULL && w->color->off_ns != 0) {
-            const int64_t off_t = w->color->off_ns > now_ns ? w->color->off_ns - now_ns : 0;
-            if (timeout < 0 || off_t < timeout) timeout = off_t;
+            const int64_t dark = w->color->off_ns > now_ns ? w->color->off_ns - now_ns : 0;
+            if (timeout < 0 || dark < timeout) timeout = dark;
         }
         if (w->present_cb != NULL && w->present_q.count > 0u) {
             int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, now_ns);

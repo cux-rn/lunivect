@@ -1,6 +1,6 @@
 # 2026-12-29 画面全部做完（大段一，第 23 批的剩余意见和第 24 批）
 
-分支 `claude/big-visual`。整段共用这一份交接。
+分支 `claude/big-visual`。整段共用这一份交接。各节里写着“要架构师画”“要架构师跑”“没有跑过”的，是写那一节时的情况；后来都画了、跑了，以 §17 为准。
 
 ## 1. 第 23 批审查的剩余意见
 
@@ -191,32 +191,21 @@ PQ、HLG、BT.2020、Display P3 的视频以前当成普通视频画，发灰、
 - 已知的小边界：一个节点后来被移到别的父节点下面，又被那边的状态机写同一个属性时，不会报错，后更新的生效；跟着输入走又写了延迟的弹簧，等的时候带着原来的差跟着输入动。
 - 负责人 2026-12-30 在 Windows 11 上看过 `examples/machine-demo`：四样都正常。那次提的意见改了：减少动画时表示“正在进行”的圆环照转。触摸屏、手机、Metal、GLES3 上未测试。
 
-## 17. 在别处跑过的，和合并前还要跑的
+## 17. 在别处跑过的
 
-下面都是架构师 2026-12-30 跑的；之后的提交只在写代码的 Windows 机器上跑过相关的用例。
+都是架构师 2026-12-30 跑的，最后一遍在 `4f057830e` 上。那一遍查出的在 `225cd172b` 改了：GCC 的三处警告、一处把字符串当成函数的链接检查、一条要用硬链接的用例、GLES3 缺的一张参考图。
 
-**跑过的**
-
-| 哪里 | 提交 | 结果 |
-|---|---|---|
-| Windows，真的显示器 | `4b376a05c` | `gpu.d3d11.`、`gpu.d3d12.` 整组（含 `swapchain_color_space`）、`conformance.app.color`、`conformance.app.material`、`platform.window_material`、`platform.window_color`：0 失败。真窗口的 Present 见 §15 |
-| Linux（WSL2，lavapipe；GCC release，Clang debug、ASan、TSan；X11、Wayland、GLES3 开窗口、MPRIS、SDK 安装） | `4df2eb804` | 查出的都改了，**改完以后还没有重跑**：3D 视图的采样数、释放后读一次、空指针取下标、KI-2143、SVG 的符号检查、两处测试里次序不定的随机数、三条没有登记的用例。没有我们的数据竞争 |
-| macOS | `177b07468`，警告不当错误 | 查出的都改了，**改完以后还没有重跑**：编辑器里 `machine` 误报 `LNVL3015`、没有用到的函数（界面参考图漏了后端）、`app.window_color` 的假设备 |
-| Android 平板（Adreno 650，Android 13，只有 GLES 3） | `037318a0c` | KI-2254 改了，架构师在平板上试过；KI-2255 登记了，没有改；测试自己的问题改了，**改完以后还没有重跑** |
-| Android 手机（Adreno 750，Android 16，Vulkan 和 GLES 3） | `037318a0c` | 同上，除了那两条 |
-
-两台安卓上还有几张画面和参考图差 1 到 4 级颜色：`warp_turned`、`kept_shapes_linear`、`effects_own_linear`、`text_ex_aligned_and_marks`、`r2d_effects_100`、`ui_text_area_wrap_sel`；`ui_text_effects_dark_125` 里有一行字正好落在半个像素上，取整到了另一边。都是芯片的浮点不同，看不出来，容差不改。`ui.text.drawn_in_every_widget` 的 `VideoView` 多半也是（桌面上那里差 1 级，两个像素），用例现在会说出差多少、在哪里，下次在手机上跑时看一眼。
-
-参考图：GLES3 的 14 张、Metal 的 20 张都收了，和 Vulkan 的比过，差超过 2 级的像素最多 9 个（`ui_tilt_light_125`）。这一段新加的图里只缺一张：GLES3 的 `ui_progress_calm_125`（那次跑 Linux 以后才加的）。
-
-**合并前还要跑的**
-
-| 哪里 | 命令 |
+| 哪里 | 结果 |
 |---|---|
-| Windows，会开窗口 | `ctest -R "^gpu\.vulkan$"`、`ctest -R "^(conformance\.platform\|conformance\.app)$"`、`lnv_gallery_tests --filter app.gallery.multi_window_10` |
-| Linux | 整套 `ctest --preset linux-gcc-release`、`linux-clang-debug`、`linux-clang-asan`、`linux-clang-tsan`（窗口用例在 Xvfb 和 Weston 里各一次，和 CI 一样） |
-| macOS | 整套 `ctest --preset macos-clang-debug`、`macos-clang-release`。`golden.metal.ui_progress_begun`、`golden.metal.ui_every_frame` 是新加的，没有跑过。硬件解码 10 位输出没有试过 |
-| GLES3 | 先画参考图 `ui_progress_calm_125`（`python tools/golden/update.py <构建目录> golden.gles3.ui_progress_calm`，要 `LNV_TEST_GLES3_REQUIRED=1`）；`golden.gles3.ui_progress_begun`、`golden.gles3.ui_every_frame` 是新加的，没有跑过 |
-| Android | 两台整套。`Viewport3D` 的触摸、液态玻璃和滤镜的速度归大段二 |
+| Windows，真的显示器和显卡 | `gpu.d3d11.`、`gpu.d3d12.`、`gpu.vulkan.`（NVIDIA 和 lavapipe 各一遍）、`conformance.app.color`、`conformance.app.material`、`conformance.platform.event_translation`：0 失败。真窗口的 Present 见 §15 |
+| Linux（WSL2，lavapipe；GCC release，Clang debug、ASan；X11、Wayland、GLES3 开窗口、MPRIS、SDK 安装） | 除了上面改掉的都过。TSan 和 macOS 的结果写在 PR 的评论里 |
+| Android 手机（Adreno 750，Android 16，Vulkan 和 GLES 3） | 254 条里 239 条过。没过的 15 条都是下面说的差几级颜色 |
+| Android 平板（Adreno 650，Android 13，只有 GLES 3） | 254 条里 222 条过。没过的 32 条里 23 条要 Vulkan 的动态渲染，这块显卡没有；其余是 KI-2255 和下面说的差几级颜色 |
 
-**看样子**（负责人）：`accept\model-viewer.exe`、`machine-demo.exe` 2026-12-30 看过，提的意见都改了。`color-demo.exe`、`svg-demo.exe` 只编译过，没有启动过。
+两台安卓上有几张画面和参考图差 1 到 4 级颜色：`warp_turned`、`kept_shapes_linear`、`effects_own_linear`、`text_ex_aligned_and_marks`、`ui_text_area_wrap_sel`、`svg_resvg` 的 `mask_gradient`（一个像素）；`r2d_effects_100` 最多 16 级；`ui_text_effects_dark_125` 里有一行字正好落在半个像素上，取整到了另一边。`ui.text.drawn_in_every_widget` 的 `VideoView` 也是：同样的字两次画出来有 3 到 15 个分量差 3 级。`ui.animated_image.what_is_seen` 逐字节比较，有一个像素不同。都是芯片的浮点不同，看不出来，容差不改。
+
+参考图：GLES3、Metal 的都收了，和 Vulkan 的比过，差超过 2 级的像素最多 9 个（`ui_tilt_light_125`）。
+
+**看样子**（负责人）：`accept\material-demo.exe`、`model-viewer.exe`、`machine-demo.exe` 看过，提的意见都改了。`color-demo.exe`、`svg-demo.exe` 只编译过，没有启动过。
+
+**没有测过的**：macOS 硬件解码的 10 位输出；手机上 `Viewport3D` 的触摸，液态玻璃和滤镜的速度（归大段二）。

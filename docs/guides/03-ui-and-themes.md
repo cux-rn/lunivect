@@ -1296,9 +1296,13 @@ if (lnv_node_create(ui, LNV_WIDGET_GLASS_VIEW, &card) == LNV_OK) {
 窗口的底可以交给系统画：主窗口带一点桌面壁纸的颜色，临时的面板能看到后面模糊的东西。用 `LnvApp` 时写一行：
 
 ```c
-LnvWindowDesc wd = lnv_window_desc_default();
-wd.ui = true;
-wd.material = LNV_WINDOW_MATERIAL_MAIN;
+static LnvResult open_main_window(LnvApp *app, LnvWindow **out)
+{
+    LnvWindowDesc wd = lnv_window_desc_default();
+    wd.ui = true;
+    wd.material = LNV_WINDOW_MATERIAL_MAIN;
+    return lnv_window_create(app, &wd, out);
+}
 ```
 
 | 写什么 | 给什么窗口 | Windows 11 上是 |
