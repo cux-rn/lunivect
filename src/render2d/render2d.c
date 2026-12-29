@@ -623,7 +623,7 @@ LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *vert
         r->path_verts = grown;
         r->path_vert_capacity = nc;
     }
-    memcpy(r->path_verts + r->path_vert_count, verts, (size_t)count * sizeof(LnvR2dPathVertex_));
+    if (verts != NULL) memcpy(r->path_verts + r->path_vert_count, verts, (size_t)count * sizeof(LnvR2dPathVertex_));
     r->path_vert_count += count;
     return LNV_OK;
 }

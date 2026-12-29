@@ -790,6 +790,7 @@ LnvPaint lnv_r2d_ink_(const LnvCanvas *c, LnvColor8 color);
 void lnv_r2d_canvas_ink_(LnvCanvas *c, const LnvPaint *ink);   /* for the Text of src/ui */
 uint16_t lnv_r2d_half_(float v);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
+/* `verts` NULL: only the room for them; the caller fills r->path_verts from *out_first on. */
 LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *verts, uint32_t count, uint32_t *out_first);
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index);
 int lnv_r2d_target_format_index_(LnvGpuFormat fmt);

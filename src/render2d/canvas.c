@@ -424,14 +424,12 @@ static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const 
     }
     c->opacity = saved_opacity;
 
-    pverts = (LnvR2dPathVertex_ *)lnv_arena_alloc(&c->r2d->frame_arena,
-                                                  (size_t)vcount * sizeof(LnvR2dPathVertex_),
-                                                  LNV_R2D_ALIGNOF(LnvR2dPathVertex_));
-    if (pverts == NULL) {
-        lnv_r2d_canvas_fail_(c, LNV_ERR_OUT_OF_MEMORY, "render2d: out of memory allocating path vertices");
+    res = lnv_r2d_push_path_verts_(c->r2d, NULL, vcount, &first_vtx);
+    if (res != LNV_OK) {
+        lnv_r2d_canvas_fail_(c, res, "render2d: out of memory storing path vertices");
         return;
     }
-
+    pverts = c->r2d->path_verts + first_vtx;
     for (k = 0u; k < vcount; ++k) {
         const LnvR2dTessVert_ *tv = &mesh->verts[k];
         LnvR2dPathVertex_ *pv = &pverts[k];
@@ -451,12 +449,6 @@ static void r2d_emit_path_mesh(LnvCanvas *c, const LnvR2dTessMesh_ *mesh, const 
         pv->meta[1] = paint_inst.paint1[0];
         pv->meta[2] = paint_inst.meta[2];
         pv->meta[3] = 0.0f;
-    }
-
-    res = lnv_r2d_push_path_verts_(c->r2d, pverts, vcount, &first_vtx);
-    if (res != LNV_OK) {
-        lnv_r2d_canvas_fail_(c, res, "render2d: out of memory storing path vertices");
-        return;
     }
 
     memset(&item, 0, sizeof(item));

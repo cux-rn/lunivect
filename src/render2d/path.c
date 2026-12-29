@@ -1337,6 +1337,10 @@ typedef struct R2dCover_ {
     double inv[6];                     /* from pixels to DIP */
 } R2dCover_;
 
+/* No NaN comes here, and the functions of the C library are calls into a DLL: they took a fifth of the time. */
+static double r2d_min(double a, double b) { return a < b ? a : b; }
+static double r2d_max(double a, double b) { return a > b ? a : b; }
+
 /* What the edge has to its right in each pixel of `rows` rows, as differences along the row. */
 static void r2d_cover_edge(float *acc, uint32_t stride, uint32_t rows, double x0, double y0, double x1, double y1)
 {
@@ -1350,11 +1354,11 @@ static void r2d_cover_edge(float *acc, uint32_t stride, uint32_t rows, double x0
     if (y1 <= 0.0 || y0 >= (double)rows || y0 == y1) return;
     slope = (x1 - x0) / (y1 - y0);
     x = y0 < 0.0 ? x0 - y0 * slope : x0;
-    y0 = fmax(y0, 0.0);
-    y1 = fmin(y1, (double)rows);
+    y0 = r2d_max(y0, 0.0);
+    y1 = r2d_min(y1, (double)rows);
     for (row = (uint32_t)y0; row < rows && (double)row < y1; ++row) {
-        const double high = fmin((double)row + 1.0, y1) - fmax((double)row, y0), next = x + slope * high, most = (double)(stride - 2u);
-        const double left = fmin(fmax(fmin(x, next), 0.0), most), right = fmin(fmax(fmax(x, next), 0.0), most);
+        const double high = r2d_min((double)row + 1.0, y1) - r2d_max((double)row, y0), next = x + slope * high, most = (double)(stride - 2u);
+        const double left = r2d_min(r2d_max(r2d_min(x, next), 0.0), most), right = r2d_min(r2d_max(r2d_max(x, next), 0.0), most);
         const uint32_t first = (uint32_t)left;
         const double d = sign * high;
         float *a = acc + (size_t)row * stride;
@@ -1367,7 +1371,7 @@ static void r2d_cover_edge(float *acc, uint32_t stride, uint32_t rows, double x0
             double before = 0.0, at = left;    /* the area on the right side of the edge, in the pixels so far */
             uint32_t k;
             for (k = first; (double)k < right; ++k) {
-                const double end = fmin((double)k + 1.0, right), wide = end - at;
+                const double end = r2d_min((double)k + 1.0, right), wide = end - at;
                 const double area = each * (wide * ((double)k + 1.0 - end) + 0.5 * wide * wide) + (at - left) * each;
                 a[k] += (float)(area - before);
                 before = area;
@@ -1404,10 +1408,10 @@ static LnvResult r2d_cover(R2dTriBuf_ *tb, const R2dPtBuf_ *pb, const R2dSubBuf_
     for (i = 0u; i < sb->count; ++i) {
         for (k = 0u; k < sb->data[i].count; ++k) {
             const R2dPt_ *p = &pb->data[sb->data[i].first + k];
-            c.x = fmin(c.x, p->px);
-            c.y = fmin(c.y, p->py);
-            max_x = fmax(max_x, p->px);
-            max_y = fmax(max_y, p->py);
+            c.x = r2d_min(c.x, p->px);
+            c.y = r2d_min(c.y, p->py);
+            max_x = r2d_max(max_x, p->px);
+            max_y = r2d_max(max_y, p->py);
         }
     }
     if (!(max_x > c.x) || !(max_y > c.y) || !(fabs(det) > 0.0)) return LNV_OK;
@@ -1454,7 +1458,7 @@ static LnvResult r2d_cover(R2dTriBuf_ *tb, const R2dPtBuf_ *pb, const R2dSubBuf_
                 cov = fmod(cov, 2.0);
                 if (cov > 1.0) cov = 2.0 - cov;
             }
-            level = (uint32_t)(fmin(cov, 1.0) * 255.0 + 0.5);
+            level = (uint32_t)(r2d_min(cov, 1.0) * 255.0 + 0.5);
             if (level == now) continue;
             if (now != 0u) runs[count - 1u].x1 = k;
             if (level != 0u) {
