@@ -29,7 +29,8 @@ typedef enum LnvGalleryPageId {
     LNV_GAL_PAGE_WORKBENCH = 11,
     LNV_GAL_PAGE_MOTION = 12,
     LNV_GAL_PAGE_COLOR = 13,
-    LNV_GAL_PAGE_COUNT = 14
+    LNV_GAL_PAGE_SVG = 14,
+    LNV_GAL_PAGE_COUNT = 15
 } LnvGalleryPageId;
 
 typedef struct LnvGalleryListModel {
@@ -146,6 +147,10 @@ typedef struct LnvGalleryState {
     /* Page of the colors beyond sRGB (T6-REF-01, RFC-0055). */
     LnvNode color_state_text;
     char color_state_said[320];
+
+    /* Page of the SVG icons and pictures (T6-PAR-11, RFC-0056). */
+    LnvNode svg_view, svg_picture, svg_slider, svg_readout;
+    LnvRender2DImage svg_image;
 
     LnvRender2DImage sample_image;
     bool owns_sample_image;

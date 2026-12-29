@@ -55,7 +55,7 @@ typedef struct GalGoldenCase {
     bool focus_input;
     uint32_t open_overlay; /* 0=none, 1=open Menu, 2=open modal Dialog */
     bool rtl;
-    uint32_t pro_focus_mode; /* 0=none, 1=PropertyGrid Tab+Down, 2=TreeView Tab+Down, 3=TableView Tab+Down */
+    uint32_t pro_focus_mode; /* 0=none, 1=PropertyGrid Tab+Down, 2=TreeView Tab+Down, 3=TableView Tab+Down, 4=SVG picture three times as large */
 } GalGoldenCase;
 
 static const GalGoldenCase g_gal_golden_cases[] = {
@@ -80,6 +80,8 @@ static const GalGoldenCase g_gal_golden_cases[] = {
     {"gallery_overlays_dialog_dark_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f,
      false, 2u, false, 0u},
     {"gallery_color_100", LNV_GAL_PAGE_COLOR, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_svg_100", LNV_GAL_PAGE_SVG, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_svg_dark_125", LNV_GAL_PAGE_SVG, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, 1.25f, false, 0u, false, 4u},
     /* T5-UI-08 Part 3: IDE Pro Widgets across Light/Dark, 150% DPI, and RTL with long-name ellipsis + footer. */
     {"gallery_workbench_100", LNV_GAL_PAGE_WORKBENCH, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
     {"gallery_pro_light_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
@@ -227,6 +229,24 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
                 t_ms += 16;
                 LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
                 LNV_CHECK_OK(lnv_ui_update(ui));
+            }
+        }
+
+        if (gc->pro_focus_mode == 4u) {
+            LnvEvent ev;
+            uint32_t k;
+            LNV_CHECK_OK(lnv_node_focus(ui, gal.svg_slider, LNV_FOCUS_TAB));
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+            ev.u.key.key = LNV_KEY_RIGHT;
+            for (k = 0u; k < 20u; ++k) LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            for (k = 0u; k < 2u; ++k) {
+                fi.time_ns = t_ms * LNV_NS_PER_MS;
+                t_ms += 16;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+                LNV_CHECK_OK(lnv_node_scroll_into_view(ui, gal.svg_view, false));
             }
         }
 
@@ -1489,6 +1509,64 @@ static void test_gallery_color_page(void)
     lnv_context_destroy(ctx);
 }
 
+/* The page of the SVG pictures: its icons are there, and the picture grows about the middle of its view. */
+static void test_gallery_svg_page(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions go;
+    LnvGalleryState gal;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvEvent ev;
+    LnvValue v;
+    LnvRect view;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    memset(&go, 0, sizeof(go));
+    LNV_REQUIRE(lnv_gallery_parse_page("svg", &go.initial_page));
+    LNV_CHECK_EQ_INT(go.initial_page, LNV_GAL_PAGE_SVG);
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &go, &gal) == LNV_OK);
+    fi.width = 960.0f; fi.height = 900.0f; fi.content_scale = 1.0f; fi.time_ns = 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK(lnv_ui_icon_exists(ui, "svg-arrow-left"));
+    LNV_CHECK(lnv_ui_icon_exists(ui, "svg-trash"));
+    LNV_CHECK(!lnv_ui_icon_exists(ui, "svg-none"));
+
+    LNV_CHECK_OK(lnv_node_focus(ui, gal.svg_slider, LNV_FOCUS_TAB));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = 16000000LL;
+    ev.u.key.key = LNV_KEY_END;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    fi.time_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_node_get(ui, gal.svg_picture, LNV_PROP_WIDTH, &v));
+    LNV_CHECK_NEAR(v.u.length.value, 320.0f * 16.0f, 0.01f);
+    view = lnv_node_bounds(ui, gal.svg_view);
+    LNV_CHECK(view.w > 100.0f && view.h > 100.0f);
+    LNV_CHECK_OK(lnv_node_get(ui, gal.svg_view, LNV_PROP_SCROLL_OFFSET, &v));
+    LNV_CHECK_NEAR(v.u.vec2.x, view.w * 0.5f * 15.0f, 1.0f);   /* the middle of before, sixteen times as far */
+    LNV_CHECK_NEAR(v.u.vec2.y, view.h * 0.5f * 15.0f, 1.0f);
+
+    LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_OVERVIEW));
+    LNV_CHECK(gal.svg_slider.id == 0u && gal.svg_view.id == 0u);
+    LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_SVG));   /* the icons a second time */
+    LNV_CHECK(lnv_ui_icon_exists(ui, "svg-trash"));
+
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void test_gallery_motion_page_smoke(void)
 {
     LnvContext *ctx = NULL;
@@ -1579,6 +1657,7 @@ LNV_TEST_SUITE(gallery_all) = {
     {"app.gallery.workbench_page", test_gallery_workbench_page},
     {"app.gallery.motion_page_smoke", test_gallery_motion_page_smoke},
     {"app.gallery.color_page", test_gallery_color_page},
+    {"app.gallery.svg_page", test_gallery_svg_page},
 #if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
     {"app.gallery.pro_widgets_rtl_text_alignment", test_gallery_pro_widgets_rtl_text_alignment},
 #endif

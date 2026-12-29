@@ -4,6 +4,9 @@
  */
 #include "gallery_pages.h"
 
+#include "gallery_icons.h"
+#include "gallery_pictures.h"
+
 #include "lunivect/core/color_ops.h"
 #include "lunivect/ui_pickers.h"
 
@@ -34,6 +37,7 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_WORKBENCH, "workbench", "Workbench & Document Tabs", "Workbench", "settings"},
     {LNV_GAL_PAGE_MOTION, "motion", "Enter, Exit, Move & Shared Element", "Motion", "layers"},
     {LNV_GAL_PAGE_COLOR, "color", "Colors Beyond sRGB & HDR", "Wide Color", "palette"},
+    {LNV_GAL_PAGE_SVG, "svg", "SVG Icons & Pictures", "SVG", "image"},
 };
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id)
@@ -2661,6 +2665,179 @@ void lnv_gallery_update_color_state(LnvGalleryState *st)
     (void)lnv_node_set_string(st->ui, st->color_state_text, LNV_PROP_TEXT, said);
 }
 
+/* ---- SVG icons and pictures (T6-PAR-11, RFC-0056) -------------------------------------------- */
+
+/* gallery_icons.h and gallery_pictures.h are made by the tool svgc of the files in svg/ */
+#define GAL_SVG_PICTURE_W 320.0f
+#define GAL_SVG_PICTURE_H 200.0f
+
+static const struct {
+    const char *name;
+    LnvResult (*make)(LnvContext *ctx, LnvDrawing **out_drawing);
+} g_gal_svg_icons[] = {
+#define GAL_SVG_ICON(name, make) {"svg-" name, make},   /* the built-in icons have some of these names */
+    GAL_ICON_LIST(GAL_SVG_ICON)
+#undef GAL_SVG_ICON
+};
+
+static LnvNode gal_make_svg_icon(LnvUi *ui, size_t index, float size)
+{
+    LnvNode icon = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_ICON, &icon) == LNV_OK) {
+        (void)lnv_node_set_string(ui, icon, LNV_PROP_ICON_NAME, g_gal_svg_icons[index].name);
+        (void)lnv_node_set_float(ui, icon, LNV_PROP_ICON_SIZE, size);
+    }
+    return icon;
+}
+
+static LnvNode gal_make_svg_row(LnvUi *ui, const char *label, float size, float gap)
+{
+    LnvNode row = {0u}, text;
+    size_t i;
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) != LNV_OK) return row;
+    (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, gap);
+    if (label != NULL) {
+        text = gal_make_text(ui, label, 12.0f);
+        (void)lnv_node_set_length(ui, text, LNV_PROP_WIDTH, lnv_length_dp(24.0f));
+        (void)lnv_node_append(ui, row, text);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(g_gal_svg_icons); ++i) (void)lnv_node_append(ui, row, gal_make_svg_icon(ui, i, size));
+    return row;
+}
+
+static LnvNode gal_make_svg_button(LnvUi *ui, size_t icon, const char *label, uint32_t variant, bool enabled)
+{
+    LnvNode button = {0u}, row = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &button) != LNV_OK) return button;
+    (void)lnv_node_set_enum(ui, button, LNV_PROP_VARIANT, variant);
+    (void)lnv_node_set_bool(ui, button, LNV_PROP_ENABLED, enabled);
+    (void)lnv_node_set_string(ui, button, LNV_PROP_ACCESSIBLE_NAME, label);
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 6.0f);
+        (void)lnv_node_append(ui, row, gal_make_svg_icon(ui, icon, 16.0f));
+        (void)lnv_node_append(ui, row, gal_make_text(ui, label, 13.0f));
+        (void)lnv_node_append(ui, button, row);
+    }
+    return button;
+}
+
+/* As large as the slider says. What is in the middle of the view stays there. */
+static void gal_svg_zoom(LnvGalleryState *st, float zoom)
+{
+    const LnvRect view = lnv_node_bounds(st->ui, st->svg_view);
+    LnvValue v;
+    LnvVec2 at = {0.0f, 0.0f};
+    float before = 1.0f;
+    char said[48];
+    if (lnv_node_get(st->ui, st->svg_picture, LNV_PROP_WIDTH, &v) == LNV_OK && v.type == LNV_VALUE_LENGTH && v.u.length.value > 0.0f) before = v.u.length.value / GAL_SVG_PICTURE_W;
+    if (lnv_node_get(st->ui, st->svg_view, LNV_PROP_SCROLL_OFFSET, &v) == LNV_OK && v.type == LNV_VALUE_POINT) at = v.u.vec2;
+    (void)lnv_node_set_length(st->ui, st->svg_picture, LNV_PROP_WIDTH, lnv_length_dp(GAL_SVG_PICTURE_W * zoom));
+    (void)lnv_node_set_length(st->ui, st->svg_picture, LNV_PROP_HEIGHT, lnv_length_dp(GAL_SVG_PICTURE_H * zoom));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2.x = lnv_maxf(0.0f, (at.x + view.w * 0.5f) * zoom / before - view.w * 0.5f);
+    v.u.vec2.y = lnv_maxf(0.0f, (at.y + view.h * 0.5f) * zoom / before - view.h * 0.5f);
+    (void)lnv_node_set(st->ui, st->svg_view, LNV_PROP_SCROLL_OFFSET, &v);
+    (void)snprintf(said, sizeof(said), "%.1f x, %.0f x %.0f", (double)zoom, (double)(GAL_SVG_PICTURE_W * zoom), (double)(GAL_SVG_PICTURE_H * zoom));
+    (void)lnv_node_set_string(st->ui, st->svg_readout, LNV_PROP_TEXT, said);
+}
+
+static void gal_on_svg_slider_change(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    LnvValue v;
+    LNV_UNUSED(ev);
+    if (st == NULL || st->svg_slider.id == 0u) return;
+    if (lnv_node_get(ui, st->svg_slider, LNV_PROP_VALUE, &v) == LNV_OK && v.type == LNV_VALUE_FLOAT) gal_svg_zoom(st, v.u.f);
+}
+
+static void gal_build_svg_page(LnvGalleryState *st, LnvNode page)
+{
+    static const float sizes[4] = {16.0f, 20.0f, 24.0f, 32.0f};
+    static const struct {
+        const char *label;
+        LnvColor8 background, foreground;
+    } sides[2] = {{"on light", {250u, 250u, 252u, 255u}, {30u, 41u, 59u, 255u}}, {"on dark", {24u, 27u, 34u, 255u}, {226u, 232u, 240u, 255u}}};
+    LnvUi *ui = st->ui;
+    LnvDrawing *drawing = NULL;
+    LnvNode body = {0u}, row = {0u}, panel = {0u};
+    size_t i;
+
+    for (i = 0u; i < LNV_ARRAY_COUNT(g_gal_svg_icons); ++i) {
+        if (g_gal_svg_icons[i].make(st->ctx, &drawing) != LNV_OK) continue;
+        (void)lnv_ui_icon_register_drawing(ui, g_gal_svg_icons[i].name, drawing, 0u);
+        lnv_drawing_release(drawing);
+        drawing = NULL;
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "One set of icons at four sizes", &body));
+    for (i = 0u; i < LNV_ARRAY_COUNT(sizes); ++i) {
+        char label[16];
+        (void)snprintf(label, sizeof(label), "%.0f", (double)sizes[i]);
+        (void)lnv_node_append(ui, body, gal_make_svg_row(ui, label, sizes[i], 10.0f));
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "currentColor is the color of the text around it", &body));
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 10.0f);
+        (void)lnv_node_append(ui, row, gal_make_svg_button(ui, 9u, "Delete", LNV_PROP_VARIANT_SECONDARY, true));
+        (void)lnv_node_append(ui, row, gal_make_svg_button(ui, 5u, "Send", LNV_PROP_VARIANT_PRIMARY, true));
+        (void)lnv_node_append(ui, row, gal_make_svg_button(ui, 2u, "Download", LNV_PROP_VARIANT_SECONDARY, false));
+        (void)lnv_node_append(ui, body, row);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 10.0f);
+        (void)lnv_node_set_bool(ui, row, LNV_PROP_WRAP, true);
+        for (i = 0u; i < 2u; ++i) {
+            if (lnv_node_create(ui, LNV_WIDGET_PANEL, &panel) != LNV_OK) continue;
+            gal_set_bg(ui, panel, sides[i].background);
+            gal_set_border(ui, panel, lnv_color8(148u, 163u, 184u, 96u), 1.0f, 6.0f);
+            gal_set_padding(ui, panel, 10.0f, 8.0f, 10.0f, 8.0f);
+            (void)lnv_node_set_color(ui, panel, LNV_PROP_FOREGROUND, sides[i].foreground);
+            (void)lnv_node_append(ui, panel, gal_make_svg_row(ui, NULL, 20.0f, 8.0f));
+            (void)lnv_node_append(ui, row, panel);
+        }
+        (void)lnv_node_append(ui, body, row);
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "A picture with gradients, a clip and a mask: 1.7 KB, sharp at any size", &body));
+    if (st->svg_image.id == 0u && st->r2d != NULL && gal_picture_landscape(st->ctx, &drawing) == LNV_OK) {
+        (void)lnv_render2d_image_from_drawing(st->r2d, drawing, &st->svg_image);
+        lnv_drawing_release(drawing);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 12.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &st->svg_slider) == LNV_OK) {
+            (void)lnv_node_set_length(ui, st->svg_slider, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_MIN, 1.0f);
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_MAX, 16.0f);
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_STEP, 0.1f);
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_VALUE, 1.0f);
+            (void)lnv_node_set_string(ui, st->svg_slider, LNV_PROP_ACCESSIBLE_NAME, "Size of the picture");
+            (void)lnv_node_on(ui, st->svg_slider, LNV_UI_EVENT_CHANGE, 0u, gal_on_svg_slider_change, st, NULL);
+            (void)lnv_node_append(ui, row, st->svg_slider);
+        }
+        st->svg_readout = gal_make_text(ui, "", 12.0f);
+        (void)lnv_node_append(ui, row, st->svg_readout);
+        (void)lnv_node_append(ui, body, row);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &st->svg_view) == LNV_OK) {
+        (void)lnv_node_set_enum(ui, st->svg_view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO);
+        (void)lnv_node_set_length(ui, st->svg_view, LNV_PROP_HEIGHT, lnv_length_dp(GAL_SVG_PICTURE_H));
+        if (lnv_node_create(ui, LNV_WIDGET_IMAGE, &st->svg_picture) == LNV_OK) {
+            LnvValue v;
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_IMAGE;
+            v.u.image = st->svg_image;
+            if (st->svg_image.id != 0u) (void)lnv_node_set(ui, st->svg_picture, LNV_PROP_SOURCE, &v);
+            (void)lnv_node_set_string(ui, st->svg_picture, LNV_PROP_ACCESSIBLE_NAME, "Mountains at a lake, evening");
+            (void)lnv_node_append(ui, st->svg_view, st->svg_picture);
+        }
+        (void)lnv_node_append(ui, body, st->svg_view);
+        gal_svg_zoom(st, 1.0f);
+    }
+}
+
 static void gal_sync_toolbar_variants(LnvGalleryState *st)
 {
     unsigned i;
@@ -2736,6 +2913,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     st->range_readout.id = 0u;
     st->input_primary_tf.id = 0u;
     st->color_state_text.id = 0u;
+    st->svg_view.id = st->svg_picture.id = st->svg_slider.id = st->svg_readout.id = 0u;
 
     r = lnv_node_create(st->ui, LNV_WIDGET_COLUMN, &container);
     if (r != LNV_OK) return r;
@@ -2759,6 +2937,7 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     case LNV_GAL_PAGE_WORKBENCH: gal_build_workbench_page(st, container); break;
     case LNV_GAL_PAGE_MOTION: gal_build_motion_page(st, container); break;
     case LNV_GAL_PAGE_COLOR: gal_build_color_page(st, container); break;
+    case LNV_GAL_PAGE_SVG: gal_build_svg_page(st, container); break;
     default: break;
     }
 
@@ -3082,6 +3261,10 @@ void lnv_gallery_fini(LnvGalleryState *st)
     if (st->ui != NULL && st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;
+    }
+    if (st->r2d != NULL && st->svg_image.id != 0u) {
+        lnv_render2d_image_destroy(st->r2d, st->svg_image);
+        st->svg_image.id = 0u;
     }
     if (st->owns_sample_image && st->r2d != NULL && st->sample_image.id != 0u) {
         lnv_render2d_image_destroy(st->r2d, st->sample_image);
