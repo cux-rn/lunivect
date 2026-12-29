@@ -32,7 +32,8 @@ typedef struct WpScene {
     bool glass;                            /* and a backdrop over a part of it all */
 } WpScene;
 
-/* 0..1 */
+/* 0..1. Two of these in the arguments of one call would come in the order that the compiler likes: no two are, so that every compiler draws
+ * the same. */
 static float wp_rand(uint32_t *state)
 {
     *state = *state * 1664525u + 1013904223u;
@@ -428,13 +429,18 @@ static void run_warp_random(LnvGpuBackend backend)
     if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
     rng = 4711u;
     for (i = 0; i < SF_ROUNDS(300, 60); ++i) {
-        WpScene s = wp_scene(lnv_rect(0.0f, 0.0f, 20.0f + 200.0f * wp_rand(&rng), 20.0f + 100.0f * wp_rand(&rng)));
+        const float wide = 20.0f + 200.0f * wp_rand(&rng), high = 20.0f + 100.0f * wp_rand(&rng);
+        const float yaw = 7.0f * wp_rand(&rng), pitch = 7.0f * wp_rand(&rng), eye = 5.0f + 300.0f * wp_rand(&rng);
+        const float dx = 100.0f * wp_rand(&rng) - 50.0f, dy = 60.0f * wp_rand(&rng) - 30.0f;
+        WpScene s = wp_scene(lnv_rect(0.0f, 0.0f, wide, high));
         static LnvVec2 grid[LNV_CANVAS_MAX_WARP_POINTS * LNV_CANVAS_MAX_WARP_POINTS];
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, scale = i % 5 == 0 ? 2.0f : 1.0f;
         bool near_eye = false;
+        LnvVec2 sheet[4];
+        uint32_t cols, rows;
         int x, y, out = 0;
-        s.matrix = lnv_mat4_tilt(lnv_vec2(0.5f * s.box.w, 0.5f * s.box.h), 7.0f * wp_rand(&rng), 7.0f * wp_rand(&rng), 5.0f + 300.0f * wp_rand(&rng));
-        s.around = lnv_mat3_translate(100.0f * wp_rand(&rng) - 50.0f, 60.0f * wp_rand(&rng) - 30.0f);
+        s.matrix = lnv_mat4_tilt(lnv_vec2(0.5f * s.box.w, 0.5f * s.box.h), yaw, pitch, eye);
+        s.around = lnv_mat3_translate(dx, dy);
         s.clip = i % 3 == 0;
         s.opacity = 0.2f + 0.8f * wp_rand(&rng);
         s.warp.flags = i % 4 == 0 ? LNV_CANVAS_WARP_HIDE_BACK : 0u;
@@ -442,17 +448,33 @@ static void run_warp_random(LnvGpuBackend backend)
             s.warp.columns = 2u + (uint32_t)(wp_rand(&rng) * 31.9f);
             s.warp.rows = 2u + (uint32_t)(wp_rand(&rng) * 31.9f);
             for (k = 0; k < (int)(s.warp.columns * s.warp.rows); ++k) {
-                grid[k] = lnv_vec2(s.box.w * (float)((uint32_t)k % s.warp.columns) / (float)(s.warp.columns - 1u) + 9.0f * wp_rand(&rng),
-                                   s.box.h * (float)((uint32_t)k / s.warp.columns) / (float)(s.warp.rows - 1u) + 9.0f * wp_rand(&rng));
+                const float gx = 9.0f * wp_rand(&rng), gy = 9.0f * wp_rand(&rng);
+                grid[k] = lnv_vec2(s.box.w * (float)((uint32_t)k % s.warp.columns) / (float)(s.warp.columns - 1u) + gx,
+                                   s.box.h * (float)((uint32_t)k / s.warp.columns) / (float)(s.warp.rows - 1u) + gy);
             }
             s.warp.points = grid;
         }
+        cols = s.warp.points != NULL ? s.warp.columns : 2u;
+        rows = s.warp.points != NULL ? s.warp.rows : 2u;
+        sheet[0] = lnv_vec2(0.0f, 0.0f);
+        sheet[1] = lnv_vec2(s.box.w, 0.0f);
+        sheet[2] = lnv_vec2(0.0f, s.box.h);
+        sheet[3] = lnv_vec2(s.box.w, s.box.h);
         LNV_CHECK_OK(sf_render(&f, scale, lnv_color8(0u, 0u, 0u, 0u), wp_draw, &s));
         sf_read(&f);
-        for (k = 0; k < (s.warp.points != NULL ? (int)(s.warp.columns * s.warp.rows) : 4); ++k) {
-            LnvVec2 p = s.warp.points != NULL ? grid[k] : lnv_vec2((k & 1) != 0 ? s.box.w : 0.0f, k > 1 ? s.box.h : 0.0f);
+        /* The corners of every cell. The layer has whole pixels, so its last ones go on beyond the sheet: far, where a cell is stretched. */
+        for (k = 0; k < 4 * (int)((cols - 1u) * (rows - 1u)); ++k) {
+            const uint32_t cx = (uint32_t)(k / 4) % (cols - 1u), cy = (uint32_t)(k / 4) / (cols - 1u);
+            const float more_x = (float)(cols - 1u) / (s.box.w * scale), more_y = (float)(rows - 1u) / (s.box.h * scale);
+            const float tx = (k & 1) == 0 ? (cx == 0u ? -more_x : 0.0f) : (cx == cols - 2u ? 1.0f + more_x : 1.0f);
+            const float ty = (k & 2) == 0 ? (cy == 0u ? -more_y : 0.0f) : (cy == rows - 2u ? 1.0f + more_y : 1.0f);
+            const LnvVec2 *g = s.warp.points != NULL ? &grid[cy * cols + cx] : sheet;
             const float *m = s.matrix.m;
-            float w = m[3] * p.x + m[7] * p.y + m[15];
+            LnvVec2 p;
+            float w;
+            p.x = (g[0].x * (1.0f - tx) + g[1].x * tx) * (1.0f - ty) + (g[cols].x * (1.0f - tx) + g[cols + 1u].x * tx) * ty;
+            p.y = (g[0].y * (1.0f - tx) + g[1].y * tx) * (1.0f - ty) + (g[cols].y * (1.0f - tx) + g[cols + 1u].y * tx) * ty;
+            w = m[3] * p.x + m[7] * p.y + m[15];
             near_eye = near_eye || w < 0.02f;
             p = lnv_vec2(((m[0] * p.x + m[4] * p.y + m[12]) / w + s.around.m[6]) * scale, ((m[1] * p.x + m[5] * p.y + m[13]) / w + s.around.m[7]) * scale);
             x0 = fminf(x0, p.x);
@@ -488,6 +510,7 @@ static void run_warp_seams(LnvGpuBackend backend)
         WpScene s = wp_scene(lnv_rect(0.0f, i % 4 < 2 ? 0.0f : 20000.0f, 150.0f, 110.0f));
         const uint32_t cols = 9u + (uint32_t)(wp_rand(&rng) * 24.9f), rows = 9u + (uint32_t)(wp_rand(&rng) * 24.9f);
         const float a = 0.1f * wp_rand(&rng), b = 0.1f * wp_rand(&rng), at = 6.0f * wp_rand(&rng);
+        const float yaw = 0.8f * wp_rand(&rng) - 0.4f, pitch = 0.8f * wp_rand(&rng) - 0.4f;
         int x, y, full;
         for (k = 0; k < (int)(cols * rows); ++k) {
             float u = (float)((uint32_t)k % cols) / (float)(cols - 1u), v = (float)((uint32_t)k / cols) / (float)(rows - 1u);
@@ -496,7 +519,7 @@ static void run_warp_seams(LnvGpuBackend backend)
         s.warp.points = grid;
         s.warp.columns = cols;
         s.warp.rows = rows;
-        s.matrix = lnv_mat4_tilt(lnv_vec2(75.0f, s.box.y + 55.0f), 0.8f * wp_rand(&rng) - 0.4f, 0.8f * wp_rand(&rng) - 0.4f, 400.0f);
+        s.matrix = lnv_mat4_tilt(lnv_vec2(75.0f, s.box.y + 55.0f), yaw, pitch, 400.0f);
         s.around = lnv_mat3_translate(5.3f, 5.7f - s.box.y);
         s.opacity = i % 2 == 0 ? 0.5f : 1.0f;
         s.content = 1;
@@ -684,10 +707,15 @@ static void test_warp_matrices(void)
     int i, k, convex = 0;
     rng = 99u;
     for (i = 0; i < 20000; ++i) {
-        LnvRect r = lnv_rect(100.0f * wp_rand(&rng) - 50.0f, 100.0f * wp_rand(&rng), 1.0f + 200.0f * wp_rand(&rng), 1.0f + 90.0f * wp_rand(&rng));
+        const float left = 100.0f * wp_rand(&rng) - 50.0f, top = 100.0f * wp_rand(&rng);
+        const float wide = 1.0f + 200.0f * wp_rand(&rng), high = 1.0f + 90.0f * wp_rand(&rng);
+        LnvRect r = lnv_rect(left, top, wide, high);
         float turn[4], least = 1e9f, most = -1e9f;
         bool ok;
-        for (k = 0; k < 4; ++k) q[k] = lnv_vec2(300.0f * wp_rand(&rng), 300.0f * wp_rand(&rng));
+        for (k = 0; k < 4; ++k) {
+            const float x = 300.0f * wp_rand(&rng), y = 300.0f * wp_rand(&rng);
+            q[k] = lnv_vec2(x, y);
+        }
         for (k = 0; k < 4; ++k) {
             LnvVec2 a = q[k], b = q[(k + 1) & 3], c = q[(k + 2) & 3];
             turn[k] = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);

@@ -53,22 +53,35 @@ static float rp_float(RpState *s, float lo, float hi)
     return lo + (hi - lo) * (float)rp_next(s, 10001u) / 10000.0f;
 }
 
+/* From here on no two numbers are taken in the arguments of one call: a compiler may take the second one first, and every compiler is to
+ * draw the same. */
+static LnvVec2 rp_point(RpState *s, float x0, float x1, float y0, float y1)
+{
+    const float x = rp_float(s, x0, x1), y = rp_float(s, y0, y1);
+    return lnv_vec2(x, y);
+}
+
 static LnvColor8 rp_color(RpState *s)
 {
-    return lnv_color8((uint8_t)rp_next(s, 256u), (uint8_t)rp_next(s, 256u), (uint8_t)rp_next(s, 256u), rp_next(s, 3u) == 0u ? 255u : (uint8_t)rp_next(s, 256u));
+    const uint32_t r = rp_next(s, 256u), g = rp_next(s, 256u), b = rp_next(s, 256u);
+    return lnv_color8((uint8_t)r, (uint8_t)g, (uint8_t)b, rp_next(s, 3u) == 0u ? 255u : (uint8_t)rp_next(s, 256u));
 }
 
 static LnvRect rp_rect(RpState *s)
 {
-    float x = rp_float(s, -30.0f, 140.0f), y = rp_float(s, -30.0f, 100.0f);
-    return lnv_rect(x, y, rp_float(s, 0.0f, 120.0f), rp_float(s, 0.0f, 90.0f));
+    const LnvVec2 at = rp_point(s, -30.0f, 140.0f, -30.0f, 100.0f), size = rp_point(s, 0.0f, 120.0f, 0.0f, 90.0f);
+    return lnv_rect(at.x, at.y, size.x, size.y);
 }
 
 static LnvMat3 rp_matrix(RpState *s)
 {
-    LnvMat3 m = lnv_mat3_translate(rp_float(s, -20.0f, 40.0f), rp_float(s, -20.0f, 40.0f));
+    LnvVec2 v = rp_point(s, -20.0f, 40.0f, -20.0f, 40.0f);
+    LnvMat3 m = lnv_mat3_translate(v.x, v.y);
     if (rp_next(s, 2u) == 0u) m = lnv_mat3_mul(m, lnv_mat3_rotate(rp_float(s, -3.0f, 3.0f)));
-    if (rp_next(s, 2u) == 0u) m = lnv_mat3_mul(m, lnv_mat3_scale(rp_float(s, -1.5f, 1.8f), rp_float(s, 0.2f, 1.6f)));
+    if (rp_next(s, 2u) == 0u) {
+        v = rp_point(s, -1.5f, 1.8f, 0.2f, 1.6f);
+        m = lnv_mat3_mul(m, lnv_mat3_scale(v.x, v.y));
+    }
     return m;
 }
 
@@ -85,15 +98,24 @@ static LnvCornerRadii rp_radii(RpState *s)
 static LnvCanvasShape rp_shape(RpState *s)
 {
     LnvCanvasShape shape;
+    LnvRect box;
+    float r, from;
     uint32_t i, n, p = 0u;
-    for (i = 0u; i < 80u; ++i) s->points[i] = lnv_vec2(rp_float(s, -10.0f, 170.0f), rp_float(s, -10.0f, 130.0f));
+    for (i = 0u; i < 80u; ++i) s->points[i] = rp_point(s, -10.0f, 170.0f, -10.0f, 130.0f);
     switch (rp_next(s, 7u)) {
     case 0: return lnv_canvas_shape_rect(rp_rect(s));
-    case 1: return lnv_canvas_shape_rounded_rect(rp_rect(s), rp_radii(s));
+    case 1:
+        box = rp_rect(s);
+        return lnv_canvas_shape_rounded_rect(box, rp_radii(s));
     case 2: return lnv_canvas_shape_ellipse(rp_rect(s));
-    case 3: return lnv_canvas_shape_arc(s->points[0], rp_float(s, 0.0f, 60.0f), rp_float(s, -7.0f, 7.0f), rp_float(s, -8.0f, 8.0f));
+    case 3:
+        r = rp_float(s, 0.0f, 60.0f);
+        from = rp_float(s, -7.0f, 7.0f);
+        return lnv_canvas_shape_arc(s->points[0], r, from, rp_float(s, -8.0f, 8.0f));
     case 4: return lnv_canvas_shape_line(s->points[0], rp_next(s, 8u) == 0u ? s->points[0] : s->points[1]);
-    case 5: return lnv_canvas_shape_polyline(s->points, rp_next(s, 30u), rp_next(s, 2u) == 0u);
+    case 5:
+        n = rp_next(s, 30u);
+        return lnv_canvas_shape_polyline(s->points, n, rp_next(s, 2u) == 0u);
     default:
         n = rp_next(s, 24u);
         for (i = 0u; i < n && p < 76u; ++i) {
@@ -120,8 +142,8 @@ static LnvCanvasPaint rp_paint(RpState *s, const RpCase *k)
     if (rp_next(s, 3u) == 0u) return p;
     p.paint.kind = 1u + rp_next(s, 5u);
     p.flags = rp_next(s, 2u);
-    p.paint.p0 = lnv_vec2(rp_float(s, 0.0f, 160.0f), rp_float(s, 0.0f, 120.0f));
-    p.paint.p1 = lnv_vec2(rp_float(s, 0.0f, 160.0f), rp_float(s, 0.0f, 120.0f));
+    p.paint.p0 = rp_point(s, 0.0f, 160.0f, 0.0f, 120.0f);
+    p.paint.p1 = rp_point(s, 0.0f, 160.0f, 0.0f, 120.0f);
     p.paint.radius = rp_float(s, 1.0f, 90.0f);
     p.paint.angle = rp_float(s, -4.0f, 4.0f);
     p.paint.spread = rp_next(s, 3u);
@@ -135,7 +157,10 @@ static LnvCanvasPaint rp_paint(RpState *s, const RpCase *k)
     if (rp_next(s, 2u) == 0u) p.transform = rp_matrix(s);
     if (p.paint.kind == LNV_PAINT_PATTERN) {
         p.image = k->image[rp_next(s, 2u)];
-        if (rp_next(s, 2u) == 0u) p.tile = lnv_rect(rp_float(s, 0.0f, 20.0f), rp_float(s, 0.0f, 20.0f), rp_float(s, 1.0f, 50.0f), rp_float(s, 1.0f, 50.0f));
+        if (rp_next(s, 2u) == 0u) {
+            const LnvVec2 from = rp_point(s, 0.0f, 20.0f, 0.0f, 20.0f), size = rp_point(s, 1.0f, 50.0f, 1.0f, 50.0f);
+            p.tile = lnv_rect(from.x, from.y, size.x, size.y);
+        }
         p.tile_x = rp_next(s, 4u);
         p.tile_y = rp_next(s, 4u);
         p.sampling = rp_next(s, 2u);
@@ -171,6 +196,7 @@ static LnvCanvasStroke rp_stroke(RpState *s, const LnvCanvasShape *shape)
 static void rp_draw_what(LnvCanvas *c, RpState *s, const RpCase *k, uint32_t what)
 {
     LnvCanvasPaint paint = rp_paint(s, k);
+    LnvRect box;
     uint32_t i;
     k->seen->kinds |= 1ull << what;
     if (what < 5u) {
@@ -186,7 +212,9 @@ static void rp_draw_what(LnvCanvas *c, RpState *s, const RpCase *k, uint32_t wha
         LnvCanvasMeshGradient g = lnv_canvas_mesh_gradient_default(rp_rect(s), w, h, s->colors);
         for (i = 0u; i < 64u; ++i) {
             s->colors[i] = rp_color(s);
-            s->points[i] = lnv_vec2(rp_float(s, -15.0f, 15.0f) + 160.0f * (float)(i % w) / (float)w, rp_float(s, -15.0f, 15.0f) + 120.0f * (float)(i / w) / (float)h);
+            s->points[i] = rp_point(s, -15.0f, 15.0f, -15.0f, 15.0f);
+            s->points[i].x += 160.0f * (float)(i % w) / (float)w;
+            s->points[i].y += 120.0f * (float)(i / w) / (float)h;
         }
         if (rp_next(s, 2u) == 0u) g.points = s->points;
         g.flags = rp_next(s, 2u);
@@ -198,22 +226,30 @@ static void rp_draw_what(LnvCanvas *c, RpState *s, const RpCase *k, uint32_t wha
         w.top = rp_next(s, 3u) == 0u ? 0.0f : rp_float(s, 0.0f, 20.0f);
         w.right = rp_float(s, 0.0f, 20.0f);
         w.bottom = rp_float(s, 0.0f, 20.0f);
-        b = lnv_canvas_border_default(rp_rect(s), w, rp_color(s));
+        box = rp_rect(s);
+        b = lnv_canvas_border_default(box, w, rp_color(s));
         b.radii = rp_radii(s);
         b.top = rp_color(s);
         b.bottom = rp_color(s);
         lnv_canvas_draw_border(c, &b);
     } else if (what == 10u) {
         LnvPaint plain = lnv_paint_solid(rp_color(s));
-        lnv_canvas_fill_rounded_rect(c, rp_rect(s), rp_radii(s), &plain);
+        const LnvCornerRadii radii = rp_radii(s);
+        lnv_canvas_fill_rounded_rect(c, rp_rect(s), radii, &plain);
     } else if (what == 11u) {
-        lnv_canvas_draw_image(c, k->image[rp_next(s, 2u)], NULL, rp_rect(s), rp_color(s), rp_next(s, 2u));
+        const LnvRender2DImage image = k->image[rp_next(s, 2u)];
+        const LnvColor8 tint = rp_color(s);
+        box = rp_rect(s);
+        lnv_canvas_draw_image(c, image, NULL, box, tint, rp_next(s, 2u));
     } else if (what == 12u) {
         uint32_t count = rp_next(s, 40u), n;
         for (i = 0u; i < count; ++i) {
             float wide = rp_next(s, 8u) == 0u ? 2000.0f : 60.0f;
-            LnvVec2 at = lnv_vec2(rp_float(s, -30.0f, 180.0f), rp_float(s, -30.0f, 140.0f));
-            for (n = 0u; n < 4u; ++n) s->curves[i].p[n] = lnv_vec2(at.x + rp_float(s, -wide, wide), at.y + rp_float(s, -wide, wide));
+            LnvVec2 at = rp_point(s, -30.0f, 180.0f, -30.0f, 140.0f);
+            for (n = 0u; n < 4u; ++n) {
+                const LnvVec2 by = rp_point(s, -wide, wide, -wide, wide);
+                s->curves[i].p[n] = lnv_vec2(at.x + by.x, at.y + by.y);
+            }
             if (rp_next(s, 5u) == 0u) s->curves[i].p[1 + rp_next(s, 3u)] = s->curves[i].p[0];
             s->curves[i].from = rp_color(s);
             s->curves[i].to = rp_next(s, 2u) == 0u ? s->curves[i].from : rp_color(s);
@@ -261,6 +297,8 @@ static void rp_draw(LnvCanvas *c, void *user)
         uint32_t what = rp_next(s, 16u);
         LnvCanvasLayer l = lnv_canvas_layer_default();
         LnvInsets w;
+        LnvRect box;
+        LnvVec2 shadow;
         int layer = 0;
         if (what == 0u && depth > 0) {
             lnv_canvas_pop(c);
@@ -275,7 +313,8 @@ static void rp_draw(LnvCanvas *c, void *user)
         l.opacity = rp_next(s, 2u) == 0u ? 1.0f : rp_float(s, 0.0f, 1.0f);
         if (rp_next(s, 4u) == 0u && RP_FILTERS != 0) {
             ops[0] = rp_next(s, 2u) == 0u ? lnv_filter_blur(rp_float(s, 0.0f, 9.0f)) : lnv_filter_saturate(rp_float(s, 0.0f, 2.0f));
-            ops[1] = lnv_filter_drop_shadow(lnv_vec2(rp_float(s, -9.0f, 9.0f), 4.0f), rp_float(s, 0.0f, 5.0f), rp_color(s));
+            shadow = rp_point(s, -9.0f, 9.0f, 0.0f, 5.0f);
+            ops[1] = lnv_filter_drop_shadow(lnv_vec2(shadow.x, 4.0f), shadow.y, rp_color(s));
             l.filters = ops;
             l.filter_count = 1u + rp_next(s, 2u);
         }
@@ -286,7 +325,8 @@ static void rp_draw(LnvCanvas *c, void *user)
             break;
         }
         case 2:
-            lnv_canvas_push_clip_rounded_rect(c, rp_rect(s), rp_radii(s));
+            box = rp_rect(s);
+            lnv_canvas_push_clip_rounded_rect(c, box, rp_radii(s));
             layer = 1;
             break;
         case 3: {
@@ -423,7 +463,7 @@ static void rp_find_first(SfFx *f, RpCells *k, int tolerance)
 /* What is drawn does not depend on what else is drawn in the frame. */
 static void run_cells(LnvGpuBackend backend)
 {
-    static unsigned char apart[(size_t)SF_PITCH * SF_H];
+    static unsigned char apart[(size_t)SF_PITCH * SF_H], first[(size_t)SF_PITCH * SF_H];
     uint32_t pixels[7 * 5], i;
     RpCells k;
     RpSeen seen = {0u, 0u, 0u};
@@ -452,6 +492,11 @@ static void run_cells(LnvGpuBackend backend)
         for (k.only = 0; k.only < 12; ++k.only) {
             LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), rp_draw_cells, &k));
             sf_read(&f);
+            /* A small shape that comes a second time comes out of the atlas (kept.c): one step in 255 is allowed for that, and only that. */
+            memcpy(first, f.px, sizeof(first));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(0, 0, 0, 0), rp_draw_cells, &k));
+            sf_read(&f);
+            sf_expect_near(&f, first, "the second time", 1);
             for (b = 0; b < (int)sizeof(apart); ++b) apart[b] = (unsigned char)(apart[b] + f.px[b]);
         }
         k.only = -1;
@@ -460,7 +505,8 @@ static void run_cells(LnvGpuBackend backend)
         snprintf(what, sizeof(what), "round %d, together and apart", round);
         sf_expect_same(&f, apart, what);
         /* The same with drawings that cover each other: each into what the ones before have left in the target. */
-        for (k.only = 0; k.only < 40; ++k.only) {
+        for (i = 0u; i < 80u; ++i) {   /* twice, for the same reason */
+            k.only = (int)(i % 40u);
             f.load = k.only == 0 ? LNV_GPU_LOAD_CLEAR : LNV_GPU_LOAD_LOAD;
             LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), rp_draw_stack, &k));
         }
