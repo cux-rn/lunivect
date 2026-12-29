@@ -82,6 +82,7 @@ static LnvResult r3d_populate_caps_(LnvRender3D *r3d)
     hdr_f = lnv_gpu_device_format_features(r3d->device, chosen_hdr);
     depth_f = lnv_gpu_device_format_features(r3d->device, chosen_depth);
 
+    r3d->msaa_missing = 0u;
     memset(c, 0, sizeof(*c));
     c->size = (uint32_t)sizeof(*c);
     c->hdr_format = chosen_hdr;

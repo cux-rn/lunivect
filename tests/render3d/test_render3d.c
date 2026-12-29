@@ -914,6 +914,79 @@ static void test_r3d_msaa_and_tonemapping(void)
     r3d_fx_destroy_(&f);
 }
 
+/* 2, 4 and 8 samples: a device need not have every number below its largest one. What it does not have is not an error of the frame. */
+static void test_r3d_msaa_counts(void)
+{
+    LnvGpuBackend backends[5];
+    const uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, n, y, x;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvVec3 pos[3] = {{-2.0f, -2.0f, 0.0f}, {2.0f, -2.0f, 0.0f}, {2.0f, 2.0f, 0.0f}};
+        LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+        LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+        LnvR3dMesh tri = {0};
+        LnvR3dMaterial mat = {0};
+        LnvR3dTarget target = lnv_r3d_target_init();
+        LnvR3dCamera cam = r3d_front_camera_(3.0f);
+        LnvMat4 id = lnv_mat4_identity();
+        LnvGpuTexture rt;
+        uint8_t px[32u * 32u * 4u];
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+        mdesc.vertex_count = 3u;
+        mdesc.positions = pos;
+        md.kind = LNV_R3D_MATERIAL_UNLIT;
+        LNV_CHECK_OK(lnv_r3d_mesh_create(f.r3d, &mdesc, &tri));
+        LNV_CHECK_OK(lnv_r3d_material_create(f.r3d, &md, &mat));
+        rt = r3d_make_rt_(f.dev, 32u, 32u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        target.color_texture = rt;
+        for (n = 2u; n <= 8u; n *= 2u) {
+            LnvR3dFrame *frame = NULL;
+            uint32_t partial = 0u, got;
+            target.msaa_samples = n;
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            LNV_CHECK_OK(lnv_r3d_begin(f.r3d, &target, &cam, &frame));
+            if (frame == NULL) break;
+            lnv_r3d_frame_draw_mesh(frame, tri, 0u, mat, &id);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            got = f.r3d->frame.msaa_samples;
+            printf("  %s: %u samples asked for, %u drawn\n", lnv_gpu_backend_name(backends[b]), (unsigned)n, (unsigned)got);
+            LNV_CHECK_EQ_U64(got, lnv_r3d_pick_msaa_(f.r3d, n));
+            LNV_CHECK(got == n || (f.r3d->msaa_missing & n) != 0u || n > caps.max_msaa_samples);
+            LNV_CHECK(got > 1u || caps.max_msaa_samples == 1u);
+            r3d_readback_rgba8_(f.dev, rt, 32u, 32u, px);
+            LNV_CHECK(px[(26u * 32u + 26u) * 4u] > 180u);
+            for (y = 0u; y < 32u; ++y) {
+                for (x = 0u; x < 32u; ++x) partial += px[(y * 32u + x) * 4u] > 0u && px[(y * 32u + x) * 4u] + 2u < px[(26u * 32u + 26u) * 4u];
+            }
+            LNV_CHECK((partial >= 8u) == (got > 1u));
+        }
+        /* A device that has only some of them. */
+        f.r3d->caps.max_msaa_samples = 8u;
+        f.r3d->msaa_missing = 2u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 2u), 4u);
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 1u), 1u);
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 8u), 8u);
+        f.r3d->msaa_missing = 2u | 4u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 2u), 8u);
+        f.r3d->msaa_missing = 8u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 8u), 4u);
+        f.r3d->caps.max_msaa_samples = 4u;
+        f.r3d->msaa_missing = 4u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 8u), 2u);
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 4u), 2u);
+        f.r3d->msaa_missing = 2u | 4u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 2u), 1u);
+        f.r3d->caps = caps;
+        f.r3d->msaa_missing = 0u;
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
+}
+
 /* ==== 8. Device-Loss Recovery (RETAIN_CPU_COPY vs unretained, RFC-0024 OQ-4) ================== */
 
 static void test_r3d_device_loss_recovery(void)
@@ -3367,6 +3440,7 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.alpha_and_sorting", test_r3d_alpha_and_sorting},
     {"render3d.instancing_and_culling", test_r3d_instancing_and_culling},
     {"render3d.msaa_and_tonemapping", test_r3d_msaa_and_tonemapping},
+    {"render3d.msaa_counts", test_r3d_msaa_counts},
     {"render3d.extended_target", test_r3d_extended_target},
     {"render3d.targets_of_several_sizes", test_r3d_targets_of_several_sizes},
     {"render3d.see_through", test_r3d_see_through},

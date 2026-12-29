@@ -739,9 +739,11 @@ LNV_API LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs
 |---|---|---|---|
 | `controller` | 枚举 `none`、`orbit`、`panZoom` | `orbit` | 谁动相机。`none`：应用自己（第一人称移动就这样写，用 `lnv_viewport3d_set_camera`） |
 | `renderMode` | 枚举 `onDemand`、`continuous` | `onDemand` | `continuous`：看得见时每一帧都画，给随时间变化的自定义着色器用 |
-| `msaaSamples` | 整数 0、1、2、4、8 | 4 | 机器做不到时取做得到的；0：按 `LnvR3dDesc` 的默认 |
+| `msaaSamples` | 整数 0、1、2、4、8 | 4 | 机器做不到时取做得到的（见下）；0：按 `LnvR3dDesc` 的默认 |
 
 背景用 `Control` 本来的 `background`：3D 画在透明的纹理上，下面就是控件自己的背景，纯色、渐变、图片、宽颜色、主题令牌、过渡、绑定都现成。没有写时透出后面的界面。默认可以拿焦点。读屏角色 `LNV_ROLE_GRAPH`，名字是 `accessibleName`；没有写 `accessibleDescription` 而控制器会动相机时，描述说“可以用方向键转动”。
+
+**机器没有这一档采样数时**（2026-12-30）：先按 `LnvR3dCaps::max_msaa_samples` 夹住；显卡不一定每一档都有（lavapipe 只有 1 和 4），所以建纹理报 `LNV_ERR_UNSUPPORTED` 时退一步，先取更大的一档，没有再取更小的，最后是 1，照样画出来。这在 `lnv_r3d_end` 里做，自己用 `Render3D` 的程序也受益；每一档在每个设备上只记一条警告，写明用了哪一档，设备重建后重新试。视图实际用的档在它的状态里（`LnvViewport3DState_::msaa`），没有加公共函数。
 
 ### 5.2 公共 C API
 

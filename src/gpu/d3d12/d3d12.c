@@ -1891,6 +1891,17 @@ static LnvResult lnv_d12_texture_create(void *self, const LnvGpuTextureDesc *des
                                      &t->allocation, &t->resource);
     if (FAILED(hr)) {
         lnv_d12_texture_free_(d, t);
+        if (rd.SampleDesc.Count > 1u) {
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS mq;
+            memset(&mq, 0, sizeof(mq));
+            mq.Format = rd.Format;
+            mq.SampleCount = rd.SampleDesc.Count;
+            if (FAILED(LNV_D12_COM(d->device, CheckFeatureSupport, D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &mq, sizeof(mq))) ||
+                mq.NumQualityLevels == 0u) {
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D12: this format does not support %u MSAA samples",
+                                        (unsigned)rd.SampleDesc.Count);
+            }
+        }
         return lnv_d12_result_(d, hr, "D3D12MA::CreateResource (texture)");
     }
 

@@ -1142,12 +1142,20 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     hr = LNV_COM(d->device, CreateTexture2D, &td, NULL, &t->texture);
     if (SUCCEEDED(hr)) hr = lnv_d3d_texture_views_(d, t, td.BindFlags, view_fmt);
     if (FAILED(hr)) {
+        UINT quality = 1;   /* 0: there is no such number of samples */
+        if (td.SampleDesc.Count > 1u && FAILED(LNV_COM(d->device, CheckMultisampleQualityLevels, td.Format, td.SampleDesc.Count, &quality))) {
+            quality = 0;
+        }
         LNV_D3D_RELEASE(t->srv);
         LNV_D3D_RELEASE(t->rtv);
         LNV_D3D_RELEASE(t->dsv);
         LNV_D3D_RELEASE(t->uav);
         LNV_D3D_RELEASE(t->texture);
         lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
+        if (quality == 0) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: this format does not support %u MSAA samples",
+                                    (unsigned)td.SampleDesc.Count);
+        }
         return lnv_d3d_result_(d, hr, "CreateTexture2D");
     }
     if (initial != NULL) {   /* mip 0 of every layer, so not through pInitialData (which needs every mip) */

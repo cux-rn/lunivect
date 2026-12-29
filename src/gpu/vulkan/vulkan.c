@@ -1314,10 +1314,11 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
         vr = d->it.vkGetPhysicalDeviceImageFormatProperties(d->phys, ii.format, ii.imageType, ii.tiling, ii.usage,
                                                             ii.flags, &ifp);
         if (vr != VK_SUCCESS || (ifp.sampleCounts & ii.samples) == 0u) {
+            const uint32_t samples = t->sample_count;
             lnv_vk_free_(d, t, sizeof(LnvVkTexture_));
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
                                     "Vulkan: format %s does not support %u MSAA samples with this usage",
-                                    lnv_vk_format_name_(desc->format), (unsigned)t->sample_count);
+                                    lnv_vk_format_name_(desc->format), (unsigned)samples);
         }
     }
     ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;

@@ -35,6 +35,7 @@ LnvRender3D *lnv_s3d_get_r3d_(const LnvScene3D *scene);
 LnvGpuDevice *lnv_r3d_get_device_(const LnvRender3D *r3d);
 uint64_t lnv_r3d_last_stamp_(const LnvRender3D *r3d);
 void lnv_r3d_release_targets_(LnvRender3D *r3d, uint64_t stamp);
+uint32_t lnv_r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req);
 LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r2d);
 
 static float lnv_v3d_clamp_(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -331,6 +332,7 @@ static LnvResult lnv_v3d_render_(LnvViewport3DState_ *v, LnvGpuTexture texture, 
             if (v->scene == NULL) lnv_r3d_release_targets_(r3d, v->stamp);
         }
         if (r == LNV_OK) r = done;
+        if (r == LNV_OK) v->msaa = lnv_r3d_pick_msaa_(r3d, msaa);     /* it may have another number of samples than that */
     }
     done = lnv_gpu_submit(v->device, cmd);
     return r == LNV_OK ? done : r;
@@ -402,7 +404,6 @@ static void lnv_v3d_picture_(LnvViewport3DState_ *v, const LnvWidgetPrepare *inf
         v->w = v->want_w;
         v->h = v->want_h;
     }
-    v->msaa = msaa;
     v->generation = generation;
 }
 

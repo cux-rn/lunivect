@@ -24,6 +24,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Fixed: a `ProgressBar` that has only just begun stuck out of the round end of its track (KI-2251).
 - Fixed: with reduced motion a bar without a known end looked stuck in the `ProgressBar` and still ran in the `StatusBar`; now its part stays in the middle and slowly goes faint and strong again. A `ProgressBar` inside of something hidden no longer asks for frames (KI-2252).
 - Fixed: the knob of a `Switch` and the moving part of a `ProgressBar` or `StatusBar` got 30 to 60 pictures per second, however fast the display is, and moved by whole pixels. They are drawn in every frame now, between the pixels (KI-2253).
+- Fixed: a 3D view or `Render3D` target that asks for a number of samples that the device does not have, while it has more, drew nothing. It takes the next number up now, else the next one down, and says so once.
+- Fixed: on Linux the time of input events drifted away from `lnv_time_now_ns()`, so that in a program that runs for days a press could count as a long one at once (KI-2143).
+- Fixed: a Vulkan texture with a number of samples that the format does not have read freed memory for its error message.
 - Fixed: Direct3D 12 crashed when there was no memory while a texture or a buffer was created; it returns `LNV_ERR_OUT_OF_MEMORY` now (KI-303).
 - Colours (`T6-RFC-04`, `T6-REF-01`, RFC-0055, experimental):
   - Changes what is seen of existing programs: HDR video (PQ, HLG) is mapped to what the window can show with the tone curve of ITU-R BT.2390 (until now it was drawn as if it were sRGB, grey and flat), and video that says that it has the primaries of BT.2020 or P3 is converted to sRGB. Video of 10 bits is decoded to 10 bits on Windows (P010); without a matrix in the file, PQ, HLG and BT.2020 imply the one of BT.2020.

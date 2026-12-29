@@ -16,12 +16,17 @@ static void r3d_frame_fail_(LnvR3dFrame *f, LnvResult err, const char *msg)
 
 uint32_t lnv_r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req)
 {
-    uint32_t s = req != 0u ? req : r3d->desc.default_msaa_samples;
-    if (s == 0u) s = 1u;
-    if (s > r3d->caps.max_msaa_samples) s = r3d->caps.max_msaa_samples;
-    if (s >= 8u && r3d->caps.max_msaa_samples >= 8u) return 8u;
-    if (s >= 4u && r3d->caps.max_msaa_samples >= 4u) return 4u;
-    if (s >= 2u && r3d->caps.max_msaa_samples >= 2u) return 2u;
+    const uint32_t most = r3d->caps.max_msaa_samples;
+    uint32_t s = req != 0u ? req : r3d->desc.default_msaa_samples, n;
+    if (s > most) s = most;
+    s = s >= 8u ? 8u : (s >= 4u ? 4u : (s >= 2u ? 2u : 1u));
+    if (s == 1u || (r3d->msaa_missing & s) == 0u) return s;
+    for (n = s * 2u; n <= 8u && n <= most; n *= 2u) {
+        if ((r3d->msaa_missing & n) == 0u) return n;
+    }
+    for (n = s / 2u; n > 1u; n /= 2u) {
+        if ((r3d->msaa_missing & n) == 0u) return n;
+    }
     return 1u;
 }
 
@@ -951,6 +956,14 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
     }
 
     r = lnv_r3d_ensure_targets_(r3d, frame->vp_w, frame->vp_h, frame->msaa_samples);
+    while (r == LNV_ERR_UNSUPPORTED && frame->msaa_samples > 1u) {   /* the device has more samples, but not this number */
+        const uint32_t n = frame->msaa_samples;
+        r3d->msaa_missing |= n;
+        frame->msaa_samples = lnv_r3d_pick_msaa_(r3d, n);
+        LNV_LOG_WARNF(r3d->ctx, "render3d", "this device cannot draw with %u samples in a pixel: it draws with %u", (unsigned)n,
+                      (unsigned)frame->msaa_samples);
+        r = lnv_r3d_ensure_targets_(r3d, frame->vp_w, frame->vp_h, frame->msaa_samples);
+    }
     if (r != LNV_OK) return r;
 
     if (use_cmd == NULL) {

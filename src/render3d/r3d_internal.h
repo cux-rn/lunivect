@@ -439,6 +439,7 @@ struct LnvRender3D {
     const LnvAllocator *allocator;
     LnvGpuCaps gpu_caps;
     LnvR3dCaps caps;
+    uint32_t msaa_missing;        /* numbers of samples (2 | 4 | 8) below caps.max_msaa_samples that the device has turned down */
     LnvR3dDesc desc;
     LnvR3dStats last_stats;
     uint64_t gpu_generation;
@@ -550,7 +551,8 @@ LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint
  * unless somebody has drawn in the same set since, and so do sets that nobody has used for two seconds. `stamp` 0: only these. */
 uint64_t lnv_r3d_last_stamp_(const LnvRender3D *r3d);
 void lnv_r3d_release_targets_(LnvRender3D *r3d, uint64_t stamp);
-uint32_t lnv_r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req); /* what `msaa_samples` of a target comes to */
+/* What `msaa_samples` of a target comes to: what the device has; if not that number, the next one up, else the next one down. */
+uint32_t lnv_r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req);
 /* For Scene3D: `watch` is told of changes until lnv_watch_remove_, or until `r3d` is gone. */
 void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch);
 LnvResult lnv_r3d_get_pbr_pipeline_(LnvRender3D *r3d, const LnvR3dPipeKey_ *key, LnvGpuPipeline *out_pipe);

@@ -1668,7 +1668,7 @@ static void test_v3d_layout(void)
         LNV_CHECK_EQ_U64(v.u.bits, LNV_PROP_CONTROLLER_PAN_ZOOM);
         LNV_CHECK_OK(lnv_node_get(vt.ui, view, LNV_PROP_RENDER_MODE, &v));
         LNV_CHECK_EQ_U64(v.u.bits, LNV_PROP_RENDER_MODE_CONTINUOUS);
-        LNV_CHECK_EQ_U64(vt_state(view)->msaa, 2u);
+        LNV_CHECK(vt_state(view)->msaa == 2u || vt_state(view)->msaa == 4u);   /* not every device has 2 */
         LNV_CHECK(vt_red(100, 50));
         LNV_CHECK(vt.px[4u * 4u + VT_PITCH * 4u + 1u] == 255u && vt.px[4u * 4u + VT_PITCH * 4u] == 0u);   /* its background around the box */
         memset(&v, 0, sizeof(v));
