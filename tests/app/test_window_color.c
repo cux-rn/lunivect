@@ -211,6 +211,9 @@ static bool wc_init_(uint32_t spaces, const LnvWindowColor *color)
     cd.log = &wc_.sink;
     if (lnv_context_create(&cd, &wc_.ctx) != LNV_OK) return false;
     tb_init(&wc_.tb, false);
+#if defined(__APPLE__)
+    wc_.tb.caps.shader_format = LNV_GPU_SHADER_MSL;     /* the only shaders of Render2D that are built there */
+#endif
     if (spaces != 0u) tb_enable_color_spaces(&wc_.tb, spaces);
     hooks.create_platform = wc_create_platform_;
     hooks.create_device = wc_create_device_;

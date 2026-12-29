@@ -8231,6 +8231,8 @@ static void test_golden_ui_d3d12_glass_light(void) { ui_g_run_effects_scene(LNV_
 static void test_golden_ui_d3d12_glass_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 42u); }
 static void test_golden_ui_d3d12_wide(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 43u); }
 static void test_golden_ui_d3d12_progress_calm(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_D3D12, 44u); }
+static void test_golden_ui_d3d12_progress_begun(void) { ui_g_run_progress_begun(LNV_GPU_BACKEND_D3D12); }
+static void test_golden_ui_d3d12_every_frame(void) { ui_g_run_every_frame(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_D3D12, 0u); }
@@ -8326,6 +8328,8 @@ LNV_TEST_SUITE(golden_ui_d3d12) = {
     {"golden.d3d12.ui_glass_dark_100", test_golden_ui_d3d12_glass_dark},
     {"golden.d3d12.ui_wide_accent", test_golden_ui_d3d12_wide},
     {"golden.d3d12.ui_progress_calm_125", test_golden_ui_d3d12_progress_calm},
+    {"golden.d3d12.ui_progress_begun", test_golden_ui_d3d12_progress_begun},
+    {"golden.d3d12.ui_every_frame", test_golden_ui_d3d12_every_frame},
     {"golden.d3d12.ui_dock_space_100", test_golden_ui_d3d12_dock_space},
     {"golden.d3d12.ui_text_area_wrap_sel_light_100", test_golden_ui_d3d12_ta_light},
     {"golden.d3d12.ui_text_area_wrap_sel_dark_100", test_golden_ui_d3d12_ta_dark},
@@ -8619,6 +8623,8 @@ static void test_golden_ui_metal_glass_light(void) { ui_g_run_effects_scene(LNV_
 static void test_golden_ui_metal_glass_dark(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 42u); }
 static void test_golden_ui_metal_wide(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 43u); }
 static void test_golden_ui_metal_progress_calm(void) { ui_g_run_effects_scene(LNV_GPU_BACKEND_METAL, 44u); }
+static void test_golden_ui_metal_progress_begun(void) { ui_g_run_progress_begun(LNV_GPU_BACKEND_METAL); }
+static void test_golden_ui_metal_every_frame(void) { ui_g_run_every_frame(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_t5_08_icons(void) { ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_dock_space(void) { ui_g_run_dock_space_scene(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_ta_light(void) { ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_METAL, 0u); }
@@ -8714,6 +8720,8 @@ LNV_TEST_SUITE(golden_ui_metal) = {
     {"golden.metal.ui_glass_dark_100", test_golden_ui_metal_glass_dark},
     {"golden.metal.ui_wide_accent", test_golden_ui_metal_wide},
     {"golden.metal.ui_progress_calm_125", test_golden_ui_metal_progress_calm},
+    {"golden.metal.ui_progress_begun", test_golden_ui_metal_progress_begun},
+    {"golden.metal.ui_every_frame", test_golden_ui_metal_every_frame},
     {"golden.metal.ui_dock_space_100", test_golden_ui_metal_dock_space},
     {"golden.metal.ui_text_area_wrap_sel_light_100", test_golden_ui_metal_ta_light},
     {"golden.metal.ui_text_area_wrap_sel_dark_100", test_golden_ui_metal_ta_dark},
@@ -8838,6 +8846,8 @@ static void test_golden_ui_gles3_glass_light(void) { if (!ui_g_gles3_skip_("ui_g
 static void test_golden_ui_gles3_glass_dark(void) { if (!ui_g_gles3_skip_("ui_glass_dark_100")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 42u); }
 static void test_golden_ui_gles3_wide(void) { if (!ui_g_gles3_skip_("ui_wide_accent")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 43u); }
 static void test_golden_ui_gles3_progress_calm(void) { if (!ui_g_gles3_skip_("ui_progress_calm_125")) ui_g_run_effects_scene(LNV_GPU_BACKEND_GLES3, 44u); }
+static void test_golden_ui_gles3_progress_begun(void) { if (!ui_g_gles3_skip_("ui_progress_begun")) ui_g_run_progress_begun(LNV_GPU_BACKEND_GLES3); }
+static void test_golden_ui_gles3_every_frame(void) { if (!ui_g_gles3_skip_("ui_every_frame")) ui_g_run_every_frame(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_t5_08_icons(void) { if (!ui_g_gles3_skip_("ui_t5_08_icons_regression")) ui_g_run_t5_08_icons_regression(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_dock_space(void) { if (!ui_g_gles3_skip_("ui_dock_space_100")) ui_g_run_dock_space_scene(LNV_GPU_BACKEND_GLES3); }
 static void test_golden_ui_gles3_ta_light(void) { if (!ui_g_gles3_skip_("ui_text_area_wrap_sel_light_100")) ui_g_run_text_area_wrap_sel_scene(LNV_GPU_BACKEND_GLES3, 0u); }
@@ -8933,6 +8943,8 @@ LNV_TEST_SUITE(golden_ui_gles3) = {
     {"golden.gles3.ui_glass_dark_100", test_golden_ui_gles3_glass_dark},
     {"golden.gles3.ui_wide_accent", test_golden_ui_gles3_wide},
     {"golden.gles3.ui_progress_calm_125", test_golden_ui_gles3_progress_calm},
+    {"golden.gles3.ui_progress_begun", test_golden_ui_gles3_progress_begun},
+    {"golden.gles3.ui_every_frame", test_golden_ui_gles3_every_frame},
     {"golden.gles3.ui_dock_space_100", test_golden_ui_gles3_dock_space},
     {"golden.gles3.ui_text_area_wrap_sel_light_100", test_golden_ui_gles3_ta_light},
     {"golden.gles3.ui_text_area_wrap_sel_dark_100", test_golden_ui_gles3_ta_dark},
