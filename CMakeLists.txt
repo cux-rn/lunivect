@@ -108,6 +108,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(LunivectCompilerOptions)
+include(LunivectSvg)
 lnv_configure_reproducible_build()
 lnv_configure_section_gc()
 include(GNUInstallDirs)
@@ -162,6 +163,7 @@ if(NOT ANDROID)
     add_subdirectory(tools/lnvl-widgets)
     add_subdirectory(tools/layoutc)
     add_subdirectory(tools/lnvl-ls)
+    add_subdirectory(tools/svgc)
 endif()
 if(LNV_ENABLE_APP)
     add_subdirectory(src/app)
@@ -315,6 +317,7 @@ configure_package_config_file(cmake/LunivectConfig.cmake.in
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/LunivectConfigVersion.cmake"
     COMPATIBILITY SameMinorVersion)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/LunivectConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/LunivectConfigVersion.cmake"
+              cmake/LunivectSvg.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Lunivect)
 set(_lnv_install_docs LICENSE THIRD_PARTY_NOTICES.txt)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/TRADEMARK.md")

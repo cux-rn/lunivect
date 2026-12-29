@@ -128,6 +128,10 @@ typedef struct SvgOp {
 
 /* ---- Everything ---- */
 
+struct SvgDoc;
+/* Called when everything is known and nothing is written: for the tool svgc */
+typedef void (*SvgEdit)(struct SvgDoc *d, void *user);
+
 typedef struct SvgDoc {
     LnvContext *ctx;
     const LnvAllocator *alloc;
@@ -156,8 +160,13 @@ typedef struct SvgDoc {
     uint32_t work;                     /* what else can be repeated: operations of groups in groups, pairs of lines */
     uint32_t tangle;                   /* crossings and lines of the paths that were replaced */
     float width, height;
+    SvgEdit edit;                      /* may be NULL */
+    void *edit_user;
     SvgBox world;                      /* the drawing and a bit around it: nobody sees what is behind that */
 } SvgDoc;
+
+/* lnv_svg_compile, with a look at what is in the picture before it is written */
+LnvResult lnv_svg_compile_(LnvContext *ctx, const LnvSvgDesc *desc, SvgEdit edit, void *user, uint8_t **out_data, size_t *out_size, LnvSvgReport *report);
 
 /* All of these: after an error (SvgDoc::result) nothing is done, and false or NULL comes back. */
 bool lnv_svg_fail_(SvgDoc *d, LnvResult result, const char *what, uint32_t at);

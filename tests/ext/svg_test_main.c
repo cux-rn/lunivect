@@ -10,6 +10,9 @@
 LNV_DECLARE_SUITE(svg)
 LNV_DECLARE_SUITE(svg_paint)
 LNV_DECLARE_SUITE(svg_files)
+#ifdef LNV_TEST_SVGC
+LNV_DECLARE_SUITE(svgc)
+#endif
 
 static LnvResult compile(LnvContext *ctx, const char *file, LnvSvgFlags flags, uint8_t **data, size_t *size, LnvSvgReport *report)
 {
@@ -105,6 +108,13 @@ void svg_error(const char *file, LnvSvgFlags flags, LnvResult want, uint32_t lin
 
 int main(int argc, char **argv)
 {
-    static const LnvTestSuiteRef suites[] = {LNV_SUITE_REF(svg), LNV_SUITE_REF(svg_paint), LNV_SUITE_REF(svg_files)};
+    static const LnvTestSuiteRef suites[] = {
+        LNV_SUITE_REF(svg),
+        LNV_SUITE_REF(svg_paint),
+        LNV_SUITE_REF(svg_files),
+#ifdef LNV_TEST_SVGC
+        LNV_SUITE_REF(svgc),
+#endif
+    };
     return lnv_test_run(suites, LNV_ARRAY_COUNT(suites), argc, argv);
 }

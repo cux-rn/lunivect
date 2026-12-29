@@ -142,11 +142,12 @@ static LnvResult sm_run_(SvgDoc *d, const LnvSvgDesc *desc, uint8_t **out_data, 
         d->error = NULL;               /* what is in the report says it */
         d->error_at = d->note_at;
     }
+    if (d->result == LNV_OK && d->edit != NULL) d->edit(d, d->edit_user);
     if (d->result == LNV_OK) lnv_svg_write_(d, out_data, out_size);
     return d->result;
 }
 
-LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out_data, size_t *out_size, LnvSvgReport *report)
+LnvResult lnv_svg_compile_(LnvContext *ctx, const LnvSvgDesc *desc, SvgEdit edit, void *user, uint8_t **out_data, size_t *out_size, LnvSvgReport *report)
 {
     SvgDoc d;
     LnvResult r;
@@ -161,6 +162,8 @@ LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out
     memset(&d, 0, sizeof(d));
     d.ctx = ctx;
     d.alloc = lnv_context_allocator(ctx);
+    d.edit = edit;
+    d.edit_user = user;
     d.limits.max_bytes = sm_limit_(desc->limits.max_bytes, 4u * 1024u * 1024u);
     d.limits.max_elements = sm_limit_(desc->limits.max_elements, 16384u);
     d.limits.max_drawn = sm_limit_(desc->limits.max_drawn, 65536u);
@@ -201,4 +204,9 @@ LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out
     if (r == LNV_OK) return LNV_OK;
     if (d.report.line == 0u) return lnv_context_fail(ctx, r, "lnv_svg_compile: %s", d.report.message);
     return lnv_context_fail(ctx, r, "lnv_svg_compile: line %u, column %u: %s", (unsigned)d.report.line, (unsigned)d.report.column, d.report.message);
+}
+
+LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out_data, size_t *out_size, LnvSvgReport *report)
+{
+    return lnv_svg_compile_(ctx, desc, NULL, NULL, out_data, out_size, report);
 }

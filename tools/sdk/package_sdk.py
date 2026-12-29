@@ -7,7 +7,7 @@ matching the ADR-0018 §4.2 desktop SDK layout:
     lunivect-<version>-<os>-<arch>/
       include/lunivect/...
       lib/... (or lib64/...)        # static module libs, lunivect-deps/, CMake config
-      bin/...                       # layoutc, lnvl-ls, lunivect.dll (Windows)
+      bin/...                       # layoutc, lnvl-ls, svgc, lunivect.dll (Windows)
       docs/...                      # API reference, widgets, layout language, guides, migration guide, SKILL.md, llms.txt
       schemas/..., specs/...        # what those point to
       examples/..., apps/...        # those that the guides and SKILL.md point to
@@ -248,7 +248,7 @@ def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
         if not (prefix / rel).is_file():
             missing.append(rel)
 
-    for tool in ("layoutc", "lnvl-ls"):
+    for tool in ("layoutc", "lnvl-ls", "svgc"):
         if find_bin(tool) is None:
             missing.append(f"bin/{tool}{exe}")
 
@@ -257,7 +257,7 @@ def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
         missing.append("lib*/cmake/Lunivect/LunivectConfig.cmake")
     else:
         cmake_dir = cmake_cfgs[0].parent
-        for extra in ("LunivectConfigVersion.cmake", "LunivectTargets.cmake"):
+        for extra in ("LunivectConfigVersion.cmake", "LunivectTargets.cmake", "LunivectSvg.cmake"):
             if not (cmake_dir / extra).is_file():
                 missing.append(str((cmake_dir / extra).relative_to(prefix).as_posix()))
 

@@ -13,6 +13,8 @@
 
 #include <lunivect.h>
 
+#include "smoke_pictures.h"     /* made by the svgc of the installed package */
+
 #define CHECK(expr)                                                                         \
     do {                                                                                    \
         LnvResult r_ = (expr);                                                              \
@@ -41,6 +43,14 @@ int main(void)
     ctx_desc.allocator = &tracker.iface;
     LnvContext *ctx = NULL;
     CHECK(lnv_context_create(&ctx_desc, &ctx));
+
+    LnvDrawing *dot = NULL;
+    CHECK(smoke_dot(ctx, &dot));
+    if (!lnv_drawing_uses_current_color(dot)) {
+        fprintf(stderr, "install smoke FAIL: the picture of lnv_add_svg is another one\n");
+        return 1;
+    }
+    lnv_drawing_release(dot);
 
     /* 2. Platform (host backend runs headless; static link still pulls in SDL3::SDL3-static) */
     LnvPlatformDesc plat_desc = lnv_platform_desc_default();

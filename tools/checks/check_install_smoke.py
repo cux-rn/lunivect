@@ -52,6 +52,7 @@ def verify_installed_files(prefix):
         prefix / "include" / "lunivect.h",
         prefix / "bin" / f"layoutc{exe}",
         prefix / "bin" / f"lnvl-ls{exe}",
+        prefix / "bin" / f"svgc{exe}",
         prefix / "share" / "doc" / "lunivect" / "LICENSE",
         prefix / "share" / "doc" / "lunivect" / "TRADEMARK.md",
         prefix / "share" / "doc" / "lunivect" / "THIRD_PARTY_NOTICES.txt",

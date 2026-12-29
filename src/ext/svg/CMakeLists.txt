@@ -1,19 +1,8 @@
 # Lunivect::Ext::Svg - reads SVG files and makes drawings of them (RFC-0056, ADR-0023)
 # SPDX-License-Identifier: MIT
 
-set(LNV_SVG_SOURCES
-    svg.c
-    svg_css.c
-    svg_doc.c
-    svg_draw.c
-    svg_group.c
-    svg_load.c
-    svg_paint.c
-    svg_tidy.c
-    svg_value.c
-    svg_write.c
-    svg_xml.c)
-list(TRANSFORM LNV_SVG_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+include(sources.cmake)
+set(LNV_SVG_SOURCES ${LNV_SVG_READER_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/svg_load.c")
 set(LNV_SVG_SOURCES ${LNV_SVG_SOURCES} PARENT_SCOPE) # also compiled into liblunivect
 
 function(lnv_svg_setup target)
