@@ -7,6 +7,7 @@
 #include "lunivect/gpu.h"
 #include "lunivect/render3d.h"
 #include "lunivect/scene3d.h"
+#include "../../src/scene3d/s3d_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -870,7 +871,208 @@ static void test_s3d_pr330_dirty_skip_and_create_oom(void)
     s3d_fx_destroy_(&f);
 }
 
+/* ==== Who looks at a scene is told of what changes its picture (RFC-0024 section 5.4) ============ */
+
+typedef struct S3dSeen_ {
+    LnvWatch_ watch;
+    uint32_t changed;
+    uint32_t gone;
+} S3dSeen_;
+
+static void s3d_seen_changed_(void *user) { ++((S3dSeen_ *)user)->changed; }
+static void s3d_seen_gone_(void *user) { ++((S3dSeen_ *)user)->gone; }
+
+static void s3d_seen_init_(S3dSeen_ *seen, LnvScene3D *scene)
+{
+    memset(seen, 0, sizeof(*seen));
+    seen->watch.changed = s3d_seen_changed_;
+    seen->watch.gone = s3d_seen_gone_;
+    seen->watch.user = seen;
+    lnv_s3d_watch_(scene, &seen->watch);
+}
+
+/* Whether the last call was one that the views had to hear of; the next one counts again. */
+static bool s3d_told_(S3dSeen_ *seen)
+{
+    bool told = seen->changed != 0u;
+    LNV_CHECK(seen->changed <= 1u);
+    LNV_CHECK(seen->watch.told == told);
+    seen->changed = 0u;
+    seen->watch.told = false;
+    return told;
+}
+
+static void test_s3d_tells_its_views(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = s3d_list_backends_(backends);
+    S3dFx_ f;
+    S3dSeen_ a, b;
+    LnvS3dNode parent = {0}, node = {0}, other = {0};
+    LnvR3dMesh mesh = {0}, unused = {0};
+    LnvR3dMaterial mat = {0};
+    LnvR3dMaterialDesc matd = lnv_r3d_material_desc_init();
+    LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+    LnvS3dTransform t = lnv_s3d_transform_init();
+    LnvR3dCamera cam = lnv_r3d_camera_init();
+    LnvR3dLight light;
+    LnvR3dBounds box;
+    LnvS3dClip clip = {0};
+    LnvVec3 pos[3] = {{-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 0.0f}};
+    float weights[2] = {0.25f, 0.5f};
+
+    LNV_REQUIRE(nb > 0u && s3d_fx_init_(&f, backends[0]));
+    md.vertex_count = 3u;
+    md.positions = pos;
+    LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &md, &mesh) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &md, &unused) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &matd, &mat) == LNV_OK);
+    s3d_seen_init_(&a, f.scene);
+    s3d_seen_init_(&b, f.scene);
+
+    LNV_CHECK_EQ_INT(lnv_s3d_bounds(f.scene, &box), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_s3d_bounds(f.scene, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_s3d_bounds(NULL, &box), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_OK(lnv_s3d_node_create(f.scene, parent, "parent", &parent));
+    LNV_CHECK_OK(lnv_s3d_node_create(f.scene, parent, "node", &node));
+    LNV_CHECK(!s3d_told_(&a)); /* a node without anything is no change of the picture */
+    LNV_CHECK_OK(lnv_s3d_node_set_mesh(f.scene, node, mesh, &mat, 1u));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK(s3d_told_(&b));
+
+    /* The same value again is not a change. */
+    t.translation = lnv_vec3(5.0f, 0.0f, 0.0f);
+    LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, parent, &t));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, parent, &t));
+    LNV_CHECK(!s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_bounds(f.scene, &box));
+    LNV_CHECK(fabsf(box.min.x - 4.0f) < 1e-5f && fabsf(box.max.x - 6.0f) < 1e-5f && fabsf(box.max.y - 2.0f) < 1e-5f);
+    LNV_CHECK_OK(lnv_s3d_node_set_visible(f.scene, parent, true));
+    LNV_CHECK(!s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_set_visible(f.scene, parent, false));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_EQ_INT(lnv_s3d_bounds(f.scene, &box), LNV_ERR_NOT_FOUND); /* hidden with its parent */
+    LNV_CHECK(box.max.x == 0.0f);
+    LNV_CHECK_OK(lnv_s3d_node_set_visible(f.scene, parent, true));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_set_morph_weights(f.scene, node, weights, 2u));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_set_morph_weights(f.scene, node, weights, 2u));
+    LNV_CHECK(!s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_set_morph_weights(f.scene, node, weights, 1u));
+    LNV_CHECK(s3d_told_(&a));
+
+    /* The rest of what is in a picture. */
+    LNV_CHECK_OK(lnv_s3d_node_set_camera(f.scene, node, &cam));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_set_camera(f.scene, node, NULL));
+    LNV_CHECK(s3d_told_(&a));
+    light = lnv_r3d_light_init();
+    LNV_CHECK_OK(lnv_s3d_node_set_light(f.scene, node, &light));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_set_light(f.scene, node, NULL));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_OK(lnv_s3d_node_create(f.scene, parent, "other", &other));
+    LNV_CHECK_OK(lnv_s3d_node_set_parent(f.scene, other, node));
+    LNV_CHECK(s3d_told_(&a));
+    lnv_s3d_node_destroy(f.scene, other);
+    LNV_CHECK(s3d_told_(&a));
+
+    /* What belongs to the renderer. */
+    LNV_CHECK_OK(lnv_r3d_material_update(f.r3d, mat, &matd));
+    LNV_CHECK(s3d_told_(&a));
+    LNV_CHECK_OK(lnv_r3d_mesh_update(f.r3d, mesh, &md));
+    LNV_CHECK(s3d_told_(&a));
+    lnv_r3d_mesh_destroy(f.r3d, unused);
+    LNV_CHECK(s3d_told_(&a));
+
+    /* An animation: from when it is played until it has ended, and no longer, although it holds its last value. */
+    {
+        float times[2] = {0.0f, 1.0f};
+        float values[6] = {5.0f, 0.0f, 0.0f, 5.0f, 3.0f, 0.0f};
+        LnvS3dAnimChannelDesc ch;
+        LnvS3dClipDesc cd = lnv_s3d_clip_desc_init();
+        LnvS3dClipPlayDesc pd = lnv_s3d_clip_play_desc_init();
+        memset(&ch, 0, sizeof(ch));
+        ch.target_node = parent;
+        ch.path = LNV_S3D_ANIM_TRANSLATION;
+        ch.interpolation = LNV_S3D_INTERP_LINEAR;
+        ch.times_sec = times;
+        ch.values = values;
+        ch.keyframe_count = 2u;
+        cd.channels = &ch;
+        cd.channel_count = 1u;
+        LNV_REQUIRE(lnv_s3d_clip_create(f.scene, &cd, &clip) == LNV_OK);
+        LNV_CHECK(!s3d_told_(&a));
+        pd.clock = LNV_ANIM_CLOCK_UI;
+        LNV_CHECK(!lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip, &pd));
+        LNV_CHECK(s3d_told_(&a));
+        LNV_CHECK(lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        LNV_CHECK(!lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_CONTENT));
+        LNV_CHECK(!lnv_s3d_is_playing(NULL, LNV_ANIM_CLOCK_UI));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 1000000000));
+        LNV_CHECK(!s3d_told_(&a)); /* the first value is where the node is already */
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 1500000000));
+        LNV_CHECK(s3d_told_(&a));
+        LNV_CHECK(lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        /* A second view of the same scene comes with the same time. */
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 1500000000));
+        LNV_CHECK(!s3d_told_(&a));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 2500000000));
+        LNV_CHECK(s3d_told_(&a));
+        LNV_CHECK(!lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 3500000000));
+        LNV_CHECK(!s3d_told_(&a));
+        LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, parent, &t));
+        LNV_CHECK(fabsf(t.translation.y - 3.0f) < 1e-5f);
+        pd.loop = true;
+        LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip, &pd));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 9000000000));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 99000000000));
+        LNV_CHECK(lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        LNV_CHECK_OK(lnv_s3d_clip_stop(f.scene, clip));
+        LNV_CHECK(!lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        pd.loop = false;
+        pd.speed = -1.0f; /* from the end to the beginning */
+        LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip, &pd));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 100000000000));
+        LNV_CHECK(lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_UI, 102000000000));
+        LNV_CHECK(!lnv_s3d_is_playing(f.scene, LNV_ANIM_CLOCK_UI));
+        (void)s3d_told_(&a);
+    }
+
+    /* Told once and no more, until the view has drawn. One that has left hears nothing. */
+    t.translation.x = 6.0f;
+    LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, parent, &t));
+    t.translation.x = 7.0f;
+    LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, parent, &t));
+    LNV_CHECK_EQ_U64(a.changed, 1u);
+    (void)s3d_told_(&a);
+    b.changed = 0u;
+    b.watch.told = false;
+    lnv_watch_remove_(&a.watch);
+    lnv_watch_remove_(&a.watch);
+    t.translation.x = 8.0f;
+    LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, parent, &t));
+    LNV_CHECK_EQ_U64(a.changed, 0u);
+    LNV_CHECK_EQ_U64(b.changed, 1u);
+    lnv_s3d_watch_(f.scene, &a.watch);
+
+    lnv_s3d_destroy(f.scene);
+    f.scene = NULL;
+    LNV_CHECK_EQ_U64(a.gone, 1u);
+    LNV_CHECK_EQ_U64(b.gone, 1u);
+    LNV_CHECK(a.watch.link == NULL && b.watch.link == NULL);
+    LNV_CHECK_OK(lnv_r3d_material_update(f.r3d, mat, &matd)); /* and the renderer no longer knows the scene */
+    s3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(scene3d) = {
+    {"scene3d.tells_its_views", test_s3d_tells_its_views},
     {"scene3d.hierarchy_and_transforms", test_s3d_hierarchy_and_transforms},
     {"scene3d.animation_clips_and_blending", test_s3d_animation_clips_and_blending},
     {"scene3d.skinning_render_and_zero_alloc", test_s3d_skinning_render_and_zero_alloc},

@@ -729,6 +729,7 @@ void lnv_r3d_env_destroy(LnvRender3D *r3d, LnvR3dEnv env)
     if (e == NULL) return;
     r3d_env_free_payload_(r3d, e);
     (void)lnv_handle_table_release(&r3d->envs, env.id);
+    lnv_watch_tell_(r3d->watching);
 }
 
 /* ==== Skybox & Shadow Pipelines =============================================================== */

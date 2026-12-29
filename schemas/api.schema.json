@@ -18884,6 +18884,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_s3d_is_playing",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API bool lnv_s3d_is_playing(const LnvScene3D *scene, LnvAnimClock clock);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_s3d_submit",
           "header": "lunivect/scene3d.h",
           "signature": "LNV_API LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame);",
@@ -18899,6 +18905,12 @@
           "name": "lnv_s3d_asset_root",
           "header": "lunivect/scene3d.h",
           "signature": "LNV_API LnvResult lnv_s3d_asset_root(const LnvScene3D *scene, LnvS3dAsset asset, LnvS3dNode *out_root);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_bounds",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_bounds(LnvScene3D *scene, LnvR3dBounds *out_world_bounds);",
           "stability": "experimental"
         },
         {

@@ -10,6 +10,8 @@
 #include "lunivect/core/context.h"
 #include "lunivect/core/memory.h"
 
+#include "../core/watch.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -98,6 +100,7 @@ typedef struct LnvS3dClip_ {
     double elapsed_sec;
     int64_t last_clock_ns;
     bool has_clock_base;
+    bool shown;       /* applied since it was played: with nothing left to run it only holds its last values */
 } LnvS3dClip_;
 
 typedef struct LnvS3dAsset_ {
@@ -134,6 +137,9 @@ struct LnvScene3D {
     LnvVec dirty_nodes;                                   /* uint64_t node handles */
     LnvVec submit_joint_mats;                             /* LnvMat4 scratch for skinned submission */
     LnvVec anim_touched_nodes;                            /* uint64_t node handles touched by clips */
+    LnvWatch_ *watching;  /* the views to be told when their picture is no longer right (RFC-0024 section 5.4) */
+    LnvWatch_ r3d_watch;  /* in the list of `r3d` */
+
     bool any_dirty;
     uint64_t dirty_visits_for_test;
 };
@@ -146,6 +152,9 @@ LnvMat4 lnv_s3d_trs_to_mat4_(const LnvS3dTransform *trs);
 bool lnv_s3d_vec3_is_finite_(LnvVec3 v);
 bool lnv_s3d_quat_is_finite_(LnvQuat q);
 LnvQuat lnv_s3d_quat_normalize_safe_(LnvQuat q);
+
+/* For Ext::Viewport3D: `watch` is told of changes until lnv_watch_remove_, or until the scene is gone. */
+void lnv_s3d_watch_(LnvScene3D *scene, LnvWatch_ *watch);
 
 void lnv_s3d_clip_free_payload_(LnvScene3D *scene, LnvS3dClip_ *c);
 LnvResult lnv_s3d_apply_playing_clips_(LnvScene3D *scene, double dt_sec, bool use_clock,

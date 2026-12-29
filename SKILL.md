@@ -1152,6 +1152,6 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 127 | 68 |
 | `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 105 | 58 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
-| `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
+| `scene3d` | `lunivect/scene3d.h` | 34 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |
 | `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 381 | 178 |

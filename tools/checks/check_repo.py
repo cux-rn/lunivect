@@ -142,6 +142,11 @@ ALLOWED_INTERNAL_INCLUDES = {
     ("layout", "src/ui/ui_class_list.h"),
     # Accepted RFC-0056 §2.3: the data of a drawing, which Ext::Svg writes and Render2D reads. Only numbers, no functions.
     ("ext", "src/render2d/drawing_internal.h"),
+    # Accepted RFC-0024 §5.4 (revision of 2026-12-29): Render3D tells Scene3D, and Scene3D a Viewport3D, that a picture is no longer right.
+    # All of them depend on Core already; the header has only a list that allocates nothing.
+    ("render3d", "src/core/watch.h"),
+    ("scene3d", "src/core/watch.h"),
+    ("ext", "src/core/watch.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).

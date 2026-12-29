@@ -214,8 +214,11 @@ static void s3d_commit_touched_nodes_(LnvScene3D *scene)
         uint64_t id = *LNV_VEC_AT(&scene->anim_touched_nodes, uint64_t, i);
         LnvS3dNode_ *n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, id);
         bool trs_changed = false;
+        bool weights_changed = false;
+        LnvS3dTransform before;
         uint32_t k;
         if (n == NULL) continue;
+        before = n->trs;
         if (n->anim_tw > 0.0f) {
             if (n->anim_tw < 1.0f) {
                 n->trs.translation = lnv_vec3_add(lnv_vec3_scale(n->trs.translation, 1.0f - n->anim_tw), n->anim_t);
@@ -243,15 +246,22 @@ static void s3d_commit_touched_nodes_(LnvScene3D *scene)
         if (n->anim_ww > 0.0f) {
             float inv = (n->anim_ww < 1.0f) ? 1.0f : (1.0f / n->anim_ww);
             for (k = 0u; k < n->anim_w_count; ++k) {
+                float was = n->morph_weights[k];
                 if (n->anim_ww < 1.0f) {
                     n->morph_weights[k] = n->morph_weights[k] * (1.0f - n->anim_ww) + n->anim_w[k];
                 } else {
                     n->morph_weights[k] = n->anim_w[k] * inv;
                 }
+                if (n->morph_weights[k] != was) weights_changed = true;
             }
-            if (n->anim_w_count > n->morph_count) n->morph_count = n->anim_w_count;
+            if (n->anim_w_count > n->morph_count) {
+                n->morph_count = n->anim_w_count;
+                weights_changed = true;
+            }
         }
-        if (trs_changed) {
+        /* A clip that only holds its last values comes here in every step, and changes nothing. */
+        if (weights_changed) lnv_watch_tell_(scene->watching);
+        if (trs_changed && memcmp(&before, &n->trs, sizeof(before)) != 0) {
             n->local_dirty = true;
             lnv_s3d_mark_dirty_subtree_(scene, n);
         }
@@ -515,6 +525,8 @@ LnvResult lnv_s3d_clip_play(LnvScene3D *scene, LnvS3dClip clip, const LnvS3dClip
     c->loop = d.loop;
     c->elapsed_sec = (!c->loop && c->speed < 0.0f) ? c->duration_sec : 0.0;
     c->has_clock_base = false;
+    c->shown = false;
+    lnv_watch_tell_(scene->watching);
     return LNV_OK;
 }
 
@@ -594,6 +606,7 @@ LnvResult lnv_s3d_apply_playing_clips_(LnvScene3D *scene, double dt_sec, bool us
         }
 
         eval_t = s3d_eval_clip_time_(c, &active);
+        c->shown = true;
         if (!active) {
             c->playing = false;
             continue;
@@ -630,4 +643,20 @@ LnvResult lnv_s3d_update_clock(LnvScene3D *scene, LnvAnimClock clock, int64_t ti
     r = lnv_s3d_check_thread_(scene);
     if (r != LNV_OK) return r;
     return lnv_s3d_apply_playing_clips_(scene, 0.0, true, clock, time_ns);
+}
+
+bool lnv_s3d_is_playing(const LnvScene3D *scene, LnvAnimClock clock)
+{
+    uint32_t cursor = 0u;
+    uint64_t h = 0u;
+    void *payload = NULL;
+    if (scene == NULL || lnv_s3d_check_thread_(scene) != LNV_OK) return false;
+    while (lnv_handle_table_next(&((LnvScene3D *)(uintptr_t)scene)->clips, &cursor, &h, &payload)) {
+        const LnvS3dClip_ *c = (const LnvS3dClip_ *)payload;
+        if (!c->playing || c->clock != clock) continue;
+        if (!c->shown) return true;
+        if (c->duration_sec <= 0.0) continue;
+        if (c->loop || (c->speed < 0.0f ? c->elapsed_sec > 0.0 : c->elapsed_sec < c->duration_sec)) return true;
+    }
+    return false;
 }

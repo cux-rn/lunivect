@@ -9,6 +9,9 @@
 #include "lunivect/core/containers.h"
 #include "lunivect/core/memory.h"
 #include "lunivect/core/overflow.h"
+#include "lunivect/core/time.h"
+
+#include "../core/watch.h"
 
 #include <float.h>
 #include <math.h>
@@ -410,6 +413,25 @@ struct LnvR3dFrame {
     bool shadow_only_limit_logged;
 };
 
+/* The textures of one size and one number of samples; all zero: none. */
+typedef struct LnvR3dTargets_ {
+    uint32_t w;
+    uint32_t h;
+    uint32_t msaa;
+    int64_t used_ns;              /* lnv_time_now_ns of the last frame that was made in it */
+    LnvGpuTexture hdr_color;      /* 1x resolved HDR/SDR color texture (SAMPLED | RENDER_TARGET) */
+    LnvGpuTexture hdr_msaa_color; /* MSAA color attachment when msaa > 1 */
+    LnvGpuTexture depth_tex;      /* depth attachment matching msaa */
+    uint32_t bloom_w;             /* half of w and h; 0: no frame with bloom yet */
+    uint32_t bloom_h;
+    LnvGpuTexture bloom_a;        /* half-res HDR bloom extract / final blurred result */
+    LnvGpuTexture bloom_b;        /* half-res HDR bloom horizontal blur ping-pong */
+    LnvGpuTexture aa_ldr;         /* full-res RGBA8_UNORM pre-AA tone-mapped buffer; {0}: no frame with anti-aliasing yet */
+} LnvR3dTargets_;
+
+#define LNV_R3D_PARKED_TARGETS_ 2u
+#define LNV_R3D_TARGETS_KEPT_NS_ 2000000000ll
+
 struct LnvRender3D {
     LnvGpuDevice *device;
     LnvContext *ctx;
@@ -489,20 +511,12 @@ struct LnvRender3D {
     LnvGpuPipeline pipe_bloom_blur;
     LnvGpuComputePipeline pipe_part_step;
 
-    /* Cached offscreen scene & post-process targets (rebuilt only on size / MSAA / format change) */
-    uint32_t rt_w;
-    uint32_t rt_h;
-    uint32_t rt_msaa;
-    LnvGpuTexture hdr_color;      /* 1x resolved HDR/SDR color texture (SAMPLED | RENDER_TARGET) */
-    LnvGpuTexture hdr_msaa_color; /* MSAA color attachment when rt_msaa > 1 */
-    LnvGpuTexture depth_tex;      /* depth attachment matching rt_msaa */
-    uint32_t bloom_w;
-    uint32_t bloom_h;
-    LnvGpuTexture bloom_a;        /* half-res HDR bloom extract / final blurred result */
-    LnvGpuTexture bloom_b;        /* half-res HDR bloom horizontal blur ping-pong */
-    uint32_t aa_w;
-    uint32_t aa_h;
-    LnvGpuTexture aa_ldr;         /* full-res RGBA8_UNORM pre-AA tone-mapped buffer */
+    /* What a picture is made in before it is tone-mapped into the target. `rt` is the set of the last frame. Two more are kept for the
+     * other sizes that are drawn in turn (several views); see lnv_r3d_ensure_targets_ for how long. */
+    LnvR3dTargets_ rt;
+    LnvR3dTargets_ parked[LNV_R3D_PARKED_TARGETS_];
+
+    LnvWatch_ *watching; /* the scenes to be told when a mesh, a material or an environment changes (RFC-0024 section 5.4) */
 
     /* Pipeline caches */
     LnvVec pbr_pipes;    /* LnvR3dPipeEntry_ */
@@ -529,6 +543,10 @@ void lnv_r3d_pack_skin_joints_3x4_(const LnvMat4 *joints, uint32_t count, float 
 
 /* ---- Internal core helpers (r3d_core.c) ------------------------------------------------------ */
 LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa);
+/* For Ext::Viewport3D, which lets go of its texture: the set of that size goes too, and those that nobody has used for two seconds. */
+void lnv_r3d_release_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa);
+/* For Scene3D: `watch` is told of changes until lnv_watch_remove_, or until `r3d` is gone. */
+void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch);
 LnvResult lnv_r3d_get_pbr_pipeline_(LnvRender3D *r3d, const LnvR3dPipeKey_ *key, LnvGpuPipeline *out_pipe);
 LnvResult lnv_r3d_get_post_pipeline_(LnvRender3D *r3d, const LnvR3dPostPipeKey_ *key, LnvGpuPipeline *out_pipe);
 LnvResult lnv_r3d_recover_if_needed_(LnvRender3D *r3d);
@@ -555,10 +573,9 @@ void lnv_r3d_record_skybox_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const Ln
 /* ---- Internal Post-Processing & Particles helpers (r3d_post_particles.c) --------------------- */
 LnvResult lnv_r3d_pp_part_init_(LnvRender3D *r3d);
 void lnv_r3d_pp_part_shutdown_(LnvRender3D *r3d);
-void lnv_r3d_pp_part_destroy_targets_(LnvRender3D *r3d);
 void lnv_r3d_pp_part_mark_dirty_(LnvRender3D *r3d);
-LnvResult lnv_r3d_pp_ensure_bloom_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_h);
-LnvResult lnv_r3d_pp_ensure_aa_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_h);
+LnvResult lnv_r3d_pp_ensure_bloom_(LnvRender3D *r3d);
+LnvResult lnv_r3d_pp_ensure_aa_(LnvRender3D *r3d);
 void lnv_r3d_pp_record_bloom_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, float threshold, float radius);
 LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvGpuTexture dst_tex,
                                 LnvGpuFormat dst_format, bool dst_encode,

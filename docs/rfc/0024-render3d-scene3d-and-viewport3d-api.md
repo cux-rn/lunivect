@@ -824,7 +824,7 @@ void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 
 ### 5.4 场景没变就不画
 
-1. **视图自己知道**，应用不用叫 `invalidate`。场景被看着时，任何改变画面的调用都通知看它的视图：建、删、挪节点，父子关系，可见，网格、材质槽、骨骼、变形权重、灯、相机，动画步进动到的节点；`Render3D` 的 `lnv_r3d_mesh_update`、`lnv_r3d_material_update` 也算，删掉还在用的网格、材质、环境也算。值和原来一样的 `set_trs`、`set_visible`、`set_morph_weights` 不算。
+1. **视图自己知道**，应用不用叫 `invalidate`。场景被看着时，任何改变画面的调用都通知看它的视图：删、挪节点，父子关系，可见，网格、材质槽、骨骼、变形权重、灯、相机，动画步进动到的节点；`Render3D` 的 `lnv_r3d_mesh_update`、`lnv_r3d_material_update` 也算，删掉还在用的网格、材质、环境也算。值和原来一样的 `set_trs`、`set_visible`、`set_morph_weights` 不算。
 2. 是通知，不是要别人来问的计数：窗口闲着时没有人来问，按钮的回调里挪了一个节点，要有人叫醒窗口。通知只在两次画之间的第一次有事可做，以后的只看一个标记，一万个节点的动画不会因此变慢。
 3. 相机动了、大小变了、属性或配置变了、设备丢失、`renderMode` 是 `continuous`，也画。
 4. 在 `LNV_ANIM_CLOCK_UI` 上播放的片段由视图带着走：看得见时每一帧 `lnv_s3d_update_clock(scene, LNV_ANIM_CLOCK_UI, 界面的时间)`，播完就停，不再要下一帧。两个视图看一个场景也只走一次，因为时间相同。应用因此不用写每帧的回调；用别的时钟的片段照旧由应用步进。应用自己叫 `lnv_s3d_update` 时不要再用界面时钟，否则走两遍。

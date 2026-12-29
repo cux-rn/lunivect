@@ -9,7 +9,7 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [gpu](gpu.md) | `backend/gpu.h`, `gpu.h`, `gpu_d3d11.h`, `gpu_d3d12.h`, `gpu_gles3.h`, `gpu_metal.h`, `gpu_vulkan.h` | 111 |
 | [render2d](render2d.md) | `render2d.h`, `render2d_effects.h`, `render2d_particles.h`, `render2d_text.h` | 105 |
 | [render3d](render3d.md) | `render3d.h` | 30 |
-| [scene3d](scene3d.md) | `scene3d.h` | 32 |
+| [scene3d](scene3d.md) | `scene3d.h` | 34 |
 | [ext_model_import](ext_model_import.md) | `ext/model_import.h` | 5 |
 | [ext_svg](ext_svg.md) | `ext/svg.h` | 3 |
 | [text](text.md) | `text.h` | 38 |

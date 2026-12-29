@@ -801,12 +801,9 @@ float3 r3d_tonemap_agx(float3 val)
     return pow(saturate(y), 2.2);
 }
 
-float4 ps_tonemap(PostVSOut i) : SV_Target
+// From linear light to what the target holds, except the encoding of an _SRGB format.
+float3 r3d_grade(float3 col)
 {
-    float4 hdr = tex_hdr.Sample(smp_hdr, i.uv);
-    float3 bloom = (post1.y > 0.0) ? (tex_bloom.Sample(smp_hdr, i.uv).rgb * post1.y) : float3(0.0, 0.0, 0.0);
-    float3 col = (max(hdr.rgb, 0.0) + max(bloom, 0.0)) * post0.y;
-
     int tm = (int)(post0.x + 0.5);
     if (tm == 1)
     {
@@ -834,5 +831,25 @@ float4 ps_tonemap(PostVSOut i) : SV_Target
     {
         col = r3d_linear_to_srgb(col);
     }
-    return float4(col, saturate(hdr.a));
+    return col;
+}
+
+float4 ps_tonemap(PostVSOut i) : SV_Target
+{
+    float4 hdr = tex_hdr.Sample(smp_hdr, i.uv);
+    float3 bloom = (post1.y > 0.0) ? (tex_bloom.Sample(smp_hdr, i.uv).rgb * post1.y) : float3(0.0, 0.0, 0.0);
+    float a = saturate(hdr.a);
+    float3 body = max(hdr.rgb, 0.0);
+    // The picture is premultiplied. Tone mapping is not linear, so it is for the colour itself; the glow over what is transparent is
+    // light that is added there.
+    bool see_through = a < 0.998;
+    if (see_through) body /= max(a, 1e-4);
+    float3 col = r3d_grade((body + max(bloom, 0.0)) * post0.y);
+    if (see_through)
+    {
+        float3 none = float3(0.0, 0.0, 0.0);
+        float3 glow = (post1.y > 0.0) ? max(r3d_grade(max(bloom, 0.0) * post0.y) - r3d_grade(none), 0.0) : none;
+        col = min(col * a + glow * (1.0 - a), 1.0);
+    }
+    return float4(col, a);
 }

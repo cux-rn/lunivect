@@ -519,6 +519,19 @@ Advance/set clips bound to `clock` using `time_ns` (matches Animation clock doma
 @thread owner thread of `r3d`
 @stability experimental
 
+#### `lnv_s3d_is_playing`
+
+```c
+LNV_API bool lnv_s3d_is_playing(const LnvScene3D *scene, LnvAnimClock clock);
+```
+
+Whether a clip that plays on `clock` still has something to run: whether lnv_s3d_update_clock has to be called again. A clip that has
+ended and holds its last values (`fill_mode`) has not.
+@return Whether there is one; false for NULL and on another thread.
+@ownership Borrows `scene`.
+@thread owner thread of `r3d`
+@stability experimental
+
 #### `lnv_s3d_submit`
 
 ```c
@@ -553,6 +566,18 @@ LNV_API LnvResult lnv_s3d_asset_root(const LnvScene3D *scene, LnvS3dAsset asset,
 
 Query the root node of an imported `asset`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership Borrows `scene`.
+@thread owner thread of `r3d`
+@stability experimental
+
+#### `lnv_s3d_bounds`
+
+```c
+LNV_API LnvResult lnv_s3d_bounds(LnvScene3D *scene, LnvR3dBounds *out_world_bounds);
+```
+
+What all visible meshes of the scene fit into, in the space of the scene: for a camera that shows all of it.
+@return LNV_OK, LNV_ERR_NOT_FOUND (no visible mesh; the box is zeroed), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD.
 @ownership Borrows `scene`.
 @thread owner thread of `r3d`
 @stability experimental

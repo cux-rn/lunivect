@@ -31,6 +31,7 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
     LnvGpuTextureDesc td;
     const LnvGpuFormatInfo *finfo;
     uint32_t vx, vy, vw, vh;
+    float clear_alpha;
     float aspect;
     LnvMat4 proj;
     LnvR3dFrame *f;
@@ -140,11 +141,21 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
     f->target_format = td.format;
     f->target_encode = target->encoding == LNV_GPU_ENCODING_EXTENDED_SRGB ||
                        (!finfo->srgb && td.format != LNV_GPU_FORMAT_RGBA16_FLOAT && td.format != LNV_GPU_FORMAT_RGBA32_FLOAT);
+    /* The picture is made and stored premultiplied, and the clear colour is not. */
     f->clear_stored = target->clear_color;
     if (f->target_encode) {
         f->clear_stored.r = lnv_linear_to_srgb(lnv_clampf(target->clear_color.r, 0.0f, 1.0f));
         f->clear_stored.g = lnv_linear_to_srgb(lnv_clampf(target->clear_color.g, 0.0f, 1.0f));
         f->clear_stored.b = lnv_linear_to_srgb(lnv_clampf(target->clear_color.b, 0.0f, 1.0f));
+    }
+    clear_alpha = lnv_clampf(target->clear_color.a, 0.0f, 1.0f);
+    if (clear_alpha < 1.0f) {
+        f->clear_stored.r *= clear_alpha;
+        f->clear_stored.g *= clear_alpha;
+        f->clear_stored.b *= clear_alpha;
+        f->target.clear_color.r *= clear_alpha;
+        f->target.clear_color.g *= clear_alpha;
+        f->target.clear_color.b *= clear_alpha;
     }
     f->vp_x = vx;
     f->vp_y = vy;
@@ -1280,21 +1291,21 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
 
         memset(&ca, 0, sizeof(ca));
         if (frame->msaa_samples > 1u) {
-            ca.texture = r3d->hdr_msaa_color;
-            ca.resolve_texture = r3d->hdr_color;
+            ca.texture = r3d->rt.hdr_msaa_color;
+            ca.resolve_texture = r3d->rt.hdr_color;
             ca.store = LNV_GPU_STORE_DONT_CARE;
         } else {
-            ca.texture = r3d->hdr_color;
+            ca.texture = r3d->rt.hdr_color;
             ca.store = LNV_GPU_STORE_STORE;
         }
         ca.load = LNV_GPU_LOAD_CLEAR;
-        ca.clear[0] = frame->target.clear_color.r;
+        ca.clear[0] = frame->target.clear_color.r; /* premultiplied by lnv_r3d_begin */
         ca.clear[1] = frame->target.clear_color.g;
         ca.clear[2] = frame->target.clear_color.b;
         ca.clear[3] = frame->target.clear_color.a;
 
         memset(&dsa, 0, sizeof(dsa));
-        dsa.texture = r3d->depth_tex;
+        dsa.texture = r3d->rt.depth_tex;
         dsa.depth_load = LNV_GPU_LOAD_CLEAR;
         dsa.depth_store = LNV_GPU_STORE_DONT_CARE;
         dsa.clear_depth = r3d->caps.reverse_z_active ? 0.0f : 1.0f;
@@ -1439,12 +1450,12 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
         bool encode_srgb = aa_on || frame->target_encode;
 
         if (bloom_on) {
-            r = lnv_r3d_pp_ensure_bloom_(r3d, frame->vp_w, frame->vp_h);
+            r = lnv_r3d_pp_ensure_bloom_(r3d);
             if (r != LNV_OK) goto fail;
             lnv_r3d_pp_record_bloom_(r3d, use_cmd, pp->bloom_threshold, pp->bloom_radius);
         }
         if (aa_on) {
-            r = lnv_r3d_pp_ensure_aa_(r3d, frame->vp_w, frame->vp_h);
+            r = lnv_r3d_pp_ensure_aa_(r3d);
             if (r != LNV_OK) goto fail;
         }
 
@@ -1476,7 +1487,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
 
         memset(&ca, 0, sizeof(ca));
         if (aa_on) {
-            ca.texture = r3d->aa_ldr;
+            ca.texture = r3d->rt.aa_ldr;
             ca.load = LNV_GPU_LOAD_DONT_CARE;
             ca.store = LNV_GPU_STORE_STORE;
         } else {
@@ -1514,11 +1525,11 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
 
         memset(bg1, 0, sizeof(bg1));
         bg1[0].binding = 0u;
-        bg1[0].texture = r3d->hdr_color;
+        bg1[0].texture = r3d->rt.hdr_color;
         bg1[1].binding = 1u;
         bg1[1].sampler = r3d->clamp_sampler;
         bg1[2].binding = 2u;
-        bg1[2].texture = bloom_on ? r3d->bloom_a : r3d->default_black;
+        bg1[2].texture = bloom_on ? r3d->rt.bloom_a : r3d->default_black;
         bgd.entries = bg1;
         bgd.entry_count = 3u;
         lnv_gpu_cmd_set_bind_group(use_cmd, 1u, &bgd);

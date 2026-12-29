@@ -25,7 +25,7 @@
   - [Module platform](#module-platform) (127 functions, 68 types)
   - [Module render2d](#module-render2d) (105 functions, 58 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
-  - [Module scene3d](#module-scene3d) (32 functions, 13 types)
+  - [Module scene3d](#module-scene3d) (34 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
   - [Module ui](#module-ui) (381 functions, 178 types)
 
@@ -2230,9 +2230,11 @@ LNV_API LnvResult lnv_s3d_clip_stop(LnvScene3D *scene, LnvS3dClip clip);;
 LNV_API LnvResult lnv_s3d_clip_sample(LnvScene3D *scene, LnvS3dClip clip, double time_sec, float blend_weight);;
 LNV_API LnvResult lnv_s3d_update(LnvScene3D *scene, double dt_sec);;
 LNV_API LnvResult lnv_s3d_update_clock(LnvScene3D *scene, LnvAnimClock clock, int64_t time_ns);;
+LNV_API bool lnv_s3d_is_playing(const LnvScene3D *scene, LnvAnimClock clock);;
 LNV_API LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame);;
 LNV_API LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNode camera_node_or_zero, const LnvR3dCamera *override_camera, LnvGpuCommandBuffer *cmd);;
 LNV_API LnvResult lnv_s3d_asset_root(const LnvScene3D *scene, LnvS3dAsset asset, LnvS3dNode *out_root);;
+LNV_API LnvResult lnv_s3d_bounds(LnvScene3D *scene, LnvR3dBounds *out_world_bounds);;
 LNV_API LnvResult lnv_s3d_asset_bounds(LnvScene3D *scene, LnvS3dAsset asset, LnvR3dBounds *out_world_bounds);;
 LNV_API LnvResult lnv_s3d_asset_clip_count(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t *out_count);;
 LNV_API LnvResult lnv_s3d_asset_clip_at(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t index, LnvS3dClip *out_clip);;

@@ -96,7 +96,7 @@ float4 ps_aa(PpVSOut i) : SV_Target
     float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
     float lRange = lMax - lMin;
 
-    float3 out_col = cM.rgb;
+    float4 out_col = cM;
     if (lRange >= max(0.0312, lMax * 0.125))
     {
         float3 cNW = tex_pp_src.Sample(smp_pp, i.uv + float2(-t.x, -t.y)).rgb;
@@ -122,14 +122,16 @@ float4 ps_aa(PpVSOut i) : SV_Target
         float sub_blend = (-2.0 * sub + 3.0) * (sub * sub);
         float blend = sub_blend * sub_blend * 0.75;
 
-        out_col = tex_pp_src.Sample(smp_pp, i.uv + perp * blend).rgb;
+        out_col = tex_pp_src.Sample(smp_pp, i.uv + perp * blend);
     }
 
     if (pp_p0.w > 0.5)
     {
-        out_col = pp_srgb_to_linear(out_col);
+        // Premultiplied, and the curve is for the colour itself.
+        float a = (out_col.a < 0.998) ? max(out_col.a, 1e-4) : 1.0;
+        out_col.rgb = pp_srgb_to_linear(out_col.rgb / a) * a;
     }
-    return float4(out_col, cM.a);
+    return out_col;
 }
 
 // ---- 3D Particle System (Phase 6e: Compute Simulation + Dual-Path Instanced Billboards) --------

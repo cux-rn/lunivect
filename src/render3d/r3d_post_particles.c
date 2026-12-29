@@ -49,7 +49,7 @@ static LnvResult r3d_create_pp_pipe_(LnvRender3D *r3d, LnvGpuShader ps, LnvGpuFo
     ct.format = fmt;
     if (alpha_blend) {
         ct.blend.enabled = true;
-        ct.blend.src_color = LNV_GPU_BLEND_SRC_ALPHA;
+        ct.blend.src_color = LNV_GPU_BLEND_ONE;
         ct.blend.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
         ct.blend.color_op = LNV_GPU_BLEND_OP_ADD;
         ct.blend.src_alpha = LNV_GPU_BLEND_ONE;
@@ -136,21 +136,6 @@ LnvResult lnv_r3d_pp_part_init_(LnvRender3D *r3d)
     return LNV_OK;
 }
 
-void lnv_r3d_pp_part_destroy_targets_(LnvRender3D *r3d)
-{
-    LnvGpuTexture zero = {0};
-    lnv_gpu_texture_destroy(r3d->device, r3d->bloom_a);
-    lnv_gpu_texture_destroy(r3d->device, r3d->bloom_b);
-    lnv_gpu_texture_destroy(r3d->device, r3d->aa_ldr);
-    r3d->bloom_a = zero;
-    r3d->bloom_b = zero;
-    r3d->aa_ldr = zero;
-    r3d->bloom_w = 0u;
-    r3d->bloom_h = 0u;
-    r3d->aa_w = 0u;
-    r3d->aa_h = 0u;
-}
-
 void lnv_r3d_pp_part_shutdown_(LnvRender3D *r3d)
 {
     uint32_t cursor = 0u;
@@ -175,7 +160,6 @@ void lnv_r3d_pp_part_shutdown_(LnvRender3D *r3d)
     lnv_vec_destroy(&r3d->part_pipes);
     lnv_vec_destroy(&r3d->frame.particle_draws);
 
-    lnv_r3d_pp_part_destroy_targets_(r3d);
     lnv_gpu_compute_pipeline_destroy(r3d->device, r3d->pipe_part_step);
     lnv_gpu_pipeline_destroy(r3d->device, r3d->pipe_bloom_extract);
     lnv_gpu_pipeline_destroy(r3d->device, r3d->pipe_bloom_blur);
@@ -205,71 +189,53 @@ void lnv_r3d_pp_part_mark_dirty_(LnvRender3D *r3d)
 
 /* ==== Post-Processing (Bloom + FXAA / SMAA) =================================================== */
 
-LnvResult lnv_r3d_pp_ensure_bloom_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_h)
+/* Both for the set of lnv_r3d_ensure_targets_, which frees them with the rest of it. */
+LnvResult lnv_r3d_pp_ensure_bloom_(LnvRender3D *r3d)
 {
-    uint32_t bw = vp_w > 1u ? (vp_w >> 1) : 1u;
-    uint32_t bh = vp_h > 1u ? (vp_h >> 1) : 1u;
+    LnvR3dTargets_ *t = &r3d->rt;
     LnvGpuTextureDesc td;
-    LnvGpuTexture zero = {0};
     LnvResult r;
-    if (r3d->bloom_a.id != 0u && r3d->bloom_b.id != 0u && r3d->bloom_w == bw && r3d->bloom_h == bh) {
-        return LNV_OK;
-    }
-    lnv_gpu_texture_destroy(r3d->device, r3d->bloom_a);
-    lnv_gpu_texture_destroy(r3d->device, r3d->bloom_b);
-    r3d->bloom_a = zero;
-    r3d->bloom_b = zero;
-    r3d->bloom_w = 0u;
-    r3d->bloom_h = 0u;
+    if (t->bloom_w != 0u) return LNV_OK;
 
     memset(&td, 0, sizeof(td));
     td.size = (uint32_t)sizeof(td);
     td.format = r3d->caps.hdr_format;
-    td.width = bw;
-    td.height = bh;
+    td.width = t->w > 1u ? (t->w >> 1) : 1u;
+    td.height = t->h > 1u ? (t->h >> 1) : 1u;
     td.mip_levels = 1u;
     td.sample_count = 1u;
     td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
     td.debug_name = "r3d-bloom-a";
-    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->bloom_a);
+    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &t->bloom_a);
     if (r != LNV_OK) return r;
     td.debug_name = "r3d-bloom-b";
-    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->bloom_b);
+    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &t->bloom_b);
     if (r != LNV_OK) {
-        lnv_gpu_texture_destroy(r3d->device, r3d->bloom_a);
-        r3d->bloom_a = zero;
+        LnvGpuTexture zero = {0};
+        lnv_gpu_texture_destroy(r3d->device, t->bloom_a);
+        t->bloom_a = zero;
         return r;
     }
-    r3d->bloom_w = bw;
-    r3d->bloom_h = bh;
+    t->bloom_w = td.width;
+    t->bloom_h = td.height;
     return LNV_OK;
 }
 
-LnvResult lnv_r3d_pp_ensure_aa_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_h)
+LnvResult lnv_r3d_pp_ensure_aa_(LnvRender3D *r3d)
 {
     LnvGpuTextureDesc td;
-    LnvGpuTexture zero = {0};
-    LnvResult r;
-    if (r3d->aa_ldr.id != 0u && r3d->aa_w == vp_w && r3d->aa_h == vp_h) return LNV_OK;
-    lnv_gpu_texture_destroy(r3d->device, r3d->aa_ldr);
-    r3d->aa_ldr = zero;
-    r3d->aa_w = 0u;
-    r3d->aa_h = 0u;
+    if (r3d->rt.aa_ldr.id != 0u) return LNV_OK;
 
     memset(&td, 0, sizeof(td));
     td.size = (uint32_t)sizeof(td);
     td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
-    td.width = vp_w;
-    td.height = vp_h;
+    td.width = r3d->rt.w;
+    td.height = r3d->rt.h;
     td.mip_levels = 1u;
     td.sample_count = 1u;
     td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
     td.debug_name = "r3d-aa-ldr";
-    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->aa_ldr);
-    if (r != LNV_OK) return r;
-    r3d->aa_w = vp_w;
-    r3d->aa_h = vp_h;
-    return LNV_OK;
+    return lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->rt.aa_ldr);
 }
 
 static void r3d_record_pp_pass_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvGpuPipeline pipe,
@@ -316,31 +282,31 @@ void lnv_r3d_pp_record_bloom_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, float 
     LnvR3dPpUbo_ ubo;
     LnvColor zero_c = {0.0f, 0.0f, 0.0f, 0.0f};
     float r_scale = radius > 0.0f ? radius : 1.0f;
-    float inv_bw = 1.0f / (float)r3d->bloom_w;
-    float inv_bh = 1.0f / (float)r3d->bloom_h;
+    float inv_bw = 1.0f / (float)r3d->rt.bloom_w;
+    float inv_bh = 1.0f / (float)r3d->rt.bloom_h;
 
     /* 1. Extract bright pixels (4-tap box downsample from hdr_color -> bloom_a). */
     memset(&ubo, 0, sizeof(ubo));
-    ubo.pp_p0[0] = 1.0f / (float)r3d->rt_w;
-    ubo.pp_p0[1] = 1.0f / (float)r3d->rt_h;
+    ubo.pp_p0[0] = 1.0f / (float)r3d->rt.w;
+    ubo.pp_p0[1] = 1.0f / (float)r3d->rt.h;
     ubo.pp_p0[2] = threshold >= 0.0f ? threshold : 1.0f;
     ubo.pp_p0[3] = 0.25f;
     ubo.pp_uv[2] = 1.0f;
     ubo.pp_uv[3] = 1.0f;
-    r3d_record_pp_pass_(r3d, cmd, r3d->pipe_bloom_extract, r3d->bloom_a, LNV_GPU_LOAD_DONT_CARE, zero_c,
-                        0u, 0u, r3d->bloom_w, r3d->bloom_h, &ubo, r3d->hdr_color);
+    r3d_record_pp_pass_(r3d, cmd, r3d->pipe_bloom_extract, r3d->rt.bloom_a, LNV_GPU_LOAD_DONT_CARE, zero_c,
+                        0u, 0u, r3d->rt.bloom_w, r3d->rt.bloom_h, &ubo, r3d->rt.hdr_color);
 
     /* 2. Horizontal 9-tap Gaussian blur (bloom_a -> bloom_b). */
     ubo.pp_p0[0] = inv_bw * r_scale;
     ubo.pp_p0[1] = 0.0f;
-    r3d_record_pp_pass_(r3d, cmd, r3d->pipe_bloom_blur, r3d->bloom_b, LNV_GPU_LOAD_DONT_CARE, zero_c,
-                        0u, 0u, r3d->bloom_w, r3d->bloom_h, &ubo, r3d->bloom_a);
+    r3d_record_pp_pass_(r3d, cmd, r3d->pipe_bloom_blur, r3d->rt.bloom_b, LNV_GPU_LOAD_DONT_CARE, zero_c,
+                        0u, 0u, r3d->rt.bloom_w, r3d->rt.bloom_h, &ubo, r3d->rt.bloom_a);
 
     /* 3. Vertical 9-tap Gaussian blur (bloom_b -> bloom_a). */
     ubo.pp_p0[0] = 0.0f;
     ubo.pp_p0[1] = inv_bh * r_scale;
-    r3d_record_pp_pass_(r3d, cmd, r3d->pipe_bloom_blur, r3d->bloom_a, LNV_GPU_LOAD_DONT_CARE, zero_c,
-                        0u, 0u, r3d->bloom_w, r3d->bloom_h, &ubo, r3d->bloom_b);
+    r3d_record_pp_pass_(r3d, cmd, r3d->pipe_bloom_blur, r3d->rt.bloom_a, LNV_GPU_LOAD_DONT_CARE, zero_c,
+                        0u, 0u, r3d->rt.bloom_w, r3d->rt.bloom_h, &ubo, r3d->rt.bloom_b);
 }
 
 static LnvResult r3d_get_aa_pipeline_(LnvRender3D *r3d, const LnvR3dAaPipeKey_ *key, LnvGpuPipeline *out_pipe)
@@ -394,7 +360,7 @@ LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvG
     ubo.pp_uv[2] = 1.0f;
     ubo.pp_uv[3] = 1.0f;
 
-    r3d_record_pp_pass_(r3d, cmd, pipe, dst_tex, load_op, clear_color, vx, vy, vw, vh, &ubo, r3d->aa_ldr);
+    r3d_record_pp_pass_(r3d, cmd, pipe, dst_tex, load_op, clear_color, vx, vy, vw, vh, &ubo, r3d->rt.aa_ldr);
     return LNV_OK;
 }
 
