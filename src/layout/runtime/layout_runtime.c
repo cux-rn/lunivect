@@ -3625,10 +3625,11 @@ static LnvResult machine_bind_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, 
 {
     const LnvlSemaDoc *sd = in->source_doc->sema;
     const LnvlSemaMachInput *si = &sd->mach_inputs[sd->machines[in->machine->idx].input_start + input];
-    const bool once = si->is_bind != 0u && sd->bcods[si->val_or_bcod].mode == LNVL_BIND_MODE_ONETIME;
     LnvLayoutBindSlot_ *s = NULL;
     LnvResult r;
-    if (si->kind == LNVL_MACH_INPUT_TRIGGER) return LNV_OK;
+    bool once;
+    if (si->kind == LNVL_MACH_INPUT_TRIGGER) return LNV_OK; /* it has a name, not a value */
+    once = si->is_bind != 0u && sd->bcods[si->val_or_bcod].mode == LNVL_BIND_MODE_ONETIME;
     r = bind_slot_alloc_(inst, in, &s);
     if (r != LNV_OK) return r;
     s->kind = si->is_bind != 0u ? LNV_LAYOUT_BIND_KIND_PROP

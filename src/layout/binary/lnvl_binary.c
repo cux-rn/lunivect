@@ -1173,7 +1173,7 @@ bool lnvl_binary_machines_(MachRd_ *M)
             LnvlSemaMachInput in;
             if (!br_u8_(&M->R, &in.kind) || !br_u8_(&M->R, &in.is_bind) || !br_u32_(&M->R, &in.sym_prop) || !br_u32_(&M->R, &in.val_or_bcod)) return false;
             if (in.kind > LNVL_MACH_INPUT_TRIGGER || in.is_bind > 1u) return false;
-            if (in.kind == LNVL_MACH_INPUT_TRIGGER ? (in.val_or_bcod == 0u || !valid_str_idx_(doc, in.val_or_bcod))
+            if (in.kind == LNVL_MACH_INPUT_TRIGGER ? (in.is_bind != 0u || in.val_or_bcod == 0u || !valid_str_idx_(doc, in.val_or_bcod))
                                                    : in.val_or_bcod >= (in.is_bind != 0u ? doc->bcod_count : doc->val_count)) return false;
             if (in.kind == LNVL_MACH_INPUT_VALUE && (in.sym_prop >= doc->sym_count || doc->syms[in.sym_prop].kind != LNVL_SYM_PROP)) return false;
             if (!mrd_kept_(M, lnvl_sema_doc_push_mach_input_(doc, &in))) return false;

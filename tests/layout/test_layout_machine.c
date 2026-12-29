@@ -1540,6 +1540,39 @@ static void test_lm_exchanged_inputs(void)
     }
 }
 
+/* A trigger has a name and no binding: a file that says otherwise has the number of the name where the number of a binding would be. */
+static void test_lm_trigger_with_a_binding(void)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    uint32_t round, i;
+    for (round = 0u; round < 2u; ++round) { /* as it was; changed */
+        LmFx_ f;
+        LnvlCst *cst = NULL;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        uint8_t *bytes = NULL;
+        size_t len = 0u;
+        uint32_t triggers = 0u;
+        LNV_REQUIRE(lnvl_parse(al, LM_PULL, strlen(LM_PULL), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+        LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &doc, &diags) == LNV_OK && doc != NULL);
+        for (i = 0u; i < doc->mach_input_count; ++i) {
+            if (doc->mach_inputs[i].kind != LNVL_MACH_INPUT_TRIGGER) continue;
+            LNV_CHECK_EQ_INT(doc->mach_inputs[i].is_bind, 0);
+            doc->mach_inputs[i].is_bind = (uint8_t)round;
+            triggers++;
+        }
+        LNV_CHECK(triggers > 0u);
+        LNV_REQUIRE(lnvl_binary_encode(doc, false, al, &bytes, &len) == LNV_OK);
+        LNV_REQUIRE(lm_open_(&f, true));
+        LNV_CHECK_EQ_INT(lnv_layout_load_binary(f.ctx, bytes, len, NULL, &f.doc, NULL), round == 0u ? LNV_OK : LNV_ERR_INVALID_DATA);
+        lm_close_(&f);
+        lnv_free(al, bytes, len, 1u);
+        lnvl_sema_diag_list_destroy(diags);
+        lnvl_sema_doc_destroy(doc);
+        lnvl_cst_destroy(cst);
+    }
+}
+
 /* What the control changes itself no state can have. The compiler says so before the program runs, for the same properties. */
 static void test_lm_what_the_user_changes(void)
 {
@@ -1716,6 +1749,7 @@ LNV_TEST_SUITE(layout_machine) = {
     { "layout.runtime.machine.the_application_takes_over", test_lm_the_application_takes_over },
     { "layout.runtime.machine.changed_file", test_lm_changed_file },
     { "layout.runtime.machine.exchanged_inputs", test_lm_exchanged_inputs },
+    { "layout.runtime.machine.trigger_with_a_binding", test_lm_trigger_with_a_binding },
     { "layout.runtime.machine.what_the_user_changes", test_lm_what_the_user_changes },
     { "layout.runtime.machine.two_uis", test_lm_two_uis },
     { "layout.runtime.machine.no_such_property", test_lm_no_such_property },
