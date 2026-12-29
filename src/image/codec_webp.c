@@ -404,7 +404,8 @@ static LnvResult lnv_webp_decode_still_(LnvContext *ctx, const char *fn, const v
                     }
                     if (r == LNV_OK) {
                         memset(px, 0, bytes);
-                        lnv_image_composite_rgba8_(px, info.width, sub_px, fx, fy, fw, fh, true);
+                        /* As the animation does it, also where nothing can be seen (KI-2256). */
+                        lnv_image_composite_rgba8_(px, info.width, sub_px, fx, fy, fw, fh, (ap[15] & 2u) != 0u);
                     }
                 }
             }
