@@ -25,7 +25,6 @@
 #define LNV_V3D_GLIDE_END 6.0f                         /* DIP per second: too slow to be seen */
 #define LNV_V3D_STALE_NS (250 * LNV_NS_PER_MS)         /* without a frame for so long nobody sees a glide end */
 #define LNV_V3D_RESIZE_NS (100 * LNV_NS_PER_MS)        /* no new texture before that */
-#define LNV_V3D_IDLE_NS (2000 * LNV_NS_PER_MS)         /* not drawn again for so long: only the picture stays */
 #define LNV_V3D_UNSEEN INT64_MIN                       /* the first frame of a movement is yet to come */
 #define LNV_V3D_FIT_ROOM 1.05f
 #define LNV_V3D_KEY_KP_MINUS LNV_KEY_FROM_SCANCODE(86u)

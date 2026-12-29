@@ -23,6 +23,10 @@ typedef enum LnvV3dStart_ {
     LNV_V3D_START_CAMERA_
 } LnvV3dStart_;
 
+/* Not drawn again for so long: only the picture stays. The next one is made in targets that are new, and with Direct3D 12 that costs a
+ * frame (6 ms at 2560 x 1440 with 4 samples, RFC-0024 section 5.5): nobody shall meet that between two turns of the hand. */
+#define LNV_V3D_IDLE_NS (10 * LNV_NS_PER_SEC)
+
 typedef enum LnvV3dMotion_ { LNV_V3D_RESTS_ = 0, LNV_V3D_GOES_, LNV_V3D_GLIDES_ } LnvV3dMotion_;
 typedef enum LnvV3dHand_ { LNV_V3D_HAND_NONE_ = 0, LNV_V3D_HAND_TURNS_, LNV_V3D_HAND_PANS_ } LnvV3dHand_;
 

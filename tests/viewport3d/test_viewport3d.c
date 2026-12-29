@@ -24,6 +24,7 @@
 enum { VT_W = 240, VT_H = 160, VT_PITCH = 1024 };
 #define VT_PI 3.14159265358979f
 #define VT_MS LNV_NS_PER_MS
+#define VT_IDLE ((int)(LNV_V3D_IDLE_NS / VT_MS))
 
 typedef struct VtFx_ {
     LnvTrackingAllocator track;
@@ -1222,7 +1223,7 @@ static bool vt_has_targets(uint32_t w)
     return has;
 }
 
-/* In view, and nothing moves: after two seconds only the picture itself is left, without another frame, and the next one is right. */
+/* In view, and nothing moves: after VT_IDLE only the picture itself is left, without another frame, and the next one is right. */
 static void test_v3d_rests(void)
 {
     const LnvViewport3DState_ *st;
@@ -1240,8 +1241,8 @@ static void test_v3d_rests(void)
     st = vt_state(vt.view);
     picture = st->texture.id;
     LNV_CHECK(vt_has_targets(200u) && vt.r3d->csm_depth.id != 0u && picture != 0u);
-    LNV_CHECK(!lnv_ui_needs_frame(vt.ui, &due) && due <= vt.now_ns + 2000 * VT_MS);
-    LNV_CHECK_OK(vt_update(1900));
+    LNV_CHECK(!lnv_ui_needs_frame(vt.ui, &due) && due <= vt.now_ns + VT_IDLE * VT_MS);
+    LNV_CHECK_OK(vt_update(VT_IDLE - 100));
     LNV_CHECK(vt_has_targets(200u));
     LNV_CHECK_OK(vt_update(110));
     LNV_CHECK(!vt_has_targets(200u) && vt.r3d->csm_depth.id == 0u);
@@ -1260,7 +1261,7 @@ static void test_v3d_rests(void)
     LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, vt.view, &o, false));
     vt_frame(16);                                                    /* in the same targets, with the same shadow map */
     LNV_CHECK(vt.drawn == 3u && vt_red(120, 60));
-    LNV_CHECK_OK(vt_update(2010));                                   /* and again */
+    LNV_CHECK_OK(vt_update(VT_IDLE + 10));                           /* and again */
     LNV_CHECK(!vt_has_targets(200u) && vt.r3d->csm_depth.id == 0u);
     LNV_CHECK_OK(vt_draw());
     vt_close();
@@ -1275,14 +1276,14 @@ static void test_v3d_rests_not_while_it_moves(void)
     if (!vt_open()) { vt_close(); return; }
     vt_frame(0);
     made = vt.r3d->rt.hdr_color.id;
-    for (i = 0; i < 50; ++i) {                                       /* five seconds */
+    for (i = 0; i < 50; ++i) {                                       /* longer than that */
         o = vt_orbit();
         o.yaw_rad += 0.01f;
         LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, vt.view, &o, false));
-        vt_frame(100);
+        vt_frame(VT_IDLE / 20);
         LNV_CHECK_EQ_U64(vt.r3d->rt.hdr_color.id, made);
     }
-    LNV_CHECK_OK(vt_update(1950));
+    LNV_CHECK_OK(vt_update(VT_IDLE - 50));
     LNV_CHECK(vt_has_targets(200u));
     LNV_CHECK_OK(vt_update(60));
     LNV_CHECK(!vt_has_targets(200u));
@@ -1295,7 +1296,7 @@ static void test_v3d_rests_not_while_it_moves(void)
     LNV_CHECK(vt_settle() <= 8);
     LNV_CHECK(vt_state(vt.view)->w == 120u && vt_red(80, 60));
     for (i = 0; i < (int)LNV_R3D_PARKED_TARGETS_; ++i) vt.r3d->parked[i].used_ns -= LNV_R3D_TARGETS_KEPT_NS_;   /* that goes by the clock on the wall */
-    LNV_CHECK_OK(vt_update(2010));
+    LNV_CHECK_OK(vt_update(VT_IDLE + 10));
     LNV_CHECK(!vt_has_targets(120u) && !vt_has_targets(160u));
     LNV_CHECK_OK(vt_draw());
     vt_close();
@@ -1319,7 +1320,7 @@ static void test_v3d_rests_with_another(void)
         LNV_CHECK_OK(lnv_viewport3d_get_orbit(vt.ui, second, &o));
         o.yaw_rad += 0.01f;
         LNV_CHECK_OK(lnv_viewport3d_set_orbit(vt.ui, second, &o, false));
-        LNV_CHECK_OK(vt_update(100));                                /* in one of these the others go to rest */
+        LNV_CHECK_OK(vt_update(VT_IDLE / 20));                       /* in one of these the others go to rest */
         LNV_CHECK(vt_has_targets(100u));
         LNV_CHECK_OK(vt_draw());
     }
@@ -1327,7 +1328,7 @@ static void test_v3d_rests_with_another(void)
     lnv_node_destroy(vt.ui, vt.view);                                /* it was not the last that was drawn */
     LNV_CHECK_OK(vt_update(16));
     LNV_CHECK(vt_has_targets(100u));
-    LNV_CHECK_OK(vt_update(2000));
+    LNV_CHECK_OK(vt_update(VT_IDLE));
     LNV_CHECK(!vt_has_targets(100u));
     LNV_CHECK_OK(vt_draw());
     LNV_CHECK(vt_red(160, 40));
