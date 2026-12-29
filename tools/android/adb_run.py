@@ -28,7 +28,9 @@ Host environment read by the script (NOT forwarded to the device unless noted):
   LNV_GOLDEN_FONT_PATH       host bundled font -> pushed to assets/fonts/IBMPlexSans-Regular.ttf (not forwarded)
   LNV_LAYOUT_TEST_FONT_PATH  host bundled font -> pushed to assets/fonts/IBMPlexSans-Regular.ttf (not forwarded)
   LNV_BENCH_FONT_PATH        host bundled font -> pushed to assets/fonts/IBMPlexSans-Regular.ttf (not forwarded)
-  LNV_IMAGE_TEST_DATA        legacy Image test data -> pushed to assets/image_data (forwarded for test_image.c)
+  LNV_IMAGE_TEST_DATA_DIR    host Image test data -> pushed to assets/image_data (not forwarded)
+  LNV_TEST_INSPECT_REF_PATH  host list of widgets -> pushed to assets/inspect/all_widgets_ref.txt (not forwarded)
+  LNV_TEST_INSPECT_FONT_PATH host bundled font -> pushed to assets/fonts/IBMPlexSans-Regular.ttf (not forwarded)
   LNV_ANDROID_LIBS           shared libraries the executable needs, separated by ';' (pushed into
                              <run_dir>/lib, LD_LIBRARY_PATH points there)
 
@@ -58,17 +60,15 @@ FIXED_ASSET_DIRS = {
     "LNV_GOLDEN_REF_DIR": f"{ASSETS_DIR}/golden_ref",
     "LNV_MEDIA_FIXTURES_DIR": f"{ASSETS_DIR}/media_fixtures",
     "LNV_LAYOUT_DEMO_DIR": f"{ASSETS_DIR}/layout_demo",
+    "LNV_IMAGE_TEST_DATA_DIR": f"{ASSETS_DIR}/image_data",
 }
 # Fixed read-only asset files matching Android CMake compile definitions (never forwarded).
 FIXED_ASSET_FILES = {
     "LNV_GOLDEN_FONT_PATH": f"{ASSETS_DIR}/fonts/IBMPlexSans-Regular.ttf",
     "LNV_LAYOUT_TEST_FONT_PATH": f"{ASSETS_DIR}/fonts/IBMPlexSans-Regular.ttf",
     "LNV_BENCH_FONT_PATH": f"{ASSETS_DIR}/fonts/IBMPlexSans-Regular.ttf",
-}
-# Legacy asset directory read via getenv() by untouched tests/image/test_image.c: pushed into the
-# shared read-only assets tree and forwarded to the device executable.
-FORWARDED_ASSET_DIRS = {
-    "LNV_IMAGE_TEST_DATA": f"{ASSETS_DIR}/image_data",
+    "LNV_TEST_INSPECT_REF_PATH": f"{ASSETS_DIR}/inspect/all_widgets_ref.txt",
+    "LNV_TEST_INSPECT_FONT_PATH": f"{ASSETS_DIR}/fonts/IBMPlexSans-Regular.ttf",
 }
 # Relative writable Golden output directory compiled into Android binaries (resolved under run_dir).
 GOLDEN_OUT_REL = "./golden-out"
@@ -76,7 +76,6 @@ GOLDEN_OUT_REL = "./golden-out"
 TRANSLATED = (
     set(FIXED_ASSET_DIRS)
     | set(FIXED_ASSET_FILES)
-    | set(FORWARDED_ASSET_DIRS)
     | {"LNV_GOLDEN_OUT_DIR"}
 )
 
@@ -305,15 +304,6 @@ def run(exe, args):
                 if not os.path.isdir(host_dir):
                     raise AdbError(f"{var} directory not found on host: {host_dir}")
                 sync_asset_dir(host_dir, target, run_dir)
-
-        # Legacy asset directories still read via getenv() on device (e.g. LNV_IMAGE_TEST_DATA).
-        for var, target in FORWARDED_ASSET_DIRS.items():
-            host_dir = os.environ.get(var)
-            if host_dir:
-                if not os.path.isdir(host_dir):
-                    raise AdbError(f"{var} directory not found on host: {host_dir}")
-                sync_asset_dir(host_dir, target, run_dir)
-                env[var] = target
 
         # Fixed read-only asset files (never forwarded to device; deduplicated per host+target pair).
         pushed_files = set()

@@ -332,7 +332,7 @@ static void test_fetch_file_sandbox(void)
     (void)snprintf(dir, sizeof(dir), "lnv_img_sandbox_%lu", (unsigned long)GetCurrentProcessId());
     (void)CreateDirectoryA(dir, NULL);
 #else
-    (void)snprintf(dir, sizeof(dir), "/tmp/lnv_img_sandbox_%ld", (long)getpid());
+    (void)snprintf(dir, sizeof(dir), LNV_TEST_TEMP "/lnv_img_sandbox_%ld", (long)getpid());
     (void)mkdir(dir, 0700);
 #endif
     (void)snprintf(filepath, sizeof(filepath), "%s/cover.png", dir);
@@ -1588,7 +1588,7 @@ static void test_reg_fetch_file_tracking_alloc(void)
         (void)CreateDirectoryA(dir, NULL);
     }
 #else
-    (void)snprintf(dir, sizeof(dir), "/tmp/lnv_img_reg1_%ld", (long)getpid());
+    (void)snprintf(dir, sizeof(dir), LNV_TEST_TEMP "/lnv_img_reg1_%ld", (long)getpid());
     (void)mkdir(dir, 0700);
 #endif
     (void)snprintf(filepath, sizeof(filepath), "%s/t.png", dir);

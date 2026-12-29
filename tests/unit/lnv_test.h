@@ -47,6 +47,15 @@ int lnv_test_current_failed(void);
     } while (0)
 
 /* Each test file exports one suite table. */
+#if !defined(_WIN32)
+/* Where a test makes its own folder. Android has no "/tmp". */
+#  if defined(__ANDROID__)
+#    define LNV_TEST_TEMP "/data/local/tmp"
+#  else
+#    define LNV_TEST_TEMP "/tmp"
+#  endif
+#endif
+
 #define LNV_TEST_SUITE(name) const LnvTestCase lnv_suite_##name[]
 #define LNV_TEST_SUITE_COUNT(name) const size_t lnv_suite_##name##_count = sizeof(lnv_suite_##name) / sizeof(lnv_suite_##name[0])
 #define LNV_DECLARE_SUITE(name)                    \

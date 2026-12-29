@@ -298,7 +298,7 @@ static bool tfsw_remove_(const char *path)
 
 static bool tfsw_temp_dir_(char *out, size_t cap)
 {
-    char name[] = "/tmp/lnv-fsw-XXXXXX";
+    char name[] = LNV_TEST_TEMP "/lnv-fsw-XXXXXX";
     if (mkdtemp(name) == NULL) return false;
     return (size_t)snprintf(out, cap, "%s", name) < cap;
 }

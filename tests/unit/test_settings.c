@@ -41,7 +41,7 @@ static void st_make_temp_dir_(char *out, size_t cap, const char *tag)
     (void)snprintf(out, cap, "%slnv_settings_%s_%lu", base, tag, (unsigned long)GetCurrentProcessId());
     (void)CreateDirectoryA(out, NULL);
 #else
-    (void)snprintf(out, cap, "/tmp/lnv_settings_%s_%ld", tag, (long)getpid());
+    (void)snprintf(out, cap, LNV_TEST_TEMP "/lnv_settings_%s_%ld", tag, (long)getpid());
     (void)mkdir(out, 0700);
 #endif
 }
@@ -2506,6 +2506,10 @@ static void test_settings_pipes_and_special_files(void)
     int mode;
 
     LNV_REQUIRE(files_folder_begin(&f, "fifo"));
+    if (!files_can_make_pipe(f.path)) {
+        files_folder_end(&f);
+        return;
+    }
     (void)snprintf(p_fifo, sizeof(p_fifo), "%s/pipe.json", f.path);
     (void)snprintf(p_sym, sizeof(p_sym), "%s/sym.json", f.path);
     (void)snprintf(p_big, sizeof(p_big), "%s/big.json", f.path);

@@ -1119,8 +1119,14 @@ static void test_font_system_memory(void)
     LnvUi *ui;
     LnvAllocStats st;
     LnvFontCollectionDesc cd = lnv_font_collection_desc_default();
-    uint64_t start;
-    uint32_t i;
+#  if defined(__ANDROID__)
+    /* The font of the UI may need another one for one of the names. Its whole file is in memory then, and stays: 20 MB for Chinese. */
+    const uint64_t names = 64u * 1024u * 1024u;
+#  else
+    const uint64_t names = 4u * 1024u * 1024u;          /* the names in the font of the UI, and glyphs */
+#  endif
+    uint64_t start, kept[2];
+    uint32_t i, round;
     memset(&f, 0, sizeof(f));
     if (!pk_open_fonts(&f.ui, true, &cd)) return;
     ui = f.ui.ui;
@@ -1129,17 +1135,22 @@ static void test_font_system_memory(void)
     LNV_CHECK_OK(lnv_node_focus(ui, f.ui.node, LNV_FOCUS_TAB));
     lnv_tracking_allocator_stats(&f.ui.tr, &st);
     start = st.live_bytes;
-    pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
-    fp_wait(&f);
-    for (i = 0u; i < 6u; ++i) {
-        pk_key(&f.ui, LNV_KEY_PAGEDOWN, 0u);
+    for (round = 0u; round < 2u; ++round) {
+        pk_key(&f.ui, LNV_KEY_DOWN, LNV_MOD_ALT);
         fp_wait(&f);
+        for (i = 0u; i < 6u; ++i) {
+            pk_key(&f.ui, LNV_KEY_PAGEDOWN, 0u);
+            fp_wait(&f);
+        }
+        pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
+        pk_step(&f.ui);
+        pk_draw(&f.ui);
+        lnv_tracking_allocator_stats(&f.ui.tr, &st);
+        kept[round] = st.live_bytes > start ? st.live_bytes - start : 0u;
     }
-    pk_key(&f.ui, LNV_KEY_ESCAPE, 0u);
-    pk_step(&f.ui);
-    pk_draw(&f.ui);
-    lnv_tracking_allocator_stats(&f.ui.tr, &st);
-    LNV_CHECK(st.live_bytes < start + 4u * 1024u * 1024u);   /* the names in the font of the UI, and glyphs */
+    printf("  closed: %.1f MB more than before, and %.1f MB the second time\n", (double)kept[0] / 1e6, (double)kept[1] / 1e6);
+    LNV_CHECK(kept[0] < names);
+    LNV_CHECK(kept[1] < kept[0] + 1024u * 1024u);       /* no font that was only shown stays */
     pk_close(&f.ui);
 #endif
 }

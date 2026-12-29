@@ -879,9 +879,11 @@ static void test_pak_write_file_fails(void)
     }
 #endif
 #if !defined(_WIN32)
-    LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
-    LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "pipe"), LNV_ERR_ACCESS_DENIED);
-    LNV_CHECK(files_exists(files_in(&f, "pipe")));
+    if (files_can_make_pipe(f.path)) {
+        LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
+        LNV_CHECK_EQ_INT(lnv_pak_builder_write_file(b, "pipe"), LNV_ERR_ACCESS_DENIED);
+        LNV_CHECK(files_exists(files_in(&f, "pipe")));
+    }
 #endif
     lnv_pak_builder_destroy(b);
     lnv_context_destroy(ctx);

@@ -554,8 +554,17 @@ static void test_tp_drawn_in_every_widget(void)
         if (tp_largest_difference_(shot[0], shot[2], bytes) < 50) {
             lnv_test_failf(__FILE__, __LINE__, "%s: makes no difference", w[i].name);
         }
-        if (tp_largest_difference_(shot[1], shot[2], bytes) > 2) { /* glyphs elsewhere in the atlas: a rounding of 1 */
-            lnv_test_failf(__FILE__, __LINE__, "%s: set later looks different", w[i].name);
+        /* The glyphs are elsewhere in the atlas. In the subtitle that is a rounding of 1 in two pixels on a desktop; a phone rounds
+         * coordinates more, so this says how much it is and where. */
+        if (tp_largest_difference_(shot[1], shot[2], bytes) > 2) {
+            size_t at, many = 0u, worst = 0u;
+            for (at = 0u; at < bytes; ++at) {
+                const int d = abs((int)shot[1][at] - (int)shot[2][at]);
+                if (d > 2) ++many;
+                if (d > abs((int)shot[1][worst] - (int)shot[2][worst])) worst = at;
+            }
+            lnv_test_failf(__FILE__, __LINE__, "%s: set later looks different: %u values by more than 2; the most at %u, %u, channel %u: %d and %d", w[i].name, (unsigned)many,
+                           (unsigned)(worst % TP_SHOT_PITCH_ / 4u), (unsigned)(worst / TP_SHOT_PITCH_), (unsigned)(worst % 4u), (int)shot[1][worst], (int)shot[2][worst]);
         }
     }
     for (k = 0u; k < 3u; ++k) free(shot[k]);

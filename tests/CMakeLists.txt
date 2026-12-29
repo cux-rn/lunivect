@@ -12,6 +12,9 @@ if(ANDROID)
     set(LNV_ANDROID_GOLDEN_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
     set(LNV_ANDROID_MEDIA_FIXTURES_DIR "/data/local/tmp/lunivect/assets/media_fixtures")
     set(LNV_ANDROID_LAYOUT_DEMO_DIR "/data/local/tmp/lunivect/assets/layout_demo")
+    set(LNV_ANDROID_IMAGE_TEST_DATA_DIR "/data/local/tmp/lunivect/assets/image_data")
+    set(LNV_ANDROID_TEST_INSPECT_REF_PATH "/data/local/tmp/lunivect/assets/inspect/all_widgets_ref.txt")
+    set(LNV_ANDROID_TEST_INSPECT_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
     set(LNV_ANDROID_LAYOUT_TEST_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
 endif()
 
@@ -755,7 +758,11 @@ if(TARGET Lunivect::Image)
                    image/test_image_colors.c image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
-    target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    if(ANDROID)
+        target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${LNV_ANDROID_IMAGE_TEST_DATA_DIR}")
+    else()
+        target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # fopen
     else()
@@ -774,6 +781,10 @@ if(TARGET Lunivect::Image)
     set_tests_properties(image.colors PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
     set_tests_properties(image.provider PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(ANDROID)
+        set_property(TEST image.decode image.codecs image.anim image.color image.colors image.provider APPEND PROPERTY ENVIRONMENT
+            "LNV_IMAGE_TEST_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    endif()
 endif()
 
 # ---- Animation (T2-ANIM-01, RFC-0010) -------------------------------------------------------
@@ -1621,9 +1632,15 @@ if(TARGET Lunivect::Inspect)
         unit/lnv_test_runner.c)
     target_include_directories(lnv_inspect_tests PRIVATE unit)
     target_link_libraries(lnv_inspect_tests PRIVATE Lunivect::Inspect)
-    target_compile_definitions(lnv_inspect_tests PRIVATE
-        LNV_TEST_INSPECT_REF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/inspect/all_widgets_ref.txt"
-        LNV_TEST_INSPECT_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(ANDROID)
+        target_compile_definitions(lnv_inspect_tests PRIVATE
+            LNV_TEST_INSPECT_REF_PATH="${LNV_ANDROID_TEST_INSPECT_REF_PATH}"
+            LNV_TEST_INSPECT_FONT_PATH="${LNV_ANDROID_TEST_INSPECT_FONT_PATH}")
+    else()
+        target_compile_definitions(lnv_inspect_tests PRIVATE
+            LNV_TEST_INSPECT_REF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/inspect/all_widgets_ref.txt"
+            LNV_TEST_INSPECT_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_inspect_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
@@ -1632,6 +1649,11 @@ if(TARGET Lunivect::Inspect)
     lnv_apply_defaults(lnv_inspect_tests)
     add_test(NAME inspect.snapshot COMMAND lnv_inspect_tests inspect.)
     set_tests_properties(inspect.snapshot PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(ANDROID)
+        set_property(TEST inspect.snapshot APPEND PROPERTY ENVIRONMENT
+            "LNV_TEST_INSPECT_REF_PATH=${CMAKE_CURRENT_SOURCE_DIR}/inspect/all_widgets_ref.txt"
+            "LNV_TEST_INSPECT_FONT_PATH=${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    endif()
 endif()
 
 if(TARGET Lunivect::UI)

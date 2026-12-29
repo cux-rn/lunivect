@@ -16,6 +16,8 @@ LNV_INLINE LnvGpuDeviceDesc ui_test_gpu_desc(void)
     d.flags = LNV_GPU_DEVICE_SOFTWARE;
 #elif defined(LNV_GPU_HAS_METAL)
     d.backend = LNV_GPU_BACKEND_METAL;   /* has no software device */
+#elif defined(__ANDROID__)
+    d.backend = LNV_GPU_BACKEND_AUTO;    /* nor has a phone, and it may have GLES 3 only */
 #else
     d.backend = LNV_GPU_BACKEND_VULKAN;
     d.flags = LNV_GPU_DEVICE_SOFTWARE;

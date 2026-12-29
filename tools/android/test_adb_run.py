@@ -208,17 +208,17 @@ class AdbRunTest(unittest.TestCase):
         self.assertNotIn(str(demo), command)
         self.assertNotIn(str(font), command)
 
-    def test_image_test_data_is_synced_and_forwarded(self):
+    def test_image_test_data_is_synced(self):
         img_data = self.root / "image" / "data"
         img_data.mkdir(parents=True)
         (img_data / "sample.png").write_bytes(b"PNG")
         fake = FakeAdb()
         run_dir = f"{R}/1001-deadbeef"
-        code, log = self.run_with(fake, ["image."], {"LNV_IMAGE_TEST_DATA": str(img_data)})
+        code, log = self.run_with(fake, ["image."], {"LNV_IMAGE_TEST_DATA_DIR": str(img_data)})
         self.assertEqual(code, 0, log)
         self.assertIn((str(img_data), f"{run_dir}/stage/image_data/"), fake.pushes())
         (command,) = fake.commands
-        self.assertIn(f"LNV_IMAGE_TEST_DATA={A}/image_data", command)
+        self.assertNotIn("LNV_IMAGE_TEST_DATA", command)
         self.assertNotIn(str(img_data), command)
 
     def test_shared_libraries_are_pushed_and_found(self):

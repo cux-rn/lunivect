@@ -897,15 +897,18 @@ static void test_posix_special(void)
     LnvDirEntry e;
     LnvFileInfo info = lnv_file_info_default();
     LNV_REQUIRE(files_folder_begin(&f, "special"));
-    LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
-    LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "pipe"), 0u, LNV_OK).type, LNV_FILE_TYPE_OTHER);
-    LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "pipe"), 0u, &dir), LNV_ERR_PRECONDITION);    /* and does not wait */
-    LNV_CHECK_OK(lnv_dir_open(NULL, f.path, 0u, &dir));
-    LNV_CHECK_OK(lnv_dir_next(dir, &e));
-    LNV_CHECK(e.name != NULL && e.type == LNV_FILE_TYPE_OTHER);
-    LNV_CHECK_OK(lnv_dir_entry_info(dir, &info));
-    LNV_CHECK(info.type == LNV_FILE_TYPE_OTHER && info.byte_size == 0u);
-    lnv_dir_close(dir);
+    if (files_can_make_pipe(f.path)) {
+        LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
+        LNV_CHECK_EQ_U64(tf_stat(files_in(&f, "pipe"), 0u, LNV_OK).type, LNV_FILE_TYPE_OTHER);
+        LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "pipe"), 0u, &dir), LNV_ERR_PRECONDITION);    /* and does not wait */
+        LNV_CHECK_OK(lnv_dir_open(NULL, f.path, 0u, &dir));
+        LNV_CHECK_OK(lnv_dir_next(dir, &e));
+        LNV_CHECK(e.name != NULL && e.type == LNV_FILE_TYPE_OTHER);
+        LNV_CHECK_OK(lnv_dir_entry_info(dir, &info));
+        LNV_CHECK(info.type == LNV_FILE_TYPE_OTHER && info.byte_size == 0u);
+        lnv_dir_close(dir);
+        dir = NULL;
+    }
     LNV_CHECK_EQ_U64(tf_stat("/dev/null", 0u, LNV_OK).type, LNV_FILE_TYPE_OTHER);
     LNV_CHECK(files_make_dir(files_in(&f, "closed")) && files_set_mode(files_in(&f, "closed"), 0u));
     if (!files_is_root()) LNV_CHECK_EQ_INT(lnv_dir_open(NULL, files_in(&f, "closed"), 0u, &dir), LNV_ERR_ACCESS_DENIED);
