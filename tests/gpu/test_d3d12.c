@@ -37,12 +37,19 @@ typedef struct D12CountingAlloc_ {
     uint64_t alloc_count;
     uint64_t free_count;
     uint64_t live_bytes;
+    int left;                  /* so many more succeed, if `failing` */
+    bool failing;
 } D12CountingAlloc_;
+
+static bool d12_cnt_none_left_(D12CountingAlloc_ *c)
+{
+    return c->failing && c->left-- <= 0;
+}
 
 static void *d12_cnt_alloc_(void *user, size_t size, size_t align)
 {
     D12CountingAlloc_ *c = (D12CountingAlloc_ *)user;
-    void *p = lnv_alloc(c->inner, size, align);
+    void *p = d12_cnt_none_left_(c) ? NULL : lnv_alloc(c->inner, size, align);
     if (p != NULL) {
         c->alloc_count++;
         c->live_bytes += (uint64_t)size;
@@ -53,7 +60,7 @@ static void *d12_cnt_alloc_(void *user, size_t size, size_t align)
 static void *d12_cnt_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
     D12CountingAlloc_ *c = (D12CountingAlloc_ *)user;
-    void *p = lnv_realloc(c->inner, ptr, old_size, new_size, align);
+    void *p = d12_cnt_none_left_(c) ? NULL : lnv_realloc(c->inner, ptr, old_size, new_size, align);
     if (p != NULL) {
         if (ptr == NULL) c->alloc_count++;
         c->live_bytes = c->live_bytes - (uint64_t)old_size + (uint64_t)new_size;
@@ -2284,8 +2291,59 @@ static void test_d3d12_destroy_swapchain_in_frame(void)
     d12_fx_destroy_(&f);
 }
 
+/* KI-303: after some allocation there is no more memory. Textures and buffers are then made or refused, and later they can be made again. */
+static void test_d3d12_out_of_memory(void)
+{
+    int i, refused = 0;
+    for (i = 0; i < 60; ++i) {
+        LnvGpuTextureDesc td = lnv_gpu_texture_desc_default();
+        LnvGpuBufferDesc bd;
+        LnvGpuTexture t[3];
+        LnvGpuBuffer b;
+        LnvResult r[4];
+        bool all = true;
+        int k;
+        D12Fx_ f;
+        if (!d12_fx_init_ex_(&f, 2u, 0u)) return;
+        memset(t, 0, sizeof(t));
+        memset(&b, 0, sizeof(b));
+        td.format = LNV_GPU_FORMAT_R8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 300000u;
+        bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+        f.alloc.left = i;
+        f.alloc.failing = true;
+        for (k = 0; k < 3; ++k) {
+            td.width = td.height = 64u << (2 * k);
+            r[k] = lnv_gpu_texture_create(f.dev, &td, NULL, &t[k]);
+        }
+        r[3] = lnv_gpu_buffer_create(f.dev, &bd, NULL, &b);
+        f.alloc.failing = false;
+        for (k = 0; k < 4; ++k) {
+            LNV_CHECK(r[k] == LNV_OK || r[k] == LNV_ERR_OUT_OF_MEMORY);
+            all = all && r[k] == LNV_OK;
+        }
+        refused += !all;
+        for (k = 0; k < 3; ++k) {
+            td.width = td.height = 64u << (2 * k);
+            if (r[k] != LNV_OK) LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, NULL, &t[k]));
+            lnv_gpu_texture_destroy(f.dev, t[k]);
+        }
+        if (r[3] != LNV_OK) LNV_CHECK_OK(lnv_gpu_buffer_create(f.dev, &bd, NULL, &b));
+        lnv_gpu_buffer_destroy(f.dev, b);
+        lnv_gpu_device_destroy(f.dev);
+        lnv_context_destroy(f.ctx);
+        LNV_CHECK_EQ_U64(f.alloc.live_bytes, 0u);
+        if (all) break;
+    }
+    LNV_CHECK(refused > 3 && i < 60);
+}
+
 LNV_TEST_SUITE(gpu_d3d12) = {
     {"gpu.d3d12.device_and_caps", test_d3d12_device_and_caps},
+    {"gpu.d3d12.out_of_memory", test_d3d12_out_of_memory},
     {"gpu.d3d12.buffers_upload_readback", test_d3d12_buffers_upload_readback},
     {"gpu.d3d12.textures_clear_and_copies", test_d3d12_textures_clear_and_copies},
     {"gpu.d3d12.swapchain", test_d3d12_swapchain},
