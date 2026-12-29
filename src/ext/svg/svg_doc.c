@@ -137,11 +137,11 @@ uint32_t lnv_svg_target_(SvgDoc *d, uint32_t el, SvgSlice ref)
 bool lnv_svg_find_(const SvgDoc *d, uint32_t el, uint32_t attr, SvgSlice *out)
 {
     const SvgEl *e = svg_el(d, el);
-    const SvgAttr *a = (const SvgAttr *)d->attrs.data + e->attr;
     uint32_t i;
     for (i = 0u; i < e->attrs; ++i) {
-        if (a[i].id_len >> 24 == attr) {
-            *out = svg_slice(a[i].at, a[i].id_len & 0xFFFFFFu);
+        const SvgAttr *a = LNV_VEC_AT(&d->attrs, SvgAttr, e->attr + i);
+        if (a->id_len >> 24 == attr) {
+            *out = svg_slice(a->at, a->id_len & 0xFFFFFFu);
             return true;
         }
     }

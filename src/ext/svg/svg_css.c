@@ -263,9 +263,11 @@ static void sc_say_(SvgWinner_ *w, uint32_t id_len, uint32_t at, uint32_t weight
 
 static void sc_say_all_(const SvgDoc *d, SvgWinner_ *w, uint32_t decl, uint32_t decls, uint32_t weight)
 {
-    const SvgDecl_ *a = (const SvgDecl_ *)d->decls.data + decl;
     uint32_t i;
-    for (i = 0u; i < decls; ++i) sc_say_(w, a[i].id_len, a[i].at, a[i].important | weight);
+    for (i = 0u; i < decls; ++i) {
+        const SvgDecl_ *a = LNV_VEC_AT(&d->decls, SvgDecl_, decl + i);
+        sc_say_(w, a->id_len, a->at, a->important | weight);
+    }
 }
 
 static bool sc_equal_(const SvgDoc *d, SvgSlice a, SvgSlice b)
@@ -275,9 +277,9 @@ static bool sc_equal_(const SvgDoc *d, SvgSlice a, SvgSlice b)
 
 static bool sc_matches_(const SvgDoc *d, const SvgWinner_ *w, const SvgRule_ *rule)
 {
-    const SvgPart_ *part = (const SvgPart_ *)d->parts.data + rule->part;
     uint32_t i, k;
-    for (i = 0u; i < rule->parts; ++i, ++part) {
+    for (i = 0u; i < rule->parts; ++i) {   /* none: `*` */
+        const SvgPart_ *part = LNV_VEC_AT(&d->parts, SvgPart_, rule->part + i);
         if (part->kind == SVG_PART_CLASS_) {
             for (k = 0u; k < w->class_count; ++k) {
                 if (w->hashes[k] == part->hash && sc_equal_(d, w->classes[k], part->name)) break;

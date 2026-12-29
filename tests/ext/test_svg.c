@@ -346,7 +346,7 @@ static void test_styles(void)
         {"<style>.b{fill:lime}.c{fill:blue}</style><rect class='c b' width='1' height='1'/>", "#0000ff", 0u},
         {"<style>.b.c{fill:lime}.c{fill:blue}</style><rect class='c b' width='1' height='1'/>", "#00ff00", 0u},
         {"<style>rect.b{fill:lime}.b{fill:blue}</style><rect class='b' width='1' height='1'/>", "#00ff00", 0u},
-        {"<style>*{fill:lime}</style><rect width='1' height='1'/>", "#00ff00", 0u},
+        {"<style>*{fill:lime}</style><rect width='1' height='1'/>", "#00ff00", 0u},     /* a selector without parts */
         {"<style>.a,.b , rect{fill:lime}</style><rect width='1' height='1'/>", "#00ff00", 0u},
         {"<style>.a{fill:lime}</style><rect class='A' width='1' height='1'/>", "#000000", 0u},
         {"<rect class='b' width='1' height='1'/><style>.b{fill:lime}</style>", "#00ff00", 0u},                               /* a sheet that comes later */
