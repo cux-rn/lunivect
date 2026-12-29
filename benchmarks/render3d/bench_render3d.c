@@ -652,6 +652,10 @@ int main(int argc, char **argv)
             if (b3_rows[f].shadow_draws > shadow) shadow = b3_rows[f].shadow_draws;
             if (b3_rows[f].triangles > tris) tris = b3_rows[f].triangles;
         }
+        if (tris == 0u) {
+            fprintf(stderr, "bench-render3d: nothing was drawn\n");
+            return 1;
+        }
         printf("draw calls %u, for shadows %u, triangles %u, allocations %llu, all of it took %.1f s\n", (unsigned)draws, (unsigned)shadow,
                (unsigned)tris, (unsigned long long)allocs, (double)(lnv_time_now_ns() - t_begin) * 1e-9);
     }

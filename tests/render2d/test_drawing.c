@@ -1249,7 +1249,7 @@ static void run_drawing_corpus(LnvGpuBackend backend)
         if (dw_create(f.ctx, bytes, size, false, &drawing) == LNV_OK) {
             uint32_t j;
             for (j = 0u; j < 3u; ++j) {
-                LnvRender2DStats stats;
+                LnvRender2DStats stats = lnv_render2d_stats_init();
                 DrShow s;
                 LnvResult r;
                 memset(&s, 0, sizeof(s));

@@ -1041,7 +1041,7 @@ static void test_host_caps_ex_and_window_metadata(void)
 {
     HostFx f, f2;
     LnvPlatformWindow *w = NULL, *w2 = NULL, *old_w = NULL, *other_w = NULL;
-    LnvPlatformCapsEx cx;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     LnvDisplayInfoEx di;
     int32_t x = 777, y = 888;
     float lx = 3.25f, ly = 4.75f;

@@ -324,7 +324,7 @@ static void lnv_v3d_picture_(LnvViewport3DState_ *v, const LnvWidgetPrepare *inf
     const LnvRect area = lnv_v3d_area_(v);
     LnvGpuTexture texture = v->texture;
     float w = floorf(area.w * info->content_scale + 0.5f), h = floorf(area.h * info->content_scale + 0.5f), most;
-    LnvGpuCaps caps;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
     LnvResult r;
 
     if (!(w >= 1.0f && h >= 1.0f) || lnv_gpu_device_caps(info->device, &caps) != LNV_OK) return;

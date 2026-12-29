@@ -50,6 +50,9 @@ Checks:
      before the call in the text of the function, whichever branch that was in.
  21. every LNV_UI_EVENT_* of ui.h says in the comment behind it who hears of it, and that is what is registered: in
      lnv_uireg_core_events_ (src/ui/ui_registry.c) or in metadata/widgets (RFC-0043 §18.5).
+ 22. a struct with `size` that is declared bare is not handed to a public function that reads that `size`: what is in it
+     is chance, and a Debug build of MSVC hides it (Viewport3D drew nothing in Release, 2026-12-29). Seen is only what
+     stands in one function: `Lnv... v;`, and `&v` in the call as the first use of it.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -896,6 +899,54 @@ def check_event_routes(root, errors):
             errors.append(f"{where}: the comment behind it says {said!r}, but it is registered as {route!r}")
 
 
+# ---- check 22: structs that a function fills up to their `size` -----------------------------------
+
+_SIZED_STRUCT_RE = re.compile(r"\btypedef struct (Lnv\w+) \{\s*uint32_t\s+size;")
+_PUBLIC_DEFINITION_RE = re.compile(r"^(?:LnvResult|void|bool) (lnv_\w*[a-z0-9])\(([^;{]*?)\)\s*\{", re.M)
+_BARE_STRUCT_RE = re.compile(r"^[ \t]+(Lnv\w+) (\w+);", re.M)
+_CALL_RE = re.compile(r"\b(lnv_\w+)\s*\(")
+
+
+def check_sized_structs(root, errors):
+    """Rule 22: see the list at the top."""
+    sized, reads, texts = set(), set(), {}
+    for path in sorted((root / "include").rglob("*.h")):
+        sized.update(_SIZED_STRUCT_RE.findall(strip_c_comments(path.read_text(encoding="utf-8"))))
+    for top in ("src", "apps", "examples", "benchmarks", "tests"):
+        for path in sorted((root / top).rglob("*")):
+            if path.suffix in (".c", ".h", ".cpp", ".hpp", ".m", ".mm"):
+                texts[path] = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+    for path, text in texts.items():
+        if path.relative_to(root).parts[0] != "src":
+            continue
+        for m in _PUBLIC_DEFINITION_RE.finditer(text):
+            body = text[m.end():text.find("\n}", m.end())]
+            for index, parameter in enumerate(m.group(2).split(",")):
+                p = re.fullmatch(r"\s*(Lnv\w+) \*(\w+)\s*", parameter)
+                if p is None or p.group(1) not in sized:
+                    continue
+                use = re.search(rf"\b{p.group(2)}->size\b(?!\s*=[^=])|\bmemset\({p.group(2)},", body)
+                if use is not None and not use.group(0).startswith("memset"):
+                    reads.add((m.group(1), index))
+    for path, text in texts.items():
+        for m in _BARE_STRUCT_RE.finditer(text):
+            if m.group(1) not in sized:
+                continue
+            end = text.find("\n}", m.end())
+            first = re.search(rf"\b{m.group(2)}\b", text[m.end():end])
+            if first is None or text[m.end() + first.start() - 1] != "&":
+                continue
+            at = m.end() + first.start()
+            begin = text.rfind(";", 0, at) + 1
+            for call in reversed(list(_CALL_RE.finditer(text, begin, at))):
+                args = _call_arguments(text, call.end())
+                if "&" + m.group(2) in args:
+                    if (call.group(1), args.index("&" + m.group(2))) in reads:
+                        errors.append(f"{path.relative_to(root).as_posix()}:{text.count(chr(10), 0, m.start()) + 1}: {m.group(2)} goes to "
+                                      f"{call.group(1)} with whatever was in its `size`; begin with its ..._init() or ..._default()")
+                    break
+
+
 # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
 DECISIONS_SPLIT_DATE = "2026-12-23"
@@ -1094,6 +1145,7 @@ def run_checks(root, allow_missing_configs=False):
     check_decisions(root, errors)
     check_event_routes(root, errors)
     check_property_types(root, errors)
+    check_sized_structs(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

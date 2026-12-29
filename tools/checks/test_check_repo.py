@@ -819,6 +819,18 @@ class CheckRepoTest(unittest.TestCase):
         self.t.write("include/lunivect/ui.h", SPDX + good + "#define LNV_UI_EVENT_OTHER 24u /* bubbles */\n")
         self.assertFlags("ui.h:4: LNV_UI_EVENT_OTHER is registered neither in")
 
+    def test_sized_structs(self):
+        self.t.write("include/lunivect/core.h", SPDX + "typedef struct LnvCaps {\n    uint32_t size; /* = sizeof */\n    int a;\n} LnvCaps;\n")
+        self.t.write("src/core/caps.c", SPDX + "LnvResult lnv_caps_get(int d, LnvCaps *out)\n{\n    if (out->size < 4u) return 1;\n    return d;\n}\n"
+                                               "LnvResult lnv_caps_all(LnvCaps *out)\n{\n    memset(out, 0, sizeof(*out));\n    out->size = 8u;\n    return 0;\n}\n")
+        use = SPDX + "static int f(void)\n{\n    LnvCaps caps%s;\n%s    return lnv_caps_get(g(1), &caps) != 0;\n}\n"
+        for init, more in ((" = lnv_caps_init()", ""), ("", "    memset(&caps, 0, sizeof(caps));\n"), ("", "    caps.size = 8u;\n"),
+                           ("", "    lnv_caps_all(&caps);\n"), ("", "    if (helper_(&caps)) ")):
+            self.t.write("src/core/use.c", use % (init, more))
+            self.assertEqual(self.t.errors(), [], (init, more))
+        self.t.write("src/core/use.c", use % ("", "    if (d) "))
+        self.assertFlags("src/core/use.c:4: caps goes to lnv_caps_get with whatever was in its `size`")
+
     def test_property_without_a_type(self):
         mods = json.loads(json.dumps(MODULES))
         mods["modules"]["ui"] = {"target": "Lunivect::UI", "deps": ["render2d"]}
