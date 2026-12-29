@@ -23,4 +23,4 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [layout](layout.md) | `layout.h` | 20 |
 | [app](app.md) | `app.h` | 42 |
 | [game2d](game2d.md) | `game2d.h` | 81 |
-| [drawing](drawing.md) | `drawing.h` | 9 |
+| [drawing](drawing.md) | `drawing.h` | 10 |

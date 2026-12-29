@@ -502,7 +502,7 @@ void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect b
         const float sc = fminf(box.w / size.x, box.h / size.y);
         LnvDrawingDrawDesc dd = lnv_drawing_draw_desc_default();
         dd.current = lnv_color8(color.r, color.g, color.b, 255u);
-        dd.tint.a = color.a;   /* a translucent foreground is one for all of the icon, as with bitmaps */
+        dd.tint.a = color.a;   /* on each shape by itself: where two of them overlap, both show */
         dd.flags = (e->flags & LNV_ICON_FLAG_RECOLOR) != 0u ? LNV_DRAWING_RECOLOR : 0u;
         e->drawing->ops->draw(canvas, e->drawing, lnv_rect(box.x + (box.w - size.x * sc) * 0.5f, box.y + (box.h - size.y * sc) * 0.5f, size.x * sc, size.y * sc), &dd);
         return;

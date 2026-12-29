@@ -103,14 +103,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     r = fz_compile_(ctx, data, size, 0u, &out, &out_size, &report);
     if (r == LNV_OK) {
         LnvDrawingDesc desc = lnv_drawing_desc_default();
-        const LnvDrawingPart *parts[2];
+        const LnvDrawingPart *parts[3];
         LnvDrawing *drawing = NULL;
-        parts[0] = lnv_drawing_part_shapes();
-        parts[1] = lnv_drawing_part_masks();
+        parts[0] = lnv_drawing_part_fills();
+        parts[1] = lnv_drawing_part_strokes();
+        parts[2] = lnv_drawing_part_masks();
         desc.data = out;
         desc.data_size = out_size;
         desc.parts = parts;
-        desc.part_count = 2u;
+        desc.part_count = 3u;
         FZ_REQUIRE(lnv_drawing_create(ctx, &desc, &drawing) == LNV_OK);
         lnv_drawing_release(drawing);
         FZ_REQUIRE(lnv_svg_detect(data, size));

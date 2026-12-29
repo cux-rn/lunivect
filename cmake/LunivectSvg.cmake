@@ -1,4 +1,4 @@
-# lnv_add_svg: .svg files that are part of a program (RFC-0056 §4, docs/guides/02-drawing-and-text.md).
+# lnv_add_svg: .svg files that are part of a program (RFC-0056 §4, docs/guides/03-ui-and-themes.md, 3.21).
 # SPDX-License-Identifier: MIT
 
 # lnv_add_svg(<target> HEADER <icons.h> FILES <a.svg>... [PREFIX <app_icon_>] [CURRENT <black>] [ALLOW <text> <filter>...])

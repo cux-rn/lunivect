@@ -2,7 +2,7 @@
 #include "gallery_pictures.h"
 
 static const uint32_t gal_picture_landscape_data[437] = {
-    0x44564e4cu, 0x00030001u, 0x000006d4u, 0x43a00000u, 0x43480000u, 0x00000001u, 0x000000d5u, 0x00000050u, 0x0000003fu, 0x0000000eu,
+    0x44564e4cu, 0x00060001u, 0x000006d4u, 0x43a00000u, 0x43480000u, 0x00000001u, 0x000000d5u, 0x00000050u, 0x0000003fu, 0x0000000eu,
     0x00000004u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x41b00000u, 0x40800000u, 0x43950000u, 0x40800000u,
     0x4399f877u, 0x40800000u, 0x439e0000u, 0x4140f126u, 0x439e0000u, 0x41b00000u, 0x439e0000u, 0x43320000u, 0x439e0000u, 0x433bf0eeu,
     0x4399f877u, 0x43440000u, 0x43950000u, 0x43440000u, 0x41b00000u, 0x43440000u, 0x4140f126u, 0x43440000u, 0x40800000u, 0x433bf0eeu,
@@ -52,7 +52,7 @@ LnvResult gal_picture_landscape(LnvContext *ctx, LnvDrawing **out_drawing)
 {
     LnvDrawingDesc desc = lnv_drawing_desc_default();
     const LnvDrawingPart *parts[2];
-    parts[0] = lnv_drawing_part_shapes();
+    parts[0] = lnv_drawing_part_strokes();
     parts[1] = lnv_drawing_part_masks();
     desc.parts = parts;
     desc.part_count = 2u;

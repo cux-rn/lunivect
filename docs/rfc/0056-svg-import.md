@@ -1,6 +1,6 @@
 # RFC-0056：SVG 导入：图标和插图
 
-- 状态：Accepted（架构师授权，2026-12-29）；写代码前还没有动任何接口
+- 状态：Accepted（架构师授权，2026-12-29；四批都做完了，和当初写的不同的地方在 §13）
 - 任务：`T6-PAR-11`
 - 模块：`Lunivect::Render2D`（可绘制数据和播放）、`Lunivect::Ext::Svg`（解析，可选）、`Lunivect::UI`（图标的新种类）、`tools/svgc`（离线编译）
 - 依赖：`ADR-0023`（XML 自己解析）、`RFC-0029`（画布的形状、虚线、混合层）、`RFC-0052`（亮度变不透明度）
@@ -10,7 +10,7 @@
 
 | 例子 | 用什么 |
 |---|---|
-| 图标库（Lucide、Material、Feather、Fluent、自己画的）里的 `.svg` 当界面图标，颜色跟着文字 | `svgc` 编进程序，`lnv_ui_icon_register` 起名字，到处用这个名字 |
+| 图标库（Lucide、Material、Feather、Fluent、自己画的）里的 `.svg` 当界面图标，颜色跟着文字 | `svgc` 编进程序，`lnv_ui_icon_register_drawing` 起名字，到处用这个名字 |
 | 空状态的插图、启动画面、品牌标志，有渐变和裁剪，任意大小都清楚 | `svgc` 编进程序，`lnv_render2d_image_from_drawing`，放进 `Image` |
 | 用户或网络给的 `.svg` | `lnv_svg_load`，其余一样 |
 | 在画布上画 | `lnv_canvas_draw_drawing` |
@@ -22,7 +22,7 @@
 ```
 
 - 可绘制数据是紧凑的绘制命令，不是位图，也不是对象树。画的时候走画布已有的填充、描边、裁剪、图层，所以随便放大、旋转、过渡都清楚。
-- 用 `svgc` 的程序只带播放的代码（4 KB 以内），不带解析器；连播放用到的虚线、椭圆渐变、蒙版也只在图里真的有时才链接。
+- 用 `svgc` 的程序只带播放的代码（约 12 KB），不带解析器；连播放用到的虚线、椭圆渐变、蒙版也只在图里真的有时才链接。
 
 ## 2. 可绘制数据和播放（`include/lunivect/drawing.h`）
 
@@ -32,7 +32,8 @@ typedef struct LnvDrawing LnvDrawing;
 
 /** Code that only some drawings need. Name those that `data` needs and no others are linked; svgc writes them down by itself. */
 typedef struct LnvDrawingPart LnvDrawingPart;
-LNV_API const LnvDrawingPart *lnv_drawing_part_shapes(void);  /* dashes, elliptical radial gradients, gradients along strokes */
+LNV_API const LnvDrawingPart *lnv_drawing_part_fills(void);    /* shapes filled with a stretched radial gradient */
+LNV_API const LnvDrawingPart *lnv_drawing_part_strokes(void);  /* dashes, and lines in such a gradient */
 LNV_API const LnvDrawingPart *lnv_drawing_part_masks(void);   /* masks */
 
 typedef struct LnvDrawingDesc {
@@ -98,7 +99,7 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 |---|---|---|
 | 0 | `u32` | `0x44564E4C`（`LNVD`） |
 | 4 | `u16` | 版本，1 |
-| 6 | `u16` | 要哪些部分：第 0 位 `shapes`，第 1 位 `masks`；其余必须是 0 |
+| 6 | `u16` | 要哪些部分：第 0 位 `fills`，第 1 位 `masks`，第 2 位 `strokes`；其余必须是 0 |
 | 8 | `u32` | 总字节数，4 的倍数，等于 `data_size` |
 | 12、16 | `f32` | 自然宽、高，0.001 到 1048576 |
 | 20 | `u32` | 第 0 位：用到 `currentColor` |
@@ -143,7 +144,7 @@ LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDraw
 typedef struct LnvSvgLimits {
     uint32_t max_bytes;                   /* 0 = 4 MiB */
     uint32_t max_elements;                /* 0 = 16384 */
-    uint32_t max_drawn;                   /* 0 = 65536: shapes after <use> has been followed */
+    uint32_t max_drawn;                   /* 0 = 65536: elements on the way through the picture, those of <use> as often as it is used */
     uint32_t max_points;                  /* 0 = 262144 */
 } LnvSvgLimits;                           /* more than four times a default counts as four times */
 
@@ -161,7 +162,7 @@ typedef uint32_t LnvSvgFlags;
 #define LNV_SVG_LEFT_MARKER     0x080u    /* marker-start, -mid, -end */
 #define LNV_SVG_LEFT_STYLE      0x100u    /* a rule or a value that is not read */
 #define LNV_SVG_LEFT_GRADIENT   0x200u    /* focal point, or more than 16 stops: something near is drawn */
-#define LNV_SVG_LEFT_BLEND      0x400u    /* mix-blend-mode, vector-effect, paint-order */
+#define LNV_SVG_LEFT_BLEND      0x400u    /* mix-blend-mode, vector-effect, groups in groups in ... */
 #define LNV_SVG_LEFT_BROKEN     0x800u    /* bad path data (drawn up to there), a missing or circular reference */
 
 typedef struct LnvSvgReport {
@@ -170,6 +171,7 @@ typedef struct LnvSvgReport {
     uint32_t count;                       /* how many times */
     uint32_t line, column;                /* of the first, or of the error; from 1; 0 = none */
     char message[128];                    /* about the first, or the error */
+    uint32_t lines[16];                   /* lines[n]: the first line with something of the bit 1u << n; 0 = none */
 } LnvSvgReport;
 LNV_INLINE LnvSvgReport lnv_svg_report_init(void);
 
@@ -206,16 +208,16 @@ SVG 标准把“当图片用、不许动、不许读外面、不许运行”的�
 | 结构 | `svg`（可以嵌套）、`g`、`defs`、`symbol`、`use`、`a`（当 `g`）、`switch`（画第一个没有条件属性的孩子）、`title`、`desc`、`metadata`（跳过，不算省略） |
 | 形状 | `path`（全部命令，圆弧转成三次曲线）、`rect`（`rx`、`ry`）、`circle`、`ellipse`、`line`、`polyline`、`polygon` |
 | 画笔 | 颜色、`none`、`currentColor`、`url(#id)` 带后备颜色、`linearGradient`、`radialGradient`、`stop`，`gradientUnits`、`gradientTransform`、`spreadMethod`、`href` 继承 |
-| 填充和描边 | `fill`、`fill-rule`、`fill-opacity`、`stroke`、`-width`、`-opacity`、`-linecap`、`-linejoin`、`-miterlimit`、`-dasharray`、`-dashoffset` |
+| 填充和描边 | `fill`、`fill-rule`、`fill-opacity`、`stroke`、`-width`、`-opacity`、`-linecap`、`-linejoin`、`-miterlimit`、`-dasharray`、`-dashoffset`、`paint-order` |
 | 组合 | `opacity`、`clip-path`、`clip-rule`、`clipPathUnits`、`mask`、`maskUnits`、`maskContentUnits`、`mask-type`、`display`、`visibility`、`overflow`（`symbol` 和里层 `svg`） |
-| 位置 | `transform`（全部六种）、`viewBox`、`preserveAspectRatio`、`x`、`y`、`width`、`height` |
-| 样式 | 属性、`style="…"`、`<style>`；`var(--名字, 后备)` 取后备（没有后备就当没写，记 `STYLE`） |
+| 位置 | `transform`（全部六种；根 `<svg>` 上的绕图的中心）、`transform-origin`（长度）、`viewBox`、`preserveAspectRatio`、`x`、`y`、`width`、`height` |
+| 样式 | 属性、`style="…"`、`<style>`；`x`、`r`、`width` 之类的几何属性写在样式里也认；`var(--名字, 后备)` 取后备（没有后备就当没写，记 `STYLE`） |
 | 颜色写法 | `#rgb`、`#rgba`、`#rrggbb`、`#rrggbbaa`、`rgb()`、`rgba()`、`hsl()`、`hsla()`、148 个颜色名、`transparent` |
 | 长度 | 数字、`px`、`pt`、`pc`、`mm`、`cm`、`in`、`em`、`rem`（都按 16）、`%` |
 
 命名空间：没有前缀的、或者前缀指到 `http://www.w3.org/2000/svg` 的是 SVG；别的（`sodipodi:`、`inkscape:`）连同里面的一起跳过，不算省略。`href` 和 `xlink:href` 都认，`href` 优先。
 
-`<style>`：选择器收元素名、`.类名`、`#编号`、`*` 和它们连写（`path.a`），用逗号分开；优先级按 CSS（编号、类、元素，后写的赢，`style` 属性最高，写成 XML 属性的最低）。`!important` 当作比所有普通规则都高。带空格、`>`、`+`、`~`、`:`、`[` 的规则和 `@media`、`@font-face`、`@import` 整条跳过，记 `STYLE`。最多 1024 条规则；类和编号先算哈希，配对的总次数不超过 1600 万。
+`<style>`：选择器收元素名、`.类名`、`#编号`、`*` 和它们连写（`path.a`），用逗号分开；优先级按 CSS（编号、类、元素，后写的赢，`style` 属性最高，写成 XML 属性的最低）。`!important` 当作比所有普通规则都高。带空格、`>`、`+`、`~`、`:`、`[` 的规则和 `@media` 整条跳过，记 `STYLE`；`@import` 记 `EXTERNAL`，`@keyframes` 记 `ANIMATION`。对画面没有影响的不记：`@font-face`、`@charset`、`@namespace`，和里面没有一个认识的属性的规则。最多 1024 条规则；类和编号先算哈希，配对的总次数不超过 1600 万。
 
 ### 3.2 遇到不收的怎么办
 
@@ -231,7 +233,7 @@ SVG 标准把“当图片用、不许动、不许读外面、不许运行”的�
 | 动画元素、脚本、`on…` 属性 | 忽略，画基础值 |
 | `href="http…"`、`href="file…"`、`url(other.svg#a)`、`data:` | 当没有。**解析器里没有任何打开文件或网络的代码** |
 | 引用的编号不存在、循环引用 | `use`：不画。`clip-path`：当没写；`mask`：整个元素不画。后两条是 CSS Masking 1 的规定（没有裁剪；蒙版算全透明） |
-| `d` 写错 | 画到出错的命令之前（SVG 2 §9.5.4 的规定） |
+| `d` 写错 | 画到出错的命令之前（SVG 2 §9.5.4 的规定）；末尾多一个逗号不算错 |
 | 属性的值看不懂 | 当没写 |
 | 坐标、宽度不是有限数，或者绝对值大于 1048576 | 那个形状不画，记 `BROKEN` |
 
@@ -239,22 +241,22 @@ SVG 标准把“当图片用、不许动、不许读外面、不许运行”的�
 
 1. **一遍读成小的树**（一块内存里，下标代替指针），因为 `use` 和渐变可以指到后面。再走一遍树，直接写命令。
 2. **自然大小**：`width`、`height` 是绝对长度时用它；缺一个时按 `viewBox` 的比例补；都没有或是百分比时用 `viewBox` 的宽高；连 `viewBox` 也没有时 300 × 150（浏览器的默认）。
-3. **`use`**：相当于一个 `g`，多一个 `translate(x, y)`；指到 `symbol` 或 `svg` 时用它自己的 `width`、`height`。最多套 16 层；展开以后的形状总数受 `max_drawn` 限制，所以每层引用十次、套十层的文件在 65536 个形状处停下，返回 `LNV_ERR_LIMIT_EXCEEDED`。路径数据只存一份。
-4. **渐变**：直线渐变经过任何仿射变换仍是直线渐变，直接算出新的两个点，不需要画布的变换。径向渐变在均匀缩放和旋转下还是圆，也直接算；否则带变换，要 `shapes` 部分。按包围盒的渐变，盒的宽或高是 0 时不画；直线渐变两点重合时用最后一段的颜色。SVG 的渐变按直通颜色插值，画布按预乘的：相邻两段颜色和不透明度都不同时，在中间补上按直通算好的段（16 段里还有空位时最多补 3 个）。
-5. **不透明度**：只有一个形状、而且只有填充或只有描边时，乘进颜色。一组里各形状的包围盒互不相交时，逐个乘进去。其余用一层。需要图层的嵌套超过 6 层时，最里面的改成逐个乘，记 `BLEND`。
-6. **描边**：元素的变换留成变换命令，不乘进坐标里，这样线宽在不等比缩放和倾斜下也对（画布在元素自己的坐标里量线宽）。半透明的描边可能盖住自己：先不透明地画进一层，再整层半透明；只有一条直线段的不用。
+3. **`use`**：相当于一个 `g`，多一个 `translate(x, y)`；指到 `symbol` 或 `svg` 时用它自己的 `width`、`height`。最多套 16 层；走过的元素总数受 `max_drawn` 限制，所以每层引用十次、套十层的文件在第 65536 个元素处停下，返回 `LNV_ERR_LIMIT_EXCEEDED`。路径数据只存一份。
+4. **渐变**：直线渐变经过任何仿射变换仍是直线渐变，直接算出新的两个点，不需要画布的变换。径向渐变在均匀缩放和旋转下还是圆，也直接算；否则带变换，填充时要 `fills` 部分，描边时要 `strokes` 部分。按包围盒的渐变，盒的宽或高是 0 时不画；直线渐变两点重合时用最后一段的颜色。SVG 的渐变按直通颜色插值，画布按预乘的：相邻两段颜色和不透明度都不同时，在中间补上按直通算好的段（16 段里还有空位时最多补 3 个）。
+5. **不透明度**：只有一个形状、而且只有填充或只有描边时，乘进颜色。一组里各形状的包围盒互不相交时，逐个乘进去；挨着也算相交，不然两块之间的抗锯齿边会叠深，只在一个角上蹭到的除外。其余用一层。需要图层的嵌套超过 6 层时，外面的组改成逐个乘，记 `BLEND`。
+6. **描边**：元素的变换留成变换命令，不乘进坐标里，这样线宽在不等比缩放和倾斜下也对（画布在元素自己的坐标里量线宽）。半透明的描边可能盖住自己：先不透明地画进一层，再整层半透明；只有一条直线段的不用。渐变的某几段带透明度时没有办法先不透明地画，描边自己交叉的地方会叠深一点。
 7. **裁剪**：只有一个形状时直接用它的路径（矩形且没有旋转时用裁成矩形，更快）；几个形状的包围盒互不相交、规则相同时拼成一条路径；其余当蒙版画（白色、按不透明度），要 `masks` 部分。`clipPath` 自己还有 `clip-path` 时两个都裁。
-8. **整理填充的路径**：画布用切耳朵的办法填充，路径和自己相交、或者两个轮廓部分重叠时填得不对（`RFC-0007` §7 写明的限制）。所以解析时把每条填充的路径展平，用网格查有没有相交；没有就保留原来的曲线；有就先把坐标放大到最长边 16384（`lnv_path_boolean` 的格子是 1/1024，直接算 24 个单位大的图标太粗），用它合成不相交的轮廓再缩回来，精度是自然大小的 1/8192（画到 2048 像素以内误差不到四分之一像素，更大时看得出折线）。超过 20000 段的路径不查，记 `BROKEN`。描边不需要整理。
+8. **整理填充的路径**：画布用切耳朵的办法填充，路径和自己相交、或者两个轮廓部分重叠时填得不对（`RFC-0007` §7 写明的限制）。所以解析时把每条填充的路径展平，排序后扫一遍查有没有相交；没有就保留原来的曲线；有就先把坐标放大到最长边 16384（`lnv_path_boolean` 的格子是 1/1024，直接算 24 个单位大的图标太粗），用它合成不相交的轮廓再缩回来，精度是自然大小的 1/8192（画到 2048 像素以内误差不到四分之一像素，更大时看得出折线）。几条互不相干的轮廓分开整理，不连累没有交叉的。超过 131072 段、或者要比较 1600 万对以上的路径照原样画，记 `BROKEN`。描边不需要整理。
 9. **虚线**：奇数个写两遍；和为 0 当实线；超过 64 个时当实线并记 `STYLE`。
-10. 同一条路径先填后描，各是一个命令。空的组、完全透明的东西不写命令。
+10. 同一条路径先填后描，各是一个命令。空的组、完全透明的东西、完全在图外面的形状（留四分之一的余量）不写命令；整张图按自己的边裁。
 
 ## 4. 离线工具 `tools/svgc`
 
 ```
 svgc build <文件.svg>... -o <icons.c> --header <icons.h> [--prefix app_icon_] [--current black] [--allow text,filter,...]
 svgc build <文件.svg> -o <图.lnvd>
-svgc check <文件.svg>...            只报告省略了什么
-svgc info  <文件.lnvd|文件.svg>     大小、命令数、点数、要哪些部分
+svgc check <文件.svg>...             只报告省略了什么
+svgc info  <文件.lnvd|文件.svg>...   大小、命令数、点数、要哪些部分
 ```
 
 - 默认严格：有任何省略就失败并说出文件、行、列；`--allow` 点名放行。
@@ -267,9 +269,13 @@ LnvResult app_icon_home(LnvContext *ctx, LnvDrawing **out_drawing);
 ```
 
   函数里只写这张图真的要的 `lnv_drawing_part_*()`；数据 `borrow = true`，不复制。没有叫到的图标连数据一起被链接器裁掉。
-- 名字从文件名来：小写，不是字母数字的变成 `_`，数字开头前面加 `_`；重名是错误。
+- 名字从文件名来：小写，不是字母数字的变成 `_`，连着几个只变一个；重名是错误。`--prefix` 不写就是 `svg_`，不能是空的，所以数字开头的文件名也没有问题。
+- 头文件里还有一个列出全部图标的宏，名字是前缀大写加 `LIST`：`#define APP_ICON_LIST(X) X("arrow-left", app_icon_arrow_left) …`。注册一套图标是一个循环，不用一个个写。
+- `@清单.txt` 代替文件名：一行一个路径。一千个图标的命令行放不下。
+- 返回 0；有一张不完整或读不了是 1；用法不对是 2。错误写成 `文件:行:列: error: 种类: 说明`，编辑器能点。
 - 输出只由输入决定，同样的文件编出同样的字节。
-- CMake：`lnv_add_svg(<目标> FILES a.svg b.svg PREFIX app_icon_ HEADER icons.h [CURRENT black] [ALLOW ...])`，交叉编译时用本机的 `svgc`（和 `layoutc` 同一个办法）。
+- CMake：`lnv_add_svg(<目标> FILES a.svg b.svg PREFIX app_icon_ HEADER icons.h [CURRENT black] [ALLOW ...])`，交叉编译时用 `-DLNV_SVGC=<路径>` 指给它一个本机的 `svgc`。画廊要编到 Android、iOS，所以生成的文件存进仓库，由 `tests/ext/test_svgc.py` 核对是不是最新。
+- `svgc` 只链接 Core，自己编解析器的源文件，和 `LNV_ENABLE_SVG` 开没开无关。
 - `.lnvd` 可以放进 `.lnvpak`，运行时 `lnv_drawing_create`。
 
 ## 5. 上限
@@ -280,9 +286,9 @@ LnvResult app_icon_home(LnvContext *ctx, LnvDrawing **out_drawing);
 | 元素、每个元素的属性、嵌套、名字长度 | 16384、64、64、256 字节 | 同上 |
 | `<style>` 的文字、规则 | 64 KiB、1024 条 | 同上 |
 | `use` 的层数、`href` 继承渐变的层数 | 16、8 | 那个元素不画，记 `BROKEN` |
-| 展开后的形状 | 65536 | `LIMIT_EXCEEDED` |
+| 画的路上走过的元素（`use` 用几次算几次） | 65536 | `LIMIT_EXCEEDED` |
 | 所有路径的点 | 262144；一条路径 65536（画布的上限） | 同上；一条路径超过时不画，记 `BROKEN` |
-| 解析时借用的内存 | 文件大小的 8 倍加 1 MiB | 超过就是 `LIMIT_EXCEEDED` |
+| 解析时借用的内存：树和样式 | 文件大小的 8 倍加 1 MiB | 超过就是 `LIMIT_EXCEEDED`。产出的数据按下面几行限制 |
 | LNVD | 16 MiB | 同上 |
 | 画一遍一共经过的点和动词（同一段路径画几次算几次） | 2097152 | 同上。解析和 `lnv_drawing_create` 都查：几个字节的 `use` 可以把一条大路径画上万次 |
 
@@ -310,7 +316,7 @@ if (app_icon_home(ctx, &home) == LNV_OK) {
 }
 ```
 
-之后 `Icon`、`MenuItem`、`TabView`、`ToolBar`、命令面板，凡是写图标名字的地方都能用 `"home"`。`currentColor` 就是控件算好的前景色，所以按下、禁用、选中、换主题、高对比度时自动跟着变，过渡也有。前景色半透明时（禁用的控件），整个图标一起半透明，和位图图标一样。图标里写死的别的颜色保持原样：两种颜色的图标，让主色写 `currentColor`，点缀色写死。整个图标没写 `currentColor` 又想变色，用 `svgc --current` 或 `LNV_ICON_FLAG_RECOLOR`。
+之后 `Icon`、`MenuItem`、`TabView`、`ToolBar`、命令面板，凡是写图标名字的地方都能用 `"home"`。`currentColor` 就是控件算好的前景色，所以按下、禁用、选中、换主题、高对比度时自动跟着变，过渡也有。前景色半透明时，每个形状各自半透明：图标里两处重叠的地方会深一点。要整个图标一起变淡，用节点的 `opacity`。图标里写死的别的颜色保持原样：两种颜色的图标，让主色写 `currentColor`，点缀色写死。整个图标没写 `currentColor` 又想变色，用 `svgc --current` 或 `LNV_ICON_FLAG_RECOLOR`。
 
 按自然大小的比例放进图标的方框里，居中，不拉伸。注册的上限（1024 个名字）不变；`LNV_ICON_VECTOR` 的 1024 个动词的上限不管它。
 
@@ -333,16 +339,23 @@ lnv_node_set(ui, picture, LNV_PROP_SOURCE, &v);
 
 ## 7. 体积和速度
 
-| 量什么 | 目标 |
-|---|---|
-| 不用这些的界面程序 | 多 0.3 KB 以内（图片表里的一个判断、图标的一个分支） |
-| 播放（`drawing.c`），不算画布自己的 | 4 KB 以内；`shapes`、`masks` 两部分各 1 KB 以内（它们会带上画布的虚线着色器、混合层） |
-| 解析（`Ext::Svg`），不算 `lnv_path_boolean` | 22 KB 以内：XML 4，样式和颜色 6，路径数据 3，树和命令 7，整理 2 |
-| 一个 24 × 24 的描边图标的数据 | 600 字节以内 |
-| 不用 `shapes`、`masks` 的图：`drawing.unused_parts` | 程序里没有虚线着色器、没有混合层 |
-| 解析 100 KB 的插图 | 5 毫秒以内（开发机，单线程） |
-| 画 50 个 24 像素的图标 | 和现在 50 个 `LNV_ICON_VECTOR` 相差 10% 以内 |
-| 画一张 500 条路径的插图 | 先量再定。路径每帧重新三角化，超过 1 毫秒 CPU 就登记到 `TECH_DEBT.md`，再考虑在 `LnvDrawing` 里按大小缓存三角形（仍然不是位图） |
+Windows x64，Release，2026-12-29 在开发机上量的。
+
+| 量什么 | 目标 | 实际 |
+|---|---|---|
+| 不用这些的界面程序（`hello-ui`） | 多 0.3 KB 以内 | **多 8 KB**。图标和图片的分支 0.6 KB；其余 7.6 KB 是对照时发现的填充的错（`KI-2246` 到 `KI-2248`）修在 `path.c` 里，人人都有 |
+| 播放（`drawing.c`），不算画布自己的 | 4 KB 以内 | **11.6 KB**：检查 5、播放 4、错误的文字 1.5，其余是展开表。目标定得太低，没有哪一段可以整段拿掉。放进界面程序一共多 19 KB，另外是登记图标 3.6 和画布的路径裁剪 3.4 |
+| 三个部分各自的代码 | 1 KB 以内 | `fills` 0.4、`strokes` 0.6、`masks` 0.3 KB |
+| 三个部分带来的着色器（三个后端合计） | — | `fills` 97、`strokes` 215、`masks` 90 KB。画布原来就有，谁用谁付 |
+| 解析（`Ext::Svg`），不算 `lnv_path_boolean` | 22 KB 以内，其中 XML 4 | **78 KB**，其中 XML 5.5。原来是 95，发布版改成按体积优化。当初按函数的个数估，漏了样式、裁剪、整理三块各有十几个情况 |
+| 会读文件的程序一共多多少 | — | 530 KB：着色器 400、解析 78、`lnv_path_boolean` 35、播放 19 |
+| 一个 24 × 24 的描边图标的数据 | 600 字节以内 | 画廊的 10 个：152 到 476 字节 |
+| 解析 100 KB 的插图 | 5 毫秒以内 | 1.0 到 4.8 毫秒（六张真实的）。200 个 Lucide 图标 2.5 毫秒，200 个 Material 32 毫秒（整理交叉的轮廓） |
+| 图标和直接叫画布比 | 慢 10% 以内 | 慢 1% 到 2% |
+| 200 个图标每帧记录和提交的 CPU 时间 | 先量 | 24 像素：Lucide 6.3、Material 5.9、Fluent 7.4 毫秒；16 像素 4 到 6 毫秒。见下 |
+| 画一张 100 KB 的插图（512 像素） | 超过 1 毫秒就登记 | 0.7 到 3.0 毫秒，登记为 `TD-035` |
+
+**一屏图标的时间**。画布现有的缓存只有一个：虚线那一路，256 段以上才存（`src/render2d/stroke.c`）；小图标命不中。16 到 24 像素的描边里，弯角的半径比线宽小，不能用距离场的线段拼，于是切成三角形；填充的小形状按每个像素的面积画，也是三角形。每个图标约 200 个，每帧重算，还要上传约 8 MB 顶点。做这一批时去掉了两处白费的（每个顶点拷两遍、每条边叫几次 C 库的 `fmin`），记录的时间少了 25% 到 35%；剩下的只有把三角形留到下一帧才能省，那是画布的事，不在这里另起一套（`TD-035`）。窗口没有变化时不重画，这时没有代价。
 
 CMake 选项 `LNV_ENABLE_SVG`，默认关（`TASKS.md` 已定），CI 的预设都打开。播放在 Render2D 里，不受它影响。
 
@@ -357,14 +370,14 @@ CMake 选项 `LNV_ENABLE_SVG`，默认关（`TASKS.md` 已定），CI 的预设�
 
 - **格式**：每条命令画出来和直接叫画布函数逐像素相同；每个字段改坏一次都被拒绝，说得出是哪里；每个字节处截断。
 - **解析**：每个元素、属性、单位、颜色写法各一个小用例，对照写死的 LNVD 命令列表。路径数据的怪写法（`M1-2.5.5`、`a` 的标志连写、`e` 指数、相对命令、`z` 之后继续）。`preserveAspectRatio` 十种。样式的优先级表。
-- **画面对照**：约 40 个手写的 SVG，期望图用固定版本的 resvg 生成（它已经是品牌图标的构建期工具，见 `tools/brand/export.py`），存进仓库；允许边缘 1 个像素内的覆盖率差别，面积内差 2 级以内。五个后端。
+- **画面对照**：手写的 SVG，期望图用 resvg 0.50.0 生成（它已经是品牌图标的构建期工具，见 `tools/brand/export.py`；`tools/golden/resvg_refs.py`），存进仓库。resvg 自己的抗锯齿每个像素只有几级，所以让它放大 8 倍画，再取 8 × 8 的平均。每张图各写允许差多少，差在哪里；规则在 `tests/golden/golden_svg.c`。五个后端。
 - **任意大小**：同一张图画成 16、24、100、2000 像素，和把坐标先乘好再画的结果一样。
 - **颜色**：`currentColor` 在填充、描边、渐变段、`use` 继承里；`RECOLOR`；`tint`；图标在按下、禁用、换主题时。
 - **省略**：§3.2 每一行一个文件，默认时画什么、记哪一位、行列对不对；严格时的错误。
 - **安全**：`<!DOCTYPE>` 带一万个实体；`use` 套十层每层十次；自己引用自己（`use`、渐变、裁剪、蒙版）；外部引用（测试里没有网络和文件的接口可叫，另用链接检查确认 `Ext::Svg` 的目标文件不引用任何打开文件、网络、启动进程的函数）；每次分配失败。
 - **fuzz**：`fuzz_svg`（文件到 LNVD 再到 `lnv_drawing_create`，后者必须总是成功）、`fuzz_drawing`（任意字节）。
 - **工具**：同样的输入同样的字节；生成的 `.c` 在三种编译器上没有警告，也能当 C++ 编译；重名、非法名字。
-- **参考图**：`ui_svg_icons`（一排图标，三种状态，深浅两张）、`svg_illustration`，五个后端。
+- **参考图**：画廊的两张 `gallery_svg_100`、`gallery_svg_dark_125`（一排图标、四种大小、三种状态、深浅两种、放大三倍的插图），插图另由 `svg_resvg` 的对照图守住。
 - **体积**：§7 每一行，`drawing.unused_parts` 进 CTest。
 - 统计一遍：Lucide、Material Symbols、Fluent、KDE Breeze 四套图标各随机 200 个，加几十张 Inkscape、Illustrator、Figma 导出的插图（图标几乎用不到 `pattern`、`marker`、`mix-blend-mode`、渐变的焦点，插图才会），用 `svgc check` 记下每一种省略的比例，由这个数决定要不要加这四样。文件只在本机用，不放进仓库，许可证各不相同。结果在 §10.1。
 
@@ -393,7 +406,7 @@ CMake 选项 `LNV_ENABLE_SVG`，默认关（`TASKS.md` 已定），CI 的预设�
 | 渐变的焦点（`fx`、`fy`） | 0 | 4（0.6%） | 不加 |
 | 渐变超过 16 段 | 0 | 0 | 照 §3.2 |
 | `var(--名字, 后备)` | 0 | 34（5.2%） | **加**：取后备值 |
-| `paint-order` | 5（0.6%），多数写的是默认顺序 | 5（0.8%） | 不加 |
+| `paint-order` | 5（0.6%），多数写的是默认顺序 | 5（0.8%） | 做了：先画哪一样只是换个顺序 |
 | 径向渐变带变换 | 0 | 101（15.6%） | 本来就收 |
 | `clip-path`、`mask`、虚线 | — | 40（6.2%）、12（1.8%）、7（1.1%） | 本来就收 |
 | `<style>` | Breeze 里 79% | — | 本来就收 |
@@ -426,3 +439,36 @@ c2d5c433157b9acc4b712559ad4333405f781d77be14925e787a8e5885d1872b  flag-icons-7.1
 3. `use` 展开的计数在每一条路上都加了，包括裁剪和蒙版里面的。
 4. 样式和继承：`currentColor` 是在用到的地方算，不是在定义的地方算；`opacity`、`clip-path`、`mask` 不继承。
 5. 按包围盒的渐变和裁剪，用的是元素自己的盒，不含描边、不含变换。
+
+## 13. 做的时候和上面不同的地方
+
+正文已经改成现在的样子，这里只记改了什么、为什么。
+
+- **`LnvSvgReport` 多了 `lines[16]`**：只给第一处的行号时，应用没有办法告诉用户“第 12 行的文字、第 40 行的滤镜”，要自己再找一遍。
+- **`paint-order`、`transform-origin`、写在样式里的几何属性都做了**：各只有几行，浏览器和 resvg 都认，不做反而要写提示。
+- **`max_drawn` 数的是走过的元素**，不是画出来的形状：空的 `<g>` 套 `<use>` 不画任何东西也能走上几亿步。
+- **内存上限只管树和样式**。产出的数据可以比文件大（`use` 把几十个字节的形状写很多次），它有自己的上限。
+- **对画面没有影响的不报**：`@font-face`、`@charset`、`@namespace`、没有认识的属性的规则。原来一条带 `@font-face` 的 Illustrator 文件在 `svgc` 里通不过，而图里根本没有文字。
+- **挨着的盒子也算相交**：两块颜色挨着、各自半透明地画时，中间的抗锯齿边会露出一条线。
+- **图外面的形状不写进数据**：Figma、Illustrator 导出的图常有画板外面的东西，有的占一大半。留四分之一的余量，应用用 `overflow` 之外的办法多露出一点也不会少东西。
+- **根 `<svg>` 的 `transform` 绕图的中心**（CSS Transforms 1 对根元素的规定，resvg 也这样）；`M4 4z` 加圆头的描边是一个点（`caps.svg`）。
+- **属性写成空的、负的宽高、小于 1 的 `stroke-miterlimit` 不报**，按标准当没写或不画；根上的 `width="0"` 是错误，画不出任何东西。
+- **蒙版、裁剪里引用不存在**时按 CSS Masking 1，不是一律“当没写”（§3.2）。
+- **禁用的图标**：原来写“整个图标一起半透明”，现在是每个形状各自半透明（§6.1）。一起半透明要给每个图标一层离屏的图，一屏几百个图标付不起。
+- **`shapes` 拆成 `fills` 和 `strokes`**：虚线的着色器有 205 KB，是三个部分里最大的，而插图里 15.6% 有拉伸的径向渐变、只有 1.1% 有虚线。绑在一起时，前一种全都白带后一种的着色器。`drawing.unused_strokes` 守住。
+- **`svgc`** 的不同在 §4：前缀不能是空的，多了 `LIST` 宏和 `@清单`。
+
+### 13.1 和 resvg 对出来的错
+
+真实文件 1372 个（§10.1 的来源），画成最长边 128 像素和 resvg 比：墨量（非背景的总量）之比的中位数 0.9985。没有省略什么的 1344 个里，有 88 个有 6 个以上明显不同的像素，看过的都是两种：几层抗锯齿的边叠在同一个像素里（resvg 一层层按 8 位取整），和 `var(--名字, 后备)`（resvg 不认，画成黑色；我们取后备值）。对照中发现并改掉的画布的错，和 SVG 没有关系的程序也会碰到：
+
+- `KI-2246`：小于 90° 的尖角，两条边越靠近尖端越粗。
+- `KI-2247`：带洞的填充，洞没有挖出来，或者半透明时有深线。
+- `KI-2249`：内存不够的那一帧会让排队上传的图片永远是空的（测试里逐个让分配失败时发现的，不是比图比出来的）。
+- `KI-2248`：小的、细的填充形状。画布原来在三角形外面加一圈半透明的边，形状比两个像素细时这一圈占了大半，16 像素的实心图标偏重 7% 到 40%。现在小的形状、带细处的中等形状按每个像素里真正盖住的面积画。
+
+### 13.2 还不准的地方
+
+- 外框大于 256 × 256 像素的形状里，不到 1 像素宽的地方仍然偏重。
+- 描边的弯角内侧有一个像素取两段里大的那个值，不是两段合起来的面积（对照图里最差的一处，`icon_home_16`，差 55 级）。
+- 渐变段带透明度的描边，自己交叉的地方叠深（§3.3 第 6 条）。1372 个真实文件里没有。

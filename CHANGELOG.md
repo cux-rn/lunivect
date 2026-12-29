@@ -9,6 +9,16 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- SVG icons and pictures (`T6-PAR-11`, RFC-0056, ADR-0023, experimental):
+  - Added `lunivect/drawing.h`: `LnvDrawing`, a picture of shapes that is sharp at any size and has no pixels, with `lnv_drawing_create`, `lnv_canvas_draw_drawing` and `lnv_render2d_image_from_drawing` for whatever takes an image. Its data comes from an `.svg` file.
+  - Added the tool `svgc` and the CMake function `lnv_add_svg`: `.svg` files become a part of the program while it is built, without a reader for XML in it. The build stops at what Lunivect does not draw (text, filters, patterns, markers ...) and says in which line; `ALLOW` lets it pass.
+  - Added `lnv_ui_icon_register_drawing`, `LNV_ICON_DRAWING` and `LNV_ICON_FLAG_RECOLOR`: a drawing under the name of an icon. `currentColor` in it follows the text, other colours stay.
+  - Added `Lunivect::Ext::Svg` (`lunivect/ext/svg.h`, `LNV_ENABLE_SVG`, off by default): `lnv_svg_load` reads a file while the program runs, and `LnvSvgReport` says what was left out and in which line. It opens no file and no connection, expands no entities, and has limits for everything; fuzzed.
+  - Added a page of the gallery and `examples/svg-demo`, which shows any `.svg` that is dropped on it.
+- Filled paths (all of these are seen without SVG, too):
+  - Fixed: small and thin shapes were too heavy, a filled icon of 16 pixels by 7 % to 40 %. They are filled by the part of each pixel that they cover (KI-2248). Icons and thin shapes look a little lighter than before.
+  - Fixed: edges got thicker towards a sharp corner (KI-2246), and some holes were not cut out, or had a dark line (KI-2247).
+- Fixed: pictures that waited for their upload in a frame without memory stayed empty for ever (KI-2249).
 - Colours (`T6-RFC-04`, `T6-REF-01`, RFC-0055, experimental):
   - Changes what is seen of existing programs: HDR video (PQ, HLG) is mapped to what the window can show with the tone curve of ITU-R BT.2390 (until now it was drawn as if it were sRGB, grey and flat), and video that says that it has the primaries of BT.2020 or P3 is converted to sRGB. Video of 10 bits is decoded to 10 bits on Windows (P010); without a matrix in the file, PQ, HLG and BT.2020 imply the one of BT.2020.
   - Added `LnvGpuYuvFrame.primaries` and `.hdr` (`LnvColorPrimaries`, `LnvHdrMetadata`), and `lnv_media_video_frame_hdr`: read from the `colr`, `mdcv` and `clli` boxes of an MP4, from AV1 streams and from Media Foundation. The player and `VideoView` need nothing from the application.

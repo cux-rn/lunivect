@@ -71,7 +71,8 @@ IMAGE_PARTS = {
 }
 DRAWING_PARTS = {name: RENDER2D_PARTS[name] for name in ("styles of RFC-0029 section 5", "strokes with dashes", "fills with patterns",
                                                          "blend modes with a shader", "ready-made effects")}
-ALL_PARTS = {"drawing": DRAWING_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
+DRAWING_FILLS_PARTS = {name: RENDER2D_PARTS[name] for name in ("strokes with dashes", "blend modes with a shader")}
+ALL_PARTS = {"drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 
 def in_program(map_text):

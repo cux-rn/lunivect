@@ -18,8 +18,10 @@
 #define LNV_LNVD_MAX_DEPTH 30u              /* commands 1..6 that are open at once; playing takes 2 places more */
 #define LNV_LNVD_MAX_LAYERS 6u              /* of them commands 3, 4, 5, 6 */
 
-#define LNV_LNVD_NEEDS_SHAPES 0x1u
+#define LNV_LNVD_NEEDS_FILLS 0x1u
 #define LNV_LNVD_NEEDS_MASKS 0x2u
+#define LNV_LNVD_NEEDS_STROKES 0x4u
+#define LNV_LNVD_NEEDS_ALL 0x7u
 
 /* Byte offsets in the header */
 #define LNV_LNVD_AT_VERSION 4u              /* u16 */
@@ -70,13 +72,21 @@ struct LnvDrawingPart {
     void (*push_mask)(LnvCanvas *c, LnvRect bounds, bool by_brightness);
 };
 
+LNV_INLINE LnvCanvasPaint lnvd_canvas_paint_(const LnvDrawingShape_ *s)
+{
+    LnvCanvasPaint p = lnv_canvas_paint_from(*s->paint);
+    p.flags = LNV_CANVAS_PAINT_NO_DITHER;   /* as the other gradients of a drawing */
+    if (s->paint_transform != NULL) p.transform = *s->paint_transform;
+    return p;
+}
+
 typedef struct LnvDrawingData_ {
     LnvDrawing base;           /* first */
     LnvContext *ctx;
     size_t alloc_size;
     LnvAtomicU32 refs;
     uint32_t depth, layers;    /* places on the stack of the canvas, and layers, that playing it takes */
-    const LnvDrawingPart *shapes, *masks;
+    const LnvDrawingPart *fills, *strokes, *masks;
     const uint32_t *commands;
     uint32_t command_words;
     const LnvVec2 *points;

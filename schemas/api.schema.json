@@ -8028,9 +8028,15 @@
       ],
       "functions": [
         {
-          "name": "lnv_drawing_part_shapes",
+          "name": "lnv_drawing_part_fills",
           "header": "lunivect/drawing.h",
-          "signature": "LNV_API const LnvDrawingPart *lnv_drawing_part_shapes(void);",
+          "signature": "LNV_API const LnvDrawingPart *lnv_drawing_part_fills(void);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_drawing_part_strokes",
+          "header": "lunivect/drawing.h",
+          "signature": "LNV_API const LnvDrawingPart *lnv_drawing_part_strokes(void);",
           "stability": "experimental"
         },
         {

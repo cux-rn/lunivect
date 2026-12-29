@@ -112,6 +112,7 @@ static inline void dw_path_words(DwData *d, DwPath p)
 }
 
 /* `current`: the bits of the stops that are currentColor, or 1 for a color that is. `m`: the transform of a radial gradient, or NULL */
+/* `m` in a stroke needs another part than in a fill. */
 static inline void dw_paint(DwData *d, const LnvPaint *paint, uint32_t current, const LnvMat3 *m)
 {
     uint32_t i;
@@ -140,7 +141,7 @@ static inline void dw_paint(DwData *d, const LnvPaint *paint, uint32_t current, 
     dw_f(d, m != NULL ? m->m[4] : 1.0f);
     dw_f(d, m != NULL ? m->m[6] : 0.0f);
     dw_f(d, m != NULL ? m->m[7] : 0.0f);
-    if (m != NULL) d->needs |= 1u;
+    if (m != NULL) d->needs |= (d->commands[d->start] & 0xFFu) == DW_STROKE || (d->commands[d->start] & 0xFFu) == DW_DASHED ? 4u : 1u;
 }
 
 static inline void dw_transform(DwData *d, LnvMat3 m)
@@ -223,7 +224,7 @@ static inline void dw_stroke(DwData *d, DwPath p, const LnvStroke *s, const floa
         dw_u(d, count);
         dw_f(d, offset);
         for (i = 0u; i < count; ++i) d->dashes[d->n_dashes++] = dashes[i];
-        d->needs |= 1u;
+        d->needs |= 4u;
     }
     dw_paint(d, paint, current, m);
     dw_end(d);
@@ -294,15 +295,16 @@ static inline size_t dw_byte_of(const DwData *d, uint32_t op, uint32_t word)
 
 static inline LnvResult dw_create(LnvContext *ctx, const void *bytes, size_t size, bool borrow, LnvDrawing **out)
 {
-    const LnvDrawingPart *parts[2];
+    const LnvDrawingPart *parts[3];
     LnvDrawingDesc desc = lnv_drawing_desc_default();
-    parts[0] = lnv_drawing_part_shapes();
-    parts[1] = lnv_drawing_part_masks();
+    parts[0] = lnv_drawing_part_fills();
+    parts[1] = lnv_drawing_part_strokes();
+    parts[2] = lnv_drawing_part_masks();
     desc.data = bytes;
     desc.data_size = size;
     desc.borrow = borrow;
     desc.parts = parts;
-    desc.part_count = 2u;
+    desc.part_count = 3u;
     return lnv_drawing_create(ctx, &desc, out);
 }
 

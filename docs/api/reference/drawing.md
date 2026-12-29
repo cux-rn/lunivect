@@ -31,14 +31,22 @@ Code that only some drawings need. Name the parts that the data needs, and the o
 lnv_svg_load do that by themselves.
 @stability experimental
 
-#### `lnv_drawing_part_shapes`
+#### `lnv_drawing_part_fills`
 
 ```c
-LNV_API const LnvDrawingPart *lnv_drawing_part_shapes(void);
+LNV_API const LnvDrawingPart *lnv_drawing_part_fills(void);
 ```
 
-Dashed lines, and radial gradients that are stretched or skewed. @return Never NULL. @ownership Static. @thread any-thread
+Shapes that are filled with a radial gradient that is stretched or skewed. @return Never NULL. @ownership Static. @thread any-thread
 @stability experimental
+
+#### `lnv_drawing_part_strokes`
+
+```c
+LNV_API const LnvDrawingPart *lnv_drawing_part_strokes(void);
+```
+
+Dashed lines, and lines in such a gradient. @return Never NULL. @ownership Static. @thread any-thread @stability experimental
 
 #### `lnv_drawing_part_masks`
 

@@ -376,6 +376,11 @@ static void sc_put_header_(const ScRun *run, ScText *b)
     sc_puts_(b, "\n\nLNV_EXTERN_C_END\n\n#endif\n");
 }
 
+static const struct {
+    uint32_t bit;
+    const char *name;
+} k_sc_parts[] = {{LNV_LNVD_NEEDS_FILLS, "fills"}, {LNV_LNVD_NEEDS_STROKES, "strokes"}, {LNV_LNVD_NEEDS_MASKS, "masks"}};
+
 static void sc_put_source_(const ScRun *run, ScText *b)
 {
     uint32_t i;
@@ -386,13 +391,16 @@ static void sc_put_source_(const ScRun *run, ScText *b)
     for (i = 0u; i < run->files.count; ++i) {
         const ScFile *f = LNV_VEC_AT(&run->files, ScFile, i);
         const uint32_t needs = sc_word_(f->data, LNV_LNVD_AT_VERSION) >> 16;
-        const uint32_t parts = (needs & 1u) + (needs >> 1 & 1u);
+        uint32_t parts = 0u, p;
+        for (p = 0u; p < LNV_ARRAY_COUNT(k_sc_parts); ++p) parts += (needs & k_sc_parts[p].bit) != 0u ? 1u : 0u;
         sc_putf_(b, "\nstatic const uint32_t %s_data[%u] = {", f->symbol, (unsigned)(f->size / 4u));
         for (k = 0u; k < f->size / 4u; ++k) sc_putf_(b, "%s0x%08xu,", k % 10u == 0u ? "\n    " : " ", (unsigned)sc_word_(f->data, k * 4u));
         sc_putf_(b, "\n};\n\nLnvResult %s(LnvContext *ctx, LnvDrawing **out_drawing)\n{\n    LnvDrawingDesc desc = lnv_drawing_desc_default();\n", f->symbol);
         if (parts != 0u) sc_putf_(b, "    const LnvDrawingPart *parts[%u];\n", (unsigned)parts);
-        if ((needs & LNV_LNVD_NEEDS_SHAPES) != 0u) sc_puts_(b, "    parts[0] = lnv_drawing_part_shapes();\n");
-        if ((needs & LNV_LNVD_NEEDS_MASKS) != 0u) sc_putf_(b, "    parts[%u] = lnv_drawing_part_masks();\n", (unsigned)(parts - 1u));
+        parts = 0u;
+        for (p = 0u; p < LNV_ARRAY_COUNT(k_sc_parts); ++p) {
+            if ((needs & k_sc_parts[p].bit) != 0u) sc_putf_(b, "    parts[%u] = lnv_drawing_part_%s();\n", (unsigned)parts++, k_sc_parts[p].name);
+        }
         if (parts != 0u) sc_putf_(b, "    desc.parts = parts;\n    desc.part_count = %uu;\n", (unsigned)parts);
         sc_putf_(b, "    desc.data = %s_data;\n    desc.data_size = sizeof(%s_data);\n    desc.borrow = true;\n    return lnv_drawing_create(ctx, &desc, out_drawing);\n}\n", f->symbol, f->symbol);
     }
@@ -499,9 +507,9 @@ static int sc_info_(ScRun *run)
             continue;
         }
         needs = sc_word_(f->data, LNV_LNVD_AT_VERSION) >> 16;
-        printf("%s: %g x %g, %u bytes, %u commands, %u points, %u gradient stops%s%s%s\n", f->path, (double)sc_float_(f->data, LNV_LNVD_AT_WIDTH), (double)sc_float_(f->data, LNV_LNVD_AT_HEIGHT),
+        printf("%s: %g x %g, %u bytes, %u commands, %u points, %u gradient stops%s%s%s%s\n", f->path, (double)sc_float_(f->data, LNV_LNVD_AT_WIDTH), (double)sc_float_(f->data, LNV_LNVD_AT_HEIGHT),
                (unsigned)f->size, (unsigned)sc_commands_(f->data, f->size), (unsigned)sc_word_(f->data, LNV_LNVD_AT_COUNTS + 4u), (unsigned)sc_word_(f->data, LNV_LNVD_AT_COUNTS + 12u),
-               (needs & LNV_LNVD_NEEDS_SHAPES) != 0u ? ", needs shapes" : "", (needs & LNV_LNVD_NEEDS_MASKS) != 0u ? ", needs masks" : "",
+               (needs & LNV_LNVD_NEEDS_FILLS) != 0u ? ", needs fills" : "", (needs & LNV_LNVD_NEEDS_STROKES) != 0u ? ", needs strokes" : "", (needs & LNV_LNVD_NEEDS_MASKS) != 0u ? ", needs masks" : "",
                (sc_word_(f->data, LNV_LNVD_AT_FLAGS) & 1u) != 0u ? ", currentColor" : "");
     }
     return code;

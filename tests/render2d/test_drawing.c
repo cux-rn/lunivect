@@ -827,8 +827,10 @@ static const DrBad k_bad[] = {
     {0u, 0u, 0x44564E4Du, LNV_ERR_INVALID_DATA, "no drawing"},
     {0u, 1u, 0x00030000u, LNV_ERR_INVALID_DATA, "no drawing"},                          /* version 0 */
     {0u, 1u, 0x00030002u, LNV_ERR_UNSUPPORTED, "version 2"},
-    {0u, 1u, 0x00070001u, LNV_ERR_INVALID_DATA, "header"},
-    {0u, 1u, 0x00010001u, LNV_ERR_INVALID_DATA, "header"},                              /* does not say that it needs masks */
+    {0u, 1u, 0x000F0001u, LNV_ERR_INVALID_DATA, "header"},
+    {0u, 1u, 0x00050001u, LNV_ERR_INVALID_DATA, "header"},                              /* does not say that it needs masks */
+    {0u, 1u, 0x00060001u, LNV_ERR_INVALID_DATA, "header"},                              /* ... or a stretched gradient in a shape */
+    {0u, 1u, 0x00030001u, LNV_ERR_INVALID_DATA, "header"},                              /* ... or dashes */
     {0u, 2u, 64u, LNV_ERR_INVALID_DATA, "bytes"},
     {0u, 3u, 0u, LNV_ERR_INVALID_DATA, "size of the drawing"},
     {0u, 4u, 0x00000001u, LNV_ERR_INVALID_DATA, "size of the drawing"},                 /* 1.4e-45: one divided by it is infinite */
@@ -931,7 +933,7 @@ static void test_drawing_check(void)
     DrCtx c;
     LnvDrawing *drawing = NULL;
     LnvDrawingDesc desc = lnv_drawing_desc_default();
-    const LnvDrawingPart *parts[2], *hole[1] = {NULL};
+    const LnvDrawingPart *parts[3], *hole[1] = {NULL};
     uint32_t i;
     size_t n;
     LNV_REQUIRE(dr_ctx_init(&c));
@@ -1035,17 +1037,20 @@ static void test_drawing_check(void)
     }
 
     /* Arguments, and parts that are missing */
-    parts[0] = lnv_drawing_part_shapes();
-    parts[1] = lnv_drawing_part_masks();
+    parts[0] = lnv_drawing_part_fills();
+    parts[1] = lnv_drawing_part_strokes();
+    parts[2] = lnv_drawing_part_masks();
     LNV_CHECK(lnv_drawing_create(c.ctx, NULL, &drawing) == LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_INVALID_ARGUMENT);   /* no data */
     desc.data = d.bytes;
     desc.data_size = d.size;
     LNV_CHECK(lnv_drawing_create(NULL, &desc, &drawing) == LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(lnv_drawing_create(c.ctx, &desc, NULL) == LNV_ERR_INVALID_ARGUMENT);
-    LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_UNSUPPORTED && strstr(lnv_context_last_error(c.ctx), "lnv_drawing_part_shapes()") != NULL);
+    LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_UNSUPPORTED && strstr(lnv_context_last_error(c.ctx), "lnv_drawing_part_fills()") != NULL);
     desc.parts = parts;
     desc.part_count = 1u;
+    LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_UNSUPPORTED && strstr(lnv_context_last_error(c.ctx), "lnv_drawing_part_strokes()") != NULL);
+    desc.part_count = 2u;
     LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_UNSUPPORTED && strstr(lnv_context_last_error(c.ctx), "lnv_drawing_part_masks()") != NULL);
     desc.part_count = 9u;
     LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_INVALID_ARGUMENT);
@@ -1055,7 +1060,7 @@ static void test_drawing_check(void)
     desc.parts = NULL;
     LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_INVALID_ARGUMENT);
     desc.parts = parts;
-    desc.part_count = 2u;
+    desc.part_count = 3u;
     desc.size = 8u;
     LNV_CHECK(lnv_drawing_create(c.ctx, &desc, &drawing) == LNV_ERR_INVALID_ARGUMENT);
     desc.size = (uint32_t)sizeof(desc);

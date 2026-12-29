@@ -368,7 +368,7 @@
 | T6-PAR-08 | `Ext::Charts` 2D 图表（折线/柱状/面积/散点/实时滚动曲线；3D 图表 1.x） | T6-R3D-01 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Charts` 默认关 · 需要 RFC） |
 | T6-PAR-09 | `Lunivect::Ext::Lottie` 纯 C17 子集播放、离线编译与 `fuzz_lottie`（`RFC-0029` §9.4） | T6-PAR-02, T6-PAR-03 | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Lottie` 默认关 · 精确 API 随 `T6-FX-12` 文档 PR 定稿） |
 | T6-PAR-10 | 通用动画状态机（Qt State Machine / QML States，`RFC-0029` OQ-5 #70） | T6-PAR-05 | not started（1.0 · `Animation`/`UI` · 排在 §8 过渡之后，精确 API 届时另定稿） |
-| T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（XML 不用 `libxml2`，自研或 Expat） | T6-PAR-01 | not started（1.0 · 可选 `Ext::Svg` 默认关 · 设计：`docs/rfc/0056-svg-import.md`、`docs/adr/0023-xml-for-svg.md`，2026-12-29） |
+| T6-PAR-11 | `Lunivect::Ext::Svg` 静态 SVG 子集导入与 `fuzz_svg`（XML 不用 `libxml2`，自研或 Expat） | T6-PAR-01 | in progress（Claude，分支 `claude/big-visual`，2026-12-29：RFC-0056 四批都写完并在 Windows 上测过，等审查和全套 CI；untested on Metal、GLES3、GL33 · 1.0 · 可选 `Ext::Svg` 默认关 · 设计：`docs/rfc/0056-svg-import.md`、`docs/adr/0023-xml-for-svg.md`） |
 | T7-PAR-01 | `Ext::Net` HTTP(S)/WebSocket 客户端、TCP/UDP 与代理（走系统协议栈/动态 libcurl，不内置 TLS） | — | not started（不进 1.0，1.0 之后再做 · 可选 `Ext::Net` 默认关 · 需要 RFC + ADR） |
 | T7-PAR-02 | `Ext::Capture` 摄像头/麦克风采集与屏幕录制（WGC/ScreenCaptureKit/PipeWire portal；HDR FP16 scRGB + BT.2390，Wayland 遮罩依赖 `wlr-layer-shell`） | T7-AND-01, T7-IOS-01 | not started（不进 1.0，有项目需要时再做 · 可选 `Ext::Capture` 默认关 · 需要 RFC） |
 | T7-PAR-03 | 移动端传感器（加速度计、陀螺仪，供视差与全息效果） | T7-AND-01, T7-IOS-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 需要 RFC） |

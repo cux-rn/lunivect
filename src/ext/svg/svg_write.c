@@ -103,7 +103,8 @@ static uint32_t so_stops_(SvgOut_ *o, const SvgGradient *g, float alpha, uint32_
     return (uint32_t)at;
 }
 
-static void so_paint_(SvgOut_ *o, const SvgOp *op)
+/* `part`: what a stretched radial gradient needs */
+static void so_paint_(SvgOut_ *o, const SvgOp *op, uint32_t part)
 {
     so_word_(o, op->paint);
     if (op->paint == LNV_LNVD_PAINT_CURRENT) {
@@ -121,7 +122,7 @@ static void so_paint_(SvgOut_ *o, const SvgOp *op)
         so_floats_(o, g.v, op->paint == LNV_LNVD_PAINT_LINEAR ? 4u : 9u);
         if (bits != 0u) o->current = true;
         if (op->paint == LNV_LNVD_PAINT_RADIAL && (g.v[3] != 1.0f || g.v[4] != 0.0f || g.v[5] != 0.0f || g.v[6] != 1.0f || g.v[7] != 0.0f || g.v[8] != 0.0f)) {
-            o->needs |= LNV_LNVD_NEEDS_SHAPES;
+            o->needs |= part;
         }
     }
 }
@@ -144,7 +145,7 @@ static void so_stroke_(SvgOut_ *o, uint32_t index)
     so_word_(o, s->out_dash - 1u);
     so_word_(o, s->dashes);
     so_word_(o, so_float_(s->offset));
-    o->needs |= LNV_LNVD_NEEDS_SHAPES;
+    o->needs |= LNV_LNVD_NEEDS_STROKES;
 }
 
 /* The transform for what comes next. */
@@ -204,7 +205,7 @@ static void so_command_(SvgOut_ *o, const SvgOp *op)
         default:
             break;
         }
-        if (paints) so_paint_(o, op);
+        if (paints) so_paint_(o, op, op->op == LNV_LNVD_STROKE_PATH || op->op == LNV_LNVD_STROKE_DASHED ? LNV_LNVD_NEEDS_STROKES : LNV_LNVD_NEEDS_FILLS);
         if (o->d->result == LNV_OK) *LNV_VEC_AT(&o->commands, uint32_t, first) = op->op | (uint32_t)(o->commands.count - first) << 8;
     }
 }

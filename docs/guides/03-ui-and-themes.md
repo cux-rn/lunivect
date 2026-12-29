@@ -1504,4 +1504,189 @@ static void say_color(const LnvWindow *window)
 
 例子：[`examples/color-demo/main.c`](../../examples/color-demo/main.c)，四种设置来回切换；画廊的 `Wide Color` 一页。
 
+## 3.21 SVG 图标和插图
+
+实验性接口（`RFC-0056`）。`.svg` 变成一份小的绘制数据，画的时候走普通的画布：放到多大都清楚，不生成位图，不占显存，屏幕换了缩放也不用重做。
+
+| 我有 | 怎么做 | 程序里多了什么 |
+|---|---|---|
+| 一个文件夹的图标 | 编译时由 `lnv_add_svg` 编进程序 | 每个图标 0.2 到 0.6 KB，加约 19 KB 的绘制代码 |
+| 一张插图 | 同样编进程序，交给 `Image` | 同上。图里有拉伸的径向渐变、蒙版、虚线时，各再加约 97、90、215 KB 的着色器（三个 GPU 后端合计） |
+| 用户运行时打开的文件 | `lnv_svg_load`，要链接 `Lunivect::Ext::Svg` | 一共约 530 KB：上面这些全部，加读取代码 |
+
+能编进程序的就编进程序：画不了的地方在编译时就知道，用户不会碰到。
+
+### 一个文件夹的图标
+
+`CMakeLists.txt` 里，写在 `add_executable` 后面：
+
+```cmake
+file(GLOB icons CONFIGURE_DEPENDS icons/*.svg)
+lnv_add_svg(my-app HEADER icons.h PREFIX app_icon_ FILES ${icons})
+```
+
+文件夹里加了、改了、删了文件，下次编译时自己跟上。`icons.h` 里每个文件一个函数，名字跟着文件走：`arrow-left.svg` 是 `app_icon_arrow_left`。另有一个宏 `APP_ICON_LIST`，把它们全列出来，注册时不用一个个写：
+
+```c
+#include "icons.h"
+#include "lunivect/drawing.h"
+#include "lunivect/ui_workbench.h"
+
+static LnvResult add_icons(LnvContext *ctx, LnvUi *ui)
+{
+    static const struct {
+        const char *name;                                  /* the name of the file without ".svg" */
+        LnvResult (*make)(LnvContext *ctx, LnvDrawing **out_drawing);
+    } icons[] = {
+#define ICON_ROW(name, make) {name, make},
+        APP_ICON_LIST(ICON_ROW)
+#undef ICON_ROW
+    };
+    LnvResult r = LNV_OK;
+    size_t i;
+    for (i = 0; r == LNV_OK && i < LNV_ARRAY_COUNT(icons); ++i) {
+        LnvDrawing *drawing = NULL;
+        r = icons[i].make(ctx, &drawing);
+        if (r == LNV_OK) r = lnv_ui_icon_register_drawing(ui, icons[i].name, drawing, 0u);
+        lnv_drawing_release(drawing);                      /* the UI keeps its own reference */
+    }
+    return r;
+}
+```
+
+建好界面后叫一次。以后凡是写图标名字的地方都能用：`Icon`、`MenuItem`、`TabView`、停靠面板。名字和内置图标一样时，用你的。
+
+```lnvl
+return Window {
+    { Row; gap = 8;
+        { Icon; iconName = "arrow-left"; iconSize = 20 };
+        { Button; accessibleName = "Delete"; { Icon; iconName = "trash"; iconSize = 16 } };
+    };
+}
+```
+
+**颜色**：SVG 里写 `currentColor` 的地方跟着文字的颜色走，悬停、按下、禁用、换主题都不用管；写死的颜色不变，所以一个图标可以有一处是固定的橙色。Lucide、Feather、Tabler 这类图标本来就写着 `currentColor`。图标是黑色的（Material、Fluent 等），给 `lnv_add_svg` 加一句 `CURRENT black`，黑色就换成 `currentColor`；整套都只有一种颜色时，也可以注册时传 `LNV_ICON_FLAG_RECOLOR`。
+
+**编译停下来了**：有 Lunivect 画不了的东西时，编译会停，并说明文件、行号和是什么：
+
+```text
+icons/badge.svg:7:3: error: text: <text>: turn it into outlines in the drawing program
+```
+
+照它说的改文件。如果画出来少了这一处也没关系，加 `ALLOW text`。只想看看一批文件行不行，用命令行：`svgc check icons/a.svg icons/b.svg`。
+
+不用 CMake 的工程自己运行 `svgc build icons/a.svg icons/b.svg -o icons.c --header icons.h --prefix app_icon_`，把两个文件加进工程。给 Android、iOS 编译时，`svgc` 要能在你这台电脑上运行，用 `-DLNV_SVGC=<svgc 的路径>` 告诉 CMake。
+
+### 一张插图
+
+同样编进程序，然后变成一张图片：
+
+```cmake
+lnv_add_svg(my-app HEADER pictures.h PREFIX app_picture_ FILES art/landscape.svg)
+```
+
+```c
+#include "lunivect/drawing.h"
+#include "lunivect/ui_widgets.h"
+#include "pictures.h"
+
+static LnvResult add_picture(LnvContext *ctx, LnvRender2D *r2d, LnvUi *ui, LnvNode parent, LnvRender2DImage *out_image)
+{
+    /* `*out_image`: the caller destroys it with lnv_render2d_image_destroy, after the UI. */
+    LnvNode image = {0u};
+    LnvDrawing *drawing = NULL;
+    LnvValue source;
+    LnvResult r = app_picture_landscape(ctx, &drawing);
+    if (r == LNV_OK) r = lnv_render2d_image_from_drawing(r2d, drawing, out_image);
+    lnv_drawing_release(drawing);
+    if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_IMAGE, &image);
+    if (r != LNV_OK) return r;
+    memset(&source, 0, sizeof(source));
+    source.type = LNV_VALUE_IMAGE;
+    source.u.image = *out_image;
+    r = lnv_node_set(ui, image, LNV_PROP_SOURCE, &source);
+    if (r == LNV_OK) r = lnv_node_set_length(ui, image, LNV_PROP_WIDTH, lnv_length_dp(480.0f));
+    if (r == LNV_OK) r = lnv_node_set_string(ui, image, LNV_PROP_ACCESSIBLE_NAME, "Mountains at a lake");
+    if (r == LNV_OK) r = lnv_node_append(ui, parent, image);
+    return r;
+}
+```
+
+`Image` 的 `fit`、圆角、透明度都照常用。`lnv_canvas_draw_image` 也收它。插图里写了 `currentColor` 时，在 `Image` 里是这个控件的前景色，在 `lnv_canvas_draw_image` 里是黑色。
+
+自己写的控件里不必绕图片这一圈，直接画，颜色也由你给：
+
+```c
+#include "lunivect/drawing.h"
+
+static void draw_badge(LnvCanvas *canvas, const LnvDrawing *badge, LnvRect where, LnvColor8 text_color)
+{
+    LnvDrawingDrawDesc d = lnv_drawing_draw_desc_default();
+    d.current = text_color;
+    lnv_canvas_draw_drawing(canvas, badge, where, &d);
+}
+```
+
+### 用户给的文件
+
+运行时读 SVG 的代码默认不编。自己编 Lunivect 时配置加 `-DLNV_ENABLE_SVG=ON`；用装好的包时写 `find_package(Lunivect REQUIRED COMPONENTS App ExtSvg)`。程序链接 `Lunivect::Ext::Svg`：
+
+```c
+#include "lunivect/ext/svg.h"
+
+static LnvResult open_svg(LnvContext *ctx, const void *file, size_t size, LnvDrawing **out_drawing, LnvStrBuf *out_said)
+{
+    /* `out_said`: what to tell the user; empty if the whole file is drawn. */
+    static const char *const left[] = {
+        "text", "filters", "pictures inside of it", "links to other files", "animation", "scripts",
+        "patterns", "markers", "some styles", "some gradients", "blend modes", "broken data",
+    };
+    LnvSvgDesc desc = lnv_svg_desc_default();
+    LnvSvgReport report = lnv_svg_report_init();
+    uint32_t i;
+    LnvResult r;
+    desc.data = file;
+    desc.data_size = size;
+    r = lnv_svg_load(ctx, &desc, out_drawing, &report);
+    lnv_strbuf_clear(out_said);
+    if (r != LNV_OK) {
+        (void)lnv_strbuf_append_cstr(out_said, r == LNV_ERR_LIMIT_EXCEEDED ? "This file is too large." : "This is not an SVG file that can be read.");
+        if (report.line != 0u) (void)lnv_strbuf_appendf(out_said, " Line %u: %s", (unsigned)report.line, report.message);
+        return r;
+    }
+    for (i = 0; i < (uint32_t)LNV_ARRAY_COUNT(left); ++i) {
+        if ((report.left_out & (1u << i)) != 0u) (void)lnv_strbuf_appendf(out_said, "Not drawn: %s (line %u)\n", left[i], (unsigned)report.lines[i]);
+    }
+    return LNV_OK;
+}
+```
+
+读得了但有画不了的地方时仍然是 `LNV_OK`，图里其余的都在，`report` 说少了什么。想要“少一处也不行”，给 `desc.flags` 写 `LNV_SVG_STRICT`。得到的 `LnvDrawing` 和上面两条路里的一样用。
+
+文件来自别人也可以放心打开：不联网，不读别的文件，不运行脚本，不展开 XML 实体；大小、元素数、点数都有上限（`LnvSvgLimits`，默认文件 4 MB、65536 个元素、262144 个点），再怎么写的文件也会很快读完或者报错。大文件放在工作线程上读，`lnv_svg_load` 哪个线程都行。
+
+### 画得了什么，画不了什么
+
+| 画 | 不画，会告诉你 |
+|---|---|
+| 路径、矩形、圆、椭圆、线、折线、多边形 | 文字：在绘图软件里转成轮廓 |
+| 填充、描边、虚线、`paint-order` | 滤镜（模糊、阴影） |
+| 线性和径向渐变，最多 16 段颜色 | 渐变里偏在一边的焦点：按居中画 |
+| `g`、`use`、`symbol`、嵌套的 `svg`、`viewBox` | `pattern`、`marker`、`mix-blend-mode` |
+| 裁剪、蒙版、透明度 | 嵌进去的位图、外部引用 |
+| `style` 属性、`<style>` 里的类、id、元素选择器，`currentColor` | 动画、脚本、`@media`、没有写后备值的 `var()` |
+
+压缩过的 `.svgz` 和不是 UTF-8 的文件不读。
+
+### 图标怎样才清楚，要花多少
+
+- 2 像素粗的线在 16、24 像素的图标里要对准像素：图标按原来的大小（24 画在 24 上）或整数倍画最锐利，16 像素画 24 的图标，线是 1.33 像素，边缘自然会柔和一点。这和浏览器一样。
+- 图标画在小数位置时，左上角会对到最近的像素，不会因此发虚。
+- 每个图标每重画一次约 0.03 毫秒 CPU，和内置图标一样。一屏几十个不用管；几百个，而且窗口里一直有东西在动时，会占掉一帧里的好几毫秒。窗口不变时不重画，不花时间。
+- 想知道一张图要哪些着色器，用 `svgc info 图.svg`：`needs strokes` 就是有虚线，常常改成实线或者画成轮廓就省掉了。
+- 半透明的前景色是逐个形状乘的：图标自己有两处重叠时，重叠的地方深一点。要整个图标一起变淡，用节点的 `opacity`。
+- 100 KB 的插图每重画一次约 1 到 3 毫秒；几万个点的地图、等高线会到几十毫秒，这种图先导出成位图再用。
+
+例子：[`examples/svg-demo/main.c`](../../examples/svg-demo/main.c)，把文件拖进窗口看它画成什么样、少了什么；画廊的 `SVG` 一页，图标在 [`apps/gallery/svg/`](../../apps/gallery/svg/)。
+
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

@@ -11,7 +11,8 @@ set(LNV_RENDER2D_SOURCES
     curves.c
     drawing.c
     drawing_masks.c
-    drawing_shapes.c
+    drawing_strokes.c
+    drawing_fills.c
     edge_fade.c
     effects/bevel.c
     effects/chroma_key.c

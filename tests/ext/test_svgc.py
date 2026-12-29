@@ -96,7 +96,7 @@ def build(tool, tmp):
                '<rect width="9" height="9" mask="url(#m)"/></svg>')
     assert run(tool, "build", both, "-o", c, "--header", h)[0] == 0
     source = c.read_text(encoding="ascii")
-    assert "parts[0] = lnv_drawing_part_shapes();" in source and "parts[1] = lnv_drawing_part_masks();" in source and "desc.part_count = 2u;" in source
+    assert "parts[0] = lnv_drawing_part_strokes();" in source and "parts[1] = lnv_drawing_part_masks();" in source and "desc.part_count = 2u;" in source
 
     # --current: black becomes the color of the text, but not in a mask, where it means hidden
     black = 0xFF000000
@@ -122,8 +122,8 @@ def build(tool, tmp):
     assert run(tool, "build", a, b, "-o", lnvd)[0] == 2 and lnvd.read_bytes() == raw
     code, out, _ = run(tool, "info", lnvd, both)
     lines = out.splitlines()
-    assert code == 0 and lines[0].split(": ", 1)[1] == lines[1].split(": ", 1)[1] == f"24 x 24, {len(raw)} bytes, 5 commands, 10 points, 0 gradient stops, needs shapes, needs masks" \
-        or "needs shapes, needs masks" in lines[0], out
+    assert code == 0 and lines[0].split(": ", 1)[1] == lines[1].split(": ", 1)[1] == f"24 x 24, {len(raw)} bytes, 5 commands, 10 points, 0 gradient stops, needs strokes, needs masks" \
+        or "needs strokes, needs masks" in lines[0], out
     for wrong in (b"", raw[:63], raw[:-4], b"X" + raw[1:]):
         assert run(tool, "info", put("wrong.lnvd", wrong))[0] == 1
     put("words.lnvd", raw[:64] + b"\xff" * (len(raw) - 64))      # a file may say anything

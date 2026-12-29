@@ -27,9 +27,12 @@ typedef struct LnvDrawing LnvDrawing;
  */
 typedef struct LnvDrawingPart LnvDrawingPart;
 
-/** Dashed lines, and radial gradients that are stretched or skewed. @return Never NULL. @ownership Static. @thread any-thread
+/** Shapes that are filled with a radial gradient that is stretched or skewed. @return Never NULL. @ownership Static. @thread any-thread
  * @stability experimental */
-LNV_API const LnvDrawingPart *lnv_drawing_part_shapes(void);
+LNV_API const LnvDrawingPart *lnv_drawing_part_fills(void);
+
+/** Dashed lines, and lines in such a gradient. @return Never NULL. @ownership Static. @thread any-thread @stability experimental */
+LNV_API const LnvDrawingPart *lnv_drawing_part_strokes(void);
 
 /** Masks. @return Never NULL. @ownership Static. @thread any-thread @stability experimental */
 LNV_API const LnvDrawingPart *lnv_drawing_part_masks(void);

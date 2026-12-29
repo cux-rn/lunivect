@@ -9,8 +9,9 @@
  * can be read, all numbers are finite, stops and dashes are in order; the stack is even in the end and as deep as was announced.
  */
 #include "../../src/render2d/drawing.c"
+#include "../../src/render2d/drawing_fills.c"
 #include "../../src/render2d/drawing_masks.c"
-#include "../../src/render2d/drawing_shapes.c"
+#include "../../src/render2d/drawing_strokes.c"
 
 #include <stdlib.h>
 
@@ -208,17 +209,18 @@ static void fz_log_(void *user, const LnvLogRecord *rec)
 
 static LnvDrawing *fz_create_(const uint8_t *data, size_t size, bool borrow)
 {
-    const LnvDrawingPart *parts[2];
+    const LnvDrawingPart *parts[3];
     LnvDrawingDesc desc = lnv_drawing_desc_default();
     LnvDrawing *drawing = NULL;
     LnvResult r;
-    parts[0] = lnv_drawing_part_shapes();
-    parts[1] = lnv_drawing_part_masks();
+    parts[0] = lnv_drawing_part_fills();
+    parts[1] = lnv_drawing_part_strokes();
+    parts[2] = lnv_drawing_part_masks();
     desc.data = data;
     desc.data_size = size;
     desc.borrow = borrow;
     desc.parts = parts;
-    desc.part_count = 2u;
+    desc.part_count = 3u;
     r = lnv_drawing_create(g_ctx, &desc, &drawing);
     FZ_REQUIRE((r == LNV_OK) == (drawing != NULL));
     return drawing;
@@ -280,9 +282,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             head[2] = (uint32_t)size;
             head[6] = (uint32_t)((rest - used) / 4u);
             for (i = 11u; i < 16u; ++i) head[i] = 0u;
-            for (i = 0u; i < 8u; ++i) {     /* what it needs */
-                head[1] = LNV_LNVD_VERSION | (i & 3u) << 16;
-                head[5] = i >> 2;
+            for (i = 0u; i < 16u; ++i) {    /* what it needs */
+                head[1] = LNV_LNVD_VERSION | (i & 7u) << 16;
+                head[5] = i >> 3;
                 memcpy(copy, head, sizeof(head));
                 drawing = fz_create_(copy, size, true);
                 if (drawing != NULL) fz_play_(drawing);

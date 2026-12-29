@@ -17,7 +17,7 @@ SVG 图标和插图只用到 XML 的一小部分：元素、属性、注释、`C
 
 在 `src/ext/svg/svg_xml.c` 自己写一个拉取式的解析器，不加依赖。
 
-1. **只收 UTF-8**（可以带 BOM）。UTF-16、`encoding="ISO-8859-1"` 之类：`LNV_ERR_UNSUPPORTED`。不合法的 UTF-8：`LNV_ERR_INVALID_DATA`。
+1. **只收 UTF-8**（可以带 BOM）。UTF-16、压缩过的（`.svgz`）、`encoding="ISO-8859-1"` 之类：`LNV_ERR_UNSUPPORTED`。声明了别的编码而内容全是 ASCII 的照收：老的图标集里很多，字节是一样的。不合法的 UTF-8：`LNV_ERR_INVALID_DATA`。
 2. **不展开实体**。`&lt;` `&gt;` `&amp;` `&quot;` `&apos;` 和 `&#...;` 直接变成字符。别的 `&name;`：所在的属性当没写，继续解析。没有“展开”这个动作，就没有“十亿次大笑”，也没有外部实体可以去读。
 3. **`<!DOCTYPE …>` 整个跳过**，包括方括号里的内部子集（认引号和注释，方括号不嵌套）。里面声明了什么都不看。老的 Illustrator 文件因此能读：它把命名空间写成实体（`xmlns="&ns_svg;"`），我们把读不出来的默认命名空间当 SVG。
 4. **处理指令跳过**，`<?xml-stylesheet?>` 也不管。

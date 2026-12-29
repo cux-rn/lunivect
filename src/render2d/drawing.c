@@ -116,7 +116,8 @@ static bool lnvd_is_identity_(const uint32_t *w)
     return true;
 }
 
-static LnvResult lnvd_check_paint_(LnvdCheck_ *k, const uint32_t *w)
+/* `part`: what a stretched radial gradient needs, LNV_LNVD_NEEDS_FILLS or _STROKES. */
+static LnvResult lnvd_check_paint_(LnvdCheck_ *k, const uint32_t *w, uint32_t part)
 {
     uint32_t count, i;
     float last = 0.0f;
@@ -139,7 +140,7 @@ static LnvResult lnvd_check_paint_(LnvdCheck_ *k, const uint32_t *w)
     if (!lnvd_numbers_(w + 4, 2u, -LNV_LNVD_MAX_COORD) || !lnvd_numbers_(w + 6, 1u, 0.0f) || !lnvd_numbers_(w + 7, 6u, -LNV_LNVD_MAX_COORD)) {
         return lnvd_bad_(k, "a wrong number");
     }
-    if (!lnvd_is_identity_(w + 7)) k->needs |= LNV_LNVD_NEEDS_SHAPES;
+    if (!lnvd_is_identity_(w + 7)) k->needs |= part;
     return LNV_OK;
 }
 
@@ -163,7 +164,7 @@ static LnvResult lnvd_check_stroke_(LnvdCheck_ *k, const uint32_t *w, bool dashe
             if (dash > 0.0f) some = true;
         }
         if (!some) return lnvd_bad_(k, "wrong dashes");
-        k->needs |= LNV_LNVD_NEEDS_SHAPES;
+        k->needs |= LNV_LNVD_NEEDS_STROKES;
     }
     return LNV_OK;
 }
@@ -217,7 +218,7 @@ static LnvResult lnvd_check_commands_(LnvdCheck_ *k)
         }
         if (words > left) return lnvd_bad_(k, "a wrong length");
         r = lnvd_check_command_(k, op, w);
-        if (r == LNV_OK && (k_lnvd_words_[op] & 0x80u) != 0u) r = lnvd_check_paint_(k, w + paint);
+        if (r == LNV_OK && (k_lnvd_words_[op] & 0x80u) != 0u) r = lnvd_check_paint_(k, w + paint, op == LNV_LNVD_STROKE_PATH || op == LNV_LNVD_STROKE_DASHED ? LNV_LNVD_NEEDS_STROKES : LNV_LNVD_NEEDS_FILLS);
         if (r != LNV_OK) return r;
 
         if (op == LNV_LNVD_POP) {
@@ -281,7 +282,7 @@ static LnvResult lnvd_check_(LnvDrawingData_ *d, const uint8_t *data, size_t siz
         if (lnvd_u32_(data, LNV_LNVD_AT_COUNTS + (i + 5u) * 4u) != 0u) needs = 0xFFFFu;
     }
     total = (total + 3u) & ~(uint64_t)3u;
-    if ((needs & ~(uint32_t)(LNV_LNVD_NEEDS_SHAPES | LNV_LNVD_NEEDS_MASKS)) != 0u || flags > 1u) {
+    if ((needs & ~(uint32_t)LNV_LNVD_NEEDS_ALL) != 0u || flags > 1u) {
         return lnv_context_fail(d->ctx, LNV_ERR_INVALID_DATA, "lnv_drawing_create: broken data: something in the header that version 1 does not have");
     }
     if (total != size || lnvd_u32_(data, LNV_LNVD_AT_SIZE) != size) {
@@ -314,7 +315,9 @@ static LnvResult lnvd_check_(LnvDrawingData_ *d, const uint8_t *data, size_t siz
     }
     if ((needs & ~parts) != 0u) {
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "lnv_drawing_create: this drawing needs %s in LnvDrawingDesc::parts",
-                                (needs & ~parts & LNV_LNVD_NEEDS_SHAPES) != 0u ? "lnv_drawing_part_shapes()" : "lnv_drawing_part_masks()");
+                                (needs & ~parts & LNV_LNVD_NEEDS_FILLS) != 0u     ? "lnv_drawing_part_fills()"
+                                : (needs & ~parts & LNV_LNVD_NEEDS_STROKES) != 0u ? "lnv_drawing_part_strokes()"
+                                                                                  : "lnv_drawing_part_masks()");
     }
     d->base.uses_current = k.current;
     return LNV_OK;
@@ -423,7 +426,7 @@ static void lnvd_play_path_(LnvdPlay_ *p, uint32_t op, const uint32_t *w)
             LnvDrawingShape_ s;
             shape.fill_rule = w[5];
             s = lnvd_shape_(p, shape);
-            p->d->shapes->fill(p->c, &s);
+            p->d->fills->fill(p->c, &s);
         } else {
             lnv_canvas_fill_path(p->c, &path, w[5], &p->paint);
         }
@@ -440,7 +443,7 @@ static void lnvd_play_path_(LnvdPlay_ *p, uint32_t op, const uint32_t *w)
     if (op == LNV_LNVD_STROKE_DASHED || p->paint_transformed) {
         LnvDrawingShape_ s = lnvd_shape_(p, lnv_canvas_shape_path(&path));
         bool dashed = op == LNV_LNVD_STROKE_DASHED;
-        p->d->shapes->stroke(p->c, &s, &stroke, dashed ? p->d->dashes + w[8] : NULL, dashed ? w[9] : 0u, dashed ? lnvd_float_(w[10]) : 0.0f);
+        p->d->strokes->stroke(p->c, &s, &stroke, dashed ? p->d->dashes + w[8] : NULL, dashed ? w[9] : 0u, dashed ? lnvd_float_(w[10]) : 0.0f);
     } else {
         lnv_canvas_stroke_path(p->c, &path, &stroke, &p->paint);
     }
@@ -460,7 +463,7 @@ static void lnvd_play_box_(LnvdPlay_ *p, uint32_t op, const uint32_t *w)
     lnvd_paint_(p, w + (op == LNV_LNVD_FILL_RECT ? 9 : 5));
     if (p->paint_transformed) {
         LnvDrawingShape_ s = lnvd_shape_(p, op == LNV_LNVD_FILL_RECT ? lnv_canvas_shape_rounded_rect(r, radii) : lnv_canvas_shape_ellipse(r));
-        p->d->shapes->fill(p->c, &s);
+        p->d->fills->fill(p->c, &s);
     } else if (op == LNV_LNVD_FILL_RECT) {
         lnv_canvas_fill_rounded_rect(p->c, r, radii, &p->paint);
     } else {
@@ -595,7 +598,7 @@ static const LnvDrawingOps_ k_lnvd_ops_ = {lnv_drawing_retain, lnv_drawing_relea
 LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing)
 {
     size_t head = (sizeof(LnvDrawingData_) + 7u) & ~(size_t)7u, bytes = head;
-    const LnvDrawingPart *shapes = NULL, *masks = NULL;
+    const LnvDrawingPart *fills = NULL, *strokes = NULL, *masks = NULL;
     LnvDrawingData_ *d;
     const uint8_t *data;
     uint32_t i;
@@ -610,7 +613,8 @@ LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDra
     for (i = 0u; i < desc->part_count; ++i) {
         const LnvDrawingPart *part = desc->parts[i];
         if (part == NULL) return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_drawing_create: LnvDrawingDesc::parts[%u] is NULL", (unsigned)i);
-        if (part->bit == LNV_LNVD_NEEDS_SHAPES) shapes = part;
+        if (part->bit == LNV_LNVD_NEEDS_FILLS) fills = part;
+        else if (part->bit == LNV_LNVD_NEEDS_STROKES) strokes = part;
         else masks = part;
     }
     if (desc->data_size < LNV_LNVD_HEADER_SIZE) return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "lnv_drawing_create: this is no drawing");
@@ -631,10 +635,11 @@ LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDra
     d->ctx = ctx;
     d->alloc_size = bytes;
     d->base.ops = &k_lnvd_ops_;
-    d->shapes = shapes;
+    d->fills = fills;
+    d->strokes = strokes;
     d->masks = masks;
     lnv_atomic_store_u32(&d->refs, 1u, LNV_ORDER_RELAXED);
-    r = lnvd_check_(d, data, desc->data_size, (shapes != NULL ? LNV_LNVD_NEEDS_SHAPES : 0u) | (masks != NULL ? LNV_LNVD_NEEDS_MASKS : 0u));
+    r = lnvd_check_(d, data, desc->data_size, (fills != NULL ? LNV_LNVD_NEEDS_FILLS : 0u) | (strokes != NULL ? LNV_LNVD_NEEDS_STROKES : 0u) | (masks != NULL ? LNV_LNVD_NEEDS_MASKS : 0u));
     if (r != LNV_OK) {
         lnv_free(lnv_context_allocator(ctx), d, bytes, 8u);
         return r;

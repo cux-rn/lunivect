@@ -13,7 +13,7 @@
   - [Module app](#module-app) (42 functions, 19 types)
   - [Module audio](#module-audio) (46 functions, 37 types)
   - [Module core](#module-core) (380 functions, 177 types)
-  - [Module drawing](#module-drawing) (9 functions, 5 types)
+  - [Module drawing](#module-drawing) (10 functions, 5 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module ext_svg](#module-ext_svg) (3 functions, 4 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
@@ -1500,7 +1500,8 @@ Headers: `lunivect/drawing.h`
 Types: `LnvDrawing`, `LnvDrawingPart`, `LnvDrawingDesc`, `LnvDrawingFlags`, `LnvDrawingDrawDesc`
 
 ```c
-LNV_API const LnvDrawingPart *lnv_drawing_part_shapes(void);;
+LNV_API const LnvDrawingPart *lnv_drawing_part_fills(void);;
+LNV_API const LnvDrawingPart *lnv_drawing_part_strokes(void);;
 LNV_API const LnvDrawingPart *lnv_drawing_part_masks(void);;
 LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);;
 LNV_API void lnv_drawing_retain(LnvDrawing *drawing);;

@@ -42,7 +42,7 @@ static void check(const char *file, bool size, bool inside, const char *text, ui
     if (r != LNV_OK) {
         lnv_test_failf(__FILE__, __LINE__, "%s\n  is refused: %u:%u %s", file, (unsigned)report.line, (unsigned)report.column, report.message);
     } else {
-        const LnvDrawingPart *parts[2];
+        const LnvDrawingPart *parts[3];
         const char *s;
         size_t length;
         lnvd_text(data, size, &got);
@@ -60,12 +60,13 @@ static void check(const char *file, bool size, bool inside, const char *text, ui
             lnv_test_failf(__FILE__, __LINE__, "%s\n  leaves out 0x%x and not 0x%x: %s", file, (unsigned)report.left_out, (unsigned)left, report.message);
         }
         LNV_CHECK((report.left_out == 0u) == (report.count == 0u) && (report.count == 0u) == (report.line == 0u) && (report.count == 0u) == (report.message[0] == '\0'));
-        parts[0] = lnv_drawing_part_shapes();
-        parts[1] = lnv_drawing_part_masks();
+        parts[0] = lnv_drawing_part_fills();
+        parts[1] = lnv_drawing_part_strokes();
+        parts[2] = lnv_drawing_part_masks();
         desc.data = data;
         desc.data_size = n;
         desc.parts = parts;
-        desc.part_count = 2u;
+        desc.part_count = 3u;
         LNV_CHECK_OK(lnv_drawing_create(ctx, &desc, &drawing));
         lnv_drawing_release(drawing);
     }
