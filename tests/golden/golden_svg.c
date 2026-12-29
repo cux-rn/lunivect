@@ -40,7 +40,7 @@ static const struct GsPicture {
     {"gradient_alpha", 5, 0.10f},                    /* turn */
     {"gradient_stroke", 2, 0.10f},
     {"holes", 2, 0.10f},
-    {"icon_filled_24", 2, 0.20f},                    /* chords */
+    {"icon_filled_24", 2, 0.10f},
     {"icon_gear_16", 8, 0.10f},                      /* chords */
     {"icon_home_100", 2, 0.10f},
     {"icon_home_16", 58, 0.10f},                      /* inner */

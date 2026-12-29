@@ -290,6 +290,10 @@ static void test_crossing_paths(void)
         /* the same square twice: once, or nothing */
         {"<path d='M0 0h10v10h-10zM0 0h10v10h-10z'/>", "fill M0,0 L10,0 L10,10 L0,10 Z #000000\n", 0u},
         {"<path fill-rule='evenodd' d='M0 0h10v10h-10zM0 0h10v10h-10z'/>", "", 0u},
+        /* two at a corner, a little into each other: no neck between them; along a side they are one */
+        {"<path d='M0 0h10v10h-10zM9.99 9.99h10v10h-10z'/>", "fill M0,0 L10,0 L10,10 L0,10 Z M9.99,9.99 L19.99,9.99 L19.99,19.99 L9.99,19.99 Z #000000\n", 0u},
+        {"<path d='M0 0h10v10h-10zM10 10h10v10h-10z'/>", "fill M0,0 L10,0 L10,10 L0,10 Z M10,10 L20,10 L20,20 L10,20 Z #000000\n", 0u},
+        {"<path d='M0 0h10v10h-10zM9.99 0h10v10h-10z'/>", "fill M0,0 L19.99,0 L19.99,10 L0,10 Z #000000\n", 0u},
         /* strokes cross as they like */
         {"<path fill='none' stroke='red' d='M0 0L10 10V0L0 10z'/>", "stroke M0,0 L10,10 L10,0 L0,10 Z | 1 butt miter 4 #ff0000\n", 0u},
     };

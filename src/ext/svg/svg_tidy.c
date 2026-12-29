@@ -165,16 +165,25 @@ static bool st_before_(const void *user, uint32_t a, uint32_t b)
     return st_low_((const SvgSweep_ *)user, a) < st_low_((const SvgSweep_ *)user, b);
 }
 
-/* Outlines whose boxes overlap get the same `group`. */
+/* Not over each other; or only at a corner, and there by less than 1/256: squares of a chessboard, a little into each other because the
+ * file has rounded numbers. In one outline there would be a neck of that width between them, and Render2D draws what is thinner than a pixel
+ * too bold (KI-2248). */
+static bool st_beside_(const LnvVec *outlines, uint32_t i, uint32_t k)
+{
+    const SvgBox a = st_outline_(outlines, i)->box, b = st_outline_(outlines, k)->box;
+    const float w = lnv_minf(a.x1, b.x1) - lnv_maxf(a.x0, b.x0), h = lnv_minf(a.y1, b.y1) - lnv_maxf(a.y0, b.y0);
+    const float little = lnv_minf(lnv_maxf(a.x1 - a.x0, a.y1 - a.y0), lnv_maxf(b.x1 - b.x0, b.y1 - b.y0)) / 256.0f;
+    return w < 0.0f || h < 0.0f || (w <= little && h <= little);
+}
+
+/* Outlines that are not apart get the same `group`. */
 static void st_group_(LnvVec *outlines)
 {
     const uint32_t n = (uint32_t)outlines->count;
     uint32_t i, k, a, b;
     for (i = 1u; i < n; ++i) {
-        const SvgBox box = st_outline_(outlines, i)->box;
         for (k = 0u; k < i; ++k) {
-            const SvgBox other = st_outline_(outlines, k)->box;
-            if (n <= SVG_MAX_GROUPED && (box.x0 > other.x1 || other.x0 > box.x1 || box.y0 > other.y1 || other.y0 > box.y1)) continue;
+            if (n <= SVG_MAX_GROUPED && st_beside_(outlines, i, k)) continue;
             for (a = i; st_outline_(outlines, a)->group != a; a = st_outline_(outlines, a)->group) {}
             for (b = k; st_outline_(outlines, b)->group != b; b = st_outline_(outlines, b)->group) {}
             st_outline_(outlines, a > b ? a : b)->group = a > b ? b : a;
@@ -216,7 +225,7 @@ static bool st_look_(SvgDoc *d, const LnvVec *lines, LnvVec *outlines, bool down
             if (st_low_(&sweep, o[k]) > end) break;
             if (++pairs > SVG_MAX_PAIRS) break;
             if (p->outline == q->outline && (b == a + 1u || (a == own->first && b == own->last))) continue;
-            if (!st_meet_(p, q)) continue;
+            if (!st_meet_(p, q) || (p->outline != q->outline && st_beside_(outlines, p->outline, q->outline))) continue;
             group->crosses = found = true;
             ++tangle;
         }

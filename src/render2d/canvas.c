@@ -1074,7 +1074,7 @@ static void r2d_push_clip_path(LnvCanvas *c, const LnvPathData *path, LnvFillRul
     }
 
     mp = r2d_phys_transform(c);
-    res = lnv_r2d_path_tessellate_fill_(&c->r2d->frame_arena, path, rule, &mp, true, &mesh);
+    res = lnv_r2d_path_fill_here_(&c->r2d->frame_arena, path, rule, &mp, &mesh);
     if (res != LNV_OK) {
         r2d_fail_path(c, res, "lnv_canvas_push_clip_path");
         return;
@@ -2252,7 +2252,7 @@ void lnv_canvas_fill_path(LnvCanvas *c, const LnvPathData *path, LnvFillRule rul
     if (c->scissor_empty || c->opacity <= 0.0f || path->verb_count == 0u || path->point_count == 0u) return;
 
     mp = r2d_phys_transform(c);
-    res = lnv_r2d_path_tessellate_fill_(&c->r2d->frame_arena, path, rule, &mp, true, &mesh);
+    res = lnv_r2d_path_fill_here_(&c->r2d->frame_arena, path, rule, &mp, &mesh);
     if (res != LNV_OK) {
         r2d_fail_path(c, res, "lnv_canvas_fill_path");
         return;

@@ -924,6 +924,9 @@ LnvGpuBlendState lnv_r2d_blend_state_(LnvCanvasBlend blend);   /* render2d.c */
 LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
                                         const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                         LnvR2dTessMesh_ *out_mesh);
+/* With smooth edges, for just this place: `phys_from_dip` maps to whole pixels of the target, and the mesh must not be moved. Small and thin
+ * shapes are exact then. */
+LnvResult lnv_r2d_path_fill_here_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule, const LnvMat3 *phys_from_dip, LnvR2dTessMesh_ *out_mesh);
 LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
                                           const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                           LnvR2dTessMesh_ *out_mesh);

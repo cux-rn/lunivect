@@ -59,6 +59,7 @@ typedef struct R2dTriBuf_ {
     bool has_bounds;
     bool overflowed;
     double folded;            /* square pixels of triangles that have folded over */
+    bool cover, thin;         /* if they do, the shape can be drawn by coverage, and should be (KI-2248) */
 } R2dTriBuf_;
 
 typedef struct R2dContour_ {
@@ -1121,6 +1122,8 @@ static bool r2d_fill_inside(R2dTriBuf_ *tb, const R2dContour_ *contours, uint32_
     R2dEarNode_ *ring = r2d_joined_ring(tb->arena, contours, outer, hole_ids, hole_count, false, &count);
     tb->folded = 0.0;
     if (ring == NULL || !r2d_earclip_ring(tb, ring, count, smooth, NULL)) return false;
+    tb->thin = tb->cover && tb->folded >= 0.25;
+    if (tb->thin) return true;
     if (tb->folded < 1.0 || count > R2D_SECOND_LOOK) return true;
     first = tb->tri_count;
     ring = r2d_joined_ring(tb->arena, contours, outer, hole_ids, hole_count, true, &count);
@@ -1220,14 +1223,17 @@ static void r2d_sharp_inset(const R2dPt_ *pts, uint32_t n, uint32_t idx, double 
 {
     const uint32_t prev = idx == 0u ? n - 1u : idx - 1u, next = idx + 1u == n ? 0u : idx + 1u;
     const double own = r2d_corner_reach(pts, n, idx), len = hypot(*mx, *my);
-    const double before = hypot(pts[idx].px - pts[prev].px, pts[idx].py - pts[prev].py), after = hypot(pts[next].px - pts[idx].px, pts[next].py - pts[idx].py);
-    double part = 1.0, k;
-    if (!(own > 0.0 && len > 1e-6)) return;
+    const double ax = pts[prev].px - pts[idx].px, ay = pts[prev].py - pts[idx].py, bx = pts[next].px - pts[idx].px, by = pts[next].py - pts[idx].py;
+    const double before = hypot(ax, ay), after = hypot(bx, by);
+    double part = 1.0, x, y, to;
+    if (!(own > 0.0 && before > 1e-9 && after > 1e-9)) return;
     part = fmin(part, before / (inset_h * (own + r2d_corner_reach(pts, n, prev))));
     part = fmin(part, after / (inset_h * (own + r2d_corner_reach(pts, n, next))));
-    k = 1.0 + part * (hypot(1.0, own) / len - 1.0);
-    *mx *= k;
-    *my *= k;
+    x = ax / before + bx / after;          /* into the corner: also where the two edges lie on each other, and *mx, *my are across them */
+    y = ay / before + by / after;
+    to = (len + part * (hypot(1.0, own) - len)) / hypot(x, y);
+    *mx = -x * to;
+    *my = -y * to;
 }
 
 static void r2d_compute_contour_aa_offsets(R2dContour_ *c, bool emit_aa_fringe)
@@ -1311,10 +1317,223 @@ static bool r2d_emit_aa_fringe_contour(R2dTriBuf_ *tb, const R2dPt_ *pts, uint32
     return true;
 }
 
+/* ---- Coverage of small and thin shapes ------------------------------------------------------- */
+
+/* [KI-2248] The smooth edge of a mesh is a pixel wide. Where a shape, or a gap in it, is thinner than that, the edges of both sides lie over
+ * each other, and what is a tenth of a pixel wide looks like three quarters of one. So a small shape, or one with such parts that is not
+ * large, is drawn by the area that it has in each pixel, the pixels with the same area in one rectangle. That is right for every shape,
+ * also one that crosses itself. */
+#define R2D_COVER_ALWAYS 1024.0        /* square pixels around the shape: an icon of 32 x 32 */
+#define R2D_COVER_THIN 65536.0
+#define R2D_COVER_ROWS 16u             /* at a time */
+
+typedef struct R2dRun_ {
+    uint32_t x0, x1, y, cov;           /* y: its first row; cov: 1..255 */
+} R2dRun_;
+
+typedef struct R2dCover_ {
+    R2dTriBuf_ *tb;
+    double x, y;                       /* of the first pixel */
+    double inv[6];                     /* from pixels to DIP */
+} R2dCover_;
+
+/* What the edge has to its right in each pixel of `rows` rows, as differences along the row. */
+static void r2d_cover_edge(float *acc, uint32_t stride, uint32_t rows, double x0, double y0, double x1, double y1)
+{
+    double sign = 1.0, slope, x;
+    uint32_t row;
+    if (y0 > y1) {
+        double t = x0; x0 = x1; x1 = t;
+        t = y0; y0 = y1; y1 = t;
+        sign = -1.0;
+    }
+    if (y1 <= 0.0 || y0 >= (double)rows || y0 == y1) return;
+    slope = (x1 - x0) / (y1 - y0);
+    x = y0 < 0.0 ? x0 - y0 * slope : x0;
+    y0 = fmax(y0, 0.0);
+    y1 = fmin(y1, (double)rows);
+    for (row = (uint32_t)y0; row < rows && (double)row < y1; ++row) {
+        const double high = fmin((double)row + 1.0, y1) - fmax((double)row, y0), next = x + slope * high, most = (double)(stride - 2u);
+        const double left = fmin(fmax(fmin(x, next), 0.0), most), right = fmin(fmax(fmax(x, next), 0.0), most);
+        const uint32_t first = (uint32_t)left;
+        const double d = sign * high;
+        float *a = acc + (size_t)row * stride;
+        if (right <= (double)first + 1.0) {
+            const double part = d * (0.5 * (left + right) - (double)first);
+            a[first] += (float)(d - part);
+            a[first + 1u] += (float)part;
+        } else {
+            const double each = d / (right - left);
+            double before = 0.0, at = left;    /* the area on the right side of the edge, in the pixels so far */
+            uint32_t k;
+            for (k = first; (double)k < right; ++k) {
+                const double end = fmin((double)k + 1.0, right), wide = end - at;
+                const double area = each * (wide * ((double)k + 1.0 - end) + 0.5 * wide * wide) + (at - left) * each;
+                a[k] += (float)(area - before);
+                before = area;
+                at = end;
+            }
+            a[k] += (float)(d - before);
+        }
+        x = next;
+    }
+}
+
+static bool r2d_cover_emit(const R2dCover_ *c, const R2dRun_ *run, uint32_t end)
+{
+    const double x[2] = {c->x + (double)run->x0, c->x + (double)run->x1}, y[2] = {c->y + (double)run->y, c->y + (double)end};
+    LnvR2dTessVert_ v[4];
+    uint32_t i;
+    for (i = 0u; i < 4u; ++i) {
+        const double px = x[i == 1u || i == 2u], py = y[i >= 2u];
+        v[i] = r2d_make_vert(px, py, c->inv[0] * px + c->inv[2] * py + c->inv[4], c->inv[1] * px + c->inv[3] * py + c->inv[5], (float)run->cov / 255.0f);
+    }
+    return r2d_tribuf_emit(c->tb, v[0], v[1], v[2]) && r2d_tribuf_emit(c->tb, v[0], v[2], v[3]);
+}
+
+static LnvResult r2d_cover(R2dTriBuf_ *tb, const R2dPtBuf_ *pb, const R2dSubBuf_ *sb, LnvFillRule rule, const LnvMat3 *mp)
+{
+    const double det = (double)mp->m[0] * (double)mp->m[4] - (double)mp->m[1] * (double)mp->m[3];
+    double max_x = -DBL_MAX, max_y = -DBL_MAX;
+    uint32_t w, h, i, k, y, before = 0u;
+    R2dRun_ *runs, *last;
+    R2dCover_ c;
+    float *acc;
+    c.tb = tb;
+    c.x = c.y = DBL_MAX;
+    for (i = 0u; i < sb->count; ++i) {
+        for (k = 0u; k < sb->data[i].count; ++k) {
+            const R2dPt_ *p = &pb->data[sb->data[i].first + k];
+            c.x = fmin(c.x, p->px);
+            c.y = fmin(c.y, p->py);
+            max_x = fmax(max_x, p->px);
+            max_y = fmax(max_y, p->py);
+        }
+    }
+    if (!(max_x > c.x) || !(max_y > c.y) || !(fabs(det) > 0.0)) return LNV_OK;
+    c.x = floor(c.x);
+    c.y = floor(c.y);
+    w = (uint32_t)(ceil(max_x) - c.x);
+    h = (uint32_t)(ceil(max_y) - c.y);
+    c.inv[0] = (double)mp->m[4] / det;
+    c.inv[1] = -(double)mp->m[1] / det;
+    c.inv[2] = -(double)mp->m[3] / det;
+    c.inv[3] = (double)mp->m[0] / det;
+    c.inv[4] = -(c.inv[0] * (double)mp->m[6] + c.inv[2] * (double)mp->m[7]);
+    c.inv[5] = -(c.inv[1] * (double)mp->m[6] + c.inv[3] * (double)mp->m[7]);
+    acc = (float *)lnv_arena_alloc(tb->arena, ((size_t)w + 2u) * R2D_COVER_ROWS * sizeof(float), LNV_R2D_ALIGNOF(float));
+    runs = (R2dRun_ *)lnv_arena_alloc(tb->arena, (size_t)w * 2u * sizeof(R2dRun_), LNV_R2D_ALIGNOF(R2dRun_));
+    if (acc == NULL || runs == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    last = runs + w;
+    for (y = 0u; y < h; ++y) {
+        const uint32_t row = y % R2D_COVER_ROWS;
+        const float *a = acc + (size_t)row * (w + 2u);
+        uint32_t count = 0u, j = 0u, now = 0u;
+        double sum = 0.0;
+        R2dRun_ *swap;
+        if (row == 0u) {
+            memset(acc, 0, ((size_t)w + 2u) * R2D_COVER_ROWS * sizeof(float));
+            for (i = 0u; i < sb->count; ++i) {
+                const R2dPt_ *p = &pb->data[sb->data[i].first];
+                const uint32_t n = sb->data[i].count;
+                for (k = 0u; k < n; ++k) {
+                    const R2dPt_ *q = &p[k + 1u == n ? 0u : k + 1u];
+                    r2d_cover_edge(acc, w + 2u, R2D_COVER_ROWS, p[k].px - c.x, p[k].py - c.y - (double)y, q->px - c.x, q->py - c.y - (double)y);
+                }
+            }
+        }
+        for (k = 0u; k < w; ++k) {
+            double cov;
+            uint32_t level;
+            while (k + 1u < w && a[k] == 0.0f && a[k + 1u] == 0.0f) k += 2u;    /* no edge here: it goes on as before */
+            if (k == w) break;
+            if (a[k] == 0.0f) continue;
+            sum += (double)a[k];
+            cov = fabs(sum);
+            if (rule == LNV_FILL_EVEN_ODD) {
+                cov = fmod(cov, 2.0);
+                if (cov > 1.0) cov = 2.0 - cov;
+            }
+            level = (uint32_t)(fmin(cov, 1.0) * 255.0 + 0.5);
+            if (level == now) continue;
+            if (now != 0u) runs[count - 1u].x1 = k;
+            if (level != 0u) {
+                runs[count].x0 = k;
+                runs[count].x1 = w;
+                runs[count].y = y;
+                runs[count++].cov = level;
+            }
+            now = level;
+        }
+        for (k = 0u; k < before; ++k) {        /* a run goes on, or ends above this row */
+            while (j < count && runs[j].x0 < last[k].x0) ++j;
+            if (j < count && runs[j].x0 == last[k].x0 && runs[j].x1 == last[k].x1 && runs[j].cov == last[k].cov) runs[j].y = last[k].y;
+            else if (!r2d_cover_emit(&c, &last[k], y)) return tb->overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
+        }
+        swap = last;
+        last = runs;
+        runs = swap;
+        before = count;
+    }
+    for (k = 0u; k < before; ++k) {
+        if (!r2d_cover_emit(&c, &last[k], h)) return tb->overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
+    }
+    return LNV_OK;
+}
+
+static void r2d_give_mesh(const R2dTriBuf_ *tb, LnvR2dTessMesh_ *out_mesh)
+{
+    out_mesh->verts = tb->verts;
+    out_mesh->tri_count = tb->tri_count;
+    out_mesh->min_px = tb->min_px;
+    out_mesh->min_py = tb->min_py;
+    out_mesh->max_px = tb->max_px;
+    out_mesh->max_py = tb->max_py;
+}
+
+static LnvResult r2d_cover_mesh(R2dTriBuf_ *tb, const R2dPtBuf_ *pb, const R2dSubBuf_ *sb, LnvFillRule rule, const LnvMat3 *mp, LnvR2dTessMesh_ *out_mesh)
+{
+    LnvResult res;
+    tb->tri_count = 0u;
+    tb->has_bounds = false;
+    res = r2d_cover(tb, pb, sb, rule, mp);
+    if (res == LNV_OK) r2d_give_mesh(tb, out_mesh);
+    return res;
+}
+
+/* Square pixels of the box around the points of a path. */
+static double r2d_box_area(const LnvPathData *path, const LnvMat3 *mp)
+{
+    double x0 = DBL_MAX, y0 = DBL_MAX, x1 = -DBL_MAX, y1 = -DBL_MAX;
+    uint32_t i;
+    for (i = 0u; i < path->point_count; ++i) {
+        const double x = (double)path->points[i].x, y = (double)path->points[i].y;
+        const double px = (double)mp->m[0] * x + (double)mp->m[3] * y, py = (double)mp->m[1] * x + (double)mp->m[4] * y;
+        x0 = fmin(x0, px);
+        x1 = fmax(x1, px);
+        y0 = fmin(y0, py);
+        y1 = fmax(y1, py);
+    }
+    return (x1 - x0 + 1.0) * (y1 - y0 + 1.0);
+}
+
+/* A contour that is thinner than a pixel, or on average so thin that a part of it will be. */
+static bool r2d_thin_contour(const R2dContour_ *c)
+{
+    double around = 0.0;
+    uint32_t i;
+    if (fmin(c->max_x - c->min_x, c->max_y - c->min_y) < 1.0) return true;
+    for (i = 0u; i < c->count; ++i) {
+        const R2dPt_ *p = &c->pts[i], *q = &c->pts[i + 1u == c->count ? 0u : i + 1u];
+        around += hypot(q->px - p->px, q->py - p->py);
+    }
+    return 2.0 * c->abs_area < 1.25 * around;
+}
+
 /* ---- Public internal API: Fill tessellation -------------------------------------------------- */
 
 static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
-                                        const LnvMat3 *phys_from_dip, bool emit_aa_fringe, double tol_px,
+                                        const LnvMat3 *phys_from_dip, bool emit_aa_fringe, bool by_coverage, double tol_px,
                                         LnvR2dTessMesh_ *out_mesh)
 {
     R2dPtBuf_ pb;
@@ -1322,7 +1541,7 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
     R2dTriBuf_ tb;
     R2dContour_ *contours = NULL;
     uint32_t c_count = 0u, i, j;
-    double scale_x, scale_y;
+    double scale_x, scale_y, around;
     LnvResult res;
 
     memset(out_mesh, 0, sizeof(*out_mesh));
@@ -1336,9 +1555,15 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
         return LNV_OK;
     }
 
-    res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
+    memset(&tb, 0, sizeof(tb));
+    tb.arena = arena;
+    around = by_coverage ? r2d_box_area(path, phys_from_dip) : DBL_MAX;
+    tb.cover = around <= R2D_COVER_THIN;
+    tb.thin = around <= R2D_COVER_ALWAYS;
+    res = r2d_flatten_path(arena, path, phys_from_dip, tb.thin ? 0.4 * tol_px : tol_px, &pb, &sb);
     if (res != LNV_OK) return res;
     if (sb.count == 0u) return LNV_OK;
+    if (tb.thin) return r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
 
     contours = (R2dContour_ *)lnv_arena_alloc(arena, (size_t)sb.count * sizeof(R2dContour_),
                                               LNV_R2D_ALIGNOF(R2dContour_));
@@ -1376,6 +1601,8 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
             c->active = true;
         }
     }
+    for (i = 0u; i < c_count && tb.cover && !tb.thin; ++i) tb.thin = r2d_thin_contour(&contours[i]);
+    if (tb.thin) return r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
     if (c_count == 0u) return LNV_OK;
 
     /* Sort contours by descending |area| (insertion sort: fast for typical counts, deterministic). */
@@ -1460,9 +1687,6 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
         }
     }
 
-    memset(&tb, 0, sizeof(tb));
-    tb.arena = arena;
-
     /* For each OUTER contour, gather its direct holes, bridge rightmost-first, ear-clip, and emit AA fringe. */
     for (i = 0u; i < c_count; ++i) {
         uint32_t *hole_ids = NULL;
@@ -1507,6 +1731,10 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
         if (!r2d_fill_inside(&tb, contours, i, hole_ids, hole_count, emit_aa_fringe)) {
             return tb.overflowed ? LNV_ERR_LIMIT_EXCEEDED : LNV_ERR_OUT_OF_MEMORY;
         }
+        if (tb.thin) {                 /* once more: some contours have been turned around, which matters here */
+            res = r2d_flatten_path(arena, path, phys_from_dip, tol_px, &pb, &sb);
+            return res != LNV_OK ? res : r2d_cover_mesh(&tb, &pb, &sb, rule, phys_from_dip, out_mesh);
+        }
 
         if (emit_aa_fringe) {
             if (!r2d_emit_aa_fringe_contour(&tb, contours[i].pts, contours[i].count)) {
@@ -1521,24 +1749,40 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
         }
     }
 
-    out_mesh->verts = tb.verts;
-    out_mesh->tri_count = tb.tri_count;
-    out_mesh->min_px = tb.min_px;
-    out_mesh->min_py = tb.min_py;
-    out_mesh->max_px = tb.max_px;
-    out_mesh->max_py = tb.max_py;
+    r2d_give_mesh(&tb, out_mesh);
     return LNV_OK;
+}
+
+static LnvResult r2d_fill_mesh(LnvArena *arena, const LnvPathData *path, LnvFillRule rule, const LnvMat3 *phys_from_dip, bool emit_aa_fringe, bool by_coverage, LnvR2dTessMesh_ *out_mesh)
+{
+    double tol_px = R2D_FLAT_TOL_PX;
+    uint32_t i;
+    LnvResult res;
+    for (i = 0u; (res = r2d_tessellate_fill(arena, path, rule, phys_from_dip, emit_aa_fringe, by_coverage, tol_px, out_mesh)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) {
+        tol_px *= 4.0;
+    }
+    return res;
 }
 
 LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
                                         const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                         LnvR2dTessMesh_ *out_mesh)
 {
-    double tol_px = R2D_FLAT_TOL_PX;
-    uint32_t i;
-    LnvResult res;
-    for (i = 0u; (res = r2d_tessellate_fill(arena, path, rule, phys_from_dip, emit_aa_fringe, tol_px, out_mesh)) == LNV_ERR_LIMIT_EXCEEDED && i < R2D_COARSER; ++i) {
-        tol_px *= 4.0;
+    return r2d_fill_mesh(arena, path, rule, phys_from_dip, emit_aa_fringe, false, out_mesh);
+}
+
+LnvResult lnv_r2d_path_fill_here_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule, const LnvMat3 *phys_from_dip, LnvR2dTessMesh_ *out_mesh)
+{
+    const LnvArenaMark mark = lnv_arena_mark(arena);
+    const LnvResult res = r2d_fill_mesh(arena, path, rule, phys_from_dip, true, true, out_mesh);
+    if (res == LNV_OK && out_mesh->tri_count != 0u) {   /* a frame keeps the mesh, but not what it was made with */
+        const size_t bytes = (size_t)out_mesh->tri_count * 3u * sizeof(LnvR2dTessVert_);
+        LnvR2dTessVert_ *kept;
+        lnv_arena_rewind(arena, mark);
+        kept = (LnvR2dTessVert_ *)lnv_arena_alloc(arena, bytes, LNV_R2D_ALIGNOF(LnvR2dTessVert_));    /* it fits at least where it is */
+        if (kept == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        memmove(kept, out_mesh->verts, bytes);
+        out_mesh->verts = kept;
     }
     return res;
 }

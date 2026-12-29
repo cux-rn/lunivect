@@ -2136,8 +2136,9 @@ static void run_path_tessellation_properties(void)
             {{10, 10}, {18, 10}, {14, 24}, {13, 24}},          /* and at the ends of a short one */
             {{10, 10}, {40, 10}, {40, 50}, {25, 20}, {10, 50}},/* a sharp notch between two of them */
             {{10.3f, 10.2f}, {13.1f, 16.9f}, {8.2f, 16.4f}},   /* small */
+            {{10, 10}, {40, 10}, {40, 40}, {25.01f, 40}, {70, 80}, {25, 40}, {10, 40}},   /* a spike with no width */
         };
-        static const uint32_t counts[] = {10u, 3u, 3u, 3u, 4u, 5u, 3u};
+        static const uint32_t counts[] = {10u, 3u, 3u, 3u, 4u, 5u, 3u, 7u};
         LnvPathVerb verbs[11];
         size_t i;
         uint32_t k;
@@ -2155,7 +2156,8 @@ static void run_path_tessellation_properties(void)
             LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
             (void)r2d_mesh_interior_area_and_check(&m, &itris);
             covered = r2d_mesh_coverage(&m);
-            if (fabs(covered - fabs(exact)) > 0.02 * around) {
+            for (k = 0u; k < m.tri_count * 3u; ++k) LNV_CHECK(m.verts[k].px > 0.0f && m.verts[k].px < 100.0f && m.verts[k].py > 0.0f && m.verts[k].py < 100.0f);
+            if (i + 1u < LNV_ARRAY_COUNT(shapes) && fabs(covered - fabs(exact)) > 0.02 * around) {   /* the spike: a mesh cannot do better (10.) */
                 lnv_test_failf(__FILE__, __LINE__, "shape %u: %.2f square pixels instead of %.2f, %+.3f pixels at each edge", (unsigned)i, covered, fabs(exact),
                                (covered - fabs(exact)) / around);
             }
@@ -2216,6 +2218,60 @@ static void run_path_tessellation_properties(void)
             if (fabs(covered - exact) > 5.0 && wrong++ == 0u) first = i;      /* up to half a square pixel for each outline is right */
         }
         if (wrong != 0u) lnv_test_failf(__FILE__, __LINE__, "%u of 3000 shapes with holes have another area, the first is %u", wrong, first);
+    }
+
+    /* 10. [KI-2248] What is thinner than a pixel, drawn by coverage: no pixel twice, and the area is right however thin and crossed it is. */
+    {
+        static const struct {
+            LnvVec2 pts[12];
+            uint32_t starts, count, rule;      /* a bit for each point that begins an outline */
+            double area;
+        } rows[] = {
+            {{{10.3f, 10}, {10.4f, 10}, {10.4f, 60}, {10.3f, 60}}, 1u, 4u, LNV_FILL_NONZERO, 5.0},                                       /* a tenth of a pixel wide */
+            {{{10, 10}, {60, 40}, {60, 40.2f}}, 1u, 3u, LNV_FILL_NONZERO, 5.0},                                                       /* a needle */
+            {{{10, 10}, {60, 40}, {10, 10}}, 1u, 3u, LNV_FILL_NONZERO, 0.0},                                                          /* there and back */
+            {{{10, 10}, {40, 10}, {40, 40}, {25, 40}, {50, 60}, {25, 40}, {10, 40}}, 1u, 7u, LNV_FILL_NONZERO, 900.0},                 /* a square with a spike */
+            {{{5, 5}, {25, 5}, {25, 25}, {15.05f, 25}, {15.05f, 6}, {14.95f, 6}, {14.95f, 25}, {5, 25}}, 1u, 8u, LNV_FILL_NONZERO, 398.1},  /* a thin gap */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {5.1f, 5.1f}, {5.1f, 24.9f}, {24.9f, 24.9f}, {24.9f, 5.1f}}, 0x11u, 8u, LNV_FILL_NONZERO, 7.96},  /* a thin frame */
+            {{{5, 5}, {25, 25}, {25, 5}, {5, 25}}, 1u, 4u, LNV_FILL_NONZERO, 200.0},                                                  /* a bow tie: its two halves turn in opposite directions */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {15, 15}, {35, 15}, {35, 35}, {15, 35}}, 0x11u, 8u, LNV_FILL_NONZERO, 700.0},       /* two squares: together, */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {15, 15}, {35, 15}, {35, 35}, {15, 35}}, 0x11u, 8u, LNV_FILL_EVEN_ODD, 600.0},      /* and without what they share */
+            {{{5.5f, 5.5f}, {15.5f, 5.5f}, {15.5f, 15.5f}, {5.5f, 15.5f}}, 1u, 4u, LNV_FILL_NONZERO, 100.0},
+            {{{-9.5f, -8}, {10.5f, -8}, {10.5f, 12}, {-9.5f, 12}}, 1u, 4u, LNV_FILL_NONZERO, 400.0},                                  /* left of 0 */
+            {{{3, 2}, {4, 2}, {4, 3}, {3, 3}}, 1u, 4u, LNV_FILL_NONZERO, 1.0},                                                        /* one pixel */
+        };
+        static unsigned char seen[80][80];
+        size_t i;
+        uint32_t k;
+        for (i = 0u; i < LNV_ARRAY_COUNT(rows); ++i) {
+            const LnvMat3 at = lnv_mat3_mul(lnv_mat3_translate(1.0f, 3.0f), lnv_mat3_scale(1.0f, 1.0f));
+            LnvPathVerb verbs[12];
+            LnvPathData p = {verbs, rows[i].count, rows[i].pts, rows[i].count};
+            double covered = 0.0;
+            uint32_t twice = 0u;
+            for (k = 0u; k < rows[i].count; ++k) verbs[k] = (rows[i].starts >> k & 1u) != 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            memset(seen, 0, sizeof(seen));
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_fill_here_(&arena, &p, rows[i].rule, &at, &m), LNV_OK);
+            LNV_CHECK(m.tri_count % 2u == 0u);
+            for (k = 0u; k + 1u < m.tri_count; k += 2u) {      /* rectangles of whole pixels */
+                const LnvR2dTessVert_ a = m.verts[k * 3u], b = m.verts[k * 3u + 2u];
+                int x, y;
+                LNV_CHECK(a.px == floorf(a.px) && a.py == floorf(a.py) && b.px == floorf(b.px) && b.py == floorf(b.py) && a.px < b.px && a.py < b.py);
+                LNV_CHECK(a.cov > 0.0f && a.cov <= 1.0f && a.cov == b.cov);
+                LNV_CHECK(fabsf(a.dx - (a.px - 1.0f)) < 1e-4f && fabsf(b.dy - (b.py - 3.0f)) < 1e-4f);
+                covered += ((double)b.px - (double)a.px) * ((double)b.py - (double)a.py) * (double)a.cov;
+                for (y = (int)a.py; y < (int)b.py; ++y) {
+                    for (x = (int)a.px; x < (int)b.px; ++x) {
+                        LNV_REQUIRE(x >= -16 && x < 64 && y >= -8 && y < 72);
+                        if (seen[y + 8][x + 16]++ != 0u) ++twice;
+                    }
+                }
+            }
+            if (fabs(covered - rows[i].area) > 0.25 || twice != 0u) {
+                lnv_test_failf(__FILE__, __LINE__, "shape %u: %.2f square pixels instead of %.2f, %u pixels more than once", (unsigned)i, covered, rows[i].area, twice);
+            }
+        }
     }
 
     lnv_arena_destroy(&arena2);
