@@ -338,16 +338,18 @@ static uint32_t at_children_(LnvA11yTree_ *t, LnvSemanticId id)
 static void at_stop_(LnvA11yTree_ *t, size_t where, LnvSemanticId id, const LnvSemanticInfo *info, LnvSemanticId holder)
 {
     LnvA11yStop_ s;
+    LnvA11ySlot_ *slot;
     memset(&s, 0, sizeof(s));
     s.id = id;
     s.number = lnv_a11y_number_(&t->ids, id);
     s.place = info->pos_in_set;
     s.holder = holder;
-    if (s.number == 0u || lnv_vec_insert(&t->stops, where, &s) != LNV_OK) {
+    slot = at_live_(&t->ids, s.number); /* none if there was no memory for the number */
+    if (slot == NULL || lnv_vec_insert(&t->stops, where, &s) != LNV_OK) {
         t->failed = true;
         return;
     }
-    at_live_(&t->ids, s.number)->seen = t->pass;
+    slot->seen = t->pass;
 }
 
 /* `id` has one of these. `parts`: that the widget draws itself. */
