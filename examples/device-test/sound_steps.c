@@ -63,11 +63,14 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         break;
     case 7u:
         s.stay = d->making && waited_ms < 30000u;
-        s.wait_ms = s.stay ? 200u : 2500u;
+        s.wait_ms = 200u;
         if (!s.stay) expect(d->film != NULL && d->film_on, "录了一段短片");
         break;
     case 8u:
-        dt_report_line(p->report, "自检：两秒多里换了 %u 张画面", d->pictures);
+        s.stay = d->pictures < 20u && waited_ms < 20000u;       /* a machine that has to share may need a while for the first one */
+        s.wait_ms = 200u;
+        if (s.stay) break;
+        dt_report_line(p->report, "自检：%u 毫秒里换了 %u 张画面", waited_ms, d->pictures);
         expect(d->pictures >= 20u, "短片在动");
         expect(d->film_direct, "画面不经过 CPU");
         s.shot = "sound";

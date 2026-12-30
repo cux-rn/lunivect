@@ -64,6 +64,13 @@ LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to)
     return LNV_ERR_UNSUPPORTED;
 }
 
+bool dt_device_later(void (*fn)(void *user), void *user)
+{
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    return false;
+}
+
 bool dt_device_listens(void)
 {
     return false;

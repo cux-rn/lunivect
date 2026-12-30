@@ -400,11 +400,12 @@ static bool dt_sound_on(void)
 /* The page for those who listen. False: it is through. */
 static bool dt_voice_on(void)
 {
+    static const DtReader reader = {dt_device_hear, dt_device_type};
     static DtSystemStep now;
     static uint32_t step, waited;
     if (now.shot != NULL && !dt_shot(now.shot)) return true;
     dt.waited_ms = 0u;
-    now = dt_voice_step(&dt.pages, step, waited, dt_expect);
+    now = dt_voice_step(&dt.pages, &reader, step, waited, dt_expect);
     waited = now.stay ? waited + now.wait_ms : 0u;
     if (!now.stay) step += 1u;
     dt.wait_ms = now.wait_ms;
@@ -523,12 +524,19 @@ static bool dt_next_step(void)
     return true;
 }
 
-static void dt_step_on_ui(LnvUi *ui, void *user)
+static void dt_step_now(void *user)
 {
-    LNV_UNUSED(ui);
     LNV_UNUSED(user);
     if (!dt_next_step()) dt.wait_ms = 0u;
     lnv_semaphore_post(&dt.stepped, 1u);
+}
+
+/* A turn of the program has taken what the last step did. The next one is after this turn and not within it, where nothing from outside comes:
+ * what it types would be behind the step that looks for it, and a screen reader is told nothing during an update. */
+static void dt_step_on_ui(LnvUi *ui, void *user)
+{
+    LNV_UNUSED(ui);
+    if (!dt_device_later(dt_step_now, user)) dt_step_now(user);
 }
 
 /* Waits where the program itself must not: while nothing changes it sleeps, and that is one of the things to look at. */

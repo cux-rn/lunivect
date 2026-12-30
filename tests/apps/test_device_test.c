@@ -1033,7 +1033,110 @@ static void test_voice(void)
     fix_end(&f);
 }
 
+/* What the reader of a system does, with what is common to all of them. As there, it gets no answer during an update. */
+static struct {
+    Fix *f;
+    LnvA11yTree_ tree;
+    LnvStrBuf text;
+    uint32_t wrong;
+} g_reads;
+
+static uint32_t read_named(const char *name, uint32_t *places, uint32_t *nameless)
+{
+    uint32_t i, n = 0u, found = 0u;
+    const LnvA11yStop_ *stops = lnv_a11y_stops_(&g_reads.tree, &n);
+    for (i = 0u; i < n; ++i) {
+        LnvA11yNode_ node;
+        LnvSemanticInfo holder = lnv_semantic_info_init();
+        lnv_strbuf_clear(&g_reads.text);
+        if (lnv_a11y_read_(g_reads.f->ui, stops[i].id, &g_reads.text, &node) != LNV_OK) continue;
+        *places += 1u;
+        if (node.name[0] == '\0') *nameless += 1u;
+        if (found == 0u && name != NULL && strcmp(node.name, name) == 0) found = stops[i].number;
+        if (found == 0u && name != NULL && !lnv_semantic_id_is_null(stops[i].holder) &&
+            lnv_ui_semantic_info(g_reads.f->ui, stops[i].holder, &holder) == LNV_OK && holder.base.name != NULL && strcmp(holder.base.name, name) == 0) {
+            found = lnv_a11y_number_(&g_reads.tree.ids, stops[i].holder);
+        }
+    }
+    return found;
+}
+
+static LnvResult reads_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless)
+{
+    LnvUi *ui = g_reads.f->ui;
+    uint32_t places = 0u, nameless = 0u, page = 0u, pages = 0u;
+    const uint32_t number = read_named(name, &places, &nameless);
+    const LnvSemanticId id = lnv_a11y_id_(&g_reads.tree.ids, number);
+    LnvA11yNode_ node;
+    LNV_UNUSED(window);
+    if (out_places != NULL) *out_places = places;
+    if (out_nameless != NULL) *out_nameless = nameless;
+    if (what == DT_HEAR_ALL) return LNV_OK;
+    if (what == DT_HEAR_BACK) {
+        if (!lnv_dialog_is_open(ui, g_reads.f->pages.voice.dialog)) return LNV_ERR_PRECONDITION;
+        lnv_dialog_close(ui, g_reads.f->pages.voice.dialog, 0);
+        return LNV_OK;
+    }
+    if (number == 0u) return LNV_ERR_NOT_FOUND;
+    if (what == DT_HEAR_EDITED) return lnv_ui_focused(ui).id == id.node.id ? LNV_OK : LNV_ERR_PRECONDITION;
+    if (what == DT_HEAR_PAGE) return lnv_a11y_scroll_(&g_reads.tree, number, 0, 1, &page, &pages) ? LNV_OK : LNV_ERR_PRECONDITION;
+    lnv_strbuf_clear(&g_reads.text);
+    LNV_CHECK_OK(lnv_a11y_read_(ui, id, &g_reads.text, &node));
+    return lnv_ui_semantic_action_ex(ui, id, what == DT_HEAR_MORE ? LNV_SEM_ACTION_INCREMENT
+                                                                  : (node.actions & LNV_SEM_ACTION_CLICK) != 0u ? LNV_SEM_ACTION_CLICK : LNV_SEM_ACTION_SELECT, NULL);
+}
+
+static LnvResult reads_type(DtTypeWhat what, const char *text, LnvVec2 at)
+{
+    LNV_UNUSED(at);
+    if (what != DT_TYPE_INSERT) return LNV_ERR_UNSUPPORTED;
+    type_text(g_reads.f, text);
+    return LNV_OK;
+}
+
+static void reads_expect(bool good, const char *what)
+{
+    if (good) return;
+    g_reads.wrong += 1u;
+    lnv_test_failf(__FILE__, __LINE__, "self-test: %s", what);
+}
+
+/* The steps of --self-test for that page: in a simulator it takes an hour to see that one is wrong. */
+static void test_voice_steps(void)
+{
+    static const DtReader reader = {reads_hear, reads_type};
+    Fix f;
+    uint32_t step = 0u, waited = 0u, turns;
+    bool done = false;
+    fix_begin(&f, false);
+    memset(&g_reads, 0, sizeof(g_reads));
+    g_reads.f = &f;
+    lnv_a11y_tree_init_(&g_reads.tree, f.ui, lnv_default_allocator(), NULL, NULL);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, lnv_a11y_observe_, &g_reads.tree));
+    lnv_strbuf_init(&g_reads.text, lnv_default_allocator());
+    dt_pages_open(&f.pages, DT_PAGE_VOICE);
+    for (turns = 0u; turns < 400u && !done; ++turns) {
+        LnvA11yNews_ news;
+        DtSystemStep s;
+        uint32_t i;
+        for (i = 0u; i < 20u; ++i) {
+            fix_frame(&f);
+            (void)lnv_a11y_news_(&g_reads.tree, f.now, &news);
+        }
+        s = dt_voice_step(&f.pages, &reader, step, waited, reads_expect);
+        waited = s.stay ? waited + s.wait_ms : 0u;
+        step += s.stay ? 0u : 1u;
+        done = s.done;
+    }
+    LNV_CHECK(done && step == 9u && g_reads.wrong == 0u);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
+    lnv_a11y_tree_destroy_(&g_reads.tree);
+    lnv_strbuf_destroy(&g_reads.text);
+    fix_end(&f);
+}
+
 LNV_TEST_SUITE(device_test) = {
+    {"device_test.voice_steps", test_voice_steps},
     {"device_test.all_is_heard", test_all_is_heard},
     {"device_test.voice", test_voice},
     {"device_test.music", test_music},

@@ -19,8 +19,14 @@ void dt_voice_end(DtPages *p);                 /* before the UI is destroyed */
 void dt_voice_set(DtPages *p, bool (*listens)(void));
 void dt_voice_tell(DtPages *p);
 
-/* For --self-test, voice_steps.c: one step after the other, as VoiceOver would do them. */
-DtSystemStep dt_voice_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (*expect)(bool good, const char *what));
+/* Who reads and who types: dt_device_hear and dt_device_type, or a test. */
+typedef struct DtReader {
+    LnvResult (*hear)(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless);
+    LnvResult (*type)(DtTypeWhat what, const char *text, LnvVec2 at);
+} DtReader;
+/* For --self-test, voice_steps.c: one step after the other, as VoiceOver would do them. Not within an update of the UI: VoiceOver never asks
+ * there, and gets no answer. */
+DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_t waited_ms, void (*expect)(bool good, const char *what));
 
 LNV_EXTERN_C_END
 

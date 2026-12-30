@@ -74,6 +74,10 @@ LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to);
 /* What is being composed there. LNV_ERR_NOT_FOUND: nothing. */
 LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to);
 
+/* Calls `fn` on this thread when the system is back in its own loop: from there it types, touches and asks what a screen reader says. False:
+ * not on this system, and `fn` is not called. */
+bool dt_device_later(void (*fn)(void *user), void *user);
+
 /* Is VoiceOver on? */
 bool dt_device_listens(void);
 /* What VoiceOver would do in the window, to what is called `name`. LNV_ERR_NOT_FOUND: nothing it can come to is; LNV_ERR_PRECONDITION: it

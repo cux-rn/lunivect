@@ -368,6 +368,12 @@ LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path)
 
 /* ==== Listening =============================================================================== */
 
+bool dt_device_later(void (*fn)(void *user), void *user)
+{
+    dispatch_async_f(dispatch_get_main_queue(), user, fn);
+    return true;
+}
+
 bool dt_device_listens(void) { return UIAccessibilityIsVoiceOverRunning(); }
 
 /* As it goes from one to the next: what is in a list comes with it. nil: none is called so. */
