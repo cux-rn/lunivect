@@ -14,6 +14,7 @@
 #include "lunivect/app.h"
 #include "lunivect/ui_drag.h"
 #include "lunivect/ui_pickers.h"
+#include "a11y_apple.h"
 #include "app_internal.h"
 #include "drag_image.h"
 #include "window_color.h"
@@ -81,6 +82,10 @@ LNV_EXTERN_C_END
 #define LNV_APP_RETRY_NS (250 * LNV_NS_PER_MS)          /* device recovery retry while the driver resets */
 #define LNV_APP_SLOT_WAIT_NS (1000 * LNV_NS_PER_MS)     /* longest wait for a swapchain slot */
 
+#if defined(LNV_PLATFORM_IOS) || (defined(__APPLE__) && TARGET_OS_OSX)
+#  define LNV_APP_HAS_READER_ 1
+#endif
+
 struct LnvWindow {
     LnvApp *app;
     LnvWindow *next;
@@ -89,6 +94,9 @@ struct LnvWindow {
     LnvGpuSwapchain *sc;
     LnvUi *ui;                   /* NULL unless LnvWindowDesc::ui (floating aux borrows owner_window->ui) */
     LnvA11yWin32Bridge *a11y;    /* Windows UIA bridge (RFC-0017 §4); NULL when inactive */
+#if defined(LNV_APP_HAS_READER_)
+    LnvA11yApple_ *reader;       /* VoiceOver (RFC-0059); NULL with LNV_PLATFORM_WINDOW_NO_A11Y */
+#endif
     LnvCommand cmd_minimize;
     LnvCommand cmd_maximize;
     LnvCommand cmd_close;
@@ -210,6 +218,9 @@ struct LnvApp {
     LnvAppTimerFn timer_fn;       /* lnv_app_set_timer */
     void *timer_user;
     int64_t timer_every_ns, timer_next_ns;
+#if defined(LNV_APP_HAS_READER_)
+    bool reader_back;            /* a screen reader wants to go back: with the next events */
+#endif
     LnvAppAudioSuspendFn audio_fn; /* lnv_app_set_audio_suspend_hook */
     void *audio_user;
     bool audio_held;              /* fn(user, true) was for an interruption that has not ended */
@@ -1939,6 +1950,12 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
     LnvWindow *w = lnv_app_find_(app, ev->window_id);
     bool handled = false;
     if (ev->type == LNV_EVENT_DRAG_OUT_COMPLETE && app->drag != NULL && app->drag->finished(app, &ev->u.drag_out)) return;
+#if defined(LNV_APP_HAS_READER_)
+    if (ev->type == LNV_EVENT_DID_ENTER_BACKGROUND || ev->type == LNV_EVENT_LOW_MEMORY) {
+        LnvWindow *it;
+        for (it = app->windows; it != NULL; it = it->next) lnv_a11y_apple_rest_(it->reader);
+    }
+#endif
     if (w != NULL) {
         switch (ev->type) {
         case LNV_EVENT_WINDOW_SHOWN:
@@ -2249,6 +2266,16 @@ static void lnv_app_post_(LnvApp *app, LnvEventType type)
 static void lnv_app_drain_events_(LnvApp *app)
 {
     LnvEvent ev;
+#if defined(LNV_APP_HAS_READER_)
+    if (app->reader_back) {
+        app->reader_back = false;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_BACK_REQUESTED;
+        ev.timestamp_ns = lnv_time_now_ns();
+        ev.u.back.phase = LNV_BACK_COMMIT;
+        lnv_app_handle_event_(app, &ev);
+    }
+#endif
     while (lnv_platform_poll_event(app->platform, &ev)) lnv_app_handle_event_(app, &ev);
     lnv_app_flush_deferred_retires_(app);
 }
@@ -2382,8 +2409,14 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     ufi.time_ns = lnv_app_clamp_ui_time_ns_(&owner->last_ui_time_ns, present_time_ns);
     app->depth++;
     lnv_app_menu_bridge_bind_new_bars_(app, owner);   /* or a new MenuBar would be empty for a frame */
+#if defined(LNV_APP_HAS_READER_)
+    lnv_a11y_apple_hold_(owner->reader);
+#endif
     r = lnv_ui_begin_frame(owner->ui, &ufi);
     if (r == LNV_OK) r = lnv_ui_update(owner->ui);
+#if defined(LNV_APP_HAS_READER_)
+    lnv_a11y_apple_update_(owner->reader, ufi.time_ns);
+#endif
     app->depth--;
     if (r != LNV_OK) {
         if (!owner->ui_error_logged) {
@@ -2650,6 +2683,10 @@ static void lnv_window_free_(LnvWindow *w)
         lnv_a11y_win32_destroy(w->a11y);
         w->a11y = NULL;
     }
+#if defined(LNV_APP_HAS_READER_)
+    lnv_a11y_apple_destroy_(w->reader);
+    w->reader = NULL;
+#endif
     if (w->has_hit_test && w->pw != NULL) {
         (void)lnv_platform_window_set_hit_test(w->pw, NULL, NULL);
         w->has_hit_test = false;
@@ -3419,6 +3456,23 @@ LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path)
 
 /* ==== Windows ===================================================================================== */
 
+#if defined(LNV_APP_HAS_READER_)
+static void lnv_app_reader_kick_(void *user)
+{
+    lnv_app_wake(((LnvWindow *)user)->app);
+}
+
+/* As the button of Android and Esc do it (RFC-0025 §6), but the reader has to be told whether there is anything to go back from. */
+static bool lnv_app_reader_back_(void *user)
+{
+    const LnvWindow *w = (const LnvWindow *)user;
+    if (!w->app->has_back_stack && !lnv_ui_has_open_popup_for_app_(w->ui)) return false;
+    w->app->reader_back = true;
+    lnv_app_wake(w->app);
+    return true;
+}
+#endif
+
 #if defined(_WIN32)
 static intptr_t lnv_app_a11y_get_object_(void *user, uint32_t window_id, uintptr_t wparam, intptr_t lparam)
 {
@@ -3632,6 +3686,14 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
                 LNV_LOG_WARNF(app->ctx, "app",
                               "lnv_a11y_win32_create failed (%s); Windows UIA disabled", lnv_result_name(ar));
             }
+        }
+#endif
+#if defined(LNV_APP_HAS_READER_)
+        if (r == LNV_OK && (desc->flags & LNV_PLATFORM_WINDOW_NO_A11Y) == 0u && sd.surface.window != NULL &&
+            (sd.surface.kind == LNV_NATIVE_SURFACE_UIKIT || sd.surface.kind == LNV_NATIVE_SURFACE_COCOA)) {
+            const LnvA11yHost_ host = {w, lnv_app_reader_kick_, lnv_app_reader_back_};
+            w->reader = lnv_a11y_apple_create_(w->ui, app->allocator, sd.surface.window, &host);
+            if (w->reader == NULL) LNV_LOG_WARNF(app->ctx, "app", "no memory: a screen reader finds nothing in window %u", (unsigned)w->id);
         }
 #endif
     }

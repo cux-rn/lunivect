@@ -11,6 +11,7 @@
 
 #if defined(LNV_PLATFORM_HAS_IOS)
 
+#include "ios_internal.h"
 #include "ios_parts.h"
 #include <math.h>
 #include <string.h>
@@ -542,6 +543,7 @@ void lnv_ios_text_after_(void)
 {
     LnvIosText_ *k = &g_iosk_;
     const int ask = k->ask;
+    void *was = lnv_ios_editing_view_();
     k->behind = false;
     k->ask = ASK_NOTHING;
     if (ask == ASK_SHOW && !k->typing.isFirstResponder) {
@@ -555,6 +557,13 @@ void lnv_ios_text_after_(void)
         k->other_keys = false;
         if (k->typing.isFirstResponder) [k->typing reloadInputViews];
     }
+    if (lnv_ios_editing_view_() != was || (ask != ASK_NOTHING && was != NULL)) lnv_ios_editing_changed_();
+}
+
+void *lnv_ios_editing_view_(void)
+{
+    const LnvIosText_ *k = &g_iosk_;
+    return k->text.open && k->typing.isFirstResponder ? k->typing : NULL;
 }
 
 void lnv_ios_text_let_go_(void)

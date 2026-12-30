@@ -23,7 +23,20 @@ typedef struct LnvIosLoop_ {
     void (*stop)(void *user);
 } LnvIosLoop_;
 
+/* What a screen reader finds in the view of the window (RFC-0059 §3). App gives it, as Platform does not know the UI. The objects are
+ * those of UIKit, autoreleased; they are void here because App has this header in C, too. */
+typedef struct LnvIosReader_ {
+    void *user;
+    void *(*elements)(void *user);                         /* NSArray; NULL: there is nothing */
+    void *(*hit)(void *user, float x, float y);            /* what is there, in the window; NULL: nothing */
+    bool (*escape)(void *user);                            /* two fingers have drawn a Z: away with what is on top. False: there is nothing */
+    void (*editing)(void *user);                           /* lnv_ios_editing_view_ says something else now */
+} LnvIosReader_;
+
 #if defined(LNV_PLATFORM_IOS)
+void lnv_ios_set_reader_(const LnvIosReader_ *reader);     /* copied; NULL: none */
+void *lnv_ios_view_(void);                                 /* the UIView of the window; NULL: there is none */
+void *lnv_ios_editing_view_(void);                         /* the UIView in which UIKit edits a text now; NULL: none is edited */
 /* Hand the thread to UIKit for good. It returns only if it cannot begin: LNV_ERR_WRONG_THREAD, LNV_ERR_BUSY. `loop` is borrowed forever. */
 LnvResult lnv_ios_run_(int argc, char **argv, const LnvIosLoop_ *loop);
 #endif

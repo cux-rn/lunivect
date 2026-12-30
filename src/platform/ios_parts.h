@@ -26,6 +26,9 @@ void lnv_ios_insets_changed_(void);
 int64_t lnv_ios_last_touch_(void);
 LnvKeyMods lnv_ios_mods_(UIKeyModifierFlags flags);
 
+/* A text is edited now, another one, or none any more: whoever stands for the field for a screen reader is another object. */
+void lnv_ios_editing_changed_(void);
+
 /* The one that shows the window's view; nil before there is a window. */
 UIViewController *lnv_ios_controller_(void);
 

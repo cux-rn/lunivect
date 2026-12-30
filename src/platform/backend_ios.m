@@ -59,6 +59,7 @@ typedef struct LnvIosState_ {
     bool started, ended;
     bool in_turn;
     bool kicked;                       /* somebody wanted a look while there was one */
+    LnvIosReader_ reader;              /* all NULL: a screen reader finds nothing */
 } LnvIosState_;
 
 static LnvIosState_ g_lnv_ios_;
@@ -177,6 +178,22 @@ LnvPlatformWindow *lnv_ios_window_(LnvPlatform **out_platform)
 UIViewController *lnv_ios_controller_(void)
 {
     return g_lnv_ios_.controller;
+}
+
+void lnv_ios_set_reader_(const LnvIosReader_ *reader)
+{
+    if (reader != NULL) g_lnv_ios_.reader = *reader;
+    else memset(&g_lnv_ios_.reader, 0, sizeof(g_lnv_ios_.reader));
+}
+
+void *lnv_ios_view_(void)
+{
+    return g_lnv_ios_.view;
+}
+
+void lnv_ios_editing_changed_(void)
+{
+    if (g_lnv_ios_.reader.editing != NULL) g_lnv_ios_.reader.editing(g_lnv_ios_.reader.user);
 }
 
 int64_t lnv_ios_last_touch_(void)
@@ -381,6 +398,24 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { lnv_ios_touches_(touches, event, LNV_EVENT_POINTER_MOVE); }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { lnv_ios_touches_(touches, event, LNV_EVENT_POINTER_UP); }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { lnv_ios_touches_(touches, event, LNV_EVENT_POINTER_CANCEL); }
+- (NSArray *)accessibilityElements
+{
+    const LnvIosReader_ *r = &g_lnv_ios_.reader;
+    return r->elements != NULL ? (NSArray *)r->elements(r->user) : nil;
+}
+- (BOOL)accessibilityPerformEscape
+{
+    const LnvIosReader_ *r = &g_lnv_ios_.reader;
+    return r->escape != NULL && r->escape(r->user);
+}
+/* iOS 18 asks this, with a place in the view. Before that the system looks through the frames of all of them itself: iOS 15 takes the
+ * smallest, 16 and 17 the first from the top, which can be one that is covered. */
+- (id)accessibilityHitTest:(CGPoint)at withEvent:(UIEvent *)event API_AVAILABLE(ios(18.0))
+{
+    const LnvIosReader_ *r = &g_lnv_ios_.reader;
+    LNV_UNUSED(event);
+    return r->hit != NULL ? (id)r->hit(r->user, (float)at.x, (float)at.y) : nil;
+}
 - (void)traitCollectionDidChange:(UITraitCollection *)before
 {
     LnvIosState_ *s = &g_lnv_ios_;

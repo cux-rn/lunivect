@@ -224,6 +224,20 @@ EXTRA_BACKENDS = [
         "guard": "defined(_WIN32)",
         "desc": "Windows UI Automation accessibility bridge (C++17)",
     },
+    {
+        "module": "app",
+        "out": "backends/lunivect_app_a11y_ios.m",
+        "source": "src/app/a11y_ios.m",
+        "guard": "defined(LNV_PLATFORM_IOS)",
+        "desc": "iOS bridge to VoiceOver (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "app",
+        "out": "backends/lunivect_app_a11y_macos.m",
+        "source": "src/app/a11y_macos.m",
+        "guard": "defined(__APPLE__) && !defined(LNV_PLATFORM_IOS)",
+        "desc": "macOS bridge to VoiceOver (Objective-C, -fno-objc-arc; AppKit)",
+    },
 ]
 
 # Internal include search directories used when resolving quoted #include "..." across modules.

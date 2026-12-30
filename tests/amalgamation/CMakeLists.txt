@@ -300,13 +300,16 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
                 "${_amal_full}/backends/lunivect_platform_hotkeys_macos.c")
         endif()
     endif()
+    if(APPLE AND NOT IOS)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_app_a11y_macos.m")
+    endif()
     if(IOS)
         list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_ios.m"
             "${_amal_full}/backends/lunivect_platform_ios_keyboard.m" "${_amal_full}/backends/lunivect_platform_ios_pointer.m"
             "${_amal_full}/backends/lunivect_platform_ios_system.m" "${_amal_full}/backends/lunivect_platform_ios_clipboard.m"
             "${_amal_full}/backends/lunivect_platform_ios_files.m" "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
             "${_amal_full}/backends/lunivect_platform_ios_audio.m" "${_amal_full}/backends/lunivect_audio_session_ios.m"
-            "${_amal_full}/backends/lunivect_platform_media_controls_apple.m")
+            "${_amal_full}/backends/lunivect_platform_media_controls_apple.m" "${_amal_full}/backends/lunivect_app_a11y_ios.m")
     endif()
     if(WIN32)
         list(APPEND _amal_full_backends
