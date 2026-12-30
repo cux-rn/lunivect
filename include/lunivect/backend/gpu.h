@@ -217,7 +217,7 @@ typedef struct LnvGpuBackendInterface {
     LnvResult (*device_recreate)(void *self, const void *import, uint64_t completed);
 
     /* Optional (RFC-0003): block up to `timeout_ns` (< 0 = no limit) until the swapchain can take
-     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait); LNV_ERR_TIMEOUT if it
+     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable); LNV_ERR_TIMEOUT if it
      * could not. Called outside frames. After LNV_OK, the next swapchain_acquire must not wait for
      * the same slot again, and further calls return LNV_OK at once until that acquire. */
     LnvResult (*swapchain_wait)(void *self, LnvGpuNative swapchain, int64_t timeout_ns);

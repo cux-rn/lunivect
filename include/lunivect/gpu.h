@@ -1126,7 +1126,7 @@ LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, 
 /**
  * Frame pacing (09-frame-scheduling §2, RFC-0003): wait until the swapchain can take another frame,
  * so that input can be sampled after the wait instead of before it. Uses the DXGI frame-latency
- * waitable object (D3D11) or VK_KHR_present_wait (Vulkan, where the device has it); the next
+ * waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it) or what the drawables say (Metal); the next
  * lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
  * swapchain, it returns LNV_OK at once (acquire and present still block as the driver requires).
  * @param timeout_ns < 0 = no limit.
