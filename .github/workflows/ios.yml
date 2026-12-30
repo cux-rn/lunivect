@@ -106,9 +106,12 @@ jobs:
             --out dist --commit "$LNV_COMMIT"
           result=0
           python3 tools/ios/device_test.py --app dist/device-test.app --out shots/iphone || result=1
+          phone="$LNV_IOS_SIMULATOR"
+          xcrun simctl shutdown "$phone" || true               # two at a time are too much for the machine
           eval "export $(python3 tools/ios/simulators.py boot ipad)"
           python3 tools/ios/device_test.py --app dist/device-test.app --out shots/ipad || result=1
           xcrun simctl shutdown "$LNV_IOS_SIMULATOR" || true
+          xcrun simctl bootstatus "$phone" -b                   # for the tests
           exit "$result"
       - name: Upload the pictures
         if: always()

@@ -202,6 +202,8 @@ static const char *dt_on_share(void *user)
 
 /* ==== --self-test ============================================================================ */
 
+#define DT_PATIENCE_MS 240000u          /* a simulator on a busy machine takes minutes to open another program */
+
 static void dt_say(const char *what, const char *name)
 {
     printf("DEVICE-TEST %s %s\n", what, name);
@@ -236,7 +238,7 @@ static bool dt_shot(const char *name)
     lnv_strbuf_init(&go, lnv_context_allocator(dt.ctx));
     if (lnv_strbuf_appendf(&go, "%s/go-%s", lnv_strbuf_cstr(&dt.folder), name) == LNV_OK) there = lnv_fs_stat(lnv_strbuf_cstr(&go), 0u, &info) == LNV_OK;
     lnv_strbuf_destroy(&go);
-    if (there || dt.waited_ms >= 60000u) return true;
+    if (there || dt.waited_ms >= DT_PATIENCE_MS) return true;
     dt.wait_ms = 200u;
     dt.waited_ms += 200u;
     return false;
@@ -356,7 +358,7 @@ static bool dt_next_step(void)
         if (dt.hold) dt_say("away", "now");
         break;
     case 23u:                                                  /* tools/ios/device_test.py opens another program, then this one */
-        stays = !dt_until(!dt.hold || dt.returns != 0u, 60000u);
+        stays = !dt_until(!dt.hold || dt.returns != 0u, DT_PATIENCE_MS);
         if (!stays) dt.wait_ms = 1500u;
         break;
     case 24u:

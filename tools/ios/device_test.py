@@ -24,7 +24,7 @@ import time
 BUNDLE = "org.lunivect.devicetest"
 OTHER = "com.apple.Preferences"
 AWAY_SECONDS = 4
-LONGEST_SECONDS = 300
+LONGEST_SECONDS = 900
 LINE = re.compile(r"DEVICE-TEST (shot|away|problem|done) (.*)")
 
 
