@@ -23,7 +23,6 @@
 #define DT_WHITE_NITS 203.0                  /* BT.2408: the white of ordinary pictures in an HDR film */
 
 static const double k_from_2020[3][3] = {{1.660491, -0.587641, -0.072850}, {-0.124550, 1.132900, -0.008349}, {-0.018151, -0.100579, 1.118730}};
-static const double k_from_p3[3][3] = {{1.224940, -0.224940, 0.0}, {-0.042057, 1.042057, 0.0}, {-0.019638, -0.078636, 1.098274}};
 static const double k_to_p3[3][3] = {{0.822462, 0.177538, 0.0}, {0.033194, 0.966806, 0.0}, {0.017083, 0.072397, 0.910520}};
 
 static void convert(const double m[3][3], const double in[3], double out[3])

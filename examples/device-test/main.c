@@ -8,6 +8,10 @@
  *   --hold        with it: wait on each page until the file go-<page> is in the folder of the report (tools/ios/device_test.py takes a
  *                 picture then), and wait at "away" until the program has been in the background
  *
+ *   --bench "ARGUMENTS"
+ *                 no pages: measure how long frames take, see measure.h. On iOS also if Info.plist has the key LNVBench
+ *                 (tools/ios/bench_app.py puts it there)
+ *
  * On iOS it is an application of its own (Info.plist, tools/ios/package_app.py); elsewhere an ordinary program.
  */
 #include "lunivect/app.h"
@@ -19,6 +23,7 @@
 
 #include "device.h"
 #include "color.h"
+#include "measure.h"
 #include "sound.h"
 #include "voice.h"
 #include "system.h"
@@ -60,6 +65,8 @@ typedef struct Dt {
     uint32_t touch_lags;
 
     bool self_test, hold;
+    const char *bench;           /* --bench; NULL: the pages */
+    DtDevice device;
     LnvThread *thread;
     LnvSemaphore stepped;
     uint32_t step, wait_ms, waited_ms, problems;
@@ -102,7 +109,7 @@ static void dt_tell_costs(void)
     }
     dt_device_read(&now);
     if (timed == 0u || snprintf(gpu_text, sizeof(gpu_text), "%.2f 毫秒", (double)gpu / timed / 1e6) <= 0) {
-        (void)snprintf(gpu_text, sizeof(gpu_text), "%s", "这里量不到");         /* Metal: KI-038 */
+        (void)snprintf(gpu_text, sizeof(gpu_text), "%s", "这里量不到");
     }
     dt_report_line(&dt.report, "最近 %u 帧每帧平均：画 %.2f 毫秒，提交 %.2f 毫秒，显卡 %s；温度 %s，低电量模式%s", n, (double)record / n / 1e6,
                    (double)submit / n / 1e6, gpu_text, now.heat, now.low_power ? "开" : "关");
@@ -731,10 +738,11 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     LnvAppDesc ad = lnv_app_desc_default();
     LnvWindowDesc wd = lnv_window_desc_default();
     LnvGpuCaps caps;
-    DtDevice device;
     LnvResult r;
     bool by_file = false;
     LNV_UNUSED(user);
+    dt_device_read(&dt.device);
+    if (dt.bench == NULL && dt.device.bench[0] != '\0') dt.bench = dt.device.bench;
     lnv_strbuf_init(&dt.folder, lnv_default_allocator());
     lnv_strbuf_init(&dt.keep, lnv_default_allocator());
     if (dt_device_documents(&dt.folder) == LNV_OK) {
@@ -767,6 +775,13 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     }
     if (r == LNV_OK) {
         dt.ui = lnv_window_ui(dt.win);
+        if (dt.bench != NULL) {
+            dt_report_line(&dt.report, "构建 %s", dt.device.build);
+            r = dt_measure_begin(dt.ctx, dt.app, dt.win, &dt.report, lnv_strbuf_cstr(&dt.folder), dt.bench);
+            if (r == LNV_OK) *out_app = dt.app;
+            else dt_report_line(&dt.report, "量不了：%s：%s", lnv_result_name(r), lnv_context_last_error(dt.ctx));
+            return r;
+        }
         r = dt_pages_create(dt.ctx, dt.ui, &dt.report, &dt.pages);
     }
     if (r == LNV_OK) r = lnv_window_set_present_callback(dt.win, dt_on_shown, NULL);
@@ -808,9 +823,8 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     memset(&caps, 0, sizeof(caps));
     caps.size = (uint32_t)sizeof(caps);
     (void)lnv_gpu_device_caps(lnv_app_device(dt.app), &caps);
-    dt_device_read(&device);
-    dt_report_line(&dt.report, "构建 %s", device.build);
-    dt_pages_set_device(&dt.pages, &device, caps.device_name, dt.report.broke_off);
+    dt_report_line(&dt.report, "构建 %s", dt.device.build);
+    dt_pages_set_device(&dt.pages, &dt.device, caps.device_name, dt.report.broke_off);
     dt_first_size();
     if (dt.self_test) {
         dt_report_line(&dt.report, "自检开始：%s，%s", by_file ? "有一个文件叫 self-test" : "启动参数", dt.hold ? "每页等着拍照" : "不等任何人");
@@ -833,8 +847,9 @@ static void dt_end(void *user, LnvApp *app)
         lnv_thread_join(dt.thread);
         lnv_semaphore_destroy(&dt.stepped);
     }
-    dt_pages_destroy(&dt.pages);
+    if (dt.bench == NULL) dt_pages_destroy(&dt.pages);
     lnv_window_destroy(dt.win);
+    if (dt.bench != NULL && !dt_measure_end()) dt.problems += 1u;
     lnv_app_destroy(app);
     lnv_context_destroy(dt.ctx);
     dt_report_close(&dt.report);
@@ -853,6 +868,7 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--self-test") == 0) dt.self_test = true;
         if (strcmp(argv[i], "--hold") == 0) dt.hold = true;
+        if (strcmp(argv[i], "--bench") == 0 && i + 1 < argc) dt.bench = argv[++i];
     }
 #if defined(LNV_PLATFORM_IOS)
     return lnv_ios_main(argc, argv, dt_make, dt_end, NULL) == LNV_OK ? 0 : 1;

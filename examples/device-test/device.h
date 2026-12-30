@@ -18,6 +18,7 @@ typedef struct DtDevice {
     char gamut[32];              /* "P3", "sRGB" */
     char build[48];              /* which build of this program it is: the commit */
     char heat[16];               /* how warm it is: it slows down when it is */
+    char bench[128];             /* what is measured instead of the pages, see measure.h (tools/ios/bench_app.py); "": the pages */
     uint32_t pixel_w, pixel_h;   /* of the screen as it is built in */
     float scale;
     uint32_t max_fps;            /* 0: not known */

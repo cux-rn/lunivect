@@ -183,7 +183,7 @@ if(TARGET Lunivect::UI)
     endif()
 
     # What a screen reader costs. The two files are not in the desktop libraries (src/app/CMakeLists.txt).
-    add_executable(bench-ui-reader ui/bench_ui_reader.c "${CMAKE_SOURCE_DIR}/src/app/a11y_name.c" "${CMAKE_SOURCE_DIR}/src/app/a11y_tree.c")
+    add_executable(bench-ui-reader ui/bench_ui_reader.c "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c")
     target_link_libraries(bench-ui-reader PRIVATE Lunivect::UI)
     if(WIN32)
         target_compile_definitions(bench-ui-reader PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -198,7 +198,7 @@ if(TARGET Lunivect::UI)
 
     add_executable(bench-rich-text ui/bench_rich_text.c)
     target_link_libraries(bench-rich-text PRIVATE Lunivect::UI)
-    target_include_directories(bench-rich-text PRIVATE "${CMAKE_SOURCE_DIR}/tests/unit")
+    target_include_directories(bench-rich-text PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
     if(WIN32)
         target_compile_definitions(bench-rich-text PRIVATE _CRT_SECURE_NO_WARNINGS)
     elseif(NOT APPLE)
@@ -357,14 +357,15 @@ if(TARGET Lunivect::Ext::Viewport3D AND (LNV_GPU_D3D11 OR LNV_GPU_D3D12 OR LNV_G
 endif()
 
 # The parts of one frame of an application: what a render thread could take off the UI thread (T6-RFC-05, RFC-0057).
-if(TARGET lunivect_gallery_ui AND TARGET Lunivect::Ext::Viewport3D AND TARGET Lunivect::App AND NOT ANDROID AND NOT IOS AND
-   (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL))
+if(TARGET lunivect_frame_bench AND NOT IOS)
     add_executable(bench-frame-parts app/bench_frame_parts.c)
-    target_include_directories(bench-frame-parts PRIVATE "${PROJECT_SOURCE_DIR}/src/render2d")   # the pool of layer textures
-    target_link_libraries(bench-frame-parts PRIVATE lunivect_gallery_ui Lunivect::Ext::Viewport3D Lunivect::App Lunivect::UI Lunivect::Render2D
-                          Lunivect::Text)
-    target_compile_definitions(bench-frame-parts PRIVATE
-        LNV_BENCH_FONT_PATH="${PROJECT_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    target_link_libraries(bench-frame-parts PRIVATE lunivect_frame_bench)
+    if(ANDROID)
+        target_compile_definitions(bench-frame-parts PRIVATE LNV_BENCH_FONT_PATH="/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
+    else()
+        target_compile_definitions(bench-frame-parts PRIVATE
+            LNV_BENCH_FONT_PATH="${PROJECT_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    endif()
     if(WIN32)
         target_compile_definitions(bench-frame-parts PRIVATE _CRT_SECURE_NO_WARNINGS)
     elseif(NOT APPLE)
@@ -373,7 +374,9 @@ if(TARGET lunivect_gallery_ui AND TARGET Lunivect::Ext::Viewport3D AND TARGET Lu
     lnv_apply_defaults(bench-frame-parts)
     if(LNV_BUILD_TESTS)
         set(_args --width 640 --height 480 --scale 1 --seconds 0.03)
-        if(NOT APPLE)
+        if(ANDROID)
+            list(APPEND _args --backend gles3)
+        elseif(NOT APPLE)
             list(APPEND _args --software)
         endif()
         add_test(NAME bench.frame_parts COMMAND bench-frame-parts ${_args})

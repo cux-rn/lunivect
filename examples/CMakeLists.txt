@@ -215,10 +215,10 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         target_link_libraries(lunivect_device_test PRIVATE m)
     endif()
     lnv_apply_defaults(lunivect_device_test)
-    if(IOS OR TARGET SDL3::SDL3-static)
-        add_executable(device-test device-test/main.c device-test/typing_steps.c device-test/typing_probe.c device-test/system_steps.c
+    if((IOS OR TARGET SDL3::SDL3-static) AND TARGET lunivect_frame_bench)
+        add_executable(device-test device-test/main.c device-test/measure.c device-test/typing_steps.c device-test/typing_probe.c device-test/system_steps.c
             device-test/sound_steps.c device-test/color_steps.c device-test/voice_steps.c)
-        target_link_libraries(device-test PRIVATE lunivect_device_test Lunivect::App)
+        target_link_libraries(device-test PRIVATE lunivect_device_test lunivect_frame_bench Lunivect::App)
         if(IOS)
             target_sources(device-test PRIVATE device-test/device_ios.m device-test/film_ios.m)
             set_source_files_properties(device-test/device_ios.m device-test/film_ios.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
@@ -233,8 +233,9 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         set(_lnv_tests "${PROJECT_SOURCE_DIR}/tests")
         add_executable(lnv_device_test_tests "${_lnv_tests}/apps/test_device_test.c" device-test/voice_steps.c device-test/color_steps.c "${_lnv_tests}/golden/golden.c"
             "${_lnv_tests}/unit/files_fixture.c" "${_lnv_tests}/unit/lnv_test_runner.c"
-            "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c")     # in App, but not on a desktop
-        target_include_directories(lnv_device_test_tests PRIVATE "${_lnv_tests}/unit" "${_lnv_tests}/golden" "${PROJECT_SOURCE_DIR}/src/app")
+            "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"      # in App, but not on a desktop
+            "${PROJECT_SOURCE_DIR}/benchmarks/app/bench_arguments.c")
+        target_include_directories(lnv_device_test_tests PRIVATE "${PROJECT_SOURCE_DIR}/benchmarks/app" "${_lnv_tests}/unit" "${_lnv_tests}/golden" "${PROJECT_SOURCE_DIR}/src/app")
         target_link_libraries(lnv_device_test_tests PRIVATE lunivect_device_test)
         target_compile_definitions(lnv_device_test_tests PRIVATE _CRT_SECURE_NO_WARNINGS
             LNV_GOLDEN_REF_DIR="${_lnv_tests}/golden/ref" LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out")

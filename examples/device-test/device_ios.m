@@ -53,6 +53,7 @@ void dt_device_read(DtDevice *out)
     dt_copy(out->system, sizeof(out->system), [NSString stringWithFormat:@"%@ %@", device.systemName, device.systemVersion]);
     dt_copy(out->gamut, sizeof(out->gamut), screen.traitCollection.displayGamut == UIDisplayGamutP3 ? @"P3" : @"sRGB");
     dt_copy(out->build, sizeof(out->build), [[NSBundle mainBundle] objectForInfoDictionaryKey:@"LNVCommit"]);
+    dt_copy(out->bench, sizeof(out->bench), [[NSBundle mainBundle] objectForInfoDictionaryKey:@"LNVBench"]);
     out->pixel_w = (uint32_t)screen.nativeBounds.size.width;
     out->pixel_h = (uint32_t)screen.nativeBounds.size.height;
     out->scale = (float)screen.nativeScale;

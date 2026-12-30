@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "files_fixture.h"
+#include "bench_arguments.h"
 #include "golden.h"
 #include "lnv_test.h"
 #include "color.h"
@@ -1353,6 +1354,22 @@ static void test_color_proof(void)
 }
 #endif
 
+/* What it measures instead of showing its pages: a line in Info.plist, which nobody corrects on the device. */
+static void test_measure(void)
+{
+    static const char *const k_wrong[] = {"--scene", "--seconds", "--seconds 0.4", "--seconds 21", "--seconds nan", "--seconds 8s", "--heat 601",
+                                          "--heat 4294967297", "--heat -1", "effects", "--effect", "--effects --scene"};
+    BsWhat what;
+    size_t i;
+    LNV_CHECK(bs_read("", &what) == LNV_OK);
+    LNV_CHECK(strcmp(what.scene, "all") == 0 && what.seconds == 8.0 && what.heat_s == 0u && !what.effects);
+    LNV_CHECK(bs_read("  --scene icons  --heat 300 --effects --seconds 2.5", &what) == LNV_OK);
+    LNV_CHECK(strcmp(what.scene, "icons") == 0 && what.seconds == 2.5 && what.heat_s == 300u && what.effects);
+    LNV_CHECK(bs_read("--scene a_name_that_is_much_longer_than_there_is_room_for", &what) == LNV_OK);
+    LNV_CHECK(strlen(what.scene) == sizeof(what.scene) - 1u);           /* and fw_start does not know it */
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_wrong); ++i) LNV_CHECK(bs_read(k_wrong[i], &what) == LNV_ERR_INVALID_ARGUMENT);
+}
+
 LNV_TEST_SUITE(device_test) = {
     {"device_test.color", test_color},
 #if defined(LNV_DEVICE_TEST_DRAWS)
@@ -1370,6 +1387,7 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.kept", test_kept},
     {"device_test.asked", test_asked},
     {"device_test.long", test_long},
+    {"device_test.measure", test_measure},
     {"device_test.frames", test_frames},
     {"device_test.fingers", test_fingers},
     {"device_test.fits", test_fits},
