@@ -169,6 +169,13 @@ static void test_frames(void)
     LNV_CHECK(f.count > 235u && f.late <= 1u);
     LNV_CHECK_NEAR(dt_frames_per_second(&f), 120.0, 1.0);
     LNV_CHECK(dt_frames_full_speed(&f));
+    LNV_CHECK(f.lagged == 0u);
+    dt_frames_lag(&f, 0);                              /* nobody knows */
+    dt_frames_lag(&f, t + 1);                          /* not before it was seen */
+    LNV_CHECK(f.lagged == 0u);
+    dt_frames_lag(&f, t - 20 * LNV_NS_PER_MS);
+    dt_frames_lag(&f, t - 10 * LNV_NS_PER_MS);
+    LNV_CHECK(f.lagged == 2u && f.lag_ns == 30 * LNV_NS_PER_MS && f.worst_lag_ns == 20 * LNV_NS_PER_MS);
     dt_frames_add(&f, t);                                      /* told twice */
     dt_frames_add(&f, t - 1000000);                            /* late news */
     LNV_CHECK_NEAR(dt_frames_per_second(&f), 120.0, 1.0);
@@ -426,13 +433,29 @@ static void test_use(void)
     LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DRAW);
     LNV_CHECK_EQ_U64(f.opened, DT_PAGE_DRAW);
     LNV_CHECK(dt_pages_moves(&f.pages));
-    for (i = 0u; i < 720u; ++i) dt_pages_frame(&f.pages, 1000000000 + (int64_t)i * 8333333, true);
+    for (i = 0u; i < 720u; ++i) dt_pages_frame(&f.pages, 1000000000 + (int64_t)i * 8333333, true, 1000000000 + (int64_t)i * 8333333 - 15000000);
     fix_frame(&f);
     LNV_CHECK_EQ_U64(f.pages.frames_runs, 1u);
+    LNV_CHECK(f.pages.frames_full && f.pages.frames.lagged > 600u);
+    LNV_CHECK(f.pages.frames.lag_ns == (int64_t)f.pages.frames.lagged * 15000000 && f.pages.frames.worst_lag_ns == 15000000);
     shown = lnv_node_get_string(f.ui, find(&f, "frames"), LNV_PROP_TEXT, NULL);
     LNV_CHECK(shown != NULL && strstr(shown, "120.0 帧") != NULL && strstr(shown, "到了最高") != NULL);
     tap(&f, "again");
     LNV_CHECK(!f.pages.frames_done && f.pages.frames.count == 0u);
+    /* A display of 120 that gets 60 is wrong on a device, unless there is a reason. */
+    for (i = 0u; i < 400u; ++i) dt_pages_frame(&f.pages, 20000000000 + (int64_t)i * 16666667, true, 0);
+    LNV_CHECK(f.pages.frames_done && !f.pages.frames_full && f.pages.frames.lagged == 0u);
+    {
+        DtDevice d;
+        memset(&d, 0, sizeof(d));
+        LNV_CHECK(dt_pages_excuse(&d) == NULL);
+        d.hot = true;
+        LNV_CHECK(dt_pages_excuse(&d) != NULL && strstr(dt_pages_excuse(&d), "热") != NULL);
+        d.low_power = true;
+        LNV_CHECK(strstr(dt_pages_excuse(&d), "低电量") != NULL);
+        d.simulated = true;
+        LNV_CHECK(strstr(dt_pages_excuse(&d), "模拟器") != NULL);
+    }
 
     /* Two fingers on the pad, and one that the system takes away. */
     tap(&f, "tab2");
@@ -695,7 +718,7 @@ static void test_pictures(void)
             dt_pages_open(&f.pages, k);
             if (k == DT_PAGE_DRAW) {
                 uint32_t n;
-                for (n = 0u; n < 200u; ++n) dt_pages_frame(&f.pages, 1000000000 + (int64_t)n * 8333333, true);
+                for (n = 0u; n < 200u; ++n) dt_pages_frame(&f.pages, 1000000000 + (int64_t)n * 8333333, true, 0);
             }
             (void)snprintf(text, sizeof(text), "%s-%u-%s", size[i], k + 1u, name[k]);
             picture(&f, text);

@@ -56,12 +56,16 @@ typedef struct DtFrames {
     int64_t begin_ns, last_ns;   /* 0: no frame yet */
     int64_t sum_ns, worst_ns;
     uint32_t count, late;        /* late: at least one and a half periods after the one before */
+    int64_t lag_ns, worst_lag_ns;    /* of `lagged` frames, all together: from taking the input to being seen */
+    uint32_t lagged;
 } DtFrames;
 
 #define DT_FRAMES_WARM_UP_NS (500 * LNV_NS_PER_MS)  /* not counted: the display is still getting faster */
 
 void dt_frames_begin(DtFrames *f, uint32_t max_fps);
 void dt_frames_add(DtFrames *f, int64_t shown_ns);
+/* The frame that has just been added was drawn with what the fingers had done until `taken_ns`. */
+void dt_frames_lag(DtFrames *f, int64_t taken_ns);
 /* 0 before two frames have been counted. */
 float dt_frames_per_second(const DtFrames *f);
 /* As fast as the display can, within 3 %. */

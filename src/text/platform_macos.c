@@ -333,6 +333,13 @@ static CTFontRef ct_create_named_font_(const char *family, uint16_t weight, LnvF
     return font;
 }
 
+/* Names that begin with a dot are the system's own, like the ".AppleSystemUIFont" that lnv_font_face_family says for system-ui. Core Text finds
+ * nothing by them: it gives Times New Roman, and says so in the log. */
+static bool ct_is_system_name_(const char *family)
+{
+    return family[0] == '.' || ct_ascii_icmp_(family, "system-ui") == 0;
+}
+
 static CTFontRef ct_create_system_ui_font_(uint16_t weight, LnvFontStyle style, const char *lang)
 {
     CFStringRef lang_cf = ct_create_cf_string_(lang);
@@ -543,7 +550,7 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
 
     if (plat == NULL || family == NULL || family[0] == '\0') return false;
 
-    if (ct_ascii_icmp_(family, "system-ui") == 0) {
+    if (ct_is_system_name_(family)) {
         CTFontRef ui = ct_create_system_ui_font_(weight, style, lang);
         if (ui != NULL) {
             bool ok = ct_load_font_(plat, alloc, ui, out_blob, out_face_index, out_family, family_cap);
@@ -810,7 +817,7 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
     cf_lang = ct_create_cf_string_(lang != NULL && lang[0] != '\0' ? lang : "en");
 
     if (base_family != NULL && base_family[0] != '\0') {
-        if (ct_ascii_icmp_(base_family, "system-ui") == 0) {
+        if (ct_is_system_name_(base_family)) {
             base_ct = ct_create_system_ui_font_(weight, style, lang);
         } else if (ct_ascii_icmp_(base_family, "sans-serif") == 0) {
             base_ct = ct_create_named_font_("Helvetica Neue", weight, style, stretch, true);

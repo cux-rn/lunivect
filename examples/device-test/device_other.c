@@ -8,6 +8,20 @@
 
 void dt_device_read(DtDevice *out) { memset(out, 0, sizeof(*out)); }
 
+LnvResult dt_device_pace_begin(const LnvPlatformWindow *window, uint32_t drawables)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(drawables);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult dt_device_pace(const LnvPlatformWindow *window, DtPace *out)
+{
+    LNV_UNUSED(window);
+    memset(out, 0, sizeof(*out));
+    return LNV_ERR_UNSUPPORTED;
+}
+
 /* Where the program was started: there is no folder that belongs to it. */
 LnvResult dt_device_documents(LnvStrBuf *out) { return lnv_strbuf_append_cstr(out, "."); }
 

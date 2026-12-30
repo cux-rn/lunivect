@@ -47,6 +47,16 @@ typedef struct Dt {
     float scale;
     uint32_t turns;
     uint32_t frames_runs;
+    LnvThickness safe;           /* the last one that was told */
+
+    /* From the finger on the glass to the picture of it: which frame has drawn the last thing that a finger did, and when that was. */
+    int64_t touched_ns;
+    struct {
+        uint64_t frame;
+        int64_t touched_ns;
+    } drawn[16];
+    int64_t touch_lag_ns, worst_touch_lag_ns;
+    uint32_t touch_lags;
 
     bool self_test, hold;
     LnvThread *thread;
@@ -54,7 +64,8 @@ typedef struct Dt {
     uint32_t step, wait_ms, waited_ms, problems;
     uint64_t frames_before;
     uint32_t moves, turns_before, typing;
-    float covered;               /* by the keyboard, from below */
+    float covered, covered_before;   /* by the keyboard, from below; and when it was looked at last */
+    uint32_t drawables;          /* how many the layer has, if nobody plays with it */
     LnvResult turn;
 } Dt;
 
@@ -96,6 +107,55 @@ static void dt_tell_costs(void)
                    (double)submit / n / 1e6, gpu_text, now.heat, now.low_power ? "开" : "关");
 }
 
+/* Who waits for whom: the display calls too seldom, or it calls and the layer has nothing to draw into. */
+static void dt_tell_pace(void)
+{
+    const DtFrames *f = &dt.pages.frames;
+    DtPace pace;
+    if (f->lagged > 0u) {
+        dt_report_line(&dt.report, "从取输入到看见：平均 %.1f 毫秒，最慢 %.1f 毫秒（%u 帧）", (double)f->lag_ns / f->lagged / 1e6,
+                       (double)f->worst_lag_ns / 1e6, f->lagged);
+    }
+    if (dt_device_pace(lnv_window_platform(dt.win), &pace) != LNV_OK) return;
+    dt_report_line(&dt.report, "%u 张画布轮着画：屏幕叫了 %u 次，请它每秒 %.0f 次，它给每帧 %.2f 毫秒；拿画布 %u 次，平均等 %.2f 毫秒，最久 %.2f 毫秒",
+                   pace.drawables, pace.calls, (double)pace.asked, pace.interval_ms, pace.pictures, pace.wait_ms, pace.worst_wait_ms);
+}
+
+/* When the input for this frame was taken; 0: that is so long ago that nobody knows. */
+static int64_t dt_taken(uint64_t frame)
+{
+    LnvFrameStats last[16];
+    const uint32_t n = lnv_app_frame_stats(dt.app, last, LNV_ARRAY_COUNT(last));
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        if (last[i].frame_number == frame) return last[i].t_input_ns;
+    }
+    return 0;
+}
+
+static void dt_touch_seen(uint64_t frame, int64_t shown_ns)
+{
+    const uint32_t at = (uint32_t)(frame % LNV_ARRAY_COUNT(dt.drawn));
+    const int64_t lag = shown_ns - dt.drawn[at].touched_ns;
+    if (dt.drawn[at].touched_ns == 0 || dt.drawn[at].frame != frame) return;
+    dt.drawn[at].touched_ns = 0;
+    if (lag <= 0) return;
+    dt.touch_lag_ns += lag;
+    if (lag > dt.worst_touch_lag_ns) dt.worst_touch_lag_ns = lag;
+    dt.touch_lags += 1u;
+}
+
+/* When the page is left. */
+static void dt_tell_touches(void)
+{
+    if (dt.touch_lags > 0u) {
+        dt_report_line(&dt.report, "从摸到屏幕到看见：平均 %.1f 毫秒，最慢 %.1f 毫秒（%u 帧）", (double)dt.touch_lag_ns / dt.touch_lags / 1e6,
+                       (double)dt.worst_touch_lag_ns / 1e6, dt.touch_lags);
+    }
+    dt.touch_lag_ns = dt.worst_touch_lag_ns = 0;
+    dt.touch_lags = 0u;
+}
+
 static void dt_on_shown(const LnvPresentInfo *info, void *user)
 {
     const bool real = (info->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u;
@@ -110,23 +170,27 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
         dt_pages_log(&dt.pages, "回来后第一帧 %.0f 毫秒", (double)(shown - dt.back_ns) / 1e6);
         dt.back_ns = 0;
     }
-    dt_pages_frame(&dt.pages, shown, real);
+    if (real) dt_touch_seen(info->frame_number, shown);
+    dt_pages_frame(&dt.pages, shown, real, real && dt.pages.page == DT_PAGE_DRAW ? dt_taken(info->frame_number) : 0);
     if (dt.pages.frames_runs != dt.frames_runs) {
         dt.frames_runs = dt.pages.frames_runs;
         dt_tell_costs();
+        dt_tell_pace();
     }
 }
 
 static void dt_on_page(void *user, uint32_t page)
 {
     LNV_UNUSED(user);
+    dt_tell_touches();
     dt_report_line(&dt.report, "打开第 %u 页", page + 1u);
+    if (page == DT_PAGE_DRAW) (void)dt_device_pace_begin(lnv_window_platform(dt.win), 0u);
     lnv_window_set_frame_mode(dt.win, dt_pages_moves(&dt.pages) ? LNV_FRAME_CONTINUOUS : LNV_FRAME_ON_DEMAND);
 }
 
 /* ==== Events ================================================================================= */
 
-static void dt_look_at_window(void)
+static void dt_look_at_window(bool sized)
 {
     LnvWindowInsets in;
     memset(&in, 0, sizeof(in));
@@ -134,8 +198,10 @@ static void dt_look_at_window(void)
     (void)lnv_platform_window_get_insets(lnv_window_platform(dt.win), &in);
     if (in.ime_bottom != dt.covered) dt.pages.cover_steps += 1u;
     dt.covered = in.ime_bottom;
-    dt_pages_set_window(&dt.pages, dt.width, dt.height, dt.pixel_w, dt.pixel_h, dt.scale,
-                        lnv_thickness(in.safe_left, in.safe_top, in.safe_right, in.safe_bottom));
+    /* The keyboard says something in every frame while it moves: not this. */
+    if (!sized && in.safe_left == dt.safe.left && in.safe_top == dt.safe.top && in.safe_right == dt.safe.right && in.safe_bottom == dt.safe.bottom) return;
+    dt.safe = lnv_thickness(in.safe_left, in.safe_top, in.safe_right, in.safe_bottom);
+    dt_pages_set_window(&dt.pages, dt.width, dt.height, dt.pixel_w, dt.pixel_h, dt.scale, dt.safe);
 }
 
 static void dt_on_resized(const LnvWindowEventData *w)
@@ -154,7 +220,7 @@ static void dt_on_resized(const LnvWindowEventData *w)
             dt_pages_done(&dt.pages, DT_STEP_SPLIT);
         }
     }
-    dt_look_at_window();
+    dt_look_at_window(true);
 }
 
 static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
@@ -190,7 +256,11 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     case LNV_EVENT_SURFACE_DESTROYED: dt_pages_log(&dt.pages, "画面的表面没了"); break;
     case LNV_EVENT_WINDOW_SCALE_CHANGED: dt.scale = ev->u.window.scale; break;
     case LNV_EVENT_WINDOW_RESIZED: dt_on_resized(&ev->u.window); break;
-    case LNV_EVENT_INSETS_CHANGED: dt_look_at_window(); break;
+    case LNV_EVENT_INSETS_CHANGED: dt_look_at_window(false); break;
+    case LNV_EVENT_POINTER_DOWN:
+    case LNV_EVENT_POINTER_MOVE:
+        if (ev->timestamp_ns > dt.touched_ns) dt.touched_ns = ev->timestamp_ns;
+        break;
     case LNV_EVENT_FILE_DIALOG: dt_system_event(&dt.pages, ev); break;
     case LNV_EVENT_SYSTEM_PREFS_CHANGED:
     case LNV_EVENT_LOCALE_CHANGED: dt_system_tell(&dt.pages); break;
@@ -210,7 +280,11 @@ static bool dt_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     const bool plays = dt.pages_made && dt_sound_frame(&dt.pages);
     LnvRender2DTarget rt;
     LnvCanvas *canvas = NULL;
+    const uint32_t at = (uint32_t)(fr->frame_number % LNV_ARRAY_COUNT(dt.drawn));
     LNV_UNUSED(user);
+    dt.drawn[at].frame = fr->frame_number;
+    dt.drawn[at].touched_ns = dt.touched_ns;
+    dt.touched_ns = 0;
     memset(&rt, 0, sizeof(rt));
     rt.size = (uint32_t)sizeof(rt);
     rt.texture = fr->target;
@@ -355,9 +429,12 @@ static bool dt_type_on(void)
     }
     if (now.shot != NULL) {
         if (!dt_shot(now.shot)) return true;
-    } else if (now.until_covered && !dt_until(dt.covered > 0.0f, 6000u)) {
-        return true;
+    } else if (now.until_covered) {                        /* it is there, and stands still */
+        const bool still = dt.covered > 0.0f && dt.covered == dt.covered_before;
+        dt.covered_before = dt.covered;
+        if (!dt_until(still, 6000u)) return true;
     }
+    if (dt.typing == 0u) dt_say("keyboard", "asked for");  /* what the system says after this is about its keyboard */
     dt.waited_ms = 0u;
     now = dt_typing_step(&dt.pages, dt.typing, dt.covered, dt_expect);
     dt.wait_ms = now.wait_ms;
@@ -438,7 +515,27 @@ static bool dt_next_step(void)
         dt_pages_open(&dt.pages, DT_PAGE_DRAW);
         break;
     case 5u: stays = !dt_until(dt.pages.frames_done, 20000u); break;
-    case 6u: dt_expect(dt.pages.frames_done, "动画一直在画"); break;
+    case 6u: {
+        DtPace pace;
+        if (dt.drawables == 0u) {
+            DtDevice device;
+            const char *excuse;
+            dt_device_read(&device);
+            excuse = dt_pages_excuse(&device);
+            dt_expect(dt.pages.frames_done, "动画一直在画");
+            if (excuse != NULL) dt_report_line(&dt.report, "自检：帧数不算对错：%s", excuse);
+            else dt_expect(dt.pages.frames_full, "画得和屏幕一样快");
+            /* And once more with one picture more or less for the layer: is it faster then, and how much later is everything seen? */
+            if (dt_device_pace(w, &pace) == LNV_OK && dt_device_pace_begin(w, pace.drawables == 2u ? 3u : 2u) == LNV_OK) {
+                dt.drawables = pace.drawables;
+                dt_pages_open(&dt.pages, DT_PAGE_DRAW);
+                dt.step = 4u;
+            }
+        } else {
+            (void)dt_device_pace_begin(w, dt.drawables);
+        }
+        break;
+    }
     case 7u: stays = !dt_shot("draw"); break;
     case 8u:
         dt_pages_open(&dt.pages, DT_PAGE_TOUCH);
@@ -573,7 +670,7 @@ static void dt_first_size(void)
     dt.pixel_w = (uint32_t)pixel_w;
     dt.pixel_h = (uint32_t)pixel_h;
     dt.scale = lnv_platform_window_content_scale(w);
-    dt_look_at_window();
+    dt_look_at_window(true);
 }
 
 static LnvResult dt_make(void *user, LnvApp **out_app)

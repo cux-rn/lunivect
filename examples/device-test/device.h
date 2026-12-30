@@ -23,9 +23,24 @@ typedef struct DtDevice {
     uint32_t max_fps;            /* 0: not known */
     float headroom;              /* how many times as bright as white it can be at most; 0: not known */
     bool low_power;              /* the user has turned it on: the display is at 60 then */
+    bool hot;                    /* so warm that the system slows it down */
+    bool simulated;              /* a simulator is as fast as the Mac has time for */
 } DtDevice;
 
 void dt_device_read(DtDevice *out);
+
+/* What the display and the layer have done since dt_device_pace_begin: who waits for whom when there are too few frames. */
+typedef struct DtPace {
+    uint32_t calls;              /* how often the display has called the program */
+    uint32_t pictures;           /* how many the layer has given to draw into */
+    uint32_t drawables;          /* how many it has */
+    float asked;                 /* the rate that the program asks the display for */
+    double interval_ms;          /* that the display gives for one frame: on average */
+    double wait_ms, worst_wait_ms;   /* for the layer to give one: on average, at worst */
+} DtPace;
+/* Begins to count. `drawables`: 2 or 3, and the layer has as many from now on; 0: as many as it has. */
+LnvResult dt_device_pace_begin(const LnvPlatformWindow *window, uint32_t drawables);
+LnvResult dt_device_pace(const LnvPlatformWindow *window, DtPace *out);
 /* The folder that the user sees. */
 LnvResult dt_device_documents(LnvStrBuf *out);
 /* The system's sheet for sending a file. What the user does with it is not told. */

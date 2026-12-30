@@ -55,7 +55,7 @@ void dt_pages_open(DtPages *p, uint32_t page)
     if (page == DT_PAGE_DRAW) {
         dt_frames_begin(&p->frames, p->max_fps);
         p->frames_told_ns = 0;
-        p->frames_done = false;
+        p->frames_done = p->frames_full = false;
         dt_set_text(p, "draw.frames", "正在量……");
     }
     if (page == DT_PAGE_SYSTEM) dt_system_tell(p);
@@ -106,7 +106,15 @@ void dt_pages_set_start(DtPages *p, int64_t took_ns)
 
 bool dt_pages_moves(const DtPages *p) { return p->page == DT_PAGE_DRAW; }
 
-void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real)
+const char *dt_pages_excuse(const DtDevice *d)
+{
+    if (d->simulated) return "模拟器看电脑忙不忙";
+    if (d->low_power) return "低电量模式开着";
+    if (d->hot) return "设备太热";
+    return NULL;
+}
+
+void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns)
 {
     DtFrames *f = &p->frames;
     char text[256];
@@ -118,6 +126,7 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real)
         dt_frames_begin(f, p->max_fps);
     }
     dt_frames_add(f, shown_ns);
+    if (real) dt_frames_lag(f, taken_ns);
     if (f->count == 0u || (p->frames_told_ns != 0 && shown_ns - p->frames_told_ns < 500 * LNV_NS_PER_MS)) return;
     p->frames_told_ns = shown_ns;
     if (f->period_ns == 0) {
@@ -131,6 +140,7 @@ void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real)
     dt_set_text(p, "draw.frames", text);
     if (!p->frames_done && f->sum_ns >= 5 * LNV_NS_PER_SEC) {
         p->frames_done = true;
+        p->frames_full = dt_frames_full_speed(f);
         p->frames_runs += 1u;
         dt_report_line(p->report, "量帧 5 秒（%s）：%s", real ? "屏幕给的时间" : "程序自己的时间", text);
     }

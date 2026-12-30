@@ -2440,10 +2440,14 @@ LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
     }
     next.gesture.top = 0.0f;
     if (memcmp(&ui->safe_insets, &next, sizeof(next)) != 0) {
+        /* A keyboard on its way says its height in every frame. Only popups are laid out by it; the rest is moved, below. */
+        const bool only_keyboard = memcmp(&ui->safe_insets.safe, &next.safe, sizeof(next.safe)) == 0 &&
+                                   memcmp(&ui->safe_insets.gesture, &next.gesture, sizeof(next.gesture)) == 0 && ui->popups.count == 0u;
         ui->safe_insets = next;
         if (ui->root.id != 0u) {
             lnv_ui_mark_node_dirty_handle_(ui, ui->root,
-                                           LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+                                           only_keyboard ? LNV_UI_DIRTY_RENDER
+                                                         : LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
         }
         lnv_ui_apply_ime_avoidance_(ui);
     }

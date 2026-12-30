@@ -137,6 +137,7 @@ typedef struct DtPages {
     int64_t frames_told_ns;      /* the text is not new with every frame */
     bool frames_real;            /* the times are those of the display, not of the program */
     bool frames_done;            /* written down: once for each time the page is opened */
+    bool frames_full;            /* as fast as the display can, when it was written down */
     uint32_t frames_runs;
 
     DtFingers fingers;
@@ -166,8 +167,11 @@ void dt_pages_set_device(DtPages *p, const DtDevice *device, const char *gpu, bo
 /* DIP and pixels of the window, and its safe area: when they have changed. */
 void dt_pages_set_window(DtPages *p, float width, float height, uint32_t pixel_w, uint32_t pixel_h, float scale, LnvThickness safe);
 void dt_pages_set_start(DtPages *p, int64_t took_ns);
-/* A frame was shown. `real`: when the display says. It counts on the page that measures. */
-void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real);
+/* A frame was shown. `real`: when the display says. It counts on the page that measures. `taken_ns`: when what the fingers do was asked for it,
+ * 0: not known. */
+void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns);
+/* Why this device need not be as fast as its display can; NULL: it has to be. */
+const char *dt_pages_excuse(const DtDevice *device);
 /* On that page the picture moves: main.c draws all the time. */
 bool dt_pages_moves(const DtPages *p);
 /* A text that the layout shows. */

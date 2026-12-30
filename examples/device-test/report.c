@@ -176,6 +176,15 @@ void dt_frames_add(DtFrames *f, int64_t shown_ns)
     if (f->period_ns > 0 && took * 2 >= f->period_ns * 3) f->late += 1u;
 }
 
+void dt_frames_lag(DtFrames *f, int64_t taken_ns)
+{
+    const int64_t lag = f->last_ns - taken_ns;
+    if (f->count == 0u || taken_ns <= 0 || lag <= 0) return;
+    f->lagged += 1u;
+    f->lag_ns += lag;
+    if (lag > f->worst_lag_ns) f->worst_lag_ns = lag;
+}
+
 float dt_frames_per_second(const DtFrames *f)
 {
     return f->sum_ns > 0 ? (float)((double)f->count * 1e9 / (double)f->sum_ns) : 0.0f;

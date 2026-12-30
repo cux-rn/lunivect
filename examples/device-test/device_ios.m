@@ -14,6 +14,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <objc/runtime.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +44,7 @@ void dt_device_read(DtDevice *out)
     const char *simulated = getenv("SIMULATOR_MODEL_IDENTIFIER");
     struct utsname u;                                         /* neither is u.nodename */
     memset(out, 0, sizeof(*out));
+    out->simulated = simulated != NULL;
     if (simulated != NULL) {
         dt_copy(out->model, sizeof(out->model), [NSString stringWithFormat:@"%s（模拟器）", simulated]);
     } else if (uname(&u) == 0) {
@@ -57,12 +59,79 @@ void dt_device_read(DtDevice *out)
     out->max_fps = (uint32_t)screen.maximumFramesPerSecond;
     if (@available(iOS 16.0, *)) out->headroom = (float)screen.potentialEDRHeadroom;
     out->low_power = process.lowPowerModeEnabled;
+    out->hot = process.thermalState >= NSProcessInfoThermalStateSerious;
     switch (process.thermalState) {
     case NSProcessInfoThermalStateNominal: dt_copy(out->heat, sizeof(out->heat), @"正常"); break;
     case NSProcessInfoThermalStateFair: dt_copy(out->heat, sizeof(out->heat), @"微热"); break;
     case NSProcessInfoThermalStateSerious: dt_copy(out->heat, sizeof(out->heat), @"热"); break;
     default: dt_copy(out->heat, sizeof(out->heat), @"过热"); break;
     }
+}
+
+/* ==== Who waits for whom ====================================================================== */
+
+/* Lunivect has no such numbers to give, and needs none: they are looked up where they are made, by standing in the way of two methods. */
+static struct {
+    DtPace now;
+    double interval, wait;       /* s, of all together */
+    id (*next)(id, SEL);
+    void (*tick)(id, SEL, CADisplayLink *);
+} g_pace;
+
+static id dt_next_drawable(id self, SEL cmd)
+{
+    const CFTimeInterval from = CACurrentMediaTime();
+    id drawable = g_pace.next(self, cmd);
+    const double took = CACurrentMediaTime() - from;
+    g_pace.now.pictures += 1u;
+    g_pace.wait += took;
+    if (took * 1000.0 > g_pace.now.worst_wait_ms) g_pace.now.worst_wait_ms = took * 1000.0;
+    return drawable;
+}
+
+static void dt_tick(id self, SEL cmd, CADisplayLink *link)
+{
+    g_pace.now.calls += 1u;
+    g_pace.interval += link.targetTimestamp - link.timestamp;
+    g_pace.now.asked = link.preferredFrameRateRange.preferred;
+    g_pace.tick(self, cmd, link);
+}
+
+static CAMetalLayer *dt_layer(const LnvPlatformWindow *window)
+{
+    CALayer *layer = dt_view(window).layer;
+    return [layer isKindOfClass:[CAMetalLayer class]] ? (CAMetalLayer *)layer : nil;
+}
+
+LnvResult dt_device_pace_begin(const LnvPlatformWindow *window, uint32_t drawables)
+{
+    CAMetalLayer *layer = dt_layer(window);
+    if (layer == nil) return LNV_ERR_UNSUPPORTED;
+    if (g_pace.next == NULL) {
+        Method next = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
+        Method tick = class_getInstanceMethod(NSClassFromString(@"LnvIosTicker_"), @selector(tick:));
+        if (next == NULL || tick == NULL) return LNV_ERR_UNSUPPORTED;
+        g_pace.next = (id (*)(id, SEL))method_getImplementation(next);
+        g_pace.tick = (void (*)(id, SEL, CADisplayLink *))method_getImplementation(tick);
+        (void)method_setImplementation(next, (IMP)dt_next_drawable);
+        (void)method_setImplementation(tick, (IMP)dt_tick);
+    }
+    if (drawables != 0u) layer.maximumDrawableCount = drawables;
+    memset(&g_pace.now, 0, sizeof(g_pace.now));
+    g_pace.interval = g_pace.wait = 0.0;
+    return LNV_OK;
+}
+
+LnvResult dt_device_pace(const LnvPlatformWindow *window, DtPace *out)
+{
+    CAMetalLayer *layer = dt_layer(window);
+    memset(out, 0, sizeof(*out));
+    if (layer == nil || g_pace.next == NULL) return LNV_ERR_UNSUPPORTED;
+    *out = g_pace.now;
+    out->drawables = (uint32_t)layer.maximumDrawableCount;
+    if (out->calls > 0u) out->interval_ms = g_pace.interval * 1000.0 / out->calls;
+    if (out->pictures > 0u) out->wait_ms = g_pace.wait * 1000.0 / out->pictures;
+    return LNV_OK;
 }
 
 LnvResult dt_device_documents(LnvStrBuf *out)

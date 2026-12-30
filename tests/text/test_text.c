@@ -712,6 +712,32 @@ static void test_system_fonts(void)
         LNV_CHECK(lnv_font_face_id(zh.face) != lnv_font_face_id(ja.face));
     }
 
+#if defined(__APPLE__)
+    /* What the system's own font calls itself begins with a dot, and an application may hand it back. Core Text finds nothing by such a name
+     * and gives Times New Roman: it has to be the system's font, also where the search for another character begins. */
+    {
+        static const char *const k_own[] = {"", ".SFCompact", ".SFUI", ".AppleSystemUIFont"};
+        const uint32_t check_mark = 0x2713u, han = 0x9AA8u;
+        size_t oi;
+        printf("  text.system_fonts: system-ui is '%s'\n", lnv_font_face_family(m.face));
+        for (oi = 0u; oi < sizeof(k_own) / sizeof(k_own[0]); ++oi) {
+            const char *name = k_own[oi][0] != '\0' ? k_own[oi] : lnv_font_face_family(m.face);
+            LnvTextMatchResult_ own, mark, mark_own, zh, zh_own;
+            q.family = name;
+            own = lnv_text_match_font_(sys, &q, "en", 16.0f);
+            mark_own = lnv_text_resolve_cluster_font_(sys, &q, "en", 16.0f, &check_mark, 1u);
+            zh_own = lnv_text_resolve_cluster_font_(sys, &q, "zh-Hans", 16.0f, &han, 1u);
+            q.family = "system-ui";
+            mark = lnv_text_resolve_cluster_font_(sys, &q, "en", 16.0f, &check_mark, 1u);
+            zh = lnv_text_resolve_cluster_font_(sys, &q, "zh-Hans", 16.0f, &han, 1u);
+            LNV_REQUIRE(own.face != NULL && mark.face != NULL && zh.face != NULL);
+            if (own.face != m.face || mark_own.face != mark.face || zh_own.face != zh.face) {
+                lnv_test_failf(__FILE__, __LINE__, "'%s' is '%s', not '%s'", name, lnv_font_face_family(own.face), lnv_font_face_family(m.face));
+            }
+        }
+    }
+#endif
+
     /* Multi-script zero-.notdef coverage (Latin, zh-Hans, ja, ko, ar, th, Emoji) */
     {
         static const struct {

@@ -6015,13 +6015,14 @@ static void test_dialog_callback_wakes_wait(void)
     LNV_REQUIRE(da.req != NULL);
     LNV_REQUIRE(lnv_thread_create(NULL, dialog_cb_wake_thread_, &da, "dlg-wake", &thr) == LNV_OK);
     t0 = lnv_time_now_ns();
-    got = lnv_platform_wait_event(f.p, 500 * LNV_NS_PER_MS, &ev);
+    /* If nothing wakes it, it takes all of the ten seconds: a shared Mac has taken 152 ms, most of them to run the other thread. */
+    got = lnv_platform_wait_event(f.p, 10 * LNV_NS_PER_SEC, &ev);
     dt_ms = (double)(lnv_time_now_ns() - t0) / 1e6;
     lnv_thread_join(thr);
     printf("  dialog_callback_wake: got=%d type=0x%x req_id=%llu dt=%.2fms\n",
            got ? 1 : 0, (unsigned)ev.type, (unsigned long long)ev.u.dialog.request_id, dt_ms);
     LNV_CHECK(got && ev.type == LNV_EVENT_FILE_DIALOG && ev.u.dialog.request_id == 42u);
-    LNV_CHECK(dt_ms < 150.0);
+    LNV_CHECK(dt_ms < 5000.0);
     sfx_destroy(&f);
 }
 
