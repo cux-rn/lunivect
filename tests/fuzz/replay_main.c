@@ -72,27 +72,29 @@ static char *join_path_(const char *dir, const char *name)
     return out;
 }
 
+#define REPLAY_BEFORE 16u   /* bytes in front of the input, so that it begins where any type may */
+
 static int replay_file_(const char *path)
 {
     void *data = NULL;
     size_t size = 0u;
-    uint8_t *exact;
+    uint8_t *block;
 
     if (lnv_fs_read_all(lnv_native_file_system(), path, NULL, (size_t)1u << 30, &data, &size) != LNV_OK) {
         fprintf(stderr, "cannot read %s\n", path);
         return 2;
     }
-    /* As from libFuzzer: a block that ends with the input, so that AddressSanitizer sees a read behind it. */
-    exact = (uint8_t *)malloc(size != 0u ? size : 1u);
-    if (exact != NULL && size != 0u) {
-        memcpy(exact, data, size);
+    /* As from libFuzzer, the block ends with the input: AddressSanitizer sees a read behind it. */
+    block = (uint8_t *)malloc(size + REPLAY_BEFORE);
+    if (block != NULL && size != 0u) {
+        memcpy(block + REPLAY_BEFORE, data, size);
     }
     lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
-    if (exact == NULL) {
+    if (block == NULL) {
         return 2;
     }
-    (void)LLVMFuzzerTestOneInput(exact, size);
-    free(exact);
+    (void)LLVMFuzzerTestOneInput(block + REPLAY_BEFORE, size);
+    free(block);
     return 0;
 }
 

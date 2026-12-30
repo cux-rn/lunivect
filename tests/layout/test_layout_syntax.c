@@ -274,17 +274,10 @@ static void tlay_dump_one_(void *user, uint32_t idx, const char *src, size_t len
 {
     TlayDumpCtx_ *ctx = (TlayDumpCtx_ *)user;
     char path[512];
-    FILE *fp;
-    snprintf(path, sizeof(path), "%s/pos_%04u.lnvl", ctx->dir, (unsigned)idx);
-    fp = fopen(path, "wb");
-    if (fp == NULL) {
-        ctx->errors++;
-        return;
-    }
-    if (len > 0u && fwrite(src, 1u, len, fp) != len) {
+    const int n = snprintf(path, sizeof(path), "%s/pos_%04u.lnvl", ctx->dir, (unsigned)idx);
+    if (n <= 0 || (size_t)n >= sizeof(path) || lnv_fs_write_all(path, src, len, LNV_FS_REPLACE) != LNV_OK) {
         ctx->errors++;
     }
-    fclose(fp);
 }
 
 int lnvl_test_dump_positive_corpus(const char *out_dir)
