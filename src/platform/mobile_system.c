@@ -27,7 +27,10 @@ void lnv_mobile_locales_(LnvPlatform *p, LnvMobileSettings_ *s, LnvStrBuf *now, 
         memset(&ev, 0, sizeof(ev));
         ev.type = LNV_EVENT_LOCALE_CHANGED;
         ev.timestamp_ns = ns;
-        if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) return;     /* it hears of it the next time */
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) {           /* it hears of it the next time */
+            lnv_strbuf_clear(now);
+            return;
+        }
     }
     if (other) {
         const LnvStrBuf before = s->locales;
