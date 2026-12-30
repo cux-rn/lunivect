@@ -10,6 +10,8 @@ on:
   schedule:
     - cron: '10 20 * * 6'
   workflow_dispatch:
+  push:
+    branches: [claude/ios-ci]
 
 concurrency:
   group: ios-${{ github.ref }}
