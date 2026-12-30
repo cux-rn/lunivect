@@ -294,7 +294,9 @@ static void test_save(void)
         {LNV_ERR_ACCESS_DENIED, LNV_OK, 4u, LNV_ERR_NO_SPACE, "rkwb", "the old one"},  /* half way */
         {LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, 99u, LNV_ERR_NO_SPACE, "rk", "the old one"},     /* never without a copy */
         {LNV_ERR_NO_SPACE, LNV_OK, 99u, LNV_ERR_NO_SPACE, "r", "the old one"},
-        {LNV_ERR_IO, LNV_OK, 99u, LNV_ERR_IO, "r", "the old one"},
+        {LNV_ERR_IO, LNV_OK, 99u, LNV_OK, "rkw", "new text"},                          /* what folders of other programs and of the net say */
+        {LNV_ERR_IO, LNV_ERR_ACCESS_DENIED, 99u, LNV_ERR_ACCESS_DENIED, "rk", "the old one"},      /* the later of the two reasons */
+        {LNV_ERR_NOT_FOUND, LNV_OK, 4u, LNV_ERR_NO_SPACE, "rkwb", "the old one"},
     };
     size_t i;
     for (i = 0u; i < LNV_ARRAY_COUNT(K); ++i) {

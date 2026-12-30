@@ -254,7 +254,7 @@ static LnvResult lnv_iosf_replace_(void *user)
     NSFileManager *files = [NSFileManager defaultManager];
     NSError *error = nil;
     NSURL *folder = [files URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask appropriateForURL:put->to create:YES error:&error];
-    NSURL *fresh;
+    NSURL *fresh, *astray = nil;
     struct stat st;
     LnvResult r;
     if (folder == nil) return lnv_iosf_error_(error);
@@ -264,7 +264,16 @@ static LnvResult lnv_iosf_replace_(void *user)
         const BOOL done = lstat(put->to.fileSystemRepresentation, &st) == 0
             ? [files replaceItemAtURL:put->to withItemAtURL:fresh backupItemName:nil options:0 resultingItemURL:NULL error:&error]
             : [files moveItemAtURL:fresh toURL:put->to error:&error];
-        if (!done) r = lnv_iosf_error_(error);
+        if (!done) {
+            r = lnv_iosf_error_(error);
+            /* It can stop when the old file has already been moved out of the way: that is all there is of it. */
+            astray = [error.userInfo objectForKey:NSFileOriginalItemLocationKey];
+            if (astray != nil && lstat(put->to.fileSystemRepresentation, &st) != 0) (void)[files moveItemAtURL:astray toURL:put->to error:NULL];
+        }
+    }
+    if (astray != nil && lstat(put->to.fileSystemRepresentation, &st) != 0) {
+        NSLog(@"Lunivect: a file could not be replaced, and its old text is in %@", astray.path);
+        return r;
     }
     (void)[files removeItemAtURL:folder error:NULL];
     return r;
