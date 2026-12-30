@@ -1,0 +1,160 @@
+# RFC-0059：iOS、macOS、Android 的读屏
+
+- 状态：Draft（2026-12-30，等架构师看；写着“读屏可以开始写”以前不写代码）
+- 任务：`T7-A11Y-01`
+- 模块：`Lunivect::App`（`src/app/a11y_*`），两个 Apple 后端和 Android 后端各多一个内部入口。**没有新的公共函数**，只多几条内置文案（§5.3）
+- 依赖：`RFC-0017`（语义树、事件、动作）、`RFC-0023` §4（文字的单位、密码）、`RFC-0025` §3.1.3（Android 的不可变快照）、§11（三个系统的对照表）、`RFC-0043` §8（自己写的控件）
+- 和 `RFC-0025` §11 的关系：那里定了用哪一套系统接口、放在哪个文件；这里定共用什么、怎么合并、怎么稳定、怎么测。冲突时以这里为准（§9 列了改动）
+
+## 1. 现在有什么
+
+`LnvUi` 已经有完整的语义树：`lnv_ui_semantic_root`、`_children_ex`、`_info`、`_parent`、`_hit_test`、`_action_ex`，加一个观察者，每次 `lnv_ui_update` 结束时把变化一起交出来。Windows 的桥（`a11y_win32.cpp`，2913 行）只用这些函数。所以三个新桥不需要新的数据，缺的是“从一棵界面树，到一个人一项一项听下去的东西”这一步。Windows 上这一步由读屏软件自己做（NVDA、讲述人会合并、会跳过），VoiceOver 和 TalkBack 不做，给什么念什么。
+
+## 2. 共用的一份：`src/app/a11y_tree.{h,c}`
+
+纯 C，不碰系统，桌面上测。三个系统都用。
+
+### 2.1 一个节点念什么
+
+```c
+typedef struct LnvA11yNode_ {
+    LnvSemanticId id;
+    LnvSemanticRole role;
+    const char *name, *value, *hint;   /* UTF-8 in the buffer of the reader; "" = nothing. Never the text of a password */
+    uint32_t states, actions;          /* LNV_SEM_STATE_*, LNV_SEM_ACTION_* */
+    LnvSemanticFlags flags;
+    LnvRect bounds;                    /* DIP in the window */
+    uint32_t level;                    /* a heading (LNV_ROLE_TEXT) or a depth in a tree; 0 = neither */
+    uint32_t place, places;            /* pos_in_set, set_size */
+    bool spoken;                       /* the reader stops at it; else it only holds others */
+} LnvA11yNode_;
+
+LnvResult lnv_a11y_read_(const LnvUi *ui, LnvSemanticId id, LnvStrBuf *text, LnvA11yNode_ *out);
+```
+
+- **名字**：应用写的（`accessibleName`、`text`、`title`）；没有就用 `labelled_by` 指的那个节点的；还没有，控件用**里面的文字**，按画面上的次序用“, ”连起来，最多 512 字节；没有名字的输入框用占位文字。
+- **值**：`value_text`；没有就用数字，有上下限的念百分比。密码只给圆点，个数和控件显示的一样多。
+- **提示**：`description`。
+
+### 2.2 在哪里停：合并和跳过
+
+1. 控件（按钮、复选、单选、开关、滑杆、进度、输入框、链接、菜单项、标签、下拉、微调、分隔条、表头、单元格、列表行、树的行）**停**。
+2. 文字、图片：有名字就停；没有名字的图片是装饰，跳过。画布、图表：有名字就停。
+3. 其余（分组、窗口、列表、滚动区、面板、工具栏）不停，只装别的；它的名字是这一组的名字。有名字又没有东西可停的，它自己停。
+4. **控件里面的文字和图片不另外停。** 名字是从它们拼出来的，念两遍没有意思；名字是应用写的，就是应用说了念什么。控件里面的控件（一行里的“删除”按钮）另外停，排在它后面。
+5. 对话框、菜单开着时只有它里面的（`LNV_SEM_FLAG_IS_MODAL`）；`accessibleHidden` 照语义树已有的规则。
+
+次序就是语义树的次序，也就是布局文件里写的次序。`RTL` 不用管：次序是逻辑上的。
+
+### 2.3 编号
+
+```c
+uint32_t lnv_a11y_number_(LnvA11yIds_ *t, LnvSemanticId id);      /* 1 .. 0x7FFFFFFF; 0 = out of memory */
+LnvSemanticId lnv_a11y_id_(const LnvA11yIds_ *t, uint32_t number); /* {0} = nobody has it any more */
+void **lnv_a11y_object_(LnvA11yIds_ *t, uint32_t number);          /* what the bridge keeps with it */
+```
+
+20 位是格子，11 位是第几次用这个格子。节点在，编号就不变；`NODE_DESTROYED` 时格子空出来，次数加一，所以旧编号不会指到新的节点。Android 要的正是 31 位的整数；两个 Apple 桥把自己的对象挂在格子上，**同一个节点一直是同一个对象**，否则 VoiceOver 的光标每次更新都跳回开头。超过一百万个就不再给编号，记一条日志。
+
+### 2.4 没有滚出来的行
+
+`ListView`、`TableView`、`TreeView` 和用 `semantic_row` 的控件只有看得见的行。不新造行，靠滚动：
+
+```c
+void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor has come to it */
+```
+
+光标到了一行：它没有全露出来，就 `SCROLL_INTO_VIEW`；它是列表里最前或最后一行看得见的，而 `place` 说前后还有，就把列表滚一页，留下这一行。下一次更新以后，它后面就有新的行，再划一下就到。`place`、`places` 照样报，所以念的是“第 57 项，共 1000 项”。TalkBack 自己会在到头时发滚动动作，macOS 有整页滚动，它们只用到前一半。
+
+### 2.5 事件变成通知
+
+观察者里只记下来，**等 `lnv_ui_update` 返回以后再发**：发通知时系统会当场回来问，而那时还在更新里面。一次更新最多：
+
+| 这一次里有 | 发什么 |
+|---|---|
+| 对话框、菜单、新的整页来了或走了 | 换屏一次，光标去它的第一项（走了就回到原来那一项） |
+| 其他结构变化 | 布局变了一次，不移动光标 |
+| 键盘焦点动了 | 光标跟过去 |
+| 值、状态、名字变了 | 只在光标正停在它上面时发一次 |
+| `lnv_ui_semantic_announce`、`accessibleLiveRegion` | 念出来；`POLITE` 排队，`ASSERTIVE` 打断 |
+
+动画每一帧都改值的进度条，一秒最多一次。
+
+## 3. 三个系统各自的
+
+| | iOS | macOS | Android |
+|---|---|---|---|
+| 对象 | `UIAccessibilityElement` 的子类，由窗口的视图交出 | `NSAccessibilityElement` 的子类 | `AccessibilityNodeProvider`，Java 一个类，读 C 的快照 |
+| 层次 | 几乎是平的：一串停的地方；列表、表格、对话框、滚动区是容器 | 照语义树嵌套 | 照语义树嵌套，不停的节点标成“不重要” |
+| 线程 | 主线程，就是界面线程，问的时候现读 | 同左 | 问在 Java 主线程，界面在 Lunivect 线程，所以用快照 |
+| 动作 | 激活、加减、三指滚动、两指搓（返回）、自定义动作（上移、下移、展开） | 按下、加减、滚到看得见、展开 | `performAction`，查快照后立刻回答，真正做在 `lnv_ui_post` 里 |
+| 开始 | 有人第一次来问 `accessibilityElements` | 有人第一次来问孩子 | `AccessibilityManager` 说有服务开着 |
+
+**生命周期。** 窗口拥有桥，桥拥有对象和编号表。节点没了，对象还可能在系统手里：它的 `ui` 清空，以后问什么都答“没有”，不碰已经释放的内存。窗口销毁时全部这样处理。对象里存着上一次读到的内容，在布局或绘制中间被问到时就答那一份。
+
+**iOS 的输入框。** 正在编辑的那一个，交出去的是第 3 批那个实现了 `UITextInput` 的视图，外框改成控件的：逐字念、念删掉的字、用转子移动光标，系统只对实现了 `UITextInput` 的对象做。没有在编辑的是普通元素，激活就是给它焦点。
+
+**macOS 的视图是 SDL 的。** 不改 SDL：用 `class_addMethod` 给它的视图类补上 `accessibilityChildren`、`accessibilityHitTest:`、`accessibilityFocusedUIElement` 三个方法，查不到桥就走 `super`。这一步先在 macOS 的 CI 上做一个小试验；如果系统不来问它，就在上面放一个不接鼠标的透明子视图。
+
+**Android 的快照**照 `RFC-0025` §3.1.3，用 §2.1 的函数读，读到一块连续的内存里（节点数组加文字）。只有边界在变时（滚动、动画）一秒最多做 10 次，停下来再做一次准的。
+
+## 4. 没有开读屏时的开销
+
+- **iOS、macOS：每次更新零。** 没有人问过，就没有观察者（`lnv_ui_update` 里已有的一个空指针判断），没有对象，没有内存；每个窗口只多一个指针。“有人问过”以后才开始，30 秒没有人问、系统又说读屏和切换控制都关着，就全部放掉。
+- **Android：每次更新零。** `AccessibilityManager` 说没有服务时不生成快照。有服务才开始；密码管理器也算一种服务，那时付快照的钱。
+- 带 `LNV_PLATFORM_WINDOW_NO_A11Y` 的窗口，连那个指针也没有。
+- **程序大小不是零**：每个用界面的程序都带着。目标：共用部分 6 KB，iOS、macOS 各 8 KB，Android 9 KB 加 Java 6 KB。
+- 开着的时候：一屏 200 个节点整个读一遍不超过 0.3 毫秒，写成基准。
+
+## 5. 应用自己写的控件
+
+### 5.1 什么都不用做的
+
+用内置控件搭的、接着内置控件写的、用 `semantic_row` 的列表：已经在语义树里。照指南 7.11 为 Windows 写过 `semantics` 的，三个系统直接能念。**三个新桥不要求应用多写一行。**
+
+### 5.2 会漏掉的
+
+自己画的、能点的控件，没有写 `semantic_role`、`semantics`，也没有 `accessibleName`：它没有名字，今天是“透明”的，读屏的人不知道它在那里。改成：**能得到焦点或者能点的节点，没有名字也停**，念它的角色（“按钮”）；调试构建里每个这样的节点记一条日志，写出它的类名和 `id`。同一个检查写成函数，画廊的每一页在桌面的 CI 上跑一遍，内置控件一个都不许有。
+
+### 5.3 内置文案
+
+系统自己会念“已选中”“按钮”。只有系统没有的词要我们给，加 4 条 `LNV_UI_STR_*`，和已有的一样能换成别的语言：“上移一位”“下移一位”“展开”“收起”。
+
+## 6. Windows 的桥
+
+不改成用这一份：它已经在用，读屏软件自己会合并，改了要重新请人听。只借一样：按钮没有名字时用里面的文字（§2.1），因为今天 `{ Button; { Text; text = "保存"; }; }` 在 Windows 上也没有名字。
+
+## 7. 怎么自动测
+
+| 在哪里 | 查什么 |
+|---|---|
+| 桌面，每个 PR | §2 的每一条规则：合并、跳过、次序、对话框、编号不变和不重用、滚到头、通知怎么合、密码不出现在任何一个字段里、分配失败。快照一边换一边读（TSan）。画廊每一页的检查（§5.2） |
+| iOS 模拟器（`ios.yml`） | 在进程里像 VoiceOver 那样走一遍 `accessibilityElements`：名字、特征、外框、次序；激活、加减、滚动真的起作用；没有人问以前桥不存在；窗口没了以后旧对象仍能安全地问。模拟器里没有 VoiceOver，通知经过我们自己的一个函数指针，用例看它收到什么 |
+| macOS CI | 同样的一遍，走 `NSAccessibility` 协议。先确认 SDL 的视图会被问到（§3） |
+| Android 真机 | `adb shell uiautomator dump` 要的就是这一棵树，不用开 TalkBack：检查程序每页导出一份，对名字、角色、外框、能不能点；再从系统那边点一个按钮，看应用收到没有 |
+| 人 | VoiceOver、TalkBack 各一张五分钟的单子：打开检查程序，闭着眼把一个开关打开、把滑杆调到一半、在列表里走到第 30 行、填一个框、关掉对话框。**听起来自然不自然，只有人能说** |
+
+## 8. 分几步
+
+| 步 | 内容 | 大小 |
+|---|---|---|
+| A | `a11y_tree` 和用例，§5.2 的检查，画廊补名字 | 约 700 行加 500 行用例 |
+| B | iOS：桥、检查程序多一页“读屏”、模拟器里的用例 | 约 550 行 |
+| C | macOS：先试验，再写桥和用例 | 约 500 行 |
+| D | Android：快照、JNI、Java 类、`uiautomator` 用例 | 约 600 行加 Java 250 行 |
+| E | 指南一节“让看不见的人也能用”，特性矩阵，两张给人听的单子 | 文档 |
+
+A、B、C 连着做（没有真机也能做完）；D 要两台安卓，放在下一块。
+
+## 9. 不做什么，和 `RFC-0025` §11 不一样的
+
+- Linux 的 AT-SPI2 照旧留给 1.1。盲文点显器、转子里自定义的类别、`AXCustomContent`、整页的 `performAccessibilityAudit`（要 Xcode 工程）不做。
+- 字里的朗读方式（拼读、停顿）不做。
+- `RFC-0025` §11 写着 iOS 有“标题”特征，可是语义里没有办法说一段字是标题。见问题 1。
+- 那里写通知在事件来时发，这里改成更新以后合起来发（§2.5）。
+
+## 10. 要架构师定的
+
+1. **标题。** VoiceOver 和 TalkBack 的人靠标题跳着听，网页都有。建议加一个属性 `accessibleHeading`（0–6，默认 0），写进 `LnvSemanticInfo.level`；`Text` 用的样式名是标题样式时**不**自动算，免得大字都成了标题。不加的话，三个系统上都只能一项一项划。
+2. **§5.2 的规则也用到 Windows 吗。** 建议是：没有名字也让它露出来，比不知道它在那里好；它在 `lnv_ui_semantic_children_ex` 里改，四个系统一样。会让现有程序在 Windows 上多出几个只念“按钮”的节点。
+3. **动作的名字用谁的语言。** 建议用 `LNV_UI_STR_*`：应用没有翻译时是英文，和右键菜单一样。另一条路是问系统要，三个系统都没有现成的词。
