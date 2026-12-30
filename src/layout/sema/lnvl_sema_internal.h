@@ -46,6 +46,7 @@ typedef struct SemaCtx_ {
     const LnvlSemaOptions *opts;
     LnvlSemaDoc           *doc;
     LnvlSemaDiagList      *diags;
+    LnvlSemaMachineFn_     machine;      /* NULL: this program does without state machines */
     SemaStrHash_           str_hash;
     SemaStrHash_           sym_hash;
     const char            *cur_file;
@@ -116,6 +117,7 @@ static inline bool sema_ctx_push_val_(SemaCtx_ *S, const LnvlSemaVal *v, uint32_
     return true;
 }
 bool sema_push_grad_stop_(LnvlSemaDoc *doc, const LnvlSemaGradStop *st);
+bool sema_push_wide_stop_(LnvlSemaDoc *doc, const LnvlSemaWideStop *st);
 bool sema_push_track_(LnvlSemaDoc *doc, const LnvlSemaTrack *tr);
 bool sema_push_effect_(LnvlSemaDoc *doc, const LnvlSemaEffect *e);   /* false: no memory; the caller watches the limit */
 bool sema_effect_in_range_(const LnvlSemaEffect *e, uint32_t *out_key);
@@ -155,6 +157,12 @@ bool sema_parse_style_block_(SemaCtx_ *S, LnvlNodeView node, bool is_theme,
                              const SemaScope_ *scope, uint32_t *out_style_idx);
 bool sema_parse_inline_style_table_(SemaCtx_ *S, LnvlTableView tbl, int32_t widget_idx,
                                     const SemaScope_ *scope, uint32_t *out_style_idx);
+
+bool sema_parse_selector_(const char *sel, size_t len, const char **out_w, size_t *out_wlen,
+                          const char **out_c, size_t *out_clen, uint32_t *out_state_mask);
+/* The value of `onClick` and the like: a name, or cmd "...". False: it is neither, and that has been said. */
+bool sema_parse_handler_(SemaCtx_ *S, LnvlValueView v, uint32_t *out_name, uint8_t *out_is_cmd);
+
 
 /* Node analyzer entry (used by NODE-typed slot properties like MenuItem.submenu) */
 bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,

@@ -105,6 +105,7 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_DRAG_LEAVE 34u        /* only the node itself */
 #define LNV_UI_EVENT_DROP 35u              /* only the node itself; args: LnvDropEventArgs */
 #define LNV_UI_EVENT_DRAG_FINISH 36u       /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_MACHINE_CHANGED 37u   /* only the node itself; args: LnvMachineChangedEventArgs */
 
 /* ==== Secondary Viewports & Host Services (RFC-0011 §12, RFC-0023 §2.7.1) ==================== */
 
@@ -179,6 +180,9 @@ typedef uint32_t LnvValueType;
 #define LNV_VALUE_TRACKS 20u        /* grid track list */
 #define LNV_VALUE_SHADOWS 21u       /* list of LnvUiShadow */
 #define LNV_VALUE_FILTERS 22u       /* list of LnvFilterOp (render2d.h) */
+/* A color that sRGB does not have, or that is brighter than white, from lnv_value_color_wide. For properties and theme tokens of the
+ * types COLOR and BRUSH; a BRUSH becomes lnv_paint_wide of it. @stability experimental */
+#define LNV_VALUE_COLOR_WIDE 23u
 
 typedef uint32_t LnvLengthUnit;
 #define LNV_UNIT_DP 0u              /* DIP (default) */
@@ -250,6 +254,10 @@ typedef struct LnvValue {
             const LnvFilterOp *items;   /* applied in order; @stability experimental */
             uint32_t count;             /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
         } filters;
+        struct {
+            LnvColor color;             /* linear, straight alpha; @stability experimental */
+            LnvColor8 nearest;          /* what is drawn where only sRGB can be: lnv_color_fit_srgb8 of it */
+        } wide;
     } u;
 } LnvValue;
 
@@ -353,6 +361,25 @@ LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
     out.u.brush = brush;
     return out;
 }
+/**
+ * A color of any gamut and brightness, for a property or a theme token of the type COLOR or BRUSH, for example
+ * lnv_value_color_wide(lnv_color_p3(1.0f, 0.3f, 0.1f, 1.0f)). What a node itself draws - its `background` and border, the text of a
+ * Text - has this color in a window with LnvWindowDesc::color on a display that can show it. Everywhere else, and in what the
+ * built-in controls draw inside of them, it is `nearest`.
+ * @param color Linear, straight alpha; the components must be finite and alpha within 0 to 1.
+ * @thread any-thread
+ * @ownership Value argument.
+ * @return The value. lnv_node_set refuses it with LNV_ERR_INVALID_ARGUMENT if `color` is not as above.
+ * @stability experimental
+ */
+LNV_INLINE LnvValue lnv_value_color_wide(LnvColor color)
+{
+    LnvValue out;
+    out.type = LNV_VALUE_COLOR_WIDE;
+    out.u.wide.color = color;
+    out.u.wide.nearest = lnv_color_fit_srgb8(color);
+    return out;
+}
 /** Shadows of a control, copied by lnv_node_set; count 0 = none. @stability experimental */
 LNV_INLINE LnvValue lnv_value_shadows(const LnvUiShadow *items, uint32_t count)
 {
@@ -403,6 +430,7 @@ typedef uint32_t LnvValueSource;
 #define LNV_SOURCE_LOCAL 5u
 #define LNV_SOURCE_BINDING 6u
 #define LNV_SOURCE_ANIMATION 7u
+#define LNV_SOURCE_MACHINE 8u         /* a state machine (ui_machine.h): above LNV_SOURCE_BINDING, below LNV_SOURCE_ANIMATION */
 
 /* ==== Layout, Semantics, Events, States & Theme Shared Types (RFC-0011 §5–§11) =============== */
 
@@ -958,6 +986,29 @@ typedef struct LnvDragItems LnvDragItems; /* ui_drag.h */
 typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
 
 /**
+ * What `prepare` of LnvWidgetCallbacks gets.
+ *
+ * lnv_ui_draw and lnv_ui_draw_viewport call `prepare` before they draw anything: once for each node that can be seen, that is one with
+ * a place, not hidden, not cut off by what it is in, and inside of the window. A GPU frame is open. The widget takes a command buffer
+ * of its own and submits it (lnv_gpu_acquire_command_buffer, lnv_gpu_submit): that comes before the picture of the window, whoever
+ * draws it. As in `draw` nothing in the UI may be changed; for another frame call lnv_node_invalidate_render.
+ *
+ * When the node has not been in view for two seconds, or at once when the window of an LnvApp is minimized, there is one call with
+ * `in_view` false. Destroy then what takes much memory and can be made again. There may be no open frame, so nothing can be drawn.
+ * Before that, while it is only out of view for a moment, there is no call. A MirrorView that shows the node does not count: while the
+ * node itself is out of view, what the mirror shows is what `draw` still has, the last picture or none.
+ *
+ * After a lost device the contents of textures are gone: compare lnv_gpu_device_generation with what it was when they were drawn.
+ */
+typedef struct LnvWidgetPrepare {
+    uint32_t size;
+    bool in_view;
+    LnvGpuDevice *device;             /* that the UI is drawn with */
+    LnvRect bounds;                   /* as `draw` gets it: node-local DIP */
+    float content_scale;              /* pixels per DIP; a texture of bounds.w * content_scale pixels is as sharp as the window */
+} LnvWidgetPrepare;
+
+/**
  * Widget class callback table registered via LnvWidgetClassDesc::callbacks.
  * Always initialize with `lnv_widget_callbacks_init()` (portable across C17 and C++17, including
  * MSVC `/std:c++17`) or C99 designated initializers in C:
@@ -1043,6 +1094,9 @@ typedef struct LnvWidgetCallbacks {
     /* The row that a screen reader is at while the widget has the focus, such as that of the caret; UINT64_MAX = none. It may be
      * out of view: then the reader is at the widget itself. */
     uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
+    /* Optional (RFC-0024 §5.3; checked via LNV_DESC_HAS): the moment before the UI is drawn, for a widget that renders by itself into
+     * a texture, which `draw` then puts in place. LnvWidgetPrepare says the rest. */
+    void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 } LnvWidgetCallbacks;
 
 /* What `touch_drag` returns. @stability experimental */
@@ -1083,8 +1137,8 @@ typedef struct LnvEventDesc {
 /* The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
  * written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
  * and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
- * built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ParticleView, ScrollArea, ScrollView, Slider,
- * TabView, TableView, Text and TreeView.
+ * built-in ones without a state, and for AnimatedImage, Button, EffectText, GlassView, ListView, MirrorView, ParticleView,
+ * ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView, TreeView and Viewport3D.
  * Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
  * one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
  * even that way: put one inside of the widget. */
@@ -1734,7 +1788,8 @@ LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, c
 LNV_API LnvResult lnv_ui_enable_motion(LnvUi *ui);
 
 /**
- * Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046).
+ * Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046), and whatever a state
+ * machine moves (RFC-0058); no state changes by this.
  * Intended for screenshots and deterministic tests. Safe no-op if `ui` is NULL or motion is not enabled.
  * @return none.
  * @ownership Borrows `ui`.
@@ -1894,6 +1949,26 @@ LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
  * @stability experimental
  */
 LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);
+
+/**
+ * Tell the UI that its window has a ground of its own, like a material of the system (RFC-0054 §4). Then the background that the
+ * theme gives to the root is not drawn; one that the application has set on the root itself is. Only the main viewport:
+ * a floating window of the dock is an ordinary window. lnv_app does this by itself for LnvWindowDesc::material.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or
+ *         LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);
+/**
+ * Whether lnv_ui_set_window_ground has turned that on.
+ * @return The state; false for NULL.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API bool lnv_ui_window_ground(const LnvUi *ui);
 
 /* ==== Events, Hit-Testing, Capture, Focus, Gestures & Commands (RFC-0011 §2, §6.2, §7) ======= */
 
@@ -2529,6 +2604,9 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_TAB_PINNED    22u /* "pinned"     — pinned tab state */
 /* Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4) */
 #define LNV_UI_STR_TAB_POSITION  23u /* "{0} of {1}" — its place in the list, how many there are */
+/* Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no other */
+#define LNV_UI_STR_VIEW_TURNS    24u /* "The arrow keys turn it" — `controller` is orbit */
+#define LNV_UI_STR_VIEW_MOVES    25u /* "The arrow keys move it" — panZoom */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
@@ -2971,6 +3049,36 @@ LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node)
  * @stability experimental
  */
 LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);
+
+/* ==== MirrorView (T6-FX-04b, RFC-0053 §4) ===================================================== */
+
+/**
+ * What `node`, a `MirrorView`, shows: `source` with everything in it, as it looks at the moment, drawn once more in every frame. Without
+ * a size of its own the view gets that of the source. Where the source lies, its `transform`, `opacity` and motion do not count; what is
+ * in it is as it is there. Nothing is shown while the source is not visible, is in another window or has never been laid out, and after
+ * it has been taken out of the UI or destroyed. A MirrorView in its own source is left out of the picture and needs a size: without
+ * one it has none, also if it gets back to itself by way of others. In what a MirrorView shows others are drawn, but none in theirs.
+ * @param source {0}: nothing.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; both nodes stay with the UI.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);
+
+/* ==== GlassView (T6-FX-10, RFC-0054 §3) ========================================================= */
+
+/**
+ * How the glass of `node`, a `GlassView`, bends and shines: rim, depth, light, shadow. For a group (`glassGroup`) it counts for all pieces
+ * that have not been given numbers of their own. The colour comes from `background`, the blur from `backdropFilter` or the theme, and
+ * how far pieces flow together from `glassMerge`: `shapes`, `filters`, `merge` and `tint` are not looked at. Small pieces are made thinner.
+ * @param glass Copied; begin with lnv_canvas_glass_default(). NULL: that again.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and, for the call, `glass`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);
 
 /* ==== Safe-Area, System-Gesture & Soft-Keyboard Insets (RFC-0025 §4.3) ======================= */
 

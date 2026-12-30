@@ -142,17 +142,11 @@ typedef struct LnvUiStoredVal_ {
         LnvVec2 vec2;
         LnvMat3 transform;
         LnvRender2DImage image;
+        LnvPaint brush;          /* its stops are of lnv_uival_copy_brush_ */
         struct {
-            LnvPaintKind kind;
-            LnvColor8 color;
-            LnvVec2 p0;
-            LnvVec2 p1;
-            float radius;
-            float angle;
-            LnvGradientStop *stops;
-            uint32_t stop_count;
-            LnvGradientSpread spread;
-        } brush;
+            LnvColor color;
+            LnvColor8 nearest;
+        } wide;
         int64_t duration_ns;
         LnvEasing easing;
         LnvNode node;
@@ -324,6 +318,17 @@ typedef struct LnvUiClassHooks_ {
     bool (*leave)(const LnvWidgetSelf *self);
 } LnvUiClassHooks_;
 
+/* A widget whose children are seen in perspective (TiltView). */
+typedef struct LnvUiProject_ {
+    /* What leads from the children to the widget: (x, y, 1) to (x w, y w, w). False: they lie flat. */
+    bool (*matrix)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvMat3 *out);
+    /* Pushes the one layer that they are drawn in. False: nothing has been pushed. */
+    bool (*push)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n);
+} LnvUiProject_;
+
+/* Draws what is behind the content of a widget in place of `backdropFilter`, in the clip of its box. True: that has the `background` in it. */
+typedef bool (*LnvUiGroundFn_)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *n, LnvRect box);
+
 /* How dates are written; the strings are behind it, in the same block (ui_date_style.c). */
 typedef struct LnvUiDateStyle_ {
     size_t bytes;                /* of the block */
@@ -464,6 +469,7 @@ typedef struct LnvUiClassEntry_ {
     bool focusable;
     bool uses_builtin_strs;
     bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
+    bool pinches;                /* a class of ours whose `event` takes a pinch */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
     /* The UI has other fonts, and the program can free those from before after the next lnv_ui_update; NULL: none. For a widget
@@ -473,6 +479,8 @@ typedef struct LnvUiClassEntry_ {
     /* What a finger can touch of the widget: the part that is nearest to `at` (local), and which drags the part follows. False:
      * the widget is only around other things. NULL: the whole box if the class has `event`, which follows no drag. */
     bool (*touch_part)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
+    const LnvUiProject_ *project;    /* NULL: the children lie flat in the widget */
+    LnvUiGroundFn_ ground;           /* NULL: as every widget */
     size_t state_size;           /* in the node: the states of what it extends and its own */
     size_t state_align;
     size_t own_state_at;         /* where its own begins */
@@ -560,6 +568,8 @@ typedef struct LnvUiHotLayout_ {
 } LnvUiHotLayout_;
 
 #define LNV_UI_INHERIT_FLAG_BORDER_ 0x01u /* node has non-zero borderThickness; layout_cache.inset is scale-snapped */
+#define LNV_UI_INHERIT_FLAG_MOVED_ 0x02u  /* translateX, translateY, rotate or scale has a value in some layer */
+#define LNV_UI_INHERIT_FLAG_TARGET_ 0x04u /* a state machine knows it: it looks for another one when this one goes (here because here is room) */
 
 typedef struct LnvUiHotInherited_ {
     LnvColor8 foreground;
@@ -639,6 +649,12 @@ typedef struct LnvUiFxAnim_ {
     LnvUiStoredVal_ from, to;
 } LnvUiFxAnim_;
 
+/* An animation from or to a color outside of sRGB: `near8` is what is drawn at both ends where only sRGB can be. */
+typedef struct LnvUiWideEnds_ {
+    LnvColor at[2];
+    LnvColor8 near8[2];
+} LnvUiWideEnds_;
+
 typedef struct LnvUiAnimSlot_ {
     bool active;                 /* currently ticking on LnvAnimDriver */
     bool holding;                /* finished with FILL_FORWARDS/BOTH; value retained until cancel/replace */
@@ -654,6 +670,8 @@ typedef struct LnvUiAnimSlot_ {
     LnvAnimFillMode fill_mode;
     LnvUiStoredVal_ current_val; /* animated value lives here, NOT on LnvUiNode_ */
     LnvUiFxAnim_ *lists;         /* Shadows and Filters; current_val has its items from the start then */
+    bool has_wide;
+    LnvUiWideEnds_ wide;         /* if has_wide */
     LnvAnimCallbackFn user_on_complete;
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
@@ -681,11 +699,16 @@ typedef struct LnvUiTouchSample_ {
     LnvVec2 at;
 } LnvUiTouchSample_;
 
+/* Where something was in the last moments, a finger or an input that a state machine follows; all 0 to begin with. */
+typedef struct LnvUiSpeed_ {
+    LnvUiTouchSample_ samples[LNV_UI_TOUCH_SAMPLES];
+    uint32_t count;
+} LnvUiSpeed_;
+
 typedef struct LnvUiTouchTrack_ {
     uint8_t mode;               /* LNV_UITOUCH_* */
     uint8_t axis;               /* PANS: 0 x, 1 y, 2 both */
     uint8_t claimed;            /* a drag that nothing scrolls with: LNV_UITOUCH_BY_*, 0: nobody follows it */
-    uint8_t count;              /* of `samples` */
     bool alone;                 /* no other finger has been down with it */
     bool caught;                /* the press has stopped content that was gliding, or what was pressed is gone: never a click */
     bool leaving;               /* the controls are hearing that it scrolls or pinches now: what they release is not theirs */
@@ -694,7 +717,7 @@ typedef struct LnvUiTouchTrack_ {
     LnvNode dismissed;          /* WAITS: popup_dismiss_anchor for POINTER_DOWN */
     LnvVec2 shift;              /* from the finger to the small control beside it that is meant */
     float pressure;
-    LnvUiTouchSample_ samples[LNV_UI_TOUCH_SAMPLES];
+    LnvUiSpeed_ speed;
 } LnvUiTouchTrack_;
 
 /* PINCH and ROTATE of two fingers, or of a touchpad. */
@@ -845,6 +868,7 @@ typedef struct LnvUiMotionHooks_ {
     void (*on_arrange)(LnvUi *ui, struct LnvUiNode_ *n, LnvRect prev_bounds, bool was_arranged);
     void (*end_layout)(LnvUi *ui);
     void (*on_visibility)(LnvUi *ui, struct LnvUiNode_ *n, uint8_t old_vis, uint8_t new_vis);
+    void (*on_side)(LnvUi *ui, struct LnvUiNode_ *n, bool shown); /* the same without a motion: a side of a card that turns over */
     bool (*on_node_destroy)(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
                             LnvRect local_bounds, LnvRect win_bounds, bool was_visible);
     void (*on_node_reclaim)(LnvUi *ui, struct LnvUiNode_ *n);
@@ -872,6 +896,11 @@ typedef struct LnvUiMotionHooks_ {
     void (*draw_top_children)(LnvUi *ui, LnvCanvas *canvas, const struct LnvUiNode_ *parent);
     bool (*next_row_exit)(const LnvUi *ui, const struct LnvUiNode_ *parent, size_t *io_cursor,
                           LnvUiMotRowExitInfo_ *out);
+    /* How it is drawn now, if it moves (LNV_UI_MOT_ACTIVE): in `io_box` instead of its bounds, with `out_around` around that. */
+    void (*pose)(const LnvUi *ui, const struct LnvUiNode_ *n, LnvRect *io_box, LnvMat3 *out_around);
+    /* The same for the children of `parent` that are leaving, one after the other; NULL: no more. In between, lnv_ui_get_node_ finds
+     * what is in them, as while they are drawn, so nobody may stop before the end. */
+    const struct LnvUiNode_ *(*next_exit)(LnvUi *ui, const struct LnvUiNode_ *parent, size_t *io_cursor, LnvRect *out_box, LnvMat3 *out_around);
 } LnvUiMotionHooks_;
 
 typedef struct LnvUiMotionHead_ {
@@ -886,6 +915,34 @@ typedef struct LnvUiMotionHead_ {
     LnvNode draw_top_node;           /* single MOVE row currently being drawn in top pass */
     LnvRect draw_override_box;
 } LnvUiMotionHead_;
+
+/* State machines (ui_machine.c, RFC-0058). A value of theirs is a slot that hangs at the end of the animation slots of its node, with this
+ * bit in its number, so that whoever looks for an animation stops there. */
+#define LNV_UI_MACHINE_SLOT_ 0x80000000u
+
+struct LnvUiMachineBridge_;          /* ui_machine_layout.h */
+struct LnvUiInspectMachine_;
+
+typedef struct LnvUiMachineHooks_ {
+    void (*destroy)(LnvUi *ui);
+    LnvResult (*step)(LnvUi *ui);
+    bool (*needs_frame)(const LnvUi *ui, int64_t *io_deadline_ns);
+    void (*finish)(LnvUi *ui);
+    const LnvUiStoredVal_ *(*value)(const LnvUi *ui, uint32_t slot, LnvPropId prop); /* `slot`: the first of the node */
+    void (*states)(LnvUi *ui, const struct LnvUiNode_ *n);                           /* n->states has changed */
+    void (*node_gone)(LnvUi *ui, struct LnvUiNode_ *n);     /* it is being destroyed; what it shows stays until it has left */
+    void (*node_release)(LnvUi *ui, struct LnvUiNode_ *n);  /* now nobody draws it any more */
+    /* The style below a machine has changed and wants to go from what is shown to its new value. True: the machine sees to it. */
+    bool (*restyle)(LnvUi *ui, struct LnvUiNode_ *n, const LnvUiPropEntry_ *pe, int64_t duration_ns, const LnvEasing *easing);
+    bool (*inspect)(const LnvUi *ui, LnvNode node, uint32_t index, struct LnvUiInspectMachine_ *out);   /* ui_inspect_bridge.h */
+} LnvUiMachineHooks_;
+
+typedef struct LnvUiMachineHead_ {
+    const LnvUiMachineHooks_ *hooks;
+    const struct LnvUiMachineBridge_ *bridge;
+    bool find;                       /* nodes have been added or named: targets that were not there may be now */
+    bool gone;                       /* a node with LNV_UI_INHERIT_FLAG_TARGET_ has been destroyed */
+} LnvUiMachineHead_;
 
 typedef struct LnvUiQueuedEvent_ {
     LnvEvent ev;
@@ -939,6 +996,7 @@ typedef struct LnvUiPopupEntry_ {
     bool has_open_pointer_pos;
     bool center_in_viewport;
     float last_layout_scale;
+    LnvRect anchor_at;                  /* where the anchor was seen in the last layout */
 } LnvUiPopupEntry_;
 
 typedef struct LnvUiCanvasDrawEntry_ {
@@ -1060,6 +1118,16 @@ struct LnvUi {
     struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
+    bool window_ground;          /* lnv_ui_set_window_ground */
+    bool has_wide;               /* there has been a COLOR_WIDE: a Text looks whether its color is one */
+    uint8_t mirror_depth;        /* this many MirrorViews are drawing what they show */
+    struct LnvUiMirrorViewState_ *mirrors; /* all of them (widget_mirror_view.c) */
+    void (*mirrors_check)(LnvUi *ui);      /* after a layout, if there has been one */
+    LnvNode mirror_shows;        /* the source of the MirrorView that is being drawn, the innermost one */
+    const struct LnvUiPrepareHooks_ *prepare; /* NULL: no class can have `prepare`, and the program is without ui_prepare.c */
+    LnvVec prepared;             /* LnvUiPrepared_: the nodes whose class has `prepare` (ui_prepare.c) */
+    LnvUiLate_ prepare_late;     /* some have not been in view for a while */
+    LnvNode draw_plain;          /* lnv_uidraw_node_rec_ draws this one at (0, 0), without its transform, opacity and motion */
     uint8_t fx_logged;           /* LNV_UIFX_LOGGED_*: said once per UI (ui_effects.c) */
     bool clip_logged;            /* said once per UI: no layer is left for a clip (lnv_uidraw_push_clip_) */
     bool style_cycle_logged;     /* said once per UI: the styles do not settle (lnv_ui_update_styles_) */
@@ -1123,6 +1191,7 @@ struct LnvUi {
     bool main_window_focused;
     LnvNode main_ime_node;
     LnvRect main_ime_caret_local;
+    LnvRect ime_caret_told;      /* the last one that a window was told */
     uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
     uint64_t focus_edit_version; /* bumped on focus/text-edit-target changes (RFC-0026 §7.1) */
     uint32_t menu_bar_seq;       /* bumped when a MenuBar is created or rebound: LnvApp looks at it then */
@@ -1196,6 +1265,7 @@ struct LnvUi {
     LnvUiDragHead_ *drag;        /* NULL: lnv_ui_enable_drag_drop has not been called */
     LnvUiZoomHead_ *zoom;        /* NULL: lnv_scroll_area_set_zoom_content has not been called */
     LnvUiMotionHead_ *motion;    /* NULL: lnv_ui_enable_motion has not been called (RFC-0046) */
+    LnvUiMachineHead_ *machines; /* NULL: neither lnv_layout_enable_machines nor lnv_node_set_machine has been called (RFC-0058) */
     bool motion_props_used;      /* any non-default motion property was observed on this UI */
     bool motion_logged;          /* said once per UI: motion property used without lnv_ui_enable_motion */
 
@@ -1259,7 +1329,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 24u
+#define LNV_UI_BUILTIN_STR_COUNT_ 26u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1375,6 +1445,10 @@ extern const LnvMetaClassDesc_ lnv_meta_widget_rich_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_effect_text_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_animated_image_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_particle_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_tilt_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_glass_view_;
+extern const LnvMetaClassDesc_ lnv_meta_widget_viewport3d_; /* registered by Ext::Viewport3D */
+extern const LnvMetaClassDesc_ lnv_meta_widget_mirror_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_tree_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_table_view_;
 extern const LnvMetaClassDesc_ lnv_meta_widget_property_grid_;
@@ -1448,11 +1522,13 @@ extern const uint32_t lnv_meta_event_count_;
 
 /* Cross-module internal helpers from Lunivect::Render2D (same UI -> Render2D edge). */
 extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
+extern void lnv_r2d_canvas_filter_box_(LnvCanvas *c, LnvRect box);   /* what LNV_FILTER_CUSTOM takes for the box of the next layer */
 extern uint32_t lnv_r2d_canvas_layer_depth_(const LnvCanvas *c);   /* of LNV_CANVAS_MAX_LAYER_DEPTH; clips count too */
 /* false: no layer was left, and the clip is the box around it */
 extern bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 /* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
 extern bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);
+extern void lnv_r2d_canvas_ink_(LnvCanvas *c, const LnvPaint *ink);   /* text is drawn with it, whatever its color; NULL: no longer */
 extern bool lnv_particles_has_homes_(const LnvParticles *p);
 extern bool lnv_particles_settle_(LnvParticles *p);                 /* what is seen of them when there is to be less motion */
 extern void lnv_r2d_draw_text_decorations_(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin, LnvColor8 color,
@@ -1469,6 +1545,9 @@ LnvResult lnv_ui_enter_(const LnvUi *ui, const char *fn);
 uint64_t lnv_ui_encode_handle_(const LnvUi *ui, uint64_t raw_handle);
 uint64_t lnv_ui_decode_handle_(const LnvUi *ui, uint64_t pub_handle);
 LnvUiNode_ *lnv_ui_get_node_(const LnvUi *ui, LnvNode handle);
+LnvMeasureResult lnv_stack_measure_(const LnvWidgetSelf *self, LnvConstraints c);   /* the callbacks of Stack */
+LnvMeasureResult lnv_stack_measure_first_(const LnvWidgetSelf *self, LnvConstraints c, uint32_t most);   /* of so many children */
+void lnv_stack_arrange_(const LnvWidgetSelf *self, LnvRect r);
 void lnv_ui_mark_node_dirty_(LnvUi *ui, LnvUiNode_ *n, uint32_t dirty_bits);
 void lnv_ui_mark_node_dirty_handle_(LnvUi *ui, LnvNode handle, uint32_t dirty_bits);
 /* For a widget that shows only some of its children, such as the page of a tab: LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT. The motions
@@ -1510,6 +1589,7 @@ void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ 
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
+void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport); /* nobody can see the window of the viewport, such as a minimized one */
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
@@ -1534,7 +1614,7 @@ float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
 void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
 void lnv_ui_viewport_set_ime_state_ex_(LnvUi *ui, LnvViewportId viewport, const LnvTextInputConfig *cfg);
 void lnv_ui_viewport_record_focus_(LnvUi *ui, LnvNode focused_node);
-void lnv_uiev_resync_active_ime_rect_(LnvUi *ui);
+void lnv_uiev_resync_active_ime_rect_(LnvUi *ui, bool if_moved);   /* tells the window where the caret is seen */
 
 /* ui_value.c */
 LnvResult lnv_uival_pool_init_(LnvUiStrPool_ *pool, const LnvAllocator *alloc);
@@ -1554,10 +1634,32 @@ void lnv_uival_free_(LnvUi *ui, LnvUiStoredVal_ *v);
 void lnv_uival_materialize_(const LnvUi *ui, const LnvUiStoredVal_ *src, LnvValue *dst);
 bool lnv_uival_equals_(const LnvUiStoredVal_ *a, const LnvUiStoredVal_ *b);
 bool lnv_uival_pub_equals_(const LnvValue *a, const LnvValue *b);
+/* A brush with stops of its own, for lnv_uival_free_brush_. `src` is one that lnv_uival_validate_ or _raw_ accepts. */
+LnvResult lnv_uival_copy_brush_(const LnvAllocator *alloc, const LnvPaint *src, LnvPaint *dst);
+void lnv_uival_free_brush_(const LnvAllocator *alloc, LnvPaint *brush);
+/* COLOR, COLOR_WIDE or a BRUSH of one color, as sRGB; `other` for anything else. Controls draw with this. */
+LnvColor8 lnv_uival_color8_(const LnvValue *v, LnvColor8 other);
+/* A COLOR_WIDE as the BRUSH that lnv_paint_wide gives. Any other value stays. */
+void lnv_uival_wide_to_brush_(LnvValue *v);
 bool lnv_uival_to_anim_(const LnvValue *src, LnvAnimValue *out_anim, LnvLengthUnit *out_unit);
 void lnv_uival_from_anim_(LnvValueType prop_type, LnvLengthUnit unit, const LnvAnimValue *src, LnvValue *dst);
 bool lnv_uival_utf8_valid_(const char *s, size_t len);
 LnvResult lnv_uival_validate_raw_(const LnvValue *val);
+
+/* A copy of a value that needs no LnvUi: themes and state machines keep theirs so (ui_theme.c). LNV_ERR_INVALID_ARGUMENT: it is not one. */
+typedef struct LnvThemeOwnedVal_ {
+    LnvValue val;
+    char *str_buf;
+    size_t str_cap;
+    const LnvGradientStop *stops;   /* those of val.u.brush, if they are its own */
+    LnvGridTrack *tracks;
+    char **track_groups;
+    uint32_t track_count;
+    void *list;                  /* LnvUiShadow or LnvFilterOp, val.u.*.count of them */
+    size_t list_bytes;
+} LnvThemeOwnedVal_;
+LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *src, LnvThemeOwnedVal_ *dst);
+void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov);
 
 /* ui_effects.c */
 LnvResult lnv_uifx_validate_(const LnvUi *ui, const LnvValue *val);   /* SHADOWS or FILTERS; `ui` may be NULL */
@@ -1569,6 +1671,10 @@ LnvResult lnv_uifx_anim_create_(LnvUi *ui, const LnvValue *from, const LnvValue 
 void lnv_uifx_anim_free_(LnvUi *ui, LnvUiFxAnim_ *fx);   /* NULL is fine */
 void lnv_uifx_anim_step_(const LnvUiFxAnim_ *fx, float t, LnvUiStoredVal_ *val);
 /* Draw what the hot flags of `n` announce. The node's transform is on the canvas, `box` is its border box. */
+/* Around all that the visible children of `n` draw, in its coordinates as if they lay flat. False: nothing. */
+bool lnv_uifx_children_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *out);
+/* False: a texture in the filters `v` has been destroyed since they were set. Said once in the log. */
+bool lnv_uifx_textures_there_(LnvUi *ui, const LnvValue *v);
 bool lnv_uifx_push_filter_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, float opacity);   /* true: a layer to pop */
 void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii, bool inset);
 /* For a card that a widget draws by itself, without a node of its own: what the tokens of the theme say. `shadow` and
@@ -1576,15 +1682,30 @@ void lnv_uifx_draw_shadows_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, L
 void lnv_uifx_draw_card_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, const char *shadow, const char *material,
                                 LnvRect box, LnvCornerRadii radii);
 void lnv_uifx_draw_backdrop_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii);
+void lnv_uifx_opaque_ground_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n, LnvRect box, LnvCornerRadii radii);   /* where there is to be no glass */
 
 /* ui_draw.c */
 /* From the coordinates of `n` to its parent's; false: only a move by the origin of its bounds. */
+/* What turns or moves the node itself, about `out_origin` (a share of its size): translateX, translateY, rotate, scale, and `transform`
+ * inside of these. False: nothing, and the two are not set. (ui_props.c) */
+bool lnv_uiprop_own_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_m, LnvVec2 *out_origin);
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf);
+/* ui_prepare.c: `prepare` of the widgets. None of the built-in ones has it, so only what registers a class of its own, or one that
+ * does, calls lnv_ui_prepare_use_ and brings the file into the program. */
+typedef struct LnvUiPrepareHooks_ {
+    LnvResult (*add)(LnvUi *ui, LnvNode node);   /* a node that is being created */
+    void (*before_draw)(LnvUi *ui, LnvViewportId viewport, LnvNode root, float w, float h, float scale);
+    void (*out_of_view)(LnvUi *ui, LnvViewportId viewport);
+} LnvUiPrepareHooks_;
+void lnv_ui_prepare_use_(LnvUi *ui);
+bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf);   /* if it lay in `box` */
 /* Always one clip to pop. A round clip, or any in a rotated subtree, takes a layer inside of another such clip. If the
  * canvas has none left, the clip is the upright box around it, which is said once per UI: everything in src/ui clips with
  * these, or a deep tree would lose the whole frame (KI-2012). */
 void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect);
+/* The filled part of a bar with round ends: the first (`right`: the last) `len` DIP of `track`, with ends of `radius`. */
+void lnv_uidraw_bar_part_(LnvUi *ui, LnvCanvas *canvas, LnvRect track, float radius, bool right, float len, const LnvPaint *paint);
 /* The paint of a colour or a brush; false: nothing to be seen. */
 bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint);
 /* borderThickness, snapped to whole physical pixels (matching Render2D LNV_STROKE_INSIDE), and 0 for what is negative. */
@@ -1645,8 +1766,11 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
 void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
+void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ *project);
+void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);
 void lnv_uireg_set_touch_part_(LnvUi *ui, LnvWidgetClassId id,
                                bool (*touch_part)(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out));
+void lnv_uireg_set_pinches_(LnvUi *ui, LnvWidgetClassId id);
 /* For touch_part: a widget that is only around other things; one that follows a finger sideways. */
 bool lnv_uitouch_no_part_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
 bool lnv_uitouch_part_x_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 at, LnvUiTouchPart_ *out);
@@ -1687,6 +1811,8 @@ const LnvUiStylePropEntry_ *lnv_uistyle_set_find_(const LnvUiStyleSet_ *ss, LnvP
 bool lnv_uiprop_has_own_(const LnvUiNode_ *n, LnvPropId prop_id);
 bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 LnvValueSource lnv_uiprop_eval_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value);
+/* Below what animations and state machines do to `n` itself; an inherited value is that of the ancestors as they are shown. */
+LnvValueSource lnv_uiprop_eval_below_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value);
 LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
                                      LnvValue *out_value);
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
@@ -1709,7 +1835,14 @@ LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui);
 LnvResult lnv_uianim_init_(LnvUi *ui);
 void lnv_uianim_destroy_(LnvUi *ui);
 void lnv_uianim_cancel_for_node_(LnvUi *ui, LnvNode node);
-const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPropId prop_id);
+const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, LnvValueSource *out_source);
+/* lnv_node_animate has this property: a transition or a state machine must not show anything. */
+bool lnv_uianim_type_matches_(LnvValueType prop_type, LnvAnimValueType anim_type);
+bool lnv_uianim_has_explicit_anim_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
+/* The value that is there goes, for the event about it: before it is replaced, and an animation may free it. */
+void lnv_uianim_record_(LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *pe);
+bool lnv_uianim_wide_ends_(const LnvValue *from, const LnvValue *to, const LnvAnimValue *av_from, const LnvAnimValue *av_to, LnvUiWideEnds_ *out);
+void lnv_uianim_widen_(const LnvUiWideEnds_ *wide, LnvColor c, LnvValue *val);
 void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
                                   const LnvValue *from_val, const LnvValue *to_val,
                                   int64_t duration_ns, LnvEasing easing);
@@ -1846,6 +1979,10 @@ void lnv_uisb_draw_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *canvas);
 void lnv_uisb_step_(LnvUi *ui);
 bool lnv_uisb_needs_frame_(const LnvUi *ui, int64_t *io_deadline_ns);
 
+/* ui_touch.c: how fast something is moved. Samples that are less than 14 ms apart replace each other; the speed is that of the last
+ * 100 ms before the last sample, per second. */
+void lnv_uispeed_add_(LnvUiSpeed_ *t, int64_t time_ns, LnvVec2 at);
+LnvVec2 lnv_uispeed_now_(const LnvUiSpeed_ *t);
 /* ui_touch.c (RFC-0025 §8): fingers only. After each of these but `find` handlers may have run: look the pointer up again. */
 /* A finger comes down on *io_hit, or beside a small control, which then takes the place of it and *io_pt. Stops what glides
  * there: *out_held. Returns LNV_UITOUCH_TOLD_, _WAITS_ or _SPENT_. */
@@ -1876,6 +2013,12 @@ void lnv_uiev_focus_pressed_(LnvUi *ui, LnvViewportId viewport, LnvNode hit, boo
 void lnv_uiev_clear_pressed_from_(LnvUi *ui, LnvNode start_leaf);
 void lnv_uiev_clear_pressed_until_(LnvUi *ui, LnvNode leaf, LnvNode stop_inclusive);
 bool lnv_uiev_inv_transform_pt_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt, LnvVec2 *out_local);
+/* A point of `n` as its children count. False: none of them can be there. */
+bool lnv_uiev_to_children_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiClassEntry_ *cls, LnvVec2 local, LnvVec2 *out);
+/* `r` is in or near `n` as lnv_node_window_bounds counts, which knows of no transforms. The box around where it is seen. */
+LnvRect lnv_uiev_seen_box_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect r);
+/* A point of the window as lnv_ui_semantic_hit_test gets it, without ime_pan_y, in the coordinates of `node`. */
+LnvVec2 lnv_uiev_window_to_local_(const LnvUi *ui, const LnvUiNode_ *node, LnvVec2 pt);
 /* Whether there is a handler of lnv_node_on at `n` for one of `types` (bits). `late`: also those of lnv_uiev_may_wait_. */
 bool lnv_uiev_hears_(const LnvUi *ui, const LnvUiNode_ *n, uint64_t types, bool late);
 /* A handler of ours for POINTER_DOWN that has the time to wait until it is clear that the finger does not scroll. */
@@ -1929,6 +2072,7 @@ float lnv_uisticky_reveal_(const LnvUi *ui, const LnvUiNode_ *sv, const LnvUiNod
 void lnv_lay_node_insets_(const LnvUi *ui, const LnvUiNode_ *n, LnvThickness *out_inset);
 float lnv_lay_snap_edge_(float dip, float scale);
 LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
+LnvNode lnv_uiev_first_focusable_in_(LnvUi *ui, LnvNode top);   /* `top` or something in it; {0}: nothing */
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
 bool lnv_uiev_node_is_interactable_(const LnvUi *ui, const LnvUiNode_ *n); /* in the tree, visible, not disabled */
@@ -2052,6 +2196,8 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
+void lnv_uipop_layout_alone_(LnvUi *ui);         /* with everything else in its place, outside of lnv_uilay_run_ */
+bool lnv_uipop_anchors_moved_(const LnvUi *ui);   /* one of them is seen somewhere else than in the last layout */
 /* The x of LnvPopupDesc::offset that puts a popup below or above `part` of the anchor `n`: both begin at the same leading edge. */
 static inline float lnv_uipop_leading_(const LnvUiNode_ *n, LnvRect part)
 {
@@ -2190,6 +2336,11 @@ bool lnv_wtab_tab_rects_for_test_(const LnvUi *ui, LnvNode tab_view, uint32_t in
                                   LnvRect *out_icon_rect, LnvRect *out_close_rect);
 
 /* widgets/widget_video_view.c (RFC-0019 §6.1) */
+typedef void (*LnvUiDrawYuvFn_)(LnvCanvas *canvas, const LnvGpuYuvFrame *frame, LnvRect dst, LnvColor8 tint, LnvCanvasSampling sampling);
+/* lnv_video_view_set_frame, which is in its own file, passes lnv_canvas_draw_yuv: programs with this widget that never show a frame are
+   linked without the shaders for video. */
+LnvResult lnv_wvv_set_frame_(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame, uint32_t display_width, uint32_t display_height,
+                             LnvUiDrawYuvFn_ draw);
 LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);
 
 /* Whether an input method has a text in this TextField that is not part of its `text` yet */

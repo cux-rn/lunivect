@@ -654,6 +654,8 @@ float4 ps_main(VSOut i) : SV_Target
         // Colours added up in a layer of a float canvas can leave alpha over 1. It counts as 1, before the opacity:
         // the canvas below would show through late in a fade, or be subtracted (KI-309).
         if (mode_spread == 1) texel.a = min(texel.a, 1.0);
+        // A picture in extended sRGB for a target that has only sRGB: clipped before it is blended.
+        if (mode_spread == 2) texel.rgb = clamp(texel.rgb, float3(0.0, 0.0, 0.0), texel.aaa);
         color = texel * i.paint0;
     }
     else // KIND_IMAGE_A8

@@ -186,6 +186,10 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
         ${_amal_tests}/render2d/test_render2d_filters.c
         ${_amal_tests}/render2d/test_render2d_blend.c
         ${_amal_tests}/render2d/test_render2d_edges.c
+        ${_amal_tests}/render2d/test_render2d_effects.c
+        ${_amal_tests}/render2d/test_render2d_warp.c
+        ${_amal_tests}/render2d/test_render2d_color.c
+        ${_amal_tests}/render2d/test_drawing.c
         ${_amal_tests}/render2d/test_render2d_fills.c
         ${_amal_tests}/render2d/test_render2d_mesh.c
         ${_amal_tests}/render2d/test_render2d_particles.c
@@ -219,7 +223,8 @@ if(LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL)
     lnv_apply_defaults(lnv_amal_render2d_tests)
     add_test(NAME amal.render2d.cube_lut COMMAND lnv_amal_render2d_tests render2d.cube_lut.)
     add_test(NAME amal.render2d.particles COMMAND lnv_amal_render2d_tests render2d.particles.)
-    set_tests_properties(amal.render2d.cube_lut amal.render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit;amalgamation")
+    add_test(NAME amal.render2d.warp COMMAND lnv_amal_render2d_tests render2d.warp. render2d.color. render2d.drawing.)
+    set_tests_properties(amal.render2d.cube_lut amal.render2d.particles amal.render2d.warp PROPERTIES TIMEOUT 60 LABELS "unit;amalgamation")
     foreach(suite ${_amal_r2d_suites})
         lnv_add_render2d_tests(lnv_amal_render2d_tests amal.render2d ${suite} "unit;amalgamation")
     endforeach()

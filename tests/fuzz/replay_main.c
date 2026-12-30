@@ -8,6 +8,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "lunivect/core.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +18,9 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#if defined(_MSC_VER)
+#include <crtdbg.h>
+#endif
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -67,40 +72,29 @@ static char *join_path_(const char *dir, const char *name)
     return out;
 }
 
+#define REPLAY_BEFORE 16u   /* bytes in front of the input, so that it begins where any type may */
+
 static int replay_file_(const char *path)
 {
-    FILE *f = fopen(path, "rb");
-    long len;
-    size_t ulen;
-    uint8_t *buf;
+    void *data = NULL;
+    size_t size = 0u;
+    uint8_t *block;
 
-    if (f == NULL) {
-        fprintf(stderr, "cannot open %s\n", path);
+    if (lnv_fs_read_all(lnv_native_file_system(), path, NULL, (size_t)1u << 30, &data, &size) != LNV_OK) {
+        fprintf(stderr, "cannot read %s\n", path);
         return 2;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
+    /* As from libFuzzer, the block ends with the input: AddressSanitizer sees a read behind it. */
+    block = (uint8_t *)malloc(size + REPLAY_BEFORE);
+    if (block != NULL && size != 0u) {
+        memcpy(block + REPLAY_BEFORE, data, size);
+    }
+    lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    if (block == NULL) {
         return 2;
     }
-    len = ftell(f);
-    if (len < 0 || fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        return 2;
-    }
-    ulen = (size_t)len;
-    buf = (uint8_t *)malloc(ulen + 1u);
-    if (buf == NULL) {
-        fclose(f);
-        return 2;
-    }
-    if (ulen > 0u && fread(buf, 1u, ulen, f) != ulen) {
-        free(buf);
-        fclose(f);
-        return 2;
-    }
-    fclose(f);
-    (void)LLVMFuzzerTestOneInput(buf, ulen);
-    free(buf);
+    (void)LLVMFuzzerTestOneInput(block + REPLAY_BEFORE, size);
+    free(block);
     return 0;
 }
 
@@ -259,6 +253,11 @@ int main(int argc, char **argv)
 #if defined(_WIN32) && defined(_MSC_VER)
     /* Prevent MSVC Debug CRT from popping a blocking modal dialog on abort(). */
     _set_abort_behavior(0u, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    /* Nor on an assertion of the CRT, e.g. for a block that is not from its heap. */
+    (void)_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+    (void)_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+    (void)_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
     for (i = 1; i < argc; ++i) {
         int rc;

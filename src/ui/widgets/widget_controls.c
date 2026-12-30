@@ -606,6 +606,7 @@ typedef struct LnvUiSwitchState_ {
     LnvUiTextCache_ cache;
     float anim_from;
     float anim_to;
+    LnvUiTicker_ ticker;
     int64_t anim_start_ns;
     bool animating;
     bool interactive_toggle;
@@ -613,9 +614,24 @@ typedef struct LnvUiSwitchState_ {
 
 #define LNV_WC_SWITCH_ANIM_NS (120LL * LNV_NS_PER_MS)
 
+/* The knob is on its way: it is drawn in every frame, and once more when it is there. */
+static void lnv_wc_sw_late_(void *user)
+{
+    LnvUiSwitchState_ *st = (LnvUiSwitchState_ *)user;
+    LnvUi *ui = st->ticker.ui;
+    if (!st->animating) return;
+    lnv_ui_mark_node_dirty_handle_(ui, st->ticker.node, LNV_UI_DIRTY_RENDER);
+    if (lnv_wc_reduced_motion_(ui) || ui->frame.time_ns - st->anim_start_ns >= LNV_WC_SWITCH_ANIM_NS) st->animating = false;
+    else lnv_ui_late_(ui, &st->ticker.late);
+}
+
 static LnvResult lnv_wc_sw_init_(const LnvWidgetSelf *self)
 {
+    LnvUiSwitchState_ *st = (LnvUiSwitchState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    lnv_w_ticker_init_(&st->ticker, self);
+    st->ticker.late.run = lnv_wc_sw_late_;
+    st->ticker.late.user = st;
     if (n != NULL) {
         lnv_wc_sync_checked_state_(self->ui, self->node, lnv_wc_bool_prop_(self->ui, n, LNV_PROP_CHECKED, false));
     }
@@ -625,7 +641,8 @@ static LnvResult lnv_wc_sw_init_(const LnvWidgetSelf *self)
 static void lnv_wc_sw_fini_(const LnvWidgetSelf *self)
 {
     LnvUiSwitchState_ *st = (LnvUiSwitchState_ *)self->state;
-    if (st != NULL) lnv_w_text_cache_fini_(self->ui, &st->cache);
+    lnv_ui_late_forget_(self->ui, &st->ticker.late);
+    lnv_w_text_cache_fini_(self->ui, &st->cache);
 }
 
 static void lnv_wc_sw_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
@@ -676,7 +693,7 @@ static void lnv_wc_sw_toggle_(const LnvWidgetSelf *self)
             st->anim_to = new_c ? 1.0f : 0.0f;
             st->anim_start_ns = self->ui->frame.time_ns;
             st->animating = true;
-            lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, 16LL * LNV_NS_PER_MS));
+            lnv_ui_late_(self->ui, &st->ticker.late);
         } else {
             st->animating = false;
         }
@@ -689,18 +706,7 @@ static void lnv_wc_sw_toggle_(const LnvWidgetSelf *self)
 
 static bool lnv_wc_sw_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 {
-    LnvUiSwitchState_ *st = (LnvUiSwitchState_ *)self->state;
     LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    if (event->type == LNV_UI_EVENT_TIMER && st != NULL && st->animating) {
-        lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
-        if (!self->ui->has_frame || lnv_wc_reduced_motion_(self->ui) ||
-            (self->ui->frame.time_ns - st->anim_start_ns) >= LNV_WC_SWITCH_ANIM_NS) {
-            st->animating = false;
-        } else {
-            lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, 16LL * LNV_NS_PER_MS));
-        }
-        return true;
-    }
     if (lnv_wc_is_disabled_(n)) return false;
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
@@ -780,7 +786,14 @@ static void lnv_wc_sw_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         LnvColor8 tc = checked ? lnv_w_theme_color_(self->ui, n, "color.accentText", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu))
                                : lnv_w_theme_color_(self->ui, n, "color.textMuted", lnv_color8(0x59u, 0x63u, 0x70u, 0xFFu));
         LnvPaint tp = lnv_paint_solid(disabled ? lnv_w_color_with_alpha_(tc, 0.55f) : tc);
-        lnv_canvas_fill_rounded_rect(canvas, thumb_r, lnv_corner_radii(7.0f), &tp);
+        if (t > 0.0f && t < 1.0f) {   /* from where it stood to where it will stand, and both are on whole pixels */
+            const float scale = lnv_ui_effective_content_scale_(self->ui, self->node);
+            const float x0 = lnv_w_snap_px_(tr.x + 3.0f, scale), x1 = lnv_w_snap_px_(tr.x + tr.w - 17.0f, scale);
+            thumb_r.x = x0 + (x1 - x0) * t_vis;
+            lnv_w_fill_moving_(self->ui, self->node, canvas, thumb_r, lnv_corner_radii(7.0f), &tp);
+        } else {
+            lnv_canvas_fill_rounded_rect(canvas, thumb_r, lnv_corner_radii(7.0f), &tp);
+        }
     }
 
     lnv_wc_draw_cached_label_(self->ui, canvas, &st->cache, txt_r, rtl, lnv_wc_label_color_(self->ui, n));
@@ -794,47 +807,15 @@ static const LnvUiCallbacksShort_ lnv_cb_switch_ = {
 
 /* ==== ProgressBar ============================================================================ */
 
-typedef struct LnvUiProgressState_ {
-    bool timer_active;
-} LnvUiProgressState_;
-
-static void lnv_wc_pb_maybe_arm_timer_(const LnvWidgetSelf *self)
+static LnvResult lnv_wc_pb_init_(const LnvWidgetSelf *self)
 {
-    LnvUiProgressState_ *st = (LnvUiProgressState_ *)self->state;
-    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    bool indet;
-    if (st == NULL || n == NULL) return;
-    indet = lnv_wc_bool_prop_(self->ui, n, LNV_PROP_INDETERMINATE, false);
-    if (indet && n->layout_cache.visibility == 0u && !lnv_wc_reduced_motion_(self->ui)) {
-        int64_t base = self->ui->has_frame ? self->ui->frame.time_ns : 0;
-        st->timer_active = true;
-        lnv_widget_request_timer(self, lnv_ui_deadline_add_(base, 16LL * LNV_NS_PER_MS));
-    } else {
-        st->timer_active = false;
-    }
+    lnv_w_ticker_init_((LnvUiTicker_ *)self->state, self);
+    return LNV_OK;
 }
 
-static void lnv_wc_pb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+static void lnv_wc_pb_fini_(const LnvWidgetSelf *self)
 {
-    if (prop == LNV_PROP_INDETERMINATE || prop == LNV_PROP_VISIBILITY) {
-        lnv_wc_pb_maybe_arm_timer_(self);
-    }
-}
-
-static bool lnv_wc_pb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
-{
-    if (event->type == LNV_UI_EVENT_TIMER) {
-        LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-        if (n != NULL && lnv_wc_bool_prop_(self->ui, n, LNV_PROP_INDETERMINATE, false) &&
-            n->layout_cache.visibility == 0u && !lnv_wc_reduced_motion_(self->ui)) {
-            lnv_ui_mark_node_dirty_(self->ui, n, LNV_UI_DIRTY_RENDER);
-            lnv_wc_pb_maybe_arm_timer_(self);
-        } else if (self->state != NULL) {
-            ((LnvUiProgressState_ *)self->state)->timer_active = false;
-        }
-        return true;
-    }
-    return false;
+    lnv_ui_late_forget_(self->ui, &((LnvUiTicker_ *)self->state)->late);
 }
 
 static LnvMeasureResult lnv_wc_pb_measure_(const LnvWidgetSelf *self, LnvConstraints c)
@@ -888,8 +869,11 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         if (indet) {
             float bar_w = tr.w * 0.35f;
             float phase = 0.5f;
-            float bx;
-            if (!lnv_wc_reduced_motion_(self->ui) && self->ui->has_frame) {
+            float bx, calm;
+            lnv_ui_late_(self->ui, &((LnvUiTicker_ *)self->state)->late);
+            if (lnv_w_progress_calm_(self->ui, &calm)) {
+                fp = lnv_paint_solid(lnv_w_color_with_alpha_(fill, disabled ? 0.5f * calm : calm));
+            } else if (self->ui->has_frame) {
                 int64_t period = 1500LL * LNV_NS_PER_MS;
                 int64_t mod = self->ui->frame.time_ns % period;
                 if (mod < 0) mod += period;
@@ -898,22 +882,19 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
             if (rtl) phase = 1.0f - phase;
             bx = tr.x - bar_w + (tr.w + bar_w) * phase;
             lnv_uidraw_push_clip_(self->ui, canvas, tr, rr);
-            lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bx, tr.y, bar_w, tr.h), rr, &fp);
+            lnv_w_fill_moving_(self->ui, self->node, canvas, lnv_rect(bx, tr.y, bar_w, tr.h), rr, &fp);
             lnv_canvas_pop(canvas);
         } else {
             float frac = (hi > lo) ? lnv_wc_clampf_((val - lo) / (hi - lo), 0.0f, 1.0f) : 0.0f;
             float fw = tr.w * frac;
-            if (fw > 0.5f) {
-                LnvRect fr = rtl ? lnv_rect(tr.x + tr.w - fw, tr.y, fw, tr.h) : lnv_rect(tr.x, tr.y, fw, tr.h);
-                lnv_canvas_fill_rounded_rect(canvas, fr, lnv_corner_radii(fminf(rad, fw * 0.5f)), &fp);
-            }
+            if (fw > 0.5f) lnv_uidraw_bar_part_(self->ui, canvas, tr, rad, rtl, fw, &fp);
         }
     }
 }
 
 static const LnvUiCallbacksShort_ lnv_cb_progress_bar_ = {
-    (uint32_t)sizeof(LnvUiCallbacksShort_), NULL, NULL, lnv_wc_pb_measure_, NULL,
-    lnv_wc_pb_draw_, lnv_wc_pb_event_, NULL, lnv_wc_pb_prop_changed_, NULL
+    (uint32_t)sizeof(LnvUiCallbacksShort_), lnv_wc_pb_init_, lnv_wc_pb_fini_, lnv_wc_pb_measure_, NULL,
+    lnv_wc_pb_draw_, NULL, NULL, NULL, NULL
 };
 
 /* ==== Slider ================================================================================= */
@@ -1268,7 +1249,7 @@ LnvResult lnv_ui_register_widget_switch(LnvUi *ui)
 LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui)
 {
     LnvResult r = lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_progress_bar_, &lnv_cb_progress_bar_,
-                                                    sizeof(LnvUiProgressState_), LNV_ALIGNOF(LnvUiProgressState_));
+                                                    sizeof(LnvUiTicker_), LNV_ALIGNOF(LnvUiTicker_));
     if (r == LNV_OK) {
         lnv_uireg_set_hooks_(ui, LNV_WIDGET_PROGRESS_BAR, &lnv_hooks_leave_);
         lnv_uireg_set_touch_part_(ui, LNV_WIDGET_PROGRESS_BAR, lnv_uitouch_no_part_);

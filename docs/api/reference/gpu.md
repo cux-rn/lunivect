@@ -285,6 +285,15 @@ typedef struct LnvGpuBackendInterface {
                                                 uint64_t present_count);
     uint32_t (*swapchain_poll_present_feedback)(void *self, LnvGpuNative swapchain,
                                                 LnvGpuPresentFeedback *out, uint32_t capacity);
+
+    /* Optional group (RFC-0055): swapchains with more colours than sRGB. Both NULL = only LNV_GPU_COLOR_SPACE_SRGB.
+     * `swapchain` is the one that is on `surface` now, or 0. Return bits (1u << LNV_GPU_COLOR_SPACE_...). */
+    uint32_t (*surface_color_spaces)(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain);
+    /* Outside frames. swapchain_create always gets LNV_GPU_COLOR_SPACE_SRGB; other colour spaces are set here afterwards. `format`
+     * goes with `color_space` or is 0 (the 8-bit format that the surface prefers). On failure format, colour space and images are
+     * as before; LNV_ERR_UNSUPPORTED if the surface does not have `color_space`. Also called while the swapchain is 0 x 0. */
+    LnvResult (*swapchain_set_color_space)(void *self, LnvGpuNative swapchain, LnvGpuFormat format,
+                                           LnvGpuColorSpace color_space, LnvGpuFormat *out_format);
 } LnvGpuBackendInterface;
 ```
 
@@ -626,6 +635,13 @@ typedef uint64_t LnvGpuFeatureFlags;
 
 Transparent premultiplied-alpha swapchain supported (RFC-0030 §2). @stability experimental
 
+```c
+#define LNV_GPU_FEAT_WIDE_SWAPCHAIN                    (1ULL << 14)
+```
+
+A swapchain can have more colours than sRGB: LNV_GPU_COLOR_SPACE_DISPLAY_P3 or LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, or both, if the
+ display has them (lnv_gpu_surface_color_spaces, RFC-0055). @stability experimental
+
 #### `LnvGpuCaps`
 
 ```c
@@ -646,7 +662,8 @@ typedef struct LnvGpuCaps {
     bool timestamp_queries;
     bool bc_compression;
     bool astc_compression;
-    bool hdr_output;
+    bool hdr_output;                    /* a swapchain can have LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, and the system shows values above 1 as
+                                         * light above white where the display can (lnv_gpu_surface_color_spaces) */
     bool external_texture_nv12;
     bool tearing_supported;
     bool present_wait;
@@ -1141,6 +1158,33 @@ Copy of the creation descriptor (debug_name points to the stored copy).
 @thread owner thread
 @stability stable
 
+#### `LnvGpuEncoding`
+
+```c
+typedef uint32_t LnvGpuEncoding;
+```
+
+How colours are stored in a texture that Render2D or Render3D draws into (RFC-0055). @stability experimental
+
+```c
+#define LNV_GPU_ENCODING_FROM_FORMAT   0u /* default: linear in _SRGB formats and RGBA16_FLOAT, with the curve of sRGB in the others */
+#define LNV_GPU_ENCODING_EXTENDED_SRGB 1u /* RGBA16_FLOAT only: with the curve of sRGB; less than 0 (colours that sRGB does not have) and
+```
+
+#### `LnvGpuColorSpace`
+
+```c
+typedef uint32_t LnvGpuColorSpace;
+```
+
+How the values that a screen is given are to be understood (RFC-0055). @stability experimental
+
+```c
+#define LNV_GPU_COLOR_SPACE_SRGB         0u /* default */
+#define LNV_GPU_COLOR_SPACE_DISPLAY_P3   1u /* the primaries of P3, the curve of sRGB; BGRA8_UNORM or RGBA8_UNORM */
+#define LNV_GPU_COLOR_SPACE_SCRGB_LINEAR 2u /* the primaries of sRGB, linear, less than 0 and more than 1 allowed; RGBA16_FLOAT */
+```
+
 ### YUV video frames (RFC-0019, @stability experimental)
 
 #### `LnvYuvPixelLayout`
@@ -1167,7 +1211,7 @@ typedef uint32_t LnvColorMatrix;
 ```
 
 ```c
-#define LNV_COLOR_MATRIX_UNKNOWN    0u /* inferred: >= 720p (w>=1280 || h>=720) -> BT709, else BT601 */
+#define LNV_COLOR_MATRIX_UNKNOWN    0u /* inferred: PQ or HLG -> BT2020_NCL; >= 720p (w>=1280 || h>=720) -> BT709, else BT601 */
 #define LNV_COLOR_MATRIX_BT601      1u /* ITU-R BT.601 (SD) */
 #define LNV_COLOR_MATRIX_BT709      2u /* ITU-R BT.709 (HD) */
 #define LNV_COLOR_MATRIX_BT2020_NCL 3u /* ITU-R BT.2020 non-constant luminance */
@@ -1194,8 +1238,8 @@ typedef uint32_t LnvColorTransfer;
 ```c
 #define LNV_COLOR_TRANSFER_UNKNOWN  0u /* inferred -> SDR_SRGB */
 #define LNV_COLOR_TRANSFER_SDR_SRGB 1u /* BT.709 / sRGB / BT.1886 SDR */
-#define LNV_COLOR_TRANSFER_PQ       2u /* SMPTE ST 2084 (HDR10; metadata preserved, tonemap Phase 6+) */
-#define LNV_COLOR_TRANSFER_HLG      3u /* ARIB STD-B67 (metadata preserved, Phase 6+) */
+#define LNV_COLOR_TRANSFER_PQ       2u /* SMPTE ST 2084 (HDR10): light in cd/m2, mapped to what the target can show */
+#define LNV_COLOR_TRANSFER_HLG      3u /* ARIB STD-B67, as on a display with 1000 cd/m2; mapped like PQ */
 ```
 
 #### `LnvYuvColorSpace`
@@ -1209,6 +1253,31 @@ typedef struct LnvYuvColorSpace {
     bool             range_inferred;
 } LnvYuvColorSpace;
 ```
+
+#### `LnvColorPrimaries`
+
+```c
+typedef uint32_t LnvColorPrimaries;
+```
+
+```c
+#define LNV_COLOR_PRIMARIES_UNKNOWN 0u /* inferred: BT2020 with PQ or HLG, else BT709 */
+#define LNV_COLOR_PRIMARIES_BT709   1u /* those of sRGB */
+#define LNV_COLOR_PRIMARIES_BT2020  2u
+#define LNV_COLOR_PRIMARIES_P3_D65  3u /* Display P3 */
+```
+
+#### `LnvHdrMetadata`
+
+```c
+typedef struct LnvHdrMetadata {
+    float mastering_max_nits;          /* of the display on which it was made (SMPTE ST 2086), cd/m2; 0 = not known */
+    float max_content_nits;            /* of its brightest pixel (MaxCLL), cd/m2; 0 = not known */
+} LnvHdrMetadata;
+```
+
+How bright an HDR video is meant to be, as its file says. All 0: nothing is known, and 1000 cd/m2 is assumed.
+ @stability experimental
 
 #### `LnvGpuYuvFrame`
 
@@ -1225,6 +1294,8 @@ typedef struct LnvGpuYuvFrame {
     uint32_t          src_y;
     uint32_t          src_width;
     uint32_t          src_height;
+    LnvColorPrimaries primaries;   /* RFC-0055; not looked at for RGBA8 */
+    LnvHdrMetadata    hdr;         /* RFC-0055; for PQ */
 } LnvGpuYuvFrame;
 ```
 
@@ -1765,6 +1836,8 @@ typedef struct LnvGpuSwapchainDesc {
     const char *debug_name;
     /* Tail extension (RFC-0030 §2, read via LNV_DESC_HAS; @stability experimental). */
     LnvGpuAlphaMode alpha_mode;
+    /** How the screen understands the values (RFC-0055); `format` must fit or be 0. @stability experimental */
+    LnvGpuColorSpace color_space;
 } LnvGpuSwapchainDesc;
 ```
 
@@ -1812,6 +1885,38 @@ LNV_API LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t 
 ```
 
 Resize outside a frame (e.g. after a window resize). 0 x 0 marks the surface as not presentable. @thread owner thread @ownership Borrows `swapchain`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+
+#### `lnv_gpu_surface_color_spaces`
+
+```c
+LNV_API uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface);
+```
+
+The colour spaces that a swapchain on `surface` can have now (RFC-0055). It can change when the window moves to another display
+or the user changes the settings of the display; whether the display really shows more than sRGB is for the system to say
+(lnv_platform_window_display_color).
+@return Bits (1u << LNV_GPU_COLOR_SPACE_...); that of LNV_GPU_COLOR_SPACE_SRGB is always set.
+@ownership Borrows `device` and `surface`.
+@thread owner thread
+@stability experimental
+
+#### `lnv_gpu_swapchain_set_color_space`
+
+```c
+LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format,
+                                                    LnvGpuColorSpace color_space);
+```
+
+Change the format and the colour space of `swapchain` outside a frame (RFC-0055). Size, present mode and alpha mode stay, and the
+window does not flash as it would with a new swapchain. After an error the swapchain is as it was.
+@param format 0 = the one that fits: RGBA16_FLOAT for LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, else the 8-bit format that the surface
+              prefers; if `color_space` is what the swapchain has already, the format stays, too.
+@ownership Borrows `swapchain`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (unknown colour space, or `format` does not go with it), LNV_ERR_UNSUPPORTED (the surface
+        does not have it now), LNV_ERR_PRECONDITION (inside a frame), LNV_ERR_DEVICE_LOST, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or
+        LNV_ERR_WRONG_THREAD.
+@thread owner thread
+@stability experimental
 
 #### `lnv_gpu_swapchain_wait`
 

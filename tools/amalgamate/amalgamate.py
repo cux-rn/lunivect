@@ -51,12 +51,12 @@ PUBLIC = {
     "platform": ["include/lunivect/platform.h", "include/lunivect/platform_android.h", "include/lunivect/media_controls.h", "include/lunivect/fs_watch.h",
                  "include/lunivect/folders.h", "include/lunivect/collate.h", "include/lunivect/hotkeys.h"],
     "gpu": ["include/lunivect/gpu.h", "include/lunivect/backend/gpu.h"],
-    "render2d": ["include/lunivect/render2d.h", "include/lunivect/render2d_particles.h"],
+    "render2d": ["include/lunivect/render2d.h", "include/lunivect/render2d_particles.h", "include/lunivect/drawing.h"],
     "text": ["include/lunivect/text.h"],
     "animation": ["include/lunivect/animation.h"],
     "ui": ["include/lunivect/ui.h", "include/lunivect/ui_widgets.h", "include/lunivect/ui_workbench.h",
            "include/lunivect/ui_drag.h", "include/lunivect/ui_custom.h", "include/lunivect/ui_pickers.h",
-           "include/lunivect/image_ui.h"],
+           "include/lunivect/ui_machine.h", "include/lunivect/image_ui.h"],
     "inspect": ["include/lunivect/inspect.h"],
     "layout": ["include/lunivect/layout.h"],
     "app": ["include/lunivect/app.h"],
@@ -231,6 +231,8 @@ def cmake_sources(module, modules):
         items.append(("src/platform/system_prefs_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/media_controls_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/hotkeys_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/window_material_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
+        items.append(("src/platform/window_color_win32.c", "defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/dbus_linux_internal.c",
                       "defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)"))
         items.append(("src/platform/system_prefs_linux.c",

@@ -12,6 +12,10 @@
  * without LNV_ANIM_FILL_FORWARDS (sought there, no duration, reduced motion, an absolute start long ago). */
 bool lnv_anim_peek_(const LnvAnimDriver *driver, LnvAnim anim, LnvAnimValue *out_value);
 
+/* A value as numbers that can be added to each other, and back. Unused ones are 0; a color is in `cs`, with its alpha. */
+void lnv_anim_value_to_channels_(const LnvAnimValue *v, LnvAnimColorSpace cs, float out_ch[6]);
+LnvAnimValue lnv_anim_channels_to_value_(LnvAnimValueType type, LnvAnimColorSpace cs, const float ch[6]);
+
 /* Whether the callback comes from lnv_anim_finish, and not from a step or lnv_anim_seek that has reached the end. */
 bool lnv_anim_is_finishing_(const LnvAnimDriver *driver, LnvAnim anim);
 

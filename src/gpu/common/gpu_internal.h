@@ -289,6 +289,9 @@ void lnv_gpu_backend_begin_(const LnvGpuDevice *dev);
 LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *what);
 /* Entry check for owner-thread operations: thread, lost state. */
 LnvResult lnv_gpu_enter_(const LnvGpuDevice *dev, const char *fn);
+/* Ask the backend for a colour space; `*out_format` stays when it fails. */
+LnvResult lnv_gpu_swapchain_apply_color_space_(LnvGpuDevice *dev, LnvGpuNative native, LnvGpuFormat format,
+                                               LnvGpuColorSpace color_space, LnvGpuFormat *out_format);
 /* Refresh `completed` from the backend or the host report. */
 void lnv_gpu_update_completed_(LnvGpuDevice *dev);
 /* Block until `frame` has completed. LNV_ERR_BUSY: host-reported completion is not there yet. */

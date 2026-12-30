@@ -48,6 +48,7 @@
     "columns",
     "command",
     "contentInsets",
+    "controller",
     "cornerRadius",
     "crossAlign",
     "crossGap",
@@ -83,6 +84,10 @@
     "fontWeight",
     "foreground",
     "gap",
+    "glassGroup",
+    "glassMerge",
+    "glassPointerLight",
+    "glassStyle",
     "groupName",
     "hAlign",
     "headerHeight",
@@ -130,6 +135,7 @@
     "motionScale",
     "motionStagger",
     "moveMotion",
+    "msaaSamples",
     "nameColumnRatio",
     "opacity",
     "open",
@@ -139,15 +145,22 @@
     "padding",
     "parts",
     "password",
+    "perspective",
     "placeholder",
     "placement",
     "playbackSpeed",
     "playing",
+    "pointerTilt",
     "readOnly",
+    "renderMode",
+    "rotate",
+    "rotateX",
+    "rotateY",
     "rowGap",
     "rowHeight",
     "rows",
     "sampling",
+    "scale",
     "scrollBarStyle",
     "scrollBarVisibility",
     "scrollOffset",
@@ -205,6 +218,8 @@
     "toolTip",
     "transform",
     "transformOrigin",
+    "translateX",
+    "translateY",
     "vAlign",
     "value",
     "variant",
@@ -840,6 +855,24 @@
         "render"
       ]
     },
+    "controller": {
+      "id": 230,
+      "owner": "Viewport3D",
+      "type": "Enum",
+      "default": "orbit",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ],
+      "values": [
+        "none",
+        "orbit",
+        "panZoom"
+      ]
+    },
     "cornerRadius": {
       "id": 20,
       "owner": "CommandPalette",
@@ -1414,6 +1447,64 @@
       ],
       "min": 0.0
     },
+    "glassGroup": {
+      "id": 226,
+      "owner": "GlassView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
+    "glassMerge": {
+      "id": 227,
+      "owner": "GlassView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ],
+      "min": 0.0,
+      "max": 1000.0
+    },
+    "glassPointerLight": {
+      "id": 229,
+      "owner": "GlassView",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ]
+    },
+    "glassStyle": {
+      "id": 228,
+      "owner": "GlassView",
+      "type": "Enum",
+      "default": "regular",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "values": [
+        "regular",
+        "clear"
+      ]
+    },
     "groupName": {
       "id": 34,
       "owner": "RadioButton",
@@ -1477,9 +1568,9 @@
     },
     "hitTestVisible": {
       "id": 37,
-      "owner": "Node",
+      "owner": "MirrorView",
       "type": "Bool",
-      "default": true,
+      "default": false,
       "attached": false,
       "inherits": false,
       "bindable": true,
@@ -2073,6 +2164,21 @@
       "animatable": false,
       "affects": []
     },
+    "msaaSamples": {
+      "id": 232,
+      "owner": "Viewport3D",
+      "type": "Int32",
+      "default": 4,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "min": 0,
+      "max": 8
+    },
     "nameColumnRatio": {
       "id": 140,
       "owner": "PropertyGrid",
@@ -2215,6 +2321,22 @@
         "semantics"
       ]
     },
+    "perspective": {
+      "id": 224,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 800.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ],
+      "min": 0.0,
+      "max": 100000.0
+    },
     "placeholder": {
       "id": 59,
       "owner": "ComboBox",
@@ -2278,6 +2400,21 @@
         "render"
       ]
     },
+    "pointerTilt": {
+      "id": 225,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "min": 0.0,
+      "max": 60.0
+    },
     "readOnly": {
       "id": 60,
       "owner": "TextArea",
@@ -2287,6 +2424,64 @@
       "inherits": false,
       "bindable": true,
       "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "renderMode": {
+      "id": 231,
+      "owner": "Viewport3D",
+      "type": "Enum",
+      "default": "onDemand",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
+      ],
+      "values": [
+        "onDemand",
+        "continuous"
+      ]
+    },
+    "rotate": {
+      "id": 235,
+      "owner": "Node",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
+    },
+    "rotateX": {
+      "id": 222,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
+    "rotateY": {
+      "id": 223,
+      "owner": "TiltView",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
       "affects": [
         "render",
         "semantics"
@@ -2352,6 +2547,19 @@
       "values": [
         "linear",
         "nearest"
+      ]
+    },
+    "scale": {
+      "id": 236,
+      "owner": "Node",
+      "type": "Float",
+      "default": 1.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
       ]
     },
     "scrollBarStyle": {
@@ -3254,6 +3462,32 @@
         0.5,
         0.5
       ],
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
+    },
+    "translateX": {
+      "id": 233,
+      "owner": "Node",
+      "type": "Float",
+      "default": 0.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": true,
+      "affects": [
+        "render"
+      ]
+    },
+    "translateY": {
+      "id": 234,
+      "owner": "Node",
+      "type": "Float",
+      "default": 0.0,
       "attached": false,
       "inherits": false,
       "bindable": true,

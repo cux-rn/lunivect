@@ -13,6 +13,8 @@
 LNV_EXTERN_C_BEGIN
 
 #define LNVLB_FORMAT_VERSION 1u
+#define LNVLB_FORMAT_VERSION_WIDE 2u /* a file with colors beyond sRGB (RFC-0055 §4.6), which older readers cannot read; the others
+                                      * stay in version 1 */
 #define LNVLB_LANG_MAJOR     1u
 #define LNVLB_HEADER_SIZE    64u
 #define LNVLB_SEC_ENTRY_SIZE 16u
@@ -39,6 +41,14 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                              const LnvAllocator *alloc,
                              LnvlSemaDoc **out_doc,
                              char *out_err_buf, size_t err_cap);
+
+struct MachRd_;
+/* What reads the section of the state machines: lnvl_binary_machines_. False: not valid, or no memory. */
+typedef bool (*LnvlBinaryMachineFn_)(struct MachRd_ *M);
+bool lnvl_binary_machines_(struct MachRd_ *M);
+/* As lnvl_binary_decode, but `machines_or_null` reads the state machines; NULL: a file that has some is LNV_ERR_PRECONDITION. */
+LnvResult lnvl_binary_decode_with_(const void *bytes, size_t len, const LnvAllocator *alloc, LnvlBinaryMachineFn_ machines_or_null,
+                                   LnvlSemaDoc **out_doc, char *out_err_buf, size_t err_cap);
 
 LNV_EXTERN_C_END
 

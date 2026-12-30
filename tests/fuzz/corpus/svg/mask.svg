@@ -1,0 +1,1 @@
+<svg xmlns='http://www.w3.org/2000/svg'><mask id='m' maskContentUnits='objectBoundingBox'><circle cx='.5' cy='.5' r='.5' fill='#fff'/></mask><rect id='x' width='30' height='30' mask='url(#m)' opacity='.3'/><mask id='n' style='mask-type:alpha' maskUnits='userSpaceOnUse' width='9' height='9'><use href='#x'/></mask><use href='#x' mask='url(#n)'/></svg>

@@ -22,6 +22,7 @@ set(LNV_PLATFORM_SOURCES
     trash.c
     collate.c
     raw_input.c
+    window_color.c
     backend_host.c)
 if(WIN32)
     list(APPEND LNV_PLATFORM_SOURCES raw_input_win32.c win32_formats.c win32_ole.c clipboard_win32.c clipboard_offer_win32.c drop_in_win32.c drag_out_win32.c media_controls_win32.c fs_watch_win32.c trash_win32.c)
@@ -40,7 +41,7 @@ endif()
 if(TARGET SDL3::SDL3-static)
     list(APPEND LNV_PLATFORM_SOURCES backend_sdl3.c)
     if(WIN32)
-        list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c hotkeys_win32.c)
+        list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c hotkeys_win32.c window_material_win32.c window_color_win32.c)
     elseif(APPLE)
         list(APPEND LNV_PLATFORM_SOURCES clipboard_cocoa.m cursor_cocoa.m system_prefs_cocoa.m drag_out_cocoa.m app_menu_cocoa.m hotkeys_macos.c)
     elseif(UNIX AND NOT ANDROID)
@@ -70,7 +71,7 @@ function(lnv_platform_setup target sdl_link)
         target_compile_definitions(${target} PRIVATE LNV_PLATFORM_HAS_SDL3=1)
         target_link_libraries(${target} PRIVATE ${sdl_link})
         if(WIN32)
-            target_link_libraries(${target} PRIVATE comctl32 dwmapi gdi32)
+            target_link_libraries(${target} PRIVATE comctl32 dwmapi gdi32 dxgi dxguid)
         elseif(APPLE)
             target_link_libraries(${target} PRIVATE "-framework AppKit" "-framework Carbon" "-framework CoreFoundation" "-framework IOKit" "-weak_framework UniformTypeIdentifiers")
         endif()

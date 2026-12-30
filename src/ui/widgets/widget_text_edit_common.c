@@ -536,9 +536,14 @@ LnvResult lnv_te_ctx_menu_open_(LnvUi *ui, LnvNode owner, LnvTeContextMenu_ *men
     LnvResult r;
     uint32_t i;
     bool has_clip = ui->has_host && ui->host.get_clipboard_text != NULL;
+    const LnvUiNode_ *on = lnv_ui_get_node_(ui, owner);
 
     if (ui == NULL || menu == NULL || fn == NULL) return LNV_ERR_INVALID_ARGUMENT;
     lnv_te_ctx_menu_fini_(ui, menu);
+    if (on != NULL) {   /* where that is seen */
+        const LnvRect at = lnv_uiev_seen_box_(ui, on, lnv_rect(pointer_pos.x, pointer_pos.y, 0.0f, 0.0f));
+        pointer_pos = lnv_vec2(at.x, at.y + (lnv_ui_node_viewport_(ui, owner) == LNV_VIEWPORT_MAIN ? ui->ime_pan_y : 0.0f));
+    }
 
     enabled[LNV_TE_MENU_CUT] = has_sel && can_copy && !read_only;
     enabled[LNV_TE_MENU_COPY] = has_sel && can_copy;

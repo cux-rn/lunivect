@@ -735,6 +735,62 @@ Convert OKLCH to clamped sRGB8.
 @return Clamped LnvColor8.
 @stability experimental
 
+#### `lnv_oklch_to_linear`
+
+```c
+LNV_API LnvColor lnv_oklch_to_linear(LnvOklch lch);
+```
+
+Convert OKLCH to linear RGBA float without clamping: colours that sRGB does not have get components outside of 0..1
+(RFC-0055). The alpha is clamped to 0..1, a negative chroma counts as 0.
+@thread any-thread
+@ownership Pure value.
+@return Linear RGBA.
+@stability experimental
+
+#### `lnv_color_p3`
+
+```c
+LNV_API LnvColor lnv_color_p3(float r, float g, float b, float a);
+```
+
+A colour of the Display P3 space as linear RGBA float (RFC-0055). `r`, `g`, `b` are what design tools and CSS
+`color(display-p3 r g b)` show: 0..1 with the curve of sRGB. Colours that sRGB does not have get components outside of
+0..1. The alpha is clamped to 0..1; what is not finite counts as 0.
+@thread any-thread
+@ownership Pure value.
+@return Linear RGBA.
+@stability experimental
+
+#### `lnv_color_light`
+
+```c
+LNV_INLINE LnvColor lnv_color_light(LnvColor c, float times)
+;
+```
+
+`c` with `times` as much light (RFC-0055): 1 = as it is, 2 = twice the light, one photographic stop. More light than white
+shows on HDR windows, elsewhere as the nearest colour. The alpha stays.
+@param times Less than 0 and NaN count as 0.
+@thread any-thread
+@ownership Pure value.
+@return Linear RGBA.
+@stability experimental
+
+#### `lnv_color_fit_srgb8`
+
+```c
+LNV_API LnvColor8 lnv_color_fit_srgb8(LnvColor c);
+```
+
+The nearest colour that sRGB has (RFC-0055). What fits is only rounded, as lnv_color_to_srgb8 does. A more saturated colour
+keeps its lightness and hue in OKLCH and loses chroma, the way CSS Color 4 maps gamuts; a brighter one is scaled down to
+white first. Takes about a microsecond, so keep the result instead of calling this for every pixel.
+@thread any-thread
+@ownership Pure value.
+@return sRGB colour; components that are not finite count as 0.
+@stability experimental
+
 #### `lnv_color_mix_oklab`
 
 ```c
@@ -1918,6 +1974,7 @@ application
 #define LNV_EVENT_SURFACE_CREATED 0x210u       /* native render surface ready/recreated (RFC-0025 §2.2) */
 #define LNV_EVENT_SURFACE_DESTROYED 0x211u     /* native render surface detached; device kept (RFC-0025 §2.2) */
 #define LNV_EVENT_INSETS_CHANGED 0x212u        /* safe area / cutout / gesture bar / IME insets changed (RFC-0025 §2.2) */
+#define LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED 0x213u /* ask lnv_platform_window_display_color, which starts these events; no data
 ```
 
 windows (window_id set; LnvWindowEventData)

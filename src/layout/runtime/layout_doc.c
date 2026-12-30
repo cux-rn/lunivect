@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 
+LnvAtomicPtr lnv_layout_machine_ops_;
+
 /* ==== Diagnostics Public API (RFC-0015 §6.1) ================================================= */
 
 uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list)
@@ -234,6 +236,18 @@ static LnvLayoutDoc *doc_wrap_(LnvContext *ctx, LnvlSemaDoc *sema, LnvlCst *kept
         doc->source_name[n] = '\0';
         doc->source_name_bytes = n + 1u;
     }
+    if (sema->machine_count > 0u) { /* less than there are nodes: no overflow */
+        const size_t bytes = sizeof(LnvLayoutMachines_) + (size_t)sema->machine_count * sizeof(LnvMachine *);
+        doc->machines = (LnvLayoutMachines_ *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvLayoutMachines_));
+        if (doc->machines == NULL) {
+            if (doc->source_name != NULL) lnv_free(alloc, doc->source_name, doc->source_name_bytes, 1u);
+            lnv_free(alloc, doc, sizeof(*doc), LNV_ALIGNOF(LnvLayoutDoc));
+            return NULL;
+        }
+        memset(doc->machines, 0, bytes);
+        doc->machines->made = (LnvMachine **)(void *)(doc->machines + 1);
+        doc->machines->count = sema->machine_count;
+    }
     if (schema != NULL) {
         lnv_layout_schema_retain(schema);
         doc->schema = schema;
@@ -283,6 +297,14 @@ void lnv_layout_doc_release(LnvLayoutDoc *doc)
         doc->source_name = NULL;
         doc->source_name_bytes = 0u;
     }
+    if (doc->machines != NULL) {
+        const uint32_t count = doc->machines->count;
+        uint32_t i;
+        for (i = 0u; i < count; ++i) {
+            if (doc->machines->made[i] != NULL) doc->machines->bridge->release(doc->machines->made[i]);
+        }
+        lnv_free(alloc, doc->machines, sizeof(LnvLayoutMachines_) + (size_t)count * sizeof(LnvMachine *), LNV_ALIGNOF(LnvLayoutMachines_));
+    }
     if (doc->kept_cst != NULL) lnvl_cst_destroy(doc->kept_cst);
     if (doc->sema != NULL) lnvl_sema_doc_destroy(doc->sema);
     lnv_layout_schema_release(doc->schema);
@@ -301,6 +323,7 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
                                LnvLayoutDoc **out_doc,
                                LnvLayoutDiagList **out_diags)
 {
+    const LnvLayoutMachineOps_ *machines = lnv_layout_machine_code_();
     const LnvAllocator *alloc;
     uint32_t pflags = LNVL_PARSE_DEFAULT;
     const char *src_name = "<memory>";
@@ -357,7 +380,7 @@ LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
         sopts.res_resolver = &rres;
     }
 
-    r = lnvl_sema_analyze(alloc, cst, &sopts, &sema, &sdiags);
+    r = lnvl_sema_analyze_with_(alloc, cst, &sopts, machines != NULL ? machines->parse : NULL, &sema, &sdiags);
     if (out_diags != NULL && sdiags != NULL) {
         *out_diags = wrap_sema_diags_(ctx, sdiags);
     } else if (sdiags != NULL) {
@@ -413,6 +436,7 @@ LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
     const char *src_name = "<memory>";
     LnvlSemaDoc *sema = NULL;
     LnvLayoutDoc *doc = NULL;
+    const LnvLayoutMachineOps_ *machines = lnv_layout_machine_code_();
     char err_buf[224];
     LnvResult r;
 
@@ -435,7 +459,8 @@ LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
 
     alloc = lnv_context_allocator(ctx);
     err_buf[0] = '\0';
-    r = lnvl_binary_decode(bytes, len, alloc, &sema, err_buf, sizeof(err_buf));
+    r = lnvl_binary_decode_with_(bytes, len, alloc, machines != NULL ? machines->decode : NULL, &sema, err_buf, sizeof(err_buf));
+    if (r == LNV_ERR_PRECONDITION) (void)lnv_context_fail(ctx, r, "%s: %s", src_name, err_buf);
     if (r != LNV_OK || sema == NULL) {
         if (out_diags != NULL) {
             *out_diags = make_single_diag_(ctx,
@@ -624,6 +649,14 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
             v.u.color = lnv_color8(sv->u.rgba[0], sv->u.rgba[1], sv->u.rgba[2], sv->u.rgba[3]);
         }
         break;
+    case LNVL_VALP_COLOR_WIDE:
+        v.type = LNV_VALUE_COLOR_WIDE;
+        v.u.wide.color.r = sv->u.wide.lin[0];
+        v.u.wide.color.g = sv->u.wide.lin[1];
+        v.u.wide.color.b = sv->u.wide.lin[2];
+        v.u.wide.color.a = sv->u.wide.lin[3];
+        v.u.wide.nearest = lnv_color8(sv->u.wide.rgba[0], sv->u.wide.rgba[1], sv->u.wide.rgba[2], sv->u.wide.rgba[3]);
+        break;
     case LNVL_VALP_STRING:
         v.type = LNV_VALUE_STRING;
         v.u.str.ptr = doc_str_(doc, sv->u.str_idx, &v.u.str.len);
@@ -700,21 +733,36 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
         if (sv->u.brush.brush_type == 0u) {
             v.u.brush = lnv_paint_solid(
                 lnv_color8(sv->u.brush.rgba[0], sv->u.brush.rgba[1], sv->u.brush.rgba[2], sv->u.brush.rgba[3]));
+            if (sv->u.brush.wide) {   /* as lnv_paint_wide makes it, with the nearest color that the compiler found */
+                v.u.brush.kind |= LNV_PAINT_WIDE;
+                v.u.brush.p0 = lnv_vec2(sv->u.brush.p0[0], sv->u.brush.p0[1]);
+                v.u.brush.p1 = lnv_vec2(sv->u.brush.p1[0], sv->u.brush.p1[1]);
+            }
         } else {
             uint32_t sc = sv->u.brush.stop_count;
             uint32_t i;
-            if (sv->u.brush.stop_start + sc > doc->grad_stop_count) return LNV_ERR_INVALID_DATA;
-            if (sc > stop_cap || stop_scratch == NULL) return LNV_ERR_LIMIT_EXCEEDED;
-            for (i = 0u; i < sc; ++i) {
-                const LnvlSemaGradStop *gs = &doc->grad_stops[sv->u.brush.stop_start + i];
-                stop_scratch[i].offset = gs->offset;
-                stop_scratch[i].color = lnv_color8(gs->rgba[0], gs->rgba[1], gs->rgba[2], gs->rgba[3]);
+            const bool wide = sv->u.brush.wide;
+            if (sv->u.brush.stop_start + sc > (wide ? doc->wide_stop_count : doc->grad_stop_count)) return LNV_ERR_INVALID_DATA;
+            if (!wide) {
+                if (sc > stop_cap || stop_scratch == NULL) return LNV_ERR_LIMIT_EXCEEDED;
+                for (i = 0u; i < sc; ++i) {
+                    const LnvlSemaGradStop *gs = &doc->grad_stops[sv->u.brush.stop_start + i];
+                    stop_scratch[i].offset = gs->offset;
+                    stop_scratch[i].color = lnv_color8(gs->rgba[0], gs->rgba[1], gs->rgba[2], gs->rgba[3]);
+                }
             }
             v.u.brush.kind = (sv->u.brush.brush_type == 1u) ? LNV_PAINT_LINEAR_GRADIENT : LNV_PAINT_RADIAL_GRADIENT;
             v.u.brush.p0 = lnv_vec2(sv->u.brush.p0[0], sv->u.brush.p0[1]);
             v.u.brush.p1 = lnv_vec2(sv->u.brush.p1[0], sv->u.brush.p1[1]);
             v.u.brush.radius = sv->u.brush.p1[0];
             v.u.brush.stops = stop_scratch;
+            if (wide) {
+                LNV_STATIC_ASSERT(sizeof(LnvlSemaWideStop) == sizeof(LnvWideStop) &&
+                                  offsetof(LnvlSemaWideStop, stop.rgba) == offsetof(LnvWideStop, stop.color) &&
+                                  offsetof(LnvlSemaWideStop, lin) == offsetof(LnvWideStop, color), "the stops of the document are read in place");
+                v.u.brush.kind |= LNV_PAINT_WIDE;
+                v.u.brush.stops = (const LnvGradientStop *)(const void *)&doc->wide_stops[sv->u.brush.stop_start];
+            }
             v.u.brush.stop_count = sc;
             v.u.brush.spread = (LnvGradientSpread)sv->u.brush.spread;
         }
@@ -775,7 +823,7 @@ LnvResult lnv_layout_sema_val_to_ui_ex_(const LnvlSemaDoc *doc,
         memset(&tv, 0, sizeof(tv));
         tr = lnv_theme_token(eff_theme, tname, &tv);
         if (tr != LNV_OK) return tr;
-        if (expected_type == LNV_VALUE_BRUSH && tv.type == LNV_VALUE_COLOR) {
+        if (expected_type == LNV_VALUE_BRUSH && tv.type == LNV_VALUE_COLOR) {   /* a wide one: the UI does it */
             v.type = LNV_VALUE_BRUSH;
             v.u.brush = lnv_paint_solid(tv.u.color);
         } else {

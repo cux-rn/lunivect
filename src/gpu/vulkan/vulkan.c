@@ -211,6 +211,7 @@ typedef struct LnvVk_ {
     struct VolkDeviceTable dt;
     VkDebugUtilsMessengerEXT messenger;
     VmaAllocator vma;
+    bool surface_color_spaces;     /* VK_EXT_swapchain_colorspace is enabled on the instance */
     bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend, depth_bias_clamp, cube_array;
     bool queue_supports_compute, draw_indirect_first_instance, storage_image_write_no_fmt;
 #if LNV_VK_HAS_ANDROID_AHB
@@ -1313,10 +1314,11 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
         vr = d->it.vkGetPhysicalDeviceImageFormatProperties(d->phys, ii.format, ii.imageType, ii.tiling, ii.usage,
                                                             ii.flags, &ifp);
         if (vr != VK_SUCCESS || (ifp.sampleCounts & ii.samples) == 0u) {
+            const uint32_t samples = t->sample_count;
             lnv_vk_free_(d, t, sizeof(LnvVkTexture_));
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
                                     "Vulkan: format %s does not support %u MSAA samples with this usage",
-                                    lnv_vk_format_name_(desc->format), (unsigned)t->sample_count);
+                                    lnv_vk_format_name_(desc->format), (unsigned)samples);
         }
     }
     ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -3055,6 +3057,38 @@ static LnvResult lnv_vk_create_surface_(LnvVk_ *d, const LnvNativeSurface *ns, V
     return LNV_OK;
 }
 
+/* Find `format` (0 = the first that the surface has of those that go with `color_space`) among what the surface offers now. */
+static bool lnv_vk_pick_surface_format_(LnvVk_ *d, VkSurfaceKHR surface, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                        LnvGpuFormat *out_format, VkColorSpaceKHR *out_space)
+{
+    static const LnvGpuFormat pref[] = {
+        LNV_GPU_FORMAT_BGRA8_UNORM,      LNV_GPU_FORMAT_RGBA8_UNORM,
+        LNV_GPU_FORMAT_BGRA8_UNORM_SRGB, LNV_GPU_FORMAT_RGBA8_UNORM_SRGB,
+        LNV_GPU_FORMAT_RGBA16_FLOAT,
+    };
+    const VkColorSpaceKHR want = color_space == LNV_GPU_COLOR_SPACE_DISPLAY_P3     ? VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT
+                               : color_space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR ? VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
+                                                                                 : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    /* P3 only with the curve in the values, linear only as floating point. */
+    const uint32_t first = color_space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR ? 4u : 0u;
+    const uint32_t end = color_space == LNV_GPU_COLOR_SPACE_DISPLAY_P3 ? 2u : (uint32_t)LNV_ARRAY_COUNT(pref);
+    VkSurfaceFormatKHR formats[128];
+    uint32_t nf = (uint32_t)LNV_ARRAY_COUNT(formats), p, i;
+    VkResult vr = d->it.vkGetPhysicalDeviceSurfaceFormatsKHR(d->phys, surface, &nf, formats);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return false;
+    for (p = first; p < end; ++p) {
+        if (format != LNV_GPU_FORMAT_UNDEFINED && pref[p] != format) continue;
+        for (i = 0; i < nf; ++i) {
+            if (formats[i].format == lnv_vk_format_(pref[p]) && formats[i].colorSpace == want) {
+                *out_format = pref[p];
+                *out_space = want;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static void lnv_vk_swapchain_free_(LnvVk_ *d, LnvVkSwapchain_ *s)
 {
     uint32_t i;
@@ -3072,12 +3106,10 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
 {
     LnvVk_ *d = lnv_vk_(self);
     LnvVkSwapchain_ *s;
-    VkSurfaceFormatKHR formats[64];
     VkPresentModeKHR modes[16];
-    uint32_t nf = 64, nm = 16, i;
+    uint32_t nm = 16, i;
     VkBool32 supported = VK_FALSE;
     VkPresentModeKHR want;
-    bool found = false;
     LnvResult r;
     VkResult vr;
     if (!d->swapchain_ext) return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the device has no VK_KHR_swapchain");
@@ -3085,7 +3117,6 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
     memset(s, 0, sizeof(*s));
     s->current = UINT32_MAX;
-    s->format = desc->format;
     s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
     s->width = desc->width;
     s->height = desc->height;
@@ -3099,44 +3130,13 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
         lnv_vk_swapchain_free_(d, s);
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the graphics queue cannot present to this surface");
     }
-    vr = d->it.vkGetPhysicalDeviceSurfaceFormatsKHR(d->phys, s->surface, &nf, formats);
-    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) nf = 0;
-    if (desc->format == LNV_GPU_FORMAT_UNDEFINED) {
-        static const LnvGpuFormat pref[] = {
-            LNV_GPU_FORMAT_BGRA8_UNORM,
-            LNV_GPU_FORMAT_RGBA8_UNORM,
-            LNV_GPU_FORMAT_BGRA8_UNORM_SRGB,
-            LNV_GPU_FORMAT_RGBA8_UNORM_SRGB,
-            LNV_GPU_FORMAT_RGBA16_FLOAT,
-        };
-        uint32_t p;
-        for (p = 0u; p < (uint32_t)(sizeof(pref) / sizeof(pref[0])) && !found; ++p) {
-            VkFormat cand = lnv_vk_format_(pref[p]);
-            for (i = 0; i < nf; ++i) {
-                if (formats[i].format == cand && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-                    s->format = pref[p];
-                    s->vk_format = cand;
-                    s->color_space = formats[i].colorSpace;
-                    found = true;
-                    break;
-                }
-            }
-        }
-    } else {
-        s->vk_format = lnv_vk_format_(desc->format);
-        for (i = 0; i < nf && !found; ++i) {
-            if (formats[i].format == s->vk_format && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-                s->color_space = formats[i].colorSpace;
-                found = true;
-            }
-        }
-    }
-    if (!found) {
+    if (!lnv_vk_pick_surface_format_(d, s->surface, desc->format, LNV_GPU_COLOR_SPACE_SRGB, &s->format, &s->color_space)) {
         lnv_vk_swapchain_free_(d, s);
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the surface cannot present %s",
                                 desc->format != LNV_GPU_FORMAT_UNDEFINED ? lnv_vk_format_name_(desc->format)
                                                                          : "any supported format");
     }
+    s->vk_format = lnv_vk_format_(s->format);
     vr = d->it.vkGetPhysicalDeviceSurfacePresentModesKHR(d->phys, s->surface, &nm, modes);
     if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) nm = 0;
     want = desc->present_mode == LNV_GPU_PRESENT_MAILBOX     ? VK_PRESENT_MODE_MAILBOX_KHR
@@ -3188,6 +3188,57 @@ static LnvResult lnv_vk_swapchain_resize(void *self, LnvGpuNative n, uint32_t wi
     s->width = width;
     s->height = height;
     if (width != 0 && height != 0) s->needs_recreate = true;   /* rebuilt at the next acquire */
+    return LNV_OK;
+}
+
+static uint32_t lnv_vk_surface_color_spaces(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    uint32_t bits = 1u << LNV_GPU_COLOR_SPACE_SRGB, cs;
+    VkSurfaceKHR vk_surface = VK_NULL_HANDLE, own = VK_NULL_HANDLE;
+    LnvGpuFormat format;
+    VkColorSpaceKHR space;
+    if (!d->surface_color_spaces) return bits;
+    if (swapchain != 0) {
+        vk_surface = LNV_VK_PTR(LnvVkSwapchain_, swapchain)->surface;   /* a window can have only one on some systems */
+    } else {
+        if (lnv_vk_create_surface_(d, surface, &own) != LNV_OK) return bits;
+        vk_surface = own;
+    }
+    for (cs = LNV_GPU_COLOR_SPACE_DISPLAY_P3; cs <= LNV_GPU_COLOR_SPACE_SCRGB_LINEAR; ++cs) {
+        if (lnv_vk_pick_surface_format_(d, vk_surface, LNV_GPU_FORMAT_UNDEFINED, cs, &format, &space)) bits |= 1u << cs;
+    }
+    if (own != VK_NULL_HANDLE) d->it.vkDestroySurfaceKHR(d->instance, own, NULL);
+    return bits;
+}
+
+static LnvResult lnv_vk_swapchain_set_color_space(void *self, LnvGpuNative n, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                                  LnvGpuFormat *out_format)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    const LnvGpuFormat before = s->format;
+    const VkColorSpaceKHR space_before = s->color_space;
+    LnvGpuFormat chosen = LNV_GPU_FORMAT_UNDEFINED;
+    VkColorSpaceKHR space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    LnvResult r = LNV_OK;
+    if ((color_space != LNV_GPU_COLOR_SPACE_SRGB && !d->surface_color_spaces) ||
+        !lnv_vk_pick_surface_format_(d, s->surface, format, color_space, &chosen, &space)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the surface does not have color space %u", (unsigned)color_space);
+    }
+    s->format = chosen;
+    s->vk_format = lnv_vk_format_(chosen);
+    s->color_space = space;
+    s->needs_recreate = true;
+    if (s->width != 0u && s->height != 0u) r = lnv_vk_swapchain_build_(d, s);   /* now, to know whether it works */
+    if (r != LNV_OK && r != LNV_ERR_BUSY) {
+        s->format = before;
+        s->vk_format = lnv_vk_format_(before);
+        s->color_space = space_before;
+        s->needs_recreate = true;   /* the next acquire builds it as it was */
+        return r;
+    }
+    *out_format = chosen;
     return LNV_OK;
 }
 
@@ -3466,6 +3517,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_compute_pipeline_destroy,
     NULL,   /* swapchain_set_present_feedback (RFC-0033 §3.3: v1 unsupported) */
     NULL,   /* swapchain_poll_present_feedback */
+    lnv_vk_surface_color_spaces,
+    lnv_vk_swapchain_set_color_space,
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -3511,6 +3564,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     lnv_vk_compute_pipeline_destroy,
     NULL,   /* swapchain_set_present_feedback */
     NULL,   /* swapchain_poll_present_feedback */
+    NULL,   /* surface_color_spaces */
+    NULL,   /* swapchain_set_color_space */
 };
 
 /* ==== Instance and device creation ================================================================================= */
@@ -3719,6 +3774,9 @@ static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc
 #if defined(VK_USE_PLATFORM_WAYLAND_KHR)
         if (lnv_vk_has_ext_(exts, n_exts, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) enabled[n_enabled++] = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
 #endif
+        /* Surfaces then also list the pairs with colour spaces other than sRGB (RFC-0055). */
+        d->surface_color_spaces = lnv_vk_has_ext_(exts, n_exts, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        if (d->surface_color_spaces) enabled[n_enabled++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
     }
     lnv_vk_free_(d, exts, exts_bytes);
     if (debug_utils) enabled[n_enabled++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
@@ -4155,6 +4213,10 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
                       LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET | LNV_GPU_FEATURE_MSAA_RESOLVE;
         if (f.independentBlend == VK_TRUE) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
         if (d->cube_array) c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY;
+        if (d->swapchain_ext && d->surface_color_spaces) {   /* what a window has depends on its surface, too */
+            c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+            c->hdr_output = true;
+        }
         if (d->depth_bias_clamp) c->features |= LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
         if (d->queue_supports_compute) c->features |= LNV_GPU_FEATURE_COMPUTE;
         if (d->draw_indirect_first_instance) c->features |= LNV_GPU_FEATURE_INDIRECT_DRAW;

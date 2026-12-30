@@ -1,0 +1,26 @@
+--! lnvl 1
+{ Button; onClick = "togglePlay";
+    { Stack; width = 32; height = 32;
+      { Icon; id = "play"; iconName = "play"; opacity = 0; scale = 0.6; };
+      { Icon; id = "pause"; iconName = "pause"; opacity = 0; scale = 0.6; };
+      { Icon; id = "error"; iconName = "warning"; opacity = 0; };
+      { ProgressBar; id = "ring"; indeterminate = true; opacity = 0; };
+    };
+    machine = {
+      initial = "paused";
+      states = {
+        paused  = { ["play.opacity"] = 1; ["play.scale"] = 1; };
+        playing = { ["pause.opacity"] = 1; ["pause.scale"] = 1; };
+        loading = { ["ring.opacity"] = 1; };
+        error   = { ["error.opacity"] = 1;
+                    play = { { ["error.translateX"] = { 0, -6, 6, -4, 4, 0 }; duration = 400; }; }; };
+      };
+      transitions = {
+        { to = "error"; when = bind "title == 'error'"; };
+        { to = "loading"; when = bind "title == 'loading'"; };
+        { to = "playing"; when = bind "title == 'playing'"; };
+        { to = "paused"; };
+      };
+      timing = { duration = 160; easing = "easeOut"; ["ring.opacity"] = { delay = 150; duration = 160; }; };
+    };
+  }

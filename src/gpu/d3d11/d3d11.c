@@ -32,6 +32,7 @@
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
+#include "../common/dxgi_color_win32.h"
 #include "../common/dxgi_feedback_win32.h"
 
 #include <stdio.h>
@@ -613,6 +614,10 @@ static LnvResult lnv_d3d_query_adapter_(LnvD3D11_ *d)
     if (d->factory != NULL && lnv_dcomp_is_available_()) {
         c->features |= LNV_GPU_FEAT_TRANSPARENT_SWAPCHAIN;
     }
+    if (lnv_dxgi_has_color_spaces_(d->factory)) {
+        c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+        c->hdr_output = true;
+    }
     LNV_D3D_RELEASE(adapter1);
     LNV_D3D_RELEASE(adapter);
     LNV_D3D_RELEASE(dxgi_device);
@@ -1137,12 +1142,20 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     hr = LNV_COM(d->device, CreateTexture2D, &td, NULL, &t->texture);
     if (SUCCEEDED(hr)) hr = lnv_d3d_texture_views_(d, t, td.BindFlags, view_fmt);
     if (FAILED(hr)) {
+        UINT quality = 1;   /* 0: there is no such number of samples */
+        if (td.SampleDesc.Count > 1u && FAILED(LNV_COM(d->device, CheckMultisampleQualityLevels, td.Format, td.SampleDesc.Count, &quality))) {
+            quality = 0;
+        }
         LNV_D3D_RELEASE(t->srv);
         LNV_D3D_RELEASE(t->rtv);
         LNV_D3D_RELEASE(t->dsv);
         LNV_D3D_RELEASE(t->uav);
         LNV_D3D_RELEASE(t->texture);
         lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
+        if (quality == 0) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: this format does not support %u MSAA samples",
+                                    (unsigned)td.SampleDesc.Count);
+        }
         return lnv_d3d_result_(d, hr, "CreateTexture2D");
     }
     if (initial != NULL) {   /* mip 0 of every layer, so not through pInitialData (which needs every mip) */
@@ -2438,6 +2451,14 @@ static void lnv_d3d_swapchain_release_back_(LnvD3DSwapchain_ *s)
     LNV_D3D_RELEASE(s->back.texture);
 }
 
+/* Flip-model swapchains cannot use _SRGB formats; render through an sRGB view instead. */
+static DXGI_FORMAT lnv_d3d_swapchain_storage_(LnvGpuFormat format)
+{
+    return format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM
+         : format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
+                                                     : lnv_d3d_format_(format);
+}
+
 static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out,
                                           LnvGpuFormat *out_format)
 {
@@ -2471,10 +2492,7 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
     memset(s, 0, sizeof(*s));
     s->format = chosen;
     s->view_format = lnv_d3d_format_(chosen);
-    /* Flip-model swapchains cannot use _SRGB formats; render through an sRGB view instead. */
-    s->storage_format = chosen == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM
-                      : chosen == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
-                                                                  : s->view_format;
+    s->storage_format = lnv_d3d_swapchain_storage_(chosen);
     s->mode = desc->present_mode;
     s->hwnd = hwnd;
     s->composition = want_premul;
@@ -2545,18 +2563,12 @@ static void lnv_d3d_swapchain_destroy(void *self, LnvGpuNative n)
     lnv_free(d->allocator, s, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
 }
 
-static LnvResult lnv_d3d_swapchain_resize(void *self, LnvGpuNative n, uint32_t width, uint32_t height)
+/* New buffers; `storage` UNKNOWN = the format that they have. */
+static HRESULT lnv_d3d_swapchain_buffers_(LnvD3D11_ *d, LnvD3DSwapchain_ *s, uint32_t width, uint32_t height, DXGI_FORMAT storage)
 {
-    LnvD3D11_ *d = lnv_d3d_(self);
-    LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
     ID3D11RenderTargetView *saved_rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {NULL};
     ID3D11DepthStencilView *saved_dsv = NULL;
     HRESULT hr;
-    if (width == 0 || height == 0) {
-        s->width = 0;
-        s->height = 0;
-        return LNV_OK;   /* minimized: keep the buffers until a real size */
-    }
     if (d->preserve_state) {
         uint32_t i;
         LNV_COM(d->context, OMGetRenderTargets, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, saved_rtv, &saved_dsv);
@@ -2570,7 +2582,7 @@ static LnvResult lnv_d3d_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
     /* Every reference to the old back buffers must be gone, including bindings on the context. */
     LNV_COM(d->context, OMSetRenderTargets, 0, NULL, NULL);
     LNV_COM0(d->context, Flush);
-    hr = LNV_COM(s->swapchain, ResizeBuffers, 0, width, height, DXGI_FORMAT_UNKNOWN, s->flags);
+    hr = LNV_COM(s->swapchain, ResizeBuffers, 0, width, height, storage, s->flags);
     if (d->preserve_state) {
         uint32_t i;
         LNV_COM(d->context, OMSetRenderTargets, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, saved_rtv, saved_dsv);
@@ -2580,11 +2592,68 @@ static LnvResult lnv_d3d_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
     if (SUCCEEDED(hr)) {
         UINT last_pc = 0u;
         HRESULT pc_hr = s->feedback.enabled ? LNV_COM(s->swapchain, GetLastPresentCount, &last_pc) : E_FAIL;
-        s->width = width;
-        s->height = height;
         lnv_dxgi_fb_on_resize_(&s->feedback, pc_hr, last_pc);
     }
+    return hr;
+}
+
+static LnvResult lnv_d3d_swapchain_resize(void *self, LnvGpuNative n, uint32_t width, uint32_t height)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
+    HRESULT hr;
+    if (width == 0 || height == 0) {
+        s->width = 0;
+        s->height = 0;
+        return LNV_OK;   /* minimized: keep the buffers until a real size */
+    }
+    hr = lnv_d3d_swapchain_buffers_(d, s, width, height, DXGI_FORMAT_UNKNOWN);
+    if (SUCCEEDED(hr)) {
+        s->width = width;
+        s->height = height;
+    }
     return lnv_d3d_result_(d, hr, "ResizeBuffers");
+}
+
+static uint32_t lnv_d3d_surface_color_spaces(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    (void)swapchain;
+    return lnv_dxgi_color_spaces_(&lnv_d3d_(self)->caps, surface);
+}
+
+/* ResizeBuffers changes the format of the buffers without a new swapchain, so the window does not flash. */
+static LnvResult lnv_d3d_swapchain_set_color_space(void *self, LnvGpuNative n, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                                   LnvGpuFormat *out_format)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
+    const LnvGpuFormat chosen = format != LNV_GPU_FORMAT_UNDEFINED ? format : LNV_GPU_FORMAT_BGRA8_UNORM;
+    const DXGI_FORMAT storage = lnv_d3d_swapchain_storage_(chosen);
+    DXGI_SWAP_CHAIN_DESC1 sd;
+    IDXGISwapChain3 *sc3 = NULL;
+    const char *what = "ResizeBuffers (color space)";
+    HRESULT hr;
+    if (color_space == LNV_GPU_COLOR_SPACE_DISPLAY_P3 || !d->caps.hdr_output ||
+        FAILED(LNV_COM(s->swapchain, QueryInterface, LNV_REF(IID_IDXGISwapChain3), (void **)&sc3)) || sc3 == NULL) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D11: the swapchain cannot have color space %u", (unsigned)color_space);
+    }
+    hr = LNV_COM(s->swapchain, GetDesc1, &sd);   /* the size of the buffers, also while the window is minimized */
+    if (SUCCEEDED(hr)) {
+        hr = lnv_d3d_swapchain_buffers_(d, s, sd.Width, sd.Height, storage);
+        if (SUCCEEDED(hr)) {
+            hr = lnv_dxgi_apply_color_space_(sc3, storage);
+            what = "SetColorSpace1";
+        }
+        if (FAILED(hr)) (void)lnv_d3d_swapchain_buffers_(d, s, sd.Width, sd.Height, s->storage_format);
+    }
+    LNV_D3D_RELEASE(sc3);
+    if (hr == DXGI_ERROR_UNSUPPORTED) return lnv_d3d_fail_(d, LNV_ERR_UNSUPPORTED, what, hr);
+    if (FAILED(hr)) return lnv_d3d_result_(d, hr, what);
+    s->format = chosen;
+    s->view_format = lnv_d3d_format_(chosen);
+    s->storage_format = storage;
+    *out_format = chosen;
+    return LNV_OK;
 }
 
 /* Frame pacing (RFC-0003): the frame-latency waitable object is signalled when DXGI can queue
@@ -2846,6 +2915,8 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_compute_pipeline_destroy,
     lnv_d3d_swapchain_set_present_feedback,
     lnv_d3d_swapchain_poll_present_feedback,
+    lnv_d3d_surface_color_spaces,
+    lnv_d3d_swapchain_set_color_space,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)

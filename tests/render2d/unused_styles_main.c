@@ -8,13 +8,17 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "lunivect/drawing.h"
+#include "lunivect/render2d_effects.h"
 #include "lunivect/render2d_particles.h"
 #if defined(LNV_TEST_WITH_TEXT)
 #include "lunivect/render2d_text.h"
 #endif
 #if defined(LNV_TEST_WITH_UI)
 #include "lunivect/ui.h"
+#include "lunivect/ui_machine.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 #endif
 
 int main(int argc, char **argv)
@@ -26,6 +30,7 @@ int main(int argc, char **argv)
     LnvStroke stroke = {0};
     LnvCanvasLayer layer = lnv_canvas_layer_default();
     LnvRect rect = lnv_rect(0.0f, 0.0f, 10.0f, 10.0f);
+    const LnvRender2DImage no_image = {0u};
     LNV_UNUSED(argv);
     stroke.width = (float)argc;
     r += (int)lnv_render2d_create(NULL, NULL, &r2d);
@@ -37,6 +42,7 @@ int main(int argc, char **argv)
     lnv_canvas_fill_path(c, NULL, LNV_FILL_NONZERO, &paint);
     lnv_canvas_stroke_path(c, NULL, &stroke, &paint);
     lnv_canvas_pop(c);
+    lnv_canvas_draw_image(c, no_image, NULL, rect, paint.color, LNV_CANVAS_SAMPLING_LINEAR);
 #if defined(LNV_TEST_WITH_TEXT)
     /* Every program with text has these. */
     lnv_canvas_draw_text_layout(c, NULL, lnv_vec2(0.0f, 0.0f));
@@ -44,6 +50,7 @@ int main(int argc, char **argv)
 #endif
 #if defined(LNV_TEST_WITH_UI)
     r += (int)lnv_ui_register_builtin_widgets(NULL, LNV_WIDGETS_LAYOUT);
+    r += (int)lnv_ui_icon_register(NULL, NULL, NULL);
 #endif
 #if defined(LNV_TEST_USE_ALL_PARTS)
 #if defined(LNV_TEST_WITH_TEXT)
@@ -58,6 +65,15 @@ int main(int argc, char **argv)
     r += (int)lnv_ui_register_widget_effect_text(NULL);
     r += (int)lnv_ui_register_widget_animated_image(NULL);
     r += (int)lnv_ui_register_widget_particle_view(NULL);
+    r += (int)lnv_ui_register_widget_tilt_view(NULL);
+    r += (int)lnv_ui_register_widget_glass_view(NULL);
+    r += (int)lnv_ui_register_widget_mirror_view(NULL);
+    r += (int)lnv_ui_register_widget(NULL, NULL, NULL);
+    {
+        const LnvNode none = {0u};
+        r += (int)lnv_node_set_machine(NULL, none, NULL);
+        r += (int)lnv_video_view_set_frame(NULL, none, NULL, 0u, 0u);
+    }
 #endif
     {
         LnvCanvasShape shape = lnv_canvas_shape_rect(rect);
@@ -73,6 +89,30 @@ int main(int argc, char **argv)
         lnv_canvas_stroke_curves(c, NULL, 0u);
         layer.blend = LNV_CANVAS_BLEND_OVERLAY;
         lnv_canvas_push_blend_layer(c, &layer);
+        {
+            const LnvFilterOp effect = lnv_effect_vignette(0.5f, 0.5f, 0.5f, colors[0]);
+            layer.filters = &effect;
+            layer.filter_count = 1u;
+            lnv_canvas_push_layer(c, &layer);
+            lnv_canvas_pop(c);
+        }
+        {
+            const LnvCanvasWarp warp = lnv_canvas_warp_default();
+            lnv_canvas_push_warp_layer(c, &layer, &warp);
+            lnv_canvas_pop(c);
+        }
+        {
+            LnvRender2DImage hdr;
+            r += (int)lnv_render2d_image_create_hdr(r2d, NULL, 1.0f, &hdr);
+        }
+        {
+            LnvRender2DImage image;
+            LnvDrawing *drawing = NULL;
+            r += (int)lnv_drawing_create(NULL, NULL, &drawing);
+            r += (int)lnv_render2d_image_from_drawing(r2d, drawing, &image);
+            lnv_canvas_draw_drawing(c, drawing, rect, NULL);
+        }
+        lnv_canvas_draw_yuv(c, NULL, rect, colors[0], LNV_CANVAS_SAMPLING_LINEAR);
         lnv_canvas_push_edge_fade(c, rect, border.widths);
         lnv_canvas_draw_border(c, &border);
         lnv_canvas_pop(c);

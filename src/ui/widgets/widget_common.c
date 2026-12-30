@@ -30,11 +30,7 @@ LnvColor8 lnv_w_theme_color_(const LnvUi *ui, const LnvUiNode_ *n, const char *t
 {
     const LnvTheme *th = lnv_w_node_theme_(ui, n);
     LnvValue v;
-    if (th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK) {
-        if (v.type == LNV_VALUE_COLOR) return v.u.color;
-        if (v.type == LNV_VALUE_BRUSH && v.u.brush.kind == LNV_PAINT_SOLID) return v.u.brush.color;
-    }
-    return fallback;
+    return th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK ? lnv_uival_color8_(&v, fallback) : fallback;
 }
 
 LnvCornerRadii lnv_w_theme_radii_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback)
@@ -143,6 +139,41 @@ LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor)
 LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale)
 {
     return lnv_color8(c.r, c.g, c.b, lnv_w_clamp_u8_((float)c.a * alpha_scale));
+}
+
+static void lnv_w_ticker_late_(void *user)
+{
+    const LnvUiTicker_ *t = (const LnvUiTicker_ *)user;
+    lnv_ui_mark_node_dirty_handle_(t->ui, t->node, LNV_UI_DIRTY_RENDER);
+}
+
+void lnv_w_ticker_init_(LnvUiTicker_ *t, const LnvWidgetSelf *self)
+{
+    t->ui = self->ui;
+    t->node = self->node;
+    t->late.run = lnv_w_ticker_late_;
+    t->late.user = t;
+}
+
+void lnv_w_fill_moving_(const LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect r, LnvCornerRadii radii, const LnvPaint *paint)
+{
+    const float scale = lnv_ui_effective_content_scale_(ui, node), y = lnv_w_snap_px_(r.y, scale);
+    r.h = lnv_w_snap_px_(r.y + r.h, scale) - y;
+    r.y = y;
+    lnv_canvas_push_snapping(canvas, false);
+    lnv_canvas_fill_rounded_rect(canvas, r, radii, paint);
+    lnv_canvas_pop(canvas);
+}
+
+bool lnv_w_progress_calm_(const LnvUi *ui, float *out_alpha)
+{
+    const int64_t round_ns = 2000LL * LNV_NS_PER_MS;
+    int64_t at = ui->has_frame ? ui->frame.time_ns % round_ns : 0;
+    *out_alpha = 1.0f;
+    if (ui->anim_driver == NULL || !lnv_anim_driver_reduced_motion(ui->anim_driver)) return false;
+    if (at < 0) at += round_ns;
+    *out_alpha = 0.675f + 0.325f * cosf((float)at / (float)round_ns * 6.2831853f);
+    return true;
 }
 
 LnvColor8 lnv_w_on_fill_(const LnvUi *ui, const LnvUiNode_ *n, LnvColor8 fg, LnvColor8 fill)
@@ -637,6 +668,7 @@ static void lnv_w_text_draw_(LnvUi *ui, LnvCanvas *canvas, const LnvUiTextCache_
         LnvUiTextIn_ in;
         in.tc = tc;
         in.width = width;
+        if (dec_color.a != 0u) lnv_r2d_canvas_ink_(canvas, NULL);   /* theirs is not that of the text */
         lnv_r2d_draw_text_decorations_(canvas, tc->layout, origin, dcol, width >= 0.0f ? lnv_w_text_line_dx_ : NULL, &in);
     }
 

@@ -157,6 +157,12 @@ int main()
                 && pd.size == sizeof(LnvS3dClipPlayDesc) && pd.speed == 1.0f;
     }
 #endif
+#if defined(LNV_HAS_VIEWPORT3D)
+    {
+        LnvViewport3DConfig vc = lnv_viewport3d_config_init();
+        ok = ok && vc.size == sizeof(LnvViewport3DConfig) && vc.shadows.max_distance == 0.0f;
+    }
+#endif
     lnv_context_destroy(ctx);
     std::printf("%s\n", lnv_build_info());
     return ok ? 0 : 3;

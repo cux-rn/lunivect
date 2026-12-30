@@ -131,7 +131,7 @@ fail:
 }
 ```
 
-## 3. Declarative Layout v1 (`.lnvl`) Syntax Essentials & 10 UI Patterns
+## 3. Declarative Layout v1 (`.lnvl`) Syntax Essentials & 11 UI Patterns
 
 Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime-Lua data subset** compiled by `layoutc` into `.lnvlb` or loaded directly at runtime via `Lunivect::Layout`:
 
@@ -140,7 +140,7 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
 - **Attached properties**: Use bracketed string keys: `["Grid.row"] = 0`, `["Grid.column"] = 1`, `["Dock.side"] = "top"`, `["SplitView.size"] = 260`, `["TabView.title"] = "Audio"`.
 - **Length units**: bare number (`24` = `24dp`), `"120dp"`, `"100%"`, `"16px"`, `"1.5em"`, `"auto"`, `"wrap"`, `"fill"`.
 - **Thickness / CornerRadii**: number (`8`), 2-tuple (`{ 8, 12 }` = vertical/horizontal), 4-tuple (`{ top, right, bottom, left }`), or named table (`{ left = 8, top = 4, right = 8, bottom = 4 }`).
-- **Colors**: `"#RGB"`, `"#RGBA"`, `"#RRGGBB"`, `"#RRGGBBAA"`, or `{ r, g, b, a }` (`0..255`).
+- **Colors**: `"#RGB"`, `"#RGBA"`, `"#RRGGBB"`, `"#RRGGBBAA"`, or `{ r, g, b, a }` (`0..255`). Colors beyond sRGB: `"color(display-p3 1 0.45 0.1)"`, `"oklch(0.72 0.19 45)"`, with ` / 0.5` for the alpha; plain numbers only. An ordinary window shows the nearest sRGB color.
 - **7 Intrinsics**:
   - `bind "expr"` or `bind { "expr", mode = "twoway", fallback = "N/A" }` — reactive bytecode binding (whitelisted pure functions: `if`, `fmt`, `len`, `upper`, `lower`, `trim`, `clamp`, `min`, `max`, `round`, `floor`, `ceil`, `time`, `bytes`; operators: `+ - * / % == != < <= > >= and or not ..`; paths up to 16 segments / 256 B; at most 1 dynamic subscript `tracks[idx].title`).
   - `res "res://icons/play.svg"` — normalized resource URI (`..` and `\` forbidden).
@@ -562,6 +562,45 @@ Component parameters accept constants, `bind` (`oneway` / `twoway` / `onetime`),
 }
 ```
 
+### `.lnvl` Pattern 11: Several Looks, Animated Between (`machine`)
+
+For anything with more than two looks, where several properties move together or a move can be interrupted: play/pause/loading/failed, pull to refresh, like, submit. Do not write timers, completion callbacks or `lnv_node_animate_to` chains for these.
+
+```lnvl
+--! lnvl 1
+{ Button; id = "send"; width = 120; height = 44; padding = 0; accessibleName = "Send"; onClick = "onSend";
+    { Stack; width = "fill"; height = 24;
+        { Text; id = "label"; text = "Send"; hAlign = "center"; };
+        { Icon; id = "tick"; iconName = "check"; iconSize = 24; hAlign = "center"; opacity = 0; scale = 0.5; };
+    };
+    machine = {
+        states = {
+            idle    = {};
+            sending = { ["label.opacity"] = 0.4; };
+            done    = { ["label.opacity"] = 0; ["tick.opacity"] = 1; ["tick.scale"] = 1; };
+            failed  = { ["self.background"] = theme "color.danger";
+                        play = { { ["self.translateX"] = { 0, -6, 6, -3, 3, 0 }; duration = 400; }; }; };
+        };
+        transitions = {
+            { from = { "idle", "failed" }; to = "sending"; when = bind "form.sending"; };
+            { from = "sending"; to = "failed"; when = bind "form.error ~= ''"; };
+            { from = "sending"; to = "done"; when = bind "not form.sending"; };
+            { from = "done"; to = "idle"; after = 1200; };
+            { from = "failed"; to = "idle"; after = "played"; };
+        };
+        timing = { duration = 160; easing = "easeOut"; ["tick.scale"] = { spring = { ratio = 0.7; stiffness = 400; }; }; };
+    };
+}
+```
+
+- Call `lnv_layout_enable_machines(ui)` once, before the layout is loaded (`lnv_layout_enable_machines_binary(ui)` if the program loads only `.lnvlb` files).
+- Write the ordinary look on the nodes; a state has only what differs. Keys are `["id.property"]` for a node inside this one, `["self.property"]` for the node itself.
+- Transitions are read from top to bottom. If the look follows from data alone, write only `to` (no `from`), with one entry without conditions at the end. Write `from` where the way matters.
+- Conditions: `when` (bind), `on = "name"` (`lnv_node_machine_fire`), `is = ":pressed"`, `after = <ms>` or `after = "played"`.
+- A property bound in a state follows its input without animation and keeps its speed when the state is left: use a `spring` for what a finger drags.
+- `essential = true` in an item of `play`: it plays with reduced motion too. Only for a small sign that says "still at work" (a turning ring); never for a shake or a bounce.
+- In C the same is `LnvMachineDesc` with `lnv_node_set_machine`, and `lnv_node_machine_go(ui, node, "state")` if the application decides. Guide: `docs/guides/03-ui-and-themes.md` §3.23.
+
 ## 4. Common C17 API Patterns (UI, Layout Runtime, Audio & Media)
 
 ### Pattern A: Form with Validation (`TextField` + `LNV_STATE_INVALID` + `CheckBox` + `Button`)
@@ -953,6 +992,8 @@ ctest --test-dir build --output-on-failure      # the tests that you have writte
 - Then look at the pictures in the light, the dark and the high contrast theme, at 100 % and 150 %.
 - When a call fails, print `lnv_context_last_error(ctx)`: it says which argument, property or class is wrong, and what is allowed.
 - *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
+- *(Icons and pictures from `.svg` files)*: in `CMakeLists.txt`, after `add_executable`: `lnv_add_svg(my-app HEADER icons.h PREFIX app_icon_ FILES ${icons})`. `icons.h` then has a function for each file that makes an `LnvDrawing`; give it to `lnv_ui_icon_register_drawing` (then its name works as `iconName`) or `lnv_render2d_image_from_drawing` (for `Image`). Icons that are black instead of `currentColor` need `CURRENT black`. The build stops at what Lunivect does not draw and names file and line: change the file, or add `ALLOW text`. Do not load icons at run time with `lnv_svg_load`: that is for files of the user and costs about 530 KB. Complete examples: `docs/guides/03-ui-and-themes.md` §3.21.
+- *(3D in the UI)*: link `Lunivect::Ext::Viewport3D`, call `lnv_ui_register_widget_viewport3d`, create a `Viewport3D` and give it a scene with `lnv_viewport3d_bind(ui, view, scene, (LnvS3dNode)none)`. Do not write a render loop and do not call `lnv_s3d_render` or `lnv_viewport3d_invalidate` for it: it draws by itself when the scene, the camera or its size has changed. It has a camera with drag, wheel, fingers and keys already (`controller`); give it a height and an `accessibleName`. For your own GPU picture in a control use `prepare` of `LnvWidgetCallbacks`, never `draw`: a render pass is open there. Complete examples: `docs/guides/03-ui-and-themes.md` §3.22, `docs/guides/07-custom-widgets.md` §7.15.
 - *(Which widgets are registered by which `LNV_WIDGETS_*`)*: see the column "Registered by" in section 9. A widget with a function of its own there is in none of the groups.
 
 ### 6.2 In the repository of Lunivect (for changes to Lunivect itself)
@@ -1031,6 +1072,7 @@ python tools/checks/check_repo.py
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `DockSpace` | `LNV_WIDGET_DOCK_SPACE` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
 | `FontPicker` | `LNV_WIDGET_FONT_PICKER` | `Control` | `lnv_ui_register_widget_font_picker` | `input` | `none` | yes | A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own. |
+| `GlassView` | `LNV_WIDGET_GLASS_VIEW` | `Control` | `lnv_ui_register_widget_glass_view` | `layout` | `multiple` | no | A piece of liquid glass with its children on it, or a group in which pieces flow into each other. |
 | `Grid` | `LNV_WIDGET_GRID` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | no | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
 | `Icon` | `LNV_WIDGET_ICON` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
 | `Image` | `LNV_WIDGET_IMAGE` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
@@ -1038,6 +1080,7 @@ python tools/checks/check_repo.py
 | `Menu` | `LNV_WIDGET_MENU` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | yes | Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus. |
 | `MenuBar` | `LNV_WIDGET_MENU_BAR` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | yes | In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation. |
 | `MenuItem` | `LNV_WIDGET_MENU_ITEM` | `Control` | `LNV_WIDGETS_EXTENDED` | `basic` | `none` | yes | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
+| `MirrorView` | `LNV_WIDGET_MIRROR_VIEW` | `Control` | `lnv_ui_register_widget_mirror_view` | `display` | `none` | no | Shows another control once more, as it looks now: a reflection or a thumbnail. |
 | `Panel` | `LNV_WIDGET_PANEL` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Styled single-child surface container with background, border, corner radius, and padding. |
 | `ProgressBar` | `LNV_WIDGET_PROGRESS_BAR` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Determinate or indeterminate linear progress indicator. |
 | `PropertyGrid` | `LNV_WIDGET_PROPERTY_GRID` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing. |
@@ -1058,11 +1101,13 @@ python tools/checks/check_repo.py
 | `Text` | `LNV_WIDGET_TEXT` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
 | `TextArea` | `LNV_WIDGET_TEXT_AREA` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | yes | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
 | `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
+| `TiltView` | `LNV_WIDGET_TILT_VIEW` | `Control` | `lnv_ui_register_widget_tilt_view` | `layout` | `multiple` | no | A card in perspective: its first child is the front and its second one the back. |
 | `Toast` | `LNV_WIDGET_TOAST` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | no | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
 | `ToolBar` | `LNV_WIDGET_TOOL_BAR` | `Control` | `LNV_WIDGETS_PRO` | `container` | `multiple` | yes | Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu. |
 | `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
 | `TreeView` | `LNV_WIDGET_TREE_VIEW` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | yes | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
+| `Viewport3D` | `LNV_WIDGET_VIEWPORT3D` | `Control` | `lnv_ui_register_widget_viewport3d` | `display` | `none` | yes | A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D). |
 | `Window` | `LNV_WIDGET_WINDOW` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
 | `AnimatedImage` | `LNV_WIDGET_ANIMATED_IMAGE` | `Image` | `lnv_ui_register_widget_animated_image` | `display` | `none` | no | Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support. |
 | `EffectText` | `LNV_WIDGET_EFFECT_TEXT` | `Text` | `lnv_ui_register_widget_effect_text` | `display` | `none` | no | Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long. |
@@ -1133,19 +1178,22 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | Module | Headers | Functions | Types |
 |---|---|---|---|
 | `animation` | `lunivect/animation.h` | 59 | 40 |
-| `app` | `lunivect/app.h` | 35 | 17 |
+| `app` | `lunivect/app.h` | 42 | 19 |
 | `audio` | `lunivect/audio.h` | 46 | 37 |
-| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/date.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/mime.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h`, `lunivect/core/url.h` | 377 | 177 |
+| `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/color_ops.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/date.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/file_path.h`, `lunivect/core/files.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/json.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/mime.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/path_ops.h`, `lunivect/core/settings.h`, `lunivect/core/shape_params.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h`, `lunivect/core/transfer.h`, `lunivect/core/undo.h`, `lunivect/core/url.h` | 380 | 177 |
+| `drawing` | `lunivect/drawing.h` | 10 | 5 |
 | `ext_model_import` | `lunivect/ext/model_import.h` | 5 | 2 |
+| `ext_svg` | `lunivect/ext/svg.h` | 3 | 4 |
+| `ext_viewport3d` | `lunivect/ext/viewport3d.h` | 9 | 3 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
-| `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 109 | 100 |
-| `image` | `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h` | 26 | 24 |
+| `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 111 | 104 |
+| `image` | `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h` | 32 | 29 |
 | `inspect` | `lunivect/inspect.h` | 1 | 2 |
-| `layout` | `lunivect/layout.h` | 20 | 12 |
-| `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 71 | 58 |
-| `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 124 | 65 |
-| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 75 | 53 |
+| `layout` | `lunivect/layout.h` | 22 | 12 |
+| `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 72 | 58 |
+| `platform` | `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h` | 127 | 68 |
+| `render2d` | `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h` | 105 | 58 |
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
-| `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
+| `scene3d` | `lunivect/scene3d.h` | 34 | 13 |
 | `text` | `lunivect/text.h` | 38 | 39 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 373 | 178 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_machine.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h` | 393 | 191 |

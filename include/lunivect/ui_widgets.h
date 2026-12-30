@@ -70,6 +70,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_EFFECT_TEXT 52u
 #define LNV_WIDGET_ANIMATED_IMAGE 53u
 #define LNV_WIDGET_PARTICLE_VIEW 54u
+#define LNV_WIDGET_TILT_VIEW 55u
+#define LNV_WIDGET_MIRROR_VIEW 56u
+#define LNV_WIDGET_GLASS_VIEW 57u
+#define LNV_WIDGET_VIEWPORT3D 58u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -92,12 +96,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLUMN_GAP 17u /* Float · Grid */
 #define LNV_PROP_COLUMNS 18u /* Tracks · Grid */
 #define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
-#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control */
+#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control, GlassView */
 #define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
 #define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
 #define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
 #define LNV_PROP_ENABLED 24u /* Bool · Node */
-#define LNV_PROP_FIT 25u /* Enum · Image, VideoView */
+#define LNV_PROP_FIT 25u /* Enum · Image, MirrorView, VideoView */
 #define LNV_PROP_FOCUS_SCOPE 26u /* Bool · Node */
 #define LNV_PROP_FOCUSABLE 27u /* Bool · Node */
 #define LNV_PROP_FONT_FAMILY 28u /* String · Control */
@@ -109,7 +113,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_GROUP_NAME 34u /* String · RadioButton */
 #define LNV_PROP_H_ALIGN 35u /* Enum · Node */
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
-#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node, ParticleView */
+#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · MirrorView, Node, ParticleView */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
 #define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
@@ -284,6 +288,21 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage, ParticleView */
 #define LNV_PROP_STICKY 220u /* Enum · Node */
 #define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
+#define LNV_PROP_ROTATE_X 222u /* Float · TiltView */
+#define LNV_PROP_ROTATE_Y 223u /* Float · TiltView */
+#define LNV_PROP_PERSPECTIVE 224u /* Float · TiltView */
+#define LNV_PROP_POINTER_TILT 225u /* Float · TiltView */
+#define LNV_PROP_GLASS_GROUP 226u /* Bool · GlassView */
+#define LNV_PROP_GLASS_MERGE 227u /* Float · GlassView */
+#define LNV_PROP_GLASS_STYLE 228u /* Enum · GlassView */
+#define LNV_PROP_GLASS_POINTER_LIGHT 229u /* Bool · GlassView */
+#define LNV_PROP_CONTROLLER 230u /* Enum · Viewport3D */
+#define LNV_PROP_RENDER_MODE 231u /* Enum · Viewport3D */
+#define LNV_PROP_MSAA_SAMPLES 232u /* Int32 · Viewport3D */
+#define LNV_PROP_TRANSLATE_X 233u /* Float · Node */
+#define LNV_PROP_TRANSLATE_Y 234u /* Float · Node */
+#define LNV_PROP_ROTATE 235u /* Float · Node */
+#define LNV_PROP_SCALE 236u /* Float · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -296,6 +315,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ACCESSIBLE_HIDDEN_NONE 0u
 #define LNV_PROP_ACCESSIBLE_HIDDEN_SELF 1u
 #define LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE 2u
+#define LNV_PROP_CONTROLLER_NONE 0u
+#define LNV_PROP_CONTROLLER_ORBIT 1u
+#define LNV_PROP_CONTROLLER_PAN_ZOOM 2u
 #define LNV_PROP_CROSS_ALIGN_STRETCH 0u
 #define LNV_PROP_CROSS_ALIGN_START 1u
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u
@@ -324,6 +346,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FIT_MODE_NONE 0u
 #define LNV_PROP_FIT_MODE_WIDTH 1u
 #define LNV_PROP_FIT_MODE_BOTH 2u
+#define LNV_PROP_GLASS_STYLE_REGULAR 0u
+#define LNV_PROP_GLASS_STYLE_CLEAR 1u
 #define LNV_PROP_H_ALIGN_STRETCH 0u
 #define LNV_PROP_H_ALIGN_START 1u
 #define LNV_PROP_H_ALIGN_CENTER 2u
@@ -343,6 +367,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
 #define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
+#define LNV_PROP_RENDER_MODE_ON_DEMAND 0u
+#define LNV_PROP_RENDER_MODE_CONTINUOUS 1u
 #define LNV_PROP_SCROLL_BAR_STYLE_AUTO 0u
 #define LNV_PROP_SCROLL_BAR_STYLE_CLASSIC 1u
 #define LNV_PROP_SCROLL_BAR_STYLE_OVERLAY 2u
@@ -404,6 +430,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_DRAG_LEAVE 34u /* only the node itself */
 #define LNV_UI_EVENT_DROP 35u /* only the node itself; args: LnvDropEventArgs */
 #define LNV_UI_EVENT_DRAG_FINISH 36u /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_MACHINE_CHANGED 37u /* only the node itself; args: LnvMachineChangedEventArgs */
 #define LNV_UI_EVENT_CHANGE 256u /* bubbles */
 #define LNV_UI_EVENT_SUBMIT 257u /* bubbles */
 #define LNV_UI_EVENT_VALUE_COMMITTED 258u /* bubbles */
@@ -561,6 +588,14 @@ LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);
  */
 LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);
 /**
+ * Register the built-in `GlassView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui);
+/**
  * Register the built-in `Grid` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
  * @ownership Borrows `ui`; static class metadata is owned by the library.
@@ -616,6 +651,14 @@ LNV_API LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui);
+/**
+ * Register the built-in `MirrorView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_mirror_view(LnvUi *ui);
 /**
  * Register the built-in `Panel` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
@@ -769,6 +812,14 @@ LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);
  */
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);
 /**
+ * Register the built-in `TiltView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui);
+/**
  * Register the built-in `Toast` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
  * @ownership Borrows `ui`; static class metadata is owned by the library.
@@ -808,6 +859,14 @@ LNV_API LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui);
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);
+/**
+ * Register the built-in `Viewport3D` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui);
 /**
  * Register the built-in `Window` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

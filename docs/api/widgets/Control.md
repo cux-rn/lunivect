@@ -50,3 +50,4 @@ Abstract base class for styled controls, adding box model, brush, and inherited 
 | `onDragLeave` | `LNV_UI_EVENT_DRAG_LEAVE` | `direct` | — | The drag has left this control or was cancelled. Experimental. |
 | `onDrop` | `LNV_UI_EVENT_DROP` | `direct` | `LnvDropEventArgs` | Released over this control: add the content. Experimental. |
 | `onDragFinish` | `LNV_UI_EVENT_DRAG_FINISH` | `direct` | `LnvDragFinishEventArgs` | The drag that this control has started is over; delete the original if remove_source is true. Experimental. |
+| `onMachineChanged` | `LNV_UI_EVENT_MACHINE_CHANGED` | `direct` | `LnvMachineChangedEventArgs` | The state machine of this node has gone to another state (ui_machine.h); one event for each transition. Experimental. |

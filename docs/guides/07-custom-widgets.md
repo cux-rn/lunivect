@@ -34,6 +34,7 @@
 | 写在布局文件里 | `lnv_layout_schema_create`、`lnv_layout_schema_write_json` | 7.13 |
 | 测试 | `host_open`、`host_frame`、`host_picture_diff` | 7.14 |
 | 写一个终端、节点图、时间轴 | 上面这些怎么合在一起 | 7.15 |
+| 自己用显卡画：三维、着色器、别的引擎 | `prepare`、`lnv_canvas_draw_texture` | 7.15 |
 | 画几千样东西会不会慢，上限是多少 | 代价表 | 7.16 |
 
 ## 7.1 先选做法
@@ -146,13 +147,13 @@ int main(void)
 
 ## 7.3 一帧里发生什么
 
-`lnv_ui_update` 依次做：`lnv_ui_post` 投来的任务，到时间的定时器，绑定，输入事件，动画和滚动，样式，`measure`，`arrange`。然后 `lnv_ui_draw` 调用 `draw`。
+`lnv_ui_update` 依次做：`lnv_ui_post` 投来的任务，到时间的定时器，绑定，输入事件，动画和滚动，样式，`measure`，`arrange`。然后 `lnv_ui_draw` 先给每个看得见的控件调用 `prepare`（自己用显卡画的才写它，7.15），再调用 `draw`。
 
 - **输入只是排队**，下一次 `lnv_ui_update` 才处理，用的是上一帧的位置。
 - **`draw` 每一帧都会调用**，界面别处变了也会。所以 `draw` 里只画；排好的文字、算好的几何留在状态里，变了才重做。可以写自己的 `self->state`，不能改界面。
 - `measure` 和 `arrange` 只在需要时调用。
 
-哪个函数在哪里能用。“平时”指 `init`、`event`、`property_changed` 和应用自己的代码；“否”是返回 `LNV_ERR_PRECONDITION`、什么也不做，没有返回值的记一条错误日志：
+哪个函数在哪里能用。“平时”指 `init`、`event`、`property_changed` 和应用自己的代码；“否”是返回 `LNV_ERR_PRECONDITION`、什么也不做，没有返回值的记一条错误日志。`prepare` 照 `draw` 那一列，只有 `lnv_node_invalidate_render` 可以调：
 
 | 函数 | 平时 | `measure` | `arrange` | `draw`、读屏的回调 |
 |---|---|---|---|---|
@@ -232,7 +233,7 @@ static bool blink_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 - `flags`：变了要重新量写 `LNV_PROP_AFFECTS_MEASURE`，只要重画写 `LNV_PROP_AFFECTS_RENDER`，读屏的内容会变写 `LNV_PROP_AFFECTS_SEMANTICS`；要能绑定写 `LNV_PROP_BINDABLE`，能做动画写 `LNV_PROP_ANIMATABLE`；子节点继承写 `LNV_PROP_INHERITS`。
 - 清零的字段都有合理的默认：没有范围，默认值是这个类型的零值。
-- **和内置属性或事件同名时，得到的就是内置的那个**，用现成的编号，例如 `LNV_PROP_VALUE`、`LNV_PROP_READ_ONLY`、`LNV_UI_EVENT_SELECTION_CHANGE`。类型、枚举的名字、事件的路由必须和内置的一致，否则登记失败。内置的属性见[控件目录](../api/widgets/README.md)。
+- **和内置属性或事件同名时，得到的就是内置的那个**，用现成的编号，例如 `LNV_PROP_VALUE`、`LNV_PROP_READ_ONLY`、`LNV_UI_EVENT_SELECTION_CHANGE`。类型、枚举的名字、事件的路由必须和内置的一致，否则登记失败。内置的属性见[控件目录](../api/widgets/README.md)。每个节点都有的那些要特别留意：自己的控件登记一个 `Float` 的 `scale`，改它的时候**整个控件会跟着放大**（`translateX`、`translateY`、`rotate`、`opacity` 同理）；要另有意思，换个名字，例如 `zoomLevel`。
 - 字符串的值是 `LnvStr`：指针加长度，后面**不一定有 0**。
 - 不要取名 `id`、`class`、`when`、`style`、`dataContext`、`model`、`uses`、`transition`，布局语言用掉了。
 - 没有 64 位整数的属性。数据的长度这类东西，和数据回调一起用自己的 C 函数设。
@@ -1713,6 +1714,110 @@ static bool timeline_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 
 **没有现成的接口，要自己写的**：点到曲线的距离（上面那段）、对齐和吸附、自动排布、连线绕开节点、终端的控制序列解析、画线字符拼严、折行的长文字编辑。
 
+### 自己用显卡画：`prepare`
+
+画布画不了的东西（三维画面、自己的着色器、别的引擎），先画进一张自己的纹理，`draw` 里再用 `lnv_canvas_draw_texture` 贴上去。**不要在 `draw` 里提交命令**，画纹理有专门的时候：`prepare`，它在 `lnv_ui_draw` 画任何东西之前调用。三维场景不用自己写，有 [`Viewport3D`](03-ui-and-themes.md#322-三维画面viewport3d)。
+
+```c
+#include "lunivect/gpu.h"
+#include "lunivect/ui_custom.h"
+
+#include <math.h>
+#include <string.h>
+
+typedef struct EngineView {
+    LnvGpuDevice *device;
+    LnvGpuTexture texture;
+    uint32_t w, h;
+    uint64_t generation;
+    bool fresh; /* what is in the texture is right */
+} EngineView;
+
+static LnvResult engine_draw(LnvGpuDevice *device, LnvGpuTexture target, uint32_t w, uint32_t h)
+{
+    /* Yours: here only one colour. */
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment color;
+    LnvGpuRenderPassDesc pass;
+    LnvResult r = lnv_gpu_acquire_command_buffer(device, &cmd);
+    LNV_UNUSED(w);
+    LNV_UNUSED(h);
+    if (r != LNV_OK) return r;
+    memset(&color, 0, sizeof(color));
+    color.texture = target;
+    color.load = LNV_GPU_LOAD_CLEAR;
+    color.store = LNV_GPU_STORE_STORE;
+    color.clear[2] = color.clear[3] = 1.0f; /* blue; multiplied by alpha, if that is below 1 */
+    pass = lnv_gpu_render_pass_desc_default();
+    pass.color = &color;
+    pass.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &pass);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    return lnv_gpu_submit(device, cmd);
+}
+
+static void engine_let_go(EngineView *s)
+{
+    if (s->texture.id != 0u) lnv_gpu_texture_destroy(s->device, s->texture);
+    s->texture.id = 0u;
+}
+
+static void engine_prepare(const LnvWidgetSelf *self, const LnvWidgetPrepare *info)
+{
+    EngineView *s = (EngineView *)self->state;
+    const uint32_t w = (uint32_t)lroundf(info->bounds.w * info->content_scale), h = (uint32_t)lroundf(info->bounds.h * info->content_scale);
+    if (!info->in_view || w == 0u || h == 0u) { /* out of view for a while: only the memory */
+        engine_let_go(s);
+        return;
+    }
+    if (s->w != w || s->h != h) engine_let_go(s);
+    if (s->texture.id != 0u && s->fresh && s->generation == lnv_gpu_device_generation(info->device)) return;
+    if (s->texture.id == 0u) {
+        LnvGpuTextureDesc d = lnv_gpu_texture_desc_default();
+        d.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        d.width = w;
+        d.height = h;
+        d.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+        if (lnv_gpu_texture_create(info->device, &d, NULL, &s->texture) != LNV_OK) return;
+    }
+    s->device = info->device;
+    s->w = w;
+    s->h = h;
+    s->generation = lnv_gpu_device_generation(info->device);
+    s->fresh = engine_draw(info->device, s->texture, w, h) == LNV_OK;
+}
+
+static void engine_paint(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const EngineView *s = (const EngineView *)self->state;
+    if (s->texture.id == 0u) return;
+    lnv_canvas_draw_texture(canvas, s->texture, NULL, bounds, lnv_color8(255u, 255u, 255u, 255u), LNV_CANVAS_SAMPLING_LINEAR);
+}
+
+static void engine_fini(const LnvWidgetSelf *self) { engine_let_go((EngineView *)self->state); }
+
+static LnvResult engine_register(LnvUi *ui)
+{
+    static LnvWidgetCallbacks callbacks;
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    callbacks = lnv_widget_callbacks_init();
+    callbacks.prepare = engine_prepare;
+    callbacks.draw = engine_paint;
+    callbacks.fini = engine_fini;
+    d.name = "EngineView";
+    d.callbacks = &callbacks;
+    d.state_size = sizeof(EngineView);
+    return lnv_ui_register_widget(ui, &d, NULL);
+}
+```
+
+- **应用不用做什么**：`LnvApp`、自己写的循环、嵌进别人的程序，只要调 `lnv_ui_draw`（或 `lnv_ui_draw_viewport`），`prepare` 就会来，在弹出层和浮动窗口里也一样。
+- 看得见的控件每画一帧来一次，所以**先看要不要重画**：内容变了，自己把 `fresh` 设成 false，再调 `lnv_node_invalidate_render`。
+- 一直在动的，在 `prepare` 的最后调 `lnv_node_invalidate_render` 要下一帧。`draw` 里不要这样做。
+- 滚出去、标签页没选中、折叠起来满两秒，`in_view` 是 false 的来一次；窗口最小化时马上来。这时没有打开的帧，只放掉占显存的东西。之后又看得见时照常来，重新建。`MirrorView` 照着它不算看得见：原来的那个滚出去以后，镜子里停在最后一次的画面，放掉以后是空的。
+- 和 `draw` 一样不能改界面；`bounds` 和 `draw` 里的一样，乘 `content_scale` 就是像素。
+- 显卡重置以后纹理还在，里面的画没了，所以要比 `lnv_gpu_device_generation`。着色器和管线不用管，缓冲和贴图的内容要自己再传一遍（[第 6 章](06-embedding.md)）。
+- 纹理里的颜色按 sRGB 存、乘过 alpha，就和界面别的颜色一致；宽颜色的窗口里也是。
 ## 7.16 画一样东西要多少
 
 控件重画一次就是把看得见的全部再画一遍，每帧都动的东西（播放头、拖动、滚动）就每帧付一次。60 帧每秒时一帧有 16.7 毫秒，要留给程序的别的部分；一个控件最好在 4 毫秒以内。
@@ -1727,7 +1832,8 @@ static bool timeline_event(const LnvWidgetSelf *self, LnvUiEvent *e)
 | `push_clip_rect`，画一个矩形，`pop` | 0.6 | 7～8 | 128 字节 | 每换一次裁剪，就不能和前面的合在一起画。先排好次序，同一个裁剪里的一起画 |
 | 9 个点的折线 | 1.5 | 2.5 | 1 KB | |
 | 17 个点的折线 | 2.7 | 5.2 | 2 KB | 渐变色的多 0.3 |
-| `lnv_canvas_stroke_path` 画一条贝塞尔曲线 | 2.4 | 3.7 | 1.5 KB | 每帧重新切成直线段，长的、弯的切得多 |
+| `lnv_canvas_stroke_path` 画一条贝塞尔曲线 | 2.4 | 3.7 | 1.5 KB | 这是第一帧，切成直线段；长的、弯的切得多。形状不变的留到下一帧，只要一半 |
+| 小图形、图标，`_fill_path` 或 `_stroke_path` | 1～2 | — | 128 字节 | 64 × 64 像素以内、一种颜色、第二帧起。第一帧，以及大小或形状每帧都变时，15～30 |
 | `lnv_canvas_stroke_curves`，每条曲线 | 0.2 | 0.3 | 约 70～100 字节 | 连线用它。没有显卡时像素也由处理器算：一万条 60 × 30 的要 30 毫秒才画完 |
 | 排好的一段字，6 个字母 | 0.9 | 1.7 | 每个字 128 字节 | 排好的留着用 |
 | 现排现画，6 个字母 | 14 | 15 | 同上 | 所以内容没变就不要重新排（7.6） |

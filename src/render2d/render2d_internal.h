@@ -7,6 +7,7 @@
 
 #include "lunivect/core/memory.h"
 #include "lunivect/render2d.h"
+#include "drawing_ops.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -59,6 +60,7 @@
 #define LNV_R2D_BLEND_ERASE LNV_R2D_BLEND_COUNT          /* dst * (1 - src.a); not in the API */
 #define LNV_R2D_BLEND_STATE_COUNT (LNV_R2D_BLEND_COUNT + 1u)
 #define LNV_R2D_TARGET_FMT_COUNT 6u    /* 0..4 user color formats, 5 = R8_UNORM internal mask */
+#define LNV_R2D_WHITE_NITS 203.0f      /* of a target that does not say: the reference white of ITU-R BT.2408 */
 #define LNV_R2D_LAYER_POOL_IDLE_FRAMES 180u /* release idle pooled textures unused for >= 180 frames */
 
 /* 128-byte per-instance GPU layout (8 x FLOAT4 vertex attributes). */
@@ -108,8 +110,8 @@ typedef struct LnvR2dYuvInst_ {
     float uv_y_clamp[4];   /* (min_u, min_v, max_u, max_v) 0.5-texel inset luma clamp */
     float uv_c[4];         /* (cu0, cv0, cu1, cv1) visible crop in chroma plane UV */
     float uv_c_clamp[4];   /* (min_cu, min_cv, max_cu, max_cv) 0.5-texel inset chroma clamp */
-    float tint[4];         /* premultiplied tint * opacity */
-    float meta[4];         /* (quad_pad_x, quad_pad_y, packed_cfg, clip_index) */
+    float tint[4];         /* premultiplied tint * opacity; HDR: (0xRRGGBB, a * opacity, brightest of the target, its white), nits */
+    float meta[4];         /* (quad_pad_x, quad_pad_y, packed_cfg, clip_index + 256 * brightest nits of HDR content) */
 } LnvR2dYuvInst_;
 
 /* Display list item kind. */
@@ -222,10 +224,39 @@ typedef struct LnvR2dFilterStep_ {
             float threshold, knee;
             int32_t grid_x, grid_y;   /* where the cells begin, so that light moves with its layer */
         } bloom;
+        const struct LnvR2dFilterCustom_ *custom;   /* in the frame arena */
     } p;
     LnvR2dBox_ extent;         /* everything the input can cover */
     LnvR2dBox_ need;           /* the part of the result that is visible or read by later steps */
 } LnvR2dFilterStep_;
+
+/* LNV_FILTER_CUSTOM in pixels of the target. `radius_x`, `radius_y` of the step are the outset, `sigma_x`, `sigma_y` the blur. */
+struct LnvR2dCustomHooks_;     /* filter_internal.h */
+typedef struct LnvR2dFilterCustom_ {
+    const struct LnvR2dCustomHooks_ *hooks;
+    const LnvFilterEffect *effect;
+    uint64_t tex_id;           /* 0 = none */
+    bool whole;
+    float to_px[6];            /* x = v[0] * pos.x + v[1] * pos.y + v[2], y with the other three */
+    float to_pos[6];
+    float unit;                /* pixels per DIP */
+    float rect[4];             /* of the layer or control, in its own coordinates */
+    float params[16];
+} LnvR2dFilterCustom_;
+
+/* LnvFilterEffect::internal of the effects in src/render2d/effects. */
+typedef struct LnvR2dEffectInfo_ {
+    uint32_t strengths;        /* if so many of the first `params` are all 0, nothing changes: the step is left out */
+    float blur[4];             /* blur[0] > 0: every pass has its own lnv_blurred(), with this share of LnvFilterCustom::blur */
+} LnvR2dEffectInfo_;
+
+/* An LnvFilterEffect that has been drawn with. */
+typedef struct LnvR2dEffectRec_ {
+    const LnvFilterEffect *effect;
+    LnvGpuShader ps;
+    LnvGpuPipeline pipelines[LNV_R2D_TARGET_FMT_COUNT];
+    bool refused;              /* the driver does not take the shader: not tried again in every frame */
+} LnvR2dEffectRec_;
 
 typedef struct LnvR2dFilterChain_ {
     uint32_t count;
@@ -256,6 +287,7 @@ typedef uint32_t LnvR2dFilterShader_;
 #define LNV_R2D_FILTER_PS_OUTLINE 10u
 #define LNV_R2D_FILTER_PS_BLOOM 11u
 #define LNV_R2D_FILTER_PS_COUNT 12u
+#define LNV_R2D_FILTER_PS_EFFECT 12u   /* the one that LnvR2dFilterDraw_::custom names */
 
 typedef struct LnvR2dFilterRows_ {
     float v[11][4];
@@ -297,6 +329,7 @@ typedef struct LnvR2dGlassParams_ {
 /* What a filter pass runs; arena-allocated, referenced by LnvR2dPass_::filter. */
 typedef struct LnvR2dFilterDraw_ {
     LnvR2dFilterShader_ shader;
+    const LnvR2dFilterCustom_ *custom;   /* of LNV_R2D_FILTER_PS_EFFECT */
     uint64_t tex0_id, tex1_id;
     LnvR2dFilterParams_ params;
     LnvGpuPipeline pipeline;   /* the rest is filled in by lnv_r2d_filter_prepare_ */
@@ -345,10 +378,23 @@ typedef struct LnvR2dGradEntry_ {
     uint64_t hash;
     uint64_t last_pass_seq;
     uint32_t spread;
-    uint32_t stop_count;
-    LnvGradientStop stops[LNV_CANVAS_MAX_GRADIENT_STOPS];
-    bool occupied;
+    uint32_t key_size;         /* bytes of the stops in LnvR2dRamps_::keys; 0 = the row is empty */
+    uint32_t stride;           /* sizeof(LnvGradientStop) or sizeof(LnvWideStop) */
+    float headroom;            /* wide stops: that of the canvas; what is brighter is stored as bright as this */
+    float light;               /* the brightest stop, for LnvRender2D::light */
 } LnvR2dGradEntry_;
+
+/* The colours of gradients, one row each: 256 texels, 8 bits each, or half floats for LNV_GPU_ENCODING_EXTENDED_SRGB. */
+typedef struct LnvR2dRamps_ {
+    uint8_t *pixels;           /* the one allocation; the others point into it */
+    LnvR2dGradEntry_ *entries;
+    uint8_t *keys;             /* the stops as they were given */
+    uint32_t *slots;           /* power-of-two open-addressing index (>= 2 * grad_capacity) */
+    size_t bytes;
+    LnvGpuTexture tex;
+    uint32_t used, dirty_lo, dirty_hi;
+    uint32_t pitch;            /* of a row of `pixels`; 0 = not created yet */
+} LnvR2dRamps_;
 
 /* ---- Atlas & Image management (T2-R2D-01 PR 2, RFC-0007 §5) ---------------------------------- */
 
@@ -389,6 +435,10 @@ typedef struct LnvR2dAtlasPool_ {
     uint32_t layers_used;
 } LnvR2dAtlasPool_;
 
+struct LnvR2dImageRec_;
+typedef void (*LnvR2dDrawHdrFn_)(LnvCanvas *c, const struct LnvR2dImageRec_ *rec, LnvRect sr, LnvRect dst, LnvColor8 tint,
+                                 LnvCanvasSampling sampling);
+
 typedef struct LnvR2dImageRec_ {
     uint32_t width, height;
     LnvRender2DImageFormat format;
@@ -398,8 +448,15 @@ typedef struct LnvR2dImageRec_ {
     uint16_t layer_idx;
     uint16_t atlas_x, atlas_y;   /* top-left of (w+2) x (h+2) slot including 1-px border */
     uint64_t last_used_frame;
+    float max_light;             /* with draw_hdr: its brightest pixel, in times white */
+    LnvR2dDrawHdrFn_ draw_hdr;   /* from lnv_render2d_image_create_hdr; programs without it are linked without image_hdr.c */
+    LnvDrawing *drawing;         /* from lnv_render2d_image_from_drawing: all it shows, and one reference; no pixels, no texture */
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR2dImageRec_;
+
+/* yuv.c: what lnv_canvas_draw_yuv and a picture with draw_hdr have in common. place: false if the quad is less than a pixel. */
+bool lnv_r2d_yuv_place_(const LnvCanvas *c, LnvRect dst, LnvR2dYuvInst_ *yinst, bool *out_axis_aligned);
+void lnv_r2d_yuv_push_(LnvCanvas *c, const LnvR2dYuvInst_ *yinst, uint64_t tex0, uint64_t tex1, uint64_t tex2, const char *fn);
 
 typedef struct LnvR2dPendingUpload_ {
     uint64_t image_id;
@@ -491,7 +548,8 @@ typedef struct LnvR2dStackEntry_ {
             LnvCanvasBlend composite_blend;
             LnvR2dFilterChain_ *filters; /* arena-allocated; NULL = none */
             LnvR2dComposite_ composite;  /* NULL = as an image with `composite_blend` */
-            void (*pop)(LnvCanvas *c);   /* does all of lnv_canvas_pop, for edge_fade.c; NULL = as usual */
+            const void *data;            /* of `composite`: arena-allocated */
+            void (*pop)(LnvCanvas *c);   /* does all of lnv_canvas_pop, for edge_fade.c and warp.c; NULL = as usual */
             LnvRect fade_rect;
             LnvInsets fade;
         } layer;
@@ -512,6 +570,11 @@ struct LnvCanvas {
     LnvColor8 clear_color;
     float content_scale;
     int64_t time_ns;
+    bool extended;             /* LNV_GPU_ENCODING_EXTENDED_SRGB: RGBA16_FLOAT is not linear */
+    float white_nits;          /* > 0 */
+    float headroom;            /* >= 1 */
+    LnvColor8 current;         /* lnv_r2d_canvas_set_current_ */
+    const LnvPaint *ink;       /* while text with a wide colour is drawn: LNV_PAINT_SOLID | LNV_PAINT_WIDE; NULL = the colour of the run */
 
     LnvResult error;           /* nothing is drawn, and later calls are ignored: no memory, no device, a stack that does not fit */
     LnvResult first_error;     /* also those that only cost one command */
@@ -545,6 +608,7 @@ struct LnvCanvas {
     float opacity;
     LnvCanvasBlend blend;
     bool snapping;
+    LnvRect filter_box;        /* for the next chain that is resolved: what its shaders take for the box of the layer; w <= 0: its bounds */
 
     uint32_t stack_depth;
     LnvR2dStackEntry_ stack[LNV_CANVAS_MAX_STACK_DEPTH + LNV_R2D_MAX_GUARDS];
@@ -579,11 +643,10 @@ struct LnvRender2D {
     LnvGpuShader path_vs;
     LnvGpuShader path_ps;
     LnvGpuShader custom_vs;
-    LnvGpuShader yuv_vs;
+    LnvGpuShader yuv_vs;                /* yuv.c: these two are created on first use */
     LnvGpuShader yuv_ps;
     LnvGpuSampler smp_linear;
     LnvGpuSampler smp_nearest;
-    LnvGpuTexture ramp_tex;
     LnvGpuTexture dummy_a8_arr;
     LnvGpuTexture dummy_rgba_arr;
     LnvGpuTexture dummy_rgba_2d;
@@ -595,24 +658,27 @@ struct LnvRender2D {
     LnvGpuPipeline yuv_pipelines[LNV_R2D_TARGET_FMT_COUNT][LNV_R2D_BLEND_STATE_COUNT];
     LnvR2dShaderRec_ backdrop_shader;   /* created on first use */
     LnvR2dShaderRec_ glass_shader;      /* created on first use */
+    LnvResult (*yuv_pipeline)(LnvRender2D *r, LnvGpuFormat fmt, LnvCanvasBlend blend, LnvGpuPipeline *out_pipe);   /* set by the first
+                                           video that is recorded; programs without one are linked without yuv.c */
     struct LnvR2dFx_ *fx;               /* fx.c: created on first use */
+    struct LnvR2dKept_ *kept;           /* kept.c: created on first use */
+    struct LnvR2dOutput_ *output;       /* output.c: created on first use */
+    void (*output_destroy)(LnvRender2D *r);
     LnvGpuShader filter_vs;    /* layer filters: created on first use */
     LnvGpuShader filter_ps[LNV_R2D_FILTER_PS_COUNT];
     LnvGpuPipeline filter_pipelines[LNV_R2D_FILTER_PS_COUNT][LNV_R2D_TARGET_FMT_COUNT];
+    LnvR2dEffectRec_ *effects; /* of LNV_FILTER_CUSTOM; as many as the program has, they are static data */
+    uint32_t effect_count, effect_cap;
     bool bloom_8bit;           /* tests: as if the device could not draw into RGBA16_FLOAT */
+    bool keep_at_once;         /* tests: shapes are kept, and drawn from what is kept, from the first time on */
 
     /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */
     LnvHandleTable shaders;
     bool shaders_init;
 
     /* Gradient cache */
-    LnvR2dGradEntry_ *grad_entries;
-    uint32_t *grad_hash_slots; /* power-of-two open-addressing index (>= 2 * grad_capacity) */
+    LnvR2dRamps_ ramps[2];     /* [1]: canvases with LNV_GPU_ENCODING_EXTENDED_SRGB, created with their first gradient that needs a row */
     uint32_t grad_hash_cap;
-    uint32_t grad_used_slots;
-    uint8_t *ramp_pixels;      /* grad_capacity * 256 * 4 bytes */
-    uint32_t grad_dirty_lo;
-    uint32_t grad_dirty_hi;
     uint64_t pass_seq;         /* increments every lnv_render2d_begin */
     uint32_t pass_grad_used;
     bool dummy_dirty;
@@ -659,6 +725,11 @@ struct LnvRender2D {
     /* Active canvas state */
     bool canvas_open;
     struct LnvCanvas canvas;
+    float light;               /* the brightest drawn into targets with LNV_GPU_ENCODING_EXTENDED_SRGB, in times white;
+                                  lnv_r2d_take_light_ */
+#if defined(LNV_DEBUG)
+    uint64_t plain_target;     /* lnv_r2d_take_plain_ */
+#endif
 
     /* Per-pass glyph statistics (RFC-0007 §9, T2-R2D-03) */
     uint32_t pass_glyph_hits;
@@ -687,7 +758,10 @@ typedef struct LnvR2dTessMesh_ {
 
 /* Internal helpers shared between render2d.c, canvas.c, atlas.c and path.c */
 void *lnv_r2d_alloc_zero_(const LnvAllocator *alloc, size_t size, size_t align);
-bool lnv_r2d_target_is_linear_(LnvGpuFormat fmt);
+/* Are colours in passes of this format stored without the curve of sRGB? */
+bool lnv_r2d_is_linear_(const LnvCanvas *c, LnvGpuFormat fmt);
+/* Is a texture of this format, drawn on this canvas, already in what the target stores, and not to be converted? */
+bool lnv_r2d_is_stored_(const LnvCanvas *c, LnvGpuFormat target, LnvGpuFormat texture);
 LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 /* The same without a text: that of the first error is there already. */
 void lnv_r2d_canvas_note_(LnvCanvas *c, LnvResult err);
@@ -703,7 +777,22 @@ void lnv_r2d_push_end_(LnvCanvas *c, LnvR2dPushMark_ mark);
 bool lnv_r2d_is_news_(LnvRender2D *r, const char *text);
 void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...) LNV_PRINTF_FORMAT(3, 4);
 LnvResult lnv_r2d_grad_acquire_(LnvRender2D *r, const LnvPaint *paint, uint32_t *out_row);
+#define LNV_R2D_PAINT_KIND_(paint) ((paint)->kind & ~LNV_PAINT_WIDE)
+LNV_INLINE const LnvGradientStop *lnv_r2d_stop_(const LnvPaint *paint, uint32_t i)
+{
+    /* The first member of an LnvWideStop is an LnvGradientStop. */
+    return (paint->kind & LNV_PAINT_WIDE) != 0u ? &((const LnvWideStop *)(const void *)paint->stops)[i].stop : &paint->stops[i];
+}
+#define LNV_R2D_PAINT_ITSELF_ UINT32_MAX
+/* The colour of a paint, or of one of its stops, as the canvas stores it: sRGB-encoded, times alpha and `opacity`. LNV_PAINT_WIDE
+ * counts where the target can show it. */
+void lnv_r2d_paint_color_(LnvCanvas *c, const LnvPaint *paint, uint32_t stop, float opacity, float out[4]);
+/* What fills a letter or a line of text that has the colour `color`. */
+LnvPaint lnv_r2d_ink_(const LnvCanvas *c, LnvColor8 color);
+void lnv_r2d_canvas_ink_(LnvCanvas *c, const LnvPaint *ink);   /* for the Text of src/ui */
+uint16_t lnv_r2d_half_(float v);
 LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item);
+/* `verts` NULL: only the room for them; the caller fills r->path_verts from *out_first on. */
 LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *verts, uint32_t count, uint32_t *out_first);
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index);
 int lnv_r2d_target_format_index_(LnvGpuFormat fmt);
@@ -783,7 +872,103 @@ typedef uint32_t LnvR2dFxShader_;
 #define LNV_R2D_FX_BLEND 4u
 #define LNV_R2D_FX_BORDER 5u
 #define LNV_R2D_FX_CURVES 6u
-#define LNV_R2D_FX_SHADER_COUNT 7u
+#define LNV_R2D_FX_WARP 7u
+#define LNV_R2D_FX_SHADER_COUNT 8u
+
+/* ---- What is kept of shapes from one frame to the next (kept.c) ------------------------------- */
+
+#define LNV_R2D_KEPT_BYTES (8u << 20)
+#define LNV_R2D_SHEETS 4u
+
+typedef struct LnvR2dShapeKey_ {
+    uint64_t a, b;
+} LnvR2dShapeKey_;
+
+typedef enum LnvR2dShapeState_ {
+    LNV_R2D_SHAPE_NONE = 0,    /* the entry is free */
+    LNV_R2D_SHAPE_SEEN,        /* nothing is kept yet */
+    LNV_R2D_SHAPE_NEVER,       /* nor will be: it is too large, or there was no memory on the GPU */
+    LNV_R2D_SHAPE_SPRITE,      /* pixels in the atlas */
+    LNV_R2D_SHAPE_MESH,        /* triangles */
+    LNV_R2D_SHAPE_BUFFER       /* instances of a line (stroke.c) */
+} LnvR2dShapeState_;
+
+typedef struct LnvR2dKeptShape_ {
+    LnvR2dShapeKey_ key;
+    uint64_t frame;            /* that it came in last */
+    uint32_t next;             /* in its bucket, or of the free ones; + 1 */
+    uint8_t state;             /* LnvR2dShapeState_ */
+    uint8_t sheet;             /* SPRITE */
+    uint16_t x, y, w, h;       /* SPRITE: where it is in the atlas; around it is a pixel of nothing */
+    float left, top;           /* SPRITE: where it is drawn, from the whole pixels of the translation */
+    uint32_t count;            /* MESH: triangles, BUFFER: instances */
+    float box[4];              /* MESH, BUFFER */
+    void *mem;                 /* SPRITE, MESH */
+    size_t bytes;              /* of `mem` or `buffer` */
+    LnvGpuBuffer buffer;       /* BUFFER */
+    double total;              /* BUFFER */
+} LnvR2dKeptShape_;
+
+typedef struct LnvR2dSheet_ {
+    uint64_t frame;            /* that something of it was drawn in last */
+    uint32_t x, y, high;       /* where the next one goes, and how high its row is */
+} LnvR2dSheet_;
+
+typedef struct LnvR2dKept_ {
+    /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
+    void (*begin)(LnvRender2D *r);
+    void (*destroy)(LnvRender2D *r);
+    LnvR2dKeptShape_ *shapes;
+    uint32_t *buckets;         /* as many as entries; + 1 */
+    uint32_t cap, used, unused, live;
+    size_t bytes;
+    uint64_t device_gen;
+    uint64_t looked;           /* the last frame in which `begin` has looked at all of them; + 1 */
+    bool has_page, give_up;    /* a layer of the atlas; text needs it */
+    bool closed;               /* the sheet behind `sheet` is only waited for */
+    uint8_t page_array;
+    uint16_t page_layer;
+    uint32_t sheet;
+    uint64_t page_after;       /* the first frame in which a layer may be asked for again */
+    LnvR2dSheet_ sheets[LNV_R2D_SHEETS];
+} LnvR2dKept_;
+
+/* No padding: it is hashed and compared as bytes. */
+typedef struct LnvR2dShapeHead_ {
+    float m[6];                /* the translation without its whole pixels */
+    float width, miter;
+    uint32_t kind, verbs, points;
+} LnvR2dShapeHead_;
+
+typedef enum LnvR2dInk_ {
+    LNV_R2D_INK_FADES,         /* a gradient */
+    LNV_R2D_INK_COVERS,        /* one colour that hides what is below: it makes no difference how often it is drawn */
+    LNV_R2D_INK_THROUGH        /* one colour */
+} LnvR2dInk_;
+
+typedef struct LnvR2dKeep_ {
+    LnvR2dKeptShape_ *shape;   /* NULL: nothing can be kept. Only until the next path */
+    bool again;                /* it came in an earlier frame */
+    double at[2];              /* whole pixels */
+    LnvR2dShapeHead_ head;
+} LnvR2dKeep_;
+
+void lnv_r2d_key_add_(LnvR2dShapeKey_ *h, const void *data, size_t size);
+/* The entry of a key if there is one. Whoever draws it sets its frame. */
+LnvR2dKeptShape_ *lnv_r2d_kept_get_(LnvRender2D *r, const LnvR2dShapeKey_ *key);
+/* The entry of a key, a new one if there is none. *out_before: the frame that it came in before, 0 if it is new. NULL: no memory, or too
+ * many come in one frame. */
+LnvR2dKeptShape_ *lnv_r2d_kept_find_(LnvRender2D *r, const LnvR2dShapeKey_ *key, uint64_t *out_before);
+/* Afterwards the entry has `bytes`, and so does r->kept. */
+bool lnv_r2d_kept_fits_(const LnvRender2D *r, size_t bytes);
+/* True: out->shape has the pixels (SPRITE) or the triangles (MESH). */
+bool lnv_r2d_kept_path_(LnvRender2D *r, const LnvPathData *path, LnvFillRule rule, const LnvStroke *stroke, LnvR2dInk_ ink, const LnvMat3 *mp,
+                        LnvR2dKeep_ *out);
+void lnv_r2d_kept_mesh_(const LnvR2dKeep_ *k, LnvR2dTessMesh_ *out_mesh);   /* from the whole pixels k->at */
+/* lnv_canvas_fill_path. `triangles`: also a small one, for a caller that changes what has been recorded. */
+void lnv_r2d_fill_path_(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint, bool triangles);
+/* Keeps the path if it came in an earlier frame. True: draw what is kept now, it has pixels. False: draw the mesh, kept or not. */
+bool lnv_r2d_keep_path_(LnvRender2D *r, LnvR2dKeep_ *k, const LnvPathData *path, const LnvR2dTessMesh_ *mesh);
 
 typedef struct LnvR2dFx_ {
     /* Called by lnv_render2d_begin and lnv_render2d_destroy. */
@@ -798,10 +983,6 @@ typedef struct LnvR2dFx_ {
     uint32_t table_rows;
     uint32_t last_at, last_rows;
     float last[LNV_R2D_FX_MAX_ROWS][4];
-    /* Geometry of long paths that is kept (stroke.c). */
-    struct LnvR2dStrokeCache_ *cache;
-    void (*cache_begin)(LnvRender2D *r);
-    void (*cache_destroy)(LnvRender2D *r);
 } LnvR2dFx_;
 
 /* Everything below reports its errors on the canvas and then returns NULL or false. */
@@ -830,12 +1011,16 @@ bool lnv_r2d_check_stroke_(LnvCanvas *c, const LnvStroke *stroke, const char *fn
 bool lnv_r2d_check_path_(LnvCanvas *c, const LnvPathData *path, const char *fn);
 LnvCornerRadii lnv_r2d_clamp_radii_(LnvCornerRadii radii, float w, float h);
 void lnv_r2d_aa_margin_(const float xform_m[4], float pad_px, float *out_mx, float *out_my);
+LnvGpuBlendState lnv_r2d_blend_state_(LnvCanvasBlend blend);   /* render2d.c */
 
 /* Path tessellation (src/render2d/path.c) */
 #define LNV_R2D_MAX_PATH_TRIS 2097152u   /* of one path */
 LnvResult lnv_r2d_path_tessellate_fill_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule,
                                         const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                         LnvR2dTessMesh_ *out_mesh);
+/* With smooth edges, for just this place: `phys_from_dip` maps to whole pixels of the target, and the mesh must not be moved. Small and thin
+ * shapes are exact then. */
+LnvResult lnv_r2d_path_fill_here_(LnvArena *arena, const LnvPathData *path, LnvFillRule rule, const LnvMat3 *phys_from_dip, LnvR2dTessMesh_ *out_mesh);
 LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *path, const LnvStroke *stroke,
                                           const LnvMat3 *phys_from_dip, bool emit_aa_fringe,
                                           LnvR2dTessMesh_ *out_mesh);
@@ -861,7 +1046,13 @@ void lnv_r2d_atlas_destroy_(LnvRender2D *r);
 void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r);
 void lnv_r2d_atlas_flush_dedicated_destroys_(LnvRender2D *r);
 LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen);
-LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_bytes);
+/* `shapes`: only what lnv_r2d_atlas_send_shape_ has left. */
+LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, bool shapes, uint64_t *out_upload_bytes);
+/* A layer of the A8 atlas for kept.c, which looks after it alone. False if there is none to spare. */
+bool lnv_r2d_atlas_take_page_(LnvRender2D *r, uint8_t *out_arr, uint16_t *out_layer);
+void lnv_r2d_atlas_give_page_(LnvRender2D *r, uint8_t arr, uint16_t layer);
+/* Takes `pixels`, which r->alloc has allocated with an alignment of 16, also when it fails. They are sent at the end of the canvas. */
+LnvResult lnv_r2d_atlas_send_shape_(LnvRender2D *r, uint8_t arr, uint16_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *pixels, size_t bytes);
 LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint32_t fmt_idx, uint16_t rw, uint16_t rh,
                                           uint8_t *out_arr, uint16_t *out_layer,
                                           uint16_t *out_x, uint16_t *out_y, uint32_t *out_gen,
@@ -877,6 +1068,7 @@ LnvR2dImageRec_ *lnv_r2d_image_get_(LnvRender2D *r, LnvRender2DImage image);
 /* Canvas internal emitters shared with glyph.c (T2-R2D-03, T2-TEXT-02) */
 bool lnv_r2d_canvas_usable_(LnvCanvas *c);
 bool lnv_r2d_canvas_is_axis_aligned_positive_(const LnvMat3 *m);
+bool lnv_r2d_is_axis_aligned_any_(const LnvMat3 *m);
 bool lnv_r2d_canvas_push_clip_or_box_(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii);
 /* Whether something in `rect` can be seen: false if it is outside of the clip, which is taken as the box around it. */
 bool lnv_r2d_canvas_shows_(const LnvCanvas *c, LnvRect rect);

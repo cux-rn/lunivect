@@ -382,6 +382,7 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     const LnvUiTextCache_ *tc;
     const LnvUiPropEntry_ *p_dcol;
     LnvColor8 fg, dcol = lnv_color8(0u, 0u, 0u, 0u);
+    LnvPaint ink;
     LnvRect cr;
     if (st == NULL || n == NULL) return;
     tc = lnv_wb_text_shown_cache_(st);
@@ -393,15 +394,21 @@ static void lnv_wb_text_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvR
     if (p_dcol != NULL) {
         LnvValue v;
         (void)lnv_uiprop_eval_(self->ui, n, p_dcol, &v);
-        if (v.type == LNV_VALUE_COLOR) dcol = v.u.color;
+        dcol = lnv_uival_color8_(&v, dcol);
     }
     lnv_wb_text_draw_sel_(self->ui, n, canvas, cr);
+    if (self->ui->has_wide) {
+        LnvValue v;
+        (void)lnv_uiprop_eval_(self->ui, n, lnv_uireg_prop_by_id_(self->ui, LNV_PROP_FOREGROUND), &v);
+        if (v.type == LNV_VALUE_COLOR_WIDE && lnv_uidraw_value_to_paint_(&v, &ink)) lnv_r2d_canvas_ink_(canvas, &ink);
+    }
     if (st->cache.fitted) { /* laid out in this box: the lines are in their places, where lnv_uisem_drawn_rects_ says */
         lnv_w_text_cache_draw_dec_(self->ui, canvas, tc, lnv_vec2(cr.x, cr.y), cr, lnv_w_text_too_large_(self->ui, tc, cr),
                                    fg, dcol);
-        return;
+    } else {
+        lnv_w_text_cache_draw_in_dec_(self->ui, canvas, tc, cr, fg, dcol);
     }
-    lnv_w_text_cache_draw_in_dec_(self->ui, canvas, tc, cr, fg, dcol);
+    lnv_r2d_canvas_ink_(canvas, NULL);
 }
 
 static const LnvUiClassHooks_ lnv_hooks_text_ = {false, NULL, NULL, lnv_text_sel_cursor_cb_, NULL, NULL, NULL, NULL,
@@ -413,6 +420,7 @@ static const LnvWidgetCallbacks lnv_cb_text_ = {
     lnv_text_sel_event_cb_, NULL, lnv_text_sel_prop_changed_cb_, NULL,
     NULL, lnv_text_sel_sem_info_cb_, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 /* ==== Icon (vector glyph tinted by inherited foreground) ===================================== */

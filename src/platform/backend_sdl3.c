@@ -6,8 +6,9 @@
  * Coordinates: SDL's window coordinates are pixels on Windows and X11 and points on macOS; its
  * "display scale" is pixels per DIP and its "pixel density" pixels per window coordinate, so
  * window coordinates per DIP = display scale / pixel density.
- * Timestamps: SDL stamps events with SDL_GetTicksNS when it receives them; an offset measured at
- * start-up maps them onto lnv_time_now_ns (LNV_EVENT_TIME_RECEIVED).
+ * Timestamps: SDL stamps events with SDL_GetTicksNS when it receives them; how old an event is by
+ * that clock, taken from lnv_time_now_ns, is its time (LNV_EVENT_TIME_RECEIVED). The two clocks do
+ * not run at the same speed on Linux, so an offset measured once would not stay right (KI-2143).
  * File dialogs: SDL may call back on another thread, so the callback only packs the result and
  * posts it as an SDL event; the platform thread turns it into LNV_EVENT_FILE_DIALOG.
  */
@@ -24,6 +25,7 @@
 #  include <windowsx.h>
 #  include <commctrl.h>
 #  include <dwmapi.h>
+#  include "window_material_win32.h"
 #endif
 
 #include <SDL3/SDL.h>
@@ -80,7 +82,7 @@ typedef struct LnvSdlClipSnapshot_ LnvSdlClipSnapshot_;
 typedef struct LnvSdl_ {
     Uint32 wake_type;                  /* SDL event type posted by lnv_platform_wake */
     Uint32 dialog_type;                /* SDL event type carrying a dialog result */
-    int64_t clock_offset;              /* lnv_time_now_ns - SDL_GetTicksNS */
+    int64_t last_event_ns;             /* the time of the last event, on the clock of lnv_time_now_ns */
     SDL_Cursor *cursors[LNV_CURSOR_COUNT];
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
@@ -264,12 +266,8 @@ static LnvResult lnv_sdl_apply_size_limits_(LnvPlatform *p, LnvPlatformWindow *w
 
 static int64_t lnv_sdl_time_(LnvPlatform *p, Uint64 sdl_ns)
 {
-    return sdl_ns != 0 ? (int64_t)sdl_ns + lnv_sdl_(p)->clock_offset : lnv_time_now_ns();
-}
-
-static int64_t lnv_sdl_now_ns_(const LnvPlatform *p)
-{
-    return (int64_t)SDL_GetTicksNS() + lnv_sdl_const_(p)->clock_offset;
+    const int64_t sdl_now = (int64_t)SDL_GetTicksNS();   /* this one first: the event can only seem younger, not later than now */
+    return lnv_platform_event_time_(lnv_time_now_ns(), sdl_now, (int64_t)sdl_ns, &lnv_sdl_(p)->last_event_ns);
 }
 
 static int lnv_sdl_clamp_coord_i32_(double v)
@@ -600,7 +598,13 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
             (void)lnv_sdl_set_cursor(p, w, w->cursor); /* SDL's cursor is global: this window's again */
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE: ev.type = LNV_EVENT_WINDOW_POINTER_LEAVE; break;
-        case SDL_EVENT_WINDOW_FOCUS_GAINED: ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED; break;
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+            if (w->display_color_changed != NULL) w->display_color_changed(p, w);
+            return;
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            if (w->display_color_changed != NULL) w->display_color_changed(p, w);   /* the settings of Windows were in front */
+            ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+            break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: ev.type = LNV_EVENT_WINDOW_FOCUS_LOST; break;
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED: ev.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED; break;
         case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: ev.type = LNV_EVENT_WINDOW_ENTER_FULLSCREEN; break;
@@ -1182,6 +1186,16 @@ static LRESULT CALLBACK lnv_sdl_win32_subclass_proc_(HWND hwnd, UINT msg, WPARAM
             (void)FillRect(dc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
             return 1;
         }
+    }
+    if (sw != NULL && (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) && w->display_color_changed != NULL) {
+        LnvPlatform *p = w->platform;
+        w->display_color_changed(p, w);   /* HDR switched on or off, another profile, ... (RFC-0055) */
+        if (!lnv_platform_queue_empty_(p)) lnv_sdl_wake(p);
+    }
+    if (sw != NULL && msg == WM_SETTINGCHANGE && w->material != LNV_WINDOW_MATERIAL_NONE) {
+        LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);
+        lnv_win32_material_shade_(hwnd, w->material_dark);   /* SDL has just made it like the system is now (RFC-0054 §4) */
+        return lr;
     }
     if (sw != NULL && msg == WM_SIZING) {
         LRESULT lr = DefSubclassProc(hwnd, msg, wParam, lParam);   /* SDL may adjust the rectangle */
@@ -2672,6 +2686,8 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
         out->window_no_activate = win_drv;
         out->window_background = win_drv;
         out->resize_ahead = win_drv;
+        out->window_materials = win_drv ? lnv_win32_materials_() : 0u;
+        out->window_display_color = win_drv;
     }
 #endif
 }
@@ -2735,6 +2751,45 @@ static LnvResult lnv_sdl_window_set_background(LnvPlatform *p, LnvPlatformWindow
     LNV_UNUSED(color);
     return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                               "lnv_platform_window_set_background: not implemented on this platform yet (KI-301)");
+#endif
+}
+
+#if defined(_WIN32)
+/* A transparent window with CUSTOM_CHROME was made without a frame, and a window without one has no shadow, no round corners and
+ * no Snap Layouts. The size stays: WM_NCCALCSIZE gives the frame no room. */
+static void lnv_sdl_win32_give_frame_(LnvSdlWindow_ *sw)
+{
+    RECT r;
+    if (!sw->custom_chrome || (SDL_GetWindowFlags(sw->win) & SDL_WINDOW_BORDERLESS) == 0u) return;
+    if (!GetWindowRect(sw->hwnd, &r) || !SDL_SetWindowBordered(sw->win, true)) return;   /* it does without */
+    (void)SetWindowPos(sw->hwnd, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                       SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+#endif
+
+static LnvResult lnv_sdl_window_set_material(LnvPlatform *p, LnvPlatformWindow *w, LnvWindowMaterial material, bool dark)
+{
+#if defined(_WIN32)
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    LnvWin32MaterialFrame_ frame = LNV_WIN32_MATERIAL_FRAME_SYSTEM_;
+    int32_t hr;
+    if (sw == NULL || sw->hwnd == NULL || !IsWindow(sw->hwnd)) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_material: the window has no HWND");
+    }
+    if (sw->custom_chrome) {
+        frame = LNV_WIN32_MATERIAL_FRAME_OWN_;
+        lnv_sdl_win32_give_frame_(sw);
+    } else if ((w->flags & LNV_PLATFORM_WINDOW_BORDERLESS) != 0u) {
+        frame = LNV_WIN32_MATERIAL_FRAME_BARE_;
+    }
+    hr = lnv_win32_material_set_(sw->hwnd, frame, w->material, material, dark);
+    if (hr >= 0) return LNV_OK;
+    return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_window_set_material: the system has refused (0x%08lx)", (unsigned long)hr);
+#else
+    LNV_UNUSED(w);
+    LNV_UNUSED(material);
+    LNV_UNUSED(dark);
+    return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_material: not on this system");
 #endif
 }
 
@@ -3674,7 +3729,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_coord_frame,
     lnv_sdl_display_info_ex,
     lnv_sdl_update_text_input_area,
-    lnv_sdl_now_ns_,
+    NULL,   /* now_ns: events are on the clock of lnv_time_now_ns */
     lnv_sdl_clipboard_set_data,
     lnv_sdl_clipboard_get_data,
     lnv_sdl_clipboard_has_format,
@@ -3725,6 +3780,9 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_set_click_through,
     lnv_sdl_window_set_opacity,
     lnv_sdl_window_set_background,
+    lnv_sdl_window_set_material,
+    NULL,   /* window_display_color: window_color.c (Windows) */
+    NULL,   /* window_request_headroom: nothing to ask for on Windows */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -3786,7 +3844,6 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
 #endif
     s->wake_type = first;
     s->dialog_type = first + 1u;
-    s->clock_offset = lnv_time_now_ns() - (int64_t)SDL_GetTicksNS();
     s->pen_pressure = 1.0f;
     p->be = &lnv_sdl_iface_;
     p->be_state = s;

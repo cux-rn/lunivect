@@ -1,0 +1,17 @@
+{
+  "name": "Viewport3D",
+  "since": "0.6",
+  "stability": "experimental",
+  "category": "display",
+  "summary": "A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "graph" },
+  "properties": [
+    { "name": "controller", "type": "Enum", "default": "orbit", "values": ["none", "orbit", "panZoom"], "affects": ["semantics"], "bindable": true, "doc": "What a drag, the wheel, two fingers and the keys do with the camera. orbit: turn around what is looked at; panZoom: move and zoom only; none: the application moves the camera. Experimental." },
+    { "name": "renderMode", "type": "Enum", "default": "onDemand", "values": ["onDemand", "continuous"], "affects": ["render"], "bindable": true, "doc": "onDemand: the scene is drawn when something in it, the camera or the size has changed; continuous: in every frame while it is in view, for shaders that change with time. Experimental." },
+    { "name": "msaaSamples", "type": "Int32", "default": 4, "min": 0, "max": 8, "affects": ["render"], "bindable": true, "doc": "Samples for smooth edges: 1, 2, 4 or 8, or as many as the device can; 0: LnvR3dDesc.default_msaa_samples. Experimental." }
+  ],
+  "events": []
+}

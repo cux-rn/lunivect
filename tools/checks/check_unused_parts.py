@@ -5,7 +5,7 @@ Reads the link maps of two small programs (tests/unit/unused_parts_main.c for Co
 Render2D and, with all built-in widgets, for UI): one that uses nothing of these parts, and one that uses all of them. The second one proves that the names are
 found if they are there.
 
-    check_unused_parts.py [--of core|render2d|ui] --unused-map MAP --used-map MAP
+    check_unused_parts.py [--of core|render2d|ui|viewport3d|...] [--functions=1] --unused-map MAP --used-map MAP
 
 SPDX-License-Identifier: MIT
 """
@@ -43,8 +43,15 @@ RENDER2D_PARTS = {
     "particle homes from path": r"\b_?lnv_particle_homes_from_path\b",
     "particle homes from pixels": r"\b_?lnv_particle_homes_from_pixels\b",
     "particle homes from text": r"\b_?lnv_particle_homes_from_text\b",
+    "ready-made effects": r"\b_?lnv_(?:effect_[a-z_]+|filter_effect_fx_[a-z_]+)\b",
+    "bent layers": r"\b_?lnv_canvas_push_warp_layer\b",
     # The one that EffectText calls as well: a program may have it without the public function.
     "text with paints and outlines": r"\b_?lnv_(?:canvas_draw_text_layout_ex|r2d_draw_text_ex_)\b",
+    "pictures in half floats": r"\b_?lnv_render2d_image_create_hdr\b",
+    # VideoView is one of the built-in widgets, but draws nothing until lnv_video_view_set_frame gives it a frame.
+    "video": r"\b_?(?:lnv_canvas_draw_yuv|lnv_r2d_yuv_\w+|lnv_shader_render2d_yuv_\w+)\b",
+    # An image or an icon may be a drawing, and that alone does not bring in the code that plays one.
+    "drawings": r"\b_?(?:lnv_drawing_create|lnv_canvas_draw_drawing|lnv_render2d_image_from_drawing)\b",
     "pieces of a layout": r"\b_?lnv_text_layout_(?:piece|visit_pieces_)\w*",
 }
 # With all built-in widgets registered. They fade the edges of what scrolls.
@@ -52,22 +59,52 @@ UI_PARTS = {name: pattern for name, pattern in RENDER2D_PARTS.items() if name !=
 UI_PARTS["EffectText"] = r"\b_?lnv_ui_register_widget_effect_text\b"
 UI_PARTS["AnimatedImage"] = r"\b_?lnv_ui_register_widget_animated_image\b"
 UI_PARTS["ParticleView"] = r"\b_?lnv_ui_register_widget_particle_view\b"
+UI_PARTS["TiltView"] = r"\b_?lnv_ui_register_widget_tilt_view\b"
+UI_PARTS["MirrorView"] = r"\b_?lnv_ui_register_widget_mirror_view\b"
+UI_PARTS["GlassView"] = r"\b_?lnv_ui_register_widget_glass_view\b"
+UI_PARTS["state machines"] = r"\b_?lnv_(?:ui_enable_machines_|node_set_machine|uima_\w+|mchd_\w+)\b"
 IMAGE_PARTS = {
     "GIF codec": r"\b_?lnv_image_codec_gif\b",
     "WebP codec": r"\b_?lnv_image_codec_webp\b",
     "animation": r"\b_?lnv_image_animation_create\b",
     "main colors": r"\b_?lnv_image_main_colors\b",
+    "colors that files describe": r"\b_?lnv_image_(?:color_(?:srgb|wide|info)|icc_|decode_wide)\b",
 }
-ALL_PARTS = {"core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
+DRAWING_PARTS = {name: RENDER2D_PARTS[name] for name in ("styles of RFC-0029 section 5", "strokes with dashes", "fills with patterns",
+                                                         "blend modes with a shader", "ready-made effects")}
+DRAWING_FILLS_PARTS = {name: RENDER2D_PARTS[name] for name in ("strokes with dashes", "blend modes with a shader")}
+# A program with all built-in widgets and no 3D, and one that draws a scene without a user interface (RFC-0024 section 5).
+VIEWPORT3D_PARTS = {
+    "Viewport3D": r"\b_?lnv_(?:ui_register_widget_viewport3d|viewport3d_\w+)\b",
+    "Scene3D": r"\b_?lnv_s3d_\w+",
+    "Render3D": r"\b_?lnv_r3d_\w+",
+}
+VIEWPORT3D_CONTROL_PARTS = {"Viewport3D": VIEWPORT3D_PARTS["Viewport3D"], "the user interface": r"\b_?lnv_ui_(?:create|draw|register_\w+)\b"}
+# In a Debug build a file of the library is in the program as a whole or not at all, and these are called from a file that every program
+# has: only a build that leaves out single functions is without them (--functions=1). `prepare` is for classes that a program registers
+# itself, and for Viewport3D. The two halves of a layout are one file each as well: what a layout has only with a state machine goes
+# with lnv_layout_enable_machines, and what checks its text is not in a program with only compiled ones (RFC-0058 section 10).
+FUNCTION_PARTS = {
+    "ui": {"prepare": r"\b_?lnv_ui_prepare_use_\b"},
+    "layout": {
+        "state machines": r"\b_?lnv_(?:ui_enable_machines_|uima_\w+|mchd_\w+)\b",
+        "state machines in the text of a layout": r"\b_?(?:sema_parse_machine_|lnvl_sema_doc_push_mach\w+)\b",
+        "state machines in a compiled layout": r"\b_?lnvl_binary_machines_\b",
+    },
+    "layout_binary": {"the checker of layouts": r"\b_?(?:lnvl_sema_analyze_with_|sema_parse_(?:machine|typed_value|style_block)_|lnvl_bind_compile)\b"},
+}
+ALL_PARTS = {"layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
+             "drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 
 def in_program(map_text):
     """The map without the lists of why files were opened and what was thrown away (GNU ld), or of what was stripped (ld64), and
     without the text of strings, which ld64 lists as well, and which is part of their names in Windows (??_C@...): a message may name a
-    function that is not there."""
+    function that is not there. GNU ld calls the strings that several functions share by the name of one of them."""
     text = re.sub(r"\A.*^Memory Configuration$", "", map_text, flags=re.M | re.S)
     text = re.sub(r"^# Dead Stripped Symbols:.*", "", text, flags=re.M | re.S)
     text = re.sub(r"\?\?_C@\S+", "", text)
+    text = re.sub(r"^ \.rodata\.\S+\.str\d+\.\d+$", "", text, flags=re.M)
     return re.sub(r"^.*\] literal string: .*$", "", text, flags=re.M)
 
 
@@ -77,11 +114,12 @@ def check(unused, used, parts=None):
     for name, text in (("the program without them", unused), ("the program with them", used)):
         if not re.search(r"\b_?lnv_version\b", text):
             errors.append(f"{name}: lnv_version is not in the map; is this the right file?")
+    without, with_all = in_program(unused), in_program(used)     # a map has some 15 MB
     for part, pattern in parts.items():
-        found = re.search(pattern, in_program(unused))
+        found = re.search(pattern, without)
         if found:
             errors.append(f"{part}: '{found.group(0)}' is linked into a program that does not use it")
-        if not re.search(pattern, in_program(used)):
+        if not re.search(pattern, with_all):
             errors.append(f"{part}: not found in the program that uses it; the check cannot see it")
     return errors
 
@@ -89,14 +127,17 @@ def check(unused, used, parts=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--of", choices=sorted(ALL_PARTS), default="core")
+    ap.add_argument("--functions", type=int, choices=(0, 1), default=0, help="1: the build leaves out single functions")
     ap.add_argument("--unused-map", type=pathlib.Path, required=True)
     ap.add_argument("--used-map", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
-    parts = ALL_PARTS[a.of]
+    parts = {**ALL_PARTS[a.of], **(FUNCTION_PARTS.get(a.of, {}) if a.functions else {})}
     errors = check(a.unused_map.read_text(encoding="utf-8", errors="replace"), a.used_map.read_text(encoding="utf-8", errors="replace"), parts)
     for e in errors:
         print(f"check_unused_parts: {e}", file=sys.stderr)
-    if not errors:
+    if not errors and not parts:
+        print("check_unused_parts: this build does not leave out single functions, so there is nothing to see")
+    elif not errors:
         print(f"check_unused_parts: {len(parts)} parts stay out of a program that does not use them")
     return 1 if errors else 0
 

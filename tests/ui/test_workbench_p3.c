@@ -12,6 +12,7 @@
 #include "lnv_test.h"
 #include "../unit/test_synth_font.h"
 #include "lunivect/ui_workbench.h"
+#include "ui_gpu.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -3499,11 +3500,31 @@ static void test_rv429c_overflow_custom_focus_lost_reentrancy(void)
     }
 }
 
+static void wb3_draw_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui, LnvGpuTexture rt, int64_t t_ns)
+{
+    LnvRender2DTarget tgt;
+    LnvCanvas *cv = NULL;
+    if (lnv_gpu_begin_frame(dev, NULL) != LNV_OK) return;
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.size = (uint32_t)sizeof(tgt);
+    tgt.texture = rt;
+    tgt.load = LNV_GPU_LOAD_CLEAR;
+    tgt.content_scale = 1.0f;
+    tgt.time_ns = t_ns;
+    if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
+        LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
+        (void)lnv_render2d_end(r2d, cv, NULL);
+    }
+    (void)lnv_gpu_end_frame(dev);
+}
+
 /* rv429c 2.1 / mut #3: StatusBar indeterminate progress resumes animation after parent hide/collapse/detach. */
 static void test_rv429c_sb_parent_hide_restore_anim(void)
 {
-    int mode;
-    for (mode = 0; mode < 3; ++mode) {
+    int run;
+    for (run = 0; run < 6; ++run) {
+        const int mode = run % 3;
+        const bool bar = run >= 3;   /* the same for a ProgressBar (KI-2252) */
         Wb3Env_ e;
         LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
         LnvGpuDevice *dev = NULL;
@@ -3519,12 +3540,7 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         uint32_t wakes = 0u, k;
 
         LNV_REQUIRE(wb3_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) != LNV_OK) {
             wb3_env_destroy_(&e);
             continue;
@@ -3535,13 +3551,17 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC |
                                                         LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
         LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &parent) == LNV_OK);
-        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, bar ? LNV_WIDGET_PROGRESS_BAR : LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
         LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), parent));
         LNV_CHECK_OK(lnv_node_append(ui, parent, sb));
         memset(&sd, 0, sizeof(sd));
         sd.section_id = "p"; sd.kind = LNV_STATUS_SECTION_PROGRESS; sd.visible = true;
-        LNV_CHECK_OK(lnv_status_bar_set_sections(ui, sb, &sd, 1u));
-        LNV_CHECK_OK(lnv_status_bar_set_progress(ui, sb, "p", 0.0f, true, true));
+        if (bar) {
+            LNV_CHECK_OK(lnv_node_set_bool(ui, sb, LNV_PROP_INDETERMINATE, true));
+        } else {
+            LNV_CHECK_OK(lnv_status_bar_set_sections(ui, sb, &sd, 1u));
+            LNV_CHECK_OK(lnv_status_bar_set_progress(ui, sb, "p", 0.0f, true, true));
+        }
 
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td); td.width = 400u; td.height = 100u;
@@ -3551,21 +3571,10 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         fi.width = 400.0f; fi.height = 100.0f; fi.content_scale = 1.0f;
         /* Hide parent / collapse parent / detach parent and drain pending tick. */
         for (k = 0u; k < 2u; ++k) {
-            LnvRender2DTarget tgt;
-            LnvCanvas *cv = NULL;
             t_ns += 16 * LNV_NS_PER_MS; fi.time_ns = t_ns;
             LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
             LNV_CHECK_OK(lnv_ui_update(ui));
-            if (lnv_gpu_begin_frame(dev, NULL) == LNV_OK) {
-                memset(&tgt, 0, sizeof(tgt));
-                tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.load = LNV_GPU_LOAD_CLEAR;
-                tgt.content_scale = 1.0f; tgt.time_ns = t_ns;
-                if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
-                    LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
-                    (void)lnv_render2d_end(r2d, cv, NULL);
-                }
-                (void)lnv_gpu_end_frame(dev);
-            }
+            wb3_draw_(dev, r2d, ui, rt, t_ns);
             if (k == 0u) {
                 if (mode == 0) LNV_CHECK_OK(lnv_node_set_enum(ui, parent, LNV_PROP_VISIBILITY, 1u));
                 else if (mode == 1) LNV_CHECK_OK(lnv_node_set_enum(ui, parent, LNV_PROP_VISIBILITY, 2u));
@@ -3582,18 +3591,7 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
         t_ns += 16 * LNV_NS_PER_MS; fi.time_ns = t_ns;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
-        if (lnv_gpu_begin_frame(dev, NULL) == LNV_OK) {
-            LnvRender2DTarget tgt;
-            LnvCanvas *cv = NULL;
-            memset(&tgt, 0, sizeof(tgt));
-            tgt.size = (uint32_t)sizeof(tgt); tgt.texture = rt; tgt.load = LNV_GPU_LOAD_CLEAR;
-            tgt.content_scale = 1.0f; tgt.time_ns = t_ns;
-            if (lnv_render2d_begin(r2d, &tgt, &cv) == LNV_OK) {
-                LNV_CHECK_EQ_INT(lnv_ui_draw(ui, cv), LNV_OK);
-                (void)lnv_render2d_end(r2d, cv, NULL);
-            }
-            (void)lnv_gpu_end_frame(dev);
-        }
+        wb3_draw_(dev, r2d, ui, rt, t_ns);
         for (k = 0u; k < 20u; ++k) {
             int64_t dl = INT64_MAX;
             t_ns += 16 * LNV_NS_PER_MS;
@@ -3602,9 +3600,10 @@ static void test_rv429c_sb_parent_hide_restore_anim(void)
                 fi.time_ns = t_ns;
                 LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
                 LNV_CHECK_OK(lnv_ui_update(ui));
+                wb3_draw_(dev, r2d, ui, rt, t_ns);
             }
         }
-        LNV_CHECK(wakes >= 3u);
+        LNV_CHECK_EQ_U64(wakes, 20u);   /* every frame (KI-2253) */
 
         lnv_gpu_texture_destroy(dev, rt);
         lnv_ui_destroy(ui);
@@ -3877,12 +3876,7 @@ static void test_rv429c_missed_mutations(void)
             bmp[i * 4u + 0u] = 240u; bmp[i * 4u + 1u] = 20u; bmp[i * 4u + 2u] = 20u; bmp[i * 4u + 3u] = 255u;
         }
         LNV_REQUIRE(wb3_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) == LNV_OK) {
             LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
             ud.render2d = r2d;

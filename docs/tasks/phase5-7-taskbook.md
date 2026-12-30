@@ -421,18 +421,18 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **需负责人亲自做的部分**：无。
 - **尺寸**：M · **状态**：`not started`
 
-#### T6-VAL-01 `Viewport3D`、验证应用 `apps/model-viewer` 与 Phase 6 3D 性能基准
-- **范围**：`include/lunivect/ext/viewport3d.h`（新增）、`src/ext/viewport3d/`、`metadata/widgets/`、`apps/model-viewer/`（新增）、`benchmarks/`、`tools/bench/`、`reports/`、`docs/performance/01-budget.md`、`docs/validation/`
+#### T6-VAL-01 `Viewport3D`、例子 `examples/model-viewer` 与 Phase 6 3D 性能基准（2026-12-29 收窄，见 `RFC-0024` §5）
+- **范围**：`include/lunivect/ext/viewport3d.h`（新增）、`src/ext/viewport3d/`、`metadata/widgets/`、`examples/model-viewer/`（新增）、`benchmarks/`、`tools/bench/`、`reports/`、`docs/performance/01-budget.md`、`docs/validation/`
 - **依赖**：`T6-S3D-01`、`T5-UI-07`（DockSpace 内嵌验收；基础离屏合成可在 `T5-UI-07` 前启动）
 - **动工前必须通过的 RFC/ADR**：`RFC-0024`
 - **交付**：
-  - 实现 `Viewport3D` 扩展控件（离屏 HDR 渲染→色调映射→Render2D 合成，支持裁剪/圆角/透明度/尺寸变化 1 帧滞后防抖、轨道/第一人称/平移缩放三种相机控制器、后期可选 `direct` 模式）；
-  - 实现 `apps/model-viewer`（加载许可清晰的 Khronos glTF 示例模型子集，嵌入 DockSpace 面板支持拖拽缩放无闪烁与 UI 帧时间隔离）；
+  - 实现 `Viewport3D` 扩展控件（离屏 HDR 渲染→色调映射→Render2D 合成，场景没变就不画，轨道和平移缩放两种相机控制器）；
+  - 例子 `examples/model-viewer`（一个文件：拖一个 `.glb`/`.obj` 进去看）。不做 `apps/model-viewer`：不替用户做软件（负责人，2026-12-24、2026-12-26）；
   - 新增两项 3D 性能基准：**`B-R3D-MODEL`**（50 万三角形、100 实例化、1 级联阴影方向光，对齐 `03-renderer3d-scene3d.md` §6）与 **`B-R3D-VOXEL`**（合成方块世界场景，对齐 `docs/performance/01-budget.md` §5 草案）；产出本机 Release 匿名化实测报告并校准 `01-budget.md` §5 草案数字。
-- **DoD**：`apps/model-viewer` 在 CI 离屏冒烟与四后端 Golden 通过；`B-R3D-MODEL` 与 `B-R3D-VOXEL` 纳入 `bench.py` 且自测通过；DockSpace 内拖拽缩放无闪烁、3D 渲染不阻塞 UI。
-- **测试要求**：`Viewport3D` 交互/尺寸防抖/多视口共享测试、`model-viewer` 冒烟与四后端 Golden、基准报告 Schema 校验。
+- **DoD**：控件的四后端 Golden 通过，例子能编译；`B-R3D-MODEL` 与 `B-R3D-VOXEL` 纳入 `bench.py` 且自测通过；DockSpace 内拖拽缩放无闪烁。
+- **测试要求**：`Viewport3D` 交互/大小在变/多视口共享/场景先销毁测试与四后端 Golden、基准报告 Schema 校验。
 - **需负责人亲自做的部分**：① Khronos glTF 示例模型集与参考查看器人工目视对比；② R1 与 R2 设备上实测 `B-R3D-MODEL` 与 `B-R3D-VOXEL` 并审批预算定稿（并入 `TR-VAL-01`）。
-- **尺寸**：M · **状态**：`not started`
+- **尺寸**：M · **状态**：`implemented (untested on macOS, Android, iOS)`
 
 ---
 
@@ -643,7 +643,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **尺寸**：M · **状态**：`not started`
 
 #### TR-VAL-01 负责人全量实机与硬件验收（原 `T4S-VAL-01` 移入并扩面至 Phase 5–7）
-- **范围**：`apps/gallery/`、`apps/player-demo/`、`apps/rhythm/`、`apps/binary-viewer/`、`apps/model-viewer/`、外部 Opus 仓库（依 R-18）、`reports/`、`DECISIONS.md`、`KNOWN_ISSUES.md`
+- **范围**：`apps/gallery/`、`apps/player-demo/`、`apps/rhythm/`、`apps/binary-viewer/`、外部 Opus 仓库（依 R-18）、`reports/`、`DECISIONS.md`、`KNOWN_ISSUES.md`
 - **依赖**：`T5-VAL-01`、`T6-VAL-01`、`T7-COMPAT-01`（其中不依赖后续阶段的项目可提前分批执行）
 - **动工前必须通过的 RFC/ADR**：无
 - **交付**：逐项完成并书面归档全量实机/硬件验收（共 15 项）：
@@ -764,7 +764,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - [ ] `T4S-GPU-01` 全部定案项（B-01–B-10，含 B-07 方案 C 的 `LnvGpuCaps::size` 与 B-10 跨后端实测对齐）落地并刷新 ABI 基线；GPU 扩展（深度/模板、反向 Z、MSAA、Cube、`2D_ARRAY` 渲染目标、计算、间接绘制）在 D3D11/D3D12/Vulkan/Metal 四后端通过一致性测试；
 - [ ] D3D12 后端完成（含 DXIL 工具链、自动屏障、Flip Model、设备丢失恢复、R-13 嵌入契约 `gpu_d3d12.h` 与视频零拷贝），CI WARP 与本机硬件测试及四后端 Golden 通过，关闭开关时零链接；
 - [ ] `Render3D`（6a–6f）、`Scene3D`、`Lunivect::Ext::GltfImport`（`cgltf` + OBJ，含 `fuzz_gltf`/`fuzz_obj` CI 冒烟通过）与 `Viewport3D` 全部交付，关闭开关时零链接；
-- [ ] `apps/model-viewer` 与 3D 基准（`B-R3D-MODEL`、`B-R3D-VOXEL`）跑通，`01-budget.md` §5 3D 性能预算完成实测校准。
+- [ ] `examples/model-viewer` 与 3D 基准（`B-R3D-MODEL`、`B-R3D-VOXEL`）跑通，`01-budget.md` §5 3D 性能预算完成实测校准。
 
 ### Phase 7 DoD（`0.7`）
 - [ ] `ADR-0020` 与 `RFC-0025` 均为 `Accepted`；

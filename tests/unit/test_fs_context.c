@@ -8,6 +8,7 @@
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(_DEFAULT_SOURCE)
 #  define _DEFAULT_SOURCE 1   /* syscall */
 #endif
+#include "files_fixture.h"
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
@@ -111,13 +112,8 @@ static void test_path_normalize(void)
 
 static const char *write_temp_file(const char *name, const char *content, char *path_out, size_t cap)
 {
-    FILE *f;
     (void)snprintf(path_out, cap, "%s", name);
-    f = fopen(path_out, "wb");
-    if (f == NULL) return NULL;
-    (void)fwrite(content, 1, strlen(content), f);
-    fclose(f);
-    return path_out;
+    return lnv_fs_write_all(path_out, content, strlen(content), LNV_FS_REPLACE) == LNV_OK ? path_out : NULL;
 }
 
 static void test_read_all(void)
@@ -198,16 +194,18 @@ static void test_dir_opens_regular_files_only(void)
     (void)unlink(sock);
 
     (void)unlink(name);
-    LNV_REQUIRE(mkfifo(name, 0600) == 0);
-    other_end = open(name, O_RDWR | O_NONBLOCK);   /* so that a wrong open returns, and the test fails and does not hang */
-    LNV_CHECK(other_end >= 0);
-    r = dfs->open_read(dfs->user, name, &file);
-    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
-    LNV_CHECK(file == NULL);
-    if (r == LNV_OK) dfs->close(dfs->user, file);
-    if (other_end >= 0) (void)close(other_end);
-    if (r == LNV_ERR_NOT_FOUND) LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, name, &file), LNV_ERR_NOT_FOUND);
-    (void)unlink(name);
+    if (files_can_make_pipe(".")) {
+        LNV_REQUIRE(files_make_pipe(name));
+        other_end = open(name, O_RDWR | O_NONBLOCK);   /* so that a wrong open returns, and the test fails and does not hang */
+        LNV_CHECK(other_end >= 0);
+        r = dfs->open_read(dfs->user, name, &file);
+        LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+        LNV_CHECK(file == NULL);
+        if (r == LNV_OK) dfs->close(dfs->user, file);
+        if (other_end >= 0) (void)close(other_end);
+        if (r == LNV_ERR_NOT_FOUND) LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, name, &file), LNV_ERR_NOT_FOUND);
+        (void)unlink(name);
+    }
 #endif
     lnv_dir_file_system_destroy(dfs);
 }

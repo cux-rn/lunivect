@@ -32,6 +32,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Dock](Dock.md) | `8` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | [DockSpace](DockSpace.md) | `41` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles. |
 | [FontPicker](FontPicker.md) | `50` | `Control` | `lnv_ui_register_widget_font_picker` | `input` | `none` | A list of the fonts, each shown in its own letters, that can be searched by typing. No functions of its own. |
+| [GlassView](GlassView.md) | `57` | `Control` | `lnv_ui_register_widget_glass_view` | `layout` | `multiple` | A piece of liquid glass with its children on it, or a group in which pieces flow into each other. |
 | [Grid](Grid.md) | `9` | `Control` | `LNV_WIDGETS_LAYOUT` | `layout` | `multiple` | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
 | [Icon](Icon.md) | `10` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Vector or glyph icon rendered at a specified DIP size using the inherited foreground color. |
 | [Image](Image.md) | `11` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Displays a borrowed Render2D image with configurable fit mode and optional tint. |
@@ -39,6 +40,7 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Menu](Menu.md) | `28` | `Control` | `LNV_WIDGETS_EXTENDED` | `container` | `multiple` | Overlay menu container aligning MenuItem columns with keyboard navigation and cascading submenus. |
 | [MenuBar](MenuBar.md) | `45` | `Control` | `LNV_WIDGETS_PRO` | `container` | `none` | In-window menu bar bound to LnvMenuModel with mnemonics, AltGr safety, RTL mirroring, and submenu navigation. |
 | [MenuItem](MenuItem.md) | `29` | `Control` | `LNV_WIDGETS_EXTENDED` | `basic` | `none` | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
+| [MirrorView](MirrorView.md) | `56` | `Control` | `lnv_ui_register_widget_mirror_view` | `display` | `none` | Shows another control once more, as it looks now: a reflection or a thumbnail. |
 | [Panel](Panel.md) | `12` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | Styled single-child surface container with background, border, corner radius, and padding. |
 | [ProgressBar](ProgressBar.md) | `13` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Determinate or indeterminate linear progress indicator. |
 | [PropertyGrid](PropertyGrid.md) | `40` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing. |
@@ -59,11 +61,13 @@ A widget can be used after it has been registered: with its group (`lnv_ui_regis
 | [Text](Text.md) | `21` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `none` | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
 | [TextArea](TextArea.md) | `33` | `Control` | `LNV_WIDGETS_PRO` | `input` | `none` | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
 | [TextField](TextField.md) | `22` | `Control` | `LNV_WIDGETS_BASIC` | `input` | `none` | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
+| [TiltView](TiltView.md) | `55` | `Control` | `lnv_ui_register_widget_tilt_view` | `layout` | `multiple` | A card in perspective: its first child is the front and its second one the back. |
 | [Toast](Toast.md) | `35` | `Control` | `LNV_WIDGETS_PRO` | `display` | `none` | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
 | [ToolBar](ToolBar.md) | `43` | `Control` | `LNV_WIDGETS_PRO` | `container` | `multiple` | Command-bound toolbar with four display modes, custom items, roving keyboard focus, RTL mirroring, and overflow menu. |
 | [Tooltip](Tooltip.md) | `23` | `Control` | `LNV_WIDGETS_BASIC` | `display` | `single` | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
 | [TreeView](TreeView.md) | `39` | `Control` | `LNV_WIDGETS_PRO` | `advanced` | `none` | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | [VideoView](VideoView.md) | `32` | `Control` | `LNV_WIDGETS_EXTENDED` | `display` | `none` | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
+| [Viewport3D](Viewport3D.md) | `58` | `Control` | `lnv_ui_register_widget_viewport3d` | `display` | `none` | A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D). |
 | [Window](Window.md) | `24` | `Control` | `LNV_WIDGETS_BASIC` | `container` | `single` | Top-level window content host supporting title metadata and custom chrome framing. |
 | [AnimatedImage](AnimatedImage.md) | `53` | `Image` | `lnv_ui_register_widget_animated_image` | `display` | `none` | Displays an animated sequence of RGBA8 frames with fit, tint, speed, and reduced-motion support. |
 | [EffectText](EffectText.md) | `52` | `Text` | `lnv_ui_register_widget_effect_text` | `display` | `none` | Text with a gradient, an outline, letters that appear one after another, and a line that runs when it is too long. |

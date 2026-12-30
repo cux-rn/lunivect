@@ -201,7 +201,7 @@ static void test_media_subtitle_limits_and_truncation(void)
         size_t p = 0u;
         int i;
         LNV_REQUIRE(buf != NULL);
-        p += (size_t)snprintf(buf + p, cap - p, "1\n00:00:00,000 --> 00:00:02,000\n");
+        p = lnv_test_addf(buf, cap, p, "1\n00:00:00,000 --> 00:00:02,000\n");
         for (i = 0; i < 1600; ++i) { /* 1600 * 3 = 4800 bytes > 4096 */
             memcpy(buf + p, "\xE4\xB8\xAD", 3u);
             p += 3u;
@@ -225,12 +225,12 @@ static void test_media_subtitle_limits_and_truncation(void)
         size_t p = 0u;
         int i;
         LNV_REQUIRE(buf != NULL);
-        p += (size_t)snprintf(buf + p, cap - p, "1\n00:00:00,000 --> 00:00:05,000\n");
-        for (i = 0; i < 20; ++i) p += (size_t)snprintf(buf + p, cap - p, "<b>");
-        p += (size_t)snprintf(buf + p, cap - p, "Deep");
-        for (i = 0; i < 20; ++i) p += (size_t)snprintf(buf + p, cap - p, "</b>");
+        p = lnv_test_addf(buf, cap, p, "1\n00:00:00,000 --> 00:00:05,000\n");
+        for (i = 0; i < 20; ++i) p = lnv_test_addf(buf, cap, p, "<b>");
+        p = lnv_test_addf(buf, cap, p, "Deep");
+        for (i = 0; i < 20; ++i) p = lnv_test_addf(buf, cap, p, "</b>");
         for (i = 0; i < 70; ++i) {
-            p += (size_t)snprintf(buf + p, cap - p, "<i>x</i>y");
+            p = lnv_test_addf(buf, cap, p, "<i>x</i>y");
         }
         LNV_REQUIRE(lnv_media_subtitle_open_memory(ctx, buf, p, LNV_MEDIA_SUBTITLE_SRT, &tr) == LNV_OK);
         LNV_REQUIRE(lnv_media_subtitle_info(tr, &info) == LNV_OK);
@@ -252,9 +252,9 @@ static void test_media_subtitle_limits_and_truncation(void)
         size_t p = 0u;
         uint32_t i;
         LNV_REQUIRE(buf != NULL);
-        p += (size_t)snprintf(buf + p, cap - p, "WEBVTT\n\n");
+        p = lnv_test_addf(buf, cap, p, "WEBVTT\n\n");
         for (i = 0u; i < total; ++i) {
-            p += (size_t)snprintf(buf + p, cap - p, "00:00.0-->00:00.1\nx\n\n");
+            p = lnv_test_addf(buf, cap, p, "00:00.0-->00:00.1\nx\n\n");
         }
         LNV_REQUIRE(p <= LNV_MEDIA_MAX_SUBTITLE_FILE_BYTES);
         LNV_REQUIRE(lnv_media_subtitle_open_memory(ctx, buf, p, LNV_MEDIA_SUBTITLE_WEBVTT, &tr) == LNV_OK);

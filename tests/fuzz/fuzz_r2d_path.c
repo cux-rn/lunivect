@@ -164,6 +164,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 lnv_arena_destroy(&arena2);
             }
         }
+        lnv_arena_reset(&arena);
+        if (lnv_r2d_path_fill_here_(&arena, &path, rule, &mp, &m1) == LNV_OK) verify_mesh_invariants(&m1);   /* small ones by coverage */
     }
 
     lnv_arena_reset(&arena);

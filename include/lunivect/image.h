@@ -5,8 +5,9 @@
  * Input is untrusted: dimensions are checked against limits before any pixel memory is allocated,
  * every size computation is overflow-checked, and the decoder (Wuffs) is bounds-checked by
  * construction. Output is 8-bit RGBA, rows top to bottom; 16-bit files are reduced to 8 bits
- * (high byte), grey and palette images are expanded. Colour management (ICC profiles, gAMA, cHRM)
- * is not applied: the values are the file's, to be treated as sRGB.
+ * (high byte), grey and palette images are expanded. What a file says about its colours (ICC
+ * profiles, cICP, gAMA, cHRM) is applied only if `color` is set in the descriptor (RFC-0055);
+ * otherwise the values are the file's, to be treated as sRGB.
  *
  * Threading: every function may be called on any thread (decoding has no shared state); `ctx`
  * only provides the allocator and the calling thread's error message.
@@ -66,12 +67,17 @@ typedef struct LnvImageInfo {
     bool has_alpha;                   /* the file can carry transparency (alpha channel or tRNS) */
 } LnvImageInfo;
 
+/** What to do with the colours that a file describes (RFC-0055): lnv_image_color_srgb() or lnv_image_color_wide().
+ *  Static, never freed. @stability experimental */
+typedef struct LnvImageColorMode LnvImageColorMode;
+
 typedef struct LnvImageDecodeDesc {
     uint32_t size;                    /* = sizeof(LnvImageDecodeDesc) */
     LnvImageAlpha alpha;              /* alpha convention of the output */
     LnvImageLimits limits;
     const LnvImageCodec *const *codecs; /* optional extra codecs (up to 8); borrowed; @stability experimental */
     uint32_t codec_count;               /* number of entries in `codecs` (0..8); @stability experimental */
+    const LnvImageColorMode *color;     /* default NULL: the values of the file, to be treated as sRGB; @stability experimental */
 } LnvImageDecodeDesc;
 
 LNV_INLINE LnvImageDecodeDesc lnv_image_decode_desc_default(void)
@@ -84,6 +90,7 @@ LNV_INLINE LnvImageDecodeDesc lnv_image_decode_desc_default(void)
     d.limits.max_pixels = 0;
     d.codecs = NULL;
     d.codec_count = 0u;
+    d.color = NULL;
     return d;
 }
 
@@ -138,6 +145,122 @@ LNV_API void lnv_image_free(LnvImage *image);
  */
 LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);
 
+/* ---- Colours of a file (RFC-0055, experimental) --------------------------------------------- */
+
+/**
+ * Convert to sRGB what a file describes with an ICC profile (matrix and curves, or grey), cICP, or gAMA and cHRM. Colours that sRGB
+ * does not have are clipped; HDR (PQ, HLG) is tone mapped. A file that says nothing, or that it is sRGB, keeps every byte. A
+ * description that is broken, or a profile that has only lookup tables, does not stop the decoding: the values are taken as sRGB.
+ * @thread any-thread
+ * @ownership Returns a static singleton; never freed.
+ * @return For `color` in LnvImageDecodeDesc, LnvImageAnimationDesc and LnvImageProviderDesc. Never NULL.
+ * @stability experimental
+ */
+LNV_API const LnvImageColorMode *lnv_image_color_srgb(void);
+
+/**
+ * Keep all colours: half floats in extended sRGB for a file with colours outside of sRGB, with HDR, or with 16 bits per channel, and
+ * RGBA8 for the others. For lnv_image_decode_wide and LnvImageProviderDesc; needs a window (or a target) that shows such colours to
+ * make a difference, see lnv_window_color_auto.
+ * @thread any-thread
+ * @ownership Returns a static singleton; never freed.
+ * @return For `color` in LnvImageProviderDesc; lnv_image_decode and lnv_image_animation_create refuse it. Never NULL.
+ * @stability experimental
+ */
+LNV_API const LnvImageColorMode *lnv_image_color_wide(void);
+
+/** Where the description of the colours comes from. @stability experimental */
+typedef uint32_t LnvImageColorSource;
+#define LNV_IMAGE_COLOR_NONE 0u    /* the file says nothing: sRGB */
+#define LNV_IMAGE_COLOR_SRGB 1u    /* PNG sRGB, or a profile that is sRGB */
+#define LNV_IMAGE_COLOR_GAMMA 2u   /* PNG gAMA, cHRM */
+#define LNV_IMAGE_COLOR_ICC 3u
+#define LNV_IMAGE_COLOR_CICP 4u    /* PNG cICP, or the cicp tag of a profile */
+
+/** What a file says about its colours. @stability experimental */
+typedef struct LnvImageColorInfo {
+    uint32_t size;                    /* = sizeof(LnvImageColorInfo) */
+    LnvImageColorSource source;
+    bool ignored;                     /* there is a description, but it is broken, too large or of a kind that is not read: sRGB */
+    bool convert;                     /* the values are not sRGB */
+    bool wide;                        /* some colours of its space lie outside of sRGB */
+    bool hdr;                         /* PQ or HLG */
+    float max_nits;                   /* HDR: how bright the brightest pixel is, from PNG cLLI, else mDCV, else 1000; otherwise 0 */
+} LnvImageColorInfo;
+
+LNV_INLINE LnvImageColorInfo lnv_image_color_info_init(void)
+{
+    LnvImageColorInfo i;
+    i.size = (uint32_t)sizeof(LnvImageColorInfo);
+    i.source = LNV_IMAGE_COLOR_NONE;
+    i.ignored = false;
+    i.convert = false;
+    i.wide = false;
+    i.hdr = false;
+    i.max_nits = 0.0f;
+    return i;
+}
+
+/**
+ * Read what a PNG, JPEG or WebP file says about its colours. Does not decode, and does not check the rest of the file.
+ * @param out_info from lnv_image_color_info_init.
+ * @ownership Borrows `ctx` and `data`; writes caller-owned `*out_info`.
+ * @return LNV_OK (also for a file without a description, or with a broken one), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not an
+ *         image), LNV_ERR_OUT_OF_MEMORY.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_color_info(LnvContext *ctx, const void *data, size_t size, LnvImageColorInfo *out_info);
+
+/** How the pixels of a picture are stored. @stability experimental */
+typedef uint32_t LnvImagePixels;
+#define LNV_IMAGE_PIXELS_RGBA8 0u
+#define LNV_IMAGE_PIXELS_RGBA16F 1u   /* four half floats, extended sRGB: LNV_RENDER2D_IMAGE_RGBA16F */
+
+/** A picture with all its colours. Release with lnv_wide_image_free. @stability experimental */
+typedef struct LnvWideImage {
+    uint32_t size;                    /* = sizeof(LnvWideImage) */
+    uint32_t width, height;
+    uint32_t stride;                  /* bytes per row = width * 4 or width * 8 */
+    LnvImageAlpha alpha;
+    LnvImagePixels format;            /* RGBA16F only if the file has colours that need it, or 16 bits per channel */
+    float max_light;                  /* more than 1: make the image with lnv_render2d_image_create_hdr */
+    uint8_t *pixels;                  /* `stride * height` bytes, aligned to 16 */
+    size_t pixels_size;
+    const LnvAllocator *allocator;    /* the context's allocator, for lnv_wide_image_free */
+} LnvWideImage;
+
+LNV_INLINE LnvWideImage lnv_wide_image_init(void)
+{
+    LnvWideImage i;
+    i.size = (uint32_t)sizeof(LnvWideImage);
+    i.width = 0u;
+    i.height = 0u;
+    i.stride = 0u;
+    i.alpha = LNV_IMAGE_ALPHA_STRAIGHT;
+    i.format = LNV_IMAGE_PIXELS_RGBA8;
+    i.max_light = 1.0f;
+    i.pixels = NULL;
+    i.pixels_size = 0u;
+    i.allocator = NULL;
+    return i;
+}
+
+/**
+ * As lnv_image_decode with lnv_image_color_wide(), whatever `desc->color` says.
+ * @param desc NULL = defaults (straight alpha, default limits, PNG and JPEG only).
+ * @param out_image from lnv_wide_image_init; what it held is not freed.
+ * @return As lnv_image_decode. On failure `out_image` is as lnv_wide_image_init gives it.
+ * @ownership The caller owns `out_image->pixels`; release them with lnv_wide_image_free.
+ * @thread any-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc,
+                                        LnvWideImage *out_image);
+
+/** Release the pixels; the struct is then as from lnv_wide_image_init. Accepts NULL. @thread any-thread @ownership Consumes `image->pixels`. @return None. @stability experimental */
+LNV_API void lnv_wide_image_free(LnvWideImage *image);
+
 /* ---- Animated image decoding (RFC-0049 §3, experimental) ------------------------------------ */
 
 typedef struct LnvImageAnimation LnvImageAnimation;
@@ -152,6 +275,7 @@ typedef struct LnvImageAnimationDesc {
     LnvImageLimits limits;            /* 0: 4096 x 4096 */
     const LnvImageCodec *const *codecs; /* optional extra codecs (up to 8); borrowed */
     uint32_t codec_count;
+    const LnvImageColorMode *color;   /* default NULL, or lnv_image_color_srgb() */
 } LnvImageAnimationDesc;
 
 LNV_INLINE LnvImageAnimationDesc lnv_image_animation_desc_default(void)
@@ -164,6 +288,7 @@ LNV_INLINE LnvImageAnimationDesc lnv_image_animation_desc_default(void)
     d.limits.max_pixels = 0u;
     d.codecs = NULL;
     d.codec_count = 0u;
+    d.color = NULL;
     return d;
 }
 

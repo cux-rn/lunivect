@@ -1,0 +1,35 @@
+home, in a window: 1083 frames
+  input + update           P50    0.051  P95    0.080  P99    0.097  max    0.158 ms
+  record (ui, translate)   P50    0.305  P95    0.499  P99    0.577  max    0.686 ms
+  submit                   P50    0.104  P95    0.161  P99    0.197  max    0.297 ms
+  present                  P50    0.175  P95    0.377  P99    1.916  max    3.148 ms
+  wait for the display     P50    5.419  P95    5.682  P99    5.753  max    5.873 ms
+  from picture to picture  P50    6.077  P95    6.580  P99    7.784  max    9.155 ms
+table, in a window: 1095 frames
+  input + update           P50    0.173  P95    0.740  P99    0.844  max    1.466 ms
+  record (ui, translate)   P50    0.213  P95    0.339  P99    0.394  max    0.497 ms
+  submit                   P50    0.096  P95    0.151  P99    0.179  max    0.243 ms
+  present                  P50    0.166  P95    0.305  P99    2.100  max    2.881 ms
+  wait for the display     P50    5.339  P95    5.654  P99    5.741  max    5.915 ms
+  from picture to picture  P50    6.011  P95    6.924  P99    7.891  max    9.046 ms
+icons, in a window: 1083 frames
+  input + update           P50    0.075  P95    0.125  P99    0.175  max    0.343 ms
+  record (ui, translate)   P50    0.137  P95    0.268  P99    0.317  max    0.358 ms
+  submit                   P50    0.109  P95    0.194  P99    0.243  max    0.322 ms
+  present                  P50    0.149  P95    0.337  P99    2.019  max    2.710 ms
+  wait for the display     P50    5.566  P95    5.773  P99    5.847  max    5.945 ms
+  from picture to picture  P50    6.066  P95    6.513  P99    7.879  max    8.534 ms
+video, in a window: 1086 frames
+  input + update           P50    0.051  P95    0.101  P99    0.127  max    8.368 ms
+  record (ui, translate)   P50    0.028  P95    0.049  P99    0.058  max    0.096 ms
+  submit                   P50    0.090  P95    0.159  P99    0.202  max    0.413 ms
+  present                  P50    0.148  P95    0.322  P99    1.645  max    2.156 ms
+  wait for the display     P50    5.718  P95    5.893  P99    5.962  max   12.026 ms
+  from picture to picture  P50    6.064  P95    6.339  P99    7.552  max   14.412 ms
+view3d, in a window: 1084 frames
+  input + update           P50    0.044  P95    0.072  P99    0.094  max    0.138 ms
+  record (ui, translate)   P50    0.230  P95    0.349  P99    0.424  max    0.514 ms
+  submit                   P50    0.056  P95    0.087  P99    0.111  max    0.161 ms
+  present                  P50    0.198  P95    0.383  P99    2.701  max    2.973 ms
+  wait for the display     P50    5.527  P95    5.781  P99    5.846  max    6.094 ms
+  from picture to picture  P50    6.085  P95    6.444  P99    8.604  max    8.956 ms

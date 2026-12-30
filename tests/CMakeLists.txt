@@ -12,6 +12,9 @@ if(ANDROID)
     set(LNV_ANDROID_GOLDEN_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
     set(LNV_ANDROID_MEDIA_FIXTURES_DIR "/data/local/tmp/lunivect/assets/media_fixtures")
     set(LNV_ANDROID_LAYOUT_DEMO_DIR "/data/local/tmp/lunivect/assets/layout_demo")
+    set(LNV_ANDROID_IMAGE_TEST_DATA_DIR "/data/local/tmp/lunivect/assets/image_data")
+    set(LNV_ANDROID_TEST_INSPECT_REF_PATH "/data/local/tmp/lunivect/assets/inspect/all_widgets_ref.txt")
+    set(LNV_ANDROID_TEST_INSPECT_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
     set(LNV_ANDROID_LAYOUT_TEST_FONT_PATH "/data/local/tmp/lunivect/assets/fonts/IBMPlexSans-Regular.ttf")
 endif()
 
@@ -109,6 +112,7 @@ if(NOT ANDROID AND NOT IOS)
             target_compile_definitions(${prefix}_used PRIVATE LNV_TEST_USE_ALL_PARTS)
             add_test(NAME ${name}
                 COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_unused_parts.py" --of ${parts}
+                        "--functions=$<AND:$<BOOL:${LNV_DEAD_STRIP}>,$<NOT:$<CONFIG:Debug>>>"
                         --unused-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_unused.map"
                         --used-map "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_used.map")
             set_tests_properties(${name} PROPERTIES TIMEOUT 60 LABELS "unit")
@@ -123,11 +127,26 @@ if(NOT ANDROID AND NOT IOS)
                 target_compile_definitions(lnv_styles_unused PRIVATE LNV_TEST_WITH_TEXT)
                 target_compile_definitions(lnv_styles_used PRIVATE LNV_TEST_WITH_TEXT)
             endif()
+            # A drawing without dashes and masks does not bring in what draws them (RFC-0056).
+            lnv_add_parts_test(drawing.unused_parts lnv_drawing_parts render2d/unused_drawing_parts_main.c Lunivect::Render2D drawing)
+            lnv_add_parts_test(drawing.unused_strokes lnv_drawing_fills render2d/unused_drawing_parts_main.c Lunivect::Render2D drawing_fills)
+            target_compile_definitions(lnv_drawing_fills_unused PRIVATE LNV_TEST_USE_FILLS)
             if(TARGET Lunivect::UI AND TARGET Lunivect::Text)
                 lnv_add_parts_test(ui.unused_styles lnv_ui_styles render2d/unused_styles_main.c Lunivect::UI ui)
                 target_compile_definitions(lnv_ui_styles_unused PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
                 target_compile_definitions(lnv_ui_styles_used PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
             endif()
+        endif()
+        if(TARGET Lunivect::Ext::Viewport3D)
+            # 3D is not in a program with all built-in widgets, and the control is not in one that only draws a scene.
+            lnv_add_parts_test(ext.viewport3d.unused lnv_v3d_parts viewport3d/unused_viewport3d_main.c Lunivect::Ext::Viewport3D viewport3d)
+            lnv_add_parts_test(ext.viewport3d.unused_control lnv_v3d_scene viewport3d/unused_viewport3d_main.c Lunivect::Ext::Viewport3D viewport3d_control)
+            target_compile_definitions(lnv_v3d_scene_unused PRIVATE LNV_TEST_USE_SCENE)
+        endif()
+        if(TARGET Lunivect::Layout)
+            lnv_add_parts_test(layout.unused_machines lnv_lay_machines layout/unused_machines_main.c Lunivect::Layout layout)
+            lnv_add_parts_test(layout.unused_checker lnv_lay_binary layout/unused_machines_main.c Lunivect::Layout layout_binary)
+            target_compile_definitions(lnv_lay_binary_unused PRIVATE LNV_TEST_ONLY_BINARY)
         endif()
     endif()
 endif()
@@ -186,6 +205,9 @@ endif()
 if(TARGET Lunivect::Scene3D)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Scene3D)   # and scene3d.h
 endif()
+if(TARGET Lunivect::Ext::Viewport3D)
+    target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Ext::Viewport3D)   # and ext/viewport3d.h
+endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
@@ -243,6 +265,9 @@ if(TARGET Lunivect::GPU)
         if(LNV_ENABLE_IMAGE)
             target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_MODEL_IMPORT_HAS_IMAGE=1)
         endif()
+    endif()
+    if(TARGET Lunivect::Ext::Viewport3D)
+        target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_VIEWPORT3D=1)
     endif()
     if(TARGET Lunivect::Ext)
         target_compile_definitions(lnv_all_cpp_unity PRIVATE LNV_UNITY_EXT=1)
@@ -321,6 +346,12 @@ if(TARGET Lunivect::GPU)
         endif()
         list(APPEND _lnv_gpu_suites vulkan)
     endif()
+    if(WIN32 AND (LNV_GPU_D3D11 OR LNV_GPU_D3D12 OR LNV_GPU_VULKAN))
+        # Colour spaces of real swapchains on a window that is never shown (RFC-0055).
+        target_sources(lnv_gpu_tests PRIVATE gpu/test_swapchain_color.c)
+        target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_SWAPCHAIN_COLOR=1)
+        target_link_libraries(lnv_gpu_tests PRIVATE user32)
+    endif()
     if(LNV_GPU_METAL)
         target_sources(lnv_gpu_tests PRIVATE gpu/test_metal.m)
         target_compile_definitions(lnv_gpu_tests PRIVATE LNV_TEST_METAL=1)
@@ -340,13 +371,16 @@ if(TARGET Lunivect::GPU)
         target_include_directories(${target} PRIVATE unit)
         target_link_libraries(${target} PRIVATE ${library})
         if(TARGET Lunivect::Render2D)
-            target_sources(${target} PRIVATE golden/golden_render2d.c golden/golden_render2d_styles.c)
+            target_sources(${target} PRIVATE golden/golden_wide.c golden/golden_render2d.c golden/golden_render2d_styles.c golden/golden_render2d_effects.c
+                golden/golden_render2d_wide.c)
             target_compile_definitions(${target} PRIVATE LNV_GOLDEN_RENDER2D=1)
             if(TARGET Lunivect::Image)
                 target_compile_definitions(${target} PRIVATE LNV_HAS_IMAGE=1)
             endif()
             if(NOT library STREQUAL "Lunivect::Lunivect")
                 target_link_libraries(${target} PRIVATE Lunivect::Render2D)
+                target_include_directories(${target} PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
+                target_compile_definitions(${target} PRIVATE LNV_GOLDEN_HAS_RENDER2D_INTERNAL=1)
             endif()
         endif()
         if(TARGET Lunivect::UI)
@@ -379,6 +413,27 @@ if(TARGET Lunivect::GPU)
                 target_link_libraries(${target} PRIVATE Lunivect::Scene3D)
             endif()
         endif()
+        if(TARGET Lunivect::Ext::Viewport3D)
+            target_sources(${target} PRIVATE golden/golden_viewport3d.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_VIEWPORT3D=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Ext::Viewport3D)
+            endif()
+        endif()
+        if(TARGET Lunivect::Layout)
+            target_sources(${target} PRIVATE golden/golden_machine.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_MACHINE=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Layout)
+            endif()
+        endif()
+        if(TARGET Lunivect::Ext::Svg)
+            target_sources(${target} PRIVATE golden/golden_svg.c)
+            target_compile_definitions(${target} PRIVATE LNV_GOLDEN_SVG=1)
+            if(NOT library STREQUAL "Lunivect::Lunivect")
+                target_link_libraries(${target} PRIVATE Lunivect::Ext::Svg)
+            endif()
+        endif()
         if(TARGET Lunivect::Ext::ModelImport AND LNV_ENABLE_IMAGE)
             target_compile_definitions(${target} PRIVATE LNV_GOLDEN_MODEL_IMPORT=1)
             if(NOT library STREQUAL "Lunivect::Lunivect")
@@ -405,6 +460,7 @@ if(TARGET Lunivect::GPU)
         add_test(NAME ${test_prefix}golden.common COMMAND ${target} golden.compare_rule)
         set_tests_properties(${test_prefix}golden.common PROPERTIES TIMEOUT 60)
         set(_tests ${test_prefix}golden.common)
+        set(_wide OFF)
         foreach(_backend d3d11 d3d12 vulkan metal gles3)
             string(TOUPPER ${_backend} _upper)
             if(LNV_GPU_${_upper})
@@ -417,6 +473,17 @@ if(TARGET Lunivect::GPU)
                 if(TARGET Lunivect::UI)
                     add_test(NAME ${test_prefix}golden.${_backend}.ui COMMAND ${target} golden.${_backend}.ui_)
                     list(APPEND _entries ${test_prefix}golden.${_backend}.ui)
+                endif()
+                # The same scenes as in a window with wide colours (golden_wide.h). One backend is enough: what differs is in the
+                # shaders and in Render2D.
+                if(TARGET Lunivect::Render2D AND test_prefix STREQUAL "" AND NOT ANDROID AND NOT _wide)
+                    set(_wide ON)
+                    add_test(NAME golden.wide COMMAND ${target} golden.${_backend}.)
+                    set_tests_properties(golden.wide PROPERTIES ENVIRONMENT "LNV_GOLDEN_WIDE=1")
+                    # And as every frame but the first draws them in a window: small shapes from the atlas, others from kept triangles.
+                    add_test(NAME golden.kept COMMAND ${target} golden.${_backend}.)
+                    set_tests_properties(golden.kept PROPERTIES ENVIRONMENT "LNV_GOLDEN_KEPT=1")
+                    list(APPEND _entries golden.wide golden.kept)
                 endif()
                 set_tests_properties(${_entries} PROPERTIES TIMEOUT 600)
                 list(APPEND _tests ${_entries})
@@ -477,7 +544,7 @@ endif()
 function(lnv_add_render2d_tests target name suite labels)
     set(_prefix render2d.${suite})
     set(_entries ${name}_filters.${suite} ${name}_strokes.${suite} ${name}_fills.${suite} ${name}_blends.${suite} ${name}_random.${suite}
-        ${name}_together.${suite})
+        ${name}_together.${suite} ${name}_effects.${suite} ${name}_warp.${suite} ${name}_color.${suite} ${name}_drawing.${suite})
     add_test(NAME ${name}_filters.${suite} COMMAND ${target} ${_prefix}.filter)
     # RFC-0029 section 5
     add_test(NAME ${name}_strokes.${suite} COMMAND ${target} ${_prefix}.style_stroke ${_prefix}.style_curves)
@@ -485,9 +552,18 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_blends.${suite} COMMAND ${target} ${_prefix}.style_blend ${_prefix}.style_edge)
     add_test(NAME ${name}_random.${suite} COMMAND ${target} ${_prefix}.style_random)
     add_test(NAME ${name}_together.${suite} COMMAND ${target} ${_prefix}.style_together)
+    add_test(NAME ${name}_effects.${suite} COMMAND ${target} ${_prefix}.effects)   # RFC-0052
+    add_test(NAME ${name}_warp.${suite} COMMAND ${target} ${_prefix}.warp)   # RFC-0053
+    add_test(NAME ${name}_color.${suite} COMMAND ${target} ${_prefix}.color)   # RFC-0055
+    add_test(NAME ${name}_drawing.${suite} COMMAND ${target} ${_prefix}.drawing)   # RFC-0056
+    if(NOT name MATCHES "^amal") # looks into Render2D
+        add_test(NAME ${name}_kept.${suite} COMMAND ${target} ${_prefix}.kept)
+        list(APPEND _entries ${name}_kept.${suite})
+    endif()
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
              --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
+             --skip=${_prefix}.effects --skip=${_prefix}.warp --skip=${_prefix}.color --skip=${_prefix}.drawing --skip=${_prefix}.kept
              --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
@@ -514,9 +590,14 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_mesh.c
         render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
+        render2d/test_render2d_kept.c
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
         render2d/test_render2d_particles.c
+        render2d/test_render2d_effects.c
+        render2d/test_render2d_warp.c
+        render2d/test_render2d_color.c
+        render2d/test_drawing.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_render2d_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/render2d")
     target_compile_definitions(lnv_render2d_tests PRIVATE LNV_TEST_RENDER2D_INTERNAL=1)
@@ -525,6 +606,13 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     endif()
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_render2d_tests PRIVATE LNV_HAS_IMAGE=1)
+    endif()
+    if(NOT ANDROID)      # the files are not on the device
+        set(_lnv_drawing_corpus "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/drawing")
+        file(GLOB _lnv_drawing_files RELATIVE "${_lnv_drawing_corpus}" CONFIGURE_DEPENDS "${_lnv_drawing_corpus}/*.lnvd")
+        list(JOIN _lnv_drawing_files "," _lnv_drawing_files)
+        target_compile_definitions(lnv_render2d_tests PRIVATE
+            LNV_DRAWING_CORPUS_DIR="${_lnv_drawing_corpus}" LNV_DRAWING_CORPUS_FILES="${_lnv_drawing_files},")
     endif()
     target_link_libraries(lnv_render2d_tests PRIVATE Lunivect::Render2D)
     if(WIN32)
@@ -556,7 +644,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     lnv_apply_defaults(lnv_render2d_tests)
     add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
     set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
-    add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles.)
+    add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles. render2d.warp. render2d.color. render2d.drawing.)
     set_tests_properties(render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit")
     foreach(suite ${_lnv_r2d_suites})
         lnv_add_render2d_tests(lnv_render2d_tests render2d ${suite} "unit")
@@ -609,7 +697,7 @@ endif()
 if(TARGET Lunivect::Platform)
     add_executable(lnv_platform_tests platform/platform_main.c platform/test_platform_host.c platform/test_fs_watch.c
         platform/test_clip_formats.c platform/test_clip_offer.c
-        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c unit/files_fixture.c
+        platform/test_date_style.c platform/test_folders.c platform/test_trash.c platform/trash_faults.c platform/test_collate.c platform/test_hotkeys.c platform/test_window_material.c platform/test_window_color.c unit/files_fixture.c
         unit/lnv_test_runner.c unit/no_drag_win32.c)
     target_include_directories(lnv_platform_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/platform)
     target_link_libraries(lnv_platform_tests PRIVATE Lunivect::Platform)
@@ -649,6 +737,10 @@ if(TARGET Lunivect::Platform)
     set_tests_properties(platform.folders PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.trash COMMAND lnv_platform_tests platform.trash.)
     set_tests_properties(platform.trash PROPERTIES TIMEOUT 300 LABELS "unit")
+    add_test(NAME platform.window_material COMMAND lnv_platform_tests material.)
+    set_tests_properties(platform.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME platform.window_color COMMAND lnv_platform_tests color.)
+    set_tests_properties(platform.window_color PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME platform.collate COMMAND lnv_platform_tests platform.collate.)
     set_tests_properties(platform.collate PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME platform.hotkeys COMMAND lnv_platform_tests platform.hotkeys.)
@@ -662,11 +754,15 @@ endif()
 # ---- Image (T1-IMG-01) ----------------------------------------------------------------------
 # Decoded pixels against the reference decoder's hashes (tests/image/data, make_test_images.py).
 if(TARGET Lunivect::Image)
-    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_codecs.c image/test_image_anim.c
+    add_executable(lnv_image_tests image/image_main.c image/test_image.c image/test_image_codecs.c image/test_image_color.c image/test_image_anim.c
                    image/test_image_colors.c image/test_image_provider.c unit/lnv_test_runner.c)
     target_include_directories(lnv_image_tests PRIVATE unit)
     target_link_libraries(lnv_image_tests PRIVATE Lunivect::Image)
-    target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    if(ANDROID)
+        target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${LNV_ANDROID_IMAGE_TEST_DATA_DIR}")
+    else()
+        target_compile_definitions(lnv_image_tests PRIVATE LNV_IMAGE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_image_tests PRIVATE _CRT_SECURE_NO_WARNINGS)   # fopen
     else()
@@ -679,10 +775,16 @@ if(TARGET Lunivect::Image)
     set_tests_properties(image.codecs PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.anim COMMAND lnv_image_tests image_anim.)
     set_tests_properties(image.anim PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME image.color COMMAND lnv_image_tests image_color.)
+    set_tests_properties(image.color PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.colors COMMAND lnv_image_tests image_colors.)
     set_tests_properties(image.colors PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME image.provider COMMAND lnv_image_tests image_provider.)
     set_tests_properties(image.provider PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(ANDROID)
+        set_property(TEST image.decode image.codecs image.anim image.color image.colors image.provider APPEND PROPERTY ENVIRONMENT
+            "LNV_IMAGE_TEST_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/image/data")
+    endif()
 endif()
 
 # ---- Animation (T2-ANIM-01, RFC-0010) -------------------------------------------------------
@@ -994,6 +1096,7 @@ if(TARGET Lunivect::LayoutSyntax)
     add_executable(lnv_layout_sema_tests
         layout/layout_sema_main.c
         layout/test_layout_sema.c
+        layout/test_layout_machine_sema.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_layout_sema_tests PRIVATE unit)
     target_link_libraries(lnv_layout_sema_tests PRIVATE Lunivect::LayoutSyntax)
@@ -1054,11 +1157,16 @@ if(TARGET Lunivect::Layout)
         layout/layout_runtime_main.c
         layout/test_layout_runtime.c
         layout/test_layout_param_binding.c
+        layout/test_layout_machine.c
         layout/test_layout_text.c
         layout/test_layout_widgets.c
         unit/lnv_test_runner.c)
-    target_include_directories(lnv_layout_runtime_tests PRIVATE unit)
+    target_include_directories(lnv_layout_runtime_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/layout/runtime)
     target_link_libraries(lnv_layout_runtime_tests PRIVATE Lunivect::Layout)
+    if(TARGET Lunivect::Inspect)
+        target_link_libraries(lnv_layout_runtime_tests PRIVATE Lunivect::Inspect)
+        target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_INSPECT=1)
+    endif()
     if(TARGET lnvl_widgets_json)   # what lnv_layout_schema_write_json writes, read by the tools
         target_link_libraries(lnv_layout_runtime_tests PRIVATE lnvl_widgets_json)
         target_compile_definitions(lnv_layout_runtime_tests PRIVATE LNV_TEST_WIDGETS_JSON=1)
@@ -1102,7 +1210,8 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c app/test_app_menu_bridge.c
-        app/test_app_drag.c app/test_app_menu_windows.c unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
+        app/test_app_drag.c app/test_app_menu_windows.c app/test_window_material.c app/test_window_color.c gpu/test_backend.c
+        unit/files_fixture.c unit/no_drag_win32.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)
@@ -1121,6 +1230,10 @@ if(TARGET Lunivect::App)
     set_tests_properties(app.oom PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME app.menu COMMAND lnv_app_tests app.menu.)
     set_tests_properties(app.menu PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.window_material COMMAND lnv_app_tests material.)   # no window
+    set_tests_properties(app.window_material PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.window_color COMMAND lnv_app_tests color.)   # no window
+    set_tests_properties(app.window_color PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME app.single_instance COMMAND lnv_app_tests app.single_instance_)
     set_tests_properties(app.single_instance PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
@@ -1166,6 +1279,12 @@ if(TARGET Lunivect::UI)
         ui/test_ui_effect_text.c
         ui/test_ui_animated_image.c
         ui/test_ui_particles.c
+        ui/test_ui_tilt.c
+        ui/test_ui_glass.c
+        ui/test_ui_machine.c
+        ui/test_ui_prepare.c
+        ui/test_ui_wide_color.c
+        ui/test_ui_drawing.c
         ui/test_ui_sticky.c
         ui/test_ui_edge_fade.c
         ui/test_ui_drag.c
@@ -1290,7 +1409,13 @@ if(TARGET Lunivect::UI)
     add_test(NAME ui.animated_image COMMAND lnv_ui_tests ui.animated_image.)
     set_tests_properties(ui.animated_image PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.particles COMMAND lnv_ui_tests ui.particles.)
-    set_tests_properties(ui.particles PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.tilt COMMAND lnv_ui_tests ui.tilt.)
+    add_test(NAME ui.glass COMMAND lnv_ui_tests ui.glass.)
+    add_test(NAME ui.wide_color COMMAND lnv_ui_tests ui.wide_color.)
+    add_test(NAME ui.prepare COMMAND lnv_ui_tests ui.prepare.)
+    add_test(NAME ui.move COMMAND lnv_ui_tests ui.move.)
+    add_test(NAME ui.machine COMMAND lnv_ui_tests ui.machine.)   # RFC-0058
+    set_tests_properties(ui.particles ui.tilt ui.glass ui.wide_color ui.prepare ui.move ui.machine PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.sticky COMMAND lnv_ui_tests ui.sticky.)
     set_tests_properties(ui.sticky PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.edge_fade COMMAND lnv_ui_tests ui.edge_fade.)
@@ -1422,6 +1547,84 @@ if(TARGET Lunivect::Ext::ModelImport)
     set_tests_properties(ext.model_import PROPERTIES TIMEOUT 120 LABELS "unit")
 endif()
 
+if(TARGET Lunivect::Ext::Viewport3D)
+    add_executable(lnv_viewport3d_tests
+        unit/lnv_test_runner.c
+        viewport3d/v3d_main.c
+        viewport3d/test_viewport3d.c)
+    target_include_directories(lnv_viewport3d_tests PRIVATE unit)
+    target_link_libraries(lnv_viewport3d_tests PRIVATE Lunivect::Ext::Viewport3D)
+    if(TARGET Lunivect::Layout)
+        target_link_libraries(lnv_viewport3d_tests PRIVATE Lunivect::Layout)
+        target_compile_definitions(lnv_viewport3d_tests PRIVATE LNV_TEST_HAS_LAYOUT=1)
+    endif()
+    if(WIN32)
+        target_compile_definitions(lnv_viewport3d_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_viewport3d_tests PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_viewport3d_tests)
+    add_test(NAME ext.viewport3d COMMAND lnv_viewport3d_tests ext.viewport3d.)
+    set_tests_properties(ext.viewport3d PROPERTIES TIMEOUT 120 LABELS "unit")
+endif()
+
+if(TARGET Lunivect::Ext::Svg)
+    add_executable(lnv_svg_tests
+        unit/lnv_test_runner.c
+        ext/svg_test_main.c
+        ext/test_svg.c
+        ext/test_svg_paint.c
+        ext/test_svg_files.c)
+    target_include_directories(lnv_svg_tests PRIVATE unit ext)
+    target_link_libraries(lnv_svg_tests PRIVATE Lunivect::Ext::Svg)
+    if(WIN32)
+        target_compile_definitions(lnv_svg_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(TARGET svgc OR LNV_SVGC)
+        set(_lnv_svg_files ../apps/gallery/svg/landscape.svg ../apps/gallery/svg/icons/star.svg ../apps/gallery/svg/icons/arrow-left.svg)
+        lnv_add_svg(lnv_svg_tests HEADER made_icons.h PREFIX made_ FILES ${_lnv_svg_files})
+        target_sources(lnv_svg_tests PRIVATE ext/test_svgc.c)
+        file(COPY ${_lnv_svg_files} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/svg-files")
+        target_compile_definitions(lnv_svg_tests PRIVATE LNV_TEST_SVGC=1 LNV_SVG_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/svg-files")
+        # What it makes is C++, too.
+        add_library(lnv_svgc_cpp STATIC)
+        lnv_add_svg(lnv_svgc_cpp HEADER cpp_icons.h PREFIX cpp_ CURRENT black FILES ${_lnv_svg_files})
+        set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/lnv_svg/lnv_svgc_cpp/cpp_icons.c" PROPERTIES LANGUAGE CXX)
+        target_link_libraries(lnv_svgc_cpp PRIVATE Lunivect::Render2D)
+        lnv_apply_defaults(lnv_svgc_cpp)
+    endif()
+    lnv_apply_defaults(lnv_svg_tests)
+    add_test(NAME ext.svg COMMAND lnv_svg_tests ext.svg.)
+    set_tests_properties(ext.svg PROPERTIES TIMEOUT 120 LABELS "unit")
+    # It reads what strangers have made: nothing in it can open a file, a connection or a program.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(MSVC)
+        get_filename_component(_lnv_link_dir "${CMAKE_LINKER}" DIRECTORY)
+        find_program(LNV_SYMBOL_TOOL dumpbin HINTS "${_lnv_link_dir}")
+    else()
+        set(LNV_SYMBOL_TOOL "${CMAKE_NM}")
+        if(CMAKE_C_COMPILER_AR MATCHES "gcc-ar")   # nm by itself sees nothing in the objects of -flto
+            string(REPLACE "gcc-ar" "gcc-nm" _lnv_gcc_nm "${CMAKE_C_COMPILER_AR}")
+            if(EXISTS "${_lnv_gcc_nm}")
+                set(LNV_SYMBOL_TOOL "${_lnv_gcc_nm}")
+            endif()
+        endif()
+    endif()
+    if(Python3_Interpreter_FOUND AND LNV_SYMBOL_TOOL AND NOT ANDROID AND NOT IOS)
+        add_test(NAME ext.svg.no_files COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/checks/check_svg_symbols.py"
+            --library $<TARGET_FILE:lunivect_ext_svg> --nm "${LNV_SYMBOL_TOOL}")
+        set_tests_properties(ext.svg.no_files PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
+endif()
+
+if(TARGET svgc AND NOT ANDROID AND NOT IOS)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME tools.svgc COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/ext/test_svgc.py" "$<TARGET_FILE:svgc>")
+        set_tests_properties(tools.svgc PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 if(TARGET Lunivect::Inspect)
     add_executable(lnv_inspect_tests
         inspect/inspect_main.c
@@ -1429,9 +1632,15 @@ if(TARGET Lunivect::Inspect)
         unit/lnv_test_runner.c)
     target_include_directories(lnv_inspect_tests PRIVATE unit)
     target_link_libraries(lnv_inspect_tests PRIVATE Lunivect::Inspect)
-    target_compile_definitions(lnv_inspect_tests PRIVATE
-        LNV_TEST_INSPECT_REF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/inspect/all_widgets_ref.txt"
-        LNV_TEST_INSPECT_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(ANDROID)
+        target_compile_definitions(lnv_inspect_tests PRIVATE
+            LNV_TEST_INSPECT_REF_PATH="${LNV_ANDROID_TEST_INSPECT_REF_PATH}"
+            LNV_TEST_INSPECT_FONT_PATH="${LNV_ANDROID_TEST_INSPECT_FONT_PATH}")
+    else()
+        target_compile_definitions(lnv_inspect_tests PRIVATE
+            LNV_TEST_INSPECT_REF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/inspect/all_widgets_ref.txt"
+            LNV_TEST_INSPECT_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    endif()
     if(WIN32)
         target_compile_definitions(lnv_inspect_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
@@ -1440,6 +1649,11 @@ if(TARGET Lunivect::Inspect)
     lnv_apply_defaults(lnv_inspect_tests)
     add_test(NAME inspect.snapshot COMMAND lnv_inspect_tests inspect.)
     set_tests_properties(inspect.snapshot PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(ANDROID)
+        set_property(TEST inspect.snapshot APPEND PROPERTY ENVIRONMENT
+            "LNV_TEST_INSPECT_REF_PATH=${CMAKE_CURRENT_SOURCE_DIR}/inspect/all_widgets_ref.txt"
+            "LNV_TEST_INSPECT_FONT_PATH=${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    endif()
 endif()
 
 if(TARGET Lunivect::UI)
@@ -1590,6 +1804,8 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_RENDER2D)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/render2d.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/drawing.h"
+                                     "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_effects.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/render2d_particles.h")
     endif()
     if(LNV_ENABLE_PLATFORM)
@@ -1630,6 +1846,7 @@ if(LNV_BUILD_SHARED)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_workbench.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_custom.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_drag.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_machine.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pickers.h")
     endif()
     if(LNV_ENABLE_INSPECT)
@@ -1649,6 +1866,12 @@ if(LNV_BUILD_SHARED)
     endif()
     if(LNV_ENABLE_MODEL_IMPORT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/model_import.h")
+    endif()
+    if(LNV_ENABLE_VIEWPORT3D)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/viewport3d.h")
+    endif()
+    if(LNV_ENABLE_SVG)
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ext/svg.h")
     endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
     if(WIN32)
@@ -1698,6 +1921,9 @@ if(TARGET Lunivect::Image)
     set(LNV_FUZZ_LIB_image_gif Lunivect::Image)
     set(LNV_FUZZ_LIB_image_webp Lunivect::Image)
     set(LNV_FUZZ_LIB_image_apng Lunivect::Image)
+    list(APPEND LNV_FUZZ_TARGETS image_color icc)   # T6-REF-01 (RFC-0055)
+    set(LNV_FUZZ_LIB_image_color Lunivect::Image)
+    set(LNV_FUZZ_LIB_icc Lunivect::Image)
 endif()
 if(TARGET Lunivect::Platform)
     list(APPEND LNV_FUZZ_TARGETS clipboard_bmp locale_tag single_instance_ipc fs_watch_queue user_dirs collate)  # T5-PLAT-01 / RFC-0032 / RFC-0035 / RFC-0039 / RFC-0042
@@ -1712,10 +1938,15 @@ if(TARGET Lunivect::Platform)
     set(LNV_FUZZ_LIB_collate Lunivect::Platform)
 endif()
 if(TARGET Lunivect::Render2D)
-    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes) # T2-R2D-02, T6-FX-03b, T6-FX-08
+    list(APPEND LNV_FUZZ_TARGETS r2d_path cube_lut particle_homes drawing) # T2-R2D-02, T6-FX-03b, T6-FX-08, T6-PAR-11
+    set(LNV_FUZZ_LIB_drawing Lunivect::Core)   # with a canvas of its own
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)
     set(LNV_FUZZ_LIB_cube_lut Lunivect::Render2D)
     set(LNV_FUZZ_LIB_particle_homes Lunivect::Render2D)
+endif()
+if(TARGET Lunivect::Ext::Svg)
+    list(APPEND LNV_FUZZ_TARGETS svg)                                       # T6-PAR-11
+    set(LNV_FUZZ_LIB_svg Lunivect::Ext::Svg)
 endif()
 if(TARGET Lunivect::Text)
     list(APPEND LNV_FUZZ_TARGETS font text_layout android_fonts_xml)       # T2-TEXT-01, T7-AND-01
@@ -1724,7 +1955,7 @@ if(TARGET Lunivect::Text)
     set(LNV_FUZZ_LIB_android_fonts_xml Lunivect::Text lnv_harfbuzz)
 endif()
 if(TARGET Lunivect::UI)
-    list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout keymap_json)   # T2-UI-02, T5-UI-05, T5-UI-07, T5-WB-01
+    list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout keymap_json machine)   # T2-UI-02, T5-UI-05, T5-UI-07, T5-WB-01, T6-PAR-10
     list(APPEND LNV_FUZZ_TARGETS drop_types ui_drop_input)   # T5-REF-01 (RFC-0040)
     set(LNV_FUZZ_LIB_drop_types Lunivect::UI)
     set(LNV_FUZZ_LIB_ui_drop_input Lunivect::UI)
@@ -1732,6 +1963,7 @@ if(TARGET Lunivect::UI)
     set(LNV_FUZZ_LIB_text_area Lunivect::UI)
     set(LNV_FUZZ_LIB_dock_layout Lunivect::UI)
     set(LNV_FUZZ_LIB_keymap_json Lunivect::UI)
+    set(LNV_FUZZ_LIB_machine Lunivect::UI)
 endif()
 if(TARGET Lunivect::Media)
     # T3-MED-01 (ADR-0015 §3, RFC-0013) + T4-MED-02 (ADR-0008, RFC-0019): audio, metadata & video container fuzzers.
@@ -1818,6 +2050,14 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.motion_page_smoke
              COMMAND lnv_gallery_tests app.gallery.motion_page_smoke)
     set_tests_properties(app.gallery.motion_page_smoke PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.motion_machines COMMAND lnv_gallery_tests app.gallery.motion_machines)
+    set_tests_properties(app.gallery.motion_machines PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.color_page COMMAND lnv_gallery_tests app.gallery.color_page)
+    set_tests_properties(app.gallery.color_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.svg_page COMMAND lnv_gallery_tests app.gallery.svg_page)
+    set_tests_properties(app.gallery.svg_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.3d_page COMMAND lnv_gallery_tests app.gallery.3d_page)
+    set_tests_properties(app.gallery.3d_page PROPERTIES TIMEOUT 120 LABELS "unit")
     if(TARGET Lunivect::App AND TARGET SDL3::SDL3-static)
         target_link_libraries(lnv_gallery_tests PRIVATE Lunivect::App)
         target_compile_definitions(lnv_gallery_tests PRIVATE LNV_GALLERY_HAS_APP=1)
@@ -1974,6 +2214,10 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
                 target_compile_definitions(${_gt} PRIVATE _CRT_SECURE_NO_WARNINGS)
             endif()
             lnv_apply_defaults(${_gt})
+            # icons.h and pictures.h of guide 03, 3.21
+            file(GLOB _lnv_guide_icons "${PROJECT_SOURCE_DIR}/apps/gallery/svg/icons/*.svg")
+            lnv_add_svg(${_gt} HEADER icons.h PREFIX app_icon_ FILES ${_lnv_guide_icons})
+            lnv_add_svg(${_gt} HEADER pictures.h PREFIX app_picture_ FILES "${PROJECT_SOURCE_DIR}/apps/gallery/svg/landscape.svg")
         endforeach()
     endif()
 endif()
@@ -2022,7 +2266,7 @@ foreach(t ${LNV_FUZZ_TARGETS})
     # Corpus replay (all compilers): regression test over the checked-in seed corpus.
     add_executable(lnv_fuzz_${t}_replay fuzz/fuzz_${t}.c fuzz/replay_main.c)
     target_link_libraries(lnv_fuzz_${t}_replay PRIVATE ${LNV_FUZZ_LIB_${t}})
-    if(t STREQUAL "r2d_path")
+    if(t STREQUAL "r2d_path" OR t STREQUAL "drawing")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
     elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc" OR t STREQUAL "user_dirs" OR t STREQUAL "collate")
         target_include_directories(lnv_fuzz_${t}_replay PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")
@@ -2052,7 +2296,7 @@ foreach(t ${LNV_FUZZ_TARGETS})
         endif()
         add_executable(lnv_fuzz_${t} fuzz/fuzz_${t}.c)
         target_link_libraries(lnv_fuzz_${t} PRIVATE ${LNV_FUZZ_LIB_${t}})
-        if(t STREQUAL "r2d_path")
+        if(t STREQUAL "r2d_path" OR t STREQUAL "drawing")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/render2d")
         elseif(t STREQUAL "locale_tag" OR t STREQUAL "single_instance_ipc" OR t STREQUAL "user_dirs" OR t STREQUAL "collate")
             target_include_directories(lnv_fuzz_${t} PRIVATE "${CMAKE_SOURCE_DIR}/src/platform")

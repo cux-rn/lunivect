@@ -1,0 +1,1 @@
+<svg xmlns='http://www.w3.org/2000/svg'><linearGradient id='l' x2='0' y2='1'><qtop stop-color='red'/>[stop offset='50%' stop-color='#0f08'filltop offset='1' stop-opacity='.2'/></linearGradient><radialGradient id='r' href='#l' gradientTransform='scale(2 1)' spreadMethod='reflect' fx='.3'/><rect width='93' height='40' rx='4' ry='6' fill='url(#l)' stroke='url(#r) blue'/></svg>

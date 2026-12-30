@@ -13,6 +13,7 @@ extern LnvGpuDevice *lnv_r3d_get_device_(const LnvRender3D *r3d);
 #ifdef __cplusplus
 }
 #endif
+extern void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch);
 
 LnvResult lnv_s3d_check_thread_(const LnvScene3D *scene)
 {
@@ -184,6 +185,7 @@ void lnv_s3d_mark_dirty_subtree_(LnvScene3D *scene, LnvS3dNode_ *root)
     uint32_t sp = 0u;
     uint64_t cur_id;
     if (root == NULL) return;
+    lnv_watch_tell_(scene->watching);
     scene->any_dirty = true;
     cur_id = root->self_id;
     while (cur_id != 0u || sp > 0u) {
@@ -371,6 +373,24 @@ static void s3d_update_subtree_depths_(LnvScene3D *scene, LnvS3dNode_ *root, uin
     }
 }
 
+/* A mesh, a material or an environment has changed, or the renderer goes before the scene, against the rule: the views let go then. */
+static void s3d_r3d_changed_(void *user)
+{
+    LnvScene3D *scene = (LnvScene3D *)user;
+    scene->r3d_watch.told = false;
+    lnv_watch_tell_(scene->watching);
+}
+
+static void s3d_r3d_gone_(void *user)
+{
+    lnv_watch_gone_(&((LnvScene3D *)user)->watching);
+}
+
+void lnv_s3d_watch_(LnvScene3D *scene, LnvWatch_ *watch)
+{
+    lnv_watch_add_(&scene->watching, watch);
+}
+
 /* ==== Public API ============================================================================== */
 
 LnvResult lnv_s3d_create(LnvRender3D *r3d, const LnvS3dDesc *desc, LnvScene3D **out_scene)
@@ -410,6 +430,10 @@ LnvResult lnv_s3d_create(LnvRender3D *r3d, const LnvS3dDesc *desc, LnvScene3D **
     scene->ctx = ctx;
     scene->allocator = a;
     scene->max_nodes = d.max_nodes != 0u ? d.max_nodes : LNV_S3D_MAX_NODES;
+    scene->r3d_watch.changed = s3d_r3d_changed_;
+    scene->r3d_watch.gone = s3d_r3d_gone_;
+    scene->r3d_watch.user = scene;
+    lnv_r3d_watch_(r3d, &scene->r3d_watch);
     init_cap = d.initial_nodes != 0u ? d.initial_nodes : 256u;
     if (init_cap > scene->max_nodes) init_cap = scene->max_nodes;
 
@@ -461,6 +485,8 @@ void lnv_s3d_destroy(LnvScene3D *scene)
     if (scene == NULL) return;
     ctx = scene->ctx;
     a = scene->allocator;
+    lnv_watch_gone_(&scene->watching);
+    lnv_watch_remove_(&scene->r3d_watch);
 
     cursor = 0u;
     while (lnv_handle_table_next(&scene->assets, &cursor, &h, &payload)) {
@@ -610,6 +636,7 @@ void lnv_s3d_node_destroy(LnvScene3D *scene, LnvS3dNode node)
         (void)lnv_handle_table_release(&scene->nodes, cur_id);
         cur_id = first_ch;
     }
+    lnv_watch_tell_(scene->watching);
 }
 
 LnvResult lnv_s3d_node_set_parent(LnvScene3D *scene, LnvS3dNode node, LnvS3dNode new_parent_or_zero)
@@ -678,6 +705,7 @@ LnvResult lnv_s3d_node_set_trs(LnvScene3D *scene, LnvS3dNode node, const LnvS3dT
     }
     n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, node.id);
     if (n == NULL) return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_node_set_trs: stale node");
+    if (memcmp(&n->trs, trs, sizeof(*trs)) == 0) return LNV_OK;
     n->trs = *trs;
     n->local_dirty = true;
     lnv_s3d_mark_dirty_subtree_(scene, n);
@@ -770,6 +798,7 @@ LnvResult lnv_s3d_node_set_mesh(LnvScene3D *scene, LnvS3dNode node, LnvR3dMesh m
             n->material_count = 0u;
         }
         n->mesh.id = 0u;
+        lnv_watch_tell_(scene->watching);
         return LNV_OK;
     }
 
@@ -798,6 +827,7 @@ LnvResult lnv_s3d_node_set_mesh(LnvScene3D *scene, LnvS3dNode node, LnvR3dMesh m
     n->mesh = mesh;
     n->submesh_materials = mats;
     n->material_count = material_count;
+    lnv_watch_tell_(scene->watching);
     return LNV_OK;
 }
 
@@ -814,6 +844,7 @@ LnvResult lnv_s3d_node_set_skin(LnvScene3D *scene, LnvS3dNode node, LnvS3dSkin s
         return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_node_set_skin: stale skin");
     }
     n->skin = skin_or_zero;
+    lnv_watch_tell_(scene->watching);
     return LNV_OK;
 }
 
@@ -844,8 +875,10 @@ LnvResult lnv_s3d_node_set_morph_weights(LnvScene3D *scene, LnvS3dNode node, con
     if (n == NULL) {
         return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_node_set_morph_weights: stale node");
     }
+    if (n->morph_count == count && (count == 0u || memcmp(n->morph_weights, weights, (size_t)count * sizeof(float)) == 0)) return LNV_OK;
     n->morph_count = count;
     if (count > 0u) memcpy(n->morph_weights, weights, (size_t)count * sizeof(float));
+    lnv_watch_tell_(scene->watching);
     return LNV_OK;
 }
 
@@ -860,6 +893,7 @@ LnvResult lnv_s3d_node_set_camera(LnvScene3D *scene, LnvS3dNode node, const LnvR
     if (n == NULL) return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_node_set_camera: stale node");
     if (camera_or_null == NULL) {
         n->has_camera = false;
+        lnv_watch_tell_(scene->watching);
         return LNV_OK;
     }
     if (camera_or_null->size < (uint32_t)sizeof(LnvR3dCamera)) {
@@ -867,6 +901,7 @@ LnvResult lnv_s3d_node_set_camera(LnvScene3D *scene, LnvS3dNode node, const LnvR
     }
     n->camera = *camera_or_null;
     n->has_camera = true;
+    lnv_watch_tell_(scene->watching);
     return LNV_OK;
 }
 
@@ -881,6 +916,7 @@ LnvResult lnv_s3d_node_set_light(LnvScene3D *scene, LnvS3dNode node, const LnvR3
     if (n == NULL) return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_node_set_light: stale node");
     if (light_or_null == NULL) {
         n->has_light = false;
+        lnv_watch_tell_(scene->watching);
         return LNV_OK;
     }
     if (light_or_null->size < (uint32_t)sizeof(LnvR3dLight)) {
@@ -888,6 +924,7 @@ LnvResult lnv_s3d_node_set_light(LnvScene3D *scene, LnvS3dNode node, const LnvR3
     }
     n->light = *light_or_null;
     n->has_light = true;
+    lnv_watch_tell_(scene->watching);
     return LNV_OK;
 }
 
@@ -970,6 +1007,7 @@ void lnv_s3d_skin_destroy(LnvScene3D *scene, LnvS3dSkin skin)
     if (sk == NULL) return;
     s3d_skin_free_payload_(scene, sk);
     (void)lnv_handle_table_release(&scene->skins, skin.id);
+    lnv_watch_tell_(scene->watching);
 }
 
 LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame)
@@ -1048,6 +1086,19 @@ LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame)
     return LNV_OK;
 }
 
+LnvResult lnv_s3d_camera_(LnvScene3D *scene, LnvS3dNode camera_node, LnvR3dCamera *out_camera)
+{
+    const LnvS3dNode_ *cn;
+    LnvMat4 inv_v;
+    LnvResult r = lnv_s3d_flush_transforms_(scene);
+    if (r != LNV_OK) return r;
+    cn = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, camera_node.id);
+    if (cn == NULL) return LNV_ERR_STALE_HANDLE;
+    *out_camera = cn->has_camera ? cn->camera : lnv_r3d_camera_init();
+    if (s3d_mat4_invert_(&cn->world_matrix, &inv_v)) out_camera->view = inv_v;
+    return LNV_OK;
+}
+
 LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNode camera_node_or_zero,
                          const LnvR3dCamera *override_camera, LnvGpuCommandBuffer *cmd)
 {
@@ -1063,15 +1114,9 @@ LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNo
     if (override_camera != NULL) {
         cam = *override_camera;
     } else if (camera_node_or_zero.id != 0u) {
-        const LnvS3dNode_ *cn = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, camera_node_or_zero.id);
-        LnvMat4 inv_v;
-        if (cn == NULL) {
-            return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_render: stale camera node");
-        }
-        cam = cn->has_camera ? cn->camera : lnv_r3d_camera_init();
-        if (s3d_mat4_invert_(&cn->world_matrix, &inv_v)) {
-            cam.view = inv_v;
-        }
+        r = lnv_s3d_camera_(scene, camera_node_or_zero, &cam);
+        if (r == LNV_ERR_STALE_HANDLE) return lnv_context_fail(scene->ctx, r, "lnv_s3d_render: stale camera node");
+        if (r != LNV_OK) return r;
     } else {
         return lnv_context_fail(scene->ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "lnv_s3d_render: requires camera_node_or_zero or override_camera");
@@ -1103,6 +1148,58 @@ LnvResult lnv_s3d_asset_root(const LnvScene3D *scene, LnvS3dAsset asset, LnvS3dN
     return LNV_OK;
 }
 
+/* Makes `acc` hold the mesh of `n` too. */
+static void s3d_grow_bounds_(const LnvScene3D *scene, const LnvS3dNode_ *n, LnvR3dBounds *acc, bool *any)
+{
+    LnvR3dBounds lb;
+    int c;
+    memset(&lb, 0, sizeof(lb));
+    if (n->mesh.id == 0u || lnv_r3d_mesh_bounds(scene->r3d, n->mesh, &lb) != LNV_OK) return;
+    for (c = 0; c < 8; ++c) {
+        LnvVec3 pt = lnv_vec3((c & 1) ? lb.max.x : lb.min.x,
+                              (c & 2) ? lb.max.y : lb.min.y,
+                              (c & 4) ? lb.max.z : lb.min.z);
+        LnvVec3 wp = s3d_transform_point_(&n->world_matrix, pt);
+        if (!*any) {
+            acc->min = wp;
+            acc->max = wp;
+            *any = true;
+        } else {
+            if (wp.x < acc->min.x) acc->min.x = wp.x;
+            if (wp.y < acc->min.y) acc->min.y = wp.y;
+            if (wp.z < acc->min.z) acc->min.z = wp.z;
+            if (wp.x > acc->max.x) acc->max.x = wp.x;
+            if (wp.y > acc->max.y) acc->max.y = wp.y;
+            if (wp.z > acc->max.z) acc->max.z = wp.z;
+        }
+    }
+}
+
+LnvResult lnv_s3d_bounds(LnvScene3D *scene, LnvR3dBounds *out_world_bounds)
+{
+    LnvR3dBounds acc;
+    bool any = false;
+    uint32_t cursor = 0u;
+    uint64_t h;
+    void *payload;
+    LnvResult r;
+
+    if (scene == NULL || out_world_bounds == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    memset(&acc, 0, sizeof(acc));
+    *out_world_bounds = acc;
+    r = lnv_s3d_check_thread_(scene);
+    if (r != LNV_OK) return r;
+    r = lnv_s3d_flush_transforms_(scene);
+    if (r != LNV_OK) return r;
+    while (lnv_handle_table_next(&scene->nodes, &cursor, &h, &payload)) {
+        const LnvS3dNode_ *n = (const LnvS3dNode_ *)payload;
+        if (n->effective_visible) s3d_grow_bounds_(scene, n, &acc, &any);
+    }
+    if (!any) return LNV_ERR_NOT_FOUND;
+    *out_world_bounds = acc;
+    return LNV_OK;
+}
+
 LnvResult lnv_s3d_asset_bounds(LnvScene3D *scene, LnvS3dAsset asset, LnvR3dBounds *out_world_bounds)
 {
     const LnvS3dAsset_ *as;
@@ -1122,29 +1219,7 @@ LnvResult lnv_s3d_asset_bounds(LnvScene3D *scene, LnvS3dAsset asset, LnvR3dBound
     memset(&acc, 0, sizeof(acc));
     for (i = 0u; i < as->node_count; ++i) {
         const LnvS3dNode_ *n = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, as->nodes[i].id);
-        LnvR3dBounds lb;
-        int c;
-        memset(&lb, 0, sizeof(lb));
-        if (n == NULL || n->mesh.id == 0u) continue;
-        if (lnv_r3d_mesh_bounds(scene->r3d, n->mesh, &lb) != LNV_OK) continue;
-        for (c = 0; c < 8; ++c) {
-            LnvVec3 pt = lnv_vec3((c & 1) ? lb.max.x : lb.min.x,
-                                  (c & 2) ? lb.max.y : lb.min.y,
-                                  (c & 4) ? lb.max.z : lb.min.z);
-            LnvVec3 wp = s3d_transform_point_(&n->world_matrix, pt);
-            if (!any) {
-                acc.min = wp;
-                acc.max = wp;
-                any = true;
-            } else {
-                if (wp.x < acc.min.x) acc.min.x = wp.x;
-                if (wp.y < acc.min.y) acc.min.y = wp.y;
-                if (wp.z < acc.min.z) acc.min.z = wp.z;
-                if (wp.x > acc.max.x) acc.max.x = wp.x;
-                if (wp.y > acc.max.y) acc.max.y = wp.y;
-                if (wp.z > acc.max.z) acc.max.z = wp.z;
-            }
-        }
+        if (n != NULL) s3d_grow_bounds_(scene, n, &acc, &any);
     }
     *out_world_bounds = acc;
     return LNV_OK;

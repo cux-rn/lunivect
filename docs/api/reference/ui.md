@@ -157,6 +157,7 @@ Gestures of two fingers, and a quick stroke of one (RFC-0025 §8.3); 30 and 31 a
 #define LNV_UI_EVENT_DRAG_LEAVE 34u        /* only the node itself */
 #define LNV_UI_EVENT_DROP 35u              /* only the node itself; args: LnvDropEventArgs */
 #define LNV_UI_EVENT_DRAG_FINISH 36u       /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_MACHINE_CHANGED 37u   /* only the node itself; args: LnvMachineChangedEventArgs */
 ```
 
 Drag and drop (RFC-0040 §4.1); the types of `args` are in ui_drag.h.
@@ -253,6 +254,13 @@ typedef uint32_t LnvValueType;
 #define LNV_VALUE_SHADOWS 21u       /* list of LnvUiShadow */
 #define LNV_VALUE_FILTERS 22u       /* list of LnvFilterOp (render2d.h) */
 ```
+
+```c
+#define LNV_VALUE_COLOR_WIDE 23u
+```
+
+A color that sRGB does not have, or that is brighter than white, from lnv_value_color_wide. For properties and theme tokens of the
+types COLOR and BRUSH; a BRUSH becomes lnv_paint_wide of it. @stability experimental
 
 #### `LnvLengthUnit`
 
@@ -353,6 +361,10 @@ typedef struct LnvValue {
             const LnvFilterOp *items;   /* applied in order; @stability experimental */
             uint32_t count;             /* 0..LNV_CANVAS_MAX_LAYER_FILTERS */
         } filters;
+        struct {
+            LnvColor color;             /* linear, straight alpha; @stability experimental */
+            LnvColor8 nearest;          /* what is drawn where only sRGB can be: lnv_color_fit_srgb8 of it */
+        } wide;
     } u;
 } LnvValue;
 ```
@@ -472,6 +484,23 @@ LNV_INLINE LnvValue lnv_value_brush(LnvPaint brush)
 ;
 ```
 
+#### `lnv_value_color_wide`
+
+```c
+LNV_INLINE LnvValue lnv_value_color_wide(LnvColor color)
+;
+```
+
+A color of any gamut and brightness, for a property or a theme token of the type COLOR or BRUSH, for example
+lnv_value_color_wide(lnv_color_p3(1.0f, 0.3f, 0.1f, 1.0f)). What a node itself draws - its `background` and border, the text of a
+Text - has this color in a window with LnvWindowDesc::color on a display that can show it. Everywhere else, and in what the
+built-in controls draw inside of them, it is `nearest`.
+@param color Linear, straight alpha; the components must be finite and alpha within 0 to 1.
+@thread any-thread
+@ownership Value argument.
+@return The value. lnv_node_set refuses it with LNV_ERR_INVALID_ARGUMENT if `color` is not as above.
+@stability experimental
+
 #### `lnv_value_shadows`
 
 ```c
@@ -538,6 +567,7 @@ typedef uint32_t LnvValueSource;
 #define LNV_SOURCE_LOCAL 5u
 #define LNV_SOURCE_BINDING 6u
 #define LNV_SOURCE_ANIMATION 7u
+#define LNV_SOURCE_MACHINE 8u         /* a state machine (ui_machine.h): above LNV_SOURCE_BINDING, below LNV_SOURCE_ANIMATION */
 ```
 
 ### Layout, Semantics, Events, States & Theme Shared Types (RFC-0011 §5–§11)
@@ -1328,6 +1358,32 @@ typedef struct LnvDragItems LnvDragItems; /* ui_drag.h */
 typedef struct LnvDropPlace LnvDropPlace; /* ui_drag.h */
 ```
 
+#### `LnvWidgetPrepare`
+
+```c
+typedef struct LnvWidgetPrepare {
+    uint32_t size;
+    bool in_view;
+    LnvGpuDevice *device;             /* that the UI is drawn with */
+    LnvRect bounds;                   /* as `draw` gets it: node-local DIP */
+    float content_scale;              /* pixels per DIP; a texture of bounds.w * content_scale pixels is as sharp as the window */
+} LnvWidgetPrepare;
+```
+
+What `prepare` of LnvWidgetCallbacks gets.
+
+lnv_ui_draw and lnv_ui_draw_viewport call `prepare` before they draw anything: once for each node that can be seen, that is one with
+a place, not hidden, not cut off by what it is in, and inside of the window. A GPU frame is open. The widget takes a command buffer
+of its own and submits it (lnv_gpu_acquire_command_buffer, lnv_gpu_submit): that comes before the picture of the window, whoever
+draws it. As in `draw` nothing in the UI may be changed; for another frame call lnv_node_invalidate_render.
+
+When the node has not been in view for two seconds, or at once when the window of an LnvApp is minimized, there is one call with
+`in_view` false. Destroy then what takes much memory and can be made again. There may be no open frame, so nothing can be drawn.
+Before that, while it is only out of view for a moment, there is no call. A MirrorView that shows the node does not count: while the
+node itself is out of view, what the mirror shows is what `draw` still has, the last picture or none.
+
+After a lost device the contents of textures are gone: compare lnv_gpu_device_generation with what it was when they were drawn.
+
 #### `LnvWidgetCallbacks`
 
 ```c
@@ -1382,6 +1438,9 @@ typedef struct LnvWidgetCallbacks {
     /* The row that a screen reader is at while the widget has the focus, such as that of the caret; UINT64_MAX = none. It may be
      * out of view: then the reader is at the widget itself. */
     uint64_t (*semantic_focused_row)(const LnvWidgetSelf *self);
+    /* Optional (RFC-0024 §5.3; checked via LNV_DESC_HAS): the moment before the UI is drawn, for a widget that renders by itself into
+     * a texture, which `draw` then puts in place. LnvWidgetPrepare says the rest. */
+    void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
 } LnvWidgetCallbacks;
 ```
 
@@ -1480,8 +1539,8 @@ typedef struct LnvEventDesc {
 The class goes on where its base class ends: both have their own state, each callback gets the state of the class that it was
 written for, and the two take turns (LnvWidgetCallbacks). Without it a callback of the class takes the place of that of the base,
 and a class whose base has a state must fill in every callback that the base has. Works for classes of the application, for
-built-in ones without a state, and for AnimatedImage, Button, EffectText, ListView, ParticleView, ScrollArea, ScrollView, Slider,
-TabView, TableView, Text and TreeView.
+built-in ones without a state, and for AnimatedImage, Button, EffectText, GlassView, ListView, MirrorView, ParticleView,
+ScrollArea, ScrollView, Slider, TabView, TableView, Text, TiltView, TreeView and Viewport3D.
 Not needed if the base is ScrollArea, or for a class without callbacks and state, which only adds properties or other defaults to
 one of these bases: these always go on where the base ends. The other built-in classes have a state and cannot be extended, not
 even that way: put one inside of the widget.
@@ -2387,7 +2446,8 @@ Safe to call more than once per UI; subsequent calls return LNV_OK without effec
 LNV_API void lnv_ui_finish_motion(LnvUi *ui);
 ```
 
-Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046).
+Snap every active enter, exit, move, and shared-element motion on `ui` to its end at once (RFC-0046), and whatever a state
+machine moves (RFC-0058); no state changes by this.
 Intended for screenshots and deterministic tests. Safe no-op if `ui` is NULL or motion is not enabled.
 @return none.
 @ownership Borrows `ui`.
@@ -2588,6 +2648,33 @@ LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);
 ```
 
 Whether lnv_ui_set_reduced_transparency has turned that on.
+@return The state; false for NULL.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_set_window_ground`
+
+```c
+LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);
+```
+
+Tell the UI that its window has a ground of its own, like a material of the system (RFC-0054 §4). Then the background that the
+theme gives to the root is not drawn; one that the application has set on the root itself is. Only the main viewport:
+a floating window of the dock is an ordinary window. lnv_app does this by itself for LnvWindowDesc::material.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION (layout/draw, or in a function that formats an item), or
+        LNV_ERR_WRONG_THREAD.
+@ownership Borrows `ui`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_ui_window_ground`
+
+```c
+LNV_API bool lnv_ui_window_ground(const LnvUi *ui);
+```
+
+Whether lnv_ui_set_window_ground has turned that on.
 @return The state; false for NULL.
 @ownership Borrows `ui`.
 @thread owner-thread
@@ -3425,6 +3512,13 @@ Document tabs (RFC-0028 §8.1): appended to accessible description
 Told to users of a screen reader behind the title when Ctrl+Tab goes to another tab (RFC-0028 §8.4)
 
 ```c
+#define LNV_UI_STR_VIEW_TURNS    24u /* "The arrow keys turn it" — `controller` is orbit */
+#define LNV_UI_STR_VIEW_MOVES    25u /* "The arrow keys move it" — panZoom */
+```
+
+Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no other
+
+```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u
 #define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
@@ -4015,6 +4109,42 @@ Trigger `lnv_particles_burst` at `at` (view-local DIP) on the attached pool and 
 Under reduced motion (without homes), schedules `onFinish` on the next update without drawing.
 @thread ui-thread
 @ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### MirrorView (T6-FX-04b, RFC-0053 §4)
+
+#### `lnv_mirror_view_set_source`
+
+```c
+LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);
+```
+
+What `node`, a `MirrorView`, shows: `source` with everything in it, as it looks at the moment, drawn once more in every frame. Without
+a size of its own the view gets that of the source. Where the source lies, its `transform`, `opacity` and motion do not count; what is
+in it is as it is there. Nothing is shown while the source is not visible, is in another window or has never been laid out, and after
+it has been taken out of the UI or destroyed. A MirrorView in its own source is left out of the picture and needs a size: without
+one it has none, also if it gets back to itself by way of others. In what a MirrorView shows others are drawn, but none in theirs.
+@param source {0}: nothing.
+@thread ui-thread
+@ownership Borrows `ui`; both nodes stay with the UI.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### GlassView (T6-FX-10, RFC-0054 §3)
+
+#### `lnv_glass_view_set_glass`
+
+```c
+LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);
+```
+
+How the glass of `node`, a `GlassView`, bends and shines: rim, depth, light, shadow. For a group (`glassGroup`) it counts for all pieces
+that have not been given numbers of their own. The colour comes from `background`, the blur from `backdropFilter` or the theme, and
+how far pieces flow together from `glassMerge`: `shapes`, `filters`, `merge` and `tint` are not looked at. Small pieces are made thinner.
+@param glass Copied; begin with lnv_canvas_glass_default(). NULL: that again.
+@thread ui-thread
+@ownership Borrows `ui` and, for the call, `glass`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
@@ -5428,6 +5558,356 @@ if there are several. `canvas` NULL only measures. It is at most 256 x 256 DIP.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (no drag, or no picture), LNV_ERR_PRECONDITION (inside a
         drawing or a layout), LNV_ERR_WRONG_THREAD.
 @ownership Borrows `canvas`; writes `out_size` and `out_hotspot` in DIP (either may be NULL).
+@stability experimental
+
+## `lunivect/ui_machine.h`
+
+Lunivect UI - state machines: which properties a node and what is in it have in which state, when it goes from one state to another,
+and how it gets there (RFC-0058, T6-PAR-10).
+SPDX-License-Identifier: MIT
+
+A widget writes down its states instead of starting and ending animations one by one: the application says what is
+true (inputs) and what has happened (triggers), and everything goes from how it looks now to how the new state looks. That may
+happen at any time, also half way: nothing jumps.
+
+What a state does not mention has its own value. A state machine is above local values, bindings and styles and below
+lnv_node_animate. The guide has examples (docs/guides/03-ui-and-themes.md), a layout has the field `machine`.
+@stability experimental
+
+#### `LnvMachine`
+
+```c
+typedef struct LnvMachine LnvMachine;    /* a description: never changes, counted, for any number of nodes */
+```
+
+```c
+#define LNV_MACHINE_MAX_STATES 64u
+#define LNV_MACHINE_MAX_TRANSITIONS 256u
+#define LNV_MACHINE_MAX_INPUTS 64u
+#define LNV_MACHINE_MAX_PARTS 1024u      /* setters, tracks and timings of properties, all together */
+#define LNV_MACHINE_MAX_TESTS 4u         /* of one transition */
+#define LNV_MACHINE_MAX_HOPS 8u          /* transitions in one update */
+#define LNV_MACHINE_MAX_FIRED 16u        /* triggers that wait for the next update */
+#define LNV_MACHINE_AFTER_TRACKS (-1LL)  /* LnvMachineTransition::after_ns: when the tracks of `from` are over */
+#define LNV_MACHINE_ONLY_GO (-2LL)       /* the same: only lnv_node_machine_go takes it, for its timing */
+```
+
+#### `LnvMachineInput`
+
+```c
+typedef struct LnvMachineInput {
+    const char *name;
+    LnvValue initial;                    /* gives the type: Bool and Float for conditions, any type for setters */
+    bool trigger;                        /* lnv_node_machine_fire sets it for one transition; `initial` is not looked at */
+} LnvMachineInput;
+```
+
+What the application tells the machine.
+
+#### `LnvMachineSetter`
+
+```c
+typedef struct LnvMachineSetter {
+    const char *target;                  /* id below the node, as for lnv_ui_find ("row/icon"); NULL = the node itself. One that is not there
+                                          * yet, or that has been destroyed, is looked for again when nodes come */
+    const char *property;
+    LnvValue value;                      /* if `input` is NULL */
+    const char *input;                   /* the value of this input, whenever it changes; a Float also for a Length, in DIP */
+} LnvMachineSetter;
+```
+
+While the state is there, `property` of `target` has this value.
+
+#### `LnvMachineTrack`
+
+```c
+typedef struct LnvMachineTrack {
+    const char *target;
+    const char *property;
+    const LnvKeyframe *keyframes;        /* 2 to LNV_ANIM_MAX_KEYFRAMES, copied */
+    uint32_t keyframe_count;
+    int64_t offset_ns;
+    int64_t duration_ns;                 /* of one round, > 0 */
+    uint32_t repeat_count;               /* 0 = once; LNV_ANIM_REPEAT_INFINITE = as long as the state is there */
+    bool essential;                      /* plays with reduced motion too: only for a small sign that says "still at work", which would
+                                          * say "stuck" if it stood still. Without it a track does not play then */
+} LnvMachineTrack;
+```
+
+Keyframes that play from the start each time the state is entered; afterwards the property has the value of the setter, or
+its own.
+
+#### `LnvMachineState`
+
+```c
+typedef struct LnvMachineState {
+    const char *name;
+    const LnvMachineSetter *setters;
+    uint32_t setter_count;
+    const LnvMachineTrack *tracks;
+    uint32_t track_count;
+} LnvMachineState;
+```
+
+#### `LnvMachineTiming`
+
+```c
+typedef struct LnvMachineTiming {
+    int64_t delay_ns;
+    int64_t duration_ns;                 /* 0 = at once; not looked at with a spring */
+    LnvEasing easing;
+    bool use_spring;
+    LnvSpringParams spring;
+} LnvMachineTiming;
+```
+
+#### `LnvMachinePropertyTiming`
+
+```c
+typedef struct LnvMachinePropertyTiming {
+    const char *target;
+    const char *property;
+    LnvMachineTiming timing;
+} LnvMachinePropertyTiming;
+```
+
+#### `LnvMachineOp`
+
+```c
+typedef uint32_t LnvMachineOp;
+```
+
+```c
+#define LNV_MACHINE_EQ 0u
+#define LNV_MACHINE_NE 1u
+#define LNV_MACHINE_LT 2u
+#define LNV_MACHINE_LE 3u
+#define LNV_MACHINE_GT 4u
+#define LNV_MACHINE_GE 5u
+```
+
+#### `LnvMachineTest`
+
+```c
+typedef struct LnvMachineTest {
+    const char *input;                   /* Bool (0 or 1, EQ and NE only) or Float */
+    LnvMachineOp op;
+    float number;
+} LnvMachineTest;
+```
+
+#### `LnvMachineTransition`
+
+```c
+typedef struct LnvMachineTransition {
+    const char *from;                    /* NULL = any state */
+    const char *to;
+    const char *trigger;                 /* NULL = none */
+    LnvStates states;                    /* LNV_STATE_* that the node itself has, 0 = none */
+    const LnvMachineTest *tests;
+    uint32_t test_count;
+    int64_t after_ns;                    /* so long after the state was entered, or one of the two above */
+    const LnvMachineTiming *timing;      /* NULL = LnvMachineDesc::timing */
+    const LnvMachinePropertyTiming *property_timings;
+    uint32_t property_timing_count;
+} LnvMachineTransition;
+```
+
+Everything that is given here must be true. Without any of it the transition is always possible.
+
+#### `LnvMachineDesc`
+
+```c
+typedef struct LnvMachineDesc {
+    uint32_t size;                       /* = sizeof(LnvMachineDesc) */
+    const char *initial;                 /* NULL = the first state */
+    const LnvMachineState *states;
+    uint32_t state_count;
+    const LnvMachineTransition *transitions;   /* the first that is possible is taken */
+    uint32_t transition_count;
+    const LnvMachineInput *inputs;
+    uint32_t input_count;
+    LnvMachineTiming timing;             /* default 200 ms, LNV_EASE_STANDARD */
+    const LnvMachinePropertyTiming *property_timings;   /* for all transitions that do not say otherwise */
+    uint32_t property_timing_count;
+} LnvMachineDesc;
+```
+
+#### `lnv_machine_timing`
+
+```c
+LNV_INLINE LnvMachineTiming lnv_machine_timing(int64_t duration_ns, LnvEaseKind ease)
+;
+```
+
+#### `lnv_machine_when`
+
+```c
+LNV_INLINE LnvMachineTransition lnv_machine_when(const char *from, const char *to, const LnvMachineTest *tests, uint32_t test_count)
+;
+```
+
+The three usual transitions, to write a list of them. `from` can be NULL. For more than that set the other fields.
+
+#### `lnv_machine_on`
+
+```c
+LNV_INLINE LnvMachineTransition lnv_machine_on(const char *from, const char *to, const char *trigger)
+;
+```
+
+#### `lnv_machine_after`
+
+```c
+LNV_INLINE LnvMachineTransition lnv_machine_after(const char *from, const char *to, int64_t after_ns)
+;
+```
+
+#### `lnv_machine_desc_default`
+
+```c
+LNV_INLINE LnvMachineDesc lnv_machine_desc_default(void)
+;
+```
+
+#### `LnvMachineChangedEventArgs`
+
+```c
+typedef struct LnvMachineChangedEventArgs {
+    const char *from;                    /* borrowed from the machine */
+    const char *to;
+    const char *trigger;                 /* the one that was used; NULL = none */
+} LnvMachineChangedEventArgs;
+```
+
+LNV_UI_EVENT_MACHINE_CHANGED, only the node itself: one for each transition, in the order they were taken.
+
+#### `lnv_machine_create`
+
+```c
+LNV_API LnvResult lnv_machine_create(LnvContext *ctx, const LnvMachineDesc *desc, LnvMachine **out_machine);
+```
+
+Check and copy a description. Names of nodes and properties are looked up when a node gets the machine.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (the message says which state or transition: a name that is not there or twice,
+        from == to, a transition that is behind one that is always possible, a circle of transitions that are always
+        possible), LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
+@ownership Caller owns 1 reference to `*out_machine`. Copies everything in `desc`.
+@thread owner thread of `ctx`
+@stability experimental
+
+#### `lnv_machine_retain`
+
+```c
+LNV_API void lnv_machine_retain(LnvMachine *machine);
+```
+
+@return None. @ownership Adds a reference; NULL is a no-op. @thread any-thread @stability experimental
+
+#### `lnv_machine_release`
+
+```c
+LNV_API void lnv_machine_release(LnvMachine *machine);
+```
+
+@return None. @ownership Releases a reference; NULL is a no-op. @thread any-thread @stability experimental
+
+#### `lnv_node_set_machine`
+
+```c
+LNV_API LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine);
+```
+
+Give `node` a machine, in the place of the one it has; NULL takes it away, and all properties have their own values again.
+It begins in the initial state. The next update takes the transitions that are possible and shows the result at once.
+If a target comes later and cannot have the property, or another machine has it, the log says so and only that property is left out,
+until another node has the name.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (a property that the class of the target does not have, or a value it cannot have),
+        LNV_ERR_ALREADY_EXISTS (another machine sets the same property of the same node), LNV_ERR_STALE_HANDLE,
+        LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY. Nothing has changed after an error.
+@ownership Retains `machine` until `node` is destroyed or gets another one.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_machine_set`
+
+```c
+LNV_API LnvResult lnv_node_machine_set(LnvUi *ui, LnvNode node, const char *input, const LnvValue *value);
+```
+
+Set an input. The machine looks at it in the next update; the same value again does nothing.
+@return LNV_OK, LNV_ERR_NOT_FOUND (no machine, or no such input), LNV_ERR_INVALID_ARGUMENT (another type, not finite, a
+        trigger, or, but for a Float, not a value for a property that follows it), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY (a String).
+@ownership Copies `*value`.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_machine_set_bool`
+
+```c
+LNV_API LnvResult lnv_node_machine_set_bool(LnvUi *ui, LnvNode node, const char *input, bool value);
+```
+
+lnv_node_machine_set with a Bool. @return As there. @ownership None. @thread owner-thread @stability experimental
+
+#### `lnv_node_machine_set_number`
+
+```c
+LNV_API LnvResult lnv_node_machine_set_number(LnvUi *ui, LnvNode node, const char *input, float value);
+```
+
+lnv_node_machine_set with a Float. @return As there. @ownership None. @thread owner-thread @stability experimental
+
+#### `lnv_node_machine_fire`
+
+```c
+LNV_API LnvResult lnv_node_machine_fire(LnvUi *ui, LnvNode node, const char *trigger);
+```
+
+Fire a trigger. The next update looks for a transition with it, once: if none is possible then, it is forgotten.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT (not a trigger), LNV_ERR_LIMIT_EXCEEDED (LNV_MACHINE_MAX_FIRED wait
+        already), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership None.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_machine_go`
+
+```c
+LNV_API LnvResult lnv_node_machine_go(LnvUi *ui, LnvNode node, const char *state);
+```
+
+Go to `state` in the next update, whatever the conditions say, with the timing of the first transition from the current state to it
+(or the one of the description). Then the conditions are looked at as always, so this is for machines without conditions. The
+last call before the update counts. The current state: nothing happens.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership None.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_machine_settle`
+
+```c
+LNV_API LnvResult lnv_node_machine_settle(LnvUi *ui, LnvNode node);
+```
+
+Take the transitions that are possible now, with the inputs as they are, and show the result at once: for a row of a list that
+shows another item, for pictures and tests. The events come with the next update. Triggers that wait are forgotten.
+@return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@ownership None.
+@thread owner-thread
+@stability experimental
+
+#### `lnv_node_machine_state`
+
+```c
+LNV_API const char *lnv_node_machine_state(const LnvUi *ui, LnvNode node);
+```
+
+The name of the state `node` is in, or NULL without a machine.
+@return Borrowed from the machine: valid as long as `node` has it.
+@ownership Pure query.
+@thread owner-thread
 @stability experimental
 
 ## `lunivect/ui_pickers.h`
@@ -7178,6 +7658,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_EFFECT_TEXT 52u
 #define LNV_WIDGET_ANIMATED_IMAGE 53u
 #define LNV_WIDGET_PARTICLE_VIEW 54u
+#define LNV_WIDGET_TILT_VIEW 55u
+#define LNV_WIDGET_MIRROR_VIEW 56u
+#define LNV_WIDGET_GLASS_VIEW 57u
+#define LNV_WIDGET_VIEWPORT3D 58u
 ```
 
 ### Built-in property IDs
@@ -7202,12 +7686,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_COLUMN_GAP 17u /* Float · Grid */
 #define LNV_PROP_COLUMNS 18u /* Tracks · Grid */
 #define LNV_PROP_COMMAND 19u /* CommandRef · Button, MenuItem */
-#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control */
+#define LNV_PROP_CORNER_RADIUS 20u /* CornerRadii · CommandPalette, Control, GlassView */
 #define LNV_PROP_CROSS_ALIGN 21u /* Enum · Column, Row */
 #define LNV_PROP_CURSOR 22u /* Enum · Node; values: LnvSystemCursor */
 #define LNV_PROP_DIRECTION 23u /* Enum · Node; values: LnvTextDirection */
 #define LNV_PROP_ENABLED 24u /* Bool · Node */
-#define LNV_PROP_FIT 25u /* Enum · Image, VideoView */
+#define LNV_PROP_FIT 25u /* Enum · Image, MirrorView, VideoView */
 #define LNV_PROP_FOCUS_SCOPE 26u /* Bool · Node */
 #define LNV_PROP_FOCUSABLE 27u /* Bool · Node */
 #define LNV_PROP_FONT_FAMILY 28u /* String · Control */
@@ -7219,7 +7703,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_GROUP_NAME 34u /* String · RadioButton */
 #define LNV_PROP_H_ALIGN 35u /* Enum · Node */
 #define LNV_PROP_HEIGHT 36u /* Length · Node */
-#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · Node, ParticleView */
+#define LNV_PROP_HIT_TEST_VISIBLE 37u /* Bool · MirrorView, Node, ParticleView */
 #define LNV_PROP_ICON_NAME 38u /* String · Icon, MenuItem */
 #define LNV_PROP_ICON_SIZE 39u /* Float · Icon, ToolBar */
 #define LNV_PROP_INDETERMINATE 40u /* Bool · CheckBox, ProgressBar */
@@ -7394,6 +7878,21 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLAYBACK_SPEED 219u /* Float · AnimatedImage, ParticleView */
 #define LNV_PROP_STICKY 220u /* Enum · Node */
 #define LNV_PROP_STICKY_OFFSET 221u /* Float · Node */
+#define LNV_PROP_ROTATE_X 222u /* Float · TiltView */
+#define LNV_PROP_ROTATE_Y 223u /* Float · TiltView */
+#define LNV_PROP_PERSPECTIVE 224u /* Float · TiltView */
+#define LNV_PROP_POINTER_TILT 225u /* Float · TiltView */
+#define LNV_PROP_GLASS_GROUP 226u /* Bool · GlassView */
+#define LNV_PROP_GLASS_MERGE 227u /* Float · GlassView */
+#define LNV_PROP_GLASS_STYLE 228u /* Enum · GlassView */
+#define LNV_PROP_GLASS_POINTER_LIGHT 229u /* Bool · GlassView */
+#define LNV_PROP_CONTROLLER 230u /* Enum · Viewport3D */
+#define LNV_PROP_RENDER_MODE 231u /* Enum · Viewport3D */
+#define LNV_PROP_MSAA_SAMPLES 232u /* Int32 · Viewport3D */
+#define LNV_PROP_TRANSLATE_X 233u /* Float · Node */
+#define LNV_PROP_TRANSLATE_Y 234u /* Float · Node */
+#define LNV_PROP_ROTATE 235u /* Float · Node */
+#define LNV_PROP_SCALE 236u /* Float · Node */
 ```
 
 ### Built-in enum property values
@@ -7407,6 +7906,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_ACCESSIBLE_HIDDEN_NONE 0u
 #define LNV_PROP_ACCESSIBLE_HIDDEN_SELF 1u
 #define LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE 2u
+#define LNV_PROP_CONTROLLER_NONE 0u
+#define LNV_PROP_CONTROLLER_ORBIT 1u
+#define LNV_PROP_CONTROLLER_PAN_ZOOM 2u
 #define LNV_PROP_CROSS_ALIGN_STRETCH 0u
 #define LNV_PROP_CROSS_ALIGN_START 1u
 #define LNV_PROP_CROSS_ALIGN_CENTER 2u
@@ -7435,6 +7937,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FIT_MODE_NONE 0u
 #define LNV_PROP_FIT_MODE_WIDTH 1u
 #define LNV_PROP_FIT_MODE_BOTH 2u
+#define LNV_PROP_GLASS_STYLE_REGULAR 0u
+#define LNV_PROP_GLASS_STYLE_CLEAR 1u
 #define LNV_PROP_H_ALIGN_STRETCH 0u
 #define LNV_PROP_H_ALIGN_START 1u
 #define LNV_PROP_H_ALIGN_CENTER 2u
@@ -7454,6 +7958,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT_TOP_CENTER 1u
 #define LNV_PROP_PLACEMENT_BOTTOM_RIGHT 2u
 #define LNV_PROP_PLACEMENT_BOTTOM_CENTER 3u
+#define LNV_PROP_RENDER_MODE_ON_DEMAND 0u
+#define LNV_PROP_RENDER_MODE_CONTINUOUS 1u
 #define LNV_PROP_SCROLL_BAR_STYLE_AUTO 0u
 #define LNV_PROP_SCROLL_BAR_STYLE_CLASSIC 1u
 #define LNV_PROP_SCROLL_BAR_STYLE_OVERLAY 2u
@@ -7517,6 +8023,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_DRAG_LEAVE 34u /* only the node itself */
 #define LNV_UI_EVENT_DROP 35u /* only the node itself; args: LnvDropEventArgs */
 #define LNV_UI_EVENT_DRAG_FINISH 36u /* only the node itself; args: LnvDragFinishEventArgs */
+#define LNV_UI_EVENT_MACHINE_CHANGED 37u /* only the node itself; args: LnvMachineChangedEventArgs */
 #define LNV_UI_EVENT_CHANGE 256u /* bubbles */
 #define LNV_UI_EVENT_SUBMIT 257u /* bubbles */
 #define LNV_UI_EVENT_VALUE_COMMITTED 258u /* bubbles */
@@ -7742,6 +8249,18 @@ Register the built-in `FontPicker` widget class on `ui` (RFC-0011 §6).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
+#### `lnv_ui_register_widget_glass_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui);
+```
+
+Register the built-in `GlassView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
 #### `lnv_ui_register_widget_grid`
 
 ```c
@@ -7825,6 +8344,18 @@ Register the built-in `MenuItem` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_mirror_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_mirror_view(LnvUi *ui);
+```
+
+Register the built-in `MirrorView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_panel`
 
@@ -8054,6 +8585,18 @@ Register the built-in `TextField` widget class on `ui` (RFC-0011 §6).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
 
+#### `lnv_ui_register_widget_tilt_view`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui);
+```
+
+Register the built-in `TiltView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
 #### `lnv_ui_register_widget_toast`
 
 ```c
@@ -8109,6 +8652,18 @@ LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);
 ```
 
 Register the built-in `VideoView` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_ui_register_widget_viewport3d`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui);
+```
+
+Register the built-in `Viewport3D` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
@@ -8494,6 +9049,7 @@ typedef uint32_t LnvIconKind;
 ```c
 #define LNV_ICON_VECTOR 0u /* LnvPathData + viewbox; tinted with theme/foreground color */
 #define LNV_ICON_BITMAP 1u /* straight-alpha RGBA8 pixels; deep-copied, lazy GPU upload */
+#define LNV_ICON_DRAWING 2u /* LnvDrawing, for example from an .svg file: `currentColor` in it is the foreground color */
 ```
 
 #### `LnvIconFlags`
@@ -8505,6 +9061,7 @@ typedef uint32_t LnvIconFlags;
 ```c
 #define LNV_ICON_FLAG_STROKE   0x1u /* VECTOR only: stroke path instead of fill */
 #define LNV_ICON_FLAG_TINTABLE 0x2u /* BITMAP only: multiply RGB by foreground tint */
+#define LNV_ICON_FLAG_RECOLOR  0x4u /* DRAWING only: all of it in the foreground color (LNV_DRAWING_RECOLOR) */
 ```
 
 #### `LnvIconDesc`
@@ -8525,10 +9082,12 @@ typedef struct LnvIconDesc {
     uint32_t width;                   /* 1..256 */
     uint32_t height;                  /* 1..256 */
     uint32_t stride_bytes;            /* 0 = width * 4; otherwise >= width * 4 */
+    /* DRAWING (tail extension): */
+    LnvDrawing *drawing;              /* the registry takes a reference; drawn in its proportions in the middle of the icon */
 } LnvIconDesc;
 ```
 
-Custom icon description (vector path or RGBA8 bitmap). @stability experimental
+Custom icon description (vector path, RGBA8 bitmap or drawing). @stability experimental
 
 #### `lnv_icon_desc_default`
 
@@ -8550,6 +9109,21 @@ lazily on draw and automatically recreated after GPU device loss.
 @ownership Borrows `ui`, `name`, and `desc` (all payloads deep-copied before return).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
         LNV_ERR_PRECONDITION (layout/draw), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_ui_icon_register_drawing`
+
+```c
+LNV_API LnvResult lnv_ui_icon_register_drawing(LnvUi *ui, const char *name, LnvDrawing *drawing, LnvIconFlags flags);
+```
+
+lnv_ui_icon_register for a drawing (lunivect/drawing.h): wherever the name of an icon is written, `name` is this drawing then.
+What is `currentColor` in it follows the foreground color of the widget, with hover, disabled, themes and transitions; other
+colors stay as they are, and all of it is as translucent as the foreground.
+@param flags 0 or LNV_ICON_FLAG_RECOLOR, for icons that are drawn in black instead of `currentColor`.
+@thread owner-thread
+@ownership Takes a reference to `drawing`, which ends when the icon is replaced or removed, or with `ui`.
+@return As lnv_ui_icon_register.
 @stability experimental
 
 #### `lnv_ui_icon_unregister`

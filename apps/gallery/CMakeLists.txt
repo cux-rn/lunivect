@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: MIT
 
 if(TARGET Lunivect::UI)
-    add_library(lunivect_gallery_ui STATIC gallery_pages.c)
+    add_library(lunivect_gallery_ui STATIC gallery_pages.c gallery_icons.c gallery_pictures.c)
     target_include_directories(lunivect_gallery_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(lunivect_gallery_ui PUBLIC Lunivect::UI)
+    if(TARGET Lunivect::Ext::Viewport3D)
+        target_link_libraries(lunivect_gallery_ui PUBLIC Lunivect::Ext::Viewport3D)
+    endif()
     if(WIN32)
         target_compile_definitions(lunivect_gallery_ui PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()

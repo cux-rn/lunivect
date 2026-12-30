@@ -329,6 +329,7 @@ static const LnvWidgetCallbacks lnv_cb_animated_image_ = {
     NULL, NULL, lnv_wai_prop_changed_, NULL,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 /* ---- Public API --------------------------------------------------------------------------------- */

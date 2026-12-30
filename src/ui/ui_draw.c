@@ -20,31 +20,13 @@ static int lnv_uidraw_zchild_asc_cmp_(const void *a, const void *b)
 
 bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint)
 {
-    memset(out_paint, 0, sizeof(*out_paint));
-    if (v->type == LNV_VALUE_COLOR) {
-        if (v->u.color.a == 0u) return false;
-        *out_paint = lnv_paint_solid(v->u.color);
-        return true;
-    }
-    if (v->type == LNV_VALUE_BRUSH) {
-        if (v->u.brush.kind == LNV_PAINT_SOLID) {
-            if (v->u.brush.color.a == 0u) return false;
-            *out_paint = lnv_paint_solid(v->u.brush.color);
-            return true;
-        }
-        if (v->u.brush.stop_count < 2u || v->u.brush.stops == NULL) return false;
-        out_paint->kind = v->u.brush.kind;
-        out_paint->color = v->u.brush.color;
-        out_paint->p0 = v->u.brush.p0;
-        out_paint->p1 = v->u.brush.p1;
-        out_paint->radius = v->u.brush.radius;
-        out_paint->angle = v->u.brush.angle;
-        out_paint->stops = v->u.brush.stops;
-        out_paint->stop_count = v->u.brush.stop_count;
-        out_paint->spread = v->u.brush.spread;
-        return true;
-    }
-    return false;
+    LnvValue b = *v;
+    lnv_uival_wide_to_brush_(&b);
+    if (b.type == LNV_VALUE_COLOR) b = lnv_value_brush(lnv_paint_solid(b.u.color));
+    if (b.type != LNV_VALUE_BRUSH) b.u.brush = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+    *out_paint = b.u.brush;
+    if ((out_paint->kind & ~LNV_PAINT_WIDE) == LNV_PAINT_SOLID) return out_paint->color.a != 0u;
+    return out_paint->stop_count >= 2u && out_paint->stops != NULL;
 }
 
 static bool lnv_uidraw_radii_nonzero_(LnvCornerRadii r)
@@ -63,6 +45,16 @@ void lnv_uidraw_push_clip_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect, LnvCorner
 void lnv_uidraw_push_clip_rect_(LnvUi *ui, LnvCanvas *canvas, LnvRect rect)
 {
     lnv_uidraw_push_clip_(ui, canvas, rect, lnv_corner_radii(0.0f));
+}
+
+void lnv_uidraw_bar_part_(LnvUi *ui, LnvCanvas *canvas, LnvRect track, float radius, bool right, float len, const LnvPaint *paint)
+{
+    const LnvCornerRadii round = lnv_corner_radii(radius);
+    const bool begun = len < 2.0f * radius;   /* too short for both ends: it comes out of the end of the track */
+    const float w = begun ? 2.0f * radius : len;
+    if (begun) lnv_uidraw_push_clip_(ui, canvas, track, round);
+    lnv_canvas_fill_rounded_rect(canvas, lnv_rect(right ? track.x + track.w - len : track.x + len - w, track.y, w, track.h), round, paint);
+    if (begun) lnv_canvas_pop(canvas);
 }
 
 static bool lnv_uidraw_fades_(LnvInsets fade)
@@ -97,33 +89,17 @@ static bool lnv_uidraw_push_child_area_(LnvUi *ui, LnvCanvas *canvas, const LnvU
     return clips;
 }
 
-static bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf)
+bool lnv_uidraw_node_xform_at_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect box, LnvMat3 *out_xf)
 {
-    const LnvUiPropEntry_ *pt = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM);
-    LnvValue tv;
-    *out_xf = lnv_mat3_translate(box.x, box.y);
-    if (pt == NULL || (n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL)) {
+    LnvMat3 own;
+    LnvVec2 o;
+    if (!lnv_uiprop_own_xform_(ui, n, &own, &o)) {
+        *out_xf = lnv_mat3_translate(box.x, box.y);
         return false;
     }
-    (void)lnv_uiprop_eval_(ui, n, pt, &tv);
-    if (tv.type == LNV_VALUE_TRANSFORM &&
-        !(tv.u.transform.m[0] == 1.0f && tv.u.transform.m[1] == 0.0f && tv.u.transform.m[3] == 0.0f &&
-          tv.u.transform.m[4] == 1.0f && tv.u.transform.m[6] == 0.0f && tv.u.transform.m[7] == 0.0f)) {
-        LnvVec2 orig = lnv_vec2(0.5f, 0.5f);
-        const LnvUiPropEntry_ *porg = lnv_uireg_prop_by_id_(ui, LNV_PROP_TRANSFORM_ORIGIN);
-        float ox, oy;
-        if (porg != NULL) {
-            LnvValue ogv;
-            (void)lnv_uiprop_eval_(ui, n, porg, &ogv);
-            if (ogv.type == LNV_VALUE_POINT) orig = ogv.u.vec2;
-        }
-        ox = orig.x * box.w;
-        oy = orig.y * box.h;
-        *out_xf = lnv_mat3_mul(lnv_mat3_translate(box.x + ox, box.y + oy),
-                               lnv_mat3_mul(tv.u.transform, lnv_mat3_translate(-ox, -oy)));
-        return true;
-    }
-    return false;
+    o = lnv_vec2(o.x * box.w, o.y * box.h);
+    *out_xf = lnv_mat3_mul(lnv_mat3_translate(box.x + o.x, box.y + o.y), lnv_mat3_mul(own, lnv_mat3_translate(-o.x, -o.y)));
+    return true;
 }
 
 bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_xf)
@@ -133,17 +109,19 @@ bool lnv_uidraw_node_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_x
 
 void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
 {
-    uint32_t pushes = 0u;
+    uint32_t pushes = 0u, pushes_child = 0u;
     bool more, leaving;
     float opacity = 1.0f;
     LnvRect local_r;
     LnvCornerRadii radii = lnv_corner_radii(0.0f);
-    bool has_override, is_exit_root, exit_stripped;
+    bool has_override, is_exit_root, exit_stripped, plain, has_ground = false;
     uint8_t fx;
     const LnvUiClassEntry_ *cls;
     const LnvUiClassHooks_ *hooks;
 
     if (n == NULL) return;
+    plain = ui->draw_plain.id == n->self_handle.id;
+    if (plain) ui->draw_plain.id = 0u;      /* what is in it is drawn as always */
     is_exit_root = (ui->motion != NULL && ui->motion->draw_override_node.id == n->self_handle.id);
     if (!is_exit_root) {
         if (!n->layout.has_arranged) return;
@@ -153,7 +131,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     exit_stripped = (n->layout.motion_flags & (LNV_UI_MOT_EXITING | LNV_UI_MOT_EXIT_KEEP_STATE)) == LNV_UI_MOT_EXITING;
 
     has_override = (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE || n->own_prop_count > 0u || n->style_set != NULL);
-    if (has_override) {
+    if (has_override && !plain) {
         const LnvUiPropEntry_ *po = lnv_uireg_prop_by_id_(ui, LNV_PROP_OPACITY);
         if (po != NULL) {
             LnvValue ov;
@@ -161,10 +139,11 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
             if (ov.type == LNV_VALUE_FLOAT) opacity = ov.u.f;
         }
     }
-    if ((n->states & LNV_STATE_DRAGGED) != 0u && ui->drag != NULL) opacity *= ui->drag->source_opacity;
+    if ((n->states & LNV_STATE_DRAGGED) != 0u && ui->drag != NULL && !plain) opacity *= ui->drag->source_opacity;
     {
         LnvRect draw_box = is_exit_root ? ui->motion->draw_override_box : n->layout.bounds;
-        if (!is_exit_root && (n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u &&
+        if (plain) draw_box = lnv_rect(0.0f, 0.0f, draw_box.w, draw_box.h);
+        if (!is_exit_root && !plain && (n->layout.motion_flags & (LNV_UI_MOT_ACTIVE | LNV_UI_MOT_HIDDEN_BY_FLY)) != 0u &&
             ui->motion != NULL) {
             if (!ui->motion->hooks->draw_node(ui, canvas, n, &draw_box, &opacity, &pushes)) {
                 while (pushes > 0u) {
@@ -184,7 +163,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         fx = n->layout_cache.flags;
 
         /* 1. Push position & optional node transform around transformOrigin. */
-        {
+        if (!plain) {
             LnvMat3 xf;
             if (lnv_uidraw_node_xform_at_(ui, n, draw_box, &xf) || draw_box.x != 0.0f || draw_box.y != 0.0f) {
                 lnv_canvas_push_transform(canvas, &xf);
@@ -224,13 +203,20 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     }
 
     /* 3. Paint background & border decoration if present on this node. */
-    if ((fx & LNV_UI_HOT_FLAG_BACKDROP) != 0u) lnv_uifx_draw_backdrop_(ui, canvas, n, local_r, radii);
+    /* This and `project` do without the state of the widget, so a derived class looks the same while it is leaving. */
+    if (cls != NULL && cls->ground != NULL) has_ground = cls->ground(ui, canvas, n, local_r);
+    else if ((fx & LNV_UI_HOT_FLAG_BACKDROP) != 0u) lnv_uifx_draw_backdrop_(ui, canvas, n, local_r, radii);
     if (has_override && local_r.w > 0.0f && local_r.h > 0.0f) {
         const LnvUiPropEntry_ *pbg = lnv_uireg_prop_by_id_(ui, LNV_PROP_BACKGROUND);
-        if (pbg != NULL && lnv_uiprop_is_applicable_(ui, n, pbg)) {
+        if (pbg != NULL && !has_ground && lnv_uiprop_is_applicable_(ui, n, pbg)) {
             LnvValue bv;
             LnvPaint paint;
-            (void)lnv_uiprop_eval_(ui, n, pbg, &bv);
+            if (ui->window_ground && (n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u &&
+                lnv_uiprop_eval_base_(ui, n, pbg, &bv) < LNV_SOURCE_LOCAL) {
+                bv.type = LNV_VALUE_NONE;   /* only what the theme says; the window shows through */
+            } else {
+                (void)lnv_uiprop_eval_(ui, n, pbg, &bv);
+            }
             if (lnv_uidraw_value_to_paint_(&bv, &paint)) {
                 if (lnv_uidraw_radii_nonzero_(radii)) {
                     lnv_canvas_fill_rounded_rect(canvas, local_r, radii, &paint);
@@ -286,6 +272,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
     leaving = (n->layout.motion_flags & LNV_UI_MOT_HAS_EXITS) != 0u && ui->motion != NULL;
     if (n->child_count > 0u || more || leaving) {
         bool pushed_child_clip = lnv_uidraw_push_child_area_(ui, canvas, n, exit_stripped ? NULL : hooks, local_r);
+        if (cls != NULL && cls->project != NULL && cls->project->push(ui, canvas, n)) pushes_child++;
         if (more) hooks->draw_more(ui, n, canvas, local_r, false);
         if (leaving) ui->motion->hooks->draw_exiting_children(ui, canvas, n);
         if ((n->flags & LNV_UI_NODE_FLAG_NONZERO_Z_CHILD) == 0u) {
@@ -341,6 +328,7 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
             }
         }
         if (ui->motion != NULL && ui->motion->has_top_rows) ui->motion->hooks->draw_top_children(ui, canvas, n);
+        if (pushes_child != 0u) lnv_canvas_pop(canvas);
         if (pushed_child_clip) {
             lnv_canvas_pop(canvas);
         }
@@ -354,6 +342,11 @@ void lnv_uidraw_node_rec_(LnvUi *ui, LnvCanvas *canvas, const LnvUiNode_ *n)
         lnv_canvas_pop(canvas);
         pushes--;
     }
+}
+
+void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport)
+{
+    if (ui != NULL && ui->render2d != NULL && !ui->in_draw && ui->prepared.count > 0u) ui->prepare->out_of_view(ui, viewport);
 }
 
 LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas)
@@ -397,6 +390,8 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
     ui->draw_active_viewport = viewport;
     ui->draw_active_root = root_h;
     ui->draw_active_scale = vp_scale;
+    if (slot != NULL) slot->dirty &= ~(uint32_t)LNV_UI_DIRTY_RENDER;   /* before: what is asked for in here stays */
+    if (ui->prepared.count > 0u) ui->prepare->before_draw(ui, viewport, root_h, vp_w, vp_h, vp_scale);
 
     root = lnv_ui_get_node_(ui, root_h);
     if (root != NULL) {
@@ -424,9 +419,7 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
             LnvColor8 scrim = lnv_color8(0u, 0u, 0u, 89u);
             LnvValue tv;
             LnvPaint sp;
-            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
-                scrim = tv.u.color;
-            }
+            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK) scrim = lnv_uival_color8_(&tv, scrim);
             if (scrim.a > 0u) {
                 sp = lnv_paint_solid(scrim);
                 lnv_canvas_fill_rect(canvas, lnv_rect(0.0f, 0.0f, vp_w, vp_h), &sp);
@@ -445,9 +438,6 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
     ui->draw_active_viewport = LNV_VIEWPORT_MAIN;
     ui->draw_active_root.id = 0u;
     ui->draw_active_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
-    if (slot != NULL) {
-        slot->dirty &= ~(uint32_t)LNV_UI_DIRTY_RENDER;
-    }
     return lnv_canvas_error(canvas);
 }
 

@@ -17,17 +17,28 @@
 #include "lunivect/core/overflow.h"
 
 #include <D3D12MemAlloc.h>
+#include <malloc.h>
 #include <stddef.h>
 #include <string.h>
 
+struct LnvD12Allocator_ {
+    const LnvAllocator *cpu_allocator;
+    D3D12MA::ALLOCATION_CALLBACKS callbacks;
+    D3D12MA::Allocator *ma;
+    bool ran_out;                /* since the last call began: cpu_allocator had no memory */
+};
+
 typedef struct LnvD12CpuHdr_ {
-    size_t total_size;
+    size_t total_size;           /* 0: from _aligned_malloc */
     size_t total_align;
 } LnvD12CpuHdr_;
 
+/* D3D12MA writes to what it gets without looking (KI-303). When the program's allocator has no memory, the C library helps out, D3D12MA can
+ * finish what it is doing, and the call that needed it fails (lnv_d12_ma_create_resource_). */
 static void *lnv_d12_cpu_alloc_(size_t size, size_t alignment, void *user_data)
 {
-    const LnvAllocator *a = (const LnvAllocator *)user_data;
+    LnvD12Allocator_ *w = (LnvD12Allocator_ *)user_data;
+    const LnvAllocator *a = w->cpu_allocator;
     size_t eff_align;
     size_t total;
     unsigned char *base;
@@ -41,7 +52,12 @@ static void *lnv_d12_cpu_alloc_(size_t size, size_t alignment, void *user_data)
     }
     if (lnv_add_overflow_size(size, eff_align, &total)) return NULL;
     base = (unsigned char *)lnv_alloc(a, total, eff_align);
-    if (base == NULL) return NULL;
+    if (base == NULL) {
+        w->ran_out = true;
+        base = (unsigned char *)_aligned_malloc(total, eff_align);
+        if (base == NULL) return NULL;
+        total = 0u;
+    }
     user = base + eff_align;
     hdr = ((LnvD12CpuHdr_ *)(void *)user) - 1;
     hdr->total_size = total;
@@ -51,7 +67,7 @@ static void *lnv_d12_cpu_alloc_(size_t size, size_t alignment, void *user_data)
 
 static void lnv_d12_cpu_free_(void *memory, void *user_data)
 {
-    const LnvAllocator *a = (const LnvAllocator *)user_data;
+    const LnvAllocator *a = ((const LnvD12Allocator_ *)user_data)->cpu_allocator;
     const LnvD12CpuHdr_ *hdr;
     size_t total;
     size_t align;
@@ -61,14 +77,9 @@ static void lnv_d12_cpu_free_(void *memory, void *user_data)
     total = hdr->total_size;
     align = hdr->total_align;
     base = ((unsigned char *)memory) - align;
-    lnv_free(a, base, total, align);
+    if (total == 0u) _aligned_free(base);
+    else lnv_free(a, base, total, align);
 }
-
-struct LnvD12Allocator_ {
-    const LnvAllocator *cpu_allocator;
-    D3D12MA::ALLOCATION_CALLBACKS callbacks;
-    D3D12MA::Allocator *ma;
-};
 
 HRESULT lnv_d12_ma_create_(ID3D12Device *device, IDXGIAdapter *adapter, const LnvAllocator *cpu_allocator,
                            LnvD12Allocator_ **out_alloc)
@@ -83,7 +94,7 @@ HRESULT lnv_d12_ma_create_(ID3D12Device *device, IDXGIAdapter *adapter, const Ln
     w->cpu_allocator = cpu_allocator;
     w->callbacks.pAllocate = lnv_d12_cpu_alloc_;
     w->callbacks.pFree = lnv_d12_cpu_free_;
-    w->callbacks.pPrivateData = (void *)(uintptr_t)cpu_allocator;
+    w->callbacks.pPrivateData = w;
 
     try {
         D3D12MA::ALLOCATOR_DESC desc;
@@ -94,6 +105,11 @@ HRESULT lnv_d12_ma_create_(ID3D12Device *device, IDXGIAdapter *adapter, const Ln
         desc.pAdapter = adapter;
         desc.pAllocationCallbacks = &w->callbacks;
         HRESULT hr = D3D12MA::CreateAllocator(&desc, &w->ma);
+        if (SUCCEEDED(hr) && w->ma != NULL && w->ran_out) {
+            w->ma->Release();
+            w->ma = NULL;
+            hr = E_OUTOFMEMORY;
+        }
         if (FAILED(hr) || w->ma == NULL) {
             lnv_free(cpu_allocator, w, sizeof(LnvD12Allocator_), alignof(LnvD12Allocator_));
             return FAILED(hr) ? hr : E_FAIL;
@@ -138,8 +154,10 @@ HRESULT lnv_d12_ma_create_resource_(LnvD12Allocator_ *alloc, D3D12_HEAP_TYPE hea
         memset(&ad, 0, sizeof(ad));
         ad.HeapType = heap_type;
         if (committed) ad.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
+        alloc->ran_out = false;
         HRESULT hr = alloc->ma->CreateResource(&ad, res_desc, initial_state, clear_value, &ma_alloc, IID_ID3D12Resource,
                                                reinterpret_cast<void **>(&res));
+        if (SUCCEEDED(hr) && alloc->ran_out) hr = E_OUTOFMEMORY;
         if (FAILED(hr) || ma_alloc == NULL || res == NULL) {
             if (res != NULL) res->Release();
             if (ma_alloc != NULL) ma_alloc->Release();

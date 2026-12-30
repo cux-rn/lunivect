@@ -138,7 +138,7 @@ LnvOklch lnv_color_to_oklch(LnvColor8 c)
     return out;
 }
 
-LnvColor8 lnv_oklch_to_color(LnvOklch lch)
+LnvColor lnv_oklch_to_linear(LnvOklch lch)
 {
     double L = lnv_color_finite_((double)lch.L);
     double C = lnv_color_finite_((double)lch.C);
@@ -150,7 +150,93 @@ LnvColor8 lnv_oklch_to_color(LnvOklch lch)
     lab.a = lnv_color_out_f_(C * cos(rad));
     lab.b = lnv_color_out_f_(C * sin(rad));
     lab.alpha = (float)lnv_color_clamp_unit_((double)lch.alpha);
-    return lnv_oklab_to_color(lab);
+    return lnv_oklab_to_linear(lab);
+}
+
+LnvColor8 lnv_oklch_to_color(LnvOklch lch)
+{
+    return lnv_color_to_srgb8(lnv_oklch_to_linear(lch));
+}
+
+LnvColor lnv_color_p3(float r, float g, float b, float a)
+{
+    LnvColor out;
+    float in[3];
+    double v[3];
+    int i;
+    in[0] = r;
+    in[1] = g;
+    in[2] = b;
+    for (i = 0; i < 3; i++) {
+        double x = lnv_color_finite_((double)in[i]);
+        v[i] = x < 0.0 ? -(double)lnv_srgb_to_linear((float)-x) : (double)lnv_srgb_to_linear((float)x);
+    }
+    /* Display P3 to sRGB, both D65; test_fx01_core.c computes it again from the primaries. */
+    out.r = lnv_color_out_f_(1.2249401762805598 * v[0] - 0.2249401762805600 * v[1]);
+    out.g = lnv_color_out_f_(-0.0420569547096882 * v[0] + 1.0420569547096881 * v[1]);
+    out.b = lnv_color_out_f_(-0.0196375545903344 * v[0] - 0.0786360455506319 * v[1] + 1.0982736001409663 * v[2]);
+    out.a = (float)lnv_color_clamp_unit_((double)a);
+    return out;
+}
+
+/* Rounding to 8 bits does not show more than this. */
+#define LNV_COLOR_FITS_ 0.0005
+/* Two colours this near in Oklab look the same (CSS Color 4, 13.2.2). */
+#define LNV_COLOR_JND_  0.02
+
+static bool lnv_color_fits_(const double c[3])
+{
+    int i;
+    for (i = 0; i < 3; i++) {
+        if (c[i] < -LNV_COLOR_FITS_ || c[i] > 1.0 + LNV_COLOR_FITS_) return false;
+    }
+    return true;
+}
+
+LnvColor8 lnv_color_fit_srgb8(LnvColor c)
+{
+    double v[3], cut[3], m, lo = 0.0, hi = 1.0;
+    LnvOklab lab;
+    int i, step;
+    v[0] = lnv_color_finite_((double)c.r);
+    v[1] = lnv_color_finite_((double)c.g);
+    v[2] = lnv_color_finite_((double)c.b);
+    c.a = (float)lnv_color_clamp_unit_((double)c.a);
+    if (!lnv_color_fits_(v)) {
+        /* Brighter than white: as bright as white. Measured in Display P3, so that its own colours are not made darker. */
+        m = 0.8224619687143623 * v[0] + 0.1775380312856377 * v[1];
+        m = fmax(m, 0.0331941988509616 * v[0] + 0.9668058011490385 * v[1]);
+        m = fmax(m, 0.0170826307212003 * v[0] + 0.0723974406639635 * v[1] + 0.9105199286148362 * v[2]);
+        if (m > 1.0) {
+            for (i = 0; i < 3; i++) v[i] /= m;
+        }
+        lab = lnv_color_linear_to_oklab_d_(v[0], v[1], v[2], 1.0);
+        /* The most chroma that fits, or that looks as if it did once it is cut off. The first try is the colour itself. */
+        for (step = 0; step < 13; step++) {
+            double k = step == 0 ? 1.0 : (lo + hi) * 0.5;
+            LnvOklab near_;
+            double d;
+            lnv_color_oklab_to_linear_d_((double)lab.L, (double)lab.a * k, (double)lab.b * k, &v[0], &v[1], &v[2]);
+            for (i = 0; i < 3; i++) cut[i] = lnv_color_clamp_unit_(v[i]);
+            near_ = lnv_color_linear_to_oklab_d_(cut[0], cut[1], cut[2], 1.0);
+            d = ((double)near_.L - (double)lab.L) * ((double)near_.L - (double)lab.L) +
+                ((double)near_.a - (double)lab.a * k) * ((double)near_.a - (double)lab.a * k) +
+                ((double)near_.b - (double)lab.b * k) * ((double)near_.b - (double)lab.b * k);
+            if (d < LNV_COLOR_JND_ * LNV_COLOR_JND_) {
+                if (step == 0) break;
+                lo = k;
+            } else {
+                hi = k;
+            }
+        }
+        v[0] = cut[0];
+        v[1] = cut[1];
+        v[2] = cut[2];
+    }
+    c.r = (float)v[0];
+    c.g = (float)v[1];
+    c.b = (float)v[2];
+    return lnv_color_to_srgb8(c);
 }
 
 LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t)

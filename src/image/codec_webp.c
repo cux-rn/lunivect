@@ -68,12 +68,12 @@ static bool lnv_webp_is_animated_(const uint8_t *p, size_t size)
 
 /* Decode a single still WebP byte stream into a pre-allocated straight RGBA8 buffer `dst` of size
  * `want_w * want_h * 4` (if `want_w > 0`, checks decoded dimensions match). */
-static LnvResult lnv_webp_decode_single_into_(LnvContext *ctx, const char *fn, const LnvAllocator *alloc,
-                                              wuffs_webp__decoder *dec, size_t dec_size,
-                                              const uint8_t *src_bytes, size_t src_size,
-                                              bool expect_alpha, uint32_t want_w, uint32_t want_h,
-                                              uint8_t *dst, size_t dst_bytes,
-                                              uint8_t **io_work, size_t *io_work_cap)
+static LnvResult lnv_webp_decode_wuffs_(LnvContext *ctx, const char *fn, const LnvAllocator *alloc,
+                                        wuffs_webp__decoder *dec, size_t dec_size,
+                                        const uint8_t *src_bytes, size_t src_size,
+                                        bool expect_alpha, uint32_t want_w, uint32_t want_h,
+                                        uint8_t *dst, size_t dst_bytes,
+                                        uint8_t **io_work, size_t *io_work_cap)
 {
     wuffs_base__io_buffer src;
     wuffs_base__image_config ic;
@@ -134,7 +134,59 @@ static LnvResult lnv_webp_decode_single_into_(LnvContext *ctx, const char *fn, c
     st = wuffs_webp__decoder__decode_frame(dec, &pb, &src, WUFFS_BASE__PIXEL_BLEND__SRC,
                                            wuffs_base__make_slice_u8(*io_work, (size_t)work_len), NULL);
     if (!wuffs_base__status__is_ok(&st)) return lnv_webp_status_(ctx, fn, st);
+    if (!expect_alpha) {      /* what the header says counts, a lossless picture may say something else (KI-2257) */
+        size_t i;
+        for (i = 3u; i < dst_bytes; i += 4u) dst[i] = 255u;
+    }
     return LNV_OK;
+}
+
+/* Where the VP8L chunk of a still picture is that has a VP8X with the alpha flag, and its size with the header; 0: it has none. */
+static size_t lnv_webp_lossless_in_vp8x_(const uint8_t *p, size_t size, size_t *out_off)
+{
+    size_t off = 12u;
+    if (size < 30u || memcmp(p + 12, "VP8X", 4u) != 0 || (p[20] & 0x12u) != 0x10u) return 0u;
+    while (off < size && size - off >= 8u) {
+        const size_t len = lnv_webp_le32_(p + off + 4u);
+        if (len > size - off - 8u) return 0u;
+        if (memcmp(p + off, "VP8L", 4u) == 0) {
+            *out_off = off;
+            return 8u + len;
+        }
+        if (memcmp(p + off, "VP8 ", 4u) == 0 || memcmp(p + off, "ALPH", 4u) == 0) return 0u;
+        off += 8u + len + (len & 1u);
+    }
+    return 0u;
+}
+
+/* As lnv_webp_decode_wuffs_. Wuffs refuses a lossless picture with alpha behind a VP8X chunk, which is how files are written that also
+ * have a profile or EXIF data (KI-2245): it gets the picture alone. */
+static LnvResult lnv_webp_decode_single_into_(LnvContext *ctx, const char *fn, const LnvAllocator *alloc,
+                                              wuffs_webp__decoder *dec, size_t dec_size,
+                                              const uint8_t *src_bytes, size_t src_size,
+                                              bool expect_alpha, uint32_t want_w, uint32_t want_h,
+                                              uint8_t *dst, size_t dst_bytes,
+                                              uint8_t **io_work, size_t *io_work_cap)
+{
+    size_t off = 0u, total;
+    const size_t len = lnv_webp_lossless_in_vp8x_(src_bytes, src_size, &off);
+    uint8_t *alone;
+    LnvResult r;
+    if (len == 0u) {
+        return lnv_webp_decode_wuffs_(ctx, fn, alloc, dec, dec_size, src_bytes, src_size, expect_alpha, want_w, want_h, dst, dst_bytes, io_work,
+                                      io_work_cap);
+    }
+    total = 12u + len + (len & 1u);   /* less than src_size + 2 */
+    alone = (uint8_t *)lnv_alloc(alloc, total, 16u);
+    if (alone == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (WebP)", fn);
+    memcpy(alone, "RIFF", 4u);
+    lnv_webp_put_le32_(alone + 4u, (uint32_t)(total - 8u));
+    memcpy(alone + 8u, "WEBP", 4u);
+    memcpy(alone + 12u, src_bytes + off, len);
+    if ((len & 1u) != 0u) alone[total - 1u] = 0u;
+    r = lnv_webp_decode_wuffs_(ctx, fn, alloc, dec, dec_size, alone, total, expect_alpha, want_w, want_h, dst, dst_bytes, io_work, io_work_cap);
+    lnv_free(alloc, alone, total, 16u);
+    return r;
 }
 
 /* Parse the inner chunks of an ANMF payload (after its 16-byte header) and wrap them as a
@@ -356,7 +408,8 @@ static LnvResult lnv_webp_decode_still_(LnvContext *ctx, const char *fn, const v
                     }
                     if (r == LNV_OK) {
                         memset(px, 0, bytes);
-                        lnv_image_composite_rgba8_(px, info.width, sub_px, fx, fy, fw, fh, true);
+                        /* As the animation does it, also where nothing can be seen (KI-2256). */
+                        lnv_image_composite_rgba8_(px, info.width, sub_px, fx, fy, fw, fh, (ap[15] & 2u) != 0u);
                     }
                 }
             }

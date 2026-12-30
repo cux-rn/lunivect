@@ -82,6 +82,7 @@ static LnvResult r3d_populate_caps_(LnvRender3D *r3d)
     hdr_f = lnv_gpu_device_format_features(r3d->device, chosen_hdr);
     depth_f = lnv_gpu_device_format_features(r3d->device, chosen_depth);
 
+    r3d->msaa_missing = 0u;
     memset(c, 0, sizeof(*c));
     c->size = (uint32_t)sizeof(*c);
     c->hdr_format = chosen_hdr;
@@ -278,30 +279,63 @@ static LnvResult r3d_create_shaders_and_samplers_(LnvRender3D *r3d)
     return lnv_gpu_sampler_create(r3d->device, &smpd, &r3d->clamp_sampler);
 }
 
-static void r3d_destroy_targets_(LnvRender3D *r3d)
+static void r3d_targets_free_(LnvRender3D *r3d, LnvR3dTargets_ *t)
 {
-    LnvGpuTexture zero = {0};
-    lnv_gpu_texture_destroy(r3d->device, r3d->hdr_color);
-    lnv_gpu_texture_destroy(r3d->device, r3d->hdr_msaa_color);
-    lnv_gpu_texture_destroy(r3d->device, r3d->depth_tex);
-    r3d->hdr_color = zero;
-    r3d->hdr_msaa_color = zero;
-    r3d->depth_tex = zero;
-    r3d->rt_w = 0u;
-    r3d->rt_h = 0u;
-    r3d->rt_msaa = 0u;
+    if (t->stamp != 0u && t->stamp == r3d->csm_stamp) lnv_r3d_csm_free_target_(r3d);
+    lnv_gpu_texture_destroy(r3d->device, t->hdr_color);
+    lnv_gpu_texture_destroy(r3d->device, t->hdr_msaa_color);
+    lnv_gpu_texture_destroy(r3d->device, t->depth_tex);
+    lnv_gpu_texture_destroy(r3d->device, t->bloom_a);
+    lnv_gpu_texture_destroy(r3d->device, t->bloom_b);
+    lnv_gpu_texture_destroy(r3d->device, t->aa_ldr);
+    memset(t, 0, sizeof(*t));
 }
 
+uint64_t lnv_r3d_last_stamp_(const LnvRender3D *r3d) { return r3d->rt.stamp; }
+
+void lnv_r3d_release_targets_(LnvRender3D *r3d, uint64_t stamp)
+{
+    int64_t now = lnv_time_now_ns();
+    uint32_t i;
+    for (i = 0u; i <= LNV_R3D_PARKED_TARGETS_; ++i) {
+        LnvR3dTargets_ *t = i == 0u ? &r3d->rt : &r3d->parked[i - 1u];
+        if (t->w == 0u) continue;
+        if (t->stamp == stamp || now - t->used_ns > LNV_R3D_TARGETS_KEPT_NS_) r3d_targets_free_(r3d, t);
+    }
+}
+
+/* Makes `rt` a set of that size. Up to three sizes are kept, so that views of different sizes that are drawn in turn do not make their
+ * textures again in every frame; a size that has not been drawn for two seconds goes, so that a window that is being resized does not
+ * leave two old ones behind. */
 LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa)
 {
     LnvGpuTextureDesc td;
     LnvResult r;
-    if (r3d->rt_w == w && r3d->rt_h == h && r3d->rt_msaa == msaa && r3d->hdr_color.id != 0u &&
-        r3d->depth_tex.id != 0u && (msaa <= 1u || r3d->hdr_msaa_color.id != 0u)) {
-        return LNV_OK;
-    }
+    int64_t now = lnv_time_now_ns();
+    uint32_t i, at = 0u;
 
-    r3d_destroy_targets_(r3d);
+    if (r3d->rt.w != w || r3d->rt.h != h || r3d->rt.msaa != msaa) {
+        for (i = 0u; i < LNV_R3D_PARKED_TARGETS_; ++i) {
+            const LnvR3dTargets_ *t = &r3d->parked[i];
+            if (t->w == w && t->h == h && t->msaa == msaa) break;
+            if (t->used_ns < r3d->parked[at].used_ns) at = i;
+        }
+        if (i < LNV_R3D_PARKED_TARGETS_) {
+            LnvR3dTargets_ t = r3d->parked[i];
+            r3d->parked[i] = r3d->rt;
+            r3d->rt = t;
+        } else if (r3d->rt.w != 0u) {
+            r3d_targets_free_(r3d, &r3d->parked[at]);
+            r3d->parked[at] = r3d->rt;
+            memset(&r3d->rt, 0, sizeof(r3d->rt));
+        }
+    }
+    for (i = 0u; i < LNV_R3D_PARKED_TARGETS_; ++i) {
+        if (r3d->parked[i].w != 0u && now - r3d->parked[i].used_ns > LNV_R3D_TARGETS_KEPT_NS_) r3d_targets_free_(r3d, &r3d->parked[i]);
+    }
+    r3d->rt.used_ns = now;
+    r3d->rt.stamp = ++r3d->frames;
+    if (r3d->rt.w != 0u) return LNV_OK;
 
     memset(&td, 0, sizeof(td));
     td.size = (uint32_t)sizeof(td);
@@ -312,9 +346,9 @@ LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint
     td.sample_count = 1u;
     td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
     td.debug_name = "r3d-hdr-color";
-    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->hdr_color);
+    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->rt.hdr_color);
     if (r != LNV_OK) {
-        r3d_destroy_targets_(r3d);
+        r3d_targets_free_(r3d, &r3d->rt);
         return r;
     }
 
@@ -322,9 +356,9 @@ LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint
         td.sample_count = msaa;
         td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
         td.debug_name = "r3d-hdr-msaa-color";
-        r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->hdr_msaa_color);
+        r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->rt.hdr_msaa_color);
         if (r != LNV_OK) {
-            r3d_destroy_targets_(r3d);
+            r3d_targets_free_(r3d, &r3d->rt);
             return r;
         }
     }
@@ -333,15 +367,15 @@ LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint
     td.sample_count = msaa;
     td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL;
     td.debug_name = "r3d-depth";
-    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->depth_tex);
+    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->rt.depth_tex);
     if (r != LNV_OK) {
-        r3d_destroy_targets_(r3d);
+        r3d_targets_free_(r3d, &r3d->rt);
         return r;
     }
 
-    r3d->rt_w = w;
-    r3d->rt_h = h;
-    r3d->rt_msaa = msaa;
+    r3d->rt.w = w;
+    r3d->rt.h = h;
+    r3d->rt.msaa = msaa;
     return LNV_OK;
 }
 
@@ -456,7 +490,7 @@ LnvResult lnv_r3d_get_post_pipeline_(LnvRender3D *r3d, const LnvR3dPostPipeKey_ 
     ct.format = key->color_format;
     if (key->alpha_blend != 0u) {
         ct.blend.enabled = true;
-        ct.blend.src_color = LNV_GPU_BLEND_SRC_ALPHA;
+        ct.blend.src_color = LNV_GPU_BLEND_ONE;
         ct.blend.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
         ct.blend.color_op = LNV_GPU_BLEND_OP_ADD;
         ct.blend.src_alpha = LNV_GPU_BLEND_ONE;
@@ -657,6 +691,7 @@ void lnv_r3d_destroy(LnvRender3D *r3d)
         LNV_LOG_WARNF(ctx, "render3d", "lnv_r3d_destroy called while an LnvR3dFrame is still open");
         r3d->frame.active = false;
     }
+    lnv_watch_gone_(&r3d->watching);
 
     while (lnv_handle_table_next(&r3d->meshes, &cursor, &h, &payload)) {
         lnv_r3d_mesh_free_payload_(r3d, (LnvR3dMesh_ *)payload);
@@ -689,7 +724,8 @@ void lnv_r3d_destroy(LnvRender3D *r3d)
     lnv_vec_destroy(&r3d->frame.skin_draws);
     lnv_vec_destroy(&r3d->frame.skin_joints);
 
-    r3d_destroy_targets_(r3d);
+    r3d_targets_free_(r3d, &r3d->rt);
+    for (i = 0u; i < LNV_R3D_PARKED_TARGETS_; ++i) r3d_targets_free_(r3d, &r3d->parked[i]);
     lnv_r3d_pp_part_shutdown_(r3d);
     lnv_r3d_ibl_shutdown_(r3d);
     lnv_gpu_buffer_destroy(r3d->device, r3d->default_morph_buf);
@@ -834,9 +870,15 @@ void lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader)
 
     lnv_gpu_shader_destroy(r3d->device, sh->frag_shader);
     (void)lnv_handle_table_release(&r3d->shaders, shader.id);
+    lnv_watch_tell_(r3d->watching);
 }
 
 /* Internal cross-module accessors for Lunivect::Scene3D (not exported as LNV_API). */
+void lnv_r3d_watch_(LnvRender3D *r3d, LnvWatch_ *watch)
+{
+    lnv_watch_add_(&r3d->watching, watch);
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

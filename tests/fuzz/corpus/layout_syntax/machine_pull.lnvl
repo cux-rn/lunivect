@@ -1,0 +1,28 @@
+--! lnvl 1
+{ Stack;
+  { Row; mainAlign = "center"; height = 56;
+    { Icon; id = "arrow"; iconName = "chevron-down"; opacity = 0; };
+    { ProgressBar; id = "ring"; indeterminate = true; width = 40; opacity = 0; };
+    { Icon; id = "tick"; iconName = "check"; opacity = 0; };
+  };
+  { Column; id = "list"; };
+  machine = {
+    initial = "rest";
+    states = {
+      rest    = {};
+      pulling = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; };
+      armed   = { ["list.translateY"] = bind "pull.distance"; ["arrow.opacity"] = 1; ["arrow.rotate"] = 180; };
+      busy    = { ["list.translateY"] = 56; ["ring.opacity"] = 1; onEnter = "refresh"; };
+      done    = { ["list.translateY"] = 56; ["tick.opacity"] = 1; };
+    };
+    transitions = {
+      { from = { "rest", "pulling" }; to = "armed"; when = bind "pull.held and pull.distance > 64"; };
+      { from = { "rest", "armed" }; to = "pulling"; when = bind "pull.held and pull.distance <= 64"; };
+      { from = "armed"; to = "busy"; when = bind "not pull.held"; };
+      { from = "pulling"; to = "rest"; when = bind "not pull.held"; };
+      { from = "busy"; to = "done"; on = "refreshed"; };
+      { from = "done"; to = "rest"; after = 600; };
+    };
+    timing = { duration = 200; ["list.translateY"] = { spring = { ratio = 0.9; stiffness = 320; }; }; };
+  };
+}

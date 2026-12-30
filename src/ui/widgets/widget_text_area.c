@@ -3507,6 +3507,7 @@ static const LnvWidgetCallbacks lnv_cb_text_area_ = {
     lnv_wta_event_, lnv_wta_semantics_, lnv_wta_prop_changed_, NULL,
     NULL, lnv_wta_sem_info_, lnv_wta_sem_action_, NULL, NULL,
     lnv_wta_sem_unit_range_, lnv_wta_sem_rects_, lnv_wta_sem_hit_test_, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 static void lnv_wta_scroll_bars_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollBars_ *out)

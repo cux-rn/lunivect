@@ -199,6 +199,12 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_set_opacity)(LnvPlatform *p, LnvPlatformWindow *w, float opacity);
     /* Optional addition (RFC-0003 Rev 2): the backend reads w->background when the system erases. */
     LnvResult (*window_set_background)(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color);
+    /* Optional addition (RFC-0054 §4): w->material still is the one before. */
+    LnvResult (*window_set_material)(LnvPlatform *p, LnvPlatformWindow *w, LnvWindowMaterial material, bool dark);
+    /* Optional additions (RFC-0055). `*out` is UNKNOWN before; `all` = false: only the brightness can have changed. Windows has its
+     * own way in window_color.c, so that a program that does not ask does not link the code. */
+    void (*window_display_color)(LnvPlatform *p, LnvPlatformWindow *w, bool all, LnvWindowDisplayColor *out);
+    LnvResult (*window_request_headroom)(LnvPlatform *p, LnvPlatformWindow *w, bool wanted);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -217,6 +223,14 @@ struct LnvPlatformWindow {
     bool click_through;                /* RFC-0030 §3.3 */
     float opacity;                     /* RFC-0030 §3.3: [0.0f, 1.0f], default 1.0f */
     LnvColor8 background;              /* RFC-0003 Rev 2: a = 0 means none */
+    LnvWindowMaterial material;        /* RFC-0054 §4 */
+    bool material_dark;                /* only with a material */
+    /* RFC-0055. The function is NULL until somebody has asked for the colours of the display; then a backend calls it wherever they
+     * may have changed. It puts an event into the queue if they have. */
+    void (*display_color_changed)(LnvPlatform *p, LnvPlatformWindow *w);
+    LnvWindowDisplayColor display_color;
+    int64_t display_color_ns;          /* when it was asked */
+    float display_max_nits;            /* Windows; 0: not asked yet */
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
     bool deferred_destroy;             /* destroy deferred while inside host IME callback (KI-182) */
@@ -407,6 +421,10 @@ typedef struct LnvWheelUnits_ {
     float precise;                     /* of a precise device; 0 = like a notch */
 } LnvWheelUnits_;
 #define LNV_WHEEL_LINE_DIP 16.0f
+/* When an event came, on the clock of lnv_time_now_ns, which says `now`. A backend's events are stamped by another clock, which says
+ * `stamped_now` now and said `stamped` then (0: not known, so now). The two need not run at the same speed. Never later than now, and
+ * not before the event before it: `last` is the caller's, 0 at first. */
+int64_t lnv_platform_event_time_(int64_t now, int64_t stamped_now, int64_t stamped, int64_t *last);
 /* Fill in wheel_unit_dip and wheel_flags from wheel_x, wheel_y and the event's time. `last_precise_ns` is the caller's,
  * 0 at first. */
 void lnv_platform_measure_wheel_(LnvEvent *ev, const LnvWheelUnits_ *units, int64_t *last_precise_ns);
@@ -496,6 +514,8 @@ bool lnv_drag_shell_take_pending_complete_(LnvDragShell_ *shell, uint64_t *out_d
                                            LnvDragAction *out_action, LnvResult *out_result,
                                            bool *out_accepted);
 LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn);
+/* PRECONDITION or IO for a window whose native one is gone. */
+LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn);
 /* The same for the functions of the clipboard, which cannot be used while content for it is being made. */
 LnvResult lnv_platform_clip_enter_(const LnvPlatform *p, const char *fn);
 /* Around every call into the application from inside poll or wait. `in_system`: the system has called us, and waits. */

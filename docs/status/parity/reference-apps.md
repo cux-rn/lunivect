@@ -27,8 +27,8 @@
 | 10 | 稳定 C ABI 扩展、沙箱脚本宿主（QuickJS-NG）与 UI 注入点 | 框架核心（C ABI）+ 可选 `Ext::Script` | 8 / 8 | planned | `T5-REF-04` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。加载动态库并入 `T5-REF-03`，留在 1.0。原定：核心不放脚本 VM，提供稳定插件 C ABI 与 UI 注入点；可选 `Ext::Script`（默认关）先做 QuickJS-NG（MIT，配额+工作线程+权限桥），WAMR 放 1.x；需 RFC + ADR |
 | 11 | OS 原生无障碍树桥接（UIA/NSAccessibility/AT-SPI2/移动端） | 框架核心 | 8 / 8 | planned | `T7-A11Y-01` | Windows UIA 已落地（`lnv_a11y_win32_create`）；macOS/iOS/Android/Linux 见 `T7-A11Y-01` |
 | 12 | 结构共享/CoW 增量状态、撤销栈与崩溃恢复 | 框架核心（撤销）+ 应用层 | 6 / 8 | implemented | `LnvUndoStack`, `lnv_undo_stack_push`, `lnv_undo_stack_undo` | 通用撤销栈已落地；文档级 CoW 树与 WAL 崩溃恢复属领域/应用层（不进 1.0 核心，`T5-REF-05` 标 `n/a`） |
-| 13 | ICC 色彩管理、广色域（P3/Rec.2020）、HDR 交换链与 3D LUT | 框架核心 | 5 / 8 | planned | `T6-REF-01`, `T6-PAR-01`, `T6-PAR-03` | 1.0 核心：单独写色彩管理 RFC（`T6-RFC-04`：ICC、Display P3、HDR 输出，含 Wayland `color-management-v1` / Windows scRGB 80 nits / FP16 scRGB 与 10-bit PQ 取舍 / 线性 vs sRGB 混合）；CMYK 软打样放 1.x |
-| 14 | GPU 矢量路径渲染、背景模糊、复杂蒙版与布尔几何 | 框架核心 + 可选 `Ext` | 5 / 8 | planned | `T6-PAR-01`, `T6-PAR-03`, `T6-PAR-04`, `T6-PAR-11` | 背景模糊已有：画布 `T6-FX-05`，控件 `Control.backdropFilter`（`T6-FX-10a`）；其余见 `RFC-0029`（范围与架构已 Accepted，PR #378），精确 C API 按 `T6-FX-*` 逐批文档 PR 定稿；`Ext::Svg` 另写 RFC |
+| 13 | ICC 色彩管理、广色域（P3/Rec.2020）、HDR 交换链与 3D LUT | 框架核心 | 5 / 8 | implemented | `lnv_window_color_auto`, `lnv_image_color_info`, `lnv_paint_wide` | `RFC-0055`（`T6-REF-01`）：Windows 上已做（scRGB、10 位 PQ，跟着屏幕变）；Metal、Android、Wayland 的窗口归大段二；三维表是 `LNV_FILTER_COLOR_LUT`；CMYK 软打样 1.x |
+| 14 | GPU 矢量路径渲染、背景模糊、复杂蒙版与布尔几何 | 框架核心 + 可选 `Ext` | 5 / 8 | implemented | `lnv_path_boolean`, `lnv_canvas_draw_backdrop`, `lnv_canvas_draw_drawing` | 路径运算 `T6-FX-02`；背景模糊 `T6-FX-05`、`Control.backdropFilter`；滤镜和蒙版 `T6-FX-03`；SVG 是 `RFC-0056`（运行时读取的 `Ext::Svg` 默认关） |
 | 15 | Compute Shader 通用处理与内部 Render Graph | 框架核心 | 5 / 8 | planned | `T6-REF-02` | 1.0 核心：`Render2D`/`Render3D` **内部**实现瞬态纹理复用与通道切分（不对外公开 API）；公开 Render Graph API 与跨队列异步计算放 1.x |
 | 16 | 专业手写笔管线（压感/倾斜/旋转/悬停、预测点与低延迟墨迹） | 框架核心 | 4 / 8 | planned | `T7-REF-01` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）。原定：四平台 + Wayland `tablet-v2`，扩展 `RFC-0018`/`RFC-0025`；加低延迟墨迹模式（Android 前缓冲 + `MotionPredictor` 及各平台对应方案）；需 RFC |
 | 17 | 超大画布分块（Tiled）稀疏纹理、局部脏区与多级金字塔 | 框架核心 | 4 / 8 | planned | `T6-REF-03` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）。原定：`Render2D` 提供“分块图像”原语（按需解码上传、多级金字塔、驻留管理），供图片编辑/PDF/地图/CFG 图使用；需 RFC |
@@ -41,7 +41,7 @@
 | 24 | 专业外设协议（MIDI 1.0/2.0、MPE、OSC、调色台/3D 鼠标 HID） | 可选 `Ext::Midi` | 3 / 8 | planned | `T7-REF-02` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。可选 `Ext::Midi`（默认关）：MIDI 1.0 I/O，系统支持时加 MIDI 2.0/UMP（Windows MIDI Services/CoreMIDI/ALSA seq/Android MIDI）；OSC 与其他 HID 放 1.x（手柄 SDL3 已有）；需 RFC |
 | 25 | 深度 OS 接口（Shell 图标/缩略图/右键菜单/提权/进程计数/零拷贝录屏） | 可选 `Ext::System` / `Ext::Capture` | 2 / 8 | planned | `T5-REF-08`, `T7-PAR-02` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。可选 `Ext::System`（默认关）：进程列表与性能计数器、外壳图标/缩略图、调系统右键菜单、提权辅助（向资源管理器提供我方扩展放 1.x）；录屏/采集归可选 `Ext::Capture`（默认关，低优）；需 RFC |
 | 26 | 伪终端（ConPTY/Unix PTY）与 VT 终端状态机仿真 | 可选 `Ext` | 2 / 8 | planned | `T5-EXT-01` | 不进 1.0，由软件自己写（`docs/decisions/2026-12-26-software-features-out-of-1.0.md`）。原定：`Terminal` 归 `Lunivect::Ext`（`RFC-0023` Rev6）；滚动回滚重排属控件/应用层 |
-| 27 | 3D PBR 场景渲染、Reversed-Z 与 GPU 精准拾取 | 框架核心（Render3D/Scene3D）+ 可选 `Ext` | 2 / 8 | implemented | `LnvRender3D`, `LnvScene3D`, `lnv_model_import_fs` | 核心已合入主线；GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 核查见 `T5-REF-13`；`Viewport3D` 与基准收尾见 `T6-VAL-01` |
+| 27 | 3D PBR 场景渲染、Reversed-Z 与 GPU 精准拾取 | 框架核心（Render3D/Scene3D）+ 可选 `Ext` | 2 / 8 | implemented | `LnvRender3D`, `LnvScene3D`, `lnv_model_import_fs` | 核心已合入主线；GLES3 Reversed-Z `EXT_clip_control` 能力位与 Adreno 650 核查见 `T5-REF-13`；`Viewport3D` 和两项基准已做（`T6-VAL-01`） |
 | 28 | 音画同步主时钟与 GOP 帧精确 Seek 引擎 | 框架核心（Audio/Media）+ 应用层 | 2 / 8 | implemented | `LnvAudioPosition`, `lnv_audio_position_at`, `LnvMediaPlayer` | 音画同步预算采用 ITU-R BT.1359 口径（可察觉：音频超前 45 ms / 滞后 125 ms；制作链路 ≤ 半帧）；复杂多解码器 GOP 预热缓存属应用层 |
 | 29 | 音频插件宿主（CLAP/VST3/AU/LV2）与进程外崩溃隔离 | 可选 `Ext::PluginHost` | 2 / 8 | planned | `T5-REF-09` | 不进 1.0，有项目需要时再做（`docs/decisions/2026-12-23-base-only-scope.md`）。可选 `Ext::PluginHost`（默认关）：CLAP（MIT）与 VST3（**3.8 起 MIT**，见 §2）优先，macOS 加 AU，跑在 #9 辅助进程、UI 用 #21 子窗嵌入；需延迟补偿、子进程扫描缓存、无无障碍树兜底滑块；Wayland 仅 subsurface（跟踪 `clap-wayland-experiment`）；LV2 放 1.x；需 RFC + ADR |
 | 30 | 富文本分页、浮动图文绕排、脚注与数学公式专业排版引擎 | 可选 `Ext::Document` | 2 / 8 | planned | `T5-PAR-05`, `T5-REF-10` | 1.0 之后（`docs/decisions/2026-12-25-optional-modules-after-1.0.md`），可选 `Ext::Document`（默认关）：可编辑富文本模型；分页排版（表格、浮动图文绕排、脚注，`T5-REF-10`）等有项目需要时再做；数学公式放 1.x；需 RFC |
@@ -91,7 +91,7 @@
 | Render3D GLES3 Reversed-Z | `Render3D` / `GPU`（1.0，`T5-REF-13`） | 依赖 `EXT_clip_control`，无则退回标准深度；新增能力位并在 Adreno 650 实机核验 |
 | Apple Audio Workgroup | `Audio`（不进 1.0，`T5-REF-14`） | macOS/iOS 音频工作线程调用 `os_workgroup_join`，避免调度至能效核导致爆音（同步在 `RFC-0031` 注明） |
 | 色彩管理 RFC 输入 | `T6-RFC-04`（1.0） | 纳入 Wayland `color-management-v1`、Windows scRGB `1.0 = 80 nits`、FP16 scRGB 与 10-bit PQ 交换链取舍与 `> 1.0` 发光语义、同画布可切换线性光/sRGB 混合 |
-| 渲染线程 RFC 输入 | `T6-RFC-05`（1.0） | 纳入显式帧调度原语（DXGI 可等待交换链、`CAMetalDisplayLink`、`wp_presentation`） |
+| 渲染线程 RFC 输入 | `T6-RFC-05`（1.0） | 纳入显式帧调度原语（DXGI 可等待交换链、`CAMetalDisplayLink`、`wp_presentation`）。已量，1.0 不做渲染线程（`RFC-0057`） |
 | 音画同步预算 | `Media`（1.0 性能预算） | 采用 ITU-R BT.1359 口径：可察觉阈值音频超前 45 ms / 滞后 125 ms；制作链路要求 `<=` 半帧 |
 | `Ext::Capture` HDR 与遮罩窗 | `Ext::Capture`（1.0 低优） | HDR 截屏以 FP16 scRGB 捕获后按 BT.2390 色调映射至 SDR；Wayland 贴图/遮罩窗依赖 `wlr-layer-shell` |
 | `Ext::Pdf` 无障碍 | `Ext::Pdf`（1.0 之后，可选） | 导出 Tagged PDF / PDF/UA 结构树 |

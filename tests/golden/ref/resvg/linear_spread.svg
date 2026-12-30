@@ -1,0 +1,4 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>
+<linearGradient id='a' x1='.4' x2='.6'><stop stop-color='#c33'/><stop offset='.4' stop-color='#fc3'/><stop offset='1' stop-color='#36c'/></linearGradient><linearGradient id='b' href='#a' spreadMethod='repeat'/><linearGradient id='c' href='#a' spreadMethod='reflect'/>
+<rect x='5' y='5' width='90' height='25' fill='url(#a)'/><rect x='5' y='37' width='90' height='25' fill='url(#b)'/><rect x='5' y='70' width='90' height='25' fill='url(#c)'/>
+</svg>

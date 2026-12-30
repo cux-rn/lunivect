@@ -1,0 +1,3 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' transform='rotate(8) scale(.95)'>
+<g transform='translate(50 50)'><g transform='rotate(30)'><rect x='-30' y='-30' width='60' height='60' fill='#cde'/><rect x='-20' y='-20' width='40' height='40' fill='#369' transform='rotate(15) scale(.8 1.1)'/></g><circle r='8' fill='#fff' transform='skewY(20)'/></g>
+</svg>

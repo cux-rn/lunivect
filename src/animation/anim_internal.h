@@ -6,6 +6,7 @@
 #define LUNIVECT_ANIM_INTERNAL_H
 
 #include "lunivect/animation.h"
+#include "anim_peek.h"
 
 #include <math.h>
 
@@ -24,8 +25,6 @@ bool lnv_anim_value_is_valid_(const LnvAnimValue *v);
 bool lnv_anim_value_equal_(const LnvAnimValue *a, const LnvAnimValue *b);
 uint32_t lnv_anim_value_channels_(LnvAnimValueType type);
 
-void lnv_anim_value_to_channels_(const LnvAnimValue *v, LnvAnimColorSpace cs, float out_ch[6]);
-LnvAnimValue lnv_anim_channels_to_value_(LnvAnimValueType type, LnvAnimColorSpace cs, const float ch[6]);
 
 LNV_INLINE bool lnv_anim_is_reverse_iter_(LnvAnimDirection dir, uint64_t iter)
 {

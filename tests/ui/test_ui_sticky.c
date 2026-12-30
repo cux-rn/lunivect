@@ -9,6 +9,7 @@
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
 #include "lunivect/ui_custom.h"
+#include "ui_gpu.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -163,7 +164,7 @@ typedef struct StGpuFixture_ {
 
 static void st_gpu_open_(StGpuFixture_ *f)
 {
-    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuDeviceDesc gd = ui_test_gpu_desc();
     LnvUiDesc ud = lnv_ui_desc_default();
     LnvGpuTextureDesc td;
     LnvGpuBufferDesc bd;
@@ -171,13 +172,6 @@ static void st_gpu_open_(StGpuFixture_ *f)
 
     memset(f, 0, sizeof(*f));
     LNV_REQUIRE(lnv_context_create(NULL, &f->ctx) == LNV_OK);
-#if defined(_WIN32)
-    gd.backend = LNV_GPU_BACKEND_D3D11;
-    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#else
-    gd.backend = LNV_GPU_BACKEND_VULKAN;
-    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#endif
     LNV_REQUIRE(lnv_gpu_device_create(f->ctx, &gd, &f->dev) == LNV_OK);
     LNV_REQUIRE(lnv_render2d_create(f->dev, NULL, &f->r2d) == LNV_OK);
     ud.render2d = f->r2d;

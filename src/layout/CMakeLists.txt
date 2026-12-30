@@ -13,9 +13,13 @@ set(LNV_LAYOUT_SYNTAX_SOURCES
     sema/lnvl_schema_json.c
     sema/lnvl_bind.c
     sema/lnvl_sema_values.c
+    sema/lnvl_sema_machine.c
     sema/lnvl_sema.c
     binary/lnvl_binary.c)
 
+# The check of state machines reads a few lines of a layout: small matters more than fast.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/sema/lnvl_sema_machine.c PROPERTIES COMPILE_OPTIONS
+    "$<$<AND:$<C_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/Os>;$<$<AND:$<C_COMPILER_ID:GNU,Clang,AppleClang>,$<CONFIG:Release>>:-Os>")
 add_library(lunivect_layout_syntax STATIC ${LNV_LAYOUT_SYNTAX_SOURCES})
 add_library(Lunivect::LayoutSyntax ALIAS lunivect_layout_syntax)
 set_target_properties(lunivect_layout_syntax PROPERTIES

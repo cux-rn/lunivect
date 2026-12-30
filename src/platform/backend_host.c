@@ -585,6 +585,9 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* window_set_click_through */
     NULL,   /* window_set_opacity */
     NULL,   /* window_set_background */
+    NULL,   /* window_set_material */
+    NULL,   /* window_display_color */
+    NULL,   /* window_request_headroom */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

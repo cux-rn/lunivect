@@ -211,9 +211,10 @@ static void test_layout_and_desc_compat(void)
     size_t off_res = offsetof(LnvImageReadyView, reserved);
     size_t off_px = offsetof(LnvImageReadyView, rgba_pixels);
     LNV_CHECK(ptr_sz == 8u ? sizeof(LnvImageReadyView) == 48u : sizeof(LnvImageReadyView) == 40u);
-    LNV_CHECK(off_res == 29u);
+    LNV_CHECK_EQ_U64(offsetof(LnvImageReadyView, format), 29u);
+    LNV_CHECK(off_res == 30u);
     LNV_CHECK(off_px == 32u);
-    LNV_CHECK(v.reserved[0] == 0u && v.reserved[1] == 0u && v.reserved[2] == 0u);
+    LNV_CHECK(v.format == LNV_IMAGE_PIXELS_RGBA8 && v.reserved[0] == 0u && v.reserved[1] == 0u);
     LNV_CHECK(sd.size == sizeof(LnvImageSchemeDesc));
     LNV_CHECK(pd.size == sizeof(LnvImageProviderDesc));
     LNV_CHECK(rd.size == sizeof(LnvImageRequestDesc));
@@ -324,21 +325,17 @@ static void test_fetch_file_sandbox(void)
     uint8_t *out = NULL;
     size_t out_sz = 0u;
     LnvAtomicU32 cancel;
-    FILE *f;
 
     LNV_REQUIRE(png != NULL);
 #if defined(_WIN32)
     (void)snprintf(dir, sizeof(dir), "lnv_img_sandbox_%lu", (unsigned long)GetCurrentProcessId());
     (void)CreateDirectoryA(dir, NULL);
 #else
-    (void)snprintf(dir, sizeof(dir), "/tmp/lnv_img_sandbox_%ld", (long)getpid());
+    (void)snprintf(dir, sizeof(dir), LNV_TEST_TEMP "/lnv_img_sandbox_%ld", (long)getpid());
     (void)mkdir(dir, 0700);
 #endif
     (void)snprintf(filepath, sizeof(filepath), "%s/cover.png", dir);
-    f = fopen(filepath, "wb");
-    LNV_REQUIRE(f != NULL);
-    LNV_REQUIRE(fwrite(png, 1u, png_len, f) == png_len);
-    (void)fclose(f);
+    LNV_REQUIRE(lnv_fs_write_all(filepath, png, png_len, LNV_FS_REPLACE) == LNV_OK);
 
     LNV_REQUIRE(lnv_dir_file_system_create(alloc, dir, &fs) == LNV_OK);
     lnv_atomic_store_u32(&cancel, 0u, LNV_ORDER_RELAXED);
@@ -1575,7 +1572,6 @@ static void test_reg_fetch_file_tracking_alloc(void)
     LnvImageProvider *p = NULL;
     LnvImageReqId id = 0u;
     LnvImageReadyView v;
-    FILE *f;
 
     LNV_REQUIRE(png != NULL);
 #if defined(_WIN32)
@@ -1587,14 +1583,11 @@ static void test_reg_fetch_file_tracking_alloc(void)
         (void)CreateDirectoryA(dir, NULL);
     }
 #else
-    (void)snprintf(dir, sizeof(dir), "/tmp/lnv_img_reg1_%ld", (long)getpid());
+    (void)snprintf(dir, sizeof(dir), LNV_TEST_TEMP "/lnv_img_reg1_%ld", (long)getpid());
     (void)mkdir(dir, 0700);
 #endif
     (void)snprintf(filepath, sizeof(filepath), "%s/t.png", dir);
-    f = fopen(filepath, "wb");
-    LNV_REQUIRE(f != NULL);
-    LNV_REQUIRE(fwrite(png, 1u, png_len, f) == png_len);
-    (void)fclose(f);
+    LNV_REQUIRE(lnv_fs_write_all(filepath, png, png_len, LNV_FS_REPLACE) == LNV_OK);
 
     LNV_REQUIRE(lnv_dir_file_system_create(lnv_default_allocator(), dir, &fs) == LNV_OK);
     pd.worker_count = 1u;

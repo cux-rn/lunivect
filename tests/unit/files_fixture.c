@@ -6,6 +6,7 @@
 #  define _GNU_SOURCE 1
 #endif
 #include "files_fixture.h"
+#include "lnv_test.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@
 #  include <winioctl.h>
 #else
 #  include <dirent.h>
+#  include <errno.h>
 #  include <fcntl.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
@@ -197,6 +199,12 @@ bool files_is_hidden(const char *path)
 }
 
 bool files_hard_link(const char *file, const char *path) { return CreateHardLinkW(files_wide_(path, 0), files_wide_(file, 1), NULL) != FALSE; }
+
+bool files_can_hard_link(const char *folder)
+{
+    (void)folder;
+    return true;
+}
 
 int files_run_child(const char *name, int number)
 {
@@ -463,12 +471,7 @@ int files_count(const char *path)
 
 bool files_folder_begin(FilesFolder *f, const char *tag)
 {
-#if defined(__ANDROID__)
-    static const char temp[] = "/data/local/tmp";
-#else
-    static const char temp[] = "/tmp";
-#endif
-    (void)snprintf(f->path, sizeof(f->path), "%s/lnv_%s_XXXXXX", temp, tag);
+    (void)snprintf(f->path, sizeof(f->path), LNV_TEST_TEMP "/lnv_%s_XXXXXX", tag);
     return files_folder_made_(f, mkdtemp(f->path) != NULL);
 }
 
@@ -564,6 +567,43 @@ bool files_junction(const char *target, const char *path) { return symlink(targe
 bool files_make_dir_here(const char *name) { return mkdir(name, 0700) == 0; }
 bool files_remove_here(const char *name) { return rmdir(name) == 0; }
 bool files_make_pipe(const char *path) { return mkfifo(path, 0600) == 0; }
+
+typedef enum FilesMay { FILES_NOT_TRIED, FILES_MAY, FILES_MAY_NOT } FilesMay;
+
+static FilesMay files_may_(bool made, const char *what)
+{
+    const int error = errno;
+    if (made || (error != EACCES && error != EPERM)) return FILES_MAY;
+    printf("  SKIP: what needs %s; this program may not make one here: %s\n", what, strerror(error));
+    return FILES_MAY_NOT;
+}
+
+bool files_can_make_pipe(const char *folder)
+{
+    static FilesMay may;
+    char path[FILES_PATH_MAX];
+    if (may == FILES_NOT_TRIED) {
+        (void)snprintf(path, sizeof(path), "%s/lnv_try_pipe", folder);
+        may = files_may_(files_make_pipe(path), "a pipe with a name");
+        (void)unlink(path);
+    }
+    return may == FILES_MAY;
+}
+
+bool files_can_hard_link(const char *folder)
+{
+    static FilesMay may;
+    char path[FILES_PATH_MAX], other[FILES_PATH_MAX];
+    if (may == FILES_NOT_TRIED) {
+        (void)snprintf(path, sizeof(path), "%s/lnv_try_file", folder);
+        (void)snprintf(other, sizeof(other), "%s/lnv_try_link", folder);
+        may = !files_write(path, "", 0u) ? FILES_MAY : files_may_(files_hard_link(path, other), "a second name for a file");
+        (void)unlink(other);
+        (void)unlink(path);
+    }
+    return may == FILES_MAY;
+}
+
 bool files_set_mode(const char *path, unsigned mode) { return chmod(path, (mode_t)mode) == 0; }
 bool files_is_root(void) { return geteuid() == 0; }
 

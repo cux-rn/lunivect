@@ -57,6 +57,9 @@ bool files_set_hidden(const char *path);
 bool files_is_hidden(const char *path);
 /* A second name for a file. */
 bool files_hard_link(const char *file, const char *path);
+/* Not every system lets every program do that: Android says EACCES to one that the shell has started. Tried once, in `folder`; if not,
+ * says so once. Any other reason counts as "yes": then the test that needs it fails, and shows it. */
+bool files_can_hard_link(const char *folder);
 bool files_set_time(const char *path, int64_t unix_ns);
 /* Any time; false if the file system cannot store it. */
 bool files_set_seconds(const char *path, int64_t unix_seconds);
@@ -87,6 +90,7 @@ bool files_mark(const char *path, bool on);
 bool files_mark_link(const char *path, bool on);
 #else
 bool files_make_pipe(const char *path);
+bool files_can_make_pipe(const char *folder);   /* as files_can_hard_link */
 bool files_set_mode(const char *path, unsigned mode);
 unsigned files_mode(const char *path);
 bool files_is_root(void);

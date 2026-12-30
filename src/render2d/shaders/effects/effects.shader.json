@@ -1,0 +1,28 @@
+{
+  "mode": "render2d_filter",
+  "internal": true,
+  "filters": [
+    { "source": "fx_directional_blur.hlsl", "passes": 2 },
+    { "source": "fx_zoom_blur.hlsl", "passes": 2 },
+    { "source": "fx_spin_blur.hlsl", "passes": 2 },
+    { "source": "fx_progressive_blur.hlsl", "passes": 4 },
+    { "source": "fx_displace.hlsl", "passes": 1 },
+    { "source": "fx_convolve.hlsl", "passes": 1 },
+    { "source": "fx_sharpen.hlsl", "passes": 1 },
+    { "source": "fx_bevel.hlsl", "passes": 1 },
+    { "source": "fx_vignette.hlsl", "passes": 1 },
+    { "source": "fx_chromatic_aberration.hlsl", "passes": 1 },
+    { "source": "fx_pixelate.hlsl", "passes": 1 },
+    { "source": "fx_dots.hlsl", "passes": 1 },
+    { "source": "fx_scanlines.hlsl", "passes": 1 },
+    { "source": "fx_glitch.hlsl", "passes": 1 },
+    { "source": "fx_wave.hlsl", "passes": 1 },
+    { "source": "fx_ripple.hlsl", "passes": 1 },
+    { "source": "fx_swirl.hlsl", "passes": 1 },
+    { "source": "fx_hsl.hlsl", "passes": 1 },
+    { "source": "fx_chroma_key.hlsl", "passes": 1 },
+    { "source": "fx_luminance_to_alpha.hlsl", "passes": 1 },
+    { "source": "fx_legible.hlsl", "passes": 1 },
+    { "source": "fx_magnify.hlsl", "passes": 1 }
+  ]
+}

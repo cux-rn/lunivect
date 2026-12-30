@@ -98,17 +98,11 @@ typedef struct LnvStoreVal_ {
         LnvVec2 vec2;
         LnvMat3 transform;
         LnvRender2DImage image;
+        LnvPaint brush;          /* its stops are of lnv_uival_copy_brush_ */
         struct {
-            LnvPaintKind kind;
-            LnvColor8 color;
-            LnvVec2 p0;
-            LnvVec2 p1;
-            float radius;
-            float angle;
-            LnvGradientStop *stops;
-            uint32_t stop_count;
-            LnvGradientSpread spread;
-        } brush;
+            LnvColor color;
+            LnvColor8 nearest;
+        } wide;
         int64_t duration_ns;
         LnvEasing easing;
         LnvNode node;
@@ -131,12 +125,7 @@ static void lnv_store_val_free_(const LnvAllocator *alloc, LnvStoreVal_ *sv)
         sv->u.str.ptr = NULL;
         sv->u.str.len = 0u;
     } else if (sv->type == LNV_VALUE_BRUSH) {
-        if (sv->u.brush.stops != NULL && sv->u.brush.stop_count > 0u) {
-            lnv_free(alloc, sv->u.brush.stops, (size_t)sv->u.brush.stop_count * sizeof(LnvGradientStop),
-                     LNV_ALIGNOF(LnvGradientStop));
-        }
-        sv->u.brush.stops = NULL;
-        sv->u.brush.stop_count = 0u;
+        lnv_uival_free_brush_(alloc, &sv->u.brush);
     } else if (sv->type == LNV_VALUE_TRACKS) {
         if (sv->u.tracks.groups != NULL) {
             for (i = 0u; i < sv->u.tracks.count; ++i) {
@@ -186,23 +175,12 @@ static LnvResult lnv_store_val_copy_(const LnvAllocator *alloc, const LnvValue *
     case LNV_VALUE_TRANSFORM: tmp.u.transform = src->u.transform; break;
     case LNV_VALUE_IMAGE: tmp.u.image = src->u.image; break;
     case LNV_VALUE_BRUSH:
-        tmp.u.brush.kind = src->u.brush.kind;
-        tmp.u.brush.color = src->u.brush.color;
-        tmp.u.brush.p0 = src->u.brush.p0;
-        tmp.u.brush.p1 = src->u.brush.p1;
-        tmp.u.brush.radius = src->u.brush.radius;
-        tmp.u.brush.angle = src->u.brush.angle;
-        tmp.u.brush.spread = src->u.brush.spread;
-        if (src->u.brush.stop_count > 0u) {
-            size_t bytes = 0u;
-            if (lnv_mul_overflow_size((size_t)src->u.brush.stop_count, sizeof(LnvGradientStop), &bytes)) {
-                return LNV_ERR_OVERFLOW;
-            }
-            tmp.u.brush.stops = (LnvGradientStop *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvGradientStop));
-            if (tmp.u.brush.stops == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            memcpy(tmp.u.brush.stops, src->u.brush.stops, bytes);
-            tmp.u.brush.stop_count = src->u.brush.stop_count;
-        }
+        r = lnv_uival_copy_brush_(alloc, &src->u.brush, &tmp.u.brush);
+        if (r != LNV_OK) return r;
+        break;
+    case LNV_VALUE_COLOR_WIDE:
+        tmp.u.wide.color = src->u.wide.color;
+        tmp.u.wide.nearest = src->u.wide.nearest;
         break;
     case LNV_VALUE_DURATION: tmp.u.duration_ns = src->u.duration_ns; break;
     case LNV_VALUE_EASING: tmp.u.easing = src->u.easing; break;
@@ -271,16 +249,10 @@ static void lnv_store_val_materialize_(const LnvStoreVal_ *sv, LnvValue *dst)
     case LNV_VALUE_POINT: dst->u.vec2 = sv->u.vec2; break;
     case LNV_VALUE_TRANSFORM: dst->u.transform = sv->u.transform; break;
     case LNV_VALUE_IMAGE: dst->u.image = sv->u.image; break;
-    case LNV_VALUE_BRUSH:
-        dst->u.brush.kind = sv->u.brush.kind;
-        dst->u.brush.color = sv->u.brush.color;
-        dst->u.brush.p0 = sv->u.brush.p0;
-        dst->u.brush.p1 = sv->u.brush.p1;
-        dst->u.brush.radius = sv->u.brush.radius;
-        dst->u.brush.angle = sv->u.brush.angle;
-        dst->u.brush.stops = sv->u.brush.stops;
-        dst->u.brush.stop_count = sv->u.brush.stop_count;
-        dst->u.brush.spread = sv->u.brush.spread;
+    case LNV_VALUE_BRUSH: dst->u.brush = sv->u.brush; break;
+    case LNV_VALUE_COLOR_WIDE:
+        dst->u.wide.color = sv->u.wide.color;
+        dst->u.wide.nearest = sv->u.wide.nearest;
         break;
     case LNV_VALUE_DURATION: dst->u.duration_ns = sv->u.duration_ns; break;
     case LNV_VALUE_EASING: dst->u.easing = sv->u.easing; break;
@@ -892,7 +864,8 @@ static LNV_UI_NOINLINE_ LnvResult lnv_uibind_pull_and_apply_(LnvUi *ui, const Ln
     n = lnv_ui_get_node_(ui, node);
     pe = lnv_uireg_prop_by_id_(ui, prop_id); /* the registry may have grown */
     if (n == NULL || pe == NULL) return LNV_OK;
-    if (val.type != pe->type) {
+    if (val.type != pe->type &&
+        !(val.type == LNV_VALUE_COLOR_WIDE && (pe->type == LNV_VALUE_COLOR || pe->type == LNV_VALUE_BRUSH))) {
         LNV_LOG_WARNF(ui->ctx, "ui", "binding value type mismatch for path '%s'; skipping update", path);
         return LNV_OK;
     }
@@ -1340,7 +1313,7 @@ static LNV_UI_NOINLINE_ LnvResult lnv_uibind_fetch_initial_(LnvUi *ui, LnvNode n
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
         if (n != NULL && pe != NULL) {
-            r = val.type == pe->type ? lnv_uival_validate_(ui, pe, &val) : LNV_ERR_INVALID_ARGUMENT;
+            r = lnv_uival_validate_(ui, pe, &val);
             if (r == LNV_OK) {
                 r = lnv_uival_copy_in_(ui, &val, out_val);
                 *out_has_val = r == LNV_OK;

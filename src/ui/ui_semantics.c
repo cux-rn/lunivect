@@ -590,6 +590,8 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
             cls->hooks->area->semantic_info(ui, lnv_ui_get_node_(ui, id.node), &tmp);
         }
         tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
+        n = lnv_ui_get_node_(ui, id.node);
+        if (n != NULL && n->layout.has_arranged) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
         memcpy(out_info, &tmp, copy_sz);
         out_info->size = (uint32_t)copy_sz;
         return LNV_OK;
@@ -623,6 +625,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         }
     }
     tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
+    if (n->layout.has_arranged) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
     memcpy(out_info, &tmp, copy_sz);
     out_info->size = (uint32_t)copy_sz;
     return LNV_OK;
@@ -763,8 +766,7 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
         cls = lnv_uisem_class_(ui, cn);
         if (cls != NULL && (cls->resolved_cb.semantic_hit_test_sub_id != NULL || cls->resolved_cb.semantic_row != NULL) &&
             lnv_uisem_is_there_(ui, cn)) {
-            LnvRect wb = lnv_node_window_bounds(ui, cur);
-            LnvVec2 local_pt = lnv_vec2(point_dip.x - wb.x, point_dip.y - wb.y);
+            LnvVec2 local_pt = lnv_uiev_window_to_local_(ui, cn, point_dip);
             LnvWidgetSelf self;
             uint32_t sid = 0u;
             if (cls->resolved_cb.semantic_hit_test_sub_id != NULL) {
@@ -2160,6 +2162,14 @@ LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
     return LNV_OK;
 }
 
+/* Widgets and layouts know where they have been put; with a transform or on a tilted card they are seen somewhere else. */
+static void lnv_uisem_as_seen_(const LnvUi *ui, LnvNode node, LnvRect *rects, uint32_t count)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    uint32_t i;
+    for (i = 0u; n != NULL && i < count; ++i) rects[i] = lnv_uiev_seen_box_(ui, n, rects[i]);
+}
+
 LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
                                      uint32_t start_byte, uint32_t end_byte,
                                      LnvRect *out_rects, uint32_t max_rects,
@@ -2195,6 +2205,7 @@ LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
         r = cls->resolved_cb.semantic_text_rects(&self, id.sub_id, start_byte, end_byte,
                                                out_rects, max_rects, out_total);
         ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+        if (r == LNV_OK) lnv_uisem_as_seen_(ui, id.node, out_rects, *out_total < max_rects ? *out_total : max_rects);
         lnv_ui_flush_deferred_destroys_(ui->self_mut);
         return r;
     }
@@ -2227,6 +2238,7 @@ LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
         const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at, &drawn);
         if (layout != NULL) {
             *out_total = lnv_uisem_drawn_rects_(ui, layout, &drawn, at, start_byte, end_byte, out_rects, max_rects);
+            lnv_uisem_as_seen_(ui, id.node, out_rects, *out_total < max_rects ? *out_total : max_rects);
             return LNV_OK;
         }
     }
@@ -2245,6 +2257,8 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
     const LnvUiClassEntry_ *cls;
     const char *txt;
     uint32_t total_len = 0u;
+    LnvVec2 pt;                  /* where that would be without a transform */
+    LnvRect put;
     LnvResult r;
     if (ui == NULL || out_byte_offset == NULL || id.reserved != 0u) {
         return LNV_ERR_INVALID_ARGUMENT;
@@ -2271,12 +2285,14 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
     cls = lnv_uisem_class_(ui, n);
+    put = lnv_node_window_bounds(ui, id.node);
+    pt = lnv_vec2_add(lnv_uiev_window_to_local_(ui, n, point_dip), lnv_vec2(put.x, put.y));
 
     if (cls != NULL && cls->resolved_cb.semantic_text_hit_test != NULL) {
         LnvWidgetSelf self;
         lnv_ui_self_(ui, n, cls, LNV_UI_CB_(semantic_text_hit_test), &self);
         ui->self_mut->callback_depth += LNV_UI_ASKING_;
-        r = cls->resolved_cb.semantic_text_hit_test(&self, id.sub_id, point_dip, out_byte_offset);
+        r = cls->resolved_cb.semantic_text_hit_test(&self, id.sub_id, pt, out_byte_offset);
         ui->self_mut->callback_depth -= LNV_UI_ASKING_;
         lnv_ui_flush_deferred_destroys_(ui->self_mut);
         return r;
@@ -2293,10 +2309,10 @@ LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
         const LnvTextLayout *layout = lnv_uisem_drawn_layout_(ui, n, cls, txt, total_len, &at, &drawn);
         if (layout != NULL) {
             LnvTextPosition pos;
-            LnvRect line = lnv_rect(0.0f, point_dip.y - at.y, 0.0f, 0.0f); /* x: how far the line there has been moved */
+            LnvRect line = lnv_rect(0.0f, pt.y - at.y, 0.0f, 0.0f); /* x: how far the line there has been moved */
             if (drawn.shift_rects != NULL) drawn.shift_rects(drawn.tc, at.w, &line, 1u);
             memset(&pos, 0, sizeof(pos));
-            (void)lnv_text_layout_hit_test(layout, lnv_vec2(point_dip.x - at.x - line.x, line.y), &pos);
+            (void)lnv_text_layout_hit_test(layout, lnv_vec2(pt.x - at.x - line.x, line.y), &pos);
             *out_byte_offset = pos.offset < total_len ? (uint32_t)pos.offset : total_len;
             return LNV_OK;
         }

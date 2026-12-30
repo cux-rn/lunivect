@@ -33,7 +33,8 @@ static LNV_UI_NOINLINE_ uint32_t lnv_uiprop_marks_(LnvUi *ui, const LnvUiPropEnt
     const LnvPropId id = prop->id;
     /* These change what is under the pointer, and nothing is laid out for them. */
     if (id == LNV_PROP_TRANSFORM || id == LNV_PROP_TRANSFORM_ORIGIN || id == LNV_PROP_CLIP || id == LNV_PROP_Z_INDEX ||
-        id == LNV_PROP_HIT_TEST_VISIBLE) {
+        id == LNV_PROP_HIT_TEST_VISIBLE || (id >= LNV_PROP_ROTATE_X && id <= LNV_PROP_PERSPECTIVE) ||
+        (id >= LNV_PROP_TRANSLATE_X && id <= LNV_PROP_SCALE)) {
         ui->cursor_stale = true;
     }
     return lnv_uiprop_dirty_from_flags_(prop->flags) | (id == LNV_PROP_ENABLED ? LNV_UI_DIRTY_STYLE : 0u);
@@ -115,14 +116,15 @@ bool lnv_uiprop_is_applicable_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUi
     return false;
 }
 
-/* Look up non-inherited layers on a single node: ANIMATION > LOCAL/BINDING > STYLE_SET. */
+/* Look up non-inherited layers on a single node: ANIMATION > MACHINE > LOCAL/BINDING > STYLE_SET. */
 static const LnvUiStoredVal_ *lnv_uiprop_find_non_inherited_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id,
                                                              bool include_anim, LnvValueSource *out_source)
 {
     if (include_anim && n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE) {
-        const LnvUiStoredVal_ *av = lnv_uianim_find_val_(ui, n->self_handle, prop_id);
+        LnvValueSource moved_by;
+        const LnvUiStoredVal_ *av = lnv_uianim_find_val_(ui, n, prop_id, &moved_by);
         if (av != NULL) {
-            if (out_source != NULL) *out_source = LNV_SOURCE_ANIMATION;
+            if (out_source != NULL) *out_source = moved_by;
             return av;
         }
     }
@@ -144,10 +146,10 @@ static const LnvUiStoredVal_ *lnv_uiprop_find_non_inherited_(const LnvUi *ui, co
 }
 
 static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop,
-                                         bool include_anim, LnvValue *out_value, LnvValueSource *out_source)
+                                         bool own_anim, bool include_anim, LnvValue *out_value, LnvValueSource *out_source)
 {
     LnvValueSource src = LNV_SOURCE_DEFAULT;
-    const LnvUiStoredVal_ *sv = lnv_uiprop_find_non_inherited_(ui, n, prop->id, include_anim, &src);
+    const LnvUiStoredVal_ *sv = lnv_uiprop_find_non_inherited_(ui, n, prop->id, own_anim, &src);
     if (sv != NULL) {
         if (out_source != NULL) *out_source = src;
         lnv_uival_materialize_(ui, sv, out_value);
@@ -201,7 +203,14 @@ static void lnv_uiprop_get_effective_ex_(const LnvUi *ui, const LnvUiNode_ *n, c
 LnvValueSource lnv_uiprop_eval_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value)
 {
     LnvValueSource src = LNV_SOURCE_DEFAULT;
-    lnv_uiprop_get_effective_ex_(ui, n, prop, true, out_value, &src);
+    lnv_uiprop_get_effective_ex_(ui, n, prop, true, true, out_value, &src);
+    return src;
+}
+
+LnvValueSource lnv_uiprop_eval_below_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValue *out_value)
+{
+    LnvValueSource src = LNV_SOURCE_DEFAULT;
+    lnv_uiprop_get_effective_ex_(ui, n, prop, false, true, out_value, &src);
     return src;
 }
 
@@ -209,7 +218,7 @@ LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const
                                      LnvValue *out_value)
 {
     LnvValueSource src = LNV_SOURCE_DEFAULT;
-    lnv_uiprop_get_effective_ex_(ui, n, prop, false, out_value, &src);
+    lnv_uiprop_get_effective_ex_(ui, n, prop, false, false, out_value, &src);
     return src;
 }
 
@@ -352,6 +361,57 @@ static LNV_UI_NOINLINE_ bool lnv_uiprop_has_motion_(LnvUi *ui, const LnvUiNode_ 
     return false;
 }
 
+/* LNV_UI_INHERIT_FLAG_MOVED_, so that a node without any of the four costs nothing when it is drawn. */
+static LNV_UI_NOINLINE_ void lnv_uiprop_refresh_moved_(const LnvUi *ui, LnvUiNode_ *n, bool has_cls_def)
+{
+    LnvPropId id;
+    n->inherit_cache.flags_ &= (uint8_t)(0xFFu ^ LNV_UI_INHERIT_FLAG_MOVED_);
+    for (id = LNV_PROP_TRANSLATE_X; id <= LNV_PROP_SCALE; ++id) {
+        if (lnv_uiprop_find_with_class_default_(ui, n, id, true, has_cls_def) != NULL) {
+            n->inherit_cache.flags_ |= LNV_UI_INHERIT_FLAG_MOVED_;
+            return;
+        }
+    }
+}
+
+static LnvValue lnv_uiprop_now_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId id)
+{
+    LnvValue v;
+    const LnvUiPropEntry_ *p = lnv_uireg_prop_by_id_(ui, id);
+    memset(&v, 0, sizeof(v));
+    if (p != NULL) (void)lnv_uiprop_eval_(ui, n, p, &v);
+    return v;
+}
+
+static bool lnv_uiprop_is_identity_(const LnvMat3 *m)
+{
+    return m->m[0] == 1.0f && m->m[1] == 0.0f && m->m[3] == 0.0f && m->m[4] == 1.0f && m->m[6] == 0.0f && m->m[7] == 0.0f;
+}
+
+bool lnv_uiprop_own_xform_(const LnvUi *ui, const LnvUiNode_ *n, LnvMat3 *out_m, LnvVec2 *out_origin)
+{
+    const bool moved = (n->inherit_cache.flags_ & LNV_UI_INHERIT_FLAG_MOVED_) != 0u;
+    LnvMat3 m = lnv_mat3_identity();
+    LnvValue v;
+    if (!moved && n->first_anim_slot == LNV_UI_ANIM_SLOT_NONE && n->own_prop_count == 0u && n->style_set == NULL) return false;
+    v = lnv_uiprop_now_(ui, n, LNV_PROP_TRANSFORM);
+    if (v.type == LNV_VALUE_TRANSFORM) m = v.u.transform;
+    if (moved) {
+        float f[4];
+        uint32_t i;
+        for (i = 0u; i < 4u; ++i) f[i] = lnv_uiprop_now_(ui, n, LNV_PROP_TRANSLATE_X + i).u.f;
+        if (f[3] != 1.0f) m = lnv_mat3_mul(lnv_mat3_scale(f[3], f[3]), m);
+        if (f[2] != 0.0f) m = lnv_mat3_mul(lnv_mat3_rotate(f[2] * (3.14159265358979f / 180.0f)), m);
+        m.m[6] += f[0];
+        m.m[7] += f[1];
+    }
+    if (lnv_uiprop_is_identity_(&m)) return false;
+    v = lnv_uiprop_now_(ui, n, LNV_PROP_TRANSFORM_ORIGIN);
+    *out_m = m;
+    *out_origin = v.type == LNV_VALUE_POINT ? v.u.vec2 : lnv_vec2(0.5f, 0.5f);
+    return true;
+}
+
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent)
 {
     const LnvUiStoredVal_ *sv;
@@ -371,7 +431,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         n->layout_cache.max_height = lnv_length_auto();
         n->layout_cache.margin = lnv_thickness_all(0.0f);
         n->layout_cache.inset = lnv_thickness_all(0.0f);
-        n->inherit_cache.flags_ &= (uint8_t)(0xFFu ^ LNV_UI_INHERIT_FLAG_BORDER_);
+        n->inherit_cache.flags_ &= (uint8_t)(0xFFu ^ (LNV_UI_INHERIT_FLAG_BORDER_ | LNV_UI_INHERIT_FLAG_MOVED_));
         n->layout_cache.h_align = 0u;
         n->layout_cache.v_align = 0u;
         n->layout_cache.visibility = 0u;
@@ -455,6 +515,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         if (sv != NULL && sv->type == LNV_VALUE_FILTERS && sv->u.filters.count > 0u) flags |= LNV_UI_HOT_FLAG_BACKDROP;
         if (has_any_override && lnv_uiprop_has_motion_(ui, n)) flags |= LNV_UI_HOT_FLAG_MOTION;
         n->layout_cache.flags = flags;
+        lnv_uiprop_refresh_moved_(ui, n, has_cls_def);
 
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_Z_INDEX, has_any_override, has_cls_def);
         n->layout_cache.z_index = (sv != NULL && sv->type == LNV_VALUE_INT32) ? sv->u.i : 0;
@@ -484,6 +545,7 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         const LnvUiStoredVal_ *sf;
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FOREGROUND, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_COLOR) n->inherit_cache.foreground = sv->u.color;
+        else if (sv != NULL && sv->type == LNV_VALUE_COLOR_WIDE) n->inherit_cache.foreground = sv->u.wide.nearest;
         else if (parent != NULL) n->inherit_cache.foreground = parent->inherit_cache.foreground;
         else n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
 
@@ -548,6 +610,12 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         return;
     }
     switch (prop->id) {
+    case LNV_PROP_TRANSLATE_X:
+    case LNV_PROP_TRANSLATE_Y:
+    case LNV_PROP_ROTATE:
+    case LNV_PROP_SCALE:
+        lnv_uiprop_refresh_moved_(ui, n, lnv_uiprop_class_has_any_default_(ui, n));
+        break;
     case LNV_PROP_WIDTH:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
         n->layout_cache.width = v.u.length;
@@ -669,7 +737,7 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         break;
     case LNV_PROP_FOREGROUND:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
-        n->inherit_cache.foreground = v.u.color;
+        n->inherit_cache.foreground = lnv_uival_color8_(&v, n->inherit_cache.foreground);
         break;
     case LNV_PROP_FONT_SIZE:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
@@ -873,11 +941,17 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     uint32_t write_seq;
 
     LnvPropId prop_id = prop->id;
+    LnvValue brush;
     memset(&replaced, 0, sizeof(replaced));
 
     if (layer != LNV_SOURCE_LOCAL && layer != LNV_SOURCE_BINDING) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_uival_validate_(ui, prop, val);
     if (r != LNV_OK) return val == NULL ? r : lnv_uival_refuse_(ui, r, "the value", prop, val);
+    if (val->type == LNV_VALUE_COLOR_WIDE && prop->type == LNV_VALUE_BRUSH) {
+        brush = *val;
+        lnv_uival_wide_to_brush_(&brush);
+        val = &brush;
+    }
 
     /* Fast-path equality check BEFORE deep copy (avoids temporary stop/track allocs on equal writes).
      * TextArea skips this check whenever the document changed after the last property write (RFC-0023 §11). */
@@ -1184,7 +1258,7 @@ LnvValueSource lnv_node_value_source(const LnvUi *ui, LnvNode node, LnvPropId pr
     if (n == NULL) return LNV_SOURCE_DEFAULT;
     pe = lnv_uireg_prop_by_id_(ui, prop);
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return LNV_SOURCE_DEFAULT;
-    lnv_uiprop_get_effective_ex_(ui, n, pe, true, &dummy, &src);
+    lnv_uiprop_get_effective_ex_(ui, n, pe, true, true, &dummy, &src);
     return src;
 }
 

@@ -501,17 +501,19 @@ static void fo_rename(FoRename rename_it)
     LNV_CHECK(files_has(files_in(&f, "DIR/x"), "x") && files_has(files_in(&f, "b"), "a") && files_count(f.path) == 3);
 
     /* Two names of one file: nothing can be lost, so the system may leave both and say that all is well. */
-    LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "b2")));
+    if (files_can_hard_link(f.path)) {
+        LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "b2")));
 #if defined(_WIN32)
-    LNV_CHECK_OK(rename_it(files_in(&f, "b"), files_in(&f, "b2"), 0u));
+        LNV_CHECK_OK(rename_it(files_in(&f, "b"), files_in(&f, "b2"), 0u));
 #else
-    LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "b2"), 0u), LNV_ERR_ALREADY_EXISTS);
-    /* Same basename in different folders (KI-2106 #2): hard links in two directories are still two entries. */
-    LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "DIR/b")));
-    LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "DIR/b"), 0u), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_has(files_in(&f, "DIR/b"), "a") && files_remove(files_in(&f, "DIR/b")));
+        LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "b2"), 0u), LNV_ERR_ALREADY_EXISTS);
+        /* Same basename in different folders (KI-2106 #2): hard links in two directories are still two entries. */
+        LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "DIR/b")));
+        LNV_CHECK_EQ_INT(rename_it(files_in(&f, "b"), files_in(&f, "DIR/b"), 0u), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_has(files_in(&f, "DIR/b"), "a") && files_remove(files_in(&f, "DIR/b")));
 #endif
-    LNV_CHECK(files_has(files_in(&f, "b2"), "a") && files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "b2")));
+        LNV_CHECK(files_has(files_in(&f, "b2"), "a") && files_has(files_in(&f, "b"), "a") && files_remove(files_in(&f, "b2")));
+    }
 
     /* Links are renamed and replaced themselves. */
     if (files_symlink("b", files_in(&f, "link"), false)) {
@@ -703,6 +705,7 @@ static void test_rename_same_name(void)
         for (what = 0; what < 3; ++what) {      /* one name, two names, a folder */
             const int before = what == 1 ? 3 : 2;
             LnvFsFlags flags;
+            if (what == 1 && !files_can_hard_link(f.path)) continue;
             LNV_CHECK(what == 2 ? files_make_dir(files_in(&f, "b")) : files_put(files_in(&f, "b"), "b"));
             if (what == 1) LNV_CHECK(files_hard_link(files_in(&f, "b"), files_in(&f, "c")));
             files_faults_reset(0, 0u);
@@ -754,7 +757,7 @@ static void test_rename_old_ways(void)
     LNV_CHECK_OK(faulty_fs_rename(files_in(&f, "a"), files_in(&f, "b"), 0u));
     LNV_CHECK(files_has(files_in(&f, "b"), "a") && files_count(f.path) == 1);
     /* Two names of one file are two, all the same; one that is reached in two ways is one. */
-    {
+    if (files_can_hard_link(f.path)) {
         int old_ways;
         for (old_ways = 0; old_ways < 2; ++old_ways) {
             files_faults_reset(0, 0u);
@@ -819,8 +822,8 @@ static void test_rename_old_ways(void)
         }
         LNV_CHECK_EQ_INT(creates, 2);
     }
-    /* All temporary names are taken. */
-    {
+    /* All temporary names are taken. Without hard links none is needed. */
+    if (files_can_hard_link(f.path)) {
         char temp[LNV_OS_TEMP_CHARS_];
         unsigned long n;
         int i;
@@ -1008,6 +1011,12 @@ static void test_rename_others(void)
                             const char *lost;
                             LnvResult r;
                             LNV_REQUIRE(files_folder_begin(&fo_folder, "others"));
+                            /* If this system gives no file a second name, that is mode 2. */
+                            if ((mode == 1 || left == 2) && !files_can_hard_link(fo_folder.path)) {
+                                files_folder_end(&fo_folder);
+                                reached = false;
+                                break;
+                            }
                             LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && files_make_dir(files_in(&fo_folder, "two")));
                             LNV_CHECK(files_put(files_in(&fo_folder, "one/a"), "old") && files_put(files_in(&fo_folder, "two/a"), "two"));
                             LNV_CHECK(files_symlink("one", files_in(&fo_folder, "link"), true) && (kind != 3 || files_put(files_in(&fo_folder, "one/b"), "there")));
@@ -1113,6 +1122,11 @@ static void test_rename_others_twice(void)
                     LnvResult r;
                     int k;
                     LNV_REQUIRE(files_folder_begin(&fo_folder, "twice"));
+                    if (mode >= 3 && !files_can_hard_link(fo_folder.path)) {
+                        files_folder_end(&fo_folder);
+                        files_faults_reset(0, 0u);
+                        return;
+                    }
                     LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")) && files_put(files_in(&fo_folder, "one/a"), "old"));
                     LNV_CHECK(mode < 3 || files_hard_link(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/b")));
                     files_faults_reset(0, 0u);
@@ -1175,6 +1189,10 @@ static void test_rename_rollback_newer(void)
 
     /* Path A: must not delete inode A that another process put at `to`. */
     LNV_REQUIRE(files_folder_begin(&fo_folder, "rb_a"));
+    if (!files_can_hard_link(fo_folder.path)) {
+        files_folder_end(&fo_folder);
+        return;
+    }
     LNV_CHECK(files_make_dir(files_in(&fo_folder, "one")));
     LNV_CHECK(files_put(files_in(&fo_folder, "one/a"), "old_a") &&
               files_hard_link(files_in(&fo_folder, "one/a"), files_in(&fo_folder, "one/keep_a")));
@@ -2001,8 +2019,10 @@ static void test_write_all(void)
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "p"), "y", 1u, T_REPLACE));
         LNV_CHECK_EQ_U64(files_mode(files_in(&f, "p")), 0755u);     /* it was allowed to run as its owner; not with new contents */
         (void)umask(mask);
-        LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
-        LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "pipe"), "x", 1u, T_REPLACE), LNV_ERR_ALREADY_EXISTS);
+        if (files_can_make_pipe(f.path)) {
+            LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
+            LNV_CHECK_EQ_INT(lnv_fs_write_all(files_in(&f, "pipe"), "x", 1u, T_REPLACE), LNV_ERR_ALREADY_EXISTS);
+        }
         LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "NUL"), "x", 1u, 0u));
     }
 #endif

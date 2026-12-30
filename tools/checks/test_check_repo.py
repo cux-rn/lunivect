@@ -410,6 +410,23 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("docs/guides/bad_brace.md:1: unknown API identifier 'lnv_gpu_import_bogus'")
         (self.t.root / "docs/guides/bad_brace.md").unlink()
 
+        # What shaders of the application can use is known, and what tools/shaderc makes of them.
+        self.t.write("include/lunivect/shaders/x.hlsli", "// lnv_not_there\nfloat4 lnv_source(float2 p);\n")
+        self.t.write("docs/guides/own_filter.md", "`lnv_source`, `lnv_filter_effect_haze()`\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("docs/guides/own_filter.md", "`lnv_not_there`\n")
+        self.assertFlags("docs/guides/own_filter.md:1: unknown API identifier 'lnv_not_there'")
+        (self.t.root / "docs/guides/own_filter.md").unlink()
+
+        # So is the function that compiles .svg files, but not what its file only talks about.
+        self.t.write("docs/guides/icons.md", "`lnv_add_svg(my-app)`\n")
+        self.assertFlags("docs/guides/icons.md:1: unknown API identifier 'lnv_add_svg'")
+        self.t.write("cmake/LunivectSvg.cmake", "# lnv_not_there\nfunction(lnv_add_svg target)\nendfunction()\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("docs/guides/icons.md", "`lnv_not_there`\n")
+        self.assertFlags("docs/guides/icons.md:1: unknown API identifier 'lnv_not_there'")
+        (self.t.root / "docs/guides/icons.md").unlink()
+
         # Unknown identifier in 1.0 column of migration table is caught (only 0.x column is exempt).
         self.t.write(
             "docs/migration/bad.md",
@@ -691,6 +708,13 @@ class CheckRepoTest(unittest.TestCase):
         self.assertGreater(result.testsRun, 0)
         self.assertTrue(result.wasSuccessful(), f"test_check_unused_parts failed: {result.errors + result.failures}")
 
+    def test_svg_symbols_suite(self):
+        import test_check_svg_symbols
+        result = unittest.TestResult()
+        unittest.defaultTestLoader.loadTestsFromModule(test_check_svg_symbols).run(result)
+        self.assertGreater(result.testsRun, 0)
+        self.assertTrue(result.wasSuccessful(), f"test_check_svg_symbols failed: {result.errors + result.failures}")
+
     # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
     def test_decisions_split_rule(self):
@@ -743,6 +767,16 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("DECISIONS.md:4: decision entry dated 2026-12-23")
 
     # ---- check 20: a property is set with its own type (KI-2044) -------------------------------
+
+    def test_hlsl_components(self):
+        head = "// SPDX-License-Identifier: MIT\n"
+        self.t.write("src/core/ok.hlsl", head + "// not [i >> 2][i & 3]\nfloat a = v[i >> 2].x + w[j][0] + w[j][ 3u ] + u[k[i]];\n/* a[i]\n [j] */\n")
+        self.assertEqual(self.t.errors(), [])
+        self.t.write("src/core/bad.hlsli", head + "float a = v[i >> 2][i & 3];\nfloat b = v[0] [j];\n")
+        found = self.t.errors()
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("bad.hlsli:2: a component picked by a variable", found[0])
+        self.assertIn("bad.hlsli:3: a component picked by a variable", found[1])
 
     def test_property_types(self):
         mods = json.loads(json.dumps(MODULES))
@@ -801,6 +835,18 @@ class CheckRepoTest(unittest.TestCase):
         self.assertFlags("ui.h:4: LNV_UI_EVENT_TIMER: the comment behind it says ''")
         self.t.write("include/lunivect/ui.h", SPDX + good + "#define LNV_UI_EVENT_OTHER 24u /* bubbles */\n")
         self.assertFlags("ui.h:4: LNV_UI_EVENT_OTHER is registered neither in")
+
+    def test_sized_structs(self):
+        self.t.write("include/lunivect/core.h", SPDX + "typedef struct LnvCaps {\n    uint32_t size; /* = sizeof */\n    int a;\n} LnvCaps;\n")
+        self.t.write("src/core/caps.c", SPDX + "LnvResult lnv_caps_get(int d, LnvCaps *out)\n{\n    if (out->size < 4u) return 1;\n    return d;\n}\n"
+                                               "LnvResult lnv_caps_all(LnvCaps *out)\n{\n    memset(out, 0, sizeof(*out));\n    out->size = 8u;\n    return 0;\n}\n")
+        use = SPDX + "static int f(void)\n{\n    LnvCaps caps%s;\n%s    return lnv_caps_get(g(1), &caps) != 0;\n}\n"
+        for init, more in ((" = lnv_caps_init()", ""), ("", "    memset(&caps, 0, sizeof(caps));\n"), ("", "    caps.size = 8u;\n"),
+                           ("", "    lnv_caps_all(&caps);\n"), ("", "    if (helper_(&caps)) ")):
+            self.t.write("src/core/use.c", use % (init, more))
+            self.assertEqual(self.t.errors(), [], (init, more))
+        self.t.write("src/core/use.c", use % ("", "    if (d) "))
+        self.assertFlags("src/core/use.c:4: caps goes to lnv_caps_get with whatever was in its `size`")
 
     def test_property_without_a_type(self):
         mods = json.loads(json.dumps(MODULES))

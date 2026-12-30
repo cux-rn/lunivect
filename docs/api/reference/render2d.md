@@ -108,6 +108,15 @@ typedef struct LnvRender2DTarget {
     LnvColor8 clear_color;         /* sRGB-encoded, straight alpha */
     float content_scale;           /* physical pixels per DIP; 0 = 1 */
     int64_t time_ns;               /* passed to custom shaders; 0 is fine */
+    /** LnvAppFrame::encoding (RFC-0055). EXTENDED_SRGB needs RGBA16_FLOAT.
+     * @stability experimental */
+    LnvGpuEncoding encoding;
+    /** How bright 1.0 is in cd/m2, for HDR video: LnvAppFrame::white_nits. 0 = 203 (ITU-R BT.2408).
+     * @stability experimental */
+    float white_nits;
+    /** The brightest light worth drawing, in times white: LnvAppFrame::headroom. 0 = 1. More than 1 only with EXTENDED_SRGB.
+     * @stability experimental */
+    float headroom;
 } LnvRender2DTarget;
 ```
 
@@ -353,6 +362,7 @@ What a LnvFilterOp does and which member of `u` it uses. @stability experimental
 #define LNV_FILTER_FADE 8u                 /* u.fade: opacity that changes along a line */
 #define LNV_FILTER_NOISE 9u                /* u.noise: grain */
 #define LNV_FILTER_BLOOM 10u               /* u.bloom: light that the image gives off */
+#define LNV_FILTER_CUSTOM 11u              /* u.custom: a shader of the application, or one of lunivect/render2d_effects.h */
 ```
 
 #### `LnvFilterTileMode`
@@ -610,6 +620,51 @@ ends at white; a float target keeps what is brighter.
 Put filters that work on unpremultiplied colours (matrix, look-up table, noise) before a bloom, not after it: they
 see nothing where alpha is 0 and would remove the light there. @stability experimental
 
+#### `LnvFilterEffect`
+
+```c
+typedef struct LnvFilterEffect {
+    uint32_t size;                         /* = sizeof(LnvFilterEffect) */
+    const LnvGpuShaderDesc *fragment;      /* one per shader format (DXBC, DXIL, SPIR-V, MSL, GLSL); the device's is used */
+    uint32_t fragment_count;
+    uint32_t passes;                       /* 1..4: how often it runs, each time on what the pass before has returned */
+    const char *debug_name;                /* optional */
+    const void *internal;                  /* NULL */
+} LnvFilterEffect;
+```
+
+A shader that works on the finished pixels of a layer (RFC-0052). tools/shaderc makes one from an .hlsl file (`--render2d-filter`, or
+"mode": "render2d_filter"); include/lunivect/shaders/render2d_filter.hlsli says what the shader can use.
+Static data: it is recognised by its address and has to stay for as long as any LnvRender2D that has drawn with it.
+@stability experimental
+
+```c
+#define LNV_FILTER_CUSTOM_MAX_OUTSET 256.0f
+#define LNV_FILTER_CUSTOM_WHOLE 0x1u       /* the shader looks at any place of the layer, not only within `outset` */
+#define LNV_FILTER_CUSTOM_CLAMP 0x2u       /* beside the layer its edge pixels repeat, and the result keeps the size of the layer: for a
+```
+
+#### `LnvFilterCustom`
+
+```c
+typedef struct LnvFilterCustom {
+    LnvGpuTexture texture;                 /* optional: 2D, SAMPLED and filterable; lnv_texture() of the shader. From an _SRGB format the
+                                            * shader gets linear numbers, so take another one for a map or a mask. Borrowed as in
+                                            * lnv_canvas_draw_texture */
+    const LnvFilterEffect *effect;
+    const void *internal;                  /* set by lnv_filter_custom(): without it the filter is refused */
+    float outset;                          /* DIP, 0..256: how far from a pixel the shader looks (all passes together), and by how much
+                                            * the result is larger than the image; a `blur` adds three times its sigma to that */
+    float blur;                            /* DIP, >= 0: sigma of what lnv_blurred() reads; must be 0 with a `texture` */
+    uint32_t flags;                        /* LNV_FILTER_CUSTOM_* */
+    float params[16];                      /* lnv_param[0..3] of the shader */
+} LnvFilterCustom;
+```
+
+Parameters of LNV_FILTER_CUSTOM; make them with lnv_filter_custom() and change what you need. A transition between two filters with the same `effect` interpolates `outset`, `blur` and every number
+of `params`; from or to no filter at all, `params` start or end at 0. So let the shader return the image unchanged when they are all 0.
+@stability experimental
+
 #### `LnvFilterOp`
 
 ```c
@@ -626,7 +681,8 @@ typedef struct LnvFilterOp {
         LnvFilterFade fade;
         LnvFilterNoise noise;
         LnvFilterBloom bloom;
-        float reserved[24];
+        LnvFilterCustom custom;
+        float reserved[26];
     } u;
 } LnvFilterOp;
 ```
@@ -664,6 +720,19 @@ LNV_INLINE LnvFilterOp lnv_filter_blur(float sigma)
 ```
 
 Blur with the same standard deviation in both directions and a transparent surrounding. @stability experimental
+
+#### `lnv_filter_custom`
+
+```c
+LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);
+```
+
+The filter `effect` with its first `param_count` numbers (at most 16); the others are 0. A program that never calls this, nor anything
+of lunivect/render2d_effects.h, does not contain the code for such filters.
+@thread any-thread
+@ownership Borrows `effect` for as long as the filter is used; copies `params`.
+@return The filter; what is wrong with it is said when it is used.
+@stability experimental
 
 #### `lnv_filter_drop_shadow`
 
@@ -979,6 +1048,13 @@ typedef uint32_t LnvPaintKind;
 #define LNV_PAINT_CONIC_GRADIENT 3u
 ```
 
+```c
+#define LNV_PAINT_WIDE 0x100u
+```
+
+Added to one of the kinds: the colours are LnvColor and may lie outside of sRGB (RFC-0055). lnv_paint_wide and lnv_paint_wide_stops
+set it.
+
 #### `LnvGradientSpread`
 
 ```c
@@ -1026,6 +1102,59 @@ typedef struct LnvPaint {
 LNV_INLINE LnvPaint lnv_paint_solid(LnvColor8 color)
 ;
 ```
+
+#### `lnv_paint_wide`
+
+```c
+LNV_API LnvPaint lnv_paint_wide(LnvColor color);
+```
+
+One colour that may be more saturated than sRGB has them or brighter than white (RFC-0055): lnv_color_p3, lnv_oklch_to_linear and
+lnv_color_light make them. Shown as it is on targets with LNV_GPU_ENCODING_EXTENDED_SRGB, which are the windows that have
+LnvWindowDesc::color on a screen that can show more than sRGB; on others lnv_color_fit_srgb8 of it is drawn. Works wherever a paint
+does, the letters of LnvTextDrawDesc too.
+@thread any-thread
+@ownership Pure value.
+@return The paint; components that are not finite count as 0.
+@stability experimental
+
+#### `LnvWideStop`
+
+```c
+typedef struct LnvWideStop {
+    LnvGradientStop stop;
+    LnvColor color;                  /* linear, straight alpha */
+} LnvWideStop;
+```
+
+A stop with a wide colour. `stop.color` is what targets draw that are not LNV_GPU_ENCODING_EXTENDED_SRGB. @stability experimental
+
+#### `lnv_wide_stop`
+
+```c
+LNV_API LnvWideStop lnv_wide_stop(float offset, LnvColor color);
+```
+
+A stop for lnv_paint_wide_stops; `stop.color` becomes lnv_color_fit_srgb8 of `color`.
+@thread any-thread
+@ownership Pure value.
+@return The stop.
+@stability experimental
+
+#### `lnv_paint_wide_stops`
+
+```c
+LNV_INLINE LnvPaint lnv_paint_wide_stops(LnvPaint gradient, const LnvWideStop *stops, uint32_t stop_count)
+;
+```
+
+`gradient` (LINEAR, RADIAL, CONIC, and DIAMOND of an LnvCanvasPaint) with wide colours: `stops` take the place of its own. The colours
+between two stops are mixed as in every gradient, in premultiplied sRGB-encoded values.
+@param stops 2..LNV_CANVAS_MAX_GRADIENT_STOPS, ascending; copied when the paint is drawn, so they have to live until then.
+@thread any-thread
+@ownership Pure value; it points to `stops`.
+@return The paint.
+@stability experimental
 
 #### `LnvStroke`
 
@@ -1325,6 +1454,13 @@ typedef uint32_t LnvRender2DImageFormat;
 ```
 
 ```c
+#define LNV_RENDER2D_IMAGE_RGBA16F 2u
+```
+
+Four half floats in extended sRGB, straight alpha (what lnv_image_decode_wide gives for pictures with more colours than sRGB). Always
+ a texture of its own. On a target that has only sRGB, what lies outside is clipped. @stability experimental
+
+```c
 #define LNV_RENDER2D_IMAGE_DEDICATED 0x1u   /* own texture instead of an atlas page */
 ```
 
@@ -1364,6 +1500,21 @@ uploaded at the next lnv_render2d_begin, so this may be called outside GPU frame
 @ownership Destroy with lnv_render2d_image_destroy (frees atlas space once the GPU is done).
 @thread owner thread
 @stability stable
+
+#### `lnv_render2d_image_create_hdr`
+
+```c
+LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light,
+                                                LnvRender2DImage *out_image);
+```
+
+lnv_render2d_image_create for an RGBA16F picture that is brighter than white in places. lnv_canvas_draw_image maps it to the headroom
+of the target, as video is mapped; nine-patches, patterns, meshes and particles only clip it.
+@param max_light Its brightest pixel, in times white, linear, at least 1: LnvWideImage::max_light, or lnv_image_provider_max_light.
+@return As lnv_render2d_image_create; LNV_ERR_INVALID_ARGUMENT also for other formats and if `max_light` is less than 1.
+@ownership Destroy with lnv_render2d_image_destroy.
+@thread owner thread
+@stability experimental
 
 #### `lnv_render2d_image_update`
 
@@ -1470,6 +1621,9 @@ Draw a YUV (or single-plane RGBA) video frame into `dst` (DIP) using Render2D's 
 color-conversion shader (BT.601 / BT.709 / BT.2020 NCL, limited/full range, SDR sRGB->linear
 on _SRGB / RGBA16_FLOAT targets; RFC-0019 §2.5). Respects transform, scissor, rounded-rect
 SDF clip, R8 path clip masks, layers, opacity, and blend mode automatically.
+PQ and HLG are mapped to what the target can show, LnvRender2DTarget::headroom times its white, with the curve of
+ITU-R BT.2390; colours of BT.2020 and P3 that the target does not have lose chroma (RFC-0055 section 9). RGBA8 frames are
+drawn as they are, whatever `color_space` says.
 @return void (errors recorded on canvas sticky error state).
 @ownership Borrows `frame` for the call and `frame->planes[0..plane_count-1]` for the GPU frame.
 @thread owner thread
@@ -1862,6 +2016,80 @@ put lnv_canvas_push_layer around it, so that nothing jumps when the fade ends.
 @stability experimental
 
 ```c
+#define LNV_CANVAS_MAX_WARP_POINTS 33u     /* in a row or column of LnvCanvasWarp */
+```
+
+```c
+#define LNV_CANVAS_WARP_HIDE_BACK 0x1u     /* what is seen from behind is left out; a transform of the canvas that mirrors does not count */
+```
+
+#### `LnvCanvasWarp`
+
+```c
+typedef struct LnvCanvasWarp {
+    uint32_t size;                         /* = sizeof(LnvCanvasWarp) */
+    const LnvMat4 *matrix;                 /* optional: takes (x, y, 0, 1) of the layer, after `points`, to (x, y, z, w); it is drawn at
+                                            * x / w, y / w. What has w <= 0 is behind the eye and not drawn. Copied */
+    const LnvVec2 *points;                 /* optional: columns * rows, row by row: where the points of an even grid over the bounds go.
+                                            * Between them the layer is bent bilinearly. Copied */
+    uint32_t columns, rows;                /* of `points`, 2..LNV_CANVAS_MAX_WARP_POINTS */
+    uint32_t flags;                        /* LNV_CANVAS_WARP_* */
+} LnvCanvasWarp;
+```
+
+How lnv_canvas_push_warp_layer bends a layer. @stability experimental
+
+#### `lnv_canvas_warp_default`
+
+```c
+LNV_INLINE LnvCanvasWarp lnv_canvas_warp_default(void)
+;
+```
+
+No matrix and no points: the layer stays flat. @return Value. @ownership Value return. @thread any-thread
+@stability experimental
+
+#### `lnv_canvas_push_warp_layer`
+
+```c
+LNV_API void lnv_canvas_push_warp_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer, const LnvCanvasWarp *warp);
+```
+
+Like lnv_canvas_push_layer, but the finished layer is tilted or bent before it is put on the canvas: a card in perspective, a picture
+whose corners are pulled apart, a flag. Its filters belong to the layer and are bent with it; opacity and blend mode come after that.
+`layer->bounds` must not be empty, and nothing is drawn outside of them. A backdrop in the layer sees only this layer. The layer is
+drawn as large as it is seen where it is largest, up to twice the size of the canvas; its edges are smooth. Ends with lnv_canvas_pop.
+@return void (errors recorded on canvas: LNV_ERR_INVALID_ARGUMENT for empty bounds, a grid of the wrong size or numbers that are not
+        finite; the layer is not drawn then, and its lnv_canvas_pop is still needed).
+@ownership Borrows its arguments for the call.
+@thread owner thread
+@stability experimental
+
+#### `lnv_mat4_tilt`
+
+```c
+LNV_API LnvMat4 lnv_mat4_tilt(LnvVec2 center, float x, float y, float distance);
+```
+
+The matrix of a card that is turned around `center` and seen from `distance` DIP in front of it. `y`: radians around the vertical line,
+> 0 moves the right side away; after that `x`: around the horizontal line, > 0 moves the upper side away. `distance` 0: no perspective.
+@return Value. @ownership Value return. @thread any-thread
+@stability experimental
+
+#### `lnv_mat4_from_corners`
+
+```c
+LNV_API bool lnv_mat4_from_corners(LnvRect rect, const LnvVec2 corners[4], LnvMat4 *out);
+```
+
+The matrix that takes the corners of `rect` to `corners`: top left, top right, bottom right, bottom left.
+@param out Written also if it fails: then it changes nothing.
+@return False if the corners are no convex shape, `rect` is empty, or a number is not finite.
+@ownership Borrows `corners` for the call.
+@thread any-thread
+@stability experimental
+
+```c
 #define LNV_CANVAS_MAX_MESH_SIZE 8u        /* points in a row or column of LnvCanvasMeshGradient */
 ```
 
@@ -1942,6 +2170,52 @@ Where the mesh is folded, the later cell lies above. For another outline push a 
 @thread owner thread
 @stability experimental
 
+### From a wide target to the screen (RFC-0055)
+
+#### `LnvRender2DOutputDesc`
+
+```c
+typedef struct LnvRender2DOutputDesc {
+    uint32_t size;                   /* = sizeof(LnvRender2DOutputDesc) */
+    LnvGpuTexture source;            /* RGBA16_FLOAT, SAMPLED; drawn with LNV_GPU_ENCODING_EXTENDED_SRGB */
+    LnvGpuTexture target;            /* RENDER_TARGET, as large as `source`; all of it is replaced */
+    LnvGpuColorSpace color_space;    /* of `target`. SRGB and DISPLAY_P3: RGBA8_UNORM or BGRA8_UNORM; SCRGB_LINEAR: RGBA16_FLOAT */
+    float white;                     /* SCRGB_LINEAR: what 1.0 becomes, LnvWindowDisplayColor::white; 0 = 1 */
+    float headroom;                  /* SCRGB_LINEAR: more light than this is cut off, in times white; 0 = 1 */
+} LnvRender2DOutputDesc;
+```
+
+What lnv_render2d_output converts, and into what. @stability experimental
+
+#### `lnv_render2d_output_desc_default`
+
+```c
+LNV_INLINE LnvRender2DOutputDesc lnv_render2d_output_desc_default(void)
+;
+```
+
+An LnvRender2DOutputDesc for SRGB, without textures.
+@thread any-thread
+@ownership Pure value.
+@return The descriptor with its size set.
+@stability experimental
+
+#### `lnv_render2d_output`
+
+```c
+LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer *cmd, const LnvRender2DOutputDesc *desc);
+```
+
+Convert what was drawn with LNV_GPU_ENCODING_EXTENDED_SRGB to the values that a screen wants: the last step of a frame with wide
+colours. Windows of App do it by themselves; this is for programs that have a swapchain of their own. Colours that the target does not
+have are cut off component by component, as when they are drawn into an ordinary target. Needs an open GPU frame.
+@param cmd Records into it, outside of a render pass, and the caller submits. NULL: into one of its own, and submits it.
+@return LNV_OK; LNV_ERR_INVALID_ARGUMENT (NULL, a format or size that does not fit, an unknown colour space);
+        LNV_ERR_STALE_HANDLE; LNV_ERR_UNSUPPORTED (no shaders for this device); LNV_ERR_OUT_OF_MEMORY; LNV_ERR_DEVICE_LOST.
+@ownership Borrows the textures until the GPU is done with the frame.
+@thread owner thread
+@stability experimental
+
 ### Statistics
 
 #### `LnvRender2DStats`
@@ -1999,6 +2273,304 @@ of bytes populated. If `out_stats->size < sizeof(uint32_t)`, asserts in Debug an
 @ownership Writes to caller-provided `out_stats`.
 @thread owner thread
 @stability stable
+
+## `lunivect/render2d_effects.h`
+
+Lunivect Render2D - ready-made filters: blurs with a direction, looks of old screens, distortions, corrections of pictures (RFC-0052).
+SPDX-License-Identifier: MIT
+
+Every function fills in one LnvFilterOp for the `filters` of a layer or a backdrop, or for the `filter` and `backdropFilter` of a control:
+
+    LnvFilterOp f = lnv_effect_vignette(0.6f, 0.4f, 0.6f, lnv_color8(0, 0, 0, 255));
+    LnvValue v = lnv_value_filters(&f, 1u);
+    lnv_ui_set_property(ui, node, LNV_PROP_FILTER, &v);
+
+Each is a shader of its own, and a program contains those whose function it calls.
+
+Lengths are DIP and angles radians, clockwise from the x axis. Places are in the coordinates of the layer; for a control (0, 0) is the
+top left of its box. A number that is out of range counts as the nearest one that is allowed, and NaN as 0. The first number, `amount`
+or the like, can go down to 0, where the picture is unchanged: animate that one. A transition between two filters of the same
+function interpolates all their numbers.
+
+Beside the layer there is nothing, so blurs and distortions of something that fills its box, such as a photo, let what is behind show at the
+edges. To repeat the edge pixels instead:
+
+    f.u.custom.flags |= LNV_FILTER_CUSTOM_CLAMP;
+
+@stability experimental
+
+#### `lnv_effect_directional_blur`
+
+```c
+LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);
+```
+
+Blur along a line, as something looks that moves fast in that direction.
+@param length From one end of the trace to the other, 0..512.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_zoom_blur`
+
+```c
+LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);
+```
+
+Rays from `center` outwards, as if the picture came closer. They end at most 128 DIP beside the layer.
+@param amount 0..0.95: how far on the way to `center` the other end of the ray is.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_spin_blur`
+
+```c
+LNV_API LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle);
+```
+
+Blur along arcs around `center`, as if the picture turned. They end at most 256 DIP beside the layer.
+@param angle From one end of the arc to the other, 0..2 pi.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_progressive_blur`
+
+```c
+LNV_API LnvFilterOp lnv_effect_progressive_blur(LnvVec2 from, LnvVec2 to, float from_sigma, float to_sigma);
+```
+
+A blur that grows along a line: sigma `from_sigma` at `from` and before it, `to_sigma` at `to` and behind it. In a `backdropFilter`
+the glass under a title bar that ends without an edge.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_displace`
+
+```c
+LNV_API LnvFilterOp lnv_effect_displace(LnvGpuTexture map, float x, float y);
+```
+
+Every pixel shows what is somewhere else, and `map` says where: its red moves along x and its green along y. 128 of 255 is no movement,
+255 is `x` or `y` further, 0 as much back. The map is stretched over the layer.
+@param map 2D, SAMPLED, filterable and not _SRGB; borrowed as in lnv_canvas_draw_texture. {0}: nothing is moved.
+@param x -256..256.
+@param y -256..256.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_wave`
+
+```c
+LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float wavelength, float phase);
+```
+
+Waves that run in the direction `angle` and move the picture to and fro across it.
+@param amplitude 0..256.
+@param wavelength From one crest to the next, >= 1.
+@param phase Grows with time to let the wave run; 2 pi is one wavelength.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_ripple`
+
+```c
+LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength, float phase, float radius);
+```
+
+Rings on water around `center`, weaker further out and gone at `radius`.
+@param amplitude 0..256.
+@param wavelength >= 1.
+@param phase Grows with time to let the rings run outwards.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_swirl`
+
+```c
+LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);
+```
+
+Turns a circle by `angle` in its middle and less and less towards `radius`. What is turned out of the box of the layer or control is cut
+off: a circle that goes beyond it needs larger bounds.
+@param angle -8 pi..8 pi.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_magnify`
+
+```c
+LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radius, float zoom);
+```
+
+A magnifying glass: a circle that shows what is around another place, or around its own middle, larger. Towards its rim the picture
+gets back to its own size, as in a thick lens. For the `backdropFilter` of a round popup next to a finger that selects text or picks a colour.
+It enlarges the pixels that are there, so it is clear up to about 2; for more the content has to be drawn again (`MirrorView`).
+@param place What is shown in the middle.
+@param center Middle of the circle.
+@param radius Of the circle.
+@param zoom 1..16; 1 shows `place` as it is.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_vignette`
+
+```c
+LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);
+```
+
+The corners take on `color`.
+@param amount 0..1.
+@param radius Where it begins, as a share of the way from the middle to a corner, 0..2.
+@param softness How much further out it is complete, in the same shares, 0..2.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_chromatic_aberration`
+
+```c
+LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);
+```
+
+Red and blue edges towards the corners, as a cheap lens makes them.
+@param amount How far red and blue are moved in the corners, 0..64.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_pixelate`
+
+```c
+LNV_API LnvFilterOp lnv_effect_pixelate(float cell);
+```
+
+Squares of one colour each.
+@param cell Size of a square, 0..256.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_dots`
+
+```c
+LNV_API LnvFilterOp lnv_effect_dots(float cell, float gap);
+```
+
+A panel of round lamps. Dark places between them are transparent: put something black behind.
+@param cell From one lamp to the next, 0..256.
+@param gap Between two lamps, 0..cell.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_scanlines`
+
+```c
+LNV_API LnvFilterOp lnv_effect_scanlines(float spacing, float strength);
+```
+
+Dark horizontal lines.
+@param spacing From one line to the next, >= 1. Where that is less than two pixels, everything gets evenly darker instead.
+@param strength 0..1.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_glitch`
+
+```c
+LNV_API LnvFilterOp lnv_effect_glitch(float amount, uint32_t seed);
+```
+
+Strips slip sideways and the colours come apart.
+@param amount 0..1.
+@param seed Another one is another moment: change it a few times per second while the glitch lasts.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_sharpen`
+
+```c
+LNV_API LnvFilterOp lnv_effect_sharpen(float amount, float sigma);
+```
+
+Makes edges stand out: adds `amount` times the difference to a blur of `sigma`.
+@param amount 0..10; -1..0 makes the picture softer.
+@param sigma 0..64; about 1 for a photo.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_hsl`
+
+```c
+LNV_API LnvFilterOp lnv_effect_hsl(float hue, float saturation, float lightness);
+```
+
+Hue, saturation and lightness.
+@param hue Angle by which all hues are turned.
+@param saturation -1 (grey)..1 (twice as much).
+@param lightness -1 (black)..1 (white).
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_convolve`
+
+```c
+LNV_API LnvFilterOp lnv_effect_convolve(const float *kernel, float divisor, float bias);
+```
+
+Any filter of 3 x 3 pixels: each becomes the sum of its neighbours times `kernel`, divided by `divisor`, plus `bias`. Works on colours without
+their alpha, which stays. Not interpolated in a useful way by transitions.
+@param kernel Nine numbers, row by row from the top left; borrowed for the call. NULL: the picture stays as it is.
+@param divisor 0 = the sum of the kernel, or 1 if that is 0.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_chroma_key`
+
+```c
+LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float softness, float spill);
+```
+
+Makes a colour transparent, such as the green behind an actor.
+@param similarity How far from `key` a hue is still taken away completely, 0..1; about 0.2.
+@param softness How much further the picture is complete, 0..1; about 0.1.
+@param spill How much further it loses some of its colour, so that no green light is left on the edges, 0..1; about 0.1.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_legible`
+
+```c
+LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);
+```
+
+Moves each colour towards `ground`, just as far as text of the colour `text` needs to be read on it; what is dark or light enough
+stays as it is. After a blur in the `backdropFilter` of glass that carries text, whatever is behind it.
+@param text Colour of the text; its alpha is ignored, as that of `ground`.
+@param ground Where the contrast is enough, black for light text and white for dark; with one that is not, all becomes `ground`.
+@param ratio Contrast after WCAG, 1..21: 4.5 for text, 3 for icons and large letters. Below 2 the effect fades out, and 1 is none.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_bevel`
+
+```c
+LNV_API LnvFilterOp lnv_effect_bevel(float size, float angle, float highlight, float shadow);
+```
+
+Raised edges with light and shadow, along the shape of the picture's alpha.
+@param size Width of the edge, 0..64; 0 = none.
+@param angle Where the light comes from: -3 pi / 4 is the top left.
+@param highlight 0..1.
+@param shadow 0..1.
+@thread any-thread
+@stability experimental
+
+#### `lnv_effect_luminance_to_alpha`
+
+```c
+LNV_API LnvFilterOp lnv_effect_luminance_to_alpha(void);
+```
+
+What is bright becomes opaque and what is dark transparent. On a layer that is blended with LNV_CANVAS_BLEND_DST_IN: a mask that
+hides by brightness.
+@thread any-thread
+@stability experimental
 
 ## `lunivect/render2d_particles.h`
 

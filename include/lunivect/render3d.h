@@ -666,7 +666,8 @@ typedef struct LnvR3dTarget {
     LnvGpuTexture      color_texture; /* RENDER_TARGET; RGBA8/BGRA8 (UNORM or _SRGB) or RGBA16_FLOAT */
     LnvRect            viewport_px;   /* physical pixels; w==0||h==0 -> full texture */
     LnvGpuLoadOp       load;          /* CLEAR or LOAD */
-    LnvColor           clear_color;   /* linear RGBA */
+    LnvColor           clear_color;   /* linear RGBA, not premultiplied. With an alpha below 1 the picture comes out premultiplied, as
+                                         2D takes textures; with LOAD use {0,0,0,0} */
     uint32_t           msaa_samples;  /* 0 -> LnvR3dDesc::default_msaa_samples */
     int64_t            time_ns;       /* elapsed ns passed to shaders */
     LnvR3dEnv          env;           /* {0} = neutral ambient fallback */
@@ -674,6 +675,8 @@ typedef struct LnvR3dTarget {
     bool               draw_skybox;
     LnvR3dShadowConfig shadows;       /* zeroed -> defaults */
     LnvR3dPostProcess  post;          /* zeroed -> defaults */
+    LnvGpuEncoding     encoding;      /* how colours are written (RFC-0055); LNV_GPU_ENCODING_EXTENDED_SRGB for a texture that 2D is
+                                         drawn into with the same value; the result of tone mapping stays between 0 and 1 */
 } LnvR3dTarget;
 
 LNV_INLINE LnvR3dTarget lnv_r3d_target_init(void)

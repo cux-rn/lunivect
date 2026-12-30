@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ui_internal.h"
+#include "../render2d/drawing_ops.h"
 #include "widgets/widget_common.h"
 #include "lunivect/ui_workbench.h"
 
@@ -24,6 +25,7 @@ typedef struct LnvUiIconEntry_ {
     float viewbox_h;
     LnvFillRule fill_rule;
     float stroke_width;
+    LnvDrawing *drawing;   /* DRAWING: a reference */
     /* BITMAP payload */
     uint8_t *rgba8;
     uint32_t width;
@@ -98,6 +100,7 @@ static void lnv_icon_entry_free_(LnvUi *ui, LnvUiIconEntry_ *e)
         e->image_r2d = NULL;
     }
     if (e->name != NULL) lnv_uival_strfree_(ui->alloc, e->name);
+    if (e->drawing != NULL) e->drawing->ops->release(e->drawing);
     if (e->verbs != NULL) {
         lnv_free(ui->alloc, e->verbs, (size_t)e->verb_count * sizeof(LnvPathVerb), LNV_ALIGNOF(LnvPathVerb));
     }
@@ -187,7 +190,7 @@ LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *d
     LNV_VERIFY_ARG(ui != NULL && name != NULL && desc != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_ui_icon_register");
     if (r != LNV_OK) return r;
-    if (desc->size < sizeof(LnvIconDesc)) {
+    if (!LNV_DESC_HAS(desc, LnvIconDesc, stride_bytes)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: desc->size too small");
     }
     nlen = strlen(name);
@@ -198,7 +201,7 @@ LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *d
     if (!lnv_uiev_clean_str_ok_(name, 1u, LNV_UI_MAX_ICON_NAME_BYTES)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: invalid icon name");
     }
-    if (desc->kind != LNV_ICON_VECTOR && desc->kind != LNV_ICON_BITMAP) {
+    if (desc->kind > LNV_ICON_DRAWING) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: unknown icon kind %u",
                             (unsigned)desc->kind);
     }
@@ -252,6 +255,12 @@ LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *d
             }
             memcpy(ne.points, desc->path->points, pb);
         }
+    } else if (desc->kind == LNV_ICON_DRAWING) {
+        if (!LNV_DESC_HAS(desc, LnvIconDesc, drawing) || desc->drawing == NULL || (desc->flags & ~LNV_ICON_FLAG_RECOLOR) != 0u) {
+            return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_icon_register: no drawing, or a flag that is not for drawings");
+        }
+        ne.drawing = desc->drawing;
+        ne.drawing->ops->retain(ne.drawing);
     } else {
         size_t row_bytes = 0u, total_bytes = 0u;
         uint32_t src_stride, y;
@@ -302,7 +311,7 @@ LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *d
         return LNV_ERR_OUT_OF_MEMORY;
     }
     if (existing != NULL) {
-        bool vec_to_bmp = (existing->kind == LNV_ICON_VECTOR && ne.kind == LNV_ICON_BITMAP);
+        bool vec_to_bmp = (existing->kind != LNV_ICON_BITMAP && ne.kind == LNV_ICON_BITMAP);
         ne.needed_gpu = existing->needed_gpu;
         lnv_icon_entry_free_(ui, existing);
         *existing = ne;
@@ -321,6 +330,15 @@ LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *d
     lnv_uistyle_mark_subtree_dirty_(ui, ui->root);
     ui->icons_dirty_gpu = true;
     return LNV_OK;
+}
+
+LnvResult lnv_ui_icon_register_drawing(LnvUi *ui, const char *name, LnvDrawing *drawing, LnvIconFlags flags)
+{
+    LnvIconDesc d = lnv_icon_desc_default();
+    d.kind = LNV_ICON_DRAWING;
+    d.flags = flags;
+    d.drawing = drawing;
+    return lnv_ui_icon_register(ui, name, &d);
 }
 
 LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name)
@@ -477,6 +495,16 @@ void lnv_ui_icon_draw_(LnvUi *ui, LnvCanvas *canvas, const char *name, LnvRect b
     e = (ui != NULL) ? lnv_icon_find_(ui, name, strlen(name), NULL) : NULL;
     if (e == NULL) {
         lnv_w_draw_icon_(canvas, name, box, color);
+        return;
+    }
+    if (e->kind == LNV_ICON_DRAWING) {
+        const LnvVec2 size = e->drawing->size;
+        const float sc = fminf(box.w / size.x, box.h / size.y);
+        LnvDrawingDrawDesc dd = lnv_drawing_draw_desc_default();
+        dd.current = lnv_color8(color.r, color.g, color.b, 255u);
+        dd.tint.a = color.a;   /* on each shape by itself: where two of them overlap, both show */
+        dd.flags = (e->flags & LNV_ICON_FLAG_RECOLOR) != 0u ? LNV_DRAWING_RECOLOR : 0u;
+        e->drawing->ops->draw(canvas, e->drawing, lnv_rect(box.x + (box.w - size.x * sc) * 0.5f, box.y + (box.h - size.y * sc) * 0.5f, size.x * sc, size.y * sc), &dd);
         return;
     }
     if (e->kind == LNV_ICON_VECTOR) {

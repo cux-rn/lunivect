@@ -12,6 +12,7 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render2d.h"
+#include "golden_wide.h"
 #if defined(LNV_HAS_TEXT)
 #  include "lunivect/text.h"
 #  include "lunivect/render2d_text.h"

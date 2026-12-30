@@ -14,7 +14,6 @@
 #define LNV_WSB_GAP             6.0f
 #define LNV_WSB_PROG_W          72.0f
 #define LNV_WSB_PROG_H          8.0f
-#define LNV_WSB_ANIM_TICK_NS    33000000LL
 
 typedef struct LnvWsbSection_ {
     char *id;
@@ -56,7 +55,7 @@ typedef struct LnvUiStatusBarState_ {
     LnvCommandListenerId cmd_listener;
     int32_t hovered_idx;
     int32_t pressed_idx;
-    bool anim_timer_pending;
+    LnvUiTicker_ ticker;
 } LnvUiStatusBarState_;
 
 /* ==== Helpers ================================================================================ */
@@ -143,30 +142,6 @@ static int32_t lnv_wstb_find_section_(const LnvUiStatusBarState_ *st, const char
         }
     }
     return -1;
-}
-
-static bool lnv_wstb_is_effectively_visible_(const LnvUi *ui, LnvNode node, float w, float h)
-{
-    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
-    uint32_t guard = 0u;
-    LnvViewportId vp;
-    if (cur == NULL || w <= 0.5f || h <= 0.5f) return false;
-    vp = lnv_ui_node_viewport_(ui, node);
-    if (vp == LNV_VIEWPORT_MAIN) {
-        if (!ui->has_frame || ui->frame.width <= 0.5f || ui->frame.height <= 0.5f) return false;
-    } else {
-        const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, vp);
-        if (slot == NULL || slot->metrics.width <= 0.5f || slot->metrics.height <= 0.5f) return false;
-    }
-    while (cur != NULL && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
-        if (cur->layout_cache.visibility != 0u ||
-            (cur->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) return false;
-        if (cur->self_handle.id == ui->root.id ||
-            (cur->flags & (LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return true;
-        if (cur->parent.id == 0u) return false;
-        cur = lnv_ui_get_node_(ui, cur->parent);
-    }
-    return false;
 }
 
 static bool lnv_wstb_has_active_indeterminate_(const LnvUiStatusBarState_ *st)
@@ -335,6 +310,7 @@ static LnvResult lnv_wstb_init_(const LnvWidgetSelf *self)
     memset(st, 0, sizeof(*st));
     st->hovered_idx = -1;
     st->pressed_idx = -1;
+    lnv_w_ticker_init_(&st->ticker, self);
     /* NB8: internal listener does NOT consume any of the app's 64 listener slots. */
     r = lnv_uiev_add_internal_cmd_listener_(self->ui, lnv_wstb_on_cmd_change_,
                                             (void *)(uintptr_t)self->node.id, &st->cmd_listener);
@@ -346,6 +322,7 @@ static void lnv_wstb_fini_(const LnvWidgetSelf *self)
 {
     LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
     if (st == NULL) return;
+    lnv_ui_late_forget_(self->ui, &st->ticker.late);
     if (st->cmd_listener != 0u) {
         lnv_uiev_remove_internal_cmd_listener_(self->ui, st->cmd_listener);
         st->cmd_listener = 0u;
@@ -494,14 +471,6 @@ static void lnv_wstb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             }
         }
     }
-
-    /* NB12 & rv429b NB4: schedule indeterminate progress animation timer only while effectively visible & active. */
-    if (lnv_wstb_has_active_indeterminate_(st) && !st->anim_timer_pending &&
-        lnv_wstb_is_effectively_visible_(ui, self->node, content_rect.w, content_rect.h)) {
-        st->anim_timer_pending = true;
-        lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
-                                                            LNV_WSB_ANIM_TICK_NS));
-    }
 }
 
 static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
@@ -516,13 +485,7 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
     bool is_rtl;
 
     if (n == NULL || st == NULL) return;
-    /* rv429c 2.1: start indeterminate progress animation timer in draw_ too, because reaching draw_
-     * proves the StatusBar is effectively visible again even after a parent hide/collapse/detach. */
-    if (lnv_wstb_has_active_indeterminate_(st) && !st->anim_timer_pending) {
-        st->anim_timer_pending = true;
-        lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
-                                                            LNV_WSB_ANIM_TICK_NS));
-    }
+    if (lnv_wstb_has_active_indeterminate_(st)) lnv_ui_late_(ui, &st->ticker.late);
     scale = lnv_ui_effective_content_scale_(ui, self->node);
     is_rtl = (n->layout_cache.direction == 2u);
 
@@ -571,21 +534,26 @@ static void lnv_wstb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect
             float px = is_rtl ? (r.x + r.w - LNV_WSB_PAD_X - prog_w) : (r.x + LNV_WSB_PAD_X);
             float py = r.y + (r.h - LNV_WSB_PROG_H) * 0.5f;
             float fill_w = sec->indeterminate ? (prog_w * 0.35f) : (prog_w * sec->progress_val);
-            float fx;
+            float phase = 0.0f, calm;
+            p_accent = lnv_paint_solid(accent);
             if (sec->indeterminate) {
                 /* NB12: smooth ping-pong animation driven by frame time_ns. */
                 double sec_t = (double)(ui->has_frame ? ui->frame.time_ns : 0) / 1.0e9;
-                float phase = (float)(0.5 + 0.5 * sin(sec_t * 3.14159265 * 1.4));
-                fx = px + phase * (prog_w - fill_w);
-            } else {
-                fx = is_rtl ? (px + prog_w - fill_w) : px;
+                phase = (float)(0.5 + 0.5 * sin(sec_t * 3.14159265 * 1.4));
+                if (lnv_w_progress_calm_(ui, &calm)) {
+                    phase = 0.5f;
+                    p_accent = lnv_paint_solid(lnv_w_color_with_alpha_(accent, calm));
+                }
             }
             if (prog_w > 0.5f) {
                 lnv_canvas_fill_rounded_rect(canvas, lnv_rect(px, py, prog_w, LNV_WSB_PROG_H),
                                              lnv_corner_radii(3.0f), &p_track);
-                if (fill_w > 0.5f) {
-                    lnv_canvas_fill_rounded_rect(canvas, lnv_rect(fx, py, fill_w, LNV_WSB_PROG_H),
-                                                 lnv_corner_radii(3.0f), &p_accent);
+                if (fill_w > 0.5f && !sec->indeterminate) {
+                    lnv_uidraw_bar_part_(ui, canvas, lnv_rect(px, py, prog_w, LNV_WSB_PROG_H), 3.0f, is_rtl, fill_w, &p_accent);
+                } else if (fill_w > 0.5f) {
+                    const float x0 = lnv_w_snap_px_(px, scale), x1 = lnv_w_snap_px_(px + prog_w, scale);   /* of the track */
+                    lnv_w_fill_moving_(ui, self->node, canvas, lnv_rect(x0 + phase * (x1 - x0 - fill_w), py, fill_w, LNV_WSB_PROG_H),
+                                       lnv_corner_radii(3.0f), &p_accent);
                 }
             }
             if (sec->display_label[0] != '\0') {
@@ -647,18 +615,6 @@ static bool lnv_wstb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
     if (st == NULL || event == NULL) return false;
 
-    if (event->type == LNV_UI_EVENT_TIMER) {
-        const LnvUiNode_ *sn = lnv_ui_get_node_(ui, self->node);
-        st->anim_timer_pending = false;
-        if (sn != NULL && lnv_wstb_has_active_indeterminate_(st) &&
-            lnv_wstb_is_effectively_visible_(ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
-            lnv_ui_mark_node_dirty_handle_(ui, self->node, LNV_UI_DIRTY_RENDER);
-            st->anim_timer_pending = true;
-            lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->has_frame ? ui->frame.time_ns : 0,
-                                                                LNV_WSB_ANIM_TICK_NS));
-        }
-        return true;
-    }
     if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
         int32_t hit = lnv_wstb_hit_section_(st, event->position, true);
         if (hit != st->hovered_idx) {
@@ -810,20 +766,6 @@ static uint32_t lnv_wstb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 lo
     return (hit >= 0) ? ((uint32_t)hit + 1u) : 0u;
 }
 
-static void lnv_wstb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
-{
-    LnvUiStatusBarState_ *st = (LnvUiStatusBarState_ *)self->state;
-    const LnvUiNode_ *sn = lnv_ui_get_node_(self->ui, self->node);
-    if (st == NULL || sn == NULL) return;
-    if (prop == LNV_PROP_VISIBILITY && lnv_wstb_has_active_indeterminate_(st) &&
-        !st->anim_timer_pending &&
-        lnv_wstb_is_effectively_visible_(self->ui, self->node, sn->layout.bounds.w, sn->layout.bounds.h)) {
-        st->anim_timer_pending = true;
-        lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->has_frame ? self->ui->frame.time_ns : 0,
-                                                            LNV_WSB_ANIM_TICK_NS));
-    }
-}
-
 static const LnvUiCallbacksSem_ lnv_cb_status_bar_ = {
     (uint32_t)sizeof(LnvUiCallbacksSem_),
     lnv_wstb_init_,
@@ -833,7 +775,7 @@ static const LnvUiCallbacksSem_ lnv_cb_status_bar_ = {
     lnv_wstb_draw_,
     lnv_wstb_event_,
     lnv_wstb_semantics_,
-    lnv_wstb_prop_changed_,
+    NULL,
     NULL,
     lnv_wstb_sem_virtual_children_,
     lnv_wstb_sem_info_,

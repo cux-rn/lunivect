@@ -43,6 +43,7 @@ typedef struct LnvUiVideoSubCue_ {
 
 typedef struct LnvUiVideoViewState_ {
     LnvGpuYuvFrame frame;
+    LnvUiDrawYuvFn_ draw;
     bool has_frame;
     uint32_t display_width;
     uint32_t display_height;
@@ -70,7 +71,7 @@ static LnvColor8 lnv_wvv_tint_(const LnvUi *ui, const LnvUiNode_ *n)
     if (pt != NULL && lnv_uiprop_is_applicable_(ui, n, pt)) {
         LnvValue v;
         (void)lnv_uiprop_eval_(ui, n, pt, &v);
-        if (v.type == LNV_VALUE_COLOR) return v.u.color;
+        return lnv_uival_color8_(&v, lnv_color8(255u, 255u, 255u, 255u));
     }
     return lnv_color8(255u, 255u, 255u, 255u);
 }
@@ -114,7 +115,7 @@ static LnvColor8 lnv_wvv_sub_color_(const LnvUi *ui, const LnvUiNode_ *n)
     if (pc != NULL && lnv_uiprop_is_applicable_(ui, n, pc)) {
         LnvValue v;
         (void)lnv_uiprop_eval_(ui, n, pc, &v);
-        if (v.type == LNV_VALUE_COLOR) return v.u.color;
+        return lnv_uival_color8_(&v, lnv_color8(255u, 255u, 255u, 255u));
     }
     return lnv_color8(255u, 255u, 255u, 255u);
 }
@@ -125,7 +126,7 @@ static LnvColor8 lnv_wvv_sub_bg_(const LnvUi *ui, const LnvUiNode_ *n)
     if (pb != NULL && lnv_uiprop_is_applicable_(ui, n, pb)) {
         LnvValue v;
         (void)lnv_uiprop_eval_(ui, n, pb, &v);
-        if (v.type == LNV_VALUE_COLOR) return v.u.color;
+        return lnv_uival_color8_(&v, lnv_color8(0u, 0u, 0u, 0xB3u));
     }
     return lnv_color8(0u, 0u, 0u, 0xB3u);
 }
@@ -375,11 +376,11 @@ static bool lnv_wvv_frame_planes_valid_(const LnvGpuDevice *dev, const LnvGpuYuv
     uint32_t k;
 
     if (dev == NULL || f == NULL || lnv_gpu_device_is_lost(dev)) return false;
-    if (f->size < (uint32_t)sizeof(LnvGpuYuvFrame)) return false;
+    if (!LNV_DESC_HAS(f, LnvGpuYuvFrame, src_height)) return false;
     if (f->width == 0u || f->height == 0u) return false;
     if (f->color_space.matrix > LNV_COLOR_MATRIX_BT2020_NCL ||
         f->color_space.range > LNV_COLOR_RANGE_FULL ||
-        f->color_space.transfer > LNV_COLOR_TRANSFER_HLG) {
+        f->color_space.transfer > LNV_COLOR_TRANSFER_HLG || f->primaries > LNV_COLOR_PRIMARIES_P3_D65) {
         return false;
     }
 
@@ -672,7 +673,7 @@ static void lnv_wvv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             uint32_t fit = lnv_wvv_fit_(self->ui, n);
             LnvCanvasSampling sampling = lnv_wvv_sampling_(self->ui, n);
             LnvRect dst = lnv_wvv_compute_fit_rect_(cr, nat_w, nat_h, fit);
-            lnv_canvas_draw_yuv(canvas, &st->frame, dst, tint, sampling);
+            st->draw(canvas, &st->frame, dst, tint, sampling);
         }
     }
 
@@ -714,8 +715,8 @@ static LnvResult lnv_wvv_get_node_state_(LnvUi *ui, LnvNode node, const char *fn
     return LNV_OK;
 }
 
-LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame,
-                                   uint32_t display_width, uint32_t display_height)
+LnvResult lnv_wvv_set_frame_(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame, uint32_t display_width, uint32_t display_height,
+                             LnvUiDrawYuvFn_ draw)
 {
     LnvUiNode_ *n = NULL;
     LnvUiVideoViewState_ *st = NULL;
@@ -740,7 +741,7 @@ LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame
         return LNV_OK;
     }
 
-    if (frame->size < (uint32_t)sizeof(LnvGpuYuvFrame) || frame->width == 0u || frame->height == 0u ||
+    if (!LNV_DESC_HAS(frame, LnvGpuYuvFrame, src_height) || frame->width == 0u || frame->height == 0u ||
         frame->plane_count == 0u || frame->plane_count > 3u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT,
                             "lnv_video_view_set_frame: invalid LnvGpuYuvFrame descriptor");
@@ -750,7 +751,10 @@ LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame
         uint32_t dw = (display_width > 0u) ? display_width : frame->width;
         uint32_t dh = (display_height > 0u) ? display_height : frame->height;
         bool size_changed = (!st->has_frame) || (st->display_width != dw) || (st->display_height != dh);
-        st->frame = *frame;
+        memset(&st->frame, 0, sizeof(st->frame));   /* a program that was built before the last members existed */
+        memcpy(&st->frame, frame, frame->size < sizeof(st->frame) ? (size_t)frame->size : sizeof(st->frame));
+        st->frame.size = (uint32_t)sizeof(st->frame);
+        st->draw = draw;
         st->has_frame = true;
         st->display_width = dw;
         st->display_height = dh;

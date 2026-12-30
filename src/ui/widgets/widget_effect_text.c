@@ -49,7 +49,7 @@ static float lnv_wet_float_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId id)
 static LnvColor8 lnv_wet_color_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId id)
 {
     const LnvValue v = lnv_wet_prop_(ui, n, id);
-    return v.type == LNV_VALUE_COLOR ? v.u.color : lnv_color8(0u, 0u, 0u, 0u);
+    return lnv_uival_color8_(&v, lnv_color8(0u, 0u, 0u, 0u));
 }
 
 /* ---- Letters that appear one after another ----------------------------------------------------- */
@@ -409,6 +409,7 @@ static const LnvWidgetCallbacks lnv_cb_effect_text_ = {
     lnv_wet_event_, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL,
 };
 
 LnvResult lnv_ui_register_widget_effect_text(LnvUi *ui)

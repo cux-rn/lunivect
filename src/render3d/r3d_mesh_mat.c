@@ -684,7 +684,9 @@ LnvResult lnv_r3d_mesh_update(LnvRender3D *r3d, LnvR3dMesh mesh, const LnvR3dMes
     if (r != LNV_OK) return r;
     m = (LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, mesh.id);
     if (m == NULL) return lnv_context_fail(r3d->ctx, LNV_ERR_STALE_HANDLE, "lnv_r3d_mesh_update: stale mesh handle");
-    return r3d_mesh_build_(r3d, desc, m, true);
+    r = r3d_mesh_build_(r3d, desc, m, true);
+    lnv_watch_tell_(r3d->watching);
+    return r;
 }
 
 LnvResult lnv_r3d_mesh_bounds(const LnvRender3D *r3d, LnvR3dMesh mesh, LnvR3dBounds *out_bounds)
@@ -709,6 +711,7 @@ void lnv_r3d_mesh_destroy(LnvRender3D *r3d, LnvR3dMesh mesh)
     if (m == NULL) return;
     lnv_r3d_mesh_free_payload_(r3d, m);
     (void)lnv_handle_table_release(&r3d->meshes, mesh.id);
+    lnv_watch_tell_(r3d->watching);
 }
 
 /* ==== Materials =============================================================================== */
@@ -907,6 +910,7 @@ LnvResult lnv_r3d_material_update(LnvRender3D *r3d, LnvR3dMaterial mat, const Ln
     r = r3d_material_fill_(r3d, desc, &tmp);
     if (r != LNV_OK) return r;
     *m = tmp;
+    lnv_watch_tell_(r3d->watching);
     return LNV_OK;
 }
 
@@ -914,5 +918,5 @@ void lnv_r3d_material_destroy(LnvRender3D *r3d, LnvR3dMaterial mat)
 {
     if (r3d == NULL || mat.id == 0u) return;
     if (lnv_context_check_thread(r3d->ctx) != LNV_OK) return;
-    (void)lnv_handle_table_release(&r3d->materials, mat.id);
+    if (lnv_handle_table_release(&r3d->materials, mat.id) == LNV_OK) lnv_watch_tell_(r3d->watching);
 }

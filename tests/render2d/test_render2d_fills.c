@@ -613,7 +613,7 @@ static void pf_draw_many(LnvCanvas *c, void *user)
         LnvPaint plain = lnv_paint_solid(lnv_color8((uint8_t)i, 100, 20, 255));
         p.paint.radius = 40.0f + (float)(i % m->styles);
         if (m->mixed && i % 5 == 1) p = lnv_canvas_paint_pattern(m->image);
-        if (m->mixed && i % 5 == 2) s = pf_shape(3);
+        if (m->mixed && i % 40 == 2) s = pf_shape(3);   /* it crosses itself: a rectangle for every run of pixels */
         if (m->mixed && i % 5 == 3) lnv_canvas_fill_rect(c, s.rect, &plain);
         else lnv_canvas_fill_shape(c, &s, &p);
     }
@@ -659,7 +659,7 @@ static void run_fill_many(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_many, &m));
         sf_read(&f);
         memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
-        for (i = 0; i < 60; i += sf_failure_step(backend, 9)) {
+        for (i = 0; i < 100; i += sf_failure_step(backend, 9)) {
             LnvResult r;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
@@ -674,7 +674,7 @@ static void run_fill_many(LnvGpuBackend backend)
             sf_expect_same(&f, want, "after allocation");
             if (r == LNV_OK) break;
         }
-        LNV_CHECK(i > 3 && i < 60);
+        LNV_CHECK(i > 3 && i < 100);
         LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
         LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
         LNV_CHECK_OK(lnv_render2d_image_update(f.r2d, m.image, 0u, 0u, PF_IW, PF_IH, pf_image, 0u));   /* the application's part */
@@ -684,6 +684,61 @@ static void run_fill_many(LnvGpuBackend backend)
         sf_destroy(&f);
     }
     free(want);
+}
+
+typedef struct PfKept {
+    LnvRender2DImage big, little;
+} PfKept;
+
+static void pf_draw_kept(LnvCanvas *c, void *user)
+{
+    const PfKept *k = (const PfKept *)user;
+    lnv_canvas_draw_image(c, k->big, NULL, lnv_rect(0.0f, 0.0f, 40.0f, 40.0f), lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+    lnv_canvas_draw_image(c, k->little, NULL, lnv_rect(40.0f, 0.0f, 40.0f, 40.0f), lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_NEAREST);
+}
+
+/* KI-2249: a frame there was no memory for keeps the pictures that wait to be sent. */
+static void run_fill_upload_kept(LnvGpuBackend backend)
+{
+    enum { SIDE = 640 };   /* larger than the ring of a frame: it has to be allocated for */
+    LnvColor8 *px = (LnvColor8 *)malloc((size_t)SIDE * SIDE * sizeof(LnvColor8));
+    LnvColor8 dot = lnv_color8(20, 200, 40, 255);
+    LnvRender2DImageDesc d = lnv_render2d_image_desc_default();
+    PfKept k;
+    SfFx f;
+    int i, failed = 0;
+    LNV_REQUIRE(px != NULL);
+    for (i = 0; i < SIDE * SIDE; ++i) px[i] = lnv_color8(200, 30, 60, 255);
+    if (sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        for (i = 0; i < 40; ++i) {
+            LnvResult r;
+            lnv_render2d_destroy(f.r2d);
+            f.r2d = NULL;
+            LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
+            d.width = d.height = SIDE;
+            d.pixels = px;
+            d.flags = LNV_RENDER2D_IMAGE_DEDICATED;
+            LNV_CHECK_OK(lnv_render2d_image_create(f.r2d, &d, &k.big));
+            d.width = d.height = 1u;
+            d.pixels = &dot;
+            d.flags = 0u;
+            LNV_CHECK_OK(lnv_render2d_image_create(f.r2d, &d, &k.little));
+            lnv_tracking_allocator_fail_after(&f.tracker, i);
+            r = sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_kept, &k);
+            lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+            failed += r != LNV_OK;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), pf_draw_kept, &k));
+            sf_read(&f);
+            if (sf_at(&f, 20, 20)[0] != 200u || sf_at(&f, 60, 20)[1] != 200u) {
+                lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d and %d instead of 200", i, sf_at(&f, 20, 20)[0], sf_at(&f, 60, 20)[1]);
+            }
+            if (r == LNV_OK) break;
+        }
+        LNV_CHECK(failed > 0 && i < 40);
+        sf_destroy(&f);
+    }
+    free(px);
 }
 
 static void run_fill_validation(LnvGpuBackend backend)
@@ -781,6 +836,7 @@ static void run_fill_like_stroke(LnvGpuBackend backend)
     static void pf_##name##_patterns(void) { run_fill_patterns(backend_enum); }                      \
     static void pf_##name##_shapes(void) { run_fill_shapes(backend_enum); }                          \
     static void pf_##name##_many(void) { run_fill_many(backend_enum); }                              \
+    static void pf_##name##_kept(void) { run_fill_upload_kept(backend_enum); }                       \
     static void pf_##name##_validation(void) { run_fill_validation(backend_enum); }                  \
     static void pf_##name##_like_stroke(void) { run_fill_like_stroke(backend_enum); }                \
     LNV_TEST_SUITE(render2d_fills_##name) = {                                                        \
@@ -790,6 +846,7 @@ static void run_fill_like_stroke(LnvGpuBackend backend)
         {"render2d." #name ".style_fill_tiles", pf_##name##_tiles},                                  \
         {"render2d." #name ".style_fill_shapes", pf_##name##_shapes},                                \
         {"render2d." #name ".style_fill_many", pf_##name##_many},                                    \
+        {"render2d." #name ".image_upload_kept", pf_##name##_kept},                                  \
         {"render2d." #name ".style_fill_validation", pf_##name##_validation},                        \
         {"render2d." #name ".style_fill_like_stroke", pf_##name##_like_stroke},                      \
     };                                                                                               \

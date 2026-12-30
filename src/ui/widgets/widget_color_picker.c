@@ -867,7 +867,7 @@ static void lnv_wclr_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
     LnvValue v;
     LnvResult r = LNV_OK;
     if (st == NULL || st->host.id != 0u || lnv_node_get(ui, self->node, prop, &v) != LNV_OK) return;
-    if (prop == LNV_PROP_COLOR) r = lnv_wclr_show_(ui, self->node, st, v.u.color);
+    if (prop == LNV_PROP_COLOR) r = lnv_wclr_show_(ui, self->node, st, lnv_uival_color8_(&v, lnv_wclr_rgba_(st->is)));
     else if (prop == LNV_PROP_SHOW_ALPHA) r = lnv_wclr_set_show_alpha_(ui, self->node, st, v.u.b);
     else if (prop == LNV_PROP_TAB_INDEX) r = lnv_node_set_int(ui, st->field, prop, v.u.i);   /* one behind the other */
     if (r != LNV_OK) ui->prop_refused = r;

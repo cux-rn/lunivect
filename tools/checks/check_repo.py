@@ -50,6 +50,9 @@ Checks:
      before the call in the text of the function, whichever branch that was in.
  21. every LNV_UI_EVENT_* of ui.h says in the comment behind it who hears of it, and that is what is registered: in
      lnv_uireg_core_events_ (src/ui/ui_registry.c) or in metadata/widgets (RFC-0043 §18.5).
+ 22. a struct with `size` that is declared bare is not handed to a public function that reads that `size`: what is in it
+     is chance, and a Debug build of MSVC hides it (Viewport3D drew nothing in Release, 2026-12-29). Seen is only what
+     stands in one function: `Lnv... v;`, and `&v` in the call as the first use of it.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -73,7 +76,7 @@ SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__", "
 # files directly in third_party/ (manifest, CMake, glue) are ours and are checked here.
 VENDOR_ROOT = "third_party"
 TEXT_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm", ".cmake", ".txt", ".md", ".json", ".yml", ".yaml",
-                 ".py", ".svg", ".in", ".ebnf", ".lnvl", ".bat", ".cmd", ".sh", ".toml", ""}
+                 ".py", ".svg", ".in", ".ebnf", ".lnvl", ".bat", ".cmd", ".sh", ".toml", ".hlsl", ".hlsli", ""}
 CODE_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm"}
 OS_HEADERS = re.compile(r'#\s*include\s*[<"](windows\.h|pthread\.h|unistd\.h|sys/[^>"]+|dlfcn\.h|X11/[^>"]+|'
                         r'wayland-[^>"]+|android/[^>"]+|Cocoa/[^>"]+|AppKit/[^>"]+)[>"]')
@@ -86,6 +89,8 @@ CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
 MD_LINK = re.compile(r'!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
 MD_INLINE_CODE = re.compile(r"`[^`]*`")
 MD_EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "file:", "#", "<")
+# Written by tools/shaderc into the header of a filter of the application, with the name of its file.
+GENERATED_API_IDENT = re.compile(r"lnv_filter_effect_[a-z0-9_]+")
 DOC_API_IDENT = re.compile(
     r"(?<![A-Za-z0-9_*])"
     r"((?:lnv_[A-Za-z0-9_]+|Lnv[A-Z][A-Za-z0-9_]*|LNV_[A-Z0-9_]+)"
@@ -104,6 +109,9 @@ ALLOWED_INTERNAL_INCLUDES = {
     ("render2d", "src/text/text_pieces.h"),
     ("ui", "src/text/text_pieces.h"),
     ("ui", "src/render2d/text_draw_ex.h"),
+    # Accepted RFC-0056 §2.2, §6: the UI draws a drawing through the functions that the drawing brings along, so that a program without
+    # one is not linked with the code that plays it, and tells the canvas what `currentColor` is in an Image.
+    ("ui", "src/render2d/drawing_ops.h"),
     # Accepted RFC-0026 §8.0: a snapshot reads the tree and what is registered, and changes nothing. Inspect depends on UI already;
     # the headers have only functions that read.
     ("inspect", "src/ui/ui_class_list.h"),
@@ -132,9 +140,24 @@ ALLOWED_INTERNAL_INCLUDES = {
     # reader that lnv_date_time_format has.
     ("platform", "src/core/date_pattern.h"),
     ("ui", "src/core/date_pattern.h"),
+    # Accepted RFC-0058 §10: the Layout runtime gives a node the machine that a document has for it, through the table of functions that
+    # only lnv_ui_enable_machines_ puts there. Layout depends on UI already; the header has only that table.
+    ("layout", "src/ui/ui_machine_layout.h"),
     # Accepted RFC-0043 §9.5: the Layout runtime asks the UI which classes are registered, one after the other. Layout depends on
     # UI already; the header has only that.
     ("layout", "src/ui/ui_class_list.h"),
+    # Accepted RFC-0056 §2.3: the data of a drawing, which Ext::Svg writes and Render2D reads. Only numbers, no functions.
+    ("ext", "src/render2d/drawing_internal.h"),
+    # Accepted RFC-0024 §5.4 (revision of 2026-12-29): Render3D tells Scene3D, and Scene3D a Viewport3D, that a picture is no longer right.
+    # All of them depend on Core already; the header has only a list that allocates nothing.
+    ("render3d", "src/core/watch.h"),
+    ("scene3d", "src/core/watch.h"),
+    ("ext", "src/core/watch.h"),
+    # Accepted RFC-0024 §5.1 (revision of 2026-12-29): Viewport3D is one of the built-in widgets, with a fixed number, but in a module of
+    # its own because it needs Scene3D. It is written as the widgets in src/ui/widgets are, and asks a scene for its notices and cameras.
+    ("ext", "src/ui/widgets/widget_common.h"),
+    ("ext", "src/ui/ui_late.h"),
+    ("ext", "src/scene3d/s3d_internal.h"),
 }
 
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).
@@ -274,6 +297,7 @@ def allowed_for(modules, module, subdir):
 
 
 HEADER_MODULE_OVERRIDES = {
+    "drawing": "render2d",         # RFC-0056: lives in Lunivect::Render2D
     "media_controls": "platform",  # RFC-0031: lives in Lunivect::Platform, not Lunivect::Media
     "fs_watch": "platform",        # RFC-0035: lives in Lunivect::Platform (FSEvents/CoreServices)
     "folders": "platform",         # RFC-0039 section 8: needs shell32, ole32 and Foundation
@@ -510,14 +534,15 @@ def check_markdown_links(root, path, rel_str, lines, errors):
 
 
 def collect_public_header_identifiers(root, errors=None, allow_missing=False):
-    """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h."""
+    """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h, in the .hlsli for the shaders of
+    applications, and the functions of the CMake files that applications include."""
     inc_dir = root / "include"
     if not inc_dir.is_dir():
         if errors is not None and not allow_missing:
             errors.append("include/: missing public header directory")
         return None
     idents = set()
-    for p in sorted(inc_dir.rglob("*.h")):
+    for p in sorted([*inc_dir.rglob("*.h"), *inc_dir.rglob("*.hlsli")]):
         if not p.is_file():
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -526,6 +551,9 @@ def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     shaderc_py = root / "tools" / "shaderc" / "shaderc.py"
     if shaderc_py.is_file():
         idents.update(re.findall(r"#define\s+(LNV_SHADERC_[A-Z0-9_]+)\b", shaderc_py.read_text(encoding="utf-8", errors="replace")))
+    svg_cmake = root / "cmake" / "LunivectSvg.cmake"        # installed: its function is for applications, too
+    if svg_cmake.is_file():
+        idents.update(re.findall(r"^function\((lnv_[a-z0-9_]+)", svg_cmake.read_text(encoding="utf-8", errors="replace"), re.M))
     return idents
 
 
@@ -592,7 +620,7 @@ def check_doc_api_identifiers(rel_str, parts, lines, header_idents, errors):
             else:
                 expanded = [tok]
             for ident in expanded:
-                if ident not in header_idents:
+                if ident not in header_idents and not GENERATED_API_IDENT.fullmatch(ident):
                     errors.append(
                         f"{rel_str}:{lineno}: unknown API identifier '{ident}' "
                         f"(not found in include/)"
@@ -741,7 +769,7 @@ _DESC_DEFAULT_ALLOWLIST = {"LnvWidgetClassDesc"}
 def _camel_to_snake_desc(name):
     s = name.replace("D3D11", "D3d11").replace("D3D12", "D3d12").replace("Render2D", "Render2d")
     s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
-    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    s = re.sub(r"([a-z]|[0-9](?!D(?![a-z])))([A-Z])", r"\1_\2", s)
     return s.lower()
 
 
@@ -874,12 +902,71 @@ def check_event_routes(root, errors):
             errors.append(f"{where}: the comment behind it says {said!r}, but it is registered as {route!r}")
 
 
+# ---- check 22: structs that a function fills up to their `size` -----------------------------------
+
+_SIZED_STRUCT_RE = re.compile(r"\btypedef struct (Lnv\w+) \{\s*uint32_t\s+size;")
+_PUBLIC_DEFINITION_RE = re.compile(r"^(?:LnvResult|void|bool) (lnv_\w*[a-z0-9])\(([^;{]*?)\)\s*\{", re.M)
+_BARE_STRUCT_RE = re.compile(r"^[ \t]+(Lnv\w+) (\w+);", re.M)
+_CALL_RE = re.compile(r"\b(lnv_\w+)\s*\(")
+
+
+def check_sized_structs(root, errors):
+    """Rule 22: see the list at the top."""
+    sized, reads, texts = set(), set(), {}
+    for path in sorted((root / "include").rglob("*.h")):
+        sized.update(_SIZED_STRUCT_RE.findall(strip_c_comments(path.read_text(encoding="utf-8"))))
+    for top in ("src", "apps", "examples", "benchmarks", "tests"):
+        for path in sorted((root / top).rglob("*")):
+            if path.suffix in (".c", ".h", ".cpp", ".hpp", ".m", ".mm"):
+                texts[path] = strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+    for path, text in texts.items():
+        if path.relative_to(root).parts[0] != "src":
+            continue
+        for m in _PUBLIC_DEFINITION_RE.finditer(text):
+            body = text[m.end():text.find("\n}", m.end())]
+            for index, parameter in enumerate(m.group(2).split(",")):
+                p = re.fullmatch(r"\s*(Lnv\w+) \*(\w+)\s*", parameter)
+                if p is None or p.group(1) not in sized:
+                    continue
+                use = re.search(rf"\b{p.group(2)}->size\b(?!\s*=[^=])|\bmemset\({p.group(2)},", body)
+                if use is not None and not use.group(0).startswith("memset"):
+                    reads.add((m.group(1), index))
+    for path, text in texts.items():
+        for m in _BARE_STRUCT_RE.finditer(text):
+            if m.group(1) not in sized:
+                continue
+            end = text.find("\n}", m.end())
+            first = re.search(rf"\b{m.group(2)}\b", text[m.end():end])
+            if first is None or text[m.end() + first.start() - 1] != "&":
+                continue
+            at = m.end() + first.start()
+            begin = text.rfind(";", 0, at) + 1
+            for call in reversed(list(_CALL_RE.finditer(text, begin, at))):
+                args = _call_arguments(text, call.end())
+                if "&" + m.group(2) in args:
+                    if (call.group(1), args.index("&" + m.group(2))) in reads:
+                        errors.append(f"{path.relative_to(root).as_posix()}:{text.count(chr(10), 0, m.start()) + 1}: {m.group(2)} goes to "
+                                      f"{call.group(1)} with whatever was in its `size`; begin with its ..._init() or ..._default()")
+                    break
+
+
 # ---- check 19: per-file decisions under docs/decisions/ and DECISIONS.md date cutoff ------
 
 DECISIONS_SPLIT_DATE = "2026-12-23"
 _DECISION_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 _DECISION_ENTRY_DATE_RE = re.compile(r"^\s*-\s+(\d{4}-\d{2}-\d{2})\s*·")
 _DECISION_FIRST_LINE_RE = re.compile(r"^(?:-\s+)?\d{4}-\d{2}-\d{2}\s*·\s*[^·：:]+\s*[·：:]\s*\S")
+
+
+_HLSL_VARIABLE_COMPONENT = re.compile(r"\]\s*\[(?!\s*\d+u?\s*\])")
+
+
+def check_hlsl_components(rel_str, text, errors):
+    """The GLES driver of an Adreno 650 reads 0 when a component of a uniform is picked by a variable (KI-2254)."""
+    code = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    for lineno, line in enumerate(code.splitlines(), 1):
+        if _HLSL_VARIABLE_COMPONENT.search(line.split("//", 1)[0]):
+            errors.append(f"{rel_str}:{lineno}: a component picked by a variable; take the whole float4 and choose with '?:' (KI-2254)")
 
 
 def check_decisions(root, errors):
@@ -970,6 +1057,9 @@ def run_checks(root, allow_missing_configs=False):
             if CONFLICT_MARKER.match(line):
                 errors.append(f"{rel(path)}:{lineno}: unresolved merge conflict marker")
 
+        if suffix in {".hlsl", ".hlsli"}:
+            check_hlsl_components(rel(path), text, errors)
+
         if suffix == ".md":
             check_markdown_links(root, path, rel(path), lines, errors)
             if is_doc_api_checked_path(parts):
@@ -983,7 +1073,7 @@ def run_checks(root, allow_missing_configs=False):
                     if matches and not all(TODO_OK.match(line, m.start()) for m in matches):
                         errors.append(f"{rel(path)}:{lineno}: TODO/FIXME without task id, use TODO(T<phase>-<AREA>-<n>)")
 
-        owner, subdir = owner_of(parts)
+        owner, subdir = owner_of(parts) if suffix not in {".hlsl", ".hlsli"} else (None, None)
         bridge_name = None
         if len(parts) == 3 and parts[0] == "include" and parts[1] == "lunivect":
             stem = parts[2][:-2] if parts[2].endswith(".h") else parts[2]
@@ -1072,6 +1162,7 @@ def run_checks(root, allow_missing_configs=False):
     check_decisions(root, errors)
     check_event_routes(root, errors)
     check_property_types(root, errors)
+    check_sized_structs(root, errors)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))

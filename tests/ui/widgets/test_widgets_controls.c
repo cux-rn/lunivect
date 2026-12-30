@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: MIT
  */
 #include "../ui_derived.h"
+#include "../ui_gpu.h"
 #include "lnv_test.h"
 #include "test_synth_font.h"
 #include "lunivect/core.h"
 #include "lunivect/ui.h"
+#include "lunivect/ui_workbench.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -335,8 +337,7 @@ static void test_switch_and_progressbar_and_idle(void)
     checked = lnv_node_get_bool(ui, sw, LNV_PROP_CHECKED);
     LNV_CHECK(checked);
     LNV_CHECK_EQ_U64(spy.changes, 1u);
-    (void)lnv_ui_needs_frame(ui, &deadline);
-    LNV_CHECK(deadline < INT64_MAX);
+    LNV_CHECK(lnv_ui_needs_frame(ui, &deadline));
 
     /* Advance past 120ms -> Switch finishes animating and UI returns to B-IDLE! */
     wc_step(ui, 400.0f, 300.0f, 200 * LNV_NS_PER_MS);
@@ -350,18 +351,134 @@ static void test_switch_and_progressbar_and_idle(void)
     LNV_CHECK_EQ_U64(spy.changes, 2u);
     wc_step(ui, 400.0f, 300.0f, 400 * LNV_NS_PER_MS);
 
-    /* Indeterminate ProgressBar requests timed repaints, and stops when disabled or reduced_motion! */
-    LNV_CHECK_OK(lnv_node_set_bool(ui, pb, LNV_PROP_INDETERMINATE, true));
-    wc_step(ui, 400.0f, 300.0f, 416 * LNV_NS_PER_MS);
-    (void)lnv_ui_needs_frame(ui, &deadline);
-    LNV_CHECK(deadline < INT64_MAX);
-
-    LNV_CHECK_OK(lnv_node_set_bool(ui, pb, LNV_PROP_INDETERMINATE, false));
-    wc_step(ui, 400.0f, 300.0f, 500 * LNV_NS_PER_MS);
-    LNV_CHECK(!lnv_ui_needs_frame(ui, &deadline));
-    LNV_CHECK(deadline == INT64_MAX);
-
     lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct WcDrawn {
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+    LnvGpuTexture tex;
+    LnvUi *ui;
+    int64_t t_ns;
+} WcDrawn;
+
+/* One frame as an application does it, and then: does the UI want another one now or soon? */
+static bool wc_goes_on(WcDrawn *d)
+{
+    LnvRender2DTarget rt;
+    LnvCanvas *cv = NULL;
+    int64_t deadline = INT64_MAX;
+    d->t_ns += 6 * LNV_NS_PER_MS;
+    wc_step(d->ui, 64.0f, 64.0f, d->t_ns);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(d->dev, NULL));
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = d->tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.content_scale = 1.0f;
+    rt.time_ns = d->t_ns;
+    LNV_CHECK_OK(lnv_render2d_begin(d->r2d, &rt, &cv));
+    if (cv != NULL) {
+        LNV_CHECK_OK(lnv_ui_draw(d->ui, cv));
+        LNV_CHECK_OK(lnv_render2d_end(d->r2d, cv, NULL));
+    }
+    LNV_CHECK_OK(lnv_gpu_end_frame(d->dev));
+    if (lnv_ui_needs_frame(d->ui, &deadline)) return true;
+    LNV_CHECK(deadline > d->t_ns + 50 * LNV_NS_PER_MS);
+    return false;
+}
+
+/* What moves asks for every frame, at the rate of the display (KI-2253), a bar without a known end with less motion, too: it
+ * still has to say that something is going on (KI-2252). What nobody sees asks for none. */
+static void test_moving_widgets_ask_for_every_frame(void)
+{
+    LnvGpuDeviceDesc gd = ui_test_gpu_desc();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvStatusSectionDesc sd;
+    LnvGpuTextureDesc td;
+    LnvContext *ctx = NULL;
+    WcDrawn d;
+    LnvNode col, sw, box, bars[2];
+    uint32_t k, i;
+    memset(&d, 0, sizeof(d));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    if (lnv_gpu_device_create(ctx, &gd, &d.dev) != LNV_OK) {   /* nothing can draw here */
+        lnv_context_destroy(ctx);
+        return;
+    }
+    LNV_REQUIRE(lnv_render2d_create(d.dev, NULL, &d.r2d) == LNV_OK);
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = td.height = 64u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_REQUIRE(lnv_gpu_texture_create(d.dev, &td, NULL, &d.tex) == LNV_OK);
+    ud.render2d = d.r2d;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &d.ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(d.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(d.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK && lnv_node_append(d.ui, lnv_ui_root(d.ui), col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(d.ui, LNV_WIDGET_SWITCH, &sw) == LNV_OK && lnv_node_append(d.ui, col, sw) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(d.ui, LNV_WIDGET_COLUMN, &box) == LNV_OK && lnv_node_append(d.ui, col, box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(d.ui, LNV_WIDGET_PROGRESS_BAR, &bars[0]) == LNV_OK && lnv_node_append(d.ui, box, bars[0]) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(d.ui, LNV_WIDGET_STATUS_BAR, &bars[1]) == LNV_OK && lnv_node_append(d.ui, box, bars[1]) == LNV_OK);
+    memset(&sd, 0, sizeof(sd));
+    sd.section_id = "p";
+    sd.kind = LNV_STATUS_SECTION_PROGRESS;
+    sd.visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(d.ui, bars[1], &sd, 1u));
+    for (i = 0u; i < 3u; ++i) (void)wc_goes_on(&d);
+    LNV_CHECK(!wc_goes_on(&d));
+
+    wc_click_node(d.ui, sw, d.t_ns);   /* 120 ms, and one frame when it is there */
+    for (i = 0u; i < 20u; ++i) LNV_CHECK(wc_goes_on(&d));
+    for (i = 0u; i < 3u; ++i) (void)wc_goes_on(&d);
+    LNV_CHECK(!wc_goes_on(&d));
+    lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(d.ui), true);
+    wc_click_node(d.ui, sw, d.t_ns);
+    for (i = 0u; i < 3u; ++i) (void)wc_goes_on(&d);
+    LNV_CHECK(!wc_goes_on(&d));
+
+    for (k = 0u; k < 2u; ++k) {
+        LnvNode what[3];
+        uint32_t w;
+        what[0] = bars[k];
+        what[1] = box;
+        what[2] = col;
+        if (k == 0u) LNV_CHECK_OK(lnv_node_set_bool(d.ui, bars[0], LNV_PROP_INDETERMINATE, true));
+        else LNV_CHECK_OK(lnv_status_bar_set_progress(d.ui, bars[1], "p", 0.0f, true, true));
+        for (i = 0u; i < 60u; ++i) {   /* less motion comes and goes while it is on its way */
+            if (i % 20u == 0u) lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(d.ui), i != 20u);
+            LNV_CHECK(wc_goes_on(&d));
+        }
+        for (w = 0u; w < 3u; ++w) {   /* hidden and collapsed, itself and what it is in */
+            for (i = 1u; i <= 2u; ++i) {
+                LNV_CHECK_OK(lnv_node_set_enum(d.ui, what[w], LNV_PROP_VISIBILITY, i));
+                (void)wc_goes_on(&d);
+                (void)wc_goes_on(&d);
+                LNV_CHECK(!wc_goes_on(&d));
+                LNV_CHECK_OK(lnv_node_set_enum(d.ui, what[w], LNV_PROP_VISIBILITY, 0u));
+                (void)wc_goes_on(&d);
+                LNV_CHECK(wc_goes_on(&d));
+            }
+        }
+        if (k == 0u) LNV_CHECK_OK(lnv_node_set_bool(d.ui, bars[0], LNV_PROP_INDETERMINATE, false));
+        else LNV_CHECK_OK(lnv_status_bar_set_progress(d.ui, bars[1], "p", 0.5f, false, true));
+        for (i = 0u; i < 2u; ++i) (void)wc_goes_on(&d);
+        LNV_CHECK(!wc_goes_on(&d));
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(d.ui, bars[0], LNV_PROP_INDETERMINATE, true));   /* and destroyed while they go on */
+    LNV_CHECK_OK(lnv_status_bar_set_progress(d.ui, bars[1], "p", 0.0f, true, true));
+    LNV_CHECK(wc_goes_on(&d));
+    lnv_node_destroy(d.ui, box);
+    (void)wc_goes_on(&d);
+    LNV_CHECK(!wc_goes_on(&d));
+
+    lnv_ui_destroy(d.ui);
+    lnv_gpu_texture_destroy(d.dev, d.tex);
+    lnv_render2d_destroy(d.r2d);
+    lnv_gpu_device_destroy(d.dev);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
     lnv_context_destroy(ctx);
 }
@@ -860,6 +977,7 @@ LNV_TEST_SUITE(ui_widgets_controls) = {
     {"ui.widgets.controls.checkbox_tristate_and_semantics", test_checkbox_tristate_and_semantics},
     {"ui.widgets.controls.radiobutton_groups_and_keyboard", test_radiobutton_groups_and_keyboard},
     {"ui.widgets.controls.switch_and_progressbar_and_idle", test_switch_and_progressbar_and_idle},
+    {"ui.widgets.controls.moving_ask_for_every_frame", test_moving_widgets_ask_for_every_frame},
     {"ui.widgets.controls.slider_drag_keys_step_rtl_and_zero_alloc", test_slider_drag_keys_step_rtl_and_zero_alloc},
     {"ui.widgets.controls.slider_second_finger_commits", test_slider_second_finger_commits},
     {"ui.widgets.controls.tooltip_widget_and_hover_popup", test_tooltip_widget_and_hover_popup},

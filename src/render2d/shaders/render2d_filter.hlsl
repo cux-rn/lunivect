@@ -8,7 +8,7 @@
 
 cbuffer FilterParams : register(b0)
 {
-    float4 f_size;     // (region width, region height, 0, 0) in output pixels
+    float4 f_size;     // (region width, region height) in output pixels; w = 1: colours may lie outside of 0..1 (RFC-0055 §6)
     float4 f_uv0;      // uv0 = output pixel * xy + zw
     float4 f_lim0;     // (region width, region height, 1 / texture width, 1 / texture height); region in uv
     float4 f_uv1;
@@ -50,7 +50,10 @@ float4 sample0_clamp(float2 uv, float4 clamp_lr_tb)
     float2 lo = saturate(uv / texel + 0.5);
     float2 hi = saturate((f_lim0.xy - uv) / texel + 0.5);
     float2 cov = lerp(lo, float2(1.0, 1.0), clamp_lr_tb.xz) * lerp(hi, float2(1.0, 1.0), clamp_lr_tb.yw);
-    return tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
+    float4 c = tex0.SampleLevel(smp_linear, clamp(uv, texel * 0.5, f_lim0.xy - texel * 0.5), 0.0) * (cov.x * cov.y);
+    // What an ordinary target rounds to nothing is no edge in a wide one either: the far end of a blur, for one.
+    if (f_size.w > 0.5) c.a = round(c.a * 255.0) / 255.0;
+    return c;
 }
 
 float4 sample1(float2 uv)
@@ -153,14 +156,18 @@ float filter_to_linear(float c) { return c <= 0.04045 ? c / 12.92 : pow(max((c +
 float4 filter_decode(float4 c, bool linear_target)
 {
     c.a = min(c.a, 1.0);   // more after LNV_CANVAS_BLEND_ADD in a float target
-    float3 rgb = c.a > 1e-5 ? saturate(c.rgb / c.a) : float3(0.0, 0.0, 0.0);
+    float3 rgb = c.a > 1e-5 ? c.rgb / c.a : float3(0.0, 0.0, 0.0);
+    if (f_size.w < 0.5) rgb = saturate(rgb);
     if (linear_target) rgb = float3(filter_to_srgb(rgb.r), filter_to_srgb(rgb.g), filter_to_srgb(rgb.b));
     return float4(rgb, c.a);
 }
 
-float4 filter_encode(float4 v, bool linear_target)
+// `v` is made of the colour `from`. What was in 0..1 stays in it, so that an ordinary colour becomes the same as in an ordinary target;
+// one that was not may stay as far outside as it was.
+float4 filter_encode(float4 v, float3 from, bool linear_target)
 {
-    v = saturate(v);
+    v.rgb = clamp(v.rgb, min(from.r, min(from.g, min(from.b, 0.0))), max(from.r, max(from.g, max(from.b, 1.0))));
+    v.a = saturate(v.a);
     if (linear_target) v.rgb = float3(filter_to_linear(v.r), filter_to_linear(v.g), filter_to_linear(v.b));
     return float4(v.rgb * v.a, v.a);
 }
@@ -170,8 +177,10 @@ float4 ps_filter_matrix(FilterVSOut i) : SV_Target0
 {
     bool lin = f_p[5].x > 0.5;
     float4 v = filter_decode(sample0(uv0_of(i.px)), lin);
-    return filter_encode(float4(dot(f_p[0], v), dot(f_p[1], v), dot(f_p[2], v), dot(f_p[3], v)) + f_p[4], lin);
+    return filter_encode(float4(dot(f_p[0], v), dot(f_p[1], v), dot(f_p[2], v), dot(f_p[3], v)) + f_p[4], v.rgb, lin);
 }
+
+float filter_range(float3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
 
 float4 lut_at(float x, float y) { return tex1.SampleLevel(smp_linear, float2(x, y), 0.0); }
 
@@ -180,7 +189,12 @@ float4 lut_at(float x, float y) { return tex1.SampleLevel(smp_linear, float2(x, 
 float4 ps_filter_lut(FilterVSOut i) : SV_Target0
 {
     bool lin = f_p[0].w > 0.5;
-    float4 v = filter_decode(sample0(uv0_of(i.px)), lin);
+    float4 all = filter_decode(sample0(uv0_of(i.px)), lin);
+    // A table knows 0..1. What is brighter is looked up as bright as white and multiplied again; what is more saturated than sRGB keeps
+    // the rest as far as the table keeps the saturation.
+    float over = max(1.0, max(all.r, max(all.g, all.b)));
+    float4 v = float4(saturate(all.rgb / over), all.a);
+    float3 rest = all.rgb / over - v.rgb;
     float4 t = v;
     float w = f_p[0].z;
     if (f_p[0].x > 1.5)
@@ -202,7 +216,8 @@ float4 ps_filter_lut(FilterVSOut i) : SV_Target0
         float4 u = (v * (w - 1.0) + 0.5) / w;
         t = float4(lut_at(u.r, 0.5).r, lut_at(u.g, 0.5).g, lut_at(u.b, 0.5).b, lut_at(u.a, 0.5).a);
     }
-    return filter_encode(lerp(v, t, f_p[0].y), lin);
+    t.rgb = (t.rgb + rest * min(1.0, filter_range(t.rgb) / max(filter_range(v.rgb), 1e-4))) * over;
+    return filter_encode(lerp(all, t, f_p[0].y), all.rgb, lin);
 }
 
 // Opacity along a line. f_p[0] = (t per output pixel x, y, t at the region's corner, 0), f_p[1] = (from, to, 0, 0)
@@ -239,8 +254,7 @@ float4 ps_filter_noise(FilterVSOut i) : SV_Target0
     uint3 h = noise_hash(uint3(uint(cell.x), uint(cell.y), seed)) >> 16u;
     float3 n = float3(h) / 65535.0 - 0.5;
     if (f_p[0].z < 0.5) n = n.xxx;
-    v.rgb += n * f_p[0].x;
-    return filter_encode(v, lin);
+    return filter_encode(float4(v.rgb + n * f_p[0].x, v.a), v.rgb, lin);
 }
 
 // How much of the pixel at `uv` the image covers. A translucent pixel is part of the edge only if one next to it is

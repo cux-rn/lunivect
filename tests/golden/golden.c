@@ -4,6 +4,8 @@
  */
 #include "golden.h"
 
+#include "lunivect/core.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,40 +91,45 @@ static uint32_t get32(const unsigned char *p)
 
 /* ---- PNG writer ------------------------------------------------------------------------------------ */
 
-static bool golden_chunk(FILE *f, const char *type, const unsigned char *data, uint32_t len)
+/* Closes a chunk of `len` bytes whose data is already at `at + 8`; returns what follows it. */
+static unsigned char *golden_chunk(unsigned char *at, const char *type, size_t len)
 {
-    unsigned char hdr[8], crc_be[4];
-    uint32_t crc;
-    put32(hdr, len);
-    memcpy(hdr + 4, type, 4);
-    crc = golden_crc32(0, hdr + 4, 4);
-    crc = golden_crc32(crc, data, len);
-    put32(crc_be, crc);
-    return fwrite(hdr, 1, 8, f) == 8 && (len == 0 || fwrite(data, 1, len, f) == len) && fwrite(crc_be, 1, 4, f) == 4;
+    put32(at, (uint32_t)len);
+    memcpy(at + 4, type, 4);
+    put32(at + 8 + len, golden_crc32(0, at + 4, len + 4u));
+    return at + len + 12u;
 }
 
 bool golden_png_write(const char *path, const unsigned char *rgba, uint32_t w, uint32_t h)
 {
     static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    unsigned char ihdr[13];
     size_t row = (size_t)w * 4u, raw_size = (row + 1u) * h, blocks, zsize, i, o = 0;
-    unsigned char *raw, *z;
-    FILE *f;
+    unsigned char *raw, *file, *z, *ihdr;
     bool ok;
     if (w == 0 || h == 0 || w > GOLDEN_MAX_SIDE || h > GOLDEN_MAX_SIDE) return false;
     raw = (unsigned char *)malloc(raw_size);
     blocks = (raw_size + 65534u) / 65535u;
     zsize = 2u + raw_size + blocks * 5u + 4u;
-    z = (unsigned char *)malloc(zsize);
-    if (raw == NULL || z == NULL) {
+    file = (unsigned char *)malloc(sizeof(sig) + 13u + zsize + 3u * 12u);
+    if (raw == NULL || file == NULL) {
         free(raw);
-        free(z);
+        free(file);
         return false;
     }
+    memcpy(file, sig, sizeof(sig));
+    ihdr = file + sizeof(sig) + 8u;
     for (i = 0; i < h; ++i) {   /* filter type 0 (None) for every row */
         raw[i * (row + 1u)] = 0;
         memcpy(raw + i * (row + 1u) + 1u, rgba + i * row, row);
     }
+    put32(ihdr, w);
+    put32(ihdr + 4, h);
+    ihdr[8] = 8;    /* bit depth */
+    ihdr[9] = 6;    /* RGBA */
+    ihdr[10] = 0;   /* deflate */
+    ihdr[11] = 0;   /* adaptive filtering */
+    ihdr[12] = 0;   /* no interlace */
+    z = golden_chunk(file + sizeof(sig), "IHDR", 13) + 8;   /* the data of the next chunk */
     z[o++] = 0x78;   /* deflate, 32K window */
     z[o++] = 0x01;   /* no dictionary, fastest; (0x78 * 256 + 0x01) % 31 == 0 */
     for (i = 0; i < raw_size; i += 65535u) {
@@ -137,19 +144,10 @@ bool golden_png_write(const char *path, const unsigned char *rgba, uint32_t w, u
     }
     put32(z + o, golden_adler32(raw, raw_size));
     o += 4;
-    put32(ihdr, w);
-    put32(ihdr + 4, h);
-    ihdr[8] = 8;    /* bit depth */
-    ihdr[9] = 6;    /* RGBA */
-    ihdr[10] = 0;   /* deflate */
-    ihdr[11] = 0;   /* adaptive filtering */
-    ihdr[12] = 0;   /* no interlace */
-    f = fopen(path, "wb");
-    ok = f != NULL && fwrite(sig, 1, 8, f) == 8 && golden_chunk(f, "IHDR", ihdr, 13) &&
-         golden_chunk(f, "IDAT", z, (uint32_t)o) && golden_chunk(f, "IEND", NULL, 0);
-    if (f != NULL && fclose(f) != 0) ok = false;
+    z = golden_chunk(golden_chunk(z - 8, "IDAT", o), "IEND", 0);
+    ok = lnv_fs_write_all(path, file, (size_t)(z - file), LNV_FS_REPLACE) == LNV_OK;
     free(raw);
-    free(z);
+    free(file);
     return ok;
 }
 
@@ -170,27 +168,18 @@ static int golden_paeth(int a, int b, int c)
 bool golden_png_read(const char *path, unsigned char **out_rgba, uint32_t *out_w, uint32_t *out_h, char *err, size_t err_cap)
 {
     static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    unsigned char *file = NULL, *idat = NULL, *raw = NULL, *rgba = NULL;
+    unsigned char *file, *idat = NULL, *raw = NULL, *rgba = NULL;
+    void *data_all = NULL;
     size_t size = 0, pos = 8, idat_len = 0, raw_len = 0, zp = 2, row, y, x, need;
     uint32_t w = 0, h = 0;
     bool ok = false, ended = false, have_ihdr = false;
-    long fsize;
-    FILE *f = fopen(path, "rb");
     *out_rgba = NULL;
     *out_w = *out_h = 0;
-    if (f == NULL) return golden_fail(err, err_cap, "cannot open file");
-    fsize = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1L;
-    if (fsize > 0 && fsize < (64L << 20) && fseek(f, 0, SEEK_SET) == 0) {
-        size = (size_t)fsize;
-        file = (unsigned char *)malloc(size);
-        if (file != NULL && fread(file, 1, size, f) != size) {
-            free(file);
-            file = NULL;
-        }
+    if (lnv_fs_read_all(lnv_native_file_system(), path, NULL, (size_t)64u << 20, &data_all, &size) != LNV_OK) {
+        return golden_fail(err, err_cap, "cannot read file");
     }
-    fclose(f);
-    if (file == NULL) return golden_fail(err, err_cap, "cannot read file");
-    idat = (unsigned char *)malloc(size);
+    file = (unsigned char *)data_all;
+    idat = (unsigned char *)malloc(size + 1u);
     if (idat == NULL || size < 8 || memcmp(file, sig, 8) != 0) {
         golden_fail(err, err_cap, "not a PNG file");
         goto done;
@@ -279,7 +268,7 @@ bool golden_png_read(const char *path, unsigned char **out_rgba, uint32_t *out_w
     *out_h = h;
     ok = true;
 done:
-    free(file);
+    lnv_free(lnv_default_allocator(), data_all, size + 1u, 1u);
     free(idat);
     free(raw);
     free(rgba);
@@ -287,6 +276,34 @@ done:
 }
 
 /* ---- comparison ----------------------------------------------------------------------------------------- */
+
+bool golden_wide_on(void) { return golden_env_on("LNV_GOLDEN_WIDE"); }
+bool golden_kept_on(void) { return golden_env_on("LNV_GOLDEN_KEPT"); }
+
+/*
+ * Scenes where the target of eight bits is the less exact one, by more than the usual share. It rounds after every pass, and these filters
+ * multiply that rounding: the relief of `convolve` by up to 9 (the sum of the absolute weights of its kernel), `sharpen` and `bevel` by
+ * less; an outline finds its edge by comparing a rounded alpha with a limit. Half floats have nothing to multiply.
+ */
+static const struct {
+    const char *name;
+    double ratio;
+} golden_wide_ratio[] = {
+    {"r2d_effects_100", 0.016},
+    {"ui_effects_light_100", 0.0015},
+};
+
+static uint32_t golden_allowed(const char *name, uint32_t w, uint32_t h)
+{
+    double ratio = GOLDEN_MAX_RATIO;
+    size_t i;
+    if (golden_wide_on()) {
+        for (i = 0; i < sizeof(golden_wide_ratio) / sizeof(golden_wide_ratio[0]); ++i) {
+            if (strcmp(golden_wide_ratio[i].name, name) == 0) ratio = golden_wide_ratio[i].ratio;
+        }
+    }
+    return (uint32_t)((double)w * (double)h * ratio);
+}
 
 GoldenStats golden_compare(const unsigned char *a, const unsigned char *b, uint32_t w, uint32_t h)
 {
@@ -349,12 +366,13 @@ bool golden_out_path(char *buf, size_t cap, const char *relative)
 bool golden_check(const char *backend, const char *name, const unsigned char *rgba, uint32_t w, uint32_t h, char *msg,
                   size_t msg_cap)
 {
-    char ref_path[1024], out_path[1024], err[256];
+    char ref_path[1024], out_path[1024], err[256], sub[64];
     unsigned char *ref = NULL, *diff;
     uint32_t rw = 0, rh = 0;
     GoldenStats s;
     (void)snprintf(ref_path, sizeof(ref_path), "%s/%s/%s.png", golden_ref_dir(), backend, name);
-    if (golden_env_on("LNV_GOLDEN_UPDATE")) {
+    (void)snprintf(sub, sizeof(sub), "%s%s", backend, golden_wide_on() ? "-wide" : golden_kept_on() ? "-kept" : "");
+    if (golden_env_on("LNV_GOLDEN_UPDATE") && !golden_wide_on() && !golden_kept_on()) {
         if (!golden_png_write(ref_path, rgba, w, h)) {
             (void)snprintf(msg, msg_cap, "cannot write reference %s", ref_path);
             return false;
@@ -362,9 +380,9 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
         printf("  golden: updated %s (review it before committing)\n", ref_path);
         return true;
     }
-    (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-actual.png", golden_out_dir(), backend, name);
+    (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-actual.png", golden_out_dir(), sub, name);
     if (!golden_png_read(ref_path, &ref, &rw, &rh, err, sizeof(err))) {
-        golden_prepare_out_dir(backend);
+        golden_prepare_out_dir(sub);
         (void)golden_png_write(out_path, rgba, w, h);
         (void)snprintf(msg, msg_cap, "reference %s: %s (run with LNV_GOLDEN_UPDATE=1 to create it; output in %s)", ref_path, err,
                        out_path);
@@ -376,6 +394,7 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
         return false;
     }
     s = golden_compare(rgba, ref, w, h);
+    s.allowed = golden_allowed(name, w, h);
     /* One line per scene, so a log shows how close a run came, not only that it passed. */
     printf("  golden %s/%s: %u pixels differ by more than %u/255 (allowed %u), largest difference %u/255\n", backend, name,
            (unsigned)s.differing, (unsigned)GOLDEN_TOLERANCE, (unsigned)s.allowed, (unsigned)s.max_delta);
@@ -383,7 +402,7 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
         free(ref);
         /* LNV_GOLDEN_KEEP=1 writes every rendering, e.g. to inspect a device run. */
         if (golden_env_on("LNV_GOLDEN_KEEP")) {
-            golden_prepare_out_dir(backend);
+            golden_prepare_out_dir(sub);
             if (!golden_png_write(out_path, rgba, w, h)) {
                 (void)snprintf(msg, msg_cap, "cannot write %s", out_path);
                 return false;
@@ -391,18 +410,18 @@ bool golden_check(const char *backend, const char *name, const unsigned char *rg
         }
         return true;
     }
-    golden_prepare_out_dir(backend);
+    golden_prepare_out_dir(sub);
     diff = (unsigned char *)malloc((size_t)w * h * 4u);
     (void)golden_png_write(out_path, rgba, w, h);
     if (diff != NULL) {
         golden_diff_image(rgba, ref, w, h, diff);
-        (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-diff.png", golden_out_dir(), backend, name);
+        (void)snprintf(out_path, sizeof(out_path), "%s/%s/%s-diff.png", golden_out_dir(), sub, name);
         (void)golden_png_write(out_path, diff, w, h);
         free(diff);
     }
     free(ref);
     (void)snprintf(msg, msg_cap, "%u pixels differ by more than %u/255 (allowed %u, largest difference %u); see %s/%s/",
                    (unsigned)s.differing, (unsigned)GOLDEN_TOLERANCE, (unsigned)s.allowed, (unsigned)s.max_delta,
-                   golden_out_dir(), backend);
+                   golden_out_dir(), sub);
     return false;
 }

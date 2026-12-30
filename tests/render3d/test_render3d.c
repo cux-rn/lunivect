@@ -15,6 +15,7 @@
 #include "lunivect/render3d.h"
 #include "shaders/generated/custom_pbr_stripe.h"
 #include "shaders/generated/custom_unlit_glow.h"
+#include "../../src/render3d/r3d_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -89,6 +90,7 @@ static uint32_t r3d_list_backends_(LnvGpuBackend out[5])
 {
     uint32_t n = 0u;
     (void)r3d_test_backends_;
+    LNV_UNUSED(out);   /* without any backend */
 #if defined(LNV_TEST_R3D_D3D11)
     out[n++] = LNV_GPU_BACKEND_D3D11;
 #endif
@@ -910,6 +912,79 @@ static void test_r3d_msaa_and_tonemapping(void)
     lnv_r3d_mesh_destroy(f.r3d, tri);
     lnv_gpu_texture_destroy(f.dev, rt);
     r3d_fx_destroy_(&f);
+}
+
+/* 2, 4 and 8 samples: a device need not have every number below its largest one. What it does not have is not an error of the frame. */
+static void test_r3d_msaa_counts(void)
+{
+    LnvGpuBackend backends[5];
+    const uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, n, y, x;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dCaps caps = lnv_r3d_caps_init();
+        LnvVec3 pos[3] = {{-2.0f, -2.0f, 0.0f}, {2.0f, -2.0f, 0.0f}, {2.0f, 2.0f, 0.0f}};
+        LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+        LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+        LnvR3dMesh tri = {0};
+        LnvR3dMaterial mat = {0};
+        LnvR3dTarget target = lnv_r3d_target_init();
+        LnvR3dCamera cam = r3d_front_camera_(3.0f);
+        LnvMat4 id = lnv_mat4_identity();
+        LnvGpuTexture rt;
+        uint8_t px[32u * 32u * 4u];
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+        mdesc.vertex_count = 3u;
+        mdesc.positions = pos;
+        md.kind = LNV_R3D_MATERIAL_UNLIT;
+        LNV_CHECK_OK(lnv_r3d_mesh_create(f.r3d, &mdesc, &tri));
+        LNV_CHECK_OK(lnv_r3d_material_create(f.r3d, &md, &mat));
+        rt = r3d_make_rt_(f.dev, 32u, 32u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        target.color_texture = rt;
+        for (n = 2u; n <= 8u; n *= 2u) {
+            LnvR3dFrame *frame = NULL;
+            uint32_t partial = 0u, got;
+            target.msaa_samples = n;
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            LNV_CHECK_OK(lnv_r3d_begin(f.r3d, &target, &cam, &frame));
+            if (frame == NULL) break;
+            lnv_r3d_frame_draw_mesh(frame, tri, 0u, mat, &id);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            got = f.r3d->frame.msaa_samples;
+            printf("  %s: %u samples asked for, %u drawn\n", lnv_gpu_backend_name(backends[b]), (unsigned)n, (unsigned)got);
+            LNV_CHECK_EQ_U64(got, lnv_r3d_pick_msaa_(f.r3d, n));
+            LNV_CHECK(got == n || (f.r3d->msaa_missing & n) != 0u || n > caps.max_msaa_samples);
+            LNV_CHECK(got > 1u || caps.max_msaa_samples == 1u);
+            r3d_readback_rgba8_(f.dev, rt, 32u, 32u, px);
+            LNV_CHECK(px[(26u * 32u + 26u) * 4u] > 180u);
+            for (y = 0u; y < 32u; ++y) {
+                for (x = 0u; x < 32u; ++x) partial += px[(y * 32u + x) * 4u] > 0u && px[(y * 32u + x) * 4u] + 2u < px[(26u * 32u + 26u) * 4u];
+            }
+            LNV_CHECK((partial >= 8u) == (got > 1u));
+        }
+        /* A device that has only some of them. */
+        f.r3d->caps.max_msaa_samples = 8u;
+        f.r3d->msaa_missing = 2u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 2u), 4u);
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 1u), 1u);
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 8u), 8u);
+        f.r3d->msaa_missing = 2u | 4u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 2u), 8u);
+        f.r3d->msaa_missing = 8u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 8u), 4u);
+        f.r3d->caps.max_msaa_samples = 4u;
+        f.r3d->msaa_missing = 4u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 8u), 2u);
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 4u), 2u);
+        f.r3d->msaa_missing = 2u | 4u;
+        LNV_CHECK_EQ_U64(lnv_r3d_pick_msaa_(f.r3d, 2u), 1u);
+        f.r3d->caps = caps;
+        f.r3d->msaa_missing = 0u;
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
 }
 
 /* ==== 8. Device-Loss Recovery (RETAIN_CPU_COPY vs unretained, RFC-0024 OQ-4) ================== */
@@ -3031,6 +3106,332 @@ static void test_r3d_b4_particles_emit_inf_and_cpu_gpu_cap_parity(void)
     LNV_CHECK(ran > 0u);
 }
 
+/* RFC-0055 section 4.5: in half floats with the curve of sRGB the picture is that of eight bits, for every tone map and with FXAA, and so
+ * is what the clear colour fills beside the viewport. */
+static float r3d_from_half_(uint16_t h)
+{
+    int e = (h >> 10) & 31, m = h & 1023;
+    float v = e == 0 ? ldexpf((float)m, -24) : ldexpf((float)(m + 1024), e - 25);
+    return (h & 0x8000u) != 0u ? -v : v;
+}
+
+static void r3d_readback_rgba16f_(LnvGpuDevice *dev, LnvGpuTexture rt, float *out, uint32_t w, uint32_t h)
+{
+    uint32_t pitch = ((w * 8u) + 255u) & ~255u, x, y;
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    uint16_t *tmp = (uint16_t *)malloc((size_t)pitch * h);
+    LNV_REQUIRE(tmp != NULL);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&reg, 0, sizeof(reg));
+    reg.width = w;
+    reg.height = h;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &reg, rb, 0u, pitch);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0u, tmp, (uint64_t)pitch * h));
+    for (y = 0u; y < h; ++y) {
+        for (x = 0u; x < w * 4u; ++x) out[(size_t)y * w * 4u + x] = r3d_from_half_(tmp[(size_t)y * (pitch / 2u) + x]);
+    }
+    lnv_gpu_buffer_destroy(dev, rb);
+    free(tmp);
+}
+
+static void test_r3d_extended_target(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends), b;
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvR3dMesh quad;
+        LnvR3dMaterial mat = {0};
+        LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+        LnvGpuTexture rt[2];
+        LnvR3dCamera cam = r3d_front_camera_(3.0f);
+        LnvR3dTarget target = lnv_r3d_target_init();
+        LnvR3dFrame *frame = NULL;
+        LnvMat4 id = lnv_mat4_identity();
+        static uint8_t px[32u * 32u * 4u];
+        static float wide[32u * 32u * 4u];
+        uint32_t tm, i;
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        quad = r3d_make_quad_mesh_(f.r3d, 0.7f, 0u);
+        md.kind = LNV_R3D_MATERIAL_UNLIT;
+        md.base_color_factor.r = 0.8f;
+        md.base_color_factor.g = 0.3f;
+        md.base_color_factor.b = 0.02f;
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat) == LNV_OK);
+        rt[0] = r3d_make_rt_(f.dev, 32u, 32u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        rt[1] = r3d_make_rt_(f.dev, 32u, 32u, LNV_GPU_FORMAT_RGBA16_FLOAT);
+        target.viewport_px = lnv_rect(0.0f, 0.0f, 32.0f, 24.0f);
+        target.clear_color.r = target.clear_color.g = 0.2f;
+        target.clear_color.b = 0.6f;
+        target.msaa_samples = 1u;
+        for (tm = 0u; tm < 5u; ++tm) {
+            float worst = 0.0f;
+            uint32_t k;
+            target.post.tone_map = tm < 4u ? tm : LNV_R3D_TONEMAP_NEUTRAL;
+            target.post.anti_alias = tm < 4u ? LNV_R3D_AA_NONE : LNV_R3D_AA_FXAA;
+            for (k = 0u; k < 2u; ++k) {
+                target.color_texture = rt[k];
+                target.encoding = k == 1u ? LNV_GPU_ENCODING_EXTENDED_SRGB : LNV_GPU_ENCODING_FROM_FORMAT;
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                lnv_r3d_frame_draw_mesh(frame, quad, 0u, mat, &id);
+                LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            }
+            r3d_readback_rgba8_(f.dev, rt[0], 32u, 32u, px);
+            r3d_readback_rgba16f_(f.dev, rt[1], wide, 32u, 32u);
+            for (i = 0u; i < 32u * 32u * 4u; ++i) worst = lnv_maxf(worst, fabsf(wide[i] * 255.0f - (float)px[i]));
+            if (!(worst < 1.0f)) {
+                lnv_test_failf(__FILE__, __LINE__, "%s, tone map %u: %.2f steps apart", lnv_gpu_backend_name(backends[b]), (unsigned)tm,
+                               (double)worst);
+            }
+            if (tm == LNV_R3D_TONEMAP_NONE) {
+                const uint8_t *beside = px + (28u * 32u + 16u) * 4u;
+                if (abs((int)beside[0] - 124) > 1 || abs((int)beside[2] - 203) > 1) {
+                    lnv_test_failf(__FILE__, __LINE__, "0.2, 0.2, 0.6 beside the viewport became %u %u %u", (unsigned)beside[0],
+                                   (unsigned)beside[1], (unsigned)beside[2]);
+                }
+            }
+        }
+        target.color_texture = rt[0];
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_CHECK(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_ERR_INVALID_ARGUMENT);   /* of eight bits */
+        target.color_texture = rt[1];
+        target.encoding = 2u;
+        LNV_CHECK(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        lnv_gpu_texture_destroy(f.dev, rt[0]);
+        lnv_gpu_texture_destroy(f.dev, rt[1]);
+        lnv_r3d_material_destroy(f.r3d, mat);
+        lnv_r3d_mesh_destroy(f.r3d, quad);
+        r3d_fx_destroy_(&f);
+    }
+}
+
+/* ==== Targets of several sizes, and pictures that one can see through (RFC-0024 section 5.5) ===== */
+
+/* What one picture is made of here: a triangle with an edge from corner to corner, that only gives light. */
+typedef struct R3dClearFx_ {
+    LnvR3dMesh mesh;
+    LnvR3dMaterial mat;
+    LnvR3dTarget target;
+    LnvR3dCamera cam;
+} R3dClearFx_;
+
+static void r3d_clear_draw_(R3dFx_ *f, R3dClearFx_ *c, bool with_mesh)
+{
+    LnvR3dFrame *frame = NULL;
+    LnvMat4 id = lnv_mat4_identity();
+    LNV_REQUIRE(lnv_gpu_begin_frame(f->dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(f->r3d, &c->target, &c->cam, &frame) == LNV_OK);
+    if (with_mesh) lnv_r3d_frame_draw_mesh(frame, c->mesh, 0u, c->mat, &id);
+    LNV_CHECK_OK(lnv_r3d_end(f->r3d, frame, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+}
+
+static void r3d_clear_init_(R3dFx_ *f, R3dClearFx_ *c, float size, LnvVec3 light)
+{
+    LnvVec3 pos[3];
+    LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+    LnvR3dMaterialDesc mat = lnv_r3d_material_desc_init();
+    memset(c, 0, sizeof(*c));
+    pos[0] = lnv_vec3(-size, -size, 0.0f);
+    pos[1] = lnv_vec3(size, -size, 0.0f);
+    pos[2] = lnv_vec3(size, size, 0.0f);
+    md.vertex_count = 3u;
+    md.positions = pos;
+    LNV_REQUIRE(lnv_r3d_mesh_create(f->r3d, &md, &c->mesh) == LNV_OK);
+    mat.base_color_factor.r = mat.base_color_factor.g = mat.base_color_factor.b = 0.0f;
+    mat.emissive_factor = light;
+    LNV_REQUIRE(lnv_r3d_material_create(f->r3d, &mat, &c->mat) == LNV_OK);
+    c->target = lnv_r3d_target_init();
+    memset(&c->target.clear_color, 0, sizeof(c->target.clear_color));
+    c->cam = r3d_front_camera_(3.0f);
+}
+
+static void test_r3d_targets_of_several_sizes(void)
+{
+    static const uint32_t k_sizes[4] = {16u, 24u, 32u, 48u};
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    R3dFx_ f;
+    R3dClearFx_ c;
+    LnvGpuTexture rt[4];
+    uint64_t made[4] = {0u, 0u, 0u, 0u};
+    uint32_t i, round;
+
+    LNV_REQUIRE(r3d_fx_init_primary_(&f, backends, nb, NULL));
+    r3d_clear_init_(&f, &c, 2.0f, lnv_vec3(0.5f, 0.5f, 0.5f));
+    c.target.msaa_samples = 1u;
+    c.target.post.bloom_enabled = true;
+    c.target.post.anti_alias = LNV_R3D_AA_FXAA;
+    for (i = 0u; i < 4u; ++i) rt[i] = r3d_make_rt_(f.dev, k_sizes[i], k_sizes[i], LNV_GPU_FORMAT_RGBA8_UNORM);
+
+    /* Three views that are drawn in turn: each comes back to its own textures, the small ones too. */
+    for (round = 0u; round < 3u; ++round) {
+        for (i = 0u; i < 3u; ++i) {
+            c.target.color_texture = rt[i];
+            r3d_clear_draw_(&f, &c, true);
+            LNV_CHECK_EQ_U64(f.r3d->rt.w, k_sizes[i]);
+            LNV_CHECK_EQ_U64(f.r3d->rt.bloom_w, k_sizes[i] / 2u);
+            if (round == 0u) made[i] = f.r3d->rt.hdr_color.id ^ f.r3d->rt.depth_tex.id ^ f.r3d->rt.bloom_b.id ^ f.r3d->rt.aa_ldr.id;
+            LNV_CHECK_EQ_U64(f.r3d->rt.hdr_color.id ^ f.r3d->rt.depth_tex.id ^ f.r3d->rt.bloom_b.id ^ f.r3d->rt.aa_ldr.id, made[i]);
+        }
+    }
+    /* A fourth takes the place of the one that has waited longest, which is that of 16. */
+    f.r3d->parked[0].used_ns -= f.r3d->parked[0].w == 16u ? 1000000 : 0;
+    f.r3d->parked[1].used_ns -= f.r3d->parked[1].w == 16u ? 1000000 : 0;
+    c.target.color_texture = rt[3];
+    r3d_clear_draw_(&f, &c, true);
+    LNV_CHECK_EQ_U64(f.r3d->rt.w, 48u);
+    LNV_CHECK_EQ_U64(f.r3d->parked[0].w + f.r3d->parked[1].w, 24u + 32u);
+
+    /* What nobody has drawn for two seconds goes with the next frame. */
+    for (i = 0u; i < LNV_R3D_PARKED_TARGETS_; ++i) {
+        if (f.r3d->parked[i].w == 24u) f.r3d->parked[i].used_ns -= LNV_R3D_TARGETS_KEPT_NS_ + 1000000;
+    }
+    r3d_clear_draw_(&f, &c, true);
+    LNV_CHECK_EQ_U64(f.r3d->rt.w, 48u);
+    LNV_CHECK_EQ_U64(f.r3d->parked[0].w + f.r3d->parked[1].w, 32u);
+
+    /* A view that lets go takes its size along, and the rest stays. The next frame makes it again. */
+    lnv_r3d_release_targets_(f.r3d, 0u);
+    LNV_CHECK_EQ_U64(f.r3d->rt.w, 48u);
+    lnv_r3d_release_targets_(f.r3d, lnv_r3d_last_stamp_(f.r3d) - 1u); /* somebody else has drawn in it since */
+    LNV_CHECK_EQ_U64(f.r3d->rt.w, 48u);
+    lnv_r3d_release_targets_(f.r3d, lnv_r3d_last_stamp_(f.r3d));
+    LNV_CHECK_EQ_U64(f.r3d->rt.w, 0u);
+    LNV_CHECK_EQ_U64(f.r3d->rt.hdr_color.id, 0u);
+    LNV_CHECK_EQ_U64(f.r3d->parked[0].w + f.r3d->parked[1].w, 32u);
+    r3d_clear_draw_(&f, &c, true);
+    LNV_CHECK_EQ_U64(f.r3d->rt.w, 48u);
+
+    for (i = 0u; i < 4u; ++i) lnv_gpu_texture_destroy(f.dev, rt[i]);
+    r3d_fx_destroy_(&f);
+}
+
+static float r3d_u8_linear_(uint8_t v) { return lnv_srgb_to_linear((float)v / 255.0f); }
+
+static void r3d_see_through_on_(LnvGpuBackend backend)
+{
+    enum { N = 32 };
+    R3dFx_ f;
+    R3dClearFx_ c;
+    LnvR3dCaps caps = lnv_r3d_caps_init();
+    static uint8_t px[N * N * 4], over[N * N * 4];
+    uint32_t pass, i, edge, wrong;
+
+    if (!r3d_fx_init_(&f, backend, NULL)) return;
+    LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &caps));
+    r3d_clear_init_(&f, &c, 2.0f, lnv_vec3(0.8f, 0.3f, 0.05f));
+    c.target.msaa_samples = caps.max_msaa_samples >= 4u ? 4u : 1u;
+
+    /* At the edge the colour is that of the body times what the body covers, as 2D takes a texture: in the values that are stored, or in
+     * linear light when the format does the encoding. With and without the anti-aliasing at the end. */
+    for (pass = 0u; pass < 4u; ++pass) {
+        bool srgb = (pass & 1u) != 0u;
+        LnvGpuTexture rt = r3d_make_rt_(f.dev, N, N, srgb ? LNV_GPU_FORMAT_RGBA8_UNORM_SRGB : LNV_GPU_FORMAT_RGBA8_UNORM);
+        const uint8_t *full = px + (26u * N + 26u) * 4u;
+        c.target.color_texture = rt;
+        c.target.post.anti_alias = (pass & 2u) != 0u ? LNV_R3D_AA_FXAA : LNV_R3D_AA_NONE;
+        r3d_clear_draw_(&f, &c, true);
+        r3d_readback_rgba8_(f.dev, rt, N, N, px);
+        LNV_CHECK(full[0] > 200u && full[3] == 255u);
+        LNV_CHECK_EQ_U64(px[(4u * N + 4u) * 4u] + px[(4u * N + 4u) * 4u + 3u], 0u);
+        edge = wrong = 0u;
+        for (i = 0u; i < N * N; ++i) {
+            const uint8_t *p = px + i * 4u;
+            float a = (float)p[3] / 255.0f;
+            float off;
+            if (p[3] < 40u || p[3] > 215u) continue;
+            ++edge;
+            off = srgb ? r3d_u8_linear_(p[0]) - r3d_u8_linear_(full[0]) * a : ((float)p[0] - (float)full[0] * a) / 255.0f;
+            if (fabsf(off) > 0.016f) ++wrong;
+        }
+        LNV_CHECK(edge >= 8u || c.target.msaa_samples == 1u);
+        LNV_CHECK_EQ_U64(wrong, 0u);
+        if (wrong != 0u) printf("  pass %u: %u of %u pixels at the edge\n", pass, wrong, edge);
+        lnv_gpu_texture_destroy(f.dev, rt);
+    }
+
+    /* Over what is in the target already: the same picture, and what it lets through. */
+    c.target.post.anti_alias = LNV_R3D_AA_NONE;
+    c.target.post.tone_map = LNV_R3D_TONEMAP_NONE;
+    {
+        LnvGpuTexture rt = r3d_make_rt_(f.dev, N, N, LNV_GPU_FORMAT_RGBA8_UNORM);
+        c.target.color_texture = rt;
+        r3d_clear_draw_(&f, &c, true);
+        r3d_readback_rgba8_(f.dev, rt, N, N, px);
+        c.target.clear_color.r = c.target.clear_color.g = c.target.clear_color.b = c.target.clear_color.a = 1.0f;
+        r3d_clear_draw_(&f, &c, false);
+        memset(&c.target.clear_color, 0, sizeof(c.target.clear_color));
+        c.target.load = LNV_GPU_LOAD_LOAD;
+        r3d_clear_draw_(&f, &c, true);
+        r3d_readback_rgba8_(f.dev, rt, N, N, over);
+        for (i = wrong = 0u; i < N * N * 4u; ++i) {
+            int want = (int)px[i] + 255 - (int)px[i / 4u * 4u + 3u];
+            if (abs(want - (int)over[i]) > 2) ++wrong;
+        }
+        LNV_CHECK_EQ_U64(wrong, 0u);
+
+        /* The clear colour is not premultiplied, and what is stored is; outside of the viewport too. */
+        c.target.load = LNV_GPU_LOAD_CLEAR;
+        c.target.clear_color.r = 1.0f;
+        c.target.clear_color.a = 0.5f;
+        c.target.viewport_px.w = c.target.viewport_px.h = 16.0f;
+        r3d_clear_draw_(&f, &c, false);
+        r3d_readback_rgba8_(f.dev, rt, N, N, px);
+        for (i = 0u; i < 2u; ++i) {
+            const uint8_t *p = px + (i == 0u ? (4u * N + 4u) : (24u * N + 24u)) * 4u;
+            LNV_CHECK(abs((int)p[0] - 128) <= 1 && p[1] == 0u && abs((int)p[3] - 128) <= 1);
+        }
+        lnv_gpu_texture_destroy(f.dev, rt);
+    }
+    lnv_r3d_mesh_destroy(f.r3d, c.mesh);
+    lnv_r3d_material_destroy(f.r3d, c.mat);
+
+    /* A glow over nothing is light without a body. Less contrast does not make a veil of it where no light is. */
+    r3d_clear_init_(&f, &c, 0.4f, lnv_vec3(6.0f, 6.0f, 6.0f));
+    {
+        LnvGpuTexture rt = r3d_make_rt_(f.dev, N, N, LNV_GPU_FORMAT_RGBA8_UNORM);
+        uint32_t glow = 0u;
+        c.target.color_texture = rt;
+        c.target.post.bloom_enabled = true;
+        c.target.post.bloom_intensity = 1.0f;
+        c.target.post.contrast = 0.6f;
+        r3d_clear_draw_(&f, &c, true);
+        r3d_readback_rgba8_(f.dev, rt, N, N, px);
+        for (i = 0u; i < N * N; ++i) {
+            if (px[i * 4u + 3u] == 0u && px[i * 4u] > 20u) ++glow;
+        }
+        LNV_CHECK(!caps.hdr_active || glow > 20u);
+        LNV_CHECK_EQ_U64(px[0] + px[3], 0u);
+        lnv_gpu_texture_destroy(f.dev, rt);
+    }
+    r3d_fx_destroy_(&f);
+}
+
+static void test_r3d_see_through(void)
+{
+    LnvGpuBackend backends[5];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t i;
+    for (i = 0u; i < nb; ++i) r3d_see_through_on_(backends[i]);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -3039,6 +3440,10 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.alpha_and_sorting", test_r3d_alpha_and_sorting},
     {"render3d.instancing_and_culling", test_r3d_instancing_and_culling},
     {"render3d.msaa_and_tonemapping", test_r3d_msaa_and_tonemapping},
+    {"render3d.msaa_counts", test_r3d_msaa_counts},
+    {"render3d.extended_target", test_r3d_extended_target},
+    {"render3d.targets_of_several_sizes", test_r3d_targets_of_several_sizes},
+    {"render3d.see_through", test_r3d_see_through},
     {"render3d.device_loss_recovery", test_r3d_device_loss_recovery},
     {"render3d.steady_state_zero_alloc", test_r3d_steady_state_zero_alloc},
     {"render3d.ibl_procedural_sky_and_skybox", test_r3d_ibl_procedural_sky_and_skybox},

@@ -1246,7 +1246,7 @@ bool files_guard_try(int kind, const char *path, const char *spare)
     if (kind == 23 || kind == 24) {
         off_t a = 0, b = 0;
         const int from = open(spare, O_RDONLY | O_CLOEXEC);
-        if (kind == 23) ok = ioctl(fd, _IOW(0x94, 9, int), from) == 0 || errno == EOPNOTSUPP;
+        if (kind == 23) ok = ioctl(fd, _IOW(0x94, 9, int), from) == 0 || errno == EOPNOTSUPP || errno == EACCES;      /* Android 13 says this */
         else ok = syscall(SYS_copy_file_range, from, &a, fd, &b, (size_t)2u, 0u) >= 0;
         if (from >= 0) (void)(close)(from);
     }

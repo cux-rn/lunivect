@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 200">
+  <style>
+    .far { fill: #7d8fc7 }
+    .near { fill: #3f5a8a }
+  </style>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3a78"/>
+      <stop offset=".55" stop-color="#d9789b"/>
+      <stop offset="1" stop-color="#ffd59a"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop offset="0" stop-color="#fff3c9"/>
+      <stop offset=".35" stop-color="#ffdf94" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#ffb870" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fade" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="card"><rect x="4" y="4" width="312" height="192" rx="18"/></clipPath>
+    <mask id="water"><rect y="136" width="320" height="64" fill="url(#fade)"/></mask>
+    <g id="pine">
+      <path fill="#22402f" d="M0-30 8-14H3l9 12H2v6h-4v-6h-10l9-12h-5z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="320" height="200" fill="url(#sky)"/>
+    <circle cx="214" cy="92" r="70" fill="url(#glow)"/>
+    <circle cx="214" cy="92" r="17" fill="#fff6d8"/>
+    <path class="far" d="M-4 140 42 84l22 22 34-46 40 52 26-28 48 56z"/>
+    <path fill="#fff" fill-opacity=".85" d="m98 60 12 16-7-3-5 6-6-5-6 2z"/>
+    <path class="near" d="M150 140c30-34 62-44 96-20 22-20 48-26 78-14v34z"/>
+    <rect y="136" width="320" height="64" fill="#35527f"/>
+    <circle cx="214" cy="180" r="46" fill="url(#glow)" mask="url(#water)"/>
+    <path fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2" stroke-linecap="round" stroke-dasharray="14 9 4 9" d="M190 148h50M180 158h70M196 168h38"/>
+    <path fill="#2f5a3f" d="M-4 146c40-14 86-6 118 18 22 16 34 26 44 40H-4z"/>
+    <use xlink:href="#pine" x="30" y="150"/>
+    <use xlink:href="#pine" transform="translate(58 158) scale(1.35)"/>
+    <use xlink:href="#pine" transform="translate(94 170) scale(.9)"/>
+  </g>
+  <rect x="4" y="4" width="312" height="192" rx="18" fill="none" stroke="currentColor" stroke-width="3"/>
+</svg>

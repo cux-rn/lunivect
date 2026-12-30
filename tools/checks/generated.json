@@ -32,6 +32,33 @@
       "outputs": ["src/render2d/shaders/generated/render2d_filter.h"]
     },
     {
+      "name": "Render2D effect shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/effects/effects.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/fx_directional_blur.h",
+                  "src/render2d/shaders/generated/fx_zoom_blur.h",
+                  "src/render2d/shaders/generated/fx_spin_blur.h",
+                  "src/render2d/shaders/generated/fx_progressive_blur.h",
+                  "src/render2d/shaders/generated/fx_displace.h",
+                  "src/render2d/shaders/generated/fx_convolve.h",
+                  "src/render2d/shaders/generated/fx_sharpen.h",
+                  "src/render2d/shaders/generated/fx_bevel.h",
+                  "src/render2d/shaders/generated/fx_vignette.h",
+                  "src/render2d/shaders/generated/fx_chromatic_aberration.h",
+                  "src/render2d/shaders/generated/fx_pixelate.h",
+                  "src/render2d/shaders/generated/fx_dots.h",
+                  "src/render2d/shaders/generated/fx_scanlines.h",
+                  "src/render2d/shaders/generated/fx_glitch.h",
+                  "src/render2d/shaders/generated/fx_wave.h",
+                  "src/render2d/shaders/generated/fx_ripple.h",
+                  "src/render2d/shaders/generated/fx_swirl.h",
+                  "src/render2d/shaders/generated/fx_hsl.h",
+                  "src/render2d/shaders/generated/fx_chroma_key.h",
+                  "src/render2d/shaders/generated/fx_luminance_to_alpha.h",
+                  "src/render2d/shaders/generated/fx_legible.h",
+                  "src/render2d/shaders/generated/fx_magnify.h"]
+    },
+    {
       "name": "Render2D backdrop shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_backdrop.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
@@ -68,6 +95,12 @@
       "outputs": ["src/render2d/shaders/generated/render2d_mesh.h"]
     },
     {
+      "name": "Render2D warp shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_warp.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_warp.h"]
+    },
+    {
       "name": "Render2D border shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_border.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
@@ -80,10 +113,22 @@
       "outputs": ["src/render2d/shaders/generated/render2d_blend.h"]
     },
     {
+      "name": "Render2D output shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_output.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
+      "outputs": ["src/render2d/shaders/generated/render2d_output.h"]
+    },
+    {
       "name": "Render2D custom test shader (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "tests/render2d/shaders/r2d_test_custom.shader.json", "--out", "{out}/tests/render2d/shaders/generated"],
       "outputs": ["tests/render2d/shaders/generated/r2d_test_custom.h"]
+    },
+    {
+      "name": "Render2D test filter shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "tests/render2d/shaders/r2d_test_filter.shader.json", "--out", "{out}/tests/render2d/shaders/generated"],
+      "outputs": ["tests/render2d/shaders/generated/r2d_test_filter.h", "tests/render2d/shaders/generated/r2d_test_filter3.h"]
     },
     {
       "name": "Render3D core shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
@@ -156,6 +201,7 @@
         "docs/api/widgets/EffectText.md",
         "docs/api/widgets/AnimatedImage.md",
         "docs/api/widgets/FontPicker.md",
+        "docs/api/widgets/GlassView.md",
         "docs/api/widgets/Grid.md",
         "docs/api/widgets/Icon.md",
         "docs/api/widgets/Image.md",
@@ -163,6 +209,7 @@
         "docs/api/widgets/Menu.md",
         "docs/api/widgets/MenuBar.md",
         "docs/api/widgets/MenuItem.md",
+        "docs/api/widgets/MirrorView.md",
         "docs/api/widgets/MenuSeparator.md",
         "docs/api/widgets/Node.md",
         "docs/api/widgets/Panel.md",
@@ -186,11 +233,13 @@
         "docs/api/widgets/Text.md",
         "docs/api/widgets/TextArea.md",
         "docs/api/widgets/TextField.md",
+        "docs/api/widgets/TiltView.md",
         "docs/api/widgets/Toast.md",
         "docs/api/widgets/ToolBar.md",
         "docs/api/widgets/Tooltip.md",
         "docs/api/widgets/TreeView.md",
         "docs/api/widgets/VideoView.md",
+        "docs/api/widgets/Viewport3D.md",
         "docs/api/widgets/Window.md"
       ]
     },

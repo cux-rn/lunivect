@@ -4,6 +4,7 @@
  */
 #include "ui_internal.h"
 #include "ui_late.h"
+#include "ui_machine_layout.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -277,6 +278,7 @@ static void lnv_uitree_strip_node_(LnvUi *ui, LnvUiNode_ *n, bool keep_safe)
 static void lnv_uitree_release_node_(LnvUi *ui, LnvUiNode_ *n, uint64_t raw)
 {
     lnv_uistyle_free_node_(ui, n);
+    if (n->first_anim_slot != LNV_UI_ANIM_SLOT_NONE && ui->machines != NULL) ui->machines->hooks->node_release(ui, n);
     lnv_uiprop_node_destroy_(ui, n);
     (void)lnv_handle_table_release(&ui->nodes, raw);
 }
@@ -443,6 +445,10 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
     n->dirty = LNV_UI_DIRTY_ALL;
     lnv_uiprop_node_init_(ui, n);
 
+    if (cls->resolved_cb.prepare != NULL && ui->prepare->add(ui, created) != LNV_OK) {
+        (void)lnv_handle_table_release(&ui->nodes, raw);
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
     if (cls->state_size > 0u) {
         n->widget_state = lnv_alloc(ui->alloc, cls->state_size, cls->state_align);
         if (n->widget_state == NULL) {
@@ -746,6 +752,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         lnv_uival_pool_destroy_(&ui->strings);
         lnv_vec_destroy(&ui->split_scratch);
         lnv_vec_destroy(&ui->sticky_nodes);
+        lnv_vec_destroy(&ui->prepared);
         lnv_vec_destroy(&ui->list_views);
         lnv_vec_destroy(&ui->canvas_draws);
         lnv_vec_destroy(&ui->widget_node_scratch);
@@ -817,6 +824,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uisb_destroy_(ui);
     lnv_uiscroll_destroy_(ui);
     lnv_uianim_destroy_(ui);
+    if (ui->machines != NULL) ui->machines->hooks->destroy(ui);
     if (ui->motion != NULL) ui->motion->hooks->destroy(ui);
 
     /* Reclaim root subtree, then any detached live nodes. */
@@ -867,6 +875,7 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_uival_pool_destroy_(&ui->strings);
     lnv_vec_destroy(&ui->split_scratch);
     lnv_vec_destroy(&ui->sticky_nodes);
+    lnv_vec_destroy(&ui->prepared);
     lnv_vec_destroy(&ui->list_views);
     lnv_vec_destroy(&ui->canvas_draws);
     lnv_vec_destroy(&ui->widget_node_scratch);
@@ -999,6 +1008,8 @@ void lnv_ui_late_(LnvUi *ui, LnvUiLate_ *late)
 {
     lnv_ui_late_at_(ui, late, 0);
 }
+
+const LnvUiMachineBridge_ *lnv_ui_machine_bridge_(const LnvUi *ui) { return ui->machines != NULL ? ui->machines->bridge : NULL; }
 
 bool lnv_ui_late_if_read_only_(LnvUi *ui, LnvUiLate_ *late)
 {
@@ -1142,6 +1153,10 @@ LnvResult lnv_ui_update(LnvUi *ui)
         lnv_uiscroll_step_(ui);
         if (ui->zoom != NULL) ui->zoom->hooks->step(ui);
     }
+    if (r == LNV_OK && ui->machines != NULL) { /* after everything that can tell them something, before the styles */
+        const LnvResult told = ui->machines->hooks->step(ui);
+        if (told != LNV_OK) bound = told;
+    }
 
     if ((ui->tree_dirty & ~(LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS)) != 0u) ui->cursor_stale = true;
 
@@ -1177,15 +1192,23 @@ LnvResult lnv_ui_update(LnvUi *ui)
             ui->cursor_stale = true;
             r = lnv_uilay_run_(ui);
             if (r == LNV_OK) {
+                if (ui->mirrors_check != NULL) ui->mirrors_check(ui);
                 lnv_ui_apply_ime_avoidance_(ui);
-                lnv_uiev_resync_active_ime_rect_(ui);
+                lnv_uiev_resync_active_ime_rect_(ui, false);
             }
         } else {
             float prev_pan_y = ui->ime_pan_y;
             lnv_ui_apply_ime_avoidance_(ui);
             if (ui->ime_pan_y != prev_pan_y) {
                 ui->cursor_stale = true;
-                lnv_uiev_resync_active_ime_rect_(ui);
+                lnv_uiev_resync_active_ime_rect_(ui, false);
+            } else {
+                /* A transform or a card that turns moves what is seen without a layout. */
+                if (ui->popups.count > 0u && lnv_uipop_anchors_moved_(ui)) {
+                    ui->cursor_stale = true;
+                    lnv_uipop_layout_alone_(ui);
+                }
+                lnv_uiev_resync_active_ime_rect_(ui, true);
             }
         }
     }
@@ -1277,6 +1300,7 @@ bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns)
     if (ui->tab_switch != NULL && lnv_uitsw_needs_frame_(ui, &deadline)) return true;
     if (ui->zoom != NULL && ui->zoom->hooks->needs_frame(ui)) return true;
     if (ui->motion != NULL && ui->motion->hooks->needs_frame(ui, &deadline)) return true;
+    if (ui->machines != NULL && ui->machines->hooks->needs_frame(ui, &deadline)) return true;
     if (lnv_uiev_needs_frame_(ui, &deadline) || lnv_uisb_needs_frame_(ui, &deadline)) return true;
     {
         int64_t anim_deadline = INT64_MAX;
@@ -1291,6 +1315,7 @@ void lnv_ui_finish_motion(LnvUi *ui)
 {
     if (ui == NULL || lnv_ui_check_mutable_(ui, "lnv_ui_finish_motion") != LNV_OK) return;
     if (ui->motion != NULL) ui->motion->hooks->finish(ui);
+    if (ui->machines != NULL) ui->machines->hooks->finish(ui);
 }
 
 void lnv_ui_invalidate(LnvUi *ui)
@@ -1694,6 +1719,7 @@ LnvResult lnv_uitree_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode b
         pn->last_child = child;
     }
     pn->child_count++;
+    if (ui->machines != NULL) ui->machines->find = true;
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     if (ui->drag != NULL) ui->drag->hooks->nodes_changed(ui, parent);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
@@ -1769,6 +1795,7 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
     }
     pn->last_child = child;
     pn->child_count++;
+    if (ui->machines != NULL) ui->machines->find = true;
     if (cn->layout_cache.z_index != 0) pn->flags |= (uint16_t)LNV_UI_NODE_FLAG_NONZERO_Z_CHILD;
     cn->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
@@ -2003,6 +2030,7 @@ LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name)
     }
     lnv_uival_str_release_(&ui->strings, n->name_str_id);
     n->name_str_id = new_id;
+    if (ui->machines != NULL) ui->machines->find = true;
     return LNV_OK;
 }
 
@@ -2104,6 +2132,8 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "modified",            /* LNV_UI_STR_TAB_MODIFIED */
     "pinned",              /* LNV_UI_STR_TAB_PINNED */
     "{0} of {1}",          /* LNV_UI_STR_TAB_POSITION */
+    "The arrow keys turn it", /* LNV_UI_STR_VIEW_TURNS */
+    "The arrow keys move it", /* LNV_UI_STR_VIEW_MOVES */
 };
 
 typedef char lnv_builtin_str_count_check_[
@@ -2320,6 +2350,7 @@ void lnv_ui_viewport_set_ime_state_ex_(LnvUi *ui, LnvViewportId viewport, const 
     enabled = cfg->enabled;
     if (ui->ui_destroying && enabled) return;
     if (!enabled) ui->ime_session_gen++;
+    else ui->ime_caret_told = cfg->caret_dip;
     if (viewport == LNV_VIEWPORT_MAIN) {
         ui->main_ime_active = enabled;
     } else {
@@ -3324,6 +3355,12 @@ uint8_t lnv_ui_inspect_node_flags_(const LnvUi *ui, LnvNode node)
         fl |= LNV_UI_INSP_HAS_VCHILDREN_;
     }
     return fl;
+}
+
+bool lnv_ui_inspect_machine_(const LnvUi *ui, LnvNode node, uint32_t index, LnvUiInspectMachine_ *out)
+{
+    memset(out, 0, sizeof(*out));
+    return ui->machines != NULL && ui->machines->hooks->inspect(ui, node, index, out);
 }
 
 LnvNode lnv_ui_inspect_popup_at_(const LnvUi *ui, LnvViewportId viewport, uint32_t index)

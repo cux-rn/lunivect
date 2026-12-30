@@ -14,7 +14,7 @@
 
 对齐 `docs/rendering/03-renderer3d-scene3d.md` 与 2026-12-14 负责人决定（1.0 纳入 Phase 6 3D 栈），本 RFC 定义 Lunivect 3D 体系的完整公共 C17/C++17 API 契约，服务三类一等场景：
 
-1. **GUI 内嵌 3D 视口与模型查看器**（`apps/model-viewer`、CAD/编辑器/逆向分析工具内嵌 `Viewport3D`）；
+1. **GUI 内嵌 3D 视口与模型查看器**（例子 `examples/model-viewer`、CAD/编辑器/逆向分析工具内嵌 `Viewport3D`）；
 2. **中小型 3D 游戏与交互场景**（如 `B-R3D-VOXEL` 方块世界、实例化场景、带阴影与粒子）；
 3. **跨五后端一致行为**（D3D11、D3D12、Vulkan、Metal，以及 Phase 7 的 OpenGL ES 3.0 / 桌面 OpenGL 3.3 核心子集自动降级）。
 
@@ -726,88 +726,190 @@ LNV_API LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs
 
 ## 5. `Lunivect::Ext::Viewport3D`（`include/lunivect/ext/viewport3d.h`）
 
-对齐 `docs/rendering/03-renderer3d-scene3d.md` §4、`RFC-0023` §1.3 与 `docs/performance/01-budget.md` §5.2：
+> **2026-12-29 修订**（架构师，`T6-VAL-01`）。原文是 12 月中旬写的，按“只做地基、不臃肿”收窄：删掉 `direct`、`budgeted`（和 `maxGpuBudgetMs`、`budget_ms`）与 `fps` 控制器；默认从每帧都画改成**场景没变就不画**；删掉 `lnv_viewport3d_prepare_all`，应用不用在自己的循环里多叫一个函数。本节以下是新的全文。
 
-### 5.1 注册、元数据与控件属性
+一个和别的控件一样用的 3D 视图：放进布局，绑上一个 `LnvScene3D`，就能看、能转。它把场景画到一张离屏纹理，再像图片一样画进界面，所以裁剪、圆角、透明度、图层、动画、浮动窗口都不用另做。
 
-- 独立 CMake 目标 **`Lunivect::Ext::Viewport3D`**（`ext_viewport3d`，依赖 `ui` + `scene3d`，受 `LNV_ENABLE_VIEWPORT3D` 控制，见 §8 **OQ-2**）；
-- 控件元数据：`metadata/widgets/Viewport3D.json`（纳入 `Layout v1` / LSP 补全，不进入 `ui_widgets.h` 固定内置 ID，走动态扩展类注册）：
-  - `controller`（`Enum`: `none`/`orbit`/`fps`/`panZoom`，默认 `orbit`）；
-  - `renderMode`（`Enum`: `continuous`/`onDemand`/`budgeted`，默认 `continuous`）；
-  - `msaaSamples`（`Int32`: `0`/`1`/`2`/`4`/`8`，默认 `0`）；
-  - `direct`（`Bool`，默认 `false`）；
-  - `drawSkybox`（`Bool`，默认 `true`）；
-  - `maxGpuBudgetMs`（`Float`，默认 `0` 表示不限；`budgeted` 模式下超时复用上一帧纹理）。
-- 语义无障碍：默认角色 `LNV_ROLE_GRAPH`（`36u`，可键盘聚焦与自定义 `name`/`description`）。
+### 5.1 模块、控件、属性
+
+- CMake 目标 **`Lunivect::Ext::Viewport3D`**（`src/ext/viewport3d/`，依赖 `ui`、`scene3d`），选项 `LNV_ENABLE_VIEWPORT3D`，默认开；没有 UI 或 Scene3D 时自动关。用到才链接：不登记这个控件的程序里没有它（`check_unused_parts` 守住）。
+- 登记：`lnv_ui_register_widget_viewport3d(ui)`。和别的内建控件一样有固定编号 `LNV_WIDGET_VIEWPORT3D`，所以布局文件、`layoutc`、语言服务器直接认识它，不用 `widgets.json`。（原文说走动态登记、没有固定编号；那样每个用它的应用都要自己导出 `widgets.json`。）它不在 `lnv_ui_register_builtin_widgets` 里。
+
+| 属性 | 类型 | 默认 | |
+|---|---|---|---|
+| `controller` | 枚举 `none`、`orbit`、`panZoom` | `orbit` | 谁动相机。`none`：应用自己（第一人称移动就这样写，用 `lnv_viewport3d_set_camera`） |
+| `renderMode` | 枚举 `onDemand`、`continuous` | `onDemand` | `continuous`：看得见时每一帧都画，给随时间变化的自定义着色器用 |
+| `msaaSamples` | 整数 0、1、2、4、8 | 4 | 机器做不到时取做得到的（见下）；0：按 `LnvR3dDesc` 的默认 |
+
+背景用 `Control` 本来的 `background`：3D 画在透明的纹理上，下面就是控件自己的背景，纯色、渐变、图片、宽颜色、主题令牌、过渡、绑定都现成。没有写时透出后面的界面。默认可以拿焦点。读屏角色 `LNV_ROLE_GRAPH`，名字是 `accessibleName`；没有写 `accessibleDescription` 而控制器会动相机时，描述说“可以用方向键转动”。
+
+**机器没有这一档采样数时**（2026-12-30）：先按 `LnvR3dCaps::max_msaa_samples` 夹住；显卡不一定每一档都有（lavapipe 只有 1 和 4），所以建纹理报 `LNV_ERR_UNSUPPORTED` 时退一步，先取更大的一档，没有再取更小的，最后是 1，照样画出来。这在 `lnv_r3d_end` 里做，自己用 `Render3D` 的程序也受益；每一档在每个设备上只记一条警告，写明用了哪一档，设备重建后重新试。视图实际用的档在它的状态里（`LnvViewport3DState_::msaa`），没有加公共函数。
 
 ### 5.2 公共 C API
 
 ```c
-typedef uint32_t LnvViewport3DController;
-#define LNV_VIEWPORT3D_CTRL_NONE     0u /* application drives camera directly */
-#define LNV_VIEWPORT3D_CTRL_ORBIT    1u /* drag orbit, right/Shift+drag pan, wheel/pinch dolly */
-#define LNV_VIEWPORT3D_CTRL_FPS      2u /* drag look + WASD/QE movement */
-#define LNV_VIEWPORT3D_CTRL_PAN_ZOOM 3u /* 2.5D / orthographic pan + zoom around cursor */
+typedef struct LnvViewport3DOrbit {
+    LnvVec3 target;          /* what the camera looks at and turns around */
+    float   distance;        /* > 0 */
+    float   yaw_rad;         /* 0: from +Z; to the right is positive */
+    float   pitch_rad;       /* from above is positive; stays within 89 degrees */
+    float   min_distance;    /* <= 0: a hundredth of the size of what was fitted */
+    float   max_distance;    /* <= 0: a hundred times that */
+} LnvViewport3DOrbit;
 
-typedef uint32_t LnvViewport3DRenderMode;
-#define LNV_VIEWPORT3D_RENDER_CONTINUOUS 0u /* render every UI frame */
-#define LNV_VIEWPORT3D_RENDER_ON_DEMAND  1u /* render only when invalidated / camera moved / resized */
-#define LNV_VIEWPORT3D_RENDER_BUDGETED   2u /* skip 1 tick and reuse last texture when 3D exceeds budget during UI drag */
-
-typedef struct LnvViewport3DOrbitState {
-    LnvVec3 target;
-    float   distance;     /* > 0 */
-    float   yaw_rad;
-    float   pitch_rad;    /* clamped to (-pi/2 + eps, pi/2 - eps) */
-    float   min_distance; /* <= 0 -> 0.05f */
-    float   max_distance; /* <= 0 -> 10000.0f */
-} LnvViewport3DOrbitState;
-
+/* Between the scene and the end of the frame: draw meshes and particles that are not in the scene, add lights. Not a place to change
+ * the UI, as in `draw`. */
 typedef void (*LnvViewport3DRenderHook)(LnvR3dFrame *frame, void *user);
 
 typedef struct LnvViewport3DConfig {
-    uint32_t                size;             /* = sizeof(LnvViewport3DConfig) */
-    LnvViewport3DController controller;
-    LnvViewport3DRenderMode render_mode;
-    uint32_t                msaa_samples;     /* 0 = Render3D default */
-    uint32_t                resize_debounce_frames; /* 0 -> 1 frame (per 03-renderer3d-scene3d §4) */
-    float                   budget_ms;        /* used in BUDGETED mode; 0 -> 8.0f */
-    bool                    direct_mode;      /* opt-in direct swapchain sub-rect path when eligible */
-    LnvR3dEnv               env;
-    float                   env_intensity;
-    bool                    draw_skybox;
-    LnvColor                clear_color;
-    LnvR3dShadowConfig      shadows;
-    LnvR3dPostProcess       post;
+    uint32_t           size;           /* = sizeof(LnvViewport3DConfig) */
+    LnvR3dEnv          env;            /* {0}: a neutral light from all sides */
+    float              env_intensity;  /* <= 0 -> 1 */
+    bool               draw_skybox;    /* the environment behind the scene, instead of the background of the widget */
+    LnvR3dShadowConfig shadows;
+    LnvR3dPostProcess  post;
 } LnvViewport3DConfig;
+LNV_INLINE LnvViewport3DConfig lnv_viewport3d_config_init(void);
 
-LNV_API LnvResult lnv_ext_register_viewport3d(LnvUi *ui);
-
-LNV_API LnvResult lnv_viewport3d_bind(LnvUi *ui, LnvNode node, LnvScene3D *scene_or_null,
-                                      LnvS3dNode camera_node_or_zero);
-LNV_API LnvResult lnv_viewport3d_set_config(LnvUi *ui, LnvNode node, const LnvViewport3DConfig *cfg);
-LNV_API LnvResult lnv_viewport3d_set_render_hook(LnvUi *ui, LnvNode node,
-                                                 LnvViewport3DRenderHook hook, void *user);
+/* The scene stays the application's; it may be destroyed at any time, before the node as well: the view is empty then.
+ * `camera_or_zero`: a node of the scene with a camera, which the view looks through; `controller` does nothing then. */
+LNV_API LnvResult lnv_viewport3d_bind(LnvUi *ui, LnvNode node, LnvScene3D *scene_or_null, LnvS3dNode camera_or_zero);
+LNV_API LnvResult lnv_viewport3d_set_config(LnvUi *ui, LnvNode node, const LnvViewport3DConfig *config);
+LNV_API LnvResult lnv_viewport3d_set_render_hook(LnvUi *ui, LnvNode node, LnvViewport3DRenderHook hook_or_null, void *user);
+/* Only for what the scene does not know about: what a render hook draws, and textures whose pixels have been changed. */
 LNV_API LnvResult lnv_viewport3d_invalidate(LnvUi *ui, LnvNode node);
 
-/* Camera controller state & framing */
-LNV_API LnvResult lnv_viewport3d_set_orbit(LnvUi *ui, LnvNode node, const LnvViewport3DOrbitState *state);
-LNV_API LnvResult lnv_viewport3d_get_orbit(const LnvUi *ui, LnvNode node, LnvViewport3DOrbitState *out_state);
+LNV_API LnvResult lnv_viewport3d_set_orbit(LnvUi *ui, LnvNode node, const LnvViewport3DOrbit *orbit, bool animate);
+LNV_API LnvResult lnv_viewport3d_get_orbit(const LnvUi *ui, LnvNode node, LnvViewport3DOrbit *out_orbit);
+/* `aspect` 0: that of the view. `z_near` 0: a hundredth of the distance, and no end behind. */
 LNV_API LnvResult lnv_viewport3d_set_camera(LnvUi *ui, LnvNode node, const LnvR3dCamera *camera);
 LNV_API LnvResult lnv_viewport3d_get_camera(const LnvUi *ui, LnvNode node, LnvR3dCamera *out_camera);
-LNV_API LnvResult lnv_viewport3d_fit_bounds(LnvUi *ui, LnvNode node, LnvR3dBounds bounds);
-
-/* Prepare offscreen 3D targets before lnv_ui_draw (must run outside Render2D pass, inside GPU frame). */
-LNV_API LnvResult lnv_viewport3d_prepare_all(LnvUi *ui, LnvGpuCommandBuffer *cmd_or_null, int64_t time_ns);
+LNV_API LnvResult lnv_viewport3d_fit_bounds(LnvUi *ui, LnvNode node, LnvR3dBounds world_bounds, bool animate);
 ```
 
-### 5.3 离屏合成、防抖、多视口共享与 `direct` 模式规则
+`Scene3D` 加两个：
 
-1. **严格渲染通道分离**：GPU 后端禁止嵌套 `RenderPass`，因此应用/App 循环在打开 GPU 帧后、调用 `lnv_ui_draw` 之前调用 `lnv_viewport3d_prepare_all(ui, cmd, time_ns)`，对全部可见且需要刷新的 `Viewport3D` 录制 3D 离屏渲染；随后 `lnv_ui_draw` 内的控件绘制回调仅执行一次零分配的 `lnv_canvas_draw_texture` 合成（天然参与裁剪、圆角 SDF、透明度、层与 `DockSpace` 浮动视口）；
-2. **尺寸变化 1 帧滞后防抖**：当 `Viewport3D` 物理像素尺寸在连续两帧变化（例如拖动 `DockSpace` 分隔条）时，当前帧保留并线性缩放绘制上一帧已解析的 sRGB 纹理，待尺寸稳定达到 `resize_debounce_frames`（默认 `1` 帧）后重建匹配尺寸的离屏颜色纹理，彻底消除拖拽重建闪烁与卡顿；
-3. **UI 帧时间隔离**：在 `LNV_VIEWPORT3D_RENDER_BUDGETED` 模式下，依据上一帧 3D 实际耗时（GPU 时间戳或 CPU 录制时间）与 `budget_ms`，当用户正在交互拖动 UI 且 3D 超出预算时跳过本次 3D 重绘并按上一帧纹理合成，严格遵守单属主线程 GPU 契约（不引入非法跨线程 GPU 调用）；
-4. **多视口共享**：多个 `Viewport3D` 控件可同时绑定到同一个 `LnvScene3D`（共享同一 `LnvRender3D` 与网格/材质/IBL 资源），各自持有独立的离屏目标纹理、相机控制器状态与可选独立相机节点；
-5. **`direct` 模式（Phase 6 后期优化）**：仅当 `direct_mode == true`、控件不透明度为 `1.0`、无圆角裁剪、无旋转/斜切变换、未处于离屏透明层且未被底层半透明 UI 穿透时生效；任一条件不满足（例如弹出右键菜单覆盖视口）自动无缝回退离屏合成。
+```c
+/* Of all visible meshes, in the space of the scene. LNV_ERR_NOT_FOUND: there are none. */
+LNV_API LnvResult lnv_s3d_bounds(LnvScene3D *scene, LnvR3dBounds *out_world_bounds);
+/* Whether a clip on that clock is playing. */
+LNV_API bool lnv_s3d_is_playing(const LnvScene3D *scene, LnvAnimClock clock);
+```
+
+最短的用法：登记，建节点，`lnv_viewport3d_bind(ui, view, scene, (LnvS3dNode){0})`。没有设过相机时，第一次画之前自动对准整个场景；场景那时还是空的，就等到里面有东西。
+
+错误：不是 `Viewport3D` 的节点、不是有限数、场景和界面不在同一个 GPU 设备上，`LNV_ERR_INVALID_ARGUMENT`；节点或相机节点已经没有，`LNV_ERR_STALE_HANDLE`；在 `draw`、布局、读屏的回调里调用，`LNV_ERR_PRECONDITION`；别的线程，`LNV_ERR_WRONG_THREAD`。画 3D 时出错（内存、设备）记一条日志，留着上一张画面，不影响窗口的其余部分。
+
+### 5.3 画界面之前的回调（所有控件都能用）
+
+3D 要在 2D 的通道外面画。`LnvWidgetCallbacks` 末尾加一个可选的回调，用 `LNV_DESC_HAS` 判断有没有：
+
+```c
+typedef struct LnvWidgetPrepare {
+    uint32_t      size;
+    bool          in_view;       /* false: it has been out of view for a while, or the window is minimized. Let go of what can be made again */
+    LnvGpuDevice *device;        /* that the UI is drawn with; with in_view an open frame */
+    LnvRect       bounds;        /* as `draw` gets it, node-local DIP */
+    float         content_scale; /* pixels per DIP */
+} LnvWidgetPrepare;
+
+void (*prepare)(const LnvWidgetSelf *self, const LnvWidgetPrepare *info);
+```
+
+1. `lnv_ui_draw`、`lnv_ui_draw_viewport` 一开始叫它，每个节点每次最多一次，只叫看得见的：排过版、可见、没有被父节点收起、和上级的裁剪框、窗口有交集。`MirrorView` 照着一个控件不算看得见它（5.10 第 13 条）。画布这时只是在记录，通道到 `lnv_render2d_end` 才打开，所以 `LnvApp`、自己写的循环、嵌入进别人程序的三种用法都不用改。
+2. 它自己取命令缓冲、提交（`lnv_gpu_acquire_command_buffer`、`lnv_gpu_submit`）。提交的东西在画窗口的命令之前执行。不要在窗口的那个命令缓冲里也写同一张纹理：那个后执行，先记录。
+3. 能做的事和 `draw` 一样：不能改界面；要下一帧就设定时器，或者 `lnv_node_invalidate_render`。
+4. 离开视野两秒后叫一次 `in_view = false`，窗口最小化（`LnvApp`）时马上叫；这时可能没有打开的 GPU 帧，只能放掉东西。再看得见时又是 `in_view = true`。自己写循环的程序最小化时不会叫，内存留着。
+5. 设备丢失以后，用 `lnv_gpu_device_generation` 和自己记的比，不同就重建。
+
+没有这个回调的程序只多登记时的一次判断和 `lnv_ui_draw` 里的一次计数比较。
+
+### 5.4 场景没变就不画
+
+1. **视图自己知道**，应用不用叫 `invalidate`。场景被看着时，任何改变画面的调用都通知看它的视图：删、挪节点，父子关系，可见，网格、材质槽、骨骼、变形权重、灯、相机，动画步进动到的节点；`Render3D` 的 `lnv_r3d_mesh_update`、`lnv_r3d_material_update` 也算，删掉还在用的网格、材质、环境也算。值和原来一样的 `set_trs`、`set_visible`、`set_morph_weights` 不算。
+2. 是通知，不是要别人来问的计数：窗口闲着时没有人来问，按钮的回调里挪了一个节点，要有人叫醒窗口。通知只在两次画之间的第一次有事可做，以后的只看一个标记，一万个节点的动画不会因此变慢。
+3. 相机动了、大小变了、属性或配置变了、设备丢失、`renderMode` 是 `continuous`，也画。
+4. 在 `LNV_ANIM_CLOCK_UI` 上播放的片段由视图带着走：看得见时每一帧 `lnv_s3d_update_clock(scene, LNV_ANIM_CLOCK_UI, 界面的时间)`，播完就停，不再要下一帧。两个视图看一个场景也只走一次，因为时间相同。应用因此不用写每帧的回调；用别的时钟的片段照旧由应用步进。应用自己叫 `lnv_s3d_update` 时不要再用界面时钟，否则走两遍。
+
+### 5.5 离屏纹理
+
+1. 格式 `RGBA8_UNORM`，编码 `LNV_GPU_ENCODING_FROM_FORMAT`（按 sRGB 写），预乘透明度，大小是控件的物理像素。画的时候和图片一样：宽颜色的窗口里由画布转换，不用两种纹理。色调映射以后在 0 到 1 之间；**HDR 的 3D 高光不做**，见 5.8。
+2. 透明的地方要对：`Render3D` 的色调映射对颜色本身做，再乘透明度；泛光照到透明处时是加上去的光。背景不透明时和以前一位不差。
+3. 圆角：控件有 `cornerRadius` 时画面跟着裁。
+4. **大小在变**（拖分隔条、拖窗口边）：一百毫秒里最多重建一次。其余的帧用上一张，保持比例、按高度放大缩小、居中，两边不够的地方透出背景；相机的视角是竖直方向定的，所以这正是新画面中间的那一块，不会压扁。停下来以后补一张准的。
+5. 看不见两秒后放掉（5.3 第 4 条），回来重建。`Render3D` 的中间纹理（HDR、多重采样、深度）比它大得多：现在按大小留最多三套，换着用不重建；视图放掉自己的纹理时，两秒没用过的也一起放。
+   - **看得见但不动的也不占着**（2026-12-29，`review-05`）：视图十秒没有画过，就放掉它最后一次画用的那一套，和那一帧的级联阴影图；自己那张成品留着，界面照常画，不为此要帧（到点的是一次 `lnv_ui_update`，画面不重画）。再要画时重建。
+   - 每一套记着最后一帧的编号，视图只放“自己画的是最后一帧”的那一套：同样大小的另一个视图后来画过，就轮到它的时候再放。从前走掉的视图会把别人还在用的也带走，下一帧重建，一起改了。
+   - 代价：放掉以后再动的第一帧要重建这几张纹理。量过（2026-12-30，架构师和开发者各两遍；RTX 4070 Laptop，Release，2560×1440、4 倍采样，`B-R3D-MODEL` 的场景，每次静止到放掉为止再画一帧，取中位数）：
+
+     | | 画着 | 静止 | 之后第一帧比平时多 |
+     |---|---|---|---|
+     | Direct3D 12 | 282.7 MB | 110.2 MB | 5.8–7.5 毫秒 |
+     | Direct3D 11 | 260.9 MB | 260.9 MB，数字没有降 | 0.8 毫秒 |
+
+     - Direct3D 12 的时间花在给两张多重采样的纹理建堆：颜色（118 MB）约 4 毫秒，深度（59 MB）约 2.2 毫秒，其余的都在 0.3 毫秒以下。堆带上 `D3D12_HEAP_FLAG_CREATE_NOT_ZEROED` 量不出差别，所以不是清零，没有留那个改动。压不到 4 毫秒以内，所以静止时间从两秒改成十秒：停下来看几秒再接着转，不会碰到这一帧；代价是这 172 MB 多占八秒。
+     - Direct3D 11 上纹理是放掉了的，是驱动自己留着这些内存：`Flush` 再等三秒，数字不变；叫 `IDXGIDevice3::Trim` 才降下来（用一个只建、只放纹理的小程序确认的）。`Trim` 是给应用挂起时用的，会连别的缓存一起扔，这里不叫。所以在这个驱动上，静止时进程占的显存不会变少。
+     - 别的显卡、Vulkan、Metal、GLES3 没有量。
+6. 设备丢失时自己重建并重画；网格照 §6 第 3 条，要 `LNV_R3D_MESH_RETAIN_CPU_COPY` 或者应用重传。
+
+### 5.6 用手转
+
+| | `orbit` | `panZoom` |
+|---|---|---|
+| 左键拖、单指拖 | 绕着看的点转；拖过整个高度是 180° | 平移 |
+| 右键拖、中键拖、Shift 加左键拖 | 平移，按下的那一点跟着指针 | 平移 |
+| 滚轮、触摸板双指缩放、触屏双指张合 | 远近 | 以指针（两指中间）为中心缩放 |
+| 触屏双指移动 | 平移 | 平移 |
+| 方向键 | 转 10°；加 Shift 平移十分之一高 | 平移十分之一高 |
+| `+`、`-` | 远近 1.25 倍 | 缩放 1.25 倍 |
+| 双击、`Home` | 回到开始的样子 | 同左 |
+
+- “开始的样子”是最近一次 `fit_bounds`、`set_orbit`、`set_camera` 或自动对准之后的相机。没有人动过相机时，视图大小变了会重新对准，整个模型一直看得见。
+- 松手后按松手时的速度滑一小段（时间常数 0.15 秒），再按下就停；`animate` 的移动 0.25 秒。减少动画时两样都没有。
+- 触屏上单指的拖动归视图（`touch_drag`），外面的滚动条区不动；`none` 时归外面。
+- 右键没有拖动就松开：应用收到 `CLICK`，`LnvClickEventArgs.button` 是右键，在那里开菜单。按下的那一刻归视图，否则没法用右键平移。
+- 相机节点（`bind` 的最后一个参数）不归控制器动。
+
+### 5.7 生命周期
+
+- 先销毁场景再销毁节点：场景通知看它的视图，视图变空，不留指针。在别的控件的 `draw`、在 `render_hook` 里销毁也行：这一帧正常收尾，下一帧是空的。
+- 先销毁节点再销毁场景：视图不再看它。
+- `LnvRender3D` 仍要比场景活得久（§6）。
+- 几个视图看一个场景：网格、材质、环境共用，各有自己的纹理、相机、控制器。
+
+### 5.8 以后（现在没有人要，或者没有量过）
+
+- HDR 窗口里 3D 的高光：要 `RGBA16_FLOAT` 的纹理和不同的色调映射。
+- 直接画进交换链（原来的 `direct`）、3D 太慢时隔帧画（原来的 `budgeted`）：离屏的一遍在 2560 × 1440 上值多少，先量（`B-R3D-*`）。
+- 第一人称控制器：各游戏的移动规则不同，`none` 加 `set_camera` 十几行就能写。
+- 相机改变时的事件、从屏幕上一点到场景的射线：有了 `get_camera` 应用能自己算；有人要时再加。
+
+### 5.9 体积（Release，x64）
+
+| 量什么 | 目标 | 实际（2026-12-29，MSVC） |
+|---|---|---|
+| 不用它的界面程序（`hello-ui`） | 1 KB 以内 | 1.0 KB |
+| 登记自己的控件类的程序 | — | 再多 3.4 KB：5.3 的列表、可见性、两秒的规则，用到才链接 |
+| 控件本身 | 12 KB 以内 | 14.9 KB；和它一起进来的还有场景的动画 6 KB、画布的 `draw_texture` 1.5 KB（已经用到的不再多） |
+| 有 3D 场景、不用视图的程序 | 1 KB 以内 | 3.5 KB：通知 0.6，几种尺寸的纹理 1，透明背景的色调映射 2（着色器，三种格式各一份）。第一版是 10.7，着色器里同一段调色被展开了三次，改成循环 |
+
+控件超出的部分是手势、按键、动画和相机换算，找不到单独一大块可以拿掉的；只有用它的程序才付。
+
+### 5.10 做的时候和上面不同的地方，和补定下来的
+
+1. `msaaSamples` 默认 4，不是 0。`LnvR3dDesc` 的默认是每像素一个样本，照它画出来边缘是锯齿；视图只在变了时画，多出来的代价小。
+2. 双指要成对，`ui_touch.c` 从前只认应用自己的类和缩放区。登记类时多一个内部标记 `lnv_uireg_set_pinches_`，有它的内建控件也算；一根手指已经在转时放下第二根，就改成张合和平移。别的控件不变。
+3. 开始的样子：透视镜头竖直 45°；`orbit`、`none` 从右 30°、上 20° 看，`panZoom` 从正面看。`set_orbit`、`fit_bounds` 保留镜头。
+4. 滚轮一格 1.15 倍，和按键一样走 0.25 秒的动画，连着滚时从要去的地方接着算；触摸板和手指直接跟手。到了最近最远处，滚轮仍归视图，不让外面忽然滚起来。
+5. Ctrl（Command）、Alt 加方向键不归视图。`=` 和 `+` 是一个键，不用按 Shift；数字键盘的也行。
+6. `set_camera` 给的镜头有滚转时照画；用户一动手，滚转就没有了。双击和 `Home` 回来时连镜头和滚转一起回来。正交镜头的远近改的是宽度。
+7. 相机节点被删了，视图用自己的相机接着画，不变空。
+8. 有内边距和边框时画在它们里面，圆角跟着变小。
+9. 没有子节点。要叠东西，和它一起放进 `Stack`。
+10. 应用的类可以从它派生（`RFC-0043`）。
+11. 多了两条内建的字：`LNV_UI_STR_VIEW_TURNS`、`LNV_UI_STR_VIEW_MOVES`，给读屏软件。
+12. `prepare` 的实现（`ui_prepare.c`）和拖放一样挂在一张函数表上，由 `lnv_ui_register_widget` 和 `Viewport3D` 的登记函数装上。只用内建控件的程序里没有它；`check_unused_parts.py --functions=1` 看着，另有 `ext.viewport3d.unused`、`ext.viewport3d.unused_control` 看着 3D 和控件。
+13. `MirrorView` 照的 `Viewport3D` 自己不在视野里时，镜子里是它最后一次的画面，两秒以后（或者从来没有看见过时）是空的：`prepare` 只叫看得见的节点。要一直照着，就让原来的那个留在视野里。
 
 ---
 
@@ -818,7 +920,7 @@ LNV_API LnvResult lnv_viewport3d_prepare_all(LnvUi *ui, LnvGpuCommandBuffer *cmd
    - 纯查询/数学函数（`lnv_r3d_caps`、`lnv_r3d_mat4_look_at`）标 `@thread any-thread`；
    - 后台线程可安全执行纯 CPU 解码/方块网格生成，生成后的原始字节/数组回传属主线程按每帧配额调 `lnv_r3d_mesh_update` 上传。
 2. **稳态零堆分配**：
-   - 交互稳定后（无新增网格/材质、无视口重建），`lnv_s3d_update` → `lnv_viewport3d_prepare_all` → `lnv_r3d_begin`/`end` 全程 **0 次堆分配**（由 `LnvTrackingAllocator` 单元测试守卫）。
+   - 交互稳定后（无新增网格/材质、无视口重建），`lnv_s3d_update` → `lnv_ui_draw`（里面 `lnv_r3d_begin`/`end`）全程 **0 次堆分配**（由 `LnvTrackingAllocator` 单元测试守卫）。
 3. **设备丢失恢复（`07-memory-and-lifetime.md` §4，见 §8 OQ-4）**：
    - `LnvRender3D` 与 `LnvViewport3D` 记录上次 `lnv_gpu_device_generation(device)`；检测到代数递增时自动重建内部管线、默认贴图、BRDF LUT、阴影图、帧缓冲与离屏视口纹理；
    - 标记了 `LNV_R3D_MESH_RETAIN_CPU_COPY` 的网格自动重传；未标记的网格在重传前绘制返回 `LNV_ERR_DEVICE_LOST`，待调用方 `lnv_r3d_mesh_update` 后恢复。
@@ -840,7 +942,7 @@ LNV_API LnvResult lnv_viewport3d_prepare_all(LnvUi *ui, LnvGpuCommandBuffer *cmd
 | **`T6-R3D-01`** | `tests/render3d/` 单元测试（反向 Z 与标准 Z 切换、CSM 分级矩阵、256 关节 3×4 打包、视锥剔除、粘滞错误、设备丢失恢复、稳态零分配）；D3D11 / D3D12 / Vulkan / Metal 四后端离屏 Golden（无光照网格、PBR 金属度-粗糙度矩阵、多光源、CSM 阴影、透明排序、MSAA）；`LNV_ENABLE_RENDER3D=OFF` 零链接正反证 |
 | **`T6-R3D-02`** | 骨骼蒙皮（含 256 关节与 GLES3 UBO 路径对照）、8 路变形目标、Bloom/ACES/AgX/Neutral/FXAA/SMAA 后处理、GPU/CPU 3D 粒子、自定义 3D 着色器（`render3d_custom.hlsli` + `test_shaderc.py`）单元与四后端 Golden；10 万帧零资源泄漏测试 |
 | **`T6-S3D-01`** | `tests/scene3d/` 节点池/成环拒载/深度 128 上限/批量世界变换/骨架与 `CUBICSPLINE` 动画采样单测；`ModelImport`（glTF 2.0 + OBJ/MTL、原子失败回滚、可选无 `Image` 降级、路径穿越与 Windows 设备名拒载、德语 locale 浮点解析）单测；`fuzz_gltf` + `fuzz_obj` 接入 CI 60 s 冒烟与 `fuzz-extended.yml`；`LNV_ENABLE_SCENE3D=OFF` 与 `LNV_ENABLE_MODEL_IMPORT=OFF` 零链接正反证 |
-| **`T6-VAL-01`** | `Viewport3D`（离屏合成、圆角/透明度裁剪、1 帧缩放防抖、多视口共享、`BUDGETED` 隔帧复用、`direct` 回退、三种相机控制器交互）单测；`apps/model-viewer` 离屏冒烟与四后端 Golden；新增 `B-R3D-MODEL` 与 `B-R3D-VOXEL` 基准并校准 `docs/performance/01-budget.md` §5；`LNV_ENABLE_VIEWPORT3D=OFF` 零链接正反证 |
+| **`T6-VAL-01`** | `Viewport3D`（离屏合成、圆角/透明度裁剪、大小在变时不重建、场景没变不画、多视口共享、看不见时放掉、两种相机控制器、场景先销毁）单测与各后端 Golden；例子 `examples/model-viewer`（2026-12-29 修订：不做 `apps/model-viewer`）；新增 `B-R3D-MODEL` 与 `B-R3D-VOXEL` 基准并校准 `docs/performance/01-budget.md` §5；`LNV_ENABLE_VIEWPORT3D=OFF` 零链接正反证 |
 | **`T7-GPU-01`** | 在 GLES 3.0 / 桌面 GL 3.3 后端上复跑 Render3D GLES3 子集 Golden（标准 Z、16 KiB UBO 蒙皮、2D 阴影图集回退、CPU 粒子回退），核实与四桌面后端视觉一致 |
 
 ---

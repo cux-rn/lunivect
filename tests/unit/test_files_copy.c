@@ -442,12 +442,14 @@ static void test_steps(void)
     struct stat st;
     size_t i;
     int k;
+    bool pipes;
     fc_fill();
     LNV_REQUIRE(files_folder_enter(&f, "steps"));
+    pipes = files_can_make_pipe(f.path);
     fc_now = &f;
     LNV_CHECK(files_put(files_in(&f, "other"), "other"));
     /* A link or a pipe has taken the place of the file since it was looked at. Nothing is copied, and nobody waits for the pipe. */
-    for (k = 0; k < 2; ++k) {
+    for (k = 0; k < (pipes ? 2 : 1); ++k) {
         LNV_CHECK(files_put(files_in(&f, "a"), "abc"));
         files_faults_reset(0, 0u);
         files_faults.before = fc_change;
@@ -457,15 +459,15 @@ static void test_steps(void)
         LNV_CHECK(fc_when == NULL && !files_exists(files_in(&f, "b")) && files_faults.open == 0 && files_remove(files_in(&f, "a")));
     }
     /* What is no file is not opened at all: for a device that could do something. And if the target cannot be replaced, nothing is copied. */
-    LNV_CHECK(files_make_pipe(files_in(&f, "pipe")) && files_make_dir(files_in(&f, "dir")) && files_put(files_in(&f, "a"), "abc"));
+    LNV_CHECK((!pipes || files_make_pipe(files_in(&f, "pipe"))) && files_make_dir(files_in(&f, "dir")) && files_put(files_in(&f, "a"), "abc"));
     files_faults_reset(0, 0u);
     fc_fail("open", 1, 99, EIO);
-    LNV_CHECK_EQ_INT(fc_copy("pipe", "b", 0u, NULL), LNV_ERR_PRECONDITION);
+    if (pipes) LNV_CHECK_EQ_INT(fc_copy("pipe", "b", 0u, NULL), LNV_ERR_PRECONDITION);
     LNV_CHECK_EQ_INT(fc_copy("dir", "b", 0u, NULL), LNV_ERR_PRECONDITION);
     fc_fail("create", 1, 99, EIO);
-    LNV_CHECK_EQ_INT(fc_copy("a", "pipe", LNV_FS_REPLACE, NULL), LNV_ERR_ALREADY_EXISTS);
+    if (pipes) LNV_CHECK_EQ_INT(fc_copy("a", "pipe", LNV_FS_REPLACE, NULL), LNV_ERR_ALREADY_EXISTS);
     LNV_CHECK_EQ_INT(fc_copy("a", "dir", LNV_FS_REPLACE, NULL), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(files_remove(files_in(&f, "pipe")) && files_remove(files_in(&f, "dir")));
+    LNV_CHECK((!pipes || files_remove(files_in(&f, "pipe"))) && files_remove(files_in(&f, "dir")));
     /* A signal is no reason to stop. */
     for (i = 0u; i < LNV_ARRAY_COUNT(again); ++i) {
         LNV_CHECK(files_write(files_in(&f, "a"), fc_data, 70000u));
@@ -554,10 +556,12 @@ static void test_refuses(void)
     LnvFileCopyDesc desc = lnv_file_copy_desc_default();
     FilesFolder f;
     int i;
+    bool links;
     LNV_REQUIRE(files_folder_enter(&f, "refuse"));
+    links = files_can_hard_link(f.path);
     files_faults_reset(0, 0u);
     LNV_CHECK(files_put(files_in(&f, "a"), "a") && files_put(files_in(&f, "b"), "b") && files_make_dir(files_in(&f, "dir")) && files_put(files_in(&f, "dir/x"), "x"));
-    LNV_CHECK(files_junction(files_in(&f, "dir"), files_in(&f, "j")) && files_hard_link(files_in(&f, "a"), files_in(&f, "a2")));
+    LNV_CHECK(files_junction(files_in(&f, "dir"), files_in(&f, "j")) && (links ? files_hard_link(files_in(&f, "a"), files_in(&f, "a2")) : files_put(files_in(&f, "a2"), "a")));
     LNV_CHECK_EQ_INT(lnv_fs_copy_file(NULL, "c", NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_fs_copy_file("a", NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_fs_copy_file("a", "", NULL), LNV_ERR_INVALID_ARGUMENT);
@@ -573,10 +577,12 @@ static void test_refuses(void)
     LNV_CHECK_OK(fc_copy(files_in(&f, "nul"), "n", 0u, NULL));
     LNV_CHECK(files_has(files_in(&f, "n"), "n") && files_remove(files_in(&f, "n")) && files_remove(files_in(&f, "nul")));
 #else
-    LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
-    LNV_CHECK_EQ_INT(fc_copy("pipe", "c", 0u, NULL), LNV_ERR_PRECONDITION);
-    LNV_CHECK_EQ_INT(fc_copy("a", "pipe", LNV_FS_REPLACE, NULL), LNV_ERR_ALREADY_EXISTS);
-    LNV_CHECK(files_remove(files_in(&f, "pipe")));
+    if (files_can_make_pipe(f.path)) {
+        LNV_CHECK(files_make_pipe(files_in(&f, "pipe")));
+        LNV_CHECK_EQ_INT(fc_copy("pipe", "c", 0u, NULL), LNV_ERR_PRECONDITION);
+        LNV_CHECK_EQ_INT(fc_copy("a", "pipe", LNV_FS_REPLACE, NULL), LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK(files_remove(files_in(&f, "pipe")));
+    }
 #endif
     for (i = 0; i < 4; ++i) {
         const LnvFsFlags follow = (i & 1) != 0 ? LNV_FS_FOLLOW_LINKS : 0u, flags = follow | ((i & 2) != 0 ? LNV_FS_REPLACE : 0u);
@@ -594,7 +600,7 @@ static void test_refuses(void)
         LNV_CHECK_EQ_INT(fc_copy("a", "a", flags, NULL), same);
         LNV_CHECK_EQ_INT(fc_copy("dir/../a", files_in(&f, "a"), flags, NULL), same);
         LNV_CHECK_EQ_INT(fc_copy("dir/x", "j/x", flags, NULL), same);
-        LNV_CHECK_EQ_INT(fc_copy("a", "a2", flags, NULL), same);
+        if (links) LNV_CHECK_EQ_INT(fc_copy("a", "a2", flags, NULL), same);
 #if defined(_WIN32)
         LNV_CHECK_EQ_INT(fc_copy("a", "A", flags, NULL), same);
 #endif

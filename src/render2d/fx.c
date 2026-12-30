@@ -27,14 +27,12 @@ static void r2d_fx_begin(LnvRender2D *r)
     LnvR2dFx_ *fx = r->fx;
     fx->table_rows = 0u;
     fx->last_rows = 0u;
-    if (fx->cache_begin != NULL) fx->cache_begin(r);
 }
 
 static void r2d_fx_destroy(LnvRender2D *r)
 {
     LnvR2dFx_ *fx = r->fx;
     uint32_t i;
-    if (fx->cache_destroy != NULL) fx->cache_destroy(r);
     for (i = 0u; i < LNV_R2D_FX_SHADER_COUNT; ++i) {
         lnv_r2d_shader_release_gpu_(r, &fx->shaders[i]);
         if (fx->shaders[i].vs.id != 0u) lnv_gpu_shader_destroy(r->device, fx->shaders[i].vs);
@@ -177,7 +175,7 @@ static bool r2d_fx_paint_matrix(const LnvCanvas *c, const LnvCanvasPaint *p, Lnv
     uint32_t i;
     r2d_fx_affine(&phys, a);
     r2d_fx_affine(&p->transform, b);
-    if (p->paint.kind == LNV_PAINT_DIAMOND_GRADIENT && p->paint.angle != 0.0f) {
+    if (LNV_R2D_PAINT_KIND_(&p->paint) == LNV_PAINT_DIAMOND_GRADIENT && p->paint.angle != 0.0f) {
         double s = sin((double)p->paint.angle), k = cos((double)p->paint.angle), x = p->paint.p0.x, y = p->paint.p0.y;
         double turn[6];
         turn[0] = k;
@@ -217,13 +215,13 @@ void lnv_r2d_fx_color_(LnvColor8 col, float opacity, float out[4])
     out[3] = a;
 }
 
-static void r2d_fx_stops(const LnvPaint *p, float opacity, LnvR2dFxStyle_ *out)
+static void r2d_fx_stops(LnvCanvas *c, const LnvPaint *p, LnvR2dFxStyle_ *out)
 {
     uint32_t i;
     out->stop_rows = 4u + p->stop_count;
     for (i = 0u; i < p->stop_count; ++i) {
-        out->stops[i / 4u][i % 4u] = p->stops[i].offset;
-        lnv_r2d_fx_color_(p->stops[i].color, opacity, out->stops[4u + i]);
+        out->stops[i / 4u][i % 4u] = lnv_r2d_stop_(p, i)->offset;
+        lnv_r2d_paint_color_(c, p, i, c->opacity, out->stops[4u + i]);
     }
     out->row[0][1] = (float)p->spread;
     out->row[0][3] = (float)p->stop_count;
@@ -237,6 +235,10 @@ static bool r2d_fx_pattern(LnvCanvas *c, const LnvCanvasPaint *p, const char *fn
     if (rec == NULL) {
         lnv_r2d_canvas_fail_(c, p->image.id == 0u ? LNV_ERR_INVALID_ARGUMENT : LNV_ERR_STALE_HANDLE,
                              "%s: the pattern has no image, or one that is destroyed", fn);
+        return false;
+    }
+    if (rec->drawing != NULL) {
+        lnv_r2d_canvas_fail_(c, LNV_ERR_UNSUPPORTED, "%s: the image of the pattern is a drawing and has no pixels", fn);
         return false;
     }
     rec->last_used_frame = lnv_gpu_current_frame(r->device);
@@ -273,14 +275,15 @@ static bool r2d_fx_pattern(LnvCanvas *c, const LnvCanvasPaint *p, const char *fn
 const LnvPaint *lnv_r2d_fx_plain_paint_(const LnvCanvasPaint *paint)
 {
     static const float id[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-    if (paint->paint.kind == LNV_PAINT_SOLID) return &paint->paint;
-    if (paint->paint.kind > LNV_PAINT_CONIC_GRADIENT || (paint->flags & LNV_CANVAS_PAINT_NO_DITHER) == 0u) return NULL;
+    if (LNV_R2D_PAINT_KIND_(&paint->paint) == LNV_PAINT_SOLID) return &paint->paint;
+    if (LNV_R2D_PAINT_KIND_(&paint->paint) > LNV_PAINT_CONIC_GRADIENT || (paint->flags & LNV_CANVAS_PAINT_NO_DITHER) == 0u) return NULL;
     return memcmp(paint->transform.m, id, sizeof(id)) == 0 ? &paint->paint : NULL;
 }
 
 bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn, LnvR2dFxStyle_ *out)
 {
     LnvPaint p;
+    LnvPaintKind kind;
     LnvGpuFormat fmt = c->r2d->passes[c->current_pass].format;
     bool visible;
 
@@ -291,13 +294,14 @@ bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn
         return false;
     }
     p = paint->paint;
-    if ((paint->flags & ~LNV_CANVAS_PAINT_NO_DITHER) != 0u || p.kind > LNV_PAINT_PATTERN ||
+    kind = LNV_R2D_PAINT_KIND_(&p);
+    if ((paint->flags & ~LNV_CANVAS_PAINT_NO_DITHER) != 0u || kind > LNV_PAINT_PATTERN || p.kind == (LNV_PAINT_PATTERN | LNV_PAINT_WIDE) ||
         !r2d_fx_finite(paint->transform.m, 9u)) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: unknown kind or flags of the paint, or a transform that is not finite",
                              fn);
         return false;
     }
-    if (p.kind == LNV_PAINT_PATTERN) {
+    if (kind == LNV_PAINT_PATTERN) {
         if (!r2d_fx_finite(&paint->tile.x, 4u) || paint->tile.w < 0.0f || paint->tile.h < 0.0f ||
             paint->tile_x > LNV_FILTER_TILE_REPEAT || paint->tile_y > LNV_FILTER_TILE_REPEAT ||
             paint->sampling > LNV_CANVAS_SAMPLING_NEAREST) {
@@ -305,21 +309,21 @@ bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn
             return false;
         }
     } else {
-        if (p.kind == LNV_PAINT_DIAMOND_GRADIENT) p.kind = LNV_PAINT_RADIAL_GRADIENT;   /* it has the same fields, and `angle` */
+        if (kind == LNV_PAINT_DIAMOND_GRADIENT) p.kind = LNV_PAINT_RADIAL_GRADIENT | (p.kind & LNV_PAINT_WIDE);   /* it has the same fields, and `angle` */
         if (!lnv_r2d_check_paint_(c, &p, fn)) return false;
-        if (paint->paint.kind == LNV_PAINT_DIAMOND_GRADIENT && !isfinite(p.angle)) {
+        if (kind == LNV_PAINT_DIAMOND_GRADIENT && !isfinite(p.angle)) {
             lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: the angle of the gradient is not finite", fn);
             return false;
         }
-        p.kind = paint->paint.kind;
     }
 
     visible = r2d_fx_paint_matrix(c, paint, out);
-    out->row[0][0] = (float)p.kind;
+    out->row[0][0] = (float)kind;
     out->row[2][3] = (float)c->clip_index;
     if (fmt != LNV_GPU_FORMAT_RGBA16_FLOAT && (paint->flags & LNV_CANVAS_PAINT_NO_DITHER) == 0u) out->row[2][2] = R2D_FX_DITHER;
-    lnv_r2d_fx_color_(p.color, c->opacity, out->row[4]);
-    switch (p.kind) {
+    /* Not of a wide gradient: it has its places where a wide colour is. */
+    if (kind == LNV_PAINT_SOLID || (p.kind & LNV_PAINT_WIDE) == 0u) lnv_r2d_paint_color_(c, &p, LNV_R2D_PAINT_ITSELF_, c->opacity, out->row[4]);
+    switch (kind) {
     case LNV_PAINT_PATTERN:
         if (!r2d_fx_pattern(c, paint, fn, out)) return false;
         break;
@@ -330,10 +334,10 @@ bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn
             out->row[3][1] = p.p0.y;
             out->row[3][2] = (float)(dx / len2);
             out->row[3][3] = (float)(dy / len2);
-            r2d_fx_stops(&p, c->opacity, out);
+            r2d_fx_stops(c, &p, out);
         } else {   /* like the shaders for LnvPaint: the last colour */
             out->row[0][0] = (float)LNV_PAINT_SOLID;
-            lnv_r2d_fx_color_(p.stops[p.stop_count - 1u].color, c->opacity, out->row[4]);
+            lnv_r2d_paint_color_(c, &p, p.stop_count - 1u, c->opacity, out->row[4]);
         }
         break;
     }
@@ -342,8 +346,8 @@ bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn
     case LNV_PAINT_CONIC_GRADIENT:
         out->row[3][0] = p.p0.x;
         out->row[3][1] = p.p0.y;
-        out->row[3][2] = p.kind == LNV_PAINT_CONIC_GRADIENT ? p.angle : (p.radius > 1e-30f ? 1.0f / p.radius : 0.0f);
-        r2d_fx_stops(&p, c->opacity, out);
+        out->row[3][2] = kind == LNV_PAINT_CONIC_GRADIENT ? p.angle : (p.radius > 1e-30f ? 1.0f / p.radius : 0.0f);
+        r2d_fx_stops(c, &p, out);
         break;
     default:
         break;

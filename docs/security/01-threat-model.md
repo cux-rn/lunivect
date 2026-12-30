@@ -75,7 +75,7 @@
 | 可复现构建比对 | 发布前 | 阻断发布 |
 | 第三方安全审计 | 1.0 前 | — |
 
-Fuzz 目标清单（Phase 1 起逐步建立）：`fuzz_layout_parse`、`fuzz_layout_binary`、`fuzz_binding_expr`、`fuzz_image_png`、`fuzz_image_jpeg`、`fuzz_image_gif`、`fuzz_image_webp`、`fuzz_image_apng`、`fuzz_font_load_shape`、`fuzz_text_layout`（随机 Unicode + 样式）、`fuzz_resource_pack`、`fuzz_gltf`、`fuzz_audio_decode`、`fuzz_subtitle`、`fuzz_utf8`、`fuzz_path_normalize`。
+Fuzz 目标清单（Phase 1 起逐步建立）：`fuzz_layout_parse`、`fuzz_layout_binary`、`fuzz_binding_expr`、`fuzz_image_png`、`fuzz_image_jpeg`、`fuzz_image_gif`、`fuzz_image_webp`、`fuzz_image_apng`、`fuzz_image_color`、`fuzz_icc`、`fuzz_font_load_shape`、`fuzz_text_layout`（随机 Unicode + 样式）、`fuzz_resource_pack`、`fuzz_gltf`、`fuzz_audio_decode`、`fuzz_subtitle`、`fuzz_utf8`、`fuzz_path_normalize`。
 
 ## 6. 漏洞披露
 

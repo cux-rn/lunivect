@@ -1,0 +1,7 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>
+<defs><linearGradient id='sky' x2='0' y2='1'><stop stop-color='#1e3a8a'/><stop offset='1' stop-color='#f59e0b'/></linearGradient><radialGradient id='sun'><stop stop-color='#fff7d6'/><stop offset='1' stop-color='#fbbf24' stop-opacity='0'/></radialGradient>
+<clipPath id='f'><rect x='6' y='6' width='88' height='88' rx='14'/></clipPath><symbol id='t' viewBox='0 0 10 20'><path d='M5 0L10 9H7L10 15H0L3 9H0z' fill='#14532d'/><rect x='4' y='15' width='2' height='5' fill='#78350f'/></symbol></defs>
+<g clip-path='url(#f)'><rect width='100' height='100' fill='url(#sky)'/><circle cx='68' cy='42' r='22' fill='url(#sun)'/><circle cx='68' cy='42' r='8' fill='#fff7d6'/><path d='M0 70L25 40 45 62 62 48 100 78V100H0z' fill='#334155'/>
+<path d='M25 40L33 49 28 51 24 48 19 51 17.5 49z' fill='#e2e8f0'/><path d='M0 80Q30 68 55 80T100 78V100H0z' fill='#166534'/><use href='#t' x='14' y='58' width='14' height='28'/><use href='#t' x='74' y='62' width='12' height='24' opacity='.8'/><path d='M40 100Q50 88 46 80' fill='none' stroke='#fde68a' stroke-width='3' stroke-dasharray='4 2'/></g>
+<rect x='6' y='6' width='88' height='88' rx='14' fill='none' stroke='#0f172a' stroke-width='2'/>
+</svg>

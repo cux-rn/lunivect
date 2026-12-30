@@ -131,7 +131,7 @@ fail:
 }
 ```
 
-## 3. Declarative Layout v1 (`.lnvl`) Syntax Essentials & 10 UI Patterns
+## 3. Declarative Layout v1 (`.lnvl`) Syntax Essentials & 11 UI Patterns
 
 Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime-Lua data subset** compiled by `layoutc` into `.lnvlb` or loaded directly at runtime via `Lunivect::Layout`:
 
@@ -140,7 +140,7 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
 - **Attached properties**: Use bracketed string keys: `["Grid.row"] = 0`, `["Grid.column"] = 1`, `["Dock.side"] = "top"`, `["SplitView.size"] = 260`, `["TabView.title"] = "Audio"`.
 - **Length units**: bare number (`24` = `24dp`), `"120dp"`, `"100%"`, `"16px"`, `"1.5em"`, `"auto"`, `"wrap"`, `"fill"`.
 - **Thickness / CornerRadii**: number (`8`), 2-tuple (`{ 8, 12 }` = vertical/horizontal), 4-tuple (`{ top, right, bottom, left }`), or named table (`{ left = 8, top = 4, right = 8, bottom = 4 }`).
-- **Colors**: `"#RGB"`, `"#RGBA"`, `"#RRGGBB"`, `"#RRGGBBAA"`, or `{ r, g, b, a }` (`0..255`).
+- **Colors**: `"#RGB"`, `"#RGBA"`, `"#RRGGBB"`, `"#RRGGBBAA"`, or `{ r, g, b, a }` (`0..255`). Colors beyond sRGB: `"color(display-p3 1 0.45 0.1)"`, `"oklch(0.72 0.19 45)"`, with ` / 0.5` for the alpha; plain numbers only. An ordinary window shows the nearest sRGB color.
 - **7 Intrinsics**:
   - `bind "expr"` or `bind { "expr", mode = "twoway", fallback = "N/A" }` — reactive bytecode binding (whitelisted pure functions: `if`, `fmt`, `len`, `upper`, `lower`, `trim`, `clamp`, `min`, `max`, `round`, `floor`, `ceil`, `time`, `bytes`; operators: `+ - * / % == != < <= > >= and or not ..`; paths up to 16 segments / 256 B; at most 1 dynamic subscript `tracks[idx].title`).
   - `res "res://icons/play.svg"` — normalized resource URI (`..` and `\` forbidden).
@@ -562,6 +562,45 @@ Component parameters accept constants, `bind` (`oneway` / `twoway` / `onetime`),
 }
 ```
 
+### `.lnvl` Pattern 11: Several Looks, Animated Between (`machine`)
+
+For anything with more than two looks, where several properties move together or a move can be interrupted: play/pause/loading/failed, pull to refresh, like, submit. Do not write timers, completion callbacks or `lnv_node_animate_to` chains for these.
+
+```lnvl
+--! lnvl 1
+{ Button; id = "send"; width = 120; height = 44; padding = 0; accessibleName = "Send"; onClick = "onSend";
+    { Stack; width = "fill"; height = 24;
+        { Text; id = "label"; text = "Send"; hAlign = "center"; };
+        { Icon; id = "tick"; iconName = "check"; iconSize = 24; hAlign = "center"; opacity = 0; scale = 0.5; };
+    };
+    machine = {
+        states = {
+            idle    = {};
+            sending = { ["label.opacity"] = 0.4; };
+            done    = { ["label.opacity"] = 0; ["tick.opacity"] = 1; ["tick.scale"] = 1; };
+            failed  = { ["self.background"] = theme "color.danger";
+                        play = { { ["self.translateX"] = { 0, -6, 6, -3, 3, 0 }; duration = 400; }; }; };
+        };
+        transitions = {
+            { from = { "idle", "failed" }; to = "sending"; when = bind "form.sending"; };
+            { from = "sending"; to = "failed"; when = bind "form.error ~= ''"; };
+            { from = "sending"; to = "done"; when = bind "not form.sending"; };
+            { from = "done"; to = "idle"; after = 1200; };
+            { from = "failed"; to = "idle"; after = "played"; };
+        };
+        timing = { duration = 160; easing = "easeOut"; ["tick.scale"] = { spring = { ratio = 0.7; stiffness = 400; }; }; };
+    };
+}
+```
+
+- Call `lnv_layout_enable_machines(ui)` once, before the layout is loaded (`lnv_layout_enable_machines_binary(ui)` if the program loads only `.lnvlb` files).
+- Write the ordinary look on the nodes; a state has only what differs. Keys are `["id.property"]` for a node inside this one, `["self.property"]` for the node itself.
+- Transitions are read from top to bottom. If the look follows from data alone, write only `to` (no `from`), with one entry without conditions at the end. Write `from` where the way matters.
+- Conditions: `when` (bind), `on = "name"` (`lnv_node_machine_fire`), `is = ":pressed"`, `after = <ms>` or `after = "played"`.
+- A property bound in a state follows its input without animation and keeps its speed when the state is left: use a `spring` for what a finger drags.
+- `essential = true` in an item of `play`: it plays with reduced motion too. Only for a small sign that says "still at work" (a turning ring); never for a shake or a bounce.
+- In C the same is `LnvMachineDesc` with `lnv_node_set_machine`, and `lnv_node_machine_go(ui, node, "state")` if the application decides. Guide: `docs/guides/03-ui-and-themes.md` §3.23.
+
 ## 4. Common C17 API Patterns (UI, Layout Runtime, Audio & Media)
 
 ### Pattern A: Form with Validation (`TextField` + `LNV_STATE_INVALID` + `CheckBox` + `Button`)
@@ -953,6 +992,8 @@ ctest --test-dir build --output-on-failure      # the tests that you have writte
 - Then look at the pictures in the light, the dark and the high contrast theme, at 100 % and 150 %.
 - When a call fails, print `lnv_context_last_error(ctx)`: it says which argument, property or class is wrong, and what is allowed.
 - *(Menu/command tip)*: When binding a command to a `MenuItem` via `LNV_PROP_COMMAND`, shortcut text is synced automatically from the command; do not also set `LNV_PROP_SHORTCUT_TEXT`.
+- *(Icons and pictures from `.svg` files)*: in `CMakeLists.txt`, after `add_executable`: `lnv_add_svg(my-app HEADER icons.h PREFIX app_icon_ FILES ${icons})`. `icons.h` then has a function for each file that makes an `LnvDrawing`; give it to `lnv_ui_icon_register_drawing` (then its name works as `iconName`) or `lnv_render2d_image_from_drawing` (for `Image`). Icons that are black instead of `currentColor` need `CURRENT black`. The build stops at what Lunivect does not draw and names file and line: change the file, or add `ALLOW text`. Do not load icons at run time with `lnv_svg_load`: that is for files of the user and costs about 530 KB. Complete examples: `docs/guides/03-ui-and-themes.md` §3.21.
+- *(3D in the UI)*: link `Lunivect::Ext::Viewport3D`, call `lnv_ui_register_widget_viewport3d`, create a `Viewport3D` and give it a scene with `lnv_viewport3d_bind(ui, view, scene, (LnvS3dNode)none)`. Do not write a render loop and do not call `lnv_s3d_render` or `lnv_viewport3d_invalidate` for it: it draws by itself when the scene, the camera or its size has changed. It has a camera with drag, wheel, fingers and keys already (`controller`); give it a height and an `accessibleName`. For your own GPU picture in a control use `prepare` of `LnvWidgetCallbacks`, never `draw`: a render pass is open there. Complete examples: `docs/guides/03-ui-and-themes.md` §3.22, `docs/guides/07-custom-widgets.md` §7.15.
 - *(Which widgets are registered by which `LNV_WIDGETS_*`)*: see the column "Registered by" in section 9. A widget with a function of its own there is in none of the groups.
 
 ### 6.2 In the repository of Lunivect (for changes to Lunivect itself)

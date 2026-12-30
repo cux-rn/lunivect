@@ -490,6 +490,12 @@ def test_theme_token_purposes():
     print("PASS: every theme token says what it is for, and the tables have it")
 
 
+def test_names():
+    for name, snake in (("GlassView", "glass_view"), ("Viewport3D", "viewport3d"), ("Scene3DView", "scene3d_view"), ("UIText", "ui_text"),
+                        ("Layer2Data", "layer2_data"), ("ScrollView.axis", "scroll_view_axis")):
+        assert metagen.to_snake(name) == snake, (name, metagen.to_snake(name))
+
+
 def test_registration_groups():
     """The groups come from lnv_ui_register_builtin_widgets, and the comments in ui.h have to say the same."""
     groups = metagen.registration_groups(ROOT)
@@ -746,6 +752,7 @@ def test_multiline_comment_constant_stripping():
 def main():
     test_negative_rules()
     test_theme_token_purposes()
+    test_names()
     test_registration_groups()
     test_real_repo_and_determinism()
     test_mutation_parser_smoke()

@@ -7,6 +7,8 @@ compile real shaders. LNV_SHADERC_REQUIRE_TOOLCHAIN=1 turns a missing toolchain 
 instead of a skip (the Windows CI job sets it).
 SPDX-License-Identifier: MIT
 """
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -655,6 +657,105 @@ class Render3dCustomShaderTest(unittest.TestCase):
             "--name", "too_big", "--out", str(self.d / "out"),
         ])
         self.assertEqual(rc, 1)
+
+
+class Render2dFilterTest(unittest.TestCase):
+    """End-to-end shaderc --render2d-filter tests (RFC-0052; skipped unless the toolchain is installed)."""
+
+    def setUp(self):
+        self.tools = shaderc.find_toolchain()
+        try:
+            shaderc.check_toolchain(self.tools)
+        except shaderc.ShaderError as e:
+            if os.environ.get("LNV_SHADERC_REQUIRE_TOOLCHAIN") == "1":
+                raise
+            self.skipTest(str(e))
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = pathlib.Path(self.tmp.name)
+
+    def run_main(self, *args):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = shaderc.main([*map(str, args), "--out", str(self.d / "out")])
+        return rc, err.getvalue()
+
+    def test_one_file(self):
+        src = self.d / "haze.hlsl"
+        src.write_text("float4 lnv_filter(LnvFilterInput i)\n"
+                       "{\n"
+                       "    return lnv_source(i.pos + float2(sin(i.pos.y * lnv_param[0].y) * lnv_param[0].x, (float)lnv_pass));\n"
+                       "}\n", encoding="utf-8")
+        self.assertEqual(self.run_main("--render2d-filter", src, "--passes", "3")[0], 0)
+        hdr = (self.d / "out" / "haze.h").read_text(encoding="utf-8")
+        self.assertIn("LNV_INLINE const LnvFilterEffect *lnv_filter_effect_haze(void)", hdr)
+        self.assertIn("(uint32_t)(sizeof(lnv_filter_effect_haze_frags_) / sizeof(lnv_filter_effect_haze_frags_[0])) - 1u, 3u,", hdr)
+        for fmt in ("DXBC", "DXIL", "SPIRV", "MSL", "GLSL_ES3", "GLSL_330"):
+            self.assertIn(f"LNV_GPU_SHADER_{fmt}, lnv_shader_haze_ps_filter_custom_{fmt.lower()}", hdr)
+
+    def test_errors_name_the_line_of_the_file(self):
+        src = self.d / "wrong.hlsl"
+        src.write_text("float4 lnv_filter(LnvFilterInput i)\n{\n    return lnv_nothing(i.pos);\n}\n", encoding="utf-8")
+        rc, err = self.run_main("--render2d-filter", src)
+        self.assertEqual(rc, 1)
+        self.assertRegex(err, r"wrong\.hlsl\(3,")
+
+    def test_byte_order_mark(self):
+        src = self.d / "marked.hlsl"
+        src.write_text("// \u6ee4\u955c\nfloat4 lnv_filter(LnvFilterInput i) { return lnv_source(i.pos); }\n", encoding="utf-8-sig")
+        self.assertEqual(self.run_main("--render2d-filter", src), (0, ""))
+        src.write_text("\nfloat4 lnv_filter(LnvFilterInput i) { return lnv_nothing(i.pos); }\n", encoding="utf-8-sig")
+        rc, err = self.run_main("--render2d-filter", src)
+        self.assertEqual(rc, 1)
+        self.assertRegex(err, r"marked\.hlsl\(2,")
+
+    def test_wrong_function(self):
+        src = self.d / "other.hlsl"
+        for text in ("float4 lnv_filter(float2 pos) { return lnv_source(pos); }\n", "float4 filter(LnvFilterInput i) { return lnv_source(i.pos); }\n"):
+            src.write_text(text, encoding="utf-8")
+            rc, err = self.run_main("--render2d-filter", src)
+            self.assertEqual(rc, 1)
+            self.assertIn("other.hlsl: needs a function `float4 lnv_filter(LnvFilterInput i)`", err)
+
+    def test_early_return(self):
+        src = self.d / "early.hlsl"
+        src.write_text("float4 lnv_filter(LnvFilterInput i)\n"
+                       "{\n"
+                       "    if (lnv_pass == 0u) return lnv_source(i.pos + float2(1.0, 0.0));\n"
+                       "    return lnv_source(i.pos + float2(0.0, 1.0));\n"
+                       "}\n", encoding="utf-8")
+        self.assertEqual(self.run_main("--render2d-filter", src, "--passes", "2"), (0, ""))
+
+    def test_passes(self):
+        src = self.d / "a.hlsl"
+        src.write_text("float4 lnv_filter(LnvFilterInput i) { return lnv_source(i.pos); }\n", encoding="utf-8")
+        for bad in ("0", "5"):
+            rc, err = self.run_main("--render2d-filter", src, "--passes", bad)
+            self.assertEqual(rc, 1)
+            self.assertIn("passes must be 1..4", err)
+
+    def test_two_of_one_name(self):
+        (self.d / "a.hlsl").write_text("float4 lnv_filter(LnvFilterInput i) { return lnv_source(i.pos); }\n", encoding="utf-8")
+        spec = self.d / "all.shader.json"
+        spec.write_text('{"mode": "render2d_filter", "filters": [{"source": "a.hlsl"}, {"source": "a.hlsl"}]}', encoding="utf-8")
+        rc, err = self.run_main(spec)
+        self.assertEqual(rc, 1)
+        self.assertIn("two filters are called a", err)
+
+    def test_several_in_one_spec(self):
+        (self.d / "a.hlsl").write_text("#define LNV_FILTER_STORED\n"
+                                       "float4 lnv_filter(LnvFilterInput i) { return lnv_blurred(i.pos) + lnv_texture(i.pos); }\n",
+                                       encoding="utf-8")
+        spec = self.d / "all.shader.json"
+        spec.write_text('{"mode": "render2d_filter", "filters": [{"source": "a.hlsl"}, {"source": "a.hlsl", "name": "b", "passes": 2}]}',
+                        encoding="utf-8")
+        self.assertEqual(self.run_main(spec)[0], 0)
+        self.assertTrue((self.d / "out" / "a.h").is_file())
+        self.assertIn("lnv_filter_effect_b(void)", (self.d / "out" / "b.h").read_text(encoding="utf-8"))
+        spec.write_text('{"mode": "render2d_filter", "filters": [{"source": "none.hlsl"}]}', encoding="utf-8")
+        rc, err = self.run_main(spec)
+        self.assertEqual(rc, 1)
+        self.assertIn("none.hlsl not found", err)
 
 
 class GlslOutputTest(unittest.TestCase):

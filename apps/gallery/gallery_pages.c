@@ -4,6 +4,14 @@
  */
 #include "gallery_pages.h"
 
+#include "gallery_icons.h"
+#include "gallery_pictures.h"
+
+#include "lunivect/core/color_ops.h"
+#if defined(LNV_HAS_VIEWPORT3D)
+#  include "lunivect/ext/viewport3d.h"
+#endif
+#include "lunivect/ui_machine.h"
 #include "lunivect/ui_pickers.h"
 
 #include <math.h>
@@ -32,6 +40,9 @@ static const GalPageInfo g_gal_pages[LNV_GAL_PAGE_COUNT] = {
     {LNV_GAL_PAGE_PRO_WIDGETS, "pro_widgets", "IDE Pro Widgets & Inspector", "Pro Widgets", "code"},
     {LNV_GAL_PAGE_WORKBENCH, "workbench", "Workbench & Document Tabs", "Workbench", "settings"},
     {LNV_GAL_PAGE_MOTION, "motion", "Enter, Exit, Move & Shared Element", "Motion", "layers"},
+    {LNV_GAL_PAGE_COLOR, "color", "Colors Beyond sRGB & HDR", "Wide Color", "palette"},
+    {LNV_GAL_PAGE_SVG, "svg", "SVG Icons & Pictures", "SVG", "image"},
+    {LNV_GAL_PAGE_3D, "3d", "A 3D Scene in the UI", "3D", "layers"},
 };
 
 const char *lnv_gallery_page_slug(LnvGalleryPageId id)
@@ -2313,6 +2324,8 @@ static void gal_cleanup_motion(LnvGalleryState *st)
     st->mot_dialog_btn.id = 0u;
     st->mot_cover_host.id = 0u;
     st->mot_cover_toggle_btn.id = 0u;
+    st->mot_play_btn.id = st->mot_fail_btn.id = st->mot_state_text.id = st->mot_track.id = 0u;
+    st->mot_dragging = false;
     for (i = 0u; i < 3u; ++i) {
         st->mot_tab_btns[i].id = 0u;
         st->mot_tab_lines[i].id = 0u;
@@ -2432,6 +2445,263 @@ static void gal_on_mot_click(LnvUi *ui, LnvUiEvent *ev, void *user)
     }
 }
 
+/* ---- State machines (T6-PAR-10, RFC-0058) ---- */
+
+static LnvResult gal_mot_icon(LnvUi *ui, const char *name, const LnvPathVerb *verbs, uint32_t verb_count, const LnvVec2 *points, uint32_t point_count,
+                              float stroke)
+{
+    LnvPathData path;
+    LnvIconDesc d;
+    memset(&d, 0, sizeof(d));
+    path.verbs = verbs;
+    path.verb_count = verb_count;
+    path.points = points;
+    path.point_count = point_count;
+    d.size = (uint32_t)sizeof(d);
+    d.kind = LNV_ICON_VECTOR;
+    d.flags = stroke > 0.0f ? LNV_ICON_FLAG_STROKE : 0u;
+    d.path = &path;
+    d.viewbox_width = d.viewbox_height = 24.0f;
+    d.stroke_width = stroke;
+    return lnv_ui_icon_register(ui, name, &d);
+}
+
+static LnvResult gal_mot_icons(LnvUi *ui)
+{
+    static const LnvPathVerb play_v[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+    static const LnvVec2 play_p[] = {{7.0f, 4.5f}, {20.0f, 12.0f}, {7.0f, 19.5f}};
+    static const LnvPathVerb pause_v[] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO};
+    static const LnvVec2 pause_p[] = {{8.5f, 6.0f}, {8.5f, 18.0f}, {15.5f, 6.0f}, {15.5f, 18.0f}};
+    /* three quarters of a circle */
+    static const LnvPathVerb ring_v[] = {LNV_PATH_MOVE_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CUBIC_TO, LNV_PATH_CUBIC_TO};
+    static const LnvVec2 ring_p[] = {{12.0f, 3.0f}, {16.97f, 3.0f}, {21.0f, 7.03f}, {21.0f, 12.0f}, {21.0f, 16.97f},
+                                     {16.97f, 21.0f}, {12.0f, 21.0f}, {7.03f, 21.0f}, {3.0f, 16.97f}, {3.0f, 12.0f}};
+    LnvResult r = gal_mot_icon(ui, "gal-play", play_v, 4u, play_p, 3u, 0.0f);
+    if (r == LNV_OK) r = gal_mot_icon(ui, "gal-pause", pause_v, 4u, pause_p, 4u, 3.0f);
+    if (r == LNV_OK) r = gal_mot_icon(ui, "gal-ring", ring_v, 4u, ring_p, 10u, 2.5f);
+    return r;
+}
+
+/* Paused, loading for 900 ms, playing, or failed: what each looks like, and what leads from one to the other. */
+static LnvResult gal_mot_play_machine(LnvUi *ui, LnvNode node)
+{
+    const LnvValue one = lnv_value_float(1.0f);
+    const LnvMachineSetter paused[] = {{"go", "opacity", one, NULL}, {"go", "scale", one, NULL}};
+    const LnvMachineSetter playing[] = {{"pause", "opacity", one, NULL}, {"pause", "scale", one, NULL}};
+    const LnvMachineSetter loading[] = {{"ring", "opacity", one, NULL}};
+    const LnvMachineSetter failed[] = {{"wrong", "opacity", one, NULL}};
+    const LnvKeyframe turn[] = {{0.0f, lnv_anim_value_f32(0.0f), lnv_easing_preset(LNV_EASE_LINEAR)}, {1.0f, lnv_anim_value_f32(360.0f), lnv_easing_preset(LNV_EASE_LINEAR)}};
+    const LnvKeyframe shake[] = {{0.0f, lnv_anim_value_f32(0.0f), lnv_easing_preset(LNV_EASE_STANDARD)},  {0.25f, lnv_anim_value_f32(-6.0f), lnv_easing_preset(LNV_EASE_STANDARD)},
+                                 {0.5f, lnv_anim_value_f32(6.0f), lnv_easing_preset(LNV_EASE_STANDARD)},  {0.75f, lnv_anim_value_f32(-4.0f), lnv_easing_preset(LNV_EASE_STANDARD)},
+                                 {1.0f, lnv_anim_value_f32(0.0f), lnv_easing_preset(LNV_EASE_STANDARD)}};
+    LnvMachineTrack turns, shakes;
+    LnvMachineState states[4];
+    LnvMachineTransition ways[7];
+    LnvMachineInput inputs[2];
+    LnvMachinePropertyTiming late;
+    LnvMachineDesc d = lnv_machine_desc_default();
+    LnvMachine *m = NULL;
+    LnvResult r;
+    static const struct { const char *from, *to, *on; int64_t after_ms; } k_ways[7] = {
+        {"paused", "loading", "press", 0},  {"loading", "paused", "press", 0}, {"loading", "failed", "fail", 0}, {"loading", "playing", NULL, 900},
+        {"playing", "paused", "press", 0},  {"failed", "loading", "press", 0}, {"failed", "paused", NULL, 1500}};
+    uint32_t i;
+    memset(&turns, 0, sizeof(turns));
+    memset(&shakes, 0, sizeof(shakes));
+    memset(states, 0, sizeof(states));
+    memset(ways, 0, sizeof(ways));
+    memset(inputs, 0, sizeof(inputs));
+    memset(&late, 0, sizeof(late));
+    turns.target = "ring";
+    turns.property = "rotate";
+    turns.keyframes = turn;
+    turns.keyframe_count = 2u;
+    turns.duration_ns = 900 * LNV_NS_PER_MS;
+    turns.repeat_count = LNV_ANIM_REPEAT_INFINITE;
+    shakes.target = "wrong";
+    shakes.property = "translateX";
+    shakes.keyframes = shake;
+    shakes.keyframe_count = 5u;
+    shakes.duration_ns = 400 * LNV_NS_PER_MS;
+    states[0].name = "paused";
+    states[0].setters = paused;
+    states[0].setter_count = 2u;
+    states[1].name = "loading";
+    states[1].setters = loading;
+    states[1].setter_count = 1u;
+    states[1].tracks = &turns;
+    states[1].track_count = 1u;
+    states[2].name = "playing";
+    states[2].setters = playing;
+    states[2].setter_count = 2u;
+    states[3].name = "failed";
+    states[3].setters = failed;
+    states[3].setter_count = 1u;
+    states[3].tracks = &shakes;
+    states[3].track_count = 1u;
+    for (i = 0u; i < 7u; ++i) {
+        ways[i].from = k_ways[i].from;
+        ways[i].to = k_ways[i].to;
+        ways[i].trigger = k_ways[i].on;
+        ways[i].after_ns = k_ways[i].after_ms * LNV_NS_PER_MS;
+    }
+    inputs[0].name = "press";
+    inputs[0].trigger = true;
+    inputs[1].name = "fail";
+    inputs[1].trigger = true;
+    late.target = "ring";                                /* what is loaded within 150 ms never shows it */
+    late.property = "opacity";
+    late.timing = lnv_machine_timing(160 * LNV_NS_PER_MS, LNV_EASE_EASE_OUT);
+    late.timing.delay_ns = 150 * LNV_NS_PER_MS;
+    d.states = states;
+    d.state_count = 4u;
+    d.transitions = ways;
+    d.transition_count = 7u;
+    d.inputs = inputs;
+    d.input_count = 2u;
+    d.timing = lnv_machine_timing(160 * LNV_NS_PER_MS, LNV_EASE_EASE_OUT);
+    d.property_timings = &late;
+    d.property_timing_count = 1u;
+    r = lnv_machine_create(lnv_ui_context(ui), &d, &m);
+    if (r == LNV_OK) r = lnv_node_set_machine(ui, node, m);
+    lnv_machine_release(m);
+    return r;
+}
+
+/* `puck` is where the pointer is while it is held; let go, it goes back with the speed that it had. */
+static LnvResult gal_mot_drag_machine(LnvUi *ui, LnvNode node)
+{
+    const LnvMachineSetter follows[] = {{"puck", "translateX", lnv_value_float(0.0f), "x"}, {"puck", "scale", lnv_value_float(1.25f), NULL}};
+    LnvMachineState states[2];
+    LnvMachineTransition ways[2];
+    LnvMachineInput inputs[2];
+    LnvMachineTest held, free_;
+    LnvMachineDesc d = lnv_machine_desc_default();
+    LnvMachine *m = NULL;
+    LnvResult r;
+    memset(states, 0, sizeof(states));
+    memset(ways, 0, sizeof(ways));
+    memset(inputs, 0, sizeof(inputs));
+    inputs[0].name = "x";
+    inputs[0].initial = lnv_value_float(0.0f);
+    inputs[1].name = "held";
+    inputs[1].initial = lnv_value_bool(false);
+    held.input = free_.input = "held";
+    held.op = free_.op = LNV_MACHINE_EQ;
+    held.number = 1.0f;
+    free_.number = 0.0f;
+    states[0].name = "rest";
+    states[1].name = "held";
+    states[1].setters = follows;
+    states[1].setter_count = 2u;
+    ways[0].from = "rest";
+    ways[0].to = "held";
+    ways[0].tests = &held;
+    ways[1].from = "held";
+    ways[1].to = "rest";
+    ways[1].tests = &free_;
+    ways[0].test_count = ways[1].test_count = 1u;
+    d.states = states;
+    d.transitions = ways;
+    d.inputs = inputs;
+    d.state_count = d.transition_count = d.input_count = 2u;
+    d.timing.use_spring = true;
+    d.timing.spring = lnv_spring_from_ratio(0.35f, 260.0f);
+    r = lnv_machine_create(lnv_ui_context(ui), &d, &m);
+    if (r == LNV_OK) r = lnv_node_set_machine(ui, node, m);
+    lnv_machine_release(m);
+    return r;
+}
+
+static void gal_on_mot_machine(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    if (ev->type == LNV_UI_EVENT_MACHINE_CHANGED) {
+        (void)lnv_node_set_string(ui, st->mot_state_text, LNV_PROP_TEXT, ((const LnvMachineChangedEventArgs *)ev->args)->to);
+    } else if (ev->type == LNV_UI_EVENT_CLICK) {
+        (void)lnv_node_machine_fire(ui, st->mot_play_btn, ev->current.id == st->mot_fail_btn.id ? "fail" : "press");
+    } else if (ev->input != NULL && ev->type == LNV_UI_EVENT_POINTER_DOWN) {
+        st->mot_dragging = lnv_node_capture_pointer(ui, st->mot_track, ev->input->u.pointer.pointer_id) == LNV_OK;
+        st->mot_drag_x = ev->input->u.pointer.x;
+        (void)lnv_node_machine_set_number(ui, st->mot_track, "x", 0.0f);
+        (void)lnv_node_machine_set_bool(ui, st->mot_track, "held", st->mot_dragging);
+    } else if (ev->input != NULL && ev->type == LNV_UI_EVENT_POINTER_MOVE) {
+        if (st->mot_dragging) (void)lnv_node_machine_set_number(ui, st->mot_track, "x", ev->input->u.pointer.x - st->mot_drag_x);
+    } else {
+        st->mot_dragging = false;
+        (void)lnv_node_machine_set_bool(ui, st->mot_track, "held", false);
+    }
+}
+
+static LnvNode gal_mot_machine_icon(LnvUi *ui, const char *name, const char *icon, float scale)
+{
+    LnvNode n = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_ICON, &n) != LNV_OK) return n;
+    (void)lnv_node_set_name(ui, n, name);
+    (void)lnv_node_set_string(ui, n, LNV_PROP_ICON_NAME, icon);
+    (void)lnv_node_set_float(ui, n, LNV_PROP_ICON_SIZE, 24.0f);
+    (void)lnv_node_set_float(ui, n, LNV_PROP_OPACITY, 0.0f);
+    (void)lnv_node_set_float(ui, n, LNV_PROP_SCALE, scale);
+    return n;
+}
+
+static void gal_build_machines(LnvGalleryState *st, LnvNode page)
+{
+    static const uint32_t pointer[] = {LNV_UI_EVENT_POINTER_DOWN, LNV_UI_EVENT_POINTER_MOVE, LNV_UI_EVENT_POINTER_UP, LNV_UI_EVENT_POINTER_CANCEL};
+    LnvUi *ui = st->ui;
+    LnvNode body = {0u}, row = {0u}, face = {0u}, puck = {0u};
+    const LnvColor8 accent = (st->accent_color.a != 0u) ? st->accent_color : lnv_color8(47u, 111u, 235u, 255u);
+    uint32_t i;
+    if (gal_mot_icons(ui) != LNV_OK) return;
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "State machines: click again while it loads; drag the dot and let go", &body));
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) != LNV_OK) return;
+    (void)lnv_node_append(ui, body, row);
+    (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 12.0f);
+    (void)lnv_node_set_enum(ui, row, LNV_PROP_CROSS_ALIGN, LNV_PROP_CROSS_ALIGN_CENTER);
+
+    st->mot_play_btn = gal_make_mot_btn(ui, "", 1u);
+    (void)lnv_node_set_string(ui, st->mot_play_btn, LNV_PROP_ACCESSIBLE_NAME, "Play or pause");
+    if (lnv_node_create(ui, LNV_WIDGET_STACK, &face) == LNV_OK) {
+        (void)lnv_node_set_length(ui, face, LNV_PROP_WIDTH, lnv_length_dp(24.0f));
+        (void)lnv_node_set_length(ui, face, LNV_PROP_HEIGHT, lnv_length_dp(24.0f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "go", "gal-play", 0.6f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "pause", "gal-pause", 0.6f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "wrong", "warning", 1.0f));
+        (void)lnv_node_append(ui, face, gal_mot_machine_icon(ui, "ring", "gal-ring", 1.0f));
+        (void)lnv_node_append(ui, st->mot_play_btn, face);
+    }
+    (void)lnv_node_append(ui, row, st->mot_play_btn);
+    st->mot_fail_btn = gal_make_mot_btn(ui, "Fail to load", 1u);
+    (void)lnv_node_append(ui, row, st->mot_fail_btn);
+    st->mot_state_text = gal_make_text(ui, "paused", 13.0f);
+    (void)lnv_node_set_length(ui, st->mot_state_text, LNV_PROP_WIDTH, lnv_length_dp(64.0f));
+    (void)lnv_node_append(ui, row, st->mot_state_text);
+
+    if (lnv_node_create(ui, LNV_WIDGET_STACK, &st->mot_track) == LNV_OK) {
+        (void)lnv_node_set_length(ui, st->mot_track, LNV_PROP_WIDTH, lnv_length_fill(1.0f));
+        (void)lnv_node_set_length(ui, st->mot_track, LNV_PROP_HEIGHT, lnv_length_dp(40.0f));
+        gal_set_bg(ui, st->mot_track, lnv_color8(148u, 163u, 184u, 48u));
+        gal_set_border(ui, st->mot_track, lnv_color8(148u, 163u, 184u, 96u), 1.0f, 20.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &puck) == LNV_OK) {
+            (void)lnv_node_set_name(ui, puck, "puck");
+            (void)lnv_node_set_length(ui, puck, LNV_PROP_WIDTH, lnv_length_dp(24.0f));
+            (void)lnv_node_set_length(ui, puck, LNV_PROP_HEIGHT, lnv_length_dp(24.0f));
+            (void)lnv_node_set_enum(ui, puck, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_CENTER);
+            (void)lnv_node_set_enum(ui, puck, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_CENTER);
+            gal_set_bg(ui, puck, accent);
+            gal_set_border(ui, puck, accent, 0.0f, 12.0f);
+            (void)lnv_node_append(ui, st->mot_track, puck);
+        }
+        (void)lnv_node_append(ui, row, st->mot_track);
+        (void)gal_mot_drag_machine(ui, st->mot_track);
+        for (i = 0u; i < LNV_ARRAY_COUNT(pointer); ++i) (void)lnv_node_on(ui, st->mot_track, pointer[i], 0u, gal_on_mot_machine, st, NULL);
+    }
+    (void)gal_mot_play_machine(ui, st->mot_play_btn);
+    (void)lnv_node_on(ui, st->mot_play_btn, LNV_UI_EVENT_MACHINE_CHANGED, 0u, gal_on_mot_machine, st, NULL);
+    (void)lnv_node_on(ui, st->mot_play_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_machine, st, NULL);
+    (void)lnv_node_on(ui, st->mot_fail_btn, LNV_UI_EVENT_CLICK, 0u, gal_on_mot_machine, st, NULL);
+}
+
 static void gal_build_motion_page(LnvGalleryState *st, LnvNode parent)
 {
     static const char *const k_tabs[3] = {"Overview", "Details", "Activity"};
@@ -2517,7 +2787,579 @@ static void gal_build_motion_page(LnvGalleryState *st, LnvNode parent)
     }
 
     (void)lnv_node_append(ui, parent, top_row);
+    gal_build_machines(st, parent);
 }
+
+/* ==== Colors beyond sRGB, and brighter than white (T6-REF-01, RFC-0055) ========================= */
+
+enum { GAL_HUES = 7, GAL_LIGHTS = 8 };
+
+/* The hues of a P3 display from red to red: what it can show at most. */
+static void gal_color_hues(LnvColor out[GAL_HUES])
+{
+    static const float rgb[GAL_HUES][3] = {{1.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 1.0f},
+                                           {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}};
+    int i;
+    for (i = 0; i < GAL_HUES; ++i) out[i] = lnv_color_p3(rgb[i][0], rgb[i][1], rgb[i][2], 1.0f);
+}
+
+/* Above, the colors as they are; below, the nearest ones of sRGB. */
+static void gal_canvas_draw_hues(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    const float half = bounds.h * 0.5f;
+    LnvPaint across = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 0u));
+    LnvColor hues[GAL_HUES];
+    LnvWideStop wide[GAL_HUES];
+    LnvGradientStop plain[GAL_HUES];
+    LnvPaint p;
+    int i;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(node);
+    LNV_UNUSED(user);
+    across.kind = LNV_PAINT_LINEAR_GRADIENT;
+    across.p0 = lnv_vec2(bounds.x, 0.0f);
+    across.p1 = lnv_vec2(bounds.x + bounds.w, 0.0f);
+    gal_color_hues(hues);
+    for (i = 0; i < GAL_HUES; ++i) {
+        wide[i] = lnv_wide_stop((float)i / (float)(GAL_HUES - 1), hues[i]);
+        plain[i] = wide[i].stop;
+    }
+    p = lnv_paint_wide_stops(across, wide, (uint32_t)GAL_HUES);
+    lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x, bounds.y, bounds.w, half), &p);
+    p = across;
+    p.stops = plain;
+    p.stop_count = (uint32_t)GAL_HUES;
+    lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x, bounds.y + half, bounds.w, half), &p);
+}
+
+/* White, twice as bright, three times... An `auto` window switches the headroom of the display on for this, and off again after it. */
+static void gal_canvas_draw_light(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect bounds, void *user)
+{
+    const LnvColor white = lnv_color8_to_linear(lnv_color8(255u, 255u, 255u, 255u));
+    const LnvPaint ground = lnv_paint_solid(lnv_color8(15u, 23u, 42u, 255u));
+    const float gap = 6.0f, w = (bounds.w - gap) / (float)GAL_LIGHTS;
+    int i;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(node);
+    LNV_UNUSED(user);
+    lnv_canvas_fill_rect(canvas, bounds, &ground);
+    for (i = 0; i < GAL_LIGHTS; ++i) {
+        const LnvPaint p = lnv_paint_wide(lnv_color_light(white, (float)(i + 1)));
+        lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + gap + (float)i * w, bounds.y + gap, w - gap, bounds.h - 2.0f * gap), &p);
+    }
+}
+
+/* A square of the nearest sRGB color with a disc of the color itself: only properties, no drawing. */
+static LnvNode gal_make_color_pair(LnvUi *ui, const char *label, LnvColor c)
+{
+    LnvNode col = {0u}, square = {0u}, disc = {0u};
+    LnvValue v = lnv_value_color_wide(c);
+    if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) != LNV_OK) return col;
+    (void)lnv_node_set_float(ui, col, LNV_PROP_GAP, 3.0f);
+    if (lnv_node_create(ui, LNV_WIDGET_PANEL, &square) == LNV_OK) {
+        (void)lnv_node_append(ui, col, square);
+        (void)lnv_node_set_length(ui, square, LNV_PROP_WIDTH, lnv_length_dp(64.0f));
+        (void)lnv_node_set_length(ui, square, LNV_PROP_HEIGHT, lnv_length_dp(48.0f));
+        gal_set_bg(ui, square, lnv_color_fit_srgb8(c));
+        gal_set_padding(ui, square, 16.0f, 8.0f, 16.0f, 8.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &disc) == LNV_OK) {
+            (void)lnv_node_append(ui, square, disc);
+            gal_set_border(ui, disc, lnv_color8(0u, 0u, 0u, 0u), 0.0f, 16.0f);
+            (void)lnv_node_set_length(ui, disc, LNV_PROP_WIDTH, lnv_length_dp(32.0f));
+            (void)lnv_node_set_length(ui, disc, LNV_PROP_HEIGHT, lnv_length_dp(32.0f));
+            (void)lnv_node_set(ui, disc, LNV_PROP_BACKGROUND, &v);
+        }
+    }
+    (void)lnv_node_append(ui, col, gal_make_text(ui, label, 11.0f));
+    return col;
+}
+
+static void gal_add_color_canvas(LnvUi *ui, LnvNode parent, float height, LnvUiCanvasDrawFn draw, const char *name)
+{
+    LnvNode cv = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_CANVAS, &cv) != LNV_OK) return;
+    (void)lnv_node_set_length(ui, cv, LNV_PROP_HEIGHT, lnv_length_dp(height));
+    (void)lnv_node_set_string(ui, cv, LNV_PROP_ACCESSIBLE_NAME, name);
+    (void)lnv_ui_canvas_set_draw(ui, cv, draw, NULL);
+    (void)lnv_node_append(ui, parent, cv);
+}
+
+static void gal_build_color_page(LnvGalleryState *st, LnvNode page)
+{
+    static const struct {
+        const char *label;
+        float r, g, b;
+    } pairs[5] = {{"red", 1.0f, 0.0f, 0.0f}, {"orange", 1.0f, 0.45f, 0.1f}, {"green", 0.0f, 1.0f, 0.0f}, {"cyan", 0.0f, 0.9f, 0.9f},
+                  {"pink", 1.0f, 0.2f, 0.6f}};
+    LnvUi *ui = st->ui;
+    LnvNode body = {0u}, row = {0u};
+    int i;
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "This window (lnv_window_color_auto)", &body));
+    st->color_state_text = gal_make_text(ui, "", 12.0f);
+    (void)lnv_node_append(ui, body, st->color_state_text);
+    st->color_state_said[0] = '\0';
+    st->current_page = LNV_GAL_PAGE_COLOR;
+    lnv_gallery_update_color_state(st);
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "Display P3 above, the nearest sRGB below", &body));
+    gal_add_color_canvas(ui, body, 48.0f, gal_canvas_draw_hues, "Hues of Display P3 and the nearest hues of sRGB");
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 10.0f);
+        for (i = 0; i < 5; ++i) {
+            (void)lnv_node_append(ui, row, gal_make_color_pair(ui, pairs[i].label, lnv_color_p3(pairs[i].r, pairs[i].g, pairs[i].b, 1.0f)));
+        }
+        (void)lnv_node_append(ui, body, row);
+    }
+    (void)lnv_node_append(ui, body, gal_make_text(ui, "On a wide gamut display every square has a disc in it. On others the squares are plain.",
+                                                  11.0f));
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "White, and 2 to 8 times as bright", &body));
+    gal_add_color_canvas(ui, body, 32.0f, gal_canvas_draw_light, "Eight steps of light, the first is white");
+    (void)lnv_node_append(ui, body, gal_make_text(ui, "With HDR on, the steps get brighter up to what the display can do. Without, all are white.",
+                                                  11.0f));
+}
+
+void lnv_gallery_update_color_state(LnvGalleryState *st)
+{
+    char said[sizeof(st->color_state_said)] = "Nobody told: this page is not in a window of lnv_app.";
+    if (st == NULL || st->current_page != LNV_GAL_PAGE_COLOR || st->color_state_text.id == 0u) return;
+    if (st->opts.color_state != NULL) st->opts.color_state(st->opts.callback_user, st, said, sizeof(said));
+    if (strcmp(said, st->color_state_said) == 0) return;
+    memcpy(st->color_state_said, said, sizeof(said));
+    (void)lnv_node_set_string(st->ui, st->color_state_text, LNV_PROP_TEXT, said);
+}
+
+/* ---- SVG icons and pictures (T6-PAR-11, RFC-0056) -------------------------------------------- */
+
+/* gallery_icons.h and gallery_pictures.h are made by the tool svgc of the files in svg/ */
+#define GAL_SVG_PICTURE_W 320.0f
+#define GAL_SVG_PICTURE_H 200.0f
+
+static const struct {
+    const char *name;
+    LnvResult (*make)(LnvContext *ctx, LnvDrawing **out_drawing);
+} g_gal_svg_icons[] = {
+#define GAL_SVG_ICON(name, make) {"svg-" name, make},   /* the built-in icons have some of these names */
+    GAL_ICON_LIST(GAL_SVG_ICON)
+#undef GAL_SVG_ICON
+};
+
+static LnvNode gal_make_svg_icon(LnvUi *ui, size_t index, float size)
+{
+    LnvNode icon = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_ICON, &icon) == LNV_OK) {
+        (void)lnv_node_set_string(ui, icon, LNV_PROP_ICON_NAME, g_gal_svg_icons[index].name);
+        (void)lnv_node_set_float(ui, icon, LNV_PROP_ICON_SIZE, size);
+    }
+    return icon;
+}
+
+static LnvNode gal_make_svg_row(LnvUi *ui, const char *label, float size, float gap)
+{
+    LnvNode row = {0u}, text;
+    size_t i;
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) != LNV_OK) return row;
+    (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, gap);
+    if (label != NULL) {
+        text = gal_make_text(ui, label, 12.0f);
+        (void)lnv_node_set_length(ui, text, LNV_PROP_WIDTH, lnv_length_dp(24.0f));
+        (void)lnv_node_append(ui, row, text);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(g_gal_svg_icons); ++i) (void)lnv_node_append(ui, row, gal_make_svg_icon(ui, i, size));
+    return row;
+}
+
+static LnvNode gal_make_svg_button(LnvUi *ui, size_t icon, const char *label, uint32_t variant, bool enabled)
+{
+    LnvNode button = {0u}, row = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &button) != LNV_OK) return button;
+    (void)lnv_node_set_enum(ui, button, LNV_PROP_VARIANT, variant);
+    (void)lnv_node_set_bool(ui, button, LNV_PROP_ENABLED, enabled);
+    (void)lnv_node_set_string(ui, button, LNV_PROP_ACCESSIBLE_NAME, label);
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 6.0f);
+        (void)lnv_node_append(ui, row, gal_make_svg_icon(ui, icon, 16.0f));
+        (void)lnv_node_append(ui, row, gal_make_text(ui, label, 13.0f));
+        (void)lnv_node_append(ui, button, row);
+    }
+    return button;
+}
+
+/* As large as the slider says. What is in the middle of the view stays there. */
+static void gal_svg_zoom(LnvGalleryState *st, float zoom)
+{
+    const LnvRect view = lnv_node_bounds(st->ui, st->svg_view);
+    LnvValue v;
+    LnvVec2 at = {0.0f, 0.0f};
+    float before = 1.0f;
+    char said[48];
+    if (lnv_node_get(st->ui, st->svg_picture, LNV_PROP_WIDTH, &v) == LNV_OK && v.type == LNV_VALUE_LENGTH && v.u.length.value > 0.0f) before = v.u.length.value / GAL_SVG_PICTURE_W;
+    if (lnv_node_get(st->ui, st->svg_view, LNV_PROP_SCROLL_OFFSET, &v) == LNV_OK && v.type == LNV_VALUE_POINT) at = v.u.vec2;
+    (void)lnv_node_set_length(st->ui, st->svg_picture, LNV_PROP_WIDTH, lnv_length_dp(GAL_SVG_PICTURE_W * zoom));
+    (void)lnv_node_set_length(st->ui, st->svg_picture, LNV_PROP_HEIGHT, lnv_length_dp(GAL_SVG_PICTURE_H * zoom));
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2.x = lnv_maxf(0.0f, (at.x + view.w * 0.5f) * zoom / before - view.w * 0.5f);
+    v.u.vec2.y = lnv_maxf(0.0f, (at.y + view.h * 0.5f) * zoom / before - view.h * 0.5f);
+    (void)lnv_node_set(st->ui, st->svg_view, LNV_PROP_SCROLL_OFFSET, &v);
+    (void)snprintf(said, sizeof(said), "%.1f x, %.0f x %.0f", (double)zoom, (double)(GAL_SVG_PICTURE_W * zoom), (double)(GAL_SVG_PICTURE_H * zoom));
+    (void)lnv_node_set_string(st->ui, st->svg_readout, LNV_PROP_TEXT, said);
+}
+
+static void gal_on_svg_slider_change(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    LnvValue v;
+    LNV_UNUSED(ev);
+    if (st == NULL || st->svg_slider.id == 0u) return;
+    if (lnv_node_get(ui, st->svg_slider, LNV_PROP_VALUE, &v) == LNV_OK && v.type == LNV_VALUE_FLOAT) gal_svg_zoom(st, v.u.f);
+}
+
+static void gal_build_svg_page(LnvGalleryState *st, LnvNode page)
+{
+    static const float sizes[4] = {16.0f, 20.0f, 24.0f, 32.0f};
+    static const struct {
+        const char *label;
+        LnvColor8 background, foreground;
+    } sides[2] = {{"on light", {250u, 250u, 252u, 255u}, {30u, 41u, 59u, 255u}}, {"on dark", {24u, 27u, 34u, 255u}, {226u, 232u, 240u, 255u}}};
+    LnvUi *ui = st->ui;
+    LnvDrawing *drawing = NULL;
+    LnvNode body = {0u}, row = {0u}, panel = {0u};
+    size_t i;
+
+    for (i = 0u; i < LNV_ARRAY_COUNT(g_gal_svg_icons); ++i) {
+        if (g_gal_svg_icons[i].make(st->ctx, &drawing) != LNV_OK) continue;
+        (void)lnv_ui_icon_register_drawing(ui, g_gal_svg_icons[i].name, drawing, 0u);
+        lnv_drawing_release(drawing);
+        drawing = NULL;
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "One set of icons at four sizes", &body));
+    for (i = 0u; i < LNV_ARRAY_COUNT(sizes); ++i) {
+        char label[16];
+        (void)snprintf(label, sizeof(label), "%.0f", (double)sizes[i]);
+        (void)lnv_node_append(ui, body, gal_make_svg_row(ui, label, sizes[i], 10.0f));
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "currentColor is the color of the text around it", &body));
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 10.0f);
+        (void)lnv_node_append(ui, row, gal_make_svg_button(ui, 9u, "Delete", LNV_PROP_VARIANT_SECONDARY, true));
+        (void)lnv_node_append(ui, row, gal_make_svg_button(ui, 5u, "Send", LNV_PROP_VARIANT_PRIMARY, true));
+        (void)lnv_node_append(ui, row, gal_make_svg_button(ui, 2u, "Download", LNV_PROP_VARIANT_SECONDARY, false));
+        (void)lnv_node_append(ui, body, row);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 10.0f);
+        (void)lnv_node_set_bool(ui, row, LNV_PROP_WRAP, true);
+        for (i = 0u; i < 2u; ++i) {
+            if (lnv_node_create(ui, LNV_WIDGET_PANEL, &panel) != LNV_OK) continue;
+            gal_set_bg(ui, panel, sides[i].background);
+            gal_set_border(ui, panel, lnv_color8(148u, 163u, 184u, 96u), 1.0f, 6.0f);
+            gal_set_padding(ui, panel, 10.0f, 8.0f, 10.0f, 8.0f);
+            (void)lnv_node_set_color(ui, panel, LNV_PROP_FOREGROUND, sides[i].foreground);
+            (void)lnv_node_append(ui, panel, gal_make_svg_row(ui, NULL, 20.0f, 8.0f));
+            (void)lnv_node_append(ui, row, panel);
+        }
+        (void)lnv_node_append(ui, body, row);
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "A picture with gradients, a clip and a mask: 1.7 KB, sharp at any size", &body));
+    if (st->svg_image.id == 0u && st->r2d != NULL && gal_picture_landscape(st->ctx, &drawing) == LNV_OK) {
+        (void)lnv_render2d_image_from_drawing(st->r2d, drawing, &st->svg_image);
+        lnv_drawing_release(drawing);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
+        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 12.0f);
+        if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &st->svg_slider) == LNV_OK) {
+            (void)lnv_node_set_length(ui, st->svg_slider, LNV_PROP_WIDTH, lnv_length_dp(260.0f));
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_MIN, 1.0f);
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_MAX, 16.0f);
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_STEP, 0.1f);
+            (void)lnv_node_set_float(ui, st->svg_slider, LNV_PROP_VALUE, 1.0f);
+            (void)lnv_node_set_string(ui, st->svg_slider, LNV_PROP_ACCESSIBLE_NAME, "Size of the picture");
+            (void)lnv_node_on(ui, st->svg_slider, LNV_UI_EVENT_CHANGE, 0u, gal_on_svg_slider_change, st, NULL);
+            (void)lnv_node_append(ui, row, st->svg_slider);
+        }
+        st->svg_readout = gal_make_text(ui, "", 12.0f);
+        (void)lnv_node_append(ui, row, st->svg_readout);
+        (void)lnv_node_append(ui, body, row);
+    }
+    if (lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &st->svg_view) == LNV_OK) {
+        (void)lnv_node_set_enum(ui, st->svg_view, LNV_PROP_SCROLL_X, LNV_PROP_SCROLL_X_AUTO);
+        (void)lnv_node_set_length(ui, st->svg_view, LNV_PROP_HEIGHT, lnv_length_dp(GAL_SVG_PICTURE_H));
+        if (lnv_node_create(ui, LNV_WIDGET_IMAGE, &st->svg_picture) == LNV_OK) {
+            LnvValue v;
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_IMAGE;
+            v.u.image = st->svg_image;
+            if (st->svg_image.id != 0u) (void)lnv_node_set(ui, st->svg_picture, LNV_PROP_SOURCE, &v);
+            (void)lnv_node_set_string(ui, st->svg_picture, LNV_PROP_ACCESSIBLE_NAME, "Mountains at a lake, evening");
+            (void)lnv_node_append(ui, st->svg_view, st->svg_picture);
+        }
+        (void)lnv_node_append(ui, body, st->svg_view);
+        gal_svg_zoom(st, 1.0f);
+    }
+}
+
+/* ---- A 3D scene in the UI (T6-VAL-01, RFC-0024) ----------------------------------------------- */
+
+#if defined(LNV_HAS_VIEWPORT3D)
+
+#define GAL_RING_PARTS 64u
+#define GAL_RING_SIDES 24u
+
+struct GalScene3D {
+    LnvRender3D *r3d;
+    LnvScene3D *scene;
+    LnvR3dEnv env;
+    LnvR3dMesh ring, box;
+    LnvR3dMaterial gold, blue, red;
+    LnvS3dClip spin;
+    bool spins;
+};
+
+static void gal_cleanup_3d(LnvGalleryState *st)
+{
+    struct GalScene3D *s = st->scene3d;
+    st->v3d_view.id = st->v3d_flat.id = st->v3d_spin.id = 0u;
+    if (s == NULL) return;
+    st->scene3d = NULL;
+    lnv_s3d_destroy(s->scene);
+    if (s->r3d != NULL) {
+        lnv_r3d_env_destroy(s->r3d, s->env);
+        lnv_r3d_material_destroy(s->r3d, s->gold);
+        lnv_r3d_material_destroy(s->r3d, s->blue);
+        lnv_r3d_material_destroy(s->r3d, s->red);
+        lnv_r3d_mesh_destroy(s->r3d, s->ring);
+        lnv_r3d_mesh_destroy(s->r3d, s->box);
+        lnv_r3d_destroy(s->r3d);
+    }
+    lnv_free(lnv_context_allocator(st->ctx), s, sizeof(*s), 16u);
+}
+
+static LnvResult gal_3d_ring(LnvRender3D *r3d, LnvR3dMesh *out)
+{
+    static LnvVec3 pos[(GAL_RING_PARTS + 1u) * (GAL_RING_SIDES + 1u)], nrm[(GAL_RING_PARTS + 1u) * (GAL_RING_SIDES + 1u)];
+    static uint16_t idx[GAL_RING_PARTS * GAL_RING_SIDES * 6u];
+    LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+    uint32_t i, k, n = 0u;
+    for (i = 0u; i <= GAL_RING_PARTS; ++i) {
+        const float a = 6.2831853f * (float)i / (float)GAL_RING_PARTS;
+        for (k = 0u; k <= GAL_RING_SIDES; ++k) {
+            const float b = 6.2831853f * (float)k / (float)GAL_RING_SIDES;
+            nrm[n] = lnv_vec3(cosf(b) * sinf(a), cosf(b) * cosf(a), sinf(b));
+            pos[n] = lnv_vec3(sinf(a) + nrm[n].x * 0.28f, cosf(a) + nrm[n].y * 0.28f, nrm[n].z * 0.28f);
+            n++;
+        }
+    }
+    for (i = 0u, n = 0u; i < GAL_RING_PARTS; ++i) {
+        for (k = 0u; k < GAL_RING_SIDES; ++k) {
+            const uint32_t a = i * (GAL_RING_SIDES + 1u) + k, b = a + GAL_RING_SIDES + 1u;
+            idx[n++] = (uint16_t)a; idx[n++] = (uint16_t)(b + 1u); idx[n++] = (uint16_t)b;
+            idx[n++] = (uint16_t)a; idx[n++] = (uint16_t)(a + 1u); idx[n++] = (uint16_t)(b + 1u);
+        }
+    }
+    md.positions = pos;
+    md.normals = nrm;
+    md.vertex_count = (uint32_t)LNV_ARRAY_COUNT(pos);
+    md.index_format = LNV_R3D_INDEX_UINT16;
+    md.indices = idx;
+    md.index_count = n;
+    md.flags = LNV_R3D_MESH_RETAIN_CPU_COPY;
+    return lnv_r3d_mesh_create(r3d, &md, out);
+}
+
+static LnvResult gal_3d_box(LnvRender3D *r3d, LnvR3dMesh *out)   /* from -1 to 1 */
+{
+    LnvVec3 pos[24], nrm[24];
+    uint16_t idx[36];
+    LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+    uint32_t f, c, n = 0u;
+    for (f = 0u; f < 6u; ++f) {
+        const uint32_t axis = f / 2u, u = (axis + 1u) % 3u, v = (axis + 2u) % 3u;
+        const float side = (f & 1u) != 0u ? -1.0f : 1.0f;
+        for (c = 0u; c < 4u; ++c) {
+            float p[3] = {0.0f, 0.0f, 0.0f};
+            p[axis] = side;
+            nrm[f * 4u + c] = lnv_vec3(p[0], p[1], p[2]);
+            p[u] = (c == 1u || c == 2u ? 1.0f : -1.0f) * side;
+            p[v] = c >= 2u ? 1.0f : -1.0f;
+            pos[f * 4u + c] = lnv_vec3(p[0], p[1], p[2]);
+        }
+        for (c = 1u; c < 3u; ++c) {
+            idx[n++] = (uint16_t)(f * 4u);
+            idx[n++] = (uint16_t)(f * 4u + c);
+            idx[n++] = (uint16_t)(f * 4u + c + 1u);
+        }
+    }
+    md.positions = pos;
+    md.normals = nrm;
+    md.vertex_count = 24u;
+    md.index_format = LNV_R3D_INDEX_UINT16;
+    md.indices = idx;
+    md.index_count = n;
+    md.flags = LNV_R3D_MESH_RETAIN_CPU_COPY;
+    return lnv_r3d_mesh_create(r3d, &md, out);
+}
+
+static LnvResult gal_3d_paint(LnvRender3D *r3d, float red, float green, float blue, float metallic, float roughness, LnvR3dMaterial *out)
+{
+    LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+    md.base_color_factor.r = red;
+    md.base_color_factor.g = green;
+    md.base_color_factor.b = blue;
+    md.metallic_factor = metallic;
+    md.roughness_factor = roughness;
+    return lnv_r3d_material_create(r3d, &md, out);
+}
+
+static LnvResult gal_3d_put(LnvScene3D *scene, LnvR3dMesh mesh, LnvR3dMaterial mat, LnvVec3 at, float size, LnvS3dNode *out)
+{
+    LnvS3dTransform t = lnv_s3d_transform_init();
+    LnvS3dNode n = {0u};
+    LnvResult r = lnv_s3d_node_create(scene, (LnvS3dNode){0u}, NULL, &n);
+    if (r != LNV_OK) return r;
+    t.translation = at;
+    t.scale = lnv_vec3(size, size, size);
+    r = lnv_s3d_node_set_mesh(scene, n, mesh, &mat, 1u);
+    if (r == LNV_OK) r = lnv_s3d_node_set_trs(scene, n, &t);
+    if (out != NULL) *out = n;
+    return r;
+}
+
+/* A golden ring, which turns if it is told to, with a box on each side. */
+static LnvResult gal_3d_make(LnvGalleryState *st)
+{
+    static const float times[3] = {0.0f, 2.0f, 4.0f};
+    static const float turns[12] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f};   /* half around, and all */
+    struct GalScene3D *s = (struct GalScene3D *)lnv_alloc(lnv_context_allocator(st->ctx), sizeof(*s), 16u);
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvR3dProceduralSkyDesc sky = lnv_r3d_procedural_sky_desc_init();
+    LnvS3dAnimChannelDesc ch;
+    LnvS3dClipDesc cd = lnv_s3d_clip_desc_init();
+    LnvS3dNode n = {0u}, ring = {0u};
+    LnvResult r;
+    if (s == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(s, 0, sizeof(*s));
+    st->scene3d = s;
+    r = lnv_r3d_create(st->opts.device, NULL, &s->r3d);
+    if (r == LNV_OK) r = lnv_s3d_create(s->r3d, NULL, &s->scene);
+    if (r == LNV_OK) r = gal_3d_ring(s->r3d, &s->ring);
+    if (r == LNV_OK) r = gal_3d_box(s->r3d, &s->box);
+    if (r == LNV_OK) r = gal_3d_paint(s->r3d, 1.0f, 0.72f, 0.30f, 1.0f, 0.25f, &s->gold);
+    if (r == LNV_OK) r = gal_3d_paint(s->r3d, 0.05f, 0.25f, 0.85f, 0.0f, 0.4f, &s->blue);
+    if (r == LNV_OK) r = gal_3d_paint(s->r3d, 0.85f, 0.08f, 0.10f, 0.0f, 0.4f, &s->red);
+    if (r == LNV_OK) r = gal_3d_put(s->scene, s->ring, s->gold, lnv_vec3(0.0f, 0.0f, 0.0f), 1.0f, &ring);
+    if (r == LNV_OK) r = gal_3d_put(s->scene, s->box, s->blue, lnv_vec3(-1.9f, -0.6f, 0.0f), 0.35f, NULL);
+    if (r == LNV_OK) r = gal_3d_put(s->scene, s->box, s->red, lnv_vec3(1.9f, -0.6f, 0.0f), 0.35f, NULL);
+    if (r == LNV_OK) r = lnv_s3d_node_create(s->scene, (LnvS3dNode){0u}, "sun", &n);
+    sun.direction = lnv_vec3(-0.45f, -0.8f, -0.4f);
+    sun.intensity = 3.0f;
+    sun.cast_shadows = true;
+    if (r == LNV_OK) r = lnv_s3d_node_set_light(s->scene, n, &sun);
+    sky.cubemap_size = 64u;
+    if (r == LNV_OK) r = lnv_r3d_env_create_procedural_sky(s->r3d, &sky, &s->env);
+    memset(&ch, 0, sizeof(ch));
+    ch.target_node = ring;
+    ch.path = LNV_S3D_ANIM_ROTATION;
+    ch.interpolation = LNV_S3D_INTERP_LINEAR;
+    ch.times_sec = times;
+    ch.values = turns;
+    ch.keyframe_count = 3u;
+    cd.name = "spin";
+    cd.channels = &ch;
+    cd.channel_count = 1u;
+    if (r == LNV_OK) r = lnv_s3d_clip_create(s->scene, &cd, &s->spin);
+    if (r != LNV_OK) gal_cleanup_3d(st);
+    return r;
+}
+
+static void gal_on_3d_spin(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    LnvS3dClipPlayDesc how = lnv_s3d_clip_play_desc_init();
+    struct GalScene3D *s = st->scene3d;
+    LNV_UNUSED(ev);
+    if (s == NULL) return;
+    how.clock = LNV_ANIM_CLOCK_UI;                                    /* the views take it along while they can be seen */
+    how.loop = true;
+    s->spins = !s->spins && lnv_s3d_clip_play(s->scene, s->spin, &how) == LNV_OK;
+    if (!s->spins) (void)lnv_s3d_clip_stop(s->scene, s->spin);
+    (void)lnv_node_set_string(ui, st->v3d_spin, LNV_PROP_TEXT, s->spins ? "Stop" : "Turn the ring");
+}
+
+static LnvNode gal_make_view3d(LnvGalleryState *st, const char *name, uint32_t controller, const LnvViewport3DConfig *look)
+{
+    LnvUi *ui = st->ui;
+    LnvNode view = {0u};
+    if (lnv_node_create(ui, LNV_WIDGET_VIEWPORT3D, &view) != LNV_OK) return view;
+    (void)lnv_node_set_string(ui, view, LNV_PROP_ACCESSIBLE_NAME, name);
+    (void)lnv_node_set_enum(ui, view, LNV_PROP_CONTROLLER, controller);
+    (void)lnv_node_set_length(ui, view, LNV_PROP_HEIGHT, lnv_length_dp(260.0f));
+    (void)lnv_viewport3d_set_config(ui, view, look);
+    (void)lnv_viewport3d_bind(ui, view, st->scene3d->scene, (LnvS3dNode){0u});
+    return view;
+}
+
+static void gal_build_3d_page(LnvGalleryState *st, LnvNode page)
+{
+    LnvUi *ui = st->ui;
+    LnvNode body = {0u}, stack = {0u};
+    LnvValue v;
+    LnvViewport3DConfig look = lnv_viewport3d_config_init();
+
+    if (st->opts.device == NULL || lnv_ui_register_widget_viewport3d(ui) != LNV_OK || gal_3d_make(st) != LNV_OK) {
+        (void)lnv_node_append(ui, page, gal_make_card(ui, "Viewport3D", &body));
+        (void)lnv_node_append(ui, body, gal_make_text(ui, "There is no GPU device for a 3D scene here.", 13.0f));
+        return;
+    }
+    look.env = st->scene3d->env;
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "Drag to turn it, with the right button to move it; wheel, + and - zoom; a double click goes back", &body));
+    if (lnv_node_create(ui, LNV_WIDGET_STACK, &stack) == LNV_OK) {
+        st->v3d_view = gal_make_view3d(st, "A golden ring between two boxes", LNV_PROP_CONTROLLER_ORBIT, &look);
+        gal_set_bg(ui, st->v3d_view, lnv_color8(28u, 31u, 38u, 255u));
+        gal_set_border(ui, st->v3d_view, lnv_color8(148u, 163u, 184u, 96u), 1.0f, 12.0f);
+        (void)lnv_node_append(ui, stack, st->v3d_view);
+        if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &st->v3d_spin) == LNV_OK) {
+            (void)lnv_node_set_string(ui, st->v3d_spin, LNV_PROP_TEXT, "Turn the ring");
+            (void)lnv_node_set_enum(ui, st->v3d_spin, LNV_PROP_H_ALIGN, LNV_PROP_H_ALIGN_END);
+            (void)lnv_node_set_enum(ui, st->v3d_spin, LNV_PROP_V_ALIGN, LNV_PROP_V_ALIGN_END);
+            memset(&v, 0, sizeof(v));
+            v.type = LNV_VALUE_THICKNESS;
+            v.u.thickness = lnv_thickness_all(12.0f);
+            (void)lnv_node_set(ui, st->v3d_spin, LNV_PROP_MARGIN, &v);
+            (void)lnv_node_on(ui, st->v3d_spin, LNV_UI_EVENT_CLICK, 0u, gal_on_3d_spin, st, NULL);
+            (void)lnv_node_append(ui, stack, st->v3d_spin);
+        }
+        (void)lnv_node_append(ui, body, stack);
+    }
+
+    (void)lnv_node_append(ui, page, gal_make_card(ui, "The same scene without a background, at 60 % opacity: drag to move it", &body));
+    if (lnv_node_create(ui, LNV_WIDGET_PANEL, &stack) == LNV_OK) {
+        gal_set_bg(ui, stack, lnv_color8(186u, 214u, 245u, 255u));
+        gal_set_border(ui, stack, lnv_color8(148u, 163u, 184u, 96u), 1.0f, 12.0f);
+        st->v3d_flat = gal_make_view3d(st, "The same scene, half transparent", LNV_PROP_CONTROLLER_PAN_ZOOM, &look);
+        (void)lnv_node_set_float(ui, st->v3d_flat, LNV_PROP_OPACITY, 0.6f);
+        (void)lnv_node_append(ui, stack, st->v3d_flat);
+        (void)lnv_node_append(ui, body, stack);
+    }
+}
+
+#else
+
+static void gal_cleanup_3d(LnvGalleryState *st) { st->scene3d = NULL; }
+
+static void gal_build_3d_page(LnvGalleryState *st, LnvNode page)
+{
+    LnvNode body = {0u};
+    (void)lnv_node_append(st->ui, page, gal_make_card(st->ui, "Viewport3D", &body));
+    (void)lnv_node_append(st->ui, body, gal_make_text(st->ui, "This build has no 3D (LNV_ENABLE_VIEWPORT3D).", 13.0f));
+}
+
+#endif
 
 static void gal_sync_toolbar_variants(LnvGalleryState *st)
 {
@@ -2593,6 +3435,9 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     st->range_progress.id = 0u;
     st->range_readout.id = 0u;
     st->input_primary_tf.id = 0u;
+    st->color_state_text.id = 0u;
+    st->svg_view.id = st->svg_picture.id = st->svg_slider.id = st->svg_readout.id = 0u;
+    gal_cleanup_3d(st);
 
     r = lnv_node_create(st->ui, LNV_WIDGET_COLUMN, &container);
     if (r != LNV_OK) return r;
@@ -2615,6 +3460,9 @@ LnvResult lnv_gallery_select_page(LnvGalleryState *st, LnvGalleryPageId page)
     case LNV_GAL_PAGE_PRO_WIDGETS: gal_build_pro_widgets_page(st, container); break;
     case LNV_GAL_PAGE_WORKBENCH: gal_build_workbench_page(st, container); break;
     case LNV_GAL_PAGE_MOTION: gal_build_motion_page(st, container); break;
+    case LNV_GAL_PAGE_COLOR: gal_build_color_page(st, container); break;
+    case LNV_GAL_PAGE_SVG: gal_build_svg_page(st, container); break;
+    case LNV_GAL_PAGE_3D: gal_build_3d_page(st, container); break;
     default: break;
     }
 
@@ -2938,6 +3786,11 @@ void lnv_gallery_fini(LnvGalleryState *st)
     if (st->ui != NULL && st->ext_list_view.id != 0u) {
         (void)lnv_list_view_set_model(st->ui, st->ext_list_view, NULL);
         st->ext_list_view.id = 0u;
+    }
+    gal_cleanup_3d(st);
+    if (st->r2d != NULL && st->svg_image.id != 0u) {
+        lnv_render2d_image_destroy(st->r2d, st->svg_image);
+        st->svg_image.id = 0u;
     }
     if (st->owns_sample_image && st->r2d != NULL && st->sample_image.id != 0u) {
         lnv_render2d_image_destroy(st->r2d, st->sample_image);

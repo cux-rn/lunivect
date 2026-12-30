@@ -159,7 +159,7 @@ static bool sf_init(SfFx *f, LnvGpuBackend backend, LnvGpuFormat fmt)
 
 typedef void (*SfDraw)(LnvCanvas *c, void *user);
 
-static LnvResult sf_render(SfFx *f, float scale, LnvColor8 clear, SfDraw draw, void *user)
+LNV_INLINE LnvResult sf_render(SfFx *f, float scale, LnvColor8 clear, SfDraw draw, void *user)
 {
     LnvRender2DTarget t;
     LnvCanvas *c = NULL;
@@ -247,6 +247,21 @@ static inline int sf_failure_step(LnvGpuBackend backend, int few)
 }
 
 static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { (void)sf_expect_near(f, want, what, 0); }
+
+/* For shapes that come from what is kept of them (kept.c) in one of the two pictures: they are the same up to one level. A few components
+ * (of 76800) may be two away: where a line crosses itself, triangles are drawn over each other, and each time the pixel is rounded to 8
+ * bits; what is in the atlas is rounded once, and drawn once. How many depends on the processor or the graphics card: up to 9 so far. */
+static inline void sf_expect_kept(const SfFx *f, const unsigned char *want, const char *what)
+{
+    int x, y, far = 0;
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W * 4; ++x) {
+            const size_t at = (size_t)y * SF_PITCH + (size_t)x;
+            far += abs((int)want[at] - (int)f->px[at]) == 2;
+        }
+    }
+    (void)sf_expect_near(f, want, what, far <= 16 ? 2 : 1);
+}
 
 static inline const unsigned char *sf_at(const SfFx *f, int x, int y) { return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u; }
 

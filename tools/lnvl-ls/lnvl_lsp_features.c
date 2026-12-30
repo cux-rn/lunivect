@@ -63,7 +63,7 @@ static const char *const k_structural_types_[] = {
 };
 
 static const char *const k_common_fields_[] = {
-    "id", "class", "when", "dataContext", "style", "uses", "model"
+    "id", "class", "when", "dataContext", "style", "machine", "uses", "model"
 };
 
 static bool is_ident_char_(unsigned char c)
@@ -556,38 +556,6 @@ static int hex_val_(char c)
     return -1;
 }
 
-static bool parse_color_literal_(const char *s, uint32_t len, double rgba[4])
-{
-    if (len >= 4u && s[0] == '#') {
-        if (len == 4u || len == 5u) {
-            int r = hex_val_(s[1]), g = hex_val_(s[2]), b = hex_val_(s[3]);
-            int a = (len == 5u) ? hex_val_(s[4]) : 15;
-            if (r < 0 || g < 0 || b < 0 || a < 0) return false;
-            rgba[0] = (double)(r * 17) / 255.0;
-            rgba[1] = (double)(g * 17) / 255.0;
-            rgba[2] = (double)(b * 17) / 255.0;
-            rgba[3] = (double)(a * 17) / 255.0;
-            return true;
-        }
-        if (len == 7u || len == 9u) {
-            int r1 = hex_val_(s[1]), r2 = hex_val_(s[2]);
-            int g1 = hex_val_(s[3]), g2 = hex_val_(s[4]);
-            int b1 = hex_val_(s[5]), b2 = hex_val_(s[6]);
-            int a1 = (len == 9u) ? hex_val_(s[7]) : 15;
-            int a2 = (len == 9u) ? hex_val_(s[8]) : 15;
-            if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0 || a1 < 0 || a2 < 0) {
-                return false;
-            }
-            rgba[0] = (double)((r1 << 4) | r2) / 255.0;
-            rgba[1] = (double)((g1 << 4) | g2) / 255.0;
-            rgba[2] = (double)((b1 << 4) | b2) / 255.0;
-            rgba[3] = (double)((a1 << 4) | a2) / 255.0;
-            return true;
-        }
-    }
-    return false;
-}
-
 typedef struct ColorWalkCtx_ {
     const LnvlLspServer *srv;
     const LnvlLspDoc_   *doc;
@@ -605,9 +573,9 @@ static void color_walk_(ColorWalkCtx_ *ctx, const LnvlGreenNode *g, uint32_t off
     if (g->kind == LNVL_CST_TOKEN && g->token_kind == LNVL_TOK_STRING && g->token_text != NULL) {
         const char *in = NULL;
         uint32_t ilen = 0u, ioff = 0u;
-        double rgba[4];
+        uint8_t rgba[4];
         LnvlStr raw = { g->token_text, g->text_len };
-        if (strip_simple_quotes_(raw, off, &in, &ilen, &ioff) && parse_color_literal_(in, ilen, rgba)) {
+        if (strip_simple_quotes_(raw, off, &in, &ilen, &ioff) && lnvl_sema_color(in, ilen, rgba)) {
             LnvlLspPos sp = lnvl_line_index_offset_to_pos(&ctx->doc->line_index, ctx->doc->text,
                                                           ctx->doc->text_len, ctx->srv->pos_encoding, ioff);
             LnvlLspPos ep = lnvl_line_index_offset_to_pos(&ctx->doc->line_index, ctx->doc->text,
@@ -618,7 +586,7 @@ static void color_walk_(ColorWalkCtx_ *ctx, const LnvlGreenNode *g, uint32_t off
             if (ctx->err == LNV_OK) {
                 ctx->err = lnv_strbuf_appendf(ctx->buf,
                     ",\"color\":{\"red\":%.6g,\"green\":%.6g,\"blue\":%.6g,\"alpha\":%.6g}}",
-                    rgba[0], rgba[1], rgba[2], rgba[3]);
+                    (double)rgba[0] / 255.0, (double)rgba[1] / 255.0, (double)rgba[2] / 255.0, (double)rgba[3] / 255.0);
             }
             ctx->emitted++;
         }
@@ -675,6 +643,38 @@ static unsigned clamp_u8_(double x)
     return (unsigned)v;
 }
 
+/* One entry of the answer to textDocument/colorPresentation. What the file has there may hold tabs. */
+static LnvResult append_color_text_(LnvStrBuf *b, bool first, const char *text, uint32_t len, const LnvlLspRange *rng)
+{
+    LnvResult r = lnv_strbuf_append_cstr(b, first ? "{\"label\":" : ",{\"label\":");
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(b, text, len);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, ",\"textEdit\":{\"range\":");
+    if (r == LNV_OK) r = lnvl_lsp_append_range_json_(b, rng->start, rng->end);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, ",\"newText\":");
+    if (r == LNV_OK) r = lnvl_lsp_append_text_json_(b, text, len);
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(b, "}}");
+    return r;
+}
+
+/* The color that is written at `rng` now if it is not a "#...", else NULL. */
+static const char *css_color_at_(LnvlLspServer *srv, const LnvJsonValue *params, const LnvlLspRange *rng, uint32_t *out_len,
+                                 uint8_t out_rgba[4])
+{
+    const char *uri = NULL;
+    uint32_t uri_len = 0u, a, b;
+    const LnvlLspDoc_ *doc;
+    if (!lnvl_lsp_get_text_(lnv_json_find(lnv_json_find(params, "textDocument"), "uri"), &uri, &uri_len)) return NULL;
+    doc = lnvl_lsp_find_doc_(srv, uri, uri_len, NULL);
+    if (doc == NULL || doc->text == NULL) return NULL;
+    a = lnvl_line_index_pos_to_offset(&doc->line_index, doc->text, doc->text_len, srv->pos_encoding, rng->start);
+    b = lnvl_line_index_pos_to_offset(&doc->line_index, doc->text, doc->text_len, srv->pos_encoding, rng->end);
+    if (a >= b || b > doc->text_len || b - a > 128u || doc->text[a] == '#' || !lnvl_sema_color(doc->text + a, b - a, out_rgba)) {
+        return NULL;
+    }
+    *out_len = b - a;
+    return doc->text + a;
+}
+
 LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonValue *id,
                                               const LnvJsonValue *params, LnvlRpcWriter *out)
 {
@@ -684,6 +684,9 @@ LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonV
     LnvlLspRange rng;
     unsigned ur, ug, ub, ua;
     char hex6[16], hex8[16];
+    const char *css;
+    uint32_t css_len = 0u;
+    uint8_t now[4] = {0u, 0u, 0u, 0u};
     LnvStrBuf b;
     LnvResult r;
 
@@ -704,16 +707,24 @@ LnvResult lnvl_lsp_handle_color_presentation_(LnvlLspServer *srv, const LnvJsonV
 
     lnv_strbuf_init(&b, srv->alloc);
     r = lnv_strbuf_append_char(&b, '[');
-    if (r == LNV_OK && ua == 255u) {
-        r = lnv_strbuf_appendf(&b, "{\"label\":\"%s\",\"textEdit\":{\"range\":", hex6);
-        if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, rng.start, rng.end);
-        if (r == LNV_OK) r = lnv_strbuf_appendf(&b, ",\"newText\":\"%s\"}},", hex6);
+    css = css_color_at_(srv, params, &rng, &css_len, now);
+    if (css != NULL && now[0] == ur && now[1] == ug && now[2] == ub && now[3] == ua) {
+        /* Still the color that is there: what is written says it better than "#..." could. */
+        if (r == LNV_OK) r = append_color_text_(&b, true, css, css_len, &rng);
+    } else {
+        css = NULL;
     }
-    if (r == LNV_OK) {
-        r = lnv_strbuf_appendf(&b, "{\"label\":\"%s\",\"textEdit\":{\"range\":", hex8);
-        if (r == LNV_OK) r = lnvl_lsp_append_range_json_(&b, rng.start, rng.end);
-        if (r == LNV_OK) r = lnv_strbuf_appendf(&b, ",\"newText\":\"%s\"}}]", hex8);
+    if (r == LNV_OK && ua == 255u) r = append_color_text_(&b, css == NULL, hex6, 7u, &rng);
+    if (r == LNV_OK) r = append_color_text_(&b, css == NULL && ua != 255u, hex8, 9u, &rng);
+    if (css == NULL && r == LNV_OK) {   /* the same color to go on from, with more or less chroma */
+        char lch[96];
+        LnvOklch o = lnv_color_to_oklch(lnv_color8((uint8_t)ur, (uint8_t)ug, (uint8_t)ub, (uint8_t)ua));
+        int n = ua == 255u ? snprintf(lch, sizeof(lch), "oklch(%.4f %.4f %.2f)", (double)o.L, (double)o.C, (double)o.h_deg)
+                           : snprintf(lch, sizeof(lch), "oklch(%.4f %.4f %.2f / %.3f)", (double)o.L, (double)o.C,
+                                      (double)o.h_deg, (double)o.alpha);
+        if (n > 0 && n < (int)sizeof(lch)) r = append_color_text_(&b, false, lch, (uint32_t)n, &rng);
     }
+    if (r == LNV_OK) r = lnv_strbuf_append_char(&b, ']');
     if (r == LNV_OK) r = lnvl_lsp_send_result_raw_(srv, out, id, lnv_strbuf_cstr(&b), b.len);
     lnv_strbuf_destroy(&b);
     return r;
@@ -783,8 +794,10 @@ static void collect_component_params_(LnvlRedNode node_red, LocalSymList_ *out_p
 /* Inside of the list of a Shadows or Filters value? The tokens before the cursor tell, whatever the parser makes of a
  * line that is not finished: which braces are open, and which key each of them is the value of. */
 typedef struct BraceFrame_ {
+    uint32_t off;         /* where the brace is */
     LnvlStr key;          /* the brace is the value of this key; empty: an item of a list, or a node */
     LnvlStr last;         /* the key that is being given a value in here, or the last word */
+    uint32_t last_off;
     LnvlStr type;         /* what `type` has been set to, with its quotes */
     bool    in_value;     /* after `=` */
 } BraceFrame_;
@@ -792,6 +805,8 @@ typedef struct BraceFrame_ {
 typedef struct BraceScan_ {
     uint32_t    end;      /* look at the tokens that start before this */
     uint32_t    depth;    /* open braces; those beyond the array are only counted */
+    LocalSymList_ *states; /* gets the names in the `states` of the machine whose brace is at machine_off; NULL: not asked for */
+    uint32_t    machine_off;
     BraceFrame_ frames[LNVL_MAX_NESTING_DEPTH];
 } BraceScan_;
 
@@ -822,6 +837,7 @@ static bool brace_scan_(BraceScan_ *bs, const LnvlGreenNode *g, uint32_t off, ui
         if (bs->depth < LNVL_MAX_NESTING_DEPTH) {
             BraceFrame_ *in = &bs->frames[bs->depth];
             memset(in, 0, sizeof(*in));
+            in->off = off;
             if (f != NULL && f->in_value) in->key = f->last;
         }
         bs->depth++;
@@ -830,7 +846,14 @@ static bool brace_scan_(BraceScan_ *bs, const LnvlGreenNode *g, uint32_t off, ui
         if (bs->depth > 0u) bs->depth--;
         break;
     case LNVL_TOK_EQ:
-        if (f != NULL) f->in_value = true;
+        if (f == NULL) break;
+        f->in_value = true;
+        if (bs->states != NULL && bs->depth >= 2u && str_is_(f->key, "states") && str_is_(f[-1].key, "machine") && f[-1].off == bs->machine_off) {
+            const char *name = f->last.data;
+            uint32_t len = f->last.len, at = f->last_off;
+            (void)strip_simple_quotes_(f->last, f->last_off, &name, &len, &at);
+            if (len > 0u) local_sym_push_(bs->states, name, len, at, 0u);
+        }
         break;
     case LNVL_TOK_COMMA:
     case LNVL_TOK_SEMI:
@@ -841,13 +864,23 @@ static bool brace_scan_(BraceScan_ *bs, const LnvlGreenNode *g, uint32_t off, ui
         break;
     case LNVL_TOK_IDENT:
     case LNVL_TOK_STRING:   /* a value, or a key in brackets */
-        if (f != NULL && !f->in_value) f->last = text;
-        else if (f != NULL && str_is_(f->last, "type")) f->type = text;
+        if (f != NULL && !f->in_value) {
+            f->last = text;
+            f->last_off = off;
+        } else if (f != NULL && str_is_(f->last, "type")) f->type = text;
         break;
     default:
         break;
     }
     return true;
+}
+
+static void braces_before_(const LnvlLspDoc_ *doc, uint32_t end, BraceScan_ *bs)
+{
+    bs->end = end;
+    bs->depth = 0u;
+    bs->states = NULL;
+    (void)brace_scan_(bs, lnvl_cst_red_root(doc->cst).green, 0u, 0u);
 }
 
 /* `*out_done`: the cursor is in such a list, and what fits there has been appended, if anything does. */
@@ -864,9 +897,7 @@ static LnvResult complete_effect_(const LnvlSchemaTable *sc, const LnvlLspDoc_ *
     LnvResult r = LNV_OK;
 
     *out_done = false;
-    bs.end = end;
-    bs.depth = 0u;
-    (void)brace_scan_(&bs, lnvl_cst_red_root(doc->cst).green, 0u, 0u);
+    braces_before_(doc, end, &bs);
     if (bs.depth == 0u || bs.depth > LNVL_MAX_NESTING_DEPTH) return LNV_OK;
     for (at = 0u; at < bs.depth && vtype == LNVL_VTYPE_NONE; at++) {
         const char *key = bs.frames[at].key.data;
@@ -874,8 +905,14 @@ static LnvResult complete_effect_(const LnvlSchemaTable *sc, const LnvlLspDoc_ *
         const LnvlSchemaToken *tok;
         if (klen == 0u) continue;
         if (strip_simple_quotes_(bs.frames[at].key, 0u, &key, &klen, &dummy)) {
+            const char *dot = (const char *)memchr(key, '.', klen);
             tok = find_schema_token_(sc, key, klen);
-            if (tok != NULL) vtype = tok->value_type;
+            if (tok != NULL) {
+                vtype = tok->value_type;
+            } else if (dot != NULL) { /* "panel.boxShadow" in a state machine */
+                const LnvlSchemaProp *p = find_schema_prop_for_widget_(sc, NULL, dot + 1, klen - (uint32_t)(dot + 1 - key));
+                if (p != NULL) vtype = p->value_type;
+            }
         } else {
             const LnvlSchemaProp *p = find_schema_prop_for_widget_(sc, NULL, bs.frames[at].key.data, bs.frames[at].key.len);
             if (p != NULL) vtype = p->value_type;
@@ -923,6 +960,221 @@ static LnvResult complete_effect_(const LnvlSchemaTable *sc, const LnvlLspDoc_ *
     return r;
 }
 
+/* ==== State machines (RFC-0058 §7) =========================================================== */
+
+/* The frame of the `machine = {` that is open there; false: there is none. */
+static bool in_machine_(const LnvlLspDoc_ *doc, uint32_t end, BraceScan_ *bs, uint32_t *out_at)
+{
+    uint32_t i;
+    braces_before_(doc, end, bs);
+    if (bs->depth == 0u || bs->depth > LNVL_MAX_NESTING_DEPTH) return false;
+    for (i = bs->depth; i > 0u; --i) {
+        if (!str_is_(bs->frames[i - 1u].key, "machine")) continue;
+        *out_at = i - 1u;
+        return true;
+    }
+    return false;
+}
+
+static void states_of_machine_(const LnvlLspDoc_ *doc, uint32_t machine_off, LocalSymList_ *out)
+{
+    BraceScan_ bs;
+    bs.end = UINT32_MAX;
+    bs.depth = 0u;
+    bs.states = out;
+    bs.machine_off = machine_off;
+    (void)brace_scan_(&bs, lnvl_cst_red_root(doc->cst).green, 0u, 0u);
+}
+
+/* What is written there is the name of a state. */
+static bool names_a_state_(const BraceScan_ *bs, uint32_t at)
+{
+    const BraceFrame_ *top = &bs->frames[bs->depth - 1u];
+    const uint32_t deep = bs->depth - 1u - at;
+    if (deep == 0u) return top->in_value && str_is_(top->last, "initial");
+    if (!str_is_(bs->frames[at + 1u].key, "transitions")) return false;
+    if (deep == 2u) return top->in_value && (str_is_(top->last, "from") || str_is_(top->last, "to"));
+    return deep == 3u && str_is_(top->key, "from");
+}
+
+static LnvlStr type_of_node_(LnvlNodeView n, uint32_t index, uint32_t depth)
+{
+    LnvlStr type = { NULL, 0u };
+    uint32_t i, count;
+    if (lnvl_node_is_null(n) || depth > LNVL_MAX_NESTING_DEPTH) return type;
+    if (n.index == index) return lnvl_node_type_name(n);
+    count = lnvl_node_child_count(n);
+    for (i = 0u; i < count && type.data == NULL; ++i) type = type_of_node_(lnvl_node_child(n, i), index, depth + 1u);
+    return type;
+}
+
+static LnvResult offer_(LnvStrBuf *b, uint32_t *emitted, const char *const *names, int kind, const char *detail, const char *pref, uint32_t pref_len)
+{
+    LnvResult r = LNV_OK;
+    for (; *names != NULL && r == LNV_OK; ++names) {
+        if (ascii_starts_with_ci_(*names, pref, pref_len)) r = append_comp_item_(b, emitted, *names, kind, detail, NULL);
+    }
+    return r;
+}
+
+/* "id.", and after the dot what the node has that a state can write. */
+static LnvResult offer_targets_(const LnvlSchemaTable *sc, LnvlNodeView node, const LocalSymList_ *ids, bool only_moving, bool quoted, const char *pref,
+                                uint32_t pref_len, LnvStrBuf *b, uint32_t *emitted)
+{
+    const char *dot = (const char *)memchr(pref, '.', pref_len);
+    char name[160], insert[176];
+    LnvResult r = LNV_OK;
+    uint32_t i;
+    for (i = 0u; i <= ids->count && r == LNV_OK; ++i) {
+        const bool self = i == ids->count;
+        const char *id = self ? "self" : ids->items[i].name;
+        const uint32_t len = self ? 4u : ids->items[i].name_len;
+        const LnvlStr type = self ? lnvl_node_type_name(node) : type_of_node_(node, ids->items[i].node_idx, 0u);
+        const LnvlSchemaWidget *w = find_schema_widget_(sc, type.data, type.len);
+        uint32_t k;
+        if (len > 80u || (!self && ids->items[i].node_idx == node.index)) continue;
+        if (dot == NULL) {
+            (void)snprintf(name, sizeof(name), "%.*s.", (int)len, id);
+            (void)snprintf(insert, sizeof(insert), quoted ? "%s" : "[\"%s\"]", name);
+            if (ascii_starts_with_ci_(name, pref, pref_len)) r = append_comp_item_(b, emitted, name, 6, self ? "the node itself" : "node", insert);
+            continue;
+        }
+        if ((uint32_t)(dot - pref) != len || memcmp(pref, id, len) != 0) continue;
+        for (k = 0u; k < sc->prop_count && r == LNV_OK; ++k) {
+            const LnvlSchemaProp *p = &sc->props[k];
+            const size_t n = strlen(p->name);
+            if ((p->flags & (LNVL_PROP_FLAG_ATTACHED | LNVL_PROP_FLAG_C_ONLY)) != 0u || (only_moving && (p->flags & LNVL_PROP_FLAG_ANIMATABLE) == 0u)) continue;
+            if (w == NULL ? find_schema_prop_in_chain_(sc, &sc->widgets[0], p->name, n) != p && find_schema_prop_for_all_(sc, p->name, n) != p
+                          : find_schema_prop_for_widget_(sc, w, p->name, n) != p) continue; /* a component can have any widget at its root */
+            if (lnvl_sema_is_the_users_(sc, w != NULL ? (int32_t)(w - sc->widgets) : -1, p->name)) continue;
+            (void)snprintf(name, sizeof(name), "%.*s.%s", (int)len, id, p->name);
+            (void)snprintf(insert, sizeof(insert), "[\"%s\"]", name);
+            if (ascii_starts_with_ci_(name, pref, pref_len)) r = append_comp_item_(b, emitted, name, 10, lnvl_vtype_name(p->value_type), quoted ? NULL : insert);
+        }
+    }
+    return r;
+}
+
+/* `*out_done`: the cursor is in a state machine, and what fits there has been appended. `node`: has the machine. */
+static LnvResult complete_machine_(const LnvAllocator *alloc, const LnvlSchemaTable *sc, const LnvlLspDoc_ *doc, LnvlRedNode node, uint32_t end,
+                                   uint32_t pref_start, uint32_t pref_len, LnvStrBuf *b, uint32_t *emitted, bool *out_done)
+{
+    static const char *const MACHINE[] = { "initial", "states", "transitions", "timing", NULL };
+    static const char *const STATE[] = { "onEnter", "onLeave", "play", NULL };
+    static const char *const PLAY[] = { "duration", "easing", "delay", "times", "loop", "essential", NULL };
+    static const char *const GO[] = { "from", "to", "when", "on", "is", "after", "duration", "easing", "delay", "spring", NULL };
+    static const char *const TIMING[] = { "duration", "easing", "delay", "spring", NULL };
+    static const char *const SPRING[] = { "ratio", "stiffness", NULL };
+    static const char *const EASINGS[] = { "standard", "linear", "ease", "easeIn", "easeOut", "easeInOut", "emphasized", "decelerate", "accelerate", NULL };
+    static const char *const IS[] = { "hover", "pressed", "focused", "focusVisible", "disabled", "checked", "selected", "invalid", "dropTarget", "dragged", NULL };
+    static const char *const PLAYED[] = { "played", NULL };
+    static const char *const BOOLS[] = { "true", "false", NULL };
+    static const char *const GIVEN[] = { "bind", "param", NULL };
+    static const char *const VALUES[] = { "bind", "param", "theme", "tr", NULL };
+    static const char *const COMMAND[] = { "cmd", NULL };
+    const char *pref = doc->text + pref_start, *const *keys = NULL;
+    const bool quoted = pref_start > 0u && (doc->text[pref_start - 1u] == '"' || doc->text[pref_start - 1u] == '\'');
+    const BraceFrame_ *top;
+    BraceScan_ bs;
+    LocalSymList_ syms;
+    uint32_t at = 0u, deep, i;
+    bool targets = false, moving = false;
+    LnvResult r = LNV_OK;
+    *out_done = in_machine_(doc, end, &bs, &at);
+    if (!*out_done) return LNV_OK;
+    top = &bs.frames[bs.depth - 1u];
+    deep = bs.depth - 1u - at;
+    memset(&syms, 0, sizeof(syms));
+    syms.alloc = alloc;
+    if (names_a_state_(&bs, at)) {
+        states_of_machine_(doc, bs.frames[at].off, &syms);
+        for (i = 0u; i < syms.count && r == LNV_OK; ++i) {
+            char name[132];
+            (void)snprintf(name, sizeof(name), "%.*s", (int)(syms.items[i].name_len < 128u ? syms.items[i].name_len : 128u), syms.items[i].name);
+            if (ascii_starts_with_ci_(name, pref, pref_len)) r = append_comp_item_(b, emitted, name, 20, "State", NULL);
+        }
+        local_sym_list_destroy_(&syms);
+        return r;
+    }
+    if (deep == 0u) keys = MACHINE;
+    else if (str_is_(top->key, "spring")) keys = SPRING;
+    else if (str_is_(bs.frames[at + 1u].key, "states")) {
+        if (deep == 2u) keys = STATE;
+        else if (deep == 4u && str_is_(bs.frames[at + 3u].key, "play")) { keys = PLAY; moving = true; }
+        targets = keys != NULL;
+    } else if (str_is_(bs.frames[at + 1u].key, "transitions")) {
+        if (deep == 2u) { keys = GO; targets = true; }
+        else if (deep == 3u && top->key.len > 0u && !is_ident_char_((unsigned char)top->key.data[0])) keys = TIMING;
+    } else if (str_is_(bs.frames[at + 1u].key, "timing")) {
+        if (deep == 1u) { keys = TIMING; targets = true; }
+        else if (deep == 2u && top->key.len > 0u && !is_ident_char_((unsigned char)top->key.data[0])) keys = TIMING;
+    }
+    if (keys == NULL) return LNV_OK;
+    if (top->in_value) {
+        const LnvlStr key = top->last;
+        const char *name = NULL;
+        uint32_t len = 0u, off = 0u;
+        if (str_is_(key, "easing")) return offer_(b, emitted, EASINGS, 20, "Easing", pref, pref_len);
+        if (str_is_(key, "after")) return offer_(b, emitted, PLAYED, 20, "when the keyframes are over", pref, pref_len);
+        if (str_is_(key, "loop") || str_is_(key, "essential")) return offer_(b, emitted, BOOLS, 14, "Bool", pref, pref_len);
+        if (str_is_(key, "when")) return offer_(b, emitted, GIVEN, 3, "Bool", pref, pref_len);
+        if (str_is_(key, "is")) return offer_(b, emitted, IS, 20, "State of the node", pref, pref_len);
+        if (str_is_(key, "onEnter") || str_is_(key, "onLeave")) return quoted ? LNV_OK : offer_(b, emitted, COMMAND, 3, "Command", pref, pref_len);
+        if (keys == STATE && strip_simple_quotes_(key, 0u, &name, &len, &off)) {
+            const char *dot = (const char *)memchr(name, '.', len);
+            const LnvlSchemaProp *p = dot != NULL ? find_schema_prop_for_widget_(sc, NULL, dot + 1, len - (uint32_t)(dot + 1 - name)) : NULL;
+            for (i = 0u; p != NULL && p->enum_names != NULL && i < p->enum_count && r == LNV_OK; ++i) {
+                if (ascii_starts_with_ci_(p->enum_names[i], pref, pref_len)) r = append_comp_item_(b, emitted, p->enum_names[i], 20, p->name, NULL);
+            }
+            if (r == LNV_OK && p != NULL && p->value_type == LNVL_VTYPE_BOOL) r = offer_(b, emitted, BOOLS, 14, "Bool", pref, pref_len);
+            if (r == LNV_OK && !quoted) r = offer_(b, emitted, VALUES, 3, NULL, pref, pref_len);
+        }
+        return r;
+    }
+    if (!quoted) r = offer_(b, emitted, keys, 10, "State machine", pref, pref_len);
+    if (targets && r == LNV_OK && !lnvl_red_is_null(node)) {
+        const LnvlNodeView mine = lnvl_red_as_node(node);
+        collect_local_syms_rec_(mine, 0u, NULL, &syms, NULL);
+        r = offer_targets_(sc, mine, &syms, moving, quoted, pref, pref_len, b, emitted);
+        local_sym_list_destroy_(&syms);
+    }
+    return r;
+}
+
+/* The state or the node that a string in a state machine names. False: none, or it is no such string. */
+static bool machine_name_at_(const LnvAllocator *alloc, const LnvlLspDoc_ *doc, LnvlRedNode leaf, bool *out_is_id, LnvlStr *out_name, uint32_t *out_name_off,
+                             uint32_t *out_def)
+{
+    const uint32_t off = lnvl_red_range(leaf).offset;
+    const char *in = NULL, *dot;
+    LocalSymList_ syms;
+    BraceScan_ bs;
+    uint32_t at = 0u, len = 0u, i;
+    bool found = false;
+    if (leaf.green->token_kind != LNVL_TOK_STRING || !in_machine_(doc, off, &bs, &at)) return false;
+    if (!strip_simple_quotes_(lnvl_red_text(leaf), off, &in, &len, out_name_off)) return false;
+    memset(&syms, 0, sizeof(syms));
+    syms.alloc = alloc;
+    *out_is_id = !names_a_state_(&bs, at);
+    if (*out_is_id) {
+        const LnvlRedNode node = find_ancestor_kind_(leaf, LNVL_CST_NODE);
+        dot = (const char *)memchr(in, '.', len);
+        if (bs.frames[bs.depth - 1u].in_value || dot == NULL || lnvl_red_is_null(node)) return false;
+        len = (uint32_t)(dot - in);
+        collect_local_syms_rec_(lnvl_red_as_node(node), 0u, NULL, &syms, NULL);
+    } else {
+        states_of_machine_(doc, bs.frames[at].off, &syms);
+    }
+    for (i = 0u; i < syms.count && !found; ++i) {
+        found = syms.items[i].name_len == len && memcmp(syms.items[i].name, in, len) == 0;
+        if (found) *out_def = syms.items[i].name_off;
+    }
+    out_name->data = in;
+    out_name->len = len;
+    local_sym_list_destroy_(&syms);
+    return found;
+}
+
 LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id,
                                       const LnvJsonValue *params, LnvlRpcWriter *out)
 {
@@ -939,7 +1191,7 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id
     LocalSymList_ local_comps, local_tokens, comp_params;
     LnvStrBuf b;
     uint32_t emitted = 0u;
-    bool in_effect = false;
+    bool in_effect = false, in_machine = false;
     LnvResult r = LNV_OK;
 
     if (!lnvl_lsp_get_text_(lnv_json_find(td, "uri"), &uri, &uri_len) || uri_len == 0u
@@ -994,7 +1246,10 @@ LnvResult lnvl_lsp_handle_completion_(LnvlLspServer *srv, const LnvJsonValue *id
 
     /* Before the others: right after a brace they would offer widgets. */
     if (r == LNV_OK) r = complete_effect_(sc, doc, scan, pref, pref_len, &b, &emitted, &in_effect);
-    if (in_effect) {
+    if (r == LNV_OK && !in_effect && (lnvl_red_is_null(intr_anc) || intr_anc.green == NULL)) {
+        r = complete_machine_(srv->alloc, sc, doc, node_anc, scan, pref_start, pref_len, &b, &emitted, &in_machine);
+    }
+    if (in_effect || in_machine) {
         /* done */
     }
     /* Context A: inside theme("...") */
@@ -1483,8 +1738,22 @@ LnvResult lnvl_lsp_handle_definition_(LnvlLspServer *srv, const LnvJsonValue *id
     field_anc = find_ancestor_kind_(leaf, LNVL_CST_FIELD);
     intr_anc = find_ancestor_kind_(leaf, LNVL_CST_INTRINSIC);
 
+    /* 0. In a state machine: `to = "open"` -> the state; ["panel.opacity"] -> the node */
+    {
+        LnvlStr name;
+        uint32_t name_off = 0u, def = 0u;
+        bool is_id = false;
+        if (machine_name_at_(srv->alloc, doc, leaf, &is_id, &name, &name_off, &def)) {
+            r = send_location_(srv, out, id, doc->uri, doc->uri_len,
+                               lnvl_line_index_offset_to_pos(&doc->line_index, doc->text, doc->text_len, srv->pos_encoding, def),
+                               lnvl_line_index_offset_to_pos(&doc->line_index, doc->text, doc->text_len, srv->pos_encoding, def + name.len));
+            sent = true;
+        }
+    }
     /* 1. Component type reference -> Component { name = "X" } definition */
-    if (!lnvl_red_is_null(type_anc) && leaf.green->token_kind == LNVL_TOK_IDENT) {
+    if (sent) {
+        /* done */
+    } else if (!lnvl_red_is_null(type_anc) && leaf.green->token_kind == LNVL_TOK_IDENT) {
         LnvlStr tn = lnvl_red_text(leaf);
         uint32_t i;
         for (i = 0u; i < comps.count; i++) {
@@ -1624,6 +1893,22 @@ static RenameTarget_ resolve_rename_target_(const LnvlLspDoc_ *doc, uint32_t off
         }
     }
 
+    /* In a state machine only the id of ["id.property"]: a state may have the same name. */
+    {
+        BraceScan_ bs;
+        uint32_t at = 0u, def = 0u;
+        bool is_id = false;
+        LnvlStr name;
+        if (in_machine_(doc, lnvl_red_range(leaf).offset, &bs, &at)) {
+            if (machine_name_at_(ids->alloc, doc, leaf, &is_id, &name, &out.hit_off, &def) && is_id) {
+                out.kind = LNVL_RENAME_ID;
+                out.name = name.data;
+                out.name_len = out.hit_len = name.len;
+            }
+            return out;
+        }
+    }
+
     /* Component `name = "X"` or node `id = "Y"` string value */
     if (!lnvl_red_is_null(field_anc) && leaf.green->token_kind == LNVL_TOK_STRING) {
         bool brk = false;
@@ -1699,6 +1984,31 @@ static void rename_push_(RenameEditList_ *l, uint32_t off, uint32_t len)
     l->count++;
 }
 
+/* The id in every ["id.property"] of a machine. */
+static void rename_in_machine_(LnvlTableView t, RenameTarget_ tgt, uint32_t depth, RenameEditList_ *out)
+{
+    const uint32_t count = lnvl_table_item_count(t);
+    uint32_t i;
+    for (i = 0u; i < count && depth < LNVL_MAX_NESTING_DEPTH; ++i) {
+        LnvlValueView v;
+        if (lnvl_table_item_is_field(t, i)) {
+            const LnvlFieldView f = lnvl_table_item_as_field(t, i);
+            const char *in = NULL;
+            uint32_t len = 0u, off = 0u;
+            bool bracketed = false;
+            const LnvlStr key = lnvl_field_key(f, &bracketed);
+            if (bracketed && strip_simple_quotes_(key, lnvl_field_range(f).offset + 1u, &in, &len, &off) && len > tgt.name_len &&
+                in[tgt.name_len] == '.' && memcmp(in, tgt.name, tgt.name_len) == 0) {
+                rename_push_(out, off, tgt.name_len);
+            }
+            v = lnvl_field_value(f);
+        } else {
+            v = lnvl_table_item_as_value(t, i);
+        }
+        if (lnvl_value_kind(v) == LNVL_VAL_TABLE) rename_in_machine_(lnvl_value_as_table(v), tgt, depth + 1u, out);
+    }
+}
+
 static void collect_rename_edits_rec_(LnvlNodeView n, RenameTarget_ tgt, uint32_t depth, RenameEditList_ *out)
 {
     uint32_t i, fc, cc;
@@ -1735,6 +2045,9 @@ static void collect_rename_edits_rec_(LnvlNodeView n, RenameTarget_ tgt, uint32_
         bool brk = false;
         LnvlStr fk = lnvl_field_key(fv, &brk);
         LnvlValueView vv = lnvl_field_value(fv);
+        if (!brk && tgt.kind == LNVL_RENAME_ID && str_is_(fk, "machine") && lnvl_value_kind(vv) == LNVL_VAL_TABLE) {
+            rename_in_machine_(lnvl_value_as_table(vv), tgt, depth, out);
+        }
         if (!brk && lnvl_value_kind(vv) == LNVL_VAL_STRING) {
             const char *in = NULL;
             uint32_t ilen = 0u, ioff = 0u;

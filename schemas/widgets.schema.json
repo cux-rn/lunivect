@@ -24,6 +24,7 @@
     "Dock",
     "DockSpace",
     "FontPicker",
+    "GlassView",
     "Grid",
     "Icon",
     "Image",
@@ -31,6 +32,7 @@
     "Menu",
     "MenuBar",
     "MenuItem",
+    "MirrorView",
     "Panel",
     "ProgressBar",
     "PropertyGrid",
@@ -51,11 +53,13 @@
     "Text",
     "TextArea",
     "TextField",
+    "TiltView",
     "Toast",
     "ToolBar",
     "Tooltip",
     "TreeView",
     "VideoView",
+    "Viewport3D",
     "Window",
     "AnimatedImage",
     "EffectText"
@@ -87,6 +91,10 @@
         "opacity",
         "transform",
         "transformOrigin",
+        "translateX",
+        "translateY",
+        "rotate",
+        "scale",
         "filter",
         "enabled",
         "hitTestVisible",
@@ -158,7 +166,8 @@
         "onDragOver",
         "onDragLeave",
         "onDrop",
-        "onDragFinish"
+        "onDragFinish",
+        "onMachineChanged"
       ],
       "states": []
     },
@@ -537,6 +546,24 @@
         "disabled"
       ]
     },
+    "GlassView": {
+      "id": 57,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "focusable": false,
+      "summary": "A piece of liquid glass with its children on it, or a group in which pieces flow into each other.",
+      "properties": [
+        "glassGroup",
+        "glassMerge",
+        "glassStyle",
+        "glassPointerLight",
+        "cornerRadius"
+      ],
+      "events": [],
+      "states": []
+    },
     "Grid": {
       "id": 9,
       "base": "Control",
@@ -698,6 +725,21 @@
         "checked",
         "disabled"
       ]
+    },
+    "MirrorView": {
+      "id": 56,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Shows another control once more, as it looks now: a reflection or a thumbnail.",
+      "properties": [
+        "hitTestVisible",
+        "fit"
+      ],
+      "events": [],
+      "states": []
     },
     "Panel": {
       "id": 12,
@@ -1173,6 +1215,23 @@
         "invalid"
       ]
     },
+    "TiltView": {
+      "id": 55,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "focusable": false,
+      "summary": "A card in perspective: its first child is the front and its second one the back.",
+      "properties": [
+        "rotateX",
+        "rotateY",
+        "perspective",
+        "pointerTilt"
+      ],
+      "events": [],
+      "states": []
+    },
     "Toast": {
       "id": 35,
       "base": "Control",
@@ -1282,6 +1341,22 @@
         "subtitleColor",
         "subtitleBackground",
         "subtitleMarginBottom"
+      ],
+      "events": [],
+      "states": []
+    },
+    "Viewport3D": {
+      "id": 58,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": true,
+      "summary": "A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).",
+      "properties": [
+        "controller",
+        "renderMode",
+        "msaaSamples"
       ],
       "events": [],
       "states": []

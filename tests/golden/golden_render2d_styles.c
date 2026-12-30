@@ -8,6 +8,7 @@
 #  define SF_H 392
 #  define SF_PITCH 2048u
 #endif
+#include "golden_wide.h"
 #include "../render2d/styles_fixture.h"
 #include "golden.h"
 

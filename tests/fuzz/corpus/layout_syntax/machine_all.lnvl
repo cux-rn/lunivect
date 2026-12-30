@@ -1,0 +1,11 @@
+--! lnvl 1
+{ Column; id = "page"; { Panel; id = "p"; { Text; id = "t"; }; }; { ProgressBar; id = "bar"; };
+  machine = { initial = "two";
+  states = { one = { ["p.opacity"] = bind "m.much"; ["t.text"] = tr "hello"; onEnter = "in"; onLeave = cmd "app.out"; };
+             two = { ["p.background"] = "#336699"; play = { { ["p.scale"] = { { at = 0; value = 1; }, { at = 0.2; value = 1.2; }, { at = 1; value = 1; } }; duration = 300; times = 2; easing = "easeIn"; };
+                                                             { ["p.rotate"] = { 0, 360 }; duration = 900; loop = true; delay = 5; essential = true; }; }; }; };
+  transitions = { { from = "one"; to = "two"; when = bind "m.on and m.much > 1"; is = ":hover"; duration = 70; ["p.opacity"] = { delay = 9; }; };
+                  { from = "two"; to = "one"; on = "back"; after = "played"; }; { from = "two"; to = "one"; after = 600; }; };
+  timing = { spring = { ratio = 0.7; stiffness = 150; }; ["p.scale"] = { duration = 40; easing = { cubicBezier = { 0.1, 0.2, 0.3, 1 } }; }; };
+};
+}

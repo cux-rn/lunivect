@@ -76,6 +76,14 @@ typedef struct TestBackend {
     LnvResult feedback_enable_result;
     LnvGpuPresentFeedback feedback_queue[8];
     uint32_t feedback_queue_count;
+    /* colour spaces of swapchains (RFC-0055), tb_enable_color_spaces */
+    uint32_t color_spaces;              /* bits that the surface has now; without SRGB */
+    LnvGpuNative color_spaces_asked_with;   /* `swapchain` of the last surface_color_spaces */
+    uint32_t color_space_changes;       /* successful swapchain_set_color_space */
+    uint32_t color_space_calls;         /* all of them */
+    LnvGpuColorSpace color_space;       /* of the swapchain that was changed last */
+    uint32_t swapchain_resizes;
+    LnvResult next_color_space_result;  /* returned once instead of changing anything */
     /* RFC-0022 test hooks */
     bool has_format_features_override;
     LnvGpuFormatFeatures format_features_table[20];
@@ -107,6 +115,8 @@ void tb_init(TestBackend *tb, bool host_completion);
 void tb_disable_timing(TestBackend *tb);
 /* Install optional RFC-0033 §2.3 presentation feedback SPI slots. */
 void tb_enable_present_feedback(TestBackend *tb);
+/* Install the optional colour spaces group (RFC-0055); the surface has `bits`. */
+void tb_enable_color_spaces(TestBackend *tb, uint32_t bits);
 /* The simulated GPU finishes every frame <= frame (bounded by the last ended frame). */
 void tb_complete(TestBackend *tb, uint64_t frame);
 /* Release the backend's memory after the device that owned it was destroyed. */

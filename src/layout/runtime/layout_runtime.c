@@ -27,6 +27,7 @@
 typedef struct LnvLayoutInstNode_ LnvLayoutInstNode_;
 typedef struct LnvLayoutBindSlot_ LnvLayoutBindSlot_;
 typedef struct LnvLayoutEventSub_ LnvLayoutEventSub_;
+typedef struct LnvLayoutMachine_ LnvLayoutMachine_;
 
 typedef struct LnvLayoutAppliedProp_ {
     LnvPropId           prop_id;
@@ -76,6 +77,9 @@ struct LnvLayoutBindSlot_ {
     LnvLayoutBindSlot_ *prop_sync_next;
     LnvResult           last_eval_err;   /* throttles duplicate on_eval_error notifications */
     uint32_t            fallback_hash;   /* rt_text_hash_ of the fallback that a TWO_WAY without a model has set */
+    uint32_t            machine_input;   /* of the state machine of `owner`, instead of a property; UINT32_MAX: none */
+    bool                machine_cond;    /* ... a `when` of it */
+    bool                machine_again;   /* there was no memory for its value: the next update tries again */
     LnvLayoutBindSlot_ *next_owner;
 };
 
@@ -135,6 +139,7 @@ struct LnvLayoutInstNode_ {
     LnvLayoutBindSlot_    *first_bind;
     LnvLayoutEventSub_   **event_subs;
     uint32_t               event_sub_count;
+    LnvLayoutMachine_     *machine;
 
     LnvLayoutInstNode_    *parent;
     LnvLayoutInstNode_    *first_child;
@@ -175,7 +180,7 @@ struct LnvLayoutInstance {
     LnvStrBuf             tr_scratch;
     LnvStrBuf             tr_args_scratch;  /* preserves STRING tr() bind args across vm.out_str reallocs */
     LnvStrBuf             proxy_ret_buf;    /* preserves proxy_model_get_ string across deferred drain (44-B) */
-    LnvGradientStop       proxy_ret_stops[LNVL_SEMA_MAX_GRAD_STOPS];
+    LnvWideStop           proxy_ret_stops[LNVL_SEMA_MAX_GRAD_STOPS];   /* LnvGradientStop if the paint is not LNV_PAINT_WIDE */
     LnvGridTrack          proxy_ret_tracks[LNVL_SEMA_MAX_TRACKS];
 
     LnvLayoutInstNode_   *root;
@@ -193,6 +198,8 @@ struct LnvLayoutInstance {
     bool                  destroy_pending;
     bool                  retranslating;    /* inside lnv_layout_instance_retranslate */
     bool                  retranslate_oom;
+    bool                  first_build;      /* inside lnv_layout_instantiate: what does not go together is an error */
+    bool                  inputs_again;     /* some slot has machine_again */
     LnvUiLate_            late;             /* a `when`, a Repeat or the end of the instance waits: nothing in the UI may change now */
 };
 
@@ -581,6 +588,13 @@ static LnvLayoutParamFrame_ *frame_alloc_(const LnvAllocator *alloc, uint32_t co
     return pf;
 }
 
+/* The stops of a gradient: LnvWideStop if it has colors beyond sRGB. */
+static size_t stops_bytes_(const LnvPaint *p)
+{
+    LNV_STATIC_ASSERT(LNV_ALIGNOF(LnvWideStop) == LNV_ALIGNOF(LnvGradientStop), "both are allocated alike");
+    return (size_t)p->stop_count * ((p->kind & LNV_PAINT_WIDE) != 0 ? sizeof(LnvWideStop) : sizeof(LnvGradientStop));
+}
+
 static void frame_free_(const LnvAllocator *alloc, LnvLayoutParamFrame_ *pf)
 {
     uint32_t i;
@@ -588,8 +602,7 @@ static void frame_free_(const LnvAllocator *alloc, LnvLayoutParamFrame_ *pf)
     for (i = 0u; i < pf->count; ++i) {
         if (pf->stops != NULL && pf->stops[i] != NULL && pf->vals[i].type == LNV_VALUE_BRUSH &&
             pf->vals[i].u.brush.stop_count > 0u) {
-            lnv_free(alloc, pf->stops[i], (size_t)pf->vals[i].u.brush.stop_count * sizeof(LnvGradientStop),
-                     LNV_ALIGNOF(LnvGradientStop));
+            lnv_free(alloc, pf->stops[i], stops_bytes_(&pf->vals[i].u.brush), LNV_ALIGNOF(LnvGradientStop));
         }
         if (pf->tracks != NULL && pf->tracks[i] != NULL && pf->vals[i].type == LNV_VALUE_TRACKS &&
             pf->vals[i].u.tracks.count > 0u) {
@@ -831,7 +844,7 @@ static LnvResult frame_commit_val_(const LnvAllocator *alloc, LnvLayoutParamFram
         if (old != NULL) lnv_free(alloc, old, (size_t)old_cap, 1u);
         v.u.str.ptr = dst;
     } else if (v.type == LNV_VALUE_BRUSH && v.u.brush.stop_count > 0u && v.u.brush.stops != NULL) {
-        size_t sb = (size_t)v.u.brush.stop_count * sizeof(LnvGradientStop);
+        size_t sb = stops_bytes_(&v.u.brush);
         nstop = (LnvGradientStop *)lnv_alloc(alloc, sb, LNV_ALIGNOF(LnvGradientStop));
         if (nstop == NULL) return LNV_ERR_OUT_OF_MEMORY;
         memcpy(nstop, v.u.brush.stops, sb);
@@ -845,8 +858,7 @@ static LnvResult frame_commit_val_(const LnvAllocator *alloc, LnvLayoutParamFram
     }
 
     if (pf->stops[slot] != NULL && pf->vals[slot].type == LNV_VALUE_BRUSH && pf->vals[slot].u.brush.stop_count > 0u) {
-        lnv_free(alloc, pf->stops[slot], (size_t)pf->vals[slot].u.brush.stop_count * sizeof(LnvGradientStop),
-                 LNV_ALIGNOF(LnvGradientStop));
+        lnv_free(alloc, pf->stops[slot], stops_bytes_(&pf->vals[slot].u.brush), LNV_ALIGNOF(LnvGradientStop));
     }
     if (pf->tracks[slot] != NULL && pf->vals[slot].type == LNV_VALUE_TRACKS && pf->vals[slot].u.tracks.count > 0u) {
         lnv_free(alloc, pf->tracks[slot], (size_t)pf->vals[slot].u.tracks.count * sizeof(LnvGridTrack),
@@ -1422,9 +1434,9 @@ static LnvResult proxy_model_get_(LnvModel *model, const char *path, LnvValue *o
                        out_value->u.brush.stops != NULL && out_value->u.brush.stop_count > 0u) {
                 uint32_t sc = out_value->u.brush.stop_count;
                 if (sc > LNVL_SEMA_MAX_GRAD_STOPS) sc = LNVL_SEMA_MAX_GRAD_STOPS;
-                memcpy(inst->proxy_ret_stops, out_value->u.brush.stops, (size_t)sc * sizeof(LnvGradientStop));
-                out_value->u.brush.stops = inst->proxy_ret_stops;
                 out_value->u.brush.stop_count = sc;
+                memcpy(inst->proxy_ret_stops, out_value->u.brush.stops, stops_bytes_(&out_value->u.brush));
+                out_value->u.brush.stops = &inst->proxy_ret_stops[0].stop;
             } else if (r == LNV_OK && out_value != NULL && out_value->type == LNV_VALUE_TRACKS &&
                        out_value->u.tracks.items != NULL && out_value->u.tracks.count > 0u) {
                 uint32_t tc = out_value->u.tracks.count;
@@ -1662,12 +1674,22 @@ static void inst_run_late_(void *user)
     LnvLayoutInstance *inst = (LnvLayoutInstance *)user;
     if (!inst->destroy_pending) {
         LnvLayoutInstNode_ *node;
-        uint32_t known = 0u;
-        if (inst->struct_sync_active) return; /* whoever is at it goes on with the queue */
+        uint32_t known = 0u, i;
+        if (inst->struct_sync_active) { /* whoever is at it goes on with the queue */
+            if (inst->inputs_again) lnv_ui_late_(inst->ui, &inst->late);
+            return;
+        }
         while (inst->wait_head != NULL && !inst->destroying) sync_queue_push_(inst, inst->wait_head);
         for (node = inst->sync_head; node != NULL; node = node->sync_next) known++;
         inst->struct_sync_active = true;
         inst->busy_depth++;
+        for (i = 0u; inst->inputs_again && i < inst->bind_slot_count && !inst->destroying; ++i) {
+            LnvLayoutBindSlot_ *s = inst->bind_slots[i];
+            if (i == 0u) inst->inputs_again = false;
+            if (s == NULL || !s->machine_again) continue;
+            s->machine_again = false;
+            s->ui_cb(s->ui_cb_user, s->proxy_path);
+        }
         sync_queue_drain_n_(inst, known);
         inst->struct_sync_active = false;
         inst_leave_busy_(inst);
@@ -1762,6 +1784,7 @@ static LnvResult bind_slot_prepare_raw_(LnvLayoutInstance *inst, LnvLayoutBindSl
     memset(s, 0, sizeof(*s));
     s->inst = inst;
     s->slot_id = UINT32_MAX;
+    s->machine_input = UINT32_MAX;
     *out_slot = s;
     return LNV_OK;
 }
@@ -2104,14 +2127,18 @@ static void bind_slot_destroy_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *s)
     lnv_free(inst->alloc, s, sizeof(*s), LNV_ALIGNOF(LnvLayoutBindSlot_));
 }
 
-static void inst_node_clear_bindings_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in)
+/* Those of its state machine, or all others. */
+static void inst_node_clear_bindings_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, bool of_machine)
 {
-    LnvLayoutBindSlot_ *cur = in->first_bind;
-    in->first_bind = NULL;
-    while (cur != NULL) {
-        LnvLayoutBindSlot_ *nxt = cur->next_owner;
+    LnvLayoutBindSlot_ **link = &in->first_bind;
+    while (*link != NULL) {
+        LnvLayoutBindSlot_ *cur = *link;
+        if ((cur->machine_input != UINT32_MAX) != of_machine) {
+            link = &cur->next_owner;
+            continue;
+        }
+        *link = cur->next_owner;
         bind_slot_destroy_(inst, cur);
-        cur = nxt;
     }
 }
 
@@ -2175,6 +2202,7 @@ static bool sema_val_eq_(const LnvlSemaDoc *da, const LnvlSemaVal *a, const Lnvl
         return a->u.length.unit == b->u.length.unit &&
                memcmp(&a->u.length.value, &b->u.length.value, sizeof(float)) == 0;
     case LNVL_VALP_COLOR: return memcmp(a->u.rgba, b->u.rgba, 4u) == 0;
+    case LNVL_VALP_COLOR_WIDE: return memcmp(a->u.wide.lin, b->u.wide.lin, sizeof(a->u.wide.lin)) == 0;
     case LNVL_VALP_STRING:
     case LNVL_VALP_ENUM:
     case LNVL_VALP_IMAGE:
@@ -2250,7 +2278,7 @@ typedef struct LnvLayoutPrepProp_ {
     char               *tr_owned;
     size_t              tr_owned_cap;
     LnvGradientStop    *stops_owned;
-    uint32_t            stops_owned_count;
+    size_t              stops_owned_bytes;
     LnvGridTrack       *tracks_owned;
     uint32_t            tracks_owned_count;
     LnvLayoutBindSlot_ *slot;
@@ -2606,7 +2634,9 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                         continue;
                     }
                     if (r != LNV_OK) goto prep_fail;
-                    if (val.type != LNV_VALUE_NONE && val.type != prep[i].pinfo.type) {
+                    if (val.type != LNV_VALUE_NONE && val.type != prep[i].pinfo.type &&
+                        !(val.type == LNV_VALUE_COLOR_WIDE &&
+                          (prep[i].pinfo.type == LNV_VALUE_COLOR || prep[i].pinfo.type == LNV_VALUE_BRUSH))) {
                         snprintf(dmsg, sizeof(dmsg),
                                  "type mismatch for property '%s'; skipped (RFC-0015 §4.3)", pname);
                         layout_emit_prop_diag_(inst, in->ui_node, pid, LNV_ERR_INVALID_ARGUMENT, dmsg);
@@ -2628,13 +2658,12 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
                     } else if (sv->kind == LNVL_VALP_BRUSH && val.type == LNV_VALUE_BRUSH &&
                                val.u.brush.kind != LNV_PAINT_SOLID && val.u.brush.stop_count > 0u &&
                                val.u.brush.stops != NULL) {
-                        uint32_t sc = val.u.brush.stop_count;
-                        LnvGradientStop *copy = (LnvGradientStop *)lnv_alloc_array(
-                            inst->alloc, sc, sizeof(LnvGradientStop), LNV_ALIGNOF(LnvGradientStop));
+                        const size_t sb = stops_bytes_(&val.u.brush);
+                        LnvGradientStop *copy = (LnvGradientStop *)lnv_alloc(inst->alloc, sb, LNV_ALIGNOF(LnvGradientStop));
                         if (copy == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto prep_fail; }
-                        memcpy(copy, val.u.brush.stops, (size_t)sc * sizeof(LnvGradientStop));
+                        memcpy(copy, val.u.brush.stops, sb);
                         prep[i].stops_owned = copy;
-                        prep[i].stops_owned_count = sc;
+                        prep[i].stops_owned_bytes = sb;
                         val.u.brush.stops = copy;
                         prep[i].val = val;
                     } else if (sv->kind == LNVL_VALP_TRACKS && val.type == LNV_VALUE_TRACKS &&
@@ -2887,7 +2916,7 @@ static LnvResult inst_apply_widget_attrs_(LnvLayoutInstance *inst, LnvLayoutInst
     }
     {
         uint32_t np_idx = 0u;
-        inst_node_clear_bindings_(inst, in);
+        inst_node_clear_bindings_(inst, in, false);
         if (style_slot != NULL) {
             style_slot->owner = in;
             style_slot->next_owner = in->first_bind;
@@ -3084,7 +3113,7 @@ cleanup:
             }
             if (prep[i].stops_owned != NULL) {
                 lnv_free(inst->alloc, prep[i].stops_owned,
-                         (size_t)prep[i].stops_owned_count * sizeof(LnvGradientStop),
+                         prep[i].stops_owned_bytes,
                          LNV_ALIGNOF(LnvGradientStop));
             }
             if (prep[i].tracks_owned != NULL) {
@@ -3156,7 +3185,8 @@ static void inst_node_destroy_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, 
     in->first_child = NULL;
     in->last_child = NULL;
 
-    inst_node_clear_bindings_(inst, in);
+    if (in->machine != NULL) lnv_layout_machine_code_()->detach(inst, in, true);
+    inst_node_clear_bindings_(inst, in, false);
     inst_node_clear_events_(inst, in);
 
     if (in->local_theme != NULL) {
@@ -3254,6 +3284,536 @@ static LnvResult eval_when_cond_(LnvLayoutInstance *inst, const LnvLayoutDoc *do
         *out_active = (sv->kind == LNVL_VALP_BOOL) ? sv->u.b : (sv->kind != LNVL_VALP_NONE);
     }
     return LNV_OK;
+}
+
+/* ==== State Machines (RFC-0058 §7) =========================================================== */
+
+/* Whatever is not a constant is an input of the machine, and a binding slot of the node that has it. */
+struct LnvLayoutMachine_ {
+    LnvLayoutInstance  *inst;
+    const LnvLayoutDoc *doc;
+    uint32_t            idx;             /* in LnvlSemaDoc::machines */
+    LnvSubscription     left, entered;   /* onLeave and onEnter; id 0: no state has one */
+};
+
+typedef struct MachineMaker_ {
+    LnvLayoutInstance        *inst;
+    const LnvLayoutInstNode_ *in;
+    const LnvlSemaDoc        *sd;
+    const LnvlSemaMachine    *sm;
+    LnvArena                  arena;     /* until the machine has a copy of all */
+    bool                      own;       /* a value means something in this instance only */
+    LnvResult                 r;
+} MachineMaker_;
+
+/* `count` zeroed items; the counts have been checked with the document. NULL also if there are none. */
+static void *maker_alloc_(MachineMaker_ *k, uint32_t count, size_t size, size_t align)
+{
+    void *p;
+    if (count == 0u || k->r != LNV_OK) return NULL;
+    p = lnv_arena_alloc_zero(&k->arena, (size_t)count * size, align);
+    if (p == NULL) k->r = LNV_ERR_OUT_OF_MEMORY;
+    return p;
+}
+
+#define MAKER_NEW_(K, T, COUNT) ((T *)maker_alloc_((K), (COUNT), sizeof(T), LNV_ALIGNOF(T)))
+
+static const char *maker_prop_name_(const MachineMaker_ *k, uint32_t sym) { return k->sd->strings[k->sd->syms[sym].name_str]; }
+static const char *maker_target_(const MachineMaker_ *k, uint32_t str) { return str != 0u ? k->sd->strings[str] : NULL; }
+
+static void maker_fail_(MachineMaker_ *k, LnvPropId prop, LnvResult r, const char *what, const char *name)
+{
+    char msg[192];
+    if (k->r != LNV_OK) return;
+    k->r = r;
+    if (r == LNV_ERR_OUT_OF_MEMORY) return;
+    snprintf(msg, sizeof(msg), "a state machine: %s '%.64s'", what, name);
+    layout_emit_prop_diag_(k->inst, k->in->ui_node, prop, r, msg);
+}
+
+static LnvPropId maker_prop_(MachineMaker_ *k, uint32_t sym, LnvPropertyInfo *out)
+{
+    const char *name = maker_prop_name_(k, sym);
+    LnvPropId id = 0u;
+    LnvResult r = lnv_ui_find_property(k->inst->ui, name, &id);
+    if (r == LNV_OK) r = lnv_ui_property_info(k->inst->ui, id, out);
+    if (r != LNV_OK) maker_fail_(k, 0u, r, "no widget here has the property", name);
+    return id;
+}
+
+/* What does not come from the document alone is only right in this instance. */
+static void maker_value_(MachineMaker_ *k, uint32_t sym, uint32_t val, LnvValue *out)
+{
+    const LnvlSemaDoc *sd = k->sd;
+    const LnvlSemaVal *sv = &sd->vals[val];
+    const uint32_t stop_count = sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u && !sv->u.brush.wide ? sv->u.brush.stop_count : 0u;
+    const uint32_t track_count = sv->kind == LNVL_VALP_TRACKS ? sv->u.list.count : 0u;
+    LnvPropertyInfo info;
+    LnvGradientStop *stops;
+    LnvGridTrack *tracks;
+    LnvPropId id;
+    LnvResult r;
+    memset(out, 0, sizeof(*out));
+    memset(&info, 0, sizeof(info));
+    id = maker_prop_(k, sym, &info);
+    stops = MAKER_NEW_(k, LnvGradientStop, stop_count);
+    tracks = MAKER_NEW_(k, LnvGridTrack, track_count);
+    if (k->r != LNV_OK) return;
+    r = lnv_layout_sema_val_to_ui_ex_(sd, sv, info.type, &info, k->inst->ui, k->in->ui_node, NULL, &k->inst->hooks, NULL, NULL, NULL, 0u, stops,
+                                      stop_count, tracks, track_count, NULL, out);
+    if (r == LNV_OK && out->type != info.type &&
+        !(out->type == LNV_VALUE_COLOR_WIDE && (info.type == LNV_VALUE_COLOR || info.type == LNV_VALUE_BRUSH))) {
+        r = LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (r != LNV_OK) maker_fail_(k, id, r, "not a value for the property", info.name);
+    if (sv->kind == LNVL_VALP_IMAGE || sv->kind == LNVL_VALP_COMMAND ||
+        ((sv->kind == LNVL_VALP_ENUM || sv->kind == LNVL_VALP_FLAGS) && id >= LNV_UI_CUSTOM_ID_FIRST)) {
+        k->own = true;
+    }
+}
+
+static LnvMachineTiming maker_timing_(const LnvlSemaMachTiming *t)
+{
+    LnvMachineTiming m;
+    m.delay_ns = t->delay_ns;
+    m.duration_ns = t->duration_ns;
+    m.easing = lnv_layout_make_easing_(t->ease_kind, t->step_jump, t->step_count, t->bezier);
+    m.use_spring = t->use_spring != 0u;
+    m.spring = lnv_spring_from_ratio(t->ratio, t->stiffness);
+    return m;
+}
+
+static const LnvMachinePropertyTiming *maker_part_timings_(MachineMaker_ *k, uint32_t start, uint32_t count)
+{
+    LnvMachinePropertyTiming *list = MAKER_NEW_(k, LnvMachinePropertyTiming, count);
+    uint32_t i;
+    for (i = 0u; list != NULL && i < count; ++i) {
+        const LnvlSemaMachPartTiming *p = &k->sd->mach_part_timings[start + i];
+        list[i].target = maker_target_(k, p->target_str);
+        list[i].property = maker_prop_name_(k, p->sym_prop);
+        list[i].timing = maker_timing_(&p->timing);
+    }
+    return list;
+}
+
+/* The names are for people, in the inspector and in the log: "#3 pull.distance", and for a condition "#4 to armed [pull.held]" - where it
+ * leads and the first path that it looks at. */
+static void maker_input_(MachineMaker_ *k, uint32_t i, LnvMachineInput *out)
+{
+    const LnvlSemaDoc *sd = k->sd;
+    const LnvlSemaMachInput *si = &sd->mach_inputs[k->sm->input_start + i];
+    const char *path = "", *to = NULL;
+    char *name;
+    uint32_t g;
+    if (si->kind == LNVL_MACH_INPUT_TRIGGER) {
+        out->name = sd->strings[si->val_or_bcod];
+        out->trigger = true;
+        return;
+    }
+    if (si->is_bind != 0u && sd->bcods[si->val_or_bcod].dep_count > 0u) path = sd->strings[sd->u32_pool[sd->bcods[si->val_or_bcod].dep_start]];
+    if (strlen(path) > 100u) path = "";
+    for (g = 0u; to == NULL && si->kind == LNVL_MACH_INPUT_CONDITION && g < k->sm->go_count; ++g) {
+        const LnvlSemaMachGo *go = &sd->mach_gos[k->sm->go_start + g];
+        if (go->when_input == i) to = sd->strings[sd->mach_states[k->sm->state_start + go->to].name_str];
+    }
+    if (to != NULL && strlen(to) > 100u) to = NULL;
+    out->name = name = MAKER_NEW_(k, char, 224u);
+    if (name == NULL) return;
+    if (to != NULL) snprintf(name, 224u, path[0] != '\0' ? "#%u to %s [%s]" : "#%u to %s", (unsigned)i, to, path);
+    else snprintf(name, 224u, path[0] != '\0' ? "#%u %s" : "#%u", (unsigned)i, path);
+    if (si->kind == LNVL_MACH_INPUT_CONDITION) {
+        out->initial = lnv_value_bool(false);
+    } else { /* for its type; the value comes with the binding */
+        LnvPropertyInfo info;
+        memset(&info, 0, sizeof(info));
+        (void)maker_prop_(k, si->sym_prop, &info);
+        out->initial.type = info.type;
+    }
+}
+
+static void maker_play_(MachineMaker_ *k, const LnvlSemaMachPlay *p, LnvMachineTrack *out)
+{
+    LnvKeyframe *keys = MAKER_NEW_(k, LnvKeyframe, p->key_count);
+    uint32_t i;
+    out->target = maker_target_(k, p->target_str);
+    out->property = maker_prop_name_(k, p->sym_prop);
+    out->keyframes = keys;
+    out->keyframe_count = p->key_count;
+    out->offset_ns = p->delay_ns;
+    out->duration_ns = p->duration_ns;
+    out->repeat_count = p->times == 0u ? LNV_ANIM_REPEAT_INFINITE : p->times - 1u;
+    out->essential = p->essential != 0u;
+    for (i = 0u; keys != NULL && i < p->key_count && k->r == LNV_OK; ++i) {
+        const LnvlSemaMachKey *key = &k->sd->mach_keys[p->key_start + i];
+        LnvLengthUnit unit = LNV_UNIT_DP;
+        LnvValue v;
+        maker_value_(k, p->sym_prop, key->val_idx, &v);
+        if (k->r == LNV_OK && (!lnv_uival_to_anim_(&v, &keys[i].value, &unit) || unit != LNV_UNIT_DP)) {
+            maker_fail_(k, 0u, LNV_ERR_INVALID_ARGUMENT, "these keyframes cannot be for the property", out->property);
+        }
+        keys[i].time_norm = key->at;
+        keys[i].easing = lnv_layout_make_easing_(p->ease_kind, p->step_jump, p->step_count, p->bezier);
+    }
+}
+
+static void maker_state_(MachineMaker_ *k, const LnvlSemaMachState *s, const LnvMachineInput *inputs, LnvMachineState *out)
+{
+    LnvMachineSetter *sets = MAKER_NEW_(k, LnvMachineSetter, s->set_count);
+    LnvMachineTrack *plays = MAKER_NEW_(k, LnvMachineTrack, s->play_count);
+    uint32_t i;
+    out->name = k->sd->strings[s->name_str];
+    out->setters = sets;
+    out->setter_count = s->set_count;
+    out->tracks = plays;
+    out->track_count = s->play_count;
+    for (i = 0u; sets != NULL && i < s->set_count && k->r == LNV_OK; ++i) {
+        const LnvlSemaMachSet *e = &k->sd->mach_sets[s->set_start + i];
+        sets[i].target = maker_target_(k, e->target_str);
+        sets[i].property = maker_prop_name_(k, e->sym_prop);
+        if (e->input != LNVL_SEMA_MACH_NONE) sets[i].input = inputs[e->input].name;
+        else maker_value_(k, e->sym_prop, e->val_idx, &sets[i].value);
+    }
+    for (i = 0u; plays != NULL && i < s->play_count && k->r == LNV_OK; ++i) maker_play_(k, &k->sd->mach_plays[s->play_start + i], &plays[i]);
+}
+
+static void maker_go_(MachineMaker_ *k, const LnvlSemaMachGo *g, const LnvMachineInput *inputs, const LnvMachineState *states,
+                      LnvMachineTransition *out)
+{
+    out->from = g->from != LNVL_SEMA_MACH_NONE ? states[g->from].name : NULL;
+    out->to = states[g->to].name;
+    out->trigger = g->on_input != LNVL_SEMA_MACH_NONE ? inputs[g->on_input].name : NULL;
+    out->states = g->states;
+    out->after_ns = g->after_ns == LNVL_SEMA_MACH_PLAYED ? LNV_MACHINE_AFTER_TRACKS : g->after_ns == LNVL_SEMA_MACH_NEVER ? LNV_MACHINE_ONLY_GO : g->after_ns;
+    if (g->when_input != LNVL_SEMA_MACH_NONE) {
+        LnvMachineTest *test = MAKER_NEW_(k, LnvMachineTest, 1u);
+        if (test == NULL) return;
+        test->input = inputs[g->when_input].name;
+        test->op = LNV_MACHINE_EQ;
+        test->number = 1.0f;
+        out->tests = test;
+        out->test_count = 1u;
+    }
+    if (g->has_timing != 0u) {
+        LnvMachineTiming *t = MAKER_NEW_(k, LnvMachineTiming, 1u);
+        if (t == NULL) return;
+        *t = maker_timing_(&g->timing);
+        out->timing = t;
+    }
+    out->property_timings = maker_part_timings_(k, g->part_start, g->part_count);
+    out->property_timing_count = g->part_count;
+}
+
+/* The machine of the document for `in`: for the caller to release, if *out_own; else the document has it. */
+static LnvResult machine_of_(LnvLayoutInstance *inst, const LnvLayoutInstNode_ *in, const LnvUiMachineBridge_ *bridge, uint32_t idx,
+                             LnvMachine **out, bool *out_own)
+{
+    LnvLayoutMachines_ *all = in->source_doc->machines;
+    LnvMachineDesc d = lnv_machine_desc_default();
+    LnvMachineInput *inputs;
+    LnvMachineState *states;
+    LnvMachineTransition *gos;
+    MachineMaker_ k;
+    uint32_t i;
+    *out_own = false;
+    *out = all->made[idx];
+    if (*out != NULL) return LNV_OK;
+
+    memset(&k, 0, sizeof(k));
+    k.inst = inst;
+    k.in = in;
+    k.sd = in->source_doc->sema;
+    k.sm = &k.sd->machines[idx];
+    lnv_arena_init(&k.arena, inst->alloc, 4096u, 0u);
+    inputs = MAKER_NEW_(&k, LnvMachineInput, k.sm->input_count);
+    states = MAKER_NEW_(&k, LnvMachineState, k.sm->state_count);
+    gos = MAKER_NEW_(&k, LnvMachineTransition, k.sm->go_count);
+    for (i = 0u; i < k.sm->input_count && k.r == LNV_OK; ++i) maker_input_(&k, i, &inputs[i]);
+    for (i = 0u; i < k.sm->state_count && k.r == LNV_OK; ++i) maker_state_(&k, &k.sd->mach_states[k.sm->state_start + i], inputs, &states[i]);
+    for (i = 0u; i < k.sm->go_count && k.r == LNV_OK; ++i) maker_go_(&k, &k.sd->mach_gos[k.sm->go_start + i], inputs, states, &gos[i]);
+    d.states = states;
+    d.state_count = k.sm->state_count;
+    d.transitions = gos;
+    d.transition_count = k.sm->go_count;
+    d.inputs = inputs;
+    d.input_count = k.sm->input_count;
+    d.timing = maker_timing_(&k.sm->timing);
+    d.property_timings = maker_part_timings_(&k, k.sm->part_start, k.sm->part_count);
+    d.property_timing_count = k.sm->part_count;
+    if (k.r == LNV_OK) {
+        d.initial = states[k.sm->initial].name;
+        k.r = bridge->create(inst->ctx, &d, out);
+    }
+    lnv_arena_destroy(&k.arena);
+    if (k.r != LNV_OK) return k.r;
+    *out_own = k.own;
+    if (!k.own) {
+        all->bridge = bridge;
+        all->made[idx] = *out;
+    }
+    return LNV_OK;
+}
+
+/* A target: what has the id where the machine has been written. A component goes by the id in its call; what is in it has other ones. */
+static LnvNode machine_look_(const LnvLayoutInstNode_ *c, const LnvLayoutParamFrame_ *frame, const char *target)
+{
+    const LnvLayoutParamFrame_ *f;
+    LnvNode node = rt_null_node_();
+    for (f = c->param_frames; f != NULL; f = f->next) {
+        if (f->outer == frame && strcmp(rt_doc_str_(f->doc, f->doc->sema->nodes[f->comp_node].id_str), target) == 0) return inst_first_live_ui_node_(c);
+    }
+    if (c->kind == LNV_LAYOUT_INST_KIND_WIDGET && c->scope_frame == frame &&
+        strcmp(rt_doc_str_(c->source_doc, c->source_doc->sema->nodes[c->sema_node_idx].id_str), target) == 0) {
+        return c->ui_node;
+    }
+    for (c = c->first_child; c != NULL && node.id == 0u; c = c->next_sibling) node = machine_look_(c, frame, target);
+    return node;
+}
+
+static LnvNode machine_find_(void *user, const char *target)
+{
+    const LnvLayoutInstNode_ *in = (const LnvLayoutInstNode_ *)user, *c;
+    LnvNode node = rt_null_node_();
+    for (c = in->first_child; c != NULL && node.id == 0u; c = c->next_sibling) node = machine_look_(c, in->scope_frame, target);
+    return node;
+}
+
+/* Gives the machine what the binding says now. An error is LNV_ERR_OUT_OF_MEMORY, or that the instance is going. */
+static LnvResult machine_input_eval_(LnvLayoutInstance *inst, LnvLayoutBindSlot_ *s)
+{
+    const LnvUiMachineBridge_ *bridge = lnv_ui_machine_bridge_(inst->ui);
+    const LnvLayoutInstNode_ *in = s->owner;
+    LnvValue v;
+    LnvResult r;
+    memset(&v, 0, sizeof(v));
+    if (bridge == NULL) return LNV_OK;
+    inst->eval_depth++; /* a value lies in what the next evaluation overwrites */
+    if (s->machine_cond) {
+        LnvlSemaNode cond;
+        bool yes = false;
+        memset(&cond, 0, sizeof(cond));
+        cond.when_is_bind = s->kind == LNV_LAYOUT_BIND_KIND_PROP ? 1u : 0u;
+        cond.when_val_or_bcod = s->bcod_or_val_idx;
+        r = eval_when_cond_(inst, s->doc, &cond, in->repeat_prefix, in->repeat_index, in->scope_frame, s->ui_node, s, &yes);
+        v = lnv_value_bool(yes);
+    } else {
+        r = eval_slot_prop_or_tr_(inst, s, &v);
+    }
+    if (r == LNV_OK) r = bridge->input(inst->ui, s->ui_node, s->machine_input, &v);
+    inst->eval_depth--;
+    if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+    if (r == LNV_ERR_OUT_OF_MEMORY) return r;
+    if (r != LNV_OK && r != LNV_ERR_NOT_FOUND) { /* without a value it keeps the one that it has, as a property does */
+        rt_notify_eval_error_(inst, s, r, "a state machine: the property does not take this value");
+        if (inst->destroying || inst->destroy_pending) return LNV_ERR_PRECONDITION;
+    }
+    return LNV_OK;
+}
+
+static void machine_input_cb_(void *user, const char *changed_path)
+{
+    LnvLayoutBindSlot_ *s = (LnvLayoutBindSlot_ *)user;
+    LnvLayoutInstance *inst = s->inst;
+    LNV_UNUSED(changed_path);
+    if (inst->destroying || inst->destroy_pending) return;
+    if (machine_input_eval_(inst, s) == LNV_ERR_OUT_OF_MEMORY) {
+        s->machine_again = inst->inputs_again = true;
+        lnv_ui_late_(inst->ui, &inst->late);
+    }
+}
+
+static LnvResult machine_bind_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, uint32_t input)
+{
+    const LnvlSemaDoc *sd = in->source_doc->sema;
+    const LnvlSemaMachInput *si = &sd->mach_inputs[sd->machines[in->machine->idx].input_start + input];
+    LnvLayoutBindSlot_ *s = NULL;
+    LnvResult r;
+    bool once;
+    if (si->kind == LNVL_MACH_INPUT_TRIGGER) return LNV_OK; /* it has a name, not a value */
+    once = si->is_bind != 0u && sd->bcods[si->val_or_bcod].mode == LNVL_BIND_MODE_ONETIME;
+    r = bind_slot_alloc_(inst, in, &s);
+    if (r != LNV_OK) return r;
+    s->kind = si->is_bind != 0u ? LNV_LAYOUT_BIND_KIND_PROP
+              : sd->vals[si->val_or_bcod].kind == LNVL_VALP_TR ? LNV_LAYOUT_BIND_KIND_TR : LNV_LAYOUT_BIND_KIND_PARAM;
+    s->ui_node = in->ui_node;
+    s->doc = in->source_doc;
+    s->bcod_or_val_idx = si->val_or_bcod;
+    s->machine_input = input;
+    s->machine_cond = si->kind == LNVL_MACH_INPUT_CONDITION;
+    s->ui_cb = machine_input_cb_;
+    s->ui_cb_user = s;
+    if (!s->machine_cond) { /* the machine is there, so the property is */
+        (void)lnv_ui_find_property(inst->ui, sd->strings[sd->syms[si->sym_prop].name_str], &s->prop_id);
+        r = lnv_ui_property_info(inst->ui, s->prop_id, &s->prop_info);
+    }
+    if (once) s->bound_model_gen = inst->model_gen;
+    else if (r == LNV_OK) r = bind_slot_sub_model_(inst, s, in->repeat_prefix, in->scope_frame);
+    if (r == LNV_OK) r = machine_input_eval_(inst, s);
+    if (once) {
+        in->first_bind = s->next_owner;
+        bind_slot_destroy_(inst, s);
+    }
+    return r;
+}
+
+static void machine_forward_(LnvUi *ui, LnvUiEvent *event, const LnvLayoutMachine_ *lm, bool enter)
+{
+    const LnvMachineChangedEventArgs *args = (const LnvMachineChangedEventArgs *)event->args;
+    const LnvlSemaDoc *sd = lm->doc->sema;
+    const LnvlSemaMachine *sm = &sd->machines[lm->idx];
+    uint32_t i;
+    for (i = 0u; i < sm->state_count; ++i) {
+        const LnvlSemaMachState *s = &sd->mach_states[sm->state_start + i];
+        LnvLayoutEventSub_ es;
+        if (strcmp(sd->strings[s->name_str], enter ? args->to : args->from) != 0) continue;
+        memset(&es, 0, sizeof(es));
+        es.inst = lm->inst;
+        es.ui_node = event->current;
+        es.doc = lm->doc;
+        es.target_str = enter ? s->enter_str : s->leave_str;
+        es.is_cmd = (enter ? s->enter_is_cmd : s->leave_is_cmd) != 0u;
+        if (es.target_str != 0u) (void)layout_forward_event_(ui, event, &es);
+        return;
+    }
+}
+
+static void machine_left_(LnvUi *ui, LnvUiEvent *event, void *user) { machine_forward_(ui, event, (const LnvLayoutMachine_ *)user, false); }
+static void machine_entered_(LnvUi *ui, LnvUiEvent *event, void *user) { machine_forward_(ui, event, (const LnvLayoutMachine_ *)user, true); }
+
+/* What the instance has with the machine; the node keeps the machine itself. */
+static void machine_drop_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in)
+{
+    LnvLayoutMachine_ *lm = in->machine;
+    in->machine = NULL;
+    inst_node_clear_bindings_(inst, in, true);
+    if (lm->left.id != 0u) lnv_ui_unsubscribe(inst->ui, lm->left);
+    if (lm->entered.id != 0u) lnv_ui_unsubscribe(inst->ui, lm->entered);
+    lnv_free(inst->alloc, lm, sizeof(*lm), LNV_ALIGNOF(LnvLayoutMachine_));
+}
+
+/* `goes`: the node does not stay, and shows until then what it shows now. */
+static void inst_machine_detach_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, bool goes)
+{
+    const LnvUiMachineBridge_ *bridge = lnv_ui_machine_bridge_(inst->ui);
+    if (in->machine == NULL) return;
+    machine_drop_(inst, in);
+    if (bridge == NULL) return;
+    if (goes) bridge->forget(inst->ui, in->ui_node);
+    else if (lnv_node_is_valid(inst->ui, in->ui_node)) (void)bridge->set(inst->ui, in->ui_node, NULL, NULL);
+}
+
+/* The machine that the document has for `in`, if there is one, in `state` or where it begins. All of it is in its place afterwards. */
+static LnvResult inst_machine_attach_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in, const char *state)
+{
+    const LnvLayoutDoc *doc = in->source_doc;
+    const LnvlSemaDoc *sd = doc->sema;
+    const uint32_t idx = sd->nodes[in->sema_node_idx].machine_idx;
+    const LnvUiMachineBridge_ *bridge = lnv_ui_machine_bridge_(inst->ui);
+    const LnvlSemaMachine *sm;
+    LnvUiMachineGiven_ given;
+    LnvLayoutMachine_ *lm;
+    LnvMachine *machine = NULL;
+    bool own = false, enter = false, leave = false;
+    uint32_t i;
+    LnvResult r;
+    if (idx == UINT32_MAX) return LNV_OK;
+    if (bridge == NULL) {   /* it was loaded for another one */
+        return lnv_context_fail(inst->ctx, LNV_ERR_PRECONDITION, "the layout '%s' has a state machine: call lnv_layout_enable_machines(ui) for this UI, too, before it is instantiated",
+                                doc->source_name != NULL ? doc->source_name : "<memory>");
+    }
+    sm = &sd->machines[idx];
+    r = machine_of_(inst, in, bridge, idx, &machine, &own);
+    if (r != LNV_OK) return r;
+    memset(&given, 0, sizeof(given));
+    given.find = machine_find_;
+    given.user = in;
+    given.state = state;
+    given.late = !inst->first_build;
+    for (i = 0u; i < sm->input_count; ++i) {
+        if (sd->mach_inputs[sm->input_start + i].kind == LNVL_MACH_INPUT_VALUE) given.empty |= (uint64_t)1u << i;
+    }
+    lm = (LnvLayoutMachine_ *)lnv_alloc(inst->alloc, sizeof(*lm), LNV_ALIGNOF(LnvLayoutMachine_));
+    r = lm != NULL ? bridge->set(inst->ui, in->ui_node, machine, &given) : LNV_ERR_OUT_OF_MEMORY;
+    if (own) bridge->release(machine);
+    if (r != LNV_OK) {
+        if (lm != NULL) lnv_free(inst->alloc, lm, sizeof(*lm), LNV_ALIGNOF(LnvLayoutMachine_));
+        return r;
+    }
+    memset(lm, 0, sizeof(*lm));
+    lm->inst = inst;
+    lm->doc = doc;
+    lm->idx = idx;
+    in->machine = lm;
+    for (i = 0u; i < sm->state_count; ++i) {
+        enter = enter || sd->mach_states[sm->state_start + i].enter_str != 0u;
+        leave = leave || sd->mach_states[sm->state_start + i].leave_str != 0u;
+    }
+    if (leave) r = lnv_node_on(inst->ui, in->ui_node, LNV_UI_EVENT_MACHINE_CHANGED, 0u, machine_left_, lm, &lm->left);
+    if (enter && r == LNV_OK) r = lnv_node_on(inst->ui, in->ui_node, LNV_UI_EVENT_MACHINE_CHANGED, 0u, machine_entered_, lm, &lm->entered);
+    for (i = 0u; i < sm->input_count && r == LNV_OK; ++i) r = machine_bind_(inst, in, i);
+    if (r == LNV_OK) r = bridge->settle(inst->ui, in->ui_node);
+    if (r != LNV_OK) inst_machine_detach_(inst, in, false);
+    return r;
+}
+
+/* After a hot reload: the state with the same name, if there is one. */
+static LnvResult inst_machine_patch_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in)
+{
+    const LnvUiMachineBridge_ *bridge = lnv_ui_machine_bridge_(inst->ui);
+    const bool had = in->machine != NULL;
+    const char *state = had && bridge != NULL ? bridge->state(inst->ui, in->ui_node) : NULL;
+    char *keep = NULL;
+    LnvResult r;
+    if (had && in->source_doc->sema->nodes[in->sema_node_idx].machine_idx == UINT32_MAX) {
+        inst_machine_detach_(inst, in, false);
+        return LNV_OK;
+    }
+    if (state != NULL) {
+        keep = rt_strdup_(inst->alloc, state, strlen(state));
+        if (keep == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    }
+    if (had) machine_drop_(inst, in); /* the node keeps the old one until it has the new one: what neither changes does not blink */
+    r = inst_machine_attach_(inst, in, keep);
+    if (r != LNV_OK && had && bridge != NULL) (void)bridge->set(inst->ui, in->ui_node, NULL, NULL);
+    rt_strfree_(inst->alloc, keep);
+    return r;
+}
+
+/* With another model the nodes show something else, as the rows of a list do: nothing is on its way from the one to the other. */
+static LnvResult inst_settle_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *in)
+{
+    const LnvUiMachineBridge_ *bridge = lnv_ui_machine_bridge_(inst->ui);
+    LnvLayoutInstNode_ *c;
+    LnvResult r = LNV_OK;
+    if (in == NULL || bridge == NULL) return LNV_OK;
+    if (in->machine != NULL) r = bridge->settle(inst->ui, in->ui_node);
+    for (c = in->first_child; c != NULL; c = c->next_sibling) {
+        const LnvResult cr = inst_settle_rec_(inst, c);
+        if (r == LNV_OK) r = cr;
+    }
+    return r;
+}
+
+/* Two of them, because what reads the text needs the rest of the checker, and a program with only .lnvlb files has none of that. */
+static const LnvLayoutMachineOps_ inst_machine_ops_ = {
+    sema_parse_machine_, lnvl_binary_machines_, inst_machine_attach_, inst_machine_patch_, inst_machine_detach_, inst_settle_rec_,
+};
+static const LnvLayoutMachineOps_ inst_machine_ops_binary_ = {
+    NULL, lnvl_binary_machines_, inst_machine_attach_, inst_machine_patch_, inst_machine_detach_, inst_settle_rec_,
+};
+
+LnvResult lnv_layout_enable_machines(LnvUi *ui)
+{
+    const LnvResult r = lnv_ui_enable_machines_(ui);
+    if (r == LNV_OK) lnv_atomic_store_ptr(&lnv_layout_machine_ops_, (void *)(uintptr_t)&inst_machine_ops_, LNV_ORDER_RELEASE);
+    return r;
+}
+
+LnvResult lnv_layout_enable_machines_binary(LnvUi *ui)
+{
+    const LnvResult r = lnv_ui_enable_machines_(ui);
+    void *none = NULL;   /* the other one has all of this */
+    if (r == LNV_OK) (void)lnv_atomic_cas_ptr(&lnv_layout_machine_ops_, &none, (void *)(uintptr_t)&inst_machine_ops_binary_, LNV_ORDER_ACQ_REL);
+    return r;
 }
 
 static LnvResult when_sync_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *wh)
@@ -4086,6 +4646,9 @@ static LnvResult inst_build_widget_node_(LnvLayoutInstance *inst, const LnvLayou
     bctx.parent_in = in;
     bctx.stats = stats;
     r = inst_walk_widget_children_(inst, doc, sema_idx, scope, inst_build_child_cb_, &bctx);
+    if (r == LNV_OK && doc->sema->nodes[sema_idx].machine_idx != UINT32_MAX) {
+        r = lnv_layout_machine_code_()->attach(inst, in, NULL); /* its targets are there now */
+    }
     if (r != LNV_OK) {
         inst_node_destroy_(inst, in, true);
         return r;
@@ -4312,6 +4875,7 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
             if (attrs_committed) {
                 old_in->source_doc = new_doc;
                 old_in->sema_node_idx = target_idx;
+                inst_node_clear_bindings_(inst, old_in, true); /* they read the old document */
             }
             if (r != LNV_OK) goto patch_fail;
             if (stats != NULL) stats->nodes_preserved++;
@@ -4354,7 +4918,9 @@ static LnvResult inst_patch_node_(LnvLayoutInstance *inst, LnvLayoutInstNode_ **
                 old_in->param_frames = new_frames;
                 frame_list_free_(inst->alloc, old_frames);
             }
-            r = LNV_OK;
+            if (old_in->machine != NULL || old_in->source_doc->sema->nodes[old_in->sema_node_idx].machine_idx != UINT32_MAX) {
+                r = lnv_layout_machine_code_()->patch(inst, old_in);
+            }
             goto patch_done;
 
         patch_fail:
@@ -4654,7 +5220,12 @@ static bool inst_retranslate_rec_(LnvLayoutInstance *inst, LnvLayoutInstNode_ *i
                                           ? &sd->vals[bc->fallback_val_idx] : NULL;
         const bool fallback_tr = fallback != NULL && sema_val_is_tr_(fallback, tr_params);
         const bool reads_tr = (slot_param_mask_(s) & tr_params) != 0ull;
-        if (s->kind == LNV_LAYOUT_BIND_KIND_TWOWAY) {
+        if (s->machine_input != UINT32_MAX) {
+            if (s->kind == LNV_LAYOUT_BIND_KIND_TR || fallback_tr || reads_tr) {
+                s->last_eval_err = LNV_OK;
+                s->ui_cb(s->ui_cb_user, s->proxy_path);
+            }
+        } else if (s->kind == LNV_LAYOUT_BIND_KIND_TWOWAY) {
             if (s->ui_bind_sub.id == 0u && fallback_tr) {
                 inst_retranslate_value_(inst, in, s->prop_id, sd, fallback, &s->fallback_hash);
             }
@@ -4787,11 +5358,13 @@ LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
     inst_scope_from_outer_(&root_scope, NULL, 0u);
     inst->busy_depth++;
     inst->struct_sync_active = true;
+    inst->first_build = true;
     r = inst_build_node_(inst, doc, doc->sema->root_node_idx, parent, rt_null_node_(), &root_scope,
                          root_key, false, &inst->root, NULL);
     if (r == LNV_OK && !inst->destroying && !inst->destroy_pending) {
         sync_queue_drain_(inst);
     }
+    inst->first_build = false;
     inst->struct_sync_active = false;
     inst->busy_depth--;
     rt_strfree_(alloc, root_key);
@@ -4892,6 +5465,11 @@ LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model
     r = inst_rebind_model_rec_(inst, inst->root);
     if (!inst->destroying && !inst->destroy_pending) {
         sync_queue_drain_(inst);
+    }
+    if (!inst->destroying && !inst->destroy_pending) {
+        const LnvLayoutMachineOps_ *machines = lnv_layout_machine_code_();
+        const LnvResult settled = machines != NULL ? machines->settle(inst, inst->root) : LNV_OK;
+        if (r == LNV_OK) r = settled;
     }
     inst->struct_sync_active = false;
     if (inst->destroy_pending && r == LNV_OK) r = LNV_ERR_PRECONDITION;

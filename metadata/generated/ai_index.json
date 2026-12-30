@@ -28,6 +28,10 @@
         "opacity",
         "transform",
         "transformOrigin",
+        "translateX",
+        "translateY",
+        "rotate",
+        "scale",
         "filter",
         "enabled",
         "hitTestVisible",
@@ -90,7 +94,8 @@
         "onDragOver",
         "onDragLeave",
         "onDrop",
-        "onDragFinish"
+        "onDragFinish",
+        "onMachineChanged"
       ]
     },
     {
@@ -387,6 +392,23 @@
       ]
     },
     {
+      "name": "GlassView",
+      "id": 57,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "A piece of liquid glass with its children on it, or a group in which pieces flow into each other.",
+      "properties": [
+        "glassGroup",
+        "glassMerge",
+        "glassStyle",
+        "glassPointerLight",
+        "cornerRadius"
+      ],
+      "events": []
+    },
+    {
       "name": "Grid",
       "id": 9,
       "base": "Control",
@@ -516,6 +538,20 @@
       "events": [
         "onClick"
       ]
+    },
+    {
+      "name": "MirrorView",
+      "id": 56,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Shows another control once more, as it looks now: a reflection or a thumbnail.",
+      "properties": [
+        "hitTestVisible",
+        "fit"
+      ],
+      "events": []
     },
     {
       "name": "Panel",
@@ -905,6 +941,22 @@
       ]
     },
     {
+      "name": "TiltView",
+      "id": 55,
+      "base": "Control",
+      "abstract": false,
+      "category": "layout",
+      "content": "multiple",
+      "summary": "A card in perspective: its first child is the front and its second one the back.",
+      "properties": [
+        "rotateX",
+        "rotateY",
+        "perspective",
+        "pointerTilt"
+      ],
+      "events": []
+    },
+    {
       "name": "Toast",
       "id": 35,
       "base": "Control",
@@ -995,6 +1047,21 @@
         "subtitleColor",
         "subtitleBackground",
         "subtitleMarginBottom"
+      ],
+      "events": []
+    },
+    {
+      "name": "Viewport3D",
+      "id": 58,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).",
+      "properties": [
+        "controller",
+        "renderMode",
+        "msaaSamples"
       ],
       "events": []
     },

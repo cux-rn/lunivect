@@ -1665,6 +1665,179 @@ static void test_swapchain(void)
     LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free + f.tb.double_destroys, 0);
 }
 
+/* Colour spaces of swapchains (RFC-0055): checks, what stays after an error, and device loss. */
+static LnvGpuSwapchainDesc color_space_desc(void)
+{
+    LnvGpuSwapchainDesc d = lnv_gpu_swapchain_desc_default();
+    d.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    d.surface.window = (void *)(uintptr_t)0x1000;
+    d.width = 320;
+    d.height = 200;
+    return d;
+}
+
+static LnvGpuFormat back_format(Fx *f, LnvGpuSwapchain *sc)
+{
+    LnvGpuTexture back = {0};
+    LnvGpuTextureDesc td;
+    memset(&td, 0, sizeof(td));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f->dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    LNV_CHECK_OK(lnv_gpu_texture_desc(f->dev, back, &td));
+    clear_and_submit(f, back);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    return td.format;
+}
+
+static void test_swapchain_color_space(void)
+{
+    enum { SRGB = 1u << LNV_GPU_COLOR_SPACE_SRGB, P3 = 1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3, LIN = 1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR };
+    Fx f;
+    LnvGpuSwapchainDesc d = color_space_desc();
+    LnvGpuSwapchain *sc = NULL, *other = NULL;
+    LnvGpuTexture back = {0};
+    LNV_REQUIRE(fx_init(&f));
+
+    /* a backend that has only sRGB */
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(NULL, NULL), SRGB);
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &d.surface), SRGB);
+    d.color_space = LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_create(f.dev, &d, &sc), LNV_ERR_UNSUPPORTED, "color space");
+    LNV_CHECK(sc == NULL && f.tb.live[LNV_GPU_OBJECT_SWAPCHAIN] == 0u);
+    d.color_space = LNV_GPU_COLOR_SPACE_SRGB;
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &d, &sc));
+    LNV_REQUIRE(sc != NULL);
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SRGB));   /* nothing to do */
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR), LNV_ERR_UNSUPPORTED, "color space");
+    lnv_gpu_swapchain_destroy(sc);
+    sc = NULL;
+
+    /* one that has more */
+    tb_enable_color_spaces(&f.tb, P3);
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &d.surface), SRGB | P3);
+    LNV_CHECK_EQ_U64(f.tb.color_spaces_asked_with, 0);
+    f.tb.color_spaces = LIN | P3 | 0xf000u;   /* bits that mean nothing do not get out */
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &d.surface), SRGB | P3 | LIN);
+    d.color_space = 3u;
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_create(f.dev, &d, &sc), LNV_ERR_INVALID_ARGUMENT, "color space 3");
+    d.color_space = LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    d.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_create(f.dev, &d, &sc), LNV_ERR_INVALID_ARGUMENT, "does not go with");
+    d.color_space = LNV_GPU_COLOR_SPACE_DISPLAY_P3;
+    d.format = LNV_GPU_FORMAT_BGRA8_UNORM_SRGB;
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_create(f.dev, &d, &sc), LNV_ERR_INVALID_ARGUMENT, "does not go with");
+    d.color_space = LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    d.format = LNV_GPU_FORMAT_UNDEFINED;
+    f.tb.next_color_space_result = LNV_ERR_IO;   /* made, but the colour space cannot be set: nothing is left over */
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &d, &sc), LNV_ERR_IO);
+    LNV_CHECK(sc == NULL && f.tb.live[LNV_GPU_OBJECT_SWAPCHAIN] == 0u);
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &d, &sc));
+    LNV_REQUIRE(sc != NULL);
+    LNV_CHECK_EQ_U64(f.tb.color_space, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_format(sc), LNV_GPU_FORMAT_RGBA16_FLOAT);
+    LNV_CHECK_EQ_INT(back_format(&f, sc), LNV_GPU_FORMAT_RGBA16_FLOAT);
+
+    /* the backend is told which swapchain is on the surface */
+    (void)lnv_gpu_surface_color_spaces(f.dev, &d.surface);
+    LNV_CHECK(f.tb.color_spaces_asked_with != 0);
+    {
+        LnvNativeSurface elsewhere = d.surface;
+        elsewhere.window = (void *)(uintptr_t)0x3000;
+        (void)lnv_gpu_surface_color_spaces(f.dev, &elsewhere);
+        LNV_CHECK_EQ_U64(f.tb.color_spaces_asked_with, 0);
+    }
+
+    /* changing it: 0 picks the format; asking for what is there already does nothing */
+    f.tb.preferred_swapchain_format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    f.tb.color_space_calls = 0;
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR));
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_RGBA16_FLOAT, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR));
+    LNV_CHECK_EQ_U64(f.tb.color_space_calls, 0);
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_format(sc), LNV_GPU_FORMAT_RGBA8_UNORM);
+    LNV_CHECK_EQ_INT(back_format(&f, sc), LNV_GPU_FORMAT_RGBA8_UNORM);
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_BGRA8_UNORM, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+    LNV_CHECK_EQ_INT(back_format(&f, sc), LNV_GPU_FORMAT_BGRA8_UNORM);
+    LNV_CHECK_EQ_U64(f.tb.color_space_calls, 2);
+
+    /* errors leave it as it was */
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_set_color_space(sc, 0, 7u), LNV_ERR_INVALID_ARGUMENT, "color space 7");
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_RGBA16_FLOAT, LNV_GPU_COLOR_SPACE_DISPLAY_P3),
+                LNV_ERR_INVALID_ARGUMENT, "does not go with");
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_R32_UINT, LNV_GPU_COLOR_SPACE_SRGB),
+                LNV_ERR_INVALID_ARGUMENT, "does not go with");
+    LNV_CHECK_EQ_U64(f.tb.color_space_calls, 2);
+    f.tb.color_spaces = P3;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(f.tb.swapchain_resizes, 0);
+    f.tb.next_color_space_result = LNV_ERR_OUT_OF_MEMORY;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SRGB), LNV_ERR_OUT_OF_MEMORY);
+    LNV_CHECK_EQ_U64(f.tb.swapchain_resizes, 1);   /* the images are made anew */
+    LNV_CHECK_EQ_INT(back_format(&f, sc), LNV_GPU_FORMAT_BGRA8_UNORM);
+    LNV_CHECK_EQ_U64(f.tb.color_space, LNV_GPU_COLOR_SPACE_DISPLAY_P3);
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SRGB), LNV_ERR_PRECONDITION, "inside a frame");
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    EXPECT_FAIL(&f, lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SRGB), LNV_ERR_PRECONDITION, "present it first");
+    clear_and_submit(&f, back);
+    LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(NULL, 0, 0), LNV_ERR_INVALID_ARGUMENT);
+
+    /* a lost device: the swapchain gets its colour space back ... */
+    f.tb.next_present_result = LNV_ERR_DEVICE_LOST;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    clear_and_submit(&f, back);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_present(sc), LNV_ERR_DEVICE_LOST);
+    (void)lnv_gpu_end_frame(f.dev);
+    LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &d.surface), SRGB);
+    f.tb.color_space_calls = 0;
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK_EQ_U64(f.tb.color_space_calls, 1);
+    LNV_CHECK_EQ_U64(f.tb.color_space, LNV_GPU_COLOR_SPACE_DISPLAY_P3);
+    LNV_CHECK_EQ_INT(back_format(&f, sc), LNV_GPU_FORMAT_BGRA8_UNORM);
+    /* ... or is an ordinary one if the surface does not have it any more; that is no reason to stay lost */
+    f.tb.next_present_result = LNV_ERR_DEVICE_LOST;
+    LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+    LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+    clear_and_submit(&f, back);
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_present(sc), LNV_ERR_DEVICE_LOST);
+    (void)lnv_gpu_end_frame(f.dev);
+    f.tb.color_spaces = 0;
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    LNV_CHECK_EQ_INT(back_format(&f, sc), LNV_GPU_FORMAT_RGBA8_UNORM);
+    f.tb.color_space_calls = 0;
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, 0, LNV_GPU_COLOR_SPACE_SRGB));   /* that is what it is now */
+    LNV_CHECK_EQ_U64(f.tb.color_space_calls, 0);
+
+    /* a description from before: the field at the end is not read */
+    d.size = (uint32_t)offsetof(LnvGpuSwapchainDesc, color_space);
+    d.surface.window = (void *)(uintptr_t)0x4000;
+    d.color_space = 9u;
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &d, &other));
+    lnv_gpu_swapchain_destroy(other);
+    lnv_gpu_swapchain_destroy(sc);
+    fx_destroy(&f);
+    LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free + f.tb.double_destroys, 0);
+
+    {   /* the two functions of a backend go together */
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        TestBackend tb;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        tb_init(&tb, false);
+        tb_enable_color_spaces(&tb, P3);
+        tb.iface.surface_color_spaces = NULL;
+        LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(dev == NULL);
+        tb_free(&tb);
+        lnv_context_destroy(ctx);
+    }
+}
+
 static void test_counters_and_names(void)
 {
     Fx f;
@@ -3847,6 +4020,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.device_recovery", test_device_recovery},
     {"gpu.frames.leak_report", test_leak_report},
     {"gpu.frames.swapchain", test_swapchain},
+    {"gpu.common.swapchain_color_space", test_swapchain_color_space},
     {"gpu.common.present_feedback", test_common_present_feedback},
     {"gpu.frames.counters", test_counters_and_names},
     {"gpu.frames.timing", test_timing},

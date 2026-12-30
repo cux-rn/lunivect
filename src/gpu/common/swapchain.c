@@ -16,6 +16,40 @@ bool lnv_gpu_swapchain_format_ok_(LnvGpuFormat f)
            f == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA16_FLOAT;
 }
 
+/* 0 goes with every colour space: the backend picks the format. */
+static LnvResult lnv_gpu_check_color_space_(const LnvGpuDevice *dev, LnvGpuFormat format, LnvGpuColorSpace color_space, const char *fn)
+{
+    bool ok;
+    if (color_space > LNV_GPU_COLOR_SPACE_SCRGB_LINEAR) {
+        return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "%s: unknown color space %u", fn, (unsigned)color_space);
+    }
+    if (color_space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR) ok = format == LNV_GPU_FORMAT_RGBA16_FLOAT;
+    else if (color_space == LNV_GPU_COLOR_SPACE_DISPLAY_P3) ok = format == LNV_GPU_FORMAT_BGRA8_UNORM || format == LNV_GPU_FORMAT_RGBA8_UNORM;
+    else ok = lnv_gpu_swapchain_format_ok_(format);
+    if (format != LNV_GPU_FORMAT_UNDEFINED && !ok) {
+        const LnvGpuFormatInfo *info = lnv_gpu_format_info(format);
+        return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "%s: %s does not go with color space %u", fn,
+                             info != NULL ? info->name : "an unknown format", (unsigned)color_space);
+    }
+    if (color_space != LNV_GPU_COLOR_SPACE_SRGB && dev->be->swapchain_set_color_space == NULL) {
+        return lnv_gpu_fail_(dev, LNV_ERR_UNSUPPORTED, "%s: the %s backend has no color space but sRGB", fn, dev->be->name);
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_gpu_swapchain_apply_color_space_(LnvGpuDevice *dev, LnvGpuNative native, LnvGpuFormat format,
+                                               LnvGpuColorSpace color_space, LnvGpuFormat *out_format)
+{
+    LnvGpuFormat chosen = LNV_GPU_FORMAT_UNDEFINED;
+    LnvResult r;
+    if (dev->be->swapchain_set_color_space == NULL) return LNV_ERR_UNSUPPORTED;
+    if (format == LNV_GPU_FORMAT_UNDEFINED && color_space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR) format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+    r = dev->be->swapchain_set_color_space(dev->be_self, native, format, color_space, &chosen);
+    if (r == LNV_OK && !lnv_gpu_swapchain_format_ok_(chosen)) r = LNV_ERR_INVALID_DATA;
+    if (r == LNV_OK) *out_format = chosen;
+    return r;
+}
+
 static LnvGpuTextureRec_ *lnv_gpu_swapchain_image_(const LnvGpuSwapchain *sc)
 {
     return lnv_gpu_texture_rec_(sc->device, sc->image);
@@ -51,6 +85,9 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
     if (LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode)) {
         d.alpha_mode = desc->alpha_mode;
     }
+    if (LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, color_space)) {
+        d.color_space = desc->color_space;
+    }
     if (!lnv_native_surface_is_valid(&d.surface)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: a %s surface without the handles that kind requires", fn,
                              lnv_native_surface_kind_name(d.surface.kind));
@@ -80,6 +117,8 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
         return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
                              "%s: LNV_GPU_ALPHA_PREMULTIPLIED is not supported by this device", fn);
     }
+    r = lnv_gpu_check_color_space_(device, d.format, d.color_space, fn);
+    if (r != LNV_OK) return r;
     sc = (LnvGpuSwapchain *)lnv_alloc(device->allocator, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
     if (sc == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(sc, 0, sizeof(*sc));
@@ -94,13 +133,18 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
     }
     {
         LnvGpuFormat chosen_format = LNV_GPU_FORMAT_UNDEFINED;
-        lnv_gpu_backend_begin_(device);
-        r = device->be->swapchain_create(device->be_self, &d, &sc->native, &chosen_format);
-        if (r == LNV_OK && (sc->native == 0 || !lnv_gpu_swapchain_format_ok_(chosen_format))) {
-            if (sc->native != 0) device->be->swapchain_destroy(device->be_self, sc->native);
-            sc->native = 0;
-            r = LNV_ERR_INVALID_DATA;
+        LnvGpuSwapchainDesc first = d;   /* backends make sRGB swapchains; other colour spaces are set afterwards */
+        if (d.color_space != LNV_GPU_COLOR_SPACE_SRGB) {
+            first.format = LNV_GPU_FORMAT_UNDEFINED;
+            first.color_space = LNV_GPU_COLOR_SPACE_SRGB;
         }
+        lnv_gpu_backend_begin_(device);
+        r = device->be->swapchain_create(device->be_self, &first, &sc->native, &chosen_format);
+        if (r == LNV_OK && (sc->native == 0 || !lnv_gpu_swapchain_format_ok_(chosen_format))) r = LNV_ERR_INVALID_DATA;
+        if (r == LNV_OK && d.color_space != LNV_GPU_COLOR_SPACE_SRGB) {
+            r = lnv_gpu_swapchain_apply_color_space_(device, sc->native, d.format, d.color_space, &chosen_format);
+        }
+        if (r != LNV_OK && sc->native != 0) device->be->swapchain_destroy(device->be_self, sc->native);
         if (r != LNV_OK) {
             (void)lnv_handle_table_release(&device->textures, id);
             lnv_free(device->allocator, sc, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
@@ -215,6 +259,72 @@ LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain)
                              : LNV_GPU_FORMAT_UNDEFINED;
 }
 
+/* The images of `swapchain` can be replaced only outside a frame. */
+static LnvResult lnv_gpu_enter_to_change_(const LnvGpuSwapchain *swapchain, const char *fn)
+{
+    const LnvGpuDevice *dev = swapchain->device;
+    LnvResult r = lnv_gpu_enter_(dev, fn);
+    if (r != LNV_OK || !dev->in_frame) return r;
+    if (swapchain->acquired && swapchain->acquired_frame == dev->frame) {
+        return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: '%s' has an acquired image; present it first", fn, swapchain->name);
+    }
+    return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: cannot change '%s' inside a frame", fn, swapchain->name);
+}
+
+uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface)
+{
+    const uint32_t srgb = 1u << LNV_GPU_COLOR_SPACE_SRGB;
+    const uint32_t known = srgb | (1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3) | (1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR);
+    const LnvGpuSwapchain *sc;
+    LnvGpuNative native = 0;
+    if (device == NULL || surface == NULL || device->be->surface_color_spaces == NULL || device->lost ||
+        lnv_context_check_thread(device->ctx) != LNV_OK || !lnv_native_surface_is_valid(surface)) {
+        return srgb;
+    }
+    for (sc = device->swapchains; sc != NULL && native == 0; sc = sc->next) {
+        const LnvNativeSurface *s = &sc->desc.surface;
+        if (s->kind == surface->kind && s->window == surface->window && s->window_id == surface->window_id && s->layer == surface->layer) {
+            native = sc->native;
+        }
+    }
+    return srgb | (device->be->surface_color_spaces(device->be_self, surface, native) & known);
+}
+
+LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format, LnvGpuColorSpace color_space)
+{
+    static const char fn[] = "lnv_gpu_swapchain_set_color_space";
+    LnvGpuDevice *dev;
+    LnvGpuTextureRec_ *img;
+    LnvGpuFormat chosen = LNV_GPU_FORMAT_UNDEFINED;
+    LnvResult r;
+    LNV_VERIFY_ARG(swapchain != NULL);
+    dev = swapchain->device;
+    r = lnv_gpu_enter_to_change_(swapchain, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_gpu_check_color_space_(dev, format, color_space, fn);
+    if (r != LNV_OK) return r;
+    if (color_space == swapchain->desc.color_space && (format == LNV_GPU_FORMAT_UNDEFINED || format == swapchain->desc.format)) return LNV_OK;
+    lnv_gpu_backend_begin_(dev);
+    r = lnv_gpu_swapchain_apply_color_space_(dev, swapchain->native, format, color_space, &chosen);
+    if (r != LNV_OK) {
+        LnvResult failed = lnv_gpu_backend_result_(dev, r, fn);
+        /* The images may be gone although the format is as before: make them anew, or say that somebody has to. */
+        if (r != LNV_ERR_UNSUPPORTED && !dev->lost && swapchain->width != 0u &&
+            dev->be->swapchain_resize(dev->be_self, swapchain->native, swapchain->width, swapchain->height) != LNV_OK) {
+            swapchain->needs_resize = true;
+        }
+        return failed;
+    }
+    swapchain->needs_resize = false;
+    swapchain->acquired = false;
+    swapchain->desc.format = chosen;
+    swapchain->desc.color_space = color_space;
+    lnv_atomic_store_u32(&swapchain->format, (uint32_t)chosen, LNV_ORDER_RELEASE);
+    img = lnv_gpu_swapchain_image_(swapchain);
+    if (img != NULL) img->desc.format = chosen;
+    return LNV_OK;
+}
+
 LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height)
 {
     static const char fn[] = "lnv_gpu_swapchain_resize";
@@ -222,15 +332,8 @@ LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, u
     LnvResult r;
     LNV_VERIFY_ARG(swapchain != NULL);
     dev = swapchain->device;
-    r = lnv_gpu_enter_(dev, fn);
+    r = lnv_gpu_enter_to_change_(swapchain, fn);
     if (r != LNV_OK) return r;
-    if (dev->in_frame) {
-        if (swapchain->acquired && swapchain->acquired_frame == dev->frame) {
-            return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: '%s' has an acquired image; present it first", fn,
-                                 swapchain->name);
-        }
-        return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: cannot resize '%s' inside a frame", fn, swapchain->name);
-    }
     if ((width == 0) != (height == 0) || width > dev->caps.max_texture_2d || height > dev->caps.max_texture_2d) {
         return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "%s: size %ux%u must be 0x0 or 1..%u in each dimension", fn,
                              (unsigned)width, (unsigned)height, (unsigned)dev->caps.max_texture_2d);

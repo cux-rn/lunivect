@@ -39,7 +39,7 @@ LnvResult lnv_platform_enter_pub_(const LnvPlatform *p, const char *fn)
     return lnv_platform_enter_(p, fn);
 }
 
-static LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn)
+LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn)
 {
     if (w->deferred_destroy) {
         return lnv_platform_fail_(w->platform, LNV_ERR_PRECONDITION,
@@ -258,6 +258,15 @@ void lnv_platform_host_cb_leave_(LnvPlatform *p)
         p->host_cb_depth--;
         if (p->host_cb_depth == 0u) lnv_platform_reap_deferred_windows_(p);
     }
+}
+
+int64_t lnv_platform_event_time_(int64_t now, int64_t stamped_now, int64_t stamped, int64_t *last)
+{
+    int64_t t = now;
+    if (stamped > 0 && stamped < stamped_now) t -= stamped_now - stamped;
+    if (t < *last) t = *last < now ? *last : now;
+    *last = t;
+    return t;
 }
 
 /* ==== Cross-window IME coordination (RFC-0026 §2.3) =========================================== */
@@ -2156,6 +2165,45 @@ LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform,
     }
     r = platform->be->window_set_opacity(platform, window, opacity);
     if (r == LNV_OK) window->opacity = opacity;
+    return r;
+}
+
+LnvResult lnv_platform_window_set_material(LnvPlatform *platform,
+                                           LnvPlatformWindow *window,
+                                           LnvWindowMaterial material,
+                                           bool dark)
+{
+    static const char fn[] = "lnv_platform_window_set_material";
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && window != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform != platform) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: window belongs to another platform", fn);
+    }
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
+    if (material > LNV_WINDOW_MATERIAL_TRANSIENT) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown material %u", fn, (unsigned)material);
+    }
+    if (material == window->material && (material == LNV_WINDOW_MATERIAL_NONE || dark == window->material_dark)) return LNV_OK;
+    if (material != LNV_WINDOW_MATERIAL_NONE) {
+        if (platform->be->caps_ex != NULL) platform->be->caps_ex(platform, &cx);
+        if (platform->be->window_set_material == NULL || (cx.window_materials & (1u << material)) == 0u) {
+            return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: this system has no material %u (%s backend)", fn,
+                                      (unsigned)material, platform->be->name);
+        }
+        if ((window->flags & LNV_PLATFORM_WINDOW_TRANSPARENT) == 0u) {
+            return lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
+                                      "%s: the window was not created with LNV_PLATFORM_WINDOW_TRANSPARENT", fn);
+        }
+    }
+    r = platform->be->window_set_material(platform, window, material, dark);
+    if (r == LNV_OK) {
+        window->material = material;
+        window->material_dark = dark;
+    }
     return r;
 }
 

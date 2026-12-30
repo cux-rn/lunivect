@@ -9,6 +9,7 @@ LNV_DECLARE_SUITE(image)
 LNV_DECLARE_SUITE(image_codecs)
 LNV_DECLARE_SUITE(image_anim)
 LNV_DECLARE_SUITE(image_colors)
+LNV_DECLARE_SUITE(image_color)
 LNV_DECLARE_SUITE(image_provider)
 
 static const LnvTestSuiteRef g_suites[] = {
@@ -16,6 +17,7 @@ static const LnvTestSuiteRef g_suites[] = {
     LNV_SUITE_REF(image_codecs),
     LNV_SUITE_REF(image_anim),
     LNV_SUITE_REF(image_colors),
+    LNV_SUITE_REF(image_color),
     LNV_SUITE_REF(image_provider),
 };
 

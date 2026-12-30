@@ -14,6 +14,8 @@
 #endif
 #if defined(LNV_HAS_RENDER2D)
 #  include "lunivect/render2d.h"
+#  include "lunivect/drawing.h"
+#  include "lunivect/render2d_effects.h"
 #  include "lunivect/render2d_particles.h"
 #endif
 #if defined(LNV_HAS_PLATFORM)
@@ -36,6 +38,7 @@
 #endif
 #if defined(LNV_HAS_UI)
 #  include "lunivect/ui.h"
+#  include "lunivect/ui_machine.h"
 #  include "lunivect/ui_pro.h"
 #endif
 #if defined(LNV_HAS_INSPECT)
@@ -61,6 +64,12 @@
 #endif
 #if defined(LNV_HAS_MODEL_IMPORT)
 #  include "lunivect/ext/model_import.h"
+#endif
+#if defined(LNV_HAS_SVG)
+#  include "lunivect/ext/svg.h"
+#endif
+#if defined(LNV_HAS_VIEWPORT3D)
+#  include "lunivect/ext/viewport3d.h"
 #endif
 
 #endif /* LUNIVECT_H */

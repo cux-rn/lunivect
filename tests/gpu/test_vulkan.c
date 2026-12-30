@@ -111,7 +111,8 @@ static HWND test_window(int w, int h)
  * Without it the test runs and fails there, so a CI runner that is not on "Default" cannot lose the
  * swapchain coverage silently (CI does not show the output of passing tests).
  */
-static bool test_skip_presentation(void)
+bool test_vulkan_skip_presentation(void);   /* also for test_swapchain_color.c */
+bool test_vulkan_skip_presentation(void)
 {
     wchar_t name[128];
     DWORD needed = 0;
@@ -142,7 +143,7 @@ static void test_vulkan_swapchain(void)
     LnvGpuTextureDesc td;
     int i;
     if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
-    if (test_skip_presentation()) return;
+    if (test_vulkan_skip_presentation()) return;
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
     hwnd = test_window(256, 192);
     LNV_REQUIRE(hwnd != NULL);
@@ -1013,7 +1014,7 @@ static void test_vulkan_qa_audit_regressions(void)
 #if defined(_WIN32)
     /* 2. KI-156 Path B: acquiring a swapchain image without presenting across > LNV_VK_ACQUIRE_RING
      * consecutive frames must recycle semaphores cleanly without validation errors or exhausting images. */
-    if (!test_skip_presentation()) {
+    if (!test_vulkan_skip_presentation()) {
         RenderFx f;
         HWND hwnd;
         LnvGpuSwapchainDesc sd;
@@ -1123,8 +1124,40 @@ static void test_vulkan_pretransform_and_extent(void)
     LNV_CHECK_EQ_U64(ext.height, 1080u);
 }
 
+/* A number of samples below caps.max_msaa_samples may still be missing (lavapipe has 1 and 4): that is an error that says which. */
+static void test_vulkan_samples(void)
+{
+    static const LnvGpuFormat formats[2] = {LNV_GPU_FORMAT_RGBA16_FLOAT, LNV_GPU_FORMAT_D32_FLOAT};
+    RenderFx f;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    uint32_t i, n;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    for (i = 0u; i < 2u; ++i) {
+        for (n = 2u; n <= caps.max_msaa_samples && n <= 8u; n *= 2u) {
+            LnvGpuTextureDesc d = lnv_gpu_texture_desc_default();
+            LnvGpuTexture t = {0u};
+            LnvResult r;
+            char want[32];
+            d.format = formats[i];
+            d.width = d.height = 16u;
+            d.sample_count = n;
+            d.usage = i == 0u ? LNV_GPU_TEXTURE_RENDER_TARGET : LNV_GPU_TEXTURE_DEPTH_STENCIL;
+            r = lnv_gpu_texture_create(f.dev, &d, NULL, &t);
+            LNV_CHECK(r == LNV_OK || r == LNV_ERR_UNSUPPORTED);
+            snprintf(want, sizeof(want), "%u MSAA samples", (unsigned)n);
+            if (r == LNV_ERR_UNSUPPORTED) LNV_CHECK(strstr(lnv_context_last_error(f.ctx), want) != NULL);
+            printf("  %s, %u samples: %s\n", lnv_gpu_format_info(d.format)->name, (unsigned)n, lnv_result_name(r));
+            if (t.id != 0u) lnv_gpu_texture_destroy(f.dev, t);
+        }
+    }
+    render_fx_destroy(&f, __LINE__);
+}
+
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
+    {"gpu.vulkan.samples", test_vulkan_samples},
     {"gpu.vulkan.recover", test_vulkan_recover},
 #if defined(_WIN32)
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},

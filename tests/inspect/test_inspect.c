@@ -7,6 +7,7 @@
 #include "lunivect/core/json.h"
 #include "lunivect/inspect.h"
 #include "lunivect/ui_custom.h"
+#include "lunivect/ui_machine.h"
 #include "lunivect/ui_pickers.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
@@ -575,8 +576,13 @@ static void insp_fa_free_(void *user, void *ptr, size_t size, size_t align)
     fa->inner->free(fa->inner->user, ptr, size, align);
 }
 
+static LnvMachine *insp_machine_(InspFixture *f, LnvNode *out_box);
+
 static void test_inspect_oom_leaves_out_unchanged(void)
 {
+    InspFixture part;
+    LnvMachine *m;
+    LnvNode box = {0u};
     LnvTrackingAllocator tracker;
     InspFailAlloc fa;
     LnvAllocStats stats;
@@ -622,6 +628,11 @@ static void test_inspect_oom_leaves_out_unchanged(void)
         LNV_REQUIRE(lnv_node_append(ui, col, b) == LNV_OK);
     }
     LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), col) == LNV_OK);
+    memset(&part, 0, sizeof(part));
+    part.ctx = ctx;
+    part.ui = ui;
+    m = insp_machine_(&part, &box);
+    LNV_CHECK_OK(lnv_node_machine_set_bool(ui, box, "held", true));
     {
         LnvUiFrameInfo fi;
         memset(&fi, 0, sizeof(fi));
@@ -663,6 +674,7 @@ static void test_inspect_oom_leaves_out_unchanged(void)
     }
 
     lnv_ui_destroy(ui);
+    lnv_machine_release(m);
     lnv_text_engine_destroy(te);
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tracker, &stats);
@@ -1036,6 +1048,253 @@ static void test_inspect_randomized_and_10k(void)
     insp_fini_(&f);
 }
 
+/* ---- 11. State machines (RFC-0058 section 11) ------------------------------------------------- */
+
+/* A panel with a Text named "list" in it: idle, armed while `held`, busy on `go`. */
+static LnvMachine *insp_machine_(InspFixture *f, LnvNode *out_box)
+{
+    LnvMachineSetter armed[2], busy;
+    LnvMachineState states[3];
+    LnvMachineTransition ways[3];
+    LnvMachineInput inputs[3];
+    LnvMachineTest held;
+    LnvMachineDesc md = lnv_machine_desc_default();
+    LnvMachine *m = NULL;
+    LnvNode list = {0u};
+    memset(armed, 0, sizeof(armed));
+    memset(&busy, 0, sizeof(busy));
+    memset(states, 0, sizeof(states));
+    memset(ways, 0, sizeof(ways));
+    memset(inputs, 0, sizeof(inputs));
+    memset(&held, 0, sizeof(held));
+    armed[0].target = "list";
+    armed[0].property = "translateY";
+    armed[0].value = lnv_value_float(40.0f);
+    armed[1].property = "opacity";
+    armed[1].value = lnv_value_float(0.5f);
+    busy.property = "opacity";
+    busy.value = lnv_value_float(0.5f);
+    states[0].name = "idle";
+    states[1].name = "armed";
+    states[1].setters = armed;
+    states[1].setter_count = 2u;
+    states[2].name = "busy";
+    states[2].setters = &busy;
+    states[2].setter_count = 1u;
+    inputs[0].name = "distance";
+    inputs[0].initial = lnv_value_float(0.0f);
+    inputs[1].name = "held";
+    inputs[1].initial = lnv_value_bool(false);
+    inputs[2].name = "go";
+    inputs[2].trigger = true;
+    held.input = "held";
+    held.op = LNV_MACHINE_EQ;
+    held.number = 1.0f;
+    ways[0].from = "idle";
+    ways[0].to = "armed";
+    ways[0].tests = &held;
+    ways[0].test_count = 1u;
+    ways[1].from = "armed";
+    ways[1].to = "busy";
+    ways[1].trigger = "go";
+    ways[2].from = "busy";
+    ways[2].to = "idle";
+    ways[2].after_ns = 5000000000LL;
+    md.states = states;
+    md.state_count = 3u;
+    md.transitions = ways;
+    md.transition_count = 3u;
+    md.inputs = inputs;
+    md.input_count = 3u;
+    LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_PANEL, out_box));
+    LNV_CHECK_OK(lnv_node_create(f->ui, LNV_WIDGET_TEXT, &list));
+    LNV_CHECK_OK(lnv_node_set_name(f->ui, list, "list"));
+    LNV_CHECK_OK(lnv_node_append(f->ui, *out_box, list));
+    LNV_CHECK_OK(lnv_node_append(f->ui, lnv_ui_root(f->ui), *out_box));
+    LNV_CHECK_OK(lnv_machine_create(f->ctx, &md, &m));
+    LNV_CHECK_OK(lnv_node_set_machine(f->ui, *out_box, m));
+    return m;
+}
+
+static void insp_at_(InspFixture *f, int64_t ms)
+{
+    LnvUiFrameInfo fi;
+    memset(&fi, 0, sizeof(fi));
+    fi.size = (uint32_t)sizeof(fi);
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16000000LL + ms * 1000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(f->ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(f->ui));
+}
+
+/* The line of the machine in the text of `box`; "" if there is none. */
+static const char *insp_line_(InspFixture *f, LnvNode box, uint32_t flags, LnvStrBuf *sb)
+{
+    LnvInspectSnapshotOpts opts = lnv_inspect_snapshot_opts_default();
+    const char *at;
+    opts.flags = flags;
+    lnv_strbuf_clear(sb);
+    LNV_CHECK_OK(lnv_inspect_snapshot(f->ui, LNV_VIEWPORT_MAIN, box, &opts, sb));
+    at = strstr(lnv_strbuf_cstr(sb), "machine: ");
+    return at != NULL ? at : "";
+}
+
+#define INSP_LINE_(text) \
+    LNV_CHECK(strncmp(insp_line_(&f, box, LNV_INSPECT_SNAP_PROPERTIES, &sb), text "\n", sizeof(text "\n") - 1u) == 0)
+
+static void test_inspect_machine(void)
+{
+    InspFixture f;
+    LnvStrBuf sb;
+    LnvNode box = {0u};
+    LnvMachine *m;
+    LNV_REQUIRE(insp_init_(&f, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    lnv_strbuf_init(&sb, lnv_context_allocator(f.ctx));
+    m = insp_machine_(&f, &box);
+    insp_at_(&f, 0);
+    insp_at_(&f, 30);
+    INSP_LINE_("machine: idle, for 30 ms; inputs: distance=0, held=false");
+    LNV_CHECK(insp_line_(&f, box, LNV_INSPECT_SNAP_BOUNDS | LNV_INSPECT_SNAP_SEMANTICS, &sb)[0] == '\0');
+
+    LNV_CHECK_OK(lnv_node_machine_set_bool(f.ui, box, "held", true));
+    LNV_CHECK_OK(lnv_node_machine_set_number(f.ui, box, "distance", 71.5f));
+    insp_at_(&f, 40);
+    insp_at_(&f, 60);
+    INSP_LINE_("machine: armed, for 20 ms, from idle by condition; moving: list.translateY, self.opacity; inputs: distance=71.5, held=true");
+    /* Another line below that of the node, one step further in; the children come after it. */
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&sb), "\n  machine: armed") != NULL);
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&sb), "\n  Text #list") > strstr(lnv_strbuf_cstr(&sb), "machine: armed"));
+
+    insp_at_(&f, 1000);
+    INSP_LINE_("machine: armed, for 960 ms, from idle by condition; inputs: distance=71.5, held=true");
+    LNV_CHECK_OK(lnv_node_machine_fire(f.ui, box, "go"));
+    insp_at_(&f, 1010);
+    insp_at_(&f, 1020);
+    INSP_LINE_("machine: busy, for 10 ms, from armed by trigger go; moving: list.translateY; inputs: distance=71.5, held=true");
+    LNV_CHECK_OK(lnv_node_machine_set_bool(f.ui, box, "held", false));
+    insp_at_(&f, 6010);
+    insp_at_(&f, 6020);
+    INSP_LINE_("machine: idle, for 10 ms, from busy by time; moving: self.opacity; inputs: distance=71.5, held=false");
+    LNV_CHECK_OK(lnv_node_machine_go(f.ui, box, "busy"));
+    insp_at_(&f, 6030);
+    LNV_CHECK(strncmp(insp_line_(&f, box, LNV_INSPECT_SNAP_PROPERTIES, &sb), "machine: busy, for 0 ms, from idle by go;", 41u) == 0);
+
+    LNV_CHECK_OK(lnv_node_set_machine(f.ui, box, NULL));
+    LNV_CHECK(insp_line_(&f, box, LNV_INSPECT_SNAP_PROPERTIES, &sb)[0] == '\0');
+    lnv_machine_release(m);
+    lnv_strbuf_destroy(&sb);
+    insp_fini_(&f);
+}
+
+static void test_inspect_machine_stopped(void)
+{
+    InspFixture f;
+    LnvStrBuf sb;
+    LnvNode box = {0u};
+    LnvMachine *m = NULL;
+    LnvMachineDesc md = lnv_machine_desc_default();
+    LnvMachineState states[2];
+    LnvMachineTransition ways[2];
+    LnvMachineInput input;
+    LnvMachineTest on;
+    LNV_REQUIRE(insp_init_(&f, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    lnv_strbuf_init(&sb, lnv_context_allocator(f.ctx));
+    memset(states, 0, sizeof(states));
+    memset(ways, 0, sizeof(ways));
+    memset(&input, 0, sizeof(input));
+    memset(&on, 0, sizeof(on));
+    states[0].name = "a";
+    states[1].name = "b";
+    input.name = "on";
+    input.initial = lnv_value_bool(true);
+    on.input = "on";
+    on.op = LNV_MACHINE_EQ;
+    on.number = 1.0f;
+    ways[0].from = "a";
+    ways[0].to = "b";
+    ways[1].from = "b";
+    ways[1].to = "a";
+    ways[0].tests = ways[1].tests = &on;
+    ways[0].test_count = ways[1].test_count = 1u;
+    md.states = states;
+    md.transitions = ways;
+    md.state_count = md.transition_count = 2u;
+    md.inputs = &input;
+    md.input_count = 1u;
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), box) == LNV_OK);
+    LNV_REQUIRE(lnv_machine_create(f.ctx, &md, &m) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_machine(f.ui, box, m));
+    insp_at_(&f, 0);
+    INSP_LINE_("machine: a, for 0 ms, from b by condition; stopped: 8 transitions in one update (b <-> a); inputs: on=true");
+    lnv_machine_release(m);
+    lnv_strbuf_destroy(&sb);
+    insp_fini_(&f);
+}
+
+static bool insp_json_is_(const LnvJsonValue *v, const char *text)
+{
+    const char *s = NULL;
+    return lnv_json_get_cstr(v, &s) == LNV_OK && strcmp(s, text) == 0;
+}
+
+static double insp_json_num_(const LnvJsonValue *v)
+{
+    double d = -1.0;
+    LNV_CHECK_OK(lnv_json_get_f64(v, &d));
+    return d;
+}
+
+static void test_inspect_machine_json(void)
+{
+    InspFixture f;
+    LnvStrBuf sb;
+    LnvNode box = {0u};
+    LnvMachine *m;
+    int pretty;
+    LNV_REQUIRE(insp_init_(&f, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC));
+    lnv_strbuf_init(&sb, lnv_context_allocator(f.ctx));
+    m = insp_machine_(&f, &box);
+    insp_at_(&f, 0);
+    LNV_CHECK_OK(lnv_node_machine_set_bool(f.ui, box, "held", true));
+    LNV_CHECK_OK(lnv_node_machine_set_number(f.ui, box, "distance", 71.0f));
+    insp_at_(&f, 40);
+    insp_at_(&f, 60);
+    for (pretty = 0; pretty < 2; ++pretty) {
+        LnvInspectSnapshotOpts opts = lnv_inspect_snapshot_opts_default();
+        LnvJsonDoc *doc = NULL;
+        const LnvJsonValue *mv, *list, *inputs;
+        opts.flags |= LNV_INSPECT_SNAP_PROPERTIES | LNV_INSPECT_SNAP_JSON;
+        opts.pretty = pretty != 0;
+        lnv_strbuf_clear(&sb);
+        LNV_CHECK_OK(lnv_inspect_snapshot(f.ui, LNV_VIEWPORT_MAIN, box, &opts, &sb));
+        LNV_REQUIRE(lnv_json_parse(lnv_context_allocator(f.ctx), lnv_strbuf_cstr(&sb), sb.len, NULL, &doc, NULL) == LNV_OK);
+        mv = lnv_json_find(lnv_json_at(lnv_json_find(lnv_json_root(doc), "children"), 0u), "machine");
+        LNV_REQUIRE(lnv_json_type(mv) == LNV_JSON_OBJECT);
+        LNV_CHECK(insp_json_is_(lnv_json_find(mv, "state"), "armed"));
+        LNV_CHECK(insp_json_is_(lnv_json_find(mv, "from"), "idle"));
+        LNV_CHECK(insp_json_is_(lnv_json_find(mv, "by"), "condition"));
+        LNV_CHECK_NEAR(insp_json_num_(lnv_json_find(mv, "ms")), 20.0, 0.001);
+        LNV_CHECK(lnv_json_find(mv, "trigger") == NULL && lnv_json_find(mv, "stopped") == NULL);
+        list = lnv_json_find(mv, "moving");
+        LNV_REQUIRE(lnv_json_type(list) == LNV_JSON_ARRAY && lnv_json_count(list) == 2u);
+        LNV_CHECK(insp_json_is_(lnv_json_find(lnv_json_at(list, 0u), "target"), "list"));
+        LNV_CHECK(insp_json_is_(lnv_json_find(lnv_json_at(list, 0u), "property"), "translateY"));
+        LNV_CHECK(lnv_json_find(lnv_json_at(list, 1u), "target") == NULL);
+        LNV_CHECK(insp_json_is_(lnv_json_find(lnv_json_at(list, 1u), "property"), "opacity"));
+        inputs = lnv_json_find(mv, "inputs");
+        LNV_REQUIRE(lnv_json_type(inputs) == LNV_JSON_OBJECT && lnv_json_count(inputs) == 2u);
+        LNV_CHECK_NEAR(insp_json_num_(lnv_json_find(inputs, "distance")), 71.0, 0.001);
+        LNV_CHECK(lnv_json_type(lnv_json_find(inputs, "held")) == LNV_JSON_BOOL);
+        lnv_json_doc_destroy(doc);
+    }
+    lnv_machine_release(m);
+    lnv_strbuf_destroy(&sb);
+    insp_fini_(&f);
+}
+
 LNV_TEST_SUITE(inspect) = {
     {"inspect.numbers_and_end", test_inspect_numbers_and_end},
     {"inspect.preconditions_and_args", test_inspect_preconditions_and_args},
@@ -1047,5 +1306,8 @@ LNV_TEST_SUITE(inspect) = {
     {"inspect.in_callback", test_inspect_in_callback},
     {"inspect.all_builtin_widgets_ref", test_inspect_all_builtin_widgets_ref},
     {"inspect.randomized_and_10k", test_inspect_randomized_and_10k},
+    {"inspect.machine", test_inspect_machine},
+    {"inspect.machine_stopped", test_inspect_machine_stopped},
+    {"inspect.machine_json", test_inspect_machine_json},
 };
 LNV_TEST_SUITE_COUNT(inspect);

@@ -18,19 +18,6 @@
 
 /* ==== Immutable LnvTheme Storage (Any-Thread, Self-Owned Memory) ============================= */
 
-typedef struct LnvThemeOwnedVal_ {
-    LnvValue val;
-    char *str_buf;
-    size_t str_cap;
-    LnvGradientStop *stops;
-    uint32_t stop_count;
-    LnvGridTrack *tracks;
-    char **track_groups;
-    uint32_t track_count;
-    void *list;                  /* LnvUiShadow or LnvFilterOp, val.u.*.count of them */
-    size_t list_bytes;
-} LnvThemeOwnedVal_;
-
 typedef struct LnvThemeOwnedToken_ {
     char *name;
     uint64_t hash;
@@ -176,7 +163,7 @@ static LnvValue lnv_theme_make_brush_(LnvPaint p)
 
 /* ==== Self-Contained Value Deep Copy for LnvTheme ============================================ */
 
-static void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov)
+void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov)
 {
     uint32_t i;
     if (ov->str_buf != NULL) {
@@ -185,9 +172,8 @@ static void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov
         ov->str_cap = 0u;
     }
     if (ov->stops != NULL) {
-        lnv_free(alloc, ov->stops, (size_t)ov->stop_count * sizeof(LnvGradientStop), LNV_ALIGNOF(LnvGradientStop));
+        lnv_uival_free_brush_(alloc, &ov->val.u.brush);
         ov->stops = NULL;
-        ov->stop_count = 0u;
     }
     if (ov->track_groups != NULL) {
         for (i = 0u; i < ov->track_count; ++i) {
@@ -209,7 +195,7 @@ static void lnv_theme_val_free_(const LnvAllocator *alloc, LnvThemeOwnedVal_ *ov
     memset(&ov->val, 0, sizeof(ov->val));
 }
 
-static LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *src, LnvThemeOwnedVal_ *dst)
+LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *src, LnvThemeOwnedVal_ *dst)
 {
     LnvResult r;
     uint32_t i;
@@ -229,20 +215,9 @@ static LnvResult lnv_theme_val_copy_(const LnvAllocator *alloc, const LnvValue *
         dst->val.u.str.ptr = dst->str_buf;
         dst->val.u.str.len = src->u.str.len;
     } else if (src->type == LNV_VALUE_BRUSH) {
-        if (src->u.brush.kind != LNV_PAINT_SOLID && src->u.brush.stop_count > 0u) {
-            size_t bytes;
-            if (lnv_mul_overflow_size((size_t)src->u.brush.stop_count, sizeof(LnvGradientStop), &bytes)) {
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            dst->stops = (LnvGradientStop *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvGradientStop));
-            if (dst->stops == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            memcpy(dst->stops, src->u.brush.stops, bytes);
-            dst->stop_count = src->u.brush.stop_count;
-            dst->val.u.brush.stops = dst->stops;
-        } else {
-            dst->val.u.brush.stops = NULL;
-            dst->val.u.brush.stop_count = 0u;
-        }
+        r = lnv_uival_copy_brush_(alloc, &src->u.brush, &dst->val.u.brush);
+        if (r != LNV_OK) return r;
+        dst->stops = dst->val.u.brush.stops;
     } else if (src->type == LNV_VALUE_TRACKS) {
         if (src->u.tracks.count > 0u) {
             size_t b_tracks, b_groups;
@@ -977,6 +952,7 @@ static LnvResult lnv_uistyle_parse_classes_(LnvUi *ui, const char *spec, uint32_
 /* Is `io_value` a value for the property? A color is one for a brush. */
 static bool lnv_uistyle_fits_(const LnvUi *ui, const LnvUiPropEntry_ *pe, LnvValue *io_value)
 {
+    if (pe->type == LNV_VALUE_BRUSH) lnv_uival_wide_to_brush_(io_value);
     if (pe->type == LNV_VALUE_BRUSH && io_value->type == LNV_VALUE_COLOR) {
         *io_value = lnv_theme_make_brush_(lnv_paint_solid(io_value->u.color));
     }
@@ -1629,6 +1605,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
         n = lnv_ui_get_node_(ui, self_h);
         if (n == NULL) goto release_inh;
         n->states = (n->states & ~LNV_STATE_DISABLED) | desired_disabled_bit;
+        if (ui->machines != NULL) ui->machines->hooks->states(ui, n);
         n->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT); /* for the children, should this fail */
         need_style = (eff_theme != NULL);
         child_cascade = true;
@@ -1660,6 +1637,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
                 if (n == NULL) goto release_inh;
                 eff_disabled = new_eff_disabled;
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
+                if (ui->machines != NULL) ui->machines->hooks->states(ui, n);
                 n->dirty |= (uint16_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT);
                 child_cascade = true;
                 if (had_old) {
@@ -2060,6 +2038,7 @@ LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on)
             next = on ? (n->states | states) : (n->states & ~states);
         }
         n->states = next;
+        if (ui->machines != NULL) ui->machines->hooks->states(ui, n);
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
         if (had_old) {
             lnv_uisem_notify_state_from_old_(ui, node, true, old_sem);

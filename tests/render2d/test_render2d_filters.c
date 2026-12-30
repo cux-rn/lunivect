@@ -1201,7 +1201,7 @@ static void run_filter_outline(LnvGpuBackend backend)
     }
     outline_varied(&f);
     outline_edges(&f);
-    /* Sharp corners and slopes: the outer edge of the line is off by up to 0.63 pixels (0.22 on average), most at corners. */
+    /* Sharp corners and slopes: the outer edge of the line is off by up to 0.74 pixels (0.16 on average), most at corners. */
     for (i = 0u; i < 3u; ++i) {
         static const float grow[3] = {1.0f, 4.0f, 11.5f};
         LnvFilterOp op = lnv_filter_outline(grow[i], lnv_color8(10u, 10u, 10u, 255u));
@@ -1222,7 +1222,7 @@ static void run_filter_outline(LnvGpuBackend backend)
             }
         }
         sum = edge > 0 ? sqrt(sum / edge) : 1.0;
-        if (worst > 0.7f || sum > 0.25) {
+        if (worst > 0.8f || sum > 0.18) {
             lnv_test_failf(__FILE__, __LINE__, "triangle outlined by %.1f is off by %.2f pixels, %.2f on average", (double)grow[i], (double)worst, sum);
         }
     }
@@ -3893,7 +3893,7 @@ static void run_glass_optics(LnvGpuBackend backend)
 
 static void run_glass_merge(LnvGpuBackend backend)
 {
-    LnvGlassShape s[LNV_CANVAS_MAX_GLASS_SHAPES];
+    LnvGlassShape s[LNV_CANVAS_MAX_GLASS_SHAPES] = {{{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}}};
     GlDraw t = gl_default(s, 3u);
     FtFx f;
     int gap;
@@ -3935,7 +3935,7 @@ static void run_glass_merge(LnvGpuBackend backend)
 
 static void run_glass_transform(LnvGpuBackend backend)
 {
-    LnvGlassShape s[2];
+    LnvGlassShape s[2] = {{{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}}};
     GlDraw t = gl_default(s, 1u);
     FtFx f;
     if (!ft_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;

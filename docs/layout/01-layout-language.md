@@ -120,6 +120,7 @@ sep          = "," | ";" ;
 | `"50%"`、`"fill"`、`"wrap"`、`"2*"`、`"1.5em"`、`"3px"` | Length | 单位见 UI 文档 §5.1 |
 | `{ 8, 12 }` / `{ 8, 12, 8, 12 }` / `{ left = 8, top = 4 }` | Thickness | 2 值=水平/垂直，4 值=左上右下（左/右在 RTL 下镜像为 start/end） |
 | `"#RRGGBB"`、`"#RRGGBBAA"` | Color | sRGB |
+| `"color(display-p3 1 0.45 0.1)"`、`"oklch(0.72 0.19 45)"`，末尾可以加 ` / 0.5`（不透明度） | Color | 可以超出 sRGB（RFC-0055 §4.6）。只收数字，不收百分号、`deg` 和 `none`。普通窗口里显示最接近的 sRGB 颜色；阴影、滤镜里和经过 `bind` 传的也是最接近的 |
 | `"center"` | Enum | 必须是元数据中的值 |
 | `res "res://img/logo.png"` | ImageRef / FontRef / 资源 | 只允许 `res://` |
 | `theme "color.accent"` | 任意 | 主题令牌引用，类型由令牌定义检查；内置主题的令牌和用途见[令牌表](../api/theme-tokens.md) |
@@ -150,6 +151,7 @@ Lua 关键字（`and break do else elseif end false for function goto if in loca
 | `Component` | 定义可复用组件：`name`、`params = { title = "String", count = "Int32" }`、唯一子节点为模板；参数最多 64 个；调用处传参支持常量、单向/双向/一次性 `bind`、外层 `param` 与 `tr(...)`（RFC-0044） |
 | `StyleSheet` | `rules = { ["Button.primary:hover"] = { background = theme "color.accentHover" } }` |
 | `Theme` | `name`、`base`、`tokens = { ["color.accent"] = "#7C3AED", ["radius.sm"] = 6 }` |
+| `machine = { … }` | 任意节点的动画状态机（`RFC-0058`）：`states` 里是每个状态下哪些属性是什么（`["id.属性"] = 值`），`transitions` 是什么时候换，`timing` 是怎么动。写法见[指南 3.23](../guides/03-ui-and-themes.md#323-动画状态机播放按钮下拉刷新)，字段和诊断见 `RFC-0058` §7.3、§7.4 |
 | `when = …` | 任意节点的结构性条件：支持布尔常量、`bind "..."` 或 `param "x"`（按参数真假判断，缺省/无值时为假）；为假时节点及其子树不实例化（区别于 `visibility = "hidden"`，它只是看不见，还占着位置） |
 
 #### 组件参数绑定（RFC-0044）

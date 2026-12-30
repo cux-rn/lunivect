@@ -4717,7 +4717,7 @@ static void test_pro_dock_space_layout_draw_mutability_guard(void)
         NULL,
         NULL,
         NULL,
-        NULL, NULL, NULL, NULL, NULL, NULL, NULL
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
     };
     LnvWidgetClassId probe_cls = 0u;
     LnvWidgetClassDesc cd;
@@ -16112,7 +16112,7 @@ static LnvNode sr_text_area_(SrFx_ *s, uint32_t lines, bool wrap)
     size_t pos = 0u;
     uint32_t i;
     for (i = 0u; i < lines && pos + 32u < sizeof(buf); ++i) {
-        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "Line %u text\n", i);
+        pos = lnv_test_addf(buf, sizeof(buf), pos, "Line %u text\n", i);
     }
     LNV_CHECK_OK(lnv_node_set_bool(s->f.ui, ta, LNV_PROP_WORD_WRAP, wrap));
     LNV_CHECK_OK(lnv_text_area_set_text(s->f.ui, ta, buf, pos));

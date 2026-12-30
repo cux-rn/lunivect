@@ -86,25 +86,19 @@ static int64_t wd_timeout_ms_(const char *test_name)
 static void wd_dump_wayland_log_tail_(void)
 {
     const char *path = getenv("LNV_WAYLAND_DEBUG_LOG");
-    FILE *fp;
-    long sz;
-    size_t nread;
+    const LnvFileSystem *fs = lnv_native_file_system();
+    LnvFile *file = NULL;
+    uint64_t size = 0u;
+    size_t got = 0u;
     char buf[8192];
-    if (path == NULL || path[0] == '\0') return;
-    fp = fopen(path, "rb");
-    if (fp == NULL) return;
-    if (fseek(fp, 0, SEEK_END) == 0) {
-        sz = ftell(fp);
-        if (sz > 0) {
-            long start = sz > (long)(sizeof(buf) - 1u) ? sz - (long)(sizeof(buf) - 1u) : 0;
-            if (fseek(fp, start, SEEK_SET) == 0) {
-                nread = fread(buf, 1u, sizeof(buf) - 1u, fp);
-                buf[nread] = '\0';
-                fprintf(stderr, "\n--- tail of LNV_WAYLAND_DEBUG_LOG (%s) ---\n%s\n--- end ---\n", path, buf);
-            }
-        }
+    if (path == NULL || path[0] == '\0' || fs->open_read(fs->user, path, &file) != LNV_OK) return;
+    if (fs->file_size(fs->user, file, &size) == LNV_OK && size != 0u &&
+        fs->seek(fs->user, file, size > sizeof(buf) - 1u ? size - (sizeof(buf) - 1u) : 0u) == LNV_OK &&
+        fs->read(fs->user, file, buf, sizeof(buf) - 1u, &got) == LNV_OK) {
+        buf[got] = '\0';
+        fprintf(stderr, "\n--- tail of LNV_WAYLAND_DEBUG_LOG (%s) ---\n%s\n--- end ---\n", path, buf);
     }
-    fclose(fp);
+    fs->close(fs->user, file);
 }
 
 static void wd_thread_(void *user)
@@ -1325,7 +1319,7 @@ static void test_ui_idle_deadline_and_wake(void)
     {
         static const LnvWidgetCallbacks tcb = {
             (uint32_t)sizeof(LnvWidgetCallbacks), NULL, NULL, NULL, NULL, NULL, ui_spy_widget_event, NULL, NULL, NULL,
-            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
         };
         LnvWidgetClassDesc cls;
         memset(&cls, 0, sizeof(cls));

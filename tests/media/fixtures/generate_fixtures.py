@@ -92,6 +92,21 @@ def synth_yuv420_frames(width, height, num_frames, kr, kb, bits):
     return bytes(out)
 
 
+def pq_code(nits):
+    """10-bit limited-range luma of SMPTE ST 2084 for grey light in cd/m2."""
+    y = (nits / 10000.0) ** (2610.0 / 16384.0)
+    e = ((3424.0 / 4096.0 + 2413.0 / 128.0 * y) / (1.0 + 2392.0 / 128.0 * y)) ** (2523.0 / 32.0)
+    return int(math.floor(64.0 + e * 876.0 + 0.5))
+
+
+def synth_hdr10_frames(width, height, num_frames):
+    """Two grey halves: 100 cd/m2 on the left, 1000 cd/m2 on the right."""
+    row = [pq_code(100.0)] * (width // 2) + [pq_code(1000.0)] * (width // 2)
+    luma = struct.pack("<%dH" % width, *row) * height
+    chroma = struct.pack("<H", 512) * ((width // 2) * (height // 2) * 2)
+    return (luma + chroma) * num_frames
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -158,6 +173,26 @@ def main():
         sz = os.path.getsize(dst)
         h256 = sha256_file(dst)
         print(f"  {name}: {sz} bytes, sha256={h256}")
+
+    # HDR10 (RFC-0055): libaom through FFmpeg does not write the metadata OBUs, SVT-AV1 does.
+    name = "av1_hdr10_pq.mp4"
+    dst = os.path.join(args.out, name)
+    with tempfile.NamedTemporaryFile(suffix=".yuv", delete=False) as tf:
+        tf.write(synth_hdr10_frames(128, 64, 3))
+        raw_path = tf.name
+    try:
+        subprocess.run([
+            args.ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p10le",
+            "-s", "128x64", "-r", "30", "-i", raw_path,
+            "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv",
+            "-c:v", "libsvtav1", "-preset", "6", "-crf", "8",
+            "-svtav1-params", "mastering-display=G(0.17,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.3290)L(4000,0.0001):content-light=1200,300",
+            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv",
+            "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-f", "mp4", dst,
+        ], check=True, stderr=subprocess.DEVNULL)
+    finally:
+        os.remove(raw_path)
+    print(f"  {name}: {os.path.getsize(dst)} bytes, sha256={sha256_file(dst)}")
 
 
 if __name__ == "__main__":

@@ -83,6 +83,21 @@ LnvCornerRadii lnv_w_node_radii_(const LnvUi *ui, const LnvUiNode_ *n);
 bool lnv_w_has_local_or_binding_(const LnvUiNode_ *n, LnvPropId prop_id);
 LnvColor8 lnv_w_color_darken_(LnvColor8 c, float factor);
 LnvColor8 lnv_w_color_with_alpha_(LnvColor8 c, float alpha_scale);
+/* For what moves as long as it is seen. A draw that calls lnv_ui_late_(ui, &t->late) has the widget drawn again in the next
+ * frame, at the rate of the display; hidden it is not drawn, and there are no more frames for it. `fini` calls
+ * lnv_ui_late_forget_. */
+typedef struct LnvUiTicker_ {
+    LnvUiLate_ late;
+    LnvUi *ui;
+    LnvNode node;
+} LnvUiTicker_;
+void lnv_w_ticker_init_(LnvUiTicker_ *t, const LnvWidgetSelf *self);
+/* Fill a part of a widget that is moving: on whole pixels across, as what stands still, and between them along the way. On whole
+ * pixels a slow part would stay where it was for some frames and jump in others. */
+void lnv_w_fill_moving_(const LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect r, LnvCornerRadii radii, const LnvPaint *paint);
+/* True while the user wants less motion: the part of a bar without a known end then stays in the middle, and its opacity
+ * `*out_alpha` goes from 1 to 0.35 and back every 2 s. A part that only stood there would look like a bar that is stuck (KI-2252). */
+bool lnv_w_progress_calm_(const LnvUi *ui, float *out_alpha);
 /* `fg` on a part that is filled because the pointer is over it, or `color.accentText` if one could not read it there: the
  * fill is bright in the high contrast theme. */
 LnvColor8 lnv_w_on_fill_(const LnvUi *ui, const LnvUiNode_ *n, LnvColor8 fg, LnvColor8 fill);

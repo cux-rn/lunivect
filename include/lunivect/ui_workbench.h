@@ -12,6 +12,7 @@
 #define LUNIVECT_UI_WORKBENCH_H
 
 #include "lunivect/ui.h"
+#include "lunivect/drawing.h"
 
 LNV_EXTERN_C_BEGIN
 
@@ -279,12 +280,14 @@ LNV_API void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id);
 typedef uint32_t LnvIconKind;
 #define LNV_ICON_VECTOR 0u /* LnvPathData + viewbox; tinted with theme/foreground color */
 #define LNV_ICON_BITMAP 1u /* straight-alpha RGBA8 pixels; deep-copied, lazy GPU upload */
+#define LNV_ICON_DRAWING 2u /* LnvDrawing, for example from an .svg file: `currentColor` in it is the foreground color */
 
 typedef uint32_t LnvIconFlags;
 #define LNV_ICON_FLAG_STROKE   0x1u /* VECTOR only: stroke path instead of fill */
 #define LNV_ICON_FLAG_TINTABLE 0x2u /* BITMAP only: multiply RGB by foreground tint */
+#define LNV_ICON_FLAG_RECOLOR  0x4u /* DRAWING only: all of it in the foreground color (LNV_DRAWING_RECOLOR) */
 
-/** Custom icon description (vector path or RGBA8 bitmap). @stability experimental */
+/** Custom icon description (vector path, RGBA8 bitmap or drawing). @stability experimental */
 typedef struct LnvIconDesc {
     uint32_t size;                    /* = sizeof(LnvIconDesc) */
     LnvIconKind kind;
@@ -300,6 +303,8 @@ typedef struct LnvIconDesc {
     uint32_t width;                   /* 1..256 */
     uint32_t height;                  /* 1..256 */
     uint32_t stride_bytes;            /* 0 = width * 4; otherwise >= width * 4 */
+    /* DRAWING (tail extension): */
+    LnvDrawing *drawing;              /* the registry takes a reference; drawn in its proportions in the middle of the icon */
 } LnvIconDesc;
 
 LNV_INLINE LnvIconDesc lnv_icon_desc_default(void)
@@ -317,6 +322,7 @@ LNV_INLINE LnvIconDesc lnv_icon_desc_default(void)
     d.width = 0u;
     d.height = 0u;
     d.stride_bytes = 0u;
+    d.drawing = NULL;
     return d;
 }
 
@@ -331,6 +337,18 @@ LNV_INLINE LnvIconDesc lnv_icon_desc_default(void)
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *desc);
+
+/**
+ * lnv_ui_icon_register for a drawing (lunivect/drawing.h): wherever the name of an icon is written, `name` is this drawing then.
+ * What is `currentColor` in it follows the foreground color of the widget, with hover, disabled, themes and transitions; other
+ * colors stay as they are, and all of it is as translucent as the foreground.
+ * @param flags 0 or LNV_ICON_FLAG_RECOLOR, for icons that are drawn in black instead of `currentColor`.
+ * @thread owner-thread
+ * @ownership Takes a reference to `drawing`, which ends when the icon is replaced or removed, or with `ui`.
+ * @return As lnv_ui_icon_register.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_icon_register_drawing(LnvUi *ui, const char *name, LnvDrawing *drawing, LnvIconFlags flags);
 
 /**
  * Unregister a custom icon by `name` (restoring any built-in icon of the same name). No-op if absent.

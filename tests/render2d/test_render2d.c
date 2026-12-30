@@ -1913,6 +1913,20 @@ static double r2d_mesh_interior_area_and_check(const LnvR2dTessMesh_ *m, uint32_
     return area_sum;
 }
 
+/* In square pixels; what is covered twice counts twice. */
+static double r2d_mesh_coverage(const LnvR2dTessMesh_ *m)
+{
+    double sum = 0.0;
+    uint32_t t;
+    for (t = 0u; t < m->tri_count; ++t) {
+        const LnvR2dTessVert_ *v = &m->verts[t * 3u];
+        const double c2 = ((double)v[1].px - (double)v[0].px) * ((double)v[2].py - (double)v[0].py) -
+                          ((double)v[1].py - (double)v[0].py) * ((double)v[2].px - (double)v[0].px);
+        sum += fabs(c2) / 6.0 * ((double)v[0].cov + (double)v[1].cov + (double)v[2].cov);
+    }
+    return sum;
+}
+
 static void run_path_tessellation_properties(void)
 {
     LnvArena arena, arena2;
@@ -2109,6 +2123,226 @@ static void run_path_tessellation_properties(void)
             if (!(fabsf(m.min_px) < 2500.0f && fabsf(m.max_px) < 2500.0f && fabsf(m.min_py) < 2500.0f && fabsf(m.max_py) < 2500.0f)) ++far_away;
         }
         LNV_CHECK_EQ_INT(far_away, 0u);
+    }
+
+    /* 8. [KI-2246] A corner of less than 90 degrees made its two edges bolder, up to 0.4 pixels at the corner. All of the coverage together
+     * is the area of the shape. */
+    {
+        static const LnvVec2 shapes[][10] = {
+            {{50, 5}, {60.9556f, 39}, {97, 39}, {67.8715f, 60.4631f}, {79, 95}, {50, 73.6316f}, {21, 95}, {32.1285f, 60.4631f}, {3, 39}, {39.0444f, 39}},
+            {{9, 41}, {25, 9}, {41, 41}},
+            {{10, 10}, {90, 13}, {10, 16}},                    /* a needle */
+            {{10, 10}, {90, 10}, {50, 14}},                    /* sharp at both ends of one edge */
+            {{10, 10}, {18, 10}, {14, 24}, {13, 24}},          /* and at the ends of a short one */
+            {{10, 10}, {40, 10}, {40, 50}, {25, 20}, {10, 50}},/* a sharp notch between two of them */
+            {{10.3f, 10.2f}, {13.1f, 16.9f}, {8.2f, 16.4f}},   /* small */
+            {{10, 10}, {40, 10}, {40, 40}, {25.01f, 40}, {70, 80}, {25, 40}, {10, 40}},   /* a spike with no width */
+        };
+        static const uint32_t counts[] = {10u, 3u, 3u, 3u, 4u, 5u, 3u, 7u};
+        LnvPathVerb verbs[11];
+        size_t i;
+        uint32_t k;
+        verbs[0] = LNV_PATH_MOVE_TO;
+        for (k = 1u; k < 10u; ++k) verbs[k] = LNV_PATH_LINE_TO;
+        for (i = 0u; i < LNV_ARRAY_COUNT(shapes); ++i) {
+            const LnvPathData p = {verbs, counts[i], shapes[i], counts[i]};
+            double exact = 0.0, around = 0.0, covered;
+            for (k = 0u; k < counts[i]; ++k) {
+                const LnvVec2 a = shapes[i][k], b = shapes[i][(k + 1u) % counts[i]];
+                exact += 0.5 * ((double)a.x * (double)b.y - (double)a.y * (double)b.x);
+                around += hypot((double)b.x - (double)a.x, (double)b.y - (double)a.y);
+            }
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+            (void)r2d_mesh_interior_area_and_check(&m, &itris);
+            covered = r2d_mesh_coverage(&m);
+            for (k = 0u; k < m.tri_count * 3u; ++k) LNV_CHECK(m.verts[k].px > 0.0f && m.verts[k].px < 100.0f && m.verts[k].py > 0.0f && m.verts[k].py < 100.0f);
+            if (i + 1u < LNV_ARRAY_COUNT(shapes) && fabs(covered - fabs(exact)) > 0.02 * around) {   /* the spike: a mesh cannot do better (10.) */
+                lnv_test_failf(__FILE__, __LINE__, "shape %u: %.2f square pixels instead of %.2f, %+.3f pixels at each edge", (unsigned)i, covered, fabs(exact),
+                               (covered - fabs(exact)) / around);
+            }
+        }
+    }
+
+    /* 9. [KI-2247] Holes with the same right edge, as the line and the dot of an exclamation mark: up to nine rectangles and diamonds on whole
+     * pixels, in a triangle or a rectangle. All of the coverage together is the area. */
+    {
+        LnvPathVerb verbs[64];
+        LnvVec2 pts[64];
+        uint32_t seed = 1u, i, wrong = 0u, first = 0u;
+        for (i = 0u; i < 3000u; ++i) {
+            uint32_t n = 0u, v = 0u, k, cell;
+            double exact, covered;
+            LnvPathData p;
+            if ((i & 1u) != 0u) {
+                pts[n++] = lnv_vec2(-60, 100), pts[n++] = lnv_vec2(50, -90), pts[n++] = lnv_vec2(160, 100);
+                exact = 0.5 * 220.0 * 190.0;
+            } else {
+                pts[n++] = lnv_vec2(0, 0), pts[n++] = lnv_vec2(100, 0), pts[n++] = lnv_vec2(100, 100), pts[n++] = lnv_vec2(0, 100);
+                exact = 10000.0;
+            }
+            for (k = 0u; k < n; ++k) verbs[v++] = (LnvPathVerb)(k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+            verbs[v++] = LNV_PATH_CLOSE;
+            for (cell = 0u; cell < 9u; ++cell) {       /* 3 x 3 cells of 26 x 26, each with at most one hole */
+                uint32_t r[5];
+                float x0, y0, x1, y1;
+                for (k = 0u; k < 5u; ++k) {
+                    seed = seed * 1664525u + 1013904223u;
+                    r[k] = seed >> 16;
+                }
+                if (r[4] % 3u == 0u) continue;
+                x0 = 12.0f + 26.0f * (float)(cell % 3u) + (float)(r[0] % 3u) * 4.0f;
+                y0 = 12.0f + 26.0f * (float)(cell / 3u) + (float)(r[1] % 3u) * 4.0f;
+                x1 = 12.0f + 26.0f * (float)(cell % 3u) + 24.0f - (float)(r[2] % 3u) * 4.0f;
+                y1 = 12.0f + 26.0f * (float)(cell / 3u) + 24.0f - (float)(r[3] % 3u) * 4.0f;
+                k = n;
+                if (r[4] % 3u == 1u) {
+                    pts[n++] = lnv_vec2(x0, y0), pts[n++] = lnv_vec2(x0, y1), pts[n++] = lnv_vec2(x1, y1), pts[n++] = lnv_vec2(x1, y0);
+                    exact -= ((double)x1 - (double)x0) * ((double)y1 - (double)y0);
+                } else {
+                    const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+                    pts[n++] = lnv_vec2(mx, y0), pts[n++] = lnv_vec2(x0, my), pts[n++] = lnv_vec2(mx, y1), pts[n++] = lnv_vec2(x1, my);
+                    exact -= 0.5 * ((double)x1 - (double)x0) * ((double)y1 - (double)y0);
+                }
+                for (; k < n; ++k) verbs[v++] = (LnvPathVerb)((n - k) == 4u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+                verbs[v++] = LNV_PATH_CLOSE;
+            }
+            memset(&p, 0, sizeof(p));
+            p.verbs = verbs;
+            p.verb_count = v;
+            p.points = pts;
+            p.point_count = n;
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &id, true, &m), LNV_OK);
+            covered = r2d_mesh_coverage(&m);
+            if (fabs(covered - exact) > 5.0 && wrong++ == 0u) first = i;      /* up to half a square pixel for each outline is right */
+        }
+        if (wrong != 0u) lnv_test_failf(__FILE__, __LINE__, "%u of 3000 shapes with holes have another area, the first is %u", wrong, first);
+    }
+
+    /* 10. [KI-2248] What is thinner than a pixel, drawn by coverage: no pixel twice, and the area is right however thin and crossed it is. */
+    {
+        static const struct {
+            LnvVec2 pts[12];
+            uint32_t starts, count, rule;      /* a bit for each point that begins an outline */
+            double area;
+        } rows[] = {
+            {{{10.3f, 10}, {10.4f, 10}, {10.4f, 60}, {10.3f, 60}}, 1u, 4u, LNV_FILL_NONZERO, 5.0},                                       /* a tenth of a pixel wide */
+            {{{10, 10}, {60, 40}, {60, 40.2f}}, 1u, 3u, LNV_FILL_NONZERO, 5.0},                                                       /* a needle */
+            {{{10, 10}, {60, 40}, {10, 10}}, 1u, 3u, LNV_FILL_NONZERO, 0.0},                                                          /* there and back */
+            {{{10, 10}, {40, 10}, {40, 40}, {25, 40}, {50, 60}, {25, 40}, {10, 40}}, 1u, 7u, LNV_FILL_NONZERO, 900.0},                 /* a square with a spike */
+            {{{5, 5}, {25, 5}, {25, 25}, {15.05f, 25}, {15.05f, 6}, {14.95f, 6}, {14.95f, 25}, {5, 25}}, 1u, 8u, LNV_FILL_NONZERO, 398.1},  /* a thin gap */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {5.1f, 5.1f}, {5.1f, 24.9f}, {24.9f, 24.9f}, {24.9f, 5.1f}}, 0x11u, 8u, LNV_FILL_NONZERO, 7.96},  /* a thin frame */
+            {{{5, 5}, {25, 25}, {25, 5}, {5, 25}}, 1u, 4u, LNV_FILL_NONZERO, 200.0},                                                  /* a bow tie: its two halves turn in opposite directions */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {15, 15}, {35, 15}, {35, 35}, {15, 35}}, 0x11u, 8u, LNV_FILL_NONZERO, 700.0},       /* two squares: together, */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {15, 15}, {35, 15}, {35, 35}, {15, 35}}, 0x11u, 8u, LNV_FILL_EVEN_ODD, 600.0},      /* and without what they share */
+            {{{5, 5}, {25.5f, 5}, {25.5f, 25}, {5, 25}, {25, 5}, {40, 5}, {40, 25}, {25, 25}}, 0x11u, 8u, LNV_FILL_EVEN_ODD, 690.0},  /* they share half a pixel */
+            {{{5, 5}, {25, 5}, {25, 25}, {5, 25}, {5, 5}, {25, 5}, {25, 25}, {5, 25}, {5, 5}, {25, 5}, {25, 25}, {5, 25}}, 0x111u, 12u, LNV_FILL_EVEN_ODD, 400.0},  /* three times the same */
+            {{{5.5f, 5.5f}, {15.5f, 5.5f}, {15.5f, 15.5f}, {5.5f, 15.5f}}, 1u, 4u, LNV_FILL_NONZERO, 100.0},
+            {{{-9.5f, -8}, {10.5f, -8}, {10.5f, 12}, {-9.5f, 12}}, 1u, 4u, LNV_FILL_NONZERO, 400.0},                                  /* left of 0 */
+            {{{3, 2}, {4, 2}, {4, 3}, {3, 3}}, 1u, 4u, LNV_FILL_NONZERO, 1.0},                                                        /* one pixel */
+        };
+        static unsigned char seen[80][80];
+        size_t i;
+        uint32_t k;
+        for (i = 0u; i < LNV_ARRAY_COUNT(rows); ++i) {
+            const LnvMat3 at = lnv_mat3_mul(lnv_mat3_translate(1.0f, 3.0f), lnv_mat3_scale(1.0f, 1.0f));
+            LnvPathVerb verbs[12];
+            LnvPathData p = {verbs, rows[i].count, rows[i].pts, rows[i].count};
+            double covered = 0.0;
+            uint32_t twice = 0u;
+            for (k = 0u; k < rows[i].count; ++k) verbs[k] = (LnvPathVerb)((rows[i].starts >> k & 1u) != 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+            memset(seen, 0, sizeof(seen));
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_fill_here_(&arena, &p, rows[i].rule, &at, &m), LNV_OK);
+            LNV_CHECK(m.tri_count % 2u == 0u);
+            for (k = 0u; k + 1u < m.tri_count; k += 2u) {      /* rectangles of whole pixels */
+                const LnvR2dTessVert_ a = m.verts[k * 3u], b = m.verts[k * 3u + 2u];
+                int x, y;
+                LNV_CHECK(a.px == floorf(a.px) && a.py == floorf(a.py) && b.px == floorf(b.px) && b.py == floorf(b.py) && a.px < b.px && a.py < b.py);
+                LNV_CHECK(a.cov > 0.0f && a.cov <= 1.0f && a.cov == b.cov);
+                LNV_CHECK(fabsf(a.dx - (a.px - 1.0f)) < 1e-4f && fabsf(b.dy - (b.py - 3.0f)) < 1e-4f);
+                covered += ((double)b.px - (double)a.px) * ((double)b.py - (double)a.py) * (double)a.cov;
+                for (y = (int)a.py; y < (int)b.py; ++y) {
+                    for (x = (int)a.px; x < (int)b.px; ++x) {
+                        LNV_REQUIRE(x >= -16 && x < 64 && y >= -8 && y < 72);
+                        if (seen[y + 8][x + 16]++ != 0u) ++twice;
+                    }
+                }
+            }
+            if (fabs(covered - rows[i].area) > 0.25 || twice != 0u) {
+                lnv_test_failf(__FILE__, __LINE__, "shape %u: %.2f square pixels instead of %.2f, %u pixels more than once", (unsigned)i, covered, rows[i].area, twice);
+            }
+        }
+    }
+
+    /* 11. Outlines that nobody has begun start at 0, 0: with it they are large, however small the box around the points is. Drawn by coverage
+     * they took minutes when the points were far away (fuzzing). */
+    {
+        static const LnvPathVerb verbs[2][5] = {{LNV_PATH_LINE_TO, LNV_PATH_LINE_TO},
+                                                {LNV_PATH_MOVE_TO, LNV_PATH_CLOSE, LNV_PATH_CLOSE, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO}};
+        static const LnvVec2 pts[3] = {{2000, 2000}, {2000, 2000}, {2004, 2000}};
+        const LnvMat3 at = lnv_mat3_translate(7.0f, 0.0f);
+        const LnvPathData paths[2] = {{verbs[0], 2u, pts + 1, 2u}, {verbs[1], 5u, pts, 3u}};
+        uint32_t i;
+        for (i = 0u; i < 2u; ++i) {
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_fill_here_(&arena, &paths[i], LNV_FILL_NONZERO, &at, &m), LNV_OK);
+            LNV_CHECK(m.tri_count != 0u && m.tri_count < 32u);
+        }
+    }
+
+    /* 12. [KI-2250] Lines that cross each other thousands of times end soon, too: by coverage only where that is quicker, and the choice of
+     * triangles stops looking for the best ones. Without that the last two take a minute and more. */
+    {
+        static LnvVec2 pts[16000];
+        static LnvPathVerb verbs[16000];
+        static const struct { uint32_t count; float height; bool covered; } rows[] = {
+            {4000u, 32000.0f, false}, {4u, 32000.0f, true}, {100u, 500.0f, true}, {4000u, 30.0f, true}, {16000u, 70000.0f, false}, {16000u, 0.0f, false}};
+        const LnvMat3 at = lnv_mat3_identity();
+        uint32_t i, k, seed = 7u;
+        for (i = 0u; i < LNV_ARRAY_COUNT(rows); ++i) {
+            const uint32_t n = rows[i].count;
+            const LnvPathData p = {verbs, n, pts, n};
+            bool whole = true;
+            for (k = 0u; k < n; ++k) {
+                verbs[k] = (LnvPathVerb)(k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+                pts[k] = lnv_vec2(k == 0u || k == n - 1u ? 0.0f : 0.5f + (float)(k & 1u) * 0.4f, (k & 2u) != 0u ? rows[i].height : 0.0f);
+                seed = seed * 1664525u + 1013904223u;
+                if (rows[i].height == 0.0f) pts[k] = lnv_vec2((float)(seed >> 21), (float)(seed >> 10 & 2047u));      /* anywhere */
+            }
+            lnv_arena_reset(&arena);
+            LNV_CHECK_EQ_INT(lnv_r2d_path_fill_here_(&arena, &p, LNV_FILL_NONZERO, &at, &m), LNV_OK);
+            for (k = 0u; k < m.tri_count * 3u && whole; ++k) whole = m.verts[k].px == floorf(m.verts[k].px) && m.verts[k].py == floorf(m.verts[k].py);
+            if (whole != rows[i].covered || m.tri_count == 0u) lnv_test_failf(__FILE__, __LINE__, "shape %u: %u triangles, %s", (unsigned)i, m.tri_count, whole ? "whole pixels" : "a mesh");
+        }
+    }
+
+    /* 13. A spiral does not cross itself, but nearly every point has to be looked at hundreds of times until it is an ear. Its triangles lie side
+     * by side: their areas add up to that of the shape. */
+    {
+        static LnvVec2 pts[4000];
+        static LnvPathVerb verbs[4000];
+        const LnvPathData p = {verbs, 4000u, pts, 4000u};
+        const LnvMat3 at = lnv_mat3_identity();
+        double exact = 0.0, sum = 0.0;
+        uint32_t k;
+        for (k = 0u; k < 4000u; ++k) {
+            const double turn = (double)(k < 2000u ? k : 3999u - k), r = 100.0 + turn * 0.05 + (k < 2000u ? 0.0 : 3.0);
+            verbs[k] = (LnvPathVerb)(k == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
+            pts[k] = lnv_vec2((float)(cos(turn * 0.05) * r), (float)(sin(turn * 0.05) * r));
+        }
+        for (k = 0u; k < 4000u; ++k) {
+            const LnvVec2 a = pts[k], b = pts[(k + 1u) % 4000u];
+            exact += 0.5 * ((double)a.x * (double)b.y - (double)b.x * (double)a.y);
+        }
+        lnv_arena_reset(&arena);
+        LNV_CHECK_EQ_INT(lnv_r2d_path_tessellate_fill_(&arena, &p, LNV_FILL_NONZERO, &at, false, &m), LNV_OK);
+        for (k = 0u; k < m.tri_count; ++k) {
+            const LnvR2dTessVert_ *v = &m.verts[k * 3u];
+            sum += 0.5 * fabs(((double)v[1].px - (double)v[0].px) * ((double)v[2].py - (double)v[0].py) - ((double)v[2].px - (double)v[0].px) * ((double)v[1].py - (double)v[0].py));
+        }
+        LNV_CHECK(fabs(sum - fabs(exact)) < 1.0);
     }
 
     lnv_arena_destroy(&arena2);

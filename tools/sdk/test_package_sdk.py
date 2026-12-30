@@ -31,10 +31,12 @@ def make_fake_prefix(base: pathlib.Path, windows: bool = True, with_media: bool 
         "include/lunivect/core.h": b"/* core */\n",
         f"bin/layoutc{exe}": b"FAKE-LAYOUTC-BINARY",
         f"bin/lnvl-ls{exe}": b"FAKE-LNVL-LS-BINARY",
+        f"bin/svgc{exe}": b"FAKE-SVGC-BINARY",
         f"lib/{lib_prefix}lunivect_core{lib_ext}": b"FAKE-CORE-LIB",
         "lib/cmake/Lunivect/LunivectConfig.cmake": b"# config\n",
         "lib/cmake/Lunivect/LunivectConfigVersion.cmake": b"# version\n",
         "lib/cmake/Lunivect/LunivectTargets.cmake": b"# targets\n",
+        "lib/cmake/Lunivect/LunivectSvg.cmake": b"# lnv_add_svg\n",
         "share/doc/lunivect/LICENSE": b"MIT License\n",
         "share/doc/lunivect/TRADEMARK.md": b"# Trademark\n",
         "share/doc/lunivect/THIRD_PARTY_NOTICES.txt": b"Third party notices\n",
@@ -80,7 +82,7 @@ class PackageSdkTests(unittest.TestCase):
                 for zi in zf.infolist():
                     self.assertEqual(zi.date_time, (1980, 1, 1, 0, 0, 0))
                     mode = (zi.external_attr >> 16) & 0o777
-                    if zi.filename.endswith(("/layoutc.exe", "/lnvl-ls.exe", "/lunivect.dll")):
+                    if zi.filename.endswith(("/layoutc.exe", "/lnvl-ls.exe", "/svgc.exe", "/lunivect.dll")):
                         self.assertEqual(mode, 0o755)
                     elif zi.filename.endswith((".h", ".txt", ".md", ".json")):
                         self.assertEqual(mode, 0o644)
@@ -202,7 +204,7 @@ class PackageSdkTests(unittest.TestCase):
                     self.assertEqual(ti.gid, 0)
                     self.assertEqual(ti.uname, "")
                     self.assertEqual(ti.gname, "")
-                    if ti.name.endswith(("/layoutc", "/lnvl-ls", "/liblunivect.so.0.1.0")):
+                    if ti.name.endswith(("/layoutc", "/lnvl-ls", "/svgc", "/liblunivect.so.0.1.0")):
                         self.assertEqual(ti.mode, 0o755)
 
                 sbom_member = tf.extractfile("lunivect-1.0.0-linux-x64/SBOM.spdx.json")

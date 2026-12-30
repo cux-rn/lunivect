@@ -1,0 +1,3 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>
+<clipPath id='a'><rect x='10' y='10' width='60' height='60'/></clipPath><clipPath id='b' clip-path='url(#a)'><circle cx='60' cy='50' r='35'/></clipPath><rect width='100' height='100' fill='#eee'/><g clip-path='url(#b)'><g transform='rotate(20 50 50)' clip-path='url(#a)'><rect width='100' height='100' fill='#369'/></g></g>
+</svg>

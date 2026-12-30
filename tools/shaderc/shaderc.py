@@ -36,6 +36,9 @@ Rules it enforces:
     TEXCOORD<n> gets SPIR-V location n;
   - constant buffer members (top level) have the same offset under D3D packing and Vulkan layout;
   - within one spec, a vertex output and a fragment input with the same semantic share a location.
+
+What applications write is wrapped with a template from include/lunivect/shaders, named by "mode" in the spec or by an
+option of the command line: "render2d_custom" (RFC-0007 §7), "render2d_filter" (RFC-0052), "render3d_custom" (RFC-0024).
 SPDX-License-Identifier: MIT
 """
 import argparse
@@ -63,6 +66,13 @@ R2D_CUSTOM_BINDINGS = {
     "lnv_sampler": {"group": 1, "binding": 3},
     "lnv_mask_sampler_": {"group": 1, "binding": 4},
     "LnvCustomUniforms": {"group": 2, "binding": 0},
+}
+R2D_FILTER_MAX_PASSES = 4
+R2D_FILTER_BINDINGS = {
+    "LnvFilterParams_": {"group": 0, "binding": 0},
+    "lnv_f_tex0_": {"group": 1, "binding": 0},
+    "lnv_f_tex1_": {"group": 1, "binding": 1},
+    "lnv_f_smp_": {"group": 1, "binding": 2},
 }
 R3D_CUSTOM_MAX_UNIFORM_BYTES = 256
 R3D_CUSTOM_BINDINGS = {
@@ -925,7 +935,8 @@ SHADER_PRUNE_PROLOGUE = [
 ]
 
 
-def emit_entry(name, c):
+def emit_entry(name, c, loader=True):
+    """The code of all formats; with `loader` the function that fills in an LnvGpuShaderDesc as well."""
     stage, entry, decls = c["stage"], c["entry"], c["decls"]
     base = f"lnv_shader_{name}_{c_ident(entry)}"
     parts = [f"/* {stage} shader '{entry}' */",
@@ -963,6 +974,8 @@ def emit_entry(name, c):
         parts.append("};")
     bind_ptr = f"{base}_bindings" if decls else "NULL"
     msl_entry_line = [] if c["msl_entry"] == entry else [f'        out->entry_point = "{c["msl_entry"]}";']
+    if not loader:
+        return parts
     wg = c.get("workgroup_size", (0, 0, 0))
     flags_expr = "LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY" if c.get("has_storage_tex") else "0u"
     parts += [
@@ -1040,6 +1053,13 @@ def emit_entry(name, c):
     return parts
 
 
+def put_source(source, work):
+    """A copy without the byte order mark of some editors, which fxc refuses, where the wrapper looks first."""
+    data = source.read_bytes()
+    if data.startswith(b"\xef\xbb\xbf"):
+        (pathlib.Path(work) / source.name).write_bytes(data[3:])
+
+
 def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     """Compile a Render2D custom fragment shader (RFC-0007 §7) wrapped with render2d_custom.hlsli."""
     if not (R2D_CUSTOM_INCLUDE / "render2d_custom.hlsli").is_file():
@@ -1047,6 +1067,7 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     merged_spec = dict(spec)
     merged_spec["bindings"] = dict(R2D_CUSTOM_BINDINGS)
     with tempfile.TemporaryDirectory() as work:
+        put_source(source, work)
         wrapper = pathlib.Path(work) / f"{name}_custom_wrapper.hlsl"
         wrapper.write_text(
             '#include "render2d_custom.hlsli"\n'
@@ -1121,6 +1142,99 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     return out_path
 
 
+def filter_effect_parts(name, c, passes, function):
+    """The table of all formats, and with `function` the one that returns the LnvFilterEffect."""
+    entry, decls = c["entry"], c["decls"]
+    base = f"lnv_shader_{name}_{c_ident(entry)}"
+    bindings = f"{base}_bindings" if decls else "NULL"
+    formats = [("LNV_GPU_HAS_D3D11", "DXBC", "dxbc", entry, 0), ("LNV_GPU_HAS_D3D12", "DXIL", "dxil", entry, 0),
+               ("LNV_GPU_HAS_VULKAN", "SPIRV", "spirv", entry, 0), ("LNV_GPU_HAS_METAL", "MSL", "msl", c["msl_entry"], 1)]
+    if c.get("glsl_es3") is not None:
+        formats.append(("LNV_GPU_HAS_GLES3_ES", "GLSL_ES3", "glsl_es3", "main", 1))
+    if c.get("glsl_330") is not None:
+        formats.append(("LNV_GPU_HAS_GLES3_330", "GLSL_330", "glsl_330", "main", 1))
+    frags = f"lnv_filter_effect_{name}_frags_"
+    stage = STAGES["fragment"][1]
+    parts = [f"static const LnvGpuShaderDesc {frags}[] = {{"]
+    for macro, fmt, suffix, entry_point, nul in formats:
+        size = f"sizeof({base}_{suffix})" + (" - 1u" if nul else "")
+        parts += [
+            f"#if !LNV_SHADER_PRUNE_ || defined({macro})",
+            f"    {{(uint32_t)sizeof(LnvGpuShaderDesc), {stage}, LNV_GPU_SHADER_{fmt}, {base}_{suffix}, {size},",
+            f'     "{entry_point}", {bindings}, {len(decls)}u, "{name}", {{0u, 0u, 0u}}, 0u}},',
+            "#endif",
+        ]
+    parts += [
+        "    {0u, 0u, 0u, NULL, 0u, NULL, NULL, 0u, NULL, {0u, 0u, 0u}, 0u}   /* the end */",
+        "};",
+        "",
+    ]
+    if not function:
+        return parts
+    parts += [
+        f"/** For lnv_filter_custom(). Every C or C++ file that includes this header has an effect of its own: include it in one. */",
+        f"LNV_INLINE const LnvFilterEffect *lnv_filter_effect_{name}(void)",
+        "{",
+        f"    static const LnvFilterEffect effect = {{(uint32_t)sizeof(LnvFilterEffect), {frags},",
+        f"                                           (uint32_t)(sizeof({frags}) / sizeof({frags}[0])) - 1u, {passes}u,",
+        f'                                           "{name}", NULL}};',
+        "    return &effect;",
+        "}",
+        "",
+    ]
+    return parts
+
+
+def generate_render2d_filter(spec_path, spec, source, name, out_dir, tools):
+    """Compile a filter of an application (RFC-0052 §3) wrapped with render2d_filter.hlsli."""
+    passes = spec.get("passes", 1)
+    if not isinstance(passes, int) or isinstance(passes, bool) or not 1 <= passes <= R2D_FILTER_MAX_PASSES:
+        raise ShaderError(f"{spec_path.name}: passes must be 1..{R2D_FILTER_MAX_PASSES}")
+    merged_spec = dict(spec)
+    merged_spec["bindings"] = dict(R2D_FILTER_BINDINGS)
+    with tempfile.TemporaryDirectory() as work:
+        put_source(source, work)
+        wrapper = pathlib.Path(work) / f"{name}_filter_wrapper.hlsl"
+        wrapper.write_text(
+            '#include "render2d_filter.hlsli"\n'
+            f'#include "{source.name}"\n'
+            "#define LNV_RENDER2D_FILTER_EMIT_MAIN_\n"
+            '#include "render2d_filter.hlsli"\n',
+            encoding="utf-8",
+        )
+        try:
+            compiled = compile_entry(
+                spec_path, merged_spec, wrapper, "fragment", "ps_filter_custom", tools, work,
+                include_dirs=(R2D_CUSTOM_INCLUDE, source.parent),
+            )
+        except ShaderError as e:
+            if "render2d_filter.hlsli(" in str(e) and f"{source.name}(" not in str(e):   # the call in the template does not fit
+                raise ShaderError(f"{e}\n{source.name}: needs a function `float4 lnv_filter(LnvFilterInput i)`") from e
+            raise
+    guard = f"LUNIVECT_SHADER_{name.upper()}_H"
+    parts = [
+        f"/* Generated by tools/shaderc (render2d_filter) from {spec_path.name} ({source.name}). Do not edit; re-run shaderc.",
+        " * SPDX-License-Identifier: MIT",
+        f" * Formats: DXBC (fxc, shader model 5.0); DXIL (DXC {TOOLCHAIN['dxc']['version']}, shader model 6.0);",
+        f" * SPIR-V 1.3 for Vulkan 1.1 (DXC {TOOLCHAIN['dxc']['version']}); MSL {int(MSL_VERSION[:-4])}.{int(MSL_VERSION[-4:-2])} (SPIRV-Cross {TOOLCHAIN['spirv_cross']['tag']}). */",
+        f"#ifndef {guard}",
+        f"#define {guard}",
+        "",
+        '#include "lunivect/render2d.h"',
+        "",
+        *SHADER_PRUNE_PROLOGUE,
+    ]
+    # A function that nobody calls is an error of clang when headers are part of one large C file.
+    parts += emit_entry(name, compiled, loader=False)
+    parts += filter_effect_parts(name, compiled, passes, function=not spec.get("internal", False))
+    parts += ["#undef LNV_SHADER_PRUNE_", f"#endif /* {guard} */"]
+    out_dir = pathlib.Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{name}.h"
+    out_path.write_bytes(("\n".join(parts) + "\n").encode("utf-8"))
+    return out_path
+
+
 def generate_render3d_custom(spec_path, spec, source, name, out_dir, tools):
     """Compile a Render3D custom fragment shader (RFC-0024 §2.7) wrapped with render3d_custom.hlsli."""
     if not (R2D_CUSTOM_INCLUDE / "render3d_custom.hlsli").is_file():
@@ -1134,6 +1248,7 @@ def generate_render3d_custom(spec_path, spec, source, name, out_dir, tools):
     merged_spec = dict(spec)
     merged_spec["bindings"] = dict(R3D_CUSTOM_BINDINGS)
     with tempfile.TemporaryDirectory() as work:
+        put_source(source, work)
         wrapper = pathlib.Path(work) / f"{name}_r3d_custom_wrapper.hlsl"
         wrapper.write_text(
             mode_macro
@@ -1213,6 +1328,20 @@ def generate_render3d_custom(spec_path, spec, source, name, out_dir, tools):
 def generate(spec_path, out_dir, tools):
     spec_path = pathlib.Path(spec_path)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    if spec.get("mode") == "render2d_filter" and "filters" in spec:   # several small ones, a header for each
+        paths = []
+        names = set()
+        for one in spec["filters"]:
+            source = (spec_path.parent / one["source"]).resolve()
+            if not source.is_file():
+                raise ShaderError(f"{spec_path.name}: source {one['source']} not found")
+            one = {"internal": spec.get("internal", False), **one}   # only the table: src/render2d/effects has its own descriptors
+            name = c_ident(one.get("name", source.stem))
+            if name.lower() in names:   # the second header would take the place of the first
+                raise ShaderError(f"{spec_path.name}: two filters are called {name}; give one of them a \"name\"")
+            names.add(name.lower())
+            paths.append(generate_render2d_filter(spec_path, one, source, name, out_dir, tools))
+        return paths
     source = (spec_path.parent / spec["source"]).resolve()
     name = c_ident(spec.get("name", spec_path.name.split(".")[0]))
     if not source.is_file():
@@ -1222,6 +1351,8 @@ def generate(spec_path, out_dir, tools):
             raise ShaderError(f"{what} not found (see check_toolchain)")
     if spec.get("mode") == "render2d_custom":
         return generate_render2d_custom(spec_path, spec, source, name, out_dir, tools)
+    if spec.get("mode") == "render2d_filter":
+        return generate_render2d_filter(spec_path, spec, source, name, out_dir, tools)
     if spec.get("mode") == "render3d_custom":
         return generate_render3d_custom(spec_path, spec, source, name, out_dir, tools)
     compiled = []
@@ -1259,15 +1390,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("specs", nargs="*", help="*.shader.json files")
     ap.add_argument("--render2d-custom", dest="custom_hlsl", help="compile one Render2D custom HLSL file directly")
+    ap.add_argument("--render2d-filter", dest="filter_hlsl", help="compile one Render2D layer filter directly")
+    ap.add_argument("--passes", type=int, default=1, help="for --render2d-filter: how often it runs, each time on its own result (1..4)")
     ap.add_argument("--render3d-custom", dest="custom3d_hlsl", help="compile one Render3D custom HLSL file directly")
     ap.add_argument("--shader-mode", choices=["surface_pbr", "unlit"], default="surface_pbr",
                     help="shader mode for --render3d-custom (default: surface_pbr)")
-    ap.add_argument("--name", help="output C symbol/header name for --render2d-custom / --render3d-custom")
+    ap.add_argument("--name", help="output C symbol/header name for --render2d-custom / --render2d-filter / --render3d-custom")
     ap.add_argument("--uniform-size", type=int, default=None, help="explicit uniform byte size (<= 256) for custom shader modes")
     ap.add_argument("--out", required=True, help="directory for the generated headers")
     args = ap.parse_args(argv)
-    if not args.specs and not args.custom_hlsl and not args.custom3d_hlsl:
-        ap.error("provide one or more *.shader.json specs or --render2d-custom / --render3d-custom FILE")
+    if not args.specs and not args.custom_hlsl and not args.filter_hlsl and not args.custom3d_hlsl:
+        ap.error("provide one or more *.shader.json specs or --render2d-custom / --render2d-filter / --render3d-custom FILE")
     tools = find_toolchain()
     try:
         check_toolchain(tools)
@@ -1281,6 +1414,14 @@ def main(argv=None):
                 cspec["uniform_size"] = args.uniform_size
             path = generate_render2d_custom(src, cspec, src, cname, args.out, tools)
             print(f"shaderc: wrote {path}")
+        if args.filter_hlsl:
+            src = pathlib.Path(args.filter_hlsl).resolve()
+            if not src.is_file():
+                raise ShaderError(f"source {args.filter_hlsl} not found")
+            cname = c_ident(args.name or src.stem)
+            cspec = {"mode": "render2d_filter", "source": src.name, "name": cname, "passes": args.passes}
+            path = generate_render2d_filter(src, cspec, src, cname, args.out, tools)
+            print(f"shaderc: wrote {path}")
         if args.custom3d_hlsl:
             src = pathlib.Path(args.custom3d_hlsl).resolve()
             if not src.is_file():
@@ -1292,8 +1433,9 @@ def main(argv=None):
             path = generate_render3d_custom(src, cspec, src, cname, args.out, tools)
             print(f"shaderc: wrote {path}")
         for spec in args.specs:
-            path = generate(spec, args.out, tools)
-            print(f"shaderc: wrote {path}")
+            paths = generate(spec, args.out, tools)
+            for path in paths if isinstance(paths, list) else [paths]:
+                print(f"shaderc: wrote {path}")
     except (ShaderError, OSError, ValueError, KeyError) as e:
         print(f"shaderc: error: {e}", file=sys.stderr)
         return 1

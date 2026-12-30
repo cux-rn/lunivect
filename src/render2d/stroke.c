@@ -29,30 +29,11 @@
 #define R2D_STK_FAR_ROUND 1u
 #define R2D_STK_FAR_SQUARE 2u
 
-/* Geometry that is kept: from 256 pieces on, as soon as it comes again in a later frame. */
-#define R2D_STK_CACHE_ENTRIES 32u
-#define R2D_STK_CACHE_MIN_PIECES 256u
-#define R2D_STK_CACHE_BYTES (8u << 20)
-#define R2D_STK_CACHE_FRAMES 8u
+/* Geometry that is kept (kept.c): from so many pieces on, as soon as it comes again in a later frame. */
+#define R2D_STK_KEEP_MIN_PIECES 256u
 
 /* Pixels inside of a rectangle from which on it is drawn as a frame. */
 #define R2D_STK_FRAME_MIN 2048.0
-
-typedef struct R2dStkEntry_ {
-    uint64_t key[2];
-    uint64_t frame;                            /* that it was used in last; 0 = the entry is free */
-    LnvGpuBuffer buffer;                       /* 0 = seen once, not kept yet */
-    bool failed;                               /* there was no memory for the buffer: it is not tried again as long as this is in use */
-    uint32_t count;
-    double total;
-    float box[4];
-} R2dStkEntry_;
-
-typedef struct LnvR2dStrokeCache_ {
-    R2dStkEntry_ entries[R2D_STK_CACHE_ENTRIES];
-    uint64_t device_gen;
-    uint64_t bytes;
-} LnvR2dStrokeCache_;
 
 /* One call of lnv_canvas_stroke_shape. */
 typedef struct R2dStk_ {
@@ -567,75 +548,6 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
     return dst;
 }
 
-/* ---- Geometry that is kept -------------------------------------------------------------------- */
-
-static void r2d_stk_drop(LnvRender2D *r, R2dStkEntry_ *e)
-{
-    if (e->buffer.id != 0u) {
-        lnv_gpu_buffer_destroy(r->device, e->buffer);
-        r->fx->cache->bytes -= (uint64_t)e->count * sizeof(LnvR2dInstance_);
-    }
-    memset(e, 0, sizeof(*e));
-}
-
-static void r2d_stk_cache_destroy(LnvRender2D *r)
-{
-    uint32_t i;
-    for (i = 0u; i < R2D_STK_CACHE_ENTRIES; ++i) r2d_stk_drop(r, &r->fx->cache->entries[i]);
-    lnv_free(r->alloc, r->fx->cache, sizeof(LnvR2dStrokeCache_), LNV_R2D_ALIGNOF(LnvR2dStrokeCache_));
-    r->fx->cache = NULL;
-}
-
-static void r2d_stk_cache_begin(LnvRender2D *r)
-{
-    LnvR2dStrokeCache_ *cache = r->fx->cache;
-    uint64_t frame = lnv_gpu_current_frame(r->device);
-    uint32_t i;
-    for (i = 0u; i < R2D_STK_CACHE_ENTRIES; ++i) {
-        R2dStkEntry_ *e = &cache->entries[i];
-        if (e->frame != 0u && (cache->device_gen != r->device_gen || e->frame + R2D_STK_CACHE_FRAMES < frame)) r2d_stk_drop(r, e);
-    }
-    cache->device_gen = r->device_gen;   /* what was on a lost device is gone */
-}
-
-typedef struct R2dStkHash_ {
-    uint64_t a, b;
-} R2dStkHash_;
-
-static void r2d_stk_hash(R2dStkHash_ *h, const void *data, size_t size)
-{
-    const unsigned char *p = (const unsigned char *)data;
-    while (size > 0u) {
-        uint64_t w = 0u;
-        size_t n = size < 8u ? size : 8u;
-        memcpy(&w, p, n);
-        h->a = (h->a ^ w) * 0x9E3779B97F4A7C15ULL;
-        h->a ^= h->a >> 32;
-        h->b = (h->b + w) * 0xC2B2AE3D27D4EB4FULL;
-        h->b ^= h->b >> 29;
-        p += n;
-        size -= n;
-    }
-}
-
-/* The entry for `key`, or a free one with nothing but the key; NULL if every one is used in this frame. */
-static R2dStkEntry_ *r2d_stk_find(LnvR2dStrokeCache_ *cache, LnvRender2D *r, const R2dStkHash_ *key, uint64_t frame)
-{
-    R2dStkEntry_ *best = NULL;
-    uint32_t i;
-    for (i = 0u; i < R2D_STK_CACHE_ENTRIES; ++i) {
-        R2dStkEntry_ *e = &cache->entries[i];
-        if (e->frame != 0u && e->key[0] == key->a && e->key[1] == key->b) return e;
-        if (e->frame != frame && (best == NULL || e->frame < best->frame)) best = e;
-    }
-    if (best != NULL) {
-        r2d_stk_drop(r, best);
-        best->key[0] = key->a;
-        best->key[1] = key->b;
-    }
-    return best;
-}
-
 /* ---- Polylines and paths ---------------------------------------------------------------------- */
 
 static void r2d_stk_push_run(R2dStk_ *k, double half_w, uint64_t buffer, uint64_t offset, uint32_t count, double total, const float box[4])
@@ -667,14 +579,14 @@ static bool r2d_stk_frame_mem(R2dStk_ *k, uint64_t pieces, LnvGpuTransient *out)
 }
 
 /* `key`: NULL if it is not worth keeping. */
-static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dStkHash_ *key)
+static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const LnvR2dShapeKey_ *key)
 {
     LnvCanvas *c = k->c;
     LnvRender2D *r = c->r2d;
     R2dStkContour_ *list;
-    R2dStkEntry_ *entry = NULL;
+    LnvR2dKeptShape_ *entry = NULL;
     double half_w = 0.5 * (double)k->stroke->stroke.width, total = 0.0, before = 0.0;
-    uint64_t frame = lnv_gpu_current_frame(r->device), bytes, pieces = 0u;
+    uint64_t before_frame, bytes, pieces = 0u;
     uint32_t i, j, n = 0u;
     LnvGpuTransient mem;
     LnvR2dInstance_ *dst, *own = NULL;
@@ -718,18 +630,9 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
     }
     bytes = pieces * sizeof(LnvR2dInstance_);
 
-    if (key != NULL && pieces >= R2D_STK_CACHE_MIN_PIECES) {
-        if (r->fx->cache == NULL) {
-            r->fx->cache = (LnvR2dStrokeCache_ *)lnv_r2d_alloc_zero_(r->alloc, sizeof(LnvR2dStrokeCache_), LNV_R2D_ALIGNOF(LnvR2dStrokeCache_));
-            if (r->fx->cache != NULL) {
-                r->fx->cache->device_gen = r->device_gen;
-                r->fx->cache_begin = r2d_stk_cache_begin;
-                r->fx->cache_destroy = r2d_stk_cache_destroy;
-            }
-        }
-        if (r->fx->cache != NULL) entry = r2d_stk_find(r->fx->cache, r, key, frame);
-        if (entry != NULL && entry->frame != 0u && entry->frame != frame && !entry->failed &&
-            r->fx->cache->bytes + bytes <= R2D_STK_CACHE_BYTES) {
+    if (key != NULL && pieces >= R2D_STK_KEEP_MIN_PIECES) {
+        entry = lnv_r2d_kept_find_(r, key, &before_frame);
+        if (entry != NULL && entry->state == LNV_R2D_SHAPE_SEEN && before_frame != 0u && before_frame != entry->frame && lnv_r2d_kept_fits_(r, (size_t)bytes)) {
             own = (LnvR2dInstance_ *)lnv_arena_alloc(&r->frame_arena, (size_t)bytes, 16u);   /* the second time: keep it */
         }
     }
@@ -749,18 +652,19 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
         bd.memory = LNV_GPU_MEMORY_GPU;
         bd.debug_name = "render2d.stroke";
         if (lnv_gpu_buffer_create(r->device, &bd, own, &entry->buffer) == LNV_OK) {
-            r->fx->cache->bytes += bytes;
+            r->kept->bytes += (size_t)bytes;
+            entry->bytes = (size_t)bytes;
+            entry->state = LNV_R2D_SHAPE_BUFFER;
             r->pending_upload_bytes_for_pass += bytes;
             mem.buffer = entry->buffer;
         } else {   /* it can be drawn without */
             entry->buffer.id = 0u;
-            entry->failed = true;
+            entry->state = LNV_R2D_SHAPE_NEVER;
             if (!r2d_stk_frame_mem(k, pieces, &mem)) return;
             memcpy(mem.data, own, (size_t)bytes);
         }
     }
     if (entry != NULL) {
-        entry->frame = frame;
         entry->count = (uint32_t)pieces;
         entry->total = total;
         memcpy(entry->box, box, sizeof(entry->box));
@@ -769,9 +673,9 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const R2dS
 }
 
 /* Everything that the instances depend on. */
-static R2dStkHash_ r2d_stk_key(const R2dStk_ *k, const LnvCanvasShape *shape)
+static LnvR2dShapeKey_ r2d_stk_key(const R2dStk_ *k, const LnvCanvasShape *shape)
 {
-    R2dStkHash_ h = {0x243F6A8885A308D3ULL, 0x13198A2E03707344ULL};
+    LnvR2dShapeKey_ h = {0x243F6A8885A308D3ULL, 0x13198A2E03707344ULL};
     const LnvStroke *s = &k->stroke->stroke;
     uint32_t v[4];
     float f[2];
@@ -782,38 +686,33 @@ static R2dStkHash_ r2d_stk_key(const R2dStk_ *k, const LnvCanvasShape *shape)
     v[3] = shape->kind == LNV_CANVAS_SHAPE_PATH ? shape->path->point_count : shape->point_count;
     f[0] = s->width;
     f[1] = s->miter_limit;
-    r2d_stk_hash(&h, v, sizeof(v));
-    r2d_stk_hash(&h, f, sizeof(f));
-    r2d_stk_hash(&h, &fit, sizeof(fit));
-    r2d_stk_hash(&h, k->phys.m, sizeof(k->phys.m));
+    lnv_r2d_key_add_(&h, v, sizeof(v));
+    lnv_r2d_key_add_(&h, f, sizeof(f));
+    lnv_r2d_key_add_(&h, &fit, sizeof(fit));
+    lnv_r2d_key_add_(&h, k->phys.m, sizeof(k->phys.m));
     if (shape->kind == LNV_CANVAS_SHAPE_PATH) {
-        r2d_stk_hash(&h, shape->path->verbs, (size_t)v[2] * sizeof(shape->path->verbs[0]));
-        r2d_stk_hash(&h, shape->path->points, (size_t)v[3] * sizeof(LnvVec2));
+        lnv_r2d_key_add_(&h, shape->path->verbs, (size_t)v[2] * sizeof(shape->path->verbs[0]));
+        lnv_r2d_key_add_(&h, shape->path->points, (size_t)v[3] * sizeof(LnvVec2));
     } else {
-        r2d_stk_hash(&h, shape->points, (size_t)v[3] * sizeof(LnvVec2));
+        lnv_r2d_key_add_(&h, shape->points, (size_t)v[3] * sizeof(LnvVec2));
     }
     return h;
 }
 
 /* Draw geometry that is kept already. */
-static bool r2d_stk_kept(R2dStk_ *k, const R2dStkHash_ *key)
+static bool r2d_stk_kept(R2dStk_ *k, const LnvR2dShapeKey_ *key)
 {
-    LnvRender2D *r = k->c->r2d;
-    uint32_t i;
-    for (i = 0u; r->fx->cache != NULL && i < R2D_STK_CACHE_ENTRIES; ++i) {
-        R2dStkEntry_ *e = &r->fx->cache->entries[i];
-        if (e->buffer.id == 0u || e->key[0] != key->a || e->key[1] != key->b) continue;
-        e->frame = lnv_gpu_current_frame(r->device);
-        r2d_stk_push_run(k, 0.5 * (double)k->stroke->stroke.width, e->buffer.id, 0u, e->count, e->total, e->box);
-        return true;
-    }
-    return false;
+    LnvR2dKeptShape_ *e = lnv_r2d_kept_get_(k->c->r2d, key);
+    if (e == NULL || e->state != LNV_R2D_SHAPE_BUFFER) return false;
+    e->frame = lnv_gpu_current_frame(k->c->r2d->device);
+    r2d_stk_push_run(k, 0.5 * (double)k->stroke->stroke.width, e->buffer.id, 0u, e->count, e->total, e->box);
+    return true;
 }
 
 static void r2d_stk_points(R2dStk_ *k, const LnvCanvasShape *shape)
 {
     LnvArena *arena = &k->c->r2d->frame_arena;
-    R2dStkHash_ key = r2d_stk_key(k, shape);
+    LnvR2dShapeKey_ key = r2d_stk_key(k, shape);
     LnvR2dFlatPath_ flat;
     LnvR2dFlatContour_ one;
     LnvResult res = LNV_OK;

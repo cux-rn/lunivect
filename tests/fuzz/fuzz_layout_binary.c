@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/layout.h"
+#include "lunivect/ui_machine.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -50,6 +51,7 @@ static void ensure_init_(void)
     if (lnv_context_create(&cd, &g_ctx) != LNV_OK) return;
     if (lnv_ui_create(g_ctx, NULL, &g_ui) != LNV_OK) return;
     (void)lnv_ui_register_builtin_widgets(g_ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED);
+    (void)lnv_layout_enable_machines(g_ui);
     if (lnv_store_create(g_ctx, NULL, &g_st) != LNV_OK) return;
     memset(&v, 0, sizeof(v));
     v.type = LNV_VALUE_INT32;
@@ -63,6 +65,69 @@ static void ensure_init_(void)
     (void)lnv_store_set(g_st, "title", &v);
     (void)lnv_store_set(g_st, "items[0].name", &v);
     (void)lnv_store_set(g_st, "items[1].name", &v);
+    (void)lnv_store_set(g_st, "m.word", &v);
+    v = lnv_value_float(12.0f);
+    (void)lnv_store_set(g_st, "m.w", &v);
+    v = lnv_value_color(lnv_color8(10u, 20u, 30u, 255u));
+    (void)lnv_store_set(g_st, "m.color", &v);
+    v = lnv_value_int(7);
+    (void)lnv_store_set(g_st, "m.n", &v);
+}
+
+static void frame_(int64_t ms)
+{
+    static int64_t now_ns = 0;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    now_ns += ms * LNV_NS_PER_MS;
+    fi.width = 640.0f;
+    fi.height = 480.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = now_ns;
+    (void)lnv_ui_begin_frame(g_ui, &fi);
+    (void)lnv_ui_update(g_ui);
+}
+
+/* State machines go from state to state (RFC-0058): what their conditions in the corpus read. */
+static void pull_(LnvNode root, bool held, float distance)
+{
+    const LnvValue h = lnv_value_bool(held), d = lnv_value_float(distance);
+    (void)lnv_store_set(g_st, "pull.held", &h);
+    (void)lnv_store_set(g_st, "pull.distance", &d);
+    frame_(16);
+    (void)lnv_node_machine_fire(g_ui, root, "refreshed");
+    frame_(16);
+}
+
+/* What a machine shows has the type that the property has, whatever the file has said of it. */
+static void types_(LnvNode n, uint32_t *budget)
+{
+    LnvNode c;
+    LnvPropId id;
+    if (*budget == 0u) return;
+    --*budget;
+    for (id = 1u; id < 256u; ++id) {
+        LnvPropertyInfo info;
+        LnvValue v;
+        if (lnv_node_value_source(g_ui, n, id) != LNV_SOURCE_MACHINE) continue;
+        if (lnv_ui_property_info(g_ui, id, &info) != LNV_OK || lnv_node_get(g_ui, n, id, &v) != LNV_OK) abort();
+        if (v.type != info.type && !(v.type == LNV_VALUE_COLOR_WIDE && info.type == LNV_VALUE_COLOR)) abort();
+        if (v.type == LNV_VALUE_ENUM && v.u.bits >= info.value_name_count) abort();
+    }
+    for (c = lnv_node_first_child(g_ui, n); c.id != 0u; c = lnv_node_next_sibling(g_ui, c)) types_(c, budget);
+}
+
+/* The nodes that a machine speaks of come after the machine, and go, and come again (`when` of the files in the corpus). */
+static void late_(LnvNode root)
+{
+    int i;
+    for (i = 0; i < 4; ++i) {
+        const LnvValue there = lnv_value_bool(i % 2 == 0), on = lnv_value_bool(i >= 2);
+        uint32_t budget = 32u;
+        (void)lnv_store_set(g_st, "m.late", &there);
+        (void)lnv_store_set(g_st, "m.on", &on);
+        frame_(16);
+        types_(root, &budget);
+    }
 }
 
 static void fuzz_exercise_bytes_(const uint8_t *buf, size_t len)
@@ -89,13 +154,14 @@ static void fuzz_exercise_bytes_(const uint8_t *buf, size_t len)
             LnvLayoutInstance *inst = NULL;
             idesc.model = lnv_store_model(g_st);
             if (lnv_layout_instantiate(g_ui, doc, &idesc, &inst) == LNV_OK && inst != NULL) {
-                LnvUiFrameInfo fi = lnv_ui_frame_info_default();
-                fi.width = 640.0f;
-                fi.height = 480.0f;
-                fi.content_scale = 1.0f;
-                fi.time_ns = 16 * LNV_NS_PER_MS;
-                (void)lnv_ui_begin_frame(g_ui, &fi);
-                (void)lnv_ui_update(g_ui);
+                const LnvNode root = lnv_layout_instance_root(inst);
+                frame_(16);
+                if (lnv_node_machine_state(g_ui, root) != NULL) {
+                    pull_(root, true, 80.0f);
+                    pull_(root, false, 0.0f);
+                    frame_(700);
+                    late_(root);
+                }
                 (void)lnv_layout_apply_patch(inst, doc, NULL);
                 lnv_layout_instance_destroy(inst);
             }

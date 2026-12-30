@@ -53,7 +53,11 @@
     "ScrollArea": 51,
     "EffectText": 52,
     "AnimatedImage": 53,
-    "ParticleView": 54
+    "ParticleView": 54,
+    "TiltView": 55,
+    "MirrorView": 56,
+    "GlassView": 57,
+    "Viewport3D": 58
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -266,7 +270,22 @@
     "playing": 218,
     "playbackSpeed": 219,
     "sticky": 220,
-    "stickyOffset": 221
+    "stickyOffset": 221,
+    "rotateX": 222,
+    "rotateY": 223,
+    "perspective": 224,
+    "pointerTilt": 225,
+    "glassGroup": 226,
+    "glassMerge": 227,
+    "glassStyle": 228,
+    "glassPointerLight": 229,
+    "controller": 230,
+    "renderMode": 231,
+    "msaaSamples": 232,
+    "translateX": 233,
+    "translateY": 234,
+    "rotate": 235,
+    "scale": 236
   },
   "events": {
     "onChange": 256,
@@ -293,6 +312,7 @@
     "onDragOver": 33,
     "onDragPrepare": 32,
     "onDrop": 35,
+    "onMachineChanged": 37,
     "onPinch": 27,
     "onRotate": 28,
     "onSwipe": 29

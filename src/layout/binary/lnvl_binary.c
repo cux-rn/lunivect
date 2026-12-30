@@ -298,6 +298,29 @@ static bool dec_effect_(BinRd_ *R, bool is_filter, LnvlSemaEffect *e)
     return sema_effect_in_range_(e, &k);
 }
 
+/* The bit of brush_type for a brush with a color beyond sRGB. */
+#define BRUSH_WIDE_ 0x80u
+
+static bool uses_wide_colors_(const LnvlSemaDoc *doc)
+{
+    uint32_t i;
+    for (i = 0u; i < doc->val_count; i++) {
+        const LnvlSemaVal *v = &doc->vals[i];
+        if (v->kind == LNVL_VALP_COLOR_WIDE || (v->kind == LNVL_VALP_BRUSH && v->u.brush.wide)) return true;
+    }
+    return false;
+}
+
+/* Linear sRGB with straight alpha. */
+static bool dec_linear_(BinRd_ *R, float lin[4])
+{
+    uint32_t i;
+    for (i = 0u; i < 4u; i++) {
+        if (!br_f32_(R, &lin[i]) || !isfinite(lin[i])) return false;
+    }
+    return lin[3] >= 0.0f && lin[3] <= 1.0f;
+}
+
 static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
 {
     uint32_t i, j;
@@ -316,6 +339,10 @@ static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
             break;
         case LNVL_VALP_COLOR:
             bb_bytes_(B, v->u.rgba, 4u);
+            break;
+        case LNVL_VALP_COLOR_WIDE:
+            bb_bytes_(B, v->u.wide.rgba, 4u);
+            for (j = 0u; j < 4u; j++) bb_f32_(B, v->u.wide.lin[j]);
             break;
         case LNVL_VALP_STRING:
         case LNVL_VALP_ENUM:
@@ -343,16 +370,21 @@ static void enc_valp_(const LnvlSemaDoc *doc, BinBuf_ *B)
             for (j = 0u; j < 6u; j++) bb_f32_(B, v->u.mat6[j]);
             break;
         case LNVL_VALP_BRUSH:
-            bb_u8_(B, v->u.brush.brush_type);
+            bb_u8_(B, (uint8_t)(v->u.brush.brush_type | (v->u.brush.wide ? BRUSH_WIDE_ : 0u)));
             bb_u8_(B, v->u.brush.spread);
             bb_bytes_(B, v->u.brush.rgba, 4u);
             bb_f32_(B, v->u.brush.p0[0]); bb_f32_(B, v->u.brush.p0[1]);
             bb_f32_(B, v->u.brush.p1[0]); bb_f32_(B, v->u.brush.p1[1]);
             bb_u32_(B, v->u.brush.stop_count);
             for (j = 0u; j < v->u.brush.stop_count; j++) {
-                const LnvlSemaGradStop *st = &doc->grad_stops[v->u.brush.stop_start + j];
+                const LnvlSemaWideStop *ws = v->u.brush.wide ? &doc->wide_stops[v->u.brush.stop_start + j] : NULL;
+                const LnvlSemaGradStop *st = ws != NULL ? &ws->stop : &doc->grad_stops[v->u.brush.stop_start + j];
                 bb_f32_(B, st->offset);
                 bb_bytes_(B, st->rgba, 4u);
+                if (ws != NULL) {
+                    uint32_t k;
+                    for (k = 0u; k < 4u; k++) bb_f32_(B, ws->lin[k]);
+                }
             }
             break;
         case LNVL_VALP_DURATION:
@@ -528,6 +560,106 @@ static void enc_styl_(const LnvlSemaDoc *doc, BinBuf_ *B)
     }
 }
 
+/* ==== MACH: state machines (RFC-0058 section 7.4) ============================================ */
+
+static void enc_ease_(BinBuf_ *B, uint8_t kind, uint8_t jump, uint32_t steps, const float bezier[4])
+{
+    uint32_t i;
+    bb_u8_(B, kind);
+    bb_u8_(B, jump);
+    bb_u32_(B, steps);
+    for (i = 0u; i < 4u; i++) bb_f32_(B, bezier[i]);
+}
+
+static void enc_timing_(BinBuf_ *B, const LnvlSemaMachTiming *t)
+{
+    bb_u8_(B, t->use_spring);
+    bb_i64_(B, t->delay_ns);
+    bb_i64_(B, t->duration_ns);
+    enc_ease_(B, t->ease_kind, t->step_jump, t->step_count, t->bezier);
+    bb_f32_(B, t->ratio);
+    bb_f32_(B, t->stiffness);
+}
+
+static void enc_part_timings_(const LnvlSemaDoc *doc, BinBuf_ *B, uint32_t start, uint32_t count)
+{
+    uint32_t i;
+    bb_u32_(B, count);
+    for (i = 0u; i < count; i++) {
+        const LnvlSemaMachPartTiming *p = &doc->mach_part_timings[start + i];
+        bb_u32_(B, p->target_str);
+        bb_u32_(B, p->sym_prop);
+        enc_timing_(B, &p->timing);
+    }
+}
+
+static void enc_mach_(const LnvlSemaDoc *doc, BinBuf_ *B)
+{
+    uint32_t i, j, k, q;
+    bb_u32_(B, doc->machine_count);
+    for (i = 0u; i < doc->machine_count; i++) {
+        const LnvlSemaMachine *m = &doc->machines[i];
+        bb_u32_(B, m->node_idx);
+        bb_u32_(B, m->initial);
+        enc_timing_(B, &m->timing);
+        bb_u32_(B, m->input_count);
+        for (j = 0u; j < m->input_count; j++) {
+            const LnvlSemaMachInput *in = &doc->mach_inputs[m->input_start + j];
+            bb_u8_(B, in->kind);
+            bb_u8_(B, in->is_bind);
+            bb_u32_(B, in->sym_prop);
+            bb_u32_(B, in->val_or_bcod);
+        }
+        bb_u32_(B, m->state_count);
+        for (j = 0u; j < m->state_count; j++) {
+            const LnvlSemaMachState *s = &doc->mach_states[m->state_start + j];
+            bb_u32_(B, s->name_str);
+            bb_u32_(B, s->enter_str);
+            bb_u32_(B, s->leave_str);
+            bb_u8_(B, s->enter_is_cmd);
+            bb_u8_(B, s->leave_is_cmd);
+            bb_u32_(B, s->set_count);
+            for (k = 0u; k < s->set_count; k++) {
+                const LnvlSemaMachSet *e = &doc->mach_sets[s->set_start + k];
+                bb_u32_(B, e->target_str);
+                bb_u32_(B, e->sym_prop);
+                bb_u32_(B, e->input);
+                bb_u32_(B, e->val_idx);
+            }
+            bb_u32_(B, s->play_count);
+            for (k = 0u; k < s->play_count; k++) {
+                const LnvlSemaMachPlay *p = &doc->mach_plays[s->play_start + k];
+                bb_u32_(B, p->target_str);
+                bb_u32_(B, p->sym_prop);
+                bb_u32_(B, p->times);
+                bb_i64_(B, p->delay_ns);
+                bb_i64_(B, p->duration_ns);
+                enc_ease_(B, p->ease_kind, p->step_jump, p->step_count, p->bezier);
+                bb_u8_(B, p->essential);
+                bb_u32_(B, p->key_count);
+                for (q = 0u; q < p->key_count; q++) {
+                    bb_f32_(B, doc->mach_keys[p->key_start + q].at);
+                    bb_u32_(B, doc->mach_keys[p->key_start + q].val_idx);
+                }
+            }
+        }
+        enc_part_timings_(doc, B, m->part_start, m->part_count);
+        bb_u32_(B, m->go_count);
+        for (j = 0u; j < m->go_count; j++) {
+            const LnvlSemaMachGo *g = &doc->mach_gos[m->go_start + j];
+            bb_u32_(B, g->from);
+            bb_u32_(B, g->to);
+            bb_u32_(B, g->on_input);
+            bb_u32_(B, g->when_input);
+            bb_u32_(B, g->states);
+            bb_i64_(B, g->after_ns);
+            bb_u8_(B, g->has_timing);
+            if (g->has_timing != 0u) enc_timing_(B, &g->timing);
+            enc_part_timings_(doc, B, g->part_start, g->part_count);
+        }
+    }
+}
+
 static void enc_resr_(const LnvlSemaDoc *doc, BinBuf_ *B)
 {
     uint32_t i;
@@ -598,6 +730,7 @@ LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
     if (doc->style_count > 0u || doc->doc_kind == LNVL_DOC_STYLE_SHEET || doc->doc_kind == LNVL_DOC_THEME) {
         ADD_SEC_('S', 'T', 'Y', 'L', LNVLB_SEC_REQUIRED, enc_styl_);
     }
+    if (doc->machine_count > 0u) ADD_SEC_('M', 'A', 'C', 'H', LNVLB_SEC_REQUIRED, enc_mach_);
     if (doc->res_count > 0u) ADD_SEC_('R', 'E', 'S', 'R', 0u, enc_resr_);
     if (emit_debug) ADD_SEC_('D', 'B', 'U', 'G', 0u, enc_dbug_);
 #undef ADD_SEC_
@@ -625,7 +758,7 @@ LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
 
     /* Emit 64-byte header (bytes [24..28) zeroed until CRC32C patch) */
     bb_bytes_(&file, "LNVL", 4u);
-    bb_u16_(&file, LNVLB_FORMAT_VERSION);
+    bb_u16_(&file, uses_wide_colors_(doc) ? LNVLB_FORMAT_VERSION_WIDE : LNVLB_FORMAT_VERSION);
     bb_u16_(&file, LNVLB_LANG_MAJOR);
     bb_u32_(&file, (emit_debug ? LNVLB_FLAG_HAS_DEBUG : 0u) | (has_theme ? LNVLB_FLAG_HAS_THEME : 0u));
     bb_u32_(&file, cur_off);
@@ -892,6 +1025,176 @@ done:
     return ok;
 }
 
+/* ==== Reading MACH ===========================================================================
+ * Everything is in range afterwards. What belongs together (no circle, no state twice) is up to lnv_machine_create. */
+
+#define MRD_MAX_NS_ 1000000000000000LL /* LNV_MACHINE_MAX_NS_ */
+
+/* `*res` is LNV_ERR_OUT_OF_MEMORY if there was no memory; otherwise the file is wrong. */
+typedef struct MachRd_ {
+    BinRd_       R;
+    LnvlSemaDoc *doc;
+    LnvResult   *res;
+    uint32_t     parts, keys;           /* of this machine */
+} MachRd_;
+
+static bool mrd_kept_(const MachRd_ *M, bool pushed)
+{
+    if (!pushed) *M->res = LNV_ERR_OUT_OF_MEMORY;
+    return pushed;
+}
+
+static bool dec_time_(BinRd_ *R, int64_t *out) { return br_i64_(R, out) && *out >= 0 && *out <= MRD_MAX_NS_; }
+
+static bool dec_ease_(BinRd_ *R, uint8_t *kind, uint8_t *jump, uint32_t *steps, float bezier[4])
+{
+    uint32_t i;
+    if (!br_u8_(R, kind) || !br_u8_(R, jump) || !br_u32_(R, steps) || *kind > LNVL_EASE_STEPS || *jump > LNVL_STEP_JUMP_BOTH) return false;
+    for (i = 0u; i < 4u; i++) {
+        if (!br_f32_(R, &bezier[i]) || !isfinite(bezier[i])) return false;
+    }
+    return true;
+}
+
+static bool dec_timing_(BinRd_ *R, LnvlSemaMachTiming *t)
+{
+    return br_u8_(R, &t->use_spring) && t->use_spring <= 1u && dec_time_(R, &t->delay_ns) && dec_time_(R, &t->duration_ns) &&
+           dec_ease_(R, &t->ease_kind, &t->step_jump, &t->step_count, t->bezier) && br_f32_(R, &t->ratio) && br_f32_(R, &t->stiffness) &&
+           isfinite(t->ratio) && t->ratio > 0.0f && isfinite(t->stiffness) && t->stiffness > 0.0f;
+}
+
+/* The names of a node and of a property; one more of LNVL_SEMA_MAX_MACH_PARTS. */
+static bool dec_part_(MachRd_ *M, uint32_t *out_target, uint32_t *out_sym)
+{
+    return br_u32_(&M->R, out_target) && br_u32_(&M->R, out_sym) && valid_str_idx_(M->doc, *out_target) && *out_sym < M->doc->sym_count &&
+           M->doc->syms[*out_sym].kind == LNVL_SYM_PROP && ++M->parts <= LNVL_SEMA_MAX_MACH_PARTS;
+}
+
+static bool dec_part_timings_(MachRd_ *M, uint32_t *out_start, uint32_t *out_count)
+{
+    uint32_t i;
+    *out_start = M->doc->mach_part_timing_count;
+    if (!br_u32_(&M->R, out_count) || *out_count > LNVL_SEMA_MAX_MACH_PARTS) return false;
+    for (i = 0u; i < *out_count; i++) {
+        LnvlSemaMachPartTiming p;
+        memset(&p, 0, sizeof(p));
+        if (!dec_part_(M, &p.target_str, &p.sym_prop) || !dec_timing_(&M->R, &p.timing)) return false;
+        if (!mrd_kept_(M, lnvl_sema_doc_push_mach_part_timing_(M->doc, &p))) return false;
+    }
+    return true;
+}
+
+/* An input of the machine that has this kind, or none. */
+static bool mach_input_ok_(const LnvlSemaDoc *doc, const LnvlSemaMachine *m, uint32_t input, uint8_t kind)
+{
+    return input == LNVL_SEMA_MACH_NONE || (input < m->input_count && doc->mach_inputs[m->input_start + input].kind == kind);
+}
+
+static bool dec_mach_play_(MachRd_ *M)
+{
+    LnvlSemaDoc *doc = M->doc;
+    LnvlSemaMachPlay p;
+    uint32_t i;
+    float last = 0.0f;
+    memset(&p, 0, sizeof(p));
+    p.key_start = doc->mach_key_count;
+    if (!dec_part_(M, &p.target_str, &p.sym_prop) || !br_u32_(&M->R, &p.times) || p.times > 1000000u || !dec_time_(&M->R, &p.delay_ns) ||
+        !dec_time_(&M->R, &p.duration_ns) || p.duration_ns == 0 || !dec_ease_(&M->R, &p.ease_kind, &p.step_jump, &p.step_count, p.bezier) ||
+        !br_u8_(&M->R, &p.essential) || p.essential > 1u ||
+        !br_u32_(&M->R, &p.key_count) || p.key_count < 2u || p.key_count > LNVL_SEMA_MAX_MACH_KEYS) return false;
+    M->keys += p.key_count;
+    if (M->keys > LNVL_SEMA_MAX_MACH_ALL_KEYS) return false;
+    for (i = 0u; i < p.key_count; i++) {
+        LnvlSemaMachKey k;
+        if (!br_f32_(&M->R, &k.at) || !(k.at >= last && k.at <= 1.0f) || (i == 0u && k.at != 0.0f) ||
+            (i + 1u == p.key_count && k.at != 1.0f) || !br_u32_(&M->R, &k.val_idx) || k.val_idx >= doc->val_count) return false;
+        last = k.at;
+        if (!mrd_kept_(M, lnvl_sema_doc_push_mach_key_(doc, &k))) return false;
+    }
+    return mrd_kept_(M, lnvl_sema_doc_push_mach_play_(doc, &p));
+}
+
+static bool dec_mach_state_(MachRd_ *M, const LnvlSemaMachine *m)
+{
+    LnvlSemaDoc *doc = M->doc;
+    LnvlSemaMachState s;
+    uint32_t i;
+    memset(&s, 0, sizeof(s));
+    s.set_start = doc->mach_set_count;
+    s.play_start = doc->mach_play_count;
+    if (!br_u32_(&M->R, &s.name_str) || !br_u32_(&M->R, &s.enter_str) || !br_u32_(&M->R, &s.leave_str) || !br_u8_(&M->R, &s.enter_is_cmd) ||
+        !br_u8_(&M->R, &s.leave_is_cmd) || s.enter_is_cmd > 1u || s.leave_is_cmd > 1u || !valid_str_idx_(doc, s.name_str) || s.name_str == 0u ||
+        !valid_str_idx_(doc, s.enter_str) || !valid_str_idx_(doc, s.leave_str)) return false;
+    if (!br_u32_(&M->R, &s.set_count) || s.set_count > LNVL_SEMA_MAX_MACH_PARTS) return false;
+    for (i = 0u; i < s.set_count; i++) {
+        LnvlSemaMachSet e;
+        if (!dec_part_(M, &e.target_str, &e.sym_prop) || !br_u32_(&M->R, &e.input) || !br_u32_(&M->R, &e.val_idx)) return false;
+        if (e.val_idx >= doc->val_count && e.input == LNVL_SEMA_MACH_NONE) return false;
+        if (!mach_input_ok_(doc, m, e.input, LNVL_MACH_INPUT_VALUE)) return false;
+        if (e.input != LNVL_SEMA_MACH_NONE &&
+            doc->syms[e.sym_prop].vtype != doc->syms[doc->mach_inputs[m->input_start + e.input].sym_prop].vtype) return false; /* not its value */
+        if (!mrd_kept_(M, lnvl_sema_doc_push_mach_set_(doc, &e))) return false;
+    }
+    if (!br_u32_(&M->R, &s.play_count) || s.play_count > LNVL_SEMA_MAX_MACH_PARTS) return false;
+    for (i = 0u; i < s.play_count; i++) {
+        if (!dec_mach_play_(M)) return false;
+    }
+    return mrd_kept_(M, lnvl_sema_doc_push_mach_state_(doc, &s));
+}
+
+static bool dec_mach_go_(MachRd_ *M, const LnvlSemaMachine *m)
+{
+    LnvlSemaMachGo g;
+    memset(&g, 0, sizeof(g));
+    if (!br_u32_(&M->R, &g.from) || !br_u32_(&M->R, &g.to) || !br_u32_(&M->R, &g.on_input) || !br_u32_(&M->R, &g.when_input) ||
+        !br_u32_(&M->R, &g.states) || !br_i64_(&M->R, &g.after_ns) || !br_u8_(&M->R, &g.has_timing) || g.has_timing > 1u) return false;
+    if ((g.from != LNVL_SEMA_MACH_NONE && g.from >= m->state_count) || g.to >= m->state_count || g.states > 0x3FFu ||
+        g.after_ns < LNVL_SEMA_MACH_NEVER || g.after_ns > MRD_MAX_NS_ || !mach_input_ok_(M->doc, m, g.on_input, LNVL_MACH_INPUT_TRIGGER) ||
+        !mach_input_ok_(M->doc, m, g.when_input, LNVL_MACH_INPUT_CONDITION)) return false;
+    g.timing = m->timing;
+    if (g.has_timing != 0u && !dec_timing_(&M->R, &g.timing)) return false;
+    return dec_part_timings_(M, &g.part_start, &g.part_count) && mrd_kept_(M, lnvl_sema_doc_push_mach_go_(M->doc, &g));
+}
+
+bool lnvl_binary_machines_(MachRd_ *M)
+{
+    LnvlSemaDoc *doc = M->doc;
+    uint32_t count = 0u, i, j;
+    if (!br_u32_(&M->R, &count) || count > doc->node_count) return false;
+    for (i = 0u; i < count; i++) {
+        LnvlSemaMachine m;
+        memset(&m, 0, sizeof(m));
+        M->parts = M->keys = 0u;
+        if (!br_u32_(&M->R, &m.node_idx) || !br_u32_(&M->R, &m.initial) || !dec_timing_(&M->R, &m.timing)) return false;
+        if (m.node_idx >= doc->node_count || doc->nodes[m.node_idx].kind != LNVL_SNODE_WIDGET || doc->nodes[m.node_idx].machine_idx != UINT32_MAX) return false;
+        m.input_start = doc->mach_input_count;
+        if (!br_u32_(&M->R, &m.input_count) || m.input_count > LNVL_SEMA_MAX_MACH_INPUTS) return false;
+        for (j = 0u; j < m.input_count; j++) {
+            LnvlSemaMachInput in;
+            if (!br_u8_(&M->R, &in.kind) || !br_u8_(&M->R, &in.is_bind) || !br_u32_(&M->R, &in.sym_prop) || !br_u32_(&M->R, &in.val_or_bcod)) return false;
+            if (in.kind > LNVL_MACH_INPUT_TRIGGER || in.is_bind > 1u) return false;
+            if (in.kind == LNVL_MACH_INPUT_TRIGGER ? (in.is_bind != 0u || in.val_or_bcod == 0u || !valid_str_idx_(doc, in.val_or_bcod))
+                                                   : in.val_or_bcod >= (in.is_bind != 0u ? doc->bcod_count : doc->val_count)) return false;
+            if (in.kind == LNVL_MACH_INPUT_VALUE && (in.sym_prop >= doc->sym_count || doc->syms[in.sym_prop].kind != LNVL_SYM_PROP)) return false;
+            if (!mrd_kept_(M, lnvl_sema_doc_push_mach_input_(doc, &in))) return false;
+        }
+        m.state_start = doc->mach_state_count;
+        if (!br_u32_(&M->R, &m.state_count) || m.state_count == 0u || m.state_count > LNVL_SEMA_MAX_MACH_STATES || m.initial >= m.state_count) return false;
+        for (j = 0u; j < m.state_count; j++) {
+            if (!dec_mach_state_(M, &m)) return false;
+        }
+        if (!dec_part_timings_(M, &m.part_start, &m.part_count)) return false;
+        m.go_start = doc->mach_go_count;
+        if (!br_u32_(&M->R, &m.go_count) || m.go_count > LNVL_SEMA_MAX_MACH_GOS) return false;
+        for (j = 0u; j < m.go_count; j++) {
+            if (!dec_mach_go_(M, &m)) return false;
+        }
+        doc->nodes[m.node_idx].machine_idx = doc->machine_count;
+        if (!mrd_kept_(M, lnvl_sema_doc_push_machine_(doc, &m))) return false;
+    }
+    return true;
+}
+
 typedef struct LnvlBinSecSpan_ {
     uint8_t  tag[4];
     uint32_t flags;
@@ -904,6 +1207,12 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                              LnvlSemaDoc **out_doc,
                              char *out_err_buf, size_t err_cap)
 {
+    return lnvl_binary_decode_with_(bytes, len, alloc, lnvl_binary_machines_, out_doc, out_err_buf, err_cap);
+}
+
+LnvResult lnvl_binary_decode_with_(const void *bytes, size_t len, const LnvAllocator *alloc, LnvlBinaryMachineFn_ machines_or_null,
+                                   LnvlSemaDoc **out_doc, char *out_err_buf, size_t err_cap)
+{
     const uint8_t *raw = (const uint8_t *)bytes;
     BinRd_ R;
     uint16_t fmt_ver = 0u, lang_maj = 0u, doc_kind = 0u, sec_cnt = 0u;
@@ -913,7 +1222,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
 
     LnvlBinSecSpan_ secs[LNVLB_MAX_SECTIONS];
     int32_t idx_strt = -1, idx_symt = -1, idx_valp = -1, idx_bcod = -1;
-    int32_t idx_node = -1, idx_comp = -1, idx_styl = -1, idx_resr = -1, idx_dbug = -1;
+    int32_t idx_node = -1, idx_comp = -1, idx_styl = -1, idx_resr = -1, idx_dbug = -1, idx_mach = -1;
     LnvlSemaDoc *doc = NULL;
     LnvResult res = LNV_ERR_INVALID_DATA;
 
@@ -941,7 +1250,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
         || !br_u16_(&R, &doc_kind) || !br_u16_(&R, &sec_cnt)) {
         return LNV_ERR_INVALID_DATA;
     }
-    if (fmt_ver != LNVLB_FORMAT_VERSION || lang_maj != LNVLB_LANG_MAJOR) {
+    if ((fmt_ver != LNVLB_FORMAT_VERSION && fmt_ver != LNVLB_FORMAT_VERSION_WIDE) || lang_maj != LNVLB_LANG_MAJOR) {
         set_err_(out_err_buf, err_cap, "lnvlb: unsupported format_version or lang_major");
         return LNV_ERR_UNSUPPORTED;
     }
@@ -1001,6 +1310,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             else if (memcmp(secs[i].tag, "NODE", 4) == 0) idx_node = (int32_t)i;
             else if (memcmp(secs[i].tag, "COMP", 4) == 0) idx_comp = (int32_t)i;
             else if (memcmp(secs[i].tag, "STYL", 4) == 0) idx_styl = (int32_t)i;
+            else if (memcmp(secs[i].tag, "MACH", 4) == 0) idx_mach = (int32_t)i;
             else if (memcmp(secs[i].tag, "RESR", 4) == 0) idx_resr = (int32_t)i;
             else if (memcmp(secs[i].tag, "DBUG", 4) == 0) idx_dbug = (int32_t)i;
             else if ((secs[i].flags & LNVLB_SEC_REQUIRED) != 0u) {
@@ -1092,7 +1402,8 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             LnvlSemaVal v;
             uint32_t vidx = 0u;
             memset(&v, 0, sizeof(v));
-            if (!br_u8_(&vr, &v.kind) || v.kind > LNVL_VALP_FILTERS) goto fail;
+            if (!br_u8_(&vr, &v.kind) || v.kind > LNVL_VALP_COLOR_WIDE) goto fail;
+            if (v.kind == LNVL_VALP_COLOR_WIDE && fmt_ver < LNVLB_FORMAT_VERSION_WIDE) goto fail;
             switch (v.kind) {
             case LNVL_VALP_NONE: break;
             case LNVL_VALP_BOOL: {
@@ -1114,6 +1425,11 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             case LNVL_VALP_COLOR:
                 if (vr.pos + 4u > vr.len) goto fail;
                 memcpy(v.u.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
+                break;
+            case LNVL_VALP_COLOR_WIDE:
+                if (vr.pos + 4u > vr.len) goto fail;
+                memcpy(v.u.wide.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
+                if (!dec_linear_(&vr, v.u.wide.lin)) goto fail;
                 break;
             case LNVL_VALP_STRING:
             case LNVL_VALP_ENUM:
@@ -1162,8 +1478,12 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
             case LNVL_VALP_BRUSH: {
                 uint32_t sc = 0u;
                 float prev_off = -1.0f;
-                if (!br_u8_(&vr, &v.u.brush.brush_type) || !br_u8_(&vr, &v.u.brush.spread)
-                    || v.u.brush.brush_type > 2u || v.u.brush.spread > 2u) goto fail;
+                if (!br_u8_(&vr, &v.u.brush.brush_type) || !br_u8_(&vr, &v.u.brush.spread)) goto fail;
+                if (fmt_ver >= LNVLB_FORMAT_VERSION_WIDE && (v.u.brush.brush_type & BRUSH_WIDE_) != 0u) {
+                    v.u.brush.wide = true;
+                    v.u.brush.brush_type = (uint8_t)(v.u.brush.brush_type & ~BRUSH_WIDE_);
+                }
+                if (v.u.brush.brush_type > 2u || v.u.brush.spread > 2u) goto fail;
                 if (vr.pos + 4u > vr.len) goto fail;
                 memcpy(v.u.brush.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
                 if (!br_f32_(&vr, &v.u.brush.p0[0]) || !br_f32_(&vr, &v.u.brush.p0[1])
@@ -1172,17 +1492,24 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 if (!isfinite(v.u.brush.p0[0]) || !isfinite(v.u.brush.p0[1])
                     || !isfinite(v.u.brush.p1[0]) || !isfinite(v.u.brush.p1[1])) goto fail;
                 if (v.u.brush.brush_type == 0u && sc != 0u) goto fail;
+                if (v.u.brush.brush_type == 0u && v.u.brush.wide
+                    && (v.u.brush.p1[1] < 0.0f || v.u.brush.p1[1] > 1.0f)) goto fail;   /* the alpha */
                 if (v.u.brush.brush_type != 0u && (sc < 2u || sc > LNVL_SEMA_MAX_GRAD_STOPS)) goto fail;
-                v.u.brush.stop_start = doc->grad_stop_count;
+                v.u.brush.stop_start = v.u.brush.wide ? doc->wide_stop_count : doc->grad_stop_count;
                 v.u.brush.stop_count = sc;
                 for (j = 0u; j < sc; j++) {
-                    LnvlSemaGradStop st;
-                    if (!br_f32_(&vr, &st.offset) || !isfinite(st.offset) || st.offset < 0.0f || st.offset > 1.0f) goto fail;
-                    if (j > 0u && st.offset < prev_off) goto fail;
-                    prev_off = st.offset;
+                    LnvlSemaWideStop ws;
+                    LnvlSemaGradStop *st = &ws.stop;
+                    if (!br_f32_(&vr, &st->offset) || !isfinite(st->offset) || st->offset < 0.0f || st->offset > 1.0f) goto fail;
+                    if (j > 0u && st->offset < prev_off) goto fail;
+                    prev_off = st->offset;
                     if (vr.pos + 4u > vr.len) goto fail;
-                    memcpy(st.rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
-                    if (!sema_push_grad_stop_(doc, &st)) { res = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+                    memcpy(st->rgba, vr.data + vr.pos, 4u); vr.pos += 4u;
+                    if (v.u.brush.wide && !dec_linear_(&vr, ws.lin)) goto fail;
+                    if (!(v.u.brush.wide ? sema_push_wide_stop_(doc, &ws) : sema_push_grad_stop_(doc, st))) {
+                        res = LNV_ERR_OUT_OF_MEMORY;
+                        goto fail;
+                    }
                 }
                 break;
             }
@@ -1516,6 +1843,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 LnvlSemaNode n;
                 uint32_t cc = 0u, pc = 0u, ec = 0u;
                 memset(&n, 0, sizeof(n));
+                n.machine_idx = UINT32_MAX;
                 if (!br_u8_(&nr, &n.kind) || !br_u8_(&nr, &n.has_when)
                     || !br_u8_(&nr, &n.when_is_bind) || !br_u8_(&nr, &n.reserved)
                     || !br_u32_(&nr, &n.parent_idx) || !br_u32_(&nr, &n.first_child_idx)
@@ -1605,6 +1933,21 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                 goto fail;
             }
         }
+    }
+
+    if (idx_mach >= 0) {
+        MachRd_ mr;
+        if (machines_or_null == NULL) {
+            set_err_(out_err_buf, err_cap, "the layout has a state machine: call lnv_layout_enable_machines(ui) once, before it is loaded");
+            res = LNV_ERR_PRECONDITION;
+            goto fail;
+        }
+        memset(&mr, 0, sizeof(mr));
+        mr.R.data = raw + secs[idx_mach].offset;
+        mr.R.len = secs[idx_mach].size;
+        mr.doc = doc;
+        mr.res = &res;
+        if (!machines_or_null(&mr)) goto fail;
     }
 
     /* Cross-section index validation: VALP(NODE/TR) & COMP(template_root_node) */

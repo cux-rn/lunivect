@@ -169,10 +169,10 @@ static LnvResult lnv_vid_validate_dims_(LnvContext *ctx, uint32_t w, uint32_t h)
     return LNV_OK;
 }
 
-static void lnv_vid_fill_default_colorspace_(LnvYuvColorSpace *cs, uint32_t w, uint32_t h)
+static void lnv_vid_fill_default_colorspace_(LnvYuvColorSpace *cs, LnvColorPrimaries primaries, uint32_t w, uint32_t h)
 {
     if (cs->matrix == LNV_COLOR_MATRIX_UNKNOWN) {
-        cs->matrix = (w >= 1280u || h >= 720u) ? LNV_COLOR_MATRIX_BT709 : LNV_COLOR_MATRIX_BT601;
+        cs->matrix = lnv_media_guess_matrix_(cs->transfer, primaries, w, h);
         cs->matrix_inferred = true;
     }
     if (cs->range == LNV_COLOR_RANGE_UNKNOWN) {
@@ -487,7 +487,7 @@ LnvResult lnv_media_ivf_probe_(LnvMediaSource *src)
     vt->display_height = height;
     vt->bit_depth = 8u;
     vt->native_layout = LNV_YUV_LAYOUT_I420;
-    lnv_vid_fill_default_colorspace_(&vt->color_space, width, height);
+    lnv_vid_fill_default_colorspace_(&vt->color_space, LNV_COLOR_PRIMARIES_UNKNOWN, width, height);
     vt->fps_num = rate;
     vt->fps_den = scale;
     vt->frame_count = tbl->count;
@@ -523,6 +523,7 @@ typedef struct Mp4TrackBuild_ {
     LnvYuvPixelLayout native_layout;
     bool              has_colr;
     LnvYuvColorSpace  color_space;
+    LnvMediaVideoLight_ light;
 
     /* Subtitle stsd fields */
     LnvMediaCodec     sub_codec;
@@ -795,8 +796,20 @@ static LnvResult mp4_parse_stsd_(const LnvAllocator *alloc, LnvMediaReader_ *r,
                                     uint16_t mat = lnv_media_rd_u16be_(cb + 8);
                                     bool full = (cb[10] & 0x80u) != 0u;
                                     lnv_vid_cicp_to_colorspace_(trc, mat, full, &tb->color_space);
+                                    tb->light.primaries = lnv_media_primaries_from_cicp_(lnv_media_rd_u16be_(cb + 4));
                                     tb->has_colr = true;
                                 }
+                            }
+                        } else if (cfcc == MP4_FCC('m','d','c','v') && cnext - cpay == 24) {
+                            /* SMPTE ST 2086: three primaries and the white (x, y), then the light in 0.0001 cd/m2. */
+                            uint8_t mb[24];
+                            if (lnv_mr_seek_(r, cpay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, mb, 24u)) {
+                                tb->light.hdr.mastering_max_nits = (float)lnv_media_rd_u32be_(mb + 16) / 10000.0f;
+                            }
+                        } else if (cfcc == MP4_FCC('c','l','l','i') && cnext - cpay == 4) {
+                            uint8_t lb[4];
+                            if (lnv_mr_seek_(r, cpay, LNV_MEDIA_SEEK_SET) >= 0 && lnv_mr_read_exact_(r, lb, 4u)) {
+                                tb->light.hdr.max_content_nits = (float)lnv_media_rd_u16be_(lb);
                             }
                         } else if (cfcc == MP4_FCC('p','a','s','p') && cnext - cpay >= 8) {
                             uint8_t pb[8];
@@ -830,6 +843,10 @@ static LnvResult mp4_parse_stsd_(const LnvAllocator *alloc, LnvMediaReader_ *r,
                             }
                             tb->extradata = ebuf;
                             tb->extradata_size = esz;
+                            if (cfcc == MP4_FCC('h','v','c','C') && esz >= 19u && (ebuf[17] & 7u) == 2u) {   /* 2 more than 8 bits */
+                                tb->bit_depth = 10u;
+                                tb->native_layout = LNV_YUV_LAYOUT_P010;
+                            }
                         }
                         cpos = cnext;
                     }
@@ -1387,8 +1404,10 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                     vi->bit_depth = tb.bit_depth != 0u ? tb.bit_depth : 8u;
                                     vi->native_layout = tb.native_layout;
                                     if (tb.has_colr) vi->color_space = tb.color_space;
-                                    lnv_vid_fill_default_colorspace_(&vi->color_space, vi->width, vi->height);
+                                    lnv_vid_fill_default_colorspace_(&vi->color_space, tb.light.primaries, vi->width, vi->height);
                                     vi->frame_count = stbl.count;
+                                    stbl.has_colors = tb.has_colr;
+                                    stbl.light = tb.light;
                                     if (tb.timescale > 0u && tb.duration_ticks > 0u) {
                                         int64_t dur_ticks = (tb.duration_ticks > (uint64_t)INT64_MAX)
                                                                 ? INT64_MAX

@@ -7,6 +7,7 @@
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
 #include "lunivect/ui_workbench.h"
+#include "ui_gpu.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -457,19 +458,16 @@ static uint32_t wb4_count_diff_px_(const uint8_t *px, uint32_t w, uint32_t h, Ln
 
 static void wb4_save_ppm_(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 {
-    FILE *fp = NULL;
-    uint32_t i;
-#if defined(_MSC_VER)
-    if (fopen_s(&fp, path, "wb") != 0 || fp == NULL) return;
-#else
-    fp = fopen(path, "wb");
-    if (fp == NULL) return;
-#endif
-    (void)fprintf(fp, "P6\n%u %u\n255\n", (unsigned)w, (unsigned)h);
-    for (i = 0u; i < w * h; ++i) {
-        (void)fwrite(&rgba[i * 4u], 1u, 3u, fp);
-    }
-    (void)fclose(fp);
+    const size_t n = (size_t)w * h;
+    LnvStrBuf file;
+    size_t i;
+    LnvResult r;
+    lnv_strbuf_init(&file, NULL);
+    r = lnv_strbuf_appendf(&file, "P6\n%u %u\n255\n", (unsigned)w, (unsigned)h);
+    for (i = 0u; r == LNV_OK && i < n; ++i) r = lnv_strbuf_append(&file, lnv_str_make((const char *)&rgba[i * 4u], 3u));
+    if (r == LNV_OK) r = lnv_fs_write_all(path, lnv_strbuf_cstr(&file), file.len, LNV_FS_REPLACE);
+    if (r != LNV_OK) printf("  %s was not written (%d)\n", path, (int)r);
+    lnv_strbuf_destroy(&file);
 }
 
 static void test_cp_snapshots_and_pixels(void)
@@ -2432,12 +2430,7 @@ static void test_rv430b_mixed_provider_reserve_and_open_reentry(void)
 
         memset(long_q, 'W', 100u); long_q[100u] = '\0';
         LNV_REQUIRE(wb4_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) == LNV_OK) {
             LnvFontSource src;
             LnvFontCollectionDesc fcd;
@@ -2673,12 +2666,7 @@ static void test_rv430b_missed_mutations(void)
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
 
         LNV_REQUIRE(wb4_env_init_(&e));
-        gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
-#if defined(_WIN32)
-        gdd.backend = LNV_GPU_BACKEND_D3D11;
-#else
-        gdd.backend = LNV_GPU_BACKEND_VULKAN;
-#endif
+        gdd = ui_test_gpu_desc();
         if (lnv_gpu_device_create(e.ctx, &gdd, &dev) == LNV_OK) {
             LnvFontSource src;
             LnvFontCollectionDesc fcd;

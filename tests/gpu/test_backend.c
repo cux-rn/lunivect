@@ -478,6 +478,7 @@ static LnvResult tb_swapchain_resize(void *self, LnvGpuNative n, uint32_t w, uin
 {
     TbObject *o = tb_obj(tb_(self), n);
     if (o == NULL) return LNV_ERR_INVALID_DATA;
+    tb_(self)->swapchain_resizes++;
     o->width = w;
     o->height = h;
     return LNV_OK;
@@ -501,6 +502,7 @@ static LnvResult tb_swapchain_present(void *self, LnvGpuNative n)
     LnvResult r = tb->next_present_result;
     (void)n;
     tb->next_present_result = LNV_OK;
+    if (r == LNV_ERR_DEVICE_LOST) tb->gpu_lost = true;
     if (r != LNV_OK) return r;
     tb->presents++;
     return LNV_OK;
@@ -538,6 +540,41 @@ static uint32_t tb_swapchain_poll_present_feedback(void *self, LnvGpuNative n,
     }
     tb->feedback_queue_count -= take;
     return take;
+}
+
+static uint32_t tb_surface_color_spaces(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    TestBackend *tb = tb_(self);
+    (void)surface;
+    tb->color_spaces_asked_with = swapchain;
+    return tb->color_spaces;
+}
+
+static LnvResult tb_swapchain_set_color_space(void *self, LnvGpuNative n, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                              LnvGpuFormat *out_format)
+{
+    TestBackend *tb = tb_(self);
+    LnvResult r = tb->next_color_space_result;
+    TbObject *o = tb_obj(tb, n);
+    uint32_t i;
+    tb->color_space_calls++;
+    tb->next_color_space_result = LNV_OK;
+    if (r != LNV_OK) return r;
+    if (o == NULL || !o->alive) return LNV_ERR_INVALID_DATA;
+    if (color_space != LNV_GPU_COLOR_SPACE_SRGB && (tb->color_spaces & (1u << color_space)) == 0u) return LNV_ERR_UNSUPPORTED;
+    if (format == LNV_GPU_FORMAT_UNDEFINED) {
+        format = tb->preferred_swapchain_format != LNV_GPU_FORMAT_UNDEFINED ? tb->preferred_swapchain_format
+                                                                            : LNV_GPU_FORMAT_BGRA8_UNORM;
+    }
+    o->format = format;
+    for (i = 0; i < 2u; ++i) {
+        TbObject *img = tb_obj(tb, o->images[i]);
+        if (img != NULL) img->format = format;
+    }
+    tb->color_space = color_space;
+    tb->color_space_changes++;
+    *out_format = format;
+    return LNV_OK;
 }
 
 static LnvResult tb_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
@@ -793,6 +830,14 @@ void tb_enable_present_feedback(TestBackend *tb)
 {
     tb->iface.swapchain_set_present_feedback = tb_swapchain_set_present_feedback;
     tb->iface.swapchain_poll_present_feedback = tb_swapchain_poll_present_feedback;
+}
+
+void tb_enable_color_spaces(TestBackend *tb, uint32_t bits)
+{
+    tb->iface.surface_color_spaces = tb_surface_color_spaces;
+    tb->iface.swapchain_set_color_space = tb_swapchain_set_color_space;
+    tb->color_spaces = bits;
+    tb->caps.features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
 }
 
 void tb_free(TestBackend *tb)

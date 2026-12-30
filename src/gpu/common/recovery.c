@@ -239,8 +239,22 @@ static LnvResult lnv_gpu_recreate_objects_(LnvGpuDevice *dev, const char **out_k
         LnvGpuSwapchainDesc d = sc->desc;
         LnvGpuFormat chosen = LNV_GPU_FORMAT_UNDEFINED;
         d.debug_name = sc->name;
+        if (d.color_space != LNV_GPU_COLOR_SPACE_SRGB) {
+            d.format = LNV_GPU_FORMAT_UNDEFINED;
+            d.color_space = LNV_GPU_COLOR_SPACE_SRGB;
+        }
         r = be->swapchain_create(dev->be_self, &d, &sc->native, &chosen);
         if (r == LNV_OK && (sc->native == 0 || chosen == LNV_GPU_FORMAT_UNDEFINED)) r = LNV_ERR_INVALID_DATA;
+        if (r == LNV_OK && sc->desc.color_space != LNV_GPU_COLOR_SPACE_SRGB) {
+            LnvResult cr = lnv_gpu_swapchain_apply_color_space_(dev, sc->native, sc->desc.format, sc->desc.color_space, &chosen);
+            if (cr == LNV_ERR_DEVICE_LOST) {
+                r = cr;
+            } else if (cr != LNV_OK) {   /* the display changed meanwhile: an ordinary swapchain is better than none */
+                LNV_LOG_WARNF(dev->ctx, "gpu", "swapchain '%s' is sRGB after the device was lost: %s", sc->name,
+                              lnv_result_description(cr));
+                sc->desc.color_space = LNV_GPU_COLOR_SPACE_SRGB;
+            }
+        }
         if (r == LNV_OK) {
             LnvGpuTextureRec_ *img = lnv_gpu_texture_rec_(dev, sc->image);
             lnv_atomic_store_u32(&sc->format, (uint32_t)chosen, LNV_ORDER_RELEASE);

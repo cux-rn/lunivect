@@ -875,6 +875,10 @@ static void test_other_names(void)
     FilesFolder f;
     int mode;
     LNV_REQUIRE(ft_enter(&f, "names"));
+    if (!files_can_hard_link(f.path)) {
+        ft_leave(&f);
+        return;
+    }
     for (mode = 0; mode < 2; ++mode) {
         const char *const other = files_in(&f, "work_bait/other");
         LnvFileInfo before = lnv_file_info_default(), after = lnv_file_info_default();

@@ -783,44 +783,20 @@ static void test_ide_features(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
-/* Inside of shadows and filters: the keys and names that fit there, and never a widget. `|` is the cursor. */
-static void test_effects_completion(void)
+typedef struct CompletionCase_ {
+    const char *text;                    /* `|` is the cursor */
+    const char *yes[3];
+    const char *no[4];
+    int count;                           /* of all labels; -1: any number */
+} CompletionCase_;
+
+static void run_completions_(const CompletionCase_ *cases, size_t case_count)
 {
-    static const struct {
-        const char *text;
-        const char *yes[3];
-        const char *no[4];
-        int count;            /* of all labels; -1: any number */
-    } cases[] = {
-        {"{ Panel; boxShadow = { { | } }; }", {"x", "color", "inset"}, {"sigma", "type", "Button", "id"}, 6},
-        {"{ Panel; boxShadow = { { y = 4, bl| } }; }", {"blur", NULL, NULL}, {"x", "Button", NULL, NULL}, 1},
-        {"{ Panel; boxShadow = { { y = 4, color = \"#000\", inset = | } }; }", {"true", "false", NULL}, {"x", "bind", NULL, NULL}, 2},
-        {"{ Panel; boxShadow = { { y = | } }; }", {NULL, NULL, NULL}, {"x", "theme", "Button", NULL}, 0},
-        {"{ Panel; boxShadow = { | }; }", {NULL, NULL, NULL}, {"x", "Button", NULL, NULL}, 0},
-        {"{ Panel; boxShadow = { {", {NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, -1},
-        {"{ Panel; boxShadow = { { |", {"x", "color", "inset"}, {"Button", NULL, NULL, NULL}, 6},
-        {"{ Panel; boxShadow = { { y = 4 }, { sp|", {"spread", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
-        {"{ Panel; boxShadow = |; }", {"theme", NULL, NULL}, {"x", NULL, NULL, NULL}, -1},
-        {"{ Panel; filter = { { | } }; }", {"type", NULL, NULL}, {"sigma", "Button", NULL, NULL}, 1},
-        {"{ Panel; filter = { { type = \"|\" } }; }", {"blur", "noise", "bloom"}, {"x", "Button", NULL, NULL}, 10},
-        {"{ Panel; filter = { { type = \"in|\" } }; }", {"innerShadow", NULL, NULL}, {"blur", NULL, NULL, NULL}, 1},
-        {"{ Panel; backdropFilter = { { type = \"blur\", | } }; }", {"sigma", NULL, NULL}, {"type", "amount", NULL, NULL}, 1},
-        {"{ Panel; backdropFilter = { { type = \"blur\", sigma = 3 }, { type = 'noise', | } }; }", {"seed", "size", "color"},
-         {"sigma", NULL, NULL, NULL}, 4},
-        {"{ Panel; filter = { { type = \"noise\", color = t| } }; }", {"true", NULL, NULL}, {"false", NULL, NULL, NULL}, 1},
-        {"{ Panel; filter = { { type = \"bloom\", radius = 4, | } }; }", {"intensity", "softKnee", "tint"}, {"color", NULL, NULL, NULL}, 5},
-        {"{ Panel; filter = { { type = \"matrix\", m = { 1, | } } }; }", {NULL, NULL, NULL}, {"m", "Button", NULL, NULL}, 0},
-        {"{ Panel; boxShadow = { { inset = { | } } }; }", {NULL, NULL, NULL}, {"true", NULL, NULL, NULL}, 0},
-        {"{ Theme; rules = { [\"Panel\"] = { boxShadow = { { co| } } } }; }", {"color", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
-        /* Not in one any more. */
-        {"{ Panel; boxShadow = { { y = 4 } }; | }", {"width", "id", "filter"}, {"spread", NULL, NULL, NULL}, -1},
-        {"{ Column; boxShadow = { { y = 4 } }; { |", {"Button", NULL, NULL}, {"spread", NULL, NULL, NULL}, -1},
-    };
     LnvTrackingAllocator tr;
     LnvAllocStats st;
     size_t i, k;
     lnv_tracking_allocator_init(&tr, NULL);
-    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    for (i = 0u; i < case_count; i++) {
         const LnvAllocator *al = &tr.iface;
         const char *bar = strchr(cases[i].text, '|');
         const size_t at = bar != NULL ? (size_t)(bar - cases[i].text) : strlen(cases[i].text);
@@ -874,6 +850,165 @@ static void test_effects_completion(void)
         lnv_strbuf_destroy(&text);
         lnv_strbuf_destroy(&out_buf);
     }
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* Inside of shadows and filters: the keys and names that fit there, and never a widget. `|` is the cursor. */
+static void test_effects_completion(void)
+{
+    static const CompletionCase_ cases[] = {
+        {"{ Panel; boxShadow = { { | } }; }", {"x", "color", "inset"}, {"sigma", "type", "Button", "id"}, 6},
+        {"{ Panel; boxShadow = { { y = 4, bl| } }; }", {"blur", NULL, NULL}, {"x", "Button", NULL, NULL}, 1},
+        {"{ Panel; boxShadow = { { y = 4, color = \"#000\", inset = | } }; }", {"true", "false", NULL}, {"x", "bind", NULL, NULL}, 2},
+        {"{ Panel; boxShadow = { { y = | } }; }", {NULL, NULL, NULL}, {"x", "theme", "Button", NULL}, 0},
+        {"{ Panel; boxShadow = { | }; }", {NULL, NULL, NULL}, {"x", "Button", NULL, NULL}, 0},
+        {"{ Panel; boxShadow = { {", {NULL, NULL, NULL}, {NULL, NULL, NULL, NULL}, -1},
+        {"{ Panel; boxShadow = { { |", {"x", "color", "inset"}, {"Button", NULL, NULL, NULL}, 6},
+        {"{ Panel; boxShadow = { { y = 4 }, { sp|", {"spread", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
+        {"{ Panel; boxShadow = |; }", {"theme", NULL, NULL}, {"x", NULL, NULL, NULL}, -1},
+        {"{ Panel; filter = { { | } }; }", {"type", NULL, NULL}, {"sigma", "Button", NULL, NULL}, 1},
+        {"{ Panel; filter = { { type = \"|\" } }; }", {"blur", "noise", "bloom"}, {"x", "Button", NULL, NULL}, 10},
+        {"{ Panel; filter = { { type = \"in|\" } }; }", {"innerShadow", NULL, NULL}, {"blur", NULL, NULL, NULL}, 1},
+        {"{ Panel; backdropFilter = { { type = \"blur\", | } }; }", {"sigma", NULL, NULL}, {"type", "amount", NULL, NULL}, 1},
+        {"{ Panel; backdropFilter = { { type = \"blur\", sigma = 3 }, { type = 'noise', | } }; }", {"seed", "size", "color"},
+         {"sigma", NULL, NULL, NULL}, 4},
+        {"{ Panel; filter = { { type = \"noise\", color = t| } }; }", {"true", NULL, NULL}, {"false", NULL, NULL, NULL}, 1},
+        {"{ Panel; filter = { { type = \"bloom\", radius = 4, | } }; }", {"intensity", "softKnee", "tint"}, {"color", NULL, NULL, NULL}, 5},
+        {"{ Panel; filter = { { type = \"matrix\", m = { 1, | } } }; }", {NULL, NULL, NULL}, {"m", "Button", NULL, NULL}, 0},
+        {"{ Panel; boxShadow = { { inset = { | } } }; }", {NULL, NULL, NULL}, {"true", NULL, NULL, NULL}, 0},
+        {"{ Theme; rules = { [\"Panel\"] = { boxShadow = { { co| } } } }; }", {"color", NULL, NULL}, {"x", NULL, NULL, NULL}, 1},
+        /* Not in one any more. */
+        {"{ Column; { Panel; id = \"p\" }; machine = { states = { a = { [\"p.boxShadow\"] = { { | } } } } } }", {"x", "color", "inset"}, {"type", "duration", NULL, NULL}, 6},
+        {"{ Panel; boxShadow = { { y = 4 } }; | }", {"width", "id", "filter"}, {"spread", NULL, NULL, NULL}, -1},
+        {"{ Column; boxShadow = { { y = 4 } }; { |", {"Button", NULL, NULL}, {"spread", NULL, NULL, NULL}, -1},
+    };
+    run_completions_(cases, LNV_ARRAY_COUNT(cases));
+}
+
+/* Inside of a state machine: its fields, the names of its states, and the nodes that it can reach with what they have. */
+static void test_machine_completion(void)
+{
+#define M_PAGE(REST) "{ Column; id = \"page\"; { Panel; id = \"panel\"; { Slider; id = \"slide\" } }; { Text; id = \"title\" }; machine = { " REST
+#define M_TWO "states = { shut = {}; [\"wide open\"] = {}; }; "
+    static const CompletionCase_ cases[] = {
+        {M_PAGE("| } }"), {"states", "transitions", "timing"}, {"Button", "width", "duration", NULL}, 4},
+        {M_PAGE("|"), {"states", "initial", NULL}, {"Button", NULL, NULL, NULL}, 4},
+        {M_PAGE(M_TWO "initial = \"|\"; } }"), {"shut", "wide open", NULL}, {"states", NULL, NULL, NULL}, 2},
+        {M_PAGE(M_TWO "transitions = { { from = \"|\"; } } } }"), {"shut", "wide open", NULL}, {NULL, NULL, NULL, NULL}, 2},
+        {M_PAGE(M_TWO "transitions = { { from = { \"shut\", \"w|\" } } } } }"), {"wide open", NULL, NULL}, {"shut", NULL, NULL, NULL}, 1},
+        {M_PAGE(M_TWO "transitions = { { to = \"s|"), {"shut", NULL, NULL}, {NULL, NULL, NULL, NULL}, 1},
+        {M_PAGE(M_TWO "transitions = { { on = \"|\"; } } } }"), {NULL, NULL, NULL}, {"shut", NULL, NULL, NULL}, 0},
+        {M_PAGE("states = { shut = {}; }; transitions = { { to = \"|\" } } }; }"), {"shut", NULL, NULL}, {NULL, NULL, NULL, NULL}, 1},
+        {M_PAGE("transitions = { { | } } } }"), {"from", "after", "panel."}, {"ratio", "page.", "Button", NULL}, 14},
+        {M_PAGE("transitions = { { after = \"|\" } } } }"), {"played", NULL, NULL}, {NULL, NULL, NULL, NULL}, 1},
+        {M_PAGE("transitions = { { is = \":hover:p|\" } } } }"), {"pressed", NULL, NULL}, {"hover", NULL, NULL, NULL}, 1},
+        {M_PAGE("transitions = { { when = | } } } }"), {"bind", "param", NULL}, {"theme", "Button", NULL, NULL}, 2},
+        {M_PAGE("states = { shut = { | } } } }"), {"onEnter", "play", "title."}, {"page.", "width", "Button", NULL}, 7},
+        {M_PAGE("states = { shut = { [\"|\"] = 1 } } } }"), {"self.", "panel.", "slide."}, {"play", "page.", NULL, NULL}, 4},
+        {M_PAGE("states = { shut = { [\"panel.opa|\"] = 1 } } } }"), {"panel.opacity", NULL, NULL}, {"title.opacity", NULL, NULL, NULL}, 1},
+        {M_PAGE("states = { shut = { [\"slide.v|\"] = 1 } } } }"), {"slide.visibility", NULL, NULL}, {"slide.value", NULL, NULL, NULL}, -1},
+        {M_PAGE("states = { shut = { [\"title.te|\"] = 1 } } } }"), {"title.text", "title.textAlign", NULL}, {NULL, NULL, NULL, NULL}, -1},
+        {M_PAGE("states = { shut = { [\"panel.visibility\"] = \"|\" } } } }"), {"hidden", "collapsed", NULL}, {"bind", "shut", NULL, NULL}, -1},
+        {M_PAGE("states = { shut = { [\"panel.opacity\"] = | } } } }"), {"bind", "theme", "param"}, {"Button", NULL, NULL, NULL}, 4},
+        {M_PAGE("states = { shut = { play = { { | } } } } } }"), {"times", "loop", "essential"}, {"spring", "onEnter", NULL, NULL}, 10},
+        {M_PAGE("states = { shut = { play = { { essential = | } } } } } }"), {"true", "false", NULL}, {"spring", "times", NULL, NULL}, 2},
+        {M_PAGE("states = { shut = { play = { { [\"panel.v|\"] = {} } } } } } }"), {NULL, NULL, NULL}, {"panel.visibility", NULL, NULL, NULL}, 0},
+        {M_PAGE("timing = { [\"panel.scale\"] = { spring = { | } } } } }"), {"ratio", "stiffness", NULL}, {"duration", NULL, NULL, NULL}, 2},
+        {M_PAGE("timing = { [\"panel.scale\"] = { | } } } }"), {"spring", "delay", NULL}, {"panel.", NULL, NULL, NULL}, 4},
+        {M_PAGE("timing = { easing = \"ease|\" } } }"), {"ease", "easeInOut", NULL}, {"linear", NULL, NULL, NULL}, 4},
+        /* Two machines: the one that the cursor is in. */
+        {"{ Column; { Panel; machine = { states = { inner = {}; }; }; }; machine = { states = { outer = {}; }; initial = \"|\"; }; }", {"outer", NULL, NULL}, {"inner", NULL, NULL, NULL}, 1},
+        /* Not in one any more. */
+        {M_PAGE("}; | }"), {"width", "machine", NULL}, {"states", NULL, NULL, NULL}, -1},
+    };
+    run_completions_(cases, LNV_ARRAY_COUNT(cases));
+}
+
+/* From the name of a state to the state, from ["panel.opacity"] to the panel, and a new name for the panel in all of them. */
+static void test_machine_places(void)
+{
+    static const char TEXT[] =
+        "--! lnvl 1\n"
+        "{ Column; { Panel; id = \"open\" }; { Text; id = \"t\" };\n"
+        "machine = { initial = \"shut\"; states = { shut = {}; open = { [\"open.opacity\"] = 1; play = { { [\"open.scale\"] = { 0, 1 }; duration = 9 } } } };\n"
+        "transitions = { { from = \"open\"; to = \"shut\"; [\"open.opacity\"] = { delay = 1 } } } } }\n";
+    static const struct {
+        const char *at;                  /* the cursor is in the first of these */
+        const char *line_start;          /* of where it leads to; NULL: nowhere */
+        const char *name;
+    } places[] = {
+        {"\"shut\"; states", "machine = ", "shut = {}"},
+        {"\"open\"; to", "machine = ", "open = { ["},
+        {"\"open.opacity\"] = 1", "{ Column", "open\" }"},
+        {"\"open.scale", "{ Column", "open\" }"},
+    };
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf msg, out_buf;
+    LnvlRpcWriter wr;
+    LnvJsonDoc *resp = NULL;
+    const char *init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+                           "\"params\":{\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\"]}}}}";
+    size_t i;
+    lnv_tracking_allocator_init(&tr, NULL);
+    lnv_strbuf_init(&msg, &tr.iface);
+    lnv_strbuf_init(&out_buf, &tr.iface);
+    wr = lnvl_rpc_strbuf_writer(&out_buf);
+    LNV_REQUIRE(lnvl_lsp_server_create(&tr.iface, &srv) == LNV_OK);
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, init_req, strlen(init_req), &wr));
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+                                              "\"uri\":\"file:///app/a.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
+    LNV_CHECK_OK(append_json_string_(&msg, TEXT, (uint32_t)strlen(TEXT)));
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+    for (i = 0u; i < LNV_ARRAY_COUNT(places); ++i) {
+        const char *at = strstr(TEXT, places[i].at) + 2, *line = at, *to = strstr(strstr(TEXT, places[i].line_start), places[i].name), *to_line = to;
+        const LnvJsonValue *start;
+        int64_t got_line = -1, got_col = -1, want_line = 0;
+        const char *p;
+        uint32_t row = 0u;
+        while (line[-1] != '\n') line--;
+        while (to_line[-1] != '\n') to_line--;
+        for (p = TEXT; p < at; ++p) row += *p == '\n';
+        for (p = TEXT; p < to; ++p) want_line += *p == '\n';
+        lnv_strbuf_clear(&msg);
+        LNV_CHECK_OK(lnv_strbuf_appendf(&msg, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{"
+                                              "\"uri\":\"file:///app/a.lnvl\"},\"position\":{\"line\":%u,\"character\":%u}}}", (unsigned)row, (unsigned)(at - line)));
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+        LNV_REQUIRE(extract_last_frame_(&tr.iface, &out_buf, &resp, NULL));
+        start = lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "range"), "start");
+        (void)lnv_json_get_i64(lnv_json_find(start, "line"), &got_line);
+        (void)lnv_json_get_i64(lnv_json_find(start, "character"), &got_col);
+        if (got_line != want_line || got_col != (int64_t)(to - to_line)) {
+            lnv_test_failf(__FILE__, __LINE__, "%s: leads to %d:%d, not %d:%d", places[i].at, (int)got_line, (int)got_col, (int)want_line, (int)(to - to_line));
+        }
+        lnv_json_doc_destroy(resp);
+    }
+    /* The panel: where it is, and three times in the machine; not the state that is called the same. */
+    for (i = 0u; i < 2u; ++i) {
+        const char *at = strstr(TEXT, i == 0u ? "\"open\" }" : "\"open.scale") + 2, *line = at, *p;
+        const LnvJsonValue *edits;
+        uint32_t row = 0u;
+        while (line[-1] != '\n') line--;
+        for (p = TEXT; p < at; ++p) row += *p == '\n';
+        lnv_strbuf_clear(&msg);
+        LNV_CHECK_OK(lnv_strbuf_appendf(&msg, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{"
+                                              "\"uri\":\"file:///app/a.lnvl\"},\"position\":{\"line\":%u,\"character\":%u},\"newName\":\"door\"}}",
+                                        (unsigned)row, (unsigned)(at - line)));
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+        LNV_REQUIRE(extract_last_frame_(&tr.iface, &out_buf, &resp, NULL));
+        edits = lnv_json_find(lnv_json_find(lnv_json_find(lnv_json_root(resp), "result"), "changes"), "file:///app/a.lnvl");
+        LNV_CHECK_EQ_INT(edits != NULL ? lnv_json_count(edits) : 0u, 4u);
+        lnv_json_doc_destroy(resp);
+    }
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&msg);
+    lnv_strbuf_destroy(&out_buf);
     lnv_tracking_allocator_stats(&tr, &st);
     LNV_CHECK_EQ_U64(st.live_count, 0u);
     lnv_tracking_allocator_destroy(&tr);
@@ -1465,6 +1600,112 @@ static void test_wrong_widgets(void)
     ws_close_(&w);
 }
 
+/* ==== Colors beyond sRGB (RFC-0055 §4.6) ==================================================== */
+
+/* textDocument/colorPresentation for the color in columns `from`..`to` of the second line, picked as r, g, b, a in 0..255. */
+static const char *ws_present_(WidgetSrv_ *w, uint32_t from, uint32_t to, const uint8_t c[4])
+{
+    char msg[400];
+    snprintf(msg, sizeof(msg), "{\"id\":6,\"method\":\"textDocument/colorPresentation\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"},"
+             "\"color\":{\"red\":%.6g,\"green\":%.6g,\"blue\":%.6g,\"alpha\":%.6g},\"range\":{\"start\":{\"line\":1,\"character\":%u},"
+             "\"end\":{\"line\":1,\"character\":%u}}}}", c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, c[3] / 255.0, (unsigned)from, (unsigned)to);
+    return ws_say_(w, msg);
+}
+
+/* The picker shows the nearest color that sRGB has. What was written stays the first choice as long as the color is not changed. */
+static void test_wide_colors(void)
+{
+    static const char k_p3[] = "color(display-p3 1 0.45 0.1)", k_lch[] = "oklch(0.72 0.3 145 / 0.5)";
+    const LnvColor8 p3 = lnv_color_fit_srgb8(lnv_color_p3(1.0f, 0.45f, 0.1f, 1.0f));
+    const uint8_t is[4] = {p3.r, p3.g, p3.b, p3.a}, red[4] = {255u, 0u, 0u, 255u}, half[4] = {255u, 0u, 0u, 128u};
+    const LnvColor8 p3_red = lnv_color_fit_srgb8(lnv_color_p3(1.0f, 0.0f, 0.0f, 1.0f));
+    const uint8_t is_red[4] = {p3_red.r, p3_red.g, p3_red.b, p3_red.a};
+    WidgetSrv_ w;
+    char want[256], text[256];
+    const char *a, *at;
+    uint32_t col;
+    ws_open_(&w);
+    (void)ws_say_(&w, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    (void)ws_say_(&w, "{\"method\":\"initialized\",\"params\":{}}");
+    snprintf(text, sizeof(text), "--! lnvl 1\n{ Text; background = \"%s\"; foreground = \"%s\"; text = \"oklch(1 2)\"; }\n", k_p3, k_lch);
+    a = ws_text_(&w, text);
+    LNV_CHECK(strstr(a, "\"diagnostics\":[]") != NULL);
+    a = ws_say_(&w, "{\"id\":5,\"method\":\"textDocument/documentColor\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\"}}}");
+    LNV_CHECK_EQ_INT(ws_count_(a, "\"color\":{"), 2);
+    snprintf(want, sizeof(want), "\"red\":%.6g,\"green\":%.6g,\"blue\":%.6g,\"alpha\":1}", is[0] / 255.0, is[1] / 255.0, is[2] / 255.0);
+    LNV_CHECK(strstr(a, want) != NULL);
+
+    col = (uint32_t)(strstr(text, k_p3) - strchr(text, '\n')) - 1u;
+    a = ws_present_(&w, col, col + (uint32_t)strlen(k_p3), is);
+    LNV_CHECK_EQ_INT(ws_count_(a, "\"label\""), 3);
+    at = strstr(a, "\"label\":\"");
+    LNV_CHECK(at != NULL && strncmp(at + 9, k_p3, strlen(k_p3)) == 0);
+    LNV_CHECK_EQ_INT(ws_count_(a, k_p3), 2);     /* the label and the text */
+    a = ws_present_(&w, col, col + (uint32_t)strlen(k_p3), red);
+    at = strstr(a, "\"label\":\"");
+    LNV_CHECK(at != NULL && strncmp(at + 9, "#FF0000\"", 8) == 0 && strstr(a, "display-p3") == NULL && strstr(a, "\"#FF0000FF\"") != NULL);
+    LNV_CHECK(strstr(a, "\"newText\":\"oklch(0.6280 0.2577 29.23)\"") != NULL);
+    a = ws_present_(&w, col, col + (uint32_t)strlen(k_p3), half);
+    at = strstr(a, "\"label\":\"");
+    LNV_CHECK(at != NULL && strncmp(at + 9, "#FF000080\"", 10) == 0 && strstr(a, " / 0.502)\"") != NULL && ws_count_(a, "\"label\"") == 2u);
+
+    /* A range that is nothing of the kind, and one past the end */
+    a = ws_present_(&w, 0u, 5u, is);
+    LNV_CHECK(strstr(a, "display-p3") == NULL && ws_count_(a, "\"label\"") == 3u);
+    a = ws_present_(&w, 5u, 9999u, is);
+    LNV_CHECK(ws_count_(a, "\"label\"") == 3u);
+
+    /* A tab is a space for a color, and has to be written as an escape in the answer */
+    (void)ws_text_(&w, "--! lnvl 1\n{ Text; background = \"color(display-p3 1\t0 0)\"; }\n");
+    a = ws_present_(&w, 22u, 45u, is_red);
+    LNV_CHECK_EQ_INT(ws_count_(a, "color(display-p3 1\\t0 0)\""), 2);
+    LNV_CHECK(strchr(a, '\t') == NULL);
+    ws_close_(&w);
+}
+
+/* The server looks only at what has changed since the last time: it has to know the same things as a whole check. */
+static void test_machine_edits(void)
+{
+    static const char text[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Text; text = \"a\"; };\n"
+        "  { Button; { Text; id = \"go\"; opacity = 0; };\n"
+        "    machine = { initial = \"off\"; states = { off = {}; on = { [\"go.opacity\"] = 1; }; };\n"
+        "                transitions = { { to = \"on\"; when = bind \"on\"; }; { to = \"off\"; }; }; };\n"
+        "  };\n"
+        "}\n";
+    static const struct {
+        uint32_t line, from, to;
+        const char *put, *code;                       /* what is said then; NULL: nothing */
+    } edits[] = {
+        {2u, 18u, 19u, "b", NULL},                    /* beside the machine */
+        {3u, 41u, 42u, "1", NULL},                    /* a widget that it moves */
+        {4u, 78u, 79u, "0", NULL},                    /* in it */
+        {4u, 27u, 30u, "of", "LNVL"},                 /* no such state */
+        {4u, 27u, 29u, "off", NULL},
+        {3u, 26u, 28u, "gone", "LNVL"},               /* the widget has another name now */
+        {3u, 26u, 30u, "go", NULL},
+    };
+    WidgetSrv_ w;
+    char msg[512];
+    uint32_t i;
+    ws_open_(&w);
+    (void)ws_say_(&w, "{\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    (void)ws_say_(&w, "{\"method\":\"initialized\",\"params\":{}}");
+    LNV_CHECK(strstr(ws_text_(&w, text), "\"diagnostics\":[]") != NULL);
+    for (i = 0u; i < LNV_ARRAY_COUNT(edits); ++i) {
+        const char *a;
+        snprintf(msg, sizeof(msg), "{\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///w.lnvl\",\"version\":%u},"
+                 "\"contentChanges\":[{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}},\"text\":\"%s\"}]}}",
+                 (unsigned)i + 2u, (unsigned)edits[i].line, (unsigned)edits[i].from, (unsigned)edits[i].line, (unsigned)edits[i].to, edits[i].put);
+        a = ws_say_(&w, msg);
+        if ((strstr(a, "\"diagnostics\":[]") != NULL) != (edits[i].code == NULL)) lnv_test_failf(__FILE__, __LINE__, "edit %u: %.900s", (unsigned)i, a);
+        LNV_CHECK(strstr(a, "LNVL3015") == NULL);
+    }
+    ws_close_(&w);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -1474,6 +1715,9 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.ide_features",      test_ide_features },
     { "layout.lsp.exit_codes",        test_server_exit_codes },
     { "layout.lsp.effects_completion", test_effects_completion },
+    { "layout.lsp.machine_completion", test_machine_completion },
+    { "layout.lsp.machine_places", test_machine_places },
+    { "layout.lsp.machine_edits", test_machine_edits },
     { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
     { "layout.lsp.qa_definition_relative_uri_bounds", test_qa_definition_relative_uri_bounds },
     { "layout.lsp.cut_message",       test_cut_message },
@@ -1481,5 +1725,6 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.qa_semtok_utf16_linear_single_line", test_qa_semtok_utf16_linear_single_line },
     { "layout.lsp.widgets_of_the_application", test_widgets_of_the_application },
     { "layout.lsp.wrong_widgets",     test_wrong_widgets },
+    { "layout.lsp.wide_colors",       test_wide_colors },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);

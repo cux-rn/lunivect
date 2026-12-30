@@ -538,29 +538,33 @@ static LNV_UI_NOINLINE_ bool mot_read_active_sp_(const LnvUiMotion_ *m, const Ln
     return false;
 }
 
+/* What an effect puts around a node that is drawn in `box`. False: nothing. */
+static LNV_UI_NOINLINE_ bool mot_efx_xform_(LnvRect box, uint8_t flags, float p, float dist, float scale, bool invert_dir, LnvMat3 *out)
+{
+    const float rem = 1.0f - p, sc = (flags & LNV_MOT_FLAG_SCALE) != 0u ? scale + (1.0f - scale) * p : 1.0f;
+    const float cx = box.x + box.w * 0.5f, cy = box.y + box.h * 0.5f;
+    float dx = 0.0f, dy = 0.0f;
+    *out = lnv_mat3_identity();
+    mot_dir_off_(flags, dist, &dx, &dy);
+    if (invert_dir) { dx = -dx; dy = -dy; }
+    if (sc == 1.0f && dx * rem == 0.0f && dy * rem == 0.0f) return false;
+    out->m[0] = out->m[4] = sc;
+    out->m[6] = cx + dx * rem - cx * sc;
+    out->m[7] = cy + dy * rem - cy * sc;
+    return true;
+}
+
 static LNV_UI_NOINLINE_ bool mot_apply_efx_draw_(LnvCanvas *canvas, LnvRect box, uint8_t flags,
                                                  float p, float dist, float scale, bool invert_dir,
                                                  float *io_opacity, uint32_t *io_pops)
 {
-    float rem = 1.0f - p, dx = 0.0f, dy = 0.0f, tx, ty, sc = 1.0f;
+    LnvMat3 xf;
     if ((flags & LNV_MOT_FLAG_FADE) != 0u) {
         *io_opacity *= p;
         if (*io_opacity <= 0.0f) return false;
     }
-    if ((flags & LNV_MOT_FLAG_SCALE) != 0u) {
-        sc = scale + (1.0f - scale) * p;
-        if (sc <= 0.0001f) return false;
-    }
-    mot_dir_off_(flags, dist, &dx, &dy);
-    if (invert_dir) { dx = -dx; dy = -dy; }
-    tx = dx * rem;
-    ty = dy * rem;
-    if (sc != 1.0f || tx != 0.0f || ty != 0.0f) {
-        float cx = box.x + box.w * 0.5f, cy = box.y + box.h * 0.5f;
-        LnvMat3 xf = lnv_mat3_identity();
-        xf.m[0] = sc; xf.m[4] = sc;
-        xf.m[6] = cx + tx - cx * sc;
-        xf.m[7] = cy + ty - cy * sc;
+    if ((flags & LNV_MOT_FLAG_SCALE) != 0u && scale + (1.0f - scale) * p <= 0.0001f) return false;
+    if (mot_efx_xform_(box, flags, p, dist, scale, invert_dir, &xf)) {
         lnv_canvas_push_transform(canvas, &xf);
         (*io_pops)++;
     }
@@ -1319,6 +1323,14 @@ static void lnv_uimotion_on_visibility_(LnvUi *ui, LnvUiNode_ *n, uint8_t old_vi
     }
 }
 
+static void lnv_uimotion_on_side_(LnvUi *ui, LnvUiNode_ *n, bool shown)
+{
+    LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
+    const LnvUiNode_ *pn = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
+    if (!shown) mot_walk_tree_(ui, m, n, 0, 0, false, NULL);
+    else if (pn != NULL && (pn->layout.motion_flags & LNV_UI_MOT_WAS_VISIBLE) != 0u) mot_walk_tree_(ui, m, n, 1, 0, false, NULL);
+}
+
 static bool lnv_uimotion_on_node_destroy_(LnvUi *ui, LnvNode node, LnvNode old_parent, LnvViewportId vp,
                                           LnvRect local_bounds, LnvRect win_bounds, bool was_visible)
 {
@@ -1443,9 +1455,7 @@ static void lnv_uimotion_on_popup_close_(LnvUi *ui, const LnvUiPopupEntry_ *pe, 
         if (has_scrim) {
             const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, cn);
             LnvValue tv;
-            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK && tv.type == LNV_VALUE_COLOR) {
-                scrim = tv.u.color;
-            }
+            if (th != NULL && lnv_theme_token(th, "color.scrim", &tv) == LNV_OK) scrim = lnv_uival_color8_(&tv, scrim);
         }
         (void)mot_start_exit_(ui, m, cn, cn->parent, pe->viewport, wb, 0.0f, true, true, has_scrim, scrim);
     }
@@ -2160,10 +2170,42 @@ static bool lnv_uimotion_next_row_exit_(const LnvUi *ui, const LnvUiNode_ *paren
     return false;
 }
 
+static void lnv_uimotion_pose_(const LnvUi *ui, const LnvUiNode_ *n, LnvRect *io_box, LnvMat3 *out_around)
+{
+    const LnvUiMotion_ *m = (const LnvUiMotion_ *)ui->motion;
+    const uint32_t idx = mot_find_(m, n->self_handle.id);
+    const LnvUiMotionEntry_ *e;
+    *out_around = lnv_mat3_identity();
+    if (idx == UINT32_MAX) return;
+    e = &((const LnvUiMotionEntry_ *)m->entries.data)[idx];
+    if ((e->kinds & LNV_MOT_K_MOVE) != 0u) {
+        *io_box = lnv_rect(e->sp[0].cur, e->sp[1].cur + lnv_uisticky_shift_(ui, n), fmaxf(0.0f, e->sp[2].cur), fmaxf(0.0f, e->sp[3].cur));
+    }
+    if ((e->kinds & LNV_MOT_K_ENTER) != 0u) (void)mot_efx_xform_(*io_box, e->flags, e->p, e->distance, e->scale, false, out_around);
+}
+
+static const LnvUiNode_ *lnv_uimotion_next_exit_(LnvUi *ui, const LnvUiNode_ *parent, size_t *io_cursor, LnvRect *out_box, LnvMat3 *out_around)
+{
+    LnvUiMotion_ *m = (LnvUiMotion_ *)ui->motion;
+    size_t i;
+    for (i = *io_cursor; i < m->exits.count; ++i) {
+        const LnvUiMotExit_ *ex = &((const LnvUiMotExit_ *)m->exits.data)[i];
+        const LnvUiNode_ *n = ex->root.id != 0u && !ex->is_popup && ex->parent.id == parent->self_handle.id ? mot_raw_node_(ui, ex->root) : NULL;
+        if (n == NULL) continue;
+        *io_cursor = i + 1u;
+        *out_box = ex->bounds;
+        (void)mot_efx_xform_(ex->bounds, ex->flags, ex->p, ex->distance, ex->scale, true, out_around);
+        m->head.draw_exiting = !ex->is_live;
+        return n;
+    }
+    m->head.draw_exiting = false;
+    return NULL;
+}
+
 static const LnvUiMotionHooks_ lnv_uimotion_hooks_ = {
     lnv_uimotion_destroy_, lnv_uimotion_finish_, lnv_uimotion_needs_frame_,
     lnv_uimotion_begin_update_, lnv_uimotion_on_arrange_, lnv_uimotion_end_layout_,
-    lnv_uimotion_on_visibility_, lnv_uimotion_on_node_destroy_, lnv_uimotion_on_node_reclaim_,
+    lnv_uimotion_on_visibility_, lnv_uimotion_on_side_, lnv_uimotion_on_node_destroy_, lnv_uimotion_on_node_reclaim_,
     lnv_uimotion_on_exit_strip_,
     lnv_uimotion_on_node_detach_, lnv_uimotion_forget_, lnv_uimotion_on_popup_open_, lnv_uimotion_on_popup_close_,
     lnv_uimotion_on_viewport_destroy_, lnv_uimotion_draw_node_,
@@ -2172,6 +2214,7 @@ static const LnvUiMotionHooks_ lnv_uimotion_hooks_ = {
     lnv_uimotion_rows_open_, lnv_uimotion_row_put_, lnv_uimotion_row_exit_,
     lnv_uimotion_rows_end_, lnv_uimotion_rows_mark_,
     lnv_uimotion_drawn_rect_hook_, lnv_uimotion_draw_top_children_, lnv_uimotion_next_row_exit_,
+    lnv_uimotion_pose_, lnv_uimotion_next_exit_,
 };
 
 LnvResult lnv_ui_enable_motion(LnvUi *ui)

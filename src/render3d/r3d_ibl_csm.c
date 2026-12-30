@@ -729,6 +729,7 @@ void lnv_r3d_env_destroy(LnvRender3D *r3d, LnvR3dEnv env)
     if (e == NULL) return;
     r3d_env_free_payload_(r3d, e);
     (void)lnv_handle_table_release(&r3d->envs, env.id);
+    lnv_watch_tell_(r3d->watching);
 }
 
 /* ==== Skybox & Shadow Pipelines =============================================================== */
@@ -837,19 +838,24 @@ void lnv_r3d_record_skybox_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const Ln
 
 /* ==== Cascaded Shadow Maps (CSM) ============================================================== */
 
+void lnv_r3d_csm_free_target_(LnvRender3D *r3d)
+{
+    lnv_gpu_texture_destroy(r3d->device, r3d->csm_depth);
+    r3d->csm_depth.id = 0u;
+    r3d->csm_cascades = 0u;
+    r3d->csm_tile_size = 0u;
+}
+
 LnvResult lnv_r3d_csm_ensure_target_(LnvRender3D *r3d, uint32_t cascades)
 {
     LnvGpuTextureDesc td;
-    LnvGpuTexture zero = {0};
     uint32_t tile;
     LnvResult r;
     if (r3d->shadow_depth_format == LNV_GPU_FORMAT_UNDEFINED) return LNV_ERR_UNSUPPORTED;
+    r3d->csm_stamp = r3d->rt.stamp;
     if (r3d->csm_depth.id != 0u && r3d->csm_cascades == cascades) return LNV_OK;
 
-    lnv_gpu_texture_destroy(r3d->device, r3d->csm_depth);
-    r3d->csm_depth = zero;
-    r3d->csm_cascades = 0u;
-    r3d->csm_tile_size = 0u;
+    lnv_r3d_csm_free_target_(r3d);
 
     memset(&td, 0, sizeof(td));
     td.size = (uint32_t)sizeof(td);

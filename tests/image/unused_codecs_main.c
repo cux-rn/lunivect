@@ -1,7 +1,7 @@
 /*
- * Link-map check for Lunivect::Image on-demand codecs (RFC-0049 §6).
- * Without LNV_TEST_USE_ALL_PARTS this program decodes only PNG/JPEG; GIF and WebP codecs must not
- * be linked into it. Nobody runs this binary.
+ * Link-map check for the parts of Lunivect::Image that a program links only when it uses them: codecs
+ * (RFC-0049 §6), main colors, and the colors that files describe (RFC-0055 §8.3).
+ * Without LNV_TEST_USE_ALL_PARTS this program decodes only PNG/JPEG, and none of them may be in it. Nobody runs this binary.
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/core.h"
@@ -35,6 +35,15 @@ int main(int argc, char **argv)
             LnvColor8 acc;
             r += (int)lnv_image_main_colors(NULL, 0u, 0u, 0u, c, 2u, &cnt);
             r += (int)lnv_image_accent_color(c, cnt, lnv_color8(0u, 0u, 0u, 255u), &acc);
+        }
+        {
+            LnvImageColorInfo ci = lnv_image_color_info_init();
+            LnvWideImage wide = lnv_wide_image_init();
+            r += (int)lnv_image_color_info(NULL, NULL, 0u, &ci);
+            dd.color = lnv_image_color_wide();
+            r += (int)lnv_image_decode_wide(NULL, NULL, 0u, &dd, &wide);
+            lnv_wide_image_free(&wide);
+            dd.color = lnv_image_color_srgb();
         }
     }
 #endif

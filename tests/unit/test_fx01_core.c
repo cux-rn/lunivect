@@ -485,11 +485,117 @@ static void test_hct_tonal_palette(void)
     }
 }
 
+/* The chromaticity of linear sRGB light, through the matrix of IEC 61966-2-1. */
+static void chromaticity_(LnvColor c, double *x, double *y)
+{
+    double X = 0.4123907993 * (double)c.r + 0.3575843394 * (double)c.g + 0.1804807884 * (double)c.b;
+    double Y = 0.2126390059 * (double)c.r + 0.7151686788 * (double)c.g + 0.0721923154 * (double)c.b;
+    double Z = 0.0193308187 * (double)c.r + 0.1191947798 * (double)c.g + 0.9505321522 * (double)c.b;
+    *x = X / (X + Y + Z);
+    *y = Y / (X + Y + Z);
+}
+
+static bool near8_(LnvColor8 c, int r, int g, int b)
+{
+    return abs((int)c.r - r) <= 1 && abs((int)c.g - g) <= 1 && abs((int)c.b - b) <= 1;
+}
+
+/* RFC-0055 section 4.1. */
+static void test_wide_colors(void)
+{
+    static const double p3[4][5] = {
+        {1, 0, 0, 0.680, 0.320}, {0, 1, 0, 0.265, 0.690}, {0, 0, 1, 0.150, 0.060}, {1, 1, 1, 0.3127, 0.3290}};
+    LnvColor c, nan_c;
+    LnvColor8 q, e;
+    LnvOklch lch;
+    uint32_t seed = 12345u;
+    int i, k;
+
+    for (i = 0; i < 4; ++i) {
+        double x, y;
+        c = lnv_color_p3((float)p3[i][0], (float)p3[i][1], (float)p3[i][2], 1.0f);
+        chromaticity_(c, &x, &y);
+        LNV_CHECK(fabs(x - p3[i][3]) < 1e-5);
+        LNV_CHECK(fabs(y - p3[i][4]) < 1e-5);
+    }
+    /* Greys are the greys of sRGB; the curve goes on on both sides. */
+    c = lnv_color_p3(0.5f, 0.5f, 0.5f, 0.25f);
+    LNV_CHECK(near_f_(c.r, 0.2140411f, 1e-6f) && near_f_(c.g, c.r, 1e-6f) && near_f_(c.b, c.r, 1e-6f) && c.a == 0.25f);
+    c = lnv_color_p3(-0.5f, -0.5f, -0.5f, 2.0f);
+    LNV_CHECK(near_f_(c.r, -0.2140411f, 1e-6f) && near_f_(c.b, c.r, 1e-6f) && c.a == 1.0f);
+    c = lnv_color_p3(NAN, INFINITY, 0.0f, NAN);
+    LNV_CHECK(c.r == 0.0f && c.g == 0.0f && c.b == 0.0f && c.a == 0.0f);
+
+    /* OKLCH without clamping says the same as with it, and keeps what does not fit. */
+    lch.L = 0.7f;
+    lch.C = 0.05f;
+    lch.h_deg = 200.0f;
+    lch.alpha = 0.5f;
+    c = lnv_oklch_to_linear(lch);
+    q = lnv_color_to_srgb8(c);
+    e = lnv_oklch_to_color(lch);
+    LNV_CHECK(q.r == e.r && q.g == e.g && q.b == e.b && q.a == e.a && q.a == 128u);
+    lch.C = 0.4f;
+    c = lnv_oklch_to_linear(lch);
+    LNV_CHECK(c.r < -0.1f);
+    LNV_CHECK(near_f_(lnv_linear_to_oklab(c).L, 0.7f, 1e-4f));
+    lch.C = -1.0f;
+    c = lnv_oklch_to_linear(lch);
+    LNV_CHECK(near_f_(c.r, c.g, 1e-5f) && near_f_(c.g, c.b, 1e-5f));
+
+    c = lnv_color_light(lnv_color8_to_linear(lnv_color8(255, 128, 0, 64)), 3.0f);
+    LNV_CHECK(near_f_(c.r, 3.0f, 1e-6f) && near_f_(c.g, 0.6475815f, 1e-5f) && c.b == 0.0f && near_f_(c.a, 64.0f / 255.0f, 1e-7f));
+    LNV_CHECK(lnv_color_light(c, -1.0f).r == 0.0f && lnv_color_light(c, NAN).r == 0.0f && lnv_color_light(c, 0.0f).a == c.a);
+
+    /* Every colour of sRGB stays, the alpha too. */
+    for (i = 0; i < 4096; ++i) {
+        q = lnv_color8((uint8_t)((i & 15) * 17), (uint8_t)(((i >> 4) & 15) * 17), (uint8_t)((i >> 8) * 17), (uint8_t)(i & 255));
+        e = lnv_color_fit_srgb8(lnv_color8_to_linear(q));
+        LNV_CHECK(e.r == q.r && e.g == q.g && e.b == q.b && e.a == q.a);
+    }
+    /* Computed apart from this code (CSS Color 4, section 13.2.2, light above white scaled down in P3). */
+    LNV_CHECK(near8_(lnv_color_fit_srgb8(lnv_color_p3(1, 0, 0, 1)), 255, 11, 11));
+    LNV_CHECK(near8_(lnv_color_fit_srgb8(lnv_color_p3(0, 1, 0, 1)), 0, 251, 41));
+    LNV_CHECK(near8_(lnv_color_fit_srgb8(lnv_color_p3(0, 0, 1, 1)), 0, 0, 255));
+    LNV_CHECK(near8_(lnv_color_fit_srgb8(lnv_color_p3(1, 0.45f, 0.1f, 1)), 255, 113, 13));
+    /* Twice as bright is the same colour once it is scaled back; white is white. */
+    LNV_CHECK(near8_(lnv_color_fit_srgb8(lnv_color_light(lnv_color_p3(1, 0, 0, 1), 2.0f)), 255, 11, 11));
+    LNV_CHECK(near8_(lnv_color_fit_srgb8(lnv_color_light(lnv_color8_to_linear(lnv_color8(255, 255, 255, 255)), 5.0f)), 255, 255, 255));
+
+    /* Any colour of P3: lightness and hue stay as far as the eye can tell. */
+    for (i = 0; i < 4000; ++i) {
+        float v[3];
+        LnvOklab a, b;
+        double ca, cb, turn;
+        for (k = 0; k < 3; ++k) {
+            seed = seed * 1664525u + 1013904223u;
+            v[k] = (float)(seed >> 8) / 16777215.0f;
+        }
+        c = lnv_color_p3(v[0], v[1], v[2], 1.0f);
+        a = lnv_linear_to_oklab(c);
+        b = lnv_color_to_oklab(lnv_color_fit_srgb8(c));
+        LNV_CHECK(fabsf(a.L - b.L) < 0.025f);
+        ca = sqrt((double)a.a * (double)a.a + (double)a.b * (double)a.b);
+        cb = sqrt((double)b.a * (double)b.a + (double)b.b * (double)b.b);
+        LNV_CHECK(cb < ca + 0.025);
+        /* How far the result lies beside the line of its hue. */
+        turn = fabs((double)a.a * (double)b.b - (double)a.b * (double)b.a) / (ca > 1e-3 ? ca : 1e-3);
+        LNV_CHECK(turn < 0.025);
+    }
+    nan_c.r = NAN;
+    nan_c.g = 2.0f;
+    nan_c.b = -INFINITY;
+    nan_c.a = NAN;
+    q = lnv_color_fit_srgb8(nan_c);
+    LNV_CHECK(q.g > 200u && q.a == 0u);
+}
+
 LNV_TEST_SUITE(fx01) = {
     {"fx01.corner_shape_defaults_and_css", test_corner_shape_defaults_and_css},
     {"fx01.corner_smoothing_exponent_and_hausdorff", test_corner_smoothing_exponent_and_hausdorff},
     {"fx01.oklab_oklch_roundtrip_and_safety", test_oklab_oklch_roundtrip_and_safety},
     {"fx01.mix_adjust_contrast_and_gradient_enum", test_mix_adjust_contrast_and_gradient_enum},
     {"fx01.hct_tonal_palette", test_hct_tonal_palette},
+    {"fx01.wide_colors", test_wide_colors},
 };
 LNV_TEST_SUITE_COUNT(fx01);

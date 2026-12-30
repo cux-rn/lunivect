@@ -674,6 +674,52 @@ static void test_gif_blocks(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2257: the header says that nothing is transparent, the pixels say otherwise. The header is what counts, for everybody. */
+static void test_webp_says_opaque(void)
+{
+    LnvContext *ctx = NULL;
+    const LnvImageCodec *webp = lnv_image_codec_webp();
+    LnvImageDecodeDesc dd = lnv_image_decode_desc_default();
+    LnvImageAnimationDesc ad = lnv_image_animation_desc_default();
+    LnvImageAnimation *anim = NULL;
+    LnvImageFrame frame;
+    LnvImageInfo info;
+    LnvImage before, straight, premul;
+    size_t len = 0u, i, clear = 0u, wrong = 0u;
+    unsigned char *data = lnv_image_test_data_("still_lossless.webp", &len);
+    LNV_REQUIRE(data != NULL && len > 25u && memcmp(data + 12, "VP8L", 4u) == 0);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    dd.codecs = &webp;
+    dd.codec_count = 1u;
+    dd.alpha = LNV_IMAGE_ALPHA_STRAIGHT;
+    LNV_REQUIRE(lnv_image_decode(ctx, data, len, &dd, &before) == LNV_OK);
+    data[24] = (unsigned char)(data[24] & ~0x10u);      /* alpha_is_used */
+    LNV_CHECK_OK(lnv_image_info(ctx, data, len, &info));
+    LNV_CHECK(!info.has_alpha);
+    LNV_REQUIRE(lnv_image_decode(ctx, data, len, &dd, &straight) == LNV_OK);
+    dd.alpha = LNV_IMAGE_ALPHA_PREMULTIPLIED;
+    LNV_REQUIRE(lnv_image_decode(ctx, data, len, &dd, &premul) == LNV_OK);
+    LNV_REQUIRE(straight.pixels_size == before.pixels_size && premul.pixels_size == before.pixels_size);
+    for (i = 0u; i < before.pixels_size; i += 4u) {
+        clear += before.pixels[i + 3u] != 255u;
+        wrong += straight.pixels[i + 3u] != 255u || memcmp(straight.pixels + i, before.pixels + i, 3u) != 0;
+    }
+    LNV_CHECK(clear != 0u);
+    LNV_CHECK_EQ_U64(wrong, 0u);
+    LNV_CHECK(memcmp(straight.pixels, premul.pixels, premul.pixels_size) == 0);
+    ad.codecs = &webp;
+    ad.codec_count = 1u;
+    LNV_REQUIRE(lnv_image_animation_create(ctx, data, len, &ad, &anim) == LNV_OK);
+    LNV_REQUIRE(lnv_image_animation_next(anim, &frame) == LNV_OK);
+    LNV_CHECK(memcmp(frame.pixels, straight.pixels, straight.pixels_size) == 0);
+    lnv_image_animation_destroy(anim);
+    lnv_image_free(&before);
+    lnv_image_free(&straight);
+    lnv_image_free(&premul);
+    free(data);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(image_codecs) = {
     {"image_codecs.detect_and_info_no_codec", test_detect_and_info_no_codec},
     {"image_codecs.missing_codec_and_args", test_missing_codec_and_args},
@@ -682,5 +728,6 @@ LNV_TEST_SUITE(image_codecs) = {
     {"image_codecs.provider_codecs", test_provider_codecs},
     {"image_codecs.one_size_for_all", test_one_size_for_all},
     {"image_codecs.gif_blocks", test_gif_blocks},
+    {"image_codecs.webp_says_opaque", test_webp_says_opaque},
 };
 LNV_TEST_SUITE_COUNT(image_codecs);

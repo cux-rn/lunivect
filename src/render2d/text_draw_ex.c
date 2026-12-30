@@ -177,7 +177,7 @@ static uint32_t r2d_tex_above(const R2dTex_ *t, uint32_t line, float x)
 /* An outline without a picture. */
 static LnvResult r2d_tex_stroke(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun *run, uint32_t i, LnvVec2 origin, float width)
 {
-    const LnvPaint paint = lnv_paint_solid(run->color);
+    const LnvPaint paint = lnv_r2d_ink_(c, run->color);
     const LnvMat3 m = lnv_mat3_translate(origin.x + run->positions[i].x, origin.y + run->positions[i].y);
     LnvStroke stroke;
     LnvPathData path;
@@ -367,6 +367,7 @@ static void r2d_tex_decorations(const R2dTex_ *t, uint32_t which, const LnvColor
     const uint32_t n = lnv_text_layout_decoration_count(t->layout);
     const LnvMat3 mp = lnv_r2d_canvas_phys_transform_(c);
     const float scale_y = sqrtf(mp.m[3] * mp.m[3] + mp.m[4] * mp.m[4]);
+    const LnvPaint *ink = c->ink;
     uint32_t i;
     if (n == 0u || scale_y <= 1e-6f) return;
     for (i = 0u; i < n && c->error == LNV_OK; ++i) {
@@ -379,6 +380,7 @@ static void r2d_tex_decorations(const R2dTex_ *t, uint32_t which, const LnvColor
         uint32_t k;
         if ((which & (own ? R2D_TEX_OWN : R2D_TEX_UNCOLOURED)) == 0u || !lnv_text_layout_decoration(t->layout, i, &dec)) continue;
         col = t->d->decoration_color.a != 0u ? t->d->decoration_color : !own && color != NULL ? *color : dec.color;
+        c->ink = own ? NULL : ink;
         left = lnv_text_layout_line(t->layout, line, &ln) ? ln.x : dec.rect.x;
         k = t->by_x != NULL ? r2d_tex_above(t, line, dec.rect.x) : UINT32_MAX;
         if (k == UINT32_MAX) {
@@ -459,12 +461,13 @@ static LnvRect r2d_tex_bounds(const R2dTex_ *t, float more)
 static LnvColor8 r2d_tex_mean(const LnvPaint *paint)
 {
     uint32_t i, r = 0u, g = 0u, b = 0u;
-    const uint32_t n = paint == NULL || paint->kind == LNV_PAINT_SOLID ? 0u : paint->stop_count;
+    const uint32_t n = paint == NULL || LNV_R2D_PAINT_KIND_(paint) == LNV_PAINT_SOLID ? 0u : paint->stop_count;
     if (n == 0u) return paint != NULL ? paint->color : lnv_color8(128u, 128u, 128u, 255u);
     for (i = 0u; i < n; ++i) {
-        r += paint->stops[i].color.r;
-        g += paint->stops[i].color.g;
-        b += paint->stops[i].color.b;
+        const LnvColor8 col = lnv_r2d_stop_(paint, i)->color;
+        r += col.r;
+        g += col.g;
+        b += col.b;
     }
     return lnv_color8((uint8_t)(r / n), (uint8_t)(g / n), (uint8_t)(b / n), 255u);
 }
@@ -545,17 +548,19 @@ static void r2d_tex_outline(const R2dTex_ *t)
     const LnvPaint *paint = t->d->outline;
     LnvColor8 color = r2d_tex_mean(paint);
     /* Where the outlines of two letters are over each other they are one line, not a darker one. */
-    const bool masked = paint->kind != LNV_PAINT_SOLID || paint->color.a != 255u;
+    const bool masked = LNV_R2D_PAINT_KIND_(paint) != LNV_PAINT_SOLID || paint->color.a != 255u;
     if (masked && !r2d_tex_begin_paint(t, t->d->outline, t->d->outline_width)) return;
     color.a = 255u;
+    if (!masked) t->c->ink = paint;
     r2d_tex_letters(t, R2D_TEX_STROKES | R2D_TEX_PLAIN, &color);
+    t->c->ink = NULL;
     if (masked) r2d_tex_end_paint(t);
 }
 
 static void r2d_tex_fill(const R2dTex_ *t)
 {
     const LnvPaint *paint = t->d->paint == NULL ? t->d->fill : NULL;
-    if (t->d->paint != NULL || (paint != NULL && paint->kind != LNV_PAINT_SOLID)) {
+    if (t->d->paint != NULL || (paint != NULL && LNV_R2D_PAINT_KIND_(paint) != LNV_PAINT_SOLID)) {
         LnvColor8 color = r2d_tex_mean(paint);
         color.a = 255u;
         if (r2d_tex_begin_paint(t, paint, 0.0f)) {
@@ -567,8 +572,10 @@ static void r2d_tex_fill(const R2dTex_ *t)
         r2d_tex_decorations(t, R2D_TEX_OWN, NULL);
         return;
     }
+    t->c->ink = paint;
     if (paint == NULL || paint->color.a != 0u) r2d_tex_letters(t, R2D_TEX_PLAIN | R2D_TEX_COLOURED, paint != NULL ? &paint->color : NULL);
     r2d_tex_decorations(t, R2D_TEX_UNCOLOURED | R2D_TEX_OWN, paint != NULL ? &paint->color : NULL);
+    t->c->ink = NULL;
 }
 
 bool lnv_r2d_text_push_group_(LnvCanvas *c, LnvRect bounds)

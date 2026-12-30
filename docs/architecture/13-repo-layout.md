@@ -60,7 +60,7 @@ lunivect/
 ├── examples/
 │   ├── hello/  embed-d3d11/  embed-vulkan/  render2d-only/  layout-basics/  …
 ├── apps/                             # 官方验证项目
-│   ├── gallery/  rhythm/  binary-viewer/  model-viewer/   # Opus 播放器在其独立仓库中迁移
+│   ├── gallery/  rhythm/  binary-viewer/                  # Opus 播放器在其独立仓库中迁移
 ├── tests/
 │   ├── unit/  conformance/  golden/  embed/  configs/  amalgamation/  fuzz/  ui/  soak/
 ├── benchmarks/

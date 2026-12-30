@@ -10,22 +10,25 @@
 - [Built-in Themes & Tokens](#built-in-themes--tokens)
 - [Public C API Signatures](#public-c-api-signatures)
   - [Module animation](#module-animation) (59 functions, 40 types)
-  - [Module app](#module-app) (35 functions, 17 types)
+  - [Module app](#module-app) (42 functions, 19 types)
   - [Module audio](#module-audio) (46 functions, 37 types)
-  - [Module core](#module-core) (377 functions, 177 types)
+  - [Module core](#module-core) (380 functions, 177 types)
+  - [Module drawing](#module-drawing) (10 functions, 5 types)
   - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
+  - [Module ext_svg](#module-ext_svg) (3 functions, 4 types)
+  - [Module ext_viewport3d](#module-ext_viewport3d) (9 functions, 3 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
-  - [Module gpu](#module-gpu) (109 functions, 100 types)
-  - [Module image](#module-image) (26 functions, 24 types)
+  - [Module gpu](#module-gpu) (111 functions, 104 types)
+  - [Module image](#module-image) (32 functions, 29 types)
   - [Module inspect](#module-inspect) (1 functions, 2 types)
-  - [Module layout](#module-layout) (20 functions, 12 types)
-  - [Module media](#module-media) (71 functions, 58 types)
-  - [Module platform](#module-platform) (124 functions, 65 types)
-  - [Module render2d](#module-render2d) (75 functions, 53 types)
+  - [Module layout](#module-layout) (22 functions, 12 types)
+  - [Module media](#module-media) (72 functions, 58 types)
+  - [Module platform](#module-platform) (127 functions, 68 types)
+  - [Module render2d](#module-render2d) (105 functions, 58 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
-  - [Module scene3d](#module-scene3d) (32 functions, 13 types)
+  - [Module scene3d](#module-scene3d) (34 functions, 13 types)
   - [Module text](#module-text) (38 functions, 39 types)
-  - [Module ui](#module-ui) (373 functions, 178 types)
+  - [Module ui](#module-ui) (393 functions, 191 types)
 
 ## Error Codes
 
@@ -76,6 +79,10 @@ Source: `include/lunivect/core/base.h`
   - `opacity` (`LNV_PROP_OPACITY`): `Float` default=`1.0` [min=0.0; max=1.0; flags=bindable,animatable] — Group opacity in [0, 1].
   - `transform` (`LNV_PROP_TRANSFORM`): `Transform2D` default=`[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]` [flags=bindable,animatable] — Render and hit-test transform (does not affect layout).
   - `transformOrigin` (`LNV_PROP_TRANSFORM_ORIGIN`): `Point` default=`[0.5, 0.5]` [flags=bindable,animatable] — Normalized origin (0..1) of the render transform.
+  - `translateX` (`LNV_PROP_TRANSLATE_X`): `Float` default=`0.0` [flags=bindable,animatable] — Drawn so many DIP further right, without a layout. The order is translateX and translateY, rotate, scale, transform; all of them about transformOrigin. Experimental.
+  - `translateY` (`LNV_PROP_TRANSLATE_Y`): `Float` default=`0.0` [flags=bindable,animatable] — Drawn so many DIP further down, without a layout. Experimental.
+  - `rotate` (`LNV_PROP_ROTATE`): `Float` default=`0.0` [flags=bindable,animatable] — Degrees, clockwise, about transformOrigin; more than 360 goes round more than once. Experimental.
+  - `scale` (`LNV_PROP_SCALE`): `Float` default=`1.0` [flags=bindable,animatable] — Drawn so many times as large about transformOrigin, without a layout. Experimental.
   - `filter` (`LNV_PROP_FILTER`): `Filters` default=`[]` [flags=animatable] — Filters applied to this node and its children as one picture. Drawing further than 16 DIP outside of the visible border boxes is cut off. At most 6 of them take effect inside of each other; layers that the application has opened and round clips inside of each other count as well. Experimental.
   - `enabled` (`LNV_PROP_ENABLED`): `Bool` default=`true` [flags=bindable] — When false, disables this subtree and sets LNV_STATE_DISABLED.
   - `hitTestVisible` (`LNV_PROP_HIT_TEST_VISIBLE`): `Bool` default=`true` [flags=bindable] — Whether pointer hit testing considers this node.
@@ -132,6 +139,7 @@ Source: `include/lunivect/core/base.h`
   - `onDragLeave` (`LNV_UI_EVENT_DRAG_LEAVE`, routing=`direct`): The drag has left this control or was cancelled. Experimental.
   - `onDrop` (`LNV_UI_EVENT_DROP`, routing=`direct`): Released over this control: add the content. Experimental.
   - `onDragFinish` (`LNV_UI_EVENT_DRAG_FINISH`, routing=`direct`): The drag that this control has started is over; delete the original if remove_source is true. Experimental.
+  - `onMachineChanged` (`LNV_UI_EVENT_MACHINE_CHANGED`, routing=`direct`): The state machine of this node has gone to another state (ui_machine.h); one event for each transition. Experimental.
 
 ### MenuSeparator (`LNV_WIDGET_MENU_SEPARATOR` = 30)
 - Base: `Node` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
@@ -318,6 +326,16 @@ Source: `include/lunivect/core/base.h`
   - `onValueCommitted` (`LNV_UI_EVENT_VALUE_COMMITTED`, routing=`bubble`): Raised after onChange: every choice is one step to undo.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
 
+### GlassView (`LNV_WIDGET_GLASS_VIEW` = 57)
+- Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
+- Summary: A piece of liquid glass with its children on it, or a group in which pieces flow into each other.
+- Own properties:
+  - `glassGroup` (`LNV_PROP_GLASS_GROUP`): `Bool` default=`false` [flags=bindable] — This view is no glass; it draws the GlassViews in it as one piece, so that they do not see each other and can flow together. Experimental.
+  - `glassMerge` (`LNV_PROP_GLASS_MERGE`): `Float` default=`0.0` [min=0.0; max=1000.0; flags=bindable,animatable] — With `glassGroup`: pieces that are closer than this, in DIP, flow into each other. Not more than their corner radius. Experimental.
+  - `glassStyle` (`LNV_PROP_GLASS_STYLE`): `Enum` default=`"regular"` [values=regular/clear; flags=bindable] — regular: text is easy to read on it; clear: more of what is behind is seen, for buttons with icons on photos and videos. Experimental.
+  - `glassPointerLight` (`LNV_PROP_GLASS_POINTER_LIGHT`): `Bool` default=`false` [flags=bindable] — The light on the rim comes from where the mouse is while it is over the glass. Not when there is to be less motion. Experimental.
+  - `cornerRadius` (`LNV_PROP_CORNER_RADIUS`): `CornerRadii` default=`16` [flags=bindable,animatable] — Corner radii of the glass (DIP).
+
 ### Grid (`LNV_WIDGET_GRID` = 9)
 - Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
 - Summary: Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.
@@ -403,6 +421,13 @@ Source: `include/lunivect/core/base.h`
 - Events:
   - `onClick` (`LNV_UI_EVENT_CLICK`, routing=`bubble`): Raised when a non-submenu MenuItem is activated by pointer or keyboard.
 - States: `hover`, `pressed`, `focused`, `focusVisible`, `selected`, `checked`, `disabled`
+
+### MirrorView (`LNV_WIDGET_MIRROR_VIEW` = 56)
+- Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
+- Summary: Shows another control once more, as it looks now: a reflection or a thumbnail.
+- Own properties:
+  - `hitTestVisible` (`LNV_PROP_HIT_TEST_VISIBLE`): `Bool` default=`false` [flags=bindable] — Whether pointer hit testing considers this node (defaults to false for MirrorView).
+  - `fit` (`LNV_PROP_FIT`): `Enum` default=`"contain"` [values=contain/cover/fill/none/scaleDown; flags=bindable] — How the picture of the other control is scaled inside bounds.
 
 ### Panel (`LNV_WIDGET_PANEL` = 12)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `false` | Abstract: `false`
@@ -663,6 +688,15 @@ Source: `include/lunivect/core/base.h`
   - `onSubmit` (`LNV_UI_EVENT_SUBMIT`, routing=`bubble`): Raised when the user presses Enter.
 - States: `hover`, `focused`, `focusVisible`, `disabled`, `invalid`
 
+### TiltView (`LNV_WIDGET_TILT_VIEW` = 55)
+- Base: `Control` | Category: `layout` | Content: `multiple` | Focusable: `false` | Abstract: `false`
+- Summary: A card in perspective: its first child is the front and its second one the back.
+- Own properties:
+  - `rotateX` (`LNV_PROP_ROTATE_X`): `Float` default=`0.0` [flags=bindable,animatable] — Degrees about the horizontal line through the middle; > 0 moves the upper edge away. Experimental.
+  - `rotateY` (`LNV_PROP_ROTATE_Y`): `Float` default=`0.0` [flags=bindable,animatable] — Degrees about the vertical line through the middle; > 0 moves the right edge away. From 90 to 270 the back is seen. Experimental.
+  - `perspective` (`LNV_PROP_PERSPECTIVE`): `Float` default=`800.0` [min=0.0; max=100000.0; flags=bindable] — How far in front of the card the eye is, in DIP: less is more dramatic, 0 is without perspective. Experimental.
+  - `pointerTilt` (`LNV_PROP_POINTER_TILT`): `Float` default=`0.0` [min=0.0; max=60.0; flags=bindable] — How many degrees the card leans at most towards the mouse or pen over it; not for touch, and not when there is to be less motion. Experimental.
+
 ### Toast (`LNV_WIDGET_TOAST` = 35)
 - Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
 - Summary: Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.
@@ -724,6 +758,14 @@ Source: `include/lunivect/core/base.h`
   - `subtitleColor` (`LNV_PROP_SUBTITLE_COLOR`): `Color` default=`"#FFFFFFFF"` [flags=bindable] — Default subtitle foreground color (overridable by cue inline color spans).
   - `subtitleBackground` (`LNV_PROP_SUBTITLE_BACKGROUND`): `Color` default=`"#000000B3"` [flags=bindable] — Rounded pill background color behind subtitle cues (alpha 0 disables).
   - `subtitleMarginBottom` (`LNV_PROP_SUBTITLE_MARGIN_BOTTOM`): `Float` default=`24.0` [min=0.0; max=256.0; flags=bindable] — Default bottom margin in DIP for cues without an explicit line percentage.
+
+### Viewport3D (`LNV_WIDGET_VIEWPORT3D` = 58)
+- Base: `Control` | Category: `display` | Content: `none` | Focusable: `true` | Abstract: `false`
+- Summary: A view of an LnvScene3D that is turned, moved and zoomed with the mouse, fingers and keys (Lunivect::Ext::Viewport3D).
+- Own properties:
+  - `controller` (`LNV_PROP_CONTROLLER`): `Enum` default=`"orbit"` [values=none/orbit/panZoom; flags=bindable] — What a drag, the wheel, two fingers and the keys do with the camera. orbit: turn around what is looked at; panZoom: move and zoom only; none: the application moves the camera. Experimental.
+  - `renderMode` (`LNV_PROP_RENDER_MODE`): `Enum` default=`"onDemand"` [values=onDemand/continuous; flags=bindable] — onDemand: the scene is drawn when something in it, the camera or the size has changed; continuous: in every frame while it is in view, for shaders that change with time. Experimental.
+  - `msaaSamples` (`LNV_PROP_MSAA_SAMPLES`): `Int32` default=`4` [min=0; max=8; flags=bindable] — Samples for smooth edges: 1, 2, 4 or 8, or as many as the device can; 0: LnvR3dDesc.default_msaa_samples. Experimental.
 
 ### Window (`LNV_WIDGET_WINDOW` = 24)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `false` | Abstract: `false`
@@ -974,7 +1016,7 @@ LNV_API uint32_t lnv_anim_driver_timeline_count(const LnvAnimDriver *driver);;
 
 Headers: `lunivect/app.h`
 
-Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowDesc`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvAppDragDropFlags`, `LnvMenuModel`
+Types: `LnvApp`, `LnvWindow`, `LnvFrameMode`, `LnvAppFrame`, `LnvAppCallbacks`, `LnvAppPrefsFlags`, `LnvAppDesc`, `LnvAppCounters`, `LnvFrameStats`, `LnvFrameRateCapMode`, `LnvWindowColor`, `LnvWindowDesc`, `LnvWindowColorState`, `LnvPresentInfoFlags`, `LnvPresentInfo`, `LnvPresentCallback`, `LnvA11yWin32Bridge`, `LnvAppDragDropFlags`, `LnvMenuModel`
 
 ```c
 LNV_API LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_app);;
@@ -992,6 +1034,9 @@ LNV_API LnvResult lnv_app_set_theme(LnvApp *app, LnvTheme *theme);;
 LNV_API void lnv_app_counters(const LnvApp *app, LnvAppCounters *out_counters);;
 LNV_API uint32_t lnv_app_frame_stats(const LnvApp *app, LnvFrameStats *out, uint32_t max);;
 LNV_API LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path);;
+LNV_API const LnvWindowColor *lnv_window_color_auto(void);;
+LNV_API const LnvWindowColor *lnv_window_color_wide(void);;
+LNV_API const LnvWindowColor *lnv_window_color_hdr(void);;
 LNV_API LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **out_window);;
 LNV_API void lnv_window_destroy(LnvWindow *window);;
 LNV_API uint32_t lnv_window_id(const LnvWindow *window);;
@@ -1001,6 +1046,10 @@ LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);;
 LNV_API void *lnv_window_user(const LnvWindow *window);;
 LNV_API void lnv_window_request_frame(LnvWindow *window);;
 LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);;
+LNV_API LnvResult lnv_window_set_material(LnvWindow *window, LnvWindowMaterial material);;
+LNV_API LnvWindowMaterial lnv_window_material(const LnvWindow *window);;
+LNV_API LnvResult lnv_window_set_color(LnvWindow *window, const LnvWindowColor *color);;
+LNV_API LnvResult lnv_window_color_state(const LnvWindow *window, LnvWindowColorState *out_state);;
 LNV_API LnvResult lnv_window_set_frame_rate_cap(LnvWindow *window, LnvFrameRateCapMode mode, float fps);;
 LNV_API LnvResult lnv_window_frame_rate_cap(const LnvWindow *window, LnvFrameRateCapMode *out_mode, float *out_fps);;
 LNV_API LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback callback, void *user);;
@@ -1095,6 +1144,9 @@ LNV_API LnvColor8 lnv_oklab_to_color(LnvOklab lab);;
 LNV_API LnvColor lnv_oklab_to_linear(LnvOklab lab);;
 LNV_API LnvOklch lnv_color_to_oklch(LnvColor8 c);;
 LNV_API LnvColor8 lnv_oklch_to_color(LnvOklch lch);;
+LNV_API LnvColor lnv_oklch_to_linear(LnvOklch lch);;
+LNV_API LnvColor lnv_color_p3(float r, float g, float b, float a);;
+LNV_API LnvColor8 lnv_color_fit_srgb8(LnvColor c);;
 LNV_API LnvColor8 lnv_color_mix_oklab(LnvColor8 a, LnvColor8 b, float t);;
 LNV_API LnvColor8 lnv_color_mix_oklch(LnvColor8 a, LnvColor8 b, float t, bool shorter_hue);;
 LNV_API LnvColor8 lnv_color_adjust_lightness(LnvColor8 c, float delta_l);;
@@ -1455,6 +1507,25 @@ LNV_API LnvResult lnv_url_from_file_path(LnvStr path, LnvStrBuf *out);;
 LNV_API LnvResult lnv_url_to_file_path(LnvStr url, uint32_t flags, LnvStrBuf *out);;
 ```
 
+### Module drawing
+
+Headers: `lunivect/drawing.h`
+
+Types: `LnvDrawing`, `LnvDrawingPart`, `LnvDrawingDesc`, `LnvDrawingFlags`, `LnvDrawingDrawDesc`
+
+```c
+LNV_API const LnvDrawingPart *lnv_drawing_part_fills(void);;
+LNV_API const LnvDrawingPart *lnv_drawing_part_strokes(void);;
+LNV_API const LnvDrawingPart *lnv_drawing_part_masks(void);;
+LNV_API LnvResult lnv_drawing_create(LnvContext *ctx, const LnvDrawingDesc *desc, LnvDrawing **out_drawing);;
+LNV_API void lnv_drawing_retain(LnvDrawing *drawing);;
+LNV_API void lnv_drawing_release(LnvDrawing *drawing);;
+LNV_API LnvVec2 lnv_drawing_size(const LnvDrawing *drawing);;
+LNV_API bool lnv_drawing_uses_current_color(const LnvDrawing *drawing);;
+LNV_API void lnv_canvas_draw_drawing(LnvCanvas *canvas, const LnvDrawing *drawing, LnvRect dst, const LnvDrawingDrawDesc *desc);;
+LNV_API LnvResult lnv_render2d_image_from_drawing(LnvRender2D *render2d, LnvDrawing *drawing, LnvRender2DImage *out_image);;
+```
+
 ### Module ext_model_import
 
 Headers: `lunivect/ext/model_import.h`
@@ -1467,6 +1538,36 @@ LNV_API LnvResult lnv_model_import_gltf_fs(LnvScene3D *scene, const LnvFileSyste
 LNV_API LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_t byte_len, const LnvFileSystem *external_fs, const char *base_dir, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
 LNV_API LnvResult lnv_model_import_obj_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
 LNV_API LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
+```
+
+### Module ext_svg
+
+Headers: `lunivect/ext/svg.h`
+
+Types: `LnvSvgLimits`, `LnvSvgFlags`, `LnvSvgReport`, `LnvSvgDesc`
+
+```c
+LNV_API bool lnv_svg_detect(const void *data, size_t size);;
+LNV_API LnvResult lnv_svg_compile(LnvContext *ctx, const LnvSvgDesc *desc, uint8_t **out_data, size_t *out_size, LnvSvgReport *report);;
+LNV_API LnvResult lnv_svg_load(LnvContext *ctx, const LnvSvgDesc *desc, LnvDrawing **out_drawing, LnvSvgReport *report);;
+```
+
+### Module ext_viewport3d
+
+Headers: `lunivect/ext/viewport3d.h`
+
+Types: `LnvViewport3DOrbit`, `LnvViewport3DRenderHook`, `LnvViewport3DConfig`
+
+```c
+LNV_API LnvResult lnv_viewport3d_bind(LnvUi *ui, LnvNode node, LnvScene3D *scene_or_null, LnvS3dNode camera_or_zero);;
+LNV_API LnvResult lnv_viewport3d_set_config(LnvUi *ui, LnvNode node, const LnvViewport3DConfig *config);;
+LNV_API LnvResult lnv_viewport3d_set_render_hook(LnvUi *ui, LnvNode node, LnvViewport3DRenderHook hook_or_null, void *user);;
+LNV_API LnvResult lnv_viewport3d_invalidate(LnvUi *ui, LnvNode node);;
+LNV_API LnvResult lnv_viewport3d_set_orbit(LnvUi *ui, LnvNode node, const LnvViewport3DOrbit *orbit, bool animate);;
+LNV_API LnvResult lnv_viewport3d_get_orbit(const LnvUi *ui, LnvNode node, LnvViewport3DOrbit *out_orbit);;
+LNV_API LnvResult lnv_viewport3d_set_camera(LnvUi *ui, LnvNode node, const LnvR3dCamera *camera);;
+LNV_API LnvResult lnv_viewport3d_get_camera(const LnvUi *ui, LnvNode node, LnvR3dCamera *out_camera);;
+LNV_API LnvResult lnv_viewport3d_fit_bounds(LnvUi *ui, LnvNode node, LnvR3dBounds world_bounds, bool animate);;
 ```
 
 ### Module game2d
@@ -1563,7 +1664,7 @@ LNV_API LnvResult lnv_g2d_sfx_play(LnvG2dSfxPool *pool, LnvG2dSfx sfx, float gai
 
 Headers: `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_d3d12.h`, `lunivect/gpu_gles3.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h`
 
-Types: `LnvGpuNative`, `LnvGpuObjectType`, `LnvGpuCmdType`, `LnvGpuPassAttachment`, `LnvGpuPassDepthAttachment`, `LnvGpuCopyTexture`, `LnvGpuResolvedBinding`, `LnvGpuCmd`, `LnvGpuBackendInterface`, `LnvGpuDevice`, `LnvGpuSwapchain`, `LnvGpuCommandBuffer`, `LnvGpuBuffer`, `LnvGpuTexture`, `LnvGpuSampler`, `LnvGpuShader`, `LnvGpuPipeline`, `LnvGpuComputePipeline`, `LnvGpuBackend`, `LnvGpuFormat`, `LnvGpuFormatInfo`, `LnvGpuFormatFeatures`, `LnvGpuShaderFormat`, `LnvGpuPresentMode`, `LnvGpuDeviceDesc`, `LnvGpuFeatureFlags`, `LnvGpuCaps`, `LnvGpuFrameInfo`, `LnvGpuTransient`, `LnvGpuBufferUsage`, `LnvGpuMemory`, `LnvGpuBufferDesc`, `LnvGpuTextureUsage`, `LnvGpuTextureDimension`, `LnvGpuTextureDesc`, `LnvGpuTextureData`, `LnvGpuTextureRegion`, `LnvYuvPixelLayout`, `LnvColorMatrix`, `LnvColorRange`, `LnvColorTransfer`, `LnvYuvColorSpace`, `LnvGpuYuvFrame`, `LnvGpuFilter`, `LnvGpuAddressMode`, `LnvGpuCompareOp`, `LnvGpuSamplerDesc`, `LnvGpuShaderStage`, `LnvGpuBindingKind`, `LnvGpuShaderFlags`, `LnvGpuBindingDecl`, `LnvGpuShaderDesc`, `LnvGpuVertexFormat`, `LnvGpuVertexStep`, `LnvGpuVertexBufferLayout`, `LnvGpuVertexAttribute`, `LnvGpuTopology`, `LnvGpuCullMode`, `LnvGpuFrontFace`, `LnvGpuBlendFactor`, `LnvGpuBlendOp`, `LnvGpuBlendState`, `LnvGpuColorTarget`, `LnvGpuStencilOp`, `LnvGpuStencilFaceState`, `LnvGpuDepthStencilState`, `LnvGpuPipelineDesc`, `LnvGpuComputePipelineDesc`, `LnvGpuAlphaMode`, `LnvGpuSwapchainDesc`, `LnvGpuPresentFeedback`, `LnvGpuLoadOp`, `LnvGpuStoreOp`, `LnvGpuColorAttachment`, `LnvGpuDepthStencilAttachment`, `LnvGpuRenderPassDesc`, `LnvGpuIndexFormat`, `LnvGpuBindGroupEntry`, `LnvGpuBindGroupDesc`, `LnvGpuDrawIndirectArgs`, `LnvGpuDrawIndexedIndirectArgs`, `LnvGpuDispatchIndirectArgs`, `LnvGpuTimingScope`, `LnvGpuFrameTiming`, `LnvGpuD3D11Import`, `LnvGpuD3D11TextureImport`, `LnvGpuD3D11TexturePlaneImport`, `LnvGpuD3D12Import`, `LnvGpuD3D12TextureImport`, `LnvGpuD3D12TexturePlaneImport`, `LnvGpuGles3ImportFlags`, `LnvGpuGles3GetProcAddress`, `LnvGpuGles3Import`, `LnvGpuGles3TextureImport`, `LnvGpuGles3FboImport`, `LnvGpuMetalImport`, `LnvGpuMetalTextureImport`, `LnvGpuVulkanImport`, `LnvGpuVulkanImageImport`, `LnvGpuVulkanAhbPlaneImport`
+Types: `LnvGpuNative`, `LnvGpuObjectType`, `LnvGpuCmdType`, `LnvGpuPassAttachment`, `LnvGpuPassDepthAttachment`, `LnvGpuCopyTexture`, `LnvGpuResolvedBinding`, `LnvGpuCmd`, `LnvGpuBackendInterface`, `LnvGpuDevice`, `LnvGpuSwapchain`, `LnvGpuCommandBuffer`, `LnvGpuBuffer`, `LnvGpuTexture`, `LnvGpuSampler`, `LnvGpuShader`, `LnvGpuPipeline`, `LnvGpuComputePipeline`, `LnvGpuBackend`, `LnvGpuFormat`, `LnvGpuFormatInfo`, `LnvGpuFormatFeatures`, `LnvGpuShaderFormat`, `LnvGpuPresentMode`, `LnvGpuDeviceDesc`, `LnvGpuFeatureFlags`, `LnvGpuCaps`, `LnvGpuFrameInfo`, `LnvGpuTransient`, `LnvGpuBufferUsage`, `LnvGpuMemory`, `LnvGpuBufferDesc`, `LnvGpuTextureUsage`, `LnvGpuTextureDimension`, `LnvGpuTextureDesc`, `LnvGpuTextureData`, `LnvGpuTextureRegion`, `LnvGpuEncoding`, `LnvGpuColorSpace`, `LnvYuvPixelLayout`, `LnvColorMatrix`, `LnvColorRange`, `LnvColorTransfer`, `LnvYuvColorSpace`, `LnvColorPrimaries`, `LnvHdrMetadata`, `LnvGpuYuvFrame`, `LnvGpuFilter`, `LnvGpuAddressMode`, `LnvGpuCompareOp`, `LnvGpuSamplerDesc`, `LnvGpuShaderStage`, `LnvGpuBindingKind`, `LnvGpuShaderFlags`, `LnvGpuBindingDecl`, `LnvGpuShaderDesc`, `LnvGpuVertexFormat`, `LnvGpuVertexStep`, `LnvGpuVertexBufferLayout`, `LnvGpuVertexAttribute`, `LnvGpuTopology`, `LnvGpuCullMode`, `LnvGpuFrontFace`, `LnvGpuBlendFactor`, `LnvGpuBlendOp`, `LnvGpuBlendState`, `LnvGpuColorTarget`, `LnvGpuStencilOp`, `LnvGpuStencilFaceState`, `LnvGpuDepthStencilState`, `LnvGpuPipelineDesc`, `LnvGpuComputePipelineDesc`, `LnvGpuAlphaMode`, `LnvGpuSwapchainDesc`, `LnvGpuPresentFeedback`, `LnvGpuLoadOp`, `LnvGpuStoreOp`, `LnvGpuColorAttachment`, `LnvGpuDepthStencilAttachment`, `LnvGpuRenderPassDesc`, `LnvGpuIndexFormat`, `LnvGpuBindGroupEntry`, `LnvGpuBindGroupDesc`, `LnvGpuDrawIndirectArgs`, `LnvGpuDrawIndexedIndirectArgs`, `LnvGpuDispatchIndirectArgs`, `LnvGpuTimingScope`, `LnvGpuFrameTiming`, `LnvGpuD3D11Import`, `LnvGpuD3D11TextureImport`, `LnvGpuD3D11TexturePlaneImport`, `LnvGpuD3D12Import`, `LnvGpuD3D12TextureImport`, `LnvGpuD3D12TexturePlaneImport`, `LnvGpuGles3ImportFlags`, `LnvGpuGles3GetProcAddress`, `LnvGpuGles3Import`, `LnvGpuGles3TextureImport`, `LnvGpuGles3FboImport`, `LnvGpuMetalImport`, `LnvGpuMetalTextureImport`, `LnvGpuVulkanImport`, `LnvGpuVulkanImageImport`, `LnvGpuVulkanAhbPlaneImport`
 
 ```c
 LNV_API LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const LnvGpuBackendInterface *backend, void *backend_self, LnvGpuDevice **out_device);;
@@ -1609,6 +1710,8 @@ LNV_API LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwa
 LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);;
 LNV_API LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain);;
 LNV_API LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height);;
+LNV_API uint32_t lnv_gpu_surface_color_spaces(LnvGpuDevice *device, const LnvNativeSurface *surface);;
+LNV_API LnvResult lnv_gpu_swapchain_set_color_space(LnvGpuSwapchain *swapchain, LnvGpuFormat format, LnvGpuColorSpace color_space);;
 LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t timeout_ns);;
 LNV_API LnvResult lnv_gpu_swapchain_acquire(LnvGpuSwapchain *swapchain, LnvGpuTexture *out_texture);;
 LNV_API LnvResult lnv_gpu_swapchain_present(LnvGpuSwapchain *swapchain);;
@@ -1681,7 +1784,7 @@ LNV_API uint32_t lnv_gpu_vulkan_queue_family(const LnvGpuDevice *device);;
 
 Headers: `lunivect/image.h`, `lunivect/image_provider.h`, `lunivect/image_ui.h`
 
-Types: `LnvImageFormat`, `LnvImageCodec`, `LnvImageAlpha`, `LnvImageLimits`, `LnvImageInfo`, `LnvImageDecodeDesc`, `LnvImage`, `LnvImageAnimation`, `LnvImageAnimationDesc`, `LnvImageAnimationInfo`, `LnvImageFrame`, `LnvImageColor`, `LnvImageProvider`, `LnvImageReqId`, `LnvImagePriority`, `LnvImageStatus`, `LnvImageRequestFlags`, `LnvImageSchemeFetchFn`, `LnvImageReadyNotifyFn`, `LnvImageSchemeDesc`, `LnvImageProviderDesc`, `LnvImageRequestDesc`, `LnvImageReadyView`, `LnvImageProviderStats`
+Types: `LnvImageFormat`, `LnvImageCodec`, `LnvImageAlpha`, `LnvImageLimits`, `LnvImageInfo`, `LnvImageColorMode`, `LnvImageDecodeDesc`, `LnvImage`, `LnvImageColorSource`, `LnvImageColorInfo`, `LnvImagePixels`, `LnvWideImage`, `LnvImageAnimation`, `LnvImageAnimationDesc`, `LnvImageAnimationInfo`, `LnvImageFrame`, `LnvImageColor`, `LnvImageProvider`, `LnvImageReqId`, `LnvImagePriority`, `LnvImageStatus`, `LnvImageRequestFlags`, `LnvImageSchemeFetchFn`, `LnvImageReadyNotifyFn`, `LnvImageSchemeDesc`, `LnvImageProviderDesc`, `LnvImageRequestDesc`, `LnvImageReadyView`, `LnvImageProviderStats`
 
 ```c
 LNV_API const LnvImageCodec *lnv_image_codec_gif(void);;
@@ -1691,6 +1794,11 @@ LNV_API LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size,
 LNV_API LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvImage *out_image);;
 LNV_API void lnv_image_free(LnvImage *image);;
 LNV_API void lnv_image_premultiply_rgba8(uint8_t *pixels, size_t pixel_count);;
+LNV_API const LnvImageColorMode *lnv_image_color_srgb(void);;
+LNV_API const LnvImageColorMode *lnv_image_color_wide(void);;
+LNV_API LnvResult lnv_image_color_info(LnvContext *ctx, const void *data, size_t size, LnvImageColorInfo *out_info);;
+LNV_API LnvResult lnv_image_decode_wide(LnvContext *ctx, const void *data, size_t size, const LnvImageDecodeDesc *desc, LnvWideImage *out_image);;
+LNV_API void lnv_wide_image_free(LnvWideImage *image);;
 LNV_API LnvResult lnv_image_animation_create(LnvContext *ctx, const void *data, size_t size, const LnvImageAnimationDesc *desc, LnvImageAnimation **out_animation);;
 LNV_API void lnv_image_animation_destroy(LnvImageAnimation *animation);;
 LNV_API LnvResult lnv_image_animation_info(const LnvImageAnimation *animation, LnvImageAnimationInfo *out_info);;
@@ -1706,6 +1814,7 @@ LNV_API void lnv_image_provider_set_priority(LnvImageProvider *provider, LnvImag
 LNV_API void lnv_image_provider_cancel(LnvImageProvider *provider, LnvImageReqId id);;
 LNV_API bool lnv_image_provider_poll_ready(LnvImageProvider *provider, LnvImageReadyView *out_view);;
 LNV_API void lnv_image_provider_release(LnvImageProvider *provider, LnvImageReqId id);;
+LNV_API float lnv_image_provider_max_light(LnvImageProvider *provider, LnvImageReqId id);;
 LNV_API void lnv_image_provider_invalidate(LnvImageProvider *provider, const char *uri);;
 LNV_API void lnv_image_provider_clear_cache(LnvImageProvider *provider);;
 LNV_API LnvResult lnv_image_provider_get_stats(const LnvImageProvider *provider, LnvImageProviderStats *out);;
@@ -1743,6 +1852,8 @@ LNV_API void lnv_layout_doc_retain(LnvLayoutDoc *doc);;
 LNV_API void lnv_layout_doc_release(LnvLayoutDoc *doc);;
 LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);;
 LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override, LnvTheme **out_theme);;
+LNV_API LnvResult lnv_layout_enable_machines(LnvUi *ui);;
+LNV_API LnvResult lnv_layout_enable_machines_binary(LnvUi *ui);;
 LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc, const LnvLayoutInstantiateDesc *desc, LnvLayoutInstance **out_instance);;
 LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);;
 LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);;
@@ -1788,6 +1899,7 @@ LNV_API LnvResult lnv_media_video_decoder_seek(LnvMediaVideoDecoder *decoder, in
 LNV_API void lnv_media_video_frame_retain(LnvMediaVideoFrame *frame);;
 LNV_API void lnv_media_video_frame_release(LnvMediaVideoFrame *frame);;
 LNV_API LnvResult lnv_media_video_frame_info(const LnvMediaVideoFrame *frame, LnvMediaVideoFrameInfo *out_info);;
+LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, LnvColorPrimaries *out_primaries, LnvHdrMetadata *out_hdr);;
 LNV_API LnvResult lnv_media_video_frame_cpu_planes(const LnvMediaVideoFrame *frame, LnvMediaVideoCpuPlanes *out_planes);;
 LNV_API LnvResult lnv_media_audio_feeder_create(LnvContext *ctx, LnvAudioOutput *output, LnvAudioStream stream, LnvMediaAudioDecoder *decoder, const LnvMediaAudioFeederDesc *desc, LnvMediaAudioFeeder **out_feeder);;
 LNV_API void lnv_media_audio_feeder_destroy(LnvMediaAudioFeeder *feeder);;
@@ -1835,7 +1947,7 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/collate.h`, `lunivect/folders.h`, `lunivect/fs_watch.h`, `lunivect/hotkeys.h`, `lunivect/media_controls.h`, `lunivect/platform.h`, `lunivect/platform_android.h`
 
-Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
+Types: `LnvCollator`, `LnvCollatorDesc`, `LnvFolder`, `LnvFsWatch`, `LnvFsWatchId`, `LnvFsWatchKind`, `LnvFsWatchFlags`, `LnvFsWatchEvent`, `LnvFsWatchWakeFn`, `LnvFsWatchDesc`, `LnvHotkey`, `LnvHotkeyState`, `LnvMediaControlCaps`, `LnvMediaControlsFlags`, `LnvMediaControlsDesc`, `LnvMediaMetadata`, `LnvMediaTimeline`, `LnvPlatform`, `LnvPlatformWindow`, `LnvDragDesc`, `LnvAppMenuItem`, `LnvClipboardItem`, `LnvPlatformBackend`, `LnvSystemTheme`, `LnvLocaleTextDirection`, `LnvSystemPrefsFlags`, `LnvSystemPrefs`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvWindowMaterial`, `LnvDisplayColor`, `LnvWindowDisplayColor`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvWindowInsets`, `LnvScreenOrientation`, `LnvHapticKind`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvClipboardReadFn`, `LnvClipboardImage`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvPlatformTray`, `LnvTrayItemKind`, `LnvTrayMenuItem`, `LnvTrayDesc`, `LnvAppMenuItemKind`, `LnvAppMenuShortcut`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`, `LnvSingleInstance`, `LnvSingleInstanceDesc`, `LnvKeepAwake`, `LnvAndroidAgdkOps`
 
 ```c
 LNV_API LnvResult lnv_collator_create(const LnvCollatorDesc *desc, LnvCollator **out_collator);;
@@ -1906,6 +2018,9 @@ LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool 
 LNV_API LnvResult lnv_platform_window_set_background(LnvPlatformWindow *window, LnvColor8 color);;
 LNV_API LnvResult lnv_platform_window_set_click_through(LnvPlatform *platform, LnvPlatformWindow *window, bool enabled);;
 LNV_API LnvResult lnv_platform_window_set_opacity(LnvPlatform *platform, LnvPlatformWindow *window, float opacity);;
+LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowMaterial material, bool dark);;
+LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPlatformWindow *window, LnvWindowDisplayColor *out_color);;
+LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatformWindow *window, bool wanted);;
 LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);;
 LNV_API LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window, float local_x_dip, float local_y_dip, int32_t *out_desktop_x, int32_t *out_desktop_y);;
 LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window, int32_t desktop_x, int32_t desktop_y, float *out_local_x_dip, float *out_local_y_dip);;
@@ -1966,9 +2081,9 @@ LNV_API LnvResult lnv_platform_android_entry_start(void *game_activity, const vo
 
 ### Module render2d
 
-Headers: `lunivect/render2d.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h`
+Headers: `lunivect/render2d.h`, `lunivect/render2d_effects.h`, `lunivect/render2d_particles.h`, `lunivect/render2d_text.h`
 
-Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
+Types: `LnvRender2D`, `LnvCanvas`, `LnvRender2DDesc`, `LnvRender2DTarget`, `LnvCanvasBlend`, `LnvCornerRadii`, `LnvFilterKind`, `LnvFilterTileMode`, `LnvFilterBlur`, `LnvFilterShadow`, `LnvFilterColorMatrix`, `LnvFilterMorphology`, `LnvFilterLutMode`, `LnvFilterLut`, `LnvCubeLut`, `LnvFilterOutline`, `LnvFilterFade`, `LnvFilterNoise`, `LnvFilterBloom`, `LnvFilterEffect`, `LnvFilterCustom`, `LnvFilterOp`, `LnvCanvasLayer`, `LnvCanvasBackdrop`, `LnvGlassShape`, `LnvCanvasGlass`, `LnvPaintKind`, `LnvGradientSpread`, `LnvGradientStop`, `LnvPaint`, `LnvWideStop`, `LnvStroke`, `LnvBoxShadow`, `LnvRender2DShader`, `LnvRender2DShaderDesc`, `LnvRender2DImage`, `LnvRender2DImageFormat`, `LnvRender2DImageDesc`, `LnvCanvasSampling`, `LnvCanvasShapeKind`, `LnvCanvasShape`, `LnvCanvasPaint`, `LnvCanvasStroke`, `LnvCanvasBorder`, `LnvCanvasWarp`, `LnvCanvasCurve`, `LnvCanvasMeshGradient`, `LnvRender2DOutputDesc`, `LnvRender2DStats`, `LnvParticles`, `LnvParticleLook`, `LnvParticleStyle`, `LnvParticleForce`, `LnvParticleHome`, `LnvGlyphChange`, `LnvGlyphChangeFn`, `LnvTextPaintFn`, `LnvTextDrawDesc`
 
 ```c
 LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);;
@@ -1988,11 +2103,14 @@ LNV_API void lnv_canvas_push_blend(LnvCanvas *canvas, LnvCanvasBlend blend);;
 LNV_API void lnv_canvas_push_snapping(LnvCanvas *canvas, bool enabled);;
 LNV_API LnvResult lnv_cube_lut_parse(LnvContext *ctx, const LnvAllocator *alloc, const void *data, size_t data_size, LnvCubeLut *out_lut);;
 LNV_API void lnv_cube_lut_free(LnvCubeLut *lut);;
+LNV_API LnvFilterOp lnv_filter_custom(const LnvFilterEffect *effect, float outset, const float *params, uint32_t param_count);;
 LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);;
 LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);;
 LNV_API void lnv_canvas_draw_backdrop(LnvCanvas *canvas, const LnvCanvasBackdrop *backdrop);;
 LNV_API void lnv_canvas_draw_glass(LnvCanvas *canvas, const LnvCanvasGlass *glass);;
 LNV_API void lnv_canvas_pop(LnvCanvas *canvas);;
+LNV_API LnvPaint lnv_paint_wide(LnvColor color);;
+LNV_API LnvWideStop lnv_wide_stop(float offset, LnvColor color);;
 LNV_API void lnv_canvas_fill_rect(LnvCanvas *canvas, LnvRect rect, const LnvPaint *paint);;
 LNV_API void lnv_canvas_fill_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii, const LnvPaint *paint);;
 LNV_API void lnv_canvas_fill_ellipse(LnvCanvas *canvas, LnvRect bounds, const LnvPaint *paint);;
@@ -2010,6 +2128,7 @@ LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRen
 LNV_API void lnv_render2d_shader_destroy(LnvRender2D *render2d, LnvRender2DShader shader);;
 LNV_API void lnv_canvas_draw_custom(LnvCanvas *canvas, LnvRect rect, LnvRender2DShader shader, const void *uniforms, LnvGpuTexture texture0, LnvGpuTexture texture1);;
 LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, LnvRender2DImage *out_image);;
+LNV_API LnvResult lnv_render2d_image_create_hdr(LnvRender2D *render2d, const LnvRender2DImageDesc *desc, float max_light, LnvRender2DImage *out_image);;
 LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DImage image, uint32_t x, uint32_t y, uint32_t width, uint32_t height, const void *pixels, uint32_t row_pitch);;
 LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage image);;
 LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image, uint32_t *out_width, uint32_t *out_height);;
@@ -2022,9 +2141,35 @@ LNV_API void lnv_canvas_fill_shape(LnvCanvas *canvas, const LnvCanvasShape *shap
 LNV_API void lnv_canvas_push_blend_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);;
 LNV_API void lnv_canvas_draw_border(LnvCanvas *canvas, const LnvCanvasBorder *border);;
 LNV_API void lnv_canvas_push_edge_fade(LnvCanvas *canvas, LnvRect rect, LnvInsets widths);;
+LNV_API void lnv_canvas_push_warp_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer, const LnvCanvasWarp *warp);;
+LNV_API LnvMat4 lnv_mat4_tilt(LnvVec2 center, float x, float y, float distance);;
+LNV_API bool lnv_mat4_from_corners(LnvRect rect, const LnvVec2 corners[4], LnvMat4 *out);;
 LNV_API void lnv_canvas_stroke_curves(LnvCanvas *canvas, const LnvCanvasCurve *curves, uint32_t count);;
 LNV_API void lnv_canvas_draw_mesh_gradient(LnvCanvas *canvas, const LnvCanvasMeshGradient *mesh);;
+LNV_API LnvResult lnv_render2d_output(LnvRender2D *render2d, LnvGpuCommandBuffer *cmd, const LnvRender2DOutputDesc *desc);;
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);;
+LNV_API LnvFilterOp lnv_effect_directional_blur(float angle, float length);;
+LNV_API LnvFilterOp lnv_effect_zoom_blur(LnvVec2 center, float amount);;
+LNV_API LnvFilterOp lnv_effect_spin_blur(LnvVec2 center, float angle);;
+LNV_API LnvFilterOp lnv_effect_progressive_blur(LnvVec2 from, LnvVec2 to, float from_sigma, float to_sigma);;
+LNV_API LnvFilterOp lnv_effect_displace(LnvGpuTexture map, float x, float y);;
+LNV_API LnvFilterOp lnv_effect_wave(float angle, float amplitude, float wavelength, float phase);;
+LNV_API LnvFilterOp lnv_effect_ripple(LnvVec2 center, float amplitude, float wavelength, float phase, float radius);;
+LNV_API LnvFilterOp lnv_effect_swirl(LnvVec2 center, float radius, float angle);;
+LNV_API LnvFilterOp lnv_effect_magnify(LnvVec2 place, LnvVec2 center, float radius, float zoom);;
+LNV_API LnvFilterOp lnv_effect_vignette(float amount, float radius, float softness, LnvColor8 color);;
+LNV_API LnvFilterOp lnv_effect_chromatic_aberration(float amount);;
+LNV_API LnvFilterOp lnv_effect_pixelate(float cell);;
+LNV_API LnvFilterOp lnv_effect_dots(float cell, float gap);;
+LNV_API LnvFilterOp lnv_effect_scanlines(float spacing, float strength);;
+LNV_API LnvFilterOp lnv_effect_glitch(float amount, uint32_t seed);;
+LNV_API LnvFilterOp lnv_effect_sharpen(float amount, float sigma);;
+LNV_API LnvFilterOp lnv_effect_hsl(float hue, float saturation, float lightness);;
+LNV_API LnvFilterOp lnv_effect_convolve(const float *kernel, float divisor, float bias);;
+LNV_API LnvFilterOp lnv_effect_chroma_key(LnvColor8 key, float similarity, float softness, float spill);;
+LNV_API LnvFilterOp lnv_effect_legible(LnvColor8 text, LnvColor8 ground, float ratio);;
+LNV_API LnvFilterOp lnv_effect_bevel(float size, float angle, float highlight, float shadow);;
+LNV_API LnvFilterOp lnv_effect_luminance_to_alpha(void);;
 LNV_API LnvResult lnv_particles_create(LnvContext *ctx, uint32_t capacity, uint64_t seed, const LnvParticleStyle *style, LnvParticles **out);;
 LNV_API void lnv_particles_destroy(LnvParticles *p);;
 LNV_API LnvResult lnv_particles_set_style(LnvParticles *p, const LnvParticleStyle *style);;
@@ -2119,9 +2264,11 @@ LNV_API LnvResult lnv_s3d_clip_stop(LnvScene3D *scene, LnvS3dClip clip);;
 LNV_API LnvResult lnv_s3d_clip_sample(LnvScene3D *scene, LnvS3dClip clip, double time_sec, float blend_weight);;
 LNV_API LnvResult lnv_s3d_update(LnvScene3D *scene, double dt_sec);;
 LNV_API LnvResult lnv_s3d_update_clock(LnvScene3D *scene, LnvAnimClock clock, int64_t time_ns);;
+LNV_API bool lnv_s3d_is_playing(const LnvScene3D *scene, LnvAnimClock clock);;
 LNV_API LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame);;
 LNV_API LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNode camera_node_or_zero, const LnvR3dCamera *override_camera, LnvGpuCommandBuffer *cmd);;
 LNV_API LnvResult lnv_s3d_asset_root(const LnvScene3D *scene, LnvS3dAsset asset, LnvS3dNode *out_root);;
+LNV_API LnvResult lnv_s3d_bounds(LnvScene3D *scene, LnvR3dBounds *out_world_bounds);;
 LNV_API LnvResult lnv_s3d_asset_bounds(LnvScene3D *scene, LnvS3dAsset asset, LnvR3dBounds *out_world_bounds);;
 LNV_API LnvResult lnv_s3d_asset_clip_count(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t *out_count);;
 LNV_API LnvResult lnv_s3d_asset_clip_at(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t index, LnvS3dClip *out_clip);;
@@ -2177,9 +2324,9 @@ LNV_API uint32_t lnv_text_cell_width(const char *text, size_t len);;
 
 ### Module ui
 
-Headers: `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h`
+Headers: `lunivect/ui.h`, `lunivect/ui_custom.h`, `lunivect/ui_drag.h`, `lunivect/ui_machine.h`, `lunivect/ui_pickers.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`, `lunivect/ui_workbench.h`
 
-Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvPinchEventArgs`, `LnvRotateEventArgs`, `LnvSwipeEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvUiFrame`, `LnvUiFrames`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvTextRange`, `LnvScrollContent`, `LnvScrollState`, `LnvZoomEnds`, `LnvZoomContent`, `LnvZoomState`, `LnvGlyphGrid`, `LnvGlyphCell`, `LnvTimerEventArgs`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvCalendarDayFlags`, `LnvCalendarDayFlagsFn`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
+Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvViewportId`, `LnvUiViewportMetrics`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvUiShadow`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvPinchEventArgs`, `LnvRotateEventArgs`, `LnvSwipeEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvSemanticEventV2`, `LnvSemanticObserverV2Fn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvDragItems`, `LnvDropPlace`, `LnvWidgetPrepare`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvUiStringId`, `LnvUiStringEntry`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvUiFrame`, `LnvUiFrames`, `LnvSafeAreaMode`, `LnvUiSafeInsets`, `LnvTextRange`, `LnvScrollContent`, `LnvScrollState`, `LnvZoomEnds`, `LnvZoomContent`, `LnvZoomState`, `LnvGlyphGrid`, `LnvGlyphCell`, `LnvTimerEventArgs`, `LnvUiDragFlags`, `LnvListRange`, `LnvUiDragDesc`, `LnvDragPrepareEventArgs`, `LnvDragFinishEventArgs`, `LnvDropWhere`, `LnvDragOverFlags`, `LnvDragOverEventArgs`, `LnvDropEventArgs`, `LnvUiDragHost`, `LnvMachine`, `LnvMachineInput`, `LnvMachineSetter`, `LnvMachineTrack`, `LnvMachineState`, `LnvMachineTiming`, `LnvMachinePropertyTiming`, `LnvMachineOp`, `LnvMachineTest`, `LnvMachineTransition`, `LnvMachineDesc`, `LnvMachineChangedEventArgs`, `LnvCalendarDayFlags`, `LnvCalendarDayFlagsFn`, `LnvToastSeverity`, `LnvToastEventArgs`, `LnvToastDesc`, `LnvRichTextStyleFlags`, `LnvRichTextSpan`, `LnvRichTextLinkFn`, `LnvTreeModel`, `LnvTreeChange`, `LnvTreeModelChangedFn`, `LnvTreeModelVtbl`, `LnvTreeViewDelegate`, `LnvSortDirection`, `LnvTableColumnDesc`, `LnvTableCellDelegate`, `LnvTableSortRequestArgs`, `LnvTableSortCmpFn`, `LnvTableSortDoneFn`, `LnvTableColumnState`, `LnvPropertySource`, `LnvPropertyEntry`, `LnvPropertySourceVtbl`, `LnvDockDropZone`, `LnvDockEventArgs`, `LnvDockPanelDesc`, `LnvUi`, `LnvMenuModel`, `LnvMenuModelItemKind`, `LnvMenuPlatformMask`, `LnvMenuModelItem`, `LnvCommandChangeFlags`, `LnvCommandListenerId`, `LnvCommandInfo`, `LnvCommandListenerFn`, `LnvIconKind`, `LnvIconFlags`, `LnvIconDesc`, `LnvKeyChord`, `LnvKeybindingOrigin`, `LnvKeyConflictKind`, `LnvKeybindingConflict`, `LnvKeyChordCancelReason`, `LnvKeyChordEventArgs`, `LnvToolBarItemKind`, `LnvToolBarDisplayMode`, `LnvToolBarItemDesc`, `LnvStatusSectionKind`, `LnvStatusSectionAlign`, `LnvStatusSectionDesc`, `LnvPaletteProviderId`, `LnvPaletteQuery`, `LnvTextByteSpan`, `LnvPaletteItem`, `LnvPaletteQueryFn`, `LnvPaletteExecuteFn`, `LnvPaletteProviderDesc`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -2263,6 +2410,8 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);;
 LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);;
 LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);;
 LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);;
+LNV_API LnvResult lnv_ui_set_window_ground(LnvUi *ui, bool has_ground);;
+LNV_API bool lnv_ui_window_ground(const LnvUi *ui);;
 LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);;
 LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags, LnvUiHandlerFn fn, void *user, LnvSubscription *out_sub);;
 LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);;
@@ -2340,6 +2489,8 @@ LNV_API LnvResult lnv_animated_image_set_frames(LnvUi *ui, LnvNode node, const L
 LNV_API LnvResult lnv_particle_view_set(LnvUi *ui, LnvNode node, LnvParticles *p, bool take);;
 LNV_API LnvParticles *lnv_particle_view_particles(const LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_particle_view_burst(LnvUi *ui, LnvNode node, LnvVec2 at, uint32_t count);;
+LNV_API LnvResult lnv_mirror_view_set_source(LnvUi *ui, LnvNode node, LnvNode source);;
+LNV_API LnvResult lnv_glass_view_set_glass(LnvUi *ui, LnvNode node, const LnvCanvasGlass *glass);;
 LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets);;
 LNV_API LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets);;
 LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);;
@@ -2389,6 +2540,17 @@ LNV_API LnvResult lnv_ui_enable_drag_drop(LnvUi *ui, const LnvUiDragHost *host);
 LNV_API LnvResult lnv_ui_drop_input(LnvUi *ui, LnvViewportId viewport, const LnvDropInput *in, LnvDropReply *out);;
 LNV_API LnvResult lnv_ui_drag_out_finished(LnvUi *ui, const LnvDragOutEventData *end);;
 LNV_API LnvResult lnv_ui_draw_drag_image(LnvUi *ui, LnvCanvas *canvas, LnvVec2 *out_size, LnvVec2 *out_hotspot);;
+LNV_API LnvResult lnv_machine_create(LnvContext *ctx, const LnvMachineDesc *desc, LnvMachine **out_machine);;
+LNV_API void lnv_machine_retain(LnvMachine *machine);;
+LNV_API void lnv_machine_release(LnvMachine *machine);;
+LNV_API LnvResult lnv_node_set_machine(LnvUi *ui, LnvNode node, LnvMachine *machine);;
+LNV_API LnvResult lnv_node_machine_set(LnvUi *ui, LnvNode node, const char *input, const LnvValue *value);;
+LNV_API LnvResult lnv_node_machine_set_bool(LnvUi *ui, LnvNode node, const char *input, bool value);;
+LNV_API LnvResult lnv_node_machine_set_number(LnvUi *ui, LnvNode node, const char *input, float value);;
+LNV_API LnvResult lnv_node_machine_fire(LnvUi *ui, LnvNode node, const char *trigger);;
+LNV_API LnvResult lnv_node_machine_go(LnvUi *ui, LnvNode node, const char *state);;
+LNV_API LnvResult lnv_node_machine_settle(LnvUi *ui, LnvNode node);;
+LNV_API const char *lnv_node_machine_state(const LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_ui_set_date_style(LnvUi *ui, const LnvDateStyle *style);;
 LNV_API LnvResult lnv_calendar_set_day_flags(LnvUi *ui, LnvNode node, LnvCalendarDayFlagsFn fn, void *user);;
 LNV_API LnvResult lnv_calendar_days_changed(LnvUi *ui, LnvNode node);;
@@ -2482,6 +2644,7 @@ LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_font_picker(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_glass_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_grid(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_icon(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_image(LnvUi *ui);;
@@ -2489,6 +2652,7 @@ LNV_API LnvResult lnv_ui_register_widget_list_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_menu(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_menu_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_menu_item(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_mirror_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_panel(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui);;
@@ -2508,11 +2672,13 @@ LNV_API LnvResult lnv_ui_register_widget_table_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_tilt_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tool_bar(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_viewport3d(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_animated_image(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_effect_text(LnvUi *ui);;
@@ -2530,6 +2696,7 @@ LNV_API LnvResult lnv_ui_command_enumerate(const LnvUi *ui, LnvCommand *out_comm
 LNV_API LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn, void *user, LnvCommandListenerId *out_id);;
 LNV_API void lnv_ui_command_remove_listener(LnvUi *ui, LnvCommandListenerId id);;
 LNV_API LnvResult lnv_ui_icon_register(LnvUi *ui, const char *name, const LnvIconDesc *desc);;
+LNV_API LnvResult lnv_ui_icon_register_drawing(LnvUi *ui, const char *name, LnvDrawing *drawing, LnvIconFlags flags);;
 LNV_API LnvResult lnv_ui_icon_unregister(LnvUi *ui, const char *name);;
 LNV_API bool lnv_ui_icon_exists(const LnvUi *ui, const char *name);;
 LNV_API LnvResult lnv_ui_keymap_set_chord_timeout_ms(LnvUi *ui, uint32_t timeout_ms);;

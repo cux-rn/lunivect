@@ -1019,6 +1019,61 @@ LNV_API void lnv_platform_caps(const LnvPlatform *platform, LnvPlatformCaps *out
 
 Copy platform capabilities into `*out_caps`. @thread platform thread @ownership Borrows `platform`; writes caller-owned `*out_caps`. @return None.
 
+#### `LnvWindowMaterial`
+
+```c
+typedef uint32_t LnvWindowMaterial;
+```
+
+What the ground of a window is made of, named after what the window is for: the system decides how it looks (RFC-0054 §4).
+@stability experimental
+
+```c
+#define LNV_WINDOW_MATERIAL_NONE      0u   /* what the application draws, and nothing under it */
+#define LNV_WINDOW_MATERIAL_MAIN      1u   /* a main window (Windows 11: Mica) */
+#define LNV_WINDOW_MATERIAL_TABBED    2u   /* a window with tabs in its title bar (Windows 11: Mica Alt) */
+#define LNV_WINDOW_MATERIAL_TRANSIENT 3u   /* a panel that comes and goes (Windows 11: Acrylic) */
+```
+
+#### `LnvDisplayColor`
+
+```c
+typedef uint32_t LnvDisplayColor;
+```
+
+How many colours, and how much light, a display shows now (RFC-0055). @stability experimental
+
+```c
+#define LNV_DISPLAY_COLOR_UNKNOWN 0u    /* the system does not say; treated as SRGB */
+#define LNV_DISPLAY_COLOR_SRGB    1u    /* ... or a display whose own colours the system does not correct */
+#define LNV_DISPLAY_COLOR_WIDE    2u    /* more colours than sRGB, and the system converts to them */
+#define LNV_DISPLAY_COLOR_HDR     3u    /* also brighter than the white of ordinary windows */
+```
+
+#### `LnvWindowDisplayColor`
+
+```c
+typedef struct LnvWindowDisplayColor {
+    uint32_t size;                  /* = sizeof(LnvWindowDisplayColor) */
+    LnvDisplayColor kind;
+    float white;                    /* what the white of ordinary windows is in LNV_GPU_COLOR_SPACE_SCRGB_LINEAR; > 0 */
+    float white_nits;               /* how bright that is; 0 = the system does not say */
+    float headroom;                 /* how many times as bright as white the display can be now; >= 1 */
+    float max_headroom;             /* ... and at best, with headroom granted; >= headroom */
+} LnvWindowDisplayColor;
+```
+
+See lnv_platform_window_display_color. @stability experimental
+
+#### `lnv_window_display_color_init`
+
+```c
+LNV_INLINE LnvWindowDisplayColor lnv_window_display_color_init(void)
+;
+```
+
+An ordinary display. @stability experimental
+
 #### `LnvPlatformCapsEx`
 
 ```c
@@ -1048,6 +1103,10 @@ typedef struct LnvPlatformCapsEx {
     /* Tail additions (RFC-0003 Rev 2; @stability experimental). */
     bool window_background;           /* lnv_platform_window_set_background and the descriptor field work */
     bool resize_ahead;                /* lnv_platform_set_resize_ahead supported */
+    /* Tail addition (RFC-0054 §4; @stability experimental). */
+    uint32_t window_materials;        /* bit (1u << LNV_WINDOW_MATERIAL_...) of each that this system has; 0: none */
+    /* Tail addition (RFC-0055; @stability experimental). */
+    bool window_display_color;        /* lnv_platform_window_display_color can tell more than UNKNOWN */
 } LnvPlatformCapsEx;
 ```
 
@@ -1851,6 +1910,67 @@ swapchains presents tear-free through DirectComposition.
 @ownership Borrows `platform` and `window`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_IO,
         LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_window_set_material`
+
+```c
+LNV_API LnvResult lnv_platform_window_set_material(LnvPlatform *platform,
+                                                   LnvPlatformWindow *window,
+                                                   LnvWindowMaterial material,
+                                                   bool dark);
+```
+
+Let the system draw the ground of `window` (RFC-0054 §4): it shows wherever the application draws nothing or something half
+transparent, and under the title bar. The window must have been created with LNV_PLATFORM_WINDOW_TRANSPARENT, and its swapchain
+with LNV_GPU_ALPHA_PREMULTIPLIED. One material can take the place of another at any time; with LNV_WINDOW_MATERIAL_NONE the
+window is what it was, so an application that wants an opaque ground must draw one.
+
+`dark` is whether the application draws light text on it: the material and the title bar of the system follow it and no longer the
+setting of the system. The system shows a plain colour instead of the material by itself, for instance when the user has turned
+transparency off, on battery, or while another window is active.
+
+A window with LNV_PLATFORM_WINDOW_CUSTOM_CHROME gets the shadow and the round corners of an ordinary window with its first
+material and keeps them. lnv_app does all this for LnvWindowDesc::material.
+@thread owner thread
+@ownership Borrows `platform` and `window`.
+@return LNV_OK; LNV_ERR_INVALID_ARGUMENT (also an unknown material); LNV_ERR_UNSUPPORTED: this system does not have it (see
+        LnvPlatformCapsEx::window_materials); LNV_ERR_PRECONDITION: the window is not transparent; LNV_ERR_IO: the system has
+        refused; LNV_ERR_WRONG_THREAD. After an error the window has the material that it had. LNV_WINDOW_MATERIAL_NONE for a
+        window without one is LNV_OK everywhere and does nothing.
+@stability experimental
+
+#### `lnv_platform_window_display_color`
+
+```c
+LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPlatformWindow *window,
+                                                    LnvWindowDisplayColor *out_color);
+```
+
+What the display that shows most of `window` can do now (RFC-0055). The first call also starts
+LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED for this window: whenever a value has changed because the window is on another display or
+the settings of the display are different. There is no message for the brightness of ordinary windows on an HDR display of
+Windows, so ask again before each frame that depends on it: the function remembers the answer and looks no more than once a
+second. (No event for what a call finds out by itself.)
+@param out_color `size` must be set (lnv_window_display_color_init); the rest is written, as far as `size` goes.
+@thread owner thread
+@ownership Borrows `platform` and `window`; writes caller-owned `*out_color`.
+@return LNV_OK (also when the system does not say: kind LNV_DISPLAY_COLOR_UNKNOWN); LNV_ERR_INVALID_ARGUMENT;
+        LNV_ERR_PRECONDITION or LNV_ERR_IO: the window is gone; LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_platform_window_request_headroom`
+
+```c
+LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatformWindow *window, bool wanted);
+```
+
+Ask for light above white for `window`, or give it back (RFC-0055). Phones and Macs make the backlight brighter for it, which
+costs power, so ask only while something needs it. Elsewhere this does nothing.
+@thread owner thread
+@ownership Borrows `platform` and `window`.
+@return LNV_OK (also where there is nothing to ask for); LNV_ERR_INVALID_ARGUMENT; LNV_ERR_PRECONDITION or LNV_ERR_IO: the window
+        is gone; LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `lnv_platform_window_display_id`

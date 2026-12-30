@@ -9,16 +9,50 @@ set(LNV_RENDER2D_SOURCES
     canvas.c
     cube_lut.c
     curves.c
+    drawing.c
+    drawing_masks.c
+    drawing_strokes.c
+    drawing_fills.c
     edge_fade.c
+    effects/bevel.c
+    effects/chroma_key.c
+    effects/chromatic_aberration.c
+    effects/convolve.c
+    effects/directional_blur.c
+    effects/displace.c
+    effects/dots.c
+    effects/glitch.c
+    effects/hsl.c
+    effects/legible.c
+    effects/luminance_to_alpha.c
+    effects/magnify.c
+    effects/pixelate.c
+    effects/progressive_blur.c
+    effects/ripple.c
+    effects/scanlines.c
+    effects/sharpen.c
+    effects/spin_blur.c
+    effects/swirl.c
+    effects/vignette.c
+    effects/wave.c
+    effects/zoom_blur.c
     fill.c
     filter.c
+    filter_custom.c
     fx.c
+    kept.c
     mesh.c
+    output.c
     particles.c
     particles_path.c
     particles_pixels.c
     path.c
-    stroke.c)
+    stroke.c
+    warp.c
+    wide.c
+    image_drawing.c
+    image_hdr.c
+    yuv.c)
 if(LNV_ENABLE_TEXT)
     list(APPEND LNV_RENDER2D_SOURCES glyph.c text_draw_ex.c particles_text.c)
 endif()
