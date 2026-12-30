@@ -19,6 +19,17 @@ static bool lnv_clip_is_native_win32_(const LnvPlatform *p)
 #endif
 }
 
+/* Whether another thread reads it. */
+static bool lnv_clip_reads_aside_(const LnvPlatform *p)
+{
+#if defined(LNV_CLIP_ASIDE_)
+    return p->kind != LNV_PLATFORM_BACKEND_HOST;
+#else
+    LNV_UNUSED(p);
+    return false;
+#endif
+}
+
 typedef enum LnvClipCap_ {
     LNV_CLIP_CAP_SET_DATA_,
     LNV_CLIP_CAP_SET_TEXT_,
@@ -333,7 +344,10 @@ void lnv_clip_read_done_(LnvPlatform *p, LnvClipRead_ *read, LnvResult result, c
 }
 
 /* The first type on the clipboard that fits to "image/" + "*". */
-static bool lnv_clip_first_of_(LnvPlatform *p, const char *want, char type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u])
+#if !defined(LNV_CLIP_ASIDE_)
+static
+#endif
+bool lnv_clip_first_of_(LnvPlatform *p, const char *want, char type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u])
 {
     LnvStrBuf list;
     uint32_t n = 0u;
@@ -400,11 +414,11 @@ static void lnv_clip_reads_pump_(LnvPlatform *p)
     LnvClipReads_ *reads = p->clip_reads;
     const uint64_t end = reads->next_id;                   /* what `fn` starts is for the next time */
     LnvClipRead_ *read;
-#if defined(_WIN32)
-    if (reads->reader != NULL) lnv_win32_clip_reads_take_(p, reads);
+#if defined(LNV_CLIP_ASIDE_)
+    if (reads->reader != NULL) lnv_clip_aside_take_(p, reads);
 #endif
     for (read = reads->first; read != NULL; read = reads->first) {
-        while (read != NULL && !(read->id < end && (read->cancelled || !lnv_clip_is_native_win32_(p)))) read = read->next;
+        while (read != NULL && !(read->id < end && (read->cancelled || !lnv_clip_reads_aside_(p)))) read = read->next;
         if (read == NULL) break;
         lnv_clip_read_now_(p, read);
     }
@@ -414,8 +428,8 @@ static void lnv_clip_reads_end_(LnvPlatform *p)
 {
     LnvClipReads_ *reads = p->clip_reads;
     reads->closing = true;
-#if defined(_WIN32)
-    if (reads->reader != NULL) lnv_win32_clip_reads_end_(reads);
+#if defined(LNV_CLIP_ASIDE_)
+    if (reads->reader != NULL) lnv_clip_aside_end_(reads);
 #endif
     while (reads->first != NULL) lnv_clip_read_done_(p, reads->first, LNV_ERR_CANCELLED, NULL, NULL, 0u);
     lnv_free(p->allocator, reads, sizeof(*reads), LNV_ALIGNOF(LnvClipReads_));
@@ -465,8 +479,10 @@ LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *t
     memcpy(read->want, want, sizeof(want));
 #if defined(_WIN32)
     platform->clip_conv = lnv_clip_conv_();
-    if (lnv_clip_is_native_win32_(platform)) {
-        r = lnv_win32_clip_read_start_(platform, reads, read);
+#endif
+#if defined(LNV_CLIP_ASIDE_)
+    if (lnv_clip_reads_aside_(platform)) {
+        r = lnv_clip_aside_start_(platform, reads, read);
         if (r != LNV_OK) {
             lnv_free(platform->allocator, read, sizeof(*read), LNV_ALIGNOF(LnvClipRead_));
             return lnv_platform_fail_(platform, r, "%s: no thread to read with", name);
@@ -479,7 +495,7 @@ LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const char *t
     else reads->first = read;
     reads->last = read;
     if (out_read_id != NULL) *out_read_id = read->id;
-    if (!lnv_clip_is_native_win32_(platform)) platform->be->wake(platform);   /* nobody else ends the next wait */
+    if (!lnv_clip_reads_aside_(platform)) platform->be->wake(platform);   /* nobody else ends the next wait */
     return LNV_OK;
 }
 
@@ -495,8 +511,8 @@ LnvResult lnv_platform_clipboard_cancel_read(LnvPlatform *platform, uint64_t rea
     while (read != NULL && read->id != read_id) read = read->next;
     if (read == NULL || read->cancelled) return LNV_ERR_NOT_FOUND;   /* not worth a line in the log: it can end at any time */
     read->cancelled = true;
-#if defined(_WIN32)
-    if (platform->clip_reads->reader != NULL) lnv_win32_clip_read_forget_(platform->clip_reads, read_id);
+#if defined(LNV_CLIP_ASIDE_)
+    if (platform->clip_reads->reader != NULL) lnv_clip_aside_forget_(platform->clip_reads, read_id);
 #endif
     platform->be->wake(platform);
     return LNV_OK;

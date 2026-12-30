@@ -347,12 +347,16 @@ typedef struct LnvDragOutEventData {
     float x, y;                   /* dropped: where, in the source window, DIP; NAN: unknown */
 } LnvDragOutEventData;
 
+/* `paths` are no paths but names that only lnv_platform_file_open_uri and its like can use (iOS, RFC-0025 §7). */
+#define LNV_FILE_DIALOG_FLAG_OPAQUE_URI 0x1u
+
 typedef struct LnvFileDialogEventData {
     uint64_t request_id;          /* the id given to lnv_platform_show_file_dialog */
     const char *const *paths;     /* chosen paths (UTF-8); NULL when cancelled */
     uint32_t path_count;
     int32_t filter;               /* index of the filter the user picked; -1 = none/unknown */
     LnvResult result;             /* LNV_OK (also when cancelled), or why the dialog failed */
+    uint32_t flags;               /* LNV_FILE_DIALOG_FLAG_* */
 } LnvFileDialogEventData;
 
 typedef uint32_t LnvMemoryPressureLevel;

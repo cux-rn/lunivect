@@ -595,6 +595,20 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 3. 若无祖先可垂直滚动容器，`LnvUi` 对根内容视口应用受限垂直避让平移 `ime_pan_y = -min(target_bottom - visible_bottom, ime.bottom)`（命中测试、光标矩形与绘制共享同一变换）。
 4. 当 `ime_visible` 变为 `false` 或文本输入关闭时，清除临时留白与 `ime_pan_y` 并夹紧滚动偏移回合法范围。
 
+### 5.5 iOS 上怎么接（2026-12-30 修订，`T7-IOS-01` 第 3 批）
+
+写 `src/platform/ios_keyboard.m` 时定下来的。和系统无关的规则在 `mobile_text.c`、`mobile_input.c`，桌面上用 `mobile.*` 测。
+
+1. **系统问的都从镜像答**。位置按 UTF-16 数。只有光标的矩形是知道的，别处返回空矩形；上下移动、某一点是第几个字，返回 `nil`，不猜。不装 `UITextInteraction`，所以系统不画光标、选区和放大镜。
+2. **谁先谁后**：从系统来的编辑不告诉 `inputDelegate`；应用自己改了文字或光标才告诉，而且在换上新镜像之前先判断变的是文字还是只有选区（`lnv_mobile_text_news_`）。它在这期间反过来发的编辑不理。
+3. **回车和 Tab**：单行框里软键盘的回车是 `LNV_KEY_RETURN` 的按下和松开，多行框里插入 `"\n"`；制表符是 `LNV_KEY_TAB`。Android 的动作键照此（`KI-2263`）。应用独占的键之后紧跟着的文字，先让应用处理完那个键，不然会插在旧的光标处。
+4. **硬件键盘**：没有文字会话时所有键给应用。编辑时，字符键两边都给；回车、Tab、Esc、方向键、功能键、带 Command 或 Control 的只给应用；不带这些的 Backspace 只给输入法（韩文要它拆字）；换输入法的键只给系统。组合时所有键只给输入法。系统不给重复：按住 400 毫秒以后每 40 毫秒一次，迟到了只补一次；松手、失去焦点、进后台时全部松开。硬件键盘的回车不经过系统，所以最后一个词不会被自动更正。
+5. **按住空格移动光标**：后端不知道一行有多长，所以不算位置，而是看着走：离手指还差半个字以上就发一个左或右方向键，下一帧看控件报的光标到了哪里；多行框里上下也一样。光标跨过手指就停；到了行尾也停，不绕到下一行；手指在框的边上时每 45 毫秒走一步。这期间不把光标的移动告诉系统，松手时补一次，否则系统会结束这次拖动。
+6. **密码**：会话是密码时，系统刚交来的字在控件重报镜像之前也先换成 `*`。
+7. **键盘的种类**：数字用只有数字的键盘，它没有回车键，所以写了 `action` 时换成数字和标点；小数总用数字和标点，因为小数键盘没有负号。拼写检查关（没有人画那条红线），行内预测关（它对系统来说是组合中的文字）。
+8. **高度**：只有和屏幕一样宽、贴着底边的键盘算遮挡，接着硬件键盘时的快捷栏也算；浮动的、拆开的不算。动画的曲线不公开，所以让一个看不见的视图跟系统的键盘用同一条曲线变高，每帧读它现在的高度。用户自己收起键盘以后，要碰了屏幕才再弹出。
+9. **`TextField` 的三个新属性**，两个系统都用：`keyboard`（`text`、`email`、`url`、`number`、`decimal`、`search`）、`enterKey`（`default`、`done`、`next`、`search`、`send`、`go`）、`autocorrect`；`TextArea` 有 `autocorrect`。§5.1 的配置以前只能由自己写的控件给。`enterKey` 是 `next` 时回车到下一个控件，是 `done` 时收起键盘；`onSubmit` 里设 `handled` 就都不做。有焦点时改 `password` 或这三个，会话马上跟着变。
+
 ---
 
 ## 6. 返回手势与预测性返回（`LNV_EVENT_BACK_REQUESTED`）
@@ -896,7 +910,7 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 | 平台 | 帧节拍机制 | 60 / 90 / 120 Hz 支持 | 静止零空转保证 |
 |---|---|---|---|
 | Android | `AChoreographer_postFrameCallback64`（API 29+；API 26–28 用 `AChoreographer_postFrameCallback`） | 默认跟随系统刷新率（60 / 90 / 120 Hz） | 仅在 `lnv_ui_needs_frame() || frame_mode == CONTINUOUS || 动画/惯性滑行活跃` 时注册下一帧回调；静止时不调用 `postFrameCallback`，Lunivect 线程阻塞在等待唤醒处零 CPU 休眠 |
-| iOS | `CADisplayLink`（主 RunLoop `NSRunLoopCommonModes`） | iOS 15+ 设 `preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120)`；**iPhone 120 Hz 必须在 `Info.plist` 中声明 `<key>CADisableMinimumFrameDurationOnPhone</key><true/>`**（否则系统锁定 60 Hz，见 §10） | 静止时设 `displayLink.paused = YES`，有输入或请求帧时解除暂停 |
+| iOS | `CADisplayLink`（主 RunLoop `NSRunLoopCommonModes`） | iOS 15+ 设 `preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120)`，窗口设了帧率上限时换成屏幕速度的整除数里不低于上限的最小一个，不低于每秒 20 次；**iPhone 120 Hz 必须在 `Info.plist` 中声明 `<key>CADisableMinimumFrameDurationOnPhone</key><true/>`**（否则系统锁定 60 Hz，见 §10） | 静止时设 `displayLink.paused = YES`，有输入或请求帧时解除暂停 |
 
 ### 8.5 屏幕方向、触觉反馈、音频焦点/路由、系统字体缩放与外接输入设备
 
@@ -996,12 +1010,13 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
   - 外接键盘 → `LNV_EVENT_KEY_DOWN` / `LNV_EVENT_KEY_UP` / `LNV_EVENT_TEXT_INPUT`（含标准 `LnvKeyMods` 修饰键）；
   - 外接鼠标/触控板 → `LNV_EVENT_POINTER_*`（`pointer_type == LNV_POINTER_MOUSE`）与 `LNV_EVENT_POINTER_WHEEL`；
   - 触控笔 / Apple Pencil → `LNV_EVENT_POINTER_*`（`pointer_type == LNV_POINTER_PEN`，填入归一化压感 `pressure`）。
+- **iPadOS 的细节（2026-12-30 修订）**：没有按下时的移动只有手势识别器知道。悬停的鼠标是 1 号指针，悬停的 Pencil 是 17 号，离开时发 `LNV_EVENT_WINDOW_POINTER_LEAVE`。滚轮一格是一格；触控板是像素，松手后的滑行由我们续（每毫秒乘 0.998，和 `UIScrollView` 一样），再碰一下就停。触控板的捏合和旋转发 `GESTURE_PINCH`、`GESTURE_ROTATE`（逆时针为正）。应用的 `Info.plist` 要写 `UIApplicationSupportsIndirectInputEvents`，否则系统把鼠标变成手指。
 
 ---
 
 ## 9. 既有 `platform.h` 全部函数移动端行为表
 
-iOS 一列是做完以后的样子。第一段（2026-12-30）还没有的：文字输入、剪贴板、文件对话框、触觉、锁定方向、全屏、保持唤醒、`open_url`、系统偏好，它们现在返回 `LNV_ERR_UNSUPPORTED`，能力位是 `false`，做到哪里见 `docs/status/feature-matrix.md`。
+iOS 一列是做完以后的样子。还没有的（2026-12-30）：剪贴板、文件对话框、触觉、锁定方向、全屏、保持唤醒、`open_url`、系统偏好，它们现在返回 `LNV_ERR_UNSUPPORTED`，能力位是 `false`，做到哪里见 `docs/status/feature-matrix.md`。
 
 下表穷举 `include/lunivect/platform.h`（含 `RFC-0026` 已定案桌面集成函数）在 Android 与 iOS 上的确定性行为（`正常` = 按契约工作；`空操作 LNV_OK` = 无副作用返回 `LNV_OK`；`UNSUPPORTED` = 返回 `LNV_ERR_UNSUPPORTED`）：
 

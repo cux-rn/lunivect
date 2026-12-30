@@ -462,6 +462,14 @@ static void lnv_app_apply_reduced_transparency_to_window_(const LnvApp *app, Lnv
     (void)lnv_ui_set_reduced_transparency(w->ui, app->sys_prefs.reduced_transparency);
 }
 
+static void lnv_app_apply_font_scale_to_window_(const LnvApp *app, LnvWindow *w)
+{
+    if (w == NULL || w->dead || w->is_floating_aux || w->ui == NULL || !app->has_sys_prefs) return;
+    if ((app->prefs_flags & LNV_APP_PREFS_NO_AUTO_FONT_SCALE) != 0u) return;
+    if ((app->sys_prefs.known_mask & LNV_SYS_PREF_FONT_SCALE_KNOWN) == 0u) return;
+    (void)lnv_ui_set_font_scale(w->ui, app->sys_prefs.font_scale);
+}
+
 static LnvResult lnv_app_refresh_sys_theme_(LnvApp *app)
 {
     LnvSystemTheme st;
@@ -563,6 +571,12 @@ static LnvResult lnv_app_host_get_clipboard_(void *user, LnvStrBuf *out)
     LnvWindow *w = (LnvWindow *)user;
     if (w == NULL || w->app == NULL) return LNV_ERR_INVALID_ARGUMENT;
     return lnv_platform_clipboard_get_text(w->app->platform, out);
+}
+
+static bool lnv_app_host_has_clipboard_(void *user)
+{
+    LnvWindow *w = (LnvWindow *)user;
+    return w != NULL && w->app != NULL && lnv_platform_clipboard_has_format(w->app->platform, "text/plain");
 }
 
 static LnvResult lnv_app_host_set_cursor_(void *user, LnvSystemCursor cursor)
@@ -2099,6 +2113,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             for (it = app->windows; it != NULL; it = it->next) {
                 lnv_app_apply_reduced_motion_to_window_(app, it);
                 lnv_app_apply_reduced_transparency_to_window_(app, it);
+                lnv_app_apply_font_scale_to_window_(app, it);
             }
         }
     }
@@ -3470,6 +3485,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             host.user = w;
             host.set_clipboard_text = lnv_app_host_set_clipboard_;
             host.get_clipboard_text = lnv_app_host_get_clipboard_;
+            if (cx.clipboard_mime) host.has_clipboard_text = lnv_app_host_has_clipboard_;
             host.set_cursor = lnv_app_host_set_cursor_;
             host.set_text_input = lnv_app_host_set_text_input_;
             host.open_url = lnv_app_host_open_url_;
@@ -3498,6 +3514,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
             if (!app->has_sys_prefs) lnv_app_refresh_sys_prefs_(app);
             lnv_app_apply_reduced_motion_to_window_(app, w);
             lnv_app_apply_reduced_transparency_to_window_(app, w);
+            lnv_app_apply_font_scale_to_window_(app, w);
             lnv_app_sync_material_(app, w);
         }
         if (r == LNV_OK && (app->prefs_flags & LNV_APP_PREFS_FOLLOW_SYSTEM_RTL) != 0u) {

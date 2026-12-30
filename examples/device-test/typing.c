@@ -27,7 +27,7 @@ static const struct {
 };
 
 /* What is left after each press of Backspace; nothing in between may ever be seen. */
-static const char *const k_left[] = {"A" SMILE THUMB FAMILY FLAG, "A" SMILE THUMB FAMILY, "A" SMILE THUMB, "A" SMILE, "A"};
+static const char *const k_left[] = {("A" SMILE THUMB FAMILY FLAG), ("A" SMILE THUMB FAMILY), ("A" SMILE THUMB), ("A" SMILE), "A"};
 
 const char *dt_typing_left(uint32_t presses) { return k_left[presses]; }
 

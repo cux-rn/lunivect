@@ -1,6 +1,6 @@
 # 8. iOS 和 iPadOS
 
-> 状态：`in progress`（`T7-IOS-01`）。能编译、能显示、能触摸；软键盘、剪贴板、文件选择、触感反馈、锁定方向、读屏还没有做，对应的函数返回 `LNV_ERR_UNSUPPORTED`。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
+> 状态：`in progress`（`T7-IOS-01`）。能编译、能显示、能触摸、能打字；剪贴板、文件选择、触感反馈、锁定方向、读屏还没有做，对应的函数返回 `LNV_ERR_UNSUPPORTED`。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
 
 最低 iOS 15.0，只有 arm64，图形用 Metal，要 A11 或更新的处理器（iPhone 8 起；iPhone 6s 和 7 装得上 iOS 15，但建 App 时返回 `LNV_ERR_UNSUPPORTED`）。完整的例子是 [`examples/device-test/`](../../examples/device-test/)：一个能装到手机上的检查程序，它的 `Info.plist` 可以直接拿来改。
 

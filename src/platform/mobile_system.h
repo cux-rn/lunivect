@@ -1,0 +1,53 @@
+/*
+ * What the backends of Android and iOS have in common about the system around the window (T7-IOS-01, RFC-0025 §8.5, §9): what the user has
+ * set, which way up, addresses, and the bar with the clock. Plain C, so the tests run it on a desktop.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_PLATFORM_MOBILE_SYSTEM_H
+#define LUNIVECT_PLATFORM_MOBILE_SYSTEM_H
+
+#include "platform_internal.h"
+
+LNV_EXTERN_C_BEGIN
+
+/* What the user has set, as the application knows it. Zeroed: nothing yet, so the first time makes no event. */
+typedef struct LnvMobileSettings_ {
+    LnvStrBuf locales;                 /* NUL-separated */
+    LnvSystemPrefs prefs;
+    bool has_locales, has_prefs;
+} LnvMobileSettings_;
+
+void lnv_mobile_settings_init_(LnvMobileSettings_ *s, const LnvAllocator *allocator);
+void lnv_mobile_settings_free_(LnvMobileSettings_ *s);
+/* The languages are these now: LNV_EVENT_LOCALE_CHANGED if they were others. Empties `now`, whose text it keeps. */
+void lnv_mobile_locales_(LnvPlatform *p, LnvMobileSettings_ *s, LnvStrBuf *now, int64_t ns);
+/* LNV_EVENT_SYSTEM_PREFS_CHANGED if one is another. */
+void lnv_mobile_prefs_(LnvPlatform *p, LnvMobileSettings_ *s, const LnvSystemPrefs *now, int64_t ns);
+
+/* Ways to hold a device: bits. */
+#define LNV_MOBILE_UP_ 1u
+#define LNV_MOBILE_DOWN_ 2u            /* upside down */
+#define LNV_MOBILE_LEFT_ 4u            /* the top of the device is on the left */
+#define LNV_MOBILE_RIGHT_ 8u
+/* Those the window may turn to, of those the program allows at all, when it is held like `now` (one bit). 0: none, so it cannot be done.
+ * LANDSCAPE is one of the two, and the one it is in if it can stay. */
+uint32_t lnv_mobile_turns_(LnvScreenOrientation wanted, uint32_t allowed, uint32_t now);
+
+/* An address with nothing in it but what RFC 3986 allows: letters of other alphabets, spaces and the like as %XX. What is escaped
+ * already stays. False: it does not fit. */
+bool lnv_mobile_url_(const char *url, char *out, size_t cap);
+
+/* LnvSystemPrefs.font_scale of what the system says. */
+float lnv_mobile_font_scale_(float says);
+
+/* The next ending of "png; .jpg;*.gif" without its dot, "*" for any; false: no more. `*rest` begins as the pattern. */
+bool lnv_mobile_ending_(const char **rest, LnvStr *out);
+/* What a file to save is called at first: the last part of `location` (may be NULL), with the first ending of the filters if it has none. */
+LnvResult lnv_mobile_save_name_(const char *location, const LnvFileDialogFilter *filters, uint32_t count, LnvStrBuf *out);
+
+/* Is white better to read on this than black? */
+bool lnv_mobile_dark_(LnvColor8 color);
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_PLATFORM_MOBILE_SYSTEM_H */

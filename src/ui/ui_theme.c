@@ -901,6 +901,37 @@ void lnv_uistyle_mark_all_dirty_(LnvUi *ui)
     }
 }
 
+/* ==== Text as large as the user wants it ====================================================== */
+
+LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale)
+{
+    uint32_t cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL && isfinite(scale) && scale > 0.0f);
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_font_scale");
+    if (r != LNV_OK) return r;
+    scale = lnv_clampf(scale, 0.5f, 3.0f);
+    if (scale == ui->font_scale) return LNV_OK;
+    /* The nodes have the new size at once, so that the next pass over the styles finds no property that has changed. */
+    while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+        LnvUiNode_ *n = (LnvUiNode_ *)payload;
+        if (n == NULL) continue;
+        n->inherit_cache.font_size = n->inherit_cache.font_size / ui->font_scale * scale;
+        lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    }
+    ui->font_scale = scale;
+    lnv_uistyle_mark_all_dirty_(ui);
+    return LNV_OK;
+}
+
+float lnv_ui_font_scale(const LnvUi *ui)
+{
+    if (ui == NULL || lnv_ui_enter_(ui, "lnv_ui_font_scale") != LNV_OK) return 1.0f;
+    return ui->font_scale;
+}
+
 /* Split rule->style_class on '.' or ' ' so both "primary" and "primary.large" work. */
 static LnvResult lnv_uistyle_parse_classes_(LnvUi *ui, const char *spec, uint32_t **out_ids, uint32_t *out_count)
 {
@@ -1689,10 +1720,10 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode p
                 ov.u.color = prev_inh.foreground;
                 lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_FOREGROUND, &ov);
             }
-            if (prev_inh.font_size != n->inherit_cache.font_size) {
+            if (fabsf(prev_inh.font_size - n->inherit_cache.font_size) > 1e-4f * prev_inh.font_size) {      /* more than lnv_ui_set_font_scale rounds */
                 memset(&ov, 0, sizeof(ov));
                 ov.type = LNV_VALUE_FLOAT;
-                ov.u.f = prev_inh.font_size;
+                ov.u.f = prev_inh.font_size / ui->font_scale;
                 lnv_uiev_record_prop_change_(ui, n->self_handle, LNV_PROP_FONT_SIZE, &ov);
             }
             if (prev_inh.font_weight != n->inherit_cache.font_weight) {

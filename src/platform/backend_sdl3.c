@@ -3783,6 +3783,9 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_set_material,
     NULL,   /* window_display_color: window_color.c (Windows) */
     NULL,   /* window_request_headroom: nothing to ask for on Windows */
+    NULL,   /* file_open: the dialogs give paths */
+    NULL,   /* file_name */
+    NULL,   /* file_token */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

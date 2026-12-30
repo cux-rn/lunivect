@@ -17,9 +17,9 @@ The headers are authoritative. Conventions (results, threading, ownership): [doc
 | [animation](animation.md) | `animation.h` | 59 |
 | [audio](audio.md) | `audio.h` | 46 |
 | [media](media.md) | `media.h`, `media_ui.h` | 72 |
-| [platform](platform.md) | `collate.h`, `folders.h`, `fs_watch.h`, `hotkeys.h`, `media_controls.h`, `platform.h`, `platform_android.h`, `platform_ios.h` | 128 |
+| [platform](platform.md) | `collate.h`, `folders.h`, `fs_watch.h`, `hotkeys.h`, `media_controls.h`, `platform.h`, `platform_android.h`, `platform_ios.h` | 136 |
 | [image](image.md) | `image.h`, `image_provider.h`, `image_ui.h` | 32 |
-| [ui](ui.md) | `ui.h`, `ui_custom.h`, `ui_drag.h`, `ui_machine.h`, `ui_pickers.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 393 |
+| [ui](ui.md) | `ui.h`, `ui_custom.h`, `ui_drag.h`, `ui_machine.h`, `ui_pickers.h`, `ui_pro.h`, `ui_widgets.h`, `ui_workbench.h` | 395 |
 | [inspect](inspect.md) | `inspect.h` | 1 |
 | [layout](layout.md) | `layout.h` | 22 |
 | [app](app.md) | `app.h` | 42 |

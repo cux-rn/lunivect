@@ -1117,6 +1117,7 @@ struct LnvUi {
     uint32_t read_only_depth;    /* lnv_ui_begin_read_only_ */
     struct LnvUiLate_ *late;     /* what lnv_ui_update has to do (ui_late.h); the newest is the first */
     struct LnvUiLate_ *late_now; /* what it is doing, in the order in which it came */
+    float font_scale;            /* lnv_ui_set_font_scale; the font_size of every inherit_cache has it */
     bool reduced_transparency;   /* lnv_ui_set_reduced_transparency */
     bool window_ground;          /* lnv_ui_set_window_ground */
     bool has_wide;               /* there has been a COLOR_WIDE: a Text looks whether its color is one */

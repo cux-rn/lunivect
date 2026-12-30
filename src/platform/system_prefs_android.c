@@ -6,6 +6,7 @@
  * (optional/best-effort via GetMethodID + ExceptionClear), and Configuration.uiMode night flag.
  * Compile-checked with Android NDK r30; untested on Android hardware/emulator.
  */
+#include "mobile_system.h"
 #include "platform_internal.h"
 
 #if defined(__ANDROID__)
@@ -148,6 +149,13 @@ LnvResult lnv_system_prefs_android_jni_(void *jni_env, void *context, LnvSystemP
                                     jint night = LNV_JNI_(env, GetIntField, cfg, fid) & 0x30;
                                     if (night == 0x20) out_prefs->theme = LNV_THEME_DARK;
                                     else if (night == 0x10) out_prefs->theme = LNV_THEME_LIGHT;
+                                } else {
+                                    lnv_sysprefs_clear_exc_(env);
+                                }
+                                fid = LNV_JNI_(env, GetFieldID, cfg_cls, "fontScale", "F");
+                                if (fid != NULL) {
+                                    out_prefs->font_scale = lnv_mobile_font_scale_((float)LNV_JNI_(env, GetFloatField, cfg, fid));
+                                    out_prefs->known_mask |= LNV_SYS_PREF_FONT_SCALE_KNOWN;
                                 } else {
                                     lnv_sysprefs_clear_exc_(env);
                                 }

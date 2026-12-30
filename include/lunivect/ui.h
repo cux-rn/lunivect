@@ -152,6 +152,10 @@ typedef struct LnvUiHostServices {
     /* Optional floating-window title update callback (RFC-0028 §8.5; checked via LNV_DESC_HAS).
      * @stability experimental */
     void (*set_floating_window_title)(void *user, uint64_t host_win_id, const char *title_utf8);
+    /* Optional (checked via LNV_DESC_HAS): is there text to paste? Answer without reading it: iOS asks the user before it lets a program
+     * read what another has copied. NULL: "Paste" in the menu of a text field can always be chosen.
+     * @stability experimental */
+    bool (*has_clipboard_text)(void *user);
 } LnvUiHostServices;
 
 /* ==== Value Types & Property Metadata (RFC-0011 §4) ========================================== */
@@ -1949,6 +1953,28 @@ LNV_API LnvResult lnv_ui_set_reduced_transparency(LnvUi *ui, bool reduced);
  * @stability experimental
  */
 LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);
+
+/**
+ * Make all text larger or smaller, as the user has set it for the whole system: every `fontSize`, from the theme, from a style and set on a
+ * node, is multiplied by `scale` where it is used. The property itself keeps its value. What a control does not measure from its text, like
+ * a fixed `height`, stays, so leave such a size out where people may want large text. lnv_app does this by itself when it creates a window, and on
+ * LNV_EVENT_SYSTEM_PREFS_CHANGED before it calls the `event` callback of the application, unless LNV_APP_PREFS_NO_AUTO_FONT_SCALE is set.
+ * @param scale 1 at first; brought into 0.5 to 3.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not finite, or not above 0), LNV_ERR_PRECONDITION (layout/draw, or in a function that formats
+ *         an item), or LNV_ERR_WRONG_THREAD.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale);
+/**
+ * What lnv_ui_set_font_scale has set.
+ * @return The scale; 1 for NULL.
+ * @ownership Borrows `ui`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API float lnv_ui_font_scale(const LnvUi *ui);
 
 /**
  * Tell the UI that its window has a ground of its own, like a material of the system (RFC-0054 §4). Then the background that the

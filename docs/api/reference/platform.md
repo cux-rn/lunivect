@@ -860,6 +860,7 @@ System accessibility & appearance preferences snapshot (RFC-0026 §6.1).
 #define LNV_SYS_PREF_REDUCED_MOTION_KNOWN 0x2u
 #define LNV_SYS_PREF_ACCENT_COLOR_KNOWN   0x4u
 #define LNV_SYS_PREF_REDUCED_TRANSPARENCY_KNOWN 0x8u
+#define LNV_SYS_PREF_FONT_SCALE_KNOWN 0x10u
 ```
 
 #### `LnvSystemPrefs`
@@ -873,6 +874,7 @@ typedef struct LnvSystemPrefs {
     bool reduced_motion;              /* default false */
     LnvColor8 accent_color;           /* default {0,0,0,0}; sRGB straight-alpha (a=255) when KNOWN */
     bool reduced_transparency;        /* default false; no such setting on Android and Linux: never KNOWN there */
+    float font_scale;                 /* default 1; how much larger the user wants text, 0.5 to 3: Android and iOS */
 } LnvSystemPrefs;
 ```
 
@@ -2216,8 +2218,9 @@ LNV_API LnvResult lnv_platform_clipboard_read_async(LnvPlatform *platform, const
 Read the clipboard without waiting for the program that has the content: `fn` runs exactly once, inside a later
 lnv_platform_poll_event or _wait_event, also after lnv_platform_clipboard_cancel_read (LNV_ERR_CANCELLED) and when the platform is
 destroyed. `type` may end in "/" + "*", such as "image/" + "*": the first type on the clipboard that fits is read.
-Only Windows reads on another thread so far; elsewhere the content is read inside that later call, which can take as long as
-lnv_platform_clipboard_get_data.
+Windows and iOS read on another thread; elsewhere the content is read inside that later call, which can take as long as
+lnv_platform_clipboard_get_data. On iOS the user is asked before a program reads what another one has copied: read only when they
+paste, and ask with lnv_platform_clipboard_has_format, which does not read, whether there is something.
 @thread platform-thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (more than 8 reads at once), LNV_ERR_UNSUPPORTED,
         LNV_ERR_PRECONDITION (inside LnvDataOffer.provide, or while the platform is destroyed), LNV_ERR_OUT_OF_MEMORY,
@@ -2497,9 +2500,154 @@ LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const Lnv
 
 Show a system file dialog without blocking. The result arrives as an LNV_EVENT_FILE_DIALOG
 event with `request_id`. All strings are copied.
+iOS: one at a time, no LNV_FILE_DIALOG_FOLDER, and of `default_location` only the name counts, for SAVE. The user has made an empty file
+when SAVE ends; open it with lnv_platform_file_open_uri and write.
 @thread platform thread
 @ownership Borrows `platform` and `desc` (strings copied).
-@return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK (the dialog was requested), LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_BUSY (iOS: there is one already), LNV_ERR_IO.
+
+### Files that the user has chosen (RFC-0025 §7, @stability experimental)
+
+#### `LnvPlatformFile`
+
+```c
+typedef struct LnvPlatformFile LnvPlatformFile;
+```
+
+An open file; opaque. @stability experimental
+
+```c
+#define LNV_PLATFORM_FILE_READ     0x1u
+#define LNV_PLATFORM_FILE_WRITE    0x2u
+#define LNV_PLATFORM_FILE_TRUNCATE 0x4u      /* with WRITE: it is empty at first, and made if it is not there */
+```
+
+#### `LnvSeekOrigin`
+
+```c
+typedef uint32_t LnvSeekOrigin;
+```
+
+```c
+#define LNV_SEEK_SET 0u
+#define LNV_SEEK_CUR 1u
+#define LNV_SEEK_END 2u
+```
+
+```c
+#define LNV_PLATFORM_MAX_URI_BYTES 8192u
+```
+
+#### `lnv_platform_file_open_uri`
+
+```c
+LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);
+```
+
+Open what LNV_EVENT_FILE_DIALOG has given, on every system: a path on the desktop, a URI on iOS. Also what
+lnv_platform_file_persist_uri has made of it. To save over a file, use LNV_PLATFORM_FILE_WRITE | LNV_PLATFORM_FILE_TRUNCATE; without
+TRUNCATE the rest of a longer file stays.
+
+iOS: only what the user has chosen can be opened. What is written goes into the file when it is closed, all at once, so a save that
+fails before that leaves the old file as it was. A file that is still in the cloud is fetched first: on another thread this waits for it;
+on the thread of the platform it begins, and LNV_ERR_BUSY says to try again.
+@thread any-thread; one file is for one thread at a time
+@ownership Borrows `platform` and `uri_utf8`. The caller closes `*out_file` with lnv_platform_file_close, best before
+           lnv_platform_destroy, and at the latest before lnv_context_destroy.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED (also for a folder), LNV_ERR_BUSY,
+        LNV_ERR_LIMIT_EXCEEDED (`uri_utf8` is longer than LNV_PLATFORM_MAX_URI_BYTES), LNV_ERR_UNSUPPORTED (Android: a content: URI),
+        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_platform_file_display_name`
+
+```c
+LNV_API LnvResult lnv_platform_file_display_name(LnvPlatform *platform, const char *uri_utf8, LnvStrBuf *out_name);
+```
+
+The name of such a file for people, for a title bar or a list of recent files. On the desktop that is the last part of the path, whether
+the file is there or not.
+@thread any-thread
+@ownership Borrows `platform` and `uri_utf8`; appends to `out_name`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_platform_file_persist_uri`
+
+```c
+LNV_API LnvResult lnv_platform_file_persist_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvStrBuf *out_token);
+```
+
+Text to store that opens the same file when the program runs the next time: on iOS a bookmark that also follows a file that is moved or
+renamed, on the desktop the full path. Everything here that takes a URI takes it.
+@thread any-thread
+@ownership Borrows `platform` and `uri_utf8`; appends up to LNV_PLATFORM_MAX_URI_BYTES bytes to `out_token`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
+
+#### `lnv_platform_file_read`
+
+```c
+LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);
+```
+
+Read up to `size` bytes. `*out_read == 0` with LNV_OK: the end.
+@thread one thread per file at a time
+@ownership Borrows `file` and `buf`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not opened for it), or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_write`
+
+```c
+LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);
+```
+
+Write `size` bytes. `out_written` (may be NULL) is less only after an error.
+@thread one thread per file at a time
+@ownership Borrows `file` and `buf`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (not opened for it), LNV_ERR_NO_SPACE, or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_seek`
+
+```c
+LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);
+```
+
+Where the next read or write is. `out_pos` (may be NULL) gets it from the beginning of the file.
+@thread one thread per file at a time
+@ownership Borrows `file`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (also: before the beginning), LNV_ERR_UNSUPPORTED (a pipe or the like), or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_size`
+
+```c
+LNV_API LnvResult lnv_platform_file_size(LnvPlatformFile *file, uint64_t *out_size);
+```
+
+How large it is, with what has been written.
+@thread one thread per file at a time
+@ownership Borrows `file`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (a pipe or the like), or LNV_ERR_IO.
+@stability experimental
+
+#### `lnv_platform_file_close`
+
+```c
+LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
+```
+
+Close it. After writing, what this returns says whether the file is on the disk; on iOS it is only now put where the user has chosen, and
+after a write that failed it is not. NULL is nothing to do.
+@thread one thread per file at a time
+@ownership Consumes `file`, also after an error.
+@return LNV_OK, LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, or LNV_ERR_IO.
+@stability experimental
 
 ### System Tray (RFC-0026 §5, @stability experimental)
 

@@ -655,6 +655,25 @@ static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch 
 - `rotation_rad` 以逆时针为正；`lnv_mat3_rotate` 在向下为正的坐标里以顺时针为正，所以转图片要减去它。
 - **轻扫**（`onSwipe`）只在这次拖动没有被别的东西用掉时才有：横向轻扫写在只能纵向滚动的页面上没有问题。
 
+### 手机上的键盘
+
+`TextField` 获得焦点时键盘自己出来，光标被挡住时页面自己让开。两个框之间切换，键盘不收起再弹出。要写的只有想要哪一种键盘：
+
+```lnvl
+--! lnvl 1
+{ Column; gap = 12; width = "fill";
+    { TextField; id = "mail"; width = "fill"; placeholder = "邮箱"; keyboard = "email"; enterKey = "next"; };
+    { TextField; id = "code"; width = "fill"; placeholder = "验证码"; keyboard = "number"; };
+    { TextField; id = "secret"; width = "fill"; placeholder = "密码"; password = true; enterKey = "done"; };
+    { TextArea; id = "note"; width = "fill"; minLines = 3; autocorrect = false; };
+}
+```
+
+- **`keyboard`**：`text`、`email`、`url`、`number`、`decimal`、`search`。它只决定键盘的样子，粘贴和硬件键盘仍能放进任何字，所以内容照样要检查。`number` 是只有数字的键盘，iOS 上它没有回车键；要回车就同时写 `enterKey`。
+- **`enterKey`**：回车键上写什么。`next` 去下一个控件，`done` 收起键盘，`search`、`send`、`go` 只发 `onSubmit`。`onSubmit` 总是先发；在里面设 `event->handled = true`，就不再去下一个或收起。
+- **`autocorrect = false`**：不更正单词，句首不变大写，引号不变弯。用户名、代码、编号这类框要写。`password` 的框总是没有，系统也只看到星号。
+- 硬件键盘在所有系统上一样：方向键、Tab、Command 或 Control 的快捷键都是 `onKeyDown`；正在选字时按键归输入法。
+
 ### 自己处理手指
 
 - **要留住一次拖动**，在 `onDragStart` 里设 `event->handled = true`，外面就不滚动，后面照常收到 `onDragMove` 和 `onDragEnd`。

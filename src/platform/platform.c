@@ -940,6 +940,7 @@ void lnv_platform_destroy(LnvPlatform *platform)
     lnv_platform_destroy_all_trays_(platform);
     if (platform->mc_destroy_all != NULL) platform->mc_destroy_all(platform);
     if (platform->hotkeys != NULL) platform->hotkeys_close(platform);
+    if (platform->files != NULL) platform->files_end(platform);
     lnv_platform_app_menu_free_(platform);
     while (platform->windows != NULL) {
         LNV_LOG_ERRORF(ctx, "platform", "leak: window %u '%s' was not destroyed before its platform", (unsigned)platform->windows->id,

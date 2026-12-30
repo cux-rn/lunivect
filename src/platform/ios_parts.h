@@ -7,6 +7,7 @@
 #define LUNIVECT_PLATFORM_IOS_PARTS_H
 
 #include "mobile_input.h"
+#include "mobile_system.h"
 #include "mobile_window.h"
 
 #import <UIKit/UIKit.h>
@@ -24,6 +25,52 @@ void lnv_ios_insets_changed_(void);
 /* The time of the last touch, on the clock of lnv_time_now_ns; 0: none. */
 int64_t lnv_ios_last_touch_(void);
 LnvKeyMods lnv_ios_mods_(UIKeyModifierFlags flags);
+
+/* The one that shows the window's view; nil before there is a window. */
+UIViewController *lnv_ios_controller_(void);
+
+/* ---- ios_system.m ----------------------------------------------------------------------------- */
+
+/* While there is a platform. */
+void lnv_ios_system_begin_(LnvPlatform *p);
+void lnv_ios_system_end_(void);
+/* The user may have changed settings: events for what is different. */
+void lnv_ios_settings_(void);
+/* What the controller answers UIKit. */
+UIInterfaceOrientationMask lnv_ios_orientations_(void);
+bool lnv_ios_fullscreen_(void);
+UIStatusBarStyle lnv_ios_bar_style_(void);
+bool lnv_ios_can_haptics_(void);
+LnvResult lnv_ios_window_set_preferred_orientation(LnvPlatform *p, LnvPlatformWindow *w, LnvScreenOrientation orientation);
+LnvResult lnv_ios_window_set_fullscreen(LnvPlatform *p, LnvPlatformWindow *w, bool fullscreen);
+LnvResult lnv_ios_window_set_background(LnvPlatform *p, LnvPlatformWindow *w, LnvColor8 color);
+LnvResult lnv_ios_window_trigger_haptic(LnvPlatform *p, LnvPlatformWindow *w, LnvHapticKind kind);
+LnvResult lnv_ios_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind);
+LnvResult lnv_ios_open_url(LnvPlatform *p, const char *url);
+LnvResult lnv_ios_system_prefs(LnvPlatform *p, LnvSystemPrefs *out);
+LnvResult lnv_ios_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+
+/* ---- ios_clipboard.m -------------------------------------------------------------------------- */
+
+LnvResult lnv_ios_clipboard_set_text(LnvPlatform *p, const char *utf8);
+LnvResult lnv_ios_clipboard_get_text(LnvPlatform *p, LnvStrBuf *out);
+LnvResult lnv_ios_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count);
+LnvResult lnv_ios_clipboard_get_data(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size);
+bool lnv_ios_clipboard_has_format(LnvPlatform *p, const char *mime_type);
+LnvResult lnv_ios_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+LnvResult lnv_ios_clipboard_clear(LnvPlatform *p);
+/* Somebody may have copied something: the event, if it is so. */
+void lnv_ios_clipboard_look_(bool first);
+
+/* ---- ios_files.m ------------------------------------------------------------------------------ */
+
+LnvResult lnv_ios_show_file_dialog(LnvPlatform *p, const LnvFileDialogDesc *desc);
+LnvResult lnv_ios_file_open(LnvPlatform *p, const char *uri, uint32_t flags, LnvFilePart_ *out);
+LnvResult lnv_ios_file_name(LnvPlatform *p, const char *uri, LnvStrBuf *out);
+LnvResult lnv_ios_file_token(LnvPlatform *p, const char *uri, uint32_t flags, LnvStrBuf *out);
+/* The platform ends: a browser that is still open goes, and with the second what the user has chosen. */
+void lnv_ios_files_close_(void);
+void lnv_ios_files_end_(void);
 
 /* ---- ios_keyboard.m --------------------------------------------------------------------------- */
 

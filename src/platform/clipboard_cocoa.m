@@ -23,39 +23,6 @@
 
 #include <string.h>
 
-/* Resolve a canonical MIME string to an autoreleased macOS UTI / NSPasteboardType.
- * Uses `typeWithTag:tagClass:conformingToType:nil` (no supertype constraint) so custom dynamic
- * UTIs match SDL3's `UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, ..., NULL)`. */
-NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_plain_text_uti)
-{
-    NSString *nsMime;
-    if (canon == NULL || canon[0] == '\0') return nil;
-    if (strcmp(canon, "text/plain") == 0) {
-        if (prefer_plain_text_uti) {
-            if (@available(macOS 11.0, *)) {
-                return UTTypePlainText.identifier;
-            }
-            return @"public.plain-text";
-        }
-        return NSPasteboardTypeString;
-    }
-    if (lnv_platform_mime_is_plain_utf8_(canon)) {
-        return NSPasteboardTypeString;
-    }
-    nsMime = [NSString stringWithUTF8String:canon];
-    if (nsMime == nil) return nil;
-    if (@available(macOS 11.0, *)) {
-        UTType *ut = [UTType typeWithTag:nsMime tagClass:UTTagClassMIMEType conformingToType:nil];
-        if (ut == nil) {
-            ut = [UTType typeWithMIMEType:nsMime];
-        }
-        if (ut != nil && ut.identifier != nil) {
-            return ut.identifier;
-        }
-    }
-    return nsMime;
-}
-
 LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count)
 {
     LnvResult result = LNV_OK;
@@ -274,49 +241,8 @@ LnvResult lnv_cocoa_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_s
         pbItems = [pasteboard pasteboardItems];
         for (NSPasteboardItem *item in pbItems) {
             NSArray<NSPasteboardType> *types = [item types];
-            for (NSPasteboardType type in types) {
-                if ([type isEqualToString:NSPasteboardTypeString]) {
-                    result = lnv_platform_clip_list_add_(&b, "text/plain;charset=utf-8");
-                    if (result == LNV_OK) result = lnv_platform_clip_list_add_(&b, "text/plain");
-                } else {
-                    const char *typeUtf8 = [type UTF8String];
-                    if (@available(macOS 11.0, *)) {
-                        UTType *ut = [UTType typeWithIdentifier:type];
-                        NSString *mime = (ut != nil) ? [ut preferredMIMEType] : nil;
-                        if (mime != nil) {
-                            const char *mimeUtf8 = [mime UTF8String];
-                            if (mimeUtf8 != NULL) {
-                                result = lnv_platform_clip_list_add_(&b, mimeUtf8);
-                                if (result == LNV_OK && strcmp(mimeUtf8, "text/plain") == 0) {
-                                    result = lnv_platform_clip_list_add_(&b, "text/plain;charset=utf-8");
-                                }
-                            }
-                        }
-                    } else if (typeUtf8 != NULL) {
-                        /* Fallback UTI -> MIME mapping for macOS 10.x (41#18). */
-                        const char *fb = NULL;
-                        if ([type isEqualToString:@"public.html"]) fb = "text/html";
-                        else if ([type isEqualToString:@"public.rtf"]) fb = "text/rtf";
-                        else if ([type isEqualToString:@"public.png"]) fb = "image/png";
-                        else if ([type isEqualToString:@"public.jpeg"]) fb = "image/jpeg";
-                        else if ([type isEqualToString:@"com.microsoft.bmp"]) fb = "image/bmp";
-                        else if ([type isEqualToString:@"public.file-url"]) fb = "text/uri-list";
-                        else if ([type isEqualToString:@"public.utf8-plain-text"]) fb = "text/plain;charset=utf-8";
-                        if (fb != NULL) {
-                            result = lnv_platform_clip_list_add_(&b, fb);
-                            if (result == LNV_OK && strcmp(fb, "text/plain;charset=utf-8") == 0) {
-                                result = lnv_platform_clip_list_add_(&b, "text/plain");
-                            }
-                        }
-                    }
-                    if (result == LNV_OK && typeUtf8 != NULL && strchr(typeUtf8, '/') != NULL) {
-                        result = lnv_platform_clip_list_add_(&b, typeUtf8);
-                    }
-                }
-                if (result != LNV_OK) {
-                    return lnv_platform_fail_(p, result, "lnv_platform_clipboard_list_formats: out of memory");
-                }
-            }
+            result = lnv_cocoa_clip_list_types_(&b, types);
+            if (result != LNV_OK) return lnv_platform_fail_(p, result, "lnv_platform_clipboard_list_formats: out of memory");
         }
         *out_count = b.count;
     }

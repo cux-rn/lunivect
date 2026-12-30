@@ -9,7 +9,7 @@
 
 #if defined(LNV_PLATFORM_HAS_IOS)
 
-#import "ios_parts.h"
+#include "ios_parts.h"
 #include <math.h>
 #include <string.h>
 

@@ -145,7 +145,7 @@ EXTRA_BACKENDS = [
         "out": "backends/lunivect_platform_ios.m",
         "source": "src/platform/backend_ios.m",
         "guard": "defined(LNV_PLATFORM_HAS_IOS)",
-        "desc": "iOS backend (Objective-C, -fno-objc-arc); compile with LNV_PLATFORM_HAS_IOS defined for it, the other iOS files and lunivect.c, and link UIKit, QuartzCore, Foundation",
+        "desc": "iOS backend (Objective-C, -fno-objc-arc); compile with LNV_PLATFORM_HAS_IOS defined for it, the other iOS files, clip_types_apple.m and lunivect.c, and link UIKit, QuartzCore, CoreGraphics, UniformTypeIdentifiers, Foundation",
     },
     {
         "module": "platform",
@@ -160,6 +160,34 @@ EXTRA_BACKENDS = [
         "source": "src/platform/ios_pointer.m",
         "guard": "defined(LNV_PLATFORM_HAS_IOS)",
         "desc": "iPad trackpad, mouse and Pencil hover (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_system.m",
+        "source": "src/platform/ios_system.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS settings, orientation, bars, haptics and addresses (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_clipboard.m",
+        "source": "src/platform/ios_clipboard.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS clipboard (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m and clip_types_apple.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_files.m",
+        "source": "src/platform/ios_files.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS file browser and the files chosen there (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_clip_types_apple.m",
+        "source": "src/platform/clip_types_apple.m",
+        "guard": "defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))",
+        "desc": "Names of clipboard types on macOS and iOS (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_clipboard_cocoa.m or lunivect_platform_ios_clipboard.m",
     },
     {
         "module": "text",
@@ -514,6 +542,7 @@ def generate(profile, out_root, commit):
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
+                  "    backends/lunivect_platform_clip_types_apple.m,\n"
                   "    backends/lunivect_platform_cursor_cocoa.m, backends/lunivect_platform_system_prefs_cocoa.m,\n"
                   "    backends/lunivect_platform_drag_out_cocoa.m and backends/lunivect_platform_app_menu_cocoa.m\n"
                   "    with -fno-objc-arc, and backends/lunivect_platform_hotkeys_macos.c, linking -framework AppKit -framework Carbon\n"

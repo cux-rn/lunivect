@@ -2404,6 +2404,12 @@ typedef struct LnvDragOutEventData {
 
 Outgoing OS drag-and-drop completion payload (RFC-0026 §4.3). @stability experimental
 
+```c
+#define LNV_FILE_DIALOG_FLAG_OPAQUE_URI 0x1u
+```
+
+`paths` are no paths but names that only lnv_platform_file_open_uri and its like can use (iOS, RFC-0025 §7).
+
 #### `LnvFileDialogEventData`
 
 ```c
@@ -2413,6 +2419,7 @@ typedef struct LnvFileDialogEventData {
     uint32_t path_count;
     int32_t filter;               /* index of the filter the user picked; -1 = none/unknown */
     LnvResult result;             /* LNV_OK (also when cancelled), or why the dialog failed */
+    uint32_t flags;               /* LNV_FILE_DIALOG_FLAG_* */
 } LnvFileDialogEventData;
 ```
 

@@ -1,0 +1,139 @@
+/*
+ * Lunivect Platform - the system around the one window of a phone or tablet: see mobile_system.h.
+ * SPDX-License-Identifier: MIT
+ */
+#include "mobile_system.h"
+
+#include <math.h>
+#include <string.h>
+
+void lnv_mobile_settings_init_(LnvMobileSettings_ *s, const LnvAllocator *allocator)
+{
+    memset(s, 0, sizeof(*s));
+    lnv_strbuf_init(&s->locales, allocator);
+}
+
+void lnv_mobile_settings_free_(LnvMobileSettings_ *s)
+{
+    lnv_strbuf_destroy(&s->locales);
+    s->has_locales = s->has_prefs = false;
+}
+
+void lnv_mobile_locales_(LnvPlatform *p, LnvMobileSettings_ *s, LnvStrBuf *now, int64_t ns)
+{
+    const bool other = now->len != s->locales.len || (now->len != 0u && memcmp(now->data, s->locales.data, now->len) != 0);
+    if (s->has_locales && other) {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_LOCALE_CHANGED;
+        ev.timestamp_ns = ns;
+        if (lnv_platform_queue_event_(p, &ev, NULL, 0u) != LNV_OK) return;     /* it hears of it the next time */
+    }
+    if (other) {
+        const LnvStrBuf before = s->locales;
+        s->locales = *now;
+        *now = before;
+    }
+    lnv_strbuf_clear(now);
+    s->has_locales = true;
+}
+
+void lnv_mobile_prefs_(LnvPlatform *p, LnvMobileSettings_ *s, const LnvSystemPrefs *now, int64_t ns)
+{
+    LNV_UNUSED(ns);
+    lnv_system_prefs_emit_if_changed_(p, &s->prefs, &s->has_prefs, now);
+}
+
+uint32_t lnv_mobile_turns_(LnvScreenOrientation wanted, uint32_t allowed, uint32_t now)
+{
+    uint32_t can;
+    switch (wanted) {
+    case LNV_ORIENTATION_PORTRAIT: return allowed & LNV_MOBILE_UP_;
+    case LNV_ORIENTATION_SENSOR_PORTRAIT: return allowed & (LNV_MOBILE_UP_ | LNV_MOBILE_DOWN_);
+    case LNV_ORIENTATION_SENSOR_LANDSCAPE: return allowed & (LNV_MOBILE_LEFT_ | LNV_MOBILE_RIGHT_);
+    case LNV_ORIENTATION_LANDSCAPE:
+        can = allowed & (LNV_MOBILE_LEFT_ | LNV_MOBILE_RIGHT_);
+        if ((can & now) != 0u) return can & now;
+        return (can & LNV_MOBILE_LEFT_) != 0u ? LNV_MOBILE_LEFT_ : can;
+    default: return allowed;
+    }
+}
+
+bool lnv_mobile_url_(const char *url, char *out, size_t cap)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t n = 0u;
+    if (cap == 0u) return false;
+    for (; *url != '\0'; ++url) {
+        const unsigned char c = (unsigned char)*url;
+        const bool plain = c > 0x20u && c < 0x7Fu && strchr("\"<>\\^`{|}", (int)c) == NULL;
+        if (cap - n <= (plain ? 1u : 3u)) return false;
+        if (plain) {
+            out[n++] = (char)c;
+        } else {
+            out[n++] = '%';
+            out[n++] = hex[c >> 4u];
+            out[n++] = hex[c & 15u];
+        }
+    }
+    out[n] = '\0';
+    return true;
+}
+
+float lnv_mobile_font_scale_(float says)
+{
+    if (!(says > 0.0f)) return 1.0f;                        /* NAN, too */
+    if (says < 0.5f) return 0.5f;
+    if (says > 3.0f) return 3.0f;
+    return floorf(says * 100.0f + 0.5f) / 100.0f;
+}
+
+bool lnv_mobile_ending_(const char **rest, LnvStr *out)
+{
+    const char *s = *rest;
+    while (*s != '\0') {
+        const char *end = strchr(s, ';');
+        const char *next = end != NULL ? end + 1 : s + strlen(s);
+        if (end == NULL) end = next;
+        while (s < end && *s == ' ') s += 1;
+        while (end > s && end[-1] == ' ') end -= 1;
+        if (end - s > 2 && s[0] == '*' && s[1] == '.') s += 2;
+        else if (end - s > 1 && s[0] == '.') s += 1;
+        if (end > s) {
+            out->ptr = s;
+            out->len = (size_t)(end - s);
+            *rest = next;
+            return true;
+        }
+        s = next;
+    }
+    *rest = s;
+    return false;
+}
+
+LnvResult lnv_mobile_save_name_(const char *location, const LnvFileDialogFilter *filters, uint32_t count, LnvStrBuf *out)
+{
+    LnvStr name = lnv_file_path_name(lnv_str_from_cstr(location != NULL ? location : ""));
+    LnvStr ending;
+    LnvResult r;
+    uint32_t i;
+    /* The name in "folder/" is "folder", but that is where to save, not what. */
+    if (location != NULL && location[0] != '\0' && (name.len == 0u || name.ptr + name.len != location + strlen(location))) name.len = 0u;
+    if (lnv_str_eq(name, lnv_str_from_cstr(".")) || lnv_str_eq(name, lnv_str_from_cstr(".."))) name.len = 0u;
+    r = name.len != 0u ? lnv_strbuf_append(out, name) : lnv_strbuf_append_cstr(out, "untitled");
+    if (name.len != 0u && lnv_file_path_extension(name).len != 0u) return r;
+    for (i = 0; i < count && r == LNV_OK; ++i) {
+        const char *rest = filters[i].pattern;
+        if (lnv_mobile_ending_(&rest, &ending) && !lnv_str_eq(ending, lnv_str_from_cstr("*"))) {
+            r = lnv_strbuf_append_char(out, '.');
+            return r == LNV_OK ? lnv_strbuf_append(out, ending) : r;
+        }
+    }
+    return r;
+}
+
+bool lnv_mobile_dark_(LnvColor8 color)
+{
+    const uint32_t luma = 2126u * color.r + 7152u * color.g + 722u * color.b;      /* of 10000 * 255 */
+    return luma < 10000u * 128u;
+}

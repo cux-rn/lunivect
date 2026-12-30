@@ -291,6 +291,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         if(APPLE)
             list(APPEND _amal_full_backends
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
+                "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
                 "${_amal_full}/backends/lunivect_platform_cursor_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
@@ -300,7 +301,9 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     endif()
     if(IOS)
         list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_ios.m"
-            "${_amal_full}/backends/lunivect_platform_ios_keyboard.m" "${_amal_full}/backends/lunivect_platform_ios_pointer.m")
+            "${_amal_full}/backends/lunivect_platform_ios_keyboard.m" "${_amal_full}/backends/lunivect_platform_ios_pointer.m"
+            "${_amal_full}/backends/lunivect_platform_ios_system.m" "${_amal_full}/backends/lunivect_platform_ios_clipboard.m"
+            "${_amal_full}/backends/lunivect_platform_ios_files.m" "${_amal_full}/backends/lunivect_platform_clip_types_apple.m")
     endif()
     if(WIN32)
         list(APPEND _amal_full_backends
@@ -352,7 +355,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         target_link_libraries(lnv_amal_full PUBLIC d3d11 dxgi dxguid dwrite comctl32 dwmapi gdi32 ole32 oleaut32 uuid)
     elseif(IOS)
         target_link_libraries(lnv_amal_full PUBLIC
-            "-framework UIKit" "-framework AVFoundation"
+            "-framework UIKit" "-framework AVFoundation" "-framework UniformTypeIdentifiers"
             "-framework Metal" "-framework QuartzCore" "-framework Foundation"
             "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     elseif(APPLE)

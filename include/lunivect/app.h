@@ -78,7 +78,7 @@ typedef struct LnvAppCallbacks {
 
 /**
  * App-level automatic system preference flags (RFC-0026 §6.2).
- * High contrast and reduced motion default ON (opt out with NO_AUTO_*).
+ * High contrast, reduced motion and the size of text (where the system has one) default ON (opt out with NO_AUTO_*).
  * Accent color and RTL mirroring are opt-in so existing apps and Goldens never change unexpectedly.
  * @stability experimental
  */
@@ -87,6 +87,7 @@ typedef uint32_t LnvAppPrefsFlags;
 #define LNV_APP_PREFS_NO_AUTO_REDUCED_MOTION 0x2u
 #define LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT   0x4u
 #define LNV_APP_PREFS_FOLLOW_SYSTEM_RTL      0x8u
+#define LNV_APP_PREFS_NO_AUTO_FONT_SCALE     0x10u     /* Android and iOS: text stays as large as the application has it */
 
 typedef struct LnvAppDesc {
     uint32_t size;                      /* = sizeof(LnvAppDesc) */

@@ -12,7 +12,7 @@
 
 #if defined(LNV_PLATFORM_HAS_IOS)
 
-#import "ios_parts.h"
+#include "ios_parts.h"
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <math.h>
@@ -164,6 +164,11 @@ LnvPlatformWindow *lnv_ios_window_(LnvPlatform **out_platform)
     return g_lnv_ios_.platform != NULL ? g_lnv_ios_.shell.window : NULL;
 }
 
+UIViewController *lnv_ios_controller_(void)
+{
+    return g_lnv_ios_.controller;
+}
+
 int64_t lnv_ios_last_touch_(void)
 {
     return g_lnv_ios_.last_touch_ns;
@@ -182,6 +187,7 @@ static void lnv_ios_here_again_(void)
     lnv_mobile_foreground_(s->platform, &s->shell, lnv_time_now_ns());
     lnv_ios_layout_();
     lnv_ios_insets_(false);
+    lnv_ios_settings_();                           /* the user may come from the system's own */
 }
 
 @implementation LnvIosTicker_
@@ -387,6 +393,10 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
     [v release];
 }
 - (BOOL)canBecomeFirstResponder { return YES; }                    /* for the keys, while no text is edited */
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return lnv_ios_orientations_(); }
+- (BOOL)prefersStatusBarHidden { return lnv_ios_fullscreen_(); }
+- (BOOL)prefersHomeIndicatorAutoHidden { return lnv_ios_fullscreen_(); }
+- (UIStatusBarStyle)preferredStatusBarStyle { return lnv_ios_bar_style_(); }
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
@@ -535,6 +545,9 @@ LnvResult lnv_ios_run_(int argc, char **argv, const LnvIosLoop_ *loop)
 static void lnv_ios_destroy(LnvPlatform *p)
 {
     LNV_UNUSED(p);
+    lnv_ios_files_close_();
+    lnv_ios_files_end_();
+    lnv_ios_system_end_();
     g_lnv_ios_.platform = NULL;
     p->be_state = NULL;
 }
@@ -544,11 +557,11 @@ static void lnv_ios_caps(const LnvPlatform *p, LnvPlatformCaps *out)
     LNV_UNUSED(p);
     out->event_time = LNV_EVENT_TIME_OS;
     out->windows = true;
-    out->clipboard = false;
-    out->file_dialogs = false;
+    out->clipboard = true;
+    out->file_dialogs = true;
     out->cursors = false;
     out->text_input = true;
-    out->fullscreen = false;
+    out->fullscreen = true;
 }
 
 static void lnv_ios_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
@@ -557,6 +570,11 @@ static void lnv_ios_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->multi_window = false;
     out->window_insets = true;
     out->system_locale = true;
+    out->system_prefs = true;
+    out->clipboard_mime = true;
+    out->orientation = true;
+    out->haptics = lnv_ios_can_haptics_();
+    out->window_background = true;
 }
 
 static void lnv_ios_pump(LnvPlatform *p, int64_t timeout_ns)
@@ -695,17 +713,6 @@ static int64_t lnv_ios_now_ns(const LnvPlatform *p)
     return lnv_time_now_ns();
 }
 
-static LnvResult lnv_ios_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
-{
-    LnvResult r;
-    @autoreleasepool {
-        NSString *all = [[NSLocale preferredLanguages] componentsJoinedByString:@","];
-        const char *utf8 = all.UTF8String;
-        r = lnv_locale_from_bcp47_csv_(utf8 != NULL ? utf8 : "", out_nul_separated, out_count, false);
-    }
-    return r == LNV_OK ? r : lnv_platform_fail_(p, r, "lnv_platform_preferred_locales: out of memory");
-}
-
 static LnvResult lnv_ios_window_get_insets(const LnvPlatform *p, const LnvPlatformWindow *w, LnvWindowInsets *out_insets)
 {
     LNV_UNUSED(p);
@@ -713,7 +720,7 @@ static LnvResult lnv_ios_window_get_insets(const LnvPlatform *p, const LnvPlatfo
     return LNV_OK;
 }
 
-/* What is not here yet stays NULL, and is LNV_ERR_UNSUPPORTED: clipboard, files, haptics, orientation, preferences. */
+/* What an iPhone does not have stays NULL, and is LNV_ERR_UNSUPPORTED (RFC-0025 §9). */
 static const LnvPlatformBackendIface k_lnv_ios_be_ = {
     .name = "ios",
     .destroy = lnv_ios_destroy,
@@ -738,6 +745,24 @@ static const LnvPlatformBackendIface k_lnv_ios_be_ = {
     .window_get_insets = lnv_ios_window_get_insets,
     .window_set_text_input = lnv_ios_window_set_text_input,
     .window_set_text_input_ex = lnv_ios_window_set_text_input_ex,
+    .window_set_fullscreen = lnv_ios_window_set_fullscreen,
+    .window_set_background = lnv_ios_window_set_background,
+    .window_set_preferred_orientation = lnv_ios_window_set_preferred_orientation,
+    .window_trigger_haptic = lnv_ios_window_trigger_haptic,
+    .open_url = lnv_ios_open_url,
+    .clipboard_set_text = lnv_ios_clipboard_set_text,
+    .clipboard_get_text = lnv_ios_clipboard_get_text,
+    .clipboard_set_data = lnv_ios_clipboard_set_data,
+    .clipboard_get_data = lnv_ios_clipboard_get_data,
+    .clipboard_has_format = lnv_ios_clipboard_has_format,
+    .clipboard_list_formats = lnv_ios_clipboard_list_formats,
+    .clipboard_clear = lnv_ios_clipboard_clear,
+    .show_file_dialog = lnv_ios_show_file_dialog,
+    .file_open = lnv_ios_file_open,
+    .file_name = lnv_ios_file_name,
+    .file_token = lnv_ios_file_token,
+    .set_keep_awake = lnv_ios_set_keep_awake,
+    .system_prefs = lnv_ios_system_prefs,
 };
 
 LnvResult lnv_platform_ios_init_(LnvPlatform *p)
@@ -751,6 +776,7 @@ LnvResult lnv_platform_ios_init_(LnvPlatform *p)
     p->be = &k_lnv_ios_be_;
     p->be_state = &g_lnv_ios_;
     g_lnv_ios_.platform = p;
+    lnv_ios_system_begin_(p);
     lnv_mobile_theme_(p, &g_lnv_ios_.shell, lnv_ios_theme_(g_lnv_ios_.view.traitCollection), lnv_time_now_ns());
     return LNV_OK;
 }

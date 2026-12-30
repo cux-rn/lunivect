@@ -15,6 +15,7 @@
  */
 #include "folders_internal.h"
 #include "mobile_input.h"
+#include "mobile_system.h"
 #include "mobile_window.h"
 #include "platform_internal.h"
 #include "lunivect/platform_android.h"
@@ -421,10 +422,7 @@ typedef struct LnvAndroidState_ {
     uint32_t ime_last_action;
     uint32_t ime_last_opts;
     int64_t action_ns;                 /* see lnv_mobile_action_again_ */
-    LnvSystemPrefs last_prefs;
-    bool has_last_prefs;
-    LnvStrBuf last_locales;
-    bool has_last_locales;
+    LnvMobileSettings_ settings;
     jclass back_helper_cls;         /* global ref resolved via Activity.getClassLoader() */
     jmethodID back_set_intercept;
     jmethodID back_move_to_back;
@@ -1516,7 +1514,7 @@ static void lnv_and_destroy(LnvPlatform *p)
         pthread_cond_broadcast(&st->bridge->ack_cond);
         pthread_mutex_unlock(&st->bridge->mu);
     }
-    lnv_strbuf_destroy(&st->last_locales);
+    lnv_mobile_settings_free_(&st->settings);
     lnv_free(p->allocator, st, sizeof(LnvAndroidState_), LNV_ALIGNOF(LnvAndroidState_));
     p->be_state = NULL;
 }
@@ -2102,47 +2100,16 @@ static LnvSystemTheme lnv_and_system_theme(LnvPlatform *p)
 
 static void lnv_and_refresh_locale_and_prefs_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns)
 {
-    LnvStrBuf cur_loc;
-    uint32_t loc_count = 0u;
-    LnvSystemPrefs cur_prefs;
+    LnvStrBuf names;
+    uint32_t count = 0u;
+    LnvSystemPrefs prefs = lnv_system_prefs_default();
     if (p == NULL || st == NULL) return;
-
-    lnv_strbuf_init(&cur_loc, p->allocator);
-    if (lnv_and_preferred_locales(p, &cur_loc, &loc_count) == LNV_OK) {
-        bool loc_changed = false;
-        if (st->has_last_locales) {
-            if (cur_loc.len != st->last_locales.len ||
-                (cur_loc.len > 0u && memcmp(cur_loc.data, st->last_locales.data, cur_loc.len) != 0)) {
-                loc_changed = true;
-            }
-        }
-        lnv_strbuf_destroy(&st->last_locales);
-        st->last_locales = cur_loc;
-        memset(&cur_loc, 0, sizeof(cur_loc));
-        if (loc_changed) {
-            LnvEvent ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.type = LNV_EVENT_LOCALE_CHANGED;
-            ev.window_id = 0u;
-            ev.timestamp_ns = ts_ns;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-        }
-        st->has_last_locales = true;
-    } else {
-        lnv_strbuf_destroy(&cur_loc);
-    }
-
-    cur_prefs = lnv_system_prefs_default();
-    if (lnv_and_system_prefs(p, &cur_prefs) == LNV_OK) {
-        if (st->has_last_prefs && cur_prefs.theme != st->last_prefs.theme) {
-            LnvEvent ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.type = LNV_EVENT_THEME_CHANGED;
-            ev.window_id = 0u;
-            ev.timestamp_ns = ts_ns;
-            (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
-        }
-        lnv_system_prefs_emit_if_changed_(p, &st->last_prefs, &st->has_last_prefs, &cur_prefs);
+    lnv_strbuf_init(&names, p->allocator);
+    if (lnv_and_preferred_locales(p, &names, &count) == LNV_OK) lnv_mobile_locales_(p, &st->settings, &names, ts_ns);
+    lnv_strbuf_destroy(&names);
+    if (lnv_and_system_prefs(p, &prefs) == LNV_OK) {
+        lnv_mobile_theme_(p, &st->shell, prefs.theme, ts_ns);
+        lnv_mobile_prefs_(p, &st->settings, &prefs, ts_ns);
     }
 }
 
@@ -2229,7 +2196,10 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL,                        /* window_set_background */
     NULL,                        /* window_set_material */
     NULL,                        /* window_display_color */
-    NULL                         /* window_request_headroom */
+    NULL,                        /* window_request_headroom */
+    NULL,                        /* file_open: content: URIs later */
+    NULL,                        /* file_name */
+    NULL                         /* file_token */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2271,7 +2241,7 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
 
     p->be = &k_lnv_android_be_;
     p->be_state = st;
-    lnv_strbuf_init(&st->last_locales, p->allocator);
+    lnv_mobile_settings_init_(&st->settings, p->allocator);
     lnv_and_refresh_locale_and_prefs_(p, st, lnv_time_now_ns());
     return LNV_OK;
 }

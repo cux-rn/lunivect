@@ -100,6 +100,18 @@ typedef struct LnvAppMenuMirror_ {
  * queue and the window list; backends translate. Optional members may be NULL: the public
  * function then returns LNV_ERR_UNSUPPORTED.
  */
+/* What a backend opens (platform_file.c). `close` (may be NULL) gets `state` when the file is closed, before the descriptor is; `good`:
+ * something was written, and all of it. It may not touch the platform, which can be gone. */
+typedef struct LnvFilePart_ {
+#if defined(_WIN32)
+    void *handle;
+#else
+    int fd;
+#endif
+    LnvResult (*close)(void *state, bool good);
+    void *state;
+} LnvFilePart_;
+
 typedef struct LnvPlatformBackendIface {
     const char *name;
     void (*destroy)(LnvPlatform *p);
@@ -205,6 +217,10 @@ typedef struct LnvPlatformBackendIface {
      * own way in window_color.c, so that a program that does not ask does not link the code. */
     void (*window_display_color)(LnvPlatform *p, LnvPlatformWindow *w, bool all, LnvWindowDisplayColor *out);
     LnvResult (*window_request_headroom)(LnvPlatform *p, LnvPlatformWindow *w, bool wanted);
+    /* Optional additions (RFC-0025 §7), from any thread. NULL: what the user chooses is a path. */
+    LnvResult (*file_open)(LnvPlatform *p, const char *uri, uint32_t flags, LnvFilePart_ *out);
+    LnvResult (*file_name)(LnvPlatform *p, const char *uri, LnvStrBuf *out);
+    LnvResult (*file_token)(LnvPlatform *p, const char *uri, uint32_t flags, LnvStrBuf *out);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -345,6 +361,8 @@ struct LnvPlatform {
     LnvVec delivered;                  /* char: strings of the event returned last */
     LnvVec delivered_ptrs;             /* const char *: path array of a delivered dialog event */
     /* wake (host backend; SDL uses an SDL event) */
+    struct LnvFileCount_ *files;       /* how many are open; guarded by wake_mutex until it is there (platform_file.c) */
+    void (*files_end)(LnvPlatform *p);
     LnvMutex wake_mutex;
     LnvCondVar wake_cond;
     bool wake_flag;                    /* guarded by wake_mutex */
@@ -552,6 +570,11 @@ bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MA
 bool lnv_platform_mime_is_plain_utf8_(const char *canon);
 void *lnv_platform_clip_alloc_(LnvPlatform *p, size_t size, size_t align);
 LnvResult lnv_platform_clip_track_(LnvPlatform *p, void *ptr, size_t size, size_t align);
+/* A BMP with straight alpha: LNV_BMP_HEADER_ bytes and four for each pixel. The size has been checked. */
+#define LNV_BMP_HEADER_ 138u
+void lnv_bmp_write_(uint8_t *bmp, uint32_t width, uint32_t height, const uint8_t *rgba8);
+/* `out->rgba8` is for lnv_platform_clipboard_free. */
+LnvResult lnv_bmp_decode_(LnvPlatform *p, const uint8_t *bmp, size_t bmp_size, LnvClipboardImage *out_image, const char *fn);
 void lnv_platform_clip_list_init_(LnvClipListBuilder_ *b, LnvStrBuf *out);
 LnvResult lnv_platform_clip_list_add_(LnvClipListBuilder_ *b, const char *mime);
 /* Host callback re-entrancy guards (covers all LnvPlatformHostServices callbacks; KI-182 / KI-404). */
@@ -800,14 +823,17 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
 #if defined(LNV_PLATFORM_HAS_IOS)
 LnvResult lnv_platform_ios_init_(LnvPlatform *p);
 #endif
+#if defined(__APPLE__) && defined(__OBJC__)
+/* src/platform/clip_types_apple.m, for macOS and iOS: the name of a type there; nil: there is none. */
+#  import <Foundation/Foundation.h>
+NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_plain_text_uti);
+/* The other way round, for a list of the types of one item. */
+LnvResult lnv_cocoa_clip_list_types_(LnvClipListBuilder_ *b, NSArray<NSString *> *types);
+#endif
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
 #  if defined(__APPLE__)
 /* Native Cocoa clipboard (src/platform/clipboard_cocoa.m; immediate NSPasteboardItem write & shared UTI read; KI-404). */
-#    if defined(__OBJC__)
-#      import <Foundation/Foundation.h>
-NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_plain_text_uti);
-#    endif
 LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count);
 LnvResult lnv_cocoa_clipboard_get_data_(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size,
                                         bool *out_found);

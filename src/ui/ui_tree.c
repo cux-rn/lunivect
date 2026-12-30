@@ -630,6 +630,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui = (LnvUi *)lnv_alloc(alloc, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
     if (ui == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(ui, 0, sizeof(*ui));
+    ui->font_scale = 1.0f;
     ui->self_mut = ui;
     ui->ctx = ctx;
     ui->alloc = alloc;
@@ -668,6 +669,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_floating_window_title)) {
             ui->host.set_floating_window_title = d.host->set_floating_window_title;
         }
+        if (LNV_DESC_HAS(d.host, LnvUiHostServices, has_clipboard_text)) ui->host.has_clipboard_text = d.host->has_clipboard_text;
         ui->has_host = true;
     }
     ui->safe_insets = lnv_ui_safe_insets_default();

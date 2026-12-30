@@ -535,7 +535,8 @@ LnvResult lnv_te_ctx_menu_open_(LnvUi *ui, LnvNode owner, LnvTeContextMenu_ *men
     LnvPopupDesc pd;
     LnvResult r;
     uint32_t i;
-    bool has_clip = ui->has_host && ui->host.get_clipboard_text != NULL;
+    bool has_clip = ui->has_host && ui->host.get_clipboard_text != NULL &&
+                    (read_only || ui->host.has_clipboard_text == NULL || ui->host.has_clipboard_text(ui->host.user));
     const LnvUiNode_ *on = lnv_ui_get_node_(ui, owner);
 
     if (ui == NULL || menu == NULL || fn == NULL) return LNV_ERR_INVALID_ARGUMENT;

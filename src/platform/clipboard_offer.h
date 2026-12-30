@@ -66,7 +66,7 @@ struct LnvClipReads_ {
     uint32_t count;
     uint64_t next_id;
     bool closing;
-    struct LnvW32ClipReader_ *reader;   /* Windows: shared with the thread that reads */
+    struct LnvClipReader_ *reader;      /* where another thread reads: shared with it */
 };
 
 /* Takes the read out of the list and calls its function. */
@@ -77,10 +77,18 @@ LnvResult lnv_win32_clip_offer_put_(LnvPlatform *p, LnvClipOffer_ *o, const char
 /* Makes the rest, and tries this often, each 5 ms, to open the clipboard. */
 LnvResult lnv_win32_clip_offer_flush_(LnvPlatform *p, uint32_t tries, const char *fn);
 
-LnvResult lnv_win32_clip_read_start_(LnvPlatform *p, LnvClipReads_ *reads, const LnvClipRead_ *read);
-void lnv_win32_clip_read_forget_(LnvClipReads_ *reads, uint64_t id);
-void lnv_win32_clip_reads_take_(LnvPlatform *p, LnvClipReads_ *reads);
-void lnv_win32_clip_reads_end_(LnvClipReads_ *reads);
+#endif
+
+#if defined(_WIN32) || defined(LNV_PLATFORM_HAS_IOS)
+/* Reading on another thread, where the system can: Windows (clipboard_offer_win32.c) and iOS (ios_clipboard.m). */
+#define LNV_CLIP_ASIDE_ 1
+LnvResult lnv_clip_aside_start_(LnvPlatform *p, LnvClipReads_ *reads, const LnvClipRead_ *read);
+void lnv_clip_aside_forget_(LnvClipReads_ *reads, uint64_t id);
+/* lnv_clip_read_done_ for each that is through. */
+void lnv_clip_aside_take_(LnvPlatform *p, LnvClipReads_ *reads);
+void lnv_clip_aside_end_(LnvClipReads_ *reads);
+/* The first type on the clipboard that fits to "image/" + "*". */
+bool lnv_clip_first_of_(LnvPlatform *p, const char *want, char type[LNV_CLIPBOARD_MAX_MIME_LEN + 1u]);
 #endif
 
 LNV_EXTERN_C_END

@@ -11,9 +11,13 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 - iOS (`T7-IOS-01`, RFC-0025, experimental; runs in the simulator, not tried on a device):
   - Added `lnv_ios_main` in `lunivect/platform_ios.h`, and the backend behind it: a window with a `CAMetalLayer`, touches with all the points that the display has skipped, safe area, rotation, split view, back and foreground, memory warnings. Nothing is drawn while nothing changes. `docs/guides/08-ios.md` shows a whole program.
-  - Not there yet: typing, clipboard, files, haptics, sound sessions, VoiceOver. These functions return `LNV_ERR_UNSUPPORTED`.
+  - Typing: the soft keyboard with every input method (pinyin, kana, Korean, dictation, emoji), the space bar as a trackpad, hardware keys with repeat, and what the keyboard covers, in step with its animation. Trackpad, mouse and Pencil on an iPad: hover, scroll, pinch, right button, pressure.
+  - Not there yet: clipboard, files, haptics, sound sessions, VoiceOver. These functions return `LNV_ERR_UNSUPPORTED`.
   - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
 - Fixed: on iOS and on macOS 15 and later Chinese text was invisible with the system's font, and on iOS emoji were, too: their outlines and pictures are in formats of Apple's own. Core Text reads them now (KI-2260). The files of the system's fonts are mapped there instead of read into memory.
+- Added to `TextField`: `keyboard` (text, email, url, number, decimal, search), `enterKey` (default, done, next, search, send, go) and `autocorrect`; to `TextArea`: `autocorrect`. They are for the soft keyboards of Android and iOS. With `enterKey = "next"` the Enter key also goes to the next control, on every system, and with `"done"` it puts the soft keyboard away, unless `onSubmit` sets `handled`.
+- Fixed: showing or hiding the password of a `TextField` that has the focus left the soft keyboard with the old kind of text.
+- Fixed on Android (KI-2263): the action key of an input method ("search", "next", and Enter in a field of one line) did nothing.
 - Fixed on Android (KI-2261): in a password with letters outside of ASCII the caret went to the wrong place, and a control of your own that uses `lnv_platform_window_set_text_input` never got the words that the keyboard finished without changing them.
 - Android: `LnvPlatformCapsEx.system_prefs` is true, as `lnv_platform_system_prefs` has worked there all along.
 - Android: `LnvDisplayInfo.usable_bounds` leaves out the safe area, as documented, and a window that is created while the application has the focus gets `LNV_EVENT_WINDOW_FOCUS_GAINED`.

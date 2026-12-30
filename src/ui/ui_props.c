@@ -262,7 +262,7 @@ void lnv_uiprop_node_init_(LnvUi *ui, LnvUiNode_ *n)
     n->layout_cache.text_ext = LNV_UI_TEXT_EXT_NONE;
 
     n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
-    n->inherit_cache.font_size = 14.0f;
+    n->inherit_cache.font_size = 14.0f * ui->font_scale;
     n->inherit_cache.font_family_str = 0u;
     n->inherit_cache.lang_str = 0u;
     n->inherit_cache.font_weight = 400;
@@ -550,9 +550,9 @@ void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ 
         else n->inherit_cache.foreground = lnv_color8(26u, 29u, 33u, 255u);
 
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_SIZE, has_any_override, has_cls_def);
-        if (sv != NULL && sv->type == LNV_VALUE_FLOAT) n->inherit_cache.font_size = sv->u.f;
+        if (sv != NULL && sv->type == LNV_VALUE_FLOAT) n->inherit_cache.font_size = sv->u.f * ui->font_scale;
         else if (parent != NULL) n->inherit_cache.font_size = parent->inherit_cache.font_size;
-        else n->inherit_cache.font_size = 14.0f;
+        else n->inherit_cache.font_size = 14.0f * ui->font_scale;
 
         sv = lnv_uiprop_find_with_class_default_(ui, n, LNV_PROP_FONT_WEIGHT, has_any_override, has_cls_def);
         if (sv != NULL && sv->type == LNV_VALUE_INT32) n->inherit_cache.font_weight = (int16_t)sv->u.i;
@@ -741,7 +741,7 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
         break;
     case LNV_PROP_FONT_SIZE:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);
-        n->inherit_cache.font_size = v.u.f;
+        n->inherit_cache.font_size = v.u.f * ui->font_scale;
         break;
     case LNV_PROP_FONT_WEIGHT:
         (void)lnv_uiprop_eval_(ui, n, prop, &v);

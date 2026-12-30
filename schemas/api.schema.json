@@ -1419,6 +1419,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_APP_PREFS_NO_AUTO_FONT_SCALE",
+          "header": "lunivect/app.h",
+          "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_FRAME_STATS_LIVE_RESIZE",
           "header": "lunivect/app.h",
           "value": "0x1u",
@@ -6657,6 +6663,12 @@
           "header": "lunivect/core/event.h",
           "value": "0x4u",
           "stability": "experimental"
+        },
+        {
+          "name": "LNV_FILE_DIALOG_FLAG_OPAQUE_URI",
+          "header": "lunivect/core/event.h",
+          "value": "0x1u",
+          "stability": "stable"
         },
         {
           "name": "LNV_MEM_PRESSURE_MODERATE",
@@ -15061,6 +15073,54 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_file_open_uri",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_display_name",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_display_name(LnvPlatform *platform, const char *uri_utf8, LnvStrBuf *out_name);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_persist_uri",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_persist_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvStrBuf *out_token);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_read",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_read(LnvPlatformFile *file, void *buf, size_t size, size_t *out_read);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_write",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_write(LnvPlatformFile *file, const void *buf, size_t size, size_t *out_written);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_seek",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_seek(LnvPlatformFile *file, int64_t offset, LnvSeekOrigin origin, uint64_t *out_pos);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_size",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_size(LnvPlatformFile *file, uint64_t *out_size);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_file_close",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_tray_create",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc, LnvPlatformTray **out_tray);",
@@ -15522,6 +15582,16 @@
           "name": "LnvFileDialogDesc",
           "header": "lunivect/platform.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvPlatformFile",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSeekOrigin",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvPlatformTray",
@@ -16015,6 +16085,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_SYS_PREF_FONT_SCALE_KNOWN",
+          "header": "lunivect/platform.h",
+          "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_EVENT_TIME_RECEIVED",
           "header": "lunivect/platform.h",
           "value": "0u",
@@ -16283,6 +16359,48 @@
           "header": "lunivect/platform.h",
           "value": "2u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_PLATFORM_FILE_READ",
+          "header": "lunivect/platform.h",
+          "value": "0x1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_FILE_WRITE",
+          "header": "lunivect/platform.h",
+          "value": "0x2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_FILE_TRUNCATE",
+          "header": "lunivect/platform.h",
+          "value": "0x4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEEK_SET",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEEK_CUR",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SEEK_END",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_MAX_URI_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "8192u",
+          "stability": "experimental"
         },
         {
           "name": "LNV_TRAY_ITEM_BUTTON",
@@ -20508,6 +20626,18 @@
           "name": "lnv_ui_reduced_transparency",
           "header": "lunivect/ui.h",
           "signature": "LNV_API bool lnv_ui_reduced_transparency(const LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_set_font_scale",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_font_scale",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API float lnv_ui_font_scale(const LnvUi *ui);",
           "stability": "experimental"
         },
         {
