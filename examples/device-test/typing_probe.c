@@ -10,7 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PROBE_LONG_MS 4000               /* to agree in */
+#define PROBE_LONG_MS 4000               /* to agree in, */
+#define PROBE_LOOKS 60u                  /* and that often at least: a machine that others use too stands still for many seconds now and then */
 #define PROBE_ROUNDS 40u
 #define PROBE_RANDOM 1500u
 #define PROBE_BATCH 100u
@@ -19,6 +20,7 @@ typedef struct Probe {
     uint32_t phase, step;
     uint32_t field;
     uint32_t calm;                       /* frames in which they agreed */
+    uint32_t looks;                      /* frames altogether */
     int64_t since_ns, rest_until_ns;
     bool waiting;                        /* for them to agree */
     bool mirror;                         /* false: the keyboard has something else on purpose */
@@ -110,7 +112,7 @@ static void check(const char *name, const char *want, bool mirror)
     g_probe.any = want == NULL || lnv_strbuf_append_cstr(&g_probe.want, want) != LNV_OK;
     g_probe.mirror = mirror;
     g_probe.waiting = true;
-    g_probe.calm = 0u;
+    g_probe.calm = g_probe.looks = 0u;
     g_probe.since_ns = lnv_time_now_ns();
     (void)snprintf(g_probe.name, sizeof(g_probe.name), "%s", name);
 }
@@ -391,7 +393,8 @@ bool dt_probe_frame(DtPages *p, void (*expect)(bool good, const char *what))
     if (now < q->rest_until_ns) return true;
     if (q->waiting) {
         q->calm = agree(p) ? q->calm + 1u : 0u;
-        if (q->calm < 3u && now - q->since_ns < PROBE_LONG_MS * LNV_NS_PER_MS) return true;
+        q->looks += 1u;
+        if (q->calm < 3u && (q->looks < PROBE_LOOKS || now - q->since_ns < PROBE_LONG_MS * LNV_NS_PER_MS)) return true;
         expect(q->calm >= 3u, q->name);
         q->waiting = false;
     }
