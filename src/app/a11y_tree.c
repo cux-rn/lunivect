@@ -709,6 +709,24 @@ bool lnv_a11y_news_edited_(LnvA11yTree_ *t, int64_t now_ns, bool typing, uint32_
     return true;
 }
 
+void lnv_a11y_note_(LnvA11yNotes_ *n, uint32_t number, LnvSemanticEventKind kind, uint32_t focused, uint32_t cursor)
+{
+    uint32_t k;
+    for (k = 0u; k < n->count; ++k) {
+        if (n->at[k].number == number && n->at[k].kind == kind) return;
+    }
+    if (k == LNV_A11Y_NOTES_) {
+        if (number != focused && number != cursor) return;
+        while (k != 0u && (n->at[k - 1u].number == focused || n->at[k - 1u].number == cursor)) --k;
+        if (k == 0u) return;
+        k -= 1u;
+    } else {
+        n->count += 1u;
+    }
+    n->at[k].number = number;
+    n->at[k].kind = kind;
+}
+
 /* ==== The cursor ============================================================================== */
 
 /* The last row that is seen, or the first one, and there are more behind it: a page further, but so that this row stays. */

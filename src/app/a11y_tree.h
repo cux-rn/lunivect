@@ -133,23 +133,7 @@ typedef struct LnvA11yNotes_ {
     uint32_t count;
 } LnvA11yNotes_;
 
-static inline void lnv_a11y_note_(LnvA11yNotes_ *n, uint32_t number, LnvSemanticEventKind kind, uint32_t focused, uint32_t cursor)
-{
-    uint32_t k;
-    for (k = 0u; k < n->count; ++k) {
-        if (n->at[k].number == number && n->at[k].kind == kind) return;
-    }
-    if (k == LNV_A11Y_NOTES_) {
-        if (number != focused && number != cursor) return;
-        while (k != 0u && (n->at[k - 1u].number == focused || n->at[k - 1u].number == cursor)) --k;
-        if (k == 0u) return;
-        k -= 1u;
-    } else {
-        n->count += 1u;
-    }
-    n->at[k].number = number;
-    n->at[k].kind = kind;
-}
+void lnv_a11y_note_(LnvA11yNotes_ *n, uint32_t number, LnvSemanticEventKind kind, uint32_t focused, uint32_t cursor);
 
 LNV_EXTERN_C_END
 
