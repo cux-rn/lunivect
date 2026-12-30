@@ -2165,6 +2165,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_AUDIO_SWITCHED_ONLY",
+          "header": "lunivect/audio.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_AUDIO_SWITCHED_GOES_ON",
+          "header": "lunivect/audio.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_AUDIO_FADE_EQUAL_POWER",
           "header": "lunivect/audio.h",
           "value": "0u",

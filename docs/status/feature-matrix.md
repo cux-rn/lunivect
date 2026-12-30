@@ -248,4 +248,5 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_sdl_window_raise` | `lnv_platform_window_raise` 内部：Linux 上传入非空 `activation_token` 时（`xdg_activation_v1` / X11 `DESKTOP_STARTUP_ID` 尚未实现，见 `KI-1096`） | 5 |
 | `lnv_platform_start_drag` | `LnvDragDesc.offer` 或 `.session` 有值，而后端不是 Windows 的（X11、Wayland、macOS、宿主后端；RFC-0040 第 6～8 个 PR） | 5 |
 | `lnv_and_window_raise` | `lnv_platform_window_raise` 内部：Android 后端尚未实现前台拉起（见 `KI-1098`） | 7 |
+| `lnv_and_set_audio_session` | `lnv_platform_set_audio_session` 内部：Android 后端的音频焦点和拔耳机（`ACTION_AUDIO_BECOMING_NOISY`）尚未实现（RFC-0025 §8.5.2） | 7 |
 | `lnv_and_set_keep_awake` | `lnv_platform_set_keep_awake` 内部：Android 后端 `FLAG_KEEP_SCREEN_ON` / `WakeLock` 尚未实现（见 `KI-1098`） | 7 |

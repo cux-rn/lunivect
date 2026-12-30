@@ -21,6 +21,7 @@ typedef struct Bed_ {
     LnvAudioOutput *out;
     LnvAudioStream  s;
     uint32_t        lost, back, ended;
+    uint32_t        goes_on;       /* so many of `back` said that something plays again */
     bool            close_when_lost;
 } Bed;
 
@@ -31,7 +32,10 @@ static void bed_event_(LnvAudioOutput *out, const LnvAudioEvent *ev, void *user)
         b->lost += 1u;
         if (b->close_when_lost) lnv_audio_output_close(out);
     }
-    if (ev->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED) b->back += 1u;
+    if (ev->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED) {
+        b->back += 1u;
+        if (ev->value == LNV_AUDIO_SWITCHED_GOES_ON) b->goes_on += 1u;
+    }
     if (ev->kind == LNV_AUDIO_EVENT_STREAM_ENDED) b->ended += 1u;
 }
 
@@ -201,6 +205,7 @@ static void test_a_call(void)
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_U64(b.out->offline_starts, 2u);
     LNV_CHECK_EQ_U64(b.back, 1u);
+    LNV_CHECK_EQ_U64(b.goes_on, 1u);
     LNV_CHECK(bed_run_(&b, 3u) > 0.2f);
     LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PLAYING);
     LNV_CHECK(bed_at_(&b, b.s).content_ns >= at && bed_at_(&b, b.s).content_ns <= at + 60 * LNV_NS_PER_MS);      /* not a minute later */
@@ -234,6 +239,7 @@ static void test_a_call_leaves_the_paused(void)
     bed_wait_(&b, LNV_NS_PER_SEC);
     LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
     LNV_CHECK_EQ_U64(b.out->offline_starts, 2u);   /* and the device is left alone */
+    LNV_CHECK_EQ_U64((uint64_t)(b.back * 10u + b.goes_on), 21u);
     bed_close_(&b);
 }
 
@@ -253,6 +259,7 @@ static void test_a_call_between_two_looks(void)
     lnv_audio_session_given_(&b.eng->session, false);
     bed_wait_(&b, 0);
     LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 22u);
+    LNV_CHECK_EQ_U64(b.goes_on, 1u);               /* not this time */
     LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
     bed_close_(&b);
 }

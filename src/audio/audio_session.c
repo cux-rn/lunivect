@@ -117,8 +117,10 @@ static void as_pause_all_(LnvAudioOutput *o, bool goes_on)
     }
 }
 
-static void as_go_on_(LnvAudioOutput *o, bool all)
+/* True: something plays again. */
+static bool as_go_on_(LnvAudioOutput *o, bool all)
 {
+    bool some = false;
     uint32_t i;
     for (i = 0u; i < LNV_AUDIO_MAX_STREAMS; ++i) {
         LnvAudioStreamRt_ *rt = as_stream_(o, i);
@@ -126,8 +128,9 @@ static void as_go_on_(LnvAudioOutput *o, bool all)
         if (rt == NULL || !rt->owner_goes_on) continue;
         rt->owner_goes_on = false;
         s.id = rt->handle_id;
-        if (all) (void)lnv_audio_stream_play(o, s);
+        if (all && lnv_audio_stream_play(o, s) == LNV_OK) some = true;
     }
+    return some;
 }
 
 /* It may fail: a call has the sound, or this is the background. The stream plays all the same, only it does not come forward, and the
@@ -138,11 +141,12 @@ void lnv_audio_session_play_(LnvAudioOutput *o)
     (void)as_wake_(o);
 }
 
-static bool as_tell_(LnvAudioOutput *o, LnvAudioEventKind kind)
+static bool as_tell_(LnvAudioOutput *o, LnvAudioEventKind kind, uint64_t value)
 {
     LnvAudioEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.kind = kind;
+    ev.value = value;
     return lnv_audio_dispatch_event_(o, &ev);
 }
 
@@ -157,13 +161,14 @@ bool lnv_audio_session_follow_(LnvAudioOutput *o)
         if (taken || unplugged || o->broken || as_differs_(now, was, LNV_AUDIO_SESSION_STOPS_)) as_sleep_(o);
         if (taken) as_pause_all_(o, true);
         if (unplugged) {                           /* out of the loudspeaker, in a train: nobody wants that */
-            as_go_on_(o, false);
+            (void)as_go_on_(o, false);
             as_pause_all_(o, false);
         }
-        if ((taken || unplugged) && !as_tell_(o, LNV_AUDIO_EVENT_DEVICE_DISCONNECTED)) return false;
+        if ((taken || unplugged) && !as_tell_(o, LNV_AUDIO_EVENT_DEVICE_DISCONNECTED, 0u)) return false;
         if (given && (now & LNV_AUDIO_SESSION_TAKEN_) == 0u) {
-            as_go_on_(o, (now & LNV_AUDIO_SESSION_GO_ON_) != 0u || o->desc.disconnect_policy == LNV_AUDIO_ON_DISCONNECT_SWITCH_TO_DEFAULT);
-            if (!as_tell_(o, LNV_AUDIO_EVENT_DEVICE_SWITCHED)) return false;
+            const bool all = (now & LNV_AUDIO_SESSION_GO_ON_) != 0u || o->desc.disconnect_policy == LNV_AUDIO_ON_DISCONNECT_SWITCH_TO_DEFAULT;
+            const uint64_t value = as_go_on_(o, all) ? LNV_AUDIO_SWITCHED_GOES_ON : LNV_AUDIO_SWITCHED_ONLY;
+            if (!as_tell_(o, LNV_AUDIO_EVENT_DEVICE_SWITCHED, value)) return false;
         }
         o->failed_ns = 0;                          /* something has changed: worth a try */
     }

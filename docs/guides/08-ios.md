@@ -206,6 +206,7 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 **说明用途。** 会话的类别由应用定，放第一个声音以前说一次：
 
 ```c
+LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 (void)lnv_platform_set_audio_session(platform, LNV_AUDIO_SESSION_PLAYBACK);
 ```
 
@@ -235,7 +236,7 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 | 来电、闹钟、别的应用要放 | 停在原处 | 系统说可以继续时自己接着放；没有说（比如用户去听别的了）就停着，用户按播放再放 |
 | 耳机拔掉、蓝牙断开 | 停在原处 | 不会自己从喇叭里响，用户按播放再放 |
 
-要做的只有让按钮跟着变：打开输出时给一个 `on_event`，`LNV_AUDIO_EVENT_DEVICE_DISCONNECTED` 是停了，`LNV_AUDIO_EVENT_DEVICE_SWITCHED` 是又放了。它只在 `lnv_audio_output_poll` 里叫。不用 `LnvAudioOutput` 的程序（自己的声音代码）用 `lnv_app_set_audio_suspend_hook`。
+要做的只有让按钮跟着变：打开输出时给一个 `on_event`，`LNV_AUDIO_EVENT_DEVICE_DISCONNECTED` 是停了；`LNV_AUDIO_EVENT_DEVICE_SWITCHED` 而且 `value` 是 `LNV_AUDIO_SWITCHED_GOES_ON` 是又放了（别的值只是换了设备，或者还回来但不继续）。它只在 `lnv_audio_output_poll` 里叫。不用 `LnvAudioOutput` 的程序（自己的声音代码）用 `lnv_app_set_audio_suspend_hook`。
 
 **锁屏和控制中心**上的名字、封面、按钮是 `lunivect/media_controls.h`，和 Windows、macOS、Linux 同一套。用户按了那里的按钮，收到 `LNV_EVENT_MEDIA_CONTROL`；来电和拔耳机不走这个事件。
 
@@ -276,7 +277,7 @@ static void music_on_audio(LnvAudioOutput *output, const LnvAudioEvent *event, v
     Music *m = (Music *)user;
     LNV_UNUSED(output);
     if (event->kind == LNV_AUDIO_EVENT_DEVICE_DISCONNECTED) m->playing = false;
-    if (event->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED) m->playing = true;
+    if (event->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED && event->value == LNV_AUDIO_SWITCHED_GOES_ON) m->playing = true;
     music_tell(m);
 }
 

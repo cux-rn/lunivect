@@ -1003,7 +1003,7 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
   LNV_API LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user);
   ```
 - **2026-12-30 修订（`T7-IOS-01` 第 5 批写代码时定的，iOS）**：
-  1. **打断由声音引擎自己处理，应用不用写代码。** 引擎在 iOS 上自己听 `AVAudioSession` 的通知（`src/audio/session_ios.m`），`LnvAudioOutput` 停在原处，系统说继续时接着放，拔耳机不自动继续；应用从 `on_event` 知道（`DEVICE_DISCONNECTED`、`DEVICE_SWITCHED`）。上面的钩子留给不用 `LnvAudioOutput` 的程序，和让按钮跟着变。平台层另外听一遍，只为发事件。两个模块之间照旧没有依赖。
+  1. **打断由声音引擎自己处理，应用不用写代码。** 引擎在 iOS 上自己听 `AVAudioSession` 的通知（`src/audio/session_ios.m`），`LnvAudioOutput` 停在原处，系统说继续时接着放，拔耳机不自动继续；应用从 `on_event` 知道：`DEVICE_DISCONNECTED` 是停了，`DEVICE_SWITCHED` 的 `value` 是新的常量 `LNV_AUDIO_SWITCHED_GOES_ON` 时是又放了，`LNV_AUDIO_SWITCHED_ONLY` 时（没有说继续，或者只是换了设备）停着的照旧停着。上面的钩子留给不用 `LnvAudioOutput` 的程序，和让按钮跟着变。平台层另外听一遍，只为发事件。两个模块之间照旧没有依赖。
   2. **一件事只走一条路**：打断和拔耳机只有 `LNV_EVENT_AUDIO_INTERRUPTION`、`LNV_EVENT_AUDIO_ROUTE_CHANGED`；`LNV_EVENT_MEDIA_CONTROL` 只在用户按了锁屏、控制中心、耳机上的按钮时来（RFC-0031 §3）。
   3. **设备用时才开**：打开输出不启动设备，第一次放才启动；没有东西放 3 秒以后停下。不然一个开着的输出会一直占着声音，也耗电。只在 iOS 上这样，桌面照旧一打开就跑。
   4. **到后台**：`Info.plist` 没有 `UIBackgroundModes: audio` 时当场停设备，回前台自动接着放；有就不停，能不能出声由系统按类别定（`AMBIENT` 不能）。

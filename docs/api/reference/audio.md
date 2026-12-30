@@ -320,11 +320,18 @@ typedef uint32_t LnvAudioEventKind;
 ```
 
 ```c
-#define LNV_AUDIO_EVENT_DEVICE_SWITCHED     1u
-#define LNV_AUDIO_EVENT_DEVICE_DISCONNECTED 2u
+#define LNV_AUDIO_EVENT_DEVICE_SWITCHED     1u /* another device, or the system gives the sound back; value: LNV_AUDIO_SWITCHED_* */
+#define LNV_AUDIO_EVENT_DEVICE_DISCONNECTED 2u /* what played has been paused */
 #define LNV_AUDIO_EVENT_UNDERRUN            3u
 #define LNV_AUDIO_EVENT_STREAM_ENDED        4u
 ```
+
+```c
+#define LNV_AUDIO_SWITCHED_ONLY    0u /* what played plays, and what was paused stays paused */
+#define LNV_AUDIO_SWITCHED_GOES_ON 1u /* what a call or an alarm had stopped plays again (RFC-0025 §8.5.2): the buttons should show it */
+```
+
+LnvAudioEvent::value of LNV_AUDIO_EVENT_DEVICE_SWITCHED
 
 #### `LnvAudioEvent`
 
@@ -332,7 +339,7 @@ typedef uint32_t LnvAudioEventKind;
 typedef struct LnvAudioEvent {
     LnvAudioEventKind kind;
     LnvAudioStream    stream; /* {0} for output-wide events */
-    uint64_t          value;  /* underrun count or reason code */
+    uint64_t          value;  /* underrun count, reason code, or LNV_AUDIO_SWITCHED_* */
 } LnvAudioEvent;
 ```
 

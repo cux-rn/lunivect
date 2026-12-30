@@ -147,7 +147,7 @@ static void on_audio(LnvAudioOutput *output, const LnvAudioEvent *event, void *u
     if (event->kind == LNV_AUDIO_EVENT_UNDERRUN) dt_report_line(p->report, "声音：来不及，断了一下");
     if (event->kind == LNV_AUDIO_EVENT_DEVICE_DISCONNECTED) {
         p->sound.stopped = true;
-    } else if (event->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED && p->sound.stopped) {
+    } else if (event->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED && event->value == LNV_AUDIO_SWITCHED_GOES_ON) {
         p->sound.stopped = false;
         sound_say(p, "自己接着放了");
         if (p->sound.taken) sound_done(p, DT_SOUND_CALLED, true);
