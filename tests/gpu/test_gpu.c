@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "test_backend.h"
+#include "../../src/gpu/metal/metal_queue.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -4008,6 +4009,66 @@ static void test_common_present_feedback(void)
     fx_destroy(&f);
 }
 
+/* ---- The frames that a Metal layer has not shown yet (KI-2271) --------------------------------- */
+
+static void test_metal_queue(void)
+{
+    const int64_t ms = LNV_NS_PER_MS;
+    LnvMtlQueue_ q;
+    uint64_t a, b, c;
+    memset(&q, 0, sizeof(q));
+
+    /* One on its way leaves room for the next, two do not, and the first of them that is seen makes room. */
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 0), 0);
+    a = lnv_mtl_queue_give_(&q, 1000 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1000 * ms), 0);
+    b = lnv_mtl_queue_give_(&q, 1008 * ms);
+    LNV_CHECK(b == a + 1u);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1010 * ms), 90 * ms);          /* since `a` was given: nothing has moved since */
+    lnv_mtl_queue_gone_(&q, a, true, 1016 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1016 * ms), 0);
+
+    /* The time runs from the last one that left. */
+    c = lnv_mtl_queue_give_(&q, 1017 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1017 * ms), 99 * ms);
+
+    /* Nobody spoke of `b`: when `c` is seen it is not on its way either, and what is said of it later changes nothing. */
+    lnv_mtl_queue_gone_(&q, c, true, 1033 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1033 * ms), 0);
+    a = lnv_mtl_queue_give_(&q, 1034 * ms);
+    (void)lnv_mtl_queue_give_(&q, 1035 * ms);
+    lnv_mtl_queue_gone_(&q, b, false, 1036 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1036 * ms), 98 * ms);
+
+    /* One that was dropped is gone, too. */
+    lnv_mtl_queue_gone_(&q, a, false, 1040 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1040 * ms), 0);
+
+    /* A display that says nothing is asked once, and not for every frame; when it speaks again it counts again. */
+    a = lnv_mtl_queue_give_(&q, 1041 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1139 * ms), 1 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1140 * ms), 0);
+    b = lnv_mtl_queue_give_(&q, 1141 * ms);
+    c = lnv_mtl_queue_give_(&q, 1142 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1142 * ms), 0);
+    lnv_mtl_queue_gone_(&q, a, false, 1143 * ms);                            /* dropped: still nobody who sees anything */
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1143 * ms), 0);
+    lnv_mtl_queue_gone_(&q, b, true, 1150 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1150 * ms), 0);                 /* only `c` */
+    (void)lnv_mtl_queue_give_(&q, 1151 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1151 * ms), 99 * ms);
+    lnv_mtl_queue_gone_(&q, c, true, 1158 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 1158 * ms), 0);
+
+    /* After a rest the first frame is not measured from the last one before it. */
+    memset(&q, 0, sizeof(q));
+    a = lnv_mtl_queue_give_(&q, 10 * ms);
+    lnv_mtl_queue_gone_(&q, a, true, 20 * ms);
+    (void)lnv_mtl_queue_give_(&q, 9000 * ms);
+    (void)lnv_mtl_queue_give_(&q, 9001 * ms);
+    LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 9001 * ms), 99 * ms);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -4033,5 +4094,6 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.rfc0022_part3_validation", test_rfc0022_part3_validation},
     {"gpu.frames.qa_audit_regressions", test_qa_audit_regressions},
     {"gpu.frames.qa_low_audit_regressions", test_qa_low_audit_regressions},
+    {"gpu.frames.metal_queue", test_metal_queue},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

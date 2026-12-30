@@ -227,6 +227,7 @@ static void test_metal_swapchain(void)
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO)) != 0);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_MAILBOX)) == 0);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_IMMEDIATE)) != 0);
+    LNV_CHECK(caps.present_wait);
 
     @autoreleasepool {
         NSWindow *win = mtl_test_window(128, 128);

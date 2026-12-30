@@ -33,6 +33,8 @@ typedef struct AiFx_ {
     bool takes_audio;                    /* the application handles the events itself */
     LnvResult made;                      /* what the init function returns */
     bool no_app;
+    bool queue_full;                     /* what the swapchain says */
+    uint32_t waits, long_waits;
 } AiFx_;
 
 static AiFx_ ai_;
@@ -403,11 +405,96 @@ static void test_app_ios_audio(void)
     ai_close_();
 }
 
+/* The display calls again at its next refresh: when the queue in front of it is full, no frame is drawn, once, and it is one shorter (KI-2271). */
+static LnvResult ai_wait_(LnvGpuSwapchain *sc, int64_t timeout_ns)
+{
+    LNV_UNUSED(sc);
+    ai_.waits++;
+    if (timeout_ns < 0 || timeout_ns > 4 * LNV_NS_PER_MS) ai_.long_waits++;   /* the touches come on this thread, too */
+    return ai_.queue_full ? LNV_ERR_TIMEOUT : LNV_OK;
+}
+
+static void test_app_ios_queue(void)
+{
+    LnvAppIos_ m;
+    int64_t next = 0;
+    float limit = -1.0f;
+    uint32_t i, frames, passed;
+    LnvAppPresentHooksForTest_ hooks;
+    LNV_REQUIRE(ai_open_());
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.create_platform = ai_create_platform_;
+    hooks.create_device = ai_create_device_;
+    hooks.wait_swapchain = ai_wait_;
+    lnv_app_set_present_hooks_for_test_(&hooks);
+    m = ai_main_(ai_stop_);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    lnv_window_set_frame_mode(ai_.w, LNV_FRAME_CONTINUOUS);
+    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+
+    /* Full once: this turn draws nothing and wants to be called again at once, the next one draws. */
+    frames = ai_.frames;
+    ai_.queue_full = true;
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK_EQ_U64(ai_.frames, frames);
+    LNV_CHECK_EQ_INT(next, 0);
+    ai_.queue_full = false;
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
+
+    /* Full again and again: the GPU needs that long. Then it only costs frames, and they are drawn. */
+    ai_.queue_full = true;
+    for (i = passed = 0u; i < 40u; ++i) {
+        frames = ai_.frames;
+        LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+        if (ai_.frames == frames) passed++;
+    }
+    LNV_CHECK(passed <= 1u);
+    LNV_CHECK(ai_.waits > 40u);
+    LNV_CHECK_EQ_U64(ai_.long_waits, 0u);
+
+    lnv_window_destroy(ai_.w);
+    lnv_app_ios_stop_(&m);
+    ai_close_();
+}
+
+/* A window that has another size is drawn whatever the queue is like: the picture of the old size would be seen stretched. */
+static void test_app_ios_queue_resized(void)
+{
+    LnvAppIos_ m;
+    int64_t next = 0;
+    float limit = -1.0f;
+    uint32_t i, frames;
+    LnvAppPresentHooksForTest_ hooks;
+    LNV_REQUIRE(ai_open_());
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.create_platform = ai_create_platform_;
+    hooks.create_device = ai_create_device_;
+    hooks.wait_swapchain = ai_wait_;
+    lnv_app_set_present_hooks_for_test_(&hooks);
+    m = ai_main_(ai_stop_);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    lnv_window_set_frame_mode(ai_.w, LNV_FRAME_CONTINUOUS);
+    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    frames = ai_.frames;
+    ai_.queue_full = true;
+    lnv_mobile_configured_(ai_.platform, &ai_.shell, 2796, 1290, 3.0f, lnv_time_now_ns());
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));                       /* and now it is the time to leave one out */
+    LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
+    lnv_window_destroy(ai_.w);
+    lnv_app_ios_stop_(&m);
+    ai_close_();
+}
+
 LNV_TEST_SUITE(app_ios) = {
     {"app.ios.args", test_app_ios_args},
     {"app.ios.turns", test_app_ios_turns},
     {"app.ios.ends", test_app_ios_ends},
     {"app.ios.timer", test_app_ios_timer},
     {"app.ios.audio", test_app_ios_audio},
+    {"app.ios.queue", test_app_ios_queue},
+    {"app.ios.queue_resized", test_app_ios_queue_resized},
 };
 LNV_TEST_SUITE_COUNT(app_ios);

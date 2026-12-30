@@ -81,6 +81,9 @@ LNV_EXTERN_C_END
 #define LNV_APP_STATS_DEFAULT 10000u
 #define LNV_APP_RETRY_NS (250 * LNV_NS_PER_MS)          /* device recovery retry while the driver resets */
 #define LNV_APP_SLOT_WAIT_NS (1000 * LNV_NS_PER_MS)     /* longest wait for a swapchain slot */
+#define LNV_APP_CALLED_WAIT_NS (2 * LNV_NS_PER_MS)      /* the same where the display calls: it says a little after its call what it shows */
+#define LNV_APP_SKIP_NS (500 * LNV_NS_PER_MS)           /* a frame is left out to empty the queue at most this often... */
+#define LNV_APP_SKIP_MOST_NS (16 * LNV_NS_PER_SEC)      /* ...and in the end this often if that does not help */
 
 #if defined(LNV_PLATFORM_IOS) || (defined(__APPLE__) && TARGET_OS_OSX)
 #  define LNV_APP_HAS_READER_ 1
@@ -113,6 +116,8 @@ struct LnvWindow {
     float cap_fps;                /* used only when cap_mode == LNV_FRAME_RATE_CAP_FIXED */
     LnvAppFrameCapState_ cap;     /* zero overhead when cap_mode == NONE (period_ns == 0) */
     int64_t cap_wake_ns;          /* earliest due time while deferred in current iteration */
+    int64_t skip_next_ns, skip_hold_ns; /* lnv_app_skip_ */
+    int32_t drawn_w, drawn_h;     /* pixels of the last frame */
     LnvPresentCallback present_cb; /* RFC-0033 §2.2; NULL = zero overhead */
     void *present_cb_user;
     LnvAppPresentQueue_ present_q; /* only touched when present_cb != NULL */
@@ -141,6 +146,7 @@ struct LnvWindow {
     bool dead;           /* destroyed inside a callback: freed at the end of the iteration */
     bool slot_ready;     /* swapchain_wait already succeeded in step 1 of this iteration */
     bool cap_deferred;   /* deferred by frame rate cap before input sampling in step 1 */
+    bool skipped;        /* no frame this time, as the queue in front of the display is full: cap_deferred, too */
     bool has_hit_test;   /* installed LnvPlatformHitTestFn on pw */
     bool has_a11y_hook;  /* installed LnvPlatformA11yGetObjectFn on pw */
 #if defined(LNV_DEBUG)
@@ -2497,6 +2503,8 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         r = lnv_gpu_swapchain_resize(w->sc, (uint32_t)pw, (uint32_t)ph);   /* no-op when unchanged */
         if (r != LNV_OK) return r;
     }
+    w->drawn_w = pw;
+    w->drawn_h = ph;
     if (w->color != NULL) {
         cw = lnv_app_color_window_(app, w);
         w->color->ops->plan(w->color, &cw);
@@ -2785,6 +2793,21 @@ static LnvResult lnv_app_wait_slot_(LnvWindow *w, int64_t timeout_ns)
     return lnv_gpu_swapchain_wait(w->sc, timeout_ns);
 }
 
+/* Where the display calls for each frame (iOS), a frame too many in front of it stays there: each one after it is seen one refresh later, and
+ * nothing makes the queue shorter, as one is drawn for each that is seen. Leaving one out does (KI-2271). If the queue is full again at once the
+ * GPU takes that long, and leaving more out would only cost frames: then it is tried more and more seldom. */
+static bool lnv_app_skip_(LnvWindow *w, int64_t now_ns)
+{
+    int32_t pw = 0, ph = 0;
+    if (now_ns < w->skip_next_ns) return false;
+    lnv_platform_window_pixel_size(w->pw, &pw, &ph);
+    if (pw != w->drawn_w || ph != w->drawn_h) return false;   /* the old picture would be seen stretched */
+    if (now_ns - w->skip_next_ns >= w->skip_hold_ns) w->skip_hold_ns = LNV_APP_SKIP_NS;
+    else if (w->skip_hold_ns < LNV_APP_SKIP_MOST_NS) w->skip_hold_ns *= 2;
+    w->skip_next_ns = now_ns + w->skip_hold_ns;
+    return true;
+}
+
 /* ==== Live resize (Platform callback, RFC-0003 §2) ============================================== */
 
 static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep);
@@ -2875,7 +2898,9 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     bool want = false;
     /* The system waits for us during a drag: a window whose swapchain has no room gets its frame with the next call. */
     const bool nested = app->drag != NULL && app->drag->holds_thread;
-    const int64_t slot_wait_ns = nested ? 0 : LNV_APP_SLOT_WAIT_NS;
+    /* On iOS it does for every frame, and the touches come on this thread, too. */
+    const bool called = !nested && lnv_platform_kind_(app->platform) == LNV_PLATFORM_BACKEND_IOS;
+    const int64_t slot_wait_ns = nested ? 0 : called ? LNV_APP_CALLED_WAIT_NS : LNV_APP_SLOT_WAIT_NS;
     int64_t t_wait_end, t_input;
     uint64_t live;
     LnvResult r;
@@ -2892,7 +2917,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     t_wait_end = lnv_time_now_ns();
     for (w = app->windows; w != NULL; w = w->next) {
         if (!nested) w->slot_ready = false;   /* else the loop outside may have waited for it, and only one wait gets each slot */
-        w->cap_deferred = false;
+        w->cap_deferred = w->skipped = false;
         w->cap_wake_ns = 0;
         if (!w->dead && w->color != NULL && w->color->off_ns != 0 && t_wait_end >= w->color->off_ns) {
             LnvAppColorWindow_ cw = lnv_app_color_window_(app, w);
@@ -2922,6 +2947,11 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
             } else if (r != LNV_ERR_TIMEOUT) {
                 lnv_app_after_gpu_error_(app, r);
                 break;
+            } else if (called && lnv_app_skip_(w, lnv_time_now_ns())) {
+                w->skipped = w->cap_deferred = true;
+                w->cap_wake_ns = t_wait_end;   /* at once: with the next call */
+            } else if (called) {
+                w->slot_ready = true;          /* acquiring it waits */
             }
         }
     }
@@ -2949,7 +2979,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     }
     /* Decide deferral for every capped window after events were handled: an idle window may want a frame only since then. */
     for (w = app->windows; w != NULL; w = w->next) {
-        if (w->cap_mode == LNV_FRAME_RATE_CAP_NONE) continue;
+        if (w->cap_mode == LNV_FRAME_RATE_CAP_NONE || w->skipped) continue;
         w->cap_deferred = !lnv_app_frame_cap_check_(&w->cap, w->present_mode == LNV_GPU_PRESENT_FIFO,
                                                     t_input, &w->cap_wake_ns, NULL);
     }
