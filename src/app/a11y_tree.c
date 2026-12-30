@@ -686,6 +686,29 @@ bool lnv_a11y_news_(LnvA11yTree_ *t, int64_t now_ns, LnvA11yNews_ *out)
     return out->screen || out->layout || out->value || out->name || out->state || t->said < t->say.len;
 }
 
+uint32_t lnv_a11y_edited_(const LnvA11yTree_ *t)
+{
+    const uint32_t number = lnv_a11y_has_number_(&t->ids, lnv_ui_semantic_focused(t->ui));
+    return lnv_a11y_is_stop_(t, number) ? number : 0u;
+}
+
+bool lnv_a11y_news_edited_(LnvA11yTree_ *t, int64_t now_ns, bool typing, uint32_t was, uint32_t *out_is, LnvA11yNews_ *out)
+{
+    const bool any = lnv_a11y_news_(t, now_ns, out);
+    const uint32_t is = typing ? lnv_a11y_edited_(t) : 0u;       /* not before: the field may have been made in this update */
+    *out_is = is;
+    if (is == was && !(out->screen && is != 0u)) return any;
+    if (!out->screen) out->layout = true;
+    out->value = out->name = out->state = false;                /* it is read anyway */
+    if (is == 0u) {
+        if (out->to == 0u) out->to = t->cursor;
+    } else {
+        out->to = t->cursor = is;
+        t->heard = at_heard_(t);
+    }
+    return true;
+}
+
 /* ==== The cursor ============================================================================== */
 
 /* The last row that is seen, or the first one, and there are more behind it: a page further, but so that this row stays. */

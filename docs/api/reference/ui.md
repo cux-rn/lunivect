@@ -3426,7 +3426,8 @@ LNV_API LnvResult lnv_ui_semantic_announce(LnvUi *ui, LnvSemanticId source,
 ```
 
 Queue a transient live-region announcement (valid UTF-8, <= LNV_UI_MAX_ANNOUNCE_BYTES; RFC-0017 §3.2).
-No-op if no semantic observer is registered or `politeness == LNV_LIVE_OFF`.
+No-op if no semantic observer is registered or `politeness == LNV_LIVE_OFF`. One that comes from the same `source` before the next
+update takes the place of the first, which is not heard then: two sentences need two sources, or two updates.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Copies `utf8_text` into internal frame scratch buffer until delivered at end of `lnv_ui_update`.
 @thread owner-thread

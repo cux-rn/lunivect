@@ -64,6 +64,14 @@ static void rd_update(Rd *r)
     r->told = lnv_a11y_news_(&r->t, r->ns, &r->news);
 }
 
+/* The same on iOS, where `typing` says that UIKit edits a text. */
+static bool rd_edits(Rd *r, bool typing, uint32_t was, uint32_t *is)
+{
+    r->ns += LNV_NS_PER_SEC / 60;
+    pk_step(&r->f);
+    return lnv_a11y_news_edited_(&r->t, r->ns, typing, was, is, &r->news);
+}
+
 static LnvNode rd_add(Rd *r, LnvWidgetClassId id, LnvNode parent, const char *text)
 {
     LnvNode n = {0u};
@@ -750,6 +758,72 @@ static void test_news(void)
     rd_close(&r);
 }
 
+/* On iOS another object stands for the field while UIKit edits its text. That and the news are told as one thing. */
+static void test_an_edited_field(void)
+{
+    Rd r;
+    LnvNode page, a, b, made, dialog = {0u}, form, inside;
+    uint32_t n, is = 0u;
+    if (!rd_open(&r)) return;
+    page = rd_add(&r, LNV_WIDGET_COLUMN, rd_root(&r), NULL);
+    a = rd_add(&r, LNV_WIDGET_TEXT_FIELD, page, "A");
+    b = rd_add(&r, LNV_WIDGET_TEXT_FIELD, page, "B");
+    rd_update(&r);
+    (void)lnv_a11y_stops_(&r.t, &n);
+
+    /* A field gets the keys, and only then the keyboard comes: between two updates the platform says so. */
+    LNV_CHECK_OK(lnv_node_focus(r.f.ui, a, LNV_FOCUS_POINTER));
+    LNV_CHECK(rd_edits(&r, false, 0u, &is) && r.news.layout && r.news.to == rd_number(&r, a) && is == 0u);
+    LNV_CHECK_EQ_U64(lnv_a11y_edited_(&r.t), rd_number(&r, a));
+    LNV_CHECK(!rd_edits(&r, true, rd_number(&r, a), &is) && is == rd_number(&r, a));
+
+    /* The application goes on to the next one ("next" on the keyboard). */
+    LNV_CHECK_OK(lnv_node_focus(r.f.ui, b, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(rd_edits(&r, true, rd_number(&r, a), &is) && r.news.layout && !r.news.screen && is == rd_number(&r, b));
+    LNV_CHECK(r.news.to == is && r.t.cursor == is);
+    LNV_CHECK(!rd_edits(&r, true, is, &is) && r.news.to == 0u);
+
+    /* To one that this very update has made: it is told of, and not the one before it. */
+    made = rd_add(&r, LNV_WIDGET_TEXT_FIELD, page, "Made");
+    LNV_CHECK_OK(lnv_node_focus(r.f.ui, made, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(rd_edits(&r, true, is, &is) && r.news.layout && is != 0u && is == rd_number(&r, made) && r.news.to == is);
+
+    /* A screen that begins in a field: that is the news, and where to begin. */
+    LNV_CHECK_OK(lnv_node_create(r.f.ui, LNV_WIDGET_DIALOG, &dialog));
+    form = rd_add(&r, LNV_WIDGET_COLUMN, dialog, NULL);
+    (void)rd_add(&r, LNV_WIDGET_BUTTON, form, "Yes");
+    inside = rd_add(&r, LNV_WIDGET_TEXT_FIELD, form, "Inside");
+    LNV_CHECK_OK(lnv_dialog_open(r.f.ui, dialog, made));
+    LNV_CHECK_OK(lnv_node_focus(r.f.ui, inside, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(rd_edits(&r, true, is, &is) && r.news.screen && !r.news.layout);
+    LNV_CHECK(is == rd_number(&r, inside) && r.news.to == is && r.t.cursor == is);
+
+    /* The keyboard goes: the element itself again. */
+    LNV_CHECK(rd_edits(&r, false, is, &is) && is == 0u && r.news.layout && !r.news.screen && r.news.to == rd_number(&r, inside));
+    LNV_CHECK(!rd_edits(&r, false, 0u, &is));
+    rd_close(&r);
+}
+
+/* Twenty numbers that move in every update, and somebody holds one of them. */
+static void test_notes(void)
+{
+    LnvA11yNotes_ n;
+    uint32_t i, held = 0u, under = 0u;
+    memset(&n, 0, sizeof(n));
+    for (i = 1u; i <= 20u; ++i) lnv_a11y_note_(&n, i, LNV_SEM_EVENT_VALUE_CHANGED, 19u, 20u);
+    lnv_a11y_note_(&n, 19u, LNV_SEM_EVENT_VALUE_CHANGED, 19u, 20u);
+    lnv_a11y_note_(&n, 19u, LNV_SEM_EVENT_STATE_CHANGED, 19u, 20u);
+    LNV_CHECK_EQ_U64(n.count, LNV_A11Y_NOTES_);
+    for (i = 0u; i < n.count; ++i) {
+        held += n.at[i].number == 19u ? 1u : 0u;
+        under += n.at[i].number == 20u ? 1u : 0u;
+    }
+    LNV_CHECK(held == 2u && under == 1u);
+    for (i = 0u; i < n.count; ++i) n.at[i].number = i % 2u == 0u ? 19u : 20u;       /* nothing that could go */
+    lnv_a11y_note_(&n, 19u, LNV_SEM_EVENT_NAME_CHANGED, 19u, 20u);
+    LNV_CHECK_EQ_U64(n.count, LNV_A11Y_NOTES_);
+}
+
 /* A button that has no name of its own is called what is written in it. The event says that the text has changed, and not the button. */
 static void test_a_name_from_inside(void)
 {
@@ -981,6 +1055,8 @@ LNV_TEST_SUITE(ui_reader) = {
     {"ui.reader.the_row_goes", test_the_row_goes},
     {"ui.reader.a_table", test_a_table},
     {"ui.reader.news", test_news},
+    {"ui.reader.an_edited_field", test_an_edited_field},
+    {"ui.reader.notes", test_notes},
     {"ui.reader.a_name_from_inside", test_a_name_from_inside},
     {"ui.reader.a_combo_box", test_a_combo_box},
     {"ui.reader.a_clock", test_a_clock},

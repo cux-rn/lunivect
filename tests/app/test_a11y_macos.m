@@ -387,6 +387,9 @@ static void test_list(void)
         group = all[1];
         LNV_CHECK(AX_IS_(group, NSAccessibilityListRole) && [[group accessibilityLabel] isEqualToString:@"Songs"] && [group accessibilityChildren].count >= 5u);
         LNV_CHECK([group accessibilityFrame].size.height == 200.0);
+        lnv_a11y_apple_hold_(x.b);                                      /* asked during an update: where it was last */
+        LNV_CHECK([group accessibilityFrame].size.height == 200.0 && [group accessibilityFrame].size.width == 200.0);
+        ax_update(&x);
         second = ax_at(&x, @"row 2");
         LNV_CHECK([second accessibilityParent] == group && AX_IS_(second, NSAccessibilityStaticTextRole) && [second accessibilityIndex] == 1);
         LNV_CHECK_EQ_U64([group accessibilitySelectedChildren].count, 0u);
@@ -403,7 +406,7 @@ static void test_news(void)
 {
     @autoreleasepool {
         Ax x;
-        LnvNode first, second, bar, dialog = {0u};
+        LnvNode first, second, bar, dialog = {0u}, slider[20];
         uint32_t at = 0u, i;
         if (!ax_open(&x)) return;
         first = ax_add(&x, LNV_WIDGET_BUTTON, x.page, "First");
@@ -457,6 +460,20 @@ static void test_news(void)
             LNV_CHECK([[g_heard.with[i] objectForKey:NSAccessibilityAnnouncementKey] isEqualToString:i == 0u ? @"Saved" : @"No more room"]);
             LNV_CHECK_EQ_INT([[g_heard.with[i] objectForKey:NSAccessibilityPriorityKey] integerValue], i == 0u ? NSAccessibilityPriorityMedium : NSAccessibilityPriorityHigh);
         }
+        /* Twenty numbers move in every update, and the last one of them has the keys: it is told of, whatever else is not. */
+        for (i = 0u; i < 20u; ++i) {
+            slider[i] = ax_add(&x, LNV_WIDGET_SLIDER, x.page, i == 19u ? "Held" : "Moves");
+            LNV_CHECK_OK(lnv_node_set_length(x.ui, slider[i], LNV_PROP_HEIGHT, lnv_length_dp(20.0f)));
+        }
+        LNV_CHECK_OK(lnv_node_focus(x.ui, slider[19], LNV_FOCUS_TAB));
+        ax_update(&x);
+        (void)ax_at(&x, @"Held");
+        heard_clear();
+        for (i = 0u; i < 20u; ++i) LNV_CHECK_OK(lnv_node_set_float(x.ui, slider[i], LNV_PROP_VALUE, 0.5f));
+        ax_update(&x);
+        LNV_CHECK_EQ_U64(heard_times(NSAccessibilityValueChangedNotification, NULL), 16u);
+        for (i = 0u, at = 0u; i < g_heard.count; ++i) at += g_heard.of[i] == ax_at(&x, @"Held") ? 1u : 0u;
+        LNV_CHECK_EQ_U64(at, 1u);
         ax_close(&x);
     }
 }

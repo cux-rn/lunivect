@@ -108,6 +108,12 @@ const LnvA11yStop_ *lnv_a11y_stops_(LnvA11yTree_ *t, uint32_t *out_count);
 bool lnv_a11y_is_stop_(const LnvA11yTree_ *t, uint32_t number);
 /* After an update. False: there is nothing to tell. */
 bool lnv_a11y_news_(LnvA11yTree_ *t, int64_t now_ns, LnvA11yNews_ *out);
+/* As lnv_a11y_news_, where another object stands for the field that the system edits the text of (iOS). `typing`: it edits one. `was` is the
+ * number of the field that the object stood for, 0 = none; *out_is is the one from now on. The two are one piece of news: a reader that is
+ * told twice begins twice. */
+bool lnv_a11y_news_edited_(LnvA11yTree_ *t, int64_t now_ns, bool typing, uint32_t was, uint32_t *out_is, LnvA11yNews_ *out);
+/* The field that has the keys, if the reader stops at it; 0 = none. Of the stops as they were found last. */
+uint32_t lnv_a11y_edited_(const LnvA11yTree_ *t);
 /* What is to be said aloud, one after the other; NULL: no more. Good until the next update. */
 const char *lnv_a11y_say_(LnvA11yTree_ *t, bool *out_now);
 /* The cursor of the reader has come to it. Shows it, and in a list the rows behind it. */
@@ -117,6 +123,33 @@ void lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number);
 bool lnv_a11y_scroll_(LnvA11yTree_ *t, uint32_t number, int dx, int dy, uint32_t *out_page, uint32_t *out_pages);
 /* The one at a place in the window, DIP; what is on top counts. 0: none. */
 uint32_t lnv_a11y_at_(LnvA11yTree_ *t, LnvVec2 at);
+
+/* What has changed in an update, where all of it is told (macOS, which does not say where its cursor is). Each once, and no more than there
+ * is room for; but what has the keys and what the cursor was last known to be on push out another: a page full of numbers that move must not
+ * hide the slider that somebody holds. */
+#define LNV_A11Y_NOTES_ 16u
+typedef struct LnvA11yNotes_ {
+    struct { uint32_t number; LnvSemanticEventKind kind; } at[LNV_A11Y_NOTES_];
+    uint32_t count;
+} LnvA11yNotes_;
+
+static inline void lnv_a11y_note_(LnvA11yNotes_ *n, uint32_t number, LnvSemanticEventKind kind, uint32_t focused, uint32_t cursor)
+{
+    uint32_t k;
+    for (k = 0u; k < n->count; ++k) {
+        if (n->at[k].number == number && n->at[k].kind == kind) return;
+    }
+    if (k == LNV_A11Y_NOTES_) {
+        if (number != focused && number != cursor) return;
+        while (k != 0u && (n->at[k - 1u].number == focused || n->at[k - 1u].number == cursor)) --k;
+        if (k == 0u) return;
+        k -= 1u;
+    } else {
+        n->count += 1u;
+    }
+    n->at[k].number = number;
+    n->at[k].kind = kind;
+}
 
 LNV_EXTERN_C_END
 

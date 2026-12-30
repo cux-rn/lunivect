@@ -354,6 +354,9 @@ static void test_list(void)
         LNV_CHECK(![group isAccessibilityElement] && [group accessibilityContainerType] == UIAccessibilityContainerTypeList);
         LNV_CHECK([[group accessibilityLabel] isEqualToString:@"Songs"] && [group accessibilityElements].count >= 5u);
         LNV_CHECK([group accessibilityFrame].size.height == 200.0);
+        lnv_a11y_apple_hold_(x.b);                                      /* asked during an update: where it was last */
+        LNV_CHECK([group accessibilityFrame].size.height == 200.0 && [group accessibilityFrame].size.width == 200.0);
+        ax_update(&x);
         second = ax_at(&x, "row 2");
         LNV_CHECK([second accessibilityContainer] == group && [[second accessibilityValue] isEqualToString:@"2 of 50"]);
 
@@ -454,6 +457,53 @@ static void test_news(void)
     }
 }
 
+/* The program goes from one field to the next while the keyboard is there: one thing is told, and it is the view that UIKit edits in. */
+static UIView *g_typing;
+static UIView *typing_in(void) { return g_typing; }
+
+static void test_typing(void)
+{
+    @autoreleasepool {
+        Ax x;
+        LnvNode a, b, made;
+        id to;
+        uint32_t times;
+        if (!ax_open(&x)) return;
+        a = ax_add(&x, LNV_WIDGET_TEXT_FIELD, x.page, "Street");
+        b = ax_add(&x, LNV_WIDGET_TEXT_FIELD, x.page, "Town");
+        ax_update(&x);
+        LNV_CHECK(ax_at(&x, "Street") != nil);
+        g_typing = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 1.0, 1.0)];
+        lnv_a11y_ios_set_typing_(typing_in);
+        LNV_CHECK_OK(lnv_node_focus(x.ui, a, LNV_FOCUS_POINTER));
+        ax_update(&x);
+        to = heard_last(UIAccessibilityLayoutChangedNotification, &times);
+        LNV_CHECK(times == 1u && g_heard.count == 1u && to == g_typing && ax_at(&x, "Street") == g_typing);
+        heard_clear();
+
+        LNV_CHECK_OK(lnv_node_focus(x.ui, b, LNV_FOCUS_PROGRAM));
+        ax_update(&x);
+        to = heard_last(UIAccessibilityLayoutChangedNotification, &times);
+        LNV_CHECK(times == 1u && g_heard.count == 1u && to == g_typing);
+        LNV_CHECK(ax_at(&x, "Town") == g_typing && ax_at(&x, "Street") != nil && ax_at(&x, "Street") != g_typing);
+        heard_clear();
+
+        /* One that the same update has made. */
+        made = ax_add(&x, LNV_WIDGET_TEXT_FIELD, x.page, "Country");
+        LNV_CHECK_OK(lnv_node_focus(x.ui, made, LNV_FOCUS_PROGRAM));
+        ax_update(&x);
+        to = heard_last(UIAccessibilityLayoutChangedNotification, &times);
+        LNV_CHECK(times == 1u && g_heard.count == 1u && to == g_typing && ax_at(&x, "Country") == g_typing);
+        heard_clear();
+        ax_update(&x);
+        LNV_CHECK_EQ_U64(g_heard.count, 0u);
+        ax_close(&x);
+        lnv_a11y_ios_set_typing_(NULL);
+        [g_typing release];
+        g_typing = nil;
+    }
+}
+
 /* The system may keep what it has got for as long as it likes. */
 static void test_afterwards(void)
 {
@@ -524,6 +574,7 @@ LNV_TEST_SUITE(a11y_ios) = {
     {"a11y.ios.walk", test_walk},
     {"a11y.ios.list", test_list},
     {"a11y.ios.news", test_news},
+    {"a11y.ios.typing", test_typing},
     {"a11y.ios.afterwards", test_afterwards},
     {"a11y.ios.no_memory", test_no_memory},
 };

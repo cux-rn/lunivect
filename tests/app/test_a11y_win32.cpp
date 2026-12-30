@@ -4272,7 +4272,7 @@ static const LnvTestSuiteRef g_suites[] = {
 int main(int argc, char **argv)
 {
     /* The input methods that are installed are DLLs of others, which Windows loads into this process as soon as a field has the keys.
-     * One of them writes to memory that it has freed: a hardware breakpoint caught it changing a node of ours, in one run of four. */
+     * One of them writes to memory that it has freed: a hardware breakpoint caught it changing a node of ours, in one run of four (KI-2268). */
     (void)ImmDisableIME((DWORD)-1);
     return lnv_test_run(g_suites, sizeof(g_suites) / sizeof(g_suites[0]), argc, argv);
 }

@@ -29,7 +29,6 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 
 /* The number for a value with which something is neither on nor off. */
 #define AM_MIXED_ 2
-#define AM_CHANGED_ 16u                /* so many are told of in an update */
 #define AM_LINES_ 100000u
 
 /* A place where the reader stops. The system may keep it for longer than what it stands for lives: then `bridge` is NULL. */
@@ -57,6 +56,7 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
     LnvA11yApple_ *_bridge;
     uint32_t _number;
     bool _tree;
+    NSRect _box;                       /* in the UI */
     NSString *_name;
     NSMutableArray *_in;
 }
@@ -80,8 +80,7 @@ struct LnvA11yApple_ {
     NSArray *given;                    /* the last answer */
     uint32_t given_pass;               /* LnvA11yTree_.pass it is from */
     uint32_t focused;                  /* the last one that was told to have the keys */
-    struct { uint32_t number; LnvSemanticEventKind kind; } changed[AM_CHANGED_];
-    uint32_t changed_count;
+    LnvA11yNotes_ changed;
     int64_t progress_ns;               /* that a progress bar has been told of */
 };
 
@@ -519,10 +518,14 @@ static bool am_line_(const LnvAxElement_ *e, uint32_t byte, uint32_t *out_from, 
 - (NSArray *)accessibilitySelectedRows { return _tree ? self.accessibilitySelectedChildren : nil; }
 - (NSRect)accessibilityFrame
 {
-    LnvSemanticInfo info = lnv_semantic_info_init();
     LnvA11yApple_ *b = _bridge;
-    if (b == NULL || b->held || lnv_ui_semantic_info(b->ui, lnv_a11y_id_(&b->tree.ids, _number), &info) != LNV_OK) return NSZeroRect;
-    return am_on_screen_(b, NSMakeRect(info.bounds_dip.x, info.bounds_dip.y, info.bounds_dip.w, info.bounds_dip.h));
+    if (b == NULL) return NSZeroRect;
+    if (!b->held) {                                                          /* else where it was last */
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(b->ui, lnv_a11y_id_(&b->tree.ids, _number), &info) != LNV_OK) return NSZeroRect;
+        _box = NSMakeRect(info.bounds_dip.x, info.bounds_dip.y, info.bounds_dip.w, info.bounds_dip.h);
+    }
+    return am_on_screen_(b, _box);
 }
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)s
 {
@@ -591,19 +594,10 @@ static LnvAxGroup_ *am_group_(LnvA11yApple_ *b, LnvSemanticId holder)
     g = (LnvAxGroup_ *)*at;
     if (lnv_ui_semantic_info(b->ui, holder, &info) == LNV_OK) {
         g->_tree = info.base.role == LNV_ROLE_TREE;
+        g->_box = NSMakeRect(info.bounds_dip.x, info.bounds_dip.y, info.bounds_dip.w, info.bounds_dip.h);
         am_set_(&g->_name, info.base.name != NULL && info.base.name[0] != '\0' ? am_string_(info.base.name) : nil);
     }
     return g;
-}
-
-static void am_note_(LnvA11yApple_ *b, uint32_t number, LnvSemanticEventKind kind)
-{
-    uint32_t k;
-    for (k = 0u; k < b->changed_count && (b->changed[k].number != number || b->changed[k].kind != kind); ++k) { }
-    if (k < b->changed_count || k == AM_CHANGED_) return;
-    b->changed[k].number = number;
-    b->changed[k].kind = kind;
-    b->changed_count += 1u;
 }
 
 /* It only takes notes: the UI is in the middle of an update. The system does not say where its cursor is, so whatever it has an object of
@@ -619,7 +613,7 @@ static void am_observe_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t coun
         void **at = number != 0u ? lnv_a11y_object_(&b->tree.ids, number) : NULL;
         if (at == NULL || *at == NULL) continue;
         if (kind == LNV_SEM_EVENT_VALUE_CHANGED || kind == LNV_SEM_EVENT_STATE_CHANGED || kind == LNV_SEM_EVENT_NAME_CHANGED || kind == LNV_SEM_EVENT_TEXT_SEL_CHANGED) {
-            am_note_(b, number, kind);
+            lnv_a11y_note_(&b->changed, number, kind, b->focused, b->tree.cursor);
         }
     }
 }
@@ -639,7 +633,7 @@ static NSArray *am_elements_(LnvA11yApple_ *b)
         b->asked = true;
         b->given_pass = 0u;
         b->focused = 0u;
-        b->changed_count = 0u;
+        b->changed.count = 0u;
     }
     stops = lnv_a11y_stops_(&b->tree, &n);
     if (b->given != nil && b->given_pass == b->tree.pass) return b->given;
@@ -811,12 +805,12 @@ void lnv_a11y_apple_hold_(LnvA11yApple_ *b)
 static void am_tell_(LnvA11yApple_ *b, int64_t now_ns)
 {
     uint32_t i;
-    for (i = 0u; i < b->changed_count; ++i) {
-        const uint32_t number = b->changed[i].number;
+    for (i = 0u; i < b->changed.count; ++i) {
+        const uint32_t number = b->changed.at[i].number;
         LnvAxElement_ *e = lnv_a11y_is_stop_(&b->tree, number) ? am_element_(b, number) : nil;
         if (e == nil) continue;
         am_read_(e);
-        switch (b->changed[i].kind) {
+        switch (b->changed.at[i].kind) {
         case LNV_SEM_EVENT_TEXT_SEL_CHANGED: g_am_post_(e, NSAccessibilitySelectedTextChangedNotification, nil); break;
         case LNV_SEM_EVENT_NAME_CHANGED: g_am_post_(e, am_is_plain_(e) ? NSAccessibilityValueChangedNotification : NSAccessibilityTitleChangedNotification, nil); break;
         case LNV_SEM_EVENT_STATE_CHANGED:
@@ -833,7 +827,7 @@ static void am_tell_(LnvA11yApple_ *b, int64_t now_ns)
             break;
         }
     }
-    b->changed_count = 0u;
+    b->changed.count = 0u;
 }
 
 void lnv_a11y_apple_update_(LnvA11yApple_ *b, int64_t now_ns)
@@ -862,7 +856,8 @@ void lnv_a11y_apple_update_(LnvA11yApple_ *b, int64_t now_ns)
             if (on != nil) g_am_post_(on, NSAccessibilityFocusedUIElementChangedNotification, nil);
         }
         /* A name that is made of what is in it: only of what has the keys is it known that it has changed. */
-        if (any && news.name && on != nil && on->_number == b->tree.cursor) am_note_(b, on->_number, LNV_SEM_EVENT_NAME_CHANGED);
+        if (any && news.name && on != nil && on->_number == b->tree.cursor)
+            lnv_a11y_note_(&b->changed, on->_number, LNV_SEM_EVENT_NAME_CHANGED, b->focused, b->tree.cursor);
         am_tell_(b, now_ns);
         while (any && (text = lnv_a11y_say_(&b->tree, &now)) != NULL) {
             if (window == nil) continue;

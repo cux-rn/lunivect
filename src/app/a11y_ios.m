@@ -39,6 +39,7 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
     LnvA11yApple_ *_bridge;
     uint32_t _number;
     UIAccessibilityContainerType _sort;
+    CGRect _box;                       /* in the view */
     NSMutableArray *_in;
 }
 @end
@@ -61,6 +62,9 @@ struct LnvA11yApple_ {
 static void ai_post_(UIAccessibilityNotifications what, id with) { UIAccessibilityPostNotification(what, with); }
 static LnvA11yIosPostFn_ g_ai_post_ = ai_post_;
 void lnv_a11y_ios_set_post_(LnvA11yIosPostFn_ fn) { g_ai_post_ = fn != NULL ? fn : ai_post_; }
+static UIView *ai_typing_(void) { return (UIView *)lnv_ios_editing_view_(); }
+static LnvA11yIosTypingFn_ g_ai_typing_ = ai_typing_;
+void lnv_a11y_ios_set_typing_(LnvA11yIosTypingFn_ fn) { g_ai_typing_ = fn != NULL ? fn : ai_typing_; }
 
 static NSString *ai_string_(const char *utf8)
 {
@@ -282,9 +286,13 @@ static bool ai_scroll_(LnvA11yApple_ *b, uint32_t number, UIAccessibilityScrollD
 }
 - (CGRect)accessibilityFrame
 {
-    LnvSemanticInfo info = lnv_semantic_info_init();
-    if (_bridge == NULL || lnv_ui_semantic_info(_bridge->ui, lnv_a11y_id_(&_bridge->tree.ids, _number), &info) != LNV_OK) return CGRectZero;
-    return UIAccessibilityConvertFrameToScreenCoordinates(CGRectMake(info.bounds_dip.x, info.bounds_dip.y, info.bounds_dip.w, info.bounds_dip.h), _bridge->view);
+    if (_bridge == NULL) return CGRectZero;
+    if (!_bridge->held) {                                                    /* else where it was last */
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(_bridge->ui, lnv_a11y_id_(&_bridge->tree.ids, _number), &info) != LNV_OK) return CGRectZero;
+        _box = CGRectMake(info.bounds_dip.x, info.bounds_dip.y, info.bounds_dip.w, info.bounds_dip.h);
+    }
+    return UIAccessibilityConvertFrameToScreenCoordinates(_box, _bridge->view);
 }
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction { return ai_scroll_(_bridge, _number, direction); }
 @end
@@ -351,6 +359,7 @@ static LnvA11yGroup_ *ai_group_(LnvA11yApple_ *b, LnvSemanticId holder)
     g = (LnvA11yGroup_ *)*at;
     if (lnv_ui_semantic_info(b->ui, holder, &info) == LNV_OK) {
         g->_sort = UIAccessibilityContainerTypeList;
+        g->_box = CGRectMake(info.bounds_dip.x, info.bounds_dip.y, info.bounds_dip.w, info.bounds_dip.h);
         g.accessibilityLabel = info.base.name != NULL && info.base.name[0] != '\0' ? ai_string_(info.base.name) : nil;
     }
     return g;
@@ -359,10 +368,8 @@ static LnvA11yGroup_ *ai_group_(LnvA11yApple_ *b, LnvSemanticId holder)
 /* The field that is edited: UIKit reads it letter by letter and says what is deleted, but only in the view that it edits the text in. */
 static UIView *ai_edited_(LnvA11yApple_ *b, uint32_t *out_number)
 {
-    UIView *v = (UIView *)lnv_ios_editing_view_();
-    const LnvSemanticId on = v != nil ? lnv_ui_semantic_focused(b->ui) : (LnvSemanticId){{0u}, 0u, 0u};
-    *out_number = v != nil ? lnv_a11y_has_number_(&b->tree.ids, on) : 0u;
-    if (!lnv_a11y_is_stop_(&b->tree, *out_number)) *out_number = 0u;
+    UIView *v = g_ai_typing_();
+    *out_number = v != nil ? lnv_a11y_edited_(&b->tree) : 0u;
     return *out_number != 0u ? v : nil;
 }
 
@@ -459,7 +466,7 @@ static bool ai_escape_(void *user)
     return b->host.back != NULL && b->host.back(b->host.user);
 }
 
-/* The keyboard has come or gone: another object stands for the field, and the cursor of the reader has to follow. */
+/* The keyboard has come or gone between two updates: another object stands for the field, and the cursor of the reader has to follow. */
 static void ai_editing_(void *user)
 {
     LnvA11yApple_ *b = (LnvA11yApple_ *)user;
@@ -522,15 +529,16 @@ void lnv_a11y_apple_update_(LnvA11yApple_ *b, int64_t now_ns)
 {
     LnvA11yNews_ news;
     const char *text;
-    bool now = false;
+    uint32_t edited;
+    bool now = false, any;
     if (b == NULL) return;
     b->held = false;
     if (!b->asked) return;
     b->when += 1u;
-    ai_editing_(b);                                                         /* the update may have moved the focus to another field */
-    if (b->editing != nil) b->editing.accessibilityFrame = ai_element_(b, b->edited).accessibilityFrame;    /* it may have scrolled */
-    if (!lnv_a11y_news_(&b->tree, now_ns, &news)) return;
-    if (news.screen || news.layout) {
+    any = lnv_a11y_news_edited_(&b->tree, now_ns, g_ai_typing_() != nil, b->edited, &edited, &news);
+    if (b->editing != nil && edited == b->edited) b->editing.accessibilityFrame = ai_element_(b, edited).accessibilityFrame;    /* it may have scrolled */
+    if (!any) return;
+    if (news.screen || news.layout) {                                       /* one of them at the most, or the reader begins twice */
         (void)ai_elements_(b);
         g_ai_post_(news.screen ? UIAccessibilityScreenChangedNotification : UIAccessibilityLayoutChangedNotification, ai_seen_(b, news.to));
     }

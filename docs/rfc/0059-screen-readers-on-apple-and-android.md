@@ -77,7 +77,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 |---|---|
 | 对话框、菜单、新的整页来了或走了 | 换屏一次，光标去它的第一项（走了就回到原来那一项） |
 | 光标所在的节点没了 | 布局变了一次，带着接替它的那一个（下面） |
-| 开始、结束编辑（iOS，§3） | 布局变了一次，带着换上来的对象 |
+| 开始、结束编辑，或者程序自己换到下一个框（iOS，§3） | 布局变了一次，带着换上来的对象；和同一次更新里别的消息合成一条，不念两遍（`lnv_a11y_news_edited_`） |
 | 其他结构变化 | 布局变了一次，不移动光标 |
 | 键盘焦点动了 | 光标跟过去 |
 | 值、状态、名字变了 | 见下表 |
@@ -94,7 +94,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 | 系统 | 做什么 |
 |---|---|
 | iOS | **不发**：没有“值变了”这种通知，拿“布局变了”顶替会把整个元素重念一遍并且响一声。滑杆加减、开关激活以后 VoiceOver 自己重念；进度条带 `UIAccessibilityTraitUpdatesFrequently` |
-| macOS | 系统不说它的光标在哪，所以凡是它拿到过的元素变了都发：`NSAccessibilityValueChangedNotification`（名字是 `TitleChanged`，选区是 `SelectedTextChanged`，树的展开收起是 `RowExpanded`、`RowCollapsed`）；一次更新最多 16 条，进度条一秒最多一次 |
+| macOS | 系统不说它的光标在哪，所以凡是它拿到过的元素变了都发：`NSAccessibilityValueChangedNotification`（名字是 `TitleChanged`，选区是 `SelectedTextChanged`，树的展开收起是 `RowExpanded`、`RowCollapsed`）；一次更新最多 16 条，满了以后有键盘焦点的和光标上次所在的那个会挤掉别的（`lnv_a11y_note_`），进度条一秒最多一次 |
 | Android | `TYPE_WINDOW_CONTENT_CHANGED` 带上变的是什么，进度条一秒最多一次 |
 
 ### 2.6 标题
