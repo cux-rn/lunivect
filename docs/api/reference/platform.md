@@ -3379,6 +3379,7 @@ typedef struct LnvAndroidAgdkOps {
     void (*hide_soft_input)(void *activity, uint32_t flags);
     void (*set_ime_editor_info)(void *activity, uint32_t input_type,
                                 uint32_t action_id, uint32_t ime_options);
+    /** Called on Java's main thread; the keyboard has the text when it returns. */
     void (*set_text_input_state)(void *activity, const char *mutf8, int32_t mutf8_len,
                                  int32_t sel_start, int32_t sel_end,
                                  int32_t comp_start, int32_t comp_end);

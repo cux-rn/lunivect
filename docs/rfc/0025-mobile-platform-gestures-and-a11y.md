@@ -551,7 +551,7 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 
 1. **镜像窗口构造与空闲重滑窗（UI → Platform）**：
    - 软键盘会话开启时，聚焦的可编辑控件以光标/选区为中心截取不超过 **`4096` 字节**的 UTF-8 镜像切片，前后截断点**严格落在 Unicode 扩展字素簇（Extended Grapheme Cluster，UAX #29）边界**，随初始 `revision` 下发 `LnvTextInputConfig`。
-   - **重滑窗时机限制**：当光标接近 4 KiB 镜像边界需要移动镜像窗口（re-windowing）时，**仅当当前无活跃组合串（`composing_start < 0`）且最近 500 ms 内无编辑事件时**才递增 `revision` 并重发新镜像窗口，避免快速输入中途触发窗口重切导致丢字。
+   - **重滑窗时机限制**：当光标接近 4 KiB 镜像边界需要移动镜像窗口（re-windowing）时，**仅当当前无活跃组合串（`composing_start < 0`）且最近 500 ms 内无编辑事件时**才递增 `revision` 并重发新镜像窗口，避免快速输入中途触发窗口重切导致丢字。“接近”是光标离截断处不到 256 字节，或镜像已经写满 4 KiB。平台的副本放得下 8 KiB；一直不停手、写到 7 KiB 时不再等待（KI-2290）。
 2. **区间替换事件与高速连打不丢字协议（Platform → UI：`LNV_EVENT_TEXT_REPLACE`）**：
    - 当 Android `GameTextInput` / iOS `UITextInput` 执行输入、纠错、组合、删除或移动选区时，平台层**立即将该次编辑应用到平台侧自身维护的镜像副本**，并发出 `LNV_EVENT_TEXT_REPLACE`（`ev.u.text_replace`，见 §2.2），语义为：“基于版本号 `revision` 的当前镜像，将 UTF-8 字节区间 `[replace_start, replace_end)` 替换为 `text`，编辑后的新选区为 `[selection_start, selection_end)`、新组合区间为 `[composing_start, composing_end)`（`-1, -1` 表示无组合）”。在 UI 未发生分歧前，平台后续连续发出的编辑**沿用同一个 `revision`**，偏移量依次基于更新后的平台镜像递增计算，从而允许输入法以任意速度连续连打而无须逐字符往返确认。
    - **同版本原样应用不递增 `revision`**：当 `LnvUi` 收到版本号匹配的 `LNV_EVENT_TEXT_REPLACE` 并将其原样应用到控件文档与镜像后，UI **绝不递增 `revision`，也绝不回发镜像**。
@@ -562,6 +562,7 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
 4. **`RFC-0026` §2.3 会话代数规则同样适用**：
    - `LNV_EVENT_TEXT_REPLACE` 完全纳入 `RFC-0026` §2.3 的 `text_input_epoch`、`text_input_started_ns`、失焦提交截止点以及 `A → B → A` 过期事件静默丢弃契约；关闭或切换输入会话后滞留的旧 `LNV_EVENT_TEXT_REPLACE` 必须静默丢弃且不得关闭新会话。
+   - 输入法和 UI 不在同一个线程的平台（Android）上，镜像交到输入法手里之前，它报来的改动仍以旧镜像为准。后端要知道每次改动依据的是哪一份镜像，不是最新的一律丢弃（KI-2259）。
 5. **密码字段红线（对齐 `RFC-0023` §4.3）**：
    - 当控件为密码输入态（`LNV_TEXT_INPUT_PASSWORD` / `LNV_SEM_FLAG_IS_PASSWORD`）时，`mirror_utf8` **严格按 Unicode 码点 1:1 映射为占位字符 `'*'`**（1 个 Unicode 码点严格对应 1 个 `'*'` 字节，上限 4 KiB），保证光标/选区偏移映射直接无歧义且退格正常；**密码明文绝不离开控件**（绝不传入 `mirror_utf8`、OS IME 词库/缓存、剪贴板或无障碍快照）。
 6. **桌面行为不变与 `host` 后端尾扩展**：

@@ -55,11 +55,16 @@ static void lnv_agdk_set_ime_editor_info_(void *activity, uint32_t input_type,
     GameActivity_restartInput((GameActivity *)activity);
 }
 
+/* On Java's main thread. Not GameActivity_setTextInputState, which only leaves a note for that thread: nobody could tell what the keyboard
+ * says before it from what it says afterwards. */
 static void lnv_agdk_set_text_input_state_(void *activity, const char *mutf8, int32_t mutf8_len,
                                            int32_t sel_start, int32_t sel_end,
                                            int32_t comp_start, int32_t comp_end)
 {
+    GameActivity *const a = (GameActivity *)activity;
+    GameTextInput *const input = GameActivity_getTextInput(a);
     GameTextInputState gs;
+    if (input == NULL) return;
     memset(&gs, 0, sizeof(gs));
     gs.text_UTF8 = mutf8;
     gs.text_length = mutf8_len;
@@ -67,7 +72,11 @@ static void lnv_agdk_set_text_input_state_(void *activity, const char *mutf8, in
     gs.selection.end = sel_end;
     gs.composingRegion.start = comp_start;
     gs.composingRegion.end = comp_end;
-    GameActivity_setTextInputState((GameActivity *)activity, &gs);
+    GameTextInput_setState(input, &gs);
+    if ((*a->env)->ExceptionCheck(a->env)) {
+        (*a->env)->ExceptionDescribe(a->env);
+        (*a->env)->ExceptionClear(a->env);
+    }
 }
 
 static const LnvAndroidAgdkOps k_lnv_and_agdk_ops_ = {
