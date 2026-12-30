@@ -37,7 +37,8 @@ typedef struct Scene {
                       * 240 x 160, 0: nothing; 4 = the same with 20,000 items; 5 = as 3, but every item is a batch of its own;
                       * with liquid glass instead 4: a floating bar and a button, 5: the 8 panes, 6: the 8 panes as one;
                       * 9 = one full-screen layer that holds no more than a line of small bars, 10 = one that holds a
-                      * translucent card, 11 = a line of text: bars in a layer of 480 x 32 */
+                      * translucent card, 11 = a line of text: bars in a layer of 480 x 32, 12 = the 24 cards in one
+                      * layer: the same picture with the passes of one */
     int filter;      /* 0 = none, 1 = blur, 2 = drop shadow, 3 = inner shadow, 4 = colour matrix, 5 = shadow with spread,
                       * 6 = curves, 7 = colour cube, 8 = outline, 9 = fade, 10 = noise, 11 = outline inside,
                       * 12 = bloom, 13 = bloom of what is brighter than half, 14 and more: see g_effects; -1 = none, but the
@@ -70,6 +71,7 @@ static const Scene g_scenes[] = {
     {"full_convolve", 0, 20, 0.0f, 0},   {"full_bevel", 0, 21, 0.0f, 0},       {"full_hsl", 0, 22, 0.0f, 0},
     {"panel_flat", 2, -1, 0.0f, 12},     {"panel_tilt", 2, -1, 0.6f, 12},      {"panel_steep", 2, -1, 1.4f, 12},
     {"cards_tilt", 1, -1, 0.6f, 7},      {"full_tilt", 0, -1, 0.6f, 0},
+    {"onelayer_plain", 12, 0, 0.0f, 67}, {"onelayer_shadow_8", 12, 2, 8.0f, 67}, {"onelayer_shadow_24", 12, 2, 24.0f, 67},
 };
 #define SCENE_COUNT ((uint32_t)(sizeof(g_scenes) / sizeof(g_scenes[0])))
 
@@ -129,6 +131,8 @@ static LnvFilterOp effect(int filter)
     }
 }
 
+static LnvRect card(int i) { return lnv_rect(60.0f + 300.0f * (float)(i % 6), 60.0f + 250.0f * (float)(i / 6), 240.0f, 160.0f); }
+
 static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
 {
     LnvCanvasLayer l = lnv_canvas_layer_default();
@@ -174,6 +178,9 @@ static void draw_layer(LnvCanvas *c, const Scene *s, LnvRect r)
     } else if (s->kind == 10) {
         LnvPaint ink = lnv_paint_solid(lnv_color8(40u, 90u, 200u, 100u));
         lnv_canvas_fill_rounded_rect(c, lnv_rect(r.x + 8.0f, r.y + 8.0f, r.w - 16.0f, r.h - 16.0f), lnv_corner_radii(16.0f), &ink);
+    } else if (s->kind == 12) {
+        int i;
+        for (i = 0; i < 24; ++i) draw_content(c, card(i));
     } else {
         draw_content(c, r);
     }
@@ -262,9 +269,7 @@ static void draw_scene(LnvCanvas *c, const Scene *s)
     } else if (s->kind == 0 || s->kind >= 9) {
         draw_layer(c, s, lnv_rect(0.0f, 0.0f, (float)BW, (float)BH));
     } else if (s->kind == 1) {
-        for (i = 0; i < 24; ++i) {
-            draw_layer(c, s, lnv_rect(60.0f + 300.0f * (float)(i % 6), 60.0f + 250.0f * (float)(i / 6), 240.0f, 160.0f));
-        }
+        for (i = 0; i < 24; ++i) draw_layer(c, s, card(i));
     } else {
         draw_layer(c, s, lnv_rect(760.0f, 390.0f, 400.0f, 300.0f));
     }
@@ -327,7 +332,7 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
     const char *only = NULL;
     double gpu_med[SCENE_COUNT];
     static double cpu[MAX_FRAMES], gpu[MAX_FRAMES], wall[MAX_FRAMES];
-    bool timing, csv = false;
+    bool timing = true, csv = false;
     int i, code = 0;
 
     out.line = line;
@@ -347,6 +352,8 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             ++i;
         } else if (strcmp(argv[i], "--csv") == 0) {
             csv = true;
+        } else if (strcmp(argv[i], "--no-timing") == 0) {          /* what the timing costs: see wall_ms with and without */
+            timing = false;
         } else if (strcmp(argv[i], "--backend") == 0 && next != NULL) {
             if (strcmp(next, "d3d11") == 0) dd.backend = LNV_GPU_BACKEND_D3D11;
             else if (strcmp(next, "d3d12") == 0) dd.backend = LNV_GPU_BACKEND_D3D12;
@@ -356,7 +363,7 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             else return 2;
             ++i;
         } else {
-            say(&out, "usage: bench-render2d-filters [--backend NAME] [--software] [--frames N] [--warmup N] [--scene NAME[,NAME]] [--csv]");
+            say(&out, "usage: bench-render2d-filters [--backend NAME] [--software] [--frames N] [--warmup N] [--scene NAME[,NAME]] [--no-timing] [--csv]");
             return 2;
         }
     }
@@ -379,7 +386,7 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
         say(&out, "bench-render2d-filters: %s", lnv_context_last_error(ctx));
         return 1;
     }
-    timing = (caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u && lnv_gpu_set_timing(dev, true) == LNV_OK;
+    timing = timing && (caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u && lnv_gpu_set_timing(dev, true) == LNV_OK;
     if (!csv) {
         say(&out, "bench-render2d-filters: %s on %s%s, %ux%u, %u frames, GPU timing %s", lnv_gpu_backend_name(caps.backend), caps.device_name,
             caps.software ? " (software)" : "", BW, BH, (unsigned)frames, timing ? "on" : "off");

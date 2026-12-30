@@ -7,7 +7,8 @@
 
 /* The ones that RFC-0029 §10.1 has numbers for, and those next to them; each kind after the same without the effect. */
 #define BS_EFFECTS \
-    "full_plain,full_blur_3,full_blur_6,full_blur_12,full_blur_24,full_blur_64,cards_plain,cards_shadow_8,cards_shadow_24,page_plain," \
+    "full_plain,full_blur_3,full_blur_6,full_blur_12,full_blur_24,full_blur_64,cards_plain,cards_shadow_8,cards_shadow_24,onelayer_plain," \
+    "onelayer_shadow_8,onelayer_shadow_24,page_plain," \
     "page_bar_20,page_panes_20,page_glass_bar,page_glass_8,page_glass_1x8,full_bloom_8,full_bloom_24,full_bloom_64"
 
 /* On the thread of the application, with nothing to wait for any more. */

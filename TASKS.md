@@ -298,7 +298,7 @@
 | T6-VAL-01 | `Viewport3D`、例子 `examples/model-viewer` 与 3D 性能基准（`B-R3D-MODEL`、`B-R3D-VOXEL`）（`RFC-0024` §5，2026-12-29 收窄） | T6-S3D-01, T5-UI-07 | done (CI)（PR #539），2026-12-29：控件、`prepare` 回调、例子、两项基准（R1 实测在 `01-budget.md` §5.3；核显、手机未测）；负责人 2026-12-30 在 Windows 上看过例子，都正常；手机上的触摸没有试过，见 `docs/handoff/2026-12-29-big-visual.md` §13 |
 | T6-RFC-03 | `RFC-0029`：视觉效果、材质与动效补齐（图层/背景滤镜、液态玻璃、辉光、混合模式、文字/描边/填充、2D 粒子/3D 层、窗口材质、减少透明与动效、`Lunivect::Ext::Lottie`） | T6-R3D-02, T7-GPU-01 | done (CI)（`RFC-0029` Accepted，PR #378、#382、#392） |
 | T6-RFC-04 | 色彩管理 RFC（ICC、Display P3、HDR 输出、主题与画布色彩空间，目标 1.0；`RFC-0029` OQ-5 #25） | T6-RFC-03 | `docs/rfc/0055-color-management.md`（Accepted，2026-12-29，分支 `claude/big-visual`，还没有 PR） |
-| T6-RFC-05 | 渲染线程 RFC（`RFC-0029` OQ-6 #47；架构师 2026-12-29 改成先量，达不到标准就不做原型） | T6-RFC-03 | done：`docs/rfc/0057-render-thread.md`，结论 **1.0 不做**（没有窗口时能搬走的最多占一帧的 8.5 %，没有场景掉帧；真窗口里 D3D11 的 Present 的 P99 最多 0.14 毫秒，D3D12 的 1.65–2.70 毫秒，过了标准的第一条，结论由架构师看了数字以后定；2026-12-30，分支 `claude/big-visual`，还没有 PR）。手机未测 |
+| T6-RFC-05 | 渲染线程 RFC（`RFC-0029` OQ-6 #47；架构师 2026-12-29 改成先量，达不到标准就不做原型） | T6-RFC-03 | done：`docs/rfc/0057-render-thread.md`，结论 **1.0 不做**（没有窗口时能搬走的最多占一帧的 8.5 %，没有场景掉帧；真窗口里 D3D11 的 Present 的 P99 最多 0.14 毫秒，D3D12 的 1.65–2.70 毫秒，过了标准的第一条，结论由架构师看了数字以后定；2026-12-30）。2026-12-31 在 iPad 真窗口、两台安卓上画到纹理量了：iPad 离标准很远；安卓有两个场景过线，要在真窗口里再量才能定（RFC-0057 §4） |
 | T6-FX-01 | Core 平滑圆角、Oklab/OKLCH 色彩 API 与渐变色空间（`RFC-0029` §2.1–2.2） | T6-RFC-03 | done (CI)（Neon，PR #386，2026-12-22） |
 | T6-FX-02 | Core 路径运算 `core/path_ops.h`（布尔、偏移、描边转路径、化简、弧长采样；`RFC-0029` §2.3） | T6-RFC-03 | done (CI)（Neon，PR #392、#397，2026-12-22；扫描后的修正在待审分支） |
 | T6-FX-03 | Render2D 图层滤镜链、阴影/发光缓存、颜色矩阵/色调、Photoshop 样式、复合蒙版与 3D LUT + `fuzz_cube_lut`（`RFC-0029` §3.1–3.3） | T6-RFC-03, T6-FX-01 | done (CI)（Claude；第 1、2 部分 PR #406、#417 已合入；渐进模糊、方向与缩放模糊、置换、卷积、斜面和浮雕是 `RFC-0052`，第 23 批；图层样式和蒙版用已有的拼，写在 `docs/guides/02-render2d-and-text.md` §2.7） |
@@ -384,7 +384,7 @@
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
 | T5-REF-05 | （6/8）文档级 CoW 增量状态树与 WAL 自动崩溃恢复（归领域/应用层） | — | not started（不进 1.0 · 应用层按需） |
 | T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | in progress (Claude)：Windows 上 implemented（2026-12-29，`RFC-0055` 第 1–5 批：画布、跟着屏幕的窗口、图片、视频、界面和布局；在真的广色域屏、HDR 屏上未测试）；第 6 批（Metal、Android、Wayland 的窗口）not started，归大段二；CMYK 软打样 1.x（1.0 · 核心；见 `docs/handoff/2026-12-29-big-visual.md` §5–§10） |
-| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | not started（1.0 · `Render2D`/`Render3D` 内部实现；负责人 2026-12-29 确认留在 1.0；排在大段二；先在 Adreno 650、Adreno 750 和 iPhone、iPad 上量临时纹理占用和绘制目标切换次数，再写设计） |
+| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | in progress（1.0 · `Render2D`/`Render3D` 内部实现；负责人 2026-12-29 确认留在 1.0。2026-12-31 在 Adreno 650、Adreno 750、iPad M4 上量完：临时纹理复用已经有了；建议只做“并排的滤镜链合成一次”和“相邻的逐像素步骤并进一个着色器”，见 `docs/decisions/2026-12-31-passes-together.md`，等架构师定） |
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |

@@ -10,11 +10,11 @@
  *   submit      lnv_gpu_submit and lnv_gpu_end_frame
  *
  * Without --window the program does what lnv_app_render_ of LnvApp does, in the same order, but draws into a texture, and starts a
- * frame every 1/144 s, so that the clocks of the processors are those of an application and not those of a loop without pauses.
+ * frame every 1/144 s (--hz), so that the clocks of the processors are those of an application and not those of a loop without pauses.
  * --window opens a real window (of LnvApp) and shows one scene after the other: frame_window.c, which phones run as well.
  *
  *   bench-frame-parts [--scene home|table|icons|video|view3d|all] [--backend d3d11|d3d12|vulkan|metal|gles3] [--software]
- *                     [--width N --height N --scale S] [--seconds S] [--stall MS] [--window [--heat S]] [--csv FILE]
+ *                     [--width N --height N --scale S] [--seconds S] [--hz N] [--stall MS] [--window [--heat S]] [--csv FILE]
  *                     [--picture FILE]   the last frame, as PPM
  */
 #include "frame_scenes.h"
@@ -34,8 +34,7 @@
 
 enum { FP_MAX_FRAMES = 4096, FP_WARMUP = 90 };
 
-#define FP_REFRESH_HZ 144.0
-#define FP_FRAME_MS (1000.0 / FP_REFRESH_HZ)
+static double fp_hz = 144.0;   /* --hz: frames a second without --window; a frame that takes longer than one of them is late */
 
 typedef struct FpOpts {
     const char *scene, *csv, *picture;
@@ -155,13 +154,13 @@ static void fp_report(const char *scene, uint32_t n, uint32_t stall_ms)
             worst = fmax(worst, r->gap);
             continue;
         }
-        if (fp_all(r) <= FP_FRAME_MS) continue;
+        if (fp_all(r) <= (1000.0 / fp_hz)) continue;
         ++late;
-        if (fmax(r->ui + r->record, fp_rest(r)) <= FP_FRAME_MS) ++saved;
-        if (r->ui + r->record > FP_FRAME_MS) ++held;
+        if (fmax(r->ui + r->record, fp_rest(r)) <= (1000.0 / fp_hz)) ++saved;
+        if (r->ui + r->record > (1000.0 / fp_hz)) ++held;
     }
     printf("  longer than %.2f ms: %u frames, of which a thread for translate + submit saves %u; ui + record are too long in %u\n",
-           FP_FRAME_MS, (unsigned)late, (unsigned)saved, (unsigned)held);
+           (1000.0 / fp_hz), (unsigned)late, (unsigned)saved, (unsigned)held);
     if (stalls != 0u) printf("  stall of %u ms, %u times: no new picture for up to %.1f ms\n", (unsigned)stall_ms, (unsigned)stalls, worst);
 }
 
@@ -212,8 +211,8 @@ static bool fp_picture(const Fp *fp, const FpOpts *opt, LnvGpuTexture rt)
 
 static void fp_offscreen(Fp *fp, const FpOpts *opt, const FpScene *s, bool append)
 {
-    const int64_t period = (int64_t)(1e9 / FP_REFRESH_HZ);
-    const uint32_t frames = (uint32_t)(opt->seconds * FP_REFRESH_HZ);   /* fp_args: at most FP_MAX_FRAMES */
+    const int64_t period = (int64_t)(1e9 / fp_hz);
+    const uint32_t frames = (uint32_t)(opt->seconds * fp_hz);   /* fp_args: at most FP_MAX_FRAMES */
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LnvGpuCaps caps = lnv_gpu_caps_init();
     LnvUiDesc ud = lnv_ui_desc_default();
@@ -228,7 +227,7 @@ static void fp_offscreen(Fp *fp, const FpOpts *opt, const FpScene *s, bool appen
     if (!fp_ok(lnv_gpu_device_create(fp->ctx, &dd, &fp->dev), "the GPU device")) return;
     if (fp_ok(lnv_gpu_device_caps(fp->dev, &caps), "the GPU device") && (caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u) timing = lnv_gpu_set_timing(fp->dev, true) == LNV_OK;
     if (!append) printf("%s, %s, %ux%u at %.2f, a frame every %.2f ms\n", caps.device_name, lnv_gpu_backend_name(opt->backend),
-                        (unsigned)opt->width, (unsigned)opt->height, (double)opt->scale, FP_FRAME_MS);
+                        (unsigned)opt->width, (unsigned)opt->height, (double)opt->scale, (1000.0 / fp_hz));
     if (fp_ok(lnv_render2d_create(fp->dev, NULL, &fp->r2d), "Render2D") && fp_ok(lnv_text_engine_create(fp->ctx, NULL, &te), "Text")) {
         LnvGpuTextureDesc td;
         fc = fp_fonts(te);
@@ -274,7 +273,7 @@ static void fp_offscreen(Fp *fp, const FpOpts *opt, const FpScene *s, bool appen
         ev.u.pointer.x = fp->w * 0.5f + (float)(f % 8u);
         ev.u.pointer.y = fp->h * 0.5f;
         (void)lnv_ui_push_event(fp->ui, &ev);
-        fp->step(fp, (float)f / (float)FP_REFRESH_HZ);
+        fp->step(fp, (float)f / (float)fp_hz);
         if (stall) lnv_sleep_ns((int64_t)opt->stall_ms * LNV_NS_PER_MS);   /* what an application does that reads a file in a click handler */
         fi.width = fp->w;
         fi.height = fp->h;
@@ -373,7 +372,7 @@ static void fp_window(LnvContext *ctx, const FpOpts *opt)
 static int fp_usage(void)
 {
     fprintf(stderr, "usage: bench-frame-parts [--scene home|table|icons|video|view3d|all] [--backend d3d11|d3d12|vulkan|metal|gles3] [--software]\n"
-                    "                         [--width N --height N --scale S] [--seconds S] [--stall MS] [--window [--heat S]] [--csv FILE] [--picture FILE]\n");
+                    "                         [--width N --height N --scale S] [--seconds S] [--hz N] [--stall MS] [--window [--heat S]] [--csv FILE] [--picture FILE]\n");
     return 2;
 }
 
@@ -393,6 +392,7 @@ static bool fp_args(int argc, char **argv, FpOpts *o)
         else if (strcmp(a, "--height") == 0) o->height = (uint32_t)strtoul(v, NULL, 10);
         else if (strcmp(a, "--scale") == 0) o->scale = (float)strtod(v, NULL);
         else if (strcmp(a, "--seconds") == 0) o->seconds = strtod(v, NULL);
+        else if (strcmp(a, "--hz") == 0) fp_hz = strtod(v, NULL);
         else if (strcmp(a, "--stall") == 0) o->stall_ms = (uint32_t)strtoul(v, NULL, 10);
         else if (strcmp(a, "--heat") == 0) o->heat_s = (uint32_t)strtoul(v, NULL, 10);
         else if (strcmp(a, "--backend") == 0) {
@@ -405,7 +405,7 @@ static bool fp_args(int argc, char **argv, FpOpts *o)
         } else return false;
     }
     return o->width >= 640u && o->width <= 7680u && o->height >= 480u && o->height <= 4320u && o->scale >= 0.5f && o->scale <= 4.0f &&
-           o->seconds > 0.0 && o->seconds <= 20.0 && o->stall_ms <= 1000u && o->heat_s <= 600u && (o->heat_s == 0u || o->window);
+           o->seconds > 0.0 && o->seconds <= 20.0 && fp_hz >= 30.0 && fp_hz <= 200.0 && o->stall_ms <= 1000u && o->heat_s <= 600u && (o->heat_s == 0u || o->window);
 }
 
 int main(int argc, char **argv)
