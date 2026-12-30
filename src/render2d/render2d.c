@@ -670,6 +670,18 @@ static void r2d_layer_pool_reclaim_idle(LnvRender2D *r)
     }
 }
 
+/* What the canvas that is finished took from the pool. */
+static void r2d_layer_pool_count_(const LnvRender2D *r, LnvRender2DStats *stats)
+{
+    uint32_t i;
+    for (i = 0u; i < r->layer_pool_count; ++i) {
+        const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
+        if (!lt->in_use_in_canvas) continue;
+        stats->layer_textures++;
+        stats->layer_bytes += (uint64_t)lt->width * lt->height * lnv_gpu_format_info(lt->format)->bytes_per_pixel;
+    }
+}
+
 static void r2d_layer_pool_finish_canvas(LnvRender2D *r, bool aborted)
 {
     uint32_t i;
@@ -2004,6 +2016,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
 
 LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd)
 {
+    const int64_t begun_ns = lnv_time_now_ns();
     LnvCanvas *c;
     bool own_cmd = false;
     LnvGpuCommandBuffer *use_cmd = cmd;
@@ -2410,6 +2423,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         lnv_gpu_cmd_end_render_pass(use_cmd);
     }
 
+    r2d_layer_pool_count_(r, &stats);
     r2d_layer_pool_finish_canvas(r, false);
 
     if (own_cmd) {
@@ -2422,6 +2436,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         if (res != LNV_OK) return res;
     }
 
+    stats.end_ns = lnv_time_now_ns() - begun_ns;
     r->last_stats = stats;
     return LNV_OK;
 }

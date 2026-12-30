@@ -1423,6 +1423,10 @@ LNV_API LnvResult lnv_scroll_area_push_view(const LnvUi *ui, LnvNode node, LnvCa
 ```c
     uint32_t dropped_commands;       /* commands that could not be drawn; the rest of the frame is there */
     uint32_t approximated_gradients; /* commands with only the first and the last colour of their gradient: gradient_cache_size was used up */
+    /* 2026-12-31, for measuring on phones (T7-IOS-01): */
+    uint32_t layer_textures;         /* temporary textures behind layers and filter_passes */
+    uint64_t layer_bytes;            /* their memory */
+    int64_t end_ns;                  /* how long lnv_render2d_end took, on the CPU */
 ```
 
 5. **日志**：每种错误（函数加原因）第一次出现时记一条 `ERROR`；连续每帧都有时不再记，隔 600 帧没有出现过才重新记。 不记日志的那些帧里，`lnv_context_last_error` 照样是这个错误的文字；为此 Core 有一个内部函数 `lnv_context_note_error_`（`src/core/context_internal.h`），只给 Render2D 用。

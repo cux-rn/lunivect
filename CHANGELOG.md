@@ -19,6 +19,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
 - Added `lunivect/media_controls.h` on macOS and iOS: title, cover, position and buttons in the control centre and on the lock screen (RFC-0031).
 - `lnv_gpu_set_timing` works with Metal and OpenGL (ES 3, 3.3) too, where a new bit of `LnvGpuCaps::features`, `LNV_GPU_FEAT_FRAME_TIMING`, says so: the GPU time of whole frames, without scopes (KI-038). `LnvAppFrameStats` has the GPU time there from now on.
+- `LnvRender2DStats` has `layer_textures` and `layer_bytes` (the temporary textures behind layers and filters, and their memory) and `end_ns` (the CPU time of `lnv_render2d_end`).
 - Added `lnv_app_set_timer`: a function that is called about every so many milliseconds, whatever becomes of the windows, also in the background of a phone. For looking after a player.
 - Screen readers (`T7-A11Y-01`, RFC-0059). On every system, so for programs on Windows that exist already:
   - Added the property `accessibleHeading` (0 to 6): people who listen jump from heading to heading.

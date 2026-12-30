@@ -11279,6 +11279,12 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_GPU_FEAT_FRAME_TIMING",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 15)",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_GPU_BUFFER_VERTEX",
           "header": "lunivect/gpu.h",
           "value": "0x01u",
