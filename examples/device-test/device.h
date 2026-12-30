@@ -68,6 +68,11 @@ LnvResult dt_device_typed(LnvStrBuf *out);
 /* What is selected there, in bytes of that text. */
 LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to);
 
+/* The system's window for choosing a file is there. */
+bool dt_device_picking(const LnvPlatformWindow *window);
+/* As if the user had chosen this file in it; NULL: as if they had closed it. */
+LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_EXAMPLE_DEVICE_TEST_DEVICE_H */

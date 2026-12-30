@@ -331,3 +331,23 @@ LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
     *to = (uint32_t)strlen(dt_between(v, v.beginningOfDocument, s.end));
     return LNV_OK;
 }
+
+static UIDocumentPickerViewController *dt_picker(const LnvPlatformWindow *window)
+{
+    UIViewController *top = dt_view(window).window.rootViewController.presentedViewController;
+    if (![top isKindOfClass:[UIDocumentPickerViewController class]] || top.isBeingPresented || top.isBeingDismissed) return nil;
+    return (UIDocumentPickerViewController *)top;
+}
+
+bool dt_device_picking(const LnvPlatformWindow *window) { return dt_picker(window) != nil; }
+
+LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path)
+{
+    UIDocumentPickerViewController *picker = [[dt_picker(window) retain] autorelease];
+    id<UIDocumentPickerDelegate> hears = [[picker.delegate retain] autorelease];
+    if (picker == nil) return LNV_ERR_PRECONDITION;
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    if (path != NULL) [hears documentPicker:picker didPickDocumentsAtURLs:@[[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]]]];
+    else [hears documentPickerWasCancelled:picker];
+    return LNV_OK;
+}

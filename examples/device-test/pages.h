@@ -18,9 +18,10 @@ LNV_EXTERN_C_BEGIN
 #define DT_PAGE_DRAW 1u
 #define DT_PAGE_TOUCH 2u
 #define DT_PAGE_TYPE 3u
-#define DT_PAGE_LIFE 4u
-#define DT_PAGE_RESULT 5u
-#define DT_PAGE_COUNT 6u
+#define DT_PAGE_SYSTEM 4u
+#define DT_PAGE_LIFE 5u
+#define DT_PAGE_RESULT 6u
+#define DT_PAGE_COUNT 7u
 
 /* The fields on the page where things are typed. */
 #define DT_FIELD_CHINESE 0u
@@ -41,6 +42,16 @@ typedef uint32_t DtStep;
 #define DT_STEP_COUNT 4u
 
 #define DT_LOG_LINES 14u
+
+/* What the page for the system remembers (system.c). */
+typedef struct DtSystem {
+    LnvPlatform *platform;       /* borrowed; NULL: there is none to ask */
+    LnvPlatformWindow *window;   /* borrowed, may be NULL */
+    const char *keep;            /* borrowed: the file with the token of the last file, may be NULL */
+    uint32_t haptic, turn;       /* how often it was pressed */
+    bool full, awake;
+    uint64_t asked;              /* the file dialog that is open: 1 + the action, 0 none */
+} DtSystem;
 
 typedef struct DtPages {
     LnvContext *ctx;
@@ -72,6 +83,8 @@ typedef struct DtPages {
     bool typed[DT_FIELD_COUNT];  /* it was right once */
     bool broken_emoji;
     uint32_t cover_steps;        /* how many heights the keyboard has had on its way: main.c */
+
+    DtSystem sys;
 
     bool step[DT_STEP_COUNT];
     char log[DT_LOG_LINES][160];

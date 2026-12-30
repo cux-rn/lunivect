@@ -13,9 +13,11 @@
 #include "lunivect/core/file_path.h"
 #include "lunivect/core/files.h"
 #include "lunivect/core/thread.h"
+#include "lunivect/folders.h"
 #include "lunivect/platform_ios.h"
 
 #include "device.h"
+#include "system.h"
 #include "typing.h"
 #include "report.h"
 
@@ -28,7 +30,7 @@ typedef struct Dt {
     LnvWindow *win;
     LnvUi *ui;
     LnvLogSink sink;
-    LnvStrBuf folder;
+    LnvStrBuf folder, keep;      /* the folder that the user sees, and a file that they do not */
     DtReport report;
     DtPages pages;
     bool pages_made;
@@ -182,6 +184,9 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     case LNV_EVENT_WINDOW_SCALE_CHANGED: dt.scale = ev->u.window.scale; break;
     case LNV_EVENT_WINDOW_RESIZED: dt_on_resized(&ev->u.window); break;
     case LNV_EVENT_INSETS_CHANGED: dt_look_at_window(); break;
+    case LNV_EVENT_FILE_DIALOG: dt_system_event(&dt.pages, ev); break;
+    case LNV_EVENT_SYSTEM_PREFS_CHANGED:
+    case LNV_EVENT_LOCALE_CHANGED: dt_system_tell(&dt.pages); break;
     case LNV_EVENT_THEME_CHANGED: dt_pages_log(&dt.pages, "系统换了深浅色"); break;
     case LNV_EVENT_LOW_MEMORY: dt_pages_log(&dt.pages, "系统说内存不够"); break;
     case LNV_EVENT_GPU_DEVICE_LOST: dt_pages_log(&dt.pages, "显卡设备丢失"); break;
@@ -321,6 +326,26 @@ static bool dt_type_on(void)
     return true;
 }
 
+/* The page for the system. False: it is through. */
+static bool dt_system_on(void)
+{
+    static DtSystemStep now;
+    static uint32_t step, waited;
+    LnvStrBuf file;
+    if (now.shot != NULL) {
+        if (!dt_shot(now.shot)) return true;
+        dt.waited_ms = 0u;
+    }
+    lnv_strbuf_init(&file, lnv_context_allocator(dt.ctx));
+    (void)lnv_strbuf_appendf(&file, "%s/lunivect-self-test.txt", lnv_strbuf_cstr(&dt.folder));
+    now = dt_system_step(&dt.pages, step, waited, lnv_strbuf_cstr(&file), dt_expect);
+    lnv_strbuf_destroy(&file);
+    waited = now.stay ? waited + now.wait_ms : 0u;
+    if (!now.stay) step += 1u;
+    dt.wait_ms = now.wait_ms;
+    return !now.done;
+}
+
 /* One step after the other. It says in wait_ms how long nothing is asked before the next one. False: that was the last. */
 static bool dt_next_step(void)
 {
@@ -368,16 +393,24 @@ static bool dt_next_step(void)
         dt.wait_ms = 500u;
         break;
     case 17u: stays = dt_type_on(); break;
-    case 18u: dt_pages_open(&dt.pages, DT_PAGE_LIFE); break;
-    case 19u:
-    case 22u: dt.turns_before = dt.turns; dt.turn = dt_device_turn(w, dt.width < dt.height); break;
+    case 18u:
+        dt_pages_open(&dt.pages, DT_PAGE_SYSTEM);
+        dt.wait_ms = 500u;
+        break;
+    case 19u: stays = dt_system_on(); break;
     case 20u:
-    case 23u:
+        dt.turns = 0u;
+        dt_pages_open(&dt.pages, DT_PAGE_LIFE);
+        break;
+    case 21u:
+    case 24u: dt.turns_before = dt.turns; dt.turn = dt_device_turn(w, dt.width < dt.height); break;
+    case 22u:
+    case 25u:
         stays = !dt_until(dt.turns != dt.turns_before || dt.turn != LNV_OK || dt_device_turn_refused(), 10000u);
         if (!stays) dt.wait_ms = 1000u;                       /* the system's animation */
         break;
-    case 21u: stays = !dt_shot("turned"); break;
-    case 24u:
+    case 23u: stays = !dt_shot("turned"); break;
+    case 26u:
         if (dt.turn != LNV_OK || dt_device_turn_refused()) {
             dt_report_line(&dt.report, "自检：这个系统不让程序自己转方向，要用手转");
         } else {
@@ -385,19 +418,19 @@ static bool dt_next_step(void)
         }
         if (dt.hold) dt_say("away", "now");
         break;
-    case 25u:                                                  /* tools/ios/device_test.py opens another program, then this one */
+    case 27u:                                                  /* tools/ios/device_test.py opens another program, then this one */
         stays = !dt_until(!dt.hold || dt.returns != 0u, DT_PATIENCE_MS);
         if (!stays) dt.wait_ms = 1500u;
         break;
-    case 26u:
+    case 28u:
         if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
         break;
-    case 27u: stays = !dt_shot("life"); break;
-    case 28u:
+    case 29u: stays = !dt_shot("life"); break;
+    case 30u:
         dt_pages_open(&dt.pages, DT_PAGE_RESULT);
         dt.wait_ms = 500u;
         break;
-    case 29u: stays = !dt_shot("result"); break;
+    case 31u: stays = !dt_shot("result"); break;
     default: {
         char text[48];
         if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';
@@ -460,6 +493,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     LnvResult r;
     LNV_UNUSED(user);
     lnv_strbuf_init(&dt.folder, lnv_default_allocator());
+    lnv_strbuf_init(&dt.keep, lnv_default_allocator());
     if (dt_device_documents(&dt.folder) == LNV_OK) {
         (void)dt_report_open(&dt.report, lnv_default_allocator(), lnv_strbuf_cstr(&dt.folder));
         dt_device_catch_crashes(lnv_strbuf_cstr(&dt.report.path));
@@ -492,6 +526,13 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
         dt_report_line(&dt.report, "开不起来：%s：%s", lnv_result_name(r), lnv_context_last_error(dt.ctx));
         return r;
     }
+    if (lnv_folder_path(NULL, LNV_FOLDER_CONFIG, "org.lunivect.devicetest", &dt.keep) == LNV_OK &&
+        lnv_fs_make_dir(lnv_strbuf_cstr(&dt.keep), LNV_FS_PARENTS) == LNV_OK) {
+        (void)lnv_strbuf_append_cstr(&dt.keep, "/last-file");
+    } else {
+        lnv_strbuf_clear(&dt.keep);
+    }
+    dt_system_set(&dt.pages, lnv_app_platform(dt.app), lnv_window_platform(dt.win), dt.keep.len != 0u ? lnv_strbuf_cstr(&dt.keep) : NULL);
     dt.pages.opened = dt_on_page;
     dt.pages.share = dt_on_share;
     dt.pages_made = true;
@@ -527,6 +568,7 @@ static void dt_end(void *user, LnvApp *app)
     lnv_app_destroy(app);
     lnv_context_destroy(dt.ctx);
     dt_report_close(&dt.report);
+    lnv_strbuf_destroy(&dt.keep);
     lnv_strbuf_destroy(&dt.folder);
 }
 

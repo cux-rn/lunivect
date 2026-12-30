@@ -57,3 +57,16 @@ LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
     *from = *to = 0u;
     return LNV_ERR_UNSUPPORTED;
 }
+
+bool dt_device_picking(const LnvPlatformWindow *window)
+{
+    LNV_UNUSED(window);
+    return false;
+}
+
+LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}

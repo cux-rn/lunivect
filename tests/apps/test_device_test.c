@@ -6,6 +6,7 @@
 #include "files_fixture.h"
 #include "golden.h"
 #include "lnv_test.h"
+#include "system.h"
 #include "typing.h"
 #include "report.h"
 
@@ -650,7 +651,7 @@ static void picture(Fix *f, const char *name)
 
 static void test_pictures(void)
 {
-    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "life", "result"};
+    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "system", "life", "result"};
     Fix f;
     uint32_t i, k;
     char text[64];
@@ -685,7 +686,116 @@ static void test_pictures(void)
 }
 #endif
 
+/* ==== The page for the system ================================================================= */
+
+typedef struct HostClip {
+    uint8_t data[2048];
+    size_t size;
+    char type[32];
+} HostClip;
+
+static LnvResult host_set_data(void *user, const LnvClipboardItem *items, uint32_t count)
+{
+    HostClip *c = (HostClip *)user;
+    if (count == 0u || items[0].size > sizeof(c->data)) return LNV_ERR_LIMIT_EXCEEDED;
+    memcpy(c->data, items[0].data, items[0].size);
+    c->size = items[0].size;
+    (void)snprintf(c->type, sizeof(c->type), "%s", items[0].mime_type);
+    return LNV_OK;
+}
+
+static LnvResult host_get_data(void *user, const char *type, const LnvAllocator *a, size_t most, uint8_t **out, size_t *size)
+{
+    HostClip *c = (HostClip *)user;
+    if (strcmp(type, c->type) != 0) return LNV_ERR_NOT_FOUND;
+    if (c->size > most) return LNV_ERR_LIMIT_EXCEEDED;
+    *out = (uint8_t *)lnv_alloc(a, c->size, 1u);
+    if (*out == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(*out, c->data, c->size);
+    *size = c->size;
+    return LNV_OK;
+}
+
+static void choose(DtPages *p, DtAction action, const char *path)
+{
+    LnvEvent ev;
+    const char *paths[1] = {path};
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_FILE_DIALOG;
+    ev.u.dialog.request_id = (uint64_t)action + 1u;
+    ev.u.dialog.paths = path != NULL ? paths : NULL;
+    ev.u.dialog.path_count = path != NULL ? 1u : 0u;
+    p->sys.asked = ev.u.dialog.request_id;               /* the host has no dialog of its own */
+    dt_system_event(p, &ev);
+    LNV_CHECK_EQ_U64(p->sys.asked, 0u);
+}
+
+static void test_system(void)
+{
+    Fix f;
+    HostClip clip;
+    LnvPlatformHostServices hs;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *platform = NULL;
+    LnvEvent ev;
+    char keep[600], file[600];
+    char *text;
+    size_t len;
+    uint32_t i;
+    memset(&clip, 0, sizeof(clip));
+    memset(&hs, 0, sizeof(hs));
+    fix_begin(&f, false);
+    LNV_CHECK(!dt_system_said(&f.pages, DT_ACTION_COPY, "x"));
+    dt_system_do(&f.pages, DT_ACTION_COPY);                                  /* nobody there yet */
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_COPY, "UNSUPPORTED"));
+
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &clip;
+    hs.set_clipboard_data = host_set_data;
+    hs.get_clipboard_data = host_get_data;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(f.ctx, &pd, &platform) == LNV_OK);
+    (void)snprintf(keep, sizeof(keep), "%s", files_in(&f.folder, "last-file"));
+    (void)snprintf(file, sizeof(file), "%s", files_in(&f.folder, "private name.txt"));
+    dt_system_set(&f.pages, platform, NULL, keep);
+    dt_pages_open(&f.pages, DT_PAGE_SYSTEM);
+
+    /* Every button answers, and with nothing worse than that it cannot be done here. */
+    for (i = 0u; i < DT_ACTION_COUNT; ++i) {
+        char name[16];
+        (void)snprintf(name, sizeof(name), "sys%u", (unsigned)i);
+        (void)find(&f, name);
+        dt_system_do(&f.pages, i);
+        LNV_CHECK(!dt_system_said(&f.pages, i, "不对"));
+    }
+    while (lnv_platform_poll_event(platform, &ev)) { }
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_IMAGE, "读回来的一样"));
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_AGAIN, "还没有打开过文件"));
+
+    choose(&f.pages, DT_ACTION_SAVE, file);
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_SAVE, "长的一样，再存短的一样"));
+    LNV_CHECK(!files_exists(keep));
+    choose(&f.pages, DT_ACTION_OPEN, file);
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_OPEN, "和系统说的一样"));
+    dt_system_do(&f.pages, DT_ACTION_AGAIN);
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_AGAIN, "和系统说的一样"));
+    choose(&f.pages, DT_ACTION_OPEN, NULL);
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_OPEN, "没有选"));
+    LNV_REQUIRE(files_remove(file));
+    dt_system_do(&f.pages, DT_ACTION_AGAIN);
+    LNV_CHECK(dt_system_said(&f.pages, DT_ACTION_AGAIN, "NOT_FOUND"));
+
+    /* Neither the name of a file nor what was copied is anybody else's business. */
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    LNV_CHECK(strstr(text, "private name") == NULL && strstr(text, "8642") == NULL && strstr(text, "系统：存文件：") != NULL);
+    dt_system_set(&f.pages, NULL, NULL, NULL);
+    lnv_platform_destroy(platform);
+    fix_end(&f);
+}
+
 LNV_TEST_SUITE(device_test) = {
+    {"device_test.system", test_system},
     {"device_test.kept", test_kept},
     {"device_test.long", test_long},
     {"device_test.frames", test_frames},
