@@ -59,6 +59,7 @@ typedef struct Ax {
     LnvTrackingAllocator own;            /* of the bridge, and of nothing else */
     LnvContext *ctx;
     LnvUi *ui;
+    LnvNode page;                        /* holds what a test adds */
     UIView *view;
     LnvA11yApple_ *b;
     int64_t t;
@@ -94,6 +95,8 @@ static bool ax_open(Ax *x)
         return false;
     }
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(x->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    LNV_CHECK_OK(lnv_node_create(x->ui, LNV_WIDGET_COLUMN, &x->page));           /* in the root alone they would all lie on each other */
+    LNV_CHECK_OK(lnv_node_append(x->ui, lnv_ui_root(x->ui), x->page));
     /* The class of the view in a window of the platform; there is none here. */
     x->view = [[NSClassFromString(@"LnvIosView_") alloc] initWithFrame:CGRectMake(0.0, 0.0, 400.0, 600.0)];
     x->b = lnv_a11y_apple_create_(x->ui, &x->own.iface, x->view, &host);
@@ -182,7 +185,7 @@ static void test_nobody_asks(void)
         uint32_t i;
         if (!ax_open(&x)) return;
         for (i = 0u; i < 5u; ++i) {
-            ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Go");
+            ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Go");
             ax_update(&x);
         }
         lnv_tracking_allocator_stats(&x.own, &st);
@@ -196,7 +199,7 @@ static void test_nobody_asks(void)
         LNV_CHECK(!UIAccessibilityIsVoiceOverRunning());
         lnv_a11y_apple_rest_(x.b);
         LNV_CHECK_EQ_U64(ax_blocks(&x), 1u);
-        ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Go");
+        ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Go");
         ax_update(&x);
         LNV_CHECK_EQ_U64(g_heard.count, 0u);
         LNV_CHECK_EQ_U64(x.view.accessibilityElements.count, 6u);       /* and it begins once more */
@@ -217,21 +220,21 @@ static void test_walk(void)
         uint32_t i;
         CGFloat y = -1.0;
         if (!ax_open(&x)) return;
-        title = ax_add(&x, LNV_WIDGET_TEXT, lnv_ui_root(x.ui), "News");
+        title = ax_add(&x, LNV_WIDGET_TEXT, x.page, "News");
         LNV_CHECK_OK(lnv_node_set_int(x.ui, title, LNV_PROP_ACCESSIBLE_HEADING, 1));
-        save = ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Save");
+        save = ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Save");
         LNV_CHECK_OK(lnv_node_on(x.ui, save, LNV_UI_EVENT_CLICK, 0u, ax_clicked, &x, NULL));
         LNV_CHECK_OK(lnv_node_set_string(x.ui, save, LNV_PROP_ACCESSIBLE_DESCRIPTION, "To this phone"));
-        wifi = ax_add(&x, LNV_WIDGET_SWITCH, lnv_ui_root(x.ui), "Wi-Fi");
-        volume = ax_add(&x, LNV_WIDGET_SLIDER, lnv_ui_root(x.ui), "Volume");
+        wifi = ax_add(&x, LNV_WIDGET_SWITCH, x.page, "Wi-Fi");
+        volume = ax_add(&x, LNV_WIDGET_SLIDER, x.page, "Volume");
         LNV_CHECK_OK(lnv_node_set_float(x.ui, volume, LNV_PROP_MAX, 1.0f));
         LNV_CHECK_OK(lnv_node_set_float(x.ui, volume, LNV_PROP_VALUE, 0.5f));
         LNV_CHECK_OK(lnv_node_on(x.ui, volume, LNV_UI_EVENT_CHANGE, 0u, ax_clicked, &x, NULL));
-        (void)ax_add(&x, LNV_WIDGET_PROGRESS_BAR, lnv_ui_root(x.ui), "Copying");
-        (void)ax_add(&x, LNV_WIDGET_IMAGE, lnv_ui_root(x.ui), "A cat");
-        name = ax_add(&x, LNV_WIDGET_TEXT_FIELD, lnv_ui_root(x.ui), NULL);
+        (void)ax_add(&x, LNV_WIDGET_PROGRESS_BAR, x.page, "Copying");
+        (void)ax_add(&x, LNV_WIDGET_IMAGE, x.page, "A cat");
+        name = ax_add(&x, LNV_WIDGET_TEXT_FIELD, x.page, NULL);
         LNV_CHECK_OK(lnv_node_set_string(x.ui, name, LNV_PROP_PLACEHOLDER, "Name"));
-        off = ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Not now");
+        off = ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Not now");
         LNV_CHECK_OK(lnv_node_set_bool(x.ui, off, LNV_PROP_ENABLED, false));
         ax_update(&x);
 
@@ -278,7 +281,8 @@ static void test_walk(void)
         e = ax_at(&x, "Not now");
         LNV_CHECK(AX_HAS_(e, UIAccessibilityTraitNotEnabled) && ![e accessibilityActivate]);
         if (@available(iOS 18.0, *)) {
-            LNV_CHECK([x.view accessibilityHitTest:CGPointMake(100.0, 60.0) withEvent:nil] == ax_at(&x, "Save"));
+            const LnvRect at = lnv_node_window_bounds(x.ui, save);
+            LNV_CHECK([x.view accessibilityHitTest:CGPointMake(at.x + 100.0f, at.y + 20.0f) withEvent:nil] == ax_at(&x, "Save"));
             LNV_CHECK([x.view accessibilityHitTest:CGPointMake(390.0, 590.0) withEvent:nil] == nil);
         }
         ax_close(&x);
@@ -335,13 +339,13 @@ static void test_list(void)
         m.count = 50u;
         del.create_item = al_create;
         del.bind_item = al_bind;
-        ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Before");
-        list = ax_add(&x, LNV_WIDGET_LIST_VIEW, lnv_ui_root(x.ui), "Songs");
+        ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Before");
+        list = ax_add(&x, LNV_WIDGET_LIST_VIEW, x.page, "Songs");
         LNV_CHECK_OK(lnv_node_set_length(x.ui, list, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
         LNV_CHECK_OK(lnv_node_set_float(x.ui, list, LNV_PROP_ITEM_EXTENT, 40.0f));
         LNV_CHECK_OK(lnv_list_view_set_delegate(x.ui, list, &del));
         LNV_CHECK_OK(lnv_list_view_set_model(x.ui, list, &m.base));
-        ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "After");
+        ax_add(&x, LNV_WIDGET_BUTTON, x.page, "After");
         for (i = 0u; i < 3u; ++i) ax_update(&x);
 
         all = x.view.accessibilityElements;
@@ -397,8 +401,8 @@ static void test_news(void)
         id to;
         uint32_t times, i;
         if (!ax_open(&x)) return;
-        first = ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "First");
-        second = ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Second");
+        first = ax_add(&x, LNV_WIDGET_BUTTON, x.page, "First");
+        second = ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Second");
         ax_update(&x);
         [ax_at(&x, "First") accessibilityElementDidBecomeFocused];
         ax_update(&x);
@@ -431,8 +435,9 @@ static void test_news(void)
         LNV_CHECK(times == 1u && to != nil && to == ax_at(&x, "Second"));   /* back to where it was */
         heard_clear();
 
+        /* Of one node only the last one in a frame is told. */
         LNV_CHECK_OK(lnv_ui_semantic_announce(x.ui, lnv_semantic_id_node(second), LNV_LIVE_POLITE, "Saved"));
-        LNV_CHECK_OK(lnv_ui_semantic_announce(x.ui, lnv_semantic_id_node(second), LNV_LIVE_ASSERTIVE, "No more room"));
+        LNV_CHECK_OK(lnv_ui_semantic_announce(x.ui, lnv_semantic_id_node(x.page), LNV_LIVE_ASSERTIVE, "No more room"));
         ax_update(&x);
         LNV_REQUIRE(g_heard.count == 2u && g_heard.what[0] == UIAccessibilityAnnouncementNotification && g_heard.what[1] == g_heard.what[0]);
         for (i = 0u; i < 2u; ++i) {
@@ -458,8 +463,8 @@ static void test_afterwards(void)
         NSArray *kept;
         id e;
         if (!ax_open(&x)) return;
-        gone = ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Gone");
-        (void)ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "Here");
+        gone = ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Gone");
+        (void)ax_add(&x, LNV_WIDGET_BUTTON, x.page, "Here");
         ax_update(&x);
         kept = [x.view.accessibilityElements retain];
         LNV_REQUIRE(kept.count == 2u);
@@ -494,8 +499,8 @@ static void test_no_memory(void)
         @autoreleasepool {
             Ax x;
             if (!ax_open(&x)) return;
-            (void)ax_add(&x, LNV_WIDGET_BUTTON, lnv_ui_root(x.ui), "One");
-            (void)ax_add(&x, LNV_WIDGET_TEXT_FIELD, lnv_ui_root(x.ui), "Two");
+            (void)ax_add(&x, LNV_WIDGET_BUTTON, x.page, "One");
+            (void)ax_add(&x, LNV_WIDGET_TEXT_FIELD, x.page, "Two");
             ax_update(&x);
             lnv_tracking_allocator_fail_after(&x.own, left);
             @autoreleasepool {
