@@ -194,8 +194,9 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     if (!dt.first_shown) {
         dt.first_shown = true;
         dt_pages_set_start(&dt.pages, shown - dt.main_ns);
-        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f，第一帧 %.0f 毫秒；其中编着色器 %u 个 %.0f 毫秒，建管线 %u 个 %.0f 毫秒",
+        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f，第 %u 帧交出去 %.0f，显示 %.0f 毫秒；其中编着色器 %u 个 %.0f 毫秒，建管线 %u 个 %.0f 毫秒",
                        (double)(dt.app_ns - dt.main_ns) / 1e6, (double)(dt.window_ns - dt.main_ns) / 1e6, (double)(dt.pages_ns - dt.main_ns) / 1e6,
+                       (unsigned)info->frame_number, (double)(info->t_submit_end_ns - dt.main_ns) / 1e6,
                        (double)(shown - dt.main_ns) / 1e6, (unsigned)dt.built[0], dt.built_ms[0], (unsigned)dt.built[1], dt.built_ms[1]);
     }
     if (dt.back_ns != 0 && shown > dt.back_ns) {
