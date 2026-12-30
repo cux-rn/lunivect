@@ -37,6 +37,9 @@ bool dt_sound_frame(DtPages *p);
 void dt_sound_music(DtPages *p);               /* the buttons */
 void dt_sound_film(DtPages *p);
 void dt_sound_louder(DtPages *p);
+/* Until a button is pressed everything plays as always, only with no volume. */
+void dt_sound_hush(DtPages *p);
+float dt_sound_volume(const DtPages *p);       /* of the music and the film: 0 to 1 */
 
 /* For --self-test, sound_steps.c: as dt_system_step. */
 DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (*expect)(bool good, const char *what));

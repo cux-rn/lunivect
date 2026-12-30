@@ -188,6 +188,32 @@ static LnvResult sound_open(DtPages *p)
     return r;
 }
 
+float dt_sound_volume(const DtPages *p)
+{
+    return p->sound.hushed ? 0.0f : p->sound.loud;
+}
+
+static void sound_volume(DtPages *p)
+{
+    DtSound *s = &p->sound;
+    if (s->music != NULL) (void)lnv_media_player_set_volume(s->music, dt_sound_volume(p));
+    if (s->film != NULL) (void)lnv_media_player_set_volume(s->film, dt_sound_volume(p));
+}
+
+void dt_sound_hush(DtPages *p)
+{
+    p->sound.hushed = true;
+    sound_volume(p);
+}
+
+/* A finger was on the button. */
+static void sound_wanted(DtPages *p)
+{
+    if (!p->sound.hushed) return;
+    p->sound.hushed = false;
+    sound_volume(p);
+}
+
 static LnvResult sound_player(DtPages *p, LnvMediaSource *source, LnvMediaPlayer **out)
 {
     LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
@@ -197,7 +223,7 @@ static LnvResult sound_player(DtPages *p, LnvMediaSource *source, LnvMediaPlayer
     pd.flags = LNV_MEDIA_PLAYER_LOOP;
     r = lnv_media_player_create(p->ctx, &pd, out);
     if (r == LNV_OK) r = lnv_media_player_open(*out, source);
-    if (r == LNV_OK) r = lnv_media_player_set_volume(*out, p->sound.loud);
+    if (r == LNV_OK) r = lnv_media_player_set_volume(*out, dt_sound_volume(p));
     return r;
 }
 
@@ -298,8 +324,7 @@ void dt_sound_louder(DtPages *p)
 {
     DtSound *s = &p->sound;
     s->loud = s->loud >= 0.9f ? 0.15f : s->loud * 1.6f;
-    if (s->music != NULL) (void)lnv_media_player_set_volume(s->music, s->loud);
-    if (s->film != NULL) (void)lnv_media_player_set_volume(s->film, s->loud);
+    sound_volume(p);
     sound_say(p, "音量 %.0f%%%s", (double)s->loud * 100.0, s->loud == 0.15f ? "（最大以后从头来）" : "");
 }
 
@@ -472,6 +497,7 @@ static void on_music(LnvUi *ui, LnvUiEvent *e, void *user)
 {
     LNV_UNUSED(ui);
     LNV_UNUSED(e);
+    sound_wanted((DtPages *)user);
     dt_sound_music((DtPages *)user);
 }
 
@@ -479,6 +505,7 @@ static void on_louder(LnvUi *ui, LnvUiEvent *e, void *user)
 {
     LNV_UNUSED(ui);
     LNV_UNUSED(e);
+    sound_wanted((DtPages *)user);
     dt_sound_louder((DtPages *)user);
 }
 
@@ -486,6 +513,7 @@ static void on_film(LnvUi *ui, LnvUiEvent *e, void *user)
 {
     LNV_UNUSED(ui);
     LNV_UNUSED(e);
+    sound_wanted((DtPages *)user);
     dt_sound_film((DtPages *)user);
 }
 

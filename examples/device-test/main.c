@@ -738,6 +738,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     } else {
         lnv_strbuf_clear(&dt.keep);
     }
+    if (dt.self_test) dt_sound_hush(&dt.pages);
     dt_system_set(&dt.pages, lnv_app_platform(dt.app), lnv_window_platform(dt.win), dt.keep.len != 0u ? lnv_strbuf_cstr(&dt.keep) : NULL);
     dt_voice_set(&dt.pages, dt_device_listens);
     dt.pages.opened = dt_on_page;

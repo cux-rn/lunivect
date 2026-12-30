@@ -84,6 +84,7 @@ typedef struct DtSound {
     LnvMediaPlayer *music, *film;
     uint8_t *wav;                /* DT_MUSIC_BYTES: the source reads it where it is */
     float loud;
+    bool hushed;                 /* nobody has pressed a button: --self-test runs at night, too */
     bool music_on, film_on;      /* what the user wants */
     bool stopped;                /* the system has the sound: see on_audio */
     bool taken;                  /* by a call, while something played */

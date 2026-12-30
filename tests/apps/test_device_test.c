@@ -951,6 +951,27 @@ static void test_sound(void)
     fix_end(&f);
 }
 
+/* The self-test makes no noise, whoever sleeps next to it; whoever presses a button hears what it does. */
+static void test_hushed(void)
+{
+    static const char *const button[] = {"music", "louder", "filmButton"};
+    uint32_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(button); ++i) {
+        Fix f;
+        fix_begin(&f, false);
+        dt_pages_open(&f.pages, DT_PAGE_SOUND);
+        fix_frame(&f);
+        LNV_CHECK_NEAR(dt_sound_volume(&f.pages), 0.15f, 1e-6f);
+        dt_sound_hush(&f.pages);
+        dt_sound_music(&f.pages);                                                /* as the steps do */
+        dt_sound_film(&f.pages);
+        LNV_CHECK_NEAR(dt_sound_volume(&f.pages), 0.0f, 0.0f);
+        tap(&f, button[i]);
+        LNV_CHECK(dt_sound_volume(&f.pages) >= 0.15f);
+        fix_end(&f);
+    }
+}
+
 /* ==== The page for those who listen =========================================================== */
 
 static bool somebody_listens(void) { return true; }
@@ -1179,6 +1200,7 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.music", test_music},
     {"device_test.away", test_away},
     {"device_test.sound", test_sound},
+    {"device_test.hushed", test_hushed},
     {"device_test.system", test_system},
     {"device_test.kept", test_kept},
     {"device_test.asked", test_asked},

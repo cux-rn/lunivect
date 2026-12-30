@@ -35,6 +35,7 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
     switch (step) {
     case 0u:
         dt_sound_music(p);
+        expect(dt_sound_volume(p) == 0.0f, "没有人按，就不出声");
         if (d->music == NULL) dt_report_line(p->report, "自检：这里没有能出声的设备，音乐没有试");
         s.wait_ms = 2000u;
         break;
