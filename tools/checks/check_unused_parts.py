@@ -93,7 +93,9 @@ FUNCTION_PARTS = {
     },
     "layout_binary": {"the checker of layouts": r"\b_?(?:lnvl_sema_analyze_with_|sema_parse_(?:machine|typed_value|style_block)_|lnvl_bind_compile)\b"},
 }
-ALL_PARTS = {"layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
+# What the bridges of iOS, macOS and Android share has no place in a program for Windows or Linux (RFC-0059 section 2).
+APP_PARTS = {"what a screen reader stops at": r"\b_?lnv_a11y_(?:tree_init|stops|news|reached|number)_\b"}
+ALL_PARTS = {"app": APP_PARTS, "layout": {}, "layout_binary": {}, "viewport3d": VIEWPORT3D_PARTS, "viewport3d_control": VIEWPORT3D_CONTROL_PARTS,
              "drawing": DRAWING_PARTS, "drawing_fills": DRAWING_FILLS_PARTS, "core": PARTS, "render2d": RENDER2D_PARTS, "ui": UI_PARTS, "image": IMAGE_PARTS}
 
 

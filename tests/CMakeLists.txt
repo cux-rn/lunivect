@@ -151,6 +151,12 @@ if(NOT ANDROID AND NOT IOS)
             lnv_add_parts_test(layout.unused_checker lnv_lay_binary layout/unused_machines_main.c Lunivect::Layout layout_binary)
             target_compile_definitions(lnv_lay_binary_unused PRIVATE LNV_TEST_ONLY_BINARY)
         endif()
+        if(TARGET Lunivect::App AND NOT APPLE)
+            # What the bridges of iOS, macOS and Android share is not in a program for Windows or Linux (RFC-0059 section 2).
+            lnv_add_parts_test(app.unused_reader lnv_reader app/unused_reader_main.c Lunivect::App app)
+            target_sources(lnv_reader_used PRIVATE "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c")
+            target_include_directories(lnv_reader_used PRIVATE "${PROJECT_SOURCE_DIR}/src/app")
+        endif()
     endif()
 endif()
 

@@ -12,7 +12,7 @@
 
 ## 2. 共用的一份：`src/app/a11y_tree.{h,c}`
 
-纯 C，不碰系统，桌面上测。三个系统都用。**Windows 和 Linux 的成品里没有它**：`src/app/CMakeLists.txt` 在桌面上不把它编进库，只有测试程序和基准编它（macOS 的库有）。Windows 的桥只用旁边很小的 `a11y_name.c`。
+纯 C，不碰系统，桌面上测。三个系统都用。**Windows 和 Linux 的成品里没有它**：`src/app/CMakeLists.txt` 在桌面上不把它编进库，只有测试程序和基准编它（macOS 的库有）；CTest `app.unused_reader`（`tools/checks/check_unused_parts.py`）守着。Windows 的桥只用旁边很小的 `a11y_name.c`。
 
 ### 2.1 一个节点念什么
 
@@ -134,7 +134,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 - **iOS、macOS：每次更新零。** 没有人问过，就没有观察者（`lnv_ui_update` 里已有的一个空指针判断），没有对象，没有内存；每个窗口只多一个指针。“有人问过”以后才开始，**一直留到窗口关掉**：语音控制和全键盘访问也读这棵树，可是没有办法知道它们开没开，画面静止时它们不来问。只有程序进后台或者收到内存警告，而且 VoiceOver 和切换控制都关着时，才全部放掉，下次有人问再建。
 - **Android：每次更新零。** `AccessibilityManager` 说没有服务时不生成快照。有服务才开始；密码管理器也算一种服务，那时付快照的钱。
 - 带 `LNV_PLATFORM_WINDOW_NO_A11Y` 的窗口，连那个指针也没有。
-- **程序大小不是零**：每个用界面的程序都带着。目标：共用部分 6 KB，iOS、macOS 各 8 KB，Android 9 KB 加 Java 6 KB。
+- **程序大小不是零**：每个用界面的程序都带着。目标：共用部分 6 KB，iOS、macOS 各 8 KB，Android 9 KB 加 Java 6 KB。实际（A、B、C 步；本机 clang 按 arm64、`-Os` 编出的目标文件，不是成品里的差）：共用部分 9.4 KB，iOS 12.6 KB，macOS 25.3 KB，都超了。没有大块可以压：macOS 的一个类要答五十几个方法，Obj-C 自带的类和方法信息就占 7.7 KB；共用部分多出来的是滚动、光标接替和“名字变了”这几条，写目标时没有算进去。
 - 开着的时候：一屏 200 个节点整个读一遍不超过 0.3 毫秒，写成基准；观察者开着、这一帧什么都没变时的开销也写进去。
 
 ## 5. 应用自己写的控件
