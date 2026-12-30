@@ -680,11 +680,14 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->timestamp_queries = false;   /* KI-038: not implemented in T2-MTL-01 */
     c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
                   LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
-                  LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
+                  LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
                   LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP |
                   LNV_GPU_FEATURE_COMPUTE | LNV_GPU_FEATURE_STORAGE_BUFFERS |
                   LNV_GPU_FEATURE_STORAGE_TEXTURES | LNV_GPU_FEATURE_INDIRECT_DRAW |
                   LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
+#if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)
+    c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY;
+#endif
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;

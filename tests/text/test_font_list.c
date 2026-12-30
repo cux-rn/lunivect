@@ -52,7 +52,11 @@ static uint64_t fl_live(FlEngine *f)
 {
     LnvAllocStats st;
     lnv_tracking_allocator_stats(&f->tracker, &st);
+#if defined(__APPLE__)
+    return st.live_bytes + lnv_text_mapped_bytes_();   /* the fonts of the system */
+#else
     return st.live_bytes;
+#endif
 }
 
 static void fl_close(FlEngine *f)

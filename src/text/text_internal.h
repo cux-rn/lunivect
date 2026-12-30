@@ -307,6 +307,8 @@ LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, 
 #if defined(__APPLE__)
 /* The same for a file that nobody writes to while we run: it stays where it is, and the system can take its memory back at any time. */
 LnvResult lnv_text_blob_map_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob);
+/* Of all engines together. No allocator counts these, so the tests ask here whether a file has been let go. Any thread. */
+uint64_t lnv_text_mapped_bytes_(void);
 #endif
 void lnv_text_blob_retain_(LnvTextBlob_ *blob);
 void lnv_text_blob_release_(LnvTextBlob_ *blob);

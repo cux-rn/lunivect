@@ -132,6 +132,10 @@ LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, 
 }
 
 #if defined(__APPLE__)
+static LnvAtomicU64 g_lnv_text_mapped_;
+
+uint64_t lnv_text_mapped_bytes_(void) { return lnv_atomic_load_u64(&g_lnv_text_mapped_, LNV_ORDER_RELAXED); }
+
 LnvResult lnv_text_blob_map_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob)
 {
     struct stat st;
@@ -156,9 +160,13 @@ LnvResult lnv_text_blob_map_file_(const LnvAllocator *alloc, const char *path, L
     head = (size_t)st.st_size < 65536u ? (size_t)st.st_size : 65536u;
     r = text_blob_create_common(alloc, (const uint8_t *)data, (size_t)st.st_size, 0u, 0u, true,
                                 lnv_hash_bytes(data, head, (uint64_t)st.st_size) | 1u, out_blob);
-    if (r != LNV_OK) (void)munmap(data, (size_t)st.st_size);
-    else (*out_blob)->mapped = true;
-    return r;
+    if (r != LNV_OK) {
+        (void)munmap(data, (size_t)st.st_size);
+        return r;
+    }
+    (*out_blob)->mapped = true;
+    (void)lnv_atomic_fetch_add_u64(&g_lnv_text_mapped_, (uint64_t)st.st_size, LNV_ORDER_RELAXED);
+    return LNV_OK;
 }
 #endif
 
@@ -178,7 +186,10 @@ void lnv_text_blob_release_(LnvTextBlob_ *blob)
     alloc = blob->alloc;
     if (blob->hb_blob != NULL) hb_blob_destroy(blob->hb_blob);
 #if defined(__APPLE__)
-    if (blob->mapped) (void)munmap((void *)(uintptr_t)blob->data, blob->size);
+    if (blob->mapped) {
+        (void)munmap((void *)(uintptr_t)blob->data, blob->size);
+        (void)lnv_atomic_fetch_sub_u64(&g_lnv_text_mapped_, (uint64_t)blob->size, LNV_ORDER_RELAXED);
+    }
 #endif
     if (blob->owned && blob->data != NULL && blob->alloc_size > 0u) {
         lnv_free(alloc, (void *)(uintptr_t)blob->data, blob->alloc_size, blob->alloc_align);
