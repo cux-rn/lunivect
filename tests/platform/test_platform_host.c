@@ -13,6 +13,7 @@
 #include "lunivect/media_controls.h"
 #include "lunivect/platform_android.h"
 #include "clip_formats.h"
+#include "mobile_text.h"
 #include "platform_internal.h"
 #include "../../src/core/transfer_internal.h"
 
@@ -5589,6 +5590,15 @@ static LnvResult mock_host_set_text_input_ex_(void *user, uint32_t window_id, co
     return LNV_OK;
 }
 
+/* What the Android backend does with the text of GameTextInput: decode it, if it is whole, and find the edit. */
+static bool and_text_diff(const char *old_utf8, size_t old_len, const char *mutf8, size_t mutf8_len, bool truncated, char *now, size_t cap,
+                          size_t *out_len, uint32_t *out_start, uint32_t *out_end, const char **out_text, size_t *out_text_len)
+{
+    if (truncated || !lnv_and_mutf8_to_utf8_checked_(mutf8, mutf8_len, now, cap, out_len)) return false;
+    lnv_mobile_text_diff_(old_utf8, old_len, now, *out_len, out_start, out_end, out_text, out_text_len);
+    return true;
+}
+
 static void test_host_android_ime_codec_and_diff(void)
 {
     /* 1. MUTF-8 <-> UTF-8: ASCII, CJK, Japanese kana, emoji surrogate pair, embedded NUL 0xC0 0x80. */
@@ -5636,32 +5646,32 @@ static void test_host_android_ime_codec_and_diff(void)
     /* 2. UTF-16 <-> UTF-8 offset conversion with CJK and emoji surrogate pair ("a😀你"). */
     {
         static const unsigned char k_mix[] = { 'a', 0xF0, 0x9F, 0x98, 0x80, 0xE4, 0xBD, 0xA0 };
-        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 0), 0u);
-        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 1), 1u);
+        LNV_CHECK_EQ_U64(lnv_mobile_utf16_to_utf8_((const char *)k_mix, sizeof(k_mix), 0), 0u);
+        LNV_CHECK_EQ_U64(lnv_mobile_utf16_to_utf8_((const char *)k_mix, sizeof(k_mix), 1), 1u);
         /* Index 2 lands inside surrogate pair -> never splits emoji. */
-        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 2), 1u);
-        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 3), 5u);
-        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 4), 8u);
-        LNV_CHECK_EQ_U64(lnv_and_utf16_to_utf8_offset_((const char *)k_mix, sizeof(k_mix), 99), 8u);
-        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 0u), 0);
-        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 1u), 1);
-        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 5u), 3);
-        LNV_CHECK_EQ_INT(lnv_and_utf8_to_utf16_offset_((const char *)k_mix, sizeof(k_mix), 8u), 4);
+        LNV_CHECK_EQ_U64(lnv_mobile_utf16_to_utf8_((const char *)k_mix, sizeof(k_mix), 2), 1u);
+        LNV_CHECK_EQ_U64(lnv_mobile_utf16_to_utf8_((const char *)k_mix, sizeof(k_mix), 3), 5u);
+        LNV_CHECK_EQ_U64(lnv_mobile_utf16_to_utf8_((const char *)k_mix, sizeof(k_mix), 4), 8u);
+        LNV_CHECK_EQ_U64(lnv_mobile_utf16_to_utf8_((const char *)k_mix, sizeof(k_mix), 99), 8u);
+        LNV_CHECK_EQ_INT(lnv_mobile_utf8_to_utf16_((const char *)k_mix, sizeof(k_mix), 0u), 0);
+        LNV_CHECK_EQ_INT(lnv_mobile_utf8_to_utf16_((const char *)k_mix, sizeof(k_mix), 1u), 1);
+        LNV_CHECK_EQ_INT(lnv_mobile_utf8_to_utf16_((const char *)k_mix, sizeof(k_mix), 5u), 3);
+        LNV_CHECK_EQ_INT(lnv_mobile_utf8_to_utf16_((const char *)k_mix, sizeof(k_mix), 8u), 4);
     }
 
     /* 3. Mirror diffing (codepoint-aligned minimal replacement). */
-    lnv_and_diff_mirror_("hello", 5u, "hello", 5u, &rep_s, &rep_e, &ins, &ins_len);
+    lnv_mobile_text_diff_("hello", 5u, "hello", 5u, &rep_s, &rep_e, &ins, &ins_len);
     LNV_CHECK_EQ_U64(rep_s, 5u);
     LNV_CHECK_EQ_U64(rep_e, 5u);
     LNV_CHECK_EQ_U64(ins_len, 0u);
 
-    lnv_and_diff_mirror_("nihao!", 6u, "\xE4\xBD\xA0\xE5\xA5\xBD!", 7u, &rep_s, &rep_e, &ins, &ins_len);
+    lnv_mobile_text_diff_("nihao!", 6u, "\xE4\xBD\xA0\xE5\xA5\xBD!", 7u, &rep_s, &rep_e, &ins, &ins_len);
     LNV_CHECK_EQ_U64(rep_s, 0u);
     LNV_CHECK_EQ_U64(rep_e, 5u);
     LNV_CHECK_EQ_U64(ins_len, 6u);
     LNV_CHECK(memcmp(ins, "\xE4\xBD\xA0\xE5\xA5\xBD", 6u) == 0);
 
-    lnv_and_diff_mirror_("a\xE3\x81\x8B" "z", 5u, "a\xE6\xBC\xA2" "z", 5u, &rep_s, &rep_e, &ins, &ins_len);
+    lnv_mobile_text_diff_("a\xE3\x81\x8B" "z", 5u, "a\xE6\xBC\xA2" "z", 5u, &rep_s, &rep_e, &ins, &ins_len);
     LNV_CHECK_EQ_U64(rep_s, 1u);
     LNV_CHECK_EQ_U64(rep_e, 4u);
     LNV_CHECK_EQ_U64(ins_len, 3u);
@@ -5697,8 +5707,8 @@ static void test_host_android_ime_codec_and_diff(void)
         char new_4k_1b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u];
         char new_4k_2b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u];
         char new_4k_3b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 4u];
-        char decoded[LNV_AND_IME_RECV_MAX_BYTES_ + 1u];
-        char oversized[LNV_AND_IME_RECV_MAX_BYTES_ + 8u];
+        char decoded[LNV_MOBILE_TEXT_MAX_ + 1u];
+        char oversized[LNV_MOBILE_TEXT_MAX_ + 8u];
         size_t dec_len = 0u;
         uint32_t rs = 0u, re = 0u;
         const char *ip = NULL;
@@ -5712,7 +5722,7 @@ static void test_host_android_ime_codec_and_diff(void)
         new_4k_1b[2048u] = 'X';
         memcpy(new_4k_1b + 2049u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
         new_4k_1b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u] = '\0';
-        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+        LNV_CHECK(and_text_diff(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
                                                    new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, false,
                                                    decoded, sizeof(decoded), &dec_len,
                                                    &rs, &re, &ip, &il));
@@ -5727,7 +5737,7 @@ static void test_host_android_ime_codec_and_diff(void)
         new_4k_2b[2049u] = (char)0xA9u;
         memcpy(new_4k_2b + 2050u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
         new_4k_2b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u] = '\0';
-        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+        LNV_CHECK(and_text_diff(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
                                                    new_4k_2b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 2u, false,
                                                    decoded, sizeof(decoded), &dec_len,
                                                    &rs, &re, &ip, &il));
@@ -5743,7 +5753,7 @@ static void test_host_android_ime_codec_and_diff(void)
         new_4k_3b[2050u] = (char)0xADu;
         memcpy(new_4k_3b + 2051u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
         new_4k_3b[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u] = '\0';
-        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+        LNV_CHECK(and_text_diff(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
                                                    new_4k_3b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 3u, false,
                                                    decoded, sizeof(decoded), &dec_len,
                                                    &rs, &re, &ip, &il));
@@ -5761,7 +5771,7 @@ static void test_host_android_ime_codec_and_diff(void)
         memcpy(new_4k_1b, old_4k, 2048u);
         new_4k_1b[2048u] = 'Z';
         memcpy(new_4k_1b + 2049u, old_4k + 2048u, LNV_TEXT_INPUT_MAX_MIRROR_BYTES - 2048u);
-        LNV_CHECK(lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+        LNV_CHECK(and_text_diff(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
                                                    new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, false,
                                                    decoded, sizeof(decoded), &dec_len,
                                                    &rs, &re, &ip, &il));
@@ -5775,11 +5785,11 @@ static void test_host_android_ime_codec_and_diff(void)
 
         /* Input exceeding receive buffer or flagged truncated by Java callback must be rejected. */
         memset(oversized, 'b', sizeof(oversized));
-        LNV_CHECK(!lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+        LNV_CHECK(!and_text_diff(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
                                                     oversized, sizeof(oversized), false,
                                                     decoded, sizeof(decoded), &dec_len,
                                                     &rs, &re, &ip, &il));
-        LNV_CHECK(!lnv_and_ime_mirror_diff_checked_(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
+        LNV_CHECK(!and_text_diff(old_4k, LNV_TEXT_INPUT_MAX_MIRROR_BYTES,
                                                     new_4k_1b, LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u, true,
                                                     decoded, sizeof(decoded), &dec_len,
                                                     &rs, &re, &ip, &il));

@@ -23,6 +23,7 @@ set(LNV_PLATFORM_SOURCES
     collate.c
     raw_input.c
     window_color.c
+    mobile_text.c
     mobile_window.c
     backend_host.c)
 if(WIN32)

@@ -2091,6 +2091,21 @@ static void test_mobile_soft_keyboard_mirror(void)
     LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
     LNV_CHECK_OK(lnv_node_get(ui, pwd, LNV_PROP_TEXT, &v));
     LNV_CHECK(v.u.str.len == 4u && memcmp(v.u.str.ptr, "s3Zt", 4u) == 0);
+    /* A letter of two bytes in the middle is one place in the mirror; the next letter goes behind it (KI-2261). */
+    for (i = 0u; i < 2u; ++i) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.u.text_replace.revision = rev;
+        ev.u.text_replace.replace_start = ev.u.text_replace.replace_end = 2u + i;
+        ev.u.text_replace.selection_start = ev.u.text_replace.selection_end = 3u + i;
+        ev.u.text_replace.composing_start = ev.u.text_replace.composing_end = -1;
+        ev.u.text_replace.text = i == 0u ? "\xC3\xA9" : "x";
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 400.0f, 300.0f, (76 + (int64_t)i) * LNV_NS_PER_MS);
+    }
+    LNV_CHECK_EQ_U64(spy.mirror_calls, mirror_before);
+    LNV_CHECK_OK(lnv_node_get(ui, pwd, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.len == 7u && memcmp(v.u.str.ptr, "s3\xC3\xA9" "xZt", 7u) == 0);
 
     /* 4. TextArea: burst of 20 same-revision TEXT_REPLACE edits (including newline), zero mirror echoes,
      * caret-only update moves caret_dip.y downward, and duplicate TEXT_INPUT is dropped. */

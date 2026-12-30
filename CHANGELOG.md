@@ -14,6 +14,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Not there yet: typing, clipboard, files, haptics, sound sessions, VoiceOver. These functions return `LNV_ERR_UNSUPPORTED`.
   - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
 - Fixed: on iOS and on macOS 15 and later Chinese text was invisible with the system's font, and on iOS emoji were, too: their outlines and pictures are in formats of Apple's own. Core Text reads them now (KI-2260). The files of the system's fonts are mapped there instead of read into memory.
+- Fixed on Android (KI-2261): in a password with letters outside of ASCII the caret went to the wrong place, and a control of your own that uses `lnv_platform_window_set_text_input` never got the words that the keyboard finished without changing them.
 - Android: `LnvPlatformCapsEx.system_prefs` is true, as `lnv_platform_system_prefs` has worked there all along.
 - Android: `LnvDisplayInfo.usable_bounds` leaves out the safe area, as documented, and a window that is created while the application has the focus gets `LNV_EVENT_WINDOW_FOCUS_GAINED`.
 - `SKILL.md`: the order of the four numbers of a `Thickness` was wrong; it is left, top, right, bottom.
