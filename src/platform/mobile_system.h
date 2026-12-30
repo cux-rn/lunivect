@@ -56,6 +56,15 @@ typedef enum LnvMobileAudio_ {
 } LnvMobileAudio_;
 void lnv_mobile_audio_(LnvPlatform *p, LnvMobileAudio_ what, int64_t ns);
 
+/* A new text for a file of the user's, so that whatever goes wrong the old one is still there (RFC-0025 §7). Each step gets `user`. */
+typedef struct LnvMobileSave_ {
+    LnvResult (*replace)(void *user);  /* a whole new file takes the place of the old one, which nothing touches before */
+    LnvResult (*keep)(void *user);     /* only if that is not allowed here: the old text aside */
+    LnvResult (*write)(void *user);    /* the new one over it */
+    LnvResult (*restore)(void *user);  /* the old one back, as that has failed */
+} LnvMobileSave_;
+LnvResult lnv_mobile_save_(const LnvMobileSave_ *steps, void *user);
+
 /* Is white better to read on this than black? */
 bool lnv_mobile_dark_(LnvColor8 color);
 

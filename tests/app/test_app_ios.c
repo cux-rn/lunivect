@@ -334,6 +334,10 @@ static void test_app_ios_timer(void)
     LNV_CHECK_EQ_INT(lnv_app_set_timer(m.app, 1000, ai_tick_, &ai_), LNV_ERR_INVALID_ARGUMENT);
     for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK(next == INT64_MAX);
+    LNV_CHECK_OK(lnv_app_set_timer(m.app, INT64_MAX, ai_tick_, &ai_));     /* never, not long ago */
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK(next > lnv_time_now_ns() + 300 * (int64_t)24 * 3600 * LNV_NS_PER_SEC);
+    LNV_CHECK_EQ_U64(ai_.ticks, 0u);
     LNV_CHECK_OK(lnv_app_set_timer(m.app, 30 * LNV_NS_PER_MS, ai_tick_, &ai_));
     LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK(next < lnv_time_now_ns() + 40 * LNV_NS_PER_MS);

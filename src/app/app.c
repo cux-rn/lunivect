@@ -3061,6 +3061,8 @@ void lnv_app_wake(LnvApp *app)
     if (app != NULL) lnv_platform_wake(app->platform);
 }
 
+#define LNV_APP_TIMER_MAX_NS_ (365 * (int64_t)24 * 3600 * LNV_NS_PER_SEC)      /* and then the sum of now and it is always a time */
+
 LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, void *user)
 {
     LnvResult r;
@@ -3069,8 +3071,8 @@ LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, 
     if (r != LNV_OK) return r;
     app->timer_fn = fn;
     app->timer_user = user;
-    app->timer_every_ns = interval_ns;
-    app->timer_next_ns = fn != NULL ? lnv_time_now_ns() + interval_ns : 0;
+    app->timer_every_ns = interval_ns < LNV_APP_TIMER_MAX_NS_ ? interval_ns : LNV_APP_TIMER_MAX_NS_;
+    app->timer_next_ns = fn != NULL ? lnv_time_now_ns() + app->timer_every_ns : 0;
     return LNV_OK;
 }
 

@@ -141,6 +141,17 @@ bool lnv_mobile_dark_(LnvColor8 color)
     return luma < 10000u * 128u;
 }
 
+LnvResult lnv_mobile_save_(const LnvMobileSave_ *steps, void *user)
+{
+    LnvResult r = steps->replace(user);
+    if (r != LNV_ERR_ACCESS_DENIED && r != LNV_ERR_UNSUPPORTED) return r;       /* done, or no place left: another way does not help */
+    r = steps->keep(user);
+    if (r != LNV_OK) return r;
+    r = steps->write(user);
+    if (r != LNV_OK) (void)steps->restore(user);
+    return r;
+}
+
 void lnv_mobile_audio_(LnvPlatform *p, LnvMobileAudio_ what, int64_t ns)
 {
     LnvEvent ev;

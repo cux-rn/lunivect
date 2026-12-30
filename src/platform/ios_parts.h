@@ -76,6 +76,9 @@ LnvResult lnv_ios_show_file_dialog(LnvPlatform *p, const LnvFileDialogDesc *desc
 LnvResult lnv_ios_file_open(LnvPlatform *p, const char *uri, uint32_t flags, LnvFilePart_ *out);
 LnvResult lnv_ios_file_name(LnvPlatform *p, const char *uri, LnvStrBuf *out);
 LnvResult lnv_ios_file_token(LnvPlatform *p, const char *uri, uint32_t flags, LnvStrBuf *out);
+/* All that the descriptor holds becomes the text of the user's file, or that stays as it was. `steps` is for tests: what is in it instead
+ * of our own `replace` and `write`; NULL. */
+LnvResult lnv_ios_files_save_(NSURL *url, int from, const LnvMobileSave_ *steps);
 /* The platform ends: a browser that is still open goes, and with the second what the user has chosen. */
 void lnv_ios_files_close_(void);
 void lnv_ios_files_end_(void);

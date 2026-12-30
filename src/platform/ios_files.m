@@ -1,7 +1,7 @@
 /*
  * Files on an iPhone or iPad (T7-IOS-01, RFC-0025 §7): the system's own browser, and what the user has chosen there. The right to a file is
  * in the NSURL object that UIKit has given, not in its text, so the objects stay as long as the platform; a bookmark carries it over to the
- * next run. What is written goes into a file of our own first and is put into the user's when it is closed.
+ * next run. What is written goes into a file of our own first and takes the place of the user's when it is closed.
  * Manual reference counting (ADR-0012).
  * SPDX-License-Identifier: MIT
  */
@@ -230,27 +230,134 @@ static LnvResult lnv_iosf_copy_(int from, int to)
     return ftruncate(to, at) == 0 && fsync(to) == 0 ? LNV_OK : LNV_ERR_IO;
 }
 
-/* Closing: the new text goes into the user's file. From any thread, and the platform can be gone. */
+/* All of `from` to the file at `path`, which is made if there is none. */
+static LnvResult lnv_iosf_copy_to_(int from, const char *path, int how)
+{
+    int to = -1;
+    LnvResult r = lnv_iosf_open_(path, O_WRONLY | O_CREAT | how, &to);
+    if (r != LNV_OK) return r;
+    r = lnv_iosf_copy_(from, to);
+    if (close(to) != 0 && errno != EINTR && r == LNV_OK) r = LNV_ERR_IO;
+    return r;
+}
+
+/* One file on its way into the user's: the steps of lnv_mobile_save_. */
+typedef struct LnvIosfPut_ {
+    NSURL *to;
+    int from;                                        /* the new text */
+    char aside[1024];                                /* the old text while we write over it; "": there was none */
+} LnvIosfPut_;
+
+static LnvResult lnv_iosf_replace_(void *user)
+{
+    const LnvIosfPut_ *put = (const LnvIosfPut_ *)user;
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSError *error = nil;
+    NSURL *folder = [files URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask appropriateForURL:put->to create:YES error:&error];
+    NSURL *fresh;
+    struct stat st;
+    LnvResult r;
+    if (folder == nil) return lnv_iosf_error_(error);
+    fresh = [folder URLByAppendingPathComponent:put->to.lastPathComponent];
+    r = lnv_iosf_copy_to_(put->from, fresh.fileSystemRepresentation, O_EXCL);
+    if (r == LNV_OK) {
+        const BOOL done = lstat(put->to.fileSystemRepresentation, &st) == 0
+            ? [files replaceItemAtURL:put->to withItemAtURL:fresh backupItemName:nil options:0 resultingItemURL:NULL error:&error]
+            : [files moveItemAtURL:fresh toURL:put->to error:&error];
+        if (!done) r = lnv_iosf_error_(error);
+    }
+    (void)[files removeItemAtURL:folder error:NULL];
+    return r;
+}
+
+static LnvResult lnv_iosf_keep_old_(void *user)
+{
+    LnvIosfPut_ *put = (LnvIosfPut_ *)user;
+    NSString *aside = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"lnv-old-" stringByAppendingString:[NSUUID UUID].UUIDString]];
+    int from = -1;
+    LnvResult r = lnv_iosf_open_(put->to.fileSystemRepresentation, O_RDONLY, &from);
+    if (r == LNV_ERR_NOT_FOUND) return LNV_OK;
+    if (r != LNV_OK) return r;
+    if (![aside getFileSystemRepresentation:put->aside maxLength:sizeof(put->aside)]) {
+        put->aside[0] = '\0';
+        r = LNV_ERR_LIMIT_EXCEEDED;
+    } else {
+        r = lnv_iosf_copy_to_(from, put->aside, O_EXCL);
+    }
+    close(from);
+    return r;
+}
+
+static LnvResult lnv_iosf_write_(void *user)
+{
+    const LnvIosfPut_ *put = (const LnvIosfPut_ *)user;
+    return lnv_iosf_copy_to_(put->from, put->to.fileSystemRepresentation, 0);
+}
+
+static LnvResult lnv_iosf_restore_(void *user)
+{
+    LnvIosfPut_ *put = (LnvIosfPut_ *)user;
+    const char *path = put->to.fileSystemRepresentation;
+    int from = -1;
+    LnvResult r;
+    if (put->aside[0] == '\0') return unlink(path) == 0 || errno == ENOENT ? LNV_OK : LNV_ERR_IO;
+    r = lnv_iosf_open_(put->aside, O_RDONLY, &from);
+    if (r == LNV_OK) {
+        r = lnv_iosf_copy_to_(from, path, 0);
+        close(from);
+    }
+    if (r != LNV_OK) {                               /* what is left of the old text stays where it is */
+        NSLog(@"Lunivect: a file could not be saved, and its old text is in %s", put->aside);
+        put->aside[0] = '\0';
+    }
+    return r;
+}
+
+LnvResult lnv_ios_files_save_(NSURL *url, int from, const LnvMobileSave_ *steps)
+{
+    static const LnvMobileSave_ K = {lnv_iosf_replace_, lnv_iosf_keep_old_, lnv_iosf_write_, lnv_iosf_restore_};
+    __block LnvMobileSave_ all = K;
+    __block LnvResult r = LNV_ERR_IO;
+    if (steps != NULL && steps->replace != NULL) all.replace = steps->replace;
+    if (steps != NULL && steps->write != NULL) all.write = steps->write;
+    @autoreleasepool {
+        NSFileCoordinator *c = [[[NSFileCoordinator alloc] initWithFilePresenter:nil] autorelease];
+        const BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSError *error = nil;
+        __block bool ran = false;
+        [c coordinateWritingItemAtURL:url options:NSFileCoordinatorWritingForReplacing error:&error byAccessor:^(NSURL *now) {
+            LnvIosfPut_ put;
+            memset(&put, 0, sizeof(put));
+            put.to = now;
+            put.from = from;
+            ran = true;
+            r = lnv_mobile_save_(&all, &put);
+            if (put.aside[0] != '\0') unlink(put.aside);
+        }];
+        if (!ran) r = lnv_iosf_error_(error);
+        if (scoped) [url stopAccessingSecurityScopedResource];
+    }
+    return r;
+}
+
+/* Closing: from any thread, and the platform can be gone. Programs like to save just as they go to the background, where the system would
+ * stop us half way; so it is asked for the time. The task is only touched on the main thread. */
 static LnvResult lnv_iosf_put_(void *state, bool good)
 {
     LnvIosSaved_ *s = (LnvIosSaved_ *)state;
-    __block LnvResult r = LNV_OK;
+    LnvResult r = LNV_OK;
     @autoreleasepool {
         if (good) {
-            NSFileCoordinator *c = [[[NSFileCoordinator alloc] initWithFilePresenter:nil] autorelease];
-            const BOOL scoped = [s->url startAccessingSecurityScopedResource];
-            NSError *error = nil;
-            __block bool ran = false;
-            [c coordinateWritingItemAtURL:s->url options:NSFileCoordinatorWritingForReplacing error:&error byAccessor:^(NSURL *now) {
-                int to = -1;
-                ran = true;
-                r = lnv_iosf_open_(now.fileSystemRepresentation, O_WRONLY | O_CREAT, &to);
-                if (r != LNV_OK) return;
-                r = lnv_iosf_copy_(s->fd, to);
-                if (close(to) != 0 && errno != EINTR && r == LNV_OK) r = LNV_ERR_IO;
-            }];
-            if (!ran) r = lnv_iosf_error_(error);
-            if (scoped) [s->url stopAccessingSecurityScopedResource];
+            UIApplication *app = [UIApplication sharedApplication];
+            __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+            void (^over)(void) = ^{
+                if (task == UIBackgroundTaskInvalid) return;
+                [app endBackgroundTask:task];
+                task = UIBackgroundTaskInvalid;
+            };
+            if (app != nil) task = [app beginBackgroundTaskWithName:@"save a file" expirationHandler:over];
+            r = lnv_ios_files_save_(s->url, s->fd, NULL);
+            if (task != UIBackgroundTaskInvalid) dispatch_async(dispatch_get_main_queue(), over);
         }
         [s release];
     }

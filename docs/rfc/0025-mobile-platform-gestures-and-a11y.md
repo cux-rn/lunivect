@@ -777,7 +777,7 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 - **实现时定下来的（2026-12-30 修订，`T7-IOS-01` 第 4 批）**：
   - 打开时文件夹返回 `LNV_ERR_ACCESS_DENIED`；`TRUNCATE` 只能和 `WRITE` 一起写，并且会新建不存在的文件；写和关闭在磁盘满时返回 `LNV_ERR_NO_SPACE`。某一次写失败以后，关闭再报一次那个错。
   - **iOS 上权限在 `NSURL` 对象里，不在它的文字里**，所以选过的对象一直留到平台销毁；事件里的文字只用来找它。令牌是 `lnvb:` 加 Base64 的书签，文件改名、移动以后仍然找得到。别的文字一律 `LNV_ERR_ACCESS_DENIED`。
-  - **iOS 上写的是我们自己的临时文件**，关闭时才在 `NSFileCoordinator` 里写进用户的文件（先问磁盘有没有地方，再写，再截到实际长度，再 `fsync`）。有一次写失败就不动旧文件。
+  - **iOS 上写的是我们自己的临时文件**，关闭时才在 `NSFileCoordinator` 里换掉用户的文件：在同一个盘上的 `NSItemReplacementDirectory` 里放好完整的新文件，再 `replaceItemAtURL:`，所以旧文件要么原样，要么整个换成新的。只有系统不许在那个地方替换时（没有权限、别的盘、网盘不支持），才先留一份旧的再原地写，写失败就写回去。整段放在后台任务里，切到后台也能写完。有一次写失败就不动旧文件。
   - **还在云上的文件**：别的线程上打开会等它下载；在界面线程上只启动下载，返回 `LNV_ERR_BUSY`，应用过一会儿再试。别的程序正占着文件时，界面线程最多等 1 秒，也是 `LNV_ERR_BUSY`。
   - iOS 同时只能有一个文件对话框，第二个返回 `LNV_ERR_BUSY`。`SAVE` 时系统要求先有文件，所以用户选好以后那里已经有一个空文件；`default_location` 只用最后一段当名字，没有扩展名就用第一个过滤器的。
   - Android 的 `content:` 还没有做，返回 `LNV_ERR_UNSUPPORTED`（文件对话框也没有）。

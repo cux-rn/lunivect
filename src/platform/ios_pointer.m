@@ -120,12 +120,12 @@ static void lnv_iosp_gesture_(UIGestureRecognizer *g, LnvEventType type, float s
 - (void)pinches:(UIPinchGestureRecognizer *)g { lnv_iosp_gesture_(g, LNV_EVENT_GESTURE_PINCH, (float)g.scale, 0.0f); }
 - (void)turns:(UIRotationGestureRecognizer *)g { lnv_iosp_gesture_(g, LNV_EVENT_GESTURE_ROTATE, 1.0f, (float)g.rotation); }
 
-/* Only the trackpad: what two fingers do on the glass the application finds out itself. */
+/* What hovers is a touch for UIKit, too (UITouchPhaseRegionEntered). Of the others only the trackpad is for them: what two fingers do on
+ * the glass the application finds out itself. */
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch
 {
-    LNV_UNUSED(g);
     LNV_UNUSED(touch);
-    return NO;
+    return g == g_iosp_.mouse || g == g_iosp_.pencil;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveEvent:(UIEvent *)event
 {

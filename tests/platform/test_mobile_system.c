@@ -247,6 +247,71 @@ static void test_audio(void)
     lnv_context_destroy(ctx);
 }
 
+/* A disk with one file on it, and one aside. */
+typedef struct Disk_ {
+    char file[32], aside[32], did[8];
+    LnvResult replace, keep;
+    size_t room;                       /* write stops after so many bytes */
+} Disk_;
+
+static LnvResult disk_replace(void *user)
+{
+    Disk_ *d = (Disk_ *)user;
+    strcat(d->did, "r");
+    if (d->replace == LNV_OK) memcpy(d->file, "new text", 9u);
+    return d->replace;
+}
+static LnvResult disk_keep(void *user)
+{
+    Disk_ *d = (Disk_ *)user;
+    strcat(d->did, "k");
+    if (d->keep == LNV_OK) memcpy(d->aside, d->file, sizeof(d->file));
+    return d->keep;
+}
+static LnvResult disk_write(void *user)
+{
+    Disk_ *d = (Disk_ *)user;
+    const size_t n = d->room < 9u ? d->room : 9u;
+    strcat(d->did, "w");
+    memcpy(d->file, "new text", n);
+    return n == 9u ? LNV_OK : LNV_ERR_NO_SPACE;
+}
+static LnvResult disk_restore(void *user)
+{
+    Disk_ *d = (Disk_ *)user;
+    strcat(d->did, "b");
+    memcpy(d->file, d->aside, sizeof(d->file));
+    return LNV_OK;
+}
+
+static void test_save(void)
+{
+    static const LnvMobileSave_ steps = {disk_replace, disk_keep, disk_write, disk_restore};
+    static const struct { LnvResult replace, keep; size_t room; LnvResult result; const char *did, *file; } K[] = {
+        {LNV_OK, LNV_OK, 99u, LNV_OK, "r", "new text"},
+        {LNV_ERR_ACCESS_DENIED, LNV_OK, 99u, LNV_OK, "rkw", "new text"},               /* not in this place: over the old one */
+        {LNV_ERR_UNSUPPORTED, LNV_OK, 99u, LNV_OK, "rkw", "new text"},
+        {LNV_ERR_ACCESS_DENIED, LNV_OK, 4u, LNV_ERR_NO_SPACE, "rkwb", "the old one"},  /* half way */
+        {LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, 99u, LNV_ERR_NO_SPACE, "rk", "the old one"},     /* never without a copy */
+        {LNV_ERR_NO_SPACE, LNV_OK, 99u, LNV_ERR_NO_SPACE, "r", "the old one"},
+        {LNV_ERR_IO, LNV_OK, 99u, LNV_ERR_IO, "r", "the old one"},
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(K); ++i) {
+        Disk_ d;
+        LnvResult r;
+        memset(&d, 0, sizeof(d));
+        memcpy(d.file, "the old one", 12u);
+        d.replace = K[i].replace;
+        d.keep = K[i].keep;
+        d.room = K[i].room;
+        r = lnv_mobile_save_(&steps, &d);
+        if (r != K[i].result || strcmp(d.did, K[i].did) != 0 || strcmp(d.file, K[i].file) != 0) {
+            lnv_test_failf(__FILE__, __LINE__, "case %u: %s, did \"%s\", the file is \"%s\"", (unsigned)i, lnv_result_name(r), d.did, d.file);
+        }
+    }
+}
+
 LNV_TEST_SUITE(mobile_system) = {
     {"mobile.settings", test_settings},
     {"mobile.settings_memory", test_settings_memory},
@@ -256,5 +321,6 @@ LNV_TEST_SUITE(mobile_system) = {
     {"mobile.dark", test_dark},
     {"mobile.save_name", test_save_name},
     {"mobile.audio", test_audio},
+    {"mobile.save", test_save},
 };
 LNV_TEST_SUITE_COUNT(mobile_system);
