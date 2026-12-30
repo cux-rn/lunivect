@@ -1621,6 +1621,8 @@ LNV_API bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerE
  * (H-clock ns; `0` = `lnv_time_now_ns()`). Manages the GPU presentation ring (`last_used_frame <=
  * completed_frame`) strictly on the GPU owner thread. Repeated calls between frame timestamps
  * return `changed = false` with zero upload/copy and zero heap allocation.
+ * Not while a phone has the program in the background: it can give work to the GPU, and iOS ends programs that do that there. Sound
+ * goes on without it; back in the foreground the picture is there again at once, wherever the sound has got to.
  *
  * @thread owner-thread
  * @ownership `out_frame->yuv.planes` are borrowed until next acquire_frame, on_device_lost, close, or destroy.

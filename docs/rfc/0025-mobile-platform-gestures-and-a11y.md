@@ -262,7 +262,7 @@ typedef struct LnvAudioRouteEventData {
   2. `Info.plist` 里有 `UIApplicationSceneManifest` 时用场景（`UIScene`），没有时用旧的应用级回调；两条路调用同一套函数。模板和 `examples/device-test` 都带场景，因为新的系统要求它。
   3. 一次启动只有一个视图和一个 `CAMetalLayer`，它们活到进程结束。窗口创建时发 `SURFACE_CREATED` → `WINDOW_RESIZED` → `INSETS_CHANGED`；iOS 上**不会**有 `SURFACE_DESTROYED`，§3.3 的无表面期只在 Android 上出现。
   4. `lnv_app_quit` 或最后一个窗口关掉以后调用 `shutdown_fn`，然后 `exit(0)`；`init_fn` 失败时写一条日志，然后 `exit(1)`。
-  5. 在后台完全不调用 `lnv_app_poll`；`lnv_ui_post` 投递的任务等到回前台再跑。
+  5. 在后台不画、不碰显卡；只有应用用 `lnv_app_set_timer` 设的定时器照常叫（§8.5.2，系统还让程序跑着的时候），`lnv_ui_post` 投递的任务等到回前台再跑。
   6. **帧节拍**：没有事做 100 毫秒以后停掉 `CADisplayLink`，下一个到期的定时器交给 `CFRunLoopTimer`，`lnv_platform_wake` 走 `CFRunLoopSource`。20 毫秒以内就到期的不停，免得来回开关。
   7. 和 Android 共用的部分（事件次序、安全区合并、手指编号、触摸点排队）在 `src/platform/mobile_window.c`，纯 C，桌面上测（`mobile.*`、`app.ios.*`）。因此 Android 也有两处跟着变：应用已经有焦点时新建的窗口马上收到 `WINDOW_FOCUS_GAINED`；`display_info` 的 `usable_bounds` 照 §9 扣掉安全区。
 

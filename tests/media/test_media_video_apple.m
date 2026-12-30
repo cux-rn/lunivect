@@ -10,6 +10,7 @@
  *      cpu_planes -> LNV_ERR_UNSUPPORTED, Render2D YUV->RGB pixel readback)
  *   3. LnvMediaPlayer zero-copy Metal presentation end-to-end
  *   4. Software fallback path (prefer_hardware == false, CPU NV12 planes, exact seek <= 1 frame)
+ * and with others: ten bits, and the decoder taken away for a time, as iOS does it in the background (T7-IOS-01).
  */
 #include "lnv_test.h"
 #include "lunivect/media.h"
@@ -24,6 +25,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <VideoToolbox/VideoToolbox.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -34,12 +36,13 @@ static NSString *apple_test_cfstr_(CFStringRef s)
     return (NSString *)(uintptr_t)s;
 }
 
-static bool apple_synth_h264_mp4_(char *out_path, size_t cap)
+/* `ten`: HEVC with ten bits, else H.264. */
+static bool apple_synth_mp4_(bool ten, char *out_path, size_t cap)
 {
     @autoreleasepool {
         NSString *dir = NSTemporaryDirectory();
         NSString *file = [dir stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"lnv_med04_h264_%d.mp4", (int)getpid()]];
+            [NSString stringWithFormat:@"lnv_med04_%s_%d.mp4", ten ? "hevc10" : "h264", (int)getpid()]];
         NSURL *url = [NSURL fileURLWithPath:file];
         NSError *err = nil;
         AVAssetWriter *writer;
@@ -55,7 +58,17 @@ static bool apple_synth_h264_mp4_(char *out_path, size_t cap)
         writer = [[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:&err];
         if (writer == nil) return false;
 
-        video_settings = @{
+        video_settings = ten ? @{
+            AVVideoCodecKey : AVVideoCodecTypeHEVC,
+            AVVideoWidthKey : @(128),
+            AVVideoHeightKey : @(64),
+            AVVideoCompressionPropertiesKey : @{
+                AVVideoMaxKeyFrameIntervalKey : @(15),
+                AVVideoAllowFrameReorderingKey : @NO,
+                AVVideoAverageBitRateKey : @(400000),
+                AVVideoProfileLevelKey : apple_test_cfstr_(kVTProfileLevel_HEVC_Main10_AutoLevel),
+            },
+        } : @{
             AVVideoCodecKey : AVVideoCodecTypeH264,
             AVVideoWidthKey : @(128),
             AVVideoHeightKey : @(64),
@@ -65,6 +78,10 @@ static bool apple_synth_h264_mp4_(char *out_path, size_t cap)
                 AVVideoAverageBitRateKey : @(400000),
             },
         };
+        if (![writer canApplyOutputSettings:video_settings forMediaType:AVMediaTypeVideo]) {
+            [writer release];
+            return false;
+        }
         input = [[AVAssetWriterInput alloc] initWithMediaType:AVMediaTypeVideo outputSettings:video_settings];
         if (input == nil || ![writer canAddInput:input]) {
             [input release];
@@ -92,7 +109,7 @@ static bool apple_synth_h264_mp4_(char *out_path, size_t cap)
         for (frame_idx = 0u; frame_idx < 30u; ++frame_idx) {
             CVPixelBufferRef pb = NULL;
             CVReturn cvr;
-            while (!input.readyForMoreMediaData) {
+            while (!input.readyForMoreMediaData && writer.status == AVAssetWriterStatusWriting) {
                 [NSThread sleepForTimeInterval:0.001];
             }
             cvr = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, adaptor.pixelBufferPool, &pb);
@@ -222,7 +239,7 @@ void lnv_test_media_video_apple_vt_(void)
     LnvGpuTexture rt = {0};
     LnvGpuBuffer rb = {0};
 
-    if (!apple_synth_h264_mp4_(mp4_path, sizeof(mp4_path))) {
+    if (!apple_synth_mp4_(false, mp4_path, sizeof(mp4_path))) {
         printf("  SKIP media.video.apple_vt_metal: AVAssetWriter H.264 synth unavailable\n");
         return;
     }
@@ -446,11 +463,190 @@ void lnv_test_media_video_apple_vt_(void)
     (void)unlink(mp4_path);
 }
 
+/* Ten bits stay ten bits, and get to Metal without the CPU. */
+void lnv_test_media_video_apple_10bit_(void)
+{
+    char mp4_path[512];
+    LnvContext *ctx = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *gpu = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoDecoderDesc vd = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoFrame *f = NULL;
+    LnvMediaVideoFrameInfo fi;
+    LnvGpuTexture planes[2] = {{0}, {0}};
+    void *cache, *cv_tex[2] = {NULL, NULL};
+
+    if (!apple_synth_mp4_(true, mp4_path, sizeof(mp4_path))) {
+        printf("  SKIP media.video.apple_10bit: this machine does not encode HEVC Main10\n");
+        return;
+    }
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    dd.backend = LNV_GPU_BACKEND_METAL;
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &gpu) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, mp4_path, NULL, &src) == LNV_OK);
+    vd.gpu = gpu;
+    vd.prefer_hardware = true;
+    vd.allow_software_fallback = true;
+    LNV_REQUIRE(lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK);
+    LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec, &f) == LNV_OK && f != NULL);
+    LNV_CHECK_OK(lnv_media_video_frame_info(f, &fi));
+    LNV_CHECK(fi.is_gpu_backed);
+    LNV_CHECK_EQ_INT(fi.layout, LNV_YUV_LAYOUT_P010);
+
+    cache = lnv_media_apple_metal_cache_create_(gpu);
+    LNV_REQUIRE(cache != NULL);
+    LNV_CHECK_OK(lnv_media_apple_frame_import_metal_(f, gpu, cache, planes, cv_tex));
+    if (planes[0].id != 0u) {
+        LnvRender2D *r2d = NULL;
+        LnvGpuTexture rt = {0};
+        LnvGpuBuffer rb = {0};
+        LnvGpuTextureDesc td;
+        LnvGpuBufferDesc bd;
+        LnvGpuYuvFrame yf;
+        LNV_REQUIRE(lnv_render2d_create(gpu, NULL, &r2d) == LNV_OK);
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.width = 128u;
+        td.height = 64u;
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(gpu, &td, NULL, &rt) == LNV_OK);
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 512u * 64u;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(gpu, &bd, NULL, &rb) == LNV_OK);
+        memset(&yf, 0, sizeof(yf));
+        yf.size = (uint32_t)sizeof(yf);
+        yf.planes[0] = planes[0];
+        yf.planes[1] = planes[1];
+        yf.plane_count = 2u;
+        yf.layout = fi.layout;
+        yf.color_space = fi.color_space;
+        yf.width = fi.width;
+        yf.height = fi.height;
+        apple_verify_yuv_bars_(gpu, r2d, rt, rb, &yf);
+        lnv_gpu_texture_destroy(gpu, planes[0]);
+        lnv_gpu_texture_destroy(gpu, planes[1]);
+        lnv_media_apple_cv_texture_release_(cv_tex[0]);
+        lnv_media_apple_cv_texture_release_(cv_tex[1]);
+        lnv_gpu_buffer_destroy(gpu, rb);
+        lnv_gpu_texture_destroy(gpu, rt);
+        lnv_render2d_destroy(r2d);
+    }
+    lnv_media_apple_metal_cache_destroy_(cache);
+    lnv_media_video_frame_release(f);
+    lnv_media_video_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    lnv_gpu_device_destroy(gpu);
+    lnv_context_destroy(ctx);
+    (void)unlink(mp4_path);
+}
+
+/* The next picture, however often the decoder says that it is not there. */
+static LnvMediaVideoFrame *apple_next_(LnvMediaVideoDecoder *dec, uint32_t *waits)
+{
+    LnvMediaVideoFrame *f = NULL;
+    uint32_t n;
+    for (n = 0u; n < 1000u; ++n) {
+        const LnvResult r = lnv_media_video_decoder_read_frame(dec, &f);
+        if (r != LNV_ERR_TIMEOUT) {
+            LNV_CHECK_OK(r);
+            return f;
+        }
+        *waits += 1u;
+    }
+    lnv_test_failf(__FILE__, __LINE__, "the decoder does not come back");
+    return NULL;
+}
+
+/* iOS takes the decoder away in the background. Nothing is lost and nothing comes twice when it is there again. */
+void lnv_test_media_video_apple_cut_(void)
+{
+    char mp4_path[512];
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoDecoderDesc vd = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoFrame *f;
+    int64_t pts[40], landed = -1;
+    uint32_t n, count = 0u, waits;
+
+    if (!apple_synth_mp4_(false, mp4_path, sizeof(mp4_path))) {
+        printf("  SKIP media.video.apple_cut: AVAssetWriter H.264 synth unavailable\n");
+        return;
+    }
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, mp4_path, NULL, &src) == LNV_OK);
+    vd.prefer_hardware = false;
+    LNV_REQUIRE(lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK);
+    waits = 0u;
+    while (count < 40u && (f = apple_next_(dec, &waits)) != NULL) {
+        LnvMediaVideoFrameInfo fi;
+        LNV_CHECK_OK(lnv_media_video_frame_info(f, &fi));
+        pts[count++] = fi.pts_ns;
+        lnv_media_video_frame_release(f);
+    }
+    LNV_REQUIRE(count == 30u);
+    LNV_CHECK_EQ_U64(waits, 0u);
+
+    /* From the beginning again; at the 11th, 12th and last picture the decoder goes. */
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, 0, LNV_MEDIA_SEEK_FAST, NULL));
+    for (n = 0u; n <= count; ++n) {
+        LnvMediaVideoFrameInfo fi;
+        const uint32_t refuses = n == 10u ? 2u : 0u;
+        waits = 0u;
+        if (n == 10u || n == 11u || n == count) lnv_media_apple_test_cut_(dec, refuses);
+        f = apple_next_(dec, &waits);
+        if (refuses != 0u) LNV_CHECK(waits >= refuses);
+        if (n == count) {
+            LNV_CHECK(f == NULL);
+            break;
+        }
+        LNV_REQUIRE(f != NULL);
+        LNV_CHECK_OK(lnv_media_video_frame_info(f, &fi));
+        if (fi.pts_ns != pts[n]) lnv_test_failf(__FILE__, __LINE__, "picture %u: %lld ns, not %lld", (unsigned)n, (long long)fi.pts_ns, (long long)pts[n]);
+        lnv_media_video_frame_release(f);
+    }
+
+    /* A jump while it is away gets there. */
+    lnv_media_apple_test_cut_(dec, 2u);
+    LNV_CHECK_OK(lnv_media_video_decoder_seek(dec, pts[20], LNV_MEDIA_SEEK_EXACT, &landed));
+    waits = 0u;
+    f = apple_next_(dec, &waits);
+    LNV_CHECK(waits >= 1u);
+    if (f != NULL) {
+        LnvMediaVideoFrameInfo fi;
+        LNV_CHECK_OK(lnv_media_video_frame_info(f, &fi));
+        LNV_CHECK_EQ_INT(fi.pts_ns, pts[20]);
+        lnv_media_video_frame_release(f);
+    }
+    lnv_media_video_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+    (void)unlink(mp4_path);
+}
+
 #else
 
 void lnv_test_media_video_apple_vt_(void)
 {
     printf("  SKIP media.video.apple_vt_metal: Apple VideoToolbox/Render2D not enabled\n");
+}
+
+void lnv_test_media_video_apple_10bit_(void)
+{
+    printf("  SKIP media.video.apple_10bit: Apple VideoToolbox/Render2D not enabled\n");
+}
+
+void lnv_test_media_video_apple_cut_(void)
+{
+    printf("  SKIP media.video.apple_cut: Apple VideoToolbox/Render2D not enabled\n");
 }
 
 #endif

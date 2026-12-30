@@ -21,6 +21,8 @@
 #endif
 #if defined(__APPLE__)
 extern void lnv_test_media_video_apple_vt_(void);
+extern void lnv_test_media_video_apple_10bit_(void);
+extern void lnv_test_media_video_apple_cut_(void);
 #endif
 
 #include <math.h>
@@ -3969,6 +3971,8 @@ LNV_TEST_SUITE(media_video) = {
 #endif
 #if defined(__APPLE__)
     {"media.video.apple_vt_metal", lnv_test_media_video_apple_vt_},
+    {"media.video.apple_10bit", lnv_test_media_video_apple_10bit_},
+    {"media.video.apple_cut", lnv_test_media_video_apple_cut_},
 #endif
 #if defined(LNV_TEST_MEDIA_GOLDEN) && defined(LNV_HAS_RENDER2D) && defined(LNV_TEST_MEDIA_DAV1D)
 #  if defined(LNV_GOLDEN_D3D11)
