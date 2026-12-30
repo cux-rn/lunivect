@@ -147,6 +147,7 @@ typedef struct LnvUiTextAreaState_ {
     uint64_t ime_revision;
     uint32_t ime_mirror_origin;
     uint32_t ime_mirror_len;
+    LnvTeImePart_ ime_part;
     bool in_ime_replace;
 } LnvUiTextAreaState_;
 
@@ -1280,6 +1281,7 @@ static void lnv_wta_update_ime_rect_(const LnvWidgetSelf *self)
                                          hi > win_start ? (hi < win_end ? hi - win_start : win_len) : 0u,
                                          false, mirror_buf, sizeof(mirror_buf), &sub_origin, &ms, &me);
         st->ime_revision++;
+        st->ime_part.due = false;
         st->ime_mirror_origin = (uint32_t)(win_start + (size_t)sub_origin);
         st->ime_mirror_len = mlen;
         cfg.enabled = true;
@@ -2395,6 +2397,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_TIMER) {
         ro = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
+        if (lnv_te_ime_part_idle_(self, &st->ime_part)) lnv_wta_update_ime_rect_(self);
         if (st->dragging && st->drag_scroll_armed && !lnv_te_is_disabled_(n)) {
             LnvRect cr = lnv_wta_text_rect_(self->ui, n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             bool wrap = lnv_te_prop_bool_(self->ui, n, LNV_PROP_WORD_WRAP);
@@ -3180,6 +3183,7 @@ LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size
         if (ui->focused_node.id == node.id) {
             ui->focus_edit_version++;
         }
+        lnv_wta_update_ime_for_(ui, node);
         lnv_wta_sync_events_(ui, node, true, true);
     }
     return r;
@@ -3883,7 +3887,8 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
         st->caret_visible = true;
         lnv_wta_ensure_caret_visible_(ui, n, st);
         lnv_te_arm_blink_(&self, ro);
-        if (next_mlen >= LNV_TEXT_INPUT_MAX_MIRROR_BYTES && tr->composing_start < 0) {
+        if (lnv_te_ime_part_edited_(&self, &st->ime_part, tr->composing_start >= 0, next_mlen, (uint32_t)(c_off - st->ime_mirror_origin), st->ime_mirror_origin > 0u,
+                                    (size_t)st->ime_mirror_origin + next_mlen < st->len)) {
             lnv_wta_update_ime_rect_(&self);
         } else {
             lnv_wta_update_ime_caret_only_(&self);

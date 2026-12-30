@@ -66,6 +66,7 @@ typedef struct LnvUiTextFieldState_ {
     uint64_t ime_revision;
     uint32_t ime_mirror_origin;
     uint32_t ime_mirror_len;
+    LnvTeImePart_ ime_part;
     bool in_ime_replace;
 } LnvUiTextFieldState_;
 
@@ -279,7 +280,7 @@ static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
     if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
     caret_r = lnv_wtf_compute_caret_rect_(self, n, st);
     if (self->ui->host.set_text_input_ex != NULL) {
-        char mirror_buf[LNV_TEXT_INPUT_MAX_MIRROR_BYTES + 1u];
+        char mirror_buf[(LNV_TEXT_INPUT_MAX_MIRROR_BYTES * 3u) / 4u + 1u];      /* the rest is room for what is typed */
         size_t tlen = 0u, lo, hi;
         const char *txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
         bool pwd = lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD);
@@ -290,6 +291,7 @@ static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
                                          mirror_buf, sizeof(mirror_buf),
                                          &origin, &ms, &me);
         st->ime_revision++;
+        st->ime_part.due = false;
         st->ime_mirror_origin = origin;
         st->ime_mirror_len = mlen;
         cfg.enabled = true;
@@ -925,6 +927,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     if (st == NULL || n == NULL) return false;
     if (ev->type == LNV_UI_EVENT_TIMER) {
         read_only = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
+        if (lnv_te_ime_part_idle_(self, &st->ime_part)) lnv_wtf_update_ime_rect_(self);
         if (st->dragging && st->drag_scroll_armed && !lnv_te_is_disabled_(n)) {
             LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             bool out_l = st->drag_last_pt.x < cr.x;
@@ -1819,16 +1822,20 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
 
     if (!diverged) {
         uint32_t next_mlen = st->ime_mirror_len - (rep_e - rep_s) + ins_units;
+        const uint32_t next_caret = tr->selection_end <= next_mlen ? tr->selection_end : next_mlen;
         st->ime_mirror_len = next_mlen;
         st->anchor = lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin,
                                                   tr->selection_start <= next_mlen ? tr->selection_start : next_mlen,
                                                   pwd);
-        st->caret = lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin,
-                                                 tr->selection_end <= next_mlen ? tr->selection_end : next_mlen,
-                                                 pwd);
+        st->caret = lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin, next_caret, pwd);
         lnv_uisem_notify_text_sel_(ui, node);
         st->caret_visible = true;
-        lnv_wtf_update_ime_caret_only_(&self);
+        if (lnv_te_ime_part_edited_(&self, &st->ime_part, tr->composing_start >= 0, next_mlen, next_caret, st->ime_mirror_origin > 0u,
+                                    lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin, next_mlen, pwd) < cur_len)) {
+            lnv_wtf_update_ime_rect_(&self);
+        } else {
+            lnv_wtf_update_ime_caret_only_(&self);
+        }
         lnv_ui_mark_node_dirty_handle_(ui, node, LNV_UI_DIRTY_RENDER);
     } else {
         /* Divergence (e.g., maxLength or newline stripping): bump revision and re-sync mirror. */
