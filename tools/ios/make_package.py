@@ -157,14 +157,15 @@ def module_map(part, headers):
     by_name = {p.name: p for p in PARTS}
     lines = [f'extern module {name} "../{module_folder(by_name[name])}/module.modulemap"' for name in closure(part)[1:]]
     lines += [f"module {part.name} {{"] + (['    header "defines.h"'] if part.defines else [])
-    lines += [f'    header "../lunivect/{header}"' for header in headers if header.endswith(".h") and header not in NOT_IN_THE_MODULE]
+    at = "" if part is PARTS[0] else "../lunivect/"
+    lines += [f'    header "{at}{header}"' for header in headers if header.endswith(".h") and header not in NOT_IN_THE_MODULE]
     return "\n".join([*lines, "    export *", "}", ""])
 
 
 def module_folder(part):
-    """clang looks into the folder that is called like the module, and then into all others. The first part has one of the others: Lunivect/
-    is lunivect/ on most Macs, and then clang warns that every #include "lunivect/..." is spelled wrongly."""
-    return "LunivectModule" if part is PARTS[0] else part.name
+    """Xcode looks only into the folder that is called like the module. For Lunivect that is lunivect/ with the headers: a disk of a Mac does
+    not tell one from the other. (On one that does, the compiler has to look into every folder, and Xcode 26 forbids it for Swift.)"""
+    return "lunivect" if part is PARTS[0] else part.name
 
 
 def defines_header(part):
@@ -181,7 +182,7 @@ def stage_headers(part, include, out):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(os.path.join(include, "lunivect", *header.split("/")), target)
     folder = os.path.join(out, module_folder(part))
-    os.makedirs(folder)
+    os.makedirs(folder, exist_ok=True)
     if part is PARTS[0]:
         shutil.copyfile(os.path.join(include, "lunivect.h"), os.path.join(out, "lunivect.h"))
     if part.defines:

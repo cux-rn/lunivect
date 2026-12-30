@@ -1125,7 +1125,7 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
 - **做成的样子（2026-12-31 修订，`tools/ios/make_package.py`）**：
   - 不是一个 `Lunivect.xcframework`，是九个，和桌面 SDK 的 `Lunivect::…` 一样分：`Lunivect`（窗口、界面、画布、文字、图片、动画、Metal）、`LunivectLayout`、`LunivectAudio`、`LunivectMedia`、`LunivectGame2D`、`Lunivect3D`、`LunivectModelImport`、`LunivectSvg`、`LunivectInspect`。每个里面是合起来的静态库、它自己的头文件和模块表。装出来的库或头文件有哪个没归到任何部分，脚本报错。
   - 每个部分在 `Package.swift` 里是两个目标：`XCFramework` 本身，和一个只有几行源码的 `…Support`。二进制目标带不了链接选项，静态库也带不了资源，所以要链接的系统框架、`libc++` 和 `PrivacyInfo.xcprivacy` 都放在 `…Support` 里。
-  - 模块表放在各自的文件夹里（`LunivectModule/`、`LunivectAudio/`……）：Xcode 把所有 `XCFramework` 的头文件拷进同一个文件夹，都放在根上会互相覆盖。
+  - 模块表放在和模块同名的文件夹里（`LunivectAudio/`……；核心的在 `lunivect/`，Mac 的盘不分大小写）。Xcode 把所有 `XCFramework` 的头文件拷进同一个文件夹，都放在根上会互相覆盖；放在别的名字的文件夹里，Xcode 26 编 Swift 时找不到（“Unable to resolve module dependency”）。区分大小写的盘上因此不能用 Swift。
   - 隐私清单由 `tools/ios/privacy.py` 和 `nm -u` 的结果对照，漏写、多写都失败。`lnv_fs_disk_space` 用到的 `statfs` 不写进我们的清单：为什么要问剩余空间，只有应用知道；没有叫它的程序里没有这个函数。
   - CI（`ios.yml` 的 `package`）：编三份、做包、每个部分 `-all_load` 链接一遍、量体积、Swift 读本地和下载两种清单、用 Xcode 编 `examples/ios-app` 的 C 和 Swift 两个程序、在模拟器里看画面不是空的。
 

@@ -348,6 +348,7 @@ python3 tools/ios/make_package.py … --out dist/ios --url https://example.com/l
 |---|---|
 | `Missing package product 'Lunivect'` | `Lunivect` 文件夹不在工程旁边，或者 `Frameworks/` 是空的 |
 | `No such module 'Lunivect'`（Swift） | 没有把产品加到这个目标：**General → Frameworks, Libraries, and Embedded Content** |
+| `Unable to resolve module dependency: 'Lunivect'`（Swift） | 同上；或者工程放在区分大小写的磁盘上，放到普通的磁盘上 |
 | `'lunivect/layout.h' file not found` | 没有加 `LunivectLayout` 这个产品，见 9.6 |
 | `Undefined symbol: _lnv_…` | 同上，声明有了，库没有加 |
 | `duplicate symbol '_main'`、`'main' attribute cannot be used in a module that contains top-level code` | 模板的 `@main` 没有删干净 |

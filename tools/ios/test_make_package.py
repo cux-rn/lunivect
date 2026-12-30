@@ -104,16 +104,20 @@ class Files(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(first, "lunivect", "core", "base.h")))
             self.assertEqual(sorted(os.listdir(second)), ["LunivectGame2D", "lunivect"])
             self.assertEqual(os.listdir(os.path.join(second, "lunivect")), ["game2d.h"])
-            with open(os.path.join(first, "LunivectModule", "module.modulemap"), encoding="utf-8") as source:
+            for name, root in (("Lunivect", first), ("LunivectGame2D", second)):    # Xcode looks nowhere else
+                folders = [entry for entry in os.listdir(root) if entry.lower() == name.lower()]
+                self.assertEqual(len(folders), 1)
+                self.assertIn("module.modulemap", os.listdir(os.path.join(root, folders[0])))
+            with open(os.path.join(first, "lunivect", "module.modulemap"), encoding="utf-8") as source:
                 text = source.read()
-            self.assertTrue(text.startswith('module Lunivect {\n    header "../lunivect/'))
+            self.assertTrue(text.startswith('module Lunivect {\n    header "'))
             for header in re.findall(r'header "([^"]+)"', text):
-                self.assertTrue(os.path.isfile(os.path.join(first, "LunivectModule", *header.split("/"))), header)
+                self.assertTrue(os.path.isfile(os.path.join(first, "lunivect", *header.split("/"))), header)
             self.assertNotIn("backend/gpu.h", text)
             self.assertNotIn("hlsli", text)
             with open(os.path.join(second, "LunivectGame2D", "module.modulemap"), encoding="utf-8") as source:
                 self.assertEqual(source.read(), 'extern module LunivectAudio "../LunivectAudio/module.modulemap"\n'
-                                 'extern module Lunivect "../LunivectModule/module.modulemap"\n'
+                                 'extern module Lunivect "../lunivect/module.modulemap"\n'
                                  'module LunivectGame2D {\n    header "defines.h"\n    header "../lunivect/game2d.h"\n    export *\n}\n')
             with open(os.path.join(second, "LunivectGame2D", "defines.h"), encoding="utf-8") as source:
                 self.assertIn("#define LNV_HAS_AUDIO 1\n", source.read())
