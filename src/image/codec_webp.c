@@ -134,6 +134,10 @@ static LnvResult lnv_webp_decode_wuffs_(LnvContext *ctx, const char *fn, const L
     st = wuffs_webp__decoder__decode_frame(dec, &pb, &src, WUFFS_BASE__PIXEL_BLEND__SRC,
                                            wuffs_base__make_slice_u8(*io_work, (size_t)work_len), NULL);
     if (!wuffs_base__status__is_ok(&st)) return lnv_webp_status_(ctx, fn, st);
+    if (!expect_alpha) {      /* what the header says counts, a lossless picture may say something else (KI-2257) */
+        size_t i;
+        for (i = 3u; i < dst_bytes; i += 4u) dst[i] = 255u;
+    }
     return LNV_OK;
 }
 
