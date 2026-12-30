@@ -784,7 +784,7 @@ static void test_frame_stats(void)
         if (x->gpu_time_ns >= 0) measured++;
         if (i > 0) LNV_CHECK_EQ_U64(x->frame_number, st[i - 1].frame_number + 1u);   /* oldest first */
     }
-    if (caps.timestamp_queries) {
+    if ((caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u) {
         /* Completed frames (all except at most frames_in_flight recent frames) carry gpu_time_ns >= 0. */
         printf("  frame_stats: %u/%u measured (oldest gpu_time_ns=%lld)\n", (unsigned)measured, (unsigned)n,
                (long long)st[0].gpu_time_ns);
