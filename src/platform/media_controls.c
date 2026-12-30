@@ -16,6 +16,45 @@
 #define LNV_MEDIA_TIMELINE_INTERVAL_NS_ (1000000000ll) /* 1 Hz */
 #define LNV_MEDIA_TIMELINE_DRIFT_NS_    (250000000ll)  /* 250 ms */
 
+#if defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))
+#  define LNV_MC_APPLE_ 1
+#endif
+
+/* Not the host backend, whose program has its own. */
+static bool lnv_mc_has_system_(const LnvPlatform *p)
+{
+#if defined(LNV_PLATFORM_HAS_IOS)
+    return p->kind == LNV_PLATFORM_BACKEND_IOS;
+#else
+    return p->kind == LNV_PLATFORM_BACKEND_SDL3;
+#endif
+}
+
+int64_t lnv_mc_clock_at_(const LnvMcClock_ *c, int64_t now_ns)
+{
+    int64_t pos = c->pos_ns;
+    if (c->playing && now_ns > c->at_ns && c->rate > 0.0) {
+        const double adv = (double)(now_ns - c->at_ns) * c->rate;
+        if (adv < (double)(INT64_MAX - pos)) pos += (int64_t)adv;
+    }
+    return c->dur_ns > 0 && pos > c->dur_ns ? c->dur_ns : pos;
+}
+
+void lnv_mc_clock_play_(LnvMcClock_ *c, bool playing, int64_t now_ns)
+{
+    if (playing == c->playing) return;
+    c->pos_ns = lnv_mc_clock_at_(c, now_ns);
+    c->at_ns = now_ns;
+    c->playing = playing;
+}
+
+void lnv_mc_clock_set_(LnvMcClock_ *c, int64_t pos_ns, double rate, int64_t at_ns)
+{
+    c->pos_ns = pos_ns;
+    c->rate = rate;
+    c->at_ns = at_ns;
+}
+
 struct LnvMediaControls {
     LnvPlatform *platform;
     LnvMediaControls *next;
@@ -182,7 +221,7 @@ void lnv_platform_drop_media_controls_events_(LnvPlatform *p, LnvMediaControls *
 
 static void lnv_mc_platform_pump_(LnvPlatform *p)
 {
-    if (p == NULL || p->kind != LNV_PLATFORM_BACKEND_SDL3) return;
+    if (p == NULL || !lnv_mc_has_system_(p)) return;
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
     lnv_win32_media_controls_pump_(p);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
@@ -202,11 +241,14 @@ static LnvResult lnv_mc_be_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlat
                                    const char *app_id, const char *display_name,
                                    uint32_t flags, bool enable_bg_audio)
 {
-    if (p->kind == LNV_PLATFORM_BACKEND_SDL3) {
+    if (lnv_mc_has_system_(p)) {
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
         return lnv_win32_media_controls_create_(p, mc, w, app_id, display_name, flags, enable_bg_audio);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         return lnv_linux_media_controls_create_(p, mc, w, app_id, display_name, flags, enable_bg_audio);
+#elif defined(LNV_MC_APPLE_)
+        LNV_UNUSED(w); LNV_UNUSED(app_id); LNV_UNUSED(display_name); LNV_UNUSED(flags);
+        return lnv_apple_media_controls_create_(p, mc, enable_bg_audio);
 #else
         LNV_UNUSED(mc); LNV_UNUSED(w); LNV_UNUSED(app_id); LNV_UNUSED(display_name);
         LNV_UNUSED(flags); LNV_UNUSED(enable_bg_audio);
@@ -222,11 +264,13 @@ static LnvResult lnv_mc_be_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlat
 
 static void lnv_mc_be_window_lost_(LnvPlatform *p, LnvMediaControls *mc)
 {
-    if (p->kind != LNV_PLATFORM_BACKEND_SDL3) { LNV_UNUSED(mc); return; }
+    if (!lnv_mc_has_system_(p)) { LNV_UNUSED(mc); return; }
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
     lnv_win32_media_controls_window_lost_(p, mc);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
     lnv_linux_media_controls_window_lost_(p, mc);
+#elif defined(LNV_MC_APPLE_)
+    lnv_apple_media_controls_window_lost_(mc);
 #else
     LNV_UNUSED(mc);
 #endif
@@ -234,11 +278,13 @@ static void lnv_mc_be_window_lost_(LnvPlatform *p, LnvMediaControls *mc)
 
 static void lnv_mc_be_destroy_(LnvPlatform *p, LnvMediaControls *mc)
 {
-    if (p->kind != LNV_PLATFORM_BACKEND_SDL3) { LNV_UNUSED(mc); return; }
+    if (!lnv_mc_has_system_(p)) { LNV_UNUSED(mc); return; }
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
     lnv_win32_media_controls_destroy_(p, mc);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
     lnv_linux_media_controls_destroy_(p, mc);
+#elif defined(LNV_MC_APPLE_)
+    lnv_apple_media_controls_destroy_(mc);
 #else
     LNV_UNUSED(mc);
 #endif
@@ -437,11 +483,13 @@ LnvResult lnv_media_controls_set_state(LnvMediaControls *mc,
     }
     if (mc->is_fake) {
         if (mc->fake_ops.on_state != NULL) r = mc->fake_ops.on_state(mc->fake_ops.user, state, caps);
-    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+    } else if (lnv_mc_has_system_(mc->platform)) {
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_win32_media_controls_set_state_(mc->platform, mc, state, caps);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_linux_media_controls_set_state_(mc->platform, mc, state, caps);
+#elif defined(LNV_MC_APPLE_)
+        r = lnv_apple_media_controls_set_state_(mc, state, caps);
 #else
         r = LNV_ERR_UNSUPPORTED;
 #endif
@@ -450,15 +498,14 @@ LnvResult lnv_media_controls_set_state(LnvMediaControls *mc,
     }
     if (r == LNV_OK) {
         if (mc->has_timeline && mc->state != state) {
-            int64_t now_ns = lnv_time_now_ns();
-            if (mc->last_tl_state == LNV_MEDIA_PLAYBACK_PLAYING &&
-                mc->last_tl_mono_ns > 0 && now_ns > mc->last_tl_mono_ns && mc->last_tl_rate > 0.0) {
-                double adv = (double)(now_ns - mc->last_tl_mono_ns) * mc->last_tl_rate;
-                if (adv < (double)(INT64_MAX - mc->last_tl_pos_ns)) mc->last_tl_pos_ns += (int64_t)adv;
-                if (mc->last_tl_dur_ns > 0 && mc->last_tl_pos_ns > mc->last_tl_dur_ns) {
-                    mc->last_tl_pos_ns = mc->last_tl_dur_ns;
-                }
-            }
+            const int64_t now_ns = lnv_time_now_ns();
+            LnvMcClock_ c;
+            c.pos_ns = mc->last_tl_pos_ns;
+            c.at_ns = mc->last_tl_mono_ns;
+            c.dur_ns = mc->last_tl_dur_ns;
+            c.rate = mc->last_tl_rate;
+            c.playing = mc->last_tl_state == LNV_MEDIA_PLAYBACK_PLAYING;
+            mc->last_tl_pos_ns = lnv_mc_clock_at_(&c, now_ns);
             mc->last_tl_mono_ns = now_ns;
             mc->last_tl_state = state;
             mc->last_tl_commit_ns = now_ns;
@@ -485,11 +532,13 @@ LnvResult lnv_media_controls_set_shuffle_repeat(LnvMediaControls *mc,
         if (mc->fake_ops.on_shuffle_repeat != NULL) {
             r = mc->fake_ops.on_shuffle_repeat(mc->fake_ops.user, shuffle, repeat);
         }
-    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+    } else if (lnv_mc_has_system_(mc->platform)) {
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_win32_media_controls_set_shuffle_repeat_(mc->platform, mc, shuffle, repeat);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_linux_media_controls_set_shuffle_repeat_(mc->platform, mc, shuffle, repeat);
+#elif defined(LNV_MC_APPLE_)
+        r = lnv_apple_media_controls_set_shuffle_repeat_(mc, shuffle, repeat);
 #else
         r = LNV_ERR_UNSUPPORTED;
 #endif
@@ -595,7 +644,7 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
                                          eff_meta_dur_ns, m.artwork_encoded_len,
                                          m.artwork_width, m.artwork_height);
         }
-    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+    } else if (lnv_mc_has_system_(mc->platform)) {
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_win32_media_controls_set_metadata_(mc->platform, mc, m.title, m.artist, m.album,
                                                    m.track_id, eff_meta_dur_ns,
@@ -606,6 +655,16 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
                                                    m.track_id, eff_meta_dur_ns,
                                                    m.artwork_encoded, m.artwork_encoded_len,
                                                    m.artwork_rgba, m.artwork_width, m.artwork_height);
+#elif defined(LNV_MC_APPLE_)
+        {
+            LnvMcPicture_ picture;
+            picture.encoded = m.artwork_encoded;
+            picture.encoded_len = m.artwork_encoded_len;
+            picture.rgba = m.artwork_rgba;
+            picture.width = m.artwork_width;
+            picture.height = m.artwork_height;
+            r = lnv_apple_media_controls_set_metadata_(mc, m.title, m.artist, m.album, m.track_id, eff_meta_dur_ns, &picture);
+        }
 #else
         r = LNV_ERR_UNSUPPORTED;
 #endif
@@ -693,13 +752,16 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
             r = mc->fake_ops.on_timeline(mc->fake_ops.user, t.position_ns, eff_dur_ns,
                                          t.playback_rate, t.sampled_mono_ns, mc->state);
         }
-    } else if (mc->platform->kind == LNV_PLATFORM_BACKEND_SDL3) {
+    } else if (lnv_mc_has_system_(mc->platform)) {
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_win32_media_controls_set_timeline_(mc->platform, mc, t.position_ns, eff_dur_ns,
                                                    t.playback_rate, t.sampled_mono_ns, mc->state, jumped);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_linux_media_controls_set_timeline_(mc->platform, mc, t.position_ns, eff_dur_ns,
                                                    t.playback_rate, t.sampled_mono_ns, mc->state, jumped);
+#elif defined(LNV_MC_APPLE_)
+        LNV_UNUSED(jumped);
+        r = lnv_apple_media_controls_set_timeline_(mc, t.position_ns, eff_dur_ns, t.playback_rate, t.sampled_mono_ns);
 #else
         LNV_UNUSED(jumped);
         r = LNV_ERR_UNSUPPORTED;

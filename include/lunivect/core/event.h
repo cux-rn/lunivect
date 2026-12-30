@@ -460,8 +460,8 @@ typedef uint32_t LnvMediaControlCmd;
 /** Reason for an inbound system media control command (RFC-0031 §2.1). @stability experimental */
 typedef uint32_t LnvMediaControlReason;
 #define LNV_MEDIA_REASON_USER         0u /* media key, headset button, OS overlay */
-#define LNV_MEDIA_REASON_INTERRUPTION 1u /* incoming call, Android audio focus loss */
-#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* ACTION_AUDIO_BECOMING_NOISY, iOS route change */
+#define LNV_MEDIA_REASON_INTERRUPTION 1u /* Android: the audio focus is lost. iOS: see LNV_EVENT_AUDIO_INTERRUPTION */
+#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* Android: headphones are pulled out. iOS: see LNV_EVENT_AUDIO_ROUTE_CHANGED */
 
 /**
  * Inbound system media control command payload (LNV_EVENT_MEDIA_CONTROL, RFC-0031 §2.1).

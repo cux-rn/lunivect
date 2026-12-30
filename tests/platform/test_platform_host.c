@@ -7624,6 +7624,31 @@ static LnvResult mc_fake_on_tl_(void *user, int64_t pos_ns, int64_t dur_ns,
     return LNV_OK;
 }
 
+/* The position goes on by itself between what the application says. */
+static void test_host_media_clock(void)
+{
+    LnvMcClock_ c;
+    memset(&c, 0, sizeof(c));
+    lnv_mc_clock_set_(&c, 1000, 1.0, 5000);
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 9000), 1000);         /* it does not play */
+    lnv_mc_clock_play_(&c, true, 9000);
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 9000), 1000);         /* the time before does not count */
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 9500), 1500);
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 8000), 1000);         /* never back */
+    lnv_mc_clock_play_(&c, true, 9500);                         /* said twice: nothing is counted twice */
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 9500), 1500);
+    lnv_mc_clock_play_(&c, false, 10000);
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 90000), 2000);
+    lnv_mc_clock_set_(&c, 2000, 2.0, 90000);
+    lnv_mc_clock_play_(&c, true, 90000);
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 90100), 2200);        /* twice as fast */
+    c.dur_ns = 2150;
+    LNV_CHECK_EQ_INT(lnv_mc_clock_at_(&c, 90100), 2150);        /* not past the end */
+    c.dur_ns = 0;
+    lnv_mc_clock_set_(&c, INT64_MAX - 10, 16.0, 0);
+    LNV_CHECK(lnv_mc_clock_at_(&c, INT64_MAX) >= INT64_MAX - 10);
+}
+
 static void test_host_media_controls(void)
 {
     LnvContextDesc cd = lnv_context_desc_default();
@@ -8272,6 +8297,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.destroy_in_live_resize", test_host_destroy_in_live_resize},
     {"platform.host.b4_platform_fixes", test_host_b4_platform_fixes},
     {"platform.host.overlay_window_and_caps_ex", test_host_overlay_window_and_caps_ex},
+    {"platform.host.media_clock", test_host_media_clock},
     {"platform.host.media_controls", test_host_media_controls},
     {"platform.host.wheel_units", test_host_wheel_units},
     {"platform.host.pinch_scale", test_host_pinch_scale},

@@ -53,6 +53,8 @@ LnvResult lnv_ios_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated
 /* ---- ios_audio.m ------------------------------------------------------------------------------ */
 
 LnvResult lnv_ios_set_audio_session(LnvPlatform *p, LnvAudioSessionCategory kind);
+/* PLAYBACK, unless the application has said something else. */
+void lnv_ios_audio_playback_(LnvPlatform *p);
 void lnv_ios_audio_begin_(void);
 void lnv_ios_audio_end_(void);
 

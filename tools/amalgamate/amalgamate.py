@@ -204,6 +204,13 @@ EXTRA_BACKENDS = [
         "desc": "Names of clipboard types on macOS and iOS (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_clipboard_cocoa.m or lunivect_platform_ios_clipboard.m",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_media_controls_apple.m",
+        "source": "src/platform/media_controls_apple.m",
+        "guard": "defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))",
+        "desc": "What plays, in the control centre and on the lock screen of macOS and iOS (Objective-C, -fno-objc-arc); links MediaPlayer by itself",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",

@@ -475,6 +475,23 @@ LnvResult lnv_media_controls_encode_bmp32_(const LnvAllocator *a, const uint8_t 
 void *lnv_media_controls_get_backend_(const LnvMediaControls *mc);
 void lnv_media_controls_set_backend_(LnvMediaControls *mc, void *backend);
 LnvMediaControls *lnv_media_controls_next_(const LnvMediaControls *mc);
+/* Where the playback stands: the application says it now and then, the time does the rest. */
+typedef struct LnvMcClock_ {
+    int64_t pos_ns, at_ns;             /* it was here at this time (lnv_time_now_ns) */
+    int64_t dur_ns;                    /* <= 0: not known */
+    double rate;
+    bool playing;
+} LnvMcClock_;
+int64_t lnv_mc_clock_at_(const LnvMcClock_ *c, int64_t now_ns);
+void lnv_mc_clock_play_(LnvMcClock_ *c, bool playing, int64_t now_ns);
+void lnv_mc_clock_set_(LnvMcClock_ *c, int64_t pos_ns, double rate, int64_t at_ns);
+/* A cover, checked already: one of the two or none. */
+typedef struct LnvMcPicture_ {
+    const uint8_t *encoded;
+    size_t encoded_len;
+    const uint8_t *rgba;
+    uint32_t width, height;
+} LnvMcPicture_;
 /* Shared test-only fake backend hooks for RFC-0031 common-layer unit tests (not public ABI). */
 typedef struct LnvMcFakeOps_ {
     void *user;
@@ -723,6 +740,17 @@ void *lnv_cocoa_system_prefs_init_(LnvPlatform *p, uint32_t wake_type);
 void lnv_cocoa_system_prefs_destroy_(LnvPlatform *p, void *state);
 bool lnv_cocoa_system_prefs_take_dirty_(void *state);
 LnvResult lnv_cocoa_system_prefs_query_(LnvSystemPrefs *out);
+#endif
+#if defined(__APPLE__)
+/* media_controls_apple.m: macOS and iOS. */
+LnvResult lnv_apple_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, bool enable_bg_audio);
+void lnv_apple_media_controls_destroy_(LnvMediaControls *mc);
+void lnv_apple_media_controls_window_lost_(LnvMediaControls *mc);
+LnvResult lnv_apple_media_controls_set_state_(LnvMediaControls *mc, LnvMediaPlaybackState state, uint32_t caps);
+LnvResult lnv_apple_media_controls_set_shuffle_repeat_(LnvMediaControls *mc, bool shuffle, LnvMediaRepeatMode repeat);
+LnvResult lnv_apple_media_controls_set_metadata_(LnvMediaControls *mc, const char *title, const char *artist, const char *album,
+                                                 const char *track_id, int64_t duration_ns, const LnvMcPicture_ *picture);
+LnvResult lnv_apple_media_controls_set_timeline_(LnvMediaControls *mc, int64_t position_ns, int64_t duration_ns, double rate, int64_t sampled_ns);
 #endif
 #if defined(_WIN32)
 LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,

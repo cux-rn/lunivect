@@ -72,7 +72,7 @@ typedef uint32_t LnvMediaControlCmd;
 typedef uint32_t LnvMediaControlReason;
 #define LNV_MEDIA_REASON_USER         0u /* media key, headset button, OS overlay */
 #define LNV_MEDIA_REASON_INTERRUPTION 1u /* incoming call, Android audio focus loss */
-#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* ACTION_AUDIO_BECOMING_NOISY, iOS route change */
+#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* Android ACTION_AUDIO_BECOMING_NOISY */
 
 typedef uint32_t LnvMediaControlsFlags;
 #define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* Android: auto request focus on PLAYING, emit PAUSE on loss */
@@ -82,7 +82,7 @@ typedef struct LnvMediaControlsDesc {
     const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B) */
     const char *display_name;     /* UTF-8 identity shown by OS (<= 128 B) */
     uint32_t flags;               /* LnvMediaControlsFlags */
-    bool enable_bg_audio;         /* hint for Android foreground service / iOS AVAudioSession */
+    bool enable_bg_audio;         /* Android: a foreground service. iOS: the PLAYBACK session, unless the application has chosen one */
 } LnvMediaControlsDesc;
 
 LNV_INLINE LnvMediaControlsDesc lnv_media_controls_desc_default(void)
@@ -175,8 +175,8 @@ LNV_INLINE LnvMediaControlEventData lnv_media_control_event_data_default(void)
 | 平台 | 原生机制 | 关键约束与注意事项 |
 | :--- | :--- | :--- |
 | **Windows** | `ISystemMediaTransportControls`（`ISystemMediaTransportControlsInterop::GetForWindow(HWND)`） | **动态加载 WinRT 函数**（`LoadLibraryW` + `GetProcAddress` 解析 `RoGetActivationFactory`、`WindowsCreateStringReference`、`WindowsDeleteString` 等），**不给 `lunivect.dll` 增加硬依赖**；无需打包 MSIX；`HWND` 销毁前解绑并清空状态；封面经内存流传入；遵守 `COINIT_APARTMENTTHREADED`（不阻塞）。 |
-| **macOS** | `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` | 主线程更新 Now Playing 字典与目标动作；销毁时逐项移除本实例 handler target；支持 shuffle/repeat。 |
-| **iOS** | 同 macOS + `AVAudioSession`（`enable_bg_audio` 时 `AVAudioSessionCategoryPlayback`） | `AVAudioSessionInterruptionNotification` 派发 `REASON_INTERRUPTION`（`can_resume` 区分可恢复/结束）；`AVAudioSessionRouteChangeNotification`（耳机拔出）派发 `PAUSE` + `REASON_OUTPUT_LOST`；应用 `Info.plist` 须声明 `UIBackgroundModes = audio`。 |
+| **macOS** | `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`（`media_controls_apple.m`，和 iOS 同一份） | 信息中心属于整个进程，所以每个进程只有一个 `LnvMediaControls`，第二个返回 `LNV_ERR_BUSY`；必须在主线程创建，否则 `LNV_ERR_WRONG_THREAD`；`window` 可以是 NULL。按钮按能力位加、去；应用不说新位置时，位置由系统按速率自己走；`STOPPED` 清空；销毁时去掉全部按钮。支持 shuffle/repeat。只有用到的程序才链接 MediaPlayer。 |
+| **iOS** | 同 macOS；`enable_bg_audio` 而应用没有用 `lnv_platform_set_audio_session` 选过类别时，设成 `PLAYBACK` | **打断和拔耳机不走这里**（2026-12-30 修订）：它们和有没有媒体控件无关，走 `LNV_EVENT_AUDIO_INTERRUPTION`、`LNV_EVENT_AUDIO_ROUTE_CHANGED`（RFC-0025 §8.5.2），声音引擎自己先处理好；同一件事不发两次，所以 iOS 不发 `REASON_INTERRUPTION`、`REASON_OUTPUT_LOST`。锁屏上能看见的条件是系统定的：类别是 `PLAYBACK`、真的放过声音、至少有一个按钮；锁屏以后还要接着放，应用的 `Info.plist` 须声明 `UIBackgroundModes = audio`。 |
 | **Linux（MPRIS2）** | `org.mpris.MediaPlayer2` / `org.mpris.MediaPlayer2.Player`（含 `Shuffle`、`LoopStatus`，运行时 `dlopen("libdbus-1.so.3")`） | **平台内部约定（共用异步 D-Bus 线程，落实 `09-gaps`“D-Bus 改异步”）**：MPRIS、系统偏好与 portal **共用同一条内部异步 D-Bus 工作线程与连接**，禁止各功能另开线程与连接；绝不在 owner/渲染线程发起同步 D-Bus 阻塞调用；总线或库缺失返回 `LNV_ERR_UNSUPPORTED`；`dbus_connection_set_exit_on_disconnect(..., FALSE)` 且**绝不调用 `dbus_shutdown()`**；入站方法深拷贝后投递至平台事件队列并 `lnv_platform_wake`；封面临时文件放 `0700` 目录并在更新/销毁时立即清理。 |
 | **Android** | `MediaSession` + 可选 `LnvMediaPlaybackService`（`FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`）+ 通知样式 + 音频焦点 / `ACTION_AUDIO_BECOMING_NOISY` | AAR 附带可选 `LnvMediaPlaybackService`（仅应用声明启用时合并进清单，`OQ-3`）；开启 `AUTO_AUDIO_FOCUS` 后 `PLAYING` 自动申请焦点，短暂失焦派发 `PAUSE`（`REASON_INTERRUPTION`, `can_resume = true`），永久失焦派发 `PAUSE`（`REASON_INTERRUPTION`, `can_resume = false`），耳机拔出派发 `PAUSE`（`REASON_OUTPUT_LOST`）；封面缩至 ≤ 512 px 防 `TransactionTooLargeException`。 |
 

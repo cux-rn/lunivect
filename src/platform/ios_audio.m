@@ -43,6 +43,11 @@ LnvResult lnv_ios_set_audio_session(LnvPlatform *p, LnvAudioSessionCategory kind
     }
 }
 
+void lnv_ios_audio_playback_(LnvPlatform *p)
+{
+    if (!g_iosa_chosen_) (void)lnv_ios_set_audio_session(p, LNV_AUDIO_SESSION_PLAYBACK);       /* refused: it is in the log */
+}
+
 /* Some of these come on a thread of the system; the platform may be gone when the main one gets to it. */
 static void lnv_iosa_tell_(LnvMobileAudio_ what)
 {
