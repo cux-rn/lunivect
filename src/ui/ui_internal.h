@@ -2035,6 +2035,8 @@ void lnv_uiev_pointer_at_(LnvUi *ui, LnvViewportId viewport, const LnvPointerEve
 void lnv_uiev_refresh_cursor_(LnvUi *ui);
 bool lnv_uiev_has_captured_(const LnvUi *ui, LnvNode node, uint64_t pointer_id);
 void lnv_uiev_process_queue_(LnvUi *ui);
+/* The soft keyboard has edited the text, and the control has not heard of it yet. */
+bool lnv_uiev_keyboard_waits_(const LnvUi *ui);
 /* How far a wheel event moves the content, in DIP; positive = towards the end. `viewport` (0 = unknown) limits what one
  * event of a notched wheel can do. */
 LnvVec2 lnv_uiev_wheel_delta_(const LnvEvent *ev, LnvVec2 viewport);

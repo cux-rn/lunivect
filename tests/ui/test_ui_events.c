@@ -2551,6 +2551,160 @@ static void test_mobile_part_of_a_long_text(void)
     }
 }
 
+typedef struct MobileLong_ {
+    LnvContext *ctx;
+    LnvUi *ui;
+    LnvNode n;
+    MobileImeHostSpy_ spy;
+    int64_t t;
+    bool area;
+} MobileLong_;
+
+/* A text of `len` letters k that the keyboard has a part of, and the caret at `at`. */
+static bool mobile_long_(MobileLong_ *m, bool area, uint32_t len, uint32_t at)
+{
+    static char doc[9001];
+    const LnvTextRange caret = {at, at};
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    memset(m, 0, sizeof(*m));
+    memset(doc, 'k', len);
+    doc[len] = '\0';
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &m->spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+    m->area = area;
+    m->t = 10 * LNV_NS_PER_MS;
+    if (lnv_context_create(NULL, &m->ctx) != LNV_OK || lnv_ui_create(m->ctx, &ud, &m->ui) != LNV_OK) return false;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(m->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    LNV_CHECK_OK(lnv_node_create(m->ui, area ? LNV_WIDGET_TEXT_AREA : LNV_WIDGET_TEXT_FIELD, &m->n));
+    LNV_CHECK_OK(lnv_node_append(m->ui, lnv_ui_root(m->ui), m->n));
+    LNV_CHECK_OK(area ? lnv_text_area_set_text(m->ui, m->n, doc, len) : lnv_node_set_string(m->ui, m->n, LNV_PROP_TEXT, doc));
+    LNV_CHECK_OK(area ? lnv_text_area_set_selection(m->ui, m->n, caret) : lnv_text_field_set_selection(m->ui, m->n, caret));
+    step_frame(m->ui, 400.0f, 300.0f, m->t);
+    LNV_CHECK_OK(lnv_node_focus(m->ui, m->n, LNV_FOCUS_PROGRAM));
+    return true;
+}
+
+static void mobile_long_close_(MobileLong_ *m)
+{
+    lnv_ui_destroy(m->ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(m->ctx), 0u);
+    lnv_context_destroy(m->ctx);
+}
+
+static void mobile_long_step_(MobileLong_ *m) { step_frame(m->ui, 400.0f, 300.0f, m->t += 100 * LNV_NS_PER_MS); }
+
+/* It says `want` at `at`, `len` bytes in all, and the caret is behind it. */
+static bool mobile_long_says_(MobileLong_ *m, uint32_t at, const char *want, size_t len)
+{
+    static char text[24001];
+    LnvTextRange sel = {0u, 0u};
+    size_t n = 0u;
+    if (m->area) {
+        if (lnv_text_area_get_text(m->ui, m->n, 0u, text, sizeof(text), &n) != LNV_OK || lnv_text_area_get_selection(m->ui, m->n, &sel) != LNV_OK) return false;
+    } else {
+        const char *s = lnv_node_get_string(m->ui, m->n, LNV_PROP_TEXT, &n);
+        if (s == NULL || n >= sizeof(text) || lnv_text_field_get_selection(m->ui, m->n, &sel) != LNV_OK) return false;
+        memcpy(text, s, n + 1u);
+    }
+    return n == len && memcmp(text + at, want, strlen(want)) == 0 && sel.start_byte == at + strlen(want) && sel.end_byte == sel.start_byte;
+}
+
+/* A letter that comes just when the keyboard is given another part is about the part before. It must not be lost. */
+static void test_mobile_letter_as_the_part_moves(void)
+{
+    enum { DOC = 9000, AT = DOC - 3200 };
+    const LnvTextRange end = {5u, 5u};
+    int c;
+    for (c = 0; c < 2; ++c) {
+        MobileLong_ m;
+        const LnvTextInputConfig *cfg = &m.spy.last_mirror_cfg;
+        LnvTextInputConfig old;
+        uint32_t i, at, calls;
+        /* The caret near the end of the part, and then nobody types. In any frame of the pause after it a letter may come. */
+        for (i = 0u; i < 14u; ++i) {
+            uint32_t k;
+            LNV_REQUIRE(mobile_long_(&m, c != 0, DOC, AT));
+            calls = m.spy.mirror_calls;
+            at = cfg->mirror_len - 100u;
+            mobile_keyboard_writes_(m.ui, cfg->revision, at, at, "", -1, m.t);
+            for (k = 0u; k < i; ++k) mobile_long_step_(&m);
+            if (m.spy.mirror_calls != calls) break;                               /* another part, and no letter in its way */
+            mobile_keyboard_writes_(m.ui, cfg->revision, at, at, "abc", (int32_t)at, m.t);
+            at += cfg->mirror_origin_byte;
+            mobile_long_step_(&m);
+            LNV_CHECK(mobile_long_says_(&m, at, "abc", DOC + 3u));
+            LNV_CHECK_EQ_U64(m.spy.mirror_calls, calls);                           /* and what is composed goes on */
+            mobile_long_close_(&m);
+        }
+        LNV_REQUIRE(i > 5u && i < 14u);
+
+        /* It has another part since, but has not heard of it yet: two letters for the old one. */
+        old = *cfg;
+        at = old.mirror_len - 100u;
+        mobile_keyboard_writes_(m.ui, old.revision, at, at, "", -1, m.t);
+        for (i = 0u; i < 14u && cfg->revision == old.revision; ++i) mobile_long_step_(&m);
+        LNV_CHECK(cfg->revision != old.revision && cfg->mirror_origin_byte != old.mirror_origin_byte);
+        calls = m.spy.mirror_calls;
+        mobile_keyboard_writes_(m.ui, old.revision, at, at, "x", (int32_t)at, m.t);
+        mobile_keyboard_writes_(m.ui, old.revision, at, at + 1u, "xy", -1, m.t);
+        mobile_long_step_(&m);
+        at += old.mirror_origin_byte;
+        LNV_CHECK(mobile_long_says_(&m, at, "xy", DOC + 2u));
+        LNV_CHECK(m.spy.mirror_calls > calls);                                     /* the keyboard hears of them */
+        LNV_CHECK_EQ_U64(cfg->mirror_origin_byte + cfg->selection_end, at + 2u);
+
+        /* Once it writes about the new one, the old one is gone. */
+        i = cfg->selection_end;
+        mobile_keyboard_writes_(m.ui, cfg->revision, i, i, "z", -1, m.t);
+        mobile_keyboard_writes_(m.ui, old.revision, 5u, 5u, "wrong", -1, m.t);
+        mobile_long_step_(&m);
+        LNV_CHECK(mobile_long_says_(&m, at, "xyz", DOC + 3u));
+        mobile_long_close_(&m);
+
+        /* And so it is when the application has changed the text since. */
+        LNV_REQUIRE(mobile_long_(&m, c != 0, DOC, AT));
+        old = *cfg;
+        at = old.mirror_len - 100u;
+        mobile_keyboard_writes_(m.ui, old.revision, at, at, "", -1, m.t);
+        for (i = 0u; i < 14u && cfg->revision == old.revision; ++i) mobile_long_step_(&m);
+        LNV_CHECK(cfg->revision != old.revision);
+        LNV_CHECK_OK(m.area ? lnv_text_area_set_text(m.ui, m.n, "short", 5u) : lnv_node_set_string(m.ui, m.n, LNV_PROP_TEXT, "short"));
+        LNV_CHECK_OK(m.area ? lnv_text_area_set_selection(m.ui, m.n, end) : lnv_text_field_set_selection(m.ui, m.n, end));
+        mobile_keyboard_writes_(m.ui, old.revision, 0u, 0u, "wrong", -1, m.t);
+        mobile_long_step_(&m);
+        LNV_CHECK(mobile_long_says_(&m, 0u, "short", 5u));
+        mobile_long_close_(&m);
+    }
+}
+
+/* More in one frame than the platform has room for: the part is another one in the middle of it. */
+static void test_mobile_more_than_a_part_at_once(void)
+{
+    enum { DOC = 5000, WORDS = 200, WORD = 40 };
+    static const char word[] = "0123456789012345678901234567890123456789";
+    int c;
+    for (c = 0; c < 2; ++c) {
+        MobileLong_ m;
+        LnvTextInputConfig old;
+        uint32_t i, at, first;
+        LNV_REQUIRE(mobile_long_(&m, c != 0, DOC, DOC));
+        old = m.spy.last_mirror_cfg;
+        at = old.selection_end;
+        first = old.mirror_origin_byte + at;
+        for (i = 0u; i < WORDS; ++i, at += WORD) mobile_keyboard_writes_(m.ui, old.revision, at, at, word, -1, m.t);
+        mobile_long_step_(&m);
+        for (i = 0u; i + 1u < WORDS; i += 50u) LNV_CHECK(!mobile_long_says_(&m, first + i * WORD, word, DOC + WORDS * WORD));  /* the caret is behind the last */
+        LNV_CHECK(mobile_long_says_(&m, first + (WORDS - 1u) * WORD, word, DOC + WORDS * WORD));
+        LNV_CHECK_EQ_U64(m.spy.last_mirror_cfg.mirror_origin_byte + m.spy.last_mirror_cfg.selection_end, DOC + WORDS * WORD);
+        mobile_long_close_(&m);
+    }
+}
+
 /* ==== Wheel scroll destroying ScrollView + command disable updating open menus ============== */
 
 typedef struct DestroyScrollModel_ {
@@ -4192,6 +4346,8 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.mobile_keyboard_kind", test_mobile_keyboard_kind},
     {"ui.events.mobile_text_from_the_application", test_mobile_text_from_the_application},
     {"ui.events.mobile_part_of_a_long_text", test_mobile_part_of_a_long_text},
+    {"ui.events.mobile_letter_as_the_part_moves", test_mobile_letter_as_the_part_moves},
+    {"ui.events.mobile_more_than_a_part_at_once", test_mobile_more_than_a_part_at_once},
     {"ui.events.wheel_scroll_model_destroys_view", test_wheel_scroll_model_destroys_view},
     {"ui.events.command_disable_updates_open_menu", test_command_disable_updates_open_menu},
     {"ui.events.captured_control_disabled_or_hidden_cancels", test_captured_control_disabled_or_hidden_cancels},

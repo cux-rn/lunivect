@@ -2657,6 +2657,15 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
     LNV_UNUSED(now_ns);
 }
 
+bool lnv_uiev_keyboard_waits_(const LnvUi *ui)
+{
+    size_t i;
+    for (i = 0u; i < ui->ev_queue.count; ++i) {
+        if (LNV_VEC_AT(&ui->ev_queue, LnvUiQueuedEvent_, i)->ev.type == LNV_EVENT_TEXT_REPLACE) return true;
+    }
+    return false;
+}
+
 void lnv_uiev_process_queue_(LnvUi *ui)
 {
     size_t i;

@@ -502,8 +502,9 @@ bool lnv_te_ime_part_idle_(const LnvWidgetSelf *self, LnvTeImePart_ *part)
 {
     int64_t at;
     if (!part->due || part->composing || !self->ui->has_frame) return false;
-    /* Counted from a frame that found nothing new, not from the time of the last edit: after a long frame more of them may be on their way. */
-    if (part->edited) part->calm_ns = self->ui->frame.time_ns;
+    /* Counted from a frame that found nothing new, not from the time of the last edit: after a long frame more of them may be on their way.
+     * Timers come before the events of an update, so there may be one right here. */
+    if (part->edited || lnv_uiev_keyboard_waits_(self->ui)) part->calm_ns = self->ui->frame.time_ns;
     part->edited = false;
     at = lnv_ui_deadline_add_(part->calm_ns, LNV_TE_IME_IDLE_NS);
     if (self->ui->frame.time_ns >= at) return true;

@@ -552,13 +552,13 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 
 1. **镜像窗口构造与空闲重滑窗（UI → Platform）**：
    - 软键盘会话开启时，聚焦的可编辑控件以光标/选区为中心截取不超过 **`4096` 字节**的 UTF-8 镜像切片，前后截断点**严格落在 Unicode 扩展字素簇（Extended Grapheme Cluster，UAX #29）边界**，随初始 `revision` 下发 `LnvTextInputConfig`。
-   - **重滑窗时机限制**：当光标接近 4 KiB 镜像边界需要移动镜像窗口（re-windowing）时，**仅当当前无活跃组合串（`composing_start < 0`）且最近 500 ms 内无编辑事件时**才递增 `revision` 并重发新镜像窗口，避免快速输入中途触发窗口重切导致丢字。“接近”是光标离截断处不到 256 字节，或镜像已经写满 4 KiB。平台的副本放得下 8 KiB；一直不停手、写到 7 KiB 时不再等待（KI-2290）。
+   - **重滑窗时机限制**：当光标接近 4 KiB 镜像边界需要移动镜像窗口（re-windowing）时，**仅当当前无活跃组合串（`composing_start < 0`）且最近 500 ms 内无编辑事件时**才递增 `revision` 并重发新镜像窗口，避免快速输入中途触发窗口重切导致丢字。“接近”是光标离截断处不到 256 字节，或镜像已经写满 4 KiB。平台的副本放得下 8 KiB；一直不停手、写到 7 KiB 时不再等待（KI-2290）。定时器在一次更新里先于事件，所以换之前还要看队列里有没有没处理的编辑，有就当作还在打字（KI-2269）。
 2. **区间替换事件与高速连打不丢字协议（Platform → UI：`LNV_EVENT_TEXT_REPLACE`）**：
    - 当 Android `GameTextInput` / iOS `UITextInput` 执行输入、纠错、组合、删除或移动选区时，平台层**立即将该次编辑应用到平台侧自身维护的镜像副本**，并发出 `LNV_EVENT_TEXT_REPLACE`（`ev.u.text_replace`，见 §2.2），语义为：“基于版本号 `revision` 的当前镜像，将 UTF-8 字节区间 `[replace_start, replace_end)` 替换为 `text`，编辑后的新选区为 `[selection_start, selection_end)`、新组合区间为 `[composing_start, composing_end)`（`-1, -1` 表示无组合）”。在 UI 未发生分歧前，平台后续连续发出的编辑**沿用同一个 `revision`**，偏移量依次基于更新后的平台镜像递增计算，从而允许输入法以任意速度连续连打而无须逐字符往返确认。
    - **同版本原样应用不递增 `revision`**：当 `LnvUi` 收到版本号匹配的 `LNV_EVENT_TEXT_REPLACE` 并将其原样应用到控件文档与镜像后，UI **绝不递增 `revision`，也绝不回发镜像**。
    - **同一次编辑只发一种事件**：会话由 `set_text_input_ex` 开启且携带镜像（`mirror_utf8 != NULL`）时，平台对每次编辑**仅发 `LNV_EVENT_TEXT_REPLACE`**，不得再同时发 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING`；会话由旧接口 `set_text_input` 开启（或未携带镜像）时，平台**仅发 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING`**。UI 侧叠加一层防护：镜像会话活跃期间，聚焦控件收到的 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING` 静默丢弃（物理按键产生的 `KEY_DOWN` 照常处理）。
    - **仅更新光标矩形 vs 完整重同步**：布局变化、滚动、`ime_pan_y` 变化以及不分歧的 `LNV_EVENT_TEXT_REPLACE` 之后，UI 仅上报新的 `caret_dip`（沿用当前 `revision`，`mirror_utf8 = NULL`、`mirror_len = 0`），不递增 `revision`、不重发镜像；平台收到活跃会话下相同 `revision` 的 `set_text_input_ex` 时仅更新光标矩形，**不得调用 `GameTextInput_setState`**，以免打断输入法正在进行的组合。只有下列分歧情形才递增 `revision` 并重发镜像。
-   - **仅在分歧时递增 `revision` 并重同步**：只有当 UI 侧状态与平台镜像发生**分歧**（例如应用代码改写文本、撤销/重做、输入被 `maxLength`/校验器过滤或截断、用户通过点击/方向键外部移动光标或选区，或满足第 1 条空闲 500 ms 无组合重滑窗条件）时，UI 才递增 `revision` 并下发最新镜像；仅此时，队列中仍携带旧 `revision` 的迟到 `LNV_EVENT_TEXT_REPLACE` 才会被丢弃。
+   - **仅在分歧时递增 `revision` 并重同步**：只有当 UI 侧状态与平台镜像发生**分歧**（例如应用代码改写文本、撤销/重做、输入被 `maxLength`/校验器过滤或截断、用户通过点击/方向键外部移动光标或选区，或满足第 1 条空闲 500 ms 无组合重滑窗条件）时，UI 才递增 `revision` 并下发最新镜像；仅此时，队列中仍携带旧 `revision` 的迟到 `LNV_EVENT_TEXT_REPLACE` 才会被丢弃。例外是只换了窗口、文字没有变（第 1 条）：带着换之前那个 `revision` 的编辑按旧窗口的位置照做，然后再发一次镜像，不丢字；键盘开始按新窗口写、或者应用改了文字以后，旧的就不再收（KI-2269）。
 3. **统一 UTF-8 偏移与平台 UTF-16 换算**：
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
 4. **`RFC-0026` §2.3 会话代数规则同样适用**：

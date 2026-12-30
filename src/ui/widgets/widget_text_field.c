@@ -311,6 +311,7 @@ static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
                                          &origin, &ms, &me);
         st->ime_revision++;
         st->ime_part.due = false;
+        st->ime_part.was_revision = 0u;
         st->ime_mirror_origin = origin;
         st->ime_mirror_len = mlen;
         cfg.caret_dip = caret_r;
@@ -324,6 +325,16 @@ static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
     } else {
         lnv_widget_set_text_input(self, true, caret_r);
     }
+}
+
+/* The keyboard gets another part of the text, or this one again. What it still writes about the part of that revision is good. */
+static void lnv_wtf_move_ime_part_(const LnvWidgetSelf *self, uint64_t revision, uint32_t origin, uint32_t len)
+{
+    LnvUiTextFieldState_ *st = (LnvUiTextFieldState_ *)self->state;
+    lnv_wtf_update_ime_rect_(self);
+    st->ime_part.was_revision = revision;
+    st->ime_part.was_origin = origin;
+    st->ime_part.was_len = len;
 }
 
 /* ==== Undo / Redo Range-Delta Stack ========================================================== */
@@ -963,7 +974,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
     if (st == NULL || n == NULL) return false;
     if (ev->type == LNV_UI_EVENT_TIMER) {
         read_only = lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY);
-        if (lnv_te_ime_part_idle_(self, &st->ime_part)) lnv_wtf_update_ime_rect_(self);
+        if (lnv_te_ime_part_idle_(self, &st->ime_part)) lnv_wtf_move_ime_part_(self, st->ime_revision, st->ime_mirror_origin, st->ime_mirror_len);
         if (st->dragging && st->drag_scroll_armed && !lnv_te_is_disabled_(n)) {
             LnvRect cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
             bool out_l = st->drag_last_pt.x < cr.x;
@@ -1798,8 +1809,8 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     const char *cur;
     size_t cur_len = 0u, doc_s, doc_e, ins_len;
     const char *ins;
-    bool pwd, read_only, diverged = false;
-    uint32_t rep_s, rep_e, ins_units;
+    bool pwd, read_only, late, diverged = false;
+    uint32_t rep_s, rep_e, ins_units, origin, mirror_len;
 
     if (ui == NULL || ev == NULL || ev->type != LNV_EVENT_TEXT_REPLACE) return;
     n = lnv_ui_get_node_(ui, node);
@@ -1808,7 +1819,11 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     read_only = lnv_te_prop_bool_(ui, n, LNV_PROP_READ_ONLY);
     if (read_only) return;
     tr = &ev->u.text_replace;
-    if (tr->revision != st->ime_revision) return; /* stale edit after divergence */
+    late = tr->revision != st->ime_revision;
+    if (late && (tr->revision == 0u || tr->revision != st->ime_part.was_revision)) return;      /* stale edit after divergence */
+    if (!late) st->ime_part.was_revision = 0u;
+    origin = late ? st->ime_part.was_origin : st->ime_mirror_origin;
+    mirror_len = late ? st->ime_part.was_len : st->ime_mirror_len;
 
     pwd = lnv_te_prop_bool_(ui, n, LNV_PROP_PASSWORD);
     cur = lnv_te_prop_str_(ui, n, LNV_PROP_TEXT, &cur_len);
@@ -1820,8 +1835,8 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
         rep_e = tmp;
         diverged = true;
     }
-    if (rep_e > st->ime_mirror_len) {
-        rep_e = st->ime_mirror_len;
+    if (rep_e > mirror_len) {
+        rep_e = mirror_len;
         if (rep_s > rep_e) rep_s = rep_e;
         diverged = true;
     }
@@ -1829,8 +1844,8 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     ins_len = strlen(ins);
     ins_units = pwd ? lnv_te_count_cps_(ins, ins_len) : (uint32_t)ins_len;
 
-    doc_s = lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin, rep_s, pwd);
-    doc_e = lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin, rep_e, pwd);
+    doc_s = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, rep_s, pwd);
+    doc_e = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, rep_e, pwd);
 
     self.ui = ui;
     self.node = node;
@@ -1857,18 +1872,18 @@ void lnv_wtf_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     }
 
     if (!diverged) {
-        uint32_t next_mlen = st->ime_mirror_len - (rep_e - rep_s) + ins_units;
+        uint32_t next_mlen = mirror_len - (rep_e - rep_s) + ins_units;
         const uint32_t next_caret = tr->selection_end <= next_mlen ? tr->selection_end : next_mlen;
-        st->ime_mirror_len = next_mlen;
-        st->anchor = lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin,
+        if (!late) st->ime_mirror_len = next_mlen;
+        st->anchor = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin,
                                                   tr->selection_start <= next_mlen ? tr->selection_start : next_mlen,
                                                   pwd);
-        st->caret = lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin, next_caret, pwd);
+        st->caret = lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, next_caret, pwd);
         lnv_uisem_notify_text_sel_(ui, node);
         st->caret_visible = true;
-        if (lnv_te_ime_part_edited_(&self, &st->ime_part, tr->composing_start >= 0, next_mlen, next_caret, st->ime_mirror_origin > 0u,
-                                    lnv_te_mirror_to_doc_offset_(cur, cur_len, st->ime_mirror_origin, next_mlen, pwd) < cur_len)) {
-            lnv_wtf_update_ime_rect_(&self);
+        if (late || lnv_te_ime_part_edited_(&self, &st->ime_part, tr->composing_start >= 0, next_mlen, next_caret, origin > 0u,
+                                            lnv_te_mirror_to_doc_offset_(cur, cur_len, origin, next_mlen, pwd) < cur_len)) {
+            lnv_wtf_move_ime_part_(&self, tr->revision, origin, next_mlen);
         } else {
             lnv_wtf_update_ime_caret_only_(&self);
         }

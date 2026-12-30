@@ -15,9 +15,9 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - The clipboard with text, HTML and pictures: the system asks the user before anything is read, so nothing is read before the user pastes. Files that the user chooses, also in iCloud. Haptics, which way round, full screen, staying awake, web and mail addresses, languages, and the settings for dark, less motion, more contrast, less transparency and the size of text.
   - Sound: `lnv_platform_set_audio_session` says what the sound is for. A call or an alarm stops an `LnvAudioOutput` and it goes on by itself afterwards; unplugged headphones stop it for good. `LNV_EVENT_AUDIO_INTERRUPTION`, `LNV_EVENT_AUDIO_ROUTE_CHANGED` and `lnv_app_set_audio_suspend_hook` tell the application. Behind a locked screen it goes on if `Info.plist` has the background mode `audio`.
   - Video with the hardware's decoder, also HEVC with 10 bits, into Metal textures without the CPU. When the system takes the decoder away in the background, it is made again.
-  - Not there yet: VoiceOver.
+  - VoiceOver: see "Screen readers" below.
   - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
-- Added `lunivect/media_controls.h` on macOS and iOS: title, cover, position and buttons in the control centre and on the lock screen (RFC-0031). The macOS half is implemented (untested on macOS).
+- Added `lunivect/media_controls.h` on macOS and iOS: title, cover, position and buttons in the control centre and on the lock screen (RFC-0031).
 - Added `lnv_app_set_timer`: a function that is called about every so many milliseconds, whatever becomes of the windows, also in the background of a phone. For looking after a player.
 - Screen readers (`T7-A11Y-01`, RFC-0059). On every system, so for programs on Windows that exist already:
   - Added the property `accessibleHeading` (0 to 6): people who listen jump from heading to heading.
@@ -27,6 +27,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Fixed: what a screen reader set a slider or a text field to did not reach `onChange` and `onValueCommitted` of the application, only `onValueChanged` (KI-2266). A slider without a `step` moves by a tenth of its way now, not by 1.
   - Fixed: a screen reader found each entry of an open `ComboBox` twice, and one of the two without a place on the screen (KI-2267).
   - Added `LNV_UI_STR_MOVE_UP`, `_MOVE_DOWN`, `_EXPAND` and `_COLLAPSE` to the texts that an application can translate.
+- Fixed: in a text of more than 3 KB a letter from a soft keyboard could get lost, if it came after a pause and just when the keyboard was given another part of the text; Android and iOS (KI-2269).
 - Fixed: a video that had fallen more than a second behind its sound showed every picture it had missed, one after the other. It goes on from the nearest key picture now (KI-2264).
 - Fixed: on iOS and on macOS 15 and later Chinese text was invisible with the system's font, and on iOS emoji were, too: their outlines and pictures are in formats of Apple's own. Core Text reads them now (KI-2260). The files of the system's fonts are mapped there instead of read into memory.
 - Added `lnv_platform_file_open_uri`, `_display_name`, `_persist_uri`, `_read`, `_write`, `_seek`, `_size` and `_close` (experimental): one way to read and write what a file dialog has given, on the desktop and on iOS, where that is not a path (`LNV_FILE_DIALOG_FLAG_OPAQUE_URI`). `content:` addresses of Android are not supported yet.

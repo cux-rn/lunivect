@@ -140,6 +140,10 @@ typedef struct LnvTeImePart_ {
     bool edited;            /* there was one since the last look */
     bool due;
     bool composing;
+    /* The part before this one: its revision (0: none that counts), where it begins, and its length with all that has been written into it.
+     * What the keyboard writes before it hears of another part is about that. The text is the same, so it still has its place. */
+    uint64_t was_revision;
+    uint32_t was_origin, was_len;
 } LnvTeImePart_;
 
 /* After an edit of the keyboard: it has `len` bytes now, the caret is at `caret`; `more_before`, `more_behind`: they are not all of the
