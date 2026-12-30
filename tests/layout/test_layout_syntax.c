@@ -1163,16 +1163,16 @@ static void test_incremental_sustained_reuse_50_edits(void)
 
     tlay_init_alloc_(&ast, &al);
 
-    pos += (size_t)snprintf(doc + pos, sizeof(doc) - pos, "--! lnvl 1\n{ Column;\n");
+    pos = lnv_test_addf(doc, sizeof(doc), pos, "--! lnvl 1\n{ Column;\n");
     for (r = 0u; r < 16u; r++) {
         size_t rstart = pos;
-        pos += (size_t)snprintf(doc + pos, sizeof(doc) - pos,
+        pos = lnv_test_addf(doc, sizeof(doc), pos,
                                 "  { Row; gap = 8; { Text; text = \"Item %02u\"; }; { Button; text = \"Go\"; }; };\n",
                                 (unsigned)r);
         /* Byte offset of '8' in "  { Row; gap = 8;" */
         row_offsets[r] = (uint32_t)(rstart + 15u);
     }
-    pos += (size_t)snprintf(doc + pos, sizeof(doc) - pos, "}\n");
+    pos = lnv_test_addf(doc, sizeof(doc), pos, "}\n");
 
     LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, pos, LNVL_PARSE_DEFAULT, &cst), LNV_OK);
     LNV_CHECK(!lnvl_cst_has_errors(cst));
@@ -1371,7 +1371,7 @@ static void test_qa_intrinsic_recursion_depth_limit(void)
     LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
     al = &tr.iface;
 
-    pos += (size_t)snprintf(doc + pos, cap - pos, "--! lnvl 1\n{ Column; x = ");
+    pos = lnv_test_addf(doc, cap, pos, "--! lnvl 1\n{ Column; x = ");
     for (i = 0u; i < depth; ++i) {
         memcpy(doc + pos, "bind(", 5u);
         pos += 5u;
@@ -1381,7 +1381,7 @@ static void test_qa_intrinsic_recursion_depth_limit(void)
     for (i = 0u; i < depth; ++i) {
         doc[pos++] = ')';
     }
-    pos += (size_t)snprintf(doc + pos, cap - pos, "; }\n");
+    pos = lnv_test_addf(doc, cap, pos, "; }\n");
 
     LNV_CHECK_EQ_INT(lnvl_parse(al, doc, pos, LNVL_PARSE_DEFAULT, &cst), LNV_OK);
     LNV_CHECK(lnvl_cst_has_errors(cst));

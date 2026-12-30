@@ -325,7 +325,6 @@ static void test_fetch_file_sandbox(void)
     uint8_t *out = NULL;
     size_t out_sz = 0u;
     LnvAtomicU32 cancel;
-    FILE *f;
 
     LNV_REQUIRE(png != NULL);
 #if defined(_WIN32)
@@ -336,10 +335,7 @@ static void test_fetch_file_sandbox(void)
     (void)mkdir(dir, 0700);
 #endif
     (void)snprintf(filepath, sizeof(filepath), "%s/cover.png", dir);
-    f = fopen(filepath, "wb");
-    LNV_REQUIRE(f != NULL);
-    LNV_REQUIRE(fwrite(png, 1u, png_len, f) == png_len);
-    (void)fclose(f);
+    LNV_REQUIRE(lnv_fs_write_all(filepath, png, png_len, LNV_FS_REPLACE) == LNV_OK);
 
     LNV_REQUIRE(lnv_dir_file_system_create(alloc, dir, &fs) == LNV_OK);
     lnv_atomic_store_u32(&cancel, 0u, LNV_ORDER_RELAXED);
@@ -1576,7 +1572,6 @@ static void test_reg_fetch_file_tracking_alloc(void)
     LnvImageProvider *p = NULL;
     LnvImageReqId id = 0u;
     LnvImageReadyView v;
-    FILE *f;
 
     LNV_REQUIRE(png != NULL);
 #if defined(_WIN32)
@@ -1592,10 +1587,7 @@ static void test_reg_fetch_file_tracking_alloc(void)
     (void)mkdir(dir, 0700);
 #endif
     (void)snprintf(filepath, sizeof(filepath), "%s/t.png", dir);
-    f = fopen(filepath, "wb");
-    LNV_REQUIRE(f != NULL);
-    LNV_REQUIRE(fwrite(png, 1u, png_len, f) == png_len);
-    (void)fclose(f);
+    LNV_REQUIRE(lnv_fs_write_all(filepath, png, png_len, LNV_FS_REPLACE) == LNV_OK);
 
     LNV_REQUIRE(lnv_dir_file_system_create(lnv_default_allocator(), dir, &fs) == LNV_OK);
     pd.worker_count = 1u;

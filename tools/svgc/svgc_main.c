@@ -266,7 +266,7 @@ static bool sc_read_color_(ScRun *run)
         if (!sc_letter_(run->current[i]) && strchr("#(),.% -", run->current[i]) == NULL) break;
     }
     lnv_strbuf_init(&file, run->alloc);
-    if (run->current[i] == '\0' && i < 64u &&
+    if (i < 64u && run->current[i] == '\0' &&
         lnv_strbuf_appendf(&file, "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><rect width='1' height='1' fill='%s'/></svg>", run->current) == LNV_OK) {
         desc.data = lnv_strbuf_cstr(&file);
         desc.data_size = strlen(lnv_strbuf_cstr(&file));

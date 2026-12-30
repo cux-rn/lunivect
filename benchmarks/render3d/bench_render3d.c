@@ -25,6 +25,7 @@
 #include "lunivect/scene3d.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
+#include "bench_picture.h"
 #if defined(_WIN32)
 #  include "bench_vram_win.h"
 #endif
@@ -488,9 +489,7 @@ static bool b3_picture(const B3 *b, const char *path)
     LnvGpuCommandBuffer *cmd = NULL;
     LnvGpuBuffer rb = {0u};
     uint8_t *px = (uint8_t *)malloc((size_t)pitch * b->h);
-    FILE *out = NULL;
     bool ok;
-    uint32_t x, y;
     memset(&all, 0, sizeof(all));
     all.width = b->w;
     all.height = b->h;
@@ -506,17 +505,10 @@ static bool b3_picture(const B3 *b, const char *path)
         ok = lnv_gpu_end_frame(b->dev) == LNV_OK && lnv_gpu_wait_idle(b->dev) == LNV_OK &&
              lnv_gpu_buffer_read(b->dev, rb, 0u, px, (uint64_t)pitch * b->h) == LNV_OK;
     }
-    if (ok) out = fopen(path, "wb");
-    if (out != NULL) {
-        fprintf(out, "P6\n%u %u\n255\n", (unsigned)b->w, (unsigned)b->h);
-        for (y = 0u; y < b->h; ++y) {
-            for (x = 0u; x < b->w; ++x) (void)fwrite(px + (size_t)y * pitch + (size_t)x * 4u, 1u, 3u, out);
-        }
-        fclose(out);
-    }
+    if (ok) ok = bench_picture_write(path, px, pitch, b->w, b->h);
     lnv_gpu_buffer_destroy(b->dev, rb);
     free(px);
-    return out != NULL;
+    return ok;
 }
 
 static int b3_usage(void)
@@ -671,18 +663,22 @@ int main(int argc, char **argv)
         return 1;
     }
     if (csv != NULL) {
-        FILE *out = fopen(csv, "wb");
-        if (out == NULL) {
-            fprintf(stderr, "bench-render3d: cannot write the CSV file\n");
+        LnvStrBuf out;
+        LnvResult r;
+        lnv_strbuf_init(&out, NULL);
+        r = lnv_strbuf_append_cstr(&out, "frame,frame_ms,cpu_ms,gpu_ms,draw_calls,shadow_draw_calls,triangles,alloc_delta\n");
+        for (f = 0u; r == LNV_OK && f < n; ++f) {
+            const B3Row *row = &b3_rows[f];
+            r = lnv_strbuf_appendf(&out, "%u,%.6f,%.6f,%.6f,%u,%u,%u,%llu\n", (unsigned)f, row->frame_ms, row->cpu_ms, row->gpu_ms,
+                                   (unsigned)row->draws, (unsigned)row->shadow_draws, (unsigned)row->triangles,
+                                   (unsigned long long)row->allocs);
+        }
+        if (r == LNV_OK) r = lnv_fs_write_all(csv, lnv_strbuf_cstr(&out), out.len, LNV_FS_REPLACE);
+        lnv_strbuf_destroy(&out);
+        if (r != LNV_OK) {
+            fprintf(stderr, "bench-render3d: cannot write the CSV file (%s)\n", lnv_result_name(r));
             return 1;
         }
-        fprintf(out, "frame,frame_ms,cpu_ms,gpu_ms,draw_calls,shadow_draw_calls,triangles,alloc_delta\n");
-        for (f = 0u; f < n; ++f) {
-            const B3Row *r = &b3_rows[f];
-            fprintf(out, "%u,%.6f,%.6f,%.6f,%u,%u,%u,%llu\n", (unsigned)f, r->frame_ms, r->cpu_ms, r->gpu_ms, (unsigned)r->draws,
-                    (unsigned)r->shadow_draws, (unsigned)r->triangles, (unsigned long long)r->allocs);
-        }
-        fclose(out);
     }
 
     lnv_ui_destroy(b.ui);

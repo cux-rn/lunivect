@@ -1071,13 +1071,13 @@ static void test_perf_1000_nodes_lnvlb(void)
     LnvLayoutInstance *inst = NULL;
 
     LNV_REQUIRE(src != NULL);
-    pos += (size_t)snprintf(src + pos, cap - pos, "--! lnvl 1\n{ Column; id = \"root\"; { Text; text = \"Header\"; };\n");
+    pos = lnv_test_addf(src, cap, pos, "--! lnvl 1\n{ Column; id = \"root\"; { Text; text = \"Header\"; };\n");
     for (i = 0u; i < n_rows; ++i) {
-        pos += (size_t)snprintf(src + pos, cap - pos,
+        pos = lnv_test_addf(src, cap, pos,
                                 "  { Row; { Text; text = \"Row %u\"; }; };\n",
                                 (unsigned)i);
     }
-    pos += (size_t)snprintf(src + pos, cap - pos, "}\n");
+    pos = lnv_test_addf(src, cap, pos, "}\n");
 
     LNV_REQUIRE(compile_text_to_lnvlb_(src, &bin, &bin_len) == LNV_OK);
     free(src);
@@ -1343,14 +1343,14 @@ static void test_review_blocking_fixes(void)
         LnvLayoutInstance *inst = NULL;
 
         LNV_REQUIRE(lib_src != NULL);
-        pos += (size_t)snprintf(lib_src + pos, cap - pos,
+        pos = lnv_test_addf(lib_src, cap, pos,
                                 "--! lnvl 1\n{ Library;\n  { Component; name = \"C0\"; { Row; }; };\n");
         for (i = 1u; i < chain_len; ++i) {
-            pos += (size_t)snprintf(lib_src + pos, cap - pos,
+            pos = lnv_test_addf(lib_src, cap, pos,
                                     "  { Component; name = \"C%u\"; { Column; { C%u; }; }; };\n",
                                     (unsigned)i, (unsigned)(i - 1u));
         }
-        pos += (size_t)snprintf(lib_src + pos, cap - pos, "}\n");
+        pos = lnv_test_addf(lib_src, cap, pos, "}\n");
 
         files[0].path = "deep.lnvl";
         files[0].data = lib_src;
@@ -1409,14 +1409,14 @@ static void test_review_blocking_fixes(void)
         LnvLayoutInstance *inst = NULL;
 
         LNV_REQUIRE(lib_src != NULL);
-        pos += (size_t)snprintf(lib_src + pos, cap - pos,
+        pos = lnv_test_addf(lib_src, cap, pos,
                                 "--! lnvl 1\n{ Library;\n  { Component; name = \"E0\"; { Row; }; };\n");
         for (i = 1u; i < levels; ++i) {
-            pos += (size_t)snprintf(lib_src + pos, cap - pos,
+            pos = lnv_test_addf(lib_src, cap, pos,
                                     "  { Component; name = \"E%u\"; { Column; { E%u; }; { E%u; }; }; };\n",
                                     (unsigned)i, (unsigned)(i - 1u), (unsigned)(i - 1u));
         }
-        pos += (size_t)snprintf(lib_src + pos, cap - pos, "}\n");
+        pos = lnv_test_addf(lib_src, cap, pos, "}\n");
 
         files[0].path = "exp.lnvl";
         files[0].data = lib_src;
@@ -7649,13 +7649,15 @@ static void wc_check_(LnvValue v, LnvValueType type, LnvColor c, const char *wha
 static void wc_check_gradient_(LnvValue v, LnvColor a, LnvColor b, const char *what)
 {
     const LnvColor want[2] = {a, b};
+    const LnvWideStop *stops;
     uint32_t i;
     if (v.type != LNV_VALUE_BRUSH || v.u.brush.kind != (LNV_PAINT_LINEAR_GRADIENT | LNV_PAINT_WIDE) || v.u.brush.stop_count != 2u) {
         lnv_test_failf(__FILE__, __LINE__, "%s: type %d", what, (int)v.type);
         return;
     }
+    stops = (const LnvWideStop *)(const void *)v.u.brush.stops;
     for (i = 0u; i < 2u; ++i) {
-        const LnvWideStop *w = (const LnvWideStop *)(const void *)v.u.brush.stops + i;
+        const LnvWideStop *w = &stops[i];
         const LnvColor8 n = lnv_color_fit_srgb8(want[i]);
         if (w->stop.offset != (float)i || memcmp(&w->stop.color, &n, sizeof(n)) != 0 || !wc_near_(w->color.r, want[i].r) ||
             !wc_near_(w->color.g, want[i].g) || !wc_near_(w->color.b, want[i].b) || !wc_near_(w->color.a, want[i].a)) {

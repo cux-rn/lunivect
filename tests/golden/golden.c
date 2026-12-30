@@ -4,6 +4,8 @@
  */
 #include "golden.h"
 
+#include "lunivect/core.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,40 +91,45 @@ static uint32_t get32(const unsigned char *p)
 
 /* ---- PNG writer ------------------------------------------------------------------------------------ */
 
-static bool golden_chunk(FILE *f, const char *type, const unsigned char *data, uint32_t len)
+/* Closes a chunk of `len` bytes whose data is already at `at + 8`; returns what follows it. */
+static unsigned char *golden_chunk(unsigned char *at, const char *type, size_t len)
 {
-    unsigned char hdr[8], crc_be[4];
-    uint32_t crc;
-    put32(hdr, len);
-    memcpy(hdr + 4, type, 4);
-    crc = golden_crc32(0, hdr + 4, 4);
-    crc = golden_crc32(crc, data, len);
-    put32(crc_be, crc);
-    return fwrite(hdr, 1, 8, f) == 8 && (len == 0 || fwrite(data, 1, len, f) == len) && fwrite(crc_be, 1, 4, f) == 4;
+    put32(at, (uint32_t)len);
+    memcpy(at + 4, type, 4);
+    put32(at + 8 + len, golden_crc32(0, at + 4, len + 4u));
+    return at + len + 12u;
 }
 
 bool golden_png_write(const char *path, const unsigned char *rgba, uint32_t w, uint32_t h)
 {
     static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    unsigned char ihdr[13];
     size_t row = (size_t)w * 4u, raw_size = (row + 1u) * h, blocks, zsize, i, o = 0;
-    unsigned char *raw, *z;
-    FILE *f;
+    unsigned char *raw, *file, *z, *ihdr;
     bool ok;
     if (w == 0 || h == 0 || w > GOLDEN_MAX_SIDE || h > GOLDEN_MAX_SIDE) return false;
     raw = (unsigned char *)malloc(raw_size);
     blocks = (raw_size + 65534u) / 65535u;
     zsize = 2u + raw_size + blocks * 5u + 4u;
-    z = (unsigned char *)malloc(zsize);
-    if (raw == NULL || z == NULL) {
+    file = (unsigned char *)malloc(sizeof(sig) + 13u + zsize + 3u * 12u);
+    if (raw == NULL || file == NULL) {
         free(raw);
-        free(z);
+        free(file);
         return false;
     }
+    memcpy(file, sig, sizeof(sig));
+    ihdr = file + sizeof(sig) + 8u;
     for (i = 0; i < h; ++i) {   /* filter type 0 (None) for every row */
         raw[i * (row + 1u)] = 0;
         memcpy(raw + i * (row + 1u) + 1u, rgba + i * row, row);
     }
+    put32(ihdr, w);
+    put32(ihdr + 4, h);
+    ihdr[8] = 8;    /* bit depth */
+    ihdr[9] = 6;    /* RGBA */
+    ihdr[10] = 0;   /* deflate */
+    ihdr[11] = 0;   /* adaptive filtering */
+    ihdr[12] = 0;   /* no interlace */
+    z = golden_chunk(file + sizeof(sig), "IHDR", 13) + 8;   /* the data of the next chunk */
     z[o++] = 0x78;   /* deflate, 32K window */
     z[o++] = 0x01;   /* no dictionary, fastest; (0x78 * 256 + 0x01) % 31 == 0 */
     for (i = 0; i < raw_size; i += 65535u) {
@@ -137,19 +144,10 @@ bool golden_png_write(const char *path, const unsigned char *rgba, uint32_t w, u
     }
     put32(z + o, golden_adler32(raw, raw_size));
     o += 4;
-    put32(ihdr, w);
-    put32(ihdr + 4, h);
-    ihdr[8] = 8;    /* bit depth */
-    ihdr[9] = 6;    /* RGBA */
-    ihdr[10] = 0;   /* deflate */
-    ihdr[11] = 0;   /* adaptive filtering */
-    ihdr[12] = 0;   /* no interlace */
-    f = fopen(path, "wb");
-    ok = f != NULL && fwrite(sig, 1, 8, f) == 8 && golden_chunk(f, "IHDR", ihdr, 13) &&
-         golden_chunk(f, "IDAT", z, (uint32_t)o) && golden_chunk(f, "IEND", NULL, 0);
-    if (f != NULL && fclose(f) != 0) ok = false;
+    z = golden_chunk(golden_chunk(z - 8, "IDAT", o), "IEND", 0);
+    ok = lnv_fs_write_all(path, file, (size_t)(z - file), LNV_FS_REPLACE) == LNV_OK;
     free(raw);
-    free(z);
+    free(file);
     return ok;
 }
 
@@ -170,27 +168,18 @@ static int golden_paeth(int a, int b, int c)
 bool golden_png_read(const char *path, unsigned char **out_rgba, uint32_t *out_w, uint32_t *out_h, char *err, size_t err_cap)
 {
     static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    unsigned char *file = NULL, *idat = NULL, *raw = NULL, *rgba = NULL;
+    unsigned char *file, *idat = NULL, *raw = NULL, *rgba = NULL;
+    void *data_all = NULL;
     size_t size = 0, pos = 8, idat_len = 0, raw_len = 0, zp = 2, row, y, x, need;
     uint32_t w = 0, h = 0;
     bool ok = false, ended = false, have_ihdr = false;
-    long fsize;
-    FILE *f = fopen(path, "rb");
     *out_rgba = NULL;
     *out_w = *out_h = 0;
-    if (f == NULL) return golden_fail(err, err_cap, "cannot open file");
-    fsize = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1L;
-    if (fsize > 0 && fsize < (64L << 20) && fseek(f, 0, SEEK_SET) == 0) {
-        size = (size_t)fsize;
-        file = (unsigned char *)malloc(size);
-        if (file != NULL && fread(file, 1, size, f) != size) {
-            free(file);
-            file = NULL;
-        }
+    if (lnv_fs_read_all(lnv_native_file_system(), path, NULL, (size_t)64u << 20, &data_all, &size) != LNV_OK) {
+        return golden_fail(err, err_cap, "cannot read file");
     }
-    fclose(f);
-    if (file == NULL) return golden_fail(err, err_cap, "cannot read file");
-    idat = (unsigned char *)malloc(size);
+    file = (unsigned char *)data_all;
+    idat = (unsigned char *)malloc(size + 1u);
     if (idat == NULL || size < 8 || memcmp(file, sig, 8) != 0) {
         golden_fail(err, err_cap, "not a PNG file");
         goto done;
@@ -279,7 +268,7 @@ bool golden_png_read(const char *path, unsigned char **out_rgba, uint32_t *out_w
     *out_h = h;
     ok = true;
 done:
-    free(file);
+    lnv_free(lnv_default_allocator(), data_all, size + 1u, 1u);
     free(idat);
     free(raw);
     free(rgba);

@@ -8,6 +8,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "lunivect/core.h"
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,38 +74,25 @@ static char *join_path_(const char *dir, const char *name)
 
 static int replay_file_(const char *path)
 {
-    FILE *f = fopen(path, "rb");
-    long len;
-    size_t ulen;
-    uint8_t *buf;
+    void *data = NULL;
+    size_t size = 0u;
+    uint8_t *exact;
 
-    if (f == NULL) {
-        fprintf(stderr, "cannot open %s\n", path);
+    if (lnv_fs_read_all(lnv_native_file_system(), path, NULL, (size_t)1u << 30, &data, &size) != LNV_OK) {
+        fprintf(stderr, "cannot read %s\n", path);
         return 2;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
+    /* As from libFuzzer: a block that ends with the input, so that AddressSanitizer sees a read behind it. */
+    exact = (uint8_t *)malloc(size != 0u ? size : 1u);
+    if (exact != NULL && size != 0u) {
+        memcpy(exact, data, size);
+    }
+    lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    if (exact == NULL) {
         return 2;
     }
-    len = ftell(f);
-    if (len < 0 || fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        return 2;
-    }
-    ulen = (size_t)len;
-    buf = (uint8_t *)malloc(ulen + 1u);
-    if (buf == NULL) {
-        fclose(f);
-        return 2;
-    }
-    if (ulen > 0u && fread(buf, 1u, ulen, f) != ulen) {
-        free(buf);
-        fclose(f);
-        return 2;
-    }
-    fclose(f);
-    (void)LLVMFuzzerTestOneInput(buf, ulen);
-    free(buf);
+    (void)LLVMFuzzerTestOneInput(exact, size);
+    free(exact);
     return 0;
 }
 

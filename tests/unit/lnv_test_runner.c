@@ -38,6 +38,26 @@ int lnv_test_current_failed(void)
     return g_current_failed;
 }
 
+size_t lnv_test_addf(char *buf, size_t cap, size_t at, const char *fmt, ...)
+{
+    const size_t room = at < cap ? cap - at : 0u;
+    va_list args;
+    int n;
+    if (buf == NULL || room == 0u) {
+        lnv_test_failf(__FILE__, __LINE__, "no room for more text after %zu of %zu bytes", at, cap);
+        return at;
+    }
+    va_start(args, fmt);
+    n = vsnprintf(buf + at, room, fmt, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= room) {
+        lnv_test_failf(__FILE__, __LINE__, "%d more bytes of text do not fit after %zu of %zu", n, at, cap);
+        buf[at] = '\0';
+        return at;
+    }
+    return at + (size_t)n;
+}
+
 #define USAGE                                                                                  \
     "usage: %s [--list] [[--filter] NAME ...] [--skip=NAME ...]\n"                             \
     "Runs the tests whose names begin with one of the NAMEs; without any, all of them.\n"      \

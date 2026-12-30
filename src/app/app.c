@@ -3261,44 +3261,37 @@ uint32_t lnv_app_frame_stats(const LnvApp *app, LnvFrameStats *out, uint32_t max
     return n;
 }
 
-static FILE *lnv_app_open_write_(const LnvApp *app, const char *path)
-{
-#if defined(_WIN32)
-    LnvOsPath_ os;
-    FILE *f = NULL;
-    if (lnv_os_path_system_(lnv_context_allocator(app->ctx), path, false, &os) == LNV_OK && _wfopen_s(&f, os.text, L"wb") != 0) f = NULL;
-    lnv_os_path_free_(&os);
-    return f;
-#else
-    LNV_UNUSED(app);
-    return fopen(path, "wb");
-#endif
-}
-
 LnvResult lnv_app_write_frame_stats_csv(const LnvApp *app, const char *path)
 {
     static const char fn[] = "lnv_app_write_frame_stats_csv";
-    FILE *f;
+    LnvStrBuf text;
+    LnvResult r;
     uint32_t i, first;
-    bool ok;
     LNV_VERIFY_ARG(app != NULL && path != NULL && path[0] != '\0');
     if (lnv_app_enter_(app, fn) != LNV_OK) return LNV_ERR_WRONG_THREAD;
-    f = lnv_app_open_write_(app, path);
-    if (f == NULL) return lnv_context_fail(app->ctx, LNV_ERR_IO, "%s: cannot open '%s' for writing", fn, path);
-    ok = fputs("window_id,frame,live_resize,t_wait_end_ns,t_input_ns,t_record_begin_ns,t_record_end_ns,"
-               "t_submit_end_ns,t_present_end_ns,t_present_predicted_ns,gpu_time_ns\n", f) >= 0;
+    lnv_strbuf_init(&text, lnv_context_allocator(app->ctx));
+    r = lnv_strbuf_append_cstr(&text, "window_id,frame,live_resize,t_wait_end_ns,t_input_ns,t_record_begin_ns,t_record_end_ns,"
+                                      "t_submit_end_ns,t_present_end_ns,t_present_predicted_ns,gpu_time_ns\n");
     first = (app->stats_head + app->stats_cap - app->stats_count) % (app->stats_cap != 0 ? app->stats_cap : 1u);
-    for (i = 0; ok && i < app->stats_count; ++i) {
+    for (i = 0; r == LNV_OK && i < app->stats_count; ++i) {
         const LnvFrameStats *s = &app->stats[(first + i) % app->stats_cap];
-        ok = fprintf(f, "%u,%llu,%u,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n", (unsigned)s->window_id,
-                     (unsigned long long)s->frame_number, (unsigned)((s->flags & LNV_FRAME_STATS_LIVE_RESIZE) != 0),
-                     (long long)s->t_wait_end_ns, (long long)s->t_input_ns, (long long)s->t_record_begin_ns,
-                     (long long)s->t_record_end_ns, (long long)s->t_submit_end_ns, (long long)s->t_present_end_ns,
-                     (long long)s->t_present_predicted_ns, (long long)s->gpu_time_ns) > 0;
+        r = lnv_strbuf_appendf(&text, "%u,%llu,%u,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n", (unsigned)s->window_id,
+                               (unsigned long long)s->frame_number, (unsigned)((s->flags & LNV_FRAME_STATS_LIVE_RESIZE) != 0),
+                               (long long)s->t_wait_end_ns, (long long)s->t_input_ns, (long long)s->t_record_begin_ns,
+                               (long long)s->t_record_end_ns, (long long)s->t_submit_end_ns, (long long)s->t_present_end_ns,
+                               (long long)s->t_present_predicted_ns, (long long)s->gpu_time_ns);
     }
-    if (fclose(f) != 0) ok = false;
-    if (!ok) return lnv_context_fail(app->ctx, LNV_ERR_IO, "%s: writing '%s' failed", fn, path);
-    return LNV_OK;
+    if (r != LNV_OK) {
+        r = lnv_context_fail(app->ctx, r, "%s: no memory for the text", fn);
+    } else {
+        r = lnv_fs_write_all(path, lnv_strbuf_cstr(&text), text.len, LNV_FS_REPLACE | LNV_FS_FOLLOW_LINKS);
+        /* Whatever the reason, for the caller it is the file that could not be written. */
+        if (r != LNV_OK) {
+            r = lnv_context_fail(app->ctx, r == LNV_ERR_OUT_OF_MEMORY ? r : LNV_ERR_IO, "%s: cannot write '%s' (%s)", fn, path, lnv_result_name(r));
+        }
+    }
+    lnv_strbuf_destroy(&text);
+    return r;
 }
 
 /* ==== Windows ===================================================================================== */

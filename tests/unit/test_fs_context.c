@@ -112,13 +112,8 @@ static void test_path_normalize(void)
 
 static const char *write_temp_file(const char *name, const char *content, char *path_out, size_t cap)
 {
-    FILE *f;
     (void)snprintf(path_out, cap, "%s", name);
-    f = fopen(path_out, "wb");
-    if (f == NULL) return NULL;
-    (void)fwrite(content, 1, strlen(content), f);
-    fclose(f);
-    return path_out;
+    return lnv_fs_write_all(path_out, content, strlen(content), LNV_FS_REPLACE) == LNV_OK ? path_out : NULL;
 }
 
 static void test_read_all(void)
