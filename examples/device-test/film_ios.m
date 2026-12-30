@@ -1,8 +1,9 @@
 /*
- * The film of the page for sound: the device records it itself, with the encoders that it has. HEVC with 10 bits, as its camera makes, or
- * H.264 where that cannot be. Manual reference counting, as in src/platform/backend_ios.m (ADR-0012).
+ * The films of the pages for sound and for colours: the device records them itself, with the encoders that it has. HEVC with 10 bits, as its
+ * camera makes, or H.264 where that cannot be; the one in HDR has no such way out. Manual reference counting, as in src/platform/backend_ios.m (ADR-0012).
  * SPDX-License-Identifier: MIT
  */
+#include "color.h"
 #include "device.h"
 
 #include "lunivect/core/files.h"
@@ -128,6 +129,28 @@ static bool film_sound(const Film *f, uint32_t at)
     return ok ? true : false;
 }
 
+/* What was put in becomes a file, or is thrown away. */
+static bool film_end(Film *f, bool ok)
+{
+    if (ok) {
+        dispatch_semaphore_t over = dispatch_semaphore_create(0);
+        [f->video markAsFinished];
+        [f->audio markAsFinished];
+        [f->writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(over); }];
+        dispatch_semaphore_wait(over, DISPATCH_TIME_FOREVER);
+        dispatch_release(over);
+        ok = f->writer.status == AVAssetWriterStatusCompleted;
+    } else if (f->writer != nil && f->writer.status == AVAssetWriterStatusWriting) {
+        [f->writer cancelWriting];
+    }
+    if (f->format != NULL) CFRelease(f->format);
+    [f->pictures release];
+    [f->audio release];
+    [f->video release];
+    [f->writer release];
+    return ok;
+}
+
 static bool film_make(NSURL *url, bool ten)
 {
     Film f;
@@ -140,23 +163,7 @@ static bool film_make(NSURL *url, bool ten)
             ok = film_ready(&f, f.video) && film_picture(&f, i) && film_ready(&f, f.audio) && film_sound(&f, i);
         }
     }
-    if (ok) {
-        dispatch_semaphore_t over = dispatch_semaphore_create(0);
-        [f.video markAsFinished];
-        [f.audio markAsFinished];
-        [f.writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(over); }];
-        dispatch_semaphore_wait(over, DISPATCH_TIME_FOREVER);
-        dispatch_release(over);
-        ok = f.writer.status == AVAssetWriterStatusCompleted;
-    } else if (f.writer != nil && f.writer.status == AVAssetWriterStatusWriting) {
-        [f.writer cancelWriting];
-    }
-    if (f.format != NULL) CFRelease(f.format);
-    [f.pictures release];
-    [f.audio release];
-    [f.video release];
-    [f.writer release];
-    return ok;
+    return film_end(&f, ok);
 }
 
 LnvResult dt_device_film(const char *path)
@@ -164,5 +171,66 @@ LnvResult dt_device_film(const char *path)
     @autoreleasepool {
         NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
         return film_make(url, true) || film_make(url, false) ? LNV_OK : LNV_ERR_UNSUPPORTED;
+    }
+}
+
+/* ==== In HDR ================================================================================== */
+
+static bool hdr_start(Film *f, NSURL *url)
+{
+    NSDictionary *how = @{AVVideoAverageBitRateKey : @(4000000), AVVideoMaxKeyFrameIntervalKey : @(DT_HDR_FPS),
+                          AVVideoProfileLevelKey : (NSString *)kVTProfileLevel_HEVC_Main10_AutoLevel};
+    NSDictionary *color = @{AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_2020,
+                            AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_2100_HLG,
+                            AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_2020};
+    NSDictionary *vs = @{AVVideoCodecKey : AVVideoCodecTypeHEVC, AVVideoWidthKey : @(DT_HDR_W), AVVideoHeightKey : @(DT_HDR_H),
+                         AVVideoColorPropertiesKey : color, AVVideoCompressionPropertiesKey : how};
+    NSDictionary *px = @{(NSString *)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange),
+                         (NSString *)kCVPixelBufferWidthKey : @(DT_HDR_W), (NSString *)kCVPixelBufferHeightKey : @(DT_HDR_H)};
+    [[NSFileManager defaultManager] removeItemAtURL:url error:nil];
+    f->writer = [[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:nil];
+    if (f->writer == nil || ![f->writer canApplyOutputSettings:vs forMediaType:AVMediaTypeVideo]) return false;
+    f->video = [[AVAssetWriterInput alloc] initWithMediaType:AVMediaTypeVideo outputSettings:vs];
+    f->pictures = [[AVAssetWriterInputPixelBufferAdaptor alloc] initWithAssetWriterInput:f->video sourcePixelBufferAttributes:px];
+    if (![f->writer canAddInput:f->video]) return false;
+    [f->writer addInput:f->video];
+    if (![f->writer startWriting]) return false;
+    [f->writer startSessionAtSourceTime:kCMTimeZero];
+    return true;
+}
+
+static bool hdr_picture(const Film *f, uint32_t at)
+{
+    CVPixelBufferRef px = NULL;
+    BOOL ok;
+    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, f->pictures.pixelBufferPool, &px) != kCVReturnSuccess || px == NULL) return false;
+    /* It is what the file says: nothing is to be converted on the way. */
+    CVBufferSetAttachment(px, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(px, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(px, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+    CVPixelBufferLockBaseAddress(px, 0);
+    dt_hdr_picture(at, DT_HDR_HLG, (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(px, 0), CVPixelBufferGetBytesPerRowOfPlane(px, 0),
+                   (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(px, 1), CVPixelBufferGetBytesPerRowOfPlane(px, 1));
+    CVPixelBufferUnlockBaseAddress(px, 0);
+    ok = [f->pictures appendPixelBuffer:px withPresentationTime:CMTimeMake((int64_t)at, (int32_t)DT_HDR_FPS)];
+    CVPixelBufferRelease(px);
+    return ok ? true : false;
+}
+
+LnvResult dt_device_film_hdr(const char *path)
+{
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        Film f;
+        bool ok;
+        uint32_t i;
+        memset(&f, 0, sizeof(f));
+        ok = hdr_start(&f, url);
+        for (i = 0u; i < DT_HDR_FRAMES && ok; ++i) {
+            @autoreleasepool {
+                ok = film_ready(&f, f.video) && hdr_picture(&f, i);
+            }
+        }
+        return film_end(&f, ok) ? LNV_OK : LNV_ERR_UNSUPPORTED;
     }
 }

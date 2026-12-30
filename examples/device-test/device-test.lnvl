@@ -237,8 +237,36 @@
         };
         };
 
-        -- 7. For those who listen: voice.c
+        -- 7. Colours: color.c
         { ScrollView; id = "page6"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 6, 'visible', 'collapsed')";
+        { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 14;
+            { Row; width = "fill"; gap = 12; crossAlign = "center";
+                { Text; width = "fill"; textWrap = "word"; text = "用上这个屏幕的全部颜色和亮度。关掉再打开，看下面几样有什么不同；换的时候不应该闪，短片不应该停。"; };
+                { Switch; id = "wide"; checked = true; accessibleName = "广色域和 HDR"; onChange = "onWide"; };
+            };
+            { Text; text = bind "col.now"; width = "fill"; textWrap = "word"; };
+            { Column; width = "fill"; gap = 8;
+                { Text; text = "同一组颜色：左边普通，右边 P3"; fontWeight = 600; };
+                { Canvas; id = "vivid"; width = "fill"; height = 150; accessibleName = "五条颜色"; };
+                { Text; text = bind "col.vivid"; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted"; };
+            };
+            { Column; width = "fill"; gap = 8;
+                { Text; text = "比白更亮：1、1.25、1.5、2、3、4、6、8 倍"; fontWeight = 600; };
+                { Canvas; id = "lights"; width = "fill"; height = 72; accessibleName = "八格亮度"; };
+                { Text; text = bind "col.lights"; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted"; };
+            };
+            { Column; width = "fill"; gap = 8;
+                { Text; text = "HDR 的画面"; fontWeight = 600; };
+                { VideoView; id = "hdr"; width = "fill"; height = 200; cornerRadius = 12; background = "#000000"; accessibleName = "HDR 的画面"; };
+                { Text; text = bind "col.film"; width = "fill"; textWrap = "word"; };
+                { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
+                  text = "太阳应该比上面第一格的白亮得多，周围的光晕一圈一圈变暗，没有一道道的边。下面四块：灰；和第一格一样白；三倍亮的白；很红的红。"; };
+            };
+        };
+        };
+
+        -- 8. For those who listen: voice.c
+        { ScrollView; id = "page7"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 7, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 12;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
               text = "先打开旁白：设置 → 辅助功能 → 旁白，或者对 Siri 说“打开旁白”。左右划是下一个、上一个，点两下是按，上下划是调大小，三根手指划是翻页。打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。"; };
@@ -256,8 +284,8 @@
         };
         };
 
-        -- 8. To the background and back
-        { ScrollView; id = "page7"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 7, 'visible', 'collapsed')";
+        -- 9. To the background and back
+        { ScrollView; id = "page8"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 8, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 12;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
               text = "照着做四件事，做到的会打勾。每次回来，画面要马上在，不黑、不闪、不变形。"; };
@@ -274,8 +302,8 @@
         };
         };
 
-        -- 9. What we get
-        { ScrollView; id = "page8"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 8, 'visible', 'collapsed')";
+        -- 10. What we get
+        { ScrollView; id = "page9"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 9, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 14;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
               text = "前面几页看完以后点这个按钮，把文件发给我们。里面是上面看到的数字和事件，没有你打的字，也没有设备的名字、编号和网络信息。"; };
@@ -287,15 +315,16 @@
         };
     };
 
-    { Row; id = "bar"; width = "fill"; padding = { 6, 6 }; gap = 2;
+    { Row; id = "bar"; width = "fill"; padding = { 4, 6 }; gap = 0;
         { Button; id = "tab0"; width = "fill"; padding = { 0, 10 }; text = "设备"; onClick = "onPage"; variant = bind "if(ui.page == 0, 'primary', 'ghost')"; };
         { Button; id = "tab1"; width = "fill"; padding = { 0, 10 }; text = "画图"; onClick = "onPage"; variant = bind "if(ui.page == 1, 'primary', 'ghost')"; };
         { Button; id = "tab2"; width = "fill"; padding = { 0, 10 }; text = "触摸"; onClick = "onPage"; variant = bind "if(ui.page == 2, 'primary', 'ghost')"; };
         { Button; id = "tab3"; width = "fill"; padding = { 0, 10 }; text = "打字"; onClick = "onPage"; variant = bind "if(ui.page == 3, 'primary', 'ghost')"; };
         { Button; id = "tab4"; width = "fill"; padding = { 0, 10 }; text = "系统"; onClick = "onPage"; variant = bind "if(ui.page == 4, 'primary', 'ghost')"; };
         { Button; id = "tab5"; width = "fill"; padding = { 0, 10 }; text = "声音"; onClick = "onPage"; variant = bind "if(ui.page == 5, 'primary', 'ghost')"; };
-        { Button; id = "tab6"; width = "fill"; padding = { 0, 10 }; text = "旁白"; onClick = "onPage"; variant = bind "if(ui.page == 6, 'primary', 'ghost')"; };
-        { Button; id = "tab7"; width = "fill"; padding = { 0, 10 }; text = "切换"; onClick = "onPage"; variant = bind "if(ui.page == 7, 'primary', 'ghost')"; };
-        { Button; id = "tab8"; width = "fill"; padding = { 0, 10 }; text = "导出"; onClick = "onPage"; variant = bind "if(ui.page == 8, 'primary', 'ghost')"; };
+        { Button; id = "tab6"; width = "fill"; padding = { 0, 10 }; text = "颜色"; onClick = "onPage"; variant = bind "if(ui.page == 6, 'primary', 'ghost')"; };
+        { Button; id = "tab7"; width = "fill"; padding = { 0, 10 }; text = "旁白"; onClick = "onPage"; variant = bind "if(ui.page == 7, 'primary', 'ghost')"; };
+        { Button; id = "tab8"; width = "fill"; padding = { 0, 10 }; text = "切换"; onClick = "onPage"; variant = bind "if(ui.page == 8, 'primary', 'ghost')"; };
+        { Button; id = "tab9"; width = "fill"; padding = { 0, 10 }; text = "导出"; onClick = "onPage"; variant = bind "if(ui.page == 9, 'primary', 'ghost')"; };
     };
 }

@@ -23,10 +23,11 @@ LNV_EXTERN_C_BEGIN
 #define DT_PAGE_TYPE 3u
 #define DT_PAGE_SYSTEM 4u
 #define DT_PAGE_SOUND 5u
-#define DT_PAGE_VOICE 6u
-#define DT_PAGE_LIFE 7u
-#define DT_PAGE_RESULT 8u
-#define DT_PAGE_COUNT 9u
+#define DT_PAGE_COLOR 6u
+#define DT_PAGE_VOICE 7u
+#define DT_PAGE_LIFE 8u
+#define DT_PAGE_RESULT 9u
+#define DT_PAGE_COUNT 10u          /* the names of the tabs have one digit */
 
 /* The fields on the page where things are typed. */
 #define DT_FIELD_CHINESE 0u
@@ -102,6 +103,39 @@ typedef struct DtSound {
     bool film_direct;            /* the first of them did not go through the CPU */
 } DtSound;
 
+/* One picture of the film in HDR, made without a decoder. */
+typedef struct DtStill {
+    LnvGpuTexture planes[2];
+} DtStill;
+
+/* What the page for colours remembers (color.c). */
+typedef struct DtColor {
+    LnvGpuDevice *gpu;           /* borrowed; NULL: there is none */
+    LnvNode view;                /* shows the film */
+    bool open;                   /* the page is */
+    bool narrow;                 /* the user has turned the colours off */
+    bool told;                   /* the display has said something: */
+    LnvDisplayColor kind;
+    LnvGpuColorSpace space;      /* of the window */
+    float headroom, most, written;
+    bool making;                 /* the film is being recorded, by film_thread */
+    bool plays, is_hdr;
+    bool again;                  /* the GPU device was lost, and with it the picture */
+    int64_t making_ns;
+    LnvThread *film_thread;
+    LnvResult film_result;
+    LnvResult (*record)(const char *path);
+    char film_path[1024];
+    LnvMediaSource *source;
+    LnvMediaPlayer *player;
+    LnvGpuYuvFrame shown;        /* the last picture; the player's */
+    uint32_t pictures;
+    DtStill still;
+    /* From one frame on the display to the next, while the film plays: does it stop when the window gets another kind of surface? */
+    int64_t last_shown_ns, worst_gap_ns, gaps_ns;
+    uint32_t gaps;
+} DtColor;
+
 /* What the user has done on the page for those who listen. */
 #define DT_VOICE_LAMP 0u
 #define DT_VOICE_BRIGHT 1u
@@ -131,6 +165,7 @@ typedef struct DtPages {
     void (*opened)(void *user, uint32_t page);
     const char *(*share)(void *user);
     void (*ticks)(void *user);   /* from now on dt_sound_tick is to be called */
+    void (*colors)(void *user, bool wide);   /* the window shall have wide colours, or not */
     void *user;
 
     DtFrames frames;
@@ -154,6 +189,7 @@ typedef struct DtPages {
 
     DtSystem sys;
     DtSound sound;
+    DtColor color;
     DtVoice voice;
 
     bool step[DT_STEP_COUNT];

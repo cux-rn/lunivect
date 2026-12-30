@@ -119,6 +119,12 @@ LnvResult dt_device_film(const char *path)
     return LNV_ERR_UNSUPPORTED;
 }
 
+LnvResult dt_device_film_hdr(const char *path)
+{
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}
+
 LnvResult dt_device_sound(uint32_t what)
 {
     LNV_UNUSED(what);

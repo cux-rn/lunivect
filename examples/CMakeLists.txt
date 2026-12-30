@@ -206,7 +206,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         DEPENDS "${_device_test}/device-test.lnvl" "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
         VERBATIM)
     add_library(lunivect_device_test STATIC device-test/pages.c device-test/typing.c device-test/system.c device-test/sound.c
-        device-test/voice.c device-test/report.c "${_device_inc}")
+        device-test/color.c device-test/voice.c device-test/report.c "${_device_inc}")
     target_include_directories(lunivect_device_test PUBLIC device-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen")
     target_link_libraries(lunivect_device_test PUBLIC Lunivect::Layout Lunivect::Platform Lunivect::Audio Lunivect::Media)
     if(WIN32)
@@ -217,7 +217,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
     lnv_apply_defaults(lunivect_device_test)
     if(IOS OR TARGET SDL3::SDL3-static)
         add_executable(device-test device-test/main.c device-test/typing_steps.c device-test/typing_probe.c device-test/system_steps.c
-            device-test/sound_steps.c device-test/voice_steps.c)
+            device-test/sound_steps.c device-test/color_steps.c device-test/voice_steps.c)
         target_link_libraries(device-test PRIVATE lunivect_device_test Lunivect::App)
         if(IOS)
             target_sources(device-test PRIVATE device-test/device_ios.m device-test/film_ios.m)
@@ -231,7 +231,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
     endif()
     if(LNV_BUILD_TESTS)
         set(_lnv_tests "${PROJECT_SOURCE_DIR}/tests")
-        add_executable(lnv_device_test_tests "${_lnv_tests}/apps/test_device_test.c" device-test/voice_steps.c "${_lnv_tests}/golden/golden.c"
+        add_executable(lnv_device_test_tests "${_lnv_tests}/apps/test_device_test.c" device-test/voice_steps.c device-test/color_steps.c "${_lnv_tests}/golden/golden.c"
             "${_lnv_tests}/unit/files_fixture.c" "${_lnv_tests}/unit/lnv_test_runner.c"
             "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c" "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c")     # in App, but not on a desktop
         target_include_directories(lnv_device_test_tests PRIVATE "${_lnv_tests}/unit" "${_lnv_tests}/golden" "${PROJECT_SOURCE_DIR}/src/app")

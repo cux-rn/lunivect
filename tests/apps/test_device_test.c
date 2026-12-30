@@ -6,6 +6,7 @@
 #include "files_fixture.h"
 #include "golden.h"
 #include "lnv_test.h"
+#include "color.h"
 #include "system.h"
 #include "typing.h"
 #include "report.h"
@@ -393,6 +394,11 @@ static void test_fits(void)
                 const LnvRect bar = lnv_node_window_bounds(f.ui, find(&f, "bar"));
                 LNV_CHECK_NEAR(bar.y + bar.h, sizes[i].h - sizes[i].safe.bottom, 0.5);
             }
+            for (k = 0u; k < DT_PAGE_COUNT; ++k) {                 /* two characters of 14, and the border of the button */
+                char tab[8];
+                (void)snprintf(tab, sizeof(tab), "tab%u", k);
+                if (lnv_node_window_bounds(f.ui, find(&f, tab)).w < 30.5f) lnv_test_failf(__FILE__, __LINE__, "%s at %g is too narrow", tab, (double)sizes[i].w);
+            }
         }
         dt_pages_open(&f.pages, DT_PAGE_TOUCH);
         fix_frame(&f);
@@ -620,6 +626,44 @@ static void test_typing(void)
     fix_end(&f);
 }
 
+/* ==== The page for colours ==================================================================== */
+
+/* What main.c does with a window, for a display that is chosen here. */
+static struct {
+    Fix *f;
+    LnvWindowDisplayColor display;
+    bool wide, never;                /* never: the window does not do what it is asked */
+    uint32_t asked, wrong;
+} g_colors;
+
+static void colors_tell(void)
+{
+    const LnvGpuColorSpace space = !g_colors.wide || g_colors.never                    ? LNV_GPU_COLOR_SPACE_SRGB
+                                   : g_colors.display.kind == LNV_DISPLAY_COLOR_HDR    ? LNV_GPU_COLOR_SPACE_SCRGB_LINEAR
+                                   : g_colors.display.kind == LNV_DISPLAY_COLOR_WIDE   ? LNV_GPU_COLOR_SPACE_DISPLAY_P3
+                                                                                       : LNV_GPU_COLOR_SPACE_SRGB;
+    dt_color_tell(&g_colors.f->pages, &g_colors.display, space);
+}
+
+static void on_colors(void *user, bool wide)
+{
+    LNV_UNUSED(user);
+    g_colors.wide = wide;
+    g_colors.asked += 1u;
+}
+
+static void colors_begin(Fix *f, LnvDisplayColor kind, float headroom, float most)
+{
+    memset(&g_colors, 0, sizeof(g_colors));
+    g_colors.f = f;
+    g_colors.wide = true;            /* the page is opened by main.c, which does that */
+    g_colors.display = lnv_window_display_color_init();
+    g_colors.display.kind = kind;
+    g_colors.display.headroom = headroom;
+    g_colors.display.max_headroom = most;
+    f->pages.colors = on_colors;
+}
+
 #if defined(LNV_DEVICE_TEST_DRAWS)
 /* The pages as pictures in <build>/golden-out/device-test, with the fonts of this computer: to look at, and not empty. */
 static void picture(Fix *f, const char *name)
@@ -693,11 +737,14 @@ static void picture(Fix *f, const char *name)
 
 static void test_pictures(void)
 {
-    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "system", "sound", "voice", "life", "result"};
+    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "system", "sound", "color", "voice", "life", "result"};
     Fix f;
     uint32_t i, k;
     char text[64];
     fix_begin(&f, true);
+    dt_color_set(&f.pages, f.dev, NULL, NULL);
+    colors_begin(&f, LNV_DISPLAY_COLOR_HDR, 3.0f, 8.0f);
+    colors_tell();
     dt_pages_log(&f.pages, "离开");
     dt_pages_log(&f.pages, "回来，离开了 %.1f 秒", 4.2);
     dt_pages_log(&f.pages, "回来后第一帧 %.0f 毫秒", 21.0);
@@ -1193,7 +1240,125 @@ static void test_voice_steps(void)
     fix_end(&f);
 }
 
+static void test_color(void)
+{
+    Fix f;
+    char *text;
+    size_t len;
+    uint32_t i;
+    fix_begin(&f, false);
+    colors_begin(&f, LNV_DISPLAY_COLOR_HDR, 1.0f, 8.0f);
+    dt_color_set(&f.pages, NULL, NULL, NULL);
+    dt_pages_open(&f.pages, DT_PAGE_COLOR);
+    LNV_CHECK(!dt_color_frame(&f.pages));
+    colors_tell();
+    LNV_CHECK(says(&f, "col.lights", "现在不能比白更亮：八格一样白。"));
+    /* The system gives more and more: the page follows, and the report has only where it went. */
+    for (i = 0u; i <= 100u; ++i) {
+        g_colors.display.headroom = 1.0f + 0.02f * (float)i;
+        colors_tell();
+    }
+    LNV_CHECK(says(&f, "col.now", "屏幕：HDR，能比白更亮\n这个窗口现在用：广色域和 HDR（浮点）\n最亮能到白的 3.00 倍，这个屏幕最多 8.00 倍"));
+    LNV_CHECK(says(&f, "col.lights", "到 3 倍为止应该一格比一格亮，再往右的差不多一样亮。第一格和普通的白一样。"));
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    for (i = 0u; (text = strstr(text, "余量")) != NULL; ++i) text += 6;
+    LNV_CHECK(i >= 4u && i <= 7u);
+    g_colors.display.headroom = 8.0f;
+    colors_tell();
+    LNV_CHECK(says(&f, "col.lights", "八格应该一格比一格亮，第一格和普通的白一样。"));
+    /* The switch; and a page that is left and opened again has it as it was. */
+    fix_frame(&f);
+    tap(&f, "wide");
+    LNV_CHECK(!g_colors.wide && f.pages.color.narrow && g_colors.asked == 1u);
+    colors_tell();
+    LNV_CHECK(says(&f, "col.vivid", "现在只有普通颜色：每一条左右两半一样。"));
+    tap(&f, "wide");
+    LNV_CHECK(g_colors.wide && !f.pages.color.narrow && g_colors.asked == 2u);
+    /* Frames while nothing plays are not counted. */
+    dt_color_shown(&f.pages, 1000000000);
+    dt_color_shown(&f.pages, 1100000000);
+    LNV_CHECK_EQ_U64(f.pages.color.gaps, 0u);
+    f.pages.color.plays = true;
+    dt_color_shown(&f.pages, 1200000000);
+    dt_color_shown(&f.pages, 1208000000);
+    dt_color_shown(&f.pages, 1240000000);
+    LNV_CHECK(f.pages.color.gaps == 2u && f.pages.color.worst_gap_ns == 32000000 && f.pages.color.gaps_ns == 40000000);
+    f.pages.color.plays = false;
+    fix_end(&f);
+}
+
+#if defined(LNV_DEVICE_TEST_DRAWS)
+static void colors_expect(bool good, const char *what)
+{
+    if (good) return;
+    g_colors.wrong += 1u;
+    if (!g_colors.never) lnv_test_failf(__FILE__, __LINE__, "%s", what);
+}
+
+static LnvResult never_records(const char *path)
+{
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+/* The self-test of the page, on displays of all kinds; and it sees it when the window does not get what it asks for. */
+static void test_color_steps(void)
+{
+    static const LnvDisplayColor kinds[4] = {LNV_DISPLAY_COLOR_HDR, LNV_DISPLAY_COLOR_WIDE, LNV_DISPLAY_COLOR_SRGB, LNV_DISPLAY_COLOR_HDR};
+    uint32_t k;
+    for (k = 0u; k < 4u; ++k) {
+        Fix f;
+        uint32_t step = 0u, waited = 0u, turns = 0u;
+        DtSystemStep s;
+        fix_begin(&f, true);
+        colors_begin(&f, kinds[k], kinds[k] == LNV_DISPLAY_COLOR_HDR ? 3.0f : 1.0f, 4.0f);
+        g_colors.never = k == 3u;
+        dt_color_set(&f.pages, f.dev, k == 0u ? files_in(&f.folder, "hdr.mp4") : NULL, k == 0u ? never_records : NULL);
+        dt_pages_open(&f.pages, DT_PAGE_COLOR);
+        do {
+            fix_frame(&f);
+            colors_tell();
+            s = dt_color_step(&f.pages, step, waited, colors_expect);
+            waited = s.stay ? waited + s.wait_ms : 0u;
+            if (s.stay) lnv_sleep_ns(5 * LNV_NS_PER_MS);           /* the thread that records */
+            else step += 1u;
+        } while (!s.done && ++turns < 200u);
+        LNV_CHECK(s.done && g_colors.asked == 2u);
+        LNV_CHECK_EQ_U64(g_colors.wrong, k == 3u ? 2u : 0u);
+        fix_end(&f);
+    }
+}
+
+/* What is read back is right, there is a film with either curve in it, and a value that is a little off is found. */
+static void test_color_proof(void)
+{
+    Fix f;
+    DtColorProof proof;
+    const char *why = NULL;
+    double want[3];
+    LnvVec2 at;
+    fix_begin(&f, true);
+    LNV_CHECK(!dt_color_prove(&f.pages, &proof, &why) && proof.looked == 0u);
+    dt_color_set(&f.pages, f.dev, NULL, NULL);
+    LNV_CHECK(dt_color_prove(&f.pages, &proof, &why));
+    printf("  %u values, %u wrong, the worst has %.0f%% of what is allowed: %s\n", proof.looked, proof.wrong, proof.worst * 100.0, proof.at);
+    LNV_CHECK_EQ_U64(proof.looked, 5u * 4u * 3u + 8u * 2u * 3u + 3u + 2u * DT_HDR_PATCHES * 3u);
+    LNV_CHECK_EQ_U64(proof.wrong, 0u);
+    LNV_CHECK(proof.worst > 0.0 && proof.worst <= 1.0);
+    at = dt_hdr_patch(1u, want);
+    LNV_CHECK_NEAR(want[0], 1.0, 0.0001);
+    LNV_CHECK_NEAR(want[2], 1.0, 0.0001);
+    LNV_CHECK_NEAR(at.x, 0.375, 0.0001);
+    fix_end(&f);
+}
+#endif
+
 LNV_TEST_SUITE(device_test) = {
+    {"device_test.color", test_color},
+#if defined(LNV_DEVICE_TEST_DRAWS)
+    {"device_test.color_steps", test_color_steps},
+    {"device_test.color_proof", test_color_proof},
+#endif
     {"device_test.voice_steps", test_voice_steps},
     {"device_test.all_is_heard", test_all_is_heard},
     {"device_test.voice", test_voice},

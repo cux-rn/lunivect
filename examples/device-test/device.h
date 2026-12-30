@@ -51,6 +51,8 @@ void dt_device_catch_crashes(const char *path);
 /* Make a film of 10 seconds with a sound, at `path`: a white square and a beep, both at the beginning of each second. For a thread of its
  * own: it takes a second or two. */
 LnvResult dt_device_film(const char *path);
+/* The film of color.h in HEVC with 10 bits and HLG, without sound. LNV_ERR_UNSUPPORTED: no encoder here can do that. */
+LnvResult dt_device_film_hdr(const char *path);
 
 /* ==== For --self-test ========================================================================= */
 
