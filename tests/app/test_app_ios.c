@@ -192,6 +192,7 @@ static void test_app_ios_turns(void)
     LnvAppIos_ m;
     int64_t next = -1;
     uint32_t i, frames, submits;
+    LnvEvent ev;
     LNV_REQUIRE(ai_open_());
     m = ai_main_(ai_stop_);
     LNV_REQUIRE(lnv_app_ios_start_(&m));
@@ -243,6 +244,14 @@ static void test_app_ios_turns(void)
     lnv_mobile_configured_(ai_.platform, &ai_.shell, 2796, 1290, 3.0f, lnv_time_now_ns());
     LNV_CHECK(lnv_app_ios_turn_(&m, &next));
     LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
+
+    /* A system whose preferences are not known here is no error: the log is what a user sends when something is. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_SYSTEM_PREFS_CHANGED;
+    ev.timestamp_ns = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_platform_queue_event_(ai_.platform, &ev, NULL, 0u));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    if (ai_.log_len > 0u) lnv_test_failf(__FILE__, __LINE__, "in the log: %s", ai_.log);
 
     LNV_CHECK_EQ_INT(lnv_app_run(m.app), LNV_ERR_UNSUPPORTED);
     LNV_CHECK(strstr(ai_.log, "lnv_ios_main") != NULL);

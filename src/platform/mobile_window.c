@@ -170,9 +170,24 @@ void lnv_mobile_background_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns)
     }
 }
 
+static void lnv_mobile_tell_theme_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns)
+{
+    if (s->theme != s->told_theme && lnv_mobile_send_(p, 0u, LNV_EVENT_THEME_CHANGED, ns) == LNV_OK) s->told_theme = s->theme;
+}
+
+void lnv_mobile_theme_(LnvPlatform *p, LnvMobileShell_ *s, LnvSystemTheme theme, int64_t ns)
+{
+    s->theme = theme;
+    if (!s->theme_known) s->told_theme = theme;
+    s->theme_known = true;
+    if (!s->backgrounded) lnv_mobile_tell_theme_(p, s, ns);
+}
+
 void lnv_mobile_foreground_soon_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns)
 {
-    if (s->backgrounded) (void)lnv_mobile_send_(p, 0u, LNV_EVENT_WILL_ENTER_FOREGROUND, ns);
+    if (!s->backgrounded) return;
+    (void)lnv_mobile_send_(p, 0u, LNV_EVENT_WILL_ENTER_FOREGROUND, ns);
+    lnv_mobile_tell_theme_(p, s, ns);
 }
 
 void lnv_mobile_foreground_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns)
@@ -180,6 +195,7 @@ void lnv_mobile_foreground_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns)
     if (!s->backgrounded) return;
     s->backgrounded = false;
     (void)lnv_mobile_send_(p, 0u, LNV_EVENT_DID_ENTER_FOREGROUND, ns);
+    lnv_mobile_tell_theme_(p, s, ns);
 }
 
 void lnv_mobile_low_memory_(LnvPlatform *p, LnvMemoryPressureLevel level, int64_t ns)

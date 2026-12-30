@@ -13,6 +13,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Added `lnv_ios_main` in `lunivect/platform_ios.h`, and the backend behind it: a window with a `CAMetalLayer`, touches with all the points that the display has skipped, safe area, rotation, split view, back and foreground, memory warnings. Nothing is drawn while nothing changes. `docs/guides/08-ios.md` shows a whole program.
   - Not there yet: typing, clipboard, files, haptics, sound sessions, VoiceOver. These functions return `LNV_ERR_UNSUPPORTED`.
   - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
+- Fixed: on iOS and on macOS 15 and later Chinese text was invisible with the system's font, and on iOS emoji were, too: their outlines and pictures are in formats of Apple's own. Core Text reads them now (KI-2260). The files of the system's fonts are mapped there instead of read into memory.
+- Android: `LnvPlatformCapsEx.system_prefs` is true, as `lnv_platform_system_prefs` has worked there all along.
 - Android: `LnvDisplayInfo.usable_bounds` leaves out the safe area, as documented, and a window that is created while the application has the focus gets `LNV_EVENT_WINDOW_FOCUS_GAINED`.
 - `SKILL.md`: the order of the four numbers of a `Thickness` was wrong; it is left, top, right, bottom.
 - SVG icons and pictures (`T6-PAR-11`, RFC-0056, ADR-0023, experimental):

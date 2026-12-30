@@ -422,7 +422,9 @@ static void lnv_app_sync_material_(LnvApp *app, LnvWindow *w)
 static void lnv_app_refresh_sys_prefs_(LnvApp *app)
 {
     LnvSystemPrefs prefs = lnv_system_prefs_default();
-    if (lnv_platform_system_prefs(app->platform, &prefs) == LNV_OK) {
+    LnvPlatformCapsEx can = lnv_platform_caps_ex_default();
+    (void)lnv_platform_caps_ex(app->platform, &can);
+    if (can.system_prefs && lnv_platform_system_prefs(app->platform, &prefs) == LNV_OK) {     /* to ask in vain would be in the log */
         app->sys_prefs = prefs;
         app->has_sys_prefs = true;
     } else if (!app->has_sys_prefs) {

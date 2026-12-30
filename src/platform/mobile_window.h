@@ -21,6 +21,9 @@ typedef struct LnvMobileShell_ {
     bool told_focused;                 /* as the window has been told */
     bool backgrounded;
     bool insets_sent;                  /* since the window was created */
+    LnvSystemTheme theme;              /* as the system says */
+    LnvSystemTheme told_theme;         /* as the application knows it */
+    bool theme_known;
     /* Events there was no memory for, that the application must not miss: the system waits until it has them. */
     bool owes_surface_destroyed, owes_will_background, owes_did_background;
     bool told_surface, told_background;   /* the log has it already */
@@ -54,6 +57,9 @@ void lnv_mobile_background_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns);
 /* WILL_ENTER_FOREGROUND, and DID_ENTER_FOREGROUND when it is there; nothing for an application that has not been away. */
 void lnv_mobile_foreground_soon_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns);
 void lnv_mobile_foreground_(LnvPlatform *p, LnvMobileShell_ *s, int64_t ns);
+/* The colors of the system are light or dark: THEME_CHANGED if the application does not know that yet, except for the first time, when
+ * it asks itself. In the background nothing; on the way back what has become of it. */
+void lnv_mobile_theme_(LnvPlatform *p, LnvMobileShell_ *s, LnvSystemTheme theme, int64_t ns);
 void lnv_mobile_low_memory_(LnvPlatform *p, LnvMemoryPressureLevel level, int64_t ns);
 void lnv_mobile_terminating_(LnvPlatform *p, int64_t ns);
 

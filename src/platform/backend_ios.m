@@ -134,6 +134,19 @@ static void lnv_ios_timer_fired_(CFRunLoopTimerRef timer, void *info)
     lnv_ios_kick_();
 }
 
+static void lnv_ios_layout_(void);
+static void lnv_ios_insets_(bool first);
+
+/* From the background: what has become of the size meanwhile, before the first frame. */
+static void lnv_ios_here_again_(void)
+{
+    LnvIosState_ *s = &g_lnv_ios_;
+    if (s->platform == NULL || !s->shell.backgrounded) return;
+    lnv_mobile_foreground_(s->platform, &s->shell, lnv_time_now_ns());
+    lnv_ios_layout_();
+    lnv_ios_insets_(false);
+}
+
 @implementation LnvIosTicker_
 - (void)tick:(CADisplayLink *)link
 {
@@ -141,7 +154,7 @@ static void lnv_ios_timer_fired_(CFRunLoopTimerRef timer, void *info)
     LNV_UNUSED(link);
     if (!s->in_front) return;
     /* On an iPad a window can be seen for as long as it likes without becoming active: it is in front as soon as it is drawn again. */
-    if (s->platform != NULL) lnv_mobile_foreground_(s->platform, &s->shell, lnv_time_now_ns());
+    lnv_ios_here_again_();
     lnv_ios_turn_();
 }
 @end
@@ -191,6 +204,7 @@ static void lnv_ios_layout_(void)
     const int32_t w = (int32_t)lround((double)(size.width * scale)), h = (int32_t)lround((double)(size.height * scale));
     const bool other = w != s->shell.pixel_w || h != s->shell.pixel_h;
     if (w <= 0 || h <= 0) return;
+    if (s->shell.backgrounded) return;             /* turned and not, for the pictures in the list of programs: see lnv_ios_here_again_ */
     if (s->view.contentScaleFactor != scale) s->view.contentScaleFactor = scale;   /* the layer's too */
     lnv_mobile_configured_(s->platform, &s->shell, w, h, (float)scale, lnv_time_now_ns());
     if (!other || !s->in_front) return;
@@ -205,7 +219,7 @@ static void lnv_ios_insets_(bool first)
     const UIEdgeInsets in = s->view.safeAreaInsets;    /* points, which are DIP */
     LnvMobileEdges_ e;
     LnvWindowInsets next;
-    if (s->shell.window == NULL) return;
+    if (s->shell.window == NULL || s->shell.backgrounded) return;
     memset(&e, 0, sizeof(e));
     e.bars[0] = (float)in.left;
     e.bars[1] = (float)in.top;
@@ -311,13 +325,9 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
 - (void)traitCollectionDidChange:(UITraitCollection *)before
 {
     LnvIosState_ *s = &g_lnv_ios_;
-    LnvEvent ev;
     [super traitCollectionDidChange:before];
-    if (s->platform == NULL || lnv_ios_theme_(before) == lnv_ios_theme_(self.traitCollection)) return;
-    memset(&ev, 0, sizeof(ev));
-    ev.type = LNV_EVENT_THEME_CHANGED;
-    ev.timestamp_ns = lnv_time_now_ns();
-    (void)lnv_platform_queue_event_(s->platform, &ev, NULL, 0u);
+    if (s->platform == NULL) return;
+    lnv_mobile_theme_(s->platform, &s->shell, lnv_ios_theme_(self.traitCollection), lnv_time_now_ns());
     lnv_ios_kick_();
 }
 @end
@@ -354,7 +364,7 @@ static UIWindow *lnv_ios_open_(UIWindowScene *scene)
 static void lnv_ios_did_become_active_(void)
 {
     LnvIosState_ *s = &g_lnv_ios_;
-    if (s->platform != NULL) lnv_mobile_foreground_(s->platform, &s->shell, lnv_time_now_ns());
+    lnv_ios_here_again_();
     lnv_mobile_focus_(s->platform, &s->shell, true, lnv_time_now_ns());   /* a window that comes later hears of it when it is made */
     lnv_ios_to_front_();
 }
@@ -667,6 +677,7 @@ LnvResult lnv_platform_ios_init_(LnvPlatform *p)
     p->be = &k_lnv_ios_be_;
     p->be_state = &g_lnv_ios_;
     g_lnv_ios_.platform = p;
+    lnv_mobile_theme_(p, &g_lnv_ios_.shell, lnv_ios_theme_(g_lnv_ios_.view.traitCollection), lnv_time_now_ns());
     return LNV_OK;
 }
 

@@ -157,15 +157,21 @@ void dt_device_catch_crashes(const char *path)
 
 /* ==== For --self-test ========================================================================= */
 
+static bool g_turn_refused;
+
+bool dt_device_turn_refused(void) { return g_turn_refused; }
+
 LnvResult dt_device_turn(const LnvPlatformWindow *window, bool landscape)
 {
     UIWindowScene *scene = dt_view(window).window.windowScene;
+    g_turn_refused = false;
     if (scene == nil) return LNV_ERR_UNSUPPORTED;
     if (@available(iOS 16.0, *)) {
         UIWindowSceneGeometryPreferencesIOS *to = [[UIWindowSceneGeometryPreferencesIOS alloc]
             initWithInterfaceOrientations:landscape ? UIInterfaceOrientationMaskLandscapeRight : UIInterfaceOrientationMaskPortrait];
         [scene requestGeometryUpdateWithPreferences:to errorHandler:^(NSError *error) {
             fprintf(stderr, "the window is not turned: %s\n", error.localizedDescription.UTF8String);
+            dispatch_async(dispatch_get_main_queue(), ^{ g_turn_refused = true; });
         }];
         [to release];
         return LNV_OK;

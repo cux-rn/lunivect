@@ -48,6 +48,8 @@ typedef struct Dt {
     LnvSemaphore stepped;
     uint32_t step, wait_ms, waited_ms, problems;
     uint64_t frames_before;
+    uint32_t moves, turns_before;
+    LnvResult turn;
 } Dt;
 
 static Dt dt;
@@ -70,6 +72,7 @@ static void dt_tell_costs(void)
     int64_t record = 0, submit = 0, gpu = 0;
     uint32_t i, timed = 0u;
     DtDevice now;
+    char gpu_text[64];
     if (n == 0u) return;
     for (i = 0u; i < n; ++i) {
         record += stats[i].t_record_end_ns - stats[i].t_record_begin_ns;
@@ -80,9 +83,11 @@ static void dt_tell_costs(void)
         }
     }
     dt_device_read(&now);
-    dt_report_line(&dt.report, "最近 %u 帧每帧平均：画 %.2f 毫秒，提交 %.2f 毫秒，显卡 %.2f 毫秒（量到 %u 帧）；温度 %s，低电量模式%s", n,
-                   (double)record / n / 1e6, (double)submit / n / 1e6, timed > 0u ? (double)gpu / timed / 1e6 : 0.0, timed, now.heat,
-                   now.low_power ? "开" : "关");
+    if (timed == 0u || snprintf(gpu_text, sizeof(gpu_text), "%.2f 毫秒", (double)gpu / timed / 1e6) <= 0) {
+        (void)snprintf(gpu_text, sizeof(gpu_text), "%s", "这里量不到");         /* Metal: KI-038 */
+    }
+    dt_report_line(&dt.report, "最近 %u 帧每帧平均：画 %.2f 毫秒，提交 %.2f 毫秒，显卡 %s；温度 %s，低电量模式%s", n, (double)record / n / 1e6,
+                   (double)submit / n / 1e6, gpu_text, now.heat, now.low_power ? "开" : "关");
 }
 
 static void dt_on_shown(const LnvPresentInfo *info, void *user)
@@ -211,6 +216,15 @@ static void dt_expect(bool good, const char *what)
     dt_say("problem", what);
 }
 
+/* True: it is so, or has not come in `most_ms`. Else the step comes again soon. */
+static bool dt_until(bool so, uint32_t most_ms)
+{
+    if (so || dt.waited_ms >= most_ms) return true;
+    dt.wait_ms = 100u;
+    dt.waited_ms += 100u;
+    return false;
+}
+
 /* The picture `name` can be taken. Once more in 200 ms if nobody has said yet that it has been. */
 static bool dt_shot(const char *name)
 {
@@ -234,14 +248,16 @@ static LnvVec2 dt_in(LnvNode node, float x, float y)
     return lnv_vec2(b.x + b.w * x, b.y + b.h * y);
 }
 
-static void dt_touches(uint32_t part)
+typedef enum DtTouches { DT_TOUCHES_HOLD, DT_TOUCHES_CANCEL, DT_TOUCHES_PINCH, DT_TOUCHES_SPREAD, DT_TOUCHES_LIST } DtTouches;
+
+static void dt_touches(DtTouches part)
 {
     const LnvPlatformWindow *w = lnv_window_platform(dt.win);
     LnvVec2 at[DT_TOUCHES];
     const LnvNode list = lnv_ui_find(dt.ui, lnv_ui_root(dt.ui), "list");
     uint32_t i;
     LnvResult r = LNV_OK;
-    if (part == 0u) {                         /* two on the pad, and they stay there for the picture */
+    if (part == DT_TOUCHES_HOLD) {                         /* two on the pad, and they stay there for the picture */
         at[0] = dt_in(dt.pages.pad, 0.15f, 0.8f);
         at[1] = dt_in(dt.pages.pad, 0.85f, 0.8f);
         r = dt_device_touch(w, DT_TOUCH_DOWN, at, 2u);
@@ -251,23 +267,23 @@ static void dt_touches(uint32_t part)
             r = dt_device_touch(w, DT_TOUCH_MOVE, at, 2u);
         }
         dt_expect(r == LNV_OK, "把两根手指放上去");
-    } else if (part == 1u) {                  /* one is lifted, one taken away by the system */
+    } else if (part == DT_TOUCHES_CANCEL) {                  /* one is lifted, one taken away by the system */
         at[0] = dt_in(dt.pages.pad, 0.35f, 0.4f);
         at[1] = dt_in(dt.pages.pad, 0.65f, 0.4f);
         dt_expect(dt.pages.fingers.most == 2u && dt.pages.fingers.down == 2u, "两根手指都到了");
         dt_expect(dt.pages.fingers.finger[0].count > 60u, "一帧里的四个位置都到了");
         (void)dt_device_touch(w, DT_TOUCH_CANCEL, at, 2u);
-    } else if (part == 2u) {                  /* apart, on the picture */
+    } else if (part == DT_TOUCHES_PINCH) {                  /* apart, on the picture */
         at[0] = dt_in(dt.pages.zoom, 0.45f, 0.5f);
         at[1] = dt_in(dt.pages.zoom, 0.55f, 0.5f);
         dt_expect(dt.pages.fingers.down == 0u && dt.pages.fingers.cancelled == 2u, "取消以后没有手指留下");
         (void)dt_device_touch(w, DT_TOUCH_DOWN, at, 2u);
-        for (i = 1u; i <= 20u; ++i) {
-            at[0] = dt_in(dt.pages.zoom, 0.45f - 0.015f * (float)i, 0.5f - 0.01f * (float)i);
-            at[1] = dt_in(dt.pages.zoom, 0.55f + 0.015f * (float)i, 0.5f + 0.01f * (float)i);
-            (void)dt_device_touch(w, DT_TOUCH_MOVE, at, 2u);
-        }
-        (void)dt_device_touch(w, DT_TOUCH_UP, at, 2u);
+    } else if (part == DT_TOUCHES_SPREAD) {
+        const float n = (float)dt.moves;
+        at[0] = dt_in(dt.pages.zoom, 0.45f - 0.015f * n, 0.5f - 0.01f * n);
+        at[1] = dt_in(dt.pages.zoom, 0.55f + 0.015f * n, 0.5f + 0.01f * n);
+        (void)dt_device_touch(w, DT_TOUCH_MOVE, at, 2u);
+        if (dt.moves == 20u) (void)dt_device_touch(w, DT_TOUCH_UP, at, 2u);
     } else {                                  /* the list, and it goes on by itself */
         dt_expect(dt.pages.pinches == 1u && dt.pages.zoom_scale > 1.5f, "双指放大");
         at[0] = dt_in(list, 0.5f, 0.9f);
@@ -298,57 +314,60 @@ static bool dt_next_step(void)
         break;
     case 4u:
         dt_expect(dt.first_shown, "画出了第一帧");
-        dt_expect(counters.frames == dt.frames_before, "静止时一帧都不画");
+        /* To ask is itself a frame: lnv_ui_post has the interface looked at, and that is drawn. */
+        dt_report_line(&dt.report, "静止 1.5 秒：画了 %u 帧，其中 1 帧是自检自己要的", (unsigned)(counters.frames - dt.frames_before));
+        dt_expect(counters.frames - dt.frames_before <= 1u, "静止时一帧都不画");
         dt_pages_open(&dt.pages, DT_PAGE_DRAW);
-        dt.wait_ms = 6500u;
         break;
-    case 5u:
-        dt_expect(dt.pages.frames_done, "动画一直在画");
-        stays = !dt_shot("draw");
-        break;
-    case 6u:
+    case 5u: stays = !dt_until(dt.pages.frames_done, 20000u); break;
+    case 6u: dt_expect(dt.pages.frames_done, "动画一直在画"); break;
+    case 7u: stays = !dt_shot("draw"); break;
+    case 8u:
         dt_pages_open(&dt.pages, DT_PAGE_TOUCH);
         dt.wait_ms = 500u;
         break;
-    case 7u: dt_touches(0u); dt.wait_ms = 300u; break;
-    case 8u: stays = !dt_shot("touch"); break;
-    case 9u: dt_touches(1u); dt.wait_ms = 300u; break;
-    case 10u: dt_touches(2u); dt.wait_ms = 300u; break;
-    case 11u: dt_touches(3u); dt.wait_ms = 1500u; break;
-    case 12u: stays = !dt_shot("touched"); break;
-    case 13u:
-        dt_pages_open(&dt.pages, DT_PAGE_LIFE);
-        if (dt_device_turn(w, dt.width < dt.height) == LNV_OK) dt.wait_ms = 2000u;
+    case 9u: dt_touches(DT_TOUCHES_HOLD); dt.wait_ms = 300u; break;
+    case 10u: stays = !dt_shot("touch"); break;
+    case 11u: dt_touches(DT_TOUCHES_CANCEL); dt.wait_ms = 300u; break;
+    case 12u: dt_touches(DT_TOUCHES_PINCH); break;
+    case 13u:                                                  /* a finger moves from frame to frame, not all at once */
+        dt.moves += 1u;
+        dt_touches(DT_TOUCHES_SPREAD);
+        dt.wait_ms = dt.moves < 20u ? 16u : 300u;
+        stays = dt.moves < 20u;
         break;
-    case 14u:
-        dt_expect(dt.turns == 1u, "转过来");
-        stays = !dt_shot("turned");
+    case 14u: dt_touches(DT_TOUCHES_LIST); dt.wait_ms = 1500u; break;
+    case 15u: stays = !dt_shot("touched"); break;
+    case 16u: dt_pages_open(&dt.pages, DT_PAGE_LIFE); break;
+    case 17u:
+    case 20u: dt.turns_before = dt.turns; dt.turn = dt_device_turn(w, dt.width < dt.height); break;
+    case 18u:
+    case 21u:
+        stays = !dt_until(dt.turns != dt.turns_before || dt.turn != LNV_OK || dt_device_turn_refused(), 10000u);
+        if (!stays) dt.wait_ms = 1000u;                       /* the system's animation */
         break;
-    case 15u:
-        if (dt_device_turn(w, dt.width < dt.height) == LNV_OK) dt.wait_ms = 2000u;
-        break;
-    case 16u:
-        dt_expect(dt.pages.step[DT_STEP_TURNED], "转回去");
+    case 19u: stays = !dt_shot("turned"); break;
+    case 22u:
+        if (dt.turn != LNV_OK || dt_device_turn_refused()) {
+            dt_report_line(&dt.report, "自检：这个系统不让程序自己转方向，要用手转");
+        } else {
+            dt_expect(dt.turns == 2u && dt.pages.step[DT_STEP_TURNED], "转过来，再转回去");
+        }
         if (dt.hold) dt_say("away", "now");
         break;
-    case 17u:                                                  /* tools/ios/device_test.py opens another program, then this one */
-        if (dt.hold && dt.returns == 0u && dt.waited_ms < 60000u) {
-            stays = true;
-            dt.waited_ms += 200u;
-            dt.wait_ms = 200u;
-        } else {
-            dt.wait_ms = 1500u;
-        }
+    case 23u:                                                  /* tools/ios/device_test.py opens another program, then this one */
+        stays = !dt_until(!dt.hold || dt.returns != 0u, 60000u);
+        if (!stays) dt.wait_ms = 1500u;
         break;
-    case 18u:
+    case 24u:
         if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
-        stays = !dt_shot("life");
         break;
-    case 19u:
+    case 25u: stays = !dt_shot("life"); break;
+    case 26u:
         dt_pages_open(&dt.pages, DT_PAGE_RESULT);
         dt.wait_ms = 500u;
         break;
-    case 20u: stays = !dt_shot("result"); break;
+    case 27u: stays = !dt_shot("result"); break;
     default: {
         char text[48];
         if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';

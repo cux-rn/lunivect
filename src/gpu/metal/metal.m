@@ -655,7 +655,11 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->size = (uint32_t)sizeof(*c);
     c->backend = LNV_GPU_BACKEND_METAL;
     c->shader_format = LNV_GPU_SHADER_MSL;
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+    c->max_texture_2d = 8192u;           /* and a descriptor of a larger one ends the program */
+#else
     c->max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
+#endif
     c->max_texture_array_layers = 2048u;
     c->uniform_offset_alignment = 256u;
     if (d->imported) {

@@ -23,6 +23,13 @@
 #include <stdio.h>
 #include <string.h>
 
+/* In the simulator every device is taken: what it says of itself is less than it can do. */
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+#  define LNV_TEST_ANY_DEVICE 1
+#else
+#  define LNV_TEST_ANY_DEVICE 0
+#endif
+
 /* Minimal proxies to deterministically test unsupported GPU family and foreign-device textures
  * on single-GPU macOS CI runners. */
 @interface LnvTestUnsupportedDevice_ : NSProxy {
@@ -596,7 +603,7 @@ static void test_metal_embed(void)
     @autoreleasepool {
         id<MTLDevice> host_dev = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> host_q;
-        LnvTestUnsupportedDevice_ *bad_dev;
+        LnvTestUnsupportedDevice_ *bad_dev = nil;
         CAMetalLayer *own_layer;
         id<MTLTexture> host_src, host_rt;
         id<MTLCommandBuffer> cb1, cb2;
@@ -615,11 +622,15 @@ static void test_metal_embed(void)
         imp.flags = 0u;
         imp.device = @"not-an-mtl-device";
         LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_INVALID_ARGUMENT);
+#if !LNV_TEST_ANY_DEVICE
         bad_dev = [[LnvTestUnsupportedDevice_ alloc] initWithDevice:host_dev];
         imp.device = bad_dev;
         LNV_CHECK_EQ_INT(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev), LNV_ERR_UNSUPPORTED);
         LNV_CHECK(f.dev == NULL);
         LNV_TEST_RELEASE(bad_dev);
+#else
+        LNV_UNUSED(bad_dev);
+#endif
 
         /* Valid import. */
         imp.device = host_dev;
@@ -1030,7 +1041,7 @@ static void test_metal_embed_restore(void)
         id<MTLDevice> dev2 = MTLCreateSystemDefaultDevice();
         id<MTLCommandQueue> q2;
         id<MTLTexture> host_tex;
-        LnvTestUnsupportedDevice_ *bad_dev;
+        LnvTestUnsupportedDevice_ *bad_dev = nil;
         id<MTLCommandBuffer> cb;
         LNV_REQUIRE(dev1 != nil && dev2 != nil);
         q2 = [dev2 newCommandQueue];
@@ -1074,10 +1085,14 @@ static void test_metal_embed_restore(void)
         LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_INVALID_ARGUMENT);
         imp.flags = 0u;
 
+#if !LNV_TEST_ANY_DEVICE
         bad_dev = [[LnvTestUnsupportedDevice_ alloc] initWithDevice:dev2];
         imp.device = bad_dev;
         LNV_CHECK_EQ_INT(lnv_gpu_device_restore_metal(f.dev, &imp), LNV_ERR_UNSUPPORTED);
         LNV_TEST_RELEASE(bad_dev);
+#else
+        LNV_UNUSED(bad_dev);
+#endif
         /* Still lost: begin_frame must report DEVICE_LOST. */
         LNV_CHECK_EQ_INT(lnv_gpu_begin_frame(f.dev, NULL), LNV_ERR_DEVICE_LOST);
 

@@ -236,6 +236,48 @@ static void test_focus_and_background(void)
     mw_close(&m);
 }
 
+/* iOS shows a program in the background dark and then light, for the pictures of the list of programs: the program is not to see that. */
+static void test_theme(void)
+{
+    Mw m;
+    LnvEvent ev;
+    LNV_REQUIRE(mw_open(&m));
+    lnv_mobile_theme_(m.p, &m.s, LNV_THEME_LIGHT, 1);          /* what it begins with is asked for */
+    lnv_mobile_attach_(m.p, &m.s, m.w, 1);
+    lnv_mobile_theme_(m.p, &m.s, LNV_THEME_LIGHT, 2);
+    LNV_CHECK(mw_none(&m));
+    lnv_mobile_theme_(m.p, &m.s, LNV_THEME_DARK, 3);
+    ev = MW_NEXT(LNV_EVENT_THEME_CHANGED);
+    LNV_CHECK_EQ_INT(ev.window_id, 0);
+    LNV_CHECK_EQ_INT(ev.timestamp_ns, 3);
+
+    lnv_mobile_background_(m.p, &m.s, 4);
+    (void)MW_NEXT(LNV_EVENT_WILL_ENTER_BACKGROUND);
+    (void)MW_NEXT(LNV_EVENT_DID_ENTER_BACKGROUND);
+    lnv_mobile_theme_(m.p, &m.s, LNV_THEME_LIGHT, 5);
+    lnv_mobile_theme_(m.p, &m.s, LNV_THEME_DARK, 6);
+    LNV_CHECK(mw_none(&m));
+    lnv_mobile_foreground_soon_(m.p, &m.s, 7);
+    (void)MW_NEXT(LNV_EVENT_WILL_ENTER_FOREGROUND);
+    lnv_mobile_foreground_(m.p, &m.s, 8);
+    (void)MW_NEXT(LNV_EVENT_DID_ENTER_FOREGROUND);
+    LNV_CHECK(mw_none(&m));
+
+    /* And another one when it comes back is told, once, before the first frame. */
+    lnv_mobile_background_(m.p, &m.s, 9);
+    (void)MW_NEXT(LNV_EVENT_WILL_ENTER_BACKGROUND);
+    (void)MW_NEXT(LNV_EVENT_DID_ENTER_BACKGROUND);
+    lnv_mobile_theme_(m.p, &m.s, LNV_THEME_LIGHT, 10);
+    LNV_CHECK(mw_none(&m));
+    lnv_mobile_foreground_soon_(m.p, &m.s, 11);
+    (void)MW_NEXT(LNV_EVENT_WILL_ENTER_FOREGROUND);
+    (void)MW_NEXT(LNV_EVENT_THEME_CHANGED);
+    lnv_mobile_foreground_(m.p, &m.s, 12);
+    (void)MW_NEXT(LNV_EVENT_DID_ENTER_FOREGROUND);
+    LNV_CHECK(mw_none(&m));
+    mw_close(&m);
+}
+
 /* Fill the queue so that the next event needs memory, and take the memory away. */
 static void mw_starve(Mw *m)
 {
@@ -360,6 +402,14 @@ static void test_insets(void)
     (void)MW_NEXT(LNV_EVENT_INSETS_CHANGED);
     LNV_CHECK_NEAR(m.w->insets.safe_top, 59.0, 0.0);
     lnv_mobile_insets_(m.p, &m.s, &in, false, 6);
+    LNV_CHECK(mw_none(&m));
+    /* The next window has never heard of them, so it does, also when they are the same as those of the one before. */
+    memset(&in, 0, sizeof(in));
+    lnv_mobile_detach_(&m.s);
+    memset(&m.w->insets, 0, sizeof(m.w->insets));
+    lnv_mobile_attach_(m.p, &m.s, m.w, 7);
+    lnv_mobile_insets_(m.p, &m.s, &in, true, 8);
+    (void)MW_NEXT(LNV_EVENT_INSETS_CHANGED);
     LNV_CHECK(mw_none(&m));
     mw_close(&m);
 }
@@ -585,6 +635,7 @@ static void test_plan(void)
 LNV_TEST_SUITE(mobile_window) = {
     { "mobile.surface_and_size", test_surface_and_size },
     { "mobile.focus_and_background", test_focus_and_background },
+    { "mobile.theme", test_theme },
     { "mobile.no_memory", test_no_memory },
     { "mobile.insets", test_insets },
     { "mobile.display", test_display },

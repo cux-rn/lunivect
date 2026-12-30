@@ -2,7 +2,7 @@
 
 > 状态：`in progress`（`T7-IOS-01`）。能编译、能显示、能触摸；软键盘、剪贴板、文件选择、触感反馈、锁定方向、读屏还没有做，对应的函数返回 `LNV_ERR_UNSUPPORTED`。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
 
-最低 iOS 15.0，只有 arm64，图形用 Metal。完整的例子是 [`examples/device-test/`](../../examples/device-test/)：一个能装到手机上的检查程序，它的 `Info.plist` 可以直接拿来改。
+最低 iOS 15.0，只有 arm64，图形用 Metal，要 A11 或更新的处理器（iPhone 8 起；iPhone 6s 和 7 装得上 iOS 15，但建 App 时返回 `LNV_ERR_UNSUPPORTED`）。完整的例子是 [`examples/device-test/`](../../examples/device-test/)：一个能装到手机上的检查程序，它的 `Info.plist` 可以直接拿来改。
 
 ## 8.1 入口
 
@@ -94,7 +94,7 @@ python3 tools/ios/package_app.py --binary build/ios-arm64-release/examples/devic
     --plist examples/device-test/Info.plist --out dist --ipa lunivect-device-test.ipa
 ```
 
-- 库都是静态的，编进你自己的程序里。用 Xcode 工程的，把 `Lunivect::App` 的静态库加进去，再链接 `UIKit`、`QuartzCore`、`Metal`、`CoreText`、`AVFoundation`。
+- 库都是静态的，编进你自己的程序里。用 Xcode 工程的，把 `Lunivect::App` 的静态库加进去，再链接 `UIKit`、`QuartzCore`、`Metal`、`CoreText`、`CoreGraphics`、`Foundation`、`AVFoundation`。
 - `package_app.py` 做出 `.app` 和 `.ipa`，并检查平台、架构、链接的库、包里的文件和 `Info.plist`。签名是临时的（没有证书）：装到真机前要用你自己的证书重新签名，这一步不在这个仓库里。
 - 编译时要在本机运行的工具（`layoutc`、`svgc`）由 CMake 先给这台 Mac 编一份，不用管。
 - 模拟器里的测试：先 `python3 tools/ios/simulators.py boot iphone`，再 `ctest --preset ios-sim-arm64-debug`。

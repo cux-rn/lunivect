@@ -34,6 +34,10 @@
 #  include "../gpu/common/dxgi_feedback_win32.h"
 #endif
 
+#if defined(__APPLE__)
+#  include <TargetConditionals.h>
+#endif
+
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -5127,7 +5131,7 @@ static void test_window_create_fail_after_sc_acks_safely(void)
 
 static void test_app_single_instance_secondary_exits(void)
 {
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)   /* there is only ever one */
     LnvContext *ctx = NULL;
     LnvSingleInstanceDesc sd = lnv_single_instance_desc_default();
     LnvSingleInstance *primary = NULL;

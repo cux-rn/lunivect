@@ -35,8 +35,10 @@ void dt_device_catch_crashes(const char *path);
 
 /* ==== For --self-test ========================================================================= */
 
-/* Turn the window; it takes a moment. LNV_ERR_UNSUPPORTED: this system cannot. */
+/* Turn the window; it takes a moment. LNV_ERR_UNSUPPORTED: this system cannot. An iPad whose windows are laid out by the user says so
+ * only afterwards: then dt_device_turn_refused. */
 LnvResult dt_device_turn(const LnvPlatformWindow *window, bool landscape);
+bool dt_device_turn_refused(void);
 #define DT_TOUCH_DOWN 0u
 #define DT_TOUCH_MOVE 1u
 #define DT_TOUCH_UP 2u

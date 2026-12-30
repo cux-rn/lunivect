@@ -27,6 +27,8 @@ LnvResult dt_device_turn(const LnvPlatformWindow *window, bool landscape)
     return LNV_ERR_UNSUPPORTED;
 }
 
+bool dt_device_turn_refused(void) { return false; }
+
 LnvResult dt_device_touch(const LnvPlatformWindow *window, uint32_t what, const LnvVec2 *at, uint32_t count)
 {
     LNV_UNUSED(window);
