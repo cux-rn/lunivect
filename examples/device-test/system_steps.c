@@ -66,9 +66,16 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         s.wait_ms = 1500u;
         break;
     case 12u:
-        expect(dt_system_said(p, DT_ACTION_OPEN, "没有选"), "关掉窗口就是没有选");
-        (void)lnv_fs_remove(file);
+        if (waited_ms == 0u) {
+            expect(dt_system_said(p, DT_ACTION_OPEN, "没有选"), "关掉窗口就是没有选");
+            (void)lnv_fs_remove(file);
+        }
         dt_system_do(p, DT_ACTION_AGAIN);
+        s.stay = dt_system_said(p, DT_ACTION_AGAIN, "过几秒") && waited_ms < 10000u;        /* the system does not answer yet: LNV_ERR_BUSY */
+        if (s.stay) {
+            s.wait_ms = 1000u;
+            break;
+        }
         expect(dt_system_said(p, DT_ACTION_AGAIN, "NOT_FOUND"), "删掉以后书签打不开，不会崩");
         dt_system_do(p, DT_ACTION_FULL);
         s.wait_ms = 1000u;

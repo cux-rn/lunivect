@@ -148,7 +148,7 @@ static void dt_opened(DtPages *p, DtAction a, const char *uri)
 {
     uint64_t size, said;
     const LnvResult r = dt_read(p, uri, NULL, &size, &said);
-    if (r == LNV_ERR_BUSY) dt_result(p, a, "还在云上，正在下载。过几秒按“再读那个文件”");
+    if (r == LNV_ERR_BUSY) dt_result(p, a, "现在读不到：还在云上，或者别的程序占着。过几秒按“再读那个文件”");
     else if (r != LNV_OK) dt_plain(p, a, r, "");
     else dt_result(p, a, "读到 %u 字节，%s", (unsigned)size, size == said ? "和系统说的一样" : "和系统说的不一样");
 }

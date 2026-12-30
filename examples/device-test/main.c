@@ -499,6 +499,8 @@ static bool dt_type_on(void)
         const bool still = dt.covered > 0.0f && dt.covered == dt.covered_before;
         dt.covered_before = dt.covered;
         if (!dt_until(still, 6000u)) return true;
+    } else if (now.until_free) {
+        if (!dt_until(dt.covered == 0.0f, 10000u)) return true;
     }
     if (dt.typing == 0u) dt_say("keyboard", "asked for");  /* what the system says after this is about its keyboard */
     dt.waited_ms = 0u;

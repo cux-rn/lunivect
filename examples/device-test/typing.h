@@ -19,6 +19,7 @@ typedef struct DtTypingStep {
     uint32_t wait_ms;            /* until the next one */
     const char *shot;            /* a picture is to be taken first */
     bool until_covered;          /* wait for the keyboard, as long as it is worth it */
+    bool until_free;             /* wait until it has gone */
     bool done;
 } DtTypingStep;
 /* `covered`: how much of the window the keyboard covers now. */

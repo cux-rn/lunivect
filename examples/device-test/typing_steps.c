@@ -151,7 +151,7 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
         LnvNode none;
         none.id = 0u;
         (void)lnv_node_focus(p->ui, none, LNV_FOCUS_PROGRAM);
-        s.wait_ms = 1000u;
+        s.until_free = true;
         break;
     }
     case 21u:
