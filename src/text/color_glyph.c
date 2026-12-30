@@ -2382,6 +2382,14 @@ LnvResult lnv_text_rasterize_color_(LnvTextEngine *engine, const LnvFontFace *fa
     }
 #endif
 
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+    /* Apple Color Emoji on iOS has pictures that only the system reads (KI-2260). */
+    if (face->has_bitmap_color) {
+        res = lnv_text_plat_glyph_picture_(engine, face, glyph, desc->size_px, out_bitmap, out_had_color);
+        if (res != LNV_OK || *out_had_color) return res;
+    }
+#endif
+
     /* 4. No color data for this glyph: caller falls back to GRAY. */
     return LNV_OK;
 }

@@ -251,6 +251,176 @@ static void rs_apply_synthesis_outline(FT_Outline *outline, float size_px, uint3
     }
 }
 
+/* ---- Points and verbs of an outline, in the scratch buffers of the engine -------------------- */
+
+typedef struct RsOutlineCtx_ {
+    LnvTextEngine *engine;
+    uint32_t verb_count;
+    uint32_t point_count;
+    float scale; /* converts FreeType 26.6 fixed-point to output units */
+    bool in_contour;
+    bool oom;
+} RsOutlineCtx_;
+
+static bool rs_outline_push_verb(RsOutlineCtx_ *c, LnvPathVerb verb)
+{
+    LnvTextEngine *e = c->engine;
+    if (c->oom) return false;
+    if (c->verb_count == e->outline_verb_cap) {
+        uint32_t nc = e->outline_verb_cap == 0u ? 64u : e->outline_verb_cap * 2u;
+        size_t ob = (size_t)e->outline_verb_cap * sizeof(LnvPathVerb);
+        size_t nb = 0u;
+        LnvPathVerb *na;
+        if (lnv_mul_overflow_size((size_t)nc, sizeof(LnvPathVerb), &nb)) {
+            c->oom = true;
+            return false;
+        }
+        na = (LnvPathVerb *)lnv_alloc(e->alloc, nb, LNV_TEXT_ALIGNOF(LnvPathVerb));
+        if (na == NULL) {
+            c->oom = true;
+            return false;
+        }
+        if (e->outline_verbs != NULL) {
+            memcpy(na, e->outline_verbs, ob);
+            lnv_free(e->alloc, e->outline_verbs, ob, LNV_TEXT_ALIGNOF(LnvPathVerb));
+        }
+        e->outline_verbs = na;
+        e->outline_verb_cap = nc;
+    }
+    e->outline_verbs[c->verb_count++] = verb;
+    return true;
+}
+
+static bool rs_outline_push_xy(RsOutlineCtx_ *c, float x, float y)
+{
+    LnvTextEngine *e = c->engine;
+    if (c->oom) return false;
+    if (c->point_count == e->outline_point_cap) {
+        uint32_t nc = e->outline_point_cap == 0u ? 128u : e->outline_point_cap * 2u;
+        size_t ob = (size_t)e->outline_point_cap * sizeof(LnvVec2);
+        size_t nb = 0u;
+        LnvVec2 *na;
+        if (lnv_mul_overflow_size((size_t)nc, sizeof(LnvVec2), &nb)) {
+            c->oom = true;
+            return false;
+        }
+        na = (LnvVec2 *)lnv_alloc(e->alloc, nb, LNV_TEXT_ALIGNOF(LnvVec2));
+        if (na == NULL) {
+            c->oom = true;
+            return false;
+        }
+        if (e->outline_points != NULL) {
+            memcpy(na, e->outline_points, ob);
+            lnv_free(e->alloc, e->outline_points, ob, LNV_TEXT_ALIGNOF(LnvVec2));
+        }
+        e->outline_points = na;
+        e->outline_point_cap = nc;
+    }
+    e->outline_points[c->point_count++] = lnv_vec2(x, y);
+    return true;
+}
+
+static bool rs_outline_push_pt(RsOutlineCtx_ *c, const FT_Vector *pt)
+{
+    /* Flip y: FreeType outline is y-up, Lunivect path output is y-down (RFC-0008 §7). */
+    return rs_outline_push_xy(c, (float)pt->x * c->scale, -(float)pt->y * c->scale);
+}
+
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+/* ---- Outlines that the system reads for us (KI-2260) ----------------------------------------- */
+
+static void rs_add_system_segment(void *user, LnvPathVerb verb, const float *xy)
+{
+    RsOutlineCtx_ *c = (RsOutlineCtx_ *)user;
+    const uint32_t n = verb == LNV_PATH_CLOSE ? 0u : verb == LNV_PATH_CUBIC_TO ? 3u : verb == LNV_PATH_QUAD_TO ? 2u : 1u;
+    uint32_t i;
+    if (!rs_outline_push_verb(c, verb)) return;
+    for (i = 0u; i < n; ++i) (void)rs_outline_push_xy(c, xy[2u * i], xy[2u * i + 1u]);
+}
+
+/* The outline of `glyph` at `size` (26.6 pixels) as FreeType has it. LNV_OK: `out` is for FT_Outline_Done. */
+static LnvResult rs_system_outline(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph, FT_F26Dot6 size, FT_Outline *out)
+{
+    RsOutlineCtx_ c;
+    LnvResult r;
+    uint32_t i, p = 0u, n = 0u, start = 0u, contours = 0u;
+    memset(out, 0, sizeof(*out));
+    memset(&c, 0, sizeof(c));
+    c.engine = engine;
+    r = lnv_text_plat_glyph_path_(engine->plat, face, glyph, rs_add_system_segment, &c);
+    if (r != LNV_OK) return r;
+    if (c.oom) return LNV_ERR_OUT_OF_MEMORY;
+    if (c.point_count > 0x7FFFu) return LNV_ERR_LIMIT_EXCEEDED;
+    for (i = 0u; i < c.verb_count; ++i) contours += engine->outline_verbs[i] == LNV_PATH_MOVE_TO ? 1u : 0u;
+    if (contours == 0u) return LNV_OK;                     /* a space */
+    if (FT_Outline_New((FT_Library)engine->ft_lib, (FT_UInt)c.point_count, (FT_Int)contours, out) != 0) return LNV_ERR_OUT_OF_MEMORY;
+    contours = 0u;
+    for (i = 0u; i <= c.verb_count; ++i) {
+        const LnvPathVerb verb = i < c.verb_count ? engine->outline_verbs[i] : LNV_PATH_MOVE_TO;
+        const uint32_t more = verb == LNV_PATH_CUBIC_TO ? 3u : verb == LNV_PATH_QUAD_TO ? 2u : verb == LNV_PATH_CLOSE ? 0u : 1u;
+        uint32_t k;
+        if (verb == LNV_PATH_MOVE_TO && n > start) {
+            /* FreeType closes a contour itself: a last point that is the first one again would be one too many. */
+            if (n - start > 1u && out->tags[n - 1u] == FT_CURVE_TAG_ON && out->points[n - 1u].x == out->points[start].x &&
+                out->points[n - 1u].y == out->points[start].y) {
+                --n;
+            }
+            if (n - start > 1u) out->contours[contours++] = (unsigned short)(n - 1u);
+            else n = start;
+            start = n;
+        }
+        if (i == c.verb_count) break;
+        for (k = 0u; k < more; ++k, ++p, ++n) {
+            out->points[n].x = (FT_Pos)llround((double)engine->outline_points[p].x * (double)size);
+            out->points[n].y = (FT_Pos)llround((double)engine->outline_points[p].y * (double)size);
+            out->tags[n] = (unsigned char)(k + 1u == more ? FT_CURVE_TAG_ON : more == 3u ? FT_CURVE_TAG_CUBIC : FT_CURVE_TAG_CONIC);
+        }
+    }
+    out->n_points = (unsigned short)n;
+    out->n_contours = (unsigned short)contours;
+    return LNV_OK;
+}
+
+/* As FT_Render_Glyph does it with a glyph of its own. Moves the outline. */
+static LnvResult rs_draw_outline(LnvTextEngine *engine, FT_Outline *outline, LnvGlyphBitmap *out)
+{
+    FT_BBox box;
+    FT_Bitmap bitmap;
+    size_t need = 0u;
+    LnvResult r;
+    out->format = LNV_GLYPH_BITMAP_A8;
+    if (outline->n_contours == 0u) return LNV_OK;
+    FT_Outline_Get_CBox(outline, &box);
+    box.xMin &= ~63;
+    box.yMin &= ~63;
+    box.xMax = (box.xMax + 63) & ~63;
+    box.yMax = (box.yMax + 63) & ~63;
+    if (box.xMax <= box.xMin || box.yMax <= box.yMin) return LNV_OK;
+    if ((box.xMax - box.xMin) >> 6 > 0x7FFF || (box.yMax - box.yMin) >> 6 > 0x7FFF) return LNV_ERR_LIMIT_EXCEEDED;
+    memset(&bitmap, 0, sizeof(bitmap));
+    bitmap.width = (unsigned int)((box.xMax - box.xMin) >> 6);
+    bitmap.rows = (unsigned int)((box.yMax - box.yMin) >> 6);
+    bitmap.pitch = (int)bitmap.width;
+    bitmap.num_grays = 256u;
+    bitmap.pixel_mode = FT_PIXEL_MODE_GRAY;
+    if (lnv_mul_overflow_size((size_t)bitmap.width, (size_t)bitmap.rows, &need)) return LNV_ERR_OUT_OF_MEMORY;
+    r = lnv_text_ensure_raster_buf_(engine, need);
+    if (r != LNV_OK) return r;
+    memset(engine->raster_buf, 0, need);
+    bitmap.buffer = engine->raster_buf;
+    FT_Outline_Translate(outline, -box.xMin, -box.yMin);
+    if (FT_Outline_Get_Bitmap((FT_Library)engine->ft_lib, outline, &bitmap) != 0) return LNV_ERR_INVALID_DATA;
+    out->width = bitmap.width;
+    out->height = bitmap.rows;
+    out->left = (int32_t)(box.xMin >> 6);
+    out->top = (int32_t)(box.yMax >> 6);
+    out->pitch = bitmap.width;
+    out->pixels = engine->raster_buf;
+    return LNV_OK;
+}
+
+#endif
+
 /* ---- Grayscale glyph rasterization (RFC-0008 §7) --------------------------------------------- */
 
 LNV_STATIC_ASSERT(LNV_GLYPH_RASTER_DESC_SIZE_1_0 <= sizeof(LnvGlyphRasterDesc),
@@ -308,11 +478,26 @@ LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *fac
         /* Glyph has no color data: fall back to GRAY (format A8, honoring hinting & subpixel_x). */
     }
 
-    res = rs_acquire_ft_face(engine, face, &ft_face);
-    if (res != LNV_OK) return res;
-
     char_size = (FT_F26Dot6)lroundf(desc->size_px * 64.0f);
     if (char_size < 64) char_size = 64;
+
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+    if (face->system_draws) {                              /* never hinted: there is nothing in the font to hint with */
+        FT_Outline outline;
+        res = rs_system_outline(engine, face, glyph, char_size, &outline);
+        if (res != LNV_OK) return res;
+        if (outline.n_contours > 0u) {
+            rs_apply_synthesis_outline(&outline, desc->size_px, desc->synthesis);
+            if (desc->subpixel_x > 0u) FT_Outline_Translate(&outline, (FT_Pos)(desc->subpixel_x * 16u), 0);
+        }
+        res = rs_draw_outline(engine, &outline, out_bitmap);
+        (void)FT_Outline_Done((FT_Library)engine->ft_lib, &outline);
+        return res;
+    }
+#endif
+
+    res = rs_acquire_ft_face(engine, face, &ft_face);
+    if (res != LNV_OK) return res;
     fterr = FT_Set_Char_Size(ft_face, 0, char_size, 72u, 72u);
     if (fterr != 0) return LNV_ERR_INVALID_DATA;
 
@@ -380,74 +565,6 @@ LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *fac
 
 /* ---- Glyph outline extraction via FT_Outline_Decompose (RFC-0008 §7) ------------------------- */
 
-typedef struct RsOutlineCtx_ {
-    LnvTextEngine *engine;
-    uint32_t verb_count;
-    uint32_t point_count;
-    float scale; /* converts FreeType 26.6 fixed-point to output units */
-    bool in_contour;
-    bool oom;
-} RsOutlineCtx_;
-
-static bool rs_outline_push_verb(RsOutlineCtx_ *c, LnvPathVerb verb)
-{
-    LnvTextEngine *e = c->engine;
-    if (c->oom) return false;
-    if (c->verb_count == e->outline_verb_cap) {
-        uint32_t nc = e->outline_verb_cap == 0u ? 64u : e->outline_verb_cap * 2u;
-        size_t ob = (size_t)e->outline_verb_cap * sizeof(LnvPathVerb);
-        size_t nb = 0u;
-        LnvPathVerb *na;
-        if (lnv_mul_overflow_size((size_t)nc, sizeof(LnvPathVerb), &nb)) {
-            c->oom = true;
-            return false;
-        }
-        na = (LnvPathVerb *)lnv_alloc(e->alloc, nb, LNV_TEXT_ALIGNOF(LnvPathVerb));
-        if (na == NULL) {
-            c->oom = true;
-            return false;
-        }
-        if (e->outline_verbs != NULL) {
-            memcpy(na, e->outline_verbs, ob);
-            lnv_free(e->alloc, e->outline_verbs, ob, LNV_TEXT_ALIGNOF(LnvPathVerb));
-        }
-        e->outline_verbs = na;
-        e->outline_verb_cap = nc;
-    }
-    e->outline_verbs[c->verb_count++] = verb;
-    return true;
-}
-
-static bool rs_outline_push_pt(RsOutlineCtx_ *c, const FT_Vector *pt)
-{
-    LnvTextEngine *e = c->engine;
-    if (c->oom) return false;
-    if (c->point_count == e->outline_point_cap) {
-        uint32_t nc = e->outline_point_cap == 0u ? 128u : e->outline_point_cap * 2u;
-        size_t ob = (size_t)e->outline_point_cap * sizeof(LnvVec2);
-        size_t nb = 0u;
-        LnvVec2 *na;
-        if (lnv_mul_overflow_size((size_t)nc, sizeof(LnvVec2), &nb)) {
-            c->oom = true;
-            return false;
-        }
-        na = (LnvVec2 *)lnv_alloc(e->alloc, nb, LNV_TEXT_ALIGNOF(LnvVec2));
-        if (na == NULL) {
-            c->oom = true;
-            return false;
-        }
-        if (e->outline_points != NULL) {
-            memcpy(na, e->outline_points, ob);
-            lnv_free(e->alloc, e->outline_points, ob, LNV_TEXT_ALIGNOF(LnvVec2));
-        }
-        e->outline_points = na;
-        e->outline_point_cap = nc;
-    }
-    /* Flip y: FreeType outline is y-up, Lunivect path output is y-down (RFC-0008 §7). */
-    e->outline_points[c->point_count++] = lnv_vec2((float)pt->x * c->scale, -(float)pt->y * c->scale);
-    return true;
-}
-
 static int rs_cb_move_to(const FT_Vector *to, void *user)
 {
     RsOutlineCtx_ *c = (RsOutlineCtx_ *)user;
@@ -489,6 +606,10 @@ LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face,
                                  uint32_t synthesis, LnvPathData *out_path)
 {
     FT_Face ft_face = NULL;
+    FT_Outline *outline;
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+    FT_Outline own;
+#endif
     FT_Outline_Funcs funcs;
     FT_Error fterr;
     LnvResult res;
@@ -509,22 +630,28 @@ LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face,
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_text_glyph_outline: invalid size or synthesis");
     }
 
-    res = rs_acquire_ft_face(engine, face, &ft_face);
-    if (res != LNV_OK) return res;
-
     /* Load at [1, 1024] px and scale to `size`: 1024 prevents 26.6 fixed-point overflow at very
      * large display sizes, and FreeType silently loads anything below 1 px at 1 px. */
     load_size = size > 1024.0f ? 1024.0f : (size < 1.0f ? 1.0f : size);
-    fterr = FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)lroundf(load_size * 64.0f), 72u, 72u);
-    if (fterr != 0) return LNV_ERR_INVALID_DATA;
-
-    fterr = FT_Load_Glyph(ft_face, (FT_UInt)glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP);
-    if (fterr != 0) return LNV_ERR_INVALID_DATA;
-    if (ft_face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {
-        return LNV_ERR_NOT_FOUND;
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+    if (face->system_draws) {
+        res = rs_system_outline(engine, face, glyph, (FT_F26Dot6)lroundf(load_size * 64.0f), &own);
+        if (res != LNV_OK) return res;
+        outline = &own;
+    } else
+#endif
+    {
+        res = rs_acquire_ft_face(engine, face, &ft_face);
+        if (res != LNV_OK) return res;
+        fterr = FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)lroundf(load_size * 64.0f), 72u, 72u);
+        if (fterr != 0) return LNV_ERR_INVALID_DATA;
+        fterr = FT_Load_Glyph(ft_face, (FT_UInt)glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP);
+        if (fterr != 0) return LNV_ERR_INVALID_DATA;
+        if (ft_face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return LNV_ERR_NOT_FOUND;
+        outline = &ft_face->glyph->outline;
     }
 
-    rs_apply_synthesis_outline(&ft_face->glyph->outline, load_size, synthesis);
+    if (outline->n_contours > 0) rs_apply_synthesis_outline(outline, load_size, synthesis);
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.engine = engine;
@@ -536,7 +663,10 @@ LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face,
     funcs.conic_to = rs_cb_conic_to;
     funcs.cubic_to = rs_cb_cubic_to;
 
-    fterr = FT_Outline_Decompose(&ft_face->glyph->outline, &funcs, &ctx);
+    fterr = FT_Outline_Decompose(outline, &funcs, &ctx);
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+    if (outline == &own) (void)FT_Outline_Done((FT_Library)engine->ft_lib, &own);
+#endif
     if (ctx.oom) return LNV_ERR_OUT_OF_MEMORY;
     if (fterr != 0) return LNV_ERR_INVALID_DATA;
 

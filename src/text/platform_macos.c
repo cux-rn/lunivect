@@ -9,14 +9,25 @@
 #include "text_internal.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 #include <TargetConditionals.h>
 
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* A font of the system that has been handed out, for what only Core Text can draw. The blob of its file may go and come again. */
+typedef struct CtFont_ {
+    uint64_t content_hash;
+    uint32_t face_index;
+    CTFontRef font;
+} CtFont_;
+
+enum { CT_DRAWN_ = 8 };
 
 struct LnvTextPlat_ {
     const LnvAllocator *alloc;
@@ -24,7 +35,17 @@ struct LnvTextPlat_ {
     LnvTextCachedFile_ *files;
     uint32_t file_count;
     uint32_t file_cap;
+    CtFont_ *fonts;
+    uint32_t font_count;
+    uint32_t font_cap;
+    /* Owner thread only: the ones that glyphs were drawn with last, with their variations, at CT_UNITS_ points. */
+    struct {
+        uint32_t face_id;
+        CTFontRef font;
+    } drawn[CT_DRAWN_];
 };
+
+#define CT_UNITS_ 1000.0
 
 enum { CT_PATH_MAX_ = 4096 };
 
@@ -120,6 +141,35 @@ static uint32_t ct_resolve_face_index_(LnvTextBlob_ *blob, CTFontRef font)
     return 0u;
 }
 
+/* So that lnv_text_plat_glyph_path_ finds it again. Without memory the font has no glyphs that only the system can draw. */
+static void ct_remember_font_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const LnvTextBlob_ *blob, uint32_t face_index, CTFontRef font)
+{
+    uint32_t i;
+    lnv_mutex_lock(&plat->lock);
+    for (i = 0u; i < plat->font_count; ++i) {
+        if (plat->fonts[i].content_hash == blob->content_hash && plat->fonts[i].face_index == face_index) break;
+    }
+    if (i == plat->font_count && plat->font_count == plat->font_cap) {
+        const uint32_t cap = plat->font_cap == 0u ? 16u : plat->font_cap * 2u;
+        CtFont_ *more = (CtFont_ *)lnv_alloc(alloc, (size_t)cap * sizeof(CtFont_), LNV_TEXT_ALIGNOF(CtFont_));
+        if (more != NULL) {
+            if (plat->fonts != NULL) {
+                memcpy(more, plat->fonts, (size_t)plat->font_count * sizeof(CtFont_));
+                lnv_free(alloc, plat->fonts, (size_t)plat->font_cap * sizeof(CtFont_), LNV_TEXT_ALIGNOF(CtFont_));
+            }
+            plat->fonts = more;
+            plat->font_cap = cap;
+        }
+    }
+    if (i == plat->font_count && plat->font_count < plat->font_cap) {
+        plat->fonts[i].content_hash = blob->content_hash;
+        plat->fonts[i].face_index = face_index;
+        plat->fonts[i].font = (CTFontRef)CFRetain(font);
+        plat->font_count++;
+    }
+    lnv_mutex_unlock(&plat->lock);
+}
+
 /* Extract the backing font file blob, exact TTC face index, and family name from a CTFontRef. */
 static bool ct_load_font_(LnvTextPlat_ *plat, const LnvAllocator *alloc, CTFontRef font,
                           LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family, size_t family_cap)
@@ -166,7 +216,9 @@ static bool ct_load_font_(LnvTextPlat_ *plat, const LnvAllocator *alloc, CTFontR
     lnv_mutex_unlock(&plat->lock);
 
     if (blob == NULL) {
-        if (lnv_text_blob_from_file_(alloc, path_buf, &blob) != LNV_OK) {
+        /* What Apple ships is on a volume that cannot be written to. A font of the user may change while we run, so that is read. */
+        const bool of_system = strncmp(path_buf, "/System/", 8u) == 0 || TARGET_OS_IPHONE != 0;
+        if ((of_system ? lnv_text_blob_map_file_(alloc, path_buf, &blob) : lnv_text_blob_from_file_(alloc, path_buf, &blob)) != LNV_OK) {
             return false;
         }
         lnv_mutex_lock(&plat->lock);
@@ -205,6 +257,7 @@ static bool ct_load_font_(LnvTextPlat_ *plat, const LnvAllocator *alloc, CTFontR
     }
 
     *out_face_index = ct_resolve_face_index_(blob, font);
+    ct_remember_font_(plat, alloc, blob, *out_face_index, font);
     *out_blob = blob;
     return true;
 }
@@ -403,6 +456,11 @@ void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
     if (plat->files != NULL) {
         lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(LnvTextCachedFile_), LNV_TEXT_ALIGNOF(LnvTextCachedFile_));
     }
+    for (i = 0u; i < plat->font_count; ++i) CFRelease(plat->fonts[i].font);
+    if (plat->fonts != NULL) lnv_free(alloc, plat->fonts, (size_t)plat->font_cap * sizeof(CtFont_), LNV_TEXT_ALIGNOF(CtFont_));
+    for (i = 0u; i < (uint32_t)CT_DRAWN_; ++i) {
+        if (plat->drawn[i].font != NULL) CFRelease(plat->drawn[i].font);
+    }
     lnv_mutex_destroy(&plat->lock);
     lnv_free(alloc, plat, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
 }
@@ -532,6 +590,184 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
         }
     }
     return false;
+}
+
+/* ---- Glyphs that only the system can draw (KI-2260) ------------------------------------------- */
+
+/* Retained; NULL: the face did not come from here, but from a file of the application. */
+static CTFontRef ct_font_of_face_(LnvTextPlat_ *plat, const LnvFontFace *face)
+{
+    CTFontRef font = NULL;
+    uint32_t i;
+    lnv_mutex_lock(&plat->lock);
+    for (i = 0u; i < plat->font_count && font == NULL; ++i) {
+        if (plat->fonts[i].content_hash == face->blob->content_hash && plat->fonts[i].face_index == face->face_index) {
+            font = (CTFontRef)CFRetain(plat->fonts[i].font);
+        }
+    }
+    lnv_mutex_unlock(&plat->lock);
+    return font;
+}
+
+/* Every axis of `font` where `face` has it, or else at its default: what HarfBuzz has measured the glyphs with. NULL: it has none. */
+static CFDictionaryRef ct_variations_(CTFontRef font, const LnvFontFace *face)
+{
+    CFArrayRef axes = CTFontCopyVariationAxes(font);
+    CFMutableDictionaryRef values;
+    CFIndex i, n;
+    if (axes == NULL) return NULL;
+    values = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    n = values != NULL ? CFArrayGetCount(axes) : 0;
+    for (i = 0; i < n; ++i) {
+        CFDictionaryRef axis = (CFDictionaryRef)CFArrayGetValueAtIndex(axes, i);
+        CFNumberRef tag = (CFNumberRef)CFDictionaryGetValue(axis, kCTFontVariationAxisIdentifierKey);
+        CFNumberRef value = (CFNumberRef)CFDictionaryGetValue(axis, kCTFontVariationAxisDefaultValueKey);
+        int64_t id = 0;
+        uint32_t k;
+        if (tag == NULL || value == NULL || !CFNumberGetValue(tag, kCFNumberSInt64Type, &id)) continue;
+        for (k = 0u; k < face->variation_count && (int64_t)face->variations[k].tag != id; ++k) {
+        }
+        if (k < face->variation_count) {
+            const double own = (double)face->variations[k].value;
+            CFNumberRef number = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &own);
+            if (number != NULL) {
+                CFDictionarySetValue(values, tag, number);
+                CFRelease(number);
+            }
+        } else {
+            CFDictionarySetValue(values, tag, value);
+        }
+    }
+    CFRelease(axes);
+    return values;
+}
+
+/* Not retained: it is kept until another face takes its place. */
+static CTFontRef ct_drawn_font_(LnvTextPlat_ *plat, const LnvFontFace *face)
+{
+    const uint32_t slot = face->id % (uint32_t)CT_DRAWN_;
+    CTFontRef base, font;
+    CFDictionaryRef variations;
+    if (plat->drawn[slot].font != NULL && plat->drawn[slot].face_id == face->id) return plat->drawn[slot].font;
+    base = ct_font_of_face_(plat, face);
+    if (base == NULL) return NULL;
+    font = CTFontCreateCopyWithAttributes(base, (CGFloat)CT_UNITS_, NULL, NULL);
+    variations = ct_variations_(base, face);
+    if (font != NULL && variations != NULL && CFDictionaryGetCount(variations) > 0) {
+        const void *key = kCTFontVariationAttribute, *value = variations;
+        CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CTFontDescriptorRef desc = attributes != NULL ? CTFontDescriptorCreateWithAttributes(attributes) : NULL;
+        CTFontRef varied = desc != NULL ? CTFontCreateCopyWithAttributes(base, (CGFloat)CT_UNITS_, NULL, desc) : NULL;
+        if (varied != NULL) {
+            CFRelease(font);
+            font = varied;
+        }
+        if (desc != NULL) CFRelease(desc);
+        if (attributes != NULL) CFRelease(attributes);
+    }
+    if (variations != NULL) CFRelease(variations);
+    CFRelease(base);
+    if (font == NULL) return NULL;
+    if (plat->drawn[slot].font != NULL) CFRelease(plat->drawn[slot].font);
+    plat->drawn[slot].face_id = face->id;
+    plat->drawn[slot].font = font;
+    return font;
+}
+
+typedef struct CtPathUser_ {
+    LnvTextSegmentFn_ add;
+    void *user;
+} CtPathUser_;
+
+static void ct_path_element_(void *info, const CGPathElement *element)
+{
+    const CtPathUser_ *u = (const CtPathUser_ *)info;
+    LnvPathVerb verb = LNV_PATH_CLOSE;
+    uint32_t i, n = 0u;
+    float xy[6];
+    switch (element->type) {
+    case kCGPathElementMoveToPoint: verb = LNV_PATH_MOVE_TO; n = 1u; break;
+    case kCGPathElementAddLineToPoint: verb = LNV_PATH_LINE_TO; n = 1u; break;
+    case kCGPathElementAddQuadCurveToPoint: verb = LNV_PATH_QUAD_TO; n = 2u; break;
+    case kCGPathElementAddCurveToPoint: verb = LNV_PATH_CUBIC_TO; n = 3u; break;
+    case kCGPathElementCloseSubpath: break;
+    default: return;
+    }
+    for (i = 0u; i < n; ++i) {
+        xy[2u * i] = (float)((double)element->points[i].x / CT_UNITS_);
+        xy[2u * i + 1u] = (float)((double)element->points[i].y / CT_UNITS_);
+    }
+    u->add(u->user, verb, xy);
+}
+
+LnvResult lnv_text_plat_glyph_path_(LnvTextPlat_ *plat, const LnvFontFace *face, uint32_t glyph, LnvTextSegmentFn_ add, void *user)
+{
+    CTFontRef font = ct_drawn_font_(plat, face);
+    CtPathUser_ u;
+    CGPathRef path;
+    if (font == NULL || glyph > 0xFFFFu) return LNV_ERR_NOT_FOUND;
+    path = CTFontCreatePathForGlyph(font, (CGGlyph)glyph, NULL);
+    if (path == NULL) return LNV_OK;                       /* a space, says the documentation */
+    u.add = add;
+    u.user = user;
+    CGPathApply(path, &u, ct_path_element_);
+    CGPathRelease(path);
+    return LNV_OK;
+}
+
+LnvResult lnv_text_plat_glyph_picture_(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph, float size_px, LnvGlyphBitmap *out,
+                                       bool *out_had_color)
+{
+    CTFontRef base, font;
+    const CGGlyph g = (CGGlyph)glyph;
+    CGRect box;
+    LnvResult r = LNV_OK;
+    *out_had_color = false;
+    if (glyph > 0xFFFFu) return LNV_OK;
+    base = ct_font_of_face_(engine->plat, face);
+    if (base == NULL) return LNV_OK;
+    font = CTFontCreateCopyWithAttributes(base, (CGFloat)size_px, NULL, NULL);
+    CFRelease(base);
+    if (font == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    box = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &g, NULL, 1);
+    if (!CGRectIsNull(box) && !CGRectIsEmpty(box)) {
+        const double left = floor((double)CGRectGetMinX(box)), bottom = floor((double)CGRectGetMinY(box));
+        const double w = ceil((double)CGRectGetMaxX(box)) - left, h = ceil((double)CGRectGetMaxY(box)) - bottom;
+        if (!(w <= (double)LNV_TEXT_MAX_BITMAP_STRIKE_PX) || !(h <= (double)LNV_TEXT_MAX_BITMAP_STRIKE_PX)) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+        } else {
+            const size_t pw = (size_t)w, ph = (size_t)h;
+            r = lnv_text_ensure_raster_buf_(engine, pw * ph * 4u);
+            if (r == LNV_OK) {
+                CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                CGContextRef context;
+                memset(engine->raster_buf, 0, pw * ph * 4u);
+                context = CGBitmapContextCreate(engine->raster_buf, pw, ph, 8u, pw * 4u, space,
+                                                (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
+                if (context != NULL) {
+                    const CGPoint at = CGPointMake((CGFloat)-left, (CGFloat)-bottom);
+                    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+                    CTFontDrawGlyphs(font, &g, &at, 1u, context);
+                    CGContextFlush(context);
+                    CGContextRelease(context);
+                    out->width = (uint32_t)pw;
+                    out->height = (uint32_t)ph;
+                    out->left = (int32_t)left;
+                    out->top = (int32_t)(bottom + h);
+                    out->pitch = (uint32_t)pw * 4u;
+                    out->pixels = engine->raster_buf;
+                    out->format = LNV_GLYPH_BITMAP_RGBA8_PREMUL;
+                    out->flags = 0u;
+                    *out_had_color = true;
+                } else {
+                    r = LNV_ERR_OUT_OF_MEMORY;
+                }
+                CGColorSpaceRelease(space);
+            }
+        }
+    }
+    CFRelease(font);
+    return r;
 }
 
 static bool ct_is_last_resort_font_(CTFontRef font)

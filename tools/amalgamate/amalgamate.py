@@ -512,7 +512,7 @@ def generate(profile, out_root, commit):
                   "    third_party, third_party/freetype/include, third_party/harfbuzz/src, third_party/sheenbidi/Headers,\n"
                   "    third_party/libunibreak/src.\n"
                   "    Windows: also compile backends/lunivect_text_win.cpp (C++17) and link dwrite.\n"
-                  "    macOS: link -framework CoreText -framework CoreFoundation.\n"
+                  "    macOS: link -framework CoreText -framework CoreGraphics -framework CoreFoundation.\n"
                   "    Android: link dl, m (AFontMatcher/ASystemFontIterator and libicu.so loaded dynamically).\n"
                   "    Linux: define LNV_TEXT_HAS_FONTCONFIG=1 and link fontconfig (if available).\n"
                   "    GCC users must compile lunivect.c with -ffp-contract=off for deterministic COLRv1 float evaluation.\n")

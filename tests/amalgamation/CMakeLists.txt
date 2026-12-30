@@ -350,12 +350,12 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         target_link_libraries(lnv_amal_full PUBLIC
             "-framework UIKit" "-framework AVFoundation"
             "-framework Metal" "-framework QuartzCore" "-framework Foundation"
-            "-framework CoreFoundation" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
+            "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     elseif(APPLE)
         target_link_libraries(lnv_amal_full PUBLIC
             "-framework AppKit" "-framework Carbon" "-weak_framework UniformTypeIdentifiers"
             "-framework Metal" "-framework QuartzCore" "-framework Foundation"
-            "-framework CoreFoundation" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
+            "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     else()
         find_package(Threads REQUIRED)
         target_link_libraries(lnv_amal_full PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})

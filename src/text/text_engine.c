@@ -13,6 +13,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 /* ---- Common helpers -------------------------------------------------------------------------- */
 
@@ -52,7 +58,8 @@ static uint32_t read_u32_be(const uint8_t *p)
 /* ---- Refcounted font byte blobs -------------------------------------------------------------- */
 
 static LnvResult text_blob_create_common(const LnvAllocator *alloc, const uint8_t *data, size_t size,
-                                         size_t alloc_size, size_t alloc_align, bool owned, LnvTextBlob_ **out_blob)
+                                         size_t alloc_size, size_t alloc_align, bool owned, uint64_t content_hash,
+                                         LnvTextBlob_ **out_blob)
 {
     LnvTextBlob_ *b;
     hb_blob_t *hb;
@@ -78,7 +85,7 @@ static LnvResult text_blob_create_common(const LnvAllocator *alloc, const uint8_
     b->alloc_size = alloc_size;
     b->alloc_align = alloc_align;
     b->owned = owned;
-    b->content_hash = lnv_hash_bytes(data, size, 0x54455854424C4F42ull);
+    b->content_hash = content_hash != 0u ? content_hash : lnv_hash_bytes(data, size, 0x54455854424C4F42ull);
     lnv_atomic_store_u32(&b->refs, 1u, LNV_ORDER_RELAXED);
     b->hb_blob = hb;
 
@@ -88,7 +95,7 @@ static LnvResult text_blob_create_common(const LnvAllocator *alloc, const uint8_
 
 LnvResult lnv_text_blob_create_owned_(const LnvAllocator *alloc, uint8_t *data, size_t size, LnvTextBlob_ **out_blob)
 {
-    LnvResult r = text_blob_create_common(alloc, data, size, size, 16u, true, out_blob);
+    LnvResult r = text_blob_create_common(alloc, data, size, size, 16u, true, 0u, out_blob);
     if (r != LNV_OK && data != NULL && size > 0u) {
         lnv_free(alloc, data, size, 16u);
     }
@@ -98,7 +105,7 @@ LnvResult lnv_text_blob_create_owned_(const LnvAllocator *alloc, uint8_t *data, 
 LnvResult lnv_text_blob_create_borrowed_(const LnvAllocator *alloc, const void *data, size_t size,
                                          LnvTextBlob_ **out_blob)
 {
-    return text_blob_create_common(alloc, (const uint8_t *)data, size, 0u, 0u, false, out_blob);
+    return text_blob_create_common(alloc, (const uint8_t *)data, size, 0u, 0u, false, 0u, out_blob);
 }
 
 LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob)
@@ -117,12 +124,43 @@ LnvResult lnv_text_blob_from_file_(const LnvAllocator *alloc, const char *path, 
         if (buf != NULL) lnv_free(alloc, buf, 1u, 1u);
         return LNV_ERR_INVALID_DATA;
     }
-    r = text_blob_create_common(alloc, (const uint8_t *)buf, sz, sz + 1u, 1u, true, out_blob);
+    r = text_blob_create_common(alloc, (const uint8_t *)buf, sz, sz + 1u, 1u, true, 0u, out_blob);
     if (r != LNV_OK) {
         lnv_free(alloc, buf, sz + 1u, 1u);
     }
     return r;
 }
+
+#if defined(__APPLE__)
+LnvResult lnv_text_blob_map_file_(const LnvAllocator *alloc, const char *path, LnvTextBlob_ **out_blob)
+{
+    struct stat st;
+    void *data;
+    size_t head;
+    LnvResult r;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    *out_blob = NULL;
+    if (fd < 0) return LNV_ERR_IO;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        (void)close(fd);
+        return LNV_ERR_IO;
+    }
+    if ((uint64_t)st.st_size > LNV_TEXT_MAX_FONT_BYTES) {
+        (void)close(fd);
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    data = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    (void)close(fd);
+    if (data == MAP_FAILED) return LNV_ERR_IO;
+    /* The beginning of a font has a checksum of each of its tables: enough to tell one from another, without reading 200 MB of emoji. */
+    head = (size_t)st.st_size < 65536u ? (size_t)st.st_size : 65536u;
+    r = text_blob_create_common(alloc, (const uint8_t *)data, (size_t)st.st_size, 0u, 0u, true,
+                                lnv_hash_bytes(data, head, (uint64_t)st.st_size) | 1u, out_blob);
+    if (r != LNV_OK) (void)munmap(data, (size_t)st.st_size);
+    else (*out_blob)->mapped = true;
+    return r;
+}
+#endif
 
 void lnv_text_blob_retain_(LnvTextBlob_ *blob)
 {
@@ -139,6 +177,9 @@ void lnv_text_blob_release_(LnvTextBlob_ *blob)
 
     alloc = blob->alloc;
     if (blob->hb_blob != NULL) hb_blob_destroy(blob->hb_blob);
+#if defined(__APPLE__)
+    if (blob->mapped) (void)munmap((void *)(uintptr_t)blob->data, blob->size);
+#endif
     if (blob->owned && blob->data != NULL && blob->alloc_size > 0u) {
         lnv_free(alloc, (void *)(uintptr_t)blob->data, blob->alloc_size, blob->alloc_align);
     }
@@ -270,6 +311,16 @@ bool lnv_text_utf16be_to_utf8_(const uint8_t *src, uint32_t len, char *out_utf8,
     out_utf8[out_pos] = '\0';
     return all;
 }
+
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+static bool sfnt_has_table(hb_face_t *hf, hb_tag_t tag)
+{
+    hb_blob_t *const table = hb_face_reference_table(hf, tag);
+    const bool has = hb_blob_get_length(table) > 0u;
+    hb_blob_destroy(table);
+    return has;
+}
+#endif
 
 static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *override_family)
 {
@@ -427,6 +478,10 @@ static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *overr
         face->has_color = face->has_colr;
 #endif
     }
+#if defined(LNV_TEXT_NATIVE_GLYPHS_)
+    face->system_draws = sfnt_has_table(hf, HB_TAG('h', 'v', 'g', 'l')) && !sfnt_has_table(hf, HB_TAG('g', 'l', 'y', 'f')) &&
+                         !sfnt_has_table(hf, HB_TAG('C', 'F', 'F', ' ')) && !sfnt_has_table(hf, HB_TAG('C', 'F', 'F', '2'));
+#endif
 }
 
 static bool sfnt_header_looks_valid(const uint8_t *data, size_t size)

@@ -662,9 +662,16 @@ if(TARGET Lunivect::Text)
         text/test_text.c
         text/test_font_list.c
         text/test_pieces.c
+        text/test_system_glyphs.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_text_tests PRIVATE unit ${PROJECT_SOURCE_DIR}/src/text)
-    target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz)
+    target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz lnv_freetype)
+    set(_lnv_text_font "${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
+    if(ANDROID)
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_TEXT_TEST_FONT_PATH="${LNV_ANDROID_GOLDEN_FONT_PATH}")
+    else()
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_TEXT_TEST_FONT_PATH="${_lnv_text_font}")
+    endif()
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_text_tests PRIVATE LNV_HAS_IMAGE=1)
     endif()
@@ -676,6 +683,9 @@ if(TARGET Lunivect::Text)
     lnv_apply_defaults(lnv_text_tests)
     add_test(NAME text.core COMMAND lnv_text_tests text.)
     set_tests_properties(text.core PROPERTIES TIMEOUT 120 LABELS "unit")
+    if(ANDROID)
+        set_property(TEST text.core APPEND PROPERTY ENVIRONMENT "LNV_GOLDEN_FONT_PATH=${_lnv_text_font}") # adb_run.py copies it
+    endif()
     if(LNV_CONFIG_HAS_FONTCONFIG)
         # fontconfig puts the names of the language of the user first, and reads that only once in a program.
         target_compile_definitions(lnv_text_tests PRIVATE LNV_TEST_FONTCONFIG=1)
