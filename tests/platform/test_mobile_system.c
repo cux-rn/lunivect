@@ -142,7 +142,7 @@ static void test_save_name(void)
     for (i = 0; i < LNV_ARRAY_COUNT(k); ++i) {
         lnv_strbuf_clear(&b);
         LNV_CHECK_OK(lnv_mobile_save_name_(k[i].location, k[i].filters, k[i].count, &b));
-        if (strcmp(lnv_strbuf_cstr(&b), k[i].name) != 0) lnv_test_failf("%u: %s, not %s", (unsigned)i, lnv_strbuf_cstr(&b), k[i].name);
+        if (strcmp(lnv_strbuf_cstr(&b), k[i].name) != 0) lnv_test_failf(__FILE__, __LINE__, "%u: %s, not %s", (unsigned)i, lnv_strbuf_cstr(&b), k[i].name);
     }
     LNV_CHECK(lnv_mobile_ending_(&rest, &e) && lnv_str_eq(e, lnv_str_from_cstr("png")));
     LNV_CHECK(lnv_mobile_ending_(&rest, &e) && lnv_str_eq(e, lnv_str_from_cstr("jpg")));

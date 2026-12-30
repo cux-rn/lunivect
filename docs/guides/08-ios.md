@@ -1,6 +1,6 @@
 # 8. iOS 和 iPadOS
 
-> 状态：`in progress`（`T7-IOS-01`）。能编译、能显示、能触摸、能打字；剪贴板、文件选择、触感反馈、锁定方向、读屏还没有做，对应的函数返回 `LNV_ERR_UNSUPPORTED`。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
+> 状态：`in progress`（`T7-IOS-01`）。能编译、能显示、能触摸、能打字，剪贴板、文件、方向、震动、系统设置都有；读屏还没有做。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
 
 最低 iOS 15.0，只有 arm64，图形用 Metal，要 A11 或更新的处理器（iPhone 8 起；iPhone 6s 和 7 装得上 iOS 15，但建 App 时返回 `LNV_ERR_UNSUPPORTED`）。完整的例子是 [`examples/device-test/`](../../examples/device-test/)：一个能装到手机上的检查程序，它的 `Info.plist` 可以直接拿来改。
 
@@ -103,3 +103,98 @@ python3 tools/ios/package_app.py --binary build/ios-arm64-release/examples/devic
 ## 8.6 省电
 
 什么都没变时，屏幕的回调会停掉，一帧都不画；有触摸、动画、定时器或别的线程叫醒时再开。所以不要把窗口设成 `LNV_FRAME_CONTINUOUS`，除非真的每一帧都不同。120 Hz 的设备在低电量模式下最多 60 帧，发热时系统也会降下来。
+
+## 8.7 剪贴板
+
+函数和桌面一样（[3.10](03-ui-and-themes.md)），文字框里的剪切、复制、粘贴不用管。只有一件事不同：**程序读别的应用复制的内容时，iOS 会问用户“允许粘贴吗”**。所以：
+
+- 只在用户按了“粘贴”以后才读。不要在启动、回到前台时顺手看一眼剪贴板里有什么。
+- 只想知道“粘贴”该不该亮，用 `lnv_platform_clipboard_has_format`、`lnv_platform_clipboard_list_formats`：它们只看类型，不会问。
+- 自己做粘贴按钮时用 `lnv_platform_clipboard_read_async`。用户在想要不要允许的时候，界面照样动；用 `lnv_platform_clipboard_get_text` 会停在那里等。用户不允许时，回答是 `LNV_ERR_NOT_FOUND`，和里面没有内容一样：iOS 不说是哪一种。
+
+## 8.8 让用户选文件
+
+iOS 的程序只能打开用户亲手选的文件，而且不是用路径打开。`lnv_platform_file_*` 在每个系统上都能用，所以只写一份：
+
+```c
+#include "lunivect/platform.h"
+
+typedef enum Ask { ASK_OPEN = 1, ASK_SAVE } Ask;
+
+static LnvResult ask_for_file(LnvPlatform *platform, LnvPlatformWindow *window, bool save)
+{
+    static const LnvFileDialogFilter kinds[] = {{"文字", "txt;md"}};
+    LnvFileDialogDesc d = lnv_file_dialog_desc_default();
+    d.kind = save ? LNV_FILE_DIALOG_SAVE : LNV_FILE_DIALOG_OPEN;
+    d.parent = window;
+    d.filters = kinds;
+    d.filter_count = 1u;
+    d.default_location = save ? "笔记.txt" : NULL;
+    d.request_id = (uint64_t)(save ? ASK_SAVE : ASK_OPEN);
+    return lnv_platform_show_file_dialog(platform, &d); /* 马上返回；用户选好了，来 LNV_EVENT_FILE_DIALOG */
+}
+
+static LnvResult read_chosen(LnvPlatform *platform, const char *uri, LnvStrBuf *out)
+{
+    char part[4096];
+    size_t got = 0u;
+    LnvPlatformFile *file = NULL;
+    LnvResult r = lnv_platform_file_open_uri(platform, uri, LNV_PLATFORM_FILE_READ, &file);
+    if (r != LNV_OK) return r; /* LNV_ERR_BUSY：还在 iCloud 上，已经开始下载，过一会儿再打开 */
+    while ((r = lnv_platform_file_read(file, part, sizeof(part), &got)) == LNV_OK && got > 0u) {
+        const LnvStr piece = {part, got};
+        r = lnv_strbuf_append(out, piece);
+        if (r != LNV_OK) break;
+    }
+    (void)lnv_platform_file_close(file);
+    return r;
+}
+
+static LnvResult write_chosen(LnvPlatform *platform, const char *uri, const void *data, size_t size)
+{
+    LnvPlatformFile *file = NULL;
+    LnvResult closed, r = lnv_platform_file_open_uri(platform, uri, LNV_PLATFORM_FILE_WRITE | LNV_PLATFORM_FILE_TRUNCATE, &file);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_file_write(file, data, size, NULL);
+    closed = lnv_platform_file_close(file); /* 存没存上，看这一句 */
+    return r != LNV_OK ? r : closed;
+}
+
+static void on_file_dialog(LnvPlatform *platform, const LnvEvent *event, LnvStrBuf *text)
+{
+    const LnvFileDialogEventData *d = &event->u.dialog;
+    if (d->result != LNV_OK || d->path_count == 0u) return; /* 没有成功，或者用户取消了 */
+    if (d->request_id == (uint64_t)ASK_OPEN) (void)read_chosen(platform, d->paths[0], text);
+    if (d->request_id == (uint64_t)ASK_SAVE) (void)write_chosen(platform, d->paths[0], text->data, text->len);
+}
+```
+
+- **`paths` 里的不是路径**：事件带着 `LNV_FILE_DIALOG_FLAG_OPAQUE_URI`，不能拆、不能拼，也不能给 `fopen`。显示给人看的名字用 `lnv_platform_file_display_name` 取。
+- **下次启动还要打开**（“最近的文件”）：存 `lnv_platform_file_persist_uri` 给的那段文字，不要存 `paths`。文件改了名、换了文件夹也找得到。
+- **关闭时才真的写进用户的文件**，一次写完。中间出错、磁盘满了（`LNV_ERR_NO_SPACE`），旧的文件原样还在。
+- **iCloud 上还没下载的**：在界面线程打开返回 `LNV_ERR_BUSY` 并开始下载；在自己的线程里打开会等到下载完。
+- 同时只能有一个对话框，第二个返回 `LNV_ERR_BUSY`；选文件夹返回 `LNV_ERR_UNSUPPORTED`。
+- Android 上还没有：`lnv_platform_show_file_dialog` 返回 `LNV_ERR_UNSUPPORTED`，别的程序给的 `content:` 地址也打不开。
+
+## 8.9 方向、全屏、震动、不许熄屏
+
+```c
+LnvPlatformWindow *window = lnv_window_platform((LnvWindow *)my_window_ctx);
+LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
+(void)lnv_platform_window_set_preferred_orientation(window, LNV_ORIENTATION_LANDSCAPE); /* 看视频时横过来 */
+(void)lnv_platform_window_set_fullscreen(window, true);                                 /* 藏起时间和底部的横条 */
+(void)lnv_platform_set_keep_awake(platform, LNV_KEEP_AWAKE_DISPLAY);                    /* 放的时候不熄屏 */
+(void)lnv_platform_window_trigger_haptic(window, LNV_HAPTIC_SELECTION);                 /* 轻轻一下 */
+```
+
+看完要自己改回来：`LNV_ORIENTATION_UNSPECIFIED`、`false`、`LNV_KEEP_AWAKE_OFF`。
+
+- 方向只能是 `Info.plist` 里写了的；没写的返回 `LNV_ERR_UNSUPPORTED`。iPad 分屏时系统可以不照办。
+- `LNV_ORIENTATION_LANDSCAPE` 是两个横向里的任何一个，手机已经横着就不翻。
+- iPad 没有震动，返回 `LNV_ERR_UNSUPPORTED`，不用理它。用户在系统里关掉震动时返回 `LNV_OK`，只是不震。
+- 不许熄屏只在前台有效。`LNV_KEEP_AWAKE_SYSTEM` 返回 `LNV_ERR_UNSUPPORTED`：到了后台还要跑，只有放声音（8.11）。
+- `lnv_platform_open_url` 只认 `http`、`https`、`mailto`。
+
+## 8.10 跟着系统设置
+
+深浅、减少动画、提高对比度、减少透明、语言、文字方向都由 `Lunivect::App` 跟着变，和桌面一样。手机上多一样**文字大小**：用户在“设置”里调了，界面里的字整体放大或缩小，控件跟着变高，不用写代码。要自己定，在 `LnvAppDesc.prefs_flags` 里加 `LNV_APP_PREFS_NO_AUTO_FONT_SCALE`，再用 `lnv_ui_set_font_scale`（[第 3 章](03-ui-and-themes.md)）。写死了高度的地方，字放大以后会被切掉：高度交给内容，或者用 `minHeight`。

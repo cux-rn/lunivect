@@ -598,7 +598,7 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 - **`provide` 失败**时对方什么也得不到，剪贴板不变，下次还会来问。
 - **退出后内容还在**：`lnv_platform_destroy` 会先把没有生成的都生成好。用别的办法结束进程之前，先调用 `lnv_platform_clipboard_flush`。
 - **真的等到粘贴才生成，目前只有 Windows。** 其他系统上 `lnv_platform_clipboard_set_offer` 当场全部生成，用法一样。Android 上还没有剪贴板，返回 `LNV_ERR_UNSUPPORTED`。
-- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢时照常出帧。这一点目前也只有 Windows，其他系统在回答你的那次取事件里读，可能要等。
+- **`lnv_platform_clipboard_read_async` 不卡界面**：对方生成得慢、iOS 正在问用户“允许粘贴吗”时照常出帧。目前是 Windows 和 iOS 这样，其他系统在回答你的那次取事件里读，可能要等。
 - Windows 上 `text/html`、`text/uri-list` 会和系统的 `HTML Format`、文件列表互相转换，所以能和浏览器、Office、资源管理器互相复制粘贴。
 
 ## 3.10 触摸和手势
@@ -673,6 +673,20 @@ static void on_photo_pinch(LnvUi *ui, LnvUiEvent *event, void *user) /* onPinch 
 - **`enterKey`**：回车键上写什么。`next` 去下一个控件，`done` 收起键盘，`search`、`send`、`go` 只发 `onSubmit`。`onSubmit` 总是先发；在里面设 `event->handled = true`，就不再去下一个或收起。
 - **`autocorrect = false`**：不更正单词，句首不变大写，引号不变弯。用户名、代码、编号这类框要写。`password` 的框总是没有，系统也只看到星号。
 - 硬件键盘在所有系统上一样：方向键、Tab、Command 或 Control 的快捷键都是 `onKeyDown`；正在选字时按键归输入法。
+
+### 跟着系统的文字大小
+
+手机的“设置”里能调文字大小。`Lunivect::App` 会读它，把界面里所有的字一起放大或缩小（iOS 和 Android；桌面系统没有这个设置），应用不用写代码。要在自己的设置页里给一个选项，就关掉自动的，自己定：
+
+```c
+LnvAppDesc ad = lnv_app_desc_default();
+LnvUi *ui = lnv_window_ui((LnvWindow *)my_window_ctx);
+ad.prefs_flags |= LNV_APP_PREFS_NO_AUTO_FONT_SCALE; /* 建应用之前 */
+(void)lnv_ui_set_font_scale(ui, 1.25f);             /* 所有的 fontSize 乘 1.25；0.5 到 3 */
+```
+
+- 倍率乘在用到 `fontSize` 的地方，属性本身不变：读回来仍是你写的数。
+- **高度交给内容。** 写死的 `height` 不跟着变，字放大以后会被切掉；要一个最小的高度用 `minHeight`，长的内容放进 `ScrollView`。
 
 ### 自己处理手指
 

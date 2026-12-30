@@ -233,7 +233,7 @@ LnvResult lnv_ios_clipboard_set_text(LnvPlatform *p, const char *utf8)
 {
     LnvClipboardItem item;
     item.mime_type = "text/plain";
-    item.data = utf8;
+    item.data = (const uint8_t *)utf8;
     item.size = strlen(utf8);
     return lnv_ios_clipboard_set_data(p, &item, 1u);
 }
