@@ -3,6 +3,10 @@
  * whose dialogs do not give paths opens them itself; the rest is here.
  * SPDX-License-Identifier: MIT
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1 /* O_CLOEXEC */
+#endif
+
 #include "../core/os_path.h"
 #include "platform_internal.h"
 

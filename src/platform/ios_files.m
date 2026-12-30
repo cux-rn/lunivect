@@ -266,8 +266,9 @@ static LnvResult lnv_iosf_replace_(void *user)
             : [files moveItemAtURL:fresh toURL:put->to error:&error];
         if (!done) {
             r = lnv_iosf_error_(error);
-            /* It can stop when the old file has already been moved out of the way: that is all there is of it. */
-            astray = [error.userInfo objectForKey:NSFileOriginalItemLocationKey];
+            /* It can stop when the old file has already been moved out of the way: that is all there is of it. The documentation of
+             * NSFileManager names the key, the headers have no constant for it. */
+            astray = [error.userInfo objectForKey:@"NSFileOriginalItemLocationKey"];
             if (astray != nil && lstat(put->to.fileSystemRepresentation, &st) != 0) (void)[files moveItemAtURL:astray toURL:put->to error:NULL];
         }
     }
