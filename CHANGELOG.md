@@ -9,7 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
-- iOS (`T7-IOS-01`, RFC-0025, experimental; runs in the simulator, not tried on a device):
+- iOS (`T7-IOS-01`, RFC-0025, experimental; tried in the simulator and on an iPad Pro with M4, not on an iPhone):
   - Added `lnv_ios_main` in `lunivect/platform_ios.h`, and the backend behind it: a window with a `CAMetalLayer`, touches with all the points that the display has skipped, safe area, rotation, split view, back and foreground, memory warnings. Nothing is drawn while nothing changes. `docs/guides/08-ios.md` shows a whole program.
   - Typing: the soft keyboard with every input method (pinyin, kana, Korean, dictation, emoji), the space bar as a trackpad, hardware keys with repeat, and what the keyboard covers, in step with its animation. Trackpad, mouse and Pencil on an iPad: hover, scroll, pinch, right button, pressure.
   - The clipboard with text, HTML and pictures: the system asks the user before anything is read, so nothing is read before the user pastes. Files that the user chooses, also in iCloud. Haptics, which way round, full screen, staying awake, web and mail addresses, languages, and the settings for dark, less motion, more contrast, less transparency and the size of text.
@@ -30,6 +30,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Fixed: a screen reader found each entry of an open `ComboBox` twice, and one of the two without a place on the screen (KI-2267).
   - Added `LNV_UI_STR_MOVE_UP`, `_MOVE_DOWN`, `_EXPAND` and `_COLLAPSE` to the texts that an application can translate.
 - Wide colours and HDR on macOS and iOS (RFC-0055): `lnv_window_color_auto`, `_wide` and `_hdr` work with Metal too, with Display P3 and, on macOS 10.15 and iOS 16 or later, with light above white. `lnv_platform_window_display_color` tells the headroom of the screen, which the system moves by itself.
+- A package for iOS programs, `tools/ios/make_package.py` (RFC-0025 §10.2): nine XCFrameworks for devices and simulators, as a Swift package for C and Swift, with modules and the privacy manifests that Apple asks for. Parts that a program does not add, and functions that it does not use, are not in it. The guide is `docs/guides/09-ios-app.md`, two programs are in `examples/ios-app`. Nothing is published yet.
 - Fixed: with Metal every colour was stronger than it should be on a screen with more colours than sRGB, because the layer did not say that its colours are sRGB (KI-2274).
 - Fixed: with Metal a display of 120 Hz got 60 frames a second, and each of them later than it had to be. `lnv_gpu_swapchain_wait` waits there for the display, too, and `LnvGpuCaps::present_wait` says so (KI-2271).
 - Fixed: a font name that begins with a dot, like the one that `lnv_font_face_family` gives for `system-ui` on macOS and iOS, was Times New Roman when it was asked for again. Now it is the system's font.

@@ -15,6 +15,7 @@
 | 6 | [嵌入既有 D3D11 / Vulkan / Metal 引擎](06-embedding.md) | 导入宿主 GPU 设备与纹理、`LnvUiHostServices`、帧内录制与设备丢失恢复、稳态零分配约定 | [`examples/embed-d3d11/`](../../examples/embed-d3d11/) · [`examples/embed-vulkan/`](../../examples/embed-vulkan/) · [`examples/embed-ui/`](../../examples/embed-ui/) |
 | 7 | [怎么自己做控件](07-custom-widgets.md) | 从 60 行的最小控件到十六进制查看器、终端这类专业控件：属性、写字、主题令牌、输入、任意大的内容、读屏、`.lnvl`、测试 | [`examples/custom-widget/`](../../examples/custom-widget/) · [`examples/widget-test-host/`](../../examples/widget-test-host/) |
 | 8 | [iOS 和 iPadOS](08-ios.md) | 入口 `lnv_ios_main`、前后台、安全区、`Info.plist`、编译和打包、没有 Mac 时怎么办 | [`examples/device-test/`](../../examples/device-test/) |
+| 9 | [从零开始做一个 iOS 程序](09-ios-app.md) | 空的 Xcode 工程到装上手机：安装包、C 和 Swift 各一份、签名、分成几个部分、体积、后台播放、隐私清单、发布自己的包 | [`examples/ios-app/`](../../examples/ios-app/) |
 
 ## 延伸阅读
 

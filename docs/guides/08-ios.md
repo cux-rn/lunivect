@@ -94,7 +94,7 @@ python3 tools/ios/package_app.py --binary build/ios-arm64-release/examples/devic
     --plist examples/device-test/Info.plist --out dist --ipa lunivect-device-test.ipa
 ```
 
-- 库都是静态的，编进你自己的程序里。用 Xcode 工程的，把 `Lunivect::App` 的静态库加进去，再链接 `UIKit`、`QuartzCore`、`Metal`、`CoreText`、`CoreGraphics`、`Foundation`、`AVFoundation`。
+- 库都是静态的，编进你自己的程序里。用 Xcode 工程的，加 Lunivect 的 Swift 包，见[第 9 章](09-ios-app.md)。
 - `package_app.py` 做出 `.app` 和 `.ipa`，并检查平台、架构、链接的库、包里的文件和 `Info.plist`。签名是临时的（没有证书）：装到真机前要用你自己的证书重新签名，这一步不在这个仓库里。
 - 编译时要在本机运行的工具（`layoutc`、`svgc`）由 CMake 先给这台 Mac 编一份，不用管。
 - 模拟器里的测试：先 `python3 tools/ios/simulators.py boot iphone`，再 `ctest --preset ios-sim-arm64-debug`。

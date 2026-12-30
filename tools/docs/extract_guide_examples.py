@@ -14,9 +14,10 @@ import sys
 import textwrap
 
 FENCE_C_RE = re.compile(r"^[ \t]*```c[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
-# A snippet that begins with a function (or a type for it) defines handlers: it stays at file scope, and later snippets can use
-# them.
+# A snippet with a function (or a type for it) defines handlers: it stays at file scope, and later snippets can use them.
 FILE_SCOPE_RE = re.compile(r"^static\s[^;=]*?\b(\w+)\([^;]*?\)[^;]*\n\{", re.MULTILINE)
+# Some snippets are whole programs. There can be one `main` in a file: each gets a name of its own.
+MAIN_RE = re.compile(r"^int main\((.*?)\)$", re.MULTILINE)
 INCLUDE_LINE_RE = re.compile(r'^\s*#\s*include\s+[<"][^>"]+[>"]\s*$')
 
 PREAMBLE = """\
@@ -135,7 +136,7 @@ def extract_guide_snippets(guides_dir):
 
 
 def stays_at_file_scope(body):
-    return FILE_SCOPE_RE.match(body) is not None or body.startswith("typedef ")
+    return FILE_SCOPE_RE.search(body) is not None or body.startswith("typedef ")
 
 
 def build_tu(snippets, is_cpp):
@@ -152,6 +153,7 @@ def build_tu(snippets, is_cpp):
     for i, (name, idx, _, body) in enumerate(snippets):
         if stays_at_file_scope(body):
             handlers.extend(FILE_SCOPE_RE.findall(body))
+            body = MAIN_RE.sub(lambda m, n=i: f"int lnv_guide_main_{n}({m.group(1)});\nint lnv_guide_main_{n}({m.group(1)})", body)
             out += [f"/* Source: docs/guides/{name} snippet #{idx} */", body, ""]
             continue
         has_try = "TRY(" in body
