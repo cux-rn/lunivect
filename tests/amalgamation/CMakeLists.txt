@@ -135,6 +135,9 @@ foreach(suite base alloc memory containers text math thread time date fs context
     add_test(NAME amal.core.${suite} COMMAND lnv_amal_unit_tests ${suite}.)
     set_tests_properties(amal.core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
 endforeach()
+if(IOS)   # a simulator on a busy machine in the cloud: 103 s and 122 s
+    set_tests_properties(amal.core.files_ops PROPERTIES TIMEOUT 400)
+endif()
 
 add_executable(lnv_amal_gpu_tests
     ${_amal_tests}/gpu/gpu_main.c ${_amal_tests}/gpu/test_backend.c ${_amal_tests}/gpu/test_gpu.c

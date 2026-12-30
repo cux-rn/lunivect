@@ -171,7 +171,7 @@ static bool sys_open(Sys *s)
     cd.allocator = &s->t.iface;
     LNV_CHECK_OK(lnv_context_create(&cd, &s->ctx));
     LNV_CHECK_OK(lnv_text_engine_create(s->ctx, NULL, &s->eng));
-    LNV_CHECK_OK(lnv_text_blob_from_file_(s->eng->alloc, LNV_TEXT_TEST_FONT_PATH, &blob));
+    LNV_CHECK_OK(lnv_text_blob_from_file_(s->eng->alloc, LNV_GOLDEN_FONT_PATH, &blob));
     if (blob == NULL) return false;
     LNV_CHECK_OK(lnv_text_face_create_(s->eng, blob, 0u, NULL, NULL, 0u, false, &s->own));
     LNV_CHECK_OK(lnv_text_face_create_(s->eng, blob, 0u, NULL, NULL, 0u, false, &s->face));

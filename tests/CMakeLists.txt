@@ -69,6 +69,9 @@ foreach(suite base alloc memory containers text math thread time date fs pak con
     add_test(NAME core.${suite} COMMAND lnv_unit_tests ${suite}.)
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
+if(IOS)   # a simulator on a busy machine in the cloud: 103 s and 122 s
+    set_tests_properties(core.files_ops PROPERTIES TIMEOUT 400)
+endif()
 
 # Number formatting while the process exits under a running thread (its own process: it calls exit()).
 add_executable(lnv_numfmt_exit_test unit/numfmt_exit_main.c)
@@ -668,9 +671,9 @@ if(TARGET Lunivect::Text)
     target_link_libraries(lnv_text_tests PRIVATE Lunivect::Text lnv_harfbuzz lnv_freetype)
     set(_lnv_text_font "${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
     if(ANDROID)
-        target_compile_definitions(lnv_text_tests PRIVATE LNV_TEXT_TEST_FONT_PATH="${LNV_ANDROID_GOLDEN_FONT_PATH}")
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_GOLDEN_FONT_PATH="${LNV_ANDROID_GOLDEN_FONT_PATH}")
     else()
-        target_compile_definitions(lnv_text_tests PRIVATE LNV_TEXT_TEST_FONT_PATH="${_lnv_text_font}")
+        target_compile_definitions(lnv_text_tests PRIVATE LNV_GOLDEN_FONT_PATH="${_lnv_text_font}")
     endif()
     if(TARGET Lunivect::Image)
         target_compile_definitions(lnv_text_tests PRIVATE LNV_HAS_IMAGE=1)

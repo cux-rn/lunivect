@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 static void t_clear(LnvGpuBackend backend)
 {
@@ -1535,6 +1538,30 @@ static void t_compute_and_indirect(LnvGpuBackend backend)
     }
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_COMPUTE) != 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_BUFFERS) != 0u);
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+    /* No room for storage textures there (an Apple2 GPU): said so, refused when the shader is made, and the shaders without
+     * them work. The rest of this test needs them. */
+    {
+        LnvGpuShaderDesc sd;
+        LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) == 0u);
+        LNV_CHECK(caps.max_storage_textures_per_stage == 0u);
+        LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA8_UNORM) & LNV_GPU_FORMAT_FEATURE_STORAGE) == 0u);
+        LNV_REQUIRE(lnv_shader_basic_cs_fill(caps.shader_format, &sd));
+        LNV_CHECK_EQ_INT(lnv_gpu_shader_create(f.dev, &sd, &cs_fill), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(cs_fill.id == 0);
+        cs_ind = render_shader(f.dev, lnv_shader_basic_cs_write_indirect);
+        LNV_REQUIRE(cs_ind.id != 0);
+        cpd = lnv_gpu_compute_pipeline_desc_default();
+        cpd.compute_shader = cs_ind;
+        LNV_CHECK_OK(lnv_gpu_compute_pipeline_create(f.dev, &cpd, &cpipe_ind));
+        printf("  SKIP the rest of gpu.%s.compute_and_indirect: the simulator has no storage textures\n",
+               lnv_gpu_backend_name(backend));
+        lnv_gpu_compute_pipeline_destroy(f.dev, cpipe_ind);
+        lnv_gpu_shader_destroy(f.dev, cs_ind);
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
+#endif
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) != 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_INDIRECT_DRAW) != 0u);
     LNV_CHECK((caps.features & LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS) != 0u);

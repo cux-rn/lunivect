@@ -683,10 +683,11 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
                   LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
                   LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP |
                   LNV_GPU_FEATURE_COMPUTE | LNV_GPU_FEATURE_STORAGE_BUFFERS |
-                  LNV_GPU_FEATURE_STORAGE_TEXTURES | LNV_GPU_FEATURE_INDIRECT_DRAW |
-                  LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
+                  LNV_GPU_FEATURE_INDIRECT_DRAW | LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
 #if !(defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR)
-    c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY;
+    /* The simulator is an Apple2 GPU: 31 textures for a function, and storage textures begin at LNV_MTL_STORAGE_TEX_BASE.
+     * Every GPU that the backend takes (Apple4, Mac2) has at least 96. */
+    c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_STORAGE_TEXTURES;
 #endif
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
@@ -897,7 +898,7 @@ static LnvGpuFormatFeatures lnv_mtl_format_features(void *self, LnvGpuFormat for
         bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
         if (!lnv_gpu_format_is_integer_(format)) bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
     }
-    if (!info->srgb) {
+    if (!info->srgb && (d->caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) != 0u) {
         bits |= LNV_GPU_FORMAT_FEATURE_STORAGE;
     }
     return bits;
