@@ -103,6 +103,9 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - **设备上的打字**：`python tools/android/ime_probe.py`（先 `gradle -p examples/android-hello assembleDebug`）。
   - 例子程序通过系统交给输入法的同一个 `InputConnection` 打字：组合、上屏、改词、表情、删除键、密码、长度上限、应用中途改写、打字时换文本框、长文字、随机编辑，每一步都比对控件和输入法手里的文字和选区。大约两分钟。
   - 改了 `backend_android.c`、`mobile_text.c` 或文本控件里和软键盘有关的部分，就要跑一次。CI 没有设备，跑不了；屏幕要亮着、没有锁。
+- **设备上量帧时间**：
+  - 画到纹理：`python tools/android/adb_run.py <构建目录>/benchmarks/bench-frame-parts --scene all --seconds 8 --hz 120`，屏幕锁着也能跑；
+  - 真窗口：`benchmarks/android`（先 `gradle -p benchmarks/android assembleRelease`，包名 `org.lunivect.framebench`），用法写在 `BenchActivity.java` 开头，结果在日志的 `LunivectBench` 里。屏幕要亮着、没有锁；有的系统装的时候要在屏幕上点同意。用完 `adb uninstall org.lunivect.framebench`。
 - **限制**：
   - 设备上不开验证层（Android 版验证层没有推到设备上）；
   - 只有 arm64-v8a 一种构建。x86_64 模拟器（如 MuMu）要通过 arm64 转译运行：转译后互斥锁不互斥，也没有 Vulkan 设备，结果只作参考（KI-023），验收以真机为准。
@@ -110,14 +113,14 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 
 ### 1.6 iOS（T7-IOS-01）
 
-- **预设**：`ios-arm64-release`（真机）、`ios-sim-arm64-debug`（Apple 芯片的 Mac 上的模拟器）。Ninja、静态库、最低 iOS 15.0。只能在 macOS 上配置，需要 Xcode。
+- **预设**：`ios-arm64-release`（真机）、`ios-sim-arm64-debug`（Apple 芯片的 Mac 上的模拟器）；做给应用用的包时是 `ios-package-device`、`ios-package-sim-arm64`、`ios-package-sim-x86_64`（`tools/ios/make_package.py`，指南 `docs/guides/09-ios-app.md`）。Ninja、静态库、最低 iOS 15.0。只能在 macOS 上配置，需要 Xcode。
 - **给本机用的工具**：`svgc`、`layoutc` 这些编译期工具要在编译的机器上运行。交叉编译时由 `cmake/LunivectHostTools.cmake` 另配置一棵本机的树来编它们（`LNV_HOST_TOOLS`，默认开），Android 和 iOS 用同一种办法；已经有现成的可以用 `LNV_SVGC`、`LNV_LAYOUTC` 指过去。
 - **测试**：`ctest --preset ios-sim-arm64-debug`。CTest 通过 `CMAKE_CROSSCOMPILING_EMULATOR` 调用 `tools/ios/sim_run.py`，它用 `xcrun simctl spawn` 在开着的模拟器里运行程序，返回退出码。先开模拟器：`python3 tools/ios/simulators.py boot iphone`，把它打印的 `LNV_IOS_SIMULATOR=…` 放进环境变量。
   - `simctl spawn` 的进程没有 UIKit 的窗口，所以真窗口由 `examples/device-test --self-test` 检查：`tools/ios/device_test.py` 装上它、逐页截图、切到别的 App 再回来。
   - Metal 参考图在模拟器上只在每周那次跑一遍，只作记录：参考图是在 Mac 上画的。
 - **真机上由电脑启动自检**：给程序参数 `--self-test`；给不了参数时，先在它的 Documents 里放一个叫 `self-test` 的文件（内容不论），再打开它，文件会被删掉，只算一次。它自己走完九页就退出，不等任何人，一直不熄屏；手机要先解锁。结果在 Documents 的 `lunivect-test.txt`，最后一行是“自检结束：N 处不对”；两分钟没有动静会写停在第几步。模拟器里用 `tools/ios/device_test.py --alone` 走同一条路。
 - **安装包**：`tools/ios/package_app.py` 从编好的程序和 `Info.plist` 做出 `.app` 和 `.ipa`，并检查平台、架构、链接的库、文件清单、大小。**不用证书**，只有 `codesign --sign -` 的临时签名；装到真机之前要自己重新签名。
-- **CI**：`.github/workflows/ios.yml`，每周一次加手动，不在 PR 的检查里，理由同 `macos.yml`。三个作业同时跑：`device` 出安装包，`pages` 走一遍检查程序并截图，`tests` 跑测试；手动启动时 `-f what=device`（或 `pages`、`tests`）只跑一个。GitHub 的 Mac 等 15 分钟没有就取消，最后的 “What became of each” 会写明是“没有机器”还是“没过”。
+- **CI**：`.github/workflows/ios.yml`，每周一次加手动，不在 PR 的检查里，理由同 `macos.yml`。四个作业同时跑：`device` 出检查程序的安装包，`pages` 走一遍检查程序并截图，`tests` 跑测试，`package` 做出给应用用的包（XCFramework、Swift 包）并用它编两个小程序；手动启动时 `-f what=device`（或 `pages`、`tests`、`package`）只跑一个。GitHub 的 Mac 等 15 分钟没有就取消，最后的 “What became of each” 会写明是“没有机器”还是“没过”。
 
 ## 2. 测试体系
 
