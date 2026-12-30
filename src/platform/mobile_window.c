@@ -330,9 +330,9 @@ void lnv_mobile_pointer_(LnvPlatform *p, LnvMobileShell_ *s, const LnvMobilePoin
     ev.u.pointer.mods = at->mods;
     if (at->type == LNV_EVENT_POINTER_DOWN || at->type == LNV_EVENT_POINTER_UP) {
         ev.u.pointer.button = button;
-        ev.u.pointer.clicks = 1u;
+        ev.u.pointer.clicks = at->clicks != 0u ? at->clicks : 1u;
     }
-    if (at->type == LNV_EVENT_POINTER_DOWN || at->type == LNV_EVENT_POINTER_MOVE) ev.u.pointer.buttons = LNV_BUTTON_MASK(button);
+    if (at->type == LNV_EVENT_POINTER_DOWN || (at->type == LNV_EVENT_POINTER_MOVE && !at->in_air)) ev.u.pointer.buttons = LNV_BUTTON_MASK(button);
     (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
 }
 
@@ -386,10 +386,11 @@ void lnv_mobile_move_(LnvPlatform *p, LnvMobileShell_ *s, LnvMobileMoves_ *m, co
 
 LnvMobilePlan_ lnv_mobile_plan_(LnvMobileLink_ *l, int64_t now_ns, int64_t next_ns)
 {
+    const int64_t soon = l->period_ns * 3 / 2 > LNV_MOBILE_SOON_NS_ ? l->period_ns * 3 / 2 : LNV_MOBILE_SOON_NS_;
     LnvMobilePlan_ plan;
     plan.run = true;
     plan.wake_ns = INT64_MAX;
-    if (next_ns <= now_ns || next_ns - now_ns <= LNV_MOBILE_SOON_NS_) {
+    if (next_ns <= now_ns || next_ns - now_ns <= soon) {
         l->idle_since_ns = 0;
         return plan;
     }

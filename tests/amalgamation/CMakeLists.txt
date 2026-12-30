@@ -299,7 +299,8 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         endif()
     endif()
     if(IOS)
-        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_ios.m")
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_ios.m"
+            "${_amal_full}/backends/lunivect_platform_ios_keyboard.m" "${_amal_full}/backends/lunivect_platform_ios_pointer.m")
     endif()
     if(WIN32)
         list(APPEND _amal_full_backends

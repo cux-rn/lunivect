@@ -123,6 +123,31 @@ bool lnv_mobile_text_take_(LnvMobileText_ *t, const LnvTextInputConfig *cfg)
     return true;
 }
 
+LnvMobileNews_ lnv_mobile_text_news_(const LnvMobileText_ *t, const LnvTextInputConfig *cfg)
+{
+    const char *text = cfg->mirror_utf8 != NULL ? cfg->mirror_utf8 : "";
+    const uint32_t len = cfg->mirror_utf8 != NULL ? cfg->mirror_len : 0u;
+    if (t->open && cfg->revision == t->revision && cfg->mirror_utf8 == NULL) return LNV_MOBILE_NEWS_NONE_;
+    if (len != t->len || (len != 0u && memcmp(text, t->text, len) != 0) || (t->comp_start >= 0 && cfg->composing_start < 0)) {
+        return LNV_MOBILE_NEWS_TEXT_;
+    }
+    return cfg->selection_start != t->sel_start || cfg->selection_end != t->sel_end ? LNV_MOBILE_NEWS_SELECTION_ : LNV_MOBILE_NEWS_NONE_;
+}
+
+void lnv_mobile_text_hide_(LnvMobileText_ *t)
+{
+    if (!t->secret) return;
+    t->sel_start = mt_characters_(t->text, t->sel_start);
+    t->sel_end = mt_characters_(t->text, t->sel_end);
+    if (t->comp_start >= 0) {
+        t->comp_start = (int32_t)mt_characters_(t->text, (size_t)t->comp_start);
+        t->comp_end = (int32_t)mt_characters_(t->text, (size_t)t->comp_end);
+    }
+    t->len = mt_characters_(t->text, t->len);
+    memset(t->text, '*', t->len);
+    memset(t->text + t->len, 0, sizeof(t->text) - t->len);      /* what it was is nowhere any more */
+}
+
 void lnv_mobile_text_close_(LnvMobileText_ *t)
 {
     memset(t, 0, sizeof(*t));                      /* all of the text: it may have been a password */

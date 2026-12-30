@@ -66,6 +66,8 @@ static const char *const lnvl_enum_text_text_decoration_[] = { "underline", "str
 static const char *const lnvl_enum_text_text_decoration_style_[] = { "solid", "dotted", "thick", "wavy", "dashed", "double" };
 static const char *const lnvl_enum_text_area_scroll_bar_visibility_[] = { "auto", "always", "never" };
 static const char *const lnvl_enum_text_area_scroll_bar_style_[] = { "auto", "classic", "overlay" };
+static const char *const lnvl_enum_text_field_keyboard_[] = { "text", "email", "url", "number", "decimal", "search" };
+static const char *const lnvl_enum_text_field_enter_key_[] = { "default", "done", "next", "search", "send", "go" };
 static const char *const lnvl_enum_toast_placement_[] = { "topRight", "topCenter", "bottomRight", "bottomCenter" };
 static const char *const lnvl_enum_tool_bar_orientation_[] = { "horizontal", "vertical" };
 static const char *const lnvl_enum_tool_bar_display_mode_[] = { "iconOnly", "textOnly", "iconTextBeside", "iconTextBelow" };
@@ -356,6 +358,7 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "scrollBarStyle", 150u, 46u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_MEASURE, false, false, 0.0, 0.0, lnvl_enum_text_area_scroll_bar_style_, 3u },
     { "contentInsets", 151u, 46u, LNVL_VTYPE_THICKNESS, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE | LNVL_PROP_FLAG_MEASURE, false, false, 0.0, 0.0, NULL, 0u },
     { "smoothScroll", 149u, 46u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
+    { "autocorrect", 237u, 46u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "textDrag", 182u, 46u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "edgeFade", 183u, 46u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, true, false, 0, 0.0, NULL, 0u },
     { "text", 70u, 47u, LNVL_VTYPE_STRING, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_MEASURE, false, false, 0.0, 0.0, NULL, 0u },
@@ -363,6 +366,9 @@ static const LnvlSchemaProp lnvl_schema_props_[] = {
     { "readOnly", 60u, 47u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "password", 58u, 47u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "maxLength", 48u, 47u, LNVL_VTYPE_INT32, LNVL_PROP_FLAG_BINDABLE, true, false, 0, 0.0, NULL, 0u },
+    { "keyboard", 239u, 47u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_field_keyboard_, 6u },
+    { "enterKey", 238u, 47u, LNVL_VTYPE_ENUM, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, lnvl_enum_text_field_enter_key_, 6u },
+    { "autocorrect", 237u, 47u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "textDrag", 182u, 47u, LNVL_VTYPE_BOOL, LNVL_PROP_FLAG_BINDABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "rotateX", 222u, 48u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
     { "rotateY", 223u, 48u, LNVL_VTYPE_FLOAT, LNVL_PROP_FLAG_BINDABLE | LNVL_PROP_FLAG_ANIMATABLE, false, false, 0.0, 0.0, NULL, 0u },
@@ -674,18 +680,18 @@ static const LnvlSchemaWidget lnvl_schema_widgets_[] = {
     { "TabView", 31u, 1, LNVL_CONTENT_MULTIPLE, false, true, 226u, 12u, 43u, 2u, 118u, 4u },
     { "TableView", 38u, 1, LNVL_CONTENT_NONE, false, true, 238u, 12u, 45u, 5u, 122u, 4u },
     { "Text", 21u, 1, LNVL_CONTENT_NONE, false, false, 250u, 12u, 50u, 1u, 126u, 0u },
-    { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 262u, 16u, 51u, 3u, 126u, 5u },
-    { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 278u, 6u, 54u, 2u, 131u, 5u },
-    { "TiltView", 55u, 1, LNVL_CONTENT_MULTIPLE, false, false, 284u, 4u, 56u, 0u, 136u, 0u },
-    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 288u, 2u, 56u, 3u, 136u, 2u },
-    { "ToolBar", 43u, 1, LNVL_CONTENT_MULTIPLE, false, true, 290u, 4u, 59u, 0u, 138u, 5u },
-    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 294u, 1u, 59u, 0u, 143u, 0u },
-    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 295u, 11u, 59u, 3u, 143u, 4u },
-    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 306u, 8u, 62u, 0u, 147u, 0u },
-    { "Viewport3D", 58u, 1, LNVL_CONTENT_NONE, false, true, 314u, 3u, 62u, 0u, 147u, 0u },
-    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 317u, 1u, 62u, 0u, 147u, 0u },
-    { "AnimatedImage", 53u, 22, LNVL_CONTENT_NONE, false, false, 318u, 2u, 62u, 1u, 147u, 0u },
-    { "EffectText", 52u, 45, LNVL_CONTENT_NONE, false, false, 320u, 9u, 63u, 0u, 147u, 0u },
+    { "TextArea", 33u, 1, LNVL_CONTENT_NONE, false, true, 262u, 17u, 51u, 3u, 126u, 5u },
+    { "TextField", 22u, 1, LNVL_CONTENT_NONE, false, true, 279u, 9u, 54u, 2u, 131u, 5u },
+    { "TiltView", 55u, 1, LNVL_CONTENT_MULTIPLE, false, false, 288u, 4u, 56u, 0u, 136u, 0u },
+    { "Toast", 35u, 1, LNVL_CONTENT_NONE, false, false, 292u, 2u, 56u, 3u, 136u, 2u },
+    { "ToolBar", 43u, 1, LNVL_CONTENT_MULTIPLE, false, true, 294u, 4u, 59u, 0u, 138u, 5u },
+    { "Tooltip", 23u, 1, LNVL_CONTENT_SINGLE, false, false, 298u, 1u, 59u, 0u, 143u, 0u },
+    { "TreeView", 39u, 1, LNVL_CONTENT_NONE, false, true, 299u, 11u, 59u, 3u, 143u, 4u },
+    { "VideoView", 32u, 1, LNVL_CONTENT_NONE, false, false, 310u, 8u, 62u, 0u, 147u, 0u },
+    { "Viewport3D", 58u, 1, LNVL_CONTENT_NONE, false, true, 318u, 3u, 62u, 0u, 147u, 0u },
+    { "Window", 24u, 1, LNVL_CONTENT_SINGLE, false, false, 321u, 1u, 62u, 0u, 147u, 0u },
+    { "AnimatedImage", 53u, 22, LNVL_CONTENT_NONE, false, false, 322u, 2u, 62u, 1u, 147u, 0u },
+    { "EffectText", 52u, 45, LNVL_CONTENT_NONE, false, false, 324u, 9u, 63u, 0u, 147u, 0u },
 };
 
 static const LnvlSchemaToken lnvl_schema_tokens_[] = {
@@ -738,11 +744,11 @@ static const LnvlSchemaToken lnvl_schema_tokens_[] = {
 };
 
 static const LnvlSchemaTable lnvl_builtin_schema_table_ = {
-    0x9986789708099B12ULL,
+    0x152CAD7B2016548DULL,
     lnvl_schema_widgets_,
     58u,
     lnvl_schema_props_,
-    329u,
+    333u,
     lnvl_schema_events_,
     63u,
     lnvl_schema_states_,

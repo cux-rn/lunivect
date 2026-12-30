@@ -240,6 +240,29 @@ static LnvRect lnv_wtf_compute_caret_rect_(const LnvWidgetSelf *self, const LnvU
     return lnv_rect(cr.x + cx, cr.y, 1.5f, fmaxf(cr.h, 16.0f));
 }
 
+static uint32_t lnv_wtf_enum_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop, uint32_t most)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop);
+    LnvValue v;
+    if (pe == NULL) return 0u;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    return v.type == LNV_VALUE_ENUM && v.u.bits <= most ? (uint32_t)v.u.bits : 0u;
+}
+
+/* What kind of keyboard the field wants. */
+static LnvTextInputConfig lnv_wtf_ime_config_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    static const uint8_t kind[] = { LNV_TEXT_INPUT_DEFAULT, LNV_TEXT_INPUT_EMAIL, LNV_TEXT_INPUT_URL,
+                                    LNV_TEXT_INPUT_NUMBER, LNV_TEXT_INPUT_DECIMAL, LNV_TEXT_INPUT_SEARCH };
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    cfg.enabled = true;
+    cfg.kind = lnv_te_prop_bool_(ui, n, LNV_PROP_PASSWORD) ? LNV_TEXT_INPUT_PASSWORD
+                                                           : kind[lnv_wtf_enum_(ui, n, LNV_PROP_KEYBOARD, LNV_PROP_KEYBOARD_SEARCH)];
+    cfg.action = lnv_wtf_enum_(ui, n, LNV_PROP_ENTER_KEY, LNV_TEXT_ACTION_GO);      /* the same words in the same order */
+    cfg.autocorrect = cfg.kind != LNV_TEXT_INPUT_PASSWORD && lnv_te_prop_bool_(ui, n, LNV_PROP_AUTOCORRECT);
+    return cfg;
+}
+
 /* Caret-only update: keeps current revision and sends no mirror payload (RFC-0025 §5.2). */
 static void lnv_wtf_update_ime_caret_only_(const LnvWidgetSelf *self)
 {
@@ -250,11 +273,7 @@ static void lnv_wtf_update_ime_caret_only_(const LnvWidgetSelf *self)
     if ((n->states & LNV_STATE_FOCUSED) == 0u || lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY)) return;
     caret_r = lnv_wtf_compute_caret_rect_(self, n, st);
     if (self->ui->host.set_text_input_ex != NULL) {
-        bool pwd = lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD);
-        LnvTextInputConfig cfg = lnv_text_input_config_default();
-        cfg.enabled = true;
-        cfg.kind = pwd ? LNV_TEXT_INPUT_PASSWORD : LNV_TEXT_INPUT_DEFAULT;
-        cfg.autocorrect = !pwd;
+        LnvTextInputConfig cfg = lnv_wtf_ime_config_(self->ui, n);
         cfg.caret_dip = caret_r;
         cfg.mirror_utf8 = NULL;
         cfg.mirror_len = 0u;
@@ -284,7 +303,7 @@ static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
         const char *txt = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &tlen);
         bool pwd = lnv_te_prop_bool_(self->ui, n, LNV_PROP_PASSWORD);
         uint32_t origin = 0u, ms = 0u, me = 0u, mlen;
-        LnvTextInputConfig cfg = lnv_text_input_config_default();
+        LnvTextInputConfig cfg = lnv_wtf_ime_config_(self->ui, n);
         lnv_te_selection_bounds_(st->caret, st->anchor, &lo, &hi);
         mlen = lnv_te_build_mirror_utf8_(txt, tlen, lo, hi, pwd,
                                          mirror_buf, sizeof(mirror_buf),
@@ -292,9 +311,6 @@ static void lnv_wtf_update_ime_rect_(const LnvWidgetSelf *self)
         st->ime_revision++;
         st->ime_mirror_origin = origin;
         st->ime_mirror_len = mlen;
-        cfg.enabled = true;
-        cfg.kind = pwd ? LNV_TEXT_INPUT_PASSWORD : LNV_TEXT_INPUT_DEFAULT;
-        cfg.autocorrect = !pwd;
         cfg.caret_dip = caret_r;
         cfg.mirror_utf8 = mirror_buf;
         cfg.mirror_len = mlen;
@@ -764,6 +780,9 @@ static void lnv_wtf_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
             self->ui->focus_edit_version++;
             lnv_wtf_update_ime_rect_(self);
         }
+    } else if ((prop == LNV_PROP_KEYBOARD || prop == LNV_PROP_ENTER_KEY || prop == LNV_PROP_AUTOCORRECT || prop == LNV_PROP_PASSWORD) &&
+               self->ui->focused_node.id == self->node.id) {
+        lnv_wtf_update_ime_rect_(self);            /* another keyboard, and a password is not to be in the hands of this one */
     }
 }
 
@@ -911,6 +930,23 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         if (pn == NULL || pn->widget_id != LNV_WIDGET_COMBO_BOX) {
             lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, radii);
         }
+    }
+}
+
+/* Return. What the key says it does it does, unless the application has done something else. */
+static void lnv_wtf_submit_(const LnvWidgetSelf *self)
+{
+    LnvUi *ui = self->ui;
+    const LnvNode node = self->node;
+    const uint32_t key = lnv_wtf_enum_(ui, lnv_ui_get_node_(ui, node), LNV_PROP_ENTER_KEY, LNV_TEXT_ACTION_GO);
+    if (lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_SUBMIT, LNV_ROUTING_BUBBLE, NULL)) return;
+    if (ui->focused_node.id != node.id) return;
+    if (key == LNV_TEXT_ACTION_NEXT) {
+        (void)lnv_ui_move_focus(ui, LNV_FOCUS_NEXT);
+    } else if (key == LNV_TEXT_ACTION_DONE && ui->safe_insets.ime_visible) {
+        LnvNode none;
+        none.id = 0u;
+        (void)lnv_node_focus(ui, none, LNV_FOCUS_PROGRAM);
     }
 }
 
@@ -1339,7 +1375,7 @@ static bool lnv_wtf_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             return true;
         }
         if (k == LNV_KEY_RETURN) {
-            (void)lnv_uiev_dispatch_ext_(self->ui, self->node, LNV_UI_EVENT_SUBMIT, LNV_ROUTING_BUBBLE, NULL);
+            lnv_wtf_submit_(self);
             return true;
         }
         if (k == LNV_KEY_ESCAPE && st->preedit.len > 0u) {

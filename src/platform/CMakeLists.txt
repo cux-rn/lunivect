@@ -23,6 +23,7 @@ set(LNV_PLATFORM_SOURCES
     collate.c
     raw_input.c
     window_color.c
+    mobile_input.c
     mobile_text.c
     mobile_window.c
     backend_host.c)
@@ -31,7 +32,7 @@ if(WIN32)
 elseif(ANDROID)
     list(APPEND LNV_PLATFORM_SOURCES system_prefs_android.c date_style_android.c collate_android.c fs_watch_stub.c)
 elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c backend_ios.m)
+    list(APPEND LNV_PLATFORM_SOURCES fs_watch_stub.c backend_ios.m ios_keyboard.m ios_pointer.m)
 elseif(APPLE)
     list(APPEND LNV_PLATFORM_SOURCES fs_watch_macos.c trash_macos.c)
 elseif(UNIX)

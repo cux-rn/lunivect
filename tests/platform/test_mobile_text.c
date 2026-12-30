@@ -370,6 +370,68 @@ static void test_password(void)
     mt_close(&m);
 }
 
+/* A system that reads the password from here gets none to read, and the positions go on being right. */
+static void test_password_hidden(void)
+{
+    Mt m;
+    LnvEvent ev;
+    uint32_t i;
+    LNV_REQUIRE(mt_open(&m));
+    (void)mt_say(&m, LNV_TEXT_INPUT_PASSWORD, 1u, "**", 1u, 1u);
+    LNV_CHECK(MT_INSERT(E_ACUTE NI SMILE));
+    LNV_REQUIRE(lnv_platform_poll_event(m.p, &ev));
+    MT_TEXT(ev.u.text_replace.text, E_ACUTE NI SMILE);
+    LNV_CHECK_EQ_INT(ev.u.text_replace.selection_end, 4);
+    lnv_mobile_text_hide_(&m.t);
+    MT_TEXT(m.t.text, "*****");
+    LNV_CHECK(m.t.len == 5u && m.t.sel_start == 4u && m.t.sel_end == 4u && m.t.comp_start == -1);
+    for (i = m.t.len; i < sizeof(m.t.text); ++i) LNV_REQUIRE(m.t.text[i] == '\0');
+    LNV_CHECK(MT_REPLACE(3, 4, ""));                         /* Backspace: the smile, one character for the control */
+    LNV_REQUIRE(lnv_platform_poll_event(m.p, &ev));
+    LNV_CHECK(ev.u.text_replace.replace_start == 3u && ev.u.text_replace.replace_end == 4u && ev.u.text_replace.selection_start == 3u);
+    LNV_CHECK(MT_MARK(NI NI, 1, 2));
+    LNV_REQUIRE(lnv_platform_poll_event(m.p, &ev));
+    lnv_mobile_text_hide_(&m.t);
+    LNV_CHECK(m.t.comp_start == 3 && m.t.comp_end == 5 && m.t.sel_start == 4u && m.t.sel_end == 5u);
+    (void)mt_say(&m, LNV_TEXT_INPUT_DEFAULT, 2u, NI, 3u, 3u);
+    lnv_mobile_text_hide_(&m.t);
+    MT_TEXT(m.t.text, NI);                                   /* no password: as it is */
+    mt_close(&m);
+}
+
+/* What a system is told before it changes: the same as what then changes. */
+static void test_news(void)
+{
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    Mt m;
+    LNV_REQUIRE(mt_open(&m));
+    cfg.enabled = true;
+    cfg.revision = 1u;
+    cfg.mirror_utf8 = "abc";
+    cfg.mirror_len = 3u;
+    cfg.selection_start = cfg.selection_end = 3u;
+    LNV_CHECK_EQ_INT(lnv_mobile_text_news_(&m.t, &cfg), LNV_MOBILE_NEWS_TEXT_);
+    (void)mt_say(&m, LNV_TEXT_INPUT_DEFAULT, 1u, "abc", 3u, 3u);
+    LNV_CHECK_EQ_INT(lnv_mobile_text_news_(&m.t, &cfg), LNV_MOBILE_NEWS_NONE_);
+    cfg.revision = 2u;                                       /* said again, and nothing is different */
+    LNV_CHECK_EQ_INT(lnv_mobile_text_news_(&m.t, &cfg), LNV_MOBILE_NEWS_NONE_);
+    cfg.selection_start = 1u;
+    LNV_CHECK_EQ_INT(lnv_mobile_text_news_(&m.t, &cfg), LNV_MOBILE_NEWS_SELECTION_);
+    cfg.mirror_utf8 = "abd";
+    LNV_CHECK_EQ_INT(lnv_mobile_text_news_(&m.t, &cfg), LNV_MOBILE_NEWS_TEXT_);
+    cfg.mirror_utf8 = NULL;                                  /* only where the caret is on the screen */
+    cfg.mirror_len = 0u;
+    cfg.revision = 1u;
+    LNV_CHECK_EQ_INT(lnv_mobile_text_news_(&m.t, &cfg), LNV_MOBILE_NEWS_NONE_);
+    LNV_CHECK(MT_MARK("x", 1, 1));                           /* it is being composed, and the control has made it final */
+    cfg.revision = 2u;
+    cfg.mirror_utf8 = "abcx";
+    cfg.mirror_len = 4u;
+    cfg.selection_start = cfg.selection_end = 4u;
+    LNV_CHECK_EQ_INT(lnv_mobile_text_news_(&m.t, &cfg), LNV_MOBILE_NEWS_TEXT_);
+    mt_close(&m);
+}
+
 /* What the keyboard is told and what not: telling it ends what it composes. */
 static void test_session(void)
 {
@@ -430,6 +492,8 @@ LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.any_edits", test_any_edits},
     {"mobile.text.plain", test_plain},
     {"mobile.text.password", test_password},
+    {"mobile.text.password_hidden", test_password_hidden},
+    {"mobile.text.news", test_news},
     {"mobile.text.session", test_session},
     {"mobile.text.full", test_full},
 };

@@ -19,7 +19,7 @@ typedef struct LnvAppIos_ {
 
 /* The functions of LnvIosLoop_; `user` is an LnvAppIos_. */
 bool lnv_app_ios_start_(void *user);
-bool lnv_app_ios_turn_(void *user, int64_t *out_next_ns);
+bool lnv_app_ios_turn_(void *user, int64_t *out_next_ns, float *out_limit);
 void lnv_app_ios_stop_(void *user);
 
 LNV_EXTERN_C_END

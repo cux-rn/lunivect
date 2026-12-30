@@ -44,6 +44,12 @@ bool lnv_mobile_text_only_caret_(LnvMobileText_ *t, const LnvTextInputConfig *cf
 bool lnv_mobile_text_take_(LnvMobileText_ *t, const LnvTextInputConfig *cfg);
 /* The keyboard is gone; so is the text. */
 void lnv_mobile_text_close_(LnvMobileText_ *t);
+/* What lnv_mobile_text_take_ would change, for a system that has to hear of it before: composing something counts as text, which it ends. */
+typedef enum LnvMobileNews_ { LNV_MOBILE_NEWS_NONE_, LNV_MOBILE_NEWS_SELECTION_, LNV_MOBILE_NEWS_TEXT_ } LnvMobileNews_;
+LnvMobileNews_ lnv_mobile_text_news_(const LnvMobileText_ *t, const LnvTextInputConfig *cfg);
+/* For a system that reads the text from here and has none of its own: what was typed into a password becomes '*' too, one for each
+ * character, as in the mirror of the control. */
+void lnv_mobile_text_hide_(LnvMobileText_ *t);
 
 /* The keyboard has edited. The caller has asked lnv_platform_ime_accept_backend_event_ before. True: the application is told, with the
  * revision that `t` has. False: nothing has changed, or there is no room for it; then the keyboard has to read the text again. */

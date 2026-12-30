@@ -17,11 +17,22 @@ LNV_EXTERN_C_BEGIN
 #define DT_PAGE_DEVICE 0u
 #define DT_PAGE_DRAW 1u
 #define DT_PAGE_TOUCH 2u
-#define DT_PAGE_LIFE 3u
-#define DT_PAGE_RESULT 4u
-#define DT_PAGE_COUNT 5u
+#define DT_PAGE_TYPE 3u
+#define DT_PAGE_LIFE 4u
+#define DT_PAGE_RESULT 5u
+#define DT_PAGE_COUNT 6u
 
-/* What the user has done on the fourth page. */
+/* The fields on the page where things are typed. */
+#define DT_FIELD_CHINESE 0u
+#define DT_FIELD_ENGLISH 1u
+#define DT_FIELD_EMOJI 2u
+#define DT_FIELD_MAIL 3u
+#define DT_FIELD_NUMBER 4u
+#define DT_FIELD_PASSWORD 5u
+#define DT_FIELD_LINES 6u
+#define DT_FIELD_COUNT 7u
+
+/* What the user has done on the page for the background. */
 typedef uint32_t DtStep;
 #define DT_STEP_LEFT 0u      /* went to another program and came back */
 #define DT_STEP_LOCKED 1u
@@ -57,6 +68,11 @@ typedef struct DtPages {
     float zoom_scale, zoom_turn; /* radians, clockwise */
     uint32_t pinches;
 
+    LnvNode field[DT_FIELD_COUNT];
+    bool typed[DT_FIELD_COUNT];  /* it was right once */
+    bool broken_emoji;
+    uint32_t cover_steps;        /* how many heights the keyboard has had on its way: main.c */
+
     bool step[DT_STEP_COUNT];
     char log[DT_LOG_LINES][160];
     uint32_t log_count, log_next;
@@ -74,7 +90,9 @@ void dt_pages_set_start(DtPages *p, int64_t took_ns);
 void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real);
 /* On that page the picture moves: main.c draws all the time. */
 bool dt_pages_moves(const DtPages *p);
-/* A line on the fourth page, and in the report. */
+/* A text that the layout shows. */
+void dt_pages_say(DtPages *p, const char *path, const char *text);
+/* A line on the page for the background, and in the report. */
 void dt_pages_log(DtPages *p, const char *format, ...) LNV_PRINTF_FORMAT(2, 3);
 void dt_pages_done(DtPages *p, DtStep step);
 

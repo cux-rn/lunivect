@@ -303,6 +303,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_TRANSLATE_Y 234u /* Float · Node */
 #define LNV_PROP_ROTATE 235u /* Float · Node */
 #define LNV_PROP_SCALE 236u /* Float · Node */
+#define LNV_PROP_AUTOCORRECT 237u /* Bool · TextArea, TextField */
+#define LNV_PROP_ENTER_KEY 238u /* Enum · TextField */
+#define LNV_PROP_KEYBOARD 239u /* Enum · TextField */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */
@@ -330,6 +333,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_DROP_PLACES_BEFORE 0u
 #define LNV_PROP_DROP_PLACES_ON 1u
 #define LNV_PROP_DROP_PLACES_BOTH 2u
+#define LNV_PROP_ENTER_KEY_DEFAULT 0u
+#define LNV_PROP_ENTER_KEY_DONE 1u
+#define LNV_PROP_ENTER_KEY_NEXT 2u
+#define LNV_PROP_ENTER_KEY_SEARCH 3u
+#define LNV_PROP_ENTER_KEY_SEND 4u
+#define LNV_PROP_ENTER_KEY_GO 5u
 #define LNV_PROP_FIRST_DAY_OF_WEEK_AUTO 0u
 #define LNV_PROP_FIRST_DAY_OF_WEEK_SUNDAY 1u
 #define LNV_PROP_FIRST_DAY_OF_WEEK_MONDAY 2u
@@ -352,6 +361,12 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_H_ALIGN_START 1u
 #define LNV_PROP_H_ALIGN_CENTER 2u
 #define LNV_PROP_H_ALIGN_END 3u
+#define LNV_PROP_KEYBOARD_TEXT 0u
+#define LNV_PROP_KEYBOARD_EMAIL 1u
+#define LNV_PROP_KEYBOARD_URL 2u
+#define LNV_PROP_KEYBOARD_NUMBER 3u
+#define LNV_PROP_KEYBOARD_DECIMAL 4u
+#define LNV_PROP_KEYBOARD_SEARCH 5u
 #define LNV_PROP_MAIN_ALIGN_START 0u
 #define LNV_PROP_MAIN_ALIGN_CENTER 1u
 #define LNV_PROP_MAIN_ALIGN_END 2u

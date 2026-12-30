@@ -16,8 +16,9 @@ typedef struct LnvIosLoop_ {
     /* The program comes to the front for the first time, and its view has a size. False: it cannot run. */
     bool (*start)(void *user);
     /* Look once: events, update, frame. `*out_next_ns`: when again, on the clock of lnv_time_now_ns; 0 with the next frame, INT64_MAX when
-     * lnv_platform_wake is called or something comes from the system. False: it is over. */
-    bool (*turn)(void *user, int64_t *out_next_ns);
+     * lnv_platform_wake is called or something comes from the system. `*out_limit`: more frames a second than that are not wanted; 0: as
+     * many as the display can. False: it is over. */
+    bool (*turn)(void *user, int64_t *out_next_ns, float *out_limit);
     /* Once, after start was true: the process ends after it. */
     void (*stop)(void *user);
 } LnvIosLoop_;

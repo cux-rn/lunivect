@@ -2940,6 +2940,17 @@ bool lnv_app_has_windows_(const LnvApp *app)
     return app->windows != NULL;
 }
 
+float lnv_app_frame_limit_(const LnvApp *app)
+{
+    const LnvWindow *w;
+    int64_t shortest = INT64_MAX;
+    for (w = app->windows; w != NULL; w = w->next) {
+        if (w->cap_mode != LNV_FRAME_RATE_CAP_FIXED || w->cap.period_ns <= 0) return 0.0f;
+        if (w->cap.period_ns < shortest) shortest = w->cap.period_ns;
+    }
+    return shortest == INT64_MAX ? 0.0f : (float)(1e9 / (double)shortest);
+}
+
 int64_t lnv_app_next_look_(const LnvApp *app, int64_t now_ns)
 {
     const LnvWindow *w;

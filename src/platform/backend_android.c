@@ -14,7 +14,7 @@
  *   - Non-Android builds compile the bottom stub so platform_android.h links cleanly everywhere.
  */
 #include "folders_internal.h"
-#include "mobile_text.h"
+#include "mobile_input.h"
 #include "mobile_window.h"
 #include "platform_internal.h"
 #include "lunivect/platform_android.h"
@@ -336,7 +336,8 @@ typedef enum LnvAndMsgKind_ {
     LNV_AND_MSG_TERMINATING_,
     LNV_AND_MSG_POINTER_,
     LNV_AND_MSG_KEY_,
-    LNV_AND_MSG_BACK_
+    LNV_AND_MSG_BACK_,
+    LNV_AND_MSG_ACTION_
 } LnvAndMsgKind_;
 
 typedef struct LnvAndMsg_ {
@@ -419,6 +420,7 @@ typedef struct LnvAndroidState_ {
     uint32_t ime_last_type;
     uint32_t ime_last_action;
     uint32_t ime_last_opts;
+    int64_t action_ns;                 /* see lnv_mobile_action_again_ */
     LnvSystemPrefs last_prefs;
     bool has_last_prefs;
     LnvStrBuf last_locales;
@@ -982,6 +984,22 @@ static bool lnv_and_cb_key_up_(GameActivity *activity, const GameActivityKeyEven
     return lnv_and_cb_key_(activity, ev, false);
 }
 
+/* The button of the soft keyboard that is no new line, and Return on a hardware keyboard: neither comes as a key (KI-2263). */
+static bool lnv_and_cb_action_(GameActivity *activity, int action)
+{
+    LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
+    LnvAndMsg_ m;
+    LNV_UNUSED(action);
+    if (br == NULL) return false;
+    memset(&m, 0, sizeof(m));
+    m.kind = LNV_AND_MSG_ACTION_;
+    m.ts_ns = lnv_time_now_ns();
+    pthread_mutex_lock(&br->mu);
+    lnv_and_push_locked_(br, &m);
+    pthread_mutex_unlock(&br->mu);
+    return true;
+}
+
 static void lnv_and_cb_destroy_(GameActivity *activity)
 {
     LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
@@ -1101,6 +1119,7 @@ LnvResult lnv_platform_android_entry_start(void *game_activity,
     br->callbacks.onTouchEvent = lnv_and_cb_touch_;
     br->callbacks.onKeyDown = lnv_and_cb_key_down_;
     br->callbacks.onKeyUp = lnv_and_cb_key_up_;
+    br->callbacks.onEditorAction = lnv_and_cb_action_;
 
     activity->instance = br;
     pthread_mutex_lock(&g_lnv_and_reg_mu_);
@@ -1315,9 +1334,11 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
         comp_s = (int32_t)lnv_mobile_utf16_to_utf8_(now, len, m->ime_comp_start);
         comp_e = (int32_t)lnv_mobile_utf16_to_utf8_(now, len, m->ime_comp_end);
     }
-    (void)lnv_mobile_text_becomes_(p, st->shell.window->id, &st->text, m->ts_ns, now, len,
-                                   lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_start),
-                                   lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_end), comp_s, comp_e);
+    if (lnv_mobile_text_becomes_(p, st->shell.window->id, &st->text, m->ts_ns, now, len,
+                                 lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_start),
+                                 lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_end), comp_s, comp_e)) {
+        st->action_ns = 0;
+    }
 }
 
 static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
@@ -1446,6 +1467,11 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
                 ev.u.key.mods = lnv_and_meta_to_mods_(m.key_meta);
                 ev.u.key.repeat = m.key_repeat > 0u;
                 (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+            }
+            break;
+        case LNV_AND_MSG_ACTION_:
+            if (st->shell.window != NULL && !lnv_mobile_action_again_(&st->action_ns, m.ts_ns)) {
+                lnv_mobile_press_(p, st->shell.window->id, LNV_KEY_RETURN, LNV_SCANCODE_RETURN, 0u, m.ts_ns);
             }
             break;
         case LNV_AND_MSG_BACK_:

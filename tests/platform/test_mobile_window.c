@@ -508,6 +508,18 @@ static void test_pointer(void)
     LNV_CHECK_EQ_INT(ev.u.pointer.button, LNV_BUTTON_RIGHT);
     LNV_CHECK_EQ_INT(ev.u.pointer.buttons, LNV_BUTTON_MASK(LNV_BUTTON_RIGHT));
     LNV_CHECK_NEAR(ev.u.pointer.pressure, 1.0, 0.0);
+    at.type = LNV_EVENT_POINTER_UP;
+    at.clicks = 2u;
+    lnv_mobile_pointer_(m.p, &m.s, &at);
+    ev = MW_NEXT(LNV_EVENT_POINTER_UP);
+    LNV_CHECK_EQ_INT(ev.u.pointer.clicks, 2);
+    at.type = LNV_EVENT_POINTER_MOVE;             /* over the window, without a button */
+    at.in_air = true;
+    lnv_mobile_pointer_(m.p, &m.s, &at);
+    ev = MW_NEXT(LNV_EVENT_POINTER_MOVE);
+    LNV_CHECK_EQ_INT(ev.u.pointer.buttons, 0);
+    LNV_CHECK_EQ_INT(ev.u.pointer.clicks, 0);
+    at.in_air = false;
     at.type = LNV_EVENT_POINTER_CANCEL;
     lnv_mobile_pointer_(m.p, &m.s, &at);
     ev = MW_NEXT(LNV_EVENT_POINTER_CANCEL);
@@ -609,7 +621,7 @@ static void test_plan(void)
     const int64_t ms = LNV_NS_PER_MS, t0 = 1000 * LNV_NS_PER_MS;
     LnvMobileLink_ l;
     LnvMobilePlan_ plan;
-    int64_t t, frames = 0;
+    int64_t t, i, frames = 0;
     memset(&l, 0, sizeof(l));
     for (t = t0; t < t0 + 1000 * ms; t += 8 * ms) LNV_CHECK(lnv_mobile_plan_(&l, t, 0).run);   /* it is being drawn */
     /* Nothing any more: a few more frames, then it stands still until somebody wakes the platform. */
@@ -630,6 +642,11 @@ static void test_plan(void)
     LNV_CHECK(lnv_mobile_plan_(&l, t, t + 15 * ms).run);
     LNV_CHECK(lnv_mobile_plan_(&l, t + 90 * ms, INT64_MAX).run);
     LNV_CHECK(lnv_mobile_plan_(&l, t + 100 * ms, t - 5 * ms).run);   /* was due already */
+    /* 30 frames a second, and the display calls 30 times: the next one is always 33 ms away, and that is no reason to stop. */
+    l.period_ns = 33 * ms;
+    for (i = 0; i < 10; ++i) LNV_CHECK(lnv_mobile_plan_(&l, t + (200 + i * 33) * ms, t + (233 + i * 33) * ms).run);
+    LNV_CHECK(lnv_mobile_plan_(&l, t + 600 * ms, t + 700 * ms).run);
+    LNV_CHECK(!lnv_mobile_plan_(&l, t + 710 * ms, t + 810 * ms).run);
 }
 
 LNV_TEST_SUITE(mobile_window) = {

@@ -259,3 +259,51 @@ LnvResult dt_device_touch(const LnvPlatformWindow *window, uint32_t what, const 
     [event release];
     return LNV_OK;
 }
+
+/* ==== Typing ================================================================================= */
+
+/* The view that has the keyboard: a message to nobody in particular goes to the first responder. */
+static UIView<UITextInput> *g_typing;
+
+@interface UIResponder (DtTyping)
+- (void)dtWhoTypes:(id)sender;
+@end
+@implementation UIResponder (DtTyping)
+- (void)dtWhoTypes:(id)sender
+{
+    LNV_UNUSED(sender);
+    if ([self isKindOfClass:[UIView class]] && [self conformsToProtocol:@protocol(UITextInput)]) g_typing = (UIView<UITextInput> *)self;
+}
+@end
+
+static UIView<UITextInput> *dt_typing(void)
+{
+    g_typing = nil;
+    (void)[[UIApplication sharedApplication] sendAction:@selector(dtWhoTypes:) to:nil from:nil forEvent:nil];
+    return g_typing;
+}
+
+LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
+{
+    UIView<UITextInput> *v = dt_typing();
+    NSString *s = [NSString stringWithUTF8String:text];
+    if (v == nil) return LNV_ERR_PRECONDITION;
+    switch (what) {
+    case DT_TYPE_INSERT: [v insertText:s]; break;
+    case DT_TYPE_MARK: [v setMarkedText:s selectedRange:NSMakeRange(s.length, 0u)]; break;
+    case DT_TYPE_UNMARK: [v unmarkText]; break;
+    case DT_TYPE_DELETE: [v deleteBackward]; break;
+    case DT_TYPE_REPLACE: [v replaceRange:[v textRangeFromPosition:v.beginningOfDocument toPosition:v.endOfDocument] withText:s]; break;
+    case DT_TYPE_DRAG_BEGIN: [v beginFloatingCursorAtPoint:CGPointMake(at.x, at.y)]; break;
+    case DT_TYPE_DRAG_TO: [v updateFloatingCursorAtPoint:CGPointMake(at.x, at.y)]; break;
+    default: [v endFloatingCursor]; break;
+    }
+    return LNV_OK;
+}
+
+LnvResult dt_device_typed(LnvStrBuf *out)
+{
+    UIView<UITextInput> *v = dt_typing();
+    if (v == nil) return LNV_ERR_PRECONDITION;
+    return out == NULL ? LNV_OK : lnv_strbuf_append_cstr(out, [v textInRange:[v textRangeFromPosition:v.beginningOfDocument toPosition:v.endOfDocument]].UTF8String);
+}

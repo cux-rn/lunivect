@@ -49,6 +49,22 @@ bool dt_device_turn_refused(void);
  * places for each finger, on the way from where it was: a display of 60 with a sensor of 240 does that.
  */
 LnvResult dt_device_touch(const LnvPlatformWindow *window, uint32_t what, const LnvVec2 *at, uint32_t count);
+
+/* What the system's keyboard and its input methods do to the text that is being edited. LNV_ERR_PRECONDITION: none is. */
+typedef enum DtTypeWhat {
+    DT_TYPE_INSERT,
+    DT_TYPE_MARK,                /* it is being composed */
+    DT_TYPE_UNMARK,
+    DT_TYPE_DELETE,
+    DT_TYPE_REPLACE,             /* all there is */
+    DT_TYPE_DRAG_BEGIN,          /* the space bar is held, and the finger is at `at` */
+    DT_TYPE_DRAG_TO,
+    DT_TYPE_DRAG_END
+} DtTypeWhat;
+LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at);
+/* What it reads there. NULL: only whether there is something. */
+LnvResult dt_device_typed(LnvStrBuf *out);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_EXAMPLE_DEVICE_TEST_DEVICE_H */

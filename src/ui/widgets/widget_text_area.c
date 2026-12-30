@@ -1223,7 +1223,7 @@ static void lnv_wta_update_ime_caret_only_(const LnvWidgetSelf *self)
         LnvTextInputConfig cfg = lnv_text_input_config_default();
         cfg.enabled = true;
         cfg.kind = LNV_TEXT_INPUT_MULTILINE;
-        cfg.autocorrect = true;
+        cfg.autocorrect = lnv_te_prop_bool_(self->ui, n, LNV_PROP_AUTOCORRECT);
         cfg.caret_dip = caret_local;
         cfg.mirror_utf8 = NULL;
         cfg.mirror_len = 0u;
@@ -1284,7 +1284,7 @@ static void lnv_wta_update_ime_rect_(const LnvWidgetSelf *self)
         st->ime_mirror_len = mlen;
         cfg.enabled = true;
         cfg.kind = LNV_TEXT_INPUT_MULTILINE;
-        cfg.autocorrect = true;
+        cfg.autocorrect = lnv_te_prop_bool_(self->ui, n, LNV_PROP_AUTOCORRECT);
         cfg.caret_dip = caret_local;
         cfg.mirror_utf8 = mirror_buf;
         cfg.mirror_len = mlen;
@@ -2925,6 +2925,8 @@ static void lnv_wta_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
             if (clean != NULL) lnv_free(self->ui->alloc, clean, clean_len + 1u, 1u);
         }
         self->ui->prop_refused = r;
+    } else if (prop == LNV_PROP_AUTOCORRECT) {
+        if (self->ui->focused_node.id == self->node.id) lnv_wta_update_ime_rect_(self);
     } else if (prop == LNV_PROP_WORD_WRAP || prop == LNV_PROP_LINE_HEIGHT || prop == LNV_PROP_TAB_SIZE) {
         lnv_wta_heights_clear_(st);
         lnv_wta_invalidate_vis_cache_(st);

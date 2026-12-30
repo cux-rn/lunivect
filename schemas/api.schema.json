@@ -27404,6 +27404,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_AUTOCORRECT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "237u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "238u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD",
+          "header": "lunivect/ui_widgets.h",
+          "value": "239u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_DOCK_SIDE_LEFT",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -27542,6 +27560,42 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_ENTER_KEY_DEFAULT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_DONE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_NEXT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_SEARCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_SEND",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ENTER_KEY_GO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_FIRST_DAY_OF_WEEK_AUTO",
           "header": "lunivect/ui_widgets.h",
           "value": "0u",
@@ -27671,6 +27725,42 @@
           "name": "LNV_PROP_H_ALIGN_END",
           "header": "lunivect/ui_widgets.h",
           "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_TEXT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_EMAIL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_URL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_NUMBER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_DECIMAL",
+          "header": "lunivect/ui_widgets.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_KEYBOARD_SEARCH",
+          "header": "lunivect/ui_widgets.h",
+          "value": "5u",
           "stability": "stable"
         },
         {

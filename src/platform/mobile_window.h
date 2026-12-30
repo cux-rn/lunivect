@@ -90,6 +90,8 @@ typedef struct LnvMobilePointer_ {
     LnvPointerType pointer_type;
     uint64_t id;                       /* as in the event: 0 is the mouse */
     LnvPointerButton button;           /* 0: the left one */
+    uint32_t clicks;                   /* 0: one */
+    bool in_air;                       /* MOVE: no button is down, a mouse or a pen above the glass */
     float x, y;                        /* DIP */
     float pressure;                    /* taken into 0 to 1; not a number: 1 */
     LnvKeyMods mods;
@@ -124,6 +126,7 @@ void lnv_mobile_moves_send_(LnvPlatform *p, LnvMobileShell_ *s, LnvMobileMoves_ 
 #define LNV_MOBILE_SOON_NS_ (20 * LNV_NS_PER_MS)       /* not worth stopping for */
 typedef struct LnvMobileLink_ {
     int64_t idle_since_ns;             /* 0: it is not idle */
+    int64_t period_ns;                 /* between two calls; 0: not known. A slow display is not stopped between two frames. */
 } LnvMobileLink_;
 typedef struct LnvMobilePlan_ {
     bool run;                          /* the callback of the display */

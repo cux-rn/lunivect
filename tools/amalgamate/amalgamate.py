@@ -145,7 +145,21 @@ EXTRA_BACKENDS = [
         "out": "backends/lunivect_platform_ios.m",
         "source": "src/platform/backend_ios.m",
         "guard": "defined(LNV_PLATFORM_HAS_IOS)",
-        "desc": "iOS backend (Objective-C, -fno-objc-arc); compile with LNV_PLATFORM_HAS_IOS defined for it and lunivect.c, and link UIKit, QuartzCore, Foundation",
+        "desc": "iOS backend (Objective-C, -fno-objc-arc); compile with LNV_PLATFORM_HAS_IOS defined for it, the other iOS files and lunivect.c, and link UIKit, QuartzCore, Foundation",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_keyboard.m",
+        "source": "src/platform/ios_keyboard.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS keyboards and input methods (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
+    },
+    {
+        "module": "platform",
+        "out": "backends/lunivect_platform_ios_pointer.m",
+        "source": "src/platform/ios_pointer.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iPad trackpad, mouse and Pencil hover (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m",
     },
     {
         "module": "text",

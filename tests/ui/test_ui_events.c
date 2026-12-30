@@ -1920,6 +1920,152 @@ static void test_mobile_safe_insets_and_ime_pan(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct KbSubmits_ {
+    uint32_t count;
+    bool take;
+} KbSubmits_;
+
+static void kb_on_submit_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    KbSubmits_ *s = (KbSubmits_ *)user;
+    LNV_UNUSED(ui);
+    s->count += 1u;
+    if (s->take) ev->handled = true;
+}
+
+static void kb_return_(LnvUi *ui, int64_t *now)
+{
+    LnvEvent ev;
+    *now += 10 * LNV_NS_PER_MS;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = *now;
+    ev.u.key.key = LNV_KEY_RETURN;
+    (void)lnv_ui_push_event(ui, &ev);
+    ev.type = LNV_EVENT_KEY_UP;
+    (void)lnv_ui_push_event(ui, &ev);
+    step_frame(ui, 400.0f, 300.0f, *now);
+}
+
+/* The properties of a text field that a soft keyboard goes by: a change of one while the field has the focus is a new text for it, too, as a
+ * keyboard that comes with another layout has let go of the old one. And what the return key does (T7-IOS-01). */
+static void test_mobile_keyboard_kind(void)
+{
+    static const struct {
+        uint32_t value;
+        LnvTextInputKind kind;
+    } kinds[] = { { LNV_PROP_KEYBOARD_EMAIL, LNV_TEXT_INPUT_EMAIL },     { LNV_PROP_KEYBOARD_URL, LNV_TEXT_INPUT_URL },
+                  { LNV_PROP_KEYBOARD_NUMBER, LNV_TEXT_INPUT_NUMBER },   { LNV_PROP_KEYBOARD_DECIMAL, LNV_TEXT_INPUT_DECIMAL },
+                  { LNV_PROP_KEYBOARD_SEARCH, LNV_TEXT_INPUT_SEARCH },   { LNV_PROP_KEYBOARD_TEXT, LNV_TEXT_INPUT_DEFAULT } };
+    static const struct {
+        uint32_t value;
+        LnvTextInputAction action;
+    } keys[] = { { LNV_PROP_ENTER_KEY_DONE, LNV_TEXT_ACTION_DONE }, { LNV_PROP_ENTER_KEY_NEXT, LNV_TEXT_ACTION_NEXT },
+                 { LNV_PROP_ENTER_KEY_SEARCH, LNV_TEXT_ACTION_SEARCH }, { LNV_PROP_ENTER_KEY_SEND, LNV_TEXT_ACTION_SEND },
+                 { LNV_PROP_ENTER_KEY_GO, LNV_TEXT_ACTION_GO }, { LNV_PROP_ENTER_KEY_DEFAULT, LNV_TEXT_ACTION_DEFAULT } };
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    static MobileImeHostSpy_ spy;
+    KbSubmits_ submits = { 0u, false };
+    LnvNode root, a, b, area;
+    int64_t now = 10 * LNV_NS_PER_MS;
+    uint64_t rev;
+    uint32_t i;
+
+    memset(&spy, 0, sizeof(spy));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
+                                                        LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &a) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &b) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &area) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, a, LNV_PROP_TEXT, "abc"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, a));
+    LNV_CHECK_OK(lnv_node_append(ui, root, b));
+    LNV_CHECK_OK(lnv_node_append(ui, root, area));
+    step_frame(ui, 400.0f, 300.0f, now);
+    LNV_CHECK_OK(lnv_node_focus(ui, a, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_DEFAULT);
+    LNV_CHECK_EQ_INT(spy.last_cfg.action, LNV_TEXT_ACTION_DEFAULT);
+    LNV_CHECK(spy.last_cfg.autocorrect);
+
+    for (i = 0u; i < LNV_ARRAY_COUNT(kinds); ++i) {
+        rev = spy.last_cfg.revision;
+        LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_KEYBOARD, kinds[i].value));
+        LNV_CHECK_EQ_INT(spy.last_cfg.kind, kinds[i].kind);
+        LNV_CHECK(spy.last_cfg.revision > rev);
+        LNV_CHECK_EQ_INT(strcmp(spy.last_mirror, "abc"), 0);
+    }
+    for (i = 0u; i < LNV_ARRAY_COUNT(keys); ++i) {
+        LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_ENTER_KEY, keys[i].value));
+        LNV_CHECK_EQ_INT(spy.last_cfg.action, keys[i].action);
+    }
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_AUTOCORRECT, false));
+    LNV_CHECK(!spy.last_cfg.autocorrect);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_AUTOCORRECT, true));
+    LNV_CHECK(spy.last_cfg.autocorrect);
+    /* The eye beside a password: what the keyboard has goes with it at once. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_KEYBOARD, LNV_PROP_KEYBOARD_EMAIL));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_PASSWORD);
+    LNV_CHECK(!spy.last_cfg.autocorrect);
+    LNV_CHECK_EQ_INT(strcmp(spy.last_mirror, "***"), 0);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, a, LNV_PROP_PASSWORD, false));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_EMAIL);
+    LNV_CHECK_EQ_INT(strcmp(spy.last_mirror, "abc"), 0);
+
+    /* Without the focus nobody is told. */
+    i = spy.ex_calls;
+    LNV_CHECK_OK(lnv_node_set_enum(ui, b, LNV_PROP_KEYBOARD, LNV_PROP_KEYBOARD_NUMBER));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, area, LNV_PROP_AUTOCORRECT, false));
+    LNV_CHECK_EQ_INT(spy.ex_calls, i);
+
+    /* Return: `next` goes on, unless the application has something else in mind. */
+    LNV_CHECK_OK(lnv_node_on(ui, a, LNV_UI_EVENT_SUBMIT, 0u, kb_on_submit_, &submits, NULL));
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_INT(submits.count, 1);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, a.id);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, a, LNV_PROP_ENTER_KEY, LNV_PROP_ENTER_KEY_NEXT));
+    submits.take = true;
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_INT(submits.count, 2);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, a.id);
+    submits.take = false;
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_INT(submits.count, 3);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, b.id);
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_NUMBER);
+    /* `done` puts the soft keyboard away; where there is none the field keeps the focus. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, b, LNV_PROP_ENTER_KEY, LNV_PROP_ENTER_KEY_DONE));
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, b.id);
+    in.ime = lnv_thickness(0.0f, 0.0f, 0.0f, 120.0f);
+    in.ime_visible = true;
+    LNV_CHECK_OK(lnv_ui_set_safe_insets(ui, &in));
+    kb_return_(ui, &now);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, 0u);
+    LNV_CHECK(!spy.last_cfg.enabled);
+
+    LNV_CHECK_OK(lnv_node_focus(ui, area, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_INT(spy.last_cfg.kind, LNV_TEXT_INPUT_MULTILINE);
+    LNV_CHECK(!spy.last_cfg.autocorrect);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, area, LNV_PROP_AUTOCORRECT, true));
+    LNV_CHECK(spy.last_cfg.autocorrect);
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 static void test_mobile_soft_keyboard_mirror(void)
 {
     LnvContext *ctx = NULL;
@@ -3816,6 +3962,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},
     {"ui.events.mobile_safe_insets_and_ime_pan", test_mobile_safe_insets_and_ime_pan},
     {"ui.events.mobile_soft_keyboard_mirror", test_mobile_soft_keyboard_mirror},
+    {"ui.events.mobile_keyboard_kind", test_mobile_keyboard_kind},
     {"ui.events.wheel_scroll_model_destroys_view", test_wheel_scroll_model_destroys_view},
     {"ui.events.command_disable_updates_open_menu", test_command_disable_updates_open_menu},
     {"ui.events.captured_control_disabled_or_hidden_cancels", test_captured_control_disabled_or_hidden_cancels},

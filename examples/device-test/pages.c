@@ -2,7 +2,7 @@
  * The pages of the device-test: see pages.h.
  * SPDX-License-Identifier: MIT
  */
-#include "pages.h"
+#include "typing.h"
 
 #include "lunivect/render2d_text.h"
 #include "lunivect/ui_custom.h"
@@ -16,7 +16,7 @@ static const unsigned char dt_layout[] = {
 #include "device-test.lnvl.inc" /* the bytes of the file: embed.cmake */
 };
 
-static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "前后台", "导出"};
+static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "前后台", "导出"};
 
 /* One for each finger. */
 static const LnvColor8 k_color[DT_FINGERS] = {{229u, 72u, 77u, 255u},  {0u, 114u, 245u, 255u}, {46u, 158u, 91u, 255u}, {245u, 145u, 0u, 255u},
@@ -39,6 +39,8 @@ static void dt_setf(DtPages *p, const char *path, const char *format, ...)
     va_end(args);
     if (n >= 0) dt_set_text(p, path, text);
 }
+
+void dt_pages_say(DtPages *p, const char *path, const char *text) { dt_set_text(p, path, text); }
 
 void dt_pages_open(DtPages *p, uint32_t page)
 {
@@ -408,8 +410,9 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     p->ui = ui;
     p->report = report;
     p->zoom_scale = 1.0f;
-    r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
+    r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO);
     for (i = 0u; i < LNV_ARRAY_COUNT(handlers) && r == LNV_OK; ++i) r = lnv_ui_register_handler(ui, handlers[i].name, handlers[i].fn, p);
+    if (r == LNV_OK) r = dt_typing_register(p);
     if (r == LNV_OK) r = lnv_store_create(ctx, NULL, &p->store);
     if (r != LNV_OK) return r;
     dt_pages_open(p, DT_PAGE_DEVICE);
@@ -443,6 +446,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     for (i = 0u; i < LNV_ARRAY_COUNT(pointer) && r == LNV_OK; ++i) r = lnv_node_on(ui, p->pad, pointer[i], 0u, on_pad, p, NULL);
     for (i = 0u; i < LNV_ARRAY_COUNT(gesture) && r == LNV_OK; ++i) r = lnv_node_on(ui, p->zoom, gesture[i], 0u, on_zoom, p, NULL);
     if (r == LNV_OK) r = dt_rows(p);
+    if (r == LNV_OK) r = dt_typing_create(p);
     return r;
 }
 

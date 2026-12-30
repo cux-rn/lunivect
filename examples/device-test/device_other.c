@@ -37,3 +37,17 @@ LnvResult dt_device_touch(const LnvPlatformWindow *window, uint32_t what, const 
     LNV_UNUSED(count);
     return LNV_ERR_UNSUPPORTED;
 }
+
+LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
+{
+    LNV_UNUSED(what);
+    LNV_UNUSED(text);
+    LNV_UNUSED(at);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult dt_device_typed(LnvStrBuf *out)
+{
+    LNV_UNUSED(out);
+    return LNV_ERR_UNSUPPORTED;
+}

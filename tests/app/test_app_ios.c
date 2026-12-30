@@ -191,6 +191,7 @@ static void test_app_ios_turns(void)
 {
     LnvAppIos_ m;
     int64_t next = -1;
+    float limit = -1.0f;
     uint32_t i, frames, submits;
     LnvEvent ev;
     LNV_REQUIRE(ai_open_());
@@ -199,50 +200,57 @@ static void test_app_ios_turns(void)
     LNV_REQUIRE(m.app != NULL);
     LNV_CHECK_EQ_INT(ai_.shell.window != NULL ? ai_.shell.window->width : 0, 430);
 
-    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK(ai_.frames >= 1u);
+    LNV_CHECK_NEAR(limit, 0.0, 0.0);
     LNV_CHECK(next == INT64_MAX);
     frames = ai_.frames;
-    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK_EQ_U64(ai_.frames, frames);
     lnv_window_request_frame(ai_.w);
     LNV_CHECK_EQ_INT(lnv_app_next_look_(m.app, lnv_time_now_ns()), 0);
-    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
 
     /* A window with a rate of its own is looked at when its next frame is due. */
     LNV_CHECK_OK(lnv_window_set_frame_rate_cap(ai_.w, LNV_FRAME_RATE_CAP_FIXED, 4.0f));
     lnv_window_set_frame_mode(ai_.w, LNV_FRAME_CONTINUOUS);
-    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK(next > lnv_time_now_ns() && next < lnv_time_now_ns() + 300 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(limit, 4.0, 0.01);
     LNV_CHECK_OK(lnv_window_set_frame_rate_cap(ai_.w, LNV_FRAME_RATE_CAP_NONE, 0.0f));
-    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK_EQ_INT(next, 0);
+    LNV_CHECK_NEAR(limit, 0.0, 0.0);
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(ai_.w, LNV_FRAME_RATE_CAP_FOLLOW_DISPLAY, 0.0f));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK_NEAR(limit, 0.0, 0.0);
+    LNV_CHECK_OK(lnv_window_set_frame_rate_cap(ai_.w, LNV_FRAME_RATE_CAP_NONE, 0.0f));
 
     /* The background: the application hears of it, the GPU gets nothing more. */
     lnv_mobile_background_(ai_.platform, &ai_.shell, lnv_time_now_ns());
-    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK_EQ_U64(ai_.backgrounds, 1u);
     LNV_CHECK(next == INT64_MAX);
     frames = ai_.frames;
     submits = ai_.tb.executes;
     lnv_window_request_frame(ai_.w);
-    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK_EQ_U64(ai_.frames, frames);
     LNV_CHECK_EQ_U64(ai_.tb.executes, submits);
     LNV_CHECK(next == INT64_MAX);
     lnv_mobile_foreground_(ai_.platform, &ai_.shell, lnv_time_now_ns());
-    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK(ai_.frames > frames);
     LNV_CHECK_EQ_INT(next, 0);
 
     /* Turned: the same turn that hears of the size draws it. */
     frames = ai_.frames;
     lnv_window_set_frame_mode(ai_.w, LNV_FRAME_ON_DEMAND);
-    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    for (i = 0u; i < 3u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     frames = ai_.frames;
     lnv_mobile_configured_(ai_.platform, &ai_.shell, 2796, 1290, 3.0f, lnv_time_now_ns());
-    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     LNV_CHECK_EQ_U64(ai_.frames, frames + 1u);
 
     /* A system whose preferences are not known here is no error: the log is what a user sends when something is. */
@@ -250,13 +258,13 @@ static void test_app_ios_turns(void)
     ev.type = LNV_EVENT_SYSTEM_PREFS_CHANGED;
     ev.timestamp_ns = lnv_time_now_ns();
     LNV_CHECK_OK(lnv_platform_queue_event_(ai_.platform, &ev, NULL, 0u));
-    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     if (ai_.log_len > 0u) lnv_test_failf(__FILE__, __LINE__, "in the log: %s", ai_.log);
 
     LNV_CHECK_EQ_INT(lnv_app_run(m.app), LNV_ERR_UNSUPPORTED);
     LNV_CHECK(strstr(ai_.log, "lnv_ios_main") != NULL);
     lnv_app_quit(m.app);
-    LNV_CHECK(!lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(!lnv_app_ios_turn_(&m, &next, &limit));
     {
         LnvApp *app = m.app;
         lnv_window_destroy(ai_.w);
@@ -271,12 +279,13 @@ static void test_app_ios_ends(void)
 {
     LnvAppIos_ m;
     int64_t next = 0;
+    float limit = -1.0f;
     LNV_REQUIRE(ai_open_());
     m = ai_main_(NULL);
     LNV_REQUIRE(lnv_app_ios_start_(&m));
-    LNV_CHECK(lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
     lnv_window_destroy(ai_.w);                   /* the last window: as lnv_app_run */
-    LNV_CHECK(!lnv_app_ios_turn_(&m, &next));
+    LNV_CHECK(!lnv_app_ios_turn_(&m, &next, &limit));
     lnv_app_ios_stop_(&m);                       /* no function of the application's: destroyed all the same */
     LNV_CHECK(m.app == NULL);
     ai_close_();

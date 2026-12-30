@@ -9,10 +9,10 @@
  */
 #include "lunivect/core.h"
 #include "ios_internal.h"
-#include "mobile_window.h"
 
 #if defined(LNV_PLATFORM_HAS_IOS)
 
+#import "ios_parts.h"
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <math.h>
@@ -48,6 +48,7 @@ typedef struct LnvIosState_ {
     LnvMobileLink_ pace;
     LnvPointerButton mouse_button;     /* that is down */
     int64_t last_touch_ns;
+    LnvMobileRate_ rate;               /* of the link */
     UIWindow *window;                  /* goes with its scene; the controller and the view, whose layer the swapchain has, stay */
     LnvIosController_ *controller;
     LnvIosView_ *view;                 /* the controller's */
@@ -77,20 +78,40 @@ LNV_NORETURN static void lnv_ios_end_(void)
     exit(started ? EXIT_SUCCESS : EXIT_FAILURE);   /* UIApplicationMain does not return, and there is nothing left to show */
 }
 
-static void lnv_ios_turn_(void)
+static float lnv_ios_refresh_rate_(void);
+
+/* The display calls as often as the application wants frames, and no more. */
+static void lnv_ios_pace_(float limit)
 {
     LnvIosState_ *s = &g_lnv_ios_;
-    int64_t next = INT64_MAX;
+    const LnvMobileRate_ rate = lnv_mobile_rate_(limit, lnv_ios_refresh_rate_());
+    if (s->link == nil || (rate.least == s->rate.least && rate.best == s->rate.best)) return;
+    s->rate = rate;
+    s->pace.period_ns = (int64_t)(1e9 / (double)rate.best);
+    s->link.preferredFrameRateRange = CAFrameRateRangeMake(rate.least, rate.most, rate.best);
+}
+
+void lnv_ios_turn_(void)
+{
+    LnvIosState_ *s = &g_lnv_ios_;
+    int64_t next = INT64_MAX, keys, wheel;
+    float limit = 0.0f;
     LnvMobilePlan_ plan;
     bool go_on;
     if (!s->started || s->in_turn) return;
     s->in_turn = true;
-    s->kicked = false;
     @autoreleasepool {
-        go_on = s->loop->turn(s->loop->user, &next);
+        keys = lnv_ios_text_before_(lnv_time_now_ns());
+        wheel = lnv_ios_pointer_before_(lnv_time_now_ns());
+        s->kicked = false;
+        go_on = s->loop->turn(s->loop->user, &next, &limit);
+        if (go_on) lnv_ios_text_after_();
     }
     s->in_turn = false;
     if (!go_on) lnv_ios_end_();
+    if (keys < next) next = keys;
+    if (wheel < next) next = wheel;
+    lnv_ios_pace_(limit);
     if (!s->in_front) return;                      /* the link stands still already */
     plan = lnv_mobile_plan_(&s->pace, lnv_time_now_ns(), s->kicked ? 0 : next);
     s->link.paused = !plan.run;
@@ -99,7 +120,7 @@ static void lnv_ios_turn_(void)
 }
 
 /* Something is queued: with the next frame. */
-static void lnv_ios_kick_(void)
+void lnv_ios_kick_(void)
 {
     LnvIosState_ *s = &g_lnv_ios_;
     if (!s->started || !s->in_front) return;
@@ -136,6 +157,22 @@ static void lnv_ios_timer_fired_(CFRunLoopTimerRef timer, void *info)
 
 static void lnv_ios_layout_(void);
 static void lnv_ios_insets_(bool first);
+
+LnvPlatformWindow *lnv_ios_window_(LnvPlatform **out_platform)
+{
+    *out_platform = g_lnv_ios_.platform;
+    return g_lnv_ios_.platform != NULL ? g_lnv_ios_.shell.window : NULL;
+}
+
+int64_t lnv_ios_last_touch_(void)
+{
+    return g_lnv_ios_.last_touch_ns;
+}
+
+void lnv_ios_insets_changed_(void)
+{
+    lnv_ios_insets_(false);
+}
 
 /* From the background: what has become of the size meanwhile, before the first frame. */
 static void lnv_ios_here_again_(void)
@@ -186,7 +223,7 @@ static void lnv_ios_to_front_(void)
         ticker = [[LnvIosTicker_ alloc] init];
         s->link = [[CADisplayLink displayLinkWithTarget:ticker selector:@selector(tick:)] retain];   /* which keeps the ticker */
         [ticker release];
-        s->link.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+        lnv_ios_pace_(0.0f);
         [s->link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
         lnv_ios_turn_();                           /* the first frame is there before the launch screen goes */
     }
@@ -226,9 +263,8 @@ static void lnv_ios_insets_(bool first)
     e.bars[2] = (float)in.right;
     e.bars[3] = (float)in.bottom;
     e.gestures[3] = (float)in.bottom;                  /* the bar at the bottom: a swipe from there is the system's */
+    e.keyboard[3] = lnv_ios_keyboard_cover_();
     next = lnv_mobile_insets_of_(&e, 1.0f);
-    next.ime_bottom = s->shell.window->insets.ime_bottom;
-    next.ime_visible = s->shell.window->insets.ime_visible;
     lnv_mobile_insets_(s->platform, &s->shell, &next, first, lnv_time_now_ns());
     lnv_ios_kick_();
 }
@@ -240,14 +276,14 @@ static LnvSystemTheme lnv_ios_theme_(UITraitCollection *traits)
     return LNV_THEME_UNKNOWN;
 }
 
-static LnvKeyMods lnv_ios_mods_(UIEvent *event)
+LnvKeyMods lnv_ios_mods_(UIKeyModifierFlags f)
 {
-    const UIKeyModifierFlags f = event != nil ? event.modifierFlags : 0;
     LnvKeyMods m = 0u;
     if ((f & UIKeyModifierShift) != 0) m |= LNV_MOD_SHIFT;
     if ((f & UIKeyModifierControl) != 0) m |= LNV_MOD_CTRL;
     if ((f & UIKeyModifierAlternate) != 0) m |= LNV_MOD_ALT;
     if ((f & UIKeyModifierCommand) != 0) m |= LNV_MOD_SUPER;
+    if ((f & UIKeyModifierAlphaShift) != 0) m |= LNV_MOD_CAPS;
     return m;
 }
 
@@ -265,6 +301,7 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
     const double stamped_now = CACurrentMediaTime();
     int64_t last = s->last_touch_ns;
     if (s->platform == NULL) return;
+    if (type == LNV_EVENT_POINTER_DOWN) lnv_ios_pointer_let_go_();
     for (UITouch *t in touches) {
         const uint64_t id = type == LNV_EVENT_POINTER_DOWN ? lnv_mobile_touch_down_(&s->touches, t) : lnv_mobile_touch_id_(&s->touches, t);
         LnvMobilePointer_ at;
@@ -272,7 +309,7 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
         memset(&at, 0, sizeof(at));
         at.type = type;
         at.id = id;
-        at.mods = lnv_ios_mods_(event);
+        at.mods = event != nil ? lnv_ios_mods_(event.modifierFlags) : 0u;
         if (t.type == UITouchTypePencil) {
             at.pointer_type = LNV_POINTER_PEN;
         } else if (t.type == UITouchTypeIndirectPointer) {
@@ -282,6 +319,7 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
                 s->mouse_button = (event.buttonMask & UIEventButtonMaskSecondary) != 0 ? LNV_BUTTON_RIGHT : LNV_BUTTON_LEFT;
             }
             at.button = s->mouse_button;
+            at.clicks = (uint32_t)t.tapCount;
         } else {
             at.pointer_type = LNV_POINTER_TOUCH;
         }
@@ -316,7 +354,12 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
 
 @implementation LnvIosView_
 + (Class)layerClass { return [CAMetalLayer class]; }
-- (void)layoutSubviews { [super layoutSubviews]; lnv_ios_layout_(); }
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    lnv_ios_layout_();
+    lnv_ios_keyboard_measure_();
+}
 - (void)safeAreaInsetsDidChange { [super safeAreaInsetsDidChange]; lnv_ios_insets_(false); }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { lnv_ios_touches_(touches, event, LNV_EVENT_POINTER_DOWN); }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { lnv_ios_touches_(touches, event, LNV_EVENT_POINTER_MOVE); }
@@ -339,7 +382,31 @@ static void lnv_ios_touches_(NSSet<UITouch *> *touches, UIEvent *event, LnvEvent
     v.multipleTouchEnabled = YES;
     v.opaque = YES;
     self.view = v;
+    lnv_ios_text_attach_(v, self);
+    lnv_ios_pointer_attach_(v);
     [v release];
+}
+- (BOOL)canBecomeFirstResponder { return YES; }                    /* for the keys, while no text is edited */
+- (void)viewDidAppear:(BOOL)animated
+{
+    [super viewDidAppear:animated];
+    (void)[self becomeFirstResponder];
+}
+/* Also those of the view that text is typed in: a press goes up from there. What is handed on becomes text. */
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+    NSSet<UIPress *> *rest = lnv_ios_presses_(presses, true);
+    if (rest.count != 0u) [super pressesBegan:rest withEvent:event];
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+    NSSet<UIPress *> *rest = lnv_ios_presses_(presses, false);
+    if (rest.count != 0u) [super pressesEnded:rest withEvent:event];
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
+{
+    NSSet<UIPress *> *rest = lnv_ios_presses_(presses, false);
+    if (rest.count != 0u) [super pressesCancelled:rest withEvent:event];
 }
 @end
 
@@ -371,6 +438,8 @@ static void lnv_ios_did_become_active_(void)
 
 static void lnv_ios_will_resign_active_(void)
 {
+    lnv_ios_text_let_go_();
+    lnv_ios_pointer_let_go_();
     lnv_mobile_focus_(g_lnv_ios_.platform, &g_lnv_ios_.shell, false, lnv_time_now_ns());
     lnv_ios_kick_();                                       /* it can still be seen: frames go on */
 }
@@ -478,7 +547,7 @@ static void lnv_ios_caps(const LnvPlatform *p, LnvPlatformCaps *out)
     out->clipboard = false;
     out->file_dialogs = false;
     out->cursors = false;
-    out->text_input = false;
+    out->text_input = true;
     out->fullscreen = false;
 }
 
@@ -536,7 +605,10 @@ static LnvResult lnv_ios_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
 static void lnv_ios_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
 {
     LNV_UNUSED(p);
-    if (g_lnv_ios_.shell.window == w) lnv_mobile_detach_(&g_lnv_ios_.shell);
+    if (g_lnv_ios_.shell.window != w) return;
+    lnv_ios_text_let_go_();
+    lnv_ios_pointer_let_go_();
+    lnv_mobile_detach_(&g_lnv_ios_.shell);
 }
 
 static LnvResult lnv_ios_window_set_title(LnvPlatform *p, LnvPlatformWindow *w, const char *title)
@@ -641,7 +713,7 @@ static LnvResult lnv_ios_window_get_insets(const LnvPlatform *p, const LnvPlatfo
     return LNV_OK;
 }
 
-/* What is not here yet stays NULL, and is LNV_ERR_UNSUPPORTED: text input, clipboard, files, haptics, orientation, preferences. */
+/* What is not here yet stays NULL, and is LNV_ERR_UNSUPPORTED: clipboard, files, haptics, orientation, preferences. */
 static const LnvPlatformBackendIface k_lnv_ios_be_ = {
     .name = "ios",
     .destroy = lnv_ios_destroy,
@@ -664,6 +736,8 @@ static const LnvPlatformBackendIface k_lnv_ios_be_ = {
     .now_ns = lnv_ios_now_ns,
     .preferred_locales = lnv_ios_preferred_locales,
     .window_get_insets = lnv_ios_window_get_insets,
+    .window_set_text_input = lnv_ios_window_set_text_input,
+    .window_set_text_input_ex = lnv_ios_window_set_text_input_ex,
 };
 
 LnvResult lnv_platform_ios_init_(LnvPlatform *p)

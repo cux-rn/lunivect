@@ -63,6 +63,8 @@ void lnv_app_apply_floating_geometry_(const LnvAppFloatingApplyOps_ *ops, void *
 /* For a loop that is not ours, right after lnv_app_poll (lnv_ios_main, RFC-0025 §8.4). When there is something to do again: 0 with the
  * next frame, INT64_MAX when somebody wakes the platform or the system sends something. */
 int64_t lnv_app_next_look_(const LnvApp *app, int64_t now_ns);
+/* More frames a second than that no window wants; 0: one of them wants as many as the display can show. */
+float lnv_app_frame_limit_(const LnvApp *app);
 bool lnv_app_has_windows_(const LnvApp *app);
 
 /* Pure virtual-clock frame rate cap scheduler state (RFC-0033 §3.1). */

@@ -6,7 +6,7 @@
 #include "files_fixture.h"
 #include "golden.h"
 #include "lnv_test.h"
-#include "pages.h"
+#include "typing.h"
 #include "report.h"
 
 #include "lunivect/core/files.h"
@@ -344,7 +344,7 @@ static void test_fits(void)
         {320.0f, 1366.0f, 2.0f, {0.0f, 24.0f, 0.0f, 20.0f}},
     };
     static const char *const widgets[] = {"bar", "title", "strip", "pad", "zoom", "list", "share", "log"};
-    static const uint32_t page_of[] = {5u, 5u, 1u, 2u, 2u, 2u, 4u, 3u};
+    static const uint32_t page_of[] = {99u, 99u, DT_PAGE_DRAW, DT_PAGE_TOUCH, DT_PAGE_TOUCH, DT_PAGE_TOUCH, DT_PAGE_RESULT, DT_PAGE_LIFE};    /* 99: all */
     Fix f;
     uint32_t i, k, p;
     fix_begin(&f, false);
@@ -356,7 +356,7 @@ static void test_fits(void)
             fix_frame(&f);
             for (k = 0u; k < LNV_ARRAY_COUNT(widgets); ++k) {
                 const LnvRect b = lnv_node_window_bounds(f.ui, find(&f, widgets[k]));
-                if (page_of[k] != p && page_of[k] != 5u) continue;
+                if (page_of[k] != p && page_of[k] != 99u) continue;
                 if (b.x < sizes[i].safe.left - 0.01f || b.x + b.w > sizes[i].w - sizes[i].safe.right + 0.01f || b.w < 80.0f) {
                     lnv_test_failf(__FILE__, __LINE__, "%s at %gx%g: x %g, width %g", widgets[k], (double)sizes[i].w, (double)sizes[i].h, (double)b.x, (double)b.w);
                 }
@@ -469,7 +469,7 @@ static void test_use(void)
     }
 
     /* What has happened: the newest first, and only so many. */
-    tap(&f, "tab3");
+    tap(&f, "tab4");
     for (i = 0u; i < DT_LOG_LINES + 3u; ++i) dt_pages_log(&f.pages, "事件 %u", i);
     dt_pages_done(&f.pages, DT_STEP_LEFT);
     fix_frame(&f);
@@ -478,7 +478,7 @@ static void test_use(void)
     LNV_CHECK(strncmp(shown, "事件 16\n事件 15\n", strlen("事件 16\n事件 15\n")) == 0);
     LNV_CHECK(strstr(shown, "事件 3") != NULL && strstr(shown, "事件 2") == NULL);
 
-    tap(&f, "tab4");
+    tap(&f, "tab5");
     tap(&f, "share");
     text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
     LNV_CHECK(strstr(text, "iPhone18,1") != NULL && strstr(text, "Apple A19 GPU") != NULL);
@@ -486,6 +486,94 @@ static void test_use(void)
     LNV_CHECK(strstr(text, "触摸：2 号被系统取消") != NULL && strstr(text, "双指缩放") != NULL);
     LNV_CHECK(strstr(text, "事件 0\n") != NULL);
     LNV_CHECK(strstr(text, "device-test.lnvl:") == NULL);      /* the layout has nothing to say */
+    fix_end(&f);
+}
+
+static void type_text(Fix *f, const char *text)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = f->now;
+    ev.u.text.text = text;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    fix_frame(f);
+}
+
+static void press(Fix *f, LnvKey key)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = f->now;
+    ev.u.key.key = key;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    ev.type = LNV_EVENT_KEY_UP;
+    LNV_CHECK_OK(lnv_ui_push_event(f->ui, &ev));
+    fix_frame(f);
+}
+
+static bool says(const Fix *f, const char *path, const char *want)
+{
+    LnvValue v;
+    return lnv_store_get(f->pages.store, path, &v) == LNV_OK && v.type == LNV_VALUE_STRING && v.u.str.len == strlen(want) &&
+           memcmp(v.u.str.ptr, want, v.u.str.len) == 0;
+}
+
+/* The page for typing knows what is right, and the report never has what was typed. */
+static void test_typing(void)
+{
+    static const char *const field[] = {"type0", "type1", "type3", "type4", "type5"};
+    static const char *const right[] = {"你好，世界", "Hello there", "a.b@c.cn", "8642", "abc123"};
+    static const uint32_t index[] = {DT_FIELD_CHINESE, DT_FIELD_ENGLISH, DT_FIELD_MAIL, DT_FIELD_NUMBER, DT_FIELD_PASSWORD};
+    Fix f;
+    uint32_t i;
+    char *text;
+    size_t len;
+    fix_begin(&f, false);
+    fix_frame(&f);
+    tap(&f, "tab3");
+    fix_frame(&f);
+
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.pages.field[DT_FIELD_CHINESE], LNV_FOCUS_PROGRAM));
+    type_text(&f, "你好");
+    LNV_CHECK(says(&f, "type.r0", "还没打完"));
+    type_text(&f, "时节");
+    LNV_CHECK(says(&f, "type.r0", "第 3 个字不一样"));
+    LNV_CHECK(!f.pages.typed[DT_FIELD_CHINESE]);
+    for (i = 0u; i < LNV_ARRAY_COUNT(field); ++i) {
+        LNV_CHECK(lnv_node_eq(find(&f, field[i]), f.pages.field[index[i]]));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, f.pages.field[index[i]], LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, f.pages.field[index[i]], LNV_PROP_TEXT, ""));
+        type_text(&f, right[i]);
+        LNV_CHECK(f.pages.typed[index[i]]);
+    }
+    LNV_CHECK(says(&f, "type.r5", "✓ 对"));
+
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.pages.field[DT_FIELD_LINES], LNV_FOCUS_PROGRAM));
+    type_text(&f, "第一行");
+    press(&f, LNV_KEY_RETURN);
+    type_text(&f, "第二行");
+    LNV_CHECK(f.pages.typed[DT_FIELD_LINES]);
+
+    LNV_CHECK_OK(lnv_node_focus(f.ui, f.pages.field[DT_FIELD_EMOJI], LNV_FOCUS_PROGRAM));
+    press(&f, LNV_KEY_END);
+    for (i = 0u; i < 4u; ++i) {
+        LNV_CHECK(!f.pages.typed[DT_FIELD_EMOJI]);
+        press(&f, LNV_KEY_BACKSPACE);
+    }
+    LNV_CHECK(f.pages.typed[DT_FIELD_EMOJI] && !f.pages.broken_emoji);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.pages.field[DT_FIELD_EMOJI], LNV_PROP_TEXT, "A\xF0\x9F\x98\x80\xF0\x9F\x91\x8D"));      /* the thumb without its skin */
+    type_text(&f, "x");
+    LNV_CHECK(f.pages.broken_emoji);
+
+    tap(&f, "tab5");
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    LNV_CHECK(strstr(text, "打字：中文：第 3 个字不对") == NULL);      /* it was right before the field was left */
+    LNV_CHECK(strstr(text, "打字：中文：对") != NULL && strstr(text, "打字：密码：对") != NULL);
+    LNV_CHECK(strstr(text, "打字：删表情删出了半个") != NULL);
+    for (i = 0u; i < LNV_ARRAY_COUNT(right); ++i) LNV_CHECK(strstr(text, right[i]) == NULL);
+    LNV_CHECK(strstr(text, "时节") == NULL && strstr(text, "第二行") == NULL);
     fix_end(&f);
 }
 
@@ -562,7 +650,7 @@ static void picture(Fix *f, const char *name)
 
 static void test_pictures(void)
 {
-    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "life", "result"};
+    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "life", "result"};
     Fix f;
     uint32_t i, k;
     char text[64];
@@ -604,6 +692,7 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.fingers", test_fingers},
     {"device_test.fits", test_fits},
     {"device_test.use", test_use},
+    {"device_test.typing", test_typing},
 #if defined(LNV_DEVICE_TEST_DRAWS)
     {"device_test.pictures", test_pictures},
 #endif

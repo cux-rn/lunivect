@@ -1,0 +1,29 @@
+/*
+ * The page where things are typed: see typing.c.
+ * SPDX-License-Identifier: MIT
+ */
+#ifndef LUNIVECT_EXAMPLE_DEVICE_TEST_TYPING_H
+#define LUNIVECT_EXAMPLE_DEVICE_TEST_TYPING_H
+
+#include "pages.h"
+
+LNV_EXTERN_C_BEGIN
+
+LnvResult dt_typing_register(DtPages *p);      /* before the layout is made */
+LnvResult dt_typing_create(DtPages *p);        /* after it */
+const char *dt_typing_text(const DtPages *p, uint32_t field, char *buf, size_t cap);
+const char *dt_typing_left(uint32_t presses);  /* of the emoji, after 0 to 4 presses of Backspace */
+
+/* For --self-test, typing_steps.c: what an input method does, one step after the other. */
+typedef struct DtTypingStep {
+    uint32_t wait_ms;            /* until the next one */
+    const char *shot;            /* a picture is to be taken first */
+    bool until_covered;          /* wait for the keyboard, as long as it is worth it */
+    bool done;
+} DtTypingStep;
+/* `covered`: how much of the window the keyboard covers now. */
+DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*expect)(bool good, const char *what));
+
+LNV_EXTERN_C_END
+
+#endif /* LUNIVECT_EXAMPLE_DEVICE_TEST_TYPING_H */

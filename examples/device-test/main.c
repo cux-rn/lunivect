@@ -16,7 +16,7 @@
 #include "lunivect/platform_ios.h"
 
 #include "device.h"
-#include "pages.h"
+#include "typing.h"
 #include "report.h"
 
 #include <stdio.h>
@@ -48,7 +48,8 @@ typedef struct Dt {
     LnvSemaphore stepped;
     uint32_t step, wait_ms, waited_ms, problems;
     uint64_t frames_before;
-    uint32_t moves, turns_before;
+    uint32_t moves, turns_before, typing;
+    float covered;               /* by the keyboard, from below */
     LnvResult turn;
 } Dt;
 
@@ -126,6 +127,8 @@ static void dt_look_at_window(void)
     memset(&in, 0, sizeof(in));
     in.size = (uint32_t)sizeof(in);
     (void)lnv_platform_window_get_insets(lnv_window_platform(dt.win), &in);
+    if (in.ime_bottom != dt.covered) dt.pages.cover_steps += 1u;
+    dt.covered = in.ime_bottom;
     dt_pages_set_window(&dt.pages, dt.width, dt.height, dt.pixel_w, dt.pixel_h, dt.scale,
                         lnv_thickness(in.safe_left, in.safe_top, in.safe_right, in.safe_bottom));
 }
@@ -298,6 +301,23 @@ static void dt_touches(DtTouches part)
     }
 }
 
+/* The keyboard. False: it is through. */
+static bool dt_type_on(void)
+{
+    static DtTypingStep now;
+    if (now.shot != NULL) {
+        if (!dt_shot(now.shot)) return true;
+    } else if (now.until_covered && !dt_until(dt.covered > 0.0f, 6000u)) {
+        return true;
+    }
+    if (now.done) return false;
+    dt.waited_ms = 0u;
+    now = dt_typing_step(&dt.pages, dt.typing, dt.covered, dt_expect);
+    dt.wait_ms = now.wait_ms;
+    dt.typing += 1u;
+    return true;
+}
+
 /* One step after the other. It says in wait_ms how long nothing is asked before the next one. False: that was the last. */
 static bool dt_next_step(void)
 {
@@ -340,16 +360,21 @@ static bool dt_next_step(void)
         break;
     case 14u: dt_touches(DT_TOUCHES_LIST); dt.wait_ms = 1500u; break;
     case 15u: stays = !dt_shot("touched"); break;
-    case 16u: dt_pages_open(&dt.pages, DT_PAGE_LIFE); break;
-    case 17u:
-    case 20u: dt.turns_before = dt.turns; dt.turn = dt_device_turn(w, dt.width < dt.height); break;
-    case 18u:
-    case 21u:
+    case 16u:
+        dt_pages_open(&dt.pages, DT_PAGE_TYPE);
+        dt.wait_ms = 500u;
+        break;
+    case 17u: stays = dt_type_on(); break;
+    case 18u: dt_pages_open(&dt.pages, DT_PAGE_LIFE); break;
+    case 19u:
+    case 22u: dt.turns_before = dt.turns; dt.turn = dt_device_turn(w, dt.width < dt.height); break;
+    case 20u:
+    case 23u:
         stays = !dt_until(dt.turns != dt.turns_before || dt.turn != LNV_OK || dt_device_turn_refused(), 10000u);
         if (!stays) dt.wait_ms = 1000u;                       /* the system's animation */
         break;
-    case 19u: stays = !dt_shot("turned"); break;
-    case 22u:
+    case 21u: stays = !dt_shot("turned"); break;
+    case 24u:
         if (dt.turn != LNV_OK || dt_device_turn_refused()) {
             dt_report_line(&dt.report, "自检：这个系统不让程序自己转方向，要用手转");
         } else {
@@ -357,19 +382,19 @@ static bool dt_next_step(void)
         }
         if (dt.hold) dt_say("away", "now");
         break;
-    case 23u:                                                  /* tools/ios/device_test.py opens another program, then this one */
+    case 25u:                                                  /* tools/ios/device_test.py opens another program, then this one */
         stays = !dt_until(!dt.hold || dt.returns != 0u, DT_PATIENCE_MS);
         if (!stays) dt.wait_ms = 1500u;
         break;
-    case 24u:
+    case 26u:
         if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
         break;
-    case 25u: stays = !dt_shot("life"); break;
-    case 26u:
+    case 27u: stays = !dt_shot("life"); break;
+    case 28u:
         dt_pages_open(&dt.pages, DT_PAGE_RESULT);
         dt.wait_ms = 500u;
         break;
-    case 27u: stays = !dt_shot("result"); break;
+    case 29u: stays = !dt_shot("result"); break;
     default: {
         char text[48];
         if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';

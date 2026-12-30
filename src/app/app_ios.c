@@ -17,18 +17,20 @@ bool lnv_app_ios_start_(void *user)
     return false;
 }
 
-bool lnv_app_ios_turn_(void *user, int64_t *out_next_ns)
+bool lnv_app_ios_turn_(void *user, int64_t *out_next_ns, float *out_limit)
 {
     LnvAppIos_ *m = (LnvAppIos_ *)user;
     bool quit = false;
     const LnvResult r = lnv_app_poll(m->app, &quit);
     *out_next_ns = INT64_MAX;
+    *out_limit = 0.0f;
     if (r != LNV_OK) {
         LNV_LOG_ERRORF(NULL, "app", "lnv_ios_main: the application cannot go on (%s)", lnv_result_name(r));
         return false;
     }
     if (quit || !lnv_app_has_windows_(m->app)) return false;
     *out_next_ns = lnv_app_next_look_(m->app, lnv_time_now_ns());
+    *out_limit = lnv_app_frame_limit_(m->app);
     return true;
 }
 
