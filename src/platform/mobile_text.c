@@ -98,15 +98,29 @@ bool lnv_mobile_text_only_caret_(LnvMobileText_ *t, const LnvTextInputConfig *cf
     return true;
 }
 
+/* The text of the control, and how long it is. */
+static const char *mt_mirror_(const LnvTextInputConfig *cfg, uint32_t *out_len)
+{
+    const uint32_t len = cfg->mirror_utf8 != NULL ? cfg->mirror_len : 0u;
+    *out_len = len > LNV_MOBILE_TEXT_MAX_ ? 0u : len;      /* platform.c has refused it */
+    return cfg->mirror_utf8 != NULL ? cfg->mirror_utf8 : "";
+}
+
+static bool mt_has_(const LnvMobileText_ *t, const LnvTextInputConfig *cfg)
+{
+    uint32_t len;
+    const char *text = mt_mirror_(cfg, &len);
+    return t->open && cfg->revision == t->revision && len == t->len && (len == 0u || memcmp(text, t->text, len) == 0);
+}
+
 bool lnv_mobile_text_take_(LnvMobileText_ *t, const LnvTextInputConfig *cfg)
 {
-    const char *text = cfg->mirror_utf8 != NULL ? cfg->mirror_utf8 : "";
-    uint32_t len = cfg->mirror_utf8 != NULL ? cfg->mirror_len : 0u;
-    if (len > LNV_MOBILE_TEXT_MAX_) len = 0u;      /* platform.c has refused it */
+    uint32_t len;
+    const char *text = mt_mirror_(cfg, &len);
     t->caret = cfg->caret_dip;
     t->mirrored = cfg->mirror_utf8 != NULL;
     t->secret = cfg->kind == LNV_TEXT_INPUT_PASSWORD;
-    if (t->open && cfg->revision == t->revision && len == t->len && (len == 0u || memcmp(text, t->text, len) == 0)) return false;
+    if (mt_has_(t, cfg)) return false;
     if (len != 0u) memcpy(t->text, text, len);
     t->text[len] = '\0';
     t->len = len;
@@ -152,6 +166,40 @@ void lnv_mobile_text_close_(LnvMobileText_ *t)
 {
     memset(t, 0, sizeof(*t));                      /* all of the text: it may have been a password */
     t->comp_start = t->comp_end = -1;
+}
+
+/* ==== A keyboard in another thread =========================================================== */
+
+void lnv_mobile_past_forget_(LnvMobilePast_ *past)
+{
+    memset(past, 0, sizeof(*past));                /* it may have been a password, too */
+}
+
+bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, const LnvTextInputConfig *cfg)
+{
+    if (!mt_has_(t, cfg)) {
+        /* Another control closes the keyboard first. A revision that is not the next one is not of this control either. */
+        const bool same_control = t->open && t->mirrored && cfg->mirror_utf8 != NULL && cfg->revision == t->revision + 1u;
+        if (!same_control) {
+            lnv_mobile_past_forget_(past);
+        } else if (!past->late) {                  /* else it is still busy with that one, and has never seen `t` */
+            past->text = *t;
+            past->seq = seq;
+        }
+        past->late = false;
+    }
+    return lnv_mobile_text_take_(t, cfg);
+}
+
+LnvMobileText_ *lnv_mobile_text_about_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, uint64_t about)
+{
+    if (about == seq) {
+        if (past->seq != 0u) lnv_mobile_past_forget_(past);
+        return t;
+    }
+    if (about == 0u || about != past->seq) return NULL;
+    past->late = true;
+    return &past->text;
 }
 
 /* ==== Edits ================================================================================== */

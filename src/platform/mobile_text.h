@@ -51,6 +51,21 @@ LnvMobileNews_ lnv_mobile_text_news_(const LnvMobileText_ *t, const LnvTextInput
  * character, as in the mirror of the control. */
 void lnv_mobile_text_hide_(LnvMobileText_ *t);
 
+/* Android: the keyboard has a copy of the text and edits it in another thread. `seq` numbers what it was given, from 1 on. What it writes
+ * before it takes the next text is about the one before, and a control that has only gone to another part of its text still has a place for
+ * that: it gets it with the revision of that part (KI-2273). */
+typedef struct LnvMobilePast_ {
+    LnvMobileText_ text;
+    uint64_t seq;                      /* 0: there is none that counts */
+    bool late;                         /* the keyboard has written about it since `t` was there: it had not heard of `t` */
+} LnvMobilePast_;
+
+/* lnv_mobile_text_take_, for one that has `seq` until now. */
+bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, const LnvTextInputConfig *cfg);
+/* The text that an edit of the text `about` belongs to; NULL: nobody can tell any more where it was. */
+LnvMobileText_ *lnv_mobile_text_about_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, uint64_t about);
+void lnv_mobile_past_forget_(LnvMobilePast_ *past);
+
 /* The keyboard has edited. The caller has asked lnv_platform_ime_accept_backend_event_ before. True: the application is told, with the
  * revision that `t` has. False: nothing has changed, or there is no room for it; then the keyboard has to read the text again. */
 

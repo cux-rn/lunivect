@@ -449,7 +449,7 @@ LNV_API LnvResult lnv_ui_set_safe_area_mode(LnvUi *ui, LnvSafeAreaMode mode);
 
 - **安全区排版不变量**：
   1. **默认自动模式（`LNV_SAFE_AREA_AUTO`）**：根节点的背景画刷铺满整个物理视口（edge-to-edge），而根节点的子内容排版区域自动内缩至 `[safe.left, safe.top, viewport_w - safe.right, viewport_h - safe.bottom]`——既有桌面应用无需任何代码改动即可在全面屏手机上正确避开刘海与手势条。
-  2. **手动模式（`LNV_SAFE_AREA_MANUAL`）**：根内容区铺满整个视口，应用自行调用 `lnv_ui_get_safe_insets` 或 `lnv_platform_window_get_insets` 布置边缘控件。
+  2. **手动模式（`LNV_SAFE_AREA_MANUAL`）**：根内容区铺满整个视口，应用自行调用 `lnv_ui_get_safe_insets` 或 `lnv_platform_window_get_insets` 布置边缘控件。自写控件在 `measure`、`arrange` 里问过边距的，边距一变就只重排它们，两种模式都一样（KI-2272）。
   3. **覆盖层强制受保护**：无论 `AUTO` 还是 `MANUAL` 模式，**弹出层（`Popup`、`Menu`、`ComboBox` 下拉列表、文本选择浮动工具栏）、`Dialog` 与 `Toast` 始终约束在安全区内，并且同时避让软键盘（`ime`）遮挡区**。
 
 ---
@@ -563,7 +563,7 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
 4. **`RFC-0026` §2.3 会话代数规则同样适用**：
    - `LNV_EVENT_TEXT_REPLACE` 完全纳入 `RFC-0026` §2.3 的 `text_input_epoch`、`text_input_started_ns`、失焦提交截止点以及 `A → B → A` 过期事件静默丢弃契约；关闭或切换输入会话后滞留的旧 `LNV_EVENT_TEXT_REPLACE` 必须静默丢弃且不得关闭新会话。
-   - 输入法和 UI 不在同一个线程的平台（Android）上，镜像交到输入法手里之前，它报来的改动仍以旧镜像为准。后端要知道每次改动依据的是哪一份镜像，不是最新的一律丢弃（KI-2259）。
+   - 输入法和 UI 不在同一个线程的平台（Android）上，镜像交到输入法手里之前，它报来的改动仍以旧镜像为准。后端要知道每次改动依据的是哪一份镜像。依据上一份、而且还是同一个控件的（会话没有关过，`revision` 正好多一），后端在它留着的上一份上算出这次编辑，带着上一份的 `revision` 交给控件，要不要由控件定（第 3 条的例外）；其余一律丢弃（KI-2259、KI-2273）。
 5. **密码字段红线（对齐 `RFC-0023` §4.3）**：
    - 当控件为密码输入态（`LNV_TEXT_INPUT_PASSWORD` / `LNV_SEM_FLAG_IS_PASSWORD`）时，`mirror_utf8` **严格按 Unicode 码点 1:1 映射为占位字符 `'*'`**（1 个 Unicode 码点严格对应 1 个 `'*'` 字节，上限 4 KiB），保证光标/选区偏移映射直接无歧义且退格正常；**密码明文绝不离开控件**（绝不传入 `mirror_utf8`、OS IME 词库/缓存、剪贴板或无障碍快照）。
 6. **桌面行为不变与 `host` 后端尾扩展**：

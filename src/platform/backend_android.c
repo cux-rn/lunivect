@@ -439,6 +439,7 @@ typedef struct LnvAndroidState_ {
     bool has_vibrator;              /* probed once via JNI at init for caps_ex.haptics */
     LnvMobileText_ text;            /* what the soft keyboard works on */
     uint64_t text_seq;              /* the last one that it was given: LnvAndText_::seq */
+    LnvMobilePast_ text_past;       /* the one before, which it may still be working on */
     uint32_t ime_last_type;
     uint32_t ime_last_action;
     uint32_t ime_last_opts;
@@ -1378,6 +1379,7 @@ static void lnv_and_push_text_(LnvAndroidState_ *st)
 static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, const LnvAndMsg_ *m)
 {
     char now[LNV_MOBILE_TEXT_MAX_ + 1u];
+    LnvMobileText_ *t;
     size_t len = 0u;
     bool stop_stale = false;
     int32_t comp_s = -1, comp_e = -1;
@@ -1389,21 +1391,22 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
         }
         return;
     }
-    if (m->ime_seq != st->text_seq) return;           /* about the text that was there before, which may have been another control's */
+    t = lnv_mobile_text_about_(&st->text, st->text_seq, &st->text_past, m->ime_seq);
+    if (t == NULL) return;                            /* about a text that is gone, which may have been another control's (KI-2259) */
     if (m->ime_truncated ||
         !lnv_and_mutf8_to_utf8_checked_(m->ime_mutf8 != NULL ? m->ime_mutf8 : "", m->ime_mutf8_len, now, sizeof(now), &len)) {
         /* More than there is room for. What is missing at the end would look deleted, so the keyboard gets back what it had. */
         LNV_LOG_WARNF(p->ctx, "platform",
                       "android_ime input overflow (mutf8_len=%u truncated=%d); resetting mirror",
                       m->ime_mutf8_len, m->ime_truncated ? 1 : 0);
-        lnv_and_push_text_(st);
+        if (t == &st->text) lnv_and_push_text_(st);   /* else it has something else soon anyway */
         return;
     }
     if (m->ime_comp_start >= 0 && m->ime_comp_end >= m->ime_comp_start) {
         comp_s = (int32_t)lnv_mobile_utf16_to_utf8_(now, len, m->ime_comp_start);
         comp_e = (int32_t)lnv_mobile_utf16_to_utf8_(now, len, m->ime_comp_end);
     }
-    if (lnv_mobile_text_becomes_(p, st->shell.window->id, &st->text, m->ts_ns, now, len,
+    if (lnv_mobile_text_becomes_(p, st->shell.window->id, t, m->ts_ns, now, len,
                                  lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_start),
                                  lnv_mobile_utf16_to_utf8_(now, len, m->ime_sel_end), comp_s, comp_e)) {
         st->action_ns = 0;
@@ -1639,6 +1642,7 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
     act = st->bridge->activity;
     if (!cfg->enabled) {
         lnv_mobile_text_close_(&st->text);
+        lnv_mobile_past_forget_(&st->text_past);
         if (st->bridge->agdk != NULL && st->bridge->agdk->hide_soft_input != NULL) {
             st->bridge->agdk->hide_soft_input(act, GAMEACTIVITY_HIDE_SOFT_INPUT_IMPLICIT_ONLY);
         }
@@ -1671,7 +1675,7 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         }
     }
 
-    if (lnv_mobile_text_take_(&st->text, cfg)) {
+    if (lnv_mobile_text_next_(&st->text, st->text_seq, &st->text_past, cfg)) {
         LNV_LOG_DEBUGF(p->ctx, "platform",
                        "android_ime set_state rev=%llu len=%u sel=[%u,%u] rect=(%.1f,%.1f,%.1f,%.1f)",
                        (unsigned long long)st->text.revision, st->text.len, st->text.sel_start, st->text.sel_end,

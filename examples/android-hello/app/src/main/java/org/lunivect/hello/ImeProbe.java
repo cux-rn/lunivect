@@ -303,6 +303,27 @@ final class ImeProbe extends Thread {
         check("long text, caret at " + at, AREA, before + in + after, false);
     }
 
+    /**
+     * One letter after a pause of about half a second, which is when the keyboard is given another part of a long text: some of them are
+     * written just before it has it (KI-2273).
+     */
+    private void asThePartMoves() {
+        final int rounds = 60;
+        final StringBuilder doc = new StringBuilder();
+        while (doc.length() < 9000) doc.append("line ").append(doc.length()).append('\n');
+        final String text = doc.toString();
+        int lost = 0;
+        for (int i = 0; i < rounds; ++i) {
+            begin(AREA, text);
+            go(c -> { final int n = ((BaseInputConnection) c).getEditable().length(); c.setSelection(n - 100, n - 100); });
+            nap(500 + i);
+            commit("#"); commit("#");
+            nap(200);
+            if (text(AREA).length() != text.length() + 2) lost += 1;
+        }
+        result(lost == 0, "a letter as the part moves", ": lost in " + lost + " of " + rounds);
+    }
+
     /** A window without controls, as somebody has it who writes their own: all of the text comes as events. */
     private void plain() {
         openPlain();
@@ -332,6 +353,7 @@ final class ImeProbe extends Thread {
             application();
             changeOfControl();
             longText();
+            asThePartMoves();
             random(FIELD, 1500, 1);
             random(AREA, 1500, 2);
         }

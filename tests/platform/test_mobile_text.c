@@ -7,6 +7,7 @@
 #include "lunivect/core.h"
 #include "mobile_text.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define NI "\xE4\xBD\xA0"            /* 3 bytes, 1 unit */
@@ -485,6 +486,92 @@ static void test_full(void)
     mt_close(&m);
 }
 
+/* ==== A keyboard in another thread (Android) ================================================= */
+
+typedef struct Late {
+    Mt m;
+    LnvMobilePast_ past;
+    uint64_t seq;                      /* what the platform has given last */
+} Late;
+
+static bool late_say(Late *l, uint64_t revision, const char *text)
+{
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    bool tell;
+    cfg.enabled = true;
+    cfg.revision = revision;
+    cfg.mirror_utf8 = text;
+    cfg.mirror_len = text != NULL ? (uint32_t)strlen(text) : 0u;
+    cfg.selection_start = cfg.selection_end = cfg.mirror_len;
+    tell = lnv_mobile_text_next_(&l->m.t, l->seq, &l->past, &cfg);
+    l->m.t.open = true;
+    if (tell) l->seq += 1u;
+    return tell;
+}
+
+/* The keyboard has made `text` of the one with the number `about`. What comes of it, "" for nothing: revision, place, what is new. */
+static const char *late_write(Late *l, uint64_t about, const char *text)
+{
+    static char said[128];
+    LnvMobileText_ *const t = lnv_mobile_text_about_(&l->m.t, l->seq, &l->past, about);
+    const uint32_t len = (uint32_t)strlen(text);
+    LnvEvent ev;
+    said[0] = '\0';
+    if (t == NULL || !lnv_mobile_text_becomes_(l->m.p, l->m.id, t, l->m.ns, text, len, len, len, -1, -1)) return said;
+    if (!lnv_platform_poll_event(l->m.p, &ev) || ev.type != LNV_EVENT_TEXT_REPLACE) return "no event";
+    snprintf(said, sizeof(said), "%u:%u-%u %s", (unsigned)ev.u.text_replace.revision, (unsigned)ev.u.text_replace.replace_start,
+             (unsigned)ev.u.text_replace.replace_end, ev.u.text_replace.text);
+    return lnv_platform_poll_event(l->m.p, &ev) ? "more than one event" : said;
+}
+
+static void test_late(void)
+{
+    static Late l;
+    LnvMobilePast_ none;
+    memset(&none, 0, sizeof(none));
+    LNV_REQUIRE(mt_open(&l.m));
+    l.past = none;
+    l.seq = 40u;                                                  /* a platform that is made again goes on counting */
+    LNV_CHECK(late_say(&l, 7u, "0123456789"));                    /* 41 */
+    MT_TEXT(late_write(&l, 41u, "0123456789a"), "7:10-10 a");
+
+    /* The control goes to another part. The keyboard writes on in the one it has, more than once, and across the next text, too. */
+    LNV_CHECK(late_say(&l, 8u, "56789aBCDE"));                    /* 42 */
+    MT_TEXT(late_write(&l, 41u, "0123456789ax"), "7:11-11 x");
+    MT_TEXT(late_write(&l, 41u, "0123456789axy"), "7:12-12 y");
+    LNV_CHECK(late_say(&l, 9u, "56789axyBC"));                    /* 43 */
+    MT_TEXT(late_write(&l, 41u, "0123456789axyz"), "7:13-13 z");
+    LNV_CHECK(late_say(&l, 10u, "56789axyzB"));                   /* 44 */
+    LNV_CHECK(!late_say(&l, 10u, "56789axyzB"));                  /* nothing new: it changes nothing */
+    MT_TEXT(late_write(&l, 41u, "0123456789axyz"), "");           /* the same again */
+    MT_TEXT(late_write(&l, 44u, "56789axyzB!"), "10:10-10 !");
+    MT_TEXT(late_write(&l, 41u, "0123456789axyz?"), "");          /* it cannot be so late: it has written about the new one */
+
+    /* Without something late, the one before is the one before. */
+    LNV_CHECK(late_say(&l, 11u, "one"));                          /* 45 */
+    LNV_CHECK(late_say(&l, 12u, "two"));                          /* 46 */
+    MT_TEXT(late_write(&l, 44u, "56789axyzB!?"), "");
+    MT_TEXT(late_write(&l, 45u, "one1"), "11:3-3 1");
+    MT_TEXT(late_write(&l, 0u, "never given"), "");
+
+    /* Another control: the keyboard was closed, or the revision says so. Nothing of the one before gets into it (KI-2259). */
+    lnv_mobile_text_close_(&l.m.t);
+    lnv_mobile_past_forget_(&l.past);
+    LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
+    LNV_CHECK(late_say(&l, 13u, "another"));                      /* 47 */
+    MT_TEXT(late_write(&l, 46u, "two2"), "");
+    MT_TEXT(late_write(&l, 47u, "another."), "13:7-7 .");
+    LNV_CHECK(late_say(&l, 3u, "a third"));                       /* 48 */
+    MT_TEXT(late_write(&l, 47u, "another.."), "");
+    LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
+
+    /* Without a mirror there are no places. */
+    LNV_CHECK(late_say(&l, 4u, NULL));                            /* 49 */
+    MT_TEXT(late_write(&l, 48u, "a third!"), "");
+    LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
+    mt_close(&l.m);
+}
+
 LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.positions", test_positions},
     {"mobile.text.edits", test_edits},
@@ -496,5 +583,6 @@ LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.news", test_news},
     {"mobile.text.session", test_session},
     {"mobile.text.full", test_full},
+    {"mobile.text.late", test_late},
 };
 LNV_TEST_SUITE_COUNT(mobile_text);
