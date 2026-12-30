@@ -2415,6 +2415,34 @@ static bool lnv_ui_inset_thickness_valid_(LnvThickness t)
            isfinite(t.bottom) && t.bottom >= 0.0f;
 }
 
+/* Those who asked are laid out again. Nobody else can tell: they get the same room as before. */
+static void lnv_ui_insets_moved_(LnvUi *ui)
+{
+    const uint32_t n = ui->insets_asker_count;
+    uint32_t i;
+    ui->insets_asker_count = 0u;      /* whoever is laid out asks again */
+    if (n > LNV_UI_INSETS_ASKERS_) {
+        lnv_uilay_invalidate_all_measure_ext_(ui);
+        ui->tree_dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
+        return;
+    }
+    for (i = 0u; i < n; ++i) {
+        lnv_ui_mark_node_dirty_handle_(ui, ui->insets_askers[i], LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    }
+}
+
+static void lnv_ui_insets_asked_(LnvUi *ui)
+{
+    const LnvNode node = ui->layout_active_node;
+    uint32_t i;
+    if (ui->layout_phase == 0u || node.id == 0u || ui->insets_asker_count > LNV_UI_INSETS_ASKERS_) return;
+    for (i = 0u; i < ui->insets_asker_count; ++i) {
+        if (ui->insets_askers[i].id == node.id) return;
+    }
+    if (i < LNV_UI_INSETS_ASKERS_) ui->insets_askers[i] = node;
+    ui->insets_asker_count = i + 1u;
+}
+
 LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
 {
     LnvUiSafeInsets next;
@@ -2440,7 +2468,8 @@ LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
     }
     next.gesture.top = 0.0f;
     if (memcmp(&ui->safe_insets, &next, sizeof(next)) != 0) {
-        /* A keyboard on its way says its height in every frame. Only popups are laid out by it; the rest is moved, below. */
+        /* A keyboard on its way says its height in every frame. Only popups are laid out by it, and who asks for it; the rest is
+         * moved, below. */
         const bool only_keyboard = memcmp(&ui->safe_insets.safe, &next.safe, sizeof(next.safe)) == 0 &&
                                    memcmp(&ui->safe_insets.gesture, &next.gesture, sizeof(next.gesture)) == 0 && ui->popups.count == 0u;
         ui->safe_insets = next;
@@ -2449,6 +2478,7 @@ LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *insets)
                                            only_keyboard ? LNV_UI_DIRTY_RENDER
                                                          : LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
         }
+        lnv_ui_insets_moved_(ui);
         lnv_ui_apply_ime_avoidance_(ui);
     }
     return LNV_OK;
@@ -2467,6 +2497,7 @@ LnvResult lnv_ui_get_safe_insets(const LnvUi *ui, LnvUiSafeInsets *out_insets)
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_get_safe_insets: size %u too small",
                             (unsigned)caller_sz);
     }
+    lnv_ui_insets_asked_((LnvUi *)(uintptr_t)ui);
     copy_sz = (size_t)caller_sz < sizeof(ui->safe_insets) ? (size_t)caller_sz : sizeof(ui->safe_insets);
     memcpy(out_insets, &ui->safe_insets, copy_sz);
     out_insets->size = caller_sz;

@@ -3153,6 +3153,8 @@ LNV_API LnvResult lnv_ui_set_safe_insets(LnvUi *ui, const LnvUiSafeInsets *inset
 
 /**
  * Query the current insets previously applied via `lnv_ui_set_safe_insets` (RFC-0025 §4.3).
+ * A widget may call it in its `measure`, `arrange` and `draw`, in both modes: when the insets change it is measured, arranged and drawn
+ * again, in every frame in which a keyboard moves. Anywhere else, `LNV_EVENT_INSETS_CHANGED` tells when to ask again.
  * @thread owner-thread
  * @ownership Borrows `ui`; writes `*out_insets` within `out_insets->size`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.

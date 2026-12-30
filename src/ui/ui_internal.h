@@ -32,6 +32,8 @@
 #define LNV_UI_DIRTY_ALL 0x7Fu
 #define LNV_UI_DIRTY_MOT_MOVED 0x0100u /* pre-update bounds already captured by ui_motion.c this frame */
 
+#define LNV_UI_INSETS_ASKERS_ 8u
+
 #define LNV_UI_NODE_FLAG_ROOT 0x01u
 #define LNV_UI_NODE_FLAG_DESTROYING 0x02u
 #define LNV_UI_NODE_FLAG_SHARED_GRID 0x04u
@@ -1350,6 +1352,8 @@ struct LnvUi {
 
     /* Safe-area, system-gesture & soft-keyboard insets + IME avoidance (RFC-0025 §4.3, §5.4). */
     LnvUiSafeInsets safe_insets;
+    LnvNode insets_askers[LNV_UI_INSETS_ASKERS_];   /* widgets that have asked for them while they were laid out, since the last change */
+    uint32_t insets_asker_count;                    /* more than there is room for: anybody may have */
     LnvSafeAreaMode safe_area_mode;
     float ime_pan_y;             /* <= 0 vertical pan for root when no ScrollView ancestor handles IME */
     LnvNode ime_scroll_node;     /* ScrollView carrying temporary IME bottom padding */
