@@ -100,6 +100,9 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - **设备上的 GPU**：Android 没有软件光栅化器，所以 Android 构建的测试都带 `LNV_TEST_VK_HARDWARE=1` 和 `LNV_GOLDEN_HARDWARE=1`。Golden 场景在设备的 GPU 上渲染，再与 lavapipe 参考图（`tests/golden/ref/vulkan/`）按同一规则比较。
   - `LNV_GOLDEN_KEEP=1` 让每个场景都写出渲染结果，便于查看；
   - `ctest -V` 会打出每个场景的差异统计。
+- **设备上的打字**：`python tools/android/ime_probe.py`（先 `gradle -p examples/android-hello assembleDebug`）。
+  - 例子程序通过系统交给输入法的同一个 `InputConnection` 打字：组合、上屏、改词、表情、删除键、密码、长度上限、应用中途改写、打字时换文本框、长文字、随机编辑，每一步都比对控件和输入法手里的文字和选区。大约两分钟。
+  - 改了 `backend_android.c`、`mobile_text.c` 或文本控件里和软键盘有关的部分，就要跑一次。CI 没有设备，跑不了；屏幕要亮着、没有锁。
 - **限制**：
   - 设备上不开验证层（Android 版验证层没有推到设备上）；
   - 只有 arm64-v8a 一种构建。x86_64 模拟器（如 MuMu）要通过 arm64 转译运行：转译后互斥锁不互斥，也没有 Vulkan 设备，结果只作参考（KI-023），验收以真机为准。

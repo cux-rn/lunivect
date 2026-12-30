@@ -18,6 +18,8 @@
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
 
+#include "ime_probe.h"
+
 #include <android/api-level.h>
 #include <android/log.h>
 #include <jni.h>
@@ -343,6 +345,7 @@ static bool ui_build_demo_(HelloState *st)
     }
     (void)lnv_node_on(ui, st->ta, LNV_UI_EVENT_VALUE_CHANGED, 0u, ui_on_ta_change_, st, NULL);
     (void)lnv_node_append(ui, sv_col, st->ta);
+    ime_probe_controls(ui, sv_col, st->tf, st->ta);
 
     LOGI("UI_DEMO ready boot=%u", g_boot_count);
     return true;
@@ -364,6 +367,7 @@ static bool hello_on_event(void *user, LnvApp *app, const LnvEvent *ev)
 {
     HelloState *st = (HelloState *)user;
     LnvPlatform *plat = lnv_app_platform(app);
+    if (!st->ui_mode) ime_probe_event(ev);
     switch (ev->type) {
     case LNV_EVENT_SURFACE_CREATED: {
         int32_t pw = 0, ph = 0;
@@ -562,6 +566,7 @@ static bool hello_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
 
     if (st->r2d == NULL) return false;
     st->frame_count++;
+    if (!st->ui_mode) ime_probe_frame(st->main_win);
     if (st->frame_count == 1u || (st->frame_count % 60u) == 0u) {
         LOGI("HEARTBEAT frame=%llu backend=%s size=%ux%u scale=%.2f",
              (unsigned long long)st->frame_count, st->backend_name,

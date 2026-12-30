@@ -305,6 +305,7 @@ bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_regi
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
+#include <android/looper.h>
 #include <android/native_window.h>
 #include <errno.h>
 #include <game-activity/GameActivity.h>
@@ -313,7 +314,9 @@ bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_regi
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/eventfd.h>
 #include <time.h>
+#include <unistd.h>
 
 #define LNV_AND_LOG_TAG_ "LunivectPlatform"
 #define LNV_AND_RING_CAP_ 2048u
@@ -362,8 +365,17 @@ typedef struct LnvAndMsg_ {
     int32_t ime_sel_end;
     int32_t ime_comp_start;
     int32_t ime_comp_end;
+    uint64_t ime_seq;       /* the text of ours that the keyboard was working on */
     bool flag;
 } LnvAndMsg_;
+
+/* A text for the keyboard, on its way to Java's main thread. */
+typedef struct LnvAndText_ {
+    char *mutf8;            /* malloc-owned; NULL: nothing is on its way */
+    int32_t len;
+    int32_t sel_start, sel_end, comp_start, comp_end;
+    uint64_t seq;
+} LnvAndText_;
 
 typedef struct LnvAndroidBridge_ {
     GameActivity *activity;
@@ -400,6 +412,14 @@ typedef struct LnvAndroidBridge_ {
     bool back_intercept;
     bool back_cb_registered;   /* true iff API 33+ OnBackInvokedCallback is registered */
 
+    /* The keyboard edits on the main thread and has the next text only when that thread takes it. What it says before is about the text
+     * that it had, which may be another control's. So the main thread takes it here, and every edit says which text it is about. */
+    ALooper *main_looper;
+    int text_fd;                      /* eventfd: text_next is there */
+    LnvAndText_ text_next;            /* guarded by mu */
+    uint64_t text_given;              /* guarded by mu: how many there were; a platform that is made again goes on counting */
+    uint64_t text_seq;                /* what the keyboard has; main thread only */
+
     LnvAndMsg_ ring[LNV_AND_RING_CAP_];
     uint32_t head;
     uint32_t count;
@@ -418,6 +438,7 @@ typedef struct LnvAndroidState_ {
     uint64_t delivered_bg_seq;
     bool has_vibrator;              /* probed once via JNI at init for caps_ex.haptics */
     LnvMobileText_ text;            /* what the soft keyboard works on */
+    uint64_t text_seq;              /* the last one that it was given: LnvAndText_::seq */
     uint32_t ime_last_type;
     uint32_t ime_last_action;
     uint32_t ime_last_opts;
@@ -813,9 +834,33 @@ static void lnv_and_cb_text_input_(GameActivity *activity, const GameTextInputSt
     m.ime_sel_end = state->selection.end;
     m.ime_comp_start = state->composingRegion.start;
     m.ime_comp_end = state->composingRegion.end;
+    m.ime_seq = br->text_seq;
     pthread_mutex_lock(&br->mu);
     lnv_and_push_locked_(br, &m);
     pthread_mutex_unlock(&br->mu);
+}
+
+/* On the main thread: the keyboard gets the text that waits. */
+static int lnv_and_main_text_(int fd, int events, void *user)
+{
+    LnvAndroidBridge_ *br = (LnvAndroidBridge_ *)user;
+    void (*set)(void *, const char *, int32_t, int32_t, int32_t, int32_t, int32_t);
+    LnvAndText_ t;
+    uint64_t n;
+    LNV_UNUSED(events);
+    if (read(fd, &n, sizeof(n)) != (ssize_t)sizeof(n)) return 1;      /* taken already */
+    pthread_mutex_lock(&br->mu);
+    t = br->text_next;
+    memset(&br->text_next, 0, sizeof(br->text_next));
+    set = br->agdk != NULL ? br->agdk->set_text_input_state : NULL;
+    pthread_mutex_unlock(&br->mu);
+    if (t.mutf8 == NULL) return 1;
+    if (set != NULL) {
+        br->text_seq = t.seq;         /* before the call: it can call back with the new text */
+        set(br->activity, t.mutf8, t.len, t.sel_start, t.sel_end, t.comp_start, t.comp_end);
+    }
+    free(t.mutf8);
+    return 1;
 }
 
 static void lnv_and_cb_trim_memory_(GameActivity *activity, int level)
@@ -998,6 +1043,26 @@ static bool lnv_and_cb_action_(GameActivity *activity, int action)
     return true;
 }
 
+/* On the main thread, when nobody else uses it any more. */
+static void lnv_and_bridge_free_(LnvAndroidBridge_ *br)
+{
+    if (br->text_fd >= 0) {
+        if (br->main_looper != NULL) (void)ALooper_removeFd(br->main_looper, br->text_fd);
+        (void)close(br->text_fd);
+    }
+    if (br->main_looper != NULL) ALooper_release(br->main_looper);
+    free(br->text_next.mutf8);
+    while (br->count > 0u) {
+        free(br->ring[br->head].ime_mutf8);
+        br->head = (br->head + 1u) % LNV_AND_RING_CAP_;
+        br->count--;
+    }
+    free(br->saved_state);
+    pthread_cond_destroy(&br->ack_cond);
+    pthread_mutex_destroy(&br->mu);
+    free(br);
+}
+
 static void lnv_and_cb_destroy_(GameActivity *activity)
 {
     LnvAndroidBridge_ *br = lnv_and_bridge_(activity);
@@ -1021,17 +1086,8 @@ static void lnv_and_cb_destroy_(GameActivity *activity)
     pthread_mutex_unlock(&br->mu);
 
     if (join) (void)pthread_join(br->thread, NULL);
-    while (br->count > 0u) {
-        free(br->ring[br->head].ime_mutf8);
-        br->ring[br->head].ime_mutf8 = NULL;
-        br->head = (br->head + 1u) % LNV_AND_RING_CAP_;
-        br->count--;
-    }
     activity->instance = NULL;
-    free(br->saved_state);
-    pthread_cond_destroy(&br->ack_cond);
-    pthread_mutex_destroy(&br->mu);
-    free(br);
+    lnv_and_bridge_free_(br);
 }
 
 static void *lnv_and_thread_main_(void *arg)
@@ -1086,12 +1142,20 @@ LnvResult lnv_platform_android_entry_start(void *game_activity,
     pthread_cond_init(&br->ack_cond, &cattr);
     pthread_condattr_destroy(&cattr);
 
+    br->text_fd = eventfd(0u, EFD_NONBLOCK | EFD_CLOEXEC);
+    br->main_looper = ALooper_forThread();
+    if (br->main_looper != NULL) ALooper_acquire(br->main_looper);
+    if (br->text_fd < 0 || br->main_looper == NULL ||
+        ALooper_addFd(br->main_looper, br->text_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, lnv_and_main_text_, br) != 1) {
+        __android_log_print(ANDROID_LOG_ERROR, LNV_AND_LOG_TAG_, "GameActivity_onCreate: no way to the main thread (errno=%d)", errno);
+        lnv_and_bridge_free_(br);
+        return LNV_ERR_IO;
+    }
+
     if (saved_state != NULL && saved_state_size > 0u) {
         br->saved_state = malloc(saved_state_size);
         if (br->saved_state == NULL) {
-            pthread_cond_destroy(&br->ack_cond);
-            pthread_mutex_destroy(&br->mu);
-            free(br);
+            lnv_and_bridge_free_(br);
             return LNV_ERR_OUT_OF_MEMORY;
         }
         memcpy(br->saved_state, saved_state, saved_state_size);
@@ -1143,10 +1207,7 @@ LnvResult lnv_platform_android_entry_start(void *game_activity,
         memset(activity->callbacks, 0, sizeof(*activity->callbacks));
     }
     activity->instance = NULL;
-    free(br->saved_state);
-    pthread_cond_destroy(&br->ack_cond);
-    pthread_mutex_destroy(&br->mu);
-    free(br);
+    lnv_and_bridge_free_(br);
     return LNV_ERR_IO;
 }
 
@@ -1288,21 +1349,30 @@ static void lnv_and_update_insets_(LnvPlatform *p, LnvAndroidState_ *st, int64_t
 static void lnv_and_push_text_(LnvAndroidState_ *st)
 {
     const LnvMobileText_ *t = &st->text;
-    char mutf8[LNV_AND_IME_MAX_MUTF8_BYTES_ + 1u];
-    size_t mlen;
-    int32_t comp_s = SPAN_UNDEFINED, comp_e = SPAN_UNDEFINED;
+    LnvAndroidBridge_ *br = st->bridge;
+    const size_t cap = (size_t)t->len * 3u + 1u;      /* 4 bytes become 6, a NUL 2, a byte that is no character the 3 of U+FFFD */
+    const uint64_t one = 1u;
+    LnvAndText_ next, before;
     if (!t->known || st->bridge == NULL || st->bridge->activity == NULL || st->bridge->agdk == NULL ||
         st->bridge->agdk->set_text_input_state == NULL) {
         return;
     }
-    mlen = lnv_and_utf8_to_mutf8_(t->text, t->len, mutf8, sizeof(mutf8));
-    if (t->comp_start >= 0) {
-        comp_s = lnv_mobile_utf8_to_utf16_(t->text, t->len, (uint32_t)t->comp_start);
-        comp_e = lnv_mobile_utf8_to_utf16_(t->text, t->len, (uint32_t)t->comp_end);
-    }
-    st->bridge->agdk->set_text_input_state(st->bridge->activity, mutf8, (int32_t)mlen,
-                                           lnv_mobile_utf8_to_utf16_(t->text, t->len, t->sel_start),
-                                           lnv_mobile_utf8_to_utf16_(t->text, t->len, t->sel_end), comp_s, comp_e);
+    pthread_mutex_lock(&br->mu);
+    st->text_seq = next.seq = ++br->text_given;       /* also without memory for it: what the keyboard says then is about an older one */
+    pthread_mutex_unlock(&br->mu);
+    next.mutf8 = (char *)malloc(cap);
+    if (next.mutf8 == NULL) return;
+    next.len = (int32_t)lnv_and_utf8_to_mutf8_(t->text, t->len, next.mutf8, cap);
+    next.sel_start = lnv_mobile_utf8_to_utf16_(t->text, t->len, t->sel_start);
+    next.sel_end = lnv_mobile_utf8_to_utf16_(t->text, t->len, t->sel_end);
+    next.comp_start = t->comp_start >= 0 ? lnv_mobile_utf8_to_utf16_(t->text, t->len, (uint32_t)t->comp_start) : SPAN_UNDEFINED;
+    next.comp_end = t->comp_start >= 0 ? lnv_mobile_utf8_to_utf16_(t->text, t->len, (uint32_t)t->comp_end) : SPAN_UNDEFINED;
+    pthread_mutex_lock(&br->mu);
+    before = br->text_next;                           /* the main thread has not come to it: nobody needs it any more */
+    br->text_next = next;
+    pthread_mutex_unlock(&br->mu);
+    free(before.mutf8);
+    (void)!write(br->text_fd, &one, sizeof(one));     /* fails only when it is full, and then it is readable, too */
 }
 
 static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, const LnvAndMsg_ *m)
@@ -1319,6 +1389,7 @@ static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, con
         }
         return;
     }
+    if (m->ime_seq != st->text_seq) return;           /* about the text that was there before, which may have been another control's */
     if (m->ime_truncated ||
         !lnv_and_mutf8_to_utf8_checked_(m->ime_mutf8 != NULL ? m->ime_mutf8 : "", m->ime_mutf8_len, now, sizeof(now), &len)) {
         /* More than there is room for. What is missing at the end would look deleted, so the keyboard gets back what it had. */

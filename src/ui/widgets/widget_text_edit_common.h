@@ -132,6 +132,23 @@ void lnv_te_draw_preedit_underline_(LnvCanvas *canvas, const LnvTextLayout *layo
 
 void lnv_te_arm_blink_(const LnvWidgetSelf *self, bool read_only);
 
+/* Which part of a long text the keyboard has (RFC-0025 §5.2). It gets another one when it has written this one full, or when the caret
+ * comes near an end of it that is not the end of the text. But not while somebody types: what the keyboard has just written is still
+ * about the old part then, and is lost. */
+typedef struct LnvTeImePart_ {
+    int64_t calm_ns;        /* a frame since which there was no edit */
+    bool edited;            /* there was one since the last look */
+    bool due;
+    bool composing;
+} LnvTeImePart_;
+
+/* After an edit of the keyboard: it has `len` bytes now, the caret is at `caret`; `more_before`, `more_behind`: they are not all of the
+ * text. True: there is no room for more, so it is now or never. */
+bool lnv_te_ime_part_edited_(const LnvWidgetSelf *self, LnvTeImePart_ *part, bool composing, uint32_t len, uint32_t caret,
+                             bool more_before, bool more_behind);
+/* At a timer. True: nobody types any more, and it is due. */
+bool lnv_te_ime_part_idle_(const LnvWidgetSelf *self, LnvTeImePart_ *part);
+
 /* ==== Shared Right-Click Context Menu (Cut / Copy / Paste / Select All) ====================== */
 
 void lnv_te_ctx_menu_fini_(LnvUi *ui, LnvTeContextMenu_ *menu);

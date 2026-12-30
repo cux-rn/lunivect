@@ -1,6 +1,9 @@
 package org.lunivect.hello;
 
 import android.os.Bundle;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import com.google.androidgamesdk.GameActivity;
 
 public class HelloActivity extends GameActivity {
@@ -18,6 +21,17 @@ public class HelloActivity extends GameActivity {
         boolean searchIme = getIntent() != null && getIntent().getBooleanExtra("search_ime", false);
         nativeSetUiMode(uiMode);
         nativeSetTestFlags(longText, searchIme);
+        boolean imeProbe = getIntent() != null && getIntent().getBooleanExtra("ime_probe", false);
+        if (imeProbe) ImeProbe.enable();
         super.onCreate(savedInstanceState);
+        if (imeProbe) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            new ImeProbe(this, uiMode).start();
+        }
+    }
+
+    /** What a keyboard gets to write with; null while none is open. */
+    InputConnection connection() {
+        return mSurfaceView.onCreateInputConnection(new EditorInfo());
     }
 }

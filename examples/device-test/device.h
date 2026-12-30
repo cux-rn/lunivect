@@ -56,7 +56,8 @@ typedef enum DtTypeWhat {
     DT_TYPE_MARK,                /* it is being composed */
     DT_TYPE_UNMARK,
     DT_TYPE_DELETE,
-    DT_TYPE_REPLACE,             /* all there is */
+    DT_TYPE_REPLACE,             /* what is from at.x to at.y, in UTF-16; all there is if that is nothing */
+    DT_TYPE_SELECT,              /* the same, a caret if that is nothing */
     DT_TYPE_DRAG_BEGIN,          /* the space bar is held, and the finger is at `at` */
     DT_TYPE_DRAG_TO,
     DT_TYPE_DRAG_END
@@ -64,6 +65,8 @@ typedef enum DtTypeWhat {
 LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at);
 /* What it reads there. NULL: only whether there is something. */
 LnvResult dt_device_typed(LnvStrBuf *out);
+/* What is selected there, in bytes of that text. */
+LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to);
 
 LNV_EXTERN_C_END
 

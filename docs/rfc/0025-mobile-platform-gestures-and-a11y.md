@@ -551,7 +551,7 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 
 1. **镜像窗口构造与空闲重滑窗（UI → Platform）**：
    - 软键盘会话开启时，聚焦的可编辑控件以光标/选区为中心截取不超过 **`4096` 字节**的 UTF-8 镜像切片，前后截断点**严格落在 Unicode 扩展字素簇（Extended Grapheme Cluster，UAX #29）边界**，随初始 `revision` 下发 `LnvTextInputConfig`。
-   - **重滑窗时机限制**：当光标接近 4 KiB 镜像边界需要移动镜像窗口（re-windowing）时，**仅当当前无活跃组合串（`composing_start < 0`）且最近 500 ms 内无编辑事件时**才递增 `revision` 并重发新镜像窗口，避免快速输入中途触发窗口重切导致丢字。
+   - **重滑窗时机限制**：当光标接近 4 KiB 镜像边界需要移动镜像窗口（re-windowing）时，**仅当当前无活跃组合串（`composing_start < 0`）且最近 500 ms 内无编辑事件时**才递增 `revision` 并重发新镜像窗口，避免快速输入中途触发窗口重切导致丢字。“接近”是光标离截断处不到 256 字节，或镜像已经写满 4 KiB。平台的副本放得下 8 KiB；一直不停手、写到 7 KiB 时不再等待（KI-2290）。
 2. **区间替换事件与高速连打不丢字协议（Platform → UI：`LNV_EVENT_TEXT_REPLACE`）**：
    - 当 Android `GameTextInput` / iOS `UITextInput` 执行输入、纠错、组合、删除或移动选区时，平台层**立即将该次编辑应用到平台侧自身维护的镜像副本**，并发出 `LNV_EVENT_TEXT_REPLACE`（`ev.u.text_replace`，见 §2.2），语义为：“基于版本号 `revision` 的当前镜像，将 UTF-8 字节区间 `[replace_start, replace_end)` 替换为 `text`，编辑后的新选区为 `[selection_start, selection_end)`、新组合区间为 `[composing_start, composing_end)`（`-1, -1` 表示无组合）”。在 UI 未发生分歧前，平台后续连续发出的编辑**沿用同一个 `revision`**，偏移量依次基于更新后的平台镜像递增计算，从而允许输入法以任意速度连续连打而无须逐字符往返确认。
    - **同版本原样应用不递增 `revision`**：当 `LnvUi` 收到版本号匹配的 `LNV_EVENT_TEXT_REPLACE` 并将其原样应用到控件文档与镜像后，UI **绝不递增 `revision`，也绝不回发镜像**。
@@ -562,6 +562,7 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
 4. **`RFC-0026` §2.3 会话代数规则同样适用**：
    - `LNV_EVENT_TEXT_REPLACE` 完全纳入 `RFC-0026` §2.3 的 `text_input_epoch`、`text_input_started_ns`、失焦提交截止点以及 `A → B → A` 过期事件静默丢弃契约；关闭或切换输入会话后滞留的旧 `LNV_EVENT_TEXT_REPLACE` 必须静默丢弃且不得关闭新会话。
+   - 输入法和 UI 不在同一个线程的平台（Android）上，镜像交到输入法手里之前，它报来的改动仍以旧镜像为准。后端要知道每次改动依据的是哪一份镜像，不是最新的一律丢弃（KI-2259）。
 5. **密码字段红线（对齐 `RFC-0023` §4.3）**：
    - 当控件为密码输入态（`LNV_TEXT_INPUT_PASSWORD` / `LNV_SEM_FLAG_IS_PASSWORD`）时，`mirror_utf8` **严格按 Unicode 码点 1:1 映射为占位字符 `'*'`**（1 个 Unicode 码点严格对应 1 个 `'*'` 字节，上限 4 KiB），保证光标/选区偏移映射直接无歧义且退格正常；**密码明文绝不离开控件**（绝不传入 `mirror_utf8`、OS IME 词库/缓存、剪贴板或无障碍快照）。
 6. **桌面行为不变与 `host` 后端尾扩展**：
@@ -773,6 +774,13 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
   - 调用方须在 `lnv_platform_destroy` 之前关闭所有 `LnvPlatformFile`；
   - 若 `lnv_platform_destroy` 时仍有未关闭句柄，`LnvPlatform` 通过原子计数检测到后输出一条资源泄漏告警日志（与未销毁窗口/托盘一致）；但已打开的 `LnvPlatformFile` 仅持有自包含的 OS 描述符与 `LnvAllocator` 副本，在 `read`/`write`/`seek`/`size`/`close` 期间**绝不解引用已销毁的 `LnvPlatform*`**（杜绝 UAF），调用方仍可在 `lnv_context_destroy` 之前安全调用 `lnv_platform_file_close` 释放（必须在 `lnv_context_destroy` 前关闭以保证分配器零泄漏）。
 - **不可信输入边界**：URI/令牌长度上限 `8192` 字节；含嵌入 NUL 或非法 UTF-8 返回 `LNV_ERR_INVALID_ARGUMENT`；iOS 仅放行系统选择器授权或合法安全作用域书签解析出的 URL，不允许任意 `file://` 越权路径。桌面平台完整实现同一组接口。
+- **实现时定下来的（2026-12-30 修订，`T7-IOS-01` 第 4 批）**：
+  - 打开时文件夹返回 `LNV_ERR_ACCESS_DENIED`；`TRUNCATE` 只能和 `WRITE` 一起写，并且会新建不存在的文件；写和关闭在磁盘满时返回 `LNV_ERR_NO_SPACE`。某一次写失败以后，关闭再报一次那个错。
+  - **iOS 上权限在 `NSURL` 对象里，不在它的文字里**，所以选过的对象一直留到平台销毁；事件里的文字只用来找它。令牌是 `lnvb:` 加 Base64 的书签，文件改名、移动以后仍然找得到。别的文字一律 `LNV_ERR_ACCESS_DENIED`。
+  - **iOS 上写的是我们自己的临时文件**，关闭时才在 `NSFileCoordinator` 里写进用户的文件（先问磁盘有没有地方，再写，再截到实际长度，再 `fsync`）。有一次写失败就不动旧文件。
+  - **还在云上的文件**：别的线程上打开会等它下载；在界面线程上只启动下载，返回 `LNV_ERR_BUSY`，应用过一会儿再试。别的程序正占着文件时，界面线程最多等 1 秒，也是 `LNV_ERR_BUSY`。
+  - iOS 同时只能有一个文件对话框，第二个返回 `LNV_ERR_BUSY`。`SAVE` 时系统要求先有文件，所以用户选好以后那里已经有一个空文件；`default_location` 只用最后一段当名字，没有扩展名就用第一个过滤器的。
+  - Android 的 `content:` 还没有做，返回 `LNV_ERR_UNSUPPORTED`（文件对话框也没有）。
 
 ---
 
@@ -996,8 +1004,8 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 
 #### 8.5.3 系统字体缩放（扩展 `RFC-0026` `LnvSystemPrefs`）
 
-- 在 `RFC-0026` §6.1 `LnvSystemPrefsFlags` 中追加 `#define LNV_SYS_PREF_FONT_SCALE_KNOWN 0x8u`，在 `LnvSystemPrefs` 尾部追加 `float font_scale;`（默认 `1.0f`，夹紧至 `[0.5f, 3.0f]`；Android 读取 `Configuration.fontScale`，iOS 读取 `UIFontMetrics` Dynamic Type 相对默认正文字号倍率；变化时派发 `LNV_EVENT_SYSTEM_PREFS_CHANGED`）。
-- 在 `include/lunivect/ui.h` 新增 `LNV_API LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale);`（夹紧至 `[0.5f, 3.0f]`，在样式解析时统一缩放有效 `fontSize`，内置与自定义主题均生效）。
+- 在 `RFC-0026` §6.1 `LnvSystemPrefsFlags` 中追加 `#define LNV_SYS_PREF_FONT_SCALE_KNOWN 0x10u`（原来写的 `0x8u` 后来给了 `REDUCED_TRANSPARENCY`），在 `LnvSystemPrefs` 尾部追加 `float font_scale;`（默认 `1.0f`，夹紧至 `[0.5f, 3.0f]`；Android 读取 `Configuration.fontScale`，iOS 读取 `UIFontMetrics` Dynamic Type 相对默认正文字号倍率；变化时派发 `LNV_EVENT_SYSTEM_PREFS_CHANGED`）。
+- 在 `include/lunivect/ui.h` 新增 `LNV_API LnvResult lnv_ui_set_font_scale(LnvUi *ui, float scale);`（夹紧至 `[0.5f, 3.0f]`，在样式解析时统一缩放有效 `fontSize`，内置与自定义主题均生效）。属性本身的值不变，读回来还是原来写的；换倍率不发 `PROPERTY_CHANGED`。写死的 `height` 不跟着变。
 - `LnvApp` 在启动与收到 `LNV_EVENT_SYSTEM_PREFS_CHANGED` 时**默认将 `prefs.font_scale` 应用于 UI/主题字体缩放**；应用可在 `LnvAppDesc::prefs_flags`（扩展 `RFC-0026` §6.2 `LnvAppPrefsFlags`）中关闭：
   ```c
   #define LNV_APP_PREFS_NO_AUTO_FONT_SCALE      0x10u /* 关闭自动跟随系统字体缩放 */
@@ -1016,7 +1024,13 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 
 ## 9. 既有 `platform.h` 全部函数移动端行为表
 
-iOS 一列是做完以后的样子。还没有的（2026-12-30）：剪贴板、文件对话框、触觉、锁定方向、全屏、保持唤醒、`open_url`、系统偏好，它们现在返回 `LNV_ERR_UNSUPPORTED`，能力位是 `false`，做到哪里见 `docs/status/feature-matrix.md`。
+iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4 批）。和表里写的有关、要多说一句的：
+
+- **剪贴板**：iOS 在程序读别的应用复制的内容时会问用户“允许粘贴吗”。所以只有应用要内容时才读；`has_format`、`list_formats` 和文字框菜单里“粘贴”亮不亮只看类型，不会问。`lnv_platform_clipboard_read_async` 在另一个线程读，用户想多久都不卡界面。回到前台时比 `changeCount`，变了才发 `LNV_EVENT_CLIPBOARD_CHANGED`。写 `image/bmp` 时同时放一份 PNG，读 `image/bmp` 时别的格式会转过来。
+- **锁定方向**：`Info.plist` 不允许的方向返回 `LNV_ERR_UNSUPPORTED`（交给 UIKit 会崩）。iOS 16 起用 `requestGeometryUpdate`，15 用旧办法。`LANDSCAPE` 是两个横向里的一个，已经横着就不翻。
+- **触觉**：iPhone 有，iPad 返回 `LNV_ERR_UNSUPPORTED`，`caps_ex.haptics` 说的就是这个。
+- **`open_url`**：打不开（没有邮件程序）时系统过后才说，只写一条日志。
+- Android 一列里剪贴板的 HTML 和图片、文件对话框、`open_url` 等还没有的，见 `docs/status/feature-matrix.md`。
 
 下表穷举 `include/lunivect/platform.h`（含 `RFC-0026` 已定案桌面集成函数）在 Android 与 iOS 上的确定性行为（`正常` = 按契约工作；`空操作 LNV_OK` = 无副作用返回 `LNV_OK`；`UNSUPPORTED` = 返回 `LNV_ERR_UNSUPPORTED`）：
 
@@ -1035,6 +1049,7 @@ iOS 一列是做完以后的样子。还没有的（2026-12-30）：剪贴板、
 | `window_minimize` | 正常（`moveTaskToBack(true)`，`LNV_OK`） | `UNSUPPORTED` | iOS HIG 禁止应用主动退后台 |
 | `window_maximize` / `window_restore` / `window_is_maximized` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | 移动端主窗口已处于正常显示态，`restore` 空操作返回 `LNV_OK` 保障桌面代码兼容 |
 | `window_set_fullscreen` | 正常（沉浸式隐藏/显示系统栏，`LNV_OK`） | 正常（隐藏/显示状态栏与 Home 指示条，`LNV_OK`） | 通过 `WindowInsetsControllerCompat` / `UIViewController` 控制 |
+| `window_set_background` | `UNSUPPORTED` | 正常 | 窗口还没画、转屏时看见的底色；iOS 上状态栏的字也跟着它选深浅 |
 | `window_set_icon` / `set_always_on_top` / `set_parent` / `set_modal` / `set_hit_test` / `set_a11y_get_object` | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | 桌面多窗/自绘标题栏/Win32 UIA 专用 |
 | `window_set_cursor` | 空操作 `LNV_OK`（外接鼠标时可选映射 `PointerIcon`） | 空操作 `LNV_OK` | `LnvPlatformCaps::cursors = false` |
 | `window_set_text_input` / `window_set_text_input_ex` | 正常（`GameTextInput`） | 正常（`UITextInput`） | 见 §5 镜像同步协议 |
@@ -1042,10 +1057,10 @@ iOS 一列是做完以后的样子。还没有的（2026-12-30）：剪贴板、
 | `clipboard_set_data` / `get_data`（`text/html`） | 正常（`ClipData.newHtmlText`） | 正常（`public.html`） | HTML 片段互通 |
 | `clipboard_set_data` / `get_data`（`image/*`）及 `set/get_image_rgba8` | 正常（读：经 `ContentResolver` 直接打开 `content://` 图片 URI，零应用配置；写：由 AAR 内置 `${applicationId}` 前缀 `ContentProvider` 经 manifest merger 自动合并提供，仅未用 AAR 且未声明该 provider 时返回 `UNSUPPORTED`） | 正常（`public.png` / `image/bmp` 桥接） | Android 1.0 完整支持图片剪贴板读写 |
 | `clipboard_has_format` / `list_formats` / `clear` | 正常（覆盖上述受支持类型；未支持自定义二进制 MIME 写返回 `UNSUPPORTED`） | 正常 | — |
-| `show_file_dialog`（`OPEN` / `SAVE`） | 正常（SAF，带 `OPAQUE_URI` 标志） | 正常（`UIDocumentPickerViewController`，带 `OPAQUE_URI` 标志） | 配合 `lnv_platform_file_*` 读写 |
+| `show_file_dialog`（`OPEN` / `SAVE`） | 正常（SAF，带 `OPAQUE_URI` 标志） | 正常（`UIDocumentPickerViewController`，带 `OPAQUE_URI` 标志） | 配合 `lnv_platform_file_*` 读写（§7）；Android 还没有 |
 | `show_file_dialog`（`FOLDER`） | **`UNSUPPORTED`（1.0）** | **`UNSUPPORTED`（1.0）** | 1.0 不支持移动端目录选择器 |
 | `display_count` / `display_info` / `display_info_ex` | 正常 | 正常 | `usable_bounds` 扣除安全区，`refresh_rate` 上报 60/90/120 Hz |
-| `system_theme` / `system_prefs` / `preferred_locales` / `default_text_direction` | 正常 | 正常 | `system_prefs` 含 `font_scale` 与 `reduced_motion` / `high_contrast` |
+| `system_theme` / `system_prefs` / `preferred_locales` / `default_text_direction` | 正常 | 正常 | `system_prefs` 含 `font_scale` 与 `reduced_motion` / `high_contrast` / `reduced_transparency` |
 | `open_url` | 正常（`ACTION_VIEW` Intent） | 正常（`UIApplication.openURL`） | 仅放行 `http`/`https`/`mailto` |
 | `raw_input_*`（`caps`/`enable`/`disable`/`drain`/`stats`/`inject`） | `caps` 返回 `NONE`；`enable`/`drain`/`inject` 返回 `UNSUPPORTED`；`disable` 空操作 | 同 Android | 桌面高精度原始键盘通道专用 |
 | `start_drag` / `cancel_drag` / `tray_*` / `set_app_menu` / `app_menu_*` | `UNSUPPORTED`（`tray_id`/`app_menu_epoch` 返回 `0u`） | `UNSUPPORTED`（`tray_id`/`app_menu_epoch` 返回 `0u`） | 桌面专属 `RFC-0026` 能力 |

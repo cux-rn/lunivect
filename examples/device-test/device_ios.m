@@ -287,13 +287,20 @@ LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
 {
     UIView<UITextInput> *v = dt_typing();
     NSString *s = [NSString stringWithUTF8String:text];
+    UITextRange *range;
     if (v == nil) return LNV_ERR_PRECONDITION;
     switch (what) {
     case DT_TYPE_INSERT: [v insertText:s]; break;
     case DT_TYPE_MARK: [v setMarkedText:s selectedRange:NSMakeRange(s.length, 0u)]; break;
     case DT_TYPE_UNMARK: [v unmarkText]; break;
     case DT_TYPE_DELETE: [v deleteBackward]; break;
-    case DT_TYPE_REPLACE: [v replaceRange:[v textRangeFromPosition:v.beginningOfDocument toPosition:v.endOfDocument] withText:s]; break;
+    case DT_TYPE_REPLACE:
+    case DT_TYPE_SELECT:
+        range = [v textRangeFromPosition:[v positionFromPosition:v.beginningOfDocument offset:(NSInteger)at.x]
+                              toPosition:[v positionFromPosition:v.beginningOfDocument offset:(NSInteger)at.y]];
+        if (what == DT_TYPE_SELECT) v.selectedTextRange = range;
+        else [v replaceRange:at.x < at.y ? range : [v textRangeFromPosition:v.beginningOfDocument toPosition:v.endOfDocument] withText:s];
+        break;
     case DT_TYPE_DRAG_BEGIN: [v beginFloatingCursorAtPoint:CGPointMake(at.x, at.y)]; break;
     case DT_TYPE_DRAG_TO: [v updateFloatingCursorAtPoint:CGPointMake(at.x, at.y)]; break;
     default: [v endFloatingCursor]; break;
@@ -301,9 +308,26 @@ LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
     return LNV_OK;
 }
 
+static const char *dt_between(UIView<UITextInput> *v, UITextPosition *from, UITextPosition *to)
+{
+    const char *s = [v textInRange:[v textRangeFromPosition:from toPosition:to]].UTF8String;
+    return s != NULL ? s : "\xef\xbf\xbd";       /* half of a character */
+}
+
 LnvResult dt_device_typed(LnvStrBuf *out)
 {
     UIView<UITextInput> *v = dt_typing();
     if (v == nil) return LNV_ERR_PRECONDITION;
-    return out == NULL ? LNV_OK : lnv_strbuf_append_cstr(out, [v textInRange:[v textRangeFromPosition:v.beginningOfDocument toPosition:v.endOfDocument]].UTF8String);
+    return out == NULL ? LNV_OK : lnv_strbuf_append_cstr(out, dt_between(v, v.beginningOfDocument, v.endOfDocument));
+}
+
+LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
+{
+    UIView<UITextInput> *v = dt_typing();
+    UITextRange *s = v.selectedTextRange;
+    *from = *to = 0u;
+    if (s == nil) return LNV_ERR_PRECONDITION;
+    *from = (uint32_t)strlen(dt_between(v, v.beginningOfDocument, s.start));
+    *to = (uint32_t)strlen(dt_between(v, v.beginningOfDocument, s.end));
+    return LNV_OK;
 }

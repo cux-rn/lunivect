@@ -24,6 +24,10 @@ typedef struct DtTypingStep {
 /* `covered`: how much of the window the keyboard covers now. */
 DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*expect)(bool good, const char *what));
 
+/* After these, typing_probe.c: the same steps as examples/android-hello has for the keyboards of Android, and after each of them the control
+ * and the keyboard have the same text and the same selection. To be called again and again, with frames in between; false: it is through. */
+bool dt_probe_frame(DtPages *p, void (*expect)(bool good, const char *what));
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_EXAMPLE_DEVICE_TEST_TYPING_H */

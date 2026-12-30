@@ -4,7 +4,7 @@ project(lnv_android_hello C CXX)
 set(LNV_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../..")
 add_subdirectory("${LNV_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/lunivect")
 
-add_library(lnv_android_hello SHARED main.c)
+add_library(lnv_android_hello SHARED main.c ime_probe.c)
 target_link_libraries(lnv_android_hello PRIVATE
     Lunivect::App
     Lunivect::UI

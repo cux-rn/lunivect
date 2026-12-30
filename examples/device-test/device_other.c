@@ -51,3 +51,9 @@ LnvResult dt_device_typed(LnvStrBuf *out)
     LNV_UNUSED(out);
     return LNV_ERR_UNSUPPORTED;
 }
+
+LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
+{
+    *from = *to = 0u;
+    return LNV_ERR_UNSUPPORTED;
+}

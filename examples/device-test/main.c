@@ -305,12 +305,15 @@ static void dt_touches(DtTouches part)
 static bool dt_type_on(void)
 {
     static DtTypingStep now;
+    if (now.done) {
+        dt.wait_ms = 16u;
+        return dt_probe_frame(&dt.pages, dt_expect);
+    }
     if (now.shot != NULL) {
         if (!dt_shot(now.shot)) return true;
     } else if (now.until_covered && !dt_until(dt.covered > 0.0f, 6000u)) {
         return true;
     }
-    if (now.done) return false;
     dt.waited_ms = 0u;
     now = dt_typing_step(&dt.pages, dt.typing, dt.covered, dt_expect);
     dt.wait_ms = now.wait_ms;
