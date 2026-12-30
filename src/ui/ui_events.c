@@ -3142,6 +3142,7 @@ LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t fla
         else n->first_sub = sub_h;
     }
     if (type == LNV_UI_EVENT_PROPERTY_CHANGED) n->flags |= (uint16_t)LNV_UI_NODE_FLAG_HAS_PROP_SUB;
+    if (type == LNV_UI_EVENT_CLICK) lnv_uisem_notify_use_(ui, node);
     if (out_sub != NULL) *out_sub = sub_h;
     return LNV_OK;
 }
@@ -3186,6 +3187,7 @@ void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub)
             }
             if (!has_other) n->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HAS_PROP_SUB);
         }
+        if (se->type == LNV_UI_EVENT_CLICK) lnv_uisem_notify_use_(ui, se->node);
     }
     (void)lnv_handle_table_release(&ui->subs, raw);
 }

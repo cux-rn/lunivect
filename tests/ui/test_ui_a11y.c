@@ -790,7 +790,7 @@ static uint32_t ay_rand_(uint32_t n)
 static struct {
     int parent[AY_NODES];
     uint32_t hidden[AY_NODES];
-    bool named[AY_NODES];
+    bool named[AY_NODES], keys[AY_NODES];   /* it says something; the keys can reach it, and so it is there as well (RFC-0059 §5.2) */
     int focus;               /* -1: nowhere */
 } g_ay_any;
 
@@ -798,7 +798,7 @@ static bool ay_expected_there_(int n)
 {
     int up;
     if (n == 0 || n == g_ay_any.focus) return true;
-    if (g_ay_any.hidden[n] != AY_NONE || !g_ay_any.named[n]) return false;
+    if (g_ay_any.hidden[n] != AY_NONE || (!g_ay_any.named[n] && !g_ay_any.keys[n])) return false;
     for (up = g_ay_any.parent[n]; up >= 0; up = g_ay_any.parent[up]) {
         if (g_ay_any.hidden[up] == AY_ALL) return false;
     }
@@ -853,15 +853,16 @@ static void test_a11y_hidden_any(void)
         for (i = 1; i < AY_NODES; ++i) {
             LnvNode n;
             g_ay_any.parent[i] = (int)ay_rand_((uint32_t)i);
-            g_ay_any.named[i] = ay_rand_(4u) != 0u;
+            g_ay_any.named[i] = ay_rand_(3u) != 0u;
+            g_ay_any.keys[i] = ay_rand_(3u) != 0u;
             n = ay_add_(&f, g_ay_log.box, g_ay_log.ids[g_ay_any.parent[i]], g_ay_any.named[i] ? "n" : NULL);
-            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_FOCUSABLE, true));
+            LNV_CHECK_OK(lnv_node_set_bool(f.ui, n, LNV_PROP_FOCUSABLE, g_ay_any.keys[i]));
         }
         g_ay_any.focus = -1;
         for (step = 0; step < 12; ++step) {
             char want[512], got[512];
             const int n = (int)ay_rand_(AY_NODES);
-            if (ay_rand_(3u) != 0u) {
+            if (ay_rand_(3u) != 0u || (n != 0 && !g_ay_any.keys[n])) {
                 g_ay_any.hidden[n] = ay_rand_(3u);
                 ay_hide_(&f, g_ay_log.ids[n], g_ay_any.hidden[n]);
             } else {
@@ -869,13 +870,6 @@ static void test_a11y_hidden_any(void)
                 LNV_CHECK_OK(lnv_node_focus(f.ui, n == 0 ? none : g_ay_log.ids[n], LNV_FOCUS_PROGRAM));
             }
             if (ay_rand_(2u) != 0u) pk_step(&f);
-            /* A focused node without a name and not hidden counts as nothing, as it always has. */
-            if (g_ay_any.focus > 0 && !g_ay_any.named[g_ay_any.focus]) {
-                int up = g_ay_any.parent[g_ay_any.focus];
-                bool hides = g_ay_any.hidden[g_ay_any.focus] != AY_NONE;
-                for (; up >= 0; up = g_ay_any.parent[up]) hides = hides || g_ay_any.hidden[up] == AY_ALL;
-                if (!hides) continue;
-            }
             if (g_ay_any.focus > 0) {
                 const int was = g_ay_any.focus;
                 g_ay_any.focus = -1;
@@ -888,7 +882,7 @@ static void test_a11y_hidden_any(void)
             if (strcmp(want, got) != 0) {
                 printf("round %d, step %d, focus %d: '%s' instead of '%s'\n", round, step, g_ay_any.focus, got, want);
                 for (i = 0; i < AY_NODES; ++i) {
-                    printf(" %d<%d:%u%s", i, g_ay_any.parent[i], (unsigned)g_ay_any.hidden[i], g_ay_any.named[i] ? "" : "-");
+                    printf(" %d<%d:%u%s", i, g_ay_any.parent[i], (unsigned)g_ay_any.hidden[i], g_ay_any.named[i] ? "" : g_ay_any.keys[i] ? "+" : "-");
                 }
                 printf("\n");
                 LNV_CHECK(false);
@@ -909,7 +903,7 @@ static void test_a11y_hidden_any(void)
                         if (lnv_semantic_id_equal(kids[k], sid)) found = true;
                     }
                     LNV_CHECK(found);
-                } else if (g_ay_any.named[i]) {
+                } else if (g_ay_any.named[i] || g_ay_any.keys[i]) {
                     LNV_CHECK_EQ_U64(up.node.id, 0u);
                 }
             }
@@ -917,7 +911,7 @@ static void test_a11y_hidden_any(void)
             for (i = 1; i < AY_NODES; ++i) {
                 const size_t had = f.ui->sem_events.count;
                 lnv_node_semantics_changed(f.ui, g_ay_log.ids[i], 1u, LNV_SEM_CHANGE_VALUE);
-                if (g_ay_any.named[i] && had < LNV_UI_MAX_SEMANTIC_EVENTS) {
+                if ((g_ay_any.named[i] || g_ay_any.keys[i]) && had < LNV_UI_MAX_SEMANTIC_EVENTS) {
                     LNV_CHECK_EQ_U64(f.ui->sem_events.count > had, ay_expected_there_(i));
                 }
                 f.ui->sem_events.count = had;

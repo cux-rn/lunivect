@@ -1023,7 +1023,7 @@ typedef struct LnvSemanticInfo {
     bool has_text_selection;
 
     /* Tree / table hierarchy & grid coordinates (RFC-0023 §1.4; 1-based, 0 = N/A or unknown) */
-    uint32_t level;
+    uint32_t level;                 /* LNV_ROLE_TREE_ITEM: how deep; anything else: accessibleHeading, 1 to 6 (RFC-0059 §2.6) */
     uint32_t row_index;
     uint32_t col_index;
     uint32_t row_count;
@@ -3550,6 +3550,15 @@ Told to users of a screen reader behind the title when Ctrl+Tab goes to another 
 ```
 
 Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no other
+
+```c
+#define LNV_UI_STR_MOVE_UP       26u /* "Move up"    — one place towards the first row */
+#define LNV_UI_STR_MOVE_DOWN     27u /* "Move down"  — one place towards the last row */
+#define LNV_UI_STR_EXPAND        28u /* "Expand" */
+#define LNV_UI_STR_COLLAPSE      29u /* "Collapse" */
+```
+
+What can be done with a row or a thing that opens, where the system has no words of its own for it (RFC-0059 §5.3)
 
 ```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
@@ -7929,6 +7938,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_AUTOCORRECT 237u /* Bool · TextArea, TextField */
 #define LNV_PROP_ENTER_KEY 238u /* Enum · TextField */
 #define LNV_PROP_KEYBOARD 239u /* Enum · TextField */
+#define LNV_PROP_ACCESSIBLE_HEADING 240u /* Int32 · Node */
 ```
 
 ### Built-in enum property values

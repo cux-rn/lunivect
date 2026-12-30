@@ -43,6 +43,7 @@
         "windowChrome",
         "accessibleName",
         "accessibleDescription",
+        "accessibleHeading",
         "accessibleHidden",
         "sticky",
         "stickyOffset"

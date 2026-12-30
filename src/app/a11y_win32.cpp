@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "a11y_name.h"
 #include "a11y_win32_internal.h"
 #include "lunivect/text.h"
 
@@ -1303,7 +1304,7 @@ public:
         if (target.node.id == 0u) return S_OK;
         LnvSemanticInfo info = lnv_semantic_info_init();
         if (lnv_ui_semantic_info(ui, target, &info) != LNV_OK) return UIA_E_ELEMENTNOTAVAILABLE;
-        const LnvSemanticRole role = info.base.role;
+        const LnvSemanticRole role = lnv_a11y_role_(ui, target, &info);
 
         switch (pid) {
         case UIA_InvokePatternId:
@@ -1398,10 +1399,27 @@ public:
         switch (pid) {
         case UIA_ControlTypePropertyId:
             ret->vt = VT_I4;
-            ret->lVal = is_root_ ? UIA_WindowControlTypeId : role_to_uia_control_type(info.base.role);
+            ret->lVal = is_root_ ? UIA_WindowControlTypeId : role_to_uia_control_type(lnv_a11y_role_(ui, target, &info));
+            break;
+        case UIA_HeadingLevelPropertyId:
+            ret->vt = VT_I4;
+            ret->lVal = have_sem && info.level != 0u && info.base.role != LNV_ROLE_TREE_ITEM
+                            ? HeadingLevel1 + static_cast<long>(info.level < 9u ? info.level : 9u) - 1
+                            : HeadingLevel_None;
             break;
         case UIA_NamePropertyId: {
             const char *name = (have_sem && info.base.name != nullptr) ? info.base.name : "";
+            if (!is_root_ && have_sem && name[0] == '\0' && lnv_a11y_is_control_(info.base.role)) {
+                LnvStrBuf inside;                      /* what is written in the button */
+                lnv_strbuf_init(&inside, lnv_default_allocator());
+                const LnvResult r = lnv_a11y_name_inside_(ui, target, &inside);
+                BSTR bs = r == LNV_OK ? utf8_to_bstr(lnv_strbuf_cstr(&inside)) : nullptr;
+                lnv_strbuf_destroy(&inside);
+                if (bs == nullptr) return E_OUTOFMEMORY;
+                ret->vt = VT_BSTR;
+                ret->bstrVal = bs;
+                break;
+            }
             if (is_root_ && name[0] == '\0' && core_->hwnd != nullptr) {
                 wchar_t wbuf[256];
                 int n = GetWindowTextW(core_->hwnd, wbuf, 256);

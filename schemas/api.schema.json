@@ -25253,6 +25253,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_MOVE_UP",
+          "header": "lunivect/ui.h",
+          "value": "26u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_MOVE_DOWN",
+          "header": "lunivect/ui.h",
+          "value": "27u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_EXPAND",
+          "header": "lunivect/ui.h",
+          "value": "28u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_COLLAPSE",
+          "header": "lunivect/ui.h",
+          "value": "29u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
@@ -27680,6 +27704,12 @@
           "name": "LNV_PROP_KEYBOARD",
           "header": "lunivect/ui_widgets.h",
           "value": "239u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ACCESSIBLE_HEADING",
+          "header": "lunivect/ui_widgets.h",
+          "value": "240u",
           "stability": "stable"
         },
         {

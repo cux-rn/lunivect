@@ -771,7 +771,7 @@ typedef struct LnvSemanticInfo {
     bool has_text_selection;
 
     /* Tree / table hierarchy & grid coordinates (RFC-0023 §1.4; 1-based, 0 = N/A or unknown) */
-    uint32_t level;
+    uint32_t level;                 /* LNV_ROLE_TREE_ITEM: how deep; anything else: accessibleHeading, 1 to 6 (RFC-0059 §2.6) */
     uint32_t row_index;
     uint32_t col_index;
     uint32_t row_count;
@@ -2633,6 +2633,11 @@ typedef uint32_t LnvUiStringId;
 /* Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no other */
 #define LNV_UI_STR_VIEW_TURNS    24u /* "The arrow keys turn it" — `controller` is orbit */
 #define LNV_UI_STR_VIEW_MOVES    25u /* "The arrow keys move it" — panZoom */
+/* What can be done with a row or a thing that opens, where the system has no words of its own for it (RFC-0059 §5.3) */
+#define LNV_UI_STR_MOVE_UP       26u /* "Move up"    — one place towards the first row */
+#define LNV_UI_STR_MOVE_DOWN     27u /* "Move down"  — one place towards the last row */
+#define LNV_UI_STR_EXPAND        28u /* "Expand" */
+#define LNV_UI_STR_COLLAPSE      29u /* "Collapse" */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

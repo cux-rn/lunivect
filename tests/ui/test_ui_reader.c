@@ -1,0 +1,773 @@
+/*
+ * What a person with a screen reader is given on iOS, macOS and Android, one thing after the other (RFC-0059 §2): src/app/a11y_tree.c and
+ * a11y_name.c, which need no system. SPDX-License-Identifier: MIT
+ */
+#include "../../src/app/a11y_tree.h"
+#include "lnv_test.h"
+#include "lunivect/ui.h"
+#include "lunivect/ui_custom.h"
+#include "lunivect/ui_pro.h"
+#include "lunivect/ui_widgets.h"
+#include "widgets/picker_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* ==== A window with a reader ================================================================= */
+
+typedef struct Rd {
+    PkUi f;
+    LnvA11yTree_ t;
+    LnvA11yNews_ news;
+    bool told;                          /* there were any, in the last update */
+    uint32_t dropped;                   /* objects */
+    LnvWidgetClassId box, focus_box;    /* nothing special; the other one can have the focus */
+    int64_t ns;
+    char text[2048];
+} Rd;
+
+static void rd_drop(void *object, void *user)
+{
+    LNV_UNUSED(object);
+    ((Rd *)user)->dropped += 1u;
+}
+
+static bool rd_open(Rd *r)
+{
+    LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+    memset(r, 0, sizeof(*r));
+    if (!pk_open(&r->f, false)) return false;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(r->f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    d.name = "RdBox";
+    d.content = LNV_CONTENT_MULTIPLE;
+    LNV_CHECK_OK(lnv_ui_register_widget(r->f.ui, &d, &r->box));
+    d.name = "RdFocusBox";
+    d.focusable = true;
+    LNV_CHECK_OK(lnv_ui_register_widget(r->f.ui, &d, &r->focus_box));
+    lnv_a11y_tree_init_(&r->t, r->f.ui, &r->f.tr.iface, rd_drop, r);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(r->f.ui, lnv_a11y_observe_, &r->t));
+    r->ns = LNV_NS_PER_SEC;
+    return true;
+}
+
+static void rd_close(Rd *r)
+{
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(r->f.ui, NULL, NULL));
+    lnv_a11y_tree_destroy_(&r->t);
+    pk_close(&r->f);
+}
+
+static void rd_update(Rd *r)
+{
+    r->ns += LNV_NS_PER_SEC / 60;
+    pk_step(&r->f);
+    r->told = lnv_a11y_news_(&r->t, r->ns, &r->news);
+}
+
+static LnvNode rd_add(Rd *r, LnvWidgetClassId id, LnvNode parent, const char *text)
+{
+    LnvNode n = {0u};
+    LNV_CHECK_OK(lnv_node_create(r->f.ui, id, &n));
+    if (text != NULL) LNV_CHECK_OK(lnv_node_set_string(r->f.ui, n, id == LNV_WIDGET_TEXT || id == LNV_WIDGET_BUTTON ? LNV_PROP_TEXT : LNV_PROP_ACCESSIBLE_NAME, text));
+    LNV_CHECK_OK(lnv_node_append(r->f.ui, parent, n));
+    return n;
+}
+
+static LnvNode rd_root(Rd *r) { return lnv_ui_root(r->f.ui); }
+
+/* Everything that is heard, in order: "button Save|text Hello|". */
+static const char *rd_all(Rd *r)
+{
+    uint32_t n = 0u, i;
+    const LnvA11yStop_ *s = lnv_a11y_stops_(&r->t, &n);
+    LnvStrBuf text;
+    size_t at = 0u;
+    r->text[0] = '\0';
+    lnv_strbuf_init(&text, &r->f.tr.iface);
+    for (i = 0u; i < n; ++i) {
+        LnvA11yNode_ node;
+        lnv_strbuf_clear(&text);
+        LNV_CHECK_OK(lnv_a11y_read_(r->f.ui, s[i].id, &text, &node));
+        LNV_CHECK(lnv_a11y_is_stop_(&r->t, s[i].number));
+        at = lnv_test_addf(r->text, sizeof(r->text), at, "%u %s%s%s|", (unsigned)node.role, node.name, node.value[0] != '\0' ? "=" : "", node.value);
+    }
+    lnv_strbuf_destroy(&text);
+    return r->text;
+}
+
+static void rd_expect_(Rd *r, const char *want, int line)
+{
+    const char *got = rd_all(r);
+    if (strcmp(got, want) != 0) lnv_test_failf(__FILE__, line, "heard \"%s\", not \"%s\"", got, want);
+}
+#define RD_EXPECT(r, want) rd_expect_((r), (want), __LINE__)
+
+static uint32_t rd_number(Rd *r, LnvNode n) { return lnv_a11y_has_number_(&r->t.ids, lnv_semantic_id_node(n)); }
+
+/* ==== What is one thing, and what is not ===================================================== */
+
+static void test_merges(void)
+{
+    Rd r;
+    LnvNode button, row, inner, quiet, input;
+    if (!rd_open(&r)) return;
+    rd_add(&r, LNV_WIDGET_TEXT, rd_root(&r), "Title");
+    button = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), NULL);
+    row = rd_add(&r, LNV_WIDGET_ROW, button, NULL);
+    rd_add(&r, LNV_WIDGET_TEXT, row, "Save");
+    rd_add(&r, LNV_WIDGET_TEXT, row, "all");
+    inner = rd_add(&r, LNV_WIDGET_BUTTON, row, "Delete");               /* a control in a control stops by itself, and is not in the name */
+    quiet = rd_add(&r, LNV_WIDGET_IMAGE, rd_root(&r), NULL);            /* only for show */
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Title|5 Save, all|5 Delete|");
+    LNV_CHECK(rd_number(&r, quiet) == 0u && rd_number(&r, inner) != 0u);
+
+    /* What the application says is what is said. */
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, button, LNV_PROP_ACCESSIBLE_NAME, "Save it"));
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, quiet, LNV_PROP_ACCESSIBLE_NAME, "A cat"));
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Title|5 Save it|5 Delete|4 A cat|");
+    LNV_CHECK(r.told && r.news.layout && r.news.to == 0u);              /* the picture is new */
+
+    /* A password is dots, as many as there are letters; it is in nothing that is given away. */
+    input = rd_add(&r, LNV_WIDGET_TEXT_FIELD, rd_root(&r), NULL);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, input, LNV_PROP_PLACEHOLDER, "Password"));   /* there is no other name */
+    LNV_CHECK_OK(lnv_node_set_bool(r.f.ui, input, LNV_PROP_PASSWORD, true));
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, input, LNV_PROP_TEXT, "s\xC3\xA9" "cret"));
+    rd_update(&r);
+    LNV_CHECK(strstr(rd_all(&r), "11 Password=\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2|") != NULL);
+    LNV_CHECK(strstr(r.text, "cret") == NULL);
+    rd_close(&r);
+}
+
+static void test_without_a_name(void)
+{
+    Rd r;
+    LnvNode keys, page, slider, split;
+    if (!rd_open(&r)) return;
+    keys = rd_add(&r, r.focus_box, rd_root(&r), NULL);                  /* it can be reached with the keys: somebody has to hear of it */
+    page = rd_add(&r, r.box, rd_root(&r), NULL);                        /* it cannot, and says nothing */
+    rd_add(&r, LNV_WIDGET_TEXT, page, "On the page");
+    rd_update(&r);
+    RD_EXPECT(&r, "5 |3 On the page|");
+    LNV_CHECK(rd_number(&r, keys) != 0u && rd_number(&r, page) == 0u);
+
+    /* One without a role does not swallow what is in it. */
+    rd_add(&r, LNV_WIDGET_TEXT, keys, "Inside");
+    rd_update(&r);
+    RD_EXPECT(&r, "5 |3 Inside|3 On the page|");
+
+    slider = rd_add(&r, LNV_WIDGET_SLIDER, rd_root(&r), "Volume");
+    LNV_CHECK_OK(lnv_node_set_float(r.f.ui, slider, LNV_PROP_MIN, 10.0f));
+    LNV_CHECK_OK(lnv_node_set_float(r.f.ui, slider, LNV_PROP_MAX, 30.0f));
+    LNV_CHECK_OK(lnv_node_set_float(r.f.ui, slider, LNV_PROP_VALUE, 15.0f));
+    rd_update(&r);
+    RD_EXPECT(&r, "5 |3 Inside|3 On the page|9 Volume=25%|");
+
+    /* The keys can reach these as well, but the parts that they draw say what there is: nothing is left for a button without a name. */
+    LNV_CHECK_OK(lnv_node_set_enum(r.f.ui, keys, LNV_PROP_ACCESSIBLE_HIDDEN, LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE));
+    split = rd_add(&r, LNV_WIDGET_SPLIT_VIEW, rd_root(&r), NULL);
+    LNV_CHECK_OK(lnv_node_set_length(r.f.ui, split, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(r.f.ui, split, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    rd_add(&r, LNV_WIDGET_TEXT, split, "Left");
+    rd_add(&r, LNV_WIDGET_TEXT, split, "Right");
+    rd_update(&r);
+    LNV_CHECK(rd_number(&r, split) == 0u);
+    (void)rd_all(&r);
+    LNV_CHECK(strstr(r.text, "3 Left|") != NULL && strstr(r.text, "3 Right|") != NULL);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, split, LNV_PROP_ACCESSIBLE_NAME, "Two"));          /* now it does say something */
+    rd_update(&r);
+    LNV_CHECK(rd_number(&r, split) != 0u && strstr(rd_all(&r), "1 Two|") != NULL);
+    rd_close(&r);
+}
+
+static void rd_clicked(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(e);
+    *(uint32_t *)user += 1u;
+}
+
+/* A page that hears of clicks, to take the focus from what has it, is not a button; what has nothing else to say is one. */
+static void test_heard_of_clicks(void)
+{
+    Rd r;
+    LnvNode page, icon, empty, outer, hidden, picture, card;
+    LnvSubscription sub = {0u};
+    uint32_t clicks = 0u;
+    if (!rd_open(&r)) return;
+    page = rd_add(&r, r.box, rd_root(&r), NULL);
+    rd_add(&r, LNV_WIDGET_TEXT, page, "Hello");
+    icon = rd_add(&r, r.box, page, NULL);
+    picture = rd_add(&r, LNV_WIDGET_IMAGE, icon, NULL);
+    outer = rd_add(&r, r.box, page, NULL);
+    empty = rd_add(&r, r.box, outer, NULL);
+    hidden = rd_add(&r, r.box, page, NULL);
+    card = rd_add(&r, LNV_WIDGET_PANEL, page, NULL);                    /* a box too, although it has a role */
+    LNV_CHECK_OK(lnv_node_set_enum(r.f.ui, rd_add(&r, LNV_WIDGET_TEXT, hidden, "nobody hears this"), LNV_PROP_ACCESSIBLE_HIDDEN, LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE));
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Hello|");
+    LNV_CHECK_OK(lnv_node_on(r.f.ui, page, LNV_UI_EVENT_CLICK, 0u, rd_clicked, &clicks, NULL));
+    LNV_CHECK_OK(lnv_node_on(r.f.ui, icon, LNV_UI_EVENT_CLICK, 0u, rd_clicked, &clicks, NULL));
+    LNV_CHECK_OK(lnv_node_on(r.f.ui, outer, LNV_UI_EVENT_CLICK, 0u, rd_clicked, &clicks, NULL));
+    LNV_CHECK_OK(lnv_node_on(r.f.ui, empty, LNV_UI_EVENT_CLICK, 0u, rd_clicked, &clicks, &sub));
+    LNV_CHECK_OK(lnv_node_on(r.f.ui, hidden, LNV_UI_EVENT_CLICK, 0u, rd_clicked, &clicks, NULL));
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Hello|5 |5 |5 |");
+    LNV_CHECK_OK(lnv_node_on(r.f.ui, card, LNV_UI_EVENT_CLICK, 0u, rd_clicked, &clicks, NULL));
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Hello|5 |5 |5 |5 |");
+    rd_add(&r, LNV_WIDGET_TEXT, card, "On a card");                     /* what is on it is read, and can be clicked */
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Hello|5 |5 |5 |3 On a card|");
+    LNV_CHECK(rd_number(&r, page) == 0u && rd_number(&r, outer) == 0u);
+    LNV_CHECK(rd_number(&r, icon) != 0u && rd_number(&r, empty) != 0u && rd_number(&r, hidden) != 0u);
+    LNV_CHECK_OK(lnv_ui_semantic_action(r.f.ui, empty, LNV_SEM_ACTION_CLICK, NULL));
+    LNV_CHECK_EQ_U64(clicks, 3u);                                       /* it bubbles, as a click does */
+
+    /* The picture has something to say after all. */
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, picture, LNV_PROP_ACCESSIBLE_NAME, "Star"));
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Hello|4 Star|5 |5 |3 On a card|");
+
+    /* The one in the other hears of nothing any more: the outer one is there now. The keys can reach the page. */
+    lnv_ui_unsubscribe(r.f.ui, sub);
+    rd_update(&r);
+    RD_EXPECT(&r, "3 Hello|4 Star|5 |5 |3 On a card|");
+    LNV_CHECK(!lnv_a11y_is_stop_(&r.t, rd_number(&r, empty)) && lnv_a11y_is_stop_(&r.t, rd_number(&r, outer)));
+    LNV_CHECK_OK(lnv_node_set_bool(r.f.ui, page, LNV_PROP_FOCUSABLE, true));
+    rd_update(&r);
+    RD_EXPECT(&r, "5 |3 Hello|4 Star|5 |5 |3 On a card|");
+    rd_close(&r);
+}
+
+static void test_long_name(void)
+{
+    char word[400];
+    Rd r;
+    LnvNode button, row;
+    LnvStrBuf name;
+    size_t i;
+    if (!rd_open(&r)) return;
+    for (i = 0u; i + 3u < sizeof(word); i += 3u) memcpy(word + i, "\xE9\x95\xBF", 3u);
+    word[i] = '\0';
+    button = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), NULL);
+    row = rd_add(&r, LNV_WIDGET_ROW, button, NULL);
+    for (i = 0u; i < 3u; ++i) rd_add(&r, LNV_WIDGET_TEXT, row, word);
+    rd_update(&r);
+    lnv_strbuf_init(&name, &r.f.tr.iface);
+    LNV_CHECK_OK(lnv_a11y_name_inside_(r.f.ui, lnv_semantic_id_node(button), &name));
+    LNV_CHECK(name.len <= LNV_A11Y_NAME_MAX_ && name.len > LNV_A11Y_NAME_MAX_ - 4u);
+    LNV_CHECK(lnv_utf8_validate(lnv_strbuf_cstr(&name), name.len, NULL));
+    lnv_strbuf_destroy(&name);
+    rd_close(&r);
+}
+
+/* ==== Numbers ================================================================================ */
+
+static void test_numbers(void)
+{
+    LnvTrackingAllocator mem;
+    LnvA11yIds_ t;
+    Rd user;
+    LnvSemanticId id;
+    uint32_t i, first, last = 0u, seen = 0u;
+    memset(&user, 0, sizeof(user));
+    memset(&id, 0, sizeof(id));
+    lnv_tracking_allocator_init(&mem, lnv_default_allocator());
+    lnv_a11y_ids_init_(&t, &mem.iface, rd_drop, &user);
+    LNV_CHECK_EQ_U64(lnv_a11y_number_(&t, id), 0u);
+    id.node.id = 7u;
+    first = lnv_a11y_number_(&t, id);
+    LNV_CHECK(first != 0u && lnv_a11y_number_(&t, id) == first);
+    *lnv_a11y_object_(&t, first) = &user;
+    for (i = 0u; i < 5000u; ++i) {                                      /* the same one comes and goes: another number each time */
+        lnv_a11y_gone_(&t, id);
+        LNV_CHECK(lnv_semantic_id_is_null(lnv_a11y_id_(&t, first)) && lnv_a11y_object_(&t, first) == NULL);
+        last = lnv_a11y_number_(&t, id);
+        LNV_CHECK(last != first && last <= 0x7FFFFFFFu);
+        if (last >> 11u != 0u) seen += 1u;
+        LNV_CHECK(lnv_semantic_id_equal(lnv_a11y_id_(&t, last), id));
+    }
+    LNV_CHECK_EQ_U64(user.dropped, 1u);
+    LNV_CHECK(seen != 0u);                                              /* the first place was used up, and is not used again */
+    LNV_CHECK(lnv_semantic_id_is_null(lnv_a11y_id_(&t, first)));
+
+    /* Many, with parts; those of one owner go with it. */
+    for (i = 1u; i <= 3000u; ++i) {
+        id.node.id = 100u + i % 30u;
+        id.sub_id = i;
+        LNV_CHECK(lnv_a11y_number_(&t, id) != 0u);
+    }
+    LNV_CHECK_EQ_U64(t.live, 3001u);
+    id.node.id = 105u;
+    id.sub_id = 0u;
+    lnv_a11y_gone_(&t, id);
+    LNV_CHECK_EQ_U64(t.live, 2901u);
+    for (i = 1u; i <= 3000u; ++i) {
+        id.node.id = 100u + i % 30u;
+        id.sub_id = i;
+        if ((lnv_a11y_has_number_(&t, id) != 0u) != (i % 30u != 5u)) lnv_test_failf(__FILE__, __LINE__, "part %u", (unsigned)i);
+    }
+    lnv_a11y_ids_destroy_(&t);
+    LNV_CHECK_EQ_U64(user.dropped, 1u);
+    lnv_tracking_allocator_destroy(&mem);
+}
+
+/* ==== A list ================================================================================= */
+
+typedef struct RdModel {
+    LnvListModel base;
+    uint32_t key[300];
+    uint32_t count;
+    LnvListModelChangedFn fn;
+    void *user;
+} RdModel;
+
+static uint32_t rm_count(const LnvListModel *m) { return ((const RdModel *)m)->count; }
+static uint64_t rm_key(const LnvListModel *m, uint32_t i) { return ((const RdModel *)m)->key[i]; }
+static uint32_t rm_index(const LnvListModel *m, uint64_t key)
+{
+    const RdModel *r = (const RdModel *)m;
+    uint32_t i;
+    for (i = 0u; i < r->count && r->key[i] != key; ++i) { }
+    return i < r->count ? i : LNV_LIST_NO_INDEX;
+}
+static LnvResult rm_subscribe(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *token)
+{
+    ((RdModel *)m)->fn = fn;
+    ((RdModel *)m)->user = user;
+    *token = 1u;
+    return LNV_OK;
+}
+static void rm_unsubscribe(LnvListModel *m, uint64_t token)
+{
+    LNV_UNUSED(token);
+    ((RdModel *)m)->fn = NULL;
+}
+static const LnvListModelVtbl k_rm = {sizeof(LnvListModelVtbl), rm_count, rm_key, NULL, rm_index, rm_subscribe, rm_unsubscribe};
+
+static LnvResult rl_create(LnvUi *ui, uint32_t type, void *user, LnvNode *out)
+{
+    LnvNode text = {0u};
+    LnvResult r = lnv_node_create(ui, LNV_WIDGET_ROW, out);
+    LNV_UNUSED(type);
+    LNV_UNUSED(user);
+    if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_TEXT, &text);
+    return r == LNV_OK ? lnv_node_append(ui, *out, text) : r;
+}
+static void rl_bind(LnvUi *ui, LnvNode row, const LnvListModel *m, uint32_t index, void *user)
+{
+    char text[32];
+    LNV_UNUSED(user);
+    (void)snprintf(text, sizeof(text), "row %u", (unsigned)((const RdModel *)m)->key[index]);
+    (void)lnv_node_set_string(ui, lnv_node_first_child(ui, row), LNV_PROP_TEXT, text);
+}
+
+static void rm_tell(RdModel *m, LnvListChangeKind kind, uint32_t index, uint32_t count)
+{
+    LnvListChange c;
+    memset(&c, 0, sizeof(c));
+    c.kind = kind;
+    c.index = index;
+    c.count = count;
+    if (m->fn != NULL) m->fn(m->user, &c);
+}
+
+static LnvNode rd_list(Rd *r, RdModel *m, uint32_t count)
+{
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    LnvNode list = {0u};
+    uint32_t i;
+    memset(m, 0, sizeof(*m));
+    m->base.vtbl = &k_rm;
+    m->count = count;
+    for (i = 0u; i < count; ++i) m->key[i] = i + 1u;
+    del.create_item = rl_create;
+    del.bind_item = rl_bind;
+    LNV_CHECK_OK(lnv_node_create(r->f.ui, LNV_WIDGET_LIST_VIEW, &list));
+    LNV_CHECK_OK(lnv_node_set_length(r->f.ui, list, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(r->f.ui, list, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(r->f.ui, list, LNV_PROP_ITEM_EXTENT, 40.0f));
+    LNV_CHECK_OK(lnv_node_append(r->f.ui, rd_root(r), list));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(r->f.ui, list, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(r->f.ui, list, &m->base));
+    return list;
+}
+
+/* The number of the row that says so; 0: it is not heard. */
+static uint32_t rd_row(Rd *r, uint32_t key)
+{
+    uint32_t n = 0u, i, found = 0u;
+    const LnvA11yStop_ *s = lnv_a11y_stops_(&r->t, &n);
+    char want[32];
+    LnvStrBuf text;
+    (void)snprintf(want, sizeof(want), "row %u", (unsigned)key);
+    lnv_strbuf_init(&text, &r->f.tr.iface);
+    for (i = 0u; i < n && found == 0u; ++i) {
+        LnvA11yNode_ node;
+        lnv_strbuf_clear(&text);
+        if (lnv_a11y_read_(r->f.ui, s[i].id, &text, &node) == LNV_OK && strcmp(node.name, want) == 0) found = s[i].number;
+    }
+    lnv_strbuf_destroy(&text);
+    return found;
+}
+
+/* One swipe after the other goes through all of a list, although most of its rows are not there yet. */
+static void test_through_a_list(void)
+{
+    static RdModel m;
+    Rd r;
+    uint32_t key, tries;
+    if (!rd_open(&r)) return;
+    rd_list(&r, &m, 100u);
+    rd_update(&r);
+    for (key = 1u; key <= 100u; ++key) {
+        uint32_t number = 0u;
+        for (tries = 0u; tries < 40u && number == 0u; ++tries) {
+            number = rd_row(&r, key);
+            if (number == 0u) rd_update(&r);                            /* the list is still on its way */
+        }
+        if (number == 0u) {
+            lnv_test_failf(__FILE__, __LINE__, "row %u never comes", (unsigned)key);
+            break;
+        }
+        lnv_a11y_reached_(&r.t, number);
+        rd_update(&r);
+        LNV_CHECK(lnv_a11y_is_stop_(&r.t, r.t.cursor));                 /* it is still there after the list has moved */
+        LNV_CHECK_EQ_U64(r.t.cursor, rd_row(&r, key));
+    }
+    /* And back again. */
+    for (key = 100u; key >= 60u; --key) {
+        uint32_t number = 0u;
+        for (tries = 0u; tries < 40u && number == 0u; ++tries) {
+            number = rd_row(&r, key);
+            if (number == 0u) rd_update(&r);
+        }
+        if (number == 0u) {
+            lnv_test_failf(__FILE__, __LINE__, "row %u does not come back", (unsigned)key);
+            break;
+        }
+        lnv_a11y_reached_(&r.t, number);
+        rd_update(&r);
+    }
+    rd_close(&r);
+}
+
+/* Three fingers: a page further, and which one that is. A finger finds what is under it, and the button that a word is in. */
+static void test_pages_and_places(void)
+{
+    static RdModel m;
+    Rd r;
+    LnvNode button, row, list;
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    uint32_t on, page = 0u, pages = 0u, i, n;
+    LnvVec2 mid;
+    if (!rd_open(&r)) return;
+    button = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), NULL);
+    row = rd_add(&r, LNV_WIDGET_ROW, button, NULL);
+    rd_add(&r, LNV_WIDGET_TEXT, row, "Save");
+    list = rd_list(&r, &m, 50u);                                         /* 200 high, a row is 40: ten pages */
+    for (i = 0u; i < 3u; ++i) rd_update(&r);
+    on = rd_row(&r, 2u);
+    LNV_REQUIRE(on != 0u);
+    LNV_CHECK(!lnv_a11y_scroll_(&r.t, on, 0, -1, &page, &pages));       /* it is at the top */
+    LNV_CHECK(!lnv_a11y_scroll_(&r.t, on, 1, 0, &page, &pages));
+    LNV_CHECK(!lnv_a11y_scroll_(&r.t, rd_number(&r, button), 0, 1, &page, &pages));
+    LNV_CHECK(lnv_a11y_scroll_(&r.t, on, 0, 1, &page, &pages));
+    LNV_CHECK(page == 2u && pages >= 10u && pages <= 12u);              /* the padding of the list is not for rows */
+    for (i = 0u; i < 60u; ++i) rd_update(&r);
+    LNV_CHECK_OK(lnv_ui_semantic_info(r.f.ui, lnv_semantic_id_node(list), &info));
+    LNV_CHECK(info.scroll_v_percent > 5.0f && info.scroll_v_percent < 12.0f && rd_row(&r, 6u) != 0u);
+    for (n = 1u; n < 20u; ++n) {
+        uint32_t next = 0u, all = 0u;
+        if (!lnv_a11y_scroll_(&r.t, LNV_VEC_AT(&r.t.stops, LnvA11yStop_, r.t.stops.count - 1u)->number, 0, 1, &next, &all)) break;
+        LNV_CHECK(all == pages && next >= page && next <= page + 1u);
+        page = next;
+        for (i = 0u; i < 60u; ++i) rd_update(&r);
+    }
+    LNV_CHECK_EQ_U64(page, pages);                                      /* it ends with the last one, not with one that is not there */
+    LNV_CHECK(rd_row(&r, 50u) != 0u && n >= pages - 1u && n < 14u);
+
+    (void)rd_all(&r);
+    LNV_CHECK_OK(lnv_ui_semantic_info(r.f.ui, lnv_semantic_id_node(row), &info));
+    mid = lnv_vec2(info.bounds_dip.x + info.bounds_dip.w * 0.5f, info.bounds_dip.y + info.bounds_dip.h * 0.5f);
+    LNV_CHECK_EQ_U64(lnv_a11y_at_(&r.t, mid), rd_number(&r, button));
+    LNV_CHECK_EQ_U64(lnv_a11y_at_(&r.t, lnv_vec2(-5.0f, -5.0f)), 0u);
+    rd_close(&r);
+}
+
+/* A swipe from heading to heading: what is one says so, and how deep it is. */
+static void test_headings(void)
+{
+    static const struct { uint32_t level, want; } k[] = {{0u, 0u}, {1u, 1u}, {6u, 6u}};
+    Rd r;
+    LnvNode text, button;
+    LnvStrBuf buf;
+    LnvA11yNode_ node;
+    size_t i;
+    if (!rd_open(&r)) return;
+    text = rd_add(&r, LNV_WIDGET_TEXT, rd_root(&r), "News");
+    button = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), "Go");
+    lnv_strbuf_init(&buf, &r.f.tr.iface);
+    LNV_CHECK_OK(lnv_node_set_int(r.f.ui, button, LNV_PROP_ACCESSIBLE_HEADING, 2));
+    for (i = 0u; i < LNV_ARRAY_COUNT(k); ++i) {
+        LNV_CHECK_OK(lnv_node_set_int(r.f.ui, text, LNV_PROP_ACCESSIBLE_HEADING, (int32_t)k[i].level));
+        rd_update(&r);
+        lnv_strbuf_clear(&buf);
+        LNV_CHECK_OK(lnv_a11y_read_(r.f.ui, lnv_semantic_id_node(text), &buf, &node));
+        LNV_CHECK(node.level == k[i].want && node.role == LNV_ROLE_TEXT);
+    }
+    LNV_CHECK_OK(lnv_a11y_read_(r.f.ui, lnv_semantic_id_node(button), &buf, &node));
+    LNV_CHECK(node.level == 2u && node.role == LNV_ROLE_BUTTON);        /* one that opens a section is both */
+    lnv_strbuf_destroy(&buf);
+    rd_close(&r);
+}
+
+/* A node that shows another row now has another number, and the old one leads nowhere. */
+static void test_rows_are_used_again(void)
+{
+    static RdModel m;
+    Rd r;
+    LnvNode list;
+    LnvValue to;
+    uint32_t old[8], i;
+    if (!rd_open(&r)) return;
+    list = rd_list(&r, &m, 100u);
+    rd_update(&r);
+    for (i = 0u; i < 4u; ++i) {
+        old[i] = rd_row(&r, i + 1u);
+        LNV_CHECK(old[i] != 0u);
+    }
+    memset(&to, 0, sizeof(to));
+    to.type = LNV_VALUE_POINT;
+    to.u.vec2 = lnv_vec2(-1.0f, 50.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(r.f.ui, lnv_semantic_id_node(list), LNV_SEM_ACTION_SCROLL, &to));
+    for (i = 0u; i < 60u; ++i) rd_update(&r);
+    LNV_CHECK_EQ_U64(rd_row(&r, 1u), 0u);
+    (void)rd_all(&r);
+    for (i = 0u; i < 4u; ++i) {
+        const LnvSemanticId id = lnv_a11y_id_(&r.t.ids, old[i]);
+        LnvStrBuf text;
+        LnvA11yNode_ node;
+        lnv_strbuf_init(&text, &r.f.tr.iface);
+        if (!lnv_semantic_id_is_null(id) && lnv_a11y_read_(r.f.ui, id, &text, &node) == LNV_OK) {
+            char want[32];
+            (void)snprintf(want, sizeof(want), "row %u", (unsigned)(i + 1u));
+            if (strcmp(node.name, want) != 0) lnv_test_failf(__FILE__, __LINE__, "the number of \"%s\" says \"%s\" now", want, node.name);
+        }
+        lnv_strbuf_destroy(&text);
+    }
+    rd_close(&r);
+}
+
+static void test_the_row_goes(void)
+{
+    static RdModel m;
+    Rd r;
+    uint32_t on, i;
+    if (!rd_open(&r)) return;
+    rd_add(&r, LNV_WIDGET_TEXT, rd_root(&r), "Title");
+    rd_list(&r, &m, 20u);
+    rd_update(&r);
+    on = rd_row(&r, 2u);
+    LNV_REQUIRE(on != 0u);
+    lnv_a11y_reached_(&r.t, on);
+    rd_update(&r);
+
+    /* One more above it: nothing for the cursor. */
+    for (i = m.count; i > 0u; --i) m.key[i] = m.key[i - 1u];
+    m.key[0] = 77u;
+    m.count += 1u;
+    rm_tell(&m, LNV_LIST_CHANGE_INSERT, 0u, 1u);
+    rd_update(&r);
+    LNV_CHECK(r.news.to == 0u && r.t.cursor == on);
+    LNV_CHECK_EQ_U64(rd_row(&r, 2u), on);
+
+    /* It is deleted: the one that is in its place now. */
+    for (i = 2u; i + 1u < m.count; ++i) m.key[i] = m.key[i + 1u];
+    m.count -= 1u;
+    rm_tell(&m, LNV_LIST_CHANGE_REMOVE, 2u, 1u);
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.layout && !r.news.screen);
+    LNV_CHECK_EQ_U64(r.news.to, rd_row(&r, 3u));
+    LNV_CHECK_EQ_U64(r.t.cursor, r.news.to);
+
+    /* Other rows altogether: the same place. */
+    for (i = 0u; i < 20u; ++i) m.key[i] = 200u + i;
+    rm_tell(&m, LNV_LIST_CHANGE_RESET, 0u, 0u);
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.layout && !r.news.screen);
+    LNV_CHECK_EQ_U64(r.news.to, rd_row(&r, 202u));
+
+    /* None at all: what is before them. */
+    m.count = 0u;
+    rm_tell(&m, LNV_LIST_CHANGE_RESET, 0u, 0u);
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.layout && r.news.to != 0u);
+    RD_EXPECT(&r, "3 Title|");
+    rd_close(&r);
+}
+
+static LnvResult rt_create(LnvUi *ui, uint32_t column, void *user, LnvNode *out)
+{
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, column == 3u ? LNV_WIDGET_BUTTON : LNV_WIDGET_TEXT, out);
+}
+static void rt_bind(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row, uint32_t column, void *user)
+{
+    char text[32];
+    LNV_UNUSED(user);
+    (void)snprintf(text, sizeof(text), "%c%u", (int)('A' + (int)column), (unsigned)((const RdModel *)m)->key[row]);
+    (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, text);
+}
+
+/* A row says what is in its cells, in the order of the columns; a button in it is there by itself. */
+static void test_a_table(void)
+{
+    static RdModel m;
+    LnvTableCellDelegate del = lnv_table_cell_delegate_default();
+    LnvTableColumnDesc cols[4];
+    LnvNode table = {0u};
+    uint32_t i;
+    Rd r;
+    if (!rd_open(&r)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(r.f.ui, LNV_WIDGETS_PRO));
+    memset(&m, 0, sizeof(m));
+    m.base.vtbl = &k_rm;
+    m.count = 3u;
+    for (i = 0u; i < 3u; ++i) m.key[i] = i + 1u;
+    for (i = 0u; i < 4u; ++i) {
+        cols[i] = lnv_table_column_desc_default();
+        cols[i].column_id = i == 0u ? 1u : i == 1u ? 0u : i;     /* the second one is the first to be read */
+        cols[i].title_utf8 = "title";
+        cols[i].hidden = i == 2u;
+    }
+    del.create_cell = rt_create;
+    del.bind_cell = rt_bind;
+    LNV_CHECK_OK(lnv_node_create(r.f.ui, LNV_WIDGET_TABLE_VIEW, &table));
+    LNV_CHECK_OK(lnv_node_set_length(r.f.ui, table, LNV_PROP_WIDTH, lnv_length_dp(580.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(r.f.ui, table, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_append(r.f.ui, rd_root(&r), table));
+    LNV_CHECK_OK(lnv_table_view_set_columns(r.f.ui, table, cols, 4u));
+    LNV_CHECK_OK(lnv_table_view_set_delegate(r.f.ui, table, &del));
+    LNV_CHECK_OK(lnv_table_view_set_model(r.f.ui, table, &m.base));
+    for (i = 0u; i < 3u; ++i) rd_update(&r);
+    RD_EXPECT(&r, "32 B1, A1|32 B2, A2|32 B3, A3|5 D1|5 D2|5 D3|");
+    rd_close(&r);
+}
+
+/* ==== What has happened ====================================================================== */
+
+static void test_news(void)
+{
+    Rd r;
+    LnvNode a, b, bar, dialog = {0u};
+    uint32_t n;
+    bool now = false;
+    const char *say;
+    if (!rd_open(&r)) return;
+    a = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), "A");
+    b = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), "B");
+    bar = rd_add(&r, LNV_WIDGET_PROGRESS_BAR, rd_root(&r), "Copying");
+    rd_update(&r);
+    LNV_CHECK(!r.told);                                                 /* nobody has asked yet */
+    (void)lnv_a11y_stops_(&r.t, &n);
+    LNV_CHECK_EQ_U64(n, 3u);
+    rd_update(&r);
+    LNV_CHECK(!r.told);
+
+    /* Only what the cursor is on is told about, and a progress bar once in a second. */
+    lnv_a11y_reached_(&r.t, rd_number(&r, a));
+    LNV_CHECK_OK(lnv_node_set_float(r.f.ui, bar, LNV_PROP_VALUE, 0.1f));
+    rd_update(&r);
+    LNV_CHECK(!r.told);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, a, LNV_PROP_TEXT, "AA"));
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.name && !r.news.layout && !r.news.screen);
+    lnv_a11y_reached_(&r.t, rd_number(&r, bar));
+    for (n = 0u; n < 2u; ++n) {
+        LNV_CHECK_OK(lnv_node_set_float(r.f.ui, bar, LNV_PROP_VALUE, 0.2f + 0.1f * (float)n));
+        rd_update(&r);
+        LNV_CHECK_EQ_INT(r.news.value, n == 0u);
+    }
+    r.ns += 2 * LNV_NS_PER_SEC;
+    rd_update(&r);
+    LNV_CHECK(r.news.value);                                            /* what was held back */
+
+    /* The keys move the cursor too. */
+    LNV_CHECK_OK(lnv_node_focus(r.f.ui, b, LNV_FOCUS_TAB));
+    rd_update(&r);
+    LNV_CHECK(r.news.layout && r.news.to == rd_number(&r, b) && r.t.cursor == r.news.to);
+
+    /* A dialog: only what is in it, and afterwards back to where it was. */
+    LNV_CHECK_OK(lnv_node_create(r.f.ui, LNV_WIDGET_DIALOG, &dialog));
+    rd_add(&r, LNV_WIDGET_BUTTON, dialog, "Yes");
+    LNV_CHECK_OK(lnv_dialog_open(r.f.ui, dialog, b));
+    rd_update(&r);
+    rd_update(&r);
+    LNV_CHECK(strstr(rd_all(&r), "5 Yes|") != NULL && strstr(r.text, "AA") == NULL);
+    LNV_CHECK(lnv_a11y_is_stop_(&r.t, r.t.cursor));
+    lnv_dialog_close(r.f.ui, dialog, 0);
+    for (n = 0u; n < 60u && !r.news.screen; ++n) rd_update(&r);
+    LNV_CHECK(r.news.screen);
+    LNV_CHECK_EQ_U64(r.news.to, rd_number(&r, b));
+
+    /* Announcements, in their order, each once. */
+    LNV_CHECK_OK(lnv_ui_semantic_announce(r.f.ui, lnv_semantic_id_node(a), LNV_LIVE_POLITE, "Saved"));
+    LNV_CHECK_OK(lnv_ui_semantic_announce(r.f.ui, lnv_semantic_id_node(b), LNV_LIVE_ASSERTIVE, "No more room"));
+    rd_update(&r);
+    LNV_CHECK(r.told);
+    say = lnv_a11y_say_(&r.t, &now);
+    LNV_CHECK(say != NULL && strcmp(say, "Saved") == 0 && !now);
+    say = lnv_a11y_say_(&r.t, &now);
+    LNV_CHECK(say != NULL && strcmp(say, "No more room") == 0 && now);
+    LNV_CHECK(lnv_a11y_say_(&r.t, &now) == NULL);
+    rd_update(&r);
+    LNV_CHECK(!r.told);
+    rd_close(&r);
+}
+
+/* Without memory there is less to hear, and nothing worse; with memory again there is all of it. */
+static void test_no_memory(void)
+{
+    uint32_t after;
+    for (after = 0u; after < 24u; ++after) {
+        static RdModel m;
+        Rd r;
+        LnvStrBuf text;
+        LnvA11yNode_ node;
+        const LnvA11yStop_ *s;
+        uint32_t n = 0u;
+        if (!rd_open(&r)) return;
+        rd_list(&r, &m, 50u);
+        rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), "End");
+        rd_update(&r);
+        lnv_tracking_allocator_fail_after(&r.f.tr, (int64_t)after);
+        s = lnv_a11y_stops_(&r.t, &n);
+        lnv_strbuf_init(&text, &r.f.tr.iface);
+        if (n != 0u) (void)lnv_a11y_read_(r.f.ui, s[0].id, &text, &node);
+        lnv_tracking_allocator_fail_after(&r.f.tr, -1);
+        lnv_strbuf_destroy(&text);
+        rd_update(&r);
+        LNV_CHECK(rd_row(&r, 1u) != 0u && strstr(rd_all(&r), "5 End|") != NULL);
+        rd_close(&r);
+    }
+}
+
+LNV_TEST_SUITE(ui_reader) = {
+    {"ui.reader.merges", test_merges},
+    {"ui.reader.without_a_name", test_without_a_name},
+    {"ui.reader.heard_of_clicks", test_heard_of_clicks},
+    {"ui.reader.long_name", test_long_name},
+    {"ui.reader.numbers", test_numbers},
+    {"ui.reader.through_a_list", test_through_a_list},
+    {"ui.reader.pages_and_places", test_pages_and_places},
+    {"ui.reader.headings", test_headings},
+    {"ui.reader.rows_are_used_again", test_rows_are_used_again},
+    {"ui.reader.the_row_goes", test_the_row_goes},
+    {"ui.reader.a_table", test_a_table},
+    {"ui.reader.news", test_news},
+    {"ui.reader.no_memory", test_no_memory},
+};
+LNV_TEST_SUITE_COUNT(ui_reader);

@@ -1300,6 +1300,9 @@ if(TARGET Lunivect::UI)
         ui/test_ui_kit.c
         ui/test_ui_rules.c
         ui/test_ui_a11y.c
+        ui/test_ui_reader.c
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c"
         ui/test_ui_scroll.c
         ui/test_ui_touch.c
         ui/test_ui_motion.c
@@ -1412,6 +1415,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.rules PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME ui.a11y COMMAND lnv_ui_tests ui.a11y.)
     set_tests_properties(ui.a11y PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME ui.reader COMMAND lnv_ui_tests ui.reader.)
+    set_tests_properties(ui.reader PROPERTIES TIMEOUT 120 LABELS "unit")
     # Once more, with nodes of classes that extend the built-in ones: tests/ui/ui_derived.h.
     add_test(NAME ui.derived COMMAND lnv_ui_tests ui.scroll. ui.touch. ui.reorder. ui.tabs. ui.doc_tabs. ui.widgets.basic. ui.widgets.controls.
              ui.widgets.extended. ui.edge_fade.)
@@ -2044,6 +2049,8 @@ endif()
 if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_METAL) AND NOT ANDROID AND NOT IOS)
     add_executable(lnv_gallery_tests
         apps/test_gallery.c
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_tree.c"
+        "${PROJECT_SOURCE_DIR}/src/app/a11y_name.c"
         golden/golden.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_gallery_tests PRIVATE unit golden)
@@ -2081,6 +2088,8 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     add_test(NAME app.gallery.workbench_page
              COMMAND lnv_gallery_tests app.gallery.workbench_page)
     set_tests_properties(app.gallery.workbench_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    add_test(NAME app.gallery.all_is_heard COMMAND lnv_gallery_tests app.gallery.all_is_heard)
+    set_tests_properties(app.gallery.all_is_heard PROPERTIES TIMEOUT 120 LABELS "unit")
     add_test(NAME app.gallery.motion_page_smoke
              COMMAND lnv_gallery_tests app.gallery.motion_page_smoke)
     set_tests_properties(app.gallery.motion_page_smoke PROPERTIES TIMEOUT 120 LABELS "unit")

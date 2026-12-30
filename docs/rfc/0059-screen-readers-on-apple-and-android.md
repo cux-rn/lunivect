@@ -24,21 +24,20 @@ typedef struct LnvA11yNode_ {
     uint32_t states, actions;          /* LNV_SEM_STATE_*, LNV_SEM_ACTION_* */
     LnvSemanticFlags flags;
     LnvRect bounds;                    /* DIP in the window */
-    uint32_t level;                    /* a heading (LNV_ROLE_TEXT) or a depth in a tree; 0 = neither */
+    uint32_t level;                    /* of a heading, 1 to 6, or how deep in a tree (a TREE_ITEM); 0 = neither */
     uint32_t place, places;            /* pos_in_set, set_size */
-    bool spoken;                       /* the reader stops at it; else it only holds others */
 } LnvA11yNode_;
 
 LnvResult lnv_a11y_read_(const LnvUi *ui, LnvSemanticId id, LnvStrBuf *text, LnvA11yNode_ *out);
 ```
 
-- **名字**：应用写的（`accessibleName`、`text`、`title`）；没有就用 `labelled_by` 指的那个节点的；还没有，控件用**里面的文字和图片的名字**，按画面上的次序用“, ”连起来，最多 512 字节；里面另外停的控件不算（一行里有个“删除”按钮，行的名字里没有“删除”）；没有名字的输入框用占位文字。拼名字的函数单独一个文件 `src/app/a11y_name.c`，Windows 的桥也用（§6）。
+- **名字**：应用写的（`accessibleName`、`text`、`title`）；没有就用 `labelled_by` 指的那个节点的；还没有，控件用**里面的文字和图片的名字**，按画面上的次序用“, ”连起来，最多 512 字节；里面另外停的控件不算（一行里有个“删除”按钮，行的名字里没有“删除”）。没有名字的输入框用占位文字，这一条在 `lnv_ui_semantics` 里，四个系统都有。拼名字的函数单独一个文件 `src/app/a11y_name.c`，Windows 的桥也用（§6）。
 - **值**：`value_text`；没有就用数字，有上下限的念百分比。密码只给圆点，个数和控件显示的一样多。
 - **提示**：`description`。
 
 ### 2.2 在哪里停：合并和跳过
 
-1. 控件（按钮、复选、单选、开关、滑杆、进度、输入框、链接、菜单项、标签、下拉、微调、表头、单元格、列表行、表格行、树的行）**停**。提示条（`TOOLTIP`）、分隔线（`SEPARATOR`）不停。**表格**：内置的 `TableView` 只有 `TABLE_ROW`，行停，名字是各格的文字；应用自己给了 `TABLE_CELL` 时格停，行只装它们。
+1. 控件（按钮、复选、单选、开关、滑杆、进度、输入框、链接、菜单项、标签、下拉、微调、表头、单元格、列表行、表格行、树的行）**停**。提示条（`TOOLTIP`）、分隔线（`SEPARATOR`）不停。**表格**：内置的 `TableView` 给的是 `TABLE_ROW`，行停，名字是各格里的文字（控件自己拼，四个系统一样；格子里的控件照样另外停，文字不再念第二遍）；应用自己给了 `TABLE_CELL` 时格停，行只装它们。
 2. 文字、图片：有名字就停；没有名字的图片是装饰，跳过。画布、图表：有名字就停。
 3. 其余（分组、窗口、列表、滚动区、面板、工具栏）不停，只装别的；它的名字是这一组的名字。有名字又没有东西可停的，它自己停。
 4. **控件里面的文字和图片不另外停。** 名字是从它们拼出来的，念两遍没有意思；名字是应用写的，就是应用说了念什么。控件里面的控件（一行里的“删除”按钮）另外停，排在它后面。这一条只对第 1 条列出的**角色**有效：`LNV_ROLE_GENERIC` 永远不吞里面的东西，它自己停不停看 §5.2。
@@ -65,6 +64,8 @@ void **lnv_a11y_object_(LnvA11yIds_ *t, uint32_t number);          /* what the b
 ```c
 void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor has come to it */
 ```
+
+（实现时它要记光标，所以第一个参数是整棵树：`lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number)`。）三指翻页（iOS）也在共用的一份里：`lnv_a11y_scroll_` 滚过看得见的九成，回答“第 3 页，共 10 页”。
 
 光标到了一行：它没有全露出来，就 `SCROLL_INTO_VIEW`；它是列表里最前或最后一行看得见的，而 `place` 说前后还有，就把列表滚一页，留下这一行。下一次更新以后，它后面就有新的行，再划一下就到。`place`、`places` 照样报，所以念的是“第 57 项，共 1000 项”。TalkBack 自己会在到头时发滚动动作，macOS 有整页滚动，它们只用到前一半。
 
@@ -94,7 +95,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 ### 2.6 标题
 
-新属性 `accessibleHeading`（0–6，默认 0 = 不是标题），写进 `LnvSemanticInfo.level`。不从样式名猜，免得大字都成了标题。四个系统都接：iOS 的 `UIAccessibilityTraitHeader`、macOS 的 `AXHeading` 加层级、Android 的 `setHeading`、Windows 的 `UIA_HeadingLevelPropertyId`。
+新属性 `accessibleHeading`（0–6，默认 0 = 不是标题），写进 `LnvSemanticInfo.level`。哪种节点都能写：点开一段内容的小标题既是按钮又是标题。不从样式名猜，免得大字都成了标题。四个系统都接：iOS 的 `UIAccessibilityTraitHeader`、macOS 的 `AXHeading` 加层级、Android 的 `setHeading`、Windows 的 `UIA_HeadingLevelPropertyId`。
 
 ## 3. 三个系统各自的
 
@@ -108,7 +109,9 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 **生命周期。** 窗口拥有桥，桥拥有对象和编号表。节点没了，对象还可能在系统手里：它的 `ui` 清空，以后问什么都答“没有”，不碰已经释放的内存。窗口销毁时全部这样处理。对象里存着上一次读到的内容，在布局或绘制中间被问到时就答那一份。
 
-**iOS 的几样。** `accessibilityElements` 的结果留着，结构变了才重做：系统会连着问很多次。两指搓走和安卓返回键、`Esc` 同一条路，没有东西可关就答“没处理”。不是模态的浮层（提示、下拉、贴着的工具条）盖住控件时，手指摸到的必须是上面那个：先在模拟器里试系统按什么次序挑，再决定要不要自己答命中测试，结果写在这里。
+**iOS 的几样。** `accessibilityElements` 的结果留着，结构变了才重做：系统会连着问很多次。两指搓走和安卓返回键、`Esc` 同一条路，没有东西可关就答“没处理”。不是模态的浮层（提示、下拉、贴着的工具条）盖住控件时，手指摸到的必须是上面那个。能自己回答的办法（`accessibilityHitTest:withEvent:`）iOS 18 才公开，那里用 `lnv_a11y_at_` 答。以前的系统按外框自己挑，iOS 15 挑最小的，16、17 挑最左上的（[Flutter 的 `SemanticsObject.mm`](https://github.com/flutter/flutter/blob/master/engine/src/flutter/shell/platform/darwin/ios/framework/Source/SemanticsObject.mm) 里写着，它为此改写了一个私有方法；我们不用私有方法），所以那三个版本上手指在非模态的浮层上可能摸到下面的控件，一项一项地划不受影响。
+
+“第几项，共几项”接在值的后面念（iOS 没有这两个字段）。复选和开关 iOS 17 起带 `UIAccessibilityTraitToggleButton`，值给 `"1"`、`"0"`，由系统翻成“开”“关”；以前的系统用“已选中”。
 
 **iOS 的输入框。** 正在编辑的那一个，交出去的是第 3 批那个实现了 `UITextInput` 的视图，`accessibilityFrame` 是控件的（视图本身不挪）：逐字念、念删掉的字、用转子移动光标，系统只对实现了 `UITextInput` 的对象做。没有在编辑的是普通元素，激活就是给它焦点。开始编辑时元素换了对象，要发“布局变了”带上那个视图，结束时反过来，否则光标丢了。
 
@@ -136,12 +139,12 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 ### 5.2 会漏掉的
 
-自己画的、能点的控件，没有写 `semantic_role`、`semantics`，也没有 `accessibleName`：它没有名字，今天是“透明”的，读屏的人不知道它在那里。改成：
+自己画的、能点的控件，没有写 `semantic_role`、`semantics`，也没有 `accessibleName`：它没有名字，今天是“透明”的，读屏的人不知道它在那里。改成（角色是 `GENERIC`，或者是画了底色的盒子，也就是 `GROUP`）：
 
-- **能得到键盘焦点的**，没有名字也停。
-- **只是接了点击的**，里面没有任何别的停留点、也没有文字时才停。整页的背景常常接着一个点击（收起焦点、关掉浮层），它不能变成一个叫“按钮”的停留点。
+- **能得到键盘焦点的**，没有名字也停。它自己画的零件（取色器的滑块、分隔条）已经在语义树里时不算：念零件就够了。
+- **只是接了点击的**，**有自己的名字**，或者里面没有任何念得出来的东西时才停。整页的背景常常接着一个点击（收起焦点、关掉浮层），它不能变成一个叫“按钮”的停留点。没有名字的图片和分隔线不算念得出来的：一个只有图标的盒子就是一个按钮。
 
-停的时候念角色（“按钮”）；调试构建里记一条日志，写出类名和 `id`，每个类只记一次。Windows 也一样，所以这一条写在 `lnv_ui_semantic_children_ex` 里。同一个检查写成函数，画廊的每一页在桌面的 CI 上跑一遍，内置控件一个都不许有。
+这样停下来的有“点一下”这个动作，念成“按钮”；后来才接上点击、或者退订了，树也跟着变。调试构建里记一条日志，写出类名和 `id`，每个类只记一次。Windows 也一样，所以这一条写在 `lnv_ui_semantic_children_ex` 里。同一个检查写成函数，画廊的每一页在桌面的 CI 上跑一遍，内置控件一个都不许有。
 
 ### 5.3 内置文案
 
@@ -149,7 +152,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 ## 6. Windows 的桥
 
-不改成用这一份：它已经在用，读屏软件自己会合并，改了要重新请人听。借三样：标题的层级（§2.6）、没有名字的也露出来（§5.2）、按钮没有名字时用里面的文字（§2.1，`a11y_name.c`），最后一样因为今天 `{ Button; { Text; text = "保存"; }; }` 在 Windows 上也没有名字。
+不改成用这一份：它已经在用，读屏软件自己会合并，改了要重新请人听。借三样：标题的层级（§2.6）、没有名字的也露出来而且能按（§5.2）、按钮没有名字时用里面的文字（§2.1，`a11y_name.c`），最后一样因为今天 `{ Button; { Text; text = "保存"; }; }` 在 Windows 上也没有名字。
 
 ## 7. 怎么自动测
 

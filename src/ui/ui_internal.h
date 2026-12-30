@@ -470,6 +470,7 @@ typedef struct LnvUiClassEntry_ {
     bool uses_builtin_strs;
     bool uses_date_style;        /* laid out again when lnv_ui_set_date_style is called */
     bool pinches;                /* a class of ours whose `event` takes a pinch */
+    bool said_nameless;          /* debug builds have said once that a reader does not know what it is */
     LnvWidgetCallbacks resolved_cb;
     const LnvUiClassHooks_ *hooks;   /* NULL: none */
     /* The UI has other fonts, and the program can free those from before after the next lnv_ui_update; NULL: none. For a widget
@@ -1330,7 +1331,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 26u
+#define LNV_UI_BUILTIN_STR_COUNT_ 30u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1592,6 +1593,7 @@ bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport); /* nobody can see the window of the viewport, such as a minimized one */
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
+bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node);     /* that it draws itself, for a screen reader (RFC-0059) */
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
@@ -2258,6 +2260,9 @@ void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, u
 void lnv_uisem_notify_name_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_structure_(LnvUi *ui, LnvNode parent);
 void lnv_uisem_notify_parts_structure_(LnvUi *ui, LnvNode node);
+#define LNV_UI_MAX_ROW_NAME_ 512u    /* bytes; after that no more words are begun */
+LnvResult lnv_uisem_words_in_(const LnvUi *ui, LnvNode top, LnvStrBuf *out);
+void lnv_uisem_notify_use_(LnvUi *ui, LnvNode node);    /* it can have the focus now, or hears of clicks, or no more */
 void lnv_uisem_notify_states_(LnvUi *ui, LnvSemanticId id, uint32_t changed);
 /* After the focus has moved: a hidden node (accessibleHidden) is there for a screen reader while it has it. */
 void lnv_uisem_focus_moved_(LnvUi *ui, LnvNode from, LnvNode to);

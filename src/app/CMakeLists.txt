@@ -6,9 +6,12 @@
 
 set(LNV_APP_SOURCES app.c app_ios.c app_menu_bridge.c drag_image.c window_material.c window_color.c)
 if(WIN32)
-    list(APPEND LNV_APP_SOURCES a11y_win32.cpp)
+    list(APPEND LNV_APP_SOURCES a11y_win32.cpp a11y_name.c)
 else()
     list(APPEND LNV_APP_SOURCES a11y_stub.c)
+    if(APPLE OR ANDROID)       # RFC-0059: the same for the three of them; the tests compile it everywhere
+        list(APPEND LNV_APP_SOURCES a11y_name.c a11y_tree.c)
+    endif()
 endif()
 list(TRANSFORM LNV_APP_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_APP_SOURCES ${LNV_APP_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)

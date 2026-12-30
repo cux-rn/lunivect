@@ -306,6 +306,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_AUTOCORRECT 237u /* Bool · TextArea, TextField */
 #define LNV_PROP_ENTER_KEY 238u /* Enum · TextField */
 #define LNV_PROP_KEYBOARD 239u /* Enum · TextField */
+#define LNV_PROP_ACCESSIBLE_HEADING 240u /* Int32 · Node */
 
 /* ==== Built-in enum property values ======================================================== */
 /* Properties backed by existing C enums (see trailing comment above) reuse those constants. */

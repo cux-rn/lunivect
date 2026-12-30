@@ -288,7 +288,8 @@
     "scale": 236,
     "autocorrect": 237,
     "enterKey": 238,
-    "keyboard": 239
+    "keyboard": 239,
+    "accessibleHeading": 240
   },
   "events": {
     "onChange": 256,

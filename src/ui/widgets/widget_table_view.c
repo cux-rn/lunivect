@@ -115,6 +115,7 @@ typedef struct LnvUiTableViewState_ {
     bool single_on_release; /* the primary row was pressed, one of several selected ones: they may be dragged now */
     LnvNode self_node;
     LnvUi *self_ui;
+    LnvStrBuf row_name;    /* what the row says that a screen reader has asked for last */
 } LnvUiTableViewState_;
 
 /* `from_y`: what is right below the header; negative while the rows begin further down. */
@@ -1018,6 +1019,7 @@ static LnvResult lnv_wtb_init_(const LnvWidgetSelf *self)
     st->hovered_row = -1;
     st->hovered_col = -1;
     lnv_hashmap_u64_init(&st->selected_keys, self->ui->alloc);
+    lnv_strbuf_init(&st->row_name, self->ui->alloc);
     return LNV_OK;
 }
 
@@ -1034,6 +1036,7 @@ static void lnv_wtb_fini_(const LnvWidgetSelf *self)
     lnv_wtb_clear_pool_(self->ui, st);
     lnv_wtb_free_columns_(self->ui, st);
     lnv_hashmap_u64_destroy(&st->selected_keys);
+    lnv_strbuf_destroy(&st->row_name);
 }
 
 static float lnv_wtb_total_col_width_(const LnvUiTableViewState_ *st)
@@ -2760,6 +2763,24 @@ static uint32_t lnv_wtb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_
     return count;
 }
 
+/* What is in the cells of the row, in the order of the columns. Without memory for all of it: as much as there is. */
+static const char *lnv_wtb_row_name_(const LnvWidgetSelf *self, uint32_t row)
+{
+    LnvUiTableViewState_ *st = (LnvUiTableViewState_ *)self->state;
+    uint32_t c, i;
+    lnv_strbuf_clear(&st->row_name);
+    for (c = 0u; c < st->col_count; ++c) {
+        if (st->columns[c].desc.hidden) continue;
+        for (i = 0u; i < st->pool_count; ++i) {
+            const LnvWtbCellSlot_ *slot = &st->pool[i];
+            if (!slot->in_use || !slot->bound_valid || slot->bound_row != row || slot->column_id != st->columns[c].desc.column_id) continue;
+            (void)lnv_uisem_words_in_(self->ui, slot->node, &st->row_name);
+            break;
+        }
+    }
+    return lnv_strbuf_cstr(&st->row_name);
+}
+
 static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
 {
     const LnvUiTableViewState_ *st = (const LnvUiTableViewState_ *)self->state;
@@ -2809,6 +2830,9 @@ static LnvResult lnv_wtb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
         if (row_idx >= st->row_count) return LNV_ERR_NOT_FOUND;
         key = lnv_wtb_row_key_(st->model, row_idx);
         io_info->base.role = LNV_ROLE_TABLE_ROW;
+        io_info->base.name = lnv_wtb_row_name_(self, row_idx);
+        n = lnv_ui_get_node_(self->ui, self->node);         /* a cell has been asked, and may have made nodes */
+        if (n == NULL) return LNV_ERR_STALE_HANDLE;
         io_info->set_size = st->row_count;
         io_info->pos_in_set = row_idx + 1u;
         io_info->base.states = LNV_SEM_STATE_FOCUSABLE;

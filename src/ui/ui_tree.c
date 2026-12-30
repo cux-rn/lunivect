@@ -2136,6 +2136,10 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "{0} of {1}",          /* LNV_UI_STR_TAB_POSITION */
     "The arrow keys turn it", /* LNV_UI_STR_VIEW_TURNS */
     "The arrow keys move it", /* LNV_UI_STR_VIEW_MOVES */
+    "Move up",             /* LNV_UI_STR_MOVE_UP */
+    "Move down",           /* LNV_UI_STR_MOVE_DOWN */
+    "Expand",              /* LNV_UI_STR_EXPAND */
+    "Collapse",            /* LNV_UI_STR_COLLAPSE */
 };
 
 typedef char lnv_builtin_str_count_check_[
