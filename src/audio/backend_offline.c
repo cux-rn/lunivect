@@ -240,7 +240,13 @@ static LnvResult lnv_offline_output_open_(LnvAudioOutput *output, const char *de
 
 static void lnv_offline_output_stop_(LnvAudioOutput *output)
 {
-    (void)output;
+    output->offline_stops += 1u;
+}
+
+static LnvResult lnv_offline_output_start_(LnvAudioOutput *output)
+{
+    if (output->offline_sim_start == LNV_OK) output->offline_starts += 1u;
+    return output->offline_sim_start;
 }
 
 static void lnv_offline_output_close_(LnvAudioOutput *output)
@@ -282,7 +288,8 @@ static const LnvAudioBackendVtbl_ g_lnv_audio_offline_vtbl_ = {
     lnv_offline_output_close_,
     lnv_offline_output_reopen_,
     lnv_offline_set_hw_volume_,
-    lnv_offline_query_latency_ns_
+    lnv_offline_query_latency_ns_,
+    lnv_offline_output_start_
 };
 
 const LnvAudioBackendVtbl_ *lnv_audio_backend_offline_(void)

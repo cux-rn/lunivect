@@ -490,24 +490,10 @@ static uint32_t lnv_rt_pull_stream_f32_(LnvAudioStreamRt_ *s, float *dst_f32, ui
     return take;
 }
 
-static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
-                                         uint64_t device_frame_start,
-                                         int64_t start_content_ns,
-                                         float effective_rate,
-                                         uint32_t gen)
+/* Single-writer seqlock with release fence + relaxed atomic payload fields: the RT thread, and the owner only while there is none. */
+static void lnv_rt_publish_stream_state_(LnvAudioStreamRt_ *s, float effective_rate, uint32_t gen)
 {
-    uint64_t hseq = lnv_atomic_load_u64(&s->hist_write_seq, LNV_ORDER_RELAXED);
-    LnvAudioClockEntry_ *e = &s->hist[hseq & (uint64_t)LNV_AUDIO_CLOCK_HIST_MASK];
-    uint64_t sseq;
-
-    lnv_atomic_store_u64(&e->device_frame_start, device_frame_start, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u64(&e->source_content_ns, (uint64_t)start_content_ns, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u32(&e->playback_rate_bits, lnv_audio_f32_to_u32_(effective_rate), LNV_ORDER_RELAXED);
-    lnv_atomic_store_u32(&e->generation, gen, LNV_ORDER_RELAXED);
-    lnv_atomic_store_u64(&s->hist_write_seq, hseq + 1u, LNV_ORDER_RELEASE);
-
-    /* Single-writer (RT ONLY!) seqlock with release fence + relaxed atomic payload fields. */
-    sseq = lnv_atomic_load_u64(&s->snap_seq, LNV_ORDER_RELAXED);
+    const uint64_t sseq = lnv_atomic_load_u64(&s->snap_seq, LNV_ORDER_RELAXED);
     lnv_atomic_store_u64(&s->snap_seq, sseq + 1u, LNV_ORDER_RELAXED);
     lnv_atomic_thread_fence(LNV_ORDER_RELEASE);
     lnv_atomic_store_u32(&s->snap_state, (uint32_t)s->rt_state, LNV_ORDER_RELAXED);
@@ -517,6 +503,23 @@ static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
     lnv_atomic_store_u32(&s->snap_generation, gen, LNV_ORDER_RELAXED);
     lnv_atomic_store_u32(&s->snap_playback_rate_bits, lnv_audio_f32_to_u32_(effective_rate), LNV_ORDER_RELAXED);
     lnv_atomic_store_u64(&s->snap_seq, sseq + 2u, LNV_ORDER_RELEASE);
+}
+
+static void lnv_rt_publish_stream_clock_(LnvAudioStreamRt_ *s,
+                                         uint64_t device_frame_start,
+                                         int64_t start_content_ns,
+                                         float effective_rate,
+                                         uint32_t gen)
+{
+    uint64_t hseq = lnv_atomic_load_u64(&s->hist_write_seq, LNV_ORDER_RELAXED);
+    LnvAudioClockEntry_ *e = &s->hist[hseq & (uint64_t)LNV_AUDIO_CLOCK_HIST_MASK];
+
+    lnv_atomic_store_u64(&e->device_frame_start, device_frame_start, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&e->source_content_ns, (uint64_t)start_content_ns, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&e->playback_rate_bits, lnv_audio_f32_to_u32_(effective_rate), LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&e->generation, gen, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&s->hist_write_seq, hseq + 1u, LNV_ORDER_RELEASE);
+    lnv_rt_publish_stream_state_(s, effective_rate, gen);
 }
 
 static void lnv_rt_end_stream_(LnvAudioOutput *output, LnvAudioStreamRt_ *s)
@@ -1420,6 +1423,24 @@ static void lnv_rt_render_mixed_chunk_(LnvAudioOutput *output,
         lnv_f32_to_pcm_(dev.format, output->bus_scratch[0], dst_bytes, dev_samples);
     } else {
         memset(dst_bytes, 0, (size_t)chunk_frames * (size_t)lnv_audio_format_bytes_(dev.format) * (size_t)dev_ch);
+    }
+}
+
+bool lnv_audio_command_(LnvAudioOutput *output, const LnvAudioCmd_ *cmd)
+{
+    if (!lnv_spsc_ring_push(&output->cmd_ring, cmd)) return false;
+    if (output->asleep) lnv_audio_do_commands_(output);
+    return true;
+}
+
+void lnv_audio_do_commands_(LnvAudioOutput *output)
+{
+    const LnvAudioGraphSnapshot_ *snap = (const LnvAudioGraphSnapshot_ *)lnv_atomic_load_ptr(&output->active_graph, LNV_ORDER_ACQUIRE);
+    uint32_t i;
+    if (snap == NULL) return;                  /* a new one is on its way; they wait for it */
+    lnv_rt_drain_commands_(output, snap, lnv_spsc_ring_count(&output->cmd_ring));
+    for (i = 0u; i < snap->stream_count; i++) {
+        if (snap->streams[i] != NULL) lnv_rt_publish_stream_state_(snap->streams[i], 0.0f, snap->streams[i]->rt_generation);
     }
 }
 

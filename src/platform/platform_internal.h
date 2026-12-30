@@ -221,6 +221,8 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*file_open)(LnvPlatform *p, const char *uri, uint32_t flags, LnvFilePart_ *out);
     LnvResult (*file_name)(LnvPlatform *p, const char *uri, LnvStrBuf *out);
     LnvResult (*file_token)(LnvPlatform *p, const char *uri, uint32_t flags, LnvStrBuf *out);
+    /* Optional addition (RFC-0025 §8.5.2). NULL: the system does not ask, and it is LNV_OK. */
+    LnvResult (*set_audio_session)(LnvPlatform *p, LnvAudioSessionCategory category);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {

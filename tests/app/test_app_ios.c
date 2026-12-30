@@ -7,6 +7,7 @@
 
 #include "app_internal.h"
 #include "app_ios.h"
+#include "../platform/mobile_system.h"
 #include "../platform/mobile_window.h"
 #include "../gpu/test_backend.h"
 
@@ -27,6 +28,9 @@ typedef struct AiFx_ {
     uint32_t backgrounds;                /* WILL_ENTER_BACKGROUND that the application has seen */
     uint32_t stops;
     LnvApp *stopped;
+    uint32_t ticks;                      /* calls of the timer */
+    char said[16];                       /* p: pause, g: go on */
+    bool takes_audio;                    /* the application handles the events itself */
     LnvResult made;                      /* what the init function returns */
     bool no_app;
 } AiFx_;
@@ -104,7 +108,22 @@ static bool ai_event_(void *user, LnvApp *app, const LnvEvent *ev)
 {
     LNV_UNUSED(app);
     if (ev->type == LNV_EVENT_WILL_ENTER_BACKGROUND) ((AiFx_ *)user)->backgrounds++;
+    if (ev->type == LNV_EVENT_AUDIO_INTERRUPTION || ev->type == LNV_EVENT_AUDIO_ROUTE_CHANGED) return ((AiFx_ *)user)->takes_audio;
     return false;
+}
+
+static void ai_tick_(LnvApp *app, int64_t now_ns, void *user)
+{
+    AiFx_ *f = (AiFx_ *)user;
+    LNV_CHECK(now_ns > 0);
+    if (++f->ticks == 3u) LNV_CHECK_OK(lnv_app_set_timer(app, 0, NULL, NULL));        /* enough */
+}
+
+static void ai_suspend_(void *user, bool suspend)
+{
+    AiFx_ *f = (AiFx_ *)user;
+    const size_t n = strlen(f->said);
+    if (n + 1u < sizeof(f->said)) f->said[n] = suspend ? 'p' : 'g';
 }
 
 static LnvResult ai_make_(void *user, LnvApp **out_app)
@@ -301,9 +320,90 @@ static void test_app_ios_ends(void)
     ai_close_();
 }
 
+/* The timer goes on in the background, where there are no frames, and does not ask for one. */
+static void test_app_ios_timer(void)
+{
+    LnvAppIos_ m;
+    int64_t next = 0;
+    float limit = 0.0f;
+    uint32_t i, frames;
+    LNV_REQUIRE(ai_open_());
+    m = ai_main_(ai_stop_);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    LNV_CHECK_EQ_INT(lnv_app_set_timer(NULL, LNV_NS_PER_SEC, ai_tick_, &ai_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_app_set_timer(m.app, 1000, ai_tick_, &ai_), LNV_ERR_INVALID_ARGUMENT);
+    for (i = 0u; i < 5u; ++i) LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK(next == INT64_MAX);
+    LNV_CHECK_OK(lnv_app_set_timer(m.app, 30 * LNV_NS_PER_MS, ai_tick_, &ai_));
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK(next < lnv_time_now_ns() + 40 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(ai_.ticks, 0u);
+    lnv_mobile_background_(ai_.platform, &ai_.shell, lnv_time_now_ns());
+    frames = ai_.frames;
+    lnv_sleep_ns(100 * LNV_NS_PER_MS);             /* three are due: one comes */
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK_EQ_U64(ai_.ticks, 1u);
+    LNV_CHECK(next != INT64_MAX && next > lnv_time_now_ns() - 5 * LNV_NS_PER_MS);
+    lnv_sleep_ns(40 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK_EQ_U64(ai_.ticks, 2u);
+    LNV_CHECK_EQ_U64(ai_.frames, frames);
+    lnv_sleep_ns(40 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK(next == INT64_MAX);                  /* ended from inside */
+    lnv_sleep_ns(40 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_app_ios_turn_(&m, &next, &limit));
+    LNV_CHECK_EQ_U64(ai_.ticks, 3u);
+    lnv_window_destroy(ai_.w);
+    lnv_app_ios_stop_(&m);
+    ai_close_();
+}
+
+static const char *ai_said_(LnvAppIos_ *m, const LnvMobileAudio_ *what, uint32_t count)
+{
+    int64_t next = 0;
+    float limit = 0.0f;
+    uint32_t i;
+    memset(ai_.said, 0, sizeof(ai_.said));
+    for (i = 0u; i < count; ++i) lnv_mobile_audio_(ai_.platform, what[i], lnv_time_now_ns());
+    LNV_CHECK(lnv_app_ios_turn_(m, &next, &limit));
+    return ai_.said;
+}
+
+/* A call: pause, and go on if the system says so. Headphones: pause, and that is all. */
+static void test_app_ios_audio(void)
+{
+    static const LnvMobileAudio_ call[] = {LNV_MOBILE_AUDIO_TAKEN_, LNV_MOBILE_AUDIO_GO_ON_, LNV_MOBILE_AUDIO_GO_ON_};
+    static const LnvMobileAudio_ player[] = {LNV_MOBILE_AUDIO_TAKEN_, LNV_MOBILE_AUDIO_GIVEN_, LNV_MOBILE_AUDIO_GO_ON_};
+    static const LnvMobileAudio_ route[] = {LNV_MOBILE_AUDIO_REROUTED_, LNV_MOBILE_AUDIO_PLUGGED_, LNV_MOBILE_AUDIO_UNPLUGGED_, LNV_MOBILE_AUDIO_GO_ON_};
+    static const LnvMobileAudio_ both[] = {LNV_MOBILE_AUDIO_TAKEN_, LNV_MOBILE_AUDIO_UNPLUGGED_, LNV_MOBILE_AUDIO_GO_ON_};
+    LnvAppIos_ m;
+    LNV_REQUIRE(ai_open_());
+    m = ai_main_(ai_stop_);
+    LNV_REQUIRE(lnv_app_ios_start_(&m));
+    LNV_CHECK(strcmp(ai_said_(&m, call, 3u), "") == 0);  /* nobody asked */
+    LNV_CHECK_EQ_INT(lnv_app_set_audio_suspend_hook(NULL, ai_suspend_, &ai_), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_app_set_audio_suspend_hook(m.app, ai_suspend_, &ai_));
+    LNV_CHECK(strcmp(ai_said_(&m, call, 3u), "pg") == 0);
+    LNV_CHECK(strcmp(ai_said_(&m, player, 3u), "p") == 0);
+    LNV_CHECK(strcmp(ai_said_(&m, route, 4u), "p") == 0);
+    LNV_CHECK(strcmp(ai_said_(&m, both, 3u), "pp") == 0);
+    ai_.takes_audio = true;
+    LNV_CHECK(strcmp(ai_said_(&m, call, 3u), "") == 0);
+    ai_.takes_audio = false;
+    LNV_CHECK_OK(lnv_app_set_audio_suspend_hook(m.app, NULL, NULL));
+    LNV_CHECK(strcmp(ai_said_(&m, call, 3u), "") == 0);
+    lnv_window_destroy(ai_.w);
+    lnv_app_ios_stop_(&m);
+
+    ai_close_();
+}
+
 LNV_TEST_SUITE(app_ios) = {
     {"app.ios.args", test_app_ios_args},
     {"app.ios.turns", test_app_ios_turns},
     {"app.ios.ends", test_app_ios_ends},
+    {"app.ios.timer", test_app_ios_timer},
+    {"app.ios.audio", test_app_ios_audio},
 };
 LNV_TEST_SUITE_COUNT(app_ios);

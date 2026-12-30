@@ -3786,6 +3786,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     NULL,   /* file_open: the dialogs give paths */
     NULL,   /* file_name */
     NULL,   /* file_token */
+    NULL,   /* set_audio_session */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

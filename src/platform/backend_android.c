@@ -2205,6 +2205,12 @@ static LnvResult lnv_and_set_keep_awake(LnvPlatform *p, LnvKeepAwake kind)
                               "lnv_platform_set_keep_awake: FLAG_KEEP_SCREEN_ON / WakeLock not yet implemented on Android (KI-1098)");
 }
 
+static LnvResult lnv_and_set_audio_session(LnvPlatform *p, LnvAudioSessionCategory category)
+{
+    LNV_UNUSED(category);
+    return lnv_platform_fail_(p, LNV_ERR_NOT_IMPLEMENTED, "lnv_platform_set_audio_session: audio focus is not implemented on Android yet");
+}
+
 static const LnvPlatformBackendIface k_lnv_android_be_ = {
     "android",
     lnv_and_destroy,
@@ -2270,7 +2276,8 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL,                        /* window_request_headroom */
     NULL,                        /* file_open: content: URIs later */
     NULL,                        /* file_name */
-    NULL                         /* file_token */
+    NULL,                        /* file_token */
+    lnv_and_set_audio_session
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

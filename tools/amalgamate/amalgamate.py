@@ -184,6 +184,20 @@ EXTRA_BACKENDS = [
     },
     {
         "module": "platform",
+        "out": "backends/lunivect_platform_ios_audio.m",
+        "source": "src/platform/ios_audio.m",
+        "guard": "defined(LNV_PLATFORM_HAS_IOS)",
+        "desc": "iOS audio session: its kind, calls and headphones (Objective-C, -fno-objc-arc); compile alongside backends/lunivect_platform_ios.m and link AVFoundation",
+    },
+    {
+        "module": "audio",
+        "out": "backends/lunivect_audio_session_ios.m",
+        "source": "src/audio/session_ios.m",
+        "guard": "defined(__APPLE__)",
+        "desc": "iOS audio session as the sound output sees it (Objective-C, -fno-objc-arc); compile alongside lunivect.c on iOS and link AVFoundation",
+    },
+    {
+        "module": "platform",
         "out": "backends/lunivect_platform_clip_types_apple.m",
         "source": "src/platform/clip_types_apple.m",
         "guard": "defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))",

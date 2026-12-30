@@ -591,6 +591,7 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* file_open */
     NULL,   /* file_name */
     NULL,   /* file_token */
+    NULL,   /* set_audio_session */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

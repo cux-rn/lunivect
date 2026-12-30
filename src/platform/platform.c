@@ -1189,7 +1189,8 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
                                   "%s: APP_MENU_ACTIVATED must have window_id == 0", fn);
     }
-    if ((event->type == LNV_EVENT_MEDIA_CONTROL || event->type == LNV_EVENT_HOTKEY || event->type == LNV_EVENT_HOTKEYS_CHANGED) && event->window_id != 0u) {
+    if ((event->type == LNV_EVENT_MEDIA_CONTROL || event->type == LNV_EVENT_HOTKEY || event->type == LNV_EVENT_HOTKEYS_CHANGED ||
+         event->type == LNV_EVENT_AUDIO_INTERRUPTION || event->type == LNV_EVENT_AUDIO_ROUTE_CHANGED) && event->window_id != 0u) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: %s must have window_id == 0", fn, lnv_event_type_name(event->type));
     }
     if (event->type == LNV_EVENT_OPEN_FILES) {
@@ -1921,6 +1922,19 @@ LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind)
         platform->keep_awake = kind;
     }
     return r;
+}
+
+LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category)
+{
+    static const char fn[] = "lnv_platform_set_audio_session";
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (category > LNV_AUDIO_SESSION_RECORD) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown category %u", fn, (unsigned)category);
+    }
+    return platform->be->set_audio_session != NULL ? platform->be->set_audio_session(platform, category) : LNV_OK;
 }
 
 LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor)

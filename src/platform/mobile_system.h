@@ -45,6 +45,17 @@ bool lnv_mobile_ending_(const char **rest, LnvStr *out);
 /* What a file to save is called at first: the last part of `location` (may be NULL), with the first ending of the filters if it has none. */
 LnvResult lnv_mobile_save_name_(const char *location, const LnvFileDialogFilter *filters, uint32_t count, LnvStrBuf *out);
 
+/* What the system says about the sound, as an event. */
+typedef enum LnvMobileAudio_ {
+    LNV_MOBILE_AUDIO_TAKEN_ = 0,
+    LNV_MOBILE_AUDIO_GIVEN_,           /* back, and nobody says to go on */
+    LNV_MOBILE_AUDIO_GO_ON_,           /* back, and it does say so */
+    LNV_MOBILE_AUDIO_UNPLUGGED_,
+    LNV_MOBILE_AUDIO_PLUGGED_,
+    LNV_MOBILE_AUDIO_REROUTED_
+} LnvMobileAudio_;
+void lnv_mobile_audio_(LnvPlatform *p, LnvMobileAudio_ what, int64_t ns);
+
 /* Is white better to read on this than black? */
 bool lnv_mobile_dark_(LnvColor8 color);
 

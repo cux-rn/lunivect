@@ -140,3 +140,20 @@ bool lnv_mobile_dark_(LnvColor8 color)
     const uint32_t luma = 2126u * color.r + 7152u * color.g + 722u * color.b;      /* of 10000 * 255 */
     return luma < 10000u * 128u;
 }
+
+void lnv_mobile_audio_(LnvPlatform *p, LnvMobileAudio_ what, int64_t ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.timestamp_ns = ns;
+    if (what <= LNV_MOBILE_AUDIO_GO_ON_) {
+        ev.type = LNV_EVENT_AUDIO_INTERRUPTION;
+        ev.u.audio_interruption.phase = what == LNV_MOBILE_AUDIO_TAKEN_ ? LNV_AUDIO_INTERRUPTION_BEGAN : LNV_AUDIO_INTERRUPTION_ENDED;
+        ev.u.audio_interruption.should_resume = what == LNV_MOBILE_AUDIO_GO_ON_;
+    } else {
+        ev.type = LNV_EVENT_AUDIO_ROUTE_CHANGED;
+        ev.u.audio_route.reason = what == LNV_MOBILE_AUDIO_UNPLUGGED_ ? LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE
+                                : what == LNV_MOBILE_AUDIO_PLUGGED_   ? LNV_AUDIO_ROUTE_NEW_DEVICE_AVAILABLE : LNV_AUDIO_ROUTE_OTHER;
+    }
+    (void)lnv_platform_queue_event_(p, &ev, NULL, 0u);
+}

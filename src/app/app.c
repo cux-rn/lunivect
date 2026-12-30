@@ -207,6 +207,12 @@ struct LnvApp {
     /* lnv_app_apply_date_style_ once lnv_app_set_date_language has been called, for the same reason (RFC-0041 §5). */
     LnvResult (*apply_date_style)(LnvApp *app, const char *language, LnvWindow *only);
     char *date_language;          /* NULL: the regional settings of the user */
+    LnvAppTimerFn timer_fn;       /* lnv_app_set_timer */
+    void *timer_user;
+    int64_t timer_every_ns, timer_next_ns;
+    LnvAppAudioSuspendFn audio_fn; /* lnv_app_set_audio_suspend_hook */
+    void *audio_user;
+    bool audio_held;              /* fn(user, true) was for an interruption that has not ended */
 };
 
 static LnvResult lnv_app_enter_(const LnvApp *app, const char *fn)
@@ -1905,6 +1911,29 @@ static void lnv_app_route_app_menu_(LnvApp *app, const LnvEvent *ev)
     }
 }
 
+static void lnv_app_audio_event_(LnvApp *app, const LnvEvent *ev)
+{
+    const bool lost = ev->type == LNV_EVENT_AUDIO_ROUTE_CHANGED;
+    bool suspend, go_on;
+    if (lost && ev->u.audio_route.reason != LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE) return;
+    suspend = lost || ev->u.audio_interruption.phase == LNV_AUDIO_INTERRUPTION_BEGAN;
+    go_on = !suspend && app->audio_held && ev->u.audio_interruption.should_resume;
+    app->audio_held = suspend && !lost;            /* without the headphones, the end of a call does not begin it again */
+    if (app->audio_fn == NULL || (app->prefs_flags & LNV_APP_PREFS_NO_AUTO_AUDIO_INTERRUPT) != 0u) return;
+    if (!suspend && !go_on) return;
+    app->depth++;
+    app->audio_fn(app->audio_user, suspend);
+    app->depth--;
+}
+
+static void lnv_app_timer_(LnvApp *app, int64_t now_ns)
+{
+    if (app->timer_fn == NULL || now_ns < app->timer_next_ns) return;
+    app->timer_next_ns += app->timer_every_ns;
+    if (app->timer_next_ns <= now_ns) app->timer_next_ns = now_ns + app->timer_every_ns;
+    app->timer_fn(app, now_ns, app->timer_user);
+}
+
 static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
 {
     LnvWindow *w = lnv_app_find_(app, ev->window_id);
@@ -2142,6 +2171,10 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
     }
     if (ev->type == LNV_EVENT_APP_MENU_ACTIVATED) {
         lnv_app_route_app_menu_(app, ev);
+        return;
+    }
+    if (ev->type == LNV_EVENT_AUDIO_INTERRUPTION || ev->type == LNV_EVENT_AUDIO_ROUTE_CHANGED) {
+        lnv_app_audio_event_(app, ev);
         return;
     }
     /* Forward unhandled events to window UI (floating aux windows route to owner->ui + viewport_id;
@@ -2765,6 +2798,7 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
     const LnvWindow *w;
     int64_t timeout = -1;
     int64_t ui_dl = lnv_app_earliest_ui_deadline_(app, now_ns);
+    if (app->timer_fn != NULL && app->timer_next_ns < ui_dl) ui_dl = app->timer_next_ns;
     if (ui_dl < INT64_MAX) {
         timeout = ui_dl - now_ns;
         if (timeout < 0) timeout = 0;
@@ -2789,7 +2823,7 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
             }
         }
     }
-    if (app->lost) {
+    if (app->lost && !app->backgrounded) {
         int64_t rec_t = app->next_recovery_ns - now_ns;
         if (rec_t < 0) rec_t = 0;
         if (timeout < 0 || rec_t < timeout) timeout = rec_t;
@@ -2816,7 +2850,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     }
     lnv_app_reap_(app);
     app->depth++;
-    if (app->lost) lnv_app_recover_(app);
+    if (app->lost && !app->backgrounded) lnv_app_recover_(app);   /* iOS ends a program that uses the GPU there */
     /* 1. wait for room in the swapchains that will render (outside GPU frames), or sleep */
     t_wait_end = lnv_time_now_ns();
     for (w = app->windows; w != NULL; w = w->next) {
@@ -2867,6 +2901,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     /* 2. sample input */
     live = app->counters.live_resize_frames;
     lnv_app_drain_events_(app);
+    lnv_app_timer_(app, lnv_time_now_ns());
     t_input = lnv_time_now_ns();
     if (!app->lost && app->fatal == LNV_OK) {
         for (w = app->windows; w != NULL; w = w->next) {
@@ -3024,6 +3059,31 @@ void lnv_app_quit(LnvApp *app)
 void lnv_app_wake(LnvApp *app)
 {
     if (app != NULL) lnv_platform_wake(app->platform);
+}
+
+LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, void *user)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(app != NULL && (fn == NULL || interval_ns >= LNV_NS_PER_MS));
+    r = lnv_app_enter_(app, "lnv_app_set_timer");
+    if (r != LNV_OK) return r;
+    app->timer_fn = fn;
+    app->timer_user = user;
+    app->timer_every_ns = interval_ns;
+    app->timer_next_ns = fn != NULL ? lnv_time_now_ns() + interval_ns : 0;
+    return LNV_OK;
+}
+
+LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user)
+{
+    LnvResult r;
+    LNV_VERIFY_ARG(app != NULL);
+    r = lnv_app_enter_(app, "lnv_app_set_audio_suspend_hook");
+    if (r != LNV_OK) return r;
+    app->audio_fn = fn;
+    app->audio_user = user;
+    app->audio_held = false;                       /* what was paused was paused for another */
+    return LNV_OK;
 }
 
 /* ==== Creation =================================================================================== */

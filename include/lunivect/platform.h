@@ -2127,6 +2127,23 @@ typedef uint32_t LnvKeepAwake;
  */
 LNV_API LnvResult lnv_platform_set_keep_awake(LnvPlatform *platform, LnvKeepAwake kind);
 
+/** What the sound of a program is to the system of a phone (RFC-0025 §8.5.2). @stability experimental */
+typedef uint32_t LnvAudioSessionCategory;
+#define LNV_AUDIO_SESSION_PLAYBACK 0u /* music, films: heard although the phone is switched to silent, and the others are silent meanwhile */
+#define LNV_AUDIO_SESSION_AMBIENT  1u /* games, sounds of an interface: silent with the phone, and over the music of others */
+#define LNV_AUDIO_SESSION_RECORD   2u /* plays and records: calls, voice notes */
+
+/**
+ * Say what the sound of the program is, once, before the first sound. iOS: without it the sound is silent with the phone, and silences
+ * others. The sound also goes on in the background if it is PLAYBACK or RECORD and Info.plist has `audio` in UIBackgroundModes. Desktops
+ * have nothing like it: LNV_OK, and nothing happens.
+ * @thread owner thread
+ * @ownership Borrows `platform`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO (the system refuses), LNV_ERR_NOT_IMPLEMENTED (Android), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_PLATFORM_H */

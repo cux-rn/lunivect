@@ -88,6 +88,7 @@ typedef uint32_t LnvAppPrefsFlags;
 #define LNV_APP_PREFS_FOLLOW_SYSTEM_ACCENT   0x4u
 #define LNV_APP_PREFS_FOLLOW_SYSTEM_RTL      0x8u
 #define LNV_APP_PREFS_NO_AUTO_FONT_SCALE     0x10u     /* Android and iOS: text stays as large as the application has it */
+#define LNV_APP_PREFS_NO_AUTO_AUDIO_INTERRUPT 0x20u    /* the function of lnv_app_set_audio_suspend_hook is not called */
 
 typedef struct LnvAppDesc {
     uint32_t size;                      /* = sizeof(LnvAppDesc) */
@@ -169,6 +170,37 @@ LNV_API LnvResult lnv_app_poll(LnvApp *app, bool *out_quit);
 LNV_API void lnv_app_quit(LnvApp *app);
 /** Wake a sleeping lnv_app_run (e.g. after work on another thread changed what to draw). @thread any-thread @ownership Borrows `app`. @return None. */
 LNV_API void lnv_app_wake(LnvApp *app);
+
+/** Called by the app on its thread; `now_ns` is lnv_time_now_ns. @stability experimental */
+typedef void (*LnvAppTimerFn)(LnvApp *app, int64_t now_ns, void *user);
+
+/**
+ * Call `fn` about every `interval_ns`, whatever becomes of the windows: also while they are minimized or covered, and in the background of
+ * a phone for as long as the system lets the program run (RFC-0025 §8.5.2). It is for what has to go on without a picture: to look after
+ * a player, to begin the next song. Not for animation, and no frame is drawn because of it. Calls that come too late are not made up for.
+ * The app has one timer: another call replaces it, `fn` NULL ends it. Inside `fn` everything is allowed that is in LnvAppCallbacks::event.
+ * @param interval_ns at least 1 ms, and 200 ms to 1 s for a player: each call wakes the processor
+ * @thread app thread
+ * @ownership Borrows `user` until the timer is replaced or ended, or the app is destroyed.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, void *user);
+
+/** Pause what plays (`suspend`), or let go on what was paused for that. @stability experimental */
+typedef void (*LnvAppAudioSuspendFn)(void *user, bool suspend);
+
+/**
+ * Hear that the system takes the sound (RFC-0025 §8.5.2). An LnvAudioOutput stops and goes on by itself; this is for the player and its
+ * buttons, which should show it. `fn(user, true)`: a call or an alarm begins, or the headphones are gone. `fn(user, false)`: it is over,
+ * the system says to go on, and fn(user, true) came before; never after headphones. LnvAppCallbacks::event comes first: if it returns true
+ * for LNV_EVENT_AUDIO_INTERRUPTION or LNV_EVENT_AUDIO_ROUTE_CHANGED, `fn` is not called. Desktops and Android send neither.
+ * @thread app thread
+ * @ownership Borrows `user` until `fn` is replaced (NULL: none) or the app is destroyed.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user);
 
 /** Return the owning context of `app`. @thread app thread @ownership Borrowed from `app`. @return Non-NULL context pointer (or NULL if `app == NULL`). */
 LNV_API LnvContext *lnv_app_context(const LnvApp *app);

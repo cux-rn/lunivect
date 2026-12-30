@@ -144,6 +144,7 @@ static void lnv_audio_reclaim_epochs_(LnvAudioOutput *output, bool force_all)
 {
     uint64_t done = lnv_atomic_load_u64(&output->completed_epoch, LNV_ORDER_ACQUIRE);
     uint64_t cb_done = lnv_atomic_load_u64(&output->rt_callback_seq, LNV_ORDER_ACQUIRE);
+    if (output->asleep) done = cb_done = UINT64_MAX - 1u;     /* no RT thread holds anything */
 
     /* 1. Reclaim retired snapshots (pooled ones simply return to snapshot_pool). */
     {
@@ -587,7 +588,7 @@ static void lnv_audio_refresh_chain_dsp_metrics_(LnvAudioOutput *output)
 
 /* ==== Clock Snapshot Sync (Owner Thread, Single-Writer Seqlock Reader) ======================= */
 
-static void lnv_audio_sync_clock_map_(LnvAudioOutput *output)
+void lnv_audio_sync_clock_map_(LnvAudioOutput *output)
 {
     uint64_t s1 = 0u, s2 = 0u;
     int64_t h_ns = 0;
@@ -848,6 +849,8 @@ LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc
 
     r = engine->backend->output_open(out, out->has_device_id ? out->device_id_copy : NULL, d.spec);
     if (r != LNV_OK) goto fail;
+    out->asleep = engine->sleeps;            /* to open it is not to play: the sound stays with whoever has it */
+    out->session_seen = lnv_atomic_load_u32(&engine->session, LNV_ORDER_ACQUIRE);
 
     lnv_clock_map_init(&out->clock_map, (double)out->chain_info.device_spec.sample_rate / 1e9);
     lnv_audio_rebuild_chain_summary_(out);
@@ -1071,7 +1074,7 @@ static void lnv_audio_pause_all_streams_on_disconnect_(LnvAudioOutput *output)
             memset(&cmd, 0, sizeof(cmd));
             cmd.kind = LNV_AUDIO_CMD_PAUSE;
             cmd.target_id = rt->handle_id;
-            (void)lnv_spsc_ring_push(&output->cmd_ring, &cmd);
+            (void)lnv_audio_command_(output, &cmd);
             /* Owner-only disconnect pause flag: NEVER write RT-owned snap_seq from owner thread! */
             rt->owner_disconnected_paused = true;
         }
@@ -1079,12 +1082,20 @@ static void lnv_audio_pause_all_streams_on_disconnect_(LnvAudioOutput *output)
 }
 
 /* Dispatch one event to on_event. Returns false if the callback closed the output (poll must stop). */
-static bool lnv_audio_dispatch_event_(LnvAudioOutput *output, const LnvAudioEvent *ev)
+bool lnv_audio_dispatch_event_(LnvAudioOutput *output, const LnvAudioEvent *ev)
 {
     if (output->desc.on_event != NULL) {
         output->desc.on_event(output, ev, output->desc.user);
     }
     return !output->close_deferred;
+}
+
+/* The device begins anew: what it plays next has nothing to do with the time before. */
+void lnv_audio_clock_again_(LnvAudioOutput *output)
+{
+    output->clock_generation_offset++;
+    lnv_clock_map_init(&output->clock_map, (double)output->chain_info.device_spec.sample_rate / 1e9);
+    output->clock_map_seeded = false;
 }
 
 /* After a successful backend reopen: rebuild resamplers, publish a new graph, reset the clock map. */
@@ -1093,11 +1104,23 @@ static LnvResult lnv_audio_after_reopen_(LnvAudioOutput *output)
     LnvResult rr = lnv_audio_reconfigure_stream_resamplers_(output);
     output->resampler_reconfig_pending = (rr != LNV_OK);
     (void)lnv_audio_swap_graph_(output, true); /* on OOM graph_swap_pending makes the next poll retry */
-    output->clock_generation_offset++;
-    lnv_clock_map_init(&output->clock_map, (double)output->chain_info.device_spec.sample_rate / 1e9);
-    output->clock_map_seeded = false;
+    lnv_audio_clock_again_(output);
     lnv_audio_rebuild_chain_summary_(output);
     return rr;
+}
+
+LnvResult lnv_audio_open_again_(LnvAudioOutput *output)
+{
+    LnvResult r;
+    lnv_atomic_store_ptr(&output->active_graph, NULL, LNV_ORDER_RELEASE);
+    r = output->engine->backend->output_reopen(output, output->has_device_id ? output->device_id_copy : NULL, lnv_audio_reopen_spec_(output));
+    if (r == LNV_OK) {
+        output->asleep = false;                         /* the RT thread runs already: from here on it holds what it reads */
+        (void)lnv_audio_after_reopen_(output);          /* what it had no memory for the next poll does */
+    } else if (!output->resampler_reconfig_pending) {
+        lnv_atomic_store_ptr(&output->active_graph, output->owner_graph, LNV_ORDER_RELEASE);
+    }
+    return r;
 }
 
 static LnvResult lnv_audio_output_poll_body_(LnvAudioOutput *output)
@@ -1133,6 +1156,8 @@ static LnvResult lnv_audio_output_poll_body_(LnvAudioOutput *output)
         }
         lnv_audio_reclaim_epochs_(output, false);
     }
+
+    if (output->engine->sleeps && !lnv_audio_session_follow_(output)) return result;
 
     /* 3. Handle backend disconnect notification. */
     disc = lnv_atomic_exchange_u32(&output->backend_disconnect_flag, 0u, LNV_ORDER_ACQ_REL);
@@ -1559,7 +1584,7 @@ static LnvResult lnv_audio_post_stream_cmd_(LnvAudioOutput *output, LnvAudioStre
     /* STOP drops what is in the ring now, not what is written after it, which may be the start of a new track. */
     cmd.u64_arg = lnv_atomic_load_u64(&rt->write_pos, LNV_ORDER_ACQUIRE);
     if (kind == LNV_AUDIO_CMD_PLAY) cmd.u32_arg = lnv_audio_stream_waits_(rt) ? 1u : 0u;
-    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
+    if (!lnv_audio_command_(output, &cmd)) return LNV_ERR_BUSY;
     if (kind == LNV_AUDIO_CMD_STOP) {
         rt->owner_resets++;
         rt->owner_count_base = cmd.u64_arg;
@@ -1575,14 +1600,21 @@ LnvResult lnv_audio_stream_play(LnvAudioOutput *output, LnvAudioStream stream)
     LnvResult r = lnv_audio_post_stream_cmd_(output, stream, LNV_AUDIO_CMD_PLAY, 0.0f, 0u);
     if (r == LNV_OK) {
         rt = lnv_audio_lookup_stream_owner_(output, stream);
-        if (rt != NULL) rt->owner_disconnected_paused = false;
+        if (rt != NULL) {
+            rt->owner_disconnected_paused = false;
+            rt->owner_goes_on = false;
+        }
+        if (output->engine->sleeps) lnv_audio_session_play_(output);
     }
     return r;
 }
 
 LnvResult lnv_audio_stream_pause(LnvAudioOutput *output, LnvAudioStream stream)
 {
-    return lnv_audio_post_stream_cmd_(output, stream, LNV_AUDIO_CMD_PAUSE, 0.0f, 0u);
+    const LnvResult r = lnv_audio_post_stream_cmd_(output, stream, LNV_AUDIO_CMD_PAUSE, 0.0f, 0u);
+    LnvAudioStreamRt_ *rt = r == LNV_OK ? lnv_audio_lookup_stream_owner_(output, stream) : NULL;
+    if (rt != NULL) rt->owner_goes_on = false;
+    return r;
 }
 
 LnvResult lnv_audio_stream_stop(LnvAudioOutput *output, LnvAudioStream stream)
@@ -1595,6 +1627,7 @@ LnvResult lnv_audio_stream_stop(LnvAudioOutput *output, LnvAudioStream stream)
             lnv_atomic_store_u64(&rt->eos_write_pos, UINT64_MAX, LNV_ORDER_RELEASE);
             rt->owner_has_pending_seek = false;
             rt->owner_disconnected_paused = false;
+            rt->owner_goes_on = false;
         }
     }
     return r;
@@ -1628,7 +1661,7 @@ LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream str
     cmd.u64_arg = flush_to;
     cmd.i64_arg = content_ns;
     cmd.u32_arg = new_gen;
-    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) {
+    if (!lnv_audio_command_(output, &cmd)) {
         uint64_t expected = UINT64_MAX;
         (void)lnv_atomic_cas_u64(&rt->eos_write_pos, &expected, prev_eos, LNV_ORDER_RELEASE);
         return LNV_ERR_BUSY;
@@ -1751,9 +1784,9 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
     now_h = ((output->engine->flags & LNV_AUDIO_ENGINE_OFFLINE) != 0u)
         ? output->offline_host_ns
         : lnv_time_now_ns();
-
     memset(out_pos, 0, sizeof(*out_pos));
     out_pos->host_time_ns = now_h;
+    if (output->asleep) now_h = output->asleep_ns;       /* nothing has been heard since */
     out_pos->frames_played = frames_played;
     out_pos->device_latency_ns = output->last_device_latency_ns;
     out_pos->dsp_latency_ns = output->last_dsp_latency_ns;
@@ -1777,7 +1810,7 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
             out_pos->generation = rt->owner_pending_seek_gen
                                 + output->clock_generation_offset
                                 + output->clock_map.generation;
-            out_pos->playback_rate = st == LNV_AUDIO_STREAM_PLAYING ? rate : 0.0f;
+            out_pos->playback_rate = st == LNV_AUDIO_STREAM_PLAYING && !output->asleep ? rate : 0.0f;
             return LNV_OK;
         }
     }
@@ -1857,6 +1890,7 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
         out_pos->content_ns = snap_content < 0 ? 0 : snap_content;
         out_pos->playback_rate = 0.0f;
     }
+    if (output->asleep) out_pos->playback_rate = 0.0f;       /* it plays, but does not come forward */
 
     return LNV_OK;
 }
@@ -2033,7 +2067,7 @@ LnvResult lnv_audio_stream_follow(LnvAudioOutput *output, LnvAudioStream next, L
         }
     }
 
-    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
+    if (!lnv_audio_command_(output, &cmd)) return LNV_ERR_BUSY;
     n->owner_follow_prev = prev.id;
     n->owner_follow_seq++;
     return LNV_OK;
@@ -2218,7 +2252,7 @@ LnvResult lnv_audio_bus_set_gain(LnvAudioOutput *output, LnvAudioBus bus, float 
     cmd.kind = LNV_AUDIO_CMD_BUS_GAIN;
     cmd.target_id = bus.id;
     cmd.f32_arg = linear_gain;
-    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
+    if (!lnv_audio_command_(output, &cmd)) return LNV_ERR_BUSY;
     rt->owner_gain_target = linear_gain;
     lnv_audio_refresh_chain_dsp_metrics_(output);
     return LNV_OK;
@@ -2240,7 +2274,7 @@ LnvResult lnv_audio_bus_set_muted(LnvAudioOutput *output, LnvAudioBus bus, bool 
     cmd.kind = LNV_AUDIO_CMD_BUS_MUTED;
     cmd.target_id = bus.id;
     cmd.u32_arg = muted ? 1u : 0u;
-    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
+    if (!lnv_audio_command_(output, &cmd)) return LNV_ERR_BUSY;
     return LNV_OK;
 }
 

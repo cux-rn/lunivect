@@ -197,6 +197,56 @@ static void test_save_name(void)
     lnv_strbuf_destroy(&b);
 }
 
+/* What the system says of the sound, as the application hears it; and that everybody else may ask for a kind of sound. */
+static void test_audio(void)
+{
+    static const struct {
+        LnvMobileAudio_ says;
+        LnvEventType type;
+        uint32_t what;                 /* the phase, or the reason */
+        bool resume;
+    } k[] = {
+        {LNV_MOBILE_AUDIO_TAKEN_, LNV_EVENT_AUDIO_INTERRUPTION, LNV_AUDIO_INTERRUPTION_BEGAN, false},
+        {LNV_MOBILE_AUDIO_GIVEN_, LNV_EVENT_AUDIO_INTERRUPTION, LNV_AUDIO_INTERRUPTION_ENDED, false},
+        {LNV_MOBILE_AUDIO_GO_ON_, LNV_EVENT_AUDIO_INTERRUPTION, LNV_AUDIO_INTERRUPTION_ENDED, true},
+        {LNV_MOBILE_AUDIO_UNPLUGGED_, LNV_EVENT_AUDIO_ROUTE_CHANGED, LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE, false},
+        {LNV_MOBILE_AUDIO_PLUGGED_, LNV_EVENT_AUDIO_ROUTE_CHANGED, LNV_AUDIO_ROUTE_NEW_DEVICE_AVAILABLE, false},
+        {LNV_MOBILE_AUDIO_REROUTED_, LNV_EVENT_AUDIO_ROUTE_CHANGED, LNV_AUDIO_ROUTE_OTHER, false},
+    };
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvEvent ev;
+    uint32_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    while (lnv_platform_poll_event(p, &ev)) { }
+    for (i = 0u; i < LNV_ARRAY_COUNT(k); ++i) {
+        lnv_mobile_audio_(p, k[i].says, 5);
+        LNV_REQUIRE(lnv_platform_poll_event(p, &ev));
+        LNV_CHECK_EQ_U64(ev.type, k[i].type);
+        LNV_CHECK_EQ_U64(ev.window_id, 0u);
+        LNV_CHECK_EQ_INT(ev.timestamp_ns, 5);
+        if (ev.type == LNV_EVENT_AUDIO_INTERRUPTION) {
+            LNV_CHECK_EQ_U64(ev.u.audio_interruption.phase, k[i].what);
+            LNV_CHECK(ev.u.audio_interruption.should_resume == k[i].resume);
+        } else {
+            LNV_CHECK_EQ_U64(ev.u.audio_route.reason, k[i].what);
+        }
+    }
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_AUDIO_INTERRUPTION), "AUDIO_INTERRUPTION") == 0);
+    LNV_CHECK(strcmp(lnv_event_type_name(LNV_EVENT_AUDIO_ROUTE_CHANGED), "AUDIO_ROUTE_CHANGED") == 0);
+    ev.window_id = 1u;                             /* such an event has no window */
+    LNV_CHECK_EQ_INT(lnv_platform_push_event(p, &ev), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_platform_set_audio_session(p, LNV_AUDIO_SESSION_PLAYBACK));
+    LNV_CHECK_OK(lnv_platform_set_audio_session(p, LNV_AUDIO_SESSION_RECORD));
+    LNV_CHECK_EQ_INT(lnv_platform_set_audio_session(p, LNV_AUDIO_SESSION_RECORD + 1u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_set_audio_session(NULL, LNV_AUDIO_SESSION_AMBIENT), LNV_ERR_INVALID_ARGUMENT);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(mobile_system) = {
     {"mobile.settings", test_settings},
     {"mobile.settings_memory", test_settings_memory},
@@ -205,5 +255,6 @@ LNV_TEST_SUITE(mobile_system) = {
     {"mobile.font_scale", test_font_scale},
     {"mobile.dark", test_dark},
     {"mobile.save_name", test_save_name},
+    {"mobile.audio", test_audio},
 };
 LNV_TEST_SUITE_COUNT(mobile_system);

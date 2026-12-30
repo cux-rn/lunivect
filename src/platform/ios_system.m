@@ -265,6 +265,7 @@ void lnv_ios_system_begin_(LnvPlatform *p)
     g_iosy_.watch = [[LnvIosSettingsWatch_ alloc] init];
     for (NSNotificationName name in names) [center addObserver:g_iosy_.watch selector:@selector(changed:) name:name object:nil];
     [center addObserver:g_iosy_.watch selector:@selector(copied:) name:UIPasteboardChangedNotification object:nil];
+    lnv_ios_audio_begin_();
     lnv_ios_clipboard_look_(true);
     lnv_ios_settings_();
 }
@@ -273,6 +274,7 @@ void lnv_ios_system_end_(void)
 {
     LnvIosSystem_ *s = &g_iosy_;
     uint32_t i;
+    lnv_ios_audio_end_();
     [[NSNotificationCenter defaultCenter] removeObserver:s->watch];
     [s->watch release];
     [s->selection release];

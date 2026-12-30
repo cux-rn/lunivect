@@ -112,7 +112,12 @@ void lnv_ios_turn_(void)
     if (keys < next) next = keys;
     if (wheel < next) next = wheel;
     lnv_ios_pace_(limit);
-    if (!s->in_front) return;                      /* the link stands still already */
+    if (!s->in_front) {                            /* the link stands still, and the application asks for no frames: only its timer */
+        const int64_t now = lnv_time_now_ns();
+        const double wait = s->kicked ? 0.0 : next == INT64_MAX ? LNV_IOS_FOREVER_ : (double)(next - now) * 1e-9;
+        CFRunLoopTimerSetNextFireDate(s->timer, CFAbsoluteTimeGetCurrent() + (wait > 0.02 ? wait : 0.02));
+        return;
+    }
     plan = lnv_mobile_plan_(&s->pace, lnv_time_now_ns(), s->kicked ? 0 : next);
     s->link.paused = !plan.run;
     CFRunLoopTimerSetNextFireDate(s->timer, plan.wake_ns == INT64_MAX ? CFAbsoluteTimeGetCurrent() + LNV_IOS_FOREVER_
@@ -123,8 +128,12 @@ void lnv_ios_turn_(void)
 void lnv_ios_kick_(void)
 {
     LnvIosState_ *s = &g_lnv_ios_;
-    if (!s->started || !s->in_front) return;
+    if (!s->started) return;
     s->kicked = true;
+    if (!s->in_front) {
+        CFRunLoopTimerSetNextFireDate(s->timer, CFAbsoluteTimeGetCurrent());
+        return;
+    }
     s->pace.idle_since_ns = 0;
     s->link.paused = NO;
 }
@@ -152,7 +161,8 @@ static void lnv_ios_timer_fired_(CFRunLoopTimerRef timer, void *info)
 {
     LNV_UNUSED(timer);
     LNV_UNUSED(info);
-    lnv_ios_kick_();
+    if (g_lnv_ios_.in_front) lnv_ios_kick_();
+    else lnv_ios_turn_();                          /* runs in the background as long as the system lets it: with sound, say */
 }
 
 static void lnv_ios_layout_(void);
@@ -463,7 +473,7 @@ static void lnv_ios_did_enter_background_(void)
     }
     s->in_front = false;
     s->link.paused = YES;
-    if (s->timer != NULL) CFRunLoopTimerSetNextFireDate(s->timer, CFAbsoluteTimeGetCurrent() + LNV_IOS_FOREVER_);
+    if (s->timer != NULL && s->started) CFRunLoopTimerSetNextFireDate(s->timer, CFAbsoluteTimeGetCurrent());     /* what is due here */
 }
 
 static void lnv_ios_will_enter_foreground_(void)
@@ -762,6 +772,7 @@ static const LnvPlatformBackendIface k_lnv_ios_be_ = {
     .file_name = lnv_ios_file_name,
     .file_token = lnv_ios_file_token,
     .set_keep_awake = lnv_ios_set_keep_awake,
+    .set_audio_session = lnv_ios_set_audio_session,
     .system_prefs = lnv_ios_system_prefs,
 };
 

@@ -50,6 +50,12 @@ LnvResult lnv_ios_open_url(LnvPlatform *p, const char *url);
 LnvResult lnv_ios_system_prefs(LnvPlatform *p, LnvSystemPrefs *out);
 LnvResult lnv_ios_preferred_locales(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 
+/* ---- ios_audio.m ------------------------------------------------------------------------------ */
+
+LnvResult lnv_ios_set_audio_session(LnvPlatform *p, LnvAudioSessionCategory kind);
+void lnv_ios_audio_begin_(void);
+void lnv_ios_audio_end_(void);
+
 /* ---- ios_clipboard.m -------------------------------------------------------------------------- */
 
 LnvResult lnv_ios_clipboard_set_text(LnvPlatform *p, const char *utf8);
