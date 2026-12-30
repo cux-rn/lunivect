@@ -76,7 +76,13 @@ static LnvResult make_page(LnvUi *ui)
 {
     LnvNode page = {0u}, title = {0u}, button = {0u};
     LnvValue around = lnv_value_thickness(lnv_thickness_all(24.0f));
-    LnvResult r = lnv_node_create(ui, LNV_WIDGET_COLUMN, &page);
+    /* A widget has to be registered before it is made. Those that are not do not come into the program. */
+    LnvResult r = lnv_ui_register_widget_column(ui);
+    if (r == LNV_OK) r = lnv_ui_register_widget_text(ui);
+    if (r == LNV_OK) r = lnv_ui_register_widget_text_field(ui);
+    if (r == LNV_OK) r = lnv_ui_register_widget_button(ui);
+
+    if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_COLUMN, &page);
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_TEXT, &title);
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &g_name);
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_BUTTON, &button);
@@ -123,6 +129,7 @@ int main(int argc, char **argv)
 
 - 不能自己写循环，也没有 `lnv_app_run`：`lnv_ios_main` 启动 UIKit，程序第一次到前台时调用 `create_app`，之后每一帧由系统来叫。它不会返回。
 - `create_app` 返回错误时进程退出，原因在 Xcode 的控制台里。
+- **每种控件用以前登记一次**：`lnv_ui_register_widget_<名字>(ui)`，不登记就建不出来（日志里写着 `widget class … is not registered`）。没登记的控件不进程序。不想一个个写，用 `lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC)`，但是这样所有控件都会进程序（KI-2276）。
 - 控件、属性、事件和桌面上完全一样，见[第 3 章](03-ui-and-themes.md)。桌面和手机共用一份代码时，把 `main` 分开写就行，[8.1](08-ios.md) 有例子。
 
 ## 9.4 Swift
@@ -154,6 +161,12 @@ final class Page {
             try check(lnv_node_create(ui, widget, &made))
             return made
         }
+        // A widget has to be registered before it is made. Those that are not do not come into the program.
+        try check(lnv_ui_register_widget_column(ui))
+        try check(lnv_ui_register_widget_text(ui))
+        try check(lnv_ui_register_widget_text_field(ui))
+        try check(lnv_ui_register_widget_button(ui))
+
         let column = try node(LNV_WIDGET_COLUMN)
         let title = try node(LNV_WIDGET_TEXT)
         let button = try node(LNV_WIDGET_BUTTON)
@@ -353,6 +366,6 @@ python3 tools/ios/make_package.py … --out dist/ios --url https://example.com/l
 | `Undefined symbol: _lnv_…` | 同上，声明有了，库没有加 |
 | `duplicate symbol '_main'`、`'main' attribute cannot be used in a module that contains top-level code` | 模板的 `@main` 没有删干净 |
 | `Multiple commands produce … Info.plist` | 见 9.2 第 5 步 |
-| 打开就退出 | `create_app` 返回了错误，看 Xcode 的控制台。A10 和更旧的处理器返回 `LNV_ERR_UNSUPPORTED` |
+| 打开就退出 | `create_app` 返回了错误，看 Xcode 的控制台。常见的是控件没有登记（9.3）。A10 和更旧的处理器返回 `LNV_ERR_UNSUPPORTED` |
 | 画面缩在中间，四周是黑的 | `Info.plist` 里没有 `UILaunchScreen` |
 | 120 Hz 的 iPhone 只有 60 帧 | `Info.plist` 里没有 `CADisableMinimumFrameDurationOnPhone` |

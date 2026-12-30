@@ -1404,7 +1404,7 @@ LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node)
     if (r != LNV_OK) return r;
     cls = lnv_uireg_class_by_id_(ui, widget);
     if (cls == NULL) {
-        return lnv_ui_fail_(ui, LNV_ERR_NOT_FOUND, "lnv_node_create: widget class %u not registered", (unsigned)widget);
+        return lnv_ui_fail_(ui, LNV_ERR_NOT_FOUND, "lnv_node_create: widget class %u is not registered; call its lnv_ui_register_widget_* function first", (unsigned)widget);
     }
     if (cls->abstract_class || cls->id == LNV_WIDGET_ROOT) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_create: class '%s' cannot be instantiated", cls->name);

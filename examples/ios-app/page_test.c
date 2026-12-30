@@ -1,5 +1,5 @@
 /*
- * The page of HelloC/main.c on a desktop, without a window: is it made, and does the button answer?
+ * The page of HelloC/main.c on a desktop, without a window: does it register its widgets, is it made, and does the button answer?
  * SPDX-License-Identifier: MIT
  */
 #define main hello_main /* the program itself needs iOS */
@@ -12,7 +12,7 @@
 
 int main(void)
 {
-    Host *h = host_open(390u, 844u, 3.0f, LNV_BUILTIN_THEME_LIGHT);
+    Host *h = host_open_bare(390u, 844u, 3.0f, LNV_BUILTIN_THEME_LIGHT);
     LnvUi *ui = host_ui(h);
     LnvRect at;
     const char *said;

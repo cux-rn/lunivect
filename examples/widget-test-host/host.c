@@ -165,6 +165,11 @@ static Host *open_host(uint32_t width, uint32_t height, float scale, LnvBuiltinT
     ui_desc.host = &h->services;
     CHECK(h, lnv_ui_create(h->ctx, &ui_desc, &h->ui));
     lnv_theme_release(theme);
+    return h;
+}
+
+static Host *with_widgets(Host *h)
+{
     CHECK(h, lnv_ui_register_builtin_widgets(h->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED |
                                                         LNV_WIDGETS_PRO));
     return h;
@@ -172,12 +177,17 @@ static Host *open_host(uint32_t width, uint32_t height, float scale, LnvBuiltinT
 
 Host *host_open(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme)
 {
-    return open_host(width, height, scale, theme, false);
+    return with_widgets(open_host(width, height, scale, theme, false));
 }
 
 Host *host_open_gpu(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme)
 {
-    return open_host(width, height, scale, theme, true);
+    return with_widgets(open_host(width, height, scale, theme, true));
+}
+
+Host *host_open_bare(uint32_t width, uint32_t height, float scale, LnvBuiltinTheme theme)
+{
+    return open_host(width, height, scale, theme, false);
 }
 
 void host_close(Host *h)
