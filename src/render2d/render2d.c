@@ -676,9 +676,10 @@ static void r2d_layer_pool_count_(const LnvRender2D *r, LnvRender2DStats *stats)
     uint32_t i;
     for (i = 0u; i < r->layer_pool_count; ++i) {
         const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
-        if (!lt->in_use_in_canvas) continue;
+        const LnvGpuFormatInfo *fi = lnv_gpu_format_info(lt->format);
+        if (!lt->in_use_in_canvas || fi == NULL) continue;
         stats->layer_textures++;
-        stats->layer_bytes += (uint64_t)lt->width * lt->height * lnv_gpu_format_info(lt->format)->bytes_per_pixel;
+        stats->layer_bytes += (uint64_t)lt->width * lt->height * fi->bytes_per_pixel;
     }
 }
 
