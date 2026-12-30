@@ -197,7 +197,7 @@ endif()
 # device-test: what a phone or a tablet does with Lunivect, for people who have the device but no computer with it (T7-IOS-01). On iOS
 # tools/ios/package_app.py makes the application of it; elsewhere the program is there to be compiled, and tests/apps/test_device_test.c
 # draws its pages.
-if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND NOT ANDROID)
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND TARGET Lunivect::Media AND NOT ANDROID)
     set(_device_test "${CMAKE_CURRENT_SOURCE_DIR}/device-test")
     set(_device_inc "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen/device-test.lnvl.inc")
     add_custom_command(OUTPUT "${_device_inc}"
@@ -205,9 +205,10 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND NOT ANDROID)
         COMMAND "${CMAKE_COMMAND}" "-DIN=${_device_test}/device-test.lnvl" "-DOUT=${_device_inc}" -P "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
         DEPENDS "${_device_test}/device-test.lnvl" "${CMAKE_CURRENT_SOURCE_DIR}/machine-demo/embed.cmake"
         VERBATIM)
-    add_library(lunivect_device_test STATIC device-test/pages.c device-test/typing.c device-test/system.c device-test/report.c "${_device_inc}")
+    add_library(lunivect_device_test STATIC device-test/pages.c device-test/typing.c device-test/system.c device-test/sound.c
+        device-test/report.c "${_device_inc}")
     target_include_directories(lunivect_device_test PUBLIC device-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen")
-    target_link_libraries(lunivect_device_test PUBLIC Lunivect::Layout Lunivect::Platform)
+    target_link_libraries(lunivect_device_test PUBLIC Lunivect::Layout Lunivect::Platform Lunivect::Audio Lunivect::Media)
     if(WIN32)
         target_compile_definitions(lunivect_device_test PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
@@ -215,12 +216,14 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND NOT ANDROID)
     endif()
     lnv_apply_defaults(lunivect_device_test)
     if(IOS OR TARGET SDL3::SDL3-static)
-        add_executable(device-test device-test/main.c device-test/typing_steps.c device-test/typing_probe.c device-test/system_steps.c)
+        add_executable(device-test device-test/main.c device-test/typing_steps.c device-test/typing_probe.c device-test/system_steps.c
+            device-test/sound_steps.c)
         target_link_libraries(device-test PRIVATE lunivect_device_test Lunivect::App)
         if(IOS)
-            target_sources(device-test PRIVATE device-test/device_ios.m)
-            set_source_files_properties(device-test/device_ios.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
-            target_link_libraries(device-test PRIVATE "-framework UIKit" "-framework QuartzCore" "-framework Foundation" "-framework CoreGraphics")
+            target_sources(device-test PRIVATE device-test/device_ios.m device-test/film_ios.m)
+            set_source_files_properties(device-test/device_ios.m device-test/film_ios.m PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
+            target_link_libraries(device-test PRIVATE "-framework UIKit" "-framework QuartzCore" "-framework Foundation" "-framework CoreGraphics"
+                "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework VideoToolbox")
         else()
             target_sources(device-test PRIVATE device-test/device_other.c)
         endif()

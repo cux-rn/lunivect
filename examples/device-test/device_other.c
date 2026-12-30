@@ -58,6 +58,12 @@ LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
     return LNV_ERR_UNSUPPORTED;
 }
 
+LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to)
+{
+    *from = *to = 0u;
+    return LNV_ERR_UNSUPPORTED;
+}
+
 bool dt_device_picking(const LnvPlatformWindow *window)
 {
     LNV_UNUSED(window);
@@ -68,5 +74,24 @@ LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path)
 {
     LNV_UNUSED(window);
     LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult dt_device_film(const char *path)
+{
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult dt_device_sound(uint32_t what)
+{
+    LNV_UNUSED(what);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult dt_device_playing(LnvStrBuf *out_title, bool *moves)
+{
+    LNV_UNUSED(out_title);
+    *moves = false;
     return LNV_ERR_UNSUPPORTED;
 }

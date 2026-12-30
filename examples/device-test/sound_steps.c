@@ -1,0 +1,85 @@
+/*
+ * --self-test: the page for sound, with nobody there (T7-IOS-01). What is not looked at: whether anything is heard, and in time.
+ * SPDX-License-Identifier: MIT
+ */
+#include "sound.h"
+
+#include <string.h>
+
+/* Where the music is, in milliseconds. */
+static int64_t at_ms(const DtPages *p)
+{
+    LnvMediaPosition at;
+    return p->sound.music != NULL && lnv_media_player_position(p->sound.music, &at) == LNV_OK ? at.content_ns / LNV_NS_PER_MS : -1;
+}
+
+/* What the system would show on the lock screen. */
+static bool shown(DtPages *p, bool moves)
+{
+    LnvStrBuf title;
+    bool now = false, good;
+    lnv_strbuf_init(&title, lnv_context_allocator(p->ctx));
+    good = dt_device_playing(&title, &now) == LNV_OK && strcmp(lnv_strbuf_cstr(&title), "Lunivect 测试音乐") == 0 && now == moves;
+    lnv_strbuf_destroy(&title);
+    return good;
+}
+
+DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (*expect)(bool good, const char *what))
+{
+    static int64_t before;
+    DtSystemStep s;
+    const DtSound *d = &p->sound;
+    memset(&s, 0, sizeof(s));
+    s.wait_ms = 800u;
+    if (step >= 1u && step <= 5u && d->music == NULL) return s;          /* no sound here: only the film */
+    switch (step) {
+    case 0u:
+        dt_sound_music(p);
+        if (d->music == NULL) dt_report_line(p->report, "自检：这里没有能出声的设备，音乐没有试");
+        s.wait_ms = 2000u;
+        break;
+    case 1u:
+        expect(at_ms(p) > 500, "音乐在放");
+        expect(shown(p, true), "锁屏上有它的名字，在走");
+        expect(dt_device_sound(DT_CALL_BEGINS) == LNV_OK, "来电话");
+        break;
+    case 2u:
+        expect(d->music_on && d->stopped && shown(p, false), "来电话时停下，锁屏上也是");
+        before = at_ms(p);
+        break;
+    case 3u:
+        expect(at_ms(p) == before, "停着的时候不往前走");
+        expect(dt_device_sound(DT_CALL_OVER) == LNV_OK, "电话打完");
+        s.wait_ms = 1500u;
+        break;
+    case 4u:
+        expect(!d->stopped && d->done[DT_SOUND_CALLED] && shown(p, true) && at_ms(p) > before, "电话打完自己接着放");
+        expect(dt_device_sound(DT_UNPLUGGED) == LNV_OK, "拔耳机");
+        break;
+    case 5u: expect(!d->music_on && d->done[DT_SOUND_UNPLUGGED] && shown(p, false), "拔掉耳机就停，不自己接着放"); break;
+    case 6u:
+        dt_sound_film(p);
+        s.wait_ms = 200u;
+        break;
+    case 7u:
+        s.stay = d->making && waited_ms < 30000u;
+        s.wait_ms = s.stay ? 200u : 2500u;
+        if (!s.stay) expect(d->film != NULL && d->film_on, "录了一段短片");
+        break;
+    case 8u:
+        dt_report_line(p->report, "自检：两秒多里换了 %u 张画面", d->pictures);
+        expect(d->pictures >= 20u, "短片在动");
+        expect(d->film_direct, "画面不经过 CPU");
+        s.shot = "sound";
+        break;
+    case 9u:                                                   /* and with music into the background */
+        dt_sound_film(p);
+        if (d->music != NULL) dt_sound_music(p);
+        break;
+    default:
+        expect(!d->film_on && (d->music == NULL || d->music_on), "短片停，音乐放");
+        s.done = true;
+        break;
+    }
+    return s;
+}

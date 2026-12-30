@@ -27,17 +27,24 @@ typedef struct Probe {
     uint64_t dice;
     char name[96];
     LnvStrBuf want;
+    const char *marked;                  /* what is being composed: "" nothing, NULL not known; a constant */
 } Probe;
 
 static Probe g_probe;
 
 static void kb(DtTypeWhat what, const char *text) { (void)dt_device_type(what, text, lnv_vec2(0.0f, 0.0f)); }
-static void ins(const char *text) { kb(DT_TYPE_INSERT, text); }
-static void mark(const char *text) { kb(DT_TYPE_MARK, text); }
-static void done(void) { kb(DT_TYPE_UNMARK, ""); }
-static void del(void) { kb(DT_TYPE_DELETE, ""); }
-static void sel(uint32_t from, uint32_t to) { (void)dt_device_type(DT_TYPE_SELECT, "", lnv_vec2((float)from, (float)to)); }
-static void swap(uint32_t from, uint32_t to, const char *text) { (void)dt_device_type(DT_TYPE_REPLACE, text, lnv_vec2((float)from, (float)to)); }
+static void ins(const char *text) { kb(DT_TYPE_INSERT, text); g_probe.marked = ""; }
+static void mark(const char *text) { kb(DT_TYPE_MARK, text); g_probe.marked = text; }
+static void done(void) { kb(DT_TYPE_UNMARK, ""); g_probe.marked = ""; }
+/* No keyboard does these in the middle of a composition, and what is left of it then is not said anywhere. */
+static void unsure(void) { if (g_probe.marked != NULL && g_probe.marked[0] != '\0') g_probe.marked = NULL; }
+static void del(void) { kb(DT_TYPE_DELETE, ""); unsure(); }
+static void sel(uint32_t from, uint32_t to) { (void)dt_device_type(DT_TYPE_SELECT, "", lnv_vec2((float)from, (float)to)); unsure(); }
+static void swap(uint32_t from, uint32_t to, const char *text)
+{
+    (void)dt_device_type(DT_TYPE_REPLACE, text, lnv_vec2((float)from, (float)to));
+    unsure();
+}
 
 static uint32_t dice(uint32_t sides)
 {
@@ -47,8 +54,20 @@ static uint32_t dice(uint32_t sides)
 
 static void set_text(DtPages *p, uint32_t field, const char *text)
 {
+    g_probe.marked = "";
     if (field == DT_FIELD_LINES) (void)lnv_text_area_set_text(p->ui, p->field[field], text, strlen(text));
     else (void)lnv_node_set_string(p->ui, p->field[field], LNV_PROP_TEXT, text);
+}
+
+/* What the keyboard takes for the composition is what was composed. */
+static bool marked_agrees(LnvStr text)
+{
+    const char *want = g_probe.marked;
+    uint32_t from = 0u, to = 0u;
+    const LnvResult r = dt_device_typed_marked(&from, &to);
+    if (want == NULL) return r == LNV_OK || r == LNV_ERR_NOT_FOUND;
+    if (want[0] == '\0') return r == LNV_ERR_NOT_FOUND;
+    return r == LNV_OK && from <= to && to <= text.len && lnv_str_eq(lnv_str_make(text.ptr + from, to - from), lnv_str_make(want, strlen(want)));
 }
 
 /* The control's text and selection. */
@@ -109,7 +128,8 @@ static bool agree(DtPages *p)
     same = get_text(p, g_probe.field, &control, &at) && (g_probe.any || lnv_str_eq(lnv_strbuf_view(&control), lnv_strbuf_view(&g_probe.want)));
     if (same && g_probe.mirror) {
         same = dt_device_typed(&keyboard) == LNV_OK && lnv_str_eq(lnv_strbuf_view(&control), lnv_strbuf_view(&keyboard)) &&
-               dt_device_typed_selection(&from, &to) == LNV_OK && from == at.start_byte && to == at.end_byte;
+               dt_device_typed_selection(&from, &to) == LNV_OK && from == at.start_byte && to == at.end_byte &&
+               marked_agrees(lnv_strbuf_view(&keyboard));
     }
     lnv_strbuf_destroy(&keyboard);
     lnv_strbuf_destroy(&control);
@@ -366,6 +386,7 @@ bool dt_probe_frame(DtPages *p, void (*expect)(bool good, const char *what))
     if (q->phase == 0u && q->step == 0u && q->want.allocator == NULL) {
         lnv_strbuf_init(&q->want, lnv_context_allocator(p->ctx));
         q->dice = 1u;
+        q->marked = "";
     }
     if (now < q->rest_until_ns) return true;
     if (q->waiting) {

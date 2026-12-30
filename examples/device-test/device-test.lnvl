@@ -210,8 +210,35 @@
         };
         };
 
-        -- 6. To the background and back
+        -- 6. Sound and film
         { ScrollView; id = "page5"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 5, 'visible', 'collapsed')";
+        { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 14;
+            { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
+              text = "先把手机的音量调到一小半。音乐从很小的声音开始，听不清再按“大一点”。手机打开静音，音乐也应该有声音。"; };
+            { Row; width = "fill"; gap = 8;
+                { Button; id = "music"; width = "fill"; text = bind "snd.music"; variant = "primary"; onClick = "onMusic"; };
+                { Button; id = "louder"; width = "fill"; text = "大一点"; onClick = "onLouder"; };
+            };
+            { Text; text = bind "snd.said"; width = "fill"; textWrap = "word"; };
+            { Column; width = "fill"; gap = 8;
+                { Text; text = "放着音乐做四件事，做到的会打勾"; fontWeight = 600; };
+                { Text; text = bind "snd.s0"; width = "fill"; textWrap = "word"; };
+                { Text; text = bind "snd.s1"; width = "fill"; textWrap = "word"; };
+                { Text; text = bind "snd.s2"; width = "fill"; textWrap = "word"; };
+                { Text; text = bind "snd.s3"; width = "fill"; textWrap = "word"; };
+            };
+            { Column; width = "fill"; gap = 8;
+                { Text; text = "一段短片，是这台设备刚刚自己录的"; fontWeight = 600; };
+                { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
+                  text = "方块每秒闪一下白，同时“嘀”一声：两样要一起来。放着时切出去几秒再回来：画面马上跟上声音，不黑、不快进。"; };
+                { VideoView; id = "film"; width = "fill"; height = 200; cornerRadius = 12; background = "#000000"; accessibleName = "短片"; };
+                { Button; id = "filmButton"; width = "fill"; text = bind "snd.film"; onClick = "onFilm"; };
+            };
+        };
+        };
+
+        -- 7. To the background and back
+        { ScrollView; id = "page6"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 6, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 12;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
               text = "照着做四件事，做到的会打勾。每次回来，画面要马上在，不黑、不闪、不变形。"; };
@@ -228,8 +255,8 @@
         };
         };
 
-        -- 7. What we get
-        { ScrollView; id = "page6"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 6, 'visible', 'collapsed')";
+        -- 8. What we get
+        { ScrollView; id = "page7"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 7, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 14;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
               text = "前面几页看完以后点这个按钮，把文件发给我们。里面是上面看到的数字和事件，没有你打的字，也没有设备的名字、编号和网络信息。"; };
@@ -247,7 +274,8 @@
         { Button; id = "tab2"; width = "fill"; padding = { 0, 10 }; text = "触摸"; onClick = "onPage"; variant = bind "if(ui.page == 2, 'primary', 'ghost')"; };
         { Button; id = "tab3"; width = "fill"; padding = { 0, 10 }; text = "打字"; onClick = "onPage"; variant = bind "if(ui.page == 3, 'primary', 'ghost')"; };
         { Button; id = "tab4"; width = "fill"; padding = { 0, 10 }; text = "系统"; onClick = "onPage"; variant = bind "if(ui.page == 4, 'primary', 'ghost')"; };
-        { Button; id = "tab5"; width = "fill"; padding = { 0, 10 }; text = "切换"; onClick = "onPage"; variant = bind "if(ui.page == 5, 'primary', 'ghost')"; };
-        { Button; id = "tab6"; width = "fill"; padding = { 0, 10 }; text = "导出"; onClick = "onPage"; variant = bind "if(ui.page == 6, 'primary', 'ghost')"; };
+        { Button; id = "tab5"; width = "fill"; padding = { 0, 10 }; text = "声音"; onClick = "onPage"; variant = bind "if(ui.page == 5, 'primary', 'ghost')"; };
+        { Button; id = "tab6"; width = "fill"; padding = { 0, 10 }; text = "切换"; onClick = "onPage"; variant = bind "if(ui.page == 6, 'primary', 'ghost')"; };
+        { Button; id = "tab7"; width = "fill"; padding = { 0, 10 }; text = "导出"; onClick = "onPage"; variant = bind "if(ui.page == 7, 'primary', 'ghost')"; };
     };
 }

@@ -23,7 +23,7 @@ import time
 
 BUNDLE = "org.lunivect.devicetest"
 OTHER = "com.apple.Preferences"
-AWAY_SECONDS = 4
+AWAY_SECONDS = 8                  # the page for sound wants five, to tell whether the music goes on
 LONGEST_SECONDS = 900
 LINE = re.compile(r"DEVICE-TEST (shot|away|problem|done) (.*)")
 

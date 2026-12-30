@@ -6,6 +6,8 @@
 
 #include "lunivect/folders.h"
 
+#import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
@@ -332,6 +334,18 @@ LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
     return LNV_OK;
 }
 
+LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to)
+{
+    UIView<UITextInput> *v = dt_typing();
+    UITextRange *m = v.markedTextRange;
+    *from = *to = 0u;
+    if (v == nil) return LNV_ERR_PRECONDITION;
+    if (m == nil) return LNV_ERR_NOT_FOUND;
+    *from = (uint32_t)strlen(dt_between(v, v.beginningOfDocument, m.start));
+    *to = (uint32_t)strlen(dt_between(v, v.beginningOfDocument, m.end));
+    return LNV_OK;
+}
+
 static UIDocumentPickerViewController *dt_picker(const LnvPlatformWindow *window)
 {
     UIViewController *top = dt_view(window).window.rootViewController.presentedViewController;
@@ -350,4 +364,31 @@ LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path)
     if (path != NULL) [hears documentPicker:picker didPickDocumentsAtURLs:@[[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]]]];
     else [hears documentPickerWasCancelled:picker];
     return LNV_OK;
+}
+
+/* ==== Sound =================================================================================== */
+
+LnvResult dt_device_sound(uint32_t what)
+{
+    NSNotificationCenter *c = [NSNotificationCenter defaultCenter];
+    if (what == DT_CALL_BEGINS) {
+        [c postNotificationName:AVAudioSessionInterruptionNotification object:[AVAudioSession sharedInstance]
+                       userInfo:@{AVAudioSessionInterruptionTypeKey : @(AVAudioSessionInterruptionTypeBegan)}];
+    } else if (what == DT_CALL_OVER) {
+        [c postNotificationName:AVAudioSessionInterruptionNotification object:[AVAudioSession sharedInstance]
+                       userInfo:@{AVAudioSessionInterruptionTypeKey : @(AVAudioSessionInterruptionTypeEnded),
+                                  AVAudioSessionInterruptionOptionKey : @(AVAudioSessionInterruptionOptionShouldResume)}];
+    } else {
+        [c postNotificationName:AVAudioSessionRouteChangeNotification object:[AVAudioSession sharedInstance]
+                       userInfo:@{AVAudioSessionRouteChangeReasonKey : @(AVAudioSessionRouteChangeReasonOldDeviceUnavailable)}];
+    }
+    return LNV_OK;
+}
+
+LnvResult dt_device_playing(LnvStrBuf *out_title, bool *moves)
+{
+    NSDictionary *now = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+    NSString *title = [now objectForKey:MPMediaItemPropertyTitle];
+    *moves = [[now objectForKey:MPNowPlayingInfoPropertyPlaybackRate] doubleValue] > 0.0;
+    return title != nil ? lnv_strbuf_append_cstr(out_title, title.UTF8String) : LNV_ERR_NOT_FOUND;
 }

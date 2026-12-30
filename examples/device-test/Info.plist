@@ -37,6 +37,11 @@
     <!-- A mouse and a trackpad of an iPad as what they are, not as a finger. -->
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
+    <!-- Music goes on behind a locked screen. Without this the system puts the program to sleep there, music or not. -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <!-- The folder Documents in the application "Files": the report is there. -->
     <key>UIFileSharingEnabled</key>
     <true/>

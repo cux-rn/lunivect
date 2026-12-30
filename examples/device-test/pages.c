@@ -2,6 +2,7 @@
  * The pages of the device-test: see pages.h.
  * SPDX-License-Identifier: MIT
  */
+#include "sound.h"
 #include "system.h"
 #include "typing.h"
 
@@ -17,7 +18,7 @@ static const unsigned char dt_layout[] = {
 #include "device-test.lnvl.inc" /* the bytes of the file: embed.cmake */
 };
 
-static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "系统功能", "前后台", "导出"};
+static const char *const k_title[DT_PAGE_COUNT] = {"这台设备", "画图", "触摸", "打字", "系统功能", "声音和视频", "前后台", "导出"};
 
 /* One for each finger. */
 static const LnvColor8 k_color[DT_FINGERS] = {{229u, 72u, 77u, 255u},  {0u, 114u, 245u, 255u}, {46u, 158u, 91u, 255u}, {245u, 145u, 0u, 255u},
@@ -416,6 +417,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     for (i = 0u; i < LNV_ARRAY_COUNT(handlers) && r == LNV_OK; ++i) r = lnv_ui_register_handler(ui, handlers[i].name, handlers[i].fn, p);
     if (r == LNV_OK) r = dt_typing_register(p);
     if (r == LNV_OK) r = dt_system_register(p);
+    if (r == LNV_OK) r = dt_sound_register(p);
     if (r == LNV_OK) r = lnv_store_create(ctx, NULL, &p->store);
     if (r != LNV_OK) return r;
     dt_pages_open(p, DT_PAGE_DEVICE);
@@ -426,6 +428,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
     dt_set_text(p, "life.log", "还没有");
     dt_set_text(p, "out.status", "");
     dt_system_begin(p);
+    dt_sound_begin(p);
     for (i = 0u; i < DT_STEP_COUNT; ++i) dt_tell_step(p, i);
     dt_tell_fingers(p);
     dt_tell_zoom(p);
@@ -457,6 +460,7 @@ LnvResult dt_pages_create(LnvContext *ctx, LnvUi *ui, DtReport *report, DtPages 
 void dt_pages_destroy(DtPages *p)
 {
     uint32_t i;
+    dt_sound_end(p);
     for (i = 0u; i < DT_FINGERS; ++i) lnv_text_layout_destroy(p->number[i]);
     lnv_layout_instance_destroy(p->inst);
     lnv_layout_doc_release(p->doc);

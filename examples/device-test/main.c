@@ -1,5 +1,5 @@
 /*
- * device-test: what a phone or a tablet does with Lunivect (T7-IOS-01, RFC-0025 §13). Five pages that say what to do and what to look
+ * device-test: what a phone or a tablet does with Lunivect (T7-IOS-01, RFC-0025 §13). Eight pages that say what to do and what to look
  * at, and a text file with what has been measured, for people who have the device but no computer with it.
  * SPDX-License-Identifier: MIT
  *
@@ -17,6 +17,7 @@
 #include "lunivect/platform_ios.h"
 
 #include "device.h"
+#include "sound.h"
 #include "system.h"
 #include "typing.h"
 #include "report.h"
@@ -159,6 +160,7 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     LNV_UNUSED(user);
     LNV_UNUSED(app);
     if (!dt.pages_made) return false;
+    dt_sound_event(&dt.pages, ev);
     switch (ev->type) {
     case LNV_EVENT_WILL_ENTER_BACKGROUND:
         dt.left_ns = ev->timestamp_ns;
@@ -195,6 +197,37 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     default: break;
     }
     return false;
+}
+
+/* For the film, which wants a picture with each frame. The layout covers all of the window. */
+static bool dt_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
+{
+    const bool plays = dt.pages_made && dt_sound_frame(&dt.pages);
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    LNV_UNUSED(user);
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = fr->target;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.content_scale = fr->scale;
+    rt.time_ns = fr->present_time_ns;
+    if (lnv_render2d_begin(lnv_app_render2d(app), &rt, &canvas) == LNV_OK) (void)lnv_render2d_end(lnv_app_render2d(app), canvas, fr->cmd);
+    return plays;
+}
+
+static void dt_on_tick(LnvApp *app, int64_t now_ns, void *user)
+{
+    LNV_UNUSED(app);
+    LNV_UNUSED(user);
+    if (dt.pages_made) dt_sound_tick(&dt.pages, now_ns);
+}
+
+/* Something plays: from now on somebody looks after it, also in the background. */
+static void dt_on_ticks(void *user)
+{
+    LNV_UNUSED(user);
+    (void)lnv_app_set_timer(dt.app, 250 * LNV_NS_PER_MS, dt_on_tick, NULL);
 }
 
 static const char *dt_on_share(void *user)
@@ -346,6 +379,20 @@ static bool dt_system_on(void)
     return !now.done;
 }
 
+/* The page for sound. False: it is through. */
+static bool dt_sound_on(void)
+{
+    static DtSystemStep now;
+    static uint32_t step, waited;
+    if (now.shot != NULL && !dt_shot(now.shot)) return true;
+    dt.waited_ms = 0u;
+    now = dt_sound_step(&dt.pages, step, waited, dt_expect);
+    waited = now.stay ? waited + now.wait_ms : 0u;
+    if (!now.stay) step += 1u;
+    dt.wait_ms = now.wait_ms;
+    return !now.done;
+}
+
 /* One step after the other. It says in wait_ms how long nothing is asked before the next one. False: that was the last. */
 static bool dt_next_step(void)
 {
@@ -399,18 +446,23 @@ static bool dt_next_step(void)
         break;
     case 19u: stays = dt_system_on(); break;
     case 20u:
+        dt_pages_open(&dt.pages, DT_PAGE_SOUND);
+        dt.wait_ms = 500u;
+        break;
+    case 21u: stays = dt_sound_on(); break;
+    case 22u:
         dt.turns = 0u;
         dt_pages_open(&dt.pages, DT_PAGE_LIFE);
         break;
-    case 21u:
-    case 24u: dt.turns_before = dt.turns; dt.turn = dt_device_turn(w, dt.width < dt.height); break;
-    case 22u:
-    case 25u:
+    case 23u:
+    case 26u: dt.turns_before = dt.turns; dt.turn = dt_device_turn(w, dt.width < dt.height); break;
+    case 24u:
+    case 27u:
         stays = !dt_until(dt.turns != dt.turns_before || dt.turn != LNV_OK || dt_device_turn_refused(), 10000u);
         if (!stays) dt.wait_ms = 1000u;                       /* the system's animation */
         break;
-    case 23u: stays = !dt_shot("turned"); break;
-    case 26u:
+    case 25u: stays = !dt_shot("turned"); break;
+    case 28u:
         if (dt.turn != LNV_OK || dt_device_turn_refused()) {
             dt_report_line(&dt.report, "自检：这个系统不让程序自己转方向，要用手转");
         } else {
@@ -418,19 +470,20 @@ static bool dt_next_step(void)
         }
         if (dt.hold) dt_say("away", "now");
         break;
-    case 27u:                                                  /* tools/ios/device_test.py opens another program, then this one */
+    case 29u:                                                  /* tools/ios/device_test.py opens another program, then this one */
         stays = !dt_until(!dt.hold || dt.returns != 0u, DT_PATIENCE_MS);
         if (!stays) dt.wait_ms = 1500u;
         break;
-    case 28u:
-        if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
-        break;
-    case 29u: stays = !dt_shot("life"); break;
     case 30u:
+        if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
+        if (dt.hold && dt.pages.sound.music_on) dt_expect(dt.pages.sound.done[DT_SOUND_LOCKED], "在后台音乐没有停");
+        break;
+    case 31u: stays = !dt_shot("life"); break;
+    case 32u:
         dt_pages_open(&dt.pages, DT_PAGE_RESULT);
         dt.wait_ms = 500u;
         break;
-    case 31u: stays = !dt_shot("result"); break;
+    case 33u: stays = !dt_shot("result"); break;
     default: {
         char text[48];
         if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';
@@ -507,6 +560,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     if (r != LNV_OK) return r;
     ad.app_name = "Lunivect Test";
     ad.callbacks.event = dt_on_event;
+    ad.callbacks.frame = dt_on_frame;
     r = lnv_app_create(dt.ctx, &ad, &dt.app);
     if (r == LNV_OK) {
         wd.title = "Lunivect Test";
@@ -528,6 +582,13 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     }
     if (lnv_folder_path(NULL, LNV_FOLDER_CONFIG, "org.lunivect.devicetest", &dt.keep) == LNV_OK &&
         lnv_fs_make_dir(lnv_strbuf_cstr(&dt.keep), LNV_FS_PARENTS) == LNV_OK) {
+        LnvStrBuf film;
+        lnv_strbuf_init(&film, lnv_default_allocator());
+        if (lnv_strbuf_appendf(&film, "%s/film.mp4", lnv_strbuf_cstr(&dt.keep)) == LNV_OK) {
+            dt_sound_set(&dt.pages, lnv_app_platform(dt.app), lnv_window_platform(dt.win), lnv_app_device(dt.app), lnv_strbuf_cstr(&film),
+                         dt_device_film);
+        }
+        lnv_strbuf_destroy(&film);
         (void)lnv_strbuf_append_cstr(&dt.keep, "/last-file");
     } else {
         lnv_strbuf_clear(&dt.keep);
@@ -535,6 +596,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt_system_set(&dt.pages, lnv_app_platform(dt.app), lnv_window_platform(dt.win), dt.keep.len != 0u ? lnv_strbuf_cstr(&dt.keep) : NULL);
     dt.pages.opened = dt_on_page;
     dt.pages.share = dt_on_share;
+    dt.pages.ticks = dt_on_ticks;
     dt.pages_made = true;
     memset(&caps, 0, sizeof(caps));
     caps.size = (uint32_t)sizeof(caps);

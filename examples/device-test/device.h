@@ -33,6 +33,10 @@ LnvResult dt_device_share(const LnvPlatformWindow *window, const char *path);
 /* From now on a crash writes what is known of it into the file `path`. */
 void dt_device_catch_crashes(const char *path);
 
+/* Make a film of 10 seconds with a sound, at `path`: a white square and a beep, both at the beginning of each second. For a thread of its
+ * own: it takes a second or two. */
+LnvResult dt_device_film(const char *path);
+
 /* ==== For --self-test ========================================================================= */
 
 /* Turn the window; it takes a moment. LNV_ERR_UNSUPPORTED: this system cannot. An iPad whose windows are laid out by the user says so
@@ -67,11 +71,21 @@ LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at);
 LnvResult dt_device_typed(LnvStrBuf *out);
 /* What is selected there, in bytes of that text. */
 LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to);
+/* What is being composed there. LNV_ERR_NOT_FOUND: nothing. */
+LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to);
 
 /* The system's window for choosing a file is there. */
 bool dt_device_picking(const LnvPlatformWindow *window);
 /* As if the user had chosen this file in it; NULL: as if they had closed it. */
 LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path);
+
+/* As if the system took the sound for a call, gave it back, and the headphones were pulled out. */
+#define DT_CALL_BEGINS 0u
+#define DT_CALL_OVER 1u
+#define DT_UNPLUGGED 2u
+LnvResult dt_device_sound(uint32_t what);
+/* What the lock screen says is playing, and whether it moves on. */
+LnvResult dt_device_playing(LnvStrBuf *out_title, bool *moves);
 
 LNV_EXTERN_C_END
 

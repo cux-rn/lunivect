@@ -6,7 +6,10 @@
 #ifndef LUNIVECT_EXAMPLE_DEVICE_TEST_PAGES_H
 #define LUNIVECT_EXAMPLE_DEVICE_TEST_PAGES_H
 
+#include "lunivect/audio.h"
 #include "lunivect/layout.h"
+#include "lunivect/media.h"
+#include "lunivect/media_controls.h"
 #include "lunivect/ui.h"
 
 #include "device.h"
@@ -19,9 +22,10 @@ LNV_EXTERN_C_BEGIN
 #define DT_PAGE_TOUCH 2u
 #define DT_PAGE_TYPE 3u
 #define DT_PAGE_SYSTEM 4u
-#define DT_PAGE_LIFE 5u
-#define DT_PAGE_RESULT 6u
-#define DT_PAGE_COUNT 7u
+#define DT_PAGE_SOUND 5u
+#define DT_PAGE_LIFE 6u
+#define DT_PAGE_RESULT 7u
+#define DT_PAGE_COUNT 8u
 
 /* The fields on the page where things are typed. */
 #define DT_FIELD_CHINESE 0u
@@ -53,6 +57,49 @@ typedef struct DtSystem {
     uint64_t asked;              /* the file dialog that is open: 1 + the action, 0 none */
 } DtSystem;
 
+/* What the user has done on the page for sound. */
+#define DT_SOUND_LOCKED 0u
+#define DT_SOUND_BUTTONS 1u
+#define DT_SOUND_UNPLUGGED 2u
+#define DT_SOUND_CALLED 3u
+#define DT_SOUND_DONE_COUNT 4u
+
+/* Is the program elsewhere for a while, and does the music go on meanwhile? */
+typedef struct DtAway {
+    bool on;
+    int64_t from_ns, heard_ns, last_ns;   /* since when; how much has been heard; where it was at the last look, -1: did not play */
+} DtAway;
+
+/* What the page for sound remembers (sound.c). */
+typedef struct DtSound {
+    LnvPlatform *platform;       /* borrowed, all three; NULL: there is none */
+    LnvPlatformWindow *window;
+    LnvGpuDevice *gpu;
+    LnvNode view;                /* shows the film */
+    LnvAudioEngine *engine;
+    LnvAudioOutput *output;
+    LnvMediaControls *controls;
+    LnvMediaSource *music_source, *film_source;
+    LnvMediaPlayer *music, *film;
+    uint8_t *wav;                /* DT_MUSIC_BYTES: the source reads it where it is */
+    float loud;
+    bool music_on, film_on;      /* what the user wants */
+    bool stopped;                /* the system has the sound: see on_audio */
+    bool taken;                  /* by a call, while something played */
+    bool paused_outside;         /* with the button on the lock screen */
+    bool done[DT_SOUND_DONE_COUNT];
+    DtAway away;
+    int64_t told_ns;             /* the system knows where the music is since */
+    bool making;                 /* the film is being recorded, by film_thread */
+    int64_t making_ns;
+    LnvThread *film_thread;
+    LnvResult film_result;
+    LnvResult (*record)(const char *path);
+    char film_path[1024];
+    uint32_t pictures;           /* of the film, shown */
+    bool film_direct;            /* the first of them did not go through the CPU */
+} DtSound;
+
 typedef struct DtPages {
     LnvContext *ctx;
     LnvUi *ui;
@@ -65,6 +112,7 @@ typedef struct DtPages {
     /* Set by main.c, may be NULL. share is the button on the last page and returns what is shown under it. */
     void (*opened)(void *user, uint32_t page);
     const char *(*share)(void *user);
+    void (*ticks)(void *user);   /* from now on dt_sound_tick is to be called */
     void *user;
 
     DtFrames frames;
@@ -85,6 +133,7 @@ typedef struct DtPages {
     uint32_t cover_steps;        /* how many heights the keyboard has had on its way: main.c */
 
     DtSystem sys;
+    DtSound sound;
 
     bool step[DT_STEP_COUNT];
     char log[DT_LOG_LINES][160];

@@ -9,10 +9,12 @@
 #include "system.h"
 #include "typing.h"
 #include "report.h"
+#include "sound.h"
 
 #include "lunivect/core/files.h"
 #include "lunivect/render2d_text.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -651,7 +653,7 @@ static void picture(Fix *f, const char *name)
 
 static void test_pictures(void)
 {
-    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "system", "life", "result"};
+    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "system", "sound", "life", "result"};
     Fix f;
     uint32_t i, k;
     char text[64];
@@ -794,7 +796,125 @@ static void test_system(void)
     fix_end(&f);
 }
 
+/* ==== Sound ================================================================================== */
+
+static void test_music(void)
+{
+    const LnvAllocator *a = lnv_default_allocator();
+    const uint32_t count = DT_MUSIC_RATE * DT_MUSIC_SECONDS;
+    uint8_t *wav = (uint8_t *)lnv_alloc(a, DT_MUSIC_BYTES, 16u);
+    float *work = (float *)lnv_alloc(a, (size_t)count * sizeof(float), 16u);
+    LnvContext *ctx = NULL;
+    LnvMediaSource *source = NULL;
+    double sum = 0.0;
+    int32_t most = 0, step = 0, seam;
+    uint32_t i;
+    LNV_REQUIRE(wav != NULL && work != NULL);
+    dt_music_make(wav, work);
+    for (i = 0u; i < count; ++i) {
+        const int32_t v = (int16_t)(uint16_t)(wav[44u + i * 2u] | wav[45u + i * 2u] << 8u);
+        const int32_t b = i == 0u ? v : (int16_t)(uint16_t)(wav[42u + i * 2u] | wav[43u + i * 2u] << 8u);
+        if (abs(v) > most) most = abs(v);
+        if (abs(v - b) > step) step = abs(v - b);
+        sum += (double)v;
+    }
+    LNV_CHECK(most > 9000 && most < 32767);              /* to be heard, and nothing cut off */
+    LNV_CHECK(fabs(sum / count) < 20.0);
+    seam = (int16_t)(uint16_t)(wav[44] | wav[45] << 8u) - (int16_t)(uint16_t)(wav[DT_MUSIC_BYTES - 2u] | wav[DT_MUSIC_BYTES - 1u] << 8u);
+    LNV_CHECK(abs(seam) <= step);        /* the end fits the beginning */
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, wav, DT_MUSIC_BYTES, NULL, &source));
+    if (source != NULL) {
+        LnvMediaAudioTrackInfo info;
+        memset(&info, 0, sizeof(info));
+        LNV_CHECK_OK(lnv_media_source_audio_track_info(source, 0u, &info));
+        LNV_CHECK_EQ_INT(info.duration_ns, DT_MUSIC_SECONDS * LNV_NS_PER_SEC);
+    }
+    lnv_media_source_destroy(source);
+    lnv_context_destroy(ctx);
+    lnv_free(a, work, (size_t)count * sizeof(float), 16u);
+    lnv_free(a, wav, DT_MUSIC_BYTES, 16u);
+}
+
+/* Has it gone on while nobody looked? `stops`: after so many seconds; `gone`: how long. */
+static bool away(double gone, double stops, double starts_at, bool *good)
+{
+    DtAway w;
+    double t;
+    memset(&w, 0, sizeof(w));
+    dt_away_begin(&w, 0, (int64_t)(starts_at * 1e9));
+    for (t = 0.25; t < gone; t += 0.25) {
+        dt_away_look(&w, t <= stops ? (int64_t)(fmod(starts_at + t, 48.0) * 1e9) : -1, 48 * LNV_NS_PER_SEC);
+    }
+    return dt_away_end(&w, (int64_t)(gone * 1e9), good);
+}
+
+static void test_away(void)
+{
+    DtAway none;
+    bool good = false;
+    memset(&none, 0, sizeof(none));
+    LNV_CHECK(!dt_away_end(&none, 9 * LNV_NS_PER_SEC, &good));
+    LNV_CHECK(away(10.0, 99.0, 3.0, &good) && good);
+    LNV_CHECK(away(10.0, 99.0, 44.0, &good) && good);    /* over the end, and from the beginning again */
+    LNV_CHECK(away(60.0, 99.0, 1.0, &good) && good);
+    LNV_CHECK(away(10.0, 5.0, 3.0, &good) && !good);
+    LNV_CHECK(away(10.0, 0.0, 3.0, &good) && !good);
+    LNV_CHECK(!away(3.0, 99.0, 3.0, &good));             /* too short to tell */
+}
+
+static LnvResult no_film(const char *path)
+{
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+/* Where nothing can be heard or recorded, it says so, and nothing that happens to a phone does any harm. */
+static void test_sound(void)
+{
+    static const LnvEventType type[] = {LNV_EVENT_DID_ENTER_BACKGROUND, LNV_EVENT_AUDIO_INTERRUPTION, LNV_EVENT_AUDIO_ROUTE_CHANGED,
+                                        LNV_EVENT_MEDIA_CONTROL, LNV_EVENT_WILL_ENTER_FOREGROUND};
+    Fix f;
+    char *text;
+    size_t len;
+    uint32_t i;
+    fix_begin(&f, false);
+    dt_pages_open(&f.pages, DT_PAGE_SOUND);
+    dt_sound_music(&f.pages);
+    dt_sound_film(&f.pages);
+    LNV_CHECK(!f.pages.sound.music_on && !f.pages.sound.making);
+    dt_sound_set(&f.pages, NULL, NULL, NULL, files_in(&f.folder, "film.mp4"), no_film);
+    dt_sound_film(&f.pages);                                                 /* without a platform: a film without sound */
+    LNV_REQUIRE(f.pages.sound.making && f.pages.sound.film_thread != NULL);
+    for (i = 0u; i < 2000u && f.pages.sound.making; ++i) {
+        fix_frame(&f);
+        lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    LNV_CHECK(!f.pages.sound.making && f.pages.sound.film == NULL && !dt_sound_frame(&f.pages));
+    LNV_CHECK_EQ_INT(f.pages.sound.film_result, LNV_ERR_UNSUPPORTED);
+    for (i = 0u; i < LNV_ARRAY_COUNT(type); ++i) {
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = type[i];
+        ev.timestamp_ns = (int64_t)i * 10 * LNV_NS_PER_SEC;
+        if (type[i] == LNV_EVENT_AUDIO_ROUTE_CHANGED) ev.u.audio_route.reason = LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE;
+        if (type[i] == LNV_EVENT_MEDIA_CONTROL) ev.u.media_control.cmd = LNV_MEDIA_CMD_PLAY;
+        dt_sound_event(&f.pages, &ev);
+        dt_sound_tick(&f.pages, ev.timestamp_ns);
+    }
+    for (i = 0u; i < DT_SOUND_DONE_COUNT; ++i) LNV_CHECK(!f.pages.sound.done[i]);
+    for (i = 0u; i < 5u; ++i) dt_sound_louder(&f.pages);
+    LNV_CHECK_NEAR(f.pages.sound.loud, 0.15f, 1e-6f);                        /* and it begins again */
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    LNV_CHECK(strstr(text, "短片不行：LNV_ERR_UNSUPPORTED") != NULL && strstr(text, "做到") == NULL);
+    fix_end(&f);
+}
+
 LNV_TEST_SUITE(device_test) = {
+    {"device_test.music", test_music},
+    {"device_test.away", test_away},
+    {"device_test.sound", test_sound},
     {"device_test.system", test_system},
     {"device_test.kept", test_kept},
     {"device_test.long", test_long},
