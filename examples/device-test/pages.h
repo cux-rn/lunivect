@@ -204,7 +204,7 @@ void dt_pages_open(DtPages *p, uint32_t page);
 void dt_pages_set_device(DtPages *p, const DtDevice *device, const char *gpu, bool broke_off);
 /* DIP and pixels of the window, and its safe area: when they have changed. */
 void dt_pages_set_window(DtPages *p, float width, float height, uint32_t pixel_w, uint32_t pixel_h, float scale, LnvThickness safe);
-void dt_pages_set_start(DtPages *p, int64_t took_ns);
+void dt_pages_set_start(DtPages *p, int64_t given_ns, int64_t seen_ns, uint32_t frame);
 /* A frame was shown. `real`: when the display says. It counts on the page that measures. `taken_ns`: when what the fingers do was asked for it,
  * 0: not known. */
 void dt_pages_frame(DtPages *p, int64_t shown_ns, bool real, int64_t taken_ns);

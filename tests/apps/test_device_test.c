@@ -312,7 +312,7 @@ static void fix_begin(Fix *f, bool draws)
     d.max_fps = 120u;
     d.headroom = 8.0f;
     dt_pages_set_device(&f->pages, &d, "Apple A19 GPU", true);
-    dt_pages_set_start(&f->pages, 312 * LNV_NS_PER_MS);
+    dt_pages_set_start(&f->pages, 150 * LNV_NS_PER_MS, 312 * LNV_NS_PER_MS, 3u);
     fix_size(f, 402.0f, 874.0f, 3.0f, lnv_thickness(0.0f, 62.0f, 0.0f, 34.0f));
 }
 

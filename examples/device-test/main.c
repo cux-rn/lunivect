@@ -46,6 +46,7 @@ typedef struct Dt {
     bool pages_made;
     int64_t main_ns;             /* main() was called */
     bool first_shown;
+    int64_t first_given_ns;
     int64_t app_ns, window_ns, pages_ns;            /* when each was there, for the time of the launch */
     uint32_t built[2];                              /* what the Metal backend has made until then: libraries, pipelines */
     double built_ms[2];
@@ -185,35 +186,19 @@ static void dt_tell_touches(void)
     dt.touch_lags = 0u;
 }
 
-/* What became of the frames before the first one that was seen: which step took the time (KI-2270). In ms since main. */
-static void dt_first_frames(void)
-{
-    LnvFrameStats st[8];
-    const uint32_t n = lnv_app_frame_stats(dt.app, st, 8u);
-    uint32_t i;
-    for (i = 0u; i < n; ++i) {
-        const LnvFrameStats *f = &st[i];
-        dt_report_line(&dt.report, "启动：第 %u 帧 等到位置 %.0f，开始 %.0f，画 %.0f 到 %.0f，提交 %.0f，交出去 %.0f", (unsigned)f->frame_number,
-                       (double)(f->t_wait_end_ns - dt.main_ns) / 1e6, (double)(f->t_input_ns - dt.main_ns) / 1e6,
-                       (double)(f->t_record_begin_ns - dt.main_ns) / 1e6, (double)(f->t_record_end_ns - dt.main_ns) / 1e6,
-                       (double)(f->t_submit_end_ns - dt.main_ns) / 1e6, (double)(f->t_present_end_ns - dt.main_ns) / 1e6);
-    }
-}
-
 static void dt_on_shown(const LnvPresentInfo *info, void *user)
 {
     const bool real = (info->flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u;
     const int64_t shown = real ? info->actual_display_ns : info->t_submit_end_ns;
     LNV_UNUSED(user);
+    if (dt.first_given_ns == 0) dt.first_given_ns = info->t_submit_end_ns;
     if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) return;
     if (!dt.first_shown) {
         dt.first_shown = true;
-        dt_pages_set_start(&dt.pages, shown - dt.main_ns);
-        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f，第 %u 帧交出去 %.0f，显示 %.0f 毫秒；其中编着色器 %u 个 %.0f 毫秒，建管线 %u 个 %.0f 毫秒",
+        dt_pages_set_start(&dt.pages, dt.first_given_ns - dt.main_ns, shown - dt.main_ns, (uint32_t)info->frame_number);
+        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f 毫秒；其中编着色器 %u 个 %.0f 毫秒，建管线 %u 个 %.0f 毫秒",
                        (double)(dt.app_ns - dt.main_ns) / 1e6, (double)(dt.window_ns - dt.main_ns) / 1e6, (double)(dt.pages_ns - dt.main_ns) / 1e6,
-                       (unsigned)info->frame_number, (double)(info->t_submit_end_ns - dt.main_ns) / 1e6,
-                       (double)(shown - dt.main_ns) / 1e6, (unsigned)dt.built[0], dt.built_ms[0], (unsigned)dt.built[1], dt.built_ms[1]);
-        dt_first_frames();
+                       (unsigned)dt.built[0], dt.built_ms[0], (unsigned)dt.built[1], dt.built_ms[1]);
     }
     if (dt.back_ns != 0 && shown > dt.back_ns) {
         dt_pages_log(&dt.pages, "回来后第一帧 %.0f 毫秒", (double)(shown - dt.back_ns) / 1e6);

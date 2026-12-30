@@ -98,10 +98,13 @@ void dt_pages_set_window(DtPages *p, float width, float height, uint32_t pixel_w
                    pixel_h, (double)scale, (double)safe.top, (double)safe.bottom, (double)safe.left, (double)safe.right);
 }
 
-void dt_pages_set_start(DtPages *p, int64_t took_ns)
+/* While the system still shows how a program opens it may say of the first frames that nobody saw them. Then the one that it does speak of is
+ * the next that something asked for, and with a page that stands still that can be a second later (KI-2270). */
+void dt_pages_set_start(DtPages *p, int64_t given_ns, int64_t seen_ns, uint32_t frame)
 {
-    dt_setf(p, "dev.start", "到第一帧 %.0f 毫秒", (double)took_ns / 1e6);
-    dt_report_line(p->report, "启动到第一帧 %.1f 毫秒", (double)took_ns / 1e6);
+    dt_setf(p, "dev.start", "%.0f 毫秒画好第一帧", (double)given_ns / 1e6);
+    dt_report_line(p->report, "启动：第一帧 %.0f 毫秒交出去；系统说看见的第一个是第 %u 帧，%.0f 毫秒", (double)given_ns / 1e6, (unsigned)frame,
+                   (double)seen_ns / 1e6);
 }
 
 /* ==== Frames ================================================================================== */
