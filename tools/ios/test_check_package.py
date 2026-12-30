@@ -3,6 +3,7 @@
 
 SPDX-License-Identifier: MIT
 """
+import json
 import os
 import re
 import struct
@@ -82,6 +83,17 @@ class Picture(unittest.TestCase):
         self.assertFalse(hello_test.verdict(picture(90, 180, lambda x, y: (x * 2, y, 9)))[0])
         # Only the clock at the top: that is not the application's.
         self.assertFalse(hello_test.verdict(picture(90, 180, lambda x, y: (0, 0, 0) if y > 170 else (250, 250, 250)))[0])
+
+    def test_a_crash_report(self):
+        body = {"exception": {"type": "EXC_CRASH", "signal": "SIGABRT"}, "faultingThread": 1, "usedImages": [{"name": "libobjc.A.dylib"}, {"name": "HelloC"}],
+                "threads": [{"frames": []}, {"frames": [{"imageIndex": 0, "symbol": "objc_exception_throw", "symbolLocation": 12, "imageOffset": 1},
+                                                        {"imageIndex": 1, "imageOffset": 4096}]}]}
+        text = hello_test.crash_text('{"app_name":"HelloC"}\n' + json.dumps(body))
+        self.assertIn("SIGABRT", text)
+        self.assertIn("libobjc.A.dylib  objc_exception_throw + 12", text)
+        self.assertIn("HelloC  0x1000", text)
+        for bad in ("", "{}\n", "{}\n[]", '{}\n{"faultingThread": 9, "threads": []}'):
+            self.assertIn("cannot be read", hello_test.crash_text(bad))
 
     def test_broken_files(self):
         good = picture(9, 18, lambda x, y: (0, 0, 0))

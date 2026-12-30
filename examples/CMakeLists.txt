@@ -113,6 +113,21 @@ if(TARGET Lunivect::UI AND TARGET Lunivect::Image)
     endif()
 endif()
 
+# ios-app: an Xcode project of its own (docs/guides/09-ios-app.md). Its page can be looked at without iOS.
+if(TARGET Lunivect::App AND TARGET Lunivect::UI AND TARGET Lunivect::Image AND NOT IOS AND NOT ANDROID)
+    add_executable(ios-app-page ios-app/page_test.c widget-test-host/host.c widget-test-host/host.h)
+    target_include_directories(ios-app-page PRIVATE widget-test-host)
+    target_link_libraries(ios-app-page PRIVATE Lunivect::App Lunivect::UI Lunivect::Image)
+    if(NOT WIN32)
+        target_link_libraries(ios-app-page PRIVATE m)
+    endif()
+    lnv_apply_defaults(ios-app-page)
+    if(LNV_BUILD_TESTS)
+        add_test(NAME example.ios_app_page COMMAND ios-app-page)
+        set_tests_properties(example.ios_app_page PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # custom-widget: LogView, a widget of an application for ten million lines, used in a layout, with its test.
 if(TARGET Lunivect::Layout)
     add_executable(custom-widget custom-widget/log_view_test.c custom-widget/log_view.c custom-widget/log_view.h

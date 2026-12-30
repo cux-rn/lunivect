@@ -6,9 +6,12 @@
 
 For applications that know nothing of tests (examples/ios-app); device_test.py is for the one that does. The picture counts when most of it
 has one colour, as the background of a page, and a small part has others: a program that has crashed or shows nothing is either the home
-screen, which has pictures everywhere, or all of one colour. A manifest for the App Store has to be in the application too.
+screen, which has pictures everywhere, or all of one colour. What the program writes goes into shots/hello-swift.txt; when it ends by itself,
+that and the crash report are printed.
 """
 import argparse
+import glob
+import json
 import os
 import plistlib
 import struct
@@ -54,6 +57,34 @@ def verdict(data):
     return True, f"{part:.1%} is not background"
 
 
+def crash_text(report, frames=16):
+    """What a crash report (.ips: two JSON texts, one after the other) says about the reason and the place."""
+    _, _, body = report.partition("\n")
+    try:
+        crash = json.loads(body)
+        images = crash.get("usedImages", [])
+        out = [f"{key}: {json.dumps(crash[key])[:400]}" for key in ("exception", "termination", "asi") if key in crash]
+        thread = crash.get("lastExceptionBacktrace") or crash["threads"][crash["faultingThread"]]["frames"]
+        for frame in thread[:frames]:
+            index = frame.get("imageIndex", -1)
+            image = images[index].get("name", "?") if 0 <= index < len(images) else "?"
+            out.append(f"  {image}  {frame.get('symbol', hex(frame.get('imageOffset', 0)))} + {frame.get('symbolLocation', 0)}")
+        return "\n".join(out)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        return f"the crash report cannot be read ({error!r}): {report[:1500]}"
+
+
+def crash_of(program, since):
+    """The report of a crash of `program` after that time, or None. The system takes some seconds to write it."""
+    for _ in range(20):
+        found = [path for path in glob.glob(os.path.expanduser(f"~/Library/Logs/DiagnosticReports/{program}*.ips")) if os.path.getmtime(path) >= since]
+        if found:
+            with open(max(found, key=os.path.getmtime), encoding="utf-8", errors="replace") as source:
+                return source.read()
+        time.sleep(1)
+    return None
+
+
 def simctl(*args, check=True):
     return subprocess.run(["xcrun", "simctl", *args], check=check, text=True, stdout=subprocess.PIPE).stdout.strip()
 
@@ -65,13 +96,16 @@ def main(argv):
     args = parser.parse_args(argv)
     simulator = os.environ.get("LNV_IOS_SIMULATOR", "booted")
     with open(os.path.join(args.app, "Info.plist"), "rb") as source:
-        bundle = plistlib.load(source)["CFBundleIdentifier"]
+        about = plistlib.load(source)
+    bundle, program = about["CFBundleIdentifier"], about["CFBundleExecutable"]
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
     simctl("install", simulator, args.app)
-    simctl("launch", simulator, bundle)
-    end, good, why = time.time() + WAIT_S, False, "no picture"
-    while time.time() < end and not good:
+    begin, good, why = time.time(), False, "no picture"
+    said = os.path.splitext(args.out)[0] + ".txt"
+    with open(said, "wb") as output:
+        console = subprocess.Popen(["xcrun", "simctl", "launch", "--console", simulator, bundle], stdout=output, stderr=subprocess.STDOUT)
+    while time.time() < begin + WAIT_S and not good and console.poll() is None:
         time.sleep(3)
         simctl("io", simulator, "screenshot", "--type=bmp", args.out, check=False)
         try:
@@ -79,10 +113,14 @@ def main(argv):
                 good, why = verdict(source.read())
         except (OSError, ValueError, struct.error) as error:
             why = str(error)
-    # It is still there: this fails if it is not.
-    ended = subprocess.run(["xcrun", "simctl", "terminate", simulator, bundle], check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if ended.returncode != 0:
-        good, why = False, "it had ended by itself"
+    if console.poll() is not None:              # simctl stays as long as the program does
+        good, why = False, "it has ended by itself"
+        with open(said, encoding="utf-8", errors="replace") as source:
+            print(source.read()[-4000:])
+        crash = crash_of(program, begin)
+        print(crash_text(crash) if crash is not None else "there is no crash report: it has called exit")
+    simctl("terminate", simulator, bundle, check=False)
+    console.wait()
     print(f"hello_test.py: {bundle}: {'fine' if good else 'WRONG'}: {why}")
     return 0 if good else 1
 
