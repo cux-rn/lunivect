@@ -1250,8 +1250,50 @@ static void run_text_ex_wide(LnvGpuBackend backend)
     free(ref);
 }
 
+/* A baseline in the middle between two rows of pixels is there on every processor: some multiply and add with one rounding, some with two, and
+ * what comes out is on either side of the middle. */
+static void run_text_ex_middle(LnvGpuBackend backend)
+{
+    static const float below[] = {0.0f, 0.0005f, 0.002f};
+    LnvTextMetrics m;
+    LnvTextLayout *ly;
+    TexDrawCtx d;
+    unsigned char *ref;
+    float size;
+    size_t i;
+    TexFx t;
+
+    if (!tex_init(&t, backend)) return;
+    ref = (unsigned char *)calloc(SF_PITCH, SF_H);
+    LNV_REQUIRE(ref != NULL);
+    for (size = 24.0f; size < 200.0f; size += 96.0f) {     /* from the atlas, and as a shape */
+        float y;
+        ly = tex_layout(&t, "H", "TexFont", size, lnv_color8(255u, 255u, 255u, 255u), 0u, lnv_color8(0u, 0u, 0u, 0u));
+        lnv_text_layout_metrics(ly, &m);
+        y = 70.5f - m.first_baseline;
+        memset(&d, 0, sizeof(d));
+        d.ly = ly;
+        d.use_plain = true;
+        for (i = 0u; i < sizeof(below) / sizeof(below[0]); ++i) {
+            d.origin = lnv_vec2(12.0f, y - below[i]);
+            LNV_CHECK_OK(sf_render(&t.sf, 1.0f, lnv_color8(16u, 20u, 28u, 255u), tex_draw_cb, &d));
+            sf_read(&t.sf);
+            if (i == 0u) memcpy(ref, t.sf.px, (size_t)SF_PITCH * SF_H);
+            else sf_expect_same(&t.sf, ref, "a baseline just above the middle");
+        }
+        d.origin = lnv_vec2(12.0f, y - 0.02f);
+        LNV_CHECK_OK(sf_render(&t.sf, 1.0f, lnv_color8(16u, 20u, 28u, 255u), tex_draw_cb, &d));
+        sf_read(&t.sf);
+        LNV_CHECK(memcmp(ref, t.sf.px, (size_t)SF_PITCH * SF_H) != 0);
+        lnv_text_layout_destroy(ly);
+    }
+    free(ref);
+    tex_destroy(&t);
+}
+
 #define DEFINE_TEXT_EX_SUITE(name, backend_enum)                                                       \
     static void tex_##name##_wide(void) { run_text_ex_wide(backend_enum); }                            \
+    static void tex_##name##_middle(void) { run_text_ex_middle(backend_enum); }                        \
     static void tex_##name##_aligned(void) { run_text_ex_aligned_and_marks(backend_enum); }            \
     static void tex_##name##_turns(void) { run_text_ex_turns_and_dashes(backend_enum); }               \
     static void tex_##name##_paints(void) { run_text_ex_paints_and_lines(backend_enum); }              \
@@ -1261,6 +1303,7 @@ static void run_text_ex_wide(LnvGpuBackend backend)
     LNV_TEST_SUITE(render2d_text_ex_##name) = {                                                        \
         {"render2d." #name ".text_ex_core", tex_##name##_core},                                        \
         {"render2d." #name ".text_ex_wide", tex_##name##_wide},                                        \
+        {"render2d." #name ".text_ex_middle", tex_##name##_middle},                                    \
         {"render2d." #name ".text_ex_gradient_outline_change", tex_##name##_grad_outline},             \
         {"render2d." #name ".text_ex_paints_and_lines", tex_##name##_paints},                          \
         {"render2d." #name ".text_ex_outline_pictures", tex_##name##_pictures},                        \

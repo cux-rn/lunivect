@@ -503,6 +503,11 @@ static bool r2d_glyph_mesh_cache_is_bad(LnvR2dGlyphCache_ *gc, const LnvR2dGlyph
     return false;
 }
 
+/* The row of pixels that a baseline stands on. In the middle between two it is the lower one, also when it is above the middle by less than
+ * what a multiplication and an addition may be off: ARM does the two with one rounding, x64 with two, and the same text has to be in the same
+ * row on both. */
+static float r2d_glyph_row_(float y_px) { return floorf(y_px + (0.5f + 1.0f / 256.0f)); }
+
 static uint32_t r2d_glyph_size_q4_(float size_px)
 {
     float q = floorf(size_px * 4.0f + 0.5f);
@@ -755,7 +760,7 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
             bool skipped_bad = false;
             if (uniform_pos) {
                 float pen_px_x = mp.m[6] + pen_dip.x * mp.m[0];
-                float pen_px_y = floorf(mp.m[7] + pen_dip.y * mp.m[4] + 0.5f);
+                float pen_px_y = r2d_glyph_row_(mp.m[7] + pen_dip.y * mp.m[4]);
                 res = r2d_glyph_draw_outline_cached(c, gc, engine, run, gid, face_id, eff_scale, pen_px_x, pen_px_y,
                                                     &skipped_bad);
             } else {
@@ -823,7 +828,7 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
                         int_x = floorf(phys_x + 0.5f);
                     }
                 }
-                int_y = floorf(phys_y + 0.5f);
+                int_y = r2d_glyph_row_(phys_y);
             } else {
                 sub_x = 0u;
             }
