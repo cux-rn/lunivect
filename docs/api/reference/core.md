@@ -2038,6 +2038,8 @@ other
 
 ```c
 #define LNV_EVENT_HOTKEYS_CHANGED 0x609u     /* the state of some hotkey has changed: ask lnv_platform_hotkey_state; window_id is always 0 */
+#define LNV_EVENT_AUDIO_INTERRUPTION 0x60Au  /* the system takes the sound, or gives it back; u.audio_interruption (RFC-0025 §8.5.2) */
+#define LNV_EVENT_AUDIO_ROUTE_CHANGED 0x60Bu /* headphones and the like come and go; u.audio_route */
 #define LNV_EVENT_GPU_DEVICE_LOST 0x700u     /* posted by App (RFC-0001) */
 #define LNV_EVENT_GPU_DEVICE_RESTORED 0x701u
 ```
@@ -2605,8 +2607,8 @@ Reason for an inbound system media control command (RFC-0031 §2.1). @stability 
 
 ```c
 #define LNV_MEDIA_REASON_USER         0u /* media key, headset button, OS overlay */
-#define LNV_MEDIA_REASON_INTERRUPTION 1u /* incoming call, Android audio focus loss */
-#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* ACTION_AUDIO_BECOMING_NOISY, iOS route change */
+#define LNV_MEDIA_REASON_INTERRUPTION 1u /* Android: the audio focus is lost. iOS: see LNV_EVENT_AUDIO_INTERRUPTION */
+#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* Android: headphones are pulled out. iOS: see LNV_EVENT_AUDIO_ROUTE_CHANGED */
 ```
 
 #### `LnvMediaControlEventData`
@@ -2673,6 +2675,55 @@ typedef struct LnvHotkeyEventData {
 
 A global hotkey was pressed (RFC-0042 §5.2). @stability experimental
 
+#### `LnvAudioInterruptionPhase`
+
+```c
+typedef uint32_t LnvAudioInterruptionPhase;
+```
+
+Where an interruption of the sound stands. @stability experimental
+
+```c
+#define LNV_AUDIO_INTERRUPTION_BEGAN 0u  /* a call, an alarm, another player: the sound is off already */
+#define LNV_AUDIO_INTERRUPTION_ENDED 1u  /* does not come after every BEGAN: another player may keep the sound for good */
+```
+
+#### `LnvAudioInterruptionEventData`
+
+```c
+typedef struct LnvAudioInterruptionEventData {
+    LnvAudioInterruptionPhase phase;
+    uint32_t reason;              /* 0: not known; 1: for a while; 2: for good. iOS does not say */
+    bool should_resume;           /* with ENDED: the system thinks that what was heard before should go on */
+} LnvAudioInterruptionEventData;  /* 12 B, align 4 */
+```
+
+The system took the sound of the program, or gives it back: iOS (RFC-0025 §8.5.2). window_id is always 0. @stability experimental
+
+#### `LnvAudioRouteChangeReason`
+
+```c
+typedef uint32_t LnvAudioRouteChangeReason;
+```
+
+Why the sound comes out somewhere else. @stability experimental
+
+```c
+#define LNV_AUDIO_ROUTE_OTHER 0u
+#define LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE 1u /* headphones unplugged, Bluetooth out of reach: what plays should pause */
+#define LNV_AUDIO_ROUTE_NEW_DEVICE_AVAILABLE 2u
+```
+
+#### `LnvAudioRouteEventData`
+
+```c
+typedef struct LnvAudioRouteEventData {
+    LnvAudioRouteChangeReason reason;
+} LnvAudioRouteEventData;         /* 4 B, align 4 */
+```
+
+The sound comes out somewhere else: iOS (RFC-0025 §8.5.2). window_id is always 0. @stability experimental
+
 #### `LnvUserEventData`
 
 ```c
@@ -2707,6 +2758,8 @@ typedef struct LnvEvent {
         LnvMediaControlEventData media_control; /* @stability experimental (RFC-0031 §2.1) */
         LnvOpenFilesEventData open_files;     /* @stability experimental (RFC-0032 §2.1) */
         LnvHotkeyEventData hotkey;            /* @stability experimental (RFC-0042 §5.2) */
+        LnvAudioInterruptionEventData audio_interruption; /* @stability experimental (RFC-0025 §8.5.2) */
+        LnvAudioRouteEventData audio_route;   /* @stability experimental (RFC-0025 §8.5.2) */
         LnvUserEventData user;
     } u;
 } LnvEvent;

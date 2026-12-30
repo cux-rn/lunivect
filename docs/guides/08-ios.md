@@ -198,3 +198,118 @@ LnvPlatform *platform = lnv_app_platform((LnvApp *)my_window_ctx);
 ## 8.10 跟着系统设置
 
 深浅、减少动画、提高对比度、减少透明、语言、文字方向都由 `Lunivect::App` 跟着变，和桌面一样。手机上多一样**文字大小**：用户在“设置”里调了，界面里的字整体放大或缩小，控件跟着变高，不用写代码。要自己定，在 `LnvAppDesc.prefs_flags` 里加 `LNV_APP_PREFS_NO_AUTO_FONT_SCALE`，再用 `lnv_ui_set_font_scale`（[第 3 章](03-ui-and-themes.md)）。写死了高度的地方，字放大以后会被切掉：高度交给内容，或者用 `minHeight`。
+
+## 8.11 声音和视频
+
+播放照[第 5 章](05-audio-and-clocks.md)写，下面是手机上多出来的。整段例子在 `examples/device-test/sound.c`，能直接照抄。
+
+**说明用途。** 会话的类别由应用定，放第一个声音以前说一次：
+
+```c
+(void)lnv_platform_set_audio_session(platform, LNV_AUDIO_SESSION_PLAYBACK);
+```
+
+| 类别 | 用在 | 静音键 | 别的应用在放音乐 | 锁屏、到后台 |
+|---|---|---|---|---|
+| `LNV_AUDIO_SESSION_PLAYBACK` | 音乐、播客、视频 | 照样有声 | 它停下 | 接着放（要写 `Info.plist`） |
+| `LNV_AUDIO_SESSION_AMBIENT` | 游戏音效、按键声 | 没有声 | 一起响 | 停 |
+| `LNV_AUDIO_SESSION_RECORD` | 边录边放 | 照样有声 | 它停下 | 接着放（要写 `Info.plist`） |
+
+不说就是系统的默认：静音键管用，别的应用停下，到后台停。`RECORD` 要麦克风，`Info.plist` 里没有 `NSMicrophoneUsageDescription` 时系统会直接结束程序。桌面上这个函数什么都不做，返回 `LNV_OK`，所以不用分平台写。
+
+**后台播放。** `Info.plist` 里加：
+
+```xml
+<key>UIBackgroundModes</key>
+<array><string>audio</string></array>
+```
+
+没有写也不会出错：到后台时声音停，回来从停的地方接着放。写了、类别是 `PLAYBACK`，而且真的在出声，系统才让程序在后台跑；停了几秒以后照样会睡。
+
+在后台没有画面，也没有帧回调，照看播放器用 `lnv_app_set_timer`：取事件、放下一首、告诉锁屏放到哪里了。
+
+**来电、闹钟、拔耳机不用写代码。** `LnvAudioOutput` 自己处理：
+
+| 发生什么 | 声音 | 之后 |
+|---|---|---|
+| 来电、闹钟、别的应用要放 | 停在原处 | 系统说可以继续时自己接着放；没有说（比如用户去听别的了）就停着，用户按播放再放 |
+| 耳机拔掉、蓝牙断开 | 停在原处 | 不会自己从喇叭里响，用户按播放再放 |
+
+要做的只有让按钮跟着变：打开输出时给一个 `on_event`，`LNV_AUDIO_EVENT_DEVICE_DISCONNECTED` 是停了，`LNV_AUDIO_EVENT_DEVICE_SWITCHED` 是又放了。它只在 `lnv_audio_output_poll` 里叫。不用 `LnvAudioOutput` 的程序（自己的声音代码）用 `lnv_app_set_audio_suspend_hook`。
+
+**锁屏和控制中心**上的名字、封面、按钮是 `lunivect/media_controls.h`，和 Windows、macOS、Linux 同一套。用户按了那里的按钮，收到 `LNV_EVENT_MEDIA_CONTROL`；来电和拔耳机不走这个事件。
+
+```c
+#include "lunivect/app.h"
+#include "lunivect/media.h"
+#include "lunivect/media_controls.h"
+
+typedef struct Music {
+    LnvAudioOutput *output;
+    LnvMediaPlayer *player;
+    LnvMediaControls *controls;
+    bool playing;
+} Music;
+
+static void music_tell(Music *m)
+{
+    LnvMediaTimeline t = lnv_media_timeline_default();
+    LnvMediaPosition at;
+    if (lnv_media_player_position(m->player, &at) != LNV_OK) return;
+    t.position_ns = at.content_ns;
+    t.duration_ns = at.duration_ns;
+    t.sampled_mono_ns = at.host_time_ns;
+    (void)lnv_media_controls_set_state(m->controls, m->playing ? LNV_MEDIA_PLAYBACK_PLAYING : LNV_MEDIA_PLAYBACK_PAUSED,
+                                       LNV_MEDIA_CAP_PLAY | LNV_MEDIA_CAP_PAUSE | LNV_MEDIA_CAP_SEEK);
+    (void)lnv_media_controls_set_timeline(m->controls, &t);
+}
+
+static void music_play(Music *m, bool play)
+{
+    if ((play ? lnv_media_player_play(m->player) : lnv_media_player_pause(m->player)) == LNV_OK) m->playing = play;
+    music_tell(m);
+}
+
+/* LnvAudioOutputDesc::on_event：系统停了它，或者又放了 */
+static void music_on_audio(LnvAudioOutput *output, const LnvAudioEvent *event, void *user)
+{
+    Music *m = (Music *)user;
+    LNV_UNUSED(output);
+    if (event->kind == LNV_AUDIO_EVENT_DEVICE_DISCONNECTED) m->playing = false;
+    if (event->kind == LNV_AUDIO_EVENT_DEVICE_SWITCHED) m->playing = true;
+    music_tell(m);
+}
+
+/* LnvAppCallbacks::event 里叫它 */
+static void music_on_event(Music *m, const LnvEvent *event)
+{
+    if (event->type != LNV_EVENT_MEDIA_CONTROL) return;
+    switch (event->u.media_control.cmd) {
+    case LNV_MEDIA_CMD_PLAY: music_play(m, true); break;
+    case LNV_MEDIA_CMD_PAUSE: music_play(m, false); break;
+    case LNV_MEDIA_CMD_TOGGLE: music_play(m, !m->playing); break;
+    case LNV_MEDIA_CMD_SEEK_TO:
+        (void)lnv_media_player_seek(m->player, event->u.media_control.position_ns, LNV_MEDIA_SEEK_EXACT);
+        music_tell(m);
+        break;
+    default: break;
+    }
+}
+
+/* 开始放的时候：lnv_app_set_timer(app, 250 * LNV_NS_PER_MS, music_on_timer, m) */
+static void music_on_timer(LnvApp *app, int64_t now_ns, void *user)
+{
+    Music *m = (Music *)user;
+    LnvMediaPlayerEvent event;
+    LNV_UNUSED(app);
+    LNV_UNUSED(now_ns);
+    (void)lnv_audio_output_poll(m->output);
+    while (lnv_media_player_poll_event(m->player, &event)) {
+        if (event.type == LNV_MEDIA_EVENT_ENDED) music_play(m, false);       /* 或者放下一首 */
+    }
+}
+```
+
+**视频**用系统的硬件解码，画面直接是 Metal 贴图，不经过 CPU，10 位的 HEVC 也是。到后台时系统会收走解码器，回来时播放器自己重建，跳过错过的画面，跟上声音。所以有声音的视频到后台可以接着响；没有声音的，收到 `LNV_EVENT_DID_ENTER_BACKGROUND` 时自己 `lnv_media_player_pause`，不然回来时已经放过去了。不要在后台取画面（`lnv_media_player_acquire_frame`）：放在帧回调里就不会，那时没有帧。
+
+放完、停了几秒以后，声音设备自己关掉省电；别的应用的音乐要等最后一个 `LnvAudioOutput` 关掉才会回来，所以很久不放声音时把它关掉。

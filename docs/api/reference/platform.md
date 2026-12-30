@@ -569,7 +569,7 @@ typedef struct LnvMediaControlsDesc {
     const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B; unused for display identity on Win32 SMTC) */
     const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B; unused for display identity on Win32 SMTC) */
     uint32_t flags;               /* LnvMediaControlsFlags */
-    bool enable_bg_audio;         /* hint for Android foreground service / iOS AVAudioSession */
+    bool enable_bg_audio;         /* Android: a foreground service. iOS: the PLAYBACK session, unless the application has chosen one */
 } LnvMediaControlsDesc;
 ```
 
@@ -651,6 +651,8 @@ Only one live registration per `platform` is allowed (a second returns LNV_ERR_B
 On Linux, create never blocks the owner thread: missing bus address or an already-failed
 connection returns LNV_ERR_UNSUPPORTED; while still connecting, create returns LNV_OK and
 subsequent updates return LNV_ERR_IO (logged once) if the connection later fails.
+On macOS and iOS there is one per process, made on the main thread; `window` may be NULL. iOS shows it on the lock screen once
+the program has really been heard with the PLAYBACK session (see `enable_bg_audio`, lnv_platform_set_audio_session).
 @thread owner thread
 @ownership Caller owns `*out` and must destroy it with lnv_media_controls_destroy before `platform`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_BUSY, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
@@ -2549,8 +2551,8 @@ Open what LNV_EVENT_FILE_DIALOG has given, on every system: a path on the deskto
 lnv_platform_file_persist_uri has made of it. To save over a file, use LNV_PLATFORM_FILE_WRITE | LNV_PLATFORM_FILE_TRUNCATE; without
 TRUNCATE the rest of a longer file stays.
 
-iOS: only what the user has chosen can be opened. What is written goes into the file when it is closed, all at once, so a save that
-fails before that leaves the old file as it was. A file that is still in the cloud is fetched first: on another thread this waits for it;
+iOS: only what the user has chosen can be opened. What is written becomes the file when it is closed, all at once, so a save that
+fails leaves the old file as it was. A file that is still in the cloud is fetched first: on another thread this waits for it;
 on the thread of the platform it begins, and LNV_ERR_BUSY says to try again.
 @thread any-thread; one file is for one thread at a time
 @ownership Borrows `platform` and `uri_utf8`. The caller closes `*out_file` with lnv_platform_file_close, best before
@@ -2643,7 +2645,8 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 ```
 
 Close it. After writing, what this returns says whether the file is on the disk; on iOS it is only now put where the user has chosen, and
-after a write that failed it is not. NULL is nothing to do.
+after a write that failed it is not; it can wait there until other programs let go of the file, so close a large one on another thread.
+NULL is nothing to do.
 @thread one thread per file at a time
 @ownership Consumes `file`, also after an error.
 @return LNV_OK, LNV_ERR_ACCESS_DENIED, LNV_ERR_NO_SPACE, or LNV_ERR_IO.
@@ -3483,6 +3486,35 @@ Automatically released on lnv_platform_destroy.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED (Android),
         LNV_ERR_UNSUPPORTED (e.g., LNV_KEEP_AWAKE_SYSTEM on Linux without login1 inhibitor or iOS;
         host backend), LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `LnvAudioSessionCategory`
+
+```c
+typedef uint32_t LnvAudioSessionCategory;
+```
+
+What the sound of a program is to the system of a phone (RFC-0025 §8.5.2). @stability experimental
+
+```c
+#define LNV_AUDIO_SESSION_PLAYBACK 0u /* music, films: heard although the phone is switched to silent, and the others are silent meanwhile */
+#define LNV_AUDIO_SESSION_AMBIENT  1u /* games, sounds of an interface: silent with the phone, and over the music of others */
+#define LNV_AUDIO_SESSION_RECORD   2u /* plays and records: calls, voice notes */
+```
+
+#### `lnv_platform_set_audio_session`
+
+```c
+LNV_API LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category);
+```
+
+Say what the sound of the program is, once, before the first sound. iOS: without it the sound is silent with the phone, and silences
+others. The sound also goes on in the background if it is PLAYBACK or RECORD and Info.plist has `audio` in UIBackgroundModes. Desktops
+have nothing like it: LNV_OK, and nothing happens. The device rests when nothing has been heard for 3 s, but others whose music was
+silenced go on only when the last LnvAudioOutput is closed.
+@thread owner thread
+@ownership Borrows `platform`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO (the system refuses), LNV_ERR_NOT_IMPLEMENTED (Android), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/platform_android.h`

@@ -1068,6 +1068,18 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_app_set_timer",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_timer(LnvApp *app, int64_t interval_ns, LnvAppTimerFn fn, void *user);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_app_set_audio_suspend_hook",
+          "header": "lunivect/app.h",
+          "signature": "LNV_API LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_app_context",
           "header": "lunivect/app.h",
           "signature": "LNV_API LnvContext *lnv_app_context(const LnvApp *app);",
@@ -1321,6 +1333,16 @@
           "stability": "stable"
         },
         {
+          "name": "LnvAppTimerFn",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAppAudioSuspendFn",
+          "header": "lunivect/app.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvAppCounters",
           "header": "lunivect/app.h",
           "stability": "stable"
@@ -1422,6 +1444,12 @@
           "name": "LNV_APP_PREFS_NO_AUTO_FONT_SCALE",
           "header": "lunivect/app.h",
           "value": "0x10u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_APP_PREFS_NO_AUTO_AUDIO_INTERRUPT",
+          "header": "lunivect/app.h",
+          "value": "0x20u",
           "stability": "experimental"
         },
         {
@@ -4875,6 +4903,26 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvAudioInterruptionPhase",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioInterruptionEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioRouteChangeReason",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioRouteEventData",
+          "header": "lunivect/core/event.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvUserEventData",
           "header": "lunivect/core/event.h",
           "stability": "stable"
@@ -6113,6 +6161,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_EVENT_AUDIO_INTERRUPTION",
+          "header": "lunivect/core/event.h",
+          "value": "0x60Au",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_EVENT_AUDIO_ROUTE_CHANGED",
+          "header": "lunivect/core/event.h",
+          "value": "0x60Bu",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_EVENT_GPU_DEVICE_LOST",
           "header": "lunivect/core/event.h",
           "value": "0x700u",
@@ -6966,6 +7026,36 @@
         },
         {
           "name": "LNV_MEDIA_REASON_OUTPUT_LOST",
+          "header": "lunivect/core/event.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_INTERRUPTION_BEGAN",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_INTERRUPTION_ENDED",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_ROUTE_OTHER",
+          "header": "lunivect/core/event.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_ROUTE_OLD_DEVICE_UNAVAILABLE",
+          "header": "lunivect/core/event.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_ROUTE_NEW_DEVICE_AVAILABLE",
           "header": "lunivect/core/event.h",
           "value": "2u",
           "stability": "experimental"
@@ -15307,6 +15397,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_platform_set_audio_session",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudioSessionCategory category);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_android_attach_activity",
           "header": "lunivect/platform_android.h",
           "signature": "LNV_API LnvResult lnv_platform_android_attach_activity(void *game_activity);",
@@ -15680,6 +15776,11 @@
         },
         {
           "name": "LnvKeepAwake",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvAudioSessionCategory",
           "header": "lunivect/platform.h",
           "stability": "experimental"
         },
@@ -16626,6 +16727,24 @@
         },
         {
           "name": "LNV_KEEP_AWAKE_SYSTEM",
+          "header": "lunivect/platform.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_SESSION_PLAYBACK",
+          "header": "lunivect/platform.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_SESSION_AMBIENT",
+          "header": "lunivect/platform.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_AUDIO_SESSION_RECORD",
           "header": "lunivect/platform.h",
           "value": "2u",
           "stability": "experimental"

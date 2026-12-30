@@ -88,9 +88,10 @@ Lunivect 1.0 明确包含完整的 Android 适配、iOS 适配（Tier 2，CI 以
 #define LNV_EVENT_GESTURE_ROTATE        0x411u /* OS trackpad rotate; u.gesture */
 #define LNV_EVENT_GESTURE_SWIPE         0x412u /* OS trackpad swipe; u.gesture */
 
-/* Audio session interruption & route changes (0x605..0x606; 0x603..0x604 reserved by RFC-0026; window_id == 0) */
-#define LNV_EVENT_AUDIO_INTERRUPTION    0x605u /* OS audio focus/interruption; u.audio_interruption */
-#define LNV_EVENT_AUDIO_ROUTE_CHANGED   0x606u /* headphone unplug / route switch; u.audio_route */
+/* Audio session interruption & route changes (0x60A..0x60B; window_id == 0). First planned as 0x605..0x606, which
+ * LNV_EVENT_MEDIA_CONTROL (RFC-0031) and LNV_EVENT_OPEN_FILES have taken since (changed 2026-12-30, T7-IOS-01). */
+#define LNV_EVENT_AUDIO_INTERRUPTION    0x60Au /* OS audio focus/interruption; u.audio_interruption */
+#define LNV_EVENT_AUDIO_ROUTE_CHANGED   0x60Bu /* headphone unplug / route switch; u.audio_route */
 ```
 
 在既有 `LnvFileDialogEventData`（`include/lunivect/core/event.h`）末尾利用既有 4 字节尾部填充（64 位下位于 `LnvResult result` 后的偏移 `28..31`）新增 `uint32_t flags` 字段，**`sizeof(LnvFileDialogEventData)` 保持精确 32 字节、`alignof == 8` 完全不变**：
@@ -1001,6 +1002,14 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
    */
   LNV_API LnvResult lnv_app_set_audio_suspend_hook(LnvApp *app, LnvAppAudioSuspendFn fn, void *user);
   ```
+- **2026-12-30 修订（`T7-IOS-01` 第 5 批写代码时定的，iOS）**：
+  1. **打断由声音引擎自己处理，应用不用写代码。** 引擎在 iOS 上自己听 `AVAudioSession` 的通知（`src/audio/session_ios.m`），`LnvAudioOutput` 停在原处，系统说继续时接着放，拔耳机不自动继续；应用从 `on_event` 知道（`DEVICE_DISCONNECTED`、`DEVICE_SWITCHED`）。上面的钩子留给不用 `LnvAudioOutput` 的程序，和让按钮跟着变。平台层另外听一遍，只为发事件。两个模块之间照旧没有依赖。
+  2. **一件事只走一条路**：打断和拔耳机只有 `LNV_EVENT_AUDIO_INTERRUPTION`、`LNV_EVENT_AUDIO_ROUTE_CHANGED`；`LNV_EVENT_MEDIA_CONTROL` 只在用户按了锁屏、控制中心、耳机上的按钮时来（RFC-0031 §3）。
+  3. **设备用时才开**：打开输出不启动设备，第一次放才启动；没有东西放 3 秒以后停下。不然一个开着的输出会一直占着声音，也耗电。只在 iOS 上这样，桌面照旧一打开就跑。
+  4. **到后台**：`Info.plist` 没有 `UIBackgroundModes: audio` 时当场停设备，回前台自动接着放；有就不停，能不能出声由系统按类别定（`AMBIENT` 不能）。
+  5. **`lnv_app_set_timer`（新的公共接口）**：后台没有帧，照看播放器、换下一首要有人叫。每个 App 一个，间隔 1 毫秒到一年，错过的不补。桌面上窗口最小化时一样有用。
+  6. **会话的类别由应用定**，没有定过时 `LnvMediaControlsDesc.enable_bg_audio` 当作 `PLAYBACK`。
+  7. Android 还没有：`lnv_platform_set_audio_session` 返回 `LNV_ERR_NOT_IMPLEMENTED`，不发这两个事件（音频焦点和 `ACTION_AUDIO_BECOMING_NOISY`，归 `T7-AND-01`）。
 
 #### 8.5.3 系统字体缩放（扩展 `RFC-0026` `LnvSystemPrefs`）
 
@@ -1024,7 +1033,7 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 
 ## 9. 既有 `platform.h` 全部函数移动端行为表
 
-iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4 批）。和表里写的有关、要多说一句的：
+iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）。和表里写的有关、要多说一句的：
 
 - **剪贴板**：iOS 在程序读别的应用复制的内容时会问用户“允许粘贴吗”。所以只有应用要内容时才读；`has_format`、`list_formats` 和文字框菜单里“粘贴”亮不亮只看类型，不会问。`lnv_platform_clipboard_read_async` 在另一个线程读，用户想多久都不卡界面。回到前台时比 `changeCount`，变了才发 `LNV_EVENT_CLIPBOARD_CHANGED`。写 `image/bmp` 时同时放一份 PNG，读 `image/bmp` 时别的格式会转过来。
 - **锁定方向**：`Info.plist` 不允许的方向返回 `LNV_ERR_UNSUPPORTED`（交给 UIKit 会崩）。iOS 16 起用 `requestGeometryUpdate`，15 用旧办法。`LANDSCAPE` 是两个横向里的一个，已经横着就不翻。
