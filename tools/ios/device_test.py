@@ -26,7 +26,9 @@ import time
 
 BUNDLE = "org.lunivect.devicetest"
 OTHER = "com.apple.Preferences"
-AWAY_SECONDS = 12           # the program wants to have been away for 5, and to be sent there takes a slow machine a few
+AWAY_SECONDS = 8            # the program wants to have been away for 5
+GONE_SECONDS = 90           # the longest that a slow machine may take to send it away; 17 have been seen
+GONE = "@后台"              # the program writes it into its report when it is in the background
 LONGEST_SECONDS = 900
 # `keyboard` is for the one who reads the output: what the system writes after it is about its keyboard.
 LINE = re.compile(r"DEVICE-TEST (shot|away|keyboard|problem|done) (.*)")
@@ -54,6 +56,23 @@ def verdict(said, pictures=True):
     return out
 
 
+def wait_until_gone(report, before, seconds=GONE_SECONDS, sleep=time.sleep):
+    """Until the report says once more than `before` times that the program is in the background. False: it never did."""
+    for _ in range(int(seconds * 2)):
+        if times_gone(report) > before:
+            return True
+        sleep(0.5)
+    return False
+
+
+def times_gone(report):
+    try:
+        with open(report, encoding="utf-8", errors="replace") as file:
+            return sum(line.rstrip().endswith(GONE) for line in file)
+    except OSError:
+        return 0
+
+
 def simctl(*args, check=True):
     return subprocess.run(["xcrun", "simctl", *args], check=check, text=True, stdout=subprocess.PIPE).stdout.strip()
 
@@ -71,6 +90,7 @@ def main(argv):
     simctl("install", simulator, args.app)
     documents = os.path.join(simctl("get_app_container", simulator, BUNDLE, "data"), "Documents")
     os.makedirs(documents, exist_ok=True)
+    report = os.path.join(documents, "lunivect-test.txt")
 
     said = []
     if args.alone:
@@ -97,13 +117,15 @@ def main(argv):
                     with open(os.path.join(documents, "go-" + heard[1]), "w", encoding="ascii"):
                         pass
                 elif heard[0] == "away":
+                    before = times_gone(report)
                     simctl("launch", simulator, OTHER, check=False)
+                    if not wait_until_gone(report, before):
+                        print("the program has not gone to the background", flush=True)
                     time.sleep(AWAY_SECONDS)
                     simctl("launch", simulator, BUNDLE, check=False)
         program.wait()
     finally:
         watchdog.cancel()
-    report = os.path.join(documents, "lunivect-test.txt")
     if os.path.isfile(report):
         shutil.copyfile(report, os.path.join(args.out, "lunivect-test.txt"))
     problems = verdict(said, not args.alone)

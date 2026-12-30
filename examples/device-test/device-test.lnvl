@@ -260,7 +260,7 @@
                 { VideoView; id = "hdr"; width = "fill"; height = 200; cornerRadius = 12; background = "#000000"; accessibleName = "HDR 的画面"; };
                 { Text; text = bind "col.film"; width = "fill"; textWrap = "word"; };
                 { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
-                  text = "太阳应该比上面第一格的白亮得多，周围的光晕一圈一圈变暗，没有一道道的边。下面四块：灰；和第一格一样白；三倍亮的白；很红的红。"; };
+                  text = bind "col.sun"; };
             };
         };
         };

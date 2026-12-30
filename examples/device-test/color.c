@@ -277,6 +277,7 @@ void dt_color_tell(DtPages *p, const LnvWindowDisplayColor *d, LnvGpuColorSpace 
     DtColor *c = &p->color;
     const bool other = !c->told || c->kind != d->kind || c->space != space;
     uint32_t i, last = 0u;
+    bool bright;
     if (!other && c->headroom == d->headroom && c->most == d->max_headroom) return;
     c->told = true;
     c->kind = d->kind;
@@ -290,7 +291,10 @@ void dt_color_tell(DtPages *p, const LnvWindowDisplayColor *d, LnvGpuColorSpace 
     for (i = 0u; i < LIGHTS; ++i) {
         if (k_times[i] <= d->headroom) last = i;
     }
-    if (space != LNV_GPU_COLOR_SPACE_SCRGB_LINEAR || last == 0u) dt_pages_say(p, "col.lights", "现在不能比白更亮：八格一样白。");
+    bright = space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR && last != 0u;
+    dt_pages_say(p, "col.sun", bright ? "太阳应该比上面第一格的白亮得多，周围的光晕一圈一圈变暗，没有一道道的边。下面四块：灰；和第一格一样白；三倍亮的白；很红的红。"
+                                      : "现在不能比白更亮，亮的地方都压到了白以内：太阳和第三块接近白，第二块比白暗一点。光晕应该一圈一圈变暗，没有一道道的边。");
+    if (!bright) dt_pages_say(p, "col.lights", "现在不能比白更亮：八格一样白。");
     else if (last == LIGHTS - 1u) dt_pages_say(p, "col.lights", "八格应该一格比一格亮，第一格和普通的白一样。");
     else color_say(p, "col.lights", "到 %.4g 倍为止应该一格比一格亮，再往右的差不多一样亮。第一格和普通的白一样。", (double)k_times[last]);
     /* The system changes how much there is all the time; what is written down is where it went. */
@@ -676,6 +680,7 @@ void dt_color_begin(DtPages *p)
     dt_pages_say(p, "col.now", "还没有问过屏幕");
     dt_pages_say(p, "col.vivid", "");
     dt_pages_say(p, "col.lights", "");
+    dt_pages_say(p, "col.sun", "");
     dt_pages_say(p, "col.film", "");
 }
 
