@@ -36,11 +36,8 @@
     const NSUInteger type = [[info objectForKey:AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
     if (type == AVAudioSessionInterruptionTypeBegan) {
         /* Told on the way back to the front, about the time before: the program was asleep, and its sound with it. Nobody has called. */
-        bool slept = [[info objectForKey:AVAudioSessionInterruptionWasSuspendedKey] boolValue];
-        if (@available(iOS 14.5, *)) {
-            NSNumber *why = [info objectForKey:AVAudioSessionInterruptionReasonKey];
-            if (why != nil && why.unsignedIntegerValue == 1u) slept = true;    /* ...ReasonAppWasSuspended, deprecated since */
-        }
+        NSNumber *why = [info objectForKey:AVAudioSessionInterruptionReasonKey];
+        const bool slept = why != nil && why.unsignedIntegerValue == 1u;   /* ...ReasonAppWasSuspended; from iOS 16 on nobody tells it */
         [self tell:slept ? LNV_AUDIO_IOS_STOPPED_ : LNV_AUDIO_IOS_TAKEN_];
     } else if (type == AVAudioSessionInterruptionTypeEnded) {
         const NSUInteger opt = [[info objectForKey:AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];

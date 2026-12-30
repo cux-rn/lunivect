@@ -264,6 +264,27 @@ static void test_a_call_between_two_looks(void)
     bed_close_(&b);
 }
 
+/* One call ends and the next one is there before anybody has looked: nothing plays in between, and all of it after the second. */
+static void test_a_call_after_a_call(void)
+{
+    Bed b;
+    bed_open_(&b, LNV_AUDIO_ON_DISCONNECT_PAUSE);
+    bed_play_(&b);
+    lnv_audio_session_taken_(&b.eng->session);
+    bed_wait_(&b, 0);
+    LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 10u);
+    lnv_audio_session_given_(&b.eng->session, true);
+    lnv_audio_session_taken_(&b.eng->session);
+    bed_wait_(&b, 0);
+    LNV_CHECK_EQ_U64(b.back, 0u);
+    LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
+    lnv_audio_session_given_(&b.eng->session, true);
+    bed_wait_(&b, 0);
+    LNV_CHECK_EQ_U64((uint64_t)(b.back * 10u + b.goes_on), 11u);
+    LNV_CHECK(bed_run_(&b, 3u) > 0.2f);
+    bed_close_(&b);
+}
+
 /* The system does not say to go on, after another player say: only an output that always goes on does. */
 static void test_not_told_to_go_on(void)
 {
@@ -568,6 +589,7 @@ LNV_TEST_SUITE(audio_session) = {
     { "audio.session.a_call", test_a_call },
     { "audio.session.a_call_leaves_the_paused", test_a_call_leaves_the_paused },
     { "audio.session.a_call_between_two_looks", test_a_call_between_two_looks },
+    { "audio.session.a_call_after_a_call", test_a_call_after_a_call },
     { "audio.session.not_told_to_go_on", test_not_told_to_go_on },
     { "audio.session.play_during_a_call", test_play_during_a_call },
     { "audio.session.background", test_background },

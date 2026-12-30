@@ -72,11 +72,8 @@ static void lnv_iosa_tell_(LnvMobileAudio_ what)
     NSDictionary *info = n.userInfo;
     if ([[info objectForKey:AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan) {
         /* On the way back to the front, about the time before: the program was asleep, that is all. */
-        if ([[info objectForKey:AVAudioSessionInterruptionWasSuspendedKey] boolValue]) return;
-        if (@available(iOS 14.5, *)) {
-            NSNumber *why = [info objectForKey:AVAudioSessionInterruptionReasonKey];
-            if (why != nil && why.unsignedIntegerValue == 1u) return;
-        }
+        NSNumber *why = [info objectForKey:AVAudioSessionInterruptionReasonKey];
+        if (why != nil && why.unsignedIntegerValue == 1u) return;     /* ...ReasonAppWasSuspended; from iOS 16 on nobody tells it */
         lnv_iosa_tell_(LNV_MOBILE_AUDIO_TAKEN_);
     } else {
         const NSUInteger opt = [[info objectForKey:AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];

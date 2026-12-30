@@ -563,7 +563,7 @@ def generate(profile, out_root, commit):
     if "platform" in modules:
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
-                  "    backends/lunivect_platform_clip_types_apple.m,\n"
+                  "    backends/lunivect_platform_clip_types_apple.m, backends/lunivect_platform_media_controls_apple.m,\n"
                   "    backends/lunivect_platform_cursor_cocoa.m, backends/lunivect_platform_system_prefs_cocoa.m,\n"
                   "    backends/lunivect_platform_drag_out_cocoa.m and backends/lunivect_platform_app_menu_cocoa.m\n"
                   "    with -fno-objc-arc, and backends/lunivect_platform_hotkeys_macos.c, linking -framework AppKit -framework Carbon\n"
