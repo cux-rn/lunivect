@@ -114,9 +114,10 @@ target_link_libraries(MyApp PRIVATE Lunivect::App Lunivect::Layout)  # 传递依
 - **给本机用的工具**：`svgc`、`layoutc` 这些编译期工具要在编译的机器上运行。交叉编译时由 `cmake/LunivectHostTools.cmake` 另配置一棵本机的树来编它们（`LNV_HOST_TOOLS`，默认开），Android 和 iOS 用同一种办法；已经有现成的可以用 `LNV_SVGC`、`LNV_LAYOUTC` 指过去。
 - **测试**：`ctest --preset ios-sim-arm64-debug`。CTest 通过 `CMAKE_CROSSCOMPILING_EMULATOR` 调用 `tools/ios/sim_run.py`，它用 `xcrun simctl spawn` 在开着的模拟器里运行程序，返回退出码。先开模拟器：`python3 tools/ios/simulators.py boot iphone`，把它打印的 `LNV_IOS_SIMULATOR=…` 放进环境变量。
   - `simctl spawn` 的进程没有 UIKit 的窗口，所以真窗口由 `examples/device-test --self-test` 检查：`tools/ios/device_test.py` 装上它、逐页截图、切到别的 App 再回来。
-  - Metal 参考图在模拟器上跑一遍，只作记录：参考图是在 Mac 上画的。
+  - Metal 参考图在模拟器上只在每周那次跑一遍，只作记录：参考图是在 Mac 上画的。
+- **真机上由电脑启动自检**：给程序参数 `--self-test`；给不了参数时，先在它的 Documents 里放一个叫 `self-test` 的文件（内容不论），再打开它，文件会被删掉，只算一次。它自己走完九页就退出，不等任何人，一直不熄屏；手机要先解锁。结果在 Documents 的 `lunivect-test.txt`，最后一行是“自检结束：N 处不对”；两分钟没有动静会写停在第几步。模拟器里用 `tools/ios/device_test.py --alone` 走同一条路。
 - **安装包**：`tools/ios/package_app.py` 从编好的程序和 `Info.plist` 做出 `.app` 和 `.ipa`，并检查平台、架构、链接的库、文件清单、大小。**不用证书**，只有 `codesign --sign -` 的临时签名；装到真机之前要自己重新签名。
-- **CI**：`.github/workflows/ios.yml`，每周一次加手动，不在 PR 的检查里，理由同 `macos.yml`。
+- **CI**：`.github/workflows/ios.yml`，每周一次加手动，不在 PR 的检查里，理由同 `macos.yml`。三个作业同时跑：`device` 出安装包，`pages` 走一遍检查程序并截图，`tests` 跑测试；手动启动时 `-f what=device`（或 `pages`、`tests`）只跑一个。GitHub 的 Mac 等 15 分钟没有就取消，最后的 “What became of each” 会写明是“没有机器”还是“没过”。
 
 ## 2. 测试体系
 

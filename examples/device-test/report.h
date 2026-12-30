@@ -14,6 +14,7 @@ LNV_EXTERN_C_BEGIN
 
 #define DT_REPORT_NAME "lunivect-test.txt"      /* in the folder that the user can see */
 #define DT_REPORT_OLD_NAME "lunivect-test-old.txt"
+#define DT_REPORT_ASK_NAME "self-test"          /* put there by a computer that cannot give the program an argument */
 #define DT_REPORT_MAX_BYTES (1024u * 1024u)     /* a file larger than this becomes the old one when the program starts */
 
 /* What the program was doing last. A run whose last word is ACTIVE has not ended by itself: iOS ends only programs in the background. */
@@ -37,6 +38,8 @@ typedef struct DtReport {
  */
 LnvResult dt_report_open(DtReport *r, const LnvAllocator *allocator, const char *dir);
 void dt_report_close(DtReport *r);
+/* There was a file DT_REPORT_ASK_NAME in the folder `dir`. It is gone now, so it counts once. */
+bool dt_report_asked(const char *dir);
 
 /* One line, on the disk when this returns: the seconds since the program began, then the text. Longer than 400 bytes: cut. Line breaks in
  * it become spaces. Any thread. */

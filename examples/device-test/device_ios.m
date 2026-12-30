@@ -46,7 +46,7 @@ void dt_device_read(DtDevice *out)
     if (simulated != NULL) {
         dt_copy(out->model, sizeof(out->model), [NSString stringWithFormat:@"%s（模拟器）", simulated]);
     } else if (uname(&u) == 0) {
-        dt_copy(out->model, sizeof(out->model), [NSString stringWithUTF8String:u.machine]);
+        dt_copy(out->model, sizeof(out->model), [NSString stringWithFormat:@"%s（真机）", u.machine]);
     }
     dt_copy(out->system, sizeof(out->system), [NSString stringWithFormat:@"%@ %@", device.systemName, device.systemVersion]);
     dt_copy(out->gamut, sizeof(out->gamut), screen.traitCollection.displayGamut == UIDisplayGamutP3 ? @"P3" : @"sRGB");

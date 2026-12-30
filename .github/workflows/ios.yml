@@ -1,7 +1,9 @@
 # iOS: the libraries and the test programs for the iPhone and the iPad, the tests in the simulator, and the test app (T7-IOS-01).
 # Not part of pull requests, for the reason in macos.yml: GitHub's macOS machines often cannot be had for hours, and one that never
 # came used to hold every merge (docs/decisions/2026-12-23-macos-not-on-pull-requests.md). Runs weekly on main; start it by hand on a
-# branch that changes code for iOS and before a release: gh workflow run ios.yml --ref <branch>
+# branch that changes code for iOS and before a release: gh workflow run ios.yml --ref <branch> [-f what=device|pages|tests]
+# `device` makes the .ipa for a real iPhone (5 minutes), `pages` goes through examples/device-test and takes pictures (20 minutes),
+# `tests` runs everything that needs no window (30 minutes). A job that no machine was there for shows up as "no machine" in the last job.
 # Nothing here is signed with a certificate, and there is none in this repository.
 # SPDX-License-Identifier: MIT
 name: iOS
@@ -10,6 +12,12 @@ on:
   schedule:
     - cron: '10 20 * * 6'
   workflow_dispatch:
+    inputs:
+      what:
+        description: Which of the jobs
+        type: choice
+        options: [all, device, pages, tests]
+        default: all
   push:
     branches: [claude/ios-ci]
 
@@ -22,11 +30,17 @@ permissions: {}
 jobs:
   device:
     name: iOS device build (arm64)
+    if: github.event_name != 'workflow_dispatch' || inputs.what == 'all' || inputs.what == 'device'
     permissions:
       contents: read
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    outputs:
+      began: ${{ steps.machine.outputs.began }}
     steps:
+      - name: There is a machine
+        id: machine
+        run: echo "began=yes" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -70,13 +84,19 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  simulator:
-    name: iOS simulator build and tests (arm64)
+  pages:
+    name: iOS simulator, the test application page by page
+    if: github.event_name != 'workflow_dispatch' || inputs.what == 'all' || inputs.what == 'pages'
     permissions:
       contents: read
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 75
+    outputs:
+      began: ${{ steps.machine.outputs.began }}
     steps:
+      - name: There is a machine
+        id: machine
+        run: echo "began=yes" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -95,9 +115,7 @@ jobs:
           set -o pipefail
           cmake --build --preset ios-sim-arm64-debug --target device-test -- -k 0 2>&1 | tee build-application.log
       - name: Start a simulator
-        if: success() || failure()
         run: python3 tools/ios/simulators.py boot iphone >> "$GITHUB_ENV"
-      # First, as everything else takes most of an hour.
       - name: The test application on an iPhone and an iPad
         env:
           LNV_COMMIT: ${{ github.sha }}
@@ -106,12 +124,11 @@ jobs:
             --out dist --commit "$LNV_COMMIT"
           result=0
           python3 tools/ios/device_test.py --app dist/device-test.app --out shots/iphone || result=1
-          phone="$LNV_IOS_SIMULATOR"
-          xcrun simctl shutdown "$phone" || true               # two at a time are too much for the machine
+          # As a computer starts it on a real one: nobody answers, and it has to come to its end.
+          python3 tools/ios/device_test.py --app dist/device-test.app --out shots/iphone-alone --alone || result=1
+          xcrun simctl shutdown "$LNV_IOS_SIMULATOR" || true   # two at a time are too much for the machine
           eval "export $(python3 tools/ios/simulators.py boot ipad)"
           python3 tools/ios/device_test.py --app dist/device-test.app --out shots/ipad || result=1
-          xcrun simctl shutdown "$LNV_IOS_SIMULATOR" || true
-          xcrun simctl bootstatus "$phone" -b                   # for the tests
           exit "$result"
       - name: Upload the pictures
         if: always()
@@ -121,11 +138,50 @@ jobs:
           path: shots/
           retention-days: 14
           if-no-files-found: ignore
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-pages-logs
+          path: |
+            configure-simulator.log
+            build-application.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  tests:
+    name: iOS simulator tests (arm64)
+    if: github.event_name != 'workflow_dispatch' || inputs.what == 'all' || inputs.what == 'tests'
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 90
+    outputs:
+      began: ${{ steps.machine.outputs.began }}
+    steps:
+      - name: There is a machine
+        id: machine
+        run: echo "began=yes" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list devices available
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake --preset ios-sim-arm64-debug -DLNV_WARNINGS_AS_ERRORS=ON 2>&1 | tee configure-simulator.log
       - name: Build
-        if: success() || failure()
         run: |
           set -o pipefail
           cmake --build --preset ios-sim-arm64-debug -- -k 0 2>&1 | tee build-simulator.log
+      - name: Start a simulator
+        if: success() || failure()
+        run: python3 tools/ios/simulators.py boot iphone >> "$GITHUB_ENV"
       - name: Test
         if: success() || failure()
         env:
@@ -133,8 +189,8 @@ jobs:
         run: |
           set -o pipefail
           ctest --preset ios-sim-arm64-debug --output-on-failure -LE 'conformance|golden' 2>&1 | tee tests-simulator.log
-      - name: Golden images (for the record; the references are of a Mac)
-        if: success() || failure()
+      - name: Golden images (weekly, for the record; the references are of a Mac)
+        if: github.event_name == 'schedule' && (success() || failure())
         continue-on-error: true
         env:
           LNV_GOLDEN_KEEP: "1"
@@ -146,17 +202,44 @@ jobs:
           name: ios-simulator-logs
           path: |
             configure-simulator.log
-            build-application.log
             build-simulator.log
             tests-simulator.log
             golden-simulator.log
           retention-days: 7
           if-no-files-found: ignore
       - name: Upload Golden images
-        if: always()
+        if: github.event_name == 'schedule' && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ios-simulator-golden
           path: build/ios-sim-arm64-debug/golden-out/
           retention-days: 7
           if-no-files-found: ignore
+
+  outcome:
+    name: What became of each
+    if: always()
+    needs: [device, pages, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tell a job that failed from one that never had a machine
+        env:
+          DEVICE: ${{ needs.device.result }}:${{ needs.device.outputs.began }}
+          PAGES: ${{ needs.pages.result }}:${{ needs.pages.outputs.began }}
+          TESTS: ${{ needs.tests.result }}:${{ needs.tests.outputs.began }}
+        run: |
+          bad=0
+          tell() {
+            case "$2" in
+              success:*) echo "$1: passed" ;;
+              skipped:*) echo "$1: not asked for" ;;
+              failure:yes) echo "::error title=$1::failed, see its log"; bad=1 ;;
+              cancelled:yes) echo "::warning title=$1::stopped in the middle" ;;
+              *) echo "::warning title=$1::no machine, nothing of it has run" ;;
+            esac
+          }
+          tell "device build" "$DEVICE"
+          tell "test application" "$PAGES"
+          tell "tests" "$TESTS"
+          exit "$bad"

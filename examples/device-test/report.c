@@ -137,6 +137,16 @@ void dt_report_line(DtReport *r, const char *format, ...)
     (void)fwrite(line, 1u, len + 1u, r->file);
 }
 
+bool dt_report_asked(const char *dir)
+{
+    LnvStrBuf path;
+    bool asked;
+    lnv_strbuf_init(&path, lnv_default_allocator());
+    asked = lnv_strbuf_appendf(&path, "%s/%s", dir, DT_REPORT_ASK_NAME) == LNV_OK && lnv_fs_remove(lnv_strbuf_cstr(&path)) == LNV_OK;
+    lnv_strbuf_destroy(&path);
+    return asked;
+}
+
 void dt_report_mark(DtReport *r, DtMark mark)
 {
     if (mark <= DT_MARK_END) dt_report_line(r, "%s", k_mark[mark]);

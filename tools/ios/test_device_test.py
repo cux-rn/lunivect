@@ -29,6 +29,10 @@ class Said(unittest.TestCase):
         self.assertEqual(len(device_test.verdict(good + [("problem", "x")])), 1)
         self.assertEqual(len(device_test.verdict(good[:1])), 1)
         self.assertEqual(len(device_test.verdict([])), 2)
+        # Alone: it takes no pictures, and waits for nobody.
+        self.assertEqual(device_test.verdict(good[1:], False), [])
+        self.assertEqual(len(device_test.verdict(good, False)), 1)
+        self.assertEqual(len(device_test.verdict([("away", "now")] + good[1:], False)), 1)
 
     def test_what_the_program_says_is_understood(self):
         with open(PROGRAM, encoding="utf-8") as source:

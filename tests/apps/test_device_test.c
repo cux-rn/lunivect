@@ -92,6 +92,20 @@ static void test_kept(void)
     files_folder_end(&f);
 }
 
+/* A computer puts a file there, and that counts once. */
+static void test_asked(void)
+{
+    FilesFolder f;
+    LNV_REQUIRE(files_folder_begin(&f, "device_test_asked"));
+    LNV_CHECK(!dt_report_asked(f.path));
+    LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, "self-test.txt"), "", 0u, 0u));
+    LNV_CHECK(!dt_report_asked(f.path) && files_exists(files_in(&f, "self-test.txt")));
+    LNV_CHECK_OK(lnv_fs_write_all(files_in(&f, DT_REPORT_ASK_NAME), "", 0u, 0u));
+    LNV_CHECK(dt_report_asked(f.path) && !files_exists(files_in(&f, DT_REPORT_ASK_NAME)));
+    LNV_CHECK(!dt_report_asked(f.path));
+    files_folder_end(&f);
+}
+
 static void test_long(void)
 {
     static char big[DT_REPORT_MAX_BYTES + 16u];
@@ -1144,6 +1158,7 @@ LNV_TEST_SUITE(device_test) = {
     {"device_test.sound", test_sound},
     {"device_test.system", test_system},
     {"device_test.kept", test_kept},
+    {"device_test.asked", test_asked},
     {"device_test.long", test_long},
     {"device_test.frames", test_frames},
     {"device_test.fingers", test_fingers},

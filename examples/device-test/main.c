@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  *   --self-test   go through all pages without anybody, write down what is wrong, and end
+ *                 On iOS also if there is a file self-test in the folder of the report; it is deleted then.
  *   --hold        with it: wait on each page until the file go-<page> is in the folder of the report (tools/ios/device_test.py takes a
  *                 picture then), and wait at "away" until the program has been in the background
  *
@@ -248,6 +249,7 @@ static const char *dt_on_share(void *user)
 /* ==== --self-test ============================================================================ */
 
 #define DT_PATIENCE_MS 240000u          /* a simulator on a busy machine takes minutes to open another program */
+#define DT_STUCK_NS (120 * LNV_NS_PER_SEC)
 
 static void dt_say(const char *what, const char *name)
 {
@@ -521,6 +523,8 @@ static bool dt_next_step(void)
         dt.step += 1u;
         dt.waited_ms = 0u;
     }
+    /* Nobody touches it for minutes, and a phone that locks itself stays where it is. The page for the system lets it do so: every time. */
+    (void)lnv_platform_set_keep_awake(lnv_app_platform(dt.app), LNV_KEEP_AWAKE_DISPLAY);
     return true;
 }
 
@@ -542,11 +546,16 @@ static void dt_step_on_ui(LnvUi *ui, void *user)
 /* Waits where the program itself must not: while nothing changes it sleeps, and that is one of the things to look at. */
 static void dt_step_thread(void *user)
 {
+    uint32_t step;
     LNV_UNUSED(user);
     do {
         lnv_sleep_ns((int64_t)(dt.wait_ms + 1u) * LNV_NS_PER_MS);
+        step = dt.step;
         if (lnv_ui_post(dt.ui, dt_step_on_ui, NULL) != LNV_OK) return;
+        if (lnv_semaphore_wait_timeout(&dt.stepped, DT_STUCK_NS) == LNV_OK) continue;
+        dt_report_line(&dt.report, "自检停在第 %u 步，两分钟没有动静：屏幕锁了，或者程序在后台", step);
         lnv_semaphore_wait(&dt.stepped);
+        dt_report_line(&dt.report, "自检又往下走了");
     } while (dt.wait_ms != 0u);
 }
 
@@ -575,10 +584,15 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     LnvGpuCaps caps;
     DtDevice device;
     LnvResult r;
+    bool by_file = false;
     LNV_UNUSED(user);
     lnv_strbuf_init(&dt.folder, lnv_default_allocator());
     lnv_strbuf_init(&dt.keep, lnv_default_allocator());
     if (dt_device_documents(&dt.folder) == LNV_OK) {
+#if defined(LNV_PLATFORM_IOS)
+        by_file = dt_report_asked(lnv_strbuf_cstr(&dt.folder));      /* elsewhere it is the folder the program was started in */
+        if (by_file) dt.self_test = true;
+#endif
         (void)dt_report_open(&dt.report, lnv_default_allocator(), lnv_strbuf_cstr(&dt.folder));
         dt_device_catch_crashes(lnv_strbuf_cstr(&dt.report.path));
     }
@@ -638,6 +652,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt_pages_set_device(&dt.pages, &device, caps.device_name, dt.report.broke_off);
     dt_first_size();
     if (dt.self_test) {
+        dt_report_line(&dt.report, "自检开始：%s，%s", by_file ? "有一个文件叫 self-test" : "启动参数", dt.hold ? "每页等着拍照" : "不等任何人");
         dt.wait_ms = 100u;
         r = lnv_semaphore_init(&dt.stepped, 0u);
         if (r == LNV_OK) r = lnv_thread_create(lnv_default_allocator(), dt_step_thread, NULL, "self-test", &dt.thread);

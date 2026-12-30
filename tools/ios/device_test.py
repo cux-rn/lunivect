@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Go through examples/device-test in a simulator and take a picture of each page (T7-IOS-01).
 
-    python3 tools/ios/device_test.py --app <device-test.app> --out <folder>
+    python3 tools/ios/device_test.py --app <device-test.app> --out <folder> [--alone]
 
 The simulator is the one in LNV_IOS_SIMULATOR (tools/ios/simulators.py starts one), or the one that is running. The program goes through
 its pages by itself (--self-test --hold) and says on its output when a page can be photographed; this script answers with an empty file in
 the folder Documents of the program. In between it opens another application and comes back, as a user does.
+
+--alone: as on a real device that a computer has started it on. It gets no argument, only a file self-test in Documents, and no answer to
+anything. No pictures.
 
 It writes <name>.png, output.txt and lunivect-test.txt into the folder. The exit status is 0 if the program has come to its end and
 nothing was wrong. Whether the pictures look right, somebody has to see.
@@ -38,13 +41,15 @@ def parse(line):
     return None if what == "shot" and not re.fullmatch(r"[a-z]{1,20}", name) else (what, name)
 
 
-def verdict(said):
+def verdict(said, pictures=True):
     """What is wrong with everything that has been said, as a list of sentences."""
     out = [f"the program says: {name}" for what, name in said if what == "problem"]
     if not any(what == "done" for what, _ in said):
         out.append("the program has not come to its end")
-    if not any(what == "shot" for what, _ in said):
+    if pictures and not any(what == "shot" for what, _ in said):
         out.append("there is no picture")
+    if not pictures and any(what in ("shot", "away") for what, _ in said):
+        out.append("the program waits for somebody")
     return out
 
 
@@ -56,6 +61,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--app", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--alone", action="store_true")
     args = parser.parse_args(argv)
     simulator = os.environ.get("LNV_IOS_SIMULATOR") or "booted"
     os.makedirs(args.out, exist_ok=True)
@@ -66,8 +72,11 @@ def main(argv):
     os.makedirs(documents, exist_ok=True)
 
     said = []
-    program = subprocess.Popen(["xcrun", "simctl", "launch", "--console", simulator, BUNDLE, "--self-test", "--hold"], text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if args.alone:
+        with open(os.path.join(documents, "self-test"), "w", encoding="ascii"):
+            pass
+    program = subprocess.Popen(["xcrun", "simctl", "launch", "--console", simulator, BUNDLE] + ([] if args.alone else ["--self-test", "--hold"]),
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     watchdog = threading.Timer(LONGEST_SECONDS, program.kill)
     watchdog.start()
     try:
@@ -80,6 +89,8 @@ def main(argv):
                     continue
                 said.append(heard)
                 print(" ".join(heard), flush=True)
+                if args.alone:
+                    continue
                 if heard[0] == "shot":
                     simctl("io", simulator, "screenshot", os.path.join(args.out, heard[1] + ".png"), check=False)
                     with open(os.path.join(documents, "go-" + heard[1]), "w", encoding="ascii"):
@@ -94,7 +105,9 @@ def main(argv):
     report = os.path.join(documents, "lunivect-test.txt")
     if os.path.isfile(report):
         shutil.copyfile(report, os.path.join(args.out, "lunivect-test.txt"))
-    problems = verdict(said)
+    problems = verdict(said, not args.alone)
+    if args.alone and os.path.exists(os.path.join(documents, "self-test")):
+        problems.append("the file self-test is still there")
     for problem in problems:
         print(f"device_test.py: {problem}", file=sys.stderr)
     return 1 if problems else 0
