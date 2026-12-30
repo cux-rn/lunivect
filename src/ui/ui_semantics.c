@@ -315,6 +315,20 @@ bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node)
     return count != 0u;
 }
 
+/* Its items are parts of it, but they are shown in a popup, which does not move or turn with the box. */
+static bool lnv_uisem_is_combo_(const LnvUi *ui, const LnvUiNode_ *n)
+{
+    const LnvUiClassEntry_ *combo = lnv_uireg_class_by_id_(ui, LNV_WIDGET_COMBO_BOX);
+    return combo != NULL && lnv_uireg_class_is_a_(ui, n->class_slot, combo->slot);
+}
+
+bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    const LnvUiClassEntry_ *cls = n != NULL ? lnv_uisem_class_(ui, n) : NULL;
+    return cls != NULL && (cls->semantic_role == LNV_ROLE_MENU || cls->resolved_cb.semantics != NULL || cls->resolved_cb.semantic_info != NULL);
+}
+
 static bool lnv_uisem_is_shown_(const LnvUiNode_ *n)
 {
     return n->layout_cache.visibility == 0u && (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u;
@@ -739,7 +753,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         }
     }
     tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
-    if (n->layout.has_arranged) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
+    if (n->layout.has_arranged && !lnv_uisem_is_combo_(ui, n)) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
     memcpy(out_info, &tmp, copy_sz);
     out_info->size = (uint32_t)copy_sz;
     return LNV_OK;
@@ -848,6 +862,31 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
     return lnv_uisem_nearest_nontransparent_(ui, ui->focused_node);
 }
 
+/* The item of a combo box that is at `at` in the window; `popup` has been hit there. {0}: there is none. */
+static LnvSemanticId lnv_uisem_item_at_(const LnvUi *ui, LnvNode popup, LnvVec2 at)
+{
+    LnvSemanticId none = {{0u}, 0u, 0u};
+    size_t i;
+    for (i = 0u; i < ui->popups.count; ++i) {
+        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+        const LnvUiNode_ *box = pe->content.id == popup.id ? lnv_ui_get_node_(ui, pe->anchor) : NULL;
+        const LnvUiClassEntry_ *cls = box != NULL && lnv_uisem_is_combo_(ui, box) && lnv_uisem_is_there_(ui, box) ? lnv_uisem_class_(ui, box) : NULL;
+        LnvWidgetSelf self;
+        LnvRect corner;
+        LnvNode h;
+        uint32_t sub;
+        if (cls == NULL || cls->resolved_cb.semantic_hit_test_sub_id == NULL) continue;
+        h = box->self_handle;
+        corner = lnv_node_window_bounds(ui, h);
+        lnv_ui_self_(ui, box, cls, LNV_UI_CB_(semantic_hit_test_sub_id), &self);
+        ui->self_mut->callback_depth += LNV_UI_ASKING_;
+        sub = cls->resolved_cb.semantic_hit_test_sub_id(&self, lnv_vec2(at.x - corner.x, at.y - corner.y));
+        ui->self_mut->callback_depth -= LNV_UI_ASKING_;
+        return sub != 0u ? lnv_semantic_id_virtual(h, sub) : none;
+    }
+    return none;
+}
+
 LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
 {
     LnvSemanticId none = {{0u}, 0u, 0u};
@@ -910,6 +949,16 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
             cn = lnv_ui_get_node_(ui, cur);
             if (cn == NULL) break;
         }
+        if ((cn->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            const LnvSemanticId item = lnv_uisem_item_at_(ui, cur, point_dip);
+            if (item.sub_id != 0u) {
+                ui->self_mut->callback_depth--;
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                return item;
+            }
+            cn = lnv_ui_get_node_(ui, cur);
+            if (cn == NULL) break;
+        }
         cur = cn->parent;
     }
     ui->self_mut->callback_depth--;
@@ -919,6 +968,29 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
 }
 
 /* ==== Semantic Actions (RFC-0011 §11 & RFC-0017 §2.3) ======================================== */
+
+/* What a screen reader has set is told as if it had been done with the keys (KI-2266). `old_v` has to be a copy. */
+static void lnv_uisem_tell_value_(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *old_v, const LnvValue *new_v)
+{
+    const LnvUiNode_ *n;
+    LnvValueChangedEventArgs va;
+    if (old_v->type == new_v->type) {
+        if (new_v->type == LNV_VALUE_FLOAT && fabsf(new_v->u.f - old_v->u.f) <= 1e-6f) return;
+        if (new_v->type == LNV_VALUE_STRING && new_v->u.str.len == old_v->u.str.len &&
+            (new_v->u.str.len == 0u || memcmp(new_v->u.str.ptr, old_v->u.str.ptr, new_v->u.str.len) == 0)) return;
+    }
+    memset(&va, 0, sizeof(va));
+    va.property = prop;
+    va.old_value = *old_v;
+    va.new_value = *new_v;
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
+    if (lnv_ui_get_node_(ui, node) == NULL) return;
+    (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+    n = lnv_ui_get_node_(ui, node);
+    if (n != NULL && lnv_uisem_role_(ui, n) == LNV_ROLE_SLIDER) {
+        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+    }
+}
 
 static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg)
 {
@@ -1012,7 +1084,6 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
     if (action == LNV_SEM_ACTION_SET_VALUE) {
         const LnvUiPropEntry_ *pe;
         LnvValue old_v, new_v;
-        LnvValueChangedEventArgs va;
         char old_str_stack[256];
         char *old_str_heap = NULL;
         size_t old_str_cap = 0u;
@@ -1061,28 +1132,25 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         n = lnv_ui_get_node_(ui, id.node);
         if (n != NULL) {
             (void)lnv_uiprop_eval_(ui, n, pe, &new_v);
-            va.property = pe->id;
-            va.old_value = old_v;
-            va.new_value = new_v;
-            (void)lnv_uiev_dispatch_ext_(ui, id.node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
+            lnv_uisem_tell_value_(ui, id.node, pe->id, &old_v, &new_v);
         }
         if (old_str_heap != NULL) lnv_free(alloc, old_str_heap, old_str_cap, 1u);
         return LNV_OK;
     }
     if (action == LNV_SEM_ACTION_INCREMENT || action == LNV_SEM_ACTION_DECREMENT) {
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_VALUE);
-        float cur = 0.0f, step = 1.0f, lo = -INFINITY, hi = INFINITY, next;
+        float cur = 0.0f, step = 0.0f, lo = -INFINITY, hi = INFINITY, next;
         LnvValue old_v, nv;
-        LnvValueChangedEventArgs va;
         if (pe == NULL || pe->type != LNV_VALUE_FLOAT || !lnv_uiprop_is_applicable_(ui, n, pe)) {
             return LNV_ERR_UNSUPPORTED;
         }
         (void)lnv_uiprop_eval_(ui, n, pe, &old_v);
         cur = old_v.u.f;
         (void)lnv_uisem_float_prop_(ui, n, LNV_PROP_STEP, &step);
-        if (!(step > 0.0f)) step = 1.0f;
         (void)lnv_uisem_float_prop_(ui, n, LNV_PROP_MIN, &lo);
         (void)lnv_uisem_float_prop_(ui, n, LNV_PROP_MAX, &hi);
+        /* Without steps a tenth of the way, as the sliders of the systems do it: a hundred swipes are too many. */
+        if (!(step > 0.0f)) step = isfinite(lo) && isfinite(hi) && hi > lo ? (hi - lo) * 0.1f : 1.0f;
         next = (action == LNV_SEM_ACTION_INCREMENT) ? (cur + step) : (cur - step);
         if (isfinite(lo) && next < lo) next = lo;
         if (isfinite(hi) && next > hi) next = hi;
@@ -1091,12 +1159,7 @@ static LnvResult lnv_uisem_action_(LnvUi *ui, LnvSemanticId id, uint32_t action,
         nv.u.f = next;
         r = lnv_node_set(ui, id.node, LNV_PROP_VALUE, &nv);
         if (r != LNV_OK) return r;
-        if (lnv_ui_get_node_(ui, id.node) != NULL) {
-            va.property = LNV_PROP_VALUE;
-            va.old_value = old_v;
-            va.new_value = nv;
-            (void)lnv_uiev_dispatch_ext_(ui, id.node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
-        }
+        if (lnv_ui_get_node_(ui, id.node) != NULL) lnv_uisem_tell_value_(ui, id.node, LNV_PROP_VALUE, &old_v, &nv);
         return LNV_OK;
     }
     return LNV_ERR_UNSUPPORTED;

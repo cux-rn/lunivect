@@ -1315,7 +1315,82 @@ static void test_a11y_text_semantics_not_before_init(void)
     pk_close(&f);
 }
 
+/* ==== A value that a screen reader sets ====================================================== */
+
+typedef struct AyTold { uint32_t value, change, commit; char order[16]; } AyTold;
+
+static void ay_told_(LnvUi *ui, LnvUiEvent *e, void *user)
+{
+    AyTold *t = (AyTold *)user;
+    const size_t n = strlen(t->order);
+    LNV_UNUSED(ui);
+    if (e->type == LNV_UI_EVENT_VALUE_CHANGED) ++t->value;
+    if (e->type == LNV_UI_EVENT_CHANGE) ++t->change;
+    if (e->type == LNV_UI_EVENT_VALUE_COMMITTED) ++t->commit;
+    if (n + 1u < sizeof(t->order)) t->order[n] = e->type == LNV_UI_EVENT_VALUE_CHANGED ? 'v' : e->type == LNV_UI_EVENT_CHANGE ? 'c' : 'd';
+}
+
+static void ay_expect_told_(AyTold *t, const char *want, int line)
+{
+    if (strcmp(t->order, want) != 0) lnv_test_failf(__FILE__, line, "the application was told \"%s\", not \"%s\"", t->order, want);
+    memset(t, 0, sizeof(*t));
+}
+#define AY_TOLD(t, want) ay_expect_told_((t), (want), __LINE__)
+
+/* The application hears of it as if somebody had used the keys (KI-2266): the sound gets louder, not only the slider longer. */
+static void test_a11y_told_like_the_keys(void)
+{
+    static const LnvUiEventType types[] = {LNV_UI_EVENT_VALUE_CHANGED, LNV_UI_EVENT_CHANGE, LNV_UI_EVENT_VALUE_COMMITTED};
+    static const LnvWidgetClassId classes[] = {LNV_WIDGET_SLIDER, LNV_WIDGET_TEXT_FIELD, LNV_WIDGET_TEXT_AREA, LNV_WIDGET_SPIN_BOX};
+    PkUi f;
+    LnvNode n[4];
+    AyTold told;
+    LnvValue v;
+    LnvSemanticId id;
+    uint32_t i, k;
+    memset(&told, 0, sizeof(told));
+    if (!pk_open(&f, false)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(f.ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
+    for (i = 0u; i < LNV_ARRAY_COUNT(classes); ++i) {
+        LNV_CHECK_OK(lnv_node_create(f.ui, classes[i], &n[i]));
+        LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), n[i]));
+        for (k = 0u; k < LNV_ARRAY_COUNT(types); ++k) LNV_CHECK_OK(lnv_node_on(f.ui, n[i], types[k], 0u, ay_told_, &told, NULL));
+    }
+    pk_step(&f);
+    memset(&told, 0, sizeof(told));
+
+    id = lnv_semantic_id_node(n[0]);                                    /* 0 to 100, and no steps: a tenth of the way */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_INCREMENT, NULL));
+    LNV_CHECK_NEAR(lnv_node_get_float(f.ui, n[0], LNV_PROP_VALUE), 10.0f, 1e-4f);
+    AY_TOLD(&told, "vcd");
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, n[0], LNV_PROP_MAX, 1.0f));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, n[0], LNV_PROP_VALUE, 0.5f));
+    memset(&told, 0, sizeof(told));
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_DECREMENT, NULL));
+    LNV_CHECK_NEAR(lnv_node_get_float(f.ui, n[0], LNV_PROP_VALUE), 0.4f, 1e-4f);
+    AY_TOLD(&told, "vcd");
+    v = lnv_value_float(1.0f);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "vcd");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_INCREMENT, NULL));   /* it is at the end: nothing has happened */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, id, LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "");
+
+    v = lnv_value_string("spoken", 6u);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[1]), LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "vc");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[1]), LNV_SEM_ACTION_SET_VALUE, &v));
+    AY_TOLD(&told, "");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[2]), LNV_SEM_ACTION_SET_VALUE, &v));
+    pk_step(&f);
+    AY_TOLD(&told, "vc");
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, lnv_semantic_id_node(n[3]), LNV_SEM_ACTION_INCREMENT, NULL));
+    LNV_CHECK(told.change == 1u && told.commit == 1u);
+    pk_close(&f);
+}
+
 LNV_TEST_SUITE(ui_a11y) = {
+    {"ui.a11y.told_like_the_keys", test_a11y_told_like_the_keys},
     {"ui.a11y.changes", test_a11y_changes},
     {"ui.a11y.nobody_listens", test_a11y_nobody_listens},
     {"ui.a11y.children_in_part", test_a11y_children_in_part},

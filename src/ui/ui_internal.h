@@ -1594,6 +1594,7 @@ void lnv_ui_hold_for_app_(LnvUi *ui, bool on);
 void lnv_ui_out_of_view_(LnvUi *ui, LnvViewportId viewport); /* nobody can see the window of the viewport, such as a minimized one */
 bool lnv_ui_has_open_popup_for_app_(const LnvUi *ui);
 bool lnv_uisem_has_parts_for_app_(const LnvUi *ui, LnvNode node);     /* that it draws itself, for a screen reader (RFC-0059) */
+bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);     /* a dialog or a menu, or its class could say that it is one */
 bool lnv_ui_close_top_popup_for_app_(LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);

@@ -8,6 +8,10 @@
 #include <stdio.h>
 #include <string.h>
 
+LNV_EXTERN_C_BEGIN
+bool lnv_uisem_can_cover_for_app_(const LnvUi *ui, LnvNode node);
+LNV_EXTERN_C_END
+
 /* ==== Numbers ================================================================================= */
 
 #define AT_TIMES_BITS_ 11u
@@ -248,11 +252,13 @@ LnvResult lnv_a11y_read_(const LnvUi *ui, LnvSemanticId id, LnvStrBuf *text, Lnv
     LnvSemanticInfo info = lnv_semantic_info_init();
     LnvSemantics other;
     size_t name = text->len, value = 0u, hint = 0u;
+    bool asked = true;
     LnvResult r = lnv_ui_semantic_info(ui, id, &info);
     memset(out, 0, sizeof(*out));
     if (r != LNV_OK) return r;
     if (info.base.name != NULL && info.base.name[0] != '\0') {
         r = at_text_(text, info.base.name, &name);
+        asked = false;
     } else if (info.base.labelled_by.id != 0u && lnv_ui_semantics(ui, info.base.labelled_by, &other) == LNV_OK && other.name != NULL &&
                other.name[0] != '\0') {
         r = at_text_(text, other.name, &name);
@@ -261,7 +267,7 @@ LnvResult lnv_a11y_read_(const LnvUi *ui, LnvSemanticId id, LnvStrBuf *text, Lnv
         if (r == LNV_OK) r = lnv_strbuf_append(text, lnv_str_make("", 1u));
     }
     /* What was asked for above may have been the last thing to use the strings of `info`: they are in the buffer, or read again. */
-    if (r == LNV_OK) r = lnv_ui_semantic_info(ui, id, &info);
+    if (r == LNV_OK && asked) r = lnv_ui_semantic_info(ui, id, &info);
     if (r == LNV_OK) r = at_value_(ui, id, text, &info, &value);
     if (r == LNV_OK) r = at_text_(text, info.base.description, &hint);
     if (r != LNV_OK) return r;
@@ -283,6 +289,7 @@ LnvResult lnv_a11y_read_(const LnvUi *ui, LnvSemanticId id, LnvStrBuf *text, Lnv
 /* ==== The places where a reader stops ========================================================= */
 
 #define AT_DEPTH_ 200u
+#define AT_ROOM_ 16u                           /* for the children of one thing */
 #define AT_PAUSE_NS_ LNV_NS_PER_SEC            /* a progress bar is not told more often */
 
 void lnv_a11y_tree_init_(LnvA11yTree_ *t, LnvUi *ui, const LnvAllocator *allocator, void (*drop)(void *object, void *user), void *user)
@@ -307,18 +314,23 @@ void lnv_a11y_tree_destroy_(LnvA11yTree_ *t)
     memset(t, 0, sizeof(*t));
 }
 
-/* Put the children of `id` on the pile. How many. */
+/* Put the children of `id` on the pile. How many. Asked for only once if there are no more than the last time: it is not cheap. */
 static uint32_t at_children_(LnvA11yTree_ *t, LnvSemanticId id)
 {
-    const size_t from = t->walk.count;
-    uint32_t n = lnv_ui_semantic_children_ex(t->ui, id, NULL, 0u), got;
-    if (n == 0u) return 0u;
-    if (lnv_vec_resize(&t->walk, from + n) != LNV_OK) {
-        t->failed = true;
-        return 0u;
+    const size_t from = t->walk.count, free = t->walk.capacity - from;
+    size_t room = from == 0u && free > AT_ROOM_ ? free : AT_ROOM_;
+    uint32_t n = 0u, i;
+    for (i = 0u; i < 2u; ++i) {
+        if (lnv_vec_resize(&t->walk, from + room) != LNV_OK) {
+            t->failed = true;
+            n = 0u;
+            break;
+        }
+        n = lnv_ui_semantic_children_ex(t->ui, id, LNV_VEC_AT(&t->walk, LnvSemanticId, from), (uint32_t)room);
+        if (n <= room) break;
+        if (i == 0u) room = n;
+        else n = (uint32_t)room;
     }
-    got = lnv_ui_semantic_children_ex(t->ui, id, LNV_VEC_AT(&t->walk, LnvSemanticId, from), n);
-    if (got < n) n = got;
     (void)lnv_vec_resize(&t->walk, from + n);
     return n;
 }
@@ -354,6 +366,12 @@ static bool at_has_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticRole role, boo
     return has;
 }
 
+/* It has a name, or somebody else says what it is. */
+static bool at_named_(const LnvSemanticInfo *info)
+{
+    return (info->base.name != NULL && info->base.name[0] != '\0') || info->base.labelled_by.id != 0u;
+}
+
 static void at_walk_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, bool in_control, uint32_t depth);
 
 static void at_one_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, bool in_control, uint32_t depth)
@@ -364,7 +382,7 @@ static void at_one_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, boo
     bool named;
     if (lnv_ui_semantic_info(t->ui, id, &info) != LNV_OK) return;
     role = info.base.role;
-    named = (info.base.name != NULL && info.base.name[0] != '\0') || info.base.labelled_by.id != 0u;
+    named = at_named_(&info);
     if (role == LNV_ROLE_TOOLTIP || role == LNV_ROLE_SEPARATOR) return;
     if (lnv_a11y_is_control_(role) && !(role == LNV_ROLE_TABLE_ROW && at_has_(t, id, LNV_ROLE_TABLE_CELL, false))) {
         at_stop_(t, from, id, &info, holder);
@@ -396,33 +414,34 @@ static void at_walk_(LnvA11yTree_ *t, LnvSemanticId id, LnvSemanticId holder, bo
     (void)lnv_vec_resize(&t->walk, from);
 }
 
-/* All there is, or only the dialog or the menu that is open on top of it. */
-static LnvSemanticId at_screen_(LnvA11yTree_ *t)
-{
-    LnvSemanticId root = lnv_ui_semantic_root(t->ui), top = root;
-    const uint32_t n = at_children_(t, root);
-    uint32_t i;
-    for (i = 0u; i < n; ++i) {
-        const LnvSemanticId id = *LNV_VEC_AT(&t->walk, LnvSemanticId, i);
-        LnvSemanticInfo info = lnv_semantic_info_init();
-        if (lnv_ui_semantic_info(t->ui, id, &info) != LNV_OK) continue;
-        if ((info.flags & LNV_SEM_FLAG_IS_MODAL) != 0u || info.base.role == LNV_ROLE_MENU) top = id;
-    }
-    lnv_vec_clear(&t->walk);
-    return top;
-}
-
+/* Find the stops: of all there is, or only of the dialog or the menu that is open on top of it. Which. */
 static LnvSemanticId at_look_(LnvA11yTree_ *t)
 {
-    const LnvSemanticId none = {{0u}, 0u, 0u}, screen = at_screen_(t);
+    const LnvSemanticId none = {{0u}, 0u, 0u}, root = lnv_ui_semantic_root(t->ui);
     const LnvVec was = t->before;
+    LnvSemanticId screen = root;
+    uint32_t i, n;
     t->before = t->stops;
     t->stops = was;
     lnv_vec_clear(&t->stops);
     t->pass += 1u;
     t->stale = t->failed = false;
     if (t->ids.parts > 1024u && t->ids.parts / 4u > t->before.count) at_sweep_(&t->ids, t->ui);
-    at_walk_(t, screen, none, false, 0u);
+    lnv_vec_clear(&t->walk);
+    n = at_children_(t, root);
+    for (i = 0u; i < n; ++i) {
+        const LnvSemanticId id = *LNV_VEC_AT(&t->walk, LnvSemanticId, i);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        if (id.sub_id != 0u || !lnv_uisem_can_cover_for_app_(t->ui, id.node) || lnv_ui_semantic_info(t->ui, id, &info) != LNV_OK) continue;
+        if ((info.flags & LNV_SEM_FLAG_IS_MODAL) != 0u || info.base.role == LNV_ROLE_MENU) screen = id;
+    }
+    if (lnv_semantic_id_equal(screen, root)) {
+        for (i = 0u; i < n; ++i) at_one_(t, *LNV_VEC_AT(&t->walk, LnvSemanticId, i), none, false, 1u);
+        lnv_vec_clear(&t->walk);
+    } else {
+        lnv_vec_clear(&t->walk);
+        at_walk_(t, screen, none, false, 0u);
+    }
     if (t->failed) t->stale = true;                        /* what there is now, and once more the next time */
     return screen;
 }
@@ -464,8 +483,8 @@ void lnv_a11y_observe_(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count
             break;
         case LNV_SEM_EVENT_STRUCTURE_CHANGED: t->stale = true; break;
         case LNV_SEM_EVENT_NAME_CHANGED:
-            t->stale = true;                               /* what has a name now may be a stop, and what has none any more is not */
-            t->name = t->name || here;
+            if (t->renamed_count < LNV_A11Y_NAMES_) t->renamed[t->renamed_count++] = e->id;
+            else t->stale = true;
             break;
         case LNV_SEM_EVENT_VALUE_CHANGED: t->value = t->value || here; break;
         case LNV_SEM_EVENT_STATE_CHANGED: t->state = t->state || here; break;
@@ -501,8 +520,8 @@ const char *lnv_a11y_say_(LnvA11yTree_ *t, bool *out_now)
     return text;
 }
 
-/* Who takes over from what is gone: in the same list the row that is now where it was; else the next one that is still there; else the
- * one before it. */
+/* Who takes over from what is gone: in the same list the row that is now where it was; the box of which it was an item; else the next one
+ * that is still there; else the one before it. */
 static uint32_t at_heir_(const LnvA11yTree_ *t, uint32_t number)
 {
     const size_t n = t->before.count;
@@ -514,6 +533,10 @@ static uint32_t at_heir_(const LnvA11yTree_ *t, uint32_t number)
         for (k = 0u; k < t->stops.count && was->place != 0u && !lnv_semantic_id_is_null(was->holder); ++k) {
             const LnvA11yStop_ *s = LNV_VEC_AT(&t->stops, LnvA11yStop_, k);
             if (s->place == was->place && lnv_semantic_id_equal(s->holder, was->holder)) return s->number;
+        }
+        if (was->id.sub_id != 0u) {
+            const uint32_t box = lnv_a11y_has_number_(&t->ids, lnv_semantic_id_node(was->id.node));
+            if (lnv_a11y_is_stop_(t, box)) return box;
         }
     }
     for (k = i + 1u; k < n; ++k) {
@@ -572,13 +595,49 @@ static bool at_now_(LnvA11yTree_ *t, int64_t now_ns)
     return true;
 }
 
+/* What has a name now may be a stop, and what has none any more is not. One that has had another one before, and still has one, is what it
+ * was: a clock that somebody else hears of all the time does not cost anything. */
+static void at_renamed_(LnvA11yTree_ *t)
+{
+    uint32_t i, k;
+    if (t->stale) memset(t->named, 0, sizeof(t->named));                           /* what was not there has not said what became of its name */
+    for (i = 0u; i < t->renamed_count; ++i) {
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        const bool named = lnv_ui_semantic_info(t->ui, t->renamed[i], &info) == LNV_OK && at_named_(&info);
+        for (k = 0u; k < LNV_A11Y_NAMES_ && !lnv_semantic_id_equal(t->named[k], t->renamed[i]); ++k) { }
+        if (!named || k == LNV_A11Y_NAMES_) t->stale = true;
+        if (!named && k < LNV_A11Y_NAMES_) t->named[k].node.id = 0u;
+        if (!named || k < LNV_A11Y_NAMES_) t->renamed[i].node.id = 0u;             /* it is among them, or does not belong there */
+    }
+}
+
+/* What the name of the thing under the cursor is. It can be from what is in it, so no event says that it is another one. Without
+ * memory: as before. */
+static uint64_t at_heard_(LnvA11yTree_ *t)
+{
+    const LnvSemanticId on = lnv_a11y_id_(&t->ids, t->cursor);
+    uint64_t hash = t->heard;
+    LnvStrBuf text;
+    LnvA11yNode_ node;
+    if (lnv_semantic_id_is_null(on)) return 0u;
+    lnv_strbuf_init(&text, t->say.allocator);
+    if (lnv_a11y_read_(t->ui, on, &text, &node) == LNV_OK) hash = lnv_hash_bytes(node.name, strlen(node.name), 1u);
+    lnv_strbuf_destroy(&text);
+    return hash;
+}
+
 bool lnv_a11y_news_(LnvA11yTree_ *t, int64_t now_ns, LnvA11yNews_ *out)
 {
+    bool names;
+    uint32_t i;
     memset(out, 0, sizeof(*out));
     if (t->screen_count == 0u) {                           /* nobody has asked for the stops: nothing can have changed for them */
         t->value = t->name = t->state = t->focus = false;
+        t->renamed_count = 0u;
         return t->said < t->say.len;
     }
+    names = t->stale || t->renamed_count != 0u;
+    at_renamed_(t);
     if (t->stale) {
         const LnvSemanticId screen = at_look_(t);
         if (!lnv_semantic_id_equal(screen, t->screens[t->screen_count - 1u].id)) {
@@ -595,6 +654,10 @@ bool lnv_a11y_news_(LnvA11yTree_ *t, int64_t now_ns, LnvA11yNews_ *out)
             out->layout = true;
         }
     }
+    for (i = 0u; i < t->renamed_count; ++i) {
+        if (t->renamed[i].node.id != 0u) t->named[t->named_next++ % LNV_A11Y_NAMES_] = t->renamed[i];
+    }
+    t->renamed_count = 0u;
     if (t->focus) {
         const uint32_t number = lnv_a11y_has_number_(&t->ids, t->focused);
         t->focus = false;
@@ -605,12 +668,20 @@ bool lnv_a11y_news_(LnvA11yTree_ *t, int64_t now_ns, LnvA11yNews_ *out)
     }
     if (out->to != 0u) {
         t->cursor = out->to;
+        t->heard = at_heard_(t);
         t->value = t->name = t->state = false;             /* it is read anyway */
-    } else if ((t->value || t->name || t->state) && at_now_(t, now_ns)) {
-        out->value = t->value;
-        out->name = t->name;
-        out->state = t->state;
-        t->value = t->name = t->state = false;
+    } else {
+        if (names && t->cursor != 0u) {
+            const uint64_t heard = at_heard_(t);
+            t->name = t->name || heard != t->heard;
+            t->heard = heard;
+        }
+        if ((t->value || t->name || t->state) && at_now_(t, now_ns)) {
+            out->value = t->value;
+            out->name = t->name;
+            out->state = t->state;
+            t->value = t->name = t->state = false;
+        }
     }
     return out->screen || out->layout || out->value || out->name || out->state || t->said < t->say.len;
 }
@@ -659,6 +730,7 @@ void lnv_a11y_reached_(LnvA11yTree_ *t, uint32_t number)
         if (s.place != 0u && !lnv_semantic_id_is_null(s.holder)) at_page_(t, &s, &info);
         break;
     }
+    t->heard = at_heard_(t);
 }
 
 /* One way of a scroll view: where it is, in percent of the way, and where a page further is. */

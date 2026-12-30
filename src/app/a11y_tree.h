@@ -71,6 +71,7 @@ typedef struct LnvA11yNews_ {
 } LnvA11yNews_;
 
 #define LNV_A11Y_SCREENS_ 8u               /* dialogs on dialogs: so many remember where the cursor was */
+#define LNV_A11Y_NAMES_ 32u                /* things whose name changes all the time, such as clocks */
 
 typedef struct LnvA11yTree_ {
     LnvUi *ui;
@@ -83,9 +84,15 @@ typedef struct LnvA11yTree_ {
     struct { LnvSemanticId id; uint32_t cursor; } screens[LNV_A11Y_SCREENS_];
     uint32_t screen_count;
     uint32_t cursor;                       /* what the reader is on; 0 = nothing of ours */
+    uint64_t heard;                        /* a hash of the name that it had when the cursor came or it was told */
+    LnvSemanticId named[LNV_A11Y_NAMES_];  /* they have changed their name since the stops were found, and still have one: another is no
+                                            * reason to look for the stops again */
+    uint32_t named_next;
     /* Since the last news: */
     bool value, name, state, focus;
     LnvSemanticId focused;
+    LnvSemanticId renamed[LNV_A11Y_NAMES_];
+    uint32_t renamed_count;
     int64_t told_ns;                       /* that a progress bar has moved */
     LnvStrBuf say;                         /* what is to be announced: one byte for how, the text, a zero */
     size_t said;

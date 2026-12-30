@@ -24,6 +24,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - A box of the application that hears of clicks, and has a name or nothing in it that is read, is a button now, and can be pressed from the screen reader. So is anything that the keys can reach and that has no name. Both were left out before. A Debug build says once for each class what has no name.
   - A button without a name is called by the texts and pictures in it, a text field without one by its placeholder.
   - Fixed: the rows of a `TableView` had no name. They are called by what is written in their cells (KI-2265).
+  - Fixed: what a screen reader set a slider or a text field to did not reach `onChange` and `onValueCommitted` of the application, only `onValueChanged` (KI-2266). A slider without a `step` moves by a tenth of its way now, not by 1.
+  - Fixed: a screen reader found each entry of an open `ComboBox` twice, and one of the two without a place on the screen (KI-2267).
   - Added `LNV_UI_STR_MOVE_UP`, `_MOVE_DOWN`, `_EXPAND` and `_COLLAPSE` to the texts that an application can translate.
 - Fixed: a video that had fallen more than a second behind its sound showed every picture it had missed, one after the other. It goes on from the nearest key picture now (KI-2264).
 - Fixed: on iOS and on macOS 15 and later Chinese text was invisible with the system's font, and on iOS emoji were, too: their outlines and pictures are in formats of Apple's own. Core Text reads them now (KI-2260). The files of the system's fonts are mapped there instead of read into memory.

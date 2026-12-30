@@ -1504,6 +1504,7 @@ static void lnv_wcb_sync_popup_content_(LnvUi *ui, LnvNode combo_node, LnvUiComb
     lnv_wcb_sync_popup_theme_(ui, n, st);
     lnv_ui_mark_node_dirty_handle_(ui, st->popup_node,
                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);
+    lnv_uisem_notify_parts_structure_(ui, combo_node);     /* a filter has left others */
 }
 
 /* ==== Selection, Text Commit & Popup Sync ==================================================== */
@@ -2018,6 +2019,8 @@ static LnvResult lnv_wcb_ensure_popup_(LnvUi *ui, LnvNode node, LnvUiComboBoxSta
     ev.u.bits = 1u; /* single selection */
     (void)lnv_node_set(ui, st->list_node, LNV_PROP_SELECTION_MODE, &ev);
     (void)lnv_node_set_float(ui, st->list_node, LNV_PROP_ITEM_EXTENT, LNV_WCB_ROW_HEIGHT);
+    ev.u.bits = LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE; /* a screen reader has the items as parts of the box, right after it */
+    (void)lnv_node_set(ui, st->list_node, LNV_PROP_ACCESSIBLE_HIDDEN, &ev);
     {
         LnvValue lv_zero_th, lv_square, lv_bg;
         memset(&lv_zero_th, 0, sizeof(lv_zero_th));
@@ -2520,6 +2523,32 @@ static uint32_t lnv_wcb_sem_virtual_children_(const LnvWidgetSelf *self, uint32_
     return vis;
 }
 
+/* Where the first item would be in the window, seen or not. False: there is no list. */
+static bool lnv_wcb_first_item_box_(const LnvUi *ui, const LnvUiComboBoxState_ *st, LnvRect *out)
+{
+    LnvValue at;
+    const LnvUiNode_ *list = st->is_open && st->list_node.id != 0u ? lnv_ui_get_node_(ui, st->list_node) : NULL;
+    if (list == NULL || !list->layout.has_arranged || list->parent.id != st->popup_node.id) return false;
+    *out = lnv_node_window_bounds(ui, st->list_node);
+    out->h = LNV_WCB_ROW_HEIGHT;
+    if (lnv_node_get(ui, st->list_node, LNV_PROP_SCROLL_OFFSET, &at) == LNV_OK && at.type == LNV_VALUE_POINT) out->y -= at.u.vec2.y;
+    return true;
+}
+
+/* `at` is from the corner of the box. The items are in its popup: ui_semantics.c asks when that has been hit. */
+static uint32_t lnv_wcb_sem_hit_(const LnvWidgetSelf *self, LnvVec2 at)
+{
+    const LnvUiComboBoxState_ *st = (const LnvUiComboBoxState_ *)self->state;
+    const LnvRect box = lnv_node_window_bounds(self->ui, self->node);
+    LnvRect first;
+    float row;
+    if (st == NULL || !lnv_wcb_first_item_box_(self->ui, st, &first)) return 0u;
+    at = lnv_vec2(at.x + box.x, at.y + box.y);
+    if (!lnv_rect_contains(lnv_node_window_bounds(self->ui, st->list_node), at)) return 0u;
+    row = floorf((at.y - first.y) / LNV_WCB_ROW_HEIGHT);
+    return row >= 0.0f && row < (float)lnv_wcb_vis_count_(st) ? (uint32_t)row + 1u : 0u;
+}
+
 static LnvResult lnv_wcb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
 {
     LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
@@ -2533,8 +2562,11 @@ static LnvResult lnv_wcb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, L
     src = lnv_wcb_map_row_(st, sub_id - 1u);
     if (src == UINT32_MAX) return LNV_ERR_NOT_FOUND;
     io_info->base.role = LNV_ROLE_LIST_ITEM;
-    io_info->base.actions = LNV_SEM_ACTION_CLICK | LNV_SEM_ACTION_SELECT;
+    io_info->base.actions = LNV_SEM_ACTION_CLICK | LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_SCROLL_INTO_VIEW;
     io_info->base.states = LNV_SEM_STATE_FOCUSABLE;
+    io_info->pos_in_set = sub_id;
+    io_info->set_size = lnv_wcb_vis_count_(st);
+    if (lnv_wcb_first_item_box_(self->ui, st, &io_info->bounds_dip)) io_info->bounds_dip.y += (float)(sub_id - 1u) * LNV_WCB_ROW_HEIGHT;
     if ((int32_t)src == st->selected_index) io_info->base.states |= LNV_SEM_STATE_SELECTED;
     if ((int32_t)src == st->highlighted_index) io_info->base.states |= LNV_SEM_STATE_FOCUSED;
     if (st->model == NULL && src < st->item_count) {
@@ -2580,6 +2612,9 @@ static LnvResult lnv_wcb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
     {
         uint32_t src = lnv_wcb_map_row_(st, sub_id - 1u);
         if (src == UINT32_MAX) return LNV_ERR_NOT_FOUND;
+        if (action == LNV_SEM_ACTION_SCROLL_INTO_VIEW) {
+            return lnv_list_view_scroll_to_index(self->ui, st->list_node, sub_id - 1u, LNV_LIST_SCROLL_NEAREST, false);
+        }
         if (action == LNV_SEM_ACTION_CLICK || action == LNV_SEM_ACTION_SELECT) {
             st->user_edited_text = false;
             st->user_navigated_highlight = false;
@@ -2940,7 +2975,7 @@ static const LnvUiCallbacksSem_ lnv_cb_combo_box_ = {
     lnv_wcb_init_, lnv_wcb_fini_, lnv_wcb_measure_, lnv_wcb_arrange_, lnv_wcb_draw_,
     lnv_wcb_event_, lnv_wcb_semantics_, lnv_wcb_prop_changed_, NULL,
     lnv_wcb_sem_virtual_children_, lnv_wcb_sem_info_, lnv_wcb_sem_action_,
-    lnv_wcb_sem_focused_sub_id_, NULL
+    lnv_wcb_sem_focused_sub_id_, lnv_wcb_sem_hit_
 };
 
 bool lnv_wcb_row_v_align_for_test_(const LnvUi *ui, LnvNode cb, uint32_t *out_v_align)

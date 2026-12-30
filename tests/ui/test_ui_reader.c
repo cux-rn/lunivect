@@ -319,6 +319,7 @@ static void test_numbers(void)
 typedef struct RdModel {
     LnvListModel base;
     uint32_t key[300];
+    char mark[300];                     /* "": more of what a cell of that row says */
     uint32_t count;
     LnvListModelChangedFn fn;
     void *user;
@@ -618,7 +619,7 @@ static void rt_bind(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row
 {
     char text[32];
     LNV_UNUSED(user);
-    (void)snprintf(text, sizeof(text), "%c%u", (int)('A' + (int)column), (unsigned)((const RdModel *)m)->key[row]);
+    (void)snprintf(text, sizeof(text), "%c%u%.1s", (int)('A' + (int)column), (unsigned)((const RdModel *)m)->key[row], &((const RdModel *)m)->mark[row]);
     (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, text);
 }
 
@@ -654,6 +655,27 @@ static void test_a_table(void)
     LNV_CHECK_OK(lnv_table_view_set_model(r.f.ui, table, &m.base));
     for (i = 0u; i < 3u; ++i) rd_update(&r);
     RD_EXPECT(&r, "32 B1, A1|32 B2, A2|32 B3, A3|5 D1|5 D2|5 D3|");
+
+    /* What is in a cell is another thing now: that is news of the row it is in, if the cursor is there. */
+    {
+        uint32_t n = 0u, row;
+        const uint32_t on = lnv_a11y_stops_(&r.t, &n)[1].number;
+        lnv_a11y_reached_(&r.t, on);
+        for (row = 0u; row < 2u; ++row) {
+            bool told = false;
+            uint32_t k;
+            m.mark[row] = '!';
+            rm_tell(&m, LNV_LIST_CHANGE_UPDATE, row, 1u);
+            for (k = 0u; k < 3u; ++k) {
+                rd_update(&r);
+                told = told || r.news.name;
+                LNV_CHECK(r.news.to == 0u && !r.news.screen);
+            }
+            LNV_CHECK_EQ_INT(told, row == 1u);
+        }
+        LNV_CHECK_EQ_U64(r.t.cursor, on);
+        RD_EXPECT(&r, "32 B1!, A1!|32 B2!, A2!|32 B3, A3|5 D1!|5 D2!|5 D3|");
+    }
     rd_close(&r);
 }
 
@@ -728,6 +750,197 @@ static void test_news(void)
     rd_close(&r);
 }
 
+/* A button that has no name of its own is called what is written in it. The event says that the text has changed, and not the button. */
+static void test_a_name_from_inside(void)
+{
+    Rd r;
+    LnvNode play, stop, label, other;
+    uint32_t n;
+    if (!rd_open(&r)) return;
+    play = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), NULL);
+    label = rd_add(&r, LNV_WIDGET_TEXT, play, "Play");
+    stop = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), NULL);
+    other = rd_add(&r, LNV_WIDGET_TEXT, stop, "Stop");
+    rd_update(&r);
+    RD_EXPECT(&r, "5 Play|5 Stop|");
+    (void)lnv_a11y_stops_(&r.t, &n);
+    lnv_a11y_reached_(&r.t, rd_number(&r, play));
+
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, other, LNV_PROP_TEXT, "End"));
+    rd_update(&r);
+    LNV_CHECK(!r.told);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, label, LNV_PROP_TEXT, "Pause"));
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.name && !r.news.layout && !r.news.screen);
+    rd_update(&r);
+    LNV_CHECK(!r.told);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, label, LNV_PROP_TEXT, "Play"));        /* and back */
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.name);
+
+    /* Nothing of it is to be seen any more, and then something else is: that changes the name as well. */
+    LNV_CHECK_OK(lnv_node_detach(r.f.ui, label));
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.name && r.news.to == 0u);
+    LNV_CHECK_OK(lnv_node_append(r.f.ui, play, label));
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.name && r.news.to == 0u);
+
+    /* The keys have brought the cursor to another one: what is told is what has changed since. */
+    LNV_CHECK_OK(lnv_node_focus(r.f.ui, stop, LNV_FOCUS_TAB));
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, other, LNV_PROP_TEXT, "Halt"));
+    rd_update(&r);
+    LNV_CHECK(r.news.to == rd_number(&r, stop) && !r.news.name);
+    rd_update(&r);
+    LNV_CHECK(!r.told);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, other, LNV_PROP_TEXT, "Stop"));
+    rd_update(&r);
+    LNV_CHECK(r.told && r.news.name);
+    rd_close(&r);
+}
+
+/* The list of a combo box is what comes next after it, and afterwards one is on the box again. */
+static void test_a_combo_box(void)
+{
+    static const char *const k_items[] = {"Red", "Green", "Blue"};
+    Rd r;
+    LnvNode page, box;
+    uint32_t n = 0u, i, items[3];
+    const LnvA11yStop_ *s;
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    LnvRect at, was;
+    const char *many[40];
+    if (!rd_open(&r)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(r.f.ui, LNV_WIDGETS_PRO));
+    page = rd_add(&r, LNV_WIDGET_COLUMN, rd_root(&r), NULL);
+    rd_add(&r, LNV_WIDGET_BUTTON, page, "Before");
+    box = rd_add(&r, LNV_WIDGET_COMBO_BOX, page, NULL);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, box, LNV_PROP_ACCESSIBLE_NAME, "Colour"));
+    LNV_CHECK_OK(lnv_combo_box_set_items(r.f.ui, box, k_items, 3u));
+    rd_add(&r, LNV_WIDGET_BUTTON, page, "After");
+    rd_update(&r);
+    RD_EXPECT(&r, "5 Before|27 Colour|5 After|");
+    lnv_a11y_reached_(&r.t, rd_number(&r, box));
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(r.f.ui, lnv_semantic_id_node(box), LNV_SEM_ACTION_EXPAND, NULL));
+    for (i = 0u; i < 20u; ++i) rd_update(&r);
+    RD_EXPECT(&r, "5 Before|27 Colour|17 Red|17 Green|17 Blue|5 After|");            /* each once */
+    LNV_CHECK_EQ_U64(r.t.cursor, rd_number(&r, box));
+    s = lnv_a11y_stops_(&r.t, &n);
+    LNV_REQUIRE(n == 6u);
+    for (i = 0u; i < 3u; ++i) items[i] = s[2u + i].number;
+
+    /* They are below the box, one after the other, and that is where a finger finds them. */
+    at = lnv_node_window_bounds(r.f.ui, box);
+    for (i = 0u; i < 3u; ++i) {
+        was = at;
+        info = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(r.f.ui, lnv_a11y_id_(&r.t.ids, items[i]), &info));
+        at = info.bounds_dip;
+        LNV_CHECK(at.w > 40.0f && at.h > 10.0f && at.y >= was.y + was.h - 0.01f);
+        LNV_CHECK_EQ_U64(info.pos_in_set, i + 1u);
+        LNV_CHECK_EQ_U64(info.set_size, 3u);
+        LNV_CHECK_EQ_U64(lnv_a11y_at_(&r.t, lnv_vec2(at.x + at.w * 0.5f, at.y + at.h * 0.5f)), items[i]);
+    }
+
+    /* One is taken: back on the box, wherever one was. */
+    lnv_a11y_reached_(&r.t, items[1]);
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(r.f.ui, lnv_a11y_id_(&r.t.ids, items[1]), LNV_SEM_ACTION_CLICK, NULL));
+    for (i = 0u; i < 20u; ++i) rd_update(&r);
+    RD_EXPECT(&r, "5 Before|27 Colour=Green|5 After|");
+    LNV_CHECK_EQ_U64(r.t.cursor, rd_number(&r, box));
+
+    /* More than there is room for: each is shown when it is reached. */
+    for (i = 0u; i < 40u; ++i) many[i] = k_items[i % 3u];
+    LNV_CHECK_OK(lnv_combo_box_set_items(r.f.ui, box, many, 40u));
+    LNV_CHECK_OK(lnv_combo_box_set_open(r.f.ui, box, true));
+    for (i = 0u; i < 20u; ++i) rd_update(&r);
+    s = lnv_a11y_stops_(&r.t, &n);
+    LNV_REQUIRE(n == 43u);
+    items[0] = s[2u + 30u].number;
+    lnv_a11y_reached_(&r.t, items[0]);
+    for (i = 0u; i < 20u; ++i) rd_update(&r);
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(r.f.ui, lnv_a11y_id_(&r.t.ids, items[0]), &info));
+    at = info.bounds_dip;
+    LNV_CHECK_EQ_U64(lnv_a11y_at_(&r.t, lnv_vec2(at.x + at.w * 0.5f, at.y + at.h * 0.5f)), items[0]);
+    rd_close(&r);
+}
+
+/* Names that change all the time do not have the stops looked for each time, unless there is no name any more or there is one now. */
+static void test_a_clock(void)
+{
+    Rd r;
+    LnvNode clock, label, many[40];
+    uint32_t n, i, pass;
+    char text[16];
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    if (!rd_open(&r)) return;
+    clock = rd_add(&r, LNV_WIDGET_TEXT, rd_root(&r), "0:00");
+    label = rd_add(&r, LNV_WIDGET_TEXT, rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), NULL), "0:00");
+    rd_update(&r);
+    (void)lnv_a11y_stops_(&r.t, &n);
+    lnv_a11y_reached_(&r.t, rd_number(&r, lnv_node_parent(r.f.ui, label)));
+    pass = r.t.pass;
+    for (i = 1u; i < 20u; ++i) {
+        (void)snprintf(text, sizeof(text), "0:%02u", (unsigned)i);
+        LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, text));
+        rd_update(&r);
+        LNV_CHECK(!r.told);
+        LNV_CHECK_OK(lnv_node_set_string(r.f.ui, label, LNV_PROP_TEXT, text));
+        rd_update(&r);
+        LNV_CHECK(r.told && r.news.name);
+    }
+    LNV_CHECK_EQ_U64(r.t.pass, pass + 2u);                              /* the first time of each */
+    RD_EXPECT(&r, "3 0:19|5 0:19|");
+
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, ""));
+    rd_update(&r);
+    RD_EXPECT(&r, "5 0:19|");
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, "1:00"));
+    rd_update(&r);
+    RD_EXPECT(&r, "3 1:00|5 0:19|");
+
+    /* It loses its name where nobody hears of it. */
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, "1:01"));
+    rd_update(&r);
+    lnv_node_detach(r.f.ui, clock);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, ""));
+    rd_update(&r);
+    LNV_CHECK_OK(lnv_node_append(r.f.ui, rd_root(&r), clock));
+    rd_update(&r);
+    RD_EXPECT(&r, "5 0:19|");
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, "1:02"));
+    rd_update(&r);
+    RD_EXPECT(&r, "5 0:19|3 1:02|");
+
+    /* What is hidden does not even say so. */
+    v.type = LNV_VALUE_ENUM;
+    v.u.bits = LNV_PROP_ACCESSIBLE_HIDDEN_SUBTREE;
+    LNV_CHECK_OK(lnv_node_set(r.f.ui, clock, LNV_PROP_ACCESSIBLE_HIDDEN, &v));
+    rd_update(&r);
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, ""));
+    rd_update(&r);
+    v.u.bits = LNV_PROP_ACCESSIBLE_HIDDEN_NONE;
+    LNV_CHECK_OK(lnv_node_set(r.f.ui, clock, LNV_PROP_ACCESSIBLE_HIDDEN, &v));
+    rd_update(&r);
+    RD_EXPECT(&r, "5 0:19|");
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, clock, LNV_PROP_TEXT, "1:03"));
+    rd_update(&r);
+    RD_EXPECT(&r, "5 0:19|3 1:03|");
+
+    /* More at once than it takes notes of, and only the last ones are new. */
+    for (i = 0u; i < 40u; ++i) many[i] = rd_add(&r, LNV_WIDGET_TEXT, rd_root(&r), i < 32u ? "w" : NULL);
+    rd_update(&r);
+    for (n = 0u; n < 2u; ++n) {
+        for (i = 0u; i < (n == 0u ? 32u : 40u); ++i) LNV_CHECK_OK(lnv_node_set_string(r.f.ui, many[i], LNV_PROP_TEXT, n == 0u ? "x" : "y"));
+        rd_update(&r);
+    }
+    (void)lnv_a11y_stops_(&r.t, &n);
+    LNV_CHECK_EQ_U64(n, 42u);
+    rd_close(&r);
+}
+
 /* Without memory there is less to hear, and nothing worse; with memory again there is all of it. */
 static void test_no_memory(void)
 {
@@ -768,6 +981,9 @@ LNV_TEST_SUITE(ui_reader) = {
     {"ui.reader.the_row_goes", test_the_row_goes},
     {"ui.reader.a_table", test_a_table},
     {"ui.reader.news", test_news},
+    {"ui.reader.a_name_from_inside", test_a_name_from_inside},
+    {"ui.reader.a_combo_box", test_a_combo_box},
+    {"ui.reader.a_clock", test_a_clock},
     {"ui.reader.no_memory", test_no_memory},
 };
 LNV_TEST_SUITE_COUNT(ui_reader);
