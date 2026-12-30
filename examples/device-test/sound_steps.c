@@ -62,7 +62,7 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.wait_ms = 200u;
         break;
     case 7u:
-        s.stay = d->making && waited_ms < 30000u;
+        s.stay = d->making && waited_ms < 120000u;             /* a phone takes a second or two; a simulator has taken 40 */
         s.wait_ms = 200u;
         if (!s.stay) expect(d->film != NULL && d->film_on, "录了一段短片");
         break;
