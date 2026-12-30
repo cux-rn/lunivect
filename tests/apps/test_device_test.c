@@ -10,6 +10,9 @@
 #include "typing.h"
 #include "report.h"
 #include "sound.h"
+#include "voice.h"
+
+#include "a11y_tree.h"
 
 #include "lunivect/core/files.h"
 #include "lunivect/render2d_text.h"
@@ -653,7 +656,7 @@ static void picture(Fix *f, const char *name)
 
 static void test_pictures(void)
 {
-    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "system", "sound", "life", "result"};
+    static const char *const name[DT_PAGE_COUNT] = {"device", "draw", "touch", "typing", "system", "sound", "voice", "life", "result"};
     Fix f;
     uint32_t i, k;
     char text[64];
@@ -911,7 +914,128 @@ static void test_sound(void)
     fix_end(&f);
 }
 
+/* ==== The page for those who listen =========================================================== */
+
+static bool somebody_listens(void) { return true; }
+
+/* Everything that a screen reader stops at has a name, on every page. */
+static void test_all_is_heard(void)
+{
+    Fix f;
+    LnvA11yTree_ tree;
+    LnvStrBuf text;
+    uint32_t page, i, n;
+    fix_begin(&f, false);
+    lnv_a11y_tree_init_(&tree, f.ui, lnv_default_allocator(), NULL, NULL);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, lnv_a11y_observe_, &tree));
+    lnv_strbuf_init(&text, lnv_default_allocator());
+    for (page = 0u; page < DT_PAGE_COUNT; ++page) {
+        const LnvA11yStop_ *stops;
+        LnvA11yNews_ news;
+        uint32_t headings = 0u;
+        dt_pages_open(&f.pages, page);
+        for (i = 0u; i < 3u; ++i) fix_frame(&f);
+        (void)lnv_a11y_news_(&tree, 0, &news);
+        stops = lnv_a11y_stops_(&tree, &n);
+        LNV_CHECK(n >= 12u);
+        for (i = 0u; i < n; ++i) {
+            LnvA11yNode_ node;
+            lnv_strbuf_clear(&text);
+            LNV_CHECK_OK(lnv_a11y_read_(f.ui, stops[i].id, &text, &node));
+            if (node.level != 0u) ++headings;
+            if (node.name[0] == '\0') {
+                const char *name = lnv_node_name(f.ui, stops[i].id.node);
+                lnv_test_failf(__FILE__, __LINE__, "page %u: \"%s\" (role %u) has no name", (unsigned)page, name != NULL ? name : "", (unsigned)node.role);
+            }
+        }
+        LNV_CHECK(headings == (page == DT_PAGE_VOICE ? 6u : 1u));
+    }
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
+    lnv_a11y_tree_destroy_(&tree);
+    lnv_strbuf_destroy(&text);
+    fix_end(&f);
+}
+
+static void do_it(Fix *f, const char *name, uint32_t action, const LnvValue *arg)
+{
+    if (lnv_ui_semantic_action_ex(f->ui, lnv_semantic_id_node(find(f, name)), action, arg) != LNV_OK) lnv_test_failf(__FILE__, __LINE__, "%s: not done", name);
+    fix_frame(f);
+}
+
+/* From row to row until it is there, as a swipe does it, and then tap twice. */
+static void choose_song(Fix *f, const char *name)
+{
+    LnvA11yTree_ tree;
+    LnvStrBuf text;
+    uint32_t tries, i, n = 0u;
+    bool found = false;
+    lnv_a11y_tree_init_(&tree, f->ui, lnv_default_allocator(), NULL, NULL);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f->ui, lnv_a11y_observe_, &tree));
+    lnv_strbuf_init(&text, lnv_default_allocator());
+    for (tries = 0u; tries < 400u && !found; ++tries) {
+        const LnvA11yStop_ *stops = lnv_a11y_stops_(&tree, &n);
+        LnvA11yNews_ news;
+        uint32_t last = 0u;
+        for (i = 0u; i < n && !found; ++i) {
+            LnvA11yNode_ node;
+            lnv_strbuf_clear(&text);
+            if (lnv_a11y_read_(f->ui, stops[i].id, &text, &node) != LNV_OK || node.role != LNV_ROLE_LIST_ITEM) continue;
+            last = stops[i].number;
+            found = strcmp(node.name, name) == 0;
+            if (found) LNV_CHECK_OK(lnv_ui_semantic_action_ex(f->ui, node.id, (node.actions & LNV_SEM_ACTION_CLICK) != 0u ? LNV_SEM_ACTION_CLICK : LNV_SEM_ACTION_SELECT, NULL));
+        }
+        lnv_a11y_reached_(&tree, last);
+        fix_frame(f);
+        (void)lnv_a11y_news_(&tree, 0, &news);
+    }
+    if (!found) lnv_test_failf(__FILE__, __LINE__, "%s never comes", name);
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(f->ui, NULL, NULL));
+    lnv_a11y_tree_destroy_(&tree);
+    lnv_strbuf_destroy(&text);
+}
+
+static void test_voice(void)
+{
+    Fix f;
+    char *text;
+    size_t len;
+    LnvValue shown, value;
+    uint32_t i;
+    fix_begin(&f, false);
+    dt_pages_open(&f.pages, DT_PAGE_VOICE);
+    fix_frame(&f);
+    dt_voice_set(&f.pages, somebody_listens);
+    do_it(&f, "lamp", LNV_SEM_ACTION_CLICK, NULL);
+    LNV_CHECK(f.pages.voice.done[DT_VOICE_LAMP]);
+    for (i = 0u; i < 3u; ++i) do_it(&f, "bright", LNV_SEM_ACTION_INCREMENT, NULL);
+    LNV_CHECK(!f.pages.voice.done[DT_VOICE_BRIGHT]);
+    do_it(&f, "bright", LNV_SEM_ACTION_INCREMENT, NULL);
+    LNV_CHECK(f.pages.voice.done[DT_VOICE_BRIGHT]);
+    choose_song(&f, "第 29 首");
+    LNV_CHECK(!f.pages.voice.done[DT_VOICE_SONG]);
+    choose_song(&f, "第 30 首");
+    LNV_CHECK(f.pages.voice.done[DT_VOICE_SONG]);
+    value = lnv_value_string("Secret", 6u);
+    do_it(&f, "name", LNV_SEM_ACTION_SET_VALUE, &value);
+    LNV_CHECK(!f.pages.voice.done[DT_VOICE_NAME]);
+    value = lnv_value_string("Hello", 5u);
+    do_it(&f, "name", LNV_SEM_ACTION_SET_VALUE, &value);
+    LNV_CHECK(f.pages.voice.done[DT_VOICE_NAME]);
+    do_it(&f, "openDialog", LNV_SEM_ACTION_CLICK, NULL);
+    LNV_CHECK(!f.pages.voice.done[DT_VOICE_DIALOG]);
+    lnv_dialog_close(f.ui, f.pages.voice.dialog, 0);
+    for (i = 0u; i < 60u; ++i) fix_frame(&f);
+    LNV_CHECK(f.pages.voice.done[DT_VOICE_DIALOG]);
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    LNV_CHECK(strstr(text, "旁白：把“灯”打开：做到了（旁白开着）") != NULL && strstr(text, "Secret") == NULL && strstr(text, "Hello") == NULL);
+    LNV_CHECK_OK(lnv_store_get(f.pages.store, "hear.t4", &shown));
+    LNV_CHECK(shown.type == LNV_VALUE_STRING && shown.u.str.len > 9u && memcmp(shown.u.str.ptr + shown.u.str.len - 9u, "做到了", 9u) == 0);
+    fix_end(&f);
+}
+
 LNV_TEST_SUITE(device_test) = {
+    {"device_test.all_is_heard", test_all_is_heard},
+    {"device_test.voice", test_voice},
     {"device_test.music", test_music},
     {"device_test.away", test_away},
     {"device_test.sound", test_sound},

@@ -23,9 +23,10 @@ LNV_EXTERN_C_BEGIN
 #define DT_PAGE_TYPE 3u
 #define DT_PAGE_SYSTEM 4u
 #define DT_PAGE_SOUND 5u
-#define DT_PAGE_LIFE 6u
-#define DT_PAGE_RESULT 7u
-#define DT_PAGE_COUNT 8u
+#define DT_PAGE_VOICE 6u
+#define DT_PAGE_LIFE 7u
+#define DT_PAGE_RESULT 8u
+#define DT_PAGE_COUNT 9u
 
 /* The fields on the page where things are typed. */
 #define DT_FIELD_CHINESE 0u
@@ -100,6 +101,22 @@ typedef struct DtSound {
     bool film_direct;            /* the first of them did not go through the CPU */
 } DtSound;
 
+/* What the user has done on the page for those who listen. */
+#define DT_VOICE_LAMP 0u
+#define DT_VOICE_BRIGHT 1u
+#define DT_VOICE_SONG 2u
+#define DT_VOICE_NAME 3u
+#define DT_VOICE_DIALOG 4u
+#define DT_VOICE_COUNT 5u
+
+/* What that page remembers (voice.c). */
+typedef struct DtVoice {
+    bool (*listens)(void);       /* is there a screen reader now? NULL: there is nobody to ask */
+    LnvListModel model;          /* the songs */
+    LnvNode songs, name, dialog;
+    bool done[DT_VOICE_COUNT];
+} DtVoice;
+
 typedef struct DtPages {
     LnvContext *ctx;
     LnvUi *ui;
@@ -134,6 +151,7 @@ typedef struct DtPages {
 
     DtSystem sys;
     DtSound sound;
+    DtVoice voice;
 
     bool step[DT_STEP_COUNT];
     char log[DT_LOG_LINES][160];

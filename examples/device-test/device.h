@@ -74,6 +74,18 @@ LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to);
 /* What is being composed there. LNV_ERR_NOT_FOUND: nothing. */
 LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to);
 
+/* Is VoiceOver on? */
+bool dt_device_listens(void);
+/* What VoiceOver would do in the window, to what is called `name`. LNV_ERR_NOT_FOUND: nothing it can come to is; LNV_ERR_PRECONDITION: it
+ * is there, but that cannot be done with it; LNV_ERR_UNSUPPORTED: not on this system. */
+#define DT_HEAR_ALL 0u           /* only count: the places where it stops, and those without a name */
+#define DT_HEAR_PRESS 1u         /* tap twice */
+#define DT_HEAR_MORE 2u          /* swipe up: a value */
+#define DT_HEAR_PAGE 3u          /* three fingers: a page further, in a list or in what is in one */
+#define DT_HEAR_BACK 4u          /* two fingers draw a Z; without a name */
+#define DT_HEAR_EDITED 5u        /* nothing: is it where the system edits a text? */
+LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless);
+
 /* The system's window for choosing a file is there. */
 bool dt_device_picking(const LnvPlatformWindow *window);
 /* As if the user had chosen this file in it; NULL: as if they had closed it. */

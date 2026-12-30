@@ -64,6 +64,21 @@ LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to)
     return LNV_ERR_UNSUPPORTED;
 }
 
+bool dt_device_listens(void)
+{
+    return false;
+}
+
+LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(what);
+    LNV_UNUSED(name);
+    if (out_places != NULL) *out_places = 0u;
+    if (out_nameless != NULL) *out_nameless = 0u;
+    return LNV_ERR_UNSUPPORTED;
+}
+
 bool dt_device_picking(const LnvPlatformWindow *window)
 {
     LNV_UNUSED(window);

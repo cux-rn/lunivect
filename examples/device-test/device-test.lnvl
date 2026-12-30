@@ -4,7 +4,7 @@
 { Column; width = "fill"; height = "fill"; background = theme "window.background";
 
     { Row; width = "fill"; padding = { 16, 8 }; gap = 12; crossAlign = "center";
-        { Text; id = "title"; text = bind "ui.title"; fontSize = 22; fontWeight = 700; width = "fill"; };
+        { Text; id = "title"; text = bind "ui.title"; fontSize = 22; fontWeight = 700; width = "fill"; accessibleHeading = 1; };
         { Text; text = bind "ui.count"; foreground = theme "color.textMuted"; fontFeatures = "tnum"; };
     };
 
@@ -111,31 +111,31 @@
               text = "每个框照着上面的字打，打对了右边有勾。看什么：键盘出来时框不被盖住，也不跳；换框时键盘不闪。不想打的跳过。"; };
             { Column; width = "fill"; gap = 4;
                 { Row; width = "fill"; { Text; text = "用拼音打：你好，世界"; width = "fill"; textWrap = "word"; }; { Text; text = bind "type.r0"; foreground = theme "color.textMuted"; }; };
-                { TextField; id = "type0"; width = "fill"; enterKey = "next"; };
+                { TextField; id = "type0"; width = "fill"; accessibleName = "中文"; enterKey = "next"; };
             };
             { Column; width = "fill"; gap = 4;
                 { Row; width = "fill"; { Text; text = "英文，打错一个字母看它改不改：Hello there"; width = "fill"; textWrap = "word"; }; { Text; text = bind "type.r1"; foreground = theme "color.textMuted"; }; };
-                { TextField; id = "type1"; width = "fill"; enterKey = "next"; };
+                { TextField; id = "type1"; width = "fill"; accessibleName = "英文"; enterKey = "next"; };
             };
             { Column; width = "fill"; gap = 4;
                 { Row; width = "fill"; { Text; text = "按 4 下删除键，一下删一个表情，只剩 A"; width = "fill"; textWrap = "word"; }; { Text; text = bind "type.r2"; foreground = theme "color.textMuted"; }; };
-                { TextField; id = "type2"; width = "fill"; enterKey = "next"; };
+                { TextField; id = "type2"; width = "fill"; accessibleName = "删表情"; enterKey = "next"; };
             };
             { Column; width = "fill"; gap = 4;
                 { Row; width = "fill"; { Text; text = "键盘上要有 @：a.b@c.cn"; width = "fill"; textWrap = "word"; }; { Text; text = bind "type.r3"; foreground = theme "color.textMuted"; }; };
-                { TextField; id = "type3"; width = "fill"; keyboard = "email"; enterKey = "next"; };
+                { TextField; id = "type3"; width = "fill"; accessibleName = "邮箱"; keyboard = "email"; enterKey = "next"; };
             };
             { Column; width = "fill"; gap = 4;
                 { Row; width = "fill"; { Text; text = "数字键盘：8642"; width = "fill"; textWrap = "word"; }; { Text; text = bind "type.r4"; foreground = theme "color.textMuted"; }; };
-                { TextField; id = "type4"; width = "fill"; keyboard = "number"; };
+                { TextField; id = "type4"; width = "fill"; accessibleName = "数字"; keyboard = "number"; };
             };
             { Column; width = "fill"; gap = 4;
                 { Row; width = "fill"; { Text; text = "密码，框里只有圆点：abc123"; width = "fill"; textWrap = "word"; }; { Text; text = bind "type.r5"; foreground = theme "color.textMuted"; }; };
-                { TextField; id = "type5"; width = "fill"; password = true; enterKey = "done"; };
+                { TextField; id = "type5"; width = "fill"; accessibleName = "密码"; password = true; enterKey = "done"; };
             };
             { Column; width = "fill"; gap = 4;
                 { Row; width = "fill"; { Text; text = "两行：第一行、第二行。再按住空格键拖，光标跟着手指"; width = "fill"; textWrap = "word"; }; { Text; text = bind "type.r6"; foreground = theme "color.textMuted"; }; };
-                { TextArea; id = "type6"; width = "fill"; minLines = 3; };
+                { TextArea; id = "type6"; width = "fill"; accessibleName = "多行"; minLines = 3; };
             };
             { Button; id = "typeAgain"; text = "全部清掉，再来一遍"; onClick = "onTypeAgain"; };
         };
@@ -237,8 +237,27 @@
         };
         };
 
-        -- 7. To the background and back
+        -- 7. For those who listen: voice.c
         { ScrollView; id = "page6"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 6, 'visible', 'collapsed')";
+        { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 12;
+            { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
+              text = "先打开旁白：设置 → 辅助功能 → 旁白，或者对 Siri 说“打开旁白”。左右划是下一个、上一个，点两下是按，上下划是调大小，三根手指划是翻页。打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。"; };
+            { Text; text = bind "hear.on"; width = "fill"; textWrap = "word"; fontWeight = 600; };
+            { Text; text = bind "hear.t0"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
+            { Switch; id = "lamp"; accessibleName = "灯"; onChange = "onLamp"; };
+            { Text; text = bind "hear.t1"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
+            { Slider; id = "bright"; width = "fill"; min = 0; max = 100; step = 10; value = 10; accessibleName = "亮度"; onChange = "onBright"; };
+            { Text; text = bind "hear.t2"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
+            { ListView; id = "songs"; width = "fill"; height = 200; itemExtent = 44; cornerRadius = 12; background = theme "color.surface"; accessibleName = "歌单"; onSelectionChange = "onSong"; };
+            { Text; text = bind "hear.t3"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
+            { TextField; id = "name"; width = "fill"; enterKey = "done"; accessibleName = "名字"; onChange = "onName"; };
+            { Text; text = bind "hear.t4"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
+            { Button; id = "openDialog"; text = "打开对话框"; onClick = "onDialog"; };
+        };
+        };
+
+        -- 8. To the background and back
+        { ScrollView; id = "page7"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 7, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 12;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
               text = "照着做四件事，做到的会打勾。每次回来，画面要马上在，不黑、不闪、不变形。"; };
@@ -255,8 +274,8 @@
         };
         };
 
-        -- 8. What we get
-        { ScrollView; id = "page7"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 7, 'visible', 'collapsed')";
+        -- 9. What we get
+        { ScrollView; id = "page8"; width = "fill"; height = "fill"; visibility = bind "if(ui.page == 8, 'visible', 'collapsed')";
         { Column; width = "fill"; padding = { 16, 4, 16, 16 }; gap = 14;
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
               text = "前面几页看完以后点这个按钮，把文件发给我们。里面是上面看到的数字和事件，没有你打的字，也没有设备的名字、编号和网络信息。"; };
@@ -268,14 +287,15 @@
         };
     };
 
-    { Row; id = "bar"; width = "fill"; padding = { 8, 6 }; gap = 4;
+    { Row; id = "bar"; width = "fill"; padding = { 6, 6 }; gap = 2;
         { Button; id = "tab0"; width = "fill"; padding = { 0, 10 }; text = "设备"; onClick = "onPage"; variant = bind "if(ui.page == 0, 'primary', 'ghost')"; };
         { Button; id = "tab1"; width = "fill"; padding = { 0, 10 }; text = "画图"; onClick = "onPage"; variant = bind "if(ui.page == 1, 'primary', 'ghost')"; };
         { Button; id = "tab2"; width = "fill"; padding = { 0, 10 }; text = "触摸"; onClick = "onPage"; variant = bind "if(ui.page == 2, 'primary', 'ghost')"; };
         { Button; id = "tab3"; width = "fill"; padding = { 0, 10 }; text = "打字"; onClick = "onPage"; variant = bind "if(ui.page == 3, 'primary', 'ghost')"; };
         { Button; id = "tab4"; width = "fill"; padding = { 0, 10 }; text = "系统"; onClick = "onPage"; variant = bind "if(ui.page == 4, 'primary', 'ghost')"; };
         { Button; id = "tab5"; width = "fill"; padding = { 0, 10 }; text = "声音"; onClick = "onPage"; variant = bind "if(ui.page == 5, 'primary', 'ghost')"; };
-        { Button; id = "tab6"; width = "fill"; padding = { 0, 10 }; text = "切换"; onClick = "onPage"; variant = bind "if(ui.page == 6, 'primary', 'ghost')"; };
-        { Button; id = "tab7"; width = "fill"; padding = { 0, 10 }; text = "导出"; onClick = "onPage"; variant = bind "if(ui.page == 7, 'primary', 'ghost')"; };
+        { Button; id = "tab6"; width = "fill"; padding = { 0, 10 }; text = "旁白"; onClick = "onPage"; variant = bind "if(ui.page == 6, 'primary', 'ghost')"; };
+        { Button; id = "tab7"; width = "fill"; padding = { 0, 10 }; text = "切换"; onClick = "onPage"; variant = bind "if(ui.page == 7, 'primary', 'ghost')"; };
+        { Button; id = "tab8"; width = "fill"; padding = { 0, 10 }; text = "导出"; onClick = "onPage"; variant = bind "if(ui.page == 8, 'primary', 'ghost')"; };
     };
 }

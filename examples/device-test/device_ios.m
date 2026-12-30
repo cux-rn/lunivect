@@ -366,6 +366,50 @@ LnvResult dt_device_pick(const LnvPlatformWindow *window, const char *path)
     return LNV_OK;
 }
 
+/* ==== Listening =============================================================================== */
+
+bool dt_device_listens(void) { return UIAccessibilityIsVoiceOverRunning(); }
+
+/* As it goes from one to the next: what is in a list comes with it. nil: none is called so. */
+static id dt_heard(NSArray *all, NSString *name, uint32_t *places, uint32_t *nameless)
+{
+    id found = nil;
+    for (id e in all) {
+        const bool stops = [e isAccessibilityElement];
+        if (stops) {
+            *places += 1u;
+            if ([[e accessibilityLabel] length] == 0u) *nameless += 1u;
+        }
+        if (found == nil && name != nil && [[e accessibilityLabel] isEqualToString:name]) found = e;
+        if (!stops) {
+            id in = dt_heard([e accessibilityElements], name, places, nameless);
+            if (found == nil) found = in;
+        }
+    }
+    return found;
+}
+
+LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless)
+{
+    UIView *view = dt_view(window);
+    uint32_t places = 0u, nameless = 0u;
+    id e = dt_heard(view.accessibilityElements, name != NULL ? [NSString stringWithUTF8String:name] : nil, &places, &nameless);
+    BOOL done = NO;
+    if (out_places != NULL) *out_places = places;
+    if (out_nameless != NULL) *out_nameless = nameless;
+    if (what == DT_HEAR_ALL) return LNV_OK;
+    if (what == DT_HEAR_BACK) return [view accessibilityPerformEscape] ? LNV_OK : LNV_ERR_PRECONDITION;
+    if (e == nil) return LNV_ERR_NOT_FOUND;
+    if (what != DT_HEAR_EDITED && [e isAccessibilityElement]) [e accessibilityElementDidBecomeFocused];
+    switch (what) {
+    case DT_HEAR_PRESS: done = [e isAccessibilityElement] && [e accessibilityActivate]; break;
+    case DT_HEAR_MORE: [e accessibilityIncrement]; done = YES; break;
+    case DT_HEAR_PAGE: done = [e accessibilityScroll:UIAccessibilityScrollDirectionDown]; break;
+    default: done = [e conformsToProtocol:@protocol(UITextInput)]; break;
+    }
+    return done ? LNV_OK : LNV_ERR_PRECONDITION;
+}
+
 /* ==== Sound =================================================================================== */
 
 LnvResult dt_device_sound(uint32_t what)
