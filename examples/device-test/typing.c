@@ -80,7 +80,7 @@ static void dt_judge(DtPages *p, uint32_t i, bool left)
     if (right && !p->typed[i]) {
         p->typed[i] = true;
         dt_report_line(p->report, "打字：%s：对", k_field[i].what);
-    } else if (left && !right && is[0] != '\0') {
+    } else if (left && !right && is[0] != '\0' && !p->probed) {
         dt_report_line(p->report, "打字：%s：第 %u 个字不对", k_field[i].what, wrong);
     }
 }

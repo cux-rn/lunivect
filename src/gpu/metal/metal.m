@@ -2213,7 +2213,9 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         layer.pixelFormat = pf;
         layer.framebufferOnly = YES;
         layer.drawableSize = CGSizeMake((CGFloat)desc->width, (CGFloat)desc->height);
-        layer.maximumDrawableCount = (d->fif <= 2u) ? 2u : 3u;
+        /* One that is seen, one that waits for its turn, one to draw into, however many frames are in flight. With two an iPad with a display of
+         * 120 Hz waited 15.7 ms for each of them: 60 frames a second, and 32.6 ms from the input to the picture instead of 16.6. */
+        layer.maximumDrawableCount = 3u;
         layer.allowsNextDrawableTimeout = YES;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         layer.displaySyncEnabled = (desc->present_mode == LNV_GPU_PRESENT_IMMEDIATE) ? NO : YES;

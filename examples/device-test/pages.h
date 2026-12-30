@@ -148,6 +148,7 @@ typedef struct DtPages {
     LnvNode field[DT_FIELD_COUNT];
     bool typed[DT_FIELD_COUNT];  /* it was right once */
     bool broken_emoji;
+    bool probed;                 /* the self-test types anything into any of them: that is not what the page asks for */
     uint32_t cover_steps;        /* how many heights the keyboard has had on its way: main.c */
 
     DtSystem sys;

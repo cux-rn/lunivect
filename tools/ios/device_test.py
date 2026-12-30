@@ -28,7 +28,8 @@ BUNDLE = "org.lunivect.devicetest"
 OTHER = "com.apple.Preferences"
 AWAY_SECONDS = 12           # the program wants to have been away for 5, and to be sent there takes a slow machine a few
 LONGEST_SECONDS = 900
-LINE = re.compile(r"DEVICE-TEST (shot|away|problem|done) (.*)")
+# `keyboard` is for the one who reads the output: what the system writes after it is about its keyboard.
+LINE = re.compile(r"DEVICE-TEST (shot|away|keyboard|problem|done) (.*)")
 
 
 def parse(line):

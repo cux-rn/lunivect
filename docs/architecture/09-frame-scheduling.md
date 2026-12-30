@@ -44,7 +44,7 @@ loop:
 |---|---|---|
 | Windows / DXGI（D3D11/D3D12） | Flip 模型（`DXGI_SWAP_EFFECT_FLIP_DISCARD`）、`FRAME_LATENCY_WAITABLE_OBJECT` + `SetMaximumFrameLatency(1)`；`ALLOW_TEARING` 仅在用户开启"低延迟/VRR"且系统支持时 | 等待对象在 §2 的 `wait_frame_slot` 中使用；Present 使用 `SyncInterval=1`（VSync）或 `0 + ALLOW_TEARING`（VRR/无垂直同步） |
 | Vulkan（Windows/Linux/Android） | `FIFO`（默认，所有实现必须支持）、`MAILBOX`（若支持，用于低延迟+无撕裂）、`IMMEDIATE`（可选）；有 `VK_KHR_present_wait`/`present_id` 时用于等待呈现完成以控制在途帧 | 无 present_wait 时用 fence 限制在途帧为 1–2 |
-| macOS / iOS（Metal） | `CAMetalLayer.maximumDrawableCount = 2/3`；以显示链接（`CADisplayLink`）驱动，使用其目标时间戳作为预测呈现时间 | 主线程驱动；ProMotion 动态刷新率需 `preferredFrameRateRange` |
+| macOS / iOS（Metal） | `CAMetalLayer.maximumDrawableCount = 3`，和几帧在途无关（一张显示着，一张等着显示，一张在画；只有两张时每帧都要多等一个周期，KI-2271）；以显示链接（`CADisplayLink`）驱动，使用其目标时间戳作为预测呈现时间 | 主线程驱动；ProMotion 动态刷新率需 `preferredFrameRateRange` |
 | Android | `AChoreographer` 帧回调（API 33+ 可获取帧时间线与预期呈现时间）；Vulkan `FIFO`；评估 Android Frame Pacing（Swappy）库 | Surface 销毁时立即停止渲染 |
 
 精确的 API 可用性与最低系统版本在 PoC-2/PoC-7 中逐项核验并写入平台文档，不在此处假设。

@@ -169,6 +169,40 @@ static void mtl_draw_present_frame(LnvGpuDevice *dev, LnvGpuSwapchain *sc, float
 }
 
 #if TARGET_OS_OSX
+/* A loop like that of LnvApp: how many frames a second it gets out, and how long after its input a frame is seen, with `drawables` pictures in
+ * the layer. Written down and not judged, as it depends on the display; a machine without one says nothing. */
+static void mtl_measure_pace(LnvGpuDevice *dev, LnvGpuSwapchain *sc, CAMetalLayer *layer, NSUInteger drawables)
+{
+    enum { FRAMES = 120 };
+    const uint64_t first = lnv_gpu_swapchain_present_count(sc) + 1u;
+    int64_t taken[FRAMES], from = 0, until = 0, lag = 0;
+    uint32_t i, k, n, seen = 0u;
+    LnvGpuPresentFeedback fb[16];
+    layer.maximumDrawableCount = drawables;
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, true));
+    for (i = 0u; i < (uint32_t)FRAMES + 10u; ++i) {
+        if (i < (uint32_t)FRAMES) {
+            LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+            taken[i] = lnv_time_now_ns();
+            mtl_draw_present_frame(dev, sc, (float)(i % 2u), 0.4f, 0.6f);
+        } else {
+            lnv_sleep_ns(20 * LNV_NS_PER_MS);              /* the last ones are still on their way */
+        }
+        n = lnv_gpu_swapchain_poll_present_feedback(sc, fb, 16u);
+        for (k = 0u; k < n; ++k) {
+            const uint64_t which = fb[k].present - first;
+            if ((fb[k].flags & LNV_GPU_PRESENT_FEEDBACK_DROPPED) != 0u || fb[k].display_ns <= 0 || which >= (uint64_t)FRAMES || which < 20u) continue;
+            if (seen == 0u) from = fb[k].display_ns;
+            until = fb[k].display_ns;
+            lag += fb[k].display_ns - taken[which];
+            seen++;
+        }
+    }
+    LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, false));
+    printf("  [metal-pace] drawables=%u seen=%u fps=%.1f input_to_seen=%.2fms\n", (unsigned)drawables, seen,
+           seen > 1u && until > from ? (double)(seen - 1u) * 1e9 / (double)(until - from) : 0.0, seen > 0u ? (double)lag / seen / 1e6 : 0.0);
+}
+
 static void test_metal_swapchain(void)
 {
     RenderFx f;
@@ -241,6 +275,7 @@ static void test_metal_swapchain(void)
         LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
         LNV_CHECK([view.layer isKindOfClass:[CAMetalLayer class]]);
         LNV_CHECK(((CAMetalLayer *)view.layer).contentsScale == want_scale);
+        LNV_CHECK(((CAMetalLayer *)view.layer).maximumDrawableCount == 3u);   /* with two every other frame has to wait (KI-2271) */
         {
             uint32_t fb_polls = 0u, fb_valid = 0u, fb_dropped = 0u, k;
             LnvGpuPresentFeedback fbs[16];
@@ -266,6 +301,15 @@ static void test_metal_swapchain(void)
             printf("  [metal-fb] present_count=%llu polls=%u valid=%u dropped=%u\n",
                    (unsigned long long)lnv_gpu_swapchain_present_count(sc), fb_polls, fb_valid, fb_dropped);
             LNV_CHECK_OK(lnv_gpu_swapchain_set_present_feedback(sc, false));
+        }
+        {
+            CAMetalLayer *layer = (CAMetalLayer *)view.layer;
+            const NSUInteger own = layer.maximumDrawableCount;
+            [win orderFrontRegardless];
+            mtl_measure_pace(f.dev, sc, layer, 2u);
+            mtl_measure_pace(f.dev, sc, layer, 3u);
+            layer.maximumDrawableCount = own;
+            [win orderOut:nil];
         }
 
         /* Resize refreshes contentsScale on self-created layer; 0x0 minimized (acquire -> BUSY, wait -> OK). */
@@ -391,6 +435,7 @@ static void test_metal_swapchain(void)
         sd.surface.window = view;
         view.layer.contentsScale = 3.0;            /* is the business of the view */
         LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK(((CAMetalLayer *)view.layer).maximumDrawableCount == 3u);   /* with two every other frame has to wait (KI-2271) */
         for (i = 0; i < 4; ++i) mtl_draw_present_frame(f.dev, sc, 0.2f * (float)i, 0.4f, 0.6f);
         LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 160, 100));
         LNV_CHECK(view.layer.contentsScale == 3.0);

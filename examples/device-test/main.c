@@ -50,7 +50,7 @@ typedef struct Dt {
     LnvThickness safe;           /* the last one that was told */
 
     /* From the finger on the glass to the picture of it: which frame has drawn the last thing that a finger did, and when that was. */
-    int64_t touched_ns;
+    int64_t touched_ns, heard_ns;    /* and when we were told */
     struct {
         uint64_t frame;
         int64_t touched_ns;
@@ -260,6 +260,7 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     case LNV_EVENT_POINTER_DOWN:
     case LNV_EVENT_POINTER_MOVE:
         if (ev->timestamp_ns > dt.touched_ns) dt.touched_ns = ev->timestamp_ns;
+        dt.heard_ns = lnv_time_now_ns();
         break;
     case LNV_EVENT_FILE_DIALOG: dt_system_event(&dt.pages, ev); break;
     case LNV_EVENT_SYSTEM_PREFS_CHANGED:
@@ -283,7 +284,8 @@ static bool dt_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     const uint32_t at = (uint32_t)(fr->frame_number % LNV_ARRAY_COUNT(dt.drawn));
     LNV_UNUSED(user);
     dt.drawn[at].frame = fr->frame_number;
-    dt.drawn[at].touched_ns = dt.touched_ns;
+    /* Of real fingers only, and if this frame is because of them: where nothing can be seen of a touch, none is drawn. */
+    dt.drawn[at].touched_ns = !dt.self_test && fr->present_time_ns - dt.heard_ns < 50 * LNV_NS_PER_MS ? dt.touched_ns : 0;
     dt.touched_ns = 0;
     memset(&rt, 0, sizeof(rt));
     rt.size = (uint32_t)sizeof(rt);
@@ -425,7 +427,8 @@ static bool dt_type_on(void)
     static DtTypingStep now;
     if (now.done) {
         dt.wait_ms = 16u;
-        return dt_probe_frame(&dt.pages, dt_expect);
+        dt.pages.probed = dt_probe_frame(&dt.pages, dt_expect);
+        return dt.pages.probed;
     }
     if (now.shot != NULL) {
         if (!dt_shot(now.shot)) return true;

@@ -18,8 +18,6 @@ on:
         type: choice
         options: [all, device, pages, tests]
         default: all
-  push:
-    branches: [claude/ios-ci]
 
 concurrency:
   group: ios-${{ github.ref }}
