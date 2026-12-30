@@ -31,6 +31,7 @@
 #include "report.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct Dt {
@@ -45,6 +46,9 @@ typedef struct Dt {
     bool pages_made;
     int64_t main_ns;             /* main() was called */
     bool first_shown;
+    int64_t app_ns, window_ns, pages_ns;            /* when each was there, for the time of the launch */
+    uint32_t built[2];                              /* what the Metal backend has made until then: libraries, pipelines */
+    double built_ms[2];
     int64_t back_ns;             /* it comes back, and nothing has been shown yet; 0: no */
     int64_t left_ns;             /* it went away; 0: it is here */
     uint32_t returns;
@@ -81,9 +85,26 @@ static Dt dt;
 
 /* ==== What Lunivect has to say =============================================================== */
 
+/* The first launch after an installation is slow, and most of it may be the shaders (KI-2270): the backend writes how long each took. */
+static void dt_on_built(const char *message)
+{
+    static const char *const what[2] = {"Metal: library in ", "Metal: pipeline in "};
+    uint32_t i;
+    for (i = 0u; i < 2u && !dt.first_shown; ++i) {
+        const size_t len = strlen(what[i]);
+        if (strncmp(message, what[i], len) != 0) continue;
+        dt.built[i] += 1u;
+        dt.built_ms[i] += strtod(message + len, NULL);
+    }
+}
+
 static void dt_on_log(void *user, const LnvLogRecord *record)
 {
     LNV_UNUSED(user);
+    if (record->level < LNV_LOG_WARN) {
+        dt_on_built(record->message);
+        return;
+    }
     fprintf(stderr, "[%s] %s\n", record->module, record->message);
     dt_report_line(&dt.report, "%s %s：%s", record->level >= LNV_LOG_ERROR ? "错误" : "警告", record->module, record->message);
 }
@@ -173,6 +194,9 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     if (!dt.first_shown) {
         dt.first_shown = true;
         dt_pages_set_start(&dt.pages, shown - dt.main_ns);
+        dt_report_line(&dt.report, "启动：建好应用 %.0f，窗口 %.0f，页面 %.0f，第一帧 %.0f 毫秒；其中编着色器 %u 个 %.0f 毫秒，建管线 %u 个 %.0f 毫秒",
+                       (double)(dt.app_ns - dt.main_ns) / 1e6, (double)(dt.window_ns - dt.main_ns) / 1e6, (double)(dt.pages_ns - dt.main_ns) / 1e6,
+                       (double)(shown - dt.main_ns) / 1e6, (unsigned)dt.built[0], dt.built_ms[0], (unsigned)dt.built[1], dt.built_ms[1]);
     }
     if (dt.back_ns != 0 && shown > dt.back_ns) {
         dt_pages_log(&dt.pages, "回来后第一帧 %.0f 毫秒", (double)(shown - dt.back_ns) / 1e6);
@@ -756,7 +780,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt_report_mark(&dt.report, DT_MARK_ACTIVE);
     dt.sink = lnv_log_sink_init();
     dt.sink.write = dt_on_log;
-    dt.sink.min_level = LNV_LOG_WARN;
+    dt.sink.min_level = LNV_LOG_DEBUG;   /* dt_on_log takes the times from it, and nothing else below a warning */
     cd.log = &dt.sink;
     r = lnv_context_create(&cd, &dt.ctx);
     if (r != LNV_OK) return r;
@@ -764,6 +788,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     ad.callbacks.event = dt_on_event;
     ad.callbacks.frame = dt_on_frame;
     r = lnv_app_create(dt.ctx, &ad, &dt.app);
+    dt.app_ns = lnv_time_now_ns();
     if (r == LNV_OK) {
         wd.title = "Lunivect Test";
         wd.width = 430;
@@ -772,6 +797,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
         wd.min_height = 320;
         wd.ui = true;
         r = lnv_window_create(dt.app, &wd, &dt.win);
+        dt.window_ns = lnv_time_now_ns();
     }
     if (r == LNV_OK) {
         dt.ui = lnv_window_ui(dt.win);
@@ -783,6 +809,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
             return r;
         }
         r = dt_pages_create(dt.ctx, dt.ui, &dt.report, &dt.pages);
+        dt.pages_ns = lnv_time_now_ns();
     }
     if (r == LNV_OK) r = lnv_window_set_present_callback(dt.win, dt_on_shown, NULL);
     if (r != LNV_OK) {

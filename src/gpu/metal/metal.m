@@ -1314,6 +1314,7 @@ static LnvResult lnv_mtl_shader_create(void *self, const LnvGpuShaderDesc *desc,
         const char *entry = (desc->entry_point != NULL && desc->entry_point[0] != '\0') ? desc->entry_point : "main";
         NSString *entry_ns;
         LnvMtlShader_ *s;
+        const int64_t began = lnv_time_now_ns();
 
         src = [[NSString alloc] initWithBytes:desc->code length:desc->code_size encoding:NSUTF8StringEncoding];
         if (src == nil) {
@@ -1336,6 +1337,8 @@ static LnvResult lnv_mtl_shader_create(void *self, const LnvGpuShaderDesc *desc,
             return lnv_context_fail(d->ctx, LNV_ERR_INVALID_ARGUMENT,
                                     "Metal: entry point '%s' not found in MSL library", entry);
         }
+        LNV_LOG_DEBUGF(d->ctx, "gpu", "Metal: library in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6,
+                       desc->debug_name != NULL ? desc->debug_name : "");
         if (desc->debug_name != NULL && desc->debug_name[0] != '\0') {
             NSString *lbl = [NSString stringWithUTF8String:desc->debug_name];
             if (lbl != nil) {
@@ -1390,6 +1393,7 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
         id<MTLRenderPipelineState> pso;
         id<MTLDepthStencilState> dss = nil;
         LnvMtlPipeline_ *p;
+        int64_t began;
         uint32_t i;
         uint32_t sc = desc->sample_count != 0u ? desc->sample_count : 1u;
 
@@ -1474,6 +1478,7 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
                 return lnv_context_fail(d->ctx, LNV_ERR_IO, "Metal: newDepthStencilStateWithDescriptor failed");
             }
         }
+        began = lnv_time_now_ns();
         pso = [d->device newRenderPipelineStateWithDescriptor:rpd error:&err];
         [rpd release];
         if (pso == nil) {
@@ -1482,6 +1487,8 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
             return lnv_context_fail(d->ctx, LNV_ERR_IO, "Metal: newRenderPipelineStateWithDescriptor failed: %s",
                                     msg != NULL ? msg : "unknown error");
         }
+        LNV_LOG_DEBUGF(d->ctx, "gpu", "Metal: pipeline in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6,
+                       desc->debug_name != NULL ? desc->debug_name : "");
         p = (LnvMtlPipeline_ *)lnv_alloc(d->allocator, sizeof(LnvMtlPipeline_), LNV_ALIGNOF(LnvMtlPipeline_));
         if (p == NULL) {
             LNV_MTL_RELEASE(dss);

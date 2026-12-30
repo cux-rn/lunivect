@@ -360,7 +360,7 @@ LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, Lnv
 3. **换**：颜色空间或格式变了，叫 `lnv_gpu_swapchain_set_color_space`。不销毁交换链：微软说明重建会黑一下（出处 1）。失败就保持原样、记一条日志、这块屏幕不再试，直到下一次事件。
 4. **只有白或余量变了**：不动交换链，只要一帧新的（`ON_DEMAND` 的窗口也要）。
 5. **`auto` 的余量**：`Render2D` 记住这一帧里画过的最大亮度（HDR 视频、`max_light` 大于 1 的图片、最大分量大于 1 的宽颜色）。大于 1 时叫 `lnv_platform_window_request_headroom(true)` 并要下一帧；第一帧仍按余量 1 画，视频是色调映射过的，不会闪白。连续 2 秒没有就还回去；`ON_DEMAND` 的窗口用 App 的定时唤醒，不靠有没有帧。
-6. 余量会慢慢变（Mac 和手机的亮度调节）：每一帧开始时问一次平台层的值，帧里只用这一个值。
+6. 余量会慢慢变（Mac 和手机的亮度调节）：每一帧开始时问一次平台层的值，帧里只用这一个值。没有打开颜色开关的窗口不问。iOS 没有通知，所以要了高光、又没有在画的窗口，由平台层定时看：余量刚动过的 2 秒里每 250 毫秒一次，之后每秒一次；不要高光就不看。苹果的系统会自己连续地调余量，变了 5 % 以上才发事件，不然停在一张 HDR 图片上的窗口会一直重画；没到 5 % 的攒着，攒够了照样发。
 7. **和别的功能一起**：
    - 透明窗口和窗口材质：两种颜色空间都能预乘透明。HDR 屏上系统在线性空间里和桌面混合，半透明的边缘比普通窗口略亮，所有程序都一样。
    - 拖动大小：中间纹理和交换链同时换大小。
@@ -468,7 +468,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 ## 10. 每个后端能做到什么
 
-“能”表示照官方文档这样做；**除 Windows 外都没有真机可测，实现时状态写 `implemented (untested on X)`**。
+“能”表示照官方文档这样做。做好的：Windows 的三个后端，和 Metal（2026-12-31，在 iPad Pro M4 真机和 iOS 模拟器里跑过；macOS 只在 CI 的虚拟机里跑过，那里的屏幕没有 HDR）。Android 和 Wayland 还没有做。
 
 | 后端 | 广色域 | HDR | 怎么做 | 做不到时 |
 |---|---|---|---|---|
@@ -476,7 +476,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 | Vulkan（Windows） | 同上，驱动列出时 | 同上，驱动列出时 | `VK_EXT_swapchain_colorspace`，`EXTENDED_SRGB_LINEAR` + `R16G16B16A16_SFLOAT` | 表面不列出就没有那一位 |
 | Vulkan（Linux Wayland） | 合成器有 `color-management-v1` 而且 Mesa 列出时 | 同左 | 同上；屏幕信息从 SDL3 的属性来 | X11：没有 |
 | Vulkan（Android 8+） | 能（`DISPLAY_P3_NONLINEAR`），`Display.isWideColorGamut()` 为真时 | Android 14+，驱动列出 `EXTENDED_SRGB_LINEAR` 时 | 余量：`Window.setColorMode` 和 `Display.getHdrSdrRatio()`，走 JNI | 低于 14 不报 HDR：系统不告诉余量 |
-| Metal（macOS 10.15+、iOS 16+） | 能（`BGRA8Unorm`，`kCGColorSpaceDisplayP3`） | 能 | `RGBA16Float`，`kCGColorSpaceExtendedLinearSRGB`，`wantsExtendedDynamicRangeContent = YES`；1.0 是 SDR 白，超过余量的由系统截 | iOS 16 以前不报 HDR |
+| Metal（macOS 10.15+、iOS 16+） | 能（`BGRA8Unorm`，`kCGColorSpaceDisplayP3`） | 能 | `RGBA16Float`，`kCGColorSpaceExtendedLinearSRGB`，`wantsExtendedDynamicRangeContent = YES`；1.0 是 SDR 白，超过余量的由系统截。普通窗口的图层写明是 sRGB（KI-2274：不写的话，系统把数值直接给屏幕，P3 屏上每个颜色都偏艳） | iOS 16 以前不报 HDR；模拟器有 P3，没有余量 |
 | GLES3 EGL（Android） | 能，有 `EGL_EXT_gl_colorspace_display_p3_passthrough` 时 | 不能 | 编码由我们做，所以要 `passthrough` 那个扩展；颜色空间只能在建表面时给，换的时候重建 EGL 表面 | 没有扩展就没有；HDR 请用 Vulkan |
 | GL 3.3（WGL、GLX） | 不能 | 不能 | — | `lnv_gpu_surface_color_spaces` 只有 `SRGB` |
 | 没有窗口（`host`、离屏） | 画布的 `EXTENDED_SRGB` 目标能用 | 同左 | 离屏纹理，测试和截图用 | — |
@@ -495,8 +495,19 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 ### 10.2 其他系统
 
-- macOS：`NSScreen` 的 `maximumExtendedDynamicRangeColorComponentValue`（现在的）和 `maximumPotentialExtendedDynamicRangeColorComponentValue`（最多）、`canRepresentDisplayGamut:NSDisplayGamutP3`；`NSApplicationDidChangeScreenParametersNotification` 和换屏幕时重查，余量每帧问一次。
-- iOS：`UIScreen.currentEDRHeadroom`、`potentialEDRHeadroom`；没有通知，每帧问一次（出处 5）。
+- macOS：`NSScreen` 的 `maximumExtendedDynamicRangeColorComponentValue`（现在的）和 `maximumPotentialExtendedDynamicRangeColorComponentValue`（最多）、`canRepresentDisplayGamut:NSDisplayGamutP3`；`NSApplicationDidChangeScreenParametersNotification` 和换屏幕时重查，余量每帧问一次。没有内容要高光时系统报 1.0，要了以后才涨（出处 4）。
+- iOS：`UIScreen.currentEDRHeadroom`、`potentialEDRHeadroom`；没有通知，画的时候每帧问一次，停着的窗口定时看（§5 第 6 条，出处 5）。问一次 0.9 微秒（iPad Pro M4）。
+
+真机上量到的（iPad Pro M4，iPadOS 26.6.1，120 Hz，检查程序的“颜色”页，2026-12-31）：
+
+| 量什么 | 结果 |
+|---|---|
+| 余量 | 要高光以前 1.2 倍，要了以后 1.8 秒里升到 16 倍（最多也是 16），是连续涨的 |
+| 关掉宽颜色（浮点 → 普通） | 最长的一帧 8.3 毫秒，一帧没漏 |
+| 再打开（`auto`，页面上有 HDR 画面） | 最长 16.7 毫秒，漏一帧。换了两次：先到 P3，画过一帧知道有高光，13 毫秒后换到浮点 |
+| 第一次打开 | 最长 33.3 毫秒。这时要建浮点格式的管线，还在录短片、起解码器 |
+| 读回像素和标准算的比 | 147 个数全对，最差的用掉允许误差的 62 % |
+| 录 10 位 HLG 再放 | 能，不经过处理器；系统解出来还知道是 HLG、BT.2020 |
 - Wayland：SDL3 的 `SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT`、`SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT` 和 `SDL_EVENT_WINDOW_HDR_STATE_CHANGED`。
 
 ## 11. 出处
@@ -505,7 +516,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 2. Microsoft，`DXGI_COLOR_SPACE_TYPE`。<https://learn.microsoft.com/windows/win32/api/dxgicommon/ne-dxgicommon-dxgi_color_space_type>
 3. Microsoft，`DISPLAYCONFIG_SDR_WHITE_LEVEL`。<https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-displayconfig_sdr_white_level>；`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2` 的字段以 Windows SDK 10.0.26100.0 的 `wingdi.h` 为准（网页上没有单独一页）。
 4. Apple，WWDC21 *Explore HDR rendering with EDR*：浮点格式加扩展的颜色空间，1.0 是 SDR 白，超过现在的余量会被截断。<https://developer.apple.com/videos/play/wwdc2021/10161/>
-5. Apple，WWDC22 *Explore EDR on iOS*。<https://developer.apple.com/videos/play/wwdc2022/10113/>；`CAMetalLayer`：<https://developer.apple.com/documentation/quartzcore/cametallayer>
+5. Apple，WWDC22 *Explore EDR on iOS*。<https://developer.apple.com/videos/play/wwdc2022/10113/>；`CAMetalLayer`：<https://developer.apple.com/documentation/quartzcore/cametallayer>。`colorspace`（macOS 10.11、iOS 8）默认是空的，“indicating that the rendered content isn't color-matched”；`wantsExtendedDynamicRangeContent`（macOS 10.11、iOS 16）默认关，屏幕上有任何一层打开它，“all rendered content is clamped to the screen's maximumExtendedDynamicRangeColorComponentValue value rather than 1.0”。`NSScreen.maximumExtendedDynamicRangeColorComponentValue`（macOS 10.11）在没有内容要高光时是 1.0，值变了会发 `didChangeScreenParametersNotification`；`UIScreen.currentEDRHeadroom` 要 iOS 16。
 6. Khronos，`VkColorSpaceKHR`：<https://docs.vulkan.org/refpages/latest/refpages/source/VkColorSpaceKHR.html>；`EGL_EXT_gl_colorspace_display_p3_passthrough`：<https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_gl_colorspace_display_p3_passthrough.txt>；`EGL_EXT_gl_colorspace_scrgb`（0 到 1 是 0 到 80 尼特，编码由应用做）：<https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_gl_colorspace_scrgb.txt>
 7. W3C，*PNG Specification (Third Edition)*，表 1“Color Chunk Priority”、`cICP`、`mDCV`、`cLLI`。<https://www.w3.org/TR/png-3/>
 8. ITU-R BT.2408-9（2026-03）：HDR 参考白 203 cd/m²，附录 5 的 maxRGB。<https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-9-2026-PDF-E.pdf>
@@ -525,7 +536,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 3. **图片**：说明的读取、矩阵和灰度的 ICC、PNG 的块、浮点图片、图片提供者、动图。
 4. **视频**：PQ、HLG、色调映射、元数据。不依赖第 2 批：普通窗口里就看得出差别，可以最先做。
 5. **属性和主题**：`COLOR_WIDE`、节点自己画的部分、布局文件。
-6. **其他系统**：Metal、Android、Wayland。移到大段二，和那几个系统的别的工作一起做。
+6. **其他系统**：Metal（macOS 和 iOS）做完了，2026-12-31，`T7-IOS-01`。Android、Wayland 移到大段二，和那几个系统的别的工作一起做。
 
 写的顺序是 4、1、2、3、5。
 
@@ -622,3 +633,5 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 - **没有单独的 `image.unused_color`**：和编解码器同一个检查，多编两个程序不值。
 - **视频用到才链接**：`render2d.c` 原来一开始就建视频的着色器，每个程序都带着，不管有没有视频。现在在 `yuv.c` 里，第一次画的时候才建；`VideoView` 从 `lnv_video_view_set_frame` 那里拿到画它的函数，所以注册了全部控件、但不放视频的程序也没有它。
 - **视频的着色器只有一条转换的路**：先是普通视频、HDR 视频、HDR 图片各写各的，逐个分量算；合成一条以后，为颜色多出来的部分少了四分之一。输出的两个变体也合成了一个，顶点着色器借用滤镜的。
+- **余量的事件有门槛**（§5 第 6 条，Metal 那一批）：iPad 上余量每一帧都在动，每变一点就发事件的话，静止的窗口会一直重画。
+- **Metal 换颜色空间后的第一帧和图层的设置在同一个事务里提交**（`presentsWithTransaction`）：图层的颜色空间马上生效，画面要等显示，分开提交的话，旧的一张会用新的颜色显示一下。
