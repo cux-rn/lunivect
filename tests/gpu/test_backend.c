@@ -384,6 +384,7 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
         case LNV_GPU_CMD_TIMESTAMP: {
             uint32_t sidx = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT);
             uint32_t idx = c->u.timestamp.index;
+            tb->timing_stamps++;
             if (!tb->timing_allocated || !tb->timing_slots[sidx].active || tb->timing_slots[sidx].frame != frame ||
                 idx >= tb->timing_count || idx >= 2u + 2u * LNV_GPU_MAX_TIMING_SCOPES ||
                 tb->timing_slots[sidx].written[idx]) {

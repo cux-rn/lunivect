@@ -3329,7 +3329,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     if (r == LNV_OK) {
         LnvGpuCaps gcaps = lnv_gpu_caps_init();
         lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "gpu_device_created");
-        if (lnv_gpu_device_caps(app->device, &gcaps) == LNV_OK && gcaps.timestamp_queries &&
+        if (lnv_gpu_device_caps(app->device, &gcaps) == LNV_OK && (gcaps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u &&
             lnv_gpu_set_timing(app->device, true) == LNV_OK) {
             app->timing_enabled = true;
         }

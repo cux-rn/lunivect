@@ -346,7 +346,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "bench-render2d-filters: %s\n", lnv_context_last_error(ctx));
         return 1;
     }
-    timing = caps.timestamp_queries && lnv_gpu_set_timing(dev, true) == LNV_OK;
+    timing = (caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u && lnv_gpu_set_timing(dev, true) == LNV_OK;
     fprintf(csv ? stderr : stdout, "bench-render2d-filters: %s on %s%s, %ux%u, %u frames, GPU timing %s\n",
             lnv_gpu_backend_name(caps.backend), caps.device_name, caps.software ? " (software)" : "", BW, BH, (unsigned)frames,
             timing ? "on" : "off");

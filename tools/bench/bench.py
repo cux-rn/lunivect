@@ -938,7 +938,7 @@ def suite_frames(prog, raw_dir, quick, pm):
                         "source": "hello-quad --stats: RHI timestamp queries (lnv_gpu_frame_timing)"})
     else:
         metrics.append({"name": "gpu_time_ms",
-                        "not_measured": "RHI timestamp queries returned no positive samples (LnvGpuCaps::timestamp_queries=false)"})
+                        "not_measured": "no GPU time for any frame (without LNV_GPU_FEAT_FRAME_TIMING)"})
     metrics += presentmon(pm, prog, raw_dir, min(seconds, 10.0))
     return [{"id": "B-FRAMES", "subject": {"program": "hello-quad", "path": prog.path.name, "arguments": ["--seconds", f"{seconds:g}"]},
              "method": f"continuous rendering, {rounds} x {seconds:g} s" + ("" if quick else ", first 10 s of each run discarded"),

@@ -675,7 +675,7 @@ static void fp_offscreen(Fp *fp, const FpScene *s, bool append)
     dd.backend = opt->backend;
     dd.flags = opt->software ? LNV_GPU_DEVICE_SOFTWARE : 0u;
     if (!fp_ok(lnv_gpu_device_create(fp->ctx, &dd, &fp->dev), "the GPU device")) return;
-    if (fp_ok(lnv_gpu_device_caps(fp->dev, &caps), "the GPU device") && caps.timestamp_queries) timing = lnv_gpu_set_timing(fp->dev, true) == LNV_OK;
+    if (fp_ok(lnv_gpu_device_caps(fp->dev, &caps), "the GPU device") && (caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u) timing = lnv_gpu_set_timing(fp->dev, true) == LNV_OK;
     if (!append) printf("%s, %s, %ux%u at %.2f, a frame every %.2f ms\n", caps.device_name, lnv_gpu_backend_name(opt->backend),
                         (unsigned)opt->width, (unsigned)opt->height, (double)opt->scale, FP_FRAME_MS);
     if (fp_ok(lnv_render2d_create(fp->dev, NULL, &fp->r2d), "Render2D") && fp_ok(lnv_text_engine_create(fp->ctx, NULL, &te), "Text")) {

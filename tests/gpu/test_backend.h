@@ -98,6 +98,7 @@ typedef struct TestBackend {
     bool timing_next_disjoint;
     uint32_t timing_creates, timing_destroys, timing_begins, timing_ends, timing_reads;
     uint32_t timing_bad_calls;
+    uint32_t timing_stamps;             /* LNV_GPU_CMD_TIMESTAMP commands seen */
     uint64_t timing_clock_ns;
     struct {
         uint64_t frame;

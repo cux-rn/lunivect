@@ -222,7 +222,9 @@ typedef struct LnvGpuBackendInterface {
      * the same slot again, and further calls return LNV_OK at once until that acquire. */
     LnvResult (*swapchain_wait)(void *self, LnvGpuNative swapchain, int64_t timeout_ns);
 
-    /* Optional group: GPU timing (RFC-0005). All NULL = the backend must report timestamp_queries = false. */
+    /* Optional group: GPU timing (RFC-0005). All NULL = the backend must report timestamp_queries = false. A backend that can only time
+     * whole frames reports LNV_GPU_FEAT_FRAME_TIMING instead: it never gets a LNV_GPU_CMD_TIMESTAMP, and timing_read is asked for the
+     * two timestamps of the frame. */
     /* Allocate the per-frame-slot query resources for `count` timestamps (lnv_gpu_set_timing, recovery). */
     LnvResult (*timing_create)(void *self, uint32_t count);
     void (*timing_destroy)(void *self);

@@ -1496,7 +1496,7 @@ void lnv_gpu_cmd_begin_timing(LnvGpuCommandBuffer *cmd, const char *label)
     if (!lnv_gpu_cmd_usable_(cmd) || !cmd->device->frame_timing_active) return;
     if (!lnv_gpu_cmd_outside_pass_(cmd, fn)) return;
     depth = cmd->timing_depth++;
-    if (cmd->timing_scope_count < LNV_GPU_MAX_TIMING_SCOPES) {
+    if (cmd->timing_scope_count < LNV_GPU_MAX_TIMING_SCOPES && cmd->device->caps.timestamp_queries) {
         LnvGpuCmd *c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_TIMESTAMP);
         uint32_t s;
         if (c == NULL) {

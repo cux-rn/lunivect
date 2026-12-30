@@ -1868,6 +1868,58 @@ static void test_counters_and_names(void)
     fx_destroy(&f);
 }
 
+/* A backend that can only time whole frames: its frames have a time, all scopes are dropped, and it never sees one. */
+static void test_timing_of_frames(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    TestBackend tb;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    LnvGpuFrameInfo info;
+    LnvGpuFrameTiming ft;
+    LnvGpuTimingScope scope;
+    LnvGpuCommandBuffer *cmd = NULL;
+    uint32_t k;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    tb_init(&tb, false);
+    tb_disable_timing(&tb);
+    tb.caps.features |= LNV_GPU_FEAT_FRAME_TIMING;       /* says so, and cannot */
+    LNV_CHECK_EQ_INT(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev), LNV_ERR_INVALID_ARGUMENT);
+    tb_init(&tb, false);
+    tb.caps.timestamp_queries = true;                    /* who can time scopes can time frames */
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+    LNV_CHECK(lnv_gpu_device_caps(dev, &caps) == LNV_OK && (caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u);
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    tb_init(&tb, false);
+    tb.caps.timestamp_queries = false;
+    tb.caps.features |= LNV_GPU_FEAT_FRAME_TIMING;
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_set_timing(dev, true));
+    LNV_CHECK_OK(lnv_gpu_begin_frame(dev, &info));
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    for (k = 0u; k < 2u * LNV_GPU_MAX_TIMING_SCOPES; ++k) lnv_gpu_cmd_begin_timing(cmd, "deep");
+    for (k = 0u; k < 2u * LNV_GPU_MAX_TIMING_SCOPES; ++k) lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_cmd_error(cmd));
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_PRECONDITION);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_begin_timing(cmd, "outer");
+    lnv_gpu_cmd_begin_timing(cmd, "inner");
+    lnv_gpu_cmd_end_timing(cmd);
+    lnv_gpu_cmd_end_timing(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    tb_complete(&tb, info.frame);
+    LNV_CHECK_OK(lnv_gpu_frame_timing(dev, info.frame, &ft, &scope, 1u));
+    LNV_CHECK(ft.gpu_ns > 0u && ft.scope_count == 0u && ft.dropped_scopes == 2u);
+    LNV_CHECK(tb.timing_stamps == 0u && tb.timing_bad_calls == 0u && tb.timing_reads == 1u);
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    lnv_context_destroy(ctx);
+}
+
 /* RFC-0005: GPU timing common layer — SPI validation, lifecycle, scopes, empty frames, errors,
  * history ring, disjoint intervals, device loss recovery, and steady-state zero heap allocations. */
 static void test_timing(void)
@@ -4085,6 +4137,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.present_feedback", test_common_present_feedback},
     {"gpu.frames.counters", test_counters_and_names},
     {"gpu.frames.timing", test_timing},
+    {"gpu.frames.timing_of_frames", test_timing_of_frames},
     {"gpu.frames.timing_steady_state_no_alloc", test_timing_steady_state_no_allocations},
     {"gpu.common.caps_size_compat", test_rfc0022_caps_size_compat},
     {"gpu.common.format_features_and_swapchain_format", test_rfc0022_format_features_and_swapchain_format},

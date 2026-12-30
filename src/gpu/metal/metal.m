@@ -18,7 +18,7 @@
  *    destroyed unused), then blitted before user commands and released once that frame completes.
  *  - Frame completion (RFC-0006): retains the last MTLCommandBuffer committed for each frame and
  *    polls cmd.status on the owner thread (no completion blocks).
- *  - GPU timing SPI is left NULL (KI-038): caps.timestamp_queries is false.
+ *  - GPU timing: whole frames, by the times that command buffers tell (KI-038); caps.timestamp_queries is false.
  *  - On iOS swapchains use LNV_NATIVE_SURFACE_UIKIT, a UIView whose layer is a CAMetalLayer; on macOS
  *    LNV_NATIVE_SURFACE_COCOA (NSView + optional CAMetalLayer).
  *  - swapchain_wait: the GPU has finished enough of the frames (polled on the owner thread, no completion blocks), and the display has
@@ -315,6 +315,13 @@ typedef struct LnvMtlSwapchain_ {
     bool feedback_enabled;
 } LnvMtlSwapchain_;
 
+/* The command buffers of a frame that is timed; both may be the same one. */
+typedef struct LnvMtlFrameTime_ {
+    uint64_t frame;               /* 0 = nothing to be read */
+    id<MTLCommandBuffer> first;   /* retained */
+    id<MTLCommandBuffer> last;    /* retained; without the one of present, which draws nothing */
+} LnvMtlFrameTime_;
+
 typedef struct LnvMtl_ {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -349,6 +356,8 @@ typedef struct LnvMtl_ {
     LnvMtlPendingFrame_ pending[LNV_MTL_MAX_PENDING_FRAMES];
     uint32_t pending_head, pending_count;
     uint64_t completed;
+    LnvMtlFrameTime_ times[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    double timed_until;           /* GPUEndTime of the last frame that was read, in seconds */
 
     /* Execution state (valid during a render/compute pass inside execute). */
     const LnvMtlPipeline_ *pipeline;
@@ -671,6 +680,16 @@ static void lnv_mtl_poll_(LnvMtl_ *d)
     lnv_mtl_collect_staging_(d, false);
 }
 
+static void lnv_mtl_forget_times_(LnvMtl_ *d)
+{
+    uint32_t i;
+    for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
+        LNV_MTL_RELEASE(d->times[i].first);
+        LNV_MTL_RELEASE(d->times[i].last);
+        d->times[i].frame = 0;
+    }
+}
+
 static void lnv_mtl_release_device_(LnvMtl_ *d)
 {
     @autoreleasepool {
@@ -682,6 +701,7 @@ static void lnv_mtl_release_device_(LnvMtl_ *d)
         d->pending_head = 0;
         d->pending_count = 0;
         LNV_MTL_RELEASE(d->active_cb);
+        lnv_mtl_forget_times_(d);
         d->active_frame = 0;
         d->external_cb = nil;
         d->external_frame = 0;
@@ -737,7 +757,7 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
 #endif
     c->software = false;
     c->external_texture_nv12 = true;   /* CVMetalTextureCacheCreateTextureFromImage -> lnv_gpu_texture_import_metal (RFC-0019 §2.3) */
-    c->timestamp_queries = false;   /* KI-038: not implemented in T2-MTL-01 */
+    c->timestamp_queries = false;   /* KI-038: counters are sampled between passes only, and only by some GPUs */
     c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
                   LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
                   LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
@@ -751,6 +771,7 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
 #endif
     if (!d->imported) {
         c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+        if (@available(macOS 10.15, iOS 10.3, *)) c->features |= LNV_GPU_FEAT_FRAME_TIMING;
         if (@available(macOS 10.15, iOS 16.0, *)) c->hdr_output = true;
     }
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
@@ -2078,9 +2099,80 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             LNV_MTL_RELEASE(d->active_cb);
             d->active_cb = [cb retain];
             d->active_frame = frame;
+            {
+                LnvMtlFrameTime_ *t = &d->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+                if (t->frame == frame) {
+                    if (t->first == nil) t->first = [cb retain];
+                    LNV_MTL_RELEASE(t->last);
+                    t->last = [cb retain];
+                }
+            }
         }
         return LNV_OK;
     }
+}
+
+/* ==== Timing of frames (RFC-0005) ================================================================ */
+
+static LnvResult lnv_mtl_timing_create(void *self, uint32_t count)
+{
+    LNV_UNUSED(count);
+    lnv_mtl_(self)->timed_until = 0.0;
+    return LNV_OK;
+}
+
+static void lnv_mtl_timing_destroy(void *self)
+{
+    @autoreleasepool {
+        lnv_mtl_forget_times_(lnv_mtl_(self));
+    }
+}
+
+static LnvResult lnv_mtl_timing_begin_frame(void *self, uint64_t frame)
+{
+    LnvMtlFrameTime_ *t = &lnv_mtl_(self)->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    @autoreleasepool {
+        LNV_MTL_RELEASE(t->first);
+        LNV_MTL_RELEASE(t->last);
+    }
+    t->frame = frame;
+    return LNV_OK;
+}
+
+static LnvResult lnv_mtl_timing_end_frame(void *self, uint64_t frame)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(frame);
+    return LNV_OK;
+}
+
+/* From where the GPU began with the frame to where it was done with it. It begins with the vertices of a frame while it still colors
+ * the one before: that time is not counted, or a GPU that is busy all the time would seem to need twice as long. */
+static LnvResult lnv_mtl_timing_read(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlFrameTime_ *t = &d->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
+    *out_valid = false;
+    if (t->frame != frame || count < 2u) return LNV_OK;
+    t->frame = 0;
+    @autoreleasepool {
+        if (@available(macOS 10.15, iOS 10.3, *)) {
+            if (t->first != nil && t->first.status == MTLCommandBufferStatusCompleted &&
+                t->last.status == MTLCommandBufferStatusCompleted) {
+                double begin = t->first.GPUStartTime, end = t->last.GPUEndTime;
+                if (begin > 0.0 && end >= begin) {
+                    if (begin < d->timed_until) begin = d->timed_until < end ? d->timed_until : end;
+                    out_ns[0] = 0;
+                    out_ns[1] = (uint64_t)((end - begin) * 1e9);
+                    d->timed_until = end;
+                    *out_valid = true;
+                }
+            }
+        }
+        LNV_MTL_RELEASE(t->first);
+        LNV_MTL_RELEASE(t->last);
+    }
+    return LNV_OK;
 }
 
 /* ==== Frame completion =========================================================================== */
@@ -2640,11 +2732,11 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     lnv_mtl_device_release,
     lnv_mtl_device_recreate,
     lnv_mtl_swapchain_wait,
-    NULL,   /* timing_create (KI-038) */
-    NULL,   /* timing_destroy */
-    NULL,   /* timing_begin_frame */
-    NULL,   /* timing_end_frame */
-    NULL,   /* timing_read */
+    lnv_mtl_timing_create,
+    lnv_mtl_timing_destroy,
+    lnv_mtl_timing_begin_frame,
+    lnv_mtl_timing_end_frame,
+    lnv_mtl_timing_read,
     lnv_mtl_format_features,
     lnv_mtl_compute_pipeline_create,
     lnv_mtl_compute_pipeline_destroy,
@@ -2686,7 +2778,7 @@ static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
     lnv_mtl_device_release,
     lnv_mtl_device_recreate,
     NULL,   /* swapchain_wait */
-    NULL,   /* timing_create (KI-038) */
+    NULL,   /* timing_create: the command buffer is the host's, and so is its time */
     NULL,   /* timing_destroy */
     NULL,   /* timing_begin_frame */
     NULL,   /* timing_end_frame */

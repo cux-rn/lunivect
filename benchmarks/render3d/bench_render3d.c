@@ -581,7 +581,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "bench-render3d: %s\n", lnv_context_last_error(ctx));
         return 1;
     }
-    if (caps.timestamp_queries) (void)lnv_gpu_set_timing(b.dev, true);
+    if ((caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u) (void)lnv_gpu_set_timing(b.dev, true);
     if (model) b3_model_make(&b, ctx);
     else b3_voxel_make(&b);
 

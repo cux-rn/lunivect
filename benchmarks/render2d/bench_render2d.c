@@ -206,7 +206,7 @@ int main(int argc, char **argv)
         lnv_tracking_allocator_destroy(&tracker);
         return 1;
     }
-    if (caps.timestamp_queries && lnv_gpu_set_timing(dev, true) == LNV_OK) {
+    if ((caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u && lnv_gpu_set_timing(dev, true) == LNV_OK) {
         timing_enabled = true;
     }
 

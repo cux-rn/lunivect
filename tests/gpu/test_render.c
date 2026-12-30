@@ -642,6 +642,62 @@ static void t_texture_array(LnvGpuBackend backend)
 }
 
 /* RFC-0005: GPU timestamps and scopes on real backends (WARP and lavapipe). */
+/* A device that can only time whole frames (Metal, OpenGL). */
+static void timing_of_frames(LnvGpuBackend backend, RenderFx *f)
+{
+    LnvGpuFrameTiming ft;
+    LnvGpuTimingScope scope;
+    uint32_t round, measured = 0u;
+    LNV_CHECK_OK(lnv_gpu_set_timing(f->dev, true));
+    for (round = 0u; round < 12u; ++round) {
+        LnvGpuFrameInfo info;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTransient vt;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        Params p;
+        LnvResult r;
+        uint32_t i;
+        if (round == 6u) {      /* the queries are gone with the device, and come back with it */
+            LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f->dev));
+            LNV_REQUIRE(lnv_gpu_device_recover(f->dev) == LNV_OK);
+        }
+        LNV_REQUIRE(lnv_gpu_begin_frame(f->dev, &info) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt) == LNV_OK);
+        render_quad((Vtx *)vt.data, -1.0f, -1.0f, 1.0f, 1.0f);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = f->rt;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &att;
+        rp.color_count = 1;
+        memset(&p, 0, sizeof(p));
+        p.color[3] = 1.0f;
+        lnv_gpu_cmd_begin_timing(cmd, "dropped");
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, f->color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+        lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+        for (i = 0; i < 1000u; ++i) lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        lnv_gpu_cmd_end_timing(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+        LNV_REQUIRE(lnv_gpu_wait_idle(f->dev) == LNV_OK);
+        r = lnv_gpu_frame_timing(f->dev, info.frame, &ft, &scope, 1u);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_NOT_FOUND);       /* the clock of a GPU may change its speed meanwhile */
+        if (r == LNV_OK) {
+            measured |= round < 6u ? 1u : 2u;
+            LNV_CHECK(ft.gpu_ns > 0u && ft.gpu_ns < 10000000000u && ft.scope_count == 0u && ft.dropped_scopes == 1u);
+            if (round == 5u || round == 11u) printf("  timing of frames (%s): gpu_ns=%llu\n", lnv_gpu_backend_name(backend), (unsigned long long)ft.gpu_ns);
+        }
+    }
+    LNV_CHECK_EQ_INT(measured, 3);
+    LNV_CHECK_OK(lnv_gpu_set_timing(f->dev, false));
+}
+
 static void t_timing(LnvGpuBackend backend)
 {
     RenderFx f;
@@ -660,6 +716,12 @@ static void t_timing(LnvGpuBackend backend)
     LNV_REQUIRE(lnv_gpu_device_caps(f.dev, &caps) == LNV_OK);
     if (!caps.timestamp_queries) {
         const char *opt = getenv("LNV_TEST_TIMESTAMPS_OPTIONAL");
+        if ((caps.features & LNV_GPU_FEAT_FRAME_TIMING) != 0u) {
+            timing_of_frames(backend, &f);
+            render_fx_destroy(&f, __LINE__);
+            return;
+        }
+        LNV_CHECK(backend != LNV_GPU_BACKEND_METAL);
         /* Per RFC-0005 / ADR-0020 §5: verify LNV_ERR_UNSUPPORTED on devices without timestamp queries.
          * GLES 3.0 core has no timestamp queries by design; other backends require LNV_TEST_TIMESTAMPS_OPTIONAL=1. */
         LNV_CHECK_EQ_INT(lnv_gpu_set_timing(f.dev, true), LNV_ERR_UNSUPPORTED);

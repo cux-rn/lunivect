@@ -209,6 +209,9 @@ typedef uint64_t LnvGpuFeatureFlags;
 /** A swapchain can have more colours than sRGB: LNV_GPU_COLOR_SPACE_DISPLAY_P3 or LNV_GPU_COLOR_SPACE_SCRGB_LINEAR, or both, if the
  *  display has them (lnv_gpu_surface_color_spaces, RFC-0055). @stability experimental */
 #define LNV_GPU_FEAT_WIDE_SWAPCHAIN                    (1ULL << 14)
+/** lnv_gpu_set_timing works and tells LnvGpuFrameTiming::gpu_ns. Scopes are measured only where LnvGpuCaps::timestamp_queries is true, too;
+ *  elsewhere (Metal, OpenGL) all of them count as dropped. @stability experimental */
+#define LNV_GPU_FEAT_FRAME_TIMING                      (1ULL << 15)
 
 typedef struct LnvGpuCaps {
     uint32_t size;                      /* = sizeof(LnvGpuCaps); caller MUST set before calling lnv_gpu_device_caps */
@@ -1456,7 +1459,7 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd, LnvGpuTexture sr
 /**
  * Turn GPU timing on or off. Takes effect at the next lnv_gpu_begin_frame; off by default.
  * @ownership Borrows `device`.
- * @return LNV_OK, LNV_ERR_UNSUPPORTED (LnvGpuCaps::timestamp_queries is false), LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_UNSUPPORTED (without LNV_GPU_FEAT_FRAME_TIMING), LNV_ERR_WRONG_THREAD.
  * @thread owner thread
  */
 LNV_API LnvResult lnv_gpu_set_timing(LnvGpuDevice *device, bool enabled);
@@ -1487,7 +1490,7 @@ typedef struct LnvGpuFrameTiming {
     uint64_t frame;
     uint64_t gpu_ns;              /* start of the frame's first command buffer to the end of its last */
     uint32_t scope_count;         /* scopes measured; may exceed the capacity passed in */
-    uint32_t dropped_scopes;      /* beyond LNV_GPU_MAX_TIMING_SCOPES */
+    uint32_t dropped_scopes;      /* beyond LNV_GPU_MAX_TIMING_SCOPES; or all, without LnvGpuCaps::timestamp_queries */
 } LnvGpuFrameTiming;
 
 /**
