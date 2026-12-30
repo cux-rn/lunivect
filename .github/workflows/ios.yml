@@ -10,8 +10,6 @@ on:
   schedule:
     - cron: '10 20 * * 6'
   workflow_dispatch:
-  push:
-    branches: [claude/ios-ci]     # while the port is being written; goes when it is done
 
 concurrency:
   group: ios-${{ github.ref }}
