@@ -2281,7 +2281,8 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL,                        /* file_open: content: URIs later */
     NULL,                        /* file_name */
     NULL,                        /* file_token */
-    lnv_and_set_audio_session
+    lnv_and_set_audio_session,
+    false                        /* display_color_live */
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

@@ -223,6 +223,9 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*file_token)(LnvPlatform *p, const char *uri, uint32_t flags, LnvStrBuf *out);
     /* Optional addition (RFC-0025 §8.5.2). NULL: the system does not ask, and it is LNV_OK. */
     LnvResult (*set_audio_session)(LnvPlatform *p, LnvAudioSessionCategory category);
+    /* RFC-0055 §10.2: the system turns the headroom up and down by itself, in small steps. It is cheap to ask, so every question asks, and
+     * only a step that somebody could see is an event. */
+    bool display_color_live;
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -246,8 +249,12 @@ struct LnvPlatformWindow {
     /* RFC-0055. The function is NULL until somebody has asked for the colours of the display; then a backend calls it wherever they
      * may have changed. It puts an event into the queue if they have. */
     void (*display_color_changed)(LnvPlatform *p, LnvPlatformWindow *w);
+    /* For a system that has no message: looks if it is time to, and says when it is the next time. NULL as above. */
+    int64_t (*display_color_look)(LnvPlatform *p, LnvPlatformWindow *w, int64_t now_ns);
     LnvWindowDisplayColor display_color;
     int64_t display_color_ns;          /* when it was asked */
+    int64_t display_color_moved_ns;    /* when it was different, or headroom was asked for */
+    bool headroom_wanted;
     float display_max_nits;            /* Windows; 0: not asked yet */
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */

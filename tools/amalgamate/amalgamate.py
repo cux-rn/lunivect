@@ -211,6 +211,13 @@ EXTRA_BACKENDS = [
         "desc": "What plays, in the control centre and on the lock screen of macOS and iOS (Objective-C, -fno-objc-arc); links MediaPlayer by itself",
     },
     {
+        "module": "platform",
+        "out": "backends/lunivect_platform_window_color_apple.m",
+        "source": "src/platform/window_color_apple.m",
+        "guard": "defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))",
+        "desc": "What a screen of macOS and iOS can show (Objective-C, -fno-objc-arc); compile alongside lunivect.c, with the same definitions",
+    },
+    {
         "module": "text",
         "out": "backends/lunivect_text_win.cpp",
         "source": "src/text/platform_win.cpp",
@@ -567,7 +574,7 @@ def generate(profile, out_root, commit):
                   "    third_party/d3d12ma/src/D3D12MemAlloc.cpp (C++17, -I third_party/d3d12ma/include);\n"
                   "    link dxgi, dxguid (d3d12.dll and dcomp.dll are loaded dynamically).\n"
                   "  - Metal (macOS/iOS, on by default): also compile backends/lunivect_gpu_metal.m with -fno-objc-arc; link\n"
-                  "    -framework Metal -framework QuartzCore -framework Foundation.\n"
+                  "    -framework Metal -framework QuartzCore -framework CoreGraphics -framework Foundation.\n"
                   "  - Vulkan (define LNV_AMAL_VULKAN for every file): also compile backends/lunivect_gpu_vulkan.c and\n"
                   "    third_party/volk_impl.cpp and third_party/vma_impl.cpp (C++), with these definitions for all files:\n"
                   "    VK_NO_PROTOTYPES, VMA_STATIC_VULKAN_FUNCTIONS=0, VMA_DYNAMIC_VULKAN_FUNCTIONS=1 and the window systems\n"
@@ -580,6 +587,7 @@ def generate(profile, out_root, commit):
         notes += ("  - Platform (SDL3, optional): define LNV_AMAL_SDL3, build third_party/SDL3 (static), compile\n"
                   "    backends/lunivect_platform_sdl3.c (+ backends/lunivect_platform_clipboard_cocoa.m,\n"
                   "    backends/lunivect_platform_clip_types_apple.m, backends/lunivect_platform_media_controls_apple.m,\n"
+                  "    backends/lunivect_platform_window_color_apple.m,\n"
                   "    backends/lunivect_platform_cursor_cocoa.m, backends/lunivect_platform_system_prefs_cocoa.m,\n"
                   "    backends/lunivect_platform_drag_out_cocoa.m and backends/lunivect_platform_app_menu_cocoa.m\n"
                   "    with -fno-objc-arc, and backends/lunivect_platform_hotkeys_macos.c, linking -framework AppKit -framework Carbon\n"

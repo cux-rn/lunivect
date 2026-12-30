@@ -92,10 +92,17 @@ static void lnv_ios_pace_(float limit)
     s->link.preferredFrameRateRange = CAFrameRateRangeMake(rate.least, rate.most, rate.best);
 }
 
+/* There is no message for the headroom of the screen. When to look again. */
+static int64_t lnv_ios_color_before_(void)
+{
+    LnvPlatformWindow *const w = g_lnv_ios_.shell.window;
+    return w != NULL && w->display_color_look != NULL ? w->display_color_look(g_lnv_ios_.platform, w, lnv_time_now_ns()) : INT64_MAX;
+}
+
 void lnv_ios_turn_(void)
 {
     LnvIosState_ *s = &g_lnv_ios_;
-    int64_t next = INT64_MAX, keys, wheel;
+    int64_t next = INT64_MAX, keys, wheel, color;
     float limit = 0.0f;
     LnvMobilePlan_ plan;
     bool go_on;
@@ -104,12 +111,15 @@ void lnv_ios_turn_(void)
     @autoreleasepool {
         keys = lnv_ios_text_before_(lnv_time_now_ns());
         wheel = lnv_ios_pointer_before_(lnv_time_now_ns());
+        (void)lnv_ios_color_before_();
         s->kicked = false;
         go_on = s->loop->turn(s->loop->user, &next, &limit);
         if (go_on) lnv_ios_text_after_();
     }
     s->in_turn = false;
     if (!go_on) lnv_ios_end_();
+    color = lnv_ios_color_before_();               /* it may have been asked for only now */
+    if (color < next) next = color;
     if (keys < next) next = keys;
     if (wheel < next) next = wheel;
     lnv_ios_pace_(limit);
@@ -487,6 +497,9 @@ static void lnv_ios_did_become_active_(void)
 {
     LnvIosState_ *s = &g_lnv_ios_;
     lnv_ios_here_again_();
+    if (s->shell.window != NULL && s->shell.window->display_color_changed != NULL) {
+        s->shell.window->display_color_changed(s->platform, s->shell.window);   /* low power mode, which takes the headroom, may be on */
+    }
     lnv_mobile_focus_(s->platform, &s->shell, true, lnv_time_now_ns());   /* a window that comes later hears of it when it is made */
     lnv_ios_to_front_();
 }
@@ -620,6 +633,7 @@ static void lnv_ios_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     out->orientation = true;
     out->haptics = lnv_ios_can_haptics_();
     out->window_background = true;
+    out->window_display_color = true;
 }
 
 static void lnv_ios_pump(LnvPlatform *p, int64_t timeout_ns)
@@ -808,6 +822,7 @@ static const LnvPlatformBackendIface k_lnv_ios_be_ = {
     .file_token = lnv_ios_file_token,
     .set_keep_awake = lnv_ios_set_keep_awake,
     .set_audio_session = lnv_ios_set_audio_session,
+    .display_color_live = true,
     .system_prefs = lnv_ios_system_prefs,
 };
 

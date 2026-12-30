@@ -27,6 +27,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Fixed: what a screen reader set a slider or a text field to did not reach `onChange` and `onValueCommitted` of the application, only `onValueChanged` (KI-2266). A slider without a `step` moves by a tenth of its way now, not by 1.
   - Fixed: a screen reader found each entry of an open `ComboBox` twice, and one of the two without a place on the screen (KI-2267).
   - Added `LNV_UI_STR_MOVE_UP`, `_MOVE_DOWN`, `_EXPAND` and `_COLLAPSE` to the texts that an application can translate.
+- Wide colours and HDR on macOS and iOS (RFC-0055): `lnv_window_color_auto`, `_wide` and `_hdr` work with Metal too, with Display P3 and, on macOS 10.15 and iOS 16 or later, with light above white. `lnv_platform_window_display_color` tells the headroom of the screen, which the system moves by itself.
+- Fixed: with Metal every colour was stronger than it should be on a screen with more colours than sRGB, because the layer did not say that its colours are sRGB (KI-2274).
 - Fixed: with Metal a display of 120 Hz got 60 frames a second, and each of them later than it had to be. `lnv_gpu_swapchain_wait` waits there for the display, too, and `LnvGpuCaps::present_wait` says so (KI-2271).
 - Fixed: a font name that begins with a dot, like the one that `lnv_font_face_family` gives for `system-ui` on macOS and iOS, was Times New Roman when it was asked for again. Now it is the system's font.
 - Fixed: in a text of more than 3 KB a letter from a soft keyboard could get lost, if it came after a pause and just when the keyboard was given another part of the text; Android and iOS (KI-2269, KI-2273).

@@ -7,6 +7,7 @@
  */
 #include "platform_internal.h"
 
+#include "window_color_apple.h"
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
 #  include "window_color_win32.h"
 #endif
@@ -15,6 +16,12 @@
 
 /* The brightness slider of Windows has no message, so a window on an HDR display that keeps asking looks again this often. */
 #define LNV_COLOR_AGAIN_NS_ 1000000000ll
+/* Where the system moves the headroom by itself: less than this is not told, or an image that stands still would be drawn all the time. */
+#define LNV_COLOR_STEP_ 1.05f
+/* iOS has no message. After headroom was asked for, and after each step, the next one is likely. */
+#define LNV_COLOR_LOOK_SOON_NS_ 250000000ll
+#define LNV_COLOR_LOOK_LATER_NS_ 1000000000ll
+#define LNV_COLOR_MOVING_NS_ 2000000000ll
 
 static bool lnv_color_positive_(float v) { return v > 0.0f && v <= 1.0e6f; }   /* false for NaN */
 
@@ -35,6 +42,14 @@ static LnvWindowDisplayColor lnv_color_ask_(LnvPlatform *p, LnvPlatformWindow *w
             lnv_win32_display_color_(w->surface.window, &w->display_max_nits, &c);
         }
     }
+#elif defined(LNV_WINDOW_COLOR_APPLE_)
+    else {
+        LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+        LnvAppleScreen_ screen;
+        LNV_UNUSED(all);
+        if (p->be->caps_ex != NULL) p->be->caps_ex(p, &cx);
+        if (cx.window_display_color && lnv_apple_screen_(&w->surface, &screen)) lnv_apple_display_color_(&screen, &c);
+    }
 #else
     LNV_UNUSED(all);
 #endif
@@ -51,16 +66,45 @@ static LnvWindowDisplayColor lnv_color_ask_(LnvPlatform *p, LnvPlatformWindow *w
     return c;
 }
 
+void lnv_apple_display_color_(const LnvAppleScreen_ *screen, LnvWindowDisplayColor *out)
+{
+    /* Its white is 1 in an extended linear layer, and it does not say how bright that is. */
+    *out = lnv_window_display_color_init();
+    if (screen->max_headroom > 1.0f) out->kind = LNV_DISPLAY_COLOR_HDR;
+    else if (screen->wide) out->kind = LNV_DISPLAY_COLOR_WIDE;
+    out->headroom = screen->headroom;
+    out->max_headroom = screen->max_headroom > screen->headroom ? screen->max_headroom : screen->headroom;
+}
+
+static bool lnv_color_step_(float a, float b) { return a > b * LNV_COLOR_STEP_ || b > a * LNV_COLOR_STEP_; }
+
 static void lnv_color_changed_(LnvPlatform *p, LnvPlatformWindow *w)
 {
-    LnvWindowDisplayColor now = lnv_color_ask_(p, w, true);
+    const LnvWindowDisplayColor now = lnv_color_ask_(p, w, true), *const was = &w->display_color;
     LnvEvent ev;
-    if (memcmp(&now, &w->display_color, sizeof(now)) == 0) return;
+    if (memcmp(&now, was, sizeof(now)) == 0) return;
+    /* What is remembered stays then, so that many small steps are a large one in the end. */
+    if (p->be->display_color_live && now.kind == was->kind && now.white == was->white && now.white_nits == was->white_nits &&
+        !lnv_color_step_(now.headroom, was->headroom) && !lnv_color_step_(now.max_headroom, was->max_headroom)) {
+        return;
+    }
+    w->display_color_moved_ns = w->display_color_ns;
     w->display_color = now;
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED;
     ev.window_id = w->id;
     (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
+}
+
+static int64_t lnv_color_look_(LnvPlatform *p, LnvPlatformWindow *w, int64_t now_ns)
+{
+    int64_t at;
+    if (!w->headroom_wanted) return INT64_MAX;
+    /* A window that draws has asked by itself. */
+    at = w->display_color_ns + (w->display_color_ns - w->display_color_moved_ns < LNV_COLOR_MOVING_NS_ ? LNV_COLOR_LOOK_SOON_NS_ : LNV_COLOR_LOOK_LATER_NS_);
+    if (now_ns < at) return at;
+    lnv_color_changed_(p, w);
+    return lnv_color_look_(p, w, w->display_color_ns);
 }
 
 static LnvResult lnv_color_enter_(LnvPlatform *platform, LnvPlatformWindow *window, const char *fn)
@@ -88,8 +132,9 @@ LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPlatformWi
     if (window->display_color_changed == NULL) {
         window->display_color = lnv_color_ask_(platform, window, true);
         window->display_color_changed = lnv_color_changed_;
-    } else if (window->display_color.kind == LNV_DISPLAY_COLOR_HDR &&
-               lnv_time_now_ns() - window->display_color_ns >= LNV_COLOR_AGAIN_NS_) {
+        window->display_color_look = lnv_color_look_;
+    } else if (platform->be->display_color_live || (window->display_color.kind == LNV_DISPLAY_COLOR_HDR &&
+                                                    lnv_time_now_ns() - window->display_color_ns >= LNV_COLOR_AGAIN_NS_)) {
         window->display_color = lnv_color_ask_(platform, window, false);   /* the caller has it: no event */
     }
     full = window->display_color;
@@ -105,6 +150,8 @@ LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatfor
     LNV_VERIFY_ARG(platform != NULL && window != NULL);
     r = lnv_color_enter_(platform, window, "lnv_platform_window_request_headroom");
     if (r != LNV_OK) return r;
-    if (platform->be->window_request_headroom == NULL) return LNV_OK;   /* there when the display has it */
+    window->headroom_wanted = wanted;
+    window->display_color_moved_ns = lnv_time_now_ns();
+    if (platform->be->window_request_headroom == NULL) return LNV_OK;   /* there when the display has it, or when the layer is a wide one */
     return platform->be->window_request_headroom(platform, window, wanted);
 }

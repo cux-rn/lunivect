@@ -8,6 +8,7 @@
 #include "lnv_test.h"
 
 #include "platform_internal.h"
+#include "window_color_apple.h"
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
 #  include "window_color_win32.h"
 #endif
@@ -190,6 +191,142 @@ static void test_color_window(void)
 }
 
 /* ==== The calls to Windows ==================================================================== */
+
+/* ==== A system that moves the headroom by itself (RFC-0055 section 10.2) ======================= */
+
+static void wc_live_(float headroom) { wc_.now = wc_make_(LNV_DISPLAY_COLOR_HDR, 1.0f, 0.0f, headroom, 16.0f); }
+
+static void test_color_live(void)
+{
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvWindowDisplayColor c = lnv_window_display_color_init();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformBackendIface be;
+    uint32_t id, i, events;
+    int64_t t, next;
+    float told;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0x5003u;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    id = lnv_platform_window_id(w);
+    memset(&wc_, 0, sizeof(wc_));
+    be = *p->be;
+    be.window_display_color = wc_ask_;
+    be.display_color_live = true;
+    p->be = &be;
+
+    /* Nobody has asked: nothing is there that could ask the system. */
+    LNV_CHECK(w->display_color_changed == NULL && w->display_color_look == NULL);
+    LNV_CHECK_OK(lnv_platform_window_request_headroom(p, w, true));
+    LNV_CHECK_EQ_U64(wc_.asked, 0u);
+    LNV_CHECK_OK(lnv_platform_window_request_headroom(p, w, false));
+
+    /* Every question asks, and has the newest answer, however small the step was. */
+    wc_live_(1.0f);
+    LNV_CHECK_OK(lnv_platform_window_display_color(p, w, &c));
+    LNV_CHECK(c.kind == LNV_DISPLAY_COLOR_HDR && c.headroom == 1.0f && c.max_headroom == 16.0f);
+    wc_live_(1.01f);
+    LNV_CHECK_OK(lnv_platform_window_display_color(p, w, &c));
+    LNV_CHECK(c.headroom == 1.01f && wc_.asked == 2u);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 0u);
+
+    /* A message of the system: only a step that is seen is told. Many small ones are one of those in the end. */
+    LNV_REQUIRE(w->display_color_changed != NULL && w->display_color_look != NULL);
+    told = 1.01f;
+    events = 0u;
+    for (i = 0u; i <= 200u; ++i) {
+        const float now = 1.01f + 0.01f * (float)i;                              /* up to 3.01 */
+        wc_live_(now);
+        w->display_color_changed(p, w);
+        if (wc_events_(p, id) != 0u) {
+            LNV_CHECK(now > told * 1.05f);
+            told = now;
+            events++;
+        } else {
+            LNV_CHECK(now <= told * 1.0501f);
+        }
+    }
+    LNV_CHECK(events >= 18u && events <= 23u);                                   /* ln(3.01 / 1.01) / ln(1.05) = 22.4 */
+    wc_live_(1.0f);                                                              /* and down */
+    w->display_color_changed(p, w);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 1u);
+    wc_.now.max_headroom = 15.5f;
+    w->display_color_changed(p, w);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 0u);
+    wc_.now.max_headroom = 8.0f;
+    w->display_color_changed(p, w);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 1u);
+    wc_.now.kind = LNV_DISPLAY_COLOR_WIDE;                                       /* every other value is told as it is */
+    w->display_color_changed(p, w);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 1u);
+    wc_live_(1.0f);
+    wc_.now.white = 1.001f;
+    w->display_color_changed(p, w);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 1u);
+
+    /* iOS has no message, so the backend looks: not for a window without light, not while the window asks by itself, four times a second
+     * after something has moved, and once a second later. */
+    wc_live_(1.0f);
+    w->display_color_changed(p, w);
+    (void)wc_events_(p, id);
+    t = lnv_time_now_ns();
+    LNV_CHECK(w->display_color_look(p, w, t + 3600000000000ll) == INT64_MAX);
+    LNV_CHECK_OK(lnv_platform_window_request_headroom(p, w, true));
+    LNV_CHECK_OK(lnv_platform_window_display_color(p, w, &c));
+    wc_.asked = 0u;
+    next = w->display_color_look(p, w, w->display_color_ns);
+    LNV_CHECK(next == w->display_color_ns + 250000000ll && wc_.asked == 0u);
+    wc_live_(2.0f);
+    LNV_CHECK(w->display_color_look(p, w, next - 1) == next && wc_.asked == 0u);
+    next = w->display_color_look(p, w, next);
+    LNV_CHECK(wc_.asked == 1u && next == w->display_color_ns + 250000000ll);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 1u);
+    w->display_color_moved_ns -= 2000000000ll;                                   /* it has stood still for two seconds */
+    next = w->display_color_look(p, w, w->display_color_ns);
+    LNV_CHECK(next == w->display_color_ns + 1000000000ll && wc_.asked == 1u);
+    next = w->display_color_look(p, w, next);
+    LNV_CHECK(wc_.asked == 2u && next == w->display_color_ns + 1000000000ll);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 0u);
+    wc_live_(3.0f);                                                              /* somebody has changed the brightness */
+    next = w->display_color_look(p, w, next);
+    LNV_CHECK(next == w->display_color_ns + 250000000ll);
+    LNV_CHECK_EQ_U64(wc_events_(p, id), 1u);
+    LNV_CHECK_OK(lnv_platform_window_request_headroom(p, w, false));
+    LNV_CHECK(w->display_color_look(p, w, next + 3600000000000ll) == INT64_MAX);
+
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+}
+
+static void test_color_apple(void)
+{
+    static const struct { LnvAppleScreen_ screen; LnvDisplayColor kind; float headroom, max_headroom; } k[] = {
+        {{false, 1.0f, 1.0f}, LNV_DISPLAY_COLOR_SRGB, 1.0f, 1.0f},     /* an ordinary monitor, or a system that does not say */
+        {{true, 1.0f, 1.0f}, LNV_DISPLAY_COLOR_WIDE, 1.0f, 1.0f},
+        {{true, 1.0f, 16.0f}, LNV_DISPLAY_COLOR_HDR, 1.0f, 16.0f},     /* nobody has asked for light yet */
+        {{true, 3.2f, 16.0f}, LNV_DISPLAY_COLOR_HDR, 3.2f, 16.0f},
+        {{false, 1.5f, 2.0f}, LNV_DISPLAY_COLOR_HDR, 1.5f, 2.0f},
+        {{true, 2.5f, 2.0f}, LNV_DISPLAY_COLOR_HDR, 2.5f, 2.5f},       /* more than there can be: it is there */
+        {{false, 0.0f, 0.0f}, LNV_DISPLAY_COLOR_SRGB, 0.0f, 0.0f},     /* window_color.c makes 1 of these */
+    };
+    size_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(k); ++i) {
+        LnvWindowDisplayColor c;
+        memset(&c, 0xAB, sizeof(c));
+        lnv_apple_display_color_(&k[i].screen, &c);
+        if (c.size != sizeof(c) || c.kind != k[i].kind || c.headroom != k[i].headroom || c.max_headroom != k[i].max_headroom || c.white != 1.0f ||
+            c.white_nits != 0.0f) {
+            lnv_test_failf(__FILE__, __LINE__, "row %u: kind %u, %f of %f", (unsigned)i, (unsigned)c.kind, (double)c.headroom, (double)c.max_headroom);
+        }
+    }
+}
 
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
 
@@ -394,6 +531,8 @@ static void test_color_windows(void)
 
 LNV_TEST_SUITE(window_color) = {
     {"color.window", test_color_window},
+    {"color.live", test_color_live},
+    {"color.apple", test_color_apple},
 #if defined(_WIN32) && defined(LNV_TEST_PLATFORM_SDL3)
     {"color.win32", test_color_windows},
 #endif

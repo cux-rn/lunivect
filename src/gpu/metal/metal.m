@@ -300,6 +300,8 @@ typedef struct LnvMtlSwapchain_ {
     LnvGpuPresentMode present_mode;
     uint32_t width, height;
     bool owns_layer;                /* true when created and attached to NSView by us */
+    LnvGpuColorSpace color_space;
+    bool with_layer;                /* the next picture comes together with what was changed at the layer */
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
     id<LnvMtlCocoaView_> attached_view;   /* borrowed: only cleared if owns_layer */
 #endif
@@ -441,6 +443,21 @@ static bool lnv_mtl_swapchain_format_ok_(LnvGpuFormat f)
 {
     /* CAMetalLayer supports BGRA8 (linear/sRGB) and RGBA16Float; RGBA8 is rejected by Metal. */
     return f == LNV_GPU_FORMAT_BGRA8_UNORM || f == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA16_FLOAT;
+}
+
+/* What the numbers in a picture of the layer mean. Without a colour space they go to the screen as they are: on one with more colours than
+ * sRGB every colour is stronger than it should be (KI-2274). */
+static bool lnv_mtl_layer_color_(CAMetalLayer *layer, LnvGpuColorSpace space)
+{
+    const CFStringRef name = space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR ? kCGColorSpaceExtendedLinearSRGB
+                             : space == LNV_GPU_COLOR_SPACE_DISPLAY_P3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(name);
+    if (cs == NULL) return false;
+    layer.colorspace = cs;
+    CGColorSpaceRelease(cs);
+    /* Makes the backlight brighter as long as it is on, so only for what can be brighter than white. */
+    if (@available(macOS 10.15, iOS 16.0, *)) layer.wantsExtendedDynamicRangeContent = space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR ? YES : NO;
+    return true;
 }
 
 static MTLVertexFormat lnv_mtl_vertex_format_(LnvGpuVertexFormat f)
@@ -732,6 +749,10 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
      * Every GPU that the backend takes (Apple4, Mac2) has at least 96. */
     c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_STORAGE_TEXTURES;
 #endif
+    if (!d->imported) {
+        c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
+        if (@available(macOS 10.15, iOS 16.0, *)) c->hdr_output = true;
+    }
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
@@ -2261,6 +2282,8 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
          * 120 Hz waited 15.7 ms for each of them: 60 frames a second. That not all three wait for their turn is up to swapchain_wait. */
         layer.maximumDrawableCount = 3u;
         layer.allowsNextDrawableTimeout = YES;
+        /* An application that has given its layer a colour space has done so for what it draws. */
+        if (layer.colorspace == NULL && chosen != LNV_GPU_FORMAT_RGBA16_FLOAT) (void)lnv_mtl_layer_color_(layer, LNV_GPU_COLOR_SPACE_SRGB);
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         layer.displaySyncEnabled = (desc->present_mode == LNV_GPU_PRESENT_IMMEDIATE) ? NO : YES;
 #endif
@@ -2313,6 +2336,8 @@ static void lnv_mtl_swapchain_destroy(void *self, LnvGpuNative n)
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
         LNV_MTL_RELEASE(s->display_box);
+        if (s->with_layer) s->layer.presentsWithTransaction = NO;
+        if (s->color_space != LNV_GPU_COLOR_SPACE_SRGB) (void)lnv_mtl_layer_color_(s->layer, LNV_GPU_COLOR_SPACE_SRGB);   /* the next one begins with it */
         s->feedback_enabled = false;
 #if defined(TARGET_OS_OSX) && TARGET_OS_OSX
         if (s->owns_layer && s->attached_view != nil && [s->attached_view layer] == s->layer) {
@@ -2345,6 +2370,49 @@ static LnvResult lnv_mtl_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
         }
     }
     return LNV_OK;
+}
+
+static uint32_t lnv_mtl_surface_color_spaces(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    const uint32_t srgb = 1u << LNV_GPU_COLOR_SPACE_SRGB, p3 = 1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3;
+    LNV_UNUSED(swapchain);
+    if (surface->kind != LNV_MTL_SURFACE_KIND_) return srgb;
+    return srgb | p3 | (lnv_mtl_(self)->caps.hdr_output ? 1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR : 0u);
+}
+
+/* The layer converts to the colours of the screen, whatever that is. Its pictures stay as many as they are, and those that wait to be seen
+ * are seen: only new ones have the new format. */
+static LnvResult lnv_mtl_swapchain_set_color_space(void *self, LnvGpuNative n, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                                   LnvGpuFormat *out_format)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
+    const bool linear = color_space == LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    const LnvGpuFormat chosen = format != LNV_GPU_FORMAT_UNDEFINED ? format : linear ? LNV_GPU_FORMAT_RGBA16_FLOAT : LNV_GPU_FORMAT_BGRA8_UNORM;
+    if ((linear && !d->caps.hdr_output) || !lnv_mtl_swapchain_format_ok_(chosen)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: no swapchain with color space %u and this format", (unsigned)color_space);
+    }
+    @autoreleasepool {
+        bool ok;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        ok = lnv_mtl_layer_color_(s->layer, color_space);
+        if (ok) {
+            s->layer.pixelFormat = lnv_mtl_format_(chosen);
+            /* A picture goes to the screen when it is ready, the layer when its transaction is over: the old picture would be shown with
+             * the new colours for a frame, or the other way round. Once, they go together. */
+            s->layer.presentsWithTransaction = YES;
+        }
+        [CATransaction commit];
+        if (!ok) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: no color space %u", (unsigned)color_space);
+        s->with_layer = true;
+        s->back.texture = nil;
+        LNV_MTL_RELEASE(s->drawable);
+        s->format = chosen;
+        s->color_space = color_space;
+        *out_format = chosen;
+        return LNV_OK;
+    }
 }
 
 static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
@@ -2473,8 +2541,17 @@ static LnvResult lnv_mtl_swapchain_present(void *self, LnvGpuNative n)
             }];
         }
 #endif
-        [cb presentDrawable:s->drawable];
-        [cb commit];
+        if (s->with_layer) {
+            [cb commit];
+            [cb waitUntilScheduled];           /* not until it is drawn */
+            [s->drawable present];
+            s->layer.presentsWithTransaction = NO;
+            [CATransaction flush];             /* now, and not when somebody comes to the run loop: swapchain_wait may be before that */
+            s->with_layer = false;
+        } else {
+            [cb presentDrawable:s->drawable];
+            [cb commit];
+        }
         s->back.texture = nil;
         LNV_MTL_RELEASE(s->drawable);
 
@@ -2573,8 +2650,8 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     lnv_mtl_compute_pipeline_destroy,
     lnv_mtl_swapchain_set_present_feedback,
     lnv_mtl_swapchain_poll_present_feedback,
-    NULL,   /* surface_color_spaces */
-    NULL,   /* swapchain_set_color_space */
+    lnv_mtl_surface_color_spaces,
+    lnv_mtl_swapchain_set_color_space,
 };
 
 static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {

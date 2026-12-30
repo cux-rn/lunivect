@@ -18,6 +18,7 @@
 #endif
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <stdio.h>
@@ -463,6 +464,123 @@ static void test_metal_swapchain(void)
     render_fx_destroy(&f, __LINE__);
 }
 #endif
+
+/* ==== Colour spaces (RFC-0055) ================================================================ */
+
+static bool mtl_layer_is_(CAMetalLayer *layer, CFStringRef space, MTLPixelFormat format, BOOL bright)
+{
+    CFStringRef name = layer.colorspace != NULL ? CGColorSpaceCopyName(layer.colorspace) : NULL;
+    bool ok = name != NULL && CFEqual(name, space) && layer.pixelFormat == format && layer.maximumDrawableCount == 3u;
+    if (@available(macOS 10.15, iOS 16.0, *)) ok = ok && layer.wantsExtendedDynamicRangeContent == bright;
+    if (name != NULL) CFRelease(name);
+    return ok;
+}
+
+/* The picture that a swapchain gives has this format, and is shown; what is changed at the layer for the first of them is back after it. */
+static void mtl_color_frames_(LnvGpuDevice *dev, LnvGpuSwapchain *sc, CAMetalLayer *layer, LnvGpuFormat format, float light)
+{
+    int i;
+    for (i = 0; i < 3; ++i) {
+        const uint64_t before = lnv_gpu_swapchain_present_count(sc);
+        mtl_draw_present_frame(dev, sc, light, 0.5f * light, 0.0f);
+        LNV_CHECK_EQ_U64(lnv_gpu_swapchain_present_count(sc), before + 1u);
+        LNV_CHECK(!layer.presentsWithTransaction);
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_format(sc), format);
+    }
+}
+
+static void test_metal_color_space(void)
+{
+    const uint32_t srgb = 1u << LNV_GPU_COLOR_SPACE_SRGB, p3 = 1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3, linear = 1u << LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    RenderFx f;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    LnvNativeSurface other;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK((caps.features & LNV_GPU_FEAT_WIDE_SWAPCHAIN) != 0u);
+    if (@available(macOS 10.15, iOS 16.0, *)) LNV_CHECK(caps.hdr_output);
+    else LNV_CHECK(!caps.hdr_output);
+    @autoreleasepool {
+        LnvGpuSwapchainDesc sd;
+        LnvGpuSwapchain *sc = NULL;
+        CAMetalLayer *layer = [[CAMetalLayer alloc] init];
+#if TARGET_OS_OSX
+        NSWindow *win = mtl_test_window(128, 128);
+        LNV_REQUIRE(win != nil);
+        [win.contentView setWantsLayer:YES];
+        [win.contentView setLayer:layer];
+#endif
+        LNV_REQUIRE(layer != nil);
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = MTL_TEST_SURFACE;
+#if TARGET_OS_OSX
+        sd.surface.window = win.contentView;
+#else
+        sd.surface.window = layer;                 /* not looked at: there is a layer */
+#endif
+        sd.surface.layer = layer;
+        sd.width = sd.height = 64;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        sd.debug_name = "metal-color";
+        LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &sd.surface), srgb | p3 | (caps.hdr_output ? linear : 0u));
+        other = sd.surface;
+        other.kind = LNV_NATIVE_SURFACE_WIN32;
+        LNV_CHECK_EQ_U64(lnv_gpu_surface_color_spaces(f.dev, &other), srgb);
+
+        LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceSRGB, MTLPixelFormatBGRA8Unorm, NO));
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceDisplayP3, MTLPixelFormatBGRA8Unorm, NO));
+        LNV_CHECK(layer.presentsWithTransaction);   /* the first picture comes with it */
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+        if (caps.hdr_output) {
+            LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SCRGB_LINEAR));
+            LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceExtendedLinearSRGB, MTLPixelFormatRGBA16Float, YES));
+            mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_RGBA16_FLOAT, 4.0f);
+            LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 96, 80));
+            mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_RGBA16_FLOAT, 4.0f);
+            LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceExtendedLinearSRGB, MTLPixelFormatRGBA16Float, YES));
+        }
+        /* What CAMetalLayer does not have is refused, and nothing is different after it. */
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_RGBA8_UNORM, LNV_GPU_COLOR_SPACE_DISPLAY_P3), LNV_ERR_UNSUPPORTED);
+        if (caps.hdr_output) LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceExtendedLinearSRGB, MTLPixelFormatRGBA16Float, YES));
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_SRGB));
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceSRGB, MTLPixelFormatBGRA8Unorm, NO));
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+
+        /* Without a picture in between, and also while there is no size. */
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 0, 0));
+        LNV_CHECK_OK(lnv_gpu_swapchain_set_color_space(sc, LNV_GPU_FORMAT_UNDEFINED, LNV_GPU_COLOR_SPACE_DISPLAY_P3));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        lnv_gpu_swapchain_destroy(sc);             /* the layer is as it was, for whoever has it next */
+        sc = NULL;
+        LNV_CHECK(!layer.presentsWithTransaction);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceSRGB, MTLPixelFormatBGRA8Unorm, NO));
+
+        /* An application that has said what its layer means is right. */
+        {
+            CGColorSpaceRef own = CGColorSpaceCreateWithName(kCGColorSpaceAdobeRGB1998);
+            layer.colorspace = own;
+            CGColorSpaceRelease(own);
+        }
+        LNV_REQUIRE(lnv_gpu_swapchain_create(f.dev, &sd, &sc) == LNV_OK);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceAdobeRGB1998, MTLPixelFormatBGRA8Unorm, NO));
+        mtl_color_frames_(f.dev, sc, layer, LNV_GPU_FORMAT_BGRA8_UNORM, 1.0f);
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        lnv_gpu_swapchain_destroy(sc);
+        LNV_CHECK(mtl_layer_is_(layer, kCGColorSpaceAdobeRGB1998, MTLPixelFormatBGRA8Unorm, NO));
+#if TARGET_OS_OSX
+        [win.contentView setLayer:nil];
+        [win close];
+        LNV_TEST_RELEASE(win);
+#endif
+        LNV_TEST_RELEASE(layer);
+    }
+    render_fx_destroy(&f, __LINE__);
+}
 
 typedef struct MtlOffThreadArgs_ {
     void *view;
@@ -1192,6 +1310,7 @@ static void test_metal_embed_restore(void)
 
 LNV_TEST_SUITE(gpu_metal) = {
     {"gpu.metal.swapchain", test_metal_swapchain},
+    {"gpu.metal.color_space", test_metal_color_space},
     {"gpu.metal.swapchain_off_main_thread", test_metal_swapchain_off_main_thread},
     {"gpu.metal.native_access", test_metal_native_access},
     {"gpu.metal.embed", test_metal_embed},

@@ -1955,9 +1955,10 @@ LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPl
 
 What the display that shows most of `window` can do now (RFC-0055). The first call also starts
 LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED for this window: whenever a value has changed because the window is on another display or
-the settings of the display are different. There is no message for the brightness of ordinary windows on an HDR display of
-Windows, so ask again before each frame that depends on it: the function remembers the answer and looks no more than once a
-second. (No event for what a call finds out by itself.)
+the settings of the display are different. Ask again before each frame that depends on it. On Windows there is no message for the
+brightness of ordinary windows on an HDR display; the function remembers the answer and looks no more than once a second. macOS and
+iOS move the headroom by themselves, in many small steps, with the light in the room and after it was asked for: there every call has
+the newest value, and the event comes when it is another one by more than 5 percent. (No event for what a call finds out by itself.)
 @param out_color `size` must be set (lnv_window_display_color_init); the rest is written, as far as `size` goes.
 @thread owner thread
 @ownership Borrows `platform` and `window`; writes caller-owned `*out_color`.
@@ -1971,8 +1972,10 @@ second. (No event for what a call finds out by itself.)
 LNV_API LnvResult lnv_platform_window_request_headroom(LnvPlatform *platform, LnvPlatformWindow *window, bool wanted);
 ```
 
-Ask for light above white for `window`, or give it back (RFC-0055). Phones and Macs make the backlight brighter for it, which
-costs power, so ask only while something needs it. Elsewhere this does nothing.
+Say that `window` shows light above white, or that it does not any more (RFC-0055). Phones and Macs make the backlight brighter
+for it, which costs power, so only while something needs it: they do so for a swapchain with LNV_GPU_COLOR_SPACE_SCRGB_LINEAR. iOS has
+no message for the headroom, so this is also what makes the platform look for LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED while the window
+stands still. Elsewhere this does nothing.
 @thread owner thread
 @ownership Borrows `platform` and `window`.
 @return LNV_OK (also where there is nothing to ask for); LNV_ERR_INVALID_ARGUMENT; LNV_ERR_PRECONDITION or LNV_ERR_IO: the window

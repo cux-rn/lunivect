@@ -69,7 +69,7 @@ if(LNV_GPU_VULKAN)
     target_link_libraries(lnv_amal PUBLIC lnv_amal_vulkan_glue)
 endif()
 if(LNV_GPU_METAL)
-    target_link_libraries(lnv_amal PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+    target_link_libraries(lnv_amal PUBLIC "-framework Metal" "-framework QuartzCore" "-framework CoreGraphics" "-framework Foundation")
 endif()
 lnv_apply_defaults(lnv_amal)
 
@@ -293,6 +293,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
                 "${_amal_full}/backends/lunivect_platform_clipboard_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
                 "${_amal_full}/backends/lunivect_platform_media_controls_apple.m"
+                "${_amal_full}/backends/lunivect_platform_window_color_apple.m"
                 "${_amal_full}/backends/lunivect_platform_cursor_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_system_prefs_cocoa.m"
                 "${_amal_full}/backends/lunivect_platform_drag_out_cocoa.m"
@@ -309,7 +310,8 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
             "${_amal_full}/backends/lunivect_platform_ios_system.m" "${_amal_full}/backends/lunivect_platform_ios_clipboard.m"
             "${_amal_full}/backends/lunivect_platform_ios_files.m" "${_amal_full}/backends/lunivect_platform_clip_types_apple.m"
             "${_amal_full}/backends/lunivect_platform_ios_audio.m" "${_amal_full}/backends/lunivect_audio_session_ios.m"
-            "${_amal_full}/backends/lunivect_platform_media_controls_apple.m" "${_amal_full}/backends/lunivect_app_a11y_ios.m")
+            "${_amal_full}/backends/lunivect_platform_media_controls_apple.m" "${_amal_full}/backends/lunivect_app_a11y_ios.m"
+            "${_amal_full}/backends/lunivect_platform_window_color_apple.m")
     endif()
     if(WIN32)
         list(APPEND _amal_full_backends
