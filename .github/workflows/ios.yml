@@ -246,9 +246,9 @@ jobs:
       - name: The package
         run: |
           python3 tools/ios/make_package.py --device build/ios-package-device/sdk --simulator build/ios-package-sim-arm64/sdk \
-            --simulator build/ios-package-sim-x86_64/sdk --out dist/ios --url https://localhost:8443
+            --simulator build/ios-package-sim-x86_64/sdk --out dist/ios --url https://example.com/lunivect
           python3 tools/ios/check_package.py dist/ios/Lunivect --sizes dist/ios/sizes.txt
-      - name: Swift reads both manifests, and downloads what the second one names
+      - name: Swift reads both manifests, and unpacks what the second one names
         run: |
           swift package --package-path dist/ios/Lunivect describe
           python3 tools/ios/resolve_package.py dist/ios/release

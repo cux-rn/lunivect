@@ -51,11 +51,21 @@ class Package(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(cp.minimum_versions(VTOOL), {("IOSSIMULATOR", "15.0")})
 
-    def test_what_was_downloaded(self):
-        text = mp.package_swift({p.name: f'url: "https://localhost:8443/{p.name}.xcframework.zip", checksum: "0"' for p in mp.PARTS})
-        every = {p.name for p in mp.PARTS}
-        self.assertEqual(resolve_package.missing(text, every), ([], every))
-        self.assertEqual(resolve_package.missing(text, every - {"LunivectSvg"})[0], ["LunivectSvg"])
+    def test_what_is_downloaded(self):
+        sums = {f"{p.name}.xcframework.zip": f"{i:064x}" for i, p in enumerate(mp.PARTS)}
+        text = mp.package_swift({p.name: f'url: "https://example.com/1.0/{p.name}.xcframework.zip", '
+                                         f'checksum: "{sums[p.name + ".xcframework.zip"]}"' for p in mp.PARTS})
+        self.assertEqual({name for name, _ in resolve_package.downloads(text).values()}, {p.name for p in mp.PARTS})
+        self.assertEqual(resolve_package.problems(text, list(sums), sums.get), [])
+        self.assertEqual(resolve_package.problems(text, list(sums)[1:], sums.get), [f"{list(sums)[0]} is not there"])
+        self.assertEqual(resolve_package.problems(text, [*sums, "Old.zip"], sums.get), ["Old.zip is not in Package.swift"])
+        wrong = dict(sums, **{"LunivectSvg.xcframework.zip": "0" * 64})
+        self.assertEqual(resolve_package.problems(text, list(sums), wrong.get),
+                         ["LunivectSvg.xcframework.zip has another checksum than Package.swift says"])
+        self.assertEqual(resolve_package.problems("", [], sums.get), ["Package.swift downloads nothing"])
+        local = resolve_package.from_folder(text)
+        self.assertNotIn("https://example.com", local)
+        self.assertIn('.binaryTarget(name: "LunivectSvg", path: "LunivectSvg.xcframework.zip")', local)
 
     def test_table(self):
         self.assertEqual(cp.table([("a", 1234567), ("longer", 5)]), "a       1,234,567 bytes\nlonger          5 bytes")
