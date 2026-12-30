@@ -10,6 +10,7 @@
   - 小米 14 Pro（SM8650、Adreno 750、Vulkan 1.3、Android 16）：全量 138/138 通过（含 46 个 Vulkan Golden、Render2D/Render3D/Scene3D/ModelImport、30 个 Fuzz 语料回放、合并发行版与 10 个基准）；
   - 小米平板 M2105K81C（SM8250、Adreno 650、Vulkan 1.1.128 无 `VK_KHR_dynamic_rendering`、Android 13）：126/138 通过，其余 12 个 Vulkan 设备项均按预期返回 `LNV_ERR_UNSUPPORTED`（该机走 GLES 3.0 回退路径的结果见下方 GLES3 行）。
   - ARM Mali 与 Imagination PowerVR 真机**未测试**（`KI-021`）。
+- **iOS**：真机还没有试过。arm64 模拟器（`.github/workflows/ios.yml`，每周和手动）里跑不开窗口的全部测试程序（Core、Image、Text、Animation、Render2D、Render3D、Scene3D、UI、Layout、Audio、Media、单文件版，Metal）和 Metal 参考图，2026-12-30 起。下面各行写着“untested on iOS”的，说的是真机；模拟器的显卡只相当于 A8，没有可写贴图、立方体贴图数组和显示时间。
 - **Android 设备测试不在 CI 运行**（KNOWN_ISSUES KI-010）；macOS CI 运行于 `Apple Paravirtual device`（未在真机 Apple Silicon / Intel Mac 测试）。
 
 | 模块 | 功能 | 状态 | 计划阶段 |

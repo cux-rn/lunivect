@@ -5133,7 +5133,7 @@ static void test_loop_range_is_seamless(void)
         TpDesc_ d = {0};
         LnvMediaPlayerItemDesc it = tq_desc_(0u, TP_MS(500), TP_MS(1500));
         LnvMediaPosition pos;
-        uint32_t generation, n, i, rounds = k % 3 == 2 ? 10u : 2u, at;
+        uint32_t generation, n, i, rounds = k % 3 == 2 ? 10u : 2u, at, begin = 0u;
         d.frames = 48000u * 2u;
         d.flags = k < 3 ? LNV_MEDIA_PLAYER_MANUAL : 0u;
         LNV_REQUIRE(tq_open_(&q, &d));
@@ -5150,9 +5150,13 @@ static void test_loop_range_is_seamless(void)
             want[i].to = o + b;
             want[i].gain = 0.0f;
         }
-        n = (uint32_t)(b + (int64_t)rounds * (b - a)) + 960u; /* 20 ms in one more round */
+        /* On a slow machine the worker has written past B before this thread has set it. That is thrown away with the first block
+         * (lnv_media_player_set_loop_range says so), and the sound begins with the second (KI-2262). */
+        tq_render_(&q, 480u);
+        if (k >= 3 && tq_number_(&q, 0u, 1.0f) == TQ_SILENT) begin = 480u;
+        n = begin + (uint32_t)(b + (int64_t)rounds * (b - a)) + 960u; /* 20 ms in one more round */
         while (q.count < n) tq_render_(&q, 480u);
-        (void)tq_check_(&q, 0u, want, rounds + 1u, false);
+        (void)tq_check_(&q, begin, want, rounds + 1u, false);
         pos = tp_pos_(&q.g);
         LNV_CHECK_EQ_INT(pos.generation, generation + rounds + 1u);
         LNV_CHECK_NEAR(pos.content_ns, a / 48 * 1000000 + TP_MS(20), 1000);
