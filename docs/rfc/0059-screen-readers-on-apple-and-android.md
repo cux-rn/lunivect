@@ -135,7 +135,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 - **Android：每次更新零。** `AccessibilityManager` 说没有服务时不生成快照。有服务才开始；密码管理器也算一种服务，那时付快照的钱。
 - 带 `LNV_PLATFORM_WINDOW_NO_A11Y` 的窗口，连那个指针也没有。
 - **程序大小不是零**：每个用界面的程序都带着。目标：共用部分 6 KB，iOS、macOS 各 8 KB，Android 9 KB 加 Java 6 KB。实际（A、B、C 步；本机 clang 按 arm64、`-Os` 编出的目标文件，不是成品里的差）：共用部分 9.4 KB，iOS 12.6 KB，macOS 25.3 KB，都超了。没有大块可以压：macOS 的一个类要答五十几个方法，Obj-C 自带的类和方法信息就占 7.7 KB；共用部分多出来的是滚动、光标接替和“名字变了”这几条，写目标时没有算进去。
-- 开着的时候：一屏 200 个节点整个读一遍不超过 0.3 毫秒，写成基准；观察者开着、这一帧什么都没变时的开销也写进去。
+- 开着的时候：目标是一屏 200 个节点整个读一遍不超过 0.3 毫秒，实际 0.53 毫秒（系统来问时才读，一屏一次）；观察者开着、这一帧什么都没变时 0.2 微秒，时钟在走时 2 微秒，多了或少了一个控件时 0.35 毫秒。基准 `bench-ui-reader`，数字在 `docs/performance/01-budget.md` §6（Windows 上量的）。
 
 ## 5. 应用自己写的控件
 
