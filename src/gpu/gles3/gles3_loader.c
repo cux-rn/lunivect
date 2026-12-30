@@ -411,8 +411,7 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         if (gles3_has_ext_(gl, num_exts, "GL_EXT_disjoint_timer_query")) {
             LNV_GL_LOAD_OPT(GenQueries, "glGenQueriesEXT");
             LNV_GL_LOAD_OPT(DeleteQueries, "glDeleteQueriesEXT");
-            LNV_GL_LOAD_OPT(BeginQuery, "glBeginQueryEXT");
-            LNV_GL_LOAD_OPT(EndQuery, "glEndQueryEXT");
+            LNV_GL_LOAD_OPT(QueryCounter, "glQueryCounterEXT");
             LNV_GL_LOAD_OPT(GetQueryiv, "glGetQueryivEXT");
             LNV_GL_LOAD_OPT(GetQueryObjectui64v, "glGetQueryObjectui64vEXT");
         }
@@ -452,16 +451,15 @@ LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, v
         }
         LNV_GL_LOAD_OPT(GenQueries, "glGenQueries");      /* timer queries are in the core since 3.3 */
         LNV_GL_LOAD_OPT(DeleteQueries, "glDeleteQueries");
-        LNV_GL_LOAD_OPT(BeginQuery, "glBeginQuery");
-        LNV_GL_LOAD_OPT(EndQuery, "glEndQuery");
+        LNV_GL_LOAD_OPT(QueryCounter, "glQueryCounter");
         LNV_GL_LOAD_OPT(GetQueryiv, "glGetQueryiv");
         LNV_GL_LOAD_OPT(GetQueryObjectui64v, "glGetQueryObjectui64v");
     }
-    if (gl->GenQueries != NULL && gl->DeleteQueries != NULL && gl->BeginQuery != NULL && gl->EndQuery != NULL &&
+    if (gl->GenQueries != NULL && gl->DeleteQueries != NULL && gl->QueryCounter != NULL &&
         gl->GetQueryiv != NULL && gl->GetQueryObjectui64v != NULL) {
         v_int = 0;
-        gl->GetQueryiv(LNV_GL_TIME_ELAPSED, LNV_GL_QUERY_COUNTER_BITS, &v_int);
-        pr->has_time_elapsed = gl->GetError() == LNV_GL_NO_ERROR && v_int >= 30;   /* a second */
+        gl->GetQueryiv(LNV_GL_TIMESTAMP, LNV_GL_QUERY_COUNTER_BITS, &v_int);
+        if (gl->GetError() == LNV_GL_NO_ERROR && v_int >= 30 && v_int <= 64) pr->timestamp_bits = (uint32_t)v_int;   /* 30: a second */
     }
 
     if ((!pr->is_es && (pr->major > 4 || (pr->major == 4 && pr->minor >= 6))) ||

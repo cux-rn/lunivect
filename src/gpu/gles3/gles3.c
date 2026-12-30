@@ -122,7 +122,7 @@ typedef struct Gles3SyncSlot_ {
 
 typedef struct Gles3TimeSlot_ {
     uint64_t frame;               /* 0 = nothing to be read */
-    LnvGLuint query;
+    LnvGLuint query[2];           /* at the beginning, at the end */
     bool disjoint;                /* the clock of the GPU was not steady meanwhile */
 } Gles3TimeSlot_;
 
@@ -327,7 +327,7 @@ typedef struct Gles3Device_ {
     uint64_t completed_frame;
     Gles3SyncSlot_ syncs[LNV_GLES3_SYNC_RING];
     Gles3TimeSlot_ times[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
-    bool time_open;               /* between glBeginQuery and glEndQuery */
+    Gles3TimeSlot_ *time_open;    /* of the frame that has begun and not ended */
     Gles3Swapchain_ *sc_list_head;
 
     /* Active render-pass state */
@@ -614,7 +614,7 @@ static void gles3_fill_caps_(Gles3Device_ *d)
     if (pr->has_base_vertex) c->features |= LNV_GPU_FEATURE_DRAW_BASE_VERTEX;
     if (pr->has_independent_blend) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
     if (pr->has_anisotropy) c->features |= LNV_GPU_FEATURE_ANISOTROPY;
-    if (pr->has_time_elapsed && !d->is_embedded) c->features |= LNV_GPU_FEAT_FRAME_TIMING;   /* the host may have such a query open */
+    if (pr->timestamp_bits != 0u && !d->is_embedded) c->features |= LNV_GPU_FEAT_FRAME_TIMING;   /* the host has frames of its own */
     /* TEXTURE_CUBE_ARRAY stays 0 in 1.0 GLES3 (ADR-0020 §5: GLSL ES 300 / 330 skips TextureCubeArray). */
 
     {
@@ -3450,14 +3450,18 @@ static LnvResult gles3_execute_(void *self, uint64_t frame, const LnvGpuCmd *cmd
 
 /* ==== Timing of frames (RFC-0005) ============================================================= */
 
-/* One GL_TIME_ELAPSED query for a frame, from its first command to the swap (or its end). Two of them cannot be open at once, and
- * glQueryCounter is not everywhere, hence no scopes: LNV_GPU_FEAT_FRAME_TIMING without timestamp_queries. */
-
+/*
+ * Two timestamps for a frame: before its first command, and at the swap (or its end). A GPU that draws in tiles puts off what it is told
+ * until the target changes, or longer: the last timestamp comes after a glFlush, or it is taken before anything was drawn (0.02 ms for
+ * every frame of an Adreno). For the same reason there are no scopes: LNV_GPU_FEAT_FRAME_TIMING without timestamp_queries. And
+ * GL_TIME_ELAPSED is no way out: an Adreno 650 counts the tiles of each target again, and tells 100 ms for a frame of 20.
+ */
 static void gles3_time_stop_(Gles3Device_ *d)
 {
-    if (!d->time_open) return;
-    d->time_open = false;
-    d->gl.EndQuery(LNV_GL_TIME_ELAPSED);
+    if (d->time_open == NULL) return;
+    d->gl.Flush();
+    d->gl.QueryCounter(d->time_open->query[1], LNV_GL_TIMESTAMP);
+    d->time_open = NULL;
 }
 
 static void gles3_timing_destroy_(void *self)
@@ -3465,12 +3469,11 @@ static void gles3_timing_destroy_(void *self)
     Gles3Device_ *d = (Gles3Device_ *)self;
     uint32_t i;
     if (!gles3_is_lost_(d) && gles3_ensure_current_(d) == LNV_OK) {
-        gles3_time_stop_(d);
         for (i = 0u; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
-            if (d->times[i].query != 0u) d->gl.DeleteQueries(1, &d->times[i].query);
+            if (d->times[i].query[0] != 0u) d->gl.DeleteQueries(2, d->times[i].query);
         }
     }
-    d->time_open = false;
+    d->time_open = NULL;
     memset(d->times, 0, sizeof(d->times));
 }
 
@@ -3482,8 +3485,8 @@ static LnvResult gles3_timing_create_(void *self, uint32_t count)
     LNV_UNUSED(count);
     if (r != LNV_OK) return r;
     for (i = 0u; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
-        d->gl.GenQueries(1, &d->times[i].query);
-        if (d->times[i].query == 0u) {
+        d->gl.GenQueries(2, d->times[i].query);
+        if (d->times[i].query[0] == 0u) {
             gles3_timing_destroy_(d);
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "GLES3 timing: glGenQueries failed");
         }
@@ -3497,11 +3500,10 @@ static LnvResult gles3_timing_begin_frame_(void *self, uint64_t frame)
     Gles3TimeSlot_ *t = &d->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
     LnvResult r = gles3_ensure_current_(d);
     if (r != LNV_OK) return r;
-    gles3_time_stop_(d);
     t->frame = frame;
     t->disjoint = false;
-    d->gl.BeginQuery(LNV_GL_TIME_ELAPSED, t->query);
-    d->time_open = true;
+    d->gl.QueryCounter(t->query[0], LNV_GL_TIMESTAMP);
+    d->time_open = t;
     return LNV_OK;
 }
 
@@ -3519,7 +3521,7 @@ static LnvResult gles3_timing_read_(void *self, uint64_t frame, uint64_t *out_ns
 {
     Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3TimeSlot_ *t = &d->times[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
-    LnvGLuint64 ns = 0u;
+    LnvGLuint64 begin = 0u, end = 0u;
     LnvResult r = gles3_ensure_current_(d);
     *out_valid = false;
     if (r != LNV_OK) return r;
@@ -3534,9 +3536,10 @@ static LnvResult gles3_timing_read_(void *self, uint64_t frame, uint64_t *out_ns
     if (t->frame != frame || count < 2u) return LNV_OK;
     t->frame = 0u;
     if (t->disjoint) return LNV_OK;
-    d->gl.GetQueryObjectui64v(t->query, LNV_GL_QUERY_RESULT, &ns);   /* the fence of the frame came after it: no waiting */
+    d->gl.GetQueryObjectui64v(t->query[0], LNV_GL_QUERY_RESULT, &begin);   /* the fence of the frame came after them: no waiting */
+    d->gl.GetQueryObjectui64v(t->query[1], LNV_GL_QUERY_RESULT, &end);
     out_ns[0] = 0u;
-    out_ns[1] = ns;
+    out_ns[1] = (end - begin) & (~(uint64_t)0u >> (64u - d->probe.timestamp_bits));     /* the counter begins again some time */
     *out_valid = true;
     return LNV_OK;
 }
