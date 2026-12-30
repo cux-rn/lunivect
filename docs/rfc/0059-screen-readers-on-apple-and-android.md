@@ -12,7 +12,7 @@
 
 ## 2. 共用的一份：`src/app/a11y_tree.{h,c}`
 
-纯 C，不碰系统，桌面上测。三个系统都用。**Windows 和 Linux 的成品里没有它**：桌面只有测试程序编这个文件，`tools/checks/check_unused_parts.py` 守着。
+纯 C，不碰系统，桌面上测。三个系统都用。**Windows 和 Linux 的成品里没有它**：`src/app/CMakeLists.txt` 在桌面上不把它编进库，只有测试程序和基准编它（macOS 的库有）。Windows 的桥只用旁边很小的 `a11y_name.c`。
 
 ### 2.1 一个节点念什么
 
@@ -85,12 +85,16 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 **光标所在的节点没了，谁接替**：同一个列表里同一个 `pos_in_set` 的那一行；没有就是次序上它后面的那一个，再没有就是前面的。不管它的话，系统多半跳到第一项。在它上面插入一行时编号不变，光标不动。
 
+**名字从里面的文字来的**（按钮里放一个 `Text`、列表的一行），文字变了事件只说那个 `Text` 变了，按钮自己没有事件。所以树记着光标处那个名字的哈希，每次有文字变了就再算一次，不一样才说“名字变了”；光标不在的地方下次被问到时现读，不用通知。同一条路上还有一件事：从没有名字变成有名字、或者反过来的节点，要不要停会变，那时才重新找一遍停的地方；时钟、计数这样一直有名字的，变一百次也不重找。
+
+**下拉框打开以后**，每一项由下拉框自己报（弹出的列表不再报一遍，`KI-2267`），有位置、有“第几项，共几项”，次序上排在框的后面；光标在某一项上而它关上了，光标回到框。
+
 值、状态、名字变了，三个系统不一样：
 
 | 系统 | 做什么 |
 |---|---|
 | iOS | **不发**：没有“值变了”这种通知，拿“布局变了”顶替会把整个元素重念一遍并且响一声。滑杆加减、开关激活以后 VoiceOver 自己重念；进度条带 `UIAccessibilityTraitUpdatesFrequently` |
-| macOS | 光标正停在它上面时发 `NSAccessibilityValueChangedNotification`（名字是 `TitleChanged`），一次更新一个，进度条一秒最多一次 |
+| macOS | 系统不说它的光标在哪，所以凡是它拿到过的元素变了都发：`NSAccessibilityValueChangedNotification`（名字是 `TitleChanged`，选区是 `SelectedTextChanged`，树的展开收起是 `RowExpanded`、`RowCollapsed`）；一次更新最多 16 条，进度条一秒最多一次 |
 | Android | `TYPE_WINDOW_CONTENT_CHANGED` 带上变的是什么，进度条一秒最多一次 |
 
 ### 2.6 标题
@@ -102,7 +106,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 | | iOS | macOS | Android |
 |---|---|---|---|
 | 对象 | `UIAccessibilityElement` 的子类，由窗口的视图交出 | `NSAccessibilityElement` 的子类 | `AccessibilityNodeProvider`，Java 一个类，读 C 的快照 |
-| 层次 | 几乎是平的：一串停的地方；列表、表格、对话框、滚动区是容器 | 照语义树嵌套 | 照语义树嵌套，不停的节点标成“不重要” |
+| 层次 | 几乎是平的：一串停的地方；列表、表格、对话框、滚动区是容器 | 一样是平的，列表、表格、树多一层（`AXList`、`AXOutline`） | 照语义树嵌套，不停的节点标成“不重要” |
 | 线程 | 主线程，就是界面线程，问的时候现读 | 同左 | 问在 Java 主线程，界面在 Lunivect 线程，所以用快照 |
 | 动作 | 激活、加减、三指滚动、两指搓（返回）、自定义动作（上移、下移；iOS 18 以前还有展开、收起） | 按下、加减、滚到看得见、`accessibilityDisclosed` / `accessibilityExpanded` | `performAction`，查快照后立刻回答，真正做在 `lnv_ui_post` 里 |
 | 开始 | 有人第一次来问 `accessibilityElements` | 有人第一次来问孩子 | `AccessibilityManager` 说有服务开着 |
@@ -115,7 +119,9 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 **iOS 的输入框。** 正在编辑的那一个，交出去的是第 3 批那个实现了 `UITextInput` 的视图，`accessibilityFrame` 是控件的（视图本身不挪）：逐字念、念删掉的字、用转子移动光标，系统只对实现了 `UITextInput` 的对象做。没有在编辑的是普通元素，激活就是给它焦点。开始编辑时元素换了对象，要发“布局变了”带上那个视图，结束时反过来，否则光标丢了。
 
-**macOS 的视图是 SDL 的。** 不改 SDL：用 `class_addMethod` 给它的视图类补上 `accessibilityChildren`、`accessibilityHitTest:`、`accessibilityFocusedUIElement` 三个方法，查不到桥就走 `super`。这改的是整个进程里那个类，嵌在别人程序里时别人的窗口也用它，所以 `class_addMethod` 返回 `NO`（那个类自己已经有这个方法）时不覆盖，退到透明子视图。这一步先在 macOS 的 CI 上做一个小试验；如果系统不来问它，就在上面放一个不接鼠标的透明子视图。
+**macOS 的视图是 SDL 的。** 不改 SDL：用 `class_addMethod` 给它的视图类补上 `accessibilityChildren`、`accessibilityHitTest:`、`accessibilityFocusedUIElement` 三个方法，查不到桥就走 `super`。这改的是整个进程里那个类，嵌在别人程序里时别人的窗口也用它，所以 `class_addMethod` 返回 `NO`（那个类自己已经有这个方法）时不覆盖，退到透明子视图（不接鼠标）。类就是 `NSView` 本身时也用子视图。另外给窗口的类补上 `accessibilityFocusedUIElement`：打字时 SDL 把键盘焦点交给它自己的一个小视图，系统问“焦点在哪”时只问那一个，就问不到我们（[AccessKit 为 SDL 也做了这一件事](https://docs.rs/accesskit_macos)）。窗口的类就是 `NSWindow`、`NSPanel` 时不动。
+
+**macOS 的几样。** 一个类代表所有的元素，由 `isAccessibilitySelectorAllowed:` 说这一个有哪些，否则一行文字也会报最小值。单独的文字把内容当“值”报，没有“标签”，和 AppKit 自己的一样。输入框的字、行、选区可以读，偏移换成 UTF-16；密码框不给这一组。表格当成列表念，一行一个，不报行列（`RFC-0025` §11 里写过“表格”角色，要等 `TableView` 的表头露出来，`KI-2265`）。拖出去的独立停靠窗口和主窗口共用一个界面，还没有自己的桥。
 
 **Android 的快照**照 `RFC-0025` §3.1.3，用 §2.1 的函数读，读到一块连续的内存里（节点数组加文字）。只有边界在变时（滚动、动画）一秒最多做 10 次，停下来再做一次准的。D 步还要有的：
 

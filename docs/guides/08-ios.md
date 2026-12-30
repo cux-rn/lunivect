@@ -1,6 +1,6 @@
 # 8. iOS 和 iPadOS
 
-> 状态：`in progress`（`T7-IOS-01`）。能编译、能显示、能触摸、能打字，剪贴板、文件、方向、震动、系统设置都有；读屏还没有做。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
+> 状态：`in progress`（`T7-IOS-01`）。能编译、能显示、能触摸、能打字，剪贴板、文件、方向、震动、系统设置、声音和视频、旁白（VoiceOver）都有；真机上还没有全部试过。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
 
 最低 iOS 15.0，只有 arm64，图形用 Metal，要 A11 或更新的处理器（iPhone 8 起；iPhone 6s 和 7 装得上 iOS 15，但建 App 时返回 `LNV_ERR_UNSUPPORTED`）。完整的例子是 [`examples/device-test/`](../../examples/device-test/)：一个能装到手机上的检查程序，它的 `Info.plist` 可以直接拿来改。
 
@@ -314,3 +314,12 @@ static void music_on_timer(LnvApp *app, int64_t now_ns, void *user)
 **视频**用系统的硬件解码，画面直接是 Metal 贴图，不经过 CPU，10 位的 HEVC 也是。到后台时系统会收走解码器，回来时播放器自己重建，跳过错过的画面，跟上声音。所以有声音的视频到后台可以接着响；没有声音的，收到 `LNV_EVENT_DID_ENTER_BACKGROUND` 时自己 `lnv_media_player_pause`，不然回来时已经放过去了。不要在后台取画面（`lnv_media_player_acquire_frame`）：放在帧回调里就不会，那时没有帧。
 
 放完、停了几秒以后，声音设备自己关掉省电；别的应用的音乐要等最后一个 `LnvAudioOutput` 关掉才会回来，所以很久不放声音时把它关掉。
+
+## 8.12 旁白（VoiceOver）
+
+不用接任何东西：窗口里的内置控件旁白都能读、能按、能调。界面里要写的（图标按钮的名字、标题、会自己变的字）和别的系统一样，见 [3.6](03-ui-and-themes.md)。iOS 上多知道几样：
+
+- **两指搓一下**是“返回”：和安卓的返回键、键盘的 `Esc` 走同一条路，先关最上面的菜单或对话框；没有开着的，而应用叫过 `lnv_app_set_has_back_stack(app, true)`，应用就收到 `LNV_EVENT_BACK_REQUESTED`。两样都没有时旁白会响一声，说明没有东西可退。
+- **三指翻页**翻列表和滚动区，念“第 3 页，共 10 页”。列表只建看得见的行，旁白仍然能一直划到最后一行。
+- 输入框在编辑时能逐字念、用转子移动光标，和系统自己的一样。
+- iOS 15 到 17 上，手指摸到不是对话框的浮层（提示、下拉列表）时，念的可能是它下面的控件；一项一项地划不受影响。iOS 18 起没有这个问题。

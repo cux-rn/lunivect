@@ -168,9 +168,54 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 - **只要画一个图**：`Canvas` 控件加 `lnv_ui_canvas_set_draw`。绘制函数里只画，不能调用会改界面的函数（返回 `LNV_ERR_PRECONDITION`）。
 - **自己的控件**（十六进制查看器、终端、时间轴、节点图）：见 [怎么自己做控件](07-custom-widgets.md)。从最小的 60 行开始，一直到滚动、选择、读屏、主题、布局语言和测试。
 
-## 3.6 无障碍（Windows UI Automation）
+## 3.6 让看不见的人也能用（读屏软件）
 
-在 Windows 上，`Lunivect::App` 自动将 UI 语义树桥接到 UI Automation（支持 11 项控件模式、`SplitView`/`TabView` 虚拟子节点、`ListView` 集合位置、`TextField` 文本范围与密码保护、150% DPI 屏幕坐标换算），应用只需为自定义/图标控件设置清晰的 `LNV_PROP_ACCESSIBLE_NAME`。内置控件的内容变化会自己通知读屏软件；自己写的控件要说出里面有什么，并在变化时调用 `lnv_node_semantics_changed`，见 [怎么自己做控件](07-custom-widgets.md) 的 7.11。
+用 `LnvApp` 的程序不用接任何东西：Windows 上的“讲述人”、NVDA（UI Automation），iOS 和 macOS 上的 VoiceOver 都能读窗口里的内置控件，念名字、是什么、现在的值，也能按、能调、能翻页。没有人用读屏时，iOS 和 macOS 上每帧不多花一点时间。macOS 的一份写好了，还没有在 Mac 上跑过；Android 和 Linux 还没有。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
+
+内置控件会自己说“按钮”“已选中”“第 3 项，共 20 项”。**它们不知道的只有一件事：没有文字的东西叫什么。** 写界面时要管的是下面几样：
+
+| 什么时候 | 写什么 | 不写会怎样 |
+|---|---|---|
+| 只有图标的按钮 | `accessibleName = "删除"` | 只念“按钮” |
+| 滑杆、开关、进度条、输入框 | `accessibleName`，和旁边那行字一样；输入框有 `placeholder` 时可以不写 | 念“50%”，不知道是什么的 50% |
+| 图片 | 有意思的写 `accessibleName`；只是好看的什么都不写，读屏会跳过 | 有意思的那张没有人知道 |
+| 一节的标题 | `accessibleHeading = 2`（1 到 6，整页的标题是 1） | 读屏的人常常从标题跳到标题，没有标题只能从头听到尾 |
+| 自己会变的一行字（“已保存”“3 个错误”） | `accessibleLiveRegion = "polite"`，变了就念 | 变了，但是没有人告诉他们 |
+| 按了以后画面别处才有变化 | `lnv_ui_semantic_announce` 说一句 | 按了好像没有反应 |
+| 一样的内容出现两遍，或者只是装饰 | `accessibleHidden = "subtree"` | 念两遍 |
+| 名字说不完的 | `accessibleDescription`，念在最后，能关掉 | — |
+
+```lnvl
+--! lnvl 1
+{ Column; gap = 12; padding = 16;
+    { Text; text = "声音"; fontSize = 20; accessibleHeading = 2; };
+    { Row; gap = 12;
+        { Text; text = "音量"; };
+        { Slider; id = "volume"; width = 200; accessibleName = "音量"; };
+    };
+    { Button; variant = "ghost"; width = 44; height = 44; accessibleName = "静音"; { Icon; iconName = "x" } };
+    { Text; id = "state"; accessibleLiveRegion = "polite"; };
+};
+```
+
+做完一件事、画面上看得出来而听不出来时，说一句。`LNV_LIVE_POLITE` 等正在念的念完，`LNV_LIVE_ASSERTIVE` 打断它，只留给出错：
+
+```c
+static void say_deleted(LnvUi *ui, LnvNode list, unsigned count)
+{
+    char text[64];
+    if (snprintf(text, sizeof(text), "%u items deleted", count) < 0) return;
+    (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(list), LNV_LIVE_POLITE, text);
+}
+```
+
+- **能点的盒子**（`onClick` 写在 `Box`、`Row` 上）念成按钮，名字是里面的文字。里面只有图标时，把 `accessibleName` 写在盒子上。调试构建里，能点而没有名字的会在日志里写一行，说是哪个类、哪个 `id`。
+- 从对话框、菜单出来以后，光标回到原来的地方；列表滚到哪里、删掉的那一行由谁接替，也都管了。
+- 密码框只给圆点，内容不给读屏软件。
+- 自己写的控件要说出里面有什么，见 [怎么自己做控件](07-custom-widgets.md) 的 7.11。
+- 不想让读屏看见整个窗口（比如只画一个准星的覆盖层），建窗口时加 `LNV_PLATFORM_WINDOW_NO_A11Y`。
+
+**自己听一遍，五分钟。** 没有别的办法能知道听起来顺不顺：Windows 按 `Ctrl+Win+Enter` 打开讲述人；iPhone 在“设置 → 辅助功能 → 旁白”；Mac 按 `Cmd+F5`。然后闭着眼睛，把界面上最常做的那件事做一遍。
 
 ## 3.7 拖放
 
