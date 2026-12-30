@@ -249,8 +249,8 @@ static inline int sf_failure_step(LnvGpuBackend backend, int few)
 static inline void sf_expect_same(const SfFx *f, const unsigned char *want, const char *what) { (void)sf_expect_near(f, want, what, 0); }
 
 /* For shapes that come from what is kept of them (kept.c) in one of the two pictures: they are the same up to one level. A few components
- * may be two away: where a line crosses itself, triangles are drawn over each other, and each time the pixel is rounded to 8 bits; what is
- * in the atlas is rounded once, and drawn once. */
+ * (of 76800) may be two away: where a line crosses itself, triangles are drawn over each other, and each time the pixel is rounded to 8
+ * bits; what is in the atlas is rounded once, and drawn once. How many depends on the processor or the graphics card: up to 9 so far. */
 static inline void sf_expect_kept(const SfFx *f, const unsigned char *want, const char *what)
 {
     int x, y, far = 0;
@@ -260,7 +260,7 @@ static inline void sf_expect_kept(const SfFx *f, const unsigned char *want, cons
             far += abs((int)want[at] - (int)f->px[at]) == 2;
         }
     }
-    (void)sf_expect_near(f, want, what, far <= 6 ? 2 : 1);
+    (void)sf_expect_near(f, want, what, far <= 16 ? 2 : 1);
 }
 
 static inline const unsigned char *sf_at(const SfFx *f, int x, int y) { return f->px + (size_t)y * SF_PITCH + (size_t)x * 4u; }

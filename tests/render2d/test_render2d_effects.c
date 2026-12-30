@@ -567,8 +567,9 @@ static EfScene ef_scene(int which, const char **name)
 
 static void ef_places(const EfScene *s, EfRef *r)
 {
-    double a = s->scale * s->m.m[0], b = s->scale * s->m.m[3], c = s->scale * s->m.m[6], d = s->scale * s->m.m[1], e = s->scale * s->m.m[4];
-    double g = s->scale * s->m.m[7], det = a * e - b * d;
+    const double k = (double)s->scale;
+    double a = k * s->m.m[0], b = k * s->m.m[3], c = k * s->m.m[6], d = k * s->m.m[1], e = k * s->m.m[4], g = k * s->m.m[7];
+    double det = a * e - b * d;
     r->fwd[0] = a;
     r->fwd[1] = b;
     r->fwd[2] = c;

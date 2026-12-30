@@ -2314,7 +2314,7 @@ static void lt_rows_check_(LtEnv_ *e, const char *want)
     got[0] = '\0';
     k = lnv_node_next_sibling(e->ui, lnv_node_next_sibling(e->ui, k));
     for (; k.id != 0u && at + 8u < sizeof(got); k = lnv_node_next_sibling(e->ui, k)) {
-        at += (size_t)snprintf(got + at, sizeof(got) - at, "%.6s ", lnv_node_get_string(e->ui, k, LNV_PROP_TEXT, NULL));
+        at = lnv_test_addf(got, sizeof(got), at, "%.6s ", lnv_node_get_string(e->ui, k, LNV_PROP_TEXT, NULL));
     }
     if (strcmp(got, want) != 0) lnv_test_failf(__FILE__, __LINE__, "\"%s\", not \"%s\"", got, want);
 }

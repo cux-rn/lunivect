@@ -31,6 +31,7 @@
 #include "lunivect/ui.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "../common/bench_picture.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -635,9 +636,7 @@ static bool fp_picture(const Fp *fp, LnvGpuTexture rt)
     LnvGpuCommandBuffer *cmd = NULL;
     LnvGpuBuffer rb = {0u};
     uint8_t *px = (uint8_t *)malloc((size_t)pitch * h);
-    FILE *out = NULL;
     bool ok;
-    uint32_t x, y;
     memset(&all, 0, sizeof(all));
     all.width = w;
     all.height = h;
@@ -653,17 +652,10 @@ static bool fp_picture(const Fp *fp, LnvGpuTexture rt)
         ok = lnv_gpu_end_frame(fp->dev) == LNV_OK && lnv_gpu_wait_idle(fp->dev) == LNV_OK &&
              lnv_gpu_buffer_read(fp->dev, rb, 0u, px, (uint64_t)pitch * h) == LNV_OK;
     }
-    if (ok) out = fopen(fp->opt->picture, "wb");
-    if (out != NULL) {
-        fprintf(out, "P6\n%u %u\n255\n", (unsigned)w, (unsigned)h);
-        for (y = 0u; y < h; ++y) {
-            for (x = 0u; x < w; ++x) (void)fwrite(px + (size_t)y * pitch + (size_t)x * 4u, 1u, 3u, out);
-        }
-        fclose(out);
-    }
+    if (ok) ok = bench_picture_write(fp->opt->picture, px, pitch, w, h);
     lnv_gpu_buffer_destroy(fp->dev, rb);
     free(px);
-    return out != NULL;
+    return ok;
 }
 
 static void fp_offscreen(Fp *fp, const FpScene *s, bool append)

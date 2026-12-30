@@ -646,9 +646,9 @@ static void test_perf_10k_lines(void)
     LnvlSemaDiagList *diags = NULL;
 
     LNV_CHECK(src != NULL);
-    pos += (size_t)snprintf(src + pos, cap - pos, "--! lnvl 1\n{ Column;\n    width = \"fill\";\n");
+    pos = lnv_test_addf(src, cap, pos, "--! lnvl 1\n{ Column;\n    width = \"fill\";\n");
     for (i = 0u; i < n_rows; i++) {
-        pos += (size_t)snprintf(src + pos, cap - pos,
+        pos = lnv_test_addf(src, cap, pos,
             "    { Row;\n"
             "        id = \"r%u\";\n"
             "        height = 36;\n"
@@ -659,7 +659,7 @@ static void test_perf_10k_lines(void)
             "        };\n"
             "    };\n", i, i, i);
     }
-    pos += (size_t)snprintf(src + pos, cap - pos, "}\n");
+    pos = lnv_test_addf(src, cap, pos, "}\n");
 
     /* Warm once, then measure single-threaded parse + sema (LNVL_PARSE_FAST for release-path timing). */
     t0 = lnv_time_now_ns();
@@ -906,16 +906,16 @@ static void test_review_blocking_fixes(void)
 
         LNV_CHECK(src != NULL);
         if (src != NULL) {
-            pos += (size_t)snprintf(src + pos, cap - pos,
+            pos = lnv_test_addf(src, cap, pos,
                                     "--! lnvl 1\n{ Library;\n"
                                     "  { Component; name = \"LeafItem\"; { Text; text = \"L\"; }; };\n"
                                     "  { Component; name = \"WideGrid\"; { Column;\n");
             for (i = 0u; i < 299u; ++i) {
-                pos += (size_t)snprintf(src + pos, cap - pos,
+                pos = lnv_test_addf(src, cap, pos,
                                         "    { Text; text = \"c%u\"; };\n", (unsigned)i);
             }
             /* Include a COMPONENT_REF as the 300th child so Pass 2 is exercised on the 300-wide subtree too! */
-            pos += (size_t)snprintf(src + pos, cap - pos,
+            pos = lnv_test_addf(src, cap, pos,
                                     "    { LeafItem; };\n"
                                     "  }; };\n}\n");
 
@@ -1476,16 +1476,16 @@ static void test_qa_duplicate_brush_stops_no_overflow(void)
     LnvResult r;
     LNV_REQUIRE(src != NULL);
 
-    pos += (size_t)snprintf(src + pos, cap - pos,
+    pos = lnv_test_addf(src, cap, pos,
         "--! lnvl 1\n{ Panel; background = { type = \"linear\", stops = {");
     for (i = 0u; i < 40u; ++i) {
-        pos += (size_t)snprintf(src + pos, cap - pos, "%s{%.2f,\"#112233\"}", i ? "," : "", (double)i / 40.0);
+        pos = lnv_test_addf(src, cap, pos, "%s{%.2f,\"#112233\"}", i ? "," : "", (double)i / 40.0);
     }
-    pos += (size_t)snprintf(src + pos, cap - pos, "}, stops = {");
+    pos = lnv_test_addf(src, cap, pos, "}, stops = {");
     for (i = 0u; i < 40u; ++i) {
-        pos += (size_t)snprintf(src + pos, cap - pos, "%s{%.2f,\"#445566\"}", i ? "," : "", (double)i / 40.0);
+        pos = lnv_test_addf(src, cap, pos, "%s{%.2f,\"#445566\"}", i ? "," : "", (double)i / 40.0);
     }
-    pos += (size_t)snprintf(src + pos, cap - pos, "} }; }\n");
+    pos = lnv_test_addf(src, cap, pos, "} }; }\n");
 
     r = run_sema_(src, NULL, &doc, &diags);
     LNV_CHECK(r != LNV_OK || (diags != NULL && diags->error_count > 0u));
@@ -2563,7 +2563,7 @@ static void test_brush_and_tracks_validation(void)
         pos = (size_t)snprintf(buf, total, "--! lnvl 1\n{ Grid; columns = { { size = \"1*\", group = \"");
         memset(buf + pos, 'a', gl);
         pos += gl;
-        pos += (size_t)snprintf(buf + pos, total - pos, "\" } }; }\n");
+        pos = lnv_test_addf(buf, total, pos, "\" } }; }\n");
         (void)pos;
         doc = NULL; diags = NULL;
         LNV_CHECK_EQ_INT(run_sema_(buf, NULL, &doc, &diags), LNV_ERR_PARSE);
