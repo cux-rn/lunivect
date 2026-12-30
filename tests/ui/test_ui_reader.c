@@ -762,7 +762,7 @@ static void test_news(void)
 static void test_an_edited_field(void)
 {
     Rd r;
-    LnvNode page, a, b, made, dialog = {0u}, form, inside;
+    LnvNode page, a, b, made, dialog = {0u}, over = {0u}, form, yes, inside;
     uint32_t n, is = 0u;
     if (!rd_open(&r)) return;
     page = rd_add(&r, LNV_WIDGET_COLUMN, rd_root(&r), NULL);
@@ -791,7 +791,7 @@ static void test_an_edited_field(void)
     /* A screen that begins in a field: that is the news, and where to begin. */
     LNV_CHECK_OK(lnv_node_create(r.f.ui, LNV_WIDGET_DIALOG, &dialog));
     form = rd_add(&r, LNV_WIDGET_COLUMN, dialog, NULL);
-    (void)rd_add(&r, LNV_WIDGET_BUTTON, form, "Yes");
+    yes = rd_add(&r, LNV_WIDGET_BUTTON, form, "Yes");
     inside = rd_add(&r, LNV_WIDGET_TEXT_FIELD, form, "Inside");
     LNV_CHECK_OK(lnv_dialog_open(r.f.ui, dialog, made));
     LNV_CHECK_OK(lnv_node_focus(r.f.ui, inside, LNV_FOCUS_PROGRAM));
@@ -801,6 +801,20 @@ static void test_an_edited_field(void)
     /* The keyboard goes: the element itself again. */
     LNV_CHECK(rd_edits(&r, false, is, &is) && is == 0u && r.news.layout && !r.news.screen && r.news.to == rd_number(&r, inside));
     LNV_CHECK(!rd_edits(&r, false, 0u, &is));
+
+    /* The cursor has gone on to the button, and then the keyboard comes: back to the field, and what is under the cursor is that. */
+    lnv_a11y_reached_(&r.t, rd_number(&r, yes));
+    LNV_CHECK(r.t.cursor == rd_number(&r, yes));
+    LNV_CHECK(rd_edits(&r, true, 0u, &is) && is == rd_number(&r, inside) && r.news.layout && r.news.to == is && r.t.cursor == is);
+
+    /* The field that is edited goes over to another screen, and stays the one that is edited: it is not begun at the button before it. */
+    LNV_CHECK_OK(lnv_node_create(r.f.ui, LNV_WIDGET_DIALOG, &over));
+    form = rd_add(&r, LNV_WIDGET_COLUMN, over, NULL);
+    (void)rd_add(&r, LNV_WIDGET_BUTTON, form, "No");
+    LNV_CHECK_OK(lnv_node_append(r.f.ui, form, inside));
+    LNV_CHECK_OK(lnv_dialog_open(r.f.ui, over, made));
+    LNV_CHECK_OK(lnv_node_focus(r.f.ui, inside, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(rd_edits(&r, true, is, &is) && is == rd_number(&r, inside) && r.news.screen && r.news.to == is && r.t.cursor == is);
     rd_close(&r);
 }
 
@@ -810,7 +824,9 @@ static void test_notes(void)
     LnvA11yNotes_ n;
     uint32_t i, held = 0u, under = 0u;
     memset(&n, 0, sizeof(n));
-    for (i = 1u; i <= 20u; ++i) lnv_a11y_note_(&n, i, LNV_SEM_EVENT_VALUE_CHANGED, 19u, 20u);
+    for (i = 1u; i <= 18u; ++i) lnv_a11y_note_(&n, i, LNV_SEM_EVENT_VALUE_CHANGED, 19u, 20u);
+    LNV_CHECK_EQ_U64(n.at[LNV_A11Y_NOTES_ - 1u].number, LNV_A11Y_NOTES_);           /* any other one waits for the next update */
+    for (; i <= 20u; ++i) lnv_a11y_note_(&n, i, LNV_SEM_EVENT_VALUE_CHANGED, 19u, 20u);
     lnv_a11y_note_(&n, 19u, LNV_SEM_EVENT_VALUE_CHANGED, 19u, 20u);
     lnv_a11y_note_(&n, 19u, LNV_SEM_EVENT_STATE_CHANGED, 19u, 20u);
     LNV_CHECK_EQ_U64(n.count, LNV_A11Y_NOTES_);
