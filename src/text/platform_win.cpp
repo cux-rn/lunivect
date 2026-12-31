@@ -12,11 +12,12 @@
 #endif
 
 #include <windows.h>
-#include <dwrite_2.h>
+#include <dwrite_3.h>
 
 #include "text_internal.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,10 @@ namespace {
 static const IID k_iid_unknown = {0x00000000u, 0x0000u, 0x0000u, {0xc0u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x46u}};
 static const IID k_iid_dwrite_factory2 = {
     0x0439fc60u, 0xca44u, 0x4994u, {0x8du, 0xeeu, 0x3au, 0x9au, 0xf7u, 0xb7u, 0x32u, 0xecu}};
+#if defined(DWRITE_STANDARD_FONT_AXIS_COUNT)
+static const IID k_iid_dwrite_font_face5 = {
+    0x98eff3a5u, 0xb667u, 0x479au, {0xb1u, 0x45u, 0xe2u, 0xfau, 0x5bu, 0x9fu, 0xdcu, 0x29u}};
+#endif
 static const IID k_iid_dwrite_text_analysis_source = {
     0x688e1a58u, 0x5094u, 0x47c8u, {0xadu, 0xc8u, 0xfbu, 0xceu, 0xa6u, 0x0au, 0xe9u, 0x2bu}};
 static const IID k_iid_dwrite_text_analysis_sink = {
@@ -203,6 +208,7 @@ struct LnvTextPlat_ {
     LnvTextCachedFile_ *files;
     uint32_t file_count;
     uint32_t file_cap;
+    bool no_face5_for_test;
 };
 
 /* The name in English, or the first one: this is what a family is called in a document. */
@@ -221,9 +227,72 @@ static void dw_get_name(IDWriteLocalizedStrings *names, UINT32 idx, char *out, s
     if (SUCCEEDED(names->GetString(idx, wname, LNV_TEXT_FAMILY_NAME_CAP))) wide_to_utf8(wname, out, static_cast<int>(cap));
 }
 
+#if defined(DWRITE_STANDARD_FONT_AXIS_COUNT)
+/* DirectWrite encodes axis tags little-endian (DWRITE_MAKE_OPENTYPE_TAG); LNV_FONT_TAG / HarfBuzz use big-endian. */
+static uint32_t dw_axis_tag_to_lnv(UINT32 dw_tag)
+{
+    return ((dw_tag & 0x000000FFu) << 24) | ((dw_tag & 0x0000FF00u) << 8) | ((dw_tag & 0x00FF0000u) >> 8) |
+           ((dw_tag & 0xFF000000u) >> 24);
+}
+
+static void dw_extract_axis_values(const LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFontFace *dw_face,
+                                   LnvFontVariation *out_vars, uint32_t var_cap, uint32_t *out_var_count)
+{
+    IDWriteFontFace5 *face5 = nullptr;
+    if (out_var_count != nullptr) *out_var_count = 0u;
+    if (plat == nullptr || plat->no_face5_for_test || dw_face == nullptr || out_vars == nullptr || var_cap == 0u ||
+        out_var_count == nullptr) {
+        return;
+    }
+    if (FAILED(dw_face->QueryInterface(k_iid_dwrite_font_face5, reinterpret_cast<void **>(&face5))) || face5 == nullptr) {
+        return;
+    }
+    if (face5->HasVariations()) {
+        UINT32 axis_count = face5->GetFontAxisValueCount();
+        if (axis_count > 0u && axis_count <= 256u) {
+            DWRITE_FONT_AXIS_VALUE stack_vals[32];
+            DWRITE_FONT_AXIS_VALUE *vals = stack_vals;
+            if (axis_count > 32u) {
+                vals = static_cast<DWRITE_FONT_AXIS_VALUE *>(
+                    lnv_alloc(alloc, static_cast<size_t>(axis_count) * sizeof(DWRITE_FONT_AXIS_VALUE),
+                              LNV_TEXT_ALIGNOF(DWRITE_FONT_AXIS_VALUE)));
+            }
+            if (vals != nullptr) {
+                if (SUCCEEDED(face5->GetFontAxisValues(vals, axis_count))) {
+                    IDWriteFontResource *res = nullptr;
+                    bool have_res = SUCCEEDED(face5->GetFontResource(&res)) && res != nullptr;
+                    UINT32 res_count = have_res ? res->GetFontAxisCount() : 0u;
+                    uint32_t out_n = 0u;
+                    for (UINT32 ai = 0u; ai < axis_count && out_n < var_cap; ++ai) {
+                        /* Only carry actual variable axes; DirectWrite also reports static axes. */
+                        if (have_res && ai < res_count &&
+                            (res->GetFontAxisAttributes(ai) & DWRITE_FONT_AXIS_ATTRIBUTES_VARIABLE) == 0) {
+                            continue;
+                        }
+                        if (isfinite(vals[ai].value)) {
+                            out_vars[out_n].tag = dw_axis_tag_to_lnv(static_cast<UINT32>(vals[ai].axisTag));
+                            out_vars[out_n].value = vals[ai].value == 0.0f ? 0.0f : vals[ai].value;
+                            out_n++;
+                        }
+                    }
+                    if (res != nullptr) res->Release();
+                    *out_var_count = out_n;
+                }
+                if (vals != stack_vals) {
+                    lnv_free(alloc, vals, static_cast<size_t>(axis_count) * sizeof(DWRITE_FONT_AXIS_VALUE),
+                             LNV_TEXT_ALIGNOF(DWRITE_FONT_AXIS_VALUE));
+                }
+            }
+        }
+    }
+    face5->Release();
+}
+#endif
+
 static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAllocator *alloc, IDWriteFont *font,
                                                 LnvTextBlob_ **out_blob, uint32_t *out_face_index,
-                                                char *out_family, size_t family_cap)
+                                                char *out_family, size_t family_cap,
+                                                LnvFontVariation *out_vars, uint32_t var_cap, uint32_t *out_var_count)
 {
     IDWriteFontFace *dw_face = nullptr;
     IDWriteFontFile *dw_file = nullptr;
@@ -236,6 +305,7 @@ static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAll
     *out_blob = nullptr;
     *out_face_index = 0u;
     if (out_family != nullptr && family_cap > 0u) out_family[0] = '\0';
+    if (out_var_count != nullptr) *out_var_count = 0u;
 
     if (font == nullptr) return false;
 
@@ -254,6 +324,12 @@ static LNV_TEXT_ONCE_ bool dw_extract_font_blob(LnvTextPlat_ *plat, const LnvAll
 
     if (FAILED(font->CreateFontFace(&dw_face)) || dw_face == nullptr) return false;
     *out_face_index = dw_face->GetIndex();
+#if defined(DWRITE_STANDARD_FONT_AXIS_COUNT)
+    dw_extract_axis_values(plat, alloc, dw_face, out_vars, var_cap, out_var_count);
+#else
+    (void)out_vars;
+    (void)var_cap;
+#endif
 
     if (FAILED(dw_face->GetFiles(&file_count, &dw_file)) || dw_file == nullptr) {
         dw_face->Release();
@@ -445,7 +521,8 @@ void lnv_text_plat_trim_files_(LnvTextPlat_ *plat, LnvTextEngine *engine)
 
 static bool dw_find_family(LnvTextPlat_ *plat, const LnvAllocator *alloc, const wchar_t *wfam,
                            uint16_t weight, LnvFontStyle style, float stretch,
-                           LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family, size_t family_cap)
+                           LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family, size_t family_cap,
+                           LnvFontVariation *out_vars, uint32_t var_cap, uint32_t *out_var_count)
 {
     UINT32 idx = 0u;
     BOOL exists = FALSE;
@@ -460,57 +537,73 @@ static bool dw_find_family(LnvTextPlat_ *plat, const LnvAllocator *alloc, const 
     fam->Release();
     if (FAILED(hr) || font == nullptr) return false;
 
-    bool ok = dw_extract_font_blob(plat, alloc, font, out_blob, out_face_index, out_family, family_cap);
+    bool ok = dw_extract_font_blob(plat, alloc, font, out_blob, out_face_index, out_family, family_cap,
+                                   out_vars, var_cap, out_var_count);
     font->Release();
     return ok;
+}
+
+bool lnv_text_plat_match_family_vars_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family,
+                                      uint16_t weight, LnvFontStyle style, float stretch, const char *lang,
+                                      LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family,
+                                      size_t family_cap, LnvFontVariation *out_vars, uint32_t var_cap,
+                                      uint32_t *out_var_count)
+{
+    (void)lang;
+    if (out_var_count != nullptr) *out_var_count = 0u;
+    if (plat == nullptr || family == nullptr || family[0] == '\0') return false;
+
+    if (ascii_icmp(family, "system-ui") == 0 || ascii_icmp(family, "sans-serif") == 0) {
+        if (dw_find_family(plat, alloc, L"Segoe UI", weight, style, stretch, out_blob, out_face_index, out_family,
+                           family_cap, out_vars, var_cap, out_var_count)) {
+            return true;
+        }
+        return dw_find_family(plat, alloc, L"Arial", weight, style, stretch, out_blob, out_face_index, out_family,
+                              family_cap, out_vars, var_cap, out_var_count);
+    }
+    if (ascii_icmp(family, "serif") == 0) {
+        if (dw_find_family(plat, alloc, L"Times New Roman", weight, style, stretch, out_blob, out_face_index,
+                           out_family, family_cap, out_vars, var_cap, out_var_count)) {
+            return true;
+        }
+        return dw_find_family(plat, alloc, L"Georgia", weight, style, stretch, out_blob, out_face_index, out_family,
+                              family_cap, out_vars, var_cap, out_var_count);
+    }
+    if (ascii_icmp(family, "monospace") == 0) {
+        if (dw_find_family(plat, alloc, L"Consolas", weight, style, stretch, out_blob, out_face_index, out_family,
+                           family_cap, out_vars, var_cap, out_var_count)) {
+            return true;
+        }
+        return dw_find_family(plat, alloc, L"Courier New", weight, style, stretch, out_blob, out_face_index, out_family,
+                              family_cap, out_vars, var_cap, out_var_count);
+    }
+    if (ascii_icmp(family, "emoji") == 0) {
+        return dw_find_family(plat, alloc, L"Segoe UI Emoji", weight, style, stretch, out_blob, out_face_index,
+                              out_family, family_cap, out_vars, var_cap, out_var_count);
+    }
+
+    wchar_t wfam[128];
+    utf8_to_wide(family, wfam, 128);
+    return dw_find_family(plat, alloc, wfam, weight, style, stretch, out_blob, out_face_index, out_family, family_cap,
+                          out_vars, var_cap, out_var_count);
 }
 
 bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,
                                  LnvFontStyle style, float stretch, const char *lang, LnvTextBlob_ **out_blob,
                                  uint32_t *out_face_index, char *out_family, size_t family_cap)
 {
-    (void)lang;
-    if (plat == nullptr || family == nullptr || family[0] == '\0') return false;
-
-    if (ascii_icmp(family, "system-ui") == 0 || ascii_icmp(family, "sans-serif") == 0) {
-        if (dw_find_family(plat, alloc, L"Segoe UI", weight, style, stretch, out_blob, out_face_index, out_family,
-                           family_cap)) {
-            return true;
-        }
-        return dw_find_family(plat, alloc, L"Arial", weight, style, stretch, out_blob, out_face_index, out_family,
-                              family_cap);
-    }
-    if (ascii_icmp(family, "serif") == 0) {
-        if (dw_find_family(plat, alloc, L"Times New Roman", weight, style, stretch, out_blob, out_face_index,
-                           out_family, family_cap)) {
-            return true;
-        }
-        return dw_find_family(plat, alloc, L"Georgia", weight, style, stretch, out_blob, out_face_index, out_family,
-                              family_cap);
-    }
-    if (ascii_icmp(family, "monospace") == 0) {
-        if (dw_find_family(plat, alloc, L"Consolas", weight, style, stretch, out_blob, out_face_index, out_family,
-                           family_cap)) {
-            return true;
-        }
-        return dw_find_family(plat, alloc, L"Courier New", weight, style, stretch, out_blob, out_face_index, out_family,
-                              family_cap);
-    }
-    if (ascii_icmp(family, "emoji") == 0) {
-        return dw_find_family(plat, alloc, L"Segoe UI Emoji", weight, style, stretch, out_blob, out_face_index,
-                              out_family, family_cap);
-    }
-
-    wchar_t wfam[128];
-    utf8_to_wide(family, wfam, 128);
-    return dw_find_family(plat, alloc, wfam, weight, style, stretch, out_blob, out_face_index, out_family, family_cap);
+    return lnv_text_plat_match_family_vars_(plat, alloc, family, weight, style, stretch, lang, out_blob, out_face_index,
+                                            out_family, family_cap, nullptr, 0u, nullptr);
 }
 
-bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
-                                     uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
-                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
-                                     uint32_t *out_face_index, char *out_family, size_t family_cap)
+bool lnv_text_plat_fallback_cluster_vars_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
+                                          uint32_t cp_count, const char *base_family, uint16_t weight,
+                                          LnvFontStyle style, float stretch, const char *lang, bool prefer_monochrome,
+                                          LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family,
+                                          size_t family_cap, LnvFontVariation *out_vars, uint32_t var_cap,
+                                          uint32_t *out_var_count)
 {
+    if (out_var_count != nullptr) *out_var_count = 0u;
     if (plat == nullptr || plat->fallback == nullptr || codepoints == nullptr || cp_count == 0u) return false;
 
     /* For UTS #51 text presentation (U+FE0E), Windows DirectWrite MapCharacters often routes
@@ -529,7 +622,7 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
                     BOOL has_cp = FALSE;
                     if (SUCCEEDED(sym_font->HasCharacter(codepoints[0], &has_cp)) && has_cp) {
                         bool ok = dw_extract_font_blob(plat, alloc, sym_font, out_blob, out_face_index, out_family,
-                                                       family_cap);
+                                                       family_cap, out_vars, var_cap, out_var_count);
                         sym_font->Release();
                         sym_fam->Release();
                         if (ok) return true;
@@ -592,9 +685,25 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
         return false;
     }
 
-    bool ok = dw_extract_font_blob(plat, alloc, mapped_font, out_blob, out_face_index, out_family, family_cap);
+    bool ok = dw_extract_font_blob(plat, alloc, mapped_font, out_blob, out_face_index, out_family, family_cap,
+                                   out_vars, var_cap, out_var_count);
     mapped_font->Release();
     return ok;
+}
+
+bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
+                                     uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
+                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
+                                     uint32_t *out_face_index, char *out_family, size_t family_cap)
+{
+    return lnv_text_plat_fallback_cluster_vars_(plat, alloc, codepoints, cp_count, base_family, weight, style, stretch,
+                                                lang, prefer_monochrome, out_blob, out_face_index, out_family,
+                                                family_cap, nullptr, 0u, nullptr);
+}
+
+void lnv_text_plat_win_set_no_face5_for_test_(LnvTextPlat_ *plat, bool disable)
+{
+    if (plat != nullptr) plat->no_face5_for_test = disable;
 }
 
 bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoints, uint32_t cp_count,

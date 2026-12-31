@@ -506,13 +506,30 @@ static bool sfnt_header_looks_valid(const uint8_t *data, size_t size)
 
 static uint64_t hash_variations(const LnvFontVariation *vars, uint32_t count)
 {
+    LnvFontVariation sorted[32];
+    const LnvFontVariation *src = vars;
     uint64_t h = 0x5641525348415348ull;
-    uint32_t i;
+    uint32_t i, j;
     if (vars == NULL || count == 0u) return 0u;
+    /* Canonicalize axis order so DirectWrite and HarfBuzz axis lists hash identically. */
+    if (count <= 32u) {
+        for (i = 0u; i < count; ++i) {
+            LnvFontVariation v = vars[i];
+            if (v.value == 0.0f) v.value = 0.0f;
+            j = i;
+            while (j > 0u && sorted[j - 1u].tag > v.tag) {
+                sorted[j] = sorted[j - 1u];
+                --j;
+            }
+            sorted[j] = v;
+        }
+        src = sorted;
+    }
     for (i = 0u; i < count; ++i) {
+        float val = src[i].value == 0.0f ? 0.0f : src[i].value;
         uint32_t bits = 0u;
-        memcpy(&bits, &vars[i].value, sizeof(bits));
-        h = lnv_hash_u64(h ^ ((uint64_t)vars[i].tag << 32) ^ (uint64_t)bits);
+        memcpy(&bits, &val, sizeof(bits));
+        h = lnv_hash_u64(h ^ ((uint64_t)src[i].tag << 32) ^ (uint64_t)bits);
     }
     return h;
 }

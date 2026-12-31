@@ -144,6 +144,19 @@ static void var_list_set(LnvFontVariation *list, uint32_t *count, uint32_t cap, 
     }
 }
 
+static bool base_find_var(const LnvFontFace *base, uint32_t tag, float *out_val)
+{
+    uint32_t i;
+    if (base == NULL || base->variations == NULL) return false;
+    for (i = 0u; i < base->variation_count; ++i) {
+        if (base->variations[i].tag == tag) {
+            *out_val = base->variations[i].value;
+            return true;
+        }
+    }
+    return false;
+}
+
 static LnvTextMatchResult_ finalize_face_match(LnvFontCollection *col, const LnvFontFace *base,
                                                const LnvFontQuery *query, float size_dip)
 {
@@ -156,7 +169,7 @@ static LnvTextMatchResult_ finalize_face_match(LnvFontCollection *col, const Lnv
     if (base == NULL) return out;
     if (want_w > 1000u) want_w = 1000u;
 
-    /* Instantiate variable axes (wght, wdth, slnt, ital, opsz + explicit variations). */
+    /* Instantiate variable axes (wght, wdth, slnt, ital, opsz + OS instance axes + explicit variations). */
     if (base->is_variable) {
         hb_ot_var_axis_info_t axes[16];
         unsigned int axis_count = 16u;
@@ -167,25 +180,40 @@ static LnvTextMatchResult_ finalize_face_match(LnvFontCollection *col, const Lnv
         (void)hb_ot_var_get_axis_infos(base->hb_face, 0u, &axis_count, axes);
         for (i = 0u; i < axis_count; ++i) {
             hb_tag_t tag = axes[i].tag;
+            float base_val = axes[i].default_value;
+            bool has_base = base_find_var(base, (uint32_t)tag, &base_val);
             float val = axes[i].default_value;
             bool apply = false;
             if (tag == HB_TAG('w', 'g', 'h', 't')) {
-                val = (float)want_w;
+                val = (query != NULL && query->weight != 0u) ? (float)want_w : (has_base ? base_val : (float)want_w);
                 apply = true;
                 var_has_wght = true;
             } else if (tag == HB_TAG('w', 'd', 't', 'h')) {
-                val = want_stretch;
+                val = (query != NULL && query->stretch > 0.0f) ? want_stretch : (has_base ? base_val : want_stretch);
                 apply = true;
             } else if (tag == HB_TAG('i', 't', 'a', 'l')) {
-                val = (want_style == LNV_FONT_STYLE_ITALIC) ? 1.0f : 0.0f;
+                val = (query != NULL && query->style != LNV_FONT_STYLE_NORMAL)
+                          ? ((want_style == LNV_FONT_STYLE_ITALIC) ? 1.0f : 0.0f)
+                          : (has_base ? base_val : 0.0f);
                 apply = true;
                 var_has_ital_or_slnt = true;
             } else if (tag == HB_TAG('s', 'l', 'n', 't')) {
-                val = (want_style != LNV_FONT_STYLE_NORMAL) ? -12.0f : 0.0f;
+                val = (query != NULL && query->style != LNV_FONT_STYLE_NORMAL) ? -12.0f
+                                                                                : (has_base ? base_val : 0.0f);
                 apply = true;
                 var_has_ital_or_slnt = true;
-            } else if (tag == HB_TAG('o', 'p', 's', 'z') && size_dip > 0.0f) {
-                val = size_dip;
+            } else if (tag == HB_TAG('o', 'p', 's', 'z')) {
+                /* Preserve optical size chosen by OS named-instance families (KI-2121);
+                 * fall back to automatic size-based opsz only when the face had no instance opsz. */
+                if (has_base) {
+                    val = base_val;
+                    apply = true;
+                } else if (size_dip > 0.0f) {
+                    val = size_dip;
+                    apply = true;
+                }
+            } else if (has_base) {
+                val = base_val;
                 apply = true;
             }
             if (apply) {
@@ -381,6 +409,21 @@ static const LnvFontFace *match_system_family(LnvFontCollection *col, const char
 
     if (col->no_system || col->engine->plat == NULL) return NULL;
     resolved_family[0] = '\0';
+#if defined(LNV_TEXT_PLAT_HAS_VARS_)
+    {
+        LnvFontVariation plat_vars[LNV_TEXT_PLAT_MAX_VARS_];
+        uint32_t plat_var_count = 0u;
+        if (!lnv_text_plat_match_family_vars_(col->engine->plat, col->engine->alloc, family, weight, style, stretch,
+                                              lang, &blob, &face_idx, resolved_family, sizeof(resolved_family),
+                                              plat_vars, LNV_TEXT_PLAT_MAX_VARS_, &plat_var_count)) {
+            return NULL;
+        }
+        sys_col = col->system_ref != NULL ? col->system_ref : col;
+        cached = lnv_text_collection_cache_face_(sys_col, blob, face_idx,
+                                                 resolved_family[0] != '\0' ? resolved_family : NULL,
+                                                 plat_var_count > 0u ? plat_vars : NULL, plat_var_count);
+    }
+#else
     if (!lnv_text_plat_match_family_(col->engine->plat, col->engine->alloc, family, weight, style, stretch, lang,
                                      &blob, &face_idx, resolved_family, sizeof(resolved_family))) {
         return NULL;
@@ -388,6 +431,7 @@ static const LnvFontFace *match_system_family(LnvFontCollection *col, const char
     sys_col = col->system_ref != NULL ? col->system_ref : col;
     cached = lnv_text_collection_cache_face_(sys_col, blob, face_idx,
                                              resolved_family[0] != '\0' ? resolved_family : NULL, NULL, 0u);
+#endif
     lnv_text_blob_release_(blob);
     return cached;
 }
@@ -651,6 +695,27 @@ static const LnvFontFace *search_platform_fallback(LnvFontCollection *col, const
 
     if (col->no_system || col->engine->plat == NULL) return NULL;
     resolved_fam[0] = '\0';
+#if defined(LNV_TEXT_PLAT_HAS_VARS_)
+    {
+        LnvFontVariation plat_vars[LNV_TEXT_PLAT_MAX_VARS_];
+        uint32_t plat_var_count = 0u;
+        if (lnv_text_plat_fallback_cluster_vars_(col->engine->plat, col->engine->alloc, codepoints, cp_count,
+                                                 (first_fam != NULL && first_fam[0] != '\0') ? first_fam : NULL,
+                                                 weight, style, stretch, eff_lang, color_filter < 0, &blob, &face_idx,
+                                                 resolved_fam, sizeof(resolved_fam), plat_vars,
+                                                 LNV_TEXT_PLAT_MAX_VARS_, &plat_var_count)) {
+            LnvFontCollection *sys_col = col->system_ref != NULL ? col->system_ref : col;
+            const LnvFontFace *fb_face = lnv_text_collection_cache_face_(
+                sys_col, blob, face_idx, resolved_fam[0] != '\0' ? resolved_fam : NULL,
+                plat_var_count > 0u ? plat_vars : NULL, plat_var_count);
+            lnv_text_blob_release_(blob);
+            if (fb_face != NULL && face_matches_color_filter(fb_face, color_filter) &&
+                lnv_text_face_covers_cluster_(fb_face, codepoints, cp_count)) {
+                return fb_face;
+            }
+        }
+    }
+#else
     if (lnv_text_plat_fallback_cluster_(col->engine->plat, col->engine->alloc, codepoints, cp_count,
                                         (first_fam != NULL && first_fam[0] != '\0') ? first_fam : NULL, weight, style,
                                         stretch, eff_lang, color_filter < 0, &blob, &face_idx, resolved_fam,
@@ -664,6 +729,7 @@ static const LnvFontFace *search_platform_fallback(LnvFontCollection *col, const
             return fb_face;
         }
     }
+#endif
     return NULL;
 }
 

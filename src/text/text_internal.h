@@ -386,6 +386,24 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
                                      float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
                                      uint32_t *out_face_index, char *out_family, size_t family_cap);
 
+#if defined(_WIN32)
+/* Windows DirectWrite named-instance variation axes (KI-2121): read from IDWriteFontFace5 when present. */
+#  define LNV_TEXT_PLAT_HAS_VARS_ 1
+#  define LNV_TEXT_PLAT_MAX_VARS_ 16u
+bool lnv_text_plat_match_family_vars_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family,
+                                      uint16_t weight, LnvFontStyle style, float stretch, const char *lang,
+                                      LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family,
+                                      size_t family_cap, LnvFontVariation *out_vars, uint32_t var_cap,
+                                      uint32_t *out_var_count);
+bool lnv_text_plat_fallback_cluster_vars_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
+                                          uint32_t cp_count, const char *base_family, uint16_t weight,
+                                          LnvFontStyle style, float stretch, const char *lang, bool prefer_monochrome,
+                                          LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family,
+                                          size_t family_cap, LnvFontVariation *out_vars, uint32_t var_cap,
+                                          uint32_t *out_var_count);
+void lnv_text_plat_win_set_no_face5_for_test_(LnvTextPlat_ *plat, bool disable);
+#endif
+
 /* Optional OS word/line break opportunities for SA scripts (Thai/Lao/Khmer/Myanmar, ADR-0005 #7).
  * Returns true if the platform provided breaks (out_breaks[i] = 1 allows break after codepoints[i]). */
 bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoints, uint32_t cp_count,

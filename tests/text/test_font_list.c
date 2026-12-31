@@ -976,6 +976,183 @@ static void test_font_list_lang_extension_subtags(void)
     LNV_CHECK_EQ_INT(s_us, s_ca);
 }
 
+#if defined(_WIN32)
+static bool fl_list_has_family_(const LnvFontFamilyList *list, const char *name)
+{
+    uint32_t i, n = lnv_font_family_list_count(list);
+    for (i = 0u; i < n; ++i) {
+        LnvFontFamilyInfo info = fl_get(list, i);
+        if (strcmp(info.name, name) == 0) return true;
+    }
+    return false;
+}
+
+static LnvTextLayout *fl_layout_ex_(LnvTextEngine *engine, const char *family, float size_dip,
+                                    const LnvFontVariation *vars, uint32_t var_count, const char *text)
+{
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+    LnvTextLayout *layout = NULL;
+    memset(&st, 0, sizeof(st));
+    st.font.family = family;
+    st.font.variations = vars;
+    st.font.variation_count = var_count;
+    st.size = size_dip;
+    ld.text = text;
+    ld.text_len = strlen(text);
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_CHECK_OK(lnv_text_layout_create(engine, &ld, &layout));
+    return layout;
+}
+#endif
+
+/* KI-2121: Windows named instances sharing one variable font file (SegUIVar.ttf, SitkaVF.ttf)
+ * must keep distinct variation axes, face IDs, family names, shaping advances, and glyph bitmaps. */
+static void test_font_list_win_variable_families(void)
+{
+#if defined(_WIN32)
+    static const struct {
+        const char *a;
+        const char *b;
+    } pairs[] = {
+        {"Segoe UI Variable Small", "Segoe UI Variable Display"},
+        {"Segoe UI Variable Small", "Segoe UI Variable Text"},
+        {"Sitka Banner", "Sitka Text"},
+        {"Sitka Small", "Sitka Banner"},
+    };
+    static const char sample[] = "Hamburgfonts 0123456789";
+    FlEngine f;
+    LnvFontFamilyList *list = NULL;
+    size_t pi;
+    uint32_t checked = 0u;
+
+    fl_open(&f);
+    LNV_REQUIRE(lnv_font_family_list_create(lnv_text_engine_system_fonts(f.engine), "en-US", &list) == LNV_OK);
+
+    for (pi = 0u; pi < sizeof(pairs) / sizeof(pairs[0]); ++pi) {
+        LnvTextLayout *la, *lb;
+        LnvGlyphRun ra, rb;
+        LnvTextMetrics ma, mb;
+        LnvGlyphRasterDesc rd;
+        LnvGlyphBitmap ba, bb;
+        uint8_t *copy_a = NULL;
+        uint32_t aw = 0u, ah = 0u, apitch = 0u;
+        bool pixels_differ = false;
+
+        if (!fl_list_has_family_(list, pairs[pi].a) || !fl_list_has_family_(list, pairs[pi].b)) continue;
+        checked++;
+
+        la = fl_layout_ex_(f.engine, pairs[pi].a, 24.0f, NULL, 0u, sample);
+        lb = fl_layout_ex_(f.engine, pairs[pi].b, 24.0f, NULL, 0u, sample);
+        LNV_REQUIRE(la != NULL && lb != NULL);
+
+        memset(&ra, 0, sizeof(ra));
+        memset(&rb, 0, sizeof(rb));
+        LNV_REQUIRE(lnv_text_layout_run(la, 0u, &ra) && ra.glyph_count > 0u);
+        LNV_REQUIRE(lnv_text_layout_run(lb, 0u, &rb) && rb.glyph_count > 0u);
+
+        lnv_text_layout_metrics(la, &ma);
+        lnv_text_layout_metrics(lb, &mb);
+        printf("  KI-2121 '%s' (got '%s', id=%u, w=%.3f) vs '%s' (got '%s', id=%u, w=%.3f)\n",
+               pairs[pi].a, lnv_font_face_family(ra.face), (unsigned)lnv_font_face_id(ra.face), ma.width,
+               pairs[pi].b, lnv_font_face_family(rb.face), (unsigned)lnv_font_face_id(rb.face), mb.width);
+
+        LNV_CHECK(strcmp(lnv_font_face_family(ra.face), pairs[pi].a) == 0);
+        LNV_CHECK(strcmp(lnv_font_face_family(rb.face), pairs[pi].b) == 0);
+        LNV_CHECK(lnv_font_face_id(ra.face) != lnv_font_face_id(rb.face));
+        LNV_CHECK(ma.width != mb.width);
+
+        /* Verify FreeType rasterizes different outlines/metrics for the two instances. */
+        memset(&rd, 0, sizeof(rd));
+        rd.size = (uint32_t)sizeof(rd);
+        rd.size_px = 40.0f;
+        memset(&ba, 0, sizeof(ba));
+        memset(&bb, 0, sizeof(bb));
+        LNV_REQUIRE(lnv_text_rasterize_glyph(f.engine, ra.face, ra.glyphs[0], &rd, &ba) == LNV_OK);
+        aw = ba.width;
+        ah = ba.height;
+        apitch = ba.pitch;
+        if (aw > 0u && ah > 0u && ba.pixels != NULL) {
+            size_t nb = (size_t)apitch * (size_t)ah;
+            copy_a = (uint8_t *)malloc(nb);
+            LNV_REQUIRE(copy_a != NULL);
+            memcpy(copy_a, ba.pixels, nb);
+        }
+        LNV_REQUIRE(lnv_text_rasterize_glyph(f.engine, rb.face, rb.glyphs[0], &rd, &bb) == LNV_OK);
+        if (aw != bb.width || ah != bb.height || apitch != bb.pitch) {
+            pixels_differ = true;
+        } else if (copy_a != NULL && bb.pixels != NULL) {
+            pixels_differ = (memcmp(copy_a, bb.pixels, (size_t)apitch * (size_t)ah) != 0);
+        }
+        free(copy_a);
+        LNV_CHECK(pixels_differ);
+
+        lnv_text_layout_destroy(la);
+        lnv_text_layout_destroy(lb);
+    }
+
+    /* Explicit opsz variation override on Display must still override the instance axis. */
+    if (fl_list_has_family_(list, "Segoe UI Variable Small") &&
+        fl_list_has_family_(list, "Segoe UI Variable Display")) {
+        LnvFontVariation opsz_small;
+        LnvTextLayout *la, *lb;
+        LnvTextMetrics ma, mb;
+        opsz_small.tag = LNV_FONT_TAG('o', 'p', 's', 'z');
+        opsz_small.value = 8.0f;
+        la = fl_layout_ex_(f.engine, "Segoe UI Variable Small", 24.0f, NULL, 0u, sample);
+        lb = fl_layout_ex_(f.engine, "Segoe UI Variable Display", 24.0f, &opsz_small, 1u, sample);
+        LNV_REQUIRE(la != NULL && lb != NULL);
+        lnv_text_layout_metrics(la, &ma);
+        lnv_text_layout_metrics(lb, &mb);
+        LNV_CHECK(ma.width - mb.width > -0.1f && ma.width - mb.width < 0.1f);
+        lnv_text_layout_destroy(la);
+        lnv_text_layout_destroy(lb);
+    }
+
+    /* All 6 Sitka optical-size families keep distinct face IDs and report their own family name. */
+    {
+        static const char *const sitka[6] = {"Sitka Banner", "Sitka Display", "Sitka Heading",
+                                             "Sitka Small",  "Sitka Subheading", "Sitka Text"};
+        uint32_t ids[6] = {0u, 0u, 0u, 0u, 0u, 0u};
+        uint32_t n_sitka = 0u, si, sj;
+        for (si = 0u; si < 6u; ++si) {
+            LnvTextLayout *ls;
+            LnvGlyphRun rs;
+            if (!fl_list_has_family_(list, sitka[si])) continue;
+            ls = fl_layout_ex_(f.engine, sitka[si], 20.0f, NULL, 0u, "Ag");
+            LNV_REQUIRE(ls != NULL);
+            memset(&rs, 0, sizeof(rs));
+            LNV_REQUIRE(lnv_text_layout_run(ls, 0u, &rs) && rs.glyph_count > 0u);
+            LNV_CHECK(strcmp(lnv_font_face_family(rs.face), sitka[si]) == 0);
+            ids[n_sitka] = lnv_font_face_id(rs.face);
+            for (sj = 0u; sj < n_sitka; ++sj) {
+                LNV_CHECK(ids[n_sitka] != ids[sj]);
+            }
+            n_sitka++;
+            lnv_text_layout_destroy(ls);
+        }
+    }
+
+    lnv_font_family_list_destroy(list);
+    fl_close(&f);
+
+    /* Older-Windows fallback: when IDWriteFontFace5 is unavailable, matching and rasterization still succeed. */
+    {
+        FlEngine f_old;
+        LnvTextLayout *lo;
+        fl_open(&f_old);
+        lnv_text_plat_win_set_no_face5_for_test_(f_old.engine->plat, true);
+        lo = fl_layout_ex_(f_old.engine, "Segoe UI Variable Display", 24.0f, NULL, 0u, sample);
+        LNV_REQUIRE(lo != NULL);
+        fl_rasterize(f_old.engine, lo);
+        lnv_text_layout_destroy(lo);
+        fl_close(&f_old);
+    }
+    (void)checked;
+#endif
+}
+
 LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.app_fonts", test_font_list_app_fonts},
     {"text.font_list.names_outside", test_font_list_names_outside},
@@ -992,5 +1169,6 @@ LNV_TEST_SUITE(text_font_list) = {
     {"text.font_list.threads", test_font_list_threads},
     {"text.font_list.empty_local_name", test_font_list_empty_local_name},
     {"text.font_list.lang_extension_subtags", test_font_list_lang_extension_subtags},
+    {"text.font_list.win_variable_families", test_font_list_win_variable_families},
 };
 LNV_TEST_SUITE_COUNT(text_font_list);
