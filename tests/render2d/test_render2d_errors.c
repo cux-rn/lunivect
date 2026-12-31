@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: MIT
  */
 #include "styles_fixture.h"
+#if defined(LNV_HAS_TEXT)
+#  include "lunivect/text.h"
+#  include "lunivect/render2d_text.h"
+#  include "test_synth_font.h"
+#endif
 
 #include <float.h>
 
@@ -890,6 +895,176 @@ static void run_errors_parts(LnvGpuBackend backend)
 static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
 #endif
 
+/* ---- KI-2242: primitives scaled near or to zero ------------------------------------------------ */
+
+typedef struct ErThinCase {
+    int kind;   /* 0=rect, 1=image_rgba, 2=image_a8, 3=rrect, 4=ellipse, 5=text */
+    LnvMat3 transform;
+    LnvRender2DImage img_rgba;
+    LnvRender2DImage img_a8;
+#if defined(LNV_HAS_TEXT)
+    LnvTextLayout *text;
+#endif
+} ErThinCase;
+
+static void er_draw_thin(LnvCanvas *c, void *user)
+{
+    const ErThinCase *k = (const ErThinCase *)user;
+    LnvPaint black = lnv_paint_solid(lnv_color8(0, 0, 0, 255));
+    LnvRect r = lnv_rect(-50.0f, -50.0f, 100.0f, 100.0f);
+    lnv_canvas_push_snapping(c, false);
+    lnv_canvas_push_transform(c, &k->transform);
+    if (k->kind == 0) {
+        lnv_canvas_fill_rect(c, r, &black);
+    } else if (k->kind == 1) {
+        lnv_canvas_draw_image(c, k->img_rgba, NULL, r, lnv_color8(255, 255, 255, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    } else if (k->kind == 2) {
+        lnv_canvas_draw_image(c, k->img_a8, NULL, r, lnv_color8(0, 0, 0, 255), LNV_CANVAS_SAMPLING_LINEAR);
+    } else if (k->kind == 3) {
+        lnv_canvas_fill_rounded_rect(c, r, lnv_corner_radii(10.0f), &black);
+    } else if (k->kind == 4) {
+        lnv_canvas_fill_ellipse(c, r, &black);
+    }
+#if defined(LNV_HAS_TEXT)
+    else if (k->kind == 5 && k->text != NULL) {
+        lnv_canvas_draw_text_layout(c, k->text, lnv_vec2(-20.0f, -15.0f));
+    }
+#endif
+    lnv_canvas_pop(c);
+    lnv_canvas_pop(c);
+}
+
+static void run_errors_thin_scale(LnvGpuBackend backend)
+{
+    static const char *const k_names[6] = {"rect", "image_rgba", "image_a8", "rrect", "ellipse", "text"};
+    static const char *const x_names[7] = {"zero_x", "thin_x", "thin_xy", "rot_thin_x", "shear_thin", "shear_zero", "unit"};
+    SfFx f;
+    ErThinCase tc;
+    LnvRender2DImageDesc id;
+    uint8_t rgba_px[16u * 16u * 4u];
+    uint8_t a8_px[16u * 16u];
+    LnvMat3 xf[7];
+    int kind, xi, x, y;
+#if defined(LNV_HAS_TEXT)
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_sz = 0u;
+#endif
+    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) return;
+    memset(&tc, 0, sizeof(tc));
+    for (x = 0; x < 16 * 16; ++x) {
+        rgba_px[x * 4 + 0] = 0u;
+        rgba_px[x * 4 + 1] = 0u;
+        rgba_px[x * 4 + 2] = 0u;
+        rgba_px[x * 4 + 3] = 255u;
+        a8_px[x] = 255u;
+    }
+    memset(&id, 0, sizeof(id));
+    id.size = (uint32_t)sizeof(id);
+    id.width = 16u;
+    id.height = 16u;
+    id.format = LNV_RENDER2D_IMAGE_RGBA8;
+    id.pixels = rgba_px;
+    LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &tc.img_rgba) == LNV_OK);
+    id.format = LNV_RENDER2D_IMAGE_A8;
+    id.pixels = a8_px;
+    LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &tc.img_a8) == LNV_OK);
+
+#if defined(LNV_HAS_TEXT)
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
+        LnvTextStyle st;
+        LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
+        LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng) == LNV_OK);
+        ttf = lnv_build_synth_multiscript_ttf("ThinFont", &ttf_sz);
+        LNV_REQUIRE(ttf != NULL);
+        memset(&src, 0, sizeof(src));
+        src.data = ttf;
+        src.data_size = ttf_sz;
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+        memset(&st, 0, sizeof(st));
+        st.font.family = "ThinFont";
+        st.size = 48.0f;
+        st.color = lnv_color8(0, 0, 0, 255);
+        ld.fonts = col;
+        ld.text = "M";
+        ld.text_len = 1u;
+        ld.styles = &st;
+        ld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &tc.text) == LNV_OK);
+    }
+#endif
+
+    xf[0] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(0.0f, 1.0f));
+    xf[1] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(0.001f, 1.0f));
+    xf[2] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(0.001f, 0.001f));
+    xf[3] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_mul(lnv_mat3_rotate(0.4f), lnv_mat3_scale(0.001f, 1.0f)));
+    xf[4] = lnv_mat3_translate(80.5f, 60.5f);
+    xf[4].m[3] = 1.0f;
+    xf[4].m[4] = 0.001f;
+    xf[5] = lnv_mat3_translate(80.5f, 60.5f);
+    xf[5].m[3] = 1.0f;
+    xf[5].m[4] = 0.0f;
+    xf[6] = lnv_mat3_translate(80.5f, 60.5f);
+
+    for (kind = 0; kind < 6; ++kind) {
+#if !defined(LNV_HAS_TEXT)
+        if (kind == 5) continue;
+#endif
+        tc.kind = kind;
+        for (xi = 0; xi < 7; ++xi) {
+            int darkest = 255;
+            tc.transform = xf[xi];
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            for (y = 0; y < SF_H; ++y) {
+                for (x = 0; x < SF_W; ++x) {
+                    int v = (int)sf_at(&f, x, y)[0];
+                    if (v < darkest) darkest = v;
+                }
+            }
+            if (xi == 0 || xi == 5) {
+                /* Collapsed to zero area: must leave zero ink. */
+                if (darkest != 255) {
+                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s %s: expected blank (255), darkest pixel=%d", k_names[kind], x_names[xi], darkest);
+                }
+            } else if (xi == 1 || xi == 3 || xi == 4) {
+                /* 0.1 px wide/thick strip: coverage must stay <= ~0.15 (channel >= 216), never ~0.55..1.0. */
+                if (darkest < 216) {
+                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s %s: 0.1px strip too dark, darkest pixel=%d (cov=%.3f)",
+                                   k_names[kind], x_names[xi], darkest, (255.0 - darkest) / 255.0);
+                }
+            } else if (xi == 2) {
+                /* 0.1 x 0.1 px dot: coverage must stay <= ~0.03 (channel >= 247). */
+                if (darkest < 247) {
+                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s %s: 0.1x0.1px dot too dark, darkest pixel=%d (cov=%.3f)",
+                                   k_names[kind], x_names[xi], darkest, (255.0 - darkest) / 255.0);
+                }
+            } else {
+                /* Sanity: at 1:1 scale, shape actually renders dark pixels. */
+                if (darkest > 10) {
+                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s unit: expected dark ink, darkest=%d", k_names[kind], darkest);
+                }
+            }
+        }
+    }
+
+#if defined(LNV_HAS_TEXT)
+    lnv_text_layout_destroy(tc.text);
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    free(ttf);
+#endif
+    lnv_render2d_image_destroy(f.r2d, tc.img_a8);
+    lnv_render2d_image_destroy(f.r2d, tc.img_rgba);
+    sf_destroy(&f);
+}
+
 #define DEFINE_ERRORS_SUITE(name, backend_enum)                                                      \
     static void er_##name##_command(void) { run_errors_command(backend_enum); }                      \
     static void er_##name##_push(void) { run_errors_push(backend_enum); }                            \
@@ -899,6 +1074,7 @@ static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
     static void er_##name##_huge(void) { run_errors_huge(backend_enum); }                            \
     static void er_##name##_long(void) { run_errors_long(backend_enum); }                            \
     static void er_##name##_parts(void) { run_errors_parts(backend_enum); }                          \
+    static void er_##name##_thin_scale(void) { run_errors_thin_scale(backend_enum); }                \
     LNV_TEST_SUITE(render2d_errors_##name) = {                                                       \
         {"render2d." #name ".errors_command", er_##name##_command},                                  \
         {"render2d." #name ".errors_push", er_##name##_push},                                        \
@@ -908,6 +1084,7 @@ static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
         {"render2d." #name ".far_corners", er_##name##_huge},                                        \
         {"render2d." #name ".errors_long", er_##name##_long},                                        \
         {"render2d." #name ".errors_parts", er_##name##_parts},                                      \
+        {"render2d." #name ".errors_thin_scale", er_##name##_thin_scale},                            \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_errors_##name);
 

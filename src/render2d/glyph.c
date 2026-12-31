@@ -1065,8 +1065,17 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
                     float gy = int_y - (float)entry->top * upscale;
                     float gw = (float)entry->w * upscale;
                     float gh = (float)entry->h * upscale;
-                    lnv_r2d_canvas_emit_glyph_quad_phys_(c, gx, gy, gw, gh, u0, v0, u1, v1,
-                                                         entry->array_idx, entry->layer_idx, is_rgba, run->color);
+                    float saved_op = c->opacity;
+                    if (size_px < 0.25f) {
+                        /* q4_size was clamped up to 0.25 px; attenuate coverage by the area ratio (KI-2242). */
+                        float ratio = size_px > 0.0f ? (size_px * 4.0f) : 0.0f;
+                        c->opacity *= ratio * ratio;
+                    }
+                    if (c->opacity > 0.0f) {
+                        lnv_r2d_canvas_emit_glyph_quad_phys_(c, gx, gy, gw, gh, u0, v0, u1, v1,
+                                                             entry->array_idx, entry->layer_idx, is_rgba, run->color);
+                    }
+                    c->opacity = saved_op;
                 } else {
                     LnvRect dst_dip;
                     float dip_scale = inv_cs * upscale;

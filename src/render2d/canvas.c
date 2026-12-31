@@ -184,6 +184,22 @@ static void r2d_aa_margin(const float xform_m[4], float pad_px, float *out_mx, f
     }
 }
 
+/* Sub-pixel coverage factor min(1, pixel_w) * min(1, pixel_h) for transformed shapes scaled near or to zero
+ * (KI-2242). Uses longest side and perpendicular altitude so rotation and shear match axis-aligned scaling. */
+static float r2d_thin_scale(const float m[4], float hx, float hy)
+{
+    float vx = 2.0f * hx * sqrtf(m[0] * m[0] + m[1] * m[1]);
+    float vy = 2.0f * hy * sqrtf(m[2] * m[2] + m[3] * m[3]);
+    float area = fabsf(m[0] * m[3] - m[1] * m[2]) * 4.0f * hx * hy;
+    float long_side = vx > vy ? vx : vy;
+    float alt;
+    if (!(area > 0.0f) || !(long_side > 0.0f)) return 0.0f;
+    alt = area / long_side;
+    if (long_side > 1.0f) long_side = 1.0f;
+    if (alt > 1.0f) alt = 1.0f;
+    return long_side * alt;
+}
+
 static void r2d_premul_color(LnvColor8 col, float opacity, float out[4])
 {
     float a = ((float)col.a / 255.0f) * opacity;
@@ -1598,6 +1614,8 @@ static void r2d_draw_rrect_impl(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     float stroke_w = 0.0f;
     float align_off = 0.0f;
     float out_ext = 0.0f;
+    float thin = 1.0f;
+    float saved_opacity;
     bool snap;
 
     if (!r2d_usable(c)) return;
@@ -1695,6 +1713,8 @@ static void r2d_draw_rrect_impl(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
 
         inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
         inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+        thin = r2d_thin_scale(inst.xform_m, hx + out_ext, hy + out_ext);
+        if (thin <= 0.0f) return;
         inst.xform_t_size[0] = ctr_phys.x;
         inst.xform_t_size[1] = ctr_phys.y;
         inst.xform_t_size[2] = hx;
@@ -1718,7 +1738,13 @@ static void r2d_draw_rrect_impl(LnvCanvas *c, LnvRect rect, LnvCornerRadii radii
     inst.meta[0] = (float)LNV_R2D_KIND_RRECT;
     inst.meta[2] = (float)LNV_R2D_TEX_NONE;
 
-    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) return;
+    saved_opacity = c->opacity;
+    c->opacity *= thin;
+    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) {
+        c->opacity = saved_opacity;
+        return;
+    }
+    c->opacity = saved_opacity;
     r2d_emit_item(c, &inst);
 }
 
@@ -1753,6 +1779,7 @@ static void r2d_draw_ellipse_impl(LnvCanvas *c, LnvRect bounds, const LnvStroke 
     LnvVec2 ctr_phys;
     float cx, cy, rx, ry, mx, my;
     float stroke_w = 0.0f, align_off = 0.0f, out_ext = 0.0f;
+    float thin, saved_opacity;
 
     if (!r2d_usable(c)) return;
     if (!r2d_finite_rect(bounds)) {
@@ -1787,6 +1814,8 @@ static void r2d_draw_ellipse_impl(LnvCanvas *c, LnvRect bounds, const LnvStroke 
     memset(&inst, 0, sizeof(inst));
     inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
     inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+    thin = r2d_thin_scale(inst.xform_m, rx + out_ext, ry + out_ext);
+    if (thin <= 0.0f) return;
     inst.xform_t_size[0] = ctr_phys.x;
     inst.xform_t_size[1] = ctr_phys.y;
     inst.xform_t_size[2] = rx;
@@ -1802,7 +1831,13 @@ static void r2d_draw_ellipse_impl(LnvCanvas *c, LnvRect bounds, const LnvStroke 
     inst.meta[2] = (float)LNV_R2D_TEX_NONE;
 
     local_from_dip = lnv_mat3_translate(-cx, -cy);
-    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) return;
+    saved_opacity = c->opacity;
+    c->opacity *= thin;
+    if (!r2d_fill_paint(c, paint, &local_from_dip, 0.0f, &inst)) {
+        c->opacity = saved_opacity;
+        return;
+    }
+    c->opacity = saved_opacity;
     r2d_emit_item(c, &inst);
 }
 
@@ -2578,7 +2613,7 @@ static void r2d_emit_textured_quad(LnvCanvas *c, LnvRect dst, float u0, float v0
     LnvR2dInstance_ inst;
     LnvMat3 mp = r2d_phys_transform(c);
     bool snap = c->snapping && r2d_is_axis_aligned_positive(&c->transform);
-    float mx, my;
+    float mx, my, thin = 1.0f;
 
     if (dst.w <= 0.0f || dst.h <= 0.0f) return;
     memset(&inst, 0, sizeof(inst));
@@ -2611,6 +2646,8 @@ static void r2d_emit_textured_quad(LnvCanvas *c, LnvRect dst, float u0, float v0
         LnvVec2 ctr_phys = lnv_mat3_transform_point(mp, lnv_vec2(cx, cy));
         inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
         inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+        thin = r2d_thin_scale(inst.xform_m, hx, hy);
+        if (thin <= 0.0f) return;
         inst.xform_t_size[0] = ctr_phys.x;
         inst.xform_t_size[1] = ctr_phys.y;
         inst.xform_t_size[2] = hx;
@@ -2630,13 +2667,13 @@ static void r2d_emit_textured_quad(LnvCanvas *c, LnvRect dst, float u0, float v0
     inst.extra[1] = layer;
     if (texels == R2D_TEXELS_STORED_) {
         /* Target and source texture are both linear: convert tint to linear so shader skips double decode. */
-        float a = ((float)tint.a / 255.0f) * c->opacity;
+        float a = ((float)tint.a / 255.0f) * c->opacity * thin;
         inst.paint0[0] = lnv_srgb_to_linear((float)tint.r / 255.0f) * a;
         inst.paint0[1] = lnv_srgb_to_linear((float)tint.g / 255.0f) * a;
         inst.paint0[2] = lnv_srgb_to_linear((float)tint.b / 255.0f) * a;
         inst.paint0[3] = a;
     } else {
-        r2d_premul_color(tint, c->opacity, inst.paint0);
+        r2d_premul_color(tint, c->opacity * thin, inst.paint0);
     }
     inst.meta[0] = (float)kind;
     inst.meta[1] = (float)texels;
@@ -2947,7 +2984,7 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
 {
     LnvR2dInstance_ inst;
     LnvMat3 mp = r2d_phys_transform(c);
-    float cx, cy, hx, hy, mx, my;
+    float cx, cy, hx, hy, mx, my, thin, saved_opacity;
     LnvVec2 ctr_phys;
     uint32_t tex_src;
     if (dst_dip.w <= 0.0f || dst_dip.h <= 0.0f || c->scissor_empty) return;
@@ -2961,6 +2998,8 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
     memset(&inst, 0, sizeof(inst));
     inst.xform_m[0] = mp.m[0]; inst.xform_m[1] = mp.m[1];
     inst.xform_m[2] = mp.m[3]; inst.xform_m[3] = mp.m[4];
+    thin = r2d_thin_scale(inst.xform_m, hx, hy);
+    if (thin <= 0.0f) return;
     inst.xform_t_size[0] = ctr_phys.x;
     inst.xform_t_size[1] = ctr_phys.y;
     inst.xform_t_size[2] = hx;
@@ -2978,7 +3017,7 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
     inst.params[3] = v1;
     inst.extra[1] = (float)layer_idx;
     if (is_rgba) {
-        float a = ((float)color.a / 255.0f) * c->opacity;
+        float a = ((float)color.a / 255.0f) * c->opacity * thin;
         inst.paint0[0] = a;
         inst.paint0[1] = a;
         inst.paint0[2] = a;
@@ -2987,7 +3026,10 @@ void lnv_r2d_canvas_emit_glyph_quad_dip_(LnvCanvas *c, LnvRect dst_dip,
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_RGBA;
         inst.meta[1] = 0.0f;
     } else {
+        saved_opacity = c->opacity;
+        c->opacity *= thin;
         r2d_ink_color(c, color, inst.paint0);
+        c->opacity = saved_opacity;
         tex_src = (array_idx == 0u) ? LNV_R2D_TEX_A8_0_LIN : LNV_R2D_TEX_A8_1_LIN;
         inst.meta[0] = (float)LNV_R2D_KIND_IMAGE_A8;
         inst.meta[1] = 1.0f; /* enable text gamma/contrast enhancement in render2d.hlsl */
