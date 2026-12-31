@@ -7647,7 +7647,10 @@ static void test_queue_with_a_shorter_fade(void)
         if (cases[n].says_ns > 0) q.g.src->track.duration_ns = cases[n].says_ns;
         tq_add_(&q, 1u, 48000u, cases[n].frames, false);
         if (n >= 11) lnv_atomic_store_u32(&q.mem[1].hold_at, 1u, LNV_ORDER_RELEASE);
-        if (cases[n].left == 0u) LNV_CHECK_OK(tm_queue_(&q, 1u, TP_MS(400), LNV_AUDIO_FADE_LINEAR));
+        if (cases[n].left == 0u) {
+            LNV_CHECK_OK(tm_queue_(&q, 1u, TP_MS(400), LNV_AUDIO_FADE_LINEAR));
+            if (n < 11) tm_wait_for_next_(&q); /* one that comes late has a shorter fade: that is case 11, not a slow machine */
+        }
         LNV_CHECK_OK(lnv_media_player_play(q.g.player));
         if (cases[n].left != 0u) {
             tm_run_to_(&q, TM_A - cases[n].left);
