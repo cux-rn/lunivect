@@ -3743,6 +3743,48 @@ static void test_list_read_error(void)
     tfsw_close_(&e);
 }
 
+#if defined(_WIN32)
+/* [KI-2055] Steady-state move checks use one VOLUME_NAME_NONE query without reopening the directory;
+ * only a mismatch triggers reopen+identity verification, rejecting a mangled path and reporting real moves. */
+static void test_win32_place_fast_path(void)
+{
+    TfswEnv_ e;
+    uint32_t after_steady, after_mangle;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_clear_(&e.r[0]);
+    lnv_atomic_store_u32(&e.w->test.place_verify_calls, 0u, LNV_ORDER_RELAXED);
+
+    /* 1. Steady-state events must not trigger slow reopen verification. */
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "a", "1"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C a"));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "b", "2"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C b"));
+    after_steady = lnv_atomic_load_u32(&e.w->test.place_verify_calls, LNV_ORDER_RELAXED);
+    LNV_CHECK_EQ_INT((int)after_steady, 0);
+
+    /* 2. A mangled VOLUME_NAME_NONE answer triggers verify, confirms the root did not move, and never emits ROOT_GONE. */
+    lnv_atomic_store_u32(&e.w->test.mangle_place_once, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "c", "3"));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C c"));
+    after_mangle = lnv_atomic_load_u32(&e.w->test.place_verify_calls, LNV_ORDER_RELAXED);
+    LNV_CHECK(after_mangle >= 1u);
+    LNV_CHECK(!e.r[0].app.gone);
+
+    /* 3. An actual root rename triggers verify and still reports ROOT_GONE. */
+    {
+        char moved[TFSW_PATH_], p[TFSW_PATH_];
+        LNV_CHECK(tfsw_join_(moved, sizeof(moved), e.r[0].out, "moved") && tfsw_rename_(e.r[0].root, moved));
+        LNV_CHECK(tfsw_join_(p, sizeof(p), moved, "d") && tfsw_write_(p, "4"));
+        LNV_CHECK(tfsw_wait_for_(&e, 0, "G"));
+        LNV_CHECK_EQ_INT(e.r[0].app.gone, 1);
+        LNV_CHECK(lnv_atomic_load_u32(&e.w->test.place_verify_calls, LNV_ORDER_RELAXED) > after_mangle);
+    }
+    tfsw_close_(&e);
+}
+#endif
+
 LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.queue_merging", test_queue_merging},
     {"platform.fswatch.queue_ignore_hidden", test_queue_ignore_hidden},
@@ -3813,6 +3855,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_old_api", test_win32_old_api},
     {"platform.fswatch.win32_old_api_random_ops", test_win32_old_api_random_ops},
     {"platform.fswatch.win32_is_link_unknown", test_win32_is_link_unknown},
+    {"platform.fswatch.win32_place_fast_path", test_win32_place_fast_path},
 #endif
 };
 LNV_TEST_SUITE_COUNT(platform_fswatch);
