@@ -266,7 +266,7 @@ static void lnv_uianim_on_update_(const LnvAnimCallbackInfo *info, void *user)
     shows = info->state == LNV_ANIM_STATE_RUNNING || lnv_anim_peek_(ui->anim_driver, info->anim, &now);
     if (shows || info->state == LNV_ANIM_STATE_DELAYED) lnv_uianim_set_over_(ui, slot, false);
     if (lnv_ui_late_if_read_only_(ui, &ui->anim_late)) {
-        slot->pending_op = shows ? LNV_UIANIM_PEND_VALUE_ : LNV_UIANIM_PEND_DROP_;
+        slot->pending_op = (uint8_t)(shows ? LNV_UIANIM_PEND_VALUE_ : LNV_UIANIM_PEND_DROP_);
         if (shows) slot->pending_av = now;
         return;
     }
@@ -344,9 +344,8 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
             LnvAnimState st = lnv_anim_state(ui->anim_driver, info->anim);
             if (s2 != NULL && st != LNV_ANIM_STATE_RUNNING && st != LNV_ANIM_STATE_DELAYED &&
                 st != LNV_ANIM_STATE_PAUSED && st != LNV_ANIM_STATE_IDLE) {
-                s2->pending_op = (s2->pending_op == LNV_UIANIM_PEND_HOLD_)
-                                     ? LNV_UIANIM_PEND_HOLD_FREE_
-                                     : LNV_UIANIM_PEND_FREE_;
+                s2->pending_op = (uint8_t)(s2->pending_op == LNV_UIANIM_PEND_HOLD_ ? LNV_UIANIM_PEND_HOLD_FREE_
+                                                                                   : LNV_UIANIM_PEND_FREE_);
             }
         }
         return;

@@ -22646,7 +22646,7 @@ static void test_pro_text_area_clamps_scroll_on_arrange(void)
     LNV_REQUIRE(pro_fx_init_(&f));
     for (i = 0u; i < 20u; ++i) {
         if (i == 19u) last_start = (uint32_t)pos;
-        pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "Line %02u%s", i, i + 1u < 20u ? "\n" : "");
+        pos = lnv_test_addf(text, sizeof(text), pos, "Line %02u%s", i, i + 1u < 20u ? "\n" : "");
     }
 
     LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta));
