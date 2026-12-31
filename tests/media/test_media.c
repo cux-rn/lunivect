@@ -4429,6 +4429,87 @@ static void test_media_m4a_alac_with_btrt(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-325: an M4A with a 0.5 s gap in `stts` must convert sample timestamps to frame numbers
+ * via the sample table rather than a fixed offset, so seeking after the gap matches sequential playback. */
+static void test_media_m4a_stts_gap_seek(void)
+{
+    static const struct {
+        const char *name;
+        uint32_t    entries[4][2]; /* (count, delta) */
+        uint32_t    entry_count;
+        uint32_t    orig_stts_size;
+    } k[2] = {
+        { "chirp_aac_44100.m4a",
+          { { 5u, 1024u }, { 1u, 1024u + 22050u }, { 39u, 1024u }, { 0u, 0u } },
+          3u, 24u },
+        { "chirp_alac_44100.m4a",
+          { { 1u, 4096u }, { 1u, 4096u + 22050u }, { 8u, 4096u }, { 1u, 3140u } },
+          4u, 32u }
+    };
+    static const uint32_t targets[7] = { 2000u, 10000u, 20000u, 30000u, 36000u, 40000u, 42000u };
+    LnvContext *ctx = tmed_ctx_create_();
+    uint32_t n, i, m;
+
+    for (n = 0u; n < 2u; ++n) {
+        const int failed = lnv_test_current_failed();
+        size_t sz = 0u;
+        uint8_t *file = oa_load_fixture_(k[n].name, &sz);
+        const size_t moov = oa_find_box_(file, 0u, sz, "moov");
+        const size_t trak = oa_find_box_(file, moov + 8u, moov + oa_box_size_(file, moov), "trak");
+        const size_t mdia = oa_find_box_(file, trak + 8u, trak + oa_box_size_(file, trak), "mdia");
+        const size_t minf = oa_find_box_(file, mdia + 8u, mdia + oa_box_size_(file, mdia), "minf");
+        const size_t stbl = oa_find_box_(file, minf + 8u, minf + oa_box_size_(file, minf), "stbl");
+        const size_t stts = oa_find_box_(file, stbl + 8u, stbl + oa_box_size_(file, stbl), "stts");
+        const size_t new_stts_sz = 16u + (size_t)k[n].entry_count * 8u;
+        const size_t grow = new_stts_sz - k[n].orig_stts_size;
+        LnvMediaSource *src = NULL;
+
+        LNV_REQUIRE(oa_box_size_(file, stts) == k[n].orig_stts_size && sz + grow < 65536u);
+        memmove(file + stts + new_stts_sz, file + stts + k[n].orig_stts_size, sz - (stts + k[n].orig_stts_size));
+        qa_wr_be32_(file + stts, (uint32_t)new_stts_sz);
+        qa_wr_be32_(file + stts + 12u, k[n].entry_count);
+        for (i = 0u; i < k[n].entry_count; ++i) {
+            qa_wr_be32_(file + stts + 16u + i * 8u, k[n].entries[i][0]);
+            qa_wr_be32_(file + stts + 20u + i * 8u, k[n].entries[i][1]);
+        }
+        qa_wr_be32_(file + stbl, (uint32_t)(oa_box_size_(file, stbl) + grow));
+        qa_wr_be32_(file + minf, (uint32_t)(oa_box_size_(file, minf) + grow));
+        qa_wr_be32_(file + mdia, (uint32_t)(oa_box_size_(file, mdia) + grow));
+        qa_wr_be32_(file + trak, (uint32_t)(oa_box_size_(file, trak) + grow));
+        qa_wr_be32_(file + moov, (uint32_t)(oa_box_size_(file, moov) + grow));
+        sz += grow;
+
+        if (oa_open_m4a_(ctx, file, sz, &src)) {
+            LnvMediaAudioDecoder *dec = oa_f32_decoder_(src);
+            OaDecoded_ all = oa_decode_f32_(dec, 1u);
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            LNV_CHECK_EQ_U64(all.frames, OA_M4A_FRAMES);
+            for (i = 0u; i < LNV_ARRAY_COUNT(targets); ++i) {
+                float pcm[1000];
+                uint64_t actual = 0u;
+                uint32_t got = 0u;
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, targets[i], LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+                LNV_CHECK_EQ_U64(actual, targets[i]);
+                LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 1000u, &got), LNV_OK);
+                LNV_CHECK_EQ_INT(got, 1000u);
+                for (m = 0u; m < got && targets[i] + m < all.frames; ++m) {
+                    if (fabsf(pcm[m] - all.pcm[targets[i] + m]) > 1.0e-4f) {
+                        printf("  %s stts-gap seek to %u, frame +%u\n", k[n].name, (unsigned)targets[i], (unsigned)m);
+                        LNV_CHECK_NEAR(pcm[m], all.pcm[targets[i] + m], 1.0e-4);
+                        break;
+                    }
+                }
+            }
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+            lnv_media_source_destroy(src);
+        }
+        if (lnv_test_current_failed() != failed) printf("  in %s\n", k[n].name);
+        free(file);
+    }
+    lnv_context_destroy(ctx);
+}
+
 /* A seekable reader that counts what is read. */
 typedef struct OaCountReader_ {
     const uint8_t *data;
@@ -5538,6 +5619,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_long_blank", test_media_m4a_long_blank },
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
     { "media.decode.m4a_alac_with_btrt", test_media_m4a_alac_with_btrt },
+    { "media.decode.m4a_stts_gap_seek", test_media_m4a_stts_gap_seek },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
     { "media.decode.mp3_spliced_seek", test_media_mp3_spliced_seek },
     { "media.decode.adts_vbr_seek", test_media_adts_vbr_seek },
