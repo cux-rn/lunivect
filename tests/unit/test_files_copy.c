@@ -1021,7 +1021,7 @@ static int fc_attempts;
 static void fc_take_source(int call, const char *name)
 {
     LNV_UNUSED(call);
-    if (strcmp(name, "CopyFileExW") != 0) return;
+    if (strcmp(name, "ReadFile") != 0 || fc_attempts > 0) return;
     ++fc_attempts;
     LNV_CHECK(!files_rename(files_in(fc_folder, "a"), files_in(fc_folder, "taken")) && !files_rename(files_in(fc_folder, "other"), files_in(fc_folder, "a")));
 }
@@ -1330,6 +1330,70 @@ static void test_no_space(void)
     files_folder_end(&f);
 }
 
+#if defined(_WIN32)
+/* KI-1207: retarget the source symlink as soon as the copy has opened its target handle. */
+static const char *fc_retarget_to;
+static bool fc_retargeted;
+
+static void fc_retarget_link(int call, const char *name)
+{
+    LNV_UNUSED(call);
+    LNV_UNUSED(name);
+    if (fc_retargeted || files_faults.open <= 0) return;
+    fc_retargeted = true;
+    LNV_CHECK(files_remove(files_in(fc_folder, "link")) && files_symlink(fc_retarget_to, files_in(fc_folder, "link"), false));
+}
+
+static void test_symlink_retargeted(void)
+{
+    FilesFolder f;
+    LNV_REQUIRE(files_folder_enter(&f, "retarget"));
+    fc_folder = &f;
+    LNV_CHECK(files_put(files_in(&f, "a"), "alpha-12345") && files_put(files_in(&f, "a:Zone.Identifier"), "from-a"));
+    LNV_CHECK(files_put(files_in(&f, "b"), "BRAVO-98765") && files_put(files_in(&f, "b:Zone.Identifier"), "from-b"));
+    LNV_CHECK(files_put(files_in(&f, "c_long"), "CHARLIE-longer-content"));
+    if (!files_symlink("a", files_in(&f, "link"), false)) {
+        printf("  SKIP: no right to make symbolic links\n");
+        LNV_CHECK(files_folder_leave(&f));
+        return;
+    }
+
+    /* 1. Same-size retarget to another file: both main stream and ADS must come from `a`. */
+    files_faults_reset(0, 0u);
+    fc_retarget_to = "b";
+    fc_retargeted = false;
+    files_faults.before = fc_retarget_link;
+    LNV_CHECK_OK(fc_copy("link", "out1", LNV_FS_FOLLOW_LINKS, NULL));
+    files_faults.before = NULL;
+    LNV_CHECK(fc_retargeted && files_has(files_in(&f, "out1"), "alpha-12345") &&
+              files_has(files_in(&f, "out1:Zone.Identifier"), "from-a") && files_faults.open == 0);
+
+    /* 2. Retarget to a larger file: must still copy `a` instead of reporting LNV_ERR_BUSY. */
+    LNV_CHECK(files_remove(files_in(&f, "link")) && files_symlink("a", files_in(&f, "link"), false));
+    files_faults_reset(0, 0u);
+    fc_retarget_to = "c_long";
+    fc_retargeted = false;
+    files_faults.before = fc_retarget_link;
+    LNV_CHECK_OK(fc_copy("link", "out2", LNV_FS_FOLLOW_LINKS, NULL));
+    files_faults.before = NULL;
+    LNV_CHECK(fc_retargeted && files_has(files_in(&f, "out2"), "alpha-12345") && files_faults.open == 0);
+
+    /* 3. Retarget to the destination itself while replacing: must still copy the opened `a`. */
+    LNV_CHECK(files_put(files_in(&f, "dst"), "old-dst"));
+    LNV_CHECK(files_remove(files_in(&f, "link")) && files_symlink("a", files_in(&f, "link"), false));
+    files_faults_reset(0, 0u);
+    fc_retarget_to = "dst";
+    fc_retargeted = false;
+    files_faults.before = fc_retarget_link;
+    LNV_CHECK_OK(fc_copy("link", "dst", LNV_FS_FOLLOW_LINKS | LNV_FS_REPLACE, NULL));
+    files_faults.before = NULL;
+    LNV_CHECK(fc_retargeted && files_has(files_in(&f, "dst"), "alpha-12345") && files_faults.open == 0);
+
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_folder_leave(&f));
+}
+#endif
+
 LNV_TEST_SUITE(files_copy) = {
     {"files_copy.contents", test_contents},
     {"files_copy.properties", test_properties},
@@ -1355,6 +1419,9 @@ LNV_TEST_SUITE(files_copy) = {
     {"files_copy.others", test_others},
     {"files_copy.taken", test_taken},
     {"files_copy.swapped", test_swapped},
+#if defined(_WIN32)
+    {"files_copy.symlink_retargeted", test_symlink_retargeted},
+#endif
     {"files_copy.large", test_large},
     {"files_copy.holes", test_holes},
 #if defined(__linux__)
