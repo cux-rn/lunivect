@@ -14,12 +14,13 @@ import glob
 import json
 import os
 import plistlib
+import re
 import struct
 import subprocess
 import sys
 import time
 
-WAIT_S = 120
+WAIT_S = 360                                # one that has just started may take minutes over its first application
 
 
 def pixels(data):
@@ -85,6 +86,26 @@ def crash_of(program, since):
     return None
 
 
+def number_of(said, bundle):
+    """Of the process, which simctl writes before what the program says; None: it has not been started."""
+    found = re.search(rf"^{re.escape(bundle)}: ([0-9]+)\s*$", said, re.MULTILINE)
+    return int(found.group(1)) if found else None
+
+
+def stuck_at(said, bundle, path):
+    """Where a program is that runs and shows nothing."""
+    number = number_of(said, bundle)
+    if number is None:
+        return "the system has not started it"
+    try:                                            # a program in the simulator is one of the computer
+        subprocess.run(["sample", str(number), "1", "-mayDie", "-file", path], check=False, timeout=120, stdout=subprocess.DEVNULL)
+        with open(path, encoding="utf-8", errors="replace") as source:
+            text = source.read()
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"it runs, and where it is cannot be found out: {error}"
+    return "\n".join(text[max(text.find("Call graph:"), 0):].splitlines()[:60])
+
+
 def simctl(*args, check=True):
     return subprocess.run(["xcrun", "simctl", *args], check=check, text=True, stdout=subprocess.PIPE).stdout.strip()
 
@@ -119,9 +140,13 @@ def main(argv):
             print(source.read()[-4000:])
         crash = crash_of(program, begin)
         print(crash_text(crash) if crash is not None else "there is no crash report: it has called exit")
+    elif not good:
+        with open(said, encoding="utf-8", errors="replace") as source:
+            print(stuck_at(source.read(), bundle, os.path.splitext(args.out)[0] + ".sample.txt"))
+    took = time.time() - begin
     simctl("terminate", simulator, bundle, check=False)
     console.wait()
-    print(f"hello_test.py: {bundle}: {'fine' if good else 'WRONG'}: {why}")
+    print(f"hello_test.py: {bundle}: {'fine' if good else 'WRONG'} after {took:.0f} s: {why}")
     return 0 if good else 1
 
 

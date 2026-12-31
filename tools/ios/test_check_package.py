@@ -95,6 +95,12 @@ class Picture(unittest.TestCase):
         for bad in ("", "{}\n", "{}\n[]", '{}\n{"faultingThread": 9, "threads": []}'):
             self.assertIn("cannot be read", hello_test.crash_text(bad))
 
+    def test_the_number_of_the_process(self):
+        said = "org.lunivect.hello.c: 28421\n[error] core: org.lunivect.hello.c: 5 of them\n"
+        self.assertEqual(hello_test.number_of(said, "org.lunivect.hello.c"), 28421)
+        self.assertIsNone(hello_test.number_of(said, "org.lunivect.hello.swift"))
+        self.assertEqual(hello_test.stuck_at("", "org.lunivect.hello.c", "none"), "the system has not started it")
+
     def test_broken_files(self):
         good = picture(9, 18, lambda x, y: (0, 0, 0))
         for bad in (b"PNG", good[:-40], good[:28] + b"\x10\x00" + good[30:]):
