@@ -505,11 +505,13 @@ static bool dt_shot(const char *name)
 {
     LnvStrBuf go;
     LnvFileInfo info = lnv_file_info_default();
-    bool there = true;
+    bool named, there;
     if (!dt.hold) return true;
-    if (dt.waited_ms == 0u) dt_say("shot", name);
     lnv_strbuf_init(&go, lnv_context_allocator(dt.ctx));
-    if (lnv_strbuf_appendf(&go, "%s/go-%s", lnv_strbuf_cstr(&dt.folder), name) == LNV_OK) there = lnv_fs_stat(lnv_strbuf_cstr(&go), 0u, &info) == LNV_OK;
+    named = lnv_strbuf_appendf(&go, "%s/go-%s", lnv_strbuf_cstr(&dt.folder), name) == LNV_OK;
+    if (named && dt.waited_ms == 0u) (void)lnv_fs_remove(lnv_strbuf_cstr(&go));     /* one from the last run is not an answer */
+    if (dt.waited_ms == 0u) dt_say("shot", name);
+    there = !named || lnv_fs_stat(lnv_strbuf_cstr(&go), 0u, &info) == LNV_OK;
     lnv_strbuf_destroy(&go);
     if (there || dt.waited_ms >= DT_PATIENCE_MS) return true;
     dt.wait_ms = 200u;
