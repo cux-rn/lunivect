@@ -772,7 +772,7 @@ class CheckRepoTest(unittest.TestCase):
 
     def test_hlsl_components(self):
         head = "// SPDX-License-Identifier: MIT\n"
-        self.t.write("src/core/ok.hlsl", head + "// not [i >> 2][i & 3]\nfloat a = v[i >> 2].x + w[j][0] + w[j][ 3u ] + u[k[i]];\n/* a[i]\n [j] */\n")
+        self.t.write("src/core/ok.hlsl", head + "// not [i >> 2][i & 3]\nfloat a = v[i >> 2].x + w[j][0] + w[j][ 3u ] + u[k[i]];\n/* a[i]\n [j] */\n[[vk::a]] [[vk::b(0)]] int c;\n")
         self.assertEqual(self.t.errors(), [])
         self.t.write("src/core/bad.hlsli", head + "float a = v[i >> 2][i & 3];\nfloat b = v[0] [j];\n")
         found = self.t.errors()

@@ -229,6 +229,8 @@ typedef struct LnvPlatformBackendIface {
     /* Optional addition (RFC-0025 §8.4). The application has drawn a frame and wants `limit` of them in a second at most, 0: as many as
      * there are. NULL: the display goes as fast as it can by itself, or its speed is not ours to say. */
     void (*frame_drawn)(LnvPlatform *p, float limit);
+    /* What the user chooses is an address, and there are paths as well: file_open and the other two only get what lnv_mobile_is_uri_ says. */
+    bool file_paths;
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -429,6 +431,7 @@ struct LnvPlatform {
     void (*mc_on_window_destroy)(LnvPlatform *p, const LnvPlatformWindow *window);
     void (*mc_destroy_all)(LnvPlatform *p);
     void (*mc_pump)(LnvPlatform *p);
+    void (*mc_told)(LnvPlatform *p, int32_t cmd, const void *data, size_t size, int64_t ns);     /* Android: a button was pressed */
     /* RFC-0042 global hotkeys (hotkeys.c): the functions are there from the first lnv_platform_hotkeys_set on, so that a
      * program that never calls it does not contain them. */
     LnvHotkeys_ *hotkeys;
@@ -762,6 +765,17 @@ LnvResult lnv_apple_media_controls_set_shuffle_repeat_(LnvMediaControls *mc, boo
 LnvResult lnv_apple_media_controls_set_metadata_(LnvMediaControls *mc, const char *title, const char *artist, const char *album,
                                                  const char *track_id, int64_t duration_ns, const LnvMcPicture_ *picture);
 LnvResult lnv_apple_media_controls_set_timeline_(LnvMediaControls *mc, int64_t position_ns, int64_t duration_ns, double rate, int64_t sampled_ns);
+#endif
+#if defined(LNV_PLATFORM_HAS_ANDROID)
+/* media_controls_android.c. */
+LnvResult lnv_android_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, const char *display_name, uint32_t flags, bool enable_bg_audio);
+void lnv_android_media_controls_destroy_(LnvMediaControls *mc);
+void lnv_android_media_controls_window_lost_(LnvMediaControls *mc);
+LnvResult lnv_android_media_controls_set_state_(LnvMediaControls *mc, LnvMediaPlaybackState state, uint32_t caps);
+LnvResult lnv_android_media_controls_set_shuffle_repeat_(LnvMediaControls *mc, bool shuffle, LnvMediaRepeatMode repeat);
+LnvResult lnv_android_media_controls_set_metadata_(LnvMediaControls *mc, const char *title, const char *artist, const char *album,
+                                                   const char *track_id, int64_t duration_ns, const LnvMcPicture_ *picture);
+LnvResult lnv_android_media_controls_set_timeline_(LnvMediaControls *mc, int64_t position_ns, int64_t duration_ns, double rate, int64_t sampled_ns);
 #endif
 #if defined(_WIN32)
 LnvResult lnv_win32_media_controls_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlatformWindow *w,

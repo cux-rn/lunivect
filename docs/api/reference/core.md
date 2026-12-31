@@ -198,6 +198,30 @@ LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakF
 Calls `fn` for every block live when the report starts and still live when reached (newest first;
  blocks allocated during the report are skipped). @thread any-thread @ownership Borrows `t` and `user`. @return number of blocks reported.
 
+## `lunivect/core/android.h`
+
+Lunivect Core - where Java is, on Android (RFC-0025 §8.5.2).
+SPDX-License-Identifier: MIT
+
+#### `lnv_android_set_java`
+
+```c
+LNV_API LnvResult lnv_android_set_java(void *java_vm, void *context);
+```
+
+Tell Lunivect where Java is. A program that starts with lnv_android_main does not need this: its platform does it.
+
+One that uses only Lunivect::Audio, for example from a native library of its own Activity, calls it once before it opens an output. Then the
+sound asks the system for the audio focus and stops for a call and when the headphones are pulled out. Without it the sound plays all the
+same, over whatever else is playing. The class org.lunivect.audio.LnvAudioFocus has to be in the program; the AAR brings it along.
+
+`java_vm` is the `JavaVM *`, `context` a `jobject` that is any `android.content.Context`, of which the application's is kept. Calling it again
+changes nothing.
+@thread any-thread
+@ownership Borrows both during the call.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO if Java does not answer, or LNV_ERR_UNSUPPORTED on other systems.
+@stability experimental
+
 ## `lunivect/core/atomic.h`
 
 Lunivect Core - atomic operations.
@@ -2607,8 +2631,8 @@ Reason for an inbound system media control command (RFC-0031 §2.1). @stability 
 
 ```c
 #define LNV_MEDIA_REASON_USER         0u /* media key, headset button, OS overlay */
-#define LNV_MEDIA_REASON_INTERRUPTION 1u /* Android: the audio focus is lost. iOS: see LNV_EVENT_AUDIO_INTERRUPTION */
-#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* Android: headphones are pulled out. iOS: see LNV_EVENT_AUDIO_ROUTE_CHANGED */
+#define LNV_MEDIA_REASON_INTERRUPTION 1u /* not used by any system: see LNV_EVENT_AUDIO_INTERRUPTION */
+#define LNV_MEDIA_REASON_OUTPUT_LOST  2u /* not used by any system: see LNV_EVENT_AUDIO_ROUTE_CHANGED */
 ```
 
 #### `LnvMediaControlEventData`

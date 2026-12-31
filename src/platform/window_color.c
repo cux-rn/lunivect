@@ -7,6 +7,7 @@
  */
 #include "platform_internal.h"
 
+#include "window_color_android.h"
 #include "window_color_apple.h"
 #if defined(_WIN32) && defined(LNV_PLATFORM_HAS_SDL3)
 #  include "window_color_win32.h"
@@ -50,6 +51,17 @@ static LnvWindowDisplayColor lnv_color_ask_(LnvPlatform *p, LnvPlatformWindow *w
         if (p->be->caps_ex != NULL) p->be->caps_ex(p, &cx);
         if (cx.window_display_color && lnv_apple_screen_(&w->surface, &screen)) lnv_apple_display_color_(&screen, &c);
     }
+#elif defined(__ANDROID__)
+    else if (!all) {
+        c = w->display_color;       /* the system tells when it changes: there is no need for Java in every frame */
+    } else {
+        LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+        LnvAndroidScreen_ screen;
+        if (p->be->caps_ex != NULL) p->be->caps_ex(p, &cx);
+        if (cx.window_display_color && w->surface.kind == LNV_NATIVE_SURFACE_ANDROID && lnv_android_screen_(p, &screen)) {
+            lnv_android_display_color_(&screen, &c);
+        }
+    }
 #else
     LNV_UNUSED(all);
 #endif
@@ -64,6 +76,17 @@ static LnvWindowDisplayColor lnv_color_ask_(LnvPlatform *p, LnvPlatformWindow *w
     if (c.max_headroom > 1.0e4f) c.max_headroom = 1.0e4f;
     w->display_color_ns = lnv_time_now_ns();
     return c;
+}
+
+void lnv_android_display_color_(const LnvAndroidScreen_ *screen, LnvWindowDisplayColor *out)
+{
+    /* Its white is 1 in an extended linear buffer, too, and how bright that is it does not say either. */
+    *out = lnv_window_display_color_init();
+    if (screen->bright && !(screen->max_headroom > 0.0f && screen->max_headroom <= 1.0f)) out->kind = LNV_DISPLAY_COLOR_HDR;
+    else if (screen->wide) out->kind = LNV_DISPLAY_COLOR_WIDE;
+    if (out->kind != LNV_DISPLAY_COLOR_HDR) return;
+    out->headroom = screen->headroom;
+    out->max_headroom = screen->max_headroom > screen->headroom ? screen->max_headroom : screen->headroom;
 }
 
 void lnv_apple_display_color_(const LnvAppleScreen_ *screen, LnvWindowDisplayColor *out)

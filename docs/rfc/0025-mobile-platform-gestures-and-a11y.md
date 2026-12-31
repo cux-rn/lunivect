@@ -563,6 +563,7 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
 4. **`RFC-0026` §2.3 会话代数规则同样适用**：
    - `LNV_EVENT_TEXT_REPLACE` 完全纳入 `RFC-0026` §2.3 的 `text_input_epoch`、`text_input_started_ns`、失焦提交截止点以及 `A → B → A` 过期事件静默丢弃契约；关闭或切换输入会话后滞留的旧 `LNV_EVENT_TEXT_REPLACE` 必须静默丢弃且不得关闭新会话。
+   - **Android 的三处补充（2026-12-31）**：退格键删多少由系统自己的规则定（`TextKeyListener`，和系统的文本框一样），`GameTextInput` 只删一个码点，会把国旗、家庭删成半个；输入法只移动光标、不改字时 `GameTextInput` 不说，由 `LnvSystem` 看着选区补报；没有镜像的会话里删掉几个字就发几次 `LNV_KEY_BACKSPACE`（`KI-2115`）。
    - 输入法和 UI 不在同一个线程的平台（Android）上，镜像交到输入法手里之前，它报来的改动仍以旧镜像为准。后端要知道每次改动依据的是哪一份镜像。依据上一份、而且还是同一个控件的（会话没有关过，`revision` 正好多一），后端在它留着的上一份上算出这次编辑，带着上一份的 `revision` 交给控件，要不要由控件定（第 3 条的例外）；其余一律丢弃（KI-2259、KI-2273）。
 5. **密码字段红线（对齐 `RFC-0023` §4.3）**：
    - 当控件为密码输入态（`LNV_TEXT_INPUT_PASSWORD` / `LNV_SEM_FLAG_IS_PASSWORD`）时，`mirror_utf8` **严格按 Unicode 码点 1:1 映射为占位字符 `'*'`**（1 个 Unicode 码点严格对应 1 个 `'*'` 字节，上限 4 KiB），保证光标/选区偏移映射直接无歧义且退格正常；**密码明文绝不离开控件**（绝不传入 `mirror_utf8`、OS IME 词库/缓存、剪贴板或无障碍快照）。
@@ -783,7 +784,7 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
   - **iOS 上写的是我们自己的临时文件**，关闭时才在 `NSFileCoordinator` 里换掉用户的文件：在同一个盘上的 `NSItemReplacementDirectory` 里放好完整的新文件，再 `replaceItemAtURL:`，所以旧文件要么原样，要么整个换成新的。换不成时（没有权限、网盘或别的程序提供的文件夹不支持，错误各不相同），除了空间不够，都先留一份旧的再原地写，写失败就写回去；两条路都不成时报后一条的原因。整段放在后台任务里，切到后台也能写完。有一次写失败就不动旧文件。
   - **还在云上的文件**：别的线程上打开会等它下载；在界面线程上只启动下载，返回 `LNV_ERR_BUSY`，应用过一会儿再试。别的程序正占着文件时，界面线程最多等 1 秒，也是 `LNV_ERR_BUSY`。
   - iOS 同时只能有一个文件对话框，第二个返回 `LNV_ERR_BUSY`。`SAVE` 时系统要求先有文件，所以用户选好以后那里已经有一个空文件；`default_location` 只用最后一段当名字，没有扩展名就用第一个过滤器的。
-  - Android 的 `content:` 还没有做，返回 `LNV_ERR_UNSUPPORTED`（文件对话框也没有）。
+  - **Android（2026-12-31，`T7-AND-01`）**：文件属于别的程序，打开时由它给，可能先从网上取。所以在界面线程上最多等 1 秒（写已经在那里的文件最多 9 秒），没好就返回 `LNV_ERR_BUSY`，在后台接着取，同一个调用再来一次就拿到；别的线程直接等。写用 `"wt"`，不用 `"w"`（那样长的换成短的会留下旧的尾巴）。给的不是文件而是管道时，先拷进一个已经删掉的临时文件，所以可以跳着读。写是直接写进去的，写到一半失败，旧文件就没有了：系统没有给别的办法。令牌就是那个 URI，同时向系统要长期权限，要不到返回 `LNV_ERR_ACCESS_DENIED`。同时只能有一个文件对话框，第二个返回 `LNV_ERR_BUSY`；`FOLDER` 返回 `LNV_ERR_UNSUPPORTED`。
 
 ---
 
@@ -1013,7 +1014,13 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
   4. **到后台**：`Info.plist` 没有 `UIBackgroundModes: audio` 时当场停设备，回前台自动接着放；有就不停，能不能出声由系统按类别定（`AMBIENT` 不能）。
   5. **`lnv_app_set_timer`（新的公共接口）**：后台没有帧，照看播放器、换下一首要有人叫。每个 App 一个，间隔 1 毫秒到一年，错过的不补。桌面上窗口最小化时一样有用。
   6. **会话的类别由应用定**，没有定过时 `LnvMediaControlsDesc.enable_bg_audio` 当作 `PLAYBACK`。
-  7. Android 还没有：`lnv_platform_set_audio_session` 返回 `LNV_ERR_NOT_IMPLEMENTED`，不发这两个事件（音频焦点和 `ACTION_AUDIO_BECOMING_NOISY`，归 `T7-AND-01`）。
+  7. **Android 照上面六条做（2026-12-31，`T7-AND-01`）**，规则是同一份 C（`audio_session.c`），下面只写不同的：
+     - 第一次放声音时请求 `AUDIOFOCUS_GAIN`，没有东西放 3 秒以后停设备；焦点留到最后一个输出关掉。
+     - **三种失去分开**：短暂失去（来电、闹钟、导航）停在原处，系统还回来时接着放；**永久失去**（别的播放器开始放）停下，不再自己接着放，用户再按播放时重新请求；**可以压低**的由系统压（API 26 起），我们不停也不再压一遍，应用不会听说。
+     - 拔耳机（`ACTION_AUDIO_BECOMING_NOISY`）停下，不自动继续。
+     - 到后台：清单里没有 `mediaPlayback` 类型的服务时停设备，回前台接着放；有就不停。
+     - `AMBIENT` 不请求焦点，别人放声音也不停它。`RECORD` 和 `PLAYBACK` 一样请求焦点，录音本身还没有（`Audio` 没有录音）。
+     - **Java 从 Core 拿**：`lunivect/core/android.h` 的 `lnv_android_set_java(vm, activity)`。用 Platform 的程序不用管，建平台时自动说；只用 Audio 的程序自己说一次，没说就照放，只是不请求焦点。`Audio` 因此不依赖 `Platform`。
 
 #### 8.5.3 系统字体缩放（扩展 `RFC-0026` `LnvSystemPrefs`）
 
@@ -1043,7 +1050,9 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
 - **锁定方向**：`Info.plist` 不允许的方向返回 `LNV_ERR_UNSUPPORTED`（交给 UIKit 会崩）。iOS 16 起用 `requestGeometryUpdate`，15 用旧办法。`LANDSCAPE` 是两个横向里的一个，已经横着就不翻。
 - **触觉**：iPhone 有，iPad 返回 `LNV_ERR_UNSUPPORTED`，`caps_ex.haptics` 说的就是这个。
 - **`open_url`**：打不开（没有邮件程序）时系统过后才说，只写一条日志。
-- Android 一列里剪贴板的 HTML 和图片、文件对话框、`open_url` 等还没有的，见 `docs/status/feature-matrix.md`。
+- **Android 一列**也照这张表做完了（2026-12-31，`T7-AND-01`），由 `org.lunivect.platform.LnvSystem` 做；没有这个类的程序，这些函数返回 `LNV_ERR_UNSUPPORTED`。写图片到剪贴板要清单里有 `LnvClipProvider`（AAR 带着）。
+- **`window_raise`**：两边都是 `LNV_ERR_UNSUPPORTED`：程序不能自己到前面来，到了前面窗口就占满屏幕。
+- **`set_keep_awake`**：两边都只有 `DISPLAY`；`SYSTEM` 返回 `LNV_ERR_UNSUPPORTED`。
 
 下表穷举 `include/lunivect/platform.h`（含 `RFC-0026` 已定案桌面集成函数）在 Android 与 iOS 上的确定性行为（`正常` = 按契约工作；`空操作 LNV_OK` = 无副作用返回 `LNV_OK`；`UNSUPPORTED` = 返回 `LNV_ERR_UNSUPPORTED`）：
 
@@ -1062,7 +1071,10 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
 | `window_minimize` | 正常（`moveTaskToBack(true)`，`LNV_OK`） | `UNSUPPORTED` | iOS HIG 禁止应用主动退后台 |
 | `window_maximize` / `window_restore` / `window_is_maximized` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | 移动端主窗口已处于正常显示态，`restore` 空操作返回 `LNV_OK` 保障桌面代码兼容 |
 | `window_set_fullscreen` | 正常（沉浸式隐藏/显示系统栏，`LNV_OK`） | 正常（隐藏/显示状态栏与 Home 指示条，`LNV_OK`） | 通过 `WindowInsetsControllerCompat` / `UIViewController` 控制 |
-| `window_set_background` | `UNSUPPORTED` | 正常 | 窗口还没画、转屏时看见的底色；iOS 上状态栏的字也跟着它选深浅 |
+| `window_set_background` | 正常 | 正常 | 窗口还没画、转屏时看见的底色；状态栏的字也跟着它选深浅 |
+| `window_raise` | `UNSUPPORTED` | `UNSUPPORTED` | 见上 |
+| `set_keep_awake`（`DISPLAY` / `SYSTEM`） | 正常 / `UNSUPPORTED` | 正常 / `UNSUPPORTED` | 见上 |
+| `set_audio_session` | 正常 | 正常 | §8.5.2 |
 | `window_set_icon` / `set_always_on_top` / `set_parent` / `set_modal` / `set_hit_test` / `set_a11y_get_object` | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | 桌面多窗/自绘标题栏/Win32 UIA 专用 |
 | `window_set_cursor` | 空操作 `LNV_OK`（外接鼠标时可选映射 `PointerIcon`） | 空操作 `LNV_OK` | `LnvPlatformCaps::cursors = false` |
 | `window_set_text_input` / `window_set_text_input_ex` | 正常（`GameTextInput`） | 正常（`UITextInput`） | 见 §5 镜像同步协议 |
@@ -1070,7 +1082,7 @@ iOS 一列已经照这张表做完（2026-12-30，`T7-IOS-01` 第 4、5 批）�
 | `clipboard_set_data` / `get_data`（`text/html`） | 正常（`ClipData.newHtmlText`） | 正常（`public.html`） | HTML 片段互通 |
 | `clipboard_set_data` / `get_data`（`image/*`）及 `set/get_image_rgba8` | 正常（读：经 `ContentResolver` 直接打开 `content://` 图片 URI，零应用配置；写：由 AAR 内置 `${applicationId}` 前缀 `ContentProvider` 经 manifest merger 自动合并提供，仅未用 AAR 且未声明该 provider 时返回 `UNSUPPORTED`） | 正常（`public.png` / `image/bmp` 桥接） | Android 1.0 完整支持图片剪贴板读写 |
 | `clipboard_has_format` / `list_formats` / `clear` | 正常（覆盖上述受支持类型；未支持自定义二进制 MIME 写返回 `UNSUPPORTED`） | 正常 | — |
-| `show_file_dialog`（`OPEN` / `SAVE`） | 正常（SAF，带 `OPAQUE_URI` 标志） | 正常（`UIDocumentPickerViewController`，带 `OPAQUE_URI` 标志） | 配合 `lnv_platform_file_*` 读写（§7）；Android 还没有 |
+| `show_file_dialog`（`OPEN` / `SAVE`） | 正常（SAF，带 `OPAQUE_URI` 标志） | 正常（`UIDocumentPickerViewController`，带 `OPAQUE_URI` 标志） | 配合 `lnv_platform_file_*` 读写（§7） |
 | `show_file_dialog`（`FOLDER`） | **`UNSUPPORTED`（1.0）** | **`UNSUPPORTED`（1.0）** | 1.0 不支持移动端目录选择器 |
 | `display_count` / `display_info` / `display_info_ex` | 正常 | 正常 | `usable_bounds` 扣除安全区，`refresh_rate` 上报 60/90/120 Hz |
 | `system_theme` / `system_prefs` / `preferred_locales` / `default_text_direction` | 正常 | 正常 | `system_prefs` 含 `font_scale` 与 `reduced_motion` / `high_contrast` / `reduced_transparency` |

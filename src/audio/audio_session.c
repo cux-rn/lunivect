@@ -1,6 +1,6 @@
 /*
  * Lunivect Audio - the sound of a phone belongs to the system: it takes it away for a call, for an alarm and in the background, and gives
- * it back (RFC-0025 section 8.5.2). Only engines that `sleeps` have any of this: iOS, and tests.
+ * it back (RFC-0025 section 8.5.2). Only engines that `sleeps` have any of this: iOS, Android, and tests.
  * SPDX-License-Identifier: MIT
  *
  * The system tells it to whatever thread it likes. That one only changes a word (LnvAudioEngine.session); what is to be done about it the
@@ -27,7 +27,11 @@ static void as_change_(LnvAtomicU32 *word, uint32_t set, uint32_t clear, uint32_
 
 static bool as_differs_(uint32_t a, uint32_t b, uint32_t count) { return (((a ^ b) >> count) & AS_ONES_) != 0u; }
 
-void lnv_audio_session_taken_(LnvAtomicU32 *word) { as_change_(word, LNV_AUDIO_SESSION_TAKEN_, LNV_AUDIO_SESSION_GO_ON_, LNV_AUDIO_SESSION_TAKINGS_); }
+void lnv_audio_session_taken_(LnvAtomicU32 *word, bool for_good)
+{
+    as_change_(word, LNV_AUDIO_SESSION_TAKEN_ | (for_good ? LNV_AUDIO_SESSION_FOR_GOOD_ : 0u),
+               LNV_AUDIO_SESSION_GO_ON_ | LNV_AUDIO_SESSION_FOR_GOOD_, LNV_AUDIO_SESSION_TAKINGS_);
+}
 
 void lnv_audio_session_given_(LnvAtomicU32 *word, bool go_on)
 {
@@ -159,7 +163,11 @@ bool lnv_audio_session_follow_(LnvAudioOutput *o)
         o->session_seen = now;
         if (as_differs_(now, was, LNV_AUDIO_SESSION_BREAKS_)) o->broken = true;
         if (taken || unplugged || o->broken || as_differs_(now, was, LNV_AUDIO_SESSION_STOPS_)) as_sleep_(o);
-        if (taken) as_pause_all_(o, true);
+        if (taken) {
+            const bool for_good = (now & LNV_AUDIO_SESSION_FOR_GOOD_) != 0u;
+            if (for_good) (void)as_go_on_(o, false);           /* also what was to go on after a call */
+            as_pause_all_(o, !for_good);
+        }
         if (unplugged) {                           /* out of the loudspeaker, in a train: nobody wants that */
             (void)as_go_on_(o, false);
             as_pause_all_(o, false);

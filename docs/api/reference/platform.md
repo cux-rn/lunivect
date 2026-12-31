@@ -558,7 +558,7 @@ typedef uint32_t LnvMediaControlsFlags;
 Behavior flags for LnvMediaControlsDesc (RFC-0031 §2.1). @stability experimental
 
 ```c
-#define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* Android: auto request focus on PLAYING, emit PAUSE on loss */
+#define LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS (1u << 0) /* without effect: sound on Android and iOS does this by itself (RFC-0025 §8.5.2) */
 ```
 
 #### `LnvMediaControlsDesc`
@@ -569,7 +569,7 @@ typedef struct LnvMediaControlsDesc {
     const char *app_id;           /* reverse-DNS or desktop bus suffix (required, <= 128 B; unused for display identity on Win32 SMTC) */
     const char *display_name;     /* UTF-8 identity shown by OS (nullable, <= 128 B; unused for display identity on Win32 SMTC) */
     uint32_t flags;               /* LnvMediaControlsFlags */
-    bool enable_bg_audio;         /* Android: a foreground service. iOS: the PLAYBACK session, unless the application has chosen one */
+    bool enable_bg_audio;         /* Android: plays on in the background, with org.lunivect.platform.LnvMediaPlaybackService in the manifest. iOS: the PLAYBACK session, unless the application has chosen one */
 } LnvMediaControlsDesc;
 ```
 
@@ -1956,9 +1956,10 @@ LNV_API LnvResult lnv_platform_window_display_color(LnvPlatform *platform, LnvPl
 What the display that shows most of `window` can do now (RFC-0055). The first call also starts
 LNV_EVENT_WINDOW_DISPLAY_COLOR_CHANGED for this window: whenever a value has changed because the window is on another display or
 the settings of the display are different. Ask again before each frame that depends on it. On Windows there is no message for the
-brightness of ordinary windows on an HDR display; the function remembers the answer and looks no more than once a second. macOS and
-iOS move the headroom by themselves, in many small steps, with the light in the room and after it was asked for: there every call has
-the newest value, and the event comes when it is another one by more than 5 percent. (No event for what a call finds out by itself.)
+brightness of ordinary windows on an HDR display; the function remembers the answer and looks no more than once a second. macOS, iOS
+and Android move the headroom by themselves, in many small steps, with the light in the room and after it was asked for: there the
+event comes when it is another one by more than 5 percent, and on macOS and iOS every call has the newest value. (No event for what a
+call finds out by itself.) Android says HDR from version 15 on; before that, and with GLES3, there is only the wide gamut.
 @param out_color `size` must be set (lnv_window_display_color_init); the rest is written, as far as `size` goes.
 @thread owner thread
 @ownership Borrows `platform` and `window`; writes caller-owned `*out_color`.
@@ -2550,19 +2551,23 @@ typedef uint32_t LnvSeekOrigin;
 LNV_API LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file);
 ```
 
-Open what LNV_EVENT_FILE_DIALOG has given, on every system: a path on the desktop, a URI on iOS. Also what
+Open what LNV_EVENT_FILE_DIALOG has given, on every system: a path on the desktop, a URI on iOS and Android. Also what
 lnv_platform_file_persist_uri has made of it. To save over a file, use LNV_PLATFORM_FILE_WRITE | LNV_PLATFORM_FILE_TRUNCATE; without
 TRUNCATE the rest of a longer file stays.
 
 iOS: only what the user has chosen can be opened. What is written becomes the file when it is closed, all at once, so a save that
 fails leaves the old file as it was. A file that is still in the cloud is fetched first: on another thread this waits for it;
 on the thread of the platform it begins, and LNV_ERR_BUSY says to try again.
+
+Android: a content: URI is opened by the program that has the file, which may fetch it from the network. The thread of the platform
+waits for that at most a second (for writing 9 s if the file is there); then LNV_ERR_BUSY says to try again, and the same call gets it as soon as
+it is there. Another thread waits for it. What is written is in the file at once, so a save that fails leaves it half written.
 @thread any-thread; one file is for one thread at a time
 @ownership Borrows `platform` and `uri_utf8`. The caller closes `*out_file` with lnv_platform_file_close, best before
            lnv_platform_destroy, and at the latest before lnv_context_destroy.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED (also for a folder), LNV_ERR_BUSY,
-        LNV_ERR_LIMIT_EXCEEDED (`uri_utf8` is longer than LNV_PLATFORM_MAX_URI_BYTES), LNV_ERR_UNSUPPORTED (Android: a content: URI),
-        LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
+        LNV_ERR_LIMIT_EXCEEDED (`uri_utf8` is longer than LNV_PLATFORM_MAX_URI_BYTES), LNV_ERR_UNSUPPORTED (Android: the program
+        has no org.lunivect.platform.LnvSystem), LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
 #### `lnv_platform_file_display_name`
@@ -3458,8 +3463,9 @@ LNV_EVENT_OPEN_FILES (RFC-0032 §2.2).
 @thread owner thread
 @ownership Borrows `platform`, `window`, and nullable `activation_token`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_NOT_IMPLEMENTED
-        (Linux with non-empty activation_token until xdg_activation_v1/DESKTOP_STARTUP_ID;
-        Android), LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+        (Linux with non-empty activation_token until xdg_activation_v1/DESKTOP_STARTUP_ID), LNV_ERR_UNSUPPORTED (also
+        Android and iOS: a program cannot come to the front by itself, and its window fills the screen when it is there), or
+        LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `LnvKeepAwake`
@@ -3486,9 +3492,8 @@ Request or release an OS idle/display keep-awake assertion for this platform ins
 Automatically released on lnv_platform_destroy.
 @thread owner thread
 @ownership Borrows `platform`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED (Android),
-        LNV_ERR_UNSUPPORTED (e.g., LNV_KEEP_AWAKE_SYSTEM on Linux without login1 inhibitor or iOS;
-        host backend), LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (e.g., LNV_KEEP_AWAKE_SYSTEM on Linux without login1 inhibitor, on
+        Android and iOS; host backend), LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 #### `LnvAudioSessionCategory`
@@ -3512,12 +3517,15 @@ LNV_API LnvResult lnv_platform_set_audio_session(LnvPlatform *platform, LnvAudio
 ```
 
 Say what the sound of the program is, once, before the first sound. iOS: without it the sound is silent with the phone, and silences
-others. The sound also goes on in the background if it is PLAYBACK or RECORD and Info.plist has `audio` in UIBackgroundModes. Desktops
-have nothing like it: LNV_OK, and nothing happens. The device rests when nothing has been heard for 3 s, but others whose music was
-silenced go on only when the last LnvAudioOutput is closed.
+others. The sound also goes on in the background if it is PLAYBACK or RECORD and Info.plist has `audio` in UIBackgroundModes. Android:
+without it it is PLAYBACK; the sound goes on in the background if the manifest has a service of the type `mediaPlayback`; AMBIENT does not
+ask for the audio focus, and is stopped by nobody. Desktops have nothing like it: LNV_OK, and nothing happens. The device rests when
+nothing has been heard for 3 s, but others whose music was silenced go on only when the last LnvAudioOutput is closed, or on Android when
+their user says so.
 @thread owner thread
 @ownership Borrows `platform`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO (the system refuses), LNV_ERR_NOT_IMPLEMENTED (Android), or LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO (the system refuses), LNV_ERR_UNSUPPORTED (Android: the program has no
+        org.lunivect.platform.LnvSystem), or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/platform_android.h`

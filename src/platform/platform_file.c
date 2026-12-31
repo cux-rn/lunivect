@@ -8,6 +8,7 @@
 #endif
 
 #include "../core/os_path.h"
+#include "mobile_system.h"
 #include "platform_internal.h"
 
 #include <string.h>
@@ -236,10 +237,16 @@ static LnvResult lnv_file_check_(LnvPlatform *p, const char *uri, uint32_t flags
         ((flags & LNV_PLATFORM_FILE_TRUNCATE) != 0u && (flags & LNV_PLATFORM_FILE_WRITE) == 0u)) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "%s: flags 0x%x: READ or WRITE, and TRUNCATE only with WRITE", fn, (unsigned)flags);
     }
-#if defined(__ANDROID__)
-    if (strncmp(uri, "content:", 8u) == 0) return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "%s: a content: URI", fn);
-#endif
+    if (strncmp(uri, "content:", 8u) == 0 && p->be->file_open == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "%s: a content: URI, with the %s backend", fn, p->be->name);
+    }
     return LNV_OK;
+}
+
+/* Where the system has paths as well as addresses, the backend gets the addresses. */
+static bool lnv_file_is_path_(const LnvPlatform *p, const char *uri)
+{
+    return p->be->file_open == NULL || (p->be->file_paths && !lnv_mobile_is_uri_(uri));
 }
 
 LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8, uint32_t open_flags, LnvPlatformFile **out_file)
@@ -263,7 +270,7 @@ LnvResult lnv_platform_file_open_uri(LnvPlatform *platform, const char *uri_utf8
     f->count = count;
     f->flags = open_flags;
     f->touched = (open_flags & LNV_PLATFORM_FILE_TRUNCATE) != 0u;
-    if (platform->be->file_open != NULL) {
+    if (!lnv_file_is_path_(platform, uri_utf8)) {
         r = platform->be->file_open(platform, uri_utf8, open_flags, &f->part);
     } else {
         r = lnv_file_open_path_(uri_utf8, open_flags, &f->part);
@@ -286,7 +293,7 @@ LnvResult lnv_platform_file_display_name(LnvPlatform *platform, const char *uri_
     LNV_VERIFY_ARG(platform != NULL && uri_utf8 != NULL && out_name != NULL);
     r = lnv_file_check_(platform, uri_utf8, LNV_PLATFORM_FILE_READ, fn);
     if (r != LNV_OK) return r;
-    if (platform->be->file_name != NULL) return platform->be->file_name(platform, uri_utf8, out_name);
+    if (!lnv_file_is_path_(platform, uri_utf8)) return platform->be->file_name(platform, uri_utf8, out_name);
     name = lnv_file_path_name(lnv_str_from_cstr(uri_utf8));
     if (name.len == 0u) return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: a path without a name", fn);
     r = lnv_strbuf_append(out_name, name);
@@ -302,7 +309,7 @@ LnvResult lnv_platform_file_persist_uri(LnvPlatform *platform, const char *uri_u
     LNV_VERIFY_ARG(platform != NULL && uri_utf8 != NULL && out_token != NULL);
     r = lnv_file_check_(platform, uri_utf8, open_flags, fn);
     if (r != LNV_OK) return r;
-    if (platform->be->file_token != NULL) return platform->be->file_token(platform, uri_utf8, open_flags, out_token);
+    if (!lnv_file_is_path_(platform, uri_utf8)) return platform->be->file_token(platform, uri_utf8, open_flags, out_token);
     lnv_strbuf_init(&full, platform->allocator);
     lnv_strbuf_init(&plain, platform->allocator);
     path = lnv_str_from_cstr(uri_utf8);

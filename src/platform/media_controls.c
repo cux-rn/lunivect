@@ -18,6 +18,9 @@
 
 #if defined(__APPLE__) && (defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_PLATFORM_HAS_IOS))
 #  define LNV_MC_APPLE_ 1
+#  define LNV_MC_ONE_(what) lnv_apple_media_controls_##what          /* the systems with one session for the whole program */
+#elif defined(LNV_PLATFORM_HAS_ANDROID)
+#  define LNV_MC_ONE_(what) lnv_android_media_controls_##what
 #endif
 
 /* Not the host backend, whose program has its own. */
@@ -25,6 +28,8 @@ static bool lnv_mc_has_system_(const LnvPlatform *p)
 {
 #if defined(LNV_PLATFORM_HAS_IOS)
     return p->kind == LNV_PLATFORM_BACKEND_IOS;
+#elif defined(LNV_PLATFORM_HAS_ANDROID)
+    return p->kind == LNV_PLATFORM_BACKEND_ANDROID;
 #else
     return p->kind == LNV_PLATFORM_BACKEND_SDL3;
 #endif
@@ -249,6 +254,9 @@ static LnvResult lnv_mc_be_create_(LnvPlatform *p, LnvMediaControls *mc, LnvPlat
 #elif defined(LNV_MC_APPLE_)
         LNV_UNUSED(w); LNV_UNUSED(app_id); LNV_UNUSED(display_name); LNV_UNUSED(flags);
         return lnv_apple_media_controls_create_(p, mc, enable_bg_audio);
+#elif defined(LNV_PLATFORM_HAS_ANDROID)
+        LNV_UNUSED(w); LNV_UNUSED(app_id);
+        return lnv_android_media_controls_create_(p, mc, display_name, flags, enable_bg_audio);
 #else
         LNV_UNUSED(mc); LNV_UNUSED(w); LNV_UNUSED(app_id); LNV_UNUSED(display_name);
         LNV_UNUSED(flags); LNV_UNUSED(enable_bg_audio);
@@ -269,8 +277,8 @@ static void lnv_mc_be_window_lost_(LnvPlatform *p, LnvMediaControls *mc)
     lnv_win32_media_controls_window_lost_(p, mc);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
     lnv_linux_media_controls_window_lost_(p, mc);
-#elif defined(LNV_MC_APPLE_)
-    lnv_apple_media_controls_window_lost_(mc);
+#elif defined(LNV_MC_ONE_)
+    LNV_MC_ONE_(window_lost_)(mc);
 #else
     LNV_UNUSED(mc);
 #endif
@@ -283,8 +291,8 @@ static void lnv_mc_be_destroy_(LnvPlatform *p, LnvMediaControls *mc)
     lnv_win32_media_controls_destroy_(p, mc);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
     lnv_linux_media_controls_destroy_(p, mc);
-#elif defined(LNV_MC_APPLE_)
-    lnv_apple_media_controls_destroy_(mc);
+#elif defined(LNV_MC_ONE_)
+    LNV_MC_ONE_(destroy_)(mc);
 #else
     LNV_UNUSED(mc);
 #endif
@@ -488,8 +496,8 @@ LnvResult lnv_media_controls_set_state(LnvMediaControls *mc,
         r = lnv_win32_media_controls_set_state_(mc->platform, mc, state, caps);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_linux_media_controls_set_state_(mc->platform, mc, state, caps);
-#elif defined(LNV_MC_APPLE_)
-        r = lnv_apple_media_controls_set_state_(mc, state, caps);
+#elif defined(LNV_MC_ONE_)
+        r = LNV_MC_ONE_(set_state_)(mc, state, caps);
 #else
         r = LNV_ERR_UNSUPPORTED;
 #endif
@@ -537,8 +545,8 @@ LnvResult lnv_media_controls_set_shuffle_repeat(LnvMediaControls *mc,
         r = lnv_win32_media_controls_set_shuffle_repeat_(mc->platform, mc, shuffle, repeat);
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_linux_media_controls_set_shuffle_repeat_(mc->platform, mc, shuffle, repeat);
-#elif defined(LNV_MC_APPLE_)
-        r = lnv_apple_media_controls_set_shuffle_repeat_(mc, shuffle, repeat);
+#elif defined(LNV_MC_ONE_)
+        r = LNV_MC_ONE_(set_shuffle_repeat_)(mc, shuffle, repeat);
 #else
         r = LNV_ERR_UNSUPPORTED;
 #endif
@@ -655,7 +663,7 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
                                                    m.track_id, eff_meta_dur_ns,
                                                    m.artwork_encoded, m.artwork_encoded_len,
                                                    m.artwork_rgba, m.artwork_width, m.artwork_height);
-#elif defined(LNV_MC_APPLE_)
+#elif defined(LNV_MC_ONE_)
         {
             LnvMcPicture_ picture;
             picture.encoded = m.artwork_encoded;
@@ -663,7 +671,7 @@ LnvResult lnv_media_controls_set_metadata(LnvMediaControls *mc,
             picture.rgba = m.artwork_rgba;
             picture.width = m.artwork_width;
             picture.height = m.artwork_height;
-            r = lnv_apple_media_controls_set_metadata_(mc, m.title, m.artist, m.album, m.track_id, eff_meta_dur_ns, &picture);
+            r = LNV_MC_ONE_(set_metadata_)(mc, m.title, m.artist, m.album, m.track_id, eff_meta_dur_ns, &picture);
         }
 #else
         r = LNV_ERR_UNSUPPORTED;
@@ -759,9 +767,9 @@ LnvResult lnv_media_controls_set_timeline(LnvMediaControls *mc,
 #elif defined(__linux__) && !defined(__ANDROID__) && defined(LNV_PLATFORM_HAS_SDL3)
         r = lnv_linux_media_controls_set_timeline_(mc->platform, mc, t.position_ns, eff_dur_ns,
                                                    t.playback_rate, t.sampled_mono_ns, mc->state, jumped);
-#elif defined(LNV_MC_APPLE_)
+#elif defined(LNV_MC_ONE_)
         LNV_UNUSED(jumped);
-        r = lnv_apple_media_controls_set_timeline_(mc, t.position_ns, eff_dur_ns, t.playback_rate, t.sampled_mono_ns);
+        r = LNV_MC_ONE_(set_timeline_)(mc, t.position_ns, eff_dur_ns, t.playback_rate, t.sampled_mono_ns);
 #else
         LNV_UNUSED(jumped);
         r = LNV_ERR_UNSUPPORTED;

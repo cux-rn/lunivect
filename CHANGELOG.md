@@ -29,6 +29,18 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Layers with filters are much cheaper where there are several of them (`T6-REF-02`): what does not need each other is drawn side by side in one render pass. A page of 24 cards with a shadow takes 6 render passes instead of 121. The new `LnvRender2DStats::render_passes` counts them; `layers` and `filter_passes` count the steps, as before.
 - **Changed**: when the graphics card has no memory for the texture that a layer, a clip or a filter needs, only what needs it is missing. `lnv_render2d_end` returns `LNV_OK`, `LnvRender2DStats::dropped_commands` counts what is missing, and the log says it once. Before, nothing of the whole canvas was drawn. The textures of a frame are used again by the next one without waiting for the graphics card, so a window that is always moving needs half as much memory for them.
 - Fixed: with OpenGL ES on some phones (Adreno 750) colours in sRGB targets jumped by one step from pixel to pixel, because dithering, which is on by default in OpenGL, was never switched off (KI-2277).
+- Android (`T7-AND-01`):
+  - A window has the colours of its display (`lnv_window_color_auto`, RFC-0055): Display P3 with Vulkan and GLES3, light above white with Vulkan from
+    Android 15 on.
+  - Fixed: in a text of more than 3 KB what a soft keyboard wrote could get lost up to the end of a burst, if two of its edits came in one frame just
+    when it was given another part of the text (KI-2291).
+  - Sound stops where it is for a call or an alarm and goes on afterwards, stops for good when another player begins, and stops when the headphones are pulled out. The program does nothing for it. `lnv_platform_set_audio_session` works. A program with Audio and without Platform calls the new `lnv_android_set_java` once (`lunivect/core/android.h`).
+  - `lunivect/media_controls.h`: title, cover, position and buttons on the lock screen, in the notifications and on headphones; with `LnvMediaPlaybackService` in the manifest the sound goes on in the background.
+  - The file browser of the system, files of other programs (`content:`), also ones that come from the network first, and `LNV_EVENT_OPEN_FILES` for what other programs open with this one.
+  - Clipboard with text, HTML and pictures; `lnv_platform_open_url`, `lnv_platform_set_keep_awake`, full screen, the colour behind the first frame.
+  - Fixed: the backspace of a keyboard deleted half a flag or family, and nothing at all in `SpinBox` and `DateTimePicker` (KI-2115); the caret did not follow a finger on the space bar.
+  - Fixed: everything that was typed, passwords too, was in the log of the system (KI-2287). An application that compiles the Java of the AGDK itself: see the entry.
+- `LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS` has no effect, `LNV_MEDIA_REASON_INTERRUPTION` and `LNV_MEDIA_REASON_OUTPUT_LOST` are not sent by any system: sound does this by itself, and the program hears of it as `LNV_EVENT_AUDIO_INTERRUPTION` and `LNV_EVENT_AUDIO_ROUTE_CHANGED`.
 - Fixed: with Vulkan on Android phones a film decoded by the hardware was black (KI-2172). The pictures of the decoder have a layout only the driver knows; the GPU now copies them into two ordinary textures. A device that cannot do that gets them by way of the CPU, with `LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW`. On Android films also no longer show the lines that the decoder adds at the bottom, and films with ten bits have the right colours.
 - `LnvGpuVulkanAhbPlaneImport` has `crop_x`, `crop_y`, `width` and `height`.
 - `LnvRender2DStats` has `layer_textures` and `layer_bytes` (the temporary textures behind layers and filters, and their memory) and `end_ns` (the CPU time of `lnv_render2d_end`).

@@ -182,14 +182,13 @@ bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past
         const bool same_control = t->open && t->mirrored && cfg->mirror_utf8 != NULL && cfg->revision == t->revision + 1u;
         if (!same_control) {
             lnv_mobile_past_forget_(past);
-        } else if (!past->late) {
+        } else if (past->seq == 0u) {
             past->text = *t;
             past->seq = seq;
-        } else {                                   /* it is still busy with that one; it comes to `t` next, or to what follows */
+        } else {                                   /* it has not written about anything newer than that one, and may still be busy with it */
             past->given = *t;
             past->given_seq = seq;
         }
-        past->late = false;
     }
     return lnv_mobile_text_take_(t, cfg);
 }
@@ -207,9 +206,7 @@ LnvMobileText_ *lnv_mobile_text_about_(LnvMobileText_ *t, uint64_t seq, LnvMobil
         memset(&past->given, 0, sizeof(past->given));
         past->given_seq = 0u;
     }
-    if (about != past->seq) return NULL;
-    past->late = true;
-    return &past->text;
+    return about == past->seq ? &past->text : NULL;
 }
 
 /* ==== Edits ================================================================================== */
@@ -313,6 +310,50 @@ bool lnv_mobile_text_becomes_(LnvPlatform *p, uint32_t window_id, LnvMobileText_
 {
     mt_order_(&sel_start, &sel_end);
     return mt_edit_(p, window_id, t, ns, 0u, t->len, utf8, len, sel_start, sel_end, comp_start, comp_end);
+}
+
+/* Part of the character before it: accents, what chooses its look, the colour of a skin, the letters of a flag's name. */
+static bool mt_joins_(uint32_t c)
+{
+    return (c >= 0x0300u && c <= 0x036Fu) || (c >= 0x1AB0u && c <= 0x1AFFu) || (c >= 0x1DC0u && c <= 0x1DFFu) || c == 0x200Du ||
+           (c >= 0x20D0u && c <= 0x20FFu) || (c >= 0xFE00u && c <= 0xFE0Fu) || (c >= 0xFE20u && c <= 0xFE2Fu) ||
+           (c >= 0x1F3FBu && c <= 0x1F3FFu) || (c >= 0xE0020u && c <= 0xE007Fu);
+}
+
+static uint32_t mt_seen_(const char *utf8, size_t len)
+{
+    uint32_t n = 0u, before = 0u, letters = 0u;                /* `letters`: of the two that make a flag */
+    size_t i = 0u;
+    while (i < len) {
+        const size_t step = mt_step_(utf8 + i, len - i);
+        uint32_t c = (unsigned char)utf8[i];
+        size_t k;
+        if (step > 1u) c &= 0x7Fu >> step;
+        for (k = 1u; k < step; ++k) c = c << 6 | ((unsigned char)utf8[i + k] & 0x3Fu);
+        letters = c >= 0x1F1E6u && c <= 0x1F1FFu ? letters + 1u : 0u;
+        if (n == 0u || !(mt_joins_(c) || before == 0x200Du || (letters != 0u && letters % 2u == 0u))) n += 1u;
+        before = c;
+        i += step;
+    }
+    return n;
+}
+
+uint32_t lnv_mobile_text_gone_(const LnvMobileText_ *t, const char *utf8, size_t len)
+{
+    const char *added = "";
+    size_t added_len = 0u;
+    uint32_t start = 0u, end = 0u;
+    if (t->mirrored || !t->known) return 0u;
+    lnv_mobile_text_diff_(t->text, t->len, utf8, len, &start, &end, &added, &added_len);
+    if (added_len != 0u) return 0u;
+    if (t->composed && t->comp_start >= 0) {                   /* that has never been final */
+        const uint32_t from = (uint32_t)t->comp_start, to = (uint32_t)t->comp_end;
+        if (start >= from && end <= to) return 0u;
+        if (start < from && end > to) return mt_seen_(t->text + start, from - start) + mt_seen_(t->text + to, end - to);
+        if (start >= from && start < to) start = to;
+        else if (end > from && end <= to) end = from;
+    }
+    return mt_seen_(t->text + start, end - start);
 }
 
 static size_t mt_length_(const char *utf8, size_t len)

@@ -115,6 +115,10 @@ ALLOWED_INTERNAL_INCLUDES = {
     # Accepted RFC-0056 §2.2, §6: the UI draws a drawing through the functions that the drawing brings along, so that a program without
     # one is not linked with the code that plays it, and tells the canvas what `currentColor` is in an Image.
     ("ui", "src/render2d/drawing_ops.h"),
+    # Accepted RFC-0025 §8.5.2, §9: the classes of Lunivect in Java are found and called in one way. Both depend on Core already; the
+    # header has the functions that enter Java, leave it and find a class, and nothing on a system without it.
+    ("platform", "src/core/android_java.h"),
+    ("audio", "src/core/android_java.h"),
     # Accepted RFC-0025 §3.1.2: lnv_ios_main gives the backend that has UIKit three functions, because Platform does not know App.
     ("app", "src/platform/ios_internal.h"),
     # Accepted RFC-0026 §8.0: a snapshot reads the tree and what is registered, and changes nothing. Inspect depends on UI already;
@@ -964,7 +968,7 @@ _DECISION_ENTRY_DATE_RE = re.compile(r"^\s*-\s+(\d{4}-\d{2}-\d{2})\s*·")
 _DECISION_FIRST_LINE_RE = re.compile(r"^(?:-\s+)?\d{4}-\d{2}-\d{2}\s*·\s*[^·：:]+\s*[·：:]\s*\S")
 
 
-_HLSL_VARIABLE_COMPONENT = re.compile(r"\]\s*\[(?!\s*\d+u?\s*\])")
+_HLSL_VARIABLE_COMPONENT = re.compile(r"\]\s*\[(?!\s*\d+u?\s*\]|\[)")  # "]] [[" is between two attributes
 
 
 def check_hlsl_components(rel_str, text, errors):

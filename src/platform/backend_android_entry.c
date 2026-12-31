@@ -92,6 +92,7 @@ static const LnvAndroidAgdkOps k_lnv_and_agdk_ops_ = {
 
 const LnvAndroidAgdkOps *lnv_android_entry_default_agdk_ops(void)
 {
+    GameActivityPointerAxes_enableAxis(AMOTION_EVENT_AXIS_PRESSURE);      /* only x and y are, else */
     return &k_lnv_and_agdk_ops_;
 }
 
@@ -101,7 +102,7 @@ __attribute__((visibility("default")))
 void GameActivity_onCreate(GameActivity *activity, void *savedState, size_t savedStateSize)
 {
     (void)lnv_platform_android_entry_start(activity, savedState, savedStateSize,
-                                           &k_lnv_and_agdk_ops_, lnv_android_main);
+                                           lnv_android_entry_default_agdk_ops(), lnv_android_main);
 }
 LNV_EXTERN_C_END
 #endif

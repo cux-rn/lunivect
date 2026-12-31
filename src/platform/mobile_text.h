@@ -53,12 +53,12 @@ void lnv_mobile_text_hide_(LnvMobileText_ *t);
 
 /* Android: the keyboard has a copy of the text and edits it in another thread. `seq` numbers what it was given, from 1 on. What it writes
  * before it takes the next text is about the one before, and a control that has only gone to another part of its text still has a place for
- * that: it gets it with the revision of that part (KI-2273). */
+ * that: it gets it with the revision of that part (KI-2273). The control answers each of these with the text as it is then, and several may
+ * come in one frame: the one that the keyboard writes about stays until it has written about a newer one (KI-2291). */
 typedef struct LnvMobilePast_ {
-    LnvMobileText_ text;
-    LnvMobileText_ given;              /* while it was late: the last one that it was given since, and may have taken by now */
+    LnvMobileText_ text;               /* the last one that it has written about, or the first one that it was given */
+    LnvMobileText_ given;              /* the last one that it was given since, before `t`, and may have taken by now */
     uint64_t seq, given_seq;           /* 0: there is none that counts */
-    bool late;                         /* the keyboard has written about it since `t` was there: it had not heard of `t` */
 } LnvMobilePast_;
 
 /* lnv_mobile_text_take_, for one that has `seq` until now. */
@@ -87,6 +87,10 @@ bool lnv_mobile_text_unmark_(LnvPlatform *p, uint32_t window_id, LnvMobileText_ 
  * mirror nobody hears of a deletion: the caller sends the key. */
 bool lnv_mobile_text_replace_(LnvPlatform *p, uint32_t window_id, LnvMobileText_ *t, int64_t ns, int32_t from, int32_t to, const char *utf8,
                               size_t len);
+/* Before lnv_mobile_text_becomes_ with the same text: how many characters go that a control without a mirror has as final, and nothing comes
+ * for them. It gets that many backspaces from the caller, for it hears of a deletion in no other way (KI-2115). What a person sees as one
+ * character counts once, as with a deletion of the keyboard. */
+uint32_t lnv_mobile_text_gone_(const LnvMobileText_ *t, const char *utf8, size_t len);
 /* deleteBackward: what goes, in UTF-16 units; false: nothing here is before the caret. The keyboard of iOS counts one unit back, selects that
  * and then deletes: of a flag it has selected half. So an end of the selection that is within a character is moved to the end of that
  * character, and without a selection the one before the caret goes. What the user sees as one character goes at once - a family, a flag, a

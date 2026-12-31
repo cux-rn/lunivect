@@ -2255,6 +2255,7 @@
         "lunivect/config.h",
         "lunivect/core.h",
         "lunivect/core/alloc.h",
+        "lunivect/core/android.h",
         "lunivect/core/atomic.h",
         "lunivect/core/base.h",
         "lunivect/core/color_ops.h",
@@ -2322,6 +2323,12 @@
           "header": "lunivect/core/alloc.h",
           "signature": "LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakFn fn, void *user);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_android_set_java",
+          "header": "lunivect/core/android.h",
+          "signature": "LNV_API LnvResult lnv_android_set_java(void *java_vm, void *context);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_version",

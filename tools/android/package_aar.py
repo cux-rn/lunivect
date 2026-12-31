@@ -4,7 +4,7 @@
 Produces a deterministic Prefab v2 `.aar` archive containing:
   - AndroidManifest.xml (package org.lunivect.sdk, no <activity> declaration)
   - R.txt
-  - classes.jar (compiled GameActivity, GameTextInput*, and LnvBackHelper; bytecode <= Java 11)
+  - classes.jar (compiled GameActivity, GameTextInput*, and org.lunivect.*; bytecode <= Java 11)
   - jni/arm64-v8a/liblunivect.so, jni/x86_64/liblunivect.so
   - prefab/prefab.json,
     prefab/modules/lunivect/{module.json, include/lunivect/**,
@@ -22,6 +22,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -66,7 +67,13 @@ def _zip_info(name: str, is_exec: bool = False) -> zipfile.ZipInfo:
 def _android_manifest(package: str) -> bytes:
     xml = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
-        f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}" />\n'
+        f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}">\n'
+        "    <application>\n"
+        "        <!-- Pictures that the program copies: the clipboard only holds their address. -->\n"
+        '        <provider android:name="org.lunivect.platform.LnvClipProvider" android:authorities="${applicationId}.lunivect.clip"\n'
+        '            android:exported="false" android:grantUriPermissions="true" />\n'
+        "    </application>\n"
+        "</manifest>\n"
     )
     return xml.encode("utf-8")
 
@@ -84,11 +91,10 @@ def default_java_sources(repo_root: pathlib.Path) -> list[pathlib.Path]:
         repo_root
         / "third_party/agdk/game-text-input/src/main/java/com/google/androidgamesdk/gametextinput"
     )
-    back_helper = repo_root / "src/platform/android/java/org/lunivect/platform/LnvBackHelper.java"
     sources = [game_activity]
     if gti_dir.is_dir():
         sources.extend(sorted(gti_dir.glob("*.java")))
-    sources.append(back_helper)
+    sources.extend(sorted((repo_root / "src/platform/android/java").rglob("*.java")))
     for src in sources:
         if not src.is_file():
             raise FileNotFoundError(f"missing Android Java source: {src}")
@@ -193,6 +199,50 @@ def check_class_bytes(raw: bytes, label: str, max_major: int = MAX_JAVA_CLASS_MA
         )
 
 
+def quiet_java(text: str) -> str:
+    """`text` without its Log.d and Log.v. InputConnection of the AGDK writes what is typed with every one of them, a password too, and
+    in release builds as well (KI-2287). Lines stay where they are; agdk_java.gradle does the same for the programs in this repository."""
+    out: list[str] = []
+    at = 0
+    for m in re.finditer(r"\bLog\.[dv]\(", text):
+        if m.start() < at:
+            continue
+        i, depth, inside = m.end(), 1, ""
+        while depth > 0:
+            c = text[i]
+            i += 1
+            if inside:
+                if c == "\\":
+                    i += 1
+                elif c == inside:
+                    inside = ""
+            elif c in "\"'":
+                inside = c
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+        out.append(text[at : m.start()])  # the ";" stays: it can be all that an if has
+        out.append("\n" * text.count("\n", m.start(), i))
+        at = i
+    out.append(text[at:])
+    return "".join(out)
+
+
+def quiet_sources(sources: list[pathlib.Path], into: pathlib.Path) -> list[pathlib.Path]:
+    """Those of the AGDK as copies in `into`, without their debug messages; the others as they are."""
+    out: list[pathlib.Path] = []
+    for n, s in enumerate(sources):
+        if "com/google/androidgamesdk/" not in s.as_posix():
+            out.append(s)
+            continue
+        to = into / f"{n:03d}" / s.name
+        to.parent.mkdir(parents=True)
+        to.write_bytes(quiet_java(s.read_text(encoding="utf-8")).encode("utf-8"))
+        out.append(to)
+    return out
+
+
 def compile_classes_jar(
     *,
     sources: list[pathlib.Path],
@@ -233,7 +283,7 @@ def compile_classes_jar(
             os.pathsep.join(cp_jars),
             "-d",
             str(classes_dir),
-            *[str(s) for s in sources],
+            *[str(s) for s in quiet_sources(sources, tmp / "agdk")],
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:

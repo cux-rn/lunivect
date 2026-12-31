@@ -3796,6 +3796,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     false,
 #endif
     NULL,   /* frame_drawn */
+    false,  /* file_paths */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

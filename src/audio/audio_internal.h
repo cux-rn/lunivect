@@ -710,9 +710,10 @@ struct LnvAudioBackendVtbl_ {
 #define LNV_AUDIO_SESSION_STOPS_   13u    /* the device has stopped by itself, or for the background */
 #define LNV_AUDIO_SESSION_UNPLUGS_ 18u    /* headphones are gone */
 #define LNV_AUDIO_SESSION_BREAKS_  23u    /* the audio service of the system has died, and all devices with it */
+#define LNV_AUDIO_SESSION_FOR_GOOD_ 0x10000000u    /* with TAKEN_: it is not given back */
 
 /* Any thread. */
-void lnv_audio_session_taken_(LnvAtomicU32 *word);
+void lnv_audio_session_taken_(LnvAtomicU32 *word, bool for_good);
 void lnv_audio_session_given_(LnvAtomicU32 *word, bool go_on);
 void lnv_audio_session_away_(LnvAtomicU32 *word, bool away);
 void lnv_audio_session_stopped_(LnvAtomicU32 *word);

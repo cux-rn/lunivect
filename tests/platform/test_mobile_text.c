@@ -350,6 +350,47 @@ static void test_plain(void)
     mt_close(&m);
 }
 
+/* What a keyboard takes away that a control without a mirror has as final (KI-2115). */
+static void test_plain_deleted(void)
+{
+    static const struct { const char *before, *after; uint32_t gone; } k_all[] = {
+        {"123", "12", 1u}, {"123", "", 3u}, {"1234", "14", 2u}, {"12", "123", 0u}, {"12", "12", 0u}, {"12", "3", 0u}, {"", "", 0u},
+        {NI "a", "a", 1u}, {"a\xCC\x81", "", 1u}, {"xa\xCC\x81", "xa", 1u},                                    /* an accent: with its letter, and alone */
+        {"\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", "", 1u},                                                        /* a thumb with a colour */
+        {"\xF0\x9F\x87\xA8\xF0\x9F\x87\xB3\xF0\x9F\x87\xAF\xF0\x9F\x87\xB5", "", 2u},                      /* two flags */
+        {"\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7", "", 1u},             /* a family */
+        {"1\xEF\xB8\x8F\xE2\x83\xA3" "2", "2", 1u}};
+    LnvTextInputConfig cfg = lnv_text_input_config_default();
+    size_t i;
+    Mt m;
+    LNV_REQUIRE(mt_open(&m));
+    cfg.enabled = true;
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_all); ++i) {
+        const char *b = k_all[i].before, *a = k_all[i].after;
+        lnv_mobile_text_close_(&m.t);
+        (void)lnv_mobile_text_take_(&m.t, &cfg);
+        m.t.open = true;
+        if (b[0] != '\0') LNV_CHECK(MT_INSERT(b));
+        if (lnv_mobile_text_gone_(&m.t, a, strlen(a)) != k_all[i].gone) {
+            lnv_test_failf(__FILE__, __LINE__, "%u: %u characters gone", (unsigned)i, (unsigned)lnv_mobile_text_gone_(&m.t, a, strlen(a)));
+        }
+    }
+    /* What was only composed has never been there: "12", then "ab" composed behind it. */
+    lnv_mobile_text_close_(&m.t);
+    (void)lnv_mobile_text_take_(&m.t, &cfg);
+    m.t.open = true;
+    LNV_CHECK(MT_INSERT("12") && MT_MARK("ab", 2, 2));
+    LNV_CHECK(lnv_mobile_text_gone_(&m.t, "12a", 3u) == 0u && lnv_mobile_text_gone_(&m.t, "12", 2u) == 0u);
+    LNV_CHECK(lnv_mobile_text_gone_(&m.t, "1", 1u) == 1u && lnv_mobile_text_gone_(&m.t, "", 0u) == 2u && lnv_mobile_text_gone_(&m.t, "1ab", 3u) == 1u);
+    /* One with a mirror hears of it as TEXT_REPLACE. */
+    lnv_mobile_text_close_(&m.t);
+    cfg.mirror_utf8 = "123";
+    cfg.mirror_len = 3u;
+    (void)lnv_mobile_text_take_(&m.t, &cfg);
+    LNV_CHECK(lnv_mobile_text_gone_(&m.t, "12", 2u) == 0u);
+    mt_close(&m);
+}
+
 /* The control's mirror of a password has one '*' for a character, so the positions count characters. */
 static void test_password(void)
 {
@@ -551,10 +592,10 @@ static void test_late(void)
     MT_TEXT(late_write(&l, 44u, "56789axyzB!"), "10:10-10 !");
     MT_TEXT(late_write(&l, 41u, "0123456789axyz?"), "");          /* it cannot be so late: it has written about the new one */
 
-    /* Without something late, the one before is the one before. */
+    /* Two at once: it may still write about the one that it has written about last, or have taken the one before. */
     LNV_CHECK(late_say(&l, 11u, "one"));                          /* 45 */
     LNV_CHECK(late_say(&l, 12u, "two"));                          /* 46 */
-    MT_TEXT(late_write(&l, 44u, "56789axyzB!?"), "");
+    MT_TEXT(late_write(&l, 44u, "56789axyzB!?"), "10:11-11 ?");
     MT_TEXT(late_write(&l, 45u, "one1"), "11:3-3 1");
     MT_TEXT(late_write(&l, 0u, "never given"), "");
 
@@ -577,6 +618,34 @@ static void test_late(void)
 }
 
 /* The keyboard takes the second text while the third is already there. */
+/* KI-2291: a control gives the text again for each late edit, and two of those may come in one frame. */
+static void test_late_many(void)
+{
+    static const LnvMobilePast_ none = {0};
+    static Late l;
+    char wrote[32] = "part A", want[32], text[64];
+    uint32_t i, j;
+    if (!mt_open(&l.m)) { mt_close(&l.m); return; }
+    l.past = none;
+    l.seq = 0u;
+    LNV_CHECK(late_say(&l, 5u, "part A"));                        /* 1 */
+    MT_TEXT(late_write(&l, 1u, "part A"), "");
+    LNV_CHECK(late_say(&l, 6u, "part B"));                        /* 2 */
+    for (i = 0u; i < 10u; ++i) {
+        wrote[6u + i] = (char)('0' + (char)i);
+        wrote[7u + i] = '\0';
+        (void)snprintf(want, sizeof(want), "5:%u-%u %u", (unsigned)(6u + i), (unsigned)(6u + i), (unsigned)i);
+        MT_TEXT(late_write(&l, 1u, wrote), want);
+        for (j = 0u; j < i % 4u; ++j) {
+            (void)snprintf(text, sizeof(text), "part B %u %u", (unsigned)i, (unsigned)j);
+            LNV_CHECK(late_say(&l, l.m.t.revision + 1u, text));
+        }
+    }
+    MT_TEXT(late_write(&l, l.seq, "part B 9 0!"), "19:10-10 !");
+    LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
+    mt_close(&l.m);
+}
+
 static void test_late_twice(void)
 {
     static Late l;
@@ -762,12 +831,14 @@ LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.composed", test_composed},
     {"mobile.text.any_edits", test_any_edits},
     {"mobile.text.plain", test_plain},
+    {"mobile.text.plain_deleted", test_plain_deleted},
     {"mobile.text.password", test_password},
     {"mobile.text.password_hidden", test_password_hidden},
     {"mobile.text.news", test_news},
     {"mobile.text.session", test_session},
     {"mobile.text.full", test_full},
     {"mobile.text.late", test_late},
+    {"mobile.text.late_many", test_late_many},
     {"mobile.text.late_twice", test_late_twice},
     {"mobile.text.back", test_back},
     {"mobile.text.back_selected", test_back_selected},

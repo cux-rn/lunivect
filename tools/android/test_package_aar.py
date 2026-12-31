@@ -21,7 +21,12 @@ REQUIRED_CLASSES = (
     "com/google/androidgamesdk/gametextinput/Listener.class",
     "com/google/androidgamesdk/gametextinput/Settings.class",
     "com/google/androidgamesdk/gametextinput/State.class",
+    "org/lunivect/audio/LnvAudioFocus.class",
     "org/lunivect/platform/LnvBackHelper.class",
+    "org/lunivect/platform/LnvClipProvider.class",
+    "org/lunivect/platform/LnvMediaPlaybackService.class",
+    "org/lunivect/platform/LnvMediaSession.class",
+    "org/lunivect/platform/LnvSystem.class",
 )
 
 
@@ -194,9 +199,30 @@ class PackageAarTest(unittest.TestCase):
             "Listener.java",
             "Settings.java",
             "State.java",
+            "LnvAudioFocus.java",
             "LnvBackHelper.java",
+            "LnvClipProvider.java",
+            "LnvMediaPlaybackService.java",
+            "LnvMediaSession.java",
+            "LnvSystem.java",
         ):
             self.assertIn(expected, names)
+
+    def test_nothing_typed_is_logged(self) -> None:
+        """KI-2287: InputConnection logs the whole text with every edit."""
+        text = 'a(); Log.d(TAG,\n  f("x)\\"", \')\') + s); if (b) Log.v(T, s); Log.w(T, "kept"); myLog.d(1); c();\n'
+        self.assertEqual(pkg.quiet_java(text), 'a(); \n; if (b) ; Log.w(T, "kept"); my; c();\n'.replace("my;", "myLog.d(1);"))
+        with tempfile.TemporaryDirectory() as td:
+            before = pkg.default_java_sources(pkg.REPO_ROOT)
+            after = pkg.quiet_sources(before, pathlib.Path(td) / "agdk")
+            self.assertEqual([p.name for p in before], [p.name for p in after])
+            logged = 0
+            for was, now in zip(before, after):
+                a, b = was.read_text(encoding="utf-8"), now.read_text(encoding="utf-8")
+                self.assertEqual(a.count("\n"), b.count("\n"), was.name)
+                self.assertNotRegex(b, r"\bLog\.[dv]\(", was.name)
+                logged += a.count("Log.d(")
+            self.assertGreater(logged, 20)
 
 
 if __name__ == "__main__":
