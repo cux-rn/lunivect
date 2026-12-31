@@ -4551,6 +4551,86 @@ static void test_media_mp3_seek_reads_little(void)
     free(one);
 }
 
+/* KI-314: a spliced MP3 loses bit-reservoir frames right after each cut during sequential decode;
+ * the seek table must count decoded samples so seeking lands on the exact same audio. */
+static void test_media_mp3_spliced_seek(void)
+{
+    size_t one_size = 0u;
+    uint8_t *one = oa_load_fixture_("chirp_mp3_44100.mp3", &one_size);
+    /* Frames 1..3 at [182, 652) leave a small true bit reservoir after real decode, whereas
+     * frame 14 at offset 2219 requires >256 bytes of prior reservoir. */
+    const size_t low_off = 182u, low_len = 652u - 182u;
+    const size_t f14_off = 2219u;
+    const size_t tail_len = one_size > f14_off ? one_size - f14_off : 0u;
+    const uint32_t splices = 10u;
+    size_t total_sz;
+    uint8_t *file;
+    size_t pos = 0u;
+    uint32_t i;
+    LnvContext *ctx = tmed_ctx_create_();
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioTrackInfo ti;
+    LnvMediaAudioDecoder *dec;
+    OaDecoded_ all;
+
+    LNV_REQUIRE(one != NULL && tail_len > 1000u);
+    total_sz = (size_t)splices * (low_len + tail_len);
+    file = (uint8_t *)malloc(total_sz);
+    LNV_REQUIRE(file != NULL);
+    /* Splice directly at MP3 frame boundaries (no zero padding): dr_mp3's header-only scan
+     * inflates h->reserv because pcm==NULL skips Huffman consumption, whereas real decoding
+     * underflows the reservoir after every splice and drops frames. */
+    for (i = 0u; i < splices; ++i) {
+        memcpy(file + pos, one + low_off, low_len);
+        pos += low_len;
+        memcpy(file + pos, one + f14_off, tail_len);
+        pos += tail_len;
+    }
+    total_sz = pos;
+
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, file, total_sz, NULL, &src) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+    dec = oa_f32_decoder_(src);
+    all = oa_decode_f32_(dec, 1u);
+    LNV_CHECK_EQ_INT(all.end, LNV_OK);
+    /* Confirm this splice actually dropped bit-reservoir frames compared to the header frame count. */
+    LNV_CHECK(all.frames > 44100u * 4u);
+    LNV_CHECK(all.frames < ti.total_frames);
+
+    /* Seek across early, middle, late, and end positions: each must match sequential decode bit-for-bit. */
+    {
+        const uint64_t targets[] = {
+            all.frames * 3u / 4u,
+            all.frames / 2u,
+            all.frames / 4u,
+            all.frames - 3500u,
+            12345u,
+            all.frames - 100u,
+            0u
+        };
+        for (i = 0u; i < LNV_ARRAY_COUNT(targets); ++i) {
+            oa_check_mono_seek_(dec, &all, targets[i]);
+        }
+    }
+    /* Seeking past EOF must clamp cleanly to the actual end and return 0 frames. */
+    {
+        float pcm[64];
+        uint64_t actual = 0u;
+        uint32_t got = 1u;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, UINT64_MAX, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+        LNV_CHECK_EQ_U64(actual, all.frames);
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 64u, &got), LNV_OK);
+        LNV_CHECK_EQ_INT(got, 0u);
+    }
+
+    free(all.pcm);
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    free(file);
+    free(one);
+    lnv_context_destroy(ctx);
+}
+
 typedef struct OaShortReader_ {
     const uint8_t *data;
     size_t         size;
@@ -5251,6 +5331,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
     { "media.decode.m4a_alac_with_btrt", test_media_m4a_alac_with_btrt },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
+    { "media.decode.mp3_spliced_seek", test_media_mp3_spliced_seek },
     { "media.decode.reader_that_returns_little", test_media_reader_that_returns_little },
     { "media.decode.m4a_reader_that_returns_little", test_media_m4a_reader_that_returns_little },
     { "media.decode.m4a_reader_that_fails", test_media_m4a_reader_that_fails },
