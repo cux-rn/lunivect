@@ -33,6 +33,7 @@ AWAY_SECONDS = 8            # the program wants to have been away for 5
 GONE_SECONDS = 90           # the longest that a slow machine may take to send it away; 17 have been seen
 GONE = "@后台"              # the program writes it into its report when it is in the background
 LONGEST_SECONDS = 900
+ANSWER_SECONDS = 120        # for one word to the simulator; installing takes the longest, some 20
 AGAIN = 3
 AGAIN_SECONDS = 60          # until the display has used something
 SEEN = "系统说看见的第一个是"       # once for each time it is opened
@@ -109,8 +110,15 @@ def open_again(launch, look, times=AGAIN, seconds=AGAIN_SECONDS, sleep=time.slee
     return out
 
 
-def simctl(*args, check=True):
-    return subprocess.run(["xcrun", "simctl", *args], check=check, text=True, stdout=subprocess.PIPE).stdout.strip()
+def simctl(*args, check=True, command=("xcrun", "simctl"), seconds=ANSWER_SECONDS):
+    """What simctl says. One that hangs is given up, or the whole job would end without a report; only with `check` is that an error."""
+    try:
+        return subprocess.run([*command, *args], check=check, text=True, stdout=subprocess.PIPE, timeout=seconds).stdout.strip()
+    except subprocess.TimeoutExpired:
+        if check:
+            raise
+        print(f"simctl {args[0]}: no answer in {seconds} seconds", flush=True)
+        return ""
 
 
 def main(argv):

@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT
 """
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -66,6 +67,13 @@ class Said(unittest.TestCase):
             self.assertEqual(len(slept), 34)
             self.assertFalse(device_test.wait_until_gone(report, 2, 3, sleep=slept.append))
             self.assertEqual(len(slept), 40)
+
+    def test_a_simulator_that_does_not_answer(self):
+        python = (sys.executable, "-c")
+        self.assertEqual(device_test.simctl("print('launched')", command=python), "launched")
+        self.assertEqual(device_test.simctl("import time; time.sleep(30)", check=False, command=python, seconds=0.2), "")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            device_test.simctl("import time; time.sleep(30)", command=python, seconds=0.2)
 
     def test_opened_again_it_has_to_be_seen(self):
         with open(PROGRAM, encoding="utf-8") as source:
