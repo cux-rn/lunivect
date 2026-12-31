@@ -1046,7 +1046,14 @@ void lnv_uitouch_node_left_(LnvUi *ui, LnvNode node, LnvNode old_parent)
     uint32_t i;
     for (i = 0u; i < 2u; ++i) { /* those around it still have to hear of the end */
         LnvUiPinch_ *g = &ui->pinch[i];
-        if (g->target.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, g->target)) g->target = old_parent;
+        if (g->target.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, g->target)) {
+            /* A closed popup or root has no parent that heard BEGIN: forget the gesture (KI-2145). */
+            if (old_parent.id == 0u) {
+                memset(g, 0, sizeof(*g));
+            } else {
+                g->target = old_parent;
+            }
+        }
     }
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         LnvUiPointerTrack_ *tr = &ui->pointers[i];

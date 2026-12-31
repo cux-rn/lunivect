@@ -4371,6 +4371,83 @@ static void test_touch_unclaimed_custom_pair_yields_to_pinch(void)
     }
 }
 
+/* KI-2145: Closing a popup mid touchpad-pinch must forget the gesture instead of leaking
+ * BEGIN-less UPDATE/CANCEL events to the layer beneath the popup. */
+static void tt_close_popup_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ev);
+    lnv_ui_close_popup(ui, *(const LnvNode *)user);
+}
+
+static void test_touch_pad_pinch_popup_closes_forgets_gesture(void)
+{
+    int mode;
+    for (mode = 0; mode < 3; ++mode) {
+        LnvNode bg, pop = {0u}, inner;
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        LnvRect pr;
+        float cx, cy;
+        uint32_t i;
+
+        LNV_REQUIRE(tt_open_(400.0f, 400.0f));
+        bg = tt_photo_(0.0f, 0.0f, 400.0f, 400.0f);
+        tt_listen_(bg, LNV_UI_EVENT_PINCH);
+        tt_listen_(bg, LNV_UI_EVENT_ROTATE);
+
+        LNV_CHECK_OK(lnv_node_create(tt_.ui, LNV_WIDGET_PANEL, &pop));
+        LNV_CHECK_OK(lnv_node_set_length(tt_.ui, pop, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(tt_.ui, pop, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+        inner = tt_node_(LNV_WIDGET_PANEL, pop, 120.0f, 120.0f);
+        if (mode == 2) {
+            LNV_CHECK_OK(lnv_node_on(tt_.ui, inner, LNV_UI_EVENT_PINCH, 0u, tt_close_popup_cb_, &pop, NULL));
+        }
+        pd.content = pop;
+        pd.placement = LNV_POPUP_CENTER;
+        LNV_CHECK_OK(lnv_ui_open_popup(tt_.ui, &pd));
+        tt_frame_(TT_FRAME_60);
+        pr = lnv_node_window_bounds(tt_.ui, pop);
+        cx = pr.x + pr.w * 0.5f;
+        cy = pr.y + pr.h * 0.5f;
+
+        tt_.heard = 0u;
+        tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_BEGIN, cx, cy, 1.0f);
+        tt_frame_(TT_FRAME_60);
+        LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 0u); /* bg did not hear BEGIN */
+        if (mode != 2) lnv_ui_close_popup(tt_.ui, pop);
+
+        LNV_CHECK_EQ_U64(tt_.ui->pinch[1].target.id, 0u);
+        LNV_CHECK(!tt_.ui->pinch[1].begun[0]);
+        LNV_CHECK(!tt_.ui->pinch[1].begun[1]);
+
+        if (mode == 0 || mode == 2) {
+            /* ROTATE starts on bg, then stray PINCH CANCEL arrives -> bg must NOT get orphan PINCH CANCEL. */
+            tt_pad_(LNV_EVENT_GESTURE_ROTATE, LNV_GESTURE_BEGIN, cx, cy, 0.0f);
+            tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_CANCEL, cx, cy, 1.0f);
+            tt_pad_(LNV_EVENT_GESTURE_ROTATE, LNV_GESTURE_END, cx, cy, 0.0f);
+            tt_frame_(TT_FRAME_60);
+            LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 0u);
+        } else {
+            /* ROTATE starts on bg, then PINCH UPDATE + END arrive -> bg's first PINCH must be BEGIN, never UPDATE. */
+            tt_pad_(LNV_EVENT_GESTURE_ROTATE, LNV_GESTURE_BEGIN, cx, cy, 0.0f);
+            tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_UPDATE, cx, cy, 1.5f);
+            tt_pad_(LNV_EVENT_GESTURE_PINCH, LNV_GESTURE_END, cx, cy, 1.0f);
+            tt_pad_(LNV_EVENT_GESTURE_ROTATE, LNV_GESTURE_END, cx, cy, 0.0f);
+            tt_frame_(TT_FRAME_60);
+            LNV_CHECK_EQ_U64(tt_count_(LNV_UI_EVENT_PINCH), 2u);
+            for (i = 0u; i < tt_.heard; ++i) {
+                if (tt_.log[i].type == LNV_UI_EVENT_PINCH) {
+                    LNV_CHECK_EQ_U64(tt_.log[i].phase, LNV_GESTURE_BEGIN);
+                    break;
+                }
+            }
+        }
+
+        lnv_node_destroy(tt_.ui, pop);
+        LNV_CHECK_EQ_INT(tt_settle_(), 0);
+        tt_close_();
+    }
+}
+
 LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.drag_scrolls", test_touch_drag_scrolls},
     {"ui.touch.tap_is_a_click", test_touch_tap_is_a_click},
@@ -4437,5 +4514,6 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.child_removed_moves_touch_hit_to_parent", test_touch_child_removed_moves_touch_hit_to_parent},
     {"ui.touch.tab_bar_scroll", test_touch_tab_bar_scroll},
     {"ui.touch.unclaimed_custom_pair_yields_to_pinch", test_touch_unclaimed_custom_pair_yields_to_pinch},
+    {"ui.touch.pad_pinch_popup_closes_forgets_gesture", test_touch_pad_pinch_popup_closes_forgets_gesture},
 };
 LNV_TEST_SUITE_COUNT(ui_touch);
