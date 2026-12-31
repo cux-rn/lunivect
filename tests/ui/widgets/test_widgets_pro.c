@@ -23395,6 +23395,95 @@ static void test_pro_destroy_popup_content_while_typing_no_events(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-1073: TextField boundary clamping must align to UAX #29 grapheme clusters, not code points. */
+static void test_pro_text_field_grapheme_boundary_clamp(void)
+{
+    ProFx_ f;
+    LnvNode tf = {0u};
+    LnvTextRange sel;
+    LnvValue v;
+    LnvEvent ev;
+    int64_t ts = 1000000LL;
+    /* "e" + U+0301 (combining acute) + "x" -> grapheme boundaries: 0, 3, 4. */
+    const char *comb = "e\xCC\x81x";
+    /* "a" + U+1F468 + U+200D (ZWJ) + U+1F469 + "b" -> grapheme boundaries: 0, 1, 12, 13. */
+    const char *zwj = "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9""b";
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+
+    /* 1. External LNV_PROP_TEXT change while caret sits at byte 1 must snap to grapheme start 0. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "abcd"));
+    sel.start_byte = 1u;
+    sel.end_byte = 1u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, comb));
+    memset(&sel, 0, sizeof(sel));
+    LNV_CHECK_OK(lnv_text_field_get_selection(f.ui, tf, &sel));
+    LNV_CHECK_EQ_U64(sel.start_byte, 0u);
+    LNV_CHECK_EQ_U64(sel.end_byte, 0u);
+
+    /* Typing must not split the combining mark away from 'e'. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.text.text = "Z";
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.ptr != NULL && strcmp(v.u.str.ptr, "Ze\xCC\x81x") == 0);
+
+    /* 2. External LNV_PROP_TEXT change with ZWJ emoji while selection sits at [5, 8) (mid-cluster). */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, "0123456789"));
+    sel.start_byte = 5u;
+    sel.end_byte = 8u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, zwj));
+    memset(&sel, 0, sizeof(sel));
+    LNV_CHECK_OK(lnv_text_field_get_selection(f.ui, tf, &sel));
+    LNV_CHECK_EQ_U64(sel.start_byte, 1u);
+    LNV_CHECK_EQ_U64(sel.end_byte, 1u);
+
+    /* 3. Mid-grapheme code-point selection + TEXT_INPUT must clamp before replacing. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, comb));
+    sel.start_byte = 1u;
+    sel.end_byte = 1u;
+    LNV_CHECK_OK(lnv_text_field_set_selection(f.ui, tf, sel));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.text.text = "Q";
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.ptr != NULL && strcmp(v.u.str.ptr, "Qe\xCC\x81x") == 0);
+
+    /* 4. Semantic hit-test sweep across combining + ZWJ text must only report grapheme boundaries. */
+    {
+        LnvRect wb = lnv_node_window_bounds(f.ui, tf);
+        int step;
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, tf, LNV_PROP_TEXT, zwj));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        for (step = 0; step <= 40; ++step) {
+            uint32_t off = UINT32_MAX;
+            float px = wb.x + (float)step * 5.0f;
+            LNV_CHECK_OK(lnv_ui_semantic_text_hit_test(f.ui, lnv_semantic_id_node(tf),
+                                                       lnv_vec2(px, wb.y + wb.h * 0.5f), &off));
+            LNV_CHECK(off == 0u || off == 1u || off == 12u || off == 13u);
+        }
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -23583,5 +23672,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.split_view_two_dblclicks_same_frame", test_pro_split_view_two_dblclicks_same_frame},
     {"ui.pro.list_view_catch_up_on_dblclick_a11y_set_sel", test_pro_list_view_catch_up_on_dblclick_a11y_set_sel},
     {"ui.pro.destroy_popup_content_while_typing_no_events", test_pro_destroy_popup_content_while_typing_no_events},
+    {"ui.pro.text_field_grapheme_boundary_clamp", test_pro_text_field_grapheme_boundary_clamp},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

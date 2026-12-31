@@ -154,6 +154,22 @@ size_t lnv_te_clamp_utf8_boundary_(const char *s, size_t len, size_t off)
     return off;
 }
 
+size_t lnv_te_clamp_grapheme_boundary_(const char *s, size_t len, size_t off)
+{
+    size_t pos, prev;
+    if (s == NULL || len == 0u || off == 0u) return 0u;
+    if (off >= len) return len;
+    pos = lnv_te_clamp_utf8_boundary_(s, len, off);
+    if (pos == 0u || pos >= len) return pos;
+    /* Adjacent ASCII bytes always have a grapheme break except CRLF. */
+    if ((uint8_t)s[pos - 1u] < 0x80u && (uint8_t)s[pos] < 0x80u &&
+        !(s[pos - 1u] == '\r' && s[pos] == '\n')) {
+        return pos;
+    }
+    prev = lnv_te_prev_grapheme_crlf_(s, len, pos);
+    return lnv_te_next_grapheme_crlf_(s, len, prev) > pos ? prev : pos;
+}
+
 uint32_t lnv_te_count_cps_(const char *s, size_t len)
 {
     size_t i;
