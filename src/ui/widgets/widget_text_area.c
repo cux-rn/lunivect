@@ -72,6 +72,7 @@ typedef struct LnvUiTextAreaState_ {
     size_t gap_end;
 
     uint32_t *line_starts; /* logical line_starts[0] == 0, count == line_count */
+    float *line_widths;    /* lazy parallel gap array of measured unwrapped line widths (KI-320) */
     uint32_t line_count;
     uint32_t line_cap;
     uint32_t line_gap_start;
@@ -84,6 +85,8 @@ typedef struct LnvUiTextAreaState_ {
     double scroll_y;
     float scroll_x;
     float widest;                   /* of the lines that have been laid out without wrapping */
+    uint32_t widest_line;           /* logical index of a line achieving widest */
+    bool widest_dirty;              /* widest_line was edited or deleted; rescan line_widths at most once */
     float bar_space[2];             /* what the scrollbars take from the height and the width: 0 for overlay bars */
     float preferred_x;
     bool has_preferred_x;
@@ -321,6 +324,7 @@ static void lnv_wta_move_line_gap_(LnvUiTextAreaState_ *st, uint32_t idx)
             --st->line_gap_end;
             st->line_starts[st->line_gap_end] =
                 (uint32_t)((int64_t)st->line_starts[st->line_gap_start] + st->line_tail_bias);
+            if (st->line_widths != NULL) st->line_widths[st->line_gap_end] = st->line_widths[st->line_gap_start];
             --move;
         }
     } else if (idx > st->line_gap_start) {
@@ -328,6 +332,7 @@ static void lnv_wta_move_line_gap_(LnvUiTextAreaState_ *st, uint32_t idx)
         while (move > 0u) {
             st->line_starts[st->line_gap_start] =
                 (uint32_t)((int64_t)st->line_starts[st->line_gap_end] - st->line_tail_bias);
+            if (st->line_widths != NULL) st->line_widths[st->line_gap_start] = st->line_widths[st->line_gap_end];
             ++st->line_gap_start;
             ++st->line_gap_end;
             --move;
@@ -359,6 +364,25 @@ static LnvResult lnv_wta_ensure_line_gap_(const LnvAllocator *alloc, LnvUiTextAr
     if (tail_count > 0u) {
         memcpy(new_starts + (new_cap - tail_count), st->line_starts + st->line_gap_end,
                (size_t)tail_count * sizeof(uint32_t));
+    }
+    if (st->line_widths != NULL) {
+        float *new_widths = (float *)lnv_alloc(alloc, (size_t)new_cap * sizeof(float), LNV_ALIGNOF(float));
+        if (new_widths != NULL) {
+            if (st->line_gap_start > 0u) {
+                memcpy(new_widths, st->line_widths, (size_t)st->line_gap_start * sizeof(float));
+            }
+            if (tail_count > 0u) {
+                memcpy(new_widths + (new_cap - tail_count), st->line_widths + st->line_gap_end,
+                       (size_t)tail_count * sizeof(float));
+            }
+            lnv_free(alloc, st->line_widths, (size_t)st->line_cap * sizeof(float), LNV_ALIGNOF(float));
+            st->line_widths = new_widths;
+        } else {
+            /* Drop the optional width cache on OOM rather than failing the text edit. */
+            lnv_free(alloc, st->line_widths, (size_t)st->line_cap * sizeof(float), LNV_ALIGNOF(float));
+            st->line_widths = NULL;
+            st->widest_dirty = false;
+        }
     }
     if (st->line_starts != NULL) {
         lnv_free(alloc, st->line_starts, (size_t)st->line_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
@@ -481,11 +505,84 @@ static void lnv_wta_invalidate_vis_cache_(LnvUiTextAreaState_ *st)
     }
 }
 
+static void lnv_wta_widths_clear_(LnvUiTextAreaState_ *st)
+{
+    if (st->line_widths != NULL) {
+        if (st->line_gap_start > 0u) {
+            memset(st->line_widths, 0, (size_t)st->line_gap_start * sizeof(float));
+        }
+        if (st->line_gap_end < st->line_cap) {
+            memset(st->line_widths + st->line_gap_end, 0,
+                   (size_t)(st->line_cap - st->line_gap_end) * sizeof(float));
+        }
+    }
+    st->widest = 0.0f;
+    st->widest_line = 0u;
+    st->widest_dirty = false;
+}
+
+static void lnv_wta_width_record_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st,
+                                  uint32_t line_idx, float width)
+{
+    uint32_t slot;
+    float old_w;
+    if (line_idx >= st->line_count || !isfinite(width) || width < 0.0f) return;
+    if (st->line_widths == NULL) {
+        if (width <= 0.0f) return;
+        st->line_widths = (float *)lnv_alloc(alloc, (size_t)st->line_cap * sizeof(float), LNV_ALIGNOF(float));
+        if (st->line_widths == NULL) {
+            if (width > st->widest) {
+                st->widest = width;
+                st->widest_line = line_idx;
+                st->widest_dirty = false;
+            }
+            return;
+        }
+        memset(st->line_widths, 0, (size_t)st->line_cap * sizeof(float));
+    }
+    slot = (line_idx < st->line_gap_start) ? line_idx : (line_idx + (st->line_gap_end - st->line_gap_start));
+    old_w = st->line_widths[slot];
+    st->line_widths[slot] = width;
+    if (width >= st->widest) {
+        if (width > st->widest || line_idx == st->widest_line) {
+            st->widest = width;
+            st->widest_line = line_idx;
+            st->widest_dirty = false;
+        }
+    } else if (line_idx == st->widest_line || (old_w >= st->widest - 0.01f && st->widest > 0.0f)) {
+        st->widest_dirty = true;
+    }
+}
+
+static void lnv_wta_recompute_widest_(LnvUiTextAreaState_ *st)
+{
+    float best_w = 0.0f;
+    uint32_t best_li = 0u;
+    uint32_t i, p;
+    if (!st->widest_dirty) return;
+    st->widest_dirty = false;
+    if (st->line_widths == NULL) return;
+    for (i = 0u; i < st->line_gap_start; ++i) {
+        if (st->line_widths[i] > best_w) {
+            best_w = st->line_widths[i];
+            best_li = i;
+        }
+    }
+    for (p = st->line_gap_end; p < st->line_cap; ++p) {
+        if (st->line_widths[p] > best_w) {
+            best_w = st->line_widths[p];
+            best_li = st->line_gap_start + (p - st->line_gap_end);
+        }
+    }
+    st->widest = best_w;
+    st->widest_line = best_li;
+}
+
 static void lnv_wta_heights_clear_(LnvUiTextAreaState_ *st)
 {
     st->height_count = 0u;
     st->h_valid = false;
-    st->widest = 0.0f;
+    lnv_wta_widths_clear_(st);
 }
 
 static void lnv_wta_heights_drop_from_(LnvUiTextAreaState_ *st, uint32_t min_line, bool exact_only)
@@ -510,7 +607,7 @@ static void lnv_wta_heights_drop_from_(LnvUiTextAreaState_ *st, uint32_t min_lin
     }
 }
 
-static void lnv_wta_heights_sync_key_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st,
+static bool lnv_wta_heights_sync_key_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st,
                                       float wrap_w, float est_lh, uint8_t wrap, uint32_t tab_size)
 {
     float fs = (isfinite(n->inherit_cache.font_size) && n->inherit_cache.font_size > 0.0f)
@@ -532,6 +629,7 @@ static void lnv_wta_heights_sync_key_(const LnvUi *ui, const LnvUiNode_ *n, LnvU
                 (wrap == 0u || fabsf(st->h_wrap_width - nw) < 0.5f);
     if (!same) {
         st->height_count = 0u;
+        lnv_wta_widths_clear_(st);
         st->h_wrap_width = nw;
         st->h_est_lh = est_lh;
         st->h_font_size = fs;
@@ -545,6 +643,7 @@ static void lnv_wta_heights_sync_key_(const LnvUi *ui, const LnvUiNode_ *n, LnvU
         st->h_text_key = lnv_uitext_key_(ui, n);
         st->h_valid = true;
     }
+    return !same;
 }
 
 static float lnv_wta_height_lookup_(const LnvUiTextAreaState_ *st, uint32_t line_idx, float est_lh)
@@ -728,12 +827,25 @@ static double lnv_wta_max_scroll_y_(const LnvUi *ui, const LnvUiNode_ *n, const 
                              (double)fmaxf(view_h, est_lh));
 }
 
+/* As far as the caret at the end of the longest line would scroll it. Wrapped lines all fit. */
+static float lnv_wta_max_scroll_x_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUiTextAreaState_ *st)
+{
+    LnvThickness ins;
+    float view_w;
+    if (lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP)) return 0.0f;
+    ins = lnv_uiscroll_insets_(ui, n);
+    view_w = lnv_wta_padded_rect_(n, n->layout.bounds).w - st->bar_space[1] - 4.0f;
+    return (float)lnv_uiscroll_max_((double)st->widest, (double)ins.left + (double)ins.right, (double)view_w);
+}
+
 static void lnv_wta_clamp_scroll_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiTextAreaState_ *st)
 {
     double max_sy = lnv_wta_max_scroll_y_(ui, n, st);
+    float max_sx = lnv_wta_max_scroll_x_(ui, n, st);
     if (!isfinite(st->scroll_y) || st->scroll_y < 0.0) st->scroll_y = 0.0;
     if (st->scroll_y > max_sy) st->scroll_y = max_sy;
     if (!isfinite(st->scroll_x) || st->scroll_x < 0.0f) st->scroll_x = 0.0f;
+    if (!st->widest_dirty && st->scroll_x > max_sx) st->scroll_x = max_sx;
 }
 
 static bool lnv_wta_scroll_to_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, LnvUiTextAreaState_ *st,
@@ -761,15 +873,12 @@ static bool lnv_wta_scroll_to_(LnvUi *ui, LnvNode node, const LnvUiNode_ *n, Lnv
 
 static void lnv_wta_scroll_range_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiScrollRange_ *io_range)
 {
-    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)n->widget_state;
+    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)n->widget_state;
     double max_y = lnv_wta_max_scroll_y_(ui, n, st);
     double cur_y = fmin(fmax(0.0, st->scroll_y), max_y);
-    /* As far as the caret at the end of the longest line would scroll it. Wrapped lines all fit. */
-    LnvThickness ins = lnv_uiscroll_insets_(ui, n);
-    float view_w = lnv_wta_padded_rect_(n, n->layout.bounds).w - st->bar_space[1] - 4.0f;
-    float max_x = lnv_te_prop_bool_(ui, n, LNV_PROP_WORD_WRAP)
-                      ? 0.0f
-                      : (float)lnv_uiscroll_max_((double)st->widest, (double)ins.left + (double)ins.right, (double)view_w);
+    float max_x;
+    lnv_wta_recompute_widest_(st);
+    max_x = lnv_wta_max_scroll_x_(ui, n, st);
     io_range->back[1] = cur_y;
     io_range->forward[1] = max_y - cur_y;
     io_range->back[0] = (double)st->scroll_x;
@@ -968,17 +1077,25 @@ static const LnvWtaVisLine_ *lnv_wta_acquire_layout_(LnvUi *ui, const LnvUiNode_
                 lnv_text_layout_metrics(layout, &tm);
                 dst->layout = layout;
                 actual_h = (isfinite(tm.height) && tm.height > est_lh) ? tm.height : est_lh;
-                if (wrap == 0u && isfinite(tm.width) && tm.width > st->widest) st->widest = tm.width;
+                if (wrap == 0u && isfinite(tm.width)) {
+                    lnv_wta_width_record_(ui->alloc, st, line_idx, tm.width);
+                }
             }
-        } else if (ui->text == NULL && wrap != 0u && norm_w > 1.0f && text_len > 0u) {
+        } else if (ui->text == NULL && text_len > 0u) {
             uint32_t cps = lnv_te_count_cps_(text_ptr, text_len);
             float raw_w = (float)cps * lnv_w_headless_advance_(ui, n, fs);
-            double q = (double)raw_w / (double)norm_w;
-            uint32_t segs = (!isfinite(q) || q <= 0.0)
-                                ? 1u
-                                : lnv_w_clamp_u32_d_(ceil(q), LNV_WTA_MAX_WRAP_SEGS);
-            if (segs < 1u) segs = 1u;
-            actual_h = (float)segs * est_lh;
+            if (wrap != 0u && norm_w > 1.0f) {
+                double q = (double)raw_w / (double)norm_w;
+                uint32_t segs = (!isfinite(q) || q <= 0.0)
+                                    ? 1u
+                                    : lnv_w_clamp_u32_d_(ceil(q), LNV_WTA_MAX_WRAP_SEGS);
+                if (segs < 1u) segs = 1u;
+                actual_h = (float)segs * est_lh;
+            } else if (wrap == 0u) {
+                lnv_wta_width_record_(ui->alloc, st, line_idx, raw_w);
+            }
+        } else if (wrap == 0u && text_len == 0u) {
+            lnv_wta_width_record_(ui->alloc, st, line_idx, 0.0f);
         }
 
         if (heap_buf != NULL) {
@@ -1882,10 +1999,25 @@ static LnvResult lnv_wta_apply_splice_(LnvUi *ui, LnvUiTextAreaState_ *st,
         }
     }
 
+    {
+        uint32_t edited_line = l_del_begin > 0u ? l_del_begin - 1u : 0u;
+        if (st->widest > 0.0f) {
+            if (st->widest_line >= edited_line && st->widest_line < l_del_end) {
+                st->widest_dirty = true;
+            } else if (st->widest_line >= l_del_end) {
+                st->widest_line = st->widest_line - del_lines + ins_lines;
+            }
+        }
+    }
+
     lnv_wta_move_line_gap_(st, l_del_begin);
+    if (st->line_widths != NULL && st->line_gap_start > 0u) {
+        st->line_widths[st->line_gap_start - 1u] = 0.0f;
+    }
     st->line_gap_end += del_lines;
     for (i = 0u; i < ins_len; ++i) {
         if (ins[i] == '\n') {
+            if (st->line_widths != NULL) st->line_widths[st->line_gap_start] = 0.0f;
             st->line_starts[st->line_gap_start++] = (uint32_t)(start + i + 1u);
         }
     }
@@ -2088,6 +2220,11 @@ static void lnv_wta_fini_(const LnvWidgetSelf *self)
         st->snapshot = NULL;
         st->snapshot_cap = 0u;
     }
+    if (st->line_widths != NULL) {
+        lnv_free(self->ui->alloc, st->line_widths, (size_t)st->line_cap * sizeof(float),
+                 LNV_ALIGNOF(float));
+        st->line_widths = NULL;
+    }
     if (st->line_starts != NULL) {
         lnv_free(self->ui->alloc, st->line_starts, (size_t)st->line_cap * sizeof(uint32_t),
                  LNV_ALIGNOF(uint32_t));
@@ -2129,8 +2266,34 @@ static void lnv_wta_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     LNV_UNUSED(content_rect);
+    if (n == NULL || st == NULL) return;
+    {
+        bool had_widest = st->widest > 0.0f;
+        uint8_t wrap = lnv_te_prop_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? 1u : 0u;
+        LnvRect cr = lnv_wta_text_rect_(self->ui, n, n->layout.bounds);
+        float est_lh = lnv_wta_line_height_px_(self->ui, n);
+        uint32_t tab_size = lnv_wta_tab_size_(self->ui, n);
+        float norm_w = (wrap != 0u && isfinite(cr.w) && cr.w > 0.0f) ? cr.w : 0.0f;
+        bool key_changed = lnv_wta_heights_sync_key_(self->ui, n, st, norm_w, est_lh, wrap, tab_size);
+        if (had_widest && key_changed && wrap == 0u && st->len > 0u) {
+            /* Re-measure visible lines so horizontal scroll range updates when font/style shrinks (KI-320). */
+            double view_top = st->scroll_y - (double)lnv_uiscroll_insets_(self->ui, n).top;
+            double line_top = 0.0;
+            uint32_t li = lnv_wta_line_at_y_(st, est_lh, view_top, &line_top);
+            double max_y = view_top + (double)lnv_wta_view_rect_(self->ui, n, n->layout.bounds).h + (double)est_lh;
+            uint32_t steps = 0u;
+            while (li < st->line_count && line_top <= max_y && steps < 256u) {
+                float lh = est_lh;
+                (void)lnv_wta_acquire_layout_(self->ui, n, st, li, cr.w, false, &lh);
+                line_top += (double)lh;
+                li++;
+                steps++;
+            }
+        }
+    }
+    lnv_wta_recompute_widest_(st);
     /* Clamp scroll position during arrange so semantics and bounds stay current without a draw (KI-342). */
-    if (n != NULL && st != NULL) lnv_wta_clamp_scroll_(self->ui, n, st);
+    lnv_wta_clamp_scroll_(self->ui, n, st);
 }
 
 static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
@@ -3201,7 +3364,7 @@ LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size
         st->prop_sync_over_limit_warned = false;
         st->scroll_y = 0.0;
         st->scroll_x = 0.0f;
-        st->widest = 0.0f;
+        lnv_wta_widths_clear_(st);
         if (ui->focused_node.id == node.id) {
             ui->focus_edit_version++;
         }

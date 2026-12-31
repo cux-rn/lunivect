@@ -22668,6 +22668,201 @@ static void test_pro_text_area_clamps_scroll_on_arrange(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-320: deleting/narrowing the widest line or shrinking fontSize shrinks horizontal scroll range;
+ * also times 100k-line typing on non-widest, growing-widest, and narrowing-widest lines. */
+static void test_pro_text_area_widest_shrinks_and_100k_perf(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0u};
+    const LnvUiNode_ *tn;
+    const LnvUiClassEntry_ *cls;
+    LnvUiScrollRange_ sr;
+    LnvEvent ev;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+    const char *long_line =
+        "01234567890123456789012345678901234567890123456789012345678901234567890123456789"; /* 80 chars */
+    char initial[128];
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, true));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, f.root, LNV_PROP_FONT_FAMILY, "LnvTestSans"));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, ta, LNV_PROP_WORD_WRAP, false));
+    snprintf(initial, sizeof(initial), "%s\nshort", long_line);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, initial));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, ta, LNV_FOCUS_POINTER));
+
+    /* Move to end of line 0 so line 0 is measured and horizontal scroll moves right. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.key.key = LNV_KEY_END;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    tn = lnv_ui_get_node_(f.ui, ta);
+    cls = lnv_uireg_class_by_slot_(f.ui, tn->class_slot);
+    LNV_REQUIRE(cls != NULL && cls->hooks != NULL && cls->hooks->scroll_range != NULL);
+    memset(&sr, 0, sizeof(sr));
+    cls->hooks->scroll_range(f.ui, tn, &sr);
+    LNV_CHECK(sr.back[0] + sr.forward[0] > 300.0);
+
+    /* 1. Delete line 0 + '\n' leaving only "short": horizontal scroll range and scroll_x must shrink to 0. */
+    {
+        LnvTextRange rng;
+        rng.start_byte = 0u;
+        rng.end_byte = 81u;
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, rng));
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+    ev.u.key.key = LNV_KEY_BACKSPACE;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    memset(&sr, 0, sizeof(sr));
+    cls->hooks->scroll_range(f.ui, tn, &sr);
+    LNV_CHECK_NEAR((float)(sr.back[0] + sr.forward[0]), 0.0f, 1.0f);
+    LNV_CHECK_NEAR((float)sr.back[0], 0.0f, 1.0f);
+
+    /* 2. Narrowing the widest line (keeping it as the only line) shrinks horizontal scroll range. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, long_line));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN; ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS; ev.u.key.key = LNV_KEY_END;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    memset(&sr, 0, sizeof(sr));
+    cls->hooks->scroll_range(f.ui, tn, &sr);
+    LNV_CHECK(sr.back[0] + sr.forward[0] > 300.0);
+
+    {
+        LnvTextRange rng;
+        rng.start_byte = 5u;
+        rng.end_byte = 80u;
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, rng));
+    }
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS; ev.u.key.key = LNV_KEY_BACKSPACE;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    memset(&sr, 0, sizeof(sr));
+    cls->hooks->scroll_range(f.ui, tn, &sr);
+    LNV_CHECK_NEAR((float)(sr.back[0] + sr.forward[0]), 0.0f, 1.0f);
+
+    /* 3. Shrinking fontSize shrinks horizontal scroll range without any text edit. */
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, ta, LNV_PROP_FONT_SIZE, 28.0f));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, "01234567890123456789")); /* 20 chars */
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS; ev.u.key.key = LNV_KEY_END;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+    {
+        double wide_range;
+        memset(&sr, 0, sizeof(sr));
+        cls->hooks->scroll_range(f.ui, tn, &sr);
+        wide_range = sr.back[0] + sr.forward[0];
+        LNV_CHECK(wide_range > 80.0);
+
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, ta, LNV_PROP_FONT_SIZE, 8.0f));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        memset(&sr, 0, sizeof(sr));
+        cls->hooks->scroll_range(f.ui, tn, &sr);
+        LNV_CHECK(sr.back[0] + sr.forward[0] < wide_range * 0.5);
+    }
+
+    /* 4. 100,000-line typing benchmark (non-widest line, growing widest line, narrowing widest line). */
+    {
+        const uint32_t N = 100000u;
+        size_t cap = (size_t)N * 12u + 128u;
+        char *big = (char *)malloc(cap);
+        size_t off = 0u;
+        uint32_t li, k;
+        int64_t t0, t1, t2, t3;
+        LNV_REQUIRE(big != NULL);
+        memcpy(big, long_line, 80u);
+        off = 80u;
+        big[off++] = '\n';
+        for (li = 1u; li < N; ++li) {
+            memcpy(big + off, "line012345\n", 11u);
+            off += 11u;
+        }
+        big[off - 1u] = '\0';
+
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, ta, LNV_PROP_FONT_SIZE, 14.0f));
+        LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, big));
+        free(big);
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        /* Measure line 0 as widest. */
+        {
+            LnvTextRange rng;
+            rng.start_byte = 80u;
+            rng.end_byte = 80u;
+            LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, rng));
+        }
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        /* (a) 50 keystrokes on non-widest line (line 1). */
+        {
+            LnvTextRange rng;
+            rng.start_byte = 86u;
+            rng.end_byte = 86u;
+            LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, rng));
+        }
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        t0 = lnv_time_now_ns();
+        for (k = 0u; k < 50u; ++k) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_TEXT_INPUT;
+            ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+            ev.u.text.text = "a";
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+        t1 = lnv_time_now_ns();
+
+        /* (b) 20 keystrokes growing the widest line (line 0). */
+        {
+            LnvTextRange rng;
+            rng.start_byte = 80u;
+            rng.end_byte = 80u;
+            LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, rng));
+        }
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        for (k = 0u; k < 20u; ++k) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_TEXT_INPUT;
+            ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+            ev.u.text.text = "b";
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+        t2 = lnv_time_now_ns();
+
+        /* (c) 20 Backspaces narrowing the widest line (line 0). */
+        for (k = 0u; k < 20u; ++k) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+            ev.u.key.key = LNV_KEY_BACKSPACE;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+        t3 = lnv_time_now_ns();
+
+        printf("  [perf] 100k-line TextArea typing: non-widest=%.3f ms/key, grow-widest=%.3f ms/key, narrow-widest=%.3f ms/key\n",
+               (double)(t1 - t0) / (50.0 * 1e6), (double)(t2 - t1) / (20.0 * 1e6), (double)(t3 - t2) / (20.0 * 1e6));
+    }
+
+    lnv_node_destroy(f.ui, ta);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -22851,5 +23046,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.property_grid_hover_tip_rtl_pixels", test_pro_property_grid_hover_tip_rtl_pixels},
     {"ui.pro.scroll_into_view_inside_lists", test_pro_scroll_into_view_inside_lists},
     {"ui.pro.text_area_clamps_scroll_on_arrange", test_pro_text_area_clamps_scroll_on_arrange},
+    {"ui.pro.text_area_widest_shrinks_and_100k_perf", test_pro_text_area_widest_shrinks_and_100k_perf},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
