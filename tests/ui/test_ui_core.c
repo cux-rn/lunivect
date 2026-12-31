@@ -2924,6 +2924,91 @@ static void test_grid_tracks_limit_exceeded(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-2109: Destroying a focused Button whose FOCUS_LOST handler tries to re-append it
+ * (directly, to another parent, or after detach) must reject with STALE_HANDLE and leave
+ * clean sibling chains and settled styles (fixed by KI-2204, commit a1b63c7ca). */
+typedef struct Ki2109Ctx_ {
+    int mode;
+    LnvNode parent;
+    LnvNode other_parent;
+    LnvNode button;
+    LnvResult detach_res;
+    LnvResult append_res;
+    uint32_t heard;
+} Ki2109Ctx_;
+
+static void ki2109_focus_lost_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    Ki2109Ctx_ *c = (Ki2109Ctx_ *)user;
+    LNV_UNUSED(ev);
+    if (c->heard++ != 0u) return;
+    if (c->mode == 0) {
+        c->append_res = lnv_node_append(ui, c->parent, c->button);
+    } else if (c->mode == 1) {
+        c->append_res = lnv_node_append(ui, c->other_parent, c->button);
+    } else {
+        c->detach_res = lnv_node_detach(ui, c->button);
+        c->append_res = lnv_node_append(ui, c->parent, c->button);
+    }
+}
+
+static void test_ki2109_reappend_self_in_focus_lost(void)
+{
+    int mode;
+    for (mode = 0; mode < 3; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode sib = {0u};
+        Ki2109Ctx_ c;
+        LnvValue v;
+        int i;
+
+        memset(&c, 0, sizeof(c));
+        c.mode = mode;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &c.parent));
+        LNV_CHECK_OK(lnv_node_set_float(ui, c.parent, LNV_PROP_FONT_SIZE, 20.0f));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), c.parent));
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COLUMN, &c.other_parent));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), c.other_parent));
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &c.button));
+        LNV_CHECK_OK(lnv_node_append(ui, c.parent, c.button));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &sib));
+        LNV_CHECK_OK(lnv_node_append(ui, c.parent, sib));
+
+        LNV_CHECK_OK(lnv_node_on(ui, c.button, LNV_UI_EVENT_FOCUS_LOST, 0u, ki2109_focus_lost_, &c, NULL));
+        re_step(ui, 10 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(ui, c.button, LNV_FOCUS_PROGRAM));
+
+        lnv_node_destroy(ui, c.button);
+
+        LNV_CHECK_EQ_U64(c.heard, 1u);
+        LNV_CHECK_EQ_INT(c.append_res, LNV_ERR_STALE_HANDLE);
+        if (mode == 2) LNV_CHECK_EQ_INT(c.detach_res, LNV_ERR_STALE_HANDLE);
+        LNV_CHECK(!lnv_node_is_valid(ui, c.button));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, c.parent), 1u);
+        LNV_CHECK_EQ_U64(re_walk_children(ui, c.parent), 1u);
+        LNV_CHECK_EQ_U64(lnv_node_first_child(ui, c.parent).id, sib.id);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, c.other_parent), 0u);
+        LNV_CHECK_EQ_U64(re_walk_children(ui, c.other_parent), 0u);
+
+        for (i = 0; i < 20 && lnv_ui_needs_frame(ui, NULL); ++i) re_step(ui, (20 + i) * LNV_NS_PER_MS);
+        LNV_CHECK(i < 20);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_node_get(ui, sib, LNV_PROP_FONT_SIZE, &v));
+        LNV_CHECK_NEAR(v.u.f, 20.0f, 0.01f);
+
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -2959,5 +3044,6 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.anim_bad_replace_keeps_old", test_anim_bad_replace_keeps_old},
     {"ui.core.anim_rejected_inside_measure", test_anim_rejected_inside_measure},
     {"ui.core.grid_tracks_limit_exceeded", test_grid_tracks_limit_exceeded},
+    {"ui.core.ki2109_reappend_self_in_focus_lost", test_ki2109_reappend_self_in_focus_lost},
 };
 LNV_TEST_SUITE_COUNT(ui_core);
