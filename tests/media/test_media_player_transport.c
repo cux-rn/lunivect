@@ -6782,6 +6782,7 @@ typedef struct CountedReader_ {
     uint32_t        seek_at;
     bool            drag;
     int64_t         seek_to_ns; /* below 0: it is the stop button */
+    uint64_t        sleep_ns;   /* delay per read for slow-decoder tests (KI-313) */
 } CountedReader_;
 
 static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
@@ -6789,6 +6790,7 @@ static int64_t cr_read_(void *user, void *out_buf, size_t bytes)
     CountedReader_ *c = (CountedReader_ *)user;
     size_t left = c->pos < c->size ? c->size - c->pos : 0u;
     size_t n = bytes < left ? bytes : left;
+    if (c->sleep_ns > 0u) lnv_sleep_ns(c->sleep_ns);
     if (n > 0u) memcpy(out_buf, c->data + c->pos, n);
     c->pos += n;
     c->reads++;
@@ -9597,6 +9599,95 @@ static void test_late_queue_overlap_without_output_starts_at_zero(void)
 
 #endif
 
+/* KI-313: at > 2x rate with a slow video decoder (sleeping ~25 ms/read), playback must still reach ENDED
+ * (both with keyframe table and when no keyframe index is available) and loop when LNV_MEDIA_PLAYER_LOOP is set. */
+static void test_fast_slow_decoder_ends_and_loops(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.fast_slow_decoder_ends_and_loops: LNV_MEDIA_CODEC_AV1=OFF\n");
+#else
+    int mode; /* 0: normal ENDED, 1: LOOP, 2: unknown keyframe table ENDED */
+    for (mode = 0; mode < 3; ++mode) {
+        static CountedReader_ c;
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+        LnvMediaPresentedFrame pf;
+        LnvMediaPlayerEvent ev;
+        LnvMediaPosition pos;
+        LnvMediaReader reader;
+        char path[512];
+        bool ended = false, kf_seen = false;
+        uint32_t start_gen = 0u, loops = 0u;
+        int i;
+        FILE *fp;
+
+        snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "av1_bt709_8bit_gop15.ivf");
+        fp = fopen(path, "rb");
+        LNV_REQUIRE(fp != NULL);
+        memset(&c, 0, sizeof(c));
+        c.size = fread(c.data, 1u, sizeof(c.data), fp);
+        (void)fclose(fp);
+        LNV_REQUIRE(c.size > 0u && c.size < sizeof(c.data));
+        memset(&reader, 0, sizeof(reader));
+        reader.size = (uint32_t)sizeof(reader);
+        reader.user = &c;
+        reader.read = cr_read_;
+        reader.seek = cr_seek_;
+        reader.total_size = cr_size_;
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &reader, NULL, &src) == LNV_OK);
+        if (mode == 2) {
+            /* Simulate a container/backend that cannot identify keyframe positions without seeking. */
+            uint32_t si;
+            for (si = 0u; si < src->video_tables[0].count; ++si) {
+                src->video_tables[0].samples[si].is_keyframe = false;
+            }
+        }
+        c.sleep_ns = 25000000ULL; /* 25 ms per read -> falls behind at 3x speed */
+        pd.flags = LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO | (mode == 1 ? LNV_MEDIA_PLAYER_LOOP : 0u);
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+        LNV_CHECK_OK(lnv_media_player_set_rate(player, 3.0f));
+        LNV_CHECK_OK(lnv_media_player_play(player));
+        LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+        start_gen = pos.generation;
+
+        for (i = 0; i < 200; ++i) {
+            LNV_CHECK_OK(lnv_media_player_acquire_frame(player, lnv_time_now_ns(), &pf));
+            LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+            while (lnv_media_player_poll_event(player, &ev)) {
+                if (ev.type == LNV_MEDIA_EVENT_KEYFRAME_FALLBACK && ev.active) kf_seen = true;
+                if (ev.type == LNV_MEDIA_EVENT_ENDED) ended = true;
+                if (ev.type == LNV_MEDIA_EVENT_ERROR) {
+                    lnv_test_failf(__FILE__, __LINE__, "KI-313 mode=%d unexpected error %d", mode, (int)ev.error);
+                }
+            }
+            if (mode == 1) {
+                if (pos.generation > start_gen) { loops++; break; }
+            } else {
+                if (ended) break;
+            }
+            lnv_sleep_ns(20000000ULL);
+        }
+        c.sleep_ns = 0u;
+        if (mode == 1) {
+            LNV_CHECK(loops > 0u);
+            LNV_CHECK(!ended);
+        } else {
+            LNV_CHECK(ended);
+            LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_ENDED);
+        }
+        if (mode == 0) LNV_CHECK(kf_seen);
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+    }
+#endif
+}
+
 LNV_TEST_SUITE(media_player_transport) = {
 #if defined(LNV_HAS_AUDIO)
     {"media.player.ended_reaches_a_player_without_video", test_ended_reaches_a_player_without_video},
@@ -9783,5 +9874,6 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.key_frames_for_a_slow_owner", test_key_frames_for_a_slow_owner},
     {"media.player.left_behind", test_left_behind},
     {"media.player.new_seek_ends_the_running_one", test_new_seek_ends_the_running_one},
+    {"media.player.fast_slow_decoder_ends_and_loops", test_fast_slow_decoder_ends_and_loops},
 };
 LNV_TEST_SUITE_COUNT(media_player_transport);
