@@ -4344,7 +4344,8 @@ LNV_API const LnvLogSink *lnv_log_default_sink(void);
 ```
 
 Default sink: writes "[level] module: message" to stderr under a lock; min level WARN in
- release builds, DEBUG in debug builds. @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed log sink pointer.
+ release builds, DEBUG in debug builds. On Android it also writes to the log of the system, with the tag "Lunivect":
+ `adb logcat -s Lunivect` (nobody can read the stderr of an application there). @thread any-thread @ownership Returned pointer has static storage duration. @return Non-NULL borrowed log sink pointer.
 
 #### `lnv_log_level_name`
 

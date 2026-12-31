@@ -1443,11 +1443,8 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
     *out_surface = window->surface;
     if (!lnv_native_surface_is_valid(out_surface)) {
         memset(out_surface, 0, sizeof(*out_surface));
-        if (window->platform->kind == LNV_PLATFORM_BACKEND_ANDROID || window->platform->kind == LNV_PLATFORM_BACKEND_IOS) {
-            return lnv_platform_fail_(window->platform, LNV_ERR_BUSY,
-                                      "lnv_platform_window_native_surface: window %u surface temporarily unavailable",
-                                      (unsigned)window->id);
-        }
+        /* Every start begins like that, and every time that the application comes back: nothing for the log. */
+        if (window->platform->kind == LNV_PLATFORM_BACKEND_ANDROID || window->platform->kind == LNV_PLATFORM_BACKEND_IOS) return LNV_ERR_BUSY;
         return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_window_native_surface: window %u has no native surface Lunivect can render to",
                                   (unsigned)window->id);
