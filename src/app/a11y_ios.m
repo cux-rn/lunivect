@@ -217,7 +217,12 @@ static bool ai_scroll_(LnvA11yBridge_ *b, uint32_t number, UIAccessibilityScroll
 - (NSString *)accessibilityLabel { ai_read_(self); return [[_name retain] autorelease]; }
 - (NSString *)accessibilityValue { ai_read_(self); return [[_text retain] autorelease]; }
 - (NSString *)accessibilityHint { ai_read_(self); return [[_help retain] autorelease]; }
-- (UIAccessibilityTraits)accessibilityTraits { ai_read_(self); return _kind; }
+- (UIAccessibilityTraits)accessibilityTraits
+{
+    ai_read_(self);
+    /* The reader may have been switched on since this was read. */
+    return _bridge != NULL && (_role == LNV_ROLE_TEXT_FIELD || _role == LNV_ROLE_TEXT_AREA) ? _kind | ai_field_(_bridge) : _kind;
+}
 - (CGRect)accessibilityFrame
 {
     ai_read_(self);

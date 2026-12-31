@@ -396,8 +396,8 @@ static UITextField *g_plain;
 
 LnvResult dt_device_plain_begin(const LnvPlatformWindow *window)
 {
-    UIView *view = dt_view(window);
-    if (g_plain != nil || view == nil) return LNV_ERR_PRECONDITION;
+    UIView *view = dt_view(window), *around = view.window;
+    if (g_plain != nil || around == nil) return LNV_ERR_PRECONDITION;
     g_plain = [[UITextField alloc] initWithFrame:CGRectMake(20.0, 120.0, 280.0, 44.0)];
     g_plain.backgroundColor = UIColor.systemBackgroundColor;
     g_plain.borderStyle = UITextBorderStyleRoundedRect;
@@ -405,7 +405,8 @@ LnvResult dt_device_plain_begin(const LnvPlatformWindow *window)
     g_plain.spellCheckingType = UITextSpellCheckingTypeNo;
     g_plain.autocapitalizationType = UITextAutocapitalizationTypeNone;
     g_plain.accessibilityLabel = @"系统的框";
-    [view addSubview:g_plain];
+    /* Next to our view and not in it: that says itself what is in it, and a reader does not look for more. */
+    [around addSubview:g_plain];
     if ([g_plain becomeFirstResponder]) return LNV_OK;
     dt_device_plain_end();
     return LNV_ERR_IO;
@@ -555,6 +556,28 @@ static id dt_heard(NSArray *all, NSString *name, uint32_t *places, uint32_t *nam
     return found;
 }
 
+/* What the two fields say that they are: [0] the system's, [1] ours; [][1] while it is edited. */
+static UIAccessibilityTraits g_kinds[2][2];
+static BOOL g_kind_known[2][2];
+
+static BOOL dt_same_kind(id ours, uint32_t *out_system, uint32_t *out_ours)
+{
+    const NSUInteger typing = g_plain.isFirstResponder ? 1u : 0u, edited = [ours conformsToProtocol:@protocol(UITextInput)] ? 1u : 0u;
+    UITextField *alone = [[UITextField alloc] initWithFrame:CGRectZero];
+    BOOL same = YES;
+    NSUInteger i;
+    g_kinds[0][typing] = g_plain.accessibilityTraits;
+    g_kinds[1][edited] = [ours accessibilityTraits];
+    g_kind_known[0][typing] = g_kind_known[1][edited] = YES;
+    fprintf(stderr, "traits: the system's %llx (edited %u), ours %llx (edited %u), one in no window %llx\n", (unsigned long long)g_kinds[0][typing],
+            (unsigned)typing, (unsigned long long)g_kinds[1][edited], (unsigned)edited, (unsigned long long)alone.accessibilityTraits);
+    [alone release];
+    if (out_system != NULL) *out_system = (uint32_t)g_kinds[0][typing];
+    if (out_ours != NULL) *out_ours = (uint32_t)g_kinds[1][edited];
+    for (i = 0u; i < 2u; ++i) same = same && (!g_kind_known[0][i] || !g_kind_known[1][i] || g_kinds[0][i] == g_kinds[1][i]);
+    return same;
+}
+
 LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless)
 {
     UIView *view = dt_view(window);
@@ -566,6 +589,7 @@ LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const c
     if (what == DT_HEAR_ALL) return LNV_OK;
     if (what == DT_HEAR_BACK) return [view accessibilityPerformEscape] ? LNV_OK : LNV_ERR_PRECONDITION;
     if (e == nil) return LNV_ERR_NOT_FOUND;
+    if (what == DT_HEAR_KIND) return g_plain != nil && dt_same_kind(e, out_places, out_nameless) ? LNV_OK : LNV_ERR_PRECONDITION;
     if (what != DT_HEAR_EDITED && [e isAccessibilityElement]) [e accessibilityElementDidBecomeFocused];
     switch (what) {
     case DT_HEAR_PRESS: done = [e isAccessibilityElement] && [e accessibilityActivate]; break;

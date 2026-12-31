@@ -127,6 +127,9 @@ bool dt_device_listens(void);
 #define DT_HEAR_PAGE 3u          /* three fingers: a page further, in a list or in what is in one */
 #define DT_HEAR_BACK 4u          /* two fingers draw a Z; without a name */
 #define DT_HEAR_EDITED 5u        /* nothing: is it where the system edits a text? */
+#define DT_HEAR_KIND 6u          /* nothing: does it say that it is what the field of the system's says, see dt_device_plain_begin? As long as one is
+                                  * edited and the other is not, there is only a note; the next time, the other way round, they are compared. The
+                                  * two counts are then what the system's says and what ours says. */
 LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const char *name, uint32_t *out_places, uint32_t *out_nameless);
 
 /* The program stands still while that window is there (Android): said before it is opened, what dt_device_pick says later elsewhere. */

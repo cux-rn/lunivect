@@ -14,6 +14,15 @@ static uint32_t places_now(const DtReader *r, const LnvPlatformWindow *w, uint32
     return r->hear(w, DT_HEAR_ALL, NULL, &places, nameless) == LNV_OK ? places : 0u;
 }
 
+/* Of the two fields one is edited: the first time the system's, the second time ours. */
+static bool same_kind(DtPages *p, const DtReader *r, const LnvPlatformWindow *w)
+{
+    uint32_t theirs = 0u, ours = 0u;
+    const bool same = r->hear(w, DT_HEAR_KIND, "名字", &theirs, &ours) == LNV_OK;
+    dt_report_line(p->report, "自检：输入框说自己是什么：系统的 0x%x，我们的 0x%x", (unsigned)theirs, (unsigned)ours);
+    return same;
+}
+
 DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_t waited_ms, void (*expect)(bool good, const char *what))
 {
     const LnvPlatformWindow *w = p->sys.window;
@@ -55,6 +64,7 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
         break;
     case 3u:
         expect(r->hear(w, DT_HEAR_EDITED, "名字", NULL, NULL) == LNV_ERR_PRECONDITION, "没有在打字时，框是一个普通的元素");
+        (void)same_kind(p, r, w);
         expect(lnv_node_focus(p->ui, v->name, LNV_FOCUS_POINTER) == LNV_OK, "框得到焦点");
         break;
     case 4u:
@@ -64,6 +74,7 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
         s.shot = "edited";
         break;
     case 5u:
+        expect(same_kind(p, r, w), "两个输入框说自己是同一种东西，在不在打字都一样");
         r->plain_end();
         expect(r->type(DT_TYPE_INSERT, "hello", lnv_vec2(0.0f, 0.0f)) == LNV_OK, "打字");
         break;

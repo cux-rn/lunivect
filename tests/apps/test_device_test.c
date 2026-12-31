@@ -1279,6 +1279,7 @@ static struct {
     LnvStrBuf text;
     uint32_t wrong, shots;
     uint32_t plain;                                            /* 1: the field of the system is there; 2: it has been */
+    uint32_t kinds;                                            /* how often the two were compared */
 } g_reads;
 
 static uint32_t read_named(const char *name, uint32_t *places, uint32_t *nameless)
@@ -1318,6 +1319,12 @@ static LnvResult reads_hear(const LnvPlatformWindow *window, uint32_t what, cons
         return LNV_OK;
     }
     if (number == 0u) return LNV_ERR_NOT_FOUND;
+    if (what == DT_HEAR_KIND) {
+        LNV_CHECK_EQ_U64(g_reads.plain, 1u);
+        LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id == id.node.id ? 1u : 0u, g_reads.kinds);        /* first the one, then the other */
+        g_reads.kinds += 1u;
+        return LNV_OK;
+    }
     if (what == DT_HEAR_EDITED) return lnv_ui_focused(ui).id == id.node.id ? LNV_OK : LNV_ERR_PRECONDITION;
     if (what == DT_HEAR_PAGE) return lnv_a11y_scroll_(&g_reads.tree, number, 0, 1, &page, &pages) ? LNV_OK : LNV_ERR_PRECONDITION;
     lnv_strbuf_clear(&g_reads.text);
@@ -1384,7 +1391,7 @@ static void test_voice_steps(void)
         if (s.shot != NULL && (strcmp(s.shot, "plain") == 0 || strcmp(s.shot, "edited") == 0)) LNV_CHECK_EQ_U64(g_reads.plain, 1u);       /* both are in the picture */
     }
     LNV_CHECK(done && step == 11u && g_reads.wrong == 0u);
-    LNV_CHECK(g_reads.plain == 2u && g_reads.shots == 3u);
+    LNV_CHECK(g_reads.plain == 2u && g_reads.shots == 3u && g_reads.kinds == 2u);
     LNV_CHECK_OK(lnv_ui_set_semantic_observer(f.ui, NULL, NULL));
     lnv_a11y_tree_destroy_(&g_reads.tree);
     lnv_strbuf_destroy(&g_reads.text);
