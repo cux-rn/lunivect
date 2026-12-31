@@ -46,6 +46,8 @@ set(LNV_RENDER2D_SOURCES
     particles.c
     particles_path.c
     particles_pixels.c
+    pass_plan.c
+    passes.c
     path.c
     stroke.c
     warp.c

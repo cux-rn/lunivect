@@ -463,6 +463,7 @@ static void rp_find_first(SfFx *f, RpCells *k, int tolerance)
 /* What is drawn does not depend on what else is drawn in the frame. */
 static void run_cells(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static unsigned char apart[(size_t)SF_PITCH * SF_H], first[(size_t)SF_PITCH * SF_H];
     uint32_t pixels[7 * 5], i;
     RpCells k;

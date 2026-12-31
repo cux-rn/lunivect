@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "render2d_internal.h"
+#include "pass_plan.h"
 #include "shaders/generated/render2d.h"
 
 #include "lunivect/core/overflow.h"
@@ -587,6 +588,16 @@ LnvResult lnv_r2d_push_item_(LnvRender2D *r, const LnvR2dDrawItem_ *item)
         r->items = grown;
         r->item_capacity = new_cap;
     }
+    if (r->pass_count > 1u && (LNV_R2D_IS_PASS_TEX_(item->extra_tex_id) || LNV_R2D_IS_PASS_TEX_(item->mask_tex_id) ||
+                               LNV_R2D_IS_PASS_TEX_(item->custom_tex0_id) || LNV_R2D_IS_PASS_TEX_(item->custom_tex1_id))) {
+        LnvR2dPassItem_ *pi = (LnvR2dPassItem_ *)lnv_arena_alloc(&r->frame_arena, sizeof(*pi), LNV_R2D_ALIGNOF(LnvR2dPassItem_));
+        if (pi == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        pi->next = NULL;
+        pi->item = r->item_count;
+        pi->nth = item->pass_idx < r->pass_count ? r->passes[item->pass_idx].item_count : 0u;
+        *r->pass_items_end = pi;
+        r->pass_items_end = &pi->next;
+    }
     r->items[r->item_count++] = *item;
     if (item->pass_idx < r->pass_count) {
         r->passes[item->pass_idx].item_count++;
@@ -692,10 +703,8 @@ static void r2d_layer_pool_finish_canvas(LnvRender2D *r, bool aborted)
                 r->layer_pool[i].last_used_frame = r->layer_pool[i].prev_used_frame;
             }
             r->layer_pool[i].in_use_in_canvas = false;
-            r->layer_pool[i].released = false;
         }
     }
-    r->layer_released_count = 0u;
     if (aborted) {
         lnv_r2d_atlas_flush_dedicated_destroys_(r);
     }
@@ -725,9 +734,7 @@ static LnvResult r2d_ensure_pass_cap(LnvRender2D *r, uint32_t need)
 LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, bool is_mask, int32_t origin_x, int32_t origin_y,
                                 uint32_t w, uint32_t h, uint32_t *out_pass_idx)
 {
-    uint32_t bw, bh, slot = UINT32_MAX, i, pidx;
-    bool took_released = false;
-    uint64_t cur_frame, done_frame;
+    uint32_t pidx;
     LnvR2dPass_ *p;
     LnvResult res;
 
@@ -737,86 +744,17 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, bool is_mask, 
     res = r2d_ensure_pass_cap(r, r->pass_count + 1u);
     if (res != LNV_OK) return res;
 
-    bw = r2d_bucket_dim(w, r->caps.max_texture_2d);
-    bh = r2d_bucket_dim(h, r->caps.max_texture_2d);
-    cur_frame = lnv_gpu_current_frame(r->device);
-    done_frame = lnv_gpu_completed_frame(r->device);
-
-    /* First a texture earlier passes of this canvas are done with: they are complete, so this one runs later. */
-    for (i = 0u; r->layer_released_count > 0u && i < r->layer_pool_count; ++i) {
-        const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
-        if (lt->in_use_in_canvas && lt->released && lt->format == fmt && lt->width == bw && lt->height == bh) {
-            slot = i;
-            took_released = true;
-            break;
-        }
-    }
-    /* Then an idle bucketed texture whose last GPU frame has already completed (RFC-0009). */
-    for (i = 0u; slot == UINT32_MAX && i < r->layer_pool_count; ++i) {
-        const LnvR2dLayerTex_ *lt = &r->layer_pool[i];
-        if (!lt->in_use_in_canvas && lt->format == fmt && lt->width == bw && lt->height == bh &&
-            lt->last_used_frame <= done_frame) {
-            slot = i;
-        }
-    }
-
-    if (slot == UINT32_MAX) {
-        LnvGpuTextureDesc td;
-        LnvGpuTexture tex;
-        if (r->layer_pool_count == r->layer_pool_cap) {
-            uint32_t nc = r->layer_pool_cap == 0u ? 8u : r->layer_pool_cap * 2u;
-            size_t ob = (size_t)r->layer_pool_cap * sizeof(LnvR2dLayerTex_);
-            size_t nb = 0u;
-            LnvR2dLayerTex_ *grown;
-            if (nc < r->layer_pool_cap || lnv_mul_overflow_size((size_t)nc, sizeof(LnvR2dLayerTex_), &nb)) {
-                return LNV_ERR_OUT_OF_MEMORY;
-            }
-            grown = (LnvR2dLayerTex_ *)lnv_realloc(r->alloc, r->layer_pool, ob, nb, LNV_R2D_ALIGNOF(LnvR2dLayerTex_));
-            if (grown == NULL) return LNV_ERR_OUT_OF_MEMORY;
-            r->layer_pool = grown;
-            r->layer_pool_cap = nc;
-        }
-        memset(&td, 0, sizeof(td));
-        td.size = (uint32_t)sizeof(td);
-        td.width = bw;
-        td.height = bh;
-        td.format = fmt;
-        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
-        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
-        td.array_layers = 1u;
-        td.mip_levels = 1u;
-        td.sample_count = 1u;
-        td.debug_name = is_mask ? "render2d.mask_pool" : "render2d.layer_pool";
-        res = lnv_gpu_texture_create(r->device, &td, NULL, &tex);
-        if (res != LNV_OK) return res;
-
-        slot = r->layer_pool_count++;
-        memset(&r->layer_pool[slot], 0, sizeof(LnvR2dLayerTex_));
-        r->layer_pool[slot].tex = tex;
-        r->layer_pool[slot].format = fmt;
-        r->layer_pool[slot].width = bw;
-        r->layer_pool[slot].height = bh;
-    }
-
-    if (took_released) r->layer_released_count--;
-    else r->layer_pool[slot].prev_used_frame = r->layer_pool[slot].last_used_frame;
-    r->layer_pool[slot].last_used_frame = cur_frame;
-    r->layer_pool[slot].in_use_in_canvas = true;
-    r->layer_pool[slot].released = false;
-
     pidx = r->pass_count++;
     p = &r->passes[pidx];
     memset(p, 0, sizeof(*p));
-    p->tex = r->layer_pool[slot].tex;
+    p->tex.id = LNV_R2D_PASS_TEX_(pidx);
     p->format = fmt;
     p->origin_x = origin_x;
     p->origin_y = origin_y;
     p->width = w;
     p->height = h;
-    p->tex_w = bw;
-    p->tex_h = bh;
-    p->pool_slot = slot;
-    p->took_released = took_released;
+    p->tex_w = r2d_bucket_dim(w, r->caps.max_texture_2d);
+    p->tex_h = r2d_bucket_dim(h, r->caps.max_texture_2d);
     p->item_count = 0u;
     p->path_vtx_count = 0u;
     p->is_mask = is_mask;
@@ -835,35 +773,9 @@ void lnv_r2d_pass_complete_(LnvRender2D *r, uint32_t pass_idx)
 
 void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx)
 {
-    LnvR2dPass_ *p;
     if (r == NULL || pass_idx == 0u || pass_idx >= r->pass_count) return;
-    p = &r->passes[pass_idx];
-    p->active = false;
-    if (p->pool_slot < r->layer_pool_count) {
-        LnvR2dLayerTex_ *lt = &r->layer_pool[p->pool_slot];
-        if (p->took_released) {   /* earlier passes of this canvas still draw into it */
-            lt->released = true;
-            r->layer_released_count++;
-        } else {
-            lt->last_used_frame = lt->prev_used_frame;
-            lt->in_use_in_canvas = false;
-        }
-    }
+    r->passes[pass_idx].active = false;
 }
-
-void lnv_r2d_pass_release_(LnvRender2D *r, uint32_t pass_idx)
-{
-    const LnvR2dPass_ *p = &r->passes[pass_idx];
-    LnvR2dLayerTex_ *lt;
-    if (p->retained != 0u || p->pool_slot >= r->layer_pool_count) return;
-    lt = &r->layer_pool[p->pool_slot];
-    if (!lt->released) r->layer_released_count++;
-    lt->released = true;
-}
-
-void lnv_r2d_pass_retain_(LnvRender2D *r, uint32_t pass_idx) { r->passes[pass_idx].retained++; }
-
-void lnv_r2d_pass_unretain_(LnvRender2D *r, uint32_t pass_idx) { r->passes[pass_idx].retained--; }
 
 LnvResult lnv_r2d_push_clip_(LnvRender2D *r, const LnvR2dClipEntry_ *clip, uint32_t *out_chunk, uint32_t *out_index)
 {
@@ -1121,9 +1033,7 @@ static void r2d_clear_caches_on_recovery(LnvRender2D *r)
         r->layer_pool[i].last_used_frame = 0u;
         r->layer_pool[i].prev_used_frame = 0u;
         r->layer_pool[i].in_use_in_canvas = false;
-        r->layer_pool[i].released = false;
     }
-    r->layer_released_count = 0u;
 #if defined(LNV_HAS_TEXT)
     lnv_r2d_glyph_on_recovery_(r);
 #endif
@@ -1397,6 +1307,7 @@ void lnv_render2d_destroy(LnvRender2D *r)
     lnv_r2d_shader_release_gpu_(r, &r->backdrop_shader);
     lnv_r2d_shader_release_gpu_(r, &r->glass_shader);
 #endif
+    if (r->filter_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->filter_vs);
     if (r->yuv_ps.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_ps);
     if (r->yuv_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->yuv_vs);
     if (r->custom_vs.id != 0u) lnv_gpu_shader_destroy(r->device, r->custom_vs);
@@ -1509,6 +1420,8 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     if (res != LNV_OK) return res;
 
     lnv_arena_reset(&r->frame_arena);
+    r->pass_items = NULL;
+    r->pass_items_end = &r->pass_items;
     r->item_count = 0u;
     r->path_vert_count = 0u;
     r->clip_count = 0u;
@@ -1533,7 +1446,6 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     r->passes[0].height = td.height;
     r->passes[0].tex_w = td.width;
     r->passes[0].tex_h = td.height;
-    r->passes[0].pool_slot = UINT32_MAX;
     r->passes[0].active = true;
 
     memset(&r->canvas, 0, sizeof(r->canvas));
@@ -1733,6 +1645,12 @@ static bool r2d_replay_sees(const LnvRender2D *r, LnvR2dDrawItem_ *it, const Lnv
     return !(x1 + dx < -1.0f || y1 + dy < -1.0f || x0 + dx > (float)replay->width + 1.0f || y0 + dy > (float)replay->height + 1.0f);
 }
 
+bool lnv_r2d_replay_shows_(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay)
+{
+    uint32_t unused[4];
+    return r2d_replay_scissor(replay, from, it->scissor, unused) && r2d_replay_sees(r, it, from, replay);
+}
+
 /* What fits into one lnv_gpu_frame_alloc is limited. Not what fits into a frame: 128 MiB of instances and of vertices in a part. */
 uint32_t lnv_r2d_part_for_test_ = 0u;
 #define R2D_INST_PART (1u << 20)
@@ -1827,6 +1745,9 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
             i = next;
             continue;
         }
+
+        scissor[0] += into->cell_x;
+        scissor[1] += into->cell_y;
 
         if (want_mode == 3u) {
             if (cur_pipe_mode != 3u) {
@@ -2039,6 +1960,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     uint32_t clip_chunk_count = 0u;
     uint32_t *pass_order = NULL;
     uint32_t active_pass_count = 0u;
+    LnvR2dPlan_ plan;
     uint32_t *pass_item_off = NULL;
     uint32_t *item_gpu_off = NULL;
     LnvR2dDrawItem_ *exec_items = NULL;
@@ -2120,8 +2042,14 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     memset(pass_item_off, 0, (size_t)r->pass_count * sizeof(uint32_t));
     memset(fp_trs, 0, (size_t)r->pass_count * sizeof(LnvGpuTransient));
 
-    for (pi = r->pass_first_run; pi != 0u; pi = r->passes[pi].next_run) {
-        if (r->passes[pi].active) pass_order[active_pass_count++] = pi;
+    /* What the offscreen passes draw into. In the plan they are in the order in which they run, side by side where they can. */
+    memset(&plan, 0, sizeof(plan));
+    if (r->pass_count > 1u) {
+        res = lnv_r2d_place_passes_(r, &plan);
+        if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
+    }
+    for (i = 0u; i < plan.group_count; ++i) {
+        for (pi = 0u; pi < plan.groups[i].count; ++pi) pass_order[active_pass_count++] = plan.order[plan.groups[i].first + pi];
     }
     pass_order[active_pass_count++] = 0u;
 
@@ -2371,56 +2299,55 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     exec.stats = &stats;
 
     /* Record all active render passes in dependency order (offscreen masks/layers -> main target). */
-    for (po = 0u; po < active_pass_count; ++po) {
-        uint32_t pidx = pass_order[po];
-        const LnvR2dPass_ *p = &r->passes[pidx];
-        bool is_main = (pidx == 0u);
+    for (po = 0u; po < active_pass_count; po += bi) {
+        const uint32_t gi = r->passes[pass_order[po]].group;
+        const LnvR2dPass_ *p = &r->passes[pass_order[po]];
+        const bool is_main = pass_order[po] == 0u;
         LnvGpuColorAttachment att;
         LnvGpuRenderPassDesc rp;
 
-        if (p->filter != NULL || p->replay != NULL) stats.filter_passes++;
-        else if (!is_main) stats.layers++;
-
-        memset(&att, 0, sizeof(att));
+        bi = is_main ? 1u : plan.groups[gi].count;   /* that many side by side */
+        memset(&att, 0, sizeof(att));   /* cleared to transparent */
         att.texture = p->tex;
         att.store = LNV_GPU_STORE_STORE;
+        att.load = is_main ? c->load : LNV_GPU_LOAD_CLEAR;
         if (is_main || (p->replay != NULL && p->replay->clear_to_canvas)) {
-            att.load = is_main ? c->load : LNV_GPU_LOAD_CLEAR;
             r2d_clear_color(c, att.clear);
-        } else if (p->filter != NULL) {
+        } else if (p->filter != NULL && !p->shares && p->format != LNV_GPU_FORMAT_RGBA16_FLOAT) {
             /* The pass writes its whole region. A bilinear read at the region's edge still touches the texel
              * outside with weight 0, which must be finite: recycled memory seen as floats may hold NaN. */
-            att.load = p->format == LNV_GPU_FORMAT_RGBA16_FLOAT ? LNV_GPU_LOAD_CLEAR : LNV_GPU_LOAD_DONT_CARE;
-        } else {
-            att.load = LNV_GPU_LOAD_CLEAR;
-            att.clear[0] = 0.0f;
-            att.clear[1] = 0.0f;
-            att.clear[2] = 0.0f;
-            att.clear[3] = 0.0f;
+            att.load = LNV_GPU_LOAD_DONT_CARE;
         }
         rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1u;
 
         lnv_gpu_cmd_begin_render_pass(use_cmd, &rp);
-        lnv_gpu_cmd_set_viewport(use_cmd, 0.0f, 0.0f, (float)p->width, (float)p->height, 0.0f, 1.0f);
+        stats.render_passes++;
+        for (fi = 0u; fi < bi; ++fi) {
+            const uint32_t pidx = pass_order[po + fi];
+            p = &r->passes[pidx];
+            if (p->filter != NULL || p->replay != NULL) stats.filter_passes++;
+            else if (!is_main) stats.layers++;
+            lnv_gpu_cmd_set_viewport(use_cmd, (float)p->cell_x, (float)p->cell_y, (float)p->width, (float)p->height, 0.0f, 1.0f);
 
 #if LNV_RENDER2D_HAS_FILTERS
-        if (p->filter != NULL) {
-            lnv_r2d_filter_draw_(r, p->filter, use_cmd);
-            stats.batches++;
-            stats.texture_binds++;
-        }
-        for (i = 0u; p->replay != NULL && i < p->replay->count; ++i) {
-            uint32_t from = p->replay->segs[i].pass;
-            r2d_draw_items(&exec, pass_item_off[from], pass_item_off[from] + p->replay->segs[i].item_count,
-                           &r->passes[from], p, &p->replay->segs[i].fp);
-        }
+            if (p->filter != NULL) {
+                if (p->shares) lnv_gpu_cmd_set_scissor(use_cmd, p->cell_x, p->cell_y, p->width, p->height);   /* items may have left another */
+                lnv_r2d_filter_draw_(r, p->filter, use_cmd);
+                stats.batches++;
+                stats.texture_binds++;
+            }
+            for (i = 0u; p->replay != NULL && i < p->replay->count; ++i) {
+                uint32_t from = p->replay->segs[i].pass;
+                r2d_draw_items(&exec, pass_item_off[from], pass_item_off[from] + p->replay->segs[i].item_count,
+                               &r->passes[from], p, &p->replay->segs[i].fp);
+            }
 #endif
-        if (p->item_count > 0u) {
-            r2d_draw_items(&exec, pass_item_off[pidx], pass_item_off[pidx] + p->item_count, p, p, &fp_trs[pidx]);
+            if (p->item_count > 0u) {
+                r2d_draw_items(&exec, pass_item_off[pidx], pass_item_off[pidx] + p->item_count, p, p, &fp_trs[pidx]);
+            }
         }
-
         lnv_gpu_cmd_end_render_pass(use_cmd);
     }
 

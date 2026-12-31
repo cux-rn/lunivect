@@ -8,7 +8,8 @@
  *   extra_ms   gpu_ms minus that of the same content in a plain layer (backdrops: without them)
  *   cpu_ms     recording and submitting (lnv_render2d_begin to _end)
  *   wall_ms    the whole frame until the device is idle; the only GPU figure without timestamp queries
- * and the filter passes, batches and heap allocations of one steady-state frame.
+ * the render passes besides the one of the target and the memory of their textures, and the batches and heap allocations of one
+ * steady-state frame.
  *
  * Usage: bench-render2d-filters [--backend d3d11|d3d12|vulkan|metal|gles3] [--software]
  *                               [--frames 120] [--warmup 30] [--scene NAME] [--csv]
@@ -392,9 +393,9 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
             caps.software ? " (software)" : "", BW, BH, (unsigned)frames, timing ? "on" : "off");
     }
     if (csv) {
-        say(&out, "scene,gpu_ms,extra_ms,cpu_ms,wall_ms,filter_passes,batches,allocs");
+        say(&out, "scene,gpu_ms,extra_ms,cpu_ms,wall_ms,passes,layer_mib,batches,allocs");
     } else {
-        say(&out, "%-18s %8s %9s %8s %8s %7s %8s %7s", "scene", "gpu_ms", "extra_ms", "cpu_ms", "wall_ms", "passes", "batches", "allocs");
+        say(&out, "%-18s %8s %9s %8s %8s %7s %9s %8s %7s", "scene", "gpu_ms", "extra_ms", "cpu_ms", "wall_ms", "passes", "layer_mib", "batches", "allocs");
     }
     for (si = 0u; si < SCENE_COUNT && code == 0; ++si) {
         const Scene *s = &g_scenes[si];
@@ -443,8 +444,9 @@ int bench_render2d_filters(int argc, const char *const *argv, void (*line)(void 
         gpu_med[si] = median(gpu, ng);
         cpu_med = median(cpu, nc);
         wall_med = median(wall, nw);
-        say(&out, csv ? "%s,%.4f,%.4f,%.4f,%.4f,%u,%u,%llu" : "%-18s %8.3f %9.3f %8.3f %8.3f %7u %8u %7llu", s->name, gpu_med[si],
-            gpu_med[si] - gpu_med[s->plain], cpu_med, wall_med, (unsigned)st.filter_passes, (unsigned)st.batches, (unsigned long long)allocs);
+        say(&out, csv ? "%s,%.4f,%.4f,%.4f,%.4f,%u,%.2f,%u,%llu" : "%-18s %8.3f %9.3f %8.3f %8.3f %7u %9.2f %8u %7llu", s->name, gpu_med[si],
+            gpu_med[si] - gpu_med[s->plain], cpu_med, wall_med, (unsigned)st.render_passes - 1u,
+            (double)st.layer_bytes / (1024.0 * 1024.0), (unsigned)st.batches, (unsigned long long)allocs);
     }
     lnv_gpu_texture_destroy(dev, rt);
     lnv_gpu_texture_destroy(dev, g_curves);

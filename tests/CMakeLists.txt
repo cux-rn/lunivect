@@ -601,6 +601,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
     add_executable(lnv_render2d_tests
         render2d/render2d_main.c
         render2d/test_cube_lut.c
+        render2d/test_pass_plan.c
         render2d/test_render2d.c
         render2d/test_render2d_filters.c
         render2d/test_render2d_blend.c
@@ -610,6 +611,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         render2d/test_render2d_errors.c
         render2d/test_render2d_random.c
         render2d/test_render2d_kept.c
+        render2d/test_render2d_passes.c
         render2d/test_render2d_strokes.c
         render2d/test_render2d_text_ex.c
         render2d/test_render2d_particles.c
@@ -661,7 +663,7 @@ if(TARGET Lunivect::Render2D AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_MET
         list(APPEND _lnv_r2d_suites gles3)
     endif()
     lnv_apply_defaults(lnv_render2d_tests)
-    add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut.)
+    add_test(NAME render2d.cube_lut COMMAND lnv_render2d_tests render2d.cube_lut. render2d.plan.)
     set_tests_properties(render2d.cube_lut PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME render2d.particles COMMAND lnv_render2d_tests render2d.particles. render2d.warp. render2d.color. render2d.drawing.)
     set_tests_properties(render2d.particles PROPERTIES TIMEOUT 60 LABELS "unit")

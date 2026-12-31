@@ -8,6 +8,10 @@
 
 #include "render2d_internal.h"
 
+/* A rectangle over the whole target, and a pipeline with it: filters, and lnv_render2d_output, which is there without them too. */
+LnvResult lnv_r2d_flt_vertex_shader_(LnvRender2D *r);
+LnvResult lnv_r2d_flt_make_pipeline_(LnvRender2D *r, LnvGpuShader ps, LnvGpuFormat fmt, const char *name, LnvGpuPipeline *out);
+
 #if LNV_RENDER2D_HAS_FILTERS
 
 /* ---- Boxes -------------------------------------------------------------------------------------- */
@@ -113,12 +117,6 @@ typedef struct LnvR2dFilterBuilder_ {
     LnvResult result;
 } LnvR2dFilterBuilder_;
 
-/* Nothing recorded from now on reads `img`: its texture may be used again (lnv_r2d_pass_release_). */
-LNV_INLINE void r2d_flt_done(LnvR2dFilterBuilder_ *b, const LnvR2dFilterImage_ *img)
-{
-    if (b->result == LNV_OK) lnv_r2d_pass_release_(b->r, img->pass);
-}
-
 /* Half extents along the pixel axes of an ellipse (rx, ry) under the linear part of `m`, at most `max`. */
 void lnv_r2d_flt_scale_radii_(const LnvMat3 *m, float rx, float ry, float max, float *out_x, float *out_y);
 void lnv_r2d_flt_scale_sigma_(const LnvMat3 *m, float sx, float sy, LnvR2dFilterStep_ *s);
@@ -134,8 +132,6 @@ LnvR2dFilterImage_ lnv_r2d_flt_blur_(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_
                                      bool coverage);
 /* Continue the image past its edges over `input`. */
 LnvR2dFilterImage_ lnv_r2d_flt_tile_(LnvR2dFilterBuilder_ *b, LnvR2dFilterImage_ src, const LnvR2dFilterStep_ *s, LnvR2dBox_ input);
-LnvResult lnv_r2d_flt_vertex_shader_(LnvRender2D *r);
-LnvResult lnv_r2d_flt_make_pipeline_(LnvRender2D *r, LnvGpuShader ps, LnvGpuFormat fmt, const char *name, LnvGpuPipeline *out);
 
 #endif /* LNV_RENDER2D_HAS_FILTERS */
 

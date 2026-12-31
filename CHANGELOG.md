@@ -22,6 +22,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Added `examples/device-test`, a program that shows and writes down how Lunivect runs on a phone or tablet.
 - Added `lunivect/media_controls.h` on macOS and iOS: title, cover, position and buttons in the control centre and on the lock screen (RFC-0031).
 - `lnv_gpu_set_timing` works with Metal and OpenGL (ES 3, 3.3) too, where a new bit of `LnvGpuCaps::features`, `LNV_GPU_FEAT_FRAME_TIMING`, says so: the GPU time of whole frames, without scopes (KI-038). `LnvAppFrameStats` has the GPU time there from now on.
+- Layers with filters are much cheaper where there are several of them (`T6-REF-02`): what does not need each other is drawn side by side in one render pass. A page of 24 cards with a shadow takes 6 render passes instead of 121. The new `LnvRender2DStats::render_passes` counts them; `layers` and `filter_passes` count the steps, as before.
+- Fixed: with OpenGL ES on some phones (Adreno 750) colours in sRGB targets jumped by one step from pixel to pixel, because dithering, which is on by default in OpenGL, was never switched off (KI-2277).
 - `LnvRender2DStats` has `layer_textures` and `layer_bytes` (the temporary textures behind layers and filters, and their memory) and `end_ns` (the CPU time of `lnv_render2d_end`).
 - Added `lnv_app_set_timer`: a function that is called about every so many milliseconds, whatever becomes of the windows, also in the background of a phone. For looking after a player.
 - Screen readers (`T7-A11Y-01`, RFC-0059). On every system, so for programs on Windows that exist already:

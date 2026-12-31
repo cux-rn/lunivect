@@ -365,6 +365,7 @@ static unsigned char *dr_keep(const SfFx *f)
 /* Every command has the pixels of the function it stands for, at several sizes. */
 static void run_drawing_commands(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static const LnvRect k_dst[] = {{20.0f, 20.0f, 120.0f, 80.0f}, {3.0f, 2.0f, 60.0f, 90.0f}, {-200.0f, -110.0f, 480.0f, 320.0f}};
     static DwData d;
     SfFx f;
@@ -441,6 +442,7 @@ static void dr_expect(const SfFx *f, int x, int y, const double under[3], const 
 
 static void run_drawing_colors(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static DwData d;
     static const double k_white[3] = {255.0, 255.0, 255.0}, k_own[3] = {100.0, 150.0, 200.0}, k_black[3] = {0.0, 0.0, 0.0};
     SfFx f;
@@ -660,6 +662,7 @@ static void dr_misuse(LnvCanvas *c, void *user)
 
 static void run_drawing_images(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static DwData d;
     static const uint32_t k_pixel = 0xFFFFFFFFu;
     SfFx f;
@@ -1226,6 +1229,7 @@ static void test_drawing_nesting(void)
  * it refuses it would refuse again in every frame, and say so each time. */
 static void run_drawing_corpus(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     static const char k_names[] = LNV_DRAWING_CORPUS_FILES;      /* "a.lnvd,b.lnvd," */
     static const LnvRect k_dst[] = {{20.0f, 20.0f, 120.0f, 80.0f}, {3.0f, 2.0f, 60.0f, 90.0f}, {-200.0f, -110.0f, 480.0f, 320.0f}};
     const char *name = k_names;

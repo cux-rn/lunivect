@@ -127,7 +127,7 @@ typedef struct LnvR2dClipEntry_ {
     float inv_trans_hs[4];
     float radii[4];
     float meta[4];      /* (aa_px_x, aa_px_y, axis_aligned_sharp, clip_flags) */
-    float mask_rect[4]; /* (origin_x, origin_y, inv_tex_w, inv_tex_h) in pass phys px */
+    float mask_rect[4]; /* (origin_x, origin_y, inv_tex_w, inv_tex_h) in pass phys px; until lnv_r2d_place_passes_: [2] = the pass */
 } LnvR2dClipEntry_;
 
 /* 32-byte FrameParams matching cbuffer FrameParams (b0). */
@@ -175,7 +175,6 @@ typedef struct LnvR2dLayerTex_ {
     uint64_t last_used_frame;
     uint64_t prev_used_frame;  /* restored if pass ends up empty or canvas fails */
     bool in_use_in_canvas;
-    bool released;             /* its content was read for the last time in this canvas (lnv_r2d_pass_release_) */
 } LnvR2dLayerTex_;
 
 /* ---- Layer filters (filter.c, RFC-0029 §3.2) ------------------------------------------------- */
@@ -289,6 +288,7 @@ typedef uint32_t LnvR2dFilterShader_;
 #define LNV_R2D_FILTER_PS_COUNT 12u
 #define LNV_R2D_FILTER_PS_EFFECT 12u   /* the one that LnvR2dFilterDraw_::custom names */
 
+#define LNV_R2D_FILTER_AT 6u   /* of the built-in ones: the row with the corners of the regions in tex0 and tex1, in uv */
 typedef struct LnvR2dFilterRows_ {
     float v[11][4];
 } LnvR2dFilterRows_;
@@ -349,26 +349,26 @@ typedef struct LnvR2dReplay_ {
 } LnvR2dReplay_;
 
 /* Recorded render pass node (pass 0 = main target; passes 1..N = offscreen layers / R8 masks).
- * Passes run in the order in which their recording was finished (lnv_r2d_pass_complete_): whatever a pass
- * reads was finished before it, and pass 0 comes last. */
+ * They could run in the order in which their recording was finished (lnv_r2d_pass_complete_): whatever a pass
+ * reads was finished before it, and pass 0 comes last. How they do run: lnv_r2d_place_passes_. */
 typedef struct LnvR2dPass_ {
-    LnvGpuTexture tex;
+    LnvGpuTexture tex;         /* LNV_R2D_PASS_TEX_ until lnv_r2d_place_passes_ */
     LnvGpuFormat format;
     int32_t origin_x;          /* physical origin relative to main canvas (0, 0); filter grids: in cells */
     int32_t origin_y;
     uint32_t width;            /* active region width in physical pixels */
     uint32_t height;           /* active region height in physical pixels */
-    uint32_t tex_w;            /* pooled texture width (>= width) */
+    uint32_t tex_w;            /* pooled texture width (>= width); until lnv_r2d_place_passes_: if it does not share one */
     uint32_t tex_h;            /* pooled texture height (>= height) */
+    uint32_t cell_x, cell_y;   /* where in the texture it is */
+    uint32_t group;            /* of the plan */
+    bool shares;               /* other passes are drawn beside it */
     uint32_t next_run;         /* the pass finished after this one, 0 = none */
-    uint32_t pool_slot;        /* index into r->layer_pool (UINT32_MAX for pass 0) */
     uint32_t item_count;       /* draw items emitted into this pass */
     uint32_t path_vtx_count;   /* total path vertices emitted into this pass */
     bool is_mask;              /* true for R8_UNORM path clip mask passes */
     bool blends;               /* has items with a blend mode other than NORMAL */
     bool active;               /* false if discarded because unused / empty */
-    bool took_released;        /* reuses a texture an earlier pass of this canvas released */
-    uint32_t retained;         /* > 0: lnv_r2d_pass_release_ is ignored */
     LnvR2dFilterDraw_ *filter; /* non-NULL: a filter pass; it has no draw items */
     LnvR2dReplay_ *replay;     /* non-NULL: a backdrop; it draws items of other passes */
 } LnvR2dPass_;
@@ -621,6 +621,13 @@ typedef struct LnvR2dSeen_ {
 } LnvR2dSeen_;
 #define LNV_R2D_SEEN_COUNT 32u
 
+/* An item that draws what a pass drew: noted when it is recorded, because looking through thousands of items for it is slow. */
+typedef struct LnvR2dPassItem_ {
+    struct LnvR2dPassItem_ *next;
+    uint32_t item;
+    uint32_t nth;        /* of the items of the pass it is in */
+} LnvR2dPassItem_;
+
 struct LnvRender2D {
     LnvGpuDevice *device;
     LnvContext *ctx;
@@ -670,6 +677,7 @@ struct LnvRender2D {
     LnvR2dEffectRec_ *effects; /* of LNV_FILTER_CUSTOM; as many as the program has, they are static data */
     uint32_t effect_count, effect_cap;
     bool bloom_8bit;           /* tests: as if the device could not draw into RGBA16_FLOAT */
+    bool passes_apart;         /* tests: no two passes are drawn side by side */
     bool keep_at_once;         /* tests: shapes are kept, and drawn from what is kept, from the first time on */
 
     /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */
@@ -700,6 +708,7 @@ struct LnvRender2D {
 
     /* Reusable display list, path vertex & clip buffers (grow-only for steady-state zero alloc) */
     LnvArena frame_arena;
+    LnvR2dPassItem_ *pass_items, **pass_items_end;   /* the items of this canvas that draw what a pass drew */
     LnvR2dDrawItem_ *items;
     uint32_t item_count;
     uint32_t item_capacity;
@@ -719,7 +728,6 @@ struct LnvRender2D {
     uint32_t pass_first_run, pass_last_run;   /* list of finished passes (LnvR2dPass_::next_run), 0 = empty */
     LnvR2dLayerTex_ *layer_pool;
     uint32_t layer_pool_count;
-    uint32_t layer_released_count;   /* entries with `released` set; plain layers never release any */
     uint32_t layer_pool_cap;
 
     /* Active canvas state */
@@ -801,11 +809,17 @@ LnvResult lnv_r2d_pass_acquire_(LnvRender2D *r, LnvGpuFormat fmt, bool is_mask, 
 /* Everything pass `pass_idx` draws is recorded. Call it once for each pass but the main one. */
 void lnv_r2d_pass_complete_(LnvRender2D *r, uint32_t pass_idx);
 void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx);
-/* Every pass that reads what pass `pass_idx` drew is complete: passes acquired from now on, which run after
- * them, may take its texture. */
-void lnv_r2d_pass_release_(LnvRender2D *r, uint32_t pass_idx);
-void lnv_r2d_pass_retain_(LnvRender2D *r, uint32_t pass_idx);
-void lnv_r2d_pass_unretain_(LnvRender2D *r, uint32_t pass_idx);
+/* The id of the texture of a pass while the canvas is recorded: it gets one at the end (passes.c). Not a handle: those have a type in
+ * their lowest 8 bits, which is not 0. */
+#define LNV_R2D_PASS_TEX_(pass) (((uint64_t)(pass) << 32) | UINT64_C(0xFFFFFF00))
+#define LNV_R2D_IS_PASS_TEX_(id) ((uint32_t)(id) == 0xFFFFFF00u)
+#define LNV_R2D_PASS_OF_TEX_(id) ((uint32_t)((id) >> 32))
+struct LnvR2dPlan_;
+/* Everything is recorded: find out which passes can be drawn side by side, give all of them their textures and put these, and the places in
+ * them, into the items, clips and filters. `out` lists the passes but the main one, in groups that are drawn together. */
+LnvResult lnv_r2d_place_passes_(LnvRender2D *r, struct LnvR2dPlan_ *out);
+/* Whether `it`, recorded for pass `from`, may show in `replay`. */
+bool lnv_r2d_replay_shows_(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay);
 
 /* Layer filters (src/render2d/filter.c) */
 /* What the canvas demands of a filter list, without reporting an error; src/ui checks property values with it. `r` may
@@ -837,6 +851,8 @@ LnvResult lnv_r2d_backdrop_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out);
 LnvResult lnv_r2d_glass_shader_(LnvRender2D *r, LnvR2dShaderRec_ **out);
 LnvResult lnv_r2d_filter_prepare_(LnvRender2D *r, uint64_t *upload_bytes);
 void lnv_r2d_filter_draw_(LnvRender2D *r, const LnvR2dFilterDraw_ *d, LnvGpuCommandBuffer *cmd);
+/* Texture `which` (0, 1) of the pass has moved: uv is now uv * (kx, ky) + (ox, oy). */
+void lnv_r2d_filter_move_(LnvR2dFilterDraw_ *d, uint32_t which, float kx, float ky, float ox, float oy);
 void lnv_r2d_filter_destroy_(LnvRender2D *r);
 #endif
 LnvR2dShaderRec_ *lnv_r2d_shader_get_(LnvRender2D *r, LnvRender2DShader shader);

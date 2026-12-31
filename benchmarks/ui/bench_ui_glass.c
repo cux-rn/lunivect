@@ -240,7 +240,7 @@ int main(int argc, char **argv)
         lnv_render2d_stats(r2d, &st);
         g = bg_median(gpu, frames);
         if (!bg_scenes[s].glass) plain = g;
-        printf("%-18s %8.3f %9.3f %8.3f %7u\n", bg_scenes[s].name, g, g - plain, bg_median(cpu, frames), (unsigned)st.filter_passes);
+        printf("%-18s %8.3f %9.3f %8.3f %7u\n", bg_scenes[s].name, g, g - plain, bg_median(cpu, frames), (unsigned)st.render_passes - 1u);
         lnv_ui_destroy(ui);
     }
     if (bg_result != LNV_OK) fprintf(stderr, "bench-ui-glass: error %d: %s\n", (int)bg_result, lnv_context_last_error(ctx));

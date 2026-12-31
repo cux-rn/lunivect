@@ -157,6 +157,7 @@ static unsigned char *wp_copy(const SfFx *f)
 /* Glass in a layer sees the layer: what is behind that is not bent with it. */
 static void run_warp_inside(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     bool glass = false;
     unsigned char *want;
@@ -176,6 +177,7 @@ static void run_warp_inside(LnvGpuBackend backend)
 /* Nothing is bent: the same as an ordinary layer, also with a clip, a filter that goes beyond the bounds, opacity and a blend mode. */
 static void run_warp_flat(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     int i;
     LnvVec2 grid[12];
@@ -566,6 +568,7 @@ static void wp_draw_huge(LnvCanvas *c, void *user)
 /* A picture that is shown much larger than the canvas does not take memory for all of it. */
 static void run_warp_memory(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     int which;
     for (which = 0; which < 2; ++which) {
         SfFx f;
@@ -636,6 +639,7 @@ static void wp_draw_deep(LnvCanvas *c, void *user)
 
 static void run_warp_errors(LnvGpuBackend backend)
 {
+    if (!sf_has_filters()) return;
     SfFx f;
     int i;
     WpDeep deep;

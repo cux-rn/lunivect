@@ -114,7 +114,7 @@ static void fp_targets(const Fp *fp, FpRow *row)
 {
     LnvRender2DStats st = lnv_render2d_stats_init();
     lnv_render2d_stats(fp->r2d, &st);
-    row->passes = 1u + st.layers + st.filter_passes;
+    row->passes = st.render_passes;
     row->layer_mb = (double)st.layer_bytes / (1024.0 * 1024.0);
 }
 

@@ -1935,12 +1935,14 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
     uint32_t glyph_cache_hits;       /* glyph draws found in the atlas (T2-R2D-03) */
     uint32_t glyph_cache_misses;     /* glyphs rasterized and uploaded in this frame */
     uint32_t glyph_paths;            /* glyph draws above 96 physical px, filled as paths */
-    uint32_t filter_passes;          /* render passes run for layer filters and backdrops (not counted in layers) */
+    uint32_t filter_passes;          /* steps of layer filters and backdrops (not counted in layers) */
     uint32_t dropped_commands;       /* commands that could not be drawn; the rest of the canvas is there */
     uint32_t approximated_gradients; /* commands with only the first and the last colour of their gradient: gradient_cache_size was used up */
     uint32_t layer_textures;         /* temporary textures behind layers and filter_passes; several of these share one where they can */
-    uint64_t layer_bytes;            /* their memory. Each of the 1 + layers + filter_passes passes draws into another texture than the one before */
+    uint64_t layer_bytes;            /* their memory */
     int64_t end_ns;                  /* how long lnv_render2d_end took, on the CPU */
+    uint32_t render_passes;          /* what the GPU was given: the target, layers and filter_passes, where those that do not need each
+                                        other are drawn side by side in one. Each draws into another texture than the one before */
 } LnvRender2DStats;
 
 /** Frozen 1.0 minimum byte size of LnvRender2DStats (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
@@ -1969,6 +1971,7 @@ LNV_INLINE LnvRender2DStats lnv_render2d_stats_init(void)
     s.layer_textures = 0u;
     s.layer_bytes = 0u;
     s.end_ns = 0;
+    s.render_passes = 0u;
     return s;
 }
 

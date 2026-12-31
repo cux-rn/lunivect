@@ -214,7 +214,7 @@ static void fw_note_canvas(FwRun *run)
     lnv_render2d_stats(run->fp.r2d, &st);
     c->translate_ms = (double)st.end_ns * 1e-6;
     c->layer_mb = (double)st.layer_bytes / (1024.0 * 1024.0);
-    c->passes = 1u + st.layers + st.filter_passes;
+    c->passes = st.render_passes;
     c->layer_textures = st.layer_textures;
     c->batches = st.batches;
     run->seen++;

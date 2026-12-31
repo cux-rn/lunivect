@@ -60,6 +60,16 @@ static void sf_log(void *user, const LnvLogRecord *rec)
     snprintf(f->last, sizeof(f->last), "%s", rec->message);
 }
 
+/* Built with LNV_RENDER2D_FILTERS=OFF: what has filters in it is not drawn, and tests of that have nothing to look at. */
+static inline bool sf_has_filters(void)
+{
+#if defined(LNV_RENDER2D_HAS_FILTERS) && !LNV_RENDER2D_HAS_FILTERS
+    return false;
+#else
+    return true;
+#endif
+}
+
 static bool sf_env(const char *name)
 {
     const char *v = getenv(name);

@@ -384,7 +384,7 @@
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
 | T5-REF-05 | （6/8）文档级 CoW 增量状态树与 WAL 自动崩溃恢复（归领域/应用层） | — | not started（不进 1.0 · 应用层按需） |
 | T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | in progress (Claude)：Windows 上 implemented（2026-12-29，`RFC-0055` 第 1–5 批：画布、跟着屏幕的窗口、图片、视频、界面和布局；在真的广色域屏、HDR 屏上未测试）；第 6 批的 Metal（macOS、iOS）implemented（2026-12-31，iPad Pro M4 上自检过，样子没有人看过，见 `docs/handoff/2026-12-30-ios.md` §9），Android、Wayland 的窗口 not started，归大段二；CMYK 软打样 1.x（1.0 · 核心；见 `docs/handoff/2026-12-29-big-visual.md` §5–§10） |
-| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | in progress（1.0 · `Render2D`/`Render3D` 内部实现；负责人 2026-12-29 确认留在 1.0。2026-12-31 在 Adreno 650、Adreno 750、iPad M4 上量完：临时纹理复用已经有了；建议只做“并排的滤镜链合成一次”和“相邻的逐像素步骤并进一个着色器”，见 `docs/decisions/2026-12-31-passes-together.md`；架构师定：先做第一种） |
+| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | in progress（1.0 · `Render2D`/`Render3D` 内部实现；负责人 2026-12-29 确认留在 1.0。临时纹理复用已经有了；“互不相等的通道合着画”2026-12-31 实现并在两台安卓上量过，过了标准，见 `docs/decisions/2026-12-31-passes-together.md`；还没有在 iPad 和这台电脑上量，“相邻的逐像素步骤并进一个着色器”等架构师定） |
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |
