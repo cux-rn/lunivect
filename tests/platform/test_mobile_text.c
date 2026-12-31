@@ -380,7 +380,7 @@ static void test_plain_deleted(void)
     (void)lnv_mobile_text_take_(&m.t, &cfg);
     m.t.open = true;
     LNV_CHECK(MT_INSERT("12") && MT_MARK("ab", 2, 2));
-    LNV_CHECK(lnv_mobile_text_gone_(&m.t, "12a", 3u) == 0u && lnv_mobile_text_gone_(&m.t, "12", 2u) == 0u);
+    LNV_CHECK(lnv_mobile_text_gone_(&m.t, "12a", 3u) == 0u && lnv_mobile_text_gone_(&m.t, "12b", 3u) == 0u && lnv_mobile_text_gone_(&m.t, "12", 2u) == 0u);
     LNV_CHECK(lnv_mobile_text_gone_(&m.t, "1", 1u) == 1u && lnv_mobile_text_gone_(&m.t, "", 0u) == 2u && lnv_mobile_text_gone_(&m.t, "1ab", 3u) == 1u);
     /* One with a mirror hears of it as TEXT_REPLACE. */
     lnv_mobile_text_close_(&m.t);

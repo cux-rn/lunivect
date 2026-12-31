@@ -452,6 +452,13 @@ static void test_unplugged(void)
     LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
     LNV_CHECK_EQ_U64((uint64_t)(b.lost * 10u + b.back), 10u);
     LNV_CHECK_EQ_U64(b.out->offline_starts, 1u);
+
+    /* A call comes and ends: that is no reason to be heard from the loudspeaker. */
+    lnv_audio_session_taken_(&b.eng->session, false);
+    bed_wait_(&b, 0);
+    lnv_audio_session_given_(&b.eng->session, true);
+    bed_wait_(&b, 0);
+    LNV_CHECK_EQ_INT(bed_at_(&b, b.s).state, LNV_AUDIO_STREAM_PAUSED);
     LNV_CHECK_OK(lnv_audio_stream_play(b.out, b.s));
     LNV_CHECK(bed_run_(&b, 3u) > 0.2f);
 
