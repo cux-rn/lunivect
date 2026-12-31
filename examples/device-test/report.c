@@ -202,6 +202,11 @@ bool dt_frames_full_speed(const DtFrames *f)
     return f->period_ns > 0 && f->count > 0u && (double)f->sum_ns <= (double)f->period_ns * (double)f->count * 1.03;
 }
 
+bool dt_frames_at(const DtFrames *f, float hz)
+{
+    return hz > 0.0f && f->count > 0u && (double)f->sum_ns * (double)hz <= (double)f->count * 1e9 * 1.03;
+}
+
 /* ==== Fingers ================================================================================= */
 
 static DtFinger *dt_finger_of(DtFingers *f, uint64_t id)

@@ -9,12 +9,14 @@
 
 #define DT_COLOR_PATIENCE_MS 60000u         /* a simulator records without the encoder of a device */
 
-/* What a window with lnv_window_color_auto has on such a display, while something on it is brighter than white. */
-static LnvGpuColorSpace wanted(LnvDisplayColor kind)
+/* What a window with lnv_window_color_auto has on such a display, while something on it is brighter than white. GLES has only the colours. */
+static LnvGpuColorSpace wanted(const DtColor *c)
 {
-    return kind == LNV_DISPLAY_COLOR_HDR    ? LNV_GPU_COLOR_SPACE_SCRGB_LINEAR
-           : kind == LNV_DISPLAY_COLOR_WIDE ? LNV_GPU_COLOR_SPACE_DISPLAY_P3
-                                            : LNV_GPU_COLOR_SPACE_SRGB;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    if (c->gpu == NULL || lnv_gpu_device_caps(c->gpu, &caps) != LNV_OK) return LNV_GPU_COLOR_SPACE_SRGB;
+    if (c->kind == LNV_DISPLAY_COLOR_HDR && caps.hdr_output) return LNV_GPU_COLOR_SPACE_SCRGB_LINEAR;
+    return c->kind >= LNV_DISPLAY_COLOR_WIDE && (caps.features & LNV_GPU_FEAT_WIDE_SWAPCHAIN) != 0u ? LNV_GPU_COLOR_SPACE_DISPLAY_P3
+                                                                                                    : LNV_GPU_COLOR_SPACE_SRGB;
 }
 
 /* While the film plays: how long no new frame was shown, since the switch was turned. */
@@ -45,8 +47,8 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.wait_ms = 2000u;                                     /* the system gives the light bit by bit */
         break;
     case 1u:
-        if (!dt_step_wait(&s, c->told && c->space == wanted(c->kind), waited_ms, DT_STEP_PATIENCE_MS)) break;
-        expect(c->told && c->space == wanted(c->kind), "窗口用上了屏幕有的颜色");
+        if (!dt_step_wait(&s, c->told && c->space == wanted(c), waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(c->told && c->space == wanted(c), "窗口用上了屏幕有的颜色");
         gaps(p, "用上以后");
         if (p->sys.window != NULL) {
             LnvWindowDisplayColor d = lnv_window_display_color_init();
@@ -82,8 +84,8 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.wait_ms = 2000u;
         break;
     case 6u:
-        if (!dt_step_wait(&s, c->space == wanted(c->kind), waited_ms, DT_STEP_PATIENCE_MS)) break;
-        expect(c->space == wanted(c->kind), "再打开又用上了");
+        if (!dt_step_wait(&s, c->space == wanted(c), waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(c->space == wanted(c), "再打开又用上了");
         gaps(p, "再打开");
         if (!dt_color_prove(p, &proof, NULL)) {
             expect(false, "颜色画得出来，读得回来");

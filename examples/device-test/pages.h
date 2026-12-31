@@ -58,6 +58,7 @@ typedef struct DtSystem {
     uint32_t haptic, turn;       /* how often it was pressed */
     bool full, awake;
     uint64_t asked;              /* the file dialog that is open: 1 + the action, 0 none */
+    uint32_t opened_with;        /* how often another program has opened something with this one */
 } DtSystem;
 
 /* What the user has done on the page for sound. */

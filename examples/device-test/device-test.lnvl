@@ -182,7 +182,7 @@
             };
             { Column; width = "fill"; gap = 4;
                 { Button; id = "sys7"; text = "震动"; onClick = "onSystem"; };
-                { Text; text = "按七次，每次不一样。iPad 没有"; width = "fill"; textWrap = "word"; fontSize = 13; foreground = theme "color.textMuted"; };
+                { Text; text = "按七次，每次不一样。平板多半没有"; width = "fill"; textWrap = "word"; fontSize = 13; foreground = theme "color.textMuted"; };
                 { Text; text = bind "sys.r7"; width = "fill"; textWrap = "word"; };
             };
             { Column; width = "fill"; gap = 4;
@@ -272,7 +272,7 @@
               visibility = bind "if(hear.off == '', 'collapsed', 'visible')"; };
             { Text; text = bind "hear.on"; width = "fill"; textWrap = "word"; fontWeight = 600; visibility = bind "if(hear.off == '', 'visible', 'collapsed')"; };
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
-              text = "先打开旁白：设置 → 辅助功能 → 旁白，或者对 Siri 说“打开旁白”。左右划是下一个、上一个，点两下是按，上下划是调大小，三根手指划是翻页。打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。"; };
+              text = "先打开读屏：苹果是设置 → 辅助功能 → 旁白，安卓是设置 → 无障碍 → TalkBack。左右划是下一个、上一个，点两下是按，上下划是调大小，三根手指划是翻页。打开以后闭上眼睛，照着念的做五件事。哪里没有念、念两遍、念得不对，记下来告诉我们。"; };
             { Text; text = bind "hear.t0"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
             { Switch; id = "lamp"; accessibleName = "灯"; onChange = "onLamp"; };
             { Text; text = bind "hear.t1"; width = "fill"; textWrap = "word"; accessibleHeading = 2; };
@@ -312,7 +312,7 @@
             { Button; id = "share"; text = "导出结果"; variant = "primary"; onClick = "onShare"; };
             { Text; text = bind "out.status"; width = "fill"; textWrap = "word"; };
             { Text; width = "fill"; textWrap = "word"; foreground = theme "color.textMuted";
-              text = "同一个文件也在“文件”App 里：我的设备 → Lunivect Test → lunivect-test.txt。程序中断过也一样，重新打开再导出。"; };
+              text = "程序中断过也一样，重新打开再导出。苹果上同一个文件也在“文件”App 里：我的设备 → Lunivect Test → lunivect-test.txt。"; };
         };
         };
     };

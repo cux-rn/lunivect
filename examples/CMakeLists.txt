@@ -210,9 +210,9 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET SDL3::SDL3-static
 endif()
 
 # device-test: what a phone or a tablet does with Lunivect, for people who have the device but no computer with it (T7-IOS-01). On iOS
-# tools/ios/package_app.py makes the application of it; elsewhere the program is there to be compiled, and tests/apps/test_device_test.c
-# draws its pages.
-if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND TARGET Lunivect::Media AND NOT ANDROID)
+# tools/ios/package_app.py makes the application of it, on Android the Gradle project in device-test/android; elsewhere the program is there
+# to be compiled, and tests/apps/test_device_test.c draws its pages.
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND TARGET Lunivect::Media)
     set(_device_test "${CMAKE_CURRENT_SOURCE_DIR}/device-test")
     set(_device_inc "${CMAKE_CURRENT_BINARY_DIR}/device-test-gen/device-test.lnvl.inc")
     add_custom_command(OUTPUT "${_device_inc}"
@@ -230,9 +230,18 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         target_link_libraries(lunivect_device_test PRIVATE m)
     endif()
     lnv_apply_defaults(lunivect_device_test)
-    if((IOS OR TARGET SDL3::SDL3-static) AND TARGET lunivect_frame_bench)
-        add_executable(device-test device-test/main.c device-test/measure.c device-test/typing_steps.c device-test/typing_delete.c device-test/typing_probe.c device-test/system_steps.c
-            device-test/sound_steps.c device-test/color_steps.c device-test/voice_steps.c)
+    set(_device_program device-test/main.c device-test/measure.c device-test/typing_steps.c device-test/typing_delete.c device-test/typing_probe.c
+        device-test/system_steps.c device-test/sound_steps.c device-test/color_steps.c device-test/voice_steps.c)
+    if(ANDROID AND TARGET Lunivect::AndroidEntry AND TARGET lunivect_frame_bench)
+        # What GameActivity's Java side loads. The entry and what Java calls are not called from C: they are kept by name.
+        add_library(lnv_device_test SHARED ${_device_program} device-test/device_android.c device-test/film_android.c)
+        target_link_libraries(lnv_device_test PRIVATE lunivect_device_test lunivect_frame_bench Lunivect::App Lunivect::AndroidEntry lnv_agdk
+            android log mediandk m)
+        target_link_options(lnv_device_test PRIVATE "-Wl,-u,GameActivity_onCreate"
+            "-Wl,-u,Java_com_google_androidgamesdk_GameActivity_initializeNativeCode" "-Wl,-u,JNI_OnLoad" "-Wl,-z,max-page-size=16384")
+        lnv_apply_defaults(lnv_device_test)
+    elseif((IOS OR TARGET SDL3::SDL3-static) AND NOT ANDROID AND TARGET lunivect_frame_bench)
+        add_executable(device-test ${_device_program})
         target_link_libraries(device-test PRIVATE lunivect_device_test lunivect_frame_bench Lunivect::App)
         if(IOS)
             target_sources(device-test PRIVATE device-test/device_ios.m device-test/film_ios.m device-test/plain_ios.m)
@@ -244,7 +253,7 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
         endif()
         lnv_apply_defaults(device-test)
     endif()
-    if(LNV_BUILD_TESTS)
+    if(LNV_BUILD_TESTS AND NOT ANDROID)
         set(_lnv_tests "${PROJECT_SOURCE_DIR}/tests")
         add_executable(lnv_device_test_tests "${_lnv_tests}/apps/test_device_test.c" device-test/voice_steps.c device-test/color_steps.c "${_lnv_tests}/golden/golden.c"
             "${_lnv_tests}/unit/files_fixture.c" "${_lnv_tests}/unit/lnv_test_runner.c"

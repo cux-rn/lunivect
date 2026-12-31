@@ -94,7 +94,10 @@ static bool get_text(DtPages *p, uint32_t field, LnvStrBuf *out, LnvTextRange *a
     }
 }
 
-/* Into the field, with this text and the caret behind it. */
+static void rest(uint32_t ms) { g_probe.rest_until_ns = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS; }
+
+/* Into the field, with this text and the caret behind it. On Android the keyboard of the device then ends what it was composing, through
+ * the same connection that this types through, and it takes its time for that: nobody types on both at once. */
 static void begin(DtPages *p, uint32_t field, const char *text)
 {
     LnvTextRange end;
@@ -104,6 +107,7 @@ static void begin(DtPages *p, uint32_t field, const char *text)
     set_text(p, field, text);
     if (field == DT_FIELD_LINES) (void)lnv_text_area_set_selection(p->ui, p->field[field], end);
     else (void)lnv_text_field_set_selection(p->ui, p->field[field], end);
+    if (dt_device_keeps_typed()) rest(400u);
 }
 
 static void check(const char *name, const char *want, bool mirror)
@@ -116,8 +120,6 @@ static void check(const char *name, const char *want, bool mirror)
     g_probe.since_ns = lnv_time_now_ns();
     (void)snprintf(g_probe.name, sizeof(g_probe.name), "%s", name);
 }
-
-static void rest(uint32_t ms) { g_probe.rest_until_ns = lnv_time_now_ns() + (int64_t)ms * LNV_NS_PER_MS; }
 
 static bool agree(DtPages *p)
 {
@@ -136,6 +138,27 @@ static bool agree(DtPages *p)
     lnv_strbuf_destroy(&keyboard);
     lnv_strbuf_destroy(&control);
     return same;
+}
+
+/* For who looks for the reason: how long both are and where their selections are. Nothing of the text. */
+static void differs(DtPages *p)
+{
+    LnvStrBuf control, keyboard;
+    LnvTextRange at;
+    uint32_t from = 0u, to = 0u, mark_from = 0u, mark_to = 0u, same = 0u;
+    bool marked;
+    lnv_strbuf_init(&control, lnv_context_allocator(p->ctx));
+    lnv_strbuf_init(&keyboard, lnv_context_allocator(p->ctx));
+    (void)get_text(p, g_probe.field, &control, &at);
+    (void)dt_device_typed(&keyboard);
+    (void)dt_device_typed_selection(&from, &to);
+    marked = dt_device_typed_marked(&mark_from, &mark_to) == LNV_OK;
+    while (same < control.len && same < keyboard.len && control.data[same] == keyboard.data[same]) same += 1u;
+    dt_report_line(p->report, "    应当 %u 字节；框 %u 字节、选中 %u–%u；键盘 %u 字节、选中 %u–%u，组合%s %u–%u，应当有 %d 字节；前 %u 字节一样", (unsigned)g_probe.want.len, (unsigned)control.len,
+                   (unsigned)at.start_byte, (unsigned)at.end_byte, (unsigned)keyboard.len, (unsigned)from, (unsigned)to, marked ? "" : "没有",
+                   (unsigned)mark_from, (unsigned)mark_to, g_probe.marked != NULL ? (int)strlen(g_probe.marked) : -1, (unsigned)same);
+    lnv_strbuf_destroy(&keyboard);
+    lnv_strbuf_destroy(&control);
 }
 
 /* ---- The phases: each does one step and says what comes of it; false: it has none left ---------- */
@@ -266,7 +289,20 @@ static bool application(DtPages *p, uint32_t step)
     case 8u: begin(p, DT_FIELD_LINES, "short"); check("多行：短的", "short", true); break;
     case 9u: begin(p, DT_FIELD_LINES, "a much longer text than before"); check("多行：换成长的", "a much longer text than before", true); break;
     case 10u: ins(" here"); check("多行：接着打", "a much longer text than before here", true); break;
-    case 11u: begin(p, DT_FIELD_LINES, ""); ins("z"); check("多行：清空马上打", "z", true); break;
+    case 11u:
+        begin(p, DT_FIELD_LINES, "");
+        if (dt_device_keeps_typed()) {       /* until it has the new text it types into the old one, and that goes with it (RFC-0025 section 5.2) */
+            check("多行：清空", "", true);
+            break;
+        }
+        ins("z");
+        check("多行：清空马上打", "z", true);
+        break;
+    case 12u:
+        if (!dt_device_keeps_typed()) return false;
+        ins("z");
+        check("多行：清空以后打", "z", true);
+        break;
     default: return false;
     }
     return true;
@@ -380,6 +416,40 @@ static bool random_edits(DtPages *p, uint32_t field, uint32_t step)
     return true;
 }
 
+/* A box for a number says nothing of its text to the keyboard, so it gets what is typed and a key for what is deleted (KI-2115). */
+static bool number(DtPages *p, uint32_t step, void (*expect)(bool good, const char *what))
+{
+    static LnvNode box;
+    float v;
+    switch (step) {
+    case 0u:
+        box.id = 0u;
+        if (lnv_node_create(p->ui, LNV_WIDGET_SPIN_BOX, &box) != LNV_OK ||
+            lnv_node_append(p->ui, lnv_node_parent(p->ui, p->field[DT_FIELD_ENGLISH]), box) != LNV_OK) {
+            expect(false, "放一个数字框");
+            return false;
+        }
+        (void)lnv_node_set_float(p->ui, box, LNV_PROP_MAX, 99999.0f);
+        rest(100u);
+        break;
+    case 1u: (void)lnv_node_focus(p->ui, box, LNV_FOCUS_POINTER); rest(600u); break;
+    case 2u: ins("1"); ins("2"); ins("3"); ins("4"); rest(300u); break;
+    case 3u:
+        kb(DT_TYPE_DELETE, "");
+        if (dt_device_type(DT_TYPE_PRESS_DELETE, "", lnv_vec2(0.0f, 0.0f)) == LNV_ERR_UNSUPPORTED) kb(DT_TYPE_DELETE, "");
+        rest(900u);
+        break;
+    case 4u: ins("5"); ins("\n"); rest(300u); break;
+    default:
+        v = lnv_node_get_float(p->ui, box, LNV_PROP_VALUE);
+        expect(v == 125.0f, "数字框里打四个删两个，再打一个，得 125");
+        if (v != 125.0f) dt_report_line(p->report, "    得到 %.0f", (double)v);
+        lnv_node_destroy(p->ui, box);
+        return false;
+    }
+    return true;
+}
+
 bool dt_probe_frame(DtPages *p, void (*expect)(bool good, const char *what))
 {
     Probe *q = &g_probe;
@@ -396,6 +466,7 @@ bool dt_probe_frame(DtPages *p, void (*expect)(bool good, const char *what))
         q->looks += 1u;
         if (q->calm < 3u && (q->looks < PROBE_LOOKS || now - q->since_ns < PROBE_LONG_MS * LNV_NS_PER_MS)) return true;
         expect(q->calm >= 3u, q->name);
+        if (q->calm < 3u) differs(p);
         q->waiting = false;
     }
     switch (q->phase) {
@@ -409,7 +480,8 @@ bool dt_probe_frame(DtPages *p, void (*expect)(bool good, const char *what))
     case 7u: more = long_text(p, q->step); break;
     case 8u: more = random_edits(p, DT_FIELD_ENGLISH, q->step); break;
     case 9u: more = random_edits(p, DT_FIELD_LINES, q->step); break;
-    case 10u: {
+    case 10u: more = number(p, q->step, expect); break;
+    case 11u: {
         LnvNode none;
         uint32_t i;
         none.id = 0u;

@@ -178,6 +178,7 @@ static void test_frames(void)
     LNV_CHECK(f.count > 235u && f.late <= 1u);
     LNV_CHECK_NEAR(dt_frames_per_second(&f), 120.0, 1.0);
     LNV_CHECK(dt_frames_full_speed(&f));
+    LNV_CHECK(dt_frames_at(&f, 60.0f) && dt_frames_at(&f, 120.0f) && !dt_frames_at(&f, 130.0f) && !dt_frames_at(&f, 0.0f));
     LNV_CHECK(f.lagged == 0u);
     dt_frames_lag(&f, 0);                              /* nobody knows */
     dt_frames_lag(&f, t + 1);                          /* not before it was seen */

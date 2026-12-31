@@ -201,10 +201,25 @@ static void dt_ask(DtPages *p, DtAction a)
     else dt_plain(p, a, r, "");
 }
 
+LnvResult dt_system_read(DtPages *p, const char *uri, uint64_t size, uint32_t *out_ms)
+{
+    const int64_t began = lnv_time_now_ns();
+    uint64_t got, said;
+    const LnvResult r = dt_read(p, uri, NULL, &got, &said);
+    *out_ms = (uint32_t)((lnv_time_now_ns() - began) / LNV_NS_PER_MS);
+    return r == LNV_OK && (got != size || said != size) ? LNV_ERR_IO : r;
+}
+
 void dt_system_event(DtPages *p, const LnvEvent *ev)
 {
     const LnvFileDialogEventData *d = &ev->u.dialog;
     DtAction a;
+    if (ev->type == LNV_EVENT_OPEN_FILES && ev->u.open_files.count != 0u) {
+        p->sys.opened_with += 1u;
+        dt_pages_log(p, "别的程序用这个程序打开了文件");
+        dt_opened(p, DT_ACTION_OPEN, ev->u.open_files.paths[0]);
+        return;
+    }
     if (ev->type != LNV_EVENT_FILE_DIALOG || p->sys.asked == 0u || d->request_id != p->sys.asked) return;
     a = (DtAction)(p->sys.asked - 1u);
     p->sys.asked = 0u;

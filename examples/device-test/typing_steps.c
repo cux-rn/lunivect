@@ -54,6 +54,7 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
     s.wait_ms = 150u;
     s.shot = NULL;
     s.until_covered = false;
+    s.skip = 0u;
     s.done = false;
     switch (step) {
     case 0u:
@@ -114,7 +115,7 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
         break;
     case 10u:
         expect(dt_is(p, DT_FIELD_PASSWORD, "abc123"), "密码打对");
-        expect(dt_reads(p, "******"), "键盘读不到密码");
+        expect(dt_reads(p, dt_device_keeps_typed() ? "abc123" : "******"), "密码框里，键盘最多知道它自己打的");
         (void)lnv_node_set_string(p->ui, p->field[DT_FIELD_EMOJI], LNV_PROP_TEXT, dt_typing_left(0u));
         dt_go_to(p, DT_FIELD_EMOJI);
         break;
@@ -137,7 +138,11 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
         break;
     case 17u:
         expect(dt_is(p, DT_FIELD_LINES, "第一行\n第二行"), "多行里回车是换行");
-        (void)dt_device_type(DT_TYPE_DRAG_BEGIN, "", lnv_vec2(200.0f, 400.0f));
+        if (dt_device_type(DT_TYPE_DRAG_BEGIN, "", lnv_vec2(200.0f, 400.0f)) == LNV_ERR_UNSUPPORTED) {     /* its keyboards have no such thing */
+            s.shot = "typed";
+            s.skip = 5u;
+            break;
+        }
         (void)dt_device_type(DT_TYPE_DRAG_TO, "", lnv_vec2(200.0f, 380.0f));      /* a line up */
         s.wait_ms = 600u;
         break;
@@ -172,14 +177,18 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
         (void)dt_device_type(DT_TYPE_DRAG_END, "", lnv_vec2(-128.0f, 380.0f));
         s.shot = "typed";
         break;
-    case 23u: {
+    case 23u:
+        dt_go_to(p, DT_FIELD_PASSWORD);
+        break;
+    case 24u: {
         LnvNode none;
+        expect(dt_is(p, DT_FIELD_PASSWORD, "abc123") && dt_reads(p, "******"), "回到密码框，键盘读不到密码");
         none.id = 0u;
         (void)lnv_node_focus(p->ui, none, LNV_FOCUS_PROGRAM);
         s.until_free = true;
         break;
     }
-    case 24u:
+    case 25u:
         expect(covered == 0.0f, "键盘收起来，下面空出来了");
         expect(dt_device_typed(NULL) != LNV_OK, "没有框在打字");
         s.done = true;

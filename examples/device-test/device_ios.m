@@ -465,6 +465,9 @@ LnvResult dt_device_typed(LnvStrBuf *out)
     return out == NULL ? LNV_OK : lnv_strbuf_append_cstr(out, dt_between(v, v.beginningOfDocument, v.endOfDocument));
 }
 
+bool dt_device_takes_locale(void) { return false; }
+bool dt_device_keeps_typed(void) { return false; }
+
 LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
 {
     UIView<UITextInput> *v = dt_typing();
@@ -494,6 +497,20 @@ static UIDocumentPickerViewController *dt_picker(const LnvPlatformWindow *window
     if (![top isKindOfClass:[UIDocumentPickerViewController class]] || top.isBeingPresented || top.isBeingDismissed) return nil;
     return (UIDocumentPickerViewController *)top;
 }
+
+LnvResult dt_device_open_with(const char *path)
+{
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;                                 /* only another program can */
+}
+
+const char *dt_device_slow_file(uint32_t *out_size)
+{
+    *out_size = 0u;
+    return NULL;
+}
+
+void dt_device_pick_next(const char *path) { LNV_UNUSED(path); }
 
 bool dt_device_picking(const LnvPlatformWindow *window) { return dt_picker(window) != nil; }
 
@@ -570,6 +587,8 @@ LnvResult dt_device_sound(uint32_t what)
         [c postNotificationName:AVAudioSessionInterruptionNotification object:[AVAudioSession sharedInstance]
                        userInfo:@{AVAudioSessionInterruptionTypeKey : @(AVAudioSessionInterruptionTypeEnded),
                                   AVAudioSessionInterruptionOptionKey : @(AVAudioSessionInterruptionOptionShouldResume)}];
+    } else if (what != DT_UNPLUGGED) {
+        return LNV_ERR_UNSUPPORTED;
     } else {
         [c postNotificationName:AVAudioSessionRouteChangeNotification object:[AVAudioSession sharedInstance]
                        userInfo:@{AVAudioSessionRouteChangeReasonKey : @(AVAudioSessionRouteChangeReasonOldDeviceUnavailable)}];

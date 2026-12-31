@@ -34,6 +34,7 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         break;
     case 2u:
         (void)lnv_fs_write_all(file, "old", 3u, LNV_FS_REPLACE);
+        dt_device_pick_next(file);
         dt_system_do(p, DT_ACTION_SAVE);
         break;
     case 3u:
@@ -51,6 +52,7 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
     case 5u:
         if (!dt_step_wait(&s, dt_system_said(p, DT_ACTION_SAVE, "长的一样，再存短的一样"), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(dt_system_said(p, DT_ACTION_SAVE, "长的一样，再存短的一样"), "存文件，长的换成短的");
+        dt_device_pick_next(file);
         dt_system_do(p, DT_ACTION_OPEN);
         break;
     case 7u:
@@ -63,7 +65,10 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         dt_system_do(p, DT_ACTION_AGAIN);
         expect(dt_system_said(p, DT_ACTION_AGAIN, "和系统说的一样"), "用记下来的书签再打开");
         break;
-    case 9u: dt_system_do(p, DT_ACTION_OPEN); break;
+    case 9u:
+        dt_device_pick_next(NULL);
+        dt_system_do(p, DT_ACTION_OPEN);
+        break;
     case 11u:
         expect(dt_device_pick(w, NULL) == LNV_OK, "不选，关掉");
         s.wait_ms = 1500u;
@@ -99,6 +104,30 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         expect(!dt_system_said(p, DT_ACTION_TURN, "不行"), "锁定方向");
         s.wait_ms = 1500u;
         break;
+    case 18u:
+        (void)lnv_fs_write_all(file, "from outside", 12u, LNV_FS_REPLACE);
+        p->sys.opened_with = 0u;
+        if (dt_device_open_with(file) == LNV_ERR_UNSUPPORTED) s.wait_ms = 0u;
+        break;
+    case 19u:
+        if (dt_device_slow_file(&i) == NULL) break;            /* both are there, or none */
+        if (!dt_step_wait(&s, p->sys.opened_with != 0u, waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(p->sys.opened_with == 1u && dt_system_said(p, DT_ACTION_OPEN, "读到 12 字节，和系统说的一样"), "别的程序交过来的文件");
+        (void)lnv_fs_remove(file);
+        break;
+    case 20u: {                                                /* the thread that draws does not wait for it, and gets it later */
+        const char *slow = dt_device_slow_file(&i);
+        uint32_t ms = 0u;
+        LnvResult r;
+        if (slow == NULL) break;
+        r = dt_system_read(p, slow, i, &ms);
+        if (waited_ms == 0u) expect(r == LNV_ERR_BUSY, "还没到的文件：先说还没有");
+        if (ms > 1500u) expect(false, "还没到的文件：界面没有等它");
+        s.stay = r == LNV_ERR_BUSY && waited_ms < DT_STEP_PATIENCE_MS;
+        s.wait_ms = 200u;
+        if (!s.stay) expect(r == LNV_OK, "还没到的文件：到了以后读到全部");
+        break;
+    }
     default: s.done = true; break;
     }
     return s;

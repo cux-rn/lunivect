@@ -39,7 +39,7 @@ AGAIN_SECONDS = 60          # until the display has used something
 SEEN = "系统说看见的第一个是"       # once for each time it is opened
 DARK = "屏幕一张都没有用上"         # it was in front for three seconds, and nothing of it could be seen
 # `keyboard` is for the one who reads the output: what the system writes after it is about its keyboard.
-LINE = re.compile(r"DEVICE-TEST (shot|away|keyboard|problem|done) (.*)")
+LINE = re.compile(r"DEVICE-TEST (shot|away|locale|keyboard|problem|done) (.*)")
 
 
 def parse(line):
@@ -59,7 +59,7 @@ def verdict(said, pictures=True):
         out.append("the program has not come to its end")
     if pictures and not any(what == "shot" for what, _ in said):
         out.append("there is no picture")
-    if not pictures and any(what in ("shot", "away") for what, _ in said):
+    if not pictures and any(what in ("shot", "away", "locale") for what, _ in said):
         out.append("the program waits for somebody")
     return out
 

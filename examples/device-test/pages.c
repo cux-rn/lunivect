@@ -368,7 +368,7 @@ static void dt_tell_step(DtPages *p, DtStep step)
 {
     static const char *const path[DT_STEP_COUNT] = {"life.left", "life.locked", "life.turned", "life.split"};
     static const char *const what[DT_STEP_COUNT] = {"切到别的 App，过几秒再回来", "锁屏，过几秒再打开", "把设备横过来，再竖回去（先关掉方向锁定）",
-                                                    "只有 iPad：和别的 App 并排，拖中间的分隔线"};
+                                                    "和别的 App 并排（分屏），拖中间的分隔线。iPhone 没有"};
     dt_setf(p, path[step], "%s  %u. %s", p->step[step] ? "✓" : "○", step + 1u, what[step]);
 }
 

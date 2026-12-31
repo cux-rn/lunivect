@@ -66,6 +66,9 @@ LnvResult dt_device_typed(LnvStrBuf *out)
     return LNV_ERR_UNSUPPORTED;
 }
 
+bool dt_device_takes_locale(void) { return false; }
+bool dt_device_keeps_typed(void) { return false; }
+
 LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to)
 {
     *from = *to = 0u;
@@ -134,6 +137,20 @@ LnvResult dt_device_plain_set(const char *text)
 }
 
 void dt_device_plain_end(void) {}
+
+LnvResult dt_device_open_with(const char *path)
+{
+    LNV_UNUSED(path);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+const char *dt_device_slow_file(uint32_t *out_size)
+{
+    *out_size = 0u;
+    return NULL;
+}
+
+void dt_device_pick_next(const char *path) { LNV_UNUSED(path); }
 
 bool dt_device_picking(const LnvPlatformWindow *window)
 {

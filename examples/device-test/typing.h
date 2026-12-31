@@ -21,6 +21,7 @@ typedef struct DtTypingStep {
     bool until_covered;          /* wait for the keyboard, as long as it is worth it */
     bool until_free;             /* wait until it has gone */
     bool done;
+    uint32_t skip;               /* so many steps are not for this system */
 } DtTypingStep;
 /* `covered`: how much of the window the keyboard covers now. */
 DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*expect)(bool good, const char *what));
