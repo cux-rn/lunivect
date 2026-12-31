@@ -127,12 +127,12 @@ struct LnvWindow {
     int32_t drawn_w, drawn_h;     /* pixels of the last frame */
     LnvPresentCallback present_cb; /* RFC-0033 §2.2; NULL = zero overhead */
     void *present_cb_user;
-    LnvAppPresentQueue_ present_q; /* only touched when present_cb != NULL */
+    LnvAppPresentQueue_ present_q; /* empty unless there is a present_cb or it is back_again */
     bool present_feedback_active;  /* true while swapchain feedback is enabled on w->sc */
     /* The application is back, and the system may not have used the frame that was drawn at once: it is drawn again when the window has the
      * focus, and once more if the display then says that it left it out. */
     bool back;                     /* and has not had the focus since */
-    bool back_again;               /* a frame that is left out may be drawn again */
+    bool back_again;               /* until the display has used a frame: one that is left out is drawn again */
     LnvColor8 platform_bg;       /* last colour given to the platform window (RFC-0003 Rev 2) */
     LnvAppMaterial_ material;    /* RFC-0054 §4; all zero without one */
     LnvAppColor_ *color;         /* RFC-0055; NULL until something else than sRGB is asked for */
@@ -794,10 +794,13 @@ static void lnv_app_maybe_ack_sync_(LnvApp *app, uint32_t window_id, uint32_t ev
 
 static void lnv_app_poll_present_feedback_(LnvApp *app, LnvWindow *w, int64_t now_ns, bool flush_all);
 
+/* Whether anybody wants to know what became of the frames: the application, or we do for a while. */
+static bool lnv_app_listens_(const LnvWindow *w) { return w->present_cb != NULL || w->stuck_slow || w->back_again; }
+
 static void lnv_app_sync_present_feedback_(LnvWindow *w)
 {
     if (w == NULL) return;
-    if ((w->present_cb != NULL || w->stuck_slow) && w->sc != NULL) {
+    if (lnv_app_listens_(w) && w->sc != NULL) {
         if (!w->present_feedback_active) {
             if (lnv_app_set_feedback_(w->sc, true) == LNV_OK) {
                 w->present_feedback_active = true;
@@ -816,6 +819,14 @@ static void lnv_app_free_(LnvWindow *w)
     w->stuck_ns = w->stuck_hold_ns = 0;
     if (!w->stuck_slow) return;
     w->stuck_slow = false;
+    lnv_app_sync_present_feedback_(w);
+}
+
+/* It is shown, or nobody can tell. */
+static void lnv_app_seen_again_(LnvWindow *w)
+{
+    w->back_again = false;
+    if (w->present_cb == NULL) lnv_app_present_queue_clear_(&w->present_q);
     lnv_app_sync_present_feedback_(w);
 }
 
@@ -842,7 +853,7 @@ static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
         w->sc_retire_pending = true;
         return;
     }
-    if (w->present_cb != NULL && w->present_q.count > 0u) {
+    if (w->present_q.count > 0u) {
         lnv_app_poll_present_feedback_(app, w, lnv_time_now_ns(), true);
     }
     w->present_feedback_active = false;
@@ -1851,7 +1862,7 @@ static void lnv_app_deliver_present_info_(LnvApp *app, LnvWindow *w, const LnvPr
 static void lnv_app_poll_present_feedback_(LnvApp *app, LnvWindow *w, int64_t now_ns, bool flush_all)
 {
     LnvPresentInfo info;
-    if (app == NULL || w == NULL || w->dead || (w->present_cb == NULL && !w->stuck_slow)) return;
+    if (app == NULL || w == NULL || w->dead || !lnv_app_listens_(w)) return;
     if (w->present_q.count == 0u && !w->stuck_slow) return;
     if (w->present_feedback_active && w->sc != NULL) {
         LnvGpuPresentFeedback fb[64];
@@ -1864,15 +1875,18 @@ static void lnv_app_poll_present_feedback_(LnvApp *app, LnvWindow *w, int64_t no
                                                         fb[i].display_ns, fb[i].flags);
         }
     }
-    while (!w->dead && w->present_cb != NULL) {
+    while (!w->dead) {
         bool ok = flush_all ? lnv_app_present_queue_pop_force_(&w->present_q, w->id, &info)
                             : lnv_app_present_queue_pop_ready_(&w->present_q, w->id, now_ns, &info);
         if (!ok) break;
-        if (w->back_again && info.frame_number == w->frame_number) {        /* of the last one: nothing else comes after it */
-            w->back_again = false;
-            if ((info.flags & LNV_PRESENT_INFO_DROPPED) != 0u) w->dirty = true;
-        }
         lnv_app_deliver_present_info_(app, w, &info);
+        if (w->dead || !w->back_again || flush_all) continue;
+        if ((info.flags & LNV_PRESENT_INFO_DISPLAY_TIME_VALID) != 0u) {
+            lnv_app_seen_again_(w);
+        } else if (info.frame_number == w->frame_number && !lnv_app_has_frame_(w, now_ns)) {   /* nothing else comes after it */
+            if ((info.flags & LNV_PRESENT_INFO_DROPPED) != 0u) w->dirty = true;
+            lnv_app_seen_again_(w);
+        }
     }
 }
 
@@ -2085,6 +2099,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
                 if (w->visible && !w->surface_lost) {
                     w->dirty = w->back_again = true;
                     lnv_app_free_(w);
+                    lnv_app_sync_present_feedback_(w);
                 }
             }
             w->focus_edit_version++;
@@ -2203,6 +2218,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             if (it->dead || !it->visible || it->surface_lost) continue;
             it->dirty = it->back = it->back_again = true;
             lnv_app_free_(it);                         /* what kept it from drawing was on the way out */
+            lnv_app_sync_present_feedback_(it);
         }
     }
     if (ev->type == LNV_EVENT_DISPLAYS_CHANGED) {
@@ -2711,7 +2727,8 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             if (live) app->counters.live_resize_frames++;
             lnv_app_record_stats_(app, &st, finfo.frame);
             lnv_platform_frame_drawn_(app->platform, lnv_app_frame_limit_(app));
-            if (w->present_cb != NULL) {
+            if (w->present_cb == NULL && w->back_again && !w->present_feedback_active) lnv_app_seen_again_(w);
+            if (w->present_cb != NULL || w->back_again) {
                 /* RFC-0033 §2.2 / §2.3: deliver strictly once per presented frame after end_frame. */
                 int64_t refresh_ns = (w->cap_mode != LNV_FRAME_RATE_CAP_NONE && w->cap.period_ns > 0)
                                          ? w->cap.period_ns
@@ -2951,7 +2968,7 @@ static int64_t lnv_app_idle_timeout_(const LnvApp *app, int64_t now_ns)
             const int64_t dark = w->color->off_ns > now_ns ? w->color->off_ns - now_ns : 0;
             if (timeout < 0 || dark < timeout) timeout = dark;
         }
-        if (w->present_cb != NULL && w->present_q.count > 0u) {
+        if (w->present_q.count > 0u) {
             int64_t p_dl = lnv_app_present_queue_earliest_deadline_(&w->present_q, now_ns);
             if (p_dl < INT64_MAX) {
                 int64_t p_t = p_dl - now_ns;
@@ -2983,7 +3000,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     LnvResult r;
     t_wait_end = lnv_time_now_ns();
     for (w = app->windows; w != NULL; w = w->next) {
-        if (!w->dead && (w->present_cb != NULL || w->stuck_slow)) {
+        if (!w->dead && lnv_app_listens_(w)) {
             lnv_app_poll_present_feedback_(app, w, t_wait_end, false);
         }
         if (w->stuck_ns != 0 && t_wait_end >= w->stuck_ns) w->blocked = false;       /* another try */
@@ -3050,7 +3067,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     t_input = lnv_time_now_ns();
     if (!app->lost && app->fatal == LNV_OK) {
         for (w = app->windows; w != NULL; w = w->next) {
-            if (!w->dead && w->present_cb != NULL && w->present_q.count > 0u) {
+            if (!w->dead && w->present_q.count > 0u) {
                 lnv_app_poll_present_feedback_(app, w, t_input, false);
             }
         }
@@ -4069,11 +4086,12 @@ LnvResult lnv_window_set_present_callback(LnvWindow *window, LnvPresentCallback 
         return lnv_context_fail(window->app->ctx, LNV_ERR_PRECONDITION,
                                 "lnv_window_set_present_callback: window already destroyed");
     }
+    if ((callback == NULL || window->present_cb == NULL) && window->present_q.count > 0u) {   /* not of frames from before */
+        lnv_app_present_queue_clear_(&window->present_q);
+        if (window->back_again) window->dirty = true;                                          /* nobody would tell of the last one */
+    }
     window->present_cb = callback;
     window->present_cb_user = (callback != NULL) ? user : NULL;
-    if (callback == NULL) {
-        lnv_app_present_queue_clear_(&window->present_q);
-    }
     lnv_app_sync_present_feedback_(window);
     return LNV_OK;
 }
