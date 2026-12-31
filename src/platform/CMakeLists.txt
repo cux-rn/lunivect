@@ -45,6 +45,10 @@ endif()
 # SDL3 backend wherever third_party/ builds SDL (desktop platforms, LNV_PLATFORM_SDL3).
 if(TARGET SDL3::SDL3-static)
     list(APPEND LNV_PLATFORM_SOURCES backend_sdl3.c)
+    # Without SDL's fast loops for every pair of pixel formats, its run-length encoding, YUV and software renderer: 380 KB in every
+    # program that opens a window. Only the pictures of icons and cursors go through SDL, and the plain loop that stays gives the same pixels
+    # (deps.sdl3 looks at them).
+    target_compile_definitions(SDL3-static PRIVATE SDL_LEAN_AND_MEAN)
     if(WIN32)
         list(APPEND LNV_PLATFORM_SOURCES system_prefs_win32.c hotkeys_win32.c window_material_win32.c window_color_win32.c)
     elseif(APPLE)
