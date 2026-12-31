@@ -4255,20 +4255,21 @@ static void test_touch_tab_bar_scroll(void)
             }
             tt_frame_(0);
             tt_frame_(TT_FRAME_60);
-            LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, mode == 0u ? 0u : 9u, &before));
+            LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &before));
             if (mode == 0u) {
                 tt_drag_(1u, lnv_vec2(60.0f, 150.0f), lnv_vec2(60.0f, 70.0f), 4, 16 * TT_MS);
                 tt_do_(TT_UP, 1u, 60.0f, 70.0f, 16 * TT_MS);
             } else {
-                tt_drag_(1u, lnv_vec2(200.0f, 16.0f), lnv_vec2(100.0f, 16.0f), 4, 16 * TT_MS);
-                tt_do_(TT_UP, 1u, 100.0f, 16.0f, 16 * TT_MS);
+                /* KI-317: RTL tab 0 starts flush on the right; dragging right reveals tabs to the left. */
+                tt_drag_(1u, lnv_vec2(100.0f, 16.0f), lnv_vec2(200.0f, 16.0f), 4, 16 * TT_MS);
+                tt_do_(TT_UP, 1u, 200.0f, 16.0f, 16 * TT_MS);
             }
             (void)tt_settle_();
-            LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, mode == 0u ? 0u : 9u, &after));
+            LNV_REQUIRE(lnv_wtab_drawn_rect_for_test_(tt_.ui, tabs, 0u, &after));
             if (mode == 0u) {
                 LNV_CHECK(after.y < before.y - 30.0f);
             } else {
-                LNV_CHECK(after.x < before.x - 30.0f);
+                LNV_CHECK(after.x > before.x + 30.0f);
             }
             tt_close_();
         }

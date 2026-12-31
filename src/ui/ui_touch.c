@@ -558,11 +558,18 @@ static double lnv_uitouch_along_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 f
     double by;
     if (*io_axis < 0) *io_axis = fabsf(d.x) >= fabsf(d.y) ? 0 : 1;
     by = -(double)(*io_axis == 0 ? d.x : d.y);
-    if (*io_axis == 0 && cls != NULL && cls->hooks != NULL && cls->hooks->scroll_bars != NULL) {
-        LnvUiScrollBars_ bars;
-        memset(&bars, 0, sizeof(bars));
-        cls->hooks->scroll_bars(ui, n, &bars);
-        if (bars.from_end[0]) by = -by;
+    if (*io_axis == 0 && cls != NULL && cls->hooks != NULL) {
+        if (cls->hooks->scroll_bars != NULL) {
+            LnvUiScrollBars_ bars;
+            memset(&bars, 0, sizeof(bars));
+            cls->hooks->scroll_bars(ui, n, &bars);
+            if (bars.from_end[0]) by = -by;
+        } else if (cls->hooks->scroll_range != NULL) {
+            LnvUiScrollRange_ range;
+            memset(&range, 0, sizeof(range));
+            cls->hooks->scroll_range(ui, n, &range);
+            if (range.from_right) by = -by;
+        }
     }
     return isfinite(by) ? by : 0.0;
 }
