@@ -33,6 +33,33 @@ static bool env_is(const char *name, const char *value)
     return v != NULL && strcmp(v, value) == 0;
 }
 
+#if defined(__ANDROID__)
+/* KI-2288: whoever comes into the driver of the GPU with Vulkan has been there with EGL before, which only one thread at a time can be. */
+static void test_vulkan_egl_first(void)
+{
+    typedef void *(*GetDisplay)(void *);
+    typedef const char *(*QueryString)(void *, int32_t);
+    void *lib = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL), *sym;
+    GetDisplay get = NULL;
+    QueryString query = NULL;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LNV_REQUIRE(lib != NULL);
+    sym = dlsym(lib, "eglGetDisplay");
+    memcpy(&get, &sym, sizeof(get));
+    sym = dlsym(lib, "eglQueryString");
+    memcpy(&query, &sym, sizeof(query));
+    LNV_REQUIRE(get != NULL && query != NULL);
+    if (query(get(NULL), 0x3054) != NULL) printf("  EGL was there before: this says nothing\n");      /* EGL_VERSION */
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    dd.backend = LNV_GPU_BACKEND_VULKAN;
+    if (lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK) lnv_gpu_device_destroy(dev);
+    lnv_context_destroy(ctx);
+    LNV_CHECK(query(get(NULL), 0x3054) != NULL);
+}
+#endif
+
 static void test_vulkan_device(void)
 {
     RenderFx f;
@@ -1328,6 +1355,9 @@ static void test_vulkan_samples(void)
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
     {"gpu.vulkan.samples", test_vulkan_samples},
+#if defined(__ANDROID__)
+    {"gpu.vulkan.egl_first", test_vulkan_egl_first},
+#endif
     {"gpu.vulkan.recover", test_vulkan_recover},
 #if defined(_WIN32)
     {"gpu.vulkan.swapchain", test_vulkan_swapchain},

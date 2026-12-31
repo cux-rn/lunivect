@@ -37,6 +37,7 @@
 #elif defined(__ANDROID__)
 #  include <android/api-level.h>
 #  include <android/hardware_buffer.h>
+#  include <dlfcn.h>
 #endif
 
 #include "lnv_volk.h"
@@ -3887,6 +3888,27 @@ static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items,
     return lnv_gpu_init_fail_(d->ctx, LNV_ERR_IO, "Vulkan: vkEnumeratePhysicalDevices kept returning VK_INCOMPLETE");
 }
 
+#if defined(__ANDROID__)
+/* Qualcomm's drivers read what they have to do for this very program as soon as either API comes into them, and guard that by nothing: a
+ * program has ended there when the system's own drawing thread began with EGL while this one began with Vulkan (KI-2288). Android lets one
+ * thread at a time into eglInitialize, and the second one finds it done. So after this nobody else is in there. */
+static void lnv_vk_egl_first_(void)
+{
+    typedef void *(*GetDisplay)(void *);
+    typedef unsigned (*Initialize)(void *, int32_t *, int32_t *);
+    void *lib = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);          /* it stays: the system has it as well */
+    GetDisplay get = NULL;
+    Initialize init = NULL;
+    void *sym;
+    if (lib == NULL) return;
+    sym = dlsym(lib, "eglGetDisplay");
+    memcpy(&get, &sym, sizeof(get));
+    sym = dlsym(lib, "eglInitialize");
+    memcpy(&init, &sym, sizeof(init));
+    if (get != NULL && init != NULL) (void)init(get(NULL), NULL, NULL);      /* nobody ends it, as the system does not either */
+}
+#endif
+
 static LnvResult lnv_vk_create_instance_(LnvVk_ *d, const LnvGpuDeviceDesc *desc)
 {
     PFN_vkCreateInstance create_instance = (PFN_vkCreateInstance)d->gipa(VK_NULL_HANDLE, "vkCreateInstance");
@@ -4594,6 +4616,9 @@ LnvResult lnv_gpu_vulkan_backend_create_ex_(LnvContext *ctx, const LnvGpuDeviceD
 #endif
     } else {
         LnvVkCandidate_ cand;
+#if defined(__ANDROID__)
+        lnv_vk_egl_first_();
+#endif
         if (lnv_volk_load_loader(&d->gipa) != VK_SUCCESS || d->gipa == NULL) {
             r = lnv_gpu_init_fail_(ctx, LNV_ERR_UNSUPPORTED, "Vulkan: no Vulkan loader on this system");
         }
