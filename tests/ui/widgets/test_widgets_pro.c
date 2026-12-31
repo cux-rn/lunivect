@@ -14187,7 +14187,7 @@ static void test_b4_p2_table_shift_columns_and_semantics(void)
     LnvTableColumnDesc cols[2];
     LnvListChange ch;
     uint32_t sel_rows[4];
-    uint32_t sel_tot = 0u, n_kids = 0u;
+    uint32_t sel_tot = 0u, n_kids = 0u, kid = 0u;
     LnvSemanticId kids[8];
     LnvSemanticInfo ti = lnv_semantic_info_init();
     LnvSemanticInfo ri = lnv_semantic_info_init();
@@ -14221,12 +14221,14 @@ static void test_b4_p2_table_shift_columns_and_semantics(void)
     LNV_CHECK_EQ_U64(sel_tot, 1u);
     LNV_CHECK_EQ_U64(sel_rows[0], 6u);
 
-    /* 43#18 TableView semantics: set_size + virtual TABLE_ROW children + selected state. */
+    /* 43#18 TableView semantics: set_size + virtual TABLE_ROW children, behind those of the header + selected state. */
     LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(tv), &ti));
     LNV_CHECK_EQ_U64(ti.set_size, 13u);
     n_kids = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(tv), kids, 8u);
     LNV_CHECK(n_kids > 0u);
     LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[0], &ri));
+    LNV_CHECK_EQ_U64(ri.base.role, LNV_ROLE_TABLE_HEADER);
+    while (kid + 1u < 8u && kid + 1u < n_kids && ri.base.role == LNV_ROLE_TABLE_HEADER) LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[++kid], &ri));
     LNV_CHECK_EQ_U64(ri.base.role, LNV_ROLE_TABLE_ROW);
     LNV_CHECK_EQ_U64(lnv_ui_semantic_focused(f.ui).sub_id, 7u);
 
@@ -15543,7 +15545,7 @@ static void test_scan_tree_table_scroll_events_and_semantics(void)
     LNV_CHECK_OK(lnv_table_view_commit_sort(f.ui, tbl, epoch, 1u, LNV_SORT_NONE, &committed));
     LNV_CHECK(committed == true);
 
-    /* #14 TableView: row FOCUSED only when table has focus; semantic_hit_test returns 0 on header and 1 on row 0. */
+    /* #14 TableView: row FOCUSED only when table has focus; semantic_hit_test finds the column in the header and 1 on row 0. */
     scan_set_scroll_(f.ui, tbl, 0.0f, 0.0f);
     pro_step_frame_(f.ui, 600.0f, 500.0f, 6000000LL);
     LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tbl, 0u, true));
@@ -15554,7 +15556,9 @@ static void test_scan_tree_table_scroll_events_and_semantics(void)
     {
         LnvSemanticId h_hdr = lnv_ui_semantic_hit_test(f.ui, lnv_vec2(300.0f, 22.0f));
         LnvSemanticId h_row = lnv_ui_semantic_hit_test(f.ui, lnv_vec2(480.0f, 50.0f));
-        LNV_CHECK(h_hdr.node.id == tbl.id && h_hdr.sub_id == 0u);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, h_hdr, &si));
+        LNV_CHECK(h_hdr.node.id == tbl.id && si.base.role == LNV_ROLE_TABLE_HEADER);
+        LNV_CHECK(300.0f >= si.bounds_dip.x && 300.0f < si.bounds_dip.x + si.bounds_dip.w);
         LNV_CHECK(h_row.node.id == tbl.id && h_row.sub_id == 1u);
     }
 

@@ -102,8 +102,11 @@ static UIAccessibilityTraits ai_traits_(LnvA11yBridge_ *b, const LnvA11yNode_ *n
     UIAccessibilityTraits t = UIAccessibilityTraitNone;
     bool on = (n->states & (LNV_SEM_STATE_SELECTED | LNV_SEM_STATE_CHECKED)) != 0u;
     switch (n->role) {
-    case LNV_ROLE_BUTTON: case LNV_ROLE_MENU_ITEM: case LNV_ROLE_COMBO_BOX: case LNV_ROLE_RADIO: case LNV_ROLE_TAB: case LNV_ROLE_TABLE_HEADER:
+    case LNV_ROLE_BUTTON: case LNV_ROLE_MENU_ITEM: case LNV_ROLE_COMBO_BOX: case LNV_ROLE_RADIO: case LNV_ROLE_TAB:
         t = UIAccessibilityTraitButton;
+        break;
+    case LNV_ROLE_TABLE_HEADER:
+        t = UIAccessibilityTraitHeader | ((n->actions & LNV_SEM_ACTION_CLICK) != 0u ? UIAccessibilityTraitButton : UIAccessibilityTraitNone);
         break;
     case LNV_ROLE_CHECKBOX: case LNV_ROLE_SWITCH:
         t = UIAccessibilityTraitButton;

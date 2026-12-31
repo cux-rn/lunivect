@@ -2207,6 +2207,10 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
         }
         return;
     }
+    if (prop_id == LNV_PROP_SHOW_HEADER) { /* the columns are parts */
+        lnv_uisem_notify_parts_structure_(ui, node);
+        return;
+    }
     if (prop_id >= LNV_UI_CUSTOM_ID_FIRST) { /* of an application: it can only mean what the widget says of itself */
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
         if (pe != NULL && (pe->flags & LNV_PROP_AFFECTS_SEMANTICS) != 0u) lnv_uisem_notify_value_(ui, sid);

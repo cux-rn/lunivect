@@ -25355,6 +25355,18 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_SORTED_UP",
+          "header": "lunivect/ui.h",
+          "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_SORTED_DOWN",
+          "header": "lunivect/ui.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",

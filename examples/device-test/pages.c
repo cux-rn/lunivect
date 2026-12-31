@@ -66,6 +66,7 @@ static LnvResult speak_chinese(LnvUi *ui)
         {LNV_UI_STR_EXPAND, "展开"},        {LNV_UI_STR_COLLAPSE, "收起"},  {LNV_UI_STR_TAB_POSITION, "第 {0} 个，共 {1} 个"},
         {LNV_UI_STR_TOAST_DISMISS, "关闭"}, {LNV_UI_STR_COMBO_EMPTY, "没有内容"},
         {LNV_UI_STR_LINK, "链接"},          {LNV_UI_STR_TAB, "标签页"},
+        {LNV_UI_STR_SORTED_UP, "升序"},     {LNV_UI_STR_SORTED_DOWN, "降序"},
     };
     return lnv_ui_set_string_overrides(ui, words, (uint32_t)LNV_ARRAY_COUNT(words));
 }

@@ -179,7 +179,8 @@ static bool am_is_heading_(const LnvAxElement_ *e) { return e->_level != 0u && e
 static bool am_is_plain_(const LnvAxElement_ *e)
 {
     return (e->_kind == LNV_ROLE_TEXT && e->_level == 0u) || e->_kind == LNV_ROLE_LIST_ITEM || e->_kind == LNV_ROLE_TABLE_ROW ||
-           e->_kind == LNV_ROLE_TABLE_CELL || e->_kind == LNV_ROLE_TOAST;
+           e->_kind == LNV_ROLE_TABLE_CELL || e->_kind == LNV_ROLE_TOAST ||
+           (e->_kind == LNV_ROLE_TABLE_HEADER && (e->_can & LNV_SEM_ACTION_CLICK) == 0u);
 }
 
 static NSAccessibilityRole am_role_(const LnvAxElement_ *e)

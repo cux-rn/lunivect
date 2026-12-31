@@ -205,7 +205,7 @@ static int32_t sh_add_(ShLook_ *k, LnvSemanticId id, const LnvSemanticInfo *info
         read.value = read.hint = "";
         n.flags = sh_flags_(&read, info);
     }
-    n.kind = sh_kind_(read.role);
+    n.kind = read.role == LNV_ROLE_TABLE_HEADER && (n.flags & LNV_A11Y_CAN_CLICK_) == 0u ? LNV_A11Y_IS_TEXT_ : sh_kind_(read.role);
     if (sh_scroll_(info, k->scale, &n) && n.kind == LNV_A11Y_IS_THING_) n.kind = (n.flags & LNV_A11Y_ACROSS_) != 0u ? LNV_A11Y_IS_SCROLL_ACROSS_ : LNV_A11Y_IS_SCROLL_;
     if ((n.flags & LNV_A11Y_HAS_RANGE_) != 0u) {
         n.low = info->base.min_value;

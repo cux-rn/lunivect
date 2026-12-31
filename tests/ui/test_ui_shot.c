@@ -322,6 +322,40 @@ static void test_what_is_around(void)
     sh_close(&t);
 }
 
+/* The columns of a table: headings, which are buttons if they sort, and no rows. */
+static void test_a_header(void)
+{
+    LnvTableColumnDesc cols[2];
+    LnvNode table = {0u};
+    LnvA11yShotNode_ s;
+    Sh t;
+    if (!sh_open(&t)) return;
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(t.f.ui, LNV_WIDGETS_PRO));
+    cols[0] = cols[1] = lnv_table_column_desc_default();
+    cols[0].column_id = 1u;
+    cols[0].title_utf8 = "Name";
+    cols[0].sortable = true;
+    cols[1].column_id = 2u;
+    cols[1].title_utf8 = "Size";
+    LNV_CHECK_OK(lnv_node_create(t.f.ui, LNV_WIDGET_TABLE_VIEW, &table));
+    LNV_CHECK_OK(lnv_table_view_set_columns(t.f.ui, table, cols, 2u));
+    LNV_CHECK_OK(lnv_node_append(t.f.ui, sh_root(&t), table));
+    lnv_a11y_shots_on_(&t.s, true);
+    sh_step(&t, 16u);
+    sh_step(&t, 200u);
+    s = sh_named(&t, "Name");
+    LNV_CHECK(s.kind == LNV_A11Y_IS_BUTTON_ && s.places == 0u && s.up >= 0 && sh_at(&t, (uint32_t)s.up).kind == LNV_A11Y_IS_LIST_);
+    LNV_CHECK_EQ_U64(s.flags & (LNV_A11Y_HEADING_ | LNV_A11Y_CAN_CLICK_ | LNV_A11Y_STOP_), LNV_A11Y_HEADING_ | LNV_A11Y_CAN_CLICK_ | LNV_A11Y_STOP_);
+    LNV_CHECK(sh_ask(&t, s.number, LNV_A11Y_DO_CLICK_, 0, 0));
+    sh_step(&t, 200u);
+    s = sh_named(&t, "Name");
+    LNV_CHECK(sh_says(&t, s.value, "Sorted ascending"));
+    s = sh_named(&t, "Size");
+    LNV_CHECK(s.kind == LNV_A11Y_IS_TEXT_ && s.value == 0u);
+    LNV_CHECK_EQ_U64(s.flags & (LNV_A11Y_HEADING_ | LNV_A11Y_CAN_CLICK_), LNV_A11Y_HEADING_);
+    sh_close(&t);
+}
+
 /* A dialog is all there is while it is open, and says that it is one. */
 static void test_a_dialog(void)
 {
@@ -597,6 +631,7 @@ LNV_TEST_SUITE(ui_shot) = {
     {"ui.shot.what_is_said", test_what_is_said},
     {"ui.shot.a_selection", test_a_selection},
     {"ui.shot.what_is_around", test_what_is_around},
+    {"ui.shot.a_header", test_a_header},
     {"ui.shot.a_dialog", test_a_dialog},
     {"ui.shot.nobody_listens", test_nobody_listens},
     {"ui.shot.how_often", test_how_often},

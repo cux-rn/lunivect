@@ -4130,6 +4130,79 @@ static void test_a11y_names_and_headings(void)
     OleUninitialize();
 }
 
+/* The header of a table is there by its columns, says which way it is sorted, and sorts (KI-2265). */
+static void test_a11y_table_header(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    (void)lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_PRO);
+    HWND hwnd = create_test_hwnd(20, 20, 240, 160, false);
+    LNV_REQUIRE(hwnd != nullptr);
+    LnvNode table = {0u};
+    LnvTableColumnDesc cols[2] = {lnv_table_column_desc_default(), lnv_table_column_desc_default()};
+    cols[0].column_id = 7u;
+    cols[0].title_utf8 = "Name";
+    cols[0].sortable = true;
+    cols[1].column_id = 8u;
+    cols[1].title_utf8 = "Size";
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &table) == LNV_OK);
+    LNV_CHECK_OK(lnv_table_view_set_columns(ui, table, cols, 2u));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), table));
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 240.0f;
+    fi.height = 160.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    IRawElementProviderFragmentRoot *root_p = nullptr;
+    IRawElementProviderFragment *root_f = nullptr, *table_f = nullptr, *head[2] = {nullptr, nullptr};
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_p)));
+    LNV_REQUIRE(SUCCEEDED(root_p->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_f))));
+    LNV_REQUIRE(SUCCEEDED(root_f->Navigate(NavigateDirection_FirstChild, &table_f)) && table_f != nullptr);
+    LNV_REQUIRE(SUCCEEDED(table_f->Navigate(NavigateDirection_FirstChild, &head[0])) && head[0] != nullptr);
+    LNV_REQUIRE(SUCCEEDED(head[0]->Navigate(NavigateDirection_NextSibling, &head[1])) && head[1] != nullptr);
+    wchar_t text[64];
+    for (int i = 0; i < 2; ++i) {
+        IRawElementProviderSimple *simple = nullptr;
+        IUnknown *pattern = nullptr;
+        LNV_CHECK_EQ_INT(child_property(head[i], UIA_ControlTypePropertyId, text, 64), UIA_HeaderItemControlTypeId);
+        (void)child_property(head[i], UIA_NamePropertyId, text, 64);
+        LNV_CHECK(wcscmp(text, i == 0 ? L"Name" : L"Size") == 0);
+        (void)child_property(head[i], UIA_ItemStatusPropertyId, text, 64);
+        LNV_CHECK(text[0] == L'\0');
+        LNV_REQUIRE(SUCCEEDED(head[i]->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&simple))));
+        LNV_CHECK(SUCCEEDED(simple->GetPatternProvider(UIA_InvokePatternId, &pattern)));
+        LNV_CHECK((pattern != nullptr) == (i == 0));                    /* only the first one can be sorted by */
+        if (pattern != nullptr) {
+            IInvokeProvider *invoke = nullptr;
+            LNV_REQUIRE(SUCCEEDED(pattern->QueryInterface(IID_IInvokeProvider, reinterpret_cast<void **>(&invoke))));
+            LNV_CHECK(SUCCEEDED(invoke->Invoke()));
+            invoke->Release();
+            pattern->Release();
+            (void)child_property(head[i], UIA_ItemStatusPropertyId, text, 64);
+            LNV_CHECK(wcscmp(text, L"Sorted ascending") == 0);
+        }
+        simple->Release();
+        head[i]->Release();
+    }
+    table_f->Release();
+    root_f->Release();
+    root_p->Release();
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 static void test_a11y_own_widget(void)
 {
     ensure_uia_outer_sta();
@@ -4273,6 +4346,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.color_and_font_controls", test_a11y_color_and_font_controls},
     {"a11y.win32.own_widget", test_a11y_own_widget},
     {"a11y.win32.names_and_headings", test_a11y_names_and_headings},
+    {"a11y.win32.table_header", test_a11y_table_header},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

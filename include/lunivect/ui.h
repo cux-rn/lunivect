@@ -2697,6 +2697,9 @@ typedef uint32_t LnvUiStringId;
 /* What something is, where the system does not say it itself (Android; RFC-0059 §5.3) */
 #define LNV_UI_STR_LINK          30u /* "Link" */
 #define LNV_UI_STR_TAB           31u /* "Tab"        — one of several pages; not the key */
+/* The rows of a TableView are in the order of this column */
+#define LNV_UI_STR_SORTED_UP     32u /* "Sorted ascending" */
+#define LNV_UI_STR_SORTED_DOWN   33u /* "Sorted descending" */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

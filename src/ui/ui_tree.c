@@ -2142,6 +2142,8 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Collapse",            /* LNV_UI_STR_COLLAPSE */
     "Link",                /* LNV_UI_STR_LINK */
     "Tab",                 /* LNV_UI_STR_TAB */
+    "Sorted ascending",    /* LNV_UI_STR_SORTED_UP */
+    "Sorted descending",   /* LNV_UI_STR_SORTED_DOWN */
 };
 
 typedef char lnv_builtin_str_count_check_[

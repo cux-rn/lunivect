@@ -96,7 +96,9 @@ static const char *rd_all(Rd *r)
     for (i = 0u; i < n; ++i) {
         LnvA11yNode_ node;
         lnv_strbuf_clear(&text);
-        LNV_CHECK_OK(lnv_a11y_read_(r->f.ui, s[i].id, &text, &node));
+        const LnvResult got = lnv_a11y_read_(r->f.ui, s[i].id, &text, &node);
+        LNV_CHECK_OK(got);
+        if (got != LNV_OK) continue;
         LNV_CHECK(lnv_a11y_is_stop_(&r->t, s[i].number));
         at = lnv_test_addf(r->text, sizeof(r->text), at, "%u %s%s%s|", (unsigned)node.role, node.name, node.value[0] != '\0' ? "=" : "", node.value);
     }
@@ -609,6 +611,7 @@ static void test_a_table(void)
 {
     static RdModel m;
     LnvTableCellDelegate del = lnv_table_cell_delegate_default();
+    static const char *const k_titles[4] = {"B", "A", "hidden", ""};
     LnvTableColumnDesc cols[4];
     LnvNode table = {0u};
     uint32_t i;
@@ -622,8 +625,9 @@ static void test_a_table(void)
     for (i = 0u; i < 4u; ++i) {
         cols[i] = lnv_table_column_desc_default();
         cols[i].column_id = i == 0u ? 1u : i == 1u ? 0u : i;     /* the second one is the first to be read */
-        cols[i].title_utf8 = "title";
+        cols[i].title_utf8 = k_titles[i];
         cols[i].hidden = i == 2u;
+        cols[i].sortable = i < 2u;
     }
     del.create_cell = rt_create;
     del.bind_cell = rt_bind;
@@ -635,12 +639,12 @@ static void test_a_table(void)
     LNV_CHECK_OK(lnv_table_view_set_delegate(r.f.ui, table, &del));
     LNV_CHECK_OK(lnv_table_view_set_model(r.f.ui, table, &m.base));
     for (i = 0u; i < 3u; ++i) rd_update(&r);
-    RD_EXPECT(&r, "32 B1, A1|32 B2, A2|32 B3, A3|5 D1|5 D2|5 D3|");
+    RD_EXPECT(&r, "34 B|34 A|32 B1, A1|32 B2, A2|32 B3, A3|5 D1|5 D2|5 D3|");
 
     /* What is in a cell is another thing now: that is news of the row it is in, if the cursor is there. */
     {
         uint32_t n = 0u, row;
-        const uint32_t on = lnv_a11y_stops_(&r.t, &n)[1].number;
+        const uint32_t on = lnv_a11y_stops_(&r.t, &n)[3].number;
         lnv_a11y_reached_(&r.t, on);
         for (row = 0u; row < 2u; ++row) {
             bool told = false;
@@ -655,7 +659,100 @@ static void test_a_table(void)
             LNV_CHECK_EQ_INT(told, row == 1u);
         }
         LNV_CHECK_EQ_U64(r.t.cursor, on);
-        RD_EXPECT(&r, "32 B1!, A1!|32 B2!, A2!|32 B3, A3|5 D1!|5 D2!|5 D3|");
+        RD_EXPECT(&r, "34 B|34 A|32 B1!, A1!|32 B2!, A2!|32 B3, A3|5 D1!|5 D2!|5 D3|");
+    }
+
+    /* The header sorts, as it does under the mouse, and says how. */
+    {
+        const LnvSemanticId b = lnv_semantic_id_virtual(table, LNV_SCROLL_PART_ID), a = lnv_semantic_id_virtual(table, LNV_SCROLL_PART_ID + 1u);
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        LnvTableColumnState states[2];
+        LnvSortDirection dir = LNV_SORT_NONE;
+        uint32_t col = 99u, n = 0u;
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(r.f.ui, b, LNV_SEM_ACTION_CLICK, NULL));
+        rd_update(&r);
+        RD_EXPECT(&r, "34 B=Sorted ascending|34 A|32 B1!, A1!|32 B2!, A2!|32 B3, A3|5 D1!|5 D2!|5 D3|");
+        lnv_a11y_reached_(&r.t, lnv_a11y_number_(&r.t.ids, b));
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(r.f.ui, b, LNV_SEM_ACTION_CLICK, NULL));
+        rd_update(&r);
+        LNV_CHECK(r.told && r.news.value);
+        LNV_CHECK_OK(lnv_table_view_get_sort_state(r.f.ui, table, &col, &dir, NULL, NULL));
+        LNV_CHECK(col == 1u && dir == LNV_SORT_DESC);
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(r.f.ui, a, LNV_SEM_ACTION_CLICK, NULL));
+        rd_update(&r);
+        LNV_CHECK(r.told && r.news.value);                              /* this one is not what it is sorted by any more */
+        RD_EXPECT(&r, "34 B|34 A=Sorted ascending|32 B1!, A1!|32 B2!, A2!|32 B3, A3|5 D1!|5 D2!|5 D3|");
+
+        lnv_a11y_reached_(&r.t, lnv_a11y_number_(&r.t.ids, b));
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(r.f.ui, b, LNV_SEM_ACTION_CLICK, NULL));
+        rd_update(&r);
+        LNV_CHECK(r.told && r.news.value);                              /* and this one is now */
+
+        /* The columns change places, one goes and comes again. */
+        LNV_CHECK_OK(lnv_node_focus(r.f.ui, table, LNV_FOCUS_TAB));
+        rd_update(&r);
+        lnv_a11y_reached_(&r.t, lnv_a11y_number_(&r.t.ids, a));
+        rd_update(&r);
+        pk_key(&r.f, LNV_KEY_LEFT, LNV_MOD_ALT);
+        rd_update(&r);
+        LNV_CHECK(r.told && r.news.name);
+        RD_EXPECT(&r, "34 A|34 B=Sorted ascending|32 A1!, B1!|32 A2!, B2!|32 A3, B3|5 D1!|5 D2!|5 D3|");
+        states[0] = states[1] = lnv_table_column_state_default();
+        states[0].column_id = 1u;
+        states[0].hidden = true;
+        LNV_CHECK_OK(lnv_table_view_set_column_states(r.f.ui, table, states, 1u));
+        rd_update(&r);
+        RD_EXPECT(&r, "34 A|32 A1!|32 A2!|32 A3|5 D1!|5 D2!|5 D3|");
+        states[0].hidden = false;
+        states[1].column_id = 0u;
+        LNV_CHECK_OK(lnv_table_view_set_column_states(r.f.ui, table, states, 2u));
+        rd_update(&r);
+        RD_EXPECT(&r, "34 B=Sorted ascending|34 A|32 B1!, A1!|32 B2!, A2!|32 B3, A3|5 D1!|5 D2!|5 D3|");
+
+        /* One that is beside the window comes into it when it is reached. */
+        LNV_CHECK_OK(lnv_node_set_length(r.f.ui, table, LNV_PROP_WIDTH, lnv_length_dp(130.0f)));
+        rd_update(&r);
+        LNV_CHECK_OK(lnv_ui_semantic_info(r.f.ui, a, &info));
+        LNV_CHECK(info.bounds_dip.x + info.bounds_dip.w > 131.0f);
+        lnv_a11y_reached_(&r.t, lnv_a11y_number_(&r.t.ids, a));
+        rd_update(&r);
+        LNV_CHECK_OK(lnv_ui_semantic_info(r.f.ui, a, &info));
+        LNV_CHECK(info.bounds_dip.x + info.bounds_dip.w <= 131.0f);
+        LNV_CHECK_OK(lnv_node_set_length(r.f.ui, table, LNV_PROP_WIDTH, lnv_length_dp(580.0f)));
+        rd_update(&r);
+
+        /* A finger finds it, where it is drawn. */
+        LNV_CHECK_OK(lnv_ui_semantic_info(r.f.ui, a, &info));
+        LNV_CHECK(info.bounds_dip.w == cols[1].width_dip && info.bounds_dip.h > 10.0f && info.set_size == 0u);
+        LNV_CHECK_EQ_U64(lnv_a11y_at_(&r.t, lnv_vec2(info.bounds_dip.x + 1.0f, info.bounds_dip.y + 5.0f)), lnv_a11y_number_(&r.t.ids, a));
+
+        /* No sorting by the last one, and nothing is written there; what is hidden is not there; without a header there is none. */
+        LNV_CHECK_EQ_INT(lnv_ui_semantic_info(r.f.ui, lnv_semantic_id_virtual(table, LNV_SCROLL_PART_ID + 2u), &info), LNV_ERR_NOT_FOUND);
+        LNV_CHECK_EQ_INT(lnv_ui_semantic_info(r.f.ui, lnv_semantic_id_virtual(table, LNV_SCROLL_PART_ID + 3u), &info), LNV_ERR_NOT_FOUND);
+        LNV_CHECK_EQ_INT(lnv_ui_semantic_info(r.f.ui, lnv_semantic_id_virtual(table, LNV_SCROLL_PART_ID + 4u), &info), LNV_ERR_NOT_FOUND);
+        cols[0].sortable = false;
+        cols[1].title_utf8 = "New";
+        cols[2].hidden = false;
+        LNV_CHECK_OK(lnv_table_view_set_columns(r.f.ui, table, cols, 4u));
+        rd_update(&r);
+        LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(r.f.ui, b, LNV_SEM_ACTION_CLICK, NULL), LNV_ERR_UNSUPPORTED);
+        RD_EXPECT(&r, "34 B|34 New|34 hidden|32 B1!, A1!, C1!|32 B2!, A2!, C2!|32 B3, A3, C3|5 D1!|5 D2!|5 D3|");
+        m.count = 0u;
+        rm_tell(&m, LNV_LIST_CHANGE_RESET, 0u, 0u);
+        rd_update(&r);
+        RD_EXPECT(&r, "34 B|34 New|34 hidden|");                                  /* also when there are no rows */
+        states[0].hidden = true;
+        LNV_CHECK_OK(lnv_table_view_set_column_states(r.f.ui, table, states, 1u));
+        rd_update(&r);
+        RD_EXPECT(&r, "34 New|34 hidden|");
+        LNV_CHECK_OK(lnv_table_view_set_columns(r.f.ui, table, cols, 2u));
+        rd_update(&r);
+        RD_EXPECT(&r, "34 B|34 New|");
+        LNV_CHECK_EQ_U64(lnv_a11y_at_(&r.t, lnv_vec2(575.0f, info.bounds_dip.y + 5.0f)), 0u);        /* beside the last one */
+        LNV_CHECK_OK(lnv_node_set_bool(r.f.ui, table, LNV_PROP_SHOW_HEADER, false));
+        rd_update(&r);
+        (void)lnv_a11y_stops_(&r.t, &n);
+        RD_EXPECT(&r, "");
     }
     rd_close(&r);
 }

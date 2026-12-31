@@ -179,6 +179,7 @@ static long role_to_uia_control_type(LnvSemanticRole role)
     case LNV_ROLE_SCROLL_VIEW: return UIA_PaneControlTypeId;
     case LNV_ROLE_LIST:        return UIA_ListControlTypeId;
     case LNV_ROLE_LIST_ITEM:   return UIA_ListItemControlTypeId;
+    case LNV_ROLE_TABLE_HEADER: return UIA_HeaderItemControlTypeId;
     case LNV_ROLE_SPLITTER:    return UIA_ThumbControlTypeId;
     case LNV_ROLE_MENU:        return UIA_MenuControlTypeId;
     case LNV_ROLE_MENU_ITEM:   return UIA_MenuItemControlTypeId;
@@ -1308,7 +1309,8 @@ public:
 
         switch (pid) {
         case UIA_InvokePatternId:
-            if (role == LNV_ROLE_BUTTON || role == LNV_ROLE_LINK || role == LNV_ROLE_MENU_ITEM) {
+            if (role == LNV_ROLE_BUTTON || role == LNV_ROLE_LINK || role == LNV_ROLE_MENU_ITEM ||
+                (role == LNV_ROLE_TABLE_HEADER && (info.base.actions & LNV_SEM_ACTION_CLICK) != 0u)) {
                 *ret = static_cast<IInvokeProvider *>(this);
                 AddRef();
             }
@@ -1448,6 +1450,13 @@ public:
                     ret->vt = VT_BSTR;
                     ret->bstrVal = bs;
                 }
+            }
+            break;
+        case UIA_ItemStatusPropertyId:                       /* which way a column is sorted */
+            if (have_sem && info.base.role == LNV_ROLE_TABLE_HEADER && info.base.value_text != nullptr && info.base.value_text[0] != '\0') {
+                ret->bstrVal = utf8_to_bstr(info.base.value_text);
+                if (ret->bstrVal == nullptr) return E_OUTOFMEMORY;
+                ret->vt = VT_BSTR;
             }
             break;
         case UIA_HelpTextPropertyId:
