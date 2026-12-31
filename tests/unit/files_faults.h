@@ -24,6 +24,7 @@
 #  define lnv_fs_disk_space faulty_fs_disk_space
 #  define lnv_fs_current_dir faulty_fs_current_dir
 #  define lnv_os_rename_open_ faulty_os_rename_open_
+#  define lnv_os_final_path_ faulty_os_final_path_
 #  define lnv_os_rename_new_ faulty_os_rename_new_
 #  define lnv_os_resolve_ faulty_os_resolve_
 #  define lnv_os_temp_name_ faulty_os_temp_name_
@@ -99,6 +100,9 @@ typedef struct FilesFaults {
     bool no_final_paths;    /* Windows: GetFinalPathNameByHandleW does not work, as on some RAM disks */
     uint32_t final_path_need;   /* Windows: if > 0, GetFinalPathNameByHandleW returns this required length */
     uint32_t final_path_error;  /* Windows: LastError set alongside final_path_need */
+    const wchar_t *final_path_bad; /* Windows: if not NULL, returned instead of the real path `final_path_bad_times` times */
+    int final_path_bad_times;
+    int final_path_calls;
     bool marks_work;        /* Windows: somebody handles the reparse points of files_mark */
     void *through;          /* Windows: the last handle that was opened to follow reparse points, as long as it is open */
 } FilesFaults;

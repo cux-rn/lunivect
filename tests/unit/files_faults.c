@@ -641,10 +641,18 @@ static BOOL faulty_FlushFileBuffers_(HANDLE h)
 
 static DWORD faulty_GetFinalPathNameByHandleW_(HANDLE h, wchar_t *out, DWORD cap, DWORD flags)
 {
+    ++files_faults.final_path_calls;
     if (faulty_fails_("GetFinalPathNameByHandleW")) return 0u;
     if (files_faults.final_path_need > 0u) {
         SetLastError(files_faults.final_path_error);
         return files_faults.final_path_need;
+    }
+    if (files_faults.final_path_bad != NULL && files_faults.final_path_bad_times > 0) {
+        const size_t n = wcslen(files_faults.final_path_bad);
+        --files_faults.final_path_bad_times;
+        if (n >= (size_t)cap) return (DWORD)(n + 1u);
+        memcpy(out, files_faults.final_path_bad, (n + 1u) * sizeof(wchar_t));
+        return (DWORD)n;
     }
     if (!files_faults.no_final_paths) return GetFinalPathNameByHandleW(h, out, cap, flags);
     out[0] = 0;

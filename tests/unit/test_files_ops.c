@@ -2639,6 +2639,80 @@ static void test_disk_space_long_final(void)
     files_faults_reset(0, 0u);
     files_folder_end(&f);
 }
+/* [KI-2055] Windows: GetFinalPathNameByHandleW returning a mangled path (either garbage or another existing file)
+ * must be detected by reopening and comparing file identity, retried up to a limit, and return LNV_ERR_BUSY rather
+ * than writing to the wrong location. */
+static void test_write_links_mangled_final(void)
+{
+    wchar_t other_final[LNV_OS_PATH_CHARS_];
+    uint64_t avail = 0u, total = 0u;
+    FilesFolder f;
+    HANDLE h;
+    DWORD n;
+
+    LNV_REQUIRE(files_folder_enter(&f, "mangled_final"));
+    LNV_CHECK(files_make_dir(files_in(&f, "dir_a")) && files_make_dir(files_in(&f, "dir_b")));
+    LNV_CHECK(files_put(files_in(&f, "dir_a/doc"), "old-a") && files_put(files_in(&f, "dir_b/doc"), "old-b"));
+    if (!files_symlink("dir_a/doc", files_in(&f, "link"), false)) {
+        printf("  SKIP: no right to make symbolic links\n");
+        LNV_CHECK(files_folder_leave(&f));
+        return;
+    }
+    LNV_REQUIRE(lnv_os_path_(files_in(&f, "dir_b/doc"), other_final) == LNV_OK);
+    h = CreateFileW(other_final, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    n = GetFinalPathNameByHandleW(h, other_final, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    (void)CloseHandle(h);
+    LNV_REQUIRE(n > 0u && n < LNV_OS_PATH_CHARS_);
+
+    /* 1. Persistently mangled to a DIFFERENT existing file: must return LNV_ERR_BUSY and NEVER touch dir_b/doc. */
+    files_faults_reset(0, 0u);
+    files_faults.final_path_bad = other_final;
+    files_faults.final_path_bad_times = 99;
+    LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&f, "link"), "NEW", 3u, T_REPLACE | T_FOLLOW), LNV_ERR_BUSY);
+    LNV_CHECK(files_has(files_in(&f, "dir_b/doc"), "old-b") && files_has(files_in(&f, "dir_a/doc"), "old-a"));
+    LNV_CHECK(files_faults.final_path_calls > 1 && files_faults.open == 0);
+
+    /* 2. Transiently mangled to dir_b/doc twice, then real path: retries and saves to dir_a/doc. */
+    files_faults_reset(0, 0u);
+    files_faults.final_path_bad = other_final;
+    files_faults.final_path_bad_times = 2;
+    LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "link"), "NEW1", 4u, T_REPLACE | T_FOLLOW));
+    LNV_CHECK(files_has(files_in(&f, "dir_a/doc"), "NEW1") && files_has(files_in(&f, "dir_b/doc"), "old-b"));
+    LNV_CHECK_EQ_INT(files_faults.final_path_calls, 3);
+    LNV_CHECK_EQ_INT(files_faults.open, 0);
+
+    /* 3. Mangled to a broken non-existent path (\Device\HarddiskVolu\...): transient succeeds, persistent -> LNV_ERR_BUSY. */
+    files_faults_reset(0, 0u);
+    files_faults.final_path_bad = L"\\Device\\HarddiskVolu\\LnvBuild\\broken";
+    files_faults.final_path_bad_times = 2;
+    LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "link"), "NEW2", 4u, T_REPLACE | T_FOLLOW));
+    LNV_CHECK(files_has(files_in(&f, "dir_a/doc"), "NEW2"));
+    LNV_CHECK_EQ_INT(files_faults.final_path_calls, 3);
+
+    files_faults_reset(0, 0u);
+    files_faults.final_path_bad = L"\\Device\\HarddiskVolu\\LnvBuild\\broken";
+    files_faults.final_path_bad_times = 99;
+    LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&f, "link"), "NEW3", 4u, T_REPLACE | T_FOLLOW), LNV_ERR_BUSY);
+    LNV_CHECK(files_has(files_in(&f, "dir_a/doc"), "NEW2") && files_faults.final_path_calls > 1 && files_faults.open == 0);
+
+    /* 4. lnv_fs_disk_space also verifies GetFinalPathNameByHandleW. */
+    files_faults_reset(0, 0u);
+    files_faults.final_path_bad = other_final;
+    files_faults.final_path_bad_times = 99;
+    LNV_CHECK_EQ_INT(faulty_fs_disk_space(files_in(&f, "dir_a/doc"), &avail, &total), LNV_ERR_BUSY);
+    LNV_CHECK(files_faults.final_path_calls > 1 && files_faults.open == 0);
+
+    files_faults_reset(0, 0u);
+    files_faults.final_path_bad = other_final;
+    files_faults.final_path_bad_times = 2;
+    LNV_CHECK_OK(faulty_fs_disk_space(files_in(&f, "dir_a/doc"), &avail, &total));
+    LNV_CHECK(total > 0u && files_faults.final_path_calls == 3 && files_faults.open == 0);
+
+    files_faults_reset(0, 0u);
+    LNV_CHECK(files_folder_leave(&f));
+}
 #endif
 
 static void test_current_dir(void)
@@ -3165,6 +3239,7 @@ LNV_TEST_SUITE(files_ops) = {
     {"files_ops.disk_space", test_disk_space},
 #if defined(_WIN32)
     {"files_ops.disk_space_long_final", test_disk_space_long_final},
+    {"files_ops.write_links_mangled_final", test_write_links_mangled_final},
 #endif
     {"files_ops.current_dir", test_current_dir},
     {"files_ops.random", test_random},

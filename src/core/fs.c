@@ -256,17 +256,18 @@ static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
     return LNV_OK;
 }
 
-/* The final path of `h` (FILE_NAME_NORMALIZED, DOS volume name). *out_path is `stack_buf` or an
- * allocation of *out_cap WCHARs from the default allocator, which the caller frees even on error. */
+/* The final path of `h` (FILE_NAME_NORMALIZED, DOS volume name), verified against `h`'s identity (KI-2055).
+ * *out_path is `stack_buf` or an allocation of *out_cap WCHARs from the default allocator, which the caller frees even on error. */
 static LnvResult lnv_fs_final_path_(HANDLE h, WCHAR *stack_buf, DWORD stack_cap, WCHAR **out_path, DWORD *out_cap,
                                     DWORD *out_len)
 {
     const DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
     WCHAR *p = stack_buf;
     DWORD cap = stack_cap;
-    DWORD n = GetFinalPathNameByHandleW(h, p, cap, flags);
-    if (n >= cap) {   /* too small: n is the required size including the terminator */
-        cap = n;
+    uint32_t n = 0u;
+    LnvResult r = lnv_os_final_path_(h, p, (uint32_t)cap, flags, &n, NULL);
+    if (r == LNV_ERR_LIMIT_EXCEEDED && n > (uint32_t)cap) {   /* too small: n is the required size including the terminator */
+        cap = (DWORD)n;
         p = (WCHAR *)lnv_alloc_array(lnv_default_allocator(), cap, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
         if (p == NULL) {
             *out_path = stack_buf;
@@ -274,15 +275,14 @@ static LnvResult lnv_fs_final_path_(HANDLE h, WCHAR *stack_buf, DWORD stack_cap,
             *out_len = 0;
             return LNV_ERR_OUT_OF_MEMORY;
         }
-        n = GetFinalPathNameByHandleW(h, p, cap, flags);
-        if (n >= cap) n = 0;
+        r = lnv_os_final_path_(h, p, (uint32_t)cap, flags, &n, NULL);
     }
     *out_path = p;
     *out_cap = cap;
-    *out_len = n;
+    *out_len = r == LNV_OK ? (DWORD)n : 0u;
     /* Fail closed (KI-012): volumes/drivers that do not support GetFinalPathNameByHandleW
      * (e.g. some network or virtual drives) cannot be verified for exact casing or links. */
-    return n == 0 ? LNV_ERR_IO : LNV_OK;
+    return r == LNV_ERR_LIMIT_EXCEEDED ? LNV_ERR_IO : r;
 }
 
 static void lnv_fs_final_path_free_(WCHAR *path, const WCHAR *stack_buf, DWORD cap)

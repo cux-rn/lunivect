@@ -171,13 +171,102 @@ static LnvResult files_follow_(char *path, wchar_t *os)
     return LNV_OK;
 }
 
+#define FILES_FINAL_TRIES_ 8u
+
+typedef struct FilesWinId_ {
+    bool has_id128;
+    bool has_basic;
+    uint64_t vol128;
+    uint64_t file128[2];
+    DWORD vol32;
+    DWORD idx_hi;
+    DWORD idx_lo;
+} FilesWinId_;
+
+static bool files_win_id_get_(HANDLE h, FilesWinId_ *out)
+{
+    FILE_ID_INFO id;
+    BY_HANDLE_FILE_INFORMATION bi;
+    memset(out, 0, sizeof(*out));
+    if (GetFileInformationByHandleEx(h, FileIdInfo, &id, (DWORD)sizeof(id))) {
+        uint64_t part[2];
+        memcpy(part, &id.FileId, sizeof(part));
+        if (!(part[0] == part[1] && (part[0] == 0u || part[0] == UINT64_MAX))) {
+            out->has_id128 = true;
+            out->vol128 = id.VolumeSerialNumber;
+            out->file128[0] = part[0];
+            out->file128[1] = part[1];
+        }
+    }
+    if (GetFileInformationByHandle(h, &bi)) {
+        out->has_basic = true;
+        out->vol32 = bi.dwVolumeSerialNumber;
+        out->idx_hi = bi.nFileIndexHigh;
+        out->idx_lo = bi.nFileIndexLow;
+    }
+    return out->has_id128 || out->has_basic;
+}
+
+static bool files_win_id_same_(const FilesWinId_ *a, const FilesWinId_ *b)
+{
+    if (a->has_id128 && b->has_id128) {
+        return a->vol128 == b->vol128 && a->file128[0] == b->file128[0] && a->file128[1] == b->file128[1];
+    }
+    if (a->has_basic && b->has_basic) {
+        return a->vol32 == b->vol32 && a->idx_hi == b->idx_hi && a->idx_lo == b->idx_lo;
+    }
+    return false;
+}
+
+/* Reopens the returned path and checks that it identifies the same object as `file` (KI-2055). */
+LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t flags,
+                             uint32_t *out_len, uint32_t *out_win_err)
+{
+    HANDLE h = (HANDLE)file;
+    FilesWinId_ want;
+    bool have_want = false;
+    uint32_t attempt;
+    if (out_len != NULL) *out_len = 0u;
+    if (out_win_err != NULL) *out_win_err = 0u;
+    for (attempt = 0u; attempt < FILES_FINAL_TRIES_; ++attempt) {
+        DWORD n = GetFinalPathNameByHandleW(h, out, (DWORD)cap, (DWORD)flags);
+        DWORD err = GetLastError();
+        if (n == 0u) {
+            if (out_win_err != NULL) *out_win_err = err;
+            return LNV_ERR_IO;
+        }
+        if (n >= (DWORD)cap) {
+            if (out_len != NULL) *out_len = (uint32_t)n;
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        if (!have_want) {
+            if (!files_win_id_get_(h, &want)) return LNV_ERR_BUSY;
+            have_want = true;
+        }
+        {
+            HANDLE check = CreateFileW(out, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (check != INVALID_HANDLE_VALUE) {
+                FilesWinId_ got;
+                const bool ok = files_win_id_get_(check, &got) && files_win_id_same_(&want, &got);
+                (void)CloseHandle(check);
+                if (ok) {
+                    if (out_len != NULL) *out_len = (uint32_t)n;
+                    return LNV_OK;
+                }
+            }
+        }
+    }
+    return LNV_ERR_BUSY;
+}
+
 LnvResult lnv_os_resolve_(const char *path, LnvOsPathFn_ to_os, char *out, bool *out_is_link)
 {
     wchar_t os[LNV_OS_PATH_CHARS_];
     const size_t size = strlen(path) + 1u;
     size_t len = 0u;
     FilesLinkKind_ kind = FILES_NO_LINK_;
-    DWORD n = 0u, error;
+    DWORD error;
     HANDLE h;
     LnvResult r = size > LNV_FS_MAX_PATH_BYTES + 1u ? LNV_ERR_LIMIT_EXCEEDED : to_os(path, os);
     *out_is_link = false;
@@ -189,13 +278,16 @@ LnvResult lnv_os_resolve_(const char *path, LnvOsPathFn_ to_os, char *out, bool 
     }
     *out_is_link = kind != FILES_OTHER_LINK_;
     /* If it leads to something, the system says where that is; not on a volume whose driver cannot (some RAM disks). */
-    h = CreateFileW(os, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    h = CreateFileW(os, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     error = GetLastError();
     if (h != INVALID_HANDLE_VALUE) {
-        n = GetFinalPathNameByHandleW(h, os, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-        error = GetLastError();
+        uint32_t n = 0u, win_err = 0u;
+        const LnvResult fr = lnv_os_final_path_(h, os, LNV_OS_PATH_CHARS_, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, &n, &win_err);
         (void)CloseHandle(h);
-        if (n != 0u) return n < LNV_OS_PATH_CHARS_ ? files_from_system_(os, n, out, &len) : LNV_ERR_LIMIT_EXCEEDED;
+        if (fr == LNV_OK) return files_from_system_(os, n, out, &len);
+        if (fr == LNV_ERR_LIMIT_EXCEEDED || fr == LNV_ERR_BUSY) return fr;
+        error = win_err;
     }
     if (r == LNV_OK && kind == FILES_OTHER_LINK_) r = lnv_os_result_(error);
     if (r == LNV_OK) r = to_os(path, os);
