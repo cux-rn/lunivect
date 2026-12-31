@@ -1399,6 +1399,63 @@ static void run_stroke_triangles(LnvGpuBackend backend)
         for (y = 0; y < SF_H; ++y) for (x = 0; x < SF_W; ++x) twice += sf_at(&f, x, y)[0] < 120u;
         LNV_CHECK_EQ_INT(twice, 0);
     }
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    {
+        /* KI-2235: under extreme anisotropic scaling, the AA fringe of triangulated strokes
+         * must stay within ~1 px of the un-antialiased geometric outline (never shoot out tens/thousands of px). */
+        LnvArena arena;
+        uint32_t seed = 0x2235u;
+        int trial, shown = 0;
+        lnv_arena_init(&arena, lnv_default_allocator(), 65536u, 0u);
+        for (trial = 0; trial < 200; ++trial) {
+            static const LnvPathVerb v5[5] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+            LnvVec2 pts[5];
+            LnvPathData pd;
+            LnvStroke st;
+            LnvMat3 xf;
+            LnvR2dTessMesh_ sharp, smooth;
+            float sx, sy, ang, over;
+            int j;
+            for (j = 0; j < 5; ++j) {
+                seed = seed * 1664525u + 1013904223u;
+                pts[j].x = (float)((int)(seed >> 20) % 41 - 20) * 0.25f;
+                seed = seed * 1664525u + 1013904223u;
+                pts[j].y = (float)((int)(seed >> 20) % 41 - 20) * 0.25f;
+            }
+            seed = seed * 1664525u + 1013904223u;
+            sx = (seed & 1u) ? 80.0f : 0.8f;
+            sy = (seed & 1u) ? 0.8f : 80.0f;
+            seed = seed * 1664525u + 1013904223u;
+            ang = (float)((seed >> 16) & 1023u) * (6.2831853f / 1024.0f);
+            xf = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f),
+                              lnv_mat3_mul(lnv_mat3_scale(sx, sy), lnv_mat3_rotate(ang)));
+            memset(&pd, 0, sizeof(pd));
+            pd.verbs = v5;
+            pd.verb_count = 5u;
+            pd.points = pts;
+            pd.point_count = 5u;
+            memset(&st, 0, sizeof(st));
+            st.width = (trial % 4 == 0) ? 0.3f : (trial % 4 == 1) ? 1.5f : (trial % 4 == 2) ? 4.0f : 8.0f;
+            st.join = (LnvStrokeJoin)(trial % 3);
+            st.cap = (LnvStrokeCap)((trial / 3) % 3);
+            st.miter_limit = (trial % 5 == 0) ? 2.0f : 4.0f;
+            lnv_arena_reset(&arena);
+            LNV_REQUIRE(lnv_r2d_path_tessellate_stroke_(&arena, &pd, &st, &xf, false, &sharp) == LNV_OK);
+            LNV_REQUIRE(lnv_r2d_path_tessellate_stroke_(&arena, &pd, &st, &xf, true, &smooth) == LNV_OK);
+            if (sharp.tri_count == 0u || smooth.tri_count == 0u) continue;
+            over = fmaxf(fmaxf(sharp.min_px - smooth.min_px, smooth.max_px - sharp.max_px),
+                         fmaxf(sharp.min_py - smooth.min_py, smooth.max_py - sharp.max_py));
+            if (over > 1.5f) {
+                if (shown < 10) {
+                    lnv_test_failf(__FILE__, __LINE__, "KI-2235 trial %d (join=%d cap=%d w=%.1f): AA fringe sticks out %.2f px > 1.5",
+                                   trial, (int)st.join, (int)st.cap, (double)st.width, (double)over);
+                }
+                shown++;
+            }
+        }
+        lnv_arena_destroy(&arena);
+    }
+#endif
     sf_destroy(&f);
     free(p);
 }
