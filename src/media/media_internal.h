@@ -438,6 +438,7 @@ struct LnvMediaVideoDecoder {
     void                             *impl;
     bool                              uses_table;  /* times and places come from the sample table, not from the system */
     bool                              started;
+    uint32_t                          frames_held; /* so many frames the one who reads may keep at the same time; 0: not known */
     /* Asked between pictures that are decoded only for the sake of others, and while a decoder waits for the system. True:
      * give up, with LNV_ERR_CANCELLED; the decoder can go on reading or jump. NULL: never. */
     bool                            (*give_up)(void *user);
@@ -535,6 +536,13 @@ LnvMediaVideoFrame *lnv_media_video_frame_alloc_cpu_(const LnvAllocator *alloc,
 bool lnv_media_nv12_clamp_dims_(uint32_t track_w, uint32_t track_h,
                                 uint32_t coded_w, uint32_t coded_h,
                                 uint32_t *out_w, uint32_t *out_h);
+/* The part of a decoded picture that is to be seen: decoders round the size up. `crop`: left, top, right, bottom, as the decoder says it, the
+ * last two not in it; nothing of sense there: the size of the track, from the upper left. The place is made even, because chroma is stored
+ * for two pixels. False: no picture. */
+typedef struct LnvMediaVisible_ {
+    uint32_t x, y, width, height;
+} LnvMediaVisible_;
+bool lnv_media_visible_(uint32_t coded_w, uint32_t coded_h, const int32_t crop[4], uint32_t track_w, uint32_t track_h, LnvMediaVisible_ *out);
 bool lnv_media_nv12_subspan_(const uint8_t *buf_start, size_t buf_len,
                              const uint8_t *scan0, size_t *out_usable_len);
 bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
@@ -587,7 +595,7 @@ void      lnv_media_android_video_probe_caps_(LnvContext *ctx, const LnvGpuDevic
                                               const LnvMediaVideoCapsQuery *query,
                                               LnvMediaVideoCaps *out_caps);
 LnvResult lnv_media_android_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVideoDecoderDesc *desc);
-void     *lnv_media_android_frame_ahb_(const LnvMediaVideoFrame *frame);
+void     *lnv_media_android_frame_ahb_(const LnvMediaVideoFrame *frame, LnvMediaVisible_ *out_visible);
 
 /* Optional runtime-dlopen LGPL FFmpeg video decoder (Layer 4, LNV_MEDIA_FFMPEG, ADR-0008) */
 void      lnv_media_ffmpeg_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
@@ -620,9 +628,10 @@ struct IMFByteStream;
 void     lnv_media_mf_sound_file_for_test_(void (*seen)(struct IMFByteStream *file, void *user), void *user);
 #endif
 
-/* Internal helpers for LnvMediaPlayer (player owns exclusive source attachment & worker serialization). */
+/* Internal helpers for LnvMediaPlayer (player owns exclusive source attachment & worker serialization).
+ * frames_held: so many frames it keeps at most. Pictures that stay with the system are few, and it has to be told how many. */
 LnvResult lnv_media_video_decoder_create_for_player_(LnvMediaSource *source,
-                                                     const LnvMediaVideoDecoderDesc *desc,
+                                                     const LnvMediaVideoDecoderDesc *desc, uint32_t frames_held,
                                                      LnvMediaVideoDecoder **out_decoder);
 LnvResult lnv_media_audio_decoder_create_for_player_(LnvMediaSource *source,
                                                      const LnvMediaAudioDecoderDesc *desc,

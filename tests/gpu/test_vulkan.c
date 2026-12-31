@@ -18,6 +18,11 @@
 #  include <windows.h>
 #endif
 
+#if defined(__ANDROID__)
+#  include <android/hardware_buffer.h>
+#  include <dlfcn.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -845,6 +850,171 @@ static void test_vulkan_ahb_plane(void)
     render_fx_destroy(&f, __LINE__);
 }
 
+#if defined(__ANDROID__)
+#define PIC_W 160u
+#define PIC_H 112u
+
+static uint8_t pic_y(uint32_t x, uint32_t y) { return (uint8_t)(16u + (x * 3u + y * 7u) % 200u); }
+static uint8_t pic_u(uint32_t x, uint32_t y) { return (uint8_t)(20u + (x * 5u + y * 3u) % 200u); }
+static uint8_t pic_v(uint32_t x, uint32_t y) { return (uint8_t)(30u + (x * 2u + y * 9u) % 200u); }
+
+/* Writes the picture above into the buffer, however its planes lie. AHardwareBuffer_lockPlanes is of API 29. */
+static bool pic_fill(AHardwareBuffer *b)
+{
+    typedef struct Plane { void *data; uint32_t pixel, row; } Plane;
+    typedef struct Planes { uint32_t count; Plane planes[4]; } Planes;
+    typedef int (*LockPlanes)(AHardwareBuffer *, uint64_t, int32_t, const ARect *, Planes *);
+    LockPlanes lock = NULL;
+    void *sym = dlsym(RTLD_DEFAULT, "AHardwareBuffer_lockPlanes");
+    Planes p;
+    uint32_t x, y;
+    memcpy(&lock, &sym, sizeof(lock));
+    memset(&p, 0, sizeof(p));
+    if (lock == NULL || lock(b, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &p) != 0) return false;
+    if (p.count == 3u) {
+        for (y = 0u; y < PIC_H; ++y) {
+            for (x = 0u; x < PIC_W; ++x) ((uint8_t *)p.planes[0].data)[y * p.planes[0].row + x * p.planes[0].pixel] = pic_y(x, y);
+        }
+        for (y = 0u; y < PIC_H / 2u; ++y) {
+            for (x = 0u; x < PIC_W / 2u; ++x) {
+                ((uint8_t *)p.planes[1].data)[y * p.planes[1].row + x * p.planes[1].pixel] = pic_u(x, y);
+                ((uint8_t *)p.planes[2].data)[y * p.planes[2].row + x * p.planes[2].pixel] = pic_v(x, y);
+            }
+        }
+    }
+    return AHardwareBuffer_unlock(b, NULL) == 0 && p.count == 3u;
+}
+
+/* The upper left 64 x 64 of `t` into `px`, pixel for pixel. */
+static bool pic_read(RenderFx *f, LnvGpuTexture t, uint32_t w, uint32_t h, unsigned char *px)
+{
+    LnvGpuCommandBuffer *cmd;
+    LnvGpuTransient vt;
+    LnvGpuBindGroupEntry e[2];
+    LnvGpuBindGroupDesc g;
+    Params p;
+    const float x1 = -1.0f + 2.0f * (float)w / (float)RT_SIZE, y0 = 1.0f - 2.0f * (float)h / (float)RT_SIZE;
+    if (lnv_gpu_begin_frame(f->dev, NULL) != LNV_OK || lnv_gpu_frame_alloc(f->dev, 6 * sizeof(Vtx), 16, &vt) != LNV_OK) return false;
+    render_quad((Vtx *)vt.data, -1.0f, y0, x1, 1.0f);
+    cmd = render_begin_rt_pass(f, 0, 0, 0, 0);
+    if (cmd == NULL) return false;
+    lnv_gpu_cmd_set_pipeline(cmd, f->tex);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 0, vt.buffer, vt.offset);
+    memset(&p, 0, sizeof(p));
+    lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
+    memset(e, 0, sizeof(e));
+    e[0].texture = t;
+    e[1].binding = 1;
+    e[1].sampler = f->nearest;
+    g.entries = e;
+    g.entry_count = 2;
+    lnv_gpu_cmd_set_bind_group(cmd, 1, &g);
+    lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    return lnv_gpu_submit(f->dev, cmd) == LNV_OK && lnv_gpu_end_frame(f->dev) == LNV_OK && render_read_rt(f, px);
+}
+
+/* A picture as decoders give it: with the driver's own layout or not, whole and a part of it, with 8 and with 16 bits (KI-2172). */
+static void test_vulkan_ahb_pictures(void)
+{
+    static const uint32_t crops[3][4] = {{0u, 0u, 0u, 0u}, {0u, 0u, 160u, 90u}, {6u, 4u, 50u, 40u}};
+    static const LnvGpuFormat formats[2][2] = {{LNV_GPU_FORMAT_R8_UNORM, LNV_GPU_FORMAT_RG8_UNORM},
+                                               {LNV_GPU_FORMAT_R16_UNORM, LNV_GPU_FORMAT_RG16_UNORM}};
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    LnvGpuCaps caps = lnv_gpu_caps_init();
+    AHardwareBuffer_Desc bd;
+    AHardwareBuffer *ahb = NULL;
+    RenderFx f;
+    uint32_t c, deep, plane, x, y, copied = 0u;
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+    memset(&bd, 0, sizeof(bd));
+    bd.width = PIC_W;
+    bd.height = PIC_H;
+    bd.layers = 1u;
+    bd.format = AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420;
+    bd.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+    if (lnv_gpu_device_caps(f.dev, &caps) != LNV_OK || !caps.external_texture_nv12 || AHardwareBuffer_allocate(&bd, &ahb) != 0 || !pic_fill(ahb)) {
+        printf("  SKIP gpu.vulkan.ahb_pictures: this device has no such buffers, or they cannot be written\n");
+        if (ahb != NULL) AHardwareBuffer_release(ahb);
+        render_fx_destroy(&f, __LINE__);
+        return;
+    }
+    for (c = 0u; c < 3u; ++c) {
+        for (deep = 0u; deep < 2u; ++deep) {
+            const uint32_t w = crops[c][2] != 0u ? crops[c][2] : PIC_W, h = crops[c][3] != 0u ? crops[c][3] : PIC_H;
+            LnvGpuTexture t[2] = {{0}, {0}};
+            uint32_t bad = 0u;
+            LnvResult r = LNV_OK;
+            for (plane = 0u; plane < 2u && r == LNV_OK; ++plane) {
+                LnvGpuVulkanAhbPlaneImport imp;
+                memset(&imp, 0, sizeof(imp));
+                imp.size = (uint32_t)sizeof(imp);
+                imp.ahardware_buffer = ahb;
+                imp.view_format = formats[deep][plane];
+                imp.plane_index = plane;
+                imp.crop_x = crops[c][0];
+                imp.crop_y = crops[c][1];
+                imp.width = crops[c][2];
+                imp.height = crops[c][3];
+                r = lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &t[plane]);
+            }
+            if (deep == 1u && r == LNV_ERR_INVALID_ARGUMENT) {   /* it is an NV12 that is read where it is */
+                f.log.warnings = 0;
+                continue;
+            }
+            LNV_CHECK_OK(r);
+            copied++;
+            for (plane = 0u; plane < 2u && r == LNV_OK; ++plane) {
+                const uint32_t pw = plane == 0u ? w : (w + 1u) / 2u, ph = plane == 0u ? h : (h + 1u) / 2u;
+                LNV_REQUIRE(pic_read(&f, t[plane], pw, ph, px));
+                for (y = 0u; y < ph && y < RT_SIZE; ++y) {
+                    for (x = 0u; x < pw && x < RT_SIZE; ++x) {
+                        const unsigned char *at = px + (y * RT_SIZE + x) * 4u;
+                        const uint32_t sx = x + crops[c][0] / (plane + 1u), sy = y + crops[c][1] / (plane + 1u);
+                        const int first = plane == 0u ? pic_y(sx, sy) : pic_u(sx, sy), second = plane == 0u ? 0 : pic_v(sx, sy);
+                        if (abs((int)at[0] - first) > 1 || abs((int)at[1] - second) > 1) {
+                            if (bad++ == 0u) {
+                                lnv_test_failf(__FILE__, __LINE__, "crop %u, %u bits, plane %u, (%u, %u): %d %d, not %d %d", (unsigned)c,
+                                               deep != 0u ? 16u : 8u, (unsigned)plane, (unsigned)x, (unsigned)y, at[0], at[1], first, second);
+                            }
+                        }
+                    }
+                }
+            }
+            lnv_gpu_texture_destroy(f.dev, t[0]);
+            lnv_gpu_texture_destroy(f.dev, t[1]);
+        }
+    }
+    LNV_CHECK(copied >= 3u);
+    {   /* outside of it; and one that is destroyed before any command has been submitted */
+        LnvGpuVulkanAhbPlaneImport imp;
+        LnvGpuTexture t = {0};
+        memset(&imp, 0, sizeof(imp));
+        imp.size = (uint32_t)sizeof(imp);
+        imp.ahardware_buffer = ahb;
+        imp.view_format = LNV_GPU_FORMAT_R8_UNORM;
+        imp.crop_x = 10u;
+        imp.width = PIC_W;
+        imp.height = PIC_H;
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &t), LNV_ERR_INVALID_ARGUMENT);
+        imp.crop_x = 0u;
+        imp.height = 40u;
+        LNV_CHECK_OK(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &t));
+        lnv_gpu_texture_destroy(f.dev, t);
+        LNV_CHECK_OK(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &t));
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));     /* the same, with a device that goes */
+        lnv_gpu_texture_destroy(f.dev, t);
+        LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+        LNV_CHECK_OK(lnv_gpu_texture_import_vulkan_ahb_plane(f.dev, &imp, &t));
+        LNV_CHECK(pic_read(&f, t, PIC_W, 40u, px) && px[0] == pic_y(0u, 0u));
+        lnv_gpu_texture_destroy(f.dev, t);
+    }
+    AHardwareBuffer_release(ahb);
+    render_fx_destroy(&f, __LINE__);
+}
+#endif
+
 /* T5-QA-01: Vulkan audit regressions (KI-155 mid-pass OOM clean end_rendering + init preservation,
  * KI-156 Path B unpresented swapchain acquire semaphore recycling). */
 typedef struct VkFailAlloc_ {
@@ -1164,6 +1334,9 @@ LNV_TEST_SUITE(gpu_vulkan) = {
 #endif
     {"gpu.vulkan.embed_vulkan", test_vulkan_embed},
     {"gpu.vulkan.ahb_plane", test_vulkan_ahb_plane},
+#if defined(__ANDROID__)
+    {"gpu.vulkan.ahb_pictures", test_vulkan_ahb_pictures},
+#endif
     {"gpu.vulkan.qa_audit_regressions", test_vulkan_qa_audit_regressions},
     {"gpu.vulkan.pretransform_and_extent", test_vulkan_pretransform_and_extent},
 };

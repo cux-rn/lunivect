@@ -69,6 +69,8 @@ typedef struct PresSlot_ {
     ID3D11Texture2D  *d3d11_transit;
 #elif defined(__APPLE__) && defined(LNV_HAS_GPU)
     void             *cv_tex[2];
+#elif defined(__ANDROID__) && defined(LNV_HAS_GPU)
+    LnvMediaVideoFrame *frame;  /* the GPU reads its memory, and as long as somebody has it, the system does not write there */
 #endif
 } PresSlot_;
 
@@ -209,6 +211,7 @@ struct LnvMediaPlayer {
 
     /* Owned video decoder & audio pipeline */
     LnvMediaVideoDecoder *video_dec;
+    bool                  frames_by_cpu; /* the GPU cannot read what the decoder gives: it is asked for memory of the CPU */
     MpLine_               line_slots[2];
     MpLine_              *line;              /* the one that is heard, of these. Changed by the owner only */
     MpLine_              *other;             /* two items of other formats, or that fade over, need two streams */
@@ -1060,6 +1063,9 @@ static void mp_pres_slot_release_(LnvMediaPlayer *p, PresSlot_ *slot)
             slot->cv_tex[i] = NULL;
         }
     }
+#  elif defined(__ANDROID__)
+    if (slot->frame != NULL) lnv_media_video_frame_release(slot->frame);
+    slot->frame = NULL;
 #  endif
 #else
     (void)p;
@@ -1186,7 +1192,8 @@ static LnvResult mp_pres_slot_upload_or_copy_(LnvMediaPlayer *p, PresSlot_ *slot
         }
 #elif defined(__ANDROID__)
         if (lnv_gpu_device_backend(p->gpu) == LNV_GPU_BACKEND_VULKAN) {
-            void *ahb = lnv_media_android_frame_ahb_(frame);
+            LnvMediaVisible_ visible;
+            void *ahb = lnv_media_android_frame_ahb_(frame, &visible);
             LnvGpuVulkanAhbPlaneImport pi;
             LnvGpuFormat y_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_R16_UNORM : LNV_GPU_FORMAT_R8_UNORM;
             LnvGpuFormat uv_fmt = (fi->layout == LNV_YUV_LAYOUT_P010) ? LNV_GPU_FORMAT_RG16_UNORM : LNV_GPU_FORMAT_RG8_UNORM;
@@ -1199,6 +1206,10 @@ static LnvResult mp_pres_slot_upload_or_copy_(LnvMediaPlayer *p, PresSlot_ *slot
             pi.plane_index = 0u;
             pi.view_format = y_fmt;
             pi.debug_name = "media_ahb_y";
+            pi.crop_x = visible.x;
+            pi.crop_y = visible.y;
+            pi.width = visible.width;
+            pi.height = visible.height;
             r = lnv_gpu_texture_import_vulkan_ahb_plane(p->gpu, &pi, &slot->planes[0]);
             if (r != LNV_OK) { mp_pres_slot_release_(p, slot); return r; }
             pi.plane_index = 1u;
@@ -1206,6 +1217,8 @@ static LnvResult mp_pres_slot_upload_or_copy_(LnvMediaPlayer *p, PresSlot_ *slot
             pi.debug_name = "media_ahb_uv";
             r = lnv_gpu_texture_import_vulkan_ahb_plane(p->gpu, &pi, &slot->planes[1]);
             if (r != LNV_OK) { mp_pres_slot_release_(p, slot); return r; }
+            slot->frame = (LnvMediaVideoFrame *)(uintptr_t)frame;
+            lnv_media_video_frame_retain(slot->frame);
             slot->allocated = true;
             slot->is_d3d11_zc = true;
             slot->width = fi->width;
@@ -2750,10 +2763,11 @@ static LnvResult mp_open_video_decoder_owner_(LnvMediaPlayer *p)
     vd = lnv_media_video_decoder_desc_default();
     vd.track_index = p->video_track_index;
     vd.gpu = p->gpu;
-    vd.prefer_hardware = ((p->flags & LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO) == 0u) && (p->gpu != NULL);
+    vd.prefer_hardware = ((p->flags & LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO) == 0u) && (p->gpu != NULL) && !p->frames_by_cpu;
     vd.allow_software_fallback = true;
 
-    r = lnv_media_video_decoder_create_for_player_(p->source, &vd, &p->video_dec);
+    /* In the queue; with the worker: one it has read, or two while it looks for the place of a jump; just taken out; and shown. */
+    r = lnv_media_video_decoder_create_for_player_(p->source, &vd, p->video_q_cap + LNV_MP_PRES_RING_MAX + 3u, &p->video_dec);
     if (r != LNV_OK) return r;
     p->video_dec->give_up = mp_video_gives_up_;
     p->video_dec->give_up_user = p;
@@ -3428,10 +3442,30 @@ static LnvResult mp_end_track_change_(LnvMediaPlayer *p, bool was_running, LnvRe
     return r;
 }
 
+/* UINT32_MAX: no pictures. The new decoder goes on where the time is. */
+static LnvResult mp_change_video_decoder_(LnvMediaPlayer *player, uint32_t track_index)
+{
+    LnvResult r;
+    const bool was_running = mp_begin_track_change_(player);
+    player->video_track_index = track_index;
+    player->video_off = track_index == UINT32_MAX;
+    r = mp_open_video_decoder_owner_(player);
+    lnv_mutex_lock(&player->mtx);
+    mp_video_q_clear_locked_(player);
+    player->video_eof = (player->video_dec == NULL);
+    player->video_end_ns = 0;
+    mp_video_forget_locked_(player);
+#if defined(LNV_HAS_AUDIO)
+    /* From now on the decoder of the sound turns at B itself, and it may have passed that. */
+    if (player->video_dec == NULL && player->range_end_ns > 0 && player->cur->d.dec != NULL) player->audio_restart = true;
+#endif
+    lnv_mutex_unlock(&player->mtx);
+    return mp_end_track_change_(player, was_running, r, player->video_dec != NULL, "video track open failed");
+}
+
 LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t track_index)
 {
     LnvResult r;
-    bool was_running;
     if (player == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (!mp_is_owner_(player)) return LNV_ERR_WRONG_THREAD;
     if (player->source == NULL) return LNV_ERR_PRECONDITION;
@@ -3462,21 +3496,7 @@ LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, uint32_t t
         return LNV_OK;
     }
 
-    was_running = mp_begin_track_change_(player);
-    player->video_track_index = track_index;
-    player->video_off = track_index == UINT32_MAX;
-    r = mp_open_video_decoder_owner_(player);
-    lnv_mutex_lock(&player->mtx);
-    mp_video_q_clear_locked_(player);
-    player->video_eof = (player->video_dec == NULL);
-    player->video_end_ns = 0;
-    mp_video_forget_locked_(player);
-#if defined(LNV_HAS_AUDIO)
-    /* From now on the decoder of the sound turns at B itself, and it may have passed that. */
-    if (player->video_dec == NULL && player->range_end_ns > 0 && player->cur->d.dec != NULL) player->audio_restart = true;
-#endif
-    lnv_mutex_unlock(&player->mtx);
-    return mp_end_track_change_(player, was_running, r, player->video_dec != NULL, "video track open failed");
+    return mp_change_video_decoder_(player, track_index);
 }
 
 LnvResult lnv_media_player_select_audio_track(LnvMediaPlayer *player, uint32_t track_index)
@@ -3908,6 +3928,21 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
             r = mp_pres_slot_upload_or_copy_(player, &player->pres_ring[chosen_slot], chosen, &fi);
             if (r != LNV_OK) {
                 lnv_media_video_frame_release(chosen);
+                if (r == LNV_ERR_UNSUPPORTED && fi.is_gpu_backed && player->source->reader.is_seekable) {
+                    /* Only now that there is a picture is it known that the device cannot read what the decoder gives. From here on the
+                     * CPU copies them, instead of none being seen (KI-2172). */
+                    player->frames_by_cpu = true;
+                    lnv_mutex_lock(&player->mtx);
+                    mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW, target_content_ns, LNV_OK, true,
+                                           LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR, "the device cannot read the pictures of the decoder");
+                    lnv_mutex_unlock(&player->mtx);
+                    r = mp_change_video_decoder_(player, player->video_track_index);
+                    if (r != LNV_OK) return r;
+                    mp_pres_touch_current_slot_(player);
+                    *out_frame = player->current_presented;
+                    out_frame->changed = false;
+                    return LNV_OK;
+                }
                 return r;
             }
             player->pres_ring[chosen_slot].last_used_frame = cur_gpu_frame;

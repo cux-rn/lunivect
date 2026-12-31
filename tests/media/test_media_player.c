@@ -1174,6 +1174,103 @@ static const LnvMediaVideoDecoderVtbl_ K_TIMEOUT_WRAP_VTBL_ = {
 };
 #endif
 
+#if defined(LNV_TEST_MEDIA_DAV1D) && defined(LNV_HAS_GPU)
+static const LnvMediaVideoDecoderVtbl_ *g_unread_orig_vtbl_;
+static uint32_t                         g_unread_frames_;
+
+/* Frames that say they are on the GPU, and nothing there can read them: what a decoder with a format of its own gives. */
+static LnvResult mp_unread_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
+{
+    LnvResult r = g_unread_orig_vtbl_->read_frame(dec, out_frame);
+    if (r == LNV_OK && *out_frame != NULL) {
+        (*out_frame)->info.is_gpu_backed = true;
+        g_unread_frames_++;
+    }
+    return r;
+}
+
+static LnvResult mp_unread_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvMediaSeekMode mode, int64_t *out_actual_ns)
+{
+    return g_unread_orig_vtbl_->seek(dec, target_ns, mode, out_actual_ns);
+}
+
+static void mp_unread_destroy_(LnvMediaVideoDecoder *dec) { g_unread_orig_vtbl_->destroy(dec); }
+
+static const LnvMediaVideoDecoderVtbl_ K_UNREAD_VTBL_ = {mp_unread_frame_, mp_unread_seek_, mp_unread_destroy_};
+#endif
+
+/* KI-2172: the device cannot read the pictures of the decoder. Another decoder gives them by way of the CPU, from the same place. */
+static void test_media_player_unreadable_pictures(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D) || !defined(LNV_HAS_GPU)
+    printf("  SKIP media.player.unreadable_pictures: no AV1 or no GPU in this build\n");
+#else
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *gpu;
+    LnvResult gr = LNV_OK;
+    bool optional = false;
+    char path[512];
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaVideoDecoder *before;
+    LnvMediaPresentedFrame pf;
+    LnvMediaPosition pos;
+    LnvMediaPlayerEvent ev;
+    uint32_t i;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gpu = mp_create_test_gpu_(ctx, &gr, &optional);
+    if (gpu == NULL) {
+        printf("  SKIP media.player.unreadable_pictures: no GPU here\n");
+        LNV_CHECK(optional);
+        lnv_context_destroy(ctx);
+        return;
+    }
+    mp_fixture_path_(path, sizeof(path), "av1_bt709_8bit_gop15.ivf");
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.gpu = gpu;
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    before = lnv_media_player_video_decoder_for_test_(player);
+    LNV_REQUIRE(before != NULL);
+    g_unread_orig_vtbl_ = before->vtbl;
+    g_unread_frames_ = 0u;
+    before->vtbl = &K_UNREAD_VTBL_;
+    LNV_CHECK_OK(lnv_media_player_seek(player, 200000000, LNV_MEDIA_SEEK_EXACT));
+    for (i = 0u; i < 3u; ++i) LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    (void)mp_drain_find_event_(player, LNV_MEDIA_EVENT_SEEK_COMPLETED, NULL);
+    LNV_CHECK(g_unread_frames_ != 0u);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));   /* no error, and no picture yet */
+    LNV_CHECK(!pf.has_frame);
+    LNV_CHECK_OK(lnv_gpu_end_frame(gpu));
+    LNV_CHECK(mp_drain_find_event_(player, LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW, &ev));
+    LNV_CHECK_EQ_INT(ev.fallback_reason, LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR);
+    g_unread_frames_ = 0u;
+
+    for (i = 0u; i < 3u; ++i) LNV_CHECK_OK(lnv_media_player_step_manual(player, 1u, 0u));
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_player_acquire_frame(player, 0, &pf));
+    LNV_CHECK_OK(lnv_gpu_end_frame(gpu));
+    LNV_CHECK_EQ_INT(g_unread_frames_, 0);                          /* it is another one */
+    LNV_CHECK(pf.has_frame && pf.changed && !pf.zero_copy);
+    LNV_CHECK(pf.pts_ns >= 190000000 && pf.pts_ns <= 240000000);
+    LNV_CHECK_OK(lnv_media_player_position(player, &pos));
+    LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_READY);
+    LNV_CHECK(!mp_drain_find_event_(player, LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW, NULL));
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    (void)lnv_gpu_wait_idle(gpu);
+    lnv_gpu_device_destroy(gpu);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 static void test_media_player_qa_video_timeout_retries_without_error_or_eof(void)
 {
 #if !defined(LNV_TEST_MEDIA_DAV1D)
@@ -1589,6 +1686,7 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.qa_threaded_state_and_select_track_failure", test_media_player_qa_threaded_state_and_select_track_failure},
     {"media.player.qa_pres_ring_in_flight_no_overwrite", test_media_player_qa_pres_ring_in_flight_no_overwrite},
     {"media.player.qa_video_timeout_retries_without_error_or_eof", test_media_player_qa_video_timeout_retries_without_error_or_eof},
+    {"media.player.unreadable_pictures", test_media_player_unreadable_pictures},
     {"media.player.pres_ring_reuse_updates_last_used_frame", test_media_player_pres_ring_reuse_updates_last_used_frame},
     {"media.player.device_lost_rollback_and_track_select", test_media_player_device_lost_rollback_and_track_select},
 };

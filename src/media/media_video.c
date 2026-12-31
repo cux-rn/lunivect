@@ -255,6 +255,20 @@ bool lnv_media_nv12_clamp_dims_(uint32_t track_w, uint32_t track_h,
     return true;
 }
 
+bool lnv_media_visible_(uint32_t coded_w, uint32_t coded_h, const int32_t crop[4], uint32_t track_w, uint32_t track_h, LnvMediaVisible_ *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (coded_w == 0u || coded_h == 0u || coded_w > (uint32_t)INT32_MAX || coded_h > (uint32_t)INT32_MAX) return false;
+    if (crop != NULL && crop[0] >= 0 && crop[1] >= 0 && crop[2] > crop[0] && crop[3] > crop[1] && (uint32_t)crop[2] <= coded_w &&
+        (uint32_t)crop[3] <= coded_h) {
+        out->x = (uint32_t)crop[0] & ~1u;
+        out->y = (uint32_t)crop[1] & ~1u;
+        track_w = (uint32_t)crop[2] - out->x;
+        track_h = (uint32_t)crop[3] - out->y;
+    }
+    return lnv_media_nv12_clamp_dims_(track_w, track_h, coded_w, coded_h, &out->width, &out->height);
+}
+
 bool lnv_media_nv12_subspan_(const uint8_t *buf_start, size_t buf_len,
                              const uint8_t *scan0, size_t *out_usable_len)
 {
@@ -429,7 +443,7 @@ static LnvResult lnv_vid_check_thread_(const LnvMediaVideoDecoder *dec)
 
 static LnvResult lnv_media_video_decoder_create_impl_(LnvMediaSource *source,
                                                       const LnvMediaVideoDecoderDesc *desc,
-                                                      bool for_player,
+                                                      bool for_player, uint32_t frames_held,
                                                       LnvMediaVideoDecoder **out_decoder)
 {
     LnvMediaVideoDecoderDesc d;
@@ -479,6 +493,7 @@ static LnvResult lnv_media_video_decoder_create_impl_(LnvMediaSource *source,
     dec->gpu = d.gpu;
     dec->track_index = d.track_index;
     dec->track = track;
+    dec->frames_held = frames_held;
 
     if (track.codec == LNV_MEDIA_CODEC_AV1) {
         /* AV1: built-in pure-C dav1d 1.5.5 (ADR-0008 OQ-1), with optional platform HW / FFmpeg fallback. */
@@ -542,14 +557,14 @@ LnvResult lnv_media_video_decoder_create(LnvMediaSource *source,
                                          const LnvMediaVideoDecoderDesc *desc,
                                          LnvMediaVideoDecoder **out_decoder)
 {
-    return lnv_media_video_decoder_create_impl_(source, desc, false, out_decoder);
+    return lnv_media_video_decoder_create_impl_(source, desc, false, 0u, out_decoder);
 }
 
 LnvResult lnv_media_video_decoder_create_for_player_(LnvMediaSource *source,
-                                                     const LnvMediaVideoDecoderDesc *desc,
+                                                     const LnvMediaVideoDecoderDesc *desc, uint32_t frames_held,
                                                      LnvMediaVideoDecoder **out_decoder)
 {
-    return lnv_media_video_decoder_create_impl_(source, desc, true, out_decoder);
+    return lnv_media_video_decoder_create_impl_(source, desc, true, frames_held, out_decoder);
 }
 
 void lnv_media_video_decoder_destroy(LnvMediaVideoDecoder *decoder)
