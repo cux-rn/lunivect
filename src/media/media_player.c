@@ -252,6 +252,7 @@ struct LnvMediaPlayer {
     bool                  seek_pending;
     bool                  seek_running;      /* the worker is carrying one out */
     bool                  seek_given_up;     /* the one before it was not finished */
+    bool                  seek_device_lost;  /* seek hit LNV_ERR_DEVICE_LOST; wait for recovery (KI-2181) */
     uint32_t              seek_seq;          /* tells the worker that its target is out of date */
     int64_t               seek_target_ns;
     LnvMediaSeekMode      seek_mode;
@@ -2549,7 +2550,7 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
     /* 1. Check pending async seek (with SCRUB throttling). */
     lnv_mutex_lock(&p->mtx);
     idle = mp_worker_idle_locked_(p);
-    if (p->seek_pending && !idle && mp_seek_delay_locked_(p) == 0) {
+    if (p->seek_pending && !p->seek_device_lost && !idle && mp_seek_delay_locked_(p) == 0) {
         do_seek = true;
         seek_target = p->seek_target_ns;
         seek_seq = p->seek_seq;
@@ -2577,6 +2578,22 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
             lnv_mutex_unlock(&p->mtx);
             if (out_did_work != NULL) *out_did_work = true;
             return LNV_OK;
+        }
+        if (r == LNV_ERR_DEVICE_LOST) {
+            /* Wait for application GPU recovery just like read_frame does; preserve seek target/announce (KI-2181). */
+            lnv_mutex_lock(&p->mtx);
+            p->seek_running = false;
+            if (!p->seek_pending) {
+                p->seek_target_ns = seek_target;
+                p->seek_mode = seek_mode;
+                p->seek_pending = true;
+                mp_set_anchor_locked_(p, seek_target);
+            }
+            p->seek_announce = p->seek_announce || announce;
+            p->seek_device_lost = true;
+            lnv_mutex_unlock(&p->mtx);
+            if (out_did_work != NULL) *out_did_work = false;
+            return r;
         }
         if (r != LNV_OK) {
             lnv_mutex_lock(&p->mtx);
@@ -2689,7 +2706,7 @@ static void mp_worker_thread_fn_(void *user)
             /* Look again under the lock, so that a broadcast in between is not lost. */
             due = r == LNV_OK && mp_video_next_locked_(p, &key_ns);
             if (p->line->flushing) wait_ns = LNV_MEDIA_FLUSH_POLL_MS * 1000000LL;
-            if (p->seek_pending && !mp_worker_idle_locked_(p)) {
+            if (p->seek_pending && !p->seek_device_lost && !mp_worker_idle_locked_(p)) {
                 int64_t delay_ns = mp_seek_delay_locked_(p);
                 if (delay_ns < wait_ns) wait_ns = delay_ns;
                 due = delay_ns == 0;
@@ -3181,6 +3198,7 @@ void lnv_media_player_close(LnvMediaPlayer *player)
     player->seek_pending = false;
     player->seek_announce = false;
     player->seek_given_up = false;
+    player->seek_device_lost = false;
     player->first_frame_emitted = false;
     player->needs_reopen = false;
     player->video_eof = false;
@@ -4001,6 +4019,7 @@ LnvResult lnv_media_player_on_device_lost(LnvMediaPlayer *player)
     lnv_mutex_lock(&player->mtx);
     mp_video_q_clear_locked_(player);
     player->seek_pending = false;
+    player->seek_device_lost = false;
     mp_set_state_locked_(player, LNV_MEDIA_PLAYER_DEVICE_LOST, cns);
     mp_emit_simple_locked_(player, LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED, cns, LNV_OK, true,
                            LNV_MEDIA_HW_FALLBACK_NONE, "GPU device lost");
@@ -4058,6 +4077,7 @@ LnvResult lnv_media_player_on_device_restored(LnvMediaPlayer *player)
      * meantime has asked for a jump to the same place. */
     lnv_mutex_lock(&player->mtx);
     player->seek_pending = false;
+    player->seek_device_lost = false;
     lnv_mutex_unlock(&player->mtx);
     r = mp_worker_exec_seek_(player, player->resume_pts_ns, LNV_MEDIA_SEEK_EXACT, player->seek_announce,
                              player->seek_seq);

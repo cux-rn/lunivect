@@ -1576,6 +1576,98 @@ static void test_media_player_device_lost_rollback_and_track_select(void)
 #endif
 }
 
+/* KI-2181: seeking while the GPU device is lost (before on_device_lost arrives) must not fail into ERROR
+ * or lose PLAYING state; it waits for recovery, executes the seek on restore, and resumes PLAYING. */
+static void test_media_player_seek_during_gpu_device_loss(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D) || !defined(LNV_HAS_GPU)
+    printf("  SKIP media.player.seek_during_gpu_device_loss: requires AV1 and GPU\n");
+#else
+    int mode; /* 0: manual step, 1: real worker thread */
+    for (mode = 0; mode < 2; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *gpu = NULL;
+        LnvMediaSource *src = NULL;
+        LnvMediaPlayer *player = NULL;
+        LnvMediaPlayerDesc pd = lnv_media_player_desc_default();
+        LnvMediaPresentedFrame pf;
+        LnvMediaPlayerEvent ev;
+        LnvMediaPosition pos;
+        char path[512];
+        LnvResult gr = LNV_OK;
+        bool opt = false, saw_error = false, saw_seek = false, saw_restored = false;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        gpu = mp_create_test_gpu_(ctx, &gr, &opt);
+        if (gpu == NULL) {
+            lnv_context_destroy(ctx);
+            if (opt && gr == LNV_ERR_UNSUPPORTED) return;
+            LNV_REQUIRE(gr == LNV_OK);
+        }
+
+        mp_fixture_path_(path, sizeof(path), "av1_bt601_8bit_gop15.mp4");
+        LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+
+        pd.gpu = gpu;
+        pd.flags = LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO | (mode == 0 ? LNV_MEDIA_PLAYER_MANUAL : 0u);
+        LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_play(player), LNV_OK);
+        if (mode == 0) {
+            LNV_CHECK_EQ_INT(lnv_media_player_step_manual(player, 2u, 0u), LNV_OK);
+        } else {
+            lnv_sleep_ns(40000000ULL);
+        }
+
+        /* Lose GPU device BEFORE app notifies player, then user seeks while PLAYING. */
+        LNV_CHECK_EQ_INT(lnv_gpu_device_simulate_loss(gpu), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_seek(player, 600000000LL, LNV_MEDIA_SEEK_EXACT), LNV_OK);
+        if (mode == 0) {
+            LNV_CHECK_EQ_INT(lnv_media_player_step_manual(player, 1u, 0u), LNV_ERR_DEVICE_LOST);
+        } else {
+            lnv_sleep_ns(60000000ULL);
+        }
+
+        while (lnv_media_player_poll_event(player, &ev)) {
+            if (ev.type == LNV_MEDIA_EVENT_ERROR) saw_error = true;
+        }
+        LNV_CHECK(!saw_error);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_PLAYING);
+        LNV_CHECK_EQ_INT(pos.content_ns, 600000000LL);
+
+        /* App runs standard recovery sequence: on_device_lost -> recover -> on_device_restored. */
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_lost(player), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_device_recover(gpu), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_on_device_restored(player), LNV_OK);
+
+        while (lnv_media_player_poll_event(player, &ev)) {
+            if (ev.type == LNV_MEDIA_EVENT_ERROR) saw_error = true;
+            if (ev.type == LNV_MEDIA_EVENT_SEEK_COMPLETED) saw_seek = true;
+            if (ev.type == LNV_MEDIA_EVENT_DEVICE_RESTORED) saw_restored = true;
+        }
+        LNV_CHECK(!saw_error);
+        LNV_CHECK(saw_seek);
+        LNV_CHECK(saw_restored);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_PLAYING);
+        LNV_CHECK(pos.content_ns >= 550000000LL);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_acquire_frame(player, 0, &pf) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+        LNV_CHECK(pf.has_frame);
+        LNV_CHECK(pf.pts_ns >= 550000000LL);
+
+        lnv_media_player_destroy(player);
+        lnv_media_source_destroy(src);
+        (void)lnv_gpu_wait_idle(gpu);
+        lnv_gpu_device_destroy(gpu);
+        lnv_context_destroy(ctx);
+    }
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
@@ -1591,5 +1683,6 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.qa_video_timeout_retries_without_error_or_eof", test_media_player_qa_video_timeout_retries_without_error_or_eof},
     {"media.player.pres_ring_reuse_updates_last_used_frame", test_media_player_pres_ring_reuse_updates_last_used_frame},
     {"media.player.device_lost_rollback_and_track_select", test_media_player_device_lost_rollback_and_track_select},
+    {"media.player.seek_during_gpu_device_loss", test_media_player_seek_during_gpu_device_loss},
 };
 LNV_TEST_SUITE_COUNT(media_player);
