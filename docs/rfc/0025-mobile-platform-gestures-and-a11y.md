@@ -272,7 +272,7 @@ typedef struct LnvAudioRouteEventData {
 - Android 的 `AccessibilityNodeProvider`（`createAccessibilityNodeInfo`、`performAction`、`findFocus`、`findAccessibilityNodeInfosByText`）在 **Java 主线程同步调用**，严禁跨线程直接读取 `LnvUi` 内部树，也严禁按 §3.1.1 死锁预防规则同步阻塞等 Lunivect 线程。
 - **按需不可变快照协议**：
   1. 当系统未启用无障碍服务（`AccessibilityManager.isEnabled() == false`）或窗口带 `LNV_PLATFORM_WINDOW_NO_A11Y` 时，**完全不生成快照、不挂载语义观察者，零分配、零每帧开销**；
-  2. 当无障碍服务启用时，Lunivect 线程在每次 `lnv_ui_update` 结束且语义树存在变更时，在锁外构建一份**不可变引用计数语义快照**（扁平节点数组、虚拟 ID、角色、标签、状态、物理像素边界、密码字段按 `RFC-0023` §4.3 脱敏、子节点区间索引），再通过一把**极小互斥锁（`LnvMutex`）**保护且**仅保护**两个 O(1) 操作：（a）Java 主线程“读取当前快照指针并递增引用计数”；（b）Lunivect 线程“将当前快照指针替换为新快照”。锁内绝不执行节点读取、快照构建、引用计数归零释放、JNI 或回调（旧快照释放与树遍历均在锁外进行），从而彻底消除“先读指针后增引用”的 UAF 竞态。**不违反 §3.1.1 死锁预防规则**：持有该极小互斥锁期间，任一线程绝不等待另一线程、绝不获取第二把锁，仅做数条内存指令即刻解锁；
+  2. 当无障碍服务启用时，Lunivect 线程在 `lnv_ui_update` 以后、有东西变了时，把要答的都写进一整块连续的内存（节点、角色、名字、状态、物理像素外框；密码按 `RFC-0023` §4.3 脱敏），作为一个 `byte[]` 交给 Java。交出去以后没有人再改，主线程只留最后一块，旧的由 Java 回收，所以没有引用计数，也没有锁着读的时候（实际做法见 `RFC-0059` §3，2027-01-01）；
   3. `AccessibilityNodeProvider.performAction` 不直接改写 UI，而是核对快照中该节点是否声明了对应动作位，若支持则将动作请求经 `lnv_ui_post` + `lnv_platform_wake` 异步派发回 Lunivect 线程执行并返回 `true`。
 
 ### 3.2 生命周期状态机（Pause ≠ Background，表面销毁 ≠ 设备丢失）

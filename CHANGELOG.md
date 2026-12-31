@@ -41,12 +41,15 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - The file browser of the system, files of other programs (`content:`), also ones that come from the network first, and `LNV_EVENT_OPEN_FILES` for what other programs open with this one.
   - Clipboard with text, HTML and pictures; `lnv_platform_open_url`, `lnv_platform_set_keep_awake`, full screen, the colour behind the first frame.
   - Fixed: the backspace of a keyboard deleted half a flag or family, and nothing at all in `SpinBox` and `DateTimePicker` (KI-2115); the caret did not follow a finger on the space bar.
+  - Fixed: a program that tries Vulkan could crash while it started, once in some hundred times, on devices with Adreno (KI-2288).
+  - Fixed, iOS too: a letter that was typed just after the application had cleared the field was lost (KI-2296).
   - Fixed: everything that was typed, passwords too, was in the log of the system (KI-2287). An application that compiles the Java of the AGDK itself: see the entry.
 - `LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS` has no effect, `LNV_MEDIA_REASON_INTERRUPTION` and `LNV_MEDIA_REASON_OUTPUT_LOST` are not sent by any system: sound does this by itself, and the program hears of it as `LNV_EVENT_AUDIO_INTERRUPTION` and `LNV_EVENT_AUDIO_ROUTE_CHANGED`.
 - Fixed: with Vulkan on Android phones a film decoded by the hardware was black (KI-2172). The pictures of the decoder have a layout only the driver knows; the GPU now copies them into two ordinary textures. A device that cannot do that gets them by way of the CPU, with `LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW`. On Android films also no longer show the lines that the decoder adds at the bottom, and films with ten bits have the right colours.
 - `LnvGpuVulkanAhbPlaneImport` has `crop_x`, `crop_y`, `width` and `height`.
 - `LnvRender2DStats` has `layer_textures` and `layer_bytes` (the temporary textures behind layers and filters, and their memory) and `end_ns` (the CPU time of `lnv_render2d_end`).
 - Added `lnv_app_set_timer`: a function that is called about every so many milliseconds, whatever becomes of the windows, also in the background of a phone. For looking after a player.
+- Android: TalkBack, Switch Access and Voice Access read and use the built-in widgets (RFC-0059): names, kinds, states, lists with the rows that are not on the screen yet, typing and moving the caret, dialogs. Costs nothing while no such service is on. The class is `org.lunivect.app.LnvAccessibility`; a program without it works, and is silent. Checked by machine on two devices, not yet by somebody who listens.
 - Screen readers (`T7-A11Y-01`, RFC-0059). On every system, so for programs on Windows that exist already:
   - Added the property `accessibleHeading` (0 to 6): people who listen jump from heading to heading.
   - A box of the application that hears of clicks, and has a name or nothing in it that is read, is a button now, and can be pressed from the screen reader. So is anything that the keys can reach and that has no name. Both were left out before. A Debug build says once for each class what has no name.
@@ -54,7 +57,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
   - Fixed: the rows of a `TableView` had no name. They are called by what is written in their cells (KI-2265).
   - Fixed: what a screen reader set a slider or a text field to did not reach `onChange` and `onValueCommitted` of the application, only `onValueChanged` (KI-2266). A slider without a `step` moves by a tenth of its way now, not by 1.
   - Fixed: a screen reader found each entry of an open `ComboBox` twice, and one of the two without a place on the screen (KI-2267).
-  - Added `LNV_UI_STR_MOVE_UP`, `_MOVE_DOWN`, `_EXPAND` and `_COLLAPSE` to the texts that an application can translate.
+  - Added `LNV_UI_STR_MOVE_UP`, `_MOVE_DOWN`, `_EXPAND`, `_COLLAPSE`, `_LINK`, `_TAB`, `_SORTED_UP` and `_SORTED_DOWN` to the texts that an application can translate.
+  - The header of a `TableView` is there for a screen reader, before the rows: each column says how it is sorted, and one that sorts can be pressed (KI-2265).
 - Wide colours and HDR on macOS and iOS (RFC-0055): `lnv_window_color_auto`, `_wide` and `_hdr` work with Metal too, with Display P3 and, on macOS 10.15 and iOS 16 or later, with light above white. `lnv_platform_window_display_color` tells the headroom of the screen, which the system moves by itself.
 - A package for iOS programs, `tools/ios/make_package.py` (RFC-0025 §10.2): nine XCFrameworks for devices and simulators, as a Swift package for C and Swift, with modules and the privacy manifests that Apple asks for. Parts that a program does not add, and functions that it does not use, are not in it. The guide is `docs/guides/09-ios-app.md`, two programs are in `examples/ios-app`. Nothing is published yet.
 - Fixed: with Metal every colour was stronger than it should be on a screen with more colours than sRGB, because the layer did not say that its colours are sRGB (KI-2274).

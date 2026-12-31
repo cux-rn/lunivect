@@ -170,7 +170,7 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 
 ## 3.6 让看不见的人也能用（读屏软件）
 
-用 `LnvApp` 的程序不用接任何东西：Windows 上的“讲述人”、NVDA（UI Automation），iOS 和 macOS 上的 VoiceOver 都能读窗口里的内置控件，念名字、是什么、现在的值，也能按、能调、能翻页。没有人用读屏时，iOS 和 macOS 上每帧不多花一点时间。macOS 的一份写好了，还没有在 Mac 上跑过；Android 和 Linux 还没有。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
+用 `LnvApp` 的程序不用接任何东西：Windows 上的“讲述人”、NVDA（UI Automation），iOS 和 macOS 上的 VoiceOver，Android 上的 TalkBack，都能读窗口里的内置控件，念名字、是什么、现在的值，也能按、能调、能翻页。Android 的切换控制、语音控制用的是同一份。没有人用读屏时，这三个系统上每帧不多花一点时间。Linux 还没有。macOS 的只在自动检查里跑过，没有人开着 VoiceOver 听过。做到哪一步看[特性矩阵](../status/feature-matrix.md)。
 
 内置控件会自己说“按钮”“已选中”“第 3 项，共 20 项”。**它们不知道的只有一件事：没有文字的东西叫什么。** 写界面时要管的是下面几样：
 
@@ -185,6 +185,7 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 | 一样的内容出现两遍，或者只是装饰 | `accessibleHidden = "subtree"` | 念两遍 |
 | 名字说不完的 | `accessibleDescription`，念在最后，能关掉 | — |
 | 自己拿按钮拼的页签、筛选条，选中的那个只是颜色不同 | 用 `TabView`、`RadioButton`；一定要用 `Button` 时，换页的时候 `lnv_node_set_state(ui, button, LNV_STATE_SELECTED, on)` | 每个都念成一样的按钮，听不出现在在哪一页 |
+| 表格 | 不用管：表头排在行的前面，能排序的列可以按，按它排着时念“升序”“降序”（`LNV_UI_STR_SORTED_UP`、`_DOWN`） | — |
 | 界面不是英文的 | `lnv_ui_set_string_overrides`，把内置控件自己说的话换掉，比如 `LNV_UI_STR_TAB_POSITION` 是 `"{0} of {1}"`；输入框菜单里的“剪切”“粘贴”也在里面 | 中文界面里念出“24 of 100” |
 
 ```lnvl
@@ -217,7 +218,18 @@ static void say_deleted(LnvUi *ui, LnvNode list, unsigned count)
 - 自己写的控件要说出里面有什么，见 [怎么自己做控件](07-custom-widgets.md) 的 7.11。
 - 不想让读屏看见整个窗口（比如只画一个准星的覆盖层），建窗口时加 `LNV_PLATFORM_WINDOW_NO_A11Y`。
 
-**自己听一遍，五分钟。** 没有别的办法能知道听起来顺不顺：Windows 按 `Ctrl+Win+Enter` 打开讲述人；iPhone 在“设置 → 辅助功能 → 旁白”；Mac 按 `Cmd+F5`。然后闭着眼睛，把界面上最常做的那件事做一遍。
+**自己听一遍，五分钟。** 没有别的办法能知道听起来顺不顺：Windows 按 `Ctrl+Win+Enter` 打开讲述人；iPhone 在“设置 → 辅助功能 → 旁白”；Mac 按 `Cmd+F5`；Android 在“设置 → 无障碍 → TalkBack”（小米有的版本在“更多设置 → 无障碍 → 视觉”，找不到就在设置里搜）。然后闭着眼睛，把界面上最常做的那件事做一遍。
+
+手势记四个就够做完：
+
+| | iPhone、iPad（旁白） | Android（TalkBack） |
+|---|---|---|
+| 下一个、上一个 | 一根手指右划、左划 | 一样 |
+| 按 | 点两下 | 点两下 |
+| 调滑杆 | 一根手指上划、下划 | 一样；TalkBack 12.1 和更早的按音量键 |
+| 翻一页 | 三根手指上划 | 两根手指上划 |
+
+听的时候记三种毛病：**没有念**的（少了名字）、**念两遍**的（文字和控件各说一次，把其中一个设成 `accessibleHidden`）、**念得不对**的（说是按钮其实不能按，或者说完不知道现在是开是关）。关掉时回到同一个设置，停在开关上点两下。
 
 ## 3.7 拖放
 

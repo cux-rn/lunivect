@@ -1,6 +1,6 @@
 # RFC-0059：iOS、macOS、Android 的读屏
 
-- 状态：Accepted（2026-12-30；架构师审过，A、B、C 三步可以写，D 等安卓那一块。审查的决定已经写进各节，§10 是问题和答案）
+- 状态：Accepted（2026-12-30；A、B、C 三步 2026-12-31 做完，D、E 两步 2027-01-01 做完。审查的决定已经写进各节，§10 是问题和答案）
 - 任务：`T7-A11Y-01`
 - 模块：`Lunivect::App`（`src/app/a11y_*`），两个 Apple 后端和 Android 后端各多一个内部入口。没有新的公共函数；多一个属性 `accessibleHeading`（§2.6）和几条内置文案（§5.3）
 - 依赖：`RFC-0017`（语义树、事件、动作）、`RFC-0023` §4（文字的单位、密码）、`RFC-0025` §3.1.3（Android 的不可变快照）、§11（三个系统的对照表）、`RFC-0043` §8（自己写的控件）
@@ -106,7 +106,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 | | iOS | macOS | Android |
 |---|---|---|---|
 | 对象 | `UIAccessibilityElement` 的子类，由窗口的视图交出 | `NSAccessibilityElement` 的子类 | `AccessibilityNodeProvider`，Java 一个类，读 C 的快照 |
-| 层次 | 几乎是平的：一串停的地方；列表、表格、对话框、滚动区是容器 | 一样是平的，列表、表格、树多一层（`AXList`、`AXOutline`） | 照语义树嵌套，不停的节点标成“不重要” |
+| 层次 | 几乎是平的：一串停的地方；列表、表格、对话框、滚动区是容器 | 一样是平的，列表、表格、树多一层（`AXList`、`AXOutline`） | 和 iOS 一样：停的地方，加上列表、滚动区、标签栏、对话框这几种容器，别的不交出去 |
 | 线程 | 主线程，就是界面线程，问的时候现读 | 同左 | 问在 Java 主线程，界面在 Lunivect 线程，所以用快照 |
 | 动作 | 激活、加减、三指滚动、两指搓（返回）、自定义动作（上移、下移；iOS 18 以前还有展开、收起） | 按下、加减、滚到看得见、`accessibilityDisclosed` / `accessibilityExpanded` | `performAction`，查快照后立刻回答，真正做在 `lnv_ui_post` 里 |
 | 开始 | 有人第一次来问 `accessibilityElements` | 有人第一次来问孩子 | `AccessibilityManager` 说有服务开着 |
@@ -121,20 +121,28 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 **macOS 的视图是 SDL 的。** 不改 SDL：用 `class_addMethod` 给它的视图类补上 `accessibilityChildren`、`accessibilityHitTest:`、`accessibilityFocusedUIElement` 三个方法，查不到桥就走 `super`。这改的是整个进程里那个类，嵌在别人程序里时别人的窗口也用它，所以 `class_addMethod` 返回 `NO`（那个类自己已经有这个方法）时不覆盖，退到透明子视图（不接鼠标）。类就是 `NSView` 本身时也用子视图。另外给窗口的类补上 `accessibilityFocusedUIElement`：打字时 SDL 把键盘焦点交给它自己的一个小视图，系统问“焦点在哪”时只问那一个，就问不到我们（[AccessKit 为 SDL 也做了这一件事](https://docs.rs/accesskit_macos)）。窗口的类就是 `NSWindow`、`NSPanel` 时不动。
 
-**macOS 的几样。** 一个类代表所有的元素，由 `isAccessibilitySelectorAllowed:` 说这一个有哪些，否则一行文字也会报最小值。单独的文字把内容当“值”报，没有“标签”，和 AppKit 自己的一样。输入框的字、行、选区可以读，偏移换成 UTF-16；密码框不给这一组。表格当成列表念，一行一个，不报行列（`RFC-0025` §11 里写过“表格”角色，要等 `TableView` 的表头露出来，`KI-2265`）。拖出去的独立停靠窗口和主窗口共用一个界面，还没有自己的桥。
+**macOS 的几样。** 一个类代表所有的元素，由 `isAccessibilitySelectorAllowed:` 说这一个有哪些，否则一行文字也会报最小值。单独的文字把内容当“值”报，没有“标签”，和 AppKit 自己的一样。输入框的字、行、选区可以读，偏移换成 UTF-16；密码框不给这一组。表格当成列表念，一行一个，不报行列（`RFC-0025` §11 里写过“表格”角色，没有做）；表头是单独的几项，排在行的前面（`KI-2265`）。拖出去的独立停靠窗口和主窗口共用一个界面，还没有自己的桥。
 
-**Android 的快照**照 `RFC-0025` §3.1.3，用 §2.1 的函数读，读到一块连续的内存里（节点数组加文字）。只有边界在变时（滚动、动画）一秒最多做 10 次，停下来再做一次准的。D 步还要有的：
+**Android 的快照。** 系统在 Java 主线程上问，界面在另一个线程，所以每次更新以后把要答的都写进一整块连续的内存（`a11y_shot.c`：表头、节点、文字，全是 32 位的偏移），交给 Java 的 `LnvAccessibility`，以后没有人再改它。和写设计时不同的几处：
 
-- 摸屏探索自己做：`onHoverEvent` / `dispatchHoverEvent` 给出手指位置，在快照里命中，发 `TYPE_VIEW_HOVER_ENTER`、`_EXIT`。没有它，手指摸哪里都念整个窗口。
-- `ACTION_ACCESSIBILITY_FOCUS`、`ACTION_CLEAR_ACCESSIBILITY_FOCUS`、`findFocus`，和 `TYPE_VIEW_ACCESSIBILITY_FOCUSED`。
+- **没有引用计数。** 这一块是 Java 的一个 `byte[]`：主线程手里只有最后那一块，旧的由 Java 回收。原来写的锁和计数都不需要。
+- **只交停的地方和几种容器**，不是照语义树嵌套再标“不重要”。在哪里停由 `a11y_tree.c` 定，三个系统一样；交出去的少，一块也小。
+- 只有外框在变时（滚动、动画）一秒最多 10 块，停下来再给一块准的。
+- 动作先在那一块里查有没有，马上答，真正的事排进一个队列，由界面在下一次更新里做（最多排 256 件，多出来的答“没做”）。
+- **摸屏探索**自己做：手指的位置也排进队列，由界面答“上面是哪一个”，因为浮层盖着谁只有它知道。答案晚一帧左右到，再发 `TYPE_VIEW_HOVER_ENTER`、`_EXIT`。
+- `ACTION_ACCESSIBILITY_FOCUS`、`ACTION_CLEAR_ACCESSIBILITY_FOCUS`、`findFocus`，和 `TYPE_VIEW_ACCESSIBILITY_FOCUSED`；输入框里按字、按词移动光标（`ACTION_NEXT_AT_MOVEMENT_GRANULARITY`）、选中、改字。
 - 不继承视图：`setAccessibilityDelegate` 里给 `getAccessibilityNodeProvider`。
+- 应用没有带这个 Java 类时（自己裁过 AAR 的），没有读屏，别的照常。
+
 
 ## 4. 没有开读屏时的开销
 
 - **iOS、macOS：每次更新零。** 没有人问过，就没有观察者（`lnv_ui_update` 里已有的一个空指针判断），没有对象，没有内存；每个窗口只多一个指针。“有人问过”以后才开始，**一直留到窗口关掉**：语音控制和全键盘访问也读这棵树，可是没有办法知道它们开没开，画面静止时它们不来问。只有程序进后台或者收到内存警告，而且 VoiceOver 和切换控制都关着时，才全部放掉，下次有人问再建。
 - **Android：每次更新零。** `AccessibilityManager` 说没有服务时不生成快照。有服务才开始；密码管理器也算一种服务，那时付快照的钱。
 - 带 `LNV_PLATFORM_WINDOW_NO_A11Y` 的窗口，连那个指针也没有。
-- **程序大小不是零**：每个用界面的苹果程序都带着。目标：共用部分 9.4 KB，iOS 12.6 KB，macOS 25.3 KB；Android 9 KB 加 Java 6 KB。前三个是量到的数（A、B、C 步；本机 clang 按 arm64、`-Os` 编出的目标文件，不是成品里的差），原来写的是 6、8、8 KB（2026-12-31 架构师接受，只有用界面的苹果程序才付）；以后以这三个数为准，再涨超过一成要说明。没有大块可以压：macOS 的一个类要答五十几个方法，Obj-C 自带的类和方法信息就占 7.7 KB；共用部分多出来的是滚动、光标接替和“名字变了”这几条，写目标时没有算进去。
+- **程序大小不是零**：每个用界面的苹果程序都带着。目标：共用部分 9.4 KB，iOS 12.6 KB，macOS 25.3 KB；Android 11.3 KB 加 Java 24.3 KB（压缩后 10.8 KB）。前三个是量到的数（A、B、C 步；本机 clang 按 arm64、`-Os` 编出的目标文件，不是成品里的差），原来写的是 6、8、8 KB（2026-12-31 架构师接受，只有用界面的苹果程序才付）；以后以这三个数为准，再涨超过一成要说明。没有大块可以压：macOS 的一个类要答五十几个方法，Obj-C 自带的类和方法信息就占 7.7 KB；共用部分多出来的是滚动、光标接替和“名字变了”这几条，写目标时没有算进去。
+
+  Android 的两个数 2027-01-01 量到，原来写的是 9 KB 和 6 KB。C 是两个目标文件（NDK r30 的 clang，`-Os`）；Java 是把整个程序的类编成 dex，有和没有 `LnvAccessibility` 的差。Java 里代码只有 8 KB，其余是方法、字段和字符串的名字，用 R8 的程序会小一些；没有再压。共用部分在这个编译器下是 12.1 KB，Android 这一步以前也是 12.1 KB，没有涨。
 - 开着的时候：一屏 200 个节点整个读一遍 0.53 毫秒（系统来问时才读，一屏一次）；这也是以后的目标，原来写的是 0.3 毫秒（同一天接受）；观察者开着、这一帧什么都没变时 0.2 微秒，时钟在走时 2 微秒，多了或少了一个控件时 0.35 毫秒。基准 `bench-ui-reader`，数字在 `docs/performance/01-budget.md` §6（Windows 上量的）。
 
 ## 5. 应用自己写的控件
@@ -154,7 +162,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 
 ### 5.3 内置文案
 
-系统自己会念“已选中”“按钮”，有现成动作的也用系统的（Android 的 `ACTION_EXPAND`、`ACTION_COLLAPSE`、`ACTION_SCROLL_*`，iOS 18 起的 `accessibilityExpandedStatus`，macOS 的 `accessibilityDisclosed`、`accessibilityExpanded`）。只有系统没有的词要我们给，加 4 条 `LNV_UI_STR_*`，和已有的一样能换成别的语言：“上移一位”“下移一位”“展开”“收起”。
+系统自己会念“已选中”“按钮”，有现成动作的也用系统的（Android 的 `ACTION_EXPAND`、`ACTION_COLLAPSE`、`ACTION_SCROLL_*`，iOS 18 起的 `accessibilityExpandedStatus`，macOS 的 `accessibilityDisclosed`、`accessibilityExpanded`）。只有系统没有的词要我们给，加 4 条 `LNV_UI_STR_*`，和已有的一样能换成别的语言：“上移一位”“下移一位”“展开”“收起”。2027-01-01 又加 4 条：Android 没有“链接”“标签页”这两种角色，念 `LNV_UI_STR_LINK`、`LNV_UI_STR_TAB`；表头按它排着时念 `LNV_UI_STR_SORTED_UP`、`LNV_UI_STR_SORTED_DOWN`，四个系统都用。
 
 ## 6. Windows 的桥
 
@@ -167,7 +175,7 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 | 桌面，每个 PR | §2 的每一条规则：合并、跳过、次序、对话框、编号不变和不重用（滚一页以后旧编号查不到、同一个节点的新编号不一样；格子用满）、光标所在的行删掉和在它上面插入一行、模型整个重设、滚到头、通知怎么合、密码不出现在任何一个字段里、分配失败。快照一边换一边读（TSan）。画廊每一页的检查（§5.2） |
 | iOS 模拟器（`ios.yml`） | 在进程里像 VoiceOver 那样走一遍 `accessibilityElements`：名字、特征、外框、次序；激活、加减、滚动真的起作用；没有人问以前桥不存在；窗口没了以后旧对象仍能安全地问。模拟器里没有 VoiceOver，通知经过我们自己的一个函数指针，用例看它收到什么 |
 | macOS CI | 同样的一遍，走 `NSAccessibility` 协议。先确认 SDL 的视图会被问到（§3） |
-| Android 真机 | `adb shell uiautomator dump` 要的就是这一棵树，不用开 TalkBack：检查程序每页导出一份，对名字、角色、外框、能不能点；再从系统那边点一个按钮，看应用收到没有 |
+| Android 真机 | 检查程序自带一个 `Instrumentation`（`Reader.java`），用系统给测试的 `UiAutomation` 当那个服务，不改系统设置，不开 TalkBack：先看没有服务时一块快照都没有做，再把每一页走一遍，对名字、角色、状态、外框、能不能点，从系统那边点、调、滚、打字，看应用收到没有。没有用 `uiautomator dump`：它只能看不能点，也收不到事件。`tools/android/device_test.py --reader` |
 | 人 | VoiceOver、TalkBack 各一张五分钟的单子：打开检查程序，闭着眼把一个开关打开、把滑杆调到一半、在列表里走到第 30 行、填一个框、关掉对话框。**听起来自然不自然，只有人能说** |
 
 ## 8. 分几步
@@ -177,10 +185,10 @@ void lnv_a11y_reached_(LnvUi *ui, LnvSemanticId id);   /* the reader's cursor ha
 | A | `a11y_tree` 和用例，§5.2 的检查，画廊补名字 | 约 700 行加 500 行用例 |
 | B | iOS：桥、检查程序多一页“读屏”、模拟器里的用例 | 约 550 行 |
 | C | macOS：先试验，再写桥和用例 | 约 500 行 |
-| D | Android：快照、JNI、Java 类、`uiautomator` 用例 | 约 600 行加 Java 250 行 |
+| D | Android：快照、JNI、Java 类、真机用例；四个系统的表头 | 825 行加 Java 678 行 |
 | E | 指南一节“让看不见的人也能用”，特性矩阵，两张给人听的单子 | 文档 |
 
-A、B、C 连着做（没有真机也能做完）；D 要两台安卓，放在下一块。
+A、B、C 连着做（没有真机也能做完）；D 在两台安卓上做。
 
 ## 9. 不做什么，和 `RFC-0025` §11 不一样的
 

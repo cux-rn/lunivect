@@ -173,7 +173,7 @@
 | Lunivect Rhythm 240 Hz 实机验收 | Phase 4 | `blocked (待负责人验收)` | `T4-PLAT-04` / `T4-VAL-02`，含 1000 Hz 键盘抖动与 1h 游玩 |
 | Opus 72 小时长稳与外部仓库迁移 | Phase 3–4 | `blocked (待负责人验收)` | `T4-VAL-03`、`DECISIONS.md` R-18 |
 | iPad 上打字、拖光标、放短片 | Phase 7 | 负责人试过，2026-12-31：“都正常” | `T7-IOS-01`，提交 `e9921e74f`；按 4 下删完四个表情；光标从第 30 个字拖到第 19 个；短片每秒 59.7 张漏 0 张 |
-| iPhone、iPad 上用旁白走一遍 | Phase 7 | `blocked (待负责人验收)` | `T7-A11Y-01`；只自动查过，未经真人用旁白试；等 KI-2294、KI-2295 改完 |
+| iPhone、iPad 上用旁白，安卓上用 TalkBack，各走一遍 | Phase 7 | `blocked (待负责人验收)` | `T7-A11Y-01`；只自动查过，未经真人听；照 `docs/validation/04-screen-readers.md` 做，各五分钟 |
 | Android / macOS 真机视频硬解验收 | Phase 4 | `blocked (待负责人验收)` | `T4-MED-04`（含 Apple Silicon Metal 真机核对 `KI-039`） |
 
 ## Phase 4S（稳定化：API/ABI 冻结、文档、SDK、macOS 升 Tier 1 与 G-07 长时 Fuzz；不单独发布）
@@ -327,7 +327,7 @@
 | T7-TOUCH-01 | 多点触控高级手势（Pinch/Rotate/Swipe）与 `ScrollView`/`ListView` 触控惯性滚动（`17-gaps.md` #10） | T7-RFC-01 | in progress (Claude, 2026-12-26，写完，审查过；没有在真机上试过，见 `docs/handoff/2026-12-26-T7-TOUCH-01-gestures.md`) |
 | T7-AND-01 | Android 完整平台适配（`GameActivity`、IME/软键盘/方向/触觉、字体/断行、音频/媒体、Vulkan→GLES3 回退与 **Prefab AAR**；接入 `lnv_locale_android_jni_`（`KI-297`）与 `lnv_system_prefs_android_jni_` 并在两台测试机验证：切换系统语言后收到 `LNV_EVENT_LOCALE_CHANGED`、`ar-Latn` 判为 LTR；切换动画缩放和高对比度后收到 `LNV_EVENT_SYSTEM_PREFS_CHANGED`） | T7-RFC-01, T7-GPU-01 | in progress (Neon, 2026-12-21；真机测试基线 #325；已合入：Part 1 `GameActivity` 骨架与 `examples/android-hello` #356、Part 2a IME 镜像/insets/方向/触觉 #361、Part 4 系统字体发现与东南亚文字字典断行（API 31+）#363，均有真机实测记录（见各自 `docs/handoff/2026-12-21-T7-AND-01-*.md`）；Part 2b UI 安全区/IME 镜像同步/预测性返回 #362、Part 3 首选语言/系统偏好/主题事件 #365、Part 6 双 ABI Prefab v2 AAR #366 也已合入；Claude，2026-12-31 起在分支 `claude/android`：帧节拍、刷新率和从输入到看见的延迟（KI-2275）做完，两台真机上量过，`docs/handoff/2026-12-31-android.md`；后一半：检查程序、声音焦点、锁屏播放控制、`content:` 文件、剪贴板、切换语言（`KI-297`）、硬解画面、广色域和 HDR 窗口做完，两台真机自检 0 处不对；动画缩放和高对比度要改系统设置，没有真机验证；TalkBack、AAR 和指南 not started) |
 | T7-IOS-01 | iOS 完整平台适配（`UIKit`、Metal、IME/软键盘/方向/触觉、音频/媒体、**`PrivacyInfo.xcprivacy`** 与 **`XCFramework`/SPM** CI；负责人有 iPhone 15 Pro Max / iPad Pro 2024 无 Mac，CI 须产出可安装演示与结果导出测试程序） | T7-RFC-01, T6-GPU-01 | in progress (Claude，2026-12-30 起；窗口、Metal、触摸、打字、剪贴板、文件、声音、视频、锁屏上的播放控制、广色域和 HDR、安装包写完；不用人的部分在模拟器和 iPad Pro M4 上自检过；负责人 2026-12-31 在 iPad 上用手试过一次，找出的 8 处已改（KI-2281 到 KI-2285 和几处小的），2026-12-31 晚上又试一次，说“都正常”：删表情、按住空格拖光标、声音页的短片每秒 59.7 张漏 0 张；iPhone 真机未测试；`docs/handoff/2026-12-30-ios.md`) |
-| T7-A11Y-01 | 非 Windows 平台无障碍桥接：macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`（Linux `AT-SPI2` 延后 1.1，`17-gaps.md` #11） | T7-RFC-01, T7-AND-01, T7-IOS-01 | in progress (Claude，2026-12-30 起；RFC-0059 的 A、B、C 步：iOS、macOS，`docs/handoff/2026-12-30-ios.md` §7；自动查过，未经真人用旁白试；要改的 KI-2294、KI-2295；Android 在下一块) |
+| T7-A11Y-01 | 非 Windows 平台无障碍桥接：macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`（Linux `AT-SPI2` 延后 1.1，`17-gaps.md` #11） | T7-RFC-01, T7-AND-01, T7-IOS-01 | in progress (Claude，2026-12-30 起；RFC-0059 的 A、B、C 步：iOS、macOS，`docs/handoff/2026-12-30-ios.md` §7；D 步 Android 和四个系统的表头，`docs/handoff/2026-12-31-android.md` §10；自动查过，未经真人听，单子在 `docs/validation/04-screen-readers.md`) |
 | T7-WIN-01 | Windows ARM64 适配、NEON 实测、CI 接入与 SDK 打包 | T6-GPU-02 | not started |
 | T7-COMPAT-01 | 低端设备兼容性探针、`tests/soak/` 长稳测试（`17-gaps.md` #25）、设备矩阵验证与匿名化报告归档 | T7-GPU-01, T7-AND-01, T7-IOS-01, T7-WIN-01, T6-VAL-01 | not started |
 
