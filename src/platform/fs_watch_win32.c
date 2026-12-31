@@ -317,6 +317,22 @@ static void lnv_fsw_win_todo_clear_(LnvFswWinRoot_ *r, uint32_t count)
     if (count > 0u) memmove(r->todo, r->todo + count, (size_t)r->todo_count * sizeof(r->todo[0]));
 }
 
+/* On OVERFLOW the application rescans the tree, but a directory held exclusively cannot be read by
+ * the application either: keep entries already retrying (tries > 0) so they resume after OVERFLOW (KI-391). */
+static void lnv_fsw_win_todo_clear_overflow_(LnvFswWinRoot_ *r)
+{
+    uint32_t i, keep = 0u;
+    for (i = 0u; i < r->todo_count; ++i) {
+        if (!r->todo[i].listed && r->todo[i].tries > 0u) {
+            r->todo[keep++] = r->todo[i];
+        } else {
+            lnv_free(r->w->alloc, r->todo[i].path, r->todo[i].len + 1u, 1u);
+        }
+    }
+    r->todo_count = keep;
+    r->todo_listed = 0u;
+}
+
 static void lnv_fsw_win_todo_add_locked_(LnvFswWinRoot_ *r, const char *path, size_t len, bool changed)
 {
     const LnvAllocator *a = r->w->alloc;
@@ -606,8 +622,9 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
         if (link_unknown && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
             /* Cannot tell whether this reparse-point directory is a link after retries: report OVERFLOW instead of
              * either following a link or silently skipping a real directory's contents. */
+            lnv_fsw_win_todo_drop_(r, index);
             lnv_fsw_mark_overflow_locked_(w, r->id);
-            lnv_fsw_win_todo_clear_(r, r->todo_count);
+            lnv_fsw_win_todo_clear_overflow_(r);
         } else {
             if (is_dir && t.tries >= LNV_FSW_WIN_MAX_TRIES_) {
                 const uint32_t slower = t.tries - LNV_FSW_WIN_MAX_TRIES_;
@@ -662,7 +679,7 @@ static void lnv_fsw_win_list_one_locked_(LnvFswWinState_ *st, LnvFswWinRoot_ *r)
             }
             if (list_err != 0u) {
                 lnv_fsw_mark_overflow_locked_(w, r->id);
-                lnv_fsw_win_todo_clear_(r, r->todo_count);
+                lnv_fsw_win_todo_clear_overflow_(r);
                 break;
             }
             if (!more || r->closing || w->stopping || root == NULL || root->overflow_pending) break;
@@ -873,8 +890,13 @@ static LnvFswWinWork_ lnv_fsw_win_work_locked_(LnvFswWinState_ *st, int64_t now_
     memset(&k, 0, sizeof(k));
     for (r = st->roots; r != NULL; r = r->next) {
         const LnvFswRoot_ *root = lnv_fsw_find_root_locked_(r->w, r->id);
-        /* The application is going to read everything itself. */
-        if (root == NULL || root->overflow_pending) lnv_fsw_win_todo_clear_(r, r->todo_count);
+        /* The application is going to read everything itself, except directories held exclusively (KI-391). */
+        if (root == NULL) {
+            lnv_fsw_win_todo_clear_(r, r->todo_count);
+        } else if (root->overflow_pending) {
+            lnv_fsw_win_todo_clear_overflow_(r);
+            continue;
+        }
         if (r->todo_count == 0u || r->closing) continue;
         if (r->todo_listed > 0u) k.waiting = true;
         if (r->todo_listed < r->todo_count) {

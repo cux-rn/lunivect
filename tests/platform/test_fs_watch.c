@@ -3521,6 +3521,47 @@ static void test_win32_directory_in_use(void)
     tfsw_directory_in_use_(1700 * LNV_NS_PER_MS); /* longer than the quick tries */
 }
 
+/* [KI-391] A newly added directory held exclusively when OVERFLOW fires must keep retrying after OVERFLOW
+ * is consumed, so its contents are still reported once the exclusive lock is released. */
+static void test_win32_directory_in_use_overflow(void)
+{
+    TfswEnv_ e;
+    char path[TFSW_PATH_];
+    WCHAR w[TFSW_PATH_];
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (!tfsw_open_(&e, 0u, 1)) return;
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", "out:d", ""));
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "out:d/x", ""));
+    LNV_CHECK(tfsw_start_(&e, 0));
+    LNV_CHECK(tfsw_flush_(&e, 0));
+    tfsw_list_stop_(&e, 0u);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:d", "d"));
+    LNV_CHECK(tfsw_list_stopped_(&e));
+    if (tfsw_full_(&e.r[0], "d", path) && tfsw_wide_(path, w)) {
+        const int64_t end = lnv_time_now_ns() + 10 * LNV_NS_PER_SEC;
+        do {
+            h = CreateFileW(w, GENERIC_READ, 0u, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (h == INVALID_HANDLE_VALUE) lnv_sleep_ns(LNV_NS_PER_MS);
+        } while (h == INVALID_HANDLE_VALUE && lnv_time_now_ns() < end);
+    }
+    LNV_REQUIRE(h != INVALID_HANDLE_VALUE);
+    tfsw_list_go_(&e);
+    lnv_sleep_ns(150 * LNV_NS_PER_MS); /* let the worker fail once so d has tries > 0 */
+
+    /* Trigger OVERFLOW while `d` is still locked exclusively. */
+    lnv_atomic_store_u32(&e.w->test.next_completion, (uint32_t)ERROR_NOTIFY_ENUM_DIR, LNV_ORDER_RELEASE);
+    LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", "trig", ""));
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+    LNV_CHECK(e.r[0].app.overflows > 0);
+    LNV_CHECK(!tfsw_saw_(&e.r[0], "C d/x"));
+
+    /* Release the exclusive lock: d must still be retried and report d/x. */
+    CloseHandle(h);
+    LNV_CHECK(tfsw_wait_for_(&e, 0, "C d/x"));
+    LNV_CHECK(tfsw_alive_(&e, 0));
+    tfsw_close_(&e);
+}
+
 static void test_win32_long_path(void)
 {
     TfswEnv_ e;
@@ -3767,6 +3808,7 @@ LNV_TEST_SUITE(platform_fswatch) = {
     {"platform.fswatch.win32_records_malformed", test_win32_records_malformed},
     {"platform.fswatch.win32_events_older_than_listing", test_win32_events_older_than_listing},
     {"platform.fswatch.win32_directory_in_use", test_win32_directory_in_use},
+    {"platform.fswatch.win32_directory_in_use_overflow", test_win32_directory_in_use_overflow},
     {"platform.fswatch.win32_long_path", test_win32_long_path},
     {"platform.fswatch.win32_old_api", test_win32_old_api},
     {"platform.fswatch.win32_old_api_random_ops", test_win32_old_api_random_ops},
