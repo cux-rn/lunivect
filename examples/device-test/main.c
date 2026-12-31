@@ -245,7 +245,7 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     }
     if (real) dt_touch_seen(info->frame_number, shown);
     dt_pages_frame(&dt.pages, shown, real, real && dt.pages.page == DT_PAGE_DRAW ? dt_taken(info->frame_number) : 0);
-    dt_color_shown(&dt.pages, info->frame_number, shown);
+    dt_color_shown(&dt.pages, info->frame_number, info->t_submit_end_ns, shown);
     dt_sound_shown(&dt.pages, info->frame_number, shown);
     if (dt.pages.frames_runs != dt.frames_runs) {
         dt.frames_runs = dt.pages.frames_runs;

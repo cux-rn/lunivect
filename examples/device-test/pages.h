@@ -143,6 +143,7 @@ typedef struct DtColor {
     /* The frames that came late in the first seconds of the page, when everything is new: whose fault was it? */
     struct {
         int64_t at_ns, gap_ns;   /* since the page was opened; since the frame before */
+        int64_t given_gap_ns;    /* and from handing over that one to handing over this one: as long, and it was us */
         uint32_t unseen;         /* frames in between that were drawn and never shown */
         float headroom;
         double built_ms;         /* spent on pipelines since the frame before */
@@ -151,6 +152,7 @@ typedef struct DtColor {
     uint32_t late_count;
     int64_t opened_ns;
     uint64_t last_frame;
+    int64_t last_given_ns;
     double built_before_ms;
 } DtColor;
 

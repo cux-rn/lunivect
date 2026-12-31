@@ -411,7 +411,7 @@ bool dt_color_frame(DtPages *p, uint64_t frame, int64_t present_ns)
 #define LATE_NS (20 * LNV_NS_PER_MS)
 #define LATE_LOOK_NS (3 * LNV_NS_PER_SEC)
 
-static void look_for_late(DtPages *p, uint64_t frame, int64_t shown_ns)
+static void look_for_late(DtPages *p, uint64_t frame, int64_t given_ns, int64_t shown_ns)
 {
     DtColor *c = &p->color;
     const double built = p->built_ms != NULL ? *p->built_ms : 0.0;
@@ -420,12 +420,14 @@ static void look_for_late(DtPages *p, uint64_t frame, int64_t shown_ns)
         const uint32_t i = c->late_count++;
         c->late[i].at_ns = shown_ns - c->opened_ns;
         c->late[i].gap_ns = gap;
+        c->late[i].given_gap_ns = given_ns - c->last_given_ns;
         c->late[i].unseen = frame > c->last_frame ? (uint32_t)(frame - c->last_frame - 1u) : 0u;
         c->late[i].headroom = c->headroom;
         c->late[i].built_ms = built - c->built_before_ms;
         c->late[i].space = c->space;
     }
     c->last_frame = frame;
+    c->last_given_ns = given_ns;
     c->built_before_ms = built;
 }
 
@@ -434,18 +436,18 @@ void dt_color_late(DtPages *p)
     DtColor *c = &p->color;
     uint32_t i;
     for (i = 0u; i < c->late_count; ++i) {
-        dt_report_line(p->report, "颜色：打开后 %.2f 秒慢了：隔 %.1f 毫秒，中间画了没显示 %u 帧，建管线 %.0f 毫秒，那时余量 %.2f 倍、窗口%s", (double)c->late[i].at_ns / 1e9,
-                       (double)c->late[i].gap_ns / 1e6, c->late[i].unseen, c->late[i].built_ms, (double)c->late[i].headroom, space_name(c->late[i].space));
+        dt_report_line(p->report, "颜色：打开后 %.2f 秒慢了：隔 %.1f 毫秒，我们交出去隔 %.1f 毫秒，中间画了没显示 %u 帧，建管线 %.0f 毫秒，那时余量 %.2f 倍、窗口%s", (double)c->late[i].at_ns / 1e9,
+                       (double)c->late[i].gap_ns / 1e6, (double)c->late[i].given_gap_ns / 1e6, c->late[i].unseen, c->late[i].built_ms, (double)c->late[i].headroom, space_name(c->late[i].space));
     }
     c->late_count = 0u;
 }
 
-void dt_color_shown(DtPages *p, uint64_t frame, int64_t shown_ns)
+void dt_color_shown(DtPages *p, uint64_t frame, int64_t given_ns, int64_t shown_ns)
 {
     DtColor *c = &p->color;
     if (!c->plays) return;
     dt_film_shown(&c->seen, frame, shown_ns);
-    look_for_late(p, frame, shown_ns);
+    look_for_late(p, frame, given_ns, shown_ns);
     if (c->last_shown_ns != 0 && shown_ns > c->last_shown_ns) {
         const int64_t gap = shown_ns - c->last_shown_ns;
         if (gap > c->worst_gap_ns) c->worst_gap_ns = gap;

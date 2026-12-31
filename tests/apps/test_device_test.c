@@ -1362,6 +1362,7 @@ static void test_color(void)
 {
     Fix f;
     char *text;
+    double built_ms = 0.0;
     size_t len;
     uint32_t i;
     fix_begin(&f, false);
@@ -1393,14 +1394,24 @@ static void test_color(void)
     tap(&f, "wide");
     LNV_CHECK(g_colors.wide && !f.pages.color.narrow && g_colors.asked == 2u);
     /* Frames while nothing plays are not counted. */
-    dt_color_shown(&f.pages, 1u, 1000000000);
-    dt_color_shown(&f.pages, 1u, 1100000000);
+    dt_color_shown(&f.pages, 1u, 995000000, 1000000000);
+    dt_color_shown(&f.pages, 1u, 1095000000, 1100000000);
     LNV_CHECK_EQ_U64(f.pages.color.gaps, 0u);
     f.pages.color.plays = true;
-    dt_color_shown(&f.pages, 1u, 1200000000);
-    dt_color_shown(&f.pages, 1u, 1208000000);
-    dt_color_shown(&f.pages, 1u, 1240000000);
+    /* And of those that came late in the first seconds it is written whose fault it was. */
+    f.pages.built_ms = &built_ms;
+    f.pages.color.opened_ns = 1000000000;
+    dt_color_shown(&f.pages, 5u, 1195000000, 1200000000);
+    dt_color_shown(&f.pages, 6u, 1203000000, 1208000000);
+    built_ms = 7.0;
+    dt_color_shown(&f.pages, 9u, 1229000000, 1240000000);
     LNV_CHECK(f.pages.color.gaps == 2u && f.pages.color.worst_gap_ns == 32000000 && f.pages.color.gaps_ns == 40000000);
+    dt_color_shown(&f.pages, 10u, 4095000000, 4100000000);
+    LNV_CHECK_EQ_U64(f.pages.color.late_count, 1u);               /* later than that it is not looked at */
+    dt_color_late(&f.pages);
+    text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
+    LNV_CHECK(strstr(text, "颜色：打开后 0.24 秒慢了：隔 32.0 毫秒，我们交出去隔 26.0 毫秒，中间画了没显示 2 帧，建管线 7 毫秒，那时余量 8.00 倍") != NULL);
+    LNV_CHECK_EQ_U64(f.pages.color.late_count, 0u);               /* once */
     f.pages.color.plays = false;
     fix_end(&f);
 }

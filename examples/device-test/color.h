@@ -38,7 +38,7 @@ void dt_color_tell(DtPages *p, const LnvWindowDisplayColor *display, LnvGpuColor
 /* Before frame `frame` of the window, which is seen at `present_ns`; 0: now. True: the film plays, and wants the next one, too. */
 bool dt_color_frame(DtPages *p, uint64_t frame, int64_t present_ns);
 void dt_color_late(DtPages *p);                                            /* write which frames of the first seconds came late */
-void dt_color_shown(DtPages *p, uint64_t frame, int64_t shown_ns);        /* that one was */
+void dt_color_shown(DtPages *p, uint64_t frame, int64_t given_ns, int64_t shown_ns); /* that one was */
 void dt_color_wide(DtPages *p, bool wide);                /* the switch on the page */
 
 /* Draws the colours, the light and the film into textures and compares what is read back. False: it could not be drawn, and `out_why` says

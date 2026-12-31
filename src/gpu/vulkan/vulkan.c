@@ -4958,7 +4958,11 @@ static LnvResult lnv_vk_picture_pipeline_(LnvVk_ *d, LnvVkPictureKind_ *kind, Ln
         gi.pColorBlendState = &cb;
         gi.pDynamicState = &dy;
         gi.layout = kind->layout;
-        vr = d->dt.vkCreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1u, &gi, NULL, out);
+        {
+            const int64_t began = lnv_time_now_ns();
+            vr = d->dt.vkCreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1u, &gi, NULL, out);
+            LNV_LOG_DEBUGF(d->ctx, "gpu", "Vulkan: pipeline in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6, "picture_plane");
+        }
     }
     d->dt.vkDestroyShaderModule(d->device, stages[0].module, NULL);
     d->dt.vkDestroyShaderModule(d->device, stages[1].module, NULL);
