@@ -2060,6 +2060,87 @@ static void test_clock_tail_of_dsps(void)
     oa_close_(&r);
 }
 
+/* KI-2004: resampled streams use skip_zeros so their output is already aligned with input; reported
+ * content_ns, dsp_latency_ns, and post-seek 5 ms fade-in must not subtract resampler latency twice. */
+static void test_clock_resampled_position_and_fade(void)
+{
+    static const uint32_t rates[6] = { 22050u, 32000u, 44100u, 88200u, 96000u, 192000u };
+    int64_t ref_ns = 0;
+    uint32_t ri;
+
+    /* Reference 48 kHz (no resampler) on a 48 kHz offline output. */
+    {
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, 48000u);
+        float *pcm = (float *)malloc(48000u * 2u * sizeof(float));
+        float out_buf[480 * 2];
+        uint32_t written = 0u, k;
+        LNV_REQUIRE(pcm != NULL);
+        for (k = 0u; k < 48000u * 2u; k++) pcm[k] = 0.5f;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, 48000u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        for (k = 0u; k < 50u; k++) {
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        }
+        ref_ns = oa_pos_(&r).content_ns;
+        free(pcm);
+        oa_close_(&r);
+    }
+
+    for (ri = 0u; ri < 6u; ri++) {
+        uint32_t sr = rates[ri];
+        OaRig_ r = oa_open_(LNV_AUDIO_MODE_STANDARD, sr);
+        uint32_t chunk = sr / 20u; /* 50 ms per write, fits in ring even at 192 kHz */
+        float *zeros = (float *)calloc((size_t)chunk * 2u, sizeof(float));
+        float *pcm = (float *)malloc((size_t)chunk * 2u * sizeof(float));
+        float out_buf[512 * 2];
+        LnvAudioChainInfo ci;
+        LnvAudioPosition pos;
+        uint32_t written = 0u, k;
+        int first_full = -1;
+        LNV_REQUIRE(zeros != NULL && pcm != NULL);
+        for (k = 0u; k < chunk * 2u; k++) pcm[k] = 0.5f;
+
+        LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(r.out, &ci), LNV_OK);
+        LNV_CHECK_EQ_INT(ci.dsp_latency_ns, 0);
+
+        /* Pre-seek silence so cut-ramp is 0 and post-seek fade-in of 0.5f is directly measurable. */
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(r.out, r.s), LNV_OK);
+        for (k = 0u; k < 50u; k++) {
+            while (lnv_audio_stream_writable_frames(r.out, r.s) >= chunk) {
+                LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, zeros, chunk, &written), LNV_OK);
+            }
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 480u), LNV_OK);
+        }
+        pos = oa_pos_(&r);
+        LNV_CHECK_EQ_INT(pos.dsp_latency_ns, 0);
+        /* Within 1 device frame (~20.8 us) of the un-resampled 48 kHz stream. */
+        if (llabs(pos.content_ns - ref_ns) > 25000LL) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2004 rate=%u: content_ns=%lld vs ref=%lld (diff=%.3f ms)",
+                           (unsigned)sr, (long long)pos.content_ns, (long long)ref_ns,
+                           (double)(pos.content_ns - ref_ns) / 1e6);
+        }
+
+        /* Seek to middle of track (non-zero triggers 5 ms fade-in): 240 frames @ 48 kHz must start immediately. */
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(r.out, r.s, 5000000000LL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(r.out, r.s, pcm, chunk, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(r.out, out_buf, 512u), LNV_OK);
+        for (k = 0u; k < 512u; k++) {
+            if (out_buf[k * 2u] >= 0.49f) {
+                first_full = (int)k;
+                break;
+            }
+        }
+        if (first_full < 230 || first_full > 250) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2004 rate=%u: post-seek fade reached full at frame %d (expected ~239)",
+                           (unsigned)sr, first_full);
+        }
+
+        free(zeros);
+        free(pcm);
+        oa_close_(&r);
+    }
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
@@ -2072,6 +2153,7 @@ LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.no_clicks_on_pause_resume_seek", test_clock_no_clicks_on_pause_resume_seek },
     { "audio.clock.no_clicks_after_seek_with_dsps", test_clock_no_clicks_after_seek_with_dsps },
     { "audio.clock.tail_of_dsps", test_clock_tail_of_dsps },
+    { "audio.clock.resampled_position_and_fade", test_clock_resampled_position_and_fade },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 

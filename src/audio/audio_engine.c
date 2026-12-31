@@ -421,10 +421,7 @@ static void lnv_audio_compute_chain_dsp_metrics_(LnvAudioOutput *output,
             && (rt->owner_gain_target != 1.0f || rt->owner_pan != 0.0f)) {
             dsp_active = true;
         }
-        if (rt->resampler != NULL) {
-            s_lat += (int64_t)(((double)rt->resampler_latency_frames * 1e9)
-                               / (double)rt->source_spec.sample_rate);
-        }
+        /* The resampler calls skip_zeros so its output is already aligned with input (KI-2004). */
         for (j = 0u; j < LNV_AUDIO_MAX_DSPS; j++) {
             LnvAudioDspRt_ *dsp = output->dsps[j].occupied ? output->dsps[j].rt : NULL;
             if (dsp == NULL || dsp->owner_bypass || !dsp->attached_to_stream

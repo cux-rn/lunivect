@@ -1189,9 +1189,8 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         if (s->rt_dsps_empty && content_frames > 0u) {
             s->rt_dsps_empty = false;
             if (s->rt_fade_in < 1.0f) {
-                double wait = held_frames + ((double)s->resampler_latency_frames * (double)dev_rate)
-                                          / (double)s->source_spec.sample_rate;
-                s->rt_fade_in = -(float)wait / ramp_frames;
+                /* Resampler uses skip_zeros so output is already aligned; only wait for stream DSP latency (KI-2004). */
+                s->rt_fade_in = -(float)held_frames / ramp_frames;
             }
         }
         for (f = 0u; f < frames; f++) {
@@ -1221,15 +1220,12 @@ static void lnv_rt_render_stream_(LnvAudioOutput *output, const LnvAudioGraphSna
         s->rt_gain_current = g_cur;
     }
 
-    /* Subtract resampler + stream DSP + downstream bus DSP latency from audible content_ns. */
+    /* Subtract stream DSP + downstream bus DSP latency from audible content_ns (resampler skip_zeros is already aligned, KI-2004). */
     {
         double total_lat_ns = extra_dsp_lat_ns;
         /* The silence after the end moves the clock on as if it were content. */
         double tail_ns = (s->rt_tail_frames * 1e9 * (double)rate) / (double)dev_rate;
         uint32_t bus_lat_frames = lnv_rt_bus_chain_latency_frames_(snap, sb);
-        if (s->resampler_latency_frames > 0u) {
-            total_lat_ns += ((double)s->resampler_latency_frames * 1e9) / (double)s->source_spec.sample_rate;
-        }
         if (bus_lat_frames > 0u) {
             total_lat_ns += ((double)bus_lat_frames * 1e9 * (double)rate) / (double)dev_rate;
         }
