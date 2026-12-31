@@ -22619,6 +22619,55 @@ static void test_pro_scroll_into_view_inside_lists(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-342: TextArea clamps scroll_y during arrange (not waiting for draw) when growing taller. */
+static void test_pro_text_area_clamps_scroll_on_arrange(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0u};
+    char text[512];
+    size_t pos = 0u;
+    uint32_t i, last_start = 0u, total = 0u;
+    LnvRect r_before, r_after, wb;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    for (i = 0u; i < 20u; ++i) {
+        if (i == 19u) last_start = (uint32_t)pos;
+        pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "Line %02u%s", i, i + 1u < 20u ? "\n" : "");
+    }
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, ta, LNV_PROP_TEXT, text));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+
+    /* Scroll all the way to the bottom line (line 19). */
+    LNV_CHECK_OK(lnv_text_area_scroll_to_line(f.ui, ta, 19u));
+    pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+    total = 0u;
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(ta), last_start, (uint32_t)pos, &r_before, 1u, &total));
+    LNV_REQUIRE(total >= 1u);
+
+    /* Grow TextArea from 100 DIP to 260 DIP and run ONLY lnv_ui_update (no draw). */
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(260.0f)));
+    pro_step_frame_(f.ui, 400.0f, 400.0f, ts += 16 * LNV_NS_PER_MS);
+
+    wb = lnv_node_window_bounds(f.ui, ta);
+    total = 0u;
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(ta), last_start, (uint32_t)pos, &r_after, 1u, &total));
+    LNV_REQUIRE(total >= 1u);
+    /* Last line must move down with the clamped scroll so it stays near the bottom of the 260px box. */
+    LNV_CHECK(r_after.y > r_before.y + 100.0f);
+    LNV_CHECK(r_after.y + r_after.h >= wb.y + wb.h - 24.0f);
+    LNV_CHECK(r_after.y + r_after.h <= wb.y + wb.h + 1.0f);
+
+    lnv_node_destroy(f.ui, ta);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -22801,5 +22850,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_padding_aligns_header_rows_and_cells", test_pro_table_padding_aligns_header_rows_and_cells},
     {"ui.pro.property_grid_hover_tip_rtl_pixels", test_pro_property_grid_hover_tip_rtl_pixels},
     {"ui.pro.scroll_into_view_inside_lists", test_pro_scroll_into_view_inside_lists},
+    {"ui.pro.text_area_clamps_scroll_on_arrange", test_pro_text_area_clamps_scroll_on_arrange},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

@@ -2124,6 +2124,15 @@ static LnvMeasureResult lnv_wta_measure_(const LnvWidgetSelf *self, LnvConstrain
     return res;
 }
 
+static void lnv_wta_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
+    LNV_UNUSED(content_rect);
+    /* Clamp scroll position during arrange so semantics and bounds stay current without a draw (KI-342). */
+    if (n != NULL && st != NULL) lnv_wta_clamp_scroll_(self->ui, n, st);
+}
+
 static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
@@ -3520,7 +3529,7 @@ static LnvResult lnv_wta_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
 
 static const LnvWidgetCallbacks lnv_cb_text_area_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
-    lnv_wta_init_, lnv_wta_fini_, lnv_wta_measure_, NULL, lnv_wta_draw_,
+    lnv_wta_init_, lnv_wta_fini_, lnv_wta_measure_, lnv_wta_arrange_, lnv_wta_draw_,
     lnv_wta_event_, lnv_wta_semantics_, lnv_wta_prop_changed_, NULL,
     NULL, lnv_wta_sem_info_, lnv_wta_sem_action_, NULL, NULL,
     lnv_wta_sem_unit_range_, lnv_wta_sem_rects_, lnv_wta_sem_hit_test_, NULL, NULL, NULL, NULL, NULL, NULL,
