@@ -246,7 +246,7 @@ LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t fl
 {
     HANDLE h = (HANDLE)file;
     FilesWinId_ want;
-    bool have_want = false;
+    bool have_want = false, denied = false;
     uint32_t attempt;
     memset(&want, 0, sizeof(want));
     if (out_len != NULL) *out_len = 0u;
@@ -273,6 +273,7 @@ LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t fl
         {
             HANDLE check = CreateFileW(out, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            denied = check == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED;
             if (check != INVALID_HANDLE_VALUE) {
                 FilesWinId_ got;
                 DWORD id_err = 0u;
@@ -295,6 +296,11 @@ LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t fl
                 }
             }
         }
+    }
+    /* Nobody renames it: this user may use the file, but not find it. The caller has other ways. */
+    if (denied) {
+        if (out_win_err != NULL) *out_win_err = ERROR_ACCESS_DENIED;
+        return LNV_ERR_IO;
     }
     return LNV_ERR_BUSY;
 }

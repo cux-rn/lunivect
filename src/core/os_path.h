@@ -63,7 +63,8 @@ uint32_t lnv_os_rename_open_(void *file, const wchar_t *to, bool replace);
  * Calls GetFinalPathNameByHandleW(file, out, cap, flags) and verifies the returned path by reopening it and
  * comparing file identity against `file`, retrying up to a bounded count on mismatch (KI-2055).
  * LNV_OK (*out_len < cap), LNV_ERR_LIMIT_EXCEEDED (*out_len >= cap, required chars incl. NUL),
- * LNV_ERR_BUSY (still mismatched after retries), or LNV_ERR_IO (unsupported / GetLastError in *out_win_err).
+ * LNV_ERR_BUSY (still mismatched after retries), or LNV_ERR_IO (unsupported, or the path may not be opened: GetLastError in
+ * *out_win_err).
  * (files_save.c)
  */
 LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t flags,

@@ -20,6 +20,7 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <sddl.h>
 #  include <direct.h>
 #else
 #  include <fcntl.h>
@@ -947,6 +948,26 @@ static void test_dir_no_open_link_target(void)
     LNV_CHECK_OK(lnv_fs_read_all(dfs, "ok.txt", NULL, 1024u, &data, &size));
     LNV_CHECK(size == 2u && memcmp(data, "ok", 2u) == 0);
     read_all_free_(data, size);
+
+    /* A folder that this user has no right to pass through. Everybody has the privilege to do it all the same. */
+    {
+        SECURITY_ATTRIBUTES shut;
+        wchar_t wide[FILES_PATH_MAX];
+        memset(&shut, 0, sizeof(shut));
+        LNV_CHECK(files_make_dir(files_in(&f, "root/shut")) && files_put(files_in(&f, "root/shut/in.txt"), "in"));
+        LNV_REQUIRE(MultiByteToWideChar(CP_UTF8, 0, files_in(&f, "root/shut"), -1, wide, FILES_PATH_MAX) > 0);
+        LNV_REQUIRE(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(D;;0x20;;;WD)(A;;FA;;;WD)", SDDL_REVISION_1,
+                                                                         &shut.lpSecurityDescriptor, NULL));
+        LNV_CHECK(SetFileSecurityW(wide, DACL_SECURITY_INFORMATION, shut.lpSecurityDescriptor));
+        (void)LocalFree(shut.lpSecurityDescriptor);
+        held = CreateFileW(wide, FILE_TRAVERSE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        LNV_CHECK(held == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED);
+        if (held != INVALID_HANDLE_VALUE) (void)CloseHandle(held);
+        LNV_CHECK_OK(lnv_fs_read_all(dfs, "shut/in.txt", NULL, 1024u, &data, &size));
+        LNV_CHECK(size == 2u && memcmp(data, "in", 2u) == 0);
+        read_all_free_(data, size);
+    }
 
     /* Non-surrogate reparse point (WOF compressed file, same class as OneDrive placeholders, KI-008):
      * compact /c /exe:xpress4k attaches IO_REPARSE_TAG_WOF (non-surrogate; visible via FILE_OPEN_REPARSE_POINT). */

@@ -3478,6 +3478,22 @@ static void test_settings_concurrent_save_remerge(void)
         LNV_CHECK_OK(lnv_settings_load_file(v, U, path, &rep));
         LNV_CHECK(lnv_settings_get_i64(v, "peer", &vp) == LNV_OK && vp == (int64_t)settings_faults.save_begins);
 
+        /* 5. A volume on which a file has another number each time: that alone is no change, but one by somebody else still is. */
+        memset(&settings_faults, 0, sizeof(settings_faults));
+        settings_faults.new_numbers = true;
+        LNV_CHECK_OK(faulty_settings_save_file(a, U, path));
+        LNV_CHECK(settings_faults.save_begins == 1 && settings_faults.numbers >= 3u);
+        LNV_CHECK_OK(faulty_settings_set_i64(a, U, "a", 100));
+        LNV_CHECK_OK(lnv_settings_set_i64(b, U, "peer", 77));
+        st_peer_mode_ = 1;
+        settings_faults.save_begins = 0;
+        settings_faults.after_save_begin = st_peer_intervenes_;
+        LNV_CHECK_OK(faulty_settings_save_file(a, U, path));
+        LNV_CHECK_EQ_INT(settings_faults.save_begins, 2);
+        LNV_CHECK_OK(lnv_settings_load_file(v, U, path, &rep));
+        LNV_CHECK(lnv_settings_get_i64(v, "peer", &vp) == LNV_OK && vp == 77);
+        LNV_CHECK(lnv_settings_get_i64(v, "a", &vp) == LNV_OK && vp == 100);
+
         faulty_settings_destroy(a);
         lnv_settings_destroy(b);
         lnv_settings_destroy(v);

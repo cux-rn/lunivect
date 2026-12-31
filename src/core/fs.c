@@ -390,6 +390,8 @@ static LnvResult lnv_fs_check_exact_handles_(HANDLE root_h, HANDLE h, const WCHA
  * so junctions and symlinks are detected and rejected BEFORE their targets are ever opened.
  * Non-surrogate reparse points (OneDrive cloud placeholders, WOF compressed files; KI-008) are
  * reopened without FILE_OPEN_REPARSE_POINT and FileIdInfo-verified against the initial handle.
+ * The folders are opened for their attributes only: with FILE_TRAVERSE one that the user may pass through, but has no
+ * right of their own to (everybody has the privilege to), would be refused.
  */
 static LnvResult lnv_fs_dir_open_win_(LnvOsNtCreateFn_ nt_create, LnvOsNtErrorFn_ nt_error,
                                       const char *root, const char *rel, size_t rel_len, LnvFile **out_file)
@@ -414,7 +416,7 @@ static LnvResult lnv_fs_dir_open_win_(LnvOsNtCreateFn_ nt_create, LnvOsNtErrorFn
 
     r = lnv_os_path_system_(lnv_default_allocator(), root, false, &os);
     if (r != LNV_OK) return r;
-    root_h = CreateFileW(os.text, FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+    root_h = CreateFileW(os.text, FILE_READ_ATTRIBUTES,
                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                          NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     lnv_os_path_free_(&os);
@@ -446,7 +448,7 @@ static LnvResult lnv_fs_dir_open_win_(LnvOsNtCreateFn_ nt_create, LnvOsNtErrorFn
         us.MaximumLength = us.Length;
         InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, cur_h, NULL);
         memset(&iosb, 0, sizeof(iosb));
-        access = is_last ? (GENERIC_READ | SYNCHRONIZE) : (FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE);
+        access = is_last ? (GENERIC_READ | SYNCHRONIZE) : (FILE_READ_ATTRIBUTES | SYNCHRONIZE);
         share = is_last ? FILE_SHARE_READ : (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
         st = nt_create(&next_h, access, &oa, &iosb, NULL, 0u, share, FILE_OPEN,
                        FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0u);

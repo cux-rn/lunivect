@@ -22,6 +22,8 @@ typedef struct SettingsFaults {
     int good_opens;                     /* Windows: so many work before that */
     int opens;                          /* how often opening a file was tried */
     size_t bytes_read;                  /* total bytes read by ReadFile/read in settings.c */
+    bool new_numbers;                   /* the volume gives a file another number each time somebody asks */
+    uint32_t numbers;                   /* how often somebody did */
 #if !defined(_WIN32)
     void (*before_open)(const char *path, int call);    /* POSIX: called before open() in settings.c */
     int open_missing_flags;             /* POSIX: open() calls missing O_NONBLOCK or O_NOCTTY */

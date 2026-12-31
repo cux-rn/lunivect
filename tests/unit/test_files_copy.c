@@ -1403,6 +1403,12 @@ static void test_symlink_retargeted(void)
     LNV_CHECK(files_has(files_in(&f, "out_fallback"), "alpha-12345") &&
               files_has(files_in(&f, "out_fallback:Zone.Identifier"), "from-a") && files_faults.open == 0);
 
+    /* 6. So does a path that this user may not open. */
+    files_faults_reset(0, 0u);
+    files_faults.final_path_shut = true;
+    LNV_CHECK_OK(fc_copy("a", "out_shut", 0u, NULL));
+    LNV_CHECK(files_faults.final_path_calls > 0 && files_has(files_in(&f, "out_shut"), "alpha-12345") && files_faults.open == 0);
+
     files_faults_reset(0, 0u);
     LNV_CHECK(files_folder_leave(&f));
 }

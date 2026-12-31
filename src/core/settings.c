@@ -1358,11 +1358,15 @@ typedef struct StFileStamp_ {
     uint64_t id_hi;
 } StFileStamp_;
 
-static bool st_stamp_same_(const StFileStamp_ *a, const StFileStamp_ *b)
+static bool st_stamp_same_time_(const StFileStamp_ *a, const StFileStamp_ *b)
 {
     return a->valid && b->valid && a->size == b->size &&
-           a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec &&
-           a->vol == b->vol && a->id_lo == b->id_lo && a->id_hi == b->id_hi;
+           a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec && a->vol == b->vol;
+}
+
+static bool st_stamp_same_(const StFileStamp_ *a, const StFileStamp_ *b)
+{
+    return st_stamp_same_time_(a, b) && a->id_lo == b->id_lo && a->id_hi == b->id_hi;
 }
 
 #if defined(_WIN32)
@@ -1741,8 +1745,17 @@ static LnvResult st_write_file_(const char *real_path, const char *data, size_t 
     if (lnv_file_save_begin_(&save, target, data, len, 0644u) != LNV_OK) return LNV_ERR_IO;
     if (expected != NULL && expected->valid) {
         StFileStamp_ now_stamp;
+        bool same;
         st_stat_stamp_(real_path, &now_stamp);
-        if (!st_stamp_same_(expected, &now_stamp)) {
+        same = st_stamp_same_(expected, &now_stamp);
+        if (!same && st_stamp_same_time_(expected, &now_stamp)) {
+            /* Only the number is another one. Some volumes (over the network, of other systems) make up a new one each time
+             * somebody asks: nothing could ever be saved there. */
+            StFileStamp_ again;
+            st_stat_stamp_(real_path, &again);
+            same = st_stamp_same_time_(&now_stamp, &again) && !st_stamp_same_(&now_stamp, &again);
+        }
+        if (!same) {
             (void)lnv_file_save_end_(&save, NULL, false);
             return LNV_ERR_ALREADY_EXISTS;
         }

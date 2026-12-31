@@ -2697,6 +2697,13 @@ static void test_write_links_mangled_final(void)
     LNV_CHECK_EQ_INT(faulty_fs_write_all(files_in(&f, "link"), "NEW3", 4u, T_REPLACE | T_FOLLOW), LNV_ERR_BUSY);
     LNV_CHECK(files_has(files_in(&f, "dir_a/doc"), "NEW2") && files_faults.final_path_calls > 1 && files_faults.open == 0);
 
+    /* 3b. The path may not be opened again: that is no reason to refuse for ever. The link is followed by hand. */
+    files_faults_reset(0, 0u);
+    files_faults.final_path_shut = true;
+    LNV_CHECK_OK(faulty_fs_write_all(files_in(&f, "link"), "NEW4", 4u, T_REPLACE | T_FOLLOW));
+    LNV_CHECK(files_has(files_in(&f, "dir_a/doc"), "NEW4") && files_has(files_in(&f, "dir_b/doc"), "old-b"));
+    LNV_CHECK(files_faults.final_path_calls > 0 && files_faults.open == 0);
+
     /* 4. lnv_fs_disk_space also verifies GetFinalPathNameByHandleW. */
     files_faults_reset(0, 0u);
     files_faults.final_path_bad = other_final;

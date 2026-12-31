@@ -102,6 +102,7 @@ typedef struct FilesFaults {
     uint32_t final_path_error;  /* Windows: LastError set alongside final_path_need */
     const wchar_t *final_path_bad; /* Windows: if not NULL, returned instead of the real path `final_path_bad_times` times */
     int final_path_bad_times;
+    bool final_path_shut;          /* Windows: the path that the system has given may not be opened */
     int final_path_calls;
     bool marks_work;        /* Windows: somebody handles the reparse points of files_mark */
     void *through;          /* Windows: the last handle that was opened to follow reparse points, as long as it is open */
