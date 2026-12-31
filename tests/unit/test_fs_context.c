@@ -16,6 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(LNV_PLATFORM_WINDOWS)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
 #  include <direct.h>
 #else
 #  include <fcntl.h>
@@ -904,6 +908,74 @@ static void test_dir_junction_escape(void)
     (void)_rmdir("lnv_jx\\root");
     (void)_rmdir("lnv_jx");
 }
+/* [KI-385] Windows LnvDirFileSystem must walk components with FILE_OPEN_REPARSE_POINT and reject
+ * junctions/symlinks BEFORE opening their targets, while still reading non-surrogate reparse points
+ * such as WOF / OneDrive cloud placeholders (KI-008). */
+static void test_dir_no_open_link_target(void)
+{
+    FilesFolder f;
+    LnvFileSystem *dfs = NULL;
+    LnvFile *file = NULL;
+    void *held = NULL;
+    void *data = NULL;
+    size_t size = 0u;
+    bool have_flnk = false;
+
+    LNV_REQUIRE(files_folder_begin(&f, "ki385"));
+    LNV_CHECK(files_make_dir(files_in(&f, "root")) && files_make_dir(files_in(&f, "outside")));
+    LNV_CHECK(files_put(files_in(&f, "root/ok.txt"), "ok"));
+    LNV_CHECK(files_put(files_in(&f, "outside/secret.txt"), "secret"));
+    LNV_CHECK(files_junction(files_in(&f, "outside"), files_in(&f, "root/j")));
+    have_flnk = files_symlink(files_in(&f, "outside/secret.txt"), files_in(&f, "root/flnk"), false);
+
+    LNV_REQUIRE(lnv_dir_file_system_create(NULL, files_in(&f, "root"), &dfs) == LNV_OK);
+
+    /* Hold outside/secret.txt exclusively (dwShareMode = 0): if open_read opens the link target
+     * before checking the link, CreateFileW fails with ERROR_SHARING_VIOLATION -> LNV_ERR_ACCESS_DENIED
+     * instead of LNV_ERR_NOT_FOUND. */
+    held = files_hold(files_in(&f, "outside/secret.txt"));
+    LNV_REQUIRE(held != NULL);
+    LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, "j/secret.txt", &file), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(file == NULL);
+    if (have_flnk) {
+        LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, "flnk", &file), LNV_ERR_NOT_FOUND);
+        LNV_CHECK(file == NULL);
+    }
+    files_release(held);
+
+    /* Normal file still readable. */
+    LNV_CHECK_OK(lnv_fs_read_all(dfs, "ok.txt", NULL, 1024u, &data, &size));
+    LNV_CHECK(size == 2u && memcmp(data, "ok", 2u) == 0);
+    read_all_free_(data, size);
+
+    /* Non-surrogate reparse point (WOF compressed file, same class as OneDrive placeholders, KI-008):
+     * compact /c /exe:xpress4k attaches IO_REPARSE_TAG_WOF (non-surrogate; visible via FILE_OPEN_REPARSE_POINT). */
+    {
+        char wof_buf[8192];
+        char cmd[FILES_PATH_MAX + 64];
+        size_t i;
+        for (i = 0u; i < sizeof(wof_buf); ++i) wof_buf[i] = (char)('A' + (i % 26u));
+        LNV_CHECK(files_write(files_in(&f, "root/wof.txt"), wof_buf, sizeof(wof_buf)));
+        (void)snprintf(cmd, sizeof(cmd), "compact /c /exe:xpress4k \"%s\" >NUL 2>&1", files_in(&f, "root/wof.txt"));
+        (void)system(cmd);
+        data = NULL;
+        size = 0u;
+        LNV_CHECK_OK(lnv_fs_read_all(dfs, "wof.txt", NULL, 16384u, &data, &size));
+        LNV_CHECK(size == sizeof(wof_buf) && data != NULL && memcmp(data, wof_buf, sizeof(wof_buf)) == 0);
+        read_all_free_(data, size);
+    }
+
+    /* Surrogate reparse point (files_mark_link) must be refused with LNV_ERR_NOT_FOUND. */
+    LNV_CHECK(files_put(files_in(&f, "root/surrogate.txt"), "x"));
+    if (files_mark_link(files_in(&f, "root/surrogate.txt"), true)) {
+        LNV_CHECK_EQ_INT(dfs->open_read(dfs->user, "surrogate.txt", &file), LNV_ERR_NOT_FOUND);
+        LNV_CHECK(file == NULL);
+        LNV_CHECK(files_mark_link(files_in(&f, "root/surrogate.txt"), false));
+    }
+
+    lnv_dir_file_system_destroy(dfs);
+    files_folder_end(&f);
+}
 #endif
 
 LNV_TEST_SUITE(fs) = {
@@ -930,6 +1002,7 @@ LNV_TEST_SUITE(fs) = {
 #endif
 #if defined(LNV_PLATFORM_WINDOWS)
     {"fs.dir_junction_escape", test_dir_junction_escape},
+    {"fs.dir_no_open_link_target", test_dir_no_open_link_target},
 #endif
 };
 LNV_TEST_SUITE_COUNT(fs);

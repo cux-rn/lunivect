@@ -10,7 +10,12 @@
 
 #include <string.h>
 
-#if !defined(LNV_PLATFORM_WINDOWS)
+#if defined(LNV_PLATFORM_WINDOWS)
+#  include <winternl.h>
+typedef NTSTATUS (NTAPI *LnvFsNtCreateFn_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *,
+                                           LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, void *, ULONG);
+typedef ULONG (NTAPI *LnvFsNtErrorFn_)(NTSTATUS);
+#else
 #  include <sys/mman.h>
 #  if defined(LNV_PLATFORM_LINUX)
 #    include <sys/syscall.h>
@@ -149,6 +154,7 @@ static LnvResult lnv_fs_win_error_(DWORD e)
     switch (e) {
     case ERROR_FILE_NOT_FOUND:
     case ERROR_PATH_NOT_FOUND:
+    case ERROR_DIRECTORY:
     case ERROR_INVALID_NAME: return LNV_ERR_NOT_FOUND;
     case ERROR_ACCESS_DENIED:
     case ERROR_SHARING_VIOLATION: return LNV_ERR_ACCESS_DENIED;
@@ -290,46 +296,238 @@ static void lnv_fs_final_path_free_(WCHAR *path, const WCHAR *stack_buf, DWORD c
     if (path != stack_buf) lnv_free(lnv_default_allocator(), path, (size_t)cap * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
 }
 
+/* Queries normalized volume-relative on-disk name via FileNormalizedNameInfo (Win10 1607+).
+ * Returns LNV_OK on success, LNV_ERR_UNSUPPORTED if the filesystem/OS does not support it, or an error. */
+static LnvResult lnv_fs_norm_name_(HANDLE h, unsigned char *stack_buf, size_t stack_cap,
+                                   unsigned char **out_buf, size_t *out_cap, const WCHAR **out_chars, size_t *out_len)
+{
+    unsigned char *buf = stack_buf;
+    size_t cap = stack_cap;
+    for (;;) {
+        DWORD err;
+        if (GetFileInformationByHandleEx(h, FileNormalizedNameInfo, buf, (DWORD)cap)) {
+            const FILE_NAME_INFO *fi = (const FILE_NAME_INFO *)(const void *)buf;
+            *out_buf = buf;
+            *out_cap = cap;
+            *out_chars = fi->FileName;
+            *out_len = (size_t)(fi->FileNameLength / sizeof(WCHAR));
+            return LNV_OK;
+        }
+        err = GetLastError();
+        if (err == ERROR_MORE_DATA && cap < (size_t)65536u + sizeof(FILE_NAME_INFO)) {
+            const size_t next = cap * 2u;
+            unsigned char *grown = (unsigned char *)lnv_alloc(lnv_default_allocator(), next, 8u);
+            if (buf != stack_buf) lnv_free(lnv_default_allocator(), buf, cap, 8u);
+            if (grown == NULL) {
+                *out_buf = stack_buf;
+                *out_cap = stack_cap;
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            buf = grown;
+            cap = next;
+            continue;
+        }
+        if (buf != stack_buf) lnv_free(lnv_default_allocator(), buf, cap, 8u);
+        *out_buf = stack_buf;
+        *out_cap = stack_cap;
+        if (err == ERROR_INVALID_PARAMETER || err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED) {
+            return LNV_ERR_UNSUPPORTED;
+        }
+        return LNV_ERR_IO;
+    }
+}
+
 /*
  * Resource names are case-sensitive everywhere (see LnvDirFileSystem). NTFS is not, and links and
- * junctions under the root can lead anywhere, so the file's final path, as stored on disk, must be
- * exactly the root's own final path, a separator and the requested relative path. Any difference
+ * junctions under the root can lead anywhere, so the file's normalized on-disk name must be
+ * exactly the root's own normalized name, a separator and the requested relative path. Any difference
  * means the request only worked because of case folding, an 8.3 alias or a link (KI-008, KI-080).
- * The root itself may be reached through a link: its final path is resolved on every open.
+ * Uses FileNormalizedNameInfo on already-open handles when supported, falling back to verified final paths.
  */
-static LnvResult lnv_fs_check_exact_name_(HANDLE h, const char *root, const char *rel, size_t rel_len)
+static LnvResult lnv_fs_check_exact_handles_(HANDLE root_h, HANDLE h, const WCHAR *rel_w, size_t wlen)
 {
-    WCHAR file_stack[1024], root_stack[512];
-    WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u];
-    LnvOsPath_ os;
-    WCHAR *file_path = file_stack, *root_path = root_stack;
-    DWORD file_cap = (DWORD)LNV_ARRAY_COUNT(file_stack), root_cap = (DWORD)LNV_ARRAY_COUNT(root_stack);
-    DWORD n = 0, rn = 0;
-    size_t wlen = 0, sep, i;
-    HANDLE root_h;
-    LnvResult r;
-    if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)rel_w, LNV_ARRAY_COUNT(rel_w), &wlen) != LNV_OK) return LNV_ERR_INVALID_ARGUMENT;
-    for (i = 0; i < wlen; ++i) {
-        if (rel_w[i] == L'/') rel_w[i] = L'\\';
-    }
-    r = lnv_os_path_system_(lnv_default_allocator(), root, false, &os);     /* a root is short: this allocates nothing */
-    if (r != LNV_OK) return r;
-    root_h = CreateFileW(os.text, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (root_h == INVALID_HANDLE_VALUE) return lnv_fs_win_error_(GetLastError());
-    r = lnv_fs_final_path_(root_h, root_stack, root_cap, &root_path, &root_cap, &rn);
-    (void)CloseHandle(root_h);
-    if (r == LNV_OK) r = lnv_fs_final_path_(h, file_stack, file_cap, &file_path, &file_cap, &n);
+    unsigned char root_stack[1024], file_stack[2048];
+    unsigned char *root_buf = root_stack, *file_buf = file_stack;
+    size_t root_cap = sizeof(root_stack), file_cap = sizeof(file_stack);
+    const WCHAR *rchars = NULL, *fchars = NULL;
+    size_t rlen = 0u, flen = 0u;
+    LnvResult r = lnv_fs_norm_name_(root_h, root_stack, root_cap, &root_buf, &root_cap, &rchars, &rlen);
     if (r == LNV_OK) {
-        sep = root_path[rn - 1u] == L'\\' ? 0u : 1u;   /* a drive root ends in a separator */
-        if ((size_t)n != (size_t)rn + sep + wlen || memcmp(file_path, root_path, (size_t)rn * sizeof(WCHAR)) != 0 ||
-            (sep != 0u && file_path[rn] != L'\\') ||
-            memcmp(file_path + rn + sep, rel_w, wlen * sizeof(WCHAR)) != 0) {
+        r = lnv_fs_norm_name_(h, file_stack, file_cap, &file_buf, &file_cap, &fchars, &flen);
+    }
+    if (r == LNV_OK) {
+        const size_t sep = (rlen > 0u && rchars[rlen - 1u] == L'\\') ? 0u : 1u;
+        if (flen != rlen + sep + wlen || memcmp(fchars, rchars, rlen * sizeof(WCHAR)) != 0 ||
+            (sep != 0u && fchars[rlen] != L'\\') ||
+            memcmp(fchars + rlen + sep, rel_w, wlen * sizeof(WCHAR)) != 0) {
             r = LNV_ERR_NOT_FOUND;
         }
     }
-    lnv_fs_final_path_free_(file_path, file_stack, file_cap);
-    lnv_fs_final_path_free_(root_path, root_stack, root_cap);
+    if (file_buf != file_stack) lnv_free(lnv_default_allocator(), file_buf, file_cap, 8u);
+    if (root_buf != root_stack) lnv_free(lnv_default_allocator(), root_buf, root_cap, 8u);
+    if (r != LNV_ERR_UNSUPPORTED) return r;
+
+    /* Fallback for older OS / filesystems without FileNormalizedNameInfo. */
+    {
+        WCHAR file_pstack[1024], root_pstack[512];
+        WCHAR *file_path = file_pstack, *root_path = root_pstack;
+        DWORD file_pcap = (DWORD)LNV_ARRAY_COUNT(file_pstack), root_pcap = (DWORD)LNV_ARRAY_COUNT(root_pstack);
+        DWORD n = 0u, rn = 0u;
+        r = lnv_fs_final_path_(root_h, root_pstack, root_pcap, &root_path, &root_pcap, &rn);
+        if (r == LNV_OK) r = lnv_fs_final_path_(h, file_pstack, file_pcap, &file_path, &file_pcap, &n);
+        if (r == LNV_OK) {
+            const size_t sep = (rn > 0u && root_path[rn - 1u] == L'\\') ? 0u : 1u;
+            if ((size_t)n != (size_t)rn + sep + wlen || memcmp(file_path, root_path, (size_t)rn * sizeof(WCHAR)) != 0 ||
+                (sep != 0u && file_path[rn] != L'\\') ||
+                memcmp(file_path + rn + sep, rel_w, wlen * sizeof(WCHAR)) != 0) {
+                r = LNV_ERR_NOT_FOUND;
+            }
+        }
+        lnv_fs_final_path_free_(file_path, file_pstack, file_pcap);
+        lnv_fs_final_path_free_(root_path, root_pstack, root_pcap);
+        return r;
+    }
+}
+
+/*
+ * KI-385: Walk components below `root` one at a time via NtCreateFile(..., FILE_OPEN_REPARSE_POINT)
+ * so junctions and symlinks are detected and rejected BEFORE their targets are ever opened.
+ * Non-surrogate reparse points (OneDrive cloud placeholders, WOF compressed files; KI-008) are
+ * reopened without FILE_OPEN_REPARSE_POINT and FileIdInfo-verified against the initial handle.
+ */
+static LnvResult lnv_fs_dir_open_win_(LnvFsNtCreateFn_ nt_create, LnvFsNtErrorFn_ nt_error,
+                                      const char *root, const char *rel, size_t rel_len, LnvFile **out_file)
+{
+    WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u];
+    LnvOsPath_ os;
+    size_t wlen = 0u, pos = 0u, i;
+    HANDLE root_h = INVALID_HANDLE_VALUE;
+    HANDLE cur_h = INVALID_HANDLE_VALUE;
+    LnvResult r;
+
+    *out_file = NULL;
+    if (nt_create == NULL || nt_error == NULL) return LNV_ERR_UNSUPPORTED;
+    if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)rel_w, LNV_ARRAY_COUNT(rel_w) - 1u, &wlen) != LNV_OK) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    rel_w[wlen] = L'\0';
+    for (i = 0u; i < wlen; ++i) {
+        if (rel_w[i] == L'/') rel_w[i] = L'\\';
+        else if (rel_w[i] == L':') return LNV_ERR_INVALID_ARGUMENT;
+    }
+
+    r = lnv_os_path_system_(lnv_default_allocator(), root, false, &os);
+    if (r != LNV_OK) return r;
+    root_h = CreateFileW(os.text, FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    lnv_os_path_free_(&os);
+    if (root_h == INVALID_HANDLE_VALUE) return lnv_fs_win_error_(GetLastError());
+
+    cur_h = root_h;
+    while (pos < wlen) {
+        size_t end = pos;
+        size_t seg_len;
+        bool is_last;
+        UNICODE_STRING us;
+        OBJECT_ATTRIBUTES oa;
+        IO_STATUS_BLOCK iosb;
+        HANDLE next_h = NULL;
+        FILE_ATTRIBUTE_TAG_INFO tag;
+        ACCESS_MASK access;
+        ULONG share;
+        NTSTATUS st;
+
+        while (end < wlen && rel_w[end] != L'\\') ++end;
+        seg_len = end - pos;
+        is_last = (end == wlen);
+        if (seg_len == 0u || seg_len * sizeof(WCHAR) > UINT16_MAX) {
+            r = LNV_ERR_INVALID_ARGUMENT;
+            goto fail;
+        }
+        us.Buffer = rel_w + pos;
+        us.Length = (USHORT)(seg_len * sizeof(WCHAR));
+        us.MaximumLength = us.Length;
+        InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, cur_h, NULL);
+        memset(&iosb, 0, sizeof(iosb));
+        access = is_last ? (GENERIC_READ | SYNCHRONIZE) : (FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE);
+        share = is_last ? FILE_SHARE_READ : (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        st = nt_create(&next_h, access, &oa, &iosb, NULL, 0u, share, FILE_OPEN,
+                       FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0u);
+        if (st < 0) {
+            r = lnv_fs_win_error_(nt_error(st));
+            goto fail;
+        }
+        tag.FileAttributes = 0u;
+        tag.ReparseTag = 0u;
+        if (!GetFileInformationByHandleEx(next_h, FileAttributeTagInfo, &tag, (DWORD)sizeof(tag))) {
+            r = lnv_fs_win_error_(GetLastError());
+            (void)CloseHandle(next_h);
+            goto fail;
+        }
+        if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+            FILE_ID_INFO id1, id2;
+            bool have_id1;
+            HANDLE hyd = NULL;
+            NTSTATUS st2;
+            if (IsReparseTagNameSurrogate(tag.ReparseTag)) {
+                (void)CloseHandle(next_h);
+                r = LNV_ERR_NOT_FOUND;
+                goto fail;
+            }
+            /* Non-surrogate reparse point (OneDrive placeholder, WOF): reopen without FILE_OPEN_REPARSE_POINT
+             * and verify the FileId still matches so a concurrent swap into a link cannot slip through. */
+            have_id1 = GetFileInformationByHandleEx(next_h, FileIdInfo, &id1, (DWORD)sizeof(id1)) != FALSE;
+            memset(&iosb, 0, sizeof(iosb));
+            st2 = nt_create(&hyd, access, &oa, &iosb, NULL, 0u, share, FILE_OPEN,
+                            FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0u);
+            if (st2 < 0) {
+                r = lnv_fs_win_error_(nt_error(st2));
+                (void)CloseHandle(next_h);
+                goto fail;
+            }
+            if (!have_id1 || !GetFileInformationByHandleEx(hyd, FileIdInfo, &id2, (DWORD)sizeof(id2)) ||
+                id1.VolumeSerialNumber != id2.VolumeSerialNumber ||
+                memcmp(&id1.FileId, &id2.FileId, sizeof(id1.FileId)) != 0) {
+                (void)CloseHandle(hyd);
+                (void)CloseHandle(next_h);
+                r = LNV_ERR_NOT_FOUND;
+                goto fail;
+            }
+            (void)CloseHandle(next_h);
+            next_h = hyd;
+        }
+        if (!is_last) {
+            if ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+                (void)CloseHandle(next_h);
+                r = LNV_ERR_NOT_FOUND;
+                goto fail;
+            }
+            if (cur_h != root_h) (void)CloseHandle(cur_h);
+            cur_h = next_h;
+            pos = end + 1u;
+        } else {
+            if ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u || GetFileType(next_h) != FILE_TYPE_DISK) {
+                (void)CloseHandle(next_h);
+                r = LNV_ERR_NOT_FOUND;
+                goto fail;
+            }
+            if (cur_h != root_h) (void)CloseHandle(cur_h);
+            cur_h = root_h;
+            r = lnv_fs_check_exact_handles_(root_h, next_h, rel_w, wlen);
+            (void)CloseHandle(root_h);
+            if (r != LNV_OK) {
+                (void)CloseHandle(next_h);
+                return r;
+            }
+            *out_file = (LnvFile *)(void *)next_h;
+            return LNV_OK;
+        }
+    }
+    r = LNV_ERR_NOT_FOUND;
+fail:
+    if (cur_h != root_h && cur_h != INVALID_HANDLE_VALUE) (void)CloseHandle(cur_h);
+    if (root_h != INVALID_HANDLE_VALUE) (void)CloseHandle(root_h);
     return r;
 }
 
@@ -692,6 +890,10 @@ typedef struct LnvDirFileSystemImpl_ {
     const LnvAllocator *alloc;
     char root_[LNV_PATH_MAX_BYTES];
     size_t root_len_;
+#if defined(LNV_PLATFORM_WINDOWS)
+    LnvFsNtCreateFn_ nt_create_;
+    LnvFsNtErrorFn_ nt_error_;
+#endif
 } LnvDirFileSystemImpl_;
 
 static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_file)
@@ -704,20 +906,7 @@ static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_fi
     r = lnv_path_normalize(path, strlen(path), rel, sizeof(rel), &rel_len);
     if (r != LNV_OK) return r;
 #if defined(LNV_PLATFORM_WINDOWS)
-    {
-        char full[2u * LNV_PATH_MAX_BYTES + 2u];
-        memcpy(full, fs->root_, fs->root_len_);
-        full[fs->root_len_] = '/';
-        memcpy(full + fs->root_len_ + 1u, rel, rel_len + 1u);
-        r = lnv_fs_native_open_(NULL, full, out_file);
-        if (r == LNV_OK) {
-            r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, fs->root_, rel, rel_len);
-            if (r != LNV_OK) {
-                lnv_fs_native_close_(NULL, *out_file);
-                *out_file = NULL;
-            }
-        }
-    }
+    r = lnv_fs_dir_open_win_(fs->nt_create_, fs->nt_error_, fs->root_, rel, rel_len, out_file);
 #else
     r = lnv_fs_dir_open_posix_(fs->root_, rel, out_file);
 #endif
@@ -754,6 +943,13 @@ LnvResult lnv_dir_file_system_create(const LnvAllocator *allocator, const char *
     impl->iface.map = lnv_fs_native_map_;
     impl->iface.unmap = lnv_fs_native_unmap_;
     impl->iface.seek = lnv_fs_native_seek_;
+#if defined(LNV_PLATFORM_WINDOWS)
+    {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        impl->nt_create_ = nt != NULL ? (LnvFsNtCreateFn_)(void *)GetProcAddress(nt, "NtCreateFile") : NULL;
+        impl->nt_error_ = nt != NULL ? (LnvFsNtErrorFn_)(void *)GetProcAddress(nt, "RtlNtStatusToDosError") : NULL;
+    }
+#endif
     *out_fs = &impl->iface;
     return LNV_OK;
 }
