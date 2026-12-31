@@ -158,6 +158,7 @@ static const MimeExtension_ *mime_by_name_(LnvStr name)
     if (extension.len == 0u || extension.len > sizeof(key)) return NULL;
     for (i = 0u; i < extension.len; ++i) {
         const char c = extension.ptr[i];
+        if (c == '\0') return NULL;
         key[i] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
     }
     while (low < high) {
@@ -330,7 +331,12 @@ static bool mime_is_weak_(const MimeBytes_ *b, unsigned open)
 {
     const unsigned char *const p = b->p;
     if (open == MIME_WEAK_MOV_) {       /* before there was "ftyp" */
-        return MIME_HAS_(b, 4u, "moov") || MIME_HAS_(b, 4u, "mdat") || MIME_HAS_(b, 4u, "wide") || MIME_HAS_(b, 4u, "free") || MIME_HAS_(b, 4u, "skip");
+        uint32_t atom_size;
+        if (b->size < 8u || mime_is_text_(b)) return false;
+        atom_size = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+        if (MIME_HAS_(b, 4u, "wide")) return atom_size == 8u;
+        if (atom_size != 0u && atom_size != 1u && atom_size < 8u) return false;
+        return MIME_HAS_(b, 4u, "moov") || MIME_HAS_(b, 4u, "mdat") || MIME_HAS_(b, 4u, "free") || MIME_HAS_(b, 4u, "skip");
     }
     if (b->size < 3u || p[0] != 0xFFu) return false;
     if (open == MIME_WEAK_MP3_) return (p[1] & 0xE6u) == 0xE2u && (p[1] & 0x18u) != 0x08u && (p[2] & 0xF0u) != 0xF0u && (p[2] & 0x0Cu) != 0x0Cu;
