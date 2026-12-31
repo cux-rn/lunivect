@@ -577,13 +577,14 @@ function(lnv_add_render2d_tests target name suite labels)
     add_test(NAME ${name}_drawing.${suite} COMMAND ${target} ${_prefix}.drawing)   # RFC-0056
     if(NOT name MATCHES "^amal") # looks into Render2D
         add_test(NAME ${name}_kept.${suite} COMMAND ${target} ${_prefix}.kept)
-        list(APPEND _entries ${name}_kept.${suite})
+        add_test(NAME ${name}_passes.${suite} COMMAND ${target} ${_prefix}.passes)   # RFC-0029 section 3.8
+        list(APPEND _entries ${name}_kept.${suite} ${name}_passes.${suite})
     endif()
     add_test(NAME ${name}.${suite} COMMAND ${target} ${_prefix}. --skip=${_prefix}.filter --skip=${_prefix}.backdrop --skip=${_prefix}.glass
              --skip=${_prefix}.style_stroke --skip=${_prefix}.style_curves --skip=${_prefix}.style_fill --skip=${_prefix}.style_mesh
              --skip=${_prefix}.style_blend --skip=${_prefix}.style_edge --skip=${_prefix}.style_random --skip=${_prefix}.style_together
              --skip=${_prefix}.effects --skip=${_prefix}.warp --skip=${_prefix}.color --skip=${_prefix}.drawing --skip=${_prefix}.kept
-             --skip=${_prefix}.far_corners)
+             --skip=${_prefix}.passes --skip=${_prefix}.far_corners)
     list(APPEND _entries ${name}.${suite})
     if(LNV_RENDER2D_FILTERS)
         add_test(NAME ${name}_backdrop.${suite} COMMAND ${target} ${_prefix}.backdrop)
