@@ -318,7 +318,7 @@ static bool ps_compare(SfFx *f, unsigned char *apart, float scale, LnvColor8 cle
     LNV_CHECK(one.layers == all.layers && one.filter_passes == all.filter_passes && one.dropped_commands == 0u && all.dropped_commands == 0u);
     LNV_CHECK_EQ_INT(one.render_passes, 1u + one.layers + one.filter_passes);
     LNV_CHECK(all.render_passes <= one.render_passes);
-    LNV_CHECK(all.layer_bytes <= one.layer_bytes + (one.layer_bytes / 4u > (1u << 20) ? one.layer_bytes / 4u : (1u << 20)));
+    LNV_CHECK(all.layer_bytes <= one.layer_bytes + (one.layer_bytes / 4u > (4u << 20) ? one.layer_bytes / 4u : (4u << 20)));
     return all.render_passes < one.render_passes;
 }
 
@@ -400,13 +400,12 @@ static void run_passes_wide(LnvGpuBackend backend)
     free(apart);
 }
 
-static void ps_cards(LnvCanvas *c, float sigma)
+static void ps_cards(LnvCanvas *c, const LnvFilterOp *op)
 {
     const LnvPaint paper = lnv_paint_solid(lnv_color8(250, 250, 252, 255)), ink = lnv_paint_solid(lnv_color8(40, 90, 200, 255));
-    const LnvFilterOp shadow = lnv_filter_drop_shadow(lnv_vec2(0.0f, 4.0f), sigma, lnv_color8(0, 0, 0, 110));
     LnvCanvasLayer l = lnv_canvas_layer_default();
     int i;
-    l.filters = &shadow;
+    l.filters = op;
     l.filter_count = 1u;
     for (i = 0; i < 24; ++i) {
         l.bounds = lnv_rect(60.0f + 300.0f * (float)(i % 6), 60.0f + 250.0f * (float)(i / 6), 240.0f, 160.0f);
@@ -414,6 +413,27 @@ static void ps_cards(LnvCanvas *c, float sigma)
         lnv_canvas_fill_rounded_rect(c, l.bounds, ps_radii(12.0f), &paper);
         lnv_canvas_fill_rounded_rect(c, lnv_rect(l.bounds.x + 16.0f, l.bounds.y + 16.0f, 5.0f * (float)(i + 1), 24.0f), ps_radii(6.0f), &ink);
         lnv_canvas_pop(c);
+    }
+}
+
+static LnvFilterOp ps_card_shadow(float sigma) { return lnv_filter_drop_shadow(lnv_vec2(0.0f, 4.0f), sigma, lnv_color8(0, 0, 0, 110)); }
+
+static void ps_glass_panes(LnvCanvas *c)
+{
+    const LnvPaint paper = lnv_paint_solid(lnv_color8(250, 210, 120, 255));
+    LnvCanvasGlass g = lnv_canvas_glass_default();
+    LnvFilterOp op = lnv_filter_blur(6.0f);
+    LnvGlassShape shape;
+    int i;
+    lnv_canvas_fill_rect(c, lnv_rect(200.0f, 100.0f, 1500.0f, 800.0f), &paper);
+    shape.radii = ps_radii(16.0f);
+    g.shapes = &shape;
+    g.shape_count = 1u;
+    g.filters = &op;
+    g.filter_count = 1u;
+    for (i = 0; i < 8; ++i) {
+        shape.rect = lnv_rect(100.0f + 440.0f * (float)(i % 4), 160.0f + 420.0f * (float)(i / 4), 360.0f, 240.0f);
+        lnv_canvas_draw_glass(c, &g);
     }
 }
 
@@ -435,6 +455,7 @@ static void run_passes_cards(LnvGpuBackend backend)
     if (sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
         LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, NULL, &page));
         for (i = 0u; i < 2u && !lnv_test_current_failed(); ++i) {
+            const LnvFilterOp shadow = ps_card_shadow(sigmas[i]);
             LnvRender2DStats st[2];
             for (way = 0u; way < 2u; ++way) {   /* each for itself, and together */
                 LnvRender2DTarget t;
@@ -447,7 +468,7 @@ static void run_passes_cards(LnvGpuBackend backend)
                 f.r2d->passes_apart = way == 0u;
                 LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
                 LNV_CHECK_OK(lnv_render2d_begin(f.r2d, &t, &c));
-                if (c != NULL) ps_cards(c, sigmas[i]);
+                if (c != NULL) ps_cards(c, &shadow);
                 LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
                 LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
                 st[way] = lnv_render2d_stats_init();
@@ -466,6 +487,86 @@ static void run_passes_cards(LnvGpuBackend backend)
     }
 }
 
+/* Frame after frame without waiting for the GPU, as in a window: the textures of the frame before are drawn into again, and the pictures
+ * are those of a frame for itself. */
+static void run_passes_queued(LnvGpuBackend backend)
+{
+    unsigned char *want[2];
+    const LnvColor8 white = lnv_color8(255, 255, 255, 255);
+    LnvGpuTexture page = {0u};
+    LnvGpuTextureDesc td;
+    PsCase k[2];
+    SfFx f;
+    uint32_t i, j, count = 0u;
+    want[0] = (unsigned char *)malloc(2u * (size_t)SF_PITCH * SF_H);
+    if (want[0] == NULL) return;
+    want[1] = want[0] + (size_t)SF_PITCH * SF_H;
+    memset(k, 0, sizeof(k));
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = 1920u;
+    td.height = 1080u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    if (sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        for (i = 0u; i < 2u; ++i) {
+            k[i].only = k[i].op = -1;
+            k[i].seed = 501u + i;
+            k[i].count = 12u;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, white, ps_draw, &k[i]));
+            sf_read(&f);
+            memcpy(want[i], f.px, (size_t)SF_PITCH * SF_H);
+        }
+        for (i = 0u; i < 2u; ++i) {   /* the other picture before it, several times: what one leaves behind is not in the next */
+            for (j = 0u; j < 9u; ++j) LNV_CHECK_OK(sf_render(&f, 1.0f, white, ps_draw, &k[(i + j) % 2u]));
+            sf_read(&f);
+            sf_expect_same(&f, want[i], "after others without waiting");
+        }
+        LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, NULL, &page));
+        for (j = 0u; j < 3u && ps_filters; ++j) {
+            static const char *const names[3] = {"24 cards with shadows", "24 cards with outlines", "8 panes of glass"};
+            const LnvFilterOp op = j == 0u ? ps_card_shadow(8.0f) : lnv_filter_outline(2.0f, lnv_color8(20, 20, 40, 255));
+            LnvRender2DStats st = lnv_render2d_stats_init();
+            uint64_t bytes = 0u;
+            lnv_render2d_destroy(f.r2d);
+            f.r2d = NULL;
+            LNV_CHECK_OK(lnv_render2d_create(f.dev, NULL, &f.r2d));
+            if (f.r2d == NULL) break;
+            for (i = 0u; i < 9u; ++i) {
+                LnvRender2DTarget t;
+                LnvCanvas *c = NULL;
+                memset(&t, 0, sizeof(t));
+                t.size = (uint32_t)sizeof(t);
+                t.texture = page;
+                t.load = LNV_GPU_LOAD_CLEAR;
+                t.content_scale = 1.0f;
+                LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+                LNV_CHECK_OK(lnv_render2d_begin(f.r2d, &t, &c));
+                if (c != NULL && j < 2u) ps_cards(c, &op);
+                if (c != NULL && j == 2u) ps_glass_panes(c);
+                LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+                if (i == 0u) count = f.r2d->layer_pool_count;
+            }
+            lnv_render2d_stats(f.r2d, &st);
+            for (i = 0u; i < f.r2d->layer_pool_count; ++i) {
+                const LnvR2dLayerTex_ *lt = &f.r2d->layer_pool[i];
+                const LnvGpuFormatInfo *fi = lnv_gpu_format_info(lt->format);
+                bytes += fi != NULL ? (uint64_t)lt->width * lt->height * fi->bytes_per_pixel : 0u;
+            }
+            if (getenv("LNV_TEST_VERBOSE") != NULL) {
+                printf("  %s: %u render passes, %u textures with %.2f MiB in the pool after 9 frames, %u after one\n", names[j],
+                       (unsigned)st.render_passes, (unsigned)f.r2d->layer_pool_count, (double)bytes / 1048576.0, (unsigned)count);
+            }
+            LNV_CHECK(count > 0u);
+            LNV_CHECK_EQ_INT(f.r2d->layer_pool_count, count);
+        }
+        lnv_gpu_texture_destroy(f.dev, page);
+        sf_destroy(&f);
+    }
+    free(want[0]);
+}
+
 /* Each allocation fails once: an error, and the next frame is whole. And the textures come back after the loss of the device. */
 static void run_passes_memory(LnvGpuBackend backend)
 {
@@ -474,6 +575,8 @@ static void run_passes_memory(LnvGpuBackend backend)
     PsCase k;
     SfFx f;
     int i, failed = 0;
+    /* A hundred allocations, and in software each round is five seconds: with Vulkan every fifth, with the other backends each of them. */
+    const int step = backend == LNV_GPU_BACKEND_VULKAN ? SF_ROUNDS(5, 23) : 1;
     if (want == NULL) return;
     memset(&k, 0, sizeof(k));
     k.only = k.op = -1;
@@ -483,16 +586,18 @@ static void run_passes_memory(LnvGpuBackend backend)
         LNV_CHECK_OK(sf_render(&f, 1.0f, white, ps_draw, &k));
         sf_read(&f);
         memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
-        for (i = 0; i < 400; i += sf_failure_step(backend, 23)) {
+        for (i = 0; i < 400; i += step) {
             LnvResult r;
+            bool whole;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
             if (lnv_render2d_create(f.dev, NULL, &f.r2d) != LNV_OK) break;
             lnv_tracking_allocator_fail_after(&f.tracker, i);
             r = sf_render(&f, 1.0f, white, ps_draw, &k);
             lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            whole = sf_whole(&f, r);
             LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
-            if (r == LNV_OK) break;
+            if (whole) break;
             failed++;
             LNV_CHECK_OK(sf_render(&f, 1.0f, white, ps_draw, &k));
             sf_read(&f);
@@ -509,16 +614,271 @@ static void run_passes_memory(LnvGpuBackend backend)
     free(want);
 }
 
+/* Things that do not touch each other, but for the glass, which is over the first two. Each needs textures in its own way. */
+enum { PL_THINGS = 6, PL_INNER = 1 << PL_THINGS, PL_SETS = 2 << PL_THINGS };   /* PL_INNER: only the layer in the first thing is missing */
+
+static LnvGpuTexture pl_table;   /* red to blue */
+
+static void pl_thing(LnvCanvas *c, int which, bool inner)
+{
+    static const LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+    const LnvPaint red = lnv_paint_solid(lnv_color8(210, 40, 30, 255)), blue = lnv_paint_solid(lnv_color8(20, 60, 200, 255));
+    const LnvRect box = lnv_rect(6.0f + 50.0f * (float)(which % 3), 6.0f + 56.0f * (float)(which / 3), 40.0f, 40.0f);
+    LnvCanvasLayer l = lnv_canvas_layer_default();
+    LnvFilterOp op, ops[2];
+    l.bounds = box;
+    switch (which) {
+    case 0:   /* a layer in a layer */
+        l.opacity = 0.7f;
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_fill_rounded_rect(c, box, ps_radii(6.0f), &red);
+        l.bounds = lnv_rect(box.x + 8.0f, box.y + 8.0f, 20.0f, 20.0f);
+        l.opacity = 0.5f;
+        if (inner) {
+            lnv_canvas_push_layer(c, &l);
+            lnv_canvas_fill_rect(c, l.bounds, &blue);
+            lnv_canvas_pop(c);
+        }
+        lnv_canvas_pop(c);
+        break;
+    case 1:   /* several steps, one after the other, and some that read two textures */
+        ops[0] = lnv_filter_inner_shadow(lnv_vec2(2.0f, 3.0f), 3.0f, lnv_color8(255, 240, 0, 200));
+        ops[1] = lnv_filter_drop_shadow(lnv_vec2(2.0f, 3.0f), 3.0f, lnv_color8(0, 0, 0, 160));
+        if (ps_filters) {
+            l.filters = ops;
+            l.filter_count = 2u;
+        }
+        l.opacity = 0.9f;
+        lnv_canvas_push_layer(c, &l);
+        lnv_canvas_fill_rounded_rect(c, box, ps_radii(6.0f), &blue);
+        lnv_canvas_pop(c);
+        break;
+    case 2: {   /* a mask, and a layer behind it */
+        LnvVec2 points[3];
+        LnvPathData path;
+        points[0] = lnv_vec2(box.x, box.y + box.h);
+        points[1] = lnv_vec2(box.x + 0.4f * box.w, box.y);
+        points[2] = lnv_vec2(box.x + box.w, box.y + 0.8f * box.h);
+        memset(&path, 0, sizeof(path));
+        path.verbs = verbs;
+        path.verb_count = 4u;
+        path.points = points;
+        path.point_count = 3u;
+        lnv_canvas_push_clip_path(c, &path, LNV_FILL_NONZERO);
+        lnv_canvas_fill_rect(c, box, &red);
+        lnv_canvas_pop(c);
+        break;
+    }
+    case 3: {   /* reads what was drawn before, through a shader of its own */
+        LnvCanvasBackdrop b = lnv_canvas_backdrop_default();
+        op = lnv_filter_blur(4.0f);
+        b.rect = lnv_rect(30.0f, 34.0f, 60.0f, 20.0f);
+        b.radii = ps_radii(5.0f);
+        b.filters = &op;
+        b.filter_count = 1u;
+        if (ps_filters) lnv_canvas_draw_backdrop(c, &b);
+        break;
+    }
+    case 4: {
+        LnvCanvasWarp w = lnv_canvas_warp_default();
+        const LnvMat4 m = lnv_mat4_tilt(lnv_vec2(box.x + 0.5f * box.w, box.y + 0.5f * box.h), 0.4f, 0.3f, 300.0f);
+        w.matrix = &m;
+        if (ps_filters) {   /* its second texture is not that of a pass */
+            op = lnv_filter_color_lut(pl_table, LNV_FILTER_LUT_GRADIENT);
+            l.filters = &op;
+            l.filter_count = 1u;
+        }
+        lnv_canvas_push_warp_layer(c, &l, &w);
+        lnv_canvas_fill_rounded_rect(c, box, ps_radii(6.0f), &red);
+        lnv_canvas_pop(c);
+        break;
+    }
+    default:   /* two textures in one item */
+        l.blend = ps_filters ? (uint32_t)LNV_CANVAS_BLEND_OVERLAY : 0u;
+        l.opacity = 0.8f;
+        lnv_canvas_push_blend_layer(c, &l);
+        lnv_canvas_fill_rounded_rect(c, box, ps_radii(6.0f), &blue);
+        lnv_canvas_pop(c);
+        break;
+    }
+}
+
+static void pl_draw(LnvCanvas *c, void *user)
+{
+    const uint32_t without = *(const uint32_t *)user;
+    const LnvPaint page = lnv_paint_solid(lnv_color8(240, 230, 190, 255)), bar = lnv_paint_solid(lnv_color8(30, 120, 60, 255));
+    int i;
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 160.0f, 104.0f), &page);
+    lnv_canvas_fill_rect(c, lnv_rect(48.0f, 20.0f, 6.0f, 50.0f), &bar);   /* seen through the glass in any case */
+    for (i = 0; i < PL_THINGS; ++i) {
+        if ((without >> i & 1u) == 0u) pl_thing(c, i, (without & (uint32_t)PL_INNER) == 0u);
+    }
+    lnv_canvas_fill_rect(c, lnv_rect(0.0f, 112.0f, 160.0f, 8.0f), &bar);
+}
+
+static void pl_blob(SfFx *f, unsigned char *out)
+{
+    sf_read(f);
+    memcpy(out, f->px, (size_t)SF_PITCH * SF_H);
+}
+
+/* Which things are missing in the picture that was drawn last; PL_SETS: it is none of `sets`. */
+static uint32_t pl_missing(SfFx *f, const unsigned char *sets)
+{
+    uint32_t s, x, y;
+    sf_read(f);
+    for (s = 0u; s < (uint32_t)PL_SETS; ++s) {
+        const unsigned char *want = sets + (size_t)s * SF_PITCH * SF_H;
+        uint32_t off = 0u;
+        bool same = true;
+        for (y = 0u; y < SF_H && same; ++y) {
+            for (x = 0u; x < SF_W * 4u && same; ++x) {
+                const int d = abs((int)want[y * SF_PITCH + x] - (int)f->px[y * SF_PITCH + x]);
+                off += d == 1 ? 1u : 0u;
+                same = d <= 1 && off <= 16u;
+            }
+        }
+        if (same) return s;
+    }
+    return (uint32_t)PL_SETS;
+}
+
+static int pl_said;
+
+static void pl_log(void *user, const LnvLogRecord *rec)
+{
+    if (rec->message != NULL && strstr(rec->message, "no memory for the textures of some") != NULL) pl_said++;
+    sf_log(user, rec);
+}
+
+/* A texture that cannot be made takes away what needs it, and nothing else. */
+static void run_passes_lost(LnvGpuBackend backend)
+{
+    unsigned char *sets = (unsigned char *)malloc((size_t)PL_SETS * SF_PITCH * SF_H);
+    const LnvColor8 white = lnv_color8(255, 255, 255, 255);
+    const uint32_t all = ps_filters ? (1u << PL_THINGS) - 1u : 0x37u;   /* without filters there is no glass, and the blend mode is the ordinary one */
+    uint32_t passes[PL_SETS], s, n, way, count = 0u, most = 0u, seen = 0u;
+    static const uint8_t table[8] = {220u, 0u, 0u, 255u, 0u, 0u, 220u, 255u};
+    LnvGpuTextureDesc td;
+    LnvGpuTextureData texels;
+    LnvRender2DStats st;
+    PsCase k;
+    SfFx f;
+    if (sets == NULL) return;
+    memset(&k, 0, sizeof(k));
+    memset(&td, 0, sizeof(td));
+    memset(&texels, 0, sizeof(texels));
+    k.only = k.op = -1;
+    if (sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
+        td.size = (uint32_t)sizeof(td);
+        td.width = 2u;
+        td.height = 1u;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED;
+        texels.data = table;
+        texels.row_pitch = 8u;
+        LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &td, &texels, &pl_table));
+        f.sink.write = pl_log;
+        pl_said = 0;
+        f.r2d->passes_apart = true;
+        for (s = 0u; s < (uint32_t)PL_SETS; ++s) {
+            LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw, &s));
+            st = lnv_render2d_stats_init();
+            lnv_render2d_stats(f.r2d, &st);
+            passes[s] = st.layers + st.filter_passes;
+            pl_blob(&f, sets + (size_t)s * SF_PITCH * SF_H);
+        }
+        for (way = 0u; way < 2u && !lnv_test_current_failed(); ++way) {   /* 0: each pass has its own; 1: side by side */
+            s = 0u;
+            f.r2d->passes_apart = way == 0u;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw, &s));
+            LNV_CHECK_EQ_INT(pl_missing(&f, sets), 0u);
+            count = f.r2d->textures_asked;
+            most = f.r2d->layer_pool_count;
+            LNV_CHECK(count >= 2u);
+            for (n = 0u; n < 2u * count; ++n) {   /* only the nth, and from the nth on all of them */
+                uint32_t missing, i, left = 0u;
+                s = 0u;
+                f.r2d->textures_fail_from = n / 2u;
+                f.r2d->textures_fail = n % 2u == 0u ? 1u : UINT32_MAX;
+                LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw, &s));
+                st = lnv_render2d_stats_init();
+                lnv_render2d_stats(f.r2d, &st);
+                missing = pl_missing(&f, sets);
+                if (missing == (uint32_t)PL_SETS) {
+                    lnv_test_failf(__FILE__, __LINE__, "way %u, texture %u, %s: another picture", (unsigned)way, (unsigned)n / 2u,
+                                   n % 2u == 0u ? "only that" : "and all after it");
+                    break;
+                }
+                seen |= missing;
+                for (i = 0u; i <= PL_THINGS; ++i) left += missing >> i & 1u;
+                if (way == 1u && n % 2u == 0u) left = 0u;   /* one large texture: each pass gets its own instead */
+                LNV_CHECK_EQ_INT(st.dropped_commands, left);
+                LNV_CHECK_EQ_INT(missing != 0u, left != 0u);
+                LNV_CHECK_EQ_INT(st.layers + st.filter_passes, passes[missing]);   /* nothing for what is not there */
+                if (way == 0u) LNV_CHECK(f.r2d->layer_pool_count <= most);
+                if (n == 1u) LNV_CHECK_EQ_INT(missing, all);
+                for (i = 0u; i < f.r2d->layer_pool_count; ++i) LNV_CHECK(!f.r2d->layer_pool[i].in_use_in_canvas);
+            }
+            f.r2d->textures_fail = 0u;
+            s = 0u;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw, &s));
+            LNV_CHECK_EQ_INT(pl_missing(&f, sets), 0u);
+        }
+        LNV_CHECK_EQ_INT(seen & all, all);
+        /* Anything at all: no error, and nothing that a later frame remembers. */
+        for (n = 0u; n < SF_ROUNDS(200u, 40u) && !lnv_test_current_failed(); ++n) {
+            k.seed = 977u * (n + 1u);
+            k.count = 3u + n % 15u;
+            f.r2d->passes_apart = n % 3u == 0u;
+            f.r2d->textures_fail_from = n * 7u % 11u;
+            f.r2d->textures_fail = 1u + n % 4u;
+            LNV_CHECK_OK(ps_render(&f, 1.0f, white, &k));
+        }
+        f.r2d->textures_fail = 0u;
+        f.r2d->passes_apart = false;
+        s = 0u;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw, &s));
+        LNV_CHECK_EQ_INT(pl_missing(&f, sets), 0u);
+        /* The large textures that were made before one could not be are not kept. */
+        for (way = 0u; way < 3u && !lnv_test_current_failed(); ++way) {   /* 0: each has its own; 1, 2: together, and then the last one fails */
+            lnv_render2d_destroy(f.r2d);
+            f.r2d = NULL;
+            if (lnv_render2d_create(f.dev, NULL, &f.r2d) != LNV_OK) break;
+            s = 0u;
+            f.r2d->passes_apart = way == 0u;
+            if (way == 2u) {
+                f.r2d->textures_fail_from = count - 1u;
+                f.r2d->textures_fail = 1u;
+            }
+            LNV_CHECK_OK(sf_render(&f, 1.0f, white, pl_draw, &s));
+            count = f.r2d->textures_asked;
+            if (way == 0u) most = f.r2d->layer_pool_count;
+            if (way == 1u) LNV_CHECK(count >= 2u);
+            if (way == 2u) LNV_CHECK_EQ_INT(f.r2d->layer_pool_count, most);
+        }
+        /* Said once, not in every frame. */
+        LNV_CHECK_EQ_INT(pl_said, 1);
+        lnv_gpu_texture_destroy(f.dev, pl_table);
+        sf_destroy(&f);
+    }
+    free(sets);
+}
+
 #define DEFINE_PASSES_SUITE(name, backend_enum)                                                      \
     static void ps_##name##_together(void) { run_passes_together(backend_enum); }                    \
     static void ps_##name##_wide(void) { run_passes_wide(backend_enum); }                            \
     static void ps_##name##_cards(void) { run_passes_cards(backend_enum); }                          \
     static void ps_##name##_memory(void) { run_passes_memory(backend_enum); }                        \
+    static void ps_##name##_queued(void) { run_passes_queued(backend_enum); }                        \
+    static void ps_##name##_lost(void) { run_passes_lost(backend_enum); }                            \
     LNV_TEST_SUITE(render2d_passes_##name) = {                                                       \
         {"render2d." #name ".passes_together", ps_##name##_together},                                \
         {"render2d." #name ".passes_wide", ps_##name##_wide},                                        \
         {"render2d." #name ".passes_cards", ps_##name##_cards},                                      \
         {"render2d." #name ".passes_memory", ps_##name##_memory},                                    \
+        {"render2d." #name ".passes_queued", ps_##name##_queued},                                    \
+        {"render2d." #name ".passes_lost", ps_##name##_lost},                                        \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_passes_##name);
 

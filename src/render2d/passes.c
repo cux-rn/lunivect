@@ -7,6 +7,9 @@
  * for a texture of its own. At the end lnv_r2d_plan_ says which passes are drawn side by side. A pass that has a texture for itself
  * keeps what was recorded; for one that shares, all who read it get other coordinates here. Those whose shader reads a texture in ways
  * that are not known here (filters and shaders of the application, blend modes, warped layers) are left alone.
+ *
+ * If a texture cannot be made, first every pass gets one for itself. What still has none is not drawn, nor is what reads it; all the
+ * rest is.
  */
 #include "render2d_internal.h"
 #include "pass_plan.h"
@@ -23,6 +26,8 @@ enum { R2D_REF_EXTRA, R2D_REF_MASK, R2D_REF_TEX0, R2D_REF_TEX1, R2D_REF_SLOTS };
 typedef struct R2dPlacing_ {
     LnvRender2D *r;
     uint32_t *index;     /* pass -> place in the plan, UINT32_MAX = not drawn */
+    uint32_t *pass_of;   /* and back */
+    uint32_t count;      /* in the plan */
     LnvR2dPlanPass_ *plan;
     R2dRef_ *refs;
     uint32_t ref_count;
@@ -122,16 +127,18 @@ static void r2d_collect_reads(R2dPlacing_ *x)
     }
 }
 
-/* A texture for a group. Not one that the GPU may still be reading. */
+/* A texture for a group. The GPU may still have to read it for the frame before: it does so before it draws into it for this one, since
+ * there is one queue, every barrier waits for all that came earlier, and the CPU never touches these. */
 static LnvResult r2d_take_texture(LnvRender2D *r, const LnvR2dPlanTexture_ *want, uint32_t *out_slot)
 {
-    const uint64_t done = lnv_gpu_completed_frame(r->device), frame = lnv_gpu_current_frame(r->device);
+    const uint64_t frame = lnv_gpu_current_frame(r->device);
+    const uint32_t nth = r->textures_asked++;
     uint32_t i, slot = UINT32_MAX;
     LnvR2dLayerTex_ *lt;
+    if (nth >= r->textures_fail_from && nth - r->textures_fail_from < r->textures_fail) return LNV_ERR_OUT_OF_MEMORY;
     for (i = 0u; slot == UINT32_MAX && i < r->layer_pool_count; ++i) {
         lt = &r->layer_pool[i];
-        if (!lt->in_use_in_canvas && (uint32_t)lt->format == want->format && lt->width == want->width && lt->height == want->height &&
-            lt->last_used_frame <= done) {
+        if (!lt->in_use_in_canvas && (uint32_t)lt->format == want->format && lt->width == want->width && lt->height == want->height) {
             slot = i;
         }
     }
@@ -179,6 +186,92 @@ static LnvResult r2d_take_texture(LnvRender2D *r, const LnvR2dPlanTexture_ *want
     return LNV_OK;
 }
 
+/* Back to the pool with all that this canvas has taken; `drop`: those that were made for it are of no use to anyone. */
+static void r2d_put_textures_back(LnvRender2D *r, bool drop)
+{
+    uint32_t i = 0u;
+    while (i < r->layer_pool_count) {
+        LnvR2dLayerTex_ *lt = &r->layer_pool[i];
+        if (lt->in_use_in_canvas) {
+            lt->in_use_in_canvas = false;
+            lt->last_used_frame = lt->prev_used_frame;
+            if (drop && lt->prev_used_frame == 0u) {
+                lnv_gpu_texture_destroy(r->device, lt->tex);
+                *lt = r->layer_pool[--r->layer_pool_count];
+                continue;
+            }
+        }
+        ++i;
+    }
+}
+
+/* The passes with `lost` have no texture. They are not drawn, nor are the filters and the items that read them, and then not the passes
+ * that nobody needs any more. */
+static void r2d_lose_passes(R2dPlacing_ *x, bool *lost, bool *needed)
+{
+    LnvRender2D *r = x->r;
+    uint32_t i, k;
+#if LNV_RENDER2D_HAS_FILTERS
+    for (i = 0u; i < x->count; ++i) {   /* what a pass reads comes before it */
+        const LnvR2dFilterDraw_ *d = r->passes[x->pass_of[i]].filter;
+        if (d == NULL) continue;
+        if (LNV_R2D_IS_PASS_TEX_(d->tex0_id) && lost[x->index[LNV_R2D_PASS_OF_TEX_(d->tex0_id)]]) lost[i] = true;
+        if (LNV_R2D_IS_PASS_TEX_(d->tex1_id) && lost[x->index[LNV_R2D_PASS_OF_TEX_(d->tex1_id)]]) lost[i] = true;
+    }
+#endif
+    for (i = 0u; i < x->ref_count; ++i) {
+        LnvR2dDrawItem_ *it = &r->items[x->refs[i].item];
+        if (lost[x->index[x->refs[i].source]]) it->draw_kind = LNV_R2D_DRAW_NOTHING;
+    }
+    for (i = x->count + 1u; i-- > 0u;) {   /* the main pass, and then the others from the last one on */
+        const uint32_t pass = i == x->count ? 0u : x->pass_of[i];
+        if (pass != 0u && (!needed[i] || lost[i])) {
+            r->passes[pass].active = false;
+            continue;
+        }
+        for (k = 0u; k < x->ref_count; ++k) {
+            const LnvR2dDrawItem_ *it = &r->items[x->refs[k].item];
+            if (it->pass_idx == pass && it->draw_kind != LNV_R2D_DRAW_NOTHING) needed[x->index[x->refs[k].source]] = true;
+        }
+#if LNV_RENDER2D_HAS_FILTERS
+        if (r->passes[pass].filter != NULL) {
+            const LnvR2dFilterDraw_ *d = r->passes[pass].filter;
+            if (LNV_R2D_IS_PASS_TEX_(d->tex0_id)) needed[x->index[LNV_R2D_PASS_OF_TEX_(d->tex0_id)]] = true;
+            if (LNV_R2D_IS_PASS_TEX_(d->tex1_id)) needed[x->index[LNV_R2D_PASS_OF_TEX_(d->tex1_id)]] = true;
+        }
+#endif
+    }
+    for (i = 0u; i < x->ref_count; ++i) {
+        LnvR2dDrawItem_ *it = &r->items[x->refs[i].item];
+        if (it->draw_kind == LNV_R2D_DRAW_NOTHING) *r2d_ref_slot(it, x->refs[i].slot) = 0u;
+    }
+}
+
+/* The textures of the plan. LNV_ERR_OUT_OF_MEMORY or another error in *out_why: some could not be made, and what was recorded has been
+ * changed so that the next try can do without them. */
+static LnvResult r2d_take_textures(R2dPlacing_ *x, const LnvR2dPlan_ *plan, uint32_t *slots, LnvResult *out_why)
+{
+    LnvRender2D *r = x->r;
+    uint32_t i, sharing = 0u;
+    bool *lost;
+    for (i = 0u; i < plan->texture_count; ++i) {
+        const LnvResult res = r2d_take_texture(r, &plan->textures[i], &slots[i]);
+        if (res == LNV_OK) continue;
+        if (res == LNV_ERR_DEVICE_LOST) return res;
+        *out_why = res;
+        slots[i] = UINT32_MAX;
+    }
+    if (*out_why == LNV_OK) return LNV_OK;
+    for (i = 0u; i < plan->group_count; ++i) sharing += plan->groups[i].count > 1u ? 1u : 0u;
+    r2d_put_textures_back(r, sharing > 0u);
+    if (sharing > 0u) return LNV_OK;
+    lost = (bool *)lnv_arena_alloc_zero(&r->frame_arena, 2u * (size_t)x->count * sizeof(bool), sizeof(uint32_t));
+    if (lost == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    for (i = 0u; i < x->count; ++i) lost[i] = slots[plan->groups[x->plan[i].group].texture] == UINT32_MAX;
+    r2d_lose_passes(x, lost, lost + x->count);
+    return LNV_OK;
+}
+
 /* What was recorded for a texture of the size `rec`, for the place where `p` is now. */
 typedef struct R2dMove_ {
     float kx, ky, ox, oy;
@@ -215,7 +308,8 @@ static void r2d_move_ref(LnvR2dDrawItem_ *it, uint32_t slot, const R2dMove_ *m)
     }
 }
 
-LnvResult lnv_r2d_place_passes_(LnvRender2D *r, LnvR2dPlan_ *out)
+/* *out_why: see r2d_take_textures; then it is to be called again, with `apart`. */
+static LnvResult r2d_try_to_place(LnvRender2D *r, bool apart, LnvR2dPlan_ *out, LnvResult *out_why)
 {
     R2dPlacing_ x;
     uint32_t i, n = 0u, *slots, *pass_of;
@@ -227,7 +321,7 @@ LnvResult lnv_r2d_place_passes_(LnvRender2D *r, LnvR2dPlan_ *out)
     x.plan = (LnvR2dPlanPass_ *)lnv_arena_alloc_zero(&r->frame_arena, (size_t)r->pass_count * sizeof(LnvR2dPlanPass_),
                                                      LNV_R2D_ALIGNOF(LnvR2dPlanPass_));
     if (x.index == NULL || x.plan == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    pass_of = x.index + r->pass_count;
+    pass_of = x.pass_of = x.index + r->pass_count;
     for (i = 0u; i < r->pass_count; ++i) x.index[i] = UINT32_MAX;
     for (i = r->pass_first_run; i != 0u; i = r->passes[i].next_run) {
         const LnvR2dPass_ *p = &r->passes[i];
@@ -241,9 +335,10 @@ LnvResult lnv_r2d_place_passes_(LnvRender2D *r, LnvR2dPlan_ *out)
         pp->tex_h = p->tex_h;
         pp->format = (uint32_t)p->format;
         pp->texel_bytes = lnv_gpu_format_info(p->format)->bytes_per_pixel;
-        pp->alone = r->passes_apart;
+        pp->alone = apart;
         pp->clear = p->replay != NULL && p->replay->clear_to_canvas ? 1u : 0u;
     }
+    x.count = n;
     if (n == 0u) return LNV_OK;
     res = r2d_collect_refs(&x);
     if (res != LNV_OK) return res;
@@ -267,10 +362,8 @@ LnvResult lnv_r2d_place_passes_(LnvRender2D *r, LnvR2dPlan_ *out)
 
     slots = (uint32_t *)lnv_arena_alloc(&r->frame_arena, (size_t)out->texture_count * sizeof(uint32_t), LNV_R2D_ALIGNOF(uint32_t));
     if (slots == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    for (i = 0u; i < out->texture_count; ++i) {
-        res = r2d_take_texture(r, &out->textures[i], &slots[i]);
-        if (res != LNV_OK) return res;
-    }
+    res = r2d_take_textures(&x, out, slots, out_why);
+    if (res != LNV_OK || *out_why != LNV_OK) return res;
     for (i = 1u; i < r->pass_count; ++i) {
         LnvR2dPass_ *p = &r->passes[i];
         const LnvR2dPlanPass_ *pp;
@@ -325,5 +418,33 @@ LnvResult lnv_r2d_place_passes_(LnvRender2D *r, LnvR2dPlan_ *out)
     }
 #endif
     for (i = 0u; i < n; ++i) out->order[i] = pass_of[out->order[i]];   /* places in the plan, and now passes */
+    return LNV_OK;
+}
+
+LnvResult lnv_r2d_place_passes_(LnvRender2D *r, LnvR2dPlan_ *out, uint32_t *out_lost)
+{
+    const LnvR2dPassItem_ *pi;
+    bool apart = r->passes_apart;
+    LnvResult first = LNV_OK;
+    *out_lost = 0u;
+    r->textures_asked = 0u;
+    for (;;) {   /* once more if it was not `apart`, and then each time with fewer passes */
+        LnvResult why = LNV_OK;
+        const LnvResult res = r2d_try_to_place(r, apart, out, &why);
+        if (res != LNV_OK) return res;
+        if (why == LNV_OK) break;
+        first = why;
+        apart = true;
+    }
+    if (first == LNV_OK) return LNV_OK;
+    for (pi = r->pass_items; pi != NULL; pi = pi->next) {   /* one that stands in a layer that is not drawn does not count */
+        const LnvR2dDrawItem_ *it = &r->items[pi->item];
+        *out_lost += it->draw_kind == LNV_R2D_DRAW_NOTHING && r->passes[it->pass_idx].active ? 1u : 0u;
+    }
+    if (*out_lost > 0u) {
+        r->canvas_open = true;   /* it can happen in every frame, and is said once */
+        (void)lnv_r2d_fail_(r, first, "lnv_render2d_end: no memory for the textures of some layers, clips or filters: what needs them is not drawn");
+        r->canvas_open = false;
+    }
     return LNV_OK;
 }

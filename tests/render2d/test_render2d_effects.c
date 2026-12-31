@@ -1451,17 +1451,19 @@ static void run_effects_oom(LnvGpuBackend backend)
     memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
     for (i = 0; i < 400; i += sf_failure_step(backend, 23)) {
         LnvResult r;
+        bool whole;
         lnv_render2d_destroy(f.r2d);
         f.r2d = NULL;
         LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
         lnv_tracking_allocator_fail_after(&f.tracker, i);
         r = sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s);
         lnv_tracking_allocator_fail_after(&f.tracker, -1);
+        whole = sf_whole(&f, r);
         if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d", i, (int)r);
         LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255u, 255u, 255u, 255u), ef_draw, &s));
         sf_read(&f);
         sf_expect_same(&f, want, "after allocation");
-        if (r == LNV_OK) break;
+        if (whole) break;
     }
     LNV_CHECK(i > 10 && i < 400);
     LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));

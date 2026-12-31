@@ -2029,15 +2029,17 @@ static void run_stroke_memory(LnvGpuBackend backend)
         memcpy(want, f.px, (size_t)SF_PITCH * SF_H);
         for (i = 0; i < 60; i += sf_failure_step(backend, 5)) {
             LnvResult r;
+            bool whole;
             lnv_render2d_destroy(f.r2d);
             f.r2d = NULL;
             LNV_REQUIRE(lnv_render2d_create(f.dev, NULL, &f.r2d) == LNV_OK);
             lnv_tracking_allocator_fail_after(&f.tracker, i);
             r = sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw_all, NULL);
             lnv_tracking_allocator_fail_after(&f.tracker, -1);
-            if (r == LNV_OK) break;
+            whole = sf_whole(&f, r);
+            if (whole) break;
             failed++;
-            if (r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d", i, (int)r);
+            if (r != LNV_OK && r != LNV_ERR_OUT_OF_MEMORY) lnv_test_failf(__FILE__, __LINE__, "allocation %d: %d", i, (int)r);
             LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw_all, NULL));
             sf_read(&f);
             sf_expect_same(&f, want, "after allocation");

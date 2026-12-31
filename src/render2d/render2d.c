@@ -1698,7 +1698,7 @@ static void r2d_draw_items(const LnvR2dExec_ *x, uint32_t first, uint32_t end, c
     i = first;
     while (i < end) {
         LnvR2dDrawItem_ *head = &x->items[i];
-        if (from != into && !r2d_replay_sees(r, head, from, into)) {
+        if (head->draw_kind == LNV_R2D_DRAW_NOTHING || (from != into && !r2d_replay_sees(r, head, from, into))) {
             ++i;
             continue;
         }
@@ -2045,8 +2045,10 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     /* What the offscreen passes draw into. In the plan they are in the order in which they run, side by side where they can. */
     memset(&plan, 0, sizeof(plan));
     if (r->pass_count > 1u) {
-        res = lnv_r2d_place_passes_(r, &plan);
+        uint32_t lost;
+        res = lnv_r2d_place_passes_(r, &plan, &lost);
         if (res != LNV_OK) { r2d_layer_pool_finish_canvas(r, true); return res; }
+        stats.dropped_commands += lost;
     }
     for (i = 0u; i < plan.group_count; ++i) {
         for (pi = 0u; pi < plan.groups[i].count; ++pi) pass_order[active_pass_count++] = plan.order[plan.groups[i].first + pi];
@@ -2066,6 +2068,10 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
         if (it->pass_idx >= r->pass_count || !r->passes[it->pass_idx].active) continue;
         pfi = lnv_r2d_target_format_index_(r->passes[it->pass_idx].format);
         if (pfi < 0 || it->blend >= LNV_R2D_BLEND_STATE_COUNT) continue;
+        if (it->draw_kind == LNV_R2D_DRAW_NOTHING) {   /* it keeps its place among the others */
+            total_sdf_items++;
+            continue;
+        }
         if (it->custom_shader != NULL) {
             LnvGpuPipeline cp;
             res = r2d_get_custom_pipeline(r, it->custom_shader, it->draw_kind, r->passes[it->pass_idx].format,

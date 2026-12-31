@@ -135,7 +135,7 @@ static void pp_verify(const LnvR2dPlan_ *plan)
         bytes += (uint64_t)plan->textures[i].width * plan->textures[i].height * plan->textures[i].texel_bytes;
     }
     LNV_CHECK_EQ_U64(bytes, plan->bytes);
-    LNV_CHECK(plan->bytes <= plan->bytes_apart + (plan->bytes_apart / 4u > (1u << 20) ? plan->bytes_apart / 4u : (1u << 20)));
+    LNV_CHECK(plan->bytes <= plan->bytes_apart + (plan->bytes_apart / 4u > (4u << 20) ? plan->bytes_apart / 4u : (4u << 20)));
 }
 
 static LnvR2dPlan_ pp_plan(LnvArena *arena)

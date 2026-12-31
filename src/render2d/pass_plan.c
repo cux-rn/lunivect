@@ -13,7 +13,7 @@
 #include <string.h>
 
 #define PLAN_ALIGN sizeof(uint64_t)            /* the largest member of what is allocated here */
-#define PLAN_SPARE_BYTES (UINT64_C(1) << 20)   /* what sharing may take in any case */
+#define PLAN_SPARE_BYTES (UINT64_C(4) << 20)   /* what sharing may take in any case */
 
 typedef struct Plan_ {
     LnvR2dPlanPass_ *passes;

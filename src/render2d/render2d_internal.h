@@ -120,6 +120,7 @@ typedef struct LnvR2dYuvInst_ {
 #define LNV_R2D_DRAW_CUSTOM 2u
 #define LNV_R2D_DRAW_YUV    3u
 #define LNV_R2D_DRAW_RUN    4u   /* many instances in a buffer of their own, with a shader of fx.c */
+#define LNV_R2D_DRAW_NOTHING 5u  /* what it reads has no texture: passes.c */
 
 /* 80-byte clip entry matching ClipTable (5 x float4: optional SDF + optional R8 mask rect). */
 typedef struct LnvR2dClipEntry_ {
@@ -680,6 +681,8 @@ struct LnvRender2D {
     uint32_t effect_count, effect_cap;
     bool bloom_8bit;           /* tests: as if the device could not draw into RGBA16_FLOAT */
     bool passes_apart;         /* tests: no two passes are drawn side by side */
+    uint32_t textures_asked;   /* by the canvas that is finished */
+    uint32_t textures_fail_from, textures_fail;   /* tests: so many of them cannot be made, from that one on */
     bool keep_at_once;         /* tests: shapes are kept, and drawn from what is kept, from the first time on */
 
     /* Custom fragment shader handle table (T2-R2D-02, RFC-0007 §7) */
@@ -819,7 +822,7 @@ void lnv_r2d_pass_discard_empty_(LnvRender2D *r, uint32_t pass_idx);
 struct LnvR2dPlan_;
 /* Everything is recorded: find out which passes can be drawn side by side, give all of them their textures and put these, and the places in
  * them, into the items, clips and filters. `out` lists the passes but the main one, in groups that are drawn together. */
-LnvResult lnv_r2d_place_passes_(LnvRender2D *r, struct LnvR2dPlan_ *out);
+LnvResult lnv_r2d_place_passes_(LnvRender2D *r, struct LnvR2dPlan_ *out, uint32_t *out_lost);
 /* Whether `it`, recorded for pass `from`, may show in `replay`. */
 bool lnv_r2d_replay_shows_(const LnvRender2D *r, LnvR2dDrawItem_ *it, const LnvR2dPass_ *from, const LnvR2dPass_ *replay);
 

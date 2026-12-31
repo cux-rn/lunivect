@@ -213,7 +213,7 @@
 一个大段一个分支、一个 PR（`docs/decisions/2026-12-29-big-local-steps.md`）。
 
 1. **看得见的东西**：玻璃、窗口材质、色彩和 HDR、SVG、3D 视图、动画状态机。已合入（PR #539）。
-2. **各个平台**：iOS（`T7-IOS-01`，正在做）和读屏（`T7-A11Y-01`），然后 macOS、Linux、Android（`T7-AND-01`）、Windows ARM64（`T7-WIN-01`）；和别的程序之间的拖放（`T5-REF-01` 第 6–8 项）、透明窗口和窗口材质（`T6-FX-09`）、宽颜色的窗口（`T6-REF-01` 第 6 批）随平台做；内部渲染图（`T6-REF-02`）先在手机上量。
+2. **各个平台**：iOS（`T7-IOS-01`，正在做）和读屏（`T7-A11Y-01`），然后 macOS、Linux、Android（`T7-AND-01`）、Windows ARM64（`T7-WIN-01`）；和别的程序之间的拖放（`T5-REF-01` 第 6–8 项）、透明窗口和窗口材质（`T6-FX-09`）、宽颜色的窗口（`T6-REF-01` 第 6 批）随平台做；内部渲染图（`T6-REF-02`）做完了。
 3. **修登记过的问题，然后发布**（Phase R）。
 
 ## 之前的任务队列（2026-12-14 扩大 1.0 范围与 `17-gaps.md` 归口后顺序，Neon）
@@ -384,7 +384,7 @@
 | T5-REF-04 | （8/8）稳定插件 C ABI 与 UI 注入点（核心）+ 可选 `Ext::Script`（QuickJS-NG 优先，WAMR 1.x） | — | not started（不进 1.0，有项目需要时再做 · 核心 C ABI + 可选 `Ext::Script` 默认关 · 需要 RFC + ADR） |
 | T5-REF-05 | （6/8）文档级 CoW 增量状态树与 WAL 自动崩溃恢复（归领域/应用层） | — | not started（不进 1.0 · 应用层按需） |
 | T6-REF-01 | （5/8）色彩管理（ICC、Display P3、HDR 输出，含 Wayland `color-management-v1`/Windows scRGB 80 nits/FP16 vs 10-bit PQ；CMYK 软打样 1.x） | T6-PAR-01 | in progress (Claude)：Windows 上 implemented（2026-12-29，`RFC-0055` 第 1–5 批：画布、跟着屏幕的窗口、图片、视频、界面和布局；在真的广色域屏、HDR 屏上未测试）；第 6 批的 Metal（macOS、iOS）implemented（2026-12-31，iPad Pro M4 上自检过，样子没有人看过，见 `docs/handoff/2026-12-30-ios.md` §9），Android、Wayland 的窗口 not started，归大段二；CMYK 软打样 1.x（1.0 · 核心；见 `docs/handoff/2026-12-29-big-visual.md` §5–§10） |
-| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | in progress（1.0 · `Render2D`/`Render3D` 内部实现；负责人 2026-12-29 确认留在 1.0。临时纹理复用已经有了；“互不相等的通道合着画”2026-12-31 实现，在两台安卓和 iPad 上量过，过了标准，见 `docs/decisions/2026-12-31-passes-together.md`；还没有在这台电脑上量，“相邻的逐像素步骤并进一个着色器”等架构师定） |
+| T6-REF-02 | （5/8）内部 Render Graph（瞬态纹理复用与通道切分；公开 API 与异步计算 1.x） | T6-GPU-02 | done（1.0 · `Render2D` 内部实现；临时纹理复用原来就有，“互不相等的通道合着画”2026-12-31 实现并在两台安卓和 iPad 上量过；“相邻的逐像素步骤并进一个着色器”架构师定 1.0 不做，见 `docs/decisions/2026-12-31-passes-together.md`；这台电脑上的数字由架构师量） |
 | T7-REF-01 | （4/8）跨平台专业手写笔管线与低延迟墨迹（压感/倾斜/旋转/悬停/预测点、四平台 + Wayland `tablet-v2`、Android 前缓冲 + `MotionPredictor`） | T7-TOUCH-01 | not started（不进 1.0，有项目需要时再做 · 核心 `Platform` · 扩展 `RFC-0018`/`0025`，需要 RFC） |
 | T6-REF-03 | （4/8）`Render2D` 超大画布分块（Tiled）图像原语（按需解码上传、多级金字塔、驻留管理） | T6-PAR-03 | not started（不进 1.0，有项目需要时再做 · 核心 `Render2D` · 需要 RFC） |
 | T5-REF-06 | （4/8）实时协同编辑（CRDT/OT，如 `y-crdt`） | — | not started（不进 1.0 · 应用/生态层） |

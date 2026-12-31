@@ -20,6 +20,8 @@ Conventions:
    log, once and not in every frame; before lnv_render2d_end, lnv_canvas_error returns the first one, and
    lnv_context_last_error its text.
    If a push fails, nothing is drawn until the lnv_canvas_pop that belongs to it.
+   Layers, clips and filters need textures. If the GPU has no room for one, only what needs it is missing: the error is in the log,
+   and LnvRender2DStats::dropped_commands counts it.
  - Only without memory (LNV_ERR_OUT_OF_MEMORY), without a device (LNV_ERR_DEVICE_LOST) or when pushes and pops do not fit
    (LNV_ERR_PRECONDITION) the whole canvas is not drawn: later calls are ignored, and lnv_render2d_end returns the error.
  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
