@@ -23,13 +23,13 @@ class Updates(unittest.TestCase):
                 with open(report, "a", encoding="utf-8") as file:
                     file.write(starts[done.count("launch") - 1])
 
-            problem = update_test.update(lambda app: done.append(app), launch, lambda: done.append("close"), lambda: report, "old", "new",
-                                         sleep=lambda seconds: None)
+            problem = update_test.update(lambda app: done.append(app), launch, lambda: done.append("leave"), lambda: done.append("close"),
+                                         lambda: report, "old", "new", sleep=lambda seconds: None)
         return problem, done
 
     def test_the_new_one_is_seen(self):
         problem, done = self.run_with([f"{update_test.PLAIN}5 秒\n", f"0.4  {device_test.SEEN}第 2 帧\n"])
-        self.assertEqual((problem, done), ("", ["old", "launch", "close", "new", "launch"]))
+        self.assertEqual((problem, done), ("", ["old", "launch", "leave", "close", "new", "launch"]))
 
     def test_the_old_one_is_there_again(self):
         problem, _ = self.run_with([f"{update_test.PLAIN}5 秒\n", f"{update_test.PLAIN}5 秒\n"])
