@@ -572,6 +572,7 @@ struct LnvGlPlatformCtx_ {
     bool is_es;
     bool has_robustness;
     bool has_srgb_swapchain;
+    bool has_p3_swapchain;       /* swapchain_set_p3 can work, on an Android window */
     bool has_window_surface;
     bool has_display_times;      /* swapchain_wait and the two for feedback do something */
     LnvGlGetProcFn_ get_proc;
@@ -587,6 +588,9 @@ struct LnvGlPlatformCtx_ {
     bool (*swapchain_query_size)(LnvGlPlatformCtx_ *self, void *sc, uint32_t *out_w, uint32_t *out_h);
     LnvResult (*swapchain_make_current)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
     LnvResult (*swapchain_present)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
+    /* What is in it is in Display P3 (RFC-0055), with the curve applied, or sRGB again; `srgb` is that of swapchain_create. When it fails the
+     * window is as it was. NULL: it stays as it was created. */
+    LnvResult (*swapchain_set_p3)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc, bool p3, bool srgb);
     /* When a present is seen, and to wait for that before the next one begins; NULL where nothing says it. */
     LnvResult (*swapchain_wait)(LnvGlPlatformCtx_ *self, void *sc, int64_t timeout_ns);
     LnvResult (*swapchain_set_present_feedback)(LnvGlPlatformCtx_ *self, void *sc, bool enabled, uint64_t present_count);

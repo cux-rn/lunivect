@@ -360,7 +360,7 @@ LNV_API LnvResult lnv_media_video_frame_hdr(const LnvMediaVideoFrame *frame, Lnv
 3. **换**：颜色空间或格式变了，叫 `lnv_gpu_swapchain_set_color_space`。不销毁交换链：微软说明重建会黑一下（出处 1）。失败就保持原样、记一条日志、这块屏幕不再试，直到下一次事件。
 4. **只有白或余量变了**：不动交换链，只要一帧新的（`ON_DEMAND` 的窗口也要）。
 5. **`auto` 的余量**：`Render2D` 记住这一帧里画过的最大亮度（HDR 视频、`max_light` 大于 1 的图片、最大分量大于 1 的宽颜色）。大于 1 时叫 `lnv_platform_window_request_headroom(true)` 并要下一帧；第一帧仍按余量 1 画，视频是色调映射过的，不会闪白。连续 2 秒没有就还回去；`ON_DEMAND` 的窗口用 App 的定时唤醒，不靠有没有帧。
-6. 余量会慢慢变（Mac 和手机的亮度调节）：每一帧开始时问一次平台层的值，帧里只用这一个值。没有打开颜色开关的窗口不问。iOS 没有通知，所以要了高光、又没有在画的窗口，由平台层定时看：余量刚动过的 2 秒里每 250 毫秒一次，之后每秒一次；不要高光就不看。苹果的系统会自己连续地调余量，变了 5 % 以上才发事件，不然停在一张 HDR 图片上的窗口会一直重画；没到 5 % 的攒着，攒够了照样发。
+6. 余量会慢慢变（Mac 和手机的亮度调节）：每一帧开始时问一次平台层的值，帧里只用这一个值。没有打开颜色开关的窗口不问。Android 有通知（`Display` 的监听），每次问用的是最后一次通知后的值，不用每帧过 JNI。iOS 没有通知，所以要了高光、又没有在画的窗口，由平台层定时看：余量刚动过的 2 秒里每 250 毫秒一次，之后每秒一次；不要高光就不看。苹果的系统会自己连续地调余量，变了 5 % 以上才发事件，不然停在一张 HDR 图片上的窗口会一直重画；没到 5 % 的攒着，攒够了照样发。
 7. **和别的功能一起**：
    - 透明窗口和窗口材质：两种颜色空间都能预乘透明。HDR 屏上系统在线性空间里和桌面混合，半透明的边缘比普通窗口略亮，所有程序都一样。
    - 拖动大小：中间纹理和交换链同时换大小。
@@ -468,16 +468,16 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 
 ## 10. 每个后端能做到什么
 
-“能”表示照官方文档这样做。做好的：Windows 的三个后端，和 Metal（2026-12-31，在 iPad Pro M4 真机和 iOS 模拟器里跑过；macOS 只在 CI 的虚拟机里跑过，那里的屏幕没有 HDR）。Android 和 Wayland 还没有做。
+“能”表示照官方文档这样做。做好的：Windows 的三个后端，和 Metal（2026-12-31，在 iPad Pro M4 真机和 iOS 模拟器里跑过；macOS 只在 CI 的虚拟机里跑过，那里的屏幕没有 HDR），Android 的两个后端（2026-12-31，一台 Android 13 平板的 GLES3，一台 Android 16 手机的 Vulkan 和 GLES3）。Wayland 还没有做。
 
 | 后端 | 广色域 | HDR | 怎么做 | 做不到时 |
 |---|---|---|---|---|
 | D3D11、D3D12（Windows 10 1709+） | HDR 屏能；SDR 屏要 Windows 11 22H2+ 开着自动色彩管理 | 能 | `R16G16B16A16_FLOAT`，`SetColorSpace1(RGB_FULL_G10_NONE_P709)`；1.0 在 HDR 屏上是 80 尼特，在 SDR 广色域屏上是屏幕的白 | 没有自动色彩管理的广色域屏：系统不转换，报 `SRGB`（现在的样子，颜色偏艳，所有不管色彩的程序都这样） |
 | Vulkan（Windows） | 同上，驱动列出时 | 同上，驱动列出时 | `VK_EXT_swapchain_colorspace`，`EXTENDED_SRGB_LINEAR` + `R16G16B16A16_SFLOAT` | 表面不列出就没有那一位 |
 | Vulkan（Linux Wayland） | 合成器有 `color-management-v1` 而且 Mesa 列出时 | 同左 | 同上；屏幕信息从 SDL3 的属性来 | X11：没有 |
-| Vulkan（Android 8+） | 能（`DISPLAY_P3_NONLINEAR`），`Display.isWideColorGamut()` 为真时 | Android 14+，驱动列出 `EXTENDED_SRGB_LINEAR` 时 | 余量：`Window.setColorMode` 和 `Display.getHdrSdrRatio()`，走 JNI | 低于 14 不报 HDR：系统不告诉余量 |
+| Vulkan（Android 8+） | 能（`DISPLAY_P3_NONLINEAR`），`Display.isWideColorGamut()` 为真时 | Android 15+，驱动列出 `EXTENDED_SRGB_LINEAR` 时 | 余量：`SurfaceView.setDesiredHdrHeadroom()` 和 `Display.getHdrSdrRatio()`，走 JNI（§10.3） | 低于 15 只报广色域：14 说余量，但没有给 `SurfaceView` 要高光的接口 |
 | Metal（macOS 10.15+、iOS 16+） | 能（`BGRA8Unorm`，`kCGColorSpaceDisplayP3`） | 能 | `RGBA16Float`，`kCGColorSpaceExtendedLinearSRGB`，`wantsExtendedDynamicRangeContent = YES`；1.0 是 SDR 白，超过余量的由系统截。普通窗口的图层写明是 sRGB（KI-2274：不写的话，系统把数值直接给屏幕，P3 屏上每个颜色都偏艳） | iOS 16 以前不报 HDR；模拟器有 P3，没有余量 |
-| GLES3 EGL（Android） | 能，有 `EGL_EXT_gl_colorspace_display_p3_passthrough` 时 | 不能 | 编码由我们做，所以要 `passthrough` 那个扩展；颜色空间只能在建表面时给，换的时候重建 EGL 表面 | 没有扩展就没有；HDR 请用 Vulkan |
+| GLES3 EGL（Android） | 能，有 `EGL_EXT_gl_colorspace_display_p3_passthrough` 时 | 不能 | 编码由我们做，所以要 `passthrough` 那个扩展；颜色空间只能在建表面时给，换的时候重建 EGL 表面；一个窗口同时只能有一个表面，所以先拆旧的，新的建不成就照旧的样子重建 | 没有扩展就没有；HDR 请用 Vulkan |
 | GL 3.3（WGL、GLX） | 不能 | 不能 | — | `lnv_gpu_surface_color_spaces` 只有 `SRGB` |
 | 没有窗口（`host`、离屏） | 画布的 `EXTENDED_SRGB` 目标能用 | 同左 | 离屏纹理，测试和截图用 | — |
 
@@ -508,7 +508,30 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 | 第一次打开 | 最长 33.3 毫秒。这时要建浮点格式的管线，还在录短片、起解码器 |
 | 读回像素和标准算的比 | 147 个数全对，最差的用掉允许误差的 62 % |
 | 录 10 位 HLG 再放 | 能，不经过处理器；系统解出来还知道是 HLG、BT.2020 |
+
 - Wayland：SDL3 的 `SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT`、`SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT` 和 `SDL_EVENT_WINDOW_HDR_STATE_CHANGED`。
+
+### 10.3 Android
+
+- 屏幕是什么：`Display.isWideColorGamut()`；`isHdrSdrRatioAvailable()` 而且系统是 15 以上时是 HDR。白是 1，多少尼特系统不说。
+- 余量：`Display.getHdrSdrRatio()`，变了由 `registerHdrSdrRatioChangedListener` 通知；最多多少 16 以上才说（`getHighestHdrSdrRatio()`），15 上“最多”就写现在的。和苹果一样是连续动的，变 5 % 以上才发事件。
+- 要高光：`SurfaceView.setDesiredHdrHeadroom()`，要的是屏幕最多能给的；不要时写 1。只改我们自己这一层，窗口的颜色模式不动。14 上有 `SurfaceControl.Transaction.setExtendedRangeBrightness`，但文档不许对 `SurfaceView` 的 `SurfaceControl` 做换父层以外的事，所以 14 只报广色域。
+- 仓库按 API 34 编译，后两个方法按名字找，找不到就当没有。
+
+真机上量到的（检查程序的“颜色”页，2026-12-31）：
+
+| 量什么 | 手机（Android 16，Vulkan，120 Hz） | 平板（Android 13，GLES3，60 Hz） |
+|---|---|---|
+| 系统说我们这一层是什么（`dumpsys SurfaceFlinger`） | `V0_SCRGB_LINEAR`，要 8 倍 | `DISPLAY_P3`，整块屏跟着换到 P3 |
+| 余量 | 要高光以前 1 倍，5.7 秒里连续升到 7.6 倍（最多 8），不要以后慢慢降 | 没有 |
+| 写进去的数，从画布的另一头读回来 | 8 位的 P3 一级不差；浮点的 −0.25、1、3 原样 | 8 位的 P3 一级不差 |
+| 读回像素和标准算的比 | 147 个数全对，最差的用掉允许误差的 62 % | 135 个数全对，同左 |
+| 10 位 HLG 录了再放 | 能，不经过处理器，一张没漏 | 不能：没有 10 位的编码器，画一张 PQ 的代替 |
+| 换一次交换链 | 6 毫秒 | 没有单独量 |
+| 关掉宽颜色，最长的一帧 | 72 毫秒，其中 47 毫秒是普通窗口里画 HDR 视频的管线第一次用到，当场编 | 没有在动的东西，量不到 |
+| 再打开（`auto`） | 27–38 毫秒：先到 P3，再到浮点 | 同上 |
+
+读回来的数说明写对了，合成器说明系统认了。看起来对不对要人看，还没有看过。
 
 ## 11. 出处
 
@@ -521,7 +544,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 7. W3C，*PNG Specification (Third Edition)*，表 1“Color Chunk Priority”、`cICP`、`mDCV`、`cLLI`。<https://www.w3.org/TR/png-3/>
 8. ITU-R BT.2408-9（2026-03）：HDR 参考白 203 cd/m²，附录 5 的 maxRGB。<https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-9-2026-PDF-E.pdf>
 9. ITU-R BT.2390-8（2020-02）：EETF 和它的样条。<https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2390-8-2020-PDF-E.pdf>；ITU-R BT.2100（PQ、HLG 的公式）：<https://www.itu.int/rec/R-REC-BT.2100>
-10. Android，`ADataSpace`：<https://developer.android.com/ndk/reference/group/a-data-space>；`Display.getHdrSdrRatio()`（API 34）：<https://developer.android.com/reference/android/view/Display.html>
+10. Android，`ADataSpace`：<https://developer.android.com/ndk/reference/group/a-data-space>；`Display.getHdrSdrRatio()`（API 34）、`getHighestHdrSdrRatio()`（API 36）：<https://developer.android.com/reference/android/view/Display>；`SurfaceView.setDesiredHdrHeadroom()`（API 35）、`getSurfaceControl()` 的限制：<https://developer.android.com/reference/android/view/SurfaceView>；原生程序的广色域：<https://developer.android.com/training/wide-color-gamut>
 11. Wayland，`color-management-v1`：<https://wayland.app/protocols/color-management-v1>
 12. ICC.1:2022（配置文件第 4.4 版）：<https://www.color.org/specification/ICC.1-2022-05.pdf>。`cicp` 标签在 §9.2.17，旧 `Lab` 编码在表 42、43，`mAB ` 在 §10.12。
 13. W3C，*CSS Color Module Level 4*（`color()`、`oklch()` 的写法）：<https://www.w3.org/TR/css-color-4/>
@@ -536,7 +559,7 @@ SDR 视频在宽窗口里和现在一样当 sRGB 编码值画，白就是界面�
 3. **图片**：说明的读取、矩阵和灰度的 ICC、PNG 的块、浮点图片、图片提供者、动图。
 4. **视频**：PQ、HLG、色调映射、元数据。不依赖第 2 批：普通窗口里就看得出差别，可以最先做。
 5. **属性和主题**：`COLOR_WIDE`、节点自己画的部分、布局文件。
-6. **其他系统**：Metal（macOS 和 iOS）做完了，2026-12-31，`T7-IOS-01`。Android、Wayland 移到大段二，和那几个系统的别的工作一起做。
+6. **其他系统**：Metal（macOS 和 iOS）做完了，2026-12-31，`T7-IOS-01`。Android 做完了，2026-12-31，`T7-AND-01`。Wayland 移到大段二，和 Linux 的别的工作一起做。
 
 写的顺序是 4、1、2、3、5。
 

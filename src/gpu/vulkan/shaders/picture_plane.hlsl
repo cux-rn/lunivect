@@ -20,5 +20,5 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position
 float4 fs_main(float4 at : SV_Position) : SV_Target0
 {
     float4 v = g_picture.SampleLevel(g_nearest, at.xy * g_copy.scale + g_copy.offset, 0.0f);
-    return float4(lerp(float2(v.g, 0.0f), v.br, g_copy.chroma) * g_copy.level, 0.0f, 1.0f);
+    return float4((g_copy.chroma > 0.5f ? v.br : float2(v.g, 0.0f)) * g_copy.level, 0.0f, 1.0f);
 }

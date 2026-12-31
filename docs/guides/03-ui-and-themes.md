@@ -1607,6 +1607,7 @@ static void say_color(const LnvWindow *window)
 - 现在只有 Windows 有（D3D11、D3D12、Vulkan）。别的系统上是普通窗口，**不算错误**，图片的 `lnv_image_color_srgb()` 哪里都有。
 - 屏幕是普通的时候不多花显存和时间。广色域和 HDR 时，1920 × 1080 的窗口多 17 到 41 MB 显存，每帧多一遍全屏的转换。
 - Windows 上要屏幕开着 HDR，或者开着“自动管理应用的颜色”（Windows 11 22H2 以后，部分屏幕有），系统才让程序用更多的颜色。只在屏幕的菜单里调成广色域、系统里没开的，仍然和以前一样偏艳。
+- Android 上广色域从 8 起，HDR 从 15 起而且要用 Vulkan；GLES3 的设备只有广色域。
 - 比白亮的图片用 `Image` 或 `lnv_canvas_draw_image` 画，会映射到屏幕的亮度；九宫格、图案、网格和粒子里只截断。
 - 两块都超出 sRGB 的颜色紧挨着时，抗锯齿的边缘会略微暗一点。
 - 不做：CMYK，Ultra HDR 照片的增益图（显示普通的那一层），杜比视界和 HDR10+ 的动态信息（按静态的放）。

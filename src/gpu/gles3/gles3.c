@@ -581,6 +581,13 @@ static uint32_t gles3_clamp_msaa_(uint32_t s)
     return 1u;
 }
 
+/* A window can be in Display P3, and there can be the half floats that everything is drawn in before (RFC-0055 section 10). */
+static bool gles3_has_p3_(const Gles3Device_ *d)
+{
+    return !d->is_embedded && d->plat_ctx != NULL && d->plat_ctx->has_p3_swapchain &&
+           (d->probe.has_color_buffer_float || d->probe.has_color_buffer_half_float);
+}
+
 static void gles3_fill_caps_(Gles3Device_ *d)
 {
     const LnvGlProbe_ *pr = &d->probe;
@@ -615,6 +622,7 @@ static void gles3_fill_caps_(Gles3Device_ *d)
     if (pr->has_base_vertex) c->features |= LNV_GPU_FEATURE_DRAW_BASE_VERTEX;
     if (pr->has_independent_blend) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
     if (pr->has_anisotropy) c->features |= LNV_GPU_FEATURE_ANISOTROPY;
+    if (gles3_has_p3_(d)) c->features |= LNV_GPU_FEAT_WIDE_SWAPCHAIN;
     if (pr->timestamp_bits != 0u && !d->is_embedded) c->features |= LNV_GPU_FEAT_FRAME_TIMING;   /* the host has frames of its own */
     /* TEXTURE_CUBE_ARRAY stays 0 in 1.0 GLES3 (ADR-0020 §5: GLSL ES 300 / 330 skips TextureCubeArray). */
 
@@ -3654,6 +3662,43 @@ static LnvResult gles3_swapchain_resize_(void *self, LnvGpuNative native, uint32
     return r;
 }
 
+static uint32_t gles3_surface_color_spaces_(void *self, const LnvNativeSurface *surface, LnvGpuNative swapchain)
+{
+    const uint32_t srgb = 1u << LNV_GPU_COLOR_SPACE_SRGB;
+    LNV_UNUSED(swapchain);
+    return surface->kind == LNV_NATIVE_SURFACE_ANDROID && gles3_has_p3_((const Gles3Device_ *)self) ? srgb | (1u << LNV_GPU_COLOR_SPACE_DISPLAY_P3) : srgb;
+}
+
+static LnvResult gles3_swapchain_set_color_space_(void *self, LnvGpuNative native, LnvGpuFormat format, LnvGpuColorSpace color_space,
+                                                  LnvGpuFormat *out_format)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    const bool p3 = color_space == LNV_GPU_COLOR_SPACE_DISPLAY_P3;
+    LnvResult r;
+    if (color_space > LNV_GPU_COLOR_SPACE_DISPLAY_P3 || (p3 && !gles3_has_p3_(d))) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "GLES3: the window does not have color space %u", (unsigned)color_space);
+    }
+    if (format == LNV_GPU_FORMAT_UNDEFINED) format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    if (format != LNV_GPU_FORMAT_RGBA8_UNORM && format != LNV_GPU_FORMAT_RGBA8_UNORM_SRGB) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "GLES3: a window cannot have format %u", (unsigned)format);
+    }
+    r = gles3_ensure_current_(d);
+    if (r != LNV_OK) return r;
+    if (p3 || format != sc->format || d->plat_ctx->swapchain_set_p3 != NULL) {
+        if (d->plat_ctx->swapchain_set_p3 == NULL) return LNV_ERR_UNSUPPORTED;
+        r = d->plat_ctx->swapchain_set_p3(d->plat_ctx, d->ctx, sc->plat_sc, p3, format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB);
+        gles3_sc_invalidate_all_(d);
+        if (r != LNV_OK) return r;
+    }
+    if (format != sc->format) gles3_sc_destroy_backing_(d, sc);
+    sc->has_backing_content = false;
+    sc->drew_direct_this_frame = false;
+    sc->format = sc->back_tex.desc.format = format;
+    *out_format = format;
+    return LNV_OK;
+}
+
 static LnvResult gles3_swapchain_acquire_(void *self, LnvGpuNative native, LnvGpuNative *out_texture,
                                           uint32_t *out_width, uint32_t *out_height)
 {
@@ -4196,7 +4241,8 @@ static const LnvGpuBackendInterface g_gles3_iface = {
     NULL, NULL,                   /* compute: intentionally unsupported in 1.0 GLES3 */
     gles3_swapchain_set_present_feedback_,
     gles3_swapchain_poll_present_feedback_,
-    NULL, NULL                    /* color spaces: an EGL surface is sRGB here */
+    gles3_surface_color_spaces_,
+    gles3_swapchain_set_color_space_
 };
 
 LnvResult lnv_gpu_gles3_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

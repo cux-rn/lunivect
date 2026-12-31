@@ -54,6 +54,7 @@ typedef unsigned int LnvEGLenum;
 #define LNV_EGL_DRAW                  0x3059
 #define LNV_EGL_GL_COLORSPACE         0x309D
 #define LNV_EGL_GL_COLORSPACE_SRGB    0x3089
+#define LNV_EGL_GL_COLORSPACE_DISPLAY_P3_PASSTHROUGH 0x3490    /* EGL_EXT_gl_colorspace_display_p3_passthrough: whoever draws has applied the curve */
 #define LNV_EGL_CONTEXT_CLIENT_VERSION 0x3098
 #define LNV_EGL_CONTEXT_MAJOR_VERSION  0x3098
 #define LNV_EGL_CONTEXT_MINOR_VERSION  0x30FB
@@ -196,7 +197,9 @@ typedef struct LnvGlEglCtx_ {
 } LnvGlEglCtx_;
 
 typedef struct LnvGlEglSc_ {
-    LnvEGLSurface surf;
+    LnvEGLSurface surf;          /* none: the window did not take one the last time */
+    uintptr_t android_win;       /* 0: another system's */
+    bool srgb, p3;
     void *wl_win;
     uint32_t width;
     uint32_t height;
@@ -216,6 +219,59 @@ static LnvResult gles3_egl_surface_err_(LnvGlEglCtx_ *c, LnvContext *ctx, const 
     return lnv_context_fail(ctx, LNV_ERR_IO, "GLES3 EGL: %s failed (0x%x)", op, (unsigned)err);
 }
 
+static const LnvEGLint k_egl_srgb_attribs[] = {LNV_EGL_GL_COLORSPACE, LNV_EGL_GL_COLORSPACE_SRGB, LNV_EGL_NONE};
+
+/* The first frame of sc->surf is the one after `presents`. */
+static void gles3_egl_sc_time_(LnvGlEglCtx_ *c, LnvGlEglSc_ *sc, uint64_t presents)
+{
+    if (c->eglGetFrameTimestamps == NULL) return;
+    sc->timed = c->eglGetFrameTimestampSupported(c->dpy, sc->surf, LNV_EGL_DISPLAY_PRESENT_TIME) == LNV_EGL_TRUE &&
+                c->eglSurfaceAttrib(c->dpy, sc->surf, LNV_EGL_TIMESTAMPS, 1) == LNV_EGL_TRUE;
+    if (!sc->timed && c->eglGetError != NULL) (void)c->eglGetError();
+    lnv_gpu_unseen_reset_(&sc->unseen, presents);
+}
+
+/* The colour space belongs to the EGL surface, and an Android window can have only one of those: the one that is there goes first. */
+static bool gles3_egl_sc_reopen_(LnvGlEglCtx_ *c, LnvGlEglSc_ *sc)
+{
+    static const LnvEGLint k_p3[] = {LNV_EGL_GL_COLORSPACE, LNV_EGL_GL_COLORSPACE_DISPLAY_P3_PASSTHROUGH, LNV_EGL_NONE};
+    const bool report = sc->unseen.report;
+    (void)c->eglMakeCurrent(c->dpy, c->surf, c->surf, c->egl_ctx);
+    if (sc->surf != LNV_EGL_NO_SURFACE) c->eglDestroySurface(c->dpy, sc->surf);
+    sc->surf = c->eglCreateWindowSurface(c->dpy, c->cfg, sc->android_win, sc->p3 ? k_p3 : sc->srgb ? k_egl_srgb_attribs : NULL);
+    if (sc->surf != LNV_EGL_NO_SURFACE && c->eglMakeCurrent(c->dpy, sc->surf, sc->surf, c->egl_ctx) != LNV_EGL_TRUE) {
+        (void)c->eglMakeCurrent(c->dpy, c->surf, c->surf, c->egl_ctx);
+        c->eglDestroySurface(c->dpy, sc->surf);
+        sc->surf = LNV_EGL_NO_SURFACE;
+    }
+    if (sc->surf == LNV_EGL_NO_SURFACE) return false;
+    if (c->eglSwapInterval != NULL) (void)c->eglSwapInterval(c->dpy, 1);
+    (void)c->eglMakeCurrent(c->dpy, c->surf, c->surf, c->egl_ctx);
+    gles3_egl_sc_time_(c, sc, sc->unseen.presents);
+    lnv_gpu_unseen_report_(&sc->unseen, report && sc->timed);
+    return true;
+}
+
+static LnvResult gles3_egl_sc_set_p3_(LnvGlPlatformCtx_ *base, LnvContext *ctx, void *sc_ptr, bool p3, bool srgb)
+{
+    LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    const bool p3_before = sc->p3, srgb_before = sc->srgb;
+    LnvEGLint err;
+    if (p3 == p3_before && srgb == srgb_before) return LNV_OK;
+    if (sc->android_win == 0u || (srgb && !base->has_srgb_swapchain)) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "GLES3 EGL: the surface of this window stays as it was made");
+    }
+    sc->p3 = p3;
+    sc->srgb = srgb;
+    if (gles3_egl_sc_reopen_(c, sc)) return LNV_OK;
+    err = c->eglGetError != NULL ? c->eglGetError() : LNV_EGL_SUCCESS;
+    sc->p3 = p3_before;
+    sc->srgb = srgb_before;
+    (void)gles3_egl_sc_reopen_(c, sc);          /* else the next frame tries again */
+    return lnv_context_fail(ctx, LNV_ERR_IO, "GLES3 EGL: the window did not take a surface of the other colour space (0x%x)", (unsigned)err);
+}
+
 static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, const LnvNativeSurface *surface,
                                       uint32_t width, uint32_t height, bool srgb, void **out_sc)
 {
@@ -224,7 +280,6 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
     uintptr_t native_win = 0u;
     void *wl_win = NULL;
     LnvEGLSurface egl_surf;
-    static const LnvEGLint k_srgb_attribs[] = {LNV_EGL_GL_COLORSPACE, LNV_EGL_GL_COLORSPACE_SRGB, LNV_EGL_NONE};
 
     *out_sc = NULL;
     if (c->eglCreateWindowSurface == NULL || c->eglSwapBuffers == NULL || c->cfg == NULL) {
@@ -276,7 +331,7 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
                                 (unsigned)surface->kind);
     }
 
-    egl_surf = c->eglCreateWindowSurface(c->dpy, c->cfg, native_win, srgb ? k_srgb_attribs : NULL);
+    egl_surf = c->eglCreateWindowSurface(c->dpy, c->cfg, native_win, srgb ? k_egl_srgb_attribs : NULL);
     if (egl_surf == LNV_EGL_NO_SURFACE) {
         LnvEGLint err = c->eglGetError != NULL ? c->eglGetError() : LNV_EGL_SUCCESS;
         if (wl_win != NULL) c->wl_egl_window_destroy(wl_win);
@@ -317,12 +372,9 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
     sc->wl_win = wl_win;
     sc->width = width;
     sc->height = height;
-    if (c->eglGetFrameTimestamps != NULL) {
-        sc->timed = c->eglGetFrameTimestampSupported(c->dpy, sc->surf, LNV_EGL_DISPLAY_PRESENT_TIME) == LNV_EGL_TRUE &&
-                    c->eglSurfaceAttrib(c->dpy, sc->surf, LNV_EGL_TIMESTAMPS, 1) == LNV_EGL_TRUE;
-        if (!sc->timed && c->eglGetError != NULL) (void)c->eglGetError();
-        lnv_gpu_unseen_reset_(&sc->unseen, 0u);
-    }
+    sc->android_win = surface->kind == LNV_NATIVE_SURFACE_ANDROID ? native_win : 0u;
+    sc->srgb = srgb;
+    gles3_egl_sc_time_(c, sc, 0u);
     *out_sc = sc;
     return LNV_OK;
 }
@@ -381,6 +433,7 @@ static LnvResult gles3_egl_sc_make_current_(LnvGlPlatformCtx_ *base, LnvContext 
     LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
     LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
     if (c == NULL || sc == NULL || c->eglMakeCurrent == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (sc->surf == LNV_EGL_NO_SURFACE && !gles3_egl_sc_reopen_(c, sc)) return gles3_egl_surface_err_(c, ctx, "eglCreateWindowSurface(again)");
     if (c->eglMakeCurrent(c->dpy, sc->surf, sc->surf, c->egl_ctx) != LNV_EGL_TRUE) {
         return gles3_egl_surface_err_(c, ctx, "eglMakeCurrent(window)");
     }
@@ -576,6 +629,7 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
     c->base.swapchain_query_size = gles3_egl_sc_query_size_;
     c->base.swapchain_make_current = gles3_egl_sc_make_current_;
     c->base.swapchain_present = gles3_egl_sc_present_;
+    c->base.swapchain_set_p3 = gles3_egl_sc_set_p3_;
     c->base.swapchain_set_present_feedback = gles3_egl_sc_set_present_feedback_;
     c->base.swapchain_poll_present_feedback = gles3_egl_sc_poll_present_feedback_;
     c->base.swapchain_wait = gles3_egl_sc_wait_;
@@ -746,6 +800,9 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
     surfaceless = gles3_egl_has_ext_(dpy_exts, "EGL_KHR_surfaceless_context");
     c->base.has_srgb_swapchain = (egl_maj > 1 || (egl_maj == 1 && egl_min >= 5)) ||
                                  gles3_egl_has_ext_(dpy_exts, "EGL_KHR_gl_colorspace");
+#if defined(LNV_PLATFORM_ANDROID)
+    c->base.has_p3_swapchain = c->base.has_srgb_swapchain && gles3_egl_has_ext_(dpy_exts, "EGL_EXT_gl_colorspace_display_p3_passthrough");
+#endif
 
     /* Choose an ES3-capable config (prefer WINDOW|PBUFFER so swapchains share the same config).
      * Wayland EGL drivers frequently expose WINDOW_BIT without PBUFFER_BIT when surfaceless is supported. */
