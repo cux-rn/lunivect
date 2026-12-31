@@ -29,6 +29,12 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
  * and the keyboard have the same text and the same selection. To be called again and again, with frames in between; false: it is through. */
 bool dt_probe_frame(DtPages *p, void (*expect)(bool good, const char *what));
 
+/* Before them, typing_delete.c: what a press of the key for deleting leaves, in a field of the system's and in ours. The same way; false:
+ * it is through, or there is no field of the system's here. */
+bool dt_delete_frame(DtPages *p, const LnvPlatformWindow *window, void (*expect)(bool good, const char *what));
+/* The key on the keyboard if it can be pressed, or else what an input method calls. */
+void dt_press_delete(DtPages *p);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_EXAMPLE_DEVICE_TEST_TYPING_H */

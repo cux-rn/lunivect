@@ -89,6 +89,11 @@ void dt_away_look(DtAway *a, int64_t at_ns, int64_t length_ns)
     a->last_ns = at_ns;
 }
 
+void dt_away_jump(DtAway *a, int64_t at_ns)
+{
+    if (a->on) a->last_ns = at_ns;
+}
+
 bool dt_away_end(DtAway *a, int64_t now_ns, bool *good)
 {
     const int64_t took = now_ns - a->from_ns;
@@ -336,6 +341,7 @@ static void film_play(DtPages *p, bool on)
     const LnvResult r = on ? lnv_media_player_play(s->film) : lnv_media_player_pause(s->film);
     if (r != LNV_OK) sound_say(p, "不行：%s", lnv_result_name(r));
     else s->film_on = on;
+    dt_film_rest(&s->seen);
     sound_buttons(p);
 }
 
@@ -389,13 +395,14 @@ void dt_sound_film(DtPages *p)
     sound_buttons(p);
 }
 
-bool dt_sound_frame(DtPages *p)
+bool dt_sound_frame(DtPages *p, uint64_t frame, int64_t present_ns)
 {
     DtSound *s = &p->sound;
     LnvMediaPresentedFrame f;
-    if (s->film == NULL || lnv_media_player_acquire_frame(s->film, 0, &f) != LNV_OK) return false;
+    if (s->film == NULL || lnv_media_player_acquire_frame(s->film, present_ns, &f) != LNV_OK) return false;
     if (f.changed && f.has_frame) {
         (void)lnv_video_view_set_frame(p->ui, s->view, &f.yuv, f.display_width, f.display_height);
+        s->film_at_ns = f.pts_ns;
         s->pictures += 1u;
         if (s->pictures == 1u) {
             dt_report_line(p->report, "声音：短片：%u × %u，%s，%s", f.display_width, f.display_height, f.zero_copy ? "不经过 CPU" : "经过 CPU",
@@ -403,7 +410,16 @@ bool dt_sound_frame(DtPages *p)
             s->film_direct = f.zero_copy;
         }
     }
+    if (s->film_on && s->pictures != 0u && p->page == DT_PAGE_SOUND) dt_film_drawn(&s->seen, frame, s->film_at_ns);
     return s->film_on;
+}
+
+void dt_sound_shown(DtPages *p, uint64_t frame, int64_t shown_ns) { dt_film_shown(&p->sound.seen, frame, shown_ns); }
+
+void dt_sound_leave(DtPages *p)
+{
+    dt_film_tell(p->report, &p->sound.seen, "声音：短片");
+    dt_film_begin(&p->sound.seen, DT_FILM_PICTURES, DT_FILM_FPS);
 }
 
 /* ==== What happens ============================================================================ */
@@ -441,6 +457,8 @@ static void on_control(DtPages *p, const LnvMediaControlEventData *c)
     DtSound *s = &p->sound;
     if (s->music == NULL || c->controls != s->controls) return;
     if (c->cmd == LNV_MEDIA_CMD_SEEK_TO) {
+        dt_away_look(&s->away, music_at(p), DT_MUSIC_SECONDS * LNV_NS_PER_SEC);
+        dt_away_jump(&s->away, c->position_ns);
         (void)lnv_media_player_seek(s->music, c->position_ns, LNV_MEDIA_SEEK_EXACT);
         dt_report_line(p->report, "声音：外面的进度条拖到 %.1f 秒", (double)c->position_ns / 1e9);
         sound_tell_system(p);
@@ -542,6 +560,7 @@ void dt_sound_set(DtPages *p, LnvPlatform *platform, LnvPlatformWindow *window, 
     s->platform = platform;
     s->window = window;
     s->gpu = gpu;
+    dt_film_begin(&s->seen, DT_FILM_PICTURES, DT_FILM_FPS);
     s->view = lnv_ui_find(p->ui, lnv_ui_root(p->ui), "film");
     if (film == NULL || strlen(film) >= sizeof(s->film_path)) s->film_path[0] = '\0';
     else memcpy(s->film_path, film, strlen(film) + 1u);

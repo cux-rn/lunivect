@@ -45,15 +45,19 @@ static LnvResult mt_host_input(void *user, uint32_t window_id, bool enabled, Lnv
     return LNV_OK;
 }
 
+static const LnvLogSink *mt_log_;      /* for the next one that is opened */
+
 static bool mt_open(Mt *m)
 {
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvPlatformDesc pd = lnv_platform_desc_default();
     LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
     LnvPlatformHostServices host = lnv_platform_host_services_init();
     LnvEvent ev;
     memset(m, 0, sizeof(*m));
     host.set_text_input = mt_host_input;
-    if (lnv_context_create(NULL, &m->ctx) != LNV_OK) return false;
+    cd.log = mt_log_;
+    if (lnv_context_create(&cd, &m->ctx) != LNV_OK) return false;
     pd.backend = LNV_PLATFORM_BACKEND_HOST;
     pd.host = &host;
     if (lnv_platform_create(m->ctx, &pd, &m->p) != LNV_OK) return false;
@@ -611,6 +615,147 @@ static void test_late_twice(void)
     mt_close(&l.m);
 }
 
+/* What a system takes for one character: where each of them ends, in UTF-16 units. */
+typedef struct Back {
+    const char *text;
+    int32_t ends[6];
+    const char *left[8];               /* after each press */
+} Back;
+
+static void back_one(void *user, int32_t at, int32_t *from, int32_t *to)
+{
+    const Back *b = (const Back *)user;
+    uint32_t i = 0u;
+    while (i < LNV_ARRAY_COUNT(b->ends) - 1u && b->ends[i] <= at) ++i;
+    *from = i != 0u ? b->ends[i - 1u] : 0;
+    *to = b->ends[i];
+}
+
+#define HAND "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD"                                                 /* with a skin */
+#define FAMILY "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7"
+#define FLAG "\xF0\x9F\x87\xA8\xF0\x9F\x87\xB3"
+#define KEYCAP "1\xEF\xB8\x8F\xE2\x83\xA3"
+#define E_AND_ACUTE "e\xCC\x81"
+#define THO "\xE0\xB8\x97"
+#define SARA_II "\xE0\xB8\xB5"
+#define MAI_EK "\xE0\xB9\x88"
+#define KA "\xE0\xA4\x95"
+#define VIRAMA "\xE0\xA5\x8D"
+#define SSA "\xE0\xA4\xB7"
+#define SIGN_I "\xE0\xA4\xBF"
+#define JAMO_H "\xE1\x84\x92"
+#define JAMO_A "\xE1\x85\xA1"
+#define JAMO_N "\xE1\x86\xAB"
+
+static const Back k_back[] = {
+    {"A" SMILE HAND FAMILY FLAG, {1, 3, 7, 15, 19}, {"A" SMILE HAND FAMILY, "A" SMILE HAND, "A" SMILE, "A", ""}},
+    {"a" KEYCAP, {1, 4}, {"a", ""}},
+    {"a" E_AND_ACUTE, {1, 3}, {"a", ""}},
+    {"a" THO SARA_II MAI_EK, {1, 4}, {"a" THO SARA_II, "a" THO, "a", ""}},
+    {KA VIRAMA SSA SIGN_I, {4}, {KA VIRAMA SSA, KA VIRAMA, KA, ""}},
+    {"\xED\x95\x9C" NI, {1, 2}, {"\xED\x95\x9C", ""}},                                                  /* one syllable, one unit */
+    {JAMO_H JAMO_A JAMO_N, {3}, {JAMO_H JAMO_A, JAMO_H, ""}},
+    {THO SMILE, {1, 3}, {THO, ""}},
+    {E_AND_ACUTE THO MAI_EK, {2, 4}, {E_AND_ACUTE THO, E_AND_ACUTE, ""}},
+    {"a" MAI_EK "\xCC\x81", {3}, {"a", ""}},                                /* a mark of its own that has another one */
+    {NI, {1}, {""}},
+};
+
+/* A key for deleting, as an input method calls it and as the keyboard does: that counts one unit back, selects it, and then deletes. */
+static void test_back(void)
+{
+    uint32_t i, way, k;
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_back); ++i) {
+        for (way = 0u; way < 2u; ++way) {
+            Back b = k_back[i];
+            Mt m;
+            int32_t from = 0, to = 0;
+            LNV_REQUIRE(mt_open(&m));
+            (void)mt_say(&m, LNV_TEXT_INPUT_DEFAULT, 1u, b.text, (uint32_t)strlen(b.text), (uint32_t)strlen(b.text));
+            for (k = 0u; m.len != 0u && k < LNV_ARRAY_COUNT(b.left); ++k) {
+                if (way == 1u) {
+                    const int32_t end = lnv_mobile_utf8_to_utf16_(m.t.text, m.t.len, m.t.sel_end);
+                    (void)lnv_mobile_text_select_(m.p, m.id, &m.t, m.ns, end - 1, end);
+                    LNV_CHECK(mt_hear(&m));
+                }
+                LNV_REQUIRE(lnv_mobile_text_back_(&m.t, back_one, &b, &from, &to));
+                LNV_CHECK(MT_REPLACE(from, to, ""));
+                LNV_REQUIRE(mt_hear(&m));
+                if (strcmp(m.text, b.left[k]) != 0) lnv_test_failf(__FILE__, __LINE__, "text %u, way %u, press %u: \"%s\"", i, way, k + 1u, m.text);
+            }
+            LNV_CHECK(k != 0u && m.len == 0u);
+            LNV_CHECK(!lnv_mobile_text_back_(&m.t, back_one, &b, &from, &to));      /* before what is here: the control has to look */
+            LNV_CHECK(from == 0 && to == 0);
+            mt_close(&m);
+        }
+    }
+}
+
+/* What the user has selected goes, and no more; an end that is within a character is a selection nobody has made. */
+static void test_back_selected(void)
+{
+    static const struct {
+        uint32_t text;
+        int32_t from, to, want_from, want_to;
+    } k_case[] = {
+        {0u, 1, 3, 1, 3},   {0u, 0, 19, 0, 19}, {0u, 5, 9, 3, 15},  {0u, 17, 19, 15, 19}, {0u, 15, 17, 15, 19}, {0u, 10, 12, 7, 15},
+        {0u, 0, 1, 0, 1},   {3u, 2, 3, 2, 3},   {3u, 3, 4, 3, 4},   {3u, 0, 2, 0, 2},     {4u, 1, 3, 1, 3},     {2u, 2, 3, 1, 3},
+        {2u, 0, 2, 0, 3},   {8u, 1, 3, 0, 3},   {1u, 1, 2, 1, 4},
+    };
+    uint32_t i;
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_case); ++i) {
+        Back b = k_back[k_case[i].text];
+        Mt m;
+        int32_t from = -1, to = -1;
+        uint32_t start, end;
+        LNV_REQUIRE(mt_open(&m));
+        start = lnv_mobile_utf16_to_utf8_(b.text, strlen(b.text), k_case[i].from);
+        end = lnv_mobile_utf16_to_utf8_(b.text, strlen(b.text), k_case[i].to);
+        (void)mt_say(&m, LNV_TEXT_INPUT_DEFAULT, 1u, b.text, start, end);
+        LNV_CHECK(lnv_mobile_text_back_(&m.t, back_one, &b, &from, &to));
+        if (from != k_case[i].want_from || to != k_case[i].want_to) lnv_test_failf(__FILE__, __LINE__, "%u: %d..%d", i, (int)from, (int)to);
+        mt_close(&m);
+    }
+}
+
+static struct {
+    char last[128];
+    uint32_t count;
+} g_trace;
+
+static void trace_write(void *user, const LnvLogRecord *r)
+{
+    LNV_UNUSED(user);
+    if (strcmp(r->module, "ime") != 0) return;
+    LNV_CHECK_EQ_INT(r->level, LNV_LOG_TRACE);
+    (void)snprintf(g_trace.last, sizeof(g_trace.last), "%s", r->message);
+    g_trace.count += 1u;
+}
+
+/* The log says what the keyboard does, and never what is typed: of a password not even how much. */
+static void test_trace(void)
+{
+    LnvLogSink sink = lnv_log_sink_init();
+    Mt m;
+    memset(&g_trace, 0, sizeof(g_trace));
+    sink.write = trace_write;
+    mt_log_ = &sink;
+    LNV_REQUIRE(mt_open(&m));
+    mt_log_ = NULL;
+    (void)mt_say(&m, LNV_TEXT_INPUT_DEFAULT, 1u, NI, 3u, 3u);
+    lnv_mobile_text_trace_(m.p, &m.t, "insertText", 1, 1, 2u);
+    MT_TEXT(g_trace.last, "insertText 1..1, 2");
+    lnv_mobile_text_trace_(m.p, &m.t, "unmarkText", -1, -1, 0u);
+    MT_TEXT(g_trace.last, "unmarkText");
+    (void)mt_say(&m, LNV_TEXT_INPUT_PASSWORD, 2u, "***", 3u, 3u);
+    lnv_mobile_text_trace_(m.p, &m.t, "insertText", 3, 3, 1u);
+    MT_TEXT(g_trace.last, "insertText");
+    LNV_CHECK_EQ_U64(g_trace.count, 3u);
+    lnv_mobile_text_trace_(NULL, &m.t, "insertText", 3, 3, 1u);
+    LNV_CHECK_EQ_U64(g_trace.count, 3u);
+    mt_close(&m);
+}
+
 LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.positions", test_positions},
     {"mobile.text.edits", test_edits},
@@ -624,5 +769,8 @@ LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.full", test_full},
     {"mobile.text.late", test_late},
     {"mobile.text.late_twice", test_late_twice},
+    {"mobile.text.back", test_back},
+    {"mobile.text.back_selected", test_back_selected},
+    {"mobile.text.trace", test_trace},
 };
 LNV_TEST_SUITE_COUNT(mobile_text);

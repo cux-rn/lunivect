@@ -13,6 +13,7 @@
 #include "lunivect/ui.h"
 
 #include "device.h"
+#include "film.h"
 #include "report.h"
 
 LNV_EXTERN_C_BEGIN
@@ -101,6 +102,8 @@ typedef struct DtSound {
     char film_path[1024];
     uint32_t pictures;           /* of the film, shown */
     bool film_direct;            /* the first of them did not go through the CPU */
+    int64_t film_at_ns;          /* the time of the one that is shown */
+    DtFilm seen;
 } DtSound;
 
 /* One picture of the film in HDR, made without a decoder. */
@@ -129,6 +132,8 @@ typedef struct DtColor {
     LnvMediaSource *source;
     LnvMediaPlayer *player;
     LnvGpuYuvFrame shown;        /* the last picture; the player's */
+    int64_t shown_at_ns;         /* its time in the film */
+    DtFilm seen;
     uint32_t pictures;
     DtStill still;
     /* From one frame on the display to the next, while the film plays: does it stop when the window gets another kind of surface? */
@@ -149,6 +154,8 @@ typedef struct DtVoice {
     bool (*listens)(void);       /* is there a screen reader now? NULL: there is nobody to ask */
     LnvListModel model;          /* the songs */
     LnvNode songs, name, dialog;
+    bool told_on;                /* what the page says of it */
+    bool tried[DT_VOICE_COUNT];  /* done, listening or not */
     bool done[DT_VOICE_COUNT];
 } DtVoice;
 
@@ -184,6 +191,7 @@ typedef struct DtPages {
     LnvNode field[DT_FIELD_COUNT];
     bool typed[DT_FIELD_COUNT];  /* it was right once */
     bool broken_emoji;
+    bool simulated;              /* nothing is said about how fast it is */
     bool probed;                 /* the self-test types anything into any of them: that is not what the page asks for */
     uint32_t cover_steps;        /* how many heights the keyboard has had on its way: main.c */
 

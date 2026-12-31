@@ -34,9 +34,9 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
         }
         dt_report_line(p->report, "自检：读屏在这一页停 %u 处，没有名字的 %u 处", places, nameless);
         expect(places >= 15u && nameless == 0u, "这一页读屏念得到，都有名字");
-        expect(r->hear(w, DT_HEAR_PRESS, "灯", NULL, NULL) == LNV_OK && v->done[DT_VOICE_LAMP], "读屏打开开关");
+        expect(r->hear(w, DT_HEAR_PRESS, "灯", NULL, NULL) == LNV_OK && v->tried[DT_VOICE_LAMP], "读屏打开开关");
         for (i = 0u; i < 4u; ++i) (void)r->hear(w, DT_HEAR_MORE, "亮度", NULL, NULL);
-        expect(v->done[DT_VOICE_BRIGHT], "读屏调滑杆");
+        expect(v->tried[DT_VOICE_BRIGHT], "读屏调滑杆");
         break;
     case 1u:
         (void)snprintf(song, sizeof(song), "第 %u 首", DT_VOICE_SONG_WANTED);
@@ -45,7 +45,7 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
             s.stay = true;
             break;
         }
-        expect(v->done[DT_VOICE_SONG], "读屏在列表里翻到第 30 行，选中它");
+        expect(v->tried[DT_VOICE_SONG], "读屏在列表里翻到第 30 行，选中它");
         s.shot = "voice";
         break;
     case 2u:
@@ -59,8 +59,8 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
         expect(r->type(DT_TYPE_INSERT, "hello", lnv_vec2(0.0f, 0.0f)) == LNV_OK, "打字");
         break;
     case 4u:
-        if (!dt_step_wait(&s, v->done[DT_VOICE_NAME], waited_ms, DT_STEP_PATIENCE_MS)) break;
-        expect(v->done[DT_VOICE_NAME], "打的字到了");
+        if (!dt_step_wait(&s, v->tried[DT_VOICE_NAME], waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(v->tried[DT_VOICE_NAME], "打的字到了");
         (void)lnv_node_focus(p->ui, none, LNV_FOCUS_PROGRAM);
         break;
     case 5u:
@@ -77,8 +77,8 @@ DtSystemStep dt_voice_step(DtPages *p, const DtReader *r, uint32_t step, uint32_
         break;
     case 7u:
         places = places_now(r, w, &nameless);
-        if (!dt_step_wait(&s, v->done[DT_VOICE_DIALOG] && places >= 15u, waited_ms, DT_STEP_PATIENCE_MS)) break;
-        expect(v->done[DT_VOICE_DIALOG], "对话框关了");
+        if (!dt_step_wait(&s, v->tried[DT_VOICE_DIALOG] && places >= 15u, waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(v->tried[DT_VOICE_DIALOG], "对话框关了");
         expect(places >= 15u, "又念得到整页");
         break;
     default: s.done = true; break;

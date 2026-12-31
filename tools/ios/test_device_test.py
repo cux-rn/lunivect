@@ -15,6 +15,7 @@ import device_test  # noqa: E402
 
 PROGRAM = os.path.join(HERE, "..", "..", "examples", "device-test", "main.c")
 REPORT = os.path.join(HERE, "..", "..", "examples", "device-test", "report.c")
+PAGES = os.path.join(HERE, "..", "..", "examples", "device-test", "pages.c")
 
 
 class Said(unittest.TestCase):
@@ -65,6 +66,34 @@ class Said(unittest.TestCase):
             self.assertEqual(len(slept), 34)
             self.assertFalse(device_test.wait_until_gone(report, 2, 3, sleep=slept.append))
             self.assertEqual(len(slept), 40)
+
+    def test_opened_again_it_has_to_be_seen(self):
+        with open(PROGRAM, encoding="utf-8") as source:
+            self.assertIn(device_test.DARK, source.read())
+        with open(PAGES, encoding="utf-8") as source:
+            self.assertIn(device_test.SEEN, source.read())
+        with tempfile.TemporaryDirectory() as folder:
+            report = os.path.join(folder, "report.txt")
+            self.assertEqual(device_test.times_seen(report), (0, 0))
+            says = []
+
+            def launch():
+                with open(report, "a", encoding="utf-8") as file:
+                    file.write(f"   0.100  {says.pop(0)}\n")
+
+            def run(*lines):
+                says[:] = lines
+                slept.clear()
+                return device_test.open_again(launch, lambda: device_test.times_seen(report), len(lines), 10, slept.append)
+
+            slept = []
+            seen, dark = f"启动：{device_test.SEEN}第 2 帧", f"可以操作 3 秒了，{device_test.DARK}"
+            self.assertEqual(run(seen, seen, seen), [])
+            self.assertEqual(slept, [4, 4, 4])
+            self.assertEqual(run(seen, dark, seen), ["opened again, time 2: the display has used nothing for three seconds"])
+            self.assertEqual(run("打不开"), ["opened again, time 1: nothing has been seen in 10 seconds"])
+            self.assertEqual(len(slept), 21)
+            self.assertEqual(device_test.times_seen(report), (5, 1))
 
 
 if __name__ == "__main__":

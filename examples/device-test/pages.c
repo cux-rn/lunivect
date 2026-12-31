@@ -49,6 +49,7 @@ void dt_pages_say(DtPages *p, const char *path, const char *text) { dt_set_text(
 void dt_pages_open(DtPages *p, uint32_t page)
 {
     if (page >= DT_PAGE_COUNT) return;
+    if (p->page == DT_PAGE_SOUND) dt_sound_leave(p);
     p->page = page;
     dt_set(p, "ui.page", lnv_value_int((int32_t)page));
     dt_set_text(p, "ui.title", k_title[page]);

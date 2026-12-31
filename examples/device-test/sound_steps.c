@@ -82,7 +82,19 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         expect(d->film_direct, "画面不经过 CPU");
         s.shot = "sound";
         break;
-    case 9u:                                                   /* and with music into the background */
+    case 9u:
+        dt_film_begin(&p->sound.seen, DT_FILM_PICTURES, DT_FILM_FPS);      /* not the frame that was slow because of the picture */
+        s.wait_ms = DT_FILM_LOOK_MS;
+        break;
+    case 10u:
+        s.wait_ms = DT_FILM_LOOK_MS;
+        s.stay = dt_film_again(&p->sound.seen, waited_ms / DT_FILM_LOOK_MS);
+        if (s.stay) break;
+        dt_film_tell(p->report, &p->sound.seen, "自检：短片");
+        if (!p->simulated) expect(dt_film_whole(&p->sound.seen), "短片每一张都看得见");
+        s.wait_ms = 100u;
+        break;
+    case 11u:                                                  /* and with music into the background */
         dt_sound_film(p);
         if (d->music != NULL) dt_sound_music(p);
         break;

@@ -100,6 +100,41 @@ LnvResult dt_device_hear(const LnvPlatformWindow *window, uint32_t what, const c
     return LNV_ERR_UNSUPPORTED;
 }
 
+bool dt_plain_main(int argc, char **argv)
+{
+    LNV_UNUSED(argc);
+    LNV_UNUSED(argv);
+    return false;
+}
+
+bool dt_device_after(uint32_t ms, void (*fn)(void *user), void *user)
+{
+    LNV_UNUSED(ms);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    return false;
+}
+
+void dt_device_words(const LnvPlatformWindow *window, const char *text)
+{
+    LNV_UNUSED(window);
+    LNV_UNUSED(text);
+}
+
+LnvResult dt_device_plain_begin(const LnvPlatformWindow *window)
+{
+    LNV_UNUSED(window);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+LnvResult dt_device_plain_set(const char *text)
+{
+    LNV_UNUSED(text);
+    return LNV_ERR_UNSUPPORTED;
+}
+
+void dt_device_plain_end(void) {}
+
 bool dt_device_picking(const LnvPlatformWindow *window)
 {
     LNV_UNUSED(window);

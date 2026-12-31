@@ -21,9 +21,11 @@ static const struct {
 
 void dt_voice_tell(DtPages *p)
 {
-    const DtVoice *v = &p->voice;
+    DtVoice *v = &p->voice;
     uint32_t i;
-    dt_pages_say(p, "hear.on", v->listens == NULL ? "旁白：不知道开没开" : v->listens() ? "旁白：开着" : "旁白：没有开");
+    v->told_on = v->listens != NULL && v->listens();
+    dt_pages_say(p, "hear.on", v->listens == NULL ? "这里不知道旁白开没开。" : v->told_on ? "旁白开着，可以做了。" : "旁白还没有打开，先打开再做。");
+    dt_pages_say(p, "hear.off", v->listens != NULL && !v->told_on ? "1" : "");
     for (i = 0u; i < DT_VOICE_COUNT; ++i) {
         char text[160];
         (void)snprintf(text, sizeof(text), "%u. %s%s", i + 1u, k_task[i].what, v->done[i] ? "：做到了" : "");
@@ -34,9 +36,11 @@ void dt_voice_tell(DtPages *p)
 static void dt_voice_done(DtPages *p, uint32_t i)
 {
     DtVoice *v = &p->voice;
-    if (v->done[i]) return;
-    v->done[i] = true;
-    dt_report_line(p->report, "旁白：%s：做到了（%s）", k_task[i].what, v->listens != NULL && v->listens() ? "旁白开着" : "旁白没有开");
+    const bool deaf = v->listens != NULL && !v->listens();
+    if (v->done[i] || (deaf && v->tried[i])) return;
+    v->tried[i] = true;
+    v->done[i] = !deaf;                                        /* who looks instead of listening has not tried what this is for */
+    dt_report_line(p->report, "旁白：%s：%s", k_task[i].what, deaf ? "做了，可是旁白没有开，不算" : v->listens != NULL ? "做到了（旁白开着）" : "做到了（不知道旁白开没开）");
     dt_voice_tell(p);
 }
 
@@ -169,6 +173,11 @@ void dt_voice_end(DtPages *p)
 {
     if (p->voice.songs.id != 0u) (void)lnv_list_view_set_model(p->ui, p->voice.songs, NULL);
     lnv_node_destroy(p->ui, p->voice.dialog);
+}
+
+void dt_voice_look(DtPages *p)
+{
+    if (p->page == DT_PAGE_VOICE && p->voice.listens != NULL && p->voice.listens() != p->voice.told_on) dt_voice_tell(p);
 }
 
 void dt_voice_set(DtPages *p, bool (*listens)(void))

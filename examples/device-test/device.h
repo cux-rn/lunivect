@@ -55,6 +55,13 @@ LnvResult dt_device_film(const char *path);
 /* The film of color.h in HEVC with 10 bits and HLG, without sound. LNV_ERR_UNSUPPORTED: no encoder here can do that. */
 LnvResult dt_device_film_hdr(const char *path);
 
+/* plain_ios.m: a program without anything of Lunivect in it, to compare with. It runs, and this does not return, if it has been asked for. */
+bool dt_plain_main(int argc, char **argv);
+/* `fn` on this thread after `ms`. False: not on this system. */
+bool dt_device_after(uint32_t ms, void (*fn)(void *user), void *user);
+/* A line of the system's own in the window, above everything that is drawn; NULL: none. */
+void dt_device_words(const LnvPlatformWindow *window, const char *text);
+
 /* ==== For --self-test ========================================================================= */
 
 /* Turn the window; it takes a moment. LNV_ERR_UNSUPPORTED: this system cannot. An iPad whose windows are laid out by the user says so
@@ -77,7 +84,9 @@ typedef enum DtTypeWhat {
     DT_TYPE_INSERT,
     DT_TYPE_MARK,                /* it is being composed */
     DT_TYPE_UNMARK,
-    DT_TYPE_DELETE,
+    DT_TYPE_DELETE,              /* what an input method calls */
+    DT_TYPE_PRESS_DELETE,        /* the key on the keyboard, which selects what it takes for one character first. LNV_ERR_UNSUPPORTED: it
+                                  * cannot be asked for that here */
     DT_TYPE_REPLACE,             /* what is from at.x to at.y, in UTF-16; all there is if that is nothing */
     DT_TYPE_SELECT,              /* the same, a caret if that is nothing */
     DT_TYPE_DRAG_BEGIN,          /* the space bar is held, and the finger is at `at` */
@@ -91,6 +100,12 @@ LnvResult dt_device_typed(LnvStrBuf *out);
 LnvResult dt_device_typed_selection(uint32_t *from, uint32_t *to);
 /* What is being composed there. LNV_ERR_NOT_FOUND: nothing. */
 LnvResult dt_device_typed_marked(uint32_t *from, uint32_t *to);
+
+/* A text field of the system's in the window, with the keyboard: what that does is right. The calls above are about it then. The text can be
+ * set again, and the caret is behind it. */
+LnvResult dt_device_plain_begin(const LnvPlatformWindow *window);
+LnvResult dt_device_plain_set(const char *text);
+void dt_device_plain_end(void);
 
 /* Calls `fn` on this thread when the system is back in its own loop: from there it types, touches and asks what a screen reader says. False:
  * not on this system, and `fn` is not called. */

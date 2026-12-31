@@ -18,6 +18,7 @@ void dt_voice_end(DtPages *p);                 /* before the UI is destroyed */
 /* Whether somebody listens now; until this is set the page says that it does not know. */
 void dt_voice_set(DtPages *p, bool (*listens)(void));
 void dt_voice_tell(DtPages *p);
+void dt_voice_look(DtPages *p);                /* now and then: it may have been turned on */
 
 /* Who reads and who types: dt_device_hear and dt_device_type, or a test. */
 typedef struct DtReader {

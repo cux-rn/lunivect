@@ -59,6 +59,11 @@ typedef struct Dt {
     uint32_t turns;
     uint32_t frames_runs;
     LnvThickness safe;           /* the last one that was told */
+    uint32_t keys_told;          /* lines about the keyboard */
+    bool sound_ticks;            /* p->ticks was called: the timer is not only for the page */
+    bool seen;                   /* the display has used a frame since the program came to the front */
+    bool dark;                   /* it had not when somebody looked; stays true */
+    bool words;                  /* the system's label says so */
 
     /* From the finger on the glass to the picture of it: which frame has drawn the last thing that a finger did, and when that was. */
     int64_t touched_ns, heard_ns;    /* and when we were told */
@@ -99,9 +104,23 @@ static void dt_on_built(const char *message)
     }
 }
 
+/* What the keyboard has called, from where to where and how long, never what is typed: what somebody saw go wrong can be read there. */
+#define DT_KEYS_TOLD 400u
+static void dt_on_keyboard(const LnvLogRecord *record)
+{
+    if (strcmp(record->module, "ime") != 0 || dt.pages.probed || dt.keys_told > DT_KEYS_TOLD) return;
+    dt.keys_told += 1u;
+    if (dt.keys_told > DT_KEYS_TOLD) dt_report_line(&dt.report, "键盘：后面的不记了");
+    else dt_report_line(&dt.report, "键盘：%s", record->message);
+}
+
 static void dt_on_log(void *user, const LnvLogRecord *record)
 {
     LNV_UNUSED(user);
+    if (record->level == LNV_LOG_TRACE) {
+        dt_on_keyboard(record);
+        return;
+    }
     if (record->level < LNV_LOG_WARN) {
         dt_on_built(record->message);
         return;
@@ -193,6 +212,12 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     LNV_UNUSED(user);
     if (dt.first_given_ns == 0) dt.first_given_ns = info->t_submit_end_ns;
     if ((info->flags & LNV_PRESENT_INFO_DROPPED) != 0u) return;
+    dt.seen = true;
+    if (dt.words) {
+        dt.words = false;
+        dt_device_words(lnv_window_platform(dt.win), NULL);
+        dt_report_line(&dt.report, "屏幕用上我们画的了");
+    }
     if (!dt.first_shown) {
         dt.first_shown = true;
         dt_pages_set_start(&dt.pages, dt.first_given_ns - dt.main_ns, shown - dt.main_ns, (uint32_t)info->frame_number);
@@ -206,7 +231,8 @@ static void dt_on_shown(const LnvPresentInfo *info, void *user)
     }
     if (real) dt_touch_seen(info->frame_number, shown);
     dt_pages_frame(&dt.pages, shown, real, real && dt.pages.page == DT_PAGE_DRAW ? dt_taken(info->frame_number) : 0);
-    dt_color_shown(&dt.pages, shown);
+    dt_color_shown(&dt.pages, info->frame_number, shown);
+    dt_sound_shown(&dt.pages, info->frame_number, shown);
     if (dt.pages.frames_runs != dt.frames_runs) {
         dt.frames_runs = dt.pages.frames_runs;
         dt_tell_costs();
@@ -232,9 +258,14 @@ static void dt_tell_colors(void)
     dt_color_tell(&dt.pages, &display, state.color_space);
 }
 
+static void dt_on_tick(LnvApp *app, int64_t now_ns, void *user);
+
 static void dt_on_page(void *user, uint32_t page)
 {
     LNV_UNUSED(user);
+    /* VoiceOver can be turned on with the button at the side, and nothing says so to the program. */
+    if (page == DT_PAGE_VOICE) (void)lnv_app_set_timer(dt.app, 250 * LNV_NS_PER_MS, dt_on_tick, NULL);
+    else if (!dt.sound_ticks) (void)lnv_app_set_timer(dt.app, 0, NULL, NULL);
     dt_on_colors(user, page == DT_PAGE_COLOR && !dt.pages.color.narrow);
     dt_tell_touches();
     dt_report_line(&dt.report, "打开第 %u 页", page + 1u);
@@ -277,6 +308,18 @@ static void dt_on_resized(const LnvWindowEventData *w)
     dt_look_at_window(true);
 }
 
+/* The user can touch the program, and the display has used nothing that was drawn: the glass is black (KI-2281). Whose fault that is, a line of
+ * the system's in the same window tells: if it cannot be seen either, the system has not connected the window. */
+#define DT_DARK_MS 3000u
+static void dt_look_dark(void *user)
+{
+    LNV_UNUSED(user);
+    if (!dt.pages_made || dt.seen || dt.words || dt.left_ns != 0) return;
+    dt.dark = dt.words = true;
+    dt_report_line(&dt.report, "可以操作 %u 秒了，屏幕一张都没有用上；放了一行系统自己的字", DT_DARK_MS / 1000u);
+    dt_device_words(lnv_window_platform(dt.win), "这一行是系统自己的字。\n看得见它、看不见别的，就是 Lunivect 画的没有上屏。");
+}
+
 static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
 {
     LNV_UNUSED(user);
@@ -286,11 +329,14 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     switch (ev->type) {
     case LNV_EVENT_WILL_ENTER_BACKGROUND:
         dt.left_ns = ev->timestamp_ns;
+        dt_film_rest(&dt.pages.sound.seen);
+        dt_film_rest(&dt.pages.color.seen);
         dt_pages_log(&dt.pages, "离开");
         dt_report_mark(&dt.report, DT_MARK_BACKGROUND);
         break;
     case LNV_EVENT_WILL_ENTER_FOREGROUND:
         dt.back_ns = ev->timestamp_ns;
+        dt.seen = false;
         dt_report_mark(&dt.report, DT_MARK_ACTIVE);
         if (dt.left_ns != 0) {
             dt.returns += 1u;
@@ -303,6 +349,7 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
     case LNV_EVENT_DID_ENTER_FOREGROUND: dt_report_line(&dt.report, "已经在前台"); break;
     case LNV_EVENT_WINDOW_FOCUS_GAINED:                        /* also after Siri has turned VoiceOver on */
         dt_pages_log(&dt.pages, "可以操作了");
+        (void)dt_device_after(DT_DARK_MS, dt_look_dark, NULL);
         dt_voice_tell(&dt.pages);
         break;
     case LNV_EVENT_WINDOW_FOCUS_LOST: dt_pages_log(&dt.pages, "暂时不能操作"); break;
@@ -338,7 +385,8 @@ static bool dt_on_event(void *user, LnvApp *app, const LnvEvent *ev)
 /* For the film, which wants a picture with each frame. The layout covers all of the window. */
 static bool dt_on_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
 {
-    const bool sounds = dt.pages_made && dt_sound_frame(&dt.pages), shines = dt.pages_made && dt_color_frame(&dt.pages);
+    const bool sounds = dt.pages_made && dt_sound_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
+    const bool shines = dt.pages_made && dt_color_frame(&dt.pages, fr->frame_number, fr->present_time_ns);
     LnvRender2DTarget rt;
     LnvCanvas *canvas = NULL;
     const uint32_t at = (uint32_t)(fr->frame_number % LNV_ARRAY_COUNT(dt.drawn));
@@ -364,13 +412,16 @@ static void dt_on_tick(LnvApp *app, int64_t now_ns, void *user)
 {
     LNV_UNUSED(app);
     LNV_UNUSED(user);
-    if (dt.pages_made) dt_sound_tick(&dt.pages, now_ns);
+    if (!dt.pages_made) return;
+    if (dt.sound_ticks) dt_sound_tick(&dt.pages, now_ns);
+    dt_voice_look(&dt.pages);
 }
 
 /* Something plays: from now on somebody looks after it, also in the background. */
 static void dt_on_ticks(void *user)
 {
     LNV_UNUSED(user);
+    dt.sound_ticks = true;
     (void)lnv_app_set_timer(dt.app, 250 * LNV_NS_PER_MS, dt_on_tick, NULL);
 }
 
@@ -489,8 +540,11 @@ static bool dt_type_on(void)
 {
     static DtTypingStep now;
     if (now.done) {
+        static bool compared;
         dt.wait_ms = 16u;
-        dt.pages.probed = dt_probe_frame(&dt.pages, dt_expect);
+        dt.pages.probed = true;
+        if (!compared) compared = !dt_delete_frame(&dt.pages, lnv_window_platform(dt.win), dt_expect);
+        else dt.pages.probed = dt_probe_frame(&dt.pages, dt_expect);
         return dt.pages.probed;
     }
     if (now.shot != NULL) {
@@ -698,6 +752,7 @@ static bool dt_next_step(void)
     case 37u: stays = !dt_shot("result"); break;
     default: {
         char text[48];
+        dt_expect(!dt.dark, "程序在前面时，屏幕用上了画的东西");
         if (snprintf(text, sizeof(text), "%u problems", dt.problems) <= 0) text[0] = '\0';
         dt_report_line(&dt.report, "自检结束：%u 处不对", dt.problems);
         dt_say("done", text);
@@ -786,7 +841,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt_report_mark(&dt.report, DT_MARK_ACTIVE);
     dt.sink = lnv_log_sink_init();
     dt.sink.write = dt_on_log;
-    dt.sink.min_level = LNV_LOG_DEBUG;   /* dt_on_log takes the times from it, and nothing else below a warning */
+    dt.sink.min_level = LNV_LOG_TRACE;   /* dt_on_log takes the times and the keyboard from it, and nothing else below a warning */
     cd.log = &dt.sink;
     r = lnv_context_create(&cd, &dt.ctx);
     if (r != LNV_OK) return r;
@@ -857,6 +912,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     caps.size = (uint32_t)sizeof(caps);
     (void)lnv_gpu_device_caps(lnv_app_device(dt.app), &caps);
     dt_report_line(&dt.report, "构建 %s", dt.device.build);
+    dt.pages.simulated = dt.device.simulated;
     dt_pages_set_device(&dt.pages, &dt.device, caps.device_name, dt.report.broke_off);
     dt_first_size();
     if (dt.self_test) {
@@ -898,6 +954,7 @@ int main(int argc, char **argv)
     LnvResult r;
 #endif
     dt.main_ns = lnv_time_now_ns();
+    if (dt_plain_main(argc, argv)) return 0;
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--self-test") == 0) dt.self_test = true;
         if (strcmp(argv[i], "--hold") == 0) dt.hold = true;

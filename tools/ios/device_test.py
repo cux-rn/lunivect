@@ -10,6 +10,9 @@ the folder Documents of the program. In between it opens another application and
 --alone: as on a real device that a computer has started it on. It gets no argument, only a file self-test in Documents, and no answer to
 anything. No pictures.
 
+After that the program is closed while it is in front and opened again at once, three times: each time the display has to use what it draws
+(KI-2281). The picture is again.png.
+
 It writes <name>.png, output.txt and lunivect-test.txt into the folder. The exit status is 0 if the program has come to its end and
 nothing was wrong. Whether the pictures look right, somebody has to see.
 
@@ -30,6 +33,10 @@ AWAY_SECONDS = 8            # the program wants to have been away for 5
 GONE_SECONDS = 90           # the longest that a slow machine may take to send it away; 17 have been seen
 GONE = "@后台"              # the program writes it into its report when it is in the background
 LONGEST_SECONDS = 900
+AGAIN = 3
+AGAIN_SECONDS = 60          # until the display has used something
+SEEN = "系统说看见的第一个是"       # once for each time it is opened
+DARK = "屏幕一张都没有用上"         # it was in front for three seconds, and nothing of it could be seen
 # `keyboard` is for the one who reads the output: what the system writes after it is about its keyboard.
 LINE = re.compile(r"DEVICE-TEST (shot|away|keyboard|problem|done) (.*)")
 
@@ -71,6 +78,35 @@ def times_gone(report):
             return sum(line.rstrip().endswith(GONE) for line in file)
     except OSError:
         return 0
+
+
+def times_seen(report):
+    """How often the program was opened and something of it was seen; and how often nothing was."""
+    try:
+        with open(report, encoding="utf-8", errors="replace") as file:
+            lines = file.readlines()
+    except OSError:
+        return 0, 0
+    return sum(SEEN in line for line in lines), sum(DARK in line for line in lines)
+
+
+def open_again(launch, look, times=AGAIN, seconds=AGAIN_SECONDS, sleep=time.sleep):
+    """launch() closes the program and opens it at once; look() is times_seen. What is wrong, as a list of sentences."""
+    out = []
+    for i in range(times):
+        seen, dark = look()
+        launch()
+        for _ in range(int(seconds * 2)):
+            if look() != (seen, dark):
+                break
+            sleep(0.5)
+        now, still = look()
+        if still != dark:
+            out.append(f"opened again, time {i + 1}: the display has used nothing for three seconds")
+        elif now == seen:
+            out.append(f"opened again, time {i + 1}: nothing has been seen in {seconds} seconds")
+        sleep(4)                                            # it is in front, and stays there: that is how it is closed
+    return out
 
 
 def simctl(*args, check=True):
@@ -126,9 +162,13 @@ def main(argv):
         program.wait()
     finally:
         watchdog.cancel()
+    problems = verdict(said, not args.alone)
+    if not args.alone:
+        problems += open_again(lambda: simctl("launch", "--terminate-running-process", simulator, BUNDLE, check=False), lambda: times_seen(report))
+        simctl("io", simulator, "screenshot", os.path.join(args.out, "again.png"), check=False)
+        simctl("terminate", simulator, BUNDLE, check=False)
     if os.path.isfile(report):
         shutil.copyfile(report, os.path.join(args.out, "lunivect-test.txt"))
-    problems = verdict(said, not args.alone)
     if args.alone and os.path.exists(os.path.join(documents, "self-test")):
         problems.append("the file self-test is still there")
     for problem in problems:

@@ -37,6 +37,17 @@ static void dt_go_to(DtPages *p, uint32_t field)
     else (void)lnv_text_field_set_selection(p->ui, p->field[field], end);
 }
 
+/* The caret is behind `bytes` of the text in several lines; the finger goes on to `x`. */
+static void dt_drag_back(DtPages *p, uint32_t bytes, const char *what, float x, void (*expect)(bool good, const char *what))
+{
+    LnvTextRange at;
+    memset(&at, 0, sizeof(at));
+    (void)lnv_text_area_get_selection(p->ui, p->field[DT_FIELD_LINES], &at);
+    if (at.start_byte != bytes || at.end_byte != bytes) dt_report_line(p->report, "打字：光标在第 %u 个字节，应该是 %u", at.end_byte, bytes);
+    expect(at.start_byte == bytes && at.end_byte == bytes, what);
+    (void)dt_device_type(DT_TYPE_DRAG_TO, "", lnv_vec2(x, 380.0f));
+}
+
 DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*expect)(bool good, const char *what))
 {
     DtTypingStep s;
@@ -112,7 +123,8 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
     case 13u:
     case 14u:
         expect(dt_reads(p, dt_typing_left(step - 11u)), "表情没有删成半个");
-        dt_type(DT_TYPE_DELETE, "");
+        dt_press_delete(p);
+        s.wait_ms = 700u;                                      /* the keyboard does it when it has the time */
         break;
     case 15u:
         expect(dt_is(p, DT_FIELD_EMOJI, "A") && !p->broken_emoji, "四个表情按四下删完");
@@ -143,18 +155,31 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
         memset(&at, 0, sizeof(at));
         (void)lnv_text_area_get_selection(p->ui, p->field[DT_FIELD_LINES], &at);
         expect(at.end_byte == 0u, "往左拖到行首");
-        (void)dt_device_type(DT_TYPE_DRAG_END, "", lnv_vec2(20.0f, 380.0f));
-        s.shot = "typed";
+        (void)dt_device_type(DT_TYPE_DRAG_TO, "", lnv_vec2(-180.0f, 380.0f));     /* the finger goes on, the caret cannot */
+        s.wait_ms = 600u;
         break;
     }
-    case 20u: {
+    case 20u:                                                  /* back: from where the finger is, not from where the caret stopped */
+        dt_drag_back(p, 0u, "拖出头，光标停在行首", -162.0f, expect);
+        s.wait_ms = 600u;
+        break;
+    case 21u:
+        dt_drag_back(p, 3u, "往回拖一个字，光标马上跟着走一个字", -128.0f, expect);
+        s.wait_ms = 600u;
+        break;
+    case 22u:
+        dt_drag_back(p, 9u, "往回拖三个字，走三个字", -128.0f, expect);
+        (void)dt_device_type(DT_TYPE_DRAG_END, "", lnv_vec2(-128.0f, 380.0f));
+        s.shot = "typed";
+        break;
+    case 23u: {
         LnvNode none;
         none.id = 0u;
         (void)lnv_node_focus(p->ui, none, LNV_FOCUS_PROGRAM);
         s.until_free = true;
         break;
     }
-    case 21u:
+    case 24u:
         expect(covered == 0.0f, "键盘收起来，下面空出来了");
         expect(dt_device_typed(NULL) != LNV_OK, "没有框在打字");
         s.done = true;

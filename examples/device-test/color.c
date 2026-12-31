@@ -343,7 +343,7 @@ static void on_hdr_made(LnvUi *ui, void *user)
         return;
     }
     c->plays = c->open;
-    dt_pages_say(p, "col.film", "一段短片，是这台设备刚刚自己录的（HLG，10 位）。");
+    dt_pages_say(p, "col.film", "一段短片，是这台设备刚刚自己录的（HLG，10 位）。这段短片每秒 60 帧，太阳应该走得很顺。");
     dt_report_line(p->report, "颜色：短片录好了，用了 %.0f 毫秒", (double)(lnv_time_now_ns() - c->making_ns) / 1e6);
 }
 
@@ -361,6 +361,8 @@ void dt_color_open(DtPages *p, bool open)
     if (c->open == open) return;
     c->open = open;
     c->last_shown_ns = 0;
+    if (!open) dt_film_tell(p->report, &c->seen, "颜色：短片");
+    dt_film_begin(&c->seen, DT_HDR_FRAMES, DT_HDR_FPS);
     if (c->player != NULL) {
         r = open ? lnv_media_player_play(c->player) : lnv_media_player_pause(c->player);
         c->plays = open && r == LNV_OK;
@@ -377,14 +379,15 @@ void dt_color_open(DtPages *p, bool open)
     if (r != LNV_OK) film_still(p, r);
 }
 
-bool dt_color_frame(DtPages *p)
+bool dt_color_frame(DtPages *p, uint64_t frame, int64_t present_ns)
 {
     DtColor *c = &p->color;
     LnvMediaPresentedFrame f;
-    if (c->player == NULL || !c->plays || lnv_media_player_acquire_frame(c->player, 0, &f) != LNV_OK) return false;
+    if (c->player == NULL || !c->plays || lnv_media_player_acquire_frame(c->player, present_ns, &f) != LNV_OK) return false;
     if (f.changed && f.has_frame) {
         (void)lnv_video_view_set_frame(p->ui, c->view, &f.yuv, f.display_width, f.display_height);
         c->shown = f.yuv;
+        c->shown_at_ns = f.pts_ns;
         c->pictures += 1u;
         if (c->pictures == 1u) {
             c->is_hdr = f.yuv.layout == LNV_YUV_LAYOUT_P010 && f.yuv.color_space.transfer == LNV_COLOR_TRANSFER_HLG &&
@@ -393,13 +396,15 @@ bool dt_color_frame(DtPages *p)
                            f.yuv.layout == LNV_YUV_LAYOUT_P010 ? "10 位" : "8 位", f.yuv.color_space.transfer, f.yuv.primaries, f.yuv.color_space.matrix);
         }
     }
+    if (c->pictures != 0u) dt_film_drawn(&c->seen, frame, c->shown_at_ns);
     return true;
 }
 
-void dt_color_shown(DtPages *p, int64_t shown_ns)
+void dt_color_shown(DtPages *p, uint64_t frame, int64_t shown_ns)
 {
     DtColor *c = &p->color;
     if (!c->plays) return;
+    dt_film_shown(&c->seen, frame, shown_ns);
     if (c->last_shown_ns != 0 && shown_ns > c->last_shown_ns) {
         const int64_t gap = shown_ns - c->last_shown_ns;
         if (gap > c->worst_gap_ns) c->worst_gap_ns = gap;

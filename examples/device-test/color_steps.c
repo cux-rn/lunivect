@@ -57,17 +57,31 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.shot = "color";
         break;
     case 2u:
+        dt_film_begin(&c->seen, DT_HDR_FRAMES, DT_HDR_FPS);    /* not the frame that was slow because of the picture */
+        s.wait_ms = c->pictures != 0u ? DT_FILM_LOOK_MS : 0u;
+        break;
+    case 3u:
+        if (c->pictures != 0u) {
+            s.wait_ms = DT_FILM_LOOK_MS;
+            s.stay = dt_film_again(&c->seen, waited_ms / DT_FILM_LOOK_MS);
+            if (s.stay) break;
+            dt_film_tell(p->report, &c->seen, "自检：HDR 短片");
+            if (!p->simulated) expect(dt_film_whole(&c->seen), "HDR 短片每一张都看得见");
+        }
+        s.wait_ms = 100u;
+        break;
+    case 4u:
         dt_color_wide(p, false);
         s.wait_ms = 1000u;
         break;
-    case 3u:
+    case 5u:
         if (!dt_step_wait(&s, c->space == LNV_GPU_COLOR_SPACE_SRGB, waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->space == LNV_GPU_COLOR_SPACE_SRGB, "关掉以后又是普通的窗口");
         gaps(p, "关掉");
         dt_color_wide(p, true);
         s.wait_ms = 2000u;
         break;
-    case 4u:
+    case 6u:
         if (!dt_step_wait(&s, c->space == wanted(c->kind), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->space == wanted(c->kind), "再打开又用上了");
         gaps(p, "再打开");

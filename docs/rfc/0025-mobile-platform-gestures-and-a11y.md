@@ -605,11 +605,13 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 2. **谁先谁后**：从系统来的编辑不告诉 `inputDelegate`；应用自己改了文字或光标才告诉，而且在换上新镜像之前先判断变的是文字还是只有选区（`lnv_mobile_text_news_`）。它在这期间反过来发的编辑不理。
 3. **回车和 Tab**：单行框里软键盘的回车是 `LNV_KEY_RETURN` 的按下和松开，多行框里插入 `"\n"`；制表符是 `LNV_KEY_TAB`。Android 的动作键照此（`KI-2263`）。应用独占的键之后紧跟着的文字，先让应用处理完那个键，不然会插在旧的光标处。
 4. **硬件键盘**：没有文字会话时所有键给应用。编辑时，字符键两边都给；回车、Tab、Esc、方向键、功能键、带 Command 或 Control 的只给应用；不带这些的 Backspace 只给输入法（韩文要它拆字）；换输入法的键只给系统。组合时所有键只给输入法。系统不给重复：按住 400 毫秒以后每 40 毫秒一次，迟到了只补一次；松手、失去焦点、进后台时全部松开。硬件键盘的回车不经过系统，所以最后一个词不会被自动更正。
-5. **按住空格移动光标**：后端不知道一行有多长，所以不算位置，而是看着走：离手指还差半个字以上就发一个左或右方向键，下一帧看控件报的光标到了哪里；多行框里上下也一样。光标跨过手指就停；到了行尾也停，不绕到下一行；手指在框的边上时每 45 毫秒走一步。这期间不把光标的移动告诉系统，松手时补一次，否则系统会结束这次拖动。
+5. **按住空格移动光标**：后端不知道一行有多长，所以不算位置，而是看着走：离手指还差半个字以上就发一个左或右方向键，下一帧看控件报的光标到了哪里；多行框里上下也一样。光标跨过手指就停；到了行尾也停，不绕到下一行；手指在框的边上时每 45 毫秒走一步。手指拖出头以后一往回走，就从光标现在的地方接着跟，多走的那段不用还（KI-2283）；上下经过短的一行，横向的位置留着。这期间不把光标的移动告诉系统，松手时补一次，否则系统会结束这次拖动。
 6. **密码**：会话是密码时，系统刚交来的字在控件重报镜像之前也先换成 `*`。
 7. **键盘的种类**：数字用只有数字的键盘，它没有回车键，所以写了 `action` 时换成数字和标点；小数总用数字和标点，因为小数键盘没有负号。拼写检查关（没有人画那条红线），行内预测关（它对系统来说是组合中的文字）。
 8. **高度**：只有和屏幕一样宽、贴着底边的键盘算遮挡，接着硬件键盘时的快捷栏也算；浮动的、拆开的不算。动画的曲线不公开，所以让一个看不见的视图跟系统的键盘用同一条曲线变高，每帧读它现在的高度。用户自己收起键盘以后，要碰了屏幕才再弹出。
 9. **`TextField` 的三个新属性**，两个系统都用：`keyboard`（`text`、`email`、`url`、`number`、`decimal`、`search`）、`enterKey`（`default`、`done`、`next`、`search`、`send`、`go`）、`autocorrect`；`TextArea` 有 `autocorrect`。§5.1 的配置以前只能由自己写的控件给。`enterKey` 是 `next` 时回车到下一个控件，是 `done` 时收起键盘；`onSubmit` 里设 `handled` 就都不做。有焦点时改 `password` 或这三个，会话马上跟着变。
+10. **删除键**（2026-12-31，KI-2284）：键盘先往回数一个 UTF-16 单位、选中、再叫 `deleteBackward`，所以选区的头尾可能在一个字的中间，要扩到整个字。什么算一个照系统的输入框：U+0530 到 U+194F 一个码位一个码位删，别的按用户看见的一个删。规则是 `lnv_mobile_text_back_`，对不对由检查程序和 `UITextField` 对照。桌面上的 Backspace 不变（§3 的 `MOVE_PREV`，RFC-0008）。
+11. **查毛病用的跟踪**：系统叫了哪个函数、从几到几、多长，写成 `LNV_LOG_TRACE`、模块 `ime`；从不写内容，密码框只写函数名。
 
 ---
 
@@ -920,6 +922,8 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 |---|---|---|---|
 | Android | `AChoreographer_postFrameCallback64`（API 29+；API 26–28 用 `AChoreographer_postFrameCallback`） | 画面在动时向系统要屏幕的最高档（窗口设了帧率上限时是不低于它的整除数），一秒没有新画面就放掉：API 31 起 `ANativeWindow_setFrameRateWithChangeStrategy`（只在不闪时换），API 30 `ANativeWindow_setFrameRate`，再早跟随系统。给不给由系统定：手机给 120，平板的厂商把整台机器压在 60（`KI-2275`） | 仅在 `lnv_ui_needs_frame() || frame_mode == CONTINUOUS || 动画/惯性滑行活跃` 时注册下一帧回调；静止时不调用 `postFrameCallback`，Lunivect 线程阻塞在等待唤醒处零 CPU 休眠 |
 | iOS | `CADisplayLink`（主 RunLoop `NSRunLoopCommonModes`） | iOS 15+ 设 `preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120)`，窗口设了帧率上限时换成屏幕速度的整除数里不低于上限的最小一个，不低于每秒 20 次；**iPhone 120 Hz 必须在 `Info.plist` 中声明 `<key>CADisableMinimumFrameDurationOnPhone</key><true/>`**（否则系统锁定 60 Hz，见 §10） | 静止时设 `displayLink.paused = YES`，有输入或请求帧时解除暂停 |
+
+**画布拿不到时**（2026-12-31，KI-2281，所有后端）：等一张画布花了 0.9 秒以上，或者后端说现在没有，就不再每帧去要，歇 0.5、1、2、4 秒再试；屏幕用上了哪一帧、窗口变了大小、回到前台或得到焦点，马上恢复。回到前台后第一帧要是屏幕说没用上，再画一次，最多一次（KI-2285）。
 
 ### 8.5 屏幕方向、触觉反馈、音频焦点/路由、系统字体缩放与外接输入设备
 

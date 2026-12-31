@@ -400,6 +400,72 @@ bool lnv_mobile_text_replace_(LnvPlatform *p, uint32_t window_id, LnvMobileText_
     return mt_edit_(p, window_id, t, ns, start, end, utf8, len, sel_start, sel_end, comp_start, comp_end);
 }
 
+/* The code point at `at`, and in *next where the one after it is. */
+static uint32_t mt_code_(const LnvMobileText_ *t, uint32_t at, uint32_t *next)
+{
+    const unsigned char *s = (const unsigned char *)t->text + at;
+    const size_t n = mt_step_(t->text + at, t->len - at);
+    *next = at + (uint32_t)n;
+    if (n == 4u) return ((uint32_t)(s[0] & 0x07u) << 18) | ((uint32_t)(s[1] & 0x3Fu) << 12) | ((uint32_t)(s[2] & 0x3Fu) << 6) | (s[3] & 0x3Fu);
+    if (n == 3u) return ((uint32_t)(s[0] & 0x0Fu) << 12) | ((uint32_t)(s[1] & 0x3Fu) << 6) | (s[2] & 0x3Fu);
+    if (n == 2u) return ((uint32_t)(s[0] & 0x1Fu) << 6) | (s[1] & 0x3Fu);
+    return s[0];
+}
+
+/* What goes with the code point at `at`: the character, or the part of it. */
+static void mt_piece_(const LnvMobileText_ *t, LnvMobileOneFn_ one, void *user, uint32_t at, uint32_t *start, uint32_t *end)
+{
+    const int32_t unit = lnv_mobile_utf8_to_utf16_(t->text, t->len, at);
+    int32_t from = unit, to = unit;
+    uint32_t i, next;
+    one(user, unit, &from, &to);
+    i = lnv_mobile_utf16_to_utf8_(t->text, t->len, from);
+    *end = lnv_mobile_utf16_to_utf8_(t->text, t->len, to);
+    *start = at;
+    (void)mt_code_(t, at, &next);
+    if (*end < next) *end = next;
+    if (i > at) i = at;
+    for (*start = i; i < *end; i = next) {
+        const uint32_t c = mt_code_(t, i, &next);
+        if (c < 0x530u || c >= 0x1950u) continue;          /* it belongs to what is before it */
+        if (i > at) {
+            *end = i;
+            return;
+        }
+        *start = i;
+    }
+}
+
+bool lnv_mobile_text_back_(const LnvMobileText_ *t, LnvMobileOneFn_ one, void *user, int32_t *out_from, int32_t *out_to)
+{
+    uint32_t start = t->sel_start, end = t->sel_end, a, b;
+    if (start == end && start == 0u) {
+        *out_from = *out_to = 0;
+        return false;
+    }
+    if (start == end) {
+        for (start -= 1u; start > 0u && mt_inside_(t->text[start]); --start) {}
+    }
+    mt_piece_(t, one, user, start, &a, &b);
+    start = a;
+    if (b < end) {
+        uint32_t last = end - 1u;
+        while (last > b && mt_inside_(t->text[last])) --last;
+        mt_piece_(t, one, user, last, &a, &b);
+    }
+    if (b > end) end = b;
+    *out_from = lnv_mobile_utf8_to_utf16_(t->text, t->len, start);
+    *out_to = lnv_mobile_utf8_to_utf16_(t->text, t->len, end);
+    return true;
+}
+
+void lnv_mobile_text_trace_(const LnvPlatform *p, const LnvMobileText_ *t, const char *what, int32_t from, int32_t to, uint32_t units)
+{
+    if (p == NULL) return;
+    if (t->secret || from < 0) lnv_context_log(p->ctx, LNV_LOG_TRACE, "ime", __FILE__, __LINE__, "%s", what);
+    else lnv_context_log(p->ctx, LNV_LOG_TRACE, "ime", __FILE__, __LINE__, "%s %d..%d, %u", what, (int)from, (int)to, (unsigned)units);
+}
+
 bool lnv_mobile_text_select_(LnvPlatform *p, uint32_t window_id, LnvMobileText_ *t, int64_t ns, int32_t from, int32_t to)
 {
     uint32_t sel_start = lnv_mobile_utf16_to_utf8_(t->text, t->len, from);

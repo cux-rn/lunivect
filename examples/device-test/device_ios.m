@@ -14,6 +14,7 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <objc/message.h>
 #include <objc/runtime.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -355,6 +356,76 @@ static UIView<UITextInput> *dt_typing(void)
     return g_typing;
 }
 
+static UILabel *g_words;
+
+bool dt_device_after(uint32_t ms, void (*fn)(void *user), void *user)
+{
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), user, fn);
+    return true;
+}
+
+void dt_device_words(const LnvPlatformWindow *window, const char *text)
+{
+    UIView *view = dt_view(window);
+    [g_words removeFromSuperview];
+    [g_words release];
+    g_words = nil;
+    if (text == NULL || view == nil) return;
+    g_words = [[UILabel alloc] initWithFrame:CGRectInset(view.bounds, 40.0, 160.0)];
+    g_words.numberOfLines = 0;
+    g_words.textAlignment = NSTextAlignmentCenter;
+    g_words.textColor = UIColor.labelColor;
+    g_words.backgroundColor = UIColor.systemBackgroundColor;
+    g_words.text = [NSString stringWithUTF8String:text];
+    [view addSubview:g_words];
+}
+
+/* The key on the keyboard. This is private, and the library has nothing of the kind: a program that calls deleteBackward itself never sees
+ * that the keyboard selects something first, and it was there that a flag was cut in two. */
+static LnvResult dt_press_delete(void)
+{
+    const Class keyboard = NSClassFromString(@"UIKeyboardImpl");
+    const SEL active = NSSelectorFromString(@"activeInstance"), press = NSSelectorFromString(@"handleDelete");
+    id k = [keyboard respondsToSelector:active] ? ((id(*)(id, SEL))objc_msgSend)(keyboard, active) : nil;
+    if (![k respondsToSelector:press]) return LNV_ERR_UNSUPPORTED;
+    ((void (*)(id, SEL))objc_msgSend)(k, press);
+    return LNV_OK;
+}
+
+static UITextField *g_plain;
+
+LnvResult dt_device_plain_begin(const LnvPlatformWindow *window)
+{
+    UIView *view = dt_view(window);
+    if (g_plain != nil || view == nil) return LNV_ERR_PRECONDITION;
+    g_plain = [[UITextField alloc] initWithFrame:CGRectMake(20.0, 120.0, 280.0, 44.0)];
+    g_plain.backgroundColor = UIColor.systemBackgroundColor;
+    g_plain.borderStyle = UITextBorderStyleRoundedRect;
+    g_plain.autocorrectionType = UITextAutocorrectionTypeNo;
+    g_plain.spellCheckingType = UITextSpellCheckingTypeNo;
+    g_plain.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    [view addSubview:g_plain];
+    if ([g_plain becomeFirstResponder]) return LNV_OK;
+    dt_device_plain_end();
+    return LNV_ERR_PLATFORM;
+}
+
+LnvResult dt_device_plain_set(const char *text)
+{
+    if (g_plain == nil) return LNV_ERR_PRECONDITION;
+    g_plain.text = [NSString stringWithUTF8String:text];
+    g_plain.selectedTextRange = [g_plain textRangeFromPosition:g_plain.endOfDocument toPosition:g_plain.endOfDocument];
+    return LNV_OK;
+}
+
+void dt_device_plain_end(void)
+{
+    (void)[g_plain resignFirstResponder];
+    [g_plain removeFromSuperview];
+    [g_plain release];
+    g_plain = nil;
+}
+
 LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
 {
     UIView<UITextInput> *v = dt_typing();
@@ -366,6 +437,7 @@ LnvResult dt_device_type(DtTypeWhat what, const char *text, LnvVec2 at)
     case DT_TYPE_MARK: [v setMarkedText:s selectedRange:NSMakeRange(s.length, 0u)]; break;
     case DT_TYPE_UNMARK: [v unmarkText]; break;
     case DT_TYPE_DELETE: [v deleteBackward]; break;
+    case DT_TYPE_PRESS_DELETE: return dt_press_delete();
     case DT_TYPE_REPLACE:
     case DT_TYPE_SELECT:
         range = [v textRangeFromPosition:[v positionFromPosition:v.beginningOfDocument offset:(NSInteger)at.x]
