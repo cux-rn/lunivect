@@ -1326,6 +1326,7 @@ struct LnvUi {
     LnvVec sem_drain_v2;         /* LnvSemanticEventV2 (reused materialized batch for v2 callback) */
     LnvVec sem_str_buf;          /* char (announcement strings for pending queue) */
     LnvVec sem_str_drain;        /* char (reused announcement buffer during callback) */
+    LnvArena sem_query_arena;    /* temporary strings returned by semantic queries, reset on lnv_ui_update (KI-316) */
     uint32_t *sem_dedup_buckets; /* open-addressing hash index into sem_events (0 = empty, else idx + 1) */
     uint32_t sem_dedup_cap;
     bool sem_overflowed;         /* collapsed to root STRUCTURE_CHANGED when hitting 4096 */
@@ -2427,5 +2428,7 @@ uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node);
 void lnv_wpg_format_value_for_test_(const LnvValue *v, char *buf, size_t cap);
+
+const char *lnv_ui_sem_query_str_(const LnvUi *ui, const char *s, size_t len);
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

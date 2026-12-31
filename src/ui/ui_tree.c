@@ -704,6 +704,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     lnv_vec_init(&ui->split_scratch, alloc, 1u, 8u);
     lnv_uiscroll_init_(ui);
     lnv_uisb_init_(ui);
+    lnv_arena_init(&ui->sem_query_arena, alloc, 1024u, 0u);
 
     r = lnv_uival_pool_init_(&ui->strings, alloc);
     if (r == LNV_OK) {
@@ -732,6 +733,7 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     }
     if (r != LNV_OK) {
         lnv_uisem_destroy_(ui);
+        lnv_arena_destroy(&ui->sem_query_arena);
         lnv_uipop_destroy_(ui);
         lnv_uibind_destroy_(ui);
         lnv_uiev_destroy_(ui);
@@ -849,6 +851,7 @@ void lnv_ui_destroy(LnvUi *ui)
 
     if (ui->zoom != NULL) ui->zoom->hooks->destroy(ui); /* its nodes are gone */
     lnv_uisem_destroy_(ui);
+    lnv_arena_destroy(&ui->sem_query_arena);
     lnv_uipop_destroy_(ui);
     lnv_uibind_destroy_(ui);
     lnv_uiev_destroy_(ui);
@@ -888,6 +891,12 @@ void lnv_ui_destroy(LnvUi *ui)
     lnv_mutex_destroy(&ui->post_mutex);
     lnv_free(alloc, ui, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
     lnv_context_object_destroyed(ctx);
+}
+
+const char *lnv_ui_sem_query_str_(const LnvUi *ui, const char *s, size_t len)
+{
+    if (ui == NULL || s == NULL) return NULL;
+    return lnv_arena_strndup(&ui->self_mut->sem_query_arena, s, len);
 }
 
 LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts)
@@ -1095,6 +1104,7 @@ LnvResult lnv_ui_update(LnvUi *ui)
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_update: called re-entrantly");
     }
     ui->in_update = true;
+    lnv_arena_reset(&ui->sem_query_arena);
     ui->less_motion = lnv_ui_less_motion_(ui);
 
     /* 1. Drain and run tasks posted via lnv_ui_post (reuse post_drain for zero steady-state allocs). */

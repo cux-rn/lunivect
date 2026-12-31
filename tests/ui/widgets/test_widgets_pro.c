@@ -22863,6 +22863,54 @@ static void test_pro_text_area_widest_shrinks_and_100k_perf(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* KI-316: PropertyGrid semantic value_text strings from different rows must stay valid until the next UI update. */
+static void test_pro_property_grid_sem_value_text_persists_across_rows(void)
+{
+    ProFx_ f;
+    LnvNode pg = {0};
+    ScanPropSource_ ps;
+    LnvSemanticId kids[16];
+    uint32_t cnt;
+    LnvSemanticInfo si1, si2, si3;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    memset(&ps, 0, sizeof(ps));
+    ps.base.vtbl = &g_scan_pg_vtbl_;
+    ps.count = 3u;
+    ps.flag = false;
+    ps.num = 42;
+    (void)snprintf(ps.text, sizeof(ps.text), "alpha");
+
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pg));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(320.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &ps.base));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, pg));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+
+    cnt = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(pg), kids, 16u);
+    LNV_REQUIRE(cnt == 5u);
+
+    /* kids[0]=General, kids[1]=enabled("false"), kids[2]=count("42"), kids[3]=Advanced, kids[4]=title("alpha") */
+    si1 = lnv_semantic_info_init();
+    si2 = lnv_semantic_info_init();
+    si3 = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[1], &si1));
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[2], &si2));
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[4], &si3));
+
+    LNV_REQUIRE(si1.base.value_text != NULL);
+    LNV_REQUIRE(si2.base.value_text != NULL);
+    LNV_REQUIRE(si3.base.value_text != NULL);
+    LNV_CHECK(strcmp(si1.base.value_text, "false") == 0);
+    LNV_CHECK(strcmp(si2.base.value_text, "42") == 0);
+    LNV_CHECK(strcmp(si3.base.value_text, "alpha") == 0);
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -23047,5 +23095,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.scroll_into_view_inside_lists", test_pro_scroll_into_view_inside_lists},
     {"ui.pro.text_area_clamps_scroll_on_arrange", test_pro_text_area_clamps_scroll_on_arrange},
     {"ui.pro.text_area_widest_shrinks_and_100k_perf", test_pro_text_area_widest_shrinks_and_100k_perf},
+    {"ui.pro.property_grid_sem_value_text_persists_across_rows", test_pro_property_grid_sem_value_text_persists_across_rows},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);
