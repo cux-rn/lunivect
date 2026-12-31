@@ -182,9 +182,12 @@ bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past
         const bool same_control = t->open && t->mirrored && cfg->mirror_utf8 != NULL && cfg->revision == t->revision + 1u;
         if (!same_control) {
             lnv_mobile_past_forget_(past);
-        } else if (!past->late) {                  /* else it is still busy with that one, and has never seen `t` */
+        } else if (!past->late) {
             past->text = *t;
             past->seq = seq;
+        } else {                                   /* it is still busy with that one; it comes to `t` next, or to what follows */
+            past->given = *t;
+            past->given_seq = seq;
         }
         past->late = false;
     }
@@ -197,7 +200,14 @@ LnvMobileText_ *lnv_mobile_text_about_(LnvMobileText_ *t, uint64_t seq, LnvMobil
         if (past->seq != 0u) lnv_mobile_past_forget_(past);
         return t;
     }
-    if (about == 0u || about != past->seq) return NULL;
+    if (about == 0u) return NULL;
+    if (about == past->given_seq) {                /* it has taken that one: nothing comes about the one before any more */
+        past->text = past->given;
+        past->seq = about;
+        memset(&past->given, 0, sizeof(past->given));
+        past->given_seq = 0u;
+    }
+    if (about != past->seq) return NULL;
     past->late = true;
     return &past->text;
 }

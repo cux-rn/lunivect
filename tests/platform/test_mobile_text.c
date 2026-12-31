@@ -572,6 +572,45 @@ static void test_late(void)
     mt_close(&l.m);
 }
 
+/* The keyboard takes the second text while the third is already there. */
+static void test_late_twice(void)
+{
+    static Late l;
+    LnvMobilePast_ none;
+    memset(&none, 0, sizeof(none));
+    LNV_REQUIRE(mt_open(&l.m));
+    l.past = none;
+    l.seq = 0u;
+    LNV_CHECK(late_say(&l, 5u, "part A"));                        /* 1 */
+    LNV_CHECK(late_say(&l, 6u, "part B"));                        /* 2 */
+    MT_TEXT(late_write(&l, 1u, "part A1"), "5:6-6 1");
+    LNV_CHECK(late_say(&l, 7u, "part C"));                        /* 3 */
+    MT_TEXT(late_write(&l, 2u, "part B2"), "6:6-6 2");
+    MT_TEXT(late_write(&l, 1u, "part A12"), "");                  /* it has gone on from there */
+    MT_TEXT(late_write(&l, 2u, "part B23"), "6:7-7 3");
+    LNV_CHECK(late_say(&l, 8u, "part D"));                        /* 4 */
+    MT_TEXT(late_write(&l, 2u, "part B234"), "6:8-8 4");          /* and once more */
+    MT_TEXT(late_write(&l, 3u, "part C5"), "7:6-6 5");
+    MT_TEXT(late_write(&l, 4u, "part D6"), "8:6-6 6");
+    LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
+    MT_TEXT(late_write(&l, 3u, "part C57"), "");
+
+    /* Of more than that, the first and the last. */
+    LNV_CHECK(late_say(&l, 9u, "part E"));                        /* 5 */
+    MT_TEXT(late_write(&l, 4u, "part D67"), "8:7-7 7");
+    LNV_CHECK(late_say(&l, 10u, "part F"));                       /* 6 */
+    MT_TEXT(late_write(&l, 4u, "part D678"), "8:8-8 8");
+    LNV_CHECK(late_say(&l, 11u, "part G"));                       /* 7 */
+    MT_TEXT(late_write(&l, 5u, "part E9"), "");
+    MT_TEXT(late_write(&l, 6u, "part F9"), "10:6-6 9");
+
+    /* Another control: neither of them. */
+    lnv_mobile_text_close_(&l.m.t);
+    lnv_mobile_past_forget_(&l.past);
+    LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
+    mt_close(&l.m);
+}
+
 LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.positions", test_positions},
     {"mobile.text.edits", test_edits},
@@ -584,5 +623,6 @@ LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.session", test_session},
     {"mobile.text.full", test_full},
     {"mobile.text.late", test_late},
+    {"mobile.text.late_twice", test_late_twice},
 };
 LNV_TEST_SUITE_COUNT(mobile_text);

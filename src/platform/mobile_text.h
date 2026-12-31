@@ -56,7 +56,8 @@ void lnv_mobile_text_hide_(LnvMobileText_ *t);
  * that: it gets it with the revision of that part (KI-2273). */
 typedef struct LnvMobilePast_ {
     LnvMobileText_ text;
-    uint64_t seq;                      /* 0: there is none that counts */
+    LnvMobileText_ given;              /* while it was late: the last one that it was given since, and may have taken by now */
+    uint64_t seq, given_seq;           /* 0: there is none that counts */
     bool late;                         /* the keyboard has written about it since `t` was there: it had not heard of `t` */
 } LnvMobilePast_;
 
