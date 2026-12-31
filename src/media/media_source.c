@@ -248,7 +248,7 @@ int64_t lnv_mp4_stream_read_(LnvMediaReader_ *r, uint64_t pos, void *out_buf, si
     if (got <= 0) return got;
     for (i = 0u; i < r->mp4_trak_count; ++i) {
         const bool wanted = r->mp4_trak_at[i] == trak_at;
-        const int64_t hide = wanted ? r->mp4_edts_at[i] : (r->mp4_fragmented ? 0 : r->mp4_trak_at[i]);
+        const int64_t hide = wanted ? r->mp4_edts_at[i] : r->mp4_trak_at[i];
         if (hide > 0) lnv_mp4_stream_patch_(buf, got, (int64_t)pos, hide, k_free, 4u);
     }
     if (r->mp4_length_at > 0) {
