@@ -1333,11 +1333,13 @@ static void er_draw_spikes(LnvCanvas *c, int which)
     er_rect(c, 40.0f, er_blue);
 }
 
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
 static void er_draw_simple_rect(LnvCanvas *c, void *user)
 {
     (void)user;
     er_rect(c, 40.0f, er_blue);
 }
+#endif
 
 static void run_errors_dense_path(LnvGpuBackend backend)
 {
