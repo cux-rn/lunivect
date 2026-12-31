@@ -536,32 +536,26 @@ static NTSTATUS NTAPI faulty_NtCreateFile_(HANDLE *out, ACCESS_MASK access, OBJE
 {
     const FaultyNtCreate_ real = (FaultyNtCreate_)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateFile");
     const size_t units = what->ObjectName->Length / sizeof(wchar_t);
-    const bool is_stream = units > 0u && what->ObjectName->Buffer[0] == L':';
+    wchar_t *const name = guard_room_(), *const place = guard_room_();
+    size_t n;
     NTSTATUS r;
-    if (what->RootDirectory == NULL || (options & FILE_DELETE_ON_CLOSE) != 0u) guard_stop_("NtCreateFile", "flags that nobody has thought about");
+    /* One name in a folder that is open, and nothing is made. */
+    if (what->RootDirectory == NULL || how != FILE_OPEN || (options & FILE_DELETE_ON_CLOSE) != 0u) guard_stop_("NtCreateFile", "flags that nobody has thought about");
     if (wmemchr(what->ObjectName->Buffer, L'\\', units) != NULL) guard_stop_("NtCreateFile", "no clear name");
-    if (is_stream) {
-        if (how != FILE_OPEN && how != FILE_OVERWRITE_IF) guard_stop_("NtCreateFile", "flags that nobody has thought about");
-        if (how != FILE_OPEN) guard_handle_(what->RootDirectory, "NtCreateFile, stream");
-    } else {
-        wchar_t *const name = guard_room_(), *const place = guard_room_();
-        size_t n;
-        if (how != FILE_OPEN) guard_stop_("NtCreateFile", "flags that nobody has thought about");
-        if (!guard_is_gone_(what->RootDirectory)) {
-            n = guard_place_(what->RootDirectory, place);
-            if (n == 0u || units >= GUARD_CHARS_) guard_stop_("NtCreateFile", "nobody knows where that is");
-            memcpy(name, what->ObjectName->Buffer, units * sizeof(wchar_t));
-            name[units] = 0;
-            if (units == 0u) guard_check_(place, n, false, "NtCreateFile");         /* what is open, once more */
-            else guard_name_(place, n, name, false, "NtCreateFile");
-        }
-        free(place);
-        free(name);
+    if (!guard_is_gone_(what->RootDirectory)) {
+        n = guard_place_(what->RootDirectory, place);
+        if (n == 0u || units >= GUARD_CHARS_) guard_stop_("NtCreateFile", "nobody knows where that is");
+        memcpy(name, what->ObjectName->Buffer, units * sizeof(wchar_t));
+        name[units] = 0;
+        if (units == 0u) guard_check_(place, n, false, "NtCreateFile");         /* what is open, once more */
+        else guard_name_(place, n, name, false, "NtCreateFile");
     }
+    free(place);
+    free(name);
     if (faulty_fails_("NtCreateFile")) return (NTSTATUS)(FAULTY_STATUS_ | GetLastError());
     r = real(out, access, what, status, size, attributes, share, how, options, more, more_size);
     if (r >= 0) {
-        if (!is_stream && (units != 0u || !guard_is_gone_(*out))) guard_handle_(*out, "NtCreateFile, opened");
+        if (units != 0u || !guard_is_gone_(*out)) guard_handle_(*out, "NtCreateFile, opened");
         ++files_faults.open;
     }
     return r;
@@ -597,15 +591,14 @@ static BOOL faulty_RemoveDirectoryW_(const wchar_t *path)
 static BOOL faulty_SetFileInformationByHandle_(HANDLE h, FILE_INFO_BY_HANDLE_CLASS what, void *info, DWORD size)
 {
     const bool renames = what == FileRenameInfoEx || what == FileRenameInfo;
-    const bool deletes = what == FileDispositionInfoEx || what == FileDispositionInfo;
     if (renames && files_faults.unflushed) files_faults.renamed_unflushed = true;
-    if (!deletes || !guard_is_gone_(h)) guard_handle_(h, "SetFileInformationByHandle");
+    if ((what != FileDispositionInfoEx && what != FileDispositionInfo) || !guard_is_gone_(h)) guard_handle_(h, "SetFileInformationByHandle");
     if (renames) {
         const FILE_RENAME_INFO *const to = (const FILE_RENAME_INFO *)info;
         if (to->RootDirectory != NULL || to->FileName[to->FileNameLength / sizeof(wchar_t)] != 0) guard_stop_("SetFileInformationByHandle", "no clear path");
         guard_path_(to->FileName, false, true, false, "SetFileInformationByHandle, to");
     }
-    if (faulty_fails_(renames ? "rename" : deletes ? "delete" : "basic")) return FALSE;
+    if (faulty_fails_(renames ? "rename" : "delete")) return FALSE;
     if (files_faults.old_ways && (what == FileRenameInfoEx || what == FileDispositionInfoEx)) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
@@ -616,11 +609,6 @@ static BOOL faulty_SetFileInformationByHandle_(HANDLE h, FILE_INFO_BY_HANDLE_CLA
 static DWORD faulty_GetFileAttributesW_(const wchar_t *path)
 {
     return faulty_fails_("GetFileAttributesW") ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(faulty_place_(path));
-}
-
-static BOOL faulty_ReadFile_(HANDLE h, void *data, DWORD size, DWORD *done, OVERLAPPED *later)
-{
-    return !faulty_fails_("ReadFile") && ReadFile(h, data, size, done, later);
 }
 
 static BOOL faulty_WriteFile_(HANDLE h, const void *data, DWORD size, DWORD *done, OVERLAPPED *later)
@@ -686,7 +674,6 @@ static void faulty_Sleep_(DWORD ms)
 #define MoveFileExW faulty_MoveFileExW_
 #define SetFileInformationByHandle faulty_SetFileInformationByHandle_
 #define GetFileAttributesW faulty_GetFileAttributesW_
-#define ReadFile faulty_ReadFile_
 #define WriteFile faulty_WriteFile_
 #define FlushFileBuffers faulty_FlushFileBuffers_
 #define GetFinalPathNameByHandleW faulty_GetFinalPathNameByHandleW_

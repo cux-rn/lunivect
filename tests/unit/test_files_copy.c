@@ -1021,7 +1021,7 @@ static int fc_attempts;
 static void fc_take_source(int call, const char *name)
 {
     LNV_UNUSED(call);
-    if (strcmp(name, "ReadFile") != 0 || fc_attempts > 0) return;
+    if (strcmp(name, "CopyFileExW") != 0) return;
     ++fc_attempts;
     LNV_CHECK(!files_rename(files_in(fc_folder, "a"), files_in(fc_folder, "taken")) && !files_rename(files_in(fc_folder, "other"), files_in(fc_folder, "a")));
 }
@@ -1388,6 +1388,20 @@ static void test_symlink_retargeted(void)
     LNV_CHECK_OK(fc_copy("link", "dst", LNV_FS_FOLLOW_LINKS | LNV_FS_REPLACE, NULL));
     files_faults.before = NULL;
     LNV_CHECK(fc_retargeted && files_has(files_in(&f, "dst"), "alpha-12345") && files_faults.open == 0);
+
+    /* 4. Unverifiable final path returns LNV_ERR_BUSY rather than falling back to the path. */
+    files_faults_reset(0, 0u);
+    files_faults.final_path_bad = L"\\\\?\\Z:\\nonexistent_ki1207\\bad";
+    files_faults.final_path_bad_times = 8;
+    LNV_CHECK_EQ_INT(fc_copy("a", "out_busy", 0u, NULL), LNV_ERR_BUSY);
+    LNV_CHECK(!files_exists(files_in(&f, "out_busy")) && files_faults.open == 0);
+
+    /* 5. Volumes that do not support final paths (LNV_ERR_IO) fall back to the original path. */
+    files_faults_reset(0, 0u);
+    files_faults.no_final_paths = true;
+    LNV_CHECK_OK(fc_copy("a", "out_fallback", 0u, NULL));
+    LNV_CHECK(files_has(files_in(&f, "out_fallback"), "alpha-12345") &&
+              files_has(files_in(&f, "out_fallback:Zone.Identifier"), "from-a") && files_faults.open == 0);
 
     files_faults_reset(0, 0u);
     LNV_CHECK(files_folder_leave(&f));

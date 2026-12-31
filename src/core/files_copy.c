@@ -10,19 +10,10 @@
 
 #include <string.h>
 
-#if defined(LNV_PLATFORM_WINDOWS)
-#  include <winternl.h>
-typedef NTSTATUS (NTAPI *FilesCopyNtCreateFn_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *, LARGE_INTEGER *, ULONG, ULONG,
-                                               ULONG, ULONG, void *, ULONG);
-typedef ULONG (NTAPI *FilesCopyNtErrorFn_)(NTSTATUS);
-#  define FILES_WIN_BLOCK_ 65536u
-#  define FILES_WIN_STREAM_BUF_ 4096u
-#  define FILES_WIN_STREAM_MAX_ (16u << 20)
-#  define FILES_WIN_COPY_ATTRS_ (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE)
-#elif defined(LNV_PLATFORM_APPLE)
+#if defined(LNV_PLATFORM_APPLE)
 #  include <copyfile.h>
 #  include <sys/clonefile.h>
-#else
+#elif !defined(LNV_PLATFORM_WINDOWS)
 #  include <sys/ioctl.h>
 #  include <sys/syscall.h>
 #  include <sys/xattr.h>
@@ -38,9 +29,8 @@ typedef struct FilesCopy_ {
     uint64_t told, total;
 #if defined(LNV_PLATFORM_WINDOWS)
     HANDLE source;
-    BY_HANDLE_FILE_INFORMATION src_info;
-    FilesCopyNtCreateFn_ nt_create;
-    FilesCopyNtErrorFn_ nt_error;
+    DWORD error;                        /* why the function that is called between the pieces has stopped the copy */
+    bool begun;                         /* the new file is there */
 #else
     int source;
     struct stat info;
@@ -59,23 +49,22 @@ static bool files_copy_tell_(FilesCopy_ *c, uint64_t done)
 #if defined(LNV_PLATFORM_WINDOWS)
 
 /* Inspects an already-opened handle so the source is never re-resolved by path (KI-1207). */
-static LnvResult files_copy_inspect_(HANDLE h, BY_HANDLE_FILE_INFORMATION *out_raw, LnvFileInfo *info, bool *out_reparse)
+static LnvResult files_copy_inspect_(HANDLE h, LnvFileInfo *info)
 {
+    BY_HANDLE_FILE_INFORMATION raw;
     FILE_ATTRIBUTE_TAG_INFO tag;
     FILE_ID_INFO id;
     memset(info, 0, sizeof(*info));
     info->size = (uint32_t)sizeof(*info);
-    *out_reparse = false;
     if (GetFileType(h) != FILE_TYPE_DISK) return LNV_ERR_PRECONDITION;
-    if (!GetFileInformationByHandle(h, out_raw)) return lnv_os_result_(GetLastError());
-    if ((out_raw->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) return LNV_ERR_PRECONDITION;
-    if ((out_raw->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+    if (!GetFileInformationByHandle(h, &raw)) return lnv_os_result_(GetLastError());
+    if ((raw.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) return LNV_ERR_PRECONDITION;
+    if ((raw.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
         tag.ReparseTag = 0u;
         if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, (DWORD)sizeof(tag))) {
             return lnv_os_result_(GetLastError());
         }
         if (IsReparseTagNameSurrogate(tag.ReparseTag)) return LNV_ERR_PRECONDITION;
-        *out_reparse = true;
     }
     info->type = LNV_FILE_TYPE_FILE;
     if (GetFileInformationByHandleEx(h, FileIdInfo, &id, (DWORD)sizeof(id))) {
@@ -91,14 +80,13 @@ static LnvResult files_copy_inspect_(HANDLE h, BY_HANDLE_FILE_INFORMATION *out_r
     return LNV_OK;
 }
 
-/* Opens the file, and keeps it: as long as it is open nobody can rename or delete it, and all reads come from this handle. */
+/* Opens the file, and keeps it: as long as it is open nobody can rename or delete it, so nothing else takes its place. */
 static LnvResult files_copy_open_(FilesCopy_ *c, const char *from, bool follow, LnvFileInfo *info)
 {
     DWORD error;
     LnvResult r;
-    bool reparse = false;
     c->source = CreateFileW(c->from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_SEQUENTIAL_SCAN | (follow ? 0u : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
+                            FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0u : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
     if (c->source == INVALID_HANDLE_VALUE) {
         error = GetLastError();
         if (error == ERROR_DIRECTORY) return LNV_ERR_PRECONDITION;
@@ -108,226 +96,80 @@ static LnvResult files_copy_open_(FilesCopy_ *c, const char *from, bool follow, 
         }
         return lnv_os_result_(error);
     }
-    r = files_copy_inspect_(c->source, &c->src_info, info, &reparse);
+    r = files_copy_inspect_(c->source, info);
     if (r != LNV_OK) {
         (void)CloseHandle(c->source);
         c->source = INVALID_HANDLE_VALUE;
         return r;
-    }
-    /* Non-surrogate reparse point (e.g. cloud placeholder) with !follow: reopen without OPEN_REPARSE_POINT if still same file. */
-    if (reparse && !follow && (info->attributes & LNV_FILE_ATTR_HAS_ID) != 0u) {
-        HANDLE again = CreateFileW(c->from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-        if (again != INVALID_HANDLE_VALUE) {
-            BY_HANDLE_FILE_INFORMATION raw2;
-            LnvFileInfo info2;
-            bool rep2 = false;
-            const bool same = files_copy_inspect_(again, &raw2, &info2, &rep2) == LNV_OK &&
-                              (info2.attributes & LNV_FILE_ATTR_HAS_ID) != 0u &&
-                              memcmp(&info2.id, &info->id, sizeof(info->id)) == 0;
-            (void)CloseHandle(same ? c->source : again);
-            if (same) {
-                c->source = again;
-                c->src_info = raw2;
-            }
-        }
     }
     return LNV_OK;
 }
 
 static void files_copy_close_(FilesCopy_ *c) { (void)CloseHandle(c->source); }
 
-static bool files_copy_is_default_stream_(const FILE_STREAM_INFO *e)
+static DWORD CALLBACK files_copy_step_(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER stream, LARGE_INTEGER stream_done, DWORD number,
+                                       DWORD reason, HANDLE from, HANDLE to, void *user)
 {
-    static const wchar_t def[] = L"::$DATA";
-    return e->StreamNameLength == 7u * sizeof(wchar_t) && memcmp(e->StreamName, def, 7u * sizeof(wchar_t)) == 0;
+    FilesCopy_ *const c = (FilesCopy_ *)user;
+    LNV_UNUSED(number);
+    LNV_UNUSED(reason);
+    LNV_UNUSED(from);
+    c->begun = true;
+    c->total = (uint64_t)total.QuadPart;        /* with the other streams of the file */
+    if (done.QuadPart < total.QuadPart && (uint64_t)done.QuadPart > c->told && !files_copy_tell_(c, (uint64_t)done.QuadPart)) c->error = ERROR_REQUEST_ABORTED;
+    /* `to` is the stream that is copied just now, and only that one is flushed: so at the end of each. */
+    if (c->error == 0u && c->save.flush && stream_done.QuadPart == stream.QuadPart && !FlushFileBuffers(to)) c->error = GetLastError();
+    return c->error == 0u ? PROGRESS_CONTINUE : PROGRESS_CANCEL;
 }
 
-static bool files_copy_is_alt_data_stream_(const FILE_STREAM_INFO *e)
+/* The new file, to rename or delete it. A virus scanner may look at it first. Without this it would stay, so try whatever the error is. */
+static uint32_t files_copy_take_(FilesCopy_ *c)
 {
-    static const wchar_t suf[] = L":$DATA";
-    const size_t chars = e->StreamNameLength / sizeof(wchar_t);
-    return chars > 7u && e->StreamName[0] == L':' && memcmp(e->StreamName + chars - 6u, suf, 6u * sizeof(wchar_t)) == 0;
-}
-
-/* Copies `limit` bytes from `src` to `dst`, reporting progress and flushing `dst` when replacing. GetLastError() or 0. */
-static DWORD files_copy_stream_(FilesCopy_ *c, HANDLE src, HANDLE dst, uint64_t limit, uint64_t *copied_total)
-{
-    unsigned char block[FILES_WIN_BLOCK_];
-    uint64_t done = 0u;
-    while (done < limit) {
-        const uint64_t rem = limit - done;
-        const DWORD want = rem > sizeof(block) ? (DWORD)sizeof(block) : (DWORD)rem;
-        DWORD got = 0u, off = 0u;
-        if (!ReadFile(src, block, want, &got, NULL)) return GetLastError();
-        if (got == 0u) return ERROR_SHARING_VIOLATION; /* source got shorter while copying */
-        while (off < got) {
-            DWORD put = 0u;
-            if (!WriteFile(dst, block + off, got - off, &put, NULL)) return GetLastError();
-            if (put == 0u) return ERROR_DISK_FULL;
-            off += put;
-        }
-        done += got;
-        *copied_total += got;
-        if (*copied_total < c->total && *copied_total - c->told >= FILES_PIECE_ && !files_copy_tell_(c, *copied_total)) {
-            return ERROR_REQUEST_ABORTED;
-        }
-    }
-    if (c->save.flush && !FlushFileBuffers(dst)) return GetLastError();
-    return 0u;
-}
-
-/* Opens an alternate data stream relative to an already-open file handle so no path is re-resolved. */
-static DWORD files_copy_open_ads_(FilesCopy_ *c, HANDLE base, const wchar_t *name, DWORD name_bytes, bool create, HANDLE *out)
-{
-    UNICODE_STRING us;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    NTSTATUS st;
-    if (c->nt_create == NULL) {
-        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
-        c->nt_create = (FilesCopyNtCreateFn_)(void *)GetProcAddress(nt, "NtCreateFile");
-        c->nt_error = (FilesCopyNtErrorFn_)(void *)GetProcAddress(nt, "RtlNtStatusToDosError");
-    }
-    if (c->nt_create == NULL || c->nt_error == NULL || name_bytes == 0u || name_bytes > UINT16_MAX) return ERROR_INVALID_PARAMETER;
-    us.Buffer = (PWSTR)(void *)name;
-    us.Length = (USHORT)name_bytes;
-    us.MaximumLength = (USHORT)name_bytes;
-    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, base, NULL);
-    memset(&iosb, 0, sizeof(iosb));
-    *out = INVALID_HANDLE_VALUE;
-    st = c->nt_create(out, (create ? FILE_WRITE_DATA : FILE_READ_DATA) | SYNCHRONIZE, &oa, &iosb, NULL,
-                      create ? FILE_ATTRIBUTE_NORMAL : 0u,
-                      create ? (FILE_SHARE_READ | FILE_SHARE_DELETE) : (FILE_SHARE_READ | FILE_SHARE_WRITE),
-                      create ? FILE_OVERWRITE_IF : FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0u);
-    return st >= 0 ? 0u : c->nt_error(st);
-}
-
-/* Enumerates streams of `c->source` by handle. `*out_buf` is `stack` or an allocation of `*out_cap` bytes; NULL if unsupported. */
-static DWORD files_copy_list_streams_(HANDLE src, void *stack, size_t stack_cap, void **out_buf, size_t *out_cap)
-{
-    void *buf = stack;
-    size_t cap = stack_cap;
-    for (;;) {
-        DWORD err;
-        if (GetFileInformationByHandleEx(src, FileStreamInfo, buf, (DWORD)cap)) {
-            *out_buf = buf;
-            *out_cap = cap;
+    uint32_t error = 0u, i;
+    for (i = 0u; i < FILES_COPY_TRIES_; ++i) {
+        HANDLE h = CreateFileW(c->save.temp, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | (c->save.flush ? FILE_FLAG_WRITE_THROUGH : 0u), NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            c->save.file = h;
             return 0u;
         }
-        err = GetLastError();
-        if (err == ERROR_MORE_DATA && cap < FILES_WIN_STREAM_MAX_) {
-            const size_t next = cap * 2u;
-            void *grown = lnv_alloc(lnv_default_allocator(), next, 8u);
-            if (buf != stack) lnv_free(lnv_default_allocator(), buf, cap, 8u);
-            if (grown == NULL) return ERROR_NOT_ENOUGH_MEMORY;
-            buf = grown;
-            cap = next;
-            continue;
-        }
-        if (buf != stack) lnv_free(lnv_default_allocator(), buf, cap, 8u);
-        *out_buf = NULL;
-        *out_cap = 0u;
-        if (err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED || err == ERROR_INVALID_PARAMETER || err == ERROR_HANDLE_EOF) {
-            return 0u;
-        }
-        return err;
+        error = GetLastError();
+        Sleep(5u);
     }
+    return error;
 }
 
-/* Everything but the name. Nothing is left after a failure. Copies strictly from `c->source` (KI-1207). */
+/* Everything but the name. Nothing is left after a failure. Copies via the verified final path of `c->source` (KI-1207). */
 static LnvResult files_copy_data_(FilesCopy_ *c)
 {
-    uint64_t stack_streams[FILES_WIN_STREAM_BUF_ / 8u];
-    void *streams_buf = NULL;
-    size_t streams_cap = 0u;
-    uint64_t main_size = ((uint64_t)c->src_info.nFileSizeHigh << 32) | c->src_info.nFileSizeLow;
-    uint64_t copied_total = 0u;
-    LARGE_INTEGER now;
-    HANDLE dst = INVALID_HANDLE_VALUE;
-    DWORD error = 0u;
-    uint32_t i;
-
-    c->nt_create = NULL;
-    c->nt_error = NULL;
-    c->save.file = INVALID_HANDLE_VALUE;
-    error = files_copy_list_streams_(c->source, stack_streams, sizeof(stack_streams), &streams_buf, &streams_cap);
-    if (error != 0u) return lnv_os_result_(error);
-
-    c->total = main_size;
-    if (streams_buf != NULL) {
-        const unsigned char *p = (const unsigned char *)streams_buf;
-        uint64_t total = 0u;
-        bool saw_default = false;
-        for (;;) {
-            const FILE_STREAM_INFO *e = (const FILE_STREAM_INFO *)(const void *)p;
-            if (files_copy_is_default_stream_(e)) {
-                main_size = (uint64_t)e->StreamSize.QuadPart;
-                total += main_size;
-                saw_default = true;
-            } else if (files_copy_is_alt_data_stream_(e)) {
-                total += (uint64_t)e->StreamSize.QuadPart;
-            }
-            if (e->NextEntryOffset == 0u) break;
-            p += e->NextEntryOffset;
-        }
-        c->total = saw_default ? total : (total + main_size);
-    }
-
-    error = ERROR_FILE_EXISTS;
+    wchar_t final_from[LNV_OS_PATH_CHARS_];
+    const wchar_t *src = c->from;
+    uint32_t final_len = 0u, final_err = 0u;
+    LARGE_INTEGER now, copied;
+    uint32_t error = ERROR_FILE_EXISTS, i;
+    /* `c->source` is open without DELETE share, so neither it nor its real parent folders can be renamed; the final path has no links. */
+    const LnvResult fr = lnv_os_final_path_(c->source, final_from, LNV_OS_PATH_CHARS_,
+                                            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, &final_len, &final_err);
+    if (fr == LNV_OK && final_len > 0u) src = final_from;
+    else if (fr == LNV_ERR_BUSY || fr == LNV_ERR_LIMIT_EXCEEDED) return fr;
+    /* LNV_ERR_IO: volume cannot report a final path; fall back to `c->from`. */
+    c->error = 0u;
+    c->begun = false;
     for (i = 0u; i < FILES_COPY_TRIES_ && (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS); ++i) {
         lnv_os_temp_name_(c->save.temp, c->to);
-        dst = CreateFileW(c->save.temp, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_NEW,
-                          FILE_ATTRIBUTE_NORMAL | (c->save.flush ? FILE_FLAG_WRITE_THROUGH : 0u), NULL);
-        error = dst != INVALID_HANDLE_VALUE ? 0u : GetLastError();
+        error = CopyFileExW(src, c->save.temp, files_copy_step_, c, NULL, COPY_FILE_FAIL_IF_EXISTS) ? 0u : GetLastError();
     }
-    if (error != 0u) {
-        if (streams_buf != NULL && streams_buf != (void *)stack_streams) lnv_free(lnv_default_allocator(), streams_buf, streams_cap, 8u);
-        return lnv_os_result_(error);
-    }
-    c->save.file = dst;
-
-    error = files_copy_stream_(c, c->source, dst, main_size, &copied_total);
+    if (c->error != 0u) error = c->error;
     if (error == 0u) {
-        /* A file that got shorter meanwhile: behind its new end the copy would be stale. */
-        if (!GetFileSizeEx(c->source, &now)) error = GetLastError();
-        else if (now.QuadPart < (LONGLONG)main_size) error = ERROR_SHARING_VIOLATION;
+        error = files_copy_take_(c);
+        if (error != 0u) return lnv_os_result_(error);
+        /* A file that got shorter meanwhile: behind its new end the copy has zeros. */
+        if (GetFileSizeEx(c->source, &now) && GetFileSizeEx(c->save.file, &copied) && now.QuadPart < copied.QuadPart) error = ERROR_SHARING_VIOLATION;
+        if (error == 0u) return LNV_OK;
+        (void)lnv_file_save_end_(&c->save, NULL, false);
+    } else if (c->begun && files_copy_take_(c) == 0u) {
+        (void)lnv_file_save_end_(&c->save, NULL, false);        /* the system has deleted it already, as a rule */
     }
-
-    if (error == 0u && streams_buf != NULL) {
-        const unsigned char *p = (const unsigned char *)streams_buf;
-        for (;;) {
-            const FILE_STREAM_INFO *e = (const FILE_STREAM_INFO *)(const void *)p;
-            if (files_copy_is_alt_data_stream_(e)) {
-                HANDLE s_in = INVALID_HANDLE_VALUE, s_out = INVALID_HANDLE_VALUE;
-                error = files_copy_open_ads_(c, c->source, e->StreamName, e->StreamNameLength, false, &s_in);
-                if (error == 0u) error = files_copy_open_ads_(c, dst, e->StreamName, e->StreamNameLength, true, &s_out);
-                if (error == 0u) error = files_copy_stream_(c, s_in, s_out, (uint64_t)e->StreamSize.QuadPart, &copied_total);
-                if (s_out != INVALID_HANDLE_VALUE) (void)CloseHandle(s_out);
-                if (s_in != INVALID_HANDLE_VALUE) (void)CloseHandle(s_in);
-                if (error != 0u) break;
-            }
-            if (e->NextEntryOffset == 0u) break;
-            p += e->NextEntryOffset;
-        }
-    }
-
-    if (streams_buf != NULL && streams_buf != (void *)stack_streams) {
-        lnv_free(lnv_default_allocator(), streams_buf, streams_cap, 8u);
-    }
-
-    if (error == 0u) {
-        FILE_BASIC_INFO basic;
-        const DWORD attrs = c->src_info.dwFileAttributes & FILES_WIN_COPY_ATTRS_;
-        memset(&basic, 0, sizeof(basic));
-        basic.LastWriteTime.LowPart = c->src_info.ftLastWriteTime.dwLowDateTime;
-        basic.LastWriteTime.HighPart = (LONG)c->src_info.ftLastWriteTime.dwHighDateTime;
-        basic.FileAttributes = attrs != 0u ? attrs : FILE_ATTRIBUTE_NORMAL;
-        if (!SetFileInformationByHandle(dst, FileBasicInfo, &basic, (DWORD)sizeof(basic))) error = GetLastError();
-    }
-
-    if (error == 0u) return LNV_OK;
-    (void)lnv_file_save_end_(&c->save, NULL, false);
     return lnv_os_result_(error);
 }
 
