@@ -1154,6 +1154,11 @@ LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p)
     return p->kind;
 }
 
+void lnv_platform_frame_drawn_(LnvPlatform *p, float limit)
+{
+    if (p->be != NULL && p->be->frame_drawn != NULL) p->be->frame_drawn(p, limit);
+}
+
 bool lnv_platform_supports_text_input_ex_(const LnvPlatform *platform)
 {
     if (platform == NULL || platform->be == NULL || platform->be->window_set_text_input_ex == NULL) {

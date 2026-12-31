@@ -63,6 +63,7 @@ bool lnv_platform_in_callback_(const LnvPlatform *p);
 bool lnv_platform_in_drag_(const LnvPlatform *p);
 void lnv_platform_android_ack_sync_(LnvPlatform *p, uint32_t event_type);
 LnvPlatformBackend lnv_platform_kind_(const LnvPlatform *p);
+void lnv_platform_frame_drawn_(LnvPlatform *p, float limit);
 void lnv_platform_android_set_app_owns_acks_(LnvPlatform *p, bool app_owns);
 #if defined(_WIN32)
 void lnv_uidrag_set_covered_for_app_(LnvUi *ui, bool (*fn)(void *user, LnvViewportId viewport, LnvVec2 at, bool *out_ours));
@@ -2639,6 +2640,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             app->counters.frames++;
             if (live) app->counters.live_resize_frames++;
             lnv_app_record_stats_(app, &st, finfo.frame);
+            lnv_platform_frame_drawn_(app->platform, lnv_app_frame_limit_(app));
             if (w->present_cb != NULL) {
                 /* RFC-0033 §2.2 / §2.3: deliver strictly once per presented frame after end_frame. */
                 int64_t refresh_ns = (w->cap_mode != LNV_FRAME_RATE_CAP_NONE && w->cap.period_ns > 0)

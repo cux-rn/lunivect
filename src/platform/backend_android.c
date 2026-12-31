@@ -301,12 +301,14 @@ bool lnv_and_should_emit_key_back_commit_(bool back_intercept, bool back_cb_regi
 
 #if defined(LNV_PLATFORM_HAS_ANDROID)
 
+#include <android/choreographer.h>
 #include <android/configuration.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
 #include <android/looper.h>
 #include <android/native_window.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <game-activity/GameActivity.h>
 #include <jni.h>
@@ -341,7 +343,8 @@ typedef enum LnvAndMsgKind_ {
     LNV_AND_MSG_POINTER_,
     LNV_AND_MSG_KEY_,
     LNV_AND_MSG_BACK_,
-    LNV_AND_MSG_ACTION_
+    LNV_AND_MSG_ACTION_,
+    LNV_AND_MSG_REFRESH_
 } LnvAndMsgKind_;
 
 typedef struct LnvAndMsg_ {
@@ -419,6 +422,7 @@ typedef struct LnvAndroidBridge_ {
     LnvAndText_ text_next;            /* guarded by mu */
     uint64_t text_given;              /* guarded by mu: how many there were; a platform that is made again goes on counting */
     uint64_t text_seq;                /* what the keyboard has; main thread only */
+    AChoreographer *refresh_from;     /* it tells how fast the display is; NULL below API 30 */
 
     LnvAndMsg_ ring[LNV_AND_RING_CAP_];
     uint32_t head;
@@ -445,6 +449,7 @@ typedef struct LnvAndroidState_ {
     uint32_t ime_last_opts;
     int64_t action_ns;                 /* see lnv_mobile_action_again_ */
     LnvMobileSettings_ settings;
+    LnvMobilePace_ pace;               /* how fast the display is, and what it has been asked for */
     jclass back_helper_cls;         /* global ref resolved via Activity.getClassLoader() */
     jmethodID back_set_intercept;
     jmethodID back_move_to_back;
@@ -456,6 +461,7 @@ static _Thread_local bool t_lnv_android_has_agdk_ops_ = false;
 static _Thread_local bool t_lnv_android_agdk_override_ = false;
 static void lnv_and_push_locked_(LnvAndroidBridge_ *br, const LnvAndMsg_ *msg);
 static void lnv_and_refresh_locale_and_prefs_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns);
+static void lnv_and_read_display_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns);
 static pthread_mutex_t g_lnv_and_reg_mu_ = PTHREAD_MUTEX_INITIALIZER;
 static LnvAndroidBridge_ *g_lnv_and_active_bridge_ = NULL;
 static uint64_t g_lnv_and_next_bridge_id_ = 1ull;
@@ -1045,8 +1051,59 @@ static bool lnv_and_cb_action_(GameActivity *activity, int action)
 }
 
 /* On the main thread, when nobody else uses it any more. */
+/* ---- How fast the display is -------------------------------------------------------------------- */
+
+/* These came with API 30 and 31, and the library is for 26 as well. */
+typedef void (*LnvAndRefreshFn_)(int64_t period_ns, void *user);
+typedef void (*LnvAndListenFn_)(AChoreographer *from, LnvAndRefreshFn_ fn, void *user);
+typedef int32_t (*LnvAndAskRateFn_)(ANativeWindow *window, float hz, int8_t compatibility);
+typedef int32_t (*LnvAndAskRateGentlyFn_)(ANativeWindow *window, float hz, int8_t compatibility, int8_t strategy);
+
+/* On Java's main thread: at once with what it is now, and whenever it changes. */
+static void lnv_and_cb_refresh_(int64_t period_ns, void *user)
+{
+    LnvAndroidBridge_ *br = (LnvAndroidBridge_ *)user;
+    LnvAndMsg_ m;
+    if (period_ns <= 0) return;
+    memset(&m, 0, sizeof(m));
+    m.kind = LNV_AND_MSG_REFRESH_;
+    m.ts_ns = lnv_time_now_ns();
+    m.x = (float)(1e9 / (double)period_ns);
+    pthread_mutex_lock(&br->mu);
+    lnv_and_push_locked_(br, &m);
+    pthread_mutex_unlock(&br->mu);
+}
+
+static void lnv_and_listen_to_refresh_(LnvAndroidBridge_ *br, bool on)
+{
+    LnvAndListenFn_ listen;
+    AChoreographer *const from = on ? AChoreographer_getInstance() : br->refresh_from;
+    if (from == NULL) return;
+    *(void **)(&listen) = dlsym(RTLD_DEFAULT, on ? "AChoreographer_registerRefreshRateCallback" : "AChoreographer_unregisterRefreshRateCallback");
+    br->refresh_from = on && listen != NULL ? from : NULL;
+    if (listen != NULL) listen(from, lnv_and_cb_refresh_, br);
+}
+
+/* Tell the system what st->pace has come to. */
+static void lnv_and_ask_rate_(const LnvAndroidState_ *st)
+{
+    LnvAndAskRateFn_ ask;
+    LnvAndAskRateGentlyFn_ gently;
+    void *lib;
+    if (st->cur_nw == NULL) return;
+    /* RTLD_DEFAULT does not find these two: they are not in libandroid, which is all that the program is linked with. */
+    lib = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+    if (lib == NULL) return;
+    *(void **)(&gently) = dlsym(lib, "ANativeWindow_setFrameRateWithChangeStrategy");
+    *(void **)(&ask) = dlsym(lib, "ANativeWindow_setFrameRate");
+    if (gently != NULL) (void)gently(st->cur_nw, st->pace.asked_hz, 0, 0);   /* any multiple will do, and never with a black picture between */
+    else if (ask != NULL) (void)ask(st->cur_nw, st->pace.asked_hz, 0);
+    (void)dlclose(lib);
+}
+
 static void lnv_and_bridge_free_(LnvAndroidBridge_ *br)
 {
+    lnv_and_listen_to_refresh_(br, false);
     if (br->text_fd >= 0) {
         if (br->main_looper != NULL) (void)ALooper_removeFd(br->main_looper, br->text_fd);
         (void)close(br->text_fd);
@@ -1164,6 +1221,8 @@ LnvResult lnv_platform_android_entry_start(void *game_activity,
     }
 
     GameActivityPointerAxes_enableAxis(AMOTION_EVENT_AXIS_PRESSURE);
+
+    lnv_and_listen_to_refresh_(br, true);
 
     br->callbacks.onStart = lnv_and_cb_start_;
     br->callbacks.onResume = lnv_and_cb_resume_;
@@ -1439,8 +1498,12 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
         ev.timestamp_ns = m.ts_ns;
 
         switch (m.kind) {
+        case LNV_AND_MSG_REFRESH_:
+            lnv_mobile_refresh_(p, &st->pace, m.x, m.ts_ns);
+            break;
         case LNV_AND_MSG_SURFACE_CREATED_:
             st->cur_nw = nw_now;
+            st->pace.asked_hz = 0.0f;           /* nothing has been asked for this one */
             lnv_mobile_set_metrics_(&st->shell, m.a, m.b, m.x);
             memset(&surface, 0, sizeof(surface));
             surface.kind = LNV_NATIVE_SURFACE_ANDROID;
@@ -1474,6 +1537,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
             break;
         case LNV_AND_MSG_RESUME_:
             lnv_mobile_foreground_(p, &st->shell, m.ts_ns);
+            lnv_and_read_display_(p, st, m.ts_ns);
             lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
             lnv_mobile_focus_(p, &st->shell, true, m.ts_ns);
             break;
@@ -1490,6 +1554,7 @@ static void lnv_and_drain_bridge_(LnvPlatform *p, LnvAndroidState_ *st)
             lnv_mobile_focus_(p, &st->shell, m.flag, m.ts_ns);
             break;
         case LNV_AND_MSG_CONFIG_:
+            lnv_and_read_display_(p, st, m.ts_ns);
             lnv_and_refresh_locale_and_prefs_(p, st, m.ts_ns);
             lnv_mobile_configured_(p, &st->shell, m.a, m.b, m.x, m.ts_ns);
             lnv_and_update_insets_(p, st, m.ts_ns, false);
@@ -1721,6 +1786,77 @@ static void lnv_and_jni_clear_exc_(JNIEnv *env)
     }
 }
 
+/* A float or an int that a method without arguments returns; 0 when anything goes wrong. */
+static float lnv_and_jni_number_(JNIEnv *env, jobject of, const char *method, bool is_float)
+{
+    jclass cls = of != NULL ? (*env)->GetObjectClass(env, of) : NULL;
+    jmethodID id = cls != NULL ? (*env)->GetMethodID(env, cls, method, is_float ? "()F" : "()I") : NULL;
+    float v = 0.0f;
+    if (id != NULL) v = is_float ? (*env)->CallFloatMethod(env, of, id) : (float)(*env)->CallIntMethod(env, of, id);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        v = 0.0f;
+    }
+    if (cls != NULL) (*env)->DeleteLocalRef(env, cls);
+    return v;
+}
+
+static jobject lnv_and_jni_object_(JNIEnv *env, jobject of, const char *method, const char *signature)
+{
+    jclass cls = of != NULL ? (*env)->GetObjectClass(env, of) : NULL;
+    jmethodID id = cls != NULL ? (*env)->GetMethodID(env, cls, method, signature) : NULL;
+    jobject v = id != NULL ? (*env)->CallObjectMethod(env, of, id) : NULL;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        v = NULL;
+    }
+    if (cls != NULL) (*env)->DeleteLocalRef(env, cls);
+    return v;
+}
+
+/* What the display does, and the fastest that it can do with as many pixels as it has now: another size is another mode, too. */
+static void lnv_and_read_display_(LnvPlatform *p, LnvAndroidState_ *st, int64_t ts_ns)
+{
+    GameActivity *act = st->bridge->activity;
+    bool attached = false;
+    JNIEnv *env;
+    jobject display, mode;
+    jobjectArray modes;
+    float w, h, best;
+    jsize i, n;
+    if (act == NULL || act->vm == NULL || act->javaGameActivity == NULL) return;
+    env = lnv_and_jni_attach_(act->vm, &attached);
+    if (env == NULL) return;
+    if ((*env)->PushLocalFrame(env, 64) == 0) {
+        display = lnv_and_jni_object_(env, lnv_and_jni_object_(env, act->javaGameActivity, "getWindowManager", "()Landroid/view/WindowManager;"),
+                                      "getDefaultDisplay", "()Landroid/view/Display;");
+        lnv_mobile_refresh_(p, &st->pace, lnv_and_jni_number_(env, display, "getRefreshRate", true), ts_ns);
+        mode = lnv_and_jni_object_(env, display, "getMode", "()Landroid/view/Display$Mode;");
+        w = lnv_and_jni_number_(env, mode, "getPhysicalWidth", false);
+        h = lnv_and_jni_number_(env, mode, "getPhysicalHeight", false);
+        best = lnv_and_jni_number_(env, mode, "getRefreshRate", true);
+        modes = (jobjectArray)lnv_and_jni_object_(env, display, "getSupportedModes", "()[Landroid/view/Display$Mode;");
+        n = modes != NULL ? (*env)->GetArrayLength(env, modes) : 0;
+        for (i = 0; i < n; ++i) {
+            jobject one = (*env)->GetObjectArrayElement(env, modes, i);
+            if (lnv_and_jni_number_(env, one, "getPhysicalWidth", false) == w && lnv_and_jni_number_(env, one, "getPhysicalHeight", false) == h) {
+                best = fmaxf(best, lnv_and_jni_number_(env, one, "getRefreshRate", true));
+            }
+            (*env)->DeleteLocalRef(env, one);
+        }
+        if (best >= 1.0f && best <= 1000.0f) st->pace.best_hz = best;
+        (void)(*env)->PopLocalFrame(env, NULL);
+    }
+    lnv_and_jni_clear_exc_(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+
+static void lnv_and_frame_drawn_(LnvPlatform *p, float limit)
+{
+    LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
+    if (st != NULL && lnv_mobile_pace_frame_(&st->pace, limit, lnv_time_now_ns())) lnv_and_ask_rate_(st);
+}
+
 static bool lnv_and_probe_has_vibrator_(GameActivity *act)
 {
     bool attached = false;
@@ -1892,6 +2028,10 @@ static void lnv_and_pump(LnvPlatform *p, int64_t timeout_ns)
         pthread_mutex_unlock(&st->bridge->mu);
     }
     if (timeout_ns != 0) {
+        const int64_t now_ns = lnv_time_now_ns();
+        int64_t look_ns;
+        if (lnv_mobile_pace_rest_(&st->pace, now_ns, &look_ns)) lnv_and_ask_rate_(st);
+        if (look_ns != INT64_MAX && (timeout_ns < 0 || timeout_ns > look_ns - now_ns)) timeout_ns = look_ns - now_ns;
         if (lnv_mobile_owes_(&st->shell)) {
             const int64_t retry_ns = 10 * LNV_NS_PER_MS;
             if (timeout_ns < 0 || timeout_ns > retry_ns) timeout_ns = retry_ns;
@@ -2111,7 +2251,7 @@ static LnvResult lnv_and_display_info(LnvPlatform *p, uint32_t index, LnvDisplay
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
     if (index != 0u || st == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    lnv_mobile_display_(&st->shell, "Android Primary", 60.0f, out);
+    lnv_mobile_display_(&st->shell, "Android Primary", st->pace.now_hz > 0.0f ? st->pace.now_hz : 60.0f, out);
     return LNV_OK;
 }
 
@@ -2119,7 +2259,7 @@ static LnvResult lnv_and_display_info_ex(LnvPlatform *p, uint32_t index, LnvDisp
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
     if (index != 0u || st == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    lnv_mobile_display_ex_(&st->shell, 60.0f, out);
+    lnv_mobile_display_ex_(&st->shell, st->pace.now_hz > 0.0f ? st->pace.now_hz : 60.0f, out);
     return LNV_OK;
 }
 
@@ -2282,7 +2422,8 @@ static const LnvPlatformBackendIface k_lnv_android_be_ = {
     NULL,                        /* file_name */
     NULL,                        /* file_token */
     lnv_and_set_audio_session,
-    false                        /* display_color_live */
+    false,                       /* display_color_live */
+    lnv_and_frame_drawn_
 };
 
 LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
@@ -2325,6 +2466,7 @@ LnvResult lnv_platform_android_init_(LnvPlatform *p, const LnvPlatformDesc *desc
     p->be = &k_lnv_android_be_;
     p->be_state = st;
     lnv_mobile_settings_init_(&st->settings, p->allocator);
+    lnv_and_read_display_(p, st, lnv_time_now_ns());
     lnv_and_refresh_locale_and_prefs_(p, st, lnv_time_now_ns());
     return LNV_OK;
 }

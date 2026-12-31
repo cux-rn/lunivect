@@ -3795,6 +3795,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
 #else
     false,
 #endif
+    NULL,   /* frame_drawn */
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
