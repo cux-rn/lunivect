@@ -2,7 +2,7 @@
 
 这一章从空的 Xcode 工程做到能装上手机的程序，C 和 Swift 各一份。程序跑起来以后的事（前后台、安全区、键盘、声音、选文件）在[第 8 章](08-ios.md)。
 
-做完的样子在 [`examples/ios-app/`](../../examples/ios-app/)：一个工程、两个程序 `HelloC` 和 `HelloSwift`，都是一个标题、一个输入框、一个按钮，按了写出“Hello, 名字!”。每次改动 CI 都会编它们、装进模拟器、看画面是不是空的。
+做完的样子在 [`examples/ios-app/`](../../examples/ios-app/)：一个工程、两个程序 `HelloC` 和 `HelloSwift`，都是一个标题、一个输入框、一个按钮，按了写出“Hello, 名字!”。CI 每周和发布前都会编它们、装进模拟器、看画面是不是空的。
 
 需要一台 Mac，Xcode 16 或更新。程序最低支持 iOS 15.0。
 

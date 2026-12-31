@@ -3668,6 +3668,59 @@ static void test_touch_with_the_tree_moved(void)
     tt_close_();
 }
 
+/* A widget that asks for the insets in its `draw`, and nowhere else: what it draws goes with the keyboard, frame by frame. */
+static float tt_drawn_high_;
+static uint32_t tt_drawn_times_;
+
+static void tt_draws_by_insets_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+    LNV_UNUSED(canvas);
+    LNV_UNUSED(bounds);
+    LNV_CHECK_OK(lnv_ui_get_safe_insets(self->ui, &in));
+    tt_drawn_high_ = in.ime.bottom;
+    tt_drawn_times_++;
+}
+
+static void test_touch_draws_by_the_insets(void)
+{
+    static const LnvSafeAreaMode mode[2] = {LNV_SAFE_AREA_AUTO, LNV_SAFE_AREA_MANUAL};
+    uint32_t m, i;
+    for (m = 0u; m < 2u; ++m) {
+        LnvUiSafeInsets in = lnv_ui_safe_insets_default();
+        LnvWidgetClassDesc d = lnv_widget_class_desc_default();
+        LnvWidgetCallbacks cb = lnv_widget_callbacks_init();
+        LnvWidgetClassId id = 0u;
+        LnvNode view, content;
+        if (!tt_open_all_((float)TT_PX, (float)TT_PX, true)) return;
+        d.name = "DrawsByInsets";
+        cb.draw = tt_draws_by_insets_;
+        d.callbacks = &cb;
+        LNV_CHECK_OK(lnv_ui_register_widget(tt_.ui, &d, &id));
+        LNV_CHECK_OK(lnv_ui_set_safe_area_mode(tt_.ui, mode[m]));
+        view = tt_view_(lnv_ui_root(tt_.ui), 200.0f, 200.0f, 200.0f, 600.0f, &content);
+        LNV_CHECK(lnv_node_is_valid(tt_.ui, view));
+        LNV_CHECK_OK(lnv_node_set_float(tt_.ui, content, LNV_PROP_OPACITY, 0.5f));    /* drawn through a layer */
+        (void)tt_node_(id, content, 50.0f, 50.0f);
+        tt_frame_(0);
+        tt_frame_(TT_FRAME_60);
+        tt_draw_(tt_px_[0]);
+        LNV_CHECK_NEAR(tt_drawn_high_, 0.0f, 0.0f);
+        for (i = 1u; i <= 3u; ++i) {
+            const uint32_t before = tt_drawn_times_;
+            in.ime.bottom = 30.0f * (float)i;
+            in.ime_visible = true;
+            LNV_CHECK_OK(lnv_ui_set_safe_insets(tt_.ui, &in));
+            LNV_CHECK(lnv_ui_needs_frame(tt_.ui, NULL));
+            tt_frame_(TT_FRAME_60);
+            tt_draw_(tt_px_[0]);
+            LNV_CHECK(tt_drawn_times_ > before);
+            LNV_CHECK_NEAR(tt_drawn_high_, 30.0f * (float)i, 0.0f);
+        }
+        tt_close_();
+    }
+}
+
 /* Names in a layout file, and what the functions of an application can do with them. */
 /* ==== More of whose drag it is ================================================================ */
 
@@ -4373,6 +4426,7 @@ LNV_TEST_SUITE(ui_touch) = {
     {"ui.touch.reorder_tabs", test_touch_reorder_tabs},
     {"ui.touch.with_the_keyboard_open", test_touch_with_the_keyboard_open},
     {"ui.touch.with_the_tree_moved", test_touch_with_the_tree_moved},
+    {"ui.touch.draws_by_the_insets", test_touch_draws_by_the_insets},
     {"ui.touch.custom_widget_at_once", test_touch_custom_widget_at_once},
     {"ui.touch.more_axes", test_touch_more_axes},
     {"ui.touch.no_swipe_no_click", test_touch_no_swipe_no_click},
