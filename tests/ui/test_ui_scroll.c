@@ -1923,6 +1923,55 @@ static void test_ui_scroll_bar_clock_jump_and_max_time(void)
     sc_close_(&g);
 }
 
+/* KI-322: lnv_scroll_view_scroll_to while content is pending layout defers clamping until layout,
+ * and yields to any user/manual scroll that happens in between. */
+static void test_scroll_to_while_content_grows(void)
+{
+    ScRig_ g;
+    LnvRect cb;
+
+    LNV_REQUIRE(sc_open_(&g, 2000.0f));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 500.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 500.0f, 0.5f);
+
+    /* 1. Content grows 2000 -> 4000 (max 3800) and app immediately scrolls to 3500 before layout. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(4000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 3500.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 3500.0f, 0.5f);
+    cb = lnv_node_window_bounds(g.ui, g.content);
+    LNV_CHECK_NEAR(cb.y, -3500.0f, 1.0f);
+
+    /* 2. Target above new max (4500 - 200 = 4300) is clamped after layout. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(4500.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 9999.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 4300.0f, 0.5f);
+
+    /* 3. Animated scroll_to while content grows animates to the new target after layout. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(6000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 5500.0f), true));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 5500.0f, 1.0f);
+
+    /* 4. User scrolls via wheel between scroll_to and layout: user scroll wins over pending target. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(8000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 7500.0f), false));
+    sc_wheel_(&g, 2.0f, 0u); /* scroll up from 5500 */
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) < 5500.0f);
+
+    /* 5. Direct LNV_PROP_SCROLL_OFFSET write between scroll_to and layout also wins. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(9000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 8500.0f), false));
+    LNV_CHECK_OK(sc_offset_(&g, g.view, 0.0f, 100.0f));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 100.0f, 0.5f);
+
+    sc_close_(&g);
+}
+
 LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.wheel_glides", test_wheel_glides},
     {"ui.scroll.same_path_at_60_and_144_hz", test_same_path_at_60_and_144_hz},
@@ -1962,5 +2011,6 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.bar_always_and_disabled", test_ui_scroll_bar_always_and_disabled},
     {"ui.scroll.derived_class", test_ui_scroll_derived_class},
     {"ui.scroll.bar_clock_jump_and_max_time", test_ui_scroll_bar_clock_jump_and_max_time},
+    {"ui.scroll.scroll_to_while_content_grows", test_scroll_to_while_content_grows},
 };
 LNV_TEST_SUITE_COUNT(ui_scroll);
