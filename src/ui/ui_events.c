@@ -33,6 +33,8 @@ typedef struct LnvUiSubEntry_ {
 typedef struct LnvUiCmdEntry_ {
     LnvCommand self_handle;
     uint64_t reg_seq;
+    uint64_t name_hash;
+    uint64_t next_in_bucket;     /* intrusive hash chain raw handle (0 = end) (KI-352) */
     char *name;
     char *label;
     char *icon_name;
@@ -2343,6 +2345,13 @@ void lnv_uiev_destroy_(LnvUi *ui)
     lnv_vec_destroy(&ui->internal_cmd_listeners);
     lnv_vec_destroy(&ui->cmd_listeners);
     lnv_handle_table_destroy(&ui->commands);
+    if (ui->cmd_name_buckets != NULL) {
+        lnv_free(ui->alloc, ui->cmd_name_buckets, (size_t)ui->cmd_name_bucket_cap * sizeof(uint64_t),
+                 LNV_ALIGNOF(uint64_t));
+        ui->cmd_name_buckets = NULL;
+        ui->cmd_name_bucket_cap = 0u;
+    }
+    ui->cmd_live_count = 0u;
     lnv_handle_table_destroy(&ui->subs);
     lnv_vec_destroy(&ui->ev_queue);
     lnv_vec_destroy(&ui->ev_drain);
@@ -3847,11 +3856,88 @@ static int lnv_uiev_cmd_enum_cmp_(const void *a, const void *b)
     return 0;
 }
 
+static uint64_t lnv_uiev_cmd_hash_str_(const char *s)
+{
+    uint64_t h = 14695981039346656037ULL;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p != 0u) {
+        h ^= (uint64_t)(*p++);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static LnvResult lnv_uiev_cmd_hash_ensure_(LnvUi *ui)
+{
+    uint32_t new_cap;
+    uint64_t *nb;
+    uint32_t i;
+    if (ui->cmd_name_bucket_cap != 0u && ((uint64_t)(ui->cmd_live_count + 1u) * 2u) <= (uint64_t)ui->cmd_name_bucket_cap) {
+        return LNV_OK;
+    }
+    new_cap = (ui->cmd_name_bucket_cap == 0u) ? 32u : ui->cmd_name_bucket_cap * 2u;
+    nb = (uint64_t *)lnv_alloc_array(ui->alloc, new_cap, sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
+    if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(nb, 0, (size_t)new_cap * sizeof(uint64_t));
+    if (ui->cmd_name_buckets != NULL) {
+        uint32_t mask = new_cap - 1u;
+        for (i = 0u; i < ui->cmd_name_bucket_cap; ++i) {
+            uint64_t raw = ui->cmd_name_buckets[i];
+            while (raw != 0u) {
+                LnvUiCmdEntry_ *ce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
+                uint64_t next;
+                uint32_t b;
+                if (ce == NULL) break;
+                next = ce->next_in_bucket;
+                b = (uint32_t)(ce->name_hash & (uint64_t)mask);
+                ce->next_in_bucket = nb[b];
+                nb[b] = raw;
+                raw = next;
+            }
+        }
+        lnv_free(ui->alloc, ui->cmd_name_buckets, (size_t)ui->cmd_name_bucket_cap * sizeof(uint64_t),
+                 LNV_ALIGNOF(uint64_t));
+    }
+    ui->cmd_name_buckets = nb;
+    ui->cmd_name_bucket_cap = new_cap;
+    return LNV_OK;
+}
+
+static void lnv_uiev_cmd_hash_insert_(LnvUi *ui, uint64_t raw, LnvUiCmdEntry_ *ce)
+{
+    uint32_t b = (uint32_t)(ce->name_hash & (uint64_t)(ui->cmd_name_bucket_cap - 1u));
+    ce->next_in_bucket = ui->cmd_name_buckets[b];
+    ui->cmd_name_buckets[b] = raw;
+}
+
+static void lnv_uiev_cmd_hash_remove_(LnvUi *ui, uint64_t raw, uint64_t hash)
+{
+    uint32_t b;
+    uint64_t cur, prev = 0u;
+    if (ui->cmd_name_buckets == NULL || ui->cmd_name_bucket_cap == 0u) return;
+    b = (uint32_t)(hash & (uint64_t)(ui->cmd_name_bucket_cap - 1u));
+    cur = ui->cmd_name_buckets[b];
+    while (cur != 0u) {
+        LnvUiCmdEntry_ *ce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, cur);
+        if (ce == NULL) break;
+        if (cur == raw) {
+            if (prev == 0u) {
+                ui->cmd_name_buckets[b] = ce->next_in_bucket;
+            } else {
+                LnvUiCmdEntry_ *pce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, prev);
+                if (pce != NULL) pce->next_in_bucket = ce->next_in_bucket;
+            }
+            ce->next_in_bucket = 0u;
+            return;
+        }
+        prev = cur;
+        cur = ce->next_in_bucket;
+    }
+}
+
 LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command)
 {
-    uint32_t cursor = 0u, live_count = 0u;
-    uint64_t raw = 0u;
-    void *payload = NULL;
+    uint64_t raw = 0u, name_hash = 0u;
     LnvUiCmdEntry_ *ce = NULL;
     LnvShortcut sc2;
     const char *icon_s = NULL;
@@ -3915,19 +4001,26 @@ LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvComman
     }
 
     /* Name must be unique within its scope (RFC-0011 §7.4) and total <= LNV_UI_MAX_COMMANDS (RFC-0028 §1.2). */
-    while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
-        const LnvUiCmdEntry_ *ex = (const LnvUiCmdEntry_ *)payload;
-        if (ex->destroying) continue;
-        live_count++;
-        if (ex->scope.id == desc->scope.id && strcmp(ex->name, desc->name) == 0) {
-            return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_command_create: command '%s' already exists in scope",
-                                desc->name);
+    name_hash = lnv_uiev_cmd_hash_str_(desc->name);
+    if (ui->cmd_name_buckets != NULL && ui->cmd_name_bucket_cap != 0u) {
+        uint64_t hraw = ui->cmd_name_buckets[(uint32_t)(name_hash & (uint64_t)(ui->cmd_name_bucket_cap - 1u))];
+        while (hraw != 0u) {
+            const LnvUiCmdEntry_ *ex = (const LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, hraw);
+            if (ex == NULL) break;
+            if (!ex->destroying && ex->name_hash == name_hash && ex->scope.id == desc->scope.id &&
+                strcmp(ex->name, desc->name) == 0) {
+                return lnv_ui_fail_(ui, LNV_ERR_ALREADY_EXISTS, "lnv_ui_command_create: command '%s' already exists in scope",
+                                    desc->name);
+            }
+            hraw = ex->next_in_bucket;
         }
     }
-    if (live_count >= LNV_UI_MAX_COMMANDS) {
+    if (ui->cmd_live_count >= LNV_UI_MAX_COMMANDS) {
         return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_ui_command_create: max commands (%u) reached",
                             (unsigned)LNV_UI_MAX_COMMANDS);
     }
+    r = lnv_uiev_cmd_hash_ensure_(ui);
+    if (r != LNV_OK) return r;
 
     r = lnv_handle_table_create(&ui->commands, &raw, (void **)&ce);
     if (r != LNV_OK) return r;
@@ -3952,6 +4045,7 @@ LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvComman
     }
     ce->self_handle.id = lnv_uiev_encode_cmd_(ui, raw);
     ce->reg_seq = ui->next_cmd_reg_seq++;
+    ce->name_hash = name_hash;
     ce->shortcut = desc->shortcut;
     ce->shortcut_second = sc2;
     ce->scope = desc->scope;
@@ -3960,6 +4054,8 @@ LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvComman
     ce->enabled = true;
     ce->checkable = checkable;
     ce->checked = checkable ? checked : false;
+    lnv_uiev_cmd_hash_insert_(ui, raw, ce);
+    ui->cmd_live_count++;
     *out_command = ce->self_handle;
 
     lnv_vec_init(&radio_unchecked, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
@@ -4006,8 +4102,11 @@ void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command)
     if (raw == 0u) return;
     ce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
     if (ce == NULL || ce->destroying) return;
-    /* Emit DESTROYED while get_info can still read this entry (RFC-0028 §1.3). */
+    /* Emit DESTROYED while get_info can still read this entry (RFC-0028 §1.3).
+     * Remove from the name index immediately so listeners creating a replacement in the same scope succeed. */
     ce->destroying = true;
+    lnv_uiev_cmd_hash_remove_(ui, raw, ce->name_hash);
+    if (ui->cmd_live_count > 0u) ui->cmd_live_count--;
     lnv_uiev_notify_cmd_change_(ui, command, LNV_COMMAND_CHANGE_DESTROYED);
     ce = (LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
     if (ce != NULL) {
@@ -4173,15 +4272,8 @@ LnvResult lnv_ui_command_get_info(const LnvUi *ui, LnvCommand command, LnvComman
 
 uint32_t lnv_ui_command_count(const LnvUi *ui)
 {
-    uint32_t cursor = 0u, count = 0u;
-    uint64_t raw = 0u;
-    void *payload = NULL;
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return 0u;
-    while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
-        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
-        if (!ce->destroying) count++;
-    }
-    return count;
+    return ui->cmd_live_count;
 }
 
 LnvResult lnv_ui_command_enumerate(const LnvUi *ui, LnvCommand *out_commands, uint32_t cap, uint32_t *out_total)
@@ -4263,19 +4355,45 @@ void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id)
 
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command)
 {
-    uint32_t cursor = 0u;
-    uint64_t raw = 0u;
-    void *payload = NULL;
+    uint64_t h, raw;
     if (out_command != NULL) out_command->id = 0u;
-    if (ui == NULL || name == NULL || name[0] == '\0' || out_command == NULL) return false;
-    while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
-        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
-        if (!ce->destroying && ce->name != NULL && strcmp(ce->name, name) == 0) {
+    if (ui == NULL || name == NULL || name[0] == '\0' || out_command == NULL ||
+        ui->cmd_name_buckets == NULL || ui->cmd_name_bucket_cap == 0u) {
+        return false;
+    }
+    h = lnv_uiev_cmd_hash_str_(name);
+    raw = ui->cmd_name_buckets[(uint32_t)(h & (uint64_t)(ui->cmd_name_bucket_cap - 1u))];
+    while (raw != 0u) {
+        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
+        if (ce == NULL) break;
+        if (!ce->destroying && ce->name_hash == h && ce->name != NULL && strcmp(ce->name, name) == 0) {
             out_command->id = lnv_uiev_encode_cmd_(ui, raw);
             return true;
         }
+        raw = ce->next_in_bucket;
     }
     return false;
+}
+
+LnvResult lnv_uiev_collect_commands_by_name_(const LnvUi *ui, const char *name, LnvVec *out_handles)
+{
+    uint64_t h, raw;
+    if (ui == NULL || name == NULL || name[0] == '\0' || out_handles == NULL ||
+        ui->cmd_name_buckets == NULL || ui->cmd_name_bucket_cap == 0u) {
+        return LNV_OK;
+    }
+    h = lnv_uiev_cmd_hash_str_(name);
+    raw = ui->cmd_name_buckets[(uint32_t)(h & (uint64_t)(ui->cmd_name_bucket_cap - 1u))];
+    while (raw != 0u) {
+        const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
+        if (ce == NULL) break;
+        if (!ce->destroying && ce->name_hash == h && ce->name != NULL && strcmp(ce->name, name) == 0) {
+            LnvResult r = lnv_vec_push(out_handles, &ce->self_handle);
+            if (r != LNV_OK) return r;
+        }
+        raw = ce->next_in_bucket;
+    }
+    return LNV_OK;
 }
 
 LnvResult lnv_ui_command_add_listener(LnvUi *ui, LnvCommandListenerFn fn, void *user, LnvCommandListenerId *out_id)
@@ -4371,17 +4489,37 @@ LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, 
     }
 
     /* Nearest scope first along ancestor chain, then global commands (scope == {0}). Disabled commands match too. */
-    for (i = 0u; i <= chain_len; ++i) {
-        uint64_t want_scope = (i < chain_len) ? chain[i].id : 0u;
-        uint32_t cursor = 0u;
-        uint64_t raw = 0u;
-        void *payload = NULL;
-        while (lnv_handle_table_next(&ui->commands, &cursor, &raw, &payload)) {
-            const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)payload;
-            if (!ce->destroying && ce->scope.id == want_scope && ce->name != NULL && strcmp(ce->name, name) == 0) {
-                out_command->id = lnv_uiev_encode_cmd_(ui, raw);
-                return LNV_OK;
+    if (ui->cmd_name_buckets == NULL || ui->cmd_name_bucket_cap == 0u) return LNV_ERR_NOT_FOUND;
+    {
+        uint64_t h = lnv_uiev_cmd_hash_str_(name);
+        uint64_t raw = ui->cmd_name_buckets[(uint32_t)(h & (uint64_t)(ui->cmd_name_bucket_cap - 1u))];
+        uint32_t best_depth = chain_len + 1u;
+        uint64_t best_raw = 0u;
+        while (raw != 0u) {
+            const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
+            if (ce == NULL) break;
+            if (!ce->destroying && ce->name_hash == h && ce->name != NULL && strcmp(ce->name, name) == 0) {
+                if (ce->scope.id == 0u) {
+                    if (chain_len < best_depth) {
+                        best_depth = chain_len;
+                        best_raw = raw;
+                    }
+                } else {
+                    for (i = 0u; i < chain_len && i < best_depth; ++i) {
+                        if (chain[i].id == ce->scope.id) {
+                            best_depth = i;
+                            best_raw = raw;
+                            break;
+                        }
+                    }
+                    if (best_depth == 0u) break;
+                }
             }
+            raw = ce->next_in_bucket;
+        }
+        if (best_raw != 0u) {
+            out_command->id = lnv_uiev_encode_cmd_(ui, best_raw);
+            return LNV_OK;
         }
     }
     return LNV_ERR_NOT_FOUND;

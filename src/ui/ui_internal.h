@@ -1235,6 +1235,9 @@ struct LnvUi {
     /* Events, subscriptions, commands, timers, focus & gestures (RFC-0011 §7) */
     LnvHandleTable subs;         /* payload: LnvUiSubEntry_, tag: LNV_HANDLE_TAG_UI_SUBSCRIPTION */
     LnvHandleTable commands;     /* payload: LnvUiCmdEntry_, tag: LNV_HANDLE_TAG_UI_COMMAND */
+    uint64_t *cmd_name_buckets;  /* lazy command-name hash buckets (raw handle heads; NULL until first command, KI-352) */
+    uint32_t cmd_name_bucket_cap;
+    uint32_t cmd_live_count;
     LnvVec ev_queue;             /* LnvUiQueuedEvent_ */
     LnvVec ev_drain;             /* LnvUiQueuedEvent_ (reused) */
     LnvVec ev_critical;          /* LnvUiQueuedEvent_ (UP/CANCEL preserved on queue overflow) */
@@ -1607,6 +1610,7 @@ void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desk
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
+LnvResult lnv_uiev_collect_commands_by_name_(const LnvUi *ui, const char *name, LnvVec *out_handles);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 /* Who gets Copy, Paste and the like of a menu while `node` has the focus. */
 #define LNV_UI_EDIT_COMMAND 0u /* only the command of the item */
