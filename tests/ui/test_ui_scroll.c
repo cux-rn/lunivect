@@ -1972,6 +1972,60 @@ static void test_scroll_to_while_content_grows(void)
     sc_close_(&g);
 }
 
+/* KI-354: ListView with an estimate far from actual row heights must use measured average and settle quickly. */
+static void test_list_far_off_estimate_settles_fast(void)
+{
+    static const struct { float estimate, h; } cases[] = {
+        {200.0f, 28.0f},
+        {10000.0f, 20.0f},
+        {500.0f, 5.0f},
+    };
+    size_t c;
+    int pre;
+    for (c = 0u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        for (pre = 0; pre < 2; ++pre) {
+            static const uint32_t targets[2] = {500u, 999u};
+            size_t ti;
+            for (ti = 0u; ti < 2u; ++ti) {
+                ScListRig_ l;
+                int frames;
+                float at, want = 300.0f - cases[c].h;
+                LNV_REQUIRE(sc_list_open_(&l, 1000u, cases[c].estimate, cases[c].h));
+                if (pre == 1) sc_frame_(&l.g, SC_FRAME_60);
+                LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, targets[ti], LNV_LIST_SCROLL_END, false));
+                frames = sc_settle_(&l.g, SC_FRAME_60);
+                at = sc_row_top_(&l.g, l.list, targets[ti]);
+                LNV_CHECK(frames <= 12);
+                LNV_CHECK_NEAR(at, want, 1.0f);
+                sc_list_close_(&l);
+            }
+        }
+    }
+    /* Initial settle from top when estimate is huge (10000 vs 20, 500 vs 5) must also be fast. */
+    for (c = 1u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        ScListRig_ l;
+        int frames;
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, cases[c].estimate, cases[c].h));
+        frames = sc_settle_(&l.g, SC_FRAME_60);
+        LNV_CHECK(frames <= 12);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 0u), 1.0f, 1.0f);
+        sc_list_close_(&l);
+    }
+    /* Heterogeneous row heights (20..116, mean 68) with far-off estimate 200 -> exact END alignment. */
+    {
+        ScListRig_ l;
+        int frames;
+        float h999 = sc_row_height_(1000u + 999u);
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, 200.0f, 0.0f));
+        sc_frame_(&l.g, SC_FRAME_60);
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 999u, LNV_LIST_SCROLL_END, false));
+        frames = sc_settle_(&l.g, SC_FRAME_60);
+        LNV_CHECK(frames <= 12);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 999u), 300.0f - h999, 1.5f);
+        sc_list_close_(&l);
+    }
+}
+
 LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.wheel_glides", test_wheel_glides},
     {"ui.scroll.same_path_at_60_and_144_hz", test_same_path_at_60_and_144_hz},
@@ -2012,5 +2066,6 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.derived_class", test_ui_scroll_derived_class},
     {"ui.scroll.bar_clock_jump_and_max_time", test_ui_scroll_bar_clock_jump_and_max_time},
     {"ui.scroll.scroll_to_while_content_grows", test_scroll_to_while_content_grows},
+    {"ui.scroll.list_far_off_estimate_settles_fast", test_list_far_off_estimate_settles_fast},
 };
 LNV_TEST_SUITE_COUNT(ui_scroll);

@@ -71,6 +71,7 @@ typedef struct LnvUiListViewState_ {
     uint32_t fenwick_cap;
     float *fenwick_delta; /* measured[i] - est */
     float *fenwick_bit;   /* 1-indexed Fenwick tree of fenwick_delta */
+    double avg_measured;  /* mean extent of rows measured in the last variable-height pass (KI-354) */
 
     /* Batched/re-entrant model notifications flushed in lnv_ui_update step 1d. */
     LnvListChange pending[LNV_WLV_PENDING_CAP];
@@ -252,6 +253,7 @@ static void lnv_wlv_fenwick_free_(LnvUi *ui, LnvUiListViewState_ *st)
     }
     st->fenwick_len = 0u;
     st->fenwick_cap = 0u;
+    st->avg_measured = 0.0;
 }
 
 static void lnv_wlv_fenwick_rebuild_(LnvUiListViewState_ *st)
@@ -1919,6 +1921,47 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         last_row = lnv_wlv_row_at_(st, &g, count, keep_hi);
         /* Include one extra row at trailing edge if partially visible. */
         if (last_row + 1u < lnv_wlv_rows_(&g, count) && lnv_wlv_offset_of_(st, &g, last_row + 1u) < keep_hi) last_row++;
+        /* When measured rows are much smaller than estimatedItemExtent, expand the window using the measured
+         * average for unmeasured rows so scrolling settles in a few frames instead of one row per frame (KI-354). */
+        if (!(g.fixed > 0.0) && st->avg_measured > 0.0 && st->avg_measured < g.est) {
+            uint32_t total_rows = lnv_wlv_rows_(&g, count);
+            double avg = fmax(1.0, st->avg_measured);
+            uint32_t max_span = LNV_WLV_ITEMS_AHEAD / g.cols;
+            if (max_span < 1u) max_span = 1u;
+            {
+                uint32_t start_r = lnv_wlv_row_at_(st, &g, count, fmax(0.0, st->scroll_pos_d - view_lo - pad_lo));
+                double acc = lnv_wlv_offset_of_(st, &g, start_r);
+                uint32_t r = start_r;
+                while (r + 1u < total_rows && acc < keep_hi && r - first_row + 1u < max_span) {
+                    double re = lnv_wlv_row_extent_(st, &g, r);
+                    if (st->fenwick_delta == NULL || r >= st->fenwick_len || st->fenwick_delta[r] == 0.0f) {
+                        re = fmin(re, avg);
+                    }
+                    acc += re + g.gap;
+                    r++;
+                }
+                if (r > last_row) last_row = r;
+            }
+            if (first_row > 0u) {
+                uint32_t end_r = (st->goal_tries > 0u && st->goal_index < count)
+                                     ? (st->goal_index / g.cols)
+                                     : lnv_wlv_row_at_(st, &g, count, st->scroll_pos_d - view_lo + vp_main + pad_hi);
+                double need_back = vp_main + pad_lo + pad_hi + overscan;
+                double acc = 0.0;
+                uint32_t r = end_r;
+                if (end_r > last_row) last_row = end_r;
+                while (r > 0u && acc < need_back && last_row - r + 1u < max_span) {
+                    double re;
+                    r--;
+                    re = lnv_wlv_row_extent_(st, &g, r);
+                    if (st->fenwick_delta == NULL || r >= st->fenwick_len || st->fenwick_delta[r] == 0.0f) {
+                        re = fmin(re, avg);
+                    }
+                    acc += re + g.gap;
+                }
+                if (r < first_row) first_row = r;
+            }
+        }
         /* Many small items: first those in view, then as many around them as may be. */
         if (((uint64_t)(last_row - first_row) + 1u) * g.cols > LNV_WLV_ITEMS_AHEAD) {
             uint32_t view_first = lnv_wlv_row_at_(st, &g, count, fmax(0.0, st->scroll_pos_d - view_lo - pad_lo));
@@ -2098,6 +2141,8 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                                  (moved || (st->anchor_index >= first_idx && st->anchor_index <= last_idx)));
         double var_anchor_before = track_var_anchor ? lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols) : 0.0;
         float across = (float)g.tile, along = (float)g.fixed, highest = 0.0f;
+        double frame_sum = 0.0;
+        uint32_t frame_rows = 0u;
         size_t row_start = 0u;
 
         for (i = 0u; i < st->active.count; ++i) {
@@ -2135,9 +2180,12 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             if (highest < 1.0f) highest = (float)g.est;
             for (k = row_start; k <= i; ++k) LNV_VEC_AT(&st->active, LnvUiListActive_, k)->extent = highest;
             lnv_wlv_fenwick_set_delta_(ui, st, a->index / g.cols, (float)((double)highest - g.est), lnv_wlv_rows_(&g, count));
+            frame_sum += (double)highest;
+            frame_rows++;
             row_start = i + 1u;
             highest = 0.0f;
         }
+        if (measures && frame_rows > 0u) st->avg_measured = frame_sum / (double)frame_rows;
 
         if (track_var_anchor) {
             double var_anchor_after = lnv_wlv_offset_of_(st, &g, st->anchor_index / g.cols);
