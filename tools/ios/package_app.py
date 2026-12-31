@@ -117,8 +117,7 @@ def main(argv):
     os.makedirs(os.path.join(args.out, "symbols"), exist_ok=True)
     program = os.path.join(app, executable)
     shutil.copyfile(args.binary, os.path.join(args.out, "symbols", executable))
-    shutil.copyfile(args.binary, program)
-    os.chmod(program, 0o755)
+    shutil.copy(args.binary, program)          # with its mode: it is a program there, too
     run("strip", "-S", "-x", program)
 
     versions = build_versions(run("vtool", "-show-build", program))
