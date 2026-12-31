@@ -1,7 +1,7 @@
 # AGENTS.md — 给参与开发 Lunivect 的 AI（及人类）的强制规范
 
-> 适用于：Claude（架构师的对话和开发的对话）、Neon（Gemini 模型，额度用完，2026-12-29 起暂停）、负责人请来的审查者（其他 AI 或人），及任何新加入的 AI。
-> 分工：一个一直续着的开发对话写，架构师的对话派任务、审查、跑全套检查、开 PR（`docs/decisions/2026-12-29-big-local-steps.md`）。
+> 适用于：Claude（架构师的对话和开发的对话）、Neon（Gemini 模型，2027-01-01 起恢复，先修登记过的问题，见 `docs/decisions/2027-01-01-neon-bug-round.md`）、负责人请来的审查者（其他 AI 或人），及任何新加入的 AI。
+> 分工：一个一直续着的开发对话写，架构师的对话派任务、审查、跑全套检查、开 PR（`docs/decisions/2026-12-29-big-local-steps.md`）；Neon 在不重叠的文件上同时写，也由架构师审。
 > 本文件是**开发 Lunivect 本身**的规范。使用 Lunivect 开发应用的 AI 请看 `SKILL.md`（Phase 2 起提供）。
 > 不要依赖任何聊天记忆。仓库中的文档是唯一事实来源。
 
