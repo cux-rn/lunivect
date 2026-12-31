@@ -242,7 +242,8 @@ static void lnv_fsw_mac_list_(LnvFswMacRoot_ *mr, char *full, size_t top_len)
         if (mr->w->test.on_list != NULL) mr->w->test.on_list(mr->w->test.on_list_user);
         if (dir == NULL) {
             const int err = errno;
-            if (err != ENOENT && err != ENOTDIR) {
+            /* Missing, replaced, or unreadable (EACCES/EPERM) directories are skipped without OVERFLOW (KI-388). */
+            if (err != ENOENT && err != ENOTDIR && err != EACCES && err != EPERM) {
                 lnv_fsw_mac_overflow_(mr);
                 if (pending != NULL) lnv_free(a, pending, cap, 1u);
                 return;

@@ -664,7 +664,10 @@ static LnvResult lnv_fsw_lin_open_dir_(LnvFsWatch *w, LnvFswLinRoot_ *lr, LnvFsw
             }
             break;
         }
-        if (!more) break;
+        if (!more) {
+            lr->list_errors = 0u;
+            break;
+        }
         lnv_fsw_lin_unlock_(w, shared);
         more = lnv_fsw_lin_read_names_(w, dir, full, names, &used, &read_err);
         if (!lnv_fsw_lin_relock_(w, shared, lr, id)) {

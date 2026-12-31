@@ -3740,6 +3740,33 @@ static void test_list_read_error(void)
     LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", "out:dir", "dir"));
     LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
     LNV_CHECK(e.r[0].app.overflows > 0);
+#if defined(LNV_PLATFORM_LINUX)
+    /* Completing a directory listing cleanly resets list_errors, so errors beyond 8 total still report OVERFLOW. */
+    {
+        int round;
+        for (round = 0; round < 9; ++round) {
+            char src[32], dst[32], ok_src[32], ok_dst[32], fpath[48];
+            int before = e.r[0].app.overflows;
+            snprintf(ok_src, sizeof(ok_src), "out:ok%d", round);
+            snprintf(ok_dst, sizeof(ok_dst), "ok%d", round);
+            snprintf(src, sizeof(src), "out:bad%d", round);
+            snprintf(dst, sizeof(dst), "bad%d", round);
+            snprintf(fpath, sizeof(fpath), "out:bad%d/x", round);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", ok_src, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", ok_src, ok_dst));
+            LNV_CHECK(tfsw_flush_(&e, 0));
+            tfsw_clear_(&e.r[0]);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mk", src, ""));
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "w", fpath, ""));
+            lnv_atomic_store_u32(&e.w->test.fail_list_err, (uint32_t)EIO, LNV_ORDER_RELEASE);
+            LNV_CHECK(tfsw_do_(&e, &e.r[0], "mv", src, dst));
+            LNV_CHECK(tfsw_wait_for_(&e, 0, "O"));
+            LNV_CHECK(e.r[0].app.overflows > before);
+            LNV_CHECK(tfsw_flush_(&e, 0));
+            tfsw_clear_(&e.r[0]);
+        }
+    }
+#endif
     tfsw_close_(&e);
 }
 
