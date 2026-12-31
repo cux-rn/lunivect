@@ -4587,7 +4587,7 @@ static void test_host_tray_validation_atomic_and_lifecycle(void)
     big_tip[sizeof(big_tip) - 1u] = '\0';
     td.icon = NULL;
     td.tooltip_utf8 = big_tip;
-    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_LIMIT_EXCEEDED);
     td.tooltip_utf8 = "bad\nline";
     LNV_CHECK_EQ_INT(lnv_platform_tray_create(f.p, &td, &tray), LNV_ERR_INVALID_ARGUMENT);
 
