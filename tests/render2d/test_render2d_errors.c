@@ -1273,7 +1273,7 @@ static void er_draw_dense_circle(LnvCanvas *c, void *user)
     double sweep = (kind == 1) ? 3.14159265358979323846 : 6.28318530717958647692;
     for (i = 0u; i < n; ++i) {
         double a = sweep * (double)i / (double)(kind == 1 ? (n - 1u) : n);
-        er_verbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+        er_verbs[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
         er_points[i] = lnv_vec2((float)(80.0 + 40.0 * cos(a)), (float)(60.0 + 40.0 * sin(a)));
     }
     er_verbs[n] = LNV_PATH_CLOSE;
@@ -1322,7 +1322,7 @@ static void er_draw_spikes(LnvCanvas *c, int which)
         path.point_count = pi;
     } else {
         for (i = 0u; i < n; ++i) {
-            er_verbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            er_verbs[i] = (LnvPathVerb)(i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO);
             er_points[i] = lnv_vec2(10.0f + (float)(i % 120u), (i & 1u) ? 110.0f : 10.0f);
         }
         path.verbs = er_verbs;

@@ -2127,7 +2127,7 @@ static bool r2d_stroke_fringe(R2dStroke_ *k, LnvR2dTessVert_ a, LnvR2dTessVert_ 
 /* A sector around c: angles in DIP, where it is a circle. When `at_start`/`at_end` are given, use those exact
  * inner/outer corner offsets at i == 0 and i == steps so the fan shares vertices bit-identically with the segment. */
 static bool r2d_stroke_fan(R2dStroke_ *k, const double c[2], double a0, double sweep, float cov,
-                           const double (*at_start)[2], const double (*at_end)[2])
+                           double (*at_start)[2], double (*at_end)[2])
 {
     static const double zero[2] = {0.0, 0.0};
     double r_px = k->hw * k->max_scale;
