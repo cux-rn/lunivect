@@ -184,6 +184,8 @@ LnvValue v = lnv_value_shadows(&lift, 1u);
 | 按了以后画面别处才有变化 | `lnv_ui_semantic_announce` 说一句 | 按了好像没有反应 |
 | 一样的内容出现两遍，或者只是装饰 | `accessibleHidden = "subtree"` | 念两遍 |
 | 名字说不完的 | `accessibleDescription`，念在最后，能关掉 | — |
+| 自己拿按钮拼的页签、筛选条，选中的那个只是颜色不同 | 用 `TabView`、`RadioButton`；一定要用 `Button` 时，换页的时候 `lnv_node_set_state(ui, button, LNV_STATE_SELECTED, on)` | 每个都念成一样的按钮，听不出现在在哪一页 |
+| 界面不是英文的 | `lnv_ui_set_string_overrides`，把内置控件自己说的话换掉，比如 `LNV_UI_STR_TAB_POSITION` 是 `"{0} of {1}"`；输入框菜单里的“剪切”“粘贴”也在里面 | 中文界面里念出“24 of 100” |
 
 ```lnvl
 --! lnvl 1

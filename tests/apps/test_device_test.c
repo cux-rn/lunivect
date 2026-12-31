@@ -430,6 +430,20 @@ static void test_fits(void)
     fix_end(&f);
 }
 
+/* The page that is open is the button that looks different. Somebody who cannot see that hears it. */
+static bool one_tab_selected(Fix *f, uint32_t page)
+{
+    uint32_t i;
+    for (i = 0u; i < DT_PAGE_COUNT; ++i) {
+        char name[] = "tab0";
+        LnvSemanticInfo info = lnv_semantic_info_init();
+        name[3] = (char)('0' + i);
+        if (lnv_ui_semantic_info(f->ui, lnv_semantic_id_node(lnv_ui_find(f->ui, lnv_ui_root(f->ui), name)), &info) != LNV_OK) return false;
+        if (((info.base.states & LNV_SEM_STATE_SELECTED) != 0u) != (i == page)) return false;
+    }
+    return true;
+}
+
 static void test_use(void)
 {
     Fix f;
@@ -442,9 +456,11 @@ static void test_use(void)
     fix_frame(&f);
     LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DEVICE);
     LNV_CHECK(!dt_pages_moves(&f.pages));
+    LNV_CHECK(one_tab_selected(&f, DT_PAGE_DEVICE));
 
     /* Drawing: a frame each 8.3 ms for six seconds. */
     tap(&f, "tab1");
+    LNV_CHECK(one_tab_selected(&f, DT_PAGE_DRAW));
     LNV_CHECK_EQ_U64(f.pages.page, DT_PAGE_DRAW);
     LNV_CHECK_EQ_U64(f.opened, DT_PAGE_DRAW);
     LNV_CHECK(dt_pages_moves(&f.pages));
