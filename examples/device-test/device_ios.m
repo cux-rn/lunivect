@@ -407,7 +407,7 @@ LnvResult dt_device_plain_begin(const LnvPlatformWindow *window)
     [view addSubview:g_plain];
     if ([g_plain becomeFirstResponder]) return LNV_OK;
     dt_device_plain_end();
-    return LNV_ERR_PLATFORM;
+    return LNV_ERR_IO;
 }
 
 LnvResult dt_device_plain_set(const char *text)

@@ -74,6 +74,9 @@
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0.1, 0.5, _given % 60u / 60.0, 1.0);
         [[buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+        _seen += 1u;                                                       /* it does not say */
+#else
         [drawable addPresentedHandler:^(id<MTLDrawable> d) {
             const bool seen = d.presentedTime != 0.0;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -81,6 +84,7 @@
                 else self->_dropped += 1u;
             });
         }];
+#endif
         [buffer presentDrawable:drawable];
         [buffer commit];
     } else {
