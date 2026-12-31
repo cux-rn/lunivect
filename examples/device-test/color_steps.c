@@ -81,6 +81,7 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         if (!dt_step_wait(&s, c->space == LNV_GPU_COLOR_SPACE_SRGB, waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->space == LNV_GPU_COLOR_SPACE_SRGB, "关掉以后又是普通的窗口");
         gaps(p, "关掉");
+        dt_color_late(p);
         dt_color_wide(p, true);
         s.wait_ms = 2000u;
         break;
@@ -88,6 +89,7 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         if (!dt_step_wait(&s, c->space == wanted(c), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->space == wanted(c), "再打开又用上了");
         gaps(p, "再打开");
+        dt_color_late(p);
         if (!dt_color_prove(p, &proof, NULL)) {
             expect(false, "颜色画得出来，读得回来");
             break;

@@ -1426,7 +1426,7 @@ static void test_color(void)
     LNV_CHECK_EQ_U64(f.pages.color.late_count, 1u);               /* later than that it is not looked at */
     dt_color_late(&f.pages);
     text = read_text(files_in(&f.folder, DT_REPORT_NAME), &len);
-    LNV_CHECK(strstr(text, "颜色：打开后 0.24 秒慢了：隔 32.0 毫秒，我们交出去隔 26.0 毫秒，中间画了没显示 2 帧，建管线 7 毫秒，那时余量 8.00 倍") != NULL);
+    LNV_CHECK(strstr(text, "颜色：打开或拨开关后 0.24 秒慢了：隔 32.0 毫秒，我们交出去隔 26.0 毫秒，中间画了没显示 2 帧，建管线 7 毫秒，那时余量 8.00 倍") != NULL);
     LNV_CHECK_EQ_U64(f.pages.color.late_count, 0u);               /* once */
     f.pages.color.plays = false;
     fix_end(&f);

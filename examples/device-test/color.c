@@ -436,7 +436,7 @@ void dt_color_late(DtPages *p)
     DtColor *c = &p->color;
     uint32_t i;
     for (i = 0u; i < c->late_count; ++i) {
-        dt_report_line(p->report, "颜色：打开后 %.2f 秒慢了：隔 %.1f 毫秒，我们交出去隔 %.1f 毫秒，中间画了没显示 %u 帧，建管线 %.0f 毫秒，那时余量 %.2f 倍、窗口%s", (double)c->late[i].at_ns / 1e9,
+        dt_report_line(p->report, "颜色：打开或拨开关后 %.2f 秒慢了：隔 %.1f 毫秒，我们交出去隔 %.1f 毫秒，中间画了没显示 %u 帧，建管线 %.0f 毫秒，那时余量 %.2f 倍、窗口%s", (double)c->late[i].at_ns / 1e9,
                        (double)c->late[i].gap_ns / 1e6, (double)c->late[i].given_gap_ns / 1e6, c->late[i].unseen, c->late[i].built_ms, (double)c->late[i].headroom, space_name(c->late[i].space));
     }
     c->late_count = 0u;
@@ -718,6 +718,8 @@ void dt_color_wide(DtPages *p, bool wide)
     c->narrow = !wide;
     c->last_shown_ns = c->worst_gap_ns = c->gaps_ns = 0;
     c->gaps = 0u;
+    dt_color_late(p);
+    c->opened_ns = lnv_time_now_ns();          /* from here on everything is new again */
     if (p->colors != NULL) p->colors(p->user, wide && c->open);
 }
 
