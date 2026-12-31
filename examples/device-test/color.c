@@ -361,7 +361,14 @@ void dt_color_open(DtPages *p, bool open)
     if (c->open == open) return;
     c->open = open;
     c->last_shown_ns = 0;
-    if (!open) dt_film_tell(p->report, &c->seen, "颜色：短片");
+    if (open) {
+        c->opened_ns = lnv_time_now_ns();
+        c->late_count = 0u;
+    }
+    if (!open) {
+        dt_film_tell(p->report, &c->seen, "颜色：短片");
+        dt_color_late(p);
+    }
     dt_film_begin(&c->seen, DT_HDR_FRAMES, DT_HDR_FPS);
     if (c->player != NULL) {
         r = open ? lnv_media_player_play(c->player) : lnv_media_player_pause(c->player);
@@ -400,11 +407,45 @@ bool dt_color_frame(DtPages *p, uint64_t frame, int64_t present_ns)
     return true;
 }
 
+/* Later than the next refresh at 60 Hz would be, or two at 120. */
+#define LATE_NS (20 * LNV_NS_PER_MS)
+#define LATE_LOOK_NS (3 * LNV_NS_PER_SEC)
+
+static void look_for_late(DtPages *p, uint64_t frame, int64_t shown_ns)
+{
+    DtColor *c = &p->color;
+    const double built = p->built_ms != NULL ? *p->built_ms : 0.0;
+    const int64_t gap = c->last_shown_ns != 0 ? shown_ns - c->last_shown_ns : 0;
+    if (gap >= LATE_NS && shown_ns - c->opened_ns < LATE_LOOK_NS && c->late_count < LNV_ARRAY_COUNT(c->late)) {
+        const uint32_t i = c->late_count++;
+        c->late[i].at_ns = shown_ns - c->opened_ns;
+        c->late[i].gap_ns = gap;
+        c->late[i].unseen = frame > c->last_frame ? (uint32_t)(frame - c->last_frame - 1u) : 0u;
+        c->late[i].headroom = c->headroom;
+        c->late[i].built_ms = built - c->built_before_ms;
+        c->late[i].space = c->space;
+    }
+    c->last_frame = frame;
+    c->built_before_ms = built;
+}
+
+void dt_color_late(DtPages *p)
+{
+    DtColor *c = &p->color;
+    uint32_t i;
+    for (i = 0u; i < c->late_count; ++i) {
+        dt_report_line(p->report, "颜色：打开后 %.2f 秒慢了：隔 %.1f 毫秒，中间画了没显示 %u 帧，建管线 %.0f 毫秒，那时余量 %.2f 倍、窗口%s", (double)c->late[i].at_ns / 1e9,
+                       (double)c->late[i].gap_ns / 1e6, c->late[i].unseen, c->late[i].built_ms, (double)c->late[i].headroom, space_name(c->late[i].space));
+    }
+    c->late_count = 0u;
+}
+
 void dt_color_shown(DtPages *p, uint64_t frame, int64_t shown_ns)
 {
     DtColor *c = &p->color;
     if (!c->plays) return;
     dt_film_shown(&c->seen, frame, shown_ns);
+    look_for_late(p, frame, shown_ns);
     if (c->last_shown_ns != 0 && shown_ns > c->last_shown_ns) {
         const int64_t gap = shown_ns - c->last_shown_ns;
         if (gap > c->worst_gap_ns) c->worst_gap_ns = gap;

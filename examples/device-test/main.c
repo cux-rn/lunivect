@@ -57,7 +57,7 @@ typedef struct Dt {
     int64_t first_given_ns;
     int64_t app_ns, window_ns, pages_ns;            /* when each was there, for the time of the launch */
     uint32_t built[2];                              /* what the Metal backend has made until then: libraries, pipelines */
-    double built_ms[2];
+    double built_ms[2], all_built_ms;
     int64_t back_ns;             /* it comes back, and nothing has been shown yet; 0: no */
     int64_t left_ns;             /* it went away; 0: it is here */
     uint32_t locale, locales, locales_before;       /* which of k_locale; how often the system has said that there is another */
@@ -106,13 +106,15 @@ static Dt dt;
 /* The first launch after an installation is slow, and most of it may be the shaders (KI-2270): the backend writes how long each took. */
 static void dt_on_built(const char *message)
 {
-    static const char *const what[2] = {"Metal: library in ", "Metal: pipeline in "};
+    static const char *const what[3] = {"Metal: library in ", "Metal: pipeline in ", "Vulkan: pipeline in "};
     uint32_t i;
-    for (i = 0u; i < 2u && !dt.first_shown; ++i) {
+    for (i = 0u; i < 3u; ++i) {
         const size_t len = strlen(what[i]);
         if (strncmp(message, what[i], len) != 0) continue;
-        dt.built[i] += 1u;
-        dt.built_ms[i] += strtod(message + len, NULL);
+        dt.all_built_ms += strtod(message + len, NULL);
+        if (dt.first_shown) continue;
+        dt.built[i != 0u] += 1u;
+        dt.built_ms[i != 0u] += strtod(message + len, NULL);
     }
 }
 
@@ -1009,6 +1011,7 @@ static LnvResult dt_make(void *user, LnvApp **out_app)
     dt.pages.share = dt_on_share;
     dt.pages.ticks = dt_on_ticks;
     dt.pages.colors = dt_on_colors;
+    dt.pages.built_ms = &dt.all_built_ms;
     dt.pages_made = true;
     memset(&caps, 0, sizeof(caps));
     caps.size = (uint32_t)sizeof(caps);

@@ -1681,6 +1681,7 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
     VkPipelineLayoutCreateInfo li;
     VkGraphicsPipelineCreateInfo gi;
     LnvVkPipeline_ *p;
+    int64_t began;
     uint32_t i, g, s, stage_count;
     VkResult vr;
     shaders[0] = LNV_VK_PTR(const LnvVkShader_, vsn);
@@ -1882,11 +1883,14 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &dyn;
     gi.layout = p->layout;
+    began = lnv_time_now_ns();
     vr = d->dt.vkCreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &gi, NULL, &p->pipeline);
     if (vr != VK_SUCCESS) {
         lnv_vk_pipeline_free_(d, p);
         return lnv_vk_fail_(d, vr, "vkCreateGraphicsPipelines");
     }
+    LNV_LOG_DEBUGF(d->ctx, "gpu", "Vulkan: pipeline in %.3f ms: %s", (double)(lnv_time_now_ns() - began) / 1e6,
+                   desc->debug_name != NULL ? desc->debug_name : "");
     *out = LNV_VK_NATIVE(p);
     return LNV_OK;
 }

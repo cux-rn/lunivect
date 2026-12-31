@@ -140,6 +140,18 @@ typedef struct DtColor {
     /* From one frame on the display to the next, while the film plays: does it stop when the window gets another kind of surface? */
     int64_t last_shown_ns, worst_gap_ns, gaps_ns;
     uint32_t gaps;
+    /* The frames that came late in the first seconds of the page, when everything is new: whose fault was it? */
+    struct {
+        int64_t at_ns, gap_ns;   /* since the page was opened; since the frame before */
+        uint32_t unseen;         /* frames in between that were drawn and never shown */
+        float headroom;
+        double built_ms;         /* spent on pipelines since the frame before */
+        LnvGpuColorSpace space;
+    } late[8];
+    uint32_t late_count;
+    int64_t opened_ns;
+    uint64_t last_frame;
+    double built_before_ms;
 } DtColor;
 
 /* What the user has done on the page for those who listen. */
@@ -173,6 +185,7 @@ typedef struct DtPages {
     void (*opened)(void *user, uint32_t page);
     const char *(*share)(void *user);
     void (*ticks)(void *user);   /* from now on dt_sound_tick is to be called */
+    const double *built_ms;      /* how long the GPU backend has made shaders and pipelines; NULL: it does not say */
     void (*colors)(void *user, bool wide);   /* the window shall have wide colours, or not */
     void *user;
 

@@ -50,6 +50,7 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         if (!dt_step_wait(&s, c->told && c->space == wanted(c), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->told && c->space == wanted(c), "窗口用上了屏幕有的颜色");
         gaps(p, "用上以后");
+        dt_color_late(p);
         if (p->sys.window != NULL) {
             LnvWindowDisplayColor d = lnv_window_display_color_init();
             const int64_t from = lnv_time_now_ns();
