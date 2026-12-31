@@ -1841,6 +1841,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     }
 
     case LNV_EVENT_POINTER_DOWN: {
+        ui->last_input_was_keyboard = false;
         if (lnv_uisb_holds_(ui, ev->u.pointer.pointer_id)) {
             if (ev->u.pointer.button != LNV_BUTTON_LEFT) break; /* another button, while a scroll bar is dragged */
             lnv_uisb_end_drag_(ui); /* the button was let go where nobody told us */
@@ -2106,6 +2107,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
     case LNV_EVENT_KEY_DOWN: {
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         bool handled;
+        ui->last_input_was_keyboard = true;
         /* Blocker #1: swallow held auto-repeats of a consumed chord second stroke (or Escape
          * cancelling a pending chord) BEFORE popups or widgets can act on them. */
         if (ev->u.key.repeat && ui->suppress_repeat_key_active &&

@@ -1395,6 +1395,7 @@ struct LnvUi {
     bool icons_need_rescan;
     uint64_t icons_last_dev_gen;
     bool cur_altgr_produces_text;
+    bool last_input_was_keyboard; /* true after KEY_DOWN, false after POINTER_DOWN (KI-331) */
     LnvNode last_focused_node; /* previous focus captured before updating focused_node (RFC-0028) */
 };
 
@@ -2056,6 +2057,7 @@ bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
 bool lnv_uistyle_command_disabled_(const LnvUi *ui, const LnvUiNode_ *n);
 bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, bool *out_enabled);
 const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
+void lnv_wmenu_set_mnemonics_(LnvUi *ui, LnvNode menu, uint8_t mode, bool from_keyboard);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);

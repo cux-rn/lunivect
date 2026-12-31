@@ -9,6 +9,7 @@
 #include "lunivect/text.h"
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
+#include "lunivect/ui_workbench.h"
 #include "../unit/test_synth_font.h"
 
 #include <math.h>
@@ -1812,6 +1813,458 @@ static void test_tab_view_rtl_alignment_and_scroll(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct WoCtxOpenState_ {
+    LnvNode menu;
+    LnvNode anchor;
+    uint32_t hits[6];
+} WoCtxOpenState_;
+
+static void wo_ctx_open_on_ptr_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    WoCtxOpenState_ *s = (WoCtxOpenState_ *)user;
+    if (ev->input != NULL && ev->input->u.pointer.button == LNV_BUTTON_RIGHT) {
+        (void)lnv_menu_open_context(ui, s->menu, s->anchor, lnv_vec2(40.0f, 40.0f));
+        ev->handled = true;
+    }
+}
+
+static void wo_ctx_open_on_key_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    WoCtxOpenState_ *s = (WoCtxOpenState_ *)user;
+    if (ev->input != NULL && ev->input->u.key.key == LNV_KEY_FROM_SCANCODE(67u) &&
+        (ev->input->u.key.mods & LNV_MOD_SHIFT) != 0u) {
+        (void)lnv_menu_open_context(ui, s->menu, s->anchor, lnv_vec2(40.0f, 40.0f));
+        ev->handled = true;
+    }
+}
+
+static void wo_ctx_item_hit_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *counter = (uint32_t *)user;
+    (void)ui;
+    (void)ev;
+    (*counter)++;
+}
+
+static void wo_draw_to_rgba_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui, uint32_t pw, uint32_t ph, int64_t t_ns,
+                             unsigned char *out_px)
+{
+    LnvGpuTextureDesc td;
+    LnvGpuTexture tex;
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    tex.id = 0u;
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = pw;
+    td.height = ph;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(240u, 242u, 246u, 255u);
+    rt.content_scale = 1.0f;
+    rt.time_ns = t_ns;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+    wo_read_rgba_(dev, tex, pw, ph, out_px);
+    lnv_gpu_texture_destroy(dev, tex);
+}
+
+static uint32_t wo_count_red_diff_in_rect_(const unsigned char *a, const unsigned char *b, uint32_t pw, uint32_t ph,
+                                           LnvRect r)
+{
+    uint32_t x0 = r.x > 0.0f ? (uint32_t)floorf(r.x) : 0u;
+    uint32_t y0 = r.y > 0.0f ? (uint32_t)floorf(r.y) : 0u;
+    uint32_t x1 = (uint32_t)ceilf(r.x + r.w);
+    uint32_t y1 = (uint32_t)ceilf(r.y + r.h);
+    uint32_t x, y, diff = 0u;
+    if (x1 > pw) x1 = pw;
+    if (y1 > ph) y1 = ph;
+    for (y = y0; y < y1; ++y) {
+        for (x = x0; x < x1; ++x) {
+            const unsigned char *pa = a + ((size_t)y * (size_t)pw + x) * 4u;
+            const unsigned char *pb = b + ((size_t)y * (size_t)pw + x) * 4u;
+            int d = abs((int)pa[0] - (int)pb[0]) + abs((int)pa[1] - (int)pb[1]) + abs((int)pa[2] - (int)pb[2]);
+            if (d > 40) diff++;
+        }
+    }
+    return diff;
+}
+
+/* KI-331: context menu mnemonics (unique/duplicate/first-letter) + keyboard-only underline pixels. */
+static void test_menu_mnemonics_context_and_underline(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *base_th = NULL, *th = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvNode root, col, btn, menu, items[6];
+    WoCtxOpenState_ cs;
+    LnvEvent ev;
+    LnvSemantics sem;
+    LnvRect item1_b;
+    uint8_t *ttf = NULL;
+    size_t ttf_len = 0u;
+    uint32_t pw = 320u, ph = 240u;
+    unsigned char *px_mouse = NULL, *px_kb = NULL;
+    int64_t t_ns = 10000000LL;
+    uint32_t i;
+
+    LnvGpuDeviceDesc gdd = lnv_gpu_device_desc_default();
+    LnvFontSource fsrc;
+    LnvFontCollectionDesc fcd;
+    memset(&cs, 0, sizeof(cs));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gdd.backend = LNV_GPU_BACKEND_AUTO;
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+    gdd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
+    if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+        gdd.flags = 0u;
+        if (lnv_gpu_device_create(ctx, &gdd, &dev) != LNV_OK) {
+            lnv_context_destroy(ctx);
+            return;
+        }
+    }
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_len);
+    LNV_REQUIRE(ttf != NULL && ttf_len > 0u);
+    memset(&fsrc, 0, sizeof(fsrc));
+    memset(&fcd, 0, sizeof(fcd));
+    fsrc.data = ttf;
+    fsrc.data_size = ttf_len;
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &fsrc;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+
+    ud.render2d = r2d;
+    ud.text = te;
+    ud.fonts = fc;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &base_th) == LNV_OK);
+    {
+        LnvThemeToken tok;
+        LnvThemeDesc thd = lnv_theme_desc_default();
+        LnvValue v_fg;
+        memset(&v_fg, 0, sizeof(v_fg));
+        v_fg.type = LNV_VALUE_COLOR;
+        v_fg.u.color = lnv_color8(220u, 20u, 20u, 255u);
+        tok.name = "color.text";
+        tok.value = v_fg;
+        thd.base = base_th;
+        thd.tokens = &tok;
+        thd.token_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &thd, &th) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_set_theme(ui, th));
+    }
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_set_string(ui, root, LNV_PROP_FONT_FAMILY, "LnvTestSans"));
+    LNV_CHECK_OK(lnv_node_set_color(ui, root, LNV_PROP_FOREGROUND, lnv_color8(220u, 20u, 20u, 255u)));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, col));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_TEXT, "Target"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, col, btn));
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU, &menu) == LNV_OK);
+    {
+        static const char *const k_labels[6] = {
+            "Copy", "&Delete", "&Add", "&Apply", "Cut", "R&&D"
+        };
+        for (i = 0u; i < 6u; ++i) {
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &items[i]) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_string(ui, items[i], LNV_PROP_TEXT, k_labels[i]));
+            LNV_CHECK_OK(lnv_node_on(ui, items[i], LNV_UI_EVENT_CLICK, 0u, wo_ctx_item_hit_, &cs.hits[i], NULL));
+            LNV_CHECK_OK(lnv_node_append(ui, menu, items[i]));
+        }
+    }
+    cs.menu = menu;
+    cs.anchor = btn;
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_POINTER_DOWN, 0u, wo_ctx_open_on_ptr_, &cs, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_KEY_DOWN, 0u, wo_ctx_open_on_key_, &cs, NULL));
+
+    wo_step(ui, (float)pw, (float)ph, t_ns);
+    t_ns += 16000000LL;
+
+    /* Semantic names strip '&' and unescape '&&'. */
+    LNV_CHECK_OK(lnv_ui_semantics(ui, items[1], &sem));
+    LNV_CHECK(sem.name != NULL && strcmp(sem.name, "Delete") == 0);
+    LNV_CHECK_OK(lnv_ui_semantics(ui, items[5], &sem));
+    LNV_CHECK(sem.name != NULL && strcmp(sem.name, "R&D") == 0);
+
+    px_mouse = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
+    px_kb = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
+    LNV_REQUIRE(px_mouse != NULL && px_kb != NULL);
+
+    /* 1. Open context menu by right-click: NO underline on item 1 ("&Delete"). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.timestamp_ns = t_ns;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_RIGHT;
+    ev.u.pointer.x = 20.0f;
+    ev.u.pointer.y = 16.0f;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_UP;
+    ev.timestamp_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.button = 0u;
+    ev.u.pointer.x = 300.0f;
+    ev.u.pointer.y = 220.0f;
+    ev.timestamp_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    item1_b = lnv_node_window_bounds(ui, items[1]);
+    LNV_REQUIRE(item1_b.w > 20.0f && item1_b.h > 10.0f);
+    wo_draw_to_rgba_(dev, r2d, ui, pw, ph, t_ns, px_mouse);
+
+    /* Duplicate mnemonic 'a' cycles &Add -> &Apply without executing; first-letter 'c' cycles Copy -> Cut. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = t_ns += 16000000LL;
+    ev.u.key.key = (LnvKey)'a';
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, items[2].id);
+    LNV_CHECK_EQ_U64(cs.hits[2], 0u);
+    ev.timestamp_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, items[3].id);
+    LNV_CHECK_EQ_U64(cs.hits[3], 0u);
+
+    ev.u.key.key = (LnvKey)'c';
+    ev.timestamp_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, items[4].id); /* Cut (after focused items[3]) */
+    LNV_CHECK_EQ_U64(cs.hits[4], 0u);
+    ev.timestamp_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, items[0].id); /* Copy */
+
+    /* Unique mnemonic 'd' executes &Delete immediately and closes menu. */
+    ev.u.key.key = (LnvKey)'d';
+    ev.timestamp_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    LNV_CHECK_EQ_U64(cs.hits[1], 1u);
+
+    /* 2. Open the exact same context menu by keyboard (Shift+F10): draws underline pixels on item 1! */
+    LNV_CHECK_OK(lnv_node_focus(ui, btn, LNV_FOCUS_TAB));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = t_ns += 16000000LL;
+    ev.u.key.key = LNV_KEY_FROM_SCANCODE(67u);
+    ev.u.key.mods = LNV_MOD_SHIFT;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+    wo_draw_to_rgba_(dev, r2d, ui, pw, ph, t_ns, px_kb);
+    LNV_CHECK(wo_count_red_diff_in_rect_(px_mouse, px_kb, pw, ph, item1_b) >= 4u);
+    lnv_menu_close(ui, menu);
+    wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+
+    /* 3. MenuBar dropdown underline rule: Alt+F draws underline in dropdown, mouse click does not (auto),
+       always draws on mouse click, never omits on Alt+F. */
+    {
+        LnvNode mb;
+        LnvMenuModel *mm = NULL;
+        LnvMenuModelItem drop_it[2], top_m;
+        LnvCommand c1, c2;
+        LnvCommandDesc cd;
+        WoMenuLog mlog;
+        LnvRect mb_b, drop_item1_b;
+        unsigned char *px_mb_mouse = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
+        unsigned char *px_mb_kb = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
+        unsigned char *px_mb_always = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
+        unsigned char *px_mb_never = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
+        LNV_REQUIRE(px_mb_mouse != NULL && px_mb_kb != NULL && px_mb_always != NULL && px_mb_never != NULL);
+
+        memset(&mlog, 0, sizeof(mlog));
+        cd = lnv_command_desc_default();
+        cd.execute = wo_cmd_cb;
+        cd.user = &mlog;
+        cd.name = "u.open"; cd.label = "Open";
+        LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c1));
+        cd.name = "u.save"; cd.label = "&Save";
+        LNV_CHECK_OK(lnv_ui_command_create(ui, &cd, &c2));
+
+        memset(drop_it, 0, sizeof(drop_it));
+        drop_it[0].kind = LNV_MENU_MODEL_COMMAND; drop_it[0].command_name = "u.open";
+        drop_it[1].kind = LNV_MENU_MODEL_COMMAND; drop_it[1].command_name = "u.save";
+        memset(&top_m, 0, sizeof(top_m));
+        top_m.kind = LNV_MENU_MODEL_SUBMENU; top_m.label_utf8 = "&File"; top_m.children = drop_it; top_m.child_count = 2u;
+        LNV_REQUIRE(lnv_menu_model_create(ctx, &top_m, 1u, &mm) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_BAR, &mb) == LNV_OK);
+        LNV_CHECK_OK(lnv_menu_bar_set_model(ui, mb, mm));
+        LNV_CHECK_OK(lnv_node_append(ui, col, mb));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+        mb_b = lnv_node_window_bounds(ui, mb);
+
+        /* Auto + mouse click on &File */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = mb_b.x + 15.0f;
+        ev.u.pointer.y = mb_b.y + mb_b.h * 0.5f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.button = 0u;
+        ev.u.pointer.x = 300.0f;
+        ev.u.pointer.y = 220.0f;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+        {
+            LnvNode focused_mi = lnv_ui_focused(ui);
+            LnvNode second_mi = lnv_node_next_sibling(ui, focused_mi);
+            LNV_REQUIRE(second_mi.id != 0u);
+            drop_item1_b = lnv_node_window_bounds(ui, second_mi);
+        }
+        wo_draw_to_rgba_(dev, r2d, ui, pw, ph, t_ns, px_mb_mouse);
+        /* Close with Escape */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = LNV_KEY_ESCAPE;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+
+        /* Auto + Alt+F */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LALT);
+        ev.u.key.scancode = LNV_SCANCODE_LALT;
+        ev.u.key.mods = LNV_MOD_ALT;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = (LnvKey)'f';
+        ev.u.key.scancode = 0u;
+        ev.u.key.mods = LNV_MOD_ALT;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_KEY_UP;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LALT);
+        ev.u.key.scancode = LNV_SCANCODE_LALT;
+        ev.u.key.mods = 0u;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+        wo_draw_to_rgba_(dev, r2d, ui, pw, ph, t_ns, px_mb_kb);
+        LNV_CHECK(wo_count_red_diff_in_rect_(px_mb_mouse, px_mb_kb, pw, ph, drop_item1_b) >= 4u);
+        /* Close with Escape */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = LNV_KEY_ESCAPE;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+
+        /* Always + mouse click matches Alt+F (underline present). */
+        LNV_CHECK_OK(lnv_node_set_enum(ui, mb, LNV_PROP_SHOW_MNEMONICS, LNV_PROP_SHOW_MNEMONICS_ALWAYS));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = mb_b.x + 15.0f;
+        ev.u.pointer.y = mb_b.y + mb_b.h * 0.5f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.button = 0u;
+        ev.u.pointer.x = 300.0f;
+        ev.u.pointer.y = 220.0f;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+        wo_draw_to_rgba_(dev, r2d, ui, pw, ph, t_ns, px_mb_always);
+        LNV_CHECK_EQ_U64(wo_count_red_diff_in_rect_(px_mb_kb, px_mb_always, pw, ph, drop_item1_b), 0u);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = LNV_KEY_ESCAPE;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+
+        /* Never + Alt+F matches mouse click in auto (no underline). */
+        LNV_CHECK_OK(lnv_node_set_enum(ui, mb, LNV_PROP_SHOW_MNEMONICS, LNV_PROP_SHOW_MNEMONICS_NEVER));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LALT);
+        ev.u.key.scancode = LNV_SCANCODE_LALT;
+        ev.u.key.mods = LNV_MOD_ALT;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = (LnvKey)'f';
+        ev.u.key.scancode = 0u;
+        ev.u.key.mods = LNV_MOD_ALT;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        ev.type = LNV_EVENT_KEY_UP;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.key.key = LNV_KEY_FROM_SCANCODE(LNV_SCANCODE_LALT);
+        ev.u.key.scancode = LNV_SCANCODE_LALT;
+        ev.u.key.mods = 0u;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        wo_step(ui, (float)pw, (float)ph, t_ns += 16000000LL);
+        wo_draw_to_rgba_(dev, r2d, ui, pw, ph, t_ns, px_mb_never);
+        LNV_CHECK_EQ_U64(wo_count_red_diff_in_rect_(px_mb_mouse, px_mb_never, pw, ph, drop_item1_b), 0u);
+
+        free(px_mb_mouse);
+        free(px_mb_kb);
+        free(px_mb_always);
+        free(px_mb_never);
+        lnv_menu_model_destroy(mm);
+    }
+
+    free(px_mouse);
+    free(px_kb);
+    lnv_theme_release(th);
+    lnv_theme_release(base_th);
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    free(ttf);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_overlays) = {
     {"ui.widgets.overlays.menu_cascade_hover_cycle_command_and_semantics",
      test_menu_cascade_hover_cycle_command_and_semantics},
@@ -1827,5 +2280,6 @@ LNV_TEST_SUITE(ui_widgets_overlays) = {
     {"ui.widgets.overlays.tab_view_destroyed_by_selected_index_write_back",
      test_tab_view_destroyed_by_selected_index_write_back},
     {"ui.widgets.overlays.tab_view_rtl_alignment_and_scroll", test_tab_view_rtl_alignment_and_scroll},
+    {"ui.widgets.overlays.menu_mnemonics_context_and_underline", test_menu_mnemonics_context_and_underline},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_overlays);
