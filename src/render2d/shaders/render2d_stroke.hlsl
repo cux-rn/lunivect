@@ -40,6 +40,8 @@ static const float FAR = 1e9;
 static const int STOP_CUT = 0;       // cut straight
 static const int STOP_CAP = 1;       // a cap
 static const int STOP_ON = 2;        // it goes on to somewhere else: as if there were no end
+static const int STOP_JOIN = 3;      // joined corner: hard cut for straddling dash, caps still draw for dashes past it
+static const int STOP_SMOOTH = 4;    // joined smooth curve vertex: like STOP_JOIN, keeping BUTT dash/trim ends past the vertex
 
 // The instance and the pixel, for the functions below.
 static int g_st;
@@ -257,9 +259,16 @@ float run_cov(float s, float v, float px, float px_v, float lo, float hi, int st
             float dense = (count == 0) ? 0.0 : saturate(2.0 - pat.x / px);   // too fine to see: the mean
             g_cap_before = -FAR;
             g_cap_after = FAR;
+            bool cl_join = cl == STOP_JOIN || cl == STOP_SMOOTH;
+            bool ch_join = ch == STOP_JOIN || ch == STOP_SMOOTH;
             if (count == 0)
             {
-                sum = piece_cov(s, px, cv, (cl == STOP_ON) ? -FAR : l, (ch == STOP_ON) ? FAR : h, cl == STOP_CAP, ch == STOP_CAP);
+                if ((!cl_join || s >= l) && (!ch_join || s <= h))
+                {
+                    float a_end = (cl == STOP_SMOOTH && g_cap == 0) ? tr.x : ((cl == STOP_ON || cl_join) ? -FAR : l);
+                    float b_end = (ch == STOP_SMOOTH && g_cap == 0) ? tr.y : ((ch == STOP_ON || ch_join) ? FAR : h);
+                    sum = piece_cov(s, px, cv, a_end, b_end, cl == STOP_CAP, ch == STOP_CAP);
+                }
             }
             else
             {
@@ -291,12 +300,19 @@ float run_cov(float s, float v, float px, float px_v, float lo, float hi, int st
                             }
                             if (seen)
                             {
-                                bool on_a = cl == STOP_ON && a0 <= l + eps;
-                                bool on_b = ch == STOP_ON && b0 >= h - eps;
-                                // A dash that begins exactly at a corner has no cap there if the corner is joined.
-                                bool ca = !on_a && (cl == STOP_CAP || a0 > l + eps);
-                                bool cb = !on_b && (ch == STOP_CAP || b0 < h - eps);
-                                sum += piece_cov(s, px, cv, on_a ? -FAR : a, on_b ? FAR : b, ca, cb);
+                                bool join_a = cl_join && a0 <= l + eps;
+                                bool join_b = ch_join && b0 >= h - eps;
+                                if (!(join_a && s < l) && !(join_b && s > h))
+                                {
+                                    bool on_a = (cl == STOP_ON || cl_join) && a0 <= l + eps;
+                                    bool on_b = (ch == STOP_ON || ch_join) && b0 >= h - eps;
+                                    // A dash that begins exactly at a corner has no cap there if the corner is joined.
+                                    bool ca = !on_a && (cl == STOP_CAP || a0 > l + eps);
+                                    bool cb = !on_b && (ch == STOP_CAP || b0 < h - eps);
+                                    float a_end = on_a ? ((cl == STOP_SMOOTH && g_cap == 0) ? max(a0, tr.x) : -FAR) : a;
+                                    float b_end = on_b ? ((ch == STOP_SMOOTH && g_cap == 0) ? min(b0, tr.y) : FAR) : b;
+                                    sum += piece_cov(s, px, cv, a_end, b_end, ca, cb);
+                                }
                             }
                         }
                     }
@@ -308,10 +324,19 @@ float run_cov(float s, float v, float px, float px_v, float lo, float hi, int st
             if (g_cap_after - s < reach) sum += disc_cov(g_cap_after);
             if (dense > 0.0)
             {
-                float ext = (g_cap == 0) ? 0.0 : ((g_cap == CAP_SQUARE) ? g_hw : sqrt(max(g_hw * g_hw - v * v, 0.0)));
-                float mean = min((ln.w * g_fit + 2.0 * ext * (float)count) / pat.x, 1.0);
-                float ends = saturate((min(s + 0.5 * px, h) - max(s - 0.5 * px, l)) / px);
-                sum = lerp(sum, mean * cv * ends, dense);
+                if ((cl_join && s < l) || (ch_join && s > h))
+                {
+                    sum = lerp(sum, 0.0, dense);
+                }
+                else
+                {
+                    float ext = (g_cap == 0) ? 0.0 : ((g_cap == CAP_SQUARE) ? g_hw : sqrt(max(g_hw * g_hw - v * v, 0.0)));
+                    float mean = min((ln.w * g_fit + 2.0 * ext * (float)count) / pat.x, 1.0);
+                    float l_end = cl_join ? -FAR : l;
+                    float h_end = ch_join ? FAR : h;
+                    float ends = saturate((min(s + 0.5 * px, h_end) - max(s - 0.5 * px, l_end)) / px);
+                    sum = lerp(sum, mean * cv * ends, dense);
+                }
             }
             res = max(res, (count == 0) ? sum : min(sum, cv));   // caps of two dashes may overlap, but not outside of the line
         }
@@ -688,19 +713,11 @@ bool look_at_piece(float s0, int flags, float3 div0, float3 div1, float2 pixel)
         bool on0 = start != END_OPEN && (!check0 || both_sides(s_prev, s0));
         bool on1 = end != END_OPEN && (!check1 || both_sides(s0 + len, s_next));
         g_side_s = s0;
-        // Beyond a corner the shape of the join is all that counts, however soon the dash ends behind it.
-        bool join_here = false;
-        if (on0 && start == END_CORNER && p.x < 0.0)
-        {
-            join_here = true;
-            g_join = join_cov(p, d0, float2(1.0, 0.0), join0);
-        }
-        if (on1 && end == END_CORNER && p.x > len)
-        {
-            join_here = true;
-            g_join = join_cov(p - float2(len, 0.0), float2(1.0, 0.0), d2, join1);
-        }
-        if (!join_here)
+        // Beyond a corner the shape of the join covers the straddling dash, while dashes starting past the corner still cap.
+        bool join0_here = on0 && start == END_CORNER && p.x < 0.0;
+        bool join1_here = on1 && end == END_CORNER && p.x > len;
+        if (join0_here) g_join = max(g_join, join_cov(p, d0, float2(1.0, 0.0), join0));
+        if (join1_here) g_join = max(g_join, join_cov(p - float2(len, 0.0), float2(1.0, 0.0), d2, join1));
         {
             // Along a curve to its neighbours, but not over the ends of the contour: there the pattern says nothing any more.
             bool runs0 = on0 && !check0;
@@ -708,8 +725,9 @@ bool look_at_piece(float s0, int flags, float3 div0, float3 div1, float2 pixel)
             float reach = 2.0 * g_hw + 2.0 * px;
             bool near_seam = closed && ((start == END_SMOOTH && s < reach) || (end == END_SMOOTH && s > g_total - reach));
             bool seam = near_seam && both_sides(g_total, 0.0);
-            look(0, s, p.y, px, px_v, runs0 ? 0.0 : s0, runs1 ? g_total : (s0 + len), (runs0 ? seam : on0) ? STOP_ON : STOP_CAP,
-                 (runs1 ? seam : on1) ? STOP_ON : STOP_CAP);
+            int stop0 = join0_here ? STOP_JOIN : ((runs0 ? seam : on0) ? STOP_ON : STOP_CAP);
+            int stop1 = join1_here ? STOP_JOIN : ((runs1 ? seam : on1) ? STOP_ON : STOP_CAP);
+            look(0, s, p.y, px, px_v, runs0 ? 0.0 : s0, runs1 ? g_total : (s0 + len), stop0, stop1);
             if (near_seam && !seam && g_cap != 0)
             {
                 // Caps reach over the beginning.
@@ -723,6 +741,182 @@ bool look_at_piece(float s0, int flags, float3 div0, float3 div1, float2 pixel)
         if (check1) look_beside(2, float2(len, 0.0), d2, s_next, s_next, s_next + length(next), on1 ? STOP_CUT : STOP_CAP, STOP_CUT);
     }
     return mine;
+}
+
+// KI-2220: evaluate one piece from the StyleTable segment array in shared DIP space so every overlapping piece sees the
+// exact same coverage and squared distance. Joined ends use STOP_JOIN when the adjacent piece or outer join covers the
+// other side of the vertex (zero crease), and smooth STOP_CUT when a BUTT dash ended on the adjacent piece.
+float eval_table_piece(int seg_base, int idx, float2 p_dip, out float out_d2)
+{
+    int row = g_st + seg_base + 2 + idx * 3;
+    float4 ab = fx_style[row];
+    float4 meta = fx_style[row + 1];
+    float4 ext = fx_style[row + 2];
+    float2 a = ab.xy;
+    float2 e = ab.zw - a;
+    float len = length(e);
+    float2 dir = (len > 1e-6) ? (e / len) : float2(1.0, 0.0);
+    float2 n = float2(-dir.y, dir.x);
+    float2 rel = p_dip - a;
+    float u = dot(rel, dir);
+    float v = dot(rel, n);
+    float px = max(px_along(dir), 1e-6);
+    float px_v = max(px_along(n), 1e-6);
+    out_d2 = FAR;
+    // Bound strictly inside the piece's 1.5-px AA quad margin so a pixel is never yielded to a piece that does not cover it.
+    if (abs(v) > g_hw + px_v || u < -ext.z - px || u > len + ext.w + px) return 0.0;
+
+    float t_clamped = clamp(u, 0.0, len);
+    float2 qd = rel - dir * t_clamped;
+    out_d2 = dot(qd, qd);
+
+    float s0 = meta.x;
+    g_total = meta.y;
+    g_before = meta.z;
+    g_fit = meta.w;
+    g_side = true;
+    g_side_at = a;
+    g_side_dir = dir;
+    g_side_s = s0;
+
+    int flags = (int)(ext.x + 0.5);
+    int pn = (int)(ext.y + 0.5);
+    int prev_idx = pn & 255;
+    int next_idx = (pn >> 8) & 255;
+    int start = flags & 3;
+    int end = (flags >> 2) & 3;
+    int join0 = (flags >> 4) & 3;
+    int join1 = (flags >> 6) & 3;
+    bool seam0 = (flags & 0x100) != 0;
+    bool seam1 = (flags & 0x200) != 0;
+    float s_prev = seam0 ? g_total : s0;
+    float s_next = seam1 ? 0.0 : (s0 + len);
+    bool on0 = start != END_OPEN && both_sides(s_prev, s0);
+    bool on1 = end != END_OPEN && both_sides(s0 + len, s_next);
+
+    int stop0 = STOP_CAP;
+    int stop1 = STOP_CAP;
+    float2 d0 = dir;
+    float2 d2 = dir;
+    float plen = 0.0;
+    float nlen = 0.0;
+    bool has_d0 = false;
+    bool has_d2 = false;
+    if (prev_idx < 255 && (start == END_SMOOTH || (on0 && u < 0.5 * px)))
+    {
+        float4 pab = fx_style[g_st + seg_base + 2 + prev_idx * 3];
+        float2 pe = pab.zw - pab.xy;
+        plen = length(pe);
+        d0 = (plen > 1e-6) ? (pe / plen) : float2(1.0, 0.0);
+        has_d0 = true;
+    }
+    if (next_idx < 255 && (end == END_SMOOTH || (on1 && u > len - 0.5 * px)))
+    {
+        float4 nab = fx_style[g_st + seg_base + 2 + next_idx * 3];
+        float2 ne = nab.zw - nab.xy;
+        nlen = length(ne);
+        d2 = (nlen > 1e-6) ? (ne / nlen) : float2(1.0, 0.0);
+        has_d2 = true;
+    }
+    // On a smooth curve where the pixel is outside the center of curvature (k_warp > 0.5), warp arc length along the
+    // vertex bisectors so BUTT dashes stay perpendicular to the curve without blowing up on wide INSIDE ellipses.
+    float u_s = u;
+    float px_s = px;
+    bool warped = false;
+    if ((start == END_SMOOTH && has_d0) || (end == END_SMOOTH && has_d2))
+    {
+        float t0 = (start == END_SMOOTH && has_d0) ? (-dot(d0, n) / max(1.0 + dot(d0, dir), 1e-4)) : 0.0;
+        float t1 = (end == END_SMOOTH && has_d2) ? (dot(d2, n) / max(1.0 + dot(d2, dir), 1e-4)) : 0.0;
+        float k_warp = 1.0 - v * (t0 + t1) / max(len, 1e-6);
+        if (k_warp > 0.5)
+        {
+            u_s = (u - v * t0) / k_warp;
+            px_s = px / k_warp;
+            warped = true;
+        }
+    }
+    if (on0)
+    {
+        stop0 = (start == END_SMOOTH && warped && !seam0) ? STOP_SMOOTH : STOP_JOIN;
+        if (start == END_CORNER && has_d0 && u_s < 0.5 * px_s)
+        {
+            float up = dot(rel, d0);
+            if (up < 0.0)
+            {
+                float2 pn0 = float2(-d0.y, d0.x);
+                if (up < -plen || !drawn_at(s_prev + up, -1.0) || abs(dot(rel, pn0)) > g_hw + 0.5 * px_along(pn0))
+                {
+                    stop0 = STOP_CUT;
+                }
+            }
+        }
+    }
+    if (on1)
+    {
+        stop1 = (end == END_SMOOTH && warped && !seam1) ? STOP_SMOOTH : STOP_JOIN;
+        if (end == END_CORNER && has_d2 && u_s > len - 0.5 * px_s)
+        {
+            float2 rel1 = p_dip - ab.zw;
+            float un = dot(rel1, d2);
+            if (un > 0.0)
+            {
+                float2 pn2 = float2(-d2.y, d2.x);
+                if (un > nlen || !drawn_at(s_next + un, 1.0) || abs(dot(rel1, pn2)) > g_hw + 0.5 * px_along(pn2))
+                {
+                    stop1 = STOP_CUT;
+                }
+            }
+        }
+    }
+
+    float cov = run_cov(s0 + u_s, v, px_s, px_v, s0, s0 + len, stop0, stop1);
+    if (on0 && start == END_CORNER && u <= 0.0 && has_d0 && dot(rel, d0) >= 0.0)
+    {
+        cov = max(cov, join_cov(rel, d0, dir, join0));
+    }
+    if (on1 && end == END_CORNER && u >= len && has_d2)
+    {
+        float2 rel1 = p_dip - ab.zw;
+        if (dot(rel1, d2) <= 0.0) cov = max(cov, join_cov(rel1, dir, d2, join1));
+    }
+    return cov;
+}
+
+float draw_table_piece(int seg_base, int my_idx, float4 nb0, float4 nb1, float2 pixel)
+{
+    float4 inv_m = fx_style[g_st + seg_base];
+    float2 inv_t = fx_style[g_st + seg_base + 1].xy;
+    float2 p_dip = inv_m.xy * pixel.x + inv_m.zw * pixel.y + inv_t;
+    g_p = p_dip;
+    g_jx = inv_m.xy;
+    g_jy = inv_m.zw;
+    float d2_mine;
+    float cov = eval_table_piece(seg_base, my_idx, p_dip, d2_mine);
+    if (cov <= 0.0) return 0.0;
+    // Yield only to a neighbor that actually draws here and ranks higher under the strict total order (cov, -dist2, -idx).
+    bool done = false;
+    [loop]
+    for (int w = 0; w < 8 && !done; ++w)
+    {
+        float f = (w < 4)
+            ? ((w == 0) ? nb0.x : ((w == 1) ? nb0.y : ((w == 2) ? nb0.z : nb0.w)))
+            : ((w == 4) ? nb1.x : ((w == 5) ? nb1.y : ((w == 6) ? nb1.z : nb1.w)));
+        int v = (int)(f + 0.5);
+        [loop]
+        for (int b = 0; b < 2; ++b)
+        {
+            int j = v & 255;
+            v = v >> 8;
+            if (j >= 255) { done = true; break; }
+            float d2_j;
+            float cov_j = eval_table_piece(seg_base, j, p_dip, d2_j);
+            if (cov_j > cov || (cov_j == cov && (d2_j < d2_mine || (d2_j == d2_mine && j < my_idx))))
+            {
+                return 0.0;
+            }
+        }
+    }
+    return cov;
 }
 
 float4 ps_stroke(VSOut i) : SV_Target
@@ -759,11 +953,20 @@ float4 ps_stroke(VSOut i) : SV_Target
         look_side_s[n] = float2(0.0, 0.0);
     }
 
-    bool mine = true;
-    if (g_shape == SHAPE_RRECT) look_at_rrect(i.paint0);
-    else if (g_shape == SHAPE_ARC) look_at_arc((flags & 1) != 0);
-    else mine = look_at_piece(i.shape_size.z, flags, i.paint0.xyz, float3(i.extra_zw.zw, i.paint1_meta.x), floor(i.phys_pos) + 0.5);
-    float cov = mine ? look_all() : 0.0;
+    int seg_base = (int)(fx_style[g_st + FX_DASH].z + 0.5);
+    float cov = 0.0;
+    if (g_shape == SHAPE_PIECE && seg_base > 0)
+    {
+        cov = draw_table_piece(seg_base, (int)(g_size.y + 0.5), i.paint0, float4(i.paint1_meta.xy, i.extra_zw.zw), floor(i.phys_pos) + 0.5);
+    }
+    else
+    {
+        bool mine = true;
+        if (g_shape == SHAPE_RRECT) look_at_rrect(i.paint0);
+        else if (g_shape == SHAPE_ARC) look_at_arc((flags & 1) != 0);
+        else mine = look_at_piece(i.shape_size.z, flags, i.paint0.xyz, float3(i.extra_zw.zw, i.paint1_meta.x), floor(i.phys_pos) + 0.5);
+        cov = mine ? look_all() : 0.0;
+    }
     if (cov <= 0.0)
     {
         discard;

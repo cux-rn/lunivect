@@ -357,21 +357,22 @@ bool lnv_r2d_fx_paint_(LnvCanvas *c, const LnvCanvasPaint *paint, const char *fn
 
 /* ---- The table ------------------------------------------------------------------------------- */
 
-bool lnv_r2d_fx_style_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const char *fn, LnvR2dDrawItem_ *io_item, uint32_t *out_index)
+bool lnv_r2d_fx_style_extra_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const float (*extra)[4], uint32_t extra_rows,
+                             const char *fn, LnvR2dDrawItem_ *io_item, uint32_t *out_index)
 {
     LnvRender2D *r = c->r2d;
     LnvR2dFx_ *fx = r->fx;
-    uint32_t rows = style->rows + style->stop_rows, unit = 1u, at;
+    uint32_t rows = style->rows + style->stop_rows, total = rows + extra_rows, unit = 1u, at;
     float all[LNV_R2D_FX_MAX_ROWS][4];
 
     memcpy(all, style->row, (size_t)style->rows * sizeof(all[0]));
     memcpy(all + style->rows, style->stops, (size_t)style->stop_rows * sizeof(all[0]));
     if (style->stop_rows > 0u) all[0][2] = (float)style->rows;
     if (out_index == NULL && r->caps.uniform_offset_alignment > 16u) unit = r->caps.uniform_offset_alignment / 16u;
-    if (fx->table_seq != r->pass_seq || fx->last_rows != rows || fx->last_at % unit != 0u ||
+    if (extra_rows > 0u || fx->table_seq != r->pass_seq || fx->last_rows != rows || fx->last_at % unit != 0u ||
         memcmp(fx->last, all, (size_t)rows * sizeof(all[0])) != 0) {
         at = (fx->table_rows + unit - 1u) / unit * unit;
-        if (fx->table_seq != r->pass_seq || at + rows > LNV_R2D_FX_TABLE_ROWS) {
+        if (fx->table_seq != r->pass_seq || at + total > LNV_R2D_FX_TABLE_ROWS) {
             /* Twice the size: what is bound always has LNV_R2D_FX_TABLE_ROWS, also if it begins with the last record. */
             const uint64_t bytes = 2u * (uint64_t)LNV_R2D_FX_TABLE_ROWS * sizeof(all[0]);
             LnvResult res = lnv_gpu_frame_alloc(r->device, bytes,
@@ -386,10 +387,15 @@ bool lnv_r2d_fx_style_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const char *fn
             r->pending_upload_bytes_for_pass += bytes;
         }
         memcpy((float *)fx->table.data + (size_t)at * 4u, all, (size_t)rows * sizeof(all[0]));
-        memcpy(fx->last, all, (size_t)rows * sizeof(all[0]));
+        if (extra_rows > 0u) {
+            memcpy((float *)fx->table.data + (size_t)(at + rows) * 4u, extra, (size_t)extra_rows * sizeof(all[0]));
+            fx->last_rows = 0u;
+        } else {
+            memcpy(fx->last, all, (size_t)rows * sizeof(all[0]));
+            fx->last_rows = rows;
+        }
         fx->last_at = at;
-        fx->last_rows = rows;
-        fx->table_rows = at + rows;
+        fx->table_rows = at + total;
     }
     io_item->fx.table_buf = fx->table.buffer.id;
     io_item->fx.table_off = fx->table.offset;
@@ -397,6 +403,11 @@ bool lnv_r2d_fx_style_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const char *fn
     if (out_index != NULL) *out_index = fx->last_at;
     else io_item->fx.table_off += (uint64_t)fx->last_at * sizeof(all[0]);
     return true;
+}
+
+bool lnv_r2d_fx_style_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const char *fn, LnvR2dDrawItem_ *io_item, uint32_t *out_index)
+{
+    return lnv_r2d_fx_style_extra_(c, style, NULL, 0u, fn, io_item, out_index);
 }
 
 void lnv_r2d_fx_push_(LnvCanvas *c, LnvR2dDrawItem_ *item, const char *fn)

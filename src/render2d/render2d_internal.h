@@ -1000,6 +1000,8 @@ const LnvPaint *lnv_r2d_fx_plain_paint_(const LnvCanvasPaint *paint);
 /* Put the record into a table. Afterwards io_item->fx says which one, *out_index where. NULL: the table of the item begins with the
  * record, for geometry that is kept and cannot say where it is. */
 bool lnv_r2d_fx_style_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const char *fn, LnvR2dDrawItem_ *io_item, uint32_t *out_index);
+bool lnv_r2d_fx_style_extra_(LnvCanvas *c, const LnvR2dFxStyle_ *style, const float (*extra)[4], uint32_t extra_rows,
+                             const char *fn, LnvR2dDrawItem_ *io_item, uint32_t *out_index);
 /* Premultiplied, with the opacity. */
 void lnv_r2d_fx_color_(LnvColor8 col, float opacity, float out[4]);
 /* Fill in what every item needs and record it. */
