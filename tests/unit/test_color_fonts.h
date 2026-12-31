@@ -1069,7 +1069,7 @@ static inline uint8_t *lnv_build_synth_cbdt_ttf(const char *family, size_t *out_
 }
 
 /* ---- 5. sbix bitmap color test font (2 strikes: 32 ppem & 64 ppem, 'png ') ------------------- */
-static inline uint8_t *lnv_build_synth_sbix_ttf(const char *family, size_t *out_size)
+static inline uint8_t *lnv_build_synth_sbix_glyf_ttf(const char *family, bool outlines, size_t *out_size)
 {
     TcfCmapPair_ pair = {'S', 1u};
     TcfBaseTables_ bt;
@@ -1080,7 +1080,7 @@ static inline uint8_t *lnv_build_synth_sbix_ttf(const char *family, size_t *out_
     size_t s0_off, s1_off;
     uint8_t *ttf;
 
-    tcf_build_base(family != NULL ? family : "SynthSbix", 2u, &pair, 1u, false, &bt);
+    tcf_build_base(family != NULL ? family : "SynthSbix", 2u, &pair, 1u, outlines, &bt);
     tcf_fill_quadrant_rgba(px32, 32u, 32u);
     tcf_fill_quadrant_rgba(px64, 64u, 64u);
     tcf_make_png_rgba(32u, 32u, px32, &png32);
@@ -1131,6 +1131,11 @@ static inline uint8_t *lnv_build_synth_sbix_ttf(const char *family, size_t *out_
     tcf_buf_free(&sbix);
     tcf_base_free(&bt);
     return ttf;
+}
+
+static inline uint8_t *lnv_build_synth_sbix_ttf(const char *family, size_t *out_size)
+{
+    return lnv_build_synth_sbix_glyf_ttf(family, false, out_size);
 }
 
 /* ---- 6. Malicious / Bomb COLRv1 test font (cycle, depth, paint-count, stop-count) ------------ */

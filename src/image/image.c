@@ -9,6 +9,7 @@
  * single-TU amalgamation/unity builds all required Wuffs modules are enabled once here.
  */
 #include "image_color.h"
+#include "image_png.h"
 
 #include <string.h>
 
@@ -30,11 +31,22 @@
 #endif
 #include <wuffs-v0.4.c>
 
+/* A decoder of Wuffs. One table for each, and lnv_image_decode_png_ names only the first: a program that has pictures in its fonts and
+ * reads none itself has no JPEG decoder in it (docs/decisions/2026-12-31-widget-groups.md). */
+typedef struct LnvImageWuffs_ {
+    LnvImageFormat format;
+    size_t (*mem_size)(void);
+    wuffs_base__status (*init)(void *mem, size_t mem_size);
+    wuffs_base__status (*config)(void *mem, wuffs_base__image_config *ic, wuffs_base__io_buffer *src);
+    uint64_t (*workbuf_len)(const void *mem);
+    wuffs_base__status (*frame)(void *mem, wuffs_base__pixel_buffer *pb, wuffs_base__io_buffer *src, wuffs_base__slice_u8 work);
+} LnvImageWuffs_;
+
 typedef struct LnvImageDecoder_ {
     const LnvAllocator *allocator;
+    const LnvImageWuffs_ *w;
     void *mem;
     size_t mem_size;
-    LnvImageFormat format;
 } LnvImageDecoder_;
 
 static uint16_t lnv_image_le16_(const unsigned char *p)
@@ -58,30 +70,60 @@ static uint32_t lnv_image_be32_(const unsigned char *p)
 }
 
 /*
- * The concrete decoders are called directly, not through Wuffs' generic wuffs_base__image_decoder
- * interface: that one calls them through function pointers of another type (a vtable of
- * void*-taking functions), which UBSan's -fsanitize=function reports as undefined behaviour.
+ * Not Wuffs' generic wuffs_base__image_decoder interface: that one calls the decoders through function pointers of another type (a
+ * vtable of void*-taking functions), which UBSan's -fsanitize=function reports as undefined behaviour.
  */
-static wuffs_base__status lnv_image_wuffs_config_(LnvImageDecoder_ *d, wuffs_base__image_config *ic, wuffs_base__io_buffer *src)
+static size_t lnv_image_png_mem_size_(void) { return sizeof__wuffs_png__decoder(); }
+
+static wuffs_base__status lnv_image_png_init_(void *mem, size_t mem_size)
 {
-    if (d->format == LNV_IMAGE_FORMAT_PNG) return wuffs_png__decoder__decode_image_config((wuffs_png__decoder *)d->mem, ic, src);
-    return wuffs_jpeg__decoder__decode_image_config((wuffs_jpeg__decoder *)d->mem, ic, src);
+    return wuffs_png__decoder__initialize((wuffs_png__decoder *)mem, mem_size, WUFFS_VERSION, WUFFS_INITIALIZE__DEFAULT_OPTIONS);
 }
 
-static uint64_t lnv_image_wuffs_workbuf_len_(const LnvImageDecoder_ *d)
+static wuffs_base__status lnv_image_png_config_(void *mem, wuffs_base__image_config *ic, wuffs_base__io_buffer *src)
 {
-    if (d->format == LNV_IMAGE_FORMAT_PNG) return wuffs_png__decoder__workbuf_len((const wuffs_png__decoder *)d->mem).max_incl;
-    return wuffs_jpeg__decoder__workbuf_len((const wuffs_jpeg__decoder *)d->mem).max_incl;
+    return wuffs_png__decoder__decode_image_config((wuffs_png__decoder *)mem, ic, src);
 }
 
-static wuffs_base__status lnv_image_wuffs_frame_(LnvImageDecoder_ *d, wuffs_base__pixel_buffer *pb, wuffs_base__io_buffer *src,
-                                                 wuffs_base__slice_u8 work)
+static uint64_t lnv_image_png_workbuf_len_(const void *mem)
 {
-    if (d->format == LNV_IMAGE_FORMAT_PNG) {
-        return wuffs_png__decoder__decode_frame((wuffs_png__decoder *)d->mem, pb, src, WUFFS_BASE__PIXEL_BLEND__SRC, work, NULL);
-    }
-    return wuffs_jpeg__decoder__decode_frame((wuffs_jpeg__decoder *)d->mem, pb, src, WUFFS_BASE__PIXEL_BLEND__SRC, work, NULL);
+    return wuffs_png__decoder__workbuf_len((const wuffs_png__decoder *)mem).max_incl;
 }
+
+static wuffs_base__status lnv_image_png_frame_(void *mem, wuffs_base__pixel_buffer *pb, wuffs_base__io_buffer *src, wuffs_base__slice_u8 work)
+{
+    return wuffs_png__decoder__decode_frame((wuffs_png__decoder *)mem, pb, src, WUFFS_BASE__PIXEL_BLEND__SRC, work, NULL);
+}
+
+static const LnvImageWuffs_ lnv_image_wuffs_png_ = {
+    LNV_IMAGE_FORMAT_PNG, lnv_image_png_mem_size_, lnv_image_png_init_, lnv_image_png_config_, lnv_image_png_workbuf_len_, lnv_image_png_frame_,
+};
+
+static size_t lnv_image_jpeg_mem_size_(void) { return sizeof__wuffs_jpeg__decoder(); }
+
+static wuffs_base__status lnv_image_jpeg_init_(void *mem, size_t mem_size)
+{
+    return wuffs_jpeg__decoder__initialize((wuffs_jpeg__decoder *)mem, mem_size, WUFFS_VERSION, WUFFS_INITIALIZE__DEFAULT_OPTIONS);
+}
+
+static wuffs_base__status lnv_image_jpeg_config_(void *mem, wuffs_base__image_config *ic, wuffs_base__io_buffer *src)
+{
+    return wuffs_jpeg__decoder__decode_image_config((wuffs_jpeg__decoder *)mem, ic, src);
+}
+
+static uint64_t lnv_image_jpeg_workbuf_len_(const void *mem)
+{
+    return wuffs_jpeg__decoder__workbuf_len((const wuffs_jpeg__decoder *)mem).max_incl;
+}
+
+static wuffs_base__status lnv_image_jpeg_frame_(void *mem, wuffs_base__pixel_buffer *pb, wuffs_base__io_buffer *src, wuffs_base__slice_u8 work)
+{
+    return wuffs_jpeg__decoder__decode_frame((wuffs_jpeg__decoder *)mem, pb, src, WUFFS_BASE__PIXEL_BLEND__SRC, work, NULL);
+}
+
+static const LnvImageWuffs_ lnv_image_wuffs_jpeg_ = {
+    LNV_IMAGE_FORMAT_JPEG, lnv_image_jpeg_mem_size_, lnv_image_jpeg_init_, lnv_image_jpeg_config_, lnv_image_jpeg_workbuf_len_, lnv_image_jpeg_frame_,
+};
 
 LnvImageFormat lnv_image_detect(const void *data, size_t size)
 {
@@ -265,32 +307,23 @@ static void lnv_image_decoder_free_(LnvImageDecoder_ *d)
     d->mem = NULL;
 }
 
-/* Detect PNG/JPEG, create its decoder and read the header into `ic`. */
-static LnvResult lnv_image_open_(LnvContext *ctx, const char *fn, const void *data, size_t size, LnvImageDecoder_ *d,
+/* Create the decoder `w` and read the header into `ic`. */
+static LnvResult lnv_image_open_(LnvContext *ctx, const char *fn, const LnvImageWuffs_ *w, const void *data, size_t size, LnvImageDecoder_ *d,
                                  wuffs_base__io_buffer *src, wuffs_base__image_config *ic)
 {
     wuffs_base__status st;
     memset(d, 0, sizeof(*d));
     d->allocator = lnv_context_allocator(ctx);
-    d->format = lnv_image_detect(data, size);
-    if (d->format != LNV_IMAGE_FORMAT_PNG && d->format != LNV_IMAGE_FORMAT_JPEG) {
-        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: unsupported image format", fn);
-    }
-    d->mem_size = d->format == LNV_IMAGE_FORMAT_PNG ? sizeof__wuffs_png__decoder() : sizeof__wuffs_jpeg__decoder();
+    d->w = w;
+    d->mem_size = w->mem_size();
     d->mem = lnv_alloc(d->allocator, d->mem_size, LNV_IMAGE_DECODER_ALIGN_);
     if (d->mem == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (decoder)", fn);
-    if (d->format == LNV_IMAGE_FORMAT_PNG) {
-        st = wuffs_png__decoder__initialize((wuffs_png__decoder *)d->mem, d->mem_size, WUFFS_VERSION,
-                                            WUFFS_INITIALIZE__DEFAULT_OPTIONS);
-    } else {
-        st = wuffs_jpeg__decoder__initialize((wuffs_jpeg__decoder *)d->mem, d->mem_size, WUFFS_VERSION,
-                                             WUFFS_INITIALIZE__DEFAULT_OPTIONS);
-    }
+    st = w->init(d->mem, d->mem_size);
     if (!wuffs_base__status__is_ok(&st)) return lnv_image_status_(ctx, fn, st);
     /* closed = true: the whole file is here, so running out of data is an error, not a suspension */
     *src = wuffs_base__ptr_u8__reader((uint8_t *)(uintptr_t)data, size, true);
     memset(ic, 0, sizeof(*ic));
-    st = lnv_image_wuffs_config_(d, ic, src);
+    st = w->config(d->mem, ic, src);
     if (!wuffs_base__status__is_ok(&st)) return lnv_image_status_(ctx, fn, st);
     return LNV_OK;
 }
@@ -317,10 +350,10 @@ static bool lnv_image_png_alpha_(const unsigned char *p, size_t size)
 static void lnv_image_fill_info_(const LnvImageDecoder_ *d, const void *data, size_t size, const wuffs_base__image_config *ic,
                                  LnvImageInfo *out)
 {
-    out->format = d->format;
+    out->format = d->w->format;
     out->width = wuffs_base__pixel_config__width(&ic->pixcfg);
     out->height = wuffs_base__pixel_config__height(&ic->pixcfg);
-    out->has_alpha = d->format == LNV_IMAGE_FORMAT_PNG && lnv_image_png_alpha_((const unsigned char *)data, size);   /* JPEG: none */
+    out->has_alpha = d->w->format == LNV_IMAGE_FORMAT_PNG && lnv_image_png_alpha_((const unsigned char *)data, size);   /* JPEG: none */
 }
 
 LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size, LnvImageInfo *out_info)
@@ -340,7 +373,10 @@ LnvResult lnv_image_info(LnvContext *ctx, const void *data, size_t size, LnvImag
     if (fmt == LNV_IMAGE_FORMAT_WEBP) {
         return lnv_image_webp_info_(ctx, "lnv_image_info", (const unsigned char *)data, size, out_info);
     }
-    r = lnv_image_open_(ctx, "lnv_image_info", data, size, &d, &src, &ic);
+    if (fmt != LNV_IMAGE_FORMAT_PNG && fmt != LNV_IMAGE_FORMAT_JPEG) {
+        return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "lnv_image_info: unsupported image format");
+    }
+    r = lnv_image_open_(ctx, "lnv_image_info", fmt == LNV_IMAGE_FORMAT_PNG ? &lnv_image_wuffs_png_ : &lnv_image_wuffs_jpeg_, data, size, &d, &src, &ic);
     if (r == LNV_OK) lnv_image_fill_info_(&d, data, size, &ic, out_info);
     lnv_image_decoder_free_(&d);
     return r;
@@ -364,8 +400,8 @@ static LnvResult lnv_image_check_desc_(LnvContext *ctx, const char *fn, const Ln
 }
 
 /* A PNG or JPEG: as RGBA8, or with `deep` as BGRA with 16 bits per channel (PNG only, straight). `dd` is checked. */
-static LnvResult lnv_image_decode_wuffs_(LnvContext *ctx, const char *fn, const void *data, size_t size, const LnvImageDecodeDesc *dd,
-                                         bool deep, LnvImage *out_image)
+static LnvResult lnv_image_decode_wuffs_(LnvContext *ctx, const char *fn, const LnvImageWuffs_ *w, const void *data, size_t size,
+                                         const LnvImageDecodeDesc *dd, bool deep, LnvImage *out_image)
 {
     LnvImageDecoder_ d;
     wuffs_base__io_buffer src;
@@ -377,7 +413,7 @@ static LnvResult lnv_image_decode_wuffs_(LnvContext *ctx, const char *fn, const 
     size_t row = 0, bytes = 0;
     uint8_t *px = NULL, *work = NULL;
     LnvResult r;
-    r = lnv_image_open_(ctx, fn, data, size, &d, &src, &ic);
+    r = lnv_image_open_(ctx, fn, w, data, size, &d, &src, &ic);
     if (r != LNV_OK) {
         lnv_image_decoder_free_(&d);
         return r;
@@ -393,7 +429,7 @@ static LnvResult lnv_image_decode_wuffs_(LnvContext *ctx, const char *fn, const 
         }
     }
     if (r == LNV_OK) {
-        work_len = lnv_image_wuffs_workbuf_len_(&d);
+        work_len = w->workbuf_len(d.mem);
         work_cap = pixels > (UINT64_MAX - LNV_IMAGE_WORK_FIXED_) / LNV_IMAGE_WORK_PER_PIXEL_
                        ? UINT64_MAX
                        : pixels * LNV_IMAGE_WORK_PER_PIXEL_ + LNV_IMAGE_WORK_FIXED_;
@@ -415,7 +451,7 @@ static LnvResult lnv_image_decode_wuffs_(LnvContext *ctx, const char *fn, const 
          * fuzz_image_jpeg; tests/image/data/unwritten_pixels.jpg): start from transparent black, or
          * opaque black for JPEG, which has no alpha, so that no old heap contents reach the image. */
         memset(px, 0, bytes);
-        if (d.format == LNV_IMAGE_FORMAT_JPEG) {
+        if (w->format == LNV_IMAGE_FORMAT_JPEG) {
             size_t i;
             for (i = 3; i < bytes; i += 4) px[i] = 255u;
         }
@@ -424,7 +460,7 @@ static LnvResult lnv_image_decode_wuffs_(LnvContext *ctx, const char *fn, const 
                                       WUFFS_BASE__PIXEL_SUBSAMPLING__NONE, info.width, info.height);
         st = wuffs_base__pixel_buffer__set_from_slice(&pb, &ic.pixcfg, wuffs_base__make_slice_u8(px, bytes));
         if (wuffs_base__status__is_ok(&st)) {
-            st = lnv_image_wuffs_frame_(&d, &pb, &src, wuffs_base__make_slice_u8(work, (size_t)work_len));
+            st = w->frame(d.mem, &pb, &src, wuffs_base__make_slice_u8(work, (size_t)work_len));
         }
         if (!wuffs_base__status__is_ok(&st)) r = lnv_image_status_(ctx, fn, st);
     }
@@ -478,7 +514,20 @@ LnvResult lnv_image_decode(LnvContext *ctx, const void *data, size_t size, const
         if (r != LNV_OK) return r;
         return codec->decode_still(ctx, fn, data, size, &dd, out_image);
     }
-    return lnv_image_decode_wuffs_(ctx, fn, data, size, &dd, false, out_image);
+    if (fmt != LNV_IMAGE_FORMAT_PNG && fmt != LNV_IMAGE_FORMAT_JPEG) return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: unsupported image format", fn);
+    return lnv_image_decode_wuffs_(ctx, fn, fmt == LNV_IMAGE_FORMAT_PNG ? &lnv_image_wuffs_png_ : &lnv_image_wuffs_jpeg_, data, size, &dd, false,
+                                   out_image);
+}
+
+/* Nothing here may name lnv_image_wuffs_jpeg_: the linker leaves the decoder out where only this is called. */
+LnvResult lnv_image_decode_png_(LnvContext *ctx, const char *fn, const void *data, size_t size, const LnvImageDecodeDesc *dd, LnvImage *out_image)
+{
+    LnvResult r;
+    memset(out_image, 0, sizeof(*out_image));
+    r = lnv_image_check_desc_(ctx, fn, dd);
+    if (r != LNV_OK) return r;
+    if (lnv_image_detect(data, size) != LNV_IMAGE_FORMAT_PNG) return lnv_context_fail(ctx, LNV_ERR_UNSUPPORTED, "%s: not a PNG", fn);
+    return lnv_image_decode_wuffs_(ctx, fn, &lnv_image_wuffs_png_, data, size, dd, false, out_image);
 }
 
 LnvResult lnv_image_decode_png16_(LnvContext *ctx, const char *fn, const void *data, size_t size, const LnvImageDecodeDesc *dd,
@@ -487,7 +536,7 @@ LnvResult lnv_image_decode_png16_(LnvContext *ctx, const char *fn, const void *d
     LnvResult r;
     memset(out_image, 0, sizeof(*out_image));
     r = lnv_image_check_desc_(ctx, fn, dd);
-    return r == LNV_OK ? lnv_image_decode_wuffs_(ctx, fn, data, size, dd, true, out_image) : r;
+    return r == LNV_OK ? lnv_image_decode_wuffs_(ctx, fn, &lnv_image_wuffs_png_, data, size, dd, true, out_image) : r;
 }
 
 bool lnv_image_inflate_(const LnvAllocator *allocator, const uint8_t *src, size_t size, uint8_t *dst, size_t cap, size_t *out_size)

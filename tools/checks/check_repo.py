@@ -109,6 +109,9 @@ ALLOWED_INTERNAL_INCLUDES = {
     ("render2d", "src/text/text_pieces.h"),
     ("ui", "src/text/text_pieces.h"),
     ("ui", "src/render2d/text_draw_ex.h"),
+    # Accepted RFC-0008 §7: the bitmaps of colour glyphs are PNG, and a program with nothing but text has no use for the other formats.
+    # Text depends on Image already; the header has one function.
+    ("text", "src/image/image_png.h"),
     # Accepted RFC-0056 §2.2, §6: the UI draws a drawing through the functions that the drawing brings along, so that a program without
     # one is not linked with the code that plays it, and tells the canvas what `currentColor` is in an Image.
     ("ui", "src/render2d/drawing_ops.h"),

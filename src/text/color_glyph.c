@@ -9,6 +9,7 @@
 
 #if defined(LNV_HAS_IMAGE)
 #  include "lunivect/image.h"
+#  include "../image/image_png.h"
 #endif
 
 #include <ft2build.h>
@@ -2236,7 +2237,7 @@ static LnvResult cg_rasterize_bitmap_png(LnvTextEngine *engine, const LnvFontFac
     idec.limits.max_pixels = (uint64_t)LNV_TEXT_MAX_BITMAP_STRIKE_PX * (uint64_t)LNV_TEXT_MAX_BITMAP_STRIKE_PX;
     memset(&img, 0, sizeof(img));
 
-    res = lnv_image_decode(engine->ctx, png_data, (size_t)png_len, &idec, &img);
+    res = lnv_image_decode_png_(engine->ctx, "lnv_text_rasterize_glyph", png_data, (size_t)png_len, &idec, &img);
     hb_blob_destroy(png_blob);
     if (res != LNV_OK) {
         hb_font_destroy(sub);
