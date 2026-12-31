@@ -4313,6 +4313,75 @@ static void test_media_m4a_high_sample_rate(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-389: ffmpeg writes a `btrt` box after the `alac` magic cookie inside `stsd` for `.mp4` ALAC;
+ * Windows Media Foundation rejects it unless `btrt` is hidden as `free`. */
+static void test_media_m4a_alac_with_btrt(void)
+{
+    static const uint8_t k_btrt[20] = {
+        0x00u, 0x00u, 0x00u, 0x14u, 'b', 't', 'r', 't',
+        0x00u, 0x00u, 0x10u, 0x00u, 0x00u, 0x04u, 0xE2u, 0x00u,
+        0x00u, 0x03u, 0xA9u, 0x80u
+    };
+    LnvContext *ctx = tmed_ctx_create_();
+    size_t sz = 0u;
+    uint8_t *file = oa_load_fixture_("chirp_alac_44100.m4a", &sz);
+    const size_t moov = oa_find_box_(file, 0u, sz, "moov");
+    const size_t trak = oa_find_box_(file, moov + 8u, moov + oa_box_size_(file, moov), "trak");
+    const size_t mdia = oa_find_box_(file, trak + 8u, trak + oa_box_size_(file, trak), "mdia");
+    const size_t minf = oa_find_box_(file, mdia + 8u, mdia + oa_box_size_(file, mdia), "minf");
+    const size_t stbl = oa_find_box_(file, minf + 8u, minf + oa_box_size_(file, minf), "stbl");
+    const size_t stsd = oa_find_box_(file, stbl + 8u, stbl + oa_box_size_(file, stbl), "stsd");
+    const size_t alac = stsd + 16u;
+    const size_t alac_sz = oa_box_size_(file, alac);
+    const size_t insert_at = alac + alac_sz;
+    LnvMediaSource *src = NULL;
+
+    LNV_REQUIRE(sz + sizeof(k_btrt) < 65536u);
+    LNV_REQUIRE(memcmp(file + alac + 4u, "alac", 4u) == 0);
+    /* Mirror ffmpeg's default `.mp4` ftyp + `btrt` after the inner `alac` box. */
+    memcpy(file + 8u, "isom", 4u);
+    memmove(file + insert_at + sizeof(k_btrt), file + insert_at, sz - insert_at);
+    memcpy(file + insert_at, k_btrt, sizeof(k_btrt));
+    qa_wr_be32_(file + alac, (uint32_t)(alac_sz + sizeof(k_btrt)));
+    qa_wr_be32_(file + stsd, (uint32_t)(oa_box_size_(file, stsd) + sizeof(k_btrt)));
+    qa_wr_be32_(file + stbl, (uint32_t)(oa_box_size_(file, stbl) + sizeof(k_btrt)));
+    qa_wr_be32_(file + minf, (uint32_t)(oa_box_size_(file, minf) + sizeof(k_btrt)));
+    qa_wr_be32_(file + mdia, (uint32_t)(oa_box_size_(file, mdia) + sizeof(k_btrt)));
+    qa_wr_be32_(file + trak, (uint32_t)(oa_box_size_(file, trak) + sizeof(k_btrt)));
+    qa_wr_be32_(file + moov, (uint32_t)(oa_box_size_(file, moov) + sizeof(k_btrt)));
+    sz += sizeof(k_btrt);
+
+    if (oa_open_m4a_(ctx, file, sz, &src)) {
+        LnvMediaAudioDecoder *dec = NULL;
+        LnvMediaAudioDecoderDesc dd = lnv_media_audio_decoder_desc_default();
+        dd.output_format = LNV_AUDIO_FMT_F32;
+        LNV_CHECK_EQ_INT(lnv_media_audio_decoder_create(src, &dd, &dec), LNV_OK);
+        if (dec != NULL) {
+            OaDecoded_ all = oa_decode_f32_(dec, 1u);
+            float pcm[256];
+            uint64_t actual = 0u;
+            uint32_t got = 0u, i;
+            LNV_CHECK_EQ_INT(all.end, LNV_OK);
+            LNV_CHECK_EQ_U64(all.frames, OA_M4A_FRAMES);
+            for (i = 0u; i < OA_M4A_FRAMES && i < all.frames; i += 997u) {
+                LNV_CHECK_NEAR(all.pcm[i], oa_sweep_(i), 1.0e-4);
+            }
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_seek(dec, 20000u, LNV_MEDIA_SEEK_EXACT, &actual), LNV_OK);
+            LNV_CHECK_EQ_U64(actual, 20000u);
+            LNV_CHECK_EQ_INT(lnv_media_audio_decoder_read_frames(dec, pcm, 256u, &got), LNV_OK);
+            LNV_CHECK_EQ_INT(got, 256u);
+            for (i = 0u; i < got && 20000u + i < all.frames; i += 37u) {
+                LNV_CHECK_NEAR(pcm[i], all.pcm[20000u + i], 1.0e-4);
+            }
+            free(all.pcm);
+            lnv_media_audio_decoder_destroy(dec);
+        }
+        lnv_media_source_destroy(src);
+    }
+    free(file);
+    lnv_context_destroy(ctx);
+}
+
 /* A seekable reader that counts what is read. */
 typedef struct OaCountReader_ {
     const uint8_t *data;
@@ -5180,6 +5249,7 @@ LNV_TEST_SUITE(media) = {
     { "media.decode.m4a_blank_without_end", test_media_m4a_blank_without_end },
     { "media.decode.m4a_long_blank", test_media_m4a_long_blank },
     { "media.decode.m4a_high_sample_rate", test_media_m4a_high_sample_rate },
+    { "media.decode.m4a_alac_with_btrt", test_media_m4a_alac_with_btrt },
     { "media.decode.mp3_seek_reads_little", test_media_mp3_seek_reads_little },
     { "media.decode.reader_that_returns_little", test_media_reader_that_returns_little },
     { "media.decode.m4a_reader_that_returns_little", test_media_m4a_reader_that_returns_little },

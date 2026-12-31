@@ -172,6 +172,14 @@ static bool win_mf_has_decoder_(WinMfRuntime_ *rt, const GUID *subtype)
     return count > 0u;
 }
 
+typedef struct WinMfAlacPatch_ {
+    int64_t  btrt_at;     /* offset of `btrt` type -> "free", or 0 */
+    int64_t  alac_sz_at;  /* offset of `alac` 32-bit size -> alac_new_sz, or 0 */
+    uint32_t alac_new_sz;
+    int64_t  stsd_sz_at;  /* offset of `stsd` 32-bit size -> stsd_new_sz, or 0 */
+    uint32_t stsd_new_sz;
+} WinMfAlacPatch_;
+
 /* Minimal COM IMFByteStream + IMFAttributes wrapper around LnvMediaReader_ (zero global state). */
 typedef struct LnvMfByteStream_ {
     IMFByteStreamVtbl        *lpVtbl;
@@ -185,6 +193,7 @@ typedef struct LnvMfByteStream_ {
     QWORD                     pos;
     bool                      closed;
     int64_t                   trak_at; /* see lnv_mp4_stream_read_ */
+    WinMfAlacPatch_           alac_patch; /* KI-389 */
 } LnvMfByteStream_;
 
 static void mfbs_detach_(LnvMfByteStream_ *s)
@@ -315,6 +324,16 @@ static HRESULT STDMETHODCALLTYPE mfbs_is_eos_(IMFByteStream *This, BOOL *pfEnd)
     return S_OK;
 }
 
+static void win_mf_patch_4_(uint8_t *buf, int64_t got, int64_t pos, int64_t at, const uint8_t bytes[4])
+{
+    uint32_t i;
+    if (at <= 0 || at <= pos - 4 || at - pos >= got) return;
+    for (i = 0u; i < 4u; ++i) {
+        const int64_t k = at + (int64_t)i - pos;
+        if (k >= 0 && k < got) buf[k] = bytes[i];
+    }
+}
+
 static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG cb, ULONG *pcbRead)
 {
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
@@ -327,6 +346,26 @@ static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG
         return MF_E_SHUTDOWN;
     }
     got = lnv_mp4_stream_read_(s->reader, s->pos, pb, (size_t)cb, s->trak_at);
+    if (got > 0 && s->alac_patch.btrt_at > 0) {
+        static const uint8_t k_free[4] = { 'f', 'r', 'e', 'e' };
+        win_mf_patch_4_(pb, got, (int64_t)s->pos, s->alac_patch.btrt_at, k_free);
+        if (s->alac_patch.alac_sz_at > 0) {
+            uint8_t be[4];
+            be[0] = (uint8_t)(s->alac_patch.alac_new_sz >> 24);
+            be[1] = (uint8_t)(s->alac_patch.alac_new_sz >> 16);
+            be[2] = (uint8_t)(s->alac_patch.alac_new_sz >> 8);
+            be[3] = (uint8_t)(s->alac_patch.alac_new_sz);
+            win_mf_patch_4_(pb, got, (int64_t)s->pos, s->alac_patch.alac_sz_at, be);
+        }
+        if (s->alac_patch.stsd_sz_at > 0) {
+            uint8_t be[4];
+            be[0] = (uint8_t)(s->alac_patch.stsd_new_sz >> 24);
+            be[1] = (uint8_t)(s->alac_patch.stsd_new_sz >> 16);
+            be[2] = (uint8_t)(s->alac_patch.stsd_new_sz >> 8);
+            be[3] = (uint8_t)(s->alac_patch.stsd_new_sz);
+            win_mf_patch_4_(pb, got, (int64_t)s->pos, s->alac_patch.stsd_sz_at, be);
+        }
+    }
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcbRead = (ULONG)got;
@@ -539,7 +578,122 @@ typedef struct WinMfDecImpl_ {
     size_t            buf_len;
     int64_t  time_shift;  /* see win_mf_find_shift_ */
     bool     shift_known;
+    WinMfAlacPatch_ alac_patch; /* KI-389: hide trailing `btrt` in ALAC sample entry */
 } WinMfDecImpl_;
+
+static bool win_mf_mp4_box_(LnvMediaReader_ *r, int64_t pos, int64_t end,
+                            uint8_t out_type[4], int64_t *out_pay, int64_t *out_next)
+{
+    uint8_t h[16];
+    uint32_t sz32;
+    uint64_t sz64;
+    int64_t hlen = 8;
+    if (pos < 0 || end < pos || end - pos < 8) return false;
+    if (!lnv_mr_read_exact_at_(r, pos, h, 8u)) return false;
+    sz32 = lnv_media_rd_u32be_(h);
+    memcpy(out_type, h + 4, 4u);
+    if (sz32 == 1u) {
+        if (end - pos < 16 || !lnv_mr_read_exact_at_(r, pos + 8, h + 8, 8u)) return false;
+        sz64 = lnv_media_rd_u64be_(h + 8);
+        hlen = 16;
+        if (sz64 < 16ULL || sz64 > (uint64_t)(end - pos)) return false;
+    } else if (sz32 == 0u) {
+        sz64 = (uint64_t)(end - pos);
+    } else {
+        if (sz32 < 8u || (int64_t)sz32 > end - pos) return false;
+        sz64 = (uint64_t)sz32;
+    }
+    *out_pay = pos + hlen;
+    *out_next = pos + (int64_t)sz64;
+    return true;
+}
+
+static bool win_mf_mp4_find_child_(LnvMediaReader_ *r, int64_t start, int64_t end, const char fcc[4],
+                                   uint32_t *io_boxes, int64_t *out_pay, int64_t *out_end)
+{
+    int64_t pos = start;
+    while (pos + 8 <= end && *io_boxes < LNV_MEDIA_MAX_BOX_SCAN) {
+        uint8_t t[4];
+        int64_t pay = 0, next = 0;
+        (*io_boxes)++;
+        if (!win_mf_mp4_box_(r, pos, end, t, &pay, &next)) break;
+        if (memcmp(t, fcc, 4u) == 0) {
+            *out_pay = pay;
+            *out_end = next;
+            return true;
+        }
+        pos = next;
+    }
+    return false;
+}
+
+/* KI-389: Windows Media Foundation rejects a `btrt` box after the inner `alac` config box in `.mp4` ALAC.
+ * Rewrite `btrt` to `free`; when `btrt` sits at the end of `alac` and `stsd`, also trim `alac` and `stsd`
+ * sizes so `free` becomes a valid sibling box inside `stbl` and `alac` carries only the magic cookie. */
+static WinMfAlacPatch_ win_mf_find_alac_btrt_(LnvMediaReader_ *r, int64_t trak_at)
+{
+    WinMfAlacPatch_ out;
+    int64_t fsz, pay = 0, end = 0, stsd_pos = 0, pos;
+    uint8_t t[4], sh[8];
+    uint32_t boxes = 0u, entries, e;
+    memset(&out, 0, sizeof(out));
+    if (r == NULL || !r->is_seekable || trak_at < 4) return out;
+    fsz = lnv_mr_size_(r);
+    if (fsz < 16 || trak_at - 4 + 8 > fsz) return out;
+    if (!win_mf_mp4_box_(r, trak_at - 4, fsz, t, &pay, &end) || memcmp(t, "trak", 4u) != 0) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "mdia", &boxes, &pay, &end)) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "minf", &boxes, &pay, &end)) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "stbl", &boxes, &pay, &end)) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "stsd", &boxes, &pay, &end)) return out;
+    stsd_pos = pay - 8;
+    if (end - pay < 8 || !lnv_mr_read_exact_at_(r, pay, sh, 8u)) return out;
+    entries = lnv_media_rd_u32be_(sh + 4);
+    if (entries > 16u) entries = 16u;
+    pos = pay + 8;
+    for (e = 0u; e < entries && pos + 8 <= end && boxes < LNV_MEDIA_MAX_BOX_SCAN; ++e) {
+        int64_t epay = 0, enext = 0;
+        boxes++;
+        if (!win_mf_mp4_box_(r, pos, end, t, &epay, &enext)) break;
+        if (memcmp(t, "alac", 4u) == 0 && enext - epay >= 28) {
+            uint8_t eh[10];
+            uint32_t ver = 0u, cboxes = 0u;
+            int64_t hdr_pay, cpos;
+            if (lnv_mr_read_exact_at_(r, epay, eh, 10u) && sh[0] == 0u) {
+                ver = lnv_media_rd_u16be_(eh + 8);
+            }
+            hdr_pay = (ver == 1u) ? 44 : (ver == 2u ? 64 : 28);
+            cpos = epay + hdr_pay;
+            while (cpos + 8 <= enext && cboxes < 64u && boxes < LNV_MEDIA_MAX_BOX_SCAN) {
+                int64_t cpay = 0, cnext = 0;
+                cboxes++;
+                boxes++;
+                if (!win_mf_mp4_box_(r, cpos, enext, t, &cpay, &cnext)) break;
+                if (memcmp(t, "btrt", 4u) == 0) {
+                    const int64_t btrt_sz = cnext - cpos;
+                    const int64_t alac_sz = enext - pos;
+                    const int64_t stsd_sz = end - stsd_pos;
+                    out.btrt_at = cpos + 4;
+                    if (cnext == enext && enext == end && epay == pos + 8 && stsd_pos >= 0 &&
+                        btrt_sz >= 8 && alac_sz > btrt_sz + hdr_pay + 8 && stsd_sz > btrt_sz + 16 &&
+                        alac_sz <= (int64_t)UINT32_MAX && stsd_sz <= (int64_t)UINT32_MAX) {
+                        uint8_t stsd_hdr[8];
+                        if (lnv_mr_read_exact_at_(r, stsd_pos, stsd_hdr, 8u) &&
+                            memcmp(stsd_hdr + 4, "stsd", 4u) == 0 && lnv_media_rd_u32be_(stsd_hdr) >= 8u) {
+                            out.alac_sz_at = pos;
+                            out.alac_new_sz = (uint32_t)(alac_sz - btrt_sz);
+                            out.stsd_sz_at = stsd_pos;
+                            out.stsd_new_sz = (uint32_t)(stsd_sz - btrt_sz);
+                        }
+                    }
+                    return out;
+                }
+                cpos = cnext;
+            }
+        }
+        pos = enext;
+    }
+    return out;
+}
 
 static void win_mf_close_reader_(WinMfDecImpl_ *imp)
 {
@@ -575,6 +729,7 @@ static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *i
     bs->p_MFInvokeCallback = imp->rt.p_MFInvokeCallback;
     bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
     bs->trak_at = dec->source->mp4_info.trak_at;
+    bs->alac_patch = imp->alac_patch;
     InitializeCriticalSection(&bs->cs);
     imp->bs = bs;
     if (win_mf_seen_ != NULL) win_mf_seen_((IMFByteStream *)bs, win_mf_seen_user_);
@@ -1182,6 +1337,9 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     if (!win_mf_open_(&imp->rt)) {
         res = LNV_ERR_UNSUPPORTED;
         goto win_fail;
+    }
+    if (dec->source->mp4_info.valid && dec->source->mp4_info.audio_codec == LNV_MEDIA_CODEC_ALAC) {
+        imp->alac_patch = win_mf_find_alac_btrt_(&dec->source->reader, dec->source->mp4_info.trak_at);
     }
 
     res = win_mf_open_reader_(dec, imp);
