@@ -1473,7 +1473,6 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         lnv_uitree_mark_teardown_rec_(ui, node);
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
-        if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node); /* a handler has begun one in it */
         if (ui->tab_switch != NULL) lnv_uitsw_node_leaving_(ui, node);
         n = lnv_ui_get_node_(ui, node);
         if (n == NULL) {

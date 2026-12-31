@@ -22887,6 +22887,7 @@ static void test_pro_sem_texts_do_not_pile_up(void)
     LnvSemanticInfo si;
     LnvSemantics sem;
     int64_t live = 0, total = 0;
+    size_t texts;
     uint32_t round;
 
     LNV_REQUIRE(pro_fx_init_(&f));
@@ -22905,9 +22906,10 @@ static void test_pro_sem_texts_do_not_pile_up(void)
     LNV_CHECK_OK(lnv_ui_register_widget_menu_item(f.ui));
     LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU, &menu));
     LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU_ITEM, &mi));
-    LNV_CHECK_OK(lnv_node_set_string(f.ui, mi, LNV_PROP_TEXT, "&Save R&&D"));
     LNV_CHECK_OK(lnv_node_append(f.ui, menu, mi));
     pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    texts = f.ui->strings.total_bytes;
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, mi, LNV_PROP_TEXT, "&Save R&&D"));
     LNV_REQUIRE(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(pg), kids, 16u) == 5u);
 
     for (round = 0u; round < 1000u; ++round) {
@@ -22936,7 +22938,10 @@ static void test_pro_sem_texts_do_not_pile_up(void)
     LNV_CHECK_OK(lnv_ui_semantics(f.ui, mi, &sem));
     LNV_CHECK(sem.name != NULL && strcmp(sem.name, "Close") == 0);
 
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, mi, LNV_PROP_TEXT, "&Last"));
+    LNV_CHECK_OK(lnv_ui_semantics(f.ui, mi, &sem));
     lnv_node_destroy(f.ui, menu);
+    LNV_CHECK_EQ_U64(f.ui->strings.total_bytes, texts);
     LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);
