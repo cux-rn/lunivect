@@ -22,6 +22,7 @@
  *    buffer; the host submits and reports frame completion.
  */
 #include "../common/gpu_internal.h"
+#include "../common/unseen.h"
 #include "lunivect/core/overflow.h"
 #include "lunivect/gpu_vulkan.h"
 
@@ -156,6 +157,8 @@ typedef struct LnvVkSwapchain_ {
     VkExtent2D surface_extent;
     uint64_t present_id;           /* VK_KHR_present_id: id of the last present */
     bool slot_ready;               /* swapchain_wait already waited for present_id */
+    uint32_t time_id;              /* VK_GOOGLE_display_timing: what the last present is called; never 0 */
+    LnvGpuUnseen_ unseen;          /* used if the device has that */
 } LnvVkSwapchain_;
 
 /* Per frame slot (frame % frames_in_flight). */
@@ -212,7 +215,7 @@ typedef struct LnvVk_ {
     VkDebugUtilsMessengerEXT messenger;
     VmaAllocator vma;
     bool surface_color_spaces;     /* VK_EXT_swapchain_colorspace is enabled on the instance */
-    bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend, depth_bias_clamp, cube_array;
+    bool swapchain_ext, present_wait, display_timing, debug_names, anisotropy, independent_blend, depth_bias_clamp, cube_array;
     bool queue_supports_compute, draw_indirect_first_instance, storage_image_write_no_fmt;
 #if LNV_VK_HAS_ANDROID_AHB
     bool ahb_ext;
@@ -876,6 +879,7 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     LNV_VK_ZERO(d->dt);
     d->swapchain_ext = false;
     d->present_wait = false;
+    d->display_timing = false;
     d->anisotropy = false;
     d->independent_blend = false;
     d->depth_bias_clamp = false;
@@ -3117,6 +3121,7 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
     memset(s, 0, sizeof(*s));
     s->current = UINT32_MAX;
+    lnv_gpu_unseen_reset_(&s->unseen, 0u);
     s->alpha_mode = LNV_DESC_HAS(desc, LnvGpuSwapchainDesc, alpha_mode) ? desc->alpha_mode : LNV_GPU_ALPHA_OPAQUE;
     s->width = desc->width;
     s->height = desc->height;
@@ -3242,13 +3247,39 @@ static LnvResult lnv_vk_swapchain_set_color_space(void *self, LnvGpuNative n, Ln
     return LNV_OK;
 }
 
-/* Frame pacing (RFC-0003): wait until the last presented image is on screen (VK_KHR_present_wait).
- * Without present_wait there is nothing to wait for outside acquire. */
+/* What VK_GOOGLE_display_timing has to say. It tells of each present once; Android does so with the fifth after it, and so never of the
+ * last ones. */
+static void lnv_vk_swapchain_ask_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    VkPastPresentationTimingGOOGLE told[16];
+    uint32_t i, count = (uint32_t)LNV_ARRAY_COUNT(told);
+    VkResult vr;
+    if (s->swapchain == VK_NULL_HANDLE || s->unseen.count == 0u) return;
+    if (lnv_gpu_unseen_wants_refresh_(&s->unseen)) {
+        VkRefreshCycleDurationGOOGLE cycle;
+        LNV_VK_ZERO(cycle);
+        vr = d->dt.vkGetRefreshCycleDurationGOOGLE(d->device, s->swapchain, &cycle);
+        lnv_gpu_unseen_refresh_(&s->unseen, vr == VK_SUCCESS && cycle.refreshDuration <= (uint64_t)INT64_MAX ? (int64_t)cycle.refreshDuration : 0);
+    }
+    vr = d->dt.vkGetPastPresentationTimingGOOGLE(d->device, s->swapchain, &count, told);
+    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return;
+    for (i = 0u; i < count; ++i) {
+        const uint64_t at = told[i].actualPresentTime;
+        lnv_gpu_unseen_told_(&s->unseen, told[i].presentID, at == 0u || at > (uint64_t)INT64_MAX ? -1 : (int64_t)at, 0u);
+    }
+}
+
+/* Frame pacing (RFC-0003): wait until the last presented image is on screen (VK_KHR_present_wait), or on Android until few enough of them
+ * are on their way there (unseen.h). Without either there is nothing to wait for outside acquire. */
 static LnvResult lnv_vk_swapchain_wait(void *self, LnvGpuNative n, int64_t timeout_ns)
 {
     LnvVk_ *d = lnv_vk_(self);
     LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
     VkResult vr;
+    if (d->display_timing && s->mode == VK_PRESENT_MODE_FIFO_KHR) {
+        lnv_vk_swapchain_ask_(d, s);
+        return lnv_gpu_unseen_sleep_(&s->unseen, timeout_ns);
+    }
     if (!d->present_wait || s->swapchain == VK_NULL_HANDLE || s->present_id == 0 || s->slot_ready) return LNV_OK;
     vr = d->dt.vkWaitForPresentKHR(d->device, s->swapchain, s->present_id,
                                    timeout_ns < 0 ? UINT64_MAX : (uint64_t)timeout_ns);
@@ -3287,6 +3318,7 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
             if (vr == VK_ERROR_DEVICE_LOST) return lnv_vk_fail_(d, vr, "vkWaitForPresentKHR");
         }
         s->slot_ready = false;
+        if (d->display_timing && attempt == 0u) (void)lnv_vk_swapchain_wait(self, n, LNV_NS_PER_SEC);
         sem = s->acquire_sem[s->acquire_next % LNV_VK_ACQUIRE_RING];
         /* Bounded acquire timeout (KI-056): prevents an unmapped/occluded Wayland surface without
          * frame callbacks from deadlocking indefinitely; returns LNV_ERR_BUSY so App skips rendering. */
@@ -3320,6 +3352,8 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
     LnvVkTexture_ *t;
     VkPresentInfoKHR pi;
     VkPresentIdKHR pid;
+    VkPresentTimesInfoGOOGLE times;
+    VkPresentTimeGOOGLE time;
     uint64_t id;
     VkSemaphore wait;
     LnvResult r;
@@ -3351,18 +3385,50 @@ static LnvResult lnv_vk_swapchain_present(void *self, LnvGpuNative n)
         pid.pPresentIds = &id;
         pi.pNext = &pid;
     }
+    if (d->display_timing) {
+        if (++s->time_id == 0u) s->time_id = 1u;
+        time.presentID = s->time_id;
+        time.desiredPresentTime = 0u;    /* as soon as it can */
+        LNV_VK_ZERO(times);
+        times.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE;
+        times.pNext = pi.pNext;
+        times.swapchainCount = 1;
+        times.pTimes = &time;
+        pi.pNext = &times;
+    }
     vr = d->dt.vkQueuePresentKHR(d->queue, &pi);
     s->current = UINT32_MAX;
     if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR) {
         if (d->present_wait) s->present_id++;
+        if (d->display_timing) lnv_gpu_unseen_given_(&s->unseen, true, s->time_id, lnv_time_now_ns());
         if (vr == VK_SUBOPTIMAL_KHR) lnv_vk_handle_suboptimal_(d, s);
         return LNV_OK;
     }
     if (vr == VK_ERROR_OUT_OF_DATE_KHR) {
         s->needs_recreate = true;
+        if (d->display_timing) lnv_gpu_unseen_given_(&s->unseen, false, 0u, lnv_time_now_ns());
         return LNV_OK;
     }
     return lnv_vk_fail_(d, vr, "vkQueuePresentKHR");
+}
+
+static LnvResult lnv_vk_swapchain_set_present_feedback(void *self, LnvGpuNative n, bool enabled, uint64_t present_count)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    if (!d->display_timing) return enabled ? LNV_ERR_UNSUPPORTED : LNV_OK;
+    if (present_count != s->unseen.presents) lnv_gpu_unseen_reset_(&s->unseen, present_count);   /* the first one of a new device */
+    lnv_gpu_unseen_report_(&s->unseen, enabled);
+    return LNV_OK;
+}
+
+static uint32_t lnv_vk_swapchain_poll_present_feedback(void *self, LnvGpuNative n, LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
+    if (!d->display_timing) return 0u;
+    lnv_vk_swapchain_ask_(d, s);
+    return lnv_gpu_unseen_take_(&s->unseen, out, capacity);
 }
 
 /* ==== GPU timing (RFC-0005) ==================================================================================== */
@@ -3515,8 +3581,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_format_features,
     lnv_vk_compute_pipeline_create,
     lnv_vk_compute_pipeline_destroy,
-    NULL,   /* swapchain_set_present_feedback (RFC-0033 §3.3: v1 unsupported) */
-    NULL,   /* swapchain_poll_present_feedback */
+    lnv_vk_swapchain_set_present_feedback,
+    lnv_vk_swapchain_poll_present_feedback,
     lnv_vk_surface_color_spaces,
     lnv_vk_swapchain_set_color_space,
 };
@@ -3995,7 +4061,7 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
     VkExtensionProperties *exts = NULL;
     uint32_t ne = 0;
     size_t exts_bytes = 0;
-    const char *enabled[12];
+    const char *enabled[13];
     uint32_t n_enabled = 0;
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qi;
@@ -4029,6 +4095,13 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
     d->it.vkGetPhysicalDeviceFeatures2(c->phys, &have);
     d->present_wait = d->swapchain_ext && lnv_vk_has_ext_(exts, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                       lnv_vk_has_ext_(exts, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) && fpid_have.presentId && fpw_have.presentWait;
+#if defined(LNV_PLATFORM_ANDROID)
+    /* Only there its times are known to be of the clock of lnv_time_now_ns. There the way to the display takes two refreshes at least, so that
+     * to wait for the last present to be seen, as present_wait does, would leave out every second one. */
+    d->display_timing = d->swapchain_ext && lnv_vk_has_ext_(exts, ne, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    if (d->display_timing) d->present_wait = false;
+#endif
+    if (d->display_timing) enabled[n_enabled++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
     if (d->present_wait) {
         enabled[n_enabled++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
         enabled[n_enabled++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
@@ -4265,7 +4338,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     c->max_samplers_per_stage = d->props.limits.maxPerStageDescriptorSamplers < LNV_GPU_MAX_SAMPLER_SLOTS
                                     ? d->props.limits.maxPerStageDescriptorSamplers
                                     : LNV_GPU_MAX_SAMPLER_SLOTS;
-    c->present_wait = d->present_wait;
+    c->present_wait = d->present_wait || d->display_timing;
 #if LNV_VK_HAS_ANDROID_AHB
     if (d->ahb_ext && d->it.vkGetDeviceProcAddr != NULL) {
         d->vkGetAndroidHardwareBufferPropertiesANDROID =

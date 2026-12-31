@@ -7,7 +7,8 @@ set(LNV_GPU_SOURCES
     common/resources.c
     common/commands.c
     common/swapchain.c
-    common/recovery.c)
+    common/recovery.c
+    common/unseen.c)
 
 # Backends. D3D11 needs only the Windows SDK (d3d11, dxgi, dxguid are system libraries).
 if(WIN32)

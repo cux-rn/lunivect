@@ -918,7 +918,7 @@ LNV_API LnvResult lnv_platform_file_close(LnvPlatformFile *file);
 
 | 平台 | 帧节拍机制 | 60 / 90 / 120 Hz 支持 | 静止零空转保证 |
 |---|---|---|---|
-| Android | `AChoreographer_postFrameCallback64`（API 29+；API 26–28 用 `AChoreographer_postFrameCallback`） | 默认跟随系统刷新率（60 / 90 / 120 Hz） | 仅在 `lnv_ui_needs_frame() || frame_mode == CONTINUOUS || 动画/惯性滑行活跃` 时注册下一帧回调；静止时不调用 `postFrameCallback`，Lunivect 线程阻塞在等待唤醒处零 CPU 休眠 |
+| Android | `AChoreographer_postFrameCallback64`（API 29+；API 26–28 用 `AChoreographer_postFrameCallback`） | 画面在动时向系统要屏幕的最高档（窗口设了帧率上限时是不低于它的整除数），一秒没有新画面就放掉：API 31 起 `ANativeWindow_setFrameRateWithChangeStrategy`（只在不闪时换），API 30 `ANativeWindow_setFrameRate`，再早跟随系统。给不给由系统定：手机给 120，平板的厂商把整台机器压在 60（`KI-2275`） | 仅在 `lnv_ui_needs_frame() || frame_mode == CONTINUOUS || 动画/惯性滑行活跃` 时注册下一帧回调；静止时不调用 `postFrameCallback`，Lunivect 线程阻塞在等待唤醒处零 CPU 休眠 |
 | iOS | `CADisplayLink`（主 RunLoop `NSRunLoopCommonModes`） | iOS 15+ 设 `preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120)`，窗口设了帧率上限时换成屏幕速度的整除数里不低于上限的最小一个，不低于每秒 20 次；**iPhone 120 Hz 必须在 `Info.plist` 中声明 `<key>CADisableMinimumFrameDurationOnPhone</key><true/>`**（否则系统锁定 60 Hz，见 §10） | 静止时设 `displayLink.paused = YES`，有输入或请求帧时解除暂停 |
 
 ### 8.5 屏幕方向、触觉反馈、音频焦点/路由、系统字体缩放与外接输入设备

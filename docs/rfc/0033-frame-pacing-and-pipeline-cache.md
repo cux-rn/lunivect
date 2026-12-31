@@ -178,6 +178,8 @@ LNV_API uint32_t lnv_gpu_swapchain_poll_present_feedback(LnvGpuSwapchain *swapch
 
 第一版仅实现 **DXGI（D3D11/D3D12）** 与 **Metal**；Vulkan（第一版）及其他路径一律返回 `actual_display_ns = -1`（不置 `DISPLAY_TIME_VALID`）。
 
+> **2026-12-31 修订（`KI-2275`）：Android 也实现了。** Vulkan 用 `VK_GOOGLE_display_timing`，GLES 3 用 `EGL_ANDROID_get_frame_timestamps`；两台测试设备都有。时间是 `CLOCK_MONOTONIC`，就是 `lnv_time_now_ns` 的那一个。Android 的 `libvulkan` 要等后面又交了五帧才说一帧的时间（AOSP `swapchain.cpp` 的 `MIN_NUM_FRAMES_AGO`），所以：动画停下时最后几帧得不到时间；§2.2 的等待上限从**最后**一帧算起，后面还在来帧时，一帧最多等到它后面第十帧。没有扩展的仍然返回 `LNV_ERR_UNSUPPORTED`。桌面的 Vulkan 不接：它的时钟是不是这一个没有核对过。
+
 | 平台 / 后端 | `actual_display_ns` 来源 | 第一版状态与注意事项 | 官方文档 |
 | :--- | :--- | :--- | :--- |
 | Windows / D3D11、D3D12 | `IDXGISwapChain::GetFrameStatistics` | **实现**。适用于**翻转模型（flip-model）**窗口化交换链（不要求独占全屏）；窗口化位块传输（bitblt）模型返回全 0。需处理 `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`（首次调用/电源或显示模式切换时重置基线并重查刷新率），并用 `IDXGISwapChain::GetLastPresentCount` 映射至 `frame_number`。DirectComposition 交换链（RFC-0030）实测有效（Windows 11、165 Hz：D3D11 与 D3D12 均为 15/15 有效且 `resize` 后计数连续）。 | [GetFrameStatistics](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getframestatistics) · [GetLastPresentCount](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getlastpresentcount) · [DXGI_ERROR](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-error) |

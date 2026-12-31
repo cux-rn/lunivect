@@ -572,6 +572,7 @@ struct LnvGlPlatformCtx_ {
     bool has_robustness;
     bool has_srgb_swapchain;
     bool has_window_surface;
+    bool has_display_times;      /* swapchain_wait and the two for feedback do something */
     LnvGlGetProcFn_ get_proc;
     void *get_proc_user;
     void (*destroy)(LnvGlPlatformCtx_ *self);
@@ -585,6 +586,10 @@ struct LnvGlPlatformCtx_ {
     bool (*swapchain_query_size)(LnvGlPlatformCtx_ *self, void *sc, uint32_t *out_w, uint32_t *out_h);
     LnvResult (*swapchain_make_current)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
     LnvResult (*swapchain_present)(LnvGlPlatformCtx_ *self, LnvContext *ctx, void *sc);
+    /* When a present is seen, and to wait for that before the next one begins; NULL where nothing says it. */
+    LnvResult (*swapchain_wait)(LnvGlPlatformCtx_ *self, void *sc, int64_t timeout_ns);
+    LnvResult (*swapchain_set_present_feedback)(LnvGlPlatformCtx_ *self, void *sc, bool enabled, uint64_t present_count);
+    uint32_t (*swapchain_poll_present_feedback)(LnvGlPlatformCtx_ *self, void *sc, LnvGpuPresentFeedback *out, uint32_t capacity);
 };
 
 LnvResult lnv_gles3_load_and_probe_(LnvContext *ctx, LnvGlGetProcFn_ get_proc, void *user,

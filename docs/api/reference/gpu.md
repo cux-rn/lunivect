@@ -250,7 +250,7 @@ typedef struct LnvGpuBackendInterface {
     LnvResult (*device_recreate)(void *self, const void *import, uint64_t completed);
 
     /* Optional (RFC-0003): block up to `timeout_ns` (< 0 = no limit) until the swapchain can take
-     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable); LNV_ERR_TIMEOUT if it
+     * another frame (DXGI frame-latency waitable object, VK_KHR_present_wait, MTLDrawable, the times that Android tells); LNV_ERR_TIMEOUT if it
      * could not. Called outside frames. After LNV_OK, the next swapchain_acquire must not wait for
      * the same slot again, and further calls return LNV_OK at once until that acquire. */
     LnvResult (*swapchain_wait)(void *self, LnvGpuNative swapchain, int64_t timeout_ns);
@@ -1935,8 +1935,9 @@ LNV_API LnvResult lnv_gpu_swapchain_wait(LnvGpuSwapchain *swapchain, int64_t tim
 
 Frame pacing (09-frame-scheduling §2, RFC-0003): wait until the swapchain can take another frame,
 so that input can be sampled after the wait instead of before it. Uses the DXGI frame-latency
-waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it) or what the drawables say (Metal); the next
-lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
+waitable object (D3D11), VK_KHR_present_wait (Vulkan, where the device has it), what the drawables say (Metal), or the times that
+Android tells of the frames before (VK_GOOGLE_display_timing, EGL_ANDROID_get_frame_timestamps: as few of them wait for the
+display as possible without a refresh being missed). The next lnv_gpu_swapchain_acquire then does not wait again. Without such a signal, or for a 0 x 0
 swapchain, it returns LNV_OK at once (acquire and present still block as the driver requires).
 @param timeout_ns < 0 = no limit.
 @ownership Borrows `swapchain`.

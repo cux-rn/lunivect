@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "test_backend.h"
+#include "../../src/gpu/common/unseen.h"
 #include "../../src/gpu/metal/metal_queue.h"
 
 #include <stdio.h>
@@ -4121,6 +4122,294 @@ static void test_metal_queue(void)
     LNV_CHECK_EQ_INT(lnv_mtl_queue_wait_(&q, 9001 * ms), 99 * ms);
 }
 
+/* ---- The frames that Android has not spoken of yet (KI-2275) ------------------------------------ */
+
+static bool us_told(LnvGpuUnseen_ *u, uint64_t id, int64_t at_ns, uint32_t flags, LnvGpuPresentFeedback *fb)
+{
+    lnv_gpu_unseen_told_(u, id, at_ns, flags);
+    return lnv_gpu_unseen_take_(u, fb, 1u) == 1u;
+}
+
+static void test_unseen(void)
+{
+    LnvGpuUnseen_ u;
+    LnvGpuPresentFeedback fb, two[2];
+    uint64_t i;
+    memset(&u, 0x5a, sizeof(u));
+    memset(&fb, 0, sizeof(fb));
+    lnv_gpu_unseen_reset_(&u, 40u);                                          /* the swapchain has had 40 before somebody asked */
+    lnv_gpu_unseen_report_(&u, true);
+    LNV_CHECK_EQ_U64(u.count, 0u);
+
+    /* Told with the fifth after it, each once; the name is not the number. */
+    for (i = 1u; i <= 12u; ++i) {
+        lnv_gpu_unseen_given_(&u, true, 1000u + i, 1);
+        if (i <= 5u) {
+            LNV_CHECK(!us_told(&u, 1000u + i + 1u, 1, 0u, &fb));             /* not given yet */
+            continue;
+        }
+        LNV_CHECK(us_told(&u, 1000u + i - 5u, (int64_t)i * 100, 0u, &fb));
+        LNV_CHECK_EQ_U64(fb.present, 40u + i - 5u);
+        LNV_CHECK_EQ_INT(fb.display_ns, (int64_t)i * 100);
+        LNV_CHECK(fb.flags == 0u && fb.reserved == 0u);
+        LNV_CHECK_EQ_U64(u.count, 5u);
+        LNV_CHECK(!us_told(&u, 1000u + i - 5u, 1, 0u, &fb));
+    }
+
+    /* One that is told of ends the waiting for those before it; one that was not seen has no time. */
+    LNV_CHECK(us_told(&u, 1010u, -1, LNV_GPU_PRESENT_FEEDBACK_DROPPED, &fb));
+    LNV_CHECK_EQ_U64(fb.present, 50u);
+    LNV_CHECK(fb.display_ns == -1 && fb.flags == LNV_GPU_PRESENT_FEEDBACK_DROPPED);
+    LNV_CHECK(!us_told(&u, 1009u, 1, 0u, &fb));
+    LNV_CHECK(us_told(&u, 1011u, -7, 0u, &fb));                              /* it does not know */
+    LNV_CHECK(fb.present == 51u && fb.display_ns == -1 && fb.flags == 0u);
+
+    /* A present that has no name (the window was resized under it) counts, and is not waited for. */
+    lnv_gpu_unseen_given_(&u, false, 1013u, 1);
+    lnv_gpu_unseen_given_(&u, true, 1014u, 1);
+    LNV_CHECK_EQ_U64(u.count, 2u);
+    LNV_CHECK(!us_told(&u, 1013u, 1, 0u, &fb));
+    LNV_CHECK(us_told(&u, 1014u, 5, 0u, &fb));
+    LNV_CHECK_EQ_U64(fb.present, 54u);
+    LNV_CHECK_EQ_U64(u.count, 0u);
+
+    /* A system that never says anything: the oldest ones are given up. Taken in the order in which they were told. */
+    for (i = 1u; i <= LNV_GPU_UNSEEN_MAX_ + 3u; ++i) lnv_gpu_unseen_given_(&u, true, 2000u + i, 1);
+    LNV_CHECK_EQ_U64(u.count, LNV_GPU_UNSEEN_MAX_);
+    LNV_CHECK(!us_told(&u, 2003u, 1, 0u, &fb));
+    lnv_gpu_unseen_told_(&u, 2004u, 1, 0u);
+    lnv_gpu_unseen_told_(&u, 2005u, 2, 0u);
+    lnv_gpu_unseen_told_(&u, 2000u + LNV_GPU_UNSEEN_MAX_ + 3u, 3, 0u);
+    LNV_CHECK_EQ_U64(lnv_gpu_unseen_take_(&u, two, 2u), 2u);
+    LNV_CHECK(two[0].present == 58u && two[1].present == 59u);
+    LNV_CHECK_EQ_U64(lnv_gpu_unseen_take_(&u, two, 2u), 1u);
+    LNV_CHECK_EQ_U64(two[0].present, 57u + LNV_GPU_UNSEEN_MAX_);
+    LNV_CHECK_EQ_U64(u.count, 0u);
+
+    /* Nobody wants to have it: nothing is kept. Nobody has taken it for long: the newest are. */
+    lnv_gpu_unseen_report_(&u, false);
+    lnv_gpu_unseen_given_(&u, true, 3001u, 1);
+    LNV_CHECK(!us_told(&u, 3001u, 1, 0u, &fb));
+    lnv_gpu_unseen_report_(&u, true);
+    for (i = 2u; i <= LNV_GPU_UNSEEN_MAX_ + 3u; ++i) {
+        lnv_gpu_unseen_given_(&u, true, 3000u + i, 1);
+        lnv_gpu_unseen_told_(&u, 3000u + i, (int64_t)i, 0u);
+    }
+    LNV_CHECK_EQ_U64(lnv_gpu_unseen_take_(&u, two, 1u), 1u);
+    LNV_CHECK_EQ_INT(two[0].display_ns, 4);
+}
+
+/* A display with the system in front of it, and a program that draws for it. */
+typedef struct UsDisplay_ {
+    int64_t refresh, cpu, gpu, need;   /* what a frame takes, and how long before it is seen it has to be ready */
+    uint32_t pictures;                 /* the swapchain has */
+    uint32_t late;                     /* told with so many after it (Vulkan); 0: when it is seen (EGL) */
+    uint64_t stops;                    /* for this frame the program takes four refreshes more */
+    int64_t every;                     /* the program itself begins one no sooner than so long after the last */
+    bool dark, free;                   /* nothing is told; nobody asks when to begin */
+    LnvGpuUnseen_ u;
+    int64_t now, gpu_free, shown[8192], begun[8192];
+    uint64_t given, told, first;       /* of the first one that the numbers are about */
+    int64_t waited;
+} UsDisplay_;
+
+static UsDisplay_ us_d;
+
+static void us_start(int64_t refresh, int64_t cpu, int64_t gpu, int64_t need, uint32_t late)
+{
+    memset(&us_d, 0, sizeof(us_d));
+    us_d.refresh = refresh;
+    us_d.cpu = cpu;
+    us_d.gpu = gpu;
+    us_d.need = need;
+    us_d.late = late;
+    us_d.pictures = 4u;
+    us_d.now = 1000 * LNV_NS_PER_MS;
+    lnv_gpu_unseen_reset_(&us_d.u, 0u);
+}
+
+static void us_tell(UsDisplay_ *d)
+{
+    while (!d->dark && d->told < d->given && (d->late != 0u ? d->given >= d->told + 1u + d->late : d->now >= d->shown[d->told + 1u])) {
+        d->told++;
+        lnv_gpu_unseen_told_(&d->u, d->told, d->shown[d->told], 0u);
+    }
+}
+
+static void us_frames(UsDisplay_ *d, uint32_t n)
+{
+    uint32_t i;
+    d->first = d->given + 1u;
+    d->waited = 0;
+    for (i = 0u; i < n; ++i) {
+        const uint64_t k = d->given + 1u;
+        int64_t left, ready, vsync;
+        if (d->every != 0 && d->given != 0u && d->now < d->begun[d->given] + d->every) d->now = d->begun[d->given] + d->every;
+        if (lnv_gpu_unseen_wants_refresh_(&d->u)) lnv_gpu_unseen_refresh_(&d->u, d->refresh);
+        us_tell(d);
+        while (!d->free && (left = lnv_gpu_unseen_wait_(&d->u, d->now)) > 0) {
+            LNV_CHECK(left <= 4 * d->refresh);
+            d->now += left;
+            d->waited += left;
+            us_tell(d);
+        }
+        if (k > d->pictures && d->now < d->shown[k - d->pictures]) d->now = d->shown[k - d->pictures];   /* no picture is free */
+        d->begun[k] = d->now;
+        d->now += d->cpu + (int64_t)(k % 7u) * d->cpu / 20 + (k == d->stops ? 4 * d->refresh : 0);
+        ready = (d->now > d->gpu_free ? d->now : d->gpu_free) + d->gpu;
+        d->gpu_free = ready;
+        vsync = (ready + d->need + d->refresh - 1) / d->refresh * d->refresh;
+        d->shown[k] = k > 1u && vsync < d->shown[k - 1u] + d->refresh ? d->shown[k - 1u] + d->refresh : vsync;
+        d->given = k;
+        lnv_gpu_unseen_given_(&d->u, true, k, d->now);
+    }
+}
+
+/* Of the last us_frames, from the `skip`th on. */
+static uint32_t us_missed(const UsDisplay_ *d, uint32_t skip)
+{
+    const uint64_t from = d->first + skip;
+    return (uint32_t)((d->shown[d->given] - d->shown[from]) / d->refresh) - (uint32_t)(d->given - from);
+}
+
+static double us_latency_ms(const UsDisplay_ *d, uint32_t skip)
+{
+    const uint64_t from = d->first + skip;
+    double sum = 0.0;
+    uint64_t k;
+    for (k = from; k <= d->given; ++k) sum += (double)(d->shown[k] - d->begun[k]);
+    return sum / (double)(d->given - from + 1u) * 1e-6;
+}
+
+static void test_unseen_queue(void)
+{
+    const int64_t us = 1000, slow = 16666667, fast = 8333333;
+    uint32_t late, missed;
+    for (late = 0u; late <= 5u; late += 5u) {
+        /* The tablet: 60 Hz, two refreshes are enough. Left alone the frames fill the swapchain; asked, there is one before each, soon. */
+        us_start(slow, 2000 * us, 5000 * us, 10000 * us, late);
+        us_d.free = true;
+        us_frames(&us_d, 200u);
+        LNV_CHECK(us_missed(&us_d, 10u) == 0u && us_latency_ms(&us_d, 100u) > 60.0);
+        us_start(slow, 2000 * us, 5000 * us, 10000 * us, late);
+        us_frames(&us_d, 200u);
+        LNV_CHECK_EQ_U64(us_missed(&us_d, 1u), 0u);
+        us_frames(&us_d, 400u);
+        LNV_CHECK_EQ_U64(us_missed(&us_d, 0u), 0u);
+        LNV_CHECK_EQ_U64(us_d.u.level, 1u);
+        LNV_CHECK(us_latency_ms(&us_d, 0u) < 35.0);
+
+        /* The phone: 120 Hz, and a frame takes more than two of its refreshes. One before each is tried, and costs too much; the
+         * trials become rare: in a minute no more than thirty refreshes go by without a picture. */
+        us_start(fast, 1500 * us, 6400 * us, 10300 * us, late);
+        us_frames(&us_d, 7200u);
+        missed = us_missed(&us_d, 1u);
+        LNV_CHECK(missed > 0u && missed <= 30u);
+        LNV_CHECK_EQ_U64(us_d.u.base, 2u);
+        LNV_CHECK(us_latency_ms(&us_d, 0u) < 26.0);
+
+        /* A frame that takes more than three: two before each cost too much, too. */
+        us_start(fast, 1500 * us, 8000 * us, 16000 * us, late);
+        us_frames(&us_d, 1000u);
+        us_frames(&us_d, 6000u);
+        LNV_CHECK_EQ_U64(us_d.u.base, 3u);
+        LNV_CHECK(us_missed(&us_d, 0u) <= 60u);
+
+        /* The GPU needs more than a refresh. More frames before each would not help it: it draws as many as without us, and they are
+         * seen sooner. */
+        us_start(slow, 2000 * us, 18700 * us, 6000 * us, late);
+        us_d.free = true;
+        us_frames(&us_d, 2000u);
+        missed = us_missed(&us_d, 500u);
+        LNV_CHECK(us_latency_ms(&us_d, 500u) > 55.0);
+        us_start(slow, 2000 * us, 18700 * us, 6000 * us, late);
+        us_frames(&us_d, 2000u);
+        LNV_CHECK(us_missed(&us_d, 500u) <= missed + missed / 4u);
+        LNV_CHECK_EQ_U64(us_d.u.base, 1u);
+        LNV_CHECK(us_latency_ms(&us_d, 500u) < 48.0);
+    }
+
+    /* While one fewer is tried the program has something else to do once: that is nothing that more frames before each would help with. */
+    us_start(slow, 2000 * us, 5000 * us, 10000 * us, 0u);
+    us_d.stops = 100u;
+    us_frames(&us_d, 95u);
+    LNV_CHECK(us_d.u.level == 1u && us_d.u.base == 2u);
+    us_frames(&us_d, 40u);
+    LNV_CHECK(us_d.u.level == 1u && us_d.u.base == 1u);
+    for (late = 0u; late < 2u; ++late) {                                     /* twice within a second: the next picture of it is a big one */
+        us_d.stops = us_d.given + 10u;
+        us_frames(&us_d, 20u);
+    }
+    for (late = 0u; late < 120u; ++late) {
+        us_frames(&us_d, 1u);
+        LNV_CHECK_EQ_U64(us_d.u.level, 1u);
+    }
+
+    /* A program that draws one with every second refresh is not held back, and not judged by. */
+    us_start(fast, 1500 * us, 3000 * us, 6000 * us, 5u);
+    us_d.every = 2 * fast;
+    us_frames(&us_d, 500u);
+    LNV_CHECK_EQ_INT(us_d.waited, 0);
+    LNV_CHECK(us_d.u.level == 2u && us_d.u.frames == 0u);
+
+    /* After a rest the first one begins at once, and the next are not held back by what was seen before it. */
+    us_start(slow, 2000 * us, 5000 * us, 10000 * us, 5u);
+    us_frames(&us_d, 300u);
+    us_d.now += 3 * LNV_NS_PER_SEC;
+    us_frames(&us_d, 1u);
+    LNV_CHECK_EQ_INT(us_d.waited, 0);
+    us_frames(&us_d, 20u);
+    LNV_CHECK_EQ_U64(us_missed(&us_d, 0u), 0u);
+    LNV_CHECK(us_latency_ms(&us_d, 0u) < 38.0 && us_latency_ms(&us_d, 6u) < 34.0);
+
+    /* The system says nothing any more: nobody waits. It speaks again: they do. */
+    us_d.dark = true;
+    us_frames(&us_d, 40u);
+    us_frames(&us_d, 40u);
+    LNV_CHECK_EQ_INT(us_d.waited, 0);
+    us_d.dark = false;
+    us_frames(&us_d, 40u);
+    us_frames(&us_d, 40u);
+    LNV_CHECK(us_d.waited > 0 && us_latency_ms(&us_d, 0u) < 35.0);
+
+    /* The display becomes twice as fast: it is noticed, and what was found out for the other one is forgotten. */
+    LNV_CHECK_EQ_U64(us_d.u.level, 1u);
+    us_d.refresh = fast;
+    us_frames(&us_d, 40u);
+    LNV_CHECK_EQ_INT(us_d.u.refresh_ns, fast);
+    LNV_CHECK_EQ_U64(us_d.u.base, 2u);
+    lnv_gpu_unseen_refresh_(&us_d.u, fast + 1000);                           /* a little off is the same */
+    lnv_gpu_unseen_refresh_(&us_d.u, fast);
+    LNV_CHECK(us_d.u.refresh_ns == fast && us_d.u.frames + us_d.u.round > 0u);
+
+    /* Two refreshes to one that has another before it, of which nothing was said, are not one that was missed. */
+    us_start(slow, 2000 * us, 5000 * us, 10000 * us, 0u);
+    us_frames(&us_d, 30u);
+    us_d.now = us_d.shown[us_d.given];
+    us_tell(&us_d);
+    late = us_d.u.frames;
+    lnv_gpu_unseen_given_(&us_d.u, true, 31u, us_d.now);
+    lnv_gpu_unseen_given_(&us_d.u, true, 32u, us_d.now);
+    lnv_gpu_unseen_told_(&us_d.u, 32u, us_d.now + 2 * slow, 0u);
+    LNV_CHECK(late > 0u && us_d.u.frames == late && us_d.u.missed == 0u);
+    lnv_gpu_unseen_given_(&us_d.u, true, 33u, us_d.now);
+    lnv_gpu_unseen_told_(&us_d.u, 33u, us_d.now + 3 * slow, 0u);
+    LNV_CHECK(us_d.u.frames == late + 1u && us_d.u.missed == 0u);
+
+    /* Somebody who asks twice gets the same answer, and the one after that waits again. It does not say how fast it is: nobody waits. */
+    us_start(slow, 2000 * us, 5000 * us, 10000 * us, 0u);
+    us_frames(&us_d, 200u);
+    LNV_CHECK(lnv_gpu_unseen_wait_(&us_d.u, us_d.now) > 0);
+    LNV_CHECK(lnv_gpu_unseen_wait_(&us_d.u, us_d.now) > 0);
+    us_d.now += slow;
+    LNV_CHECK_EQ_INT(lnv_gpu_unseen_wait_(&us_d.u, us_d.now), 0);
+    LNV_CHECK_EQ_INT(lnv_gpu_unseen_wait_(&us_d.u, us_d.now - slow), 0);
+    lnv_gpu_unseen_given_(&us_d.u, true, 1000u, us_d.now);
+    LNV_CHECK(lnv_gpu_unseen_wait_(&us_d.u, us_d.now) > 0);
+    lnv_gpu_unseen_refresh_(&us_d.u, 0);
+    LNV_CHECK_EQ_INT(lnv_gpu_unseen_wait_(&us_d.u, us_d.now), 0);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -4148,5 +4437,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.qa_audit_regressions", test_qa_audit_regressions},
     {"gpu.frames.qa_low_audit_regressions", test_qa_low_audit_regressions},
     {"gpu.frames.metal_queue", test_metal_queue},
+    {"gpu.frames.unseen", test_unseen},
+    {"gpu.frames.unseen_queue", test_unseen_queue},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

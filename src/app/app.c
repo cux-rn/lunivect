@@ -1748,13 +1748,21 @@ bool lnv_app_present_queue_apply_feedback_(LnvAppPresentQueue_ *q, uint64_t sc_p
     return matched;
 }
 
+/* How long the first one is waited for. As long as others follow it, the display may still speak of it with one of those; after the last one
+ * nothing takes longer than that one's own time. */
+static int64_t lnv_app_present_queue_patience_(const LnvAppPresentQueue_ *q)
+{
+    const uint32_t later = q->count - 1u < LNV_APP_PRESENT_LATE_FRAMES ? q->count - 1u : LNV_APP_PRESENT_LATE_FRAMES;
+    return q->items[(q->head + later) % LNV_APP_PRESENT_QUEUE_CAP].deadline_ns;
+}
+
 bool lnv_app_present_queue_pop_ready_(LnvAppPresentQueue_ *q, uint32_t window_id,
                                       int64_t now_ns, LnvPresentInfo *out_info)
 {
     LnvAppPendingPresent_ *e;
     if (q == NULL || q->count == 0u) return false;
     e = &q->items[q->head];
-    if (!e->feedback_ready && now_ns < e->deadline_ns) return false;
+    if (!e->feedback_ready && now_ns < lnv_app_present_queue_patience_(q)) return false;
     if (out_info != NULL) {
         lnv_app_present_fill_info_(e, window_id, e->feedback_ready, out_info);
     }
@@ -1783,7 +1791,7 @@ int64_t lnv_app_present_queue_earliest_deadline_(const LnvAppPresentQueue_ *q, i
     if (q == NULL || q->count == 0u) return INT64_MAX;
     e = &q->items[q->head];
     if (e->feedback_ready) return now_ns;
-    return e->deadline_ns;
+    return lnv_app_present_queue_patience_(q);
 }
 
 static void lnv_app_deliver_present_info_(LnvApp *app, LnvWindow *w, const LnvPresentInfo *info)

@@ -5,6 +5,7 @@
  * Dynamically loads libEGL and libGLESv2 via dlopen (zero link-time dependency).
  */
 #include "gles3_gl_defs.h"
+#include "../common/unseen.h"
 
 #if defined(LNV_PLATFORM_ANDROID) || defined(LNV_PLATFORM_LINUX)
 
@@ -81,6 +82,18 @@ typedef LnvEGLBoolean (*PfnEglQuerySurface)(LnvEGLDisplay dpy, LnvEGLSurface sur
                                             LnvEGLint *value);
 typedef LnvEGLBoolean (*PfnEglSwapBuffers)(LnvEGLDisplay dpy, LnvEGLSurface surface);
 typedef LnvEGLBoolean (*PfnEglSwapInterval)(LnvEGLDisplay dpy, LnvEGLint interval);
+/* EGL_ANDROID_get_frame_timestamps */
+#define LNV_EGL_TIMESTAMPS            0x3430
+#define LNV_EGL_COMPOSITE_INTERVAL    0x3432
+#define LNV_EGL_DISPLAY_PRESENT_TIME  0x343A
+#define LNV_EGL_TIMESTAMP_PENDING     ((int64_t)-2)
+#define LNV_EGL_TIMESTAMP_INVALID     ((int64_t)-1)
+typedef LnvEGLBoolean (*PfnEglSurfaceAttrib)(LnvEGLDisplay dpy, LnvEGLSurface surface, LnvEGLint attribute, LnvEGLint value);
+typedef LnvEGLBoolean (*PfnEglGetNextFrameId)(LnvEGLDisplay dpy, LnvEGLSurface surface, uint64_t *id);
+typedef LnvEGLBoolean (*PfnEglGetFrameTimestampSupported)(LnvEGLDisplay dpy, LnvEGLSurface surface, LnvEGLint name);
+typedef LnvEGLBoolean (*PfnEglGetFrameTimestamps)(LnvEGLDisplay dpy, LnvEGLSurface surface, uint64_t id, LnvEGLint count, const LnvEGLint *names,
+                                                  int64_t *values);
+typedef LnvEGLBoolean (*PfnEglGetCompositorTiming)(LnvEGLDisplay dpy, LnvEGLSurface surface, LnvEGLint count, const LnvEGLint *names, int64_t *values);
 typedef void *(*PfnWlEglWindowCreate)(void *surface, int width, int height);
 typedef void (*PfnWlEglWindowDestroy)(void *egl_window);
 typedef void (*PfnWlEglWindowResize)(void *egl_window, int width, int height, int dx, int dy);
@@ -172,6 +185,11 @@ typedef struct LnvGlEglCtx_ {
     PfnEglSwapInterval eglSwapInterval;
     PfnEglGetProcAddress eglGetProcAddress;
     PfnEglGetError eglGetError;
+    PfnEglSurfaceAttrib eglSurfaceAttrib;
+    PfnEglGetNextFrameId eglGetNextFrameId;                          /* these four all or none */
+    PfnEglGetFrameTimestampSupported eglGetFrameTimestampSupported;
+    PfnEglGetFrameTimestamps eglGetFrameTimestamps;
+    PfnEglGetCompositorTiming eglGetCompositorTiming;
     PfnWlEglWindowCreate wl_egl_window_create;
     PfnWlEglWindowDestroy wl_egl_window_destroy;
     PfnWlEglWindowResize wl_egl_window_resize;
@@ -182,6 +200,8 @@ typedef struct LnvGlEglSc_ {
     void *wl_win;
     uint32_t width;
     uint32_t height;
+    bool timed;                  /* the system says when they are seen, and `unseen` is used */
+    LnvGpuUnseen_ unseen;
 } LnvGlEglSc_;
 
 static LnvResult gles3_egl_surface_err_(LnvGlEglCtx_ *c, LnvContext *ctx, const char *op)
@@ -292,10 +312,17 @@ static LnvResult gles3_egl_sc_create_(LnvGlPlatformCtx_ *base, LnvContext *ctx, 
         if (wl_win != NULL) c->wl_egl_window_destroy(wl_win);
         return LNV_ERR_OUT_OF_MEMORY;
     }
+    memset(sc, 0, sizeof(*sc));
     sc->surf = egl_surf;
     sc->wl_win = wl_win;
     sc->width = width;
     sc->height = height;
+    if (c->eglGetFrameTimestamps != NULL) {
+        sc->timed = c->eglGetFrameTimestampSupported(c->dpy, sc->surf, LNV_EGL_DISPLAY_PRESENT_TIME) == LNV_EGL_TRUE &&
+                    c->eglSurfaceAttrib(c->dpy, sc->surf, LNV_EGL_TIMESTAMPS, 1) == LNV_EGL_TRUE;
+        if (!sc->timed && c->eglGetError != NULL) (void)c->eglGetError();
+        lnv_gpu_unseen_reset_(&sc->unseen, 0u);
+    }
     *out_sc = sc;
     return LNV_OK;
 }
@@ -364,11 +391,70 @@ static LnvResult gles3_egl_sc_present_(LnvGlPlatformCtx_ *base, LnvContext *ctx,
 {
     LnvGlEglCtx_ *c = (LnvGlEglCtx_ *)base;
     LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    uint64_t id = 0u;
+    bool named;
     if (c == NULL || sc == NULL || c->eglSwapBuffers == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    named = sc->timed && c->eglGetNextFrameId(c->dpy, sc->surf, &id) == LNV_EGL_TRUE;
     if (c->eglSwapBuffers(c->dpy, sc->surf) != LNV_EGL_TRUE) {
         return gles3_egl_surface_err_(c, ctx, "eglSwapBuffers");
     }
+    if (sc->timed) lnv_gpu_unseen_given_(&sc->unseen, named, id, lnv_time_now_ns());
     return LNV_OK;
+}
+
+static LnvResult gles3_egl_sc_set_present_feedback_(LnvGlPlatformCtx_ *base, void *sc_ptr, bool enabled, uint64_t present_count)
+{
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    LNV_UNUSED(base);
+    if (!sc->timed) return enabled ? LNV_ERR_UNSUPPORTED : LNV_OK;
+    if (present_count != sc->unseen.presents) lnv_gpu_unseen_reset_(&sc->unseen, present_count);   /* the first one of a new device */
+    lnv_gpu_unseen_report_(&sc->unseen, enabled);
+    return LNV_OK;
+}
+
+static void gles3_egl_sc_ask_(LnvGlEglCtx_ *c, LnvGlEglSc_ *sc)
+{
+    static const LnvEGLint name = LNV_EGL_DISPLAY_PRESENT_TIME, interval = LNV_EGL_COMPOSITE_INTERVAL;
+    uint32_t i = 0u;
+    if (sc->unseen.count != 0u && lnv_gpu_unseen_wants_refresh_(&sc->unseen)) {
+        int64_t ns = 0;
+        if (c->eglGetCompositorTiming(c->dpy, sc->surf, 1, &interval, &ns) != LNV_EGL_TRUE) {
+            if (c->eglGetError != NULL) (void)c->eglGetError();
+            ns = 0;
+        }
+        lnv_gpu_unseen_refresh_(&sc->unseen, ns);
+    }
+    while (i < sc->unseen.count) {
+        const uint64_t id = sc->unseen.at[i].id;
+        int64_t at_ns = LNV_EGL_TIMESTAMP_PENDING;
+        if (c->eglGetFrameTimestamps(c->dpy, sc->surf, id, 1, &name, &at_ns) != LNV_EGL_TRUE) {
+            if (c->eglGetError != NULL) (void)c->eglGetError();
+            lnv_gpu_unseen_told_(&sc->unseen, id, -1, 0u);  /* the system does not remember it any more */
+        } else if (at_ns == LNV_EGL_TIMESTAMP_PENDING) {
+            ++i;                                            /* a later one may have been seen: then this one was not */
+            continue;
+        } else {
+            lnv_gpu_unseen_told_(&sc->unseen, id, at_ns, at_ns == LNV_EGL_TIMESTAMP_INVALID ? LNV_GPU_PRESENT_FEEDBACK_DROPPED : 0u);
+        }
+        i = 0u;
+    }
+}
+
+static uint32_t gles3_egl_sc_poll_present_feedback_(LnvGlPlatformCtx_ *base, void *sc_ptr, LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    if (!sc->timed) return 0u;
+    gles3_egl_sc_ask_((LnvGlEglCtx_ *)base, sc);
+    return lnv_gpu_unseen_take_(&sc->unseen, out, capacity);
+}
+
+/* Until few enough frames are on their way to the display (unseen.h). */
+static LnvResult gles3_egl_sc_wait_(LnvGlPlatformCtx_ *base, void *sc_ptr, int64_t timeout_ns)
+{
+    LnvGlEglSc_ *sc = (LnvGlEglSc_ *)sc_ptr;
+    if (!sc->timed) return LNV_OK;
+    gles3_egl_sc_ask_((LnvGlEglCtx_ *)base, sc);
+    return lnv_gpu_unseen_sleep_(&sc->unseen, timeout_ns);
 }
 
 static void *gles3_egl_dlsym_(void *lib, const char *name)
@@ -490,6 +576,9 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
     c->base.swapchain_query_size = gles3_egl_sc_query_size_;
     c->base.swapchain_make_current = gles3_egl_sc_make_current_;
     c->base.swapchain_present = gles3_egl_sc_present_;
+    c->base.swapchain_set_present_feedback = gles3_egl_sc_set_present_feedback_;
+    c->base.swapchain_poll_present_feedback = gles3_egl_sc_poll_present_feedback_;
+    c->base.swapchain_wait = gles3_egl_sc_wait_;
 
 #if defined(LNV_PLATFORM_ANDROID)
     c->lib_egl = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
@@ -535,6 +624,7 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
         s = gles3_egl_dlsym_(c->lib_egl, "eglSwapInterval"); memcpy(&c->eglSwapInterval, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglGetProcAddress"); memcpy(&c->eglGetProcAddress, &s, sizeof(s));
         s = gles3_egl_dlsym_(c->lib_egl, "eglGetError"); memcpy(&c->eglGetError, &s, sizeof(s));
+        s = gles3_egl_dlsym_(c->lib_egl, "eglSurfaceAttrib"); memcpy(&c->eglSurfaceAttrib, &s, sizeof(s));
     }
     if (!p_get_dpy || !p_init || !p_choose_cfg || !p_create_ctx || !c->eglDestroyContext ||
         !c->eglMakeCurrent || !c->eglGetCurrentContext || !c->eglGetProcAddress) {
@@ -642,6 +732,17 @@ LnvResult lnv_gles3_ctx_create_egl_(LnvContext *ctx, uint32_t device_flags,
 
     if (p_bind_api != NULL) (void)p_bind_api(LNV_EGL_OPENGL_ES_API);
     if (p_query_str != NULL) dpy_exts = p_query_str(c->dpy, LNV_EGL_EXTENSIONS);
+    if (c->eglSurfaceAttrib != NULL && gles3_egl_has_ext_(dpy_exts, "EGL_ANDROID_get_frame_timestamps")) {
+        void *next = c->eglGetProcAddress("eglGetNextFrameIdANDROID"), *has = c->eglGetProcAddress("eglGetFrameTimestampSupportedANDROID");
+        void *get = c->eglGetProcAddress("eglGetFrameTimestampsANDROID"), *timing = c->eglGetProcAddress("eglGetCompositorTimingANDROID");
+        if (next != NULL && has != NULL && get != NULL && timing != NULL) {
+            memcpy(&c->eglGetNextFrameId, &next, sizeof(next));
+            memcpy(&c->eglGetFrameTimestampSupported, &has, sizeof(has));
+            memcpy(&c->eglGetFrameTimestamps, &get, sizeof(get));
+            memcpy(&c->eglGetCompositorTiming, &timing, sizeof(timing));
+            c->base.has_display_times = true;
+        }
+    }
     surfaceless = gles3_egl_has_ext_(dpy_exts, "EGL_KHR_surfaceless_context");
     c->base.has_srgb_swapchain = (egl_maj > 1 || (egl_maj == 1 && egl_min >= 5)) ||
                                  gles3_egl_has_ext_(dpy_exts, "EGL_KHR_gl_colorspace");

@@ -1050,7 +1050,6 @@ static bool lnv_and_cb_action_(GameActivity *activity, int action)
     return true;
 }
 
-/* On the main thread, when nobody else uses it any more. */
 /* ---- How fast the display is -------------------------------------------------------------------- */
 
 /* These came with API 30 and 31, and the library is for 26 as well. */
@@ -1101,6 +1100,7 @@ static void lnv_and_ask_rate_(const LnvAndroidState_ *st)
     (void)dlclose(lib);
 }
 
+/* On the main thread, when nobody else uses it any more. */
 static void lnv_and_bridge_free_(LnvAndroidBridge_ *br)
 {
     lnv_and_listen_to_refresh_(br, false);

@@ -605,7 +605,7 @@ static void gles3_fill_caps_(Gles3Device_ *d)
     c->max_anisotropy = pr->max_anisotropy;
     c->present_modes = (1u << LNV_GPU_PRESENT_FIFO);
     c->timestamp_queries = false;
-    c->present_wait = false;
+    c->present_wait = d->plat_ctx != NULL && d->plat_ctx->has_display_times;
 
     /* ADR-0020 §5: strictly honest feature bits (compute, storage, indirect are 0 in 1.0 GLES3). */
     c->features = LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET;
@@ -3652,10 +3652,11 @@ static LnvResult gles3_swapchain_resize_(void *self, LnvGpuNative native, uint32
 static LnvResult gles3_swapchain_acquire_(void *self, LnvGpuNative native, LnvGpuNative *out_texture,
                                           uint32_t *out_width, uint32_t *out_height)
 {
+    Gles3Device_ *d = (Gles3Device_ *)self;
     Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
-    (void)self;
     if (sc == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (sc->width == 0u || sc->height == 0u) return LNV_ERR_BUSY;
+    if (d->plat_ctx != NULL && d->plat_ctx->swapchain_wait != NULL) (void)d->plat_ctx->swapchain_wait(d->plat_ctx, sc->plat_sc, LNV_NS_PER_SEC);
     *out_texture = (LnvGpuNative)(uintptr_t)&sc->back_tex;
     *out_width = sc->width;
     *out_height = sc->height;
@@ -4123,6 +4124,30 @@ static void gles3_destroy_(void *self)
     lnv_free(alloc, d, sizeof(*d), LNV_ALIGNOF(Gles3Device_));
 }
 
+static LnvResult gles3_swapchain_wait_(void *self, LnvGpuNative native, int64_t timeout_ns)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    if (sc == NULL || d->plat_ctx == NULL || d->plat_ctx->swapchain_wait == NULL) return LNV_OK;
+    return d->plat_ctx->swapchain_wait(d->plat_ctx, sc->plat_sc, timeout_ns);
+}
+
+static LnvResult gles3_swapchain_set_present_feedback_(void *self, LnvGpuNative native, bool enabled, uint64_t present_count)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    if (sc == NULL || d->plat_ctx == NULL || d->plat_ctx->swapchain_set_present_feedback == NULL) return LNV_ERR_UNSUPPORTED;
+    return d->plat_ctx->swapchain_set_present_feedback(d->plat_ctx, sc->plat_sc, enabled, present_count);
+}
+
+static uint32_t gles3_swapchain_poll_present_feedback_(void *self, LnvGpuNative native, LnvGpuPresentFeedback *out, uint32_t capacity)
+{
+    Gles3Device_ *d = (Gles3Device_ *)self;
+    Gles3Swapchain_ *sc = (Gles3Swapchain_ *)(uintptr_t)native;
+    if (sc == NULL || d->plat_ctx == NULL || d->plat_ctx->swapchain_poll_present_feedback == NULL) return 0u;
+    return d->plat_ctx->swapchain_poll_present_feedback(d->plat_ctx, sc->plat_sc, out, capacity);
+}
+
 static const LnvGpuBackendInterface g_gles3_iface = {
     (uint32_t)sizeof(LnvGpuBackendInterface),
     LNV_GPU_BACKEND_GLES3,
@@ -4154,7 +4179,7 @@ static const LnvGpuBackendInterface g_gles3_iface = {
     gles3_swapchain_present_,
     gles3_device_release_,
     gles3_device_recreate_,
-    NULL,                         /* swapchain_wait */
+    gles3_swapchain_wait_,
     gles3_timing_create_,
     gles3_timing_destroy_,
     gles3_timing_begin_frame_,
@@ -4162,7 +4187,8 @@ static const LnvGpuBackendInterface g_gles3_iface = {
     gles3_timing_read_,
     gles3_format_features_,
     NULL, NULL,                   /* compute: intentionally unsupported in 1.0 GLES3 */
-    NULL, NULL,                   /* swapchain present feedback: unsupported in v1 */
+    gles3_swapchain_set_present_feedback_,
+    gles3_swapchain_poll_present_feedback_,
     NULL, NULL                    /* color spaces: an EGL surface is sRGB here */
 };
 
