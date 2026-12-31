@@ -752,7 +752,7 @@ static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top, bool from_ke
         r = LNV_ERR_PRECONDITION;
         goto done;
     }
-    st->scope = st->previous_focus;
+    st->scope = lnv_uipop_outer_focus_(ui, st->previous_focus);
     r = lnv_wmb_build_drop_(ui, st, top, &menu);
     if (r == LNV_OK) {
         r = lnv_node_on(ui, menu, LNV_UI_EVENT_POPUP_CLOSED, 0u, lnv_wmb_popup_closed_cb_, st, &st->popup_closed_sub);

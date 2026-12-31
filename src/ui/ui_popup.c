@@ -597,6 +597,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     pe.offset = desc->offset;
     pe.flags = desc->flags;
     pe.prev_focus = ui->focused_node;
+    pe.outer_focus = lnv_uipop_outer_focus_(ui, ui->focused_node);
     pe.open_pointer_pos = has_point ? point : ui->last_pointer_pos;
     pe.has_open_pointer_pos = has_point ? true : ui->has_last_pointer_pos;
     pe.center_in_viewport = center_in_viewport;
@@ -674,4 +675,49 @@ bool lnv_uipop_close_top_for_back_(LnvUi *ui, LnvViewportId viewport)
         }
     }
     return false;
+}
+
+static bool lnv_uipop_node_in_open_popup_(const LnvUi *ui, LnvNode node, size_t *out_idx)
+{
+    const LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
+    uint32_t depth = 0u;
+    if (out_idx != NULL) *out_idx = SIZE_MAX;
+    while (cur != NULL && cur->parent.id != 0u && depth++ <= LNV_UI_MAX_DEPTH + 1u) {
+        cur = lnv_ui_get_node_(ui, cur->parent);
+    }
+    if (cur == NULL || (cur->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) == 0u) return false;
+    {
+        size_t idx = lnv_uipop_find_idx_(ui, cur->self_handle);
+        if (idx == SIZE_MAX) return false;
+        if (out_idx != NULL) *out_idx = idx;
+        return true;
+    }
+}
+
+LnvNode lnv_uipop_outer_focus_(const LnvUi *ui, LnvNode focus)
+{
+    LnvNode cur = focus;
+    LnvNode fallback;
+    uint32_t hop = 0u;
+    fallback.id = 0u;
+    if (ui == NULL || ui->popups.count == 0u) return cur;
+    while (cur.id != 0u && hop++ < 64u) {
+        size_t idx = SIZE_MAX;
+        const LnvUiPopupEntry_ *pe;
+        if (lnv_ui_get_node_(ui, cur) == NULL) break;
+        if (!lnv_uipop_node_in_open_popup_(ui, cur, &idx)) return cur;
+        pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx);
+        if (fallback.id == 0u && pe->outer_focus.id != 0u) fallback = pe->outer_focus;
+        if (pe->prev_focus.id == cur.id) break;
+        cur = pe->prev_focus;
+    }
+    if (fallback.id != 0u && lnv_ui_get_node_(ui, fallback) != NULL &&
+        !lnv_uipop_node_in_open_popup_(ui, fallback, NULL)) {
+        return fallback;
+    }
+    {
+        LnvNode z;
+        z.id = 0u;
+        return z;
+    }
 }

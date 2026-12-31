@@ -4217,6 +4217,152 @@ static void test_hc_hover_text_contrast(void)
     wb3_env_destroy_(&e);
 }
 
+/* KI-355: ToolBar, StatusBar, and CommandPalette resolve command scope through pre-popup focus (including nested popups). */
+static void test_ki355_popup_command_scope(void)
+{
+    Wb3Env_ e;
+    LnvNode col = {0u}, tb = {0u}, sb = {0u}, ed_scope = {0u}, ed_tf = {0u}, other_tf = {0u};
+    LnvNode pal = {0u}, ctx_menu = {0u}, ctx_mi = {0u};
+    LnvCommand c_ed = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc tbi;
+    LnvStatusSectionDesc sbs;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvSemanticId tids[4], sids[4];
+    LnvSemanticInfo ti, si;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+
+    LNV_REQUIRE(wb3_env_init_(&e));
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_PANEL, &ed_scope) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &ed_tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_TEXT_FIELD, &other_tf) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_STATUS_BAR, &sb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_MENU, &ctx_menu) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(e.ui, LNV_WIDGET_MENU_ITEM, &ctx_mi) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(e.ui, ctx_mi, LNV_PROP_TEXT, "CtxItem"));
+    LNV_CHECK_OK(lnv_node_append(e.ui, ctx_menu, ctx_mi));
+
+    LNV_CHECK_OK(lnv_node_append(e.ui, ed_scope, ed_tf));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, tb));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, ed_scope));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, other_tf));
+    LNV_CHECK_OK(lnv_node_append(e.ui, col, sb));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), col));
+
+    cd = lnv_command_desc_default();
+    cd.execute = wb3_exec_;
+    cd.name = "ed.format";
+    cd.label = "Format";
+    cd.scope = ed_scope;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_ed));
+
+    memset(&tbi, 0, sizeof(tbi));
+    tbi.kind = LNV_TOOLBAR_ITEM_COMMAND;
+    tbi.command_name = "ed.format";
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, &tbi, 1u));
+
+    memset(&sbs, 0, sizeof(sbs));
+    sbs.section_id = "fmt";
+    sbs.kind = LNV_STATUS_SECTION_COMMAND;
+    sbs.command_name = "ed.format";
+    sbs.visible = true;
+    LNV_CHECK_OK(lnv_status_bar_set_sections(e.ui, sb, &sbs, 1u));
+
+    fi.width = 640.0f; fi.height = 400.0f; fi.content_scale = 1.0f;
+    fi.time_ns = ts;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* Focus inside editor scope -> both ToolBar and StatusBar commands enabled. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, ed_tf, LNV_FOCUS_PROGRAM));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_REQUIRE(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(tb), tids, 4u) == 1u);
+    LNV_REQUIRE(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(sb), sids, 4u) == 1u);
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+
+    /* 1. Open CommandPalette (Popup 1): focus is inside palette, yet ToolBar & StatusBar stay enabled. */
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, NULL));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK(lnv_ui_focused(e.ui).id != ed_tf.id);
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+
+    /* 2. Nested popup (Popup 2 over Popup 1): walk outward through both popups -> still enabled. */
+    LNV_CHECK_OK(lnv_menu_open_context(e.ui, ctx_menu, pal, lnv_vec2(100.0f, 100.0f)));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, ctx_mi.id);
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) == 0u);
+
+    lnv_menu_close(e.ui, ctx_menu);
+    lnv_command_palette_close(e.ui, pal);
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+
+    /* 3. Open context menu from ed_tf, then open CommandPalette from inside context menu:
+       CommandPalette itself must see ed.format! */
+    LNV_CHECK_OK(lnv_menu_open_context(e.ui, ctx_menu, ed_tf, lnv_vec2(40.0f, 40.0f)));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK_EQ_U64(lnv_ui_focused(e.ui).id, ctx_mi.id);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "Format"));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    {
+        LnvSemanticId pal_kids[8];
+        uint32_t pk = lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(pal), pal_kids, 8u);
+        LNV_CHECK(pk >= 2u); /* search input + Format command row */
+    }
+    lnv_command_palette_close(e.ui, pal);
+    lnv_menu_close(e.ui, ctx_menu);
+
+    /* 4. Focus outside editor scope -> disabled, and opening CommandPalette keeps them disabled. */
+    LNV_CHECK_OK(lnv_node_focus(e.ui, other_tf, LNV_FOCUS_PROGRAM));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, NULL));
+    fi.time_ns = ts += 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(e.ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(e.ui));
+    ti = lnv_semantic_info_init();
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, tids[0], &ti));
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, sids[0], &si));
+    LNV_CHECK((ti.base.states & LNV_SEM_STATE_DISABLED) != 0u);
+    LNV_CHECK((si.base.states & LNV_SEM_STATE_DISABLED) != 0u);
+
+    lnv_command_palette_close(e.ui, pal);
+    lnv_node_destroy(e.ui, ctx_menu);
+    lnv_node_destroy(e.ui, pal);
+    wb3_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.toolbar_validation_and_atomicity", test_toolbar_validation_and_atomicity},
     {"ui.workbench.toolbar_modes_and_custom_items", test_toolbar_modes_and_custom_items},
@@ -4260,5 +4406,6 @@ LNV_TEST_SUITE(ui_workbench_p3) = {
     {"ui.workbench.new_items_keep_a_custom_node", test_new_items_keep_a_custom_node},
     {"ui.workbench.rv429c_missed_mutations", test_rv429c_missed_mutations},
     {"ui.workbench.hc_hover_text_contrast", test_hc_hover_text_contrast},
+    {"ui.workbench.ki355_popup_command_scope", test_ki355_popup_command_scope},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p3);

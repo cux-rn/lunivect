@@ -995,6 +995,7 @@ typedef struct LnvUiPopupEntry_ {
     LnvVec2 offset;
     uint32_t flags;
     LnvNode prev_focus;
+    LnvNode outer_focus;                /* pre-popup focus outside all popups at open time (KI-355) */
     LnvVec2 open_pointer_pos;
     bool has_open_pointer_pos;
     bool center_in_viewport;
@@ -2207,6 +2208,8 @@ void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 LnvResult lnv_uipop_init_(LnvUi *ui);
 void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
+/* Walk outward through enclosing open popups to the pre-popup focus outside all popups (KI-355). */
+LnvNode lnv_uipop_outer_focus_(const LnvUi *ui, LnvNode focus);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
 void lnv_uipop_layout_alone_(LnvUi *ui);         /* with everything else in its place, outside of lnv_uilay_run_ */

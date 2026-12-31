@@ -159,7 +159,8 @@ static bool lnv_wstb_has_active_indeterminate_(const LnvUiStatusBarState_ *st)
 
 static void lnv_wstb_refresh_section_(const LnvUi *ui, LnvWsbSection_ *sec)
 {
-    uint64_t scope_id = ui->focused_node.id;
+    LnvNode scope = lnv_uipop_outer_focus_(ui, ui->focused_node);
+    uint64_t scope_id = scope.id;
     const char *raw_lbl = (sec->text != NULL) ? sec->text : "";
     bool is_cmd_label = false;
 
@@ -178,7 +179,7 @@ static void lnv_wstb_refresh_section_(const LnvUi *ui, LnvWsbSection_ *sec)
         LnvCommand cmd;
         bool in_scope = false;
         cmd.id = 0u;
-        if (lnv_ui_find_command(ui, sec->command_name, ui->focused_node, &cmd) == LNV_OK && cmd.id != 0u) {
+        if (lnv_ui_find_command(ui, sec->command_name, scope, &cmd) == LNV_OK && cmd.id != 0u) {
             in_scope = true;
         } else if (lnv_uiev_find_any_command_(ui, sec->command_name, &cmd) && cmd.id != 0u) {
             in_scope = false;
