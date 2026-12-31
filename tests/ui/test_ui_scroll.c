@@ -1923,6 +1923,109 @@ static void test_ui_scroll_bar_clock_jump_and_max_time(void)
     sc_close_(&g);
 }
 
+/* KI-322: lnv_scroll_view_scroll_to while content is pending layout defers clamping until layout,
+ * and yields to any user/manual scroll that happens in between. */
+static void test_scroll_to_while_content_grows(void)
+{
+    ScRig_ g;
+    LnvRect cb;
+
+    LNV_REQUIRE(sc_open_(&g, 2000.0f));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 500.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 500.0f, 0.5f);
+
+    /* 1. Content grows 2000 -> 4000 (max 3800) and app immediately scrolls to 3500 before layout. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(4000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 3500.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 3500.0f, 0.5f);
+    cb = lnv_node_window_bounds(g.ui, g.content);
+    LNV_CHECK_NEAR(cb.y, -3500.0f, 1.0f);
+
+    /* 2. Target above new max (4500 - 200 = 4300) is clamped after layout. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(4500.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 9999.0f), false));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 4300.0f, 0.5f);
+
+    /* 3. Animated scroll_to while content grows animates to the new target after layout. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(6000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 5500.0f), true));
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 5500.0f, 1.0f);
+
+    /* 4. User scrolls via wheel between scroll_to and layout: user scroll wins over pending target. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(8000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 7500.0f), false));
+    sc_wheel_(&g, 2.0f, 0u); /* scroll up from 5500 */
+    (void)sc_settle_(&g, SC_FRAME_60);
+    LNV_CHECK(sc_at_(&g, g.view) < 5500.0f);
+
+    /* 5. Direct LNV_PROP_SCROLL_OFFSET write between scroll_to and layout also wins. */
+    LNV_CHECK_OK(lnv_node_set_length(g.ui, g.content, LNV_PROP_HEIGHT, lnv_length_dp(9000.0f)));
+    LNV_CHECK_OK(lnv_scroll_view_scroll_to(g.ui, g.view, lnv_vec2(0.0f, 8500.0f), false));
+    LNV_CHECK_OK(sc_offset_(&g, g.view, 0.0f, 100.0f));
+    sc_frame_(&g, SC_FRAME_60);
+    LNV_CHECK_NEAR(sc_at_(&g, g.view), 100.0f, 0.5f);
+
+    sc_close_(&g);
+}
+
+/* KI-354: ListView with an estimate far from actual row heights must use measured average and settle quickly. */
+static void test_list_far_off_estimate_settles_fast(void)
+{
+    static const struct { float estimate, h; } cases[] = {
+        {200.0f, 28.0f},
+        {10000.0f, 20.0f},
+        {500.0f, 5.0f},
+    };
+    size_t c;
+    int pre;
+    for (c = 0u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        for (pre = 0; pre < 2; ++pre) {
+            static const uint32_t targets[2] = {500u, 999u};
+            size_t ti;
+            for (ti = 0u; ti < 2u; ++ti) {
+                ScListRig_ l;
+                int frames;
+                float at, want = 300.0f - cases[c].h;
+                LNV_REQUIRE(sc_list_open_(&l, 1000u, cases[c].estimate, cases[c].h));
+                if (pre == 1) sc_frame_(&l.g, SC_FRAME_60);
+                LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, targets[ti], LNV_LIST_SCROLL_END, false));
+                frames = sc_settle_(&l.g, SC_FRAME_60);
+                at = sc_row_top_(&l.g, l.list, targets[ti]);
+                LNV_CHECK(frames <= 12);
+                LNV_CHECK_NEAR(at, want, 1.0f);
+                sc_list_close_(&l);
+            }
+        }
+    }
+    /* Initial settle from top when estimate is huge (10000 vs 20, 500 vs 5) must also be fast. */
+    for (c = 1u; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        ScListRig_ l;
+        int frames;
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, cases[c].estimate, cases[c].h));
+        frames = sc_settle_(&l.g, SC_FRAME_60);
+        LNV_CHECK(frames <= 12);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 0u), 1.0f, 1.0f);
+        sc_list_close_(&l);
+    }
+    /* Heterogeneous row heights (20..116, mean 68) with far-off estimate 200 -> exact END alignment. */
+    {
+        ScListRig_ l;
+        int frames;
+        float h999 = sc_row_height_(1000u + 999u);
+        LNV_REQUIRE(sc_list_open_(&l, 1000u, 200.0f, 0.0f));
+        sc_frame_(&l.g, SC_FRAME_60);
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(l.g.ui, l.list, 999u, LNV_LIST_SCROLL_END, false));
+        frames = sc_settle_(&l.g, SC_FRAME_60);
+        LNV_CHECK(frames <= 12);
+        LNV_CHECK_NEAR(sc_row_top_(&l.g, l.list, 999u), 300.0f - h999, 1.5f);
+        sc_list_close_(&l);
+    }
+}
+
 LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.wheel_glides", test_wheel_glides},
     {"ui.scroll.same_path_at_60_and_144_hz", test_same_path_at_60_and_144_hz},
@@ -1962,5 +2065,7 @@ LNV_TEST_SUITE(ui_scroll) = {
     {"ui.scroll.bar_always_and_disabled", test_ui_scroll_bar_always_and_disabled},
     {"ui.scroll.derived_class", test_ui_scroll_derived_class},
     {"ui.scroll.bar_clock_jump_and_max_time", test_ui_scroll_bar_clock_jump_and_max_time},
+    {"ui.scroll.scroll_to_while_content_grows", test_scroll_to_while_content_grows},
+    {"ui.scroll.list_far_off_estimate_settles_fast", test_list_far_off_estimate_settles_fast},
 };
 LNV_TEST_SUITE_COUNT(ui_scroll);

@@ -5472,7 +5472,7 @@ static void test_started_again_by_a_source_that_goes(void)
 /* While a control is being destroyed, others in it hear of that: that the focus goes, or that their popup is closed. A drag that one of
  * them begins there has no source a moment later. */
 static LnvNode g_dr_source;
-static LnvResult g_dr_started;
+static LnvResult g_dr_started, g_dr_moved;
 static void dr_start_source(LnvUi *ui, LnvUiEvent *ev, void *user)
 {
     LnvUiDragDesc desc = lnv_ui_drag_desc_default();
@@ -5480,6 +5480,7 @@ static void dr_start_source(LnvUi *ui, LnvUiEvent *ev, void *user)
     LNV_UNUSED(user);
     desc.text = "x";
     g_dr_started = lnv_ui_start_drag(ui, g_dr_source, &desc);
+    g_dr_moved = lnv_node_append(ui, lnv_ui_root(ui), g_dr_source);
 }
 
 static void test_started_in_what_is_destroyed(void)
@@ -5513,13 +5514,14 @@ static void test_started_in_what_is_destroyed(void)
         dr_step(&s.f, 16);
         s.f.len = 0u;
         g_dr_source = in->node;
-        g_dr_started = LNV_ERR_NOT_FOUND;
+        g_dr_started = g_dr_moved = LNV_ERR_NOT_FOUND;
         LNV_CHECK_OK(lnv_node_on(s.f.ui, how == 0 ? in->node : around, how == 0 ? LNV_UI_EVENT_FOCUS_LOST : LNV_UI_EVENT_POPUP_CLOSED, 0u,
                                  dr_start_source, NULL, NULL));
         lnv_node_destroy(s.f.ui, around);
-        LNV_CHECK_EQ_INT(g_dr_started, how == 0 ? LNV_ERR_STALE_HANDLE : LNV_OK); /* the popup was still there */
+        LNV_CHECK_EQ_INT(g_dr_started, LNV_ERR_STALE_HANDLE); /* what is in a popup is as good as gone too (KI-2125) */
+        LNV_CHECK_EQ_INT(g_dr_moved, LNV_ERR_STALE_HANDLE); /* and nobody can keep it */
         LNV_CHECK(lnv_uidrag_get_(s.f.ui)->own == NULL);
-        DR_EXPECT(&s.f, how == 0 ? "" : "finish(in none cancelled)");
+        DR_EXPECT(&s.f, "");
         dr_step(&s.f, 16);
         dr_move(&s.f, 110.0f, 20.0f);
         dr_step(&s.f, 16);

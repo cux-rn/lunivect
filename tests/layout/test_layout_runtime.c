@@ -7780,6 +7780,241 @@ static void test_wide_colors(void)
     fx_lib_ = k_fx_lib_;
 }
 
+/* KI-1103: Hot-reload apply_patch on a keyed Repeat must patch matched items in place, preserving
+ * focus and uncommitted TextField text, rebuilding only changed templates, and rebuilding unkeyed Repeats. */
+static void test_ki1103_repeat_hot_reload_in_place(void)
+{
+    static const char k_keyed_v1[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\";\n"
+        "  { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "    { Row; gap = 4;\n"
+        "      { Text; text = bind \"item.label\"; };\n"
+        "      { TextField; placeholder = \"old\"; };\n"
+        "    };\n"
+        "  };\n"
+        "  { Text; id = \"tail\"; text = \"TAIL\"; };\n"
+        "}\n";
+    static const char k_keyed_v2[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\";\n"
+        "  { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "    { Row; gap = 12;\n"
+        "      { Text; text = bind \"item.label\"; };\n"
+        "      { TextField; placeholder = \"new\"; };\n"
+        "    };\n"
+        "  };\n"
+        "  { Text; id = \"tail\"; text = \"TAIL\"; };\n"
+        "}\n";
+    static const char k_keyed_v3_tpl_change[] =
+        "--! lnvl 1\n"
+        "{ Column; id = \"root\";\n"
+        "  { Repeat; items = bind \"items\"; key = \"id\";\n"
+        "    { Column;\n"
+        "      { Text; text = bind \"item.label\"; };\n"
+        "    };\n"
+        "  };\n"
+        "  { Text; id = \"tail\"; text = \"TAIL\"; };\n"
+        "}\n";
+    static const char k_unkeyed_v1[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Repeat; items = bind \"items\";\n"
+        "    { TextField; placeholder = \"u1\"; };\n"
+        "  };\n"
+        "}\n";
+    static const char k_unkeyed_v2[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  { Repeat; items = bind \"items\";\n"
+        "    { TextField; placeholder = \"u2\"; };\n"
+        "  };\n"
+        "}\n";
+
+    /* Part 1: keyed Repeat in-place patch preserves handles, focus, and uncommitted TextField text,
+     * then rebuilds cleanly when item template root class changes (Row -> Column). */
+    {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *st = NULL;
+        LnvLayoutDoc *d1 = NULL, *d2 = NULL, *d3 = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvLayoutPatchStats stats;
+        LnvNode root, row0, row1, row2, tf1, tail;
+        LnvValue v;
+        const char *s;
+        LnvEvent ev;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+        v = mk_i32_(3); LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+        v = mk_str_("a"); LNV_CHECK_OK(lnv_store_set(st, "items[0].id", &v));
+        v = mk_str_("Alpha"); LNV_CHECK_OK(lnv_store_set(st, "items[0].label", &v));
+        v = mk_str_("b"); LNV_CHECK_OK(lnv_store_set(st, "items[1].id", &v));
+        v = mk_str_("Beta"); LNV_CHECK_OK(lnv_store_set(st, "items[1].label", &v));
+        v = mk_str_("c"); LNV_CHECK_OK(lnv_store_set(st, "items[2].id", &v));
+        v = mk_str_("Gamma"); LNV_CHECK_OK(lnv_store_set(st, "items[2].label", &v));
+
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_keyed_v1, strlen(k_keyed_v1), NULL, &d1, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_keyed_v2, strlen(k_keyed_v2), NULL, &d2, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_keyed_v3_tpl_change, strlen(k_keyed_v3_tpl_change), NULL, &d3, NULL) == LNV_OK);
+        idesc.model = lnv_store_model(st);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+        step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+        root = lnv_layout_instance_root(inst);
+        LNV_REQUIRE(lnv_node_child_count(ui, root) == 4u);
+        row0 = lnv_node_first_child(ui, root);
+        row1 = lnv_node_next_sibling(ui, row0);
+        row2 = lnv_node_next_sibling(ui, row1);
+        tail = lnv_node_next_sibling(ui, row2);
+        tf1 = lnv_node_next_sibling(ui, lnv_node_first_child(ui, row1));
+        LNV_REQUIRE(!lnv_node_is_null(tf1));
+
+        LNV_CHECK_OK(lnv_node_focus(ui, tf1, LNV_FOCUS_PROGRAM));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_INPUT;
+        ev.timestamp_ns = 32 * LNV_NS_PER_MS;
+        ev.u.text.text = "draft-beta";
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), tf1));
+
+        /* Patch v1 -> v2: all 3 keyed rows & their TextFields must be preserved in place. */
+        memset(&stats, 0, sizeof(stats));
+        LNV_REQUIRE(lnv_layout_apply_patch(inst, d2, &stats) == LNV_OK);
+        step_ui_(ui, 400.0f, 300.0f, 48 * LNV_NS_PER_MS);
+
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 4u);
+        LNV_CHECK(lnv_node_eq(lnv_node_first_child(ui, root), row0));
+        LNV_CHECK(lnv_node_eq(lnv_node_next_sibling(ui, row0), row1));
+        LNV_CHECK(lnv_node_eq(lnv_node_next_sibling(ui, row1), row2));
+        LNV_CHECK(lnv_node_eq(lnv_node_next_sibling(ui, row2), tail));
+        LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), tf1));
+        s = lnv_node_get_string(ui, tf1, LNV_PROP_TEXT, NULL);
+        LNV_CHECK(s != NULL && strcmp(s, "draft-beta") == 0);
+        s = lnv_node_get_string(ui, tf1, LNV_PROP_PLACEHOLDER, NULL);
+        LNV_CHECK(s != NULL && strcmp(s, "new") == 0);
+        LNV_CHECK_EQ_U64(stats.nodes_created, 0u);
+        LNV_CHECK_EQ_U64(stats.nodes_destroyed, 0u);
+        LNV_CHECK(stats.nodes_preserved >= 10u);
+
+        /* Reactive binding on preserved item must still update after patch. */
+        v = mk_str_("Beta2"); LNV_CHECK_OK(lnv_store_set(st, "items[1].label", &v));
+        step_ui_(ui, 400.0f, 300.0f, 64 * LNV_NS_PER_MS);
+        s = lnv_node_get_string(ui, lnv_node_first_child(ui, row1), LNV_PROP_TEXT, NULL);
+        LNV_CHECK(s != NULL && strcmp(s, "Beta2") == 0);
+
+        /* Patch v2 -> v3: item template root changed Row -> Column, so rows rebuild cleanly. */
+        LNV_REQUIRE(lnv_layout_apply_patch(inst, d3, &stats) == LNV_OK);
+        step_ui_(ui, 400.0f, 300.0f, 80 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 4u);
+        LNV_CHECK(!lnv_node_is_valid(ui, row1));
+        LNV_CHECK(lnv_node_eq(lnv_node_last_child(ui, root), tail));
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d3);
+        lnv_layout_doc_release(d2);
+        lnv_layout_doc_release(d1);
+        lnv_ui_destroy(ui);
+        lnv_store_destroy(st);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Part 2: unkeyed Repeat still rebuilds its items on hot reload. */
+    {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvStore *st = NULL;
+        LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+        LnvLayoutInstance *inst = NULL;
+        LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+        LnvNode root, tf0_old, tf0_new;
+        LnvValue v;
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+        v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_unkeyed_v1, strlen(k_unkeyed_v1), NULL, &d1, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_layout_load_text(ctx, k_unkeyed_v2, strlen(k_unkeyed_v2), NULL, &d2, NULL) == LNV_OK);
+        idesc.model = lnv_store_model(st);
+        LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+        root = lnv_layout_instance_root(inst);
+        tf0_old = lnv_node_first_child(ui, root);
+        LNV_REQUIRE(!lnv_node_is_null(tf0_old));
+
+        LNV_REQUIRE(lnv_layout_apply_patch(inst, d2, NULL) == LNV_OK);
+        tf0_new = lnv_node_first_child(ui, root);
+        LNV_CHECK(!lnv_node_is_null(tf0_new));
+        LNV_CHECK(!lnv_node_eq(tf0_new, tf0_old));
+
+        lnv_layout_instance_destroy(inst);
+        lnv_layout_doc_release(d2);
+        lnv_layout_doc_release(d1);
+        lnv_ui_destroy(ui);
+        lnv_store_destroy(st);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+
+    /* Part 3: OOM sweep during keyed Repeat apply_patch leaves zero leaks and retries cleanly. */
+    {
+        int64_t at;
+        for (at = 0; at < 80; ++at) {
+            TestAllocCtx_ ta;
+            LnvAllocator al;
+            LnvContextDesc cd = lnv_context_desc_default();
+            LnvContext *ctx = NULL;
+            LnvUi *ui = NULL;
+            LnvStore *st = NULL;
+            LnvLayoutDoc *d1 = NULL, *d2 = NULL;
+            LnvLayoutInstance *inst = NULL;
+            LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+            LnvValue v;
+            LnvResult r;
+
+            ta_init_(&ta, &al);
+            cd.allocator = &al;
+            LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+            LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+            LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+            v = mk_i32_(2); LNV_CHECK_OK(lnv_store_set(st, "items.count", &v));
+            v = mk_str_("a"); LNV_CHECK_OK(lnv_store_set(st, "items[0].id", &v));
+            v = mk_str_("A"); LNV_CHECK_OK(lnv_store_set(st, "items[0].label", &v));
+            v = mk_str_("b"); LNV_CHECK_OK(lnv_store_set(st, "items[1].id", &v));
+            v = mk_str_("B"); LNV_CHECK_OK(lnv_store_set(st, "items[1].label", &v));
+            LNV_REQUIRE(lnv_layout_load_text(ctx, k_keyed_v1, strlen(k_keyed_v1), NULL, &d1, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_layout_load_text(ctx, k_keyed_v2, strlen(k_keyed_v2), NULL, &d2, NULL) == LNV_OK);
+            idesc.model = lnv_store_model(st);
+            LNV_REQUIRE(lnv_layout_instantiate(ui, d1, &idesc, &inst) == LNV_OK);
+
+            ta.fail_after = at;
+            ta.only_once = false;
+            r = lnv_layout_apply_patch(inst, d2, NULL);
+            ta.fail_after = -1;
+            if (r != LNV_OK) {
+                LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+                LNV_CHECK_OK(lnv_layout_apply_patch(inst, d2, NULL));
+            }
+            lnv_layout_instance_destroy(inst);
+            lnv_layout_doc_release(d2);
+            lnv_layout_doc_release(d1);
+            lnv_ui_destroy(ui);
+            lnv_store_destroy(st);
+            LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+            lnv_context_destroy(ctx);
+            if (r == LNV_OK && !ta.failed_once) break;
+        }
+    }
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -7853,5 +8088,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.ki2177_twoway_mismatch_and_style_edge_cases", test_ki2177_twoway_mismatch_and_style_edge_cases },
     { "layout.runtime.ki2176_legacy_lnvlb_noderef_sets_last_error", test_ki2176_legacy_lnvlb_noderef_sets_last_error },
     { "layout.runtime.wide_colors", test_wide_colors },
+    { "layout.runtime.ki1103_repeat_hot_reload_in_place", test_ki1103_repeat_hot_reload_in_place },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

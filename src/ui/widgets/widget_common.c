@@ -966,54 +966,183 @@ bool lnv_w_parse_hex_color_(const char *s, size_t len, LnvColor8 *out)
     return true;
 }
 
-size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)
+uint32_t lnv_w_cp_lower_(uint32_t cp)
 {
+    if (cp >= 0x0041u && cp <= 0x005Au) return cp + 0x20u; /* ASCII A-Z */
+    if (cp < 0x00C0u) return cp;
+    if ((cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu)) return cp + 0x20u; /* Latin-1 */
+    if (cp <= 0x017Fu) { /* Latin Extended-A */
+        if (cp == 0x0130u) return 0x0069u;
+        if (cp == 0x0178u) return 0x00FFu;
+        if ((cp >= 0x0100u && cp <= 0x012Eu && (cp & 1u) == 0u) ||
+            (cp >= 0x0132u && cp <= 0x0136u && (cp & 1u) == 0u) ||
+            (cp >= 0x0139u && cp <= 0x0147u && (cp & 1u) == 1u) ||
+            (cp >= 0x014Au && cp <= 0x0176u && (cp & 1u) == 0u) ||
+            (cp >= 0x0179u && cp <= 0x017Du && (cp & 1u) == 1u)) {
+            return cp + 1u;
+        }
+        return cp;
+    }
+    if (cp >= 0x0386u && cp <= 0x03C2u) { /* Greek and Coptic */
+        if (cp == 0x0386u) return 0x03ACu;
+        if (cp >= 0x0388u && cp <= 0x038Au) return cp + 0x25u;
+        if (cp == 0x038Cu) return 0x03CCu;
+        if (cp >= 0x038Eu && cp <= 0x038Fu) return cp + 0x3Fu;
+        if ((cp >= 0x0391u && cp <= 0x03A1u) || (cp >= 0x03A3u && cp <= 0x03ABu)) return cp + 0x20u;
+        if (cp == 0x03C2u) return 0x03C3u;
+        return cp;
+    }
+    if (cp >= 0x0400u && cp <= 0x052Fu) { /* Cyrillic */
+        if (cp <= 0x040Fu) return cp + 0x50u;
+        if (cp >= 0x0410u && cp <= 0x042Fu) return cp + 0x20u;
+        if ((cp >= 0x0460u && cp <= 0x0480u && (cp & 1u) == 0u) ||
+            (cp >= 0x048Au && cp <= 0x04BEu && (cp & 1u) == 0u) ||
+            (cp >= 0x04C1u && cp <= 0x04CDu && (cp & 1u) == 1u) ||
+            (cp >= 0x04D0u && cp <= 0x052Eu && (cp & 1u) == 0u)) {
+            return cp + 1u;
+        }
+        return cp;
+    }
+    if (cp >= 0x0531u && cp <= 0x0556u) return cp + 0x30u; /* Armenian */
+    if (cp >= 0xFF21u && cp <= 0xFF3Au) return cp + 0x20u; /* Fullwidth Latin */
+    return cp;
+}
+
+size_t lnv_w_parse_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap, LnvUiMnemonicInfo_ *out_info)
+{
+    LnvUiMnemonicInfo_ info;
     size_t i = 0u, out = 0u;
     bool truncated = false;
-    if (dst == NULL || dst_cap == 0u) return 0u;
+    bool next_is_mnem = false;
+
+    memset(&info, 0, sizeof(info));
+    if (dst != NULL && dst_cap == 0u) dst = NULL;
     if (src == NULL || src_len == 0u) {
-        dst[0] = '\0';
+        if (dst != NULL) dst[0] = '\0';
+        if (out_info != NULL) *out_info = info;
         return 0u;
     }
     while (i < src_len) {
-        unsigned char c;
-        size_t cp_len = 1u;
-        if (src[i] == '&') {
+        size_t next_i;
+        uint32_t cp;
+        size_t cp_len;
+        /* No letter behind it, so it marks none: "Save & Exit" stays as it is. */
+        const bool plain_amp = src[i] == '&' && (i + 1u >= src_len || (unsigned char)src[i + 1u] <= 0x20u);
+        if (src[i] == '&' && !plain_amp) {
+            info.has_amp = true;
             if (i + 1u < src_len && src[i + 1u] == '&') {
-                if (out + 1u >= dst_cap) { truncated = true; break; }
-                dst[out++] = '&';
+                if (info.first_cp == 0u) info.first_cp = (uint32_t)'&';
+                if (dst != NULL) {
+                    if (out + 1u >= dst_cap) {
+                        truncated = true;
+                        break;
+                    }
+                    dst[out] = '&';
+                }
+                out++;
                 i += 2u;
+                next_is_mnem = false;
                 continue;
             }
-            /* Single '&' marks a mnemonic prefix: drop '&' and emit the following codepoint naturally. */
+            /* Single '&' marks a mnemonic prefix: drop '&' and capture the codepoint behind it. */
+            if (info.mnemonic == 0u) next_is_mnem = true;
             i++;
             continue;
         }
-        c = (unsigned char)src[i];
-        if ((c & 0x80u) == 0u) cp_len = 1u;
-        else if ((c & 0xE0u) == 0xC0u) cp_len = 2u;
-        else if ((c & 0xF0u) == 0xE0u) cp_len = 3u;
-        else if ((c & 0xF8u) == 0xF0u) cp_len = 4u;
-        if (i + cp_len > src_len) cp_len = src_len - i;
-        if (out + cp_len >= dst_cap) { truncated = true; break; }
-        memcpy(dst + out, src + i, cp_len);
+        next_i = i;
+        cp = lnv_utf8_decode(src, src_len, &next_i);
+        cp_len = next_i > i ? (next_i - i) : 1u;
+        if (next_is_mnem) {
+            next_is_mnem = false;
+            if (cp > 0x20u && cp != 0x7Fu) {
+                info.mnemonic = lnv_w_cp_lower_(cp);
+                info.mnem_byte_start = out;
+                info.mnem_byte_len = cp_len;
+            }
+        }
+        if (info.first_cp == 0u && cp != 0u) {
+            info.first_cp = lnv_w_cp_lower_(cp);
+        }
+        if (dst != NULL) {
+            if (out + cp_len >= dst_cap) {
+                truncated = true;
+                break;
+            }
+            memcpy(dst + out, src + i, cp_len);
+        }
         out += cp_len;
         i += cp_len;
     }
-    if (truncated && dst_cap >= 4u) {
-        /* Back up to codepoint boundary so appending UTF-8 ellipsis (3 bytes) never overflows or splits. */
-        while (out + 4u > dst_cap && out > 0u) {
-            out--;
-            while (out > 0u && (((unsigned char)dst[out]) & 0xC0u) == 0x80u) {
+    if (dst != NULL) {
+        if (truncated && dst_cap >= 4u) {
+            /* Back up to codepoint boundary so appending UTF-8 ellipsis (3 bytes) never overflows or splits. */
+            while (out + 4u > dst_cap && out > 0u) {
                 out--;
+                while (out > 0u && (((unsigned char)dst[out]) & 0xC0u) == 0x80u) {
+                    out--;
+                }
+            }
+            if (out + 4u <= dst_cap) {
+                dst[out++] = (char)0xE2u;
+                dst[out++] = (char)0x80u;
+                dst[out++] = (char)0xA6u;
             }
         }
-        if (out + 4u <= dst_cap) {
-            dst[out++] = (char)0xE2u;
-            dst[out++] = (char)0x80u;
-            dst[out++] = (char)0xA6u;
+        dst[out] = '\0';
+        if (info.mnem_byte_len > 0u && info.mnem_byte_start + info.mnem_byte_len > out) {
+            info.mnem_byte_start = 0u;
+            info.mnem_byte_len = 0u;
         }
+    }
+    if (out_info != NULL) *out_info = info;
+    return out;
+}
+
+void lnv_w_draw_mnemonic_underline_(const LnvUi *ui, LnvNode node, LnvCanvas *canvas, const LnvUiTextCache_ *tc,
+                                    LnvVec2 origin, LnvRect clip_rect, size_t byte_start, size_t byte_len,
+                                    LnvColor8 color)
+{
+    LnvRect mrects[2];
+    uint32_t mc;
+    float ux, uw, clip_r, scale;
+    LnvPaint p_mnem;
+    if (canvas == NULL || tc == NULL || tc->layout == NULL || byte_len == 0u) return;
+    mc = lnv_text_layout_selection_rects(tc->layout, byte_start, byte_start + byte_len, mrects, 2u);
+    if (mc == 0u) return;
+    ux = origin.x + mrects[0].x;
+    uw = fmaxf(4.0f, mrects[0].w);
+    clip_r = clip_rect.x + clip_rect.w;
+    if (ux < clip_rect.x) {
+        uw -= (clip_rect.x - ux);
+        ux = clip_rect.x;
+    }
+    if (ux + uw > clip_r) uw = clip_r - ux;
+    if (uw <= 0.0f) return;
+    scale = lnv_ui_effective_content_scale_(ui, node);
+    p_mnem = lnv_paint_solid(color);
+    lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(ux, origin.y + tc->measured_h - 1.0f, uw, 1.0f, scale), &p_mnem);
+}
+
+size_t lnv_w_escape_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)
+{
+    size_t i = 0u, out = 0u;
+    if (dst == NULL || dst_cap == 0u) return 0u;
+    while (src != NULL && i < src_len) {
+        size_t next_i = i, len;
+        (void)lnv_utf8_decode(src, src_len, &next_i);
+        len = next_i > i ? next_i - i : 1u;
+        if (out + len + (src[i] == '&' ? 1u : 0u) >= dst_cap) break;
+        if (src[i] == '&') dst[out++] = '&';
+        memcpy(dst + out, src + i, len);
+        out += len;
+        i += len;
     }
     dst[out] = '\0';
     return out;
+}
+
+size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap)
+{
+    if (dst == NULL || dst_cap == 0u) return 0u;
+    return lnv_w_parse_mnemonic_(src, src_len, dst, dst_cap, NULL);
 }

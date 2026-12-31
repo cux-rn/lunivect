@@ -1395,6 +1395,188 @@ static void p5_key_(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t *ts)
     LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
 }
 
+/* KI-374: BELOW/ABOVE align to anchor's leading edge (incl. MenuBar without special-casing); verify ComboBox,
+ * context menu, CommandPalette, DateTimePicker, ColorWell, and MenuBar in both LTR and RTL. */
+static void test_popup_widgets_and_menu_bar_alignment_ltr_rtl(void)
+{
+    int dir_i;
+    for (dir_i = 0; dir_i < 2; ++dir_i) {
+        const bool is_rtl = (dir_i != 0);
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvUi *ui = NULL;
+        LnvNode abs_p = {0u}, bar = {0u}, app_pop = {0u}, cb = {0u}, ctx_menu = {0u}, mi = {0u};
+        LnvNode pal = {0u}, dtp = {0u}, well = {0u};
+        LnvMenuModel *mm = NULL;
+        LnvCommand cmd = {0u};
+        int64_t ts = 10 * LNV_NS_PER_MS;
+        LnvRect anchor_b, pop_b;
+
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_date_time_picker(ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_widget_color_well(ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, is_rtl ? 2u : 1u));
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ABSOLUTE, &abs_p) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), abs_p));
+
+        /* 1. App popup anchored directly to MenuBar at x=300..700 (KI-374 repro). */
+        {
+            LnvCommandDesc cdesc = lnv_command_desc_default();
+            LnvMenuModelItem m_item, m_top;
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            cdesc.name = "app.act";
+            cdesc.label = "Act";
+            cdesc.execute = p5_noop_cmd_;
+            LNV_REQUIRE(lnv_ui_command_create(ui, &cdesc, &cmd) == LNV_OK);
+            memset(&m_item, 0, sizeof(m_item));
+            m_item.kind = LNV_MENU_MODEL_COMMAND;
+            m_item.command_name = "app.act";
+            memset(&m_top, 0, sizeof(m_top));
+            m_top.kind = LNV_MENU_MODEL_SUBMENU;
+            m_top.label_utf8 = "File";
+            m_top.children = &m_item;
+            m_top.child_count = 1u;
+            LNV_REQUIRE(lnv_menu_model_create(ctx, &m_top, 1u, &mm) == LNV_OK);
+
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_BAR, &bar) == LNV_OK);
+            LNV_CHECK_OK(lnv_menu_bar_set_model(ui, bar, mm));
+            LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(300.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(40.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, bar, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+            LNV_CHECK_OK(lnv_node_append(ui, abs_p, bar));
+
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_STACK, &app_pop) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, app_pop, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, app_pop, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+
+            pd.content = app_pop;
+            pd.anchor = bar;
+            pd.placement = LNV_POPUP_BELOW;
+            pd.offset = lnv_vec2(0.0f, 0.0f);
+            LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            pop_b = lnv_node_window_bounds(ui, app_pop);
+            LNV_CHECK_NEAR(pop_b.x, is_rtl ? 580.0f : 300.0f, 1.0f);
+            LNV_CHECK_NEAR(pop_b.x + pop_b.w, is_rtl ? 700.0f : 420.0f, 1.0f);
+            lnv_ui_close_popup(ui, app_pop);
+
+            /* 2. MenuBar's own dropdown from its first ("File") button aligns with the bar's leading edge. */
+            p5_click_xy_(ui, is_rtl ? 690.0f : 310.0f, 55.0f, LNV_BUTTON_LEFT, &ts);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_REQUIRE(ui->popups.count >= 1u);
+            pop_b = lnv_node_window_bounds(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, ui->popups.count - 1u)->content);
+            if (is_rtl) LNV_CHECK_NEAR(pop_b.x + pop_b.w, 700.0f, 1.5f);
+            else LNV_CHECK_NEAR(pop_b.x, 300.0f, 1.5f);
+            p5_key_(ui, LNV_KEY_ESCAPE, 0u, &ts);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_U64(ui->popups.count, 0u);
+            lnv_node_destroy(ui, app_pop);
+        }
+
+        /* 3. ComboBox dropdown aligns with anchor leading edge in both directions. */
+        {
+            static const char *const k_items[2] = {"Alpha", "Beta"};
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+            LNV_CHECK_OK(lnv_combo_box_set_items(ui, cb, k_items, 2u));
+            LNV_CHECK_OK(lnv_node_set_length(ui, cb, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(400.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, cb, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(100.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, cb, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, cb, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+            LNV_CHECK_OK(lnv_node_append(ui, abs_p, cb));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            anchor_b = lnv_node_window_bounds(ui, cb);
+            LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, true));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_REQUIRE(ui->popups.count >= 1u);
+            pop_b = lnv_node_window_bounds(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, ui->popups.count - 1u)->content);
+            if (is_rtl) LNV_CHECK_NEAR(pop_b.x + pop_b.w, anchor_b.x + anchor_b.w, 1.0f);
+            else LNV_CHECK_NEAR(pop_b.x, anchor_b.x, 1.0f);
+            LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_OPEN, false));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 4. Context menu opens at the requested pointer position in both directions. */
+        {
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU, &ctx_menu) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_MENU_ITEM, &mi) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_string(ui, mi, LNV_PROP_TEXT, "Copy"));
+            LNV_CHECK_OK(lnv_node_append(ui, ctx_menu, mi));
+            LNV_CHECK_OK(lnv_menu_open_context(ui, ctx_menu, abs_p, lnv_vec2(450.0f, 150.0f)));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            pop_b = lnv_node_window_bounds(ui, ctx_menu);
+            LNV_CHECK_NEAR(pop_b.x, 450.0f, 1.0f);
+            LNV_CHECK_NEAR(pop_b.y, 150.0f, 1.0f);
+            lnv_ui_close_popup(ui, ctx_menu);
+            lnv_node_destroy(ui, ctx_menu);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 5. CommandPalette stays horizontally centered in the viewport in both directions. */
+        {
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COMMAND_PALETTE, &pal) == LNV_OK);
+            LNV_CHECK_OK(lnv_command_palette_open(ui, pal, LNV_VIEWPORT_MAIN, ""));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            pop_b = lnv_node_window_bounds(ui, pal);
+            LNV_CHECK_NEAR(pop_b.x + pop_b.w * 0.5f, 400.0f, 1.0f);
+            LNV_CHECK_NEAR(pop_b.y, 72.0f, 1.0f);
+            lnv_ui_close_popup(ui, pal);
+            lnv_node_destroy(ui, pal);
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 6. DateTimePicker popup (wider than anchor) aligns with anchor leading edge in both directions. */
+        {
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DATE_TIME_PICKER, &dtp) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, dtp, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(400.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, dtp, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(100.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, dtp, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, dtp, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+            LNV_CHECK_OK(lnv_node_append(ui, abs_p, dtp));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            anchor_b = lnv_node_window_bounds(ui, dtp);
+            LNV_CHECK_OK(lnv_node_set_bool(ui, dtp, LNV_PROP_OPEN, true));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_REQUIRE(ui->popups.count >= 1u);
+            pop_b = lnv_node_window_bounds(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, ui->popups.count - 1u)->content);
+            if (is_rtl) LNV_CHECK_NEAR(pop_b.x + pop_b.w, anchor_b.x + anchor_b.w, 1.0f);
+            else LNV_CHECK_NEAR(pop_b.x, anchor_b.x, 1.0f);
+            LNV_CHECK_OK(lnv_node_set_bool(ui, dtp, LNV_PROP_OPEN, false));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        /* 7. ColorWell popup (wider than anchor) aligns with anchor leading edge in both directions. */
+        {
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLOR_WELL, &well) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_set_length(ui, well, LNV_PROP_ABSOLUTE_LEFT, lnv_length_dp(400.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, well, LNV_PROP_ABSOLUTE_TOP, lnv_length_dp(100.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, well, LNV_PROP_WIDTH, lnv_length_dp(40.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, well, LNV_PROP_HEIGHT, lnv_length_dp(30.0f)));
+            LNV_CHECK_OK(lnv_node_append(ui, abs_p, well));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            anchor_b = lnv_node_window_bounds(ui, well);
+            LNV_CHECK_OK(lnv_node_set_bool(ui, well, LNV_PROP_OPEN, true));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+            LNV_REQUIRE(ui->popups.count >= 1u);
+            pop_b = lnv_node_window_bounds(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, ui->popups.count - 1u)->content);
+            if (is_rtl) LNV_CHECK_NEAR(pop_b.x + pop_b.w, anchor_b.x + anchor_b.w, 1.0f);
+            else LNV_CHECK_NEAR(pop_b.x, anchor_b.x, 1.0f);
+            LNV_CHECK_OK(lnv_node_set_bool(ui, well, LNV_PROP_OPEN, false));
+            p5_step(ui, 800.0f, 600.0f, ts += 16 * LNV_NS_PER_MS);
+        }
+
+        lnv_menu_bar_set_model(ui, bar, NULL);
+        lnv_menu_model_destroy(mm);
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+    }
+}
+
 /* KI-1282: destroying LnvUi while any popup-opening control has a popup open must not restore focus,
  * dispatch FOCUS_GAINED, or re-enable OS IME. */
 static void test_popup_destroy_ui_while_open(void)
@@ -4312,6 +4494,95 @@ done:
     lnv_context_destroy(ctx);
 }
 
+/* KI-2144: Mutually anchored popups (A anchored inside B, B anchored inside A; also 3-cycle)
+ * must not cause an infinite style-recompute loop. */
+static void ki2144_log_cb_(void *user, const LnvLogRecord *record)
+{
+    uint32_t *unsettled = (uint32_t *)user;
+    if (record != NULL && record->message != NULL &&
+        strstr(record->message, "styles have not settled") != NULL) {
+        (*unsettled)++;
+    }
+}
+
+static void test_popup_mutually_anchored_popups_settle(void)
+{
+    int cycle_len;
+    for (cycle_len = 2; cycle_len <= 3; ++cycle_len) {
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvLogSink sink;
+        LnvUi *ui = NULL;
+        LnvNode p = {0u}, pop_a = {0u}, in_a = {0u}, pop_b = {0u}, in_b = {0u}, pop_c = {0u};
+        LnvPopupDesc pd;
+        LnvUiFrameInfo fi;
+        LnvValue v;
+        uint32_t unsettled = 0u;
+        int i;
+
+        memset(&sink, 0, sizeof(sink));
+        sink.size = (uint32_t)sizeof(sink);
+        sink.write = ki2144_log_cb_;
+        sink.user = &unsettled;
+        sink.min_level = LNV_LOG_WARN;
+        cd.log = &sink;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_float(ui, lnv_ui_root(ui), LNV_PROP_FONT_SIZE, 18.0f));
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &p));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), p));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &pop_a));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &in_a));
+        LNV_CHECK_OK(lnv_node_append(ui, pop_a, in_a));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &pop_b));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &in_b));
+        LNV_CHECK_OK(lnv_node_append(ui, pop_b, in_b));
+
+        pd = lnv_popup_desc_default();
+        pd.content = pop_a;
+        pd.anchor = p;
+        pd.flags = LNV_POPUP_NO_FOCUS;
+        LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+        pd.content = pop_b;
+        pd.anchor = in_a;
+        LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+        if (cycle_len == 3) {
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &pop_c));
+            pd.content = pop_c;
+            pd.anchor = in_b;
+            LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+            LNV_CHECK_OK(lnv_node_append(ui, pop_c, p));
+        } else {
+            LNV_CHECK_OK(lnv_node_append(ui, pop_b, p));
+        }
+
+        for (i = 0; i < 20; ++i) {
+            memset(&fi, 0, sizeof(fi));
+            fi.size = (uint32_t)sizeof(fi);
+            fi.width = 400.0f;
+            fi.height = 300.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = (int64_t)(i + 1) * 16 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            if (!lnv_ui_needs_frame(ui, NULL)) break;
+        }
+        LNV_CHECK(i < 20);
+        LNV_CHECK_EQ_U64(unsettled, 0u);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_node_get(ui, pop_a, LNV_PROP_FONT_SIZE, &v));
+        LNV_CHECK_NEAR(v.u.f, 18.0f, 0.01f);
+
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -4343,8 +4614,10 @@ LNV_TEST_SUITE(ui_popup) = {
     {"ui.popup.placement_flip_clamp_modal_and_dismiss", test_popup_placement_flip_clamp_modal_and_dismiss},
     {"ui.popup.inheritance_theme_rtl_and_dynamic_update", test_popup_inheritance_theme_rtl_and_dynamic_update},
     {"ui.popup.below_above_begin_at_the_leading_edge", test_popup_below_above_begin_at_the_leading_edge},
+    {"ui.popup.widgets_and_menu_bar_alignment_ltr_rtl", test_popup_widgets_and_menu_bar_alignment_ltr_rtl},
     {"ui.popup.disable_closes_open_popups", test_popup_disable_closes_open_popups},
     {"ui.popup.destroy_ui_while_open", test_popup_destroy_ui_while_open},
+    {"ui.popup.mutually_anchored_popups_settle", test_popup_mutually_anchored_popups_settle},
 };
 LNV_TEST_SUITE_COUNT(ui_popup);
 

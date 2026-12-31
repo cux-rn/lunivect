@@ -665,23 +665,25 @@ static void km_mark_all_menus_dirty_(LnvUi *ui)
 
 static void km_notify_all_named_(LnvUi *ui, const char *name)
 {
-    LnvVec snaps;
     LnvVec handles;
     size_t i;
     /* Mark style and Menu measure dirty (including open popups) so shortcut labels & widths update. */
     km_mark_all_menus_dirty_(ui);
     if (ui->cmd_listeners.count == 0u && ui->internal_cmd_listeners.count == 0u) return;
-    lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
     lnv_vec_init(&handles, ui->alloc, sizeof(LnvCommand), LNV_ALIGNOF(LnvCommand));
-    if (lnv_uiev_snapshot_commands_(ui, &snaps) == LNV_OK) {
-        for (i = 0u; i < snaps.count; ++i) {
-            const LnvUiCmdSnap_ *sn = LNV_VEC_AT(&snaps, LnvUiCmdSnap_, i);
-            if (name == NULL || strcmp(sn->name, name) == 0) {
+    if (name != NULL) {
+        (void)lnv_uiev_collect_commands_by_name_(ui, name, &handles);
+    } else {
+        LnvVec snaps;
+        lnv_vec_init(&snaps, ui->alloc, sizeof(LnvUiCmdSnap_), LNV_ALIGNOF(LnvUiCmdSnap_));
+        if (lnv_uiev_snapshot_commands_(ui, &snaps) == LNV_OK) {
+            for (i = 0u; i < snaps.count; ++i) {
+                const LnvUiCmdSnap_ *sn = LNV_VEC_AT(&snaps, LnvUiCmdSnap_, i);
                 (void)lnv_vec_push(&handles, &sn->handle);
             }
         }
+        lnv_vec_destroy(&snaps);
     }
-    lnv_vec_destroy(&snaps);
     for (i = 0u; i < handles.count; ++i) {
         LnvCommand h = *LNV_VEC_AT(&handles, LnvCommand, i);
         lnv_uiev_notify_cmd_change_(ui, h, LNV_COMMAND_CHANGE_SHORTCUT);

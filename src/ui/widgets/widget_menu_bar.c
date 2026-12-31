@@ -22,7 +22,7 @@ typedef struct LnvWmbTopItem_ {
     uint32_t model_idx;
     char label[LNV_MENU_MODEL_MAX_LABEL_BYTES + 1u];
     size_t label_len;
-    unsigned char mnemonic;       /* lowercase ASCII, 0 if none */
+    uint32_t mnemonic;            /* lowercased Unicode codepoint, 0 if none */
     size_t mnem_byte_start;
     size_t mnem_byte_len;
     LnvRect rect;
@@ -53,6 +53,7 @@ typedef struct LnvUiMenuBarState_ {
     LnvWmbTopItem_ tops[LNV_WMB_MAX_TOP];
     uint32_t top_count;
     uint32_t visible_count;       /* the first ones have a button, the others are behind "more" */
+    bool has_more;                /* true when overflowed menus exist AND the bar is wide enough for ">>" (KI-375) */
     LnvRect more_rect;
     int32_t hovered_idx;          /* a button: top index or LNV_WMB_MORE */
     int32_t active_idx;           /* the button selected in menu mode */
@@ -60,6 +61,7 @@ typedef struct LnvUiMenuBarState_ {
     int32_t dismissed_idx;        /* the button whose dropdown the current press has just closed */
     bool active;                  /* menu mode */
     bool keyboard;                /* menu mode was entered through the bar, which has the focus */
+    bool mnem_shown;              /* underline cues active (entered/opened by keyboard, KI-331) */
     bool left_alt_armed;
     bool right_alt_down;
     bool alt_held;
@@ -91,51 +93,6 @@ static LnvMenuPlatformMask lnv_wmb_current_platform_(void)
 #else
     return LNV_MENU_PLAT_LINUX;
 #endif
-}
-
-static unsigned char lnv_wmb_lower_(unsigned char c)
-{
-    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
-}
-
-static void lnv_wmb_parse_mnemonic_(const char *raw, size_t raw_len,
-                                    char out[LNV_MENU_MODEL_MAX_LABEL_BYTES + 1u],
-                                    size_t *out_len, unsigned char *out_mnem,
-                                    size_t *out_mstart, size_t *out_mlen)
-{
-    size_t i = 0u, w = 0u;
-    unsigned char mnem = 0u;
-    size_t ms = 0u, ml = 0u;
-    while (i < raw_len && w < LNV_MENU_MODEL_MAX_LABEL_BYTES) {
-        if (raw[i] == '&' && i + 1u < raw_len) {
-            if (raw[i + 1u] == '&') {
-                out[w++] = '&';
-                i += 2u;
-                continue;
-            }
-            if (mnem == 0u) {
-                unsigned char c = (unsigned char)raw[i + 1u];
-                mnem = lnv_wmb_lower_(c);
-                ms = w;
-                ml = 1u;
-                if (c >= 0xC0u) {
-                    size_t k = 1u;
-                    while (i + 1u + k < raw_len && (((unsigned char)raw[i + 1u + k]) & 0xC0u) == 0x80u) {
-                        k++;
-                    }
-                    ml = k;
-                }
-            }
-            i++;
-            continue;
-        }
-        out[w++] = raw[i++];
-    }
-    out[w] = '\0';
-    *out_len = w;
-    if (out_mnem != NULL) *out_mnem = mnem;
-    if (out_mstart != NULL) *out_mstart = ms;
-    if (out_mlen != NULL) *out_mlen = ml;
 }
 
 static bool lnv_wmb_is_macos_only_role_(const LnvMenuModelNode_ *n)
@@ -196,7 +153,7 @@ static bool lnv_wmb_is_hidden_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUi
 
 static bool lnv_wmb_has_more_(const LnvUiMenuBarState_ *st)
 {
-    return st->visible_count < st->top_count;
+    return st->has_more;
 }
 
 /* The button a top menu hangs from. */
@@ -277,11 +234,17 @@ static void lnv_wmb_rebuild_tops_(LnvUi *ui, LnvUiMenuBarState_ *st)
         t = &st->tops[st->top_count++];
         memset(t, 0, sizeof(*t));
         t->model_idx = i;
-        lnv_wmb_parse_mnemonic_(nodes[i].label_utf8, nodes[i].label_len,
-                                t->label, &t->label_len, &t->mnemonic,
-                                &t->mnem_byte_start, &t->mnem_byte_len);
+        {
+            LnvUiMnemonicInfo_ mi;
+            t->label_len = lnv_w_parse_mnemonic_(nodes[i].label_utf8, nodes[i].label_len,
+                                                 t->label, sizeof(t->label), &mi);
+            t->mnemonic = mi.mnemonic;
+            t->mnem_byte_start = mi.mnem_byte_start;
+            t->mnem_byte_len = mi.mnem_byte_len;
+        }
     }
     st->visible_count = st->top_count;   /* until the next layout */
+    st->has_more = false;
     st->hovered_idx = LNV_WMB_NONE;
     st->active_idx = LNV_WMB_NONE;
     st->dismissed_idx = LNV_WMB_NONE;
@@ -388,12 +351,10 @@ static LnvResult lnv_wmb_sync_item_(LnvUi *ui, const LnvUiMenuBarState_ *st, Lnv
     it->cmd.id = in_scope ? cmd.id : 0u;
 
     if (!it->fixed_label) {
-        char label[LNV_MENU_MODEL_MAX_LABEL_BYTES + 1u];
         const char *raw = (known && info.label != NULL && info.label[0] != '\0') ? info.label : NULL;
         if (raw == NULL) raw = lnv_wmb_role_label_(it->role);
         if (raw == NULL) raw = it->command_name;
-        (void)lnv_w_strip_mnemonic_(raw, strlen(raw), label, sizeof(label));
-        r = lnv_node_set_string(ui, it->item, LNV_PROP_TEXT, label);
+        r = lnv_node_set_string(ui, it->item, LNV_PROP_TEXT, raw);
     }
     if (r == LNV_OK) {
         r = lnv_node_set_string(ui, it->item, LNV_PROP_ICON_NAME,
@@ -547,10 +508,8 @@ static LnvResult lnv_wmb_add_command_(LnvUi *ui, LnvUiMenuBarState_ *st, LnvNode
         it->command_name_len = mn->command_name_len;
     }
     if (mn->label_utf8 != NULL && mn->label_len > 0u) {
-        char label[LNV_MENU_MODEL_MAX_LABEL_BYTES + 1u];
-        (void)lnv_w_strip_mnemonic_(mn->label_utf8, mn->label_len, label, sizeof(label));
         it->fixed_label = true;
-        r = lnv_node_set_string(ui, item, LNV_PROP_TEXT, label);
+        r = lnv_node_set_string(ui, item, LNV_PROP_TEXT, mn->label_utf8);
     }
     if (r == LNV_OK) r = lnv_wmb_sync_item_(ui, st, it);
     if (r == LNV_OK) r = lnv_node_on(ui, item, LNV_UI_EVENT_CLICK, 0u, lnv_wmb_item_click_cb_, st, &it->click_sub);
@@ -574,9 +533,8 @@ static LnvResult lnv_wmb_fill_menu_(LnvUi *ui, LnvUiMenuBarState_ *st, LnvNode m
         separate = false;
         if (r != LNV_OK) return r;
         if (mn->kind == LNV_MENU_MODEL_SUBMENU) {
-            char label[LNV_MENU_MODEL_MAX_LABEL_BYTES + 1u];
-            (void)lnv_w_strip_mnemonic_(mn->label_utf8, mn->label_len, label, sizeof(label));
-            r = lnv_wmb_add_submenu_(ui, st, menu, label, mn->children, mn->child_count);
+            r = lnv_wmb_add_submenu_(ui, st, menu, mn->label_utf8 != NULL ? mn->label_utf8 : "",
+                                     mn->children, mn->child_count);
         } else {
             r = lnv_wmb_add_command_(ui, st, menu, mn);
         }
@@ -643,6 +601,7 @@ static void lnv_wmb_leave_(LnvUi *ui, LnvUiMenuBarState_ *st, bool restore_focus
     if (!st->active) return;
     st->active = false;
     st->keyboard = false;
+    st->mnem_shown = false;
     st->active_idx = LNV_WMB_NONE;
     st->left_alt_armed = false;
     st->previous_focus.id = 0u;
@@ -759,14 +718,15 @@ static LnvResult lnv_wmb_build_drop_(LnvUi *ui, LnvUiMenuBarState_ *st, int32_t 
     }
     for (i = first; i < last && r == LNV_OK; ++i) {
         const LnvMenuModelNode_ *tm = &nodes[st->tops[i].model_idx];
-        r = lnv_wmb_add_submenu_(ui, st, *out_menu, st->tops[i].label, tm->children, tm->child_count);
+        r = lnv_wmb_add_submenu_(ui, st, *out_menu, tm->label_utf8 != NULL ? tm->label_utf8 : "",
+                                 tm->children, tm->child_count);
     }
     return r;
 }
 
 /* Opens the dropdown of `top`, or with LNV_WMB_MORE the list of the menus that do not fit.
  * On failure nothing is left open and menu mode has ended. */
-static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top)
+static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top, bool from_keyboard)
 {
     LnvUiMenuBarState_ *st = lnv_wmb_state_(ui, bar);
     LnvNode menu = {0u};
@@ -779,6 +739,9 @@ static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top)
     if (!st->active) {
         st->previous_focus = ui->focused_node;
         st->active = true;
+        st->mnem_shown = from_keyboard;
+    } else if (from_keyboard) {
+        st->mnem_shown = true;
     }
     lnv_wmb_drop_close_(ui, st);
     if (lnv_wmb_state_(ui, bar) == NULL) {
@@ -791,7 +754,7 @@ static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top)
         r = LNV_ERR_PRECONDITION;
         goto done;
     }
-    st->scope = st->previous_focus;
+    st->scope = lnv_uipop_outer_focus_(ui, st->previous_focus);
     r = lnv_wmb_build_drop_(ui, st, top, &menu);
     if (r == LNV_OK) {
         r = lnv_node_on(ui, menu, LNV_UI_EVENT_POPUP_CLOSED, 0u, lnv_wmb_popup_closed_cb_, st, &st->popup_closed_sub);
@@ -802,8 +765,8 @@ static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top)
         int32_t button = lnv_wmb_button_of_(st, top);
         LnvRect r_btn = (button == LNV_WMB_MORE) ? st->more_rect : st->tops[button].rect;
         LnvVec2 offset;
-        /* The popup starts at the bottom left corner of the bar; its offset is the leading edge of the button. */
-        offset.x = (n->layout_cache.direction == 2u) ? r_btn.x + r_btn.w : r_btn.x;
+        /* Align dropdown with the button's leading edge (left in LTR, right in RTL; KI-374). */
+        offset.x = lnv_uipop_leading_(n, r_btn);
         offset.y = fminf(0.0f, r_btn.y + r_btn.h - n->layout.bounds.h);
         /* Before opening: the bar must not take the loss of the focus for the user leaving it. */
         st->open_menu = menu;
@@ -811,6 +774,11 @@ static LnvResult lnv_wmb_open_(LnvUi *ui, LnvNode bar, int32_t top)
         st->active_idx = button;
         st->relayout_pending = false;
         r = lnv_menu_open(ui, menu, bar, LNV_POPUP_BELOW, offset);
+        if (r == LNV_OK && lnv_wmb_state_(ui, bar) != NULL) {
+            const LnvUiNode_ *bn = lnv_ui_get_node_(ui, bar);
+            uint32_t mnem_mode = bn != NULL ? lnv_wmb_enum_prop_(ui, bn, LNV_PROP_SHOW_MNEMONICS, 0u) : 0u;
+            lnv_wmenu_set_mnemonics_(ui, menu, (uint8_t)mnem_mode, st->mnem_shown);
+        }
     }
     if (lnv_wmb_state_(ui, bar) == NULL) {
         r = LNV_ERR_STALE_HANDLE;
@@ -847,6 +815,7 @@ static LnvResult lnv_wmb_enter_(LnvUi *ui, LnvNode bar, int32_t button)
     st->previous_focus = ui->focused_node;
     st->active = true;
     st->keyboard = true;
+    st->mnem_shown = true;
     st->active_idx = button;
     lnv_ui_mark_node_dirty_handle_(ui, bar, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     r = lnv_node_focus(ui, bar, LNV_FOCUS_PROGRAM);
@@ -923,15 +892,15 @@ static void lnv_wmb_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
     on_bar = st->active && st->open_menu.id == 0u && ui->focused_node.id == bar.id;
 
     /* Alt+letter: the left Alt alone (no Shift), never AltGr, never while composing. On the bar the letter is enough. */
-    if (key >= 32u && key < 127u && !st->right_alt_down && !ui->ime_composing &&
+    if (lnv_w_is_mnemonic_key_(key) && !st->right_alt_down && !ui->ime_composing &&
         (mods & (LNV_MOD_CTRL | LNV_MOD_SUPER)) == 0u &&
         (((mods & (LNV_MOD_ALT | LNV_MOD_SHIFT)) == LNV_MOD_ALT) || on_bar)) {
-        unsigned char ch = lnv_wmb_lower_((unsigned char)key);
+        uint32_t ch = lnv_w_cp_lower_((uint32_t)key);
         uint32_t i;
         for (i = 0u; i < st->top_count; ++i) {
             if (st->tops[i].mnemonic == ch) {
                 ev->handled = true;
-                (void)lnv_wmb_open_(ui, bar, (int32_t)i);
+                (void)lnv_wmb_open_(ui, bar, (int32_t)i, true);
                 return;
             }
         }
@@ -943,13 +912,13 @@ static void lnv_wmb_key_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
         int32_t next = lnv_wmb_step_button_(st, st->active_idx, dir);
         ev->handled = true;
         if (on_bar) lnv_wmb_select_button_(ui, st, next);
-        else (void)lnv_wmb_open_(ui, bar, next);
+        else (void)lnv_wmb_open_(ui, bar, next, st->mnem_shown);
     } else if (key == LNV_KEY_ESCAPE) {
         ev->handled = true;
         lnv_wmb_close_(ui, bar, true);
     } else if (on_bar && (key == LNV_KEY_DOWN || key == LNV_KEY_UP || key == LNV_KEY_RETURN || key == LNV_KEY_SPACE)) {
         ev->handled = true;
-        (void)lnv_wmb_open_(ui, bar, st->active_idx);
+        (void)lnv_wmb_open_(ui, bar, st->active_idx, true);
     }
 }
 
@@ -1155,18 +1124,23 @@ static void lnv_wmb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     float bar_h = fminf(content_rect.h, LNV_WMB_HEIGHT);
     float total = 0.0f, used = 0.0f, x;
     uint32_t i, visible = st->top_count;
+    bool more = false;
     for (i = 0u; i < st->top_count; ++i) total += st->tops[i].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
     if (total > content_rect.w + 0.5f) {
         visible = 0u;
-        while (visible < st->top_count) {
-            float w = st->tops[visible].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
-            if (used + w + LNV_WMB_MORE_W > content_rect.w) break;
-            used += w;
-            visible++;
+        if (content_rect.w + 0.5f >= LNV_WMB_MORE_W && st->top_count > 0u) {
+            more = true;
+            while (visible < st->top_count) {
+                float w = st->tops[visible].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
+                if (used + w + LNV_WMB_MORE_W > content_rect.w) break;
+                used += w;
+                visible++;
+            }
         }
     }
-    if (visible != st->visible_count) {
+    if (visible != st->visible_count || more != st->has_more) {
         st->visible_count = visible;
+        st->has_more = more;
         st->hovered_idx = LNV_WMB_NONE;
         if (st->active && !st->relayout_pending) {
             /* The dropdown hangs from a button that moved. It cannot close during the layout. */
@@ -1174,13 +1148,15 @@ static void lnv_wmb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
         }
     }
+    st->more_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
     x = is_rtl ? (content_rect.x + content_rect.w) : content_rect.x;
-    for (i = 0u; i <= visible; ++i) {
-        float w = (i < visible) ? st->tops[i].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f : LNV_WMB_MORE_W;
-        LnvRect r = lnv_rect(is_rtl ? x - w : x, content_rect.y, w, bar_h);
-        if (i < visible) st->tops[i].rect = r;
-        else st->more_rect = r;
+    for (i = 0u; i < visible; ++i) {
+        float w = st->tops[i].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
+        st->tops[i].rect = lnv_rect(is_rtl ? x - w : x, content_rect.y, w, bar_h);
         x = is_rtl ? x - w : x + w;
+    }
+    if (more) {
+        st->more_rect = lnv_rect(is_rtl ? x - LNV_WMB_MORE_W : x, content_rect.y, LNV_WMB_MORE_W, bar_h);
     }
 }
 
@@ -1199,7 +1175,7 @@ static void lnv_wmb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     if (n == NULL || lnv_wmb_is_hidden_(ui, n, st)) return;
     mnem_mode = lnv_wmb_enum_prop_(ui, n, LNV_PROP_SHOW_MNEMONICS, 0u);
-    show_mnem = (mnem_mode == 1u) || (mnem_mode == 0u && (st->active || st->alt_held));
+    show_mnem = (mnem_mode == 1u) || (mnem_mode == 0u && ((st->active && st->mnem_shown) || st->alt_held));
 
     bg = lnv_w_theme_color_(ui, n, "color.surface", lnv_color8(245u, 246u, 248u, 255u));
     border = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(208u, 213u, 221u, 255u));
@@ -1234,17 +1210,9 @@ static void lnv_wmb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             const LnvWmbTopItem_ *t = &st->tops[button];
             LnvVec2 origin = lnv_vec2(r.x + LNV_WMB_ITEM_PAD_X, r.y + (r.h - t->tc.measured_h) * 0.5f);
             lnv_w_text_cache_draw_(ui, canvas, &t->tc, origin, r, true, item_fg);
-            if (show_mnem && t->mnemonic != 0u && t->tc.layout != NULL) {
-                LnvRect mrects[2];
-                uint32_t mc = lnv_text_layout_selection_rects(t->tc.layout, t->mnem_byte_start,
-                                                              t->mnem_byte_start + t->mnem_byte_len, mrects, 2u);
-                if (mc > 0u) {
-                    LnvPaint p_mnem = lnv_paint_solid(item_fg);
-                    lnv_canvas_fill_rect(canvas, lnv_w_snap_hrule_(origin.x + mrects[0].x,
-                                                                   origin.y + t->tc.measured_h - 1.0f,
-                                                                   fmaxf(4.0f, mrects[0].w), 1.0f, scale),
-                                         &p_mnem);
-                }
+            if (show_mnem && t->mnemonic != 0u && t->mnem_byte_len > 0u) {
+                lnv_w_draw_mnemonic_underline_(ui, self->node, canvas, &t->tc, origin, r,
+                                               t->mnem_byte_start, t->mnem_byte_len, item_fg);
             }
         }
         if ((uint32_t)button + 1u < st->visible_count) button++;
@@ -1278,6 +1246,7 @@ static bool lnv_wmb_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
             st->previous_focus = ui->last_focused_node;
             st->active = true;
             st->keyboard = true;
+            st->mnem_shown = true;
             lnv_wmb_select_button_(ui, st, lnv_wmb_first_button_(st));
         }
         return false;
@@ -1300,7 +1269,7 @@ static bool lnv_wmb_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         }
         if (hit != LNV_WMB_NONE && st->active) {
             if (st->open_menu.id == 0u) lnv_wmb_select_button_(ui, st, hit);
-            else if (hit != lnv_wmb_button_of_(st, st->open_top)) (void)lnv_wmb_open_(ui, self->node, hit);
+            else if (hit != lnv_wmb_button_of_(st, st->open_top)) (void)lnv_wmb_open_(ui, self->node, hit, st->mnem_shown);
         }
         return false;
     }
@@ -1309,7 +1278,7 @@ static bool lnv_wmb_event_(const LnvWidgetSelf *self, LnvUiEvent *ev)
         /* This press closed our dropdown before it came here. On the same button that is all it should do. */
         bool dismissed = ui->popup_dismiss_anchor.id == self->node.id && st->dismissed_idx == hit;
         st->dismissed_idx = LNV_WMB_NONE;
-        if (!dismissed) (void)lnv_wmb_open_(ui, self->node, hit);
+        if (!dismissed) (void)lnv_wmb_open_(ui, self->node, hit, false);
     }
     return true;
 }
@@ -1384,7 +1353,7 @@ static LnvResult lnv_wmb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
         return LNV_OK;
     }
     if (action == LNV_SEM_ACTION_EXPAND || action == LNV_SEM_ACTION_CLICK) {
-        return open ? LNV_OK : lnv_wmb_open_(self->ui, self->node, button);
+        return open ? LNV_OK : lnv_wmb_open_(self->ui, self->node, button, false);
     }
     return LNV_ERR_UNSUPPORTED;
 }

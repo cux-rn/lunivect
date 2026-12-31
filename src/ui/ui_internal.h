@@ -679,6 +679,8 @@ typedef struct LnvUiAnimSlot_ {
     LnvAnimCallbackFn user_on_cancel;
     void *user_data;
     uint32_t next_node_slot;     /* intrusive singly-linked list of active/holding slots per node */
+    uint8_t pending_op;          /* deferred read-only seek/finish/cancel/destroy op (KI-2066) */
+    LnvAnimValue pending_av;     /* saved endpoint/sought value for pending_op */
 } LnvUiAnimSlot_;
 
 /* ==== Posted Task Entry ====================================================================== */
@@ -995,6 +997,7 @@ typedef struct LnvUiPopupEntry_ {
     LnvVec2 offset;
     uint32_t flags;
     LnvNode prev_focus;
+    LnvNode outer_focus;                /* pre-popup focus outside all popups at open time (KI-355) */
     LnvVec2 open_pointer_pos;
     bool has_open_pointer_pos;
     bool center_in_viewport;
@@ -1234,6 +1237,9 @@ struct LnvUi {
     /* Events, subscriptions, commands, timers, focus & gestures (RFC-0011 §7) */
     LnvHandleTable subs;         /* payload: LnvUiSubEntry_, tag: LNV_HANDLE_TAG_UI_SUBSCRIPTION */
     LnvHandleTable commands;     /* payload: LnvUiCmdEntry_, tag: LNV_HANDLE_TAG_UI_COMMAND */
+    uint64_t *cmd_name_buckets;  /* lazy command-name hash buckets (raw handle heads; NULL until first command, KI-352) */
+    uint32_t cmd_name_bucket_cap;
+    uint32_t cmd_live_count;
     LnvVec ev_queue;             /* LnvUiQueuedEvent_ */
     LnvVec ev_drain;             /* LnvUiQueuedEvent_ (reused) */
     LnvVec ev_critical;          /* LnvUiQueuedEvent_ (UP/CANCEL preserved on queue overflow) */
@@ -1307,7 +1313,7 @@ struct LnvUi {
     /* Phase 3 extended widget trackers & monotonic scratch (RFC-0014) */
     LnvVec list_views;           /* LnvNode (live ListView instances for model-change flush) */
     LnvVec sticky_nodes;         /* LnvUiStickyEntry_ (nodes with sticky != none, RFC-0050) */
-    LnvNode split_resized;       /* SplitView that owes a RESIZE event after the next layout */
+    bool has_split_resized;      /* at least one SplitView owes a RESIZE event after the next layout (KI-321) */
     LnvVec split_scratch;        /* monotonic scratch stack for SplitView layout & drag */
 
     /* Named declarative event handler table (RFC-0015 §5.2) */
@@ -1333,7 +1339,7 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-#define LNV_UI_BUILTIN_STR_COUNT_ 30u
+#define LNV_UI_BUILTIN_STR_COUNT_ 35u
     char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
     size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 
@@ -1394,6 +1400,7 @@ struct LnvUi {
     bool icons_need_rescan;
     uint64_t icons_last_dev_gen;
     bool cur_altgr_produces_text;
+    bool last_input_was_keyboard; /* true after KEY_DOWN, false after POINTER_DOWN (KI-331) */
     LnvNode last_focused_node; /* previous focus captured before updating focused_node (RFC-0028) */
 };
 
@@ -1604,6 +1611,7 @@ void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desk
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LnvResult lnv_ui_push_edit_role_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event, LnvCommand command);
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command);
+LnvResult lnv_uiev_collect_commands_by_name_(const LnvUi *ui, const char *name, LnvVec *out_handles);
 uint64_t lnv_ui_focus_edit_version_for_app_(const LnvUi *ui);
 /* Who gets Copy, Paste and the like of a menu while `node` has the focus. */
 #define LNV_UI_EDIT_COMMAND 0u /* only the command of the item */
@@ -2055,6 +2063,7 @@ bool lnv_uiev_is_command_disabled_(const LnvUi *ui, LnvCommand cmd);
 bool lnv_uistyle_command_disabled_(const LnvUi *ui, const LnvUiNode_ *n);
 bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_label, bool *out_enabled);
 const char *lnv_wmenu_item_displayed_shortcut_(const LnvUi *ui, LnvNode item);
+void lnv_wmenu_set_mnemonics_(LnvUi *ui, LnvNode menu, uint8_t mode, bool from_keyboard);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
@@ -2204,6 +2213,8 @@ void lnv_uibind_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 LnvResult lnv_uipop_init_(LnvUi *ui);
 void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
+/* Walk outward through enclosing open popups to the pre-popup focus outside all popups (KI-355). */
+LnvNode lnv_uipop_outer_focus_(const LnvUi *ui, LnvNode focus);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
 void lnv_uipop_layout_alone_(LnvUi *ui);         /* with everything else in its place, outside of lnv_uilay_run_ */
@@ -2427,5 +2438,6 @@ uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node);
 uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node);
 void lnv_wpg_format_value_for_test_(const LnvValue *v, char *buf, size_t cap);
+
 
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

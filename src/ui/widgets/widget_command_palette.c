@@ -705,17 +705,21 @@ static const LnvWcpProvider_ *lnv_wcp_match_prefix_(const LnvUiCommandPaletteSta
 
 static void lnv_wcp_announce_results_(LnvUi *ui, LnvNode palette, uint32_t count)
 {
-    char buf[96];
-    int n;
     if (count == 0u) {
-        n = snprintf(buf, sizeof(buf), "No matching commands");
-    } else if (count == 1u) {
-        n = snprintf(buf, sizeof(buf), "1 result");
-    } else {
-        n = snprintf(buf, sizeof(buf), "%u results", (unsigned)count);
+        const char *msg = lnv_ui_get_builtin_str_(ui, LNV_UI_STR_PALETTE_EMPTY);
+        size_t len = strlen(msg);
+        if (len > 0u) {
+            lnv_uisem_notify_live_(ui, lnv_semantic_id_node(palette), LNV_LIVE_POLITE, msg, len);
+        }
+        return;
     }
-    if (n > 0) {
-        lnv_uisem_notify_live_(ui, lnv_semantic_id_node(palette), LNV_LIVE_POLITE, buf, (size_t)n);
+    {
+        LnvStrBuf sb;
+        lnv_strbuf_init(&sb, ui->alloc);
+        if (lnv_ui_append_builtin_str_(ui, LNV_UI_STR_PALETTE_COUNT, count, 0u, &sb) == LNV_OK && sb.len > 0u) {
+            lnv_uisem_notify_live_(ui, lnv_semantic_id_node(palette), LNV_LIVE_POLITE, lnv_strbuf_cstr(&sb), sb.len);
+        }
+        lnv_strbuf_destroy(&sb);
     }
 }
 
@@ -1204,7 +1208,8 @@ static LnvResult lnv_wcp_dispatch_query_(LnvUi *ui, LnvNode palette, LnvUiComman
 
     if (prov == NULL) {
         if (st->input_tf.id != 0u) {
-            (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_PLACEHOLDER, "Type a command...");
+            (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_PLACEHOLDER,
+                                      lnv_ui_get_builtin_str_(ui, LNV_UI_STR_PALETTE_PROMPT));
         }
         /* rv430b B1: user-initiated query change must reset selection to row 0. */
         lnv_wcp_clear_items_(ui, st);
@@ -1468,7 +1473,8 @@ static LnvResult lnv_wcp_init_(const LnvWidgetSelf *self)
     }
     r = lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &st->input_tf);
     if (r != LNV_OK) return r;
-    (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_PLACEHOLDER, "Type a command...");
+    (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_PLACEHOLDER,
+                              lnv_ui_get_builtin_str_(ui, LNV_UI_STR_PALETTE_PROMPT));
     (void)lnv_node_set_string(ui, st->input_tf, LNV_PROP_ACCESSIBLE_NAME, "Command search");
     r = lnv_node_append(ui, self_h, st->input_tf);
     if (r != LNV_OK) {
@@ -1615,9 +1621,9 @@ static void lnv_wcp_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (st->item_count == 0u) {
         LnvUiTextParams_ tp;
         LnvMeasureResult em;
-        const char *empty_msg = (st->active_provider_id != 0u && !st->query_final)
-                                    ? "Searching\xE2\x80\xA6"
-                                    : "No matching commands";
+        const char *empty_msg = lnv_ui_get_builtin_str_(
+            ui, (st->active_provider_id != 0u && !st->query_final) ? LNV_UI_STR_PALETTE_SEARCH
+                                                                   : LNV_UI_STR_PALETTE_EMPTY);
         memset(&tp, 0, sizeof(tp));
         tp.text = empty_msg;
         tp.text_len = strlen(empty_msg);
@@ -1858,7 +1864,7 @@ static void lnv_wcp_semantics_(const LnvWidgetSelf *self, LnvSemantics *out_sem)
     out_sem->role = LNV_ROLE_DIALOG;
     if (st->is_open) out_sem->states |= LNV_SEM_STATE_EXPANDED;
     if (st->item_count == 0u && st->active_provider_id != 0u && !st->query_final) {
-        out_sem->value_text = "Searching\xE2\x80\xA6";
+        out_sem->value_text = lnv_ui_get_builtin_str_(self->ui, LNV_UI_STR_PALETTE_SEARCH);
     }
 }
 

@@ -878,6 +878,7 @@ LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);     /* the node is 
 
 - 覆盖层在根节点之上绘制，按打开顺序叠放。
 - **继承来源**：`content` 打开期间没有父节点，但可继承属性（字体、字号、前景色、语言、方向）、主题作用域和 `enabled` 都按"父节点是锚点"来取；没有锚点（或锚点已销毁）时取根节点。这样 RTL 应用里的菜单仍是 RTL，深色面板里的下拉框跟着用深色主题。`hover`、`pressed` 链和事件路由仍在 `content` 处结束，不经过锚点。
+- **对齐与书写方向**：`LNV_POPUP_BELOW`、`LNV_POPUP_ABOVE` 对齐锚点的起始边（LTR 对齐左边，RTL 对齐右边），`offset.x` 从该起始边向内偏移（RTL 下向左）；`LNV_POPUP_START`、`LNV_POPUP_END` 在 RTL 下镜像左右侧。
 - 放不下时翻到锚点的另一侧，仍放不下时贴着视口边缘。
 - 关闭时发 `LNV_UI_EVENT_POPUP_CLOSED`（直接路由，发给 `content`），参数是关闭原因（程序、点击外部、Escape）。
 - Tooltip 控件和 `toolTip` 属性用这一套。原生弹出窗口（UI 文档 §10）在 Phase 3 共用同一个接口，由宿主能力决定用哪种。

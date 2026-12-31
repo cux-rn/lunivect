@@ -2199,6 +2199,231 @@ static void test_mb_destroy_scoped_command_falls_back(void)
     mb_fini_(&e);
 }
 
+/* KI-331: non-ASCII top-level mnemonics and dropdown explicit/duplicate/first-letter mnemonics. */
+static void test_mb_mnemonics_dropdown_and_unicode(void)
+{
+    MbEnv_ e;
+    MbCount_ c_save, c_save_as, c_settings, c_open, c_options, c_print, c_exit, c_rd, c_cyr, c_sub_png;
+    LnvCommand cmd;
+    LnvCommandDesc cd;
+    LnvMenuModelItem sub_items[1], file_items[10], cyr_items[2], tops[2];
+    LnvNode sub_node;
+
+    memset(&c_save, 0, sizeof(c_save));
+    memset(&c_save_as, 0, sizeof(c_save_as));
+    memset(&c_settings, 0, sizeof(c_settings));
+    memset(&c_open, 0, sizeof(c_open));
+    memset(&c_options, 0, sizeof(c_options));
+    memset(&c_print, 0, sizeof(c_print));
+    memset(&c_exit, 0, sizeof(c_exit));
+    memset(&c_rd, 0, sizeof(c_rd));
+    memset(&c_cyr, 0, sizeof(c_cyr));
+    memset(&c_sub_png, 0, sizeof(c_sub_png));
+
+    mb_init_(&e, 0.0f);
+    cd = lnv_command_desc_default();
+    cd.execute = mb_run_;
+
+    cd.name = "m.save"; cd.label = "&Save"; cd.user = &c_save;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    cd.name = "m.save_as"; cd.label = "&Save As"; cd.user = &c_save_as;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    cd.name = "m.settings"; cd.label = "&Settings"; cd.user = &c_settings;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    lnv_ui_command_set_enabled(e.ui, cmd, false);
+    cd.name = "m.open"; cd.label = "Open"; cd.user = &c_open;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    cd.name = "m.options"; cd.label = "Options"; cd.user = &c_options;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    cd.name = "m.print"; cd.label = "Print"; cd.user = &c_print;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    cd.name = "m.exit"; cd.label = "E&xit"; cd.user = &c_exit;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    cd.name = "m.rd"; cd.label = "R&&D"; cd.user = &c_rd;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    cd.name = "m.png"; cd.label = "&PNG"; cd.user = &c_sub_png;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+    /* Cyrillic: "&Сохранить" (U+0421 / U+0441 'с') */
+    cd.name = "m.cyr"; cd.label = "&\xD0\xA1\xD0\xBE\xD1\x85\xD1\x80\xD0\xB0\xD0\xBD\xD0\xB8\xD1\x82\xD1\x8C"; cd.user = &c_cyr;
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &cmd));
+
+    sub_items[0] = mb_cmd_("m.png");
+    file_items[0] = mb_cmd_("m.save");
+    file_items[1] = mb_cmd_("m.save_as");
+    file_items[2] = mb_cmd_("m.settings");
+    file_items[3] = mb_cmd_("m.open");
+    file_items[4] = mb_cmd_("m.options");
+    file_items[5] = mb_cmd_("m.print");
+    file_items[6] = mb_cmd_("m.exit");
+    file_items[7] = mb_cmd_("m.rd");
+    file_items[8] = mb_sub_("&Export", sub_items, 1u);
+    file_items[9] = mb_cmd_("m.cyr");
+
+    cyr_items[0] = mb_cmd_("m.cyr");
+    cyr_items[1] = mb_cmd_("m.open");
+
+    tops[0] = mb_sub_("&File", file_items, 10u);
+    /* Top-level Cyrillic mnemonic: "&Файл" (U+0424 'Ф' / U+0444 'ф') */
+    tops[1] = mb_sub_("&\xD0\xA4\xD0\xB0\xD0\xB9\xD0\xBB", cyr_items, 2u);
+    LNV_CHECK_OK(lnv_menu_model_create(e.ctx, tops, 2u, &e.m));
+    LNV_CHECK_OK(lnv_menu_bar_set_model(e.ui, e.bar, e.m));
+    mb_pump_(&e);
+    mb_set_focus_(&e, e.tf);
+
+    /* 1. Top-level non-ASCII mnemonic: Alt+Ф (uppercase U+0424) and Alt+ф (lowercase U+0444). */
+    mb_alt_(&e, true, LNV_SCANCODE_LALT);
+    mb_key_(&e, (LnvKey)0x0424u, LNV_MOD_ALT);
+    mb_alt_(&e, false, LNV_SCANCODE_LALT);
+    LNV_CHECK(mb_is_open_(&e, 1u));
+    /* Inside Cyrillic dropdown: unique explicit mnemonic 'с' (U+0441) executes &Сохранить. */
+    mb_key_(&e, (LnvKey)0x0441u, 0u);
+    LNV_CHECK_EQ_U64(c_cyr.n, 1u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.tf.id);
+
+    /* Lowercase Alt+ф also opens top menu 1. */
+    mb_alt_(&e, true, LNV_SCANCODE_LALT);
+    mb_key_(&e, (LnvKey)0x0444u, LNV_MOD_ALT);
+    mb_alt_(&e, false, LNV_SCANCODE_LALT);
+    LNV_CHECK(mb_is_open_(&e, 1u));
+    mb_key_(&e, LNV_KEY_ESCAPE, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+
+    /* 2. Unique explicit mnemonic executes immediately (E&xit -> 'x'), and semantic name strips '&' / '&&'. */
+    mb_alt_letter_(&e, 'f');
+    LNV_CHECK(mb_is_open_(&e, 0u));
+    LNV_CHECK(mb_item_is_(&e, 0u, "Save"));
+    LNV_CHECK(mb_item_is_(&e, 6u, "Exit"));
+    LNV_CHECK(mb_item_is_(&e, 7u, "R&D"));
+    mb_key_(&e, (LnvKey)'x', 0u);
+    LNV_CHECK_EQ_U64(c_exit.n, 1u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+
+    /* 3. Duplicate explicit mnemonics (&Save, &Save As; &Settings disabled) cycle focus without executing. */
+    mb_alt_letter_(&e, 'f');
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 0u).id); /* starts on &Save */
+    mb_key_(&e, (LnvKey)'s', 0u);
+    LNV_CHECK_EQ_U64(c_save.n, 0u);
+    LNV_CHECK_EQ_U64(c_save_as.n, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 1u).id); /* moved to &Save As */
+    mb_key_(&e, (LnvKey)'s', 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 0u).id); /* wraps to &Save (skips disabled &Settings) */
+    mb_key_(&e, (LnvKey)'s', 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 1u).id);
+    mb_key_(&e, LNV_KEY_RETURN, 0u);
+    LNV_CHECK_EQ_U64(c_save_as.n, 1u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+
+    /* 4. Items without explicit mnemonic match by first letter (focus only, never auto-execute). */
+    mb_alt_letter_(&e, 'f');
+    mb_key_(&e, (LnvKey)'o', 0u);
+    LNV_CHECK_EQ_U64(c_open.n, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 3u).id); /* Open */
+    mb_key_(&e, (LnvKey)'o', 0u);
+    LNV_CHECK_EQ_U64(c_options.n, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 4u).id); /* Options */
+    /* Unique first-letter match ("Print") still only moves focus, does not auto-execute. */
+    mb_key_(&e, (LnvKey)'p', 0u);
+    LNV_CHECK_EQ_U64(c_print.n, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 5u).id);
+    /* Escaped "R&&D" has no explicit mnemonic ('d' does not match it; first letter 'r' focuses it). */
+    mb_key_(&e, (LnvKey)'d', 0u);
+    LNV_CHECK_EQ_U64(c_rd.n, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 5u).id);
+    mb_key_(&e, (LnvKey)'r', 0u);
+    LNV_CHECK_EQ_U64(c_rd.n, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), mb_item_(&e, 7u).id);
+
+    /* 5. Unique explicit mnemonic on a submenu item (&Export -> 'e') opens submenu, then 'p' runs &PNG. */
+    mb_key_(&e, (LnvKey)'e', 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 2u);
+    sub_node = mb_item_(&e, 0u);
+    LNV_CHECK(sub_node.id != 0u);
+    LNV_CHECK(mb_item_is_(&e, 0u, "PNG"));
+    mb_key_(&e, (LnvKey)'p', 0u);
+    LNV_CHECK_EQ_U64(c_sub_png.n, 1u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+
+    mb_fini_(&e);
+}
+
+/* KI-375 #2: when MenuBar is narrower than the ">>" button (28 DIP), do not expose it to a11y or open via F10/Down. */
+static void test_mb_narrow_bar_no_more_button(void)
+{
+    MbEnv_ e;
+    LnvSemanticId kids[8];
+    mb_init_(&e, 0.0f);
+    mb_std_model_(&e);
+
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.bar, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+    mb_pump_(&e);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(e.bar), kids, 8u), 0u);
+
+    mb_set_focus_(&e, e.tf);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.tf.id);
+    mb_key_(&e, LNV_KEY_DOWN, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+
+    /* Widening to 30 DIP (>= 28 DIP) restores the overflow button and keyboard access. */
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.bar, LNV_PROP_WIDTH, lnv_length_dp(30.0f)));
+    mb_pump_(&e);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(e.bar), kids, 8u), 1u);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.bar.id);
+    mb_key_(&e, LNV_KEY_DOWN, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    mb_key_(&e, MB_F10, 0u);
+    mb_fini_(&e);
+}
+
+typedef struct MbLeaveOnFocusCtx_ {
+    LnvNode target;
+    bool armed;
+    bool fired;
+} MbLeaveOnFocusCtx_;
+
+static void mb_leave_on_focus_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    MbLeaveOnFocusCtx_ *c = (MbLeaveOnFocusCtx_ *)user;
+    LNV_UNUSED(ev);
+    if (c->armed) {
+        c->armed = false;
+        c->fired = true;
+        (void)lnv_node_focus(ui, c->target, LNV_FOCUS_PROGRAM);
+    }
+}
+
+/* KI-375 #3e: if a focus callback leaves menu mode while lnv_wmb_open_ switches dropdowns, abort opening. */
+static void test_mb_open_aborted_when_focus_cb_leaves_mode(void)
+{
+    MbEnv_ e;
+    MbLeaveOnFocusCtx_ ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    mb_init_(&e, 0.0f);
+    mb_std_model_(&e);
+    ctx.target = e.tf;
+    LNV_CHECK_OK(lnv_node_on(e.ui, e.bar, LNV_UI_EVENT_FOCUS_GAINED, 0u, mb_leave_on_focus_cb_, &ctx, NULL));
+
+    mb_set_focus_(&e, e.tf);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.bar.id);
+    mb_key_(&e, LNV_KEY_DOWN, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    LNV_CHECK(mb_is_open_(&e, 0u));
+
+    /* Switching dropdown via Right closes dropdown 0 -> restores focus to bar -> callback moves focus to tf,
+       leaving menu mode; lnv_wmb_open_ MUST see !st->active and NOT open dropdown 1. */
+    ctx.armed = true;
+    mb_key_(&e, LNV_KEY_RIGHT, 0u);
+    LNV_CHECK(ctx.fired);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.tf.id);
+    mb_fini_(&e);
+}
+
 LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.mouse", test_mb_mouse},
     {"ui.workbench.menubar.offset", test_mb_offset},
@@ -2232,5 +2457,8 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.alt_shift_not_mnemonic", test_mb_alt_shift_not_mnemonic},
     {"ui.workbench.menubar.alt_state_blur_and_chord", test_mb_alt_state_blur_and_chord},
     {"ui.workbench.menubar.destroy_scoped_command_falls_back", test_mb_destroy_scoped_command_falls_back},
+    {"ui.workbench.menubar.mnemonics_dropdown_and_unicode", test_mb_mnemonics_dropdown_and_unicode},
+    {"ui.workbench.menubar.narrow_bar_no_more_button", test_mb_narrow_bar_no_more_button},
+    {"ui.workbench.menubar.open_aborted_when_focus_cb_leaves_mode", test_mb_open_aborted_when_focus_cb_leaves_mode},
 };
 LNV_TEST_SUITE_COUNT(ui_menu_bar);

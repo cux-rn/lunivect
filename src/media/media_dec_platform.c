@@ -172,6 +172,14 @@ static bool win_mf_has_decoder_(WinMfRuntime_ *rt, const GUID *subtype)
     return count > 0u;
 }
 
+typedef struct WinMfAlacPatch_ {
+    int64_t  btrt_at;     /* offset of `btrt` type -> "free", or 0 */
+    int64_t  alac_sz_at;  /* offset of `alac` 32-bit size -> alac_new_sz, or 0 */
+    uint32_t alac_new_sz;
+    int64_t  stsd_sz_at;  /* offset of `stsd` 32-bit size -> stsd_new_sz, or 0 */
+    uint32_t stsd_new_sz;
+} WinMfAlacPatch_;
+
 /* Minimal COM IMFByteStream + IMFAttributes wrapper around LnvMediaReader_ (zero global state). */
 typedef struct LnvMfByteStream_ {
     IMFByteStreamVtbl        *lpVtbl;
@@ -185,6 +193,8 @@ typedef struct LnvMfByteStream_ {
     QWORD                     pos;
     bool                      closed;
     int64_t                   trak_at; /* see lnv_mp4_stream_read_ */
+    uint64_t                  base_offset; /* KI-326: byte slice start for exact ADTS packet seeks */
+    WinMfAlacPatch_           alac_patch; /* KI-389 */
 } LnvMfByteStream_;
 
 static void mfbs_detach_(LnvMfByteStream_ *s)
@@ -260,7 +270,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_get_len_(IMFByteStream *This, QWORD *pqwLe
     sz = lnv_mr_size_(s->reader);
     LeaveCriticalSection(&s->cs);
     if (sz < 0) return E_FAIL;
-    *pqwLen = (QWORD)sz;
+    *pqwLen = ((uint64_t)sz > s->base_offset) ? ((uint64_t)sz - s->base_offset) : 0u;
     return S_OK;
 }
 
@@ -293,8 +303,13 @@ static HRESULT STDMETHODCALLTYPE mfbs_set_pos_(IMFByteStream *This, QWORD qwPos)
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)qwPos, false);
-    if (r >= 0) s->pos = (QWORD)r;
+    if (qwPos > (QWORD)INT64_MAX - s->base_offset) {
+        LeaveCriticalSection(&s->cs);
+        return E_FAIL;
+    }
+    r = lnv_mf_stream_seek_(s->reader, s->base_offset + s->pos, (int64_t)(s->base_offset + qwPos), false);
+    if (r >= (int64_t)s->base_offset) s->pos = (QWORD)((uint64_t)r - s->base_offset);
+    else r = -1;
     LeaveCriticalSection(&s->cs);
     return r >= 0 ? S_OK : E_FAIL;
 }
@@ -310,9 +325,22 @@ static HRESULT STDMETHODCALLTYPE mfbs_is_eos_(IMFByteStream *This, BOOL *pfEnd)
         return MF_E_SHUTDOWN;
     }
     sz = lnv_mr_size_(s->reader);
-    *pfEnd = (sz >= 0 && (int64_t)s->pos >= sz) ? TRUE : FALSE;
+    {
+        uint64_t vlen = (sz >= 0 && (uint64_t)sz > s->base_offset) ? ((uint64_t)sz - s->base_offset) : 0u;
+        *pfEnd = (sz >= 0 && (uint64_t)s->pos >= vlen) ? TRUE : FALSE;
+    }
     LeaveCriticalSection(&s->cs);
     return S_OK;
+}
+
+static void win_mf_patch_4_(uint8_t *buf, int64_t got, int64_t pos, int64_t at, const uint8_t bytes[4])
+{
+    uint32_t i;
+    if (at <= 0 || at <= pos - 4 || at - pos >= got) return;
+    for (i = 0u; i < 4u; ++i) {
+        const int64_t k = at + (int64_t)i - pos;
+        if (k >= 0 && k < got) buf[k] = bytes[i];
+    }
 }
 
 static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG cb, ULONG *pcbRead)
@@ -326,7 +354,27 @@ static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    got = lnv_mp4_stream_read_(s->reader, s->pos, pb, (size_t)cb, s->trak_at);
+    got = lnv_mp4_stream_read_(s->reader, s->base_offset + s->pos, pb, (size_t)cb, s->trak_at);
+    if (got > 0 && s->alac_patch.btrt_at > 0) {
+        static const uint8_t k_free[4] = { 'f', 'r', 'e', 'e' };
+        win_mf_patch_4_(pb, got, (int64_t)s->pos, s->alac_patch.btrt_at, k_free);
+        if (s->alac_patch.alac_sz_at > 0) {
+            uint8_t be[4];
+            be[0] = (uint8_t)(s->alac_patch.alac_new_sz >> 24);
+            be[1] = (uint8_t)(s->alac_patch.alac_new_sz >> 16);
+            be[2] = (uint8_t)(s->alac_patch.alac_new_sz >> 8);
+            be[3] = (uint8_t)(s->alac_patch.alac_new_sz);
+            win_mf_patch_4_(pb, got, (int64_t)s->pos, s->alac_patch.alac_sz_at, be);
+        }
+        if (s->alac_patch.stsd_sz_at > 0) {
+            uint8_t be[4];
+            be[0] = (uint8_t)(s->alac_patch.stsd_new_sz >> 24);
+            be[1] = (uint8_t)(s->alac_patch.stsd_new_sz >> 16);
+            be[2] = (uint8_t)(s->alac_patch.stsd_new_sz >> 8);
+            be[3] = (uint8_t)(s->alac_patch.stsd_new_sz);
+            win_mf_patch_4_(pb, got, (int64_t)s->pos, s->alac_patch.stsd_sz_at, be);
+        }
+    }
     if (got >= 0) {
         s->pos += (QWORD)got;
         *pcbRead = (ULONG)got;
@@ -422,10 +470,18 @@ static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SE
         LeaveCriticalSection(&s->cs);
         return MF_E_SHUTDOWN;
     }
-    r = lnv_mf_stream_seek_(s->reader, s->pos, (int64_t)off, orig == msoCurrent);
-    if (r >= 0) {
-        s->pos = (QWORD)r;
+    if (orig == msoCurrent) {
+        r = lnv_mf_stream_seek_(s->reader, s->base_offset + s->pos, (int64_t)off, true);
+    } else if (off < 0 || (uint64_t)off > (uint64_t)INT64_MAX - s->base_offset) {
+        r = -1;
+    } else {
+        r = lnv_mf_stream_seek_(s->reader, s->base_offset + s->pos, (int64_t)(s->base_offset + (uint64_t)off), false);
+    }
+    if (r >= (int64_t)s->base_offset) {
+        s->pos = (QWORD)((uint64_t)r - s->base_offset);
         if (pqwCur != NULL) *pqwCur = s->pos;
+    } else {
+        r = -1;
     }
     LeaveCriticalSection(&s->cs);
     return r >= 0 ? S_OK : E_FAIL;
@@ -519,6 +575,23 @@ static IMFAttributesVtbl g_mfa_vtbl_ = {
 /* With SBR (HE-AAC) the sound comes out of the decoder of Windows this much later than the packets say, in frames of the
  * lower rate (measured, KI-365). That of macOS takes it into account itself. */
 #define LNV_MF_SBR_LATENCY_CORE_FRAMES 481u
+/* KI-326: cap ADTS seek table at 16,384 points (4.5 hours at 1 point/s; 256 KiB), matching MP3. */
+#define LNV_MF_MAX_ADTS_POINTS 16384u
+/* KI-325: cap MP4 stts run table at 65,536 entries (~2 MiB) for untrusted files. */
+#define LNV_MF_MAX_STTS_RUNS   65536u
+
+typedef struct WinMfAdtsPoint_ {
+    uint64_t byte_offset;
+    uint64_t frame_index;
+} WinMfAdtsPoint_;
+
+typedef struct WinMfSttsRun_ {
+    uint64_t start_dts;
+    uint64_t start_frame;
+    uint32_t count;
+    uint32_t delta_ticks;
+    uint32_t pkt_frames;
+} WinMfSttsRun_;
 
 typedef struct WinMfDecImpl_ {
     WinMfRuntime_     rt;
@@ -539,7 +612,132 @@ typedef struct WinMfDecImpl_ {
     size_t            buf_len;
     int64_t  time_shift;  /* see win_mf_find_shift_ */
     bool     shift_known;
+    WinMfAlacPatch_ alac_patch; /* KI-389: hide trailing `btrt` in ALAC sample entry */
+    WinMfAdtsPoint_ *adts_points; /* KI-326: seek table for raw ADTS `.aac`, built on first seek */
+    uint32_t         adts_count;
+    uint32_t         adts_cap;
+    uint64_t         adts_total_frames;
+    bool             adts_has_total;
+    WinMfSttsRun_   *stts_runs;   /* KI-325: non-NULL only when MP4 `stts` has timestamp gaps */
+    uint32_t         stts_count;
+    uint32_t         stts_timescale;
+    int64_t          stts_shift_ticks;
+    bool             stts_loaded;
 } WinMfDecImpl_;
+
+static bool win_mf_mp4_box_(LnvMediaReader_ *r, int64_t pos, int64_t end,
+                            uint8_t out_type[4], int64_t *out_pay, int64_t *out_next)
+{
+    uint8_t h[16];
+    uint32_t sz32;
+    uint64_t sz64;
+    int64_t hlen = 8;
+    if (pos < 0 || end < pos || end - pos < 8) return false;
+    if (!lnv_mr_read_exact_at_(r, pos, h, 8u)) return false;
+    sz32 = lnv_media_rd_u32be_(h);
+    memcpy(out_type, h + 4, 4u);
+    if (sz32 == 1u) {
+        if (end - pos < 16 || !lnv_mr_read_exact_at_(r, pos + 8, h + 8, 8u)) return false;
+        sz64 = lnv_media_rd_u64be_(h + 8);
+        hlen = 16;
+        if (sz64 < 16ULL || sz64 > (uint64_t)(end - pos)) return false;
+    } else if (sz32 == 0u) {
+        sz64 = (uint64_t)(end - pos);
+    } else {
+        if (sz32 < 8u || (int64_t)sz32 > end - pos) return false;
+        sz64 = (uint64_t)sz32;
+    }
+    *out_pay = pos + hlen;
+    *out_next = pos + (int64_t)sz64;
+    return true;
+}
+
+static bool win_mf_mp4_find_child_(LnvMediaReader_ *r, int64_t start, int64_t end, const char fcc[4],
+                                   uint32_t *io_boxes, int64_t *out_pay, int64_t *out_end)
+{
+    int64_t pos = start;
+    while (pos + 8 <= end && *io_boxes < LNV_MEDIA_MAX_BOX_SCAN) {
+        uint8_t t[4];
+        int64_t pay = 0, next = 0;
+        (*io_boxes)++;
+        if (!win_mf_mp4_box_(r, pos, end, t, &pay, &next)) break;
+        if (memcmp(t, fcc, 4u) == 0) {
+            *out_pay = pay;
+            *out_end = next;
+            return true;
+        }
+        pos = next;
+    }
+    return false;
+}
+
+/* KI-389: Windows Media Foundation rejects a `btrt` box after the inner `alac` config box in `.mp4` ALAC.
+ * Rewrite `btrt` to `free`; when `btrt` sits at the end of `alac` and `stsd`, also trim `alac` and `stsd`
+ * sizes so `free` becomes a valid sibling box inside `stbl` and `alac` carries only the magic cookie. */
+static WinMfAlacPatch_ win_mf_find_alac_btrt_(LnvMediaReader_ *r, int64_t trak_at)
+{
+    WinMfAlacPatch_ out;
+    int64_t fsz, pay = 0, end = 0, stsd_pos = 0, pos;
+    uint8_t t[4], sh[8];
+    uint32_t boxes = 0u, entries, e;
+    memset(&out, 0, sizeof(out));
+    if (r == NULL || !r->is_seekable || trak_at < 4) return out;
+    fsz = lnv_mr_size_(r);
+    if (fsz < 16 || trak_at - 4 + 8 > fsz) return out;
+    if (!win_mf_mp4_box_(r, trak_at - 4, fsz, t, &pay, &end) || memcmp(t, "trak", 4u) != 0) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "mdia", &boxes, &pay, &end)) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "minf", &boxes, &pay, &end)) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "stbl", &boxes, &pay, &end)) return out;
+    if (!win_mf_mp4_find_child_(r, pay, end, "stsd", &boxes, &pay, &end)) return out;
+    stsd_pos = pay - 8;
+    if (end - pay < 8 || !lnv_mr_read_exact_at_(r, pay, sh, 8u)) return out;
+    entries = lnv_media_rd_u32be_(sh + 4);
+    if (entries > 16u) entries = 16u;
+    pos = pay + 8;
+    for (e = 0u; e < entries && pos + 8 <= end && boxes < LNV_MEDIA_MAX_BOX_SCAN; ++e) {
+        int64_t epay = 0, enext = 0;
+        boxes++;
+        if (!win_mf_mp4_box_(r, pos, end, t, &epay, &enext)) break;
+        if (memcmp(t, "alac", 4u) == 0 && enext - epay >= 28) {
+            uint8_t eh[10];
+            uint32_t ver = 0u, cboxes = 0u;
+            int64_t hdr_pay, cpos;
+            if (lnv_mr_read_exact_at_(r, epay, eh, 10u) && sh[0] == 0u) {
+                ver = lnv_media_rd_u16be_(eh + 8);
+            }
+            hdr_pay = (ver == 1u) ? 44 : (ver == 2u ? 64 : 28);
+            cpos = epay + hdr_pay;
+            while (cpos + 8 <= enext && cboxes < 64u && boxes < LNV_MEDIA_MAX_BOX_SCAN) {
+                int64_t cpay = 0, cnext = 0;
+                cboxes++;
+                boxes++;
+                if (!win_mf_mp4_box_(r, cpos, enext, t, &cpay, &cnext)) break;
+                if (memcmp(t, "btrt", 4u) == 0) {
+                    const int64_t btrt_sz = cnext - cpos;
+                    const int64_t alac_sz = enext - pos;
+                    const int64_t stsd_sz = end - stsd_pos;
+                    out.btrt_at = cpos + 4;
+                    if (cnext == enext && enext == end && epay == pos + 8 && stsd_pos >= 0 &&
+                        btrt_sz >= 8 && alac_sz > btrt_sz + hdr_pay + 8 && stsd_sz > btrt_sz + 16 &&
+                        alac_sz <= (int64_t)UINT32_MAX && stsd_sz <= (int64_t)UINT32_MAX) {
+                        uint8_t stsd_hdr[8];
+                        if (lnv_mr_read_exact_at_(r, stsd_pos, stsd_hdr, 8u) &&
+                            memcmp(stsd_hdr + 4, "stsd", 4u) == 0 && lnv_media_rd_u32be_(stsd_hdr) >= 8u) {
+                            out.alac_sz_at = pos;
+                            out.alac_new_sz = (uint32_t)(alac_sz - btrt_sz);
+                            out.stsd_sz_at = stsd_pos;
+                            out.stsd_new_sz = (uint32_t)(stsd_sz - btrt_sz);
+                        }
+                    }
+                    return out;
+                }
+                cpos = cnext;
+            }
+        }
+        pos = enext;
+    }
+    return out;
+}
 
 static void win_mf_close_reader_(WinMfDecImpl_ *imp)
 {
@@ -559,8 +757,8 @@ void lnv_media_mf_sound_file_for_test_(void (*seen)(IMFByteStream *file, void *u
     win_mf_seen_user_ = user;
 }
 
-/* A reader at the start of the file that gives PCM in the format of `dec->output_spec`. */
-static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
+/* A reader at `base_offset` of the file that gives PCM in the format of `dec->output_spec`. */
+static LnvResult win_mf_open_reader_at_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp, uint64_t base_offset)
 {
     LnvMfByteStream_ *bs = (LnvMfByteStream_ *)lnv_media_mf_shared_alloc_(sizeof(*bs));
     IMFMediaType *req_mt = NULL;
@@ -575,6 +773,8 @@ static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *i
     bs->p_MFInvokeCallback = imp->rt.p_MFInvokeCallback;
     bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
     bs->trak_at = dec->source->mp4_info.trak_at;
+    bs->base_offset = base_offset;
+    bs->alac_patch = imp->alac_patch;
     InitializeCriticalSection(&bs->cs);
     imp->bs = bs;
     if (win_mf_seen_ != NULL) win_mf_seen_((IMFByteStream *)bs, win_mf_seen_user_);
@@ -602,6 +802,267 @@ static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *i
     return LNV_OK;
 }
 
+static LnvResult win_mf_open_reader_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
+{
+    return win_mf_open_reader_at_(dec, imp, 0u);
+}
+
+/* ==== KI-326: Raw ADTS `.aac` header scanner & seek table ==================================== */
+
+static bool win_mf_parse_adts_hdr_(const uint8_t h[7], uint32_t *out_frame_len, uint32_t *out_blocks)
+{
+    uint32_t sr_idx, hdr_len, flen;
+    if (h[0] != 0xFFu || (h[1] & 0xF6u) != 0xF0u) return false;
+    sr_idx = (uint32_t)((h[2] >> 2) & 0x0Fu);
+    if (sr_idx >= 13u) return false;
+    hdr_len = (h[1] & 0x01u) != 0u ? 7u : 9u;
+    flen = (((uint32_t)(h[3] & 0x03u)) << 11) | ((uint32_t)h[4] << 3) | ((uint32_t)(h[5] >> 5));
+    if (flen < hdr_len) return false;
+    *out_frame_len = flen;
+    *out_blocks = (uint32_t)(h[6] & 0x03u) + 1u;
+    return true;
+}
+
+static uint32_t win_mf_adts_spb_(const LnvMediaAudioDecoder *dec)
+{
+    if (dec->native_spec.sample_rate > 0u && dec->output_spec.sample_rate == 2u * dec->native_spec.sample_rate) {
+        return 2048u;
+    }
+    return 1024u;
+}
+
+/* Scan ADTS packet headers from `(start_off, start_frame)`. When `build_table` is true, scans to EOF and
+ * populates `imp->adts_points` (capped at LNV_MF_MAX_ADTS_POINTS, doubling stride in place when full; OOM
+ * simply discards the table without failing). Always returns the last packet starting at or before `want_frame`. */
+static LnvResult win_mf_scan_adts_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp,
+                                   uint64_t start_off, uint64_t start_frame, uint64_t want_frame,
+                                   bool build_table, uint64_t *out_pkt_off, uint64_t *out_pkt_frame)
+{
+    LnvMediaReader_ *r = &dec->source->reader;
+    const int64_t fsz_i = lnv_mr_size_(r);
+    const uint64_t fsz = fsz_i > 0 ? (uint64_t)fsz_i : 0u;
+    const uint32_t spb = win_mf_adts_spb_(dec);
+    uint64_t stride_frames = dec->output_spec.sample_rate >= spb ? (uint64_t)dec->output_spec.sample_rate : (uint64_t)spb;
+    uint64_t next_record = start_frame;
+    uint64_t pos = start_off;
+    uint64_t frame = start_frame;
+    uint64_t best_off = start_off;
+    uint64_t best_frame = start_frame;
+    bool locked = false;
+    bool table_oom = false;
+    uint8_t buf[4096];
+    uint64_t buf_off = 0u;
+    size_t buf_len = 0u;
+
+    *out_pkt_off = start_off;
+    *out_pkt_frame = start_frame;
+    if (!r->is_seekable || fsz < 7u || start_off >= fsz) return LNV_OK;
+
+    while (pos + 7u <= fsz) {
+        uint8_t h[10];
+        uint32_t flen = 0u, blocks = 0u;
+        size_t need = (fsz - pos >= 10u) ? 10u : 7u;
+        if (pos < buf_off || pos + need > buf_off + buf_len) {
+            size_t want_bytes = (fsz - pos < sizeof(buf)) ? (size_t)(fsz - pos) : sizeof(buf);
+            int64_t got = lnv_mr_read_at_(r, (int64_t)pos, buf, want_bytes);
+            if (got < 0) return LNV_ERR_IO;
+            if ((size_t)got < 7u) break;
+            buf_off = pos;
+            buf_len = (size_t)got;
+            if (need > buf_len) need = buf_len;
+        }
+        memcpy(h, buf + (size_t)(pos - buf_off), need);
+
+        if (win_mf_parse_adts_hdr_(h, &flen, &blocks) && (uint64_t)flen <= fsz - pos) {
+            bool valid = true;
+            if (!locked && pos + (uint64_t)flen + 7u <= fsz) {
+                /* Confirm the following sync word when resyncing so random 0xFF 0xF1 in junk does not lock. */
+                uint8_t nh[7];
+                uint32_t nlen = 0u, nblk = 0u;
+                const uint64_t next_pos = pos + (uint64_t)flen;
+                if (next_pos >= buf_off && next_pos + 7u <= buf_off + buf_len) {
+                    memcpy(nh, buf + (size_t)(next_pos - buf_off), 7u);
+                    valid = win_mf_parse_adts_hdr_(nh, &nlen, &nblk) && (uint64_t)nlen <= fsz - next_pos;
+                } else {
+                    int64_t ngot = lnv_mr_read_at_(r, (int64_t)next_pos, nh, 7u);
+                    if (ngot < 0) return LNV_ERR_IO;
+                    valid = (ngot == 7) && win_mf_parse_adts_hdr_(nh, &nlen, &nblk) && (uint64_t)nlen <= fsz - next_pos;
+                }
+            }
+            if (valid) {
+                const uint64_t step_frames = (uint64_t)blocks * (uint64_t)spb;
+                locked = true;
+                if (frame <= want_frame) {
+                    best_off = pos;
+                    best_frame = frame;
+                }
+                if (build_table && !table_oom && (imp->adts_count == 0u || frame >= next_record)) {
+                    if (imp->adts_count == LNV_MF_MAX_ADTS_POINTS) {
+                        uint32_t k;
+                        for (k = 0u; k < LNV_MF_MAX_ADTS_POINTS / 2u; ++k) {
+                            imp->adts_points[k] = imp->adts_points[k * 2u];
+                        }
+                        imp->adts_count = LNV_MF_MAX_ADTS_POINTS / 2u;
+                        if (stride_frames <= UINT64_MAX / 2u) stride_frames *= 2u;
+                    }
+                    if (imp->adts_count == imp->adts_cap) {
+                        uint32_t ncap = imp->adts_cap == 0u ? 64u : imp->adts_cap * 2u;
+                        size_t obytes, nbytes;
+                        WinMfAdtsPoint_ *npts;
+                        if (ncap > LNV_MF_MAX_ADTS_POINTS) ncap = LNV_MF_MAX_ADTS_POINTS;
+                        obytes = (size_t)imp->adts_cap * sizeof(WinMfAdtsPoint_);
+                        if (ncap <= imp->adts_cap ||
+                            lnv_mul_overflow_size((size_t)ncap, sizeof(WinMfAdtsPoint_), &nbytes)) {
+                            table_oom = true;
+                        } else {
+                            npts = (WinMfAdtsPoint_ *)lnv_realloc(dec->alloc, imp->adts_points, obytes, nbytes,
+                                                                  LNV_ALIGNOF(WinMfAdtsPoint_));
+                            if (npts == NULL) {
+                                table_oom = true;
+                            } else {
+                                imp->adts_points = npts;
+                                imp->adts_cap = ncap;
+                            }
+                        }
+                    }
+                    if (!table_oom) {
+                        imp->adts_points[imp->adts_count].byte_offset = pos;
+                        imp->adts_points[imp->adts_count].frame_index = frame;
+                        imp->adts_count++;
+                        next_record = (frame <= UINT64_MAX - stride_frames) ? (frame + stride_frames) : UINT64_MAX;
+                    }
+                }
+                pos += (uint64_t)flen;
+                if (frame > LNV_MEDIA_MAX_TOTAL_FRAMES - step_frames) {
+                    frame = LNV_MEDIA_MAX_TOTAL_FRAMES;
+                    break;
+                }
+                frame += step_frames;
+                if (!build_table && frame > want_frame) break;
+                continue;
+            }
+        }
+
+        locked = false;
+        if (need >= 10u) {
+            uint64_t id3_sz = 0u;
+            if (lnv_media_peek_id3v2_size_(h, &id3_sz, NULL) && id3_sz > 0u && id3_sz <= fsz - pos) {
+                pos += id3_sz;
+                continue;
+            }
+        }
+        pos += 1u;
+    }
+
+    if (build_table) {
+        if (table_oom && imp->adts_points != NULL) {
+            lnv_free(dec->alloc, imp->adts_points, (size_t)imp->adts_cap * sizeof(WinMfAdtsPoint_),
+                     LNV_ALIGNOF(WinMfAdtsPoint_));
+            imp->adts_points = NULL;
+            imp->adts_count = 0u;
+            imp->adts_cap = 0u;
+        }
+        imp->adts_total_frames = frame;
+        imp->adts_has_total = true;
+    }
+    *out_pkt_off = best_off;
+    *out_pkt_frame = best_frame;
+    return LNV_OK;
+}
+
+static LnvResult win_mf_adts_seek_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp,
+                                   uint64_t target_frame, uint64_t *out_actual)
+{
+    WinComScope_ com;
+    LnvResult r = LNV_OK;
+    uint64_t raw_target, want_start;
+    uint64_t pkt_off = dec->source->audio_start_offset, pkt_frame = 0u;
+
+    if (target_frame == 0u) {
+        if (!win_com_enter_(&com)) return LNV_ERR_IO;
+        win_mf_close_reader_(imp);
+        r = win_mf_open_reader_at_(dec, imp, 0u);
+        win_com_leave_(&com);
+        if (r == LNV_ERR_INVALID_DATA) r = LNV_ERR_IO;
+        if (r != LNV_OK) return r;
+        imp->buf_head = 0u;
+        imp->buf_len = 0u;
+        imp->skip_delay_rem = imp->delay;
+        imp->seek_raw_frame = LNV_MF_NO_SEEK;
+        imp->tail_rem = imp->latency;
+        imp->emitted_frames = 0u;
+        imp->eof = false;
+        if (out_actual != NULL) *out_actual = 0u;
+        return LNV_OK;
+    }
+
+    raw_target = target_frame < (uint64_t)INT64_MAX - imp->delay ? target_frame + imp->delay : (uint64_t)INT64_MAX;
+    want_start = raw_target > LNV_MF_AAC_PREROLL_FRAMES ? raw_target - LNV_MF_AAC_PREROLL_FRAMES : 0u;
+
+    if (imp->adts_points == NULL) {
+        r = win_mf_scan_adts_(dec, imp, dec->source->audio_start_offset, 0u, want_start, true, &pkt_off, &pkt_frame);
+        if (r != LNV_OK) {
+            if (imp->adts_points != NULL) {
+                lnv_free(dec->alloc, imp->adts_points, (size_t)imp->adts_cap * sizeof(WinMfAdtsPoint_),
+                         LNV_ALIGNOF(WinMfAdtsPoint_));
+                imp->adts_points = NULL;
+                imp->adts_count = 0u;
+                imp->adts_cap = 0u;
+            }
+            if (win_com_enter_(&com)) {
+                win_mf_close_reader_(imp);
+                win_com_leave_(&com);
+            }
+            imp->eof = false;
+            return r;
+        }
+    } else {
+        uint32_t lo = 0u, hi = imp->adts_count;
+        while (lo + 1u < hi) {
+            uint32_t mid = lo + (hi - lo) / 2u;
+            if (imp->adts_points[mid].frame_index <= want_start) lo = mid;
+            else hi = mid;
+        }
+        r = win_mf_scan_adts_(dec, imp, imp->adts_points[lo].byte_offset, imp->adts_points[lo].frame_index,
+                              want_start, false, &pkt_off, &pkt_frame);
+        if (r != LNV_OK) {
+            if (win_com_enter_(&com)) {
+                win_mf_close_reader_(imp);
+                win_com_leave_(&com);
+            }
+            imp->eof = false;
+            return r;
+        }
+    }
+
+    if (imp->adts_has_total && target_frame >= imp->adts_total_frames) {
+        imp->buf_head = 0u;
+        imp->buf_len = 0u;
+        imp->tail_rem = 0u;
+        imp->emitted_frames = imp->adts_total_frames;
+        imp->eof = true;
+        if (out_actual != NULL) *out_actual = imp->adts_total_frames;
+        return LNV_OK;
+    }
+
+    if (!win_com_enter_(&com)) return LNV_ERR_IO;
+    win_mf_close_reader_(imp);
+    r = win_mf_open_reader_at_(dec, imp, pkt_off);
+    win_com_leave_(&com);
+    if (r == LNV_ERR_INVALID_DATA) r = LNV_ERR_IO;
+    imp->eof = false;
+    if (r != LNV_OK) return r;
+
+    imp->buf_head = 0u;
+    imp->buf_len = 0u;
+    imp->skip_delay_rem = raw_target > pkt_frame ? raw_target - pkt_frame : 0u;
+    imp->seek_raw_frame = LNV_MF_NO_SEEK;
+    imp->tail_rem = imp->latency;
+    imp->emitted_frames = target_frame;
+    if (out_actual != NULL) *out_actual = target_frame;
+    return LNV_OK;
+}
+
 /* A sample time in frames. The nearest one, because times are cut to 100 ns. */
 static uint64_t win_mf_time_to_frames_(const LnvMediaAudioDecoder *dec, LONGLONG ts)
 {
@@ -611,6 +1072,197 @@ static uint64_t win_mf_time_to_frames_(const LnvMediaAudioDecoder *dec, LONGLONG
     return half_frames / 2u + (half_frames & 1u);
 }
 
+/* ==== KI-325: MP4 `stts` sample-table time <-> frame conversion ============================== */
+
+static uint64_t win_mf_hns_to_ticks_(LONGLONG ts, uint32_t timescale)
+{
+    uint64_t half = 0u;
+    if (ts <= 0 || timescale == 0u) return 0u;
+    (void)lnv_media_mul_div_u64_((uint64_t)ts, (uint64_t)timescale * 2u, 10000000ULL, &half);
+    return half / 2u + (half & 1u);
+}
+
+static uint64_t win_mf_ticks_to_hns_(uint64_t ticks, uint32_t timescale)
+{
+    uint64_t hns = 0u;
+    if (timescale == 0u) return 0u;
+    if (!lnv_media_mul_div_u64_(ticks, 10000000ULL, (uint64_t)timescale, &hns) || hns > (uint64_t)INT64_MAX) {
+        return (uint64_t)INT64_MAX;
+    }
+    return hns;
+}
+
+static uint32_t win_mf_read_alac_frame_len_(LnvMediaReader_ *r, int64_t stbl_pay, int64_t stbl_end)
+{
+    int64_t pay = 0, end = 0, pos;
+    uint8_t t[4], sh[8];
+    uint32_t boxes = 0u, entries, e;
+    if (!win_mf_mp4_find_child_(r, stbl_pay, stbl_end, "stsd", &boxes, &pay, &end)) return 4096u;
+    if (end - pay < 8 || !lnv_mr_read_exact_at_(r, pay, sh, 8u)) return 4096u;
+    entries = lnv_media_rd_u32be_(sh + 4);
+    if (entries > 16u) entries = 16u;
+    pos = pay + 8;
+    for (e = 0u; e < entries && pos + 8 <= end && boxes < LNV_MEDIA_MAX_BOX_SCAN; ++e) {
+        int64_t epay = 0, enext = 0;
+        boxes++;
+        if (!win_mf_mp4_box_(r, pos, end, t, &epay, &enext)) break;
+        if (memcmp(t, "alac", 4u) == 0 && enext - epay >= 28) {
+            uint8_t eh[10];
+            uint32_t ver = 0u, cboxes = 0u;
+            int64_t hdr_pay, cpos;
+            if (lnv_mr_read_exact_at_(r, epay, eh, 10u) && sh[0] == 0u) ver = lnv_media_rd_u16be_(eh + 8);
+            hdr_pay = (ver == 1u) ? 44 : (ver == 2u ? 64 : 28);
+            cpos = epay + hdr_pay;
+            while (cpos + 8 <= enext && cboxes < 64u && boxes < LNV_MEDIA_MAX_BOX_SCAN) {
+                int64_t cpay = 0, cnext = 0;
+                cboxes++;
+                boxes++;
+                if (!win_mf_mp4_box_(r, cpos, enext, t, &cpay, &cnext)) break;
+                if (memcmp(t, "alac", 4u) == 0 && cnext - cpay >= 8) {
+                    uint8_t cfg[8];
+                    if (lnv_mr_read_exact_at_(r, cpay, cfg, 8u)) {
+                        uint32_t flen = lnv_media_rd_u32be_(cfg + 4);
+                        if (flen > 0u && flen <= 65536u) return flen;
+                    }
+                }
+                cpos = cnext;
+            }
+        }
+        pos = enext;
+    }
+    return 4096u;
+}
+
+/* Load the audio track's `stts` table once when it contains timestamp gaps (delta != decoded packet frames). The last
+ * packet of nearly every file is shorter than the others; nothing begins behind it, so that is none.
+ * Normal contiguous M4A files keep stts_runs == NULL with zero memory overhead. */
+static void win_mf_load_stts_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
+{
+    LnvMediaReader_ *r = &dec->source->reader;
+    const int64_t trak_at = dec->source->mp4_info.trak_at;
+    int64_t fsz, pay = 0, end = 0, stbl_pay = 0, stbl_end = 0;
+    uint8_t t[4], sh[8];
+    uint32_t boxes = 0u, n, i, timescale, out_sr, pkt_cap;
+    bool is_aac, has_gap = false;
+    uint8_t part[64][8];
+    size_t bytes;
+    WinMfSttsRun_ *runs;
+    uint64_t cur_dts = 0u, cur_frame = 0u;
+
+    if (imp->stts_loaded) return;
+    if (dec->source->is_adts_aac || !dec->source->mp4_info.valid || !r->is_seekable || trak_at < 4) {
+        imp->stts_loaded = true;
+        return;
+    }
+    fsz = lnv_mr_size_(r);
+    if (fsz < 16 || trak_at - 4 + 8 > fsz) return;
+    if (!win_mf_mp4_box_(r, trak_at - 4, fsz, t, &pay, &end) || memcmp(t, "trak", 4u) != 0) return;
+    if (!win_mf_mp4_find_child_(r, pay, end, "mdia", &boxes, &pay, &end)) return;
+    if (!win_mf_mp4_find_child_(r, pay, end, "minf", &boxes, &pay, &end)) return;
+    if (!win_mf_mp4_find_child_(r, pay, end, "stbl", &boxes, &stbl_pay, &stbl_end)) return;
+    if (!win_mf_mp4_find_child_(r, stbl_pay, stbl_end, "stts", &boxes, &pay, &end)) return;
+    if (end - pay < 8 || !lnv_mr_read_exact_at_(r, pay, sh, 8u)) return;
+    n = lnv_media_rd_u32be_(sh + 4);
+    if (n == 0u || n > LNV_MF_MAX_STTS_RUNS || (int64_t)n * 8 > end - (pay + 8)) {
+        imp->stts_loaded = true;
+        return;
+    }
+
+    out_sr = dec->output_spec.sample_rate;
+    timescale = dec->source->mp4_info.timescale != 0u ? dec->source->mp4_info.timescale : out_sr;
+    if (out_sr == 0u || timescale == 0u) return;
+
+    is_aac = (dec->source->mp4_info.audio_codec == LNV_MEDIA_CODEC_AAC);
+    if (is_aac) {
+        pkt_cap = 1024u;
+        if ((dec->source->mp4_info.sbr_core_rate != 0u && out_sr == 2u * dec->source->mp4_info.sbr_core_rate) ||
+            (dec->native_spec.sample_rate > 0u && out_sr == 2u * dec->native_spec.sample_rate)) {
+            pkt_cap = 2048u;
+        }
+    } else {
+        pkt_cap = win_mf_read_alac_frame_len_(r, stbl_pay, stbl_end);
+    }
+
+    if (lnv_mul_overflow_size((size_t)n, sizeof(WinMfSttsRun_), &bytes)) return;
+    runs = (WinMfSttsRun_ *)lnv_alloc(dec->alloc, bytes, LNV_ALIGNOF(WinMfSttsRun_));
+    if (runs == NULL) return;
+
+    for (i = 0u; i < n; ++i) {
+        const uint8_t *eb = part[i % 64u];
+        uint32_t cnt, delta, pf;
+        uint64_t df = 0u, span_dts, span_frames;
+        if (i % 64u == 0u &&
+            !lnv_mr_read_exact_at_(r, pay + 8 + (int64_t)i * 8, part[0], (size_t)(n - i < 64u ? n - i : 64u) * 8u)) {
+            lnv_free(dec->alloc, runs, bytes, LNV_ALIGNOF(WinMfSttsRun_));
+            return;
+        }
+        cnt = lnv_media_rd_u32be_(eb);
+        delta = lnv_media_rd_u32be_(eb + 4);
+        (void)lnv_media_mul_div_u64_((uint64_t)delta, (uint64_t)out_sr, (uint64_t)timescale, &df);
+        if (is_aac) {
+            pf = pkt_cap;
+        } else {
+            pf = (df > 0u && df <= (uint64_t)pkt_cap) ? (uint32_t)df : pkt_cap;
+        }
+        if ((df != (uint64_t)pf || delta == 0u) && cnt > (i + 1u == n ? 1u : 0u)) has_gap = true;
+        runs[i].start_dts = cur_dts;
+        runs[i].start_frame = cur_frame;
+        runs[i].count = cnt;
+        runs[i].delta_ticks = delta;
+        runs[i].pkt_frames = pf;
+        span_dts = (uint64_t)cnt * (uint64_t)delta;
+        span_frames = (uint64_t)cnt * (uint64_t)pf;
+        cur_dts = (span_dts <= UINT64_MAX - cur_dts) ? (cur_dts + span_dts) : UINT64_MAX;
+        cur_frame = (span_frames <= UINT64_MAX - cur_frame) ? (cur_frame + span_frames) : UINT64_MAX;
+    }
+
+    imp->stts_loaded = true;
+    if (!has_gap) {
+        lnv_free(dec->alloc, runs, bytes, LNV_ALIGNOF(WinMfSttsRun_));
+        return;
+    }
+    imp->stts_runs = runs;
+    imp->stts_count = n;
+    imp->stts_timescale = timescale;
+}
+
+static uint64_t win_mf_stts_frame_to_ticks_(const WinMfDecImpl_ *imp, uint64_t raw_frame)
+{
+    uint32_t lo = 0u, hi = imp->stts_count;
+    const WinMfSttsRun_ *r;
+    uint64_t k, add;
+    while (lo + 1u < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (imp->stts_runs[mid].start_frame <= raw_frame) lo = mid;
+        else hi = mid;
+    }
+    r = &imp->stts_runs[lo];
+    if (raw_frame <= r->start_frame || r->pkt_frames == 0u) return r->start_dts;
+    k = (raw_frame - r->start_frame) / (uint64_t)r->pkt_frames;
+    if (k > (uint64_t)r->count) k = (uint64_t)r->count;
+    add = k * (uint64_t)r->delta_ticks;
+    return (add <= UINT64_MAX - r->start_dts) ? (r->start_dts + add) : UINT64_MAX;
+}
+
+static uint64_t win_mf_stts_ticks_to_frame_(const WinMfDecImpl_ *imp, uint64_t dts_ticks)
+{
+    uint32_t lo = 0u, hi = imp->stts_count;
+    const WinMfSttsRun_ *r;
+    uint64_t rem, k, add;
+    while (lo + 1u < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (imp->stts_runs[mid].start_dts <= dts_ticks) lo = mid;
+        else hi = mid;
+    }
+    r = &imp->stts_runs[lo];
+    if (dts_ticks <= r->start_dts || r->delta_ticks == 0u) return r->start_frame;
+    rem = dts_ticks - r->start_dts;
+    k = (rem + (uint64_t)(r->delta_ticks / 2u)) / (uint64_t)r->delta_ticks;
+    if (k > (uint64_t)r->count) k = (uint64_t)r->count;
+    add = k * (uint64_t)r->pkt_frames;
+    return (add <= UINT64_MAX - r->start_frame) ? (r->start_frame + add) : UINT64_MAX;
+}
+
 /* By how much the times of the source are ahead of the frames that the packets hold. An edit list that leaves out
  * the encoder delay is ignored by some versions of Windows (0), subtracted by others (Server 2025: -delay) and
  * added by others (Server 2022: +delay). Times below zero are cut to zero, so the first time above it counts. */
@@ -618,8 +1270,10 @@ static void win_mf_find_shift_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
 {
     uint64_t frames = 0u;
     int64_t shift = 0;
+    int64_t shift_ticks = 0;
     uint32_t k;
     if (imp->shift_known) return;
+    win_mf_load_stts_(dec, imp); /* the shift is measured with it, so no later than that */
     win_mf_close_reader_(imp);
     /* The start of the file may be out of reach while the target is not: then go on without, and try again next time. */
     if (win_mf_open_reader_(dec, imp) != LNV_OK) return;
@@ -636,13 +1290,24 @@ static void win_mf_find_shift_(LnvMediaAudioDecoder *dec, WinMfDecImpl_ *imp)
         }
         if (len == 0u || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u) return;
         if (k > 0u && ts > 0) {
+            if (imp->stts_runs != NULL) {
+                const uint64_t exp_ticks = win_mf_stts_frame_to_ticks_(imp, frames);
+                const uint64_t got_ticks = win_mf_hns_to_ticks_(ts, imp->stts_timescale);
+                shift_ticks = (int64_t)got_ticks - (int64_t)exp_ticks;
+            }
             shift = (int64_t)win_mf_time_to_frames_(dec, ts) - (int64_t)frames;
             break;
         }
         frames += (uint64_t)(len / imp->bytes_per_frame);
-        if (ts == 0 && k > 0u) shift = -(int64_t)(imp->delay - imp->latency); /* if all that is read is left out */
+        if (ts == 0 && k > 0u) {
+            shift = -(int64_t)(imp->delay - imp->latency); /* if all that is read is left out */
+            if (imp->stts_runs != NULL) {
+                shift_ticks = -(int64_t)win_mf_stts_frame_to_ticks_(imp, imp->delay - imp->latency);
+            }
+        }
     }
     imp->time_shift = shift;
+    imp->stts_shift_ticks = shift_ticks;
     imp->shift_known = true;
 }
 
@@ -724,9 +1389,15 @@ static LnvResult win_mf_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
             }
             if (imp->seek_raw_frame != LNV_MF_NO_SEEK) {
                 /* The source jumps to a packet before the target; only the sample time tells to which one. */
-                int64_t landed = (int64_t)win_mf_time_to_frames_(dec, ts) - imp->time_shift;
-                if (landed < 0) landed = 0;
-                imp->skip_delay_rem = imp->seek_raw_frame > (uint64_t)landed ? imp->seek_raw_frame - (uint64_t)landed : 0u;
+                uint64_t landed_u;
+                if (imp->stts_runs != NULL) {
+                    int64_t dt = (int64_t)win_mf_hns_to_ticks_(ts, imp->stts_timescale) - imp->stts_shift_ticks;
+                    landed_u = win_mf_stts_ticks_to_frame_(imp, dt > 0 ? (uint64_t)dt : 0u);
+                } else {
+                    int64_t landed = (int64_t)win_mf_time_to_frames_(dec, ts) - imp->time_shift;
+                    landed_u = landed > 0 ? (uint64_t)landed : 0u;
+                }
+                imp->skip_delay_rem = imp->seek_raw_frame > landed_u ? imp->seek_raw_frame - landed_u : 0u;
                 imp->seek_raw_frame = LNV_MF_NO_SEEK;
             }
             hr = IMFSample_ConvertToContiguousBuffer(sample, &mbuf);
@@ -787,6 +1458,10 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     bool jumps = false;
     (void)mode;
 
+    if (dec->source->is_adts_aac) {
+        return win_mf_adts_seek_(dec, imp, target_frame, out_actual);
+    }
+
     if (total > 0u && target_frame >= total) {
         /* Media Foundation fails for a position at or behind the end. */
         imp->buf_len = 0u;
@@ -809,9 +1484,24 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
     r = win_mf_open_reader_(dec, imp);
     if (r == LNV_ERR_INVALID_DATA) r = LNV_ERR_IO; /* it could be opened before: now it cannot be read */
     if (r == LNV_OK) {
-        if (imp->time_shift < 0) start = start > (uint64_t)-imp->time_shift ? start - (uint64_t)-imp->time_shift : 0u;
-        else start += (uint64_t)imp->time_shift;
-        jumps = start >= LNV_MF_FROM_START_FRAMES;
+        if (imp->stts_runs != NULL) {
+            jumps = start >= LNV_MF_FROM_START_FRAMES;
+            if (jumps) {
+                uint64_t want_ticks = win_mf_stts_frame_to_ticks_(imp, start);
+                if (imp->stts_shift_ticks < 0) {
+                    uint64_t sub = (uint64_t)(-imp->stts_shift_ticks);
+                    want_ticks = want_ticks > sub ? want_ticks - sub : 0u;
+                } else {
+                    uint64_t add = (uint64_t)imp->stts_shift_ticks;
+                    want_ticks = (add <= UINT64_MAX - want_ticks) ? (want_ticks + add) : UINT64_MAX;
+                }
+                hns = win_mf_ticks_to_hns_(want_ticks, imp->stts_timescale);
+            }
+        } else {
+            if (imp->time_shift < 0) start = start > (uint64_t)-imp->time_shift ? start - (uint64_t)-imp->time_shift : 0u;
+            else start += (uint64_t)imp->time_shift;
+            jumps = start >= LNV_MF_FROM_START_FRAMES;
+        }
     }
     if (jumps) {
         /* Windows Server 2022 measures the length without what the edit list leaves out, but not the times of the
@@ -820,15 +1510,25 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
         PropVariantInit(&var);
         hr = IMFSourceReader_GetPresentationAttribute(imp->reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &var);
         if (SUCCEEDED(hr) && var.vt == VT_UI8) {
-            uint64_t length = win_mf_time_to_frames_(dec, (LONGLONG)var.uhVal.QuadPart);
-            length = length > LNV_MF_AAC_PREROLL_FRAMES ? length - LNV_MF_AAC_PREROLL_FRAMES : 0u;
-            if (start > length) start = length;
+            if (imp->stts_runs != NULL) {
+                uint64_t margin_hns = 0u, max_hns;
+                (void)lnv_media_mul_div_u64_(LNV_MF_AAC_PREROLL_FRAMES, 10000000ULL, sr, &margin_hns);
+                max_hns = var.uhVal.QuadPart > margin_hns ? (uint64_t)var.uhVal.QuadPart - margin_hns : 0u;
+                if (hns > max_hns) hns = max_hns;
+                jumps = hns > 0u;
+            } else {
+                uint64_t length = win_mf_time_to_frames_(dec, (LONGLONG)var.uhVal.QuadPart);
+                length = length > LNV_MF_AAC_PREROLL_FRAMES ? length - LNV_MF_AAC_PREROLL_FRAMES : 0u;
+                if (start > length) start = length;
+                jumps = start >= LNV_MF_FROM_START_FRAMES;
+            }
         }
         PropVariantClear(&var);
-        jumps = start >= LNV_MF_FROM_START_FRAMES;
     }
     if (jumps) {
-        if (!lnv_media_mul_div_u64_(start, 10000000ULL, sr, &hns) || hns > (uint64_t)INT64_MAX) hns = (uint64_t)INT64_MAX;
+        if (imp->stts_runs == NULL) {
+            if (!lnv_media_mul_div_u64_(start, 10000000ULL, sr, &hns) || hns > (uint64_t)INT64_MAX) hns = (uint64_t)INT64_MAX;
+        }
         PropVariantInit(&var);
         var.vt = VT_I8;
         var.hVal.QuadPart = (LONGLONG)hns;
@@ -860,6 +1560,14 @@ static void win_mf_destroy_(LnvMediaAudioDecoder *dec)
     if (imp == NULL) return;
     (void)win_com_enter_(&com);
     win_mf_close_reader_(imp);
+    if (imp->adts_points != NULL) {
+        lnv_free(dec->alloc, imp->adts_points, (size_t)imp->adts_cap * sizeof(WinMfAdtsPoint_),
+                 LNV_ALIGNOF(WinMfAdtsPoint_));
+    }
+    if (imp->stts_runs != NULL) {
+        lnv_free(dec->alloc, imp->stts_runs, (size_t)imp->stts_count * sizeof(WinMfSttsRun_),
+                 LNV_ALIGNOF(WinMfSttsRun_));
+    }
     if (imp->buf != NULL) lnv_free(dec->alloc, imp->buf, imp->buf_cap, 16u);
     win_mf_close_(&imp->rt);
     win_com_leave_(&com);
@@ -1182,6 +1890,9 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     if (!win_mf_open_(&imp->rt)) {
         res = LNV_ERR_UNSUPPORTED;
         goto win_fail;
+    }
+    if (dec->source->mp4_info.valid && dec->source->mp4_info.audio_codec == LNV_MEDIA_CODEC_ALAC) {
+        imp->alac_patch = win_mf_find_alac_btrt_(&dec->source->reader, dec->source->mp4_info.trak_at);
     }
 
     res = win_mf_open_reader_(dec, imp);

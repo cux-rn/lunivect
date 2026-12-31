@@ -763,11 +763,15 @@ void lnv_uidrag_scroll_(LnvUi *ui, LnvUiDrag_ *d)
             hooks->scroll_range(ui, n, &range);
             push[0] = lnv_uidrag_push_(at.x, area.x, area.w);
             push[1] = lnv_uidrag_push_(at.y, area.y, area.h);
-            if (push[0] != 0.0f && hooks->scroll_bars != NULL) {
-                LnvUiScrollBars_ bars;
-                memset(&bars, 0, sizeof(bars));
-                hooks->scroll_bars(ui, n, &bars);
-                if (bars.from_end[0]) push[0] = -push[0]; /* right to left */
+            if (push[0] != 0.0f) {
+                bool from_end = range.from_right;
+                if (!from_end && hooks->scroll_bars != NULL) {
+                    LnvUiScrollBars_ bars;
+                    memset(&bars, 0, sizeof(bars));
+                    hooks->scroll_bars(ui, n, &bars);
+                    from_end = bars.from_end[0];
+                }
+                if (from_end) push[0] = -push[0]; /* right to left */
             }
             for (a = 0; a < 2; ++a) {
                 if ((push[a] < 0.0f ? range.back[a] : range.forward[a]) < px * 0.5) push[a] = 0.0f;

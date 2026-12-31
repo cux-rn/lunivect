@@ -558,11 +558,18 @@ static double lnv_uitouch_along_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 f
     double by;
     if (*io_axis < 0) *io_axis = fabsf(d.x) >= fabsf(d.y) ? 0 : 1;
     by = -(double)(*io_axis == 0 ? d.x : d.y);
-    if (*io_axis == 0 && cls != NULL && cls->hooks != NULL && cls->hooks->scroll_bars != NULL) {
-        LnvUiScrollBars_ bars;
-        memset(&bars, 0, sizeof(bars));
-        cls->hooks->scroll_bars(ui, n, &bars);
-        if (bars.from_end[0]) by = -by;
+    if (*io_axis == 0 && cls != NULL && cls->hooks != NULL) {
+        if (cls->hooks->scroll_bars != NULL) {
+            LnvUiScrollBars_ bars;
+            memset(&bars, 0, sizeof(bars));
+            cls->hooks->scroll_bars(ui, n, &bars);
+            if (bars.from_end[0]) by = -by;
+        } else if (cls->hooks->scroll_range != NULL) {
+            LnvUiScrollRange_ range;
+            memset(&range, 0, sizeof(range));
+            cls->hooks->scroll_range(ui, n, &range);
+            if (range.from_right) by = -by;
+        }
     }
     return isfinite(by) ? by : 0.0;
 }
@@ -1039,7 +1046,14 @@ void lnv_uitouch_node_left_(LnvUi *ui, LnvNode node, LnvNode old_parent)
     uint32_t i;
     for (i = 0u; i < 2u; ++i) { /* those around it still have to hear of the end */
         LnvUiPinch_ *g = &ui->pinch[i];
-        if (g->target.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, g->target)) g->target = old_parent;
+        if (g->target.id != 0u && lnv_uiev_is_ancestor_ext_(ui, node, g->target)) {
+            /* A closed popup or root has no parent that heard BEGIN: forget the gesture (KI-2145). */
+            if (old_parent.id == 0u) {
+                memset(g, 0, sizeof(*g));
+            } else {
+                g->target = old_parent;
+            }
+        }
     }
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
         LnvUiPointerTrack_ *tr = &ui->pointers[i];
