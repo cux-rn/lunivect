@@ -594,7 +594,7 @@ static int drlibs_calculate_mp3_points_(const LnvMediaAudioDecoder *dec, DrLibsI
     uint32_t out_count = 0u;
     uint64_t est = dec->source->track.total_frames;
     uint64_t step, next_target;
-    uint64_t running_pcm = 0u;
+    drmp3_uint64 running_pcm = 0u;           /* dr_mp3 gets its address, and has a type of its own for 64 bits */
     float running_frac = 0.0f;
     uint64_t running_mp3 = 0u;
     uint64_t playable;

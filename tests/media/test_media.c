@@ -2888,7 +2888,7 @@ static void test_media_opus_same_serial_chain(void)
 /* One page for every packet of 20 ms. */
 static uint8_t *tmed_make_ogg_opus_pages_(uint32_t serial, uint32_t packets, size_t *out_size)
 {
-    static const uint8_t k_silence[3] = { 0xFCu, 0xFFu, 0xFEu };
+    uint8_t silence[3] = { 0xFCu, 0xFFu, 0xFEu };
     DynBuf_ db = { NULL, 0u, 0u };
     uint8_t head[19], tags[16];
     ogg_stream_state os;
@@ -2905,7 +2905,7 @@ static uint8_t *tmed_make_ogg_opus_pages_(uint32_t serial, uint32_t packets, siz
     LNV_CHECK_EQ_INT(ogg_stream_init(&os, (int)serial), 0);
     for (p = 0u; p < packets + 2u; ++p) {
         memset(&op, 0, sizeof(op));
-        op.packet = p == 0u ? head : (p == 1u ? tags : (uint8_t *)k_silence);
+        op.packet = p == 0u ? head : (p == 1u ? tags : silence);
         op.bytes = p == 0u ? 19 : (p == 1u ? 16 : 3);
         op.b_o_s = p == 0u;
         op.e_o_s = p == packets + 1u;

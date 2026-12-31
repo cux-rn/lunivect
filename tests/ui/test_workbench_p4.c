@@ -3043,7 +3043,7 @@ static void test_ki330_wheel_scrolled_away_stays_on_refresh(void)
     wb4_env_destroy_(&e);
 }
 
-static void wb4_ki353_pending_prov_(LnvPaletteQuery *query, void *user)
+static void wb4_ki353_pending_prov_(void *user, LnvPaletteQuery *query)
 {
     LNV_UNUSED(query);
     LNV_UNUSED(user);
