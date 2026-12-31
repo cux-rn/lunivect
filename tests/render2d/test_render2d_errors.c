@@ -553,7 +553,7 @@ static void er_draw_gradients(LnvCanvas *c, int which)
 }
 
 
-/* The colour of a gradient at t: premultiplied, over white. The edge of a filled path is half a pixel further out than its gradient. */
+/* The colour of a gradient at t: premultiplied, over white. */
 static void er_expect_gradient(const SfFx *f, int x, int y, LnvColor8 a, LnvColor8 b, double t, double limit, const char *what)
 {
     double aa = a.a / 255.0, ba = b.a / 255.0, alpha = aa + (ba - aa) * t;
@@ -663,7 +663,7 @@ static void run_errors_gradients(LnvGpuBackend backend)
                             t = fabs(t - 2.0 * floor(0.5 * t + 0.5));
                         }
                         t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
-                        er_expect_gradient(&f, x, y, k.stops[0].color, k.stops[1].color, t, k.shape == 1 ? 3.5 : 1.6, what);
+                        er_expect_gradient(&f, x, y, k.stops[0].color, k.stops[1].color, t, 1.6, what);
                     }
                 }
             }
@@ -681,7 +681,7 @@ static void run_errors_gradients(LnvGpuBackend backend)
         sf_read(&f);
         for (x = 3; x < 160; x += 11) {
             double t = ((x + 0.5) / 160.0 - 0.3) / 0.5;
-            er_expect_gradient(&f, x, 60, k.stops[0].color, k.stops[1].color, t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t, 3.5, "from 0.3 to 0.8");
+            er_expect_gradient(&f, x, 60, k.stops[0].color, k.stops[1].color, t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t, 1.6, "from 0.3 to 0.8");
         }
     }
     sf_destroy(&f);

@@ -60,6 +60,9 @@ typedef struct R2dTriBuf_ {
     bool overflowed;
     double folded;            /* square pixels of triangles that have folded over */
     bool cover, thin;         /* if they do, the shape can be drawn by coverage, and should be (KI-2248) */
+    double inv[4];            /* linear part of phys -> DIP for moved AA vertices (KI-2192) */
+    double tx, ty;
+    bool has_inv;
 } R2dTriBuf_;
 
 typedef struct R2dContour_ {
@@ -194,6 +197,17 @@ static LnvR2dTessVert_ r2d_make_vert(double px, double py, double dx, double dy,
     v.dy = (float)dy;
     v.cov = cov;
     return v;
+}
+
+/* Compute DIP paint coordinates from the actual physical vertex position when AA offsets moved it (KI-2192). */
+static LnvR2dTessVert_ r2d_fill_vert(const R2dTriBuf_ *tb, double px, double py, double fallback_dx, double fallback_dy, float cov)
+{
+    if (tb->has_inv) {
+        double lx = px - tb->tx;
+        double ly = py - tb->ty;
+        return r2d_make_vert(px, py, tb->inv[0] * lx + tb->inv[2] * ly, tb->inv[1] * lx + tb->inv[3] * ly, cov);
+    }
+    return r2d_make_vert(px, py, fallback_dx, fallback_dy, cov);
 }
 
 /* ---- Geometric predicates (double precision, y-down screen coordinates) ---------------------- */
@@ -900,9 +914,9 @@ static bool r2d_emit_interior_tri(R2dTriBuf_ *tb, R2dPt_ a, R2dPt_ b, R2dPt_ c, 
     double by = use_inset ? b.in_py : b.py;
     double cx = use_inset ? c.in_px : c.px;
     double cy = use_inset ? c.in_py : c.py;
-    LnvR2dTessVert_ va = r2d_make_vert(ax, ay, a.dx, a.dy, 1.0f);
-    LnvR2dTessVert_ vb = r2d_make_vert(bx, by, b.dx, b.dy, 1.0f);
-    LnvR2dTessVert_ vc = r2d_make_vert(cx, cy, c.dx, c.dy, 1.0f);
+    LnvR2dTessVert_ va = r2d_fill_vert(tb, ax, ay, a.dx, a.dy, 1.0f);
+    LnvR2dTessVert_ vb = r2d_fill_vert(tb, bx, by, b.dx, b.dy, 1.0f);
+    LnvR2dTessVert_ vc = r2d_fill_vert(tb, cx, cy, c.dx, c.dy, 1.0f);
     double area;
     if (!isfinite(va.px) || !isfinite(va.py) || !isfinite(vb.px) || !isfinite(vb.py) ||
         !isfinite(vc.px) || !isfinite(vc.py)) {
@@ -1310,16 +1324,16 @@ static bool r2d_emit_aa_fringe_contour(R2dTriBuf_ *tb, const R2dPt_ *pts, uint32
             double aoy = abevel ? (a->py + 0.5 * acny) : (a->py + 0.5 * amy);
             double box = bbevel ? (b->px + 0.5 * bpnx) : (b->px + 0.5 * bmx);
             double boy = bbevel ? (b->py + 0.5 * bpny) : (b->py + 0.5 * bmy);
-            LnvR2dTessVert_ vai = r2d_make_vert(a->in_px, a->in_py, a->dx, a->dy, 1.0f);
-            LnvR2dTessVert_ vbi = r2d_make_vert(b->in_px, b->in_py, b->dx, b->dy, 1.0f);
-            LnvR2dTessVert_ vao = r2d_make_vert(aox, aoy, a->dx, a->dy, 0.0f);
-            LnvR2dTessVert_ vbo = r2d_make_vert(box, boy, b->dx, b->dy, 0.0f);
+            LnvR2dTessVert_ vai = r2d_fill_vert(tb, a->in_px, a->in_py, a->dx, a->dy, 1.0f);
+            LnvR2dTessVert_ vbi = r2d_fill_vert(tb, b->in_px, b->in_py, b->dx, b->dy, 1.0f);
+            LnvR2dTessVert_ vao = r2d_fill_vert(tb, aox, aoy, a->dx, a->dy, 0.0f);
+            LnvR2dTessVert_ vbo = r2d_fill_vert(tb, box, boy, b->dx, b->dy, 0.0f);
 
             if (!r2d_tribuf_emit(tb, vai, vbi, vbo)) return false;
             if (!r2d_tribuf_emit(tb, vai, vbo, vao)) return false;
 
             if (abevel) {
-                LnvR2dTessVert_ vpo = r2d_make_vert(a->px + 0.5 * apnx, a->py + 0.5 * apny, a->dx, a->dy, 0.0f);
+                LnvR2dTessVert_ vpo = r2d_fill_vert(tb, a->px + 0.5 * apnx, a->py + 0.5 * apny, a->dx, a->dy, 0.0f);
                 if (!r2d_tribuf_emit(tb, vai, vao, vpo)) return false;
             }
         }
@@ -1599,6 +1613,25 @@ static LnvResult r2d_tessellate_fill(LnvArena *arena, const LnvPathData *path, L
 
     memset(&tb, 0, sizeof(tb));
     tb.arena = arena;
+    if (emit_aa_fringe) {
+        double det = (double)phys_from_dip->m[0] * (double)phys_from_dip->m[4] -
+                     (double)phys_from_dip->m[1] * (double)phys_from_dip->m[3];
+        if (isfinite(det) && fabs(det) > 0.0) {
+            double i0 = (double)phys_from_dip->m[4] / det;
+            double i1 = -(double)phys_from_dip->m[1] / det;
+            double i2 = -(double)phys_from_dip->m[3] / det;
+            double i3 = (double)phys_from_dip->m[0] / det;
+            if (isfinite(i0) && isfinite(i1) && isfinite(i2) && isfinite(i3)) {
+                tb.inv[0] = i0;
+                tb.inv[1] = i1;
+                tb.inv[2] = i2;
+                tb.inv[3] = i3;
+                tb.tx = (double)phys_from_dip->m[6];
+                tb.ty = (double)phys_from_dip->m[7];
+                tb.has_inv = true;
+            }
+        }
+    }
     around = by_coverage ? r2d_box_area(path, phys_from_dip) : DBL_MAX;
     tb.cover = around <= R2D_COVER_THIN;
     tb.thin = around <= R2D_COVER_ALWAYS;
