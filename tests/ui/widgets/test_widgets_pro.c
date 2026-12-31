@@ -23276,6 +23276,125 @@ static void test_pro_list_view_catch_up_on_dblclick_a11y_set_sel(void)
     }
 }
 
+static void ki2125_on_closed_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    (*(uint32_t *)user)++;
+}
+
+/* KI-2125 #3: destroying an open popup containing a ColorPicker or SpinBox mid-edit must not commit or emit events,
+ * while closing the popup before destroying still commits and POPUP_CLOSED still fires. */
+static void test_pro_destroy_popup_content_while_typing_no_events(void)
+{
+    ProFx_ f;
+    LnvNode anchor = {0u};
+    int64_t ts = 1000000LL;
+    uint32_t close_first;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_CHECK_OK(lnv_ui_register_widget_color_picker(f.ui));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &anchor));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, anchor));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+    /* 1. ColorPicker inside an app popup: edit hex field without committing, then destroy popup vs close first. */
+    for (close_first = 0u; close_first < 2u; ++close_first) {
+        LnvNode pop = {0u}, cp = {0u}, hex_tf = {0u};
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        DestroyTypingSpy_ spy;
+        uint32_t closed_cnt = 0u;
+        LnvEvent ev;
+        memset(&spy, 0, sizeof(spy));
+
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pop));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLOR_PICKER, &cp));
+        LNV_CHECK_OK(lnv_node_set_color(f.ui, cp, LNV_PROP_COLOR, lnv_color8(0u, 128u, 255u, 255u)));
+        LNV_CHECK_OK(lnv_node_append(f.ui, pop, cp));
+        LNV_CHECK_OK(lnv_node_on(f.ui, cp, LNV_UI_EVENT_CHANGE, 0u, dt_on_change_, &spy, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, cp, LNV_UI_EVENT_VALUE_COMMITTED, 0u, dt_on_commit_, &spy, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, pop, LNV_UI_EVENT_POPUP_CLOSED, 0u, ki2125_on_closed_, &closed_cnt, NULL));
+
+        pd.content = pop;
+        pd.anchor = anchor;
+        pd.placement = LNV_POPUP_BELOW;
+        LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        hex_tf = lnv_node_first_child(f.ui, cp);
+        while (hex_tf.id != 0u && lnv_ui_get_node_(f.ui, hex_tf)->widget_id != LNV_WIDGET_TEXT_FIELD) {
+            hex_tf = lnv_node_next_sibling(f.ui, hex_tf);
+        }
+        LNV_REQUIRE(hex_tf.id != 0u);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, hex_tf, LNV_FOCUS_PROGRAM));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_KEY_DOWN;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.key.key = (LnvKey)'a';
+        ev.u.key.mods = LNV_MOD_CTRL;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_INPUT;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.text.text = "#FF0000";
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        if (close_first != 0u) lnv_ui_close_popup(f.ui, pop);
+        lnv_node_destroy(f.ui, pop);
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        LNV_CHECK_EQ_U64(closed_cnt, 1u);
+        if (close_first == 0u) {
+            LNV_CHECK_EQ_U64(spy.changes, 0u);
+            LNV_CHECK_EQ_U64(spy.commits, 0u);
+        } else {
+            LNV_CHECK_EQ_U64(spy.changes, 1u);
+            LNV_CHECK_EQ_U64(spy.commits, 1u);
+        }
+    }
+
+    /* 2. SpinBox inside an app popup: type "9" without committing, then destroy popup -> silent. */
+    {
+        LnvNode pop = {0u}, sb = {0u};
+        LnvPopupDesc pd = lnv_popup_desc_default();
+        DestroyTypingSpy_ spy;
+        uint32_t closed_cnt = 0u;
+        LnvEvent ev;
+        memset(&spy, 0, sizeof(spy));
+
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pop));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_SPIN_BOX, &sb));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, sb, LNV_PROP_VALUE, 2.0f));
+        LNV_CHECK_OK(lnv_node_append(f.ui, pop, sb));
+        LNV_CHECK_OK(lnv_node_on(f.ui, sb, LNV_UI_EVENT_CHANGE, 0u, dt_on_change_, &spy, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, sb, LNV_UI_EVENT_VALUE_COMMITTED, 0u, dt_on_commit_, &spy, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, pop, LNV_UI_EVENT_POPUP_CLOSED, 0u, ki2125_on_closed_, &closed_cnt, NULL));
+
+        pd.content = pop;
+        pd.anchor = anchor;
+        pd.placement = LNV_POPUP_BELOW;
+        LNV_CHECK_OK(lnv_ui_open_popup(f.ui, &pd));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, sb, LNV_FOCUS_TAB));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_INPUT;
+        ev.timestamp_ns = ts += 16 * LNV_NS_PER_MS;
+        ev.u.text.text = "9";
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        lnv_node_destroy(f.ui, pop);
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(closed_cnt, 1u);
+        LNV_CHECK_EQ_U64(spy.changes, 0u);
+        LNV_CHECK_EQ_U64(spy.commits, 0u);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -23463,5 +23582,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.property_grid_sem_value_text_persists_across_rows", test_pro_property_grid_sem_value_text_persists_across_rows},
     {"ui.pro.split_view_two_dblclicks_same_frame", test_pro_split_view_two_dblclicks_same_frame},
     {"ui.pro.list_view_catch_up_on_dblclick_a11y_set_sel", test_pro_list_view_catch_up_on_dblclick_a11y_set_sel},
+    {"ui.pro.destroy_popup_content_while_typing_no_events", test_pro_destroy_popup_content_while_typing_no_events},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

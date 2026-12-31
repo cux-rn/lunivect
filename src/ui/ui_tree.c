@@ -1433,6 +1433,34 @@ LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *o
     return lnv_node_create(ui, cid, out_node);
 }
 
+static void lnv_uitree_mark_teardown_rec_(LnvUi *ui, LnvNode node)
+{
+    LnvNode stack_nodes[LNV_UI_MAX_DEPTH + 4u];
+    uint32_t sp = 0u;
+    LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
+    if (cur != NULL) {
+        cur->flags |= (uint16_t)LNV_UI_NODE_FLAG_TEARDOWN;
+        if (cur->first_child.id != 0u) {
+            stack_nodes[sp++] = cur->first_child;
+        }
+    }
+    while (sp > 0u) {
+        cur = lnv_ui_get_node_(ui, stack_nodes[sp - 1u]);
+        if (cur == NULL) {
+            sp--;
+            continue;
+        }
+        cur->flags |= (uint16_t)LNV_UI_NODE_FLAG_TEARDOWN;
+        stack_nodes[sp - 1u] = cur->next_sibling;
+        if (stack_nodes[sp - 1u].id == 0u) {
+            sp--;
+        }
+        if (cur->first_child.id != 0u && sp < LNV_UI_MAX_DEPTH + 4u) {
+            stack_nodes[sp++] = cur->first_child;
+        }
+    }
+}
+
 void lnv_node_destroy(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n;
@@ -1450,6 +1478,9 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         return;
     }
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+        /* Mark teardown BEFORE closing the popup so FOCUS_LOST on editors inside it does not commit
+         * partial edits or emit change/commit events (KI-2125 #3). */
+        lnv_uitree_mark_teardown_rec_(ui, node);
         /* Close open popup first so POPUP_CLOSED fires and focus restores to prev_focus. */
         lnv_ui_close_popup(ui, node);
         if (ui->drag != NULL) ui->drag->hooks->node_leaving(ui, node); /* a handler has begun one in it */
@@ -1474,32 +1505,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         bool mot_was_vis = false;
         /* Mark the entire subtree as tearing down BEFORE unregistering viewports so re-entrant
            destroy_floating_window callbacks cannot register a new viewport inside it (KI-175). */
-        {
-            LnvNode stack_nodes[LNV_UI_MAX_DEPTH + 4u];
-            uint32_t sp = 0u;
-            LnvUiNode_ *cur = lnv_ui_get_node_(ui, node);
-            if (cur != NULL) {
-                cur->flags |= (uint16_t)LNV_UI_NODE_FLAG_TEARDOWN;
-                if (cur->first_child.id != 0u) {
-                    stack_nodes[sp++] = cur->first_child;
-                }
-            }
-            while (sp > 0u) {
-                cur = lnv_ui_get_node_(ui, stack_nodes[sp - 1u]);
-                if (cur == NULL) {
-                    sp--;
-                    continue;
-                }
-                cur->flags |= (uint16_t)LNV_UI_NODE_FLAG_TEARDOWN;
-                stack_nodes[sp - 1u] = cur->next_sibling;
-                if (stack_nodes[sp - 1u].id == 0u) {
-                    sp--;
-                }
-                if (cur->first_child.id != 0u && sp < LNV_UI_MAX_DEPTH + 4u) {
-                    stack_nodes[sp++] = cur->first_child;
-                }
-            }
-        }
+        lnv_uitree_mark_teardown_rec_(ui, node);
         if (ui->sem_observer != NULL || ui->sem_observer_v2 != NULL) {
             lnv_uitree_notify_destroyed_rec_(ui, node, old_parent);
         }
