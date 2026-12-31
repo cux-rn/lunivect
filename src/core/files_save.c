@@ -183,28 +183,32 @@ typedef struct FilesWinId_ {
     DWORD idx_lo;
 } FilesWinId_;
 
-static bool files_win_id_get_(HANDLE h, FilesWinId_ *out, DWORD *out_err)
+/* mode: 0 = auto (FileIdInfo, else basic), 1 = FileIdInfo only, 2 = basic only. */
+static bool files_win_id_get_(HANDLE h, int mode, FilesWinId_ *out, DWORD *out_err)
 {
     FILE_ID_INFO id;
     BY_HANDLE_FILE_INFORMATION bi;
     DWORD err = 0u;
     memset(out, 0, sizeof(*out));
     if (out_err != NULL) *out_err = 0u;
-    if (GetFileInformationByHandleEx(h, FileIdInfo, &id, (DWORD)sizeof(id))) {
-        uint64_t part[2];
-        memcpy(part, &id.FileId, sizeof(part));
-        if (!(part[0] == part[1] && (part[0] == 0u || part[0] == UINT64_MAX))) {
-            out->has_id128 = true;
-            out->vol128 = id.VolumeSerialNumber;
-            out->file128[0] = part[0];
-            out->file128[1] = part[1];
-            return true;
-        }
-    } else {
-        err = GetLastError();
-        if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_INVALID_FUNCTION) {
-            if (out_err != NULL) *out_err = err;
-            return false;
+    if (mode != 2) {
+        if (GetFileInformationByHandleEx(h, FileIdInfo, &id, (DWORD)sizeof(id))) {
+            uint64_t part[2];
+            memcpy(part, &id.FileId, sizeof(part));
+            if (!(part[0] == part[1] && (part[0] == 0u || part[0] == UINT64_MAX))) {
+                out->has_id128 = true;
+                out->vol128 = id.VolumeSerialNumber;
+                out->file128[0] = part[0];
+                out->file128[1] = part[1];
+                return true;
+            }
+            if (mode == 1) return false;
+        } else {
+            err = GetLastError();
+            if (mode == 1 || (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_INVALID_FUNCTION)) {
+                if (out_err != NULL) *out_err = err;
+                return false;
+            }
         }
     }
     if (GetFileInformationByHandle(h, &bi)) {
@@ -244,6 +248,7 @@ LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t fl
     FilesWinId_ want;
     bool have_want = false;
     uint32_t attempt;
+    memset(&want, 0, sizeof(want));
     if (out_len != NULL) *out_len = 0u;
     if (out_win_err != NULL) *out_win_err = 0u;
     for (attempt = 0u; attempt < FILES_FINAL_TRIES_; ++attempt) {
@@ -259,7 +264,7 @@ LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t fl
         }
         if (!have_want) {
             DWORD id_err = 0u;
-            if (!files_win_id_get_(h, &want, &id_err)) {
+            if (!files_win_id_get_(h, 0, &want, &id_err)) {
                 if (out_win_err != NULL) *out_win_err = id_err;
                 return LNV_ERR_IO;
             }
@@ -271,7 +276,7 @@ LnvResult lnv_os_final_path_(void *file, wchar_t *out, uint32_t cap, uint32_t fl
             if (check != INVALID_HANDLE_VALUE) {
                 FilesWinId_ got;
                 DWORD id_err = 0u;
-                const bool have_got = files_win_id_get_(check, &got, &id_err);
+                const bool have_got = files_win_id_get_(check, want.has_id128 ? 1 : 2, &got, &id_err);
                 (void)CloseHandle(check);
                 if (!have_got) {
                     if (!files_final_retryable_err_(id_err)) {
