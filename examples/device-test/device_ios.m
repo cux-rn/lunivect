@@ -563,18 +563,19 @@ static BOOL g_kind_known[2][2];
 static BOOL dt_same_kind(id ours, uint32_t *out_system, uint32_t *out_ours)
 {
     const NSUInteger typing = g_plain.isFirstResponder ? 1u : 0u, edited = [ours conformsToProtocol:@protocol(UITextInput)] ? 1u : 0u;
-    UITextField *alone = [[UITextField alloc] initWithFrame:CGRectZero];
+    UITextView *lines = [[UITextView alloc] initWithFrame:CGRectZero];
     BOOL same = YES;
     NSUInteger i;
     g_kinds[0][typing] = g_plain.accessibilityTraits;
     g_kinds[1][edited] = [ours accessibilityTraits];
     g_kind_known[0][typing] = g_kind_known[1][edited] = YES;
-    fprintf(stderr, "traits: the system's %llx (edited %u), ours %llx (edited %u), one in no window %llx\n", (unsigned long long)g_kinds[0][typing],
-            (unsigned)typing, (unsigned long long)g_kinds[1][edited], (unsigned)edited, (unsigned long long)alone.accessibilityTraits);
-    [alone release];
+    fprintf(stderr, "traits: the system's %llx (edited %u), ours %llx (edited %u), a UITextView %llx\n", (unsigned long long)g_kinds[0][typing],
+            (unsigned)typing, (unsigned long long)g_kinds[1][edited], (unsigned)edited, (unsigned long long)lines.accessibilityTraits);
+    [lines release];
     if (out_system != NULL) *out_system = (uint32_t)g_kinds[0][typing];
     if (out_ours != NULL) *out_ours = (uint32_t)g_kinds[1][edited];
-    for (i = 0u; i < 2u; ++i) same = same && (!g_kind_known[0][i] || !g_kind_known[1][i] || g_kinds[0][i] == g_kinds[1][i]);
+    /* UIKit gives a view that is a UITextInput more than a UITextField says: that it has several lines, and that a reader can work with its text. */
+    for (i = 0u; i < 2u; ++i) same = same && (!g_kind_known[0][i] || !g_kind_known[1][i] || (g_kinds[0][i] & ~g_kinds[1][i]) == 0u);
     return same;
 }
 
