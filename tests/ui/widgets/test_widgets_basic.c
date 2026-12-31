@@ -894,7 +894,7 @@ static void test_groups_of_widgets(void)
         const char *first, *last;
     } groups[4] = {{LNV_WIDGETS_LAYOUT, lnv_ui_register_layout_widgets, "Row", "ScrollView"},
                    {LNV_WIDGETS_BASIC, lnv_ui_register_basic_widgets, "Panel", "TextField"},
-                   {LNV_WIDGETS_EXTENDED, lnv_ui_register_extended_widgets, "ListView", "VideoView"},
+                   {LNV_WIDGETS_EXTENDED, lnv_ui_register_extended_widgets, "SplitView", "VideoView"}, /* not ListView: ComboBox brings it into the last group */
                    {LNV_WIDGETS_PRO, lnv_ui_register_pro_widgets, "TextArea", "MenuBar"}};
     LnvResult (*const pointer)(LnvUi *, uint32_t) = lnv_ui_register_builtin_widgets; /* no "(" after it: the function */
     uint32_t way, i, k, evaluated = 0u;
