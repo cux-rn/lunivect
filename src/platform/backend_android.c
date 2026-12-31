@@ -1465,6 +1465,19 @@ static void lnv_and_push_text_(LnvAndroidState_ *st)
     (void)!write(br->text_fd, &one, sizeof(one));     /* fails only when it is full, and then it is readable, too */
 }
 
+/* The text that waits for the main thread waits no more. False: there is none; the keyboard has taken the last one. */
+static bool lnv_and_take_back_text_(const LnvAndroidState_ *st)
+{
+    LnvAndroidBridge_ *br = st->bridge;
+    char *mutf8;
+    pthread_mutex_lock(&br->mu);
+    mutf8 = br->text_next.mutf8;
+    memset(&br->text_next, 0, sizeof(br->text_next));
+    pthread_mutex_unlock(&br->mu);
+    free(mutf8);
+    return mutf8 != NULL;
+}
+
 static void lnv_and_handle_text_input_(LnvPlatform *p, LnvAndroidState_ *st, const LnvAndMsg_ *m)
 {
     char now[LNV_MOBILE_TEXT_MAX_ + 1u];
@@ -1744,6 +1757,7 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
 {
     LnvAndroidState_ *st = (LnvAndroidState_ *)p->be_state;
     GameActivity *act;
+    bool taken;
     LNV_UNUSED(w);
     if (st == NULL || st->bridge == NULL || st->bridge->activity == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_PRECONDITION, "lnv_platform_window_set_text_input_ex: no GameActivity");
@@ -1788,7 +1802,8 @@ static LnvResult lnv_and_set_text_input_ex(LnvPlatform *p, LnvPlatformWindow *w,
         }
     }
 
-    if (lnv_mobile_text_next_(&st->text, st->text_seq, &st->text_past, cfg)) {
+    taken = lnv_mobile_text_has_(&st->text, cfg) || !lnv_and_take_back_text_(st);
+    if (lnv_mobile_text_next_(&st->text, st->text_seq, taken, &st->text_past, cfg)) {
         LNV_LOG_DEBUGF(p->ctx, "platform",
                        "android_ime set_state rev=%llu len=%u sel=[%u,%u] rect=(%.1f,%.1f,%.1f,%.1f)",
                        (unsigned long long)st->text.revision, st->text.len, st->text.sel_start, st->text.sel_end,

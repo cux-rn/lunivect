@@ -40,6 +40,8 @@ void lnv_mobile_text_diff_(const char *old_utf8, size_t old_len, const char *new
 /* What lnv_platform_window_set_text_input_ex was given. */
 /* True: only the caret has moved. The keyboard must not be told anything, or it drops what is being composed. */
 bool lnv_mobile_text_only_caret_(LnvMobileText_ *t, const LnvTextInputConfig *cfg);
+/* The keyboard has been given just this text already. */
+bool lnv_mobile_text_has_(const LnvMobileText_ *t, const LnvTextInputConfig *cfg);
 /* Take the text of the control. True: the keyboard has another one and has to be told. */
 bool lnv_mobile_text_take_(LnvMobileText_ *t, const LnvTextInputConfig *cfg);
 /* The keyboard is gone; so is the text. */
@@ -61,8 +63,9 @@ typedef struct LnvMobilePast_ {
     uint64_t seq, given_seq;           /* 0: there is none that counts */
 } LnvMobilePast_;
 
-/* lnv_mobile_text_take_, for one that has `seq` until now. */
-bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, const LnvTextInputConfig *cfg);
+/* lnv_mobile_text_take_, for one that was given `seq` until now. `taken`: it has it. If it was taken back before that, nothing can ever come
+ * about it, and it must not push out the one that the keyboard does have (KI-2296). */
+bool lnv_mobile_text_next_(LnvMobileText_ *t, uint64_t seq, bool taken, LnvMobilePast_ *past, const LnvTextInputConfig *cfg);
 /* The text that an edit of the text `about` belongs to; NULL: nobody can tell any more where it was. */
 LnvMobileText_ *lnv_mobile_text_about_(LnvMobileText_ *t, uint64_t seq, LnvMobilePast_ *past, uint64_t about);
 void lnv_mobile_past_forget_(LnvMobilePast_ *past);

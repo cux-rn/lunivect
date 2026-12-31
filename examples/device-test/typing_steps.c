@@ -37,6 +37,24 @@ static void dt_go_to(DtPages *p, uint32_t field)
     else (void)lnv_text_field_set_selection(p->ui, p->field[field], end);
 }
 
+/* The application puts `text` into the field for English, with the caret behind `caret` bytes of it, and does not wait for the keyboard. */
+static void dt_put(DtPages *p, const char *text, uint32_t caret)
+{
+    LnvTextRange at;
+    at.start_byte = at.end_byte = caret;
+    (void)lnv_node_set_string(p->ui, p->field[DT_FIELD_ENGLISH], LNV_PROP_TEXT, text);
+    (void)lnv_text_field_set_selection(p->ui, p->field[DT_FIELD_ENGLISH], at);
+}
+
+/* The field for English and the keyboard both have `want`. */
+static bool dt_both(DtPages *p, const char *want)
+{
+    char buf[256];
+    const bool good = dt_is(p, DT_FIELD_ENGLISH, want) && dt_reads(p, want);
+    if (!good) dt_report_line(p->report, "打字：框里是“%s”，应该是“%s”", dt_typing_text(p, DT_FIELD_ENGLISH, buf, sizeof(buf)), want);
+    return good;
+}
+
 /* The caret is behind `bytes` of the text in several lines; the finger goes on to `x`. */
 static void dt_drag_back(DtPages *p, uint32_t bytes, const char *what, float x, void (*expect)(bool good, const char *what))
 {
@@ -177,10 +195,50 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
         (void)dt_device_type(DT_TYPE_DRAG_END, "", lnv_vec2(-128.0f, 380.0f));
         s.shot = "typed";
         break;
+    /* A chat clears its field after sending, and its user types on: the keyboard may not have heard of it yet (KI-2296). */
     case 23u:
+        dt_go_to(p, DT_FIELD_ENGLISH);
+        dt_put(p, "sent", 4u);
+        s.wait_ms = 400u;
+        break;
+    case 24u:
+        dt_type(DT_TYPE_INSERT, "a");
+        dt_put(p, "", 0u);
+        dt_type(DT_TYPE_INSERT, "b");
+        dt_type(DT_TYPE_INSERT, "c");
+        s.wait_ms = 400u;
+        break;
+    case 25u:
+        expect(dt_both(p, "abc"), "发送后清空，接着打的三个字母一个不丢");
+        dt_put(p, "", 0u);
+        dt_type(DT_TYPE_INSERT, "d");
+        dt_type(DT_TYPE_INSERT, "e");
+        dt_type(DT_TYPE_INSERT, "f");
+        s.wait_ms = 400u;
+        break;
+    case 26u:
+        expect(dt_both(p, "def"), "再清空一次，也不丢");
+        dt_put(p, "", 0u);
+        dt_type(DT_TYPE_DELETE, "");
+        s.wait_ms = 400u;
+        break;
+    case 27u:
+        expect(dt_both(p, ""), "清空后按一下删除，什么也不动");
+        dt_put(p, "before", 6u);
+        s.wait_ms = 400u;
+        break;
+    case 28u:
+        dt_put(p, "()", 1u);
+        dt_type(DT_TYPE_INSERT, "x");
+        dt_type(DT_TYPE_INSERT, "y");
+        s.wait_ms = 400u;
+        break;
+    case 29u:
+        expect(dt_both(p, "(xy)"), "换成别的字，新打的字在光标那里");
+        dt_put(p, "Hello there", 11u);                         /* what the page wants to see there */
         dt_go_to(p, DT_FIELD_PASSWORD);
         break;
-    case 24u: {
+    case 30u: {
         LnvNode none;
         expect(dt_is(p, DT_FIELD_PASSWORD, "abc123") && dt_reads(p, "******"), "回到密码框，键盘读不到密码");
         none.id = 0u;
@@ -188,7 +246,7 @@ DtTypingStep dt_typing_step(DtPages *p, uint32_t step, float covered, void (*exp
         s.until_free = true;
         break;
     }
-    case 25u:
+    case 31u:
         expect(covered == 0.0f, "键盘收起来，下面空出来了");
         expect(dt_device_typed(NULL) != LNV_OK, "没有框在打字");
         s.done = true;

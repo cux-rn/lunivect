@@ -148,6 +148,7 @@ typedef struct LnvUiTextAreaState_ {
     uint32_t ime_mirror_origin;
     uint32_t ime_mirror_len;
     LnvTeImePart_ ime_part;
+    LnvTeLate_ ime_late;
     bool in_ime_replace;
 } LnvUiTextAreaState_;
 
@@ -1295,6 +1296,7 @@ static void lnv_wta_update_ime_rect_(const LnvWidgetSelf *self)
         cfg.selection_start = ms;
         cfg.selection_end = me;
         cfg.revision = st->ime_revision;
+        lnv_te_late_told_(&st->ime_late, NULL, &cfg);
         lnv_widget_set_text_input_ex(self, &cfg);
     } else {
         lnv_widget_set_text_input(self, true, caret_local);
@@ -1917,6 +1919,7 @@ static LnvResult lnv_wta_apply_splice_(LnvUi *ui, LnvUiTextAreaState_ *st,
     st->snapshot_dirty = true;
     st->prop_text_stale = true;
     st->doc_ver++;
+    if (!st->in_ime_replace) lnv_te_late_other_(&st->ime_late);
     lnv_wta_invalidate_vis_cache_(st);
     return LNV_OK;
 }
@@ -2449,6 +2452,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         st->caret_visible = true;
         st->undo_break = true;
         lnv_te_arm_blink_(self, ro);
+        memset(&st->ime_late, 0, sizeof(st->ime_late));
         lnv_wta_update_ime_rect_(self);
         lnv_ui_mark_node_dirty_handle_(self->ui, self->node, LNV_UI_DIRTY_RENDER);
         return false;
@@ -3812,7 +3816,7 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     size_t ins_len, doc_s, doc_e;
     uint32_t rep_s, rep_e;
     uint32_t origin, mirror_len;
-    bool ro, late, diverged = false, changed = false;
+    bool ro, late, gone = false, diverged = false, changed = false;
 
     if (ui == NULL || ev == NULL || ev->type != LNV_EVENT_TEXT_REPLACE) return;
     n = lnv_ui_get_node_(ui, node);
@@ -3822,13 +3826,18 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
     if (ro) return;
     tr = &ev->u.text_replace;
     late = tr->revision != st->ime_revision;
-    if (late && (tr->revision == 0u || tr->revision != st->ime_part.was_revision)) return;
+    lnv_te_selection_bounds_(st->caret, st->anchor, &doc_s, &doc_e);
+    if (late && (tr->revision == 0u || tr->revision != st->ime_part.was_revision)) {
+        if (!lnv_te_late_place_(&st->ime_late, tr, NULL, st->len, doc_s, doc_e, &doc_s, &doc_e)) return;
+        gone = true;
+    }
     if (!late) st->ime_part.was_revision = 0u;
     origin = late ? st->ime_part.was_origin : st->ime_mirror_origin;
     mirror_len = late ? st->ime_part.was_len : st->ime_mirror_len;
 
     rep_s = tr->replace_start;
     rep_e = tr->replace_end;
+    if (gone) mirror_len = rep_e;
     if (rep_s > rep_e) {
         uint32_t tmp = rep_s;
         rep_s = rep_e;
@@ -3840,8 +3849,10 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
         if (rep_s > rep_e) rep_s = rep_e;
         diverged = true;
     }
-    doc_s = (size_t)origin + (size_t)rep_s;
-    doc_e = (size_t)origin + (size_t)rep_e;
+    if (!gone) {
+        doc_s = (size_t)origin + (size_t)rep_s;
+        doc_e = (size_t)origin + (size_t)rep_e;
+    }
     if (doc_s > st->len) { doc_s = st->len; diverged = true; }
     if (doc_e > st->len) { doc_e = st->len; diverged = true; }
     doc_s = lnv_wta_clamp_cp_boundary_(st, doc_s);
@@ -3891,7 +3902,18 @@ void lnv_wta_handle_text_replace_(LnvUi *ui, LnvNode node, const LnvEvent *ev)
         if (clean != NULL) lnv_free(ui->alloc, clean, clean_len + 1u, 1u);
     }
 
-    if (!diverged) {
+    if (gone) {
+        size_t a_off = st->anchor, c_off = st->caret;
+        if (lnv_te_late_placed_(&st->ime_late, tr, !diverged, NULL, st->len, &a_off, &c_off)) {
+            st->anchor = (uint32_t)lnv_wta_clamp_cp_boundary_(st, a_off);
+            st->caret = (uint32_t)lnv_wta_clamp_cp_boundary_(st, c_off);
+            st->caret_visible = true;
+        }
+        lnv_wta_ensure_caret_visible_(ui, n, st);
+        lnv_te_arm_blink_(&self, ro);
+        lnv_wta_update_ime_rect_(&self);
+        lnv_wta_sync_events_(ui, node, changed, true);
+    } else if (!diverged) {
         uint32_t next_mlen = mirror_len - (rep_e - rep_s) + (uint32_t)ins_len;
         size_t a_off = (size_t)origin +
                        (size_t)(tr->selection_start <= next_mlen ? tr->selection_start : next_mlen);
@@ -3951,6 +3973,7 @@ void lnv_wta_resync_ime_(LnvUi *ui, LnvNode node)
     self.ui = ui;
     self.node = node;
     self.state = n->widget_state;
+    memset(&((LnvUiTextAreaState_ *)self.state)->ime_late, 0, sizeof(LnvTeLate_));       /* the keyboard has been away */
     lnv_wta_update_ime_rect_(&self);
 }
 

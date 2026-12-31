@@ -539,7 +539,7 @@ typedef struct Late {
     uint64_t seq;                      /* what the platform has given last */
 } Late;
 
-static bool late_say(Late *l, uint64_t revision, const char *text)
+static bool late_say_as(Late *l, uint64_t revision, const char *text, bool taken)
 {
     LnvTextInputConfig cfg = lnv_text_input_config_default();
     bool tell;
@@ -548,11 +548,14 @@ static bool late_say(Late *l, uint64_t revision, const char *text)
     cfg.mirror_utf8 = text;
     cfg.mirror_len = text != NULL ? (uint32_t)strlen(text) : 0u;
     cfg.selection_start = cfg.selection_end = cfg.mirror_len;
-    tell = lnv_mobile_text_next_(&l->m.t, l->seq, &l->past, &cfg);
+    tell = lnv_mobile_text_next_(&l->m.t, l->seq, taken, &l->past, &cfg);
     l->m.t.open = true;
     if (tell) l->seq += 1u;
     return tell;
 }
+
+/* The keyboard has the text before. */
+static bool late_say(Late *l, uint64_t revision, const char *text) { return late_say_as(l, revision, text, true); }
 
 /* The keyboard has made `text` of the one with the number `about`. What comes of it, "" for nothing: revision, place, what is new. */
 static const char *late_write(Late *l, uint64_t about, const char *text)
@@ -680,6 +683,30 @@ static void test_late_twice(void)
     /* Another control: neither of them. */
     lnv_mobile_text_close_(&l.m.t);
     lnv_mobile_past_forget_(&l.past);
+    LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
+    mt_close(&l.m);
+}
+
+/* KI-2296: the control gives the text twice in one frame, and the keyboard never sees the first of them. */
+static void test_late_untaken(void)
+{
+    static Late l;
+    static const LnvMobilePast_ none = {0};
+    if (!mt_open(&l.m)) { mt_close(&l.m); return; }
+    l.past = none;
+    l.seq = 0u;
+    LNV_CHECK(late_say(&l, 5u, "sent"));                          /* 1 */
+    MT_TEXT(late_write(&l, 1u, "sent."), "5:4-4 .");
+    LNV_CHECK(late_say(&l, 6u, ""));                              /* 2: cleared */
+    MT_TEXT(late_write(&l, 1u, "sent.a"), "5:5-5 a");
+    MT_TEXT(late_write(&l, 1u, "sent.ab"), "5:6-6 b");
+    LNV_CHECK(late_say(&l, 7u, "a"));                             /* 3: the keyboard has taken 2 by now */
+    LNV_CHECK(late_say_as(&l, 8u, "ab", false));                  /* 4: but not 3 */
+    MT_TEXT(late_write(&l, 2u, "c"), "6:0-0 c");
+    LNV_CHECK(late_say_as(&l, 9u, "abc", false));                 /* 5: nor 4 */
+    LNV_CHECK(late_say_as(&l, 10u, "abc!", false));               /* 6 */
+    MT_TEXT(late_write(&l, 2u, "cd"), "6:1-1 d");
+    MT_TEXT(late_write(&l, 6u, "abc!e"), "10:4-4 e");
     LNV_CHECK(memcmp(&l.past, &none, sizeof(none)) == 0);
     mt_close(&l.m);
 }
@@ -840,6 +867,7 @@ LNV_TEST_SUITE(mobile_text) = {
     {"mobile.text.late", test_late},
     {"mobile.text.late_many", test_late_many},
     {"mobile.text.late_twice", test_late_twice},
+    {"mobile.text.late_untaken", test_late_untaken},
     {"mobile.text.back", test_back},
     {"mobile.text.back_selected", test_back_selected},
     {"mobile.text.trace", test_trace},

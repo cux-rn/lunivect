@@ -153,6 +153,34 @@ bool lnv_te_ime_part_edited_(const LnvWidgetSelf *self, LnvTeImePart_ *part, boo
 /* At a timer. True: nobody types any more, and it is due. */
 bool lnv_te_ime_part_idle_(const LnvWidgetSelf *self, LnvTeImePart_ *part);
 
+/* What the keyboard still writes about a text that is gone, for the application has set another one: a chat clears its field after sending,
+ * and the next letter is typed before the keyboard has heard of that (RFC-0025 §5.2, KI-2296). A revision that has only got more is good:
+ * what has come is for the text of now, and goes where the caret is. As soon as something of that revision has gone or has changed, its
+ * author means the old text: nothing of it counts any more. Places in it are units of the mirror: a character of a password, else a byte. */
+typedef struct LnvTeLate_ {
+    uint64_t changed;           /* a revision before this one is about another text */
+    uint64_t revision;          /* the one of those that the keyboard writes about; 0: none so far */
+    uint32_t from, len;         /* what it has added to that one, there; 0: nothing that is still in the text */
+    size_t at;                  /* where that begins in the text of now, in bytes */
+    size_t comp_from, comp_to;  /* for the next mirror: this much of the text is being composed; equal: nothing */
+    bool other;                 /* since the last mirror something has come into the text that this keyboard does not know */
+    bool cut;                   /* nothing of `revision` counts any more */
+    bool placing;               /* between lnv_te_late_place_ and lnv_te_late_placed_, and it is still there */
+} LnvTeLate_;
+
+/* The text changes, and not by the keyboard. */
+void lnv_te_late_other_(LnvTeLate_ *late);
+/* The mirror that goes out with cfg->revision begins at mirror_origin_byte: what is composed in it. `secret`: the text of a password. */
+void lnv_te_late_told_(LnvTeLate_ *late, const char *secret, LnvTextInputConfig *cfg);
+/* An edit of a revision that is not the last one. True: it is good, and its text goes in place of these bytes; `lo` and `hi` are what is
+ * selected. */
+bool lnv_te_late_place_(LnvTeLate_ *late, const LnvTextReplaceEventData *tr, const char *secret, size_t len, size_t lo, size_t hi,
+                        size_t *out_from, size_t *out_to);
+/* It is in the text, `whole`: just as the keyboard has it. True: and still there; the selection is this now. The control has to give the
+ * keyboard its text in any case. */
+bool lnv_te_late_placed_(LnvTeLate_ *late, const LnvTextReplaceEventData *tr, bool whole, const char *secret, size_t len, size_t *out_anchor,
+                         size_t *out_caret);
+
 /* ==== Shared Right-Click Context Menu (Cut / Copy / Paste / Select All) ====================== */
 
 void lnv_te_ctx_menu_fini_(LnvUi *ui, LnvTeContextMenu_ *menu);
