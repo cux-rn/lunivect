@@ -1067,7 +1067,8 @@ void lnv_r2d_draw_glyphs_(LnvCanvas *c, LnvTextEngine *engine, const LnvGlyphRun
                     float gh = (float)entry->h * upscale;
                     float saved_op = c->opacity;
                     if (size_px < 0.25f) {
-                        /* q4_size was clamped up to 0.25 px; attenuate coverage by the area ratio (KI-2242). */
+                        /* q4_size was clamped up to 0.25 px; attenuate coverage by the area ratio (KI-2242).
+                         * Safe from double-attenuation: emit_glyph_quad_phys_ does not call r2d_thin_scale. */
                         float ratio = size_px > 0.0f ? (size_px * 4.0f) : 0.0f;
                         c->opacity *= ratio * ratio;
                     }

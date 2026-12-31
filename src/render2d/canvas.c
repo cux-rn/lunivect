@@ -184,7 +184,16 @@ static void r2d_aa_margin(const float xform_m[4], float pad_px, float *out_mx, f
     }
 }
 
-/* Sub-pixel coverage factor min(1, pixel_w) * min(1, pixel_h) for transformed shapes scaled near or to zero
+/* Per-axis sub-pixel ink correction f(v) = 4v / (1 + v)^2 for v < 1, matching the
+ * continuous integral (0.5 + v/2)^2 of saturate(0.5 - d) with smooth derivative 0 at v = 1 (KI-2242). */
+static float r2d_thin_axis(float v)
+{
+    if (v >= 1.0f) return 1.0f;
+    if (!(v > 0.0f)) return 0.0f;
+    return (4.0f * v) / ((1.0f + v) * (1.0f + v));
+}
+
+/* Sub-pixel coverage factor f(pixel_w) * f(pixel_h) for transformed shapes scaled near or to zero
  * (KI-2242). Uses longest side and perpendicular altitude so rotation and shear match axis-aligned scaling. */
 static float r2d_thin_scale(const float m[4], float hx, float hy)
 {
@@ -195,9 +204,7 @@ static float r2d_thin_scale(const float m[4], float hx, float hy)
     float alt;
     if (!(area > 0.0f) || !(long_side > 0.0f)) return 0.0f;
     alt = area / long_side;
-    if (long_side > 1.0f) long_side = 1.0f;
-    if (alt > 1.0f) alt = 1.0f;
-    return long_side * alt;
+    return r2d_thin_axis(long_side) * r2d_thin_axis(alt);
 }
 
 static void r2d_premul_color(LnvColor8 col, float opacity, float out[4])

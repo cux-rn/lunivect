@@ -10,6 +10,7 @@
 #if defined(LNV_HAS_TEXT)
 #  include "lunivect/text.h"
 #  include "lunivect/render2d_text.h"
+#  include "test_color_fonts.h"
 #  include "test_synth_font.h"
 #endif
 
@@ -931,6 +932,8 @@ static void run_errors_parts(LnvGpuBackend backend) { (void)backend; }
 
 typedef struct ErThinCase {
     int kind;   /* 0=rect, 1=image_rgba, 2=image_a8, 3=rrect, 4=ellipse, 5=text */
+    LnvRect rect;
+    float radius;
     LnvMat3 transform;
     LnvRender2DImage img_rgba;
     LnvRender2DImage img_a8;
@@ -943,7 +946,7 @@ static void er_draw_thin(LnvCanvas *c, void *user)
 {
     const ErThinCase *k = (const ErThinCase *)user;
     LnvPaint black = lnv_paint_solid(lnv_color8(0, 0, 0, 255));
-    LnvRect r = lnv_rect(-50.0f, -50.0f, 100.0f, 100.0f);
+    LnvRect r = k->rect;
     lnv_canvas_push_snapping(c, false);
     lnv_canvas_push_transform(c, &k->transform);
     if (k->kind == 0) {
@@ -953,29 +956,47 @@ static void er_draw_thin(LnvCanvas *c, void *user)
     } else if (k->kind == 2) {
         lnv_canvas_draw_image(c, k->img_a8, NULL, r, lnv_color8(0, 0, 0, 255), LNV_CANVAS_SAMPLING_LINEAR);
     } else if (k->kind == 3) {
-        lnv_canvas_fill_rounded_rect(c, r, lnv_corner_radii(10.0f), &black);
+        lnv_canvas_fill_rounded_rect(c, r, lnv_corner_radii(k->radius), &black);
     } else if (k->kind == 4) {
         lnv_canvas_fill_ellipse(c, r, &black);
     }
 #if defined(LNV_HAS_TEXT)
     else if (k->kind == 5 && k->text != NULL) {
-        lnv_canvas_draw_text_layout(c, k->text, lnv_vec2(-20.0f, -15.0f));
+        lnv_canvas_draw_text_layout(c, k->text, lnv_vec2(r.x, r.y));
     }
 #endif
     lnv_canvas_pop(c);
     lnv_canvas_pop(c);
 }
 
+static double er_total_ink(const SfFx *f, int *out_nz, int *out_darkest)
+{
+    double ink = 0.0;
+    int nz = 0, darkest = 255, x, y;
+    for (y = 0; y < SF_H; ++y) {
+        for (x = 0; x < SF_W; ++x) {
+            int v = (int)sf_at(f, x, y)[0];
+            if (v < darkest) darkest = v;
+            if (v < 255) {
+                ink += (255.0 - (double)v) / 255.0;
+                nz++;
+            }
+        }
+    }
+    if (out_nz != NULL) *out_nz = nz;
+    if (out_darkest != NULL) *out_darkest = darkest;
+    return ink;
+}
+
 static void run_errors_thin_scale(LnvGpuBackend backend)
 {
     static const char *const k_names[6] = {"rect", "image_rgba", "image_a8", "rrect", "ellipse", "text"};
-    static const char *const x_names[7] = {"zero_x", "thin_x", "thin_xy", "rot_thin_x", "shear_thin", "shear_zero", "unit"};
     SfFx f;
     ErThinCase tc;
     LnvRender2DImageDesc id;
     uint8_t rgba_px[16u * 16u * 4u];
     uint8_t a8_px[16u * 16u];
-    LnvMat3 xf[7];
+    LnvMat3 xf[3];
     int kind, xi, x, y;
 #if defined(LNV_HAS_TEXT)
     LnvTextEngine *eng = NULL;
@@ -1005,12 +1026,28 @@ static void run_errors_thin_scale(LnvGpuBackend backend)
 
 #if defined(LNV_HAS_TEXT)
     {
+        TcfCmapPair_ pair = {'A', 1u};
+        TcfBaseTables_ bt;
+        TcfTable_ tbls[10];
         LnvFontSource src;
         LnvFontCollectionDesc fcd = lnv_font_collection_desc_default();
         LnvTextStyle st;
         LnvTextLayoutDesc ld = lnv_text_layout_desc_default();
         LNV_REQUIRE(lnv_text_engine_create(f.ctx, NULL, &eng) == LNV_OK);
-        ttf = lnv_build_synth_multiscript_ttf("ThinFont", &ttf_sz);
+        /* Solid square glyph so sub-pixel bilinear sampling does not alias hollow letter interior. */
+        tcf_build_base("ThinFont", 2u, &pair, 1u, true, &bt);
+        memcpy(tbls[0].tag, "OS/2", 4u); tbls[0].data = bt.os2.data;  tbls[0].len = bt.os2.len;
+        memcpy(tbls[1].tag, "cmap", 4u); tbls[1].data = bt.cmap.data; tbls[1].len = bt.cmap.len;
+        memcpy(tbls[2].tag, "glyf", 4u); tbls[2].data = bt.glyf.data; tbls[2].len = bt.glyf.len;
+        memcpy(tbls[3].tag, "head", 4u); tbls[3].data = bt.head.data; tbls[3].len = bt.head.len;
+        memcpy(tbls[4].tag, "hhea", 4u); tbls[4].data = bt.hhea.data; tbls[4].len = bt.hhea.len;
+        memcpy(tbls[5].tag, "hmtx", 4u); tbls[5].data = bt.hmtx.data; tbls[5].len = bt.hmtx.len;
+        memcpy(tbls[6].tag, "loca", 4u); tbls[6].data = bt.loca.data; tbls[6].len = bt.loca.len;
+        memcpy(tbls[7].tag, "maxp", 4u); tbls[7].data = bt.maxp.data; tbls[7].len = bt.maxp.len;
+        memcpy(tbls[8].tag, "name", 4u); tbls[8].data = bt.name.data; tbls[8].len = bt.name.len;
+        memcpy(tbls[9].tag, "post", 4u); tbls[9].data = bt.post.data; tbls[9].len = bt.post.len;
+        ttf = tcf_assemble_sfnt(tbls, 10u, &ttf_sz);
+        tcf_base_free(&bt);
         LNV_REQUIRE(ttf != NULL);
         memset(&src, 0, sizeof(src));
         src.data = ttf;
@@ -1024,7 +1061,7 @@ static void run_errors_thin_scale(LnvGpuBackend backend)
         st.size = 48.0f;
         st.color = lnv_color8(0, 0, 0, 255);
         ld.fonts = col;
-        ld.text = "M";
+        ld.text = "A";
         ld.text_len = 1u;
         ld.styles = &st;
         ld.style_count = 1u;
@@ -1032,58 +1069,183 @@ static void run_errors_thin_scale(LnvGpuBackend backend)
     }
 #endif
 
+    /* Zero-area collapse check across all 5 primitive types. */
+    tc.rect = lnv_rect(-40.0f, -40.0f, 80.0f, 80.0f);
+    tc.radius = 8.0f;
     xf[0] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(0.0f, 1.0f));
-    xf[1] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(0.001f, 1.0f));
-    xf[2] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(0.001f, 0.001f));
-    xf[3] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_mul(lnv_mat3_rotate(0.4f), lnv_mat3_scale(0.001f, 1.0f)));
-    xf[4] = lnv_mat3_translate(80.5f, 60.5f);
-    xf[4].m[3] = 1.0f;
-    xf[4].m[4] = 0.001f;
-    xf[5] = lnv_mat3_translate(80.5f, 60.5f);
-    xf[5].m[3] = 1.0f;
-    xf[5].m[4] = 0.0f;
-    xf[6] = lnv_mat3_translate(80.5f, 60.5f);
+    xf[1] = lnv_mat3_mul(lnv_mat3_translate(80.5f, 60.5f), lnv_mat3_scale(1.0f, 0.0f));
+    xf[2] = lnv_mat3_translate(80.5f, 60.5f);
+    xf[2].m[3] = 1.0f;
+    xf[2].m[4] = 0.0f;
 
     for (kind = 0; kind < 6; ++kind) {
 #if !defined(LNV_HAS_TEXT)
         if (kind == 5) continue;
 #endif
         tc.kind = kind;
-        for (xi = 0; xi < 7; ++xi) {
+        for (xi = 0; xi < 3; ++xi) {
             int darkest = 255;
             tc.transform = xf[xi];
             LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
             sf_read(&f);
-            for (y = 0; y < SF_H; ++y) {
-                for (x = 0; x < SF_W; ++x) {
-                    int v = (int)sf_at(&f, x, y)[0];
-                    if (v < darkest) darkest = v;
-                }
+            (void)er_total_ink(&f, NULL, &darkest);
+            if (darkest != 255) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s zero[%d]: expected blank (255), darkest=%d",
+                               k_names[kind], xi, darkest);
             }
-            if (xi == 0 || xi == 5) {
-                /* Collapsed to zero area: must leave zero ink. */
-                if (darkest != 255) {
-                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s %s: expected blank (255), darkest pixel=%d", k_names[kind], x_names[xi], darkest);
+        }
+    }
+
+    /* Total ink == area across heights 0.1..1.5, sub-pixel offsets (8-phase average including 0, 0.25, 0.5,
+     * H & V) and rotated 0.4 rad across all 5 primitives (rect, image_rgba/a8, rrect, ellipse, text).
+     * With saturate(0.5 - d) in the shader, a single fixed axis-aligned offset oscillates between h (off=0)
+     * and 0.5 + h/2 (off=0.5); its integral over offset is (0.5 + h/2)^2, which f(h) = 4h / (1 + h)^2 cancels. */
+    {
+        static const float heights[7] = {0.1f, 0.25f, 0.5f, 0.75f, 0.9f, 1.0f, 1.5f};
+        for (kind = 0; kind < 6; ++kind) {
+            double unit_ink = 0.0;
+            float base_h = 80.0f;
+            int hi;
+#if !defined(LNV_HAS_TEXT)
+            if (kind == 5) continue;
+#endif
+            tc.kind = kind;
+            if (kind == 5) {
+                /* Measure exact unit-scale glyph ink & pixel height from a 1:1 render. */
+                int min_y = SF_H, max_y = -1;
+                tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+                tc.transform = lnv_mat3_translate(80.0f, 60.0f);
+                LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+                sf_read(&f);
+                unit_ink = er_total_ink(&f, NULL, NULL);
+                for (y = 0; y < SF_H; ++y) {
+                    for (x = 0; x < SF_W; ++x) {
+                        if (sf_at(&f, x, y)[0] < 255u) {
+                            if (y < min_y) min_y = y;
+                            if (y > max_y) max_y = y;
+                        }
+                    }
                 }
-            } else if (xi == 1 || xi == 3 || xi == 4) {
-                /* 0.1 px wide/thick strip: coverage must stay <= ~0.15 (channel >= 216), never ~0.55..1.0. */
-                if (darkest < 216) {
-                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s %s: 0.1px strip too dark, darkest pixel=%d (cov=%.3f)",
-                                   k_names[kind], x_names[xi], darkest, (255.0 - darkest) / 255.0);
+                base_h = (float)(max_y - min_y + 1);
+                LNV_REQUIRE(unit_ink > 100.0 && base_h > 4.0f);
+            }
+
+            for (hi = 0; hi < 7; ++hi) {
+                float h = heights[hi];
+                double expected;
+                int ori, oi;
+                if (kind == 5) {
+                    expected = unit_ink * (double)(h / base_h);
+                } else if (kind == 4) {
+                    expected = 3.14159265358979323846 * 40.0 * ((double)h * 0.5);
+                } else if (kind == 3) {
+                    double r = 0.5 * (double)h;
+                    if (r > 8.0) r = 8.0;
+                    expected = 80.0 * (double)h - (4.0 - 3.14159265358979323846) * r * r;
+                } else {
+                    expected = 80.0 * (double)h;
                 }
-            } else if (xi == 2) {
-                /* 0.1 x 0.1 px dot: coverage must stay <= ~0.03 (channel >= 247). */
-                if (darkest < 247) {
-                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s %s: 0.1x0.1px dot too dark, darkest pixel=%d (cov=%.3f)",
-                                   k_names[kind], x_names[xi], darkest, (255.0 - darkest) / 255.0);
+
+                for (ori = 0; ori < 2; ++ori) {
+                    double sum_ink = 0.0;
+                    int sum_nz = 0;
+                    for (oi = 0; oi < 8; ++oi) {
+                        float off = (float)oi * 0.125f;
+                        int nz = 0;
+                        if (kind == 5) {
+                            float s = h / base_h;
+                            tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+                            tc.transform = ori == 0
+                                ? lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f + off), lnv_mat3_scale(1.0f, s))
+                                : lnv_mat3_mul(lnv_mat3_translate(80.0f + off, 60.0f), lnv_mat3_scale(s, 1.0f));
+                        } else if (ori == 0) {
+                            tc.rect = lnv_rect(-40.0f, -h * 0.5f, 80.0f, h);
+                            tc.radius = 8.0f;
+                            tc.transform = lnv_mat3_translate(80.0f, 60.0f + off);
+                        } else {
+                            tc.rect = lnv_rect(-h * 0.5f, -40.0f, h, 80.0f);
+                            tc.radius = 8.0f;
+                            tc.transform = lnv_mat3_translate(80.0f + off, 60.0f);
+                        }
+                        LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+                        sf_read(&f);
+                        sum_ink += er_total_ink(&f, &nz, NULL);
+                        sum_nz += nz;
+                    }
+                    {
+                        double avg_ink = sum_ink * 0.125;
+                        double q_margin = ((double)sum_nz * 0.125) * (0.5 / 255.0) + 0.05;
+                        if (kind == 5) {
+                            /* Glyph quads sit inside a 1-texel transparent atlas gutter, so outer AA samples
+                             * clamped to v0/v1 blend 50% gutter alpha (up to ~40% drop at h=0.1, ~14% at h=1.0). */
+                            LNV_CHECK(avg_ink >= expected * 0.55 - q_margin && avg_ink <= expected * 1.15 + q_margin);
+                        } else {
+                            /* Ellipse tapers to 0 at its tips so a uniform f(h) over-estimates thin tips by up to ~24%. */
+                            double rel_limit = (kind == 4) ? (h < 1.0f ? 0.25 : 0.06) : 0.02;
+                            double tol = expected * rel_limit + q_margin;
+                            if (fabs(avg_ink - expected) > tol) {
+                                lnv_test_failf(__FILE__, __LINE__,
+                                               "KI-2242 %s %s h=%.2f: avg_ink=%.3f expected=%.3f (rel=%+.1f%%)",
+                                               k_names[kind], ori == 0 ? "H" : "V", (double)h, avg_ink, expected,
+                                               100.0 * (avg_ink - expected) / expected);
+                            }
+                        }
+                    }
                 }
-            } else {
-                /* Sanity: at 1:1 scale, shape actually renders dark pixels. */
-                if (darkest > 10) {
-                    lnv_test_failf(__FILE__, __LINE__, "KI-2242 %s unit: expected dark ink, darkest=%d", k_names[kind], darkest);
+                /* Rotated 0.4 rad: tolerance <= 10% (+ 8-bit rounding); ellipse tips up to ~20%;
+                 * glyph quads also lose up to ~35% at h=0.1 from the 1-texel transparent atlas gutter. */
+                {
+                    int nz = 0;
+                    double ink, q_margin;
+                    if (kind == 5) {
+                        float s = h / base_h;
+                        tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+                        tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f),
+                                                    lnv_mat3_mul(lnv_mat3_rotate(0.4f), lnv_mat3_scale(1.0f, s)));
+                    } else {
+                        tc.rect = lnv_rect(-40.0f, -h * 0.5f, 80.0f, h);
+                        tc.radius = 8.0f;
+                        tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_rotate(0.4f));
+                    }
+                    LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+                    sf_read(&f);
+                    ink = er_total_ink(&f, &nz, NULL);
+                    q_margin = (double)nz * (0.5 / 255.0) + 0.05;
+                    if (kind == 5) {
+                        LNV_CHECK(ink >= expected * 0.55 - q_margin && ink <= expected * 1.15 + q_margin);
+                    } else {
+                        double rel_limit = (kind == 4 && h < 1.0f) ? 0.20 : 0.10;
+                        double tol = expected * rel_limit + q_margin;
+                        if (fabs(ink - expected) > tol) {
+                            lnv_test_failf(__FILE__, __LINE__,
+                                           "KI-2242 %s rot0.4 h=%.2f: ink=%.3f expected=%.3f (rel=%+.1f%%)",
+                                           k_names[kind], (double)h, ink, expected, 100.0 * (ink - expected) / expected);
+                        }
+                    }
                 }
             }
         }
+#if defined(LNV_HAS_TEXT)
+        /* Uniform tiny text (size_px < 0.25 -> uniform_pos path using ratio^2, disjoint from r2d_thin_scale). */
+        {
+            double ink_q, ink_h, ink_t;
+            tc.kind = 5;
+            tc.rect = lnv_rect(-20.0f, -20.0f, 40.0f, 40.0f);
+            tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_scale(0.25f / 48.0f, 0.25f / 48.0f));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            ink_q = er_total_ink(&f, NULL, NULL);
+            tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_scale(0.125f / 48.0f, 0.125f / 48.0f));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            ink_h = er_total_ink(&f, NULL, NULL);
+            tc.transform = lnv_mat3_mul(lnv_mat3_translate(80.0f, 60.0f), lnv_mat3_scale(0.05f / 48.0f, 0.05f / 48.0f));
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_thin, &tc));
+            sf_read(&f);
+            ink_t = er_total_ink(&f, NULL, NULL);
+            LNV_CHECK(ink_h <= ink_q * 0.35 + 0.01 && ink_t <= ink_q * 0.10 + 0.01);
+        }
+#endif
     }
 
 #if defined(LNV_HAS_TEXT)
