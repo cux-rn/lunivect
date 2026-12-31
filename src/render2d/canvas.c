@@ -2184,30 +2184,42 @@ static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvSt
         const LnvR2dFlatContour_ *q = &flat.contours[i];
         const double(*pts)[2] = (const double(*)[2])flat.points + q->first;
         uint32_t first = n, count = q->closed ? q->count : q->count - 1u;
-        for (k = 0u; k < count || (count == 0u && k == 0u); ++k) {
+        bool is_dot = false;
+        for (k = 0u; k < count; ++k) {
             const double *a = pts[k], *b = pts[k + 1u < q->count ? k + 1u : 0u];
             double dx = b[0] - a[0], dy = b[1] - a[1], len = hypot(dx, dy);
-            R2dPiece_ *s = &all[n];
-            if (len <= 1e-6) {
-                if (count != 0u || stroke->cap == LNV_STROKE_CAP_BUTT) continue;
-                dx = len = 1.0;   /* a dot */
-                dy = 0.0;
-            }
+            R2dPiece_ *s;
+            if (len <= 1e-6) continue;
+            s = &all[n];
             memset(s, 0, sizeof(*s));
             s->from[0] = a[0];
             s->from[1] = a[1];
             s->dir[0] = dx / len;
             s->dir[1] = dy / len;
-            s->len = count == 0u ? 0.0 : len;
+            s->len = len;
             s->cap[0] = s->cap[1] = R2D_CAP_ON;
             s->cut[0].c = -1.0f;   /* none: 0 >= -1, and not 0 >= 1 */
             s->cut[1].c = 1.0f;
             n++;
         }
+        if (n == first && q->count > 0u && stroke->cap != LNV_STROKE_CAP_BUTT) {
+            /* Zero-length contour (M x y, M x y Z, or coincident points): draw a dot with ROUND/SQUARE caps (KI-2236). */
+            R2dPiece_ *s = &all[n++];
+            memset(s, 0, sizeof(*s));
+            s->from[0] = pts[0][0];
+            s->from[1] = pts[0][1];
+            s->dir[0] = 1.0;
+            s->dir[1] = 0.0;
+            s->len = 0.0;
+            s->cap[0] = s->cap[1] = R2D_CAP_ON;
+            s->cut[0].c = -1.0f;
+            s->cut[1].c = 1.0f;
+            is_dot = true;
+        }
         for (k = first; k + 1u < n; ++k) {
             if (!r2d_join_pieces(mp, stroke, px, &all[k], &all[k + 1u])) return false;
         }
-        if (n > first && q->closed) {
+        if (n > first && q->closed && !is_dot) {
             if (n - first < 3u || !r2d_join_pieces(mp, stroke, px, &all[n - 1u], &all[first])) return false;
         } else if (n > first) {
             all[first].cap[0] = all[n - 1u].cap[1] = (uint32_t)stroke->cap;

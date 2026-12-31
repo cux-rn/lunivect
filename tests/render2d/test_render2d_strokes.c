@@ -2574,6 +2574,71 @@ static void run_stroke_back(LnvGpuBackend backend)
         snprintf(what, sizeof(what), "back %d: (%g, %g) (%g, %g)", i, (double)pts[1].x, (double)pts[1].y, (double)pts[2].x, (double)pts[2].y);
         for (n = 0; n <= 40; ++n) at[n] = lnv_vec2(pts[1].x * (float)n / 40.0f, pts[1].y * (float)n / 40.0f);
         if (hypotf(pts[1].x, pts[1].y) > 20.0f) sk_expect_line(&f, &k, at, 41, 1, 1.0, what);
+        /* KI-2236 (1): lnv_canvas_stroke_shape must also leave no missing pixels on 180-degree foldbacks. */
+        k.old = false;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+        sf_read(&f);
+        snprintf(what, sizeof(what), "shape back %d: (%g, %g) (%g, %g)", i, (double)pts[1].x, (double)pts[1].y, (double)pts[2].x, (double)pts[2].y);
+        if (hypotf(pts[1].x, pts[1].y) > 20.0f) sk_expect_line(&f, &k, at, 41, 1, 1.0, what);
+    }
+    /* KI-2236 (2): round cap center/seam pixel must never be dropped (T-junction between r2d_stroke_fan and r2d_stroke_body). */
+    {
+        static const struct { LnvVec2 p0, p1, p2; float w; int cx, cy; } cap_cases[] = {
+            {{40.091599f, 45.254486f}, {48.731186f, 49.938507f}, {46.348099f, 54.334076f}, 11.165951f, 40, 44},
+            {{54.457474f, 53.618988f}, {51.278336f, 46.328186f}, {55.861557f, 44.329681f}, 11.793137f, 55, 43},
+            {{46.567001f, 50.561157f}, {50.887604f, 45.928772f}, {54.544052f, 49.339111f}, 11.014090f, 46, 50},
+            {{54.460159f, 49.324219f}, {60.402100f, 46.445953f}, {62.581818f, 50.945816f},  6.229963f, 63, 50},
+        };
+        static const LnvPathVerb v3[3] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+        size_t ci;
+        for (ci = 0u; ci < sizeof(cap_cases) / sizeof(cap_cases[0]); ++ci) {
+            const LnvVec2 pts3[3] = {cap_cases[ci].p0, cap_cases[ci].p1, cap_cases[ci].p2};
+            LnvPathData pd;
+            SkCase k;
+            memset(&pd, 0, sizeof(pd));
+            pd.verbs = v3;
+            pd.verb_count = 3u;
+            pd.points = pts3;
+            pd.point_count = 3u;
+            k = sk_case(lnv_canvas_shape_path(&pd), cap_cases[ci].w);
+            k.old = true;
+            k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
+            k.stroke.stroke.join = ci < 2u ? LNV_STROKE_JOIN_BEVEL : LNV_STROKE_JOIN_ROUND;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+            sf_read(&f);
+            if (sf_at(&f, cap_cases[ci].cx, cap_cases[ci].cy)[0] > 5u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2236 round cap seam missing (case %u at %d,%d): r=%u",
+                               (unsigned)ci, cap_cases[ci].cx, cap_cases[ci].cy,
+                               (unsigned)sf_at(&f, cap_cases[ci].cx, cap_cases[ci].cy)[0]);
+            }
+        }
+    }
+    /* KI-2236 (3): M x y Z with ROUND cap must draw a dot in both lnv_canvas_stroke_path (pieces + triangles) and lnv_canvas_stroke_shape. */
+    {
+        static const LnvPathVerb mz[2] = {LNV_PATH_MOVE_TO, LNV_PATH_CLOSE};
+        static const LnvVec2 pt[1] = {{80.5f, 60.5f}};
+        /* Second subpath with a BEVEL corner forces r2d_stroke_pieces to fall back to r2d_tessellate_stroke (path.c). */
+        static const LnvPathVerb mz_tri[5] = {LNV_PATH_MOVE_TO, LNV_PATH_CLOSE, LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO};
+        static const LnvVec2 pt_tri[4] = {{80.5f, 60.5f}, {10.0f, 10.0f}, {20.0f, 10.0f}, {20.0f, 20.0f}};
+        int mode;
+        for (mode = 0; mode < 3; ++mode) {
+            LnvPathData pd;
+            SkCase k;
+            memset(&pd, 0, sizeof(pd));
+            pd.verbs = mode == 1 ? mz_tri : mz;
+            pd.verb_count = mode == 1 ? 5u : 2u;
+            pd.points = mode == 1 ? pt_tri : pt;
+            pd.point_count = mode == 1 ? 4u : 1u;
+            k = sk_case(lnv_canvas_shape_path(&pd), 10.0f);
+            k.old = mode != 2;
+            k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
+            if (mode == 1) k.stroke.stroke.join = LNV_STROKE_JOIN_BEVEL;
+            LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
+            sf_read(&f);
+            if (sf_at(&f, 80, 60)[0] > 5u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2236 M x y Z round cap mode %d: expected dot at (80,60), got r=%u", mode, (unsigned)sf_at(&f, 80, 60)[0]);
+            }
+        }
     }
     sf_destroy(&f);
 }
