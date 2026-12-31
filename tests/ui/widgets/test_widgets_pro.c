@@ -22404,6 +22404,221 @@ static void test_pro_property_grid_hover_tip_rtl_pixels(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-341: lnv_node_scroll_into_view scrolls ListView, TreeView, TableView (both axes), and outer ScrollView. */
+typedef struct SivListModel_ {
+    LnvListModel base;
+    uint32_t count;
+} SivListModel_;
+
+static uint32_t siv_lm_count_(const LnvListModel *m) { return ((const SivListModel_ *)m)->count; }
+static uint64_t siv_lm_key_(const LnvListModel *m, uint32_t i) { LNV_UNUSED(m); return (uint64_t)i + 1u; }
+static LnvResult siv_lm_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *u, uint64_t *tok)
+{ LNV_UNUSED(m); LNV_UNUSED(fn); LNV_UNUSED(u); *tok = 1u; return LNV_OK; }
+static void siv_lm_unsub_(LnvListModel *m, uint64_t tok) { LNV_UNUSED(m); LNV_UNUSED(tok); }
+static const LnvListModelVtbl g_siv_lm_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl), siv_lm_count_, siv_lm_key_, NULL, NULL, siv_lm_sub_, siv_lm_unsub_
+};
+
+typedef struct SivRec_ {
+    uint32_t want_row;
+    uint32_t want_col;
+    LnvNode target;
+} SivRec_;
+
+static LnvResult siv_list_create_(LnvUi *ui, uint32_t vt, void *u, LnvNode *out)
+{
+    LnvResult r;
+    LNV_UNUSED(vt); LNV_UNUSED(u);
+    r = lnv_node_create(ui, LNV_WIDGET_PANEL, out);
+    if (r == LNV_OK) (void)lnv_node_set_length(ui, *out, LNV_PROP_HEIGHT, lnv_length_dp(30.0f));
+    return r;
+}
+
+static void siv_list_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t idx, void *u)
+{
+    SivRec_ *r = (SivRec_ *)u;
+    LNV_UNUSED(ui); LNV_UNUSED(m);
+    if (idx == r->want_row) r->target = item;
+}
+
+static LnvResult siv_cell_create_(LnvUi *ui, uint32_t col_id, void *u, LnvNode *out)
+{
+    LnvResult r;
+    LNV_UNUSED(col_id); LNV_UNUSED(u);
+    r = lnv_node_create(ui, LNV_WIDGET_PANEL, out);
+    if (r == LNV_OK) (void)lnv_node_set_length(ui, *out, LNV_PROP_HEIGHT, lnv_length_dp(30.0f));
+    return r;
+}
+
+static void siv_cell_bind_(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row, uint32_t col_id, void *u)
+{
+    SivRec_ *r = (SivRec_ *)u;
+    LNV_UNUSED(ui); LNV_UNUSED(m);
+    if (row == r->want_row && col_id == r->want_col) r->target = cell;
+}
+
+typedef struct SivTreeModel_ {
+    LnvTreeModel base;
+    uint32_t count;
+} SivTreeModel_;
+
+static uint32_t siv_tm_count_(const LnvTreeModel *m, uint64_t p) { return p == 0u ? ((const SivTreeModel_ *)m)->count : 0u; }
+static uint64_t siv_tm_cid_(const LnvTreeModel *m, uint64_t p, uint32_t i) { LNV_UNUSED(m); LNV_UNUSED(p); return (uint64_t)i + 1u; }
+static bool siv_tm_has_(const LnvTreeModel *m, uint64_t id) { LNV_UNUSED(m); LNV_UNUSED(id); return false; }
+static uint32_t siv_tm_vt_(const LnvTreeModel *m, uint64_t id) { LNV_UNUSED(m); LNV_UNUSED(id); return 0u; }
+static LnvResult siv_tm_sub_(LnvTreeModel *m, LnvTreeModelChangedFn fn, void *u, uint64_t *tok)
+{ LNV_UNUSED(m); LNV_UNUSED(fn); LNV_UNUSED(u); *tok = 1u; return LNV_OK; }
+static void siv_tm_unsub_(LnvTreeModel *m, uint64_t tok) { LNV_UNUSED(m); LNV_UNUSED(tok); }
+static const LnvTreeModelVtbl g_siv_tm_vtbl_ = {
+    (uint32_t)sizeof(LnvTreeModelVtbl), siv_tm_count_, siv_tm_cid_, siv_tm_has_, siv_tm_vt_, siv_tm_sub_, siv_tm_unsub_
+};
+
+static void siv_tree_bind_(LnvUi *ui, LnvNode item, const LnvTreeModel *m, uint64_t id,
+                           uint32_t depth, bool exp, bool has_ch, void *u)
+{
+    SivRec_ *r = (SivRec_ *)u;
+    LNV_UNUSED(ui); LNV_UNUSED(m); LNV_UNUSED(depth); LNV_UNUSED(exp); LNV_UNUSED(has_ch);
+    if (id == (uint64_t)r->want_row + 1u) r->target = item;
+}
+
+static void test_pro_scroll_into_view_inside_lists(void)
+{
+    ProFx_ f;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+    LNV_REQUIRE(pro_fx_init_(&f));
+
+    /* 1. ListView inside an outer ScrollView: scrolling an overscan row into view scrolls BOTH. */
+    {
+        LnvNode outer = {0u}, col = {0u}, spacer = {0u}, lv = {0u};
+        SivListModel_ lm;
+        LnvListViewDelegate ld = lnv_list_view_delegate_default();
+        SivRec_ rec;
+        LnvValue v;
+        LnvRect lvb, tb;
+
+        memset(&lm, 0, sizeof(lm)); lm.base.vtbl = &g_siv_lm_vtbl_; lm.count = 30u;
+        memset(&rec, 0, sizeof(rec)); rec.want_row = 7u; /* y=210..240, realized in overscan below 150px viewport */
+        ld.create_item = siv_list_create_;
+        ld.bind_item = siv_list_bind_;
+        ld.user = &rec;
+
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_SCROLL_VIEW, &outer));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, outer, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_COLUMN, &col));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_STACK, &spacer));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, spacer, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_LIST_VIEW, &lv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(150.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, lv, LNV_PROP_OVERSCAN, 120.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(f.ui, lv, &ld));
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, &lm.base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, col, spacer));
+        LNV_CHECK_OK(lnv_node_append(f.ui, col, lv));
+        LNV_CHECK_OK(lnv_node_append(f.ui, outer, col));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, outer));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_REQUIRE(rec.target.id != 0u);
+
+        LNV_CHECK_OK(lnv_node_scroll_into_view(f.ui, rec.target, false));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+
+        LNV_CHECK_OK(lnv_node_get(f.ui, lv, LNV_PROP_SCROLL_OFFSET, &v));
+        LNV_CHECK_NEAR(v.u.vec2.y, 90.0f, 2.0f); /* 240 - 150 = 90 */
+        LNV_CHECK_OK(lnv_node_get(f.ui, outer, LNV_PROP_SCROLL_OFFSET, &v));
+        LNV_CHECK(v.u.vec2.y >= 240.0f);
+        lvb = lnv_node_window_bounds(f.ui, lv);
+        tb = lnv_node_window_bounds(f.ui, rec.target);
+        LNV_CHECK(tb.y >= lvb.y - 1.0f && tb.y + tb.h <= lvb.y + lvb.h + 1.0f);
+        LNV_CHECK(tb.y >= -1.0f && tb.y + tb.h <= 201.0f);
+
+        LNV_CHECK_OK(lnv_list_view_set_model(f.ui, lv, NULL));
+        lnv_node_destroy(f.ui, outer);
+    }
+
+    /* 2. TreeView: scrolling a below-viewport realized node brings it into TreeView's viewport. */
+    {
+        LnvNode tv = {0u};
+        SivTreeModel_ tm;
+        LnvTreeViewDelegate td = lnv_tree_view_delegate_default();
+        SivRec_ rec;
+        LnvValue v;
+        LnvRect tvb, tb;
+
+        memset(&tm, 0, sizeof(tm)); tm.base.vtbl = &g_siv_tm_vtbl_; tm.count = 20u;
+        memset(&rec, 0, sizeof(rec)); rec.want_row = 4u; /* y=120..150, clipped past 140px viewport */
+        td.create_item = siv_list_create_;
+        td.bind_item = siv_tree_bind_;
+        td.user = &rec;
+
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, tv, LNV_PROP_ITEM_EXTENT, 30.0f));
+        LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &td));
+        LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &tm.base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tv));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_REQUIRE(rec.target.id != 0u);
+
+        LNV_CHECK_OK(lnv_node_scroll_into_view(f.ui, rec.target, false));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_get(f.ui, tv, LNV_PROP_SCROLL_OFFSET, &v));
+        LNV_CHECK_NEAR(v.u.vec2.y, 10.0f, 2.0f); /* 150 - 140 = 10 */
+        tvb = lnv_node_window_bounds(f.ui, tv);
+        tb = lnv_node_window_bounds(f.ui, rec.target);
+        LNV_CHECK(tb.y >= tvb.y - 1.0f && tb.y + tb.h <= tvb.y + tvb.h + 1.0f);
+
+        LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
+        lnv_node_destroy(f.ui, tv);
+    }
+
+    /* 3. TableView: scrolling an off-screen cell brings it into view on BOTH X and Y axes. */
+    {
+        LnvNode tbl = {0u};
+        SivListModel_ lm;
+        LnvTableColumnDesc cols[3];
+        LnvTableCellDelegate cd = lnv_table_cell_delegate_default();
+        SivRec_ rec;
+        LnvValue v;
+
+        memset(&lm, 0, sizeof(lm)); lm.base.vtbl = &g_siv_lm_vtbl_; lm.count = 20u;
+        memset(&rec, 0, sizeof(rec)); rec.want_row = 3u; rec.want_col = 1u; /* x=120..240 past 200w, y=90..120 past 110h */
+        cols[0] = lnv_table_column_desc_default(); cols[0].column_id = 0u; cols[0].title_utf8 = "A"; cols[0].width_dip = 120.0f;
+        cols[1] = lnv_table_column_desc_default(); cols[1].column_id = 1u; cols[1].title_utf8 = "B"; cols[1].width_dip = 120.0f;
+        cols[2] = lnv_table_column_desc_default(); cols[2].column_id = 2u; cols[2].title_utf8 = "C"; cols[2].width_dip = 120.0f;
+        cd.create_cell = siv_cell_create_;
+        cd.bind_cell = siv_cell_bind_;
+        cd.user = &rec;
+
+        LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tbl));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, tbl, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_HEADER_HEIGHT, 30.0f));
+        LNV_CHECK_OK(lnv_node_set_float(f.ui, tbl, LNV_PROP_ROW_HEIGHT, 30.0f));
+        LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tbl, cols, 3u));
+        LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tbl, &cd));
+        LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, &lm.base));
+        LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tbl));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_REQUIRE(rec.target.id != 0u);
+
+        LNV_CHECK_OK(lnv_node_scroll_into_view(f.ui, rec.target, false));
+        pro_step_frame_(f.ui, 400.0f, 300.0f, ts += 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_get(f.ui, tbl, LNV_PROP_SCROLL_OFFSET, &v));
+        LNV_CHECK(v.u.vec2.x >= 35.0f);
+        LNV_CHECK(v.u.vec2.y >= 8.0f);
+
+        LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tbl, NULL));
+        lnv_node_destroy(f.ui, tbl);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -22585,5 +22800,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.table_ctrl_focus_survives_model_move", test_pro_table_ctrl_focus_survives_model_move},
     {"ui.pro.table_padding_aligns_header_rows_and_cells", test_pro_table_padding_aligns_header_rows_and_cells},
     {"ui.pro.property_grid_hover_tip_rtl_pixels", test_pro_property_grid_hover_tip_rtl_pixels},
+    {"ui.pro.scroll_into_view_inside_lists", test_pro_scroll_into_view_inside_lists},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

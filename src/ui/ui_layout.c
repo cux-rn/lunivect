@@ -2705,13 +2705,62 @@ LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate)
                 tb.x -= by.x;
                 tb.y -= by.y;
             } else {
-                /* A row of a list that is beyond its edge: the page does not go after what is not seen there either. */
                 const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, anc->class_slot);
-                if (cls != NULL && cls->hooks != NULL && cls->hooks->scroll_range != NULL) {
+                const LnvUiClassHooks_ *hooks = cls != NULL ? cls->hooks : NULL;
+                if (hooks != NULL && hooks->scroll_range != NULL) {
                     const LnvRect awb = lnv_uilay_compute_window_bounds_(ui, anc);
-                    const float x0 = fmaxf(tb.x, awb.x), y0 = fmaxf(tb.y, awb.y);
-                    const float x1 = fminf(tb.x + tb.w, awb.x + awb.w), y1 = fminf(tb.y + tb.h, awb.y + awb.h);
-                    tb = x1 > x0 && y1 > y0 ? lnv_rect(x0, y0, x1 - x0, y1 - y0) : awb;
+                    if (hooks->clips_children && hooks->scroll_by != NULL) {
+                        /* Scroll any scrollable container (ListView/TreeView/TableView/PropertyGrid/Menu) to nearest (KI-341). */
+                        LnvRect vp, ca;
+                        LnvUiScrollRange_ range;
+                        LnvThickness ins = lnv_uiscroll_insets_(ui, anc);
+                        double dx_phys, dx, dy;
+                        if (hooks->child_area != NULL && hooks->child_area(ui, anc, &ca)) {
+                            vp = lnv_rect(awb.x + ca.x, awb.y + ca.y, ca.w, ca.h);
+                        } else {
+                            LnvThickness inset;
+                            lnv_lay_node_insets_(ui, anc, &inset);
+                            vp = lnv_rect(awb.x + inset.left, awb.y + inset.top,
+                                          fmaxf(0.0f, awb.w - (inset.left + inset.right)),
+                                          fmaxf(0.0f, awb.h - (inset.top + inset.bottom)));
+                            if (hooks->scroll_bars != NULL) {
+                                LnvUiScrollBars_ sb;
+                                memset(&sb, 0, sizeof(sb));
+                                hooks->scroll_bars(ui, anc, &sb);
+                                if (!sb.overlay) {
+                                    if (sb.shown[1] && ins.right <= 0.0f) vp.w = fmaxf(0.0f, vp.w - LNV_W_SCROLLBAR_THICKNESS);
+                                    if (sb.shown[0] && ins.bottom <= 0.0f) vp.h = fmaxf(0.0f, vp.h - LNV_W_SCROLLBAR_THICKNESS);
+                                }
+                            }
+                        }
+                        vp = lnv_uiscroll_inside_(vp, ins);
+                        memset(&range, 0, sizeof(range));
+                        hooks->scroll_range(ui, anc, &range);
+                        dx_phys = lnv_uiscroll_nearest_(0.0, tb.x - vp.x, tb.x + tb.w - vp.x, vp.w);
+                        dx = range.from_right ? -dx_phys : dx_phys;
+                        if (dx < -range.back[0]) dx = -range.back[0];
+                        if (dx > range.forward[0]) dx = range.forward[0];
+                        dy = lnv_uiscroll_nearest_(0.0, tb.y - vp.y, tb.y + tb.h - vp.y, vp.h);
+                        if (dy < -range.back[1]) dy = -range.back[1];
+                        if (dy > range.forward[1]) dy = range.forward[1];
+                        if (dx != 0.0 || dy != 0.0) {
+                            if (!(animate && lnv_uiscroll_to_(ui, anc_h, lnv_vec2((float)dx, (float)dy), false))) {
+                                double delta[2];
+                                delta[0] = dx;
+                                delta[1] = dy;
+                                hooks->scroll_by(ui, anc_h, delta);
+                            }
+                            tb.x += range.from_right ? (float)dx : -(float)dx;
+                            tb.y -= (float)dy;
+                        } else {
+                            lnv_uiscroll_stop_(ui, anc_h);
+                        }
+                    }
+                    {
+                        const float x0 = fmaxf(tb.x, awb.x), y0 = fmaxf(tb.y, awb.y);
+                        const float x1 = fminf(tb.x + tb.w, awb.x + awb.w), y1 = fminf(tb.y + tb.h, awb.y + awb.h);
+                        tb = x1 > x0 && y1 > y0 ? lnv_rect(x0, y0, x1 - x0, y1 - y0) : awb;
+                    }
                 }
             }
         }
