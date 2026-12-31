@@ -9,7 +9,7 @@
  */
 #include "lunivect/core/files.h"
 #include "os.h"
-#define LNV_OS_PATH_NT_
+#include "os_nt.h"
 #include "os_path.h"
 
 #include <string.h>

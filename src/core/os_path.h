@@ -161,18 +161,3 @@ void lnv_os_path_free_(LnvOsPath_ *path);
 LnvResult lnv_os_system_path_(const char *path, LnvOsChar_ *out);
 
 #endif /* LUNIVECT_SRC_CORE_OS_PATH_H */
-
-/* Optional Windows ntdll types and lookup shared by files_tree.c and fs.c (include after os.h with LNV_OS_PATH_NT_). */
-#if defined(LNV_PLATFORM_WINDOWS) && defined(LNV_OS_PATH_NT_) && !defined(LUNIVECT_SRC_CORE_OS_PATH_NT_H)
-#  define LUNIVECT_SRC_CORE_OS_PATH_NT_H
-#  include <winternl.h>
-typedef NTSTATUS (NTAPI *LnvOsNtCreateFn_)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, IO_STATUS_BLOCK *,
-                                           LARGE_INTEGER *, ULONG, ULONG, ULONG, ULONG, void *, ULONG);
-typedef ULONG (NTAPI *LnvOsNtErrorFn_)(NTSTATUS);
-#  define LNV_OS_LOAD_NT_(out_create, out_error)                                                                 \
-       do {                                                                                                      \
-           HMODULE lnv_nt_mod_ = GetModuleHandleW(L"ntdll.dll");                                                 \
-           *(out_create) = lnv_nt_mod_ != NULL ? (LnvOsNtCreateFn_)(void *)GetProcAddress(lnv_nt_mod_, "NtCreateFile") : NULL; \
-           *(out_error) = lnv_nt_mod_ != NULL ? (LnvOsNtErrorFn_)(void *)GetProcAddress(lnv_nt_mod_, "RtlNtStatusToDosError") : NULL; \
-       } while (0)
-#endif
