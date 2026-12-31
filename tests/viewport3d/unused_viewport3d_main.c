@@ -29,7 +29,7 @@ int main(int argc, char **argv)
     }
 #endif
 #if !defined(LNV_TEST_USE_SCENE)
-    r += (int)lnv_ui_register_builtin_widgets(NULL, LNV_WIDGETS_LAYOUT);
+    r += (int)(lnv_ui_register_builtin_widgets)(NULL, LNV_WIDGETS_LAYOUT);   /* the function: it has all groups */
     r += (int)lnv_ui_draw(NULL, NULL);
 #endif
 #if defined(LNV_TEST_USE_ALL_PARTS)

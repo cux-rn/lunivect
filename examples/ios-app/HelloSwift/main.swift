@@ -25,11 +25,9 @@ final class Page {
             try check(lnv_node_create(ui, widget, &made))
             return made
         }
-        // A widget has to be registered before it is made. Those that are not do not come into the program.
-        try check(lnv_ui_register_widget_column(ui))
-        try check(lnv_ui_register_widget_text(ui))
-        try check(lnv_ui_register_widget_text_field(ui))
-        try check(lnv_ui_register_widget_button(ui))
+        // A widget has to be registered before it is made. The groups that are not named here do not come into the program.
+        try check(lnv_ui_register_layout_widgets(ui))
+        try check(lnv_ui_register_basic_widgets(ui))
 
         let column = try node(LNV_WIDGET_COLUMN)
         let title = try node(LNV_WIDGET_TEXT)

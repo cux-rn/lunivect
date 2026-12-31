@@ -140,6 +140,12 @@ if(NOT ANDROID AND NOT IOS)
                 target_compile_definitions(lnv_ui_styles_used PRIVATE LNV_TEST_WITH_TEXT LNV_TEST_WITH_UI)
             endif()
         endif()
+        if(TARGET Lunivect::UI)
+            # The groups that lnv_ui_register_builtin_widgets was not asked for are not in the program (KI-2276).
+            lnv_add_parts_test(ui.unused_widgets lnv_ui_layout_only ui/unused_widgets_main.c Lunivect::UI ui_layout_only)
+            lnv_add_parts_test(ui.unused_widgets_basic lnv_ui_basic_only ui/unused_widgets_main.c Lunivect::UI ui_basic_only)
+            target_compile_definitions(lnv_ui_basic_only_unused PRIVATE LNV_TEST_WITH_BASIC)
+        endif()
         if(TARGET Lunivect::Ext::Viewport3D)
             # 3D is not in a program with all built-in widgets, and the control is not in one that only draws a scene.
             lnv_add_parts_test(ext.viewport3d.unused lnv_v3d_parts viewport3d/unused_viewport3d_main.c Lunivect::Ext::Viewport3D viewport3d)

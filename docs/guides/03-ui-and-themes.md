@@ -15,7 +15,7 @@ LnvResult r = lnv_ui_register_builtin_widgets(
 if (r != LNV_OK) { /* handle error */ }
 ```
 
-四个位掩码，按需要写。**在意程序大小时不要用这个函数**，改成逐个写 `lnv_ui_register_widget_button(ui)` 这样的（每个控件都有一个）：没登记的控件不会链接进程序；而这个函数不管写了哪几组，都会把四组的 42 个控件全部带进来（KI-2276）。
+四个位掩码，按需要写：没写的那几组不会链接进程序（发布版；组要直接写在调用里，不要从变量传进来）。想更小，就逐个写 `lnv_ui_register_widget_button(ui)` 这样的，每个控件都有一个。C 和 C++ 以外的语言没有这个宏，用 `lnv_ui_register_layout_widgets(ui)`、`lnv_ui_register_basic_widgets(ui)`、`lnv_ui_register_extended_widgets(ui)`、`lnv_ui_register_pro_widgets(ui)`，一组一个函数。
 - `LNV_WIDGETS_LAYOUT`：布局，如 `Row`、`Grid`、`ScrollView`
 - `LNV_WIDGETS_BASIC`：基础，如 `Text`、`Button`、`TextField`
 - `LNV_WIDGETS_EXTENDED`：`ListView`、`SplitView`、`Menu`、`Dialog`、`TabView` 等

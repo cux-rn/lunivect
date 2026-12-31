@@ -818,21 +818,20 @@ REG_GROUP_NAMES = ("LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC", "LNV_WIDGETS_EXTEN
 
 
 def registration_groups(root):
-    """{group: [widget, ...]}: what lnv_ui_register_builtin_widgets registers, read from its code, so that no list has to be
-    kept up to date by hand. The comment of each LNV_WIDGETS_* in ui.h has to name the same widgets. {} without the code."""
-    code = root / "src" / "ui" / "ui_layout.c"
-    if not code.is_file():
+    """{group: [widget, ...]}: what lnv_ui_register_layout_widgets and the other three register, read from their code, so that no
+    list has to be kept up to date by hand. The comment of each LNV_WIDGETS_* in ui.h has to name the same widgets. {} without the
+    code."""
+    if not (root / "src" / "ui" / "ui_layout.c").is_file():
         return {}
-    body = re.search(r"^LnvResult lnv_ui_register_builtin_widgets\(.*?^}", code.read_text(encoding="utf-8"), re.M | re.S)
-    if body is None:
-        raise MetagenError(f"{code.name}: lnv_ui_register_builtin_widgets not found")
     header = (root / "include" / "lunivect" / "ui.h").read_text(encoding="utf-8")
-    parts = re.split(r"if \(\(groups & (LNV_WIDGETS_\w+)\) != 0u\) \{", body.group(0))
-    if tuple(parts[1::2]) != REG_GROUP_NAMES:
-        raise MetagenError(f"{code.name}: lnv_ui_register_builtin_widgets: expected one block for each of {REG_GROUP_NAMES}")
     groups = {}
-    for group, block in zip(parts[1::2], parts[2::2]):
-        groups[group] = ["".join(w.capitalize() for w in m.split("_")) for m in re.findall(r"\blnv_ui_register_widget_(\w+)", block)]
+    for group in REG_GROUP_NAMES:
+        short = group[len("LNV_WIDGETS_"):].lower()
+        code = root / "src" / "ui" / ("ui_layout.c" if short == "layout" else f"widgets/group_{short}.c")
+        body = re.search(rf"^LnvResult lnv_ui_register_{short}_widgets\(.*?^}}", code.read_text(encoding="utf-8") if code.is_file() else "", re.M | re.S)
+        if body is None:
+            raise MetagenError(f"{code.name}: lnv_ui_register_{short}_widgets not found")
+        groups[group] = ["".join(w.capitalize() for w in m.split("_")) for m in re.findall(r"\blnv_ui_register_widget_(\w+)", body.group(0))]
         doc = re.search(rf"^#define {group} \w+\s*/\* (.*?) \((\d+)[;)].*\*/$", header, re.M)
         if doc is None:
             raise MetagenError(f"ui.h: the comment of {group} does not have the form '/* Row, Column (2) */'")

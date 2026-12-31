@@ -9,6 +9,7 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 
 ### Compatibility
 
+- Built-in widgets (KI-2276): added `lnv_ui_register_layout_widgets`, `lnv_ui_register_basic_widgets`, `lnv_ui_register_extended_widgets` and `lnv_ui_register_pro_widgets`, one function for each group. In C and C++ `lnv_ui_register_builtin_widgets(ui, groups)` is now a macro of the same name that calls only the ones that are written in `groups`, so an optimized program no longer contains all 42 widgets: `hello-ui` went from 5 076 992 to 4 601 856 bytes. Sources stay as they are; the exported function is still there for other languages and for pointers to it.
 - iOS (`T7-IOS-01`, RFC-0025, experimental; tried in the simulator and on an iPad Pro with M4, not on an iPhone):
   - Added `lnv_ios_main` in `lunivect/platform_ios.h`, and the backend behind it: a window with a `CAMetalLayer`, touches with all the points that the display has skipped, safe area, rotation, split view, back and foreground, memory warnings. Nothing is drawn while nothing changes. `docs/guides/08-ios.md` shows a whole program.
   - Typing: the soft keyboard with every input method (pinyin, kana, Korean, dictation, emoji), the space bar as a trackpad, hardware keys with repeat, and what the keyboard covers, in step with its animation. Trackpad, mouse and Pencil on an iPad: hover, scroll, pinch, right button, pressure.

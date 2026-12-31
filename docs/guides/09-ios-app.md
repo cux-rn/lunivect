@@ -76,11 +76,8 @@ static LnvResult make_page(LnvUi *ui)
 {
     LnvNode page = {0u}, title = {0u}, button = {0u};
     LnvValue around = lnv_value_thickness(lnv_thickness_all(24.0f));
-    /* A widget has to be registered before it is made. Those that are not do not come into the program. */
-    LnvResult r = lnv_ui_register_widget_column(ui);
-    if (r == LNV_OK) r = lnv_ui_register_widget_text(ui);
-    if (r == LNV_OK) r = lnv_ui_register_widget_text_field(ui);
-    if (r == LNV_OK) r = lnv_ui_register_widget_button(ui);
+    /* A widget has to be registered before it is made. The groups that are not named here do not come into the program. */
+    LnvResult r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
 
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_COLUMN, &page);
     if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_TEXT, &title);
@@ -129,7 +126,7 @@ int main(int argc, char **argv)
 
 - 不能自己写循环，也没有 `lnv_app_run`：`lnv_ios_main` 启动 UIKit，程序第一次到前台时调用 `create_app`，之后每一帧由系统来叫。它不会返回。
 - `create_app` 返回错误时进程退出，原因在 Xcode 的控制台里。
-- **每种控件用以前登记一次**：`lnv_ui_register_widget_<名字>(ui)`，不登记就建不出来（日志里写着 `widget class … is not registered`）。没登记的控件不进程序。不想一个个写，用 `lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC)`，但是这样所有控件都会进程序（KI-2276）。
+- **控件用以前要登记**，不登记就建不出来（日志里写着 `widget class … is not registered`）。按组登记：C 用 `lnv_ui_register_builtin_widgets(ui, 组 | 组)`，Swift 一组一个函数；没写的组不进程序。每组有哪些控件见 [3.1](03-ui-and-themes.md)。只要其中几个、想更小，就逐个写 `lnv_ui_register_widget_<名字>(ui)`。
 - 控件、属性、事件和桌面上完全一样，见[第 3 章](03-ui-and-themes.md)。桌面和手机共用一份代码时，把 `main` 分开写就行，[8.1](08-ios.md) 有例子。
 
 ## 9.4 Swift
@@ -161,11 +158,9 @@ final class Page {
             try check(lnv_node_create(ui, widget, &made))
             return made
         }
-        // A widget has to be registered before it is made. Those that are not do not come into the program.
-        try check(lnv_ui_register_widget_column(ui))
-        try check(lnv_ui_register_widget_text(ui))
-        try check(lnv_ui_register_widget_text_field(ui))
-        try check(lnv_ui_register_widget_button(ui))
+        // A widget has to be registered before it is made. The groups that are not named here do not come into the program.
+        try check(lnv_ui_register_layout_widgets(ui))
+        try check(lnv_ui_register_basic_widgets(ui))
 
         let column = try node(LNV_WIDGET_COLUMN)
         let title = try node(LNV_WIDGET_TEXT)

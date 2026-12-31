@@ -153,6 +153,23 @@ class TestCheckUnusedParts(unittest.TestCase):
         self.assertEqual(guard.check(MSVC_UNUSED + machines, both, binary), [])
         self.assertEqual(len(guard.check(both, both, binary)), 1)
 
+    def test_groups_of_widgets(self) -> None:
+        """The names come from the comments in ui.h."""
+        def line(name):
+            return f" 0001:00000100       {name}             0000000140001100 f   x.c.obj\n"
+        self.assertEqual(list(guard.WIDGET_GROUPS), ["LNV_WIDGETS_LAYOUT", "LNV_WIDGETS_BASIC", "LNV_WIDGETS_EXTENDED", "LNV_WIDGETS_PRO"])
+        for group, last in (("LAYOUT", "scroll_view"), ("BASIC", "text_field"), ("EXTENDED", "video_view"), ("PRO", "menu_bar")):
+            self.assertRegex(f" lnv_ui_register_widget_{last} ", guard.WIDGET_GROUPS[f"LNV_WIDGETS_{group}"])
+        layout, basic = guard.FUNCTION_PARTS["ui_layout_only"], guard.FUNCTION_PARTS["ui_basic_only"]
+        without = MSVC_UNUSED + line("lnv_ui_register_widget_row") + line("lnv_ui_register_widget_scroll_view")
+        with_basic = without + line("lnv_ui_register_widget_check_box")
+        every = with_basic + line("lnv_ui_register_widget_split_view") + line("lnv_ui_register_widget_table_view")
+        self.assertEqual(guard.check(without, every, layout), [])
+        self.assertEqual(guard.check(with_basic, every, basic), [])
+        self.assertEqual(len(guard.check(with_basic, every, layout)), 1)
+        self.assertEqual(len(guard.check(every, every, basic)), 2)
+        self.assertEqual(len(guard.check(without + line("lnv_ui_register_pro_widgets"), every, basic)), 1)
+
     def test_parts_of_3d(self) -> None:
         def line(name):
             return f" 0001:00000100       {name}             0000000140001100 f   x.c.obj\n"

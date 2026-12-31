@@ -2090,11 +2090,78 @@ LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
 
 Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC,
 LNV_WIDGETS_EXTENDED, LNV_WIDGETS_PRO) on `ui` (RFC-0011 §6, RFC-0023 §1.3).
-Already-registered classes in the requested group are skipped idempotently.
+Already-registered classes in the requested group are skipped idempotently. In C and C++ only the groups that are written here are
+linked into the program (KI-2276), if it is built with optimizations.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Registers static built-in metadata into `ui`.
 @thread owner-thread
 @stability stable
+
+#### `lnv_ui_register_layout_widgets`
+
+```c
+LNV_API LnvResult lnv_ui_register_layout_widgets(LnvUi *ui);
+```
+
+Register the 7 layout containers: the group LNV_WIDGETS_LAYOUT of `lnv_ui_register_builtin_widgets` as a function of its own.
+Classes that are registered already are skipped.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Registers static built-in metadata into `ui`.
+@thread owner-thread
+@stability stable
+
+#### `lnv_ui_register_basic_widgets`
+
+```c
+LNV_API LnvResult lnv_ui_register_basic_widgets(LnvUi *ui);
+```
+
+Register the 14 widgets of the group LNV_WIDGETS_BASIC. Classes that are registered already are skipped.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Registers static built-in metadata into `ui`.
+@thread owner-thread
+@stability stable
+
+#### `lnv_ui_register_extended_widgets`
+
+```c
+LNV_API LnvResult lnv_ui_register_extended_widgets(LnvUi *ui);
+```
+
+Register the 8 widgets of the group LNV_WIDGETS_EXTENDED. Classes that are registered already are skipped.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Registers static built-in metadata into `ui`.
+@thread owner-thread
+@stability stable
+
+#### `lnv_ui_register_pro_widgets`
+
+```c
+LNV_API LnvResult lnv_ui_register_pro_widgets(LnvUi *ui);
+```
+
+Register the 13 widgets of the group LNV_WIDGETS_PRO. Classes that are registered already are skipped.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
+@ownership Registers static built-in metadata into `ui`.
+@thread owner-thread
+@stability stable
+
+#### `lnv_ui_check_widget_groups_`
+
+```c
+LNV_API LnvResult lnv_ui_check_widget_groups_(LnvUi *ui, uint32_t groups);
+```
+
+Internal: the errors of `lnv_ui_register_builtin_widgets`. @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD. @ownership Borrows `ui`. @thread owner-thread
+
+#### `lnv_ui_register_widget_groups_`
+
+```c
+LNV_INLINE LnvResult lnv_ui_register_widget_groups_(LnvUi *ui, uint32_t groups)
+;
+```
+
+Internal: what the macro `lnv_ui_register_builtin_widgets` calls. @return As `lnv_ui_register_builtin_widgets`. @ownership Borrows `ui`. @thread owner-thread
 
 #### `LnvUiCanvasDrawFn`
 

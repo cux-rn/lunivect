@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     lnv_canvas_draw_text_decorations(c, NULL, lnv_vec2(0.0f, 0.0f), paint.color);
 #endif
 #if defined(LNV_TEST_WITH_UI)
-    r += (int)lnv_ui_register_builtin_widgets(NULL, LNV_WIDGETS_LAYOUT);
+    r += (int)(lnv_ui_register_builtin_widgets)(NULL, LNV_WIDGETS_LAYOUT);   /* the function: it has all groups */
     r += (int)lnv_ui_icon_register(NULL, NULL, NULL);
 #endif
 #if defined(LNV_TEST_USE_ALL_PARTS)

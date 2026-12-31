@@ -1773,6 +1773,8 @@ typedef struct LnvUiCallbacksSem_ { /* with the parts of the semantics that are 
 LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvMetaClassDesc_ *meta_desc,
                                             const void *callbacks, size_t state_size, size_t state_align);
 void lnv_uireg_set_hooks_(LnvUi *ui, LnvWidgetClassId id, const LnvUiClassHooks_ *hooks);
+/* What the functions of the groups do: `fn` is the name of the one that was called. Registered already is no error. */
+LnvResult lnv_uireg_register_group_(LnvUi *ui, LnvResult (*const *fns)(LnvUi *), uint32_t count, const char *fn);
 void lnv_uireg_set_fonts_changed_(LnvUi *ui, LnvWidgetClassId id, void (*fonts_changed)(LnvUi *ui, const LnvUiNode_ *n));
 void lnv_uireg_set_project_(LnvUi *ui, LnvWidgetClassId id, const LnvUiProject_ *project);
 void lnv_uireg_set_ground_(LnvUi *ui, LnvWidgetClassId id, LnvUiGroundFn_ ground);

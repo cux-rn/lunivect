@@ -20502,6 +20502,36 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_register_layout_widgets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_layout_widgets(LnvUi *ui);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_basic_widgets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_basic_widgets(LnvUi *ui);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_extended_widgets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_extended_widgets(LnvUi *ui);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_pro_widgets",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_pro_widgets(LnvUi *ui);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_check_widget_groups_",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_check_widget_groups_(LnvUi *ui, uint32_t groups);",
+          "stability": "stable"
+        },
+        {
           "name": "lnv_ui_canvas_set_draw",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_ui_canvas_set_draw(LnvUi *ui, LnvNode node, LnvUiCanvasDrawFn fn, void *user);",
