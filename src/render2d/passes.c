@@ -325,6 +325,7 @@ static LnvResult r2d_try_to_place(LnvRender2D *r, bool apart, LnvR2dPlan_ *out, 
     for (i = 0u; i < r->pass_count; ++i) x.index[i] = UINT32_MAX;
     for (i = r->pass_first_run; i != 0u; i = r->passes[i].next_run) {
         const LnvR2dPass_ *p = &r->passes[i];
+        const LnvGpuFormatInfo *info = lnv_gpu_format_info(p->format);
         LnvR2dPlanPass_ *pp = &x.plan[n];
         if (!p->active) continue;
         pass_of[n] = i;
@@ -334,7 +335,7 @@ static LnvResult r2d_try_to_place(LnvRender2D *r, bool apart, LnvR2dPlan_ *out, 
         pp->tex_w = p->tex_w;
         pp->tex_h = p->tex_h;
         pp->format = (uint32_t)p->format;
-        pp->texel_bytes = lnv_gpu_format_info(p->format)->bytes_per_pixel;
+        pp->texel_bytes = info != NULL ? info->bytes_per_pixel : 4u;
         pp->alone = apart;
         pp->clear = p->replay != NULL && p->replay->clear_to_canvas ? 1u : 0u;
     }

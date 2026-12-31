@@ -45,7 +45,7 @@ void lnv_gpu_unseen_report_(LnvGpuUnseen_ *u, bool on)
 bool lnv_gpu_unseen_wants_refresh_(LnvGpuUnseen_ *u)
 {
     if (u->presents < u->refresh_at) return false;
-    u->refresh_at = u->presents + (u->refresh_ns == 0 ? 1u : LNV_GPU_UNSEEN_LOOK);
+    u->refresh_at = u->presents + (u->refresh_ns == 0 ? 1u : (uint32_t)LNV_GPU_UNSEEN_LOOK);
     return true;
 }
 
