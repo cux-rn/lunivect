@@ -1444,6 +1444,54 @@ static void test_hover_pressed_chains_and_detach(void)
 
 /* ==== 7. Event Queue Total String Bytes & Critical Queue Bounds (RFC-0011 §14) =============== */
 
+/* KI-2293: what the system tells and no control has a use for does not make the interface draw. A display that slows down when nothing moves
+ * says so, and the frame made it fast again. */
+static void test_not_for_the_interface(void)
+{
+    static const LnvEventType others[] = {LNV_EVENT_DISPLAYS_CHANGED, LNV_EVENT_CLIPBOARD_CHANGED, LNV_EVENT_FILE_DIALOG, LNV_EVENT_MEDIA_CONTROL,
+                                          LNV_EVENT_HOTKEY, LNV_EVENT_AUDIO_ROUTE_CHANGED, LNV_EVENT_GPU_DEVICE_RESTORED};
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUiFrameInfo fi;
+    LnvUi *ui = NULL;
+    LnvEvent ev;
+    size_t i;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    memset(&fi, 0, sizeof(fi));
+    fi.size = (uint32_t)sizeof(fi);
+    fi.width = fi.height = 100.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = LNV_NS_PER_MS;
+    for (i = 0u; i < 3u; ++i) {
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+    }
+    LNV_REQUIRE(!lnv_ui_needs_frame(ui, NULL));
+    for (i = 0u; i < LNV_ARRAY_COUNT(others); ++i) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = others[i];
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        if (lnv_ui_needs_frame(ui, NULL)) lnv_test_failf(__FILE__, __LINE__, "event 0x%x makes the interface draw", (unsigned)others[i]);
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+    }
+    for (i = 0u; i < 2u; ++i) {                            /* and what is for it does; "Copy" in the menu of the application is */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = i == 0u ? LNV_EVENT_POINTER_MOVE : LNV_EVENT_APP_MENU_ACTIVATED;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        fi.time_ns += 16 * LNV_NS_PER_MS;
+        LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+    }
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 static void test_queue_string_and_critical_limits(void)
 {
     LnvContext *ctx = NULL;
@@ -4338,6 +4386,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.commands_shortcuts_queue_overflow_and_zero_alloc", test_commands_shortcuts_queue_overflow_and_zero_alloc},
     {"ui.events.hover_pressed_chains_and_detach", test_hover_pressed_chains_and_detach},
     {"ui.events.queue_string_and_critical_limits", test_queue_string_and_critical_limits},
+    {"ui.events.not_for_the_interface", test_not_for_the_interface},
     {"ui.events.find_command_scopes_and_disabled", test_find_command_scopes_and_disabled},
     {"ui.events.nested_dispatch_stops_on_destroyed_node", test_nested_dispatch_stops_on_destroyed_node},
     {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},

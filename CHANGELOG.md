@@ -29,6 +29,8 @@ Hand-written summary of PRs merged after the generated `[1.0.0]` draft below (wh
 - Layers with filters are much cheaper where there are several of them (`T6-REF-02`): what does not need each other is drawn side by side in one render pass. A page of 24 cards with a shadow takes 6 render passes instead of 121. The new `LnvRender2DStats::render_passes` counts them; `layers` and `filter_passes` count the steps, as before.
 - **Changed**: when the graphics card has no memory for the texture that a layer, a clip or a filter needs, only what needs it is missing. `lnv_render2d_end` returns `LNV_OK`, `LnvRender2DStats::dropped_commands` counts what is missing, and the log says it once. Before, nothing of the whole canvas was drawn. The textures of a frame are used again by the next one without waiting for the graphics card, so a window that is always moving needs half as much memory for them.
 - Fixed: with OpenGL ES on some phones (Adreno 750) colours in sRGB targets jumped by one step from pixel to pixel, because dithering, which is on by default in OpenGL, was never switched off (KI-2277).
+- Fixed: a window that stands still was drawn again each time the display changed its refresh rate, which made a display that slows down by itself
+  fast again (KI-2293).
 - Android (`T7-AND-01`):
   - A window has the colours of its display (`lnv_window_color_auto`, RFC-0055): Display P3 with Vulkan and GLES3, light above white with Vulkan from
     Android 15 on.
