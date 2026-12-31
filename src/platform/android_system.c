@@ -20,15 +20,15 @@ static jclass g_lnv_ands_class_;                 /* as long as the process lives
 
 static void JNICALL lnv_ands_tell_(JNIEnv *env, jclass cls, jlong bridge, jint what, jint value, jbyteArray text)
 {
-    const jsize size = text != NULL ? (*env)->GetArrayLength(env, text) : 0;
-    jbyte *bytes = size > 0 ? (*env)->GetByteArrayElements(env, text, NULL) : NULL;
+    const jsize size = text != NULL ? LNV_JNI_(env)->GetArrayLength(env, text) : 0;
+    jbyte *bytes = size > 0 ? LNV_JNI_(env)->GetByteArrayElements(env, text, NULL) : NULL;
     LNV_UNUSED(cls);
     if (size > 0 && bytes == NULL) {
         (void)lnv_android_threw_(env);
         return;
     }
     lnv_and_post_((uint64_t)bridge, (int32_t)what, (int32_t)value, bytes, (size_t)size);
-    if (bytes != NULL) (*env)->ReleaseByteArrayElements(env, text, bytes, JNI_ABORT);
+    if (bytes != NULL) LNV_JNI_(env)->ReleaseByteArrayElements(env, text, bytes, JNI_ABORT);
 }
 
 bool lnv_and_java_(LnvPlatform *p, LnvAndJava_ *j)
@@ -55,7 +55,7 @@ void lnv_and_java_end_(LnvAndJava_ *j)
 
 jmethodID lnv_and_java_fn_(const LnvAndJava_ *j, const char *name, const char *signature)
 {
-    jmethodID fn = (*j->env)->GetStaticMethodID(j->env, j->system, name, signature);
+    jmethodID fn = LNV_JNI_(j->env)->GetStaticMethodID(j->env, j->system, name, signature);
     return lnv_android_threw_(j->env) ? NULL : fn;
 }
 
@@ -69,14 +69,14 @@ jstring lnv_and_java_text_(const LnvAndJava_ *j, const char *utf8)
     plain = (char *)lnv_alloc(a, cap, 1u);
     if (plain == NULL) return NULL;
     (void)lnv_and_utf8_to_mutf8_(utf8, len, plain, cap);
-    s = (*j->env)->NewStringUTF(j->env, plain);
+    s = LNV_JNI_(j->env)->NewStringUTF(j->env, plain);
     lnv_free(a, plain, cap, 1u);
     return lnv_android_threw_(j->env) ? NULL : s;
 }
 
 LnvResult lnv_and_java_take_(const LnvAndJava_ *j, jstring s, LnvStrBuf *out)
 {
-    const char *from = s != NULL ? (*j->env)->GetStringUTFChars(j->env, s, NULL) : NULL;
+    const char *from = s != NULL ? LNV_JNI_(j->env)->GetStringUTFChars(j->env, s, NULL) : NULL;
     const size_t len = from != NULL ? strlen(from) : 0u;
     LnvResult r = LNV_OK;
     if (from == NULL) {
@@ -90,7 +90,7 @@ LnvResult lnv_and_java_take_(const LnvAndJava_ *j, jstring s, LnvStrBuf *out)
         else r = lnv_strbuf_append(out, lnv_str_make(plain, lnv_and_mutf8_to_utf8_(from, len, plain, len + 1u)));
         lnv_free(a, plain, len + 1u, 1u);
     }
-    (*j->env)->ReleaseStringUTFChars(j->env, s, from);
+    LNV_JNI_(j->env)->ReleaseStringUTFChars(j->env, s, from);
     return r;
 }
 
@@ -116,7 +116,7 @@ static LnvResult lnv_ands_do_(LnvPlatform *p, const char *fn, const char *name, 
     m = lnv_and_java_fn_(&j, name, signature);
     if (m != NULL) {
         va_start(args, signature);
-        (*j.env)->CallStaticVoidMethodV(j.env, j.system, m, args);
+        LNV_JNI_(j.env)->CallStaticVoidMethodV(j.env, j.system, m, args);
         va_end(args);
     }
     lnv_and_java_end_(&j);
@@ -144,8 +144,8 @@ void lnv_and_typing_(JNIEnv *env)
     system = g_lnv_ands_class_;
     pthread_mutex_unlock(&g_lnv_ands_mu_);
     if (system == NULL) return;
-    m = (*env)->GetStaticMethodID(env, system, "typing", "()V");
-    if (!lnv_android_threw_(env) && m != NULL) (*env)->CallStaticVoidMethod(env, system, m);
+    m = LNV_JNI_(env)->GetStaticMethodID(env, system, "typing", "()V");
+    if (!lnv_android_threw_(env) && m != NULL) LNV_JNI_(env)->CallStaticVoidMethod(env, system, m);
     (void)lnv_android_threw_(env);
 }
 
@@ -222,7 +222,7 @@ LnvResult lnv_and_open_url(LnvPlatform *p, const char *url)
     } else {
         LnvAndJava_ j;
         if (lnv_and_java_(p, &j)) {
-            jstring to = (*j.env)->NewStringUTF(j.env, plain);      /* only what RFC 3986 allows */
+            jstring to = LNV_JNI_(j.env)->NewStringUTF(j.env, plain);      /* only what RFC 3986 allows */
             r = to != NULL ? lnv_ands_do_(p, fn, "openUrl", "(Landroid/app/Activity;Ljava/lang/String;)V", j.activity, to) : LNV_ERR_OUT_OF_MEMORY;
             lnv_and_java_end_(&j);
         } else {
@@ -247,8 +247,8 @@ static LnvResult lnv_ands_failed_(LnvPlatform *p, const char *fn, LnvResult r)
 
 static jbyteArray lnv_ands_bytes_(const LnvAndJava_ *j, const void *data, size_t size)
 {
-    jbyteArray a = (*j->env)->NewByteArray(j->env, (jsize)size);
-    if (a != NULL && size != 0u) (*j->env)->SetByteArrayRegion(j->env, a, 0, (jsize)size, (const jbyte *)data);
+    jbyteArray a = LNV_JNI_(j->env)->NewByteArray(j->env, (jsize)size);
+    if (a != NULL && size != 0u) LNV_JNI_(j->env)->SetByteArrayRegion(j->env, a, 0, (jsize)size, (const jbyte *)data);
     return lnv_android_threw_(j->env) ? NULL : a;
 }
 
@@ -256,15 +256,15 @@ static jbyteArray lnv_ands_bytes_(const LnvAndJava_ *j, const void *data, size_t
 static jbyteArray lnv_ands_get_(LnvPlatform *p, LnvAndJava_ *j, const char *type, LnvResult *r)
 {
     jmethodID get = lnv_and_java_fn_(j, "clipGet", "(Landroid/content/Context;Ljava/lang/String;I[I)[B");
-    jintArray why = (*j->env)->NewIntArray(j->env, 1);
+    jintArray why = LNV_JNI_(j->env)->NewIntArray(j->env, 1);
     jstring name = lnv_and_java_text_(j, type);
     jbyteArray got = NULL;
     jint code = -3;
     LNV_UNUSED(p);
     if (get != NULL && why != NULL && name != NULL) {
-        got = (jbyteArray)(*j->env)->CallStaticObjectMethod(j->env, j->system, get, j->activity, name, (jint)LNV_CLIPBOARD_MAX_BYTES, why);
+        got = (jbyteArray)LNV_JNI_(j->env)->CallStaticObjectMethod(j->env, j->system, get, j->activity, name, (jint)LNV_CLIPBOARD_MAX_BYTES, why);
         if (lnv_android_threw_(j->env)) got = NULL;
-        else (*j->env)->GetIntArrayRegion(j->env, why, 0, 1, &code);
+        else LNV_JNI_(j->env)->GetIntArrayRegion(j->env, why, 0, 1, &code);
     }
     (void)lnv_android_threw_(j->env);
     *r = got != NULL ? LNV_OK : lnv_and_java_result_(code);
@@ -280,10 +280,10 @@ LnvResult lnv_and_clipboard_get_text(LnvPlatform *p, LnvStrBuf *out)
     if (!lnv_and_java_(p, &j)) return lnv_ands_no_java_(p, fn);
     got = lnv_ands_get_(p, &j, "text/plain", &r);
     if (got != NULL) {
-        const jsize n = (*j.env)->GetArrayLength(j.env, got);
-        jbyte *bytes = n > 0 ? (*j.env)->GetByteArrayElements(j.env, got, NULL) : NULL;
+        const jsize n = LNV_JNI_(j.env)->GetArrayLength(j.env, got);
+        jbyte *bytes = n > 0 ? LNV_JNI_(j.env)->GetByteArrayElements(j.env, got, NULL) : NULL;
         if (n > 0) r = bytes != NULL ? lnv_strbuf_append(out, lnv_str_make((const char *)bytes, (size_t)n)) : LNV_ERR_OUT_OF_MEMORY;
-        if (bytes != NULL) (*j.env)->ReleaseByteArrayElements(j.env, got, bytes, JNI_ABORT);
+        if (bytes != NULL) LNV_JNI_(j.env)->ReleaseByteArrayElements(j.env, got, bytes, JNI_ABORT);
     }
     lnv_and_java_end_(&j);
     return r == LNV_ERR_NOT_FOUND ? LNV_OK : lnv_ands_failed_(p, fn, r);
@@ -292,9 +292,9 @@ LnvResult lnv_and_clipboard_get_text(LnvPlatform *p, LnvStrBuf *out)
 /* The rows of a picture to or from Java's ints, 0xAARRGGBB with straight alpha. */
 static bool lnv_ands_rows_(const LnvAndJava_ *j, jobject bitmap, int32_t w, int32_t h, uint8_t *rgba8, bool to_java)
 {
-    jclass cls = (*j->env)->GetObjectClass(j->env, bitmap);
-    jmethodID move = (*j->env)->GetMethodID(j->env, cls, to_java ? "setPixels" : "getPixels", "([IIIIIII)V");
-    jintArray row = (*j->env)->NewIntArray(j->env, w);
+    jclass cls = LNV_JNI_(j->env)->GetObjectClass(j->env, bitmap);
+    jmethodID move = LNV_JNI_(j->env)->GetMethodID(j->env, cls, to_java ? "setPixels" : "getPixels", "([IIIIIII)V");
+    jintArray row = LNV_JNI_(j->env)->NewIntArray(j->env, w);
     jint *px = (jint *)lnv_alloc(lnv_default_allocator(), (size_t)w * sizeof(jint), LNV_ALIGNOF(jint));
     bool good = move != NULL && row != NULL && px != NULL;
     int32_t x, y;
@@ -302,12 +302,12 @@ static bool lnv_ands_rows_(const LnvAndJava_ *j, jobject bitmap, int32_t w, int3
         uint8_t *at = rgba8 + (size_t)y * (size_t)w * 4u;
         if (to_java) {
             for (x = 0; x < w; ++x, at += 4) px[x] = (jint)((uint32_t)at[3] << 24 | (uint32_t)at[0] << 16 | (uint32_t)at[1] << 8 | at[2]);
-            (*j->env)->SetIntArrayRegion(j->env, row, 0, w, px);
+            LNV_JNI_(j->env)->SetIntArrayRegion(j->env, row, 0, w, px);
         }
-        (*j->env)->CallVoidMethod(j->env, bitmap, move, row, 0, w, 0, y, w, 1);
+        LNV_JNI_(j->env)->CallVoidMethod(j->env, bitmap, move, row, 0, w, 0, y, w, 1);
         good = !lnv_android_threw_(j->env);
         if (good && !to_java) {
-            (*j->env)->GetIntArrayRegion(j->env, row, 0, w, px);
+            LNV_JNI_(j->env)->GetIntArrayRegion(j->env, row, 0, w, px);
             for (x = 0; x < w; ++x, at += 4) {
                 const uint32_t c = (uint32_t)px[x];
                 at[0] = (uint8_t)(c >> 16);
@@ -327,21 +327,21 @@ static LnvResult lnv_ands_get_bmp_(LnvPlatform *p, LnvAndJava_ *j, uint8_t **out
 {
     const size_t most = ((size_t)LNV_CLIPBOARD_MAX_BYTES - LNV_BMP_HEADER_) / 4u;
     jmethodID get = lnv_and_java_fn_(j, "clipPicture", "(Landroid/content/Context;IJ[I)Landroid/graphics/Bitmap;");
-    jintArray why = (*j->env)->NewIntArray(j->env, 1);
+    jintArray why = LNV_JNI_(j->env)->NewIntArray(j->env, 1);
     jobject bitmap = NULL;
     jint code = -3;
     LnvResult r;
     if (get != NULL && why != NULL) {
-        bitmap = (*j->env)->CallStaticObjectMethod(j->env, j->system, get, j->activity, (jint)LNV_ANDS_SIDE_, (jlong)most, why);
+        bitmap = LNV_JNI_(j->env)->CallStaticObjectMethod(j->env, j->system, get, j->activity, (jint)LNV_ANDS_SIDE_, (jlong)most, why);
         if (lnv_android_threw_(j->env)) bitmap = NULL;
-        else (*j->env)->GetIntArrayRegion(j->env, why, 0, 1, &code);
+        else LNV_JNI_(j->env)->GetIntArrayRegion(j->env, why, 0, 1, &code);
     }
     (void)lnv_android_threw_(j->env);
     r = bitmap != NULL ? LNV_OK : lnv_and_java_result_(code);
     if (r == LNV_OK) {
-        jclass cls = (*j->env)->GetObjectClass(j->env, bitmap);
-        const jint w = (*j->env)->CallIntMethod(j->env, bitmap, (*j->env)->GetMethodID(j->env, cls, "getWidth", "()I"));
-        const jint h = (*j->env)->CallIntMethod(j->env, bitmap, (*j->env)->GetMethodID(j->env, cls, "getHeight", "()I"));
+        jclass cls = LNV_JNI_(j->env)->GetObjectClass(j->env, bitmap);
+        const jint w = LNV_JNI_(j->env)->CallIntMethod(j->env, bitmap, LNV_JNI_(j->env)->GetMethodID(j->env, cls, "getWidth", "()I"));
+        const jint h = LNV_JNI_(j->env)->CallIntMethod(j->env, bitmap, LNV_JNI_(j->env)->GetMethodID(j->env, cls, "getHeight", "()I"));
         size_t bytes;
         uint8_t *rgba8, *bmp;
         if (w <= 0 || h <= 0 || w > LNV_ANDS_SIDE_ || h > LNV_ANDS_SIDE_ || (size_t)w * (size_t)h > most) return LNV_ERR_LIMIT_EXCEEDED;
@@ -372,10 +372,10 @@ LnvResult lnv_and_clipboard_get_data(LnvPlatform *p, const char *mime_type, uint
     if (!lnv_and_java_(p, &j)) return lnv_ands_no_java_(p, fn);
     got = lnv_ands_get_(p, &j, lnv_platform_mime_is_plain_utf8_(canon) ? "text/plain" : canon, &r);
     if (got != NULL) {
-        const jsize n = (*j.env)->GetArrayLength(j.env, got);
+        const jsize n = LNV_JNI_(j.env)->GetArrayLength(j.env, got);
         uint8_t *to = n > 0 ? (uint8_t *)lnv_platform_clip_alloc_(p, (size_t)n, 1u) : NULL;
         if (to != NULL) {
-            (*j.env)->GetByteArrayRegion(j.env, got, 0, n, (jbyte *)to);
+            LNV_JNI_(j.env)->GetByteArrayRegion(j.env, got, 0, n, (jbyte *)to);
             *out_data = to;
             *out_size = (size_t)n;
         } else if (n > 0) {
@@ -397,7 +397,7 @@ static LnvResult lnv_ands_types_(LnvPlatform *p, LnvStrBuf *out)
     if (!lnv_and_java_(p, &j)) return r;
     get = lnv_and_java_fn_(&j, "clipTypes", "(Landroid/content/Context;)Ljava/lang/String;");
     if (get != NULL) {
-        jstring all = (jstring)(*j.env)->CallStaticObjectMethod(j.env, j.system, get, j.activity);
+        jstring all = (jstring)LNV_JNI_(j.env)->CallStaticObjectMethod(j.env, j.system, get, j.activity);
         if (lnv_android_threw_(j.env)) all = NULL;
         r = lnv_and_java_take_(&j, all, out);
         if (r == LNV_ERR_NOT_FOUND) r = LNV_OK;
@@ -459,10 +459,10 @@ LnvResult lnv_and_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *ite
         else if (!lnv_platform_mime_is_plain_utf8_(canon) && strcmp(canon, "text/html") != 0) others += 1u;
     }
     if (bmp != NULL) others += 1u;
-    string_class = (*j.env)->FindClass(j.env, "java/lang/String");
-    bytes_class = (*j.env)->FindClass(j.env, "[B");
-    types = (*j.env)->NewObjectArray(j.env, (jsize)others, string_class, NULL);
-    data = (*j.env)->NewObjectArray(j.env, (jsize)others, bytes_class, NULL);
+    string_class = LNV_JNI_(j.env)->FindClass(j.env, "java/lang/String");
+    bytes_class = LNV_JNI_(j.env)->FindClass(j.env, "[B");
+    types = LNV_JNI_(j.env)->NewObjectArray(j.env, (jsize)others, string_class, NULL);
+    data = LNV_JNI_(j.env)->NewObjectArray(j.env, (jsize)others, bytes_class, NULL);
     if (types == NULL || data == NULL) r = LNV_ERR_OUT_OF_MEMORY;
     for (i = 0u; i < count && r == LNV_OK; ++i) {
         char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
@@ -475,11 +475,11 @@ LnvResult lnv_and_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *ite
         } else if (strcmp(canon, "text/html") == 0) {
             html = bytes;
         } else {
-            jstring type = (*j.env)->NewStringUTF(j.env, canon);
-            (*j.env)->SetObjectArrayElement(j.env, types, (jsize)at, type);
-            (*j.env)->SetObjectArrayElement(j.env, data, (jsize)at, bytes);
-            (*j.env)->DeleteLocalRef(j.env, type);
-            (*j.env)->DeleteLocalRef(j.env, bytes);
+            jstring type = LNV_JNI_(j.env)->NewStringUTF(j.env, canon);
+            LNV_JNI_(j.env)->SetObjectArrayElement(j.env, types, (jsize)at, type);
+            LNV_JNI_(j.env)->SetObjectArrayElement(j.env, data, (jsize)at, bytes);
+            LNV_JNI_(j.env)->DeleteLocalRef(j.env, type);
+            LNV_JNI_(j.env)->DeleteLocalRef(j.env, bytes);
             at += 1u;
         }
     }
@@ -487,12 +487,14 @@ LnvResult lnv_and_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *ite
         LnvClipboardImage image;
         memset(&image, 0, sizeof(image));
         if (lnv_bmp_decode_(p, (const uint8_t *)bmp->data, bmp->size, &image, fn) == LNV_OK) {
-            jclass bitmaps = (*j.env)->FindClass(j.env, "android/graphics/Bitmap"), configs = (*j.env)->FindClass(j.env, "android/graphics/Bitmap$Config");
-            jfieldID full = (*j.env)->GetStaticFieldID(j.env, configs, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
-            jmethodID make = (*j.env)->GetStaticMethodID(j.env, bitmaps, "createBitmap", "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
+            jclass bitmaps = LNV_JNI_(j.env)->FindClass(j.env, "android/graphics/Bitmap");
+            jclass configs = LNV_JNI_(j.env)->FindClass(j.env, "android/graphics/Bitmap$Config");
+            jfieldID full = LNV_JNI_(j.env)->GetStaticFieldID(j.env, configs, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
+            jmethodID make = LNV_JNI_(j.env)->GetStaticMethodID(j.env, bitmaps, "createBitmap",
+                                                                  "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
             if (full != NULL && make != NULL) {
-                picture = (*j.env)->CallStaticObjectMethod(j.env, bitmaps, make, (jint)image.width, (jint)image.height,
-                                                           (*j.env)->GetStaticObjectField(j.env, configs, full));
+                picture = LNV_JNI_(j.env)->CallStaticObjectMethod(j.env, bitmaps, make, (jint)image.width, (jint)image.height,
+                                                                  LNV_JNI_(j.env)->GetStaticObjectField(j.env, configs, full));
             }
             if (lnv_android_threw_(j.env)) picture = NULL;
             if (picture == NULL || !lnv_ands_rows_(&j, picture, (int32_t)image.width, (int32_t)image.height, image.rgba8, true)) r = LNV_ERR_OUT_OF_MEMORY;
@@ -503,7 +505,7 @@ LnvResult lnv_and_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *ite
         put = lnv_and_java_fn_(&j, "clipPut", "(Landroid/content/Context;[B[B[Ljava/lang/String;[[BLandroid/graphics/Bitmap;)I");
         r = LNV_ERR_UNSUPPORTED;
         if (put != NULL) {
-            const jint code = (*j.env)->CallStaticIntMethod(j.env, j.system, put, j.activity, text, html, types, data, picture);
+            const jint code = LNV_JNI_(j.env)->CallStaticIntMethod(j.env, j.system, put, j.activity, text, html, types, data, picture);
             r = lnv_android_threw_(j.env) ? LNV_ERR_IO : lnv_and_java_result_(code);
         }
     }

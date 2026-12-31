@@ -28,7 +28,7 @@ static JNIEnv *lnv_mcd_enter_(const LnvMcd_ *s, const char *name, const char *si
 {
     JNIEnv *env = lnv_android_enter_(out_joined);
     if (env == NULL) return NULL;
-    *out = (*env)->GetStaticMethodID(env, s->session, name, signature);
+    *out = LNV_JNI_(env)->GetStaticMethodID(env, s->session, name, signature);
     if (*out != NULL) return env;
     lnv_android_leave_(env, *out_joined);
     return NULL;
@@ -75,14 +75,14 @@ LnvResult lnv_android_media_controls_create_(LnvPlatform *p, LnvMediaControls *m
         s->mc = mc;
         s->clock.rate = 1.0;
         s->session = lnv_android_class_(j.env, "org.lunivect.platform.LnvMediaSession", NULL, 0);
-        begin = s->session != NULL ? (*j.env)->GetStaticMethodID(j.env, s->session, "begin", "(Landroid/app/Activity;Ljava/lang/String;ZZ)V") : NULL;
+        begin = s->session != NULL ? LNV_JNI_(j.env)->GetStaticMethodID(j.env, s->session, "begin", "(Landroid/app/Activity;Ljava/lang/String;ZZ)V") : NULL;
         if (begin != NULL) {
-            (*j.env)->CallStaticVoidMethod(j.env, s->session, begin, j.activity, lnv_and_java_text_(&j, display_name),
-                                           enable_bg_audio ? JNI_TRUE : JNI_FALSE,
-                                           (flags & LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS) != 0u ? JNI_TRUE : JNI_FALSE);
+            LNV_JNI_(j.env)->CallStaticVoidMethod(j.env, s->session, begin, j.activity, lnv_and_java_text_(&j, display_name),
+                                                  enable_bg_audio ? JNI_TRUE : JNI_FALSE,
+                                                  (flags & LNV_MEDIA_CONTROLS_AUTO_AUDIO_FOCUS) != 0u ? JNI_TRUE : JNI_FALSE);
         }
         if (lnv_android_threw_(j.env) || begin == NULL) {
-            if (s->session != NULL) (*j.env)->DeleteGlobalRef(j.env, s->session);
+            if (s->session != NULL) LNV_JNI_(j.env)->DeleteGlobalRef(j.env, s->session);
             lnv_free(p->allocator, s, sizeof(*s), LNV_ALIGNOF(LnvMcd_));
             lnv_and_java_end_(&j);
             return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_media_controls_create: org.lunivect.platform.LnvMediaSession is not in the program");
@@ -106,9 +106,9 @@ void lnv_android_media_controls_destroy_(LnvMediaControls *mc)
     if (s == NULL) return;
     env = lnv_mcd_enter_(s, "finish", "()V", &finish, &joined);
     if (env != NULL) {
-        (*env)->CallStaticVoidMethod(env, s->session, finish);
+        LNV_JNI_(env)->CallStaticVoidMethod(env, s->session, finish);
         (void)lnv_android_threw_(env);
-        (*env)->DeleteGlobalRef(env, s->session);
+        LNV_JNI_(env)->DeleteGlobalRef(env, s->session);
         lnv_android_leave_(env, joined);
     }
     s->platform->mc_told = NULL;
@@ -124,7 +124,7 @@ LnvResult lnv_android_media_controls_set_state_(LnvMediaControls *mc, LnvMediaPl
     JNIEnv *env = s != NULL ? lnv_mcd_enter_(s, "state", "(II)V", &fn, &joined) : NULL;
     if (env == NULL) return LNV_ERR_IO;
     lnv_mc_clock_play_(&s->clock, state == LNV_MEDIA_PLAYBACK_PLAYING, lnv_time_now_ns());
-    (*env)->CallStaticVoidMethod(env, s->session, fn, (jint)state, (jint)caps);
+    LNV_JNI_(env)->CallStaticVoidMethod(env, s->session, fn, (jint)state, (jint)caps);
     lnv_android_leave_(env, joined);
     return LNV_OK;
 }
@@ -139,8 +139,8 @@ LnvResult lnv_android_media_controls_set_shuffle_repeat_(LnvMediaControls *mc, b
 /* A copy as a byte[]; NULL for nothing, or if there is no memory. */
 static jbyteArray lnv_mcd_bytes_(JNIEnv *env, const uint8_t *data, size_t size)
 {
-    jbyteArray a = data != NULL && size != 0u && size <= (size_t)INT32_MAX ? (*env)->NewByteArray(env, (jsize)size) : NULL;
-    if (a != NULL) (*env)->SetByteArrayRegion(env, a, 0, (jsize)size, (const jbyte *)data);
+    jbyteArray a = data != NULL && size != 0u && size <= (size_t)INT32_MAX ? LNV_JNI_(env)->NewByteArray(env, (jsize)size) : NULL;
+    if (a != NULL) LNV_JNI_(env)->SetByteArrayRegion(env, a, 0, (jsize)size, (const jbyte *)data);
     (void)lnv_android_threw_(env);
     return a;
 }
@@ -154,13 +154,13 @@ LnvResult lnv_android_media_controls_set_metadata_(LnvMediaControls *mc, const c
     jmethodID fn;
     if (s == NULL || len >= sizeof(s->track)) return LNV_ERR_IO;
     if (!lnv_and_java_(s->platform, &j)) return LNV_ERR_IO;
-    fn = (*j.env)->GetStaticMethodID(j.env, s->session, "metadata",
-                                     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J[B[BII)V");
+    fn = LNV_JNI_(j.env)->GetStaticMethodID(j.env, s->session, "metadata",
+                                            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J[B[BII)V");
     if (fn != NULL) {
-        (*j.env)->CallStaticVoidMethod(j.env, s->session, fn, lnv_and_java_text_(&j, title), lnv_and_java_text_(&j, artist),
-                                       lnv_and_java_text_(&j, album), lnv_and_java_text_(&j, track_id), (jlong)(duration_ns / LNV_NS_PER_MS),
-                                       lnv_mcd_bytes_(j.env, a->encoded, a->encoded_len),
-                                       lnv_mcd_bytes_(j.env, a->rgba, (size_t)a->width * a->height * 4u), (jint)a->width, (jint)a->height);
+        LNV_JNI_(j.env)->CallStaticVoidMethod(j.env, s->session, fn, lnv_and_java_text_(&j, title), lnv_and_java_text_(&j, artist),
+                                              lnv_and_java_text_(&j, album), lnv_and_java_text_(&j, track_id), (jlong)(duration_ns / LNV_NS_PER_MS),
+                                              lnv_mcd_bytes_(j.env, a->encoded, a->encoded_len),
+                                              lnv_mcd_bytes_(j.env, a->rgba, (size_t)a->width * a->height * 4u), (jint)a->width, (jint)a->height);
     }
     lnv_and_java_end_(&j);
     if (fn == NULL) return LNV_ERR_IO;
@@ -181,8 +181,8 @@ LnvResult lnv_android_media_controls_set_timeline_(LnvMediaControls *mc, int64_t
     s->clock.dur_ns = duration_ns;
     lnv_mc_clock_set_(&s->clock, position_ns, rate, sampled_ns);
     /* Its clock goes on while the device sleeps, and ours does not: where it is now is the same for both. */
-    (*env)->CallStaticVoidMethod(env, s->session, fn, (jlong)(lnv_mc_clock_at_(&s->clock, lnv_time_now_ns()) / LNV_NS_PER_MS),
-                                 (jlong)(duration_ns / LNV_NS_PER_MS), (jfloat)rate);
+    LNV_JNI_(env)->CallStaticVoidMethod(env, s->session, fn, (jlong)(lnv_mc_clock_at_(&s->clock, lnv_time_now_ns()) / LNV_NS_PER_MS),
+                                        (jlong)(duration_ns / LNV_NS_PER_MS), (jfloat)rate);
     lnv_android_leave_(env, joined);
     return LNV_OK;
 }

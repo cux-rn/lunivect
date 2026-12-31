@@ -11,6 +11,14 @@
 
 #include <jni.h>
 
+/* LNV_JNI_(env)->FindClass(env, name): the table of an environment or of the VM. The header of the NDK has another type for C++, which the
+ * single file has to compile as too. */
+#if defined(__cplusplus)
+#  define LNV_JNI_(env) ((env)->functions)
+#else
+#  define LNV_JNI_(env) (*(env))
+#endif
+
 LNV_EXTERN_C_BEGIN
 
 /* The environment of this thread, which joins Java if it has not: `*out_joined` is for lnv_android_leave_. NULL: nobody has called

@@ -42,7 +42,7 @@ LnvResult lnv_and_show_file_dialog(LnvPlatform *p, const LnvFileDialogDesc *desc
         jstring first = desc->kind == LNV_FILE_DIALOG_SAVE ? lnv_and_java_text_(&j, lnv_strbuf_cstr(&name)) : NULL;
         if (choose == NULL) r = LNV_ERR_UNSUPPORTED;
         else if ((endings.len != 0u && only == NULL) || (desc->kind == LNV_FILE_DIALOG_SAVE && first == NULL)) r = LNV_ERR_OUT_OF_MEMORY;
-        else (*j.env)->CallStaticVoidMethod(j.env, j.system, choose, j.activity, only, first, desc->allow_many ? JNI_TRUE : JNI_FALSE);
+        else LNV_JNI_(j.env)->CallStaticVoidMethod(j.env, j.system, choose, j.activity, only, first, desc->allow_many ? JNI_TRUE : JNI_FALSE);
         if (lnv_android_threw_(j.env) && r == LNV_OK) r = LNV_ERR_IO;
         lnv_and_java_end_(&j);
     }
@@ -127,8 +127,8 @@ LnvResult lnv_and_file_open(LnvPlatform *p, const char *uri, uint32_t flags, Lnv
                                : lnv_and_java_fn_(&j, "open", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)I");
         jstring from = lnv_and_java_text_(&j, uri), how = lnv_and_java_text_(&j, mode);
         if (open != NULL && from != NULL && how != NULL) {
-            const jint got = draws ? (*j.env)->CallStaticIntMethod(j.env, j.system, open, j.activity, from, how, (jint)LNV_ANDF_WAIT_MS_)
-                                   : (*j.env)->CallStaticIntMethod(j.env, j.system, open, j.activity, from, how);
+            const jint got = draws ? LNV_JNI_(j.env)->CallStaticIntMethod(j.env, j.system, open, j.activity, from, how, (jint)LNV_ANDF_WAIT_MS_)
+                                   : LNV_JNI_(j.env)->CallStaticIntMethod(j.env, j.system, open, j.activity, from, how);
             r = lnv_android_threw_(j.env) ? LNV_ERR_IO : lnv_and_java_result_(got);
             if (r == LNV_OK) out->fd = (int)got;
         } else if (open != NULL) {
@@ -148,7 +148,7 @@ LnvResult lnv_and_file_name(LnvPlatform *p, const char *uri, LnvStrBuf *out)
         jmethodID name = lnv_and_java_fn_(&j, "name", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;");
         jstring from = lnv_and_java_text_(&j, uri);
         if (name != NULL && from != NULL) {
-            jstring got = (jstring)(*j.env)->CallStaticObjectMethod(j.env, j.system, name, j.activity, from);
+            jstring got = (jstring)LNV_JNI_(j.env)->CallStaticObjectMethod(j.env, j.system, name, j.activity, from);
             r = lnv_android_threw_(j.env) ? LNV_ERR_IO : lnv_and_java_take_(&j, got, out);
         } else if (name != NULL) {
             r = LNV_ERR_OUT_OF_MEMORY;
@@ -168,8 +168,8 @@ LnvResult lnv_and_file_token(LnvPlatform *p, const char *uri, uint32_t flags, Ln
         jmethodID persist = lnv_and_java_fn_(&j, "persist", "(Landroid/content/Context;Ljava/lang/String;Z)I");
         jstring from = lnv_and_java_text_(&j, uri);
         if (persist != NULL && from != NULL) {
-            const jint got = (*j.env)->CallStaticIntMethod(j.env, j.system, persist, j.activity, from,
-                                                           (flags & LNV_PLATFORM_FILE_WRITE) != 0u ? JNI_TRUE : JNI_FALSE);
+            const jint got = LNV_JNI_(j.env)->CallStaticIntMethod(j.env, j.system, persist, j.activity, from,
+                                                                  (flags & LNV_PLATFORM_FILE_WRITE) != 0u ? JNI_TRUE : JNI_FALSE);
             r = lnv_android_threw_(j.env) ? LNV_ERR_IO : lnv_and_java_result_(got);
         } else if (persist != NULL) {
             r = LNV_ERR_OUT_OF_MEMORY;
