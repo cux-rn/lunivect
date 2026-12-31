@@ -4,6 +4,8 @@
  * it has been given a certificate for; it runs instead of the pages if Info.plist has the key LNVBench with "--plain" (tools/ios/
  * bench_app.py), or with that argument.
  * After five seconds the label says how many pictures the display has used; the same line is in lunivect-test.txt.
+ * With "--plain-gone" its scene has a class that the application does not have when it runs without this: it is the application from before
+ * an update that has no such class any more (KI-2292, tools/ios/update_test.py).
  * SPDX-License-Identifier: MIT
  */
 #include "device.h"
@@ -11,6 +13,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -127,6 +130,8 @@
 }
 @end
 
+static Class g_scene_class;
+
 @interface DtPlainApp : UIResponder <UIApplicationDelegate>
 @end
 @implementation DtPlainApp
@@ -136,21 +141,29 @@
     UISceneConfiguration *c = [UISceneConfiguration configurationWithName:nil sessionRole:session.role];
     LNV_UNUSED(app);
     LNV_UNUSED(options);
-    c.delegateClass = [DtPlainScene class];
+    c.delegateClass = g_scene_class;
     return c;
 }
 @end
 
 bool dt_plain_main(int argc, char **argv)
 {
-    bool asked = false;
+    bool asked = false, gone = false;
     int i;
     @autoreleasepool {
         NSString *key = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"LNVBench"];
-        asked = [key isKindOfClass:[NSString class]] && [key isEqualToString:@"--plain"];
+        if ([key isKindOfClass:[NSString class]]) {
+            gone = [key isEqualToString:@"--plain-gone"];
+            asked = gone || [key isEqualToString:@"--plain"];
+        }
     }
     for (i = 1; i < argc; ++i) asked = asked || strcmp(argv[i], "--plain") == 0;
     if (!asked) return false;
+    g_scene_class = [DtPlainScene class];
+    if (gone) {
+        g_scene_class = objc_allocateClassPair([DtPlainScene class], "DtGoneScene", 0);
+        objc_registerClassPair(g_scene_class);
+    }
     @autoreleasepool {
         (void)UIApplicationMain(argc, argv, nil, NSStringFromClass([DtPlainApp class]));
     }
