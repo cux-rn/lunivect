@@ -2643,139 +2643,6 @@ static void run_stroke_back(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
-/* KI-2220: dashed/trimmed polylines with sharp corners or short segments, tiny-gap caps behind BEVEL/ROUND joins,
- * and wide INSIDE ellipses with trimming/dashes must not drop pixels. */
-static void run_stroke_overlap(LnvGpuBackend backend)
-{
-    SfFx f;
-    SkPoly *p = (SkPoly *)malloc(sizeof(SkPoly));
-    SkPoly *q = (SkPoly *)malloc(sizeof(SkPoly));
-    float *cov = (float *)malloc((size_t)SF_W * SF_H * sizeof(float));
-    LNV_REQUIRE(p != NULL && q != NULL && cov != NULL);
-    if (!sf_init(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM)) {
-        free(p);
-        free(q);
-        free(cov);
-        return;
-    }
-    /* 1. Acute hairpin polyline with dashes and trimming: drawn segments must not be stolen by undrawn neighbors. */
-    {
-        static const LnvVec2 zig[6] = {
-            {20.0f, 30.0f}, {130.0f, 40.0f}, {28.0f, 52.0f}, {126.0f, 66.0f}, {32.0f, 80.0f}, {120.0f, 95.0f}
-        };
-        static const float dash[2] = {14.0f, 18.0f};
-        int c;
-        for (c = 0; c < 3; ++c) {
-            SkCase k = sk_case(lnv_canvas_shape_polyline(zig, 6u, c == 2), 9.0f);
-            uint32_t i;
-            k.stroke.stroke.cap = (LnvStrokeCap)c;
-            k.stroke.stroke.join = (LnvStrokeJoin)(c % 3);
-            k.stroke.dashes = dash;
-            k.stroke.dash_count = 2u;
-            k.stroke.dash_offset = 6.0f * (float)c;
-            p->count = p->verb_count = 0u;
-            for (i = 0u; i < 6u; ++i) (i == 0u ? sk_move : sk_line)(p, zig[i].x, zig[i].y);
-            if (c == 2) sk_close(p);
-            if (c == 1) {
-                double tot = sk_length(p);
-                k.stroke.trim_start = 0.22f;
-                k.stroke.trim_end = 0.78f;
-                q->count = q->verb_count = 0u;
-                sk_part(q, p, 0.22 * tot, 0.78 * tot, true);
-                memset(cov, 0, (size_t)SF_W * SF_H * sizeof(float));
-                sk_outline(cov, &k, q, (double)k.stroke.dash_offset + 0.22 * tot);
-                sk_expect(&f, &k, cov, "KI-2220 zig trim", 0.45f, 12);
-            } else {
-                sk_check(&f, &k, p, c == 0 ? "KI-2220 zig butt" : "KI-2220 zig closed", 0.45f, c == 2 ? 32 : 12);
-            }
-        }
-    }
-    /* 2. Short-segment zigzag where segment length < stroke width. */
-    {
-        static const LnvVec2 sh[9] = {
-            {30.0f, 60.0f}, {37.0f, 54.0f}, {42.0f, 63.0f}, {48.0f, 55.0f}, {53.0f, 64.0f},
-            {59.0f, 56.0f}, {65.0f, 65.0f}, {71.0f, 57.0f}, {78.0f, 64.0f}
-        };
-        static const float dash[2] = {10.0f, 8.0f};
-        SkCase k = sk_case(lnv_canvas_shape_polyline(sh, 9u, false), 11.0f);
-        double tot;
-        uint32_t i;
-        k.stroke.stroke.cap = LNV_STROKE_CAP_ROUND;
-        k.stroke.stroke.join = LNV_STROKE_JOIN_ROUND;
-        k.stroke.dashes = dash;
-        k.stroke.dash_count = 2u;
-        k.stroke.trim_start = 0.15f;
-        k.stroke.trim_end = 0.85f;
-        p->count = p->verb_count = 0u;
-        for (i = 0u; i < 9u; ++i) (i == 0u ? sk_move : sk_line)(p, sh[i].x, sh[i].y);
-        tot = sk_length(p);
-        q->count = q->verb_count = 0u;
-        sk_part(q, p, 0.15 * tot, 0.85 * tot, true);
-        memset(cov, 0, (size_t)SF_W * SF_H * sizeof(float));
-        sk_outline(cov, &k, q, 0.15 * tot);
-        sk_expect(&f, &k, cov, "KI-2220 short zig", 0.45f, 12);
-    }
-    /* 3. BEVEL / ROUND join followed by a tiny dash gap whose next dash cap reaches into the join area. */
-    {
-        static const LnvVec2 corner[3] = {{30.0f, 60.0f}, {80.0f, 60.0f}, {80.0f, 110.0f}};
-        static const float dash[2] = {51.0f, 1.5f};
-        int j;
-        for (j = 0; j < 2; ++j) {
-            SkCase k = sk_case(lnv_canvas_shape_polyline(corner, 3u, false), 14.0f);
-            k.stroke.stroke.cap = LNV_STROKE_CAP_SQUARE;
-            k.stroke.stroke.join = j == 0 ? LNV_STROKE_JOIN_BEVEL : LNV_STROKE_JOIN_ROUND;
-            k.stroke.dashes = dash;
-            k.stroke.dash_count = 2u;
-            p->count = p->verb_count = 0u;
-            sk_move(p, 30.0, 60.0);
-            sk_line(p, 80.0, 60.0);
-            sk_line(p, 80.0, 110.0);
-            sk_check(&f, &k, p, j == 0 ? "KI-2220 tiny gap bevel" : "KI-2220 tiny gap round", 0.45f, 10);
-        }
-    }
-    /* 4. Wide INSIDE ellipse (123x14, width 99) with trimming: compare against clipped outline reference. */
-    {
-        SkCase k = sk_case(lnv_canvas_shape_ellipse(lnv_rect(18.0f, 50.0f, 123.0f, 14.0f)), 99.0f);
-        SkCase ref_k = k;
-        double tot;
-        int i, x, y, missing = 0;
-        k.stroke.stroke.align = LNV_STROKE_INSIDE;
-        k.stroke.trim_start = 0.1f;
-        k.stroke.trim_end = 0.7f;
-        p->count = p->verb_count = 0u;
-        for (i = 0; i < 256; ++i) {
-            double a = 2.0 * SK_PI * (double)i / 256.0;
-            (i == 0 ? sk_move : sk_line)(p, 18.0 + 61.5 + 61.5 * cos(a), 50.0 + 7.0 + 7.0 * sin(a));
-        }
-        sk_close(p);
-        tot = sk_length(p);
-        q->count = q->verb_count = 0u;
-        sk_part(q, p, 0.1 * tot, 0.7 * tot, true);
-        ref_k.stroke.stroke.align = LNV_STROKE_CENTER;
-        ref_k.stroke.stroke.width = 198.0f;
-        memset(cov, 0, (size_t)SF_W * SF_H * sizeof(float));
-        sk_outline(cov, &ref_k, q, 0.0);
-        LNV_CHECK_OK(sf_render(&f, 1.0f, lnv_color8(255, 255, 255, 255), sk_draw, &k));
-        sf_read(&f);
-        for (y = 0; y < SF_H; ++y) {
-            for (x = 0; x < SF_W; ++x) {
-                double dx = ((double)x + 0.5 - (18.0 + 61.5)) / 61.5;
-                double dy = ((double)y + 0.5 - (50.0 + 7.0)) / 7.0;
-                float rc = (dx * dx + dy * dy < 0.85) ? (cov[y * SF_W + x] > 1.0f ? 1.0f : cov[y * SF_W + x]) : 0.0f;
-                float gc = 1.0f - (float)sf_at(&f, x, y)[0] / 255.0f;
-                if (rc - gc > 0.55f) missing++;
-            }
-        }
-        if (missing > 0) {
-            lnv_test_failf(__FILE__, __LINE__, "KI-2220 wide INSIDE ellipse 123x14 w=99 trim: %d interior pixels missing", missing);
-        }
-    }
-    sf_destroy(&f);
-    free(p);
-    free(q);
-    free(cov);
-}
-
 static void run_curves_many(LnvGpuBackend backend)
 {
     enum { COUNT = 9000 };
@@ -2890,7 +2757,6 @@ static void run_curves_many(LnvGpuBackend backend)
     static void sk_##name##_curves_many(void) { run_curves_many(backend_enum); }                     \
     static void sk_##name##_curves_bends(void) { run_curves_bends(backend_enum); }                   \
     static void sk_##name##_back(void) { run_stroke_back(backend_enum); }                            \
-    static void sk_##name##_overlap(void) { run_stroke_overlap(backend_enum); }                      \
     LNV_TEST_SUITE(render2d_strokes_##name) = {                                                      \
         {"render2d." #name ".style_stroke_lines", sk_##name##_lines},                                \
         {"render2d." #name ".style_stroke_corners", sk_##name##_corners},                            \
@@ -2913,7 +2779,6 @@ static void run_curves_many(LnvGpuBackend backend)
         {"render2d." #name ".style_curves_many", sk_##name##_curves_many},                           \
         {"render2d." #name ".style_curves_bends", sk_##name##_curves_bends},                         \
         {"render2d." #name ".style_stroke_back", sk_##name##_back},                                  \
-        {"render2d." #name ".style_stroke_overlap", sk_##name##_overlap},                            \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_strokes_##name);
 

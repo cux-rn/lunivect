@@ -32,11 +32,6 @@
 /* Geometry that is kept (kept.c): from so many pieces on, as soon as it comes again in a later frame. */
 #define R2D_STK_KEEP_MIN_PIECES 256u
 
-/* KI-2220: for shapes up to 254 pieces, publish the pieces into StyleTable so each pixel resolves ownership only among
- * pieces that actually draw there (capped at 16 overlapping neighbors per piece). */
-#define R2D_STK_TABLE_MAX_PIECES 254u
-#define R2D_STK_MAX_NEIGHBORS 16u
-
 /* Pixels inside of a rectangle from which on it is drawn as a frame. */
 #define R2D_STK_FRAME_MIN 2048.0
 
@@ -101,13 +96,10 @@ static void r2d_stk_pattern(R2dStk_ *k)
 
 /* Put the style into a table. `total`: length of the whole shape, like half_w in units of the instances. `out_index`: NULL for
  * pieces with a buffer of their own, which may be kept for later frames. */
-static bool r2d_stk_style_extra(R2dStk_ *k, double half_w, double total, const float (*extra)[4], uint32_t extra_rows,
-                                LnvR2dDrawItem_ *item, uint32_t *out_index)
+static bool r2d_stk_style(R2dStk_ *k, double half_w, double total, LnvR2dDrawItem_ *item, uint32_t *out_index)
 {
     float (*row)[4] = &k->style.row[LNV_R2D_FX_PAINT_ROWS];
     row[0][0] = (float)half_w;
-    row[1][2] = extra_rows > 0u ? (float)(k->style.rows + k->style.stop_rows) : 0.0f;
-    row[1][3] = 0.0f;
     row[2][0] = -R2D_STK_FAR;
     row[2][1] = R2D_STK_FAR;
     row[2][2] = 1.0f;
@@ -122,12 +114,7 @@ static bool r2d_stk_style_extra(R2dStk_ *k, double half_w, double total, const f
         }
     }
     item->custom_shader = k->shader;
-    return lnv_r2d_fx_style_extra_(k->c, &k->style, extra, extra_rows, r2d_stk_fn, item, out_index);
-}
-
-static bool r2d_stk_style(R2dStk_ *k, double half_w, double total, LnvR2dDrawItem_ *item, uint32_t *out_index)
-{
-    return r2d_stk_style_extra(k, half_w, total, NULL, 0u, item, out_index);
+    return lnv_r2d_fx_style_(k->c, &k->style, r2d_stk_fn, item, out_index);
 }
 
 /* How much longer the dashes of a closed contour are drawn, so that a whole number of patterns fits. */
@@ -466,25 +453,8 @@ static void r2d_stk_vertex(const R2dStk_ *k, const R2dStkContour_ *q, uint32_t j
     }
 }
 
-/* True if a trim or dash boundary can fall within `half_w` of contour length `at`, so a smooth vertex needs `half_w` quad reach. */
-static bool r2d_stk_cap_near(const R2dStk_ *k, double at, double before, double contour_len, double shape_total, double half_w)
-{
-    if (k->stroke->stroke.cap == LNV_STROKE_CAP_BUTT) return false;
-    if (k->period > 0.0 && k->period < contour_len + 2.0 * half_w) return true;
-    if (!k->whole) {
-        double s = at + before;
-        double t0 = k->from > 0.0 ? k->from * shape_total : -R2D_STK_FAR;
-        double t1 = k->to < 1.0 ? k->to * shape_total : R2D_STK_FAR;
-        if (fabs(s - t0) <= half_w + 1.0 || fabs(s - t1) <= half_w + 1.0) return true;
-        if (k->to > 1.0 && fabs(s - (k->to - 1.0) * shape_total) <= half_w + 1.0) return true;
-    }
-    return false;
-}
-
-/* Write the instances of a contour. `before`: length of the contours before it. When `seg_rows` is non-NULL, also fill
- * 3 StyleTable rows and a DIP bounding box per piece for KI-2220 drawn-segment ownership. */
+/* Write the instances of a contour. `before`: length of the contours before it. */
 static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q, double half_w, double before,
-                                      double shape_total, uint32_t base_idx, float (*seg_rows)[4], float (*dip_boxes)[4],
                                       LnvR2dInstance_ *dst, float box[4])
 {
     const float *m = k->phys.m;
@@ -503,7 +473,6 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         LnvR2dInstance_ inst;
         bool last = i + 1u == q->pieces;
         const double *a = q->pts[i];
-        const double *b = q->count == 1u ? a : q->pts[i + 1u == q->count ? 0u : i + 1u];
         double ext0, ext1, wide = half_w, turned[2], flags;
         float mx, my, cx, cy, ax, ay;
 
@@ -520,8 +489,6 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         inst.xform_t_size[2] = (float)len;
         ext0 = at0.type == R2D_STK_OPEN ? (k->stroke->stroke.cap == LNV_STROKE_CAP_BUTT ? 0.0 : half_w) : at0.reach;
         ext1 = at1.type == R2D_STK_OPEN ? (k->stroke->stroke.cap == LNV_STROKE_CAP_BUTT ? 0.0 : half_w) : at1.reach;
-        if (ext0 < half_w && r2d_stk_cap_near(k, s, before, q->length, shape_total, half_w)) ext0 = half_w;
-        if (ext1 < half_w && r2d_stk_cap_near(k, s + len, before, q->length, shape_total, half_w)) ext1 = half_w;
         if (square && (at0.type == R2D_STK_CORNER || at1.type == R2D_STK_CORNER)) {
             /* The corners of a square cap of the piece beside this one are further away than half the width. */
             wide = half_w * 1.4143;
@@ -556,33 +523,6 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
         inst.meta[1] = fit;
         inst.meta[2] = (float)flags;
 
-        if (seg_rows != NULL) {
-            uint32_t idx = base_idx + i;
-            uint32_t prev_idx = at0.type == R2D_STK_OPEN ? 255u : (i == 0u ? base_idx + q->pieces - 1u : idx - 1u);
-            uint32_t next_idx = at1.type == R2D_STK_OPEN ? 255u : (last ? base_idx : idx + 1u);
-            double lx = 0.5 * (len + ext1 - ext0), hx = 0.5 * (len + ext1 + ext0) + (double)mx, hy = wide + (double)my;
-            double dcx = a[0] + lx * dir[0], dcy = a[1] + lx * dir[1];
-            double dex = fabs(dir[0]) * hx + fabs(dir[1]) * hy, dey = fabs(dir[1]) * hx + fabs(dir[0]) * hy;
-            float (*sr)[4] = seg_rows + (size_t)idx * 3u;
-            inst.xform_t_size[3] = (float)idx;
-            sr[0][0] = (float)a[0];
-            sr[0][1] = (float)a[1];
-            sr[0][2] = (float)b[0];
-            sr[0][3] = (float)b[1];
-            sr[1][0] = (float)s;
-            sr[1][1] = (float)q->length;
-            sr[1][2] = (float)before;
-            sr[1][3] = fit;
-            sr[2][0] = (float)flags;
-            sr[2][1] = (float)(prev_idx + next_idx * 256u);
-            sr[2][2] = (float)ext0;
-            sr[2][3] = (float)ext1;
-            dip_boxes[idx][0] = (float)(dcx - dex);
-            dip_boxes[idx][1] = (float)(dcy - dey);
-            dip_boxes[idx][2] = (float)(dcx + dex);
-            dip_boxes[idx][3] = (float)(dcy + dey);
-        }
-
         cx = inst.xform_t_size[0] + inst.xform_m[0] * inst.quad[0];
         cy = inst.xform_t_size[1] + inst.xform_m[1] * inst.quad[0];
         ax = fabsf(inst.xform_m[0] * inst.quad[2]) + fabsf(inst.xform_m[2] * inst.quad[3]);
@@ -608,58 +548,13 @@ static LnvR2dInstance_ *r2d_stk_write(const R2dStk_ *k, const R2dStkContour_ *q,
     return dst;
 }
 
-/* Fill each piece's paint0[0..3] with up to R2D_STK_MAX_NEIGHBORS overlapping neighbor indices (3x8-bit per float, 255 = end). */
-static void r2d_stk_pack_neighbors(LnvR2dInstance_ *insts, const float (*dip_boxes)[4], const float (*seg_rows)[4], uint32_t count)
-{
-    uint32_t i, j, k;
-    for (i = 0u; i < count; ++i) {
-        uint32_t nb[R2D_STK_MAX_NEIGHBORS];
-        uint32_t rank[R2D_STK_MAX_NEIGHBORS];
-        uint32_t nb_count = 0u;
-        uint32_t pn = (uint32_t)(seg_rows[(size_t)i * 3u + 2u][1] + 0.5f);
-        uint32_t p0 = pn & 255u, p1 = (pn >> 8) & 255u;
-        const float *bi = dip_boxes[i];
-        for (j = 0u; j < count; ++j) {
-            const float *bj;
-            uint32_t d, rnk, pos;
-            if (j == i) continue;
-            bj = dip_boxes[j];
-            if (bi[2] < bj[0] || bj[2] < bi[0] || bi[3] < bj[1] || bj[3] < bi[1]) continue;
-            d = j > i ? j - i : i - j;
-            if (count - d < d) d = count - d;
-            rnk = (j == p0 || j == p1) ? 0u : d;
-            if (nb_count < R2D_STK_MAX_NEIGHBORS) {
-                pos = nb_count++;
-            } else if (rnk < rank[R2D_STK_MAX_NEIGHBORS - 1u]) {
-                pos = R2D_STK_MAX_NEIGHBORS - 1u;
-            } else {
-                continue;
-            }
-            while (pos > 0u && rnk < rank[pos - 1u]) {
-                nb[pos] = nb[pos - 1u];
-                rank[pos] = rank[pos - 1u];
-                pos--;
-            }
-            nb[pos] = j;
-            rank[pos] = rnk;
-        }
-        while (nb_count < R2D_STK_MAX_NEIGHBORS) nb[nb_count++] = 255u;
-        /* Pack 2 indices per float (max 65535) across paint0[0..3] and paint1[0..3] (16 neighbors total). */
-        for (k = 0u; k < 4u; ++k) {
-            insts[i].paint0[k] = (float)(nb[k * 2u] + nb[k * 2u + 1u] * 256u);
-            insts[i].paint1[k] = (float)(nb[8u + k * 2u] + nb[8u + k * 2u + 1u] * 256u);
-        }
-    }
-}
-
 /* ---- Polylines and paths ---------------------------------------------------------------------- */
 
-static void r2d_stk_push_run(R2dStk_ *k, double half_w, uint64_t buffer, uint64_t offset, uint32_t count, double total,
-                             const float (*extra)[4], uint32_t extra_rows, const float box[4])
+static void r2d_stk_push_run(R2dStk_ *k, double half_w, uint64_t buffer, uint64_t offset, uint32_t count, double total, const float box[4])
 {
     LnvR2dDrawItem_ item;
     memset(&item, 0, sizeof(item));
-    if (!r2d_stk_style_extra(k, half_w, total, extra, extra_rows, &item, NULL)) return;
+    if (!r2d_stk_style(k, half_w, total, &item, NULL)) return;
     item.draw_kind = LNV_R2D_DRAW_RUN;
     item.fx.inst_buf = buffer;
     item.fx.inst_off = offset;
@@ -681,66 +576,6 @@ static bool r2d_stk_frame_mem(R2dStk_ *k, uint64_t pieces, LnvGpuTransient *out)
     }
     r->pending_upload_bytes_for_pass += pieces * sizeof(LnvR2dInstance_);
     return true;
-}
-
-/* Return true if the stroke shape may have non-adjacent overlapping segments, acute corners/short segments
- * with dashes or trim, tiny dash gaps at bevel/round corners, or non-center alignment (KI-2220). Simple
- * obtuse non-overlapping strokes stay on the fast 1-row StyleTable path without extra GPU batch flushes. */
-static bool r2d_stk_needs_table(const R2dStk_ *k, const R2dStkContour_ *list, uint32_t n, uint32_t pieces,
-                                double half_w)
-{
-    const LnvCanvasStroke *cs = k->stroke;
-    bool has_breaks = cs->dash_count > 0u || !k->whole;
-    uint32_t i;
-    if (pieces <= 1u) return false;
-    if (n > 1u || cs->stroke.align != LNV_STROKE_CENTER) return true;
-    if (cs->dash_count > 0u &&
-        (cs->stroke.join == LNV_STROKE_JOIN_BEVEL || cs->stroke.join == LNV_STROKE_JOIN_ROUND)) {
-        uint32_t di;
-        for (di = 1u; di < cs->dash_count; di += 2u) {
-            if ((double)cs->dashes[di] < 2.0 * half_w) return true;
-        }
-        if ((cs->dash_count & 1u) != 0u) {
-            for (di = 0u; di < cs->dash_count; di += 2u) {
-                if ((double)cs->dashes[di] < 2.0 * half_w) return true;
-            }
-        }
-    }
-    {
-        const R2dStkContour_ *q = &list[0];
-        double prev_d[2] = {0.0, 0.0};
-        uint32_t m = q->pieces;
-        if (q->closed) (void)r2d_stk_dir(q, m - 1u, prev_d);
-        for (i = 0u; i < m; ++i) {
-            double d[2], len = r2d_stk_dir(q, i, d);
-            if (has_breaks && len < 4.0 * half_w) return true;
-            if ((q->closed || i > 0u) && prev_d[0] * d[0] + prev_d[1] * d[1] < 0.0) return true;
-            prev_d[0] = d[0];
-            prev_d[1] = d[1];
-        }
-        if (m >= 4u || (m == 3u && !q->closed)) {
-            double pad = 2.0 * half_w + 2.0;
-            uint32_t a, b;
-            for (a = 0u; a < m; ++a) {
-                const double *a0 = q->pts[a], *a1 = q->pts[(a + 1u) % q->count];
-                double ax0 = fmin(a0[0], a1[0]) - pad, ax1 = fmax(a0[0], a1[0]) + pad;
-                double ay0 = fmin(a0[1], a1[1]) - pad, ay1 = fmax(a0[1], a1[1]) + pad;
-                for (b = a + 2u; b < m; ++b) {
-                    const double *b0, *b1;
-                    double bx0, bx1, by0, by1;
-                    if (q->closed && a == 0u && b + 1u == m) continue;
-                    b0 = q->pts[b];
-                    b1 = q->pts[(b + 1u) % q->count];
-                    bx0 = fmin(b0[0], b1[0]);
-                    bx1 = fmax(b0[0], b1[0]);
-                    by0 = fmin(b0[1], b1[1]);
-                    by1 = fmax(b0[1], b1[1]);
-                    if (ax1 >= bx0 && bx1 >= ax0 && ay1 >= by0 && by1 >= ay0) return true;
-                }
-            }
-        }
-    }
-    return false;
 }
 
 /* `key`: NULL if it is not worth keeping. */
@@ -804,79 +639,37 @@ static void r2d_stk_contours(R2dStk_ *k, const LnvR2dFlatPath_ *flat, const LnvR
     memset(&mem, 0, sizeof(mem));
     if (own == NULL && !r2d_stk_frame_mem(k, pieces, &mem)) return;
     dst = own != NULL ? own : (LnvR2dInstance_ *)mem.data;
-    {
-        float (*extra_rows)[4] = NULL;
-        float (*dip_boxes)[4] = NULL;
-        uint32_t extra_count = 0u, base_idx = 0u;
-        const float *pm = k->phys.m;
-        double m00 = pm[0], m10 = pm[1], m01 = pm[3], m11 = pm[4], tx = pm[6], ty = pm[7];
-        double det = m00 * m11 - m10 * m01;
-        double scale2 = m00 * m00 + m10 * m10 + m01 * m01 + m11 * m11;
-        uint32_t style_total = k->style.rows + k->style.stop_rows;
-        if (own == NULL && pieces <= R2D_STK_TABLE_MAX_PIECES &&
-            style_total + 2u + (uint32_t)pieces * 3u <= LNV_R2D_FX_TABLE_ROWS &&
-            isfinite(det) && fabs(det) > 1e-12 * scale2 &&
-            r2d_stk_needs_table(k, list, n, (uint32_t)pieces, half_w)) {
-            uint32_t ec = 2u + (uint32_t)pieces * 3u;
-            extra_rows = (float (*)[4])lnv_arena_alloc(&r->frame_arena, (size_t)ec * sizeof(*extra_rows), 16u);
-            dip_boxes = (float (*)[4])lnv_arena_alloc(&r->frame_arena, (size_t)pieces * sizeof(*dip_boxes), 16u);
-            if (extra_rows != NULL && dip_boxes != NULL) {
-                double im00 = m11 / det, im10 = -m10 / det, im01 = -m01 / det, im11 = m00 / det;
-                extra_rows[0][0] = (float)im00;
-                extra_rows[0][1] = (float)im10;
-                extra_rows[0][2] = (float)im01;
-                extra_rows[0][3] = (float)im11;
-                extra_rows[1][0] = (float)-(im00 * tx + im01 * ty);
-                extra_rows[1][1] = (float)-(im10 * tx + im11 * ty);
-                extra_rows[1][2] = 0.0f;
-                extra_rows[1][3] = 0.0f;
-                extra_count = ec;
-            } else {
-                extra_rows = NULL;
-                dip_boxes = NULL;
-            }
-        }
-        {
-            LnvR2dInstance_ *start_dst = dst;
-            for (i = 0u; i < n; ++i) {
-                dst = r2d_stk_write(k, &list[i], half_w, before, total, base_idx,
-                                    extra_count > 0u ? extra_rows + 2u : NULL, dip_boxes, dst, box);
-                base_idx += list[i].pieces;
-                before += list[i].length;
-            }
-            if (extra_count > 0u) {
-                r2d_stk_pack_neighbors(start_dst, dip_boxes, extra_rows + 2u, (uint32_t)pieces);
-            }
-        }
-        if (own != NULL) {
-            LnvGpuBufferDesc bd;
-            memset(&bd, 0, sizeof(bd));
-            bd.size = (uint32_t)sizeof(bd);
-            bd.byte_size = bytes;
-            bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
-            bd.memory = LNV_GPU_MEMORY_GPU;
-            bd.debug_name = "render2d.stroke";
-            if (lnv_gpu_buffer_create(r->device, &bd, own, &entry->buffer) == LNV_OK) {
-                r->kept->bytes += (size_t)bytes;
-                entry->bytes = (size_t)bytes;
-                entry->state = LNV_R2D_SHAPE_BUFFER;
-                r->pending_upload_bytes_for_pass += bytes;
-                mem.buffer = entry->buffer;
-            } else {   /* it can be drawn without */
-                entry->buffer.id = 0u;
-                entry->state = LNV_R2D_SHAPE_NEVER;
-                if (!r2d_stk_frame_mem(k, pieces, &mem)) return;
-                memcpy(mem.data, own, (size_t)bytes);
-            }
-        }
-        if (entry != NULL) {
-            entry->count = (uint32_t)pieces;
-            entry->total = total;
-            memcpy(entry->box, box, sizeof(entry->box));
-        }
-        r2d_stk_push_run(k, half_w, mem.buffer.id, mem.offset, (uint32_t)pieces, total,
-                         extra_rows, extra_count, box);
+    for (i = 0u; i < n; ++i) {
+        dst = r2d_stk_write(k, &list[i], half_w, before, dst, box);
+        before += list[i].length;
     }
+    if (own != NULL) {
+        LnvGpuBufferDesc bd;
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = bytes;
+        bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        bd.debug_name = "render2d.stroke";
+        if (lnv_gpu_buffer_create(r->device, &bd, own, &entry->buffer) == LNV_OK) {
+            r->kept->bytes += (size_t)bytes;
+            entry->bytes = (size_t)bytes;
+            entry->state = LNV_R2D_SHAPE_BUFFER;
+            r->pending_upload_bytes_for_pass += bytes;
+            mem.buffer = entry->buffer;
+        } else {   /* it can be drawn without */
+            entry->buffer.id = 0u;
+            entry->state = LNV_R2D_SHAPE_NEVER;
+            if (!r2d_stk_frame_mem(k, pieces, &mem)) return;
+            memcpy(mem.data, own, (size_t)bytes);
+        }
+    }
+    if (entry != NULL) {
+        entry->count = (uint32_t)pieces;
+        entry->total = total;
+        memcpy(entry->box, box, sizeof(entry->box));
+    }
+    r2d_stk_push_run(k, half_w, mem.buffer.id, mem.offset, (uint32_t)pieces, total, box);
 }
 
 /* Everything that the instances depend on. */
@@ -912,7 +705,7 @@ static bool r2d_stk_kept(R2dStk_ *k, const LnvR2dShapeKey_ *key)
     LnvR2dKeptShape_ *e = lnv_r2d_kept_get_(k->c->r2d, key);
     if (e == NULL || e->state != LNV_R2D_SHAPE_BUFFER) return false;
     e->frame = lnv_gpu_current_frame(k->c->r2d->device);
-    r2d_stk_push_run(k, 0.5 * (double)k->stroke->stroke.width, e->buffer.id, 0u, e->count, e->total, NULL, 0u, e->box);
+    r2d_stk_push_run(k, 0.5 * (double)k->stroke->stroke.width, e->buffer.id, 0u, e->count, e->total, e->box);
     return true;
 }
 
