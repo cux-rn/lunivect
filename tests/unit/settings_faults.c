@@ -54,8 +54,19 @@ static time_t faulty_time_(time_t *out)
     return now;
 }
 
+static LnvResult faulty_save_begin_(LnvFileSave_ *save, const LnvOsChar_ *target, const void *data, size_t size, unsigned mode)
+{
+    LnvResult r = lnv_file_save_begin_(save, target, data, size, mode);
+    if (r == LNV_OK) {
+        ++settings_faults.save_begins;
+        if (settings_faults.after_save_begin != NULL) settings_faults.after_save_begin(settings_faults.save_begins);
+    }
+    return r;
+}
+
 static LnvResult faulty_last_step_(LnvFileSave_ *save, const LnvOsChar_ *target, bool replace)
 {
+    if (target == NULL) return lnv_file_save_end_(save, NULL, false);
     if (settings_faults.before_last_step != NULL) settings_faults.before_last_step();
     if (!settings_faults.last_step_fails) return lnv_file_save_end_(save, target, replace);
     (void)lnv_file_save_end_(save, NULL, false);
@@ -123,6 +134,7 @@ static ssize_t faulty_read_posix_(int fd, void *buf, size_t len)
 #endif
 
 #define time(out) faulty_time_(out)
+#define lnv_file_save_begin_ faulty_save_begin_
 #define lnv_file_save_end_ faulty_last_step_
 
 #include "../../src/core/settings.c"
