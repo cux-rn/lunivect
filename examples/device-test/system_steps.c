@@ -20,6 +20,7 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         s.wait_ms = 1000u;                                     /* it is read on another thread */
         break;
     case 1u:
+        if (!dt_step_wait(&s, dt_system_said(p, DT_ACTION_PASTE, "和上面复制的一样"), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(dt_system_said(p, DT_ACTION_PASTE, "和上面复制的一样"), "复制的文字粘贴回来");
         dt_system_do(p, DT_ACTION_IMAGE);
         expect(dt_system_said(p, DT_ACTION_IMAGE, "读回来的一样"), "复制的图读回来");
@@ -48,6 +49,7 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         s.wait_ms = 1500u;
         break;
     case 5u:
+        if (!dt_step_wait(&s, dt_system_said(p, DT_ACTION_SAVE, "长的一样，再存短的一样"), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(dt_system_said(p, DT_ACTION_SAVE, "长的一样，再存短的一样"), "存文件，长的换成短的");
         dt_system_do(p, DT_ACTION_OPEN);
         break;
@@ -56,6 +58,7 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         s.wait_ms = 1500u;
         break;
     case 8u:
+        if (!dt_step_wait(&s, dt_system_said(p, DT_ACTION_OPEN, "和系统说的一样"), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(dt_system_said(p, DT_ACTION_OPEN, "和系统说的一样"), "打开文件");
         dt_system_do(p, DT_ACTION_AGAIN);
         expect(dt_system_said(p, DT_ACTION_AGAIN, "和系统说的一样"), "用记下来的书签再打开");

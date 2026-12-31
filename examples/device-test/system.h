@@ -43,6 +43,10 @@ typedef struct DtSystemStep {
     bool stay;                   /* the same step again */
     bool done;
 } DtSystemStep;
+/* True: go on, it is so, or `waited_ms` was as much as it is worth. Else the step comes again soon. For what the system does in its own time, which
+ * on a busy machine is not the time it takes otherwise. */
+#define DT_STEP_PATIENCE_MS 15000u
+bool dt_step_wait(DtSystemStep *s, bool so, uint32_t waited_ms, uint32_t most_ms);
 DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const char *file, void (*expect)(bool good, const char *what));
 
 LNV_EXTERN_C_END

@@ -12,6 +12,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #define FILM_W 640u
@@ -20,6 +21,7 @@
 #define FILM_FRAMES 300u
 #define FILM_RATE 44100u
 #define FILM_STEP (FILM_RATE / FILM_FPS)             /* samples for each picture */
+#define FILM_PATIENCE_NS (60000 * LNV_NS_PER_MS)         /* for one picture: the system's recorder in a simulator on a busy machine */
 #define FILM_SHOWN 3u                                /* pictures that the white square and the beep last */
 
 typedef struct Film {
@@ -69,9 +71,9 @@ static bool film_start(Film *f, NSURL *url, bool ten)
 /* The two go into the file by turns, so neither has to wait for the other for long. */
 static bool film_ready(const Film *f, AVAssetWriterInput *input)
 {
-    uint32_t waited = 0u;
+    const int64_t from = lnv_time_now_ns();
     while (!input.readyForMoreMediaData) {
-        if (f->writer.status != AVAssetWriterStatusWriting || ++waited > 10000u) return false;
+        if (f->writer.status != AVAssetWriterStatusWriting || lnv_time_now_ns() - from > FILM_PATIENCE_NS) return false;
         [NSThread sleepForTimeInterval:0.001];
     }
     return true;
@@ -143,6 +145,11 @@ static bool film_end(Film *f, bool ok)
     } else if (f->writer != nil && f->writer.status == AVAssetWriterStatusWriting) {
         [f->writer cancelWriting];
     }
+    if (!ok) {
+        NSError *e = f->writer.error;
+        fprintf(stderr, "[film] not recorded: the writer is in state %ld, %s %ld\n", (long)f->writer.status, e != nil ? e.domain.UTF8String : "no error",
+                (long)e.code);
+    }
     if (f->format != NULL) CFRelease(f->format);
     [f->pictures release];
     [f->audio release];
@@ -170,7 +177,7 @@ LnvResult dt_device_film(const char *path)
 {
     @autoreleasepool {
         NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
-        return film_make(url, true) || film_make(url, false) ? LNV_OK : LNV_ERR_UNSUPPORTED;
+        return film_make(url, true) || film_make(url, false) || film_make(url, false) ? LNV_OK : LNV_ERR_UNSUPPORTED;
     }
 }
 

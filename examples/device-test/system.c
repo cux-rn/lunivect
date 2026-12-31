@@ -347,6 +347,14 @@ void dt_system_begin(DtPages *p)
     dt_system_tell(p);
 }
 
+bool dt_step_wait(DtSystemStep *s, bool so, uint32_t waited_ms, uint32_t most_ms)
+{
+    if (so || waited_ms >= most_ms) return true;
+    s->stay = true;
+    s->wait_ms = 200u;
+    return false;
+}
+
 bool dt_system_said(const DtPages *p, DtAction action, const char *what)
 {
     LnvValue v;

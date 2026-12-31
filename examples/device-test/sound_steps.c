@@ -40,11 +40,13 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.wait_ms = 2000u;
         break;
     case 1u:
+        if (!dt_step_wait(&s, at_ms(p) > 500 && shown(p, true), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(at_ms(p) > 500, "音乐在放");
         expect(shown(p, true), "锁屏上有它的名字，在走");
         expect(dt_device_sound(DT_CALL_BEGINS) == LNV_OK, "来电话");
         break;
     case 2u:
+        if (!dt_step_wait(&s, d->stopped && shown(p, false), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(d->music_on && d->stopped && shown(p, false), "来电话时停下，锁屏上也是");
         before = at_ms(p);
         break;
@@ -54,21 +56,25 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.wait_ms = 1500u;
         break;
     case 4u:
+        if (!dt_step_wait(&s, !d->stopped && shown(p, true) && at_ms(p) > before, waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(!d->stopped && d->done[DT_SOUND_CALLED] && shown(p, true) && at_ms(p) > before, "电话打完自己接着放");
         expect(dt_device_sound(DT_UNPLUGGED) == LNV_OK, "拔耳机");
         break;
-    case 5u: expect(!d->music_on && d->done[DT_SOUND_UNPLUGGED] && shown(p, false), "拔掉耳机就停，不自己接着放"); break;
+    case 5u:
+        if (!dt_step_wait(&s, !d->music_on && shown(p, false), waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(!d->music_on && d->done[DT_SOUND_UNPLUGGED] && shown(p, false), "拔掉耳机就停，不自己接着放");
+        break;
     case 6u:
         dt_sound_film(p);
         s.wait_ms = 200u;
         break;
     case 7u:
-        s.stay = d->making && waited_ms < 120000u;             /* a phone takes a second or two; a simulator has taken 40 */
+        s.stay = d->making && waited_ms < 240000u;             /* a phone takes a second or two; a simulator has taken 50 */
         s.wait_ms = 200u;
         if (!s.stay) expect(d->film != NULL && d->film_on, "录了一段短片");
         break;
     case 8u:
-        s.stay = d->pictures < 20u && waited_ms < 20000u;       /* a machine that has to share may need a while for the first one */
+        s.stay = d->pictures < 20u && waited_ms < 60000u;       /* a machine that has to share may need a while for the first one */
         s.wait_ms = 200u;
         if (s.stay) break;
         dt_report_line(p->report, "自检：%u 毫秒里换了 %u 张画面", waited_ms, d->pictures);

@@ -685,6 +685,8 @@ static bool dt_next_step(void)
         if (!stays) dt.wait_ms = 1500u;
         break;
     case 34u:
+        stays = dt.hold && !dt_until(dt.returns == 1u && dt.back_ns == 0, DT_STEP_PATIENCE_MS);
+        if (stays) break;
         if (dt.hold) dt_expect(dt.returns == 1u && dt.back_ns == 0, "去后台再回来，又画出来了");
         if (dt.hold && dt.pages.sound.music_on) dt_expect(dt.pages.sound.done[DT_SOUND_LOCKED], "在后台音乐没有停");
         break;

@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-#define DT_COLOR_PATIENCE_MS 20000u         /* a simulator records without the encoder of a device */
+#define DT_COLOR_PATIENCE_MS 60000u         /* a simulator records without the encoder of a device */
 
 /* What a window with lnv_window_color_auto has on such a display, while something on it is brighter than white. */
 static LnvGpuColorSpace wanted(LnvDisplayColor kind)
@@ -45,6 +45,7 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.wait_ms = 2000u;                                     /* the system gives the light bit by bit */
         break;
     case 1u:
+        if (!dt_step_wait(&s, c->told && c->space == wanted(c->kind), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->told && c->space == wanted(c->kind), "窗口用上了屏幕有的颜色");
         gaps(p, "用上以后");
         if (p->sys.window != NULL) {
@@ -60,12 +61,14 @@ DtSystemStep dt_color_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         s.wait_ms = 1000u;
         break;
     case 3u:
+        if (!dt_step_wait(&s, c->space == LNV_GPU_COLOR_SPACE_SRGB, waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->space == LNV_GPU_COLOR_SPACE_SRGB, "关掉以后又是普通的窗口");
         gaps(p, "关掉");
         dt_color_wide(p, true);
         s.wait_ms = 2000u;
         break;
     case 4u:
+        if (!dt_step_wait(&s, c->space == wanted(c->kind), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(c->space == wanted(c->kind), "再打开又用上了");
         gaps(p, "再打开");
         if (!dt_color_prove(p, &proof, NULL)) {
