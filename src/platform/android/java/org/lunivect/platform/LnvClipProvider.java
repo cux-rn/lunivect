@@ -44,18 +44,18 @@ public final class LnvClipProvider extends ContentProvider {
         folder.delete();
     }
 
-    /** Takes the place of what was there before. null: the manifest has no provider. Adds the types to `kinds`. */
+    /** Beside what was there before: only() is for afterwards. null: the manifest has no provider. Adds the types to `kinds`. */
     static Uri keep(Context context, String[] types, byte[][] data, Bitmap picture, List<String> kinds) throws IOException {
         final String authority = context.getPackageName() + AUTHORITY;
         final ProviderInfo info = context.getPackageManager().resolveContentProvider(authority, 0);
-        final long number = System.currentTimeMillis();
-        final File folder = new File(root(context), Long.toString(number));
+        long number = System.currentTimeMillis();
+        File folder = new File(root(context), Long.toString(number));
         final StringBuilder lines = new StringBuilder();
-        final File[] old = root(context).listFiles();
         int n = 0;
         boolean png = false;
         if (info == null || !LnvClipProvider.class.getName().equals(info.name)) return null;
-        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException();
+        while (folder.exists()) folder = new File(root(context), Long.toString(++number));
+        if (!folder.mkdirs()) throw new IOException();
         for (int i = 0; i < types.length; ++i, ++n) {
             try (FileOutputStream out = new FileOutputStream(new File(folder, Integer.toString(n)))) { out.write(data[i]); }
             lines.append(types[i]).append('\n');
@@ -71,8 +71,18 @@ public final class LnvClipProvider extends ContentProvider {
             kinds.add("image/png");
         }
         try (FileOutputStream out = new FileOutputStream(new File(folder, "types"))) { out.write(lines.toString().getBytes(StandardCharsets.UTF_8)); }
-        if (old != null) for (File f : old) if (!f.equals(folder)) remove(f);
         return new Uri.Builder().scheme("content").authority(authority).appendPath(Long.toString(number)).build();
+    }
+
+    /** The clipboard has `uri` now, or nothing of ours (null): the rest can go. */
+    static void only(Context context, Uri uri) {
+        final File[] all = root(context).listFiles();
+        if (all != null) for (File f : all) if (uri == null || !f.getName().equals(uri.getLastPathSegment())) remove(f);
+    }
+
+    /** The clipboard did not take it. */
+    static void drop(Context context, Uri uri) {
+        if (uri != null) remove(new File(root(context), uri.getLastPathSegment()));
     }
 
     private File folder(Uri uri) {

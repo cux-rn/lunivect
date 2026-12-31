@@ -49,6 +49,7 @@ public final class LnvAudioFocus {
     private static AudioManager sManager;                             /* null: the program has no sound yet */
     private static AudioFocusRequest sRequest;
     private static int sFocus = FREE;
+    private static boolean sWanted;                                   /* something plays, or would if it could */
     private static boolean sAmbient, sAway, sPlaysAway, sKnowsDevices;
 
     private static final AudioManager.OnAudioFocusChangeListener FOCUS = new AudioManager.OnAudioFocusChangeListener() {
@@ -117,9 +118,9 @@ public final class LnvAudioFocus {
     /** False: somebody has it who does not give it away, a call. */
     public static synchronized boolean activate(boolean on) {
         if (sManager == null) return !on;
+        sWanted = on;
         if (!on) {
-            if (sFocus != FREE) sManager.abandonAudioFocusRequest(sRequest);
-            sFocus = FREE;
+            giveBack();
             return true;
         }
         if (sAmbient || sFocus == OURS) return true;
@@ -135,10 +136,19 @@ public final class LnvAudioFocus {
         return true;
     }
 
-    /** True: sound that may be heard along with that of others, and does not ask. */
+    private static void giveBack() {
+        if (sFocus != FREE) sManager.abandonAudioFocusRequest(sRequest);
+        sFocus = FREE;
+    }
+
+    /** True: sound that may be heard along with that of others, and does not ask. While it plays, too: from then on it asks, or gives back what it
+     * has. If somebody has taken it for a moment nothing changes until that is over. */
     public static synchronized void ambient(boolean on) {
+        if (sAmbient == on) return;
         sAmbient = on;
-        if (on) activate(false);
+        if (sManager == null || !sWanted || sFocus == WAITING) return;
+        if (on) giveBack();
+        else if (!activate(true)) new Handler(Looper.getMainLooper()).post(new Runnable() { @Override public void run() { refused(); } });
     }
 
     /** Somebody has it for a moment, and it will come back. */
@@ -167,14 +177,21 @@ public final class LnvAudioFocus {
         if (change == AudioManager.AUDIOFOCUS_GAIN) {
             final boolean was = sFocus == WAITING;
             sFocus = OURS;
+            if (sAmbient) giveBack();
             if (was) tell(GO_ON);
         } else if (change == AudioManager.AUDIOFOCUS_LOSS) {
             sFocus = FREE;
+            sWanted = false;
             tell(LOST);
         } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && sFocus == OURS) {
             sFocus = WAITING;
             tell(TAKEN);
         }
+    }
+
+    /** It had not asked until now, and somebody has it who does not give it away. */
+    private static synchronized void refused() {
+        if (sWanted && !sAmbient && sFocus == FREE) tell(TAKEN);
     }
 
     private static synchronized void unplugged() {

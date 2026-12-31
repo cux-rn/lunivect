@@ -17,6 +17,7 @@
 
 static pthread_mutex_t g_lnv_ands_mu_ = PTHREAD_MUTEX_INITIALIZER;
 static jclass g_lnv_ands_class_;                 /* as long as the process lives */
+static bool g_lnv_ands_absent_;                  /* it is not in the program: nobody looks again */
 
 static void JNICALL lnv_ands_tell_(JNIEnv *env, jclass cls, jlong bridge, jint what, jint value, jbyteArray text)
 {
@@ -40,7 +41,10 @@ bool lnv_and_java_(LnvPlatform *p, LnvAndJava_ *j)
     j->env = lnv_android_enter_(&j->joined);
     if (j->env == NULL) return false;
     pthread_mutex_lock(&g_lnv_ands_mu_);
-    if (g_lnv_ands_class_ == NULL) g_lnv_ands_class_ = lnv_android_class_(j->env, "org.lunivect.platform.LnvSystem", tell, 1);
+    if (g_lnv_ands_class_ == NULL && !g_lnv_ands_absent_) {
+        g_lnv_ands_class_ = lnv_android_class_(j->env, "org.lunivect.platform.LnvSystem", tell, 1);
+        g_lnv_ands_absent_ = g_lnv_ands_class_ == NULL;
+    }
     j->system = g_lnv_ands_class_;
     pthread_mutex_unlock(&g_lnv_ands_mu_);
     if (j->system != NULL) return true;

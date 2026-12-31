@@ -597,6 +597,7 @@ public final class LnvSystem {
         final String page = html != null ? new String(html, StandardCharsets.UTF_8) : null;
         CharSequence plain = text != null ? new String(text, StandardCharsets.UTF_8) : null;
         Uri uri = null;
+        boolean taken = false;
         try {
             final ClipboardManager m = clipboard(context);
             if (m == null) return UNSUPPORTED;
@@ -608,6 +609,7 @@ public final class LnvSystem {
                 if (uri == null) return UNSUPPORTED;
             }
             m.setPrimaryClip(new ClipData("", kinds.toArray(new String[0]), new ClipData.Item(plain, page, null, uri)));
+            taken = true;
             return OK;
         } catch (IOException e) {
             return IO;
@@ -615,6 +617,9 @@ public final class LnvSystem {
             return NO_MEMORY;
         } catch (RuntimeException e) {                        /* a text of about a megabyte does not get through to the system */
             return TOO_BIG;
+        } finally {
+            if (taken) LnvClipProvider.only(context, uri);
+            else LnvClipProvider.drop(context, uri);
         }
     }
 
@@ -623,6 +628,7 @@ public final class LnvSystem {
         if (m == null) return;
         if (Build.VERSION.SDK_INT >= 28) m.clearPrimaryClip();
         else m.setPrimaryClip(ClipData.newPlainText("", ""));
+        LnvClipProvider.only(context, null);
     }
 
     /* ---- Choosing files ------------------------------------------------------------------------------ */

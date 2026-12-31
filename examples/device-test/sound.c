@@ -280,6 +280,19 @@ static void sound_controls(DtPages *p)
     (void)lnv_media_controls_set_metadata(s->controls, &m);
 }
 
+bool dt_sound_nameless(DtPages *p)
+{
+    LnvMediaControlsDesc cd = lnv_media_controls_desc_default();
+    LnvMediaControls *controls = NULL;
+    LnvResult r;
+    if (p->sound.controls != NULL || p->sound.platform == NULL) return true;
+    cd.app_id = "org.lunivect.devicetest";
+    cd.display_name = "";
+    r = lnv_media_controls_create(p->sound.platform, p->sound.window, &cd, &controls);
+    lnv_media_controls_destroy(controls);
+    return r == LNV_OK || r == LNV_ERR_UNSUPPORTED;
+}
+
 static LnvResult music_open(DtPages *p)
 {
     DtSound *s = &p->sound;

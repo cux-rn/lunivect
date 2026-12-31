@@ -26,6 +26,7 @@ DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const
         expect(dt_system_said(p, DT_ACTION_IMAGE, "读回来的一样"), "复制的图读回来");
         dt_system_do(p, DT_ACTION_FORMATS);
         expect(dt_system_said(p, DT_ACTION_FORMATS, "image/"), "剪贴板里是图");
+        expect(dt_system_too_much(p), "太大的放不进剪贴板时，原来的还在");
         for (i = 0u; i < 7u; ++i) dt_system_do(p, DT_ACTION_HAPTIC);
         dt_system_do(p, DT_ACTION_AWAKE);
         expect(dt_system_said(p, DT_ACTION_AWAKE, "一直亮着"), "不许熄屏");

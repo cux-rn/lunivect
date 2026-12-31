@@ -39,9 +39,10 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
     const DtSound *d = &p->sound;
     memset(&s, 0, sizeof(s));
     s.wait_ms = 800u;
-    if (step >= 1u && step <= 13u && d->music == NULL) return s;          /* no sound here: only the film */
+    if (step >= 1u && step <= 15u && d->music == NULL) return s;          /* no sound here: only the film */
     switch (step) {
     case 0u:
+        expect(dt_sound_nameless(p), "没有名字的播放控制也建得出来");       /* and the program goes on */
         dt_sound_music(p);
         expect(dt_sound_volume(p) == 0.0f, "没有人按，就不出声");
         if (d->music == NULL) dt_report_line(p->report, "自检：这里没有能出声的设备，音乐没有试");
@@ -115,18 +116,31 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
     case 13u:
         if (!dt_step_wait(&s, shown(p, true), waited_ms, DT_STEP_PATIENCE_MS)) break;
         expect(shown(p, true), "再按播放，又放");
-        dt_sound_music(p);
+        if (!more) break;
+        expect(lnv_platform_set_audio_session(d->platform, LNV_AUDIO_SESSION_AMBIENT) == LNV_OK, "放着的时候换成不打断别人");
+        expect(lnv_platform_set_audio_session(d->platform, LNV_AUDIO_SESSION_PLAYBACK) == LNV_OK, "再换回来");
+        expect(dt_device_sound(DT_CALL_BEGINS) == LNV_OK, "又来电话");
         break;
     case 14u:
+        if (!more || !dt_step_wait(&s, d->stopped && shown(p, false), waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(d->stopped && shown(p, false), "换回来以后，来电话一样停");
+        (void)dt_device_sound(DT_CALL_OVER);
+        break;
+    case 15u:
+        if (!dt_step_wait(&s, shown(p, true), waited_ms, DT_STEP_PATIENCE_MS)) break;
+        expect(shown(p, true), "打完又放");
+        dt_sound_music(p);
+        break;
+    case 16u:
         dt_sound_film(p);
         s.wait_ms = 200u;
         break;
-    case 15u:
+    case 17u:
         s.stay = d->making && waited_ms < 240000u;             /* a phone takes a second or two; a simulator has taken 50 */
         s.wait_ms = 200u;
         if (!s.stay) expect(d->film != NULL && d->film_on, "录了一段短片");
         break;
-    case 16u:
+    case 18u:
         s.stay = d->pictures < 20u && waited_ms < 60000u;       /* a machine that has to share may need a while for the first one */
         s.wait_ms = 200u;
         if (s.stay) break;
@@ -136,11 +150,11 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         else expect(d->film_direct, "画面不经过 CPU");
         s.shot = "sound";
         break;
-    case 17u:
+    case 19u:
         dt_film_begin(&p->sound.seen, DT_FILM_PICTURES, DT_FILM_FPS);      /* not the frame that was slow because of the picture */
         s.wait_ms = DT_FILM_LOOK_MS;
         break;
-    case 18u:
+    case 20u:
         s.wait_ms = DT_FILM_LOOK_MS;
         s.stay = dt_film_again(&p->sound.seen, waited_ms / DT_FILM_LOOK_MS);
         if (s.stay) break;
@@ -149,7 +163,7 @@ DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (
         else if (!p->simulated) expect(dt_film_whole(&p->sound.seen), "短片每一张都看得见");
         s.wait_ms = 100u;
         break;
-    case 19u:                                                  /* and with music into the background */
+    case 21u:                                                  /* and with music into the background */
         dt_sound_film(p);
         if (d->music != NULL) dt_sound_music(p);
         break;

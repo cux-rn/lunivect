@@ -48,6 +48,7 @@ void dt_sound_hush(DtPages *p);
 float dt_sound_volume(const DtPages *p);       /* of the music and the film: 0 to 1 */
 
 /* For --self-test, sound_steps.c: as dt_system_step. */
+bool dt_sound_nameless(DtPages *p);            /* controls with an empty name are made, or there are none on this system */
 DtSystemStep dt_sound_step(DtPages *p, uint32_t step, uint32_t waited_ms, void (*expect)(bool good, const char *what));
 
 LNV_EXTERN_C_END

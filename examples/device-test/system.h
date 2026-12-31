@@ -49,6 +49,7 @@ typedef struct DtSystemStep {
  * on a busy machine is not the time it takes otherwise. */
 #define DT_STEP_PATIENCE_MS 15000u
 bool dt_step_wait(DtSystemStep *s, bool so, uint32_t waited_ms, uint32_t most_ms);
+bool dt_system_too_much(DtPages *p);           /* a clip that is too large leaves the one before as it was */
 DtSystemStep dt_system_step(DtPages *p, uint32_t step, uint32_t waited_ms, const char *file, void (*expect)(bool good, const char *what));
 
 LNV_EXTERN_C_END

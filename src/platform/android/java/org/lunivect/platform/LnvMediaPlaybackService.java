@@ -42,7 +42,7 @@ public final class LnvMediaPlaybackService extends Service {
         final String channel = "org.lunivect.media";
         final NotificationManager m = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (m.getNotificationChannel(channel) == null) {
-            m.createNotificationChannel(new android.app.NotificationChannel(channel, getApplicationInfo().loadLabel(getPackageManager()),
+            m.createNotificationChannel(new android.app.NotificationChannel(channel, LnvMediaSession.named(this, null),
                     NotificationManager.IMPORTANCE_LOW));
         }
         return new Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_media_play).build();

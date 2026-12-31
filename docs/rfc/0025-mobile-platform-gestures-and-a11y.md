@@ -1019,7 +1019,7 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
      - **三种失去分开**：短暂失去（来电、闹钟、导航）停在原处，系统还回来时接着放；**永久失去**（别的播放器开始放）停下，不再自己接着放，用户再按播放时重新请求；**可以压低**的由系统压（API 26 起），我们不停也不再压一遍，应用不会听说。
      - 拔耳机（`ACTION_AUDIO_BECOMING_NOISY`）停下，不自动继续。
      - 到后台：清单里没有 `mediaPlayback` 类型的服务时停设备，回前台接着放；有就不停。
-     - `AMBIENT` 不请求焦点，别人放声音也不停它。`RECORD` 和 `PLAYBACK` 一样请求焦点，录音本身还没有（`Audio` 没有录音）。
+     - `AMBIENT` 不请求焦点，别人放声音也不停它。正在放的时候换用途当场生效：换成 `AMBIENT` 就还掉焦点，换回来马上去要，要不到按被拿走处理；别人正拿着焦点时，等他们还了再说。`RECORD` 和 `PLAYBACK` 一样请求焦点，录音本身还没有（`Audio` 没有录音）。
      - **Java 从 Core 拿**：`lunivect/core/android.h` 的 `lnv_android_set_java(vm, activity)`。用 Platform 的程序不用管，建平台时自动说；只用 Audio 的程序自己说一次，没说就照放，只是不请求焦点。`Audio` 因此不依赖 `Platform`。
 
 #### 8.5.3 系统字体缩放（扩展 `RFC-0026` `LnvSystemPrefs`）

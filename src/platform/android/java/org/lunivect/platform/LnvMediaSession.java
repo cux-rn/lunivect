@@ -105,12 +105,18 @@ public final class LnvMediaSession {
                 sSession.setCallback(PRESSES, MAIN);
                 if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(BUTTONS, pressed, Context.RECEIVER_NOT_EXPORTED);
                 else context.registerReceiver(BUTTONS, pressed);
-                final NotificationChannel c = new NotificationChannel(CHANNEL, name != null ? name
-                        : context.getApplicationInfo().loadLabel(context.getPackageManager()), NotificationManager.IMPORTANCE_LOW);
+                final NotificationChannel c = new NotificationChannel(CHANNEL, named(context, name), NotificationManager.IMPORTANCE_LOW);
                 c.setShowBadge(false);
                 manager().createNotificationChannel(c);
             }
         });
+    }
+
+    /** What stands for the program in the settings of its notifications. The system throws at an empty one. */
+    static CharSequence named(Context context, String name) {
+        if (name != null && !name.isEmpty()) return name;
+        final CharSequence label = context.getApplicationInfo().loadLabel(context.getPackageManager());
+        return label != null && label.length() != 0 ? label : context.getPackageName();
     }
 
     public static void finish() {
