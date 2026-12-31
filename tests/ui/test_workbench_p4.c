@@ -3043,6 +3043,121 @@ static void test_ki330_wheel_scrolled_away_stays_on_refresh(void)
     wb4_env_destroy_(&e);
 }
 
+static void wb4_ki353_pending_prov_(LnvPaletteQuery *query, void *user)
+{
+    LNV_UNUSED(query);
+    LNV_UNUSED(user);
+}
+
+static void wb4_ki353_noop_exec_(void *user, uint64_t item_id)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(item_id);
+}
+
+/* KI-353: ToolBar & CommandPalette built-in strings can be translated via lnv_ui_set_string_overrides. */
+static void test_ki353_string_overrides(void)
+{
+    Wb4Env_ e;
+    LnvNode tb = {0u}, pal = {0u}, tf_child = {0u};
+    LnvCommand c1 = {0u}, c2 = {0u};
+    LnvCommandDesc cd;
+    LnvToolBarItemDesc tbi[4];
+    LnvPaletteProviderDesc pdesc;
+    LnvUiStringEntry ov[5];
+    Wb4ExecCtx_ ec;
+    Wb4SemRec_ srec;
+    LnvSemanticInfo si;
+    const char *ph;
+    uint32_t i;
+
+    LNV_CHECK(wb4_env_init_(&e));
+    memset(&ec, 0, sizeof(ec));
+    memset(&srec, 0, sizeof(srec));
+    lnv_ui_set_semantic_observer(e.ui, wb4_sem_obs_, &srec);
+
+    ov[0].id = LNV_UI_STR_TOOLBAR_MORE;   ov[0].utf8 = "Mehr Elemente";
+    ov[1].id = LNV_UI_STR_PALETTE_PROMPT; ov[1].utf8 = "Befehl eingeben...";
+    ov[2].id = LNV_UI_STR_PALETTE_EMPTY;  ov[2].utf8 = "Keine Treffer";
+    ov[3].id = LNV_UI_STR_PALETTE_COUNT;  ov[3].utf8 = "{0} Treffer";
+    ov[4].id = LNV_UI_STR_PALETTE_SEARCH; ov[4].utf8 = "Suche...";
+    LNV_CHECK_OK(lnv_ui_set_string_overrides(e.ui, ov, 5u));
+
+    cd = lnv_command_desc_default();
+    cd.execute = wb4_exec_global_;
+    cd.user = &ec;
+    cd.name = "t.alpha"; cd.label = "Alpha Action Long Label";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c1));
+    cd.name = "t.beta";  cd.label = "Beta Action Long Label";
+    LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c2));
+
+    /* 1. ToolBar overflow button accessible name uses LNV_UI_STR_TOOLBAR_MORE. */
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_TOOL_BAR, &tb));
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, tb, LNV_PROP_WIDTH, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_node_set_enum(e.ui, tb, LNV_PROP_DISPLAY_MODE, (uint32_t)LNV_TOOLBAR_DISPLAY_TEXT_ONLY));
+    LNV_CHECK_OK(lnv_node_append(e.ui, lnv_ui_root(e.ui), tb));
+    memset(tbi, 0, sizeof(tbi));
+    for (i = 0u; i < 4u; ++i) {
+        tbi[i].kind = LNV_TOOLBAR_ITEM_COMMAND;
+        tbi[i].command_name = (i % 2u == 0u) ? "t.alpha" : "t.beta";
+    }
+    LNV_CHECK_OK(lnv_tool_bar_set_items(e.ui, tb, tbi, 4u));
+    wb4_pump_(e.ui, 16 * LNV_NS_PER_MS);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, LNV_TOOLBAR_MAX_ITEMS + 1u), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "Mehr Elemente") == 0);
+
+    /* 2. CommandPalette prompt placeholder, count announcement, empty announcement, and searching status. */
+    LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COMMAND_PALETTE, &pal));
+    pdesc = lnv_palette_provider_desc_default();
+    pdesc.prefix_utf8 = "@";
+    pdesc.query = wb4_ki353_pending_prov_;
+    pdesc.execute = wb4_ki353_noop_exec_;
+    LNV_CHECK_OK(lnv_command_palette_add_provider(e.ui, pal, &pdesc, NULL));
+
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, NULL));
+    wb4_pump_(e.ui, 32 * LNV_NS_PER_MS);
+    tf_child = lnv_node_first_child(e.ui, pal);
+    LNV_REQUIRE(tf_child.id != 0u);
+    ph = lnv_node_get_string(e.ui, tf_child, LNV_PROP_PLACEHOLDER, NULL);
+    LNV_CHECK(ph != NULL && strcmp(ph, "Befehl eingeben...") == 0);
+    LNV_CHECK(strcmp(srec.last_live, "2 Treffer") == 0);
+
+    /* Filter to 1 match -> "1 Treffer" */
+    lnv_command_palette_close(e.ui, pal);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "Alpha"));
+    wb4_pump_(e.ui, 48 * LNV_NS_PER_MS);
+    LNV_CHECK(strcmp(srec.last_live, "1 Treffer") == 0);
+
+    /* Filter to 0 matches -> "Keine Treffer" */
+    lnv_command_palette_close(e.ui, pal);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "zzzzzz"));
+    wb4_pump_(e.ui, 64 * LNV_NS_PER_MS);
+    LNV_CHECK(strcmp(srec.last_live, "Keine Treffer") == 0);
+
+    /* Trigger async provider -> Searching status in semantics value_text uses LNV_UI_STR_PALETTE_SEARCH */
+    lnv_command_palette_close(e.ui, pal);
+    LNV_CHECK_OK(lnv_command_palette_open(e.ui, pal, LNV_VIEWPORT_MAIN, "@sym"));
+    wb4_pump_(e.ui, 80 * LNV_NS_PER_MS);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(pal), &si));
+    LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "Suche...") == 0);
+
+    /* Clear overrides -> defaults restore to English. */
+    LNV_CHECK_OK(lnv_ui_set_string_overrides(e.ui, NULL, 0u));
+    wb4_pump_(e.ui, 96 * LNV_NS_PER_MS);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_virtual(tb, LNV_TOOLBAR_MAX_ITEMS + 1u), &si));
+    LNV_CHECK(si.base.name != NULL && strcmp(si.base.name, "More toolbar items") == 0);
+    si = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(e.ui, lnv_semantic_id_node(pal), &si));
+    LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "Searching\xE2\x80\xA6") == 0);
+
+    lnv_command_palette_close(e.ui, pal);
+    lnv_node_destroy(e.ui, pal);
+    wb4_env_destroy_(&e);
+}
+
 LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.cp_fuzzy_ranking", test_cp_fuzzy_ranking},
     {"ui.workbench.cp_focus_scope_keyboard_and_a11y", test_cp_focus_scope_keyboard_and_a11y},
@@ -3081,5 +3196,6 @@ LNV_TEST_SUITE(ui_workbench_p4) = {
     {"ui.workbench.ki330_touch_scroll_survives_refresh", test_ki330_touch_scroll_survives_refresh},
     {"ui.workbench.ki330_results_during_touch_scroll", test_ki330_results_during_touch_scroll},
     {"ui.workbench.ki330_wheel_scrolled_away_stays_on_refresh", test_ki330_wheel_scrolled_away_stays_on_refresh},
+    {"ui.workbench.ki353_string_overrides", test_ki353_string_overrides},
 };
 LNV_TEST_SUITE_COUNT(ui_workbench_p4);

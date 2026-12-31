@@ -1450,7 +1450,7 @@ static LnvResult lnv_wtlb_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, 
         LnvRect wb = lnv_node_window_bounds(ui, self->node);
         if (!st->has_overflow) return LNV_ERR_NOT_FOUND;
         io_info->base.role = LNV_ROLE_BUTTON;
-        io_info->base.name = "More toolbar items";
+        io_info->base.name = lnv_ui_get_builtin_str_(ui, LNV_UI_STR_TOOLBAR_MORE);
         io_info->bounds_dip = lnv_rect(wb.x + st->overflow_rect.x,
                                        wb.y + st->overflow_rect.y,
                                        st->overflow_rect.w, st->overflow_rect.h);

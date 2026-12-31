@@ -2639,6 +2639,12 @@ typedef uint32_t LnvUiStringId;
 #define LNV_UI_STR_MOVE_DOWN     27u /* "Move down"  — one place towards the last row */
 #define LNV_UI_STR_EXPAND        28u /* "Expand" */
 #define LNV_UI_STR_COLLAPSE      29u /* "Collapse" */
+/* ToolBar & CommandPalette built-in strings (KI-353) */
+#define LNV_UI_STR_TOOLBAR_MORE   30u /* "More toolbar items"   — ToolBar overflow button accessible name */
+#define LNV_UI_STR_PALETTE_PROMPT 31u /* "Type a command..."    — CommandPalette search input placeholder */
+#define LNV_UI_STR_PALETTE_EMPTY  32u /* "No matching commands" — CommandPalette empty state text & live announcement */
+#define LNV_UI_STR_PALETTE_COUNT  33u /* "{0} results"          — CommandPalette live announcement of result count */
+#define LNV_UI_STR_PALETTE_SEARCH 34u /* "Searching..."         — CommandPalette async provider searching status */
 
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
 #define LNV_UI_STR_MAX_ENTRIES     256u

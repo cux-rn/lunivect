@@ -2156,6 +2156,11 @@ static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Move down",           /* LNV_UI_STR_MOVE_DOWN */
     "Expand",              /* LNV_UI_STR_EXPAND */
     "Collapse",            /* LNV_UI_STR_COLLAPSE */
+    "More toolbar items",  /* LNV_UI_STR_TOOLBAR_MORE */
+    "Type a command...",   /* LNV_UI_STR_PALETTE_PROMPT */
+    "No matching commands",/* LNV_UI_STR_PALETTE_EMPTY */
+    "{0} results",         /* LNV_UI_STR_PALETTE_COUNT */
+    "Searching\xE2\x80\xA6",/* LNV_UI_STR_PALETTE_SEARCH */
 };
 
 typedef char lnv_builtin_str_count_check_[
