@@ -1194,6 +1194,7 @@ typedef struct WinMfVidImpl_ {
     bool                  placed;     /* it is there */
     bool                  cut;        /* the jump was to behind the length that it knows, so it begins earlier */
     bool                  skipping;   /* it began before the last picture: leave out what has been given already */
+    bool                  eof_confirmed; /* early EOF was already retried once with a fresh reader (KI-2180) */
     uint32_t              silent;     /* so many readers in a row have not answered */
     int64_t               slowest_ns; /* of the answers so far */
 } WinMfVidImpl_;
@@ -1660,11 +1661,20 @@ static LnvResult win_mf_ask_(LnvMediaVideoDecoder *dec, MfvAnswer_ *out)
     }
 }
 
+/* True when the container sample table says at least one shown picture remains beyond `im->place` (KI-2180). */
+static bool win_mf_more_pictures_(const WinMfVidImpl_ *im)
+{
+    if (im->table == NULL || im->table->count == 0u || im->eof_confirmed) return false;
+    if (im->place.has_last) return im->place.last_ns + LNV_MFV_ROUNDING_NS < im->table->last_pts_ns;
+    return true;
+}
+
 static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
 {
     WinMfVidImpl_ *im = (WinMfVidImpl_ *)dec->impl;
     WinVComScope_ com;
     LnvResult res = LNV_OK;
+    bool eof_retried = false;
 
     *out_frame = NULL;
     if (im->pending_frame != NULL) {
@@ -1696,6 +1706,16 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
         win_mf_take_type_(im, dec, sflags);
         if ((sflags & MF_SOURCE_READERF_ENDOFSTREAM) != 0u) {
             if (sample != NULL) IMFSample_Release(sample);
+            if (!eof_retried && win_mf_more_pictures_(im)) {
+                eof_retried = true;
+                win_mf_close_reader_(im);
+                if (lnv_vid_gives_up_(dec)) {
+                    res = LNV_ERR_CANCELLED;
+                    break;
+                }
+                continue;
+            }
+            im->eof_confirmed = true;
             res = LNV_OK;
             break;
         }
@@ -1709,6 +1729,7 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             break;
         }
         im->skipping = false;
+        im->eof_confirmed = false;
         im->place.has_last = true;
         im->place.last_ns = pts_ns;
         (void)IMFSample_GetSampleDuration(sample, &dur_100ns);
@@ -1968,6 +1989,7 @@ static LnvResult win_mf_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvM
     im->place.jump_ns = key_ns + im->time_shift + LNV_MFV_ROUNDING_NS;
     if (im->place.jump_ns < 0) im->place.jump_ns = 0;
     im->placed = false;
+    im->eof_confirmed = false;
     res = win_mf_ask_(dec, NULL);
     win_vcom_leave_(&com);
 
