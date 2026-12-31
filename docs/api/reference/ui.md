@@ -1202,8 +1202,8 @@ typedef uint32_t LnvPopupPlacement;
 ```
 
 ```c
-#define LNV_POPUP_BELOW 0u            /* begins at the leading edge of the anchor: from right to left at its right edge */
-#define LNV_POPUP_ABOVE 1u
+#define LNV_POPUP_BELOW 0u            /* below anchor, aligned to its leading edge (left in LTR, right in RTL) */
+#define LNV_POPUP_ABOVE 1u            /* above anchor, aligned to its leading edge (left in LTR, right in RTL) */
 #define LNV_POPUP_START 2u            /* left in LTR */
 #define LNV_POPUP_END 3u
 #define LNV_POPUP_CENTER 4u           /* centered in the viewport (dialogs) */
@@ -3560,6 +3560,16 @@ Viewport3D (RFC-0024 §5.6): its description for a screen reader, if it has no o
 ```
 
 What can be done with a row or a thing that opens, where the system has no words of its own for it (RFC-0059 §5.3)
+
+```c
+#define LNV_UI_STR_TOOLBAR_MORE   30u /* "More toolbar items"   — ToolBar overflow button accessible name */
+#define LNV_UI_STR_PALETTE_PROMPT 31u /* "Type a command..."    — CommandPalette search input placeholder */
+#define LNV_UI_STR_PALETTE_EMPTY  32u /* "No matching commands" — CommandPalette empty state text & live announcement */
+#define LNV_UI_STR_PALETTE_COUNT  33u /* "{0} results"          — CommandPalette live announcement of result count */
+#define LNV_UI_STR_PALETTE_SEARCH 34u /* "Searching..."         — CommandPalette async provider searching status */
+```
+
+ToolBar & CommandPalette built-in strings (KI-353)
 
 ```c
 #define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
@@ -8909,6 +8919,14 @@ LNV_API LnvResult lnv_menu_bar_set_model(LnvUi *ui, LnvNode menu_bar, const LnvM
 
 Bind or clear (`model == NULL`) the declarative menu model rendered by `menu_bar`.
 Destroying `model` automatically unbinds `menu_bar`.
+
+Standard edit roles (`LNV_APP_MENU_ROLE_UNDO`, `REDO`, `CUT`, `COPY`, `PASTE`, `SELECT_ALL`)
+deliver their corresponding primary-shortcut key directly to the previously focused text control
+(or custom widget with an `event` callback) bypassing ancestor `LNV_HANDLER_PREVIEW` key filters,
+so the command does not execute a second time. Applications that want to restrict paste or other
+edit operations should guard the control or command rather than relying solely on a preview key
+handler. On macOS native menus, the same direct delivery applies whenever the role's command is
+registered.
 @thread owner-thread
 @ownership Borrows `ui` and `model`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION (layout/draw),

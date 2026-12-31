@@ -25283,6 +25283,36 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_TOOLBAR_MORE",
+          "header": "lunivect/ui.h",
+          "value": "30u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_PALETTE_PROMPT",
+          "header": "lunivect/ui.h",
+          "value": "31u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_PALETTE_EMPTY",
+          "header": "lunivect/ui.h",
+          "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_PALETTE_COUNT",
+          "header": "lunivect/ui.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_PALETTE_SEARCH",
+          "header": "lunivect/ui.h",
+          "value": "34u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
           "header": "lunivect/ui.h",
           "value": "1024u",
