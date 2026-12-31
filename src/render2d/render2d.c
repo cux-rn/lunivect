@@ -628,6 +628,100 @@ LnvResult lnv_r2d_push_path_verts_(LnvRender2D *r, const LnvR2dPathVertex_ *vert
     return LNV_OK;
 }
 
+/* KI-2233: shrink oversized reusable CPU buffers after consecutive low-usage passes so a one-off huge path does not hold
+ * hundreds of megabytes indefinitely. */
+#define R2D_BUF_SHRINK_FRAMES 60u
+#define R2D_PATH_VERT_BASE_CAP 16384u
+#define R2D_ITEM_BASE_CAP 4096u
+#define R2D_ARENA_SHRINK_THRESHOLD (4u * 1024u * 1024u)
+
+static uint32_t r2d_next_pow2_u32(uint32_t v, uint32_t floor_cap)
+{
+    uint32_t c = floor_cap;
+    while (c < v && c <= (UINT32_MAX / 2u)) c *= 2u;
+    return c < v ? v : c;
+}
+
+static void r2d_reclaim_idle_buffers(LnvRender2D *r)
+{
+    size_t arena_res = lnv_arena_reserved(&r->frame_arena);
+    size_t arena_used = lnv_arena_used(&r->frame_arena);
+
+    if (r->path_vert_capacity > R2D_PATH_VERT_BASE_CAP) {
+        if (r->path_vert_count <= r->path_vert_capacity / 4u) {
+            if (r->path_vert_count > r->path_vert_idle_peak) r->path_vert_idle_peak = r->path_vert_count;
+            if (++r->path_vert_idle_frames >= R2D_BUF_SHRINK_FRAMES) {
+                uint32_t want = r2d_next_pow2_u32(r->path_vert_idle_peak * 2u, R2D_PATH_VERT_BASE_CAP);
+                if (want < r->path_vert_capacity) {
+                    LnvR2dPathVertex_ *shrunk = (LnvR2dPathVertex_ *)lnv_realloc(
+                        r->alloc, r->path_verts, (size_t)r->path_vert_capacity * sizeof(LnvR2dPathVertex_),
+                        (size_t)want * sizeof(LnvR2dPathVertex_), LNV_R2D_ALIGNOF(LnvR2dPathVertex_));
+                    if (shrunk != NULL) {
+                        r->path_verts = shrunk;
+                        r->path_vert_capacity = want;
+                    }
+                }
+                r->path_vert_idle_frames = 0u;
+                r->path_vert_idle_peak = 0u;
+            }
+        } else {
+            r->path_vert_idle_frames = 0u;
+            r->path_vert_idle_peak = 0u;
+        }
+    } else {
+        r->path_vert_idle_frames = 0u;
+        r->path_vert_idle_peak = 0u;
+    }
+
+    if (r->item_capacity > R2D_ITEM_BASE_CAP) {
+        if (r->item_count <= r->item_capacity / 4u) {
+            if (r->item_count > r->item_idle_peak) r->item_idle_peak = r->item_count;
+            if (++r->item_idle_frames >= R2D_BUF_SHRINK_FRAMES) {
+                uint32_t want = r2d_next_pow2_u32(r->item_idle_peak * 2u, R2D_ITEM_BASE_CAP);
+                if (want < r->item_capacity) {
+                    LnvR2dDrawItem_ *shrunk = (LnvR2dDrawItem_ *)lnv_realloc(
+                        r->alloc, r->items, (size_t)r->item_capacity * sizeof(LnvR2dDrawItem_),
+                        (size_t)want * sizeof(LnvR2dDrawItem_), LNV_R2D_ALIGNOF(LnvR2dDrawItem_));
+                    if (shrunk != NULL) {
+                        r->items = shrunk;
+                        r->item_capacity = want;
+                    }
+                }
+                r->item_idle_frames = 0u;
+                r->item_idle_peak = 0u;
+            }
+        } else {
+            r->item_idle_frames = 0u;
+            r->item_idle_peak = 0u;
+        }
+    } else {
+        r->item_idle_frames = 0u;
+        r->item_idle_peak = 0u;
+    }
+
+    if (arena_res > R2D_ARENA_SHRINK_THRESHOLD) {
+        if (arena_used <= arena_res / 4u) {
+            if (arena_used > r->arena_idle_peak) r->arena_idle_peak = arena_used;
+            if (++r->arena_idle_frames >= R2D_BUF_SHRINK_FRAMES) {
+                size_t want = 65536u;
+                if (r->arena_idle_peak > 32768u && r->arena_idle_peak <= R2D_ARENA_SHRINK_THRESHOLD / 2u) {
+                    want = r->arena_idle_peak * 2u;
+                }
+                lnv_arena_destroy(&r->frame_arena);
+                lnv_arena_init(&r->frame_arena, r->alloc, want, 0u);
+                r->arena_idle_frames = 0u;
+                r->arena_idle_peak = 0u;
+            }
+        } else {
+            r->arena_idle_frames = 0u;
+            r->arena_idle_peak = 0u;
+        }
+    } else {
+        r->arena_idle_frames = 0u;
+        r->arena_idle_peak = 0u;
+    }
+}
+
 /* ---- Size-bucketed offscreen layer texture pool & pass graph (T2-R2D-02, RFC-0007 §6) -------- */
 
 static uint32_t r2d_bucket_dim(uint32_t v, uint32_t max_dim)
@@ -1508,6 +1602,7 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     res = lnv_r2d_atlas_flush_uploads_(r, false, &r->pending_upload_bytes_for_pass);
     if (res != LNV_OK) return res;
 
+    r2d_reclaim_idle_buffers(r);
     lnv_arena_reset(&r->frame_arena);
     r->item_count = 0u;
     r->path_vert_count = 0u;

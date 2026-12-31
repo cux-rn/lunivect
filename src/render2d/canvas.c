@@ -2156,7 +2156,8 @@ static void r2d_emit_piece(LnvCanvas *c, const LnvMat3 *mp, const R2dPiece_ *q, 
 }
 
 /* False if this path has to be made of triangles; then nothing is drawn. */
-static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvStroke *stroke, const LnvPaint *paint, const LnvMat3 *mp)
+static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvStroke *stroke, const LnvPaint *paint,
+                              const LnvMat3 *mp, LnvR2dKeep_ *keep)
 {
     LnvArena *arena = &c->r2d->frame_arena;
     double det = fabs((double)mp->m[0] * mp->m[4] - (double)mp->m[1] * mp->m[3]);
@@ -2169,8 +2170,9 @@ static bool r2d_stroke_pieces(LnvCanvas *c, const LnvPathData *path, const LnvSt
     LnvResult res;
 
     if (!isfinite(px)) return false;
-    res = lnv_r2d_path_flatten_(arena, path, mp, 0.25, &flat);
+    res = lnv_r2d_path_flatten_simplified_(arena, path, mp, 0.25, &flat);
     if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED && keep != NULL) lnv_r2d_keep_failed_(c->r2d, keep);
         r2d_fail_path(c, res, "lnv_canvas_stroke_path");
         return true;
     }
@@ -2366,11 +2368,16 @@ void lnv_r2d_fill_path_(LnvCanvas *c, const LnvPathData *path, LnvFillRule rule,
 
     mp = r2d_phys_transform(c);
     if (lnv_r2d_kept_path_(c->r2d, path, rule, NULL, triangles ? LNV_R2D_INK_FADES : r2d_ink_of(c, paint), &mp, &keep)) {
+        if (keep.shape->state == LNV_R2D_SHAPE_FAILED) {
+            r2d_fail_path(c, LNV_ERR_LIMIT_EXCEEDED, "lnv_canvas_fill_path");
+            return;
+        }
         r2d_emit_kept(c, &keep, paint);
         return;
     }
     res = lnv_r2d_path_fill_here_(&c->r2d->frame_arena, path, rule, &mp, &mesh);
     if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED) lnv_r2d_keep_failed_(c->r2d, &keep);
         r2d_fail_path(c, res, "lnv_canvas_fill_path");
         return;
     }
@@ -2392,12 +2399,17 @@ void lnv_canvas_stroke_path(LnvCanvas *c, const LnvPathData *path, const LnvStro
 
     mp = r2d_phys_transform(c);
     if (lnv_r2d_kept_path_(c->r2d, path, LNV_FILL_NONZERO, stroke, r2d_ink_of(c, paint), &mp, &keep)) {
+        if (keep.shape->state == LNV_R2D_SHAPE_FAILED) {
+            r2d_fail_path(c, LNV_ERR_LIMIT_EXCEEDED, "lnv_canvas_stroke_path");
+            return;
+        }
         r2d_emit_kept(c, &keep, paint);
         return;
     }
-    if (r2d_stroke_pieces(c, path, stroke, paint, &mp)) return;
+    if (r2d_stroke_pieces(c, path, stroke, paint, &mp, &keep)) return;
     res = lnv_r2d_path_tessellate_stroke_(&c->r2d->frame_arena, path, stroke, &mp, true, &mesh);
     if (res != LNV_OK) {
+        if (res == LNV_ERR_LIMIT_EXCEEDED) lnv_r2d_keep_failed_(c->r2d, &keep);
         r2d_fail_path(c, res, "lnv_canvas_stroke_path");
         return;
     }

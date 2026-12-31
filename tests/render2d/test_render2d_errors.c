@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 #include "styles_fixture.h"
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+#  include "render2d_internal.h"
+#endif
 #if defined(LNV_HAS_TEXT)
 #  include "lunivect/text.h"
 #  include "lunivect/render2d_text.h"
@@ -1065,6 +1068,193 @@ static void run_errors_thin_scale(LnvGpuBackend backend)
     sf_destroy(&f);
 }
 
+/* KI-2233 / KI-2234: sub-pixel point merging (<= 0.1 px error), skipping useless coarser retries,
+ * caching failed paths, and shrinking oversized reusable CPU buffers after idle frames. */
+static void er_draw_dense_circle(LnvCanvas *c, void *user)
+{
+    const int mode = *(const int *)user;
+    const int kind = mode >> 1;
+    LnvPaint ink = lnv_paint_solid(er_blue);
+    LnvPathData path;
+    uint32_t n = (mode & 1) ? 20000u : 200u, i;
+    /* kind==1 uses a half-circle (two sharp 90-deg corners) + BEVEL so r2d_stroke_pieces declines
+     * and r2d_tessellate_stroke is directly exercised. */
+    double sweep = (kind == 1) ? 3.14159265358979323846 : 6.28318530717958647692;
+    for (i = 0u; i < n; ++i) {
+        double a = sweep * (double)i / (double)(kind == 1 ? (n - 1u) : n);
+        er_verbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+        er_points[i] = lnv_vec2((float)(80.0 + 40.0 * cos(a)), (float)(60.0 + 40.0 * sin(a)));
+    }
+    er_verbs[n] = LNV_PATH_CLOSE;
+    memset(&path, 0, sizeof(path));
+    path.verbs = er_verbs;
+    path.verb_count = n + 1u;
+    path.points = er_points;
+    path.point_count = n;
+    if (kind == 0) {
+        lnv_canvas_fill_path(c, &path, LNV_FILL_NONZERO, &ink);
+    } else {
+        LnvStroke st;
+        memset(&st, 0, sizeof(st));
+        st.width = 6.0f;
+        st.join = kind == 1 ? LNV_STROKE_JOIN_BEVEL : LNV_STROKE_JOIN_MITER;
+        lnv_canvas_stroke_path(c, &path, &st, &ink);
+    }
+}
+
+static void er_draw_spikes(LnvCanvas *c, int which)
+{
+    LnvPaint ink = lnv_paint_solid(er_blue);
+    LnvStroke st;
+    LnvPathData path;
+    uint32_t n = (which == 0 || which == 3) ? LNV_CANVAS_MAX_PATH_POINTS : which == 1 ? 16384u : 8u;
+    uint32_t i;
+    memset(&st, 0, sizeof(st));
+    memset(&path, 0, sizeof(path));
+    st.width = (which == 0 || which == 3) ? 100.0f : 8.0f;
+    st.join = LNV_STROKE_JOIN_ROUND;
+    if (which == 3) {
+        /* 65,532 LINE_TO spikes + 1 small QUAD_TO: has curves, yet coarsening cannot make it fit. */
+        uint32_t vi = 0u, pi = 0u;
+        er_verbs[vi++] = LNV_PATH_MOVE_TO;
+        er_points[pi++] = lnv_vec2(10.0f, 10.0f);
+        er_verbs[vi++] = LNV_PATH_QUAD_TO;
+        er_points[pi++] = lnv_vec2(14.0f, 18.0f);
+        er_points[pi++] = lnv_vec2(18.0f, 10.0f);
+        for (i = 0u; i < n - 3u; ++i) {
+            er_verbs[vi++] = LNV_PATH_LINE_TO;
+            er_points[pi++] = lnv_vec2(10.0f + (float)(i % 120u), (i & 1u) ? 110.0f : 10.0f);
+        }
+        path.verbs = er_verbs;
+        path.points = er_points;
+        path.verb_count = vi;
+        path.point_count = pi;
+    } else {
+        for (i = 0u; i < n; ++i) {
+            er_verbs[i] = i == 0u ? LNV_PATH_MOVE_TO : LNV_PATH_LINE_TO;
+            er_points[i] = lnv_vec2(10.0f + (float)(i % 120u), (i & 1u) ? 110.0f : 10.0f);
+        }
+        path.verbs = er_verbs;
+        path.points = er_points;
+        path.verb_count = path.point_count = n;
+    }
+    lnv_canvas_stroke_path(c, &path, &st, &ink);
+    er_rect(c, 40.0f, er_blue);
+}
+
+static void er_draw_simple_rect(LnvCanvas *c, void *user)
+{
+    (void)user;
+    er_rect(c, 40.0f, er_blue);
+}
+
+static void run_errors_dense_path(LnvGpuBackend backend)
+{
+    SfFx f;
+    ErLog log;
+    ErFrame e;
+    unsigned char *ref = (unsigned char *)malloc((size_t)SF_PITCH * SF_H);
+    LnvRender2DStats st;
+    int kind;
+    if (ref == NULL || !er_init(&f, &log, backend)) { free(ref); return; }
+
+    /* 1. Sub-pixel merging: 20,000-point dense path matches 200-point reference and emits far fewer tris/instances. */
+    for (kind = 0; kind < 3; ++kind) {
+        int m_ref = kind * 2, m_dense = kind * 2 + 1;
+        LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_dense_circle, &m_ref));
+        sf_read(&f);
+        memcpy(ref, f.px, (size_t)SF_PITCH * SF_H);
+        LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_dense_circle, &m_dense));
+        sf_read(&f);
+        st = lnv_render2d_stats_init();
+        lnv_render2d_stats(f.r2d, &st);
+        sf_expect_near(&f, ref, kind == 0 ? "dense circle fill" : kind == 1 ? "dense half-circle bevel" : "dense circle pieces", 12);
+        if (kind < 2) {
+            if (st.path_triangles == 0u || st.path_triangles > 2000u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2233 dense circle kind=%d emitted %u triangles (expected 1..2000)",
+                               kind, (unsigned)st.path_triangles);
+            }
+        } else {
+            if (st.instances == 0u || st.instances > 400u || st.path_triangles != 0u) {
+                lnv_test_failf(__FILE__, __LINE__, "KI-2233 dense circle pieces emitted %u instances, %u tris (expected 1..400 inst, 0 tris)",
+                               (unsigned)st.instances, (unsigned)st.path_triangles);
+            }
+        }
+    }
+
+    /* 2. KI-2234: failing LINE_TO (and mixed-curve) spike paths skip useless coarser retries and are cached. */
+    memset(&e, 0, sizeof(e));
+    e.draw = er_draw_spikes;
+    e.which = 0;
+    {
+        uint64_t t0 = lnv_time_now_ns(), dt1, dt2;
+        er_frame(&f, &e);
+        dt1 = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        t0 = lnv_time_now_ns();
+        er_frame(&f, &e);
+        dt2 = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        /* Cached second frame must skip tessellation completely (< 1/4 of first frame, and < 20 ms). */
+        if (dt2 * 4u > dt1 && dt2 > 20000000ULL) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2234 failed path not cached: frame1=%.2f ms, frame2=%.2f ms",
+                           (double)dt1 / 1e6, (double)dt2 / 1e6);
+        }
+        /* Mixed spikes + tiny curve must also skip retries and cache on second frame. */
+        e.which = 3;
+        er_frame(&f, &e);
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        t0 = lnv_time_now_ns();
+        er_frame(&f, &e);
+        dt2 = lnv_time_now_ns() - t0;
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        LNV_CHECK_EQ_INT(e.seen, LNV_ERR_LIMIT_EXCEEDED);
+        if (dt2 * 4u > dt1 && dt2 > 20000000ULL) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2234 mixed-curve failed path not cached: frame2=%.2f ms",
+                           (double)dt2 / 1e6);
+        }
+        /* Changing the path content must not stay stuck in failed state. */
+        e.which = 2;
+        er_frame(&f, &e);
+        LNV_CHECK_EQ_INT(e.seen, LNV_OK);
+    }
+
+    /* 3. KI-2233: oversized reusable buffers shrink after consecutive idle frames. */
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+    {
+        uint32_t peak_verts, after_verts;
+        size_t peak_arena, after_arena;
+        int fi;
+        e.which = 1;
+        er_frame(&f, &e);
+        LNV_CHECK_EQ_INT(e.ended, LNV_OK);
+        peak_verts = f.r2d->path_vert_capacity;
+        peak_arena = lnv_arena_reserved(&f.r2d->frame_arena);
+        LNV_CHECK(peak_verts > 65536u);
+        LNV_CHECK(peak_arena > 4u * 1024u * 1024u);
+        for (fi = 0; fi < 75; ++fi) {
+            LNV_CHECK_OK(sf_render(&f, 1.0f, er_white, er_draw_simple_rect, NULL));
+        }
+        after_verts = f.r2d->path_vert_capacity;
+        after_arena = lnv_arena_reserved(&f.r2d->frame_arena);
+        if (after_verts > peak_verts / 4u) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2233 path_verts did not shrink: peak=%u after=%u",
+                           (unsigned)peak_verts, (unsigned)after_verts);
+        }
+        if (after_arena > peak_arena / 4u) {
+            lnv_test_failf(__FILE__, __LINE__, "KI-2233 frame_arena did not shrink: peak=%zu after=%zu",
+                           peak_arena, after_arena);
+        }
+    }
+#endif
+
+    free(ref);
+    sf_destroy(&f);
+}
+
 #define DEFINE_ERRORS_SUITE(name, backend_enum)                                                      \
     static void er_##name##_command(void) { run_errors_command(backend_enum); }                      \
     static void er_##name##_push(void) { run_errors_push(backend_enum); }                            \
@@ -1075,6 +1265,7 @@ static void run_errors_thin_scale(LnvGpuBackend backend)
     static void er_##name##_long(void) { run_errors_long(backend_enum); }                            \
     static void er_##name##_parts(void) { run_errors_parts(backend_enum); }                          \
     static void er_##name##_thin_scale(void) { run_errors_thin_scale(backend_enum); }                \
+    static void er_##name##_dense_path(void) { run_errors_dense_path(backend_enum); }                \
     LNV_TEST_SUITE(render2d_errors_##name) = {                                                       \
         {"render2d." #name ".errors_command", er_##name##_command},                                  \
         {"render2d." #name ".errors_push", er_##name##_push},                                        \
@@ -1085,6 +1276,7 @@ static void run_errors_thin_scale(LnvGpuBackend backend)
         {"render2d." #name ".errors_long", er_##name##_long},                                        \
         {"render2d." #name ".errors_parts", er_##name##_parts},                                      \
         {"render2d." #name ".errors_thin_scale", er_##name##_thin_scale},                            \
+        {"render2d." #name ".errors_dense_path", er_##name##_dense_path},                            \
     };                                                                                               \
     LNV_TEST_SUITE_COUNT(render2d_errors_##name);
 
