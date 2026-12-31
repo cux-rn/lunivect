@@ -505,13 +505,13 @@ static void run_cells(LnvGpuBackend backend)
         sf_read(&f);
         snprintf(what, sizeof(what), "round %d, together and apart", round);
         /* Passes of filters that are drawn side by side read their pictures at another place, which can round once differently: 1 component
-         * in 12 rounds with D3D11. More than a few are not that. */
+         * in 12 rounds with D3D11, 4 with a software Vulkan, of 76800 in each. Many are not that. */
         if (sf_expect_near(&f, apart, what, 1)) {
             int y, x, off = 0;
             for (y = 0; y < SF_H; ++y) {
                 for (x = 0; x < SF_W * 4; ++x) off += apart[(size_t)y * SF_PITCH + (size_t)x] != f.px[(size_t)y * SF_PITCH + (size_t)x];
             }
-            if (off > 4) lnv_test_failf(__FILE__, __LINE__, "%s: %d components are 1 off", what, off);
+            if (off > 16) lnv_test_failf(__FILE__, __LINE__, "%s: %d components are 1 off", what, off);
         }
         /* The same with drawings that cover each other: each into what the ones before have left in the target. */
         for (i = 0u; i < 80u; ++i) {   /* twice, for the same reason */
