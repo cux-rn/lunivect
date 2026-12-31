@@ -1720,6 +1720,95 @@ static void tp_check_bitperfect_rate_(int ms_before)
 static void test_bitperfect_rate_while_playing(void) { tp_check_bitperfect_rate_(300); }
 static void test_bitperfect_rate_before_play(void) { tp_check_bitperfect_rate_(0); }
 
+/* KI-356: LOW_LATENCY outputs do not support STRETCH; non-1x rates mute audio, emit
+ * AUDIO_MUTED_FOR_RATE, and advance on the monotonic clock at the requested rate. */
+static void test_low_latency_rate(void)
+{
+    static TpRig_ g;
+    TpDesc_ d = {0};
+    LnvMediaPlayerEvent ev;
+    LnvAudioOutput *ll_out = NULL, *std_out = NULL;
+    int64_t at;
+    uint32_t muted = 0u;
+    d.frames = 48000u * 9u;
+    d.div = 16u;
+    d.flags = LNV_MEDIA_PLAYER_MANUAL;
+    d.no_output = true;
+    LNV_REQUIRE(tp_open_(&g, &d));
+
+    /* 1. Direct LOW_LATENCY output: 1.0x plays normally with volume control; 1.5x mutes & runs monotonic clock. */
+    ll_out = tp_new_output_(&g, LNV_AUDIO_MODE_LOW_LATENCY, LNV_AUDIO_FMT_F32, 48000u, 0);
+    LNV_REQUIRE(ll_out != NULL);
+    tp_listen_(&g, ll_out);
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, ll_out, lnv_audio_output_master_bus(ll_out)));
+    LNV_CHECK_OK(lnv_media_player_set_volume(g.player, 0.5f));
+    LNV_CHECK_OK(lnv_media_player_set_volume(g.player, 1.0f));
+    LNV_CHECK_OK(lnv_media_player_play(g.player));
+    tp_check_goes_on_(&g, 0, 200);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).clock_source, LNV_MEDIA_CLOCK_AUDIO);
+    LNV_CHECK_EQ_INT(g.ev[LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE], 0);
+
+    LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.5f));
+    while (lnv_media_player_poll_event(g.player, &ev)) {
+        if (ev.type != LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE) continue;
+        muted++;
+        LNV_CHECK(ev.active);
+    }
+    LNV_CHECK_EQ_INT(muted, 1u);
+    lnv_sleep_ns(200000000ULL);
+    tp_check_silence_(&g, 50);
+    at = tp_pos_(&g).content_ns;
+    LNV_CHECK(at >= TP_MS(200 + 280));
+    LNV_CHECK_EQ_INT(tp_pos_(&g).clock_source, LNV_MEDIA_CLOCK_MONOTONIC);
+
+    /* Back to 1.0x -> restores audio and AUDIO clock. */
+    LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.0f));
+    while (lnv_media_player_poll_event(g.player, &ev)) {
+        if (ev.type != LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE) continue;
+        muted++;
+        LNV_CHECK(!ev.active);
+    }
+    LNV_CHECK_EQ_INT(muted, 2u);
+    at = tp_pos_(&g).content_ns;
+    tp_check_goes_on_(&g, at, 300);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).clock_source, LNV_MEDIA_CLOCK_AUDIO);
+
+    /* 2. Switching STANDARD @ 1.5x -> LOW_LATENCY mutes for rate; switching back to STANDARD restores audio. */
+    std_out = tp_new_output_(&g, LNV_AUDIO_MODE_STANDARD, LNV_AUDIO_FMT_F32, 48000u, 0);
+    LNV_REQUIRE(std_out != NULL);
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, std_out, lnv_audio_output_master_bus(std_out)));
+    tp_listen_(&g, std_out);
+    LNV_CHECK_OK(lnv_media_player_set_rate(g.player, 1.5f));
+    while (lnv_media_player_poll_event(g.player, &ev)) {
+        LNV_CHECK(ev.type != LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE);
+    }
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, ll_out, lnv_audio_output_master_bus(ll_out)));
+    tp_listen_(&g, ll_out);
+    while (lnv_media_player_poll_event(g.player, &ev)) {
+        if (ev.type != LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE) continue;
+        muted++;
+        LNV_CHECK(ev.active);
+    }
+    LNV_CHECK_EQ_INT(muted, 3u);
+    LNV_CHECK_EQ_INT(tp_pos_(&g).clock_source, LNV_MEDIA_CLOCK_MONOTONIC);
+
+    LNV_CHECK_OK(lnv_media_player_set_audio_output(g.player, std_out, lnv_audio_output_master_bus(std_out)));
+    tp_listen_(&g, std_out);
+    while (lnv_media_player_poll_event(g.player, &ev)) {
+        if (ev.type != LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE) continue;
+        muted++;
+        LNV_CHECK(!ev.active);
+    }
+    LNV_CHECK_EQ_INT(muted, 4u);
+
+    lnv_media_player_destroy(g.player);
+    g.player = NULL;
+    g.out = NULL;
+    lnv_audio_output_close(std_out);
+    lnv_audio_output_close(ll_out);
+    tp_close_(&g);
+}
+
 /* The samples stay what they are: no volume but 1, while silence is allowed. */
 static void test_bitperfect_volume(void)
 {
@@ -9686,6 +9775,7 @@ LNV_TEST_SUITE(media_player_transport) = {
     {"media.player.queue_max_overlap_at_fractional_rate", test_queue_max_overlap_at_fractional_rate},
     {"media.player.leaving_other_stream_not_replayed", test_leaving_other_stream_not_replayed},
     {"media.player.late_queue_overlap_without_output_starts_at_zero", test_late_queue_overlap_without_output_starts_at_zero},
+    {"media.player.low_latency_rate", test_low_latency_rate},
 #endif
     {"media.player.video_loop_shows_every_frame", test_video_loop_shows_every_frame},
     {"media.player.video_nobody_fetches_still_ends", test_video_nobody_fetches_still_ends},

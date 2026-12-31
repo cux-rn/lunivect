@@ -672,7 +672,7 @@ typedef uint32_t LnvMediaPlayerEventType;
 #define LNV_MEDIA_EVENT_ENDED                 6u
 #define LNV_MEDIA_EVENT_HW_FALLBACK_TO_SW     7u /* detail + fallback_reason */
 #define LNV_MEDIA_EVENT_KEYFRAME_FALLBACK     8u /* rate > 2x decode lag -> keyframe-only (flag in bool) */
-#define LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE  9u /* rate outside [0.5, 2.0], or not 1 on a BITPERFECT output */
+#define LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE  9u /* rate outside [0.5, 2.0], or not 1 on a BITPERFECT or LOW_LATENCY output */
 #define LNV_MEDIA_EVENT_DEVICE_LOST_PAUSED    10u
 #define LNV_MEDIA_EVENT_DEVICE_RESTORED       11u
 #define LNV_MEDIA_EVENT_ERROR                 12u
@@ -788,9 +788,10 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 #### 5.3 关键运行时契约（消除二义性）
 
 1. **音画主从同步与速率范围**：
-   - 当存在音频轨、`audio_output != NULL`、且 `0.5f <= rate <= 2.0f`（`BITPERFECT` 输出则为 `rate == 1.0f`）：音频内容时钟为主时钟；速率 `!= 1.0f` 时在内部 `LnvAudioStream` 上挂载 `LNV_AUDIO_DSP_STRETCH`（`tempo = rate, pitch_semitones = 0.0f`），改回 1 时把解码器放回听到的位置，再取下变速器，它存着的声音因此不会丢（`KI-328`）；源不能定位时，变速器以 `tempo = 1` 留着；
-   - 当 `rate < 0.5f || rate > 2.0f`（`BITPERFECT` 输出则为 `rate != 1.0f`）或无音频轨时：自动静音音频轨（发出 `LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`）并切换至单调视频主时钟，**不失败**；
+   - 当存在音频轨、`audio_output != NULL`、且 `0.5f <= rate <= 2.0f`（`BITPERFECT` 与 `LOW_LATENCY` 输出则为 `rate == 1.0f`）：音频内容时钟为主时钟；速率 `!= 1.0f` 时在内部 `LnvAudioStream` 上挂载 `LNV_AUDIO_DSP_STRETCH`（`tempo = rate, pitch_semitones = 0.0f`），改回 1 时把解码器放回听到的位置，再取下变速器，它存着的声音因此不会丢（`KI-328`）；源不能定位时，变速器以 `tempo = 1` 留着；
+   - 当 `rate < 0.5f || rate > 2.0f`（`BITPERFECT` 与 `LOW_LATENCY` 输出则为 `rate != 1.0f`）或无音频轨时：自动静音音频轨（发出 `LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`）并切换至单调视频主时钟，**不失败**；
    - 修订（2026-12-23，`T5-OPUS-P`）：原文规定 `BITPERFECT` 输出在任何速率下都静音，由 `RFC-0036` §3.7 取代。1 倍速不需要处理样本，所以正常出声；
+   - 修订（2027-01-01，`KI-356`）：`LOW_LATENCY` 输出不支持挂载 `LNV_AUDIO_DSP_STRETCH`，故速率 `!= 1.0f` 时与 `BITPERFECT` 同等待遇：自动静音音频轨、发 `LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE` 并改用单调时钟按设定速率推进；1 倍速下照常出声并保留音量/静音控制；
    - `rate > 2.0f` 且连续 2 帧以上视频解码落后于主时钟时，自动降级为仅解码关键帧并发送 `LNV_MEDIA_EVENT_KEYFRAME_FALLBACK`（`active = true`），速率降回 `<= 2.0f` 或追上后恢复（`active = false`）。
 2. **Seek 与 `generation` 契约**：
    - 三种 Seek 均在属主线程**异步投递**（零解码 IO），由后台工作线程（或手动模式下的 `step_manual`）执行；
@@ -921,5 +922,6 @@ LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node,
 
 ## 修订记录
 
+- **2027-01-01（Claude 审定 / Neon 实现，`KI-356`）**：§5.3 第 1 条补充 `LOW_LATENCY` 输出不支持变速器，速率 `!= 1.0f` 时与 `BITPERFECT` 同样静音并切换单调时钟、发送 `LNV_MEDIA_EVENT_AUDIO_MUTED_FOR_RATE`。
 - **2026-12-23（Claude，`T5-OPUS-A`）**：§5.3 第 2 条补充 `SEEK_COMPLETED` 的范围、目标上限和定位期间的位置；新增第 5 条，写明播放结束、循环、停止、静音速率、换轨和错误的行为。公共函数与结构体不变。
 - **2026-12-10（Claude / Neon，PR #161 & `T4-MED-04`）**：明确 §3.1 视频尺寸总像素上限为 8K UHD（`8192 × 4320 = 35,389,440`，横竖屏统一由解封装器与解码器拒绝）；明确 §6.1 `VideoView.fit` 影响 `measure` 与绘制区域计算，且 `fit=none` 按 1 视频像素 = 1 DIP 显示。
