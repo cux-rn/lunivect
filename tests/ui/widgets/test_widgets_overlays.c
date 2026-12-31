@@ -1685,6 +1685,133 @@ static void test_tooltip_rtl_text_pixels(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-317: RTL TabView right-aligns tabs when they fit and anchors tab 0 to the right edge when overflowing. */
+static void test_tab_view_rtl_alignment_and_scroll(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, tv;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvSemanticInfo si0, si1, si2, si_last;
+    int64_t t_ns = 10000000LL;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 2u)); /* RTL */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, root, tv) == LNV_OK);
+
+    /* 1. Fitting case: 3 short tabs in a 300 DIP RTL bar. */
+    for (i = 0u; i < 3u; ++i) {
+        LnvNode pg;
+        char title[16];
+        snprintf(title, sizeof(title), "Tab %u", i);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pg) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(ui, pg, LNV_PROP_TAB_VIEW_TITLE, title));
+        LNV_REQUIRE(lnv_node_append(ui, tv, pg) == LNV_OK);
+    }
+
+    fi.width = 300.0f;
+    fi.height = 120.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = t_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 1u), &si0));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 2u), &si1));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 3u), &si2));
+    /* Default start alignment in RTL: tab 0 flush right at 300, tab 1 left of tab 0, tab 2 left of tab 1. */
+    LNV_CHECK_NEAR(si0.bounds_dip.x + si0.bounds_dip.w, 300.0f, 1.0f);
+    LNV_CHECK_NEAR(si1.bounds_dip.x + si1.bounds_dip.w, si0.bounds_dip.x, 1.0f);
+    LNV_CHECK_NEAR(si2.bounds_dip.x + si2.bounds_dip.w, si1.bounds_dip.x, 1.0f);
+    LNV_CHECK(si2.bounds_dip.x > 20.0f);
+
+    /* Center alignment in RTL. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tv, LNV_PROP_TAB_BAR_ALIGNMENT, 1u));
+    fi.time_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 1u), &si0));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 3u), &si2));
+    LNV_CHECK_NEAR(si2.bounds_dip.x, 300.0f - (si0.bounds_dip.x + si0.bounds_dip.w), 1.0f);
+
+    /* End alignment in RTL: left-aligned (tab 2 flush left at 0). */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tv, LNV_PROP_TAB_BAR_ALIGNMENT, 2u));
+    fi.time_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 1u), &si0));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 3u), &si2));
+    LNV_CHECK_NEAR(si2.bounds_dip.x, 0.0f, 1.0f);
+    LNV_CHECK(si0.bounds_dip.x + si0.bounds_dip.w < 280.0f);
+
+    /* 2. Overflow case: add 9 more tabs (12 total), restore start alignment. */
+    LNV_CHECK_OK(lnv_node_set_enum(ui, tv, LNV_PROP_TAB_BAR_ALIGNMENT, 0u));
+    for (i = 3u; i < 12u; ++i) {
+        LnvNode pg;
+        char title[24];
+        snprintf(title, sizeof(title), "LongTab %u", i);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &pg) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_string(ui, pg, LNV_PROP_TAB_VIEW_TITLE, title));
+        LNV_REQUIRE(lnv_node_append(ui, tv, pg) == LNV_OK);
+    }
+    fi.time_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    /* At offset 0, tab 0 must sit flush against the right arrow (x + w == 300 - 24 = 276, minus border),
+       and the last tab must lie off to the left. */
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 1u), &si0));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 12u), &si_last));
+    LNV_CHECK_NEAR(si0.bounds_dip.x + si0.bounds_dip.w, 300.0f - 24.0f, 1.5f);
+    LNV_CHECK(si0.bounds_dip.x >= 24.0f);
+    LNV_CHECK(si_last.bounds_dip.x < 0.0f);
+
+    /* Clicking the left arrow scrolls leftward to reveal later tabs (tab 0 shifts right, tab 11 shifts right into view). */
+    {
+        float x0_before = si0.bounds_dip.x;
+        float xlast_before = si_last.bounds_dip.x;
+        LnvEvent ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.timestamp_ns = t_ns += 16000000LL;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = 10.0f;
+        ev.u.pointer.y = 16.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        fi.time_ns = t_ns += 16000000LL;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 1u), &si0));
+        LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 12u), &si_last));
+        LNV_CHECK(si0.bounds_dip.x > x0_before + 10.0f);
+        LNV_CHECK(si_last.bounds_dip.x > xlast_before + 10.0f);
+    }
+
+    /* Selecting the last tab scrolls all the way left so tab 11 sits flush against the left arrow (x == 24 + border). */
+    LNV_CHECK_OK(lnv_node_set_int(ui, tv, LNV_PROP_SELECTED_INDEX, 11));
+    fi.time_ns = t_ns += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 1u), &si0));
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(tv, 12u), &si_last));
+    LNV_CHECK_NEAR(si_last.bounds_dip.x, 24.0f, 1.5f);
+    LNV_CHECK(si0.bounds_dip.x > 300.0f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_overlays) = {
     {"ui.widgets.overlays.menu_cascade_hover_cycle_command_and_semantics",
      test_menu_cascade_hover_cycle_command_and_semantics},
@@ -1699,5 +1826,6 @@ LNV_TEST_SUITE(ui_widgets_overlays) = {
     {"ui.widgets.overlays.tab_view_steady_state_zero_alloc_switch", test_tab_view_steady_state_zero_alloc_switch},
     {"ui.widgets.overlays.tab_view_destroyed_by_selected_index_write_back",
      test_tab_view_destroyed_by_selected_index_write_back},
+    {"ui.widgets.overlays.tab_view_rtl_alignment_and_scroll", test_tab_view_rtl_alignment_and_scroll},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_overlays);
