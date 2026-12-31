@@ -2349,6 +2349,81 @@ static void test_mb_mnemonics_dropdown_and_unicode(void)
     mb_fini_(&e);
 }
 
+/* KI-375 #2: when MenuBar is narrower than the ">>" button (28 DIP), do not expose it to a11y or open via F10/Down. */
+static void test_mb_narrow_bar_no_more_button(void)
+{
+    MbEnv_ e;
+    LnvSemanticId kids[8];
+    mb_init_(&e, 0.0f);
+    mb_std_model_(&e);
+
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.bar, LNV_PROP_WIDTH, lnv_length_dp(20.0f)));
+    mb_pump_(&e);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(e.bar), kids, 8u), 0u);
+
+    mb_set_focus_(&e, e.tf);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.tf.id);
+    mb_key_(&e, LNV_KEY_DOWN, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+
+    /* Widening to 30 DIP (>= 28 DIP) restores the overflow button and keyboard access. */
+    LNV_CHECK_OK(lnv_node_set_length(e.ui, e.bar, LNV_PROP_WIDTH, lnv_length_dp(30.0f)));
+    mb_pump_(&e);
+    LNV_CHECK_EQ_U64(lnv_ui_semantic_children_ex(e.ui, lnv_semantic_id_node(e.bar), kids, 8u), 1u);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.bar.id);
+    mb_key_(&e, LNV_KEY_DOWN, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    mb_key_(&e, MB_F10, 0u);
+    mb_fini_(&e);
+}
+
+typedef struct MbLeaveOnFocusCtx_ {
+    LnvNode target;
+    bool armed;
+    bool fired;
+} MbLeaveOnFocusCtx_;
+
+static void mb_leave_on_focus_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    MbLeaveOnFocusCtx_ *c = (MbLeaveOnFocusCtx_ *)user;
+    LNV_UNUSED(ev);
+    if (c->armed) {
+        c->armed = false;
+        c->fired = true;
+        (void)lnv_node_focus(ui, c->target, LNV_FOCUS_PROGRAM);
+    }
+}
+
+/* KI-375 #3e: if a focus callback leaves menu mode while lnv_wmb_open_ switches dropdowns, abort opening. */
+static void test_mb_open_aborted_when_focus_cb_leaves_mode(void)
+{
+    MbEnv_ e;
+    MbLeaveOnFocusCtx_ ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    mb_init_(&e, 0.0f);
+    mb_std_model_(&e);
+    ctx.target = e.tf;
+    LNV_CHECK_OK(lnv_node_on(e.ui, e.bar, LNV_UI_EVENT_FOCUS_GAINED, 0u, mb_leave_on_focus_cb_, &ctx, NULL));
+
+    mb_set_focus_(&e, e.tf);
+    mb_key_(&e, MB_F10, 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.bar.id);
+    mb_key_(&e, LNV_KEY_DOWN, 0u);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 1u);
+    LNV_CHECK(mb_is_open_(&e, 0u));
+
+    /* Switching dropdown via Right closes dropdown 0 -> restores focus to bar -> callback moves focus to tf,
+       leaving menu mode; lnv_wmb_open_ MUST see !st->active and NOT open dropdown 1. */
+    ctx.armed = true;
+    mb_key_(&e, LNV_KEY_RIGHT, 0u);
+    LNV_CHECK(ctx.fired);
+    LNV_CHECK_EQ_U64(mb_popups_(&e), 0u);
+    LNV_CHECK_EQ_U64(mb_focus_(&e), e.tf.id);
+    mb_fini_(&e);
+}
+
 LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.mouse", test_mb_mouse},
     {"ui.workbench.menubar.offset", test_mb_offset},
@@ -2383,5 +2458,7 @@ LNV_TEST_SUITE(ui_menu_bar) = {
     {"ui.workbench.menubar.alt_state_blur_and_chord", test_mb_alt_state_blur_and_chord},
     {"ui.workbench.menubar.destroy_scoped_command_falls_back", test_mb_destroy_scoped_command_falls_back},
     {"ui.workbench.menubar.mnemonics_dropdown_and_unicode", test_mb_mnemonics_dropdown_and_unicode},
+    {"ui.workbench.menubar.narrow_bar_no_more_button", test_mb_narrow_bar_no_more_button},
+    {"ui.workbench.menubar.open_aborted_when_focus_cb_leaves_mode", test_mb_open_aborted_when_focus_cb_leaves_mode},
 };
 LNV_TEST_SUITE_COUNT(ui_menu_bar);

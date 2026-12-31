@@ -53,6 +53,7 @@ typedef struct LnvUiMenuBarState_ {
     LnvWmbTopItem_ tops[LNV_WMB_MAX_TOP];
     uint32_t top_count;
     uint32_t visible_count;       /* the first ones have a button, the others are behind "more" */
+    bool has_more;                /* true when overflowed menus exist AND the bar is wide enough for ">>" (KI-375) */
     LnvRect more_rect;
     int32_t hovered_idx;          /* a button: top index or LNV_WMB_MORE */
     int32_t active_idx;           /* the button selected in menu mode */
@@ -152,7 +153,7 @@ static bool lnv_wmb_is_hidden_(const LnvUi *ui, const LnvUiNode_ *n, const LnvUi
 
 static bool lnv_wmb_has_more_(const LnvUiMenuBarState_ *st)
 {
-    return st->visible_count < st->top_count;
+    return st->has_more;
 }
 
 /* The button a top menu hangs from. */
@@ -243,6 +244,7 @@ static void lnv_wmb_rebuild_tops_(LnvUi *ui, LnvUiMenuBarState_ *st)
         }
     }
     st->visible_count = st->top_count;   /* until the next layout */
+    st->has_more = false;
     st->hovered_idx = LNV_WMB_NONE;
     st->active_idx = LNV_WMB_NONE;
     st->dismissed_idx = LNV_WMB_NONE;
@@ -1122,18 +1124,23 @@ static void lnv_wmb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     float bar_h = fminf(content_rect.h, LNV_WMB_HEIGHT);
     float total = 0.0f, used = 0.0f, x;
     uint32_t i, visible = st->top_count;
+    bool more = false;
     for (i = 0u; i < st->top_count; ++i) total += st->tops[i].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
     if (total > content_rect.w + 0.5f) {
         visible = 0u;
-        while (visible < st->top_count) {
-            float w = st->tops[visible].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
-            if (used + w + LNV_WMB_MORE_W > content_rect.w) break;
-            used += w;
-            visible++;
+        if (content_rect.w + 0.5f >= LNV_WMB_MORE_W && st->top_count > 0u) {
+            more = true;
+            while (visible < st->top_count) {
+                float w = st->tops[visible].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
+                if (used + w + LNV_WMB_MORE_W > content_rect.w) break;
+                used += w;
+                visible++;
+            }
         }
     }
-    if (visible != st->visible_count) {
+    if (visible != st->visible_count || more != st->has_more) {
         st->visible_count = visible;
+        st->has_more = more;
         st->hovered_idx = LNV_WMB_NONE;
         if (st->active && !st->relayout_pending) {
             /* The dropdown hangs from a button that moved. It cannot close during the layout. */
@@ -1141,13 +1148,15 @@ static void lnv_wmb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
             lnv_widget_request_timer(self, ui->has_frame ? ui->frame.time_ns : 0);
         }
     }
+    st->more_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
     x = is_rtl ? (content_rect.x + content_rect.w) : content_rect.x;
-    for (i = 0u; i <= visible; ++i) {
-        float w = (i < visible) ? st->tops[i].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f : LNV_WMB_MORE_W;
-        LnvRect r = lnv_rect(is_rtl ? x - w : x, content_rect.y, w, bar_h);
-        if (i < visible) st->tops[i].rect = r;
-        else st->more_rect = r;
+    for (i = 0u; i < visible; ++i) {
+        float w = st->tops[i].tc.measured_w + LNV_WMB_ITEM_PAD_X * 2.0f;
+        st->tops[i].rect = lnv_rect(is_rtl ? x - w : x, content_rect.y, w, bar_h);
         x = is_rtl ? x - w : x + w;
+    }
+    if (more) {
+        st->more_rect = lnv_rect(is_rtl ? x - LNV_WMB_MORE_W : x, content_rect.y, LNV_WMB_MORE_W, bar_h);
     }
 }
 
