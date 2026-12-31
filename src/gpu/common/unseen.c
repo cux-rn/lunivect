@@ -10,7 +10,7 @@
 
 enum { LNV_GPU_UNSEEN_LEVEL_FIRST = 2, LNV_GPU_UNSEEN_LEVEL_MOST = 3, LNV_GPU_UNSEEN_WINDOW = 60, LNV_GPU_UNSEEN_LOOK = 32 };
 #define LNV_GPU_UNSEEN_PAUSE_FIRST (2 * LNV_NS_PER_SEC)
-#define LNV_GPU_UNSEEN_PAUSE_MOST (32 * LNV_NS_PER_SEC)
+#define LNV_GPU_UNSEEN_PAUSE_MOST (256 * LNV_NS_PER_SEC)   /* each trial is a jerk in what moves: hardly ever, where it does not help */
 
 static void lnv_gpu_unseen_level_(LnvGpuUnseen_ *u, uint32_t level)
 {

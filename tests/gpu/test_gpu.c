@@ -4208,7 +4208,7 @@ typedef struct UsDisplay_ {
     int64_t every;                     /* the program itself begins one no sooner than so long after the last */
     bool dark, free;                   /* nothing is told; nobody asks when to begin */
     LnvGpuUnseen_ u;
-    int64_t now, gpu_free, shown[8192], begun[8192];
+    int64_t now, gpu_free, shown[80000], begun[80000];
     uint64_t given, told, first;       /* of the first one that the numbers are about */
     int64_t waited;
 } UsDisplay_;
@@ -4307,6 +4307,10 @@ static void test_unseen_queue(void)
         LNV_CHECK(missed > 0u && missed <= 30u);
         LNV_CHECK_EQ_U64(us_d.u.base, 2u);
         LNV_CHECK(us_latency_ms(&us_d, 0u) < 26.0);
+        us_frames(&us_d, 64800u);                                            /* ten minutes: it is known by now that it does not help */
+        missed = us_missed(&us_d, 0u);
+        LNV_CHECK_EQ_U64(us_d.u.base, 2u);
+        if (missed > 20u) lnv_test_failf(__FILE__, __LINE__, "%u refreshes without a picture in nine minutes", (unsigned)missed);
 
         /* A frame that takes more than three: two before each cost too much, too. */
         us_start(fast, 1500 * us, 8000 * us, 16000 * us, late);
