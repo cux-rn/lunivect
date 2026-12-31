@@ -155,6 +155,21 @@ static bool lnv_uisem_is_clicked_(const LnvUi *ui, const LnvUiNode_ *n, const Ln
     return !lnv_uisem_is_heard_in_(ui, n->self_handle) && !lnv_uisem_has_parts_for_app_(ui, n->self_handle);
 }
 
+/* A name of nothing but white space is none (KI-2295): there is nothing to hear, and a reader would stop there all the same. */
+static const char *lnv_uisem_heard_(const char *name)
+{
+    size_t len, at = 0u;
+    if (name == NULL || ((uint8_t)name[0] > 0x20u && (uint8_t)name[0] < 0x80u)) return name;
+    len = strlen(name);
+    while (at < len) {
+        const uint32_t c = lnv_utf8_decode(name, len, &at);
+        const bool blank = c <= 0x20u || c == 0x85u || c == 0xA0u || c == 0x1680u || (c >= 0x2000u && c <= 0x200Du) || c == 0x2028u || c == 0x2029u ||
+                           c == 0x202Fu || c == 0x205Fu || c == 0x2060u || c == 0x3000u || c == 0xFEFFu;
+        if (!blank) return name;
+    }
+    return "";
+}
+
 LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
 {
     const LnvUiNode_ *n;
@@ -234,6 +249,7 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
             return LNV_ERR_STALE_HANDLE;
         }
     }
+    out->name = lnv_uisem_heard_(out->name);
     return LNV_OK;
 }
 
@@ -720,6 +736,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
         n = lnv_ui_get_node_(ui, id.node);
         if (n != NULL && n->layout.has_arranged) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
+        tmp.base.name = lnv_uisem_heard_(tmp.base.name);
         memcpy(out_info, &tmp, copy_sz);
         out_info->size = (uint32_t)copy_sz;
         return LNV_OK;
@@ -754,6 +771,7 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
     }
     tmp.viewport = lnv_ui_node_viewport_(ui, id.node);
     if (n->layout.has_arranged && !lnv_uisem_is_combo_(ui, n)) tmp.bounds_dip = lnv_uiev_seen_box_(ui, n, tmp.bounds_dip);
+    tmp.base.name = lnv_uisem_heard_(tmp.base.name);
     memcpy(out_info, &tmp, copy_sz);
     out_info->size = (uint32_t)copy_sz;
     return LNV_OK;

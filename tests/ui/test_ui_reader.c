@@ -8,6 +8,7 @@
 #include "lunivect/ui_custom.h"
 #include "lunivect/ui_pro.h"
 #include "lunivect/ui_widgets.h"
+#include "reader_list.h"
 #include "widgets/picker_ui.h"
 
 #include <stdio.h>
@@ -249,6 +250,39 @@ static void test_heard_of_clicks(void)
     rd_close(&r);
 }
 
+/* KI-2295: a text of nothing but white space is there to be looked past. */
+static void test_blank_text(void)
+{
+    static const char *const k_blank[] = {" ", "\t\n ", "\xC2\xA0", "\xE3\x80\x80", "\xE2\x80\x8B", "\xE2\x80\xAF\xEF\xBB\xBF", ""};
+    Rd r;
+    LnvNode text, button, row, inside;
+    LnvSemantics sem;
+    size_t i;
+    if (!rd_open(&r)) return;
+    rd_add(&r, LNV_WIDGET_TEXT, rd_root(&r), "before");
+    text = rd_add(&r, LNV_WIDGET_TEXT, rd_root(&r), " ");
+    button = rd_add(&r, LNV_WIDGET_BUTTON, rd_root(&r), NULL);
+    row = rd_add(&r, LNV_WIDGET_ROW, button, NULL);
+    inside = rd_add(&r, LNV_WIDGET_TEXT, row, "Save");
+    rd_add(&r, LNV_WIDGET_TEXT, row, " ");
+    for (i = 0u; i < LNV_ARRAY_COUNT(k_blank); ++i) {
+        LNV_CHECK_OK(lnv_node_set_string(r.f.ui, text, LNV_PROP_TEXT, k_blank[i]));
+        rd_update(&r);
+        RD_EXPECT(&r, "3 before|5 Save|");
+        LNV_CHECK_OK(lnv_ui_semantics(r.f.ui, text, &sem));
+        LNV_CHECK(sem.name == NULL || sem.name[0] == '\0');
+    }
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, text, LNV_PROP_TEXT, " . "));          /* somebody has written that */
+    rd_update(&r);
+    RD_EXPECT(&r, "3 before|3  . |5 Save|");
+    /* A button that says only that is one without a name: it is still there. */
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, inside, LNV_PROP_TEXT, " "));
+    LNV_CHECK_OK(lnv_node_set_string(r.f.ui, button, LNV_PROP_ACCESSIBLE_NAME, "  "));
+    rd_update(&r);
+    RD_EXPECT(&r, "3 before|3  . |5 |");
+    rd_close(&r);
+}
+
 static void test_long_name(void)
 {
     char word[400];
@@ -324,55 +358,6 @@ static void test_numbers(void)
 
 /* ==== A list ================================================================================= */
 
-typedef struct RdModel {
-    LnvListModel base;
-    uint32_t key[300];
-    char mark[300];                     /* "": more of what a cell of that row says */
-    uint32_t count;
-    LnvListModelChangedFn fn;
-    void *user;
-} RdModel;
-
-static uint32_t rm_count(const LnvListModel *m) { return ((const RdModel *)m)->count; }
-static uint64_t rm_key(const LnvListModel *m, uint32_t i) { return ((const RdModel *)m)->key[i]; }
-static uint32_t rm_index(const LnvListModel *m, uint64_t key)
-{
-    const RdModel *r = (const RdModel *)m;
-    uint32_t i;
-    for (i = 0u; i < r->count && r->key[i] != key; ++i) { }
-    return i < r->count ? i : LNV_LIST_NO_INDEX;
-}
-static LnvResult rm_subscribe(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *token)
-{
-    ((RdModel *)m)->fn = fn;
-    ((RdModel *)m)->user = user;
-    *token = 1u;
-    return LNV_OK;
-}
-static void rm_unsubscribe(LnvListModel *m, uint64_t token)
-{
-    LNV_UNUSED(token);
-    ((RdModel *)m)->fn = NULL;
-}
-static const LnvListModelVtbl k_rm = {sizeof(LnvListModelVtbl), rm_count, rm_key, NULL, rm_index, rm_subscribe, rm_unsubscribe};
-
-static LnvResult rl_create(LnvUi *ui, uint32_t type, void *user, LnvNode *out)
-{
-    LnvNode text = {0u};
-    LnvResult r = lnv_node_create(ui, LNV_WIDGET_ROW, out);
-    LNV_UNUSED(type);
-    LNV_UNUSED(user);
-    if (r == LNV_OK) r = lnv_node_create(ui, LNV_WIDGET_TEXT, &text);
-    return r == LNV_OK ? lnv_node_append(ui, *out, text) : r;
-}
-static void rl_bind(LnvUi *ui, LnvNode row, const LnvListModel *m, uint32_t index, void *user)
-{
-    char text[32];
-    LNV_UNUSED(user);
-    (void)snprintf(text, sizeof(text), "row %u", (unsigned)((const RdModel *)m)->key[index]);
-    (void)lnv_node_set_string(ui, lnv_node_first_child(ui, row), LNV_PROP_TEXT, text);
-}
-
 static void rm_tell(RdModel *m, LnvListChangeKind kind, uint32_t index, uint32_t count)
 {
     LnvListChange c;
@@ -385,22 +370,10 @@ static void rm_tell(RdModel *m, LnvListChangeKind kind, uint32_t index, uint32_t
 
 static LnvNode rd_list(Rd *r, RdModel *m, uint32_t count)
 {
-    LnvListViewDelegate del = lnv_list_view_delegate_default();
     LnvNode list = {0u};
-    uint32_t i;
-    memset(m, 0, sizeof(*m));
-    m->base.vtbl = &k_rm;
-    m->count = count;
-    for (i = 0u; i < count; ++i) m->key[i] = i + 1u;
-    del.create_item = rl_create;
-    del.bind_item = rl_bind;
     LNV_CHECK_OK(lnv_node_create(r->f.ui, LNV_WIDGET_LIST_VIEW, &list));
-    LNV_CHECK_OK(lnv_node_set_length(r->f.ui, list, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
-    LNV_CHECK_OK(lnv_node_set_length(r->f.ui, list, LNV_PROP_HEIGHT, lnv_length_dp(200.0f)));
-    LNV_CHECK_OK(lnv_node_set_float(r->f.ui, list, LNV_PROP_ITEM_EXTENT, 40.0f));
     LNV_CHECK_OK(lnv_node_append(r->f.ui, rd_root(r), list));
-    LNV_CHECK_OK(lnv_list_view_set_delegate(r->f.ui, list, &del));
-    LNV_CHECK_OK(lnv_list_view_set_model(r->f.ui, list, &m->base));
+    rd_fill(r->f.ui, list, m, count);
     return list;
 }
 
@@ -1062,6 +1035,7 @@ LNV_TEST_SUITE(ui_reader) = {
     {"ui.reader.merges", test_merges},
     {"ui.reader.without_a_name", test_without_a_name},
     {"ui.reader.heard_of_clicks", test_heard_of_clicks},
+    {"ui.reader.blank_text", test_blank_text},
     {"ui.reader.long_name", test_long_name},
     {"ui.reader.numbers", test_numbers},
     {"ui.reader.through_a_list", test_through_a_list},

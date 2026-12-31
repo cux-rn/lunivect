@@ -18,6 +18,8 @@ bool lnv_a11y_is_control_(LnvSemanticRole role);
 bool lnv_a11y_is_said_(LnvSemanticRole role);
 /* The keys can reach it, and neither it nor a part that it draws itself says anything (those of a colour picker do). */
 bool lnv_a11y_is_nameless_(const LnvUi *ui, LnvSemanticId id, const LnvSemanticInfo *info);
+/* A text that is empty, or white space, or a picture that is only for show: nobody has to stop there. */
+bool lnv_a11y_is_silent_(const LnvUi *ui, LnvSemanticId id, const LnvSemanticInfo *info);
 /* What it is said to be. A box of the application is a button if something happens when it is clicked, and also if it is nameless: it has
  * to be called something. The strings of `info` may be gone afterwards. */
 LnvSemanticRole lnv_a11y_role_(const LnvUi *ui, LnvSemanticId id, const LnvSemanticInfo *info);

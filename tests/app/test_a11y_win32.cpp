@@ -4037,6 +4037,7 @@ static long child_property(IRawElementProviderFragment *f, PROPERTYID id, wchar_
     if (f != nullptr && SUCCEEDED(f->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&s)))) {
         if (SUCCEEDED(s->GetPropertyValue(id, &v))) {
             if (v.vt == VT_I4) number = v.lVal;
+            if (v.vt == VT_BOOL) number = v.boolVal != VARIANT_FALSE ? 1 : 0;
             if (v.vt == VT_BSTR && v.bstrVal != nullptr) (void)wcsncpy_s(text, room, v.bstrVal, _TRUNCATE);
         }
         s->Release();
@@ -4058,7 +4059,7 @@ static void test_a11y_names_and_headings(void)
     HWND hwnd = create_test_hwnd(20, 20, 240, 160, false);
     LNV_REQUIRE(hwnd != nullptr);
     LnvNode root = lnv_ui_root(ui);
-    LnvNode title = {0u}, button = {0u}, words = {0u}, box = {0u};
+    LnvNode title = {0u}, button = {0u}, words = {0u}, box = {0u}, blank = {0u}, picture = {0u}, star = {0u};
     int clicks = 0;
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &title) == LNV_OK);
     LNV_CHECK_OK(lnv_node_set_string(ui, title, LNV_PROP_TEXT, "Settings"));
@@ -4072,6 +4073,14 @@ static void test_a11y_names_and_headings(void)
     LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
     LNV_CHECK_OK(lnv_node_on(ui, box, LNV_UI_EVENT_CLICK, 0u, on_box_clicked, &clicks, nullptr));
     LNV_CHECK_OK(lnv_node_append(ui, root, box));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &blank) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, blank, LNV_PROP_TEXT, " "));
+    LNV_CHECK_OK(lnv_node_append(ui, root, blank));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_IMAGE, &picture) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, picture));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_IMAGE, &star) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, star, LNV_PROP_ACCESSIBLE_NAME, "Star"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, star));
     LnvA11yWin32Bridge *bridge = nullptr;
     LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
@@ -4084,11 +4093,11 @@ static void test_a11y_names_and_headings(void)
 
     IRawElementProviderFragmentRoot *root_p = nullptr;
     LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_p)));
-    IRawElementProviderFragment *f[3] = {nullptr, nullptr, nullptr}, *root_f = nullptr;
+    IRawElementProviderFragment *f[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr}, *root_f = nullptr;
     LNV_REQUIRE(SUCCEEDED(root_p->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_f))));
     LNV_CHECK(SUCCEEDED(root_f->Navigate(NavigateDirection_FirstChild, &f[0])));
-    for (int i = 1; i < 3 && f[i - 1] != nullptr; ++i) LNV_CHECK(SUCCEEDED(f[i - 1]->Navigate(NavigateDirection_NextSibling, &f[i])));
-    LNV_REQUIRE(f[2] != nullptr);
+    for (int i = 1; i < 6 && f[i - 1] != nullptr; ++i) LNV_CHECK(SUCCEEDED(f[i - 1]->Navigate(NavigateDirection_NextSibling, &f[i])));
+    LNV_REQUIRE(f[5] != nullptr);
 
     wchar_t text[64];
     LNV_CHECK_EQ_INT(child_property(f[0], UIA_HeadingLevelPropertyId, text, 64), HeadingLevel2);
@@ -4096,6 +4105,10 @@ static void test_a11y_names_and_headings(void)
     (void)child_property(f[1], UIA_NamePropertyId, text, 64);
     LNV_CHECK(wcscmp(text, L"Save") == 0);
     LNV_CHECK_EQ_INT(child_property(f[2], UIA_ControlTypePropertyId, text, 64), UIA_ButtonControlTypeId);
+    for (int i = 0; i < 6; ++i) {                      /* KI-2295: nobody has to stop at a text of white space, or at a picture that says nothing */
+        LNV_CHECK_EQ_INT(child_property(f[i], UIA_IsControlElementPropertyId, text, 64), i != 3 && i != 4);
+        LNV_CHECK_EQ_INT(child_property(f[i], UIA_IsContentElementPropertyId, text, 64), i != 3 && i != 4);
+    }
     IRawElementProviderSimple *simple = nullptr;
     IUnknown *pattern = nullptr;
     IInvokeProvider *invoke = nullptr;

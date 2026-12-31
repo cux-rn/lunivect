@@ -1514,12 +1514,12 @@ public:
             break;
         case UIA_IsContentElementPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = (is_root_ || (have_sem && info.base.role != LNV_ROLE_SEPARATOR)) ? VARIANT_TRUE
-                                                                                            : VARIANT_FALSE;
+            ret->boolVal = is_root_ || (have_sem && info.base.role != LNV_ROLE_SEPARATOR && !lnv_a11y_is_silent_(ui, target, &info)) ? VARIANT_TRUE
+                                                                                                                                     : VARIANT_FALSE;
             break;
         case UIA_IsControlElementPropertyId:
             ret->vt = VT_BOOL;
-            ret->boolVal = VARIANT_TRUE;
+            ret->boolVal = is_root_ || !have_sem || !lnv_a11y_is_silent_(ui, target, &info) ? VARIANT_TRUE : VARIANT_FALSE;
             break;
         case UIA_FrameworkIdPropertyId: {
             BSTR bs = SysAllocString(L"Lunivect");

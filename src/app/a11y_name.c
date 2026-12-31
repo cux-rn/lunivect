@@ -36,6 +36,14 @@ bool lnv_a11y_is_nameless_(const LnvUi *ui, LnvSemanticId id, const LnvSemanticI
     return id.sub_id != 0u || !lnv_uisem_has_parts_for_app_(ui, id.node);
 }
 
+bool lnv_a11y_is_silent_(const LnvUi *ui, LnvSemanticId id, const LnvSemanticInfo *info)
+{
+    const LnvSemantics *b = &info->base;
+    if (!lnv_a11y_is_said_(b->role) || (b->states & LNV_SEM_STATE_FOCUSABLE) != 0u || (b->actions & LNV_SEM_ACTION_CLICK) != 0u) return false;
+    if ((b->name != NULL && b->name[0] != '\0') || (b->description != NULL && b->description[0] != '\0') || b->labelled_by.id != 0u) return false;
+    return id.sub_id != 0u || !lnv_uisem_has_parts_for_app_(ui, id.node);
+}
+
 LnvSemanticRole lnv_a11y_role_(const LnvUi *ui, LnvSemanticId id, const LnvSemanticInfo *info)
 {
     const LnvSemantics *b = &info->base;
