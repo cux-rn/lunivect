@@ -82,6 +82,7 @@ struct LnvFontFace {
     LnvFontStyle style;
     float stretch;               /* percent, e.g. 100.0 */
     bool is_variable;
+    bool fixed_opsz;             /* true when OS family name differs from SFNT name ID 16/1 (KI-2121) */
     bool has_colr;               /* COLR (v0 or v1) + CPAL */
     bool has_bitmap_color;       /* CBDT/CBLC or sbix PNG strikes */
     bool has_color;              /* has_colr || (has_bitmap_color && LNV_HAS_IMAGE) */

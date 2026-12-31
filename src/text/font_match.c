@@ -203,9 +203,9 @@ static LnvTextMatchResult_ finalize_face_match(LnvFontCollection *col, const Lnv
                 apply = true;
                 var_has_ital_or_slnt = true;
             } else if (tag == HB_TAG('o', 'p', 's', 'z')) {
-                /* Preserve optical size chosen by OS named-instance families (KI-2121);
-                 * fall back to automatic size-based opsz only when the face had no instance opsz. */
-                if (has_base) {
+                /* Lock opsz to the OS named-instance value only when the OS split the file into a
+                 * different family name; single-family variable fonts keep automatic size-based opsz (KI-2121). */
+                if (has_base && base->fixed_opsz) {
                     val = base_val;
                     apply = true;
                 } else if (size_dip > 0.0f) {

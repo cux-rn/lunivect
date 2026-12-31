@@ -333,6 +333,26 @@ static bool sfnt_has_table(hb_face_t *hf, hb_tag_t tag)
 }
 #endif
 
+static int text_ascii_icmp_(const char *a, const char *b)
+{
+    if (a == NULL) a = "";
+    if (b == NULL) b = "";
+    while (*a != '\0' && *b != '\0') {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb) return (int)ca - (int)cb;
+    }
+    {
+        unsigned char ca = (unsigned char)*a;
+        unsigned char cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        return (int)ca - (int)cb;
+    }
+}
+
 static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *override_family)
 {
     hb_face_t *hf = face->hb_face;
@@ -343,6 +363,7 @@ static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *overr
     const uint8_t *p;
     bool has_typo = false;
     float hhea_asc = 0.0f, hhea_desc = 0.0f, hhea_gap = 0.0f;
+    char file_family[128];
 
     if (upem == 0u) upem = 1000u;
     face->upem = upem;
@@ -352,16 +373,22 @@ static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *overr
     face->style = LNV_FONT_STYLE_NORMAL;
     face->stretch = 100.0f;
 
+    /* Extract the file's own family name (name ID 16, else ID 1) so we know whether the OS split it. */
+    file_family[0] = '\0';
+    b_name = hb_face_reference_table(hf, HB_TAG('n', 'a', 'm', 'e'));
+    p = (const uint8_t *)hb_blob_get_data(b_name, &len);
+    if (!lnv_text_sfnt_extract_name_id_(p, len, 16u, file_family, sizeof(file_family))) {
+        (void)lnv_text_sfnt_extract_name_id_(p, len, 1u, file_family, sizeof(file_family));
+    }
+    hb_blob_destroy(b_name);
+
     /* Family name: override (from OS font enumerator) -> SFNT name ID 16 -> ID 1. */
     if (override_family != NULL && override_family[0] != '\0') {
         (void)snprintf(face->family, sizeof(face->family), "%s", override_family);
+        face->fixed_opsz = (file_family[0] != '\0' && text_ascii_icmp_(override_family, file_family) != 0);
     } else {
-        b_name = hb_face_reference_table(hf, HB_TAG('n', 'a', 'm', 'e'));
-        p = (const uint8_t *)hb_blob_get_data(b_name, &len);
-        if (!lnv_text_sfnt_extract_name_id_(p, len, 16u, face->family, sizeof(face->family))) {
-            (void)lnv_text_sfnt_extract_name_id_(p, len, 1u, face->family, sizeof(face->family));
-        }
-        hb_blob_destroy(b_name);
+        (void)snprintf(face->family, sizeof(face->family), "%s", file_family);
+        face->fixed_opsz = false;
     }
 
     /* head: macStyle fallback for bold/italic if OS/2 is absent */
@@ -722,6 +749,18 @@ void lnv_text_face_destroy_(LnvTextEngine *engine, LnvFontFace *face)
 
 /* ---- Dynamic face cache inside LnvFontCollection (thread-safe, pointer-stable) --------------- */
 
+static bool face_cache_matches_(const LnvFontFace *f, uint64_t blob_hash, uint32_t face_index,
+                                uint64_t vhash, const char *override_family)
+{
+    if (f->blob->content_hash != blob_hash || f->face_index != face_index || f->variation_hash != vhash) {
+        return false;
+    }
+    if (override_family != NULL && override_family[0] != '\0') {
+        return strcmp(f->family, override_family) == 0;
+    }
+    return !f->fixed_opsz;
+}
+
 const LnvFontFace *lnv_text_collection_cache_face_(LnvFontCollection *col, LnvTextBlob_ *blob, uint32_t face_index,
                                                    const char *override_family, const LnvFontVariation *vars,
                                                    uint32_t var_count)
@@ -737,8 +776,7 @@ const LnvFontFace *lnv_text_collection_cache_face_(LnvFontCollection *col, LnvTe
     for (blk = col->dynamic_head; blk != NULL; blk = blk->next) {
         for (i = 0u; i < blk->count; ++i) {
             LnvFontFace *f = blk->faces[i];
-            if (f->blob->content_hash == blob->content_hash && f->face_index == face_index &&
-                f->variation_hash == vhash) {
+            if (face_cache_matches_(f, blob->content_hash, face_index, vhash, override_family)) {
                 lnv_mutex_unlock(&col->dynamic_lock);
                 return f;
             }
@@ -755,8 +793,7 @@ const LnvFontFace *lnv_text_collection_cache_face_(LnvFontCollection *col, LnvTe
     for (blk = col->dynamic_head; blk != NULL; blk = blk->next) {
         for (i = 0u; i < blk->count; ++i) {
             LnvFontFace *f = blk->faces[i];
-            if (f->blob->content_hash == blob->content_hash && f->face_index == face_index &&
-                f->variation_hash == vhash) {
+            if (face_cache_matches_(f, blob->content_hash, face_index, vhash, override_family)) {
                 lnv_mutex_unlock(&col->dynamic_lock);
                 lnv_text_face_destroy_(col->engine, created);
                 return f;
