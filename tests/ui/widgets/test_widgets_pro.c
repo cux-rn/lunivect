@@ -11372,6 +11372,8 @@ static void test_pro_pr3_table_view_e2e_columns_and_multiselect(void)
     int64_t ts = 16;
 
     LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, true));
+    LNV_CHECK_OK(lnv_ui_register_widget_menu(f.ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_menu_item(f.ui));
     LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tv) == LNV_OK);
     LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(360.0f)));
     LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(180.0f)));
@@ -11384,7 +11386,7 @@ static void test_pro_pr3_table_view_e2e_columns_and_multiselect(void)
 
     cols[0] = lnv_table_column_desc_default(); cols[0].column_id = 10u; cols[0].title_utf8 = "ID"; cols[0].width_dip = 100.0f; cols[0].sortable = true;
     cols[1] = lnv_table_column_desc_default(); cols[1].column_id = 20u; cols[1].title_utf8 = "Name"; cols[1].width_dip = 120.0f; cols[1].sortable = true;
-    cols[2] = lnv_table_column_desc_default(); cols[2].column_id = 30u; cols[2].title_utf8 = "Size"; cols[2].width_dip = 100.0f; cols[2].sortable = true;
+    cols[2] = lnv_table_column_desc_default(); cols[2].column_id = 30u; cols[2].title_utf8 = "R&D"; cols[2].width_dip = 100.0f; cols[2].sortable = true;
     LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tv, cols, 3u));
 
     memset(&m, 0, sizeof(m)); m.base.vtbl = &g_pr3_lm_vtbl_; m.count = 12u; m.keys = keys;
@@ -11495,9 +11497,20 @@ static void test_pro_pr3_table_view_e2e_columns_and_multiselect(void)
         {
             LnvNode pop_root = ((const LnvUiPopupEntry_ *)f.ui->popups.data)[0].content;
             LnvNode first_item = lnv_ui_get_node_(f.ui, pop_root)->first_child;
+            LnvSemantics ls;
             LnvRect ib;
             if (lnv_ui_get_node_(f.ui, first_item)->widget_id == LNV_WIDGET_COLUMN) {
                 first_item = lnv_ui_get_node_(f.ui, first_item)->first_child;
+            }
+            {
+                LnvNode it = first_item;
+                bool amp = false;
+                for (; it.id != 0u; it = lnv_ui_get_node_(f.ui, it)->next_sibling) {
+                    LNV_CHECK_OK(lnv_ui_semantics(f.ui, it, &ls));
+                    if (ls.name != NULL && strcmp(ls.name, "[x] R&D") == 0) amp = true;
+                }
+                LNV_CHECK(amp); /* there is no access key in a title */
+                LNV_CHECK_EQ_U64(lnv_ui_get_node_(f.ui, first_item)->widget_id, LNV_WIDGET_MENU_ITEM);
             }
             ib = lnv_node_window_bounds(f.ui, first_item);
             ta_push_ptr_(f.ui, LNV_EVENT_POINTER_DOWN, LNV_BUTTON_LEFT, ib.x + 8.0f, ib.y + ib.h * 0.5f, 3u, 0.0f, ++ts);
@@ -22631,10 +22644,9 @@ static void test_pro_text_area_clamps_scroll_on_arrange(void)
     int64_t ts = 16 * LNV_NS_PER_MS;
 
     LNV_REQUIRE(pro_fx_init_(&f));
-    for (i = 0u; i < 20u; ++i) {
-        if (i == 19u) last_start = (uint32_t)pos;
-        pos += (size_t)snprintf(text + pos, sizeof(text) - pos, "Line %02u%s", i, i + 1u < 20u ? "\n" : "");
-    }
+    for (i = 0u; i < 19u; ++i) pos = lnv_test_addf(text, sizeof(text), pos, "Line %02u\n", i);
+    last_start = (uint32_t)pos; /* not in the loop: KI-2400 */
+    pos = lnv_test_addf(text, sizeof(text), pos, "Line 19");
 
     LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta));
     LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
@@ -22863,21 +22875,24 @@ static void test_pro_text_area_widest_shrinks_and_100k_perf(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
-/* KI-316: PropertyGrid semantic value_text strings from different rows must stay valid until the next UI update. */
-static void test_pro_property_grid_sem_value_text_persists_across_rows(void)
+/* KI-316: what a reader is told stays good until it asks the same widget again, and asking costs no memory, however
+ * often it happens while the window rests. */
+static void test_pro_sem_texts_do_not_pile_up(void)
 {
     ProFx_ f;
-    LnvNode pg = {0};
+    LnvNode pg = {0}, menu = {0}, mi = {0};
     ScanPropSource_ ps;
     LnvSemanticId kids[16];
-    uint32_t cnt;
-    LnvSemanticInfo si1, si2, si3;
+    LnvSemanticInfo si;
+    LnvSemantics sem;
+    int64_t live = 0, total = 0;
+    size_t texts;
+    uint32_t round;
 
     LNV_REQUIRE(pro_fx_init_(&f));
     memset(&ps, 0, sizeof(ps));
     ps.base.vtbl = &g_scan_pg_vtbl_;
     ps.count = 3u;
-    ps.flag = false;
     ps.num = 42;
     (void)snprintf(ps.text, sizeof(ps.text), "alpha");
 
@@ -22886,26 +22901,46 @@ static void test_pro_property_grid_sem_value_text_persists_across_rows(void)
     LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(240.0f)));
     LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &ps.base));
     LNV_CHECK_OK(lnv_node_append(f.ui, f.root, pg));
+    LNV_CHECK_OK(lnv_ui_register_widget_menu(f.ui));
+    LNV_CHECK_OK(lnv_ui_register_widget_menu_item(f.ui));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU, &menu));
+    LNV_CHECK_OK(lnv_node_create(f.ui, LNV_WIDGET_MENU_ITEM, &mi));
+    LNV_CHECK_OK(lnv_node_append(f.ui, menu, mi));
     pro_step_frame_(f.ui, 400.0f, 300.0f, 1000000LL);
+    texts = f.ui->strings.total_bytes;
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, mi, LNV_PROP_TEXT, "&Save R&&D"));
+    LNV_REQUIRE(lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(pg), kids, 16u) == 5u);
 
-    cnt = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(pg), kids, 16u);
-    LNV_REQUIRE(cnt == 5u);
+    for (round = 0u; round < 1000u; ++round) {
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[1], &si));
+        LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "false") == 0);
+        LNV_CHECK_OK(lnv_ui_semantics(f.ui, mi, &sem));
+        LNV_CHECK(sem.name != NULL && strcmp(sem.name, "Save R&D") == 0); /* another widget: the value above still holds */
+        LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "false") == 0);
+        si = lnv_semantic_info_init();
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[2], &si));
+        LNV_CHECK(si.base.value_text != NULL && strcmp(si.base.value_text, "42") == 0);
+        if (round == 0u) {
+            live = f.stats.live_allocs;
+            total = f.stats.total_allocs;
+        }
+    }
+    LNV_CHECK_EQ_INT(f.stats.live_allocs, live);
+    LNV_CHECK_EQ_INT(f.stats.total_allocs, total);
 
-    /* kids[0]=General, kids[1]=enabled("false"), kids[2]=count("42"), kids[3]=Advanced, kids[4]=title("alpha") */
-    si1 = lnv_semantic_info_init();
-    si2 = lnv_semantic_info_init();
-    si3 = lnv_semantic_info_init();
-    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[1], &si1));
-    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[2], &si2));
-    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[4], &si3));
+    /* Another text, and then none that has a mark: the item lets go of what it kept. */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, mi, LNV_PROP_TEXT, "&Open"));
+    LNV_CHECK_OK(lnv_ui_semantics(f.ui, mi, &sem));
+    LNV_CHECK(sem.name != NULL && strcmp(sem.name, "Open") == 0);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, mi, LNV_PROP_TEXT, "Close"));
+    LNV_CHECK_OK(lnv_ui_semantics(f.ui, mi, &sem));
+    LNV_CHECK(sem.name != NULL && strcmp(sem.name, "Close") == 0);
 
-    LNV_REQUIRE(si1.base.value_text != NULL);
-    LNV_REQUIRE(si2.base.value_text != NULL);
-    LNV_REQUIRE(si3.base.value_text != NULL);
-    LNV_CHECK(strcmp(si1.base.value_text, "false") == 0);
-    LNV_CHECK(strcmp(si2.base.value_text, "42") == 0);
-    LNV_CHECK(strcmp(si3.base.value_text, "alpha") == 0);
-
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, mi, LNV_PROP_TEXT, "&Last"));
+    LNV_CHECK_OK(lnv_ui_semantics(f.ui, mi, &sem));
+    lnv_node_destroy(f.ui, menu);
+    LNV_CHECK_EQ_U64(f.ui->strings.total_bytes, texts);
     LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);
@@ -23484,7 +23519,44 @@ static void test_pro_text_field_grapheme_boundary_clamp(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* An accent that is typed after its letter is an edit of its own: undoing it leaves the letter. */
+static void test_pro_text_field_undo_of_a_mark(void)
+{
+    ProFx_ f;
+    LnvNode tf = {0u};
+    LnvValue v;
+    int64_t ts = 100;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tf, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, tf));
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, tf, LNV_FOCUS_PROGRAM));
+
+    ta_push_text_(f.ui, "e", ++ts);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts * LNV_NS_PER_MS);
+    ts += 10000; /* long enough for another step of the history */
+    ta_push_text_(f.ui, "\xCC\x81", ++ts);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.ptr != NULL && strcmp(v.u.str.ptr, "e\xCC\x81") == 0);
+
+    ta_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY, ++ts);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.ptr != NULL && strcmp(v.u.str.ptr, "e") == 0);
+    ta_push_key_(f.ui, (LnvKey)'z', LNV_MOD_PRIMARY | LNV_MOD_SHIFT, ++ts);
+    pro_step_frame_(f.ui, 400.0f, 300.0f, ts * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_get(f.ui, tf, LNV_PROP_TEXT, &v));
+    LNV_CHECK(v.u.str.ptr != NULL && strcmp(v.u.str.ptr, "e\xCC\x81") == 0);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
+    {"ui.pro.text_field_undo_of_a_mark", test_pro_text_field_undo_of_a_mark},
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
     {"ui.pro.text_area_undo_over_budget_clears_history", test_pro_text_area_undo_over_budget_clears_history},
@@ -23668,7 +23740,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.scroll_into_view_inside_lists", test_pro_scroll_into_view_inside_lists},
     {"ui.pro.text_area_clamps_scroll_on_arrange", test_pro_text_area_clamps_scroll_on_arrange},
     {"ui.pro.text_area_widest_shrinks_and_100k_perf", test_pro_text_area_widest_shrinks_and_100k_perf},
-    {"ui.pro.property_grid_sem_value_text_persists_across_rows", test_pro_property_grid_sem_value_text_persists_across_rows},
+    {"ui.pro.sem_texts_do_not_pile_up", test_pro_sem_texts_do_not_pile_up},
     {"ui.pro.split_view_two_dblclicks_same_frame", test_pro_split_view_two_dblclicks_same_frame},
     {"ui.pro.list_view_catch_up_on_dblclick_a11y_set_sel", test_pro_list_view_catch_up_on_dblclick_a11y_set_sel},
     {"ui.pro.destroy_popup_content_while_typing_no_events", test_pro_destroy_popup_content_while_typing_no_events},

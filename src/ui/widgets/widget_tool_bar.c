@@ -560,6 +560,7 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
         }
         if (it->kind == LNV_TOOLBAR_ITEM_COMMAND) {
             LnvNode mi;
+            char label[2u * sizeof(it->cached_label)];
             mi.id = 0u;
             if (pending_sep) {
                 LnvNode sep;
@@ -582,7 +583,8 @@ static LnvResult lnv_wtlb_open_overflow_menu_(LnvUi *ui, LnvNode tb_node, LnvUiT
                 cv.u.command = it->cached_cmd;
                 (void)lnv_node_set(ui, mi, LNV_PROP_COMMAND, &cv);
             }
-            (void)lnv_node_set_string(ui, mi, LNV_PROP_TEXT, it->cached_label);
+            (void)lnv_w_escape_mnemonic_(it->cached_label, strlen(it->cached_label), label, sizeof(label));
+            (void)lnv_node_set_string(ui, mi, LNV_PROP_TEXT, label);
             if (it->cached_icon[0] != '\0') {
                 (void)lnv_node_set_string(ui, mi, LNV_PROP_ICON_NAME, it->cached_icon);
             }

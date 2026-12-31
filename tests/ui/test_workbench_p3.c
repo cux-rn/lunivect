@@ -1324,7 +1324,7 @@ static void test_rv429_overflow_custom_and_placement(void)
     LnvRect tbb, ovb, mb;
     LnvSemanticInfo si;
     LnvNode menu = {0u}, beta_mi = {0u}, ch;
-    bool found_custom = false, found_cmd_text = false;
+    bool found_custom = false, found_cmd_text = false, found_amp = false;
 
     memset(&cnt, 0, sizeof(cnt));
     LNV_REQUIRE(rv_env_init_(&e));
@@ -1334,7 +1334,7 @@ static void test_rv429_overflow_custom_and_placement(void)
     LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c1));
     cd.name = "ov.b"; cd.label = "&Beta Action"; cd.icon_name = "search";
     LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c2));
-    cd.name = "ov.c"; cd.label = "Gamma"; cd.icon_name = "save";
+    cd.name = "ov.c"; cd.label = "&Gamma R&&D"; cd.icon_name = "save";
     LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c3));
 
     LNV_CHECK_OK(lnv_node_create(e.ui, LNV_WIDGET_COLUMN, &col));
@@ -1375,6 +1375,9 @@ static void test_rv429_overflow_custom_and_placement(void)
         if (ch.id == custom.id) found_custom = true;
         if (cn != NULL && cn->widget_id == LNV_WIDGET_MENU_ITEM) {
             LnvValue tv;
+            LnvSemantics ms;
+            LNV_CHECK_OK(lnv_ui_semantics(e.ui, ch, &ms));
+            if (ms.name != NULL && strcmp(ms.name, "Gamma R&D") == 0) found_amp = true;
             if (lnv_node_get(e.ui, ch, LNV_PROP_TEXT, &tv) == LNV_OK &&
                 tv.type == LNV_VALUE_STRING && tv.u.str.ptr != NULL &&
                 strcmp(tv.u.str.ptr, "Beta Action") == 0) {
@@ -1386,6 +1389,7 @@ static void test_rv429_overflow_custom_and_placement(void)
     }
     LNV_CHECK(found_custom);
     LNV_CHECK(found_cmd_text);
+    LNV_CHECK(found_amp);
     if (beta_mi.id != 0u) {
         LNV_CHECK_OK(lnv_ui_semantic_action(e.ui, beta_mi, LNV_SEM_ACTION_CLICK, NULL));
         rv_pump_(&e, 72.0f, 300.0f, 16000000LL);
@@ -4391,7 +4395,7 @@ static void test_ki352_command_name_hash_index(void)
     Wb3Env_ e;
     LnvNode col = {0u}, tb = {0u}, sb = {0u}, outer = {0u}, inner = {0u}, tf1 = {0u}, tf2 = {0u};
     LnvNode dead_node = {0u};
-    LnvCommand c_glob = {0u}, c_outer = {0u}, c_inner = {0u}, found = {0u};
+    LnvCommand c_glob = {0u}, c_outer = {0u}, c_inner = {0u}, c_first = {0u}, found = {0u};
     LnvCommandDesc cd;
     LnvToolBarItemDesc tbi[30];
     LnvStatusSectionDesc sbs[10];
@@ -4431,6 +4435,17 @@ static void test_ki352_command_name_hash_index(void)
     LNV_CHECK_EQ_INT(lnv_ui_find_command(e.ui, "dup.cmd", tf1, &found), LNV_ERR_NOT_FOUND);
     LNV_CHECK(!lnv_uiev_find_any_command_(e.ui, "dup.cmd", &found));
 
+    /* Of two with one name the first is found, also when the table has grown by then (below). */
+    {
+        LnvCommand c2 = {0u};
+        cd = lnv_command_desc_default();
+        cd.name = "two.cmd"; cd.label = "First"; cd.execute = wb3_exec_; cd.scope = inner;
+        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_first));
+        cd.label = "Second"; cd.scope = outer;
+        LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c2));
+        LNV_CHECK(lnv_uiev_find_any_command_(e.ui, "two.cmd", &found) && found.id == c_first.id);
+    }
+
     /* Register 4000 commands + 3 shadowed "dup.cmd" commands across global / outer / inner. */
     for (i = 0u; i < 4000u; ++i) {
         LnvCommand c = {0u};
@@ -4440,7 +4455,11 @@ static void test_ki352_command_name_hash_index(void)
         cd.label = buf;
         cd.execute = wb3_exec_;
         LNV_REQUIRE(lnv_ui_command_create(e.ui, &cd, &c) == LNV_OK);
+        if ((i & (i - 1u)) == 0u) {
+            LNV_CHECK(lnv_uiev_find_any_command_(e.ui, "two.cmd", &found) && found.id == c_first.id);
+        }
     }
+    LNV_CHECK(lnv_uiev_find_any_command_(e.ui, "two.cmd", &found) && found.id == c_first.id);
     cd = lnv_command_desc_default();
     cd.name = "dup.cmd"; cd.label = "Global"; cd.execute = wb3_exec_;
     LNV_CHECK_OK(lnv_ui_command_create(e.ui, &cd, &c_glob));

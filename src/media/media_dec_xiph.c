@@ -21,7 +21,7 @@
 
 #if defined(LNV_MEDIA_HAS_OGG)
 
-#define LNV_OGG_MAX_PROBE_PAGES  262144u
+#define LNV_OGG_MAX_PROBE_PAGES  4096u /* an hour, with the usual page for every second */
 #define LNV_OGG_MAX_RESYNC_BYTES 65536u
 
 typedef struct OggBufReader_ {
@@ -67,6 +67,7 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
     bool seen_opus_bos = false;
     uint32_t pages = 0u;
     uint32_t resync = 0u;
+    bool failed = false;
     OggBufReader_ br;
 
     *out_chained = false;
@@ -77,7 +78,8 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
 
     /* KI-327: walk Ogg page headers from start to detect any second OpusHead BOS page regardless of
      * serial number or link length (e.g. `cat a.opus a.opus` with >64 KiB per link), while skipping
-     * page bodies. Fall back to the final 64 KiB window only if page/resync caps are hit. */
+     * page bodies. Every page is a read, so a longer file is only looked at in its last 64 KiB: there the number of
+     * the last page tells whether the stream has begun anew behind the pages that were walked. */
     memset(&br, 0, sizeof(br));
     br.r = r;
     br.total_sz = total_sz;
@@ -89,7 +91,10 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
         int64_t body_off, page_end, gran;
         bool is_bos;
 
-        if (!ogg_buf_read_at_(&br, pos, h, 27u)) break;
+        if (!ogg_buf_read_at_(&br, pos, h, 27u)) {
+            failed = true;
+            break;
+        }
         if (memcmp(h, "OggS", 4) != 0 || h[4] != 0u) {
             pos += 1;
             if (++resync >= LNV_OGG_MAX_RESYNC_BYTES) break;
@@ -97,7 +102,10 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
         }
         nsegs = (uint32_t)h[26];
         if (pos + 27 + (int64_t)nsegs > total_sz) break;
-        if (nsegs > 0u && !ogg_buf_read_at_(&br, pos + 27, segs, nsegs)) break;
+        if (nsegs > 0u && !ogg_buf_read_at_(&br, pos + 27, segs, nsegs)) {
+            failed = true;
+            break;
+        }
         for (i = 0u; i < nsegs; ++i) body_len += (uint32_t)segs[i];
         body_off = pos + 27 + (int64_t)nsegs;
         if (body_off > total_sz - (int64_t)body_len) break;
@@ -133,6 +141,7 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
         }
         pos = page_end;
     }
+    if (failed) return; /* what was seen last is not the end */
 
     if (!chained && pos + 27 <= total_sz && (pages >= LNV_OGG_MAX_PROBE_PAGES || resync >= LNV_OGG_MAX_RESYNC_BYTES)) {
         int64_t start_off = total_sz - 65536;
@@ -142,7 +151,8 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
         ogg_sync_state oy;
         ogg_page og;
         char *sbuf;
-        if (start_off < base_offset) start_off = base_offset;
+        if (start_off < pos) start_off = pos;
+        last_gran = -1;
         window_len = (size_t)(total_sz - start_off);
         buf = window_len > 0u ? (uint8_t *)lnv_alloc(r->alloc, window_len, 1u) : NULL;
         if (buf != NULL) {
@@ -160,7 +170,7 @@ static void lnv_ogg_scan_tail_(LnvMediaReader_ *r, int64_t base_offset, uint32_t
                         if (pr < 0) continue;
                         ser = (uint32_t)ogg_page_serialno(&og);
                         if (ser != bos_serial) chained = true;
-                        if (ogg_page_bos(&og) && start_off > base_offset) chained = true;
+                        if (ogg_page_bos(&og) || (uint32_t)ogg_page_pageno(&og) < pages) chained = true;
                         if (ogg_page_granulepos(&og) >= 0) last_gran = (int64_t)ogg_page_granulepos(&og);
                     }
                 }

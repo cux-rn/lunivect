@@ -225,7 +225,7 @@ typedef struct LnvUiMnemonicInfo_ {
     uint32_t first_cp;       /* lowercased first Unicode codepoint of display text; 0 if empty */
     size_t mnem_byte_start;  /* byte offset of underlined codepoint in stripped display text */
     size_t mnem_byte_len;    /* UTF-8 byte length of underlined codepoint in stripped display text */
-    bool has_amp;            /* true if input contained any '&' */
+    bool has_amp;            /* true if input contained an '&' that is not shown as it is */
 } LnvUiMnemonicInfo_;
 
 /* Unicode simple lowercase mapping for keyboard/menu mnemonic matching (ASCII, Latin, Greek, Cyrillic, Armenian, Fullwidth). */
@@ -237,7 +237,7 @@ static inline bool lnv_w_is_mnemonic_key_(LnvKey key)
     return (key & LNV_KEY_SCANCODE_MASK) == 0u && key > 0x20u && key != 0x7Fu && key <= 0x10FFFFu;
 }
 
-/* Parse & strip UI mnemonic markers (`&x` -> `x`, `&&` -> `&`, trailing single `&` dropped).
+/* Parse & strip UI mnemonic markers (`&x` -> `x`, `&&` -> `&`; an `&` before a space or at the end is an ordinary one).
  * If `dst != NULL && dst_cap > 0`, always NUL-terminates `dst` and returns written byte length (excl. NUL).
  * If `dst == NULL`, only populates `*out_info` and returns full stripped byte length. */
 size_t lnv_w_parse_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap, LnvUiMnemonicInfo_ *out_info);
@@ -250,6 +250,10 @@ void lnv_w_draw_mnemonic_underline_(const LnvUi *ui, LnvNode node, LnvCanvas *ca
 /* Strip UI mnemonic markers (`&x` -> `x`, `&&` -> `&`, trailing single `&` dropped).
  * Always null-terminates `dst` when `dst_cap > 0`. Returns written byte length (excl. NUL). */
 size_t lnv_w_strip_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap);
+
+/* The other way round: a text that is shown as it is, for a widget that looks for mnemonics (`R&D` -> `R&&D`). What does
+ * not fit is left out at a codepoint boundary. */
+size_t lnv_w_escape_mnemonic_(const char *src, size_t src_len, char *dst, size_t dst_cap);
 
 /* What a scrollbar takes of the width or height of the content, unless it is an overlay bar (ui_scrollbar.c). */
 #define LNV_W_SCROLLBAR_THICKNESS 8.0f

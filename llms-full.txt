@@ -412,7 +412,7 @@ Source: `include/lunivect/core/base.h`
 - Base: `Control` | Category: `basic` | Content: `none` | Focusable: `true` | Abstract: `false`
 - Summary: Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.
 - Own properties:
-  - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Display label; falls back to bound command label when empty.
+  - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — Display label; falls back to bound command label when empty. `&` marks the letter that picks the item while the menu is open; write `&&` for an ordinary `&`, as in the name of a file.
   - `iconName` (`LNV_PROP_ICON_NAME`): `String` default=`""` [flags=bindable] — Optional leading icon glyph name.
   - `command` (`LNV_PROP_COMMAND`): `CommandRef` default=`null` [flags=bindable] — Bound LnvCommand syncing enabled state, fallback label, and shortcut text automatically (no need to also set `shortcutText`).
   - `shortcutText` (`LNV_PROP_SHORTCUT_TEXT`): `String` default=`""` [flags=bindable] — Manual shortcut hint text displayed when no command is bound.

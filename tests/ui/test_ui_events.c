@@ -2068,6 +2068,66 @@ static void test_mobile_keyboard_kind(void)
     lnv_context_destroy(ctx);
 }
 
+/* A keyboard takes the accent off a letter, or the letter that it has put behind a joiner: only that goes. */
+static void test_mobile_replace_inside_a_letter(void)
+{
+    static const struct {
+        const char *text;
+        uint32_t start, end;
+        const char *ins, *want;
+    } k[4] = {
+        {"n\xCC\x83", 1u, 3u, "", "n"},                                                       /* the tilde */
+        {"n\xCC\x83", 1u, 3u, "\xCC\x81", "n\xCC\x81"},                                      /* another accent */
+        {"\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 4u, 8u, "", "\xF0\x9F\x91\x8D"},              /* the skin tone */
+        {"\xE0\xB8\x81\xE0\xB8\xB4\xE0\xB9\x88", 6u, 9u, "", "\xE0\xB8\x81\xE0\xB8\xB4"} /* a Thai tone mark */
+    };
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices hs;
+    MobileImeHostSpy_ spy;
+    LnvNode tf;
+    LnvEvent ev;
+    LnvValue v;
+    uint32_t i;
+
+    memset(&spy, 0, sizeof(spy));
+    memset(&hs, 0, sizeof(hs));
+    hs.size = (uint32_t)sizeof(hs);
+    hs.user = &spy;
+    hs.set_text_input = mobile_ime_spy_legacy_;
+    hs.set_text_input_ex = mobile_ime_spy_ex_;
+    ud.host = &hs;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), tf));
+    step_frame(ui, 400.0f, 300.0f, 10 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    for (i = 0u; i < 4u; ++i) {
+        LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, k[i].text));
+        step_frame(ui, 400.0f, 300.0f, (int64_t)(20u + 20u * i) * LNV_NS_PER_MS);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_TEXT_REPLACE;
+        ev.timestamp_ns = (int64_t)(30u + 20u * i) * LNV_NS_PER_MS;
+        ev.u.text_replace.revision = spy.last_cfg.revision;
+        ev.u.text_replace.replace_start = k[i].start;
+        ev.u.text_replace.replace_end = k[i].end;
+        ev.u.text_replace.selection_start = k[i].start + (uint32_t)strlen(k[i].ins);
+        ev.u.text_replace.selection_end = ev.u.text_replace.selection_start;
+        ev.u.text_replace.composing_start = -1;
+        ev.u.text_replace.composing_end = -1;
+        ev.u.text_replace.text = k[i].ins;
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+        step_frame(ui, 400.0f, 300.0f, (int64_t)(31u + 20u * i) * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_get(ui, tf, LNV_PROP_TEXT, &v));
+        LNV_CHECK(v.u.str.ptr != NULL && strcmp(v.u.str.ptr, k[i].want) == 0);
+    }
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 static void test_mobile_soft_keyboard_mirror(void)
 {
     LnvContext *ctx = NULL;
@@ -4343,6 +4403,7 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},
     {"ui.events.mobile_safe_insets_and_ime_pan", test_mobile_safe_insets_and_ime_pan},
     {"ui.events.mobile_soft_keyboard_mirror", test_mobile_soft_keyboard_mirror},
+    {"ui.events.mobile_replace_inside_a_letter", test_mobile_replace_inside_a_letter},
     {"ui.events.mobile_keyboard_kind", test_mobile_keyboard_kind},
     {"ui.events.mobile_text_from_the_application", test_mobile_text_from_the_application},
     {"ui.events.mobile_part_of_a_long_text", test_mobile_part_of_a_long_text},

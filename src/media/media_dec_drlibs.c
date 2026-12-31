@@ -559,9 +559,30 @@ static LnvResult drlibs_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
 
 #define DRLIBS_MAX_MP3_POINTS 16384u /* 4.5 hours with a point every second; 384 KiB */
 
-/* KI-314: dr_mp3's drmp3_calculate_seek_points scans with pcm == NULL, which skips Huffman decoding so the
- * bit reservoir never drains; spliced files then drop frames during real decode that the table counted.
- * Build the table in one real-decode pass so seek points and playable length match sequential decoding.
+/* Goes over the next frame without decoding it, which is many times faster. With pcm == NULL dr_mp3 leaves the bits that
+ * the frame uses in the bit reservoir. Behind the joint of a spliced file it then counts frames that cannot be decoded,
+ * and that are left out when the file is played (KI-314). So the used bits are taken out here, as decoding does it. */
+static drmp3_uint32 drlibs_skip_mp3_frame_(drmp3 *mp3)
+{
+    drmp3dec *d = &mp3->decoder;
+    const drmp3_uint32 pcm = drmp3_decode_next_frame_ex(mp3, NULL, NULL, NULL);
+    if (pcm != 0u && DRMP3_HDR_GET_LAYER(d->header) == 1) {
+        const uint32_t parts = (DRMP3_HDR_TEST_MPEG1(d->header) ? 2u : 1u) * (DRMP3_HDR_IS_MONO(d->header) ? 1u : 2u);
+        const int bytes = d->scratch.bs.limit / 8;
+        int used = 0, kept = d->reserv, left;
+        uint32_t i;
+        for (i = 0u; i < parts; ++i) used += (int)d->scratch.gr_info[i].part_23_length;
+        left = bytes - (used + 7) / 8;
+        if (left < 0) left = 0;
+        if (left < kept) {
+            memmove(d->reserv_buf, d->reserv_buf + (kept - left), (size_t)left);
+            d->reserv = left;
+        }
+    }
+    return pcm;
+}
+
+/* The points where a jump can begin, and how much there is to play: what is decoded in one go from the start.
  * Returns 1 = table built, 0 = go on without a table, -1 = the reader failed. */
 static int drlibs_calculate_mp3_points_(const LnvMediaAudioDecoder *dec, DrLibsImpl_ *imp, drmp3_uint32 *io_count)
 {
@@ -573,7 +594,7 @@ static int drlibs_calculate_mp3_points_(const LnvMediaAudioDecoder *dec, DrLibsI
     uint32_t out_count = 0u;
     uint64_t est = dec->source->track.total_frames;
     uint64_t step, next_target;
-    uint64_t running_pcm = 0u;
+    drmp3_uint64 running_pcm = 0u;           /* dr_mp3 gets its address, and has a type of its own for 64 bits */
     float running_frac = 0.0f;
     uint64_t running_mp3 = 0u;
     uint64_t playable;
@@ -595,7 +616,7 @@ static int drlibs_calculate_mp3_points_(const LnvMediaAudioDecoder *dec, DrLibsI
         byte_pos = mp3->streamCursor - mp3->dataSize;
         frame_pcm = running_pcm;
         frame_mp3 = running_mp3;
-        pcm_in = drmp3_decode_next_frame_ex(mp3, (drmp3d_sample_t *)mp3->pcmFrames, NULL, NULL);
+        pcm_in = drlibs_skip_mp3_frame_(mp3);
         if (pcm_in == 0u) break;
 
         if (win_count == (uint32_t)DRMP3_COUNTOF(window)) {

@@ -518,8 +518,9 @@ static LnvResult lnv_wtf_replace_range_ex_(const LnvWidgetSelf *self, size_t sta
     if (out_noop_clamped != NULL) *out_noop_clamped = false;
     if (st == NULL || n == NULL || (edit_kind != LNV_TE_EDIT_BACK && lnv_te_prop_bool_(self->ui, n, LNV_PROP_READ_ONLY))) return LNV_ERR_PRECONDITION;
     cur = lnv_te_prop_str_(self->ui, n, LNV_PROP_TEXT, &cur_len);
-    start = lnv_te_clamp_grapheme_boundary_(cur, cur_len, start);
-    end = lnv_te_clamp_grapheme_boundary_(cur, cur_len, end);
+    /* Code points, no more: undo and input methods take a mark away from the letter that it was typed after. */
+    start = lnv_te_clamp_utf8_boundary_(cur, cur_len, start);
+    end = lnv_te_clamp_utf8_boundary_(cur, cur_len, end);
     if (start > end) {
         size_t sw = start;
         start = end;

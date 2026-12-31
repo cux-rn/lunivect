@@ -46,6 +46,7 @@ typedef struct LnvUiMenuItemState_ {
     LnvUiTextCache_ label_tc;
     LnvUiTextCache_ shortcut_tc;
     char shortcut_buf[64];
+    uint32_t sem_name_id;        /* what a reader was told last, without the '&' */
     bool activating;
 } LnvUiMenuItemState_;
 
@@ -984,6 +985,7 @@ static void lnv_wmi_fini_(const LnvWidgetSelf *self)
     LnvUiMenuItemState_ *st = (LnvUiMenuItemState_ *)self->state;
     lnv_w_text_cache_fini_(self->ui, &st->label_tc);
     lnv_w_text_cache_fini_(self->ui, &st->shortcut_tc);
+    lnv_uival_str_release_(&self->ui->strings, st->sem_name_id);
 }
 
 static LnvMeasureResult lnv_wmi_measure_(const LnvWidgetSelf *self, LnvConstraints constraints)
@@ -1196,6 +1198,7 @@ static void lnv_wmi_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 {
     LnvUi *ui = self->ui;
     const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiMenuItemState_ *st = (LnvUiMenuItemState_ *)self->state;
     LnvNode sub;
     if (n == NULL) return;
     /* Always strip '&' mnemonics from MenuItem label; explicit accessibleName overrides after this callback. */
@@ -1210,7 +1213,7 @@ static void lnv_wmi_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
                 char *dst = stack_buf;
                 size_t cap = sizeof(stack_buf);
                 size_t dlen;
-                const char *s;
+                uint32_t id = 0u;
                 if (llen >= cap) {
                     heap_cap = llen + 1u;
                     heap_buf = (char *)lnv_alloc(ui->alloc, heap_cap, 1u);
@@ -1220,9 +1223,12 @@ static void lnv_wmi_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
                     }
                 }
                 dlen = lnv_w_parse_mnemonic_(lbl, llen, dst, cap, NULL);
-                s = lnv_ui_sem_query_str_(ui, dst, dlen);
+                if (st != NULL && lnv_uival_intern_(&ui->strings, dst, dlen, &id) == LNV_OK) {
+                    lnv_uival_str_release_(&ui->strings, st->sem_name_id);
+                    st->sem_name_id = id;
+                    out->name = lnv_uival_str_cstr_(&ui->strings, id, NULL);
+                }
                 if (heap_buf != NULL) lnv_free(ui->alloc, heap_buf, heap_cap, 1u);
-                if (s != NULL) out->name = s;
             } else {
                 out->name = lbl;
             }

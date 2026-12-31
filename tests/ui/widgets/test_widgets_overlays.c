@@ -1701,6 +1701,7 @@ static void test_tab_view_rtl_alignment_and_scroll(void)
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(
                     ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+    si0 = si1 = si2 = si_last = lnv_semantic_info_init();
 
     root = lnv_ui_root(ui);
     LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 2u)); /* RTL */
@@ -2011,6 +2012,20 @@ static void test_menu_mnemonics_context_and_underline(void)
     LNV_CHECK(sem.name != NULL && strcmp(sem.name, "Delete") == 0);
     LNV_CHECK_OK(lnv_ui_semantics(ui, items[5], &sem));
     LNV_CHECK(sem.name != NULL && strcmp(sem.name, "R&D") == 0);
+    {
+        /* An '&' without a letter behind it marks none, so it stays. */
+        static const char *const k_amp[7][2] = {
+            {"Save & Exit", "Save & Exit"}, {"Save && Exit", "Save & Exit"}, {"&Save & Exit", "Save & Exit"},
+            {"Copy &", "Copy &"},           {"&", "&"},                     {"&&&Up", "&Up"},
+            {"\xE5\xA4\x8D\xE5\x88\xB6(&C)", "\xE5\xA4\x8D\xE5\x88\xB6(C)"}
+        };
+        for (i = 0u; i < 7u; ++i) {
+            LNV_CHECK_OK(lnv_node_set_string(ui, items[0], LNV_PROP_TEXT, k_amp[i][0]));
+            LNV_CHECK_OK(lnv_ui_semantics(ui, items[0], &sem));
+            LNV_CHECK(sem.name != NULL && strcmp(sem.name, k_amp[i][1]) == 0);
+        }
+        LNV_CHECK_OK(lnv_node_set_string(ui, items[0], LNV_PROP_TEXT, "Copy"));
+    }
 
     px_mouse = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);
     px_kb = (unsigned char *)malloc((size_t)pw * (size_t)ph * 4u);

@@ -9,7 +9,7 @@
   "focusable": true,
   "semantics": { "role": "menu_item", "nameFrom": "text" },
   "properties": [
-    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Display label; falls back to bound command label when empty." },
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Display label; falls back to bound command label when empty. `&` marks the letter that picks the item while the menu is open; write `&&` for an ordinary `&`, as in the name of a file." },
     { "name": "iconName", "type": "String", "default": "", "affects": ["measure", "render"], "bindable": true, "doc": "Optional leading icon glyph name." },
     { "name": "command", "type": "CommandRef", "default": null, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Bound LnvCommand syncing enabled state, fallback label, and shortcut text automatically (no need to also set `shortcutText`)." },
     { "name": "shortcutText", "type": "String", "default": "", "affects": ["measure", "render"], "bindable": true, "doc": "Manual shortcut hint text displayed when no command is bound." },

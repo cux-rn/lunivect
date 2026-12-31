@@ -4355,7 +4355,7 @@ void lnv_uiev_remove_internal_cmd_listener_(LnvUi *ui, uint64_t id)
 
 bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *out_command)
 {
-    uint64_t h, raw;
+    uint64_t h, raw, first = UINT64_MAX;
     if (out_command != NULL) out_command->id = 0u;
     if (ui == NULL || name == NULL || name[0] == '\0' || out_command == NULL ||
         ui->cmd_name_buckets == NULL || ui->cmd_name_bucket_cap == 0u) {
@@ -4366,13 +4366,15 @@ bool lnv_uiev_find_any_command_(const LnvUi *ui, const char *name, LnvCommand *o
     while (raw != 0u) {
         const LnvUiCmdEntry_ *ce = (const LnvUiCmdEntry_ *)lnv_handle_table_get(&ui->commands, raw);
         if (ce == NULL) break;
-        if (!ce->destroying && ce->name_hash == h && ce->name != NULL && strcmp(ce->name, name) == 0) {
+        /* The one that was registered first: the order of a bucket changes when the table grows. */
+        if (!ce->destroying && ce->reg_seq < first && ce->name_hash == h && ce->name != NULL &&
+            strcmp(ce->name, name) == 0) {
             out_command->id = lnv_uiev_encode_cmd_(ui, raw);
-            return true;
+            first = ce->reg_seq;
         }
         raw = ce->next_in_bucket;
     }
-    return false;
+    return out_command->id != 0u;
 }
 
 LnvResult lnv_uiev_collect_commands_by_name_(const LnvUi *ui, const char *name, LnvVec *out_handles)
