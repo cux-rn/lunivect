@@ -4494,6 +4494,95 @@ done:
     lnv_context_destroy(ctx);
 }
 
+/* KI-2144: Mutually anchored popups (A anchored inside B, B anchored inside A; also 3-cycle)
+ * must not cause an infinite style-recompute loop. */
+static void ki2144_log_cb_(void *user, const LnvLogRecord *record)
+{
+    uint32_t *unsettled = (uint32_t *)user;
+    if (record != NULL && record->message != NULL &&
+        strstr(record->message, "styles have not settled") != NULL) {
+        (*unsettled)++;
+    }
+}
+
+static void test_popup_mutually_anchored_popups_settle(void)
+{
+    int cycle_len;
+    for (cycle_len = 2; cycle_len <= 3; ++cycle_len) {
+        LnvContext *ctx = NULL;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvLogSink sink;
+        LnvUi *ui = NULL;
+        LnvNode p = {0u}, pop_a = {0u}, in_a = {0u}, pop_b = {0u}, in_b = {0u}, pop_c = {0u};
+        LnvPopupDesc pd;
+        LnvUiFrameInfo fi;
+        LnvValue v;
+        uint32_t unsettled = 0u;
+        int i;
+
+        memset(&sink, 0, sizeof(sink));
+        sink.size = (uint32_t)sizeof(sink);
+        sink.write = ki2144_log_cb_;
+        sink.user = &unsettled;
+        sink.min_level = LNV_LOG_WARN;
+        cd.log = &sink;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_float(ui, lnv_ui_root(ui), LNV_PROP_FONT_SIZE, 18.0f));
+
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &p));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), p));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &pop_a));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &in_a));
+        LNV_CHECK_OK(lnv_node_append(ui, pop_a, in_a));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &pop_b));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &in_b));
+        LNV_CHECK_OK(lnv_node_append(ui, pop_b, in_b));
+
+        pd = lnv_popup_desc_default();
+        pd.content = pop_a;
+        pd.anchor = p;
+        pd.flags = LNV_POPUP_NO_FOCUS;
+        LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+        pd.content = pop_b;
+        pd.anchor = in_a;
+        LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+
+        if (cycle_len == 3) {
+            LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_STACK, &pop_c));
+            pd.content = pop_c;
+            pd.anchor = in_b;
+            LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+            LNV_CHECK_OK(lnv_node_append(ui, pop_c, p));
+        } else {
+            LNV_CHECK_OK(lnv_node_append(ui, pop_b, p));
+        }
+
+        for (i = 0; i < 20; ++i) {
+            memset(&fi, 0, sizeof(fi));
+            fi.size = (uint32_t)sizeof(fi);
+            fi.width = 400.0f;
+            fi.height = 300.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = (int64_t)(i + 1) * 16 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            if (!lnv_ui_needs_frame(ui, NULL)) break;
+        }
+        LNV_CHECK(i < 20);
+        LNV_CHECK_EQ_U64(unsettled, 0u);
+        memset(&v, 0, sizeof(v));
+        LNV_CHECK_OK(lnv_node_get(ui, pop_a, LNV_PROP_FONT_SIZE, &v));
+        LNV_CHECK_NEAR(v.u.f, 18.0f, 0.01f);
+
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -4528,6 +4617,7 @@ LNV_TEST_SUITE(ui_popup) = {
     {"ui.popup.widgets_and_menu_bar_alignment_ltr_rtl", test_popup_widgets_and_menu_bar_alignment_ltr_rtl},
     {"ui.popup.disable_closes_open_popups", test_popup_disable_closes_open_popups},
     {"ui.popup.destroy_ui_while_open", test_popup_destroy_ui_while_open},
+    {"ui.popup.mutually_anchored_popups_settle", test_popup_mutually_anchored_popups_settle},
 };
 LNV_TEST_SUITE_COUNT(ui_popup);
 

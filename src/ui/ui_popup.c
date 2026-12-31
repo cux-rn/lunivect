@@ -34,13 +34,37 @@ static size_t lnv_uipop_find_idx_(const LnvUi *ui, LnvNode content)
     return SIZE_MAX;
 }
 
+/* True if following anchor -> enclosing popup root reaches `popup_root` or enters a cycle (KI-2144). */
+static bool lnv_uipop_anchor_has_cycle_(const LnvUi *ui, LnvNode popup_root, LnvNode anchor)
+{
+    size_t hops = 0u;
+    LnvNode cur = anchor;
+    while (cur.id != 0u && hops <= ui->popups.count) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+        uint32_t depth = 0u;
+        while (n != NULL && depth++ <= LNV_UI_MAX_DEPTH + 1u) {
+            if (n->self_handle.id == popup_root.id) return true;
+            if (n->parent.id == 0u) break;
+            n = lnv_ui_get_node_(ui, n->parent);
+        }
+        if (n == NULL || (n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) == 0u) return false;
+        {
+            size_t pidx = lnv_uipop_find_idx_(ui, n->self_handle);
+            if (pidx == SIZE_MAX) return false;
+            cur = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, pidx)->anchor;
+            hops++;
+        }
+    }
+    return cur.id != 0u;
+}
+
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root)
 {
     size_t idx = lnv_uipop_find_idx_(ui, popup_root);
     if (idx != SIZE_MAX) {
         LnvNode anchor = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->anchor;
         if (anchor.id != 0u && lnv_ui_get_node_(ui, anchor) != NULL &&
-            !lnv_uiev_is_ancestor_ext_(ui, popup_root, anchor)) {
+            !lnv_uipop_anchor_has_cycle_(ui, popup_root, anchor)) {
             return anchor;
         }
         anchor = lnv_ui_viewport_root_(ui, LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, idx)->viewport);
