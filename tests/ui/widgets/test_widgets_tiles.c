@@ -1545,6 +1545,114 @@ static void test_tiles_natural_height(void)
     tl_close_(&g);
 }
 
+static LnvMeasureResult tl_wplus40_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult r;
+    float w = isfinite(c.max_width) ? c.max_width : 100.0f;
+    LNV_UNUSED(self);
+    r.size = lnv_vec2(w, w + 40.0f);
+    r.baseline = NAN;
+    return r;
+}
+
+static LnvResult tl_wplus40_create_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LnvWidgetClassId cls = *(const LnvWidgetClassId *)user;
+    LNV_UNUSED(view_type);
+    return lnv_node_create(ui, cls, out_node);
+}
+
+static void tl_wplus40_bind_(LnvUi *ui, LnvNode item, const LnvListModel *m, uint32_t index, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(item);
+    LNV_UNUSED(m);
+    LNV_UNUSED(index);
+    LNV_UNUSED(user);
+}
+
+static LnvResult tl_fixed80_create_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LnvResult r = tl_create_(ui, view_type, user, out_node);
+    if (r == LNV_OK) {
+        LNV_CHECK_OK(lnv_node_set_length(ui, *out_node, LNV_PROP_MIN_HEIGHT, lnv_length_dp(80.0f)));
+    }
+    return r;
+}
+
+/* KI-379: measured variable-height grid with classic scrollbar must neither flicker at the edge nor hide one layout late. */
+static void test_tiles_scrollbar_edge_and_prompt_hide(void)
+{
+    /* 1. Edge case: 20 items, 700x1068, minTileExtent 150, height = width + 40 -> 5*215=1075 > 1068 without bar,
+     * 5*213=1065 <= 1068 with bar. Updating an item 20 times must keep scrollbar state and tile width steady. */
+    {
+        TlRig_ g;
+        LnvWidgetCallbacks cb;
+        LnvWidgetClassDesc cd;
+        LnvWidgetClassId wcls = 0u;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        uint32_t k;
+        tl_open_(&g, 20u, 700.0f, 1068.0f, false);
+        memset(&cb, 0, sizeof(cb));
+        cb.size = (uint32_t)sizeof(cb);
+        cb.measure = tl_wplus40_measure_;
+        memset(&cd, 0, sizeof(cd));
+        cd.size = (uint32_t)sizeof(cd);
+        cd.name = "TlWPlus40";
+        cd.base = "Control";
+        cd.content = LNV_CONTENT_NONE;
+        cd.callbacks = &cb;
+        LNV_CHECK_OK(lnv_ui_register_widget(g.ui, &cd, &wcls));
+        del.create_item = tl_wplus40_create_;
+        del.bind_item = tl_wplus40_bind_;
+        del.user = &wcls;
+        LNV_CHECK_OK(lnv_list_view_set_delegate(g.ui, g.list, &del));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.list, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        tl_tiles_(&g, 150.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        LNV_CHECK(tl_settle_(&g) < 6);
+        LNV_CHECK_NEAR(tl_there_(&g, 0u)->r.w, 173.0f, 0.5f);
+
+        for (k = 0u; k < 20u; ++k) {
+            LnvListChange ch;
+            int64_t dl = INT64_MAX;
+            memset(&ch, 0, sizeof(ch));
+            ch.kind = LNV_LIST_CHANGE_UPDATE;
+            ch.index = k % 20u;
+            ch.count = 1u;
+            g.m.changed(g.m.user, &ch);
+            tl_frame_(&g);
+            LNV_CHECK_NEAR(tl_there_(&g, 0u)->r.w, 173.0f, 0.5f);
+            LNV_CHECK(!lnv_ui_needs_frame(g.ui, &dl));
+        }
+
+        /* Growing height so all 20 items fit even without the scrollbar (5*215 = 1075 <= 1100) removes the bar cleanly. */
+        tl_size_(&g, 700.0f, 1100.0f);
+        LNV_CHECK(tl_settle_(&g) < 6);
+        LNV_CHECK_NEAR(tl_there_(&g, 0u)->r.w, 175.0f, 0.5f);
+        tl_close_(&g);
+    }
+
+    /* 2. Prompt hide: 332 items, row height 80, 300x500 -> 1500x3000 (column count changes and all fit -> bar hides). */
+    {
+        TlRig_ g;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        tl_open_(&g, 332u, 300.0f, 500.0f, false);
+        del.create_item = tl_fixed80_create_;
+        del.bind_item = tl_wplus40_bind_;
+        del.user = &g;
+        LNV_CHECK_OK(lnv_list_view_set_delegate(g.ui, g.list, &del));
+        LNV_CHECK_OK(lnv_node_set_enum(g.ui, g.list, LNV_PROP_SCROLL_BAR_STYLE, LNV_PROP_SCROLL_BAR_STYLE_CLASSIC));
+        tl_tiles_(&g, 150.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        (void)tl_settle_(&g);
+        LNV_CHECK_NEAR(tl_there_(&g, 0u)->r.w, 292.0f, 0.5f);
+
+        tl_size_(&g, 1500.0f, 3000.0f);
+        LNV_CHECK(tl_settle_(&g) < 6);
+        LNV_CHECK_NEAR(tl_there_(&g, 0u)->r.w, 150.0f, 0.5f);
+        tl_close_(&g);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_tiles) = {
     {"ui.widgets.tiles.columns", test_tiles_columns},
     {"ui.widgets.tiles.row_height", test_tiles_row_height},
@@ -1569,5 +1677,6 @@ LNV_TEST_SUITE(ui_widgets_tiles) = {
     {"ui.widgets.tiles.and_the_bar", test_tiles_and_the_bar},
     {"ui.widgets.tiles.many_in_view", test_tiles_many_in_view},
     {"ui.widgets.tiles.natural_height", test_tiles_natural_height},
+    {"ui.widgets.tiles.scrollbar_edge_and_prompt_hide", test_tiles_scrollbar_edge_and_prompt_hide},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_tiles);

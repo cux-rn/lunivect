@@ -99,6 +99,14 @@ typedef struct LnvUiListViewState_ {
     float last_viewport_cross;
     bool sb_visible;
     bool sb_overlay;
+    /* Latch: did not fit without a classic scrollbar at this viewport/grid config (KI-379). */
+    bool sb_latched;
+    bool sb_latch_horiz;
+    float sb_latch_main;
+    float sb_latch_cross;
+    double sb_latch_ins_main;
+    uint32_t sb_latch_count;
+    LnvUiListGeo_ sb_latch_geo;
 
     /* Scroll anchor for preserving viewport across INSERT/REMOVE/MOVE/RESET. */
     bool has_anchor;
@@ -1312,6 +1320,7 @@ static void lnv_wlv_apply_reset_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewSt
     if (st->fenwick_delta != NULL) {
         lnv_wlv_fenwick_free_(ui, st);
     }
+    st->sb_latched = false;
     st->cached_count = new_count;
     for (i = 0u; i < st->active.count; ++i) {
         LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
@@ -1850,11 +1859,27 @@ static LnvRect lnv_wlv_item_rect_(const LnvUiNode_ *n, const LnvUiListViewState_
     return lnv_rect(across_at, (float)(main_at + off), (float)g->tile, extent);
 }
 
+static bool lnv_wlv_sb_latch_matches_(const LnvUiListViewState_ *st, bool horiz, double vp_main, double vp_cross,
+                                      double ins_main, uint32_t count, const LnvUiListGeo_ *g_nobar)
+{
+    return st->sb_latched && st->sb_latch_horiz == horiz && st->sb_latch_count == count &&
+           fabs(vp_main - (double)st->sb_latch_main) <= 0.5 &&
+           fabs(vp_cross - (double)st->sb_latch_cross) <= 0.5 &&
+           fabs(ins_main - st->sb_latch_ins_main) <= 0.5 &&
+           st->sb_latch_geo.grid == g_nobar->grid &&
+           st->sb_latch_geo.cols == g_nobar->cols &&
+           fabs(st->sb_latch_geo.tile - g_nobar->tile) <= 0.5 &&
+           fabs(st->sb_latch_geo.gap - g_nobar->gap) <= 0.5 &&
+           fabs(st->sb_latch_geo.cross_gap - g_nobar->cross_gap) <= 0.5 &&
+           st->sb_latch_geo.fixed == g_nobar->fixed;
+}
+
 static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUiListViewState_ *st, LnvRect content_rect)
 {
     LnvUi *ui = self->ui;
     bool horiz = lnv_wlv_is_horizontal_(ui, n);
-    LnvUiListGeo_ g;
+    LnvUiListGeo_ g, g_nobar;
+    LnvUiListRoom_ room;
     double vp_main = (double)(horiz ? content_rect.w : content_rect.h);
     double vp_cross = (double)(horiz ? content_rect.h : content_rect.w);
     uint32_t count = st->cached_count;
@@ -1876,6 +1901,7 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         st->sticky_index = LNV_LIST_NO_INDEX;
         st->sticky_node.id = 0u;
         st->sticky_active = false;
+        st->sb_latched = false;
         lnv_wlv_recycle_all_active_(ui, st, false);
         st->sb_visible = lnv_uisb_wanted_(ui, n, false);
         lnv_wlv_mot_commit_(ui, st, horiz, 1u);
@@ -1884,11 +1910,19 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
 
     /* Whether a grid needs a scrollbar depends on how many columns there are, and that on the scrollbar. If the size of
        the rows is known, there is one if the items do not fit without it. If not, what was measured last decides. */
-    g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, false));
+    room = lnv_wlv_room_(ui, n, st);
+    g_nobar = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, false));
+    if (st->sb_latched && (st->sb_overlay || g_nobar.fixed > 0.0 ||
+                           !lnv_wlv_sb_latch_matches_(st, horiz, vp_main, vp_cross, room.lead + room.trail, count, &g_nobar))) {
+        st->sb_latched = false;
+    }
+    g = g_nobar;
     if (!(g.fixed > 0.0) && st->sb_visible && !st->sb_overlay) {
         g = lnv_wlv_geo_for_(ui, n, lnv_wlv_cross_(ui, n, (float)vp_cross, true));
     }
-    if (g.fixed > 0.0 || st->laid.cols == 0u || st->laid.cols == g.cols) {
+    if (st->sb_latched) {
+        st->sb_visible = lnv_uisb_wanted_(ui, n, true);
+    } else if (g.fixed > 0.0 || st->laid.cols == 0u || st->laid.cols == g.cols) {
         st->sb_visible = lnv_uisb_wanted_(ui, n, lnv_wlv_max_scroll_in_(ui, n, st, &g) > 0.5);
     } else {
         st->sb_visible = lnv_uisb_wanted_(ui, n, st->sb_visible);
@@ -2207,11 +2241,26 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
         /* Rows that are smaller than expected leave a gap: at the end of the view, at its start, or because the whole
          * list has become shorter. The next frame lays out more of them, or scrolls back. */
         max_s = lnv_wlv_max_scroll_in_(ui, n, st, &g);
-        if (measures && !cut &&
-            ((last_idx + 1u < count && lnv_wlv_offset_of_(st, &g, last_row + 1u) < st->scroll_pos_d - view_lo + vp_main) ||
-             (first_row > 0u && lnv_wlv_offset_of_(st, &g, first_row) > st->scroll_pos_d - view_lo) ||
-             (!st->sb_visible && lnv_uisb_wanted_(ui, n, max_s > 0.5)) || st->scroll_pos_d > 0.5 + max_s)) {
-            st->pending_work = true;
+        {
+            bool want_sb = lnv_uisb_wanted_(ui, n, max_s > 0.5);
+            if (measures && !cut && !st->sb_overlay && !st->sb_visible && want_sb) {
+                /* Did not fit without a classic scrollbar at this viewport/grid config: latch to avoid edge flicker (KI-379). */
+                st->sb_latched = true;
+                st->sb_latch_horiz = horiz;
+                st->sb_latch_main = (float)vp_main;
+                st->sb_latch_cross = (float)vp_cross;
+                st->sb_latch_ins_main = room.lead + room.trail;
+                st->sb_latch_count = count;
+                st->sb_latch_geo = g_nobar;
+            }
+            if (measures && !cut &&
+                ((last_idx + 1u < count && lnv_wlv_offset_of_(st, &g, last_row + 1u) < st->scroll_pos_d - view_lo + vp_main) ||
+                 (first_row > 0u && lnv_wlv_offset_of_(st, &g, first_row) > st->scroll_pos_d - view_lo) ||
+                 (!st->sb_visible && want_sb) ||
+                 (st->sb_visible && !want_sb && !st->sb_latched && !st->sb_overlay) ||
+                 st->scroll_pos_d > 0.5 + max_s)) {
+                st->pending_work = true;
+            }
         }
     }
 
@@ -3156,6 +3205,7 @@ static LnvResult lnv_wlv_set_model_(LnvUi *ui, LnvNode list_view, LnvListModel *
     st->single_on_release = false;
     lnv_wlv_tell_drag_(st, NULL);
     lnv_wlv_fenwick_free_(ui, st);
+    st->sb_latched = false;
     lnv_wlv_sel_drop_(st);
     st->focused_index = LNV_LIST_NO_INDEX;
     st->focused_key = 0u;
@@ -3208,6 +3258,7 @@ static LnvResult lnv_wlv_set_delegate_(LnvUi *ui, LnvNode list_view, const LnvLi
     st->sticky_node.id = 0u;
     st->sticky_active = false;
     st->sticky_bad_logged = false;
+    st->sb_latched = false;
     st->delegate_depth++;
     lnv_wlv_recycle_all_active_(ui, st, true);
     lnv_wlv_destroy_all_pools_(ui, st);
