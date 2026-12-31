@@ -1701,6 +1701,7 @@ static void test_tab_view_rtl_alignment_and_scroll(void)
     LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
     LNV_REQUIRE(lnv_ui_register_builtin_widgets(
                     ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) == LNV_OK);
+    si0 = si1 = si2 = si_last = lnv_semantic_info_init();
 
     root = lnv_ui_root(ui);
     LNV_CHECK_OK(lnv_node_set_enum(ui, root, LNV_PROP_DIRECTION, 2u)); /* RTL */
