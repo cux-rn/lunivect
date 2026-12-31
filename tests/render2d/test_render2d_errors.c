@@ -455,6 +455,35 @@ static void run_errors_log(LnvGpuBackend backend)
     e.which = 1;
     er_frame(&f, &e);
     LNV_CHECK_EQ_INT(log.errors, 4);           /* it is back after ten seconds */
+    /* KI-2232: after a canvas error, a non-canvas Render2D failure while the canvas is still open
+     * must update lnv_context_last_error instead of keeping the canvas's first error text. */
+    {
+        LnvRender2DTarget t;
+        LnvCanvas *c = NULL;
+        LnvRender2DImage img;
+        memset(&t, 0, sizeof(t));
+        t.size = (uint32_t)sizeof(t);
+        t.texture = f.rt;
+        t.load = LNV_GPU_LOAD_CLEAR;
+        t.clear_color = er_white;
+        t.content_scale = 1.0f;
+        memset(&img, 0, sizeof(img));
+        lnv_context_clear_error(f.ctx);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_REQUIRE(lnv_render2d_begin(f.r2d, &t, &c) == LNV_OK);
+        int before = log.errors;
+        (void)er_bad(c, 0);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_canvas_fill_rect") != NULL);
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, NULL, &img), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_render2d_image_create") != NULL);
+        /* A second failing call on the same open canvas must still log and update last_error (not deduped). */
+        LNV_CHECK_EQ_INT(lnv_render2d_image_create(f.r2d, NULL, &img), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(strstr(lnv_context_last_error(f.ctx), "lnv_render2d_image_create") != NULL);
+        LNV_CHECK_EQ_INT(log.errors, before + 2);
+        LNV_CHECK_EQ_INT(lnv_canvas_error(c), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    }
     sf_destroy(&f);
 }
 

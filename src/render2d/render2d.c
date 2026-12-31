@@ -58,14 +58,14 @@ bool lnv_r2d_is_news_(LnvRender2D *r, const char *text)
     return true;
 }
 
-/* While a canvas is open, the same error may come in every frame: it is logged once. The last error of the context stays the first
- * one of the canvas. */
-static void r2d_report(LnvRender2D *r, LnvResult err, const char *text)
+/* While a canvas is open, the same canvas error may come in every frame: it is logged once, and the last error
+ * of the context stays the first one of the canvas. Non-canvas Render2D failures always report normally (KI-2232). */
+static void r2d_report(LnvRender2D *r, LnvResult err, const char *text, bool from_canvas)
 {
     bool news;
     if (r == NULL || r->ctx == NULL) return;
-    news = !r->canvas_open || lnv_r2d_is_news_(r, text);
-    if (r->canvas_open && r->canvas.first_error != LNV_OK) {
+    news = !from_canvas || !r->canvas_open || lnv_r2d_is_news_(r, text);
+    if (from_canvas && r->canvas_open && r->canvas.first_error != LNV_OK) {
         if (news) lnv_context_log(r->ctx, LNV_LOG_ERROR, "render2d", __FILE__, __LINE__, "%s: %s", lnv_result_name(err), text);
     } else if (news) {
         (void)lnv_context_fail(r->ctx, err, "%s", text);
@@ -81,7 +81,7 @@ LnvResult lnv_r2d_fail_(LnvRender2D *r, LnvResult err, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    r2d_report(r, err, buf);
+    r2d_report(r, err, buf, false);
     return err;
 }
 
@@ -96,7 +96,7 @@ void lnv_r2d_canvas_fail_(LnvCanvas *c, LnvResult err, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf + n, sizeof(buf) - (size_t)n, fmt, ap);
     va_end(ap);
-    r2d_report(c->r2d, err, buf);
+    r2d_report(c->r2d, err, buf, true);
     lnv_r2d_canvas_note_(c, err);
 }
 
@@ -161,7 +161,7 @@ static void r2d_guard_report(LnvCanvas *c, uint32_t n, const char *what)
     char buf[160];
     if (n == 0u) return;
     (void)snprintf(buf, sizeof(buf), "%.60s: %u %s", c->guard.who != NULL ? c->guard.who : "canvas", (unsigned)n, what);
-    r2d_report(c->r2d, LNV_ERR_PRECONDITION, buf);
+    r2d_report(c->r2d, LNV_ERR_PRECONDITION, buf, true);
     if (c->first_error == LNV_OK) c->first_error = LNV_ERR_PRECONDITION;   /* not `error`: everything is in order again */
 }
 

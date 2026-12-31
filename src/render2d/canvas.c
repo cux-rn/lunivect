@@ -1222,14 +1222,27 @@ static LnvR2dBox_ r2d_box_from_phys(const LnvCanvas *c, float x0, float y0, floa
 }
 #endif
 
+static bool r2d_validate_canvas_filters(LnvCanvas *c, const LnvFilterOp *ops, uint32_t count, const char *fn)
+{
+    uint32_t i = 0u;
+    const char *why = NULL;
+    LnvResult res = lnv_r2d_filter_check_(c->r2d, ops, count, &i, &why);
+    if (res == LNV_OK) return true;
+    if (why != NULL) {
+        lnv_r2d_canvas_fail_(c, res, "%s: filter %u (kind %u): %s", fn, (unsigned)i, (unsigned)ops[i].kind, why);
+    } else if (res == LNV_ERR_LIMIT_EXCEEDED) {
+        lnv_r2d_canvas_fail_(c, res, "%s: filter_count %u exceeds %u", fn, (unsigned)count,
+                             (unsigned)LNV_CANVAS_MAX_LAYER_FILTERS);
+    } else {
+        lnv_r2d_canvas_fail_(c, res, "%s: filters is NULL", fn);
+    }
+    return false;
+}
+
 static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, const LnvFilterOp *ops, uint32_t count)
 {
     static const char fn[] = "lnv_canvas_push_layer";
-    LnvResult res = lnv_r2d_filter_validate_(c->r2d, ops, count, fn);
-    if (res != LNV_OK) {
-        lnv_r2d_canvas_note_(c, res);   /* lnv_r2d_filter_validate_ has recorded the message */
-        return;
-    }
+    if (!r2d_validate_canvas_filters(c, ops, count, fn)) return;
 #if LNV_RENDER2D_HAS_FILTERS
     {
         LnvR2dFilterChain_ *chain = NULL;
@@ -1257,7 +1270,7 @@ static void r2d_push_filtered_layer(LnvCanvas *c, const LnvCanvasLayer *layer, c
         /* Under a transform that has overflowed nothing has a place on the canvas: an empty layer. */
         has_box = !c->scissor_empty && clip.x1 > clip.x0 && clip.y1 > clip.y0 && r2d_mat3_is_finite(&mp);
         if (has_box) {
-            res = lnv_r2d_filter_resolve_(c, ops, count, &mp, has_bounds, bounds, clip, &chain, &area);
+            LnvResult res = lnv_r2d_filter_resolve_(c, ops, count, &mp, has_bounds, bounds, clip, &chain, &area);
             if (res != LNV_OK) {
                 lnv_r2d_canvas_fail_(c, res, "%s: out of memory resolving filters", fn);
                 return;
@@ -3480,7 +3493,6 @@ static void r2d_draw_glass(LnvCanvas *c, const LnvCanvasGlass *d)
 void lnv_canvas_draw_backdrop(LnvCanvas *c, const LnvCanvasBackdrop *backdrop)
 {
     static const char fn[] = "lnv_canvas_draw_backdrop";
-    LnvResult res;
     if (!r2d_usable(c)) return;
     if (backdrop == NULL || !LNV_DESC_HAS(backdrop, LnvCanvasBackdrop, opacity)) {
         lnv_r2d_canvas_fail_(c, LNV_ERR_INVALID_ARGUMENT, "%s: backdrop is NULL or its size is too small", fn);
@@ -3495,11 +3507,7 @@ void lnv_canvas_draw_backdrop(LnvCanvas *c, const LnvCanvasBackdrop *backdrop)
         return;
     }
     if (backdrop->filter_count == 0u) return;
-    res = lnv_r2d_filter_validate_(c->r2d, backdrop->filters, backdrop->filter_count, fn);
-    if (res != LNV_OK) {
-        lnv_r2d_canvas_note_(c, res);   /* lnv_r2d_filter_validate_ has recorded the message */
-        return;
-    }
+    if (!r2d_validate_canvas_filters(c, backdrop->filters, backdrop->filter_count, fn)) return;
 #if LNV_RENDER2D_HAS_FILTERS
     r2d_draw_backdrop(c, backdrop);
 #else
@@ -3515,7 +3523,6 @@ static bool r2d_glass_length_ok(float v)
 void lnv_canvas_draw_glass(LnvCanvas *c, const LnvCanvasGlass *glass)
 {
     static const char fn[] = "lnv_canvas_draw_glass";
-    LnvResult res;
     uint32_t i;
     if (!r2d_usable(c)) return;
     if (glass == NULL || !LNV_DESC_HAS(glass, LnvCanvasGlass, opacity)) {
@@ -3550,11 +3557,7 @@ void lnv_canvas_draw_glass(LnvCanvas *c, const LnvCanvasGlass *glass)
         return;
     }
     if (glass->filter_count > 0u) {
-        res = lnv_r2d_filter_validate_(c->r2d, glass->filters, glass->filter_count, fn);
-        if (res != LNV_OK) {
-            lnv_r2d_canvas_note_(c, res);   /* lnv_r2d_filter_validate_ has recorded the message */
-            return;
-        }
+        if (!r2d_validate_canvas_filters(c, glass->filters, glass->filter_count, fn)) return;
     }
 #if LNV_RENDER2D_HAS_FILTERS
     r2d_draw_glass(c, glass);
