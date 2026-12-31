@@ -3130,6 +3130,143 @@ static void test_uses_without_resolver_hint(void)
     lnvl_sema_diag_list_destroy(diags);
 }
 
+/* KI-2006: OOM while reading or parsing an imported `uses` file must return LNV_ERR_OUT_OF_MEMORY
+ * with no spurious LNVL5003/LNVL2001 diagnostics (tested with one-shot failure on allocation k). */
+typedef struct Ki2006Alloc_ {
+    LnvAllocator iface;
+    const LnvAllocator *inner;
+    size_t fail_idx;
+    size_t call_idx;
+    size_t live_bytes;
+} Ki2006Alloc_;
+
+static void *ki2006_alloc_(void *user, size_t size, size_t align)
+{
+    Ki2006Alloc_ *a = (Ki2006Alloc_ *)user;
+    void *p;
+    if (a->call_idx++ == a->fail_idx) return NULL;
+    p = lnv_alloc(a->inner, size, align);
+    if (p != NULL) a->live_bytes += size;
+    return p;
+}
+
+static void *ki2006_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    Ki2006Alloc_ *a = (Ki2006Alloc_ *)user;
+    void *p;
+    if (new_size > old_size && a->call_idx++ == a->fail_idx) return NULL;
+    p = lnv_realloc(a->inner, ptr, old_size, new_size, align);
+    if (p != NULL) {
+        a->live_bytes -= old_size;
+        a->live_bytes += new_size;
+    }
+    return p;
+}
+
+static void ki2006_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    Ki2006Alloc_ *a = (Ki2006Alloc_ *)user;
+    if (ptr != NULL) {
+        a->live_bytes -= size;
+        lnv_free(a->inner, ptr, size, align);
+    }
+}
+
+static LnvResult ki2006_read_err_(void *user, const char *rel_path, const LnvAllocator *alloc,
+                                  char **out_data, size_t *out_size)
+{
+    (void)rel_path;
+    (void)alloc;
+    *out_data = NULL;
+    *out_size = 0u;
+    return *(const LnvResult *)user;
+}
+
+static void test_uses_import_oom(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    uses = { \"res://lib.lnvl\" };\n"
+        "    { Text; text = \"ok\"; };\n"
+        "}\n";
+    const LnvAllocator *def_al = lnv_default_allocator();
+    LnvlCst *cst = NULL;
+    LnvlSemaResResolver res;
+    LnvlSemaOptions opts;
+    size_t k;
+    bool reached_ok = false;
+
+    memset(&res, 0, sizeof(res));
+    res.exists = qa_uses_exists_;
+    res.read_all = qa_uses_read_all_;
+    memset(&opts, 0, sizeof(opts));
+    opts.schema = lnvl_builtin_schema();
+    opts.res_resolver = &res;
+
+    LNV_REQUIRE(lnvl_parse(def_al, k_src, strlen(k_src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+
+    /* One-shot failure at allocation k: later diagnostic allocations succeed, so any OOM swallowed
+     * into LNVL5003/LNVL2001/LNVL5001 would surface as LNV_ERR_PARSE instead of LNV_ERR_OUT_OF_MEMORY. */
+    for (k = 0u; k < 512u; ++k) {
+        Ki2006Alloc_ al;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r;
+        memset(&al, 0, sizeof(al));
+        al.iface.size = (uint32_t)sizeof(al.iface);
+        al.iface.alloc = ki2006_alloc_;
+        al.iface.realloc = ki2006_realloc_;
+        al.iface.free = ki2006_free_;
+        al.iface.user = &al;
+        al.inner = def_al;
+        al.fail_idx = k;
+
+        r = lnvl_sema_analyze(&al.iface, cst, &opts, &doc, &diags);
+        if (r == LNV_OK) {
+            LNV_REQUIRE(doc != NULL);
+            LNV_CHECK(diags == NULL || diags->error_count == 0u);
+            reached_ok = true;
+        } else {
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK(doc == NULL);
+            LNV_CHECK(diags == NULL || diags->error_count == 0u);
+        }
+        if (doc != NULL) lnvl_sema_doc_destroy(doc);
+        if (diags != NULL) lnvl_sema_diag_list_destroy(diags);
+        LNV_CHECK_EQ_U64(al.live_bytes, 0u);
+        if (reached_ok) break;
+    }
+    LNV_CHECK(reached_ok);
+
+    /* Non-NOT_FOUND read failure should report the error name instead of claiming "not found". */
+    {
+        LnvResult forced_err = LNV_ERR_IO;
+        LnvlSemaResResolver eres;
+        LnvlSemaOptions eopts;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvResult r;
+        memset(&eres, 0, sizeof(eres));
+        eres.user = &forced_err;
+        eres.exists = qa_uses_exists_;
+        eres.read_all = ki2006_read_err_;
+        memset(&eopts, 0, sizeof(eopts));
+        eopts.schema = lnvl_builtin_schema();
+        eopts.res_resolver = &eres;
+        r = lnvl_sema_analyze(def_al, cst, &eopts, &doc, &diags);
+        LNV_CHECK_EQ_INT(r, LNV_ERR_PARSE);
+        LNV_REQUIRE(diags != NULL && diags->count >= 1u);
+        LNV_CHECK(strcmp(diags->items[0].code, "LNVL5003") == 0);
+        LNV_CHECK(strstr(diags->items[0].message, lnv_result_name(LNV_ERR_IO)) != NULL);
+        LNV_CHECK(strstr(diags->items[0].message, "not found") == NULL);
+        if (doc != NULL) lnvl_sema_doc_destroy(doc);
+        lnvl_sema_diag_list_destroy(diags);
+    }
+
+    lnvl_cst_destroy(cst);
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -3160,5 +3297,6 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.qa_value_pool_and_unescape_oom_sweep", test_qa_value_pool_and_unescape_oom_sweep },
     { "layout.sema.motion_props_and_invalid_flags", test_motion_props_and_invalid_flags },
     { "layout.sema.uses_without_resolver_hint", test_uses_without_resolver_hint },
+    { "layout.sema.uses_import_oom", test_uses_import_oom },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);

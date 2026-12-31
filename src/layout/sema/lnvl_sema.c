@@ -897,12 +897,25 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
         return true;
     }
 
-    if (S->opts->res_resolver->read_all(S->opts->res_resolver->user, rel, S->alloc, &src, &slen) != LNV_OK || src == NULL) {
-        char msg[224];
-        int pu = (ulen > 80u) ? 80 : (int)ulen;
-        snprintf(msg, sizeof(msg), "imported uses file not found: '%.*s' (%.80s)", pu, uri, rel);
-        sema_diag_(S, "LNVL5003", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
-        return false;
+    {
+        LnvResult rr = S->opts->res_resolver->read_all(S->opts->res_resolver->user, rel, S->alloc, &src, &slen);
+        if (rr == LNV_ERR_OUT_OF_MEMORY) {
+            if (src != NULL) lnv_free(S->alloc, src, slen + 1u, 1u);
+            S->oom = true;
+            return false;
+        }
+        if (rr != LNV_OK || src == NULL) {
+            char msg[224];
+            int pu = (ulen > 80u) ? 80 : (int)ulen;
+            if (rr == LNV_ERR_NOT_FOUND || rr == LNV_OK) {
+                snprintf(msg, sizeof(msg), "imported uses file not found: '%.*s' (%.80s)", pu, uri, rel);
+            } else {
+                snprintf(msg, sizeof(msg), "failed to read imported uses file '%.*s' (%.80s): %s", pu, uri, rel,
+                         lnv_result_name(rr));
+            }
+            sema_diag_(S, "LNVL5003", LNVL_SEMA_DIAG_ERROR, span, msg, NULL);
+            return false;
+        }
     }
     if (slen > LNVL_SEMA_MAX_FILE_BYTES) {
         lnv_free(S->alloc, src, slen + 1u, 1u);
@@ -910,12 +923,19 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
         return false;
     }
 
-    if (lnvl_parse(S->alloc, src, slen, LNVL_PARSE_DEFAULT, &cst) != LNV_OK || cst == NULL) {
+    {
+        LnvResult pr = lnvl_parse(S->alloc, src, slen, LNVL_PARSE_DEFAULT, &cst);
         lnv_free(S->alloc, src, slen + 1u, 1u);
-        sema_diag_(S, "LNVL2001", LNVL_SEMA_DIAG_ERROR, span, "failed to parse imported uses file", NULL);
-        return false;
+        if (pr == LNV_ERR_OUT_OF_MEMORY) {
+            if (cst != NULL) lnvl_cst_destroy(cst);
+            S->oom = true;
+            return false;
+        }
+        if (pr != LNV_OK || cst == NULL) {
+            sema_diag_(S, "LNVL2001", LNVL_SEMA_DIAG_ERROR, span, "failed to parse imported uses file", NULL);
+            return false;
+        }
     }
-    lnv_free(S->alloc, src, slen + 1u, 1u);
 
     /* Push onto uses stack & loaded list */
     S->uses_stack[S->uses_depth++] = rel;
@@ -981,6 +1001,7 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
     S->cur_cst = prev_cst;
     S->uses_depth--;
     lnvl_cst_destroy(cst);
+    if (S->oom) return false;
 
     /* Remember rel path as loaded */
     if (S->loaded_uses_cnt == S->loaded_uses_cap) {
@@ -1013,7 +1034,7 @@ static bool sema_load_uses_table_(SemaCtx_ *S, LnvlValueView uses_val)
     }
     tb = lnvl_value_as_table(uses_val);
     cnt = lnvl_table_item_count(tb);
-    for (i = 0u; i < cnt; i++) {
+    for (i = 0u; i < cnt && !S->oom; i++) {
         LnvlValueView iv;
         char *u = NULL;
         size_t ul = 0u;
@@ -1029,6 +1050,7 @@ static bool sema_load_uses_table_(SemaCtx_ *S, LnvlValueView uses_val)
             iv = lnvl_intrinsic_arg(lnvl_value_as_intrinsic(iv), 0u);
         }
         if (!sema_decode_str_view_(S, iv, &u, &ul)) {
+            if (S->oom) return false;
             sema_diag_(S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, lnvl_value_range(iv),
                        "uses item must be a res:// URI string", NULL);
             continue;
@@ -2863,7 +2885,7 @@ LnvResult lnvl_sema_analyze_with_(const LnvAllocator *alloc, const LnvlCst *cst,
     rtype = lnvl_node_type_name(root);
 
     /* Process root `uses` first so imported Components, StyleSheets & Themes are visible! */
-    for (i = 0u; i < lnvl_node_field_count(root); i++) {
+    for (i = 0u; i < lnvl_node_field_count(root) && !S.oom; i++) {
         LnvlFieldView fv = lnvl_node_field(root, i);
         bool brk = false;
         LnvlStr k = lnvl_field_key(fv, &brk);
@@ -2874,14 +2896,20 @@ LnvResult lnvl_sema_analyze_with_(const LnvAllocator *alloc, const LnvlCst *cst,
             if (!sema_decode_str_view_(&S, lnvl_field_value(fv), &ms, &ml)
                 || !lnvl_sema_validate_res_uri(ms, ml, rel, sizeof(rel))) {
                 if (ms != NULL) lnv_free(alloc, ms, ml + 1u, 1u);
-                sema_diag_(&S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
-                           "model field expects a valid res:// URI string", NULL);
+                if (!S.oom) {
+                    sema_diag_(&S, "LNVL5001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
+                               "model field expects a valid res:// URI string", NULL);
+                }
             } else {
                 uint32_t dummy = 0u;
                 (void)sema_add_res_(&S, ms, ml, &dummy);
                 lnv_free(alloc, ms, ml + 1u, 1u);
             }
         }
+    }
+    if (S.oom) {
+        res = LNV_ERR_OUT_OF_MEMORY;
+        goto finish;
     }
 
     if (rtype.len == 7u && memcmp(rtype.data, "Library", 7) == 0) {
