@@ -284,6 +284,7 @@ typedef struct Gles3SavedGlState_ {
     LnvGLint st_b_func, st_b_ref, st_b_rmask, st_b_fail, st_b_dpfail, st_b_dppass, st_b_wmask;
     LnvGLboolean fb_srgb;
     LnvGLboolean cube_seamless;
+    LnvGLboolean dither;
     bool has_clip_control;
     LnvGLint clip_origin;
     LnvGLint clip_depth_mode;
@@ -801,6 +802,7 @@ static bool gles3_embed_enter_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool is_e
     if (d->assume_dirty || d->active_saved_state != NULL) {
         if (is_execute) {
             if (!d->probe.is_es) d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
+            d->gl.Disable(LNV_GL_DITHER);
             if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
                 d->gl.ClipControl(LNV_GL_LOWER_LEFT, LNV_GL_ZERO_TO_ONE);
             }
@@ -903,6 +905,8 @@ static bool gles3_embed_enter_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool is_e
             s->cube_seamless = d->gl.IsEnabled(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
             d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
         }
+        s->dither = d->gl.IsEnabled(LNV_GL_DITHER);
+        d->gl.Disable(LNV_GL_DITHER);
         if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
             s->has_clip_control = true;
             d->gl.GetIntegerv(LNV_GL_CLIP_ORIGIN, &s->clip_origin);
@@ -1030,6 +1034,7 @@ static void gles3_embed_leave_(Gles3Device_ *d, Gles3SavedGlState_ *s, bool owns
                                     (LnvGLenum)s->st_b_dppass);
             d->gl.StencilMaskSeparate(LNV_GL_BACK, (LnvGLuint)s->st_b_wmask);
 
+            if (s->dither) d->gl.Enable(LNV_GL_DITHER);
             if (!d->probe.is_es) {
                 if (s->fb_srgb) d->gl.Enable(LNV_GL_FRAMEBUFFER_SRGB);
                 else d->gl.Disable(LNV_GL_FRAMEBUFFER_SRGB);
@@ -4056,6 +4061,8 @@ static LnvResult gles3_init_context_(Gles3Device_ *d)
     if (!d->probe.is_es) {
         d->gl.Enable(LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS);
     }
+    /* On by default in OpenGL, and Adreno does it in 8 bit sRGB targets: a pixel would depend on its place in the texture. */
+    d->gl.Disable(LNV_GL_DITHER);
     /* ADR-0020 §4.3 / §5: actually configure [0, 1] clip depth whenever DEPTH_CLIP_ZERO_TO_ONE is advertised. */
     if (d->probe.has_clip_control && d->gl.ClipControl != NULL) {
         d->gl.ClipControl(LNV_GL_LOWER_LEFT, LNV_GL_ZERO_TO_ONE);

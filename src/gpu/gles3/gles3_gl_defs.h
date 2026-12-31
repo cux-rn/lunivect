@@ -257,6 +257,7 @@ typedef struct LnvGLsync_ *LnvGLsync;
 #define LNV_GL_CULL_FACE           0x0B44u
 #define LNV_GL_DEPTH_TEST          0x0B71u
 #define LNV_GL_STENCIL_TEST        0x0B90u
+#define LNV_GL_DITHER              0x0BD0u
 #define LNV_GL_FRAMEBUFFER_SRGB    0x8DB9u
 #define LNV_GL_TEXTURE_CUBE_MAP_SEAMLESS 0x884Fu
 #define LNV_GL_NEVER    0x0200u
