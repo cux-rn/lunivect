@@ -11,6 +11,7 @@
 #include <lunivect/ui_widgets.h>
 #include <lunivect/ui_workbench.h>
 #include "ui_internal.h"
+#include "ui_gpu.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -4583,6 +4584,643 @@ static void test_popup_mutually_anchored_popups_settle(void)
     }
 }
 
+typedef struct Ki398AllocState_ {
+    const LnvAllocator *base;
+    int64_t fail_after; /* < 0: disabled; 0: fail this and all subsequent allocs; > 0: countdown */
+    uint64_t hits;
+} Ki398AllocState_;
+
+static void *ki398_alloc_(void *user, size_t size, size_t align)
+{
+    Ki398AllocState_ *s = (Ki398AllocState_ *)user;
+    if (s->fail_after >= 0) {
+        if (s->fail_after == 0) {
+            s->hits++;
+            return NULL;
+        }
+        s->fail_after--;
+    }
+    return s->base->alloc(NULL, size, align);
+}
+
+static void *ki398_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    Ki398AllocState_ *s = (Ki398AllocState_ *)user;
+    if (new_size > old_size && s->fail_after >= 0) {
+        if (s->fail_after == 0) {
+            s->hits++;
+            return NULL;
+        }
+        s->fail_after--;
+    }
+    return s->base->realloc(NULL, ptr, old_size, new_size, align);
+}
+
+static void ki398_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    Ki398AllocState_ *s = (Ki398AllocState_ *)user;
+    s->base->free(NULL, ptr, size, align);
+}
+
+typedef struct Ki398Sentinel_ {
+    bool arranged;
+    uint32_t draw_count;
+    uint32_t drawn_unarranged;
+    uint32_t bad_rect;
+} Ki398Sentinel_;
+
+static LnvMeasureResult ki398_sentinel_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult m;
+    (void)self;
+    m.size = lnv_vec2(fminf(40.0f, c.max_width), fminf(20.0f, c.max_height));
+    m.baseline = 0.0f;
+    return m;
+}
+
+static void ki398_sentinel_arrange_(const LnvWidgetSelf *self, LnvRect rect)
+{
+    Ki398Sentinel_ *st = (Ki398Sentinel_ *)lnv_node_user(self->ui, self->node);
+    (void)rect;
+    if (st != NULL) st->arranged = true;
+}
+
+static void ki398_sentinel_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect rect)
+{
+    Ki398Sentinel_ *st = (Ki398Sentinel_ *)lnv_node_user(self->ui, self->node);
+    LnvPaint p = lnv_paint_solid(lnv_color8(40u, 140u, 220u, 255u));
+    if (st != NULL) {
+        if (!st->arranged) st->drawn_unarranged++;
+        if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.w) || !isfinite(rect.h) || rect.w < 0.0f ||
+            rect.h < 0.0f) {
+            st->bad_rect++;
+        }
+        st->draw_count++;
+    }
+    lnv_canvas_fill_rect(canvas, rect, &p);
+}
+
+typedef struct Ki398OomModel_ {
+    LnvModel base;
+    bool fail_oom;
+    LnvModelChangedFn fn;
+    void *fn_user;
+} Ki398OomModel_;
+
+static LnvResult ki398_model_get_(const LnvModel *m, const char *path, LnvValue *out)
+{
+    const Ki398OomModel_ *om = (const Ki398OomModel_ *)m;
+    (void)path;
+    if (om->fail_oom) return LNV_ERR_OUT_OF_MEMORY;
+    *out = lnv_value_string("Recovered", 9u);
+    return LNV_OK;
+}
+
+static LnvResult ki398_model_set_(LnvModel *m, const char *path, const LnvValue *val)
+{
+    (void)m;
+    (void)path;
+    (void)val;
+    return LNV_OK;
+}
+
+static LnvResult ki398_model_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user, uint64_t *out_tok)
+{
+    Ki398OomModel_ *om = (Ki398OomModel_ *)m;
+    (void)path;
+    om->fn = fn;
+    om->fn_user = user;
+    *out_tok = 1u;
+    return LNV_OK;
+}
+
+static void ki398_model_unsub_(LnvModel *m, uint64_t tok)
+{
+    Ki398OomModel_ *om = (Ki398OomModel_ *)m;
+    (void)tok;
+    om->fn = NULL;
+    om->fn_user = NULL;
+}
+
+static const LnvModelVtbl g_ki398_oom_model_vtbl_ = {
+    (uint32_t)sizeof(LnvModelVtbl), ki398_model_get_, ki398_model_set_, ki398_model_sub_, ki398_model_unsub_,
+};
+
+typedef struct Ki398ListModel_ {
+    LnvListModel base;
+    uint32_t count;
+} Ki398ListModel_;
+
+static uint32_t ki398_lm_count_(const LnvListModel *m) { return ((const Ki398ListModel_ *)m)->count; }
+static uint64_t ki398_lm_key_(const LnvListModel *m, uint32_t i) { (void)m; return (uint64_t)(i + 1u); }
+static LnvResult ki398_lm_sub_(LnvListModel *m, LnvListModelChangedFn fn, void *u, uint64_t *tok)
+{
+    (void)m; (void)fn; (void)u; *tok = 1u; return LNV_OK;
+}
+static void ki398_lm_unsub_(LnvListModel *m, uint64_t tok) { (void)m; (void)tok; }
+
+static const LnvListModelVtbl g_ki398_lm_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl), ki398_lm_count_, ki398_lm_key_, NULL, NULL, ki398_lm_sub_, ki398_lm_unsub_,
+};
+
+static LnvResult ki398_lv_create_(LnvUi *ui, uint32_t vt, void *user, LnvNode *out)
+{
+    (void)user; (void)vt;
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out);
+}
+
+static void ki398_lv_bind_(LnvUi *ui, LnvNode node, const LnvListModel *m, uint32_t index, void *user)
+{
+    char buf[32];
+    (void)m; (void)user;
+    (void)snprintf(buf, sizeof(buf), "Row item #%u", (unsigned)index);
+    (void)lnv_node_set_string(ui, node, LNV_PROP_TEXT, buf);
+}
+
+static LnvResult ki398_draw_frame_(LnvGpuDevice *dev, LnvRender2D *r2d, LnvGpuTexture tex, LnvUi *ui, int64_t time_ns)
+{
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    LnvResult r;
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.content_scale = 1.0f;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(255u, 255u, 255u, 255u);
+    rt.time_ns = time_ns;
+    r = lnv_gpu_begin_frame(dev, NULL);
+    if (r != LNV_OK) return r;
+    r = lnv_render2d_begin(r2d, &rt, &canvas);
+    if (r != LNV_OK) {
+        (void)lnv_gpu_end_frame(dev);
+        return r;
+    }
+    r = lnv_ui_draw(ui, canvas);
+    if (r == LNV_OK) r = lnv_canvas_error(canvas);
+    (void)lnv_render2d_end(r2d, canvas, NULL);
+    (void)lnv_gpu_end_frame(dev);
+    return r;
+}
+
+static void ki398_register_sentinel_(LnvUi *ui, LnvWidgetClassId *out_id)
+{
+    LnvWidgetClassDesc cd;
+    LnvWidgetCallbacks cb;
+    memset(&cd, 0, sizeof(cd));
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.measure = ki398_sentinel_measure_;
+    cb.arrange = ki398_sentinel_arrange_;
+    cb.draw = ki398_sentinel_draw_;
+    cd.size = (uint32_t)sizeof(cd);
+    cd.name = "Ki398Sentinel";
+    cd.base = "Control";
+    cd.callbacks = &cb;
+    *out_id = 0u;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &cd, out_id) == LNV_OK);
+}
+
+static LnvResult ki398_bind_text_(LnvUi *ui, LnvNode node, LnvModel *model, const char *path)
+{
+    LnvBindingDesc bd = lnv_binding_desc_default();
+    bd.model = model;
+    bd.path = path;
+    bd.mode = LNV_BINDING_ONE_WAY;
+    return lnv_node_bind(ui, node, LNV_PROP_TEXT, &bd, NULL);
+}
+
+/* KI-398: drawing after lnv_ui_update returns LNV_ERR_OUT_OF_MEMORY mid-update must never crash,
+ * read unlaid-out state, or freeze already-arranged nodes; recovery succeeds once memory returns. */
+static void test_draw_after_update_oom(void)
+{
+    Ki398AllocState_ ast;
+    LnvAllocator alloc;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx_ui = NULL;
+    LnvContext *ctx_gpu = NULL;
+    LnvGpuDeviceDesc gd = ui_test_gpu_desc();
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture tex = {0u};
+    int64_t step;
+    uint32_t oom_first_seen = 0u, oom_mid_seen = 0u;
+
+    memset(&ast, 0, sizeof(ast));
+    ast.base = lnv_default_allocator();
+    ast.fail_after = -1;
+    memset(&alloc, 0, sizeof(alloc));
+    alloc.size = (uint32_t)sizeof(alloc);
+    alloc.alloc = ki398_alloc_;
+    alloc.realloc = ki398_realloc_;
+    alloc.free = ki398_free_;
+    alloc.user = &ast;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx_gpu) == LNV_OK);
+    if (lnv_gpu_device_create(ctx_gpu, &gd, &dev) != LNV_OK || lnv_render2d_create(dev, NULL, &r2d) != LNV_OK) {
+        if (r2d != NULL) lnv_render2d_destroy(r2d);
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx_gpu);
+        return;
+    }
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = 260u;
+    td.height = 260u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+    cd.allocator = &alloc;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx_ui) == LNV_OK);
+
+    /* Scenario A: first-frame OOM sweep before any node has ever been laid out. */
+    for (step = 0; step < 256; ++step) {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        LnvStore *store = NULL;
+        LnvNode col = {0u}, txt = {0u}, btn = {0u}, sent = {0u}, tabs = {0u}, t0 = {0u}, t1 = {0u};
+        LnvNode sp = {0u}, p0 = {0u}, p1 = {0u}, sv = {0u}, sc = {0u}, stxt = {0u}, mbox = {0u}, pop = {0u}, psent = {0u};
+        LnvWidgetClassId sid;
+        Ki398Sentinel_ s_main, s_pop;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvValue v;
+        LnvResult ur;
+
+        ast.fail_after = -1;
+        ud.render2d = r2d;
+        LNV_REQUIRE(lnv_ui_create(ctx_ui, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                    LNV_OK);
+        LNV_REQUIRE(lnv_ui_enable_motion(ui) == LNV_OK);
+        ki398_register_sentinel_(ui, &sid);
+        LNV_REQUIRE(sid != 0u);
+
+        LNV_REQUIRE(lnv_store_create(ctx_ui, NULL, &store) == LNV_OK);
+        v = lnv_value_string("Initial bound label", 19u);
+        LNV_REQUIRE(lnv_store_set(store, "label", &v) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &txt) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, txt) == LNV_OK);
+        LNV_REQUIRE(ki398_bind_text_(ui, txt, lnv_store_model(store), "label") == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, btn, LNV_PROP_TEXT, "Action") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, btn) == LNV_OK);
+
+        memset(&s_main, 0, sizeof(s_main));
+        LNV_REQUIRE(lnv_node_create(ui, sid, &sent) == LNV_OK);
+        lnv_node_set_user(ui, sent, &s_main);
+        LNV_REQUIRE(lnv_node_append(ui, col, sent) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tabs) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, tabs, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &t0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, t0, LNV_PROP_TEXT, "Tab zero content") == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &t1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, t1, LNV_PROP_TEXT, "Tab one content") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, tabs, t0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, tabs, t1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, tabs) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SPLIT_VIEW, &sp) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, sp, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, sp, p0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, sp, p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, sp) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SCROLL_VIEW, &sv) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, sv, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &sc) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &stxt) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, stxt, LNV_PROP_TEXT, "Scrolled body text") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, sc, stxt) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, sv, sc) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, sv) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &mbox) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, mbox, LNV_PROP_WIDTH, lnv_length_dp(30.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, mbox, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)) == LNV_OK);
+        v = lnv_value_flags(1u);
+        LNV_REQUIRE(lnv_node_set(ui, mbox, LNV_PROP_ENTER_MOTION, &v) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set(ui, mbox, LNV_PROP_EXIT_MOTION, &v) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_bool(ui, mbox, LNV_PROP_MOVE_MOTION, true) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, mbox) == LNV_OK);
+
+        memset(&s_pop, 0, sizeof(s_pop));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &pop) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, sid, &psent) == LNV_OK);
+        lnv_node_set_user(ui, psent, &s_pop);
+        LNV_REQUIRE(lnv_node_append(ui, pop, psent) == LNV_OK);
+        {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            pd.content = pop;
+            pd.anchor = btn;
+            pd.placement = LNV_POPUP_BELOW;
+            LNV_REQUIRE(lnv_ui_open_popup(ui, &pd) == LNV_OK);
+        }
+
+        fi.width = 256.0f;
+        fi.height = 256.0f;
+        fi.content_scale = 1.0f;
+        fi.time_ns = 10 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        ast.hits = 0u;
+        ast.fail_after = step;
+        ur = lnv_ui_update(ui);
+        ast.fail_after = -1;
+
+        if (ur == LNV_ERR_OUT_OF_MEMORY) {
+            oom_first_seen++;
+            LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+            LNV_CHECK_EQ_U64(s_main.drawn_unarranged, 0u);
+            LNV_CHECK_EQ_U64(s_pop.drawn_unarranged, 0u);
+            LNV_CHECK_EQ_U64(s_main.bad_rect, 0u);
+            LNV_CHECK_EQ_U64(s_pop.bad_rect, 0u);
+
+            /* Recovery once memory returns. */
+            fi.time_ns = 26 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+            LNV_CHECK(s_main.draw_count > 0u);
+            LNV_CHECK(s_pop.draw_count > 0u);
+        } else {
+            LNV_CHECK_OK(ur);
+            LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+            lnv_ui_destroy(ui);
+            lnv_store_destroy(store);
+            break;
+        }
+
+        lnv_ui_destroy(ui);
+        lnv_store_destroy(store);
+    }
+    LNV_CHECK(oom_first_seen > 0u);
+
+    /* Scenario B: Frame 1 succeeds, Frame 2 mutates tree/theme/text/ListView/TextArea/motion/popup/icon/tabs and OOMs. */
+    for (step = 0; step < 512; ++step) {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        LnvStore *store = NULL;
+        LnvTheme *dark = NULL;
+        LnvNode col = {0u}, txt = {0u}, sent_old = {0u}, sent_new = {0u}, txt_new = {0u};
+        LnvNode tabs = {0u}, t0 = {0u}, t1 = {0u}, mbox = {0u}, ico = {0u}, pop = {0u}, psent = {0u};
+        LnvNode tf = {0u}, ta = {0u}, lv = {0u};
+        LnvWidgetClassId sid;
+        Ki398Sentinel_ s_old, s_new, s_pop;
+        Ki398ListModel_ lm;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvValue v;
+        LnvResult ur;
+        uint8_t bmp[4u * 4u * 4u];
+        LnvIconDesc idesc = lnv_icon_desc_default();
+
+        ast.fail_after = -1;
+        ud.render2d = r2d;
+        LNV_REQUIRE(lnv_ui_create(ctx_ui, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_enable_motion(ui) == LNV_OK);
+        ki398_register_sentinel_(ui, &sid);
+        LNV_REQUIRE(sid != 0u);
+        LNV_REQUIRE(lnv_theme_create_builtin(ctx_ui, LNV_BUILTIN_THEME_DARK, NULL, &dark) == LNV_OK);
+
+        LNV_REQUIRE(lnv_store_create(ctx_ui, NULL, &store) == LNV_OK);
+        v = lnv_value_string("Frame one label", 15u);
+        LNV_REQUIRE(lnv_store_set(store, "label", &v) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &txt) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, txt) == LNV_OK);
+        LNV_REQUIRE(ki398_bind_text_(ui, txt, lnv_store_model(store), "label") == LNV_OK);
+
+        memset(&s_old, 0, sizeof(s_old));
+        LNV_REQUIRE(lnv_node_create(ui, sid, &sent_old) == LNV_OK);
+        lnv_node_set_user(ui, sent_old, &s_old);
+        LNV_REQUIRE(lnv_node_append(ui, col, sent_old) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Field 1") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, tf) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(36.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, ta, LNV_PROP_TEXT, "Line A\nLine B") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, ta) == LNV_OK);
+
+        memset(&lm, 0, sizeof(lm));
+        lm.base.vtbl = &g_ki398_lm_vtbl_;
+        lm.count = 5u;
+        del.create_item = ki398_lv_create_;
+        del.bind_item = ki398_lv_bind_;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, lv, LNV_PROP_HEIGHT, lnv_length_dp(44.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_list_view_set_delegate(ui, lv, &del) == LNV_OK);
+        LNV_REQUIRE(lnv_list_view_set_model(ui, lv, &lm.base) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, lv) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tabs) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, tabs, LNV_PROP_HEIGHT, lnv_length_dp(50.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &t0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, t0, LNV_PROP_TEXT, "Tab A") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, tabs, t0) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, tabs) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &mbox) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, mbox, LNV_PROP_WIDTH, lnv_length_dp(30.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, mbox, LNV_PROP_HEIGHT, lnv_length_dp(20.0f)) == LNV_OK);
+        v = lnv_value_flags(1u);
+        LNV_REQUIRE(lnv_node_set(ui, mbox, LNV_PROP_EXIT_MOTION, &v) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_bool(ui, mbox, LNV_PROP_MOVE_MOTION, true) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, mbox) == LNV_OK);
+
+        /* Frame 1: clean update + draw. */
+        fi.width = 256.0f;
+        fi.height = 256.0f;
+        fi.content_scale = 1.0f;
+        fi.time_ns = 10 * LNV_NS_PER_MS;
+        LNV_REQUIRE(lnv_ui_begin_frame(ui, &fi) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_update(ui) == LNV_OK);
+        LNV_REQUIRE(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns) == LNV_OK);
+        LNV_REQUIRE(s_old.draw_count == 1u);
+
+        /* Mutate before Frame 2: theme swap, new text, TextField/TextArea edits, new sentinel, new tab,
+         * exit motion, bitmap icon, popup, resize. */
+        LNV_REQUIRE(lnv_node_set_theme(ui, col, dark) == LNV_OK);
+        v = lnv_value_string("Frame two much longer bound text to trigger re-measure", 54u);
+        LNV_REQUIRE(lnv_store_set(store, "label", &v) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Updated field text") == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, ta, LNV_PROP_TEXT, "Line 1\nLine 2\nLine 3\nLine 4") == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &txt_new) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, txt_new, LNV_PROP_TEXT, "Brand new text node on frame two") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, txt_new) == LNV_OK);
+
+        memset(&s_new, 0, sizeof(s_new));
+        LNV_REQUIRE(lnv_node_create(ui, sid, &sent_new) == LNV_OK);
+        lnv_node_set_user(ui, sent_new, &s_new);
+        LNV_REQUIRE(lnv_node_append(ui, col, sent_new) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &t1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, t1, LNV_PROP_TEXT, "Tab B added") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, tabs, t1) == LNV_OK);
+
+        v = lnv_value_enum(2u); /* collapsed -> triggers exit motion */
+        LNV_REQUIRE(lnv_node_set(ui, mbox, LNV_PROP_VISIBILITY, &v) == LNV_OK);
+
+        memset(bmp, 0xCC, sizeof(bmp));
+        idesc.kind = LNV_ICON_BITMAP;
+        idesc.rgba8_pixels = bmp;
+        idesc.width = 4u;
+        idesc.height = 4u;
+        LNV_REQUIRE(lnv_ui_icon_register(ui, "ki398_bmp", &idesc) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ICON, &ico) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, ico, LNV_PROP_ICON_NAME, "ki398_bmp") == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, ico, LNV_PROP_WIDTH, lnv_length_dp(16.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_length(ui, ico, LNV_PROP_HEIGHT, lnv_length_dp(16.0f)) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, ico) == LNV_OK);
+
+        memset(&s_pop, 0, sizeof(s_pop));
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &pop) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, sid, &psent) == LNV_OK);
+        lnv_node_set_user(ui, psent, &s_pop);
+        LNV_REQUIRE(lnv_node_append(ui, pop, psent) == LNV_OK);
+        {
+            LnvPopupDesc pd = lnv_popup_desc_default();
+            pd.content = pop;
+            pd.anchor = sent_old;
+            pd.placement = LNV_POPUP_BELOW;
+            LNV_REQUIRE(lnv_ui_open_popup(ui, &pd) == LNV_OK);
+        }
+
+        fi.width = 260.0f;
+        fi.height = 260.0f;
+        fi.time_ns = 26 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        ast.hits = 0u;
+        ast.fail_after = step;
+        ur = lnv_ui_update(ui);
+        ast.fail_after = -1;
+
+        if (ur == LNV_ERR_OUT_OF_MEMORY) {
+            uint32_t before_old = s_old.draw_count;
+            oom_mid_seen++;
+            LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+            LNV_CHECK(s_old.draw_count > before_old);
+            LNV_CHECK_EQ_U64(s_old.bad_rect, 0u);
+            LNV_CHECK_EQ_U64(s_new.drawn_unarranged, 0u);
+            LNV_CHECK_EQ_U64(s_new.bad_rect, 0u);
+            LNV_CHECK_EQ_U64(s_pop.drawn_unarranged, 0u);
+            LNV_CHECK_EQ_U64(s_pop.bad_rect, 0u);
+
+            /* Sustained OOM on a second consecutive frame (also during draw) must not crash. */
+            before_old = s_old.draw_count;
+            fi.time_ns = 42 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            ast.fail_after = 0;
+            (void)lnv_ui_update(ui);
+            (void)ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns);
+            ast.fail_after = -1;
+            LNV_CHECK(s_old.draw_count > before_old);
+            LNV_CHECK_EQ_U64(s_new.drawn_unarranged, 0u);
+            LNV_CHECK_EQ_U64(s_pop.drawn_unarranged, 0u);
+
+            /* Recovery once memory returns. */
+            fi.time_ns = 58 * LNV_NS_PER_MS;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+            LNV_CHECK(s_new.draw_count > 0u);
+            LNV_CHECK(s_pop.draw_count > 0u);
+        } else {
+            LNV_CHECK_OK(ur);
+            LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+            lnv_ui_destroy(ui);
+            lnv_theme_release(dark);
+            lnv_store_destroy(store);
+            break;
+        }
+
+        lnv_ui_destroy(ui);
+        lnv_theme_release(dark);
+        lnv_store_destroy(store);
+    }
+    LNV_CHECK(oom_mid_seen > 0u);
+
+    /* Scenario C: binding model always returns LNV_ERR_OUT_OF_MEMORY; the rest of the tree still draws. */
+    {
+        LnvUiDesc ud = lnv_ui_desc_default();
+        LnvUi *ui = NULL;
+        LnvNode col = {0u}, txt = {0u}, sent = {0u};
+        LnvWidgetClassId sid;
+        Ki398Sentinel_ s_c;
+        Ki398OomModel_ om;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
+        ast.fail_after = -1;
+        ud.render2d = r2d;
+        LNV_REQUIRE(lnv_ui_create(ctx_ui, &ud, &ui) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+        ki398_register_sentinel_(ui, &sid);
+        LNV_REQUIRE(sid != 0u);
+
+        memset(&om, 0, sizeof(om));
+        om.base.vtbl = &g_ki398_oom_model_vtbl_;
+        om.fail_oom = false;
+
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT, &txt) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, col, txt) == LNV_OK);
+        LNV_REQUIRE(ki398_bind_text_(ui, txt, &om.base, "k") == LNV_OK);
+        LNV_REQUIRE(lnv_node_set_string(ui, txt, LNV_PROP_TEXT, "Keep old") == LNV_OK);
+        om.fail_oom = true;
+        LNV_REQUIRE(om.fn != NULL);
+        om.fn(om.fn_user, "k");
+
+        memset(&s_c, 0, sizeof(s_c));
+        LNV_REQUIRE(lnv_node_create(ui, sid, &sent) == LNV_OK);
+        lnv_node_set_user(ui, sent, &s_c);
+        LNV_REQUIRE(lnv_node_append(ui, col, sent) == LNV_OK);
+
+        fi.width = 200.0f;
+        fi.height = 200.0f;
+        fi.content_scale = 1.0f;
+        fi.time_ns = 10 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_EQ_INT(lnv_ui_update(ui), LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+        LNV_CHECK_EQ_U64(s_c.draw_count, 1u);
+        LNV_CHECK_EQ_U64(s_c.drawn_unarranged, 0u);
+        LNV_CHECK(strcmp(lnv_node_get_string(ui, txt, LNV_PROP_TEXT, NULL), "Keep old") == 0);
+
+        om.fail_oom = false;
+        fi.time_ns = 26 * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+        LNV_CHECK_OK(ki398_draw_frame_(dev, r2d, tex, ui, fi.time_ns));
+        LNV_CHECK(strcmp(lnv_node_get_string(ui, txt, LNV_PROP_TEXT, NULL), "Recovered") == 0);
+        LNV_CHECK_EQ_U64(s_c.draw_count, 2u);
+
+        lnv_ui_destroy(ui);
+    }
+
+    printf("  ui.draw.after_update_oom: first_oom=%u mid_oom=%u\n", (unsigned)oom_first_seen, (unsigned)oom_mid_seen);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx_ui), 0u);
+    lnv_context_destroy(ctx_ui);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx_gpu), 0u);
+    lnv_context_destroy(ctx_gpu);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -4630,5 +5268,6 @@ LNV_TEST_SUITE(ui_draw) = {
     {"ui.draw.window_chrome_inherited_prop_and_draw", test_window_chrome_inherited_prop_and_draw},
     {"ui.draw.qa_conic_gradient_angle", test_qa_draw_conic_gradient_angle},
     {"ui.draw.zorder_oom_fallback", test_draw_zorder_oom_fallback},
+    {"ui.draw.after_update_oom", test_draw_after_update_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_draw);
